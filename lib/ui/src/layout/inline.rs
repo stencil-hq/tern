@@ -1260,14 +1260,86 @@ pub(super) struct Segment {
 /// The [`Segment`]s of `paragraph`, in line and visual order, and where each
 /// line's begin (one entry per line plus the end): one pass over the stops.
 pub(super) fn segments(paragraph: &text::Paragraph) -> (Vec<Segment>, Vec<u32>) {
-	let mut out: Vec<Segment> = Vec::new();
-	let mut lines = Vec::with_capacity(paragraph.lines.len() + 1);
+	let mut out = Vec::new();
+	let mut lines = Vec::new();
+	segments_into(paragraph, &mut out, &mut lines);
+	(out, lines)
+}
+
+/// Fills `out` and `lines` with the [`Segment`]s of `paragraph` and where each
+/// line's begin, reusing their backing allocations.
+pub(super) fn segments_into(
+	paragraph: &text::Paragraph,
+	out: &mut Vec<Segment>,
+	lines: &mut Vec<u32>,
+) {
+	out.clear();
+	out.reserve(paragraph.lines.len());
+	lines.clear();
+	lines.reserve(paragraph.lines.len() + 1);
 	for line in 0..paragraph.lines.len() {
 		lines.push(index(out.len()));
 		out.extend(line_segments(paragraph, line));
 	}
 	lines.push(index(out.len()));
-	(out, lines)
+}
+
+/// Updates `out` and `lines` in place from `paragraph` in a single pass.
+/// When `check_same` is `true` and the resulting segments and line offsets
+/// match what was already stored, returns `true` without modifying them.
+pub(super) fn segments_update(
+	paragraph: &text::Paragraph,
+	out: &mut Vec<Segment>,
+	lines: &mut Vec<u32>,
+	check_same: bool,
+) -> bool {
+	let n_lines = paragraph.lines.len();
+	let mut same = check_same && lines.len() == n_lines + 1;
+	if !same {
+		segments_into(paragraph, out, lines);
+		return false;
+	}
+	let old_len = out.len();
+	let mut pos = 0usize;
+	for line in 0..n_lines {
+		let start = index(pos);
+		if same && lines[line] != start {
+			same = false;
+			lines.truncate(line);
+			out.truncate(pos);
+		}
+		if !same {
+			lines.push(start);
+			out.extend(line_segments(paragraph, line));
+			pos = out.len();
+			continue;
+		}
+		for seg in line_segments(paragraph, line) {
+			if same {
+				if out.get(pos) == Some(&seg) {
+					pos += 1;
+					continue;
+				}
+				same = false;
+				lines.truncate(line + 1);
+				out.truncate(pos);
+			}
+			out.push(seg);
+			pos += 1;
+		}
+	}
+	if same {
+		let end = index(pos);
+		if pos == old_len && lines[n_lines] == end {
+			return true;
+		}
+		lines.truncate(n_lines);
+		lines.push(end);
+		out.truncate(pos);
+	} else {
+		lines.push(index(pos));
+	}
+	false
 }
 
 /// The geometry of each run of one span on `line`, ignoring its individual
@@ -1309,6 +1381,20 @@ pub(super) fn placements(
 	spans: &[NodeId],
 	elements: &[InlineElement],
 ) -> Vec<Placement> {
+	let mut out = Vec::new();
+	placements_into(segments, lines, spans, elements, &mut out);
+	out
+}
+
+/// Fills `out` with the indexed fragments of an IFC over `spans` and inline
+/// `elements`, reusing its backing allocation.
+pub(super) fn placements_into(
+	segments: &[Segment],
+	lines: &[u32],
+	spans: &[NodeId],
+	elements: &[InlineElement],
+	out: &mut Vec<Placement>,
+) {
 	let mut span_lines = smallvec::SmallVec::<[Range<u32>; 4]>::from_elem(NO_LINES, spans.len());
 	for (line, &[start, end]) in lines.array_windows().enumerate() {
 		let line = index(line);
@@ -1320,7 +1406,8 @@ pub(super) fn placements(
 		}
 	}
 	let unite = |a: &Range<u32>, b: &Range<u32>| a.start.min(b.start)..a.end.max(b.end);
-	let mut out = Vec::with_capacity(elements.len() + spans.len());
+	out.clear();
+	out.reserve(elements.len() + spans.len());
 	for (i, e) in elements.iter().enumerate() {
 		let lines = span_lines
 			.get(e.spans.start as usize..e.spans.end as usize)
@@ -1350,7 +1437,6 @@ pub(super) fn placements(
 		}
 		true
 	});
-	out
 }
 
 /// Implements [`InlineLayout::span_rects`].
@@ -1419,8 +1505,8 @@ impl Iterator for Fragments<'_> {
 
 #[cfg(test)]
 mod tests {
-	use super::same_but_boxes;
-	use crate::text::{BoxAlign, InlineItem, TextStyle};
+	use super::{same_but_boxes, segments, segments_update};
+	use crate::text::{self, BoxAlign, FontSystem, InlineItem, ParagraphStyle, TextStyle};
 
 	/// A text item of span `span` in the default style.
 	fn text(text: &str, span: u32) -> InlineItem {
@@ -1430,6 +1516,105 @@ mod tests {
 	/// A `width` px wide atomic box of span `span`.
 	fn boxed(width: f32, align: BoxAlign, span: u32) -> InlineItem {
 		InlineItem::Box { width, height: 10.0, baseline: 8.0, align, span }
+	}
+
+	#[test]
+	fn segments_update_matches_fresh_segments_and_reports_unchanged() {
+		let mut fonts = FontSystem::new();
+		let style = ParagraphStyle::default();
+		let lay = |fonts: &mut FontSystem, items: &[InlineItem], max_width: Option<f32>| {
+			text::layout(fonts, items, max_width, &style)
+		};
+
+		let empty = lay(&mut fonts, &[], Some(100.0));
+		let one_line = lay(
+			&mut fonts,
+			&[boxed(20.0, BoxAlign::Baseline, 1), boxed(20.0, BoxAlign::Baseline, 2)],
+			Some(100.0),
+		);
+		let two_lines = lay(
+			&mut fonts,
+			&[
+				boxed(30.0, BoxAlign::Baseline, 1),
+				boxed(30.0, BoxAlign::Baseline, 2),
+				boxed(30.0, BoxAlign::Baseline, 3),
+			],
+			Some(70.0),
+		);
+		let two_lines_mid_changed = lay(
+			&mut fonts,
+			&[
+				boxed(30.0, BoxAlign::Baseline, 1),
+				boxed(35.0, BoxAlign::Baseline, 2),
+				boxed(30.0, BoxAlign::Baseline, 3),
+			],
+			Some(70.0),
+		);
+		let two_lines_rebalanced = lay(
+			&mut fonts,
+			&[
+				boxed(45.0, BoxAlign::Baseline, 1),
+				boxed(30.0, BoxAlign::Baseline, 2),
+				boxed(30.0, BoxAlign::Baseline, 3),
+			],
+			Some(70.0),
+		);
+		let two_lines_shifted_boundary = lay(
+			&mut fonts,
+			&[
+				boxed(30.0, BoxAlign::Baseline, 1),
+				boxed(30.0, BoxAlign::Baseline, 2),
+				boxed(30.0, BoxAlign::Baseline, 3),
+			],
+			Some(40.0),
+		);
+		let three_lines = lay(
+			&mut fonts,
+			&[
+				boxed(30.0, BoxAlign::Baseline, 1),
+				boxed(30.0, BoxAlign::Baseline, 2),
+				boxed(30.0, BoxAlign::Baseline, 3),
+				boxed(30.0, BoxAlign::Baseline, 4),
+			],
+			Some(40.0),
+		);
+
+		assert_eq!(empty.lines.len(), 0);
+		assert_eq!(one_line.lines.len(), 1);
+		assert_eq!(two_lines.lines.len(), 2);
+		assert_eq!(two_lines_mid_changed.lines.len(), 2);
+		assert_eq!(two_lines_rebalanced.lines.len(), 2);
+		assert_eq!(two_lines_shifted_boundary.lines.len(), 3);
+		assert_eq!(three_lines.lines.len(), 4);
+
+		let cases: &[(&str, &text::Paragraph, &text::Paragraph)] = &[
+			("same two-line", &two_lines, &two_lines),
+			("same one-line", &one_line, &one_line),
+			("same zero-line", &empty, &empty),
+			("mid-line segment changed", &two_lines, &two_lines_mid_changed),
+			("same line count, fewer segs on line 0", &two_lines, &two_lines_rebalanced),
+			("same line count, more segs on line 0", &two_lines_rebalanced, &two_lines),
+			("fewer lines", &three_lines, &two_lines),
+			("more lines", &one_line, &two_lines),
+			("shifted line boundary", &two_lines, &two_lines_shifted_boundary),
+			("non-empty to zero lines", &two_lines, &empty),
+			("zero lines to non-empty", &empty, &one_line),
+		];
+
+		for &(name, old_para, new_para) in cases {
+			let (old_segs, old_lines) = segments(old_para);
+			let (expected_segs, expected_lines) = segments(new_para);
+			for check_same in [true, false] {
+				let mut out = old_segs.clone();
+				let mut lines = old_lines.clone();
+				let same = segments_update(new_para, &mut out, &mut lines, check_same);
+				let expected_same =
+					check_same && old_segs == expected_segs && old_lines == expected_lines;
+				assert_eq!(same, expected_same, "{name} (check_same={check_same}): same bool");
+				assert_eq!(out, expected_segs, "{name} (check_same={check_same}): segments");
+				assert_eq!(lines, expected_lines, "{name} (check_same={check_same}): lines");
+			}
+		}
 	}
 
 	#[test]
