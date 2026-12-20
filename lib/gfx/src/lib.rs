@@ -241,6 +241,11 @@ impl Default for GpuChoice {
 pub struct GpuOptions {
 	/// Which device draws.
 	pub choice:           GpuChoice,
+	/// Metal adapters that timed out. Unlike a suspect after an interrupted
+	/// launch (`GpuChoice::Auto::avoid`), these must not be tried again even
+	/// when there is no other adapter.
+	#[cfg(target_os = "macos")]
+	pub hung:             Vec<String>,
 	/// Drivers that crashed on earlier runs. With [`GpuChoice::Auto`] and
 	/// no API preference (`STENCIL_GPU_API` or [`Self::prefer`]), try these
 	/// only after all other adapters, including software.
@@ -580,6 +585,16 @@ async fn pick(desc: gpu::InstanceDesc, options: GpuOptions) -> Result<Picked, Er
 	let (mut adapters, without_gl) = {
 		let mut adapters = gpu::Adapter::list(desc).await;
 		adapters.retain(kept);
+		#[cfg(target_os = "macos")]
+		if !options.hung.is_empty() && !adapters.is_empty() {
+			adapters.retain(|adapter| !options.hung.contains(&adapter.info().name));
+			if adapters.is_empty() {
+				return Err(Error::Adapter(stencil_i18n::tr!(
+					"error.metal_stopped_responding",
+					gpu = options.hung.join(", ")
+				)));
+			}
+		}
 		(adapters, false)
 	};
 	let mut cpu_missing = false;
@@ -1075,7 +1090,7 @@ fn choose_metal(adapters: &[gpu::Adapter], choice: &GpuChoice) -> Option<usize> 
 	} else {
 		tracing::warn!(
 			adapter = preferred_name,
-			"no gpu but the one that hung before; drawing on it"
+			"no alternative to the gpu from the interrupted launch"
 		);
 	}
 	low_power
@@ -1698,6 +1713,26 @@ mod tests {
 			driver: String::new(),
 			low_power: false,
 			headless: false,
+		}
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn metal_refuses_confirmed_hangs_but_not_an_interrupted_launch() {
+		use super::{GpuOptions, gpu::Adapter, instance, pick};
+
+		let adapters: Vec<Adapter> = pollster::block_on(Adapter::list(instance()));
+		let names: Vec<_> = adapters.iter().map(|a| a.info().name.clone()).collect();
+		let choice = GpuChoice::Auto { avoid: names.clone() };
+		let options = GpuOptions { choice, ..GpuOptions::default() };
+		let picked = pollster::block_on(pick(instance(), options.clone())).unwrap();
+		assert!(names.contains(&picked.first.adapter.info().name));
+		for choice in [options.choice, GpuChoice::Integrated, GpuChoice::Discrete, GpuChoice::Cpu] {
+			let blocked = GpuOptions { choice, hung: names.clone(), ..GpuOptions::default() };
+			assert!(matches!(
+				pollster::block_on(pick(instance(), blocked)),
+				Err(super::Error::Adapter(reason)) if reason.contains(&names[0])
+			));
 		}
 	}
 

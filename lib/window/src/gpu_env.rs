@@ -39,8 +39,15 @@ impl std::error::Error for GpuEnvError {}
 ///
 /// [`GpuEnvError::Preference`] when `STENCIL_GPU` names no preference.
 pub fn gpu_options(app: GpuOptions) -> Result<GpuOptions, GpuEnvError> {
+	let preference = gpu_preference()?;
 	Ok(GpuOptions {
-		choice: gpu_preference()?.unwrap_or(app.choice),
+		#[cfg(target_os = "macos")]
+		hung: if preference.is_some() {
+			Vec::new()
+		} else {
+			app.hung
+		},
+		choice: preference.unwrap_or(app.choice),
 		split_frame_data: forced("STENCIL_GPU_SPLIT"),
 		..app
 	})

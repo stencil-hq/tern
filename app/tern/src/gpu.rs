@@ -3,7 +3,7 @@
 //!
 //! [`options`] runs as the window's device opens (`#[app(gpu_options)]`):
 //! the Renderer setting ([`Renderer`]) picks it, the OpenGL ES one
-//! ([`Settings::opengl`]) its API, and on Automatic, Tern draws
+//! ([`Settings::opengl`]) its API, and on macOS or Automatic, Tern draws
 //! without every GPU recorded as hung in the state directory ([`dir`];
 //! [`HungGpus`]), so a GPU whose driver hangs stays unused from the next
 //! start. Settings › Advanced › Rendering lists them and forgets them
@@ -28,13 +28,17 @@ pub fn options() -> GpuOptions {
 	#[cfg(windows)]
 	crate::view::app::register_shaders();
 	let saved = Settings::saved_gpu();
-	let dir = dir();
+	let state = dir();
+	// A Metal timeout can freeze the whole desktop. On macOS the hard
+	// exclusion below replaces Auto's best-effort avoidance, even for a
+	// saved renderer. A startup crash alone remains a hint.
+	let dir = state.as_deref().filter(|_| !cfg!(target_os = "macos"));
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	let recovery = crate::launch_guard::recovering().then(|| recovery_choice(dir.as_deref()));
+	let recovery = crate::launch_guard::recovering().then(|| recovery_choice(dir));
 	#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 	let recovery = None;
 	let (choice, prefer) = recovery.map_or_else(
-		|| (choice_in(saved.renderer, dir.as_deref()), saved.opengl.then_some(Api::OpenGlEs)),
+		|| (choice_in(saved.renderer, dir), saved.opengl.then_some(Api::OpenGlEs)),
 		|choice| (choice, None),
 	);
 	tracing::info!(?choice, ?prefer, "renderer");
@@ -55,7 +59,13 @@ pub fn options() -> GpuOptions {
 			tracing::info!(?set, "mesa rasterizes gl in software for the cpu renderer");
 		}
 	}
-	GpuOptions { choice, prefer, ..GpuOptions::default() }
+	GpuOptions {
+		choice,
+		prefer,
+		#[cfg(target_os = "macos")]
+		hung: HungGpus::recorded(state.as_deref()),
+		..GpuOptions::default()
+	}
 }
 
 /// The folder in the cache directory the compiled shaders are kept in, a

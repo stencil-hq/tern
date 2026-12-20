@@ -1708,6 +1708,11 @@ vi = "không có cấu hình EGL nào vẽ lên cửa sổ"
 zh-Hans = "没有可用于在窗口中绘制的 EGL 配置"
 zh-Hant = "沒有可用於在視窗中繪製的 EGL 配置"
 
+[error.metal_stopped_responding]
+en = "{gpu} stopped responding. Drawing stopped to prevent another freeze. After updating macOS, launch once with STENCIL_GPU=high-performance to retry."
+zh-Hans = "{gpu} 已停止响应。为防止再次卡死，已停止绘制。更新 macOS 后，可用 STENCIL_GPU=high-performance 启动一次以重试。"
+zh-Hant = "{gpu} 已停止回應。為避免再次凍結，已停止繪製。更新 macOS 後，可用 STENCIL_GPU=high-performance 啟動一次以重試。"
+
 [error.no_gpu_adapter]
 en = "no GPU adapter: {detail}"
 ar = "لا يوجد محوّل GPU: {detail}"

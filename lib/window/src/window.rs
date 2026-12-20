@@ -1779,7 +1779,17 @@ impl<D: Doc> DocWindow<D> {
 				"the gpu device is lost; the window stops drawing"
 			);
 			if let Some(gpu) = self.doc.gpu() {
-				gpu.lost(&self.gpu.info, reason.as_deref());
+				// Metal stops submitting immediately on a macOS timeout. No
+				// later drawn frame can deliver the normal hang notification.
+				let hangs = self.gpu.hangs();
+				if cfg!(target_os = "macos") && hangs != 0 {
+					if hangs > self.hangs {
+						self.hangs = hangs;
+						gpu.hung(&self.gpu.info, hangs);
+					}
+				} else {
+					gpu.lost(&self.gpu.info, reason.as_deref());
+				}
 			}
 		}
 		self.lost

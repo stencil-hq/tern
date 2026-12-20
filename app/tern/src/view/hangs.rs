@@ -1,7 +1,7 @@
 //! GPUs that stopped responding while the window drew
 //! ([`stencil_window::GpuPolicy::hung`]).
 //!
-//! On the Automatic renderer a hang records the adapter in the state
+//! On macOS or the Automatic renderer a hang records the adapter in the state
 //! directory ([`HungGpus`], [`crate::gpu`]), so the next start draws
 //! without it, and asks once per
 //! process whether to restart now in a native message box: AppKit draws it,
@@ -82,12 +82,12 @@ pub fn forget(app: &mut Tern) {
 /// The device `info` names hung on command buffers (`hangs` in this
 /// process so far).
 ///
-/// On the Automatic renderer, unless it is the CPU renderer, records it
-/// and asks once per process whether to restart without it.
+/// On macOS or the Automatic renderer, unless it is the CPU renderer, records
+/// it and asks once per process whether to restart without it.
 pub fn stopped(app: &mut Tern, info: &GpuInfo, hangs: u64) {
 	let renderer = app.session.settings.renderer;
 	tracing::warn!(gpu = %info, hangs, ?renderer, "the gpu stopped responding");
-	if renderer != Renderer::Auto || info.cpu {
+	if (renderer != Renderer::Auto && !cfg!(target_os = "macos")) || info.cpu {
 		return;
 	}
 	if app.hangs.gpus.record(info) {
@@ -198,6 +198,20 @@ mod tests {
 		assert!(hung(&app).is_empty());
 	}
 
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_metal_timeout_is_recorded_even_for_a_saved_renderer() {
+		for renderer in [Renderer::Integrated, Renderer::Gpu] {
+			let tmp = tempfile::tempdir().unwrap();
+			let settings = Settings { renderer, ..Settings::default() };
+			let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+			attach_in(&mut app, Some(tmp.path().to_owned()));
+			app.hung(&gpu("AMD Radeon R9 M390", false), 1);
+			assert_eq!(HungGpus::open(Some(tmp.path().to_owned())).names(), ["AMD Radeon R9 M390"]);
+		}
+	}
+
+	#[cfg(not(target_os = "macos"))]
 	#[test]
 	fn a_chosen_renderer_records_nothing() {
 		let tmp = tempfile::tempdir().unwrap();

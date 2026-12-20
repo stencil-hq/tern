@@ -108,7 +108,11 @@ pub(super) fn commit(
 	shared: &Arc<Shared>,
 	buffer: &ProtocolObject<dyn MTLCommandBuffer>,
 	done: Done,
-) {
+) -> Result<(), crate::gpu::Error> {
+	if let Err(error) = shared.check_device() {
+		shared.release_command_buffer();
+		return Err(error);
+	}
 	for stamp in &done.stamps {
 		stamp.submitted();
 	}
@@ -148,6 +152,7 @@ pub(super) fn commit(
 	unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&handler)) };
 	COMMITTED.fetch_add(1, Ordering::Relaxed);
 	buffer.commit();
+	Ok(())
 }
 
 /// A command buffer's error as `domain code: description`, followed by the

@@ -22,7 +22,7 @@
 //!   changed. Vertex buffers take the table's last slots.
 //! - **Failures** are read from each command buffer's completion status:
 //!   counted ([`Device::failures`], [`Device::hangs`]), raised as faults, and a
-//!   removed GPU marks the device lost.
+//!   removed GPU or macOS watchdog timeout stops all lanes on the device.
 //! - **Readback** copies into shared memory and waits for the copy; the device
 //!   keeps the largest staging buffer of at most 16 MiB for the next readback
 //!   that fits.

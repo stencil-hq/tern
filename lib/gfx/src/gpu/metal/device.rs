@@ -5,8 +5,8 @@ use std::{
 	collections::VecDeque,
 	fmt,
 	sync::{
-		Arc,
-		atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+		Arc, OnceLock,
+		atomic::{AtomicU64, AtomicUsize, Ordering},
 	},
 };
 
@@ -101,8 +101,7 @@ pub(super) struct Hardware {
 	pub(super) faults:       Arc<Faults>,
 	failures:                AtomicU64,
 	hangs:                   AtomicU64,
-	lost:                    AtomicBool,
-	lost_reason:             Mutex<Option<String>>,
+	lost_reason:             OnceLock<String>,
 	/// Depth states by [`pipeline::depth_index`].
 	pub(super) depth_states: [Retained<ProtocolObject<dyn MTLDepthStencilState>>; 4],
 	/// The counter set for pass timestamps, where passes sample at their
@@ -435,8 +434,7 @@ impl Device {
 				faults,
 				failures: AtomicU64::new(0),
 				hangs: AtomicU64::new(0),
-				lost: AtomicBool::new(false),
-				lost_reason: Mutex::new(None),
+				lost_reason: OnceLock::new(),
 				depth_states,
 				timestamps,
 				tick_ns,
@@ -473,8 +471,10 @@ impl Shared {
 		let _busy = self.quiet.busy();
 		let _order = self.upload_order.lock();
 		let batch = self.uploads.lock().take();
-		if let Some((buffer, staged)) = batch {
-			done::commit(self, &buffer, Done { staged, ..Done::default() });
+		if let Some((buffer, staged)) = batch
+			&& let Err(error) = done::commit(self, &buffer, Done { staged, ..Done::default() })
+		{
+			self.faults.raise(error);
 		}
 	}
 
@@ -489,21 +489,37 @@ impl Shared {
 		let metal = error
 			.as_ref()
 			.is_some_and(|error| &*error.domain() == domain);
-		if metal && HANG_CODES.contains(&code) {
-			self.hangs.fetch_add(1, Ordering::Relaxed);
-		}
 		let label = buffer.label().map_or_default(|label| label.to_string());
 		let message =
 			format!("Metal command buffer \"{label}\" failed: {}", done::Described(error.as_deref()));
-		if metal && code == DEVICE_REMOVED {
-			*self.lost_reason.lock() = Some(message.clone());
-			self.lost.store(true, Ordering::Relaxed);
+		if metal {
+			self.record_failure(code, &message);
 		}
 		self.faults.raise(if metal && code == OUT_OF_MEMORY {
 			Error::OutOfMemory(message)
 		} else {
 			Error::Gpu(message)
 		});
+	}
+
+	/// A macOS watchdog reset can also take down WindowServer. Stop all
+	/// lanes on this device instead of waiting for access to be revoked.
+	fn record_failure(&self, code: isize, message: &str) {
+		let hung = HANG_CODES.contains(&code);
+		if hung {
+			self.hangs.fetch_add(1, Ordering::Relaxed);
+		}
+		if code == DEVICE_REMOVED || (cfg!(target_os = "macos") && hung) {
+			self.lost_reason.get_or_init(|| message.to_owned());
+		}
+	}
+
+	/// A previously encoded buffer may outlive the device's last good frame.
+	pub(super) fn check_device(&self) -> Result<(), Error> {
+		if let Some(reason) = self.lost_reason.get() {
+			return Err(Error::Gpu(reason.clone()));
+		}
+		Ok(())
 	}
 
 	/// A new command buffer of the queue, which counts against
@@ -606,7 +622,7 @@ impl Shared {
 			);
 		}
 		blit.endEncoding();
-		done::commit(self, &buffer, Done::default());
+		done::commit(self, &buffer, Done::default())?;
 		buffer.waitUntilCompleted();
 		if buffer.status() != MTLCommandBufferStatus::Completed {
 			return Err(Error::Gpu(
@@ -755,7 +771,7 @@ impl backend::Device<Metal> for Device {
 						Some(order)
 					},
 					(Some((buffer, staged)), _) => {
-						done::commit(shared, &buffer, Done { staged, ..Done::default() });
+						done::commit(shared, &buffer, Done { staged, ..Done::default() })?;
 						None
 					},
 					(None, _) => None,
@@ -771,7 +787,7 @@ impl backend::Device<Metal> for Device {
 						head.append_deferred(next);
 					} else {
 						if let Some((buffer, done)) = head.finish() {
-							done::commit(shared, &buffer, done);
+							done::commit(shared, &buffer, done)?;
 						}
 						upload_order.take();
 						head = next;
@@ -783,7 +799,7 @@ impl backend::Device<Metal> for Device {
 			};
 			let Some(drawable) = present else {
 				if let Some((buffer, done)) = last {
-					done::commit(shared, &buffer, done);
+					done::commit(shared, &buffer, done)?;
 				}
 				return Ok(());
 			};
@@ -792,7 +808,7 @@ impl backend::Device<Metal> for Device {
 				None => (shared.command_buffer()?, Done::default()),
 			};
 			let transaction = drawable.prepare_present(&buffer, &mut done);
-			done::commit(shared, &buffer, done);
+			done::commit(shared, &buffer, done)?;
 			drop(upload_order);
 			if let Some(drawable) = transaction {
 				// Join the window's transaction on the thread committing it,
@@ -850,11 +866,11 @@ impl backend::Device<Metal> for Device {
 	}
 
 	fn lost(&self) -> bool {
-		self.shared.lost.load(Ordering::Relaxed)
+		self.shared.lost_reason.get().is_some()
 	}
 
 	fn lost_reason(&self) -> Option<String> {
-		self.shared.lost_reason.lock().clone()
+		self.shared.lost_reason.get().cloned()
 	}
 
 	fn hangs(&self) -> u64 {
@@ -902,6 +918,30 @@ mod tests {
 		faults::Faults,
 		types::{BufferDesc, BufferUses, Format, TextureDesc, TextureWrite, Uses},
 	};
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_timeout_stops_already_encoded_metal_work() {
+		autoreleasepool(|_| {
+			let raw = MTLCreateSystemDefaultDevice().expect("a Metal device");
+			let device = Device::open(&raw, Arc::new(Faults::default())).unwrap();
+			let shared = device.shared();
+			let buffer = shared.command_buffer().unwrap();
+			shared.record_failure(super::OUT_OF_MEMORY, "out of memory");
+			assert!(!device.lost());
+			shared.record_failure(2, "timeout");
+			assert!(device.lost());
+			assert_eq!(device.hangs(), 1);
+			shared.record_failure(4, "access revoked");
+			assert_eq!(device.lost_reason().as_deref(), Some("timeout"));
+			assert_eq!(
+				super::done::commit(shared, &buffer, super::Done::default()),
+				Err(super::Error::Gpu("timeout".into()))
+			);
+			assert_eq!(device.committed(), 0);
+			assert_eq!(shared.outstanding.load(super::Ordering::Relaxed), 0);
+		});
+	}
 
 	/// The address and length of the staging buffer `device` keeps.
 	fn kept(device: &Device) -> Option<(usize, usize)> {

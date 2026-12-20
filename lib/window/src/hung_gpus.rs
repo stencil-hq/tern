@@ -34,14 +34,20 @@ pub struct HungGpus {
 impl HungGpus {
 	/// The record in `dir`; `None` keeps it in memory only.
 	pub fn open(dir: Option<PathBuf>) -> Self {
-		let hung = dir.as_deref().map_or_default(read);
+		let hung = Self::recorded(dir.as_deref());
 		Self { dir, hung }
 	}
 
 	/// The device to open on automatic: the system's pick without the GPUs
 	/// recorded in `dir`.
 	pub fn auto(dir: Option<&Path>) -> GpuChoice {
-		GpuChoice::Auto { avoid: dir.map_or_default(read) }
+		GpuChoice::Auto { avoid: Self::recorded(dir) }
+	}
+
+	/// Adapter names recorded after a hang, excluding suspected startup
+	/// failures.
+	pub fn recorded(dir: Option<&Path>) -> Vec<String> {
+		dir.map_or_default(read)
 	}
 
 	/// The adapter names recorded as hung, oldest first.
