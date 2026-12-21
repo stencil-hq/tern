@@ -646,7 +646,9 @@ end)
 	let id = welcome.ids + 1;
 	let script = r"printf '\033]133;C;cmdline=false\007'; printf '\033]133;D;1\007'; sleep 30";
 	let _hooked = client.spawn(pane(id, "/bin/sh", &["-c", script]), mirror_config(&welcome));
-	let kv = d.config.path().join("plugin-data/hello/kv.json");
+	// Plugin data is this machine's own, in its part of the state folder.
+	let state = stencil_os::machine::own(stencil_os::user::Env::current(), d.config.path());
+	let kv = state.join("plugin-data/hello/kv.json");
 	let last = eventually("the command_finished hook's record", || {
 		let stored: Value = serde_json::from_str(&std::fs::read_to_string(&kv).ok()?).ok()?;
 		stored.get("last").cloned()

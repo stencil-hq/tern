@@ -1068,7 +1068,9 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 	} else {
 		None
 	};
-	let Some(state) = serve::state_dir(args.user, args.state.as_deref()) else {
+	// The directory the service file names is the same on every machine
+	// sharing the home; each keeps its key in its own part.
+	let Some(state) = serve::told_state_dir(args.user, args.state.as_deref()) else {
 		return fail("no config directory for the host key; pass --state-dir DIR");
 	};
 	if !state.is_absolute() {
@@ -1151,7 +1153,7 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 			Err(error) => return fail(&format!("{}: {error}", path.display())),
 		}
 	}
-	if let Err(why) = show_host_key(&under(&prefix, &state)) {
+	if let Err(why) = show_host_key(&serve::own_state_dir(args.user, &under(&prefix, &state))) {
 		return fail(&why);
 	}
 	if !env.is_empty() {
@@ -1444,7 +1446,7 @@ pub(super) fn enable_user() -> Result<(), String> {
 	let account = Account::current().ok_or_else(|| {
 		stencil_i18n::tr!("daemon.remote_install.user_has_no_password_database_entry")
 	})?;
-	let state = serve::state_dir(true, None)
+	let state = serve::told_state_dir(true, None)
 		.ok_or_else(|| stencil_i18n::tr!("daemon.remote_install.no_config_directory_host_key"))?;
 	let env = proxy_env();
 	let service = Service {
@@ -1469,7 +1471,7 @@ pub(super) fn enable_user() -> Result<(), String> {
 			Err(error) => return Err(format!("{}: {error}", file.path.display())),
 		}
 	}
-	NodeKey::load_or_create(&state, HOST_KEYS).map_err(|e| {
+	NodeKey::load_or_create(&serve::own_state_dir(true, &state), HOST_KEYS).map_err(|e| {
 		stencil_i18n::tr!("daemon.remote_install.host_key", e = stencil_i18n::Arg::display(&e),)
 	})?;
 	start_user(&account)

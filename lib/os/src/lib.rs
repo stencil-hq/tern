@@ -1,7 +1,8 @@
 //! OS primitives with no windowing host attached: other [`mod@process`]es
 //! (signals, exits, sessions) and child processes' pipes, owner-only files,
 //! unfollowed opens and symlinks ([`fs`]), the [`user`]'s ids, account,
-//! name, host and directories, the Windows [`console`] of a GUI-subsystem
+//! name, host and directories, this [`machine`] among the ones sharing a
+//! home, the Windows [`console`] of a GUI-subsystem
 //! program, Windows user SIDs ([`sid`], which [`fs`] needs), the user's
 //! [`trash`], the heap's free [`memory`], async I/O in a `stencil-thread`
 //! quality of service class (a shared tokio runtime per class, [`io`], with
@@ -39,6 +40,7 @@ pub mod fs;
 pub mod hangup;
 /// Translations for OS, file and trash errors and permission warnings.
 pub mod i18n;
+pub mod machine;
 pub mod memory;
 #[cfg(native)]
 pub mod net;

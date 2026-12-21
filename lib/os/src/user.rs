@@ -23,6 +23,8 @@ use std::{
 	os::fd::{AsFd, AsRawFd as _},
 };
 
+use crate::machine;
+
 /// Environment variables directories are resolved from.
 #[derive(Clone, Copy)]
 pub struct Env<'a> {
@@ -42,14 +44,15 @@ struct Base {
 	xdg_default: &'static str,
 }
 
-/// Settings: roam with the user on Windows.
+/// Settings: roam with the user on Windows, and reach every machine sharing
+/// a home.
 const CONFIG: Base = Base {
 	library:     "Application Support",
 	windows:     "APPDATA",
 	xdg:         "XDG_CONFIG_HOME",
 	xdg_default: ".config",
 };
-/// Caches: disposable, never roam.
+/// Caches: disposable, never roam; each machine sharing a home has its own.
 const CACHE: Base = Base {
 	library:     "Caches",
 	windows:     "LOCALAPPDATA",
@@ -57,7 +60,7 @@ const CACHE: Base = Base {
 	xdg_default: ".cache",
 };
 /// State that outlives a run but stays on this machine (journals, session
-/// snapshots).
+/// snapshots); each machine sharing a home has its own.
 const STATE: Base = Base {
 	library:     "Application Support",
 	windows:     "LOCALAPPDATA",
@@ -104,26 +107,38 @@ impl<'a> Env<'a> {
 	/// Where `app` keeps caches: `~/Library/Caches/<app>` on Apple systems,
 	/// `%LOCALAPPDATA%\<app>` on Windows, else
 	/// `$XDG_CACHE_HOME/<app lowercased>` (`~/.cache/example`).
+	///
+	/// This machine's own ([`Env::state_dir`]).
 	pub fn cache_dir(self, app: &str) -> Option<PathBuf> {
-		self.app_dir(&CACHE, app)
+		self
+			.app_dir(&CACHE, app)
+			.map(|dir| machine::own(self, &dir))
 	}
 
 	/// Where `app` keeps state that stays on this machine:
 	/// `~/Library/Application Support/<app>` on Apple systems,
 	/// `%LOCALAPPDATA%\<app>` on Windows, else
 	/// `$XDG_STATE_HOME/<app lowercased>` (`~/.local/state/example`).
+	///
+	/// On Linux and macOS, where machines may share a home (a network
+	/// volume), each machine works in `machines/<name>` inside it
+	/// ([`machine::own`]).
 	pub fn state_dir(self, app: &str) -> Option<PathBuf> {
-		self.app_dir(&STATE, app)
+		self
+			.app_dir(&STATE, app)
+			.map(|dir| machine::own(self, &dir))
 	}
 
 	/// Where `app` writes its logs: `~/Library/Logs/<app>` on Apple systems
 	/// (where Console.app looks), `%LOCALAPPDATA%\<app>\Logs` on Windows, else
 	/// `$XDG_STATE_HOME/<app lowercased>/logs` (`~/.local/state/example/logs`).
+	///
+	/// This machine's own ([`Env::state_dir`]).
 	pub fn log_dir(self, app: &str) -> Option<PathBuf> {
 		if cfg!(any(target_os = "macos", target_os = "ios")) {
 			return self
 				.home()
-				.map(|home| home.join("Library").join("Logs").join(app));
+				.map(|home| machine::own(self, &home.join("Library").join("Logs").join(app)));
 		}
 		self
 			.state_dir(app)
@@ -590,7 +605,8 @@ mod tests {
 
 	#[test]
 	fn app_dirs_follow_the_system() {
-		let var = env(&[("HOME", "/home/u"), ("USERPROFILE", r"C:\Users\u")]);
+		let var =
+			env(&[("HOME", "/home/u"), ("USERPROFILE", r"C:\Users\u"), ("STENCIL_MACHINE", "m")]);
 		let env = Env::new(&var);
 		let dirs = [
 			env.config_dir("Example"),
@@ -605,16 +621,16 @@ mod tests {
 		} else if cfg!(any(target_os = "macos", target_os = "ios")) {
 			[
 				"/home/u/Library/Application Support/Example",
-				"/home/u/Library/Caches/Example",
-				"/home/u/Library/Application Support/Example",
-				"/home/u/Library/Logs/Example",
+				"/home/u/Library/Caches/Example/machines/m",
+				"/home/u/Library/Application Support/Example/machines/m",
+				"/home/u/Library/Logs/Example/machines/m",
 			]
 		} else {
 			[
 				"/home/u/.config/example",
-				"/home/u/.cache/example",
-				"/home/u/.local/state/example",
-				"/home/u/.local/state/example/logs",
+				"/home/u/.cache/example/machines/m",
+				"/home/u/.local/state/example/machines/m",
+				"/home/u/.local/state/example/machines/m/logs",
 			]
 		};
 		assert_eq!(dirs, expected.map(|dir| Some(PathBuf::from(dir))));
@@ -631,11 +647,18 @@ mod tests {
 			("XDG_CACHE_HOME", "relative"),
 			("XDG_STATE_HOME", ""),
 			("XDG_RUNTIME_DIR", "/run/user/501"),
+			("STENCIL_MACHINE", "m"),
 		]);
 		let env = Env::new(&var);
 		assert_eq!(env.config_dir("Example"), Some(PathBuf::from("/cfg/example")));
-		assert_eq!(env.cache_dir("Example"), Some(PathBuf::from("/home/u/.cache/example")));
-		assert_eq!(env.state_dir("Example"), Some(PathBuf::from("/home/u/.local/state/example")));
+		assert_eq!(
+			env.cache_dir("Example"),
+			Some(PathBuf::from("/home/u/.cache/example/machines/m"))
+		);
+		assert_eq!(
+			env.state_dir("Example"),
+			Some(PathBuf::from("/home/u/.local/state/example/machines/m"))
+		);
 		assert_eq!(env.runtime_dir("Example"), Some(PathBuf::from("/run/user/501/example")));
 	}
 

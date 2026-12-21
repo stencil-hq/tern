@@ -49,7 +49,7 @@ use stencil_net::{
 };
 #[cfg(unix)]
 use stencil_net::{policy, proof};
-use stencil_os::user::Account;
+use stencil_os::user::{Account, Env};
 #[cfg(unix)]
 use stencil_sshkey::PublicKey;
 use stencil_trace::{errln, outln};
@@ -206,12 +206,32 @@ pub(super) const SYSTEM_STATE_DIR: &str = "/etc/tern";
 
 /// Where the service keeps its state: the host key (`host_key`,
 /// `host_cert.der`) and, in system mode, the policy
-/// ([`policy::POLICY_FILE`](stencil_net::policy::POLICY_FILE)). `flag`
+/// ([`policy::POLICY_FILE`](stencil_net::policy::POLICY_FILE)): this
+/// machine's part ([`own_state_dir`]) of the directory the service is told
+/// ([`told_state_dir`]).
+pub(super) fn state_dir(user: bool, flag: Option<&Path>) -> Option<PathBuf> {
+	told_state_dir(user, flag).map(|dir| own_state_dir(user, &dir))
+}
+
+/// This machine's part of the state directory `told`: for a `user`'s
+/// service, whose home other machines may share, as
+/// [`stencil_os::machine::own`] gives it, so each machine answers as a host
+/// of its own; the system service's directory (`/etc/tern`) as it is.
+pub(super) fn own_state_dir(user: bool, told: &Path) -> PathBuf {
+	if user {
+		stencil_os::machine::own(Env::current(), told)
+	} else {
+		told.to_path_buf()
+	}
+}
+
+/// The state directory a service is told (what an installed one's
+/// `--state-dir` names, the same on every machine sharing a home): `flag`
 /// (`--state-dir`), else
 /// `$TERN_REMOTE_DIR`, else [`SYSTEM_STATE_DIR`] for the system service
 /// and Tern's config directory for a `user`'s (on Windows every service
 /// is a user's); `None` when the user has none.
-pub(super) fn state_dir(user: bool, flag: Option<&Path>) -> Option<PathBuf> {
+pub(super) fn told_state_dir(user: bool, flag: Option<&Path>) -> Option<PathBuf> {
 	let system = cfg!(unix) && !user;
 	flag
 		.map(Path::to_path_buf)

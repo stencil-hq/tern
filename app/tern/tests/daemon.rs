@@ -779,6 +779,64 @@ fn a_window_rides_out_a_daemon_crash_and_reattaches_to_its_restored_panes() {
 	wait_for(&mut term, "the fresh shell", |t| t.contains("rejoined-42"));
 }
 
+/// Starts machine `machine`'s own daemon on the shared `home`: its settings
+/// in `home/c`, no runtime directory, so it listens in its part of that
+/// folder and keeps its state there, not beside the socket.
+fn machine_daemon(home: &Path, machine: &str) -> Daemon {
+	let socket = home.join("c/machines").join(machine).join("daemon.sock");
+	let child = Command::new(checkout::tern())
+		.args(["daemon", "--socket"])
+		.arg(&socket)
+		.env("HOME", home)
+		.env("TERN_CONFIG_DIR", home.join("c"))
+		.env("STENCIL_MACHINE", machine)
+		.env_remove("XDG_RUNTIME_DIR")
+		.env_remove("XDG_STATE_HOME")
+		.env_remove("XDG_CACHE_HOME")
+		.env_remove("TERN_DAEMON_SOCKET")
+		.spawn()
+		.expect("the daemon starts");
+	Daemon { child, socket }
+}
+
+/// Publishes a structure with one space named `space` to the daemon on
+/// `socket` and waits until it has saved it beside the socket.
+fn publish_space(socket: &Path, space: &str) {
+	let (client, _) = connect(socket);
+	client.publish(format!(r#"{{"spaces":[{{"id":1,"name":"{space}"}}],"panes":[]}}"#));
+	let state = socket.with_file_name("daemon.state");
+	eventually("the saved structure", || {
+		std::fs::read(&state)
+			.ok()
+			.filter(|bytes| String::from_utf8_lossy(bytes).contains(space))
+	});
+}
+
+/// The name of the space in the structure the daemon on `socket` kept.
+fn kept_space(socket: &Path) -> Option<String> {
+	let (_client, welcome) = connect(socket);
+	let json: serde_json::Value = serde_json::from_str(&welcome.layout?).expect("JSON");
+	json["spaces"][0]["name"].as_str().map(str::to_owned)
+}
+
+#[test]
+fn machines_sharing_a_home_keep_sessions_of_their_own() {
+	// Declared first: removed once the daemons below have ended.
+	let tmp = tempfile::tempdir().expect("the home");
+	let home = tmp.path().canonicalize().expect("real path");
+
+	let (a, b) = (machine_daemon(&home, "a"), machine_daemon(&home, "b"));
+	publish_space(&a.socket, "a-work");
+	assert_eq!(kept_space(&b.socket), None, "another machine's sessions are not this one's");
+	publish_space(&b.socket, "b-work");
+
+	// Each comes back with its own.
+	drop((a, b));
+	let (a, b) = (machine_daemon(&home, "a"), machine_daemon(&home, "b"));
+	assert_eq!(kept_space(&a.socket).as_deref(), Some("a-work"));
+	assert_eq!(kept_space(&b.socket).as_deref(), Some("b-work"));
+}
+
 /// A stand-in login shell, `sh` in a directory of its own: its first run
 /// prints a prompt between shell-integration marks and plays `first` as
 /// though typed there; a run after that (the daemon restoring it) prints

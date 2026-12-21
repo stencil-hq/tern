@@ -1026,6 +1026,30 @@ fn commands_are_lensed_in_a_pane_a_window_took_from_the_host_as_in_one_it_starte
 	theirs.detach();
 }
 
+#[test]
+fn machines_sharing_a_home_answer_as_hosts_of_their_own() {
+	let (_scratch, dir) = scratch();
+	authorize(&dir, &[]);
+	// Everything the services keep lies in the scratch directory.
+	let home = dir.join("home");
+	std::fs::create_dir_all(&home).expect("home");
+	let home = home.to_str().expect("a UTF-8 path");
+	let on = |machine: &'static str| {
+		let env = [
+			("HOME", home),
+			("XDG_STATE_HOME", home),
+			("XDG_CACHE_HOME", home),
+			("STENCIL_MACHINE", machine),
+		];
+		serve_env(&dir, 0, &["--relay", "none"], &env)
+			.endpoint_id
+			.clone()
+	};
+	let first = on("a");
+	assert_ne!(on("b"), first, "each machine is a host of its own");
+	assert_eq!(on("a"), first, "and stays that host");
+}
+
 /// A service whose account's home is `dir/home` (made here), for a window's
 /// fresh session there to start in.
 fn serve_home(dir: &Path) -> (Server, PathBuf) {

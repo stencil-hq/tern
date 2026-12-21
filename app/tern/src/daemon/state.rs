@@ -1108,13 +1108,7 @@ pub(super) fn restartable(line: &str) -> bool {
 /// where a pipe has no directory, `<pipe name>.state` in the state
 /// directory).
 pub(super) fn path(socket: &Path) -> Option<PathBuf> {
-	let unset = |key: &str| {
-		(key != super::SOCKET_ENV)
-			.then(|| std::env::var_os(key))
-			.flatten()
-	};
-	let own = super::socket_path_in(Env::new(&unset));
-	if own.as_deref() == Some(socket) {
+	if super::default_socket_in(Env::current()).as_deref() == Some(socket) {
 		return state_dir().map(|dir| dir.join(FILE));
 	}
 	if cfg!(windows) {
@@ -1130,12 +1124,13 @@ pub(super) fn path(socket: &Path) -> Option<PathBuf> {
 ///
 /// The settings directory when
 /// `$TERN_CONFIG_DIR` relocates it, else the platform's state directory
-/// for Tern ([`Env::state_dir`]; it stays on this machine, unlike roaming
-/// settings on Windows).
+/// for Tern ([`Env::state_dir`]). Either way it is this machine's own,
+/// unlike settings, which roam on Windows and reach every machine sharing a
+/// home ([`stencil_os::machine::own`]).
 pub fn state_dir() -> Option<PathBuf> {
 	let env = Env::current();
 	if env.path(crate::settings::CONFIG_DIR_ENV).is_some() {
-		return crate::settings::config_dir_in(env);
+		return crate::settings::config_dir_in(env).map(|dir| stencil_os::machine::own(env, &dir));
 	}
 	env.state_dir("Tern")
 }

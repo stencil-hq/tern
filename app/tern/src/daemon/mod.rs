@@ -840,7 +840,9 @@ pub const LOGIN: Agent = Agent::login("login", &["daemon", "--login"]);
 /// Where the daemon listens.
 ///
 /// `$TERN_DAEMON_SOCKET`, else `daemon.sock` in `$XDG_RUNTIME_DIR/tern` when
-/// set, else in the settings directory. On Windows the pipe
+/// set, else in this machine's part of the settings directory
+/// ([`stencil_os::machine::own`]: `machines/<name>` in it on Linux and
+/// macOS). On Windows the pipe
 /// `\\.\pipe\tern-%USERNAME%`, and `…-admin` for an elevated process (Run as
 /// administrator), whose daemon's programs run elevated too and which keeps
 /// its state apart (`tern-%USERNAME%-admin.state`); the two never attach to
@@ -860,16 +862,19 @@ pub fn socket_path() -> Option<PathBuf> {
 /// [`socket_path`] for `env`: the network service finds a user's daemon
 /// from that user's login environment.
 pub fn socket_path_in(env: Env<'_>) -> Option<PathBuf> {
-	if let Some(path) = env.path(SOCKET_ENV) {
-		return Some(path);
-	}
+	env.path(SOCKET_ENV).or_else(|| default_socket_in(env))
+}
+
+/// Where the user's own daemon listens in `env`: [`socket_path_in`] without
+/// `$TERN_DAEMON_SOCKET`, which names another daemon's socket.
+pub fn default_socket_in(env: Env<'_>) -> Option<PathBuf> {
 	if cfg!(windows) {
 		let user = env.var("USERNAME")?;
 		return Some(PathBuf::from(format!(r"\\.\pipe\tern-{}", user.display())));
 	}
-	let dir = env
-		.runtime_dir("Tern")
-		.or_else(|| crate::settings::config_dir_in(env))?;
+	let dir = env.runtime_dir("Tern").or_else(|| {
+		crate::settings::config_dir_in(env).map(|dir| stencil_os::machine::own(env, &dir))
+	})?;
 	Some(dir.join("daemon.sock"))
 }
 

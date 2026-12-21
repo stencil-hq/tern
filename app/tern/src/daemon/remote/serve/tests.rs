@@ -196,7 +196,10 @@ fn the_system_state_must_be_roots_alone_and_a_given_directory_wins() {
 	}
 	let dir = Path::new("/home/me/tern");
 	assert_eq!(state_dir(false, Some(dir)).as_deref(), Some(dir));
-	assert_eq!(state_dir(true, Some(dir)).as_deref(), Some(dir));
+	// A user's home may reach other machines: each keeps its key apart.
+	let own = stencil_os::machine::own(Env::current(), dir);
+	assert_eq!(state_dir(true, Some(dir)), Some(own));
+	assert_eq!(told_state_dir(true, Some(dir)).as_deref(), Some(dir));
 	let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
 	let parsed = parse(&args(&["--state-dir", "/home/me/tern"])).expect("parses");
 	assert_eq!(parsed.state_dir.as_deref(), Some(dir));

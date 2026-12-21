@@ -13,6 +13,14 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- On Linux and macOS, Tern keeps saved sessions, plugin data, recordings, caches and logs apart for each machine, so after updating it starts without the earlier ones and `tern remote serve --user` answers with a new host key
+
+### Fixed
+
+- Machines sharing one home folder (such as a cluster's NFS home) restored and overwrote each other's sessions, mixed their logs and caches, and answered as the same remote host
+
 ## 1.0.1
 
 ### Breaking Changes
