@@ -332,18 +332,40 @@ pub(crate) fn resolve_server(
 	workspace_root: &Path,
 	config: &LspConfig,
 	path: &std::ffi::OsStr,
+	home: Option<&Path>,
 	zed: &[PathBuf],
 ) -> Result<ResolvedServer, String> {
 	let path = std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
 		.map_err(|err| format!("Invalid host PATH: {err}"))?;
 	let locate = |program: &str| {
-		if (program.contains('/') || (cfg!(windows) && program.contains('\\')))
-			&& !Path::new(program).is_absolute()
+		let missing = || format!("Executable `{program}` not found on the host.");
+		let file = Path::new(program);
+		if let Some(rest) = program
+			.strip_prefix('~')
+			.and_then(|s| s.strip_prefix(std::path::is_separator))
+		{
+			let rest = Path::new(rest);
+			// Windows reparses the suffix when joining it. A drive prefix
+			// (even drive-relative) or a root would replace the host home.
+			if rest.has_root()
+				|| matches!(rest.components().next(), Some(std::path::Component::Prefix(_)))
+			{
+				return Err(format!(
+					"Expected a path relative to the host home after `~/` in `{program}`."
+				));
+			}
+			let home =
+				home.ok_or_else(|| format!("No home directory on the host for `{program}`."))?;
+			let binary = home.join(rest);
+			return (binary.is_absolute() && stencil_os::path::executable(&binary))
+				.then_some(binary)
+				.ok_or_else(missing);
+		}
+		if (program.contains('/') || (cfg!(windows) && program.contains('\\'))) && !file.is_absolute()
 		{
 			return Err(format!("Use an absolute host path for `{program}`."));
 		}
-		stencil_os::path::which(program, &path, None)
-			.ok_or_else(|| format!("Executable `{program}` not found on the host."))
+		stencil_os::path::which(program, &path, None).ok_or_else(missing)
 	};
 	let ov = config.servers.get(lang);
 	if let Some(program) = command(ov) {
@@ -415,9 +437,11 @@ pub(crate) fn resolve_server(
 /// The folders where an installed Zed keeps the language servers it downloads
 /// for itself, from the host's environment `var`; only those that exist.
 #[cfg(native)]
-pub(crate) fn zed_languages(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+pub(crate) fn zed_languages(
+	home: Option<&Path>,
+	var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
 	let dir = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-	let home = dir("HOME");
 	let mut data = Vec::new();
 	if cfg!(target_os = "macos") {
 		data.extend(home.map(|h| h.join("Library/Application Support/Zed")));
@@ -426,7 +450,7 @@ pub(crate) fn zed_languages(var: impl Fn(&str) -> Option<std::ffi::OsString>) ->
 	} else {
 		data.extend(
 			dir("XDG_DATA_HOME")
-				.or_else(|| home.as_ref().map(|h| h.join(".local/share")))
+				.or_else(|| home.map(|h| h.join(".local/share")))
 				.map(|d| d.join("zed")),
 		);
 		// The Flatpak build keeps its own data folder.
@@ -574,9 +598,41 @@ mod tests {
 			args: Some(vec!["--stdio".to_owned()]),
 			..ServerOverride::default()
 		});
-		let resolved = resolve_server("rust", Path::new("/tmp"), &cfg, "".as_ref(), &[]).unwrap();
+		let resolved =
+			resolve_server("rust", Path::new("/tmp"), &cfg, "".as_ref(), None, &[]).unwrap();
 		assert_eq!(resolved.command, exe);
 		assert_eq!(resolved.args, vec!["--stdio"]);
+	}
+
+	#[cfg(native)]
+	#[test]
+	fn server_overrides_expand_only_a_leading_home_component() {
+		let exe = std::env::current_exe().unwrap();
+		let home = exe.parent().unwrap();
+		let name = exe.file_name().unwrap().to_str().unwrap();
+		let resolve = |program: &str, home: Option<&Path>| {
+			let mut cfg = LspConfig { enabled: true, ..LspConfig::default() };
+			cfg.servers
+				.insert("rust-analyzer".to_owned(), ServerOverride {
+					command: Some(program.to_owned()),
+					args: Some(vec!["~/literal".to_owned()]),
+					..ServerOverride::default()
+				});
+			resolve_server("rust", Path::new("."), &cfg, "".as_ref(), home, &[])
+		};
+		let program = format!("~/{name}");
+		let resolved = resolve(&program, Some(home)).unwrap();
+		assert_eq!(resolved.command, exe);
+		assert_eq!(resolved.args, ["~/literal"]);
+		assert!(resolve(&program, None).is_err());
+		for prefix in [".", "~other", "$HOME"] {
+			assert!(resolve(&format!("{prefix}/{name}"), Some(home)).is_err());
+		}
+		// Use an executable that exists so a join that drops the home
+		// would actually launch it (including a drive-qualified path on Windows).
+		assert!(resolve(&format!("~/{}", exe.display()), Some(home)).is_err());
+		#[cfg(windows)]
+		assert_eq!(resolve(&format!(r"~\{name}"), Some(home)).unwrap().command, exe);
 	}
 
 	#[cfg(unix)]
@@ -599,17 +655,17 @@ mod tests {
 		let cfg = LspConfig { enabled: true, ..LspConfig::default() };
 		let zed = [languages];
 
-		let rust = resolve_server("rust", Path::new("/tmp"), &cfg, "".as_ref(), &zed).unwrap();
+		let resolve = |lang| resolve_server(lang, Path::new("/tmp"), &cfg, "".as_ref(), None, &zed);
+		let rust = resolve("rust").unwrap();
 		assert_eq!(rust.command, newest);
-		let shell =
-			resolve_server("shellscript", Path::new("/tmp"), &cfg, "".as_ref(), &zed).unwrap();
+		let shell = resolve("shellscript").unwrap();
 		assert_eq!(shell.command, bash);
 		assert_eq!(shell.args, ["start"]);
 		assert!(
 			std::env::split_paths(&shell.path).any(|dir| dir == node.parent().unwrap()),
 			"an npm server without node on PATH borrows Zed's"
 		);
-		assert!(resolve_server("go", Path::new("/tmp"), &cfg, "".as_ref(), &zed).is_err());
+		assert!(resolve("go").is_err());
 		let _ = std::fs::remove_dir_all(&data);
 	}
 }

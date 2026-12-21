@@ -35,7 +35,11 @@ fn test_env(_program: &str) -> HostEnvironment {
 		entered.send(()).unwrap();
 		release.recv_timeout(Duration::from_secs(5)).unwrap();
 	}
-	HostEnvironment::Inherit(Default::default())
+	let exe = std::env::current_exe().unwrap();
+	let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+	HostEnvironment::Login(
+		vec![(home.into(), exe.parent().unwrap().to_str().unwrap().into())].into(),
+	)
 }
 
 fn main() {
@@ -410,7 +414,7 @@ fn run_tests() {
 	let default_cfg = LspConfig::default();
 	assert!(!default_cfg.enabled, "LSP must be default OFF");
 	// An empty host search path makes installed-server discovery independent
-	// of the developer's machine. The explicit test command is absolute.
+	// of the developer's machine. Only the host home contains the server.
 	let mgr = LspManager::with_host_env(default_cfg, test_env);
 	mgr.did_open(file.clone(), 1, Rope::from(initial));
 	assert!(mgr.client_for(&file).is_none(), "no server may spawn when LSP is disabled");
@@ -427,7 +431,7 @@ fn run_tests() {
 	enabled_cfg.servers.insert(
 		"rust".to_owned(),
 		serde_json::from_value(json!({
-			"command": exe,
+			"command": format!("~/{}", exe.file_name().unwrap().to_str().unwrap()),
 			"args": ["--mock-server"],
 			"initialization_options": options,
 		}))
