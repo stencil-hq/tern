@@ -58,6 +58,50 @@ impl GlyphSource for Glyphs {
 	}
 }
 
+/// The first glyph of each format replaces only its own 1×1 binding.
+/// Releasing even a single page must let the same keys draw again.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn glyph_pages_follow_ink_and_regrow_after_release() {
+	let gpu = test_gpu::device().expect("GPU device");
+	let geometry = AtlasGeometry { page: 16, mono_pages: 2, color_pages: 2 };
+	let mut renderer = Renderer::with_atlas_geometry(&gpu, geometry);
+	let page = u64::from(geometry.page).pow(2);
+	let draw = |renderer: &mut Renderer, glyphs: &[GlyphInstance]| {
+		let mut scene = Scene::new(Rgba8::TRANSPARENT);
+		scene.glyphs(glyphs, &Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 1.0)));
+		renderer.render_to_image(&gpu, &scene, &mut Glyphs, 20, 8, 1.0, Rgba::WHITE)
+	};
+	// Both bitmaps have ink at their top left. Only the A8 one takes the paint.
+	let glyphs = [GlyphInstance { key: key(0, 0), x: 4.0, y: 6.0 }, GlyphInstance {
+		key: key(0, 1),
+		x:   12.0,
+		y:   6.0,
+	}];
+	assert_eq!(renderer.memory(0).glyphs, 1 + 4);
+	let empty = draw(&mut renderer, &[GlyphInstance { key: INKLESS, x: 4.0, y: 6.0 }]);
+	assert_eq!(empty.pixel(2, 1), Rgba8([255; 4]));
+	assert_eq!(renderer.memory(0).glyphs, 1 + 4);
+
+	let mono = draw(&mut renderer, &glyphs[..1]);
+	assert_eq!(mono.pixel(2, 1), Rgba8([255, 0, 0, 255]));
+	assert_eq!(mono.pixel(11, 1), Rgba8([255; 4]));
+	assert_eq!(renderer.memory(0).glyphs, page + 4);
+
+	let mixed = draw(&mut renderer, &glyphs);
+	assert_eq!(mixed.pixel(2, 1), Rgba8([255, 0, 0, 255]));
+	assert_eq!(mixed.pixel(11, 1), Rgba8([0, 0, 0, 255]));
+	assert_eq!(renderer.memory(0).glyphs, page * 5);
+
+	renderer.release_unseen(&gpu);
+	assert_eq!(renderer.memory(0).glyphs, 1 + 4);
+	let color = draw(&mut renderer, &glyphs[1..]);
+	assert_eq!(color.pixel(2, 1), Rgba8([255; 4]));
+	assert_eq!(color.pixel(11, 1), Rgba8([0, 0, 0, 255]));
+	assert_eq!(renderer.memory(0).glyphs, 1 + page * 4);
+	assert_eq!(draw(&mut renderer, &glyphs).pixels, mixed.pixels);
+	assert_eq!(renderer.memory(0).glyphs, page * 5);
+}
+
 #[cfg_attr(not(target_os = "macos"), test)]
 fn cached_and_redrawn_glyphs_survive_font_and_atlas_churn() {
 	let gpu = test_gpu::device().expect("Metal device");
@@ -230,6 +274,7 @@ fn assert_row(image: &Image, frame: u32, row: u32, face: u32, dx: u32) {
 }
 
 test_gpu::batch!(shared_device_regressions:
+	glyph_pages_follow_ink_and_regrow_after_release,
 	cached_and_redrawn_glyphs_survive_font_and_atlas_churn,
 	reused_glyph_runs_follow_their_evicted_glyphs,
 	one_glyph_batch_spans_fragments_and_root_without_changing_pixels,

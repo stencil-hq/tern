@@ -3084,12 +3084,13 @@ impl Shared {
 }
 
 impl Renderer {
-	/// Builds pipelines, atlases and buffers on `gpu`'s device.
+	/// Builds pipelines, empty glyph atlases and buffers on `gpu`'s device.
+	/// Monochrome and color glyphs allocate their first pages independently.
 	pub fn new(gpu: &Gpu) -> Self {
 		Self::with_atlas_geometry(gpu, AtlasGeometry::default())
 	}
 
-	/// [`Self::new`] with a custom glyph atlas size (memory budget).
+	/// [`Self::new`] with a custom glyph atlas page size and page limits.
 	pub fn with_atlas_geometry(gpu: &Gpu, geometry: AtlasGeometry) -> Self {
 		let device = &gpu.device;
 		let pipes = gpu.pipelines();
@@ -3516,11 +3517,10 @@ impl Renderer {
 		self.fragments.trim(&self.sh, web_time::Instant::now())
 	}
 
-	/// Lets go of what the last window frame did not draw, the system being
-	/// short of memory: the canvases of fragments out of sight, whatever
-	/// their retention, the targets and image textures kept for reuse, side
-	/// renders' canvases, and the glyph atlas beyond its first page. What
-	/// a later frame draws is made again. Between frames.
+	/// Under memory pressure, releases the canvases of fragments out of sight
+	/// regardless of retention, targets and image textures kept for reuse,
+	/// side renders' canvases, and all glyph atlas pages. Later frames rebuild
+	/// what they need. Call between frames.
 	pub fn release_unseen(&mut self, gpu: &Gpu) {
 		self.finish_shown();
 		#[cfg(target_os = "macos")]
