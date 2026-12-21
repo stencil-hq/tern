@@ -288,14 +288,18 @@ struct Worker {
 /// One submission lane. Uploads, stream reuse, and flight retirement all use
 /// this lane's own prefix, even on a device with only one hardware queue.
 pub struct Core {
-	shared:    Arc<Shared>,
-	queue:     Arc<Mutex<vk::Queue>>,
-	worker:    Option<Worker>,
-	flights:   Mutex<Flights>,
-	recorders: Mutex<Vec<Recorder>>,
-	uploads:   Mutex<Uploads>,
-	submitted: AtomicU64,
-	completed: AtomicU64,
+	shared:           Arc<Shared>,
+	queue:            Arc<Mutex<vk::Queue>>,
+	worker:           Option<Worker>,
+	flights:          Mutex<Flights>,
+	recorders:        Mutex<Vec<Recorder>>,
+	uploads:          Mutex<Uploads>,
+	submitted:        AtomicU64,
+	completed:        AtomicU64,
+	/// Test-only: the next submission reports device loss after it reached
+	/// the driver, as an implementation may when the device is lost.
+	#[cfg(test)]
+	test_lost_submit: AtomicBool,
 }
 
 impl std::ops::Deref for Core {
@@ -404,6 +408,8 @@ impl Core {
 			uploads: Mutex::default(),
 			submitted: AtomicU64::new(0),
 			completed: AtomicU64::new(0),
+			#[cfg(test)]
+			test_lost_submit: AtomicBool::new(false),
 		})
 	}
 
@@ -643,23 +649,48 @@ impl Core {
 	}
 
 	/// Polls the fences of submissions in flight and frees what those that
-	/// ran held. Never blocks on the GPU.
+	/// ran held. Never blocks on the GPU, and device loss alone retires
+	/// nothing: only a signaled fence does.
 	pub fn poll(&self) {
 		let mut done = Vec::new();
 		{
 			let mut flights = self.flights.lock();
 			while let Some(flight) = flights.queue.front() {
-				let ran = self.lost() || {
-					// SAFETY: the fence is the device's and was submitted.
-					match unsafe { self.raw.get_fence_status(*flight.fence) } {
-						Ok(signaled) => signaled,
-						Err(e) => {
-							let _ = self.error("polling a fence", e);
-							self.lost()
-						},
-					}
+				// SAFETY: the fence is the device's and was submitted.
+				let ran = match unsafe { self.raw.get_fence_status(*flight.fence) } {
+					Ok(signaled) => signaled,
+					Err(e) => {
+						let _ = self.error("polling a fence", e);
+						false
+					},
 				};
 				if !ran {
+					break;
+				}
+				let Some(flight) = flights.queue.pop_front() else {
+					break;
+				};
+				if self.lost() {
+					self.failures.fetch_add(1, Ordering::Relaxed);
+				}
+				flights.fences.push(Arc::clone(&flight.fence));
+				done.push(flight);
+			}
+			if let Some(last) = done.last() {
+				self.completed.fetch_max(last.serial, Ordering::AcqRel);
+			}
+		}
+		self.land(done);
+	}
+
+	/// Frees the flights through `serial` whose fences a wait has retired;
+	/// no lock is held while they are dropped.
+	fn land_through(&self, serial: u64) {
+		let mut done = Vec::new();
+		{
+			let mut flights = self.flights.lock();
+			while let Some(flight) = flights.queue.front() {
+				if flight.serial > serial {
 					break;
 				}
 				let Some(flight) = flights.queue.pop_front() else {
@@ -705,29 +736,41 @@ impl Core {
 		}
 	}
 
-	/// Blocks until the GPU ran submission `serial` and all before it, or
-	/// the device is lost.
+	/// Blocks until the GPU ran submission `serial` and all before it.
+	/// When the device is lost, waits for the fences covering that work so
+	/// what they held can be released; a wait that reports loss retires
+	/// only the fences it covers.
 	pub fn wait_for(&self, serial: u64) {
 		loop {
 			self.poll();
-			if self.lost() || self.completed() >= serial {
+			if self.completed() >= serial {
 				return;
 			}
-			let fence = self
-				.flights
-				.lock()
-				.queue
-				.iter()
-				.find(|flight| flight.serial == serial)
-				.map(|flight| Arc::clone(&flight.fence));
-			let Some(fence) = fence else {
-				return;
+			let fences: Vec<Arc<vk::Fence>> = {
+				let flights = self.flights.lock();
+				let fences: Vec<_> = flights
+					.queue
+					.iter()
+					.take_while(|flight| flight.serial <= serial)
+					.map(|flight| Arc::clone(&flight.fence))
+					.collect();
+				if fences.is_empty() {
+					return;
+				}
+				fences
 			};
-			// SAFETY: the reference pins the fence against a concurrent reset.
-			match unsafe { self.raw.wait_for_fences(&[*fence], true, WAIT_STEP_NS) } {
-				Ok(()) | Err(vk::Result::TIMEOUT) => {},
+			let raw: Vec<vk::Fence> = fences.iter().map(|fence| **fence).collect();
+			// SAFETY: `fences` pins the handles against a concurrent reset.
+			match unsafe { self.raw.wait_for_fences(&raw, true, WAIT_STEP_NS) } {
+				Ok(()) => self.land_through(serial),
+				Err(vk::Result::TIMEOUT) => {},
 				Err(e) => {
+					let lost = e == vk::Result::ERROR_DEVICE_LOST;
 					let _ = self.error("waiting for a fence", e);
+					if lost {
+						self.land_through(serial);
+						return;
+					}
 				},
 			}
 		}
@@ -951,29 +994,52 @@ impl Core {
 			.signal_semaphores(&signals);
 		// SAFETY: every buffer finished recording and names live objects
 		// (`keep` holds them); the queue is used under its lock.
-		if let Err(e) = unsafe { self.raw.queue_submit(*queue, &[info], *fence) } {
-			self.flights.lock().fences.push(fence);
-			drop(queue);
-			drop(uploads);
-			self.give_back(all, staging);
-			return Err(self.error("submitting", e));
-		}
+		let submitted = unsafe { self.raw.queue_submit(*queue, &[info], *fence) };
+		#[cfg(test)]
+		let submitted = submitted.and_then(|()| {
+			if self.test_lost_submit.swap(false, Ordering::AcqRel) {
+				Err(vk::Result::ERROR_DEVICE_LOST)
+			} else {
+				Ok(())
+			}
+		});
+		let submit_error = match submitted {
+			Ok(()) => None,
+			// OOM guarantees the submission and what it names were left
+			// unaffected, so the batch can go back for another time.
+			Err(e)
+				if matches!(
+					e,
+					vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+				) =>
+			{
+				self.flights.lock().fences.push(fence);
+				drop(queue);
+				drop(uploads);
+				self.give_back(all, staging);
+				return Err(self.error("submitting", e));
+			},
+			// Any other failure may have submitted the batch: device loss
+			// counts as success for pending/in-use accounting. Keep the flight
+			// and retire it only after a wait covers it.
+			Err(e) => Some(e),
+		};
 		keep.extend(uploads.ready.drain(..).map(Keep::Semaphore));
 		if let Some(signal) = signal {
 			keep.push(Keep::Semaphore(Arc::clone(signal)));
 		}
 		// Accepted: the submission waits on the acquire semaphore, the present
 		// below hands the image back.
-		let present = present.and_then(Drawable::into_parts);
-		if fresh && let Some(image) = &present {
+		let presented = present.and_then(Drawable::into_parts);
+		if fresh && let Some(image) = &presented {
 			image.swapchain.used(image.index);
 		}
-		let acquired = present
+		let acquired = presented
 			.as_ref()
 			.map(|image| (Arc::clone(&image.swapchain), image.acquire))
 			.into_iter()
 			.collect();
-		if let Some(image) = &present {
+		if let Some(image) = &presented {
 			keep.push(Keep::Texture(image.texture.clone()));
 		}
 		self.flights.lock().queue.push_back(Flight {
@@ -987,10 +1053,16 @@ impl Core {
 		self.submitted.store(serial, Ordering::Release);
 		// Others may upload while the present waits for the display.
 		drop(uploads);
-		if let Some(image) = present {
+		// A lost submit may not have signaled its present semaphore.
+		if submit_error.is_none()
+			&& let Some(image) = presented
+		{
 			image.swapchain.present(self, *queue, image.index);
 		}
 		drop(queue);
+		if let Some(e) = submit_error {
+			return Err(self.error("submitting", e));
+		}
 		self.poll();
 		Ok(serial)
 	}
@@ -1008,7 +1080,7 @@ impl Core {
 	/// submitted, then frees what that held.
 	pub fn wait_idle(&self) {
 		if self.lost() {
-			self.poll();
+			self.wait_for(self.submitted());
 			return;
 		}
 		let serial = self
@@ -1049,12 +1121,22 @@ impl Core {
 		let serial = self.submitted() + 1;
 		// SAFETY: the semaphores have pending signals from acquires; the queue
 		// is used under its lock.
-		if let Err(e) = unsafe { self.raw.queue_submit(*queue, &[info], *fence) } {
-			self.flights.lock().fences.push(fence);
-			drop(queue);
-			let _ = self.error("submitting acquire waits", e);
-			return;
-		}
+		let submitted = unsafe { self.raw.queue_submit(*queue, &[info], *fence) };
+		let submit_error = match submitted {
+			Ok(()) => None,
+			Err(e)
+				if matches!(
+					e,
+					vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+				) =>
+			{
+				self.flights.lock().fences.push(fence);
+				drop(queue);
+				let _ = self.error("submitting acquire waits", e);
+				return;
+			},
+			Err(e) => Some(e),
+		};
 		let acquired = semaphores
 			.into_iter()
 			.map(|semaphore| (Arc::clone(swapchain), semaphore))
@@ -1068,6 +1150,10 @@ impl Core {
 			acquired,
 		});
 		self.submitted.store(serial, Ordering::Release);
+		drop(queue);
+		if let Some(e) = submit_error {
+			let _ = self.error("submitting acquire waits", e);
+		}
 	}
 
 	/// A staging chunk of at least `size` bytes.
@@ -1813,6 +1899,56 @@ mod tests {
 		worker.finish_background();
 		drop(worker);
 		assert_eq!(primary.read_texture(&result, [0, 0, 2, 1]).unwrap(), tail);
+	}
+
+	#[test]
+	fn lost_submit_keeps_work_until_a_wait_retires_it() {
+		use std::sync::atomic::Ordering;
+
+		use super::{super::instance, Device, Keep};
+		use crate::gpu::{Format, TextureDesc, Uses, backend::Device as _, types::InstanceDesc};
+
+		let desc = InstanceDesc { validate: true, ..InstanceDesc::default() };
+		let Some(adapter) = instance::adapters(desc).into_iter().next() else {
+			return; // No headless Vulkan driver installed.
+		};
+		let primary = Device::open(&adapter, Default::default()).unwrap();
+		let desc = TextureDesc::new(
+			"lost readback",
+			Format::Rgba8,
+			[1, 1],
+			Uses::SAMPLED | Uses::COPY_SRC | Uses::COPY_DST,
+		);
+		let texture = primary.texture(&desc).unwrap();
+		let core = primary.core();
+		core.test_lost_submit.store(true, Ordering::Release);
+		assert!(primary.read_texture(&texture, [0, 0, 1, 1]).is_err());
+		assert!(core.lost());
+		{
+			let flights = core.flights.lock();
+			assert_eq!(flights.queue.len(), 1, "the lost submission may still be pending");
+			assert!(flights.fences.is_empty(), "its fence must not be reused yet");
+			let flight = flights.queue.front().unwrap();
+			assert!(
+				flight
+					.keep
+					.iter()
+					.any(|keep| matches!(keep, Keep::Texture(_))),
+				"the source texture must stay owned by the pending submission"
+			);
+			assert!(
+				flight
+					.keep
+					.iter()
+					.any(|keep| matches!(keep, Keep::Buffer(_))),
+				"the readback buffer must stay owned by the pending submission"
+			);
+			assert!(!flight.recorders.is_empty(), "its command pool must stay pending");
+		}
+		// Waiting for the covering fence retires the flight before its
+		// resources are released.
+		core.wait_for(core.submitted());
+		assert!(core.flights.lock().queue.is_empty());
 	}
 
 	fn pool(id: u64) -> vk::DescriptorPool {

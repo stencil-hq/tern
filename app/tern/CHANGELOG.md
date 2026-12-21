@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- After a Vulkan device was lost, Tern could free command pools, textures and readback buffers while the lost submission still referenced them; it now waits for the covering fences before releasing them
+
 ## 1.0.1
 
 ### Breaking Changes
