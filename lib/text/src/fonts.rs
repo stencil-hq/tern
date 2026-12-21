@@ -828,6 +828,10 @@ struct Chain {
 /// `font-weight` animation resolves one per weight it passes).
 const MAX_CHAINS: usize = 1024;
 
+/// A `font-size` animation visits many distinct fractional sizes. Limit
+/// derived metrics and backend advances, not the ids retained glyphs use.
+pub(super) const MAX_SIZES: usize = 1024;
+
 /// What a face name (`JetBrains Mono Light Italic`) reads as: the family its
 /// leading words name and the weight and slant its trailing style words
 /// name.
@@ -1559,6 +1563,9 @@ impl FontSystem {
 		metrics.ascent = device_px(metrics.ascent);
 		metrics.descent = device_px(metrics.descent);
 		metrics.line_gap = device_px(metrics.line_gap);
+		if self.metrics.len() >= MAX_SIZES {
+			self.metrics.clear();
+		}
 		self.metrics.insert(key, metrics);
 		metrics
 	}
