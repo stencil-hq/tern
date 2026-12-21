@@ -244,6 +244,10 @@ pub struct Shared {
 	pub pipeline_cache:  vk::PipelineCache,
 	/// Keeps the pipeline cache between launches.
 	pub cache:           Saver,
+	/// Serializes pipeline builds where the driver compiles nowhere near
+	/// thread-safely (`Caps::parallel_pipelines` off: Mali faults inside
+	/// its compiler when builds run at once).
+	pub builds:          Mutex<()>,
 	/// Set layouts by their entries.
 	pub set_layouts:     Mutex<HashMap<Box<[Entry]>, Arc<SetLayout>>>,
 	/// Render passes by what they do, with their render area granularity.
@@ -1545,8 +1549,13 @@ impl Device {
 			fragment_storage: limits.max_per_stage_descriptor_storage_buffers,
 			timestamps: timestamp_bits > 0 && limits.timestamp_period > 0.0,
 			// Drivers compile pipelines on the calling thread, and do so
-			// thread-safely.
-			parallel_pipelines: true,
+			// thread-safely — except Mali's (vendor 0x13b5, ARM): builds
+			// running at once fault inside its compiler
+			// (cmpbe_v2_compile_multiple_shaders, a null dereference),
+			// which crashes the app when a program's first frame needs
+			// many pipelines at once. There builds run one at a time
+			// (see `Shared::builds`).
+			parallel_pipelines: properties.vendor_id != 0x13b5,
 		};
 		let limits = Limits {
 			buffer_align:      limits
@@ -1582,6 +1591,7 @@ impl Device {
 			vertex_textures: AtomicBool::new(false),
 			pipeline_cache,
 			cache: saver,
+			builds: Mutex::new(()),
 			set_layouts: Mutex::default(),
 			render_passes: Mutex::default(),
 			faults,

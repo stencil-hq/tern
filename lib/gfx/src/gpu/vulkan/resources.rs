@@ -1113,12 +1113,14 @@ impl ShaderInner {
 
 	/// The vertex and fragment modules of `desc`'s pipeline. When this call
 	/// is the one to compile both, they compile at once: one on the caller,
-	/// one on the interactive pool. Else it compiles its own before it
-	/// waits on another caller's. The vertex stage's error comes first.
+	/// one on the interactive pool — unless the driver cannot compile in
+	/// parallel (`Caps::parallel_pipelines` off, Mali), where they compile
+	/// in turn here. Else it compiles its own before it waits on another
+	/// caller's. The vertex stage's error comes first.
 	fn modules(&self, desc: &PipelineDesc<'_, Vulkan>) -> Result<[vk::ShaderModule; 2], Error> {
 		let stages = Stage::of(desc);
 		let lookups = stages.map(|stage| self.lookup(stage));
-		if lookups.iter().all(Lookup::made) {
+		if lookups.iter().all(Lookup::made) && self.core.caps.parallel_pipelines {
 			let mut built = [None, None];
 			stencil_thread::fan_out(
 				Qos::Interactive,
@@ -1140,22 +1142,26 @@ impl ShaderInner {
 	}
 
 	/// Compiles the modules of `desc`'s pipeline no other caller compiles,
-	/// both at once when it is both, without waiting for the others'. A
+	/// both at once when it is both and the driver compiles in parallel
+	/// (`Caps::parallel_pipelines`), without waiting for the others'. A
 	/// failure is left to the pipeline's build, which compiles it again and
 	/// reports it.
 	fn prefetch(&self, desc: &PipelineDesc<'_, Vulkan>) {
 		let stages = Stage::of(desc);
 		let lookups = stages.map(|stage| self.lookup(stage));
-		stencil_thread::fan_out(
-			Qos::Interactive,
-			stages
-				.into_iter()
-				.zip(lookups)
-				.filter(|(_, lookup)| lookup.made()),
-			|(stage, lookup)| {
+		let made = stages
+			.into_iter()
+			.zip(lookups)
+			.filter(|(_, lookup)| lookup.made());
+		if self.core.caps.parallel_pipelines {
+			stencil_thread::fan_out(Qos::Interactive, made, |(stage, lookup)| {
 				let _ = self.land(stage, lookup);
-			},
-		);
+			});
+		} else {
+			for (stage, lookup) in made {
+				let _ = self.land(stage, lookup);
+			}
+		}
 	}
 }
 
@@ -1484,7 +1490,8 @@ pub fn prefetch(core: &Core, desc: &PipelineDesc<'_, Vulkan>) {
 }
 
 /// A render pipeline, compiled before it returns. Its two shader modules,
-/// when neither is built, build at once.
+/// when neither is built, build at once where the driver compiles in
+/// parallel.
 pub fn pipeline(core: &Arc<Core>, desc: &PipelineDesc<'_, Vulkan>) -> Result<Pipeline, Error> {
 	if core.lost() {
 		return Err(Core::gone("pipeline"));
@@ -1616,10 +1623,17 @@ fn build(
 	}
 	let start = std::time::Instant::now();
 	// SAFETY: `info` and everything it points to is complete and alive.
-	let built = unsafe {
-		core
-			.raw
-			.create_graphics_pipelines(core.pipeline_cache, &[info], None)
+	// Where the driver cannot compile pipelines in parallel
+	// (`Caps::parallel_pipelines` off), builds take `builds` one at a time:
+	// planner threads build different pipelines unguarded by the fan-outs
+	// the caps flag switches off.
+	let built = {
+		let _building = (!core.caps.parallel_pipelines).then(|| core.builds.lock());
+		unsafe {
+			core
+				.raw
+				.create_graphics_pipelines(core.pipeline_cache, &[info], None)
+		}
 	};
 	match built {
 		Ok(pipelines) => {
