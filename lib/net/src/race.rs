@@ -614,6 +614,21 @@ mod handover {
 			.expect("client config")
 	}
 
+	/// Both a probe and a pinned dial receive the host's multi-datagram
+	/// handshake over loopback, without a relay.
+	#[tokio::test]
+	async fn a_direct_probe_and_dial_receive_the_loopback_hosts_key() {
+		let key = NodeKey::generate_ephemeral().expect("key");
+		let node = serve(&key, false);
+		let addr = node.local_addr().expect("node address");
+		let probed = crate::probe::probe(addr, ALPN, Duration::from_secs(5)).await;
+		assert_eq!(probed, Some(key.id()));
+		let conn = dial(&Dialer::new(), expecting(&key), addr)
+			.await
+			.expect("pinned dial");
+		assert_eq!(crate::Conn::from(conn).peer_node(), probed);
+	}
+
 	/// A first way that swallows every packet (a path that died) holds the
 	/// race for the stagger and no longer: the second way starts 250 ms
 	/// after it, and wins.

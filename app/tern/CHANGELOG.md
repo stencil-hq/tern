@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Connecting to a remote host by address could time out even when the host replied, including on localhost
+
 ## 1.0.1
 
 ### Breaking Changes

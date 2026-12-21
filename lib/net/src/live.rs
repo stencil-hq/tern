@@ -114,7 +114,7 @@ pub fn rebind(endpoint: &noq::Endpoint) {
 /// A dialing endpoint's socket on `addr`: UDP that a fresh socket replaces
 /// when the system takes it away ([`Mux`], without a relay).
 fn socket(addr: SocketAddr) -> io::Result<Box<dyn noq::AsyncUdpSocket>> {
-	Ok(Box::new(Mux::new(bind_udp(addr)?, None, None)?.0))
+	Ok(Box::new(Mux::client(bind_udp(addr)?)?))
 }
 
 /// The send and receive buffers requested on a UDP socket: a

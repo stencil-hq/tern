@@ -399,6 +399,8 @@ impl fmt::Debug for UdpHandle {
 pub struct Mux {
 	/// The UDP socket.
 	udp:      Udp,
+	/// A direct client only: no server, relay or hole punching.
+	dialing:  bool,
 	/// The relay link, and the stream of what it received.
 	relay:    Option<(RelayLink, Pin<Box<flume::r#async::RecvStream<'static, Relayed>>>)>,
 	/// What the sidecars received for noq.
@@ -418,6 +420,13 @@ pub struct Mux {
 }
 
 impl Mux {
+	/// A direct client's socket, with no other users of its UDP port.
+	pub(crate) fn client(socket: std::net::UdpSocket) -> io::Result<Self> {
+		let (mut mux, _) = Self::new(socket, None, None)?;
+		mux.dialing = true;
+		Ok(mux)
+	}
+
 	/// The socket over `socket` (bound, not yet registered with Tokio) and
 	/// `relay`, with the punch machinery's handle on it.
 	///
@@ -448,6 +457,7 @@ impl Mux {
 		};
 		let mux = Self {
 			udp,
+			dialing: false,
 			relay,
 			sidecar: Box::pin(sidecar_rx.into_stream()),
 			sidecars,
@@ -467,15 +477,26 @@ impl Mux {
 		cx: &mut Context<'_>,
 		bufs: &mut [IoSliceMut<'_>],
 		meta: &mut [RecvMeta],
+		plain: bool,
 	) -> Poll<io::Result<usize>> {
 		// A batch of nothing but STUN and probes reads on; Tokio's task
 		// budget (spent by `poll_recv_ready`) bounds a flood of them.
 		loop {
 			let udp = self.udp.current();
 			ready!(udp.io.poll_recv_ready(cx))?;
-			let received = udp
-				.io
-				.try_io(Interest::READABLE, || udp.state.recv((&udp.io).into(), bufs, meta));
+			// noq-udp 1.4 calls a WSARecvMsg pointer obtained on another
+			// socket, which need not have the same Winsock provider. A direct
+			// client needs only the peer address; servers need packet info
+			// for the local interface. Windows receive coalescing is off.
+			let received = if plain {
+				udp.io.try_recv_from(&mut bufs[0]).map(|(len, from)| {
+					meta[0] = single(from, len);
+					1
+				})
+			} else {
+				udp.io
+					.try_io(Interest::READABLE, || udp.state.recv((&udp.io).into(), bufs, meta))
+			};
 			match received {
 				Ok(count) => {
 					let kept = self.demux(bufs, &mut meta[..count]);
@@ -590,6 +611,15 @@ impl Mux {
 	}
 }
 
+/// One datagram without ancillary data, replacing any previous metadata.
+fn single(from: SocketAddr, len: usize) -> RecvMeta {
+	let mut got = RecvMeta::default();
+	got.addr = from;
+	got.len = len;
+	got.stride = len;
+	got
+}
+
 /// Fills `bufs` and `meta` from `stream`, one datagram each (`split` gives
 /// an item's sender and bytes), or registers to be woken.
 fn fill<S: Stream + ?Sized>(
@@ -607,11 +637,7 @@ fn fill<S: Stream + ?Sized>(
 		let (from, datagram) = split(item);
 		let len = datagram.len().min(buf.len());
 		buf[..len].copy_from_slice(&datagram[..len]);
-		let mut got = RecvMeta::default();
-		got.addr = from;
-		got.len = len;
-		got.stride = len;
-		*meta = got;
+		*meta = single(from, len);
 		filled += 1;
 	}
 	if filled == 0 {
@@ -653,7 +679,7 @@ impl AsyncUdpSocket for Mux {
 		self.turn = (first + 1) % SOURCES;
 		for offset in 0..SOURCES {
 			let polled = match (first + offset) % SOURCES {
-				0 => self.poll_udp(cx, bufs, meta),
+				0 => self.poll_udp(cx, bufs, meta, cfg!(windows) && self.dialing),
 				1 => self.poll_relay(cx, bufs, meta).map(Ok),
 				_ => self.poll_sidecar(cx, bufs, meta).map(Ok),
 			};
@@ -828,6 +854,40 @@ mod tests {
 			.expect("a datagram arrives")
 			.expect("the receive succeeds");
 		(buf[..len].to_vec(), from)
+	}
+
+	/// A wildcard client receives a flight of replies on its sending
+	/// port, with neither coalescing nor stale packet info from a prior read.
+	#[tokio::test]
+	async fn plain_client_receives_a_loopback_flight() {
+		let socket = live::bind_udp(SocketAddr::from(([0u8; 4], 0))).expect("wildcard");
+		let client = Mux::client(socket).expect("client");
+		let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+		let addr = peer.local_addr().unwrap();
+		noq_sends(&client, addr, &[0xc0; 1200]).await;
+		let (_, reply_to) = next_datagram(&peer).await;
+		let flight = [&[0xc1; 1200][..], &[0xe1; 1200][..], &[0xe2; 250][..]];
+		for packet in flight {
+			peer.send_to(packet, reply_to).await.unwrap();
+		}
+
+		let mut buf = [0; 2048];
+		let mut meta = [RecvMeta::default()];
+		meta[0].dst_ip = Some(addr.ip());
+		meta[0].interface_index = Some(1);
+		for packet in flight {
+			let mut bufs = [IoSliceMut::new(&mut buf)];
+			let count =
+				timeout(PATIENCE, poll_fn(|cx| client.poll_udp(cx, &mut bufs, &mut meta, true)))
+					.await
+					.expect("the client hears the reply")
+					.expect("receive");
+			assert_eq!(count, 1);
+			let got = meta[0];
+			assert_eq!((got.addr, got.stride), (addr, packet.len()));
+			assert_eq!(&buf[..got.len], packet);
+			assert_eq!((got.dst_ip, got.interface_index), (None, None));
+		}
 	}
 
 	/// STUN goes to `stun_rx`, probes to `punch_rx`, QUIC up to noq, and
