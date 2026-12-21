@@ -136,6 +136,11 @@ unsupported file. Click the widget for server details, to enable servers, or to 
 after installing one. Settings › Files & Editor › Language Servers lets you turn
 individual features off or specify a different server command.
 
+In **Custom server commands**, use a name on the host’s PATH, an absolute path
+or a path from the host’s home folder, e.g. `rust=~/.cargo/bin/rust-analyzer; go=~/go/bin/gopls`.
+The same applies to `servers.*.command` in `settings.json`. Tern expands `~/`
+only at the start of the executable path. Arguments are literal; no shell runs.
+
 With a ready server, press **F12** or **⌘-click** (**Ctrl-click** on PCs) on a symbol to
 go to its definition. Hold **Shift** as well to go to its **type definition**, or add
 **Option** (**Alt** on PCs) to open the result beside the current file. Option/Alt-click

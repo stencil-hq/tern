@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Custom language server commands can start with `~/` to run a server installed in your home folder on the file’s host
+
 ## 1.0.1
 
 ### Breaking Changes

@@ -511,16 +511,21 @@ impl LspManager {
 				}
 				let (tx, rx) = flume::unbounded();
 				let env = host_env(&worker_key.group);
-				let zed = crate::registry::zed_languages(|name| env.var(name));
-				let launch =
-					match resolve_server(lang, &worker_key.workspace, &config, env.path(), &zed) {
-						Ok(spec) => {
-							let result = LspClient::start(&spec, env.vars(), tx, &stop)
-								.map_err(|err| err.to_string());
-							(spec.name, result)
-						},
-						Err(err) => (worker_key.group.clone(), Err(err)),
-					};
+				let home = env
+					.var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+					.map(PathBuf::from)
+					.filter(|dir| dir.is_absolute());
+				let home = home.as_deref();
+				let zed = crate::registry::zed_languages(home, |name| env.var(name));
+				let spec = resolve_server(lang, &worker_key.workspace, &config, env.path(), home, &zed);
+				let launch = match spec {
+					Ok(spec) => {
+						let result =
+							LspClient::start(&spec, env.vars(), tx, &stop).map_err(|err| err.to_string());
+						(spec.name, result)
+					},
+					Err(err) => (worker_key.group.clone(), Err(err)),
+				};
 				Self::serve(&owner, &worker_key, instance, lang, launch, &rx);
 			},
 		);
