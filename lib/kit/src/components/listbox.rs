@@ -673,6 +673,9 @@ impl ListboxHandle {
 		};
 		// Demand can still bind the previous display positions until the new
 		// rows, positions and keys have been published together.
+		// Filtering the same source can change only a retained option's
+		// marks. A custom slot still gets its usual full rebind.
+		let filtering = replacement.is_none() && !s.virtual_rows && s.row_slot.is_none();
 		let rows = replacement.map_or_else(|| Rc::clone(&s.rows), Rc::new);
 		let mut matches = if let Some(matcher) = &s.matcher {
 			matcher(query, &rows)
@@ -734,10 +737,10 @@ impl ListboxHandle {
 		if virtual_rows && count > 0 {
 			self.remember_extents(ui);
 		}
-		let (was_empty, retained) = match ui.state_mut::<State>(self.root) {
+		let (was_empty, mut retained, previous) = match ui.state_mut::<State>(self.root) {
 			Some(s) => {
 				s.rows = rows;
-				s.shown = shown;
+				let previous = std::mem::replace(&mut s.shown, shown);
 				s.hits = hits;
 				s.entries = entries;
 				s.entry_of = entry_of;
@@ -745,7 +748,11 @@ impl ListboxHandle {
 				s.groups = groups;
 				s.selected = selected;
 				s.keys.clone_from(&keys);
-				(std::mem::take(&mut s.empty_shown), std::mem::take(&mut s.retained))
+				(
+					std::mem::take(&mut s.empty_shown),
+					std::mem::take(&mut s.retained),
+					filtering.then_some(previous),
+				)
 			},
 			None => return,
 		};
@@ -790,24 +797,34 @@ impl ListboxHandle {
 				ui.pin_item(self.root, pinned);
 			}
 		} else {
-			// Keyed reconcile: listed keys keep their elements, in display
-			// order; absent ones go.
-			let mut kept = stencil_hash::HashMap::default();
+			// Keyed reconcile: listed keys keep their elements, absent ones
+			// go, and only elements out of display order move, so options
+			// that stay keep their place, layout and running transitions.
+			let mut order = Vec::with_capacity(count);
 			for (entry, &key) in keys.iter().enumerate() {
-				let node = match retained.get(&key) {
-					Some(&node) if ui.contains(node) => self.rebind(ui, entry, node, stamps[entry]),
+				let node = match retained.remove(&key) {
+					Some(node) if ui.contains(node) => {
+						self.rebind(ui, entry, node, stamps[entry], previous.as_deref())
+					},
 					_ => self.build(ui, entry, stamps[entry]),
 				};
-				ui.append(self.root, node);
-				kept.insert(key, node);
+				order.push(node);
 			}
-			for (key, node) in retained {
-				if !kept.contains_key(&key) {
-					ui.remove(node);
+			for (_, node) in retained.drain() {
+				ui.remove(node);
+			}
+			// Compare with the live order after removals: a filter that only
+			// drops rows leaves every surviving row in its final position.
+			let first = ui.patch_cursor(self.root);
+			for (entry, &node) in order.iter().enumerate() {
+				let before = ui.children(self.root).get(first + entry).copied();
+				if before != Some(node) {
+					ui.insert_before(self.root, node, before);
 				}
 			}
+			retained.extend(keys.iter().copied().zip(order));
 			if let Some(s) = ui.state_mut::<State>(self.root) {
-				s.retained = kept;
+				s.retained = retained;
 			}
 		}
 		if positions == 0 {
@@ -880,8 +897,41 @@ impl ListboxHandle {
 
 	/// Binds retained element `node` to entry `entry` (its position, its
 	/// highlight), re-dressing it when what it shows changed (`stamp`).
-	fn rebind(self, ui: &mut Document, entry: usize, node: NodeId, stamp: u64) -> NodeId {
-		let same = ui.state::<OptionOf>(node).is_some_and(|o| o.stamp == stamp);
+	fn rebind(
+		self,
+		ui: &mut Document,
+		entry: usize,
+		node: NodeId,
+		stamp: u64,
+		previous: Option<&[usize]>,
+	) -> NodeId {
+		let old = ui.state::<OptionOf>(node).copied();
+		let mut same = old.is_some_and(|o| o.stamp == stamp);
+		// Keep the icon, detail, keycaps and checkmark when only the query
+		// changed. A duplicate key may now name a different source row.
+		if !same
+			&& let (Some(previous), Some(old)) = (previous, old)
+			&& let Some(s) = ui.state::<State>(self.root)
+			&& let Some(&Entry::Row(position)) = s.entries.get(entry)
+			&& previous.get(old.position) == Some(&s.shown[position])
+			&& let Some(&label) = ui
+				.children(node)
+				.iter()
+				.find(|&&n| ui.has_class(n, "ck-label"))
+		{
+			let rows = Rc::clone(&s.rows);
+			let row = &rows[s.shown[position]];
+			let hits = s.hits[position].clone();
+			while let Some(&child) = ui
+				.children(label)
+				.iter()
+				.rfind(|&&n| ui.node(n).pseudo.is_none())
+			{
+				ui.remove(child);
+			}
+			mark_hits(ui, label, &row.label, row.marks.as_deref().unwrap_or(&hits));
+			same = true;
+		}
 		let Some(s) = ui.state_mut::<State>(self.root) else {
 			return node;
 		};
@@ -953,7 +1003,7 @@ impl ListboxHandle {
 			.state::<State>(self.root)
 			.map_or(0, |s| entry_stamp(&s.rows, &s.shown, &s.hits, s.entries[entry]));
 		match old {
-			Some(node) => self.rebind(ui, entry, node, stamp),
+			Some(node) => self.rebind(ui, entry, node, stamp, None),
 			None => self.build(ui, entry, stamp),
 		}
 	}
@@ -1235,5 +1285,147 @@ mod tests {
 		assert_eq!(list.shown_nodes(&doc)[3].1, b, "the option keeps its element");
 		list.set_rows(&mut doc, vec![row("a", 1), row("c", 3)], "");
 		assert_eq!(list.selected(&doc), Some(1), "gone: the nearest position");
+	}
+
+	#[test]
+	fn filtering_updates_marks_and_does_not_mix_up_duplicate_keys() {
+		let mut doc = Document::new();
+		let body = doc.body();
+		let list = Listbox::new(vec![row("Alpha", 1), row("Beta", 1)]).mount(&mut doc, body);
+		let option = list.shown_nodes(&doc)[0].1;
+		for (query, label, marked) in
+			[("al", "Alpha", "Al"), ("alp", "Alpha", "Alp"), ("be", "Beta", "Be")]
+		{
+			list.filter(&mut doc, query);
+			assert_eq!(list.shown_nodes(&doc)[0].1, option);
+			assert_eq!(doc.text_content(option), label);
+			let marks = doc.query_all("mark").unwrap();
+			assert_eq!(marks.len(), 1);
+			assert_eq!(doc.text_content(marks[0]), marked);
+		}
+		list.filter(&mut doc, "");
+		assert!(doc.query_all("mark").unwrap().is_empty());
+		assert_eq!(doc.text_content(option), "Alpha");
+	}
+
+	/// An eager grouped list reconciles in place: rows that stay keep their
+	/// elements and highlight through edits, filters and group reorders, and
+	/// the document shows headings and options in display order.
+	#[test]
+	fn grouped_rows_keep_their_elements_in_display_order_through_edits_and_filters() {
+		fn grouped(group: &str, label: &str, key: u64) -> ListboxRow {
+			ListboxRow { group: group.to_owned(), ..row(label, key) }
+		}
+		/// Headings (`# label`) and options in document order, the
+		/// highlighted option marked `*`.
+		fn shown(doc: &Document, list: ListboxHandle) -> Vec<String> {
+			doc.children(list.root)
+				.iter()
+				.filter_map(|&n| {
+					let text = doc.text_content(n);
+					if doc.has_class(n, "ck-group") {
+						return Some(format!("# {text}"));
+					}
+					if !doc.has_class(n, "ck-item") {
+						return None;
+					}
+					let sel = doc.has_class(n, "sel");
+					let aria = doc
+						.attr(n, "aria-selected")
+						.and_then(stencil_ui::AttrValue::text)
+						.is_some_and(|v| v == "true");
+					assert_eq!(aria, sel, "{text}: aria-selected follows the highlight");
+					Some(if sel { format!("{text}*") } else { text })
+				})
+				.collect()
+		}
+		fn node(doc: &Document, list: ListboxHandle, text: &str) -> NodeId {
+			doc.children(list.root)
+				.iter()
+				.copied()
+				.find(|&n| doc.text_content(n) == text)
+				.expect("listed")
+		}
+
+		let mut doc = Document::new();
+		let body = doc.body();
+		// Substring filtering in source order keeps the expected order exact.
+		let list = Listbox::new(vec![
+			grouped("Files", "a", 1),
+			grouped("Files", "b", 2),
+			grouped("Files", "cx", 3),
+			grouped("Cmds", "d", 4),
+			grouped("Cmds", "ex", 5),
+		])
+		.matcher(|query, rows| {
+			rows
+				.iter()
+				.enumerate()
+				.filter(|(_, r)| r.label.contains(query))
+				.map(|(i, _)| (i, Match { score: 0.0, hits: Vec::new() }))
+				.collect()
+		})
+		.mount(&mut doc, body);
+		list.select(&mut doc, Some(2), ListboxReveal::None);
+		assert_eq!(shown(&doc, list), ["# Files", "a", "b", "cx*", "# Cmds", "d", "ex"]);
+		let [files, a, b, cx, cmds, d, ex] =
+			["Files", "a", "b", "cx", "Cmds", "d", "ex"].map(|t| node(&doc, list, t));
+
+		// Groups swap, rows reorder, one goes and two arrive.
+		list.set_rows(
+			&mut doc,
+			vec![
+				grouped("Cmds", "ex", 5),
+				grouped("Cmds", "d", 4),
+				grouped("Cmds", "gx", 6),
+				grouped("Files", "a", 1),
+				grouped("Files", "cx", 3),
+				grouped("Files", "fx", 7),
+			],
+			"",
+		);
+		assert_eq!(shown(&doc, list), ["# Cmds", "ex", "d", "gx", "# Files", "a", "cx*", "fx"]);
+		assert_eq!(list.selected(&doc), Some(4));
+		assert_eq!(
+			["Files", "a", "cx", "Cmds", "d", "ex"].map(|t| node(&doc, list, t)),
+			[files, a, cx, cmds, d, ex],
+			"listed entries keep their elements"
+		);
+		assert!(!doc.contains(b), "a dropped row's element goes");
+		let gx = node(&doc, list, "gx");
+
+		// Filtering restores display order even if a host moved a row,
+		// thins both groups, then empties one.
+		doc.append(list.root, ex);
+		list.filter(&mut doc, "x");
+		assert_eq!(shown(&doc, list), ["# Cmds", "ex", "gx", "# Files", "cx*", "fx"]);
+		assert_eq!(list.selected_source(&doc), Some(4));
+		list.filter(&mut doc, "c");
+		assert_eq!(shown(&doc, list), ["# Files", "cx*"]);
+		assert!(!doc.contains(cmds), "an emptied group's heading goes");
+
+		// Clearing the filter restores every row around those that stayed.
+		list.filter(&mut doc, "");
+		assert_eq!(shown(&doc, list), ["# Cmds", "ex", "d", "gx", "# Files", "a", "cx*", "fx"]);
+		assert_eq!([node(&doc, list, "Files"), node(&doc, list, "cx")], [files, cx]);
+		assert_ne!(node(&doc, list, "gx"), gx, "a filtered-out row rebuilds");
+
+		// No match shows the empty state alone; matches replace it.
+		list.filter(&mut doc, "q");
+		assert_eq!(shown(&doc, list), Vec::<String>::new());
+		assert_eq!(list.selected(&doc), None);
+		assert!(
+			doc.children(list.root)
+				.iter()
+				.any(|&n| doc.has_class(n, "ck-empty"))
+		);
+		list.filter(&mut doc, "x");
+		assert_eq!(shown(&doc, list), ["# Cmds", "ex*", "gx", "# Files", "cx", "fx"]);
+		assert!(
+			!doc
+				.children(list.root)
+				.iter()
+				.any(|&n| doc.has_class(n, "ck-empty"))
+		);
 	}
 }
