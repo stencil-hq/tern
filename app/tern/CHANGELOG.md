@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- `tern web serve` keeps a verified copy of the web client and serves it to browsers itself, so pages open faster and still load while Stencil's servers can't be reached
+
 ## 1.0.1
 
 ### Breaking Changes

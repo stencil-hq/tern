@@ -3,10 +3,10 @@
      over /wire with the token the page's own address carries (?token=…).
      `tern web serve` serves it two ways. In development (`just tern-web`)
      every file comes from target/tern-web, the wasm from pkg/ beside the
-     page. A release build embeds this page, the JS glue, the manifest and the
-     icons; it points the #wasm link at that release's wasm on
-     build.stencil.so and pins it with the link's integrity (sha384), so the
-     page runs no code the release did not build. -->
+     page. A release build embeds this page, the manifest and the icons, and
+     serves the JS glue and the wasm its signed manifest lists, downloaded from
+     build.stencil.so and kept on disk; it pins the #wasm link with the link's
+     integrity (sha256), so the page runs no code the release did not build. -->
 <html lang="en">
 <head>
 	<meta charset="utf-8">

@@ -50,13 +50,18 @@ use crate::{account, managed::compare_versions};
 pub(crate) const CONTEXT: &[u8] = b"stencil.build-manifest.v1\n";
 
 /// Largest manifest accepted: a build lists a few dozen files.
-const MANIFEST_MAX: u64 = 64 * 1024;
+pub(crate) const MANIFEST_MAX: u64 = 64 * 1024;
 
 /// Largest signature accepted (RSA 4096 is 512 bytes).
-const SIGNATURE_MAX: u64 = 1024;
+pub(crate) const SIGNATURE_MAX: u64 = 1024;
 
-/// How long fetching each file may take.
+/// How long fetching each file may take, plus [`FETCH_RATE`]'s time for its
+/// largest size.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The slowest download, in bytes a second, a file's time allows for: the web
+/// client's wasm (about 100 MB) gets some seven minutes.
+const FETCH_RATE: u64 = 256 * 1024;
 
 /// Public keys (SPKI PEM) a manifest may be signed with: Stencil Labs, Inc.'s
 /// Cloud KMS signing key (`stencil-labs-authenticode`, RSA 3072), which also
@@ -303,10 +308,25 @@ fn build_dir(base: &str, product: &str, version: &str) -> String {
 /// # Errors
 /// Why the build isn't taken.
 pub(crate) fn manifest(base: &str, product: &str, version: &str) -> Result<Manifest, Refusal> {
+	let (manifest, signature) = manifest_bytes(base, product, version)?;
+	verify(&manifest, &signature)
+}
+
+/// Fetches the signed manifest of `product` `version` and its signature from
+/// the build service at `base`, unverified: for a caller that keeps both to
+/// verify again later ([`verify`]).
+///
+/// # Errors
+/// Fetching either failing.
+pub(crate) fn manifest_bytes(
+	base: &str,
+	product: &str,
+	version: &str,
+) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
 	let url = format!("{}/{product}-build-manifest.txt", build_dir(base, product, version));
 	let manifest = fetch(&url, MANIFEST_MAX)?;
 	let signature = fetch(&format!("{url}.sig"), SIGNATURE_MAX)?;
-	verify(&manifest, &signature)
+	Ok((manifest, signature))
 }
 
 /// Downloads `file`, which the signed manifest of `product` `version` lists,
@@ -331,10 +351,15 @@ pub(crate) fn download(
 	Ok(bytes)
 }
 
+/// Total request timeout for a file of at most `max` bytes.
+const fn fetch_timeout(max: u64) -> Duration {
+	FETCH_TIMEOUT.saturating_add(Duration::from_secs(max / FETCH_RATE))
+}
+
 /// GETs `url`, at most `max` bytes.
 fn fetch(url: &str, max: u64) -> Result<Vec<u8>, Refusal> {
 	let fail = |e: &dyn std::fmt::Display| Refusal::Fetch(e.to_string());
-	let mut response = account::http_agent(Some(FETCH_TIMEOUT))
+	let mut response = account::http_agent(Some(fetch_timeout(max)))
 		.get(url)
 		.config()
 		.max_redirects(3)
@@ -351,7 +376,7 @@ fn fetch(url: &str, max: u64) -> Result<Vec<u8>, Refusal> {
 	response
 		.body_mut()
 		.with_config()
-		.limit(max + 1)
+		.limit(max.saturating_add(1))
 		.read_to_vec()
 		.map_err(|e| match e {
 			ureq::Error::BodyExceedsLimit(_) => Refusal::Size,

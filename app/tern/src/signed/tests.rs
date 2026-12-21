@@ -264,3 +264,9 @@ fn an_exact_version_needs_a_signature_from_its_floor_on() {
 	assert!(required("19.5.0", "19.4.11"));
 	assert!(required("99.99.99", "19.4.11"));
 }
+
+#[test]
+fn download_timeout_scales_with_file_size() {
+	assert!(fetch_timeout(100 * 1024 * 1024) >= Duration::from_secs(400));
+	assert!(fetch_timeout(100 * 1024 * 1024) > fetch_timeout(MANIFEST_MAX));
+}
