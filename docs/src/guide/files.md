@@ -141,6 +141,11 @@ or a path from the host’s home folder, e.g. `rust=~/.cargo/bin/rust-analyzer; 
 The same applies to `servers.*.command` in `settings.json`. Tern expands `~/`
 only at the start of the executable path. Arguments are literal; no shell runs.
 
+Spaces in your home folder are fine: Tern expands `~/` after splitting the
+command into words. If the path you **type** contains spaces, use
+`servers.*.command` in `settings.json` and put arguments in `args`. Quoting
+the path in **Custom server commands** won't keep the words together.
+
 With a ready server, press **F12** or **⌘-click** (**Ctrl-click** on PCs) on a symbol to
 go to its definition. Hold **Shift** as well to go to its **type definition**, or add
 **Option** (**Alt** on PCs) to open the result beside the current file. Option/Alt-click

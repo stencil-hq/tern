@@ -340,9 +340,20 @@ pub(crate) fn resolve_server(
 	let locate = |program: &str| {
 		let missing = || format!("Executable `{program}` not found on the host.");
 		let file = Path::new(program);
-		if program != "~"
-			&& let Ok(rest) = file.strip_prefix("~")
+		if let Some(rest) = program
+			.strip_prefix('~')
+			.and_then(|s| s.strip_prefix(std::path::is_separator))
 		{
+			let rest = Path::new(rest);
+			// Windows reparses the suffix when joining it. A drive prefix
+			// (even drive-relative) or a root would replace the host home.
+			if rest.has_root()
+				|| matches!(rest.components().next(), Some(std::path::Component::Prefix(_)))
+			{
+				return Err(format!(
+					"Expected a path relative to the host home after `~/` in `{program}`."
+				));
+			}
 			let home =
 				home.ok_or_else(|| format!("No home directory on the host for `{program}`."))?;
 			let binary = home.join(rest);
@@ -617,6 +628,11 @@ mod tests {
 		for prefix in [".", "~other", "$HOME"] {
 			assert!(resolve(&format!("{prefix}/{name}"), Some(home)).is_err());
 		}
+		// Use an executable that exists so a join that drops the home
+		// would actually launch it (including a drive-qualified path on Windows).
+		assert!(resolve(&format!("~/{}", exe.display()), Some(home)).is_err());
+		#[cfg(windows)]
+		assert_eq!(resolve(&format!(r"~\{name}"), Some(home)).unwrap().command, exe);
 	}
 
 	#[cfg(unix)]
