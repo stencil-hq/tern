@@ -24,7 +24,7 @@ use super::{
 	memory::{Allocation, Allocator, Purpose},
 	pass::{self, PassKey, RenderPass},
 	resources::{
-		self, Bindings, Buffer, Framebuffer, Layout, Pipeline, Sampler, Set, SetLayout, Shader,
+		self, ARM, Bindings, Buffer, Framebuffer, Layout, Pipeline, Sampler, Set, SetLayout, Shader,
 		Texture,
 	},
 	stopwatch::{self, Stopwatch, Watch},
@@ -1555,7 +1555,7 @@ impl Device {
 			// which crashes the app when a program's first frame needs
 			// many pipelines at once. There builds run one at a time
 			// (see `Shared::builds`).
-			parallel_pipelines: properties.vendor_id != 0x13b5,
+			parallel_pipelines: properties.vendor_id != ARM,
 		};
 		let limits = Limits {
 			buffer_align:      limits

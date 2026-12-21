@@ -39,6 +39,10 @@ use crate::gpu::{
 /// Qualcomm's PCI vendor id: its compiler mislinks labeled varyings.
 const QUALCOMM: u32 = 0x5143;
 
+/// ARM's PCI vendor id (Mali): its compiler faults when pipelines build
+/// in parallel.
+pub(super) const ARM: u32 = 0x13b5;
+
 /// Framebuffers a texture keeps for the attachments it was last drawn with.
 const FRAMEBUFFERS: usize = 4;
 
@@ -1113,14 +1117,12 @@ impl ShaderInner {
 
 	/// The vertex and fragment modules of `desc`'s pipeline. When this call
 	/// is the one to compile both, they compile at once: one on the caller,
-	/// one on the interactive pool — unless the driver cannot compile in
-	/// parallel (`Caps::parallel_pipelines` off, Mali), where they compile
-	/// in turn here. Else it compiles its own before it waits on another
-	/// caller's. The vertex stage's error comes first.
+	/// one on the interactive pool. Else it compiles its own before it
+	/// waits on another caller's. The vertex stage's error comes first.
 	fn modules(&self, desc: &PipelineDesc<'_, Vulkan>) -> Result<[vk::ShaderModule; 2], Error> {
 		let stages = Stage::of(desc);
 		let lookups = stages.map(|stage| self.lookup(stage));
-		if lookups.iter().all(Lookup::made) && self.core.caps.parallel_pipelines {
+		if lookups.iter().all(Lookup::made) {
 			let mut built = [None, None];
 			stencil_thread::fan_out(
 				Qos::Interactive,
@@ -1142,26 +1144,22 @@ impl ShaderInner {
 	}
 
 	/// Compiles the modules of `desc`'s pipeline no other caller compiles,
-	/// both at once when it is both and the driver compiles in parallel
-	/// (`Caps::parallel_pipelines`), without waiting for the others'. A
+	/// both at once when it is both, without waiting for the others'. A
 	/// failure is left to the pipeline's build, which compiles it again and
 	/// reports it.
 	fn prefetch(&self, desc: &PipelineDesc<'_, Vulkan>) {
 		let stages = Stage::of(desc);
 		let lookups = stages.map(|stage| self.lookup(stage));
-		let made = stages
-			.into_iter()
-			.zip(lookups)
-			.filter(|(_, lookup)| lookup.made());
-		if self.core.caps.parallel_pipelines {
-			stencil_thread::fan_out(Qos::Interactive, made, |(stage, lookup)| {
+		stencil_thread::fan_out(
+			Qos::Interactive,
+			stages
+				.into_iter()
+				.zip(lookups)
+				.filter(|(_, lookup)| lookup.made()),
+			|(stage, lookup)| {
 				let _ = self.land(stage, lookup);
-			});
-		} else {
-			for (stage, lookup) in made {
-				let _ = self.land(stage, lookup);
-			}
-		}
+			},
+		);
 	}
 }
 
@@ -1621,19 +1619,21 @@ fn build(
 		let key = pass::pipeline_key(format, desc.samples, depth_format);
 		info = info.render_pass(core.render_pass(&key)?.raw).subpass(0);
 	}
-	let start = std::time::Instant::now();
 	// SAFETY: `info` and everything it points to is complete and alive.
 	// Where the driver cannot compile pipelines in parallel
 	// (`Caps::parallel_pipelines` off), builds take `builds` one at a time:
 	// planner threads build different pipelines unguarded by the fan-outs
-	// the caps flag switches off.
-	let built = {
+	// the caps flag switches off. The timer starts under the lock, so the
+	// cache only ever sees build time.
+	let (built, start) = {
 		let _building = (!core.caps.parallel_pipelines).then(|| core.builds.lock());
-		unsafe {
+		let start = std::time::Instant::now();
+		let built = unsafe {
 			core
 				.raw
 				.create_graphics_pipelines(core.pipeline_cache, &[info], None)
-		}
+		};
+		(built, start)
 	};
 	match built {
 		Ok(pipelines) => {

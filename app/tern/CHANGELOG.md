@@ -17,7 +17,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Tern on phones with Mali graphics no longer crashes when a program first draws many new colors at once
+- Tern could crash on Android phones with Mali graphics when a program first drew a screen full of new colors
 
 ## 1.0.1
 
