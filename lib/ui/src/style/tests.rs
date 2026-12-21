@@ -3349,6 +3349,39 @@ fn composite_inline_writes_compute_as_the_cascade_does() {
 	assert_eq!(list, Transform::translate(21.0, 2.0), "px times the zoom");
 }
 
+/// Inheriting a reset longhand and keeping a CSSOM snapshot both see
+/// the same results with a composite patch as with a full cascade.
+#[test]
+fn composite_patches_preserve_snapshots_and_explicit_inheritance() {
+	use crate::css::Transform;
+	let mut doc = doc_with(".child { opacity: inherit; transform: inherit }");
+	let body = doc.body();
+	let host = el(&mut doc, body, Tag::Div, "");
+	let child = el(&mut doc, host, Tag::Span, "child");
+	doc.append_text(host, "first");
+	doc.append_text(host, "second");
+	doc.style(host)
+		.set(Property::Opacity, 1.0)
+		.set(Property::Transform, Transform::translate(2.0, 3.0));
+	let first = style(&mut doc, host);
+	doc.style(host).set(Property::Opacity, 0.5);
+	let second = style(&mut doc, child);
+	assert_eq!(second.number(Property::Opacity), Some(0.5));
+	assert_eq!(first.number(Property::Opacity), Some(1.0));
+	doc.style(host)
+		.set(Property::Transform, Transform::translate(8.0, 9.0))
+		.set(Property::Opacity, 1.0);
+	let last = style(&mut doc, host);
+	for &node in doc.children(host) {
+		let current = &doc.node(node).style.computed;
+		assert_eq!(current.number(Property::Opacity), Some(1.0));
+		assert_eq!(current.get(Property::Transform), last.get(Property::Transform));
+	}
+	assert_ne!(first.get(Property::Transform), last.get(Property::Transform));
+	assert_eq!(first.get(Property::Transform), second.get(Property::Transform));
+	assert_eq!(second.number(Property::Opacity), Some(0.5));
+}
+
 /// A patch stands only for the writes it was made of: after the element's
 /// patched restyle, a parent's changed variable its declarations read
 /// cascades it again.

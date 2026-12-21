@@ -32,30 +32,9 @@ enum Disposal {
 	Deferred,
 }
 
-/// One frame's discarded storage. Fill chunks without reallocating and
-/// copying large `Node`s, even when the size of the subtree is not known.
-#[derive(Default)]
-struct ReapBatch {
-	chunks: SmallVec<[Vec<Node>; 1]>,
-	len:    usize,
-}
-
-impl ReapBatch {
-	fn keep(&mut self, node: Node, frontier: usize) {
-		if self.chunks.last().is_none_or(|c| c.len() == c.capacity()) {
-			// A wide subtree already has these nodes waiting; for a deep
-			// one grow geometrically, without moving any earlier chunk.
-			let capacity = frontier.max(self.len).min(REAP_NODES - self.len);
-			self.chunks.push(Vec::with_capacity(capacity));
-		}
-		self
-			.chunks
-			.last_mut()
-			.expect("a chunk was opened")
-			.push(node);
-		self.len += 1;
-	}
-}
+/// One frame's discarded storage. Transfer ownership from the slots without
+/// copying node bodies or allocating a second set of them during a discard.
+type ReapBatch = Vec<Box<Node>>;
 
 slotmap::new_key_type! {
 	/// Handle to a node in a [`Document`]. Stays valid until the node is removed; a removed
@@ -741,8 +720,9 @@ impl Node {
 /// a removed id reads as a vacant node, and writes through one land in a
 /// scratch node reset on every use, so they are dropped.
 pub struct Nodes {
-	/// The live nodes.
-	map:     SlotMap<NodeId, Node>,
+	/// Keep only handles in vacant slots after a large subtree goes away.
+	/// Growing the slot map moves pointers, not the live nodes' storage.
+	map:     SlotMap<NodeId, Box<Node>>,
 	/// What a removed id reads as.
 	vacant:  Node,
 	/// Where writes through a removed id go.
@@ -758,12 +738,12 @@ impl Default for Nodes {
 impl Nodes {
 	/// The node for `id` while it is live.
 	pub fn get(&self, id: NodeId) -> Option<&Node> {
-		self.map.get(id)
+		self.map.get(id).map(Box::as_ref)
 	}
 
 	/// The node for `id` while it is live, mutably.
 	pub(crate) fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-		self.map.get_mut(id)
+		self.map.get_mut(id).map(Box::as_mut)
 	}
 
 	/// Whether `id` is live.
@@ -784,21 +764,21 @@ impl Nodes {
 
 	/// The live nodes with their ids.
 	pub fn iter(&self) -> impl Iterator<Item = (NodeId, &Node)> + '_ {
-		self.map.iter()
+		self.map.iter().map(|(id, node)| (id, node.as_ref()))
 	}
 
 	/// The live nodes with their ids, mutably.
 	pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (NodeId, &mut Node)> + '_ {
-		self.map.iter_mut()
+		self.map.iter_mut().map(|(id, node)| (id, node.as_mut()))
 	}
 
 	/// Stores `node` under a fresh id.
 	fn insert(&mut self, node: Node) -> NodeId {
-		self.map.insert(node)
+		self.map.insert(Box::new(node))
 	}
 
 	/// Takes `id`'s node out: the id is dead from here on.
-	fn take(&mut self, id: NodeId) -> Option<Node> {
+	fn take(&mut self, id: NodeId) -> Option<Box<Node>> {
 		self.map.remove(id)
 	}
 }
@@ -807,7 +787,7 @@ impl Index<NodeId> for Nodes {
 	type Output = Node;
 
 	fn index(&self, id: NodeId) -> &Node {
-		self.map.get(id).unwrap_or(&self.vacant)
+		self.get(id).unwrap_or(&self.vacant)
 	}
 }
 
@@ -2122,7 +2102,7 @@ impl Document {
 			if let Some(freed) = self.nodes.take(node)
 				&& matches!(disposal, Disposal::Deferred)
 			{
-				self.keep_discarded(freed, stack.len() + 1);
+				self.keep_discarded(freed);
 			}
 		}
 		// Transfer inner models to their still-registered owners first. The
@@ -2996,7 +2976,7 @@ impl Document {
 		self.free(id, Disposal::Deferred);
 	}
 
-	fn keep_discarded(&mut self, node: Node, frontier: usize) {
+	fn keep_discarded(&mut self, node: Box<Node>) {
 		// A due head can run later in this very turn. Pack new nodes into
 		// the tail only if they will survive until a future frame.
 		let due = self.discarded.len() == 1 && self.now >= self.reap_at;
@@ -3004,12 +2984,12 @@ impl Document {
 			self.schedule_reap();
 		}
 		let batch =
-			if !due && let Some(tail) = self.discarded.back_mut().filter(|b| b.len < REAP_NODES) {
+			if !due && let Some(tail) = self.discarded.back_mut().filter(|b| b.len() < REAP_NODES) {
 				tail
 			} else {
-				self.discarded.push_back_mut(ReapBatch::default())
+				self.discarded.push_back_mut(ReapBatch::new())
 			};
-		batch.keep(node, frontier);
+		batch.push(node);
 	}
 
 	fn schedule_reap(&mut self) {
