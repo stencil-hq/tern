@@ -312,13 +312,8 @@ impl Lease {
 		&mut self.get_mut().screen
 	}
 
-	/// Applies the host's clock sample, retaining its original timebase for
-	/// output parsed between owner turns.
-	pub(super) fn set_surface_clock(&mut self, clock: SurfaceClock) {
-		self.set_surface_clock_ms(clock, clock.now_ms());
-	}
-
-	/// Like [`Self::set_surface_clock`], using a pre-resolved `now_ms`.
+	/// Applies the host's clock sample, resolved to `now` already, retaining
+	/// its original timebase for output parsed between owner turns.
 	pub(super) fn set_surface_clock_ms(&mut self, clock: SurfaceClock, now: u64) {
 		let state = self.get_mut();
 		state.screen.set_surface_clock(now);
@@ -326,7 +321,7 @@ impl Lease {
 		{
 			state.surface_clock = match clock {
 				SurfaceClock::Realtime { ms, at } => Some((ms, at)),
-				SurfaceClock::Fixed(_) => None,
+				SurfaceClock::Fixed(_) | SurfaceClock::Recorded(_) => None,
 			};
 		}
 	}

@@ -168,7 +168,7 @@ fn mount_overlay(ui: &mut Document, body: NodeId, host: u64, id: u64) -> Overlay
 	ui.attach_component_sheets(root, "tn-tmux", &[TMUX, super::stage::STAGE]);
 	let slot = super::stage::TermSlot::default();
 	let grid = GridHandle::mount(ui, root, Rc::clone(&slot) as TermSource);
-	grid.with_grid(ui, |g, _| g.set_keyless(true));
+	grid.with_grid(ui, |g, ui| g.set_keyless(ui, true));
 	// After the grid's own handlers (bubbling): its press already went to
 	// the surfaces or the mirror's cells.
 	ui.on_event(root, EventKind::PointerDown, move |doc, ev| {

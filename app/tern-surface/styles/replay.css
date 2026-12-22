@@ -1,0 +1,11 @@
+/* A replayed pane (replay.rs): as large as its columns and rows take, whatever
+   its host has room for. */
+@scope (.sf-replay) {
+	:scope {
+		display: flex;
+		flex: none;
+		position: relative;
+		width: var(--sf-replay-w);
+		height: var(--sf-replay-h);
+	}
+}

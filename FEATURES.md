@@ -96,7 +96,7 @@ Every block opens beside the focused one and splits, tabs, floats and parks like
 | Terminal | Your shell on a pseudoterminal (ConPTY on Windows) | [`lib/term`](lib/term/src/lib.rs) |
 | Agent chat | omp drawn natively; Claude Code, Codex, Copilot, Antigravity and any ACP agent in Tern's own chat | [`lib/acp`](lib/acp/src/lib.rs), [`app/tern-acpchat`](app/tern-acpchat/src/lib.rs) |
 | Git | Commit graph, branches, staging by line, review with comments | [`lib/git`](lib/git/src/lib.rs), [`docs/src/guide/git.md`](docs/src/guide/git.md) |
-| File | Code editor and viewers for images, PDF, 3D models, media, archives, data files | [`lib/editor`](lib/editor/src/lib.rs), [`lib/code`](lib/code/src/lib.rs) |
+| File | Code editor and viewers for images, PDF, 3D models, media, terminal recordings, archives, data files | [`lib/editor`](lib/editor/src/lib.rs), [`lib/code`](lib/code/src/lib.rs) |
 | Note | A Markdown note kept with the session, with `[[wikilinks]]` | [`docs/src/guide/files.md`](docs/src/guide/files.md) |
 | Browser | Web pages with tabs, profiles, WebExtensions (macOS 15.4 and later) and the page's inspector | [`lib/webview`](lib/webview/src/lib.rs) |
 | Notebook | Jupyter `.ipynb` files with a stdlib-only Python kernel; no IPython needed | [`lib/notebook`](lib/notebook/src/lib.rs) |
@@ -140,7 +140,7 @@ Specification: [`docs/src/protocol/`](docs/src/protocol/index.md). Renderer: [`a
 - **Three surface modes**: inline, screen and flow, with `main`, `dock` and `layer` regions.
 - **Operations.** Flow control by credits, retention budgets, snapshots and limits ([`docs/src/protocol/operations.md`](docs/src/protocol/operations.md)); program stylesheets and icons ([`docs/src/protocol/theme.md`](docs/src/protocol/theme.md)); live audio ([`docs/src/protocol/live-audio.md`](docs/src/protocol/live-audio.md)).
 - **Element vocabulary.** Layout, text and code, data, lists and menus, progress and motion, inputs, overlays, and agent, chat and task kinds ([`docs/src/elements/index.md`](docs/src/elements/index.md)). Styling: [`docs/src/styles/index.md`](docs/src/styles/index.md).
-- **Recordings.** `.ompcast` recordings of a pane's exact output (VT and TSP) play in a browser through a WebAssembly build of Tern's pane renderer on WebGPU ([`app/tern-player`](app/tern-player/src/lib.rs)).
+- **Recordings.** `.ompcast` recordings of a pane's exact output (VT and TSP) play in Tern as files and in a browser through a WebAssembly build of Tern's pane renderer on WebGPU ([`app/tern-player`](app/tern-player/src/lib.rs)).
 
 ### Command lenses
 
@@ -233,6 +233,7 @@ Guide: [`docs/src/guide/files.md`](docs/src/guide/files.md).
 | Archives | 26 formats, among them ZIP, tar variants, 7z, RAR4/5, CAB, ISO 9660, DEB, RPM, XAR/PKG, with ZipCrypto, WinZip AES, 7z AES and RAR5 AES decryption and zip-bomb limits | [`lib/archive`](lib/archive/src/lib.rs) |
 | Audio | MP3, FLAC, WAV, Ogg Vorbis, AAC, ALAC, AIFF, CAF, Opus, with waveforms | [`lib/av`](lib/av/src/lib.rs) |
 | Video | AVFoundation (macOS), Media Foundation (Windows), or a pure-Rust engine for MP4, MKV, WebM and AVI with AV1 and MJPEG | [`lib/av`](lib/av/src/lib.rs) |
+| Terminal recordings | `.ompcast` and asciinema's `.cast` (versions 2 and 3), gzipped or not, played by a terminal whose text selects and copies | [`lib/cast`](lib/cast/src/lib.rs) |
 | Other | Hex, Word documents, a compare view; flame graphs from pprof, Chrome traces, `.cpuprofile`, speedscope, Firefox profiler and `perf script` | [`lib/editor`](lib/editor/src/lib.rs), [changelog 0.9.52](app/tern/CHANGELOG.md) |
 
 ### Git

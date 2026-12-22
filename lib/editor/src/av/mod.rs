@@ -1,7 +1,9 @@
 //! Native GPU audio and video players (`AudioView`, `VideoView`) backed by
-//! `stencil-av`.
+//! `stencil-av`, and the terminal recording player (`ReplayView`) backed by
+//! `stencil-cast`.
 
 mod audio;
+mod replay;
 mod video;
 
 use std::{cell::RefCell, path::Path, rc::Rc};
@@ -17,6 +19,7 @@ use stencil_ui::{
 
 pub use self::{
 	audio::{AudioHandle, AudioView},
+	replay::{ReplayHandle, ReplayView},
 	video::{Handoff, VideoHandle, VideoView, copy_video_frame},
 };
 
@@ -53,14 +56,15 @@ pub(crate) fn decode_cover_art(bytes: &[u8]) -> Option<CoverBitmap> {
 	})
 }
 
-/// Returns the next playback speed in [`RATES`], wrapping back to `0.5`.
-pub(crate) fn next_rate(current: f32) -> f32 {
-	for &rate in RATES {
+/// Returns the next playback speed in `rates` (slowest first), wrapping back
+/// to the first.
+pub(crate) fn next_rate(rates: &[f32], current: f32) -> f32 {
+	for &rate in rates {
 		if rate > current + 0.01 {
 			return rate;
 		}
 	}
-	RATES[0]
+	rates[0]
 }
 
 /// Formats a playback rate as e.g. `"0.5×"`, `"0.75×"`, `"1×"`, `"1.25×"`,

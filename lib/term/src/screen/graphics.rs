@@ -930,6 +930,36 @@ mod tests {
 	}
 
 	#[test]
+	fn without_local_media_no_file_is_read_or_deleted() {
+		let temp =
+			std::env::temp_dir().join(format!("tty-graphics-protocol-kept-{}", std::process::id()));
+		std::fs::write(&temp, [7_u8; 3]).expect("the temporary file");
+		let name = STANDARD.encode(temp.to_str().expect("a UTF-8 path"));
+		let config = Config { local_media: false, ..Config::default() };
+		let mut screen = Screen::with_config(10, 4, config.clone());
+		screen.set_cell_size(CellSize::new(10, 20));
+		let refused = |screen: &mut Screen, command: &str| {
+			screen.feed(format!("\x1b_G{command},f=24,s=1,v=1,i=1;{name}\x1b\\").as_bytes());
+			let reply = String::from_utf8(screen.take_replies()).expect("ASCII");
+			assert!(reply.contains("EPERM:"), "{command}: {reply:?}");
+			assert!(temp.exists(), "{command} deleted the file");
+		};
+		for medium in ["f", "t", "s"] {
+			refused(&mut screen, &format!("a=T,t={medium}"));
+		}
+		assert!(screen.layers().is_empty());
+		// An image the output carries shows, and takes no frames from files;
+		// nor does the screen restored from a snapshot with it.
+		screen.feed(b"\x1b_Ga=T,f=24,s=1,v=1,i=1;BwcH\x1b\\");
+		assert_eq!(screen.layers().len(), 1);
+		refused(&mut screen, "a=f,t=t");
+		let mut copy = Screen::restore(&screen.save_live(), config).expect("restores");
+		assert_eq!(copy.layers().len(), 1);
+		refused(&mut copy, "a=f,t=t");
+		let _ = std::fs::remove_file(&temp);
+	}
+
+	#[test]
 	fn mirrors_fed_imageless_output_and_relayed_images_match_the_screen() {
 		use crate::surface::sha256_hex;
 

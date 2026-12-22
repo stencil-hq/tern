@@ -33,12 +33,15 @@ pub(crate) mod tests;
 pub mod wire;
 
 /// Whether a viewer can consume the hub's decoded rope rather than the file's
-/// original bytes. Some text models, documents, archives and fact cards have
-/// both representations.
+/// original bytes. Some text models, recordings, documents, archives and fact
+/// cards have both representations.
 pub(crate) const fn accepts_text(kind: stencil_code::Kind) -> bool {
 	use stencil_code::Kind;
 	kind.is_text()
-		|| matches!(kind, Kind::Model | Kind::Document | Kind::Archive | Kind::Unsupported)
+		|| matches!(
+			kind,
+			Kind::Model | Kind::Recording | Kind::Document | Kind::Archive | Kind::Unsupported
+		)
 }
 
 /// Decide on the raw prefix, before a text decoder can change a signature or

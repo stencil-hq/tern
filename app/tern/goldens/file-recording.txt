@@ -1,0 +1,22 @@
+# A terminal recording plays in a terminal of the size it was recorded in, scaled down whole to the
+# room it has, its transport in a row of its own under it: paused where a command starts, whose
+# mark parts the timeline. Then at twice the speed with idle time cut short, the label over the
+# timeline naming the command under the pointer. In a narrower pane the timeline takes a row.
+size 1100 720
+ready
+file open session.cast
+file wait
+key End
+key [
+key [
+wait 300
+shot file-recording
+click .ed-replay-rate
+click ".ed-replay-btn:last-child"
+hover .ed-replay-scrub
+wait 300
+shot file-recording-timeline
+size 720 560
+ready
+wait 300
+shot file-recording-narrow

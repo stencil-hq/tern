@@ -29,9 +29,9 @@ use stencil_ui::{
 };
 
 use super::{
-	CoverBitmap, VolumeBarPainted, VolumeBarState, decode_cover_art, file_display_name, format_rate,
-	format_sample_rate, format_time_pair, format_timecode, fraction_x, is_secondary_click,
-	media_extension, next_rate, set_button_icon, set_vol_drag,
+	CoverBitmap, RATES, VolumeBarPainted, VolumeBarState, decode_cover_art, file_display_name,
+	format_rate, format_sample_rate, format_time_pair, format_timecode, fraction_x,
+	is_secondary_click, media_extension, next_rate, set_button_icon, set_vol_drag,
 };
 use crate::{EditorAction, host::with_state};
 
@@ -906,7 +906,7 @@ impl AudioView {
 	fn cycle_rate(&mut self, doc: &mut Document) {
 		if let Some(player) = &self.player {
 			let st = player.state();
-			let next = next_rate(st.rate);
+			let next = next_rate(RATES, st.rate);
 			player.set_rate(next);
 			self.sync_controls(doc, st.playing, st.muted, st.looping, next, st.volume);
 		}

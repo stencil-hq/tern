@@ -378,6 +378,33 @@ impl Look {
 	}
 }
 
+/// How the pane a recording replays in reads ([`super::recording`]): as the
+/// window's own do.
+pub(super) fn replayed(app: &Tern) -> tern_surface::replay::Look {
+	let look = Look::of(app, true);
+	let grid = super::stage::GridStyle::of(&app.session.settings, look.phone);
+	tern_surface::replay::Look {
+		dark:            look.dark,
+		reduce_motion:   look.reduce_motion,
+		font:            grid.font,
+		ui_font:         look.ui_font,
+		options:         grid.options,
+		chat:            look.chat,
+		chat_width:      look.chat_width,
+		sized_headings:  look.sized_headings,
+		theme_markdown:  look.theme_markdown,
+		split_diffs:     look.split_diffs,
+		tab_width:       look.tab_width,
+		fold_work:       look.fold_work,
+		fold_finished:   look.fold_finished,
+		expand_thoughts: look.expand_thoughts,
+		thought_lines:   look.thought_lines,
+		wrap_code:       look.wrap_code,
+		native_output:   look.native_output,
+		embedded:        true,
+	}
+}
+
 impl Cx {
 	/// The window's context for pane views.
 	pub fn of(app: &mut Tern, visible: bool) -> Self {

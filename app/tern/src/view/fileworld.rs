@@ -389,6 +389,9 @@ pub enum ViewMode {
 	/// A video file in the native GPU player.
 	#[op("video")]
 	Video,
+	/// A terminal recording in the player.
+	#[op("replay")]
+	Replay,
 	/// An archive's entry tree and extractor.
 	#[op("archive")]
 	Archive,
@@ -429,6 +432,7 @@ impl ViewMode {
 			Self::Pdf => Mode::Pdf,
 			Self::Audio => Mode::Audio,
 			Self::Video => Mode::Video,
+			Self::Replay => Mode::Replay,
 			Self::Archive => Mode::Archive,
 			Self::Diagram => Mode::Diagram,
 			Self::Slides => Mode::Slides,

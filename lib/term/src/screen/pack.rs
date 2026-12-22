@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use stencil_color::Rgb8;
 
+use super::snapshot::MAX_CELLS;
 use crate::{
 	cell::{
 		Attrs, Cell, Color, Line, Multicell, OutputTab, Pen, Prompt, Style, Underline, Width,
@@ -334,8 +335,21 @@ impl<'a> Reader<'a> {
 		})
 	}
 
-	/// A line.
-	pub(crate) fn line(&mut self) -> Result<Line, Corrupt> {
+	/// The `rows` lines of a screen's grid, of [`MAX_CELLS`] cells in all at
+	/// most: no count is taken at its word, for anyone may have written it.
+	pub(crate) fn grid(&mut self, rows: usize) -> Result<Vec<Line>, Corrupt> {
+		let mut room = MAX_CELLS;
+		(0..rows)
+			.map(|_| {
+				let line = self.line(room)?;
+				room -= line.cells().len();
+				Ok(line)
+			})
+			.collect()
+	}
+
+	/// A line of at most `most` cells.
+	fn line(&mut self, most: usize) -> Result<Line, Corrupt> {
 		let flags = self.u8()?;
 		let prompt = match (flags >> 1) & 0b11 {
 			0 => Prompt::None,
@@ -361,6 +375,9 @@ impl<'a> Reader<'a> {
 			Some(RowBar::new(Arc::new(PromptBar::restore(self.str()?).ok_or(Corrupt)?), state))
 		};
 		let count = self.size()?;
+		if count > most {
+			return Err(Corrupt);
+		}
 		let mut line = Line::from_cells(Vec::with_capacity(count.min(self.buf.len())));
 		let mut has_tabs = false;
 		let mut style = Style::DEFAULT;
@@ -372,7 +389,7 @@ impl<'a> Reader<'a> {
 			let link = if seg & SEG_LINK != 0 { self.u32()? } else { 0 };
 			let mark = if seg & SEG_MARK != 0 { self.u8()? } else { 0 };
 			let len = self.size()?;
-			if len == 0 || line.cells().len() + len > count {
+			if len == 0 || len > count - line.cells().len() {
 				return Err(Corrupt);
 			}
 			let mut base = Cell::text('\0', style, link);
@@ -423,7 +440,8 @@ impl<'a> Reader<'a> {
 					None
 				};
 				if tag & 0b1000 != 0 {
-					cell.set_multicell(Multicell::from_bits(self.u32()?));
+					let block = Multicell::from_bits(self.u32()?);
+					cell.set_multicell(block.filter(|block| block.in_block()));
 				}
 				line.cells_mut().push(cell);
 				if extra.is_some() {
@@ -499,7 +517,7 @@ pub(crate) fn decode_lines(raw: &[u8]) -> Result<Vec<Line>, Corrupt> {
 	let mut r = Reader::new(raw);
 	let mut lines = Vec::new();
 	while !r.done() {
-		lines.push(r.line()?);
+		lines.push(r.line(usize::MAX)?);
 	}
 	Ok(lines)
 }
@@ -604,6 +622,21 @@ mod tests {
 		assert_eq!(set_bar_statuses(&mut lines, status_pairs(&stray)), Err(Corrupt));
 		let mut plain = vec![Line::from_cells(Vec::new())];
 		assert_eq!(set_bar_statuses(&mut plain, [(0, 1)]), Err(Corrupt));
+	}
+
+	#[test]
+	fn a_run_longer_than_its_line_is_corrupt() {
+		let mut w = Writer::default();
+		// A line of two cells: a run of one, then one said to be endless.
+		w.u8(0);
+		w.uint(2);
+		for len in [1, u64::MAX] {
+			w.u8(0);
+			w.uint(len);
+			w.u8(0);
+			w.uint(u32::from('a').into());
+		}
+		assert_eq!(decode_lines(&w.0), Err(Corrupt));
 	}
 
 	#[test]

@@ -39,6 +39,7 @@ stencil-board.workspace = true
 # Canvas blocks: the document records the host's canvas hub sequences and
 # stores.
 stencil-canvas.workspace = true
+stencil-cast.workspace = true
 stencil-code.workspace = true
 stencil-vim.workspace = true
 stencil-color.workspace = true

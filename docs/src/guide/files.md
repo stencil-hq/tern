@@ -158,5 +158,20 @@ Besides text, file blocks and glimpses show images, PDFs, video and audio.
 Video and audio play when ABKit is installed: **Install ABKit** in the
 palette (or Settings › General) installs it and keeps it up to date.
 
+Terminal recordings play too: asciinema's `.cast` files and the `.ompcast`
+clips **Record pane** makes, gzipped or not. They play in a terminal, so you
+can scroll, select and copy what they show. The bars over the timeline say
+how much was written when, and each command in the recording has a mark. The
+last two buttons change the speed and cut idle time short.
+
+| Action | Key |
+| --- | --- |
+| Play or pause | Space or K |
+| Back or ahead 5 seconds | ← → |
+| Back or ahead 10 seconds | J L |
+| Previous or next change | , . |
+| Previous or next command | [ ] |
+| Start or end | Home End |
+
 A SQLite file opens as a database, and a notebook as a notebook; see
 [Browser and Other Blocks](blocks.md).

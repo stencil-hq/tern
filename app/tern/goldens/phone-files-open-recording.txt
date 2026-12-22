@@ -1,0 +1,13 @@
+# A terminal recording on an iPhone: its screen scaled to the width, the transport a thumb's size
+# over the pill, whose switch reads `Replay | Text`; a tap on the timeline goes there.
+size 390 844 3
+phone
+home-indicator 34
+ready
+run "ls -G"
+ready
+file open session.cast
+file wait
+touch tap 1 205 654
+wait 300
+shot phone-files-open-recording

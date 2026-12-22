@@ -549,6 +549,7 @@ pub fn associations() -> stencil_window::Associations {
 				T::Mkv,
 				T::Avi,
 			]),
+			registered(stencil_code::Kind::Recording.label(), FileRole::Viewer, &[T::Cast]),
 			registered(stencil_code::Kind::Slides.label(), FileRole::Viewer, &[T::Pptx]),
 			{
 				let fonts = [T::Ttf, T::Otf, T::Ttc, T::Otc, T::Woff, T::Woff2];

@@ -67,9 +67,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use stencil_platform::{
-	self as platform, EditCommand, Event, Host, Pointer, PointerButton, Proxy, Size, Vec2,
-};
+use stencil_platform::{self as platform, Event, Host, Pointer, PointerButton, Proxy, Size, Vec2};
 use stencil_thread::{Builder, Later, Qos, Wake};
 use stencil_trace::profile::Stopping;
 use stencil_window::{
@@ -1433,18 +1431,7 @@ fn press(
 	let handled = window.inject(host, down);
 	let field = window.pane().doc().input().caret().is_some();
 	let command = synth::edit_command(key, mods);
-	let menu = mods.primary
-		&& matches!(
-			command,
-			Some(
-				EditCommand::SelectAll
-					| EditCommand::Copy
-					| EditCommand::Cut
-					| EditCommand::Paste
-					| EditCommand::Undo
-					| EditCommand::Redo
-			)
-		);
+	let menu = command.is_some_and(|command| synth::in_edit_menu(command, mods));
 	if !handled
 		&& field
 		&& let Some(text) = commit

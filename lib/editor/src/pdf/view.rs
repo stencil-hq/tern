@@ -608,6 +608,7 @@ impl PdfView {
 		// Read-only edit context so standard Copy / SelectAll commands reach the
 		// view.
 		ui.set_edit_context(root, Some(EditContext { multiline: true, read_only: true }));
+		ui.set_text_input(root, false);
 		ui.on_event(root, EventKind::BeforeInput, move |ui, ev| before_input(ui, root, ev));
 		ui.on_event(root, EventKind::KeyDown, move |ui, ev| keydown(ui, root, ev));
 		ui.on_event(scroll, EventKind::Wheel, move |ui, ev| wheel(ui, root, ev));
@@ -3259,6 +3260,38 @@ mod tests {
 				.copy_selection()
 				.unwrap()
 				.contains("Second Page Text")
+		);
+	}
+
+	#[test]
+	fn a_press_on_its_text_leaves_the_hosts_text_input_off() {
+		let mut app = mount_pdf(sample_pdf());
+		let pdf = app.pdf().unwrap();
+		let (root, at) = {
+			let pdf = pdf.get(&app.doc).unwrap();
+			let canvas = app.doc.rect_now(pdf.canvas).raw();
+			let text = pdf.scene.borrow().pages[0]
+				.viewport(pdf.scale, pdf.rotation)
+				.convert_to_viewport_point(100.0, 725.0);
+			(pdf.root, (canvas.x + text[0], canvas.y + text[1]))
+		};
+		app.doc.handle_input(InputEvent::PointerDown {
+			x:       at.0,
+			y:       at.1,
+			button:  PointerButton::Primary,
+			clicks:  2,
+			pointer: Pointer::MOUSE,
+			mods:    Modifiers::default(),
+		});
+		assert_eq!(app.doc.focused(), Some(root));
+		assert_eq!(app.doc.input().caret(), None);
+		// It still has what was pressed copied.
+		app.doc.handle_input(InputEvent::Command(EditCommand::Copy));
+		let mut asked = Vec::new();
+		app.doc.drain_host_requests(&mut asked);
+		assert!(
+			matches!(&asked[..], [HostRequest::Clipboard { text, .. }] if text == "Hello"),
+			"{asked:?}"
 		);
 	}
 

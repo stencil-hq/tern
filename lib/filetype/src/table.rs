@@ -280,6 +280,9 @@ file_types! {
 	PerfProfile: Data, "Performance Profile", mixed, ["perf"], [], [];
 	PprofGz: Data, "Compressed pprof Profile", binary, ["pb.gz"], [mime::APPLICATION_GZIP], [];
 
+	Cast: Data, "Terminal Recording", text, ["cast", "ompcast"], ["application/x-asciicast"], [];
+	CastGz: Data, "Compressed Terminal Recording", binary, ["cast.gz", "ompcast.gz"], [mime::APPLICATION_GZIP], [];
+
 	Obj: Model, "OBJ Model", text, ["obj"], ["model/obj"], [];
 	Vrml: Model, "VRML Model", text, ["wrl", "vrml"], ["model/vrml"], [];
 	X3dv: Model, "X3D Classic Model", text, ["x3dv"], ["model/x3d+vrml"], [];

@@ -34,6 +34,7 @@ stencil-board = { path = "lib/board" }
 stencil-cache = { path = "lib/cache" }
 stencil-hash = { path = "lib/hash" }
 stencil-canvas = { path = "lib/canvas" }
+stencil-cast = { path = "lib/cast" }
 stencil-cfg = { path = "lib/cfg" }
 stencil-checkout = { path = "lib/checkout" }
 stencil-code = { path = "lib/code" }

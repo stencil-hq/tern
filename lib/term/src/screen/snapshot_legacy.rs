@@ -14,6 +14,7 @@ use super::{
 	Charset, Cursor, CursorShape, Modes, Saved, Screen,
 	links::HyperlinkPool,
 	pack::{Corrupt, Reader},
+	snapshot::grid_size,
 };
 use crate::{
 	Config,
@@ -36,12 +37,7 @@ pub(super) fn screen_v5(bytes: &[u8], config: Config) -> Result<Screen, Corrupt>
 	}
 	let cols = r.size()?;
 	let rows = r.size()?;
-	let (Ok(c), Ok(rw)) = (u16::try_from(cols), u16::try_from(rows)) else {
-		return Err(Corrupt);
-	};
-	if cols == 0 || rows == 0 {
-		return Err(Corrupt);
-	}
+	let (c, rw) = grid_size(cols, rows)?;
 	let mut s = Screen::with_config(c, rw, config);
 	s.scroll.blocks = true;
 	s.grid = read_lines(&mut r, rows, cols)?;
@@ -145,13 +141,11 @@ fn read_lines(r: &mut Reader<'_>, rows: usize, cols: usize) -> Result<VecDeque<L
 	if r.size()? != rows {
 		return Err(Corrupt);
 	}
-	(0..rows)
-		.map(|_| {
-			let mut line = r.line()?;
-			line.fit(cols);
-			Ok(line)
-		})
-		.collect()
+	let mut lines = r.grid(rows)?;
+	for line in &mut lines {
+		line.fit(cols);
+	}
+	Ok(lines.into())
 }
 
 /// Reads a cursor inside a `rows`×`cols` grid.
@@ -319,6 +313,11 @@ mod tests {
 			"{history:?}"
 		);
 		assert_eq!(s.prompt_bars().len(), 1);
+	}
+
+	#[test]
+	fn a_legacy_snapshot_is_no_public_copy() {
+		assert_eq!(Screen::restore_public(SCREEN, Config::default()).err(), Some(Corrupt));
 	}
 
 	#[test]

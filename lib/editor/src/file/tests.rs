@@ -36,6 +36,9 @@ fn mode_control_follows_kind_and_mode() {
 	assert!(chrome(Kind::Video, Mode::Video, true).modes.is_empty());
 	assert!(!chrome(Kind::Video, Mode::Video, true).tools);
 	assert!(chrome(Kind::Video, Mode::Hex, true).modes.is_empty());
+	assert_eq!(chrome(Kind::Recording, Mode::Text, true).modes, &[Mode::Replay, Mode::Text]);
+	assert!(!chrome(Kind::Recording, Mode::Replay, true).tools);
+	assert!(chrome(Kind::Recording, Mode::Hex, true).modes.is_empty());
 }
 
 #[test]

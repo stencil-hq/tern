@@ -176,6 +176,7 @@ impl FileType {
 			| Self::SpeedscopeProfile
 			| Self::TraceProfile => Self::Json,
 			Self::BunLock => Self::Jsonc,
+			Self::Cast => Self::Jsonl,
 			Self::CargoToml | Self::CargoLock | Self::PoetryLock => Self::Toml,
 			Self::Compose | Self::GitHubWorkflow | Self::PnpmLock => Self::Yaml,
 			Self::GitModules
@@ -197,6 +198,7 @@ impl FileType {
 			Self::Svgz => Self::Svg,
 			Self::ManGz => Self::Man,
 			Self::PprofGz => Self::Pprof,
+			Self::CastGz => Self::Cast,
 			Self::TarGz | Self::TarBz2 | Self::TarXz | Self::TarZst | Self::TarZ => Self::Tar,
 			Self::ObjGz => Self::Obj,
 			Self::PlyGz => Self::Ply,
@@ -230,6 +232,7 @@ impl FileType {
 			Self::Svgz
 			| Self::ManGz
 			| Self::PprofGz
+			| Self::CastGz
 			| Self::TarGz
 			| Self::ObjGz
 			| Self::PlyGz

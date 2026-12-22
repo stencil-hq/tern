@@ -1,8 +1,8 @@
-//! Renders an `.ompcast` v2 recording headlessly to PNGs with the player's
-//! own replay and pane glue ([`Player`], driven as a window drives it: app
-//! tick, update, fits): one PNG per time, the recording seeked there as the
-//! page seeks (the last keyframe at or before it, then every later event up
-//! to it).
+//! Renders a recording (`.ompcast`, or asciinema's `.cast`) headlessly to
+//! PNGs with the player's own replay and pane glue ([`Player`], driven as a
+//! window drives it: app tick, update, fits): one PNG per time, the recording
+//! seeked there as the page seeks (the last keyframe at or before it, then
+//! every later event up to it).
 //!
 //! ```text
 //! cargo run -p tern-player --example render -- [options] [MS...]
@@ -19,8 +19,7 @@ use std::{
 	process::ExitCode,
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde_json::Value;
+use stencil_cast::{Event, Recording};
 use stencil_i18n::tr;
 use stencil_ui::{gfx, headless};
 use stencil_window::Doc;
@@ -34,82 +33,22 @@ const SCALE: f32 = 2.0;
 /// settles.
 const FRAMES: u32 = 90;
 
-/// One event of the clip.
-enum Event {
-	/// `k`: a keyframe.
-	Keyframe(Vec<u8>),
-	/// `o` / `x`: output bytes.
-	Output(Vec<u8>),
-	/// `r`: a resize.
-	Resize(u16, u16),
-}
-
-/// A parsed clip.
-struct Clip {
-	/// The header's grid.
-	size:   (u16, u16),
-	/// Events with their ms, in order.
-	events: Vec<(u64, Event)>,
-}
-
-/// Parses the JSON lines of a v2 clip; unknown kinds are skipped as a
-/// player skips them.
-fn parse(text: &str) -> Result<Clip, String> {
-	let mut lines = text.lines();
-	let first = lines.next().ok_or_else(|| tr!("render.empty_clip"))?;
-	let header: Value =
-		serde_json::from_str(first).map_err(|e| tr!("render.bad_header", error = e.to_string()))?;
-	if header["ompcast"] != 2 {
-		return Err(tr!("render.unsupported_version").into_owned());
-	}
-	let dim = |v: &Value| {
-		v.as_u64()
-			.and_then(|n| u16::try_from(n).ok())
-			.ok_or_else(|| tr!("render.bad_size"))
-	};
-	let size = (dim(&header["cols"])?, dim(&header["rows"])?);
-	let mut events = Vec::new();
-	for (n, line) in lines.enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-		let index = n + 1;
-		let bad = || tr!("render.malformed_event", index = index);
-		let event: Vec<Value> = serde_json::from_str(line)
-			.map_err(|e| tr!("render.bad_event", index = index, error = e.to_string()))?;
-		let ms = event.first().and_then(Value::as_u64).ok_or_else(bad)?;
-		let arg = |i: usize| event.get(i).ok_or_else(bad);
-		let base64 = |v: &Value| {
-			v.as_str()
-				.and_then(|s| STANDARD.decode(s).ok())
-				.ok_or_else(bad)
-		};
-		let event = match arg(1)?.as_str() {
-			Some("k") => Event::Keyframe(base64(arg(2)?)?),
-			Some("o") => Event::Output(arg(2)?.as_str().ok_or_else(bad)?.as_bytes().to_vec()),
-			Some("x") => Event::Output(base64(arg(2)?)?),
-			Some("r") => Event::Resize(dim(arg(2)?)?, dim(arg(3)?)?),
-			_ => continue,
-		};
-		events.push((ms, event));
-	}
-	Ok(Clip { size, events })
-}
-
 /// Seeks `handle`'s player to `t`: the last keyframe at or before it (a
 /// blank header-sized screen before the first), then every later event up
 /// to it.
-fn seek(handle: &Handle, clip: &Clip, t: u64) -> Result<(), String> {
-	let shown = clip.events.iter().take_while(|(ms, _)| *ms <= t).count();
-	let shown = &clip.events[..shown];
+fn seek(handle: &Handle, clip: &Recording, t: u32) -> Result<(), String> {
+	let shown: Vec<_> = clip.events().take_while(|&(ms, _)| ms <= t).collect();
 	let from = shown
 		.iter()
 		.rposition(|(_, e)| matches!(e, Event::Keyframe(_)));
 	match from.map(|at| &shown[at].1) {
 		Some(Event::Keyframe(snapshot)) => handle.keyframe(snapshot).map_err(|e| e.to_string())?,
-		_ => handle.clear(clip.size.0, clip.size.1),
+		_ => handle.clear(clip.size().0, clip.size().1),
 	}
 	for (ms, event) in &shown[from.map_or(0, |at| at + 1)..] {
 		match event {
 			Event::Keyframe(_) => {},
-			Event::Output(bytes) => handle.feed(bytes, *ms as f64),
+			Event::Output(bytes) => handle.feed(bytes, f64::from(*ms)),
 			Event::Resize(cols, rows) => handle.resize(*cols, *rows),
 		}
 	}
@@ -118,28 +57,21 @@ fn seek(handle: &Handle, clip: &Clip, t: u64) -> Result<(), String> {
 
 /// The default times: the start, after the surface's last frame settled,
 /// after the last resize (the end).
-fn moments(clip: &Clip) -> Vec<u64> {
-	let output = |ms: &u64, e: &Event, needle: &[u8]| match e {
-		Event::Output(bytes) => bytes
-			.windows(needle.len())
-			.any(|w| w == needle)
-			.then_some(*ms),
-		_ => None,
-	};
-	let surface = clip
-		.events
-		.iter()
-		.rev()
-		.find_map(|(ms, e)| output(ms, e, b"\x1b_tsp;f;"));
-	let resized = clip
-		.events
-		.iter()
-		.rev()
-		.find_map(|(ms, e)| matches!(e, Event::Resize(..)).then_some(*ms));
-	let end = clip.events.last().map_or(0, |(ms, _)| *ms);
+fn moments(clip: &Recording) -> Vec<u32> {
+	let frame = b"\x1b_tsp;f;";
+	let (mut surface, mut resized) = (None, None);
+	for (ms, event) in clip.events() {
+		match event {
+			Event::Output(bytes) if bytes.windows(frame.len()).any(|w| w == frame) => {
+				surface = Some(ms);
+			},
+			Event::Resize(..) => resized = Some(ms),
+			_ => {},
+		}
+	}
 	let mut times = vec![0];
 	times.extend(surface.map(|ms| ms + 400));
-	times.extend(resized.map(|_| end));
+	times.extend(resized.map(|_| clip.duration()));
 	times
 }
 
@@ -218,9 +150,9 @@ fn main() -> ExitCode {
 		}
 	}
 	let clip_path = clip_path.unwrap_or_else(|| stencil_checkout::crate_dir!().join(CLIP));
-	let clip = match std::fs::read_to_string(&clip_path)
+	let clip = match std::fs::read(&clip_path)
 		.map_err(|e| e.to_string())
-		.and_then(|text| parse(&text))
+		.and_then(|file| Recording::read(file).map_err(|e| e.to_string()))
 	{
 		Ok(clip) => clip,
 		Err(e) => {
@@ -253,7 +185,8 @@ fn main() -> ExitCode {
 	for t in times {
 		// A fresh document mints its own glyph and layer keys.
 		gfx.1.reset_caches();
-		let (mut player, handle) = Player::new(clip.size.0, clip.size.1, dark, SCALE);
+		let (cols, rows) = clip.size();
+		let (mut player, handle) = Player::new(cols, rows, dark, SCALE);
 		if let Err(e) = seek(&handle, &clip, t) {
 			eprintln!("{}", tr!("render.time_error", time = t, error = e));
 			return ExitCode::FAILURE;

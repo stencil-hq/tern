@@ -466,6 +466,23 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Terminal recording</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>cast</string>
+				<string>ompcast</string>
+			</array>
+			<key>CFBundleTypeMIMETypes</key>
+			<array>
+				<string>application/x-asciicast</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Slides</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>

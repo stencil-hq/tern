@@ -852,7 +852,8 @@ mod tests {
 	use std::io::Read as _;
 
 	use serde_json::{Value, json};
-	use stencil_term::{Config, SurfaceEnv};
+	use stencil_cast::{Player, Recording};
+	use stencil_term::{Config, SurfaceEnv, Theme};
 
 	use super::*;
 
@@ -954,6 +955,45 @@ mod tests {
 		replayed.feed(events[1][2].as_str().expect("text").as_bytes());
 		let blob = replayed.surfaces().blob(&id).expect("the replay has it");
 		assert_eq!((blob.mime(), blob.bytes()), ("image/png", png.as_slice()));
+	}
+
+	#[test]
+	fn a_clip_plays_as_its_pane_looked() {
+		// In use before it is recorded: a program wrote in colors it set.
+		let mut pane = Screen::new(80, 24);
+		pane.feed(b"\x1b]4;1;rgb:12/34/56\x07\x1b[31mbefore\r\n");
+		let mut encoder = encoder();
+		encoder.keyframe(0, &pane.save_public(), &[]).expect("fits");
+		let mut looked = vec![(0, pane.scrollback_text())];
+		for (ms, output) in
+			[(40, b"caf\xc3".as_slice()), (90, b"\xa9 \xff\r\n"), (300, b"\x1b[2J\x1b[Hafter")]
+		{
+			pane.feed(output);
+			encoder.output(ms, output).expect("fits");
+			looked.push((ms, pane.scrollback_text()));
+		}
+		pane.resize(100, 30);
+		encoder.resize(500, 100, 30).expect("fits");
+		looked.push((500, pane.scrollback_text()));
+
+		let clip = encoder.finish().expect("finishes");
+		let recording = Recording::read(clip).expect("a recording");
+		assert_eq!(recording.title(), "cargo build");
+		let mut player = Player::new(Arc::new(recording), Theme::default());
+		for (ms, text) in looked {
+			player.seek(ms as u32);
+			while player.step().more {}
+			let terminal = player.terminal().borrow();
+			assert_eq!(terminal.screen().scrollback_text(), text, "at {ms} ms");
+			assert_eq!(
+				terminal.screen().palette().palette(1),
+				pane.palette().palette(1),
+				"at {ms} ms"
+			);
+		}
+		let terminal = player.terminal().borrow();
+		let (cols, rows) = (terminal.screen().cols(), terminal.screen().rows());
+		assert_eq!((cols, rows), (100, 30));
 	}
 
 	#[test]

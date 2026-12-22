@@ -34,6 +34,8 @@
 //!   [`Document::set_edit_caret`] (the focused context's rect is
 //!   [`InputState::caret`], which drivers forward to the host); until the first
 //!   report it sits at the element's top-left corner.
+//! - One that is read, not typed into, can keep the host's text input off
+//!   ([`Document::set_text_input`]): no software keyboard comes up for it.
 //! - Assistive technologies see a text box (multi-line and read-only per the
 //!   context) whose value is the window of text the app reports with
 //!   [`Document::set_edit_text`] (the visible lines, not the whole buffer), as
@@ -149,6 +151,8 @@ pub(crate) struct EditState {
 	pub(crate) text:      Option<AccessibleText>,
 	/// An IME composition is open (the last preedit was not empty).
 	pub(crate) composing: bool,
+	/// It keeps the host's text input off ([`Document::set_text_input`]).
+	silent:               bool,
 }
 
 /// The edit state of `node` (`None` for nodes without an edit context).
@@ -174,9 +178,10 @@ pub(super) fn takes_tab(doc: &Document, node: NodeId) -> bool {
 /// Publishes focused edit context `node`'s caret as [`InputState::caret`]:
 /// the reported rect, else a caret-sized rect at the element's top-left
 /// corner (the text input system must be on for the context to receive
-/// text before its app reports a caret).
+/// text before its app reports a caret); none for one that keeps the
+/// system off.
 pub(super) fn publish_caret(doc: &mut Document, node: NodeId) {
-	let Some(state) = state(doc, node) else {
+	let Some(state) = state(doc, node).filter(|state| !state.silent) else {
 		return;
 	};
 	let rect = state.caret.unwrap_or_else(|| {
@@ -262,6 +267,27 @@ impl Document {
 	/// `node`'s edit context, if it has one.
 	pub fn edit_context(&self, node: NodeId) -> Option<EditContext> {
 		state(self, node).map(|s| s.context)
+	}
+
+	/// Keeps the host's text input off while edit context `node` is focused,
+	/// or turns it on again (the default): off for text that is read, not
+	/// typed into. No software keyboard comes up for it and no input method
+	/// takes its keys: they arrive as [`EventKind::KeyDown`] alone, without the
+	/// commands they are bound to. Copy, Cut and Select All still arrive as
+	/// commands, from the host's menus and shortcuts.
+	pub fn set_text_input(&mut self, node: NodeId, on: bool) {
+		let Some(state) = self
+			.nodes
+			.get_mut(node)
+			.and_then(|n| n.input.held_mut()?.edit.as_deref_mut())
+		else {
+			return;
+		};
+		state.silent = !on;
+		if self.focused() == Some(node) {
+			self.input.caret = None;
+			publish_caret(self, node);
+		}
 	}
 
 	/// Reports edit context `node`'s caret as a viewport rect (CSS px): the

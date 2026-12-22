@@ -209,11 +209,13 @@ struct Thrown {
 }
 
 /// Records node `node`'s `actions.swipe` (from the common props) and hooks
-/// its pointer handlers once.
+/// its pointer handlers once. A recording's nodes have none
+/// ([`crate::View::play_back`]): its viewer drags to select and to scroll.
 pub fn props(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	let id = node.id();
 	let sides = Props(node.props())
 		.obj("actions")
+		.filter(|_| !cx.st.host.recorded)
 		.and_then(|a| a.obj("swipe"))
 		.map(|s| {
 			Sides(Side::ALL.map(|side| {

@@ -191,6 +191,9 @@ impl FileType {
 			{
 				return Some(Self::Ipynb);
 			}
+			if is_cast(text) {
+				return Some(Self::Cast);
+			}
 		}
 		if matches!(text.first(), Some(b'{' | b'[')) {
 			crate::profile::sniff(text)
@@ -334,6 +337,28 @@ const SHELL_LINK_CLSID: [u8; 20] = [
 	0x4c, 0x00, 0x00, 0x00, 0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x46,
 ];
+
+/// Whether `text` starts as a terminal recording does: a header alone on the
+/// first line, then an event (or a comment).
+fn is_cast(text: &[u8]) -> bool {
+	#[derive(Deserialize)]
+	struct Header<'a> {
+		ompcast: Option<u64>,
+		version: Option<u64>,
+		width:   Option<u64>,
+		#[serde(borrow)]
+		term:    Option<&'a RawValue>,
+	}
+	let Some(end) = memchr::memchr(b'\n', text) else {
+		return false;
+	};
+	let (header, events) = text.split_at(end);
+	matches!(events.trim_ascii_start().first(), Some(b'[' | b'#'))
+		&& serde_json::from_slice::<Header<'_>>(header).is_ok_and(|header| {
+			header.ompcast.is_some()
+				|| (header.version.is_some() && (header.width.is_some() || header.term.is_some()))
+		})
+}
 
 fn is_pe(head: &[u8]) -> bool {
 	let Some(off) = head
@@ -567,5 +592,45 @@ mod tests {
 		);
 		assert_eq!(FileType::sniff(br#"{"metadata":{"cells":[],"nbformat":4}}"#), None);
 		assert_eq!(FileType::sniff(br#"{"cells":"text","nbformat":4}"#), None);
+	}
+
+	#[test]
+	fn recordings_are_a_header_line_then_events() {
+		let cast = [
+			r#"{"ompcast":2,"cols":80,"rows":24}"#,
+			r#"{"version": 2, "width": 80, "height": 24, "env": {"TERM": "xterm-256color"}}"#,
+			r#"{"version":3,"term":{"cols":80,"rows":24}}"#,
+		];
+		for header in cast {
+			for events in ["[0.5, \"o\", \"hi\"]\n", "# a comment\n[0.5, \"o\", \"hi\"]\n"] {
+				let file = format!("{header}\r\n{events}");
+				assert_eq!(FileType::sniff(file.as_bytes()), Some(FileType::Cast), "{file}");
+			}
+			// The header alone may be any JSON file with a version and a size.
+			assert_eq!(FileType::sniff(header.as_bytes()), None, "{header}");
+		}
+		for other in [
+			"{\"version\":2,\"width\":80}\n{\"version\":2,\"width\":80}\n",
+			"{\"version\":\"1.0.0\",\"width\":80}\n[1]\n",
+			"{\"version\":2}\n[1]\n",
+			"{\n\"version\":2,\"width\":80}\n[1]\n",
+		] {
+			assert_eq!(FileType::sniff(other.as_bytes()), None, "{other}");
+		}
+	}
+
+	#[test]
+	fn recordings_are_named_packed_and_read_as_json_lines() {
+		for name in ["demo.cast", "Demo.OMPCAST"] {
+			let kind = FileType::detect(name.as_ref(), None, b"");
+			assert_eq!(kind, Some(FileType::Cast), "{name}");
+		}
+		for name in ["demo.cast.gz", "demo.ompcast.gz"] {
+			let kind = FileType::detect(name.as_ref(), None, b"\x1f\x8b\x08");
+			assert_eq!(kind.and_then(FileType::unwrapped), Some(FileType::Cast), "{name}");
+		}
+		assert_eq!(FileType::Cast.syntax(), FileType::Jsonl);
+		// Another program's `.cast` files are binary.
+		assert_eq!(FileType::detect("walk.cast".as_ref(), None, b"cast\0\x01\0\0"), None);
 	}
 }

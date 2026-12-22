@@ -175,6 +175,7 @@ pub mod read;
 pub mod received;
 pub(crate) mod reconnect;
 pub mod record;
+mod recording;
 #[cfg(target_os = "macos")]
 pub mod relocate;
 #[cfg(native)]

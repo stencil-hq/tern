@@ -9,6 +9,7 @@ use crate::{
 	colors::{ResolvedColors, Role, Theme},
 	events::Event,
 	parser::Osc,
+	pb::term as pb,
 };
 
 impl Screen {
@@ -129,9 +130,25 @@ impl Screen {
 	/// Raises [`Event::ColorsChanged`] and notifies the program (mode 2031) if
 	/// the effective scheme flipped.
 	pub fn set_theme(&mut self, theme: Theme) {
+		self.replace_theme(&theme, None);
+	}
+
+	/// [`Screen::set_theme`] beneath the colors the program changed, which
+	/// stay: for a screen whose program is not there to choose them again (a
+	/// recording's).
+	pub fn set_theme_beneath(&mut self, theme: Theme) {
+		self.replace_theme(&theme, self.palette.save());
+	}
+
+	/// Replaces the configured colors and puts what the program `changed` over
+	/// them.
+	fn replace_theme(&mut self, theme: &Theme, changed: Option<pb::Colors>) {
 		let dark = self.palette.is_dark();
-		self.palette.set_theme(theme);
-		self.config.theme = theme;
+		self.palette.set_theme(*theme);
+		if let Some(changed) = &changed {
+			self.palette.restore(changed);
+		}
+		self.config.theme = *theme;
 		self.colors_changed(dark);
 	}
 
@@ -216,6 +233,7 @@ mod tests {
 	use super::Screen;
 	use crate::{
 		cell::{Attrs, Color, Pen},
+		colors::Theme,
 		events::Event,
 	};
 
@@ -294,6 +312,21 @@ mod tests {
 		assert!(screen.palette().selection_background().is_none());
 		feed(&mut screen, "\x1b]21;selection_background\x07");
 		assert_eq!(screen.palette().selection_background(), Some(Rgb8::new(0xff, 0xfa, 0xcd)));
+	}
+
+	#[test]
+	fn a_theme_set_beneath_a_program_keeps_its_colors() {
+		let mut screen = Screen::new(4, 2);
+		feed(&mut screen, "\x1b]11;#102030\x07");
+		screen.take_events();
+		let light = Theme { foreground: Rgb8::BLACK, background: Rgb8::WHITE, ..Theme::default() };
+		screen.set_theme_beneath(light);
+		let colors = |screen: &Screen| (screen.palette().default_fg(), screen.palette().default_bg());
+		assert_eq!(colors(&screen), (Rgb8::BLACK, Rgb8::from_u32(0x10_20_30)));
+		assert_eq!(screen.take_events(), vec![Event::ColorsChanged]);
+		// The program going back to the configured color finds the new one.
+		feed(&mut screen, "\x1b]111\x07");
+		assert_eq!(colors(&screen), (Rgb8::BLACK, Rgb8::WHITE));
 	}
 
 	#[test]

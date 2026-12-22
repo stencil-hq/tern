@@ -143,9 +143,13 @@ const fn mouse_button(button: PointerButton) -> MouseButton {
 /// context menu, the middle button pastes and Back goes back too (a node
 /// with its own `menu` actions stopped the press before it got here).
 pub fn pointerdown(doc: &mut Document, root: NodeId, ev: &mut Event) {
-	// A native field embedded in a surface owns its text and gestures.
+	// A native field embedded in a surface owns its text and gestures. A text
+	// box the grid stands in (a file view that takes Copy) leaves it its own.
 	let focus = doc.input().press_focus();
-	if ev.button == PointerButton::Primary && matches!(focus, PressFocus::Field(_)) {
+	if ev.button == PointerButton::Primary
+		&& let PressFocus::Field(field) = focus
+		&& doc.inclusive_ancestors(field).any(|n| n == root)
+	{
 		return;
 	}
 	let (plain, touch_select) = {

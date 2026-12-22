@@ -13,6 +13,25 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Terminal recordings**: `.cast` (asciinema) and `.ompcast` files play in a file block: go to any moment, change the speed, skip idle time and copy the text
+
+### Changed
+
+- When a **Record pane** clip could not be uploaded, the notice that says where it was saved can open it
+
+### Fixed
+
+- Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it
+- Colors that a program or theme script set were missing from **Record pane** clips, and when a phone or another computer opened the pane
+- On the web page of a shared **Record pane** clip, Copy on a code block said "Copied" but copied nothing
+- Copy, Select All and Use Selection for Find did nothing in the right-click menu of a Files block's preview
+
+#### iOS & Android
+
+- Tapping a PDF's text brought up the keyboard
+
 ## 1.0.2
 
 ### Breaking Changes

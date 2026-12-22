@@ -558,6 +558,7 @@ fn mount_view(app: &mut Tern, body: NodeId, kind: Kind) -> Preview {
 		mode_keys: file::editor_host::mode_keys(),
 		opens_disassembler: true,
 		views_diagrams: true,
+		replay: Some(super::recording::mount()),
 		..EditorPolicy::default()
 	});
 	let doc = Rc::new(RefCell::new(None));

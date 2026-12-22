@@ -1,0 +1,29 @@
+[package]
+name = "stencil-cast"
+description = "Terminal recordings: reads `.ompcast` clips and asciinema's `.cast` files, and plays them into a terminal from any moment."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+memchr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+stencil-archive.workspace = true
+stencil-encoding.workspace = true
+stencil-i18n.workspace = true
+stencil-term.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+web-time.workspace = true
+
+[dev-dependencies]
+# The tests' gzipped recordings.
+flate2.workspace = true
+stencil-color.workspace = true
+
+[lints]
+workspace = true

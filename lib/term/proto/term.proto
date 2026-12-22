@@ -280,6 +280,24 @@ message Screen {
   // window attaching after a program reported one (omp its session file)
   // still reads it. Left out of public copies.
   repeated UserVar user_vars = 54;
+  // The colors a running program changed (live mirror checkpoints and public
+  // copies; unset in disk state files, whose program is gone); absent when it
+  // changed none.
+  Colors colors = 55;
+  // The character last printed, which `CSI b` repeats (live mirror
+  // checkpoints; 0: none).
+  uint32 last_char = 56;
+}
+
+// What a program changed of the theme's colors (`colors::Palette`), as the
+// `OSC 21` records (`key=value;...`) that change them again over any theme.
+message Colors {
+  // The colors in use.
+  string current = 1;
+  // The color stack (`CSI # P`), oldest first.
+  repeated string stack = 2;
+  // How many of its entries `CSI # Q` still pops.
+  uint32 depth = 3;
 }
 
 // An OSC 1337 user variable (`SetUserVar`).

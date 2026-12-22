@@ -1,11 +1,11 @@
-/* Images, SVG and 3D models on the phone's file page (html.tn-phone,
-   decisions files-open-11/12). In the pill (file-phone.css) the desktop's
-   icon strips give way to the views' phone parts: an image shows ⓘ, the
-   zoom chip `⛶ Fit` ⇄ `100%` and Share; a model shows ⌂, the mode switch,
-   for a VRML scene the `Walk · Fly · Examine` chip, and ⓘ. A chip's zoom
-   shows its % in a HUD over the picture for a moment. The ⓘ sheet
-   (view/file/info.rs, `.fo-info`) lists an image's facts as rows and a
-   model's counts as stat tiles over its materials with their swatches. */
+/* Images, SVG, 3D models and terminal recordings on the phone's file page
+   (html.tn-phone, decisions files-open-11/12). In the pill (file-phone.css)
+   the desktop's icon strips give way to the views' phone parts: an image
+   shows ⓘ, the zoom chip `⛶ Fit` ⇄ `100%` and Share; a model shows ⌂, the
+   mode switch, for a VRML scene the `Walk · Fly · Examine` chip, and ⓘ. A
+   chip's zoom shows its % in a HUD over the picture for a moment. The ⓘ
+   sheet (view/file/info.rs, `.fo-info`) lists an image's facts as rows and
+   a model's counts as stat tiles over its materials with their swatches. */
 
 @layer defaults;
 
@@ -130,6 +130,24 @@
 					opacity: 1;
 					transition-duration: 0.15s;
 				}
+			}
+			/* a recording's transport stands over the pill, a thumb's size */
+			.ed-replay {
+				padding-bottom: var(--ed-pill-clear, 0px);
+			}
+			.ed-replay-btn,
+			.ed-replay-rate {
+				min-width: 40px;
+				height: 40px;
+				border-radius: var(--ctl-r-touch);
+			}
+			.ed-replay-btn .ico {
+				width: 20px;
+				height: 20px;
+			}
+			.ed-replay-time,
+			.ed-replay-rate {
+				font-size: 14px;
 			}
 		}
 

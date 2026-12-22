@@ -64,6 +64,20 @@ fn a_press_on_the_node_or_in_the_composer_keeps_it() {
 }
 
 #[test]
+fn a_recordings_presses_elsewhere_send_nothing() {
+	let mut p = pane();
+	p.view.play_back();
+	assert_eq!(acts(&mut p, "other"), []);
+	assert_eq!(acts(&mut p, "q"), [("note".into(), "focus".into())], "a click on one does");
+	p.view.crash(&mut p.app.ui, "a drawing failure");
+	p.sync();
+	let reload = p.app.ui.query_all(".sf-crash-reload").expect("selector")[0];
+	p.click(reload);
+	p.sync();
+	assert_eq!(acts(&mut p, "other"), [], "nor once the view is reloaded");
+}
+
+#[test]
 fn an_independent_field_commits_on_clicking_away_including_the_composer() {
 	let mut p = pane();
 	p.frame(json!([["add", "field", "main", null, {"id": "field", "k": "editor", "p": {

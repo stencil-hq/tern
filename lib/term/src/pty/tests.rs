@@ -1058,6 +1058,23 @@ fn synchronized_updates_hold_the_draw_and_time_out() {
 }
 
 #[test]
+fn a_recordings_synchronized_update_times_out_as_the_recording_goes_on() {
+	let inbox = Inbox::new();
+	let mut term = Terminal::remote(Screen::new(20, 2), crate::pty::Silent, &inbox);
+	let show = |term: &mut Terminal, ms: u32| {
+		term.set_surface_clock(SurfaceClock::Recorded(ms));
+		term.pump()
+	};
+	inbox.push(b"\x1b[?2026hhidden");
+	assert!(show(&mut term, 5000), "an update began");
+	assert!(!show(&mut term, 6999));
+	assert!(term.screen().synchronized());
+	assert_eq!(term.sync_deadline(), None, "nothing to wait for but the recording");
+	assert!(show(&mut term, 7000));
+	assert!(!term.screen().synchronized());
+}
+
+#[test]
 fn termios_signal_mode_signals_the_foreground_group() {
 	let script = "printf '\\033[?19997h'; trap 'printf \"GOT-INT\\n\"' INT; printf 'READY\\n'; \
 	              while true; do sleep 1; done";

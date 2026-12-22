@@ -92,6 +92,11 @@ pub struct Config {
 	/// [`crate::Screen::take_relayed_blobs`]: a host mirroring the screen
 	/// elsewhere sends them there instead of the `b` messages.
 	pub relay_blobs: bool,
+	/// Whether graphics commands may name a file, a temporary file or shared
+	/// memory to read an image from (kitty's `t=f`, `t=t` and `t=s`, the last
+	/// two deleted once read). A host replaying recorded output turns it off:
+	/// the names in it are another machine's, or another day's.
+	pub local_media: bool,
 	/// The command-lens registry that reads shell commands' output into
 	/// native blocks while [`crate::SurfaceEnv::lenses`] is on; `None` never
 	/// diverts output.
@@ -128,6 +133,7 @@ impl fmt::Debug for Config {
 			.field("surface_budget", &self.surface_budget)
 			.field("blob_cache", &self.blob_cache)
 			.field("relay_blobs", &self.relay_blobs)
+			.field("local_media", &self.local_media)
 			.field("lenses", &self.lenses.is_some())
 			.field("fold_long_output", &self.fold_long_output)
 			.finish()
@@ -184,6 +190,7 @@ impl Default for Config {
 			surface_budget: SURFACE_BUDGET,
 			blob_cache: None,
 			relay_blobs: false,
+			local_media: true,
 			lenses: None,
 			fold_long_output: false,
 		}

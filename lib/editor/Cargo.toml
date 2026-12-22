@@ -29,6 +29,8 @@ stencil-archive.workspace = true
 stencil-ast.workspace = true
 stencil-av.workspace = true
 stencil-cache.workspace = true
+# The replay view plays terminal recordings into a terminal its host draws.
+stencil-cast.workspace = true
 stencil-code.workspace = true
 stencil-color.workspace = true
 stencil-data.workspace = true
@@ -61,6 +63,7 @@ stencil-pdf-gfx.workspace = true
 stencil-platform.workspace = true
 stencil-os.workspace = true
 stencil-sshkey.workspace = true
+stencil-term.workspace = true
 stencil-tex.workspace = true
 stencil-text.workspace = true
 stencil-textbuf.workspace = true

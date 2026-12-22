@@ -3094,6 +3094,29 @@ fn frozen_auxiliary_surfaces_close_without_losing_flow_history() {
 }
 
 #[test]
+fn a_public_copy_leaves_out_surfaces_anchored_in_the_scrollback() {
+	let mut s = screen(20, 4, 100, crate::SURFACE_BUDGET);
+	for id in ["above", "shown"] {
+		s.feed(&msg("o", &json!({"id": id, "mode": "inline"})));
+		s.feed(&msg("x", &json!({"id": id, "keep": true})));
+		s.feed(if id == "above" {
+			b"\r\n\n\n\n\n"
+		} else {
+			b"\r\n"
+		});
+	}
+	let ids = |s: &Screen| -> Vec<String> {
+		let surfaces = s.surfaces().iter();
+		surfaces.map(|surface| surface.id().to_owned()).collect()
+	};
+	assert_eq!(ids(&s), ["above", "shown"]);
+	let config = Config { surfaces: true, ..Config::default() };
+	let copy = Screen::restore_public(&s.save_public(), config).expect("restores");
+	assert_eq!(ids(&copy), ["shown"]);
+	assert_eq!(copy.anchors().len(), 1);
+}
+
+#[test]
 fn a_frozen_anchor_in_history_rebinds_once_without_its_scrollback() {
 	let mut s = hibernation_screen(1);
 	let key = surface_s1(&s).key();

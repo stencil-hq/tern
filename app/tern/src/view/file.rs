@@ -270,6 +270,7 @@ use saves::*;
 pub use saves::{auto_save_pending, save, saving, window_blurred};
 use views::*;
 pub use views::{record_soon, tick};
+pub(super) use web::is_web;
 
 /// How long a save may run before the dirty dot turns into a ring (ms).
 const SAVING_MS: f64 = 150.0;

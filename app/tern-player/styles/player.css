@@ -12,10 +12,3 @@ body {
 	justify-content: center;
 	overflow: clip;
 }
-.tp-pane {
-	display: flex;
-	flex: none;
-	position: relative;
-	width: var(--tp-w);
-	height: var(--tp-h);
-}

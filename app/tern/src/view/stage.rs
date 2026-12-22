@@ -660,17 +660,18 @@ impl PanePace {
 	}
 }
 
-/// Shared terminal presentation settings for ordinary draws and catch-up.
+/// Shared terminal presentation settings for ordinary draws and catch-up,
+/// and for recordings ([`super::surface::replayed`]).
 #[derive(Clone, Copy)]
-struct GridStyle {
-	options:     Options,
-	font:        u16,
+pub(super) struct GridStyle {
+	pub options: Options,
+	pub font:    u16,
 	touch:       bool,
 	tmux_status: bool,
 }
 
 impl GridStyle {
-	fn of(settings: &Settings, touch: bool) -> Self {
+	pub fn of(settings: &Settings, touch: bool) -> Self {
 		Self {
 			options: Options {
 				padding: Vec2::from(settings.padding()),
@@ -909,7 +910,7 @@ pub struct Stage {
 	/// When the next warm-up may start (document ms).
 	warm_at:            f64,
 	/// The font settings the faces were last set from ([`sync_face`]).
-	face:               Option<Faces>,
+	face:               Option<std::rc::Rc<Faces>>,
 	/// The tab and pane focused at the last sync ([`hand_off_focus`]).
 	focus:              Option<(u64, u64)>,
 	/// Counts focus handoffs, so a finished one leaves a newer one's classes.
@@ -1035,6 +1036,11 @@ impl Stage {
 			}
 			self.mounted.retain(|id| self.pane_index.contains_key(&id));
 		}
+	}
+
+	/// The font settings the stage's grids show, for those outside it.
+	pub(super) fn face(&self) -> Option<std::rc::Rc<Faces>> {
+		self.face.clone()
 	}
 
 	/// Pane `id`'s terminal grid handle, or tmux pane mirror `id`'s overlay
@@ -1363,7 +1369,8 @@ fn resized(app: &mut Tern, size: stencil_ui::gfx::Size) {
 /// The font settings [`sync_face`] applies: Font and its bold, italic and
 /// bold italic variants (in [`FontStyle::ALL`] order), Font weight, Thicken
 /// text, UI font and Code font.
-struct Faces {
+#[derive(PartialEq, Eq)]
+pub(super) struct Faces {
 	grid:           [String; 4],
 	weight:         u16,
 	thicken:        Option<u8>,
@@ -1403,14 +1410,36 @@ impl Faces {
 				.zip(&self.grid)
 				.all(|(style, grid)| grid == style.typed(s))
 	}
+
+	/// Sets the grid face on `root`, for the grids in it: `--tv-font` (the
+	/// Font setting's families, then the built-in ones), the bold, italic and
+	/// bold italic fonts' families (`--tv-font-bold` and so on, which the grid
+	/// tries ahead of `--tv-font`; unset while empty), weight (`--tv-weight`)
+	/// and thickening (`--tv-thicken`, unset while off).
+	pub fn dress(&self, ui: &mut stencil_ui::Document, root: NodeId) {
+		let mut style = ui.style(root);
+		for (face, typed) in FontStyle::ALL.into_iter().zip(&self.grid) {
+			let css = match face {
+				FontStyle::Regular => profile::font_family(typed),
+				_ => quoted_families(typed),
+			};
+			if css.is_empty() {
+				style.clear_var(face.var());
+			} else {
+				style.var(face.var(), &css);
+			}
+		}
+		style.var("--tv-weight", u32::from(self.weight));
+		if let Some(strength) = self.thicken {
+			style.var("--tv-thicken", u32::from(strength));
+		} else {
+			style.clear_var("--tv-thicken");
+		}
+	}
 }
 
-/// Sets the grid face (`--tv-font`: the Font setting's families, then the
-/// built-in ones), the bold, italic and bold italic fonts' families
-/// (`--tv-font-bold` and so on, which the grid tries ahead of `--tv-font`;
-/// unset while empty), weight (`--tv-weight`) and thickening
-/// (`--tv-thicken`, unset while off) on the stage, the tab overview and the
-/// parked panes' hand, and the interface's faces
+/// Sets the grid face ([`Faces::dress`]) on the stage, the tab overview and
+/// the parked panes' hand, and the interface's faces
 /// (`--sans`, the UI font; `--mono`, the Code font, else the built-in
 /// face) on the document, with
 /// `--code-font` ahead of `--tv-font` in embedded code views. File editors
@@ -1421,27 +1450,10 @@ fn sync_face(app: &mut Tern) {
 		return;
 	}
 	let faces = Faces::of(s);
-	let css = FontStyle::ALL.map(|face| match face {
-		FontStyle::Regular => profile::font_family(face.typed(s)),
-		_ => quoted_families(face.typed(s)),
-	});
 	let mono = profile::font_list(&faces.code, profile::MONO_FAMILY);
 	let sans = profile::font_list(&faces.ui, profile::SANS_FAMILY);
 	for root in [app.stage.root, app.peek.root(), app.park.root()] {
-		let mut style = app.ui.style(root);
-		for (face, css) in FontStyle::ALL.into_iter().zip(&css) {
-			if css.is_empty() {
-				style.clear_var(face.var());
-			} else {
-				style.var(face.var(), css);
-			}
-		}
-		style.var("--tv-weight", u32::from(faces.weight));
-		if let Some(strength) = faces.thicken {
-			style.var("--tv-thicken", u32::from(strength));
-		} else {
-			style.clear_var("--tv-thicken");
-		}
+		faces.dress(&mut app.ui, root);
 	}
 	let named = !quoted_families(&faces.code).is_empty();
 	let html = app.ui.root();
@@ -1466,7 +1478,7 @@ fn sync_face(app: &mut Tern) {
 	} else {
 		style.clear_var("--code-font");
 	}
-	app.stage.face = Some(faces);
+	app.stage.face = Some(std::rc::Rc::new(faces));
 	// The host's faces for what the tab's fonts lack follow the settings.
 	#[cfg(wasm)]
 	crate::web::fonts::follow_settings(app);
@@ -2390,6 +2402,7 @@ fn sync(app: &mut Tern, change: Change) {
 	let heading = std::mem::take(&mut app.stage.heading);
 	sync_face(app);
 	if full {
+		super::recording::provide(app);
 		balance(app);
 		app.session.fit(floor(app));
 		// The headers' git parts: read the directories now on screen.

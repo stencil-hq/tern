@@ -958,7 +958,7 @@ pub fn fit(cx: &mut Cx<'_>, _node: &Node, m: &mut Mounted) {
 	let Some((grid, ticks)) = t.dom.as_ref().map(|d| (d.grid, d.ticks)) else {
 		return;
 	};
-	if !t.keyed && ui.is_attached(grid) {
+	if !t.keyed && !cx.st.host.copy && ui.is_attached(grid) {
 		ui.focus(grid);
 		t.keyed = true;
 	}

@@ -72,7 +72,7 @@ use stencil_webview::WebDocument as _;
 use crate::{
 	EditorAction, EditorPolicy, EditorSource, FileAction, FileHandle,
 	archive_view::{ArchiveHandle, ArchiveView},
-	av::{AudioHandle, AudioView, VideoHandle, VideoView},
+	av::{AudioHandle, AudioView, ReplayHandle, ReplayView, VideoHandle, VideoView},
 	compare::{CompareHandle, CompareView},
 	diagram_file::DiagramFileView,
 	docx::DocxView,
@@ -100,6 +100,8 @@ const SVG_REDRAW_MS: f64 = 150.0;
 /// How long diagram source edits rest before the preview beside them redraws
 /// (ms).
 const DIAGRAM_REDRAW_MS: f64 = 150.0;
+/// How long after a recording's text changed the player reads it again (ms).
+const REPLAY_READ_MS: f64 = 150.0;
 /// Markdown source reads as prose: a taller line than code.
 const PROSE_LINE_HEIGHT: f32 = 1.55;
 
@@ -420,6 +422,8 @@ struct Head {
 	mode_t:    NodeId,
 	/// `.ed-facts`: the host's facts (`Ln 12, Col 4`, `1920 × 1080`).
 	facts:     NodeId,
+	/// The host says such facts, if only that there are none yet.
+	has_facts: bool,
 	/// How the toolbar fits its room.
 	fitting:   Fitting,
 	/// The toolbar spec last applied.
@@ -477,6 +481,8 @@ struct Views {
 	audio:    Option<AudioHandle>,
 	/// The native GPU video player (Video mode), mounted on first need.
 	video:    Option<VideoHandle>,
+	/// The terminal recording player (Replay mode), mounted on first need.
+	replay:   Option<ReplayHandle>,
 	/// The phone's table (CSV in Table mode under a finger), mounted on
 	/// first need.
 	csv:      Option<crate::table::TableHandle>,
@@ -491,6 +497,11 @@ struct Views {
 struct Fed {
 	/// The document version the model view shows (a text model).
 	model_seen:     Option<u64>,
+	/// The document version the replay view shows (a recording that is not
+	/// compressed).
+	replay_seen:    Option<u64>,
+	/// When the recording's text last changed without being read again.
+	replay_since:   Option<f64>,
 	/// The document version the document view shows (a text document such as
 	/// `.eml`, `.mbox`, `.rtf`).
 	doc_seen:       Option<u64>,
@@ -771,6 +782,7 @@ impl FileView {
 				seg: None,
 				mode_t,
 				facts,
+				has_facts: false,
 				fitting: Fitting {
 					parts:  fit::Parts {
 						bar: toolbar.root,
@@ -813,12 +825,15 @@ impl FileView {
 				font:     None,
 				audio:    None,
 				video:    None,
+				replay:   None,
 				csv:      None,
 				compare:  None,
 				data:     None,
 			},
 			fed: Fed {
 				model_seen:     None,
+				replay_seen:    None,
+				replay_since:   None,
 				doc_seen:       None,
 				binary:         false,
 				hex_bytes:      None,
@@ -939,6 +954,34 @@ impl FileView {
 			.views
 			.media
 			.show(ui, Media::Model(&bytes), &name, &self.waker);
+	}
+
+	/// Plays the recording written in `doc` once it loaded, unless that version
+	/// plays already. One that goes on changing (it is still recorded) is read
+	/// again [`REPLAY_READ_MS`] after it changed and once the last reading is
+	/// over; true while that waits, unless for the knob to be let go.
+	fn show_replay_text(&mut self, ui: &mut UiDocument, doc: &Document) -> bool {
+		let replay = self.ensure_replay(ui);
+		let loaded = self
+			.disk
+			.shown
+			.as_ref()
+			.is_none_or(|s| s.load == Load::Ready);
+		if !loaded || self.fed.replay_seen == Some(doc.version) {
+			return false;
+		}
+		if self.fed.replay_seen.is_some() {
+			let since = *self.fed.replay_since.get_or_insert(ui.now);
+			if ui.now - since < REPLAY_READ_MS || replay.get(ui).is_some_and(ReplayView::reading) {
+				// Letting go of the knob wakes the view.
+				let held = replay.with(ui, |ui, replay| replay.holds(ui));
+				return held != Some(true);
+			}
+		}
+		self.fed.replay_seen = Some(doc.version);
+		self.fed.replay_since = None;
+		replay.with(ui, |_, replay| replay.show_text(&doc.text));
+		false
 	}
 
 	/// Shows a text document's `doc` (e.g. `.eml`, `.mbox`, `.rtf`) in the
@@ -1266,6 +1309,13 @@ impl FileView {
 				.video
 				.and_then(|h| h.get(ui))
 				.is_some_and(VideoView::settled);
+		let replay = self.mode != Mode::Replay
+			|| (self.fed.replay_since.is_none()
+				&& self
+					.views
+					.replay
+					.and_then(|h| h.get(ui))
+					.is_some_and(ReplayView::settled));
 		let diagram = !(self.kind == Kind::Diagram && self.mode == Mode::Source && !self.touch.on)
 			|| self.fed.diagram_since.is_none();
 		let facts = self.facts.handle.is_none();
@@ -1291,6 +1341,7 @@ impl FileView {
 			&& font
 			&& audio
 			&& video
+			&& replay
 			&& diagram
 			&& facts
 			&& compare
@@ -1310,7 +1361,8 @@ impl FileView {
 
 	/// Whether the shown view waits on the document clock: an edit's re-diff
 	/// or the SVG drawing's redraw for the typing to pause, a live SVG source
-	/// to render once it does, wrapping for a new width to hold.
+	/// to render once it does, a recording that changed to be read again,
+	/// wrapping for a new width to hold.
 	pub fn clock_due(&self, ui: &UiDocument) -> bool {
 		let changes = match self.mode {
 			Mode::Text | Mode::Source => self
@@ -1329,6 +1381,7 @@ impl FileView {
 		changes.is_some_and(git::Changes::debouncing)
 			|| self.fed.svg_since.is_some()
 			|| self.fed.diagram_since.is_some()
+			|| (self.mode == Mode::Replay && self.fed.replay_since.is_some())
 			|| image.is_some_and(ImageView::debouncing)
 			|| (matches!(self.mode, Mode::Text | Mode::Source)
 				&& self
@@ -1598,6 +1651,20 @@ impl FileView {
 		})
 	}
 
+	/// The terminal recording player's handle, when mounted.
+	pub const fn replay(&self) -> Option<ReplayHandle> {
+		self.views.replay
+	}
+
+	/// Mounts the terminal recording player into the body unless it is there.
+	fn ensure_replay(&mut self, ui: &mut UiDocument) -> ReplayHandle {
+		let (body, waker) = (self.frame.body, &self.waker);
+		*self
+			.views
+			.replay
+			.get_or_insert_with(|| ReplayHandle::mount(ui, body, waker))
+	}
+
 	/// Mounts the hex view into the body unless it is there.
 	pub fn ensure_hex(&mut self, ui: &mut UiDocument) -> HexHandle {
 		let (body, touch) = (self.frame.body, self.touch.on);
@@ -1635,6 +1702,7 @@ impl FileView {
 			self.head.fitting.widths = None;
 		}
 		self.head.fitting.facts = n;
+		self.head.has_facts = true;
 		ui.set_text(self.head.facts, facts);
 	}
 
@@ -1791,6 +1859,10 @@ impl FileView {
 			Mode::Font => self.font().map(FontView::summary),
 			Mode::Audio => self.audio().and_then(|h| h.get(ui)).map(AudioView::summary),
 			Mode::Video => self.video().and_then(|h| h.get(ui)).map(VideoView::summary),
+			Mode::Replay => self
+				.replay()
+				.and_then(|h| h.get(ui))
+				.map(ReplayView::summary),
 			Mode::Outline | Mode::Form | Mode::Packages | Mode::Rules => self.data_summary(),
 			Mode::External | Mode::Card | Mode::Table | Mode::Document | Mode::Diagram => None,
 		}
@@ -2070,6 +2142,7 @@ const fn chrome(kind: Kind, mode: Mode, rendered: bool) -> Chrome {
 		Kind::Vector => &[Mode::Image, Mode::Source],
 		Kind::Diagram => &[Mode::Diagram, Mode::Source],
 		Kind::Model => &[Mode::Model, Mode::Text],
+		Kind::Recording => &[Mode::Replay, Mode::Text],
 		Kind::Data => &[Mode::Outline, Mode::Source],
 		Kind::Manifest => &[Mode::Form, Mode::Outline, Mode::Source],
 		Kind::Lockfile => &[Mode::Packages, Mode::Source],
@@ -2085,6 +2158,7 @@ const fn chrome(kind: Kind, mode: Mode, rendered: bool) -> Chrome {
 			| Mode::Source
 			| Mode::Image
 			| Mode::Model
+			| Mode::Replay
 			| Mode::Text
 			| Mode::Diagram
 			| Mode::Outline
@@ -2136,6 +2210,7 @@ const fn kind_name(kind: Kind) -> &'static str {
 		Kind::Font => "font",
 		Kind::Audio => "audio",
 		Kind::Video => "video",
+		Kind::Recording => "recording",
 		Kind::Data => "data",
 		Kind::Manifest => "manifest",
 		Kind::Lockfile => "lockfile",
@@ -2162,6 +2237,7 @@ const fn mode_icon(kind: Kind, mode: Mode) -> stencil_icons::Icon {
 		Mode::Font => stencil_icons::Icon::Type,
 		Mode::Audio => stencil_icons::Icon::Wave,
 		Mode::Video => stencil_icons::Icon::Video,
+		Mode::Replay => stencil_icons::Icon::Play,
 		Mode::Outline => stencil_icons::Icon::ListTree,
 		Mode::Form => stencil_icons::Icon::Sliders,
 		Mode::Packages => stencil_icons::Icon::Package,
@@ -2294,6 +2370,7 @@ fn mode_label(kind: Kind, mode: Mode) -> Cow<'static, str> {
 		Mode::Source => tr!("file_mode.source"),
 		Mode::Image => tr!("file_mode.image"),
 		Mode::Model => tr!("file_mode.model"),
+		Mode::Replay => tr!("file_mode.replay"),
 		Mode::Hex => tr!("file_mode.hex"),
 		Mode::External => tr!("file_mode.preview"),
 		Mode::Card => tr!("file_mode.info"),
@@ -2322,6 +2399,7 @@ fn show_mode_label(kind: Kind, mode: Mode) -> Cow<'static, str> {
 		Mode::Source => tr!("file_mode.show_source"),
 		Mode::Image => tr!("file_mode.show_image"),
 		Mode::Model => tr!("file_mode.show_model"),
+		Mode::Replay => tr!("file_mode.show_replay"),
 		Mode::Hex => tr!("file_mode.show_hex"),
 		Mode::External => tr!("file_mode.show_preview"),
 		Mode::Card => tr!("file_mode.show_info"),
@@ -2528,12 +2606,12 @@ impl FileView {
 				.push(MenuEntry::new(tr!("file_actions.copy_as_markdown"), FileAction::CopyAsMarkdown));
 			return rows;
 		}
-		// A text model's source is a buffer like any text; binary markup (e.g.
-		// gzipped man pages) has no text buffer.
+		// The source of a text model or a recording is a buffer like any text;
+		// binary markup (e.g. gzipped man pages) has no text buffer.
 		let text = (self.kind.is_text()
 			&& self.mode != Mode::Hex
 			&& !(self.kind == Kind::Markup && self.fed.binary))
-			|| (self.kind == Kind::Model && self.mode == Mode::Text);
+			|| (matches!(self.kind, Kind::Model | Kind::Recording) && self.mode == Mode::Text);
 		if text {
 			rows.push(MenuEntry::new(tr!("file_actions.save"), FileAction::Save));
 			rows.push(MenuEntry::new(tr!("file_actions.save_as"), FileAction::SaveAs));
@@ -2603,6 +2681,7 @@ impl FileView {
 				Kind::Manifest | Kind::Tasks => Some(Mode::Form),
 				Kind::Lockfile => Some(Mode::Packages),
 				Kind::Rules => Some(Mode::Rules),
+				Kind::Recording => Some(Mode::Replay),
 				_ => None,
 			};
 			if let Some(mode) = back {

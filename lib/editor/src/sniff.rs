@@ -157,6 +157,12 @@ pub fn sniff(path: &Path, head: &[u8]) -> Kind {
 		Kind::Audio => Kind::Audio,
 		Kind::Video if !binary => Kind::Code,
 		Kind::Video => Kind::Video,
+		// A recording's first line is an object, its header; the player says
+		// what is wrong with one it cannot play. Another program's `.cast` is
+		// text or bytes.
+		Kind::Recording if binary => Kind::Hex,
+		Kind::Recording if head.trim_ascii_start().starts_with(b"{") => Kind::Recording,
+		Kind::Recording => Kind::Code,
 		// Pkl source shares `.pkl` with Python pickles. The ML probe above
 		// already recognized pickle streams, including the text protocols.
 		Kind::Unsupported
@@ -221,13 +227,15 @@ fn probe_model(path: &Path, head: &[u8]) -> Option<Kind> {
 }
 
 /// Gzip-wrapped formats whose viewers inflate them: compressed 3D models
-/// (`scene.wrl.gz`, `.wrz`), `.svgz`, and gzipped markup (e.g. `.1.gz`).
+/// (`scene.wrl.gz`, `.wrz`), terminal recordings, `.svgz`, and gzipped markup
+/// (e.g. `.1.gz`).
 fn probe_gzip(path: &Path, head: &[u8]) -> Option<Kind> {
 	if !head.starts_with(GZIP) {
 		return None;
 	}
-	if model_name(path) {
-		return Some(Kind::Model);
+	let named = Kind::guess(path);
+	if matches!(named, Kind::Model | Kind::Recording) {
+		return Some(named);
 	}
 	if FileType::from_path(path) == Some(FileType::Svgz) {
 		return Some(Kind::Image);
@@ -491,6 +499,28 @@ mod tests {
 		// A `.wrz` holding plain VRML is still one.
 		let wrl = b"#VRML V2.0 utf8\nGroup {}\n";
 		assert_eq!(sniff(Path::new("scene.wrz"), wrl), Kind::Model);
+	}
+
+	#[test]
+	fn recordings_by_name_and_content() {
+		let sniff = |name: &str, head: &[u8]| super::sniff(Path::new(name), head);
+		let clip = b"{\"ompcast\":2,\"cols\":80,\"rows\":24}\n[0,\"o\",\"$ \"]\n";
+		let cast = b"{\"version\":2,\"width\":80,\"height\":24}\n[0.5,\"o\",\"$ \"]\n";
+		for name in ["demo.ompcast", "demo.cast", "demo.txt", "session.jsonl", "demo.ompcast.gz"] {
+			assert_eq!(sniff(name, clip), Kind::Recording, "{name}");
+			assert_eq!(sniff(name, cast), Kind::Recording, "{name}");
+		}
+		let gz = b"\x1f\x8b\x08\0\0\0\0\0\0\x03";
+		for name in ["demo.ompcast.gz", "demo.cast.gz", "demo.cast"] {
+			assert_eq!(sniff(name, gz), Kind::Recording, "{name}");
+		}
+		// One in a version or shape the player does not read is still one: the
+		// player says why.
+		assert_eq!(sniff("old.cast", b"{\"version\": 1, \"stdout\": []}"), Kind::Recording);
+		// The name alone makes none.
+		assert_eq!(sniff("movie.cast", b"Bogart, Bergman\n"), Kind::Code);
+		assert_eq!(sniff("empty.cast", b""), Kind::Code);
+		assert_eq!(sniff("walk.cast", b"cast\0\x01\0\0"), Kind::Hex);
 	}
 
 	#[test]

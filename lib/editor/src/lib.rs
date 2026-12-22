@@ -45,7 +45,7 @@ pub mod table;
 mod touch_git;
 
 pub use archive_view::{ArchiveHandle, ArchiveView};
-pub use av::{AudioHandle, AudioView, Handoff, VideoHandle, VideoView};
+pub use av::{AudioHandle, AudioView, Handoff, ReplayHandle, ReplayView, VideoHandle, VideoView};
 pub use compare::{CompareHandle, CompareView};
 pub use data::{DataHandle, DataView};
 pub use diagram_file::DiagramFileView;
@@ -57,8 +57,8 @@ pub use font_file::FontView;
 pub use hex::{ByteSource, DiskBytes, HexHandle, HexView};
 pub use host::{
 	ContextCommand, Crumb, EditorAction, EditorData, EditorPolicy, EditorSource, FileAction,
-	FileHandle, GitOp, MenuEntry, SaveRequest, VideoFocus, apply_edit, context_command,
-	encoding_entries, line_ending_entries,
+	FileHandle, GitOp, MenuEntry, MountReplay, ReplayScreen, SaveRequest, VideoFocus, apply_edit,
+	context_command, encoding_entries, line_ending_entries,
 };
 pub use markdown::{MarkdownEditor, MarkdownHandle};
 pub use markup::MarkupView;

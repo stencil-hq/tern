@@ -384,14 +384,14 @@ fn advance_in(
 	first(keymap, press, here)
 }
 
-/// Whether an audio or video file view has focus: its media keys (Space,
-/// arrows, letters) are its own.
+/// Whether an audio, video or recording file view has focus: its media keys
+/// (Space, arrows, letters) are its own.
 fn media_focused(app: &Tern) -> bool {
 	super::file::focused(app).is_some_and(|id| {
 		app.session
 			.pane(id)
 			.and_then(crate::session::Pane::file)
-			.is_some_and(|b| matches!(b.mode, Mode::Audio | Mode::Video))
+			.is_some_and(|b| matches!(b.mode, Mode::Audio | Mode::Video | Mode::Replay))
 	})
 }
 
@@ -952,7 +952,7 @@ pub(super) struct KeyContext {
 	option:         Option<OptionAsAlt>,
 	/// The keyboard keys are read on.
 	keyboard:       Keyboard,
-	/// An audio or video view has focus ([`media_focused`]).
+	/// An audio, video or recording view has focus ([`media_focused`]).
 	media:          bool,
 	/// What the focused composer takes.
 	composer:       super::composer::Keys,

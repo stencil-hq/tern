@@ -18,11 +18,10 @@ use std::{cell::RefCell, rc::Rc};
 
 use stencil_kit::Theme;
 use stencil_math::Size;
-use stencil_term::{Corrupt, Screen};
+use stencil_term::{Config, Corrupt, Inbox, Screen, Silent, SurfaceClock, Terminal};
 use stencil_ui::{Document, EditCommand, InputEvent, Plugin, Preferences, Sheet, Tag, sheet};
 use stencil_window::{Doc, Event, Host, Wake};
-
-use crate::pane::{self, Pane};
+use tern_surface::replay::{Look, Pane};
 
 /// The player's own sheet: the canvas shows the terminal's background, the
 /// pane sits centered in it at its natural size. The pointer selects text
@@ -34,6 +33,12 @@ const SHEET: Sheet = sheet!("tern-player.css", "../styles/player.css");
 /// size before it fits again: the cell snaps to device pixels at each
 /// scale, so the natural size moves a little with the zoom itself.
 const DRIFT: f32 = 0.03;
+
+/// The screen configuration a recorded pane replays with: TSP modeled, no
+/// file of this machine read or deleted for an image that names one.
+fn config() -> Config {
+	Config { surfaces: true, local_media: false, ..Config::default() }
+}
 
 /// What the page asked for, in order.
 enum Command {
@@ -65,19 +70,19 @@ struct Shared {
 pub struct Handle(Rc<RefCell<Shared>>);
 
 impl Handle {
-	/// Replaces the screen with `snapshot` (`Screen::save`).
+	/// Replaces the screen with `snapshot` (`Screen::save_public`).
 	///
 	/// # Errors
 	/// The snapshot does not decode.
 	pub fn keyframe(&self, snapshot: &[u8]) -> Result<(), Corrupt> {
-		let screen = Screen::restore(snapshot, pane::config())?;
+		let screen = Screen::restore_public(snapshot, config())?;
 		self.show(screen);
 		Ok(())
 	}
 
 	/// Replaces the screen with a blank `cols`×`rows` one.
 	pub fn clear(&self, cols: u16, rows: u16) {
-		self.show(Screen::with_config(cols.max(1), rows.max(1), pane::config()));
+		self.show(Screen::with_config(cols.max(1), rows.max(1), config()));
 	}
 
 	/// Feeds output the program wrote `at` ms into the recording.
@@ -96,7 +101,7 @@ impl Handle {
 	/// The pane's natural size (CSS px) for its current `cols`×`rows`.
 	pub fn natural(&self) -> Size {
 		let shared = self.0.borrow();
-		pane::natural(shared.size.0, shared.size.1, shared.cell)
+		Look::default().natural(shared.size, shared.cell)
 	}
 
 	/// Switches the palette.
@@ -149,7 +154,11 @@ struct Zoom {
 pub struct Player {
 	/// Its UI.
 	ui:     Document,
-	/// The pane.
+	/// The mirror the recording is fed to.
+	term:   Rc<RefCell<Terminal>>,
+	/// Its output queue.
+	inbox:  Inbox,
+	/// The pane showing it.
 	pane:   Pane,
 	/// What it shares with the page.
 	shared: Rc<RefCell<Shared>>,
@@ -181,8 +190,11 @@ impl Player {
 		let body = ui.body();
 		ui.append(body, stage);
 		let (cols, rows) = (cols.max(1), rows.max(1));
-		let screen = Screen::with_config(cols, rows, pane::config());
-		let pane = Pane::mount(&mut ui, stage, screen, dark);
+		let inbox = Inbox::new();
+		let screen = Screen::with_config(cols, rows, config());
+		let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &inbox)));
+		let look = Look { dark, ..Look::default() };
+		let pane = Pane::mount(&mut ui, stage, Rc::clone(&term), look);
 		let shared = Rc::new(RefCell::new(Shared {
 			queue: Vec::new(),
 			size: (cols, rows),
@@ -192,6 +204,8 @@ impl Player {
 		}));
 		let mut player = Self {
 			ui,
+			term,
+			inbox,
 			pane,
 			shared: Rc::clone(&shared),
 			dark: !dark,
@@ -201,7 +215,7 @@ impl Player {
 		player.set_dark(dark);
 		// Laid out once now, so the grid has its cell (and the page the
 		// pane's natural size) before the first frame.
-		let room = pane::natural(cols, rows, None);
+		let room = look.natural((cols, rows), None);
 		player.ui.set_viewport(room.w * 2.0, room.h * 2.0, scale);
 		player.pane.sync(&mut player.ui);
 		stencil_window::update(&mut player, 0.0);
@@ -218,12 +232,29 @@ impl Player {
 		self.set_dark(dark);
 		for command in queue {
 			match command {
-				Command::Screen(screen) => self.pane.replace(&mut self.ui, *screen),
-				Command::Feed(bytes, at) => self.pane.feed(&bytes, at),
-				Command::Resize(cols, rows) => self.pane.resize(&mut self.ui, cols, rows),
+				Command::Screen(screen) => {
+					*self.term.borrow_mut() = Terminal::remote(*screen, Silent, &self.inbox);
+					self.pane.replaced(&mut self.ui);
+				},
+				Command::Feed(bytes, at) => self.feed(&bytes, at),
+				Command::Resize(cols, rows) => self.term.borrow_mut().resize(cols, rows),
 			}
 		}
 		changed
+	}
+
+	/// Feeds `bytes` the program wrote at `at` (ms into the recording: the
+	/// TSP surface clock).
+	fn feed(&self, bytes: &[u8], at: u64) {
+		let mut term = self.term.borrow_mut();
+		term.set_surface_clock(SurfaceClock::Fixed(at));
+		self.inbox.push(bytes);
+		term.pump();
+		while term.backlogged() {
+			term.pump();
+		}
+		// Titles, bells and notifications are the live window's.
+		drop(term.events());
 	}
 
 	/// Shows the `dark` or light palette.
@@ -232,7 +263,8 @@ impl Player {
 			return;
 		}
 		self.dark = dark;
-		self.pane.set_dark(dark);
+		let look = Look { dark, ..*self.pane.look() };
+		self.pane.set_look(&mut self.ui, look);
 		let theme = if dark { Theme::Dark } else { Theme::Light };
 		theme.apply(&mut self.ui);
 		let preferences = self.ui.preferences();

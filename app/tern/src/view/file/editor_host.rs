@@ -102,6 +102,7 @@ pub(in crate::view) fn policy(id: u64, waker: stencil_thread::Wake) -> EditorPol
 			relative_link(dir, path)
 		})),
 		wiki_links: true,
+		replay: Some(crate::view::recording::mount()),
 		..EditorPolicy::default()
 	}
 }

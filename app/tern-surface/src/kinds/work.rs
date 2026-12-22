@@ -754,14 +754,16 @@ fn agent(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	if std::mem::take(&mut s.revealing)
 		&& let Some(row) = s.row
 	{
-		let was = cx.ui.focused();
-		if was.is_none_or(|f| !cx.ui.inclusive_ancestors(f).any(|a| a == agent_el)) {
-			s.restore = was;
-		}
 		cx.st
 			.out
 			.push(Output::Reveal { id, span: None, at: RevealAt::Nearest });
-		cx.ui.focus(row);
+		if !cx.st.host.copy {
+			let was = cx.ui.focused();
+			if was.is_none_or(|f| !cx.ui.inclusive_ancestors(f).any(|a| a == agent_el)) {
+				s.restore = was;
+			}
+			cx.ui.focus(row);
+		}
 	}
 }
 

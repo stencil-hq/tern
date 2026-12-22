@@ -1,94 +1,154 @@
-//! One Tern pane replayed from recorded output: a mirror [`Terminal`] fed
-//! the recording's bytes, the [`Grid`] drawing it and the [`View`]s of its
-//! TSP surfaces mounted into the grid's hosts — a compact port of Tern's
-//! per-frame pane glue (`app/tern/src/view/surface.rs`: `Views::sync`,
-//! `plan`/`finish`, `tick`) without what only a live program, a window's
-//! settings or input need (acks, events, thumbnails, the IME, menus).
+//! A pane replayed from what its program wrote.
 //!
-//! The frame runs as Tern's does: the writes ([`Pane::sync`]: the views
-//! diffed with their documents, then the grid drawn), app logic
-//! ([`Pane::tick`]), then once the frame is laid out the fits
-//! ([`Pane::fit`]: the grid measures its cell, draws again while the views'
-//! fits move what it lays out).
+//! A terminal the host writes a recording to, the [`Grid`] drawing it and the
+//! [`View`]s of its TSP surfaces mounted into the grid's hosts: a compact port
+//! of Tern's per-frame pane glue (`app/tern/src/view/surface.rs`:
+//! `Views::sync`, `plan`/`finish`, `tick`) without what only a live program or
+//! input need (acks, events, thumbnails, the IME, menus).
+//!
+//! The host owns the terminal, writes to it and says when it shows another
+//! screen ([`Pane::replaced`]). A frame runs as Tern's does: the writes
+//! ([`Pane::sync`]: the views diffed with their documents, then the grid
+//! drawn), app logic ([`Pane::tick`]), then once the frame is laid out the
+//! fits ([`Pane::fit`]: the grid measures its cell, draws again while the
+//! views' fits move what it lays out).
+//!
+//! The recorded grid is never refitted: the pane is as large as its columns
+//! and rows take ([`Pane::natural`]), and a host with less room scales it.
+//!
+//! Its program is gone, but its viewer is not: what they copy from a surface
+//! goes to the clipboard, and a link they open there is an action of the grid
+//! as an OSC 8 one in the cells is ([`TermAction::OpenHyperlink`]), for the
+//! host to follow or not. Only what they click does either
+//! ([`View::play_back`]). What a surface would tell its program is dropped.
 
 use std::{cell::RefCell, rc::Rc};
 
 use stencil_math::{Size, Vec2};
 use stencil_term::{
-	CellSize, Config, Inbox, Link, RevealAt, Screen, SurfaceClock, SurfaceId, SurfaceMode, Terminal,
-	surface::EpochId,
+	CellSize, RevealAt, Screen, SurfaceId, SurfaceMode, Terminal, surface::EpochId,
 };
-use stencil_termview::{Align, Cover, Grid, GridHandle, Options, Target, TermSource};
+use stencil_termview::{Align, Cover, Grid, GridHandle, Options, Target, TermAction};
 use stencil_ui::{Document, ItemsRevision, NodeId, Tag, css::Length, text::LineHeight};
-use tern_surface::{
-	Chat, ChatWidth, Env, Hosts, Intro, Output, Place, Tags, View, view::TAB_WIDTH,
+
+use crate::{
+	Chat, ChatWidth, Env, Hosts, Intro, Output, Place, Tags, View,
+	view::{Caption, TAB_WIDTH},
 };
+
 /// Tern's default terminal and interface font size (px).
 const FONT: u16 = 13;
 /// Tern's default padding around the cells (px).
 const PADDING: f32 = 10.0;
-/// The cell (CSS px) assumed until the grid measured its own: Ioskeley
-/// Mono Term's advance (0.6 em) and row at [`FONT`].
-const CELL: Size = Size::new(7.8, 17.0);
+/// The cell (em) assumed until the grid measured its own: Ioskeley Mono
+/// Term's advance and row.
+const CELL: Size = Size::new(0.6, 17.0 / 13.0);
 /// Most grid draws and view fits one frame's fit spends settling
 /// (Tern's `DRAW_ROUNDS`).
 const DRAW_ROUNDS: usize = 3;
 
-/// Tern's grid options (`profile::GRID`): its padding, the face's own line
-/// height, bold in the bright colors.
-pub fn options() -> Options {
-	Options {
-		padding: Vec2::splat(PADDING),
-		line_height: LineHeight::Normal,
-		bold_is_bright: true,
-		..Options::default()
+/// How a replayed pane reads: the settings of its host that a live pane
+/// follows, Tern's own defaults by default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+	/// Dark theme, for the surfaces (the grid follows the document's).
+	pub dark:            bool,
+	/// Reduce Motion ([`Env::reduce_motion`]).
+	pub reduce_motion:   bool,
+	/// The terminal's font size (px).
+	pub font:            u16,
+	/// The interface's font size (px, [`Env::ui_font`]).
+	pub ui_font:         f32,
+	/// How the grid draws.
+	pub options:         Options,
+	/// How chats read ([`Env::chat`]).
+	pub chat:            Chat,
+	/// How wide their column runs ([`Env::chat_width`]).
+	pub chat_width:      ChatWidth,
+	/// Headings scale with their level ([`Env::sized_headings`]).
+	pub sized_headings:  bool,
+	/// Markdown takes the theme's colors ([`Env::theme_markdown`]).
+	pub theme_markdown:  bool,
+	/// Diffs go side by side when wide ([`Env::split_diffs`]).
+	pub split_diffs:     bool,
+	/// Columns per tab stop ([`Env::tab_width`]).
+	pub tab_width:       u8,
+	/// Runs of work fold under one head ([`Env::fold_work`]).
+	pub fold_work:       bool,
+	/// Finished ones to their head alone ([`Env::fold_finished`]).
+	pub fold_finished:   bool,
+	/// Thoughts never fold ([`Env::expand_thoughts`]).
+	pub expand_thoughts: bool,
+	/// Lines a folded thought shows ([`Env::thought_lines`]).
+	pub thought_lines:   u8,
+	/// Code wraps ([`Env::wrap_code`]).
+	pub wrap_code:       bool,
+	/// Command blocks show their native view ([`Env::native_output`]).
+	pub native_output:   bool,
+	/// The pane stands in a window among live ones: its surfaces raise no
+	/// toasts, load no pages and take no keyboard there
+	/// ([`View::mount_copy`]), and their timers go by the terminal's clock
+	/// ([`View::follow_clock`]), which its host keeps at the moment shown.
+	pub embedded:        bool,
+}
+
+impl Default for Look {
+	fn default() -> Self {
+		Self {
+			dark:            false,
+			reduce_motion:   false,
+			font:            FONT,
+			ui_font:         f32::from(FONT),
+			options:         Options {
+				padding: Vec2::splat(PADDING),
+				line_height: LineHeight::Normal,
+				bold_is_bright: true,
+				..Options::default()
+			},
+			chat:            Chat::default(),
+			chat_width:      ChatWidth::default(),
+			sized_headings:  false,
+			theme_markdown:  false,
+			split_diffs:     false,
+			tab_width:       TAB_WIDTH,
+			fold_work:       false,
+			fold_finished:   false,
+			expand_thoughts: false,
+			thought_lines:   1,
+			wrap_code:       true,
+			native_output:   true,
+			embedded:        false,
+		}
 	}
 }
 
-/// The screen configuration a recorded pane replays with: TSP modeled.
-pub fn config() -> Config {
-	Config { surfaces: true, ..Config::default() }
-}
-
-/// The natural size (CSS px) of a `cols`×`rows` grid of `cell`s with Tern's
-/// padding; [`CELL`] before the grid measured one.
-pub fn natural(cols: u16, rows: u16, cell: Option<Size>) -> Size {
-	let cell = cell.unwrap_or(CELL);
-	Size::new(f32::from(cols) * cell.w + 2.0 * PADDING, f32::from(rows) * cell.h + 2.0 * PADDING)
-}
-
-/// The far end of the mirror: none. The recording already holds what the
-/// program wrote; what the screen answers goes nowhere.
-struct Silent;
-
-impl Link for Silent {
-	fn write(&mut self, _bytes: &[u8]) {}
-
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
-
-	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
-
-	fn exit_status(&mut self) -> Option<i32> {
-		None
+impl Look {
+	/// The size (CSS px) `cols`×`rows` cells and the padding around them take:
+	/// of `cell`, or of the default face's until a grid measured one.
+	#[must_use]
+	pub fn natural(&self, (cols, rows): (u16, u16), cell: Option<Size>) -> Size {
+		let cell = cell.unwrap_or_else(|| CELL * f32::from(self.font));
+		let padding = self.options.padding;
+		Size::new(
+			f32::from(cols).mul_add(cell.w, 2.0 * padding.x),
+			f32::from(rows).mul_add(cell.h, 2.0 * padding.y),
+		)
 	}
-
-	fn clear(&mut self) {}
 }
 
-/// The pane: its terminal, grid and surface views.
+/// A replayed pane: its terminal, the grid drawing it and its surfaces'
+/// views.
 pub struct Pane {
-	/// The mirror the recording is fed to.
+	/// The terminal the recording is written to.
 	term:     Rc<RefCell<Terminal>>,
-	/// Its output queue.
-	inbox:    Inbox,
-	/// The pane's element (`.tp-pane`), which the grid fills.
+	/// The pane's element (`.sf-replay`), which the grid fills.
 	el:       NodeId,
 	/// The grid.
 	grid:     GridHandle,
 	/// The surfaces' views.
 	views:    Views,
-	/// Light or dark palette.
-	dark:     bool,
+	/// How it reads.
+	look:     Look,
 	/// The element's size as last set (CSS px).
 	sized:    Option<Size>,
 	/// The cell and device scale the grid last measured at: a new
@@ -97,24 +157,78 @@ pub struct Pane {
 }
 
 impl Pane {
-	/// Mounts a pane showing `screen` into `stage`.
-	pub fn mount(doc: &mut Document, stage: NodeId, screen: Screen, dark: bool) -> Self {
-		let inbox = Inbox::new();
-		let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &inbox)));
+	/// Mounts a pane showing `term` into `parent`, at its natural size.
+	pub fn mount(
+		doc: &mut Document,
+		parent: NodeId,
+		term: Rc<RefCell<Terminal>>,
+		look: Look,
+	) -> Self {
+		let el = doc.create(Tag::Div);
+		doc.add_class(el, "sf-replay");
+		doc.append(parent, el);
 		let source = Rc::clone(&term);
-		let (el, grid) = mount_grid(doc, stage, source);
+		let grid = GridHandle::mount(doc, el, source);
 		let mut pane =
-			Self { term, inbox, el, grid, views: Views::default(), dark, sized: None, measured: None };
+			Self { term, el, grid, views: Views::default(), look, sized: None, measured: None };
+		pane.dress(doc);
 		pane.size(doc);
 		pane
 	}
 
-	/// Shows `screen` instead: a keyframe, or a blank screen. The views and
-	/// what the grid drew start over (nothing of the last screen's scroll
-	/// position or surface blocks carries over); the grid keeps its element
-	/// and measured cell, so the next frame draws at once.
-	pub fn replace(&mut self, doc: &mut Document, screen: Screen) {
-		for m in std::mem::take(&mut self.views.mounted) {
+	/// The pane's element, for a host that places or scales it.
+	pub const fn root(&self) -> NodeId {
+		self.el
+	}
+
+	/// The grid drawing its cells.
+	pub const fn grid(&self) -> GridHandle {
+		self.grid
+	}
+
+	/// How it reads.
+	pub const fn look(&self) -> &Look {
+		&self.look
+	}
+
+	/// Reads as `look` says from the next frame on; whether that changes it.
+	pub fn set_look(&mut self, doc: &mut Document, look: Look) -> bool {
+		if self.look == look {
+			return false;
+		}
+		self.look = look;
+		self.dress(doc);
+		true
+	}
+
+	/// Has the grid draw as [`Look`] says.
+	fn dress(&self, doc: &mut Document) {
+		let Look { options, font, .. } = self.look;
+		self.grid.with_grid(doc, |grid, doc| {
+			grid.set_options(doc, options);
+			grid.set_font(doc, font);
+		});
+	}
+
+	/// The terminal shows another screen: a keyframe, or a blank one. The
+	/// views and what the grid drew start over (nothing of the last screen's
+	/// scroll position or surface blocks carries over); the grid keeps its
+	/// element and measured cell, so the next frame draws at once.
+	pub fn replaced(&mut self, doc: &mut Document) {
+		self.unmount_views(doc);
+		self.views = Views::default();
+		self.grid.with_grid(doc, Grid::reset);
+	}
+
+	/// Takes the pane out of the document, and its programs' stylesheets.
+	pub fn unmount(mut self, doc: &mut Document) {
+		self.unmount_views(doc);
+		doc.remove(self.el);
+	}
+
+	/// Drops the surfaces' views and their blocks in the grid.
+	fn unmount_views(&mut self, doc: &mut Document) {
+		for m in self.views.mounted.drain(..) {
 			drop(m.view.unmount(doc));
 			if !m.cover {
 				self
@@ -122,39 +236,9 @@ impl Pane {
 					.with_grid(doc, |grid, doc| grid.drop_block(doc, m.key));
 			}
 		}
-		self.views = Views::default();
-		self.grid.with_grid(doc, Grid::reset);
-		*self.term.borrow_mut() = Terminal::remote(screen, Silent, &self.inbox);
-		self.size(doc);
 	}
 
-	/// Feeds `bytes` the program wrote at `at` (ms into the recording: the
-	/// TSP surface clock).
-	pub fn feed(&mut self, bytes: &[u8], at: u64) {
-		let mut term = self.term.borrow_mut();
-		term.set_surface_clock(SurfaceClock::Fixed(at));
-		self.inbox.push(bytes);
-		term.pump();
-		while term.backlogged() {
-			term.pump();
-		}
-		// Titles, bells and notifications are the live window's.
-		drop(term.events());
-	}
-
-	/// The pane resized to `cols`×`rows`.
-	pub fn resize(&mut self, doc: &mut Document, cols: u16, rows: u16) {
-		self.term.borrow_mut().resize(cols, rows);
-		self.size(doc);
-	}
-
-	/// Light or dark palette for the surfaces (the grid follows the
-	/// document's theme).
-	pub const fn set_dark(&mut self, dark: bool) {
-		self.dark = dark;
-	}
-
-	/// Current grid dimensions `(cols, rows)`.
+	/// The columns and rows shown.
 	pub fn cols_rows(&self) -> (u16, u16) {
 		let term = self.term.borrow();
 		let screen = term.screen();
@@ -169,6 +253,15 @@ impl Pane {
 			.unwrap_or(false)
 	}
 
+	/// Selects all the grid holds, its scrollback with it, returning whether
+	/// that is anything.
+	pub fn select_all(&self, doc: &mut Document) -> bool {
+		self
+			.grid
+			.with(doc, |grid, doc, term| term.is_some_and(|term| grid.select_all(doc, term)))
+			.unwrap_or(false)
+	}
+
 	/// The measured cell (CSS px), once the grid measured it.
 	pub fn cell(&self, doc: &Document) -> Option<Size> {
 		self
@@ -178,15 +271,13 @@ impl Pane {
 			.map(stencil_termview::Cell::size)
 	}
 
-	/// The pane's natural size (CSS px): the grid and its padding.
+	/// The size (CSS px) its cells and the padding around them take.
 	pub fn natural(&self, doc: &Document) -> Size {
-		let (cols, rows) = self.cols_rows();
-		natural(cols, rows, self.cell(doc))
+		self.look.natural(self.cols_rows(), self.cell(doc))
 	}
 
 	/// Sizes the pane's element to its natural size: the grid fits the
-	/// screen's cells exactly, never the other way round. Half a pixel more
-	/// keeps rounding from losing a column or row to the fit.
+	/// screen's cells exactly, never the other way round.
 	fn size(&mut self, doc: &mut Document) {
 		let size = self.natural(doc);
 		size_el(doc, self.el, &mut self.sized, size);
@@ -195,11 +286,12 @@ impl Pane {
 	/// The frame's writes: the views diffed with their documents, then the
 	/// grid drawn (Tern's `surface::sync`).
 	pub fn sync(&mut self, doc: &mut Document) {
+		self.size(doc);
 		self.grid.with(doc, |grid, doc, term| {
 			let Some(term) = term else {
 				return;
 			};
-			self.views.sync(doc, grid, term, self.dark);
+			self.views.sync(doc, grid, term, &self.look);
 			grid.draw(doc, term);
 		});
 	}
@@ -222,7 +314,7 @@ impl Pane {
 			.with(doc, |grid, doc, mut term| {
 				let mut frames = grid.tick(doc, term.as_deref_mut(), false);
 				if let Some(term) = term {
-					self.views.sync(doc, grid, term, self.dark);
+					self.views.sync(doc, grid, term, &self.look);
 				}
 				frames |= self.views.tick(doc);
 				frames
@@ -246,9 +338,9 @@ impl Pane {
 	/// moved, and the views fit to the part of their blocks it shows,
 	/// drawing again while their fits move what it lays out.
 	pub fn fit(&mut self, doc: &mut Document) {
-		self.grid.with(doc, |grid, doc, term| {
+		let opened = self.grid.with(doc, |grid, doc, term| {
 			let Some(term) = term else {
-				return;
+				return Vec::new();
 			};
 			let fit = grid.fit(doc, term);
 			// The grid drops its painted rows when it measures the cell anew (a
@@ -266,13 +358,13 @@ impl Pane {
 				term.resize_pixels(cols, rows, CellSize::new(px(w), px(h)));
 			}
 			let screen = term.screen();
-			let n =
-				natural(screen.cols(), screen.rows(), grid.cell().map(stencil_termview::Cell::size));
-			size_el(doc, self.el, &mut self.sized, n);
+			let cell = grid.cell().map(stencil_termview::Cell::size);
+			let size = self.look.natural((screen.cols(), screen.rows()), cell);
+			size_el(doc, self.el, &mut self.sized, size);
 			if remeasured || !grid.laid_out(doc) || fit.draw {
 				grid.draw(doc, term);
 			}
-			let mut draw = self.views.fit(doc, grid, term, self.dark, false);
+			let mut draw = self.views.fit(doc, grid, term, &self.look, false);
 			let mut rounds = 0;
 			loop {
 				if grid.laid_out(doc) && !draw {
@@ -286,14 +378,18 @@ impl Pane {
 				}
 				rounds += 1;
 				grid.draw(doc, term);
-				draw = self.views.fit(doc, grid, term, self.dark, true);
+				draw = self.views.fit(doc, grid, term, &self.look, true);
 			}
-			self.views.after_draw(doc, grid, term);
+			self.views.after_draw(doc, grid, term)
 		});
+		for link in opened.unwrap_or_default() {
+			doc.emit(self.grid.root(), link);
+		}
 	}
 }
 
-/// Writes `n`'s natural size onto `.tp-pane` when it changes.
+/// Writes the pane's size onto its element when it changes: half a pixel
+/// more keeps rounding from losing a column or row to the grid's fit.
 fn size_el(doc: &mut Document, el: NodeId, sized: &mut Option<Size>, n: Size) {
 	let size = Size::new(n.w + 0.5, n.h + 0.5);
 	if *sized == Some(size) {
@@ -301,70 +397,55 @@ fn size_el(doc: &mut Document, el: NodeId, sized: &mut Option<Size>, n: Size) {
 	}
 	*sized = Some(size);
 	doc.style(el)
-		.var("--tp-w", Length::Px(size.w))
-		.var("--tp-h", Length::Px(size.h));
+		.var("--sf-replay-w", Length::Px(size.w))
+		.var("--sf-replay-h", Length::Px(size.h));
 }
 
-/// Mounts a pane element in `stage` and a grid with Tern's options filling
-/// it.
-fn mount_grid(doc: &mut Document, stage: NodeId, source: TermSource) -> (NodeId, GridHandle) {
-	let el = doc.create(Tag::Div);
-	doc.add_class(el, "tp-pane");
-	doc.append(stage, el);
-	let grid = GridHandle::mount(doc, el, source);
-	grid.with_grid(doc, |grid, doc| {
-		grid.set_options(doc, options());
-		grid.set_font(doc, FONT);
-	});
-	(el, grid)
-}
-
-/// What a view of the pane's surfaces syncs and fits with: Tern's default
-/// settings, the pane shown and focused in a focused window.
-fn env(
-	surfaces: &stencil_term::Surfaces,
-	dark: bool,
+/// What a view of the pane's surfaces syncs and fits with: the pane shown and
+/// focused in a focused window, nothing in it reaching outside.
+fn env<'a>(
+	surfaces: &'a stencil_term::Surfaces,
+	look: &Look,
 	(cell, advance): (Size, f32),
 	now: f64,
-) -> Env<'_> {
-	let font = f32::from(FONT);
+) -> Env<'a> {
 	Env {
 		surfaces,
-		dark,
-		reduce_motion: false,
-		font,
-		ui_font: font,
+		dark: look.dark,
+		reduce_motion: look.reduce_motion,
+		font: f32::from(look.font),
+		ui_font: look.ui_font,
 		cell,
 		advance,
 		now,
 		visible: true,
-		sized_headings: false,
-		theme_markdown: false,
-		split_diffs: false,
-		tab_width: TAB_WIDTH,
-		fold_work: false,
-		fold_finished: false,
-		expand_thoughts: false,
-		thought_lines: 1,
-		wrap_code: true,
-		chat: Chat::default(),
+		sized_headings: look.sized_headings,
+		theme_markdown: look.theme_markdown,
+		split_diffs: look.split_diffs,
+		tab_width: look.tab_width,
+		fold_work: look.fold_work,
+		fold_finished: look.fold_finished,
+		expand_thoughts: look.expand_thoughts,
+		thought_lines: look.thought_lines,
+		wrap_code: look.wrap_code,
+		chat: look.chat,
 		focused: true,
 		fold_unfocused: true,
 		window_focused: true,
 		phone: false,
 		compact: false,
-		caption: Default::default(),
+		caption: Caption::default(),
 		place: Place::default(),
 		dir: "",
 		tags: Tags::default(),
-		chat_width: ChatWidth::default(),
+		chat_width: look.chat_width,
 		intro: Intro::default(),
 		settings_window: false,
 		native_editing: true,
 		markdown_composer: false,
 		plain_links: false,
 		run_code: false,
-		native_output: true,
+		native_output: look.native_output,
 		images: None,
 		images_version: 0,
 		attach: false,
@@ -425,12 +506,11 @@ type Docked = ((SurfaceId, EpochId, u64), [Option<NodeId>; 2]);
 impl Views {
 	/// Mounts views for new surfaces, drops those of gone ones and diffs
 	/// every view with its document.
-	fn sync(&mut self, ui: &mut Document, grid: &mut Grid, term: &Terminal, dark: bool) {
+	fn sync(&mut self, ui: &mut Document, grid: &mut Grid, term: &Terminal, look: &Look) {
 		let screen = term.screen();
 		let surfaces = screen.surfaces();
-		let chat = Chat::default();
-		grid.set_underlap(chat.underlap());
-		grid.set_docking(chat.docking());
+		grid.set_underlap(look.chat.underlap());
+		grid.set_docking(look.chat.docking());
 		let mut at = 0;
 		while at < self.mounted.len() {
 			let key = self.mounted[at].key;
@@ -468,8 +548,14 @@ impl Views {
 				} else {
 					(grid.block(ui, key), grid.dock(), grid.layer())
 				};
-				let mut view = View::mount(ui, Hosts { main, dock, layer });
+				let hosts = Hosts { main, dock, layer };
+				let mut view = if look.embedded {
+					View::mount_copy(ui, hosts)
+				} else {
+					View::mount(ui, hosts)
+				};
 				view.pace(true);
+				view.play_back();
 				self.mounted.push(Mounted {
 					key,
 					view,
@@ -483,7 +569,10 @@ impl Views {
 			let Some(m) = self.mounted.iter_mut().find(|m| m.key == key) else {
 				continue;
 			};
-			let env = env(surfaces, dark, cell, ui.now);
+			if look.embedded {
+				m.view.follow_clock(ui.now, surfaces.clock());
+			}
+			let env = env(surfaces, look, cell, ui.now);
 			m.remark |= m.view.sync(ui, surface, &env);
 			// The live inline surface's composer floors the pane's dock.
 			if tail == Some(key) {
@@ -512,7 +601,7 @@ impl Views {
 		ui: &mut Document,
 		grid: &mut Grid,
 		term: &Terminal,
-		dark: bool,
+		look: &Look,
 		moved: bool,
 	) -> bool {
 		let screen = term.screen();
@@ -529,7 +618,7 @@ impl Views {
 				grid.block_view(m.key)
 			};
 			if !moved || measured != m.fitted {
-				let env = env(surfaces, dark, cell, ui.now);
+				let env = env(surfaces, look, cell, ui.now);
 				m.remark |= m.view.fit(ui, surface, &env);
 			}
 			if m.cover {
@@ -551,9 +640,16 @@ impl Views {
 	}
 
 	/// After the grid drew: scrolls to what the program asked to reveal and
-	/// drops the views' other outputs (a recording answers nothing).
-	fn after_draw(&mut self, ui: &mut Document, grid: &mut Grid, term: &mut Terminal) {
-		let mut reveals = Vec::new();
+	/// copies what the viewer did, showing where it came from. Returns the links
+	/// they opened; the views' other outputs are dropped (a recording answers
+	/// nothing).
+	fn after_draw(
+		&mut self,
+		ui: &mut Document,
+		grid: &mut Grid,
+		term: &mut Terminal,
+	) -> Vec<TermAction> {
+		let (mut reveals, mut opened) = (Vec::new(), Vec::new());
 		for m in &mut self.mounted {
 			let Some(surface) = term.screen().surfaces().get(m.key) else {
 				continue;
@@ -565,8 +661,19 @@ impl Views {
 				reveals.push((m.key, r.id.clone(), None, r.at));
 			}
 			for out in m.view.take() {
-				if let Output::Reveal { id, span, at } = out {
-					reveals.push((m.key, id, span, at));
+				match out {
+					Output::Reveal { id, span, at } => reveals.push((m.key, id, span, at)),
+					Output::Copy { text, node } => {
+						if let Some(rect) = node.and_then(|id| m.view.rect(ui, &id)) {
+							grid.flash_copied_at(ui, rect);
+						}
+						ui.copy(text);
+					},
+					// As an OSC 8 link's, its text need not say where it leads.
+					Output::Open { target: url, mods } => {
+						opened.push(TermAction::OpenHyperlink { url, mods });
+					},
+					_ => {},
 				}
 			}
 		}
@@ -588,6 +695,7 @@ impl Views {
 			};
 			grid.reveal(ui, term, Target::Block { key, top, h }, align);
 		}
+		opened
 	}
 
 	/// Keeps continuous motion on the repaint grid, or asks for the frame

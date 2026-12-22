@@ -739,6 +739,81 @@ fn the_explorer_inspector_reads_a_text_named_picture_beyond_the_text_limit() {
 	}
 }
 
+/// The menu opened on the text an Explorer previews acts on that text.
+#[test]
+fn the_explorer_inspectors_menu_selects_the_text_it_shows() {
+	use stencil_math::Vec2;
+	use stencil_ui::{InputEvent, Pointer, PointerButton};
+
+	use crate::view::explorer;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let notes = dir.path().join("notes");
+	std::fs::create_dir(&notes).expect("fixture directory");
+	let path = notes.join("todo.txt");
+	let text = "first line\nsecond line";
+	std::fs::write(&path, text).expect("text");
+
+	let id = app.session.open_explorer(Some(notes), Where::Beside);
+	app.session
+		.update_explorer(id, |block| block.preview_open = true);
+	app.render();
+	app.stage
+		.registered_mut::<crate::view::explorer::ExplorerView>(id)
+		.expect("Files pane")
+		.pending_select = Some(path);
+	let deadline = Instant::now() + Duration::from_secs(10);
+	let preview = loop {
+		poll(&mut app);
+		explorer::poll(&mut app);
+		explorer::sync(&mut app, id);
+		if let Some(handle) = explorer::preview_handle(&app, id)
+			&& handle.with(&mut app.ui, |_, view, doc| {
+				view.mode() == Mode::Text && doc.is_some_and(|doc| doc.text.len() == text.len())
+			}) == Some(true)
+		{
+			break handle;
+		}
+		assert!(Instant::now() < deadline, "the inspector did not show the text");
+		thread::sleep(Duration::from_millis(5));
+	};
+
+	let at = MenuContext::Text {
+		selection: false,
+		target:    None,
+		read_only: true,
+		block:     false,
+		diagram:   false,
+	};
+	menu(&mut app, id, 400.0, 300.0, &at);
+	app.ui.update(2000.0);
+	let rows = app.ui.query_all(".pop .mi").expect("selector");
+	let row = rows
+		.into_iter()
+		.find(|&row| app.ui.text_content(row).contains("Select All"))
+		.expect("Select All");
+	let Vec2 { x, y } = app.ui.rect(row).raw().center();
+	let (button, pointer, mods) = (PointerButton::Primary, Pointer::MOUSE, Modifiers::default());
+	for ev in
+		[InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods }, InputEvent::PointerUp {
+			x,
+			y,
+			button,
+			pointer,
+			mods,
+		}] {
+		app.ui.handle_input(ev);
+		app.drain_deferred();
+	}
+	let selected = preview.with(&mut app.ui, |ui, view, doc| {
+		let code = view.code().expect("a code view");
+		let doc = doc.expect("its text");
+		code.with_data(ui, doc, |_, view, doc| view.facts(doc).selected)
+	});
+	assert_eq!(selected.flatten(), Some(text.chars().count()));
+}
+
 #[test]
 fn a_disconnected_thumbnail_wakes_files_and_completes_without_a_pane() {
 	let dir = tempfile::tempdir().unwrap();

@@ -175,6 +175,12 @@ impl Multicell {
 		}
 	}
 
+	/// Whether the cell lies in the block it describes, as every one placed
+	/// does; a snapshot's may not.
+	pub(crate) const fn in_block(self) -> bool {
+		self.x() < self.cells_wide() && self.y() < self.cells_high()
+	}
+
 	/// A block with its origin at the cell it is stored in.
 	///
 	/// `width` is clamped to 1–7, `scale` to 1–7, the fractional scale to

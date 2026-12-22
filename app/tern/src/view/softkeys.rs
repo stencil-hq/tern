@@ -330,7 +330,9 @@ fn press(doc: &mut Document, ev: &mut Event) {
 		// Accessory taps also preserve fields opened by a command, without
 		// a prior touch to engage typing.
 		PressFocus::Preserve => return,
-		PressFocus::Field(_) => true,
+		// A text box that only reads (a PDF, a terminal recording) takes no
+		// typing.
+		PressFocus::Field(field) => doc.edit_context(field).is_none_or(|text| !text.read_only),
 		PressFocus::Normal => types(doc, ev.target),
 	};
 	let leaving_field = !typing && field_focused_doc(doc);
@@ -518,7 +520,8 @@ mod tests {
 
 	use stencil_math::Vec2;
 	use stencil_ui::{
-		EventKind, InputEvent, Modifiers, NodeId, Pointer, PointerButton, PointerType, Tag, ui,
+		EventKind, InputEvent, Modifiers, NodeId, Pointer, PointerButton, PointerType, Tag,
+		input::EditContext, ui,
 	};
 
 	use super::super::{Tern, phone};
@@ -636,6 +639,46 @@ mod tests {
 		assert_ne!(app.ui.focused(), Some(field), "the field let go once the choice was picked");
 		tap(&mut app, rest);
 		assert!(super::engaged(&app), "the question's own text is the editor's");
+	}
+
+	/// A finger on text that is only read (a PDF's, a terminal recording's:
+	/// a text box so that Copy reaches it) is no typing, as one on text that
+	/// is edited is.
+	#[test]
+	fn a_tap_on_text_to_read_is_no_typing() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(390.0, 844.0, 1.0);
+		phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone client");
+		let body = app.ui.body();
+		let text = app.ui.create(Tag::Div);
+		app.ui.append(body, text);
+		app.ui
+			.set_style(text, "position:fixed;left:20px;top:200px;width:200px;height:30px;z-index:999");
+		app.render();
+		app.ui.update(1000.0);
+		let pointer = Pointer {
+			kind: PointerType::Touch,
+			id: 1,
+			pressure: 0.5,
+			primary: true,
+			..Pointer::MOUSE
+		};
+		let (button, mods) = (PointerButton::Primary, Modifiers::default());
+		let Vec2 { x, y } = app.ui.rect(text).raw().center();
+		for read_only in [true, false] {
+			let context = EditContext { multiline: true, read_only };
+			app.ui.set_edit_context(text, Some(context));
+			for ev in [
+				InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods },
+				InputEvent::PointerUp { x, y, button, pointer, mods },
+			] {
+				app.ui.handle_input(ev);
+				app.drain_deferred();
+			}
+			assert_eq!(super::engaged(&app), !read_only, "read only: {read_only}");
+		}
 	}
 
 	/// A terminal whose command showed an inline surface (`ls`'s listing)

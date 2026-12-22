@@ -573,6 +573,7 @@ impl FileBlock {
 			Kind::Pdf => FileGlyph::Pdf,
 			Kind::Audio => FileGlyph::Audio,
 			Kind::Video => FileGlyph::Video,
+			Kind::Recording => FileGlyph::Recording,
 			Kind::Archive => FileGlyph::Archive,
 			Kind::Diagram => FileGlyph::Diagram,
 			Kind::Slides => FileGlyph::Slides,
@@ -678,6 +679,8 @@ pub enum FileGlyph {
 	Video,
 	/// Audio.
 	Audio,
+	/// A terminal recording.
+	Recording,
 	/// Binary content in hex.
 	Binary,
 	/// A format nothing here shows.
@@ -712,6 +715,7 @@ impl FileGlyph {
 			Self::Font => Icon::Type,
 			Self::Video => Icon::Play,
 			Self::Audio => Icon::Wave,
+			Self::Recording => Icon::Rewind,
 			Self::Binary => Icon::Binary,
 			Self::Other => Icon::File,
 		}
@@ -746,6 +750,7 @@ impl FileGlyph {
 			Self::Font => Icon::TileDocument,
 			Self::Video => Icon::TileVideo,
 			Self::Audio => Icon::TileAudio,
+			Self::Recording => Icon::TileVideo,
 			Self::Binary => Icon::TileBinary,
 			Self::Other => Icon::TileDocument,
 		}
@@ -778,6 +783,7 @@ impl FileGlyph {
 			Self::Font => "Font",
 			Self::Video => "Video",
 			Self::Audio => "Audio",
+			Self::Recording => "Recording",
 			Self::Binary => "Binary",
 			Self::Other => "File",
 		}

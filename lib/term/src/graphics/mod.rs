@@ -209,6 +209,7 @@ pub struct Graphics {
 	loading:          LoadData,
 	used_storage:     usize,
 	storage_limit:    usize,
+	local_media:      bool,
 	generation:       u64,
 	clock:            u64,
 }
@@ -229,6 +230,7 @@ impl Graphics {
 			loading:          LoadData::default(),
 			used_storage:     0,
 			storage_limit:    DEFAULT_STORAGE_LIMIT,
+			local_media:      true,
 			generation:       1,
 			clock:            0,
 		}
@@ -282,6 +284,12 @@ impl Graphics {
 	/// transmission.
 	pub const fn set_storage_limit(&mut self, bytes: usize) {
 		self.storage_limit = bytes;
+	}
+
+	/// Whether commands may name files and shared memory to read images from
+	/// ([`crate::Config::local_media`]); they may until told otherwise.
+	pub const fn set_local_media(&mut self, on: bool) {
+		self.local_media = on;
 	}
 
 	/// Every stored image, oldest first.
@@ -443,6 +451,7 @@ impl Graphics {
 		use crate::pb::term as pb;
 		let mut restored = Self::new();
 		restored.storage_limit = self.storage_limit;
+		restored.local_media = self.local_media;
 		restored.image_id_counter = saved.image_id_counter;
 		restored.clock = saved.clock;
 		for img in saved.images {
@@ -979,6 +988,14 @@ impl Graphics {
 					self.loading.loading_for = None;
 				}
 				true
+			},
+			Transmission::File | Transmission::TempFile | Transmission::Shm if !self.local_media => {
+				reply.fail(
+					Code::EPerm,
+					stencil_i18n::tr!("graphics_media.permission_denied_to_read_image_file"),
+				);
+				self.abort_loading();
+				false
 			},
 			Transmission::File | Transmission::TempFile | Transmission::Shm => {
 				let (name, _) = base64::decode_prefix(payload);

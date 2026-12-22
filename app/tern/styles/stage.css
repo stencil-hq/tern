@@ -1457,8 +1457,8 @@
 	/* the file's chrome follows the font size (view/zoom.rs) as the text does; the code and hex text take the size
    itself (stencil_editor::Prefs.font), so their view (.ed-code) is never under a zoom: the toolbar, the disk bars,
    the cards, the load hairline, Compare, the code view's floating parts (find, the hunk bar, the diagnostic note,
-   the hunk peek's bar), the image's overlays and rendered Markdown (its inline code views follow its zoom) are
-   zoomed one by one, here and in quick look (overlays.css) */
+   the hunk peek's bar), the image's overlays, a recording's transport and rendered Markdown (its inline code views
+   follow its zoom) are zoomed one by one, here and in quick look (overlays.css) */
 	.tn-pane.file
 		:is(
 			.ed-bar,
@@ -1473,6 +1473,7 @@
 			.ed-anim,
 			.ed-info,
 			.ed-img-err,
+			.ed-replay-bar,
 			.mde
 		) {
 		zoom: var(--tn-zoom, 1);
@@ -1778,6 +1779,7 @@
 			.ed-anim,
 			.ed-info,
 			.ed-img-err,
+			.ed-replay-bar,
 			.mde
 		) {
 		zoom: var(--tn-zoom, 1);

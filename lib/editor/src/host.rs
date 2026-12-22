@@ -18,6 +18,7 @@ use std::{
 	sync::Arc,
 };
 
+use stencil_cast::Step;
 use stencil_code::{CodeData, CodeHandle, Document, Feel, MenuContext, Mode, OpenTarget, Undoable};
 use stencil_i18n::tr;
 use stencil_icons::AnyIcon;
@@ -25,10 +26,11 @@ use stencil_kit::popup::{
 	MenuClose, MenuItemSpec, MenuRow, MenuSpec, PopupAction, PopupHandle, PopupPlace, close_menu,
 	open_menu,
 };
+use stencil_term::{Terminal, Theme};
 use stencil_textbuf::{ChangeSet, EditKind, Selections, Transaction};
 use stencil_thread::Wake;
 use stencil_ui::{
-	ClipboardData, KeyPress, Modifiers, NodeId,
+	ClipboardData, EditCommand, KeyPress, Modifiers, NodeId,
 	placement::Side,
 	top_layer::{Anchor, AnchorPlacement, InputTrap, LayerTier},
 };
@@ -210,6 +212,9 @@ pub struct EditorPolicy {
 	/// The host's larger view for videos; `None` hides the player's
 	/// full-screen button (read when the player mounts).
 	pub video_focus:        Option<VideoFocus>,
+	/// Mounts the host's terminal view, which the replay view plays
+	/// recordings in; without it they show as unplayable.
+	pub replay:             Option<MountReplay>,
 	/// Goes back (`forward == false`) or forward through shown files.
 	pub history:            Option<Rc<dyn Fn(&mut stencil_ui::Document, NodeId, bool) -> bool>>,
 	/// The rendered Markdown chord `press` presses (defaults to
@@ -251,6 +256,7 @@ impl Default for EditorPolicy {
 			open_value_editor:  None,
 			view_image:         None,
 			video_focus:        None,
+			replay:             None,
 			history:            None,
 			markdown_chord:     default_markdown_chord,
 			paste_image:        None,
@@ -283,6 +289,7 @@ impl PartialEq for EditorPolicy {
 				(Some(a), Some(b)) => a.large == b.large && Rc::ptr_eq(&a.toggle, &b.toggle),
 				(a, b) => a.is_none() && b.is_none(),
 			}
+			&& opt_rc_eq(&self.replay, &other.replay)
 			&& opt_rc_eq(&self.history, &other.history)
 			&& std::ptr::fn_addr_eq(self.markdown_chord, other.markdown_chord)
 			&& opt_rc_eq(&self.paste_image, &other.paste_image)
@@ -304,6 +311,7 @@ impl fmt::Debug for EditorPolicy {
 			.field("open_value_editor", &self.open_value_editor.is_some())
 			.field("view_image", &self.view_image.is_some())
 			.field("video_focus", &self.video_focus.as_ref().map(|f| f.large))
+			.field("replay", &self.replay.is_some())
 			.field("history", &self.history.is_some())
 			.field("paste_image", &self.paste_image.is_some())
 			.field("pick_image", &self.pick_image.is_some())
@@ -324,6 +332,33 @@ pub struct VideoFocus {
 	/// place); whether it did.
 	pub toggle: Rc<dyn Fn(&mut stencil_ui::Document, NodeId) -> bool>,
 }
+
+/// The host's view of the terminal a recording plays into, mounted by
+/// [`EditorPolicy::replay`] and driven by the replay view.
+///
+/// It is as large as the terminal's columns and rows take; the replay view
+/// places it and scales it down where there is less room.
+pub trait ReplayScreen {
+	/// The colors the host shows terminals in.
+	fn theme(&self, doc: &stencil_ui::Document) -> Theme;
+
+	/// Draws what `step` wrote to the terminal, before the frame is laid out,
+	/// and goes on with its own motion; true when it needs the next frame.
+	fn tick(&mut self, doc: &mut stencil_ui::Document, step: Step) -> bool;
+
+	/// Fits what it drew once the frame is laid out.
+	fn fit(&mut self, doc: &mut stencil_ui::Document);
+
+	/// Runs Copy or Select All on what it shows; whether it did.
+	fn command(&self, doc: &mut stencil_ui::Document, command: EditCommand) -> bool;
+
+	/// Takes it out of the document.
+	fn unmount(self: Box<Self>, doc: &mut stencil_ui::Document);
+}
+
+/// Mounts the host's view of a terminal into a node ([`ReplayScreen`]).
+pub type MountReplay =
+	Rc<dyn Fn(&mut stencil_ui::Document, NodeId, Rc<RefCell<Terminal>>) -> Box<dyn ReplayScreen>>;
 
 /// Returns the [`Wake`] from [`EditorPolicy`] at `node`, or `Wake::default()`.
 pub(crate) fn policy_waker(doc: &stencil_ui::Document, node: NodeId) -> Wake {
@@ -790,21 +825,30 @@ pub enum ContextCommand {
 
 /// Runs context-menu item `what` on file block `root`'s shown view.
 pub fn context_command(doc: &mut stencil_ui::Document, root: NodeId, what: ContextCommand) {
-	use stencil_ui::EditCommand;
-	let Some((mode, is_markup, code_root, hex_root, pdf_root, video_root, media_root, md_root)) =
-		FileHandle::from_root(root).with_view(doc, |doc, view| {
-			view.focus(doc);
-			(
-				view.mode(),
-				view.kind() == stencil_code::Kind::Markup,
-				view.code().map(CodeHandle::root),
-				view.hex().map(HexHandle::root),
-				view.pdf().map(PdfHandle::root),
-				view.video_root(),
-				view.media_root(),
-				view.markdown_root(),
-			)
-		})
+	let Some((
+		mode,
+		is_markup,
+		code_root,
+		hex_root,
+		pdf_root,
+		video_root,
+		replay,
+		media_root,
+		md_root,
+	)) = FileHandle::from_root(root).with_view(doc, |doc, view| {
+		view.focus(doc);
+		(
+			view.mode(),
+			view.kind() == stencil_code::Kind::Markup,
+			view.code().map(CodeHandle::root),
+			view.hex().map(HexHandle::root),
+			view.pdf().map(PdfHandle::root),
+			view.video_root(),
+			view.replay(),
+			view.media_root(),
+			view.markdown_root(),
+		)
+	})
 	else {
 		return;
 	};
@@ -865,6 +909,18 @@ pub fn context_command(doc: &mut stencil_ui::Document, root: NodeId, what: Conte
 		(Mode::Slides, _) => {},
 		(Mode::Font, _) => {},
 		(Mode::Audio | Mode::Video, _) => {},
+		(Mode::Replay, _) => {
+			let command = match what {
+				ContextCommand::Cut | ContextCommand::Copy | ContextCommand::CopyMarkdown => {
+					EditCommand::Copy
+				},
+				ContextCommand::SelectAll => EditCommand::SelectAll,
+				_ => return,
+			};
+			if let Some(replay) = replay {
+				replay.with(doc, |doc, replay| replay.command(doc, command));
+			}
+		},
 		(Mode::Rendered, ContextCommand::FindSelection) if !is_markup => {
 			if let Some(md) = md_root {
 				crate::markdown::find::use_selection(doc, md);

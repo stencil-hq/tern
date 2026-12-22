@@ -66,11 +66,16 @@ impl Grid {
 	}
 
 	/// Makes the grid one that never takes keyboard focus (a press leaves
-	/// focus where it is) nor reports focus changes to its program: keys
-	/// for its program reach it some other way (Tern's overlays over a tmux
-	/// client, whose keys go to the client).
-	pub const fn set_keyless(&mut self, on: bool) {
+	/// focus where it is, and Tab passes it over) nor reports focus changes
+	/// to its program: keys for its program reach it some other way (Tern's
+	/// overlays over a tmux client, whose keys go to the client).
+	pub fn set_keyless(&mut self, ui: &mut Document, on: bool) {
 		self.typing.keyless = on;
+		if on {
+			ui.set_attr(self.typing.input, "tabindex", "-1");
+		} else {
+			ui.remove_attr(self.typing.input, "tabindex");
+		}
 	}
 
 	/// Gives the grid keyboard focus (none for a keyless grid,

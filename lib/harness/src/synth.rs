@@ -451,6 +451,14 @@ pub const fn edit_command(key: Key, mods: Modifiers) -> Option<EditCommand> {
 	})
 }
 
+/// Whether `command`, pressed with `mods`, is one the Edit menu's shortcuts
+/// send (⌘A, ⌘C, ⌘Z, …): it reaches the focused view whether or not that takes
+/// text.
+pub const fn in_edit_menu(command: EditCommand, mods: Modifiers) -> bool {
+	use EditCommand::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+	mods.primary && matches!(command, SelectAll | Copy | Cut | Paste | Undo | Redo)
+}
+
 /// The text a printable key inserts (none with ⌘ or ⌃ held):
 /// `NSEvent.characters`.
 pub fn key_text(key: Key, mods: Modifiers) -> Option<String> {

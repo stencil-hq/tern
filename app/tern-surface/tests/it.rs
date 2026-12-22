@@ -35,6 +35,7 @@ mod outside;
 mod overlay_edges;
 mod pager;
 mod questions;
+mod replay;
 mod rule_marker;
 mod scroll;
 mod select;

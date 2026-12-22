@@ -898,6 +898,20 @@ fn parse_prompt_mark(options: &[u8], kind: &mut Prompt, settings: &mut PromptSet
 	}
 }
 
+/// The command line a shell's `OSC 133;C` mark reports, as typed, from the
+/// mark's parameters (what follows `133;C;`); empty when they hold none.
+///
+/// What [`Event::CommandStarted`] carries once a screen parsed the mark, for
+/// finding commands in output that no screen has parsed yet.
+#[must_use]
+pub fn command_line(params: &[u8]) -> String {
+	if params.starts_with(b"cmdline") {
+		command_lines(&String::from_utf8_lossy(params)).0
+	} else {
+		String::new()
+	}
+}
+
 /// The typed and, when the shell sent one, the alias-expanded command line
 /// of a `133;C` mark's parameters: `cmdline=` (or `cmdline_url=`, which
 /// takes the rest of the mark as kitty does) and `cmdline_expanded=`, each
@@ -1001,7 +1015,7 @@ mod tests {
 
 	use stencil_encoding::base64::{Engine as _, STANDARD, decode_python};
 
-	use super::{Screen, windows_path};
+	use super::{Screen, command_line, windows_path};
 	use crate::{
 		cell::Prompt,
 		clipboard::{ClipboardTarget, PermissionAnswer},
@@ -1321,6 +1335,16 @@ mod tests {
 		assert_eq!(screen.take_events(), vec![Event::CommandStarted {
 			cmdline: "/bin/sh".to_owned(),
 		}]);
+		// The same marks read without a screen.
+		for (params, line) in [
+			(&b"cmdline=ls\\ -la"[..], "ls -la"),
+			(b"cmdline_url=%2Fbin%2Fsh", "/bin/sh"),
+			(b"cmdline=gst;cmdline_expanded=git\\ status", "gst"),
+			(b"", ""),
+			(b"aid=1", ""),
+		] {
+			assert_eq!(command_line(params), line);
+		}
 		// A following A ends the running command with status 0.
 		osc(&mut screen, "\x1b]133;A\x07");
 		assert_eq!(screen.last_exit_status(), 0);

@@ -7776,6 +7776,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "stencil-cast"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "flate2",
+ "memchr",
+ "serde",
+ "serde_json",
+ "stencil-archive",
+ "stencil-color",
+ "stencil-encoding",
+ "stencil-i18n",
+ "stencil-term",
+ "thiserror 2.0.21",
+ "tracing",
+ "web-time",
+]
+
+[[package]]
 name = "stencil-cfg"
 version = "0.1.0"
 
@@ -8062,6 +8081,7 @@ dependencies = [
  "stencil-ast",
  "stencil-av",
  "stencil-cache",
+ "stencil-cast",
  "stencil-cfg",
  "stencil-code",
  "stencil-color",
@@ -8092,6 +8112,7 @@ dependencies = [
  "stencil-pdf-gfx",
  "stencil-platform",
  "stencil-sshkey",
+ "stencil-term",
  "stencil-tex",
  "stencil-text",
  "stencil-textbuf",
@@ -9841,6 +9862,7 @@ dependencies = [
  "stencil-av",
  "stencil-board",
  "stencil-canvas",
+ "stencil-cast",
  "stencil-cfg",
  "stencil-checkout",
  "stencil-code",
@@ -10083,6 +10105,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "serde_json",
+ "stencil-cast",
  "stencil-cfg",
  "stencil-checkout",
  "stencil-color",

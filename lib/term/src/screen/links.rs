@@ -64,10 +64,11 @@ impl HyperlinkPool {
 		self.entries.iter().skip(1).map(|e| e.key.as_slice())
 	}
 
-	/// A pool holding `keys` as ids 1, 2, … (from [`HyperlinkPool::keys`]).
+	/// A pool holding `keys` as ids 1, 2, … (from [`HyperlinkPool::keys`]), as
+	/// far as it has room.
 	pub(super) fn from_keys(keys: Vec<Vec<u8>>) -> Self {
 		let mut pool = Self::new();
-		for key in keys {
+		for key in keys.into_iter().take(MAX_HYPERLINKS - 1) {
 			let id = u32::try_from(pool.entries.len()).unwrap_or(u32::MAX);
 			let url = String::from_utf8_lossy(url_part(&key)).into_owned();
 			pool.map.insert(key.clone(), id);

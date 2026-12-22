@@ -52,6 +52,7 @@ pub use self::{
 	export::{Capture, CaptureFormat},
 	history::CommandOutput,
 	marks::{MAX_MARK_GROUP, Marker, SearchSnapshot},
+	osc::command_line,
 	pack::Corrupt,
 	reports::ExtraCursor,
 	selection::SelectionMode,
@@ -790,6 +791,11 @@ impl Screen {
 		let (cols, rows) = (usize::from(cols.max(1)), usize::from(rows.max(1)));
 		let clipboard = Clipboard::new(config.clipboard);
 		let surfaces = Surfaces::new(config.surfaces, config.surface_budget);
+		let graphics = || {
+			let mut graphics = Graphics::new();
+			graphics.set_local_media(config.local_media);
+			graphics
+		};
 		Self {
 			parser: Parser::new(),
 			cols,
@@ -882,8 +888,8 @@ impl Screen {
 				tmux: dcs::TmuxState::default(),
 			},
 			gfx: GraphicsState {
-				main:        Graphics::new(),
-				alt:         Graphics::new(),
+				main:        graphics(),
+				alt:         graphics(),
 				rows:        vec![false; rows],
 				cell_px:     CellSize::default(),
 				alt_active:  false,
@@ -989,8 +995,11 @@ impl Screen {
 	}
 
 	/// Whether the output fed so far stopped inside an escape sequence or a
-	/// character, so more of it must follow.
-	pub(crate) fn mid_sequence(&self) -> bool {
+	/// character, so more of it must follow. [`Screen::save_live`] keeps what
+	/// it can of one, for a mirror of [`crate::Tee`]'s output; a copy fed the
+	/// program's own output is taken between two.
+	#[must_use]
+	pub fn mid_sequence(&self) -> bool {
 		self.parser.mid_sequence()
 	}
 

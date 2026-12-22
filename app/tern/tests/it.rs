@@ -33,6 +33,7 @@ mod plugins;
 mod quick_chat;
 mod read_dwell;
 mod remote;
+mod replay_view;
 mod retro;
 mod structures;
 mod surface_wait;

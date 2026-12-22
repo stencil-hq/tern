@@ -3512,6 +3512,71 @@ fn a_window_attaching_gets_a_quiet_programs_timers_as_they_are_now() {
 	daemon.note(Note::Request(1, Request::Kill { pane }));
 }
 
+/// A phone draws this machine's panes in its own theme, but for the colors
+/// their programs set.
+#[cfg(unix)]
+#[test]
+fn a_network_window_attaching_shows_a_program_in_the_colors_it_set() {
+	use stencil_color::Rgb8;
+	use stencil_term::{Config, Screen, Theme};
+
+	let run = tempfile::tempdir().expect("run dir");
+	let (wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(&run.path().join("daemon.sock"), Store::new(None), notes);
+	let local = join(&mut daemon, 1);
+	daemon.note(Note::Request(1, Request::Hello {
+		version:  wire::VERSION,
+		identity: None,
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+	}));
+	heard(&local);
+	let pane = 5;
+	let spawn = Spawn {
+		pane,
+		cwd: run.path().to_string_lossy().into_owned(),
+		program: String::from("/bin/sh"),
+		args: ["-c", r"printf '\033]4;1;rgb:12/34/56\007 done'; sleep 30"]
+			.map(String::from)
+			.to_vec(),
+		cols: 80,
+		rows: 24,
+		theme: None,
+		keep_open: false,
+		prompt: None,
+		plugin: None,
+		limits: None,
+		reopens: None,
+	};
+	daemon.note(Note::Request(1, Request::Spawn(spawn)));
+	run_until(&mut daemon, &wakeup, &[&local], |_, seen| {
+		seen[0].iter().any(|r| {
+			matches!(r, Reply::Output { pane: p, bytes, .. } if *p == pane
+				&& bytes.array_windows().any(|w| w == b" done"))
+		})
+	});
+
+	let mut theme = Theme::default();
+	theme.palette[2] = Rgb8::from_u32(0x00_aa_00);
+	let phone = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, remote_hello(wire::VERSION, "")));
+	daemon.note(Note::Request(2, Request::Theme(Box::new(theme))));
+	daemon.note(Note::Request(2, Request::Sync { pane, epoch: 0, have: None }));
+	let bytes = heard(&phone)
+		.into_iter()
+		.find_map(|r| match r {
+			Reply::Snapshot { pane: p, screen, .. } if p == pane => Some(screen),
+			_ => None,
+		})
+		.expect("the pane's screen");
+	let screen = Screen::restore(&bytes, Config { theme, ..Config::default() }).expect("restores");
+	let shown = [1, 2].map(|index| screen.palette().palette(index));
+	assert_eq!(shown, [Rgb8::from_u32(0x12_34_56), theme.palette[2]]);
+	daemon.note(Note::Request(1, Request::Kill { pane }));
+}
+
 #[cfg(unix)]
 #[test]
 fn an_older_network_window_gets_a_large_screen_bare_first_then_whole() {

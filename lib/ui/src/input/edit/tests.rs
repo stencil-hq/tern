@@ -174,6 +174,27 @@ fn read_only_contexts_get_commands_and_expose_the_flag() {
 }
 
 #[test]
+fn text_that_is_only_read_keeps_the_hosts_text_input_off() {
+	let (mut app, field, node) = editor(EditContext { multiline: true, read_only: true });
+	assert!(app.ui.input().caret().is_some());
+	app.ui.set_text_input(node, false);
+	assert_eq!(app.ui.input().caret(), None);
+	// Off it stays, a caret reported or not, and as focus comes back.
+	app.ui
+		.set_edit_caret(node, gfx::Rect::new(5.0, 5.0, 1.0, 15.0));
+	app.ui.focus(field);
+	app.ui.focus(node);
+	assert_eq!(app.ui.input().caret(), None);
+	// Its keys are plain ones, and it is still asked to copy.
+	send(&mut app, key(Key::Left), None);
+	assert_eq!(*app.keys.borrow(), [Key::Left]);
+	assert!(send(&mut app, InputEvent::Command(EditCommand::Copy), None));
+	assert_eq!(*app.got.borrow(), [BeforeInput::Command(EditCommand::Copy)]);
+	app.ui.set_text_input(node, true);
+	assert_eq!(app.ui.input().caret(), Some(gfx::Rect::new(5.0, 5.0, 1.0, 15.0)));
+}
+
+#[test]
 fn copy_is_answered_synchronously_through_copied_text() {
 	let (mut app, _, node) = editor(EDITOR);
 	app.ui

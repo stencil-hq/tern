@@ -88,7 +88,7 @@ fn main() -> ExitCode {
 	screen.feed(PROMPT.as_bytes());
 	clip
 		.lines
-		.push(json!([0, "k", STANDARD.encode(screen.save())]).to_string());
+		.push(json!([0, "k", STANDARD.encode(screen.save_public())]).to_string());
 
 	// ls --color
 	let at = clip.typed(600, "ls --color");

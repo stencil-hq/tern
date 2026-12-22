@@ -117,6 +117,9 @@ impl FileView {
 		let root = self.root;
 		match self.mode {
 			Mode::Model => self.show_model_text(ui, doc),
+			Mode::Replay => {
+				self.show_replay_text(ui, doc);
+			},
 			Mode::Document => self.show_document_text(ui, doc),
 			Mode::Rendered if self.kind == Kind::Markup => {
 				let name = self.shown_path();
@@ -328,6 +331,11 @@ impl FileView {
 			self.mode = Mode::Rendered;
 			self.head.chrome = None;
 		}
+		if self.kind == Kind::Recording && self.mode == Mode::Text {
+			// Nor has a compressed recording.
+			self.mode = Mode::Replay;
+			self.head.chrome = None;
+		}
 		self.apply_chrome(ui);
 		self.sync_views(ui);
 		if matches!(self.mode, Mode::Card | Mode::External | Mode::Audio | Mode::Video)
@@ -398,6 +406,13 @@ impl FileView {
 				self
 					.ensure_video(ui)
 					.with(ui, |ui, video| video.show_bytes(ui, bytes, &name));
+			},
+			Mode::Replay => {
+				self.fed.replay_seen = None;
+				self.fed.replay_since = None;
+				self
+					.ensure_replay(ui)
+					.with(ui, |_, replay| replay.show(bytes));
 			},
 			Mode::Outline if self.kind == Kind::BinaryData => self.show_data_bytes(ui, bytes),
 			Mode::Hex if !same(&self.fed.hex_bytes) => {
@@ -544,6 +559,9 @@ impl FileView {
 		if let Some(video) = self.views.video {
 			ui.toggle_class(video.root(), "ed-off", self.mode != Mode::Video);
 		}
+		if let Some(replay) = self.views.replay {
+			ui.toggle_class(replay.root(), "ed-off", self.mode != Mode::Replay);
+		}
 		if let Some(diagram) = &self.views.diagram {
 			ui.toggle_class(diagram.root(), "ed-off", self.mode != Mode::Diagram && !diagram_split);
 		}
@@ -588,6 +606,7 @@ impl FileView {
 			| Mode::Font
 			| Mode::Audio
 			| Mode::Video
+			| Mode::Replay
 			| Mode::Outline
 			| Mode::Form
 			| Mode::Packages
@@ -744,6 +763,9 @@ impl FileView {
 		if let Some(video) = self.views.video.take() {
 			video.unmount(ui);
 		}
+		if let Some(replay) = self.views.replay.take() {
+			replay.unmount(ui);
+		}
 		if let Some(mut diagram) = self.views.diagram.take() {
 			diagram.release(ui);
 			ui.remove(diagram.root());
@@ -766,6 +788,8 @@ impl FileView {
 		self.disk.opening = None;
 		self.head.updated = None;
 		self.fed.model_seen = None;
+		self.fed.replay_seen = None;
+		self.fed.replay_since = None;
 		self.fed.doc_seen = None;
 		self.fed.binary = false;
 		self.fed.hex_bytes = None;
@@ -796,19 +820,7 @@ impl FileView {
 		self.prefs = None;
 		self.table = false;
 		self.kind = kind;
-		// Pause active audio/video when switching away (e.g. to Hex).
-		if self.mode == Mode::Audio
-			&& mode != Mode::Audio
-			&& let Some(audio) = self.views.audio.and_then(|h| h.get(ui))
-		{
-			audio.pause();
-		}
-		if self.mode == Mode::Video
-			&& mode != Mode::Video
-			&& let Some(video) = self.views.video.and_then(|h| h.get(ui))
-		{
-			video.pause();
-		}
+		self.pause_leaving(ui, mode);
 		self.mode = mode;
 		self.rendered = rendered;
 		self.apply_chrome(ui);
@@ -902,6 +914,7 @@ impl FileView {
 			Mode::Font => self.views.font.as_ref().map(FontView::root),
 			Mode::Audio => self.views.audio.map(crate::av::AudioHandle::root),
 			Mode::Video => self.views.video.map(crate::av::VideoHandle::root),
+			Mode::Replay => self.views.replay.map(crate::av::ReplayHandle::root),
 			Mode::Outline | Mode::Form | Mode::Packages | Mode::Rules => {
 				self.views.data.map(crate::data::DataHandle::root)
 			},
@@ -983,6 +996,11 @@ impl FileView {
 					video.with(ui, |ui, video| video.focus(ui));
 				}
 			},
+			Mode::Replay => {
+				if let Some(replay) = self.views.replay {
+					replay.with(ui, |ui, replay| replay.focus(ui));
+				}
+			},
 			Mode::Outline | Mode::Form | Mode::Packages | Mode::Rules => {
 				if let Some(data) = self.views.data {
 					data.with(ui, |ui, data| data.focus(ui));
@@ -1050,21 +1068,34 @@ impl FileView {
 		}
 		tracing::debug!(?kind, ?mode, "file kind changed");
 		self.kind = kind;
-		// Pause active audio/video when switching away (e.g. to Hex).
-		if self.mode == Mode::Audio
-			&& mode != Mode::Audio
-			&& let Some(audio) = self.views.audio.and_then(|h| h.get(ui))
-		{
-			audio.pause();
-		}
-		if self.mode == Mode::Video
-			&& mode != Mode::Video
-			&& let Some(video) = self.views.video.and_then(|h| h.get(ui))
-		{
-			video.pause();
-		}
+		self.pause_leaving(ui, mode);
 		self.mode = mode;
 		self.apply_chrome(ui);
+	}
+
+	/// Pauses the player shown when `mode` leaves it (e.g. for Hex).
+	fn pause_leaving(&self, ui: &mut UiDocument, mode: Mode) {
+		if self.mode == mode {
+			return;
+		}
+		match self.mode {
+			Mode::Audio => {
+				if let Some(audio) = self.views.audio.and_then(|h| h.get(ui)) {
+					audio.pause();
+				}
+			},
+			Mode::Video => {
+				if let Some(video) = self.views.video.and_then(|h| h.get(ui)) {
+					video.pause();
+				}
+			},
+			Mode::Replay => {
+				if let Some(replay) = self.views.replay {
+					replay.with(ui, |_, replay| replay.pause());
+				}
+			},
+			_ => {},
+		}
 	}
 
 	/// Shows the file in `mode` (the host calls it after
@@ -1100,19 +1131,7 @@ impl FileView {
 		// A finger's keyboard is the user's to raise: the new view takes it
 		// only if the old one had it.
 		let takes_keys = !self.touch.on || self.editing(ui);
-		// Pause active audio/video when switching away (e.g. to Hex).
-		if self.mode == Mode::Audio
-			&& mode != Mode::Audio
-			&& let Some(audio) = self.views.audio.and_then(|h| h.get(ui))
-		{
-			audio.pause();
-		}
-		if self.mode == Mode::Video
-			&& mode != Mode::Video
-			&& let Some(video) = self.views.video.and_then(|h| h.get(ui))
-		{
-			video.pause();
-		}
+		self.pause_leaving(ui, mode);
 		self.mode = mode;
 		self.apply_chrome(ui);
 		self.sync_views(ui);

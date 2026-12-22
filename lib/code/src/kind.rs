@@ -39,6 +39,9 @@ pub enum Kind {
 	Audio,
 	/// A video file (MP4, MOV, `WebM`, MKV, AVI): native GPU playback.
 	Video,
+	/// A terminal recording (`.ompcast`, asciinema's `.cast`), plain or
+	/// gzipped: played back in a terminal.
+	Recording,
 	/// Markup documents (Org-mode, `reStructuredText`, `AsciiDoc`, man pages):
 	/// rendered read-only with an editable source view.
 	Markup,
@@ -110,6 +113,8 @@ pub enum Mode {
 	Audio,
 	/// A video file in the native GPU player.
 	Video,
+	/// A terminal recording in the player.
+	Replay,
 	/// An archive's entry tree and extractor.
 	Archive,
 	/// A Mermaid or Graphviz DOT diagram rendered natively.
@@ -148,6 +153,7 @@ impl Mode {
 			Self::Pdf => "pdf",
 			Self::Audio => "audio",
 			Self::Video => "video",
+			Self::Replay => "replay",
 			Self::Archive => "archive",
 			Self::Diagram => "diagram",
 			Self::Slides => "slides",
@@ -175,6 +181,7 @@ impl Mode {
 			"pdf" => Self::Pdf,
 			"audio" => Self::Audio,
 			"video" => Self::Video,
+			"replay" => Self::Replay,
 			"archive" => Self::Archive,
 			"diagram" => Self::Diagram,
 			"slides" => Self::Slides,
@@ -209,6 +216,7 @@ impl From<FileType> for Kind {
 			F::GitIgnore | F::GitAttributes | F::DockerIgnore | F::Ignore => Self::Rules,
 			F::Justfile => Self::Tasks,
 			F::Bson | F::MsgPack | F::Cbor => Self::BinaryData,
+			F::Cast | F::CastGz => Self::Recording,
 			_ if matches!(file.class(), Class::Data | Class::Config)
 				&& matches!(
 					file.syntax(),
@@ -301,6 +309,7 @@ impl Kind {
 			Self::Pdf => &[Mode::Pdf, Mode::Hex],
 			Self::Audio => &[Mode::Audio, Mode::Hex],
 			Self::Video => &[Mode::Video, Mode::Hex],
+			Self::Recording => &[Mode::Replay, Mode::Text, Mode::Hex],
 			Self::Markup if rendered => &[Mode::Rendered, Mode::Source, Mode::Hex],
 			Self::Markup => &[Mode::Source, Mode::Rendered, Mode::Hex],
 			Self::Archive => &[Mode::Archive, Mode::Hex],
@@ -354,6 +363,7 @@ impl Kind {
 			Self::Pdf => stencil_i18n::tr!("kind.pdf"),
 			Self::Audio => stencil_i18n::tr!("kind.audio"),
 			Self::Video => stencil_i18n::tr!("kind.video"),
+			Self::Recording => stencil_i18n::tr!("kind.recording"),
 			Self::Markup => stencil_i18n::tr!("kind.markup"),
 			Self::Archive => stencil_i18n::tr!("kind.archive"),
 			Self::Diagram => stencil_i18n::tr!("kind.diagram"),
@@ -385,6 +395,7 @@ impl Kind {
 			Self::Manifest => Icon::Box,
 			Self::Lockfile => Icon::Lock,
 			Self::Tasks => Icon::Terminal,
+			Self::Recording => Icon::Rewind,
 			Self::Rules => Icon::Funnel,
 			Self::Audio | Self::Video | Self::Hex | Self::External | Self::Unsupported => Icon::File,
 		}
@@ -406,6 +417,15 @@ mod tests {
 		assert_eq!(Kind::guess(Path::new("archive.gz")), Kind::Archive);
 		assert_eq!(Kind::modes(Kind::Model, false), &[Mode::Model, Mode::Text, Mode::Hex]);
 		assert_eq!(Mode::parse(Mode::Model.name()), Some(Mode::Model));
+	}
+
+	#[test]
+	fn names_guess_recordings() {
+		for name in ["demo.cast", "DEMO.CAST", "demo.ompcast", "demo.ompcast.gz", "demo.cast.gz"] {
+			assert_eq!(Kind::guess(Path::new(name)), Kind::Recording, "{name}");
+		}
+		assert_eq!(Kind::Recording.modes(false), &[Mode::Replay, Mode::Text, Mode::Hex]);
+		assert_eq!(Mode::parse(Mode::Replay.name()), Some(Mode::Replay));
 	}
 
 	#[test]

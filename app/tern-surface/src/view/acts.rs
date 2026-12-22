@@ -463,7 +463,12 @@ pub(super) fn common_actions(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 /// nodes it lands outside of (the modal blocks everything else). An
 /// overlay's inside is its card, so a backdrop press reaches the overlay's
 /// own `outside`.
+///
+/// Played back from a recording ([`View::play_back`]), no press sends any.
 pub(super) fn outside(st: &mut State, ui: &mut stencil_ui::Document, ev: &Event, layer: bool) {
+	if st.host.recorded {
+		return;
+	}
 	let mut listeners = st
 		.pointer
 		.outside
@@ -571,7 +576,13 @@ pub fn click_selected(ui: &stencil_ui::Document) -> bool {
 /// Runs a pointer action: `toggle` of a disclosure locally at once, the rest
 /// on the next sync, after the composition under way
 /// ([`commit_composition`]).
+///
+/// Played back from a recording ([`View::play_back`]), only a click runs one,
+/// not a key.
 pub fn run_action(st: &mut State, ui: &mut stencil_ui::Document, id: &str, act: &str, ev: &Event) {
+	if st.host.recorded && !matches!(ev.kind, EventKind::Click | EventKind::DblClick) {
+		return;
+	}
 	run_act(st, ui, id, act, ev.mods);
 }
 

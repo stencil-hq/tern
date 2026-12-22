@@ -69,7 +69,7 @@
 //! rules), [`tokens`] (tones, span tokens, omp theme tokens), [`icons`] (the
 //! role/name icon table), [`clock`] (timers and rates), [`hovercard`] (the
 //! floating cards of nodes' `hovercard` trees), [`tray`] (omp's live cards
-//! over the composer).
+//! over the composer), [`replay`] (a whole recorded pane, its grid and views).
 //!
 //! The host owns images a document names but does not carry: an `md` node's
 //! `![alt](src)` images resolve through [`Env::images`], which the host
@@ -112,6 +112,7 @@ pub mod kinds;
 pub mod notes;
 mod page;
 pub mod props;
+pub mod replay;
 mod rewind;
 mod swipe;
 pub mod tape;
@@ -192,6 +193,7 @@ pub const SHEETS: &[Sheet] = &[
 	sheet!("surface-otp.css", "../styles/otp.css"),
 	sheet!("surface-pager.css", "../styles/pager.css"),
 	sheet!("surface-questions.css", "../styles/questions.css"),
+	sheet!("surface-replay.css", "../styles/replay.css"),
 	sheet!("surface-scroll.css", "../styles/scroll.css"),
 	sheet!("surface-select.css", "../styles/select.css"),
 	sheet!("surface-skeleton.css", "../styles/skeleton.css"),

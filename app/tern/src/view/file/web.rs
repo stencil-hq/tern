@@ -26,7 +26,7 @@ impl Default for Downloads {
 	}
 }
 
-/// Whether image source `src` is an `http(s)` address.
+/// Whether `src`, an image's source or a link, is an `http(s)` address.
 pub fn is_web(src: &str) -> bool {
 	["http://", "https://"].iter().any(|scheme| {
 		src.get(..scheme.len())

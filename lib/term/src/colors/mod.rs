@@ -16,7 +16,7 @@ use stencil_color::{
 	kitty::{self, Lab, serialize_8, serialize_16},
 };
 
-use crate::cell::Color;
+use crate::{cell::Color, pb::term as pb};
 
 /// Number of entries in the ANSI 256-color table.
 const PALETTE_LEN: usize = 256;
@@ -294,6 +294,17 @@ enum Which {
 }
 
 impl Which {
+	/// Every one, in slot order.
+	const ALL: [Self; 7] = [
+		Self::Foreground,
+		Self::Background,
+		Self::Cursor,
+		Self::CursorText,
+		Self::SelectionForeground,
+		Self::SelectionBackground,
+		Self::VisualBell,
+	];
+
 	/// The slot in a saved state.
 	const fn index(self) -> usize {
 		self as usize
@@ -312,18 +323,22 @@ impl Which {
 		}
 	}
 
+	/// The OSC 21 key that names it.
+	const fn name(self) -> &'static str {
+		match self {
+			Self::Foreground => "foreground",
+			Self::Background => "background",
+			Self::Cursor => "cursor",
+			Self::CursorText => "cursor_text",
+			Self::SelectionForeground => "selection_foreground",
+			Self::SelectionBackground => "selection_background",
+			Self::VisualBell => "visual_bell",
+		}
+	}
+
 	/// The dynamic color an OSC 21 key names.
 	fn from_name(name: &str) -> Option<Self> {
-		match name {
-			"foreground" => Some(Self::Foreground),
-			"background" => Some(Self::Background),
-			"cursor" => Some(Self::Cursor),
-			"cursor_text" => Some(Self::CursorText),
-			"selection_foreground" => Some(Self::SelectionForeground),
-			"selection_background" => Some(Self::SelectionBackground),
-			"visual_bell" => Some(Self::VisualBell),
-			_ => None,
-		}
+		Self::ALL.into_iter().find(|which| which.name() == name)
 	}
 
 	/// Whether the color may be "dynamic": a program can set it to `None`, and
@@ -450,6 +465,67 @@ impl Palette {
 		self.stack.clear();
 		self.depth = 0;
 		self.dirty = true;
+	}
+
+	/// What the program changed, for a snapshot: the colors in use and the
+	/// color stack, each as the OSC 21 records that change them again. `None`
+	/// when everything is the theme's.
+	pub(crate) fn save(&self) -> Option<pb::Colors> {
+		let saved = pb::Colors {
+			current: self.records(&self.state),
+			stack:   self.stack.iter().map(|state| self.records(state)).collect(),
+			depth:   self.stack_depth(),
+		};
+		(saved != pb::Colors::default()).then_some(saved)
+	}
+
+	/// Changes what [`Palette::save`] says a program had changed, over this
+	/// palette's own theme.
+	pub(crate) fn restore(&mut self, saved: &pb::Colors) {
+		let dirty = self.dirty;
+		let mut changed = |records: &str| {
+			self.state = State::from_theme(&self.theme);
+			self.osc_color(records);
+			self.state
+		};
+		let stack: Vec<State> = saved
+			.stack
+			.iter()
+			.take(MAX_STACK_DEPTH)
+			.map(|records| changed(records))
+			.collect();
+		self.state = changed(&saved.current);
+		self.depth = usize::try_from(saved.depth).map_or(stack.len(), |depth| depth.min(stack.len()));
+		self.stack = stack;
+		self.dirty = dirty;
+	}
+
+	/// The OSC 21 records that change the theme's colors to `state`.
+	fn records(&self, state: &State) -> String {
+		let dynamic = Which::ALL
+			.into_iter()
+			.filter_map(|which| match state.dynamic[which.index()] {
+				Dyn::NotSet => None,
+				Dyn::Special => Some(format!("{}=", which.name())),
+				Dyn::Rgb(color) => Some(format!("{}={}", which.name(), serialize_8(color))),
+			});
+		let table = std::iter::zip(state.table, self.theme.palette)
+			.enumerate()
+			.filter(|(_, (color, theme))| color != theme)
+			.map(|(index, (color, _))| format!("{index}={}", serialize_8(color)));
+		let transparent = state
+			.transparent
+			.iter()
+			.enumerate()
+			.filter_map(|(slot, rule)| {
+				let TransparentColor { color, opacity } = (*rule)?;
+				Some(format!("{TRANSPARENT_PREFIX}{}={}@{opacity}", slot + 1, serialize_8(color)))
+			});
+		dynamic
+			.chain(table)
+			.chain(transparent)
+			.collect::<Vec<_>>()
+			.join(";")
 	}
 
 	/// Resolve a cell color to a concrete value.
@@ -999,6 +1075,33 @@ mod tests {
 		// An index may be padded with spaces, as Python's `int()` allows.
 		assert!(palette.osc_color_table(4, " 7 ;#0f0").is_empty());
 		assert_eq!(palette.palette(7), rgb(0x00ff00));
+	}
+
+	#[test]
+	fn a_programs_changes_come_back_over_another_theme() {
+		let mut palette = Palette::default();
+		palette.osc_color("background=#102030;cursor=;7=#0f0;transparent_background_color2=red@0.25");
+		assert!(palette.push_colors(0));
+		palette.osc_color("background;foreground=#fff;transparent_background_color1=blue");
+		let saved = palette.save().expect("a changed palette");
+		let mut theme = Theme { background: rgb(0xfafafa), ..Theme::default() };
+		theme.palette[1] = rgb(0xaa0000);
+		let mut copy = Palette::new(theme);
+		copy.restore(&saved);
+		assert_eq!(copy.save(), Some(saved));
+		// The changes, and the new theme where there are none.
+		assert_eq!(copy.default_fg(), rgb(0xffffff));
+		assert_eq!(copy.default_bg(), rgb(0xfafafa));
+		assert_eq!((copy.palette(1), copy.palette(7)), (rgb(0xaa0000), rgb(0x00ff00)));
+		assert_eq!(copy.cursor(), None);
+		assert_eq!(copy.transparent_background(0), Some((rgb(0x0000ff), copy.background_opacity())));
+		assert_eq!(copy.transparent_background(1), Some((rgb(0xff0000), 0.25)));
+		// The stack came along.
+		assert!(copy.pop_colors(0));
+		assert_eq!((copy.default_fg(), copy.default_bg()), (rgb(0xdddddd), rgb(0x102030)));
+		assert_eq!(copy.transparent_background(0), None);
+		assert!(!copy.pop_colors(0));
+		assert_eq!(Palette::default().save(), None);
 	}
 
 	#[test]

@@ -18,7 +18,7 @@
 //! token while the pill reads Uploading, then the clip's link goes on the
 //! clipboard and a toast offers to open it. A clip that can't go up is
 //! saved under Tern's state directory (`recordings/`), and the toast names
-//! the file.
+//! the file and offers to open that, which plays it.
 
 use std::time::Duration;
 
@@ -29,6 +29,8 @@ use stencil_ui::{Document, NodeId, TimerId, ui};
 use tern_icons::Icon;
 
 use super::Tern;
+#[cfg(native)]
+use super::file;
 #[cfg(desktop)]
 use super::services::Capability;
 use crate::{
@@ -592,32 +594,41 @@ fn report(app: &mut Tern, id: u64, clip: Clip) {
 				},
 			);
 		},
-		Err((error, saved)) => {
-			let sub = match saved {
-				Ok(path) => tr!(
-					"stage.record.saved_to",
-					error = stencil_i18n::Arg::display(&error),
-					path_display = stencil_i18n::Arg::display(&(path.display())),
-				),
-				Err(why) => tr!(
-					"stage.record.not_saved",
-					error = stencil_i18n::Arg::display(&error),
-					why = stencil_i18n::Arg::display(&why),
-				),
-			};
-			stencil_kit::toast_level(
-				&mut app.ui,
-				ToastLevel::Error,
-				&tr!("stage.record.couldn_t_upload_the_clip"),
-				&sub,
-			);
-		},
+		Err((error, Ok(path))) => stencil_kit::toast_action(
+			&mut app.ui,
+			ToastLevel::Error,
+			&tr!("stage.record.couldn_t_upload_the_clip"),
+			&tr!(
+				"stage.record.saved_to",
+				error = stencil_i18n::Arg::display(&error),
+				path_display = stencil_i18n::Arg::display(&(path.display())),
+			),
+			&tr!("stage.record.open"),
+			"",
+			move |doc| {
+				let clip = file::Open::new(file::FileRef::local(path.clone()), file::Where::Default);
+				super::defer(doc, move |app| {
+					file::open(app, clip);
+				});
+			},
+		),
+		Err((error, Err(why))) => stencil_kit::toast_level(
+			&mut app.ui,
+			ToastLevel::Error,
+			&tr!("stage.record.couldn_t_upload_the_clip"),
+			&tr!(
+				"stage.record.not_saved",
+				error = stencil_i18n::Arg::display(&error),
+				why = stencil_i18n::Arg::display(&why),
+			),
+		),
 	}
 }
 
 #[cfg(all(test, desktop))]
 mod tests {
 	use super::*;
+	use crate::{session::Pane, settings::Settings};
 
 	#[test]
 	fn the_clock_reads_minutes_and_seconds_then_hours() {
@@ -636,5 +647,24 @@ mod tests {
 		);
 		assert_eq!(answer(503, b"busy"), Err(String::from("The clip service answered 503")));
 		assert!(answer(201, br#"{"url":"javascript:alert(1)"}"#).is_err(), "only web links");
+	}
+
+	#[test]
+	fn a_clip_that_did_not_go_up_opens_from_its_toast() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let clip = dir.path().join("Tern-1.ompcast.gz");
+		let session = Session::new(Settings::default(), dir.path().to_owned(), true);
+		let mut app = Tern::new(session);
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		report(&mut app, 1, Err((String::from("busy"), Ok(clip.clone()))));
+		let buttons = app.ui.query_all(".toast-act").expect("selector");
+		let [open] = buttons[..] else {
+			panic!("one button on the toast: {buttons:?}");
+		};
+		assert!(app.ui.click(open));
+		app.drain_deferred();
+		let opened = app.session.focused().and_then(Pane::file);
+		let opened = opened.expect("a file block in front");
+		assert_eq!(opened.file, file::FileRef::local(clip));
 	}
 }

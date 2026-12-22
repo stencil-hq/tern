@@ -55,7 +55,9 @@ pub(super) fn refocus(cx: &mut Cx<'_>) -> bool {
 		if matches!(cx.ui.node(m.el).tag(), Some(stencil_ui::Tag::Input | stencil_ui::Tag::Textarea))
 		{
 			if cx.st.editing.focus.as_deref() == Some(id.as_str()) {
-				cx.ui.focus(m.el);
+				if !cx.st.host.copy {
+					cx.ui.focus(m.el);
+				}
 			} else if cx.ui.focused() == Some(m.el) {
 				cx.ui.blur();
 			}

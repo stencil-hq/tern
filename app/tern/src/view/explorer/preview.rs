@@ -2,10 +2,10 @@
 //!
 //! Uses Tern's full `stencil_editor::FileView` so selecting *any* file in the
 //! Files block shows a rich, live preview immediately: syntax-highlighted code,
-//! rendered Markdown, images, interactive 3D models, PDFs, audio, video, Word
-//! DOCX / ODT / RTF / EPUB / Slides, archives, fonts, diagrams, structured
-//! data (JSON/YAML/TOML/CSV/Parquet), binary facts (ELF/Mach-O/PE, certs, ML
-//! models, torrents, MIDI), and hex dumps.
+//! rendered Markdown, images, interactive 3D models, PDFs, audio, video,
+//! terminal recordings, Word DOCX / ODT / RTF / EPUB / Slides, archives, fonts,
+//! diagrams, structured data (JSON/YAML/TOML/CSV/Parquet), binary facts
+//! (ELF/Mach-O/PE, certs, ML models, torrents, MIDI), and hex dumps.
 //!
 //! One mounted `FileView` per Explorer block is reparented seamlessly between:
 //! - The right-hand Inspector preview slot (List & Grid modes)
@@ -152,6 +152,7 @@ impl EmbeddedPreview {
 			waker: Some(Rc::new(move |_, _| policy_waker.clone())),
 			mode_keys: file::editor_host::mode_keys(),
 			views_diagrams: true,
+			replay: Some(crate::view::recording::mount()),
 			..EditorPolicy::default()
 		});
 		ui.on_action::<EditorAction>(host, move |doc, action| {

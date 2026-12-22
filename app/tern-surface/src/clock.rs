@@ -182,6 +182,23 @@ impl Timer {
 	}
 }
 
+/// The program's own time where the timers go by that ([`Timers::follow`]).
+struct Program {
+	/// The document time it was last read at.
+	now:    f64,
+	/// What it was then (ms).
+	ms:     u64,
+	/// How far the document's time was ahead of it when the timers were last
+	/// put right.
+	ahead:  f64,
+	/// It did not go on since it was read before that.
+	stands: bool,
+}
+
+/// How far (ms) timers may be off the program's time before they are put
+/// right: less than their texts show.
+const OFF_MS: f64 = 10.0;
+
 /// What a tick last wrote to a timer's element.
 struct Shown {
 	/// The step it showed ([`Timer::step`]).
@@ -207,6 +224,8 @@ pub struct Timers {
 	/// No text changes before this document time (infinite: none ever);
 	/// `None` until a tick finds it.
 	next:      Option<f64>,
+	/// The program's time, if they go by that.
+	program:   Option<Program>,
 	/// Texts formatted by [`Self::tick`].
 	#[cfg(test)]
 	formatted: usize,
@@ -230,14 +249,46 @@ impl DerefMut for Timers {
 }
 
 impl Timers {
+	/// Goes by the program's own time, `ms` at document time `now`, from now
+	/// on: that of a recording, which stands while it is paused, goes on as
+	/// fast as it is played and jumps where its viewer goes. To be told in every
+	/// frame, before the view syncs.
+	pub(crate) fn follow(&mut self, now: f64, ms: u64) {
+		#[expect(clippy::cast_precision_loss, reason = "ms far below 2^52")]
+		let ahead = now - ms as f64;
+		let Some(program) = &mut self.program else {
+			self.program = Some(Program { now, ms, ahead, stands: false });
+			return;
+		};
+		if now > program.now {
+			program.stands = ms == program.ms;
+			(program.now, program.ms) = (now, ms);
+		}
+		let off = ahead - program.ahead;
+		if off.abs() >= OFF_MS {
+			program.ahead = ahead;
+			for (_, timer) in self.values_mut() {
+				timer.anchor += off;
+			}
+		}
+	}
+
 	/// Writes each timer's text at `now` where it changed (and its
 	/// `sf-fast` class with it); returns when a text next changes, `None`
-	/// when none ever does.
+	/// when none does by itself.
 	pub(crate) fn tick(&mut self, ui: &mut Document, now: f64) -> Option<f64> {
+		let next = self.write(ui, now);
+		let stands = self.program.as_ref().is_some_and(|program| program.stands);
+		(next.is_finite() && !stands).then_some(next)
+	}
+
+	/// Writes the texts ([`Self::tick`]); returns when one next changes as the
+	/// document's time goes on, infinite when none ever does.
+	fn write(&mut self, ui: &mut Document, now: f64) -> f64 {
 		if let Some(next) = self.next
 			&& now < next
 		{
-			return next.is_finite().then_some(next);
+			return next;
 		}
 		let mut next = f64::INFINITY;
 		for (el, timer) in self.map.values() {
@@ -268,7 +319,7 @@ impl Timers {
 			}
 		}
 		self.next = Some(next);
-		next.is_finite().then_some(next)
+		next
 	}
 }
 
@@ -432,6 +483,37 @@ mod tests {
 		assert_eq!(timers.formatted, 12);
 		timers.tick(&mut ui, 1000.0);
 		assert_eq!(timers.formatted, 13, "the stopped timer is not formatted again");
+	}
+
+	#[test]
+	fn timers_go_by_a_recordings_time() {
+		let mut ui = Document::new();
+		let mut timers = Timers::default();
+		timers.follow(1_000.0, 60_000);
+		// Begun two seconds before, and ending eight after.
+		let body = ui.body();
+		for (id, age) in [("up", 2_000.0), ("down", -8_000.0)] {
+			let el = ui.create(stencil_ui::Tag::Span);
+			ui.append(body, el);
+			timers.insert(id.into(), (el, Timer::new(1_000.0, age, None, Format::Short)));
+		}
+		let mut at = |now, ms| {
+			timers.follow(now, ms);
+			let next = timers.tick(&mut ui, now);
+			let text = |id: &str| ui.text_content(timers[id].0);
+			(text("up"), text("down"), next)
+		};
+		let shows = |up: &str, down: &str, next| (up.to_owned(), down.to_owned(), next);
+		// Played: the next tenth wakes the view.
+		assert_eq!(at(1_100.0, 60_100), shows("2.1s", "7.9s", Some(1_200.0)));
+		// Paused for a minute, they stand and nothing wakes it.
+		assert_eq!(at(1_200.0, 60_100), shows("2.1s", "7.9s", None));
+		assert_eq!(at(61_200.0, 60_100), shows("2.1s", "7.9s", None));
+		// Twice as fast, then wound on by half a minute.
+		assert_eq!(at(61_300.0, 60_300), shows("2.3s", "7.7s", Some(61_400.0)));
+		assert_eq!(at(61_316.0, 90_300).0, "32.3s");
+		// A frame drawn twice is none in which the recording stood.
+		assert!(at(61_316.0, 90_300).2.is_some());
 	}
 
 	#[test]

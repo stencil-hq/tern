@@ -1003,6 +1003,64 @@ fn windows_right_click_requests_clipboard_even_when_a_cli_tracks_mouse() {
 	assert_eq!(&*actions.borrow(), &["paste", "paste", "menu"]);
 }
 
+/// A grid may stand in a text box of its host's (a file view that takes Copy
+/// for it): the mouse selects in the grid all the same.
+#[test]
+fn a_grid_inside_a_text_box_selects_with_the_mouse() {
+	use stencil_ui::{InputEvent, input::EditContext};
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let body = doc.body();
+	let host = doc.create(Tag::Div);
+	doc.append(body, host);
+	doc.set_style(host, "display:flex;width:700px;height:500px");
+	doc.set_edit_context(host, Some(EditContext { multiline: true, read_only: true }));
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.feed(b"one word here");
+	let inbox = stencil_term::Inbox::new();
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &inbox)));
+	let handle = GridHandle::mount(&mut doc, host, term.clone());
+	doc.update(0.0);
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+		grid.draw(doc, &mut term.borrow_mut());
+	});
+	doc.update(0.0);
+	let Vec2 { x, y } = handle
+		.with_grid(&mut doc, |grid, doc| grid.cell_rect(doc, 0, 5, 1).unwrap().center())
+		.unwrap();
+	let (button, pointer, mods) =
+		(PointerButton::Primary, stencil_ui::Pointer::MOUSE, Modifiers::default());
+	doc.handle_input(InputEvent::PointerDown { x, y, button, clicks: 2, pointer, mods });
+	doc.handle_input(InputEvent::PointerUp { x, y, button, pointer, mods });
+	assert_eq!(term.borrow().screen().selection_text().as_deref(), Some("word"));
+}
+
+#[test]
+fn tab_passes_over_a_keyless_grid() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let body = doc.body();
+	let before = doc.create(Tag::Button);
+	doc.append(body, before);
+	let mut grid = Grid::mount(&mut doc, body);
+	let after = doc.create(Tag::Button);
+	doc.append(body, after);
+	doc.update(0.0);
+	for (keyless, next) in [(false, grid.input()), (true, after), (false, grid.input())] {
+		grid.set_keyless(&mut doc, keyless);
+		doc.focus(before);
+		doc.tab_focus(true);
+		assert_eq!(doc.focused(), Some(next), "keyless: {keyless}");
+	}
+}
+
 /// What a test policy holds back from its program.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Holds {

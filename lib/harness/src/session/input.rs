@@ -132,10 +132,10 @@ impl<A: Harness> Session<A> {
 
 	/// One key press: key down, then (when the app did not consume it and a
 	/// text field is focused) the IME's `commit`, if it commits on the key,
-	/// and the text or editing command macOS's key bindings would deliver,
-	/// then key up, with `mods` and the modifier keys held ([`Slot::held`]).
-	/// `typed` is the character for `type`, which takes the harness's
-	/// per-key delay.
+	/// and the text or editing command macOS's key bindings would deliver
+	/// (the Edit menu's shortcuts reach a view without one, too), then key up,
+	/// with `mods` and the modifier keys held ([`Slot::held`]). `typed` is the
+	/// character for `type`, which takes the harness's per-key delay.
 	pub(super) fn press(
 		&mut self,
 		key: platform::Key,
@@ -158,7 +158,7 @@ impl<A: Harness> Session<A> {
 				Some(platform::EditCommand::Paste) => {
 					self.paste(self.host.clipboard.clone(), caret);
 				},
-				Some(command) if caret => {
+				Some(command) if caret || synth::in_edit_menu(command, mods) => {
 					self.input(InputEvent::Command(command));
 				},
 				None if caret => {

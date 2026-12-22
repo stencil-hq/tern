@@ -1000,7 +1000,7 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		t.close_at = None;
 	}
 	apply(ui, t);
-	if ask && shown {
+	if ask && shown && !cx.st.host.copy {
 		enter(ui, t);
 	} else if !shown && t.focused(ui) {
 		give_back(ui, t);
@@ -1450,7 +1450,10 @@ fn build(cx: &mut Cx<'_>, el: NodeId, id: &str) -> Dom {
 	ui.append_text(main_label, &tr!("tray.main"));
 	let strip = div(ui, cards, "sf-tray-strip", Tag::Div);
 	ui.set_attr(strip, "role", "listbox");
-	ui.set_attr(strip, "tabindex", "0");
+	// The keys of a recording's viewer are their player's.
+	if !cx.st.host.recorded {
+		ui.set_attr(strip, "tabindex", "0");
+	}
 	ui.set_attr(strip, "aria-label", tr!("tray.agents_and_jobs"));
 	ui.set_attr(strip, "aria-orientation", "horizontal");
 	let chev = |ui: &mut UiDocument, class: &str, label: &str| {

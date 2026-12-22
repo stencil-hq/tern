@@ -328,12 +328,12 @@ pub enum Sight {
 	Shared,
 }
 
-/// A program served nowhere: a test hands its [`Terminal::remote`] the
-/// output.
-#[cfg(test)]
-pub(crate) struct Silent;
+/// The far end of a [`Terminal::remote`] with no program behind it, whose
+/// output the host pushes itself (a recording played back): what the
+/// terminal sends goes nowhere.
+#[derive(Clone, Copy, Debug)]
+pub struct Silent;
 
-#[cfg(test)]
 impl Link for Silent {
 	fn write(&mut self, _bytes: &[u8]) {}
 
@@ -606,6 +606,10 @@ pub enum SurfaceClock {
 	},
 	/// Advances only when the host sets it, including during headless replay.
 	Fixed(u64),
+	/// The moment shown of a recording being played, in milliseconds from its
+	/// start. As [`Self::Fixed`], and what a terminal waits for on its own (the
+	/// end of a synchronized update) is timed by it, too.
+	Recorded(u32),
 }
 
 impl SurfaceClock {
@@ -625,6 +629,7 @@ impl SurfaceClock {
 				ms.saturating_add(elapsed)
 			},
 			Self::Fixed(ms) => ms,
+			Self::Recorded(ms) => ms.into(),
 		}
 	}
 }
@@ -705,6 +710,9 @@ pub struct Terminal {
 	/// The held synchronized update ([`Screen::held_frame`]) and when the
 	/// pump first saw it, for [`SYNC_TIMEOUT`].
 	held_update:     Option<(u64, Instant)>,
+	/// The recording it plays ([`SurfaceClock::Recorded`]): an instant its
+	/// start stands for, and how far into it the moment shown is.
+	recorded:        Option<(Instant, Duration)>,
 	/// When the screen predicted the next prompt's bar (an Enter on an empty
 	/// prompt) and still waits for that prompt.
 	predicted_at:    Option<Instant>,
@@ -909,6 +917,7 @@ impl Terminal {
 			held_button: None,
 			focus: None,
 			held_update: None,
+			recorded: None,
 			predicted_at: None,
 			lens_at: None,
 			untold: false,
@@ -960,6 +969,7 @@ impl Terminal {
 			held_button: None,
 			focus: None,
 			held_update: None,
+			recorded: None,
 			predicted_at: None,
 			lens_at: None,
 			untold: false,
@@ -989,6 +999,7 @@ impl Terminal {
 			held_button:         None,
 			focus:               None,
 			held_update:         None,
+			recorded:            None,
 			predicted_at:        None,
 			lens_at:             None,
 			untold:              false,
@@ -1204,10 +1215,14 @@ impl Terminal {
 	/// bar does ([`Screen::prompt_bar_predicted`]), or a command lens's
 	/// native view may catch up with output that then paused (a prompt
 	/// waiting for input), so the host can wake and call [`Terminal::pump`]
-	/// then; None when nothing waits.
+	/// then; None when nothing waits. A recording's updates time out as it
+	/// goes on, not at any instant.
 	#[must_use]
 	pub fn sync_deadline(&self) -> Option<Instant> {
-		let sync = self.held_update.map(|(_, start)| start + SYNC_TIMEOUT);
+		let sync = self
+			.held_update
+			.filter(|_| self.recorded.is_none())
+			.map(|(_, start)| start + SYNC_TIMEOUT);
 		let predicted = self.predicted_at.map(|at| at + PREDICTION_TIMEOUT);
 		sync.into_iter().chain(predicted).chain(self.lens_at).min()
 	}
@@ -1273,7 +1288,9 @@ impl Terminal {
 		}
 		match self.screen().held_frame() {
 			Some(frame) => {
-				let now = Instant::now();
+				let now = self
+					.recorded
+					.map_or_else(Instant::now, |(start, shown)| start + shown);
 				match self.held_update {
 					Some((seen, start)) if seen == frame => {
 						if now.duration_since(start) < SYNC_TIMEOUT {
@@ -1695,17 +1712,23 @@ impl Terminal {
 	/// Sets the host's surface clock, as [`Screen::set_surface_clock`].
 	/// Background parsing advances [`SurfaceClock::Realtime`] while the
 	/// owner is idle, so newly received timers do not inherit that idle
-	/// interval. [`SurfaceClock::Fixed`] ages only when the host advances
-	/// time. Call before pumping or first enabling
-	/// [`Self::parse_in_background`]. Without background parsing the clock
-	/// always stays explicit.
+	/// interval. The others age only when the host advances time. Call before
+	/// pumping or first enabling [`Self::parse_in_background`]. Without
+	/// background parsing the clock always stays explicit.
 	pub fn set_surface_clock(&mut self, clock: SurfaceClock) {
-		self.state.set_surface_clock(clock);
+		self.set_surface_clock_ms(clock, clock.now_ms());
 	}
 
 	/// Like [`Self::set_surface_clock`], reusing a pre-resolved `now_ms` across
 	/// a batch of terminals so each pane avoids a monotonic-clock syscall.
 	pub fn set_surface_clock_ms(&mut self, clock: SurfaceClock, now_ms: u64) {
+		self.recorded = match clock {
+			SurfaceClock::Recorded(ms) => {
+				let start = self.recorded.map_or_else(Instant::now, |(start, _)| start);
+				Some((start, Duration::from_millis(ms.into())))
+			},
+			SurfaceClock::Realtime { .. } | SurfaceClock::Fixed(_) => None,
+		};
 		self.state.set_surface_clock_ms(clock, now_ms);
 	}
 
