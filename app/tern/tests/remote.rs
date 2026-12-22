@@ -525,6 +525,28 @@ fn has_network_address() -> bool {
 			.is_ok_and(|addr| !addr.ip().is_loopback() && !addr.ip().is_unspecified())
 }
 
+/// The service's standard error says when its relay link is back after a
+/// loss, and, once it has been gone for a while, that clients cannot reach
+/// the host.
+#[test]
+fn a_host_says_when_its_relay_link_comes_back_and_when_it_stays_down() {
+	let (_tmp, dir) = scratch();
+	authorize(&dir, &[&key(&dir.join("id_me"))]);
+	let runtime = tokio::runtime::Runtime::new().expect("runtime");
+	let relay = runtime
+		.block_on(LoopbackRelay::start())
+		.expect("the relay starts");
+	let server = serve_env(&dir, 0, &["--relay", relay.url().as_str()], &[]);
+	server.logged("its relay link up", |l| l.contains("relay link up"));
+	server.log.lock().clear();
+	let node = server.endpoint_id.parse().expect("an endpoint id");
+	assert!(relay.disconnect(&node), "the host had a link");
+	server.logged("its relay link up again", |l| l.contains("relay link up"));
+	drop(relay);
+	drop(runtime);
+	server.logged("its relay link down", |l| l.contains("until the link is up"));
+}
+
 /// A server on every address, linked to `relay`, that offers only its own
 /// addresses: what public STUN servers and the router say depends on the
 /// network the tests run in.

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- Hosts reached through the relay could become unreachable until `tern remote serve` was restarted, or take minutes to reconnect
+
 ## 1.0.2
 
 ### Breaking Changes

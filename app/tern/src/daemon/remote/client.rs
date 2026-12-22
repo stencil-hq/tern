@@ -1845,7 +1845,8 @@ impl Link {
 				state.push(Update::Link(LinkState::Reconnecting { attempt, error: error.clone() }));
 				state.wake();
 			}
-			if wait_out(live::backoff(attempt), retry).await {
+			let backoff = live::backoff(attempt);
+			if wait_out(backoff, retry).await {
 				retries.restart();
 				continue;
 			}
@@ -1862,6 +1863,7 @@ impl Link {
 				.options
 				.timeout
 				.min(live::reconnect_deadline(attempt, measured));
+			let started = Instant::now();
 			match self.establish(dialer, shared, deadline, measured).await {
 				Ok((session, welcome, timing)) => {
 					if !self.drain_overflow(requests) {
@@ -1890,7 +1892,16 @@ impl Link {
 					state.wake();
 					return None;
 				},
-				Err(failure) => error = failure.to_string(),
+				Err(failure) => {
+					error = failure.to_string();
+					tracing::info!(
+						attempt,
+						backoff_ms = backoff.as_millis(),
+						took_ms = started.elapsed().as_millis(),
+						%error,
+						"remote reconnect attempt failed"
+					);
+				},
 			}
 		}
 	}
