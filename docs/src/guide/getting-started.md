@@ -96,6 +96,10 @@ background and installs them when you quit. **Check for updates** checks
 now, and **Restart to update** installs a downloaded build at once. On
 macOS and Linux your programs keep running across the update.
 
+A Tern that mise installed, or Homebrew on Linux, doesn't update itself, so
+a version you pinned stays the one you run. Settings › General says so;
+update it with the package manager.
+
 Tern keeps the version an update replaced. If the new one misbehaves,
 **Go back to <version>** beside **Check for updates** (or **Go back to the
 previous version** in the palette) reinstalls it and restarts Tern. Tern

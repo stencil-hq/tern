@@ -112,7 +112,7 @@ use std::{
 
 pub use engine::Occupant;
 use flume::{Receiver, RecvTimeoutError, Sender};
-pub use global::{Origin, Other};
+pub use global::{Origin, Other, packager};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use stencil_encoding::hex;

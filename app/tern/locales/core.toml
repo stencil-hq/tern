@@ -29124,6 +29124,9 @@ vi = "Bản cập nhật không chứa gói ứng dụng."
 zh-Hans = "更新包中没有应用程序包。"
 zh-Hant = "更新包中沒有應用程式包。"
 
+[core.update.a_package_manager_installed_this_tern]
+en = "A package manager installed this Tern ({manager}), so it doesn't update itself. Update it there."
+
 [core.update.this_is_a_development_build_it_doesn_t_update]
 en = "This is a development build: it doesn't update itself."
 ar = "هذا إصدار تطويري: لا يحدّث نفسه."

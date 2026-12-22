@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- A Tern installed with mise, or with Homebrew on Linux, no longer updates itself: update it there
+
 ## 1.0.2
 
 ### Breaking Changes
