@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Breaking Changes
+
+#### omp & agent chats
+
+- `pi` is now the built-in Pi agent: before updating, rename a custom agent with that id in Settings › Agents › Custom agents
+
+### Added
+
+#### omp & agent chats
+
+- **Pi**: type `pi` in a Tern shell to chat with it in Tern, or pick it in the palette
+
 ## 1.0.2
 
 ### Breaking Changes

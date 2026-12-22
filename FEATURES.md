@@ -120,7 +120,7 @@ Details worth knowing:
 Guide: [`docs/src/guide/agents.md`](docs/src/guide/agents.md).
 
 - **omp, native.** omp, the oh-my-pi coding agent, draws its conversation through the Surface Protocol: folded tool calls and thinking, inline or split edits, subagent and background-job cards, a draft editor, image annotation and run review. Tern can install omp and keep it updated (Install omp in the palette; [`app/tern/src/managed.rs`](app/tern/src/managed.rs)).
-- **ACP agents in Tern's chat.** With Settings › Agents › ACP chats on, typing `claude`, `codex`, `copilot`, `agy` or `vibe` opens that agent in a native chat over the Agent Client Protocol, flags and all. Settings › Agents › Custom agents adds any ACP command; Settings › Agents › MCP servers gives them tools ([`lib/acp/src/lib.rs`](lib/acp/src/lib.rs)).
+- **ACP agents in Tern's chat.** With Settings › Agents › ACP chats on, typing `claude`, `codex`, `copilot`, `agy`, `vibe` or `pi` opens that agent in a native chat over the Agent Client Protocol, flags and all. Settings › Agents › Custom agents adds any ACP command; Settings › Agents › MCP servers gives them tools ([`lib/acp/src/lib.rs`](lib/acp/src/lib.rs)).
 - **Subagents.** In Claude Code, Codex and Antigravity chats each subagent gets a card you can follow live.
 - **When an agent needs you.** Approvals, questions and failed commands wait as cards at the top right. ⇧⌘I moves the keys to them, and again opens the Notification Center; Peek next waiting (⇧⌘U) brings up the pane that has waited longest; Bring to the middle shows a waiting agent from another tab over the one you are in.
 - **Program status.** Tools that speak OSC 7501 (omp, agent chats) show on their pane whether they are working, waiting, finished or failed, also over ssh.

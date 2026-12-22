@@ -25888,7 +25888,7 @@ zh-Hans = "以 ACP 聊天打开智能体命令"
 zh-Hant = "以 ACP 聊天開啟智慧代理命令"
 
 [prefs.agents.typing_claude_codex_copilot_or_agy_in_a]
-en = "Typing claude, codex, copilot, agy or vibe in a new Tern shell opens it in Tern's chat over ACP; the first one asks once. `command claude` runs its own interface."
+en = "Typing claude, codex, copilot, agy, vibe or pi in a new Tern shell opens it in Tern's chat over ACP; the first one asks once. `command claude` runs its own interface."
 ar = "عند كتابة claude أو codex أو copilot أو agy في صدفة Tern جديدة، يُفتح الوكيل في محادثة Tern عبر ACP. يظهر طلب تأكيد عند أول استخدام فقط. يشغّل `command claude` واجهة Claude الخاصة."
 bg = "Въвеждането на claude, codex, copilot или agy в нова командна обвивка на Tern отваря съответния агент в чата на Tern чрез ACP. При първото отваряне се показва еднократно запитване. `command claude` стартира собствения интерфейс на Claude."
 bn = "নতুন Tern শেলে claude, codex, copilot বা agy টাইপ করলে সেটি ACP-এর মাধ্যমে Tern-এর চ্যাটে খোলে; প্রথমবার একবার জিজ্ঞেস করে। `command claude` নিজের ইন্টারফেস চালায়।"

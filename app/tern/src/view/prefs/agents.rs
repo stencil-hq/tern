@@ -664,26 +664,30 @@ fn acp_chats(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 			kit::save_with::<TernPrefsModel>(doc, prefs, At::Host);
 			true
 		});
-		let ctl = row(
-			doc,
-			prefs,
-			sec,
-			&stencil_i18n::tr!(
-				"prefs.agents.use_name_s_own_file_and_terminal",
-				name = stencil_i18n::Arg::display(&(name))
-			),
-			&stencil_i18n::tr!(
-				"prefs.agents.in_its_acp_chat_name_reads_and",
-				name = stencil_i18n::Arg::display(&name)
-			),
-		);
-		super::remote::place_key(doc, prefs, model, ctl, "agents.own_tools");
-		let own = host_agents(model).own_tools.contains(&agent.id);
-		let id = agent.id.clone();
-		own_tools_switch(doc, prefs, ctl, name, own, move |agents| {
-			toggle_agent(&mut agents.own_tools, &id);
-			Some(agents.own_tools.contains(&id))
-		});
+		// Agents that never call Tern's file and terminal tools (Pi) have no
+		// such switch: it would do nothing.
+		if agent.host_tools {
+			let ctl = row(
+				doc,
+				prefs,
+				sec,
+				&stencil_i18n::tr!(
+					"prefs.agents.use_name_s_own_file_and_terminal",
+					name = stencil_i18n::Arg::display(&(name))
+				),
+				&stencil_i18n::tr!(
+					"prefs.agents.in_its_acp_chat_name_reads_and",
+					name = stencil_i18n::Arg::display(&name)
+				),
+			);
+			super::remote::place_key(doc, prefs, model, ctl, "agents.own_tools");
+			let own = host_agents(model).own_tools.contains(&agent.id);
+			let id = agent.id.clone();
+			own_tools_switch(doc, prefs, ctl, name, own, move |agents| {
+				toggle_agent(&mut agents.own_tools, &id);
+				Some(agents.own_tools.contains(&id))
+			});
+		}
 	}
 }
 

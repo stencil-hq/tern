@@ -1,5 +1,5 @@
 # ACP agent CLIs for the nushell integration: with TERN_ACP set (Tern's
-# executable), `claude`, `codex`, `copilot`, `agy` and `vibe` open as ACP chats through
+# executable), `claude`, `codex`, `copilot`, `agy`, `vibe` and `pi` open as ACP chats through
 # `tern acp`. The terminal has nu read this file after tern-integration.nu
 # only while TERN_ACP is set, so the commands stand in for ones the user's
 # own files define. A TERN_ACP that no longer runs leaves the CLI itself.
@@ -41,5 +41,13 @@ def --wrapped vibe [...args] {
 		^$env.TERN_ACP acp --typed=vibe ...$args
 	} else {
 		^vibe ...$args
+	}
+}
+
+def --wrapped pi [...args] {
+	if (which ($env.TERN_ACP? | default "") | is-not-empty) {
+		^$env.TERN_ACP acp --typed=pi ...$args
+	} else {
+		^pi ...$args
 	}
 }

@@ -103,7 +103,9 @@ impl App {
 		match name {
 			"agent" => self.overlays.open(Picker::agents(&self.launch)),
 			"model" if arg.is_empty() => self.open_model(),
-			"model" => self.apply_model(arg),
+			"model" => {
+				self.apply_model(arg);
+			},
 			"mode" if arg.is_empty() => self.open_mode(),
 			"mode" => self.apply_mode(arg),
 			"config" => {

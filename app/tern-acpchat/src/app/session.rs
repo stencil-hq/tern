@@ -143,6 +143,43 @@ pub(super) fn config_pick(
 	Some((option.id.clone(), hit.value.clone(), hit.value == select.current_value))
 }
 
+/// The model option's value matching `wanted` by id or name exactly, else
+/// the single value whose id or name contains it (case-insensitively): Pi's
+/// `--model` also takes a fuzzy pattern. `None` when nothing or more than one
+/// matches.
+pub(super) fn config_model_pick(
+	config: &[acp::SessionConfigOption],
+	wanted: &str,
+) -> Option<(acp::SessionConfigId, acp::SessionConfigValueId, bool)> {
+	use acp::SessionConfigOptionCategory::Model;
+	if let Some(hit) = config_pick(config, &Model, wanted) {
+		return Some(hit);
+	}
+	let (option, select) = select_of(config, &Model)?;
+	let wanted = wanted.to_ascii_lowercase();
+	let mut hits = choices(select).into_iter().filter(|choice| {
+		let value = choice.value.0.to_ascii_lowercase();
+		let name = choice.name.to_ascii_lowercase();
+		if value.contains(&wanted) || name.contains(&wanted) {
+			return true;
+		}
+		// `provider/pattern`: the provider names the option's prefix and the
+		// pattern matches anywhere in its id or name (`anthropic/sonnet`).
+		let Some((provider, pattern)) = wanted.split_once('/') else {
+			return false;
+		};
+		let prefix = format!("{provider}/");
+		!pattern.is_empty()
+			&& (value.starts_with(&prefix) || name.starts_with(&prefix))
+			&& (value.contains(pattern) || name.contains(pattern))
+	});
+	let hit = hits.next()?;
+	if hits.next().is_some() {
+		return None;
+	}
+	Some((option.id.clone(), hit.value.clone(), hit.value == select.current_value))
+}
+
 /// Resolve an Antigravity selection against this session, not a hardcoded
 /// model catalog. Newer agents split `Gemini … (High)` into two options;
 /// an exact match (including `Orchestrator (Neon)`) always wins.
@@ -664,56 +701,124 @@ impl App {
 		}
 		if !self.session.started {
 			self.session.started = true;
-			if let Some(model) = self.launch.model.clone() {
-				self.apply_model(&model);
-			}
-			if let Some(effort) = self.launch.effort.clone() {
-				self.apply_effort(&effort);
-			}
+			let model_selected = match self.launch.model.clone() {
+				Some(model) => self.apply_launch_model(&model, self.launch.effort.clone()),
+				None => {
+					if let Some(effort) = self.launch.effort.clone() {
+						self.apply_effort(&effort);
+					}
+					true
+				},
+			};
 			if let Some(mode) = self.launch.mode.clone() {
 				self.apply_mode(&mode);
 			}
 			if let Some(text) = self.launch.prompt.take() {
-				self.prompts.queue.insert(0, Queued {
-					text,
-					attachments: Vec::new(),
-					delivery: Delivery::Interrupt,
-				});
+				if model_selected {
+					self.prompts.queue.insert(0, Queued {
+						text,
+						attachments: Vec::new(),
+						delivery: Delivery::Interrupt,
+					});
+				} else {
+					// The requested model isn't the chat's: hold the prompt
+					// in the composer instead of running it on another model.
+					self.draft.composer.set(text, None);
+				}
 			}
 		}
 		self.drain_queue(ui);
 	}
 
-	/// `--model`: the model option's value matching `model` by id, else by
-	/// name (case-insensitively), else the legacy model list's (for
-	/// Antigravity, also the one whose id the name spells).
-	pub(super) fn apply_model(&mut self, model: &str) {
+	/// `--model` with the launch's `--thinking` / `:<level>` beside it. When
+	/// the model changes, the effort goes through [`Self::switch_model`] so it
+	/// is matched against the new model's levels once the agent agreed to the
+	/// model (Pi resets its thinking level on a model switch). Whether a model
+	/// was found; a missing one is warned about and holds the launch prompt.
+	fn apply_launch_model(&mut self, model: &str, effort: Option<String>) -> bool {
 		let config = &self.transcript.session.config;
 		let agy = self.launch.agent.id == "agy" && self.launch.agent.source == Source::BuiltIn;
-		match config_pick(config, &acp::SessionConfigOptionCategory::Model, model) {
-			Some((_, _, true)) => {},
+		let pick = config_model_pick(config, model);
+		let legacy = self.session.legacy.as_ref().and_then(|m| {
+			legacy_find(m, model)
+				.or_else(|| if agy { spelled(m, model) } else { None })
+				.map(|hit| (hit.id.clone(), hit.id == m.current))
+		});
+		if let Some((id, value, current)) = pick {
+			if current {
+				if let Some(effort) = effort {
+					self.apply_effort(&effort);
+				}
+			} else {
+				let effort = effort.map(acp::SessionConfigValueId::new);
+				self.switch_model(overlay::ModelChoice::Config(id, value), effort);
+			}
+			return true;
+		}
+		match legacy {
+			Some((_, true)) => {
+				if let Some(effort) = effort {
+					self.apply_effort(&effort);
+				}
+				true
+			},
+			Some((id, false)) => {
+				let effort = effort.map(acp::SessionConfigValueId::new);
+				self.switch_model(overlay::ModelChoice::Legacy(id), effort);
+				true
+			},
+			None => {
+				self.transcript.notice(
+					Tone::Warning,
+					stencil_i18n::tr!(
+						"app_session.has_no_model_named",
+						agent = self.name(),
+						model = model
+					),
+				);
+				false
+			},
+		}
+	}
+
+	/// `--model`: the model option's value matching `model` by id, else by
+	/// name (case-insensitively), else its single fuzzy match
+	/// ([`config_model_pick`]), else the legacy model list's (for
+	/// Antigravity, also the one whose id the name spells). Whether a model
+	/// was found.
+	pub(super) fn apply_model(&mut self, model: &str) -> bool {
+		let config = &self.transcript.session.config;
+		let agy = self.launch.agent.id == "agy" && self.launch.agent.source == Source::BuiltIn;
+		match config_model_pick(config, model) {
+			Some((_, _, true)) => return true,
 			Some((id, value, false)) => {
 				self.set_config(id, acp::SessionConfigOptionValue::value_id(value));
+				return true;
 			},
 			// A model only the legacy list has: Antigravity lists each model's
 			// thinking levels there as models of their own.
-			None => match self.session.legacy.as_ref().and_then(|m| {
-				legacy_find(m, model)
-					.or_else(|| if agy { spelled(m, model) } else { None })
-					.map(|hit| (hit.id.clone(), hit.id == m.current))
-			}) {
-				Some((_, true)) => {},
-				Some((id, false)) => self.set_legacy_model(id, None),
-				None => {
-					self.transcript.notice(
-						Tone::Warning,
-						stencil_i18n::tr!(
-							"app_session.has_no_model_named",
-							agent = self.name(),
-							model = model
-						),
-					);
-				},
+			None => {},
+		}
+		match self.session.legacy.as_ref().and_then(|m| {
+			legacy_find(m, model)
+				.or_else(|| if agy { spelled(m, model) } else { None })
+				.map(|hit| (hit.id.clone(), hit.id == m.current))
+		}) {
+			Some((_, true)) => true,
+			Some((id, false)) => {
+				self.set_legacy_model(id, None);
+				true
+			},
+			None => {
+				self.transcript.notice(
+					Tone::Warning,
+					stencil_i18n::tr!(
+						"app_session.has_no_model_named",
+						agent = self.name(),
+						model = model
+					),
+				);
+				false
 			},
 		}
 	}

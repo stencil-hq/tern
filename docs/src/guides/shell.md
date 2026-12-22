@@ -40,7 +40,7 @@ Every integrated shell reports, besides the marks:
   read) at every prompt, and blank columns where Tern draws the prompt.
 
 It also wraps `ssh` to carry Tern's terminfo entry to the host, and, while
-agent CLIs open as ACP chats, `claude`, `codex`, `copilot`, `agy` and `vibe`.
+agent CLIs open as ACP chats, `claude`, `codex`, `copilot`, `agy`, `vibe` and `pi`.
 `tern`'s own command line completes through the Tern that started the
 shell. A line that starts with `?` asks omp ([below](#asking-omp-with-)).
 
@@ -93,7 +93,7 @@ nushell needs nothing in its configuration. The integration:
   (`$env.config.completions.external.completer`) to complete `tern`'s
   command line, and hands every other command line to yours.
 - defines `ssh` (on macOS and Linux) and, while agent CLIs open as ACP
-  chats, `claude`, `codex`, `copilot`, `agy` and `vibe`. They take the place of
+  chats, `claude`, `codex`, `copilot`, `agy`, `vibe` and `pi`. They take the place of
   commands of those names that your configuration defines.
 
 A configuration that set up the native prompt by hand (a `pre_prompt` hook
