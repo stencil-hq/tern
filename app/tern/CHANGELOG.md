@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- In Git reviews, the line cursor no longer hides code, line numbers or change signs
+
 ## 1.0.2
 
 ### Breaking Changes
