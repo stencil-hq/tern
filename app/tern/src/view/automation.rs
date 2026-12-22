@@ -254,7 +254,7 @@ impl To {
 	/// Whether this answer belongs to the Lua VM being reset.
 	fn owns(&self, lua: &Lua) -> bool {
 		matches!(self, Self::Lua { lua: owner, .. }
-			if owner.current_thread() == lua.current_thread())
+			if owner.weak() == lua.weak())
 	}
 }
 

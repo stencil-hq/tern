@@ -88,7 +88,7 @@ pub fn cancel(app: &mut Tern, lua: &Lua) {
 	crate::view::automation::cancel(app, lua);
 	let pending = std::mem::take(&mut app.carly.pending);
 	for pending in pending {
-		if pending.lua.current_thread() == lua.current_thread() {
+		if pending.lua.weak() == lua.weak() {
 			Awaitable::settle(
 				&pending.lua,
 				pending.id,
@@ -159,4 +159,50 @@ fn schedule(app: &mut Tern, now: Instant, due: Instant) {
 			}
 		});
 	});
+}
+
+#[cfg(test)]
+mod tests {
+	use tern_plugins::{
+		clock::Clock,
+		vm::{Context, Owner, Profile, Setup, Vm},
+	};
+
+	use super::*;
+	use crate::{session::Session, settings::Settings};
+
+	fn window_vm(id: &str) -> Vm {
+		Vm::new(Setup {
+			context: Context::Window,
+			owner:   Owner {
+				id: id.into(),
+				name: id.into(),
+				dir: std::env::temp_dir(),
+				..Owner::default()
+			},
+			data:    std::env::temp_dir(),
+			clock:   Clock::default(),
+			wake:    stencil_thread::Wake::Noop,
+			profile: Profile::Plugin,
+		})
+		.expect("window VM")
+	}
+
+	#[test]
+	fn cancel_skips_pending_entries_owned_by_other_vms() {
+		let a = window_vm("a");
+		let b = window_vm("b");
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+
+		let a_req = hold(a.lua(), &mut app, "docs", None, |_, _| None).expect("hold a");
+		let b_req = hold(b.lua(), &mut app, "docs", None, |_, _| None).expect("hold b");
+		let a_id = a_req.borrow::<Awaitable>().expect("awaitable a").id;
+		let b_id = b_req.borrow::<Awaitable>().expect("awaitable b").id;
+
+		cancel(&mut app, a.lua());
+
+		assert!(a.outcome(a_id).expect("a settled").is_err());
+		assert!(b.outcome(b_id).is_none());
+		assert_eq!(app.carly.pending.len(), 1);
+	}
 }

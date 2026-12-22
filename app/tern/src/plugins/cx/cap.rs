@@ -193,7 +193,7 @@ impl UserData for CapCx<'_> {
 				.subscriptions
 				.watches
 				.iter()
-				.filter(|w| w.lua.current_thread() == lua.current_thread())
+				.filter(|w| w.lua.weak() == lua.weak())
 				.count()
 				>= 64
 			{
@@ -288,7 +288,7 @@ pub(crate) fn publish(app: &mut Tern) {
 
 /// End a window entry's subscriptions and calls with its VM.
 pub(crate) fn cancel(app: &mut Tern, lua: &Lua) {
-	let mine = |l: &Lua| l.current_thread() == lua.current_thread();
+	let mine = |l: &Lua| l.weak() == lua.weak();
 	app.subscriptions.watches.retain(|w| {
 		if !mine(&w.lua) {
 			return true;
@@ -490,5 +490,69 @@ mod tests {
 		let watch = ticket("w");
 		cancel(&mut app, lua);
 		assert!(vm.outcome(watch).unwrap().unwrap_err().contains("unloaded"));
+	}
+
+	#[test]
+	fn cancel_leaves_other_vms_capability_subscriptions_intact() {
+		use tern_plugins::{
+			clock::Clock,
+			vm::{Context, Owner, Profile, Setup, Vm},
+		};
+		let make_vm = |id: &str| {
+			Vm::new(Setup {
+				context: Context::Window,
+				owner:   Owner {
+					id: id.into(),
+					name: id.into(),
+					dir: std::env::temp_dir(),
+					..Owner::default()
+				},
+				data:    std::env::temp_dir(),
+				clock:   Clock::default(),
+				wake:    stencil_thread::Wake::Noop,
+				profile: Profile::Plugin,
+			})
+			.unwrap()
+		};
+		let a = make_vm("cap-a");
+		let b = make_vm("cap-b");
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.capabilities
+			.grant("procs", Rc::new(Provider(Rc::default())));
+		for (id, vm) in [("cap-a", &a), ("cap-b", &b)] {
+			vm.lua().set_app_data(Grants(vec!["procs".into()]));
+			app.session
+				.settings
+				.plugin_grants
+				.insert(format!("{id}/window"), vec!["procs".into()]);
+			let caller = Caller::Plugin(id.into());
+			vm.call("cap", std::time::Duration::from_secs(10), |lua| {
+				cx::scoped(lua, &mut app, &caller, |cx| {
+					lua.globals().set("cx", cx)?;
+					lua.load("w = cx.cap:subscribe('procs', 0)").exec()
+				})
+			})
+			.unwrap();
+		}
+		let ticket = |vm: &Vm| {
+			vm.lua()
+				.globals()
+				.get::<AnyUserData>("w")
+				.unwrap()
+				.borrow::<Awaitable>()
+				.unwrap()
+				.id
+		};
+		let (a_watch, b_watch) = (ticket(&a), ticket(&b));
+
+		cancel(&mut app, a.lua());
+
+		assert!(
+			a.outcome(a_watch)
+				.unwrap()
+				.unwrap_err()
+				.contains("unloaded")
+		);
+		assert!(b.outcome(b_watch).is_none());
 	}
 }
