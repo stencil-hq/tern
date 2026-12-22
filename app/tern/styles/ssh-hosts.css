@@ -1,0 +1,132 @@
+/* SSH 主机面板（view/ssh_hosts.rs）：挂在舞台左侧，Files 打开时让到它左边。
+   舞台左边距由 ssh_hosts::sync 在 Files 之后加上面板宽度。 */
+
+.sh {
+	position: absolute;
+	z-index: 32;
+	top: 0;
+	bottom: 0;
+	right: calc(100% + var(--sh-files, 0px));
+	width: var(--sh-w, 256px);
+	display: none;
+	flex-direction: column;
+	min-height: 0;
+	background: var(--bg-3);
+	box-shadow: inset -1px 0 0 var(--l2);
+	color: var(--t2);
+}
+
+.sh.on {
+	display: flex;
+}
+
+/* 内容跟字号，面板宽度和舞台边距保持窗口像素，和 Files 面板一样。 */
+.sh-head,
+.sh-filter,
+.sh-list,
+.sh-empty {
+	zoom: var(--tn-zoom, 1);
+}
+
+.sh-head {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	height: 32px;
+	padding: 0 6px 0 10px;
+	flex: none;
+	box-shadow: inset 0 -1px 0 var(--l1);
+}
+
+.sh-title {
+	flex: 1;
+	min-width: 0;
+	color: var(--t1);
+	font-size: var(--fs-chrome);
+	text-box: trim-both cap alphabetic;
+}
+
+.sh-filter {
+	flex: none;
+	height: 32px;
+	margin: 0;
+	padding: 0 12px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: var(--t1);
+	font: inherit;
+	font-size: var(--fs-chrome);
+	box-shadow: inset 0 -1px 0 var(--l1);
+}
+
+.sh-filter:focus {
+	box-shadow: inset 0 -1px 0 var(--accent-ring);
+}
+
+.sh-list {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 4px 6px 8px;
+	scrollbar-width: thin;
+}
+
+.sh-rows {
+	display: contents;
+}
+
+.sh-row {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	width: 100%;
+	height: 24px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: var(--row-r);
+	background: transparent;
+	color: var(--t1);
+	font: inherit;
+	font-size: var(--fs-meta);
+	text-align: left;
+}
+
+.sh-row svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	color: var(--t3);
+}
+
+.sh-row:hover {
+	background: var(--fill-2);
+}
+
+.sh-row:focus-visible {
+	background: var(--row-cur);
+}
+
+.sh-row:active {
+	background: var(--fill-3);
+}
+
+.sh-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-box: trim-both cap alphabetic;
+}
+
+.sh-empty {
+	display: none;
+	flex: none;
+	margin: 8px 12px 0;
+	color: var(--t3);
+	font-size: var(--fs-meta);
+}
+
+.sh-empty.on {
+	display: block;
+}

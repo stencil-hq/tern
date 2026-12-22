@@ -888,6 +888,8 @@ pub fn titlebar_height(layout: Layout, zoom: f32) -> f64 {
 pub fn mount(app: &mut Tern) {
 	let body = app.ui.body();
 	let files = super::files::is_open(app);
+	let ssh_hosts = super::ssh_hosts::is_open(app);
+	let ssh_title = super::ssh_hosts::toggle_title(ssh_hosts);
 	let ui = &mut app.ui;
 	// The strip paints into a retained fragment: a change in it records it
 	// alone, and the window's own scene stays a few references. The strip,
@@ -916,6 +918,12 @@ pub fn mount(app: &mut Tern) {
 					on:click={|doc, _| super::defer(doc, |app| Command::Files.run(app))}>
 					<i:files/><span class="lbl">{stencil_i18n::tr!("core.tabbar.files")}</span><Kbds keys={&Command::Files.keys()}/>
 				</button>
+				<button class="icon-btn tb-row tn-ssh-t" title={ssh_title.as_str()}
+					aria-label={stencil_i18n::tr!("core.tabbar.ssh_hosts")}
+					aria-pressed={if ssh_hosts { "true" } else { "false" }}
+					on:click={|doc, _| super::defer(doc, |app| Command::SshHosts.run(app))}>
+					<i:server/><span class="lbl">{stencil_i18n::tr!("core.tabbar.ssh_hosts")}</span><Kbds keys={&Command::SshHosts.keys()}/>
+				</button>
 				<button class="icon-btn tb-row tb-set" title={Command::Preferences.title()}
 					aria-label={stencil_i18n::tr!("core.tabbar.settings")} aria-pressed="false"
 					on:click={|doc, _| super::defer(doc, toggle_prefs)}>
@@ -931,6 +939,10 @@ pub fn mount(app: &mut Tern) {
 					<button class="icon-btn tn-files-t" title={super::files::toggle_title(files)} aria-label={stencil_i18n::tr!("core.tabbar.files")}
 						aria-pressed={if files { "true" } else { "false" }}
 						on:click={|doc, _| super::defer(doc, |app| Command::Files.run(app))}><i:files/></button>
+					<button class="icon-btn tn-ssh-t" title={ssh_title.as_str()}
+						aria-label={stencil_i18n::tr!("core.tabbar.ssh_hosts")}
+						aria-pressed={if ssh_hosts { "true" } else { "false" }}
+						on:click={|doc, _| super::defer(doc, |app| Command::SshHosts.run(app))}><i:server/></button>
 					<button class="icon-btn" title={Command::SplitRight.title()} aria-label={stencil_i18n::tr!("core.tabbar.split_right")}
 						on:click={|doc, _| super::defer(doc, |app| Command::SplitRight.run(app))}><i:split/></button>
 					<button class="icon-btn" title={Command::SplitDown.title()} aria-label={stencil_i18n::tr!("core.tabbar.split_down")}

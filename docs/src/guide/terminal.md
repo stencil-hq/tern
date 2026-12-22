@@ -3,6 +3,14 @@
 A shell block is a terminal running your shell. Settings › General › Shell
 › Shell sets which shell; empty runs your login shell.
 
+## SSH hosts
+
+**Show/hide SSH hosts** ⌃⌘⇧H (Ctrl+Shift+L) lists the hosts named in
+`~/.ssh/config` beside the terminals. Click a host to open `ssh` to it in a
+split beside the list; the list stays open. Hide the list to give the
+terminals the full width. The list is a plain SSH login: it does not install
+Tern on the host.
+
 ## Shell integration
 
 Tern hands its [shell integration](../guides/shell.md) to zsh, bash, fish,

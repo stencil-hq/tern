@@ -203,6 +203,7 @@ pub mod shell;
 pub mod sidebar;
 pub mod softkeys;
 pub mod sqlite;
+pub mod ssh_hosts;
 pub mod stage;
 pub mod standing;
 pub mod summon;
@@ -514,6 +515,8 @@ pub struct Tern {
 	pub prefs:                prefs::Prefs,
 	/// The Files pane (the file tree).
 	pub tree:                 files::TreeView,
+	/// The SSH hosts pane (`~/.ssh/config`).
+	pub ssh_hosts:            ssh_hosts::Panel,
 	/// The native menu bar ([`window::menu_bar`]).
 	pub bar:                  stencil_window::Menus,
 	/// Secure Keyboard Entry as the window last showed it.
@@ -896,6 +899,7 @@ impl Tern {
 			hosts: hosts::Hosts::default(),
 			prefs: prefs::Prefs::default(),
 			tree: files::TreeView::default(),
+			ssh_hosts: ssh_hosts::Panel::default(),
 			bar: stencil_window::Menus::default(),
 			secure: secure::Secure::default(),
 			csd: stencil_kit::chrome::controls::WindowControls::default(),
@@ -1033,6 +1037,7 @@ impl Tern {
 		git::install(&mut app);
 		prefs::install(&mut app);
 		files::install(&mut app);
+		ssh_hosts::install(&mut app);
 		peek::install(&mut app);
 		park::install(&mut app);
 		find::install(&mut app);
@@ -1154,6 +1159,8 @@ impl Tern {
 		}
 		inbox::acknowledge_in_sight(self);
 		reactive::through(self, Phase::Stage);
+		// Files 刚按自己的宽度推开舞台；主机面板打开时再让出它的宽度。
+		ssh_hosts::sync(self);
 		// The focused pane now has its actual root. The chrome reads that
 		// root and the stage's final focus, screen and file state together.
 		if full {

@@ -2036,6 +2036,10 @@ fn command_items(app: &Tern, query: &str) -> Vec<Item> {
 			},
 			label: match command {
 				Command::Files => super::files::toggle_label(super::files::is_open(app)),
+				Command::SshHosts if super::ssh_hosts::is_open(app) => {
+					stencil_i18n::tr!("core.ssh_hosts.hide")
+				},
+				Command::SshHosts => stencil_i18n::tr!("core.ssh_hosts.show"),
 				Command::Sidebar if super::sidebar::hidden(app) == Some(true) => {
 					stencil_i18n::tr!("core.palette.show_sidebar")
 				},

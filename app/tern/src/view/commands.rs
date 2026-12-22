@@ -885,6 +885,13 @@ pub enum Command {
 	/// Show or hide the Files pane.
 	#[key(label = "core.commands.files", icon = Icon::Files)]
 	Files,
+	/// Show or hide the SSH hosts pane (`~/.ssh/config`).
+	#[key(
+		label = "core.commands.ssh_hosts",
+		icon = Icon::Server,
+		keywords = "core.command_keywords.ssh_hosts",
+	)]
+	SshHosts,
 	/// Focus the Files pane (showing it), or back to the focused block.
 	#[key(label = "core.commands.focus_files", icon = Icon::Files)]
 	FocusFiles,
@@ -2646,6 +2653,11 @@ impl Command {
 			Self::Files => {
 				palette::close(app);
 				super::files::toggle(app);
+				return;
+			},
+			Self::SshHosts => {
+				palette::close(app);
+				super::ssh_hosts::toggle(app);
 				return;
 			},
 			Self::FocusFiles => {

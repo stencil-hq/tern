@@ -819,6 +819,8 @@ pub const DEFAULTS: &[(&str, Action)] = &[
 	("pc:ctrl+shift+m", Action::Run(Command::Theme)),
 	("ctrl+cmd+l", Action::Run(Command::NextLayout)),
 	("ctrl+cmd+e", Action::Run(Command::Files)),
+	("apple:ctrl+cmd+shift+h", Action::Run(Command::SshHosts)),
+	("pc:ctrl+shift+l", Action::Run(Command::SshHosts)),
 	("apple:shift+cmd+e", Action::Run(Command::FocusFiles)),
 	("pc:ctrl+digit_0", Action::Run(Command::FocusFiles)),
 	("apple:ctrl+shift+e", Action::Run(Command::FocusFileTree)),

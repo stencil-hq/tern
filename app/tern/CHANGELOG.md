@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **SSH hosts**: ⌃⌘⇧H (Ctrl+Shift+L) lists the hosts in `~/.ssh/config` beside the terminals; click a host to open SSH beside the list, and hide the list to give the terminals the full width
+
 ## 1.0.2
 
 ### Breaking Changes

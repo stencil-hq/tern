@@ -8103,6 +8103,14 @@ vi = "Chèn đường dẫn…"
 zh-Hans = "插入路径…"
 zh-Hant = "插入路徑…"
 
+[core.commands.ssh_hosts]
+en = "Show/hide SSH hosts"
+zh-Hans = "显示或隐藏 SSH 主机"
+
+[core.command_keywords.ssh_hosts]
+en = "ssh|hosts|config"
+zh-Hans = "ssh|主机|配置"
+
 [core.commands.files]
 en = "Show/hide files"
 ar = "أظهر الملفات أو أخفها"
@@ -17048,6 +17056,10 @@ ur = "نیا ٹیب کھولنے کا طریقہ"
 vi = "Thẻ mới với"
 zh-Hans = "新建标签页并打开"
 zh-Hant = "新增分頁並開啟"
+
+[core.tabbar.ssh_hosts]
+en = "SSH hosts"
+zh-Hans = "SSH 主机"
 
 [core.tabbar.files]
 en = "Files"
@@ -41105,3 +41117,27 @@ ur = "github|actions|ci|workflows|runs|checks|builds|گِٹ ہب|ایکشنز|و
 vi = "github|actions|ci|quy trình|workflow|lần chạy|kiểm tra|build"
 zh-Hans = "工作流|运行|检查|构建|持续集成|github|actions|ci|workflows|runs|checks|builds"
 zh-Hant = "github|actions|ci|workflows|runs|checks|builds|工作流程|執行|檢查|建置"
+
+[core.ssh_hosts.title]
+en = "SSH hosts"
+zh-Hans = "SSH 主机"
+
+[core.ssh_hosts.show]
+en = "Show SSH hosts"
+zh-Hans = "显示 SSH 主机"
+
+[core.ssh_hosts.hide]
+en = "Hide SSH hosts"
+zh-Hans = "隐藏 SSH 主机"
+
+[core.ssh_hosts.filter]
+en = "Filter hosts"
+zh-Hans = "筛选主机"
+
+[core.ssh_hosts.empty]
+en = "No hosts in ~/.ssh/config"
+zh-Hans = "~/.ssh/config 里没有主机"
+
+[core.ssh_hosts.no_match]
+en = "No matching hosts"
+zh-Hans = "没有匹配的主机"
