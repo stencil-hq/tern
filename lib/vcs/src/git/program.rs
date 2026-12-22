@@ -5,7 +5,7 @@
 //! command line tools are installed, and an app started from the Dock has
 //! only `/usr/bin:/bin:/usr/sbin:/sbin` on `PATH`, so a git installed
 //! elsewhere (Homebrew, nix) is never tried. [`program`] probes each `git`
-//! on the login shell's `PATH` ([`set_login_path`]), then this process's and
+//! on the login shell's `PATH` ([`set_login_env`]), then this process's and
 //! then the login's fallback (the Nix profiles on Linux) with
 //! `git --version`, and runs the first that answers. The answer is
 //! kept for the life of the process, except "none works" while the login
@@ -40,14 +40,13 @@ const PROBE_KEEP: usize = 4096;
 /// The executable's file name.
 const EXE: &str = if cfg!(windows) { "git.exe" } else { "git" };
 
-/// Where the login shell's `PATH` comes from ([`set_login_path`]).
-static LOGIN_PATH: OnceLock<LoginPath> = OnceLock::new();
+/// Where the login shell's variables come from ([`set_login_env`]).
+static LOGIN_ENV: OnceLock<LoginEnv> = OnceLock::new();
 
-/// The login shell's `PATH` sources.
 #[derive(Clone, Copy)]
-struct LoginPath {
-	/// The login shell's `PATH`, `None` while it is unknown.
-	login:    fn() -> Option<&'static str>,
+struct LoginEnv {
+	/// A login shell variable, `None` when absent or not yet known.
+	var:      fn(&str) -> Option<&'static str>,
 	/// The `PATH` a program gets until the login shell answers.
 	fallback: fn() -> &'static str,
 }
@@ -89,14 +88,15 @@ impl ProbeError {
 	}
 }
 
-/// Has [`program`] search the login shell's `PATH` first and its fallback last.
-///
-/// `login` returns the login shell's `PATH` (`None` while it is unknown),
-/// searched before this process's; `fallback` the `PATH` a program gets
-/// until the login shell answers, searched after. Set once, before the first
-/// git runs; later calls are ignored.
-pub fn set_login_path(login: fn() -> Option<&'static str>, fallback: fn() -> &'static str) {
-	let _ = LOGIN_PATH.set(LoginPath { login, fallback });
+/// Supplies the login shell's variables. [`program`] searches its `PATH`
+/// first and `fallback` last. Set once, before the first git runs.
+pub fn set_login_env(var: fn(&str) -> Option<&'static str>, fallback: fn() -> &'static str) {
+	let _ = LOGIN_ENV.set(LoginEnv { var, fallback });
+}
+
+/// A variable exported by the login shell, if it has answered.
+pub fn login_var(name: &str) -> Option<&'static str> {
+	LOGIN_ENV.get().and_then(|env| (env.var)(name))
 }
 
 /// The git to run, an absolute path: the first on the search path that
@@ -129,7 +129,7 @@ fn resolved() -> Cow<'static, ProbeResolution> {
 		Err(failures) => tracing::warn!(?failures, "no git runs"),
 	}
 	// "None works" may change once the login shell's `PATH` is known.
-	if found.is_ok() || search.login.is_some() || LOGIN_PATH.get().is_none() {
+	if found.is_ok() || search.login.is_some() || LOGIN_ENV.get().is_none() {
 		return Cow::Borrowed(RESOLVED.get_or_init(|| found));
 	}
 	Cow::Owned(found)
@@ -148,7 +148,7 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 	candidates(&search.lists(), cwd.as_deref(), &exe).next()
 }
 
-/// Has `command` run with the login shell's `PATH` ([`set_login_path`]).
+/// Has `command` run with the login shell's `PATH` ([`set_login_env`]).
 ///
 /// What git starts itself (the `git-lfs` filter, credential helpers, hooks,
 /// `gpg`, `ssh`) is then found as at a terminal's prompt rather than on the
@@ -157,7 +157,7 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 ///
 /// Called by every command that runs the git [`program`] finds.
 pub fn with_login_path(command: &mut Command) {
-	if let Some(path) = LOGIN_PATH.get().and_then(|path| (path.login)()) {
+	if let Some(path) = login_var("PATH") {
 		command.env("PATH", path);
 	}
 }
@@ -173,11 +173,10 @@ struct SearchPath {
 }
 
 impl SearchPath {
-	/// The lists as they are now ([`set_login_path`]).
+	/// The lists as they are now ([`set_login_env`]).
 	fn read() -> Self {
-		let (login, fallback) = LOGIN_PATH
-			.get()
-			.map_or_default(|path| ((path.login)(), Some((path.fallback)())));
+		let login = login_var("PATH");
+		let fallback = LOGIN_ENV.get().map(|env| (env.fallback)());
 		Self { login, process: std::env::var_os("PATH"), fallback }
 	}
 

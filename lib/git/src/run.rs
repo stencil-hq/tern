@@ -136,7 +136,33 @@ pub fn base_command(config: &GitConfig) -> Result<Command, GitError> {
 	Ok(command)
 }
 
-/// Runs `command` (whose arguments are `args`, for errors) to completion,
+/// A service may lack the askpass helper available in a terminal. Only
+/// network operations need it, and an explicit process override wins.
+fn login_askpass(command: &mut Command) {
+	use stencil_vcs::git::program::login_var;
+
+	if std::env::var_os("GIT_ASKPASS").is_some() {
+		return;
+	}
+	let Some(helper) = login_var("GIT_ASKPASS") else {
+		return;
+	};
+	command.env("GIT_ASKPASS", helper);
+	// Coder's askpass authenticates to the workspace agent. Take the
+	// endpoint and token together, never one from each environment.
+	let path = Path::new(helper);
+	if path.is_absolute()
+		&& path.ends_with("coder")
+		&& let (Some(url), Some(token)) =
+			(login_var("CODER_AGENT_URL"), login_var("CODER_AGENT_TOKEN"))
+	{
+		command
+			.env("CODER_AGENT_URL", url)
+			.env("CODER_AGENT_TOKEN", token);
+	}
+}
+
+/// Runs `command` (whose arguments are `args`) to completion,
 /// feeding `input` on stdin; returns stdout.
 pub fn run(
 	mut command: Command,
@@ -145,6 +171,12 @@ pub fn run(
 	input: Option<&[u8]>,
 ) -> Result<Vec<u8>, GitError> {
 	let _span = tracing::debug_span!("git", cmd = subcommand(args)).entered();
+	if matches!(
+		args,
+		["fetch" | "pull" | "push" | "clone", ..] | ["lfs", "fetch" | "pull" | "push", ..]
+	) {
+		login_askpass(&mut command);
+	}
 	let started = Instant::now();
 	command.stdout(Stdio::piped()).stderr(Stdio::piped());
 	if input.is_some() {
@@ -326,6 +358,9 @@ mod tests {
 		);
 		let mut child = Command::new(std::env::current_exe().expect("test binary"))
 			.args(["--exact", &name, "--nocapture", "--test-threads=1"])
+			.env_remove("GIT_ASKPASS")
+			.env_remove("CODER_AGENT_URL")
+			.env_remove("CODER_AGENT_TOKEN")
 			.envs(envs.iter().copied())
 			.stdin(Stdio::null())
 			.stdout(Stdio::piped())
@@ -472,10 +507,10 @@ mod tests {
 		use std::{os::unix::fs::PermissionsExt as _, sync::LazyLock};
 
 		/// The login shell's `PATH` the parent passed down.
-		fn login() -> Option<&'static str> {
+		fn login(name: &str) -> Option<&'static str> {
 			static PATH: LazyLock<Option<String>> =
 				LazyLock::new(|| std::env::var(ENV_LOGIN_PATH).ok());
-			PATH.as_deref()
+			PATH.as_deref().filter(|_| name == "PATH")
 		}
 
 		fn fallback() -> &'static str {
@@ -483,7 +518,7 @@ mod tests {
 		}
 
 		if std::env::var_os(ENV_LOGIN_PATH).is_some() {
-			stencil_vcs::git::program::set_login_path(login, fallback);
+			stencil_vcs::git::program::set_login_env(login, fallback);
 			let out = base_command(&GitConfig::default())
 				.expect("git runs")
 				.args(["-c", "alias.helped=!stencil-git-test-helper", "helped"])
@@ -502,6 +537,87 @@ mod tests {
 			std::env::join_paths(std::iter::once(dir.0.clone()).chain(std::env::split_paths(&path)))
 				.expect("login PATH");
 		rerun("what_git_starts_is_found_on_the_login_path", &[(ENV_LOGIN_PATH, &login)]);
+	}
+
+	/// A local upload-pack asks Git for credentials before serving the
+	/// repository. No network, credential store or interactive prompt.
+	#[cfg(unix)]
+	#[test]
+	fn fetch_uses_login_askpass_without_exposing_it_to_local_reads() {
+		use std::{os::unix::fs::PermissionsExt as _, sync::LazyLock};
+
+		const HELPER: &str = "STENCIL_GIT_TEST_ASKPASS";
+		fn login(name: &str) -> Option<&'static str> {
+			static ASKPASS: LazyLock<String> = LazyLock::new(|| std::env::var(HELPER).unwrap());
+			match name {
+				"GIT_ASKPASS" => Some(&ASKPASS),
+				"CODER_AGENT_URL" => Some("https://agent.invalid"),
+				"CODER_AGENT_TOKEN" => Some("test-token"),
+				_ => None,
+			}
+		}
+
+		if let Some(helper) = std::env::var_os(HELPER) {
+			stencil_vcs::git::program::set_login_env(login, || "");
+			let repo = Repo::open(Path::new(&helper).parent().unwrap(), GitConfig::default()).unwrap();
+			repo
+				.git(&[
+					"-c",
+					"alias.local-read=!test -z \"$GIT_ASKPASS$CODER_AGENT_TOKEN\"",
+					"local-read",
+				])
+				.unwrap();
+			repo
+				.git(&["fetch", "--upload-pack=./serve", ".", "HEAD"])
+				.unwrap();
+			assert_eq!(
+				repo.git(&["rev-parse", "FETCH_HEAD"]).unwrap(),
+				repo.git(&["rev-parse", "HEAD"]).unwrap()
+			);
+			return;
+		}
+
+		let dir = Scratch::new("askpass");
+		dir.git(&["init", "-q", "-b", "main"]);
+		dir.git(&[
+			"-c",
+			"user.name=Test",
+			"-c",
+			"user.email=test@example.invalid",
+			"commit",
+			"--no-gpg-sign",
+			"-qm",
+			"initial",
+			"--allow-empty",
+		]);
+		let helper = dir.0.join("coder");
+		let serve = dir.0.join("serve");
+		std::fs::write(
+			&helper,
+			r#"#!/bin/sh
+test "$GIT_TERMINAL_PROMPT" = 0 && test "$CODER_AGENT_URL" = https://agent.invalid &&
+test "$CODER_AGENT_TOKEN" = test-token || exit 1
+echo answered
+"#,
+		)
+		.unwrap();
+		std::fs::write(
+			&serve,
+			r#"#!/bin/sh
+printf 'protocol=https\nhost=example.invalid\n\n' | git -c credential.helper= credential fill |
+grep -qx password=answered || exit 1
+exec git upload-pack "$@"
+"#,
+		)
+		.unwrap();
+		for file in [&helper, &serve] {
+			std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+		}
+		rerun("fetch_uses_login_askpass_without_exposing_it_to_local_reads", &[
+			(HELPER, helper.as_os_str()),
+			("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
+			("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
+		]);
 	}
 
 	#[test]

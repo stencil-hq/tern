@@ -206,8 +206,8 @@ fn main() -> ExitCode {
 	// (the Nix profiles on Linux) comes last, for a login shell that never
 	// answers.
 	#[cfg(all(unix, hosts))]
-	stencil_vcs::git::program::set_login_path(
-		stencil_login::env::shell_path,
+	stencil_vcs::git::program::set_login_env(
+		stencil_login::env::shell_var,
 		stencil_login::env::fallback_path,
 	);
 	// Plugins' and Carly's programs (`tern.process`) start on the login

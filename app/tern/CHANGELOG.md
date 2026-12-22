@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Git fetches, pulls, pushes and clones can use the login shell's `GIT_ASKPASS` helper in Coder workspaces and other remote sessions
+
 ## 1.0.2
 
 ### Breaking Changes
