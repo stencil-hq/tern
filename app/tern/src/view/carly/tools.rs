@@ -468,6 +468,8 @@ fn build_registry() -> Vec<Builtin> {
 	});
 	builtins.extend(direct());
 	builtins.extend(super::canvas::builtins());
+	#[cfg(desktop)]
+	builtins.extend(super::hostfs::builtins());
 	builtins
 }
 
@@ -820,6 +822,9 @@ pub enum Pending {
 	HostPrefs(ops::settings::HostWait),
 	/// A canvas shot's picture being drawn.
 	Shot(super::canvas::ShotWait),
+	/// A file or shell command on the focused terminal's host.
+	#[cfg(desktop)]
+	Host(super::hostfs::HostWait),
 }
 
 impl Pending {
@@ -832,6 +837,8 @@ impl Pending {
 			Self::Processes(wait) => wait.step(app, now),
 			Self::HostPrefs(wait) => wait.step(app, now),
 			Self::Shot(wait) => wait.step(now),
+			#[cfg(desktop)]
+			Self::Host(wait) => wait.step(now),
 		}
 	}
 
@@ -844,6 +851,8 @@ impl Pending {
 			Self::Processes(wait) => wait.due(now),
 			Self::HostPrefs(wait) => wait.due(app, now),
 			Self::Shot(wait) => wait.due(now),
+			#[cfg(desktop)]
+			Self::Host(_) => true,
 		}
 	}
 
@@ -867,6 +876,8 @@ impl Pending {
 			Self::Processes(wait) => wait.deadline(),
 			Self::HostPrefs(wait) => wait.deadline(),
 			Self::Shot(wait) => wait.deadline(),
+			#[cfg(desktop)]
+			Self::Host(wait) => wait.deadline(),
 		}
 	}
 }
@@ -997,11 +1008,23 @@ pub fn context(app: &mut Tern, target: Option<u64>) -> String {
 	outline(app, &mut out);
 	// A Carly block is this conversation: it shows her nothing new.
 	let Some(pane) = target.and_then(|id| s.pane(id)).filter(|p| !p.is_carly()) else {
-		out.push_str("Looking at: no block");
+		out.push_str("Looking at: no block\n");
+		#[cfg(desktop)]
+		let _ = writeln!(
+			out,
+			"Focused terminal host: {}. read, grep, write and bash run there, not on another machine.",
+			super::hostfs::place_label(app, target)
+		);
 		out.push_str(&plugin_context);
 		return out;
 	};
 	let _ = writeln!(out, "Looking at: {}", describe(app, pane));
+	#[cfg(desktop)]
+	let _ = writeln!(
+		out,
+		"Focused terminal host: {}. read, grep, write and bash run there, not on another machine.",
+		super::hostfs::place_label(app, target)
+	);
 	// An agent's screen is its own conversation; pasted here, its replies
 	// (refusals included) would read as Carly's.
 	if pane.is_agent() {
@@ -1155,6 +1178,9 @@ pub fn describe(app: &Tern, pane: &Pane) -> String {
 			}
 			if let Some(error) = &pane.error {
 				let _ = write!(out, " · could not start: {error}");
+			}
+			if let Some(host) = pane.dir.host.as_deref() {
+				let _ = write!(out, " · host {host}");
 			}
 		},
 		// This conversation, which works nowhere in particular.

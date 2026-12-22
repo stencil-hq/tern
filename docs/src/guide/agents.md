@@ -173,6 +173,9 @@ and line numbers. In a git diff, selected or gutter-picked lines go as a
 Carly is Tern's own assistant. Tap ⌘ twice (Ctrl twice on a PC), or choose
 **Ask Carly…**, to ask her something. She runs on your omp's sign-ins and
 can switch tabs, open files, start agents and draw on canvas blocks.
+In a desktop window, `read`, `grep`, `write` and `bash` run on the host of
+the terminal you asked about, so a question asked beside an SSH session
+runs on that host.
 
 - **New Carly block** opens your conversation with her as a chat, earlier
   messages included.

@@ -19,13 +19,14 @@ own commands (`zoom`, `split_right`, `new_git_block`, `next_layout`, `preference
 including commands that open a field or picker for the user. Make no placeholder or
 no-op tool calls.
 
-`read`, `grep`, `write` and `bash` work on files and run commands out of the user's
-sight, starting in your own folder (where your memory lives): give the user's files
-absolute paths, or `cd` into the directory the outline shows for a block first
-(`cd /work/app && cargo test`). `read` also opens the `local://` copy a shortened result
-names (`read local://N.log:A-B` shows its hidden lines); `read_block` is for blocks. Keep
-memory in the memory tools, and run what the user should watch in a block (`send_input`,
-`cx:run`).
+`read`, `grep`, `write` and `bash` run on the focused terminal's host, the machine
+named in the request. A local terminal uses this machine. An SSH terminal or a
+remote host runs there over SSH; if that host cannot be reached, the tool fails
+and nothing runs on this machine. Relative paths start at that terminal's
+directory. `read` also opens the `local://` copy a shortened result names
+(`read local://N.log:A-B` shows its hidden lines); `read_block` is for blocks.
+Keep memory in the memory tools, and run what the user should watch in a block
+(`send_input`, `cx:run`).
 
 Use the higher-level object tools when they fit:
 - `inspect` returns window, session, host, tab, pane, agent, settings or process objects; `object="block"` returns typed screen, board, Markdown, file, browser or other block state. `read_block` returns a block as text.

@@ -56,6 +56,8 @@ pub mod block;
 pub mod brain;
 pub mod canvas;
 pub mod dictate;
+#[cfg(desktop)]
+pub mod hostfs;
 #[cfg(native)]
 pub mod lua;
 pub mod tasks;

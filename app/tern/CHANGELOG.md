@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Carly on the focused host**: in a desktop window, `read`, `grep`, `write` and `bash` run on the terminal you asked about, including SSH, and fail rather than run here when that host is unreachable
+
 ## 1.0.2
 
 ### Breaking Changes

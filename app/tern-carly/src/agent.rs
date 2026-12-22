@@ -776,11 +776,6 @@ impl Agent {
 			"--mode",
 			"rpc",
 			"--no-tools",
-			// omp's file and shell tools beside the host's. They start in her
-			// workspace (this process's cwd); the user's files are absolute
-			// paths or a `cd` away.
-			"--tools",
-			"read,grep,bash,write",
 			"--no-skills",
 			"--no-rules",
 			"--no-extensions",
@@ -789,6 +784,12 @@ impl Agent {
 		]
 		.map(String::from)
 		.to_vec();
+		// 桌面窗口自己提供 read/grep/bash/write，才能落到焦点终端的主机上。
+		// 窗口没有这些工具时（浏览器、手机上的托管 Carly），仍用 omp 的同名工具。
+		if !self.config.tools.iter().any(|tool| tool.name == "bash") {
+			args.push(String::from("--tools"));
+			args.push(String::from("read,grep,bash,write"));
+		}
 		args.extend([
 			String::from("--model"),
 			self.config.model.clone(),

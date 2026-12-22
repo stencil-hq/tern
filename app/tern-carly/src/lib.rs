@@ -2,13 +2,15 @@
 //! over RPC, her memory and her scheduled tasks.
 //!
 //! Carly runs on the user's own omp (`omp --mode rpc`, on the model role the
-//! host picks, `@smol` by default) with omp's file and shell tools (`read`,
-//! `grep`, `bash`, `write`, starting in her workspace) and none of its other
-//! coding tools: the host app hands in its own as RPC host tools ([`Tool`];
-//! Tern's switch tabs and blocks, read them and type into them), answered
-//! through [`Agent::answer`], and Carly brings her memory tools, which run
-//! here. omp's realtime voice (`live_start`) talks to the user and delegates to
-//! the same agent, so voice requests reach the same tools.
+//! host picks, `@smol` by default). The host app hands in its own tools as RPC
+//! host tools ([`Tool`]; Tern's switch tabs and blocks, read them and type into
+//! them), answered through [`Agent::answer`], and Carly brings her memory
+//! tools, which run here. When the host does not supply `bash`, omp's file and
+//! shell tools (`read`, `grep`, `bash`, `write`) stay on, starting in her
+//! workspace. A desktop window supplies those four itself so they run on the
+//! focused terminal's host. omp's realtime voice (`live_start`) talks to the
+//! user and delegates to the same agent, so voice requests reach the same
+//! tools.
 //!
 //! ```text
 //!  window ──ask/task/voice─▶ Carly ──JSON lines──▶ omp --mode rpc
