@@ -217,10 +217,10 @@ function __tern_acp_resolve --description "Resolves a command line into __tern_a
 
 		set --local cmd (__tern_acp_unquote $tok)
 		switch $cmd
-			case claude codex copilot agy vibe
+			case claude codex copilot agy vibe opencode
 				set cli $cmd
-			# No `vibe` by path: the fallback would run the bare name PATH
-			# resolves, not the binary an explicit path names.
+			# No `vibe` or `opencode` by path: the fallback would run the bare
+			# name PATH resolves, not the binary an explicit path names.
 			case '/*/claude' '/*/codex' '/*/copilot' '/*/agy'
 				set cli (string replace -r '^.*/' '' -- $cmd)
 				set rewrote 1

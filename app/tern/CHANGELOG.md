@@ -13,6 +13,24 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Breaking Changes
+
+#### omp & agent chats
+
+- `opencode` is now the built-in OpenCode agent: rename a custom agent with that id before updating (Settings › Agents › Custom agents)
+
+### Added
+
+#### omp & agent chats
+
+- **OpenCode**: type `opencode` in a Tern shell or pick it in the palette to chat with it in Tern
+
+### Fixed
+
+#### omp & agent chats
+
+- Moving an OpenCode chat to another folder showed an error; it now starts a new session there and says where the old one is
+
 ## 1.0.2
 
 ### Breaking Changes

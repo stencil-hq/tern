@@ -182,6 +182,14 @@ pub const BUILTINS: &[Builtin] = &[
 		icon:     None,
 		acp_bin:  Some("vibe-acp"),
 	},
+	Builtin {
+		id:       "opencode",
+		name:     "OpenCode",
+		launch:   BuiltinLaunch::Native(&["acp"]),
+		registry: "opencode",
+		icon:     Some("provider-opencode"),
+		acp_bin:  None,
+	},
 ];
 
 impl Builtin {

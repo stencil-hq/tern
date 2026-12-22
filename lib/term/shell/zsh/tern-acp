@@ -159,11 +159,11 @@ _tern_acp_resolve() {
 
 		cmd=${(Q)tok}
 		case $cmd in
-			(claude|codex|copilot|agy|vibe)
+			(claude|codex|copilot|agy|vibe|opencode)
 				cli=$cmd
 				;;
-			# No `vibe` by path: the fallback would run the bare name PATH
-			# resolves, not the binary an explicit path names.
+			# No `vibe` or `opencode` by path: the fallback would run the bare
+			# name PATH resolves, not the binary an explicit path names.
 			(/*/(claude|codex|copilot|agy))
 				cli=${cmd:t}
 				rewrote=1

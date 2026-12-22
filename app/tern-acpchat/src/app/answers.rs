@@ -132,8 +132,8 @@ impl App {
 							self.transcript.start_session(keep);
 							ui.raw(&osc::title(self.name()));
 						}
-						if let Some(place) = renewal {
-							self.renewed(&r.session_id, place);
+						if let Some(renewal) = renewal {
+							self.renewed(&r.session_id, renewal);
 						}
 						let agent = &self.launch.agent;
 						let default = if agent.id == "agy"
@@ -183,6 +183,7 @@ impl App {
 				Ok(r) => match r
 					.sessions
 					.into_iter()
+					.filter(|s| !ext::child_session(s))
 					.max_by(|a, b| a.updated_at.cmp(&b.updated_at))
 				{
 					Some(newest) => self.reopen(newest.session_id),
@@ -322,7 +323,11 @@ impl App {
 				self.open_auth_for(&err, need);
 			},
 			Pending::Load(id) | Pending::Resume(id) => {
-				self.reopen_failed(&id, |app| app.session_error(err));
+				if let Some(home) = ext::session_folder(&err) {
+					self.renew_away(&id, home.to_owned());
+				} else {
+					self.reopen_failed(&id, |app| app.session_error(err));
+				}
 			},
 			Pending::New(..) | Pending::Fork => {
 				self.session_error(err);

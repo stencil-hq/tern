@@ -2209,6 +2209,9 @@ en = "Stop the turn (Esc) before moving to another folder"
 [app_session.wait_for_the_session_to_open_before_moving]
 en = "Wait for the session to open before moving to another folder"
 
+[app_session.session_belongs_to_another_folder_this_is_a_new_one]
+en = "{agent} only reopens that session in its own folder, {folder}; this is a new one"
+
 [app_session.can_t_reopen_sessions_this_is_a_new_one]
 en = "{agent} can't reopen sessions; this is a new one"
 ar = "لا يدعم {agent} إعادة فتح الجلسات؛ هذه جلسة جديدة"

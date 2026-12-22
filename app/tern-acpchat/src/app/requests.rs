@@ -15,9 +15,9 @@ pub(super) enum Pending {
 	/// `initialize`.
 	Initialize,
 	/// `session/new`, retaining this many transcript entries for a rewind;
-	/// with the place it stands in for a session the agent can't reopen,
-	/// where the chat moves once it opens.
-	New(usize, Option<Place>),
+	/// with a [`Renewal`] when it stands in for a session the agent can't
+	/// reopen.
+	New(usize, Option<Renewal>),
 	/// `session/load` of this session.
 	Load(acp::SessionId),
 	/// `session/resume` of this session.
@@ -60,6 +60,16 @@ pub(super) enum Pending {
 		/// The thought level's value to set next.
 		effort: Option<acp::SessionConfigValueId>,
 	},
+}
+
+/// A new session standing in for one the agent can't reopen.
+#[derive(Clone, Debug)]
+pub(super) struct Renewal {
+	/// Where the chat moves once it opens.
+	pub(super) place: Place,
+	/// The folder the old session belongs to, when the agent reopens it only
+	/// there; `None` when the agent can't reopen sessions at all.
+	pub(super) home:  Option<String>,
 }
 
 /// An outstanding request, kept whole so a sign-in can send it again.

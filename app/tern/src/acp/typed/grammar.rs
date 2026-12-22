@@ -27,6 +27,7 @@ pub(super) fn chat(cli: &str, args: &[String]) -> Option<Chat> {
 		"copilot" => read::<Copilot>(args),
 		"agy" => read::<Agy>(args),
 		"vibe" => read::<Vibe>(args),
+		"opencode" => read::<OpenCode>(args),
 		_ => None,
 	}
 }
@@ -869,6 +870,48 @@ impl Grammar for Vibe {
 	}
 }
 
+/// `opencode`: the session (`-c`, `-s ID`), `-p PROMPT` and a folder to
+/// open. Everything else runs the CLI: `opencode acp` takes neither `--auto`
+/// nor `--server`, and `mini`, `run` and the other subcommands are its own.
+#[derive(Default)]
+struct OpenCode;
+
+impl Grammar for OpenCode {
+	const FLAGS: &'static [Flag] = &[
+		flag(&["--continue", "-c"], Nothing, Continue),
+		flag(&["--session", "-s"], One, Own),
+		flag(&["--prompt", "-p"], One, Prompt),
+		// `opencode acp` runs a private server anyway.
+		flag(&["--standalone"], Nothing, Ignore),
+	];
+	const STYLE: Style = Style::Gnu;
+
+	fn own(&mut self, chat: &mut Chat, flag: &'static Flag, values: Vec<String>) -> Option<()> {
+		match flag.name() {
+			// OpenCode's ids aren't UUIDs, and it never searches by name.
+			"--session" => {
+				let id = values
+					.into_iter()
+					.next()
+					.filter(|id| id.starts_with("ses_"))?;
+				set_start(chat, Start::Resume(id))
+			},
+			_ => None,
+		}
+	}
+
+	fn word(&mut self, chat: &mut Chat, word: &str) -> Option<()> {
+		// A bare word may be a subcommand of any version, so only one spelled
+		// as a path is the folder.
+		let path = matches!(word, "." | "..") || word.contains(std::path::is_separator);
+		if !path || chat.cwd.is_some() {
+			return None;
+		}
+		chat.cwd = Some(PathBuf::from(word));
+		Some(())
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use tern_acpchat::Forward;
@@ -944,6 +987,9 @@ mod tests {
 			("agy", &["-c=false", "-r", ID], Some(at(Start::Resume(ID.into())))),
 			("vibe", &["--resume"], Some(at(Start::Pick(None)))),
 			("vibe", &["--resume", ID], Some(at(Start::Resume(ID.into())))),
+			("opencode", &["-c"], Some(at(Start::Continue))),
+			("opencode", &["--session=ses_d61a8c1b"], Some(at(Start::Resume("ses_d61a8c1b".into())))),
+			("opencode", &["-c", "-s", "ses_d61a8c1b"], None),
 		];
 		for (cli, args, want) in cases {
 			assert_eq!(typed(cli, args), want, "{cli} {args:?}");
@@ -1068,6 +1114,18 @@ mod tests {
 				&["--approval-policy", "auto", "fix it"],
 				Some(Chat { mode: text("auto"), prompt: text("fix it"), ..Chat::default() }),
 			),
+			("opencode", &[], Some(Chat::default())),
+			(
+				"opencode",
+				&["--standalone", "../app", "-p", "fix it"],
+				Some(Chat {
+					cwd: Some(PathBuf::from("../app")),
+					prompt: text("fix it"),
+					..Chat::default()
+				}),
+			),
+			("opencode", &["."], Some(Chat { cwd: Some(PathBuf::from(".")), ..Chat::default() })),
+			("opencode", &["./a", "./b"], None),
 		];
 		for (cli, args, want) in cases {
 			assert_eq!(typed(cli, args), want, "{cli} {args:?}");
@@ -1216,6 +1274,13 @@ mod tests {
 			("vibe", &["--auto-approve"]),
 			("vibe", &["--yolo"]),
 			("vibe", &["--agent", "reviewer"]),
+			("opencode", &["acp"]),
+			("opencode", &["run", "fix it"]),
+			("opencode", &["some-later-subcommand"]),
+			("opencode", &["--session", "my-session"]),
+			("opencode", &["--auto"]),
+			("opencode", &["--server", "http://localhost:4096"]),
+			("opencode", &["--model", "anthropic/claude-sonnet-5-5"]),
 			("gemini", &["--model", "pro"]),
 		];
 		for (cli, args) in cases {

@@ -13,7 +13,7 @@ use stencil_acp::{
 
 use super::{
 	App, CLAUDE, Ui,
-	requests::{Pending, Request},
+	requests::{Pending, Renewal, Request},
 };
 use crate::{
 	Start,
@@ -300,30 +300,48 @@ impl App {
 		self.request(acp::AGENT_METHOD_NAMES.session_new, &request, Pending::New(keep, None));
 	}
 
-	/// `session/new` in `place`, standing in for a session the agent can't
-	/// reopen: once it opens, the chat moves there and says why the
-	/// conversation didn't come along.
-	fn renew_in(&mut self, place: Place) {
-		let (servers, dirs) = self.extras(&place.add_dirs);
-		let request = acp::NewSessionRequest::new(place.cwd.clone())
+	/// `session/new` standing in for a session the agent can't reopen: once
+	/// it opens, the chat moves to its place and says why the conversation
+	/// didn't come along.
+	fn renew(&mut self, renewal: Renewal) {
+		let (servers, dirs) = self.extras(&renewal.place.add_dirs);
+		let request = acp::NewSessionRequest::new(renewal.place.cwd.clone())
 			.mcp_servers(servers)
 			.additional_directories(dirs)
 			.meta(self.session_meta());
-		self.request(acp::AGENT_METHOD_NAMES.session_new, &request, Pending::New(0, Some(place)));
+		self.request(acp::AGENT_METHOD_NAMES.session_new, &request, Pending::New(0, Some(renewal)));
 	}
 
-	/// The session [`Self::renew_in`] asked for opened as `id`: it says why
-	/// the conversation didn't come along, and the chat moves to `place` as
-	/// it is adopted.
-	pub(super) fn renewed(&mut self, id: &acp::SessionId, place: Place) {
-		self.transcript.notice(
-			Tone::Warning,
+	/// The agent reopens session `id` only in `home`, the folder it belongs
+	/// to: a new one opens where `id` was asked for.
+	pub(super) fn renew_away(&mut self, id: &acp::SessionId, home: String) {
+		let place = self.undo_reopen(id).unwrap_or_else(|| self.here());
+		self.renew(Renewal { place, home: Some(home) });
+	}
+
+	/// The session [`Self::renew`] asked for opened as `id`: it says why the
+	/// conversation didn't come along, and the chat moves to its place as it
+	/// is adopted.
+	pub(super) fn renewed(&mut self, id: &acp::SessionId, renewal: Renewal) {
+		let why = if let Some(home) = renewal.home {
+			stencil_i18n::tr!(
+				"app_session.session_belongs_to_another_folder_this_is_a_new_one",
+				agent = self.name(),
+				folder = home
+			)
+		} else {
 			stencil_i18n::tr!(
 				"app_session.can_t_reopen_sessions_this_is_a_new_one",
 				agent = self.name()
-			),
-		);
-		self.session.moving = Some((id.clone(), place));
+			)
+		};
+		self.transcript.notice(Tone::Warning, why);
+		self.session.moving = Some((id.clone(), renewal.place));
+	}
+
+	/// The chat's folder and the launch's directories.
+	fn here(&self) -> Place {
+		Place { cwd: self.launch.cwd.clone(), add_dirs: self.launch.add_dirs.clone() }
 	}
 
 	/// Whether a session is opening: until it answers, what the chat sends
@@ -395,9 +413,7 @@ impl App {
 
 	/// Reopens stored session `id` in the chat's folder.
 	pub(super) fn reopen(&mut self, id: acp::SessionId) {
-		let place =
-			Place { cwd: self.launch.cwd.clone(), add_dirs: self.launch.add_dirs.clone() };
-		self.reopen_in(id, place);
+		self.reopen_in(id, self.here());
 	}
 
 	/// Reopens stored session `id` in `place`: `session/load` (the transcript
@@ -409,9 +425,7 @@ impl App {
 		let load = caps.is_some_and(|c| c.load_session);
 		let resume = caps.is_some_and(|c| c.session_capabilities.resume.is_some());
 		if !load && !resume {
-			let here =
-				Place { cwd: self.launch.cwd.clone(), add_dirs: self.launch.add_dirs.clone() };
-			return self.renew_in(here);
+			return self.renew(Renewal { place: self.here(), home: None });
 		}
 		// Picking another session replaces the replay. A late answer to the
 		// previous pick must neither adopt it nor roll back the new replay.
@@ -449,14 +463,21 @@ impl App {
 		}
 	}
 
-	/// Restore the original conversation before reporting a failed load or
-	/// resume. On startup there is no previous session to return to.
-	pub(super) fn reopen_failed(&mut self, id: &acp::SessionId, report: impl FnOnce(&mut Self)) {
+	/// Brings back the conversation set aside for reopening `id`, which the
+	/// agent refused; the place the chat was to move to, when elsewhere.
+	fn undo_reopen(&mut self, id: &acp::SessionId) -> Option<Place> {
 		self.session.opening.take_if(|opening| opening == id);
-		self.session.moving.take_if(|(session, _)| session == id);
+		let moving = self.session.moving.take_if(|(session, _)| session == id);
 		if let Some(kept) = self.session.kept.take() {
 			self.transcript.put_back(kept);
 		}
+		moving.map(|(_, place)| place)
+	}
+
+	/// Restore the original conversation before reporting a failed load or
+	/// resume. On startup there is no previous session to return to.
+	pub(super) fn reopen_failed(&mut self, id: &acp::SessionId, report: impl FnOnce(&mut Self)) {
+		self.undo_reopen(id);
 		report(self);
 		if self.session.id.is_none() {
 			self.new_session();
@@ -500,7 +521,7 @@ impl App {
 			.filter(|_| self.agent.client.is_some())
 		{
 			Some(id) if reopens => self.reopen_in(id, place),
-			Some(_) => self.renew_in(place),
+			Some(_) => self.renew(Renewal { place, home: None }),
 			None => self.move_to(ui, place),
 		}
 	}

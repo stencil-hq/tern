@@ -229,11 +229,11 @@ __tern_acp_resolve() {
 		__tern_acp_unquote "$tok"
 		cmd=$_tern_acp_word
 		case $cmd in
-			claude|codex|copilot|agy|vibe)
+			claude|codex|copilot|agy|vibe|opencode)
 				cli=$cmd
 				;;
-			# No `vibe` by path: the fallback would run the bare name PATH
-			# resolves, not the binary an explicit path names.
+			# No `vibe` or `opencode` by path: the fallback would run the bare
+			# name PATH resolves, not the binary an explicit path names.
 			/*/claude|/*/codex|/*/copilot|/*/agy)
 				cli=${cmd##*/}
 				rewrote=1

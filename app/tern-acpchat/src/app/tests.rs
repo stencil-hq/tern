@@ -1239,6 +1239,99 @@ fn a_malformed_resume_at_startup_falls_back_to_a_new_session() {
 	assert_eq!(chat.wire(3)[2]["params"]["sessionId"], "fresh");
 }
 
+/// `OpenCode` 2.6.6's refusal to load `session` under `cwd`, not its own
+/// `/work/home`.
+fn opencode_refusal(session: &str, cwd: &Path) -> RpcError {
+	RpcError {
+		data: Some(json!({"sessionId": session, "cwd": cwd, "directory": "/work/home"})),
+		..RpcError::new(
+			RpcError::INVALID_PARAMS,
+			format!("Invalid params: session {session} does not belong to cwd: {}", cwd.display()),
+		)
+	}
+}
+
+/// The transcript's warnings, and the messages of its error cards.
+fn complaints(chat: &Chat) -> (Vec<&str>, Vec<&str>) {
+	let (mut warnings, mut errors) = (Vec::new(), Vec::new());
+	for item in chat.app.transcript.items() {
+		match &item.entry {
+			Entry::Notice { tone: Tone::Warning, text, .. } => warnings.push(text.as_str()),
+			Entry::Error { message, .. } => errors.push(message.as_str()),
+			_ => {},
+		}
+	}
+	(warnings, errors)
+}
+
+#[test]
+fn a_session_refused_outside_its_folder_gives_way_to_a_new_one_where_it_was_asked_for() {
+	let new = |p: &Pending| matches!(p, Pending::New(..));
+	let reopening = |p: &Pending| matches!(p, Pending::Load(_) | Pending::Resume(_));
+	for caps in [json!({"loadSession": true}), json!({"sessionCapabilities": {"resume": {}}})] {
+		// A restored pane whose folder changed.
+		let mut chat = Chat::with(json!({"protocolVersion": 1, "agentCapabilities": caps}));
+		let here = chat.app.launch.cwd.clone();
+		chat.app.session.id = None;
+		chat.app.reopen(acp::SessionId::new("saved"));
+		chat.reply(reopening, Err(opencode_refusal("saved", &here)));
+		let sent = chat.wire(2);
+		assert_eq!(sent[1]["method"], "session/new");
+		assert_eq!(sent[1]["params"]["cwd"], json!(here));
+		chat.reply(new, Ok(json!({"sessionId": "fresh"})));
+		assert_eq!(chat.app.session.id, Some(acp::SessionId::new("fresh")));
+		let (warnings, errors) = complaints(&chat);
+		assert_eq!(errors, [""; 0]);
+		assert!(matches!(warnings.as_slice(), [why] if why.contains("/work/home")), "{warnings:?}");
+
+		// The folder chip: the chat follows the new session there.
+		let there = here.join("there");
+		chat.pick_folder(&there);
+		chat.reply(reopening, Err(opencode_refusal("fresh", &there)));
+		assert_eq!(chat.app.launch.cwd, here);
+		chat.reply(new, Ok(json!({"sessionId": "moved"})));
+		assert_eq!(chat.app.launch.cwd, there);
+		assert_eq!(chat.app.session.id, Some(acp::SessionId::new("moved")));
+	}
+}
+
+#[test]
+fn other_invalid_params_on_reopening_still_show_the_agents_error() {
+	let mut chat =
+		Chat::with(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}));
+	chat.app.reopen(acp::SessionId::new("gone"));
+	let missing = RpcError {
+		data: Some(json!({"sessionId": "gone"})),
+		..RpcError::new(RpcError::INVALID_PARAMS, "Invalid params: session not found: gone")
+	};
+	chat.reply(|p| matches!(p, Pending::Load(_)), Err(missing));
+	assert_eq!(complaints(&chat), (vec![], vec!["Invalid params: session not found: gone"]));
+	assert_eq!(chat.app.session.id, Some(acp::SessionId::new("s1")));
+}
+
+#[test]
+fn continuing_skips_subagents_sessions() {
+	let mut chat = Chat::with(json!({
+		"protocolVersion": 1,
+		"agentCapabilities": {"loadSession": true, "sessionCapabilities": {"list": {}}},
+	}));
+	chat.app.session.id = None;
+	chat.app.launch.start = crate::Start::Continue;
+	chat.app.open_start();
+	chat.reply(
+		|p| matches!(p, Pending::Newest),
+		Ok(json!({"sessions": [
+			{"sessionId": "child", "cwd": "/w", "updatedAt": "2026-12-22T15:21:00.000Z",
+				"_meta": {"opencode/child-session": {"id": "child", "parentID": "mine"}}},
+			{"sessionId": "mine", "cwd": "/w", "updatedAt": "2026-12-22T15:20:00.000Z"},
+			{"sessionId": "older", "cwd": "/w", "updatedAt": "2026-12-22T15:19:00.000Z"},
+		]})),
+	);
+	let sent = chat.wire(2);
+	assert_eq!(sent[1]["method"], "session/load");
+	assert_eq!(sent[1]["params"]["sessionId"], "mine");
+}
+
 #[test]
 fn a_superseded_load_cannot_steal_the_next_prompt_or_undo_a_newer_replay() {
 	for cancelled in [false, true] {

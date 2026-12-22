@@ -38,6 +38,9 @@
 //!   ([`error_auth_methods`]).
 //! - Antigravity: its step list as `update_steps` tool calls ([`steps`]), and
 //!   steering by another `session/prompt` ([`prompt_steering`]).
+//! - `OpenCode`: the folder a session belongs to in the error refusing it
+//!   elsewhere ([`session_folder`]), and `session/list` entries tagged
+//!   `_meta["opencode/child-session"]` ([`child_session`]).
 //!
 //! Parsing is lenient: unknown strings and missing optional fields degrade
 //! to `None` (or [`AuthKind::Other`]) instead of failing.
@@ -51,11 +54,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::acp;
+use crate::{RpcError, acp};
 
 /// `value[key]` as an owned string; `None` when absent or not a string.
 fn text(value: &Value, key: &str) -> Option<String> {
 	value.get(key)?.as_str().map(str::to_owned)
+}
+
+/// The folder a session belongs to, when `err` refuses to load or resume it
+/// under another: `OpenCode`'s `-32602` with `data: {sessionId, cwd,
+/// directory}`. `None` for any other error.
+pub fn session_folder(err: &RpcError) -> Option<&str> {
+	if err.code != RpcError::INVALID_PARAMS {
+		return None;
+	}
+	let data = err.data.as_ref()?;
+	data.get("cwd")?;
+	data.get("directory")?.as_str()
+}
+
+/// Whether a `session/list` entry is a subagent's session (`OpenCode` lists
+/// them beside the user's own).
+pub fn child_session(info: &acp::SessionInfo) -> bool {
+	info
+		.meta
+		.as_ref()
+		.is_some_and(|meta| meta.contains_key("opencode/child-session"))
 }
 
 /// `_session/steering` (request).
