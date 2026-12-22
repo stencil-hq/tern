@@ -60,6 +60,7 @@ pub fn mount(app: &mut Tern) {
 	super::keys::install(app);
 	super::sidebar::mount(app);
 	super::stage::mount(app);
+	super::side::mount(app);
 	super::tabbar::mount(app);
 	super::widgets::mount(app);
 	super::phone::mount(app);

@@ -200,6 +200,7 @@ pub mod sessions;
 #[cfg(native)]
 pub mod sessworld;
 pub mod shell;
+pub mod side;
 pub mod sidebar;
 pub mod softkeys;
 pub mod sqlite;
@@ -459,6 +460,8 @@ pub struct Tern {
 	pub vtabs:                vtabs::Vtabs,
 	/// The vertical tab column's auto-hide.
 	pub sidebar:              sidebar::Sidebar,
+	/// The plugins' panels at the stage's left and right edges.
+	pub side:                 side::SidePanels,
 	/// A pane being dragged to a new place.
 	pub pane_drag:            panedrag::PaneDrag,
 	/// A tab being dragged to a new place in its list.
@@ -870,6 +873,7 @@ impl Tern {
 			crumbs: crumbs::Crumbs::default(),
 			vtabs: vtabs::Vtabs::default(),
 			sidebar: sidebar::Sidebar::default(),
+			side: side::SidePanels::default(),
 			pane_drag: panedrag::PaneDrag::default(),
 			tab_drag: tabdrag::TabDrag::default(),
 			theme_picker: theme_picker::ThemePicker::default(),
@@ -1013,6 +1017,7 @@ impl Tern {
 		picker::install(&mut app);
 		vtabs::install(&mut app);
 		sidebar::install(&mut app);
+		side::install(&mut app);
 		sessions::install(&mut app);
 		picture::install(&mut app);
 		hosts::install(&mut app);

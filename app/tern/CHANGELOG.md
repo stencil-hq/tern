@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Plugins
+
+- **Side panels**: window plugins can dock a panel of their own beside your panes, left or right (`side.left`, `side.right`); it stays put as you switch tabs, and dragging its edge resizes it
+
 ## 1.0.2
 
 ### Breaking Changes

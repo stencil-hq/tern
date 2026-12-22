@@ -16869,6 +16869,12 @@ vi = "Thẻ"
 zh-Hans = "标签页"
 zh-Hant = "分頁"
 
+[core.side.left]
+en = "Left side panel"
+
+[core.side.right]
+en = "Right side panel"
+
 [core.tabbar.close_tab]
 en = "Close tab"
 ar = "إغلاق علامة التبويب"

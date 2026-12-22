@@ -22,6 +22,12 @@ pub enum Slot {
 	/// Window sidebar.
 	#[serde(rename = "sidebar.panel")]
 	Sidebar,
+	/// A column of its own at the stage's left edge, in every layout.
+	#[serde(rename = "side.left")]
+	SideLeft,
+	/// A column of its own at the stage's right edge, in every layout.
+	#[serde(rename = "side.right")]
+	SideRight,
 	/// Window widget bar row.
 	#[serde(rename = "statusbar.widget")]
 	Widget,
@@ -45,10 +51,12 @@ pub enum Slot {
 
 impl Slot {
 	/// Every slot, in declaration order.
-	pub const ALL: [Self; 9] = [
+	pub const ALL: [Self; 11] = [
 		Self::Body,
 		Self::Header,
 		Self::Sidebar,
+		Self::SideLeft,
+		Self::SideRight,
 		Self::Widget,
 		Self::Popover,
 		Self::Modal,
@@ -63,6 +71,8 @@ impl Slot {
 			Self::Body => "pane.body",
 			Self::Header => "pane.header.actions",
 			Self::Sidebar => "sidebar.panel",
+			Self::SideLeft => "side.left",
+			Self::SideRight => "side.right",
 			Self::Widget => "statusbar.widget",
 			Self::Popover => "statusbar.popover",
 			Self::Modal => "overlay.modal",
@@ -157,5 +167,8 @@ mod tests {
 		}
 		assert_eq!(Slot::parse("sidebar"), None);
 		assert!(Slot::Panel.floats() && !Slot::Panel.pane_scoped());
+		for side in [Slot::SideLeft, Slot::SideRight] {
+			assert!(!side.floats() && !side.pane_scoped(), "a side panel is the window's, docked");
+		}
 	}
 }

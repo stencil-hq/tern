@@ -24,11 +24,15 @@
 
 use std::convert::Infallible;
 
-use stencil_kit::gesture::SwipeFollow;
+use stencil_kit::{
+	gesture::SwipeFollow,
+	motion::{Keyframe, timing},
+};
 use stencil_ui::{
 	Document, Event, EventKind, InlineStyle, NodeId, RetainedComponent, ScrollPhase, SwipeDirection,
 	SwipeKind,
-	css::{Property as P, Transform},
+	anim::{AnimId, Fill},
+	css::{InsetRect, Length, Property as P, TimingFunction, Transform},
 	ui,
 };
 use tern_icons::Icon;
@@ -42,6 +46,14 @@ const FOLLOW_PX: f32 = 140.0;
 const CHIP_PX: f32 = 18.0;
 /// The swipe progress by which the chip is all there.
 const CHIP_FULL: f32 = 0.3;
+/// How long the stage takes to slide out or spring back (ms; `.tsw-go` and
+/// `.tsw-back`, `tabswipe.css`), and to arrive (`.tsw-in-*`).
+const SETTLE_MS: f64 = 200.0;
+const ARRIVE_MS: f64 = 380.0;
+/// How far from its place a tab arrives (px; `tswInNext`, `tswInPrev`).
+const ARRIVE_PX: f32 = 24.0;
+/// The curve those run on (`--out`).
+const OUT: TimingFunction = TimingFunction::CubicBezier(0.16, 1.0, 0.3, 1.0);
 /// The stage's classes while a swipe settles or its tab arrives.
 const STAGE_CLASSES: [&str; 4] = ["tsw-go", "tsw-back", "tsw-in-next", "tsw-in-prev"];
 
@@ -56,6 +68,10 @@ pub struct TabSwipe {
 	swipe:   SwipeFollow<Swipe>,
 	/// A committed swipe whose stage slides out before its tab shows.
 	leaving: Option<Swipe>,
+	/// The moved stage is cropped beside the plugins' side panels
+	/// ([`crop`]), and the crop travelling with a stage that settles.
+	cropped: bool,
+	crop:    Option<AnimId>,
 }
 
 /// Gate inputs provided on the document root for [`GateView`].
@@ -462,6 +478,8 @@ fn follow(app: &mut Tern, progress: f32) {
 	// Rubber-banded: the stage lags the fingers more as it goes.
 	let x = sign * FOLLOW_PX * p.mul_add(-0.35, 1.0) * p;
 	ui.style(stage).set(P::Transform, Transform::translate_x(x));
+	crop(app, x);
+	let ui = &mut app.ui;
 	// The tab coming in rides a stage's width behind it.
 	let w = ui.box_size(root).w;
 	preview(ui, root, Preview::Move {
@@ -488,11 +506,13 @@ fn commit(app: &mut Tern) {
 	}
 	let stage = app.stage.root();
 	let w = app.ui.rect(stage).raw().w.max(FOLLOW_PX);
+	let to = s.way.sign() * w * 0.5;
 	let ui = &mut app.ui;
 	ui.add_class(stage, "tsw-go");
 	ui.style(stage)
-		.set(P::Transform, Transform::translate_x(s.way.sign() * w * 0.5))
+		.set(P::Transform, Transform::translate_x(to))
 		.set(P::Opacity, 0.0);
+	crop_along(app, s.x, to, SETTLE_MS);
 	app.tabswipe.leaving = Some(s);
 }
 
@@ -577,6 +597,7 @@ fn arrive(app: &mut Tern, way: Way) {
 	let stage = app.stage.root();
 	clear_stage(app);
 	app.ui.add_class(stage, way.arrival());
+	crop_along(app, -way.sign() * ARRIVE_PX, 0.0, ARRIVE_MS);
 }
 
 /// The fingers lifted the claimed swipe short of the threshold: springs
@@ -593,6 +614,7 @@ fn cancel(app: &mut Tern) {
 	let stage = app.stage.root();
 	app.ui.add_class(stage, "tsw-back");
 	app.ui.style(stage).clear(P::Transform);
+	crop_along(app, s.x, 0.0, SETTLE_MS);
 }
 
 /// Fades the chip out.
@@ -605,12 +627,71 @@ fn hide_chip(app: &mut Tern) {
 	ui.remove_class(root, "ready");
 }
 
-/// Puts the stage back where it rests, with none of the swipe's classes.
+/// Puts the stage back where it rests, with none of the swipe's classes
+/// or its crop.
 fn clear_stage(app: &mut Tern) {
+	uncrop(app);
 	let stage = app.stage.root();
 	let ui = &mut app.ui;
 	for class in STAGE_CLASSES {
 		ui.remove_class(stage, class);
 	}
 	ui.style(stage).clear(P::Transform).clear(P::Opacity);
+}
+
+/// The clip that keeps a stage moved `x` (px) inside the box it rests in
+/// and the Files pane's room beside it.
+fn crop_at(app: &Tern, x: f32) -> InsetRect {
+	InsetRect {
+		top:    Length::ZERO,
+		right:  Length::Px(x),
+		bottom: Length::ZERO,
+		left:   Length::Px(-super::files::room(app) - x),
+		radii:  InsetRect::SQUARE,
+	}
+}
+
+/// Whether the swipe crops the stage it moves: the plugins' side panels
+/// stand beside it ([`super::side`]), which a tab on its way must not pass
+/// over, as it never passes over the tab column (the panel clips it there).
+/// A tab sliding on the carousel wears that slide's clip already.
+fn crops(app: &Tern) -> bool {
+	super::side::rooms(app) > 0.0 && !super::stage::sliding(app)
+}
+
+/// Crops the stage where the fingers have it, `x` (px) from its place.
+fn crop(app: &mut Tern, x: f32) {
+	if !crops(app) {
+		return;
+	}
+	let clip = crop_at(app, x);
+	let stage = app.stage.root();
+	app.ui.style(stage).set(P::ClipPath, clip);
+	app.tabswipe.cropped = true;
+}
+
+/// Has the crop travel with a stage that settles from `from` to `to` (px
+/// from its place) over `ms` on [`OUT`], as its transform does: sliding
+/// out, springing back or arriving. The crop ends with the move.
+fn crop_along(app: &mut Tern, from: f32, to: f32, ms: f64) {
+	uncrop(app);
+	if !crops(app) {
+		return;
+	}
+	let keys = [from, to]
+		.map(|x| Keyframe::new().set(P::ClipPath, crop_at(app, x)))
+		.to_vec();
+	let stage = app.stage.root();
+	app.tabswipe.crop = Some(app.ui.animate(stage, keys, timing(ms, OUT, Fill::None)));
+}
+
+/// Takes the swipe's crop off the stage.
+fn uncrop(app: &mut Tern) {
+	if let Some(anim) = app.tabswipe.crop.take() {
+		app.ui.anim_cancel(anim);
+	}
+	if std::mem::take(&mut app.tabswipe.cropped) {
+		let stage = app.stage.root();
+		app.ui.style(stage).clear(P::ClipPath);
+	}
 }

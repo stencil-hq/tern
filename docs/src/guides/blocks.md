@@ -216,7 +216,8 @@ service and UI bundle.
 
 A plugin with a `window` entry can show any of its `[ui.<name>]` entries
 without a pane (`tern.ui.mount(id, { ui = "<name>", slot = … })`, `main` by
-default): in the sidebar, the widget bar, a popover, a modal, a persistent
+default): in the sidebar, a side panel of its own beside the panes
+(`side.left`, `side.right`), the widget bar, a popover, a modal, a persistent
 floating panel (`overlay.panel`), a context menu or one of its own command lens
 blocks. The window entry supplies the model
 and hears the bundle's events. Switching tabs never hides a window mount. A
@@ -252,12 +253,25 @@ What each slot does for a mount:
 | Slot | Where it shows | Input | Dismissed by |
 | --- | --- | --- | --- |
 | `sidebar.panel` | In the sidebar | Like the sidebar's | Never |
+| `side.left`, `side.right` | A column of its own at the left or right of the panes | Like the stage's | Never |
 | `statusbar.widget` | A row of the widget bar | Like the widget bar's | Never |
 | `overlay.modal` | Above the window, as a dialog | Presses, keys and focus stay in the mount | Escape |
 | `statusbar.popover` | Above dialogs | Window shortcuts stand down | Escape, a press outside |
 | `context.menu` | Above popovers | Window shortcuts stand down | Escape, a press outside |
 | `overlay.panel` | Over the stage, under dialogs, popovers and menus; top-right by default | Like the stage's | Never |
 | `inline.lens` | In the lens block | Like the block's | Never |
+
+`sidebar.panel` shares the side tab column with Tern's tab list, so it shows
+only while the tabs run down the side. A side panel is a column of the
+plugin's own and shows in every layout, with the tabs along the top or down
+the side: the panes give it room, as they do for the Files pane, and the
+left one stands at the window's side of that pane. It keeps its place, scroll
+and focus while tabs and sessions switch. Dragging its inner edge resizes it
+(a double click restores the default width) and Tern remembers the width per
+side. Mounts in the same side share the column's height in the order they
+mounted. The columns fold away, their mounts kept, while the window is too
+narrow to leave the panes 480 px, and the phone shows none: keep a command
+or a widget as the other way in. To hide a side panel, unmount it.
 
 The popover, modal and menu slots give the mount a layer and nothing else: no
 anchor, size, surface, scrim or focus. The `.plugin-mount` lays out full

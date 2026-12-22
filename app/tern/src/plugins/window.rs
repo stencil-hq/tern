@@ -1577,6 +1577,8 @@ fn settle(app: &mut Tern) {
 			.set_plugin_icons(app.plugins.contrib.program_icons.clone());
 	}
 	mounts::sync(app);
+	// A side panel that gained or lost its mounts shows, hides or shares out.
+	crate::view::side::sync(app);
 }
 
 /// Puts sheet `name` (`src`) in place, last in the cascade the first time,

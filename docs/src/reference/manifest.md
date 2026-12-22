@@ -245,7 +245,7 @@ Tern. See
 [Client-side UI bundles](../guides/blocks.md#client-side-ui-bundles). A block
 type mounts the entry its `[[blocks]] ui` names (`main` when absent) in its
 own pane's `pane.body` or `pane.header.actions`, never another pane's. The
-window's slots (`sidebar.panel`, `statusbar.widget`, `statusbar.popover`,
+window's slots (`sidebar.panel`, `side.left`, `side.right`, `statusbar.widget`, `statusbar.popover`,
 `overlay.modal`, `overlay.panel`, `context.menu`) and command lens blocks (`inline.lens`) take
 no pane: the window entry mounts any entry there with
 `tern.ui.mount(id, { ui = "<name>", slot = … })`

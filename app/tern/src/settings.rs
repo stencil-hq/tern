@@ -684,6 +684,11 @@ pub struct Settings {
 	/// [`MIN_TABS_WIDTH`]–[`MAX_TABS_WIDTH`]). `None` uses the layout's
 	/// default (`236` for vertical tabs, `212` for Rail).
 	pub tabs_width:              Option<u16>,
+	/// Width of the plugins' panel at the stage's left edge, once its edge
+	/// was dragged (px, [`MIN_SIDE_WIDTH`]–[`MAX_SIDE_WIDTH`]): `view::side`.
+	pub side_left_width:         Option<u16>,
+	/// The same for the panel at the stage's right edge.
+	pub side_right_width:        Option<u16>,
 	/// A wheel or trackpad scroll over the side tabs selects the next or
 	/// previous tab instead of scrolling them (Settings › Appearance ›
 	/// Scroll over side tabs to switch tabs): `view::vtabs`.
@@ -1194,6 +1199,16 @@ pub const MIN_TABS_WIDTH: u16 = 212;
 /// The widest side tab column (CSS px at the frame's zoom; the view also
 /// keeps it within 45% of the window).
 pub const MAX_TABS_WIDTH: u16 = 560;
+
+/// A plugin side panel's default width (px).
+pub const DEFAULT_SIDE_WIDTH: u16 = 280;
+
+/// The narrowest plugin side panel (px).
+pub const MIN_SIDE_WIDTH: u16 = 200;
+
+/// The widest plugin side panel (px; the view also keeps it within 40% of
+/// the window).
+pub const MAX_SIDE_WIDTH: u16 = 640;
 
 /// The Files pane's default width (px).
 pub const DEFAULT_TREE_WIDTH: u16 = 256;
@@ -1759,6 +1774,9 @@ impl Settings {
 		settings.tabs_width = settings
 			.tabs_width
 			.map(|px| px.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH));
+		for width in [&mut settings.side_left_width, &mut settings.side_right_width] {
+			*width = width.map(|px| px.clamp(MIN_SIDE_WIDTH, MAX_SIDE_WIDTH));
+		}
 		settings.frames_queued = settings.frames_queued.clamp(1, MAX_FRAMES_QUEUED);
 		settings.scroll_speed = settings
 			.scroll_speed

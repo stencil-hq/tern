@@ -1347,9 +1347,11 @@ fn edge_bar(doc: &mut Document, ev: &mut Event) {
 /// the session keeps its size (while it has one), an open overview lays out
 /// for it ([`super::peek::stage_resized`]), the pile of parked panes
 /// follows ([`super::park::stage_resized`]), the settings window takes
-/// or gives up its column of pages ([`super::prefs::stage_resized`]) and
-/// the Files pane pushes the stage or floats over it as the window's width
-/// asks ([`super::files::stage_resized`]).
+/// or gives up its column of pages ([`super::prefs::stage_resized`]), the
+/// plugins' side panels take their place against it
+/// ([`super::side::stage_resized`]) and the Files pane pushes the stage or
+/// floats over it as the window's width asks
+/// ([`super::files::stage_resized`]).
 fn resized(app: &mut Tern, size: stencil_ui::gfx::Size) {
 	if size.w > 0.0 && size.h > 0.0 {
 		app.session.stage_size = size;
@@ -1357,6 +1359,7 @@ fn resized(app: &mut Tern, size: stencil_ui::gfx::Size) {
 	super::peek::stage_resized(app, size);
 	super::park::stage_resized(app, size);
 	super::prefs::stage_resized(app);
+	super::side::stage_resized(app);
 	super::files::stage_resized(app);
 }
 
@@ -2022,6 +2025,12 @@ pub(super) fn lag(app: &mut Tern) {
 pub(super) fn slides(app: &Tern) -> bool {
 	app.session.settings.tab_slide
 		&& super::shell::layout(app) == Some(crate::settings::Layout::Tiles)
+}
+
+/// Whether a tab switch is sliding on the carousel now: the stage wears
+/// that slide's clip ([`start_slide`]).
+pub(super) fn sliding(app: &Tern) -> bool {
+	app.stage.motion.as_ref().is_some_and(|m| m.slide.is_some())
 }
 
 /// The next tab switch steps `step` through the tabs (⇧⌘] / ⇧⌘[, the tab

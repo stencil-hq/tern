@@ -1101,7 +1101,8 @@ fn sync_view(app: &mut Tern) {
 /// shows.
 fn sync_width(app: &mut Tern, open: bool) {
 	let width = clamp_width(app, app.session.settings.file_tree.width);
-	let panel = app.ui.viewport.w;
+	// What the plugins' side panels leave the pane and the stage.
+	let panel = app.ui.viewport.w - super::side::rooms(app);
 	let over = open && panel - f32::from(width) < NARROW;
 	let want = (if open && !over { width } else { 0 }, over);
 	let root = app.tree.root;
@@ -1150,13 +1151,16 @@ fn sync_width(app: &mut Tern, open: bool) {
 /// runs on to the window's foot, the widget bar starts where the stage does,
 /// and tiles' tabs and the session button's hairline before them stand no
 /// further left than the cards (the tab bar's `.tb-lead`, files.css).
+///
+/// The plugins' left side panel stands at the window's side of the pane
+/// ([`super::side`]): the stage and the bars give up its room with the
+/// pane's.
 fn make_room(app: &mut Tern, (room, over): (u16, bool)) {
 	let stage = app.stage.root();
-	app.ui.style(stage).set(P::MarginLeft, f32::from(room));
+	let room = f32::from(room) + super::side::room(app, super::side::Side::Left);
+	app.ui.style(stage).set(P::MarginLeft, room);
 	for bar in [super::widgets::bar(app), super::tabbar::lead(app)] {
-		app.ui
-			.style(bar)
-			.var("--ft-room", Length::Px(f32::from(room)));
+		app.ui.style(bar).var("--ft-room", Length::Px(room));
 	}
 	let html = app.ui.root();
 	app.ui.toggle_class(html, "ft-over", over);
@@ -1264,6 +1268,13 @@ pub fn stage_resized(app: &mut Tern) {
 		let open = shows(app);
 		sync_width(app, open);
 	}
+}
+
+/// The plugins' left side panel took its room or gave it back
+/// ([`super::side`]): the stage's margin and the bars' edges follow at once,
+/// the pane as it stands.
+pub fn rooms_changed(app: &mut Tern) {
+	make_room(app, app.tree.width.unwrap_or_default());
 }
 
 /// The room the pane takes beside the stage (px): its width while shown,

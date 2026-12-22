@@ -581,6 +581,97 @@ mod tests {
 		assert!(app.ui.attr(node, "hidden").is_none(), "and never hides it");
 	}
 
+	/// Lays the window out `w` wide and lets the stage settle beside what
+	/// took room from it.
+	fn lay_out(app: &mut Tern, w: f32) {
+		app.ui.set_viewport(w, 800.0, 1.0);
+		for _ in 0..3 {
+			app.ui.update(0.0);
+			crate::view::stage::fit(app);
+		}
+		app.ui.update(0.0);
+	}
+
+	/// The window's side panel `side` and the stage, in window px.
+	fn beside(app: &mut Tern, side: &str) -> (stencil_ui::gfx::Rect, stencil_ui::gfx::Rect) {
+		let column = app
+			.ui
+			.query_all(&format!(".tn-side[data-side={side}]"))
+			.expect("parses")[0];
+		let stage = app.stage.root();
+		(app.ui.rect(column).raw(), app.ui.rect(stage).raw())
+	}
+
+	#[test]
+	fn a_side_mount_takes_room_beside_the_stage_and_outlives_tab_switches() {
+		let (mut app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("panel", { slot = "side.left", model = { label = "One" } })
+			tern.bind("cmd+1", function()
+				tern.ui.mount("other", { slot = "side.right", model = { label = "Two" } })
+			end)
+			tern.bind("cmd+2", function() tern.ui.unmount("panel") end)"#,
+		);
+		let (panes, tabs) = (app.session.panes.len(), app.session.tabs.len());
+		lay_out(&mut app, 1400.0);
+		let node = panel(&app).expect("mounted");
+		assert!(
+			!app
+				.ui
+				.inclusive_ancestors(node)
+				.any(|n| app.ui.has_class(n, "tn-pane") || app.ui.has_class(n, "tn-stage")),
+			"no pane, nor the stage, owns it"
+		);
+		assert_eq!((app.session.panes.len(), app.session.tabs.len()), (panes, tabs));
+		let (left, stage) = beside(&mut app, "left");
+		assert!(left.w >= 200.0, "the column shows: {left:?}");
+		assert!((left.x + left.w - stage.x).abs() < 0.5, "the stage starts where it ends: {stage:?}");
+		let alone = stage;
+
+		app.session.new_tab();
+		app.render();
+		app.session.select_tab(0);
+		app.render();
+		lay_out(&mut app, 1400.0);
+		assert_eq!(panel(&app), Some(node), "a tab switch keeps the node");
+		assert_eq!(beside(&mut app, "left"), (left, alone), "and its place, and the stage's");
+
+		assert!(run_action(&mut app, "plugin.side.bind.0"));
+		lay_out(&mut app, 1400.0);
+		let (right, stage) = beside(&mut app, "right");
+		assert!(
+			(stage.x + stage.w - right.x).abs() < 0.5,
+			"the stage ends where the right one starts"
+		);
+		assert!((stage.x - alone.x).abs() < 0.5 && stage.w < alone.w, "giving up its right only");
+
+		assert!(run_action(&mut app, "plugin.side.bind.1"));
+		lay_out(&mut app, 1400.0);
+		let (gone, stage) = beside(&mut app, "left");
+		assert!(gone.w < 0.5, "an empty column goes: {gone:?}");
+		assert!((stage.x + left.w - alone.x).abs() < 0.5, "and the stage takes its room back");
+	}
+
+	#[test]
+	fn side_panels_fold_with_their_mounts_alive_while_the_window_is_narrow() {
+		let (mut app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("panel", { slot = "side.left", model = { label = "One" } })
+			tern.ui.mount("other", { slot = "side.right", model = { label = "Two" } })"#,
+		);
+		lay_out(&mut app, 1400.0);
+		let node = panel(&app).expect("mounted");
+		let (left, wide) = beside(&mut app, "left");
+		assert!(left.w >= 200.0);
+		lay_out(&mut app, 700.0);
+		let (folded, stage) = beside(&mut app, "left");
+		assert!(folded.w < 0.5, "no room for 480 px of panes beside both: {folded:?}");
+		assert!(stage.w > 600.0, "the stage has the window: {stage:?}");
+		assert_eq!(panel(&app), Some(node), "the mount is kept");
+		lay_out(&mut app, 1400.0);
+		assert_eq!(beside(&mut app, "left"), (left, wide), "and shows again as the window widens");
+	}
+
 	#[test]
 	fn an_update_patches_the_mount_and_unmount_or_reload_retires_it() {
 		let (mut app, _dir) = window(

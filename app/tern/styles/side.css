@@ -1,0 +1,107 @@
+/* Side panels (src/view/side.rs): the plugins' columns at the stage's left and right edges (the side.left and side.right
+   mounts). The stage gives up each column's width as an inline margin, as it does for the Files pane, and the columns
+   stand in the panel beside it: Rust hands them the stage's box (--side-top, --side-bottom, and --side-edge, its edge
+   without that margin), so they keep the stage's top and bottom under every layout's bars. */
+
+@layer defaults;
+
+@scope (.tn-side) {
+	:scope {
+		container-type: inline-size;
+		container-name: side;
+		position: absolute;
+		z-index: 31;
+		top: var(--side-top, 0px);
+		bottom: var(--side-bottom, 0px);
+		width: var(--side-w, 280px);
+		display: none;
+		flex-direction: column;
+		min-height: 0;
+		background: var(--bg-3);
+		color: var(--t2);
+		/* shown while it holds a mount, unless the window is too narrow for it (.fold) */
+		&:has(> .plugin-mount):not(.fold) {
+			display: flex;
+		}
+		&[data-side='left'] {
+			left: var(--side-edge, 0px);
+			box-shadow: inset -1px 0 0 var(--l2);
+		}
+		&[data-side='right'] {
+			right: var(--side-edge, 0px);
+			box-shadow: inset 1px 0 0 var(--l2);
+		}
+	}
+	/* the mounts share the column's height, a hairline between them; their content follows the font size (view/zoom.rs)
+	   while the column's width and its grip stay window px, as the Files pane's do */
+	:scope > .plugin-mount:not([hidden]),
+	:scope > .plugin-mount > .plugin-ui {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 0;
+		min-width: 0;
+		min-height: 0;
+	}
+	:scope > .plugin-mount {
+		overflow: hidden;
+		zoom: var(--tn-zoom, 1);
+	}
+	:scope > .plugin-mount ~ .plugin-mount {
+		box-shadow: inset 0 1px 0 var(--l1);
+	}
+	.tn-side {
+		html.tn-themed &,
+		html.glass & {
+			background: var(--fill-1);
+		}
+		/* islands and tiles, where every pane is a card: no card of its own. The column lies on the window's glass beside
+		   the cards, from their top to their foot (--tn-card-in, their inset), as the Files pane does */
+		html.dense-islands &,
+		html.lay-tiles & {
+			top: calc(var(--side-top, 0px) + var(--tn-card-in));
+			bottom: calc(var(--side-bottom, 0px) + var(--tn-card-in));
+			background: none;
+			box-shadow: none;
+		}
+		/* with the widget bar along the window's foot, the column runs down to that foot and the bar spans the stage
+		   (#widgetbar below), as beside the Files pane */
+		html.tn-widgets:is(.dense-islands, .lay-tiles):not(.lay-dock) & {
+			bottom: calc(
+				var(--side-bottom, 0px) + var(--tn-card-in) - 26px * var(--tn-zoom, 1) -
+					var(--tn-wg-lift) - var(--tn-inset)
+			);
+		}
+	}
+	/* the inner edge resizes the column */
+	.tn-side-grip {
+		position: absolute;
+		z-index: 6;
+		top: 0;
+		bottom: 0;
+		width: 7px;
+		cursor: col-resize;
+		transition: background 0.15s var(--ease);
+		[data-side='left'] > & {
+			right: -4px;
+		}
+		[data-side='right'] > & {
+			left: -4px;
+		}
+		&:hover,
+		&.dragging {
+			transition: background 0s;
+			background: linear-gradient(
+				90deg,
+				transparent 3px,
+				var(--accent-ring) 3px 4px,
+				transparent 4px
+			);
+		}
+	}
+}
+
+/* The widget bar ends where the stage does beside the right column, as it starts there beside the left one and the
+   Files pane (--ft-room, files-layout.css). */
+:root.tn-widgets:is(.dense-islands, .lay-tiles):not(.lay-dock) #widgetbar {
+	margin-right: calc(var(--side-room-r, 0px) / var(--tn-zoom, 1));
+}
