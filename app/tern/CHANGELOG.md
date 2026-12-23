@@ -89,6 +89,7 @@ versions (`src/changelog.rs`).
 - Git blocks kept a branch's old upstream after you set or removed it in a terminal, until a commit or another branch moved
 - Output of git commands could show escaped file names, link to the wrong file or take ` -> ` in a file name for a rename
 - `eza` listings with a short option that takes a value, such as `eza -l -s=age`, showed wrong dates or plain output
+- Wildcard `ls` listings could link to the wrong file; Tern now leaves ambiguous listings in the terminal instead of guessing
 - A link like `#401` in a GitHub block said GitHub did not answer when the number is a pull request; it now opens it
 - Copy, Select All and Use Selection for Find did nothing in the right-click menu of a Files block's preview
 - Rendered Markdown left change marks, the caret and the selection behind when an image loading above them moved the text

@@ -158,6 +158,7 @@ fn mode(cmd: &Command<'_>) -> Option<Mode> {
 		cwd:     cmd.cwd,
 		line:    cmd.line,
 		expands: cmd.expands,
+		globs:   cmd.globs.clone(),
 	};
 	let declined: &[&str] = match tool {
 		Tool::Rg => &[

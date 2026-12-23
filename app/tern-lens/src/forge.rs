@@ -691,6 +691,7 @@ mod tests {
 			cwd: Some(Path::new("/tmp")),
 			line,
 			expands: false,
+			globs: Vec::new(),
 		}
 	}
 

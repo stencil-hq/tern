@@ -245,6 +245,7 @@ fn nested<'a>(cmd: &Command<'a>, rest: &[String]) -> Command<'a> {
 		cwd:     cmd.cwd,
 		line:    cmd.line,
 		expands: cmd.expands,
+		globs:   cmd.globs.clone(),
 	}
 }
 

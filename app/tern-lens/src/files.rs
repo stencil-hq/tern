@@ -234,31 +234,36 @@ fn value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 	})
 }
 
-/// Non-option arguments; short options among `valued` take the next word
-/// (or the rest of their bundle) as their value, long ones among `longs` the
-/// next word unless written `--name=value`.
-fn positional<'a>(args: &'a [String], valued: &str, longs: &[&str]) -> Vec<&'a str> {
+/// Non-option arguments and whether `-d`/`--directory` lists the operands
+/// themselves. Skip option values before looking for either.
+fn ls_operands<'a>(args: &'a [String], valued: &str, longs: &[&str]) -> (Vec<&'a str>, bool) {
 	let mut out = Vec::new();
+	let mut directory = false;
 	let mut words = args.iter();
 	while let Some(a) = words.next() {
 		if a == "--" {
 			out.extend(words.by_ref().map(String::as_str));
+			break;
+		} else if a == "--directory" {
+			directory = true;
 		} else if a.strip_prefix("--").is_some_and(|l| longs.contains(&l)) {
 			words.next();
 		} else if let Some(short) = a
 			.strip_prefix('-')
 			.filter(|s| !s.is_empty() && !s.starts_with('-'))
 		{
-			if let Some(at) = short.find(|c| valued.contains(c))
-				&& at + 1 == short.len()
-			{
-				words.next();
-			}
+			let flags = short.find(|c| valued.contains(c)).map_or(short, |at| {
+				if at + 1 == short.len() {
+					words.next();
+				}
+				&short[..at]
+			});
+			directory |= flags.contains('d');
 		} else if !a.starts_with("--") {
 			out.push(a);
 		}
 	}
-	out
+	(out, directory)
 }
 
 /// What a listed path is.
@@ -867,8 +872,8 @@ fn ls_view(lines: &[OutputLine], status: Option<i32>, ctx: &Ctx) -> Option<Node>
 		sections.remove(0);
 	}
 	// Options whose value is the next word, not a listed path.
-	let args = match ctx.program.as_str() {
-		"eza" | "exa" => positional(a, "LsItwX", &[
+	let (args, directory) = match ctx.program.as_str() {
+		"eza" | "exa" => ls_operands(a, "LsItwX", &[
 			"sort",
 			"time",
 			"time-style",
@@ -877,7 +882,7 @@ fn ls_view(lines: &[OutputLine], status: Option<i32>, ctx: &Ctx) -> Option<Node>
 			"width",
 			"color-scale-mode",
 		]),
-		"lsd" => positional(a, "I", &[
+		"lsd" => ls_operands(a, "I", &[
 			"color",
 			"icon",
 			"icon-theme",
@@ -897,7 +902,7 @@ fn ls_view(lines: &[OutputLine], status: Option<i32>, ctx: &Ctx) -> Option<Node>
 		_ => {
 			// BSD `-D FORMAT` (GNU's `-D` takes no value).
 			let bsd_d = long::short_value(a, 'D').is_some_and(|f| f.contains('%'));
-			positional(a, if bsd_d { "IwTD" } else { "IwT" }, &[
+			ls_operands(a, if bsd_d { "IwTD" } else { "IwT" }, &[
 				"block-size",
 				"format",
 				"hide",
@@ -913,12 +918,30 @@ fn ls_view(lines: &[OutputLine], status: Option<i32>, ctx: &Ctx) -> Option<Node>
 		},
 	};
 	let single = sections.len() == 1 && args.len() == 1;
+	let glob = args.iter().any(|arg| ctx.globs.iter().any(|g| g == arg));
 	let mut body: Vec<Node> = Vec::new();
 	let titled = sections.len() > 1;
 	for (dir, rows) in &sections {
 		let mut entries = ls_entries(rows, ctx)?;
 		let base = match dir {
 			Some(d) => Some(*d),
+			None if glob => {
+				// An unheaded section before a directory header lists direct
+				// operands, as does -d. Without either, a printed path with a
+				// directory component distinguishes operands from bare children.
+				// A pattern match alone cannot: `ls *.pdf` could list a.pdf
+				// inside the sole matching directory reports.pdf/.
+				if !titled
+					&& !directory
+					&& !entries.is_empty()
+					&& !entries
+						.iter()
+						.any(|e| e.name.trim_end_matches('/').contains('/'))
+				{
+					return None;
+				}
+				None
+			},
 			None if single && !(entries.len() == 1 && entries[0].name == args[0]) => Some(args[0]),
 			None => None,
 		};
@@ -2772,6 +2795,56 @@ mod tests {
 		let last = &rows.last().expect("last file")["cells"]["name"]["text"][0];
 		assert_eq!(last["t"], "session-0511.log");
 		assert_eq!(last["href"], "file:///tmp/lensdemo/logs/session-0511.log");
+	}
+
+	#[test]
+	fn glob_listings_link_printed_paths_without_prefixing_the_pattern() {
+		for (command, output, expected) in [
+			("ls", "a.pdf\n", "a.pdf"),
+			("ls data[", "child.pdf\n", "data%5B/child.pdf"),
+			("ls notes/?.pdf", "notes/a.pdf\n", "notes/a.pdf"),
+			("ls -d [ab].pdf", "a.pdf\nb.pdf\n", "a.pdf"),
+			("ls -d docs*", "docs-one\n", "docs-one"),
+			("ls 'report[final]'/*.pdf", "report[final]/a.pdf\n", "report%5Bfinal%5D/a.pdf"),
+			(r"ls ./report\[final\]*.pdf", "./report[final]-1.pdf\n", "report%5Bfinal%5D-1.pdf"),
+			("ls 'docs*'", "a.pdf\n", "docs%2A/a.pdf"),
+			(r"ls docs\*", "a.pdf\n", "docs%2A/a.pdf"),
+		] {
+			let node = run(command, output).expect(command);
+			let first = &find(&node, "text")[0]["p"]["spans"][0];
+			assert_eq!(first["href"], format!("file:///tmp/lensdemo/{expected}"), "{command}");
+		}
+		let node =
+			run("ls -l notes/*.pdf", "-rw-r--r--  1 sam staff  940 Dec 22 19:41 notes/a.pdf\n")
+				.expect("long listing");
+		assert_eq!(
+			find(&node, "table")[0]["p"]["rows"][0]["cells"]["name"]["text"][0]["href"],
+			"file:///tmp/lensdemo/notes/a.pdf"
+		);
+	}
+
+	#[test]
+	fn glob_listings_use_directory_headers_when_present() {
+		let node = run("ls *.pdf", "a.pdf\n\nreports.pdf:\nchild.pdf\n").expect("listing");
+		let names = find(&node, "text");
+		assert_eq!(names[0]["p"]["spans"][0]["href"], "file:///tmp/lensdemo/a.pdf");
+		assert_eq!(names[1]["p"]["spans"][0]["href"], "file:///tmp/lensdemo/reports.pdf/child.pdf");
+	}
+
+	#[test]
+	fn ambiguous_glob_listings_keep_the_terminal_output() {
+		// reports.pdf/ could be the sole expansion, and its children can
+		// themselves match the glob, with no indication of their parent.
+		for (command, output) in [
+			("ls *.pdf", "a.pdf\n"),
+			("ls *.pdf", "a.pdf\nb.pdf\n"),
+			("ls docs*", "child.pdf\n"),
+			("ls -p *.pdf", "a.pdf/\n"),
+			("ls -I -d *.pdf", "a.pdf\n"),
+			("ls -I-d *.pdf", "a.pdf\n"),
+		] {
+			assert!(run(command, output).is_none(), "{command}: {output:?}");
+		}
 	}
 
 	#[test]
