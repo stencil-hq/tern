@@ -2078,6 +2078,46 @@ fn a_word_whose_letters_join_draws_alike_however_it_is_split() {
 }
 
 #[test]
+fn osc_66_draws_across_the_reserved_rows_and_aligns_fractional_text() {
+	let mut strip = Strip::new(2.0).expect("GPU");
+	let mut draw = |text: &str| {
+		strip.feed(&format!("\x1bc\x1b[?25l{text}"));
+		strip.grid.draw(&mut strip.doc, &mut strip.term);
+		strip.doc.update(0.0);
+		let (gpu, renderer) = &mut strip.gfx;
+		strip.doc.scene(gpu, renderer);
+		let (scene, fonts) = strip.doc.last_frame();
+		let image = renderer.render_to_image(gpu, scene, fonts, 228, 120, 2.0, Rgba::BLACK);
+		let mut bounds = (228, 120, 0, 0);
+		for y in 20..100 {
+			for x in 20..208 {
+				if image.pixel(x, y).0[1] > 160 {
+					bounds.0 = bounds.0.min(x);
+					bounds.1 = bounds.1.min(y);
+					bounds.2 = bounds.2.max(x);
+					bounds.3 = bounds.3.max(y);
+				}
+			}
+		}
+		assert!(bounds.0 < bounds.2 && bounds.1 < bounds.3, "{text:?}: {bounds:?}");
+		bounds
+	};
+	let plain = draw("Big");
+	for text in ["\x1b]66;s=2;Big\x07", "\x1b]66;s=2:w=3;Big\x07"] {
+		let big = draw(text);
+		assert!(big.3 > 60 && big.3 - big.1 > (plain.3 - plain.1) * 3 / 2, "{big:?}");
+		assert!(big.2 - big.0 > (plain.2 - plain.0) * 3 / 2, "{big:?}");
+	}
+	let top = draw("\x1b]66;s=2:n=1:d=2;A\x07");
+	let middle = draw("\x1b]66;s=2:n=1:d=2:v=2:h=2;A\x07");
+	let bottom = draw("\x1b]66;s=2:n=1:d=2:v=1:h=1;A\x07");
+	assert!(top.0 < middle.0 && middle.0 < bottom.0);
+	assert!(top.3 < 60 && bottom.1 >= 60);
+	assert_eq!(middle.1 - top.1, 20);
+	assert_eq!(bottom.1 - middle.1, 20);
+}
+
+#[test]
 fn letters_a_program_gives_two_columns_each_stay_apart() {
 	let Some(mut strip) = Strip::new(2.0) else {
 		return;

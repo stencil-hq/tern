@@ -77,6 +77,7 @@ versions (`src/changelog.rs`).
 - Files pane: confirming a delete after the pane moved to another host deleted the files at those paths on the new host
 - Parts of the window could stay blank or garbled after the computer or its display woke from sleep
 - Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it
+- Terminal headings using kitty’s text sizing protocol appeared at normal size with gaps between letters
 - Tern could crash when filtering Processes hid the selected process in a scrolled list
 - A program's style sheet could make Tern read local files, or run out of memory on an endless one
 - The lower part of a full-screen program could stay blank after its window shrank and grew back in the background, as tiling window managers do
