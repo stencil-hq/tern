@@ -59,6 +59,7 @@ versions (`src/changelog.rs`).
 - Code spans in commit messages show as chips and copy with their backticks
 - Turkish: more of the interface is translated, including the disassembler, explorer and widgets
 - Font pickers on Windows and Linux list fonts by their names in Tern's language first, and find them by English name too
+- `tern remote doctor` on Linux says when a firewall rejects UDP to the host, with the ICMP type and code and the address that sent it
 
 #### macOS
 

@@ -19470,6 +19470,12 @@ vi = "{instead}, hoặc cho phép UDP {port} đi qua đến nó"
 zh-Hans = "{instead}，或放行发往该主机 UDP {port} 端口的流量"
 zh-Hant = "{instead}，或放行發往該主機 UDP {port} 埠的流量"
 
+[daemon.remote_doctor.udp_prohibited]
+en = "UDP {port} to {addr}: {from} rejects it as administratively prohibited ({icmp})"
+
+[daemon.remote_doctor.let_udp_through_firewall]
+en = "{instead}, or let UDP {port} from this machine's address through the firewall at {from}"
+
 [daemon.remote_doctor.udp]
 en = "UDP {port} to {addr}: {why}"
 ar = "UDP على المنفذ {port} إلى {addr}: {why}"

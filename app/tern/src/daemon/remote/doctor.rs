@@ -5,12 +5,13 @@
 //! - `tern remote doctor [user@]HOST` (the client): the host spec and its
 //!   address; the keys this machine would offer (the agent, each key's
 //!   algorithm and fingerprint, unsupported and skipped ones flagged); UDP to
-//!   the host's port; the relay (through the proxy the environment names) and
-//!   whether the host is linked to it; the host key against `known_hosts`; then
-//!   a real authentication ([`client::probe`](super::client::probe)), which
-//!   names the stage the host refused at and the keys offered. A host whose key
-//!   is not pinned yet gets no hello (it would learn the offered keys): pin it
-//!   first, as on first contact.
+//!   the host's port (on Linux, with the ICMP error of a firewall that rejects
+//!   it); the relay (through the proxy the environment names) and whether the
+//!   host is linked to it; the host key against `known_hosts`; then a real
+//!   authentication ([`client::probe`](super::client::probe)), which names the
+//!   stage the host refused at and the keys offered. A host whose key is not
+//!   pinned yet gets no hello (it would learn the offered keys): pin it first,
+//!   as on first contact.
 //! - `tern remote doctor --host` (on the host; as root for the system service's
 //!   files): the policy the service reads, one key's way through it and
 //!   `authorized_keys` (`--key SHA256:… --user NAME`), the host key and
@@ -42,6 +43,9 @@ use stencil_net::{
 };
 
 use super::{ConnectError, DenialStage, HostSpec, Options, client, profile, spec};
+
+#[cfg(target_os = "linux")]
+mod icmp;
 
 /// How long UDP gets to answer.
 const UDP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -247,7 +251,10 @@ fn client_main(target: &str, punch: bool) -> ExitCode {
 						.map(|id| id.fingerprint()),
 				)
 				.collect();
-			let answer = runtime.block_on(udp(addr, trusted));
+			let answer = udp(addr, trusted);
+			#[cfg(target_os = "linux")]
+			let answer = icmp::or_rejected(answer, icmp::prohibited(addr));
+			let answer = runtime.block_on(answer);
 			let id = known_id(&known, &spec, answer.as_ref().ok().map(String::as_str));
 			report.add(udp_check(&spec, addr, network, &answer, id.as_deref()));
 			answer.ok()
@@ -459,24 +466,43 @@ fn no_keys(network: Option<Network>) -> Check {
 	}
 }
 
+/// Why the host's UDP port gave no key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UdpFailure {
+	/// Nothing came back within [`UDP_TIMEOUT`].
+	Timeout,
+	/// Nothing but an ICMP error saying policy forbids the traffic.
+	#[cfg(target_os = "linux")]
+	Prohibited(icmp::Icmp),
+	/// Anything else, in words.
+	Other(String),
+}
+
+impl UdpFailure {
+	/// `error`, in its own words.
+	fn other(error: impl fmt::Display) -> Self {
+		Self::Other(error.to_string())
+	}
+}
+
 /// Asks `addr` for a QUIC handshake: the key it presents (its fingerprint)
 /// proves UDP gets there and back. Nothing past the TLS handshake is sent;
 /// a key in `trusted` (pinned, or vouched for) completes it, so the
 /// connection closes as any other does, and any other key aborts it.
-async fn udp(addr: SocketAddr, trusted: Vec<String>) -> Result<String, String> {
+async fn udp(addr: SocketAddr, trusted: Vec<String>) -> Result<String, UdpFailure> {
 	let local = if addr.is_ipv6() {
 		SocketAddr::from(([0u16; 8], 0))
 	} else {
 		SocketAddr::from(([0u8; 4], 0))
 	};
-	let endpoint = noq::Endpoint::client(local).map_err(|e| e.to_string())?;
+	let endpoint = noq::Endpoint::client(local).map_err(UdpFailure::other)?;
 	let seen = Arc::new(Mutex::new(None));
 	let config =
 		tls::client_config(trusted.clone(), Arc::clone(&seen), &profile::tls(UDP_TIMEOUT, true))
-			.map_err(|e| e.to_string())?;
+			.map_err(UdpFailure::other)?;
 	let connecting = endpoint
 		.connect_with(config, addr, "tern")
-		.map_err(|e| e.to_string())?;
+		.map_err(UdpFailure::other)?;
 	let outcome = tokio::time::timeout(UDP_TIMEOUT, connecting).await;
 	if let Ok(Ok(conn)) = &outcome {
 		conn.close(0u32.into(), b"doctor");
@@ -490,10 +516,10 @@ async fn udp(addr: SocketAddr, trusted: Vec<String>) -> Result<String, String> {
 			Ok(alias.fingerprint())
 		},
 		(Some(presented), _) => Ok(presented.fingerprint),
-		(None, Err(_)) => Err(String::from("timeout")),
-		(None, Ok(Err(error))) => Err(error.to_string()),
+		(None, Err(_)) => Err(UdpFailure::Timeout),
+		(None, Ok(Err(error))) => Err(UdpFailure::other(error)),
 		(None, Ok(Ok(_))) => {
-			Err(stencil_i18n::tr!("daemon.remote_doctor.host_presented_no_key",).into_owned())
+			Err(UdpFailure::other(stencil_i18n::tr!("daemon.remote_doctor.host_presented_no_key",)))
 		},
 	}
 }
@@ -504,7 +530,7 @@ fn udp_check(
 	spec: &HostSpec,
 	addr: SocketAddr,
 	network: Option<Network>,
-	answer: &Result<String, String>,
+	answer: &Result<String, UdpFailure>,
 	id: Option<&str>,
 ) -> Check {
 	let port = addr.port();
@@ -527,7 +553,24 @@ fn udp_check(
 				port = stencil_i18n::Arg::display(&port),
 			),
 		),
-		Err(why) if why == "timeout" && network == Some(Network::Mesh) => Check::fail(
+		#[cfg(target_os = "linux")]
+		Err(UdpFailure::Prohibited(icmp)) => Check::fail(
+			"udp",
+			stencil_i18n::tr!(
+				"daemon.remote_doctor.udp_prohibited",
+				port = stencil_i18n::Arg::display(&port),
+				addr = stencil_i18n::Arg::display(&addr),
+				from = stencil_i18n::Arg::display(&icmp.from),
+				icmp = stencil_i18n::Arg::display(&icmp),
+			),
+		)
+		.fix(stencil_i18n::tr!(
+			"daemon.remote_doctor.let_udp_through_firewall",
+			instead = stencil_i18n::Arg::display(&instead),
+			port = stencil_i18n::Arg::display(&port),
+			from = stencil_i18n::Arg::display(&icmp.from),
+		)),
+		Err(UdpFailure::Timeout) if network == Some(Network::Mesh) => Check::fail(
 			"udp",
 			stencil_i18n::tr!(
 				"daemon.remote_doctor.no_answer_udp_cloudflare_mesh_s",
@@ -541,7 +584,7 @@ fn udp_check(
 			instead = stencil_i18n::Arg::display(&instead),
 			port = stencil_i18n::Arg::display(&port),
 		)),
-		Err(why) if why == "timeout" => Check::fail(
+		Err(UdpFailure::Timeout) => Check::fail(
 			"udp",
 			stencil_i18n::tr!(
 				"daemon.remote_doctor.no_answer_udp_s_firewall_nat",
@@ -555,7 +598,7 @@ fn udp_check(
 			instead = stencil_i18n::Arg::display(&instead),
 			port = stencil_i18n::Arg::display(&port),
 		)),
-		Err(why) => Check::fail(
+		Err(UdpFailure::Other(why)) => Check::fail(
 			"udp",
 			stencil_i18n::tr!(
 				"daemon.remote_doctor.udp",
@@ -2280,12 +2323,36 @@ mod tests {
 		let spec: HostSpec = "me@arca".parse().expect("spec");
 		let addr = SocketAddr::from(([10, 0, 0, 5], DEFAULT_PORT));
 		let id = "a".repeat(64);
-		let check = udp_check(&spec, addr, None, &Err(String::from("timeout")), Some(&id));
+		let check = udp_check(&spec, addr, None, &Err(UdpFailure::Timeout), Some(&id));
 		assert_eq!(check.status, Status::Fail);
 		assert!(
 			check.detail.contains("no answer over UDP 8376") && check.detail.contains("firewall/NAT")
 		);
 		let fix = check.fix.expect("a fix");
 		assert!(fix.contains(&format!("tern remote doctor me@{id}")), "{fix}");
+	}
+
+	/// Over any network: the ICMP error says more than what usually keeps
+	/// UDP out of a Mesh host.
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn a_rejected_udp_port_names_the_icmp_error_and_who_sent_it() {
+		let spec: HostSpec = "me@arca".parse().expect("spec");
+		let addr = SocketAddr::from(([10, 0, 0, 5], DEFAULT_PORT));
+		let icmp = icmp::Icmp { from: [10, 0, 0, 1].into(), kind: 3, code: 13 };
+		for network in [None, Some(Network::Mesh)] {
+			let check = udp_check(&spec, addr, network, &Err(UdpFailure::Prohibited(icmp)), None);
+			assert_eq!(check.status, Status::Fail);
+			for part in ["UDP 8376", "10.0.0.5", "10.0.0.1 ", "ICMP type 3, code 13"] {
+				assert!(check.detail.contains(part), "{check}");
+			}
+			assert!(
+				check
+					.fix
+					.as_deref()
+					.is_some_and(|fix| fix.contains("10.0.0.1")),
+				"{check}"
+			);
+		}
 	}
 }
