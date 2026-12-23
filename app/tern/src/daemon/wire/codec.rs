@@ -16,6 +16,9 @@ impl From<&Request> for pb::Request {
 					every:    *every,
 				})
 			},
+			Request::DesktopSession(vars) => {
+				Kind::DesktopSession(request::DesktopSession { vars: vars.clone() })
+			},
 			Request::Spawn(spawn) => Kind::Spawn(pb::Spawn::from(spawn)),
 			Request::RestartPane { id, spawn } => Kind::RestartPane(request::RestartPane {
 				spawn: Some(pb::Spawn::from(spawn)),
@@ -357,6 +360,7 @@ impl TryFrom<pb::Request> for Request {
 				fresh:    m.fresh,
 				every:    m.every,
 			},
+			Kind::DesktopSession(m) => Self::DesktopSession(m.vars),
 			Kind::Spawn(m) => Self::Spawn(m.try_into()?),
 			Kind::RestartPane(m) => Self::RestartPane {
 				id:    m.id,

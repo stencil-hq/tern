@@ -9,7 +9,7 @@
 //! inheriting is not even deterministic. On Unix a program starts from the
 //! basics a login sets for the user's password-database entry ([`basics`],
 //! which remote logins start from too), the user's login shell ([`shell`]) as
-//! `SHELL`, and the session variables in [`KEPT`] (and the app's own,
+//! `SHELL`, and the session variables in [`is_kept`] (and the app's own,
 //! [`App::kept`]) read from this process. On Windows a program starts from
 //! the user's environment as the registry has it when it starts (the
 //! system's and the user's variables, as a new Explorer window would), with
@@ -131,16 +131,12 @@ fn app() -> App {
 /// time zone, the per-user temporary directory, the SSH agent, the macOS
 /// session (`__CF_USER_TEXT_ENCODING`, `COMMAND_MODE`), what shell
 /// integration reads (`ZDOTDIR`, `XDG_DATA_DIRS`, `TERMINFO_DIRS`), the
-/// user's XDG base directories, the desktop session (X11, Wayland, D-Bus,
-/// and the compositor's IPC socket: Hyprland's instance, Sway's, i3's and
-/// niri's, which `hyprctl`, `swaymsg` and the like need) and the HTTP proxy
-/// (`HTTPS_PROXY`, `NO_PROXY`, … in either case, as a service or a desktop
-/// session sets them); the app's own relocations are
-/// [`App::kept`]. `XAUTHORITY` goes with `DISPLAY`: display managers keep
-/// the X server's cookie outside `~/.Xauthority` (SDDM's and GDM's under
-/// `$XDG_RUNTIME_DIR`), so X clients and `ssh -X` would find none.
+/// user's XDG base directories and the HTTP proxy (`HTTPS_PROXY`, `NO_PROXY`,
+/// … in either case, as a service or a desktop session sets them). The
+/// desktop session itself is [`is_desktop_var`], the app's own relocations
+/// [`App::kept`].
 #[cfg(unix)]
-const KEPT: [&str; 32] = [
+const KEPT: [&str; 22] = [
 	"LANG",
 	"TZ",
 	"TMPDIR",
@@ -154,17 +150,7 @@ const KEPT: [&str; 32] = [
 	"XDG_STATE_HOME",
 	"XDG_CACHE_HOME",
 	"TERMINFO_DIRS",
-	"DISPLAY",
-	"XAUTHORITY",
-	"WAYLAND_DISPLAY",
-	"XDG_RUNTIME_DIR",
-	"XDG_CURRENT_DESKTOP",
 	"XDG_CONFIG_DIRS",
-	"DBUS_SESSION_BUS_ADDRESS",
-	"HYPRLAND_INSTANCE_SIGNATURE",
-	"SWAYSOCK",
-	"I3SOCK",
-	"NIRI_SOCKET",
 	"HTTPS_PROXY",
 	"https_proxy",
 	"HTTP_PROXY",
@@ -175,17 +161,51 @@ const KEPT: [&str; 32] = [
 	"no_proxy",
 ];
 
-/// Prefixes of the variable families a program keeps ([`KEPT`]): the
-/// locale categories, the macOS XPC session and the desktop session (KDE's
-/// `KDE_SESSION_VERSION`, which `xdg-open` reads, among them).
+/// Whether `key` identifies the desktop session: X11, Wayland, D-Bus,
+/// the desktop (`xdg-open` reads `KDE_SESSION_VERSION`) and the compositor's
+/// IPC socket (`hyprctl`, `swaymsg` and the like). `XAUTHORITY` goes with
+/// `DISPLAY`: display managers keep the X server's cookie outside
+/// `~/.Xauthority` (SDDM's and GDM's under `$XDG_RUNTIME_DIR`).
 #[cfg(unix)]
-const KEPT_PREFIXES: [&str; 4] = ["LC_", "XPC_", "XDG_SESSION_", "KDE_"];
+fn is_desktop_var(key: &str) -> bool {
+	matches!(
+		key,
+		"DISPLAY"
+			| "XAUTHORITY"
+			| "WAYLAND_DISPLAY"
+			| "XDG_RUNTIME_DIR"
+			| "XDG_CURRENT_DESKTOP"
+			| "DBUS_SESSION_BUS_ADDRESS"
+			| "HYPRLAND_INSTANCE_SIGNATURE"
+			| "SWAYSOCK"
+			| "I3SOCK"
+			| "NIRI_SOCKET"
+	) || key.starts_with("XDG_SESSION_")
+		|| key.starts_with("KDE_")
+}
 
-/// Whether a program keeps `key` from this process's environment: one of
-/// [`KEPT`], of the app's own (`kept`) or of the [`KEPT_PREFIXES`] families.
+/// Just the desktop session a local window can pass to a daemon that
+/// started before its compositor. Empty values leave the daemon's alone.
+#[cfg(unix)]
+pub fn desktop_vars(
+	vars: impl IntoIterator<Item = (String, String)>,
+) -> impl Iterator<Item = (String, String)> {
+	vars.into_iter().filter(|(key, value)| {
+		is_desktop_var(key)
+			&& !key.contains(['=', '\0'])
+			&& !value.is_empty()
+			&& !value.contains('\0')
+	})
+}
+
+/// Whether a program keeps `key` from this process's environment.
 #[cfg(unix)]
 fn is_kept(key: &str, kept: &[&str]) -> bool {
-	KEPT.contains(&key) || kept.contains(&key) || KEPT_PREFIXES.iter().any(|p| key.starts_with(p))
+	KEPT.contains(&key)
+		|| kept.contains(&key)
+		|| key.starts_with("LC_")
+		|| key.starts_with("XPC_")
+		|| is_desktop_var(key)
 }
 
 /// How long the login shell gets to report its `PATH` the first time
@@ -769,8 +789,8 @@ fn block_vars(block: &[u16]) -> Vec<(String, String)> {
 
 /// An interactive login shell's environment: this user's [`basics`] (what
 /// this process was told when the password database has no entry), the
-/// user's login shell ([`shell`]) as `SHELL`, and the [`KEPT`] and
-/// [`App::kept`] variables of this process.
+/// user's login shell ([`shell`]) as `SHELL`, and the variables this
+/// process keeps ([`is_kept`]).
 #[cfg(unix)]
 fn local() -> Vec<(String, String)> {
 	let kept = app().kept;
@@ -1066,6 +1086,26 @@ mod tests {
 		assert!(is_kept("TERN_HOME", &["TERN_HOME"]));
 		assert!(!is_kept("NO_COLOR", &[]));
 		assert!(!is_kept("KDEDIR", &[]));
+	}
+
+	#[test]
+	fn desktop_vars_exclude_other_login_settings_and_unset_values() {
+		let vars = [
+			("WAYLAND_DISPLAY", "wayland-3"),
+			("XDG_SESSION_TYPE", "wayland"),
+			("XAUTHORITY", "/run/user/7/auth"),
+			("HYPRLAND_INSTANCE_SIGNATURE", "instance"),
+			("KDE_SESSION_VERSION", "6"),
+			("DISPLAY", ""),
+			("XDG_RUNTIME_DIR", "/bad\0dir"),
+			("KDE_BAD=key", "value"),
+			("SSH_AUTH_SOCK", "/tmp/agent"),
+			("HTTPS_PROXY", "private"),
+			("PATH", "/bin"),
+			("TOKEN", "secret"),
+		];
+		let pairs = vars.map(|(key, value)| (key.to_owned(), value.to_owned()));
+		assert_eq!(desktop_vars(pairs.iter().cloned()).collect::<Vec<_>>(), pairs[..5]);
 	}
 
 	/// A home holding `files` (name, contents) and the environment a capture

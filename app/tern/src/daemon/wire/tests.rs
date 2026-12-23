@@ -107,6 +107,7 @@ fn every_message_round_trips_through_a_frame() {
 		hello(Some(chain.clone()), ClientKind::Cli, "3"),
 		hello(None, ClientKind::Remote, ""),
 		hello(None, ClientKind::Remote, "ü"),
+		Request::DesktopSession(BTreeMap::from([("DISPLAY".into(), ":1".into())])),
 		Request::Spawn(Spawn {
 			pane:      7,
 			cwd:       String::from("/tmp/ü"),

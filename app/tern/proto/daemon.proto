@@ -276,6 +276,11 @@ message Request {
     // structure. An older daemon skips it and shows the window `window`.
     bool every = 6;
   }
+  // A local Linux window's graphical session for panes it starts or
+  // restarts (level 97). Only desktop session variables are honored.
+  message DesktopSession {
+    map<string, string> vars = 1;
+  }
   // Input for a pane's program.
   message Input {
     uint64 pane = 1;
@@ -1131,6 +1136,8 @@ message Request {
     // Level 96.
     FollowViewers follow_viewers = 94;
     Viewed viewed = 95;
+    // Level 97.
+    DesktopSession desktop_session = 96;
   }
   // 71: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 23, 29, 71;

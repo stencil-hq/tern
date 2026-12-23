@@ -2558,6 +2558,17 @@ impl Daemon {
 					self.tell_viewers();
 				}
 			},
+			Request::DesktopSession(vars) => {
+				#[cfg(unix)]
+				if cfg!(any(target_os = "linux", test))
+					&& let Some(client) = self.clients.get_mut(&from)
+					&& client.conn.kind == ClientKind::Window
+				{
+					client.conn.desktop = Some(stencil_login::env::desktop_vars(vars).collect());
+				}
+				#[cfg(not(unix))]
+				let _ = vars;
+			},
 			Request::Spawn(spawn) => {
 				self.spend(from);
 				self.spawn(from, &spawn, false, 0);
@@ -3627,15 +3638,16 @@ impl Daemon {
 			}
 			return;
 		}
-		let identity = self
-			.clients
-			.get(&from)
-			.map_or_else(|| self.local.clone(), |c| c.conn.identity.clone());
+		let client = self.clients.get(&from);
+		let identity = client.map_or_else(|| self.local.clone(), |c| c.conn.identity.clone());
+		let desktop = client
+			.filter(|c| c.conn.kind == ClientKind::Window)
+			.and_then(|c| c.conn.desktop.clone());
 		let skip = (!restart).then_some(from);
 		let window = current.map_or_else(|| self.window_of(from), |p| p.window.clone());
 		let replacing_block =
 			(restart && current.is_some() && spawn.plugin.is_some()).then(|| window.clone());
-		match self.start_reopened(spawn, identity, window) {
+		match self.start_reopened(spawn, identity, window, desktop.as_deref().unwrap_or_default()) {
 			Ok(()) => self.started(spawn.pane, from, skip, restart_id),
 			Err(error) => {
 				tracing::error!(id = spawn.pane, error = %error, "cannot spawn pane process");
@@ -4104,18 +4116,19 @@ impl Daemon {
 	/// When the block type is unknown here, or the pseudoterminal or the
 	/// program cannot start.
 	fn start(&mut self, spawn: &Spawn, identity: Identity, window: String) -> Result<(), String> {
-		self.start_with(spawn, identity, window, None)
+		self.start_with(spawn, identity, window, None, &[])
 	}
 
-	/// Like [`Self::start`], optionally passing a private one-time
-	/// `TERN_RESUME_FILE` for a restored shell pane to execute at its first
-	/// prompt.
+	/// Like [`Self::start`], with the requesting window's desktop session
+	/// and an optional one-time `TERN_RESUME_FILE` for a restored shell
+	/// pane to execute at its first prompt.
 	fn start_with(
 		&mut self,
 		spawn: &Spawn,
 		identity: Identity,
 		window: String,
 		resume_file: Option<&Path>,
+		desktop: &[(String, String)],
 	) -> Result<(), String> {
 		let _span = tracing::debug_span!("pane_spawn", id = spawn.pane).entered();
 		let instance = self.panes.get(&spawn.pane).map_or(1, |p| p.instance + 1);
@@ -4127,7 +4140,7 @@ impl Daemon {
 			return self.start_block(spawn, launch, identity, window, instance);
 		}
 		let Spawned { term, program, args, cwd } =
-			self.spawn_term(spawn, &identity, &window, resume_file, &[])?;
+			self.spawn_term(spawn, &identity, &window, resume_file, desktop)?;
 		tracing::debug!(
 			id = spawn.pane,
 			program = %program,
@@ -4328,6 +4341,7 @@ struct Spawned {
 const fn request_kind(request: &Request) -> &'static str {
 	match request {
 		Request::Hello { .. } => "hello",
+		Request::DesktopSession(_) => "desktop_session",
 		Request::Spawn(_) => "spawn",
 		Request::RestartPane { .. } => "restart_pane",
 		Request::Input { .. } => "input",

@@ -152,6 +152,7 @@ versions (`src/changelog.rs`).
 #### Linux
 
 - One program killed for running out of memory closed every tab (needs systemd 253 or later)
+- Programs in new or restarted local panes could fail to find the display when Tern started before the desktop
 - Tern could crash while quitting
 - On Wayland, keys could get stuck repeating when typing with an input method such as fcitx5
 - Git marks in Files could stay out of date after edits in collapsed folders, staging or commits outside Tern

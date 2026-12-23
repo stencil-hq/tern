@@ -57,6 +57,9 @@ pub enum Request {
 		/// `window`.
 		every:    bool,
 	},
+	/// A local Linux window's graphical session for panes it starts or
+	/// restarts. Older daemons ignore it and use their own session.
+	DesktopSession(BTreeMap<String, String>),
 	/// Start a program in a new pane.
 	Spawn(Spawn),
 	/// Replace the current program atomically, asleep or awake

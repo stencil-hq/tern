@@ -65,6 +65,8 @@ pub(super) struct Conn {
 	pub(super) identity: Identity,
 	/// What it is (a hello the network service stamped is remote).
 	pub(super) kind:     ClientKind,
+	/// This local window's graphical session, only for panes it starts.
+	pub(super) desktop:  Option<Arc<[(String, String)]>>,
 	/// When it said hello, in milliseconds since the Unix epoch.
 	pub(super) since:    u64,
 	/// The process at the other end, where the system says: a restart ends
@@ -482,6 +484,7 @@ impl Client {
 				version: 0,
 				identity,
 				kind: ClientKind::Window,
+				desktop: None,
 				since: 0,
 				pid,
 				json: false,

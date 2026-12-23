@@ -1248,8 +1248,9 @@ async fn forward(
 			// A browser tab drives no pages (scripts' browser ops never go to
 			// it), runs no control lines, never stops or restarts the daemon
 			// its host runs, has none of that host's windows show anything,
-			// changes no host plugin locale, and gives it no gateway to
-			// push to (the daemon would refuse one from a window anyway).
+			// names no host desktop session, changes no host plugin locale,
+			// and gives it no gateway to push to (the daemon would refuse
+			// one from a window anyway).
 			Ok(
 				Request::Browsers
 				| Request::Controls
@@ -1258,6 +1259,7 @@ async fn forward(
 				| Request::Relaunches
 				| Request::Shutdown { .. }
 				| Request::Show { .. }
+				| Request::DesktopSession(_)
 				| Request::PluginLocale(_)
 				| Request::PushGrant { .. }
 				| Request::PushRevoke { .. },

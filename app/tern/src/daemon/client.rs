@@ -864,7 +864,10 @@ impl Client {
 		window: &str,
 		attach: Attach,
 	) -> io::Result<(Self, Welcome)> {
-		Self::connect_window_within(socket, window, attach, HANDSHAKE)
+		let (client, welcome) = Self::connect_window_within(socket, window, attach, HANDSHAKE)?;
+		#[cfg(unix)]
+		client.share_desktop();
+		Ok((client, welcome))
 	}
 
 	/// [`Client::connect_window`], giving each hello at least `handshake`
@@ -1283,7 +1286,29 @@ impl Client {
 			kind = ?kind
 		)
 		.entered();
-		Self::over(transport::connect(socket)?, kind, window)
+		let (client, welcome) = Self::over(transport::connect(socket)?, kind, window)?;
+		#[cfg(unix)]
+		if kind == ClientKind::Window {
+			client.share_desktop();
+		}
+		Ok((client, welcome))
+	}
+
+	/// Only a window connecting to its own daemon, never a network link
+	/// or the network service's login helper ([`Self::over`]). Send once,
+	/// before the window can start a pane.
+	#[cfg(unix)]
+	fn share_desktop(&self) {
+		if !cfg!(target_os = "linux") {
+			return;
+		}
+		let vars = std::env::vars_os()
+			.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+		let session: std::collections::BTreeMap<_, _> =
+			stencil_login::env::desktop_vars(vars).collect();
+		if !session.is_empty() {
+			self.shared.send(&Request::DesktopSession(session));
+		}
 	}
 
 	/// [`Client::connect_as`] over `stream`, already connected to the

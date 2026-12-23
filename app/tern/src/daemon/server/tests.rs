@@ -3610,6 +3610,72 @@ fn run_until(
 	panic!("timed out; heard {seen:?}");
 }
 
+/// Windows sharing a pane must not share the requesting window's desktop.
+#[cfg(unix)]
+#[test]
+fn a_local_windows_desktop_session_is_only_for_panes_it_starts_or_restarts() {
+	let dir = tempfile::tempdir().unwrap();
+	let (wakeup, notes) = channel().unwrap();
+	let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), Store::new(None), notes);
+	let _local = hello_at(&mut daemon, 1, wire::VERSION);
+	let _remote = join(&mut daemon, 2);
+	daemon.request(2, remote_hello(wire::VERSION, ""));
+	let session = Request::DesktopSession(
+		[
+			("WAYLAND_DISPLAY", "wayland-test-379"),
+			("XAUTHORITY", "/run/test-379/auth"),
+			("XDG_SESSION_TYPE", "wayland"),
+			("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/test-379/bus"),
+			("TERN_TEST_UNRELATED", "private"),
+		]
+		.map(|(key, value)| (key.to_owned(), value.to_owned()))
+		.into(),
+	);
+	daemon.request(1, session.clone());
+	// A network client cannot supply its own session either.
+	daemon.request(2, session);
+	let mut run = |from, pane, restart| {
+		let spawn = Spawn {
+			pane,
+			cwd: dir.path().to_string_lossy().into_owned(),
+			program: "/bin/sh".into(),
+			args: vec![
+				"-c".into(),
+				"printf '%s\\n' \"$WAYLAND_DISPLAY\" \"$XAUTHORITY\" \"$XDG_SESSION_TYPE\" \
+				 \"$DBUS_SESSION_BUS_ADDRESS\" \"$TERN_TEST_UNRELATED\" > result; : > ready; exec \
+				 /bin/cat"
+					.into(),
+			],
+			cols: 80,
+			rows: 24,
+			theme: None,
+			keep_open: true,
+			prompt: None,
+			plugin: None,
+			limits: None,
+			reopens: None,
+		};
+		let request = if restart {
+			Request::RestartPane { id: 1, spawn }
+		} else {
+			Request::Spawn(spawn)
+		};
+		daemon.request(from, request);
+		// Read only after the shell closed the file. Leave the program
+		// running so the restart has to replace a live pane.
+		let ready = dir.path().join("ready");
+		run_until(&mut daemon, &wakeup, &[], |_, _| ready.exists());
+		std::fs::remove_file(ready).unwrap();
+		std::fs::read_to_string(dir.path().join("result")).unwrap()
+	};
+	let expected = "wayland-test-379\n/run/test-379/auth\nwayland\nunix:path=/run/test-379/bus\n\n";
+	assert_eq!(run(1, 5, false), expected);
+	assert_eq!(run(1, 5, true), expected);
+	let other = run(2, 6, false);
+	assert!(!other.contains("test-379") && !other.contains("private"), "{other:?}");
+	assert_eq!(run(2, 5, true), other);
+}
+
 /// A spawn of a running pane's id (a window that took the running pane
 /// for one never started) fails and leaves its program running, still
 /// reading its input; once killed, the id starts a fresh program.
