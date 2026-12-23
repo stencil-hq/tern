@@ -265,6 +265,14 @@ pub trait Extension<A: 'static>: 'static {
 		false
 	}
 
+	/// When it next needs a frame for its own sake, asked after every
+	/// [`Extension::stage`], also of a turn that presents nothing (windows
+	/// only; document ms, only times past `now` count): hosts keep one
+	/// deadline, so a turn that came for another asks for this one again.
+	fn due(&self, _now: f64) -> Option<f64> {
+		None
+	}
+
 	/// Hands `host` the geometry [`Extension::stage`] found changed, inside
 	/// the transaction the frame presents in (windows only; `now`: the
 	/// frame's document ms).
@@ -525,6 +533,15 @@ impl<A: 'static> Extensions<A> {
 			changed |= extension.stage(host, doc, now);
 		}
 		changed
+	}
+
+	/// The earliest [`Extension::due`] past `now`.
+	pub(crate) fn due(&self, now: f64) -> Option<f64> {
+		self
+			.list
+			.iter()
+			.filter_map(|extension| extension.due(now).filter(|due| *due > now))
+			.reduce(f64::min)
 	}
 
 	/// [`Extension::present`] of every extension.

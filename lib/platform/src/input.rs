@@ -289,6 +289,17 @@ pub enum Event {
 	/// The window will enter (`true`) or exit (`false`) full screen; on the
 	/// web, the canvas became or stopped being the fullscreen element.
 	Fullscreen(bool),
+	/// The window left the screen: covered, minimized or its app hidden. No
+	/// frame may run until it is back (a display link stops with it), so
+	/// what a frame would let go of goes now.
+	#[cfg(target_os = "macos")]
+	OutOfSight,
+	/// The system is short of memory: the window lets go of the GPU caches it
+	/// can make again. Not [`PowerEvent::LowMemory`](crate::PowerEvent), which
+	/// asks apps to drop views: macOS swaps rather than ending apps, and warns
+	/// often.
+	#[cfg(target_os = "macos")]
+	MemoryPressure,
 	/// The browser's preferred languages changed (`languagechange`).
 	#[cfg(target_arch = "wasm32")]
 	LanguagesChanged,

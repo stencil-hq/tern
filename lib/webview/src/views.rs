@@ -657,14 +657,28 @@ impl Views {
 		}
 	}
 
-	/// When the next frame is due for the views' own sake (document ms): a
-	/// stand-in still to refresh, a cover whose wait for a still runs out,
-	/// or a cover whose still the next frame paints (`now`).
+	/// When the views next need a frame for their own sake, after `now`
+	/// (document ms).
 	pub fn due(&self, now: f64) -> Option<f64> {
+		self
+			.deadlines(now)
+			.filter(|due| *due > now)
+			.reduce(f64::min)
+	}
+
+	/// Whether the views need the very next frame.
+	pub fn overdue(&self, now: f64) -> bool {
+		self.deadlines(now).any(|due| due <= now)
+	}
+
+	/// The document times (ms) at which the views need a frame: a stand-in
+	/// still to refresh, a cover whose wait for a still runs out, or a cover
+	/// whose still the next frame paints (`now`).
+	fn deadlines(&self, now: f64) -> impl Iterator<Item = f64> + '_ {
 		self
 			.live
 			.iter()
-			.flat_map(|l| {
+			.flat_map(move |l| {
 				let cover = match l.cover {
 					Cover::Off | Cover::On { painted: true } => None,
 					Cover::Waiting { since, .. } => Some(since + COVER_WAIT_MS),
@@ -673,7 +687,6 @@ impl Views {
 				[l.stand_in, cover, l.retake]
 			})
 			.flatten()
-			.reduce(f64::min)
 	}
 
 	/// Whether a page waits for a still to cover it with: a still arriving
@@ -929,7 +942,14 @@ mod tests {
 		);
 		frame(&mut doc, &mut views, page, 10.0);
 		assert_eq!(views.due(10.0), Some(10.0 + COVER_WAIT_MS));
+		assert!(!views.overdue(10.0));
+		let late = 11.0 + COVER_WAIT_MS;
+		assert!(views.overdue(late), "the wait ran out");
+		views.live[0].retake = Some(late + 5.0);
+		assert_eq!(views.due(late), Some(late + 5.0), "a past deadline hides no later one");
+		views.live[0].retake = None;
 		assert_eq!(frame(&mut doc, &mut views, page, 10.0 + COVER_WAIT_MS), (true, false));
+		assert!(views.overdue(10.0 + COVER_WAIT_MS), "the next frame paints the still");
 		assert_eq!(frame(&mut doc, &mut views, page, 20.0 + COVER_WAIT_MS), (true, true));
 	}
 

@@ -110,6 +110,7 @@ versions (`src/changelog.rs`).
 - SDKs: a cut-off clipboard packet blocked all later input, Ctrl+C included
 - TypeScript SDK: a malformed byte could swallow the next key or arrive as `�`
 - Rust SDK: programs could get Escape late, or the next key as Alt+key, when Tern sent them a message right after it
+- An idle window kept video memory for blurs and closed or hidden panes until it was used again
 
 #### omp & agent chats
 
@@ -142,6 +143,7 @@ versions (`src/changelog.rs`).
 - Thicken text skipped code and diffs in GitHub conversations, Actions logs, agent chats and notebooks
 - Code blocks in rendered Markdown files ignored Settings › Files & Editor › Editor text thickness
 - Updating Tern could list a second, older Tern in Open With and app pickers
+- Minimized and hidden windows kept spare video memory
 
 #### Windows
 
