@@ -217,11 +217,12 @@ service and UI bundle.
 
 A plugin with a `window` entry can show any of its `[ui.<name>]` entries
 without a pane (`tern.ui.mount(id, { ui = "<name>", slot = … })`, `main` by
-default): in the sidebar, the widget bar, a popover, a modal, a persistent
-floating panel (`overlay.panel`), a context menu or one of its own command lens
-blocks. The window entry supplies the model
-and hears the bundle's events. Switching tabs never hides a window mount. A
-mount leases its entry's approved capabilities like a pane's instance, and
+default): in the sidebar, a side column of its own (`sidebar.column`), the
+widget bar, a popover, a modal, a persistent floating panel
+(`overlay.panel`), a context menu or one of its own command lens blocks. The
+window entry supplies the model and hears the bundle's events. Switching tabs
+never hides a window mount. A mount leases its entry's approved capabilities
+like a pane's instance, and
 its model's `nativeLeaves` show the host's own picker for a terminal or page
 on its connection; `cx.cap:embed(kind, "<mount id>", token, pane)` shares
 one with a mount of the plugin's own.
@@ -253,12 +254,27 @@ What each slot does for a mount:
 | Slot | Where it shows | Input | Dismissed by |
 | --- | --- | --- | --- |
 | `sidebar.panel` | In the sidebar | Like the sidebar's | Never |
+| `sidebar.column` | A column at the window's left edge, in place of the side tab list | Like the sidebar's | Never |
 | `statusbar.widget` | A row of the widget bar | Like the widget bar's | Never |
 | `overlay.modal` | Above the window, as a dialog | Presses, keys and focus stay in the mount | Escape |
 | `statusbar.popover` | Above dialogs | Window shortcuts stand down | Escape, a press outside |
 | `context.menu` | Above popovers | Window shortcuts stand down | Escape, a press outside |
 | `overlay.panel` | Over the stage, under dialogs, popovers and menus; top-right by default | Like the stage's | Never |
 | `inline.lens` | In the lens block | Like the block's | Never |
+
+`sidebar.panel` shows only while the sidebar does: with side tabs, or beside a
+`sidebar.column`. A `sidebar.column` brings its own column, in every layout and
+with tabs along the top too, so a navigator can stay put while tabs and
+sessions switch beside it. With side tabs it replaces their list and filter,
+which leaves only shortcuts for switching tabs, so list them in the column:
+`cx.session:tabs()` returns them, and `cx.layout:focus` on a tab's pane
+switches to it. Layouts that head the list with the session button keep that
+row above it.
+The user drags its edge, whose width Tern keeps, and hides it to a strip with
+**Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\), as with side tabs. Of several
+columns the last mounted shows; phones have none. The mount fills the column
+with the tab list's gutters, and its overflow scrolls; the entry's `styles` can
+change both.
 
 The popover, modal and menu slots give the mount a layer and nothing else: no
 anchor, size, surface, scrim or focus. The `.plugin-mount` lays out full

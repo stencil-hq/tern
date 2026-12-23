@@ -706,6 +706,11 @@ pub struct Settings {
 	/// [`MIN_TABS_WIDTH`]–[`MAX_TABS_WIDTH`]). `None` uses the layout's
 	/// default (`236` for vertical tabs, `212` for Rail).
 	pub tabs_width:              Option<u16>,
+	/// Custom width of a plugin's side column (`sidebar.column`; CSS px at
+	/// the frame's zoom, [`MIN_TABS_WIDTH`]–[`MAX_TABS_WIDTH`]). `None` is
+	/// the vertical tabs' default. Its edge drags whatever `tabs_resizable`
+	/// says: `view::sidebar`.
+	pub column_width:            Option<u16>,
 	/// A wheel or trackpad scroll over the side tabs selects the next or
 	/// previous tab instead of scrolling them (Settings › Appearance ›
 	/// Scroll over side tabs to switch tabs): `view::vtabs`.
@@ -1805,9 +1810,9 @@ impl Settings {
 			.file_tree
 			.width
 			.clamp(MIN_TREE_WIDTH, MAX_TREE_WIDTH);
-		settings.tabs_width = settings
-			.tabs_width
-			.map(|px| px.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH));
+		for width in [&mut settings.tabs_width, &mut settings.column_width] {
+			*width = width.map(|px| px.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH));
+		}
 		settings.frames_queued = settings.frames_queued.clamp(1, MAX_FRAMES_QUEUED);
 		settings.scroll_speed = settings
 			.scroll_speed

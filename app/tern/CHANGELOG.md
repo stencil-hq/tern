@@ -47,6 +47,7 @@ versions (`src/changelog.rs`).
 
 #### Plugins
 
+- **Plugin side columns**: window plugins can fill a resizable column at the window's left edge that stays put as you switch tabs (`sidebar.column`)
 - **Git reviews for plugins**: `cx.git:review` reads what a review shows; `review_changed` and `git_changed` tell when to read again
 - **Plugin notes in git diffs**: `cx.git:annotate` adds notes and file badges, optionally for one `repo` and `source`; click a note or press Enter on it in Review changes
 - Plugin commands can apply only in git or file blocks (`block = "git"` or `"file"`), with keys that never take typing or the block's own shortcuts

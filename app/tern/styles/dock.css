@@ -211,7 +211,7 @@
 			--tb-btn: 32px;
 			--tb-btn-r: 16px;
 		}
-		&.tabs-v #tabbar {
+		&.tn-side #tabbar {
 			left: var(--vt-room);
 		}
 		/* the window's own buttons sit in the top strip, not beside the dock (tabs.css) */
@@ -416,7 +416,7 @@
 				}
 			}
 		}
-		&.tn-widgets.tabs-v:not(.tabs-auto) #widgetbar {
+		&.tn-widgets.tn-side:not(.tabs-auto) #widgetbar {
 			padding-left: 16px;
 		}
 		&.tn-widgets.csd #widgetbar {
@@ -472,9 +472,9 @@
 		}
 		/* the palette's card, the pickers' and the theme picker's: over the dock's middle, their
 	   query row in the dock's command field */
-		&.tabs-v #pal,
-		&.tabs-v #pick:not(.anchored),
-		&.tabs-v #thm {
+		&.tn-side #pal,
+		&.tn-side #pick:not(.anchored),
+		&.tn-side #thm {
 			left: calc(var(--vt-room) * var(--tn-zoom, 1));
 		}
 		#pal.tn-pal > .cmdk,

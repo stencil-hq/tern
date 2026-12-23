@@ -1,10 +1,10 @@
 //! Window-owned plugin UI mounts: a window entry's `tern.ui.mount` puts its
-//! plugin's UI bundle in one of the window's named slots (sidebar, widget
-//! bar, popover, modal, panel, menu) or in one of its own command lens blocks,
-//! with no pane behind it. The mount hangs under a window-wide host, so
-//! switching tabs never hides it; it lives as long as the window entry's VM,
-//! its lens block or its dismissal allow (`plugins::window::mounts` keeps the
-//! books).
+//! plugin's UI bundle in one of the window's named slots (sidebar, side
+//! column, widget bar, popover, modal, panel, menu) or in one of its own
+//! command lens blocks, with no pane behind it. The mount hangs under a
+//! window-wide host, so switching tabs never hides it; it lives as long as the
+//! window entry's VM, its lens block or its dismissal allow
+//! (`plugins::window::mounts` keeps the books).
 //!
 //! A mount names one of its package's `[ui.<name>]` entries and reaches
 //! what that entry may: the capabilities the user approved for it, leased
@@ -211,6 +211,9 @@ impl Mount {
 			app.ui
 				.on_layer_dismiss(parent, move |_| gone(Gone::Dismissed));
 		}
+		if slot == Slot::Column {
+			crate::view::sidebar::refresh(app);
+		}
 		let connection = link_incarnation(&app.session, on);
 		Ok(Self {
 			host,
@@ -308,6 +311,9 @@ impl Mount {
 		}
 		if doc.contains(self.parent) {
 			doc.remove(self.parent);
+		}
+		if self.host == app.regions.column {
+			crate::view::sidebar::refresh(app);
 		}
 		if owned && app.ui.focused().is_none() {
 			crate::view::stage::focus_grid(app);

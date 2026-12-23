@@ -865,8 +865,8 @@ fn applies_at(app: &Tern, here: &Here<'_>, action: &Action) -> bool {
 		// Only on a screen block; elsewhere the program gets the keys.
 		Action::Run(Command::ScreenFullScreen) => super::screen::focused(app),
 		Action::Run(Command::ScreenGrab) => super::screen::drives(app),
-		// With tabs along the top ⌘B reaches the view or the program.
-		Action::Run(Command::Sidebar) => super::vtabs::vertical(app),
+		// With no side column to hide ⌘B reaches the view or the program.
+		Action::Run(Command::Sidebar) => Command::Sidebar.available(app),
 		// With no widget bar to put away ⌘J reaches the view or the program.
 		Action::Run(Command::WidgetBar) => Command::WidgetBar.available(app),
 		// Only on an omp chat: elsewhere the keys stay the view's (a canvas

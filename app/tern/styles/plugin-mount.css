@@ -12,6 +12,30 @@
 	}
 }
 
+/* A plugin's side column (`.tn-col`, tabs-layout.css) fills #sidebar; of several mounts the newest shows. */
+@scope (.tn-col) {
+	:scope > .plugin-mount,
+	:scope > .plugin-mount > .plugin-ui {
+		display: flex;
+		flex-direction: column;
+		flex: 1;
+		min-width: 0;
+		min-height: 0;
+	}
+	:scope > .plugin-mount:not(:last-child) {
+		display: none;
+	}
+}
+
+/* Its gutters are the tab list's, and content past its foot scrolls, unless the plugin lays its `:scope` out otherwise. */
+@layer defaults {
+	.plugin-mount[data-slot='sidebar.column'] {
+		padding: 0 6px max(10px, calc(var(--tn-home-clear) / var(--tn-zoom, 1))) 10px;
+		overflow: hidden auto;
+		scrollbar-width: none;
+	}
+}
+
 /* Persistent floating overlay panels default to the window's top-right corner,
    clearing the chrome bar (the phone's top bar and status bar there). In the
    defaults layer, so a plugin's own `:scope` placement wins. */

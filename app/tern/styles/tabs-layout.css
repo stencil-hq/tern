@@ -1,5 +1,6 @@
-/* Tabs: orientation (html.tabs-h / html.tabs-v, view/vtabs.rs), the
-   grouped vertical list and its filter, its auto-hide (html.tabs-auto,
+/* Tabs: orientation (html.tabs-h / html.tabs-v, view/vtabs.rs), the side
+   column (html.tn-side: the grouped vertical list and its filter, or a
+   plugin's, html.tn-side-col), its auto-hide (html.tabs-auto,
    view/sidebar.rs), and split drag and drop
    (view/panedrag.rs): the drop overlay and tabs lit as drop targets (the
    pane grips are in stage.css). */
@@ -19,19 +20,19 @@
 }
 
 @scope (html) {
-	html.tabs-v {
+	html.tn-side {
 		--vt-room: var(--vt-w);
 		&.tabs-auto {
 			--vt-room: var(--vt-strip);
 		}
 	}
 
-	/* ---------- vertical: #sidebar is a tab column at the left edge (list and
-   filter only); the bar keeps its tools, the rail's bar (already a column
+	/* ---------- #sidebar is a column at the left edge: vertical tabs' (list and
+   filter only), whose bar keeps its tools, the rail's bar (already a column
    of tabs) becomes the column's head. The column runs to the window's
    foot; the filter at its foot (4px under it) keeps 14px or the home
    indicator's clearance (layouts.css) off that edge */
-	html.tabs-v {
+	html.tn-side {
 		#sidebar {
 			container-type: inline-size;
 			container-name: sidebar;
@@ -48,18 +49,68 @@
 		#panel {
 			left: calc(var(--vt-room) * var(--tn-zoom, 1));
 		}
-		.tb-tabs {
-			display: none;
-		}
 	}
-	html.lay-tiles.tabs-v #tabbar {
+	html.tabs-v .tb-tabs {
+		display: none;
+	}
+	html.lay-tiles.tn-side #tabbar {
 		left: var(--vt-room);
 	}
-	html.tabs-v.tn-widgets #widgetbar {
+	html.tn-side.tn-widgets #widgetbar {
 		left: var(--vt-room);
 	}
 	html.lay-rail.tabs-h.tn-widgets #widgetbar {
-		left: var(--rail-w);
+		left: calc(var(--rail-w) + var(--vt-room, 0px));
+	}
+
+	/* ---------- a plugin's column (the sidebar.column slot): it takes the
+   list's place, edge to edge (its mount keeps the gutters: plugin-mount.css) */
+	.tn-col {
+		display: none;
+	}
+	html.tn-side-col .tn-col {
+		display: flex;
+		flex-direction: column;
+		flex: 1 1 auto;
+		min-height: 0;
+		margin: 0 -6px 0 -10px;
+	}
+	/* beside horizontal tabs it runs the window's height and the bar starts
+   where it ends, rail's column of tabs too. The traffic lights stand over
+   it, so its content starts at the bar's foot (--side-top) and the bar
+   keeps no room for them; the strip above the content drags the window */
+	html.tabs-h.tn-side {
+		--side-top: max(10px, calc(var(--tn-bar, 0px) / var(--tn-zoom, 1)));
+		&.lay-rail {
+			--side-top: calc(var(--tn-rail-top) / var(--tn-zoom, 1));
+			#panel {
+				left: calc((var(--vt-room) + var(--rail-w)) * var(--tn-zoom, 1));
+			}
+		}
+		&:is(.lay-rail, .lay-float, .lay-studio) #tabbar {
+			left: var(--vt-room);
+		}
+		#sidebar {
+			padding-top: var(--side-top);
+			padding-bottom: 0;
+		}
+		&:not(.tabs-auto) {
+			#tabbar {
+				--tl-inset: 0px;
+			}
+			&.lay-studio #tabbar {
+				padding-left: 6px;
+			}
+			#sidebar::before {
+				content: '';
+				position: absolute;
+				top: 0;
+				left: 0;
+				right: 0;
+				height: var(--side-top);
+				-webkit-app-region: drag;
+			}
+		}
 	}
 
 	html.tn-vt-collapsing {
@@ -67,7 +118,7 @@
 			opacity: 0.4;
 			transition: opacity 0.12s var(--ease);
 		}
-		&:is(.lay-rail, .lay-float, .lay-studio) #tabbar {
+		&.tabs-v:is(.lay-rail, .lay-float, .lay-studio) #tabbar {
 			opacity: 0.4;
 			transition: opacity 0.12s var(--ease);
 		}
@@ -215,7 +266,7 @@
    on the strip slides it out over them as a glass drawer, with the bar
    that heads it in rail and studio; leaving slides it back, quicker than
    it came. */
-	html.tabs-v.tabs-auto {
+	html.tn-side.tabs-auto {
 		/* The drawer and its reveal strip stop where the bottom widgets start. */
 		&.tn-widgets:not(.lay-dock) #sidebar {
 			bottom: var(--tn-wg-height);
@@ -267,15 +318,20 @@
 	}
 	/* tiles keeps its bar across the top while the column hides: the column runs under the bar, which spans the window,
    so the drawer slides out beneath it rather than through its start (its glass showed there as a patch of the bar);
-   the list keeps the 12px under the bar it has in the fixed column */
-	html.lay-tiles.tabs-v.tabs-auto {
-		#tabbar {
-			left: 0;
-		}
+   the list keeps the 12px under the bar it has in the fixed column. So does every top bar of horizontal tabs */
+	html.lay-tiles.tabs-v.tabs-auto #tabbar {
+		left: 0;
+	}
+	html.lay-tiles.tabs-v.tabs-auto,
+	html.tabs-h.tn-side.tabs-auto:is(.lay-tiles, .lay-float, .lay-studio) {
 		#sidebar {
 			top: calc(var(--tn-bar) / var(--tn-zoom, 1));
 			padding-top: 12px;
 		}
+	}
+	/* rail's bar is a column beside it: the drawer slides out over the tabs */
+	html.lay-rail.tabs-h.tn-side.tabs-auto #sidebar {
+		z-index: 31;
 	}
 	html:is(.lay-rail, .lay-studio, .lay-float).tabs-v.tabs-auto #tabbar {
 		transform: translateX(calc(0px - var(--vt-w)));

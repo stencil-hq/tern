@@ -3450,14 +3450,18 @@ declare tern: {
 --- `tern.ui`'s window mounts: the plugin's `ui` bundle in a window slot or one of its own lens blocks, with no pane.
 export type UiMounts = {
 	--- Window only: mounts (or replaces) mount `id` (letters, digits, `_`, `-`). `slot` is `"sidebar.panel"`,
-	--- `"statusbar.widget"`, `"statusbar.popover"`, `"overlay.modal"`, `"overlay.panel"`, `"context.menu"` or `"inline.lens"`; a lens mount
-	--- names `pane` and the plugin's `lens` id and takes that pane's newest block of it. Switching tabs never
-	--- hides a window mount. `event` hears what the bundle sends (`ui.send` or a bound event without its own
-	--- handler) as the event table a pane's service gets; `closed` hears why it went without `unmount`:
+	--- `"sidebar.column"`, `"statusbar.widget"`, `"statusbar.popover"`, `"overlay.modal"`, `"overlay.panel"`,
+	--- `"context.menu"` or `"inline.lens"`; a lens mount names `pane` and the plugin's `lens` id and takes that
+	--- pane's newest block of it. Switching tabs never hides a window mount. `event` hears what the bundle sends
+	--- (`ui.send` or a bound event without its own handler) as the event table a pane's service gets; `closed` hears
+	--- why it went without `unmount`:
 	--- `"dismissed"` (Escape, a press outside a popover or menu), `"detached"` (its lens block closed) or `"failed"`
 	--- (with the error). A reload drops every mount. Raises for a pane slot or an entry the package lacks.
 	--- The floating slots (popover, modal, menu) give a layer only: the entry's `styles` place and dress the mount.
 	--- `"overlay.panel"` floats over the stage, top-right by default, under dialogs; nothing dismisses it.
+	--- `"sidebar.column"` is a column at the window's left edge in every layout, with tabs along the top or down the
+	--- side, whose list it replaces. The user drags its edge and hides it with Show/hide sidebar; of several, the
+	--- last mounted shows. Phones have none.
 	mount: (id: string, spec: UiMount) -> (),
 	--- Window only: hands mount `id`'s bundle a new model (its `update`); its nodes stay. Raises for an unknown id.
 	update: (id: string, model: any) -> (),
@@ -3469,7 +3473,7 @@ export type UiMounts = {
 export type UiMount = {
 	--- The `[ui.<name>]` entry to mount (`"main"` when absent).
 	ui: string?,
-	slot: "sidebar.panel" | "statusbar.widget" | "statusbar.popover" | "overlay.modal" | "overlay.panel" | "context.menu" | "inline.lens",
+	slot: "sidebar.panel" | "sidebar.column" | "statusbar.widget" | "statusbar.popover" | "overlay.modal" | "overlay.panel" | "context.menu" | "inline.lens",
 	model: any?,
 	pane: number?,
 	lens: string?,

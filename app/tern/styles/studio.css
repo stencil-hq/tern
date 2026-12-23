@@ -63,10 +63,12 @@
 		.tp {
 			top: var(--tn-bar);
 		}
+		&.tn-side .tp {
+			left: calc(var(--vt-room) * var(--tn-zoom, 1));
+		}
 		&.tabs-v {
 			.tp {
 				top: 0;
-				left: calc(var(--vt-room) * var(--tn-zoom, 1));
 			}
 			&.tabs-auto .tp,
 			&.csd .tp {
@@ -303,6 +305,20 @@
 		}
 	}
 
+	/* ---------- the side column (vertical tabs, a plugin's) stands on the
+   window's surface: the panel runs under it, the stage starts at its edge */
+	:scope.tn-side {
+		#panel {
+			left: 0;
+		}
+		.tn-stage {
+			left: calc(var(--vt-room) * var(--tn-zoom, 1));
+		}
+		&.dense-islands .tn-stage {
+			left: calc(var(--vt-room) * var(--tn-zoom, 1) - var(--tn-card-in));
+		}
+	}
+
 	/* ---------- vertical: session groups down the left under the lights; the
    titlebar shrinks to the sidebar's width (session button, `+`) */
 	:scope.tabs-v {
@@ -322,9 +338,6 @@
 			order: 2;
 			margin-left: 2px;
 		}
-		#panel {
-			left: 0;
-		}
 		/* the foot keeps 8px or the home indicator's clearance (layouts.css)
 	   off the window's bottom edge */
 		#sidebar {
@@ -333,13 +346,11 @@
 		}
 		.tn-stage {
 			top: 0;
-			left: calc(var(--vt-room) * var(--tn-zoom, 1));
 		}
 		&.dense-islands {
 			--tn-head-h: 32px;
 			.tn-stage {
 				top: calc(var(--tn-inset) - var(--tn-card-in));
-				left: calc(var(--vt-room) * var(--tn-zoom, 1) - var(--tn-card-in));
 			}
 		}
 		/* auto-hidden (tabs.css): the column takes its head along, so the panes

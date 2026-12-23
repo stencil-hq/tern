@@ -1,0 +1,40 @@
+# A plugin's side column (`sidebar.column`): it stands at the window's left edge beside horizontal tabs in every
+# layout, takes the place of the vertical tab list, and tucks into the sidebar's strip.
+size 1280 800
+ready
+split right
+ready
+plugins load app/tern/goldens/fixtures/side-column
+wait 300
+layout tiles
+wait 600
+shot plugin-side-column-tiles
+layout studio
+wait 600
+shot plugin-side-column-studio
+layout float
+wait 600
+shot plugin-side-column-float
+layout rail
+wait 600
+shot plugin-side-column-rail
+layout dock
+wait 600
+shot plugin-side-column-dock
+layout studio
+tabs vertical
+wait 800
+shot plugin-side-column-vertical
+tabs horizontal
+layout tiles
+tabs autohide on
+wait 800
+shot plugin-side-column-hidden
+move 2 400
+wait 800
+shot plugin-side-column-revealed
+move 900 400
+tabs autohide off
+decorations lights
+wait 800
+shot plugin-side-column-lights

@@ -1,0 +1,10 @@
+schema = 1
+id = "navigator"
+name = "Navigator"
+version = "0.1.0"
+description = "Fills the side column with a list of projects."
+window = "window.luau"
+
+[ui.main]
+entry = "ui.luau"
+styles = ["ui.css"]

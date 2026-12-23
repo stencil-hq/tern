@@ -370,8 +370,10 @@ pub struct SessionVersion(pub u64);
 /// Where the regions mount (see [`shell`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Regions {
-	/// `#sidebar`, the vertical tab column.
+	/// `#sidebar`, the side column: the vertical tabs or a plugin's.
 	pub sidebar: NodeId,
+	/// `.tn-col` in `#sidebar`: where plugins' `sidebar.column` mounts go.
+	pub column:  NodeId,
 	/// `#panel`.
 	pub panel:   NodeId,
 }

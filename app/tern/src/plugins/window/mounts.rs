@@ -1,9 +1,9 @@
 //! `tern.ui`: a window entry mounts its plugin's UI bundle in the window's
-//! named slots (`sidebar.panel`, `statusbar.widget`, `statusbar.popover`,
-//! `overlay.modal`, `overlay.panel`, `context.menu`) or in one of its own
-//! command lens blocks (`inline.lens`), with no pane behind it. The entry hands
-//! the model and hears the bundle's events; the DOM side is
-//! [`crate::view::replica::mount`].
+//! named slots (`sidebar.panel`, `sidebar.column`, `statusbar.widget`,
+//! `statusbar.popover`, `overlay.modal`, `overlay.panel`, `context.menu`) or
+//! in one of its own command lens blocks (`inline.lens`), with no pane behind
+//! it. The entry hands the model and hears the bundle's events; the DOM side
+//! is [`crate::view::replica::mount`].
 //!
 //! A mount lives until the entry unmounts it, it is dismissed, its host leaves
 //! the window (its lens block closed) or the plugin reloads: the first three
@@ -579,6 +579,128 @@ mod tests {
 		app.render();
 		assert_eq!(panel(&app), Some(node), "a tab switch keeps the node");
 		assert!(app.ui.attr(node, "hidden").is_none(), "and never hides it");
+	}
+
+	#[test]
+	fn a_side_column_stands_beside_horizontal_tabs_and_replaces_the_vertical_list() {
+		use crate::settings::{Layout, TabOrientation};
+
+		let (mut app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("panel", { slot = "sidebar.column", model = { label = "One" } })
+			tern.bind("cmd+1", function() tern.ui.unmount("panel") end)"#,
+		);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let node = panel(&app).expect("mounted");
+		let stage = |app: &mut Tern| {
+			let pane = app.session.focus_id().expect("a pane");
+			let root = app.stage.pane_root(pane).expect("its root");
+			app.ui.rect(root).raw()
+		};
+		for layout in [Layout::Tiles, Layout::Float, Layout::Studio, Layout::Rail, Layout::Dock] {
+			for tabs in [TabOrientation::Horizontal, TabOrientation::Vertical] {
+				app.session.settings.layout = layout;
+				app.session.settings.tabs = tabs;
+				frame(&mut app);
+				let column = app.ui.rect(node).raw();
+				let side = app.ui.rect(app.regions.sidebar).raw();
+				let at = format!("{layout:?}, {tabs:?}");
+				assert!(column.w > 200.0 && column.h > 600.0, "{at}: {column:?}");
+				assert!((side.x, side.y) == (0.0, 0.0) && side.bottom() >= 799.0, "{at}: {side:?}");
+				// A tile's box takes in half the gap around its card.
+				let pane = stage(&mut app);
+				assert!(pane.x >= side.right() - 4.0, "{at}: the panes clear it: {pane:?}, {side:?}");
+				let list = app.ui.query_all(".tn-vt").expect("parses")[0];
+				assert!(app.ui.rect(list).raw().h == 0.0, "{at}: the tab list gives way");
+				if tabs == TabOrientation::Horizontal {
+					let bar = app.ui.rect(crate::view::tabbar::bar(&app)).raw();
+					assert!(bar.x >= side.right() - 1.0, "{at}: so does the bar");
+				}
+				// A switch neither remounts the column nor moves the panes.
+				let was = stage(&mut app);
+				app.session.new_tab();
+				frame(&mut app);
+				assert_eq!(panel(&app), Some(node), "{at}");
+				assert_eq!(stage(&mut app).x, was.x, "{at}");
+				app.session.select_tab(0);
+				frame(&mut app);
+				assert_eq!(app.ui.rect(node).raw(), column, "{at}");
+				assert_eq!(stage(&mut app), was, "{at}");
+			}
+		}
+		app.session.settings.layout = Layout::Tiles;
+		app.session.settings.tabs = TabOrientation::Horizontal;
+		frame(&mut app);
+		assert!(stage(&mut app).x > 200.0);
+		assert!(run_action(&mut app, "plugin.side.bind.0"));
+		frame(&mut app);
+		assert!(stage(&mut app).x < 20.0, "the panes take the column's room back");
+		assert!(!crate::view::sidebar::shown(&app), "⌘B has nothing to hide");
+	}
+
+	#[test]
+	fn a_side_column_hides_with_the_sidebar_command_and_drags_to_a_width_of_its_own() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+		use crate::view::{commands::Command, sidebar};
+
+		let (mut app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("panel", { slot = "sidebar.column", model = { label = "One" } })"#,
+		);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		frame(&mut app);
+		assert!(Command::Sidebar.available(&app));
+		let side = app.regions.sidebar;
+		let grip = app.ui.query_all(".tn-vt-grip").expect("parses")[0];
+		let at = app.ui.rect(grip).raw().center();
+		let (button, pointer, mods) = (PointerButton::Primary, Pointer::MOUSE, Modifiers::default());
+		send(&mut app, InputEvent::PointerDown {
+			x: at.x,
+			y: at.y,
+			button,
+			clicks: 1,
+			pointer,
+			mods,
+		});
+		send(&mut app, InputEvent::PointerMove { x: at.x + 64.0, y: at.y, pointer, mods });
+		send(&mut app, InputEvent::PointerUp { x: at.x + 64.0, y: at.y, button, pointer, mods });
+		assert_eq!(app.session.settings.column_width, Some(300));
+		assert_eq!(app.session.settings.tabs_width, None, "the tab list keeps its own");
+		assert!((app.ui.rect(side).raw().w - 300.0).abs() < 1.0);
+
+		let docked = app.ui.rect(app.regions.panel).raw().x;
+		sidebar::toggle(&mut app);
+		frame(&mut app);
+		assert_eq!(sidebar::hidden(&app), Some(true));
+		let hidden = app.ui.rect(app.regions.panel).raw().x;
+		assert!(hidden < 20.0 && docked > 290.0, "the panes take its room: {docked} -> {hidden}");
+		let node = panel(&app).expect("still mounted");
+		sidebar::toggle(&mut app);
+		frame(&mut app);
+		assert_eq!(panel(&app), Some(node));
+		assert_eq!(app.ui.rect(app.regions.panel).raw().x, docked);
+	}
+
+	#[test]
+	fn the_last_mounted_side_column_shows_until_it_goes() {
+		let (mut app, _dir) = window(
+			r#"local tern = require("tern")
+			tern.ui.mount("panel", { slot = "sidebar.column", model = { label = "One" } })
+			tern.ui.mount("over", { slot = "sidebar.column", model = { label = "Two" } })
+			tern.bind("cmd+1", function() tern.ui.unmount("over") end)"#,
+		);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		frame(&mut app);
+		let height = |app: &mut Tern, id: &str| {
+			let node = mounted(app, id).expect("mounted");
+			app.ui.rect(node).raw().h
+		};
+		assert!(height(&mut app, "over") > 600.0);
+		assert_eq!(height(&mut app, "panel"), 0.0);
+		assert!(run_action(&mut app, "plugin.side.bind.0"));
+		frame(&mut app);
+		assert!(height(&mut app, "panel") > 600.0);
 	}
 
 	#[test]

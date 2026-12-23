@@ -2,8 +2,16 @@
 //! every session's tabs grouped by session, the tab filter at its foot and,
 //! under it in studio, the inbox bell ([`inbox::foot_badge`]).
 //!
-//! `#sidebar` shows only with vertical tabs (`html.tabs-v`, `tabs.css`); the
-//! rows and the filter are `vtabs`'s.
+//! `#sidebar` shows (`html.tn-side`, `tabs-layout.css`) with vertical tabs,
+//! whose rows and filter are `vtabs`'s, or while a plugin's window mount fills
+//! its column ([`column`]).
+//!
+//! **A plugin's column** (the `sidebar.column` slot, `html.tn-side-col`)
+//! stands in for the tab list, and beside a bar of horizontal tabs, in every
+//! layout. It hides, shows and reveals as the tab column does; its edge always
+//! drags, to a width of its own
+//! ([`Settings::column_width`](crate::settings::Settings)). Of several, the
+//! last mounted shows.
 //!
 //! **Auto-hide** ([`Settings::tabs_autohide`](crate::settings::Settings),
 //! `html.tabs-auto`): the column tucks into an [`STRIP`]-wide strip at the
@@ -53,18 +61,54 @@ const REVEAL_MS: f64 = 90.0;
 /// overshooting its edge for a moment keeps it out.
 const HIDE_MS: f64 = 320.0;
 
-/// A drag of the side tab column's right edge.
+/// Whose width a grip drags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edge {
+	/// The tab column's, vertical or Rail's.
+	Tabs,
+	/// A plugin's column's.
+	Plugin,
+}
+
+impl Edge {
+	/// The edge `#sidebar` ends at now.
+	fn side(app: &Tern) -> Self {
+		if column(app) {
+			Self::Plugin
+		} else {
+			Self::Tabs
+		}
+	}
+
+	/// Whether it drags.
+	fn resizable(self, app: &Tern) -> bool {
+		self == Self::Plugin || app.session.settings.tabs_resizable
+	}
+
+	/// The saved width.
+	const fn width(self, app: &mut Tern) -> &mut Option<u16> {
+		let settings = &mut app.session.settings;
+		match self {
+			Self::Tabs => &mut settings.tabs_width,
+			Self::Plugin => &mut settings.column_width,
+		}
+	}
+}
+
+/// A drag of the side column's right edge.
 #[derive(Clone, Copy, Debug)]
 struct Grip {
+	/// Whose width it drags.
+	edge:     Edge,
 	/// Viewport `x` where the drag started.
 	x0:       f32,
 	/// Column width (CSS px at the frame's zoom) when the drag started.
 	w0:       f32,
-	/// [`crate::settings::Settings::tabs_width`] before the drag (restored
-	/// when collapsed or canceled).
+	/// The saved width ([`Edge::width`]) before the drag (restored when
+	/// collapsed or canceled).
 	prev:     Option<u16>,
 	/// Whether dragging past half [`MIN_TABS_WIDTH`] hides the column
-	/// (vertical tabs while docked).
+	/// (`#sidebar` while docked).
 	collapse: bool,
 }
 
@@ -75,7 +119,7 @@ pub struct Sidebar {
 	reveal: Hover,
 	/// The pending change of the reveal state and the value it sets.
 	timer:  Option<(TimerId, bool)>,
-	/// Active drag of the side tab column's resize grip.
+	/// Active drag of a side column's resize grip.
 	grip:   Option<Grip>,
 }
 
@@ -132,16 +176,41 @@ impl Reaction for Sidebar {
 
 	const PHASE: Phase = Phase::Layout;
 
-	fn react(app: &mut Tern, side: NodeId, (): &(), _: Change) {
-		sync_width(app);
-		let resizable = app.session.settings.tabs_resizable;
-		let html = app.ui.root();
-		if !resizable && app.sidebar.grip.take().is_some() {
-			app.ui.remove_class(html, "tn-vt-collapsing");
-		}
-		app.ui.toggle_class(html, "tabs-resize", resizable);
-		visibility(app, side);
+	fn react(app: &mut Tern, _: NodeId, (): &(), _: Change) {
+		refresh(app);
 	}
+}
+
+/// Follows the settings and what fills the sidebar: a plugin's column coming
+/// or going, the tabs turning.
+pub fn refresh(app: &mut Tern) {
+	sync_width(app);
+	let html = app.ui.root();
+	if app
+		.sidebar
+		.grip
+		.is_some_and(|grip| !grip.edge.resizable(app))
+	{
+		app.sidebar.grip = None;
+		app.ui.remove_class(html, "tn-vt-collapsing");
+	}
+	let (shown, column) = (shown(app), column(app));
+	let resizable = app.session.settings.tabs_resizable;
+	ui!(patch &mut app.ui, html =>
+		<html class:tabs-resize={resizable} class:tn-side={shown} class:tn-side-col={column}/>
+	);
+	sync(app);
+}
+
+/// Whether a plugin's column fills the sidebar; never under the phone shell,
+/// which has none.
+pub fn column(app: &Tern) -> bool {
+	!super::phone::on(app) && !app.ui.children(app.regions.column).is_empty()
+}
+
+/// Whether the sidebar stands: vertical tabs or a plugin's column.
+pub fn shown(app: &Tern) -> bool {
+	vtabs::vertical(app) || column(app)
 }
 
 /// Mounts the resize grip for Rail's horizontal left column (`#tabbar`).
@@ -184,9 +253,9 @@ fn mount_grip(doc: &mut Document, parent: NodeId, class: &'static str, vertical:
 		let current = ev.current;
 		super::defer(doc, move |app| grip_cancel(app, current));
 	});
-	doc.on_event(grip, EventKind::DblClick, |doc, ev| {
+	doc.on_event(grip, EventKind::DblClick, move |doc, ev| {
 		ev.stop();
-		super::defer(doc, grip_dblclick);
+		super::defer(doc, move |app| grip_dblclick(app, vertical));
 	});
 }
 
@@ -203,50 +272,60 @@ fn clamp_width(app: &Tern, width: u16) -> u16 {
 	width.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH.min(cap))
 }
 
-/// Applies the saved side tab width to `<html>`'s `--vt-w` and `--rail-w`.
+/// Applies the saved widths to `<html>`: the sidebar's to `--vt-w`, Rail's
+/// tab column's to `--rail-w`.
 ///
-/// Active only while [`crate::settings::Settings::tabs_resizable`] is on,
-/// clamped to the window (`None` or off clears both so CSS defaults and
-/// plugin overrides take effect).
+/// An edge that does not drag ([`Edge::resizable`]) or was never dragged
+/// clears its variable, so CSS defaults and plugin overrides take effect; a
+/// width is clamped to the window.
 pub fn sync_width(app: &mut Tern) {
-	let want = if app.session.settings.tabs_resizable {
-		app.session.settings.tabs_width.map(|w| clamp_width(app, w))
-	} else {
-		None
-	};
+	let [side, rail] = [Edge::side(app), Edge::Tabs].map(|edge| {
+		let width = edge.resizable(app).then_some(*edge.width(app)).flatten();
+		width.map(|w| clamp_width(app, w))
+	});
 	let html = app.ui.root();
-	app.ui.memo::<Sidebar, _>(html, want, |doc, root| {
+	app.ui.memo::<Sidebar, _>(html, (side, rail), |doc, root| {
 		let mut style = doc.style(root);
-		match want {
-			Some(px) => {
-				let px = f32::from(px);
-				style
-					.var("--vt-w", Length::Px(px))
-					.var("--rail-w", Length::Px(px));
-			},
-			None => {
-				style.clear_var("--vt-w").clear_var("--rail-w");
-			},
+		for (name, width) in [("--vt-w", side), ("--rail-w", rail)] {
+			match width {
+				Some(px) => style.var(name, Length::Px(f32::from(px))),
+				None => style.clear_var(name),
+			};
 		}
 	});
 }
 
 /// Keeps a new side tab column width (`None` resets to the layout default).
 pub fn set_width(app: &mut Tern, width: Option<u16>) {
+	save_width(app, Edge::Tabs, width);
+}
+
+/// Keeps a new width for `edge` (`None` resets it to its default).
+fn save_width(app: &mut Tern, edge: Edge, width: Option<u16>) {
 	let width = width.map(|w| clamp_width(app, w));
-	if app.session.settings.tabs_width != width {
-		app.session.settings.tabs_width = width;
+	if std::mem::replace(edge.width(app), width) != width {
 		app.session.save_settings();
 	}
 	sync_width(app);
 	app.render();
 }
 
-/// Starts dragging the side tab column's edge.
+/// The edge a grip drags: `#sidebar`'s (`vertical`) or Rail's bar's.
+fn edge(app: &Tern, vertical: bool) -> Edge {
+	if vertical {
+		Edge::side(app)
+	} else {
+		Edge::Tabs
+	}
+}
+
+/// Starts dragging a side column's edge.
 fn grip_down(app: &mut Tern, x: f32, current: NodeId, vertical: bool) {
-	if !app.session.settings.tabs_resizable {
+	let edge = edge(app, vertical);
+	if !edge.resizable(app) {
 		return;
 	}
+	let prev = *edge.width(app);
 	let zoom = super::zoom::factor(app).max(f32::EPSILON);
 	let fallback = if vertical { COLUMN } else { RAIL_COLUMN };
 	let host = if vertical {
@@ -258,19 +337,14 @@ fn grip_down(app: &mut Tern, x: f32, current: NodeId, vertical: bool) {
 	let w0 = if rect_w > 0.0 {
 		rect_w / zoom
 	} else {
-		app.session.settings.tabs_width.map_or(fallback, f32::from)
+		prev.map_or(fallback, f32::from)
 	};
-	app.sidebar.grip = Some(Grip {
-		x0: x,
-		w0,
-		prev: app.session.settings.tabs_width,
-		collapse: vertical && !autohide(app),
-	});
+	app.sidebar.grip = Some(Grip { edge, x0: x, w0, prev, collapse: vertical && !autohide(app) });
 	app.ui.set_pointer_capture(current);
 	app.ui.add_class(current, "dragging");
 }
 
-/// Follows the pointer with the side tab column's edge.
+/// Follows the pointer with the side column's edge.
 fn grip_move(app: &mut Tern, x: f32) {
 	let Some(grip) = app.sidebar.grip else {
 		return;
@@ -283,7 +357,7 @@ fn grip_move(app: &mut Tern, x: f32) {
 	let html = app.ui.root();
 	app.ui.toggle_class(html, "tn-vt-collapsing", collapsing);
 	let width = clamp_width(app, raw.round().max(0.0) as u16);
-	app.session.settings.tabs_width = Some(width);
+	*grip.edge.width(app) = Some(width);
 	sync_width(app);
 }
 
@@ -298,12 +372,12 @@ fn grip_up(app: &mut Tern, current: NodeId) {
 	app.ui.remove_class(html, "tn-vt-collapsing");
 	if collapsing {
 		// Reopening brings back the width the drag started from.
-		app.session.settings.tabs_width = grip.prev;
+		*grip.edge.width(app) = grip.prev;
 		sync_width(app);
 		toggle(app);
 		return;
 	}
-	if app.session.settings.tabs_width == grip.prev {
+	if *grip.edge.width(app) == grip.prev {
 		sync(app);
 	} else {
 		app.session.save_settings();
@@ -319,35 +393,35 @@ fn grip_cancel(app: &mut Tern, current: NodeId) {
 	app.ui.remove_class(current, "dragging");
 	let html = app.ui.root();
 	app.ui.remove_class(html, "tn-vt-collapsing");
-	app.session.settings.tabs_width = grip.prev;
+	*grip.edge.width(app) = grip.prev;
 	sync_width(app);
 	sync(app);
 }
 
-/// Resets the side tab column to its default width.
-fn grip_dblclick(app: &mut Tern) {
-	if !app.session.settings.tabs_resizable {
-		return;
+/// Resets a side column to its default width.
+fn grip_dblclick(app: &mut Tern, vertical: bool) {
+	let edge = edge(app, vertical);
+	if edge.resizable(app) {
+		save_width(app, edge, None);
 	}
-	set_width(app, None);
 }
 
-/// Whether the column auto-hides: vertical tabs with
+/// Whether the column auto-hides: one stands ([`shown`]) with
 /// [`Settings::tabs_autohide`](crate::settings::Settings) on.
 fn autohide(app: &Tern) -> bool {
-	vtabs::vertical(app) && app.session.settings.tabs_autohide
+	hidden(app) == Some(true)
 }
 
-/// Whether the column is hidden ([`toggle`]); `None` without one (tabs
-/// along the top: the View menu's Hide Sidebar is disabled).
+/// Whether the column is hidden ([`toggle`]); `None` without one (tabs along
+/// the top and no plugin's: the View menu's Hide Sidebar is disabled).
 pub fn hidden(app: &Tern) -> Option<bool> {
-	vtabs::vertical(app).then_some(app.session.settings.tabs_autohide)
+	shown(app).then_some(app.session.settings.tabs_autohide)
 }
 
 /// Hides the column to its strip, or shows it again, and saves it.
 ///
 /// The setting is [`Settings::tabs_autohide`](crate::settings::Settings);
-/// nothing with tabs along the top. Hiding hands the keys from the column back
+/// nothing without a column. Hiding hands the keys from the column back
 /// to the focused block, as focus in it would hold it out ([`needed`]).
 pub fn toggle(app: &mut Tern) {
 	let Some(hidden) = hidden(app) else {
@@ -361,10 +435,16 @@ pub fn toggle(app: &mut Tern) {
 	sync(app);
 }
 
-/// Whether focus is in the column (or in rail's and studio's head).
+/// The tab bar while it heads the column: vertical tabs in rail and studio.
+fn head(app: &Tern) -> Option<NodeId> {
+	(vtabs::vertical(app)
+		&& matches!(super::shell::layout(app), Some(Layout::Rail | Layout::Studio)))
+	.then(|| super::tabbar::bar(app))
+}
+
+/// Whether focus is in the column (or in its [`head`]).
 fn focus_in(app: &Tern) -> bool {
-	let head = matches!(super::shell::layout(app), Some(Layout::Rail | Layout::Studio))
-		.then(|| super::tabbar::bar(app));
+	let head = head(app);
 	app.ui.focused().is_some_and(|node| {
 		app.ui
 			.inclusive_ancestors(node)
@@ -373,9 +453,9 @@ fn focus_in(app: &Tern) -> bool {
 }
 
 /// Whether the column comes out whatever the pointer does: focus is in it
-/// ([`focus_in`]), or ⌥'s tab numbers show.
+/// ([`focus_in`]), or ⌥'s tab numbers show in its list.
 fn needed(app: &Tern) -> bool {
-	focus_in(app) || super::tabbar::numbers(app)
+	focus_in(app) || (super::tabbar::numbers(app) && !column(app))
 }
 
 /// Whether the column, once out, stays out when the pointer leaves: it is
@@ -462,9 +542,9 @@ fn visibility(app: &mut Tern, side: NodeId) {
 	}
 	let out = auto && (app.sidebar.reveal.peek || needed(app));
 	ui!(patch &mut app.ui, html => <html class:tn-vt-out={out}/>);
-	let head = matches!(super::shell::layout(app), Some(Layout::Rail | Layout::Studio));
+	let cuts = out && head(app).is_some();
 	let bar = super::tabbar::bar(app);
-	app.ui.set_native_hole(bar, auto && head && out);
+	app.ui.set_native_hole(bar, cuts);
 }
 
 /// Whether the auto-hidden column is out (automation state; `false` while

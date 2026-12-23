@@ -11,6 +11,13 @@
 	html.tabs-h .tn-vt-ghosts {
 		display: none;
 	}
+	/* a plugin's column stands in for the list and its filter; studio's row keeps its gear */
+	html.tn-side-col .tn-vt,
+	html.tn-side-col .tn-vt-ghosts,
+	html.tn-side-col:not(.lay-studio) .tn-vt-find,
+	html.tn-side-col .tn-vt-q {
+		display: none;
+	}
 	.tn-vt {
 		flex: 1 1 auto;
 		min-height: 0;
@@ -284,10 +291,11 @@
 			);
 		}
 	}
-	html.tabs-resize.tabs-v .tn-vt-grip {
+	html.tabs-resize.tabs-v .tn-vt-grip,
+	html.tn-side-col .tn-vt-grip {
 		display: block;
 	}
-	html.tabs-v.tabs-auto:not(.tn-vt-out) .tn-vt-grip {
+	html.tn-side.tabs-auto:not(.tn-vt-out) .tn-vt-grip {
 		display: none;
 	}
 	/* where the pane (or dropped files, files/drag.rs) will land: a half (a

@@ -54,10 +54,12 @@ Tabs run along the top or down the side: Settings › Appearance › Interface
 style › Tabs, or **Toggle tab orientation** ⇧⌘S (Ctrl+Shift+\\). Side tabs
 list every session's tabs. With **Hide side tabs** on, the list tucks into
 a strip at the window's edge and slides out while the pointer rests there;
-**Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\) hides or shows it. The same
-section has **Scroll over side tabs to switch tabs**, **Number side tabs
-across sessions** and **Show agent activity in tabs**: while an agent works
-or waits on you, its tab says under its name what the agent reports doing
+**Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\) hides or shows it. A plugin can
+put a column of its own there, with tabs along the top too; the same shortcut
+hides it, and dragging its edge resizes it. The same section has **Scroll
+over side tabs to switch tabs**, **Number side tabs across sessions** and
+**Show agent activity in tabs**: while an agent works or waits on you, its
+tab says under its name what the agent reports doing
 (its OSC 7501 status message). Side tabs and the Rail layout show it.
 
 **Peek at tabs** ⌃⌥↓ (Ctrl+Alt+↓) and **Mission Control** ⌃⌥↑ (Ctrl+Alt+↑)

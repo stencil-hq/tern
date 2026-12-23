@@ -41,6 +41,7 @@ pub fn mount(app: &mut Tern) {
 	let sidebar = ui!(retain ui, body => <aside id="sidebar" aria-label={stencil_i18n::tr!("core.shell.tabs")}/>);
 	// The tab column paints into a retained fragment (see `tabbar::mount`).
 	ui.set_retention(sidebar, Retention::FRAGMENT);
+	let column = ui!(retain ui, sidebar => <div class="tn-col"/>);
 	let panel = ui!(retain ui, body => <main id="panel"/>);
 	// Rail's and studio's top bar is the tab column's head: while an
 	// auto-hidden column is in, this keeps the traffic lights' place and a
@@ -49,6 +50,7 @@ pub fn mount(app: &mut Tern) {
 	use tern_plugins::replica::slots::{Slot, register};
 	for (slot, node) in [
 		(Slot::Sidebar, sidebar),
+		(Slot::Column, column),
 		(Slot::Popover, body),
 		(Slot::Modal, body),
 		(Slot::Panel, body),
@@ -56,7 +58,7 @@ pub fn mount(app: &mut Tern) {
 	] {
 		register(ui, body, slot, node);
 	}
-	app.regions = Regions { sidebar, panel };
+	app.regions = Regions { sidebar, column, panel };
 	super::keys::install(app);
 	super::sidebar::mount(app);
 	super::stage::mount(app);

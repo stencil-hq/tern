@@ -22,6 +22,9 @@ pub enum Slot {
 	/// Window sidebar.
 	#[serde(rename = "sidebar.panel")]
 	Sidebar,
+	/// The window's whole side column, in place of its tab list.
+	#[serde(rename = "sidebar.column")]
+	Column,
 	/// Window widget bar row.
 	#[serde(rename = "statusbar.widget")]
 	Widget,
@@ -45,10 +48,11 @@ pub enum Slot {
 
 impl Slot {
 	/// Every slot, in declaration order.
-	pub const ALL: [Self; 9] = [
+	pub const ALL: [Self; 10] = [
 		Self::Body,
 		Self::Header,
 		Self::Sidebar,
+		Self::Column,
 		Self::Widget,
 		Self::Popover,
 		Self::Modal,
@@ -63,6 +67,7 @@ impl Slot {
 			Self::Body => "pane.body",
 			Self::Header => "pane.header.actions",
 			Self::Sidebar => "sidebar.panel",
+			Self::Column => "sidebar.column",
 			Self::Widget => "statusbar.widget",
 			Self::Popover => "statusbar.popover",
 			Self::Modal => "overlay.modal",
