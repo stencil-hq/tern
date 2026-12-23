@@ -1665,6 +1665,9 @@ vi = "Không hiển thị tệp nhị phân."
 zh-Hans = "不显示二进制文件。"
 zh-Hant = "不顯示二進位檔案。"
 
+[github_tabs.files.too_large]
+en = "Large diff not shown."
+
 [github_tabs.files.mode]
 en = "File mode changed from {old} to {new}."
 ar = "تغيّر وضع الملف من {old} إلى {new}."

@@ -955,6 +955,102 @@ mod tests {
 	}
 
 	#[test]
+	fn oversized_pull_request_diffs_start_collapsed_and_expand_on_click() {
+		let (mut app, dir) = window();
+		app.ui.set_viewport(1600.0, 1000.0, 1.0);
+		let repo = dir.path().join("stencil-hq/tern");
+		std::fs::create_dir_all(&repo).expect("fixture dir");
+		let pull = concat!(
+			env!("CARGO_MANIFEST_DIR"),
+			"/goldens/fixtures/github/stencil-hq/tern/pull-91.json"
+		);
+		std::fs::copy(pull, repo.join("pull-91.json")).expect("fixture");
+		std::fs::write(repo.join("review-comments-91.json"), "[]").expect("fixture");
+		let files = serde_json::json!([
+			{
+				"filename": "src/a.rs",
+				"status": "modified",
+				"additions": 1,
+				"deletions": 1,
+				"changes": 2,
+				"patch": "@@ -1,2 +1,2 @@\n fn main() {}\n-let x = 1;\n+let y = 0;"
+			},
+			{
+				"filename": "big.py",
+				"status": "removed",
+				"additions": 0,
+				"deletions": 3204,
+				"changes": 3204
+			},
+			{
+				"filename": "new.mjs",
+				"previous_filename": "old.mjs",
+				"status": "renamed",
+				"additions": 0,
+				"deletions": 0,
+				"changes": 0
+			}
+		]);
+		std::fs::write(repo.join("pull-91-files.json"), files.to_string()).expect("fixture");
+		let target = Target::Pull {
+			repo:   Repo::new("stencil-hq", "tern"),
+			number: 91,
+			tab:    PullTab::Files,
+		};
+		super::open(&mut app, target);
+		settle(&mut app);
+
+		assert!(
+			!app
+				.ui
+				.query_all(".ghf-fail.gone")
+				.expect("selector")
+				.is_empty(),
+			"no failure banner when the files endpoint answered"
+		);
+		assert_eq!(app.ui.query_all(".ghf-file").expect("selector").len(), 3);
+		assert_eq!(app.ui.query_all(".ghf-file.shut").expect("selector").len(), 3);
+		assert!(app.ui.query_all(".ghf-space").expect("selector").is_empty());
+
+		let fold = |app: &mut Tern, i: usize| {
+			let btn = app.ui.query_all(".ghf-file .ghf-fold").expect("selector")[i];
+			let at = center(app, btn);
+			press(app, PointerButton::Primary, at, at);
+		};
+
+		// First click opens a file's diff; second click folds it back.
+		fold(&mut app, 0);
+		assert_eq!(app.ui.query_all(".ghf-file.shut").expect("selector").len(), 2);
+		assert!(
+			texts(&app, ".ghf-space > *")
+				.iter()
+				.any(|row| row.contains("let y = 0;")),
+			"expanded file renders its patch"
+		);
+		fold(&mut app, 0);
+		assert_eq!(app.ui.query_all(".ghf-file.shut").expect("selector").len(), 3);
+
+		// A file whose patch GitHub omitted shows a clear notice instead of
+		// empty.
+		fold(&mut app, 1);
+		assert!(
+			texts(&app, ".ghf-quiet")
+				.iter()
+				.any(|text| text.contains("Large diff not shown.")),
+			"omitted large file explains why no lines show"
+		);
+
+		// An unchanged rename keeps its renamed-without-changes message.
+		fold(&mut app, 2);
+		assert!(
+			texts(&app, ".ghf-quiet")
+				.iter()
+				.any(|text| text.contains("File renamed without changes.")),
+			"pure rename still says renamed without changes"
+		);
+	}
+
+	#[test]
 	fn github_links_open_in_one_github_block_unless_alt_or_turned_off() {
 		let (mut app, _dir) = window();
 		let term = app.session.focus_id().expect("a terminal");

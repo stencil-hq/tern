@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- GitHub pull requests whose diff exceeds GitHub's 20,000-line limit load their files collapsed instead of failing
+
 ## 1.0.3
 
 ### Added

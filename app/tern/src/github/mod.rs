@@ -355,8 +355,8 @@ mod tests {
 
 	/// The path of the first file the diff cached for `query` names.
 	fn file<'a>(github: &'a GitHub, query: &Query) -> Option<&'a str> {
-		let files = github.get::<Vec<diff::FileDiff>>(query)?;
-		Some(files.first()?.path.as_str())
+		let diff = github.get::<diff::PullDiff>(query)?;
+		Some(diff.files.first()?.path.as_str())
 	}
 
 	#[test]

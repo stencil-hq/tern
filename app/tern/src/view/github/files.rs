@@ -31,7 +31,7 @@ use super::{
 use crate::{
 	github::{
 		Answer, Data, Fail, Query, Repo,
-		diff::{Change, FileDiff},
+		diff::{Change, FileDiff, PullDiff},
 		model::{self, ReviewComment},
 	},
 	reviews::Side,
@@ -56,6 +56,8 @@ pub(super) struct State {
 	asked:     HashSet<Query>,
 	/// The outdated threads opened by hand, by id.
 	opened:    HashSet<u64>,
+	/// Whether the loaded diff starts every file folded (oversized PR fallback).
+	collapsed: bool,
 	/// The files' column, for the width a diff will have.
 	column:    Option<NodeId>,
 }
@@ -83,12 +85,13 @@ enum Show {
 }
 
 /// How a file shows: as folded or opened by hand, else folded once
-/// viewed, else held when `held`, else open.
-const fn show(fold: Option<bool>, viewed: bool, held: bool) -> Show {
+/// viewed or when the diff starts collapsed, else held when `held`,
+/// else open.
+const fn show(fold: Option<bool>, viewed: bool, held: bool, collapsed: bool) -> Show {
 	match fold {
 		Some(true) => Show::Shut,
 		Some(false) => Show::Open,
-		None if viewed => Show::Shut,
+		None if viewed || collapsed => Show::Shut,
 		None if held => Show::Held,
 		None => Show::Open,
 	}
@@ -268,6 +271,8 @@ enum Body {
 	Hunks,
 	/// A binary file.
 	Binary,
+	/// GitHub omitted this file's patch as too large.
+	TooLarge,
 	/// Only its mode changed.
 	Mode,
 	/// Moved without changes.
@@ -286,6 +291,8 @@ impl Body {
 			Self::Hunks
 		} else if file.binary {
 			Self::Binary
+		} else if file.too_large {
+			Self::TooLarge
 		} else if file.modes.is_some() {
 			Self::Mode
 		} else if file.from.is_some() {
@@ -317,10 +324,12 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 		return;
 	};
 	let st = &mut view.files;
-	let landed = diff_slot.data.as_deref().and_then(<Vec<FileDiff>>::of);
+	let landed = diff_slot.data.as_deref().and_then(PullDiff::of);
+	let collapsed = landed.is_some_and(|diff| diff.too_large);
+	st.collapsed = collapsed;
 	let listed: Vec<FileDiff>;
-	let files = if let Some(files) = landed {
-		files
+	let files = if let Some(diff) = landed {
+		&diff.files
 	} else {
 		listed = pull
 			.files
@@ -345,7 +354,8 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 		.enumerate()
 		.map(|(i, file)| {
 			let viewed = st.viewed.contains(&file.path);
-			let show = show(st.folds.get(&file.path).copied(), viewed, generated(&file.path));
+			let show =
+				show(st.folds.get(&file.path).copied(), viewed, generated(&file.path), collapsed);
 			let body = Body::of(file, landed.is_some(), failed.is_some());
 			let mut threads = comments.remove(&file.path).unwrap_or_default();
 			let count = threads.iter().map(|t| t.notes.len()).sum();
@@ -362,6 +372,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 				.partition(|t| body == Body::Hunks && !matches!(t.on, Anchor::File));
 			let quiet = match body {
 				Body::Binary => Some(tr!("github_tabs.files.binary").into_owned()),
+				Body::TooLarge => Some(tr!("github_tabs.files.too_large").into_owned()),
 				Body::Mode => file
 					.modes
 					.as_ref()
@@ -716,7 +727,7 @@ fn fold(app: &mut Tern, id: u64, path: String) {
 	edit(app, id, |st| {
 		let folded = match st.folds.get(&path) {
 			Some(&folded) => folded,
-			None => st.viewed.contains(&path),
+			None => st.viewed.contains(&path) || st.collapsed,
 		};
 		st.folds.insert(path, !folded);
 	});
@@ -792,7 +803,7 @@ fn pick(doc: &mut Document, row: NodeId, id: u64) {
 mod tests {
 	use stencil_hash::HashSet;
 
-	use super::{Show, generated, show, tree};
+	use super::{Body, FileDiff, Show, generated, show, tree};
 
 	#[test]
 	fn lock_files_and_bundles_are_generated() {
@@ -806,11 +817,25 @@ mod tests {
 
 	#[test]
 	fn a_hand_fold_outranks_viewed_and_held() {
-		assert_eq!(show(None, false, false), Show::Open);
-		assert_eq!(show(None, true, true), Show::Shut);
-		assert_eq!(show(None, false, true), Show::Held);
-		assert_eq!(show(Some(false), true, true), Show::Open);
-		assert_eq!(show(Some(true), false, false), Show::Shut);
+		assert_eq!(show(None, false, false, false), Show::Open);
+		assert_eq!(show(None, true, true, false), Show::Shut);
+		assert_eq!(show(None, false, true, false), Show::Held);
+		assert_eq!(show(None, false, false, true), Show::Shut);
+		assert_eq!(show(None, false, true, true), Show::Shut);
+		assert_eq!(show(Some(false), true, true, true), Show::Open);
+		assert_eq!(show(Some(false), false, false, true), Show::Open);
+		assert_eq!(show(Some(true), false, false, false), Show::Shut);
+	}
+
+	#[test]
+	fn omitted_large_file_shows_too_large_even_when_renamed() {
+		let file = FileDiff {
+			path: String::from("new.py"),
+			from: Some(String::from("old.py")),
+			too_large: true,
+			..FileDiff::default()
+		};
+		assert_eq!(Body::of(&file, true, false), Body::TooLarge);
 	}
 
 	#[test]

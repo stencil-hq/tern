@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use super::{
-	diff::{self, FileDiff},
+	diff::{self, PullDiff},
 	model::{
 		Artifact, Event, Found, Issue, Item, Job, JobLog, Pull, RepoInfo, ReviewComment, RunDetail,
 		Runs, Workflow,
@@ -74,7 +74,8 @@ pub enum Query {
 	/// A pull request's comments on its diff (`Vec<ReviewComment>`):
 	/// `review-comments-<n>.json`.
 	ReviewComments(Repo, u64),
-	/// A pull request's diff (`Vec<FileDiff>`): `pull-<n>.diff`.
+	/// A pull request's diff ([`PullDiff`]): `pull-<n>.diff` (or
+	/// `pull-<n>-files.json` when GitHub rejects the full diff as too large).
 	Diff(Repo, u64),
 	/// A file's text at a commit (`String`): `contents/<path>`.
 	File {
@@ -140,7 +141,7 @@ pub enum Data {
 	/// [`Query::ReviewComments`].
 	ReviewComments(Vec<ReviewComment>),
 	/// [`Query::Diff`].
-	Diff(Vec<FileDiff>),
+	Diff(PullDiff),
 	/// [`Query::File`].
 	File(String),
 	/// [`Query::Runs`].
@@ -181,7 +182,7 @@ answers! {
 	Issue => Issue,
 	Vec<Event> => Timeline,
 	Vec<ReviewComment> => ReviewComments,
-	Vec<FileDiff> => Diff,
+	PullDiff => Diff,
 	String => File,
 	Runs => Runs,
 	Vec<Workflow> => Workflows,
@@ -572,9 +573,10 @@ impl Source {
 			#[cfg(desktop)]
 			Self::Gh => {
 				let ext = std::path::Path::new(file).extension();
-				let text =
-					ext.is_some_and(|e| e.eq_ignore_ascii_case("diff") || e.eq_ignore_ascii_case("txt"));
-				gh(args, input, if text { TEXT_LIMIT } else { JSON_LIMIT })
+				let large = ext
+					.is_some_and(|e| e.eq_ignore_ascii_case("diff") || e.eq_ignore_ascii_case("txt"))
+					|| file.ends_with("-files.json");
+				gh(args, input, if large { TEXT_LIMIT } else { JSON_LIMIT })
 			},
 			#[cfg(not(desktop))]
 			Self::Gh => {
@@ -627,6 +629,48 @@ fn pages<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<Vec<T>, Fail> {
 		out.extend(page.map_err(|e| Fail::Gh(format!("unexpected answer from gh: {e}")))?);
 	}
 	Ok(out)
+}
+
+/// Whether `gh pr diff`'s error `why` means GitHub rejected the whole diff
+/// as too large (`HTTP 406` / `PullRequest.diff too_large`).
+fn diff_too_large(why: &str) -> bool {
+	let lower = why.to_ascii_lowercase();
+	lower.contains("http 406")
+		|| lower.contains("too_large")
+		|| lower.contains("exceeded the maximum number of lines")
+}
+
+/// Reads pull request `number`'s diff through `call`. When GitHub rejects
+/// `gh pr diff` as too large, falls back to the paginated per-file endpoint
+/// and sets [`PullDiff::too_large`].
+fn pull_diff(
+	call: impl Fn(&[&str], &str) -> Result<Vec<u8>, Fail>,
+	slug: &str,
+	number: u64,
+	fixture: bool,
+) -> Result<PullDiff, Fail> {
+	let n = number.to_string();
+	let diff_file = format!("pull-{n}.diff");
+	let files_path = format!("repos/{slug}/pulls/{n}/files?per_page=100");
+	let files_file = format!("pull-{n}-files.json");
+	match call(&["pr", "diff", &n, "-R", slug, "--color", "never"], &diff_file) {
+		Ok(out) => Ok(PullDiff { files: diff::parse(&out), too_large: false }),
+		Err(Fail::Gh(why)) if diff_too_large(&why) => {
+			let out = call(&["api", &files_path, "--paginate"], &files_file)?;
+			let entries = pages::<diff::RestFile>(&out)?;
+			Ok(PullDiff { files: diff::from_rest(&entries), too_large: true })
+		},
+		Err(err @ Fail::Gh(_)) if fixture => {
+			match call(&["api", &files_path, "--paginate"], &files_file) {
+				Ok(out) => {
+					let entries = pages::<diff::RestFile>(&out)?;
+					Ok(PullDiff { files: diff::from_rest(&entries), too_large: true })
+				},
+				Err(_) => Err(err),
+			}
+		},
+		Err(err) => Err(err),
+	}
 }
 
 /// Reads issue `number` of `slug` through `call` (`gh`'s arguments and the
@@ -715,10 +759,8 @@ pub fn fetch(source: &Source, query: &Query) -> Result<Data, Fail> {
 			Ok(Data::ReviewComments(pages(&out)?))
 		},
 		Query::Diff(_, number) => {
-			let n = number.to_string();
-			let out =
-				call(&["pr", "diff", &n, "-R", &slug, "--color", "never"], &format!("pull-{n}.diff"))?;
-			Ok(Data::Diff(diff::parse(&out)))
+			let fixture = matches!(source, Source::Fixtures(_));
+			Ok(Data::Diff(pull_diff(call, &slug, *number, fixture)?))
 		},
 		Query::File { path, at, .. } => {
 			let url = contents_path(&slug, path, at);
@@ -1248,10 +1290,18 @@ mod tests {
 		std::fs::create_dir_all(&repo_dir).expect("fixture dir");
 		std::fs::write(repo_dir.join("pull-7.diff"), "diff --git a/x b/x\n").expect("fixture");
 		let source = Source::Fixtures(dir.path().to_owned());
-		let Ok(Data::Diff(files)) = fetch(&source, &Query::Diff(tern(), 7)) else {
+		let Ok(Data::Diff(diff)) = fetch(&source, &Query::Diff(tern(), 7)) else {
 			panic!("the diff reads");
 		};
-		assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["x"]);
+		assert!(!diff.too_large);
+		assert_eq!(
+			diff
+				.files
+				.iter()
+				.map(|f| f.path.as_str())
+				.collect::<Vec<_>>(),
+			["x"]
+		);
 		assert!(matches!(fetch(&source, &Query::Pull(tern(), 7)), Err(Fail::Gh(_))));
 		assert_eq!(fetch(&Source::Off, &Query::Pull(tern(), 7)), Err(Fail::Unavailable));
 		let cancel = Act::Cancel { repo: tern(), run: 1 };
@@ -1315,5 +1365,66 @@ mod tests {
 		};
 		assert_eq!(issue(gh, "o/r", 9), Err(missing.clone()));
 		assert_eq!(calls.get(), 1, "asked once");
+	}
+
+	#[test]
+	fn oversized_pull_diffs_fall_back_to_the_files_endpoint() {
+		let gh = |args: &[&str], file: &str| {
+			if args.starts_with(&["pr", "diff"]) {
+				return Err(Fail::Gh(String::from(
+					"exit status: 1: \"could not find pull request diff: HTTP 406: Sorry, the diff \
+					 exceeded the maximum number of lines (20000) \
+					 (https://api.github.com/repos/o/r/pulls/614)\\nPullRequest.diff too_large\"",
+				)));
+			}
+			assert_eq!(args, ["api", "repos/o/r/pulls/614/files?per_page=100", "--paginate"]);
+			assert_eq!(file, "pull-614-files.json");
+			Ok(
+				br#"[{"filename":"a.rs","status":"modified","additions":1,"deletions":1,"changes":2,"patch":"@@ -1 +1 @@\n-x\n+y"}][{"filename":"big.py","status":"removed","additions":0,"deletions":3204,"changes":3204}]"#
+					.to_vec(),
+			)
+		};
+		let diff = pull_diff(gh, "o/r", 614, false).expect("fallback reads");
+		assert!(diff.too_large);
+		assert_eq!(diff.files.len(), 2);
+		assert_eq!(diff.files[0].path, "a.rs");
+		assert!(diff.files[0].doc.is_some());
+		assert_eq!(diff.files[1].path, "big.py");
+		assert!(diff.files[1].too_large);
+		assert!(diff.files[1].doc.is_none());
+
+		let calls = std::cell::Cell::new(0);
+		let other = Fail::Gh(String::from("exit status: 1: HTTP 500 Internal Server Error"));
+		let gh = |_: &[&str], _: &str| {
+			calls.set(calls.get() + 1);
+			Err(other.clone())
+		};
+		assert_eq!(pull_diff(gh, "o/r", 614, false), Err(other));
+		assert_eq!(calls.get(), 1, "non-406 error does not fall back");
+	}
+
+	#[test]
+	fn fixtures_read_pull_files_json_when_diff_is_absent() {
+		let dir = tempfile::tempdir().expect("temp dir");
+		let repo_dir = dir.path().join("stencil-hq").join("tern");
+		std::fs::create_dir_all(&repo_dir).expect("fixture dir");
+		std::fs::write(
+			repo_dir.join("pull-9-files.json"),
+			r#"[{"filename":"a.rs","status":"added","additions":1,"deletions":0,"changes":1,"patch":"@@ -0,0 +1 @@\n+hi"}]"#,
+		)
+		.expect("fixture");
+		let source = Source::Fixtures(dir.path().to_owned());
+		let Ok(Data::Diff(diff)) = fetch(&source, &Query::Diff(tern(), 9)) else {
+			panic!("fallback fixture reads");
+		};
+		assert!(diff.too_large);
+		assert_eq!(
+			diff
+				.files
+				.iter()
+				.map(|f| f.path.as_str())
+				.collect::<Vec<_>>(),
+			["a.rs"]
+		);
 	}
 }
