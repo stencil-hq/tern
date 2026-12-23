@@ -79,6 +79,8 @@ pub fn layout(app: &Tern) -> Option<Layout> {
 pub const fn chrome(app: &Tern) -> Layout {
 	if app.is_quick() {
 		Layout::Float
+	} else if super::phone::book_rail(app) {
+		Layout::Rail
 	} else {
 		app.session.settings.layout
 	}

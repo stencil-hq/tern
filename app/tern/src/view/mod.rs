@@ -344,11 +344,13 @@ pub struct HeldPaste {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShellMode {
 	/// Whether the compact phone shell is active.
-	pub phone: bool,
+	pub phone:     bool,
+	/// The unfolded client is showing its temporary tab rail.
+	pub book_rail: bool,
 	/// Whether this window is embedded inside a browser host.
-	pub embed: bool,
+	pub embed:     bool,
 	/// Whether this is the quick-terminal window.
-	pub quick: bool,
+	pub quick:     bool,
 }
 
 /// Focused pane and tab identity provided on the document root for retained

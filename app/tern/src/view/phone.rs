@@ -2,7 +2,7 @@
 //!
 //! The iOS client ([`CLIENT`], the web client in a phone's or tablet's
 //! browser, or any window a scenario's `phone on` makes one) under
-//! [`COMPACT`] px wide, or filling a foldable phone opened up ([`unfolded`]),
+//! [`COMPACT`] px wide, or below [`BOOK`] on an unfolded phone,
 //! trades its layout's chrome for a phone's
 //! (`html.tn-phone`, `styles/phone.css`; no `lay-*` class applies meanwhile
 //! and [`super::shell::layout`] is `None`):
@@ -176,7 +176,10 @@ const HOSTLESS: bool = cfg!(not(hosts));
 /// The widest window that takes the shell (px): an iPhone in portrait, an
 /// iPad's Slide Over.
 const COMPACT: f32 = 600.0;
-/// The longest window side (dp) that still takes the shell on a screen at
+/// Leave room for two phone-width panes on an inner display. Use the actual
+/// window width so multi-window and the keyboard don't masquerade as a fold.
+const BOOK: f32 = 680.0;
+/// The longest window side (dp) that identifies an inner display on a screen at
 /// least 600 dp across ([`unfolded`]): a foldable phone opened up (the Galaxy
 /// Z Fold's and Pixel Fold's inner screens, about 750 × 830, either way up),
 /// short of the smallest tablets' long side.
@@ -223,6 +226,8 @@ pub struct Phone {
 	/// A scenario made its screen a foldable phone's opened up (`phone
 	/// unfolded`).
 	unfolded:          bool,
+	/// Use the tab rail on a wide inner screen until a split needs its space.
+	book_rail:         bool,
 	/// The drawer is open.
 	open:              bool,
 	/// Bumped as the drawer opens or closes, so a late hide leaves a newer
@@ -825,20 +830,19 @@ pub const fn touch_first(app: &mut Tern, touch_first: bool) {
 }
 
 /// Whether the window should show the shell: a phone client's, at most
-/// [`COMPACT`] px wide or filling a foldable phone opened up ([`unfolded`]).
+/// [`COMPACT`] px wide, or too narrow for two panes on an inner screen.
 fn wanted(app: &Tern) -> bool {
 	let width = app.ui.viewport.w;
 	!app.is_embed()
 		&& (CLIENT || app.phone_ui.bar.client)
 		&& width > 0.0
-		&& (width <= COMPACT || unfolded(app))
+		&& (width <= COMPACT || (width < BOOK && unfolded(app)))
 }
 
 /// Whether the window fills a foldable phone opened up: on Android, a screen
 /// at least 600 dp across (Android's line for tablet layouts) whose window is
 /// shorter than [`UNFOLDED`] either way, as the software keyboard leaves it.
-/// Too small for the desktop's panes side by side and too wide for
-/// [`COMPACT`], it is a phone held in two hands. A phone on its side (under
+/// A phone on its side (under
 /// 600 dp across) and a tablet keep the desktop layouts. A scenario's `phone
 /// unfolded` stands in for one.
 fn unfolded(app: &Tern) -> bool {
@@ -868,7 +872,21 @@ pub const fn desk(app: &Tern) -> bool {
 
 /// Whether the window should wear the desktop's sizes ([`desk`]).
 fn desk_wanted(app: &Tern) -> bool {
-	client(app) && !wanted(app) && large(app)
+	client(app) && !wanted(app) && large(app) && !unfolded(app)
+}
+
+/// A single pane gets the session list; a split gets the whole width.
+/// Never write a temporary posture back into the user's layout preference.
+pub(super) const fn book_rail(app: &Tern) -> bool {
+	app.phone_ui.bar.book_rail
+}
+
+fn rail_wanted(app: &Tern) -> bool {
+	client(app)
+		&& !app.is_embed()
+		&& app.ui.viewport.w >= BOOK
+		&& unfolded(app)
+		&& app.session.tab().is_some_and(|tab| tab.root.count() == 1)
 }
 
 /// Turns the shell on or off as the window's width and the client call for it.
@@ -876,6 +894,7 @@ fn desk_wanted(app: &Tern) -> bool {
 /// `html.tn-phone`, the bell into the top bar and the settings sheet over the
 /// whole window, or back. Runs before the views sync (they read [`on`]).
 pub fn apply(app: &mut Tern) {
+	app.phone_ui.bar.book_rail = rail_wanted(app);
 	let desk = desk_wanted(app);
 	if desk != app.phone_ui.bar.desk {
 		tracing::debug!(desk, "desktop sizes");
@@ -970,7 +989,8 @@ fn present_hello(app: &mut Tern, win: NodeId) {
 /// a resize, Slide Over) or moved to a screen of another class (a monitor
 /// connected for desktop mode).
 pub fn follow(app: &mut Tern) {
-	if wanted(app) != app.phone_ui.bar.on || desk_wanted(app) != app.phone_ui.bar.desk {
+	if wanted(app) != on(app) || desk_wanted(app) != desk(app) || rail_wanted(app) != book_rail(app)
+	{
 		app.render();
 	}
 }
@@ -2178,8 +2198,7 @@ pub enum Script {
 	#[op("phone large [{on}]")]
 	Large(Option<OnOff>),
 	/// Makes the window's screen a foldable phone's opened up (bare: on), or
-	/// not: there, under 960 px either way, the phone client takes the shell
-	/// at any width.
+	/// not: below 680 px it keeps the phone shell; above it shows panes.
 	#[op("phone unfolded [{on}]")]
 	Unfolded(Option<OnOff>),
 	/// Makes the window the phone client, as the iOS app is (bare: on), or

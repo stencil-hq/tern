@@ -43,6 +43,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- On wide Android foldables, unfold to see tabs beside a single pane or both sides of a split; fold back to the focused pane
 - Rename connected or saved hosts from the Hosts list or Settings › Computers and hosts without reconnecting
 
 #### Plugins
