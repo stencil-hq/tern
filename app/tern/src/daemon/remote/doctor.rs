@@ -970,7 +970,7 @@ mod host {
 	};
 	#[cfg(unix)]
 	use crate::daemon::remote::{
-		install::{SYSTEMD_UNIT, launchd_service},
+		install::{Manager, SYSTEMD_UNIT, launchd_service},
 		serve::{Authorized, Refusal, Verdict},
 	};
 
@@ -1544,7 +1544,8 @@ mod host {
 		Some(NodeId::legacy_from_seed(&seed))
 	}
 
-	/// The installed service's unit (systemd) or property list (launchd).
+	/// The installed service's unit (systemd), script (OpenRC) or property
+	/// list (launchd).
 	#[cfg(unix)]
 	fn unit_path(user: bool, home: &Path) -> PathBuf {
 		if user {
@@ -1560,7 +1561,7 @@ mod host {
 	#[cfg(unix)]
 	#[derive(Debug, Default)]
 	struct Service {
-		/// Its unit or property list, if installed.
+		/// Its unit, script or property list, if installed.
 		unit:   Option<PathBuf>,
 		/// Its state as the manager names it (`active`, `running`, …).
 		state:  Option<String>,
@@ -1746,6 +1747,14 @@ mod host {
 		if service.unit.is_none() {
 			return service;
 		}
+		#[cfg(target_os = "linux")]
+		if Manager::current(user) == Manager::OpenRc {
+			let state = install::openrc::state().ok().flatten();
+			service.active = state == Some("started");
+			service.state = state.map(str::to_owned);
+			service.pid = service.active.then(install::openrc::pid).flatten();
+			return service;
+		}
 		let (output, state_key, pid_key, separator) = if cfg!(target_os = "macos") {
 			(launchd_service(user.then_some(me.uid)).map(|(_, out)| out), "state", "pid", " = ")
 		} else {
@@ -1833,18 +1842,32 @@ mod host {
 			.state
 			.as_deref()
 			.unwrap_or("unknown to the service manager");
-		let fix = match (cfg!(target_os = "macos"), user) {
-			(true, false) => format!(
+		let fix = match (Manager::current(user), user) {
+			(Manager::Launchd, false) => format!(
 				"sudo launchctl bootstrap system {}; its log: /var/log/tern-remote.log or `log show \
 				 --predicate 'process == \"tern\"' --last 10m`",
 				unit.display()
 			),
-			(true, true) => String::from("tern remote install --user --start"),
-			(false, false) => format!(
+			(Manager::Launchd, true) => String::from("tern remote install --user --start"),
+			#[cfg(target_os = "linux")]
+			(Manager::OpenRc, _) if !install::openrc::session() => String::from(
+				"OpenRC runs no session for this user: tern remote install --user says how to set it \
+				 up",
+			),
+			#[cfg(target_os = "linux")]
+			(Manager::OpenRc, _) if install::user_running() => String::from(
+				"OpenRC did not start the tern remote serve --user that runs: stop that one, then \
+				 tern remote install --user --start",
+			),
+			#[cfg(target_os = "linux")]
+			(Manager::OpenRc, _) => String::from(
+				"tern remote install --user --start; why it stopped: ~/.local/state/tern/remote.log",
+			),
+			(Manager::Systemd, false) => format!(
 				"sudo systemctl enable --now {SYSTEMD_UNIT}; why it stopped: sudo journalctl -u \
 				 {SYSTEMD_UNIT} -n 50"
 			),
-			(false, true) => format!(
+			(Manager::Systemd, true) => format!(
 				"systemctl --user enable --now {SYSTEMD_UNIT}; why it stopped: journalctl --user -u \
 				 {SYSTEMD_UNIT} -n 50"
 			),

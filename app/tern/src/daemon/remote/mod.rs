@@ -23,16 +23,16 @@
 //!   login environment and PAM's per-user limits — before the user's daemon is
 //!   found or started as that user.
 //! - **User** (`tern remote serve --user`; `tern remote install --user` writes
-//!   a systemd user unit or launch agent for it): serves only the invoking
-//!   user's own daemon (root's, run by root); no login switching. Its default
-//!   policy lets the keys in `~/.ssh/authorized_keys` in (and nothing else);
-//!   its host key lives in Tern's config directory (or `--state-dir`). A
-//!   Windows host has this mode alone (`serve`, `install` and `host-key` take
-//!   `--user` as given): `tern remote install` registers the service to start
-//!   at sign-in (an `HKCU` `Run` value) and starts it at once, out of the `ssh`
-//!   session's job when set up over `ssh`; while it runs it holds a named pipe
-//!   (`control`) through which Tern finds, stops and restarts it, as launchd
-//!   and systemd do elsewhere.
+//!   a systemd user unit, OpenRC script or launch agent for it): serves only
+//!   the invoking user's own daemon (root's, run by root); no login switching.
+//!   Its default policy lets the keys in `~/.ssh/authorized_keys` in (and
+//!   nothing else); its host key lives in Tern's config directory (or
+//!   `--state-dir`). A Windows host has this mode alone (`serve`, `install` and
+//!   `host-key` take `--user` as given): `tern remote install` registers the
+//!   service to start at sign-in (an `HKCU` `Run` value) and starts it at once,
+//!   out of the `ssh` session's job when set up over `ssh`; while it runs it
+//!   holds a named pipe (`control`) through which Tern finds, stops and
+//!   restarts it, as launchd and systemd do elsewhere.
 //!
 //! `tern remote setup [user@]HOST` and the Add remote host dialog ([`Setup`])
 //! do all of that from the client over the system's `ssh`: install Tern in

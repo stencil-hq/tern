@@ -1,0 +1,34 @@
+#!/sbin/openrc-run
+# Tern's remote service for one user (root included) under OpenRC's user
+# services (0.60 and later), as tern-remote-user.service is under systemd.
+# Keys in ~/.ssh/authorized_keys log in as this user; nobody else can.
+# Written by `tern remote install --user` into ~/.config/rc/init.d.
+description="Tern remote sessions (this user)"
+
+# Tern itself is the supervised process. A stop signals it alone: the session
+# daemon it started, and so every shell, outlives the service.
+supervisor=supervise-daemon
+# Assigned outright, as rc.conf comes first: Alpine's gives up after 5 restarts.
+respawn_delay=2
+respawn_max=0
+
+tern=@TERN@
+tern_state=@STATE@
+tern_log="${XDG_STATE_HOME:-$HOME/.local/state}/tern/remote.log"
+
+# OpenRC evaluates these again when it starts the service, so a variable named
+# in single quotes stays one word whatever its value.
+command='"$tern"'
+command_args='remote serve --user --state-dir "$tern_state"'
+directory='"$HOME"'
+output_log='"$tern_log"'
+error_log='"$tern_log"'
+
+# Exported, not passed with --env: supervise-daemon logs its command line, and
+# a proxy's URL may carry a password. PATH keeps OpenRC's helpers in front.
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:$HOME/.local/bin"
+@ENV@
+
+start_pre() {
+	mkdir -p "${tern_log%/*}"
+}

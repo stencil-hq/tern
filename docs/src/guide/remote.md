@@ -114,7 +114,10 @@ on this computer (on Windows, the OpenSSH Server optional feature).
 From a shell:
 
 - `tern remote install --user` sets up your own remote service and prints
-  the host key fingerprint clients are asked to trust.
+  the host key fingerprint clients are asked to trust. It uses launchd on
+  macOS, and on Linux systemd or OpenRC's user services (0.60 and later, as
+  on Alpine 3.22). OpenRC needs a session for your user before it starts
+  anything; when none is set up, the command prints how, once, as root.
 - `sudo tern remote install` (macOS and Linux) sets up the system service,
   which lets several users log in. It runs Tern as root, so it runs only a
   copy root alone can change: installed from a Tern you could change (in

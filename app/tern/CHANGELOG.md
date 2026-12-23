@@ -22,6 +22,7 @@ versions (`src/changelog.rs`).
 - `tern agents wait --until idle,waiting_input` also returns when an agent needs your input, and prints which state it is in
 - `tern events --filter status_changed` prints each pane's current state, then every change
 - Files pane: ⌦ (Delete on Windows and Linux) moves the selection to the Trash, and ⇧⌦ (Shift+Delete) deletes it permanently after asking first
+- `tern remote install --user`, `tern remote doctor --host` and `tern remote update` work with OpenRC user services, as on Alpine Linux
 
 #### omp & agent chats
 

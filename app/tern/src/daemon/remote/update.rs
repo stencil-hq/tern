@@ -5,10 +5,10 @@
 //! Run from the installation the service runs: as root for the system
 //! service (`sudo tern remote update`), as the user for theirs, root's own
 //! included (`tern remote update`, restarting it through their systemd
-//! manager or launchd's per-user domain). The build service serves anyone,
-//! so it asks without a sign-in. It installs the build as an update does
-//! ([`update::install_newest`]: checked, unpacked, swapped in, the programs
-//! still running the old build keeping it) and restarts the
+//! manager, OpenRC session or launchd's per-user domain). The build service
+//! serves anyone, so it asks without a sign-in. It installs the build as an
+//! update does ([`update::install_newest`]: checked, unpacked, swapped in, the
+//! programs still running the old build keeping it) and restarts the
 //! service if it runs, which tells connected windows: they reconnect at
 //! once, and each user's session daemon becomes the new build in place as
 //! their first window does ([`super::login`]), every program running on.
@@ -42,7 +42,9 @@ use stencil_os::user::Account;
 #[cfg(windows)]
 use super::install;
 #[cfg(unix)]
-use super::install::{SYSTEMD_UNIT, launchd_service, user_service_path};
+use super::install::{Manager, SYSTEMD_UNIT, launchd_service, user_service_path};
+#[cfg(target_os = "linux")]
+use super::install::{openrc, user_running};
 use super::proto::Build;
 use crate::update::{self, Install};
 
@@ -252,19 +254,28 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 	ExitCode::SUCCESS
 }
 
-/// Whether the service (the user's own when `user`) runs (systemd) or is
-/// loaded (launchd).
+/// Whether the service (the user's own when `user`) runs (systemd, OpenRC) or
+/// is loaded (launchd).
 ///
 /// # Errors
-/// The service manager could not be asked.
+/// The service manager could not be asked, or OpenRC does not run the one
+/// that runs.
 #[cfg(unix)]
 fn running(user: bool) -> Result<bool, String> {
-	if cfg!(target_os = "macos") {
-		return launchd_service(user.then(stencil_os::user::uid))
+	match Manager::current(user) {
+		Manager::Launchd => launchd_service(user.then(stencil_os::user::uid))
 			.map(|(_, out)| out.status.success())
-			.map_err(|e| format!("launchctl print: {e}"));
+			.map_err(|e| format!("launchctl print: {e}")),
+		Manager::Systemd => status(systemctl(user, &["is-active", "--quiet"]).stderr(Stdio::null())),
+		#[cfg(target_os = "linux")]
+		Manager::OpenRc => {
+			let state = openrc::state().map_err(|e| format!("rc-service: {e}"))?;
+			if state != Some("started") && user_running() {
+				return Err(String::from("OpenRC did not start the one running"));
+			}
+			Ok(state == Some("started"))
+		},
 	}
-	status(systemctl(user, &["is-active", "--quiet"]).stderr(Stdio::null()))
 }
 
 /// Whether the user's own service runs, as its pipe says (Windows has no
@@ -302,14 +313,21 @@ pub(super) fn restart(user: bool) -> Result<(), String> {
 /// standard error).
 #[cfg(unix)]
 pub(super) fn restart(user: bool) -> Result<(), String> {
-	let mut command = if cfg!(target_os = "macos") {
-		let (job, _) = launchd_service(user.then(stencil_os::user::uid))
-			.map_err(|e| format!("launchctl print: {e}"))?;
-		let mut command = Command::new("/bin/launchctl");
-		command.args(["kickstart", "-k", &job]);
-		command
-	} else {
-		systemctl(user, &["restart"])
+	let mut command = match Manager::current(user) {
+		Manager::Launchd => {
+			let (job, _) = launchd_service(user.then(stencil_os::user::uid))
+				.map_err(|e| format!("launchctl print: {e}"))?;
+			let mut command = Command::new("/bin/launchctl");
+			command.args(["kickstart", "-k", &job]);
+			command
+		},
+		Manager::Systemd => systemctl(user, &["restart"]),
+		#[cfg(target_os = "linux")]
+		Manager::OpenRc => {
+			let mut command = openrc::service("restart");
+			command.stderr(Stdio::inherit());
+			command
+		},
 	};
 	status(&mut command)?.ok_or_else(|| {
 		stencil_i18n::tr!(

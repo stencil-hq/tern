@@ -23,10 +23,11 @@
 //!   agent; `--at-boot` starts it now and from the user's crontab before any
 //!   login) running `tern remote serve --user`, its host key in Tern's config
 //!   directory (or `--state-dir`). It serves only this user, to the keys in
-//!   their own `authorized_keys`. On Linux without a systemd user manager
-//!   (another init system, such as dinit or runit), Connect from mobile
-//!   ([`enable_user`]) runs the unit's command itself, detached, until the next
-//!   reboot.
+//!   their own `authorized_keys`. Under OpenRC's user services it is a script
+//!   in `~/.config/rc/init.d` ([`openrc`]) instead of a unit. On Linux with
+//!   neither manager running (another init system, such as dinit or runit),
+//!   Connect from mobile ([`enable_user`]) runs the service's command itself,
+//!   detached, until the next reboot.
 //!
 //! A Windows host has the user service alone (`--user` is implied; `--allow`
 //! and `--prefix` are refused): a value `so.stencil.tern.remote` under the
@@ -89,6 +90,8 @@ use crate::daemon::process::runs_other_identity;
 
 #[cfg(target_os = "macos")]
 mod cron;
+#[cfg(target_os = "linux")]
+pub(super) mod openrc;
 
 /// The system's systemd unit.
 #[cfg(unix)]
@@ -200,36 +203,83 @@ struct File {
 	mode: u32,
 }
 
+/// What starts a service and keeps it running.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Manager {
+	/// macOS.
+	Launchd,
+	/// Linux, also when another init system runs it: its unit then says what
+	/// to run detached.
+	Systemd,
+	/// Linux booted by OpenRC, for users' own services alone.
+	#[cfg(target_os = "linux")]
+	OpenRc,
+}
+
+#[cfg(unix)]
+impl Manager {
+	/// This machine's, for the system's service or (`user`) a user's own.
+	pub(super) fn current(user: bool) -> Self {
+		#[cfg(target_os = "linux")]
+		if user && openrc::available() {
+			return Self::OpenRc;
+		}
+		if cfg!(target_os = "macos") {
+			Self::Launchd
+		} else {
+			Self::Systemd
+		}
+	}
+
+	/// Where it finds the service of the user at `home`.
+	fn user_path(self, home: &Path) -> PathBuf {
+		match self {
+			Self::Launchd => home
+				.join("Library/LaunchAgents")
+				.join(format!("{LAUNCHD_LABEL}.plist")),
+			Self::Systemd => home.join(".config/systemd/user").join(SYSTEMD_UNIT),
+			#[cfg(target_os = "linux")]
+			Self::OpenRc => openrc::path(home),
+		}
+	}
+}
+
 /// The service being installed.
 #[cfg(unix)]
 struct Service<'a> {
+	/// What runs it.
+	manager: Manager,
 	/// The program it runs.
-	exe:   &'a Path,
+	exe:     &'a Path,
 	/// Its state directory (the policy, the host key).
-	state: &'a Path,
+	state:   &'a Path,
 	/// Whether the service is told `--state-dir` (it would not find `state`
 	/// by itself).
-	pass:  bool,
+	pass:    bool,
 	/// The users whose own keys the policy lets in.
-	allow: &'a [String],
+	allow:   &'a [String],
 	/// The variables it runs with.
-	env:   &'a [(String, String)],
+	env:     &'a [(String, String)],
 	/// The account's home and uid, for a user service.
-	user:  Option<(&'a Path, libc::uid_t)>,
+	user:    Option<(&'a Path, libc::uid_t)>,
 }
 
-/// Where a user's service is installed: [`SYSTEMD_UNIT`] in
-/// `~/.config/systemd/user`, on macOS [`LAUNCHD_LABEL`] (`.plist`) in
-/// `~/Library/LaunchAgents`.
+/// The service file of the user at `home`: where their [`Manager`] finds it.
+/// Under OpenRC, while there is no script, the systemd unit a Tern from
+/// before it wrote scripts left: that service runs detached.
 #[cfg(unix)]
 pub(super) fn user_service_path(home: &Path) -> PathBuf {
-	if cfg!(target_os = "macos") {
-		home
-			.join("Library/LaunchAgents")
-			.join(format!("{LAUNCHD_LABEL}.plist"))
-	} else {
-		home.join(".config/systemd/user").join(SYSTEMD_UNIT)
+	let manager = Manager::current(true);
+	let path = manager.user_path(home);
+	#[cfg(target_os = "linux")]
+	if manager == Manager::OpenRc && !path.exists() {
+		let unit = Manager::Systemd.user_path(home);
+		if unit.exists() {
+			return unit;
+		}
 	}
+	path
 }
 
 /// An installed service, as its unit or property list says.
@@ -512,10 +562,14 @@ fn installed_from(words: &[String]) -> Installed {
 	Installed { user: words.iter().any(|w| w == "--user"), state_dir }
 }
 
-/// The words of a unit's `ExecStart=`, else a plist's strings (its
-/// `ProgramArguments` among them).
+/// The words of a unit's `ExecStart=`, an OpenRC script's command line, else
+/// a plist's strings (its `ProgramArguments` among them).
 #[cfg(unix)]
 fn service_words(text: &str) -> Vec<String> {
+	#[cfg(target_os = "linux")]
+	if text.starts_with("#!") {
+		return openrc::words(text);
+	}
 	if let Some(exec) = text.lines().find_map(|l| l.strip_prefix("ExecStart=")) {
 		return systemd_words(exec);
 	}
@@ -555,32 +609,45 @@ fn files(service: &Service<'_>, host: &Path) -> Vec<File> {
 		};
 		out.push(File { path: Path::new("/").join(PAM_PATH), text: String::from(pam), mode: 0o644 });
 	}
-	if cfg!(target_os = "macos") {
-		let (path, log) = match service.user {
-			Some((home, _)) => (user_service_path(home), home.join("Library/Logs/tern-remote.log")),
-			None => {
-				(Path::new("/").join(LAUNCHD_PLIST_PATH), PathBuf::from("/var/log/tern-remote.log"))
-			},
-		};
-		let login = service.user.map(|(_, uid)| {
-			args.insert(0, String::from("--user"));
-			File {
-				path: path.with_file_name("so.stencil.tern.remote-login.plist"),
-				text: LOGIN_PLIST.replace("@UID@", &uid.to_string()).replace(
-					"@AGENT@",
-					&stencil_xml::value(&path.to_string_lossy(), stencil_xml::Escape::Text),
-				),
-				mode: 0o644,
-			}
-		});
-		out.push(File { path, text: plist(service, &args, &log), mode });
-		out.extend(login);
-	} else {
-		let (path, template) = match service.user {
-			Some((home, _)) => (user_service_path(home), USER_UNIT),
-			None => (Path::new("/").join(SYSTEMD_UNIT_PATH), UNIT),
-		};
-		out.push(File { path, text: unit(template, service, &args), mode });
+	let user_path = service
+		.user
+		.map(|(home, _)| service.manager.user_path(home));
+	match service.manager {
+		Manager::Launchd => {
+			let (path, log) = match (service.user, user_path) {
+				(Some((home, _)), Some(path)) => (path, home.join("Library/Logs/tern-remote.log")),
+				_ => {
+					(Path::new("/").join(LAUNCHD_PLIST_PATH), PathBuf::from("/var/log/tern-remote.log"))
+				},
+			};
+			let login = service.user.map(|(_, uid)| {
+				args.insert(0, String::from("--user"));
+				File {
+					path: path.with_file_name("so.stencil.tern.remote-login.plist"),
+					text: LOGIN_PLIST.replace("@UID@", &uid.to_string()).replace(
+						"@AGENT@",
+						&stencil_xml::value(&path.to_string_lossy(), stencil_xml::Escape::Text),
+					),
+					mode: 0o644,
+				}
+			});
+			out.push(File { path, text: plist(service, &args, &log), mode });
+			out.extend(login);
+		},
+		Manager::Systemd => {
+			let (path, template) = match user_path {
+				Some(path) => (path, USER_UNIT),
+				None => (Path::new("/").join(SYSTEMD_UNIT_PATH), UNIT),
+			};
+			out.push(File { path, text: unit(template, service, &args), mode });
+		},
+		// Users' own alone ([`Manager::current`]). OpenRC executes the script.
+		#[cfg(target_os = "linux")]
+		Manager::OpenRc => out.extend(user_path.map(|path| File {
+			path,
+			text: openrc::script(service),
+			mode: if restricted { 0o700 } else { 0o755 },
+		})),
 	}
 	out
 }
@@ -1068,7 +1135,14 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 	} else {
 		None
 	};
-	let Some(state) = serve::state_dir(args.user, args.state.as_deref()) else {
+	// Installed again without a choice, a user's service keeps its directory,
+	// and so the host key clients trust.
+	let chosen = args.state.clone().or_else(|| {
+		(args.user && !staging)
+			.then(|| installed(true)?.state_dir)
+			.flatten()
+	});
+	let Some(state) = serve::state_dir(args.user, chosen.as_deref()) else {
 		return fail("no config directory for the host key; pass --state-dir DIR");
 	};
 	if !state.is_absolute() {
@@ -1099,15 +1173,16 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 	}
 	let env = proxy_env();
 	let service = Service {
-		exe:   &exe,
-		state: &state,
-		pass:  args.user || state != Path::new(serve::SYSTEM_STATE_DIR),
-		allow: &allow,
-		env:   &env,
-		user:  account.as_ref().map(|a| (a.home.as_path(), a.uid)),
+		manager: Manager::current(args.user),
+		exe:     &exe,
+		state:   &state,
+		pass:    args.user || state != Path::new(serve::SYSTEM_STATE_DIR),
+		allow:   &allow,
+		env:     &env,
+		user:    account.as_ref().map(|a| (a.home.as_path(), a.uid)),
 	};
 	let service_file = match &account {
-		Some(account) => user_service_path(&account.home),
+		Some(account) => service.manager.user_path(&account.home),
 		None => system_service_path(),
 	};
 	// Whether the service file in place may be rewritten: the system's, or
@@ -1444,19 +1519,21 @@ pub(super) fn enable_user() -> Result<(), String> {
 	let account = Account::current().ok_or_else(|| {
 		stencil_i18n::tr!("daemon.remote_install.user_has_no_password_database_entry")
 	})?;
-	let state = serve::state_dir(true, None)
+	let chosen = installed(true).and_then(|service| service.state_dir);
+	let state = serve::state_dir(true, chosen.as_deref())
 		.ok_or_else(|| stencil_i18n::tr!("daemon.remote_install.no_config_directory_host_key"))?;
 	let env = proxy_env();
 	let service = Service {
-		exe:   &exe,
-		state: &state,
-		pass:  true,
-		allow: &[],
-		env:   &env,
-		user:  Some((&account.home, account.uid)),
+		manager: Manager::current(true),
+		exe:     &exe,
+		state:   &state,
+		pass:    true,
+		allow:   &[],
+		env:     &env,
+		user:    Some((&account.home, account.uid)),
 	};
 	let root = Path::new("/");
-	let service_file = user_service_path(&account.home);
+	let service_file = service.manager.user_path(&account.home);
 	for mut file in files(&service, root) {
 		if file.path == service_file
 			&& refresh(&mut file, &service).map_err(|e| format!("{}: {e}", file.path.display()))?
@@ -1505,8 +1582,8 @@ pub(super) fn enable_user() -> Result<(), String> {
 }
 
 /// Starts `account`'s installed user service with its service manager
-/// (one already running is left so); on Linux without a systemd user
-/// manager, runs it detached ([`start_detached`]).
+/// (one already running is left so); on Linux with neither a systemd user
+/// manager nor an OpenRC session, runs it detached ([`start_detached`]).
 #[cfg(unix)]
 fn start_user(account: &Account) -> Result<(), String> {
 	let run = |program: &str, args: &[&str]| {
@@ -1526,6 +1603,26 @@ fn start_user(account: &Account) -> Result<(), String> {
 			format!("{what}: {said}")
 		}
 	};
+	#[cfg(target_os = "linux")]
+	if Manager::current(true) == Manager::OpenRc {
+		if !openrc::session() {
+			return start_detached(account);
+		}
+		let check = |mut command: Command, what: &str| {
+			let output = command
+				.stderr(Stdio::piped())
+				.output()
+				.map_err(|e| format!("{what}: {e}"))?;
+			output.status.success().ok_or_else(|| failed(&output, what))
+		};
+		check(openrc::enable(), "rc-update --user add")?;
+		// One running detached holds the port; OpenRC starts it from the next
+		// boot on.
+		if !serving(account.uid) {
+			check(openrc::service("start"), "rc-service --user start")?;
+		}
+		return Ok(());
+	}
 	if cfg!(target_os = "macos") {
 		// A home that has never had a desktop login may have no log directory
 		// yet.
@@ -1570,9 +1667,9 @@ fn start_user(account: &Account) -> Result<(), String> {
 }
 
 /// At login ([`crate::daemon::LOGIN`]) on Linux, starts this user's
-/// installed service detached ([`start_detached`]) when no systemd user
-/// manager runs it: under runit, dinit or s6 nothing else would start it
-/// after a reboot (tern-sdk#478).
+/// installed service detached ([`start_detached`]) when neither a systemd user
+/// manager nor an OpenRC session runs it: under runit, dinit or s6 nothing
+/// else would start it after a reboot (tern-sdk#478).
 #[cfg(target_os = "linux")]
 pub(super) fn start_at_login() {
 	let Some(account) = Account::current() else {
@@ -1581,13 +1678,11 @@ pub(super) fn start_at_login() {
 	if !user_service_path(&account.home).is_file() {
 		return;
 	}
-	let managed = Command::new("systemctl")
-		.args(["--user", "show-environment"])
-		.stdin(Stdio::null())
-		.stdout(Stdio::null())
-		.stderr(Stdio::null())
-		.status()
-		.is_ok_and(|s| s.success());
+	let managed = match Manager::current(true) {
+		// A unit from before the script is nothing to OpenRC.
+		Manager::OpenRc => openrc::session() && openrc::path(&account.home).is_file(),
+		_ => succeeds("systemctl", &["--user", "show-environment"]),
+	};
 	if managed {
 		return;
 	}
@@ -1597,9 +1692,9 @@ pub(super) fn start_at_login() {
 	}
 }
 
-/// Runs `account`'s installed user service as its unit's `ExecStart=` says,
-/// for an init system Tern has no unit for (dinit, runit, s6) or a login
-/// the systemd user manager does not run for: in a session of its own, its
+/// Runs `account`'s installed user service as its unit or script says, for an
+/// init system Tern has no unit for (dinit, runit, s6) or a login its
+/// service manager does not run for: in a session of its own, its
 /// output in [`DETACHED_LOG`], until it stops or the machine restarts. One
 /// already running is left so. Blocks for [`DETACHED_GRACE`].
 ///
@@ -1779,7 +1874,8 @@ pub(super) fn launchd_service(uid: Option<libc::uid_t>) -> io::Result<(String, O
 }
 
 /// Whether this user's own service runs now, as its service manager says;
-/// on Linux, also one outside systemd ([`serving`]). Blocks.
+/// on Linux, also one outside systemd ([`serving`]), OpenRC's among them.
+/// Blocks.
 #[cfg(unix)]
 pub(super) fn user_running() -> bool {
 	let Some(account) = Account::current() else {
@@ -1872,9 +1968,13 @@ pub(super) fn restart_replaced_user() -> Result<bool, String> {
 }
 
 /// The main process of this user's own service, as its service manager
-/// says (`None`: none runs, or one outside systemd).
+/// says (`None`: none runs, or one outside it).
 #[cfg(unix)]
 fn user_pid(account: &Account) -> Option<u32> {
+	#[cfg(target_os = "linux")]
+	if Manager::current(true) == Manager::OpenRc {
+		return openrc::pid();
+	}
 	let (output, key) = if cfg!(target_os = "macos") {
 		(launchd_service(Some(account.uid)).ok()?.1, "pid = ")
 	} else {
@@ -1969,23 +2069,46 @@ fn user_next(account: &Account) {
 		)
 	);
 	stencil_trace::outln!("{}", stencil_i18n::tr!("daemon.remote_install.start"));
-	if cfg!(target_os = "macos") {
-		stencil_trace::outln!("  tern remote install --user --start");
-		stencil_trace::outln!(
-			"{}",
-			stencil_i18n::tr!("daemon.remote_install.start_now_boot_without_sudo_install",)
-		);
-	} else {
-		stencil_trace::outln!(
-			"  systemctl --user daemon-reload && systemctl --user enable --now {SYSTEMD_UNIT}"
-		);
+	let at_boot = |command: &str| {
 		stencil_trace::outln!(
 			"{}",
 			stencil_i18n::tr!(
-				"daemon.remote_install.have_start_boot_without_logging_loginctl",
-				name = stencil_i18n::Arg::display(&account.name),
+				"daemon.remote_install.have_start_boot_without_logging",
+				command = stencil_i18n::Arg::display(&command),
 			)
 		);
+	};
+	match Manager::current(true) {
+		Manager::Launchd => {
+			stencil_trace::outln!("  tern remote install --user --start");
+			stencil_trace::outln!(
+				"{}",
+				stencil_i18n::tr!("daemon.remote_install.start_now_boot_without_sudo_install",)
+			);
+		},
+		Manager::Systemd => {
+			stencil_trace::outln!(
+				"  systemctl --user daemon-reload && systemctl --user enable --now {SYSTEMD_UNIT}"
+			);
+			at_boot(&format!("loginctl enable-linger {}", account.name));
+		},
+		#[cfg(target_os = "linux")]
+		Manager::OpenRc => {
+			let boot = openrc::boot(account);
+			// Nothing starts before the user's session runs, which the boot
+			// service starts too.
+			if let Some(boot) = &boot
+				&& !openrc::session()
+			{
+				stencil_trace::outln!("  {boot}\n  # then as {}", account.name);
+				stencil_trace::outln!("  {}", openrc::start(account));
+			} else {
+				stencil_trace::outln!("  {}", openrc::start(account));
+				if let Some(boot) = &boot {
+					at_boot(boot);
+				}
+			}
+		},
 	}
 	stencil_trace::outln!(
 		"{}",
@@ -2043,6 +2166,7 @@ mod tests {
 	#[cfg(unix)]
 	fn system<'a>(allow: &'a [String], env: &'a [(String, String)]) -> Service<'a> {
 		Service {
+			manager: Manager::current(false),
 			exe: Path::new("/usr/local/bin/tern"),
 			state: Path::new(serve::SYSTEM_STATE_DIR),
 			pass: false,
@@ -2179,19 +2303,21 @@ mod tests {
 	fn a_user_service_starts_with_the_users_manager_without_sudo() {
 		let home = Path::new("/home/alice");
 		let env = [(String::from("HTTPS_PROXY"), String::from("http://u:p@proxy:3128"))];
+		let manager = Manager::current(false);
 		let service = Service {
-			exe:   Path::new("/home/alice/.local/bin/tern"),
+			manager,
+			exe: Path::new("/home/alice/.local/bin/tern"),
 			state: Path::new("/home/alice/.config/tern"),
-			pass:  true,
+			pass: true,
 			allow: &[],
-			env:   &env,
-			user:  Some((home, 501)),
+			env: &env,
+			user: Some((home, 501)),
 		};
 		let files = files(&service, Path::new("/"));
 		assert!(files.iter().all(|f| f.path.starts_with(home)), "no PAM profile or system policy");
 		let file = files
 			.iter()
-			.find(|f| f.path == user_service_path(home))
+			.find(|f| f.path == manager.user_path(home))
 			.expect("user service");
 		assert_eq!(file.mode, 0o600, "proxy credentials stay private");
 		assert!(filled(&file.text));
