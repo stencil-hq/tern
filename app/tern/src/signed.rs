@@ -43,7 +43,7 @@ use stencil_encoding::{
 	hex,
 };
 
-use crate::{account, managed::compare_versions};
+use crate::{managed::compare_versions, service};
 
 /// Prefix of every signed message, so a manifest signature can never stand
 /// for another kind of signature.
@@ -334,7 +334,7 @@ pub(crate) fn download(
 /// GETs `url`, at most `max` bytes.
 fn fetch(url: &str, max: u64) -> Result<Vec<u8>, Refusal> {
 	let fail = |e: &dyn std::fmt::Display| Refusal::Fetch(e.to_string());
-	let mut response = account::http_agent(Some(FETCH_TIMEOUT))
+	let mut response = service::http_agent(Some(FETCH_TIMEOUT))
 		.get(url)
 		.config()
 		.max_redirects(3)

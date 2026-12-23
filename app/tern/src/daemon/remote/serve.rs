@@ -162,7 +162,7 @@ impl Server {
 		Service {
 			version: crate::VERSION.to_owned(),
 			commit: crate::commit().unwrap_or_default().to_owned(),
-			target: crate::update::target().to_owned(),
+			target: crate::service::target().to_owned(),
 			#[cfg(unix)]
 			system: matches!(self.mode, Mode::System { .. }),
 			#[cfg(windows)]

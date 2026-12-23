@@ -186,7 +186,7 @@ pub mod remoteworld;
 #[cfg(native)]
 pub mod replay;
 pub(crate) mod replica;
-#[cfg(desktop)]
+#[cfg(native)]
 pub mod report;
 pub mod retro;
 pub mod runs;
@@ -616,6 +616,10 @@ pub struct Tern {
 	/// What only a desktop window runs ([`Desktop`]).
 	#[cfg(desktop)]
 	pub desktop:              Desktop,
+	/// Report performance issue's recording and the Report issue dialog
+	/// ([`report`]).
+	#[cfg(native)]
+	pub report:               report::View,
 	/// The signed-in account's profile picture on its avatars.
 	pub picture:              picture::Picture,
 	/// This window among the process's windows.
@@ -687,8 +691,8 @@ pub struct PhoneUi {
 }
 
 /// What only a desktop window runs: updates, managed tools, Send to
-/// cloud, pairing, session links, transfers, reports, the permissions
-/// guide, the quick terminal and the desktop pet.
+/// cloud, pairing, session links, transfers, the permissions guide, the
+/// quick terminal and the desktop pet.
 #[cfg(desktop)]
 #[derive(Default)]
 pub struct Desktop {
@@ -718,9 +722,6 @@ pub struct Desktop {
 	pub session_links: session_link::Lookups,
 	/// Files moved between this machine and a remote host ([`transfer`]).
 	pub transfers:     transfer::Transfers,
-	/// Report performance issue's recording and the Report issue dialog
-	/// ([`report`]).
-	pub report:        report::View,
 }
 
 /// Input under way: taps, pastes waiting for the host,
@@ -956,6 +957,8 @@ impl Tern {
 			account: account::View::default(),
 			#[cfg(desktop)]
 			desktop: Desktop::default(),
+			#[cfg(native)]
+			report: report::View::default(),
 			picture: picture::Picture::default(),
 			windows: windows::Window::default(),
 			#[cfg(native)]

@@ -573,7 +573,8 @@ pub(super) fn carry(app: &mut Tern) {
 	super::account::attach(app, bus.waker(Capability::Account));
 	super::update::start(app, bus.waker(Capability::Update));
 	if let Some(access) = super::account::access(app) {
-		crate::report::start(access.clone());
+		let reports = access.clone();
+		crate::report::start(move || reports.token(crate::report::TOKEN_WAIT).ok());
 		crate::crash::start(access);
 	}
 	super::managed::start(app, &bus.waker(Capability::Managed));

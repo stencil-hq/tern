@@ -366,7 +366,7 @@ fn publish_omp(version: &str, bytes: Vec<u8>) -> String {
 		r#"{{"build":{{"id":"20261011-000000-abcdef0","product":"omp","version":"{version}","channel":"stable"}},"file":{{"name":"omp","size":{},"sha256":"{sha256}"}},"download":"{base}/files/omp"}}"#,
 		bytes.len()
 	);
-	let route = format!("/api/products/omp/versions/{version}/{}", tern::update::target());
+	let route = format!("/api/products/omp/versions/{version}/{}", tern::service::target());
 	stencil_thread::Builder::new("fake-omp-server", stencil_thread::Qos::User)
 		.spawn(move || {
 			for mut stream in listener.incoming().flatten() {

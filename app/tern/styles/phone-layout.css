@@ -470,6 +470,25 @@
 			}
 		}
 
+		/* ---------- dialogs: clear of the status bar and the home indicator; the
+	   head's tabs on a row of their own, under the title they would cut off */
+		.mdl-layer:not(.alert) {
+			padding-top: max(48px, calc(var(--tn-top, 0px) + 12px));
+			padding-bottom: max(24px, calc(var(--tn-home) + 12px));
+		}
+		.mdl-head:has(> .mdl-tabs) {
+			flex-wrap: wrap;
+			.mdl-titles {
+				flex: 1 1 0;
+			}
+			.mdl-tabs {
+				order: 1;
+				flex: 1 1 100%;
+				/* ends with the body's fields: the head's end padding is the ×'s */
+				margin-right: 8px;
+			}
+		}
+
 		/* ---------- alerts (the kit's `.mdl-alert`, e.g. the close guard): iOS's
 	   shape. 300 wide (the screen less 16 a side at most), padding 14 and a
 	   radius of 14 + its buttons' 24 so the capsules sit concentric, no icon

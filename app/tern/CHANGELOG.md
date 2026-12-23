@@ -43,6 +43,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- **Report from the phone**: search for Report performance issue to send a 20-second recording of a slowdown, or Report issue or feature request… to send feedback with a screenshot
 - Rename connected or saved hosts from the Hosts list or Settings › Computers and hosts without reconnecting
 
 #### Plugins

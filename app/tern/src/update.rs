@@ -1,6 +1,6 @@
 //! Auto update: a packaged Tern keeps itself on the newest build of its
-//! target on `build.stencil.so` (or [`BUILD_URL_ENV`]), the way VS Code
-//! does.
+//! target on `build.stencil.so` (or [`service::BUILD_URL_ENV`]), the way VS
+//! Code does.
 //!
 //! A build knows the commit CI built it from (`TERN_BUILD_COMMIT`, baked in
 //! by `tools/build/package-tern.sh`); a development build has none and
@@ -150,16 +150,13 @@ use stencil_thread::Wake;
 
 use crate::{
 	account::{self, Access},
+	service::{self, build_url, target},
 	signed,
 };
 
 #[cfg(target_os = "linux")]
 mod hyprland;
 mod tree;
-
-/// Environment variable naming another build service origin (a local one
-/// in development).
-pub const BUILD_URL_ENV: &str = "TERN_BUILD_URL";
 
 /// Set on the Tern [`relaunch`] starts, for [`take_restart_marker`].
 const RESTARTED_ENV: &str = "TERN_RESTARTED_TO_UPDATE";
@@ -195,9 +192,6 @@ const CLAIM_FOR: Duration = Duration::from_secs(10);
 /// How long a restarted Tern waits for the one that started it to exit
 /// ([`await_predecessor`]); that one quits within moments.
 const PREDECESSOR_EXIT: Duration = Duration::from_secs(5);
-
-/// The build service when [`BUILD_URL_ENV`] is unset.
-pub const DEFAULT_BUILD_URL: &str = "https://build.stencil.so";
 
 /// How often the windows together ask for a newer build.
 pub const CHECK_EVERY: Duration = Duration::from_hours(1);
@@ -269,43 +263,6 @@ const API_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How often a download reports its progress at most.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
-
-/// This build's target on the build service (`{platform}-{arch}`).
-pub const fn target() -> &'static str {
-	if cfg!(target_os = "macos") {
-		if cfg!(target_arch = "aarch64") {
-			"macos-arm64"
-		} else {
-			"macos-x86_64"
-		}
-	} else if cfg!(target_os = "windows") {
-		if cfg!(target_arch = "aarch64") {
-			"windows-arm64"
-		} else {
-			"windows-x86_64"
-		}
-	} else if cfg!(target_env = "musl") {
-		if cfg!(target_arch = "aarch64") {
-			"linux-musl-arm64"
-		} else {
-			"linux-musl-x86_64"
-		}
-	} else if cfg!(target_arch = "aarch64") {
-		"linux-arm64"
-	} else {
-		"linux-x86_64"
-	}
-}
-
-/// The build service origin: [`BUILD_URL_ENV`] when set, else
-/// [`DEFAULT_BUILD_URL`]; without a trailing slash.
-pub fn build_url() -> String {
-	std::env::var(BUILD_URL_ENV)
-		.ok()
-		.map(|v| v.trim().trim_end_matches('/').to_owned())
-		.filter(|v| !v.is_empty())
-		.unwrap_or_else(|| DEFAULT_BUILD_URL.to_owned())
-}
 
 /// The clock in Unix seconds.
 fn now() -> u64 {
@@ -571,7 +528,7 @@ pub(crate) fn exact(base: &str, target: &str, version: &str) -> Result<Option<Of
 
 /// A `GET url` of the build service, answered in JSON.
 fn request(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
-	account::http_agent(Some(API_TIMEOUT))
+	service::http_agent(Some(API_TIMEOUT))
 		.get(url)
 		.header("Accept", stencil_filetype::mime::APPLICATION_JSON)
 }
@@ -2264,7 +2221,7 @@ pub(crate) fn download(
 ) -> Result<(), String> {
 	let _span = tracing::debug_span!("update_download", bytes = size).entered();
 	tracing::info!(bytes = size, "update download started");
-	let mut response = account::http_agent(None).get(url).call().map_err(|e| {
+	let mut response = service::http_agent(None).get(url).call().map_err(|e| {
 		stencil_i18n::tr!(
 			"core.update.couldn_t_download_the_update_e",
 			e = stencil_i18n::Arg::display(&e)

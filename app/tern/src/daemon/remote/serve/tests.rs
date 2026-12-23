@@ -1044,7 +1044,7 @@ fn a_window_updates_a_users_service_over_its_link_from_the_build_index() {
 	// The acceptance says what the service is.
 	let service = client::service_of(&spec, &options).expect("the service answers");
 	assert_eq!(service.version, crate::VERSION);
-	assert_eq!(service.target, updates::target());
+	assert_eq!(service.target, crate::service::target());
 	assert!(service.updates && !service.system, "{service:?}");
 	assert!(server.updates.restart.exe.lock().is_none(), "nothing asked of it yet");
 

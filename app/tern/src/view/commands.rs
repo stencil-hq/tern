@@ -1543,7 +1543,7 @@ impl Command {
 			Self::RecordPane if super::record::focused_recording(app) => {
 				stencil_i18n::tr!("core.commands.stop_recording")
 			},
-			#[cfg(desktop)]
+			#[cfg(native)]
 			Self::ReportPerformance if super::report::profiling(app) => {
 				stencil_i18n::tr!("core.commands.finish_profiling")
 			},
@@ -1962,11 +1962,11 @@ impl Command {
 				.is_some_and(|p| p.term.is_some()),
 			// The devtools' meter.
 			Self::Fps => cfg!(feature = "devtools"),
-			// A desktop window, which keeps and sends reports; one
-			// performance report at a time.
-			#[cfg(desktop)]
+			// Not a browser tab, which keeps no reports; one performance
+			// report at a time.
+			#[cfg(native)]
 			Self::ReportPerformance => super::report::performance_available(app),
-			#[cfg(not(desktop))]
+			#[cfg(wasm)]
 			Self::ReportPerformance | Self::ReportIssue => false,
 			// A desktop window's Files tree on a remote host (with a
 			// selection, to download).
@@ -2947,13 +2947,13 @@ impl Command {
 			},
 			Self::ReportPerformance => {
 				palette::close(app);
-				#[cfg(desktop)]
+				#[cfg(native)]
 				super::report::performance(app);
 				return;
 			},
 			Self::ReportIssue => {
 				palette::close(app);
-				#[cfg(desktop)]
+				#[cfg(native)]
 				super::report::feedback(app);
 				return;
 			},

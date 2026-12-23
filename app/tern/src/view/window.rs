@@ -1556,6 +1556,9 @@ impl Doc for Tern {
 			super::windows::carry(self);
 			super::cloud::attach(self, bus.waker(Capability::Cloud));
 		}
+		// A phone has no Stencil account: its reports go without one.
+		#[cfg(all(native, not(desktop)))]
+		crate::report::start(|| None);
 		super::carly::set_wake(self, bus.waker(Capability::Carly));
 		let windows = bus.clone();
 		super::windows::attach(self, Wake::new(move || windows.wake_window()));
@@ -1928,9 +1931,9 @@ impl Doc for Tern {
 	}
 
 	fn sync(&mut self, host: &mut Host) {
-		#[cfg(target_os = "macos")]
+		#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 		{
-			self.desktop.report.refresh_hz = Some(host.refresh_hz());
+			self.report.refresh_hz = Some(host.refresh_hz());
 		}
 		self.turn(host);
 		// The turn is over, whatever it last looked at: panes parsing in the
@@ -2079,8 +2082,8 @@ impl GpuPolicy for Tern {
 	fn opened(&mut self, info: &stencil_ui::gfx::GpuInfo) {
 		#[cfg(native)]
 		super::hangs::attach(self);
-		#[cfg(desktop)]
-		crate::crash::gpu(info);
+		#[cfg(native)]
+		crate::facts::gpu(info);
 		// Record the actual adapter, not the renderer setting that requested it.
 		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 		crate::launch_guard::opened(info);
