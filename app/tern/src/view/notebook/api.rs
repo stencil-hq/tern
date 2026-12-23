@@ -189,13 +189,16 @@ pub fn run(lua: &Lua, app: &mut Tern, id: u64, key: Option<u32>) -> mlua::Result
 	})
 }
 
-/// Restarts without a confirmation sheet, completing once the new kernel is
-/// idle.
-pub fn restart(lua: &Lua, app: &mut Tern, id: u64) -> mlua::Result<AnyUserData> {
-	view(app, id).map_err(mlua::Error::runtime)?;
-	kernel::restart(app, id, kernel::After::Nothing);
-	let epoch = view(app, id).map_err(mlua::Error::runtime)?.kernel.epoch;
-	pending::hold(lua, app, "notebook restart", None, move |app, _| {
+/// Awaits `epoch` becoming `Idle`, failing on death, replacement, or close.
+fn await_kernel(
+	lua: &Lua,
+	app: &mut Tern,
+	id: u64,
+	kind: &'static str,
+	epoch: u64,
+	dead_fallback: std::borrow::Cow<'static, str>,
+) -> mlua::Result<AnyUserData> {
+	pending::hold(lua, app, kind, None, move |app, _| {
 		let view = match view(app, id) {
 			Ok(view) => view,
 			Err(message) => return Some(Err(message)),
@@ -206,14 +209,86 @@ pub fn restart(lua: &Lua, app: &mut Tern, id: u64) -> mlua::Result<AnyUserData> 
 		if view.kernel.epoch != epoch {
 			return Some(Err(tr!("blocks.notebook.kernel_stopped_or_restarted_again").into_owned()));
 		}
-		match view.kernel.chip().0 {
+		match view.kernel.chip_state() {
 			kernel::Chip::Idle => Some(Ok(view.kernel.state())),
-			kernel::Chip::Dead => {
-				Some(Err(tr!("blocks.notebook.kernel_died_during_restart").into_owned()))
-			},
+			kernel::Chip::Dead => Some(Err(dead_fallback.clone().into_owned())),
 			_ => None,
 		}
 	})
+}
+
+/// Restarts without a confirmation sheet, completing once the new kernel is
+/// idle.
+pub fn restart(lua: &Lua, app: &mut Tern, id: u64) -> mlua::Result<AnyUserData> {
+	view(app, id).map_err(mlua::Error::runtime)?;
+	kernel::restart(app, id, kernel::After::Nothing);
+	let epoch = view(app, id).map_err(mlua::Error::runtime)?.kernel.epoch;
+	await_kernel(
+		lua,
+		app,
+		id,
+		"notebook restart",
+		epoch,
+		tr!("blocks.notebook.kernel_died_during_restart"),
+	)
+}
+
+/// Checks whether a staged `connect_jupyter` attempt has settled.
+#[cfg(desktop)]
+fn connect_jupyter_status(view: &NotebookView, attempt: u64) -> Option<Result<Value, String>> {
+	if let Some((err_attempt, msg)) = &view.kernel.connect_error
+		&& *err_attempt == attempt
+	{
+		return Some(Err(msg.clone()));
+	}
+	if view.kernel.connected_attempt == Some(attempt) {
+		if let Some(message) = &view.kernel.dead {
+			return Some(Err(message.clone()));
+		}
+		if view.kernel.chip_state() == kernel::Chip::Idle {
+			return Some(Ok(view.kernel.state()));
+		}
+	}
+	if view.kernel.connect_seq != attempt {
+		return Some(Err(tr!("blocks.notebook.kernel_stopped_or_restarted_again").into_owned()));
+	}
+	None
+}
+
+/// Connects notebook block `id` to a remote Jupyter Server and awaits the
+/// kernel becoming idle.
+pub fn connect_jupyter(
+	lua: &Lua,
+	app: &mut Tern,
+	id: u64,
+	url: &str,
+	token: Option<String>,
+	kernel_name: Option<String>,
+	kernel_id: Option<String>,
+) -> mlua::Result<AnyUserData> {
+	#[cfg(desktop)]
+	{
+		view(app, id).map_err(mlua::Error::runtime)?;
+		let (parsed, url_token) =
+			stencil_notebook::kernel::JupyterTarget::parse(url).map_err(mlua::Error::runtime)?;
+		let target = parsed
+			.with_kernel(kernel_name, kernel_id)
+			.map_err(mlua::Error::runtime)?;
+		let resolved_token = token.filter(|s| !s.is_empty()).or(url_token);
+		let attempt = kernel::set_jupyter(app, id, target, resolved_token);
+		pending::hold(lua, app, "notebook connect_jupyter", None, move |app, _| {
+			let view = match view(app, id) {
+				Ok(view) => view,
+				Err(message) => return Some(Err(message)),
+			};
+			connect_jupyter_status(view, attempt)
+		})
+	}
+	#[cfg(not(desktop))]
+	{
+		let _ = (lua, app, id, url, token, kernel_name, kernel_id);
+		Err(mlua::Error::runtime(tr!("blocks.notebook.remote_jupyter_requires_desktop").into_owned()))
+	}
 }
 
 #[cfg(test)]
@@ -281,5 +356,112 @@ mod tests {
 		runner.shutdown();
 		assert_ne!(runner.epoch, before);
 		assert!(!runner.started());
+	}
+
+	#[test]
+	fn jupyter_runner_chip_and_state_show_host_and_hide_tokens() {
+		let (parsed, token) = stencil_notebook::kernel::JupyterTarget::parse(
+			"https://gpu.example.com:8888/user/alice/lab?token=topsecret",
+		)
+		.expect("parse");
+		assert_eq!(token.as_deref(), Some("topsecret"));
+		let target = parsed
+			.with_kernel(Some(String::from("python3")), None)
+			.expect("kernel");
+		let mut runner = kernel::Runner::default();
+		runner.jupyter = Some(target);
+		runner.info = Some(stencil_notebook::kernel::Info {
+			version:        String::from("3.12.0"),
+			implementation: String::from("CPython"),
+			origin:         stencil_notebook::kernel::KernelOrigin::Server {
+				url: String::from("https://gpu.example.com:8888/user/alice"),
+			},
+			env_name:       None,
+			language_info:  serde_json::Map::new(),
+		});
+
+		let (_, label, title) = runner.chip();
+		assert_eq!(label, "Python 3.12.0");
+		assert!(!label.contains("topsecret"));
+		assert!(!title.contains("topsecret"));
+
+		let state = runner.state();
+		assert_eq!(state["jupyter"], "https://gpu.example.com:8888/user/alice");
+		assert!(state["pid"].is_null(), "remote kernel pid must be null, not 0");
+		assert!(!state.to_string().contains("topsecret"));
+
+		runner.info = None;
+		let (_, pre_label, pre_title) = runner.chip();
+		assert_eq!(pre_label, "gpu.example.com:8888 · python3");
+		assert!(pre_title.contains("gpu.example.com:8888"));
+	}
+
+	#[test]
+	fn variables_stamp_invalidates_on_epoch_change_without_pid() {
+		let mut app = Tern::new(crate::session::Session::new(
+			crate::settings::Settings::default(),
+			std::path::PathBuf::from("/tmp"),
+			true,
+		));
+		let id = app
+			.session
+			.new_notebook(
+				crate::session::file::FileRef::local("/work/remote.ipynb"),
+				crate::session::file::Where::Default,
+			)
+			.expect("notebook opens");
+		app.render();
+
+		let info = stencil_notebook::kernel::Info {
+			version:        String::from("3.12.0"),
+			implementation: String::from("CPython"),
+			origin:         stencil_notebook::kernel::KernelOrigin::Server {
+				url: String::from("https://jupyter.example.com"),
+			},
+			env_name:       None,
+			language_info:  serde_json::Map::new(),
+		};
+		let view = app
+			.stage
+			.registered_mut::<NotebookView>(id)
+			.expect("notebook view");
+		view.model = Some(Model::new(Notebook::new(), &stencil_thread::Wake::Noop));
+		view.kernel.info = Some(info.clone());
+		let before = super::super::variables::stamp(view).expect("stamp before shutdown");
+
+		view.kernel.shutdown();
+		view.kernel.info = Some(info);
+		let after = super::super::variables::stamp(view).expect("stamp after shutdown");
+		assert_ne!(before, after, "epoch change must invalidate stamp even when pid is None");
+	}
+
+	#[test]
+	#[cfg(desktop)]
+	fn connect_jupyter_status_waits_for_idle_even_after_connected_attempt_is_set() {
+		let mut app = Tern::new(crate::session::Session::new(
+			crate::settings::Settings::default(),
+			std::path::PathBuf::from("/tmp"),
+			true,
+		));
+		let id = app
+			.session
+			.new_notebook(
+				crate::session::file::FileRef::local("/work/remote.ipynb"),
+				crate::session::file::Where::Default,
+			)
+			.expect("notebook opens");
+		app.render();
+
+		let view = app
+			.stage
+			.registered_mut::<NotebookView>(id)
+			.expect("notebook view");
+		view.kernel.connect_seq = 1;
+		assert!(connect_jupyter_status(view, 1).is_none());
+
+		// Even if connected_attempt matches, non-Idle chip state keeps awaiting.
+		view.kernel.connected_attempt = Some(1);
+		assert_ne!(view.kernel.chip_state(), kernel::Chip::Idle);
+		assert!(connect_jupyter_status(view, 1).is_none());
 	}
 }

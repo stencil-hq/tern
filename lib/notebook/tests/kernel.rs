@@ -251,7 +251,10 @@ fn prints_results_and_suppression() {
 	assert_eq!(session.kernel.status(), Status::Idle);
 	let info = session.kernel.info().unwrap().clone();
 	assert_eq!(info.language_info["name"], "python");
-	assert_eq!(session.kernel.pid(), Some(info.pid));
+	assert!(info.pid().is_some());
+	assert!(info.executable().is_some());
+	assert_eq!(info.server_url(), None);
+	assert_eq!(session.kernel.pid(), info.pid());
 
 	let run = session.run("print('hello')");
 	assert_eq!(run.status, Done::Ok);

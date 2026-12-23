@@ -41,6 +41,8 @@ pub struct Help {
 	/// The name asked about by [`inspect`] (waiting for the kernel to
 	/// start while `asked` is `None`).
 	name:   Option<String>,
+	/// The kernel epoch for the in-flight or waiting inspection request.
+	epoch:  u64,
 	/// Counts caret moves: a pause that comes due after another move was
 	/// overtaken.
 	moves:  u64,
@@ -198,6 +200,11 @@ impl Help {
 
 	/// Sends a request by name that waited for the kernel to start.
 	pub fn send_waiting(&mut self, runner: &mut kernel::Runner) {
+		if self.epoch != runner.epoch {
+			self.name = None;
+			self.asked = None;
+			return;
+		}
 		if self.asked.is_some() {
 			return;
 		}
@@ -357,6 +364,7 @@ pub(super) fn due(app: &mut Tern, id: u64, moves: u64) {
 	};
 	view.help.asked = Some(kernel.inspect(&spot.1, cursor, 0));
 	view.help.name = None;
+	view.help.epoch = view.kernel.epoch;
 	view.help.spot = Some(spot);
 }
 
@@ -377,9 +385,11 @@ pub fn inspect(app: &mut Tern, id: u64, name: &str) {
 	else {
 		return;
 	};
+	let epoch = view.kernel.epoch;
 	let help = &mut view.help;
 	help.asked = None;
 	help.name = Some(name.to_owned());
+	help.epoch = epoch;
 	help.spot = None;
 	help.due = false;
 	help.send_waiting(&mut view.kernel);
@@ -394,6 +404,11 @@ pub fn answer(app: &mut Tern, id: u64, request: RequestId, found: bool, data: Mi
 	else {
 		return false;
 	};
+	if view.help.epoch != view.kernel.epoch {
+		view.help.asked = None;
+		view.help.name = None;
+		return false;
+	}
 	if view.help.asked != Some(request) {
 		return false;
 	}

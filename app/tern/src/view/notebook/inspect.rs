@@ -46,6 +46,8 @@ pub struct Tooltip {
 struct Asked {
 	/// The request (`None`: the kernel is still starting).
 	request: Option<RequestId>,
+	/// The kernel epoch when asked.
+	epoch:   u64,
 	/// The cell, its text and caret (bytes) when asked.
 	at:      (u32, String, usize),
 	/// 0: `obj?`, 1: `obj??`.
@@ -124,13 +126,14 @@ pub fn toggle(app: &mut Tern, id: u64) {
 	else {
 		return;
 	};
+	let epoch = view.kernel.epoch;
 	let cursor = at.1[..at.2].chars().count();
 	let request = view
 		.kernel
 		.kernel_mut()
 		.map(|k| k.inspect(&at.1, cursor, detail));
 	tracing::debug!(id, cell = at.0, cursor, detail, "notebook inspection asked");
-	view.tip.asked = Some(Asked { request, at, detail });
+	view.tip.asked = Some(Asked { request, epoch, at, detail });
 }
 
 /// Hands block `id`'s inspection replies to the tooltip and the Help sheet,
@@ -144,14 +147,16 @@ pub fn poll(app: &mut Tern, id: u64) -> bool {
 		else {
 			return false;
 		};
-		if let Some(asked) = view.tip.asked.as_mut()
-			&& asked.request.is_none()
-		{
-			if view.kernel.dead.is_some() {
+		if let Some(asked) = view.tip.asked.as_mut() {
+			if asked.epoch != view.kernel.epoch {
 				view.tip.asked = None;
-			} else if let Some(kernel) = view.kernel.kernel_mut() {
-				let cursor = asked.at.1[..asked.at.2].chars().count();
-				asked.request = Some(kernel.inspect(&asked.at.1, cursor, asked.detail));
+			} else if asked.request.is_none() {
+				if view.kernel.dead.is_some() {
+					view.tip.asked = None;
+				} else if let Some(kernel) = view.kernel.kernel_mut() {
+					let cursor = asked.at.1[..asked.at.2].chars().count();
+					asked.request = Some(kernel.inspect(&asked.at.1, cursor, asked.detail));
+				}
 			}
 		}
 		view.help.send_waiting(&mut view.kernel);

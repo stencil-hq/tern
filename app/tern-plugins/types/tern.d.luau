@@ -2786,7 +2786,7 @@ export type NotebookCell = {
 --- Live kernel details; absent values are tern.json.null in returned tables.
 export type NotebookKernel = {
 	status: "not_started" | "starting" | "idle" | "busy" | "dead",
-	label: string, python: string?, version: string?, implementation: string?,
+	label: string, python: string?, jupyter: string?, version: string?, implementation: string?,
 	env: string?, pid: number?, waiting: number, running: number, dead: string?,
 	input: { prompt: string, password: boolean }?,
 }
@@ -2810,6 +2810,9 @@ declare extern type NotebookCx with
 	function kernel_status(self, nb: number): NotebookKernel
 	--- Restarts without a confirmation sheet; awaits the new kernel's idle status.
 	function kernel_restart(self, nb: number): Awaitable<NotebookKernel>
+	--- Desktop only: connects to a remote Jupyter Server; awaits the remote kernel's idle status.
+	--- `opts.kernel_name` and `opts.kernel_id` are mutually exclusive.
+	function connect_jupyter(self, nb: number, url: string, opts: { token: string?, kernel_name: string?, kernel_id: string? }?): Awaitable<NotebookKernel>
 end
 
 --- Opaque host-owned view of a native capability (no pane, row or process ownership).

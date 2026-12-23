@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Completion, Completions, Done, Event, Info, Request, RequestId, Variable};
+use super::{
+	Completion, Completions, Done, Event, Info, KernelOrigin, Request, RequestId, Variable,
+};
 use crate::nbformat::{MimeBundle, Output, Stream};
 
 /// One event line as the kernel writes it.
@@ -131,10 +133,12 @@ pub fn parse(line: &[u8]) -> Option<Event> {
 		Message::Ready { info } => Event::Ready(Info {
 			version:        info.version,
 			implementation: info.implementation,
-			executable:     info.executable,
+			origin:         KernelOrigin::Process {
+				executable: info.executable,
+				pid:        info.pid,
+			},
 			env_name:       info.env_name,
 			language_info:  info.language_info,
-			pid:            info.pid,
 		}),
 		Message::Started { id, count } => Event::Started { request: id, count },
 		Message::Stream { id, name, text } => Event::Output {

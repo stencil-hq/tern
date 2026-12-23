@@ -15,6 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- **Remote Jupyter kernels**: connect a notebook block to a remote Jupyter Server from its kernel menu with a server URL and optional token
 - **Terminal backgrounds**: set an image, GIF, muted video or slideshow for shells and agent chats (Settings › Appearance › Background)
 - **Command blocks**: a line divides shell commands; point at one, or use the palette, to copy the command or its output or fold it (Settings › Terminal › Command blocks)
 - **Connect from Switch host…**: the switcher also lists saved hosts that aren't connected; pick one to connect to it

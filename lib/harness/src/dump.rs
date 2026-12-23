@@ -833,7 +833,9 @@ fn tree_element(doc: &Document, node: NodeId, deep: bool, r: stencil_ui::gfx::Re
 		}
 	}
 	if is_field(doc, node) {
-		map.insert(String::from("value"), json!(doc.input_value(node)));
+		if !doc.is_secret(node) {
+			map.insert(String::from("value"), json!(doc.input_value(node)));
+		}
 		let misspelled: Vec<String> = doc.misspellings(node).into_iter().map(|m| m.word).collect();
 		if !misspelled.is_empty() {
 			map.insert(String::from("misspelled"), json!(misspelled));

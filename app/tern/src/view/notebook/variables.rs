@@ -134,9 +134,9 @@ impl VariablesPane {
 pub struct Pane {
 	/// `.nb-vars` (`VariablesPane` root).
 	pub root:   NodeId,
-	/// What the kernel was last asked after: its process and the latest
+	/// What the kernel was last asked after: its epoch and the latest
 	/// execution count.
-	asked:      Option<(Option<u32>, Option<u32>)>,
+	asked:      Option<(u64, Option<u32>)>,
 	/// The listing request and filter last fed to the virtual table.
 	last_query: Option<(Option<u64>, String, bool)>,
 	/// The listing asked for and not answered yet.
@@ -332,15 +332,15 @@ fn refresh(app: &mut Tern, id: u64) {
 	app.render();
 }
 
-/// What the listing follows: the kernel process and the latest count;
+/// What the listing follows: the kernel epoch and the latest count;
 /// `None` while it isn't running or something runs.
-pub(super) fn stamp(view: &NotebookView) -> Option<(Option<u32>, Option<u32>)> {
+pub(super) fn stamp(view: &NotebookView) -> Option<(u64, Option<u32>)> {
 	let model = view.model.as_ref()?;
 	if view.busy() || model.cells.iter().any(|c| c.run != Run::Idle) {
 		return None;
 	}
-	let pid = view.kernel.info.as_ref().map(|i| i.pid)?;
-	Some((Some(pid), model.cells.iter().filter_map(|c| c.count).max()))
+	view.kernel.info.as_ref()?;
+	Some((view.kernel.epoch, model.cells.iter().filter_map(|c| c.count).max()))
 }
 
 /// Brings the pane up to date (`opened`: the sheet just showed): asks for

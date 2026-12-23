@@ -157,7 +157,7 @@ mod tests {
 	use serde_json::Map;
 	use stencil_notebook::{
 		Output, Stream,
-		kernel::{Event, Execute, FigureFormat, Info, Kind, Request},
+		kernel::{Event, Execute, FigureFormat, Info, KernelOrigin, Kind, Request},
 		python::{Interpreter, Source},
 		store::Export,
 	};
@@ -208,10 +208,12 @@ mod tests {
 		let info = Info {
 			version:        String::from("3.14.7"),
 			implementation: String::from("CPython"),
-			executable:     PathBuf::from("/usr/bin/python3"),
+			origin:         KernelOrigin::Process {
+				executable: PathBuf::from("/usr/bin/python3"),
+				pid:        42,
+			},
 			env_name:       None,
 			language_info:  Map::new(),
-			pid:            42,
 		};
 		let running = Running {
 			python:      String::from("/usr/bin/python3"),

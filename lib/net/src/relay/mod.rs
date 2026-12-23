@@ -26,8 +26,6 @@
 pub mod diag;
 mod link;
 pub(crate) mod proto;
-pub(crate) mod ws;
-
 use std::{
 	fmt, io,
 	net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -43,6 +41,7 @@ use rustls::pki_types::CertificateDer;
 use stencil_i18n::tr;
 use url::Url;
 
+pub(crate) use crate::ws;
 use crate::{
 	NodeId, NodeIdKind, NodeKey,
 	hybrid::HybridKey,

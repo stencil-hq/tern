@@ -339,7 +339,7 @@ pub fn retry(app: &mut Tern, id: u64) {
 }
 
 /// The notebook to write for block `id`: its cells, with the kernel's
-/// `language_info` and a `kernelspec` when it ran.
+/// `language_info` and a reconciled `kernelspec` when it ran.
 fn notebook_of(app: &Tern, id: u64) -> Option<Notebook> {
 	let view = app
 		.stage
@@ -350,9 +350,66 @@ fn notebook_of(app: &Tern, id: u64) -> Option<Notebook> {
 			String::from("language_info"),
 			serde_json::Value::Object(info.language_info.clone()),
 		);
-		nb.metadata.entry("kernelspec").or_insert_with(
-			|| serde_json::json!({ "display_name": "Python 3", "language": "python", "name": "python3" }),
-		);
+		let lang = info
+			.language_info
+			.get("name")
+			.and_then(serde_json::Value::as_str)
+			.filter(|s| !s.is_empty());
+		let explicit_kernel = view
+			.kernel
+			.jupyter
+			.as_ref()
+			.and_then(|j| j.kernel_name())
+			.or_else(|| {
+				app.session
+					.pane(id)
+					.and_then(Pane::notebook)
+					.and_then(|b| b.jupyter.as_ref())
+					.and_then(|j| j.kernel_name())
+			});
+		let is_python = lang.is_none_or(|l| l.eq_ignore_ascii_case("python"));
+		let expected_lang = if is_python {
+			"python"
+		} else {
+			lang.unwrap_or("python")
+		};
+		let existing = nb
+			.metadata
+			.get("kernelspec")
+			.and_then(serde_json::Value::as_object);
+		let lang_matches = existing
+			.and_then(|m| m.get("language"))
+			.and_then(serde_json::Value::as_str)
+			.is_some_and(|l| l.eq_ignore_ascii_case(expected_lang));
+		let has_name = existing
+			.and_then(|m| m.get("name"))
+			.and_then(serde_json::Value::as_str)
+			.is_some_and(|n| !n.is_empty());
+		let name_matches = match explicit_kernel {
+			Some(name) => {
+				existing
+					.and_then(|m| m.get("name"))
+					.and_then(serde_json::Value::as_str)
+					== Some(name)
+			},
+			None => true,
+		};
+		if !lang_matches || !name_matches || !has_name {
+			let name = explicit_kernel.unwrap_or(if is_python { "python3" } else { expected_lang });
+			let display_name = if is_python && name == "python3" {
+				"Python 3"
+			} else {
+				name
+			};
+			nb.metadata.insert(
+				String::from("kernelspec"),
+				serde_json::json!({
+					"display_name": display_name,
+					"language": expected_lang,
+					"name": name,
+				}),
+			);
+		}
 	}
 	Some(nb)
 }
@@ -1606,4 +1663,140 @@ fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		_ => {},
 	}
 	app.render();
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+	use stencil_notebook::kernel::{Info, JupyterTarget, KernelOrigin};
+
+	use super::*;
+	use crate::{
+		session::{
+			Session,
+			file::{FileRef, Where},
+		},
+		settings::Settings,
+		view::notebook::NotebookView,
+	};
+
+	#[test]
+	fn notebook_of_reconciles_kernelspec_when_switching_python_notebook_to_julia() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let id = app
+			.session
+			.new_notebook(FileRef::local("/work/existing.ipynb"), Where::Default)
+			.expect("notebook opens");
+		app.render();
+
+		let mut existing = Notebook::new();
+		existing.metadata.insert(
+			String::from("kernelspec"),
+			json!({
+				"display_name": "Python 3 (ipykernel)",
+				"language": "python",
+				"name": "python3",
+			}),
+		);
+		existing
+			.metadata
+			.insert(String::from("language_info"), json!({ "name": "python", "version": "3.12.0" }));
+
+		let julia_target = JupyterTarget::parse("https://jupyter.example.com")
+			.expect("url")
+			.0
+			.with_kernel(Some(String::from("julia-1.10")), None)
+			.expect("kernel");
+		app.session
+			.set_notebook_jupyter(id, Some(julia_target.clone()));
+
+		let mut julia_lang = serde_json::Map::new();
+		julia_lang.insert(String::from("name"), json!("julia"));
+		julia_lang.insert(String::from("version"), json!("1.10.2"));
+
+		let view = app
+			.stage
+			.registered_mut::<NotebookView>(id)
+			.expect("notebook view");
+		view.model = Some(Model::new(existing, &stencil_thread::Wake::Noop));
+		view.kernel.jupyter = Some(julia_target);
+		view.kernel.info = Some(Info {
+			version:        String::from("1.10.2"),
+			implementation: String::from("Julia"),
+			origin:         KernelOrigin::Server { url: String::from("https://jupyter.example.com") },
+			env_name:       None,
+			language_info:  julia_lang,
+		});
+
+		let saved = notebook_of(&app, id).expect("notebook_of");
+		assert_eq!(saved.metadata["language_info"]["name"], "julia");
+		assert_eq!(saved.metadata["language_info"]["version"], "1.10.2");
+		assert_eq!(
+			saved.metadata["kernelspec"],
+			json!({
+				"display_name": "julia-1.10",
+				"language": "julia",
+				"name": "julia-1.10",
+			})
+		);
+
+		// Switching back to local Python reconciles kernelspec back to python3.
+		app.session.set_notebook_jupyter(id, None);
+		let mut py_lang = serde_json::Map::new();
+		py_lang.insert(String::from("name"), json!("python"));
+		py_lang.insert(String::from("version"), json!("3.12.0"));
+		let view = app
+			.stage
+			.registered_mut::<NotebookView>(id)
+			.expect("notebook view");
+		view.model = Some(Model::new(saved, &stencil_thread::Wake::Noop));
+		view.kernel.jupyter = None;
+		view.kernel.info = Some(Info {
+			version:        String::from("3.12.0"),
+			implementation: String::from("CPython"),
+			origin:         KernelOrigin::Process {
+				executable: PathBuf::from("/usr/bin/python3"),
+				pid:        42,
+			},
+			env_name:       None,
+			language_info:  py_lang,
+		});
+
+		let back_to_py = notebook_of(&app, id).expect("notebook_of back to python");
+		assert_eq!(back_to_py.metadata["language_info"]["name"], "python");
+		assert_eq!(
+			back_to_py.metadata["kernelspec"],
+			json!({
+				"display_name": "Python 3",
+				"language": "python",
+				"name": "python3",
+			})
+		);
+
+		// Preserves existing custom Python kernelspec when explicit_kernel is
+		// None.
+		let mut custom_py = back_to_py;
+		custom_py.metadata.insert(
+			String::from("kernelspec"),
+			json!({
+				"display_name": "Python 3 (.venv)",
+				"language": "python",
+				"name": "venv-py",
+			}),
+		);
+		let view = app
+			.stage
+			.registered_mut::<NotebookView>(id)
+			.expect("notebook view");
+		view.model = Some(Model::new(custom_py, &stencil_thread::Wake::Noop));
+		let preserved = notebook_of(&app, id).expect("notebook_of preserved");
+		assert_eq!(
+			preserved.metadata["kernelspec"],
+			json!({
+				"display_name": "Python 3 (.venv)",
+				"language": "python",
+				"name": "venv-py",
+			})
+		);
+	}
 }

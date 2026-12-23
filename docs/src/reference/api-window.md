@@ -2085,6 +2085,7 @@ notebook block. Notebook ids are pane ids. Cell ids are stable numeric keys from
 | `edit(nb, cell, source)` | Undoable source replacement, preserving outputs |
 | `kernel_status(nb)` | `NotebookKernel`, current interpreter and execution/input/failure details |
 | `kernel_restart(nb)` | `Awaitable<NotebookKernel>`, new kernel idle after an unconfirmed restart |
+| `connect_jupyter(nb, url, opts?)` | `Awaitable<NotebookKernel>`, connects to a remote Jupyter Server and awaits idle |
 
 Cell kinds are `"code"`, `"markdown"` and `"raw"`. Each `NotebookCell` contains
 `id`, `nbformat_id`, `kind`, `source`, `count`, `state` (`idle`, `queued`, `running`)
@@ -2094,10 +2095,26 @@ exceptions are ordinary error outputs, not await failures. Nullable returned
 values use `tern.json.null`.
 
 Kernel status includes `status` (`not_started`, `starting`, `idle`, `busy`,
-`dead`), `label`, `python`, `version`, `implementation`, `env`, `pid`, `waiting`,
-`running`, `input = {prompt, password}` and `dead` (failure message).
-Execution and interpreter startup run off the UI thread. Awaits have no
-execution timeout; interactive input uses the notebook UI. Already queued or
+`dead`), `label`, `python`, `jupyter`, `version`, `implementation`, `env`, `pid`,
+`waiting`, `running`, `input = {prompt, password}` and `dead` (failure message).
+Remote Jupyter kernels report the sanitized server URL in `jupyter` (never the
+token) and `tern.json.null` in `python` and `pid`.
+
+`connect_jupyter(nb, url, opts?)` requires the desktop app. `url` must be an
+`http` or `https` Jupyter Server URL without embedded credentials; any `?token=`
+query parameter is stripped before storing or reporting. `opts` may provide
+`token` (non-empty values take precedence over any `?token=` in `url`; outside
+ephemeral sessions, tokens persist in the OS keychain by server URL while session
+files stay token-free) and either `kernel_name` (launch a named kernelspec) or
+`kernel_id` (attach to an existing remote kernel), never both. Invalid URLs,
+non-desktop platforms, or conflicting/invalid `kernel_name` and `kernel_id`
+values fail synchronously before altering the active kernel; remote connection or
+handshake failures reject the returned `Awaitable`.
+
+`kernel_restart(nb)` restarts owned remote kernels by starting a new one and
+issues a Jupyter REST restart before reconnecting for kernels attached by
+`kernel_id`. Execution and interpreter startup run off the UI thread. Awaits have
+no execution timeout; interactive input uses the notebook UI. Already queued or
 running target cells cannot be run or replaced through this API. Kernel loss,
 notebook closure or replacement/removal of awaited cells fails the await;
 resetting the Lua VM cancels the await without stopping the user's kernel.

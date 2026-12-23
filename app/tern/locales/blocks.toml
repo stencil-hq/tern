@@ -15929,6 +15929,12 @@ vi = "Gợi ý hoàn thành"
 zh-Hans = "补全建议"
 zh-Hant = "補全建議"
 
+[blocks.notebook.connect]
+en = "Connect"
+
+[blocks.notebook.connect_jupyter_server]
+en = "Connect to Jupyter server…"
+
 [blocks.notebook.contextual_help]
 en = "Contextual help"
 ar = "مساعدة سياقية"
@@ -18989,6 +18995,12 @@ vi = "Đầu vào bị ẩn"
 zh-Hans = "输入已隐藏"
 zh-Hant = "輸入已隱藏"
 
+[blocks.notebook.insecure_jupyter_http]
+en = "Connecting over unencrypted HTTP"
+
+[blocks.notebook.insecure_jupyter_http_detail]
+en = "Use https:// for remote servers, or an SSH tunnel to localhost."
+
 [blocks.notebook.insert_below]
 en = "Insert below"
 ar = "إدراج أسفل"
@@ -19484,6 +19496,9 @@ vi = "Ngắt kernel"
 zh-Hans = "中断内核"
 zh-Hant = "中斷核心"
 
+[blocks.notebook.invalid_jupyter_server_url]
+en = "Invalid Jupyter server URL"
+
 [blocks.notebook.it_shows_nothing]
 en = "It shows nothing."
 ar = "لا يعرض شيئًا."
@@ -19799,6 +19814,9 @@ vi = "kernel đã chết trong khi khởi động lại"
 zh-Hans = "内核在重启过程中终止"
 zh-Hant = "核心在重新啟動過程中終止"
 
+[blocks.notebook.kernel_failed_to_connect]
+en = "The remote kernel failed to connect."
+
 [blocks.notebook.kernel_label_state]
 en = "Kernel {label}: {state}"
 ar = "النواة {label}: {state}"
@@ -19843,6 +19861,9 @@ ur = "کرنل {label}: {state}"
 vi = "Kernel {label}: {state}"
 zh-Hans = "内核 {label}：{state}"
 zh-Hant = "核心 {label}：{state}"
+
+[blocks.notebook.kernel_startup_interrupted]
+en = "Kernel startup was interrupted."
 
 [blocks.notebook.kernel_stopped_or_restarted_again]
 en = "kernel stopped or restarted again"
@@ -24119,6 +24140,12 @@ vi = "Tải lại notebook"
 zh-Hans = "重新加载笔记本"
 zh-Hant = "重新載入筆記本"
 
+[blocks.notebook.remote_jupyter_requires_desktop]
+en = "Remote Jupyter servers require the desktop app"
+
+[blocks.notebook.remote_jupyter_requires_desktop_detail]
+en = "Choose a host interpreter to run this notebook here."
+
 [blocks.notebook.remove]
 en = "Remove"
 ar = "إزالة"
@@ -27763,6 +27790,9 @@ ur = "متن بدلنے کا اختیار دکھائیں یا چھپائیں  {s
 vi = "Bật/tắt thay thế  {shortcut}"
 zh-Hans = "显示或隐藏替换栏  {shortcut}"
 zh-Hant = "顯示或隱藏替換欄  {shortcut}"
+
+[blocks.notebook.token_optional]
+en = "Token (optional)"
 
 [blocks.notebook.turn_into_code]
 en = "Turn into Code"

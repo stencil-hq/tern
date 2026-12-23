@@ -47,6 +47,8 @@ pub struct Completer {
 struct Asked {
 	/// The request (`None`: the kernel is still starting).
 	request:  Option<RequestId>,
+	/// The kernel epoch when asked.
+	epoch:    u64,
 	/// The cell it completes in.
 	cell:     u32,
 	/// The cell's text when asked.
@@ -226,9 +228,10 @@ pub fn request(app: &mut Tern, id: u64, explicit: bool) {
 	else {
 		return;
 	};
+	let epoch = view.kernel.epoch;
 	let request = view.kernel.kernel_mut().map(|k| k.complete(&code, cursor));
 	tracing::debug!(id, cell, cursor, explicit, "notebook completion asked");
-	view.complete.asked = Some(Asked { request, cell, code, cursor, explicit });
+	view.complete.asked = Some(Asked { request, epoch, cell, code, cursor, explicit });
 }
 
 /// Sends a request that waited for the kernel to start and shows the
@@ -244,6 +247,10 @@ pub fn poll(app: &mut Tern, id: u64) -> bool {
 		let Some(asked) = view.complete.asked.as_mut() else {
 			return false;
 		};
+		if asked.epoch != view.kernel.epoch {
+			view.complete.asked = None;
+			return false;
+		}
 		if asked.request.is_none() {
 			if view.kernel.dead.is_some() {
 				view.complete.asked = None;

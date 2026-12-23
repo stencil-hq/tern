@@ -382,7 +382,11 @@ impl stencil_notebook::kernel::Engine for HostKernel {
 
 	fn pid(&self) -> Option<u32> {
 		let live = self.driver.status() != stencil_notebook::kernel::Status::Dead;
-		self.driver.info().filter(|_| live).map(|info| info.pid)
+		self
+			.driver
+			.info()
+			.filter(|_| live)
+			.and_then(stencil_notebook::kernel::Info::pid)
 	}
 
 	fn shutdown(self: Box<Self>) {

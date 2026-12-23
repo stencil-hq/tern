@@ -264,7 +264,7 @@ struct Inspector {
 	page:    NodeId,
 	/// What the variables listing was last asked after
 	/// ([`variables::stamp`]).
-	asked:   Option<(Option<u32>, Option<u32>)>,
+	asked:   Option<(u64, Option<u32>)>,
 	/// The listing asked for.
 	pending: Option<RequestId>,
 	/// A variable's value pushed over the pane.

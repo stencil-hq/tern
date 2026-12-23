@@ -83,6 +83,8 @@ use tern_icons::Icon;
 
 pub(crate) use self::io::reattach;
 pub use self::io::{new_notebook, open_dialog};
+#[cfg(desktop)]
+pub(super) use self::kernel::set_jupyter;
 use self::{
 	keymap_notebook::{Mode, Twice},
 	model::{Model, Run},
@@ -124,29 +126,35 @@ const FONT_RANGE: (u16, u16) = (9, 28);
 #[derive(Default)]
 pub struct Notebooks {
 	/// The window's wake (`Doc::waker`).
-	wake:        stencil_thread::Wake,
+	wake:           stencil_thread::Wake,
 	/// Decoded output and markdown images, shared by every block.
-	pub images:  output::Images,
+	pub images:     output::Images,
 	/// Cells copied or cut (pasted with V), with the text the system
 	/// clipboard got for them.
-	clip:        Option<(Vec<stencil_notebook::Cell>, String)>,
+	clip:           Option<(Vec<stencil_notebook::Cell>, String)>,
 	/// Where V or ⇧V pastes once the clipboard was read.
-	paste_at:    Option<(u64, ops::Place)>,
+	paste_at:       Option<(u64, ops::Place)>,
 	/// A close goes on after its question was answered.
-	continuing:  bool,
+	continuing:     bool,
 	/// The folder dialogs used last, on its host.
-	last_dir:    Option<FileRef>,
+	last_dir:       Option<FileRef>,
 	/// Exports writing on workers: the file and its result.
-	exports:     Vec<(PathBuf, flume::Receiver<std::io::Result<()>>)>,
+	exports:        Vec<(PathBuf, flume::Receiver<std::io::Result<()>>)>,
 	/// Each other host's session for one-off asks (interpreters, exports,
 	/// removals, names), opened on the first.
-	hosts:       HashMap<HostId, crate::daemon::client::NotebookSession>,
+	hosts:          HashMap<HostId, crate::daemon::client::NotebookSession>,
 	/// The host asks waiting for answers, by ticket.
-	tickets:     HashMap<u64, io::HostAsk>,
+	tickets:        HashMap<u64, io::HostAsk>,
 	/// The last ticket given.
-	ticket:      u64,
+	ticket:         u64,
 	/// A close or quit waiting for these blocks' saves to end.
-	after_saves: Option<(Vec<u64>, io::Then)>,
+	after_saves:    Option<(Vec<u64>, io::Then)>,
+	/// Ephemeral-only in-memory auth tokens for remote Jupyter targets, keyed by
+	/// `JupyterTarget::secret_key()` so headless/ephemeral sessions never touch
+	/// the OS keychain and tokens never enter `Session`. Persistent sessions
+	/// read and write `stencil_secrets::secrets()` directly.
+	#[cfg(desktop)]
+	jupyter_tokens: HashMap<String, String>,
 }
 
 impl Notebooks {
@@ -969,6 +977,8 @@ fn mount(doc: &mut Document, body: NodeId, id: u64, block: &NotebookBlock) -> No
 		true
 	});
 	let phone = phone::mount(doc, root, id);
+	let mut kernel = kernel::Runner::default();
+	kernel.jupyter.clone_from(&block.jupyter);
 	NotebookView {
 		id,
 		root,
@@ -976,7 +986,7 @@ fn mount(doc: &mut Document, body: NodeId, id: u64, block: &NotebookBlock) -> No
 		phase: Phase::Loading,
 		file: None,
 		asking_disk: false,
-		kernel: kernel::Runner::default(),
+		kernel,
 		views: Views::default(),
 		folds: ops::FoldCache::default(),
 		font: None,
@@ -1209,6 +1219,7 @@ fn sync_view(app: &mut Tern, id: u64) {
 	let Some(view) = stage.registered_mut::<crate::view::notebook::NotebookView>(id) else {
 		return;
 	};
+	kernel::sync_target(view, &block);
 	let font = view.text_size(base);
 	let dir = block.path.parent().map_or_default(Path::to_path_buf);
 	let bar_dir = block
@@ -2237,6 +2248,7 @@ pub fn state(app: &Tern) -> serde_json::Value {
 				"focused": focus == Some(view.id),
 				"path": block.map(|b| b.path.to_string_lossy().into_owned()),
 				"python": block.and_then(|b| b.python.as_ref()).map(|p| p.to_string_lossy().into_owned()),
+				"jupyter": block.and_then(|b| b.jupyter.as_ref()).map(|j| j.url().to_owned()),
 				"sheet": block.and_then(|b| b.sheet).map(Sheet::code),
 				"phase": match &view.phase {
 					Phase::Loading => json!("loading"),

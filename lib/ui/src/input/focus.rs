@@ -342,7 +342,7 @@ impl Document {
 	/// `<input type="password">` (whatever its `role`) or marked secret
 	/// ([`Self::set_secret`]). Its value shows and reads aloud as masks and
 	/// never goes to the clipboard.
-	pub(crate) fn is_secret(&self, node: NodeId) -> bool {
+	pub fn is_secret(&self, node: NodeId) -> bool {
 		let n = self.node(node);
 		n.input.secret
 			|| (n.tag() == Some(Tag::Input)

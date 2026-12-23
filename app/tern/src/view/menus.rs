@@ -12,6 +12,7 @@
 
 use std::{
 	borrow::Cow,
+	cell::RefCell,
 	num::{NonZeroU16, NonZeroU32},
 	rc::Rc,
 };
@@ -156,6 +157,9 @@ enum Renaming {
 	/// A host in the hosts file, not in the window.
 	#[cfg(native)]
 	Saved(crate::daemon::remote::HostSpec),
+	/// A remote Jupyter Server URL for notebook block `id`.
+	#[cfg(desktop)]
+	JupyterServer(u64),
 	/// A pull request's (`true`) or issue's title on GitHub.
 	GitHub(crate::github::Repo, u64, bool),
 }
@@ -1964,6 +1968,286 @@ pub fn new_profile(app: &mut Tern, id: u64, anchor: NodeId) {
 	);
 }
 
+/// Returns the canonical Jupyter Server base URL when `raw` parses as a valid
+/// target (stripping paths like `/lab` and queries/fragments while preserving
+/// scheme, host, port, and tenant prefix like `/user/alice`).
+#[cfg(desktop)]
+fn canonical_jupyter_base(raw: &str) -> Option<String> {
+	stencil_notebook::kernel::JupyterTarget::parse(raw)
+		.ok()
+		.map(|(target, _)| target.url().to_owned())
+}
+
+/// Percent-decodes `%XX` byte escapes into UTF-8 without altering `+` so raw
+/// token extraction preserves literal `+` characters.
+#[cfg(desktop)]
+fn decode_percent_utf8(input: &str) -> String {
+	let bytes = input.as_bytes();
+	let mut out = Vec::with_capacity(bytes.len());
+	let mut i = 0;
+	while i < bytes.len() {
+		if bytes[i] == b'%'
+			&& i + 2 < bytes.len()
+			&& let (Some(hi), Some(lo)) =
+				((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+		{
+			out.push((hi * 16 + lo) as u8);
+			i += 3;
+			continue;
+		}
+		out.push(bytes[i]);
+		i += 1;
+	}
+	String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Extracts and strips a `token` query parameter from `raw` even when the URL
+/// is incomplete/malformed, uses case-insensitive `?TOKEN=` / `&token=`, or is
+/// percent-encoded (`%3ftoken%3d` / `%26token%3d`), so secrets never remain
+/// visible in the plain-text URL field.
+#[cfg(desktop)]
+fn extract_token_from_url_input(raw: &str) -> Option<(String, String)> {
+	if let Ok((target, Some(tok))) = stencil_notebook::kernel::JupyterTarget::parse(raw) {
+		return Some((target.url().to_owned(), tok));
+	}
+	let trimmed = raw.trim();
+	let bytes = trimmed.as_bytes();
+	let mut i = 0;
+	while i < bytes.len() {
+		let (sep_len, is_query_start) = if bytes[i] == b'?' {
+			(1, true)
+		} else if bytes[i] == b'&' {
+			(1, false)
+		} else if bytes[i..].len() >= 3 && bytes[i..i + 3].eq_ignore_ascii_case(b"%3f") {
+			(3, true)
+		} else if bytes[i..].len() >= 3 && bytes[i..i + 3].eq_ignore_ascii_case(b"%26") {
+			(3, false)
+		} else {
+			i += 1;
+			continue;
+		};
+		let key_start = i + sep_len;
+		if bytes
+			.get(key_start..key_start + 5)
+			.is_some_and(|b| b.eq_ignore_ascii_case(b"token"))
+		{
+			let eq_start = key_start + 5;
+			let eq_len = if bytes.get(eq_start) == Some(&b'=') {
+				1
+			} else if bytes
+				.get(eq_start..eq_start + 3)
+				.is_some_and(|b| b.eq_ignore_ascii_case(b"%3d"))
+			{
+				3
+			} else {
+				i += sep_len;
+				continue;
+			};
+			let val_start = eq_start + eq_len;
+			let mut val_end = val_start;
+			while val_end < bytes.len() {
+				if matches!(bytes[val_end], b'&' | b'#')
+					|| bytes
+						.get(val_end..val_end + 3)
+						.is_some_and(|b| b.eq_ignore_ascii_case(b"%26") || b.eq_ignore_ascii_case(b"%23"))
+				{
+					break;
+				}
+				val_end += 1;
+			}
+			let tok = decode_percent_utf8(&trimmed[val_start..val_end]);
+			if tok.is_empty() {
+				return None;
+			}
+			let before = &trimmed[..i];
+			let after = &trimmed[val_end..];
+			let cleaned = if is_query_start {
+				if let Some(rest) = after.strip_prefix('&') {
+					format!("{before}?{rest}")
+				} else if after
+					.get(..3)
+					.is_some_and(|p| p.eq_ignore_ascii_case("%26"))
+				{
+					format!("{before}?{}", &after[3..])
+				} else {
+					format!("{before}{after}")
+				}
+			} else {
+				format!("{before}{after}")
+			};
+			let visible = canonical_jupyter_base(&cleaned).unwrap_or(cleaned);
+			return Some((visible, tok));
+		}
+		i += sep_len;
+	}
+	None
+}
+
+/// Opens the 2-row server URL and token fields under `anchor` (the
+/// notebook's kernel chip) to connect notebook block `id` to a remote Jupyter
+/// Server.
+#[cfg(desktop)]
+pub fn connect_jupyter(app: &mut Tern, id: u64, anchor: NodeId, current: &str) {
+	close(app);
+	app.menus.opener = opener(app);
+	let origin = if app.ui.contains(anchor) {
+		anchor
+	} else {
+		app.ui.body()
+	};
+	let body = tern_plugins::replica::slots::resolve(
+		&app.ui,
+		origin,
+		tern_plugins::replica::slots::Slot::Menu,
+	)
+	.expect("shell menu mount");
+	let title = stencil_i18n::tr!("blocks.notebook.connect");
+	let token_label = stencil_i18n::tr!("blocks.notebook.token_optional");
+	let ui = &mut app.ui;
+	let (mut url_row, mut url_slot, mut token_row, mut token_slot) =
+		(NodeId::default(), NodeId::default(), NodeId::default(), NodeId::default());
+	let pop = ui!(retain ui, body =>
+		<div class="pop tn-rename" role="dialog" aria-label={title.as_ref()}>
+			<div class="tn-rename-row sel" ref={&mut url_row}>
+				<i:server/>
+				<div class="tn-rename-slot" ref={&mut url_slot}></div>
+				<span class="tn-rename-act">{title.as_ref()}</span>
+			</div>
+			<div class="tn-rename-row" ref={&mut token_row}>
+				<i:lock/>
+				<div class="tn-rename-slot" ref={&mut token_slot}></div>
+			</div>
+		</div>
+	);
+	ui.set_state(pop, Renaming::JupyterServer(id));
+	let url_input = ui.mount_component::<InlineEdit>(
+		url_slot,
+		InlineEdit::default()
+			.value(current)
+			.label(title.as_ref())
+			.class("tn-rename-in")
+			.walk(true),
+	);
+	ui.set_attr(url_input, "placeholder", "https://host:8888");
+	let token_input = ui.mount_component::<InlineEdit>(
+		token_slot,
+		InlineEdit::default()
+			.secret(true)
+			.label(token_label.as_ref())
+			.class("tn-rename-in")
+			.focus_on_mount(false)
+			.walk(true),
+	);
+	ui.set_attr(token_input, "placeholder", token_label.into_owned());
+	let mark_row = move |doc: &mut Document, on_token: bool| {
+		doc.toggle_class(url_row, "sel", !on_token);
+		doc.toggle_class(token_row, "sel", on_token);
+	};
+	let focus_row = move |doc: &mut Document, on_token: bool| {
+		mark_row(doc, on_token);
+		stencil_kit::focus::focus_doc(doc, if on_token { token_input } else { url_input });
+	};
+	ui.on_event(url_row, EventKind::PointerDown, move |doc, ev| {
+		if ev.target != url_input {
+			ev.prevent();
+			focus_row(doc, false);
+		}
+	});
+	ui.on_event(token_row, EventKind::PointerDown, move |doc, ev| {
+		if ev.target != token_input {
+			ev.prevent();
+			focus_row(doc, true);
+		}
+	});
+	ui.on_event(url_input, EventKind::Focus, move |doc, _| mark_row(doc, false));
+	ui.on_event(token_input, EventKind::Focus, move |doc, _| mark_row(doc, true));
+	ui.on_event(url_input, EventKind::KeyDown, move |doc, ev| {
+		if ev.key == Some(Key::Down) {
+			ev.prevent();
+			ev.stop();
+			focus_row(doc, true);
+		}
+	});
+	ui.on_event(token_input, EventKind::KeyDown, move |doc, ev| {
+		if ev.key == Some(Key::Up) {
+			ev.prevent();
+			ev.stop();
+			focus_row(doc, false);
+		}
+	});
+	let token_bound_url: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+	for (idx, input) in [url_input, token_input].into_iter().enumerate() {
+		let is_url = idx == 0;
+		let token_bound_url = Rc::clone(&token_bound_url);
+		ui.on_action::<InlineEditAction>(input, move |doc, act| {
+			match act {
+				InlineEditAction::Commit(_) => {
+					let url = doc.input_value(url_input).to_owned();
+					let token = doc.input_value(token_input).to_owned();
+					super::defer(doc, move |app| commit_jupyter(app, pop, &url, &token));
+				},
+				InlineEditAction::Cancel => {
+					super::defer(doc, move |app| rename_cancel(app, pop));
+				},
+				InlineEditAction::Blur(_) => {
+					super::defer(doc, move |app| {
+						let inside = app
+							.ui
+							.focused()
+							.is_some_and(|f| app.ui.inclusive_ancestors(f).any(|a| a == pop));
+						if !inside {
+							rename_cancel(app, pop);
+						}
+					});
+				},
+				InlineEditAction::Input(text) if is_url => {
+					if let Some((cleaned_url, tok)) = extract_token_from_url_input(text) {
+						doc.set_input_value(url_input, &cleaned_url);
+						doc.set_input_value(token_input, &tok);
+						*token_bound_url.borrow_mut() = canonical_jupyter_base(&cleaned_url);
+						let end = tok.chars().count();
+						focus_row(doc, true);
+						doc.select_input_range(token_input, end, end);
+						return true;
+					}
+					let bound = token_bound_url.borrow().clone();
+					if let Some(bound) = bound {
+						let now = canonical_jupyter_base(text);
+						if now.as_deref() != Some(bound.as_str()) {
+							doc.set_input_value(token_input, "");
+							*token_bound_url.borrow_mut() = None;
+						}
+					}
+				},
+				InlineEditAction::Input(text) => {
+					if text.is_empty() {
+						*token_bound_url.borrow_mut() = None;
+					} else {
+						*token_bound_url.borrow_mut() =
+							canonical_jupyter_base(doc.input_value(url_input));
+					}
+				},
+				InlineEditAction::Move(..) => focus_row(doc, is_url),
+			}
+			true
+		});
+	}
+	let rect = app.ui.rect(origin).raw();
+	place_at(&mut app.ui, pop, rect.x, rect.y + rect.h + 6.0);
+	super::dock::seat(app, pop, Some(origin), rect.x, rect.y);
+	app.menus.rename = Some(pop);
+	app.ui.show_top_layer(
+		pop,
+		stencil_ui::top_layer::LayerTier::Popover,
+		stencil_ui::top_layer::InputTrap::None,
+	);
+	app.ui
+		.set_layer_key_scope(pop, stencil_ui::top_layer::KeyScope::Local);
+	app.ui.set_layer_light_dismiss(pop, None);
+	app.ui
+		.on_layer_dismiss(pop, move |doc| super::defer(doc, move |app| rename_cancel(app, pop)));
+}
+
 /// The rename field under `anchor`, holding `current`: a menu whose first
 /// row is the field itself, borderless, `blank` (what a blank name gives)
 /// as its italic placeholder and `title` (what ↵ does) at its end; `tidy`,
@@ -2130,7 +2414,75 @@ fn rename_commit(app: &mut Tern, pop: NodeId, name: &str) {
 				super::prefs::refresh(app);
 			}
 		},
+		#[cfg(desktop)]
+		Renaming::JupyterServer(id) => apply_jupyter(app, id, name, ""),
 	}
+	rename_cancel(app, pop);
+}
+
+/// Whether `url` uses plain `http://` targeting a loopback address
+/// (`localhost`, `127.0.0.1`, or `[::1]`).
+#[cfg(desktop)]
+fn is_loopback_http(url: &str) -> bool {
+	let Ok(parsed) = url::Url::parse(url) else {
+		return false;
+	};
+	if !parsed.scheme().eq_ignore_ascii_case("http") {
+		return false;
+	}
+	match parsed.host() {
+		Some(url::Host::Domain(host)) => {
+			host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.")
+		},
+		Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+		Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+		None => false,
+	}
+}
+
+/// Applies a submitted remote Jupyter Server URL and optional token.
+#[cfg(desktop)]
+fn apply_jupyter(app: &mut Tern, id: u64, url: &str, token: &str) {
+	let trimmed = url.trim();
+	if trimmed.is_empty() {
+		return;
+	}
+	match stencil_notebook::kernel::JupyterTarget::parse(trimmed) {
+		Ok((target, url_token)) => {
+			let resolved = (!token.trim().is_empty())
+				.then(|| token.trim().to_owned())
+				.or(url_token);
+			if resolved.is_some()
+				&& target.url().starts_with("http://")
+				&& !is_loopback_http(target.url())
+			{
+				stencil_kit::toast_level(
+					&mut app.ui,
+					stencil_kit::ToastLevel::Warning,
+					&stencil_i18n::tr!("blocks.notebook.insecure_jupyter_http"),
+					&stencil_i18n::tr!("blocks.notebook.insecure_jupyter_http_detail"),
+				);
+			}
+			super::notebook::set_jupyter(app, id, target, resolved);
+		},
+		Err(why) => {
+			stencil_kit::toast_level(
+				&mut app.ui,
+				stencil_kit::ToastLevel::Error,
+				&stencil_i18n::tr!("blocks.notebook.invalid_jupyter_server_url"),
+				&why,
+			);
+		},
+	}
+}
+
+/// Commits the 2-row remote Jupyter Server popover.
+#[cfg(desktop)]
+fn commit_jupyter(app: &mut Tern, pop: NodeId, url: &str, token: &str) {
+	let Some(Renaming::JupyterServer(id)) = app.ui.take_state::<Renaming>(pop) else {
+		return;
+	};
+	apply_jupyter(app, id, url, token);
 	rename_cancel(app, pop);
 }
 
@@ -2320,6 +2672,85 @@ mod tests {
 		super::open_at(&mut app, 100.0, 300.0, vec![MenuItem::new("Rename")]);
 		assert!(!super::pressed_input(&mut app));
 		assert!(super::is_open(&app), "a menu no right-click opened stays");
+	}
+
+	#[test]
+	#[cfg(desktop)]
+	fn jupyter_url_token_extraction_and_canonical_base_binding() {
+		// Clean URL with ?token= splits and binds to canonical base.
+		let (cleaned, tok) =
+			super::extract_token_from_url_input("https://a.example.com/lab?token=sec")
+				.expect("clean split");
+		assert_eq!(cleaned, "https://a.example.com");
+		assert_eq!(tok, "sec");
+		let bound = super::canonical_jupyter_base(&cleaned).expect("canonical base");
+		assert_eq!(bound, "https://a.example.com");
+
+		// Equivalent URL variations stay bound; host/scheme/tenant changes
+		// invalidate.
+		assert_eq!(
+			super::canonical_jupyter_base("https://a.example.com/tree").as_deref(),
+			Some(bound.as_str())
+		);
+		assert_ne!(
+			super::canonical_jupyter_base("https://b.example.com").as_deref(),
+			Some(bound.as_str())
+		);
+		assert_ne!(
+			super::canonical_jupyter_base("http://a.example.com").as_deref(),
+			Some(bound.as_str())
+		);
+		assert_ne!(
+			super::canonical_jupyter_base("https://a.example.com/user/other").as_deref(),
+			Some(bound.as_str())
+		);
+
+		// Case-insensitive, malformed/incomplete, and percent-encoded URLs still
+		// strip the token so secrets never linger in the plain-text URL field.
+		for raw in [
+			"https://a.example.com/lab?TOKEN=sec",
+			"a.example.com/lab?token=sec",
+			"a.example.com/lab?foo=1&token=sec&bar=2",
+			"http://?token=sec",
+			"https://a.example.com/lab%3Ftoken%3Dsec",
+			"a.example.com/lab%3Ftoken%3Dsec",
+			"a.example.com/lab?foo=1%26TOKEN%3Dsec",
+		] {
+			let (stripped, extracted) =
+				super::extract_token_from_url_input(raw).expect("token stripped");
+			assert_eq!(extracted, "sec", "raw={raw}");
+			assert!(!stripped.contains("sec"), "secret leaked in {stripped:?} for {raw:?}");
+			assert!(!stripped.to_ascii_lowercase().contains("token="), "raw={raw}");
+		}
+	}
+
+	#[test]
+	#[cfg(desktop)]
+	fn loopback_http_detection_allows_local_and_warns_only_remote_http_with_token() {
+		assert!(super::is_loopback_http("http://localhost:8888"));
+		assert!(super::is_loopback_http("http://127.0.0.1:8888"));
+		assert!(super::is_loopback_http("http://[::1]:8888"));
+		assert!(!super::is_loopback_http("http://remote.example.com:8888"));
+		assert!(!super::is_loopback_http("https://localhost:8888"));
+		assert!(!super::is_loopback_http("https://remote.example.com:8888"));
+
+		let (mut app, id, _) = typing();
+		// Loopback http:// with token stays silent.
+		super::apply_jupyter(&mut app, id, "http://127.0.0.1:8888", "tok");
+		app.render();
+		assert!(app.ui.query_all(".toast.warn").unwrap().is_empty());
+
+		// Non-loopback http:// with token shows a non-blocking warning toast.
+		super::apply_jupyter(&mut app, id, "http://remote.example.com:8888", "tok");
+		app.render();
+		let toasts = app.ui.query_all(".toast.warn").unwrap();
+		assert!(!toasts.is_empty());
+		let text: String = toasts
+			.iter()
+			.map(|&n| app.ui.text_content(n))
+			.collect::<Vec<_>>()
+			.join("\n");
+		assert!(text.contains("unencrypted HTTP"), "toast text: {text:?}");
 	}
 
 	#[test]

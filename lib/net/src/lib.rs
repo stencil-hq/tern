@@ -21,6 +21,7 @@
 //! own process model too (Tern's remoting):
 //! - [`tls`]: node keys' certificates, QUIC/TLS configurations, pinning and the
 //!   exporter a proof binds to; [`Conn`], one QUIC connection.
+//! - [`ws`]: reading, writing and closing WebSocket streams as futures.
 //! - [`infra`]: where the relay is and the HTTP(S) proxy it is reached through.
 //! - [`relay`]: the node's link to the Stencil relay (a Go service, the
 //!   platform repo's `apps/relay`) and its diagnostics.
@@ -72,6 +73,7 @@ pub mod tailscale;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tls;
+pub mod ws;
 
 pub use conn::{ActivePath, BiStream, Conn, LinkStats, PathKind};
 pub use id::{KeyFiles, NodeId, NodeIdKind, NodeKey, ParseNodeIdError};

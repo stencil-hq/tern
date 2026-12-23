@@ -77,5 +77,28 @@ impl UserData for NotebookCx<'_> {
 			let mut app = borrow(&cx.app)?;
 			notebook::api::restart(lua, &mut app, app_id(nb))
 		});
+		methods.add_method(
+			"connect_jupyter",
+			|lua, cx, (nb, url, opts): (i64, String, Option<Table>)| {
+				let (token, kernel_name, kernel_id) = match opts {
+					Some(opts) => (
+						opts.get::<Option<String>>("token")?,
+						opts.get::<Option<String>>("kernel_name")?,
+						opts.get::<Option<String>>("kernel_id")?,
+					),
+					None => (None, None, None),
+				};
+				let mut app = borrow(&cx.app)?;
+				notebook::api::connect_jupyter(
+					lua,
+					&mut app,
+					app_id(nb),
+					&url,
+					token,
+					kernel_name,
+					kernel_id,
+				)
+			},
+		);
 	}
 }

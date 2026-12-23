@@ -93,6 +93,10 @@ pub struct NotebookBlock {
 	/// notebook (otherwise the setting's, else the automatic choice).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub python:      Option<PathBuf>,
+	/// Remote Jupyter Server target (URL without auth token), when connected
+	/// to one instead of a local Python interpreter.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub jupyter:     Option<stencil_notebook::kernel::JupyterTarget>,
 	/// The right sheet shown, if any.
 	#[serde(default)]
 	pub sheet:       Option<Sheet>,
@@ -109,7 +113,14 @@ const fn default_sheet_width() -> u16 {
 impl NotebookBlock {
 	/// A block holding the notebook at `path`.
 	pub const fn new(path: PathBuf) -> Self {
-		Self { path, untitled: false, python: None, sheet: None, sheet_width: SHEET_WIDTH }
+		Self {
+			path,
+			untitled: false,
+			python: None,
+			jupyter: None,
+			sheet: None,
+			sheet_width: SHEET_WIDTH,
+		}
 	}
 
 	/// What it calls itself: the notebook file's name.
@@ -233,7 +244,25 @@ impl Session {
 	/// Chooses the interpreter notebook block `id`'s kernel runs (`None`:
 	/// the setting's, else the automatic choice).
 	pub fn set_notebook_python(&mut self, id: u64, python: Option<PathBuf>) {
-		self.edit_notebook(id, |b| b.python = python);
+		self.edit_notebook(id, |b| {
+			b.python = python;
+			b.jupyter = None;
+		});
+	}
+
+	/// Sets notebook block `id`'s remote Jupyter Server target; setting one
+	/// clears any local interpreter choice.
+	pub fn set_notebook_jupyter(
+		&mut self,
+		id: u64,
+		jupyter: Option<stencil_notebook::kernel::JupyterTarget>,
+	) {
+		self.edit_notebook(id, |b| {
+			if jupyter.is_some() {
+				b.python = None;
+			}
+			b.jupyter = jupyter;
+		});
 	}
 
 	/// Shows `sheet` (or none) beside notebook block `id`'s cells.
@@ -312,5 +341,97 @@ mod tests {
 		for sheet in Sheet::ALL {
 			assert_eq!(Sheet::from_code(sheet.code()), Some(sheet));
 		}
+	}
+
+	#[test]
+	fn jupyter_target_round_trips_and_excludes_local_python() {
+		let (parsed, token) = stencil_notebook::kernel::JupyterTarget::parse(
+			"https://example.com:8443/user/alice/lab?token=secret",
+		)
+		.expect("parse");
+		assert_eq!(token.as_deref(), Some("secret"));
+		let target = parsed
+			.with_kernel(Some(String::from("python3")), None)
+			.expect("kernel");
+
+		let mut block = NotebookBlock::new(PathBuf::from("/work/remote.ipynb"));
+		block.jupyter = Some(target.clone());
+		let encoded = serde_json::to_string(&block).expect("save");
+		assert!(!encoded.contains("secret"));
+		let back: NotebookBlock = serde_json::from_str(&encoded).expect("load");
+		assert_eq!(back, block);
+
+		let legacy: NotebookBlock = serde_json::from_str(r#"{"path":"/a.ipynb"}"#).expect("legacy");
+		assert_eq!(legacy.jupyter, None);
+
+		let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
+		let id = s
+			.new_notebook(FileRef::local("/work/remote.ipynb"), Where::Default)
+			.expect("opens");
+		s.set_notebook_python(id, Some(PathBuf::from("/work/.venv/bin/python")));
+		s.set_notebook_jupyter(id, Some(target.clone()));
+		let block = s.pane(id).and_then(Pane::notebook).expect("block");
+		assert_eq!(block.jupyter.as_ref(), Some(&target));
+		assert_eq!(block.python, None);
+
+		s.set_notebook_python(id, None);
+		let block = s.pane(id).and_then(Pane::notebook).expect("block");
+		assert_eq!(block.jupyter, None);
+		assert_eq!(block.python, None);
+	}
+
+	#[test]
+	fn session_structure_deserialization_sanitizes_tokens_and_rejects_credentials() {
+		let (parsed, _) =
+			stencil_notebook::kernel::JupyterTarget::parse("https://example.com:8443/user/alice")
+				.expect("parse");
+		let target = parsed
+			.with_kernel(Some(String::from("python3")), None)
+			.expect("kernel");
+
+		let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
+		let id = s
+			.new_notebook(FileRef::local("/work/remote.ipynb"), Where::Default)
+			.expect("opens");
+		s.set_notebook_jupyter(id, Some(target.clone()));
+
+		let clean_json =
+			serde_json::to_string(&s.structure(crate::session::hosts::LOCAL)).expect("serialize");
+		let round_tripped: crate::session::attach::Structure =
+			serde_json::from_str(&clean_json).expect("clean structure parses");
+		let round_tripped_target = round_tripped
+			.panes
+			.iter()
+			.find_map(|p| p.notebook.as_ref()?.jupyter.as_ref())
+			.expect("jupyter target preserved");
+		assert_eq!(round_tripped_target, &target);
+
+		let bad_creds_json = clean_json.replace(
+			"https://example.com:8443/user/alice",
+			"https://user:pass@example.com:8443/user/alice",
+		);
+		assert!(
+			serde_json::from_str::<crate::session::attach::Structure>(&bad_creds_json).is_err(),
+			"embedded URL credentials must be rejected on deserialization"
+		);
+
+		let leaked_token_json = clean_json.replace(
+			"https://example.com:8443/user/alice",
+			"https://example.com:8443/user/alice/lab?token=leaked",
+		);
+		let sanitized: crate::session::attach::Structure =
+			serde_json::from_str(&leaked_token_json).expect("token URL sanitizes");
+		let sanitized_target = sanitized
+			.panes
+			.iter()
+			.find_map(|p| p.notebook.as_ref()?.jupyter.as_ref())
+			.expect("jupyter target present");
+		assert_eq!(sanitized_target.url(), "https://example.com:8443/user/alice");
+		assert_eq!(sanitized_target.kernel_name(), Some("python3"));
+		assert!(
+			!serde_json::to_string(&sanitized)
+				.expect("re-serialize")
+				.contains("leaked")
+		);
 	}
 }
