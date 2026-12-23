@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- An update could wait 30 minutes for a patch before downloading the whole build
+
 ## 1.0.3
 
 ### Added

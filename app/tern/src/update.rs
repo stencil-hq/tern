@@ -225,13 +225,13 @@ const TOKEN_WAIT: Duration = Duration::from_secs(15);
 /// from the build installed to the one it offers (`patch_pending`):
 /// patches take a minute or two, so a few re-checks find it stored. For
 /// Tern's updates and omp's ([`crate::managed`]).
-pub(crate) const PATCH_RETRY: Duration = Duration::from_mins(2);
+pub(crate) const PATCH_RETRY: Duration = Duration::from_secs(20);
 
 /// How long an update waits for its pending patch (counted from the first
 /// answer that said it was pending, for that offered build) before it
 /// downloads the whole file after all: a patch that takes longer is stuck
 /// or dropped from the build service's queue.
-pub(crate) const PATCH_WAIT: Duration = Duration::from_mins(30);
+pub(crate) const PATCH_WAIT: Duration = Duration::from_mins(3);
 
 /// An update waiting for its patch ([`patch_wait`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
