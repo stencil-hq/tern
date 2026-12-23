@@ -1269,7 +1269,7 @@ fn mark(s: &crate::session::Session, leaves: &[u64]) -> Option<Mark> {
 	};
 	let alert = leaves
 		.iter()
-		.filter_map(|&p| s.inbox.latest(p))
+		.filter_map(|&p| s.inbox.mark(p))
 		.min_by_key(rank);
 	let needs = |words: &str, tone| Some(Mark { words: words.to_owned(), tone, needs: true });
 	match alert {

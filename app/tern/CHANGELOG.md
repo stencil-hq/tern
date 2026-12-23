@@ -59,6 +59,12 @@ versions (`src/changelog.rs`).
 - Code spans in commit messages show as chips and copy with their backticks
 - Turkish: more of the interface is translated, including the disassembler, explorer and widgets
 - Font pickers on Windows and Linux list fonts by their names in Tern's language first, and find them by English name too
+- In many themes, running dots, timers and progress are blue or cyan instead of orange, so they no longer look like warnings
+
+#### Tabs
+
+- Working tabs have a color of their own, easy to tell from failed or waiting ones, and an agent that finished out of sight keeps a green check until you view it
+- The Agents widget and omp's agent tray show working in the same color as tabs
 
 #### macOS
 
@@ -122,9 +128,12 @@ versions (`src/changelog.rs`).
 - A long note on an answered `ask` question ran past the edge of its card
 - The copy icon covered the last characters of a device code when signing in
 - A notification during a reply could leave its Copy button and turn summary covering the request metrics
+- The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
 
 #### Tabs
 
+- A tab didn't show that its agent rang the bell when you had already seen that agent finish
+- A bell replaced a tab's waiting or failed mark, so you could miss that a program needed you
 - Changing a tab's vCPU or RAM limit started its omp or agent chat over instead of going on with the open session
 - Moving a tab into the empty session you were in left the window blank until you clicked the tab
 - With side tabs and remote hosts attached, Next tab across sessions and Previous tab across sessions could jump out of the sidebar's order

@@ -301,7 +301,8 @@ mod tests {
 			identity::Identity,
 			wire::{HANDOFF_LEVEL, Reply, Request},
 		},
-		session::{attach::Structure, file::Where},
+		layout::Axis,
+		session::{Alert, attach::Structure, file::Where},
 		settings::Settings,
 	};
 
@@ -350,6 +351,28 @@ mod tests {
 			Request::Kill { pane: p } => *p == pane,
 			_ => false,
 		})
+	}
+
+	/// A split tab moved to another window keeps its panes' unseen marks,
+	/// which came without their inbox entries: a bell there replaces none.
+	#[test]
+	fn a_bell_keeps_the_mark_a_pane_brought_from_another_window() {
+		let (mut from, client, _) = window("from", 1 << 20);
+		let (mut to, ..) = window("", 2 << 20);
+		let marked = from.focus_id().expect("a shell");
+		from.split(Axis::Row);
+		client.hear(Reply::Panes { epoch: 1, panes: Vec::new() });
+		from.poll();
+		from.record(marked, Alert::Finished, String::from("Ready"));
+		let tab = from.tab().expect("the split tab").id;
+		to.adopt_pane(from.release_tab(tab).expect("the tab goes"));
+		let mark = |s: &Session| s.pane(marked).and_then(|p| p.signals.alert);
+		assert_ne!(to.focus_id(), Some(marked), "the other pane has the focus");
+		assert_eq!((mark(&to), to.inbox.len()), (Some(Alert::Finished), 0));
+		to.record(marked, Alert::Bell, String::new());
+		assert_eq!((mark(&to), to.inbox.len()), (Some(Alert::Finished), 1));
+		to.record(marked, Alert::Waiting, String::new());
+		assert_eq!(mark(&to), Some(Alert::Waiting));
 	}
 
 	/// The quick terminal's shell kept in the main window: the quick window

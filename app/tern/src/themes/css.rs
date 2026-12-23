@@ -108,7 +108,8 @@ impl Sheet {
 	/// `variant` (its base's) with the colors this sheet's `:root` sets for
 	/// what Tern draws or tells programs outside CSS, `light-dark()` picked
 	/// for appearance `dark`: the terminal background, text and cursor, the
-	/// ANSI colors and the accent of the picker's swatches.
+	/// ANSI colors, the accent of the picker's swatches and the running
+	/// color, which the tokens mix from ([`Variant::tokens`]).
 	pub fn apply(&self, mut variant: Variant, dark: bool) -> Variant {
 		let tokens: BTreeMap<_, _> = variant
 			.tokens()
@@ -127,6 +128,7 @@ impl Sheet {
 		set(&mut variant.cursor, "--tv-cur");
 		set(&mut variant.cursor_text, "--tv-cur-ink");
 		set(&mut variant.chrome.accent, "--accent");
+		set(&mut variant.chrome.live, "--live");
 		for (slot, name) in variant.ansi.iter_mut().zip(ANSI_TOKENS) {
 			set(slot, name);
 		}
@@ -257,6 +259,7 @@ mod tests {
 			--ansi1: light-dark(#aa0000, #ff5555);
 			--tv-cur: var(--accent);
 			--tv-fg: var(--nope, #222222);
+			--live: light-dark(#ff9f43, #ffc38f);
 		}
 		.tn-tab { --tv-cur-ink: #ff0000; }
 		:root:hover { --accent: #ff0000; }";
@@ -272,6 +275,7 @@ mod tests {
 		assert_eq!(v.ansi[1], Rgb8::from_u32(0xaa_00_00), "light-dark() for the light appearance");
 		assert_eq!(v.cursor, titanium.variant.chrome.accent, "a base token through var()");
 		assert_eq!(v.foreground, Rgb8::from_u32(0x22_22_22), "var()'s fallback");
+		assert_eq!(v.chrome.live, Rgb8::from_u32(0xff_9f_43), "the running color");
 		// Only bare :root rules count.
 		assert_eq!(v.cursor_text, titanium.variant.cursor_text);
 		assert_eq!(v.chrome.accent, titanium.variant.chrome.accent);
