@@ -52,10 +52,8 @@ pub enum Keyboard {
 	/// Linux and Android: `primary` is Ctrl, `secondary` the Super (Meta) key;
 	/// `AltGr` is a level of its own (no modifier the grid sees).
 	Linux,
-	/// The web client, whose host picks Apple's or the PC convention per
-	/// browser at run time, out of the app's sight: modifiers are taken as
-	/// reported (`primary` the shortcut key, as on Apple keyboards), Alt is
-	/// always Alt, and Ctrl+Shift+C / V copy and paste.
+	/// The web client. The grid reads physical Ctrl from the browser's
+	/// keyboard convention. Alt is always Alt.
 	Web,
 	/// macOS read as on PCs, for Ctrl and ⌘ swapped system-wide (Karabiner,
 	/// Modifier Keys): `primary` is the Ctrl key, `secondary` ⌘; Option types or
@@ -105,6 +103,16 @@ impl Keyboard {
 			Keymap::Pc
 		} else {
 			Keymap::Apple
+		}
+	}
+
+	/// Recover the physical modifiers the browser reported without changing
+	/// the shortcut convention of the rest of the window.
+	fn terminal_keymap(self) -> Keymap {
+		if self == Self::Web {
+			stencil_kit::shortcut_keymap()
+		} else {
+			self.keymap()
 		}
 	}
 }
@@ -180,11 +188,12 @@ pub fn press(
 	let key = &pressed.key;
 	let latin = pressed.latin_key();
 	let alt = option.is_alt(keyboard, pressed.mods);
-	let mods = pressed.mods.physical(keyboard.keymap());
+	let keymap = keyboard.terminal_keymap();
+	let mods = pressed.mods.physical(keymap);
 	let m = encoded(mods);
 	if mods.meta {
 		let plain = !mods.ctrl && !mods.alt && !mods.shift;
-		if !keyboard.is_pc() {
+		if keymap == Keymap::Apple {
 			match latin {
 				Key::Char('c') if plain => return Press::Copy,
 				_ if is_system_chord(latin, mods) => return Press::App,
@@ -346,8 +355,8 @@ fn key_event(key: TermKey, mods: Mods, base: Option<char>) -> KeyEvent<'static> 
 /// The terminal modifiers of a UI event, its `mods` as `keyboard` reports
 /// them: the Shift, Control and Alt keys held (⌘ and the Windows/Super key
 /// are never encoded).
-pub const fn term_mods(keyboard: Keyboard, mods: Modifiers) -> Mods {
-	encoded(mods.physical(keyboard.keymap()))
+pub fn term_mods(keyboard: Keyboard, mods: Modifiers) -> Mods {
+	encoded(mods.physical(keyboard.terminal_keymap()))
 }
 
 /// The terminal modifiers of physical keys `held`.

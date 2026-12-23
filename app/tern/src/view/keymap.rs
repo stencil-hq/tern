@@ -999,26 +999,28 @@ enum Under {
 #[derive(Debug, Default)]
 pub struct Keymap {
 	/// The keyboard its keys are read on ([`Settings::keyboard`]).
-	keyboard: Keyboard,
+	keyboard:            Keyboard,
+	/// A PC browser's terminal defaults, with the same overrides as the window.
+	pub(super) web_grid: Option<Box<Self>>,
 	/// Bound keys in display order: the user's first, then the preset's,
 	/// then the defaults'.
-	binds:    Layer,
+	binds:               Layer,
 	/// Index into `binds` by keys.
-	index:    HashMap<Vec<Shortcut>, usize>,
+	index:               HashMap<Vec<Shortcut>, usize>,
 	/// Every bound sequence's chords before its last: keys that wait for
 	/// the next.
-	prefixes: HashSet<Vec<Shortcut>>,
+	prefixes:            HashSet<Vec<Shortcut>>,
 	/// The chords the user gave plugin commands of a built-in block.
-	recorded: Vec<(Shortcut, Action)>,
+	recorded:            Vec<(Shortcut, Action)>,
 	/// The plugin commands of a built-in block ([`native_scope`]), by name.
-	native:   HashSet<String>,
+	native:              HashSet<String>,
 }
 
 impl Keymap {
 	/// The preset and `plugin` shortcuts, without user overrides:
 	/// what the Keyboard page resets to.
 	pub fn defaults(settings: &Settings, plugin: &PluginKeys) -> Self {
-		Self::layered(settings.keyboard(), settings, plugin, &BTreeMap::new()).0
+		Self::layered(settings.keyboard(), settings, plugin, &BTreeMap::new(), false).0
 	}
 
 	/// The defaults with `settings`' preset, the plugins' binds `plugin`
@@ -1032,7 +1034,12 @@ impl Keymap {
 
 	/// [`Keymap::new`] for the modifiers `keyboard` reports.
 	fn on(keyboard: Keyboard, settings: &Settings, plugin: &PluginKeys) -> (Self, Vec<String>) {
-		Self::layered(keyboard, settings, plugin, &settings.keybinds)
+		let (mut map, errors) = Self::layered(keyboard, settings, plugin, &settings.keybinds, false);
+		if keyboard == Keyboard::Web && stencil_kit::shortcut_keymap() == stencil_ui::Keymap::Pc {
+			let (grid, _) = Self::layered(keyboard, settings, plugin, &settings.keybinds, true);
+			map.web_grid = Some(Box::new(grid));
+		}
+		(map, errors)
 	}
 
 	fn layered(
@@ -1040,9 +1047,10 @@ impl Keymap {
 		settings: &Settings,
 		plugin: &PluginKeys,
 		keybinds: &BTreeMap<String, Binding>,
+		web_grid: bool,
 	) -> (Self, Vec<String>) {
 		let mut errors = Vec::new();
-		let mut map = Self::preset(keyboard, settings, &mut errors);
+		let mut map = Self::preset(keyboard, settings, &mut errors, web_grid);
 		map.native = plugin
 			.scopes
 			.iter()
@@ -1129,13 +1137,23 @@ impl Keymap {
 
 	/// Built-in bindings and the preset on `keyboard`; a bad
 	/// prefix adds its message to `errors`.
-	fn preset(keyboard: Keyboard, settings: &Settings, errors: &mut Vec<String>) -> Self {
+	fn preset(
+		keyboard: Keyboard,
+		settings: &Settings,
+		errors: &mut Vec<String>,
+		web_grid: bool,
+	) -> Self {
 		let spelled = prefix_spelled(keyboard, settings, errors);
 		let prefix = keybind_chord(keyboard, spelled).expect("the prefix parses");
 		let parse = |keys: &str| vec![keys.parse::<Shortcut>().expect("default shortcuts parse")];
+		// Shift the app defaults off plain Ctrl only in a PC browser's grid.
+		// Keep the web spelling of presets, plugins and recorded shortcuts.
+		let layout = if web_grid { Keyboard::Linux } else { keyboard };
 		let defaults = DEFAULTS.iter().filter_map(|(keys, action)| {
-			Some((default_keys(keyboard, keys, &prefix, Scope::Tern)?, action.clone()))
+			Some((default_keys(layout, keys, &prefix, Scope::Tern)?, action.clone()))
 		});
+		// Only a composer that accepts paste takes Ctrl+V from the program.
+		let paste = web_grid.then(|| (parse("cmd+v"), Action::Edit(EditCommand::Paste)));
 		let editor = CodeChord::DEFAULTS
 			.iter()
 			.map(|&(k, c)| (parse(k), Action::Code(c)));
@@ -1170,6 +1188,7 @@ impl Keymap {
 		// behind F3 for the editor's Find Next on PCs).
 		let mut rows = layer(
 			defaults
+				.chain(paste)
 				.chain(notebook)
 				.chain(editor)
 				.chain(markdown)
@@ -2220,10 +2239,13 @@ fn rebind(settings: &mut Settings, keys: &[Shortcut], actions: Vec<Action>) {
 
 #[cfg(test)]
 mod tests {
-	use stencil_ui::KeyPress;
+	use stencil_ui::{Code, InputEvent, KeyPress};
 
 	use super::*;
-	use crate::settings::KeymapPreset;
+	use crate::{
+		settings::KeymapPreset,
+		view::{Tern, keys as dispatch},
+	};
 
 	fn keys(s: &str) -> Vec<Shortcut> {
 		split(s).into_iter().map(|c| c.parse().expect(s)).collect()
@@ -2591,6 +2613,218 @@ mod tests {
 			stencil_ui::Keymap::Apple => assert_eq!(caps, ["⌘", "↵"]),
 			stencil_ui::Keymap::Pc => assert_eq!(caps, ["Ctrl", "Enter"]),
 		}
+	}
+
+	/// A PC browser's keydown, including the missing base character with Shift.
+	fn web_down(app: &mut Tern, key: Key, code: Code, primary: bool, shift: bool) -> bool {
+		dispatch::publish(app);
+		app.stage.lend_terms(&mut app.session);
+		let taken = app.ui.handle_input(InputEvent::KeyDown {
+			key,
+			mods: Modifiers { primary, shift, ..Modifiers::default() },
+			repeat: false,
+			physical: Physical { code, unshifted: if shift { None } else { key.us_physical().1 } },
+		});
+		app.stage.reclaim_terms(&mut app.session);
+		app.drain_deferred();
+		taken
+	}
+
+	#[test]
+	fn web_grid_leaves_paste_to_the_browser_and_switches_panes_on_shifted_brackets() {
+		use crate::{layout::Axis, session::Session};
+
+		if !names_keys(Keyboard::Web) {
+			return;
+		}
+		let dir = tempfile::tempdir().unwrap();
+		let settings = Settings { shell: "/bin/sh".into(), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, dir.path().into(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let left = app.session.focus_id().unwrap();
+		app.session.split(Axis::Row);
+		let right = app.session.focus_id().unwrap();
+		assert_ne!(left, right);
+		app.render();
+		app.session
+			.settings
+			.keybinds
+			.insert("cmd+b>cmd+v".into(), one("paste"));
+		let (map, _) = Keymap::on(Keyboard::Web, &app.session.settings, &PluginKeys::default());
+		let previous = CURRENT.replace(Rc::new(map));
+		let down = |app: &mut Tern, key, code, primary| {
+			let pane = app.session.focus_id().unwrap();
+			let input = app.stage.grid(&app.ui, pane).unwrap().input();
+			app.ui.focus(input);
+			web_down(app, key, code, primary, true)
+		};
+		assert!(!down(&mut app, Key::Char('V'), Code::KeyV, true));
+		assert!(!down(&mut app, Key::Other(Code::Insert), Code::Insert, false));
+		assert_eq!(app.input.paste, None);
+		assert!(down(&mut app, Key::Char('{'), Code::BracketLeft, true));
+		assert_eq!(app.session.focus_id(), Some(left));
+		assert!(down(&mut app, Key::Char('}'), Code::BracketRight, true));
+		assert_eq!(app.session.focus_id(), Some(right));
+		assert!(web_down(&mut app, Key::Char('b'), Code::KeyB, true, false));
+		assert!(dispatch::sequence_under_way(&app.ui));
+		assert!(!web_down(&mut app, Key::Char('v'), Code::KeyV, true, false));
+		assert!(!dispatch::sequence_under_way(&app.ui));
+		assert_eq!(app.input.paste, None);
+		crate::view::find::open(&mut app);
+		assert!(!web_down(&mut app, Key::Char('z'), Code::KeyZ, true, true));
+		assert!(!web_down(&mut app, Key::Other(Code::Insert), Code::Insert, true, false));
+		CURRENT.set(previous);
+	}
+
+	/// A web window attached to a daemon that records what its panes receive.
+	#[cfg(desktop)]
+	fn web_window() -> (Tern, std::sync::Arc<parking_lot::Mutex<Vec<crate::daemon::wire::Request>>>)
+	{
+		use crate::{
+			daemon::{
+				client::{self, Welcome},
+				identity::Identity,
+				wire,
+			},
+			session::Session,
+		};
+		let (client, sent) = client::recording(wire::VERSION, None);
+		// Until the daemon lists its panes, even a new shell waits for a
+		// snapshot.
+		client.hear(wire::Reply::Panes { epoch: 1, panes: Vec::new() });
+		let settings = Settings { shell: "/bin/sh".into(), ..Settings::default() };
+		let mut session = Session::new(settings, std::env::temp_dir(), true);
+		session.attach(client.clone(), Welcome {
+			ids:      1 << 20,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		session.set_wake(stencil_thread::Wake::Noop);
+		// A shell holds typing until its first prompt accepts input.
+		let id = session.focus_id().unwrap();
+		client.hear(wire::Reply::Output {
+			pane:   crate::session::hosts::native(id),
+			seq:    1,
+			bytes:  bytes::Bytes::from_static(b"\x1b]133;A\x07$ \x1b]133;B\x07"),
+			credit: 0,
+		});
+		assert!(session.pane_mut(id).unwrap().term.as_mut().unwrap().pump());
+		let mut app = Tern::new(session);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		let (map, _) = Keymap::on(Keyboard::Web, &app.session.settings, &PluginKeys::default());
+		CURRENT.set(Rc::new(map));
+		(app, sent)
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn web_ctrl_v_sends_a_literal_to_shells_and_fresh_pastes_to_chat() {
+		use stencil_window::{ClipboardData, Doc};
+
+		use crate::daemon::wire::Request;
+
+		if !names_keys(Keyboard::Web) {
+			return;
+		}
+		let previous = current();
+		let (mut app, sent) = web_window();
+		let id = app.session.focus_id().unwrap();
+		let grid = app.stage.grid_handle(id).unwrap();
+		grid.with_grid(&mut app.ui, |grid, doc| {
+			grid.set_options(doc, stencil_termview::Options {
+				keyboard: Keyboard::Web,
+				..Default::default()
+			});
+		});
+		let input = app.stage.grid(&app.ui, id).unwrap().input();
+		app.ui.focus(input);
+		let ctrl = |app: &mut Tern, c| {
+			let key = Key::Char(c);
+			web_down(app, key, key.us_physical().0, true, false)
+		};
+		sent.lock().clear();
+		for c in ['c', 'a', 'd', 'l', 'v'] {
+			assert!(ctrl(&mut app, c), "Ctrl+{c}");
+		}
+		let bytes: Vec<_> = sent
+			.lock()
+			.iter()
+			.flat_map(|r| match r {
+				Request::Input { bytes, .. } => bytes.as_ref(),
+				_ => &[][..],
+			})
+			.copied()
+			.collect();
+		assert_eq!(bytes, b"\x03\x01\x04\x0c\x16");
+
+		let pane = app.session.pane_mut(id).unwrap();
+		pane
+			.term
+			.as_mut()
+			.unwrap()
+			.screen_mut()
+			.feed(b"\x1b[?5522h");
+		sent.lock().clear();
+		for text in ["first", "second"] {
+			assert!(!ctrl(&mut app, 'v'));
+			assert_eq!(app.input.paste, None);
+			assert!(app.paste(&ClipboardData { text: Some(text.into()), ..Default::default() }));
+		}
+		let sent = sent.lock();
+		let mut pastes = sent.iter().filter_map(|r| match r {
+			Request::Paste { text, .. } => Some(text.as_str()),
+			Request::Input { .. } => panic!("raw key sent to chat"),
+			_ => None,
+		});
+		assert!(pastes.by_ref().eq(["first", "second"]));
+		CURRENT.set(previous);
+	}
+
+	#[test]
+	fn web_grid_respects_recorded_symbols_and_unbinds() {
+		if !names_keys(Keyboard::Web) {
+			return;
+		}
+		let mut settings = user(&[("cmd+shift+?", one("unbind"))]);
+		let mods = Modifiers { primary: true, shift: true, ..Default::default() };
+		let press = |key, code| KeyPress {
+			key: Key::Char(key),
+			mods,
+			physical: Physical { code, unshifted: None },
+		};
+		let digits = [press('!', Code::Digit1), press('"', Code::Digit2)];
+		for digit in &digits {
+			let recorded = Shortcut::recorded(digit).unwrap();
+			settings
+				.keybinds
+				.insert(keybind_name(Keyboard::Web, &[recorded]), one("new_tab"));
+		}
+		let mut app = Tern::new(crate::session::Session::new(settings, std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		let input = app
+			.stage
+			.grid(&app.ui, app.session.focus_id().unwrap())
+			.unwrap()
+			.input();
+		app.ui.focus(input);
+		let (map, errors) = Keymap::on(Keyboard::Web, &app.session.settings, &PluginKeys::default());
+		assert!(errors.is_empty(), "{errors:?}");
+		let previous = CURRENT.replace(Rc::new(map));
+		for digit in digits {
+			assert_eq!(
+				dispatch::resolve(&app, &digit),
+				Some(dispatch::Resolved::Run(Action::Run(Command::NewTab)))
+			);
+		}
+		assert_eq!(dispatch::resolve(&app, &press('?', Code::Slash)), None);
+		CURRENT.set(previous);
 	}
 
 	#[test]

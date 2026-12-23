@@ -841,6 +841,34 @@ impl stencil_term::Link for Recorder {
 }
 
 #[test]
+fn web_control_chords_reach_the_program() {
+	use stencil_ui::{Held, InputEvent, Physical};
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	let body = doc.body();
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let screen = stencil_term::Screen::new(80, 24);
+	let inbox = stencil_term::Inbox::new();
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Recorder(sent.clone()), &inbox)));
+	let handle = GridHandle::mount(&mut doc, body, term);
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.set_options(doc, Options { keyboard: Keyboard::Web, ..Options::default() });
+	});
+	let input = handle.get(&doc).unwrap().input();
+	doc.focus(input);
+	let ctrl = Held { ctrl: true, ..Held::default() };
+	let mods = ctrl.modifiers(stencil_kit::shortcut_keymap());
+	for c in ['c', 'a', 'd', 'l'] {
+		let key = Key::Char(c);
+		let (code, unshifted) = key.us_physical();
+		let physical = Physical { code, unshifted };
+		assert!(doc.handle_input(InputEvent::KeyDown { key, mods, repeat: false, physical }));
+	}
+	assert_eq!(sent.lock().as_slice(), b"\x03\x01\x04\x0c");
+}
+
+#[test]
 fn extended_function_keys_reach_the_program() {
 	<stencil_effects::Effects as stencil_ui::Plugin>::register();
 	<stencil_kit::Kit as stencil_ui::Plugin>::register();

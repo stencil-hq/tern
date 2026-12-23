@@ -353,6 +353,8 @@ fn advance_in(
 	if matches!(press.key, Key::Other(code) if code.is_modifier()) {
 		return (None, Sequence::current(doc).cloned().unwrap_or_default());
 	}
+	let grid = web_grid(doc, keymap);
+	let keymap = grid.unwrap_or(keymap);
 	if let Some(seq) = Sequence::current(doc)
 		&& let Some((resolved, after)) = next(keymap, seq, doc.now, press, here)
 	{
@@ -389,7 +391,40 @@ fn advance_in(
 			.focused()
 			.and_then(|n| doc.edit_context(n))
 			.is_some_and(|context| !context.read_only);
-	first(keymap, press, |action| here(action) && !(typing && keymap.native_action(action)))
+	let symbol = grid.and_then(|map| web_symbol(map, press));
+	first(keymap, symbol.as_ref().unwrap_or(press), |action| {
+		here(action) && !(typing && keymap.native_action(action))
+	})
+}
+
+fn grid_focused(doc: &Document) -> bool {
+	doc.focused().is_some_and(|n| doc.has_class(n, "tv-input"))
+}
+
+fn web_grid<'a>(doc: &Document, map: &'a Keymap) -> Option<&'a Keymap> {
+	map.web_grid.as_deref().filter(|_| grid_focused(doc))
+}
+
+/// Browsers omit the base of a shifted key. A recorded symbol (or an
+/// explicit unbind) wins over the grid's physical tab defaults. Otherwise
+/// recover a base only when the symbol and its position agree.
+fn web_symbol(map: &Keymap, press: &KeyPress) -> Option<KeyPress> {
+	let Key::Char(c) = press.key else { return None };
+	if !press.mods.shift || press.physical.unshifted.is_some() || !c.is_ascii_punctuation() {
+		return None;
+	}
+	let exact = [Shortcut { key: press.key, mods: Modifiers { alt_right: false, ..press.mods } }];
+	let mut adjusted = press.clone();
+	if !map.get(&exact).is_empty() || map.unbinds(&exact) || map.starts(&exact) {
+		adjusted.physical.code = Code::Unidentified;
+	} else {
+		let (code, base) = Code::us_key(c)?;
+		if code != press.physical.code || base == c {
+			return None;
+		}
+		adjusted.physical.unshifted = Some(base);
+	}
+	Some(adjusted)
 }
 
 /// Whether `press` types or edits text where text is edited: a character,
@@ -743,10 +778,7 @@ impl<'a> Here<'a> {
 			screen: super::screen::focused(app),
 			draft,
 			editor: draft.or(file),
-			grid: app
-				.ui
-				.focused()
-				.is_some_and(|n| app.ui.has_class(n, "tv-input")),
+			grid: grid_focused(&app.ui),
 		}
 	}
 }
@@ -1253,7 +1285,8 @@ pub(super) fn publish(app: &mut Tern) {
 	let before = KeyContext::current(&app.ui).map_or(0, |ctx| ctx.applies.len());
 	let mut applies = stencil_hash::HashSet::with_capacity_and_hasher(before, Default::default());
 	applies.extend(
-		keymap
+		web_grid(&app.ui, &keymap)
+			.unwrap_or(&keymap)
 			.binds()
 			.iter()
 			.flat_map(|(_, actions)| actions)
@@ -1679,6 +1712,30 @@ fn close_find(app: &mut Tern) -> bool {
 	open
 }
 
+/// Does this PC browser paste chord resolve to Paste in the focused grid?
+fn browser_paste(doc: &Document, press: &KeyPress) -> bool {
+	let m = press.mods;
+	if m.alt || m.secondary || !(m.primary || m.shift) {
+		return false;
+	}
+	match press.latin_key() {
+		Key::Char('v' | 'V') if m.primary => {},
+		Key::Other(Code::Insert) if m.shift && !m.primary => {},
+		_ => return false,
+	}
+	let Some(ctx) = KeyContext::current(doc) else {
+		return false;
+	};
+	if web_grid(doc, &ctx.keymap).is_none() {
+		return false;
+	}
+	let Some(Resolved::Run(action) | Resolved::Sequence(Some(action))) = ctx.resolve(doc, press)
+	else {
+		return false;
+	};
+	matches!(action, Action::Run(Command::Paste) | Action::Edit(EditCommand::Paste))
+}
+
 /// The document keydown listener.
 ///
 /// What the keymap takes is decided here, during dispatch, from what the
@@ -1718,6 +1775,12 @@ fn keydown_event(doc: &mut Document, ev: &mut Event) {
 		&& KeyContext::current(doc)
 			.is_some_and(|ctx| ctx.yields(&press, ctx.resolve(doc, &press).as_ref()))
 	{
+		return;
+	}
+	// Let the browser deliver fresh data on paste, including for the
+	// last key of a sequence. Preventing keydown cancels that event.
+	if browser_paste(doc, &press) {
+		Sequence::default().store(doc);
 		return;
 	}
 	if claims(doc, &press) {
