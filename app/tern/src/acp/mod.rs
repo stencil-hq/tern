@@ -28,13 +28,13 @@ use std::{
 	collections::BTreeMap,
 	ffi::{OsStr, OsString},
 	io::Write as _,
-	path::PathBuf,
+	path::{Path, PathBuf},
 	process::{Command, ExitCode},
 };
 
 use stencil_acp::{
 	Dirs, acp,
-	catalog::{self, Agent, Custom, Inputs},
+	catalog::{self, Agent, Custom, Inputs, Source},
 	registry,
 };
 use tern_acpchat::{Exit, ForkHook, ForkRequest, Forward, Launch, Start, Target};
@@ -45,7 +45,8 @@ use crate::{
 	exec,
 	settings::{
 		Settings,
-		agents::{AgentSettings, McpServer, McpTransport},
+		agents::{AgentSettings, CustomAgent, McpServer, McpTransport},
+		start_folder_in,
 	},
 };
 
@@ -88,6 +89,23 @@ impl Default for Chat {
 			cwd:      None,
 			forward:  Forward::default(),
 		}
+	}
+}
+
+impl Chat {
+	/// Applies the profile's launch defaults without changing a reopen or
+	/// overriding an explicit mode.
+	fn with_profile_defaults(
+		mut self,
+		profile: &CustomAgent,
+		start_folder: &str,
+		home: &Path,
+	) -> Self {
+		if self.start == Start::New {
+			self.cwd = Some(start_folder_in(profile.cwd.as_deref().unwrap_or(start_folder), home));
+			self.mode = self.mode.or_else(|| profile.mode.clone());
+		}
+		self
 	}
 }
 
@@ -142,6 +160,17 @@ fn direct(id: &str, chat: Chat) -> ExitCode {
 			)
 		);
 		return ExitCode::from(2);
+	};
+	let chat = if agent.source == Source::Custom
+		&& let Some(profile) = settings
+			.agents
+			.custom
+			.iter()
+			.find(|profile| profile.id == id)
+	{
+		chat.with_profile_defaults(profile, &settings.start_folder, &crate::session::home_dir())
+	} else {
+		chat
 	};
 	let (name, cli) = (agent.name.clone(), agent.cli.clone());
 	match run_chat(agent, agents, chat, dirs, path, &settings.agents) {
@@ -394,6 +423,62 @@ fn passthrough(cli: &str, args: &[impl AsRef<OsStr>]) -> ExitCode {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn custom_acp_profiles_resolve_the_start_folder_on_the_agent_host() {
+		let home = tempfile::tempdir().unwrap();
+		let home = home.path();
+		let work = home.join("work");
+		let global = home.join("global");
+		std::fs::create_dir(&work).unwrap();
+		std::fs::create_dir(&global).unwrap();
+		for (cwd, expected) in [
+			(None, global.as_path()),
+			(Some("work"), work.as_path()),
+			(Some("~/work"), work.as_path()),
+			(Some(work.to_str().unwrap()), work.as_path()),
+			(Some("~"), home),
+			(Some(""), home),
+			(Some("missing"), home),
+		] {
+			let mut profile = serde_json::json!({"id": "mine", "name": "Mine", "command": "mine-acp"});
+			if let Some(cwd) = cwd {
+				profile["cwd"] = cwd.into();
+			}
+			let profile = serde_json::from_value(profile).unwrap();
+			let chat = Chat::default().with_profile_defaults(&profile, "~/global", home);
+			assert_eq!(chat.cwd.as_deref(), Some(expected), "{cwd:?}");
+		}
+	}
+
+	#[test]
+	fn custom_acp_mode_defaults_yield_to_flags_and_do_not_apply_to_reopens() {
+		let home = tempfile::tempdir().unwrap();
+		let home = home.path();
+		let profile = serde_json::from_value(serde_json::json!({
+			"id": "mine", "name": "Mine", "command": "mine-acp", "cwd": "~", "mode": "Auto"
+		}))
+		.unwrap();
+		for (flags, fresh, mode) in [
+			(&[][..], true, Some("Auto")),
+			(&["--mode", "manual"][..], true, Some("manual")),
+			(&["--resume", "existing"][..], false, None),
+			(&["--resume", "existing", "--mode", "manual"][..], false, Some("manual")),
+			(&["--fork", "existing"][..], false, None),
+			(&["--continue"][..], false, None),
+			(&["--sessions"][..], false, None),
+		] {
+			let args = ["mine"].into_iter().chain(flags.iter().copied());
+			let Invocation::Direct { chat, .. } =
+				args::parse(args.map(str::to_owned).collect()).unwrap()
+			else {
+				panic!("expected a direct launch");
+			};
+			let chat = chat.with_profile_defaults(&profile, "global", home);
+			assert_eq!(chat.cwd.as_deref(), fresh.then_some(home), "{flags:?}");
+			assert_eq!(chat.mode.as_deref(), mode, "{flags:?}");
+		}
+	}
 
 	#[test]
 	fn tern_serves_tools_unless_the_agent_uses_its_own() {

@@ -61,6 +61,16 @@ interface. Settings › Agents › Custom agents adds any command that
 speaks ACP over stdio, and Settings › Agents › MCP servers gives agents in
 Tern's chat more tools.
 
+A custom agent's entry in `agents.custom` in `settings.json` can set
+`"cwd": "~/projects/work"` and `"mode": "auto"` for new chats, whether
+opened from the palette or with `tern acp <id>`. The folder uses the same
+rules as Start folder: `~` and relative paths resolve from your home on
+the host running the agent, and a missing folder falls back to home.
+Omit `cwd` to use Start folder. The mode can be an id or name advertised
+by the agent. Omit it to keep the agent's default, or override it for one
+launch with `tern acp <id> --mode <mode>`. These profile defaults do not
+apply when reopening or forking a saved chat.
+
 After one of these agents was updated, the next new chat with it opens with
 a **What's New** card: the release notes since the version you last used,
 folded by kind. Type `/changelog` to see the notes of the installed version

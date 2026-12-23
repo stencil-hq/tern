@@ -102,6 +102,8 @@ pub fn discrete(settings: &AgentSettings) -> AgentSettings {
 				command: String::new(),
 				args:    Vec::new(),
 				env:     BTreeMap::new(),
+				cwd:     None,
+				mode:    None,
 			})
 			.collect(),
 		..settings.clone()
@@ -839,6 +841,8 @@ fn custom_list(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 					command: String::new(),
 					args: Vec::new(),
 					env: BTreeMap::new(),
+					cwd: None,
+					mode: None,
 				});
 			});
 			kit::refresh(doc, prefs);
@@ -1498,6 +1502,8 @@ mod tests {
 			command: String::from("mine-acp"),
 			args:    Vec::new(),
 			env:     BTreeMap::new(),
+			cwd:     None,
+			mode:    None,
 		}
 	}
 

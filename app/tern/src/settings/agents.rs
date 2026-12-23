@@ -95,6 +95,12 @@ pub struct CustomAgent {
 	/// Environment variables set for the program.
 	#[serde(default)]
 	pub env:     BTreeMap<String, String>,
+	/// Starting folder for a new chat, resolved like `start_folder`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub cwd:     Option<String>,
+	/// Initial ACP mode id or name for a new chat.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub mode:    Option<String>,
 }
 
 /// An MCP server agents get in their sessions (`mcpServers`).

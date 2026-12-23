@@ -169,9 +169,10 @@ impl Agent {
 }
 
 impl App {
-	/// Turns paste reports on, draws the welcome card, then installs or
-	/// spawns the agent.
+	/// Reports the chat's folder, turns paste reports on, draws the welcome
+	/// card, then installs or spawns the agent.
 	pub(super) fn begin(&mut self, ui: &mut Ui) {
+		ui.raw(&osc::place(&self.launch.cwd));
 		let on = self.draft.paste.start();
 		ui.raw(&on);
 		self.render(ui);
