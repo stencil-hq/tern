@@ -280,6 +280,9 @@ message Screen {
   // window attaching after a program reported one (omp its session file)
   // still reads it. Left out of public copies.
   repeated UserVar user_vars = 54;
+  // The shell started a command since the last status report: the `done` and
+  // `error` records are an earlier command's, and go with the next report.
+  bool status_superseded = 55;
 }
 
 // An OSC 1337 user variable (`SetUserVar`).

@@ -131,33 +131,32 @@ const WHEEL_STEP: f32 = 24.0;
 /// Borrowed by the retained row for one layout pass.
 struct Row {
 	/// Tab id.
-	tab:      u64,
+	tab:    u64,
 	/// Title.
-	title:    String,
+	title:  String,
 	/// Its color label.
-	color:    Option<TabColor>,
+	color:  Option<TabColor>,
 	/// Its resource limits (a gauge shows while it has any).
-	limits:   Limits,
+	limits: Limits,
 	/// Filter hits in the title.
-	hits:     Vec<usize>,
+	hits:   Vec<usize>,
 	/// The active tab of the current session.
-	on:       bool,
+	on:     bool,
 	/// Picked with other tabs ([`tabbar::picked`]).
-	picked:   bool,
+	picked: bool,
 	/// Its deck.
-	deck:     Deck,
+	deck:   Deck,
 	/// Its title is a name ([`tabbar::tab_name`]): its `title` heads its
 	/// blocks with it ([`tabbar::tooltip`]).
-	named:    bool,
+	named:  bool,
 	/// Its blocks' labels ([`Session::tab_labels`]): its `title`'s lines.
-	labels:   Vec<String>,
+	labels: Vec<String>,
 	/// Its place among the numbered tabs ([`Session::numbered_tabs`]: what
 	/// its shortcut and number pick); `None` for a tab they leave out
 	/// (another session's, unless the numbers run through every session).
-	nth:      Option<usize>,
-	/// What its focused pane's agent says it is doing, while
-	/// [`Settings::tab_activity`](crate::settings::Settings) shows it.
-	activity: Option<String>,
+	nth:    Option<usize>,
+	/// Its second line.
+	line:   Option<tabrow::Line>,
 }
 
 /// One host's head ([`heads`]).
@@ -456,6 +455,7 @@ fn groups(
 					let title = deck.beside(title);
 					let option = ListboxRow { label: title, ..ListboxRow::default() };
 					let hits = option.matches(query)?.hits;
+					let line = tabrow::Line::of(s, &deck);
 					Some(Row {
 						tab: tab.id,
 						title: option.label,
@@ -468,11 +468,7 @@ fn groups(
 						named,
 						labels: s.tab_labels(tab),
 						nth: (global || current).then_some(first + nth),
-						activity: s
-							.settings
-							.tab_activity
-							.then(|| s.pane(tab.focused_leaf())?.activity().map(str::to_owned))
-							.flatten(),
+						line,
 					})
 				})
 				.collect();
@@ -763,10 +759,7 @@ fn patch_row(doc: &mut Document, root: NodeId, row: &Row) {
 		on:      row.on,
 		picked:  row.picked,
 		nth:     row.nth,
-		content: tabrow::Content::Vertical {
-			hits:     &row.hits,
-			activity: row.activity.as_deref().unwrap_or_default(),
-		},
+		content: tabrow::Content::Vertical { hits: &row.hits, line: row.line.as_ref() },
 	});
 }
 
@@ -1290,6 +1283,73 @@ pub(in crate::view) mod tests {
 				.expect("parses")
 				.is_empty()
 		);
+	}
+
+	/// The one side tab's label.
+	fn row_label(app: &Tern) -> String {
+		let [row] = app.ui.query_all(".tn-vt .nav-row").expect("parses")[..] else {
+			panic!("one side tab")
+		};
+		let label = app.ui.attr(row, "aria-label").expect("a label");
+		label.text().expect("text").into_owned()
+	}
+
+	/// With no text from the agent the side tab words its state, which its
+	/// label speaks once; Rail keeps its state and directory.
+	#[test]
+	fn a_silent_agents_tab_says_its_state() {
+		let settings =
+			Settings { tabs: TabOrientation::Vertical, tab_activity: true, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.session.tabs[0].name = Some(String::from("build"));
+
+		print(&mut app, b"\x1b]7501;state=blocked:kind=permission:app=omp\x07");
+		assert_eq!(activity_lines(&app), ["Needs approval"]);
+		assert_eq!(row_label(&app), "build · Needs approval");
+		print(&mut app, b"\x1b]7501;state=error:app=omp:msg=QnVpbGQgZmFpbGVk\x07");
+		assert_eq!(activity_lines(&app), ["Build failed"]);
+		assert_eq!(row_label(&app), "build · failed, Build failed");
+
+		app.session.settings.tabs = TabOrientation::Horizontal;
+		app.session.settings.layout = Layout::Rail;
+		app.render();
+		assert_eq!(bar_tab(&app).0, "Build failed");
+		print(&mut app, b"\x1b]7501;state=blocked:kind=permission:app=omp\x07");
+		let (sub, label) = bar_tab(&app);
+		assert!(sub.starts_with("Waiting for you · "), "{sub:?}");
+		assert_eq!(label, "build · waiting for you");
+	}
+
+	/// In a split, the most pressing block that has a line speaks for the
+	/// tab, the focused one among equals.
+	#[test]
+	fn the_most_pressing_block_of_a_split_speaks_for_its_tab() {
+		let settings =
+			Settings { tabs: TabOrientation::Vertical, tab_activity: true, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.session.tabs[0].name = Some(String::from("build"));
+		let other = app.session.focus_id().expect("a pane");
+		app.session.split(crate::layout::Axis::Row);
+		let focused = app.session.focus_id().expect("a pane");
+		assert_ne!(other, focused);
+		// "Focused", "Other"
+		let working = b"\x1b]7501;state=working:msg=Rm9jdXNlZA==\x07";
+		print_to(&mut app, focused, working);
+		print_to(&mut app, other, b"\x1b]7501;state=working:msg=T3RoZXI=\x07");
+		assert_eq!(activity_lines(&app), ["Focused"]);
+
+		print_to(&mut app, other, b"\x1b]7501;state=blocked:kind=question\x07");
+		assert_eq!(activity_lines(&app), ["Has a question"]);
+
+		// A plain command's failure marks the tab but has nothing to say.
+		print_to(&mut app, other, b"");
+		app.session
+			.record(other, crate::session::Alert::Done(1), String::from("make · exit 1"));
+		app.render();
+		assert_eq!(activity_lines(&app), ["Focused"]);
+		print_to(&mut app, focused, b"\x1b]7501;state=working\x07");
+		assert_eq!(activity_lines(&app), ["Working"]);
+		assert_eq!(row_label(&app), "build · failed, Working");
 	}
 
 	/// A window with tabs down the side and twelve more sessions of four

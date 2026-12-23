@@ -351,7 +351,8 @@ impl Screen {
 		s.host
 			.notifications
 			.set_progress(progress_of(m.progress)?, percent);
-		s.host.status = Records::restore(&m.status, m.status_reported, m.status_mapped);
+		s.host.status =
+			Records::restore(&m.status, [m.status_reported, m.status_mapped, m.status_superseded]);
 		s.vt.active_link = m.active_link;
 		s.vt.links = HyperlinkPool::from_keys(m.link_keys);
 		s.scroll.cleared = m.cleared;
@@ -425,7 +426,7 @@ impl From<&Screen> for pb::Screen {
 /// when `surfaces`, and its live parser/graphics state only when `live`.
 fn message(s: &Screen, surfaces: bool, live: bool) -> pb::Screen {
 	let (progress, percent) = s.progress().unwrap_or_default();
-	let (status, status_reported, status_mapped) = s.host.status.save();
+	let (status, [status_reported, status_mapped, status_superseded]) = s.host.status.save();
 	pb::Screen {
 		cols: size_code(s.cols),
 		rows: size_code(s.rows),
@@ -504,6 +505,7 @@ fn message(s: &Screen, surfaces: bool, live: bool) -> pb::Screen {
 		status,
 		status_reported,
 		status_mapped,
+		status_superseded,
 		grid_statuses: pack::bar_statuses(&s.grid),
 		main_stash_statuses: s
 			.scroll
@@ -1154,6 +1156,16 @@ mod tests {
 		assert_eq!(copy.status(), s.status());
 		copy.feed(b"\x1b]9;4;0\x07");
 		assert!(copy.status().is_empty());
+		// So does a command having started since an outcome.
+		let mut s = Screen::new(20, 4);
+		s.feed(b"\x1b]7501;state=error:id=a\x07\x1b]133;A\x07\x1b]133;C;cmdline=omp\x07");
+		let mut copy = round_trip(&s);
+		assert_eq!(copy.status(), s.status());
+		for screen in [&mut s, &mut copy] {
+			screen.feed(b"\x1b]7501;state=working\x07");
+			assert!(screen.status().get("a").is_none());
+		}
+		assert_eq!(copy.status(), s.status());
 	}
 
 	#[test]

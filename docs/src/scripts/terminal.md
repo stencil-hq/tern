@@ -203,7 +203,9 @@ Working and blocked percentages appear in the pane's progress bar and the
 Last command widget; an active surface may draw its own progress instead.
 A report's `app` selects its program icon and is inherited from the nearest
 ancestor. A new shell prompt drops working and blocked records, while done
-and error records survive.
+and error records survive until a command started after it reports. That
+start is `OSC 133 ; C` with a `cmdline` or `cmdline_url`, as Tern's shell
+integration sends it; a program's own bare `OSC 133` marks don't count.
 
 Out of sight, blocked, done and error reports enter the inbox and follow the
 same notification settings as other attention events. Task titles (or child

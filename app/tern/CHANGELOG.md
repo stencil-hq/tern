@@ -60,6 +60,10 @@ versions (`src/changelog.rs`).
 - Turkish: more of the interface is translated, including the disassembler, explorer and widgets
 - Font pickers on Windows and Linux list fonts by their names in Tern's language first, and find them by English name too
 
+#### Tabs
+
+- **Show agent activity in tabs** also shows failed agents, words the state when an agent sends no text, and covers every block of a split tab
+
 #### macOS
 
 - Tern uses about 7 MB less memory for the system font
@@ -128,6 +132,7 @@ versions (`src/changelog.rs`).
 - Changing a tab's vCPU or RAM limit started its omp or agent chat over instead of going on with the open session
 - Moving a tab into the empty session you were in left the window blank until you clicked the tab
 - With side tabs and remote hosts attached, Next tab across sessions and Previous tab across sessions could jump out of the sidebar's order
+- An agent's failure you had already seen could come back on its tab when the next command in that terminal reported its status
 
 #### Remote
 

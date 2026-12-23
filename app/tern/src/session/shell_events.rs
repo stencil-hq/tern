@@ -334,7 +334,7 @@ mod tests {
 			ShellEvent::PromptState { state: ShellState::default(), new_prompt: true }
 		);
 		assert_eq!(classify_event(Event::Bell), ShellEvent::Bell);
-		let status = Update { record: None, entered: true };
+		let status = Update { record: None, entered: true, mapped: false };
 		assert_eq!(classify_event(Event::Status(status.clone())), ShellEvent::Status(status));
 		let notice = Notification {
 			id:              String::from("n1"),
