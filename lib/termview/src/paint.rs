@@ -30,7 +30,9 @@ use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
 use stencil_kit::caret::CaretShape;
 use stencil_math::Vec2;
-use stencil_term::{Attrs, Color, ExtraCursorColor, PLACEHOLDER_CHAR, Palette, Run, Underline};
+use stencil_term::{
+	Attrs, Color, ExtraCursorColor, Multicell, PLACEHOLDER_CHAR, Palette, Run, Underline,
+};
 use stencil_ui::{
 	ComputedStyle, NodeId, PaintCx, Painted,
 	color::{Rgb8, Rgba},
@@ -306,7 +308,40 @@ impl Shaped {
 		let mut shifts = Vec::new();
 		let mut sizes = Vec::new();
 		let mut found = Vec::new();
-		if let (Some(line), Some(w)) = (para.lines.first(), char_cols(&run)) {
+		let cell_w = char_cols(&run);
+		let isolated_1x_letter = |block: Multicell| {
+			block.scale() == 1
+				&& multicell_scale(block) == 1.0
+				&& block.halign() == 0
+				&& block.valign() == 0
+				&& run.cols == 2
+				&& run.text.starts_with(joins)
+				&& cell_w == Some(2)
+		};
+		if let (Some(line), Some(block)) = (para.lines.first(), run.multicell)
+			&& !isolated_1x_letter(block)
+		{
+			let box_w = f32::from(run.cols) * m.w;
+			let mut ink = line.width;
+			for grun in &line.runs {
+				for g in &grun.glyphs {
+					if let Some(ink_box) = fonts.ink(grun.font, g.glyph) {
+						ink = ink.max(g.x + (ink_box.x + ink_box.w) * grun.size);
+					}
+				}
+			}
+			let shrink = factor(ink, box_w, tolerance);
+			let slack = (box_w - ink * shrink).max(0.0);
+			let x_off = match block.halign() {
+				1 => slack,
+				2 => slack * 0.5,
+				_ => 0.0,
+			};
+			for g in line.runs.iter().flat_map(|grun| &grun.glyphs) {
+				sizes.push(shrink);
+				shifts.push(x_off + g.x * (shrink - 1.0));
+			}
+		} else if let (Some(line), Some(w)) = (para.lines.first(), cell_w) {
 			let pitch = f32::from(w) * m.w;
 			cell_starts(&run, starts);
 			found = strokes(&run, line, starts, pitch);
@@ -895,13 +930,16 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			// A selection fills line boxes contiguously, as macOS does: it
 			// reaches down to the next row's top across the few pixels a
 			// row's placement leaves (never across a prompt bar's gap).
+			let height = run
+				.multicell
+				.map_or(m.h, |b| f32::from(b.cells_high()) * m.h);
 			let bottom = match back {
-				Back::Selected => frame_tops
+				Back::Selected if run.multicell.is_none() => frame_tops
 					.get(r + 1)
 					.map(|&next| oy + next)
 					.filter(|&next| next > top + m.h && next <= top + m.h + 3.0)
 					.unwrap_or(top + m.h),
-				_ => top + m.h,
+				_ => top + height,
 			};
 			let (y0, y1) = (snap(top), snap(bottom));
 			let rect = gfx::Rect::new(x0, y0, x1 - x0, y1 - y0);
@@ -911,7 +949,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			};
 			let fill = match (back, inks.sel_grad) {
 				(Back::Selected, Some((a, b))) => {
-					let t = f64::from((window_y + below + m.h * 0.5) / window_h);
+					let t = f64::from((window_y + below + height * 0.5) / window_h);
 					Rgba::from(selection_tint(a, b, t, grid_bg))
 				},
 				_ => inks.back(back),
@@ -919,7 +957,18 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			cx.scene.fill(rect, radii, &gfx::Paint::Solid(fill));
 		}
 		if let Some((_, col, cols)) = hit.filter(|h| usize::from(h.0) == r) {
-			let rect = gfx::Rect::new(ox + f32::from(col) * m.w, top, f32::from(cols) * m.w, m.h);
+			let rows_tall = runs
+				.iter()
+				.filter(|run| run.col + run.cols > col && run.col < col + cols)
+				.filter_map(|run| run.multicell.map(Multicell::cells_high))
+				.max()
+				.unwrap_or(1);
+			let rect = gfx::Rect::new(
+				ox + f32::from(col) * m.w,
+				top,
+				f32::from(cols) * m.w,
+				f32::from(rows_tall) * m.h,
+			);
 			cx.scene
 				.fill(rect, gfx::Radii::all(MARK_RADIUS), &gfx::Paint::Solid(inks.hit));
 		}
@@ -957,19 +1006,29 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 		if !layered || *composed == Some(r) {
 			backs(cx, r, runs, looks, plates);
 		}
+		let run_style = |attrs: Attrs, multicell: Option<Multicell>| {
+			let mut s = faces.style(base(), attrs);
+			if let Some(block) = multicell {
+				let k = multicell_scale(block);
+				s.size *= k;
+				s.line_height = LineHeight::Px(m.h * k);
+			}
+			s
+		};
 		let shapes = row.shaped.get_or_insert_with(|| {
 			looks
 				.iter()
 				.enumerate()
 				.map(|(i, look)| {
 					let whole = Whole::new(runs, i);
-					let style = faces.style(base(), look.attrs);
+					let multicell = whole.run.multicell;
+					let style = run_style(look.attrs, multicell);
 					let item = InlineItem::Text { text: whole.run.text.clone(), style, span: 0 };
 					let laid = text::layout(cx.fonts, &[item], None, &para);
 					// Ink a device pixel over its cell keeps its size, italic
 					// ink up to half a cell (its slant), as kitty keeps them.
 					let tolerance = if look.attrs.contains(Attrs::ITALIC) {
-						m.w * 0.5
+						m.w * 0.5 * multicell.map_or(1.0, multicell_scale)
 					} else {
 						1.0 / scale
 					};
@@ -983,7 +1042,8 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			};
 			let left = ox + f32::from(run.col) * m.w;
 			let from = shaped.left(ox, m);
-			let baseline = snap(top + line.baseline);
+			let y_off = run.multicell.map_or(0.0, |b| multicell_y(b, m.h));
+			let baseline = snap(top + y_off + line.baseline);
 			let mut fg = inks.tone(look.fg);
 			// A past bar's block text: its full ink, clamped to read on the
 			// faded block (never faded toward the background itself).
@@ -1031,9 +1091,12 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 					let x = |col: u16| snap(ox + f32::from(col) * m.w);
 					let end = runs.last().map_or_default(|last| last.col + last.cols);
 					let edges = [ox - m.w, x(col), x(col + cols), x(end + 1)];
+					let block_h = run
+						.multicell
+						.map_or(m.h, |b| f32::from(b.cells_high()) * m.h);
 					for (i, ink) in [own, Rgba::from(HIT_INK), own].into_iter().enumerate() {
 						let w = edges[i + 1] - edges[i];
-						let part = gfx::Rect::new(edges[i], top - m.h, w, m.h * 3.0);
+						let part = gfx::Rect::new(edges[i], top - m.h, w, block_h + m.h * 2.0);
 						cx.scene.push_clip(part, gfx::Radii::ZERO);
 						cx.scene.glyphs(&shaped.glyphs, &gfx::Paint::Solid(ink));
 						cx.scene.pop_clip();
@@ -1048,7 +1111,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			}
 			// The face the glyphs use; a style without families of its own
 			// keeps the upright face's metrics.
-			let mut style = faces.style(base(), look.attrs);
+			let mut style = run_style(look.attrs, run.multicell);
 			if faces.named(look.attrs).is_none() {
 				style.italic = false;
 			}
@@ -1091,10 +1154,16 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			let metrics = cx.fonts.metrics(&faces.style(base(), Attrs::EMPTY));
 			let t = snap(metrics.underline_thickness.max(1.0 / scale)).max(1.0 / scale);
 			let (x0, x1) = (ox + f32::from(col) * m.w, ox + f32::from(col + cols) * m.w);
-			let Some(baseline) = shapes
+			let Some(baseline) = runs
 				.iter()
-				.find_map(|s| s.para.lines.first())
-				.map(|line| snap(top + line.baseline))
+				.zip(shapes.iter())
+				.find(|(run, _)| run.col + run.cols > col && run.col < col + cols)
+				.and_then(|(run, s)| {
+					s.para.lines.first().map(|line| {
+						let y_off = run.multicell.map_or(0.0, |b| multicell_y(b, m.h));
+						snap(top + y_off + line.baseline)
+					})
+				})
 			else {
 				continue;
 			};
@@ -1262,7 +1331,7 @@ impl<'a> Whole<'a> {
 		let mut after = runs
 			.get(i + 1)
 			.map_or(1, |next| next.col.saturating_sub(end) + u16::from(next.text.starts_with(' ')));
-		if run.text.contains(joins) {
+		if run.multicell.is_none() && run.text.contains(joins) {
 			// One the program gave two columns (OSC 66) stands alone.
 			let letter =
 				|col: u16| matches!(cell_text(runs, col), (text, 1) if text.starts_with(joins));
@@ -1504,6 +1573,29 @@ pub fn cell_fit(
 	let mut sizes = Vec::new();
 	fit(fonts, laid.lines.first()?, &room, &mut sizes);
 	sizes.first().copied().filter(|&f| f < 1.0)
+}
+
+/// Effective font scale of an OSC 66 multicell block: `scale`, multiplied by
+/// `n / d` when a valid fractional scale (`0 < n < d`) is set.
+fn multicell_scale(block: Multicell) -> f32 {
+	let scale = f32::from(block.scale());
+	let (n, d) = block.subscale();
+	if n > 0 && d > n {
+		scale * f32::from(n) / f32::from(d)
+	} else {
+		scale
+	}
+}
+
+/// Vertical offset (px) of a multicell block's scaled line inside its `scale`
+/// rows (`v`: 0 top, 1 bottom, 2 centered).
+fn multicell_y(block: Multicell, row_h: f32) -> f32 {
+	let slack = (f32::from(block.cells_high()) - multicell_scale(block)).max(0.0) * row_h;
+	match block.valign() {
+		1 => slack,
+		2 => slack * 0.5,
+		_ => 0.0,
+	}
 }
 
 /// The size a cell's `ink` px is rasterized at to fit `pitch` px: 1 while the
@@ -2118,5 +2210,64 @@ mod tests {
 		shape(&mut frame);
 		frame.sync_faces(&ui.node(rows).style().computed, 1);
 		assert_eq!(shaped(&frame), 0);
+	}
+
+	#[test]
+	fn osc66_multicell_scales_aligns_and_fits_in_its_box() {
+		let mut fonts = fonts();
+		let shape = |fonts: &mut FontSystem, seq: &str| {
+			let mut screen = stencil_term::Screen::new(20, 4);
+			screen.feed(seq.as_bytes());
+			let runs = screen.runs(0);
+			let block = runs[0].multicell.expect("an OSC 66 block");
+			let k = multicell_scale(block);
+			let whole = Whole::new(&runs, 0);
+			let style = TextStyle {
+				families: font_families("\"Ioskeley Mono Term\""),
+				size: f32::from(LARGE.font) * k,
+				line_height: LineHeight::Px(LARGE.h * k),
+				..TextStyle::default()
+			};
+			let item = InlineItem::Text { text: whole.run.text.clone(), style, span: 0 };
+			let para = text::layout(fonts, &[item], None, &ParagraphStyle {
+				white_space: WhiteSpace::Pre,
+				..ParagraphStyle::default()
+			});
+			let mut shaped = Shaped::new(whole, para, fonts, LARGE, 1.0, &mut Vec::new());
+			shaped.place(fonts, (0.0, 0.0), GlyphMask::default(), text::TextSnap::default(), 1.0);
+			(block, shaped)
+		};
+
+		// s=2 doubles the shaped font size and fills both rows with no vertical
+		// slack.
+		let (b2, s2) = shape(&mut fonts, "\x1b]66;s=2;A\x07");
+		assert_eq!(multicell_scale(b2), 2.0);
+		assert_eq!(multicell_y(b2, LARGE.h), 0.0);
+		assert_eq!(s2.para.lines[0].runs[0].size, 2000.0);
+		assert_eq!(s2.sizes, [1.0]);
+
+		// Fractional scaling (n < d) scales the font and aligns vertically &
+		// horizontally.
+		let (b_left, s_left) = shape(&mut fonts, "\x1b]66;s=2:n=1:d=2:v=0:h=0;A\x07");
+		let (b_mid, s_mid) = shape(&mut fonts, "\x1b]66;s=2:n=1:d=2:v=2:h=2;A\x07");
+		let (b_right, s_right) = shape(&mut fonts, "\x1b]66;s=2:n=1:d=2:v=1:h=1;A\x07");
+		assert_eq!(multicell_scale(b_left), 1.0);
+		assert_eq!(multicell_y(b_left, LARGE.h), 0.0);
+		assert_eq!(multicell_y(b_mid, LARGE.h), LARGE.h * 0.5);
+		assert_eq!(multicell_y(b_right, LARGE.h), LARGE.h);
+		assert!(s_left.glyphs[0].x < s_mid.glyphs[0].x && s_mid.glyphs[0].x < s_right.glyphs[0].x);
+
+		// Invalid fractional scale (n >= d) is ignored per the OSC 66 spec.
+		let (b_bad, _) = shape(&mut fonts, "\x1b]66;s=2:n=3:d=2;A\x07");
+		assert_eq!(multicell_scale(b_bad), 2.0);
+
+		// Fixed-width text wider than its box shrinks to stay within `cols *
+		// m.w`, even at 1x scale where ordinary fitting would borrow a blank
+		// neighbor.
+		for (seq, cols) in [("\x1b]66;s=2:w=1;WIDE\x07", 2.0), ("\x1b]66;w=1;WIDE\x07", 1.0)] {
+			let (_, s_fit) = shape(&mut fonts, seq);
+			assert!(s_fit.sizes.iter().all(|&f| f < 1.0), "{seq}");
+			assert!(s_fit.glyphs.last().expect("last glyph").x < cols * LARGE.w, "{seq}");
+		}
 	}
 }

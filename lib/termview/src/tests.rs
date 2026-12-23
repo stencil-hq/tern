@@ -2089,6 +2089,19 @@ fn letters_a_program_gives_two_columns_each_stay_apart() {
 }
 
 #[test]
+fn osc66_scaled_text_draws_into_its_lower_row() {
+	let Some(mut strip) = Strip::new(2.0) else {
+		return;
+	};
+	// `s=2` text starting on row 0 must reach down into row 1, not stay at 1x.
+	strip.feed("\x1bc\x1b[?25l\x1b]66;s=2;Big\x07");
+	assert!(strip.shapes(0..0).contains(&Some(true)), "2x glyphs reach row 1");
+	// Its background fills the full two-row box as well.
+	strip.feed("\x1bc\x1b[?25l\x1b[7m\x1b]66;s=2; \x07");
+	assert!(strip.shapes(0..0).contains(&Some(true)), "2x background reaches row 1");
+}
+
+#[test]
 fn a_covering_cursor_shows_the_ink_of_the_word_under_it() {
 	// The row starts on a whole device pixel at one scale, on half of one at
 	// the other.

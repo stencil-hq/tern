@@ -74,6 +74,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Text sized with OSC 66 now draws at its requested scale and alignment instead of at normal size
 - Files pane: confirming a delete after the pane moved to another host deleted the files at those paths on the new host
 - Parts of the window could stay blank or garbled after the computer or its display woke from sleep
 - Programs that show large text (kitty's text sizing) could freeze Tern when they wrote over it
