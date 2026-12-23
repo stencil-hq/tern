@@ -299,6 +299,8 @@ define_class!(
 				.is_some_and(|window| window.occlusionState().contains(NSWindowOcclusionState::Visible))
 			{
 				view.request_frame();
+			} else {
+				view.dispatch(Event::OutOfSight);
 			}
 		}
 

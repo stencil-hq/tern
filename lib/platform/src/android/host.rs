@@ -76,6 +76,12 @@ impl Host {
 		if period > 0 { 1e9 / period as f64 } else { 0.0 }
 	}
 
+	/// Whether animation frames run: false in the background, without a
+	/// window and while its content is empty.
+	pub fn drawable(&self) -> bool {
+		self.state.drawable()
+	}
+
 	/// Always `true`: Choreographer paces frames; the swapchain owns its
 	/// buffers.
 	pub const fn can_present(&self) -> bool {

@@ -12,6 +12,10 @@ use std::{
 	time::Duration,
 };
 
+use dispatch2::{
+	_dispatch_source_type_memorypressure, DispatchObject, DispatchQueue, DispatchRetained,
+	DispatchSource, dispatch_source_memorypressure_flags_t,
+};
 use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject, sel};
 use objc2_app_kit::{
 	NSApplication, NSApplicationDidBecomeActiveNotification,
@@ -34,7 +38,7 @@ use objc2_io_kit::{
 use stencil_color::Rgba;
 
 use super::{secure_input, view::StencilView, window};
-use crate::{DVec2, Display, Event, KeepAwake, PowerEvent};
+use crate::{DVec2, Display, Event, KeepAwake, PowerEvent, dispatch::contain};
 
 /// `IOPMAssertionID`.
 type AssertionId = u32;
@@ -72,6 +76,11 @@ thread_local! {
 	/// The notification observer, installed once. Never dropped: it
 	/// observes until the process exits.
 	static OBSERVER: ManuallyDrop<OnceCell<Retained<SystemObserver>>> =
+		const { ManuallyDrop::new(OnceCell::new()) };
+
+	/// The memory pressure source, installed with the observer and never
+	/// dropped either.
+	static MEMORY: ManuallyDrop<OnceCell<DispatchRetained<DispatchSource>>> =
 		const { ManuallyDrop::new(OnceCell::new()) };
 
 	/// Power assertions held for windows.
@@ -164,8 +173,12 @@ impl SystemObserver {
 /// Starts observing sleep and wake (`NSWorkspace`), screen lock and unlock
 /// (the `com.apple.screenIsLocked`/`screenIsUnlocked` distributed
 /// notifications, delivered even while the app is inactive), system color
-/// changes, screen configuration changes and app activation. Idempotent.
+/// changes, screen configuration changes, app activation and memory
+/// pressure. Idempotent.
 pub fn install(mtm: MainThreadMarker) {
+	MEMORY.with(|cell| {
+		cell.get_or_init(memory_pressure);
+	});
 	OBSERVER.with(|cell| {
 		cell.get_or_init(|| {
 			ACCENT.set(accent_color());
@@ -240,6 +253,33 @@ pub fn install(mtm: MainThreadMarker) {
 			observer
 		});
 	});
+}
+
+/// A started dispatch source that reports the system running short of
+/// memory (warning and critical, not the return to normal) on the main
+/// queue.
+fn memory_pressure() -> DispatchRetained<DispatchSource> {
+	extern "C" fn short(_context: *mut c_void) {
+		contain(|| {
+			tracing::debug!("system is short of memory");
+			broadcast(&Event::MemoryPressure);
+		});
+	}
+	let levels = dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN.0
+		| dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0;
+	// SAFETY: the type is a constant libdispatch exports; it takes no handle
+	// (0) and these flags as its mask.
+	let source = unsafe {
+		DispatchSource::new(
+			(&raw const _dispatch_source_type_memorypressure).cast_mut(),
+			0,
+			levels as usize,
+			Some(DispatchQueue::main()),
+		)
+	};
+	source.set_event_handler_f(short);
+	source.activate();
+	source
 }
 
 /// Delivers `event` to every open window.

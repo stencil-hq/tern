@@ -39,7 +39,7 @@ use crate::{
 	atlas::{Atlas, AtlasGeometry, GlyphPass},
 	canvas::{
 		Access, Canvas, Compose, Encoding, Env, FragViews, Fragments, Piece, Published, Recorded,
-		Recycler, Rendered, View,
+		Recycler, Rendered, View, spare_for,
 	},
 	custom::{FilterDesc, FilterKind, PaintDesc, PaintKind},
 	damage::mix,
@@ -64,8 +64,6 @@ pub const SLOT: u64 = 256;
 /// Most scratch canvases side renders keep (one per pixel size, least
 /// recently used dropped first).
 const SCRATCH: usize = 4;
-/// Window frames a scratch canvas outlives its last side render.
-const SCRATCH_FRAMES: u64 = 600;
 /// Whether window frames are shown ahead ([`Renderer::present`]): handed
 /// whole to the courier thread, which submits and presents them.
 ///
@@ -438,10 +436,12 @@ impl ImageEntry {
 /// Freed images whose textures and bindings
 /// [`Renderer::upload_image`] reuses for an image of the same size and
 /// format (a raster replaced every frame then only writes texels), oldest
-/// first, at most [`FREE_IMAGE_BYTES`] of them.
+/// first, at most [`FREE_IMAGE_BYTES`] of them, each at most
+/// [`crate::canvas::SPARE_AGE`].
 #[derive(Debug, Default)]
 struct FreeImages {
-	entries: VecDeque<ImageEntry>,
+	/// Freed images with the time each was freed.
+	entries: VecDeque<(ImageEntry, web_time::Instant)>,
 	bytes:   u64,
 }
 
@@ -453,13 +453,28 @@ impl FreeImages {
 			return;
 		}
 		self.bytes += bytes;
-		self.entries.push_back(entry);
+		self.entries.push_back((entry, web_time::Instant::now()));
 		while self.bytes > FREE_IMAGE_BYTES {
-			let Some(old) = self.entries.pop_front() else {
+			let Some((old, _)) = self.entries.pop_front() else {
 				break;
 			};
 			self.bytes -= old.bytes();
 		}
+	}
+
+	/// Drops the images freed too long before `now`. Returns how long until
+	/// the next one goes (`None`: none is left).
+	fn age(&mut self, now: web_time::Instant) -> Option<std::time::Duration> {
+		while let Some((old, _)) = self
+			.entries
+			.pop_front_if(|(_, since)| spare_for(*since, now).is_none())
+		{
+			self.bytes -= old.bytes();
+		}
+		self
+			.entries
+			.front()
+			.and_then(|(_, since)| spare_for(*since, now))
 	}
 
 	/// Drops every image kept for reuse.
@@ -473,8 +488,8 @@ impl FreeImages {
 		let i = self
 			.entries
 			.iter()
-			.rposition(|e| e.size == size && e.format == format && e.mips == mips)?;
-		let entry = self.entries.remove(i)?;
+			.rposition(|(e, _)| e.size == size && e.format == format && e.mips == mips)?;
+		let (entry, _) = self.entries.remove(i)?;
 		self.bytes -= entry.bytes();
 		Some(entry)
 	}
@@ -846,8 +861,8 @@ pub struct Shared {
 pub struct Scratch {
 	/// Size of its frame target, device px.
 	px:                [u32; 2],
-	/// Last frame that rendered with it.
-	used:              u64,
+	/// When a side render last drew with it.
+	used:              web_time::Instant,
 	pub(crate) canvas: Canvas,
 }
 
@@ -866,8 +881,9 @@ struct Work {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Held {
 	/// The passes of a window frame that showed nothing
-	/// ([`Renderer::present`]): every canvas ends its frame.
-	Window,
+	/// ([`Renderer::present`]), handed over then: every canvas ends its
+	/// frame.
+	Window(web_time::Instant),
 	/// A side render into the scratch canvas of this size
 	/// ([`Renderer::render_to_texture`]): it and the fragment canvases it
 	/// planned end theirs.
@@ -1001,6 +1017,9 @@ pub struct Renderer {
 	pub(crate) scratch:       Vec<Scratch>,
 	/// Canvases of the fragments frames draw.
 	pub(crate) fragments:     Fragments,
+	/// When the last window frame was handed over, until its canvases were
+	/// put to rest ([`Self::trim_pools`]).
+	ended:                    Option<web_time::Instant>,
 	/// GPU frame timer ([`Renderer::set_gpu_timing`]).
 	gpu_timer:                Option<crate::timing::GpuTimer>,
 	/// Target of [`Renderer::render_offscreen`].
@@ -1034,9 +1053,9 @@ pub struct Renderer {
 	/// Phases and counters of the last render (window frame or side render).
 	timings:                  crate::FrameTimings,
 	/// The window frame presented last is the courier's to submit and
-	/// present ([`Self::show_frame`]) and has not ended: it does, and its
-	/// canvases with it, once that is done ([`Self::finish_shown`]).
-	pub(crate) ending:        bool,
+	/// present since then ([`Self::show_frame`]) and has not ended: it does,
+	/// and its canvases with it, once that is done ([`Self::finish_shown`]).
+	pub(crate) ending:        Option<web_time::Instant>,
 	/// Passes handed to the courier with no present, not yet landed: their
 	/// canvases end their frame once they are ([`Self::finish_shown`]).
 	#[cfg(any(windows, target_os = "linux"))]
@@ -3130,6 +3149,10 @@ impl Shared {
 }
 
 impl Renderer {
+	/// How long after a window frame to run [`Self::trim_fragments`] when no
+	/// other frame does.
+	pub const REST: std::time::Duration = crate::canvas::SPARE_AGE;
+
 	/// Builds pipelines, empty glyph atlases and buffers on `gpu`'s device.
 	/// Monochrome and color glyphs allocate their first pages independently.
 	pub fn new(gpu: &Gpu) -> Self {
@@ -3194,6 +3217,7 @@ impl Renderer {
 			root,
 			scratch: Vec::new(),
 			fragments: Fragments::default(),
+			ended: None,
 			gpu_timer: None,
 			offscreen: None,
 			drawn: None,
@@ -3205,7 +3229,7 @@ impl Renderer {
 			side_renders: 0,
 			side_created: 0,
 			timings: crate::FrameTimings::default(),
-			ending: false,
+			ending: None,
 			#[cfg(any(windows, target_os = "linux"))]
 			held: None,
 			waited_ms: 0.0,
@@ -3523,7 +3547,7 @@ impl Renderer {
 	/// unsubmitted, or with the courier.
 	#[cfg(target_os = "macos")]
 	fn hand_back(&mut self) {
-		let idle = self.drawn.is_none() && !self.ending;
+		let idle = self.drawn.is_none() && self.ending.is_none();
 		let externals = &mut shared_mut(&mut self.sh).externals;
 		if idle {
 			externals.stamp();
@@ -3548,9 +3572,12 @@ impl Renderer {
 	}
 
 	/// Drops the canvases of fragments no window frame drew for longer than
-	/// they are kept (wall time: idle windows age them too); returns how long
-	/// until the next one would go, to run this again then (`None`: none is
-	/// left). Window frames do it themselves. Between frames.
+	/// they are kept, and the targets, side renders' canvases and images kept
+	/// for reuse that nothing took for a while (wall time: idle windows age
+	/// them too), and once no window frame was drawn for as long, the free
+	/// targets of the canvases on screen; returns how long until the next one
+	/// would go, to run this again then (`None`: none is left). What a window
+	/// frame leaves behind is due [`Self::REST`] after it. Between frames.
 	pub fn trim_fragments(&mut self) -> Option<std::time::Duration> {
 		// Trimming waits for the courier: a window waiting for it draws
 		// nothing this turn, and trims on the turn that draws.
@@ -3560,13 +3587,105 @@ impl Renderer {
 		self.finish_shown();
 		#[cfg(target_os = "macos")]
 		self.hand_back();
-		self.fragments.trim(&self.sh, web_time::Instant::now())
+		let now = web_time::Instant::now();
+		let hidden = self.fragments.trim(&self.sh, now);
+		let rest = self.trim_pools(now);
+		// After the canvases: the targets they held are spare now.
+		let spare = self.trim_spares(now);
+		[hidden, rest, spare].into_iter().flatten().min()
+	}
+
+	/// Once no window frame was handed over for [`Self::REST`] at `now`, puts
+	/// every canvas to rest: their free targets age by frames, which an idle
+	/// window does not draw, and go to the recycler as old as that frame, for
+	/// [`Self::trim_spares`] to drop. A frame still to be presented keeps the
+	/// root canvas as it is. Returns how long until then (`None`: done).
+	pub(crate) fn trim_pools(&mut self, now: web_time::Instant) -> Option<std::time::Duration> {
+		let ended = self.ended?;
+		let left = spare_for(ended, now);
+		if left.is_none() {
+			self.ended = None;
+			self.multisampled = None;
+			if self.drawn.is_none() {
+				self.root.rest(&self.sh, ended);
+			}
+			self.fragments.rest(&self.sh, ended);
+		}
+		left
+	}
+
+	/// Whether the courier thread still submits or presents a frame, which
+	/// [`Self::release_spares`], [`Self::release_unseen`] and
+	/// [`Self::trim_fragments`] would wait for. `wake` then runs once it is
+	/// done, on the thread that did it (in place of an earlier one). Never
+	/// blocks.
+	#[cfg(native)]
+	pub fn when_landed(&self, wake: impl FnOnce() + Send + 'static) -> bool {
+		self.fragments.when_landed(wake)
+	}
+
+	/// Releases at once what [`Self::trim_fragments`] lets go of with time,
+	/// for a window that left the screen and may run no frame to do it: free
+	/// targets, side renders' canvases and freed images. The canvases and
+	/// glyphs stay, so coming back into view redraws no more than before.
+	/// Between frames; waits for a frame the courier thread has
+	/// ([`Self::when_landed`]).
+	pub fn release_spares(&mut self, gpu: &Gpu) {
+		self.settle(gpu);
+		#[cfg(target_os = "macos")]
+		self.hand_back();
+		self.release_pools();
+		self.release_side_canvases();
+		let sh = shared_mut(&mut self.sh);
+		sh.recycler.clear();
+		sh.free_images.clear();
+	}
+
+	/// Hands the free targets of every canvas to the recycler, the root's
+	/// even while a frame waits to be presented. For callers that settled
+	/// that frame's passes and clear the recycler next: its last pass keeps
+	/// what it copies, and nothing draws into it again.
+	fn release_pools(&mut self) {
+		self.ended = None;
+		self.multisampled = None;
+		let now = web_time::Instant::now();
+		if self.drawn.is_some() {
+			self.root.release_targets(&self.sh, now);
+		} else {
+			self.root.rest(&self.sh, now);
+		}
+		self.fragments.rest(&self.sh, now);
+	}
+
+	/// Drops what only saves making it again and went unused for
+	/// [`crate::canvas::SPARE_AGE`] at `now`: side renders' canvases, the
+	/// recycler's targets and freed images. Returns how long until the next
+	/// one goes. Between frames.
+	pub(crate) fn trim_spares(&mut self, now: web_time::Instant) -> Option<std::time::Duration> {
+		let recycler = &self.sh.recycler;
+		self.scratch.retain_mut(|s| {
+			let keep = spare_for(s.used, now).is_some();
+			if !keep {
+				s.canvas.recycle_into(recycler, s.used);
+			}
+			keep
+		});
+		let scratch = self
+			.scratch
+			.iter()
+			.filter_map(|s| spare_for(s.used, now))
+			.min();
+		let targets = recycler.age(now);
+		let images = shared_mut(&mut self.sh).free_images.age(now);
+		[scratch, targets, images].into_iter().flatten().min()
 	}
 
 	/// Under memory pressure, releases the canvases of fragments out of sight
-	/// regardless of retention, targets and image textures kept for reuse,
-	/// side renders' canvases and all glyph atlas pages. Later frames rebuild
-	/// what they need. A frame waiting for a drawable can still present.
+	/// regardless of retention, free targets, targets and image textures kept
+	/// for reuse, side renders' canvases and all glyph atlas pages. Later
+	/// frames rebuild what they need. A frame waiting for a drawable can
+	/// still present. Waits for a frame the courier thread has
+	/// ([`Self::when_landed`]).
 	pub fn release_unseen(&mut self, gpu: &Gpu) {
 		self.settle(gpu);
 		#[cfg(target_os = "macos")]
@@ -3574,6 +3693,7 @@ impl Renderer {
 		self
 			.fragments
 			.release_hidden(&self.sh, web_time::Instant::now());
+		self.release_pools();
 		self.release_side_canvases();
 		// Visible canvases keep their pixels, not the uploads binding the
 		// old pages. The atlas epoch prevents replaying stale glyph slots.
@@ -3882,9 +4002,9 @@ impl Renderer {
 			}
 			self.timings = self.root.timings;
 			if self.fragments.handed_off() {
-				self.held = Some(Held::Window);
+				self.held = Some(Held::Window(web_time::Instant::now()));
 			} else {
-				self.end_canvases();
+				self.end_canvases(web_time::Instant::now());
 			}
 			return;
 		}
@@ -3996,21 +4116,20 @@ impl Renderer {
 	/// only keeps the renderer's books between frames (slots, published and
 	/// removed fragments, removed images) need not wait for it.
 	fn finish_shown(&mut self) {
-		if !self.ending {
+		let Some(at) = self.ending.take() else {
 			self.fragments.land();
 			// Handed over only once the frame shown before ended.
 			#[cfg(any(windows, target_os = "linux"))]
 			self.end_held();
 			return;
-		}
-		self.ending = false;
+		};
 		let start = web_time::Instant::now();
 		self.fragments.land();
 		self.waited_ms += ms_since(start);
 		if let Some(timer) = &mut self.gpu_timer {
 			timer.map();
 		}
-		self.end_canvases();
+		self.end_canvases(at);
 	}
 
 	/// Has the drawn frame's passes submitted before returning: those still
@@ -4456,7 +4575,7 @@ impl Renderer {
 			surface.showing(shown);
 			// What [`Self::frame_timings`] reports of it; it ends later.
 			self.timings = self.root.timings;
-			self.ending = true;
+			self.ending = Some(web_time::Instant::now());
 		} else {
 			// The courier could not start: it went out here.
 			if let Some(timer) = &mut self.gpu_timer {
@@ -4589,30 +4708,25 @@ impl Renderer {
 	/// recycler.
 	fn end_window_frame(&mut self) {
 		self.timings = self.root.timings;
-		self.end_canvases();
+		self.end_canvases(web_time::Instant::now());
 	}
 
 	/// [`Self::end_window_frame`] but for the timings it reports: for a
 	/// frame that ended being shown after they were ([`Self::finish_shown`]).
-	fn end_canvases(&mut self) {
+	/// `at`: when it was handed over. An idle window may collect it only as
+	/// it wakes to trim, seconds later, and what it kept is that old then.
+	fn end_canvases(&mut self, at: web_time::Instant) {
 		let frame = self.sh.frame;
-		let recycler = &self.sh.recycler;
-		recycler.age(frame);
-		self.root.end_frame(&self.sh, frame);
-		self.fragments.end_frame(&self.sh, frame, true);
-		self.scratch.retain_mut(|s| {
-			let keep = frame.saturating_sub(s.used) < SCRATCH_FRAMES;
-			if !keep {
-				s.canvas.recycle_into(recycler);
-			}
-			keep
-		});
+		self.ended = Some(at);
+		self.trim_spares(web_time::Instant::now());
+		self.root.end_frame(&self.sh, frame, at);
+		self.fragments.end_frame(&self.sh, frame, at, true);
 	}
 
 	/// Index of the scratch canvas of `px` device px, made (dropping the
 	/// least recently used beyond [`SCRATCH`]) when there is none.
 	fn scratch_for(&mut self, device: &gpu::Device, px: [u32; 2]) -> usize {
-		let frame = self.sh.frame;
+		let now = web_time::Instant::now();
 		let i = if let Some(i) = self.scratch.iter().position(|s| s.px == px) {
 			i
 		} else {
@@ -4625,15 +4739,15 @@ impl Renderer {
 					.map(|(i, _)| i)
 			{
 				let mut old = self.scratch.swap_remove(oldest);
-				old.canvas.recycle_into(&self.sh.recycler);
+				old.canvas.recycle_into(&self.sh.recycler, old.used);
 			}
 			tracing::debug!(width = px[0], height = px[1], "scratch canvas created");
 			self
 				.scratch
-				.push(Scratch { px, used: frame, canvas: Canvas::new(device) });
+				.push(Scratch { px, used: now, canvas: Canvas::new(device) });
 			self.scratch.len() - 1
 		};
-		self.scratch[i].used = frame;
+		self.scratch[i].used = now;
 		i
 	}
 
@@ -4731,7 +4845,6 @@ impl Renderer {
 	/// Counts a side render into the scratch canvas `i` in the timings.
 	fn count_side_render(&mut self, i: usize) {
 		let scratch = &mut self.scratch[i];
-		scratch.used = self.sh.frame;
 		let t = scratch.canvas.timings;
 		self.timings = t;
 		self.side_renders += 1;
@@ -4743,11 +4856,14 @@ impl Renderer {
 	/// fragment canvases it planned.
 	fn end_side_render(&mut self, i: Option<usize>) {
 		let frame = self.sh.frame;
-		self.sh.recycler.age(frame);
+		let now = web_time::Instant::now();
+		self.sh.recycler.age(now);
+		// The courier may have had it for a while.
+		let at = i.map_or(now, |i| self.scratch[i].used);
 		if let Some(i) = i {
-			self.scratch[i].canvas.end_frame(&self.sh, frame);
+			self.scratch[i].canvas.end_frame(&self.sh, frame, at);
 		}
-		self.fragments.end_frame(&self.sh, frame, false);
+		self.fragments.end_frame(&self.sh, frame, at, false);
 	}
 
 	/// Ends the frame of the passes handed to the courier with no present
@@ -4756,7 +4872,7 @@ impl Renderer {
 	fn end_held(&mut self) {
 		match self.held.take() {
 			None => {},
-			Some(Held::Window) => self.end_canvases(),
+			Some(Held::Window(at)) => self.end_canvases(at),
 			Some(Held::Side(px)) => {
 				let i = self.scratch.iter().position(|s| s.px == px);
 				self.end_side_render(i);
@@ -4933,7 +5049,7 @@ impl Renderer {
 	pub fn release_side_canvases(&mut self) {
 		let recycler = &self.sh.recycler;
 		for mut scratch in self.scratch.drain(..) {
-			scratch.canvas.recycle_into(recycler);
+			scratch.canvas.recycle_into(recycler, scratch.used);
 		}
 	}
 
