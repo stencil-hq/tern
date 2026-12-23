@@ -121,6 +121,58 @@ fn tap_at(session: &mut Session<Tern>, x: f32, y: f32) {
 	run(session, "wait 300");
 }
 
+#[test]
+fn a_phone_chat_can_return_from_less_than_a_screen_back_and_follow_output() {
+	let dir = tempfile::tempdir().expect("shots");
+	let mut session = phone(&dir);
+	let play = "surface-play \"goldens/fixtures/omp-scrollback.jsonl\"";
+	run(&mut session, &format!("{play} until s:1#134"));
+	let at_end = |s: &mut Session<Tern>| s.app().ui.query_all(".tv.scrolled").unwrap().is_empty();
+	assert!(at_end(&mut session));
+	run(&mut session, "scroll 10");
+	run(&mut session, "wait 500");
+	assert!(!at_end(&mut session));
+	assert_tappable(&mut session, ".tv-back");
+	tap(&mut session, ".tv-back");
+	run(&mut session, &format!("{play} from s:1#134 until s:1#138"));
+	run(&mut session, "wait 800");
+	assert!(at_end(&mut session), "the tap reached the live end");
+	run(&mut session, &format!("{play} from s:1#138 until s:1#141"));
+	assert!(at_end(&mut session), "the view followed the reply");
+}
+
+/// The pill leaves where it stood, sinking no more than its 8px travel,
+/// instead of dropping onto the composer while still visible.
+#[test]
+fn a_phone_chats_latest_pill_fades_out_above_the_composer() {
+	let dir = tempfile::tempdir().expect("shots");
+	let mut session = phone(&dir);
+	run(&mut session, "surface-play \"goldens/fixtures/omp-scrollback.jsonl\" until s:1#134");
+	run(&mut session, "scroll 10");
+	run(&mut session, "wait 500");
+	let rect = |s: &mut Session<Tern>, selector: &str| {
+		let ui = &s.app().ui;
+		ui.rect_now(ui.query_all(selector).unwrap()[0]).raw()
+	};
+	let pill = rect(&mut session, ".tv-back");
+	let dock = rect(&mut session, ".tv-dock");
+	assert!(dock.h > 40.0 && pill.bottom() <= dock.y, "shown above the composer");
+	let at = pill.center();
+	run(&mut session, &format!("touch tap 1 {} {}", at.x, at.y));
+	let left = (0..200).any(|_| {
+		run(&mut session, "wait 8");
+		session
+			.app()
+			.ui
+			.query_all(".tv-back.scrolled")
+			.unwrap()
+			.is_empty()
+	});
+	assert!(left, "the tap reached the live end");
+	let sunk = rect(&mut session, ".tv-back").bottom() - pill.bottom();
+	assert!(sunk <= 8.5, "the pill dropped {sunk}px as it began to fade");
+}
+
 fn value(session: &mut Session<Tern>, selector: &str) -> String {
 	let ui = &session.app().ui;
 	ui.input_value(ui.query_all(selector).unwrap()[0])

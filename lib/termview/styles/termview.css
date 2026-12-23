@@ -257,12 +257,6 @@
 	&.covered .tv-back {
 		visibility: hidden;
 	}
-	/* .scrolled and .far are read off the control itself, here and below
-	   (Grid::state_class): a rule reading them off .tv has every element of
-	   the view checked against it when one flips */
-	& .tv-back.scrolled {
-		bottom: calc(12px + var(--tv-dock-h, 0px));
-	}
 }
 
 /* ---------- cursor and input */
@@ -473,7 +467,7 @@
 .tv-back {
 	position: absolute;
 	right: calc(20px + var(--tv-aside, 0px));
-	bottom: 12px;
+	bottom: calc(12px + var(--tv-dock-h, 0px));
 	z-index: 4;
 	display: none;
 	flex-direction: row-reverse;
@@ -570,13 +564,16 @@
 	.turn {
 		display: none;
 	}
+	/* .scrolled is read off the control itself, here and below
+	   (Grid::set_scrolled): a rule reading it off .tv has every element of
+	   the view checked against it when it flips */
 	.tv &.scrolled {
 		display: inline-flex;
 	}
 }
 /* on a phone: a 44pt glass pill centred above the dock (a chat's working
    row and composer), "↓ Latest" and, while the program works, the live
-   turn ("● turn 11", Grid::set_live). It shows from a screen back (.far),
+   turn ("● turn 11", Grid::set_live). It shows while scrolled back,
    rising 8px as it fades in, and fades out over .15s; a tap glides to the
    end (Grid::glide_to_end) */
 html.tn-phone .tv-back {
@@ -614,7 +611,7 @@ html.tn-phone .tv-back {
 		display: inline;
 	}
 }
-html.tn-phone .tv .tv-back.far {
+html.tn-phone .tv .tv-back.scrolled {
 	opacity: 1;
 	pointer-events: auto;
 	transform: translateX(-50%);
@@ -646,13 +643,6 @@ html.tn-phone .tv.live .tv-back {
 			border-radius: 999px;
 			background: var(--live);
 		}
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	html.tn-phone .tv-back,
-	html.tn-phone .tv .tv-back.far,
-	html.tn-phone .tv .tv-back.far:active {
-		transform: translateX(-50%);
 	}
 }
 @keyframes tvBack {

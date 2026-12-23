@@ -96,21 +96,21 @@ impl Grid {
 			commands.hide(ui);
 		}
 		ui.add_class(self.cursor.el, "gone");
-		self.state_class(ui, "scrolled", false);
+		self.set_scrolled(ui, false);
 		ui.remove_class(self.track.bar, "has");
 	}
 
-	/// Sets state class `class` (`scrolled`, `far`) on the root, where hosts
-	/// and scripts read it, and on the controls whose rules it styles (the
-	/// back pill, the prompt stepper). The rules read it off the control: a
-	/// rule reading it off the root has every element of the view checked
-	/// against it when it flips, 10 to 16 ms of a frame in a long chat on a
-	/// phone, as a flick passes the last screen or reaches the end.
-	fn state_class(&self, ui: &mut Document, class: &str, on: bool) {
-		ui.toggle_class(self.root, class, on);
-		ui.toggle_class(self.pill.el, class, on);
+	/// Sets the `scrolled` class on the root, where hosts and scripts read it,
+	/// and on the controls whose rules it styles (the back pill, the prompt
+	/// stepper). The rules read it off the control: a rule reading it off the
+	/// root has every element of the view checked against it when it flips, 10
+	/// to 16 ms of a frame in a long chat on a phone, as a flick reaches the
+	/// end.
+	fn set_scrolled(&self, ui: &mut Document, on: bool) {
+		ui.toggle_class(self.root, "scrolled", on);
+		ui.toggle_class(self.pill.el, "scrolled", on);
 		if let Some(inline) = &self.fingers.inline {
-			ui.toggle_class(inline.step, class, on);
+			ui.toggle_class(inline.step, "scrolled", on);
 		}
 	}
 
@@ -559,21 +559,11 @@ impl Grid {
 			screen.display_offset()
 		};
 		if up != self.pill.up {
-			self.state_class(ui, "scrolled", up > 0);
+			self.set_scrolled(ui, up > 0);
 			if up > 0 {
 				ui.set_text(self.pill.back, &stencil_i18n::tr!("grid.lines_below", count = up));
 			}
 			self.pill.up = up;
-		}
-		let far = up > 0
-			&& if self.view.layout.segmented() {
-				self.tail() - self.view.scroll >= self.view.view_h
-			} else {
-				up >= usize::from(screen.rows())
-			};
-		if far != self.pill.far {
-			self.state_class(ui, "far", far);
-			self.pill.far = far;
 		}
 		self.sync_turn(ui);
 		self.sync_edge(ui);

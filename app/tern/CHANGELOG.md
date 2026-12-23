@@ -162,6 +162,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- The button for returning to the latest message on a phone was missing when you scrolled back less than a screen
 - Reopening Tern on a phone showed the computer's tab instead of the one you left
 - Tern kept graphics memory for what was out of sight when the phone ran short of memory, so the system could close it
 - Tapping Other in an omp question put the keyboard away instead of letting you type your answer

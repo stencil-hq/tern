@@ -1375,9 +1375,6 @@ struct Pill {
 	live:  bool,
 	/// The marks the live turn was last counted from (the pill's "turn N").
 	turns: usize,
-	/// The view is a screen or more back from the live end (`.far`): a
-	/// phone shows the back pill only from there.
-	far:   bool,
 	/// Rows between the view and the live end, as the back pill counts
 	/// them (0: at the end, pill hidden).
 	up:    usize,
