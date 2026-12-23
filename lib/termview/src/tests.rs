@@ -23,23 +23,27 @@ fn stylesheet_parses() {
 }
 
 #[test]
-fn the_back_pill_names_the_live_turn_only_while_the_program_works() {
+fn the_phone_arrow_marks_new_output_not_a_redraw_or_a_different_chat() {
 	<stencil_effects::Effects as stencil_ui::Plugin>::register();
 	<stencil_kit::Kit as stencil_ui::Plugin>::register();
 	let mut doc = Document::new();
 	doc.add_compiled(&SHEET);
 	let body = doc.body();
 	let handle = GridHandle::mount(&mut doc, body, empty_source());
-	let key = SurfaceId::new(1).unwrap();
+	let chats =
+		[stencil_term::surface::InstanceUid::fresh(), stencil_term::surface::InstanceUid::fresh()];
+	let epoch = |chat: usize, rev| Some(stencil_term::surface::EpochId::new(chats[chat - 1], rev));
 	handle.with_grid(&mut doc, |grid, doc| {
-		grid.block(doc, key);
-		let mark = |top| Mark { top, reply: None, label: Rc::from("prompt") };
-		grid.set_marks(key, vec![mark(0.0), mark(40.0)]);
-		grid.set_live(doc, true);
-		assert!(doc.has_class(grid.root(), "live"));
-		assert_eq!(doc.text_content(grid.pill.turn), "turn 2");
-		grid.set_live(doc, false);
-		assert!(!doc.has_class(grid.root(), "live"));
+		grid.view.pos.follow = true;
+		grid.phone_tail(doc, epoch(1, 1));
+		grid.phone_tail(doc, epoch(1, 2));
+		grid.view.pos.follow = false;
+		grid.phone_tail(doc, epoch(1, 2));
+		assert!(!doc.has_class(grid.pill.el, "unread"));
+		grid.phone_tail(doc, epoch(1, 3));
+		assert!(doc.has_class(grid.pill.el, "unread"));
+		grid.phone_tail(doc, epoch(2, 1));
+		assert!(!doc.has_class(grid.pill.el, "unread"));
 	});
 }
 
@@ -57,7 +61,12 @@ fn minimap_and_thumb_reset_when_overflow_ends_or_alt_screen_starts() {
 		let mut screen = stencil_term::Screen::new(80, 24);
 		let key = SurfaceId::new(1).unwrap();
 		grid.block(&mut doc, key);
-		grid.set_marks(key, vec![Mark { top: 20.0, reply: None, label: Rc::from("prompt") }]);
+		grid.set_marks(key, vec![Mark {
+			id:    Arc::from("p"),
+			top:   20.0,
+			reply: None,
+			label: Rc::from("prompt"),
+		}]);
 		grid.surfaces.anchors.push((0, key));
 		grid.view.layout = Layout::new(20.0, 0, 24, &[Span { row: 0, rows: 1, h: 1200.0 }], &[]);
 		grid.view.view_h = 600.0;

@@ -492,16 +492,7 @@ pub fn pointermove(doc: &mut Document, root: NodeId, ev: &mut Event) {
 			if ui.input().selecting_text() {
 				return;
 			}
-			let dy = touch.y - ev.y;
-			touch.y = ev.y;
-			#[expect(clippy::cast_possible_truncation, reason = "a frame's milliseconds")]
-			let dt = (ev.time - touch.last) as f32;
-			if dt > 0.0 {
-				touch.speed = touch.speed.mul_add(0.4, dy / dt * 0.6);
-				touch.last = ev.time;
-			}
-			let start = touch.start;
-			touch.panned |= Vec2::new(ev.x, ev.y).distance(start) > ui.host_config().tuning.touch_slop;
+			let dy = touch.track(ev, ui.host_config().tuning.touch_slop);
 			if touch.panned {
 				scroll_by(ui, grid, term, ev, dy, true);
 			}
@@ -680,14 +671,8 @@ pub fn pointerup(doc: &mut Document, root: NodeId, ev: &Event) {
 		let touch = grid.fingers.touch.take();
 		let tap = touch.is_some_and(|t| !t.panned) && !surface_selected;
 		// A pan the finger flicked off coasts on.
-		if let Some(t) = touch.filter(|t| t.panned)
-			&& ev.time - t.last <= FLICK_REST_MS
-			&& t.speed.abs() >= ui.host_config().tuning.fling_min
-		{
-			// Its steps are momentum: an end bounces it once.
-			let mut lift = ev.clone();
-			lift.momentum = ScrollPhase::Changed;
-			grid.fingers.coast = Some(Coast { speed: t.speed, last: ui.now, lift });
+		if let Some(coast) = touch.and_then(|t| t.flick(ui, ev)) {
+			grid.fingers.coast = Some(coast);
 		}
 		// A tap clicks where it landed in a program tracking the mouse
 		// (the finger's press went unreported: it might have panned).

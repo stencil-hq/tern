@@ -1,4 +1,4 @@
-# Phone, turn rail scrubbing (chat-actions-12): a finger held .3s on a long chat's tick rail and dragged up, mid-scrub: the rail has widened to 30pt, a knob sits under the finger and a glass bubble beside it names the turn ("step N" · "turn N of M"); the transcript has jumped to that turn. Lifting narrows the rail again.
+# Drag the phone rail without a hold to preview a prompt, then tap it to open the full list.
 size 390 844 3
 phone
 home-indicator 34
@@ -6,8 +6,11 @@ ready
 surface-play "goldens/fixtures/omp-scrollback.jsonl" until s:1#141
 scroll 30
 wait 300
-touch down 1 384 560
-wait 500
-touch move 1 384 300 steps 8
+touch down 1 376 560
+touch move 1 376 300 steps 8
 wait 700
 shot phone-chat-actions-scrub
+touch up 1 376 300
+touch tap 2 376 300
+wait 700
+shot phone-chat-actions-prompts

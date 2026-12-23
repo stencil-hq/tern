@@ -257,12 +257,6 @@
 	&.covered .tv-back {
 		visibility: hidden;
 	}
-	/* .scrolled and .far are read off the control itself, here and below
-	   (Grid::state_class): a rule reading them off .tv has every element of
-	   the view checked against it when one flips */
-	& .tv-back.scrolled {
-		bottom: calc(12px + var(--tv-dock-h, 0px));
-	}
 }
 
 /* ---------- cursor and input */
@@ -473,7 +467,7 @@
 .tv-back {
 	position: absolute;
 	right: calc(20px + var(--tv-aside, 0px));
-	bottom: 12px;
+	bottom: calc(12px + var(--tv-dock-h, 0px));
 	z-index: 4;
 	display: none;
 	flex-direction: row-reverse;
@@ -565,94 +559,70 @@
 			max-width 0s,
 			padding 0s;
 	}
-	/* the phone's label (below) */
-	.latest,
-	.turn {
-		display: none;
-	}
+	/* .scrolled is read off the control itself, here and below
+	   (Grid::set_scrolled): a rule reading it off .tv has every element of
+	   the view checked against it when it flips */
 	.tv &.scrolled {
 		display: inline-flex;
 	}
 }
-/* on a phone: a 44pt glass pill centred above the dock (a chat's working
-   row and composer), "↓ Latest" and, while the program works, the live
-   turn ("● turn 11", Grid::set_live). It shows from a screen back (.far),
-   rising 8px as it fades in, and fades out over .15s; a tap glides to the
-   end (Grid::glide_to_end) */
-html.tn-phone .tv-back {
-	left: 50%;
-	right: auto;
-	gap: 6px;
-	height: var(--tp-ctl);
-	padding: 0 18px 0 16px;
-	flex-direction: row;
+/* A 34pt disc inside a 44pt target, clear of the rail and dock. At the
+   newest message it fades out where it stood. */
+html.tn-phone .tv .tv-back {
+	right: calc(46px + var(--tv-aside, 0px));
+	box-sizing: border-box;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	background: none;
+	backdrop-filter: none;
+	justify-content: center;
 	clip-path: none;
-	font: 500 var(--tp-text) / 1 var(--sans);
-	color: var(--t1);
-	opacity: 0;
-	pointer-events: none;
-	transform: translateX(-50%) translateY(8px);
-	-stencil-vibrancy: primary;
-	background-image: linear-gradient(transparent, transparent);
+	box-shadow: none;
+	color: var(--t2);
 	animation: none;
 	transition:
-		opacity 0.15s var(--ease),
-		transform 0.15s var(--ease),
-		background-image 0.3s var(--out);
-	&:hover {
-		color: var(--t1);
+		opacity 0.1s var(--ease),
+		transform 0.3s var(--out);
+	&:active {
+		transition: transform 0.1s var(--out);
+	}
+	&:not(.scrolled) {
+		opacity: 0;
+		visibility: hidden;
+		pointer-events: none;
+		transition:
+			opacity 0.15s var(--ease),
+			visibility 0s 0.15s;
 	}
 	.ico {
-		width: 16px;
-		height: 16px;
-		color: var(--t2);
+		width: 18px;
+		height: 18px;
 	}
 	.lbl {
 		display: none;
 	}
-	.latest {
-		display: inline;
+	/* text scrolls under it: opaque, so none of it shows through the arrow */
+	&::before {
+		content: '';
+		position: absolute;
+		inset: 5px;
+		z-index: -1;
+		border-radius: 999px;
+		background: linear-gradient(var(--fill-2), var(--fill-2)), var(--tv-bg);
 	}
-}
-html.tn-phone .tv .tv-back.far {
-	opacity: 1;
-	pointer-events: auto;
-	transform: translateX(-50%);
-	transition:
-		opacity 0.3s var(--out),
-		transform 0.3s var(--out),
-		background-image 0.3s var(--out);
-	&:active {
-		transform: translateX(-50%) scale(0.97);
-		background-image: linear-gradient(var(--tp-tint), var(--tp-tint));
-		transition:
-			transform 0.1s var(--out),
-			background-image 0s;
+	&:focus-visible::before {
+		box-shadow: 0 0 0 2px var(--accent);
 	}
-}
-html.tn-phone .tv.live .tv-back {
-	.turn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		margin-left: 4px;
-		font: 400 var(--tp-meta) / 1 var(--sans);
-		color: var(--live-ink);
-		-stencil-vibrancy: none;
-		&::before {
-			content: '';
-			width: 6px;
-			height: 6px;
-			border-radius: 999px;
-			background: var(--live);
-		}
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	html.tn-phone .tv-back,
-	html.tn-phone .tv .tv-back.far,
-	html.tn-phone .tv .tv-back.far:active {
-		transform: translateX(-50%);
+	&.unread::after {
+		content: '';
+		position: absolute;
+		top: 5px;
+		right: 5px;
+		width: 6px;
+		height: 6px;
+		border-radius: 999px;
+		background: var(--live);
 	}
 }
 @keyframes tvBack {
@@ -669,8 +639,7 @@ html.tn-phone .tv.live .tv-back {
 .tv.touch .tv-back {
 	display: none;
 }
-/* a chat (an agent's transcript) keeps its Latest pill on the phone, naming
-   the live turn, in place of the terminal's prompt stepper */
+/* In a phone chat the arrow replaces the terminal's prompt stepper. */
 html.tn-phone .tn-pane.agent .tv.touch .tv-back {
 	display: flex;
 }
@@ -1169,42 +1138,42 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
 			-stencil-rail-thumb 0s;
 	}
 }
-/* the turn rail's scrubber (rail.rs): on a phone a finger held .3s on a
-   chat's rail grabs it (.scrub); the rail widens 10 → 30pt on a snappy
-   spring, its ticks riding in toward the middle on its right padding with
-   the lens gone, a knob follows the finger and a glass bubble beside it
-   names the turn; on the lift the rail narrows over .2s */
+/* The dashes' target (::before) reaches in from the edge, but never over the
+   content: only the pane's padding and the chat's own (--tv-side,
+   Grid::set_side) are its room. Once it fades, touches go through to the
+   transcript. Only dragging shows the readout. */
 .tv-grip {
 	display: none;
 }
 html.tn-phone {
 	.tv-bar.has.marked {
-		transition:
-			opacity 0.35s var(--ease),
-			right 0.2s var(--ease),
-			width 0.2s var(--ease),
-			padding-right 0.2s var(--ease),
-			-stencil-rail-thumb 0.35s var(--ease);
-		/* the pill is the bar's own background, 2px in from each side (its
-		   clear side borders), so the dashes paint over it */
+		width: 24px;
+		right: var(--tv-aside, 0px);
+		padding: 4px 2px 4px 0;
+		pointer-events: none;
+		opacity: 0;
+		-stencil-rail-mark: var(--t4);
+		-stencil-rail-lit: var(--t1);
+		transition: opacity 0.2s var(--ease);
+		&::before {
+			content: '';
+			position: absolute;
+			top: 0;
+			right: 0;
+			bottom: 0;
+			width: min(100%, calc(var(--tv-px, 0px) + var(--tv-side, 0px)));
+		}
+		&.on,
+		&.always,
 		&.scrub {
-			width: 34px;
-			padding-right: 7px;
-			border-left: 2px solid transparent;
-			border-right: 2px solid transparent;
-			border-radius: 999px;
-			background-clip: padding-box;
-			background-color: var(--fill-3);
-			box-shadow: none;
 			opacity: 1;
 			-stencil-rail-thumb: transparent;
-			transition:
-				opacity 0.12s var(--ease),
-				width spring(500ms, 0.15),
-				padding-right spring(500ms, 0.15);
-			.tv-grip {
-				display: block;
+			&::before {
+				pointer-events: auto;
 			}
+		}
+		&.scrub .tv-grip {
+			display: block;
 		}
 	}
 	.tv-grip {
@@ -1231,7 +1200,7 @@ html.tn-phone {
 	.tv-bubble {
 		position: absolute;
 		top: -24px;
-		right: calc(100% + 10px);
+		right: calc(100% + 30px);
 		display: flex;
 		flex-direction: column;
 		justify-content: center;

@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### iOS & Android
+
+- In phone chats, drag the dashes at the right edge to move between your prompts or tap them for a list; a small arrow returns to the newest message
+
+### Fixed
+
+#### iOS & Android
+
+- The button for returning to the latest message on a phone was missing when you scrolled back less than a screen
+
 ## 1.0.3
 
 ### Added

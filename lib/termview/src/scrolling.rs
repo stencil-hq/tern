@@ -15,7 +15,16 @@ impl Grid {
 	pub(super) fn scroll_to(&mut self, ui: &mut Document, term: &mut Terminal, s: f64) {
 		self.scrolling.glide = None;
 		self.scrolling.motion.clear();
-		self.place(ui, term, s);
+		self.place(ui, term, s, false);
+	}
+
+	/// Scrolls the view to a mark's content y `s` (clamped), ending any glide.
+	/// A phone chat's stays there, at the end too: output that arrives goes
+	/// below the prompt jumped to.
+	pub(super) fn jump_to(&mut self, ui: &mut Document, term: &mut Terminal, s: f64) {
+		self.scrolling.glide = None;
+		self.scrolling.motion.clear();
+		self.place(ui, term, s, self.track.phone);
 	}
 
 	/// Lets go of the content's end with the view where it is, for a fold the
@@ -48,7 +57,7 @@ impl Grid {
 	}
 
 	/// Makes content y `s` (clamped) the viewport's top and draws:
-	/// tail-locked when it reaches the end.
+	/// tail-locked when it reaches the end, unless it is to `stay` there.
 	///
 	/// `s` is read off the view as last drawn. While content has moved
 	/// under that view's held line since (a layout flushed but not drawn on,
@@ -56,7 +65,7 @@ impl Grid {
 	/// moves by the scroll from where it is now: one taken at `s` would sit
 	/// on whatever slid under that place, and the draw would keep the
 	/// content's move instead of holding the view through it.
-	fn place(&mut self, ui: &mut Document, term: &mut Terminal, s: f64) {
+	fn place(&mut self, ui: &mut Document, term: &mut Terminal, s: f64, stay: bool) {
 		let tail = self.tail();
 		let s = s.clamp(0.0, tail);
 		// A clamped view's line holds content below the view, not at it.
@@ -65,7 +74,7 @@ impl Grid {
 			.spot
 			.filter(|_| !self.view.clamped && !self.anchor_held(ui))
 			.and_then(|h| Some((h.key, f64::from(ui.scroll_anchor(h.el)?) + (s - self.view.scroll))));
-		self.view.pos.follow = s >= tail - 0.5;
+		self.view.pos.follow = !stay && s >= tail - 0.5;
 		self.settle(term, s);
 		self.view.spot = self.hold(ui);
 		if let Some(hold) = &mut self.view.spot
@@ -274,12 +283,31 @@ impl Grid {
 			return;
 		};
 		if !self.view.layout.segmented() || (to - self.view.scroll).abs() < 1.0 {
-			self.scroll_to(ui, term, to);
+			self.jump_to(ui, term, to);
 			return;
 		}
-		self.scrolling.glide =
-			Some(Glide { from: self.view.scroll, key, index, reply, start: ui.now });
+		let Some(id) = self.mark_id(key, index) else {
+			return;
+		};
+		self.scrolling.glide = Some(Glide { from: self.view.scroll, key, id, reply, start: ui.now });
 		self.show_bar(ui);
+	}
+
+	/// The name of mark `index` of surface `key`'s block ([`Mark::id`]).
+	fn mark_id(&self, key: SurfaceId, index: usize) -> Option<Arc<str>> {
+		let block = self.surfaces.blocks.iter().find(|b| b.key == key)?;
+		Some(Arc::clone(&block.marks.get(index)?.id))
+	}
+
+	/// Where mark `id` of surface `key`'s block is among its marks now.
+	pub(super) fn mark_index(&self, key: SurfaceId, id: &str) -> Option<usize> {
+		let block = self.surfaces.blocks.iter().find(|b| b.key == key)?;
+		block.marks.iter().position(|m| *m.id == *id)
+	}
+
+	/// Where `glide` lands, while its mark exists.
+	fn glide_end(&self, glide: &Glide) -> Option<f64> {
+		self.mark_scroll(glide.key, self.mark_index(glide.key, &glide.id)?, glide.reply)
 	}
 
 	/// Glides the view to the start of the reply above its top: of the
@@ -292,7 +320,8 @@ impl Grid {
 		let from = self
 			.scrolling
 			.glide
-			.and_then(|g| self.mark_scroll(g.key, g.index, g.reply))
+			.as_ref()
+			.and_then(|g| self.glide_end(g))
 			.unwrap_or(self.view.scroll);
 		let mut found: Option<(f64, SurfaceId, usize)> = None;
 		for block in &self.surfaces.blocks {
@@ -316,31 +345,29 @@ impl Grid {
 	/// follows the content settling on the way) and lands on it at the
 	/// end. A mark or layout gone ends it where it is.
 	pub(super) fn step_glide(&mut self, ui: &mut Document, term: &mut Terminal) {
-		let Some(glide) = self.scrolling.glide else {
+		let Some(glide) = &self.scrolling.glide else {
 			return;
 		};
 		let to = self
 			.view
 			.layout
 			.segmented()
-			.then(|| self.mark_scroll(glide.key, glide.index, glide.reply))
+			.then(|| self.glide_end(glide))
 			.flatten();
 		let Some(to) = to else {
 			self.scrolling.glide = None;
 			return;
 		};
+		let from = glide.from;
 		let t = ((ui.now - glide.start) / GLIDE_MS).clamp(0.0, 1.0);
 		if t >= 1.0 {
-			self.scroll_to(ui, term, to);
+			self.jump_to(ui, term, to);
 			return;
 		}
 		#[expect(clippy::cast_possible_truncation, reason = "a progress in 0..1")]
 		let eased = f64::from(stencil_kit::motion::OUT.evaluate(t as f32));
-		let (s, _) = self
-			.view
-			.layout
-			.snap((to - glide.from).mul_add(eased, glide.from));
-		self.place(ui, term, s);
+		let (s, _) = self.view.layout.snap((to - from).mul_add(eased, from));
+		self.place(ui, term, s, self.track.phone);
 		self.show_bar(ui);
 	}
 
@@ -383,6 +410,6 @@ impl Grid {
 		} else {
 			self.view.layout.snap(target).0
 		};
-		self.place(ui, term, s);
+		self.place(ui, term, s, false);
 	}
 }

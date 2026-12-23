@@ -74,11 +74,11 @@
 //! the track as a minimap of ticks, the one being read lit, each naming
 //! itself in a tooltip and gliding the view to it when pressed; a finger
 //! held on them scrubs through the turns ([`Scrub`]). On a phone the back
-//! pill names the turn the program works on ([`Grid::set_live`]). A drag held
-//! past the top or bottom edge keeps selecting while the scrollback scrolls
-//! under it; double-click drags extend by words, triple-click drags by
-//! lines. Copying flashes the selection and raises a "Copied" chip from it
-//! in the same frame.
+//! pill is a bare arrow, with a dot once output arrived below
+//! ([`Grid::phone_tail`]). A drag held past the top or bottom edge keeps
+//! selecting while the scrollback scrolls under it; double-click drags
+//! extend by words, triple-click drags by lines. Copying flashes the
+//! selection and raises a "Copied" chip from it in the same frame.
 //!
 //! Hosts tune the look through custom properties on an ancestor:
 //! `--tv-sel-a`/`--tv-sel-b` tint the selection with a vertical gradient
@@ -199,7 +199,7 @@ mod track;
 mod typing;
 mod wheel;
 
-use std::{cell::RefCell, collections::VecDeque, fmt, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, fmt, rc::Rc, sync::Arc};
 
 use stencil_icons::{Icon, IconHandle};
 use stencil_kit::{
@@ -297,6 +297,8 @@ const READING: f64 = 1.0 / 3.0;
 const THIN: f32 = 2.0;
 /// How long the scrollbar stays after the last scroll before it fades (ms).
 const BAR_HOLD_MS: f64 = 900.0;
+/// The same for a phone chat's dashes, which a finger still has to reach.
+const PHONE_BAR_HOLD_MS: f64 = 1500.0;
 /// How long the copy flash and chip show (ms).
 const COPIED_MS: f64 = 950.0;
 /// The width the "Copied" chip is given room for (px): a selection whose
@@ -516,6 +518,8 @@ pub enum TermAction {
 	TouchSelect(TouchSelect),
 	/// Turn rail scrubber grabbed or crossed to another turn.
 	Scrubbed(Scrub),
+	/// A tap on the phone transcript's rail asks for the prompt list.
+	Prompts,
 	/// Text committed as a paste when [`TermPolicy::custom_paste`] is true.
 	Paste(String),
 }
@@ -1356,31 +1360,31 @@ struct Track {
 	grip:       rail::Grip,
 	/// A finger on the turn rail ([`rail`]).
 	finger:     Option<rail::Finger>,
-	/// The ticks on the track, one per mark shown, in content order: the
-	/// rail's marks, in its order ([`Hit::Mark`]).
+	/// The dashes are a phone chat's ([`Grid::set_phone_chat`]).
+	phone:      bool,
+	/// The chat's side padding ([`Grid::set_side`]).
+	side:       f32,
+	/// Prompt in the reading position, before thinning the painted ticks.
+	current:    Option<usize>,
+	/// All prompts in content order, including those too close to paint.
 	tick_at:    Vec<Tick>,
 }
 
-/// The back-to-live pill: how far back the view is and the live turn.
+/// The back-to-live pill: how far back the view is and the last output of a
+/// phone chat it knows of.
 #[derive(Default)]
 struct Pill {
 	/// "N lines below" in the back-to-live pill.
-	back:  NodeId,
+	back: NodeId,
 	/// `.tv-back`, the back-to-live pill (it floats above the dock).
-	el:    NodeId,
-	/// The pill's live turn ("turn 11"), shown while the program works
-	/// ([`Grid::set_live`]) on a phone.
-	turn:  NodeId,
-	/// The program works on its last mark's turn ([`Grid::set_live`]).
-	live:  bool,
-	/// The marks the live turn was last counted from (the pill's "turn N").
-	turns: usize,
-	/// The view is a screen or more back from the live end (`.far`): a
-	/// phone shows the back pill only from there.
-	far:   bool,
+	el:   NodeId,
+	/// The content's height when the view last showed its end (px).
+	seen: f64,
+	/// The revision of a phone chat's last message ([`Grid::phone_tail`]).
+	tail: Option<stencil_term::surface::EpochId>,
 	/// Rows between the view and the live end, as the back pill counts
 	/// them (0: at the end, pill hidden).
-	up:    usize,
+	up:   usize,
 }
 
 /// The pointer on the cells: presses, links, drags and mouse reports.
@@ -1500,6 +1504,8 @@ struct Spans {
 /// tick ([`Grid::set_marks`]; a chat's prompts).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
+	/// Which landmark of its block it is, however the others change.
+	pub id:    Arc<str>,
 	/// Its top inside the block (px).
 	pub top:   f32,
 	/// Where the reply after it starts inside the block (px): what
@@ -1507,6 +1513,18 @@ pub struct Mark {
 	pub reply: Option<f32>,
 	/// What its tick's tooltip says.
 	pub label: Rc<str>,
+}
+
+/// A row of a phone chat's prompt list ([`Grid::phone_prompts`]).
+pub struct Prompt {
+	/// The block it is in.
+	pub key:     SurfaceId,
+	/// Its mark ([`Mark::id`]).
+	pub id:      Arc<str>,
+	/// What the row says.
+	pub label:   Rc<str>,
+	/// It is the one at the reading position.
+	pub current: bool,
 }
 
 /// How tall the pane must be to show its live surface's content
@@ -1541,14 +1559,14 @@ struct Tick {
 /// A glide to a mark: the view eases from where it was to the mark, which
 /// is found again every frame so it follows the content settling under it
 /// (blocks measured on the way).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Glide {
 	/// The scroll position it started from (content y).
 	from:  f64,
 	/// The mark's block.
 	key:   SurfaceId,
-	/// The mark's index in the block's marks.
-	index: usize,
+	/// The mark ([`Mark::id`]), wherever others coming or going put it.
+	id:    Arc<str>,
 	/// It heads for the reply after the mark ([`Grid::scroll_to_reply`]).
 	reply: bool,
 	/// Document time it started.
@@ -1603,6 +1621,34 @@ impl Touch {
 			last:   ev.time,
 			speed:  0.0,
 		}
+	}
+
+	/// Follows the finger to `ev`: how far it scrolls (px, wheel
+	/// convention) once it is a pan, past `slop`.
+	fn track(&mut self, ev: &Event, slop: f32) -> f32 {
+		let dy = self.y - ev.y;
+		self.y = ev.y;
+		#[expect(clippy::cast_possible_truncation, reason = "a frame's milliseconds")]
+		let dt = (ev.time - self.last) as f32;
+		if dt > 0.0 {
+			self.speed = self.speed.mul_add(0.4, dy / dt * 0.6);
+			self.last = ev.time;
+		}
+		self.panned |= Vec2::new(ev.x, ev.y).distance(self.start) > slop;
+		dy
+	}
+
+	/// The coast of a pan the finger flicked off, lifting at `ev`.
+	fn flick(&self, ui: &Document, ev: &Event) -> Option<Coast> {
+		let flicked = self.panned
+			&& ev.time - self.last <= FLICK_REST_MS
+			&& self.speed.abs() >= ui.host_config().tuning.fling_min;
+		flicked.then(|| {
+			// Its steps are momentum: an end bounces it once.
+			let mut lift = ev.clone();
+			lift.momentum = ScrollPhase::Changed;
+			Coast { speed: self.speed, last: ui.now, lift }
+		})
 	}
 }
 
@@ -1737,7 +1783,6 @@ impl Grid {
 			mut input,
 			mut pill,
 			mut back,
-			mut turn,
 			mut dock,
 			mut fx_top,
 			mut cover,
@@ -1746,7 +1791,7 @@ impl Grid {
 			mut grip,
 			mut grip_title,
 			mut grip_sub,
-		] = [NodeId::default(); 21];
+		] = [NodeId::default(); 20];
 		let root = doc.create(Tag::Div);
 		doc.append(parent, root);
 		ui!(patch doc, root =>
@@ -1766,8 +1811,6 @@ impl Grid {
 				</div>
 				<button ref={&mut pill} class="tv-back" aria-label={stencil_i18n::tr!("grid.back_to_live")}>
 					<span ref={&mut back} class="lbl"/>
-					<span class="latest">{stencil_i18n::tr!("grid.latest")}</span>
-					<span ref={&mut turn} class="turn"/>
 				</button>
 				<div ref={&mut dock} class="tv-dock"/>
 				<div ref={&mut fx_top} class="tv-fx top" aria-hidden="true"/>
@@ -1873,7 +1916,7 @@ impl Grid {
 				grip: rail::Grip { el: grip, title: grip_title, sub: grip_sub },
 				..Track::default()
 			},
-			pill: Pill { el: pill, back, turn, ..Pill::default() },
+			pill: Pill { el: pill, back, ..Pill::default() },
 			mouse: Mouse::default(),
 			fingers: Fingers::default(),
 			flash: Flash { flashes, chip, pulse, ..Flash::default() },

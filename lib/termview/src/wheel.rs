@@ -235,6 +235,10 @@ fn wheel_scrollback(
 	if past {
 		// Nothing to scroll that way: travel goes to the rubber band.
 		grid.scrolling.wheel = 0.0;
+		// Pushing on at the end follows it again, where a jump held the view.
+		if dy > 0.0 && grid.track.phone {
+			grid.follow_at_end(ui, term);
+		}
 		if max > 0.0 {
 			grid.show_bar(ui);
 		}

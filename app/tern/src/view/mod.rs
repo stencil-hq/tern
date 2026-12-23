@@ -1614,6 +1614,7 @@ fn handle_term_action(app: &mut Tern, id: u64, action: TermAction) {
 		TermAction::Output(text) => commands::open_output(app, id, text),
 		TermAction::Control(control) => term_blocks::control(app, control),
 		TermAction::TouchSelect(what) => term_select::event(app, id, what),
+		TermAction::Prompts => phone_agent::prompts(app, id),
 		TermAction::Scrubbed(scrub) => {
 			touch::haptic(app, match scrub {
 				stencil_termview::Scrub::Grab => touch::Haptic::Light,

@@ -96,21 +96,21 @@ impl Grid {
 			commands.hide(ui);
 		}
 		ui.add_class(self.cursor.el, "gone");
-		self.state_class(ui, "scrolled", false);
+		self.set_scrolled(ui, false);
 		ui.remove_class(self.track.bar, "has");
 	}
 
-	/// Sets state class `class` (`scrolled`, `far`) on the root, where hosts
-	/// and scripts read it, and on the controls whose rules it styles (the
-	/// back pill, the prompt stepper). The rules read it off the control: a
-	/// rule reading it off the root has every element of the view checked
-	/// against it when it flips, 10 to 16 ms of a frame in a long chat on a
-	/// phone, as a flick passes the last screen or reaches the end.
-	fn state_class(&self, ui: &mut Document, class: &str, on: bool) {
-		ui.toggle_class(self.root, class, on);
-		ui.toggle_class(self.pill.el, class, on);
+	/// Sets the `scrolled` class on the root, where hosts and scripts read it,
+	/// and on the controls whose rules it styles (the back pill, the prompt
+	/// stepper). The rules read it off the control: a rule reading it off the
+	/// root has every element of the view checked against it when it flips, 10
+	/// to 16 ms of a frame in a long chat on a phone, as a flick reaches the
+	/// end.
+	fn set_scrolled(&self, ui: &mut Document, on: bool) {
+		ui.toggle_class(self.root, "scrolled", on);
+		ui.toggle_class(self.pill.el, "scrolled", on);
 		if let Some(inline) = &self.fingers.inline {
-			ui.toggle_class(inline.step, class, on);
+			ui.toggle_class(inline.step, "scrolled", on);
 		}
 	}
 
@@ -558,24 +558,28 @@ impl Grid {
 		} else {
 			screen.display_offset()
 		};
+		let total = self.view.layout.total();
 		if up != self.pill.up {
-			self.state_class(ui, "scrolled", up > 0);
+			// The view left the end, yet nothing grew below it: what arrived
+			// there was in view.
+			if self.pill.up == 0 && total <= self.pill.seen + 0.5 {
+				self.unread(ui, false);
+			}
+			self.set_scrolled(ui, up > 0);
 			if up > 0 {
 				ui.set_text(self.pill.back, &stencil_i18n::tr!("grid.lines_below", count = up));
 			}
 			self.pill.up = up;
+			if up == 0 {
+				self.unread(ui, false);
+			}
 		}
-		let far = up > 0
-			&& if self.view.layout.segmented() {
-				self.tail() - self.view.scroll >= self.view.view_h
-			} else {
-				up >= usize::from(screen.rows())
-			};
-		if far != self.pill.far {
-			self.state_class(ui, "far", far);
-			self.pill.far = far;
+		if up == 0 {
+			self.pill.seen = total;
 		}
-		self.sync_turn(ui);
+		if self.view.pos.follow {
+			self.unread(ui, false);
+		}
 		self.sync_edge(ui);
 		self.sync_bar(ui, term.screen(), docked);
 		let rows = i64::from(term.screen().rows());
@@ -619,30 +623,37 @@ impl Grid {
 			&& top + row_h > 0.0
 	}
 
-	/// Whether the program works on its last mark's turn (omp mid-turn):
-	/// on a phone the back pill names that turn ("● turn 11", counted from
-	/// the marks, [`Grid::set_marks`]).
-	pub fn set_live(&mut self, ui: &mut Document, live: bool) {
-		if live != self.pill.live {
-			self.pill.live = live;
-			self.sync_turn(ui);
+	/// Observe the last message, including edits to a streaming reply. A
+	/// reflow, a dock update or loading earlier history isn't new output.
+	pub fn phone_tail(&mut self, ui: &mut Document, tail: Option<stencil_term::surface::EpochId>) {
+		let previous = self.pill.tail;
+		if previous == tail {
+			return;
+		}
+		self.pill.tail = tail;
+		if let Some(now) = tail
+			&& now.baseline(previous).is_some()
+		{
+			if !self.view.pos.follow && now.newer_than(previous) {
+				self.unread(ui, true);
+			}
+		} else {
+			self.unread(ui, false);
 		}
 	}
 
-	/// Shows the live turn in the back pill: the count of marks while the
-	/// program works, nothing otherwise (`.tv.live`).
-	fn sync_turn(&mut self, ui: &mut Document) {
-		let turns = if self.pill.live {
-			self.surfaces.blocks.iter().map(|b| b.marks.len()).sum()
+	/// Marks the back button, by sight and in its description, for output not
+	/// seen yet. Its name stays what it does.
+	fn unread(&self, ui: &mut Document, on: bool) {
+		if ui.has_class(self.pill.el, "unread") == on {
+			return;
+		}
+		ui.toggle_class(self.pill.el, "unread", on);
+		if on {
+			let label = stencil_i18n::tr!("grid.new_below").into_owned();
+			ui.set_attr(self.pill.el, "aria-description", label);
 		} else {
-			0
-		};
-		if turns != self.pill.turns {
-			ui.toggle_class(self.root, "live", turns > 0);
-			if turns > 0 {
-				ui.set_text(self.pill.turn, &stencil_i18n::tr!("grid.turn", count = turns));
-			}
-			self.pill.turns = turns;
+			ui.remove_attr(self.pill.el, "aria-description");
 		}
 	}
 

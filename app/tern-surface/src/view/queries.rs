@@ -57,6 +57,8 @@ pub(super) struct Prompts {
 	indices: Vec<usize>,
 	/// Item geometry and the block-relative padding-box offset.
 	checked: Option<(stencil_ui::ItemPositions, u32)>,
+	/// The labels are a phone's ([`prompt_label`]).
+	phone:   bool,
 }
 
 impl Prompts {
@@ -665,7 +667,10 @@ impl View {
 			} else {
 				None
 			};
-		if key.is_some() && key == blocks.prompts.checked {
+		// Turning a phone may switch layouts: the labels are read again.
+		let phone = st.host.phone;
+		let relabel = std::mem::replace(&mut blocks.prompts.phone, phone) != phone;
+		if !relabel && key.is_some() && key == blocks.prompts.checked {
 			return None;
 		}
 		blocks.prompts.checked = key;
@@ -678,9 +683,9 @@ impl View {
 		let mut report = |id: &Arc<str>, node: &Node, top: f32, reply: Option<f32>| {
 			match reported.get_mut(n) {
 				Some(p) if p.id == *id => {
-					if p.subtree != doc.subtree_epoch(node) {
+					if relabel || p.subtree != doc.subtree_epoch(node) {
 						p.subtree = doc.subtree_epoch(node);
-						let label = prompt_label(doc, node);
+						let label = prompt_label(doc, node, phone);
 						if *p.mark.label != *label {
 							p.mark.label = label.into();
 							changed = true;
@@ -700,7 +705,12 @@ impl View {
 					}
 				},
 				_ => {
-					let mark = Mark { top, reply, label: prompt_label(doc, node).into() };
+					let mark = Mark {
+						id: Arc::clone(id),
+						top,
+						reply,
+						label: prompt_label(doc, node, phone).into(),
+					};
 					reported.insert(n, Prompt {
 						id: Arc::clone(id),
 						subtree: doc.subtree_epoch(node),
@@ -797,16 +807,21 @@ impl View {
 	}
 }
 
-/// A prompt's text for its scroll mark: its first Markdown's, on one line
-/// and cut at [`LABEL_CHARS`]; empty when it has none (only images).
-fn prompt_label(doc: &Document, node: &Node) -> String {
+/// A prompt's text for its scroll mark, on one line and cut at
+/// [`LABEL_CHARS`]: its first Markdown's, empty when it has none (only
+/// images). A phone lists the prompts by it: see [`phone_prompt_line`].
+fn prompt_label(doc: &Document, node: &Node, phone: bool) -> String {
 	fn first_md<'a>(doc: &'a Document, node: &'a Node) -> Option<&'a Node> {
 		if node.kind() == Kind::Md {
 			return Some(node);
 		}
 		doc.children(node).find_map(|kid| first_md(doc, kid))
 	}
-	let text = first_md(doc, node).map_or_default(Node::text);
+	let text = if phone {
+		phone_prompt_line(doc, node).into()
+	} else {
+		std::borrow::Cow::Borrowed(first_md(doc, node).map_or_default(Node::text))
+	};
 	let mut label = String::new();
 	let mut chars = 0;
 	for word in text.split_whitespace() {
@@ -826,6 +841,50 @@ fn prompt_label(doc: &Document, node: &Node) -> String {
 		chars += len;
 	}
 	label
+}
+
+/// What names a prompt in a phone's list: the first line of its Markdown,
+/// else of its other text; without any, that it is an image, or what its
+/// badge or attachment is called. Empty when it has none of these.
+fn phone_prompt_line(doc: &Document, prompt: &Node) -> String {
+	/// The first of `f` in the shown nodes at or below `node`, past the
+	/// message's own tools and time.
+	fn first<T>(doc: &Document, node: &Node, f: &impl Fn(&Node) -> Option<T>) -> Option<T> {
+		let role = node.role().unwrap_or_default();
+		if Props(node.props()).flag("hidden")
+			|| role.starts_with("omp.user.tool")
+			|| role == "omp.user.time"
+		{
+			return None;
+		}
+		f(node).or_else(|| doc.children(node).find_map(|kid| first(doc, kid, f)))
+	}
+	fn line(text: &str) -> Option<String> {
+		text
+			.lines()
+			.map(str::trim)
+			.find(|l| !l.is_empty())
+			.map(str::to_owned)
+	}
+	let md = |n: &Node| (n.kind() == Kind::Md).then(|| line(n.text())).flatten();
+	let text = |n: &Node| {
+		if !matches!(n.kind(), Kind::Text | Kind::Code | Kind::Doc | Kind::El) {
+			return None;
+		}
+		let spans = Props(n.props()).spans_or_text();
+		line(&spans.into_iter().map(|s| s.t).collect::<String>())
+	};
+	let image = |n: &Node| (n.kind() == Kind::Image).then(|| tr!("prompt.image").into_owned());
+	let name = |n: &Node| match n.kind() {
+		Kind::Badge => line(n.text()),
+		Kind::Attachment => Props(n.props()).str("name").and_then(line),
+		_ => None,
+	};
+	first(doc, prompt, &md)
+		.or_else(|| first(doc, prompt, &text))
+		.or_else(|| first(doc, prompt, &image))
+		.or_else(|| first(doc, prompt, &name))
+		.unwrap_or_default()
 }
 
 /// `el`'s `(top, height)` in `main`'s px where layout puts it: a layout

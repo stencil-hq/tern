@@ -1276,13 +1276,18 @@ impl Views {
 			grid.set_slot(live.and_then(|(view, _)| view.slot(ui)));
 			grid.suppress_scrollbar(live_inline.is_some_and(View::empty_chat));
 		});
-		let work = inline.and_then(|s| {
+		let phone_chat = inline.filter(|s| cx.look.phone && s.chat());
+		let tail = phone_chat.and_then(|s| {
 			let doc = s.doc();
-			Some(doc.subtree_epoch(doc.get("dock")?))
+			let mut last_first = doc.get("main")?.children().iter().rev();
+			let last = last_first.find_map(|id| {
+				doc.get(id)
+					.filter(|n| n.kind() != stencil_term::surface::Kind::Toast)
+			})?;
+			Some(doc.subtree_epoch(last))
 		});
-		ui.memo::<part::Chat, _>(grid.dock(), work, |ui, _| {
-			grid.set_live(ui, inline.is_some_and(|s| !s.is_hibernated() && working(s)));
-		});
+		grid.phone_tail(ui, tail);
+		grid.set_phone_chat(phone_chat.is_some());
 		// The IME composition in the grid's field draws in the edited view's
 		// focused editor, at the caret the field sits at ([`Self::place_caret`]).
 		let preedit = grid.composition(ui).cloned();
@@ -1352,6 +1357,7 @@ impl Views {
 		let cell = cell(grid, screen);
 		let held = self.keys.get().hold_fold();
 		let mut marked = false;
+		let mut side = 0.0;
 		let mut environment = None;
 		// Back in sight since the program heard the pane went: a window the
 		// output meanwhile moved off what a view holds fills in over frames.
@@ -1389,7 +1395,14 @@ impl Views {
 				}
 			}
 			m.fitted = measured;
+			// The pane's last surface has the last word.
+			side = if surface.chat() {
+				ui.node(m.view.main_region()).layout().padding.right
+			} else {
+				0.0
+			};
 		}
+		grid.set_side(ui, side);
 		marked
 	}
 
@@ -2099,7 +2112,8 @@ impl Views {
 		grid.set_floor(None);
 		grid.set_slot(None);
 		grid.suppress_scrollbar(false);
-		grid.set_live(ui, false);
+		grid.phone_tail(ui, None);
+		grid.set_phone_chat(false);
 		grid.set_aside(ui, None);
 		grid.set_caret(ui, None);
 		grid.set_composer_stays(false);
@@ -3727,21 +3741,6 @@ fn editing_id(surfaces: &stencil_term::Surfaces) -> Option<SurfaceId> {
 	} else {
 		surfaces.live_id()
 	}
-}
-
-/// Whether the chat works on a turn: its dock holds the working row
-/// ([`part::Chat::Working`]), which the phone's back pill names the turn of
-/// ([`Grid::set_live`]).
-fn working(surface: &stencil_term::Surface) -> bool {
-	let doc = surface.doc();
-	let mut stack: Vec<_> = doc.get("dock").into_iter().collect();
-	while let Some(node) = stack.pop() {
-		if part::chat(node) == Some(part::Chat::Working) {
-			return true;
-		}
-		stack.extend(doc.children(node));
-	}
-	false
 }
 
 /// Every occurrence of `query` in the nodes of `term`'s inline surfaces

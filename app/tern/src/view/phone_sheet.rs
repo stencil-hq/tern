@@ -1375,6 +1375,8 @@ enum Trail {
 	None,
 	/// A chevron: it pushes a page or opens a picker.
 	Chevron,
+	/// A check: the choice in effect (`aria-current`).
+	Check,
 	/// A switch, on or off: the row is the switch.
 	Switch(bool),
 }
@@ -1427,6 +1429,12 @@ impl Row {
 	/// A chevron at its end.
 	pub const fn chevron(mut self) -> Self {
 		self.trail = Trail::Chevron;
+		self
+	}
+
+	/// A check at its end: the choice in effect.
+	pub const fn current(mut self) -> Self {
+		self.trail = Trail::Check;
 		self
 	}
 
@@ -1485,12 +1493,16 @@ impl Row {
 		ui!(patch ui, row =>
 			<button class="ps-row" class:lg={self.tall} class:bad={self.bad} type="button"
 				role={checked.map(|_| "switch")} aria-checked={checked} disabled={self.disabled}
+				aria-current={(self.trail == Trail::Check).then_some("true")}
 				title={self.title.as_deref()} data-key={self.key}>
 				if let Some(icon) = self.icon { <i:{icon} aria-hidden="true"/> }
 				<span class="ps-lbl">{self.label}</span>
 				if let Some(value) = self.value { <span class="ps-val">{value}</span> }
 				if self.trail == Trail::Chevron {
 					<span class="ps-chev" aria-hidden="true"><i:chev-r/></span>
+				}
+				if self.trail == Trail::Check {
+					<span class="ps-chev" aria-hidden="true"><i:check/></span>
 				}
 				if checked.is_some() {
 					<span class="ps-sw" aria-hidden="true"><i/></span>

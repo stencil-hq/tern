@@ -24,12 +24,13 @@ impl Grid {
 	/// scrolling leaves it where it is drawn.
 	fn sync_ticks(&mut self, ui: &mut Document, track: f32, total: f64) {
 		let lead = self.view.view_h.mul_add(READING, self.view.scroll);
+		let at_end = self.view.pos.follow || self.view.scroll >= self.tail() - 0.5;
 		let scale = ui.scale;
 		let device = |y: f32| (y * scale).round();
 		let Self {
 			surfaces: Surfaces { anchors, blocks, .. },
 			view: Viewport { layout, .. },
-			track: Track { tick_at, .. },
+			track: Track { tick_at, finger, .. },
 			scrolling: Scrolling { glide, .. },
 			..
 		} = self;
@@ -46,7 +47,10 @@ impl Grid {
 				if content <= lead {
 					reading = Some(n);
 				}
-				if glide.is_some_and(|g| g.key == key && g.index == index) {
+				if glide
+					.as_ref()
+					.is_some_and(|g| g.key == key && *g.id == *mark.id)
+				{
 					target = Some(n);
 				}
 				let y = (px(content / total) * track).clamp(1.0, (track - 1.0).max(1.0));
@@ -65,15 +69,104 @@ impl Grid {
 			}
 		}
 		tick_at.truncate(n);
-		let lit = target.or(reading);
+		let phone = self.track.phone;
+		// Near the end several prompts share the screen: the finger's, or at
+		// the end the newest, is the one meant.
+		let phone_lit = if phone {
+			finger
+				.and_then(|f| f.turn)
+				.filter(|&i| i < n)
+				.or_else(|| at_end.then(|| n.checked_sub(1)).flatten())
+		} else {
+			None
+		};
+		let lit = target
+			.or(phone_lit)
+			.or(reading)
+			.or_else(|| (phone && n > 0).then_some(0));
+		self.track.current = lit;
+		let active = lit.map(|i| tick_at[i].y);
+		let mut last = f32::NEG_INFINITY;
 		// The rail measures in content px ([`Grid::sync_bar`]).
 		let unit = total / f64::from(track);
-		let marks = self.track.tick_at.iter().enumerate().map(|(i, t)| {
-			overview::Mark::new(f64::from(t.y) * unit, 0.0, overview::Tone::Landmark)
-				.lit(Some(i) == lit)
-				.label(Rc::clone(&t.label))
+		let marks = tick_at.iter().enumerate().filter_map(|(i, t)| {
+			// Leave the current dash room on both sides. Scrubbing and the
+			// sheet use the full set, not indices in the painted overview.
+			if phone
+				&& Some(i) != lit
+				&& (t.y - last < 6.0 || active.is_some_and(|y| (t.y - y).abs() < 6.0))
+			{
+				return None;
+			}
+			last = t.y;
+			Some(
+				overview::Mark::new(f64::from(t.y) * unit, 0.0, overview::Tone::Landmark)
+					.lit(Some(i) == lit)
+					.label(Rc::clone(&t.label)),
+			)
 		});
 		overview::set_marks(ui, self.track.bar, marks);
+	}
+
+	/// Whether the grid shows a chat on a phone, whose dashes a finger drags
+	/// or taps for the prompt list.
+	pub const fn set_phone_chat(&mut self, on: bool) {
+		self.track.phone = on;
+	}
+
+	/// How far the chat keeps its content from its right edge (px): on a
+	/// phone the dashes take touches only there and in the grid's padding.
+	pub fn set_side(&mut self, ui: &mut Document, side: f32) {
+		if side != self.track.side {
+			self.track.side = side;
+			ui.style(self.track.bar).var("--tv-side", Length::Px(side));
+		}
+	}
+
+	/// Loaded phone prompts and the one at the reading position, also while
+	/// the chat fits the view and has no dashes. A prompt with nothing to
+	/// quote is named by its number.
+	pub fn phone_prompts(&self) -> Vec<Prompt> {
+		if !self.track.phone {
+			return Vec::new();
+		}
+		let Surfaces { anchors, blocks, .. } = &self.surfaces;
+		let marks: Vec<_> = anchors
+			.iter()
+			.filter_map(|(_, key)| blocks.iter().find(|b| b.key == *key))
+			.flat_map(|b| b.marks.iter().map(|mark| (b.key, mark)))
+			.collect();
+		let total = marks.len();
+		let current = self.track.current.or_else(|| total.checked_sub(1));
+		marks
+			.into_iter()
+			.enumerate()
+			.map(|(i, (key, mark))| Prompt {
+				key,
+				id: Arc::clone(&mark.id),
+				label: if mark.label.is_empty() {
+					stencil_i18n::tr!("grid.turn_of", turn = i + 1, total = total).into()
+				} else {
+					Rc::clone(&mark.label)
+				},
+				current: Some(i) == current,
+			})
+			.collect()
+	}
+
+	/// Go to prompt `id` of block `key` (a sheet selection), unless its
+	/// message disappeared meanwhile: a glide, or a jump with smooth scrolling
+	/// off.
+	pub fn show_prompt(&mut self, ui: &mut Document, term: &mut Terminal, key: SurfaceId, id: &str) {
+		let Some(index) = self.mark_index(key, id) else {
+			return;
+		};
+		self.fingers.coast = None;
+		if self.options.smooth_scroll {
+			self.glide_to(ui, term, key, index, false);
+		} else if let Some(to) = self.mark_scroll(key, index, false) {
+			self.jump_to(ui, term, to);
+		}
 	}
 
 	/// Hides the scroll rail on the next draw while the host shows an empty
@@ -125,6 +218,7 @@ impl Grid {
 		);
 		if !shown {
 			self.track.tick_at.clear();
+			self.track.current = None;
 			overview::set_view(ui, self.track.bar, 0.0, 0.0, 0.0);
 			overview::set_marks(ui, self.track.bar, std::iter::empty());
 			overview::release(ui, self.track.bar);
@@ -152,7 +246,12 @@ impl Grid {
 		if self.track.suppressed {
 			return;
 		}
-		self.track.bar_until = ui.now + BAR_HOLD_MS;
+		let hold = if self.track.phone {
+			PHONE_BAR_HOLD_MS
+		} else {
+			BAR_HOLD_MS
+		};
+		self.track.bar_until = ui.now + hold;
 		ui.add_class(self.track.bar, "on");
 	}
 }

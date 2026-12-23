@@ -19394,6 +19394,66 @@ fn a_chat_without_omp_roles_folds_its_work_chains_its_thoughts_and_marks_its_pro
 	assert_eq!(labels, ["Why?", "Thanks"], "each prompt is a mark");
 }
 
+/// The labels of the pane's prompt marks, `None` while they are unchanged.
+fn prompt_labels(pane: &mut Pane) -> Option<Vec<String>> {
+	let surface = pane.screen.surfaces().live().expect("live surface");
+	let marks = pane.view.marks(&mut pane.app.ui, surface)?;
+	Some(marks.iter().map(|m| m.label.to_string()).collect())
+}
+
+#[test]
+fn a_phone_names_each_prompt_by_its_first_line_and_only_a_bare_image_as_one() {
+	let mut pane = Pane::new();
+	pane.phone = true;
+	let prompt =
+		|id: &str, kids: Value| json!({"id":id,"k":"col","p":{"chatPart":"prompt"},"c":kids});
+	let text = |id: &str, t: &str| json!({"id":id,"k":"text","p":{"spans":[{"t":t}]}});
+	let image = |id: &str| json!({"id":id,"k":"image","p":{"alt":"photo"}});
+	pane.main(&[
+		prompt("a", json!([{"id":"a1","k":"md","p":{"text":"\nFirst line\nNot a title"}}])),
+		// As the guide's `echo` chat builds its prompts.
+		prompt("b", json!([text("b1", "Plain words\nand more")])),
+		prompt("c", json!([image("c1"), text("c2", "What is this?")])),
+		// omp's image turn: its tools and an empty body come first.
+		prompt(
+			"d",
+			json!([
+				{"id":"d1","k":"row","p":{"role":"omp.user.tools"},"c":[
+					{"id":"d2","k":"text","p":{"role":"omp.user.time","text":"17:50"}}]},
+				{"id":"d3","k":"md","p":{"text":""}},
+				image("d4"),
+			]),
+		),
+		prompt("e", json!([{"id":"e1","k":"badge","p":{"text":"2 images"}}])),
+		prompt("f", json!([{"id":"f1","k":"rule"}])),
+		prompt("g", json!([{"id":"g1","k":"md","p":{"text":"界".repeat(500)}}])),
+	]);
+	let labels = prompt_labels(&mut pane).expect("first report");
+	assert_eq!(labels[..6], ["First line", "Plain words", "What is this?", "Image", "2 images", ""]);
+	assert!(labels[6].ends_with('…'));
+}
+
+#[test]
+fn turning_a_phone_reads_the_prompt_labels_again() {
+	let mut pane = Pane::new();
+	pane.main(&[
+		json!({"id":"a","k":"card","p":{"role":"omp.user"},"c":[
+			{"id":"md","k":"md","p":{"text":"First line\nsecond"}}]}),
+		json!({"id":"b","k":"card","p":{"role":"omp.user"},"c":[
+			{"id":"pic","k":"image","p":{"alt":"photo"}}]}),
+	]);
+	let wide = ["First line second", ""].map(String::from).to_vec();
+	let narrow = ["First line", "Image"].map(String::from).to_vec();
+	assert_eq!(prompt_labels(&mut pane), Some(wide.clone()));
+	pane.phone = true;
+	pane.sync();
+	assert_eq!(prompt_labels(&mut pane), Some(narrow));
+	assert_eq!(prompt_labels(&mut pane), None, "nothing changed since");
+	pane.phone = false;
+	pane.sync();
+	assert_eq!(prompt_labels(&mut pane), Some(wide));
+}
+
 #[test]
 fn a_chat_part_decides_over_the_omp_role_even_one_tern_does_not_know() {
 	let mut pane = Pane::new();

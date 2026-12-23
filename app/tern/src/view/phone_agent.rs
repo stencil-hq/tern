@@ -10,12 +10,12 @@
 //! the edge swipe are the one back rule's ([`super::phone_nav`]).
 //!
 //! ⋯ (the pane & tab sheet, [`super::phone_actions`]) starts with the agent
-//! ([`actions`]): what it was asked, its model, who spawned it, its cost
-//! and context, then All agents, Find in transcript, Stop turn while it runs
-//! and Kill…, which says what stops and what stays before it kills it (a
-//! warning as it asks, success as the hub shows it killed). On the main
-//! session it starts with All agents while the session has any, the way in
-//! besides a hold on the composer.
+//! ([`actions`]), under the way to the chat's Prompts ([`prompts`]): what it
+//! was asked, its model, who spawned it, its cost and context, then All agents,
+//! Find in transcript, Stop turn while it runs and Kill…, which says what stops
+//! and what stays before it kills it (a warning as it asks, success as the hub
+//! shows it killed). On the main session it starts with All agents while the
+//! session has any, the way in besides a hold on the composer.
 
 use stencil_i18n::tr;
 use stencil_ui::{Document, NodeId, ui};
@@ -142,12 +142,71 @@ fn open_hub(app: &mut Tern) {
 	}
 }
 
+/// A rail tap opens the sheet directly. The pane menu reaches the same
+/// list without a scroll gesture, including from the live end.
+pub fn prompts(app: &mut Tern, id: u64) {
+	phone_sheet::open(app, phone_sheet::Spec::new(tr!("phone.agent.prompts")), move |app, parts| {
+		prompt_rows(app, id, parts.page);
+	});
+}
+
+fn prompt_rows(app: &mut Tern, id: u64, page: NodeId) {
+	let Some(handle) = app.stage.grid_handle(id) else {
+		return;
+	};
+	let ui = &mut app.ui;
+	let group = phone_sheet::group(ui, page, &tr!("phone.agent.prompts"));
+	handle.with_grid(ui, |grid, ui| {
+		for stencil_termview::Prompt { key, id: prompt, label, current } in grid.phone_prompts() {
+			let mut row = Row::new(label.as_ref()).on_click(move |doc| {
+				let prompt = prompt.clone();
+				crate::view::defer(doc, move |app| {
+					phone_sheet::close(app);
+					let term = app.session.term_or_mirror_mut(id);
+					handle.with_term(&mut app.ui, term, |grid, ui, term| {
+						if let Some(term) = term {
+							grid.show_prompt(ui, term, key, &prompt);
+						}
+					});
+				});
+			});
+			if current {
+				row = row.current();
+			}
+			let button = row.mount(ui, group);
+			if current {
+				ui.after_layout(page, move |doc| {
+					if let Some(body) = doc.parent(page) {
+						doc.scroll_into_view_within(button, body, stencil_ui::ScrollBlock::Center);
+					}
+				});
+			}
+		}
+	});
+}
+
 /// The agent group heading the ⋯ sheet's `page` (see the module docs):
 /// while a subagent shows, it; on the main session, All agents while the
 /// session has any.
 pub fn actions(app: &mut Tern, page: NodeId) {
 	if !phone::on(app) {
 		return;
+	}
+	if let Some(id) = app.session.focus_id()
+		&& let Some(grid) = app.stage.grid_handle(id).and_then(|h| h.get(&app.ui))
+		&& !grid.phone_prompts().is_empty()
+	{
+		let group = phone_sheet::group(&mut app.ui, page, &tr!("phone.agent.prompts"));
+		Row::new(tr!("phone.agent.prompts"))
+			.chevron()
+			.on_click(move |doc| {
+				crate::view::defer(doc, move |app| {
+					phone_sheet::push(app, tr!("phone.agent.prompts"), move |app, page| {
+						prompt_rows(app, id, page);
+					});
+				});
+			})
+			.mount(&mut app.ui, group);
 	}
 	let Some(v) = viewing(app) else {
 		if has_hub(app) {

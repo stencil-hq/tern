@@ -276,11 +276,11 @@ pub fn let_go(app: &mut Tern) {
 /// Whether a press on `target` asks to type: a text field or a chat's
 /// composer, or a terminal's cells and the blocks among them (in a pane,
 /// off its surface content and the grid's own buttons, such as the Latest
-/// pill; a chat's blocks are its transcript). An option
-/// (`[role=option]`: a choice in a question omp asks in place of its
-/// editor) is picked unless it opens or contains a text field. The key row's
-/// caps type into the pane. A plugin block's pane types only into its
-/// fields: a press on its region or in the margin around it does not.
+/// one; a chat's blocks are its transcript, and so are the dashes at its edge
+/// on the phone). An option (`[role=option]`: a choice in a question omp asks
+/// in place of its editor) is picked unless it opens or contains a text field.
+/// The key row's caps type into the pane. A plugin block's pane types only into
+/// its fields: a press on its region or in the margin around it does not.
 fn types(doc: &Document, target: NodeId) -> bool {
 	let field = doc.closest(target, TYPING);
 	if let Some(option) = doc.closest(target, "[role=option]") {
@@ -293,10 +293,15 @@ fn types(doc: &Document, target: NodeId) -> bool {
 	let Some(tv) = doc.closest(target, ".tv") else {
 		return false;
 	};
+	let transcript = if doc.has_class(doc.root(), "tn-phone") {
+		".tv-block, .tv-bar"
+	} else {
+		".tv-block"
+	};
 	doc.closest(target, SURFACE).is_none()
 		&& doc.closest(target, "button").is_none()
 		&& doc.state::<PluginGrid>(tv).is_none()
-		&& (doc.closest(target, ".tv-block").is_none() || !chat(doc, tv))
+		&& (doc.closest(target, transcript).is_none() || !chat(doc, tv))
 }
 
 /// Whether grid `tv` shows a chat: a dock (its composer) under the cells.
