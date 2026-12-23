@@ -831,6 +831,16 @@ pub fn terminal(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 		|s| s.command_blocks,
 		|s, v| s.command_blocks = v,
 	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.pages.command_gutter"),
+		&stencil_i18n::tr!("prefs.pages.command_gutter_hint"),
+		|s| s.command_gutter,
+		|s, v| s.command_gutter = v,
+	);
 	stepper(
 		doc,
 		prefs,

@@ -15,6 +15,8 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- **Command blocks**: shell commands output can be collapsed (Settings › Terminal › Command output gutter, off by default)
+
 #### Plugins
 
 - Text in native UI can be struck through in its own color with the `strike` style

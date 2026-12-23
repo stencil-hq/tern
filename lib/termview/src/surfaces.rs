@@ -232,7 +232,11 @@ impl Grid {
 				.anchors
 				.iter()
 				.find(|(_, k)| *k == block.key)
-				.and_then(|&(row, _)| self.view.layout.block(row));
+				.and_then(|&(row, _)| {
+					(!self.view.layout.hidden(row))
+						.then(|| self.view.layout.block(row))
+						.flatten()
+				});
 			// A grid selection reads the entire block at its anchor, even
 			// when the block has not moved since the previous draw.
 			let selected =

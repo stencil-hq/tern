@@ -79,12 +79,22 @@ impl Screen {
 	/// (a lens block), which has controls of its own.
 	#[must_use]
 	pub fn command_at(&self, row: i64) -> Option<CommandBlock<'_>> {
+		self.command_at_inner(row, false)
+	}
+
+	/// The command at `row`, including output shown by a surface.
+	#[must_use]
+	pub fn command_at_with_surface(&self, row: i64) -> Option<CommandBlock<'_>> {
+		self.command_at_inner(row, true)
+	}
+
+	fn command_at_inner(&self, row: i64, surfaces: bool) -> Option<CommandBlock<'_>> {
 		if self.alt_screen() || !self.starts_prompt(row) {
 			return None;
 		}
 		let bar = self.line_at_range(row)?.bar.as_ref();
 		let output = self.output_below(row);
-		if output.is_some_and(|at| {
+		if !surfaces && output.is_some_and(|at| {
 			self
 				.line_at_range(at)
 				.is_some_and(|line| line.surface.is_some())

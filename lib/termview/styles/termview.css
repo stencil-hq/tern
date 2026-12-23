@@ -85,7 +85,7 @@
 /* --tv-aside: the pane's right edge reserved for a sheet in the layer (Grid::set_aside) */
 .tv-grid {
 	position: absolute;
-	left: var(--tv-px);
+	left: calc(var(--tv-px) + var(--tv-gutter, 0px));
 	top: var(--tv-py);
 	right: var(--tv-aside, 0px);
 	bottom: 0;
@@ -797,7 +797,7 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
    above the view it stays in the view's top row (--tv-cmd-row). */
 .tv-cmds {
 	position: absolute;
-	left: calc(-1 * var(--tv-px, 0px));
+	left: calc(-1 * (var(--tv-px, 0px) + var(--tv-gutter, 0px)));
 	right: 0;
 	top: 0;
 	overflow: hidden;
@@ -818,9 +818,39 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
 	&.gone {
 		display: none;
 	}
+	&.output-open::before {
+		content: '';
+		position: absolute;
+		left: calc(var(--tv-lh, 17px) / 2);
+		top: calc(var(--tv-cmd-row, 0px) + var(--tv-lh, 17px));
+		bottom: 0;
+		width: 1px;
+		background: var(--l1);
+		pointer-events: none;
+	}
 	/* a finger finds no hover: the line alone */
 	.tv.touch & {
 		pointer-events: none;
+	}
+}
+.tv-cmd-gutter {
+	position: absolute;
+	left: 0;
+	top: var(--tv-cmd-row, 0px);
+	width: var(--tv-lh, 17px);
+	height: var(--tv-lh, 17px);
+	display: grid;
+	place-items: center;
+	color: var(--t3);
+	background: transparent;
+	border: 0;
+	cursor: pointer;
+	pointer-events: auto;
+	&.gone {
+		display: none;
+	}
+	&.expanded svg {
+		transform: rotate(90deg);
 	}
 }
 .tv-cmd-bar {
