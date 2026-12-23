@@ -1841,6 +1841,11 @@ impl<D: Doc> DocWindow<D> {
 			let generation = ui.generation();
 			let dirty = stale && ui.needs_paint();
 			let web = self.extensions.stage(host, ui, now);
+			if let Some(due) = self.extensions.due(now)
+				&& let Some(ms) = self.timeline.app_ms(due - now)
+			{
+				host.request_frame_after(ms / 1000.0);
+			}
 			if forced || web {
 				self.renderer.forget_screen();
 			}
