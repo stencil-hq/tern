@@ -865,8 +865,8 @@ fn applies_at(app: &Tern, here: &Here<'_>, action: &Action) -> bool {
 		// Only on a screen block; elsewhere the program gets the keys.
 		Action::Run(Command::ScreenFullScreen) => super::screen::focused(app),
 		Action::Run(Command::ScreenGrab) => super::screen::drives(app),
-		// With tabs along the top ⌘B reaches the view or the program.
-		Action::Run(Command::Sidebar) => super::vtabs::vertical(app),
+		// With no sidebar ⌘B reaches the view or the program.
+		Action::Run(Command::Sidebar) => super::vtabs::sidebar(app),
 		// With no widget bar to put away ⌘J reaches the view or the program.
 		Action::Run(Command::WidgetBar) => Command::WidgetBar.available(app),
 		// Only on an omp chat: elsewhere the keys stay the view's (a canvas
@@ -3047,6 +3047,27 @@ mod tests {
 		assert!(!option_types_by(None, GERMAN, Keyboard::Linux, left), "Alt is Alt off Apple");
 		assert!(!option_types_by(None, None, apple, left), "no layout: left ⌥ is Alt");
 		assert!(option_types_by(None, None, apple, right), "no layout: right ⌥ types");
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn escape_dismisses_session_limits_before_reaching_the_terminal() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let settings = crate::settings::Settings {
+			tabs: crate::settings::TabOrientation::Sessions,
+			..Default::default()
+		};
+		let mut app = Tern::new(crate::session::Session::new(settings, dir.path().to_owned(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		apply(&mut app);
+		app.render();
+		let anchor = app.ui.query_all(".tn-session-usage").unwrap()[0];
+		crate::view::stage::focus_grid(&mut app);
+		crate::view::widgets::show_limits(&mut app, anchor);
+		assert!(crate::view::widgets::limits_open(&app));
+		type_key(&mut app, &KeyPress::new(Key::Escape, NONE));
+		assert!(!crate::view::widgets::limits_open(&app));
+		assert!(app.ui.top_layer().is_none());
 	}
 
 	#[test]

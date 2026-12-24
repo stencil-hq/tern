@@ -171,7 +171,7 @@ impl PaneHeaders {
 
 /// Where the tab list sits, switched at runtime (⇧⌘S). Each layout reads
 /// it its own way (`view::vtabs` has the rule). Automation names it by its
-/// word (`tabs horizontal|vertical`).
+/// word (`tabs horizontal|vertical|sessions`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Grammar)]
 pub enum TabOrientation {
 	/// Along the top: the layout's own tab bar.
@@ -181,13 +181,18 @@ pub enum TabOrientation {
 	/// Down the left edge: every session's tabs grouped, with a filter.
 	#[op("vertical")]
 	Vertical,
+	/// A session list down the left edge, one row per session, with the
+	/// active session's tabs in a separate strip (at the bottom in Dock).
+	#[op("sessions")]
+	Sessions,
 }
 
 impl TabOrientation {
-	/// The other orientation.
+	/// Where ⇧⌘S takes the tabs: between the top and the side, and from the
+	/// session list to the side.
 	pub const fn toggled(self) -> Self {
 		match self {
-			Self::Horizontal => Self::Vertical,
+			Self::Horizontal | Self::Sessions => Self::Vertical,
 			Self::Vertical => Self::Horizontal,
 		}
 	}
@@ -337,5 +342,16 @@ mod tests {
 		let first = random_intro(a);
 		assert_eq!(random_intro(a), first);
 		assert_ne!(random_intro(b), first);
+	}
+
+	#[test]
+	fn the_session_list_keeps_across_saves_and_toggles_to_the_side() {
+		let saved = serde_json::to_string(&TabOrientation::Sessions).expect("json");
+		let loaded = serde_json::from_str::<TabOrientation>(&saved).ok();
+		assert_eq!(loaded, Some(TabOrientation::Sessions));
+		assert_eq!("sessions".parse::<TabOrientation>().ok(), Some(TabOrientation::Sessions));
+		assert_eq!(TabOrientation::Sessions.toggled(), TabOrientation::Vertical);
+		assert_eq!(TabOrientation::Vertical.toggled(), TabOrientation::Horizontal);
+		assert_eq!(TabOrientation::Horizontal.toggled(), TabOrientation::Vertical);
 	}
 }

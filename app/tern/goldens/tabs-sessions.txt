@@ -1,0 +1,52 @@
+# Keep session destinations separate from the selected session's tab strip.
+size 1180 720 1
+ready
+session rename "Workspace"
+rename "Shell"
+run "ls -G"
+tab new
+rename "Tests"
+running "cargo watch -x test"
+tab new
+rename "Editor"
+running "nvim src/main.rs"
+session new "Website"
+ready
+rename "Server"
+running "bun run dev"
+tab new
+rename "Console"
+session new "Design system"
+ready
+session switch "Workspace"
+tab 1
+tabs sessions
+github fixtures "goldens/fixtures/github"
+update idle
+layout tiles
+shot sessions-tiles
+widgets fixture
+click .tn-session-usage
+wait 400
+shot sessions-limits
+key Escape
+wait 300
+layout studio
+shot sessions-studio
+session switch "Website"
+shot sessions-switch
+filter "design"
+shot sessions-filter
+filter ""
+layout rail
+shot sessions-rail
+layout dock
+shot sessions-dock
+layout float
+shot sessions-float
+layout tiles
+tabs autohide on
+shot sessions-hidden
+size 390 844 2
+phone
+shot sessions-phone

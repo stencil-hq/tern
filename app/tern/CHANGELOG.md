@@ -46,6 +46,7 @@ versions (`src/changelog.rs`).
 #### Tabs
 
 - **Tear-off tabs**: drag a tab out of the window to open it in a new one, its programs still running
+- **Session sidebar**: choose Sessions in Settings › Appearance › Tabs to keep sessions on the left and the current session’s tabs in their own strip. Drag a tab onto another session to move it
 - Drag a side tab onto another session on the same machine to move it there
 - Start a session with ⇧⌘N (Ctrl+Shift+F9 on Windows and Linux)
 - ⌃Tab and ⌃⇧Tab can switch tabs (Settings › Keyboard)

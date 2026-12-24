@@ -15,6 +15,9 @@
 //!   click on the widget.
 //! - None shows while the editor or a menu is open, or for touch, which has no
 //!   hover (a tap pins it).
+//! - The limits card ([`limits`]): every provider's usage card at once, pinned
+//!   to a control outside the bar (the sidebar's), whether or not the bar
+//!   shows; a click on that control hides it again.
 //!
 //! The card reads in [`super::sync`], with the faces: [`Card::read`] takes
 //! what it shows from the same [`Cx`], and [`Card::paint`] draws it only
@@ -116,9 +119,12 @@ pub struct Cards {
 	noted:  bool,
 	/// The last pointer over the bar was a finger.
 	touch:  bool,
+	/// The card showing is the limits card, its invoker outside the bar.
+	limits: bool,
 }
 
 const FRAME: Sheet = sheet!("../../../../styles/widget-cards.css");
+const USAGE: Sheet = sheet!("widget-card-usage.css", "../../../../styles/cards/usage.css");
 
 fn attach_skin(doc: &mut Document, root: NodeId, placed: &Placed) {
 	let (host, sheets): (&'static str, &[Sheet]) = match placed.kind() {
@@ -179,10 +185,7 @@ fn attach_skin(doc: &mut Document, root: NodeId, placed: &Placed) {
 			FRAME,
 			sheet!("widget-card-clock.css", "../../../../styles/cards/clock.css"),
 		]),
-		Some(Kind::Usage(_)) => ("tn-widget-card-usage", &[
-			FRAME,
-			sheet!("widget-card-usage.css", "../../../../styles/cards/usage.css"),
-		]),
+		Some(Kind::Usage(_)) => ("tn-widget-card-usage", &[FRAME, USAGE]),
 		Some(Kind::Builtin(Builtin::Version)) => ("tn-widget-card-version", &[
 			FRAME,
 			sheet!("widget-card-version.css", "../../../../styles/cards/version.css"),
@@ -457,6 +460,9 @@ pub fn close(app: &mut Tern) {
 		return;
 	};
 	app.widgets.cards.pinned = false;
+	if std::mem::take(&mut app.widgets.cards.limits) {
+		super::feeds::sync(app);
+	}
 	app.ui.take_state::<Option<Box<dyn Card>>>(handle.root);
 	app.ui.set_aim_host(handle.root, None);
 	handle.close(&mut app.ui);
@@ -562,11 +568,79 @@ pub(super) fn give(app: &mut Tern, card: Option<Box<dyn Card>>, changed: bool) {
 	app.ui.set_state(handle.root, Some(card));
 }
 
+/// Shows the limits card pinned to `anchor`, or hides it when it already
+/// shows there. The bar need not show: the card reads the usage feed,
+/// which runs while it shows ([`limits_open`]).
+pub fn limits(app: &mut Tern, anchor: NodeId) {
+	let cards = &app.widgets.cards;
+	if cards.limits && cards.active.is_some_and(|(root, _)| root == anchor) {
+		close(app);
+		return;
+	}
+	let warm = cards.active.is_some();
+	close(app);
+	let Some(handle) = Popover::new()
+		.anchor(PopoverAnchor::Node(anchor))
+		.prefer(Side::Above)
+		.dismiss(PopoverDismiss::Light { invoker: Some(anchor) })
+		.role("dialog", tr!("widgets.editor_groups.usage"))
+		.open_with(&mut app.ui, PopoverOwner::Window, move |doc| {
+			crate::view::defer(doc, move |app| dismissed(app, anchor));
+		})
+	else {
+		return;
+	};
+	let doc = &mut app.ui;
+	doc.add_class(handle.root, "wgc");
+	doc.add_class(handle.root, "wgc-limits");
+	doc.set_layer_key_scope(handle.root, stencil_ui::top_layer::KeyScope::Back);
+	doc.add_class(anchor, "open");
+	doc.attach_component_sheets(handle.root, "tn-widget-card-usage", &[FRAME, USAGE]);
+	doc.set_state(handle.root, Some(usage::limits()));
+	doc.set_attr(anchor, "aria-expanded", "true");
+	HoverWatch::<NodeId>::suppress_tooltip(doc, anchor, true);
+	if !warm {
+		let rise = vec![
+			Keyframe::new()
+				.set(Property::Transform, Transform::translate(0.0, 4.0))
+				.set(Property::Opacity, 0.0_f32),
+			Keyframe::new()
+				.set(Property::Transform, Transform::translate(0.0, 0.0))
+				.set(Property::Opacity, 1.0_f32),
+		];
+		doc.animate(handle.root, rise, timing(RISE_MS, motion::OUT, Fill::Backwards));
+	}
+	app.widgets.cards.active = Some((anchor, handle));
+	app.widgets.cards.pinned = true;
+	app.widgets.cards.limits = true;
+	super::sync(app);
+}
+
+/// Whether the limits card shows.
+pub(super) const fn limits_open(app: &Tern) -> bool {
+	app.widgets.cards.limits
+}
+
+/// Whether a card shows: a widget's or the limits card.
+pub(super) const fn any(app: &Tern) -> bool {
+	app.widgets.cards.active.is_some()
+}
+
+/// Reads the card showing outside a bar sync's drawing (the bar is away):
+/// the limits card, its feed's news.
+pub(super) fn read(app: &mut Tern) {
+	let mut card = take(app);
+	let cx = Cx { app, facts: None, decls: &[], pane: None, now: stencil_time::clock::now() };
+	let read = card.as_mut().is_some_and(|c| c.read(&cx));
+	give(app, card, read);
+}
+
 pub(super) fn sync(app: &mut Tern) {
 	let Some((root, handle)) = app.widgets.cards.active else {
 		return;
 	};
-	if !app.ui.contains(root) || !app.ui.contains(handle.root) || blocked(app) {
+	let blocked = !app.widgets.cards.limits && blocked(app);
+	if !app.ui.contains(root) || !app.ui.contains(handle.root) || blocked {
 		close(app);
 		app.widgets.cards.watch.clear();
 	}

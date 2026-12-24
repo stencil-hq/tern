@@ -272,7 +272,7 @@ pub fn toggle(app: &mut Tern) {
 /// shows it; while a card shows, the wake may be its own background job's
 /// ([`feeds::Feeds::wake`]), so the card reads again.
 pub fn poll(app: &mut Tern) {
-	if feeds::poll(app) || cards::shown(app).is_some() {
+	if feeds::poll(app) || cards::any(app) {
 		sync(app);
 	}
 }
@@ -333,14 +333,37 @@ pub fn sync(app: &mut Tern) {
 		app.ui.toggle_class(html, each.class(), each == look);
 	}
 	// A hidden bar needs to stop the feeds once, not on every output frame.
-	if shows || was_shown {
+	let limits = cards::limits_open(app);
+	if shows || was_shown || limits {
 		feeds::sync(app);
 	}
 	if shows {
 		draw_all(app, editing);
 	} else {
 		app.widgets.drawn = None;
+		if limits {
+			cards::read(app);
+		}
 	}
+}
+
+/// Whether this build can tell the providers' usage limits: omp runs on
+/// desktop builds alone. A control opening [`show_limits`] shows only then.
+pub(in crate::view) const fn limits_available() -> bool {
+	cfg!(desktop)
+}
+
+/// Shows the AI usage limits card (every provider omp reports, as the usage
+/// widgets' cards tell it) pinned to `anchor`, or hides it when it already
+/// shows there; with or without the widget bar. Its usage feed runs while it
+/// shows: omp is asked when its report is missing or stale.
+pub(in crate::view) fn show_limits(app: &mut Tern, anchor: NodeId) {
+	cards::limits(app, anchor);
+}
+
+/// Keep an auto-hidden sidebar under the limits popover it anchors.
+pub(in crate::view) const fn limits_open(app: &Tern) -> bool {
+	cards::limits_open(app)
 }
 
 /// Inputs that let us reuse a whole skin, before constructing its tree.
@@ -992,6 +1015,52 @@ mod tests {
 		sync(&mut app);
 		assert_eq!(slot_at(&app, 0).unwrap(), kept, "a widget that stays keeps its element");
 		assert!(!app.ui.has_class(html, "tn-w-cwd"));
+	}
+
+	/// A probe control outside the bar for the limits card to pin to.
+	fn anchor(app: &mut Tern) -> NodeId {
+		let body = app.ui.body();
+		let doc = &mut app.ui;
+		ui!(retain doc, body => <button class="limits-probe">"Limits"</button>)
+	}
+
+	/// With no widget bar, the limits card tells every provider omp
+	/// reports, and a second click on its control hides it.
+	#[test]
+	fn the_limits_card_tells_every_provider_without_a_bar() {
+		let mut app = app(&[]);
+		let now = stencil_time::clock::now();
+		app.widgets.feeds.fixture(now);
+		let anchor = anchor(&mut app);
+		show_limits(&mut app, anchor);
+		let providers = crate::usage::fixture(now).providers;
+		let shown = app.ui.query_all(".wgc-limits .wgc-limits-p").unwrap();
+		assert_eq!(shown.len(), providers.len());
+		let card = app.ui.query_all(".wgc-limits").unwrap()[0];
+		let text = app.ui.text_content(card);
+		assert!(providers.iter().all(|p| text.contains(&p.name)), "{text}");
+		show_limits(&mut app, anchor);
+		assert!(!cards::any(&app));
+		assert!(app.ui.attr(anchor, "aria-expanded").is_none());
+	}
+
+	/// Without a report, the card says why rather than showing numbers:
+	/// a headless session never runs omp.
+	#[cfg(desktop)]
+	#[test]
+	fn the_limits_card_says_why_it_has_no_usage() {
+		let mut app = app(&[]);
+		let anchor = anchor(&mut app);
+		show_limits(&mut app, anchor);
+		let card = app.ui.query_all(".wgc-limits").unwrap()[0];
+		let text = app.ui.text_content(card);
+		assert!(text.contains("headless sessions don't run omp"), "{text}");
+		assert!(
+			app.ui
+				.query_all(".wgc-limits .wgc-limits-p")
+				.unwrap()
+				.is_empty()
+		);
 	}
 
 	/// Put away, the bar keeps its widgets and leaves the place to the pane

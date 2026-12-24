@@ -1045,7 +1045,8 @@ pub enum Command {
 	/// Switch the tab list between the top and the side.
 	#[key(label = "core.commands.toggle_tab_orientation", icon = Icon::TabsV)]
 	ToggleTabOrientation,
-	/// Put the tab list along the top or down the side.
+	/// Put the tab list along the top or down the side, or list the sessions
+	/// down the side with the active session's tabs in their own strip.
 	#[key(
 		of = TabOrientation::Horizontal,
 		id = "tabs:horizontal",
@@ -1058,9 +1059,16 @@ pub enum Command {
 		label = "core.commands.tabs_vertical",
 		icon = Icon::TabsV,
 	)]
+	#[key(
+		of = TabOrientation::Sessions,
+		id = "tabs:sessions",
+		label = "core.commands.tabs_sessions",
+		icon = Icon::Sidebar,
+	)]
 	Tabs(TabOrientation),
-	/// Hide the vertical tab column to a strip at the window's edge, or show
-	/// it again ([`super::sidebar::toggle`]).
+	/// Hide the sidebar (the vertical tab column or the session list) to a
+	/// strip at the window's edge, or show it again
+	/// ([`super::sidebar::toggle`]).
 	#[key(id = "toggle_sidebar", label = "core.commands.toggle_sidebar", icon = Icon::TabsV)]
 	Sidebar,
 	/// When panes wear their headers.
@@ -1921,8 +1929,8 @@ impl Command {
 			Self::KeepQuick => super::quick::keeps(app),
 			#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 			Self::KeepQuick => false,
-			// A column to hide: tabs down the side.
-			Self::Sidebar => vtabs::vertical(app),
+			// A column to hide: tabs or sessions down the side.
+			Self::Sidebar => vtabs::sidebar(app),
 			Self::AgentInspector => super::inspector_dock::supported(app),
 			// The focused pane shows a chat with a prompt.
 			Self::ReplyStart => app
@@ -2578,9 +2586,7 @@ impl Command {
 			},
 			Self::Tabs(tabs) => {
 				palette::close(app);
-				if app.session.settings.tabs != tabs {
-					vtabs::toggle(app);
-				}
+				vtabs::set_orientation(app, tabs);
 				return;
 			},
 			Self::Sidebar => {

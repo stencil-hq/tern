@@ -1206,8 +1206,12 @@ impl Session {
 	/// The git summary of pane `id`'s directory, when it is known and a
 	/// git checkout this window reads.
 	pub fn git_of(&self, id: u64) -> Option<&crate::gitinfo::Summary> {
-		let pane = self.pane(id)?;
-		let host = hosts::host_of(id);
+		self.pane_git(self.pane(id)?)
+	}
+
+	/// As [`Self::git_of`], for callers that already have the pane.
+	pub(crate) fn pane_git(&self, pane: &Pane) -> Option<&crate::gitinfo::Summary> {
+		let host = hosts::host_of(pane.id);
 		if hosts::on_this_machine(host) {
 			return self.checkout(pane).map(|c| &c.summary);
 		}
@@ -3172,16 +3176,17 @@ impl Session {
 	}
 
 	/// The index of the tab `step` places along from the active one across
-	/// every space's tabs: in vertical tab mode, in the vertical list's
-	/// host-grouped order ([`Self::listed_spaces`]); otherwise in switcher
+	/// every space's tabs: with a sidebar, in its host-grouped order
+	/// ([`Self::listed_spaces`]); otherwise in switcher
 	/// order. Past a space's last tab comes the next space's first, wrapping
 	/// after the last space.
 	pub fn cycled_tab_across(&self, step: isize) -> Option<usize> {
-		let spaces = if self.settings.tabs == TabOrientation::Vertical {
-			self.listed_spaces()
-		} else {
-			self.spaces.iter().collect()
-		};
+		let spaces =
+			if matches!(self.settings.tabs, TabOrientation::Vertical | TabOrientation::Sessions) {
+				self.listed_spaces()
+			} else {
+				self.spaces.iter().collect()
+			};
 		let tabs: Vec<usize> = spaces
 			.into_iter()
 			.flat_map(|space| self.space_tabs(space.id))
@@ -3326,6 +3331,27 @@ impl Session {
 			.filter(|(_, t)| t.space == space)
 			.map(|(i, _)| i)
 			.collect()
+	}
+
+	/// The live selection for the visible session, or the tab we left an
+	/// inactive session on. An empty session has no selection.
+	pub(crate) fn session_tab_id(&self, space: u64) -> Option<u64> {
+		if space == self.space {
+			self.tab().map(|tab| tab.id)
+		} else {
+			self.nav.recent.get(&space).copied()
+		}
+	}
+
+	/// The pane that switching to this session would show. Sessions not yet
+	/// visited in this window start on their first tab.
+	pub(crate) fn session_pane(&self, space: u64) -> Option<&Pane> {
+		let tab = self
+			.session_tab_id(space)
+			.and_then(|id| self.tab_by_id(id))
+			.filter(|tab| tab.space == space)
+			.or_else(|| self.tabs.iter().find(|tab| tab.space == space))?;
+		self.pane(tab.focus)
 	}
 
 	/// Notes which tab the current space shows, for switching back.

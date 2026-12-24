@@ -1,12 +1,13 @@
-/* Tabs: orientation (html.tabs-h / html.tabs-v, view/vtabs.rs), the
+/* Tabs: orientation (html.tabs-h / html.tabs-v / html.tabs-s, view/vtabs.rs), the
    grouped vertical list and its filter, its auto-hide (html.tabs-auto,
    view/sidebar.rs), and split drag and drop
    (view/panedrag.rs): the drop overlay and tabs lit as drop targets (the
    pane grips are in stage.css). */
 
-/* --vt-w: the column; --vt-strip: what an auto-hidden one leaves at the
-   edge (sidebar.rs STRIP); --vt-room: what the terminals leave it. All
-   three are px at the frame's zoom (layouts.css): the zoomed #sidebar and
+/* --vt-w: the saved column width; --vt-col: its width in this window;
+   --vt-strip: what an auto-hidden one leaves at the edge (sidebar.rs STRIP);
+   --vt-room: what the terminals leave it. All are px at the frame's zoom
+   (layouts.css): the zoomed #sidebar and
    #tabbar take them as they are, the unzoomed panel and stage multiply
    them by --tn-zoom */
 @layer defaults {
@@ -19,8 +20,9 @@
 }
 
 @scope (html) {
-	html.tabs-v {
-		--vt-room: var(--vt-w);
+	html:is(.tabs-v, .tabs-s) {
+		--vt-col: var(--vt-w);
+		--vt-room: var(--vt-col);
 		&.tabs-auto {
 			--vt-room: var(--vt-strip);
 		}
@@ -31,7 +33,7 @@
    of tabs) becomes the column's head. The column runs to the window's
    foot; the filter at its foot (4px under it) keeps 14px or the home
    indicator's clearance (layouts.css) off that edge */
-	html.tabs-v {
+	html:is(.tabs-v, .tabs-s) {
 		#sidebar {
 			container-type: inline-size;
 			container-name: sidebar;
@@ -41,25 +43,100 @@
 			top: 0;
 			left: 0;
 			bottom: 0;
-			width: var(--vt-w);
+			width: var(--vt-col);
 			overflow: visible;
 			padding: 52px 6px max(10px, calc(var(--tn-home-clear) / var(--tn-zoom, 1) - 4px)) 10px;
 		}
 		#panel {
 			left: calc(var(--vt-room) * var(--tn-zoom, 1));
 		}
-		.tb-tabs {
-			display: none;
-		}
+	}
+	html.tabs-v .tb-tabs {
+		display: none;
 	}
 	html.lay-tiles.tabs-v #tabbar {
 		left: var(--vt-room);
 	}
-	html.tabs-v.tn-widgets #widgetbar {
+	html:is(.tabs-v, .tabs-s).tn-widgets #widgetbar {
 		left: var(--vt-room);
 	}
-	html.lay-rail.tabs-h.tn-widgets #widgetbar {
+	html.lay-rail.tabs-h.tn-widgets:where(:not(.tabs-s)) #widgetbar {
 		left: var(--rail-w);
+	}
+
+	/* Sessions keeps the toolbar independent of the column. Keep the full
+   titlebar drag region and start the strip over the work area instead. */
+	html.tabs-s {
+		--vt-col: min(var(--vt-w), calc(45vw / var(--tn-zoom, 1)));
+		#sidebar {
+			top: calc(var(--tn-bar) / var(--tn-zoom, 1));
+			padding: 8px 8px max(10px, calc(var(--tn-home-clear) / var(--tn-zoom, 1)));
+		}
+		&:not(.tabs-auto) #sidebar {
+			box-shadow: inset -1px 0 0 var(--l1);
+		}
+		&:is(.lay-rail, .lay-float, .lay-tiles) #tabbar {
+			--tb-start: max(
+				calc(var(--vt-room) + 12px),
+				calc(var(--tl-inset, 0px) / var(--tn-zoom, 1))
+			);
+			padding-left: var(--tb-start);
+		}
+		&:is(.lay-tiles, .lay-float) #tabbar {
+			container-type: inline-size;
+			container-name: session-tabbar;
+		}
+		&.lay-float:not(.csd) #tabbar {
+			padding-right: 12px;
+		}
+		&.lay-studio #tabbar {
+			padding-left: max(
+				calc(var(--vt-room) + 6px),
+				calc(max(78px, var(--tl-inset, 0px)) / var(--tn-zoom, 1))
+			);
+		}
+
+		/* The Sessions column occupies Rail's old slot; the tab strip sits in
+	   its titlebar band and keeps Rail's own Files, Settings and bell. */
+		&.lay-rail {
+			--tn-bar: max(28px, calc(48px * var(--tn-zoom, 1)));
+			#tabbar {
+				top: 0;
+				left: 0;
+				right: 0;
+				height: calc(var(--tn-bar) / var(--tn-zoom, 1));
+				padding-right: 12px;
+			}
+			.tb-tabs {
+				align-self: stretch;
+			}
+			:is(.tb-files, .tb-set) {
+				display: inline-flex;
+			}
+			.tt {
+				flex: none;
+			}
+			#panel {
+				top: var(--tn-bar);
+			}
+			&.csd #tabbar {
+				padding-right: calc(112px / var(--tn-zoom, 1));
+			}
+		}
+	}
+
+	/* The extra column uses part of the toolbar's normal budget. Keep Files
+   by the tabs where the wide group of pane tools no longer fits. */
+	@container session-tabbar (width < 510px) {
+		html.tabs-s #tabbar {
+			.tb-tools,
+			.tb-sp {
+				display: none;
+			}
+			.tb-files {
+				display: inline-flex;
+			}
+		}
 	}
 
 	html.tn-vt-collapsing {
@@ -67,7 +144,7 @@
 			opacity: 0.4;
 			transition: opacity 0.12s var(--ease);
 		}
-		&:is(.lay-rail, .lay-float, .lay-studio) #tabbar {
+		&:is(.lay-rail, .lay-float, .lay-studio):where(:not(.tabs-s)) #tabbar {
 			opacity: 0.4;
 			transition: opacity 0.12s var(--ease);
 		}
@@ -215,13 +292,13 @@
    on the strip slides it out over them as a glass drawer, with the bar
    that heads it in rail and studio; leaving slides it back, quicker than
    it came. */
-	html.tabs-v.tabs-auto {
+	html:is(.tabs-v, .tabs-s).tabs-auto {
 		/* The drawer and its reveal strip stop where the bottom widgets start. */
 		&.tn-widgets:not(.lay-dock) #sidebar {
 			bottom: var(--tn-wg-height);
 		}
 		#sidebar {
-			transform: translateX(calc(var(--vt-strip) - var(--vt-w)));
+			transform: translateX(calc(var(--vt-strip) - var(--vt-col)));
 			transition:
 				transform 0.2s var(--ease),
 				background-color 0.2s var(--ease),
@@ -337,7 +414,7 @@
 		/* the rail has no top bar: the controls take the top of its tab column, the
      room it keeps above the tabs (at least the controls' 52 window px), never
      the terminal's */
-		&.lay-rail,
+		&.lay-rail:where(:not(.tabs-s)),
 		&.lay-float.tabs-v {
 			#tabbar {
 				padding-right: 0;
@@ -348,7 +425,7 @@
 				right: auto;
 			}
 		}
-		&.lay-rail,
+		&.lay-rail:where(:not(.tabs-s)),
 		&.lay-float.tabs-v {
 			--tn-rail-top: max(52px, calc(52px * var(--tn-zoom, 1)));
 		}

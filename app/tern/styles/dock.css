@@ -211,7 +211,7 @@
 			--tb-btn: 32px;
 			--tb-btn-r: 16px;
 		}
-		&.tabs-v #tabbar {
+		&:is(.tabs-v, .tabs-s) #tabbar {
 			left: var(--vt-room);
 		}
 		/* the window's own buttons sit in the top strip, not beside the dock (tabs.css) */
@@ -418,6 +418,9 @@
 		}
 		&.tn-widgets.tabs-v:not(.tabs-auto) #widgetbar {
 			padding-left: 16px;
+		}
+		&.tn-widgets.tabs-s #widgetbar {
+			padding-left: max(16px, calc(var(--tl-inset, 0px) / var(--tn-zoom, 1) - var(--vt-room)));
 		}
 		&.tn-widgets.csd #widgetbar {
 			padding-right: calc(112px / var(--tn-zoom, 1));

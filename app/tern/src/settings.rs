@@ -694,9 +694,10 @@ pub struct Settings {
 	pub omp_dir:                 String,
 	/// Where the tab list sits.
 	pub tabs:                    TabOrientation,
-	/// The vertical tab column hides to a strip at the window's left edge
-	/// and slides out while the pointer rests there (or the filter, ⌥'s tab
-	/// numbers or one of its menus needs it): `view::sidebar`.
+	/// The sidebar (the vertical tab column or the session list) hides to a
+	/// strip at the window's left edge and slides out while the pointer
+	/// rests there (or the filter, ⌥'s tab numbers or one of its menus needs
+	/// it): `view::sidebar`.
 	pub tabs_autohide:           bool,
 	/// The side tab column can be resized by dragging its right edge
 	/// (Settings › Appearance › Resizable side tabs): `view::sidebar`.

@@ -115,7 +115,8 @@
 		min-width: 0;
 		overflow-x: auto;
 		scrollbar-width: none;
-		html:not(.lay-rail) & {
+		html:not(.lay-rail) &,
+		html.tabs-s & {
 			/* each fade eases in along smoothstep over 36px: a linear ramp shows a
 		   seam where it meets full ink */
 			--tb-fade:
@@ -458,7 +459,7 @@
 	}
 	/* rail's column: the New tab row opens downward, the strip a second row of
    the same pill under it, its icons wrapping to the column's width */
-	html.lay-rail.tabs-h #tabbar {
+	html.lay-rail.tabs-h:where(:not(.tabs-s)) #tabbar {
 		.tb-add.open {
 			border-radius: 10px 10px 0 0;
 			box-shadow:
@@ -723,7 +724,8 @@
 		}
 	}
 	html.lay-float,
-	html.lay-tiles {
+	html.lay-tiles,
+	html.lay-rail:where(.tabs-s) {
 		#tabbar .tt.on {
 			box-shadow:
 				inset 0 0 0 1px light-dark(var(--l2), transparent),
@@ -833,7 +835,7 @@
    traffic lights above them (--tn-rail-top: their room in window px,
    tabs.css keeps window controls' there); the active tab runs into the
    terminal */
-	html.lay-rail {
+	html.lay-rail:where(:not(.tabs-s)) {
 		--tn-rail-top: calc(52px * var(--tn-zoom, 1));
 		#tabbar {
 			top: 0;
@@ -1006,7 +1008,7 @@
 			);
 		}
 	}
-	html.tabs-resize.lay-rail.tabs-h .tn-rail-grip {
+	html.tabs-resize.lay-rail.tabs-h:where(:not(.tabs-s)) .tn-rail-grip {
 		display: block;
 	}
 

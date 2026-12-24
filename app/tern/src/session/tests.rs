@@ -1459,6 +1459,14 @@ fn vertical_tab_navigation_across_sessions_follows_host_grouping_order() {
 	assert_eq!(s.cycled_tab_across(1), Some(expected_vertical[2]));
 	assert_eq!(s.cycled_tab_across(-1), Some(expected_vertical[0]));
 
+	// Sessions groups the same hosts, but numbers only the visible strip.
+	s.settings.tabs = TabOrientation::Sessions;
+	s.settings.global_tab_numbers = true;
+	assert_eq!(s.numbered_tabs(), s.space_tabs(local_a));
+	assert_eq!(s.cycled_tab_across(1), Some(expected_vertical[2]));
+	s.select_tab(expected_vertical[0]);
+	assert_eq!(s.cycled_tab_across(-1), expected_vertical.last().copied());
+
 	// Horizontal mode keeps raw switcher order (self.spaces).
 	s.settings.tabs = TabOrientation::Horizontal;
 	let expected_horizontal: Vec<usize> =

@@ -24,13 +24,17 @@
    band.rs) and the name's landing width (--st-nm-to). Fold and glide then add
    up to one motion, where a room measured from the folding name each frame
    would restart the glide every frame. */
+:root.lay-tiles.tabs-s #tabbar {
+	--tb-files-offset: var(--vt-room);
+}
 :root.lay-tiles.tabs-h #tabbar .tb-lead {
 	--st-to-tab: calc((var(--st-off) + var(--tb-gap) + 1px) / 2);
 	--fv-end: 10px;
 	--fv-at: calc(var(--st-to-tab) - 1px + var(--fv-end));
 	--ft-edge: calc(
-		(var(--ft-room, 0px) + var(--tn-inset)) / var(--tn-zoom, 1) + var(--st-to-tab) -
-			max(12px, calc(var(--tl-inset, 0px) / var(--tn-zoom, 1)))
+		(var(--ft-room, 0px) + var(--tn-inset)) / var(--tn-zoom, 1) + var(--st-to-tab) +
+			var(--tb-files-offset, 0px) -
+			var(--tb-start, max(12px, calc(var(--tl-inset, 0px) / var(--tn-zoom, 1))))
 	);
 	--ft-free: max(0px, calc(var(--ft-edge) - var(--tb-lead-w, 0px) / var(--tn-zoom, 1)));
 	--st-nm-to: var(--st-nm, 0px);

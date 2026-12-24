@@ -8,11 +8,11 @@ states or move a pane without clicking through menus.
 
 | Command | Does |
 | --- | --- |
-| `tabs [horizontal\|vertical\|toggle]` | Sets the tab orientation, or toggles it when omitted. |
-| `tabs autohide on\|off` | Hides or keeps the vertical tab column at the window's edge. |
+| `tabs [horizontal\|vertical\|sessions\|toggle]` | Sets the tab orientation, or toggles it when omitted. `sessions` lists sessions on the left and keeps the active session's tabs in the tab strip (at the bottom in Dock); toggling from it goes to `vertical`. |
+| `tabs autohide on\|off` | Hides or keeps the sidebar (the vertical tab column or the session list) at the window's edge. |
 | `tabs global-numbers on\|off` | Numbers the vertical tab list through every session (so `goto_tab:N` reaches any session's tab), or the current session's tabs only. |
 | `tabs activity on\|off` | Shows what each tab's agent says it is doing under its name (side tabs and Rail), or keeps one line. |
-| `filter ["<query>"]` | Sets the vertical tab list's filter; omit the query to clear it. |
+| `filter ["<query>"]` | Sets the sidebar's filter (tabs, or sessions in the session list); omit the query to clear it. |
 | `widgets classic` | Fills the widget bar with the widgets of the old status line (directory, branch, last command, scrollback, grid size, plugin segments). |
 | `widgets set [ID[@STYLE]...]` | Fills the widget bar with these widgets, each in its style (`text`, `bar`, `ring`, `graph`) or its default; no ids empties it. |
 | `widgets edit [on\|off]` | Opens or closes the widget bar's editor; bare, opens it. |
@@ -28,8 +28,9 @@ settle for 450 ms. `style` choices are case-insensitive and change only the
 chosen category. With `cross-session-click stay`, a double click or an
 explicit selection still switches sessions.
 
-State exposes `tab_orientation`, `pane_headers`, `layout`,
-`material` and `density`. `pane_headers` uses the labels `Never`, `When
+State exposes `tab_orientation` (`horizontal`, `vertical` or `sessions`),
+`pane_headers`, `layout`, `material` and `density`. `pane_headers` uses the
+labels `Never`, `When
 split` and `Always`. `widgets` holds the bar's `ids` (as `widgets set`
 takes them), whether it is `shown`, and whether its editor is open
 (`editing`). There is no dedicated state field for the filter,

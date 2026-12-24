@@ -289,6 +289,7 @@ Every command can be overridden. The override is consulted at the top of the com
 | `toggle_tab_orientation` | Toggle tab orientation | ⇧⌘S | Ctrl+Shift+\ | |
 | `tabs:horizontal` | Horizontal tabs | | | |
 | `tabs:vertical` | Vertical tabs | | | |
+| `tabs:sessions` | Session sidebar | | | |
 | `toggle_sidebar` | Show/hide sidebar | ⌘B | Ctrl+Alt+Shift+\ | |
 | `pane_headers:never` | Pane headers: Never | | | |
 | `pane_headers:split` | Pane headers: When split | | | |

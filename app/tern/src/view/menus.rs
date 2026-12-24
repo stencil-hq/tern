@@ -1216,14 +1216,7 @@ pub(super) fn link_items(
 					app.system.open_path(path.clone());
 				},
 			));
-			items.push(
-				MenuItem::new(stencil_platform::reveal_label())
-					.lead(Icon::FolderGo)
-					.on_click(move |doc: &mut Document| {
-						let shown = shown.clone();
-						super::defer(doc, move |app| app.system.reveal_path(shown));
-					}),
-			);
+			items.push(reveal_item(shown));
 		}
 		copy_item(&stencil_i18n::tr!("core.menus.copy_path"), written)
 	} else if browser::is_web(&url) {
@@ -1290,6 +1283,16 @@ fn open_item(
 					open(app, target);
 				}
 			});
+		})
+}
+
+/// Reveals a local item in the platform's file manager.
+fn reveal_item(path: std::path::PathBuf) -> MenuItem {
+	MenuItem::new(stencil_platform::reveal_label())
+		.lead(Icon::FolderGo)
+		.on_click(move |doc: &mut Document| {
+			let path = path.clone();
+			super::defer(doc, move |app| app.system.reveal_path(path));
 		})
 }
 
@@ -1464,7 +1467,7 @@ pub fn session_menu(app: &mut Tern, space: u64, head: NodeId, x: f32, y: f32) {
 			.lead(command.icon())
 			.sub(keycaps(command))
 	};
-	let items = vec![
+	let mut items = vec![
 		row(Command::RenameSession).on_click(move |doc: &mut Document| {
 			super::defer(doc, move |app| rename_session(app, space, head));
 		}),
@@ -1476,6 +1479,50 @@ pub fn session_menu(app: &mut Tern, space: u64, head: NodeId, x: f32, y: f32) {
 				Command::NewTab.run(app);
 			});
 		}),
+	];
+	if super::vtabs::sessions(app) {
+		let siblings = app.session.host_spaces(host_of(space));
+		if let Some(at) = siblings.iter().position(|s| s.id == space)
+			&& siblings.len() > 1
+		{
+			items.push(MenuItem::separator());
+			let move_to = |item: MenuItem, index: usize| {
+				item.on_click(move |doc: &mut Document| {
+					super::defer(doc, move |app| {
+						app.session.move_space_to(space, index);
+						app.render();
+					});
+				})
+			};
+			if at > 0 {
+				items.push(move_to(row(Command::MoveSessionUp), at - 1));
+			}
+			if at + 1 < siblings.len() {
+				items.push(move_to(row(Command::MoveSessionDown), at + 1));
+			}
+			if at > 0 {
+				items.push(move_to(
+					MenuItem::new(stencil_i18n::tr!("blocks.board.move_to_top")).lead(Icon::ChevUp),
+					0,
+				));
+			}
+		}
+		if let Some(pane) = app
+			.session
+			.session_pane(space)
+			.filter(|p| !p.is_carly() && !p.dir.path.as_os_str().is_empty())
+		{
+			items.push(MenuItem::separator());
+			items.push(copy_item(
+				&stencil_i18n::tr!("core.menus.copy_path"),
+				pane.dir.path.display().to_string(),
+			));
+			if pane.dir.host.is_none() && crate::session::hosts::on_this_machine(host_of(pane.id)) {
+				items.push(reveal_item(pane.dir.path.clone()));
+			}
+		}
+	}
+	items.extend([
 		MenuItem::separator(),
 		session_lock(app, space),
 		row(Command::CloseSession).on_click(move |doc: &mut Document| {
@@ -1483,7 +1530,7 @@ pub fn session_menu(app: &mut Tern, space: u64, head: NodeId, x: f32, y: f32) {
 				guard::close(app, guard::Target::Space(space));
 			});
 		}),
-	];
+	]);
 	open_at(app, x, y, items);
 }
 

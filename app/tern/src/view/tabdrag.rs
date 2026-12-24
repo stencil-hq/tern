@@ -35,6 +35,15 @@
 //! springs back into its place. Travel past the list's ends stays
 //! reordering, even where it leaves the window.
 //!
+//! With the sessions list beside the tab bar ([`vtabs::sessions`]), a tab
+//! held from the bar also drops onto another session's row on its host:
+//! the row under the pointer shows it takes the tab (`.drop`), the bar's
+//! tabs stay in their places, and the release moves the tab, whole, to the
+//! end of that session ([`Session::move_tab_to_space`]) without switching
+//! to it. It trades places with the bar's tabs only over the bar itself:
+//! the release's own position decides, and Esc or a release anywhere else
+//! leaves both sessions as they were.
+//!
 //! A session moves the same way in the vertical list: a press on its
 //! group's head ([`arm_session`]) lifts the whole group, the other groups
 //! of its host slide out of its way, and the drop gives the sessions the
@@ -187,8 +196,7 @@ struct Press {
 	/// The other session the tab left its own group for, whether or not it
 	/// can take it ([`other_group`]).
 	over:         Option<u64>,
-	/// The other session it would move to instead, and its group's head
-	/// (`.drop`).
+	/// The destination session and its highlighted group head or row.
 	target:       Option<(u64, NodeId)>,
 }
 
@@ -232,19 +240,7 @@ pub fn attach(ui: &mut Document, host: NodeId, list: List) {
 	});
 	ui.on_event(host, EventKind::PointerUp, move |doc, ev| {
 		let at = Vec2::new(ev.x, ev.y);
-		super::defer(doc, move |app| {
-			if let Some(p) = app.tab_drag.press.as_mut()
-				&& p.lifted
-				&& p.list == List::Vertical
-				&& p.what == What::Tab
-			{
-				// Which session takes it is where it is let go, not the
-				// last move.
-				p.at = at;
-				place(app);
-			}
-			drop_held(app, list, at);
-		});
+		super::defer(doc, move |app| drop_held(app, list, at));
 	});
 	ui.on_event(host, EventKind::PointerCancel, |doc, _| {
 		super::defer(doc, |app| {
@@ -293,8 +289,20 @@ fn start(app: &mut Tern, list: List, what: What, id: u64, space: u64, ev: &Event
 		return;
 	}
 	cancel(app);
-	// The rail's tab bar is a column.
-	let vertical = list == List::Vertical || super::shell::layout(app) == Some(Layout::Rail);
+	// The rail's tab bar is a column, but runs across beside the sessions
+	// list.
+	let sessions = vtabs::sessions(app);
+	let vertical =
+		list == List::Vertical || (!sessions && super::shell::layout(app) == Some(Layout::Rail));
+	// Beside the sessions list a tab may leave the bar for a session row in
+	// any direction.
+	let axis = if list == List::Bar && what == What::Tab && sessions {
+		Axis::Both
+	} else if vertical {
+		Axis::Vertical
+	} else {
+		Axis::Horizontal
+	};
 	let host = host(app, list);
 	drag::capture(&mut app.ui, host);
 	let zoom = app.ui.zoom_of(host);
@@ -305,15 +313,7 @@ fn start(app: &mut Tern, list: List, what: What, id: u64, space: u64, ev: &Event
 		space,
 		shown_space: app.session.space,
 		start: Vec2::new(ev.x, ev.y),
-		arm: Arm::new(
-			Vec2::new(ev.x, ev.y),
-			THRESHOLD,
-			if vertical {
-				Axis::Vertical
-			} else {
-				Axis::Horizontal
-			},
-		),
+		arm: Arm::new(Vec2::new(ev.x, ev.y), THRESHOLD, axis),
 		scroll_start: app.ui.node(host).scroll[usize::from(vertical)],
 		scroll: AutoScroll::default(),
 		at: Vec2::new(ev.x, ev.y),
@@ -419,10 +419,16 @@ const fn host(app: &Tern, list: List) -> NodeId {
 }
 
 /// The elements a drag of `what` in session `space` moves among in `list`,
-/// in order: the session's tabs by tab id, or its host's groups by space
-/// id.
+/// in order: the session's tabs by tab id, or its host's groups (session
+/// rows in the sessions list) by space id.
 fn shown(app: &Tern, list: List, what: What, space: u64) -> Vec<(u64, NodeId)> {
 	match (what, list) {
+		(What::Session, List::Vertical) if vtabs::sessions(app) => {
+			let host = host_of(space);
+			vtabs::session_rows(app)
+				.filter(|&(id, _)| host_of(id) == host)
+				.collect()
+		},
 		(What::Session, List::Vertical) => vtabs::groups_of(app, host_of(space)),
 		(What::Session, List::Bar) => Vec::new(),
 		(What::Tab, List::Bar) if app.session.space == space => tabbar::tab_nodes(app),
@@ -472,14 +478,14 @@ fn other_group(app: &Tern, p: &Press) -> Option<u64> {
 /// Shows that `target`'s group takes the held tab, and `p`'s last one no
 /// longer.
 fn aim(ui: &mut Document, p: &mut Press, target: Option<(u64, NodeId)>) {
-	if p.target == target {
-		return;
+	if p.target != target {
+		unaim(ui, p);
+		p.target = target;
 	}
-	unaim(ui, p);
+	// A patched session row may have lost the mark without changing id.
 	if let Some((_, head)) = target {
 		ui.add_class(head, "drop");
 	}
-	p.target = target;
 }
 
 /// Takes the mark off the group `p`'s tab was held over.
@@ -489,6 +495,38 @@ fn unaim(ui: &mut Document, p: &Press) {
 	{
 		ui.remove_class(head, "drop");
 	}
+}
+
+/// Whether `p` holds a tab from the bar beside the sessions list: it then
+/// trades places with the bar's tabs only over the bar, and drops onto a
+/// session row over the list.
+fn beside_sessions(app: &Tern, p: &Press) -> bool {
+	p.list == List::Bar && p.what == What::Tab && vtabs::sessions(app)
+}
+
+/// Whether `p` holds a tab from the bar over the sessions list, where it
+/// drops onto a session row rather than among the bar's tabs.
+fn over_sessions(app: &Tern, p: &Press) -> bool {
+	beside_sessions(app, p) && app.ui.rect_now(vtabs::list(app)).raw().contains(p.at)
+}
+
+/// Whether `p`'s pointer may trade its element's place: anywhere, but over
+/// the bar itself for a tab beside the sessions list (off it, on a session
+/// row, the filter or the stage, the bar's order stays).
+fn sorts(app: &Tern, p: &Press) -> bool {
+	!beside_sessions(app, p) || app.ui.rect_now(host(app, p.list)).raw().contains(p.at)
+}
+
+/// The session row under `p`'s pointer that takes its held tab: another
+/// session on the tab's host.
+fn drop_target(app: &Tern, p: &Press) -> Option<(u64, NodeId)> {
+	if !over_sessions(app, p) {
+		return None;
+	}
+	let host = host_of(p.space);
+	vtabs::session_rows(app)
+		.find(|&(_, node)| app.ui.rect_now(node).raw().contains(p.at))
+		.filter(|&(space, _)| space != p.space && host_of(space) == host)
 }
 
 /// The pointer moved over or held by `list`'s host: past the threshold the
@@ -551,7 +589,13 @@ fn edge_scroll(app: &mut Tern) {
 	} else {
 		(p.at[0], rect.x, rect.w)
 	};
-	let speed = drag::edge_speed(point, start, size, p.zoom.factor(), 24.0, 14.0);
+	// Over the sessions list the pointer is past the bar's edge, not
+	// scrolling it.
+	let speed = if over_sessions(app, p) {
+		0.0
+	} else {
+		drag::edge_speed(point, start, size, p.zoom.factor(), 24.0, 14.0)
+	};
 	let p = app.tab_drag.press.as_mut().expect("press is still present");
 	p.scroll
 		.update(&mut app.ui, node, speed, |doc| super::defer(doc, scroll_tick));
@@ -639,23 +683,28 @@ fn place(app: &mut Tern) {
 		travel.clamp(low - held.start - OVERDRAG, high - (held.start + held.size) + OVERDRAG);
 	p.to = drop_slot(&p.slots, from, offset);
 	p.over = other_group(app, &p);
-	let target = p
-		.over
-		.filter(|&space| host_of(space) == host_of(p.space))
-		.and_then(|space| Some((space, vtabs::group(app, space)?.head)));
+	let target = match p.list {
+		List::Bar => drop_target(app, &p),
+		List::Vertical => p
+			.over
+			.filter(|&space| host_of(space) == host_of(p.space))
+			.and_then(|space| Some((space, vtabs::group(app, space)?.head))),
+	};
 	aim(&mut app.ui, &mut p, target);
 	let tearing = tears(app, &p);
 	show_tearing(app, host, p.at, tearing);
-	if p.over.is_some() && target.is_none() {
-		// Another host's session cannot take it: it goes back.
+	if !sorts(app, &p) || (p.over.is_some() && target.is_none()) {
+		// Outside the strip or over another host: leave the order alone.
 		p.to = from;
 	}
 	// Over a session that takes it the card leaves its own group for the
 	// pointer, but stays clear of the head that says so.
-	let shown = target.map_or(offset, |(space, head)| {
-		let head = measure(app, &p, host, space, head);
-		travel.max(head.start + head.size - held.start)
-	});
+	let shown = target
+		.filter(|_| p.list == List::Vertical)
+		.map_or(offset, |(space, head)| {
+			let head = measure(app, &p, host, space, head);
+			travel.max(head.start + head.size - held.start)
+		});
 	if (p.to != from || target.is_some() || tearing) && !p.moved {
 		// A drag now, so the release selects nothing.
 		p.moved = true;
@@ -736,15 +785,19 @@ fn drop_slot(slots: &[Slot], from: usize, offset: f32) -> usize {
 	from + after - before
 }
 
-/// The pointer was released over or held by `list`'s host at `at` (viewport
-/// px): a drag drops its tab (or session) into the place under it, while a
-/// tab released outside the window opens in a window of its own
-/// ([`tear_off`]).
+/// The release decides which session takes a tab, even without a final
+/// pointer move. A tab released outside the window can still tear off.
 fn drop_held(app: &mut Tern, list: List, at: Vec2) {
-	let Some(mut p) = app.tab_drag.press.take_if(|p| p.list == list) else {
+	let Some(p) = app.tab_drag.press.as_mut().filter(|p| p.list == list) else {
 		return;
 	};
 	p.at = at;
+	if p.lifted && ((list == List::Vertical && p.what == What::Tab) || vtabs::sessions(app)) {
+		place(app);
+	}
+	let Some(p) = app.tab_drag.press.take_if(|p| p.list == list) else {
+		return;
+	};
 	if p.lifted && outside(app.ui.viewport, &p) {
 		tear_off(app, &p);
 		return;
@@ -820,6 +873,19 @@ fn cancel_press(app: &mut Tern, p: Press) {
 fn commit(app: &mut Tern, p: Press) {
 	if !p.lifted {
 		// A click: the tab's (or head's) own handlers take it.
+		return;
+	}
+	// The release's position, even while a rebuilt list awaits its layout.
+	if beside_sessions(app, &p) && !sorts(app, &p) {
+		// The tab leaves the bar whole; the window stays on its session.
+		if let Some((space, _)) = drop_target(app, &p)
+			&& app.session.move_tab_to_space(p.id, space)
+		{
+			release(app, &p);
+			app.render();
+		} else {
+			settle(app, &p);
+		}
 		return;
 	}
 	let s = &app.session;
@@ -1145,6 +1211,271 @@ mod tests {
 	fn send(app: &mut Tern, ev: InputEvent) {
 		app.ui.handle_input(ev);
 		app.drain_deferred();
+	}
+
+	/// [`window`] in the sessions list with a second session, `other`, the
+	/// window still on the first, `home`: `(app, tabs, home, other)`.
+	fn sessions_window() -> (Tern, [u64; 2], u64, u64) {
+		let (mut app, tabs) = window(["alpha", "beta"]);
+		let home = app.session.space;
+		let other = app.session.new_space(Some(String::from("other")));
+		app.session.switch_space(home);
+		app.session.settings.tabs = crate::settings::TabOrientation::Sessions;
+		app.render();
+		app.ui.update(2000.0);
+		app.ui.update(3000.0);
+		(app, tabs, home, other)
+	}
+
+	/// Session `space`'s row in the sessions list, where it shows.
+	fn session_row(app: &Tern, space: u64) -> (NodeId, Rect) {
+		let (_, node) = vtabs::session_rows(app)
+			.find(|&(id, _)| id == space)
+			.expect("the session's row shows");
+		(node, app.ui.rect_now(node).raw())
+	}
+
+	/// Presses the mouse at `from` and moves it through `path`.
+	fn drag_through(app: &mut Tern, from: Vec2, path: &[Vec2]) {
+		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+		let Vec2 { x, y } = from;
+		send(app, InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		for &Vec2 { x, y } in path {
+			send(app, InputEvent::PointerMove { x, y, pointer, mods });
+		}
+	}
+
+	/// The session ids on `space`'s host, in switcher order.
+	fn host_order(app: &Tern, space: u64) -> Vec<u64> {
+		app.session
+			.host_spaces(host_of(space))
+			.iter()
+			.map(|sp| sp.id)
+			.collect()
+	}
+
+	/// A point on the stage: off the tab bar and the sessions list.
+	fn stage(app: &Tern) -> Vec2 {
+		let strip = app.ui.rect_now(tabbar::tabs_host(app)).raw();
+		let list = app.ui.rect_now(vtabs::list(app)).raw();
+		let at = Vec2::new((list.right() + 1280.0) / 2.0, (strip.y + strip.h + 800.0) / 2.0);
+		assert!(!strip.contains(at) && !list.contains(at), "{at:?} is on the stage");
+		at
+	}
+
+	/// The sessions filter's center, off the tab bar and the list.
+	fn filter(app: &Tern) -> Vec2 {
+		let field = app.ui.query_all(".tn-vt-q").expect("parses")[0];
+		let rect = app.ui.rect_now(field).raw();
+		assert!(rect.w > 0.0 && rect.h > 0.0, "the filter shows");
+		let at = rect.center();
+		assert!(!app.ui.rect_now(tabbar::tabs_host(app)).raw().contains(at));
+		assert!(!app.ui.rect_now(vtabs::list(app)).raw().contains(at));
+		at
+	}
+
+	/// Runs the window's timers until a released drag has landed.
+	fn land(app: &mut Tern) {
+		for now in [4000.0, 5000.0] {
+			app.ui.update(now);
+			app.ui.run_callbacks();
+			app.drain_deferred();
+		}
+	}
+
+	/// Lands a canceled drag and checks nothing of it shows: no held tab,
+	/// no `.drop` row, and the tabs back where they showed before it
+	/// (`was`, in `tabs`' order), untransformed.
+	fn at_rest(app: &mut Tern, tabs: [u64; 2], was: [Rect; 2]) {
+		land(app);
+		assert!(app.tab_drag.press.is_none() && app.tab_drag.landed.is_none());
+		let host = tabbar::tabs_host(app);
+		assert!(!app.ui.has_class(host, "dragging") && !app.ui.has_class(host, "landing"));
+		for (_, node) in tabbar::tab_nodes(app) {
+			assert!(!app.ui.has_class(node, "lifted"));
+		}
+		for (_, row) in vtabs::session_rows(app) {
+			assert!(!app.ui.has_class(row, "drop"));
+		}
+		for (id, was) in tabs.into_iter().zip(was) {
+			let now = shown(app, id);
+			assert!((now.x - was.x).abs() < 1.0, "tab {id} rests at {} not {}", now.x, was.x);
+		}
+	}
+
+	/// Beside the sessions list, a tab dragged past its neighbor along the
+	/// bar and let go off it (the stage, the filter), with no move there,
+	/// goes back: the bar keeps its order and its selection.
+	#[test]
+	fn a_tab_let_go_off_the_bar_after_passing_a_neighbor_goes_back() {
+		for away in [stage as fn(&Tern) -> Vec2, filter] {
+			let (mut app, [first, second], home, _) = sessions_window();
+			let selected = app.session.tab().map(|t| t.id);
+			let was = [shown(&mut app, first), shown(&mut app, second)];
+			let Vec2 { x, y } = was[0].center();
+			lift(&mut app, (x, y), &[x + 10.0, was[1].center().x]);
+			assert_eq!(app.tab_drag.press.as_ref().map(|p| p.to), Some(1), "it passed its neighbor");
+			let at = away(&app);
+			let_go(&mut app, (at.x, at.y));
+			assert_eq!(ids(&app), [first, second]);
+			assert_eq!(app.session.space, home);
+			assert_eq!(app.session.tab().map(|t| t.id), selected);
+			at_rest(&mut app, [first, second], was);
+		}
+	}
+
+	/// Let go on the stage right after a session row took it (no move in
+	/// between), the tab stays in its session and the row lets go.
+	#[test]
+	fn a_tab_let_go_off_the_row_it_last_showed_over_stays() {
+		let (mut app, [first, second], home, other) = sessions_window();
+		let was = [shown(&mut app, first), shown(&mut app, second)];
+		let tab = was[0].center();
+		let (row, target) = session_row(&app, other);
+		drag_through(&mut app, tab, &[tab + Vec2::new(10.0, 10.0), target.center()]);
+		assert!(app.ui.has_class(row, "drop"));
+		let at = stage(&app);
+		let_go(&mut app, (at.x, at.y));
+		assert_eq!(app.session.tab_by_id(first).map(|t| t.space), Some(home));
+		assert_eq!(ids(&app), [first, second]);
+		assert_eq!(app.session.space, home);
+		at_rest(&mut app, [first, second], was);
+	}
+
+	/// Let go over another session's row than the one it last showed over
+	/// (no move in between), the tab moves to the row it was let go on.
+	#[test]
+	fn a_tab_moves_to_the_row_it_is_let_go_on_not_the_last_shown() {
+		let (mut app, [first, second], home, other) = sessions_window();
+		let third = app.session.new_space(Some(String::from("third")));
+		app.session.switch_space(home);
+		app.render();
+		app.ui.update(3500.0);
+		let tab = shown(&mut app, second).center();
+		let (row, hovered) = session_row(&app, other);
+		let (_, released) = session_row(&app, third);
+		drag_through(&mut app, tab, &[tab + Vec2::new(-10.0, 10.0), hovered.center()]);
+		assert!(app.ui.has_class(row, "drop"));
+		let_go(&mut app, (released.center().x, released.center().y));
+		assert_eq!(app.session.tab_by_id(second).map(|t| t.space), Some(third));
+		assert!(
+			app.session
+				.space_tabs(other)
+				.iter()
+				.all(|&i| app.session.tabs[i].id != second)
+		);
+		assert!(!app.ui.contains(row) || !app.ui.has_class(row, "drop"));
+		assert_eq!(app.session.space, home);
+		assert_eq!(ids(&app), [first]);
+	}
+
+	/// Beside the sessions list, a tab dragged past its neighbor along the
+	/// bar and let go there takes its place, as without the list.
+	#[test]
+	fn beside_the_sessions_list_a_tab_still_trades_places_along_the_bar() {
+		let (mut app, [first, second], home, _) = sessions_window();
+		let (a, b) = (shown(&mut app, first), shown(&mut app, second));
+		let Vec2 { x, y } = a.center();
+		lift(&mut app, (x, y), &[x + 10.0, b.center().x]);
+		let_go(&mut app, (b.center().x, y));
+		assert_eq!(ids(&app), [second, first]);
+		assert_eq!(app.session.space, home);
+	}
+
+	/// Another host's session row takes no tab: let go there, the tab
+	/// stays; Esc over it puts the tab back too.
+	#[test]
+	fn another_hosts_session_row_takes_no_tab() {
+		let (mut app, [first, second], home, _) = sessions_window();
+		let host = app.session.stage_host("me@devbox").expect("a host");
+		app.session
+			.set_host_state(host, crate::session::hosts::HostState::Connected);
+		let remote = app.session.new_space_on(host, Some(String::from("remote")));
+		app.session.switch_space(home);
+		app.render();
+		app.ui.update(3500.0);
+		assert_ne!(host_of(remote), host_of(home));
+		let was = [shown(&mut app, first), shown(&mut app, second)];
+		let tab = was[0].center();
+		let (row, target) = session_row(&app, remote);
+		drag_through(&mut app, tab, &[tab + Vec2::new(10.0, 10.0), target.center()]);
+		assert!(lifted(&app));
+		assert!(!app.ui.has_class(row, "drop"));
+		let_go(&mut app, (target.center().x, target.center().y));
+		assert_eq!(app.session.tab_by_id(first).map(|t| t.space), Some(home));
+		assert_eq!(ids(&app), [first, second]);
+		at_rest(&mut app, [first, second], was);
+		let (_, target) = session_row(&app, remote);
+		drag_through(&mut app, tab, &[tab + Vec2::new(10.0, 10.0), target.center()]);
+		assert!(cancel(&mut app));
+		let_go(&mut app, (target.center().x, target.center().y));
+		assert_eq!(app.session.tab_by_id(first).map(|t| t.space), Some(home));
+		assert_eq!(ids(&app), [first, second]);
+		assert_eq!(app.session.space, home);
+	}
+
+	/// A tab dropped from the bar onto another session's row moves there
+	/// whole; the window stays on its own session with its other tab.
+	#[test]
+	fn a_tab_dropped_on_a_session_row_moves_there_and_the_window_stays() {
+		let (mut app, [first, second], home, other) = sessions_window();
+		let tab = shown(&mut app, second).center();
+		let (row, target) = session_row(&app, other);
+		drag_through(&mut app, tab, &[tab + Vec2::new(-10.0, 10.0), target.center()]);
+		assert!(lifted(&app));
+		assert!(app.ui.has_class(row, "drop"));
+		let_go(&mut app, (target.center().x, target.center().y));
+		assert_eq!(app.session.tab_by_id(second).map(|t| t.space), Some(other));
+		assert_eq!(app.session.space, home);
+		assert_eq!(ids(&app), [first]);
+	}
+
+	/// Esc over a session row puts the tab back: the release that follows
+	/// neither moves it, reorders the bar, nor switches sessions.
+	#[test]
+	fn canceling_over_a_session_row_changes_nothing() {
+		let (mut app, [first, second], home, other) = sessions_window();
+		let order = host_order(&app, home);
+		let tab = shown(&mut app, first).center();
+		let (row, target) = session_row(&app, other);
+		drag_through(&mut app, tab, &[tab + Vec2::new(10.0, 10.0), target.center()]);
+		assert!(app.ui.has_class(row, "drop"));
+		assert!(cancel(&mut app));
+		let_go(&mut app, (target.center().x, target.center().y));
+		assert!(!app.ui.contains(row) || !app.ui.has_class(row, "drop"));
+		assert_eq!(ids(&app), [first, second]);
+		assert_eq!(app.session.space, home);
+		assert_eq!(host_order(&app, home), order);
+	}
+
+	/// The current session's own row takes no tab.
+	#[test]
+	fn the_current_sessions_row_takes_no_tab() {
+		let (mut app, [first, second], home, _) = sessions_window();
+		let tab = shown(&mut app, first).center();
+		let (row, own) = session_row(&app, home);
+		drag_through(&mut app, tab, &[tab + Vec2::new(10.0, 10.0), own.center()]);
+		assert!(!app.ui.has_class(row, "drop"));
+		let_go(&mut app, (own.center().x, own.center().y));
+		assert_eq!(ids(&app), [first, second]);
+		assert_eq!(app.session.space, home);
+	}
+
+	/// A session row dragged past the next one takes its place in the
+	/// switcher order, as a group does in the vertical list.
+	#[test]
+	fn a_session_row_dragged_past_the_next_takes_its_place() {
+		let (mut app, _, home, other) = sessions_window();
+		assert_eq!(host_order(&app, home), [home, other]);
+		let (_, from) = session_row(&app, home);
+		let (_, past) = session_row(&app, other);
+		let start = from.center();
+		let end = Vec2::new(start.x, past.y + past.h);
+		drag_through(&mut app, start, &[start + Vec2::new(0.0, 10.0), end]);
+		assert!(lifted(&app));
+		let_go(&mut app, (end.x, end.y));
+		assert_eq!(host_order(&app, home), [other, home]);
+		assert_eq!(app.session.space, home);
 	}
 
 	#[test]

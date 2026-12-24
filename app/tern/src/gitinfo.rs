@@ -74,6 +74,11 @@ pub struct Checkout {
 	/// The linked worktree (`git worktree add`) the directory is in; `None`
 	/// in a primary checkout.
 	pub worktree: Option<Worktree>,
+	/// The owner (user or organization) of the checkout's github.com
+	/// repository, as [`crate::github::repo_from_remotes`] picks it
+	/// (`upstream`, else `origin`, else the first github.com remote); `None`
+	/// without one.
+	pub github:   Option<String>,
 }
 
 /// A linked worktree: what a pane's place names it after
@@ -793,6 +798,8 @@ impl GitInfo {
 fn work(asks: &Receiver<Ask>, results: &Sender<Found>, wake: &Wake, done: &AtomicU64) {
 	let mut reads = Reads::default();
 	let mut asked = 0;
+	let owners = std::cell::RefCell::new(Owners::new());
+	let owner = |repo: &GitRepo| github(repo, &mut owners.borrow_mut());
 	loop {
 		let first = match reads.next_due(Instant::now()) {
 			Some(at) => match asks.recv_timeout(at.saturating_duration_since(Instant::now())) {
@@ -814,10 +821,11 @@ fn work(asks: &Receiver<Ask>, results: &Sender<Found>, wake: &Wake, done: &Atomi
 		found.extend(reads.read_due(
 			Instant::now(),
 			locate,
-			|repo: &Arc<GitRepo>| summarize(repo),
+			|repo: &Arc<GitRepo>| summarize(repo, owner(repo)),
 			|repo: &Arc<GitRepo>, summary| Checkout {
 				summary:  summary.clone(),
 				worktree: worktree(repo),
+				github:   owner(repo),
 			},
 			|warm| {
 				if results.send(warm).is_ok() {
@@ -860,14 +868,14 @@ fn locate(dir: &Path) -> Result<Option<(PathBuf, Arc<GitRepo>)>, ()> {
 /// What `repo` shows (one `git status`), `Err` (already logged) when the
 /// read failed or timed out; and how long reading took.
 #[cfg(native)]
-fn summarize(repo: &GitRepo) -> (Result<Checkout, ()>, Duration) {
+fn summarize(repo: &GitRepo, github: Option<String>) -> (Result<Checkout, ()>, Duration) {
 	let root = repo.root();
 	let _span = tracing::debug_span!("git_summary", path = %root.display()).entered();
 	let started = Instant::now();
 	let summary = repo.summary();
 	let took = started.elapsed();
 	let checkout = summary
-		.map(|summary| Checkout { summary, worktree: worktree(repo) })
+		.map(|summary| Checkout { summary, worktree: worktree(repo), github })
 		.map_err(|error| {
 			tracing::debug!(path = %root.display(), error = %error, "cannot read git summary");
 		});
@@ -886,6 +894,54 @@ fn worktree(repo: &GitRepo) -> Option<Worktree> {
 	})
 }
 
+/// The github.com owner each git config file names, by its path, with the
+/// file's [`Stamp`] when read.
+#[cfg(native)]
+type Owners = HashMap<PathBuf, (Option<Stamp>, Option<String>)>;
+
+/// A file's version: when it was written, its length and (on unix) its
+/// inode, which git's write of a new file renamed over it changes.
+#[cfg(native)]
+type Stamp = (Option<std::time::SystemTime>, u64, u64);
+
+/// The [`Stamp`] of the file at `path`; `None` when there is none.
+#[cfg(native)]
+fn stamp(path: &Path) -> Option<Stamp> {
+	let meta = std::fs::metadata(path).ok()?;
+	#[cfg(unix)]
+	let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+	#[cfg(not(unix))]
+	let inode = 0;
+	Some((meta.modified().ok(), meta.len(), inode))
+}
+
+/// The owner of `repo`'s github.com repository: its git config, read on
+/// the worker, never on the UI thread. `owners` keeps what each config
+/// named: a poll or cover costs one look at the file, never a git command,
+/// and a remote added, changed or removed since (whatever wrote it) is read
+/// at the checkout's next read, the one a finished command marks included.
+#[cfg(native)]
+fn github(repo: &GitRepo, owners: &mut Owners) -> Option<String> {
+	let config = repo.info().common_dir.join("config");
+	// Before reading: a write in between leaves the old stamp, so the next
+	// read looks again.
+	let stamp = stamp(&config);
+	if let Some((seen, owner)) = owners.get(&config)
+		&& *seen == stamp
+	{
+		return owner.clone();
+	}
+	if owners.len() >= KEEP && !owners.contains_key(&config) {
+		owners.clear();
+	}
+	let owner = std::fs::read_to_string(&config)
+		.ok()
+		.and_then(|config| crate::github::repo_in_config(&config))
+		.map(|repo| repo.owner);
+	owners.insert(config, (stamp, owner.clone()));
+	owner
+}
+
 #[cfg(all(test, native))]
 mod tests {
 	use std::process::Command;
@@ -893,7 +949,7 @@ mod tests {
 	use super::*;
 
 	fn checkout() -> Checkout {
-		Checkout { summary: Summary::default(), worktree: None }
+		Checkout { summary: Summary::default(), worktree: None, github: None }
 	}
 
 	/// Each directory its own checkout.
@@ -918,7 +974,11 @@ mod tests {
 				summarized.push(checkout.clone());
 				read.clone()
 			},
-			|_: &PathBuf, summary| Checkout { summary: summary.clone(), worktree: None },
+			|_: &PathBuf, summary| Checkout {
+				summary:  summary.clone(),
+				worktree: None,
+				github:   None,
+			},
 			|_| {},
 		);
 		summarized
@@ -1033,7 +1093,7 @@ mod tests {
 				assert_eq!(rx.try_recv().unwrap(), (deeper.clone(), Some(checkout())));
 				(Ok(updated.clone()), Duration::from_secs(2))
 			},
-			|(), summary| Checkout { summary: summary.clone(), worktree: None },
+			|(), summary| Checkout { summary: summary.clone(), worktree: None, github: None },
 			|warm| tx.send(warm).unwrap(),
 		);
 		assert!(changed.contains(&(deeper, Some(updated))));
@@ -1185,7 +1245,79 @@ mod tests {
 		}
 		let c = info.get(repo.path()).expect("a checkout");
 		assert_eq!((c.summary.branch.as_deref(), c.summary.untracked), (Some("main"), 1));
+		assert_eq!(c.github, None);
 		assert!(info.get(plain.path()).is_none());
+	}
+
+	/// Runs `git args` in `dir`.
+	fn git(dir: &Path, args: &[&str]) {
+		let status = Command::new("git")
+			.current_dir(dir)
+			.args(args)
+			.status()
+			.expect("git runs");
+		assert!(status.success(), "git {args:?}");
+	}
+
+	/// The github.com owner `dir` shows once every read asked of it came
+	/// back.
+	fn owner_once_settled(info: &mut GitInfo, dir: &Path) -> Option<String> {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			info.poll();
+			if info.settled(dir) {
+				return info.get(dir).expect("a checkout").github.clone();
+			}
+			assert!(Instant::now() < deadline, "the worker never answered");
+			std::thread::sleep(Duration::from_millis(10));
+		}
+	}
+
+	#[test]
+	fn a_checkout_names_its_github_owner_preferring_upstream() {
+		let repo = tempfile::tempdir().expect("a directory");
+		git(repo.path(), &["init", "-q", "-b", "main"]);
+		git(repo.path(), &["remote", "add", "origin", "git@github.com:fork-owner/widgets.git"]);
+		git(repo.path(), &["remote", "add", "upstream", "https://github.com/widget-org/widgets.git"]);
+		let mut info = GitInfo::default();
+		info.start(Wake::Noop);
+		info.watch(vec![repo.path().to_path_buf()]);
+		assert_eq!(owner_once_settled(&mut info, repo.path()).as_deref(), Some("widget-org"));
+	}
+
+	#[test]
+	fn a_refresh_reads_the_github_owner_again_as_remotes_come_change_and_go() {
+		let repo = tempfile::tempdir().expect("a directory");
+		let dir = repo.path();
+		git(dir, &["init", "-q", "-b", "main"]);
+		let mut info = GitInfo::default();
+		info.start(Wake::Noop);
+		info.watch(vec![dir.to_path_buf()]);
+		assert_eq!(owner_once_settled(&mut info, dir), None, "no remote yet");
+		// Each step is a command finishing in the pane: it marks the
+		// directory, and the next watch carries the mark.
+		let steps: [(&[&str], Option<&str>); 5] = [
+			(
+				&["remote", "add", "origin", "git@github.com:fork-owner/widgets.git"],
+				Some("fork-owner"),
+			),
+			(
+				&["remote", "add", "upstream", "https://github.com/widget-org/widgets.git"],
+				Some("widget-org"),
+			),
+			(
+				&["remote", "set-url", "upstream", "https://github.com/moved-org/widgets.git"],
+				Some("moved-org"),
+			),
+			(&["remote", "remove", "upstream"], Some("fork-owner")),
+			(&["remote", "remove", "origin"], None),
+		];
+		for (args, owner) in steps {
+			git(dir, args);
+			info.refresh(dir);
+			info.watch(vec![dir.to_path_buf()]);
+			assert_eq!(owner_once_settled(&mut info, dir).as_deref(), owner, "after git {args:?}");
+		}
 	}
 
 	#[cfg(unix)]

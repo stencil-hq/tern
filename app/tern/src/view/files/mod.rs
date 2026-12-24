@@ -1108,7 +1108,13 @@ fn sync_view(app: &mut Tern) {
 /// shows.
 fn sync_width(app: &mut Tern, open: bool) {
 	let width = clamp_width(app, app.session.settings.file_tree.width);
-	let panel = app.ui.viewport.w;
+	// In the two-axis layout the sessions column already owns part of
+	// the viewport. The stage size observer updates this after a resize.
+	let panel = if super::vtabs::sessions(app) {
+		app.ui.rect_now(app.regions.panel).raw().w
+	} else {
+		app.ui.viewport.w
+	};
 	let over = open && panel - f32::from(width) < NARROW;
 	let want = (if open && !over { width } else { 0 }, over);
 	let root = app.tree.root;

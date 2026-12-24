@@ -89,7 +89,7 @@
 	}
 	/* rail's column draws the badge as a labeled row (layouts.css .tb-row):
    the count follows the label instead of riding the bell */
-	html.lay-rail.tabs-h #tabbar .tn-ib-pip {
+	html.lay-rail.tabs-h:where(:not(.tabs-s)) #tabbar .tn-ib-pip {
 		position: static;
 	}
 	/* the vertical tab column's foot keeps a second badge, which only studio

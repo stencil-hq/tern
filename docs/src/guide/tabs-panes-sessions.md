@@ -58,7 +58,9 @@ a strip at the window's edge and slides out while the pointer rests there;
 section has **Scroll over side tabs to switch tabs**, **Number side tabs
 across sessions** and **Show agent activity in tabs**: while an agent works
 or waits on you, its tab says under its name what the agent reports doing
-(its OSC 7501 status message). Side tabs and the Rail layout show it.
+(its OSC 7501 status message). Side tabs and the Rail layout show it. The
+third choice there, **Sessions**, keeps the current session's tabs in the tab
+strip and lists sessions on the left: see [Session sidebar](#session-sidebar).
 
 **Peek at tabs** ⌃⌥↓ (Ctrl+Alt+↓) and **Mission Control** ⌃⌥↑ (Ctrl+Alt+↑)
 show your tabs at a glance. On a Mac trackpad, Settings › Terminal ›
@@ -139,6 +141,33 @@ switches to that session and focuses the pane.
 Settings › Sessions › This window › Clicking another session's tab sets
 whether clicking a tab of another session in the side tabs switches to it
 at once.
+
+### Session sidebar
+
+Settings › Appearance › Interface style › Tabs › **Sessions**, or **Session
+sidebar** in the palette, lists the window's sessions down the left edge,
+one row each with its name and how many tabs it has. A GitHub checkout can
+show its owner's avatar; otherwise the row uses the session's initial.
+A dot shows when a session is working or needs you. Click a row to switch: its
+tabs return to the tab strip as you left them. In Dock, the strip stays at
+the bottom of the window. Double-click a row to rename the
+session, and drop a tab on another session's row on the same host to move
+the tab there. Filter the list by session name without hiding tabs in the strip.
+Right-click a session to move it up, down or to the top of its host's list,
+copy its last focused pane's path or reveal a local folder in your file manager.
+
+The **+** beside the filter makes a **New session**; in the desktop app it opens a
+menu that also has **New session in folder…**, which asks for a folder and
+starts a session on this computer named after it.
+
+At the foot, open **AI usage**, list the focused repository's **Pull requests**
+or **Check for updates**. GitHub and update controls appear where those
+commands are available. Checking for updates doesn't restart Tern.
+
+**Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\) and **Hide side tabs** work on
+the session list as on side tabs. **Toggle tab orientation** ⇧⌘S moves from
+the session list to side tabs, then back and forth between side and top
+tabs; pick **Sessions** again to return to the list.
 
 ## The session daemon
 

@@ -122,10 +122,7 @@ impl RetainedComponent for AuthorAvatar {
 	fn mount(doc: &mut Document, parent: NodeId, props: Self) -> (NodeId, AuthorAvatarState) {
 		let email_key = Rc::new(RefCell::new(props.email.trim().to_lowercase()));
 		let root = doc.mount_component::<stencil_kit::Avatar>(parent, kit_avatar(&props));
-		doc.set_painted(root, Disc {
-			images: Rc::clone(&props.images),
-			email:  Rc::clone(&email_key),
-		});
+		paint_picture(doc, root, Rc::clone(&props.images), Rc::clone(&email_key));
 		let state = AuthorAvatarState { email_key, images: props.images, class: props.class };
 		(root, state)
 	}
@@ -143,14 +140,28 @@ impl RetainedComponent for AuthorAvatar {
 	}
 
 	fn render(doc: &mut Document, root: NodeId, state: &mut AuthorAvatarState) {
-		let _ = doc.use_context::<AvatarRevision>(root);
-		let has_img = state
-			.images
-			.borrow()
-			.contains_key(state.email_key.borrow().as_str());
-		doc.toggle_class(root, "has-img", has_img);
-		doc.mark_paint(root);
+		show_picture(doc, root, &state.images, state.email_key.borrow().as_str());
 	}
+}
+
+/// Paints the picture uploaded for `key` (a trimmed lowercase email, read
+/// at every paint) over avatar `root`'s initials once it arrives.
+pub(crate) fn paint_picture(
+	doc: &mut Document,
+	root: NodeId,
+	images: Images,
+	key: Rc<RefCell<String>>,
+) {
+	doc.set_painted(root, Disc { images, email: key });
+}
+
+/// From a component's `render`: subscribes avatar `root` to picture
+/// arrivals and marks it `has-img` while `key`'s picture is uploaded.
+pub(crate) fn show_picture(doc: &mut Document, root: NodeId, images: &Images, key: &str) {
+	let _ = doc.use_context::<AvatarRevision>(root);
+	let has_img = images.borrow().contains_key(key);
+	doc.toggle_class(root, "has-img", has_img);
+	doc.mark_paint(root);
 }
 
 /// Mounts an avatar disc for `name` <`email`> under `parent` with `class`

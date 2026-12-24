@@ -15,9 +15,13 @@
    .wgc-usage-cr(data-tone=warn)  a cell's time to its reset; over pace, a
      flame and the time until it runs out
    .wgc-usage-others > .wgc-usage-other  an account without a window
-   `data-level` ok/warn/bad on windows and cells sets `--u`. */
+   `data-level` ok/warn/bad on windows and cells sets `--u`.
 
-.wgc[data-widget^='usage:'] {
+   .wgc-limits                     the limits card (every provider): its head,
+     then .wgc-limits-list > .wgc-limits-p, a provider's .wgc-limits-ph head
+     over its windows and accounts */
+
+.wgc:is([data-widget^='usage:'], .wgc-limits) {
 	width: 352px;
 	/* in a short window the accounts give way first, then the sections scroll */
 	max-height: calc(100vh / var(--tn-zoom, 1) - 56px);
@@ -348,6 +352,25 @@
 	}
 	.wgc-usage-failed {
 		color: var(--bad-ink);
+	}
+
+	/* ---------- limits card: a section per provider */
+	.wgc-limits-list {
+		max-height: min(480px, calc(100vh / var(--tn-zoom, 1) - 120px));
+		overflow-y: auto;
+		scrollbar-width: none;
+	}
+	.wgc-limits-p {
+		display: flex;
+		flex-direction: column;
+		border-top: 1px solid var(--l1);
+		.wgc-usage-pool {
+			border-top: 0;
+			padding-top: 0;
+		}
+	}
+	.wgc-limits-ph {
+		padding-bottom: 4px;
 	}
 }
 

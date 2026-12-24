@@ -375,7 +375,7 @@ impl Node {
 	/// Pane ids in reading order (left to right, top to bottom).
 	pub fn leaves(&self) -> Vec<u64> {
 		let mut out = Vec::new();
-		self.collect(&mut out);
+		self.for_each_leaf(&mut |id| out.push(id));
 		out
 	}
 
@@ -387,13 +387,13 @@ impl Node {
 		}
 	}
 
-	/// Appends the pane ids under this node to `out`.
-	fn collect(&self, out: &mut Vec<u64>) {
+	/// Visits pane ids in reading order without allocating a list.
+	pub(crate) fn for_each_leaf(&self, visit: &mut impl FnMut(u64)) {
 		match self {
-			Self::Leaf(id) => out.push(*id),
+			Self::Leaf(id) => visit(*id),
 			Self::Split(s) => {
-				s.a.collect(out);
-				s.b.collect(out);
+				s.a.for_each_leaf(visit);
+				s.b.for_each_leaf(visit);
 			},
 		}
 	}

@@ -103,7 +103,7 @@
 		&[hidden] {
 			display: none;
 		}
-		html.lay-rail & {
+		html.lay-rail:where(:not(.tabs-s)) & {
 			margin: 0 0 4px;
 			width: 100%;
 			&::after {
@@ -212,7 +212,7 @@
 	/* rail's column: the account's picture, its name taking the room, the
    others at the end (tabs.css keeps the bare stack in the head row of
    vertical tabs) */
-	html.lay-rail.tabs-h :scope.tn-peers {
+	html.lay-rail.tabs-h:where(:not(.tabs-s)) :scope.tn-peers {
 		width: 100%;
 		margin: 0 0 4px;
 		padding: 0 8px 0 5px;

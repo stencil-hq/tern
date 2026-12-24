@@ -1,8 +1,8 @@
-//! The sidebar: the vertical tab column (`vtabs`, while tabs are vertical):
+//! The sidebar: the vertical tab list or the sessions column (`vtabs`):
 //! every session's tabs grouped by session, the tab filter at its foot and,
 //! under it in studio, the inbox bell ([`inbox::foot_badge`]).
 //!
-//! `#sidebar` shows only with vertical tabs (`html.tabs-v`, `tabs.css`); the
+//! `#sidebar` shows with `html.tabs-v` or `html.tabs-s` (`tabs.css`); the
 //! rows and the filter are `vtabs`'s.
 //!
 //! **Auto-hide** ([`Settings::tabs_autohide`](crate::settings::Settings),
@@ -332,22 +332,21 @@ fn grip_dblclick(app: &mut Tern) {
 	set_width(app, None);
 }
 
-/// Whether the column auto-hides: vertical tabs with
+/// Whether the column auto-hides: a sidebar with
 /// [`Settings::tabs_autohide`](crate::settings::Settings) on.
 fn autohide(app: &Tern) -> bool {
-	vtabs::vertical(app) && app.session.settings.tabs_autohide
+	vtabs::sidebar(app) && app.session.settings.tabs_autohide
 }
 
-/// Whether the column is hidden ([`toggle`]); `None` without one (tabs
-/// along the top: the View menu's Hide Sidebar is disabled).
+/// Whether the column is hidden ([`toggle`]); `None` without one.
 pub fn hidden(app: &Tern) -> Option<bool> {
-	vtabs::vertical(app).then_some(app.session.settings.tabs_autohide)
+	vtabs::sidebar(app).then_some(app.session.settings.tabs_autohide)
 }
 
 /// Hides the column to its strip, or shows it again, and saves it.
 ///
 /// The setting is [`Settings::tabs_autohide`](crate::settings::Settings);
-/// nothing with tabs along the top. Hiding hands the keys from the column back
+/// unchanged without a sidebar. Hiding hands the keys from the column back
 /// to the focused block, as focus in it would hold it out ([`needed`]).
 pub fn toggle(app: &mut Tern) {
 	let Some(hidden) = hidden(app) else {
@@ -363,8 +362,9 @@ pub fn toggle(app: &mut Tern) {
 
 /// Whether focus is in the column (or in rail's and studio's head).
 fn focus_in(app: &Tern) -> bool {
-	let head = matches!(super::shell::layout(app), Some(Layout::Rail | Layout::Studio))
-		.then(|| super::tabbar::bar(app));
+	let head = (vtabs::vertical(app)
+		&& matches!(super::shell::layout(app), Some(Layout::Rail | Layout::Studio)))
+	.then(|| super::tabbar::bar(app));
 	app.ui.focused().is_some_and(|node| {
 		app.ui
 			.inclusive_ancestors(node)
@@ -375,7 +375,7 @@ fn focus_in(app: &Tern) -> bool {
 /// Whether the column comes out whatever the pointer does: focus is in it
 /// ([`focus_in`]), or ⌥'s tab numbers show.
 fn needed(app: &Tern) -> bool {
-	focus_in(app) || super::tabbar::numbers(app)
+	focus_in(app) || (vtabs::vertical(app) && super::tabbar::numbers(app))
 }
 
 /// Whether the column, once out, stays out when the pointer leaves: it is
@@ -385,6 +385,7 @@ fn held(app: &Tern) -> bool {
 	needed(app)
 		|| app.sidebar.grip.is_some()
 		|| hosts::popover_open(app)
+		|| super::widgets::limits_open(app)
 		|| menus::is_open(app)
 		|| super::addstrip::is_open(app)
 }
@@ -462,7 +463,8 @@ fn visibility(app: &mut Tern, side: NodeId) {
 	}
 	let out = auto && (app.sidebar.reveal.peek || needed(app));
 	ui!(patch &mut app.ui, html => <html class:tn-vt-out={out}/>);
-	let head = matches!(super::shell::layout(app), Some(Layout::Rail | Layout::Studio));
+	let head = vtabs::vertical(app)
+		&& matches!(super::shell::layout(app), Some(Layout::Rail | Layout::Studio));
 	let bar = super::tabbar::bar(app);
 	app.ui.set_native_hole(bar, auto && head && out);
 }

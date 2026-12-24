@@ -237,7 +237,7 @@
 			}
 		}
 		/* rail's column draws them as labeled rows: as wide as the column, 44pt tall */
-		&.lay-rail.tabs-h #tabbar .tb-row {
+		&.lay-rail.tabs-h:where(:not(.tabs-s)) #tabbar .tb-row {
 			width: auto;
 			height: auto;
 			min-height: 44px;

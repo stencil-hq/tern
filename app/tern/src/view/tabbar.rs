@@ -343,6 +343,7 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 	let (s, plugins) = (&app.session, &app.plugins);
 	let layout = super::shell::layout(app);
 	let flat = layout.is_some_and(|layout| !layout.tab_icons());
+	let rail_column = layout == Some(Layout::Rail) && !super::vtabs::sessions(app);
 	s.tabs
 		.iter()
 		.enumerate()
@@ -366,9 +367,10 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 				}
 			});
 			let deck = Deck::of(s, t);
-			// Only Rail shows the second line the activity takes.
+			// Only Rail's tab column shows the second line the activity takes;
+			// the session list's strip stays one row high.
 			let activity = pane
-				.filter(|_| s.settings.tab_activity && layout == Some(Layout::Rail))
+				.filter(|_| s.settings.tab_activity && rail_column)
 				.and_then(Pane::activity);
 			// Labels and flat faces share block order. The deck already
 			// computed every leaf's card; only floats and sheets need new ones.

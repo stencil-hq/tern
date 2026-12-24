@@ -1,7 +1,7 @@
 //! Tab orientation (⇧⌘S, [`TabOrientation`]) and the vertical tab list.
 //!
-//! **The rule, per layout.** Horizontal puts the tabs along the top in the
-//! layout's own tab bar: `#tabbar` (`tabbar`). Vertical puts every
+//! **The rule, per layout.** Horizontal uses the layout's own tab bar:
+//! `#tabbar` (`tabbar`). Vertical puts every
 //! session's tabs down the left edge, grouped by session in switcher order
 //! (switching sessions never reorders them; the list scrolls to the active
 //! row instead, [`reveal_active`]), each row a Deck icon (its tiles wearing
@@ -24,6 +24,10 @@
 //! Files, bell; no host button, as the host heads name it). The column can
 //! auto-hide to a strip at the edge, which
 //! ⌘B turns on and off (`super::sidebar`).
+//!
+//! Sessions keeps the layout's tab strip for the current session and uses
+//! the column for session destinations only. Its rows share host headings,
+//! reordering, filtering and keyboard navigation with the vertical list.
 //!
 //! The filter fuzzy-matches titles (kit `fuzzy`) and marks the hits with a
 //! tint, never a heavier weight, so matched text keeps its width. Groups
@@ -50,6 +54,9 @@
 //! ([`SETTLE_MS`], ease-out, no overshoot), rows that go fade out where
 //! they were ([`FADE_OUT_MS`], on a layer over the list, `.tn-vt-ghosts`)
 //! and rows that come fade in ([`FADE_IN_MS`]) as the others slide past.
+
+mod avatar;
+mod session_list;
 
 use std::collections::{HashMap, HashSet};
 
@@ -96,7 +103,7 @@ impl Reaction for Vtabs {
 
 	const PHASE: Phase = Phase::Layout;
 	const SHEET: Option<(&'static str, &'static Sheet)> = Some(("tn-vtabs", &tabbar::TABS));
-	const SKINS: &'static [Sheet] = &[super::hosts::HOSTS];
+	const SKINS: &'static [Sheet] = &[super::hosts::HOSTS, super::sessions::SESSIONS];
 
 	fn react(app: &mut Tern, _: NodeId, _: &(), _: Change) {
 		sync(app);
@@ -186,6 +193,8 @@ struct Group {
 	total:   usize,
 	/// Folded unless a filter temporarily opens it.
 	folded:  bool,
+	/// In Sessions mode the whole group is one destination, not a disclosure.
+	summary: Option<session_list::Summary>,
 }
 
 /// Sidebar tab navigation, filtering and wheel gestures.
@@ -195,6 +204,8 @@ pub struct Vtabs {
 	list:  NodeId,
 	/// The field's kit handle supplies value, focus and clear.
 	field: Option<FieldHandle>,
+	/// The session list's quick actions, separate from the tab controls.
+	tools: NodeId,
 }
 
 /// Mounts the list host into the sidebar.
@@ -222,9 +233,18 @@ pub fn mount_filter(app: &mut Tern, side: NodeId) {
 			<button class="icon-btn tn-vt-gear" title={super::commands::Command::Preferences.title()} aria-label={stencil_i18n::tr!("core.vtabs.preferences")}
 				on:click={|doc, _| super::defer(doc, |app| super::prefs::open(app, None))}><i:gear/></button>
 			<span ref={&mut field_slot} class="tn-vt-q"/>
+			<button class="icon-btn tn-session-add" title={super::commands::Command::NewSession.title()}
+				aria-label={super::commands::Command::NewSession.title()}
+				on:click={|doc, ev| {
+					let anchor = ev.current;
+					super::defer(doc, move |app| session_list::add(app, anchor));
+				}}><i:plus/></button>
 		</div>
 	);
-	ui.attach_component_sheets(root, "tn-vt-find", &[tabbar::TABS]);
+	ui.attach_component_sheets(root, "tn-vt-find", &[tabbar::TABS, super::sessions::SESSIONS]);
+	let tools = ui!(retain ui, side => <div class="tn-session-tools" hidden/>);
+	ui.attach_component_sheets(tools, "tn-session-tools", &[super::sessions::SESSIONS]);
+	app.vtabs.tools = tools;
 	let field_host = field_slot.expect("mounted filter field slot");
 	let search = SearchField::default()
 		.placeholder(stencil_i18n::tr!("core.vtabs.filter_tabs"))
@@ -346,7 +366,20 @@ pub fn group(app: &Tern, space: u64) -> Option<NavGroupHandle> {
 }
 
 fn group_head(app: &Tern, space: u64) -> Option<NodeId> {
+	if sessions(app) {
+		return session_rows(app).find_map(|(id, node)| (id == space).then_some(node));
+	}
 	group(app, space).map(|h| h.head)
+}
+
+/// Visible session destinations, in sidebar order, excluding host headings.
+pub(super) fn session_rows(app: &Tern) -> impl Iterator<Item = (u64, NodeId)> + '_ {
+	app.ui.children(list(app)).iter().filter_map(|&node| {
+		let id = app.ui.state::<SpaceKey>(node)?.0;
+		app.ui
+			.has_class(node, "tn-session-row")
+			.then_some((id, node))
+	})
 }
 
 /// Mounted tab rows in a session, in drag order.
@@ -394,10 +427,20 @@ pub fn vertical(app: &Tern) -> bool {
 	app.session.settings.tabs == TabOrientation::Vertical && !super::phone::on(app)
 }
 
+/// The independent session list never replaces the phone's drawer.
+pub(super) fn sessions(app: &Tern) -> bool {
+	app.session.settings.tabs == TabOrientation::Sessions && super::shell::layout(app).is_some()
+}
+
+/// Either presentation of the resizable, auto-hiding sidebar.
+pub(super) fn sidebar(app: &Tern) -> bool {
+	vertical(app) || sessions(app)
+}
+
 /// Whether the tabs run down a column (the vertical list, rail's bar), where
 /// a tab moves up and down instead of left and right.
 pub fn column(app: &Tern) -> bool {
-	vertical(app) || super::shell::layout(app) == Some(Layout::Rail)
+	vertical(app) || (!sessions(app) && super::shell::layout(app) == Some(Layout::Rail))
 }
 
 /// The host heads, in host order: every remote host's (one connecting or
@@ -484,6 +527,7 @@ fn groups(
 				rows,
 				total,
 				folded: query.is_empty() && sp.folded,
+				summary: None,
 			})
 		})
 		.collect()
@@ -503,34 +547,83 @@ fn sync(app: &mut Tern) {
 		app.ui.take_state::<WheelTabs>(list);
 	}
 	let html = app.ui.root();
+	let sessions = sessions(app);
 	let was_vertical = app.ui.has_class(html, "tabs-v");
-	if vertical && app.ui.has_class(html, "tabs-h") {
+	let was_sessions = app.ui.has_class(html, "tabs-s");
+	if (vertical || sessions) && !was_vertical && !was_sessions && app.ui.has_class(html, "tabs-h") {
 		app.ui.add_class(list, "turn");
 	}
 	app.ui.toggle_class(html, "tabs-v", vertical);
 	app.ui.toggle_class(html, "tabs-h", !vertical);
-	if was_vertical != vertical {
-		// Toggle Sidebar claims its keys only in the vertical layout.
+	app.ui.toggle_class(html, "tabs-s", sessions);
+	if (was_vertical || was_sessions) != (vertical || sessions) {
+		// Toggle Sidebar claims its keys only when there is a sidebar.
 		super::keys::refresh_editor_keys(app);
 	}
-	if !vertical {
+	if sessions || was_sessions {
+		session_list::tools(app, sessions);
+	}
+	let field = app.vtabs.field.expect("mounted tab filter");
+	if sessions != was_sessions {
+		// A tab-title query should never hide an unrelated list of sessions.
+		field.set_value(&mut app.ui, "");
+		let (label, hint) = if sessions {
+			(
+				stencil_i18n::tr!("core.palette.sessions"),
+				stencil_i18n::tr!("core.vtabs.filter_sessions"),
+			)
+		} else {
+			(
+				stencil_i18n::tr!("core.vtabs.tabs_by_session"),
+				stencil_i18n::tr!("core.vtabs.filter_tabs"),
+			)
+		};
+		app.ui.patch_attr(list, "aria-label", label.as_ref());
+		app.ui.patch_component::<SearchField>(
+			field.root,
+			SearchField::default()
+				.placeholder(hint.as_ref())
+				.label(hint.as_ref())
+				.host_escape(true),
+		);
+	}
+	if !vertical && !sessions {
 		return;
 	}
-	let input = app.vtabs.field.expect("mounted tab filter").input;
-	let query = app.ui.input_value(input).trim();
-	let mut groups = groups(&app.session, &app.plugins, query, &tabbar::picked(app));
+	let mut groups = if sessions {
+		session_list::groups(app, field.input)
+	} else {
+		let query = app.ui.input_value(field.input).trim();
+		groups(&app.session, &app.plugins, query, &tabbar::picked(app))
+	};
+	let query = app.ui.input_value(field.input).trim();
 	let heads = heads(&app.session);
-	let empty = groups
-		.is_empty()
-		.then(|| stencil_i18n::tr!("core.vtabs.no_tabs_match_value1", value1 = query));
-	let old = rows(app).find_map(|(id, node)| app.ui.has_class(node, "on").then_some(id));
-	let active = groups
-		.iter()
-		.flat_map(|g| &g.rows)
-		.find(|r| r.on)
-		.map(|r| r.tab);
-	let selected = !was_vertical || old != active;
-	if was_vertical
+	let empty = groups.is_empty().then(|| {
+		if sessions {
+			stencil_i18n::tr!("core.vtabs.no_sessions_match_value1", value1 = query)
+		} else {
+			stencil_i18n::tr!("core.vtabs.no_tabs_match_value1", value1 = query)
+		}
+	});
+	let same_list = if sessions { was_sessions } else { was_vertical };
+	let (old, active) = if sessions {
+		(
+			session_rows(app).find_map(|(id, node)| app.ui.has_class(node, "on").then_some(id)),
+			groups.iter().find(|g| g.current).map(|g| g.space),
+		)
+	} else {
+		(
+			rows(app).find_map(|(id, node)| app.ui.has_class(node, "on").then_some(id)),
+			groups
+				.iter()
+				.flat_map(|g| &g.rows)
+				.find(|r| r.on)
+				.map(|r| r.tab),
+		)
+	};
+	let selected = !same_list || old != active;
+	if vertical
+		&& was_vertical
 		&& selected
 		&& let Some(group) = groups.iter_mut().find(|g| g.current)
 		&& app.session.space_of(group.space).is_some_and(|s| s.folded)
@@ -545,15 +638,22 @@ fn sync(app: &mut Tern) {
 	let held_tab = held.and_then(|node| tabrow::id(&app.ui, node));
 	// Geometry reads are for motion, not for deciding what to patch. No
 	// synchronous layout on a title, focus or output update in place.
-	let moving = was_vertical
-		&& (!mounted(&app.ui, list)
-			.map(|(id, h)| (id, h.collapsed(&app.ui), group_rows(&app.ui, h).count()))
-			.eq(groups.iter().map(|g| (g.space, g.folded, g.rows.len())))
-			|| !rows(app)
+	let moving = if sessions {
+		was_sessions
+			&& !session_rows(app)
 				.map(|(id, _)| id)
-				.eq(groups.iter().flat_map(|g| g.rows.iter().map(|r| r.tab)))
-			|| app.ui.children(list).len()
-				!= heads.len() + groups.len() + usize::from(empty.is_some()));
+				.eq(groups.iter().map(|g| g.space))
+	} else {
+		was_vertical
+			&& (!mounted(&app.ui, list)
+				.map(|(id, h)| (id, h.collapsed(&app.ui), group_rows(&app.ui, h).count()))
+				.eq(groups.iter().map(|g| (g.space, g.folded, g.rows.len())))
+				|| !rows(app)
+					.map(|(id, _)| id)
+					.eq(groups.iter().flat_map(|g| g.rows.iter().map(|r| r.tab)))
+				|| app.ui.children(list).len()
+					!= heads.len() + groups.len() + usize::from(empty.is_some()))
+	};
 	let was = moving.then(|| {
 		// Where each part shows, off its place where a drag that just
 		// dropped left it ([`tabdrag::shift`]).
@@ -564,13 +664,21 @@ fn sync(app: &mut Tern) {
 			let shown = Vec2::new(zoom.window(at.x), zoom.window(at.y));
 			was.insert(key, app.ui.rect(node).raw() + shown);
 		}
-		lift(app, &groups, &was);
+		if !sessions {
+			lift(app, &groups, &was);
+		}
 		was
 	});
 	render(&mut app.ui, list, &heads, &groups, empty.as_deref());
 	let items = list_items(&app.ui, list);
 	let active_row = active
-		.and_then(|id| row(app, id))
+		.and_then(|id| {
+			if sessions {
+				group_head(app, id)
+			} else {
+				row(app, id)
+			}
+		})
 		.filter(|n| items.contains(n));
 	let cursor = held
 		.filter(|n| items.contains(n))
@@ -592,10 +700,8 @@ fn sync(app: &mut Tern) {
 		stencil_kit::focus::focus(&mut app.ui, to);
 	}
 	if selected && let Some(group) = groups.iter().find(|g| g.current) {
-		for node in [group_head(app, group.space), active_row]
-			.into_iter()
-			.flatten()
-		{
+		let tab = active_row.filter(|_| !sessions);
+		for node in [group_head(app, group.space), tab].into_iter().flatten() {
 			app.ui.scroll_into_view(node, ScrollBlock::Nearest);
 		}
 	}
@@ -624,6 +730,11 @@ enum Part {
 }
 
 fn parts(app: &Tern) -> Vec<(Part, NodeId)> {
+	if sessions(app) {
+		return session_rows(app)
+			.map(|(id, node)| (Part::Head(id), node))
+			.collect();
+	}
 	mounted(&app.ui, list(app))
 		.flat_map(|(space, group)| {
 			std::iter::once((Part::Head(space), group.head))
@@ -685,6 +796,7 @@ fn lift(app: &mut Tern, groups: &[Group], was: &HashMap<Part, Rect>) {
 enum ListKey {
 	Host(HostId),
 	Group(u64),
+	Session(u64),
 	Empty,
 }
 
@@ -706,7 +818,12 @@ fn render(ui: &mut Document, list: NodeId, heads: &[Head], groups: &[Group], emp
 			}
 			next += at + 1;
 		}
-		entries.push((list, ListKey::Group(group.space), Entry::Group(group)));
+		let key = if group.summary.is_some() {
+			ListKey::Session(group.space)
+		} else {
+			ListKey::Group(group.space)
+		};
+		entries.push((list, key, Entry::Group(group)));
 	}
 	for head in &heads[next..] {
 		entries.push((list, ListKey::Host(head.host), Entry::Host(head)));
@@ -719,7 +836,11 @@ fn render(ui: &mut Document, list: NodeId, heads: &[Head], groups: &[Group], emp
 		entries,
 		|ui, parent, _, entry| {
 			let root = if let Entry::Group(group) = entry {
-				mount_group(ui, parent, group)
+				if group.summary.is_some() {
+					session_list::mount(ui, parent, group.space)
+				} else {
+					mount_group(ui, parent, group)
+				}
 			} else {
 				let root = ui.create(Tag::Div);
 				ui.append(parent, root);
@@ -730,6 +851,9 @@ fn render(ui: &mut Document, list: NodeId, heads: &[Head], groups: &[Group], emp
 		},
 		|ui, root, _, entry| patch_entry(ui, root, entry),
 	);
+	if groups.first().is_some_and(|g| g.summary.is_some()) {
+		return;
+	}
 	// A single key domain spans every group's items slot. Moves preserve
 	// row focus, pointer capture, title ink and the tile stack.
 	let destinations = mounted(ui, list)
@@ -798,9 +922,13 @@ fn mount_group(ui: &mut Document, parent: NodeId, group: &Group) -> NodeId {
 		});
 		true
 	});
-	panedrag::attach_space(ui, h.head, Some(space));
-	let head = h.head;
-	ui.on_event(h.head, EventKind::PointerDown, move |doc, ev| {
+	attach_session(ui, h.head, space);
+	h.root
+}
+
+fn attach_session(ui: &mut Document, head: NodeId, space: u64) {
+	panedrag::attach_space(ui, head, Some(space));
+	ui.on_event(head, EventKind::PointerDown, move |doc, ev| {
 		// The secondary button opens the session's menu (a ⌃-click stays
 		// the head's fold); the document's press handler would close it as
 		// a press outside.
@@ -814,12 +942,15 @@ fn mount_group(ui: &mut Document, parent: NodeId, group: &Group) -> NodeId {
 		let event = ev.clone();
 		super::defer(doc, move |app| tabdrag::arm_session(app, space, &event));
 	});
-	h.root
 }
 
 fn patch_entry(ui: &mut Document, root: NodeId, entry: &Entry<'_>) {
 	match entry {
 		Entry::Group(group) => {
+			if let Some(summary) = &group.summary {
+				session_list::patch(ui, root, group, summary);
+				return;
+			}
 			let h = *ui.component_state::<NavGroup>(root).expect("session group");
 			ui.toggle_class(root, "g-sp-cur", group.current);
 			ui.toggle_class(root, "g-sp", !group.current);
@@ -850,6 +981,7 @@ fn list_items(ui: &Document, list: NodeId) -> Vec<NodeId> {
 	let mut stack: Vec<NodeId> = ui.children(list).iter().rev().copied().collect();
 	while let Some(n) = stack.pop() {
 		if ui.has_class(n, "nav-row")
+			|| ui.has_class(n, "tn-session-row")
 			|| ui.has_class(n, "nav-head")
 			|| ui.has_class(n, "tn-vt-host-name")
 		{
@@ -898,7 +1030,7 @@ fn list_key(doc: &mut Document, list: NodeId, ev: &mut Event) {
 		};
 		if let Some(step) = step
 			&& let Some(focused) = doc.focused()
-			&& doc.has_class(focused, "nav-head")
+			&& (doc.has_class(focused, "nav-head") || doc.has_class(focused, "tn-session-row"))
 		{
 			ev.prevent();
 			ev.stop();
@@ -946,9 +1078,9 @@ fn list_key(doc: &mut Document, list: NodeId, ev: &mut Event) {
 /// ⌥↑ / ⌥↓ with a session's head focused: moves the session one place up
 /// or down among its host's (wrapping), keeping its head focused.
 fn move_session_key(app: &mut Tern, step: isize, focused: NodeId) {
-	let Some(space) =
+	let Some(space) = app.ui.state::<SpaceKey>(focused).map(|s| s.0).or_else(|| {
 		mounted(&app.ui, list(app)).find_map(|(space, h)| (h.head == focused).then_some(space))
-	else {
+	}) else {
 		return;
 	};
 	app.session.move_space(space, step);
@@ -1020,6 +1152,12 @@ fn patch_head(ui: &mut Document, root: NodeId, head: &Head) {
 /// The filter's keys: ↵ opens the first hit, Esc clears (then leaves).
 fn filter_key(app: &mut Tern, key: Option<Key>) {
 	match key {
+		Some(Key::Enter) if sessions(app) => {
+			let first = session_rows(app).next().map(|(id, _)| id);
+			if let Some(space) = first {
+				session_list::select(app, space);
+			}
+		},
 		Some(Key::Enter) => {
 			let first = listed_indices(app).next();
 			if let Some(index) = first {
@@ -1065,6 +1203,14 @@ fn tab_nodes(app: &Tern) -> Vec<(u64, NodeId)> {
 /// Switches the orientation, the tabs traveling from their old places to
 /// their new ones.
 pub fn toggle(app: &mut Tern) {
+	set_orientation(app, app.session.settings.tabs.toggled());
+}
+
+/// Switches directly to the requested arrangement, keeping tab identity.
+pub(super) fn set_orientation(app: &mut Tern, tabs: TabOrientation) {
+	if app.session.settings.tabs == tabs {
+		return;
+	}
 	let mut from: Vec<(u64, Rect)> = Vec::new();
 	for (tab, node) in tab_nodes(app) {
 		let r = app.ui.rect(node).raw();
@@ -1072,7 +1218,6 @@ pub fn toggle(app: &mut Tern) {
 			from.push((tab, r));
 		}
 	}
-	let tabs = app.session.settings.tabs.toggled();
 	app.session.set_tab_orientation(tabs);
 	app.render();
 	let mut delay = 0.0;
@@ -1536,6 +1681,146 @@ pub(in crate::view) mod tests {
 		app.session.settings.tabs = TabOrientation::Horizontal;
 		keys::run(&mut app, Action::Tab(1));
 		assert_eq!(app.session.nav.active, own[1]);
+	}
+
+	#[test]
+	fn repeating_an_orientation_keeps_the_tab_strip_and_session_untouched() {
+		use crate::view::{commands::Command, navworld::Nav};
+
+		for tabs in [TabOrientation::Horizontal, TabOrientation::Vertical, TabOrientation::Sessions] {
+			let settings = Settings { tabs, ..Settings::default() };
+			let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+			app.ui.set_viewport(1280.0, 800.0, 1.0);
+			app.render();
+			app.ui.update(1000.0);
+			let version = app.session.version;
+			Command::Tabs(tabs).run(&mut app);
+			assert_eq!(app.session.version, version, "the palette must not save settings again");
+			Nav::Tabs(tabs).run(&mut app).expect("tabs command");
+			assert_eq!(app.session.version, version, "automation must not save settings again");
+		}
+	}
+
+	#[test]
+	fn session_rows_switch_whole_tab_sets_and_keep_each_selection() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer};
+		let settings = Settings { tabs: TabOrientation::Sessions, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let first = app.session.space;
+		app.session.new_tab();
+		let second_tab = app.session.tab().expect("second tab").id;
+		let other = app.session.new_space(Some("Archive".into()));
+		let other_tab = app.session.tab().expect("other session's tab").id;
+		app.render();
+		app.ui.update(1000.0);
+		let strip = |app: &Tern| {
+			tabbar::tab_nodes(app)
+				.into_iter()
+				.map(|(id, _)| id)
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(strip(&app), [other_tab]);
+		assert_eq!(session_rows(&app).map(|(s, _)| s).collect::<Vec<_>>(), [first, other]);
+		assert!(rows(&app).next().is_none(), "tabs are not repeated in the sidebar");
+		let target = group_head(&app, first).expect("session destination");
+		let c = app.ui.rect(target).raw().center();
+		let (x, y, pointer, mods, button) =
+			(c.x, c.y, Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, pointer, mods, button, clicks: 1 });
+		app.drain_deferred();
+		app.ui
+			.handle_input(InputEvent::PointerUp { x, y, pointer, mods, button });
+		app.drain_deferred();
+		app.render();
+		assert_eq!(app.session.space, first);
+		assert_eq!(app.session.tab().unwrap().id, second_tab);
+		assert_eq!(strip(&app), [app.session.tabs[0].id, second_tab]);
+		app.session.select_tab(0);
+		session_list::select(&mut app, first);
+		assert_eq!(app.session.nav.active, 0, "a second click must not restore a stale selection");
+		app.session.new_tab();
+		app.render();
+		assert_eq!(app.session.space_tabs(other).len(), 1);
+		assert_eq!(strip(&app).len(), 3);
+	}
+
+	#[test]
+	fn filtering_sessions_reaches_a_remote_host_without_changing_tab_folds() {
+		let (mut app, host) = app();
+		let local = app.session.space;
+		app.session.set_host_state(host, HostState::Connected);
+		let remote = app.session.new_space_on(host, Some("Deployment".into()));
+		app.session.switch_space(local);
+		app.session.set_folded(remote, true);
+		app.session.settings.tabs = TabOrientation::Sessions;
+		app.render();
+		assert_eq!(shown_heads(&app).len(), 2);
+		set_filter(&mut app, "dpmt");
+		assert_eq!(session_rows(&app).map(|(s, _)| s).collect::<Vec<_>>(), [remote]);
+		filter_key(&mut app, Some(Key::Enter));
+		assert_eq!(app.session.space, remote);
+		assert!(app.session.space_of(remote).unwrap().folded);
+		set_filter(&mut app, "not-a-session");
+		assert!(session_rows(&app).next().is_none());
+		filter_key(&mut app, Some(Key::Escape));
+		assert_eq!(session_rows(&app).count(), 2);
+		app.session.settings.tabs = TabOrientation::Vertical;
+		app.render();
+		assert!(session_rows(&app).next().is_none());
+		assert!(app.session.space_of(remote).unwrap().folded);
+		assert!(group_head(&app, local).is_some());
+	}
+
+	#[test]
+	fn an_empty_session_stays_reachable_and_parked_activity_is_visible() {
+		let settings = Settings { tabs: TabOrientation::Sessions, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		let home = app.session.space;
+		let pane = app.session.focus_id().unwrap();
+		assert!(app.session.park_pane(pane));
+		app.session.new_space(Some("Elsewhere".into()));
+		app.session.pane_mut(pane).unwrap().signals.alert = Some(crate::session::Alert::Waiting);
+		app.render();
+		let head = group_head(&app, home).unwrap();
+		assert!(app.ui.has_class(head, "attention"));
+		session_list::select(&mut app, home);
+		assert!(app.session.tab().is_none());
+		assert!(tabbar::tab_nodes(&app).is_empty());
+		app.session.new_tab();
+		app.render();
+		assert_eq!(app.session.tab().unwrap().space, home);
+		assert!(app.session.parked(pane));
+	}
+
+	#[test]
+	fn session_sidebar_keeps_the_tab_strip_visible_in_every_layout() {
+		for layout in [Layout::Tiles, Layout::Studio, Layout::Rail, Layout::Float, Layout::Dock] {
+			let settings = Settings { layout, tabs: TabOrientation::Sessions, ..Settings::default() };
+			let mut session = Session::new(settings, PathBuf::from("/tmp"), true);
+			session.new_tab();
+			let mut app = Tern::new(session);
+			app.ui.set_viewport(1280.0, 800.0, 1.0);
+			app.render();
+			app.ui.update(1000.0);
+			app.ui.update(2000.0);
+			let head = group_head(&app, app.session.space).unwrap();
+			let side = app.ui.rect(head).raw();
+			assert!(side.w > 0.0 && side.h > 0.0, "{layout:?} shows session rows");
+			let tabs = tabbar::tab_nodes(&app);
+			assert_eq!(tabs.len(), 2);
+			let first = app.ui.rect(tabs[0].1).raw();
+			let second = app.ui.rect(tabs[1].1).raw();
+			assert!(
+				first.w > 0.0 && second.x > first.x && (second.y - first.y).abs() < 1.0,
+				"{layout:?} keeps horizontal tabs: {first:?} {second:?}"
+			);
+			assert!(
+				first.x >= side.right() || first.bottom() <= side.y,
+				"{layout:?} overlaps the sidebar"
+			);
+		}
 	}
 
 	/// A double click on a tab's row opens its rename field.

@@ -2523,7 +2523,7 @@ impl Tern {
 			"term_select": super::term_select::state(self),
 			"menu": menus::is_open(self),
 			"layout": s.settings.layout.label().to_lowercase(),
-			"tab_orientation": if s.settings.tabs == crate::settings::TabOrientation::Vertical { "vertical" } else { "horizontal" },
+			"tab_orientation": s.settings.tabs.to_string(),
 			"tab_badges": super::tabbar::numbers(self),
 			"widgets": super::widgets::state(self),
 			"pane_headers": s.settings.pane_headers.label(),

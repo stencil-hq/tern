@@ -22,6 +22,10 @@
 //! It reads the report the widget's feed already keeps
 //! (`app.widgets.feeds.usage`) and runs nothing itself. A sync that brings
 //! neither a new report nor a new countdown value needs no formatting.
+//!
+//! The limits card ([`limits`]) tells the same for every provider omp
+//! reports, one section each under one head and refresh, for a control
+//! outside the bar (`widgets::show_limits`).
 
 use std::fmt::Write as _;
 
@@ -31,10 +35,18 @@ use stencil_ui::{Document, NodeId, ui};
 use tern_icons::Icon;
 
 use super::{
-	super::{draw::FittedIcon, feeds::Source},
+	super::{
+		draw::FittedIcon,
+		feeds::{Feeds, Source},
+	},
 	Card, Cx,
 };
 use crate::usage::{Account, Amount, Cell, Provider, Quiet, Stage, Window, left};
+
+/// The limits card: every provider's usage, read from the same report.
+pub fn limits() -> Box<dyn Card> {
+	Box::new(LimitsCard::default())
+}
 
 /// Provider `provider`'s usage widget's card.
 pub fn card(provider: &str) -> Box<dyn Card> {
@@ -175,35 +187,75 @@ fn reset_bucket(at: Timestamp, now: Timestamp) -> i64 {
 	}
 }
 
-impl UsageCard {
-	fn time_changed(&self, was: Timestamp, now: Timestamp) -> bool {
-		if now == was {
-			return false;
+/// Whether moving from `was` to `now` changes what a card says: the
+/// report's age (unless a run is out, `busy`), or the time to a reset of
+/// one of `providers`' windows or cells.
+fn time_changed<'a>(
+	busy: bool,
+	generated: Option<Timestamp>,
+	mut providers: impl Iterator<Item = &'a Provider>,
+	was: Timestamp,
+	now: Timestamp,
+) -> bool {
+	if now == was {
+		return false;
+	}
+	if !busy && let Some(at) = generated {
+		let age = |now: Timestamp| match now.duration_since(at).as_secs().max(0) {
+			s @ 0..3_600 => s / 60,
+			s @ 3_600..86_400 => s / 3_600 * 60,
+			s => s / 86_400 * 1440,
+		};
+		if age(was) != age(now) {
+			return true;
 		}
-		if !self.busy
-			&& let Some(at) = self.generated
-		{
-			let age = |now: Timestamp| match now.duration_since(at).as_secs().max(0) {
-				s @ 0..3_600 => s / 60,
-				s @ 3_600..86_400 => s / 3_600 * 60,
-				s => s / 86_400 * 1440,
-			};
-			if age(was) != age(now) {
-				return true;
-			}
-		}
-		self.provider.as_ref().is_some_and(|p| {
-			let windows = p.windows.iter().filter_map(|w| w.resets);
-			let cells = p
-				.accounts
-				.iter()
-				.flat_map(|a| a.cells.iter().flatten())
-				.flat_map(|c| [c.resets, c.pace.and_then(|p| p.empty)])
-				.flatten();
-			windows
-				.chain(cells)
-				.any(|at| reset_bucket(at, was) != reset_bucket(at, now))
-		})
+	}
+	providers.any(|p| {
+		let windows = p.windows.iter().filter_map(|w| w.resets);
+		let cells = p
+			.accounts
+			.iter()
+			.flat_map(|a| a.cells.iter().flatten())
+			.flat_map(|c| [c.resets, c.pace.and_then(|p| p.empty)])
+			.flatten();
+		windows
+			.chain(cells)
+			.any(|at| reset_bucket(at, was) != reset_bucket(at, now))
+	})
+}
+
+/// What a card says without a provider's usage: omp has not answered
+/// (`report` false, nothing `failed`), it isn't installed, it failed (its
+/// own words), or it answered without a provider (`none`).
+fn missing(report: bool, failed: Option<&str>, none: impl FnOnce() -> String) -> Body {
+	match (report, failed) {
+		(false, Some(why)) if why.lines().all(|line| line.contains("isn't installed")) => {
+			Body::Empty(tr!("widgets.cards_usage.no_usage").into_owned(), None)
+		},
+		(false, Some(why)) => Body::Empty(
+			tr!("widgets.cards_usage.omp_didn_t_report_usage_refresh_to_ask_again").into_owned(),
+			Some(why.to_owned()),
+		),
+		(false, None) => Body::Loading,
+		(true, _) => Body::Empty(none(), None),
+	}
+}
+
+/// A chat's reading ages from its own fetch, not the local omp report.
+fn reading_time(
+	feeds: &Feeds,
+	provider: Option<&Provider>,
+	source: Option<Source<'_>>,
+) -> Option<Timestamp> {
+	match source {
+		Some(Source::Chat) => provider?.accounts.first()?.fetched,
+		_ => provider.and_then(|p| p.held).or_else(|| {
+			match source {
+				Some(Source::Host(host)) => host.report.as_ref(),
+				_ => feeds.usage.as_ref(),
+			}?
+			.generated
+		}),
 	}
 }
 
@@ -218,16 +270,7 @@ impl Card for UsageCard {
 		let chat = matches!(source, Some(Source::Chat));
 		let provider = reading.map(|(p, _)| p);
 		let report = source.is_some() || feeds.reported();
-		let generated = match source {
-			Some(Source::Chat) => provider.and_then(|p| p.accounts.first()?.fetched),
-			_ => provider.and_then(|p| p.held).or_else(|| {
-				match source {
-					Some(Source::Host(host)) => host.report.as_ref(),
-					_ => feeds.usage.as_ref(),
-				}?
-				.generated
-			}),
-		};
+		let generated = reading_time(feeds, provider, source);
 		let busy = feeds.busy(source);
 		let failed = feeds.failure(source);
 		let mut changed = self.chat != chat
@@ -242,7 +285,10 @@ impl Card for UsageCard {
 			self.failed = failed.map(std::borrow::Cow::into_owned);
 			changed = true;
 		}
-		if !changed && self.now.is_some_and(|was| !self.time_changed(was, cx.now)) {
+		if !changed
+			&& self.now.is_some_and(|was| {
+				!time_changed(self.busy, self.generated, self.provider.iter(), was, cx.now)
+			}) {
 			return false;
 		}
 		self.report = report;
@@ -269,27 +315,17 @@ impl Card for UsageCard {
 		} else {
 			self.generated.map_or_default(|at| ago(at, now))
 		};
-		let (content, sub) = match (self.report, self.provider.as_ref()) {
-			(false, _) => match self.failed.as_deref() {
-				Some(why) if why.lines().all(|line| line.contains("isn't installed")) => {
-					let say = tr!("widgets.cards_usage.no_usage").into_owned();
-					(Body::Empty(say, None), String::new())
-				},
-				Some(why) => {
-					let say = tr!("widgets.cards_usage.omp_didn_t_report_usage_refresh_to_ask_again")
-						.into_owned();
-					(Body::Empty(say, Some(why.to_owned())), String::new())
-				},
-				None => (Body::Loading, String::new()),
+		let (content, sub) = match self.provider.as_ref().filter(|_| self.report) {
+			Some(p) => usage(p, now),
+			None => {
+				let none = || {
+					tr!(
+						"widgets.cards_usage.no_account_reports_limits_to_omp",
+						title = stencil_i18n::Arg::display(&title),
+					)
+				};
+				(missing(self.report, self.failed.as_deref(), none), String::new())
 			},
-			(true, None) => {
-				let say = tr!(
-					"widgets.cards_usage.no_account_reports_limits_to_omp",
-					title = stencil_i18n::Arg::display(&title),
-				);
-				(Body::Empty(say, None), String::new())
-			},
-			(true, Some(p)) => usage(p, now),
 		};
 		let failed = self.failed.as_deref().filter(|_| self.report);
 		doc.memo::<Refresh, _>(body, (), |doc, body| {
@@ -316,6 +352,141 @@ impl Card for UsageCard {
 					</div>
 				</div>
 				{|doc, parent| sections(doc, parent, &content)}
+				<div class="wgc-foot wgc-usage-failed" hidden={failed.is_none()}>
+					{failed.map(|why| tr!("widgets.cards_usage.last_refresh_failed", why = stencil_i18n::Arg::display(&why),))}
+				</div>
+			</div>
+		);
+	}
+}
+
+/// One reading per provider, selected exactly as for individual widgets.
+#[derive(Default)]
+struct LimitsCard {
+	providers: Vec<(Provider, Option<Timestamp>)>,
+	report:    bool,
+	busy:      bool,
+	failed:    Option<String>,
+	now:       Option<Timestamp>,
+}
+
+/// One provider's section of the limits card.
+struct Section {
+	id:   String,
+	icon: Option<Icon>,
+	name: String,
+	sub:  String,
+	body: Body,
+}
+
+impl Card for LimitsCard {
+	fn read(&mut self, cx: &Cx<'_>) -> bool {
+		let feeds = &cx.app.widgets.feeds;
+		let readings = || {
+			feeds
+				.selected()
+				.map(|(p, source)| (p, reading_time(feeds, Some(p), Some(source))))
+		};
+		let report = feeds.reported();
+		let busy = feeds.busy(None);
+		let failed = feeds.failure(None);
+		let mut changed = self.busy != busy || self.report != report;
+		if !self.providers.iter().map(|(p, at)| (p, *at)).eq(readings()) {
+			self.providers = readings().map(|(p, at)| (p.clone(), at)).collect();
+			changed = true;
+		}
+		if self.failed.as_deref() != failed.as_deref() {
+			self.failed = failed.map(std::borrow::Cow::into_owned);
+			changed = true;
+		}
+		if !changed
+			&& self.now.is_some_and(|was| {
+				!self
+					.providers
+					.iter()
+					.any(|(p, at)| time_changed(false, *at, std::iter::once(p), was, cx.now))
+			}) {
+			return false;
+		}
+		self.report = report;
+		self.busy = busy;
+		self.now = Some(cx.now);
+		true
+	}
+
+	fn paint(&mut self, doc: &mut Document, body: NodeId) {
+		let Some(now) = self.now else { return };
+		let when = if self.busy {
+			tr!("widgets.cards_usage.updating").into_owned()
+		} else {
+			String::new()
+		};
+		let empty = self.providers.is_empty().then(|| {
+			missing(self.report, self.failed.as_deref(), || {
+				tr!("widgets.edit.omp_reports_no_usage_limits_for_your_accounts").into_owned()
+			})
+		});
+		let providers: Vec<Section> = self
+			.providers
+			.iter()
+			.map(|(p, at)| {
+				let logo = tr!("widgets.cards_usage.provider", id = stencil_i18n::Arg::display(&p.id));
+				let (body, mut sub) = usage(p, now);
+				if let Some(at) = *at {
+					if !sub.is_empty() {
+						sub.push_str(" · ");
+					}
+					sub.push_str(&ago(at, now));
+				}
+				Section {
+					id: p.id.clone(),
+					icon: tern_surface::icons::named(&logo),
+					name: p.name.clone(),
+					sub,
+					body,
+				}
+			})
+			.collect();
+		let failed = self.failed.as_deref().filter(|_| self.report);
+		doc.memo::<Refresh, _>(body, (), |doc, body| {
+			doc.on_action::<Refresh>(body, |doc, _| {
+				crate::view::defer(doc, |app| {
+					super::super::act(app, &super::super::draw::Act::Refresh)
+				});
+				true
+			});
+		});
+		ui!(patch doc, body =>
+			<div>
+				<div class="wgc-head">
+					<span class="wgc-ico" aria-hidden="true"><i:gauge/></span>
+					<div class="wgc-name">
+						<span class="wgc-title">{tr!("widgets.editor_groups.usage")}</span>
+					</div>
+					<span class="wgc-meta wgc-usage-when">{when}</span>
+					<div class="wgc-tools">
+						<button class="wgc-act wgc-usage-refresh" class:busy={self.busy}
+							aria-label={tr!("widgets.cards_usage.refresh_usage")} title={tr!("widgets.cards_usage.ask_omp_for_usage_again")}
+							on:click={|doc, ev| { ev.stop(); doc.emit(ev.current, Refresh); }}><i:refresh/></button>
+					</div>
+				</div>
+				if let Some(empty) = &empty {
+					{|doc, parent| sections(doc, parent, empty)}
+				}
+				<div class="wgc-limits-list" hidden={providers.is_empty()}>
+					for s in &providers, key = s.id.clone() {
+						<section class="wgc-limits-p" aria-label={s.name.as_str()}>
+							<div class="wgc-head wgc-limits-ph">
+								<span class="wgc-ico" class:none={s.icon.is_none()} aria-hidden="true">if let Some(icon) = s.icon { <FittedIcon props={icon.any()}/> }</span>
+								<div class="wgc-name">
+									<span class="wgc-title">{s.name.as_str()}</span>
+									<span class="wgc-sub" class:none={s.sub.is_empty()}>{s.sub.as_str()}</span>
+								</div>
+							</div>
+							{|doc, parent| sections(doc, parent, &s.body)}
+						</section>
+					}
+				</div>
 				<div class="wgc-foot wgc-usage-failed" hidden={failed.is_none()}>
 					{failed.map(|why| tr!("widgets.cards_usage.last_refresh_failed", why = stencil_i18n::Arg::display(&why),))}
 				</div>

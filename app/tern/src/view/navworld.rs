@@ -1,6 +1,7 @@
 //! World commands for tabs and navigation (see `world`).
 //!
-//! The tab orientation switches as ⇧⌘S switches it (the tabs travel). A
+//! The tab orientation switches as ⇧⌘S switches it (the tabs travel);
+//! `tabs sessions` lists the sessions down the side instead. A
 //! picker previews the style it is arrowed to. Go to directory and Insert
 //! path open in the focused pane's directory; their query's `/`-separated
 //! segments descend (as typing `/` does) and the rest filters, and they wait
@@ -34,10 +35,11 @@ pub enum Nav {
 	#[op("tabs")]
 	#[op("tabs toggle")]
 	TabsToggle,
-	/// Sets the tab orientation.
+	/// Sets the tab orientation: `horizontal`, `vertical` or `sessions`.
 	#[op("tabs {orientation}")]
 	Tabs(TabOrientation),
-	/// Hides the vertical tab column at the window's edge, or shows it.
+	/// Hides the sidebar (side tabs or the session list) at the window's
+	/// edge, or shows it.
 	#[op("tabs autohide {on}")]
 	TabsAutohide(OnOff),
 	/// Lets the side tab column be resized by dragging its edge, or locks it.
@@ -179,9 +181,7 @@ impl Nav {
 				return Ok(Settle::After(TRAVEL_MS));
 			},
 			Self::Tabs(want) => {
-				if app.session.settings.tabs != *want {
-					vtabs::toggle(app);
-				}
+				vtabs::set_orientation(app, *want);
 				return Ok(Settle::After(TRAVEL_MS));
 			},
 			Self::TabsAutohide(on) => {

@@ -1,4 +1,4 @@
-/* Tabs: orientation (html.tabs-h / html.tabs-v, view/vtabs.rs), the
+/* Tabs: orientation (html.tabs-h / html.tabs-v / html.tabs-s, view/vtabs.rs), the
    grouped vertical list and its filter, its auto-hide (html.tabs-auto,
    view/sidebar.rs), and split drag and drop
    (view/panedrag.rs): the drop overlay and tabs lit as drop targets (the
@@ -6,9 +6,9 @@
 
 @scope (html) {
 	/* ---------- the vertical list: sessions as sidebar groups */
-	html.tabs-h .tn-vt,
-	html.tabs-h .tn-vt-find,
-	html.tabs-h .tn-vt-ghosts {
+	html.tabs-h:where(:not(.tabs-s)) .tn-vt,
+	html.tabs-h:where(:not(.tabs-s)) .tn-vt-find,
+	html.tabs-h:where(:not(.tabs-s)) .tn-vt-ghosts {
 		display: none;
 	}
 	.tn-vt {
@@ -284,10 +284,10 @@
 			);
 		}
 	}
-	html.tabs-resize.tabs-v .tn-vt-grip {
+	html.tabs-resize:is(.tabs-v, .tabs-s) .tn-vt-grip {
 		display: block;
 	}
-	html.tabs-v.tabs-auto:not(.tn-vt-out) .tn-vt-grip {
+	html:is(.tabs-v, .tabs-s).tabs-auto:not(.tn-vt-out) .tn-vt-grip {
 		display: none;
 	}
 	/* where the pane (or dropped files, files/drag.rs) will land: a half (a

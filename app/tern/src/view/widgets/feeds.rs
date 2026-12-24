@@ -142,11 +142,19 @@ impl Feeds {
 
 	/// The reading shown of each provider.
 	pub(super) fn providers(&self) -> impl Iterator<Item = &crate::usage::Provider> {
-		self.readings().map(|(p, ..)| p).filter(|p| {
-			self
-				.provider(&p.id)
-				.is_some_and(|(winner, _)| std::ptr::eq(winner, *p))
-		})
+		self.selected().map(|(p, _)| p)
+	}
+
+	/// The same readings with their sources, for the limits card's ages.
+	pub(super) fn selected(&self) -> impl Iterator<Item = (&crate::usage::Provider, Source<'_>)> {
+		self
+			.readings()
+			.map(|(p, source, _)| (p, source))
+			.filter(|(p, _)| {
+				self
+					.provider(&p.id)
+					.is_some_and(|(winner, _)| std::ptr::eq(winner, *p))
+			})
 	}
 
 	/// Every reading, with its precedence: its rank, when it was read (only
@@ -341,8 +349,19 @@ impl Feeds {
 	}
 }
 
-/// What the bar (and the editor, for its previews) needs fed now.
+/// What the bar (and the editor, for its previews) needs fed now, and
+/// usage with its countdown while the limits card shows.
 fn needs(app: &Tern) -> Needs {
+	let mut needs = bar_needs(app);
+	if super::cards::limits_open(app) {
+		needs.usage = true;
+		needs.clock = true;
+	}
+	needs
+}
+
+/// What the bar (and the editor, for its previews) needs fed now.
+fn bar_needs(app: &Tern) -> Needs {
 	if !super::has_bar(app) {
 		return Needs::default();
 	}
