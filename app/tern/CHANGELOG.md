@@ -19,6 +19,7 @@ versions (`src/changelog.rs`).
 
 #### macOS
 
+- Settings › General › Browser › Pass trackpad pinch to web pages sends trackpad pinches to web pages instead of zooming page layout
 - Settings › Agents › Notifications › Dock badge counts panes with unread requests, finished turns or failed turns, even with system notifications off
 
 #### Plugins
@@ -38,6 +39,7 @@ versions (`src/changelog.rs`).
 - File paths with spaces could not be opened from terminal output, or from agent chats when quoted or in inline code
 - The editor could freeze when pasting over a selection, crash on deeply nested YAML, or highlight the wrong part of a line
 - Long file paths ran past the edge of tooltips
+- Reset Font Size (⌘0 on macOS, Ctrl+Shift+Backspace on Windows and Linux) also resets a focused browser block's page zoom back to 100%
 - M4A audio could not replay or loop after reaching the end
 - Notifications could stay on screen after you had seen their pane, or show a box in place of the session's icon
 - Processes showed an error instead of the list in some languages, or when a name or filter contained `%`

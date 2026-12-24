@@ -99,42 +99,44 @@ impl Caps {
 pub struct WebLook {
 	/// Where the page shows (CSS px; the bounding box of a transformed
 	/// page).
-	pub rect:        Rect,
+	pub rect:          Rect,
 	/// The page's own box size.
-	pub size:        Size,
+	pub size:          Size,
 	/// Its box-to-viewport matrix when more than a translation and a
 	/// uniform scale.
-	pub transform:   Option<Mat4>,
+	pub transform:     Option<Mat4>,
 	/// Its uniform scale without a `transform`.
-	pub zoom:        f32,
+	pub zoom:          f32,
 	/// Compositor texels per page-box pixel when showing an ordered paint item.
-	pub density:     Option<f32>,
+	pub density:       Option<f32>,
 	/// A running animation or transition on the element or one of its
 	/// ancestors moves or scales it ([`NativeLayer::moving`]): the page is
 	/// in motion this frame.
-	pub moving:      bool,
+	pub moving:        bool,
 	/// Its page zoom.
-	pub page_zoom:   f32,
+	pub page_zoom:     f32,
 	/// Corner radii (top-left, top-right, bottom-right, bottom-left).
-	pub radius:      Corners,
+	pub radius:        Corners,
 	/// What the ancestors' overflow clips leave showing.
-	pub clip:        Option<Rect>,
+	pub clip:          Option<Rect>,
 	/// Opacity.
-	pub alpha:       f32,
+	pub alpha:         f32,
 	/// Kept running out of sight for automation.
-	pub offstage:    bool,
+	pub offstage:      bool,
 	/// Takes clicks and pointer moves.
-	pub interactive: bool,
+	pub interactive:   bool,
 	/// Takes the wheel.
-	pub wheel:       bool,
+	pub wheel:         bool,
 	/// Shows the page's scrollbars.
-	pub scrollbars:  bool,
+	pub scrollbars:    bool,
 	/// The page is isolated (a sandboxed frame on the web platform).
-	pub isolated:    bool,
+	pub isolated:      bool,
 	/// A plain Escape is the app's before the page's.
-	pub escapes:     bool,
+	pub escapes:       bool,
+	/// Trackpad pinches go to the web page itself.
+	pub pinch_to_page: bool,
 	/// What floats above it.
-	pub holes:       Vec<NativeHole>,
+	pub holes:         Vec<NativeHole>,
 }
 
 impl WebLook {
@@ -156,6 +158,7 @@ impl WebLook {
 			&& self.scrollbars == layer.scrollbars
 			&& self.isolated == layer.isolated
 			&& self.escapes == layer.escapes
+			&& self.pinch_to_page == layer.pinch_to_page
 			&& self.holes == holes
 	}
 
@@ -177,6 +180,7 @@ impl WebLook {
 		self.scrollbars = layer.scrollbars;
 		self.isolated = layer.isolated;
 		self.escapes = layer.escapes;
+		self.pinch_to_page = layer.pinch_to_page;
 		self.holes.clear();
 		self.holes.extend_from_slice(holes);
 	}
@@ -197,6 +201,7 @@ impl WebLook {
 			|| self.scrollbars != other.scrollbars
 			|| self.isolated != other.isolated
 			|| self.escapes != other.escapes
+			|| self.pinch_to_page != other.pinch_to_page
 			|| self.holes != other.holes
 	}
 }
@@ -457,6 +462,7 @@ impl Views {
 						scrollbars: true,
 						isolated: slot.isolated,
 						escapes: slot.escapes,
+						pinch_to_page: slot.pinch_to_page,
 						holes: Vec::new(),
 					};
 					self.live.push(Live {
@@ -757,6 +763,7 @@ fn host_look(look: &WebLook, out: &mut WebViewLook) {
 	out.scrollbars = look.scrollbars;
 	out.isolated = look.isolated;
 	out.escapes = look.escapes;
+	out.pinch_to_page = look.pinch_to_page;
 	out.holes.clear();
 	out.holes.extend(look.holes.iter().map(|h| WebViewHole {
 		rect:   h.rect,
@@ -812,23 +819,24 @@ mod tests {
 		doc.embed_web(page, "https://a.dev/");
 		doc.set_web_stills(page, true);
 		let look = WebLook {
-			rect:        Rect::new(0.0, 0.0, 200.0, 200.0),
-			size:        Size::new(200.0, 200.0),
-			transform:   None,
-			zoom:        1.0,
-			density:     Some(1.0),
-			moving:      false,
-			page_zoom:   1.0,
-			radius:      Corners::ZERO,
-			clip:        None,
-			alpha:       1.0,
-			offstage:    false,
-			interactive: true,
-			wheel:       true,
-			scrollbars:  true,
-			isolated:    false,
-			escapes:     false,
-			holes:       Vec::new(),
+			rect:          Rect::new(0.0, 0.0, 200.0, 200.0),
+			size:          Size::new(200.0, 200.0),
+			transform:     None,
+			zoom:          1.0,
+			density:       Some(1.0),
+			moving:        false,
+			page_zoom:     1.0,
+			radius:        Corners::ZERO,
+			clip:          None,
+			alpha:         1.0,
+			offstage:      false,
+			interactive:   true,
+			wheel:         true,
+			scrollbars:    true,
+			isolated:      false,
+			escapes:       false,
+			pinch_to_page: false,
+			holes:         Vec::new(),
 		};
 		let mut views = Views::default();
 		views.live.push(Live {
@@ -961,5 +969,23 @@ mod tests {
 		assert!(doc.take_web_requests(page).snapshot, "then its still is taken again");
 		frame(&mut doc, &mut views, page, 50.0 + RETAKE_MS);
 		assert!(!doc.take_web_requests(page).snapshot, "once");
+	}
+
+	#[test]
+	fn pinch_to_page_change_stages_and_updates_host_look() {
+		let (mut doc, page, _, mut views) = scene();
+		frame(&mut doc, &mut views, page, 0.0);
+		{
+			let live = &mut views.live[0];
+			live.look.clone_from(&live.next);
+		}
+		assert!(!views.live[0].next.pinch_to_page);
+		doc.set_web_pinch_to_page(page, true);
+		assert!(views.stage(&mut doc, CAPS, 10.0), "toggling pinch_to_page marks dirty");
+		assert!(views.live[0].next.pinch_to_page);
+		assert!(views.live[0].next.restyled(&views.live[0].look));
+		let mut host = WebViewLook::default();
+		host_look(&views.live[0].next, &mut host);
+		assert!(host.pinch_to_page);
 	}
 }

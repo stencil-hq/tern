@@ -6390,6 +6390,12 @@ vi = "Không bao giờ"
 zh-Hans = "从不"
 zh-Hant = "從不"
 
+[prefs.pages.browser_pinch_to_page]
+en = "Pass trackpad pinch to web pages"
+
+[prefs.pages.browser_pinch_to_page_hint]
+en = "Send trackpad pinches to web pages instead of zooming page layout, so canvas apps and maps zoom directly."
+
 [prefs.pages.pinch_zoom]
 en = "Pinch to zoom text"
 ar = "التقريب بإصبعين لتكبير النص"

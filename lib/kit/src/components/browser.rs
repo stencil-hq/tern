@@ -682,6 +682,7 @@ impl Browser {
 				ui.insert_before(target.strip, tab.head, Some(target.strip_add));
 				ui.append(target.tiles, tab.tile);
 				ui.set_web_frozen(tab.el, target.frozen || tab.preview.is_some());
+				ui.set_web_pinch_to_page(tab.el, target.pinch_to_page);
 				target.views.push(tab);
 				Some(())
 			});
@@ -717,81 +718,84 @@ pub const BROWSER_SHEET: Sheet = sheet!("kit-browser.css", "../../styles/kit-bro
 /// One mounted browser view (see the module docs).
 pub struct BrowserView {
 	/// `.kit-web`.
-	root:      NodeId,
+	root:          NodeId,
 	/// `.kit-web-tabs`: the tab strip, shown with two tabs or more.
-	strip:     NodeId,
+	strip:         NodeId,
 	/// The strip's + button, after its tabs.
-	strip_add: NodeId,
+	strip_add:     NodeId,
 	/// `.kit-web-bar`.
-	bar:       NodeId,
+	bar:           NodeId,
 	/// The back button.
-	back:      NodeId,
+	back:          NodeId,
 	/// The forward button.
-	forward:   NodeId,
+	forward:       NodeId,
 	/// The reload (stop while loading) button.
-	reload:    NodeId,
+	reload:        NodeId,
 	/// The address field.
-	field:     NodeId,
+	field:         NodeId,
 	/// `.kit-web-chip`: the profile button.
-	chip:      NodeId,
+	chip:          NodeId,
 	/// What the profile button wears: its store's face.
-	face:      NodeId,
+	face:          NodeId,
 	/// What the profile button names (`None`: hidden).
-	store:     Option<String>,
+	store:         Option<String>,
 	/// The face the profile button wears, once it shows.
-	worn:      Option<Face>,
+	worn:          Option<Face>,
 	/// `.kit-web-via`: where the pages load from.
-	via:       NodeId,
+	via:           NodeId,
 	/// Its label.
-	via_text:  NodeId,
+	via_text:      NodeId,
 	/// Where the pages load from and the proxy they load through
 	/// ([`BrowserView::show_route`]; `None`: directly).
-	route:     Option<(String, WebProxy)>,
+	route:         Option<(String, WebProxy)>,
 	/// `.kit-web-pages`: the tabs' page areas.
-	pages:     NodeId,
+	pages:         NodeId,
 	/// The loading bar.
-	loading:   NodeId,
+	loading:       NodeId,
 	/// `.kit-web-grid`: the tab overview ([`BrowserView::show_overview`]).
-	grid:      NodeId,
+	grid:          NodeId,
 	/// `.kit-web-tiles`: its tiles, one per tab.
-	tiles:     NodeId,
+	tiles:         NodeId,
 	/// `.kit-web-grid-n`: how many tabs there are.
-	count:     NodeId,
+	count:         NodeId,
 	/// The tab overview shows.
-	overview:  bool,
+	overview:      bool,
 	/// `.kit-web-key`: the note offering the default browser to a page
 	/// whose security key request the engine refused.
-	key:       NodeId,
+	key:           NodeId,
 	/// `.kit-web-media`: the note saying what to do about audio or video
 	/// the engine cannot load.
-	media:     NodeId,
+	media:         NodeId,
 	/// Its text: the shown page's [`Page::media_hint`].
-	hint:      NodeId,
+	hint:          NodeId,
 	/// `.kit-web-sugg`: the predicted searches under the address field.
-	list:      NodeId,
+	list:          NodeId,
 	/// What the user typed into the address field, which the predictions
 	/// listed start with (empty while nobody types there).
-	typed:     String,
+	typed:         String,
 	/// The predicted searches listed.
-	predicted: Vec<String>,
+	predicted:     Vec<String>,
 	/// Frozen ([`BrowserView::freeze`]).
-	frozen:    bool,
+	frozen:        bool,
+	/// Trackpad pinches over the pages go to the web engine
+	/// ([`BrowserView::set_pinch_to_page`]).
+	pinch_to_page: bool,
 	/// A claimed three-finger swipe moves over it ([`swipe`]): its end is
 	/// no discrete swipe.
-	fingers:   bool,
+	fingers:       bool,
 	/// The tabs shown.
-	tabs:      Tabs,
+	tabs:          Tabs,
 	/// What the view keeps of each tab, in the tabs' order.
-	views:     Vec<TabView>,
+	views:         Vec<TabView>,
 	/// A tab pressed in the strip ([`press_tab`]).
-	drag:      Option<Drag>,
+	drag:          Option<Drag>,
 	/// Another view may exchange tabs with this one.
-	transfers: bool,
+	transfers:     bool,
 	/// The images of the icon addresses pages reported, as the host loaded
 	/// them ([`BrowserView::show_icon`]; empty: it could not).
-	icons:     HashMap<String, String>,
+	icons:         HashMap<String, String>,
 	/// The icon addresses asked of the host ([`BrowserAction::FetchIcon`]).
-	fetching:  HashSet<String>,
+	fetching:      HashSet<String>,
 }
 
 /// On the page element: handlers and timers follow the tab between views.
@@ -1157,6 +1161,7 @@ impl BrowserView {
 			typed: String::new(),
 			predicted: Vec::new(),
 			frozen: false,
+			pinch_to_page: false,
 			fingers: false,
 			tabs,
 			views: Vec::new(),
@@ -1302,6 +1307,19 @@ impl BrowserView {
 	pub fn prepare(&self, ui: &mut Document) {
 		if !self.frozen {
 			ui.web_snapshot(self.page());
+		}
+	}
+
+	/// Sends trackpad pinches over the pages to the web page itself instead
+	/// of bubbling them up to the host view
+	/// ([`Document::set_web_pinch_to_page`](stencil_webview::WebDocument::set_web_pinch_to_page)).
+	pub fn set_pinch_to_page(&mut self, ui: &mut Document, pinch_to_page: bool) {
+		if self.pinch_to_page == pinch_to_page {
+			return;
+		}
+		self.pinch_to_page = pinch_to_page;
+		for tab in &self.views {
+			ui.set_web_pinch_to_page(tab.el, pinch_to_page);
 		}
 	}
 
@@ -1773,6 +1791,9 @@ impl TabView {
 		}
 		if view.frozen {
 			ui.set_web_frozen(p_root, true);
+		}
+		if view.pinch_to_page {
+			ui.set_web_pinch_to_page(p_root, true);
 		}
 		Self {
 			key,

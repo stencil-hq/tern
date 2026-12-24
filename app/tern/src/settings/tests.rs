@@ -183,6 +183,24 @@ fn right_click_defaults_to_paste_and_round_trips_context_menu() {
 }
 
 #[test]
+fn browser_pinch_to_page_defaults_off_and_round_trips() {
+	let defaults = Settings::default();
+	assert!(!defaults.browser_pinch_to_page);
+	assert!(
+		defaults
+			.changes()
+			.expect("json")
+			.get("browser_pinch_to_page")
+			.is_none()
+	);
+
+	let enabled = Settings { browser_pinch_to_page: true, ..Settings::default() };
+	let changes = enabled.changes().expect("json");
+	assert_eq!(changes, serde_json::json!({"browser_pinch_to_page": true}));
+	assert_eq!(Settings::parse(changes.to_string().as_bytes()), enabled);
+}
+
+#[test]
 fn font_keys_move_both_sizes_and_keep_their_gap() {
 	let mut s = Settings::default();
 	s.zoom_font(16);

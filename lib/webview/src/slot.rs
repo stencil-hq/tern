@@ -191,80 +191,83 @@ pub enum WebInspector {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebLayer {
 	/// The element.
-	pub node:        NodeId,
+	pub node:          NodeId,
 	/// The element's box through transforms, where the page lays out;
 	/// `None` while it does not show (the app hides it; the element is
 	/// detached, undisplayed, invisible, empty or clipped away).
-	pub rect:        Option<Rect>,
+	pub rect:          Option<Rect>,
 	/// The element's own box size (before transforms): the size the page
 	/// lays out at; while it does not show, the size it stays live at when
 	/// [`Self::offstage`].
-	pub size:        Size,
+	pub size:          Size,
 	/// It does not show, yet the app keeps its page live out of sight at
 	/// `size` ([`WebDocument::set_web_offstage`]): drivers that can show a
 	/// page translucent keep the native view laid out at `size`, invisible
 	/// (`alpha` 0) and taking no input, behind the shown ones; else it hides.
-	pub offstage:    bool,
+	pub offstage:      bool,
 	/// The element's box-to-viewport matrix (column-major, mapping `(0, 0)
 	/// … size` onto the viewport) when it is more than a translation and a
 	/// uniform scale (rotated, tilted in perspective, scaled unevenly);
 	/// `None` when the page shows at `rect` (scaled by `zoom`).
-	pub transform:   Option<Mat4>,
+	pub transform:     Option<Mat4>,
 	/// The uniform scale the element shows at (1 unscaled) when it has no
 	/// `transform`: the page keeps its layout viewport at `size` and is
 	/// drawn `zoom` times as large at `rect` (never reflowed, still
 	/// interactive).
-	pub zoom:        f32,
+	pub zoom:          f32,
 	/// Compositor texels per page-box px; offstage pages use the host scale.
-	pub density:     Option<f32>,
+	pub density:       Option<f32>,
 	/// A running animation or transition on the element or one of its
 	/// ancestors moves or scales it ([`NativeLayer::moving`]): the page is
 	/// in motion this frame.
-	pub moving:      bool,
+	pub moving:        bool,
 	/// The page zoom ([`WebDocument::set_web_page_zoom`]; 1: none): the page
 	/// lays out at `size` over it and draws its content that many times
 	/// larger (reflowed, as a browser's ⌘+ does), then shows at `zoom` or
 	/// through `transform` as any page does.
-	pub page_zoom:   f32,
+	pub page_zoom:     f32,
 	/// `border-radius` per corner (top-left, top-right, bottom-right,
 	/// bottom-left), in the element's own box (before `transform`).
-	pub radius:      Corners,
+	pub radius:        Corners,
 	/// The part of `rect` the ancestors' `overflow` clips leave showing;
 	/// `None` when they leave all of it.
-	pub clip:        Option<Rect>,
+	pub clip:          Option<Rect>,
 	/// The product of the element's and its ancestors' `opacity`
 	/// (animations included).
-	pub alpha:       f32,
+	pub alpha:         f32,
 	/// `pointer-events` is neither `none` nor `-stencil-wheel`: the page
 	/// takes clicks and moves; else they reach the document under it.
-	pub interactive: bool,
+	pub interactive:   bool,
 	/// The page takes the wheel: it is `interactive`, or the element's
 	/// `pointer-events` is `-stencil-wheel`.
-	pub wheel:       bool,
+	pub wheel:         bool,
 	/// The page shows its scrollbars: the element's `scrollbar-width` is not
 	/// `none` (hosts hide them without changing the page's layout).
-	pub scrollbars:  bool,
+	pub scrollbars:    bool,
 	/// The page is isolated ([`WebDocument::set_web_isolated`]): the web
 	/// platform gives its frame an opaque origin; native hosts ignore it.
-	pub isolated:    bool,
+	pub isolated:      bool,
 	/// A plain Escape pressed while the page has the keyboard is the
 	/// app's first ([`WebDocument::set_web_escapes`]).
-	pub escapes:     bool,
+	pub escapes:       bool,
+	/// Trackpad pinches over the page go to the web page itself rather than
+	/// bubbling up to the host view ([`WebDocument::set_web_pinch_to_page`]).
+	pub pinch_to_page: bool,
 	/// The document draws a still in its place
 	/// ([`WebDocument::set_web_frozen`]): drivers keep the native view where
 	/// it was, invisible and taking no input (so it stays live and can still
 	/// take a snapshot).
-	pub frozen:      bool,
+	pub frozen:        bool,
 	/// The holes painting above it that show and overlap what shows of it
 	/// ([`NativeLayer::holes`]): indices into the holes
 	/// [`WebDocument::web_layers`] filled.
-	pub holes:       Range<usize>,
+	pub holes:         Range<usize>,
 	/// What the document paints above it over what shows, as boxes
 	/// ([`NativeLayer::occluders`]; indices into the holes
 	/// [`WebDocument::web_layers`] filled): drivers cover a page drawn above
 	/// the document with its still ([`WebSlot::covered`]) while any is there,
 	/// and keep the pointer from a page the document draws there.
-	pub occluders:   Range<usize>,
+	pub occluders:     Range<usize>,
 }
 
 impl WebLayer {
@@ -422,6 +425,9 @@ pub struct WebSlot {
 	/// A plain Escape is the app's before the page's
 	/// ([`WebDocument::set_web_escapes`]).
 	pub escapes: bool,
+	/// Trackpad pinches go to the web page itself
+	/// ([`WebDocument::set_web_pinch_to_page`]).
+	pub pinch_to_page: bool,
 	/// While the element does not show, the size (CSS px) its page stays
 	/// live at out of sight ([`WebDocument::set_web_offstage`]); `None`: it
 	/// hides.
@@ -495,6 +501,7 @@ impl WebSlot {
 			page_zoom: 1.0,
 			isolated: false,
 			escapes: false,
+			pinch_to_page: false,
 			offstage: None,
 			load: None,
 			navs: Vec::new(),
@@ -650,6 +657,12 @@ pub trait WebDocument {
 	/// a frame's keys never reach the app) give the page every key. Gives
 	/// the element a slot with no address yet when it has none.
 	fn set_web_escapes(&mut self, node: NodeId, escapes: bool);
+
+	/// Sends trackpad pinches over element `node`'s page to the web page
+	/// itself (`pinch_to_page`) instead of bubbling them up to the host view
+	/// ([`WebLayer::pinch_to_page`]). Gives the element a slot with no
+	/// address yet when it has none.
+	fn set_web_pinch_to_page(&mut self, node: NodeId, pinch_to_page: bool);
 
 	/// Keeps element `node`'s page live while the element does not show:
 	/// laid out at `size` (CSS px), painting and running its timers as a
@@ -837,6 +850,15 @@ impl WebDocument for Document {
 		}
 	}
 
+	fn set_web_pinch_to_page(&mut self, node: NodeId, pinch_to_page: bool) {
+		if let Some(slot) = slot_or_new(self, node)
+			&& slot.pinch_to_page != pinch_to_page
+		{
+			slot.pinch_to_page = pinch_to_page;
+			self.mark_paint(node);
+		}
+	}
+
 	fn set_web_offstage(&mut self, node: NodeId, size: Option<Size>) {
 		if let Some(slot) = slot_mut(self, node)
 			&& slot.offstage != size
@@ -973,26 +995,27 @@ impl WebDocument for Document {
 			};
 			layers.push(match layer.rect {
 				Some(rect) if !slot.hidden => WebLayer {
-					node:        layer.node,
-					rect:        Some(rect),
-					size:        layer.size,
-					offstage:    false,
-					transform:   layer.transform,
-					zoom:        layer.zoom,
-					density:     Some(layer.density),
-					moving:      layer.moving,
-					page_zoom:   slot.page_zoom,
-					radius:      layer.radius,
-					clip:        layer.clip,
-					alpha:       layer.alpha,
-					interactive: layer.interactive,
-					wheel:       layer.wheel,
-					scrollbars:  layer.scrollbars,
-					isolated:    slot.isolated,
-					escapes:     slot.escapes,
-					frozen:      slot.frozen,
-					holes:       layer.holes,
-					occluders:   layer.occluders,
+					node:          layer.node,
+					rect:          Some(rect),
+					size:          layer.size,
+					offstage:      false,
+					transform:     layer.transform,
+					zoom:          layer.zoom,
+					density:       Some(layer.density),
+					moving:        layer.moving,
+					page_zoom:     slot.page_zoom,
+					radius:        layer.radius,
+					clip:          layer.clip,
+					alpha:         layer.alpha,
+					interactive:   layer.interactive,
+					wheel:         layer.wheel,
+					scrollbars:    layer.scrollbars,
+					isolated:      slot.isolated,
+					escapes:       slot.escapes,
+					pinch_to_page: slot.pinch_to_page,
+					frozen:        slot.frozen,
+					holes:         layer.holes,
+					occluders:     layer.occluders,
 				},
 				_ => hidden(slot),
 			});
@@ -1046,6 +1069,7 @@ const fn hidden(slot: &WebSlot) -> WebLayer {
 		scrollbars: true,
 		isolated: slot.isolated,
 		escapes: slot.escapes,
+		pinch_to_page: slot.pinch_to_page,
 		frozen: false,
 		offstage,
 		holes: 0..0,
@@ -1285,6 +1309,16 @@ mod tests {
 		assert!(!derive(&mut doc).0[0].escapes, "a page gets every plain key by default");
 		doc.set_web_escapes(page, true);
 		assert!(derive(&mut doc).0[0].escapes);
+	}
+
+	#[test]
+	fn pinch_to_page_reaches_the_layer() {
+		let (mut doc, _, page) = scene("width:100px;height:100px");
+		assert!(!derive(&mut doc).0[0].pinch_to_page, "host pinch handling is the default");
+		doc.set_web_pinch_to_page(page, true);
+		assert!(derive(&mut doc).0[0].pinch_to_page);
+		doc.set_web_pinch_to_page(page, false);
+		assert!(!derive(&mut doc).0[0].pinch_to_page);
 	}
 
 	#[test]

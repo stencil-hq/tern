@@ -566,6 +566,10 @@ pub struct Settings {
 	/// Whether a browser block's Open in default browser also closes it
 	/// (its shown tab, when it has more), Settings › General › Browser.
 	pub browser_close_on_open:   bool,
+	/// Trackpad pinches over a browser block's page go to the page itself
+	/// instead of stepping its page zoom (macOS), Settings › General ›
+	/// Browser.
+	pub browser_pinch_to_page:   bool,
 	/// Which machine browser blocks and inline pages of a remote host's
 	/// panes reach at `localhost` (Settings › Hosts › Browser blocks).
 	pub remote_localhost:        RemoteLocalhost,

@@ -223,6 +223,30 @@ pub fn webview_proxies() -> bool {
 	}
 }
 
+/// Whether this host's web views forward trackpad pinches to web pages
+/// ([`WebViewLook::pinch_to_page`]).
+///
+/// Only macOS WPE WebKit pages translate trackpad pinches to page-level
+/// Ctrl+wheel input; system `WKWebView` and other platforms keep host page
+/// zoom.
+#[cfg_attr(
+	not(target_os = "macos"),
+	expect(
+		clippy::missing_const_for_fn,
+		reason = "macOS checks whether WPE is enabled at run time"
+	)
+)]
+pub fn webview_pinch_to_page() -> bool {
+	#[cfg(target_os = "macos")]
+	{
+		crate::mac::wpe::enabled()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		false
+	}
+}
+
 /// What a web view's page needs of the engine that draws it
 /// ([`Host::create_webview`](crate::Host::create_webview)).
 ///
@@ -480,56 +504,56 @@ impl std::fmt::Debug for WebViewSnapshot {
 pub struct WebViewLook {
 	/// Corner radii in CSS order (top-left, top-right, bottom-right,
 	/// bottom-left), in the page's own box, before `transform` and `zoom`.
-	pub radius:      stencil_math::DCorners,
+	pub radius:        stencil_math::DCorners,
 	/// The page's own box (CSS px): its layout viewport under `transform`
 	/// or a `zoom` other than 1, taken as is (never derived from the
 	/// rectangle, whose division by `zoom` misses a whole px by a float
 	/// ulp and reflows the page).
-	pub size:        crate::Size,
+	pub size:          crate::Size,
 	/// Column-major 4×4 matrix mapping the page's box (`(0, 0)` to `size`)
 	/// onto the view's points (CSS `matrix3d` order) when that is more than
 	/// a translation (scaled, rotated, tilted in perspective); the rectangle
 	/// the app gives is its bounding box there. `None`: it fills that
 	/// rectangle as is. Hosts that cannot transform a web view report so
 	/// ([`Host::webview_transforms`](crate::Host::webview_transforms)).
-	pub transform:   Option<stencil_math::DMat4>,
+	pub transform:     Option<stencil_math::DMat4>,
 	/// The uniform scale (1: none) when it has no `transform`: the page
 	/// lays out at `size` and draws `zoom` times as large in the rectangle
 	/// the app gives (a scaled-down page keeps its layout, text sizes
 	/// included, and stays interactive).
-	pub zoom:        f64,
+	pub zoom:          f64,
 	/// Texels per page-box pixel on the compositor's raster grid. A window
 	/// hosting a standalone inspector instead uses its own backing scale.
-	pub density:     Option<f64>,
+	pub density:       Option<f64>,
 	/// A running animation or transition on the page's element or one of
 	/// its ancestors moves or scales it: while `true`, a look that changes
 	/// only the device scale keeps the page's current layout scale, so a
 	/// motion that scales the page re-lays it out once, at its end
 	/// ([`Web::relayout`](crate::webengine::Web::relayout)).
-	pub moving:      bool,
+	pub moving:        bool,
 	/// The page zoom (1: none), as a browser's ⌘+ zooms: the page lays out
 	/// at `size` over it, its text and images that many times larger
 	/// (reflowed), then shows at `zoom` or through `transform`.
-	pub page_zoom:   f64,
+	pub page_zoom:     f64,
 	/// The part of the view's rectangle that shows (the ancestors'
 	/// overflow clip); `None`: all of it.
-	pub clip:        Option<Rect>,
+	pub clip:          Option<Rect>,
 	/// Opacity, `0..=1`.
-	pub alpha:       f64,
+	pub alpha:         f64,
 	/// A page kept live out of sight for automation; macOS and Linux mute it.
-	pub offstage:    bool,
+	pub offstage:      bool,
 	/// The page takes clicks and pointer moves; else they reach the app's
 	/// view under it.
-	pub interactive: bool,
+	pub interactive:   bool,
 	/// The page takes the wheel (even when not `interactive`).
-	pub wheel:       bool,
+	pub wheel:         bool,
 	/// The page shows its scrollbars; hosts that can hide them do so
 	/// without changing its layout (the scrollbar gutter stays).
-	pub scrollbars:  bool,
+	pub scrollbars:    bool,
 	/// The page is isolated from the app: the web platform sandboxes its
 	/// frame (`allow-scripts` only, so an opaque origin) and sends no
 	/// referrer; native hosts ignore it.
-	pub isolated:    bool,
+	pub isolated:      bool,
 	/// A plain Escape pressed while the page has the keyboard is the app's
 	/// first: it gets the key press as any other, and the page only when the
 	/// app leaves it, so the app can take the keyboard back from a page with
@@ -538,32 +562,37 @@ pub struct WebViewLook {
 	/// every key that types nothing first: such a page gives it only its
 	/// chords, its function keys and this Escape, and keeps its arrows,
 	/// Delete, Home and End. The web's frames keep their keys.
-	pub escapes:     bool,
+	pub escapes:       bool,
+	/// Trackpad pinches over the page go to the web page itself (as synthetic
+	/// Ctrl+wheel on WPE WebKit, or native magnification on `WKWebView`)
+	/// rather than bubbling up to the host view.
+	pub pinch_to_page: bool,
 	/// Areas the view does not cover: what the app draws above it there
 	/// shows through.
-	pub holes:       Vec<WebViewHole>,
+	pub holes:         Vec<WebViewHole>,
 }
 
 impl Default for WebViewLook {
 	/// A plain rectangle: square corners, unclipped, opaque, taking input.
 	fn default() -> Self {
 		Self {
-			radius:      stencil_math::DCorners::ZERO,
-			size:        crate::Size::default(),
-			transform:   None,
-			zoom:        1.0,
-			density:     None,
-			moving:      false,
-			page_zoom:   1.0,
-			clip:        None,
-			alpha:       1.0,
-			offstage:    false,
-			interactive: true,
-			wheel:       true,
-			scrollbars:  true,
-			isolated:    false,
-			escapes:     false,
-			holes:       Vec::new(),
+			radius:        stencil_math::DCorners::ZERO,
+			size:          crate::Size::default(),
+			transform:     None,
+			zoom:          1.0,
+			density:       None,
+			moving:        false,
+			page_zoom:     1.0,
+			clip:          None,
+			alpha:         1.0,
+			offstage:      false,
+			interactive:   true,
+			wheel:         true,
+			scrollbars:    true,
+			isolated:      false,
+			escapes:       false,
+			pinch_to_page: false,
+			holes:         Vec::new(),
 		}
 	}
 }

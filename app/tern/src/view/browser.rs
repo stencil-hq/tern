@@ -1163,6 +1163,13 @@ const fn sheet_covers(_: &Tern) -> bool {
 	false
 }
 
+/// Whether browser trackpad pinch pass-through is active for this process and
+/// settings: requires both the user toggle and a web engine that delivers
+/// page-level pinch input (macOS WPE WebKit).
+pub fn pinch_to_page_active(app: &Tern) -> bool {
+	app.session.settings.browser_pinch_to_page && stencil_platform::webview_pinch_to_page()
+}
+
 /// Applies Tern's policy to the web views on the stage before the window
 /// syncs them.
 ///
@@ -1184,7 +1191,8 @@ pub fn sync(app: &mut Tern) {
 	let away = away(app);
 	let focus = app.session.focus_id();
 	let zoom = super::zoom::factor(app);
-	let Tern { ui, stage, session, automation, .. } = app;
+	let pinch_to_page = pinch_to_page_active(app);
+	let Tern { ui, stage, session, pip, automation, .. } = app;
 	let root = stage.root();
 	for i in 0..ui.native_slots().len() {
 		let page = ui.native_slots()[i].node;
@@ -1207,8 +1215,12 @@ pub fn sync(app: &mut Tern) {
 	for (id, &web) in stage.registered_entries::<Browser>() {
 		let want = !overlay && !away && focus == Some(id) && ui.focused() != Some(web.field());
 		let tabs = session.pane(id).and_then(Pane::tabs);
+		let pass_pinch = pinch_to_page
+			&& !(session.is_pip(id) && !pip.expanded_is(id))
+			&& session.workplane_of(id).is_none();
 		web.with(ui, |ui, view| {
 			view.allow_transfers(peers && !automation.drives(id));
+			view.set_pinch_to_page(ui, pass_pinch);
 			let shown = view.page();
 			for (tab, page) in view.pages() {
 				ui.web_focus(page, want && page == shown);
