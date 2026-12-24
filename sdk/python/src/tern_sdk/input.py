@@ -82,8 +82,8 @@ class InputParser:
 
     @property
     def pending(self) -> bool:
-        """Whether bytes are held waiting for more input."""
-        return bool(self._buf)
+        """Whether a partial buffer or a skipped clipboard packet is being held."""
+        return self._discard == "clipboard" or (self._discard is None and bool(self._buf))
 
     def feed(self, data: bytes) -> list[InputItem]:
         """Parses `data`, returning the items it completes."""

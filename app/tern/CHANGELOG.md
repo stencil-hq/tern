@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Python SDK: typed keys after an oversized clipboard reply could be held until it finished arriving
+
 ## 1.0.4
 
 ### Added
