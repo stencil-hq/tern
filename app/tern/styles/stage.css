@@ -1220,10 +1220,11 @@
 		}
 	}
 
-	/* ---------- a remote pane waiting on its host (stage.rs `sync_wait`): placeholder lines where its
-   screen has not come yet, and a glass chip naming the work (loading from the host, or reconnecting
-   to it over what the pane still shows); both after a beat, so a quick answer never flashes them.
-   Only the chip takes the pointer (its tooltip): what the pane shows stays in reach */
+	/* ---------- a pane waiting on a host (stage.rs `sync_wait`): placeholder lines where its screen
+   has not come yet, and a glass chip naming the work (loading from the host, or reconnecting to it
+   over what the pane still shows); both after a beat, so a quick answer never flashes them. Only
+   the chip takes the pointer (its tooltip): what the pane shows stays in reach. A pane the user
+   went to another host from has nothing to wait for (`.visit`): clicks reach its toolbar */
 	.tn-wait {
 		position: absolute;
 		inset: 0;
@@ -1289,6 +1290,9 @@
 			min-width: 0;
 			overflow: hidden;
 			text-overflow: ellipsis;
+		}
+		&.visit {
+			pointer-events: none;
 		}
 	}
 	@keyframes tnWaitIn {

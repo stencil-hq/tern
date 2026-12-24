@@ -719,6 +719,8 @@ impl Session {
 				window_reload: None,
 				named_media: Vec::new(),
 				reattached: Vec::new(),
+				#[cfg(native)]
+				window_choice: None,
 			},
 			filters: NotificationFilters::default(),
 			#[cfg(native)]
@@ -4556,6 +4558,8 @@ pub use arrangement::{
 	Arrange, Arranged, Arrangement, Float, Grouping, Rest, TabArrangement, TabGroup, TabLayout,
 	TabSpec, TabTree,
 };
+#[cfg(native)]
+pub use outbox::WindowChoice;
 pub use outbox::{Clip, Completing, Outbox, Toast};
 use pane::SurfaceFacts;
 pub use pane::{Alert, Body, Finished, HibernatedMeta, Pane, PaneNotes, RAN, Ran, Running};

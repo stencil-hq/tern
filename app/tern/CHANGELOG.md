@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- Going to a remote host could leave an empty session there; Tern now asks which of its windows to show
+- A remote host that connected late could take the window away from the session you had switched to
+
 ## 1.0.4
 
 ### Added

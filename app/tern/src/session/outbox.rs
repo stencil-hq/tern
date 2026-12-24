@@ -2,6 +2,20 @@
 //! writes, completions and the requests daemons relayed ([`Outbox`]).
 
 use super::*;
+#[cfg(native)]
+use crate::daemon::{client::AttentionFeed, wire::Summary};
+
+/// A host waiting for the user to say which of its windows to show
+/// ([`Session::poll_choosing`]).
+#[cfg(native)]
+pub struct WindowChoice {
+	/// The host.
+	pub host:    hosts::HostId,
+	/// Its daemon's summaries of what its windows run.
+	pub feed:    AttentionFeed,
+	/// The newest one.
+	pub summary: Summary,
+}
 
 /// Text copied for the view to put on the clipboard, with the HTML and
 /// custom flavors a program offered beside it (an OSC 5522 write: omp's
@@ -79,6 +93,10 @@ pub struct Outbox {
 	/// Hosts whose daemon client was attached afresh, oldest first
 	/// ([`Self::take_reattached`]).
 	pub(super) reattached:     Vec<hosts::HostId>,
+	/// The host whose window the user is to choose
+	/// ([`Self::take_window_choice`]).
+	#[cfg(native)]
+	pub(super) window_choice:  Option<WindowChoice>,
 }
 
 /// A toast the view shows next.
@@ -234,6 +252,19 @@ impl Outbox {
 	/// pane each came from when known, oldest first.
 	pub fn take_plugin_effects(&mut self) -> Vec<(Option<u64>, tern_plugins::effect::Effect)> {
 		std::mem::take(&mut self.plugin_effects)
+	}
+
+	/// The host to ask which of its windows to show: the view opens the
+	/// question.
+	#[cfg(native)]
+	pub const fn take_window_choice(&mut self) -> Option<WindowChoice> {
+		self.window_choice.take()
+	}
+
+	/// Whether [`Self::take_window_choice`] would answer.
+	#[cfg(native)]
+	pub const fn window_choice_waits(&self) -> bool {
+		self.window_choice.is_some()
 	}
 
 	/// Whether a restart was asked since the last call: the view starts

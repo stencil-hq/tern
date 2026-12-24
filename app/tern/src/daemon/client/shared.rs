@@ -1305,8 +1305,10 @@ impl Shared {
 						self.send(&Request::Attention { on: false });
 					}
 				} else {
-					// A window's picker lists the host's windows from it.
+					// A window's picker lists the host's windows from it, and its
+					// session settles which of them to show.
 					self.notify(Capability::Picker);
+					self.notify(Capability::Session);
 				}
 			},
 			Reply::Event(event) => {

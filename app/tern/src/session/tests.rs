@@ -7,6 +7,55 @@ fn session() -> Session {
 	Session::new(Settings::default(), PathBuf::from("/tmp"), true)
 }
 
+/// The welcome of a recorded daemon at protocol `level` that kept `layout`
+/// for this window, which it takes as its window "2".
+#[cfg(desktop)]
+pub fn host_welcome(level: u32, layout: Option<String>) -> crate::daemon::client::Welcome {
+	crate::daemon::client::Welcome {
+		ids: 1 << 20,
+		layout,
+		identity: crate::daemon::identity::Identity::local(),
+		conn: 1,
+		build: None,
+		version: level,
+		plugins: None,
+		window: Some(String::from("2")),
+	}
+}
+
+/// Has the window wait for the host the user went to for `waited` already.
+#[cfg(desktop)]
+pub fn visited_ago(s: &mut Session, waited: std::time::Duration) {
+	let visit = s.attached.visit.as_mut().expect("the user went to a host");
+	visit.since = web_time::Instant::now()
+		.checked_sub(waited)
+		.expect("an earlier time");
+}
+
+/// What a recorded daemon says its windows run: a pane in each of
+/// `windows`, each of them open.
+#[cfg(desktop)]
+pub fn heard_windows(windows: &[&str]) -> crate::daemon::wire::Reply {
+	use crate::daemon::wire::{PaneSummary, Reply, Summary};
+	let panes = windows.iter().zip(1..).map(|(&window, pane)| PaneSummary {
+		pane,
+		window: window.to_owned(),
+		label: String::from("zsh"),
+		program: String::from("zsh"),
+		cwd: String::from("~"),
+		state: crate::attention::AttentionState::Idle,
+		message: String::new(),
+		state_ms: 0,
+		approval: None,
+		shown: false,
+	});
+	Reply::Attention(Summary {
+		panes: panes.collect(),
+		attached: windows.iter().map(|&w| w.to_owned()).collect(),
+		..Summary::default()
+	})
+}
+
 #[test]
 fn new_blocks_skip_a_directory_another_machine_reported() {
 	let mut s = session();

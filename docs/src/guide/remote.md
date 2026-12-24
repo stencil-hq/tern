@@ -36,10 +36,14 @@ per-user service after a reboot. For unattended startup, opt in below.
 | **Forget saved host…** | Remove a host from the list |
 | **Update remote host…** | Update a host running an older Tern (also **Update** on its row in Settings › Hosts, or `tern remote update HOST`): it installs the newest build there, no sign-in needed, and your sessions there carry on |
 
-Connecting opens a session of your own on the host when it kept none for
-this window. If the host's other windows run sessions, **Add remote host…**
-then offers them: pick one to attach to it instead (the window remembers
-the choice), or press Esc to keep the new session. From a shell:
+Going to a host shows what this window, or the window you last picked, runs
+there. When it runs nothing while other windows of the host do, Tern lists
+them before it starts a session: pick one to attach to it (the window
+remembers the choice until you disconnect) or a new session. Esc starts
+nothing. When nothing runs on the host, a session opens. A host that isn't
+connected yet does this once it is, unless you went elsewhere by then, and
+a label says that Tern is connecting. If that takes more than a minute, go
+there again. Phones and tablets open a session at once. From a shell:
 
 ```sh
 tern remote windows HOST          # the host's windows and what they run

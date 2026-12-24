@@ -278,6 +278,9 @@
 	}
 	.tn-cmdk .ck-foot {
 		height: 40px;
+		&[hidden] {
+			display: none;
+		}
 	}
 	/* the Sessions scope's footer names the switcher's chord (palette.rs
    set_hint): one more legend entry, the keycaps a touch brighter */

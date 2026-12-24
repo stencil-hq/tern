@@ -751,8 +751,9 @@ pub struct Input {
 pub struct ViewWakes {
 	bus:               services::CapabilityBus,
 	connected:         bool,
-	/// When the timer re-polling for a held synchronized update fires, so one
-	/// timer covers every pane's hold ([`Self::wake_for_sync`]).
+	/// When the timer re-polling for a held synchronized update, or the end of
+	/// the wait for a host, fires, so one timer covers every pane's hold
+	/// ([`Tern::wake_for_sync`]).
 	pub sync_wake:     Option<Instant>,
 	/// Output a window wake parsed has yet to reach the views that show
 	/// screens: they re-render once in the next frame's tick, however many
@@ -1389,9 +1390,13 @@ impl Tern {
 
 	/// Schedules a poll for when the earliest held synchronized update times
 	/// out: a program that never ends its block would otherwise freeze its
-	/// pane until some unrelated wake.
+	/// pane until some unrelated wake. The wait for a host the user went to
+	/// ends the same way.
 	fn wake_for_sync(&mut self) {
-		let Some(due) = self.session.sync_deadline() else {
+		let due = self.session.sync_deadline();
+		#[cfg(desktop)]
+		let due = due.into_iter().chain(self.session.visit_deadline()).min();
+		let Some(due) = due else {
 			return;
 		};
 		let now = Instant::now();
@@ -1400,9 +1405,14 @@ impl Tern {
 		}
 		self.wakes.sync_wake = Some(due);
 		let ms = due.saturating_duration_since(now).as_secs_f64() * 1000.0 + 1.0;
-		self
-			.ui
-			.after_for(self.stage.root(), ms, |doc| defer_tracked(doc, Self::resume_session));
+		self.ui.after_for(self.stage.root(), ms, |doc| {
+			defer_tracked(doc, |app| {
+				// Document time may get there a little before the clock does: a
+				// poll that came too early schedules the next.
+				app.wakes.sync_wake = None;
+				app.resume_session();
+			});
+		});
 	}
 
 	/// Re-syncs the views that read panes' screens after output that

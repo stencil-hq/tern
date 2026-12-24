@@ -250,6 +250,8 @@ impl UserData for HostsCx<'_> {
 				.session
 				.add_host(&address)
 				.map_err(mlua::Error::runtime)?;
+			// A plugin works on the host as soon as this returns.
+			app.session.start_at_once(id);
 			wait_connected(lua, &mut app, id)
 		});
 		methods.add_method("switch", |_, cx, spec: LuaValue| {

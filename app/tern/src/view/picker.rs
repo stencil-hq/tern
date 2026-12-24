@@ -40,10 +40,9 @@
 //!   no window open), each with its panes; ↵ shows that window here in place of
 //!   the one shown
 //!   ([`Session::show_host_window`](crate::session::Session::show_host_window)).
-//!   Connecting with Add remote host offers it unasked ([`offer_host_windows`])
-//!   when the host kept nothing for this window, so a new session opened there,
-//!   while other windows of the host run sessions: ↵ attaches to one of those
-//!   instead, Esc keeps the new session.
+//!   Going to a host that has no session here while other windows of it run
+//!   panes asks the same before one starts there ([`ask_host_window`]), with a
+//!   row for a new session: Esc starts nothing.
 //! - **Picture in picture over…**: every split block of every tab on the
 //!   focused block's host; ↵ floats the focused block over it (bottom right).
 //! - **Send selection to agent**: the session's agent blocks, the one focused
@@ -94,6 +93,8 @@ use super::{
 	services::Capability,
 	windows::{self, Moving, Target},
 };
+#[cfg(native)]
+use crate::session::WindowChoice;
 use crate::{
 	browse::{self, Entry, Listing, Source},
 	layout::Axis,
@@ -301,6 +302,9 @@ enum Pick {
 	/// The host's window of key `0`.
 	#[cfg(native)]
 	HostWindow(String),
+	/// A new session on the host, shown beside none of its windows.
+	#[cfg(native)]
+	NewSession,
 }
 
 /// A remote host's windows as Switch host window… follows them.
@@ -310,16 +314,9 @@ struct HostWindows {
 	feed:    crate::daemon::client::AttentionFeed,
 	/// The newest one (`None` until the first arrives).
 	summary: Option<crate::daemon::wire::Summary>,
-}
-
-/// Add remote host's offer of a host's running windows
-/// ([`offer_host_windows`]), waiting on the host's first summary.
-#[cfg(native)]
-struct Offer {
-	/// The host just connected.
-	host: HostId,
-	/// Its daemon's summaries.
-	feed: crate::daemon::client::AttentionFeed,
+	/// Asked before a session starts on the host ([`ask_host_window`]): its
+	/// windows running nothing give way to a new session.
+	ask:     bool,
 }
 
 /// One listed row.
@@ -394,9 +391,6 @@ pub struct Picker {
 	/// The host windows Switch host window… lists.
 	#[cfg(native)]
 	windows:  Option<HostWindows>,
-	/// The host windows Add remote host offers once the host says them.
-	#[cfg(native)]
-	offer:    Option<Offer>,
 }
 
 impl Picker {
@@ -419,6 +413,10 @@ impl Reaction for Picker {
 
 	fn react(app: &mut Tern, _: NodeId, _: &(), _: Change) {
 		sync_style(app);
+		#[cfg(native)]
+		if app.session.out.window_choice_waits() {
+			super::defer(&mut app.ui, ask_host_window);
+		}
 	}
 }
 
@@ -825,95 +823,40 @@ pub fn open_host_windows(app: &mut Tern, host: HostId) {
 			return;
 		},
 	};
-	show_host_windows(app, host, HostWindows { feed, summary: None }, false);
+	show_host_windows(app, host, HostWindows { feed, summary: None, ask: false });
 }
 
-/// Opens the host window picker for `host` on `windows` (`offered`: as Add
-/// remote host's offer of its running windows, [`offer_host_windows`]).
+/// Opens the host window picker for `host` on `windows`.
 #[cfg(native)]
-fn show_host_windows(app: &mut Tern, host: HostId, windows: HostWindows, offered: bool) {
+fn show_host_windows(app: &mut Tern, host: HostId, windows: HostWindows) {
 	let name = app.session.host(host).map_or_default(|h| h.name.clone());
-	let name = AsRef::<str>::as_ref(&name);
-	let label = tr!("stage.picker.windows_of", name = name);
-	let (placeholder, pick, keep) = if offered {
-		(
-			tr!("stage.picker.attach_to_a_session_running_on", name = name),
-			tr!("stage.picker.hint_attach"),
-			tr!("stage.picker.hint_keep_new_session"),
-		)
-	} else {
-		(
-			tr!("stage.picker.show_the_host_s_window").into_owned(),
-			Cow::Borrowed("show"),
-			tr!("stage.picker.hint_cancel"),
-		)
-	};
+	let label = tr!("stage.picker.windows_of", name = AsRef::<str>::as_ref(&name));
+	let placeholder = tr!("stage.picker.show_the_host_s_window");
 	open(app, Mode::HostWindows(host), Icon::Monitor, &label, &placeholder);
 	app.picker.walking = windows.summary.is_none();
 	app.picker.windows = Some(windows);
-	legend(app, &[
-		(&["↑", "↓"], &tr!("stage.picker.hint_choose")),
-		(&["↵"], &pick),
-		(&["esc"], &keep),
-	]);
+	legend(app, &[]);
 	render(app);
 }
 
-/// Offers, once remote host `host` (just connected with Add remote host)
-/// says what its windows show, to show one of them here instead: when its
-/// daemon kept nothing for this window ([`Host::new_session`]) and another
-/// of its windows runs panes ([`runs_elsewhere`]), the host window picker
-/// opens on them. A host too old to say, or one with nothing else running,
-/// offers nothing.
-///
-/// [`Host::new_session`]: crate::session::hosts::Host::new_session
+/// Asks which window of a host to show before a session starts there
+/// ([`Outbox::take_window_choice`](crate::session::Outbox::take_window_choice)),
+/// once nothing else has the keys: until then every presentation tries again
+/// ([`Picker::react`]).
 #[cfg(native)]
-pub fn offer_host_windows(app: &mut Tern, host: HostId) {
-	app.picker.offer = app
-		.session
-		.host(host)
-		.is_some_and(|h| h.new_session && h.link.client().is_some_and(|c| !c.shows_every()))
-		.then(|| app.session.follow_host_windows(host).ok())
-		.flatten()
-		.map(|feed| Offer { host, feed });
-}
-
-/// Opens the offered host windows ([`offer_host_windows`]) once the host's
-/// first summary came, if the host still shows here connected, nothing
-/// else asks for the user, and another of its windows runs panes.
-#[cfg(native)]
-fn take_offer(app: &mut Tern) {
-	let Some(summary) = app.picker.offer.as_ref().and_then(|o| o.feed.latest()) else {
-		return;
-	};
-	let Some(Offer { host, feed }) = app.picker.offer.take() else {
-		return;
-	};
-	let connected = app
-		.session
-		.host(host)
-		.is_some_and(|h| h.link.state == crate::session::hosts::HostState::Connected);
-	if !connected
-		|| app.session.current_host() != host
-		|| is_open(app)
-		|| super::palette::is_open(app)
-		|| !runs_elsewhere(&summary, &app.session.host_window(host))
-	{
+pub(super) fn ask_host_window(app: &mut Tern) {
+	#[cfg(desktop)]
+	app.session.settle_visit();
+	if app.ui.layer_owns_keys() || super::stage::overlay_holds_keys(app) {
 		return;
 	}
-	show_host_windows(app, host, HostWindows { feed, summary: Some(summary) }, true);
-}
-
-/// Whether a window of the host listed in `summary` other than the one
-/// this window shows (`shown`) runs panes, the quick terminal's aside: one
-/// Switch host window… would list.
-#[cfg(native)]
-fn runs_elsewhere(summary: &crate::daemon::wire::Summary, shown: &str) -> bool {
-	summary.panes.iter().any(|p| {
-		p.window != shown
-			&& p.window != crate::daemon::QUICK_WINDOW
-			&& (summary.attached.contains(&p.window) || summary.kept.contains(&p.window))
-	})
+	if let Some(WindowChoice { host, feed, summary }) = app.session.out.take_window_choice()
+		// A session may have come there meanwhile (a script opened one).
+		&& app.session.host_spaces(host).is_empty()
+	{
+		show_host_windows(app, host, HostWindows { feed, summary: Some(summary), ask: true });
+		app.render_heard();
+	}
 }
 
 /// Opens Picture in picture over… for the focused block.
@@ -1132,11 +1075,11 @@ fn open(app: &mut Tern, mode: Mode, icon: Icon, label: &str, placeholder: &str) 
 	app.ui.focus(input);
 }
 
-/// Fills the key legend.
+/// Fills the key legend; without `keys` none shows.
 fn legend(app: &mut Tern, keys: &[(&[&str], &str)]) {
 	let ui = &mut app.ui;
 	ui!(retain ui, app.picker.card =>
-		<div class="ck-foot">
+		<div class="ck-foot" hidden={keys.is_empty()}>
 			for &(caps, what) in keys.iter(), key = stencil_hash::hash(caps) {
 				<span>
 					for &cap in caps.iter(), key = stencil_hash::hash(cap) {
@@ -1335,8 +1278,6 @@ pub fn state(app: &Tern) -> Option<serde_json::Value> {
 /// Takes the children and what the background walk found so far and
 /// re-lists (called on wakes).
 pub fn poll(app: &mut Tern) {
-	#[cfg(native)]
-	take_offer(app);
 	#[cfg(native)]
 	let windows = take_windows(app);
 	#[cfg(wasm)]
@@ -2311,12 +2252,15 @@ fn window_rows(app: &Tern, query: &str) -> Vec<Row> {
 /// last listed them, the first window first (the ones a window shows, then
 /// those whose sessions run with no window open), each with its panes; the
 /// one this window shows is checked. Nothing until the first list arrives.
+/// Asked before a session starts there, windows running nothing are left
+/// out and a row for a new session ends the list.
 #[cfg(native)]
 fn host_window_rows(app: &Tern, host: HostId, query: &str) -> Vec<Row> {
 	let Some(summary) = app.picker.windows.as_ref().and_then(|w| w.summary.as_ref()) else {
 		return Vec::new();
 	};
 	let shown = app.session.host_window(host);
+	let ask = app.picker.windows.as_ref().is_some_and(|w| w.ask);
 	let mut keys: Vec<(&str, bool)> = summary
 		.attached
 		.iter()
@@ -2327,7 +2271,7 @@ fn host_window_rows(app: &Tern, host: HostId, query: &str) -> Vec<Row> {
 	// Keys count from 2 after the empty one: shorter is lower.
 	keys.sort_by_key(|&(key, _)| (key.len(), key));
 	keys.dedup_by_key(|(key, _)| *key);
-	keys
+	let mut rows = keys
 		.into_iter()
 		.filter_map(|(key, open)| {
 			let panes: Vec<&str> = summary
@@ -2336,6 +2280,11 @@ fn host_window_rows(app: &Tern, host: HostId, query: &str) -> Vec<Row> {
 				.filter(|p| p.window == key)
 				.map(|p| p.label.as_str())
 				.collect();
+			// Asked before a session starts there, a window running nothing
+			// is no different from a new session.
+			if ask && panes.is_empty() {
+				return None;
+			}
 			let mut sub = vec![tr!("stage.picker.pane_count", count = panes.len())];
 			let mut named: Vec<&str> = Vec::new();
 			for label in panes.into_iter().filter(|l| !l.is_empty()) {
@@ -2362,7 +2311,25 @@ fn host_window_rows(app: &Tern, host: HostId, query: &str) -> Vec<Row> {
 			row.check = key == shown;
 			Some(row)
 		})
-		.collect()
+		.collect::<Vec<_>>();
+	if ask {
+		let name = app.session.host(host).map_or_default(|h| h.name.clone());
+		let label = tr!("stage.hosts.new_session_on", name = AsRef::<str>::as_ref(&name));
+		if let Some(m) = fuzzy(query, &label) {
+			rows.push(Row {
+				pick: Pick::NewSession,
+				group: tr!("stage.picker.windows"),
+				icon: Icon::Plus.any(),
+				dim: String::new(),
+				label,
+				hits: m.hits,
+				sub: String::new(),
+				check: false,
+				deck: None,
+			});
+		}
+	}
+	rows
 }
 
 /// The sessions besides the current one on pane `pane`'s host, in
@@ -2622,6 +2589,13 @@ fn choose(app: &mut Tern, i: usize, split: bool) {
 		(Mode::HostWindows(host), Pick::HostWindow(key)) => {
 			dismiss(app);
 			app.session.show_host_window(host, key);
+			app.render();
+			super::stage::focus_grid(app);
+		},
+		#[cfg(native)]
+		(Mode::HostWindows(host), Pick::NewSession) => {
+			dismiss(app);
+			app.session.choose_new_session(host);
 			app.render();
 			super::stage::focus_grid(app);
 		},
@@ -3090,79 +3064,233 @@ mod tests {
 		assert!(app.picker.windows.is_none(), "it stops following the host");
 	}
 
-	/// A host that kept nothing for this window (connecting opened a new
-	/// session there) offers its other windows running panes once its
-	/// daemon says them; with none running elsewhere nothing opens.
-	#[test]
-	#[cfg(native)]
-	fn connecting_offers_the_host_s_running_windows_instead_of_the_new_session() {
+	/// A window on host `name` that closed the host's session here and goes
+	/// back to it: the host, and its recorded client.
+	#[cfg(desktop)]
+	fn back(
+		app: &mut crate::view::Tern,
+		name: &str,
+	) -> (crate::session::hosts::HostId, crate::daemon::client::Client) {
 		use crate::{
-			attention::AttentionState,
-			daemon::{
-				client::{self, Welcome},
-				identity::Identity,
-				wire::{self, PaneSummary, Reply, Summary},
-			},
-			session::Session,
-			settings::Settings,
-			view::Tern,
+			daemon::{client, wire},
+			session::{hosts::LOCAL, tests::host_welcome},
 		};
+		let (client, _sent) = client::recording(wire::VERSION, None);
+		let welcome = host_welcome(wire::VERSION, None);
+		let host = app
+			.session
+			.attach_client(name, client.clone(), welcome)
+			.expect("a host");
+		app.session.switch_host(LOCAL);
+		let here = app.session.host_spaces(host)[0].id;
+		app.session.close_space(here);
+		app.session.visit_host(host);
+		(host, client)
+	}
 
-		let pane = |pane: u64, window: &str| PaneSummary {
-			pane,
-			window: window.to_owned(),
-			label: String::from("zsh"),
-			program: String::from("zsh"),
-			cwd: String::from("~"),
-			state: AttentionState::Idle,
-			message: String::new(),
-			state_ms: 0,
-			approval: None,
-			shown: false,
+	/// The host says another window runs a pane, and this window's own runs
+	/// nothing: the window hears it as it hears any news.
+	#[cfg(desktop)]
+	fn tell(app: &mut crate::view::Tern, client: &crate::daemon::client::Client) {
+		use crate::{daemon::wire::Reply, session::tests::heard_windows};
+		let Reply::Attention(mut summary) = heard_windows(&["3"]) else {
+			unreachable!("a summary")
 		};
-		let connect = |kept: Option<&str>| {
-			let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
-			let (client, _sent) = client::recording(wire::VERSION, None);
-			let welcome = Welcome {
-				ids:      1 << 20,
-				layout:   None,
-				identity: Identity::local(),
-				conn:     1,
-				build:    None,
-				version:  wire::VERSION,
-				plugins:  None,
-				window:   Some(String::from("2")),
-			};
-			let host = app
-				.session
-				.attach_client("box", client.clone(), welcome)
-				.expect("a host");
-			assert!(app.session.host(host).is_some_and(|h| h.new_session));
-			super::offer_host_windows(&mut app, host);
-			let mut panes = vec![pane(1, "2")];
-			panes.extend(kept.map(|key| pane(2, key)));
-			client.hear(Reply::Attention(Summary {
-				panes,
-				attached: vec![String::from("2")],
-				kept: kept.map(str::to_owned).into_iter().collect(),
-				..Summary::default()
-			}));
-			super::poll(&mut app);
-			app
-		};
-		let offered = connect(Some("3"));
-		assert!(matches!(offered.picker.mode, Some(super::Mode::HostWindows(_))));
-		let rows: Vec<(String, bool)> = offered
-			.picker
-			.content
-			.borrow()
-			.rows
-			.iter()
-			.map(|r| (r.label.clone(), r.check))
-			.collect();
-		assert_eq!(rows, [(String::from("Window 2"), true), (String::from("Window 3"), false)]);
-		let alone = connect(None);
-		assert!(!super::is_open(&alone), "nothing else runs there");
-		assert!(alone.picker.offer.is_none(), "the offer is spent");
+		summary.attached.push(String::from("2"));
+		client.hear(Reply::Attention(summary));
+		app.deliver_services();
+		rest(app);
+	}
+
+	/// How many blocks say that the window waits for a host.
+	#[cfg(desktop)]
+	fn waits(app: &crate::view::Tern) -> usize {
+		app.ui.query_all(".tn-wait-chip").expect("parses").len()
+	}
+
+	/// Runs what the last step queued, and what that queues in turn.
+	#[cfg(desktop)]
+	fn rest(app: &mut crate::view::Tern) {
+		for _ in 0..3 {
+			app.drain_deferred();
+		}
+	}
+
+	/// The labels of the listed rows.
+	#[cfg(desktop)]
+	fn listed(app: &crate::view::Tern) -> Vec<String> {
+		let content = app.picker.content.borrow();
+		content.rows.iter().map(|r| r.label.clone()).collect()
+	}
+
+	/// A window with no host yet.
+	#[cfg(desktop)]
+	fn app() -> crate::view::Tern {
+		crate::view::Tern::new(crate::session::Session::new(
+			crate::settings::Settings::default(),
+			std::env::temp_dir(),
+			true,
+		))
+	}
+
+	/// Going to a host with no session here while another of its windows
+	/// runs panes asks which to show, or for a new session: nothing starts
+	/// until one is chosen.
+	#[test]
+	#[cfg(desktop)]
+	fn going_to_a_host_with_running_windows_asks_before_starting_a_session() {
+		use crate::session::hosts::HostId;
+
+		let sessions = |app: &crate::view::Tern, host: HostId| app.session.host_spaces(host).len();
+		let rows = ["Window 3", "New session on box"];
+
+		let mut app = self::app();
+		let (host, client) = back(&mut app, "box");
+		app.render();
+		assert!(!super::is_open(&app), "looking until the host answers");
+		assert_eq!(waits(&app), 1, "a label says so");
+		tell(&mut app, &client);
+		assert_eq!(listed(&app), rows);
+		assert_eq!(waits(&app), 0);
+		super::cancel(&mut app);
+		assert_eq!(sessions(&app, host), 0, "esc starts nothing");
+
+		app.session.visit_host(host);
+		tell(&mut app, &client);
+		super::choose(&mut app, 1, false);
+		assert!(!super::is_open(&app));
+		assert_eq!(sessions(&app, host), 1);
+		assert_eq!(app.session.current_host(), host);
+	}
+
+	/// The question takes the keys from nothing that has them: it waits for
+	/// the palette, a menu, the find bar, another picker or the dialog that
+	/// adds a host, and comes once Esc closes it.
+	#[test]
+	#[cfg(desktop)]
+	fn a_question_waits_for_what_has_the_keys() {
+		use stencil_ui::{InputEvent, Key, Modifiers};
+
+		use crate::view::{Tern, find, hosts, menus, palette};
+
+		type Opens = fn(&mut Tern);
+		let opens: [(&str, Opens); 5] = [
+			("palette", palette::open),
+			("menu", |app| {
+				menus::open_at(app, 20.0, 20.0, vec![menus::close_item()]);
+			}),
+			("find bar", find::open),
+			("picker", super::open_move),
+			("dialog", |app| hosts::open_dialog(app, "")),
+		];
+		for (what, open) in opens {
+			let mut app = app();
+			let (_, client) = back(&mut app, "box");
+			app.render();
+			open(&mut app);
+			rest(&mut app);
+			let keys = app.ui.focused();
+			assert!(keys.is_some(), "{what}");
+			tell(&mut app, &client);
+			assert_eq!(app.ui.focused(), keys, "the {what} keeps the keys");
+			app.ui.handle_input(InputEvent::KeyDown {
+				key:      Key::Escape,
+				mods:     Modifiers::default(),
+				repeat:   false,
+				physical: Default::default(),
+			});
+			app.ui.dispatch_pending();
+			rest(&mut app);
+			assert!(super::is_open(&app), "{what}");
+			assert_eq!(listed(&app), ["Window 3", "New session on box"], "{what}");
+		}
+	}
+
+	/// The question names no keys, those of the picker open before it
+	/// included.
+	#[test]
+	#[cfg(desktop)]
+	fn a_question_names_no_keys() {
+		let mut app = app();
+		let (_, client) = back(&mut app, "box");
+		super::open_move(&mut app);
+		super::cancel(&mut app);
+		tell(&mut app, &client);
+		assert!(super::is_open(&app));
+		let legend = app.ui.query_all("#pick .ck-foot:not([hidden])");
+		assert!(legend.expect("parses").is_empty());
+	}
+
+	/// A question that waits for the palette goes when the user goes to
+	/// another host from there: only that one asks, once it answers.
+	#[test]
+	#[cfg(desktop)]
+	fn the_host_the_user_went_to_last_asks() {
+		use crate::view::palette;
+
+		let mut app = app();
+		let (_, on_box) = back(&mut app, "box");
+		palette::open(&mut app);
+		tell(&mut app, &on_box);
+		let (_, on_desk) = back(&mut app, "desk");
+		palette::close(&mut app);
+		rest(&mut app);
+		assert!(!super::is_open(&app), "box asks no more");
+		tell(&mut app, &on_desk);
+		assert_eq!(listed(&app), ["Window 3", "New session on desk"]);
+	}
+
+	/// Nor does it ask once the user went to another session from there.
+	#[test]
+	#[cfg(desktop)]
+	fn a_question_goes_when_the_user_goes_to_another_session() {
+		use crate::view::palette;
+
+		let mut app = app();
+		let first = app.session.space;
+		app.session.new_space(None);
+		let (_, client) = back(&mut app, "box");
+		palette::open(&mut app);
+		tell(&mut app, &client);
+		app.session.switch_space(first);
+		palette::close(&mut app);
+		rest(&mut app);
+		assert!(!super::is_open(&app));
+	}
+
+	/// Going to a host whose question waits for the palette, as its row there
+	/// does, asks nothing twice: Esc closes the one question for good.
+	#[test]
+	#[cfg(desktop)]
+	fn going_to_a_host_whose_question_waits_asks_once() {
+		use crate::view::palette;
+
+		let mut app = app();
+		let (host, client) = back(&mut app, "box");
+		palette::open(&mut app);
+		tell(&mut app, &client);
+		app.session.visit_host(host);
+		palette::close(&mut app);
+		rest(&mut app);
+		assert!(super::is_open(&app));
+		tell(&mut app, &client);
+		super::cancel(&mut app);
+		rest(&mut app);
+		assert!(!super::is_open(&app), "esc closed it");
+	}
+
+	/// A host's list proves it answered: the question opens though the window
+	/// has yet to hear that its link is back.
+	#[test]
+	#[cfg(desktop)]
+	fn a_question_opens_before_the_window_hears_that_the_link_is_back() {
+		use crate::session::hosts::HostState;
+
+		let mut app = app();
+		let (host, client) = back(&mut app, "box");
+		let lost = HostState::Reconnecting { attempt: 1, error: String::new() };
+		app.session.set_host_state(host, lost);
+		tell(&mut app, &client);
+		assert_eq!(listed(&app), ["Window 3", "New session on box"]);
 	}
 }

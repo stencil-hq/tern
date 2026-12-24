@@ -16,7 +16,7 @@ connection states, SSH setup progress and presence can be staged.
 | `remote state <name> verify <fingerprint>` | Sets a host-key verification state. |
 | `remote identity <name> <principal> local\|ssh-key\|tailscale <from> <user>` | Replaces the host's identity chain with one hop: principal, authentication method, originating machine and acting user. |
 | `remote service <name> <version>\|old [system\|system-sudo]` | Stages the host's Tern service version and update capability. |
-| `remote switch <name>` | Switches to the named host. |
+| `remote switch <name>` | Goes to the named host as **Switch host…** does: shows its session, or asks which of its windows to show. Waits until the host, when connected, said what its windows run. |
 | `remote disconnect <name>` | Disconnects the named host. |
 | `remote pair-refused <address>` | Adds a host as scanning a Connect from mobile code does, then fails it as a computer refusing the code does: the refusal toast shows. |
 | `remote wait` | Waits until no host is connecting: every attempt under way attached or failed. |

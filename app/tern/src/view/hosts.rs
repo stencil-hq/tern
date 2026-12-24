@@ -25,12 +25,12 @@
 //!   act as. The first connection stops on the host key's fingerprint for the
 //!   user to compare and trust (the pin is kept; a changed key later is
 //!   refused); an endpoint id is the key, so it connects straight away. Once
-//!   attached the dialog closes on the host's sessions (offering the host's
-//!   running windows when it kept none for this one:
-//!   [`super::picker::offer_host_windows`]). Hosts in `~/.ssh/config` not added
-//!   yet are listed too: one of them, or a host a plain connect could not reach
-//!   or log in to, is set up over SSH in place (`setup`: Tern installed, its
-//!   service started, the key pinned).
+//!   attached the dialog closes on the host's sessions; a host with nothing of
+//!   this window's running there, but other windows that do, first asks which
+//!   of them to show ([`super::picker::ask_host_window`]). Hosts in
+//!   `~/.ssh/config` not added yet are listed too: one of them, or a host a
+//!   plain connect could not reach or log in to, is set up over SSH in place
+//!   (`setup`: Tern installed, its service started, the key pinned).
 //! - **The palette's Hosts scope** ([`Pick`]): Switch host (⌃⌘H; choosing a
 //!   disconnected saved host connects it, while hosts in the window offer
 //!   Disconnect), New session on host, Disconnect from host, Forget saved host
@@ -730,7 +730,7 @@ fn wire_popover_actions(ui: &mut Document, card: NodeId) {
 			},
 			PopoverAction::ShowHost(id) => {
 				close_popover(app);
-				app.session.switch_host(id);
+				app.session.visit_host(id);
 				app.render();
 			},
 			PopoverAction::SwitchHost => {
@@ -1013,12 +1013,12 @@ pub fn open_pick(app: &mut Tern, pick: Pick) {
 
 /// Runs the palette's pick on host `id`.
 ///
-/// Switching to a host that failed to connect and has no session in the
-/// window connects to it again (its sessions show once it attaches): its row
-/// is the way back to a host whose first connection failed, which has no
-/// session to open its host menu (and Retry) from.
+/// On a phone, switching to a host that failed to connect and has no session
+/// in the window connects to it again (its sessions show once it attaches):
+/// its row is the way back to a host whose first connection failed, which has
+/// no session to open its host menu (and Retry) from.
 pub fn pick(app: &mut Tern, id: HostId) {
-	#[cfg(native)]
+	#[cfg(not(hosts))]
 	if app.hosts.pick == Pick::Switch
 		&& app
 			.session
@@ -1031,7 +1031,7 @@ pub fn pick(app: &mut Tern, id: HostId) {
 		return;
 	}
 	match app.hosts.pick {
-		Pick::Switch => app.session.switch_host(id),
+		Pick::Switch => app.session.visit_host(id),
 		Pick::NewSession => {
 			app.session.new_space_on(id, None);
 		},
@@ -2193,6 +2193,12 @@ fn sync_dialog(app: &mut Tern) {
 		&& host.link.state == HostState::Connected
 	{
 		let message = tr!("stage.hosts.connected_to", name = host.name.as_str());
+		// None yet while the host is asked what its windows run.
+		let sub = if app.session.host_spaces(host.id).is_empty() {
+			Cow::Borrowed("")
+		} else {
+			tr!("stage.hosts.its_sessions_are_in_the_tab_list")
+		};
 		#[cfg(desktop)]
 		setup::cancel(app);
 		app.hosts.dialog.pending = None;
@@ -2203,18 +2209,8 @@ fn sync_dialog(app: &mut Tern) {
 			super::touch::haptic(app, super::touch::Haptic::Success);
 		}
 		close_shown(app);
-		stencil_kit::toast(
-			&mut app.ui,
-			&message,
-			&tr!("stage.hosts.its_sessions_are_in_the_tab_list"),
-		);
+		stencil_kit::toast(&mut app.ui, &message, &sub);
 		super::stage::focus_grid(app);
-		// Connecting opened a new session there: its running ones may be
-		// what the user came for.
-		#[cfg(native)]
-		if let Some(id) = pending {
-			super::picker::offer_host_windows(app, id);
-		}
 		return;
 	}
 
@@ -2529,5 +2525,60 @@ mod tests {
 			text.contains(&format!("New session on {local}")),
 			"named once sessions span: {text}"
 		);
+	}
+
+	#[cfg(desktop)]
+	fn app() -> Tern {
+		Tern::new(crate::session::Session::new(
+			crate::settings::Settings::default(),
+			std::env::temp_dir(),
+			true,
+		))
+	}
+
+	/// What the labels on the blocks in sight say.
+	#[cfg(desktop)]
+	fn labels(app: &mut Tern) -> Vec<String> {
+		app.render();
+		let labels = app.ui.query_all(".tn-wait-chip").expect("parses");
+		labels.iter().map(|&l| app.ui.text_content(l)).collect()
+	}
+
+	/// Switching to a host that isn't connected starts nothing there, and the
+	/// block in sight says what the window waits for, until the user goes
+	/// elsewhere.
+	#[test]
+	#[cfg(desktop)]
+	fn switching_to_an_unconnected_host_says_so() {
+		let mut app = app();
+		let host = app.session.stage_host("me@desk").expect("a host");
+		pick(&mut app, host);
+		assert!(app.session.host_spaces(host).is_empty());
+		assert_eq!(labels(&mut app), [tr!("blocks.hosts.connecting_to_name", name = "desk")]);
+		let down = HostState::Reconnecting { attempt: 3, error: String::new() };
+		app.session.set_host_state(host, down);
+		assert_eq!(labels(&mut app), [tr!("stage.stage.reconnecting_to", w_host = "desk")]);
+		pick(&mut app, hosts::LOCAL);
+		assert_eq!(labels(&mut app), [""; 0]);
+	}
+
+	/// The label of a host that never answers goes at the end of the wait,
+	/// though nothing else happens in the window by then.
+	#[test]
+	#[cfg(desktop)]
+	fn the_wait_for_a_host_ends_by_itself() {
+		use std::time::Duration;
+		let mut app = app();
+		let host = app.session.stage_host("me@desk").expect("a host");
+		pick(&mut app, host);
+		// The minute is over in 50 ms.
+		crate::session::tests::visited_ago(&mut app.session, Duration::from_millis(59_950));
+		app.poll();
+		std::thread::sleep(Duration::from_millis(100));
+		app.ui.update(1000.0);
+		app.ui.run_callbacks();
+		app.drain_deferred();
+		assert_eq!(labels(&mut app), [""; 0]);
+		assert_eq!(app.ui.query_all(".toast").expect("parses").len(), 1);
 	}
 }

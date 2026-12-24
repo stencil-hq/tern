@@ -1812,6 +1812,167 @@ fn a_window_that_showed_a_remote_session_gets_one_here_only_if_that_host_fails()
 	assert!(s.tab().is_some_and(|t| host_of(t.id) == LOCAL), "it shows");
 }
 
+/// A window whose launch waits for `me@desk`, which attached and has yet to
+/// say what its windows run: the window, the host and its recorded client.
+#[cfg(desktop)]
+fn waiting_for_desk() -> (Session, hosts::HostId, crate::daemon::client::Client) {
+	use crate::{
+		daemon::{client, wire},
+		session::tests::host_welcome,
+	};
+	let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
+	s.daemon.restore.get_or_insert_default();
+	let host = s.stage_host("me@desk").expect("a host");
+	let address = s.host(host).expect("the host").address().to_owned();
+	assert!(s.wait_for_remote(Some(address.clone()), |saved| saved == address));
+	s.daemon.restore = None;
+	let (client, _) = client::recording(wire::VERSION, None);
+	s.host_mut(host).expect("the host").asks = true;
+	s.attach_host(host, client.clone(), host_welcome(wire::VERSION, None));
+	s.settle_remote_first();
+	assert!(s.attached.remote_first.is_some(), "its windows are not listed yet");
+	(s, host, client)
+}
+
+/// How many sessions of this machine the window holds.
+#[cfg(desktop)]
+fn sessions_here(s: &Session) -> usize {
+	s.spaces.iter().filter(|x| host_of(x.id) == LOCAL).count()
+}
+
+/// A window that waits for the remote session it showed last keeps waiting
+/// while that host has yet to say what its windows run: else it would get a
+/// session here and, a moment later, the host's too.
+#[cfg(desktop)]
+#[test]
+fn a_window_keeps_waiting_until_the_host_says_what_its_windows_run() {
+	use crate::session::tests::heard_windows;
+	for elsewhere in [true, false] {
+		let (mut s, host, client) = waiting_for_desk();
+		client.hear(heard_windows(if elsewhere { &["3"] } else { &[] }));
+		s.poll();
+		assert!(s.attached.remote_first.is_none(), "{elsewhere}");
+		assert_eq!(sessions_here(&s), usize::from(elsewhere));
+		assert_eq!(s.host_spaces(host).len(), usize::from(!elsewhere));
+		assert_eq!(s.out.window_choice_waits(), elsewhere);
+	}
+}
+
+/// A host whose link goes, or that the user drops, before it listed its
+/// windows holds nothing up: the launch's tab starts, and no list is waited
+/// for.
+#[cfg(desktop)]
+#[test]
+fn a_launch_does_not_wait_for_a_host_that_went_before_listing_its_windows() {
+	type Goes = fn(&mut Session, hosts::HostId);
+	let goes: [(&str, Goes); 3] = [
+		("lost", |s, host| {
+			s.lose_host(host);
+			s.poll();
+		}),
+		("reconnecting", |s, host| {
+			s.set_host_state(host, HostState::Reconnecting { attempt: 1, error: String::new() });
+			s.poll();
+		}),
+		// After the user's click nothing else may come.
+		("detached", |s, host| s.detach_host(host)),
+	];
+	for (how, go) in goes {
+		let (mut s, host, _client) = waiting_for_desk();
+		go(&mut s, host);
+		assert!(s.attached.remote_first.is_none(), "{how}");
+		assert_eq!(sessions_here(&s), 1, "{how}");
+		assert!(!s.awaits_host_windows(), "{how}");
+	}
+}
+
+/// Nor does one that stays connected without a word: the launch waits no
+/// longer for it than for a host the user goes to.
+#[cfg(desktop)]
+#[test]
+fn a_silent_host_does_not_hold_a_launch_up() {
+	use crate::session::tests::visited_ago;
+	let (mut s, host, client) = waiting_for_desk();
+	s.poll();
+	assert!(s.attached.remote_first.is_some(), "still in time");
+	visited_ago(&mut s, std::time::Duration::from_secs(120));
+	s.poll();
+	assert!(s.attached.remote_first.is_none());
+	assert_eq!(sessions_here(&s), 1);
+	// What it says later interrupts nobody.
+	client.hear(crate::session::tests::heard_windows(&["3"]));
+	s.poll();
+	assert!(!s.out.window_choice_waits());
+	assert!(s.host_spaces(host).is_empty());
+}
+
+/// Choosing this machine ends a launch's wait for the remote session shown
+/// last: a session opens here at once, and the host joins behind it.
+#[cfg(desktop)]
+#[test]
+fn choosing_this_machine_ends_a_launch_s_wait() {
+	use crate::session::tests::heard_windows;
+	let (mut s, host, client) = waiting_for_desk();
+	s.visit_host(LOCAL);
+	assert!(s.attached.remote_first.is_none());
+	assert_eq!(sessions_here(&s), 1);
+	client.hear(heard_windows(&[]));
+	s.poll();
+	assert_eq!(s.host_spaces(host).len(), 1);
+	assert_eq!(s.current_host(), LOCAL);
+}
+
+/// The picker of a host lost meanwhile still opens the session it offers.
+#[cfg(desktop)]
+#[test]
+fn choosing_a_new_session_after_the_host_was_lost_opens_one() {
+	use crate::session::tests::heard_windows;
+	let (mut s, host, client) = waiting_for_desk();
+	client.hear(heard_windows(&["3"]));
+	s.poll();
+	assert!(s.out.take_window_choice().is_some());
+	s.lose_host(host);
+	s.choose_new_session(host);
+	assert_eq!(s.host_spaces(host).len(), 1);
+}
+
+/// Going to a host that failed, or was lost, connects to it again and asks:
+/// nothing starts there meanwhile.
+#[cfg(desktop)]
+#[test]
+fn going_to_a_failed_host_connects_again_and_asks() {
+	use crate::{
+		daemon::{client, wire},
+		session::tests::{heard_windows, host_welcome},
+	};
+	for lost in [false, true] {
+		let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
+		// The attempt really dials, so to a name that never resolves.
+		let host = s.stage_host("me@desk.invalid").expect("a host");
+		if lost {
+			let (client, _) = client::recording(wire::VERSION, None);
+			s.host_mut(host).expect("the host").asks = true;
+			s.attach_host(host, client, host_welcome(wire::VERSION, None));
+			s.lose_host(host);
+		} else {
+			s.set_host_state(host, HostState::Failed(String::from("timed out")));
+		}
+		s.visit_host(host);
+		let state = &s.host(host).expect("the host").link.state;
+		assert_eq!(*state, HostState::Connecting, "{lost}");
+		assert!(s.host_spaces(host).is_empty(), "{lost}");
+
+		let (client, _) = client::recording(wire::VERSION, None);
+		s.host_mut(host).expect("the host").asks = true;
+		s.attach_host(host, client.clone(), host_welcome(wire::VERSION, None));
+		client.hear(heard_windows(&["3"]));
+		// Not the whole poll: that dial may fail by now.
+		let listed = s.listed_windows();
+		assert!(s.poll_choosing(listed), "{lost}");
+		assert!(s.out.window_choice_waits(), "{lost}");
+	}
+}
+
 #[test]
 fn a_launch_takes_the_fresh_tab_and_survives_the_daemon_replacing_it() {
 	let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/home"), true);

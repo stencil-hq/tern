@@ -119,7 +119,8 @@ pub enum Remote {
 	/// Opens the palette's Hosts scope.
 	#[op("remote hosts")]
 	Hosts,
-	/// Switches to a host.
+	/// Goes to a host as Switch host… does: shows its session, or asks which
+	/// of its windows to show.
 	#[op("remote switch {name}")]
 	Switch(String),
 	/// Disconnects a host.
@@ -181,11 +182,6 @@ pub enum Remote {
 	/// it runs there kept, as the sessions of a window that quit do.
 	#[op("remote kept-session {window} {session}")]
 	KeptSession(String, String),
-	/// Offers a host's running windows as connecting with Add remote host
-	/// does once it opened a new session there; the command ends once the
-	/// picker shows them (it never does when no other window runs panes).
-	#[op("remote offer-windows {name}")]
-	OfferWindows(String),
 }
 
 /// A host's link state as `remote state` spells it ([`HostState`]).
@@ -497,7 +493,9 @@ impl Remote {
 			},
 			Self::Switch(name) => {
 				let id = host(app, name)?;
-				app.session.switch_host(id);
+				app.session.visit_host(id);
+				app.render();
+				return Ok(Settle::Until { done: listed, then: SETTLED_MS });
 			},
 			Self::Disconnect(name) => {
 				let id = host(app, name)?;
@@ -565,12 +563,6 @@ impl Remote {
 					})
 					.map_err(|e| failed(e.to_string()))?;
 			},
-			Self::OfferWindows(name) => {
-				let id = host(app, name)?;
-				super::picker::offer_host_windows(app, id);
-				app.render();
-				return Ok(Settle::Until { done: super::picker::is_open, then: SETTLED_MS });
-			},
 		}
 		app.render();
 		Ok(Settle::After(SETTLED_MS))
@@ -580,6 +572,12 @@ impl Remote {
 /// Whether the holds `remote hold` asked for are in force.
 fn holding(app: &Tern) -> bool {
 	app.session.holds_in_force()
+}
+
+/// Whether the host switched to shows its session or the question by now,
+/// as it said what its windows run, or cannot.
+fn listed(app: &Tern) -> bool {
+	!app.session.awaits_host_windows()
 }
 
 /// Whether no host's connection attempt is under way.

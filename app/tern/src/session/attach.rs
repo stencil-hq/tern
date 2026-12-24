@@ -53,6 +53,8 @@ use stencil_thread::Wake;
 use stencil_webview::WebProfile;
 use web_time::Instant;
 
+#[cfg(native)]
+use super::WindowChoice;
 use super::{
 	DEFAULT_SPACE, HibernatedMeta, Node, Pane, Park, PathBuf, Session, Space, Tab, TabColor, Toast,
 	hosts::{self, HostId, LOCAL, Show, Shown, host_of, native, tagged},
@@ -61,6 +63,8 @@ use super::{
 // A browser tab redials the address it came from (it cannot start a daemon).
 #[cfg(wasm)]
 use crate::daemon::websocket::redial;
+#[cfg(native)]
+use crate::daemon::{client::AttentionFeed, wire::Summary};
 #[cfg(native)]
 use crate::daemon::{
 	client::{Attach, ConnectError, Programs, Restart, RestartError},
@@ -338,6 +342,15 @@ pub(super) struct Attached {
 	/// host to come back ([`Session::wait_for_remote`]).
 	#[cfg(native)]
 	pub(super) remote_first: Option<RemoteFirst>,
+	/// The host the user went to, until it says what to show
+	/// ([`Session::visit_host`]).
+	#[cfg(native)]
+	pub(super) visit:        Option<hosts::Visit>,
+	/// The session shown when the user set out for a host, or at the last
+	/// poll: with another one shown, they went elsewhere since
+	/// ([`Session::settle_visit`]).
+	#[cfg(desktop)]
+	pub(super) set_out:      u64,
 }
 
 /// The remote session a window waits for before this machine gets a
@@ -660,6 +673,17 @@ pub struct SavedSpace {
 	/// Its parked panes ([`Space::park`]; older structures have none).
 	#[serde(default, skip_serializing_if = "Park::is_empty")]
 	pub(crate) park:      Park,
+}
+
+impl Structure {
+	/// Whether it holds nothing kept on purpose: every pane is a chooser
+	/// block, and the daemon would forget a window whose sessions are these
+	/// without any block (`daemon::server::windows::keeps_sessions`).
+	fn is_blank(&self) -> bool {
+		self.panes.iter().all(|p| p.chooser)
+			&& self.spaces.len() <= 1
+			&& self.spaces.iter().all(|s| !s.locked && s.note.is_none())
+	}
 }
 
 /// A saved [`Tab`].
@@ -1017,6 +1041,43 @@ enum Adopt {
 	Update,
 }
 
+/// A remote host with no session here, while which of its windows to show is
+/// open.
+#[cfg(native)]
+#[derive(Debug)]
+pub(super) struct Choosing {
+	/// This window's session there when it holds nothing
+	/// ([`Structure::is_blank`]): shown once a session is wanted, instead of
+	/// one more.
+	pub(super) kept:      Option<Structure>,
+	/// Its daemon is yet to say what its windows run
+	/// ([`Session::poll_choosing`]); `None`: it said so, and others run
+	/// panes, so no session opens there until the user chooses.
+	pub(super) listening: Option<Listening>,
+}
+
+/// What a [`Choosing`] host waits for.
+#[cfg(native)]
+#[derive(Debug)]
+pub(super) struct Listening {
+	pub(super) feed:  AttentionFeed,
+	/// It just attached, so its session is its default one; else the user
+	/// came back, and a new one gets a name of its own.
+	pub(super) first: bool,
+}
+
+/// Whether a window of the host listed in `summary` other than the one this
+/// window shows (`shown`) runs panes, the quick terminal's aside: one Switch
+/// host window… would list.
+#[cfg(native)]
+fn runs_elsewhere(summary: &Summary, shown: &str) -> bool {
+	summary.panes.iter().any(|p| {
+		p.window != shown
+			&& p.window != crate::daemon::QUICK_WINDOW
+			&& (summary.attached.contains(&p.window) || summary.kept.contains(&p.window))
+	})
+}
+
 impl Session {
 	/// Start connecting in parallel with constructing the window. Its
 	/// programs wait for the welcome, not its first frame.
@@ -1194,6 +1255,11 @@ impl Session {
 			&& self.settings.reconnect_hosts
 		{
 			self.restore_hosts(restore);
+		}
+		// The sessions kept here took the launch's place: the user went nowhere.
+		#[cfg(desktop)]
+		{
+			self.attached.set_out = self.space;
 		}
 		self.start_waiting();
 		self.settle_remote_first();
@@ -1431,8 +1497,8 @@ impl Session {
 	}
 
 	/// Adopts host `host`'s attached daemon: ids from its block, the
-	/// identity it reported, and its saved structure (else a fresh default
-	/// session there).
+	/// identity it reported, and its saved structure, else a fresh default
+	/// session there (or first the question which of its windows to show).
 	pub(super) fn attach_host(&mut self, host: HostId, client: Client, welcome: Welcome) {
 		self.join_host(host, client, welcome, false, None);
 	}
@@ -1527,12 +1593,19 @@ impl Session {
 		h.ids.continue_at(welcome.ids);
 		h.link.attach(client, welcome.identity);
 		self.out.reattached.push(host);
+		#[cfg(native)]
+		let visited = self.take_visit(host);
 		let Some(h) = self.host_mut(host) else { return };
 		#[cfg(native)]
 		if let Some(given) = &given {
 			h.key = Some(given.clone());
 		}
 		let show = h.show.take();
+		// Going there shows it too, while the user still waits.
+		#[cfg(native)]
+		let show = show.or_else(|| visited.then_some(Show::Saved));
+		#[cfg(native)]
+		let asks = std::mem::take(&mut h.asks);
 		#[cfg(native)]
 		if let Some(given) = &given {
 			self.picked_gone(host, given);
@@ -1611,12 +1684,6 @@ impl Session {
 			(Some(theirs), Some((kept, mine))) => Some(layout_sync::rebase(&kept, &mine, theirs)),
 			(saved, _) => saved,
 		};
-		#[cfg(native)]
-		if host != LOCAL
-			&& let Some(h) = self.host_mut(host)
-		{
-			h.new_session = saved.is_none();
-		}
 		let mode = match show {
 			_ if rejoin => Adopt::Update,
 			_ if host == LOCAL => Adopt::Show(Show::Saved),
@@ -1624,6 +1691,28 @@ impl Session {
 			None if reattach => Adopt::Update,
 			None => Adopt::Join,
 		};
+		// Which of its windows to show comes first: no session starts there
+		// until it says what they run ([`Session::poll_choosing`]).
+		#[cfg(native)]
+		if asks
+			&& saved.as_ref().is_none_or(Structure::is_blank)
+			&& let Some(feed) = self.window_feed(host)
+		{
+			let json = saved.as_ref().and(welcome.layout).unwrap_or_default();
+			if let Some(h) = self.host_mut(host) {
+				h.ids.welcomed(json, String::new());
+				h.choice = Some(Choosing {
+					kept:      saved,
+					listening: Some(Listening { feed, first: true }),
+				});
+			}
+			// One reconnecting behind a launch must not interrupt.
+			if matches!(mode, Adopt::Show(_)) {
+				self.attached.visit = Some(hosts::Visit { host, since: Instant::now() });
+			}
+			self.watch(host);
+			return;
+		}
 		if let Some(structure) = saved {
 			if host == LOCAL && !rejoin {
 				self.attached.geometry.opens_at(
@@ -1673,6 +1762,10 @@ impl Session {
 				self.fresh_host(host, mode);
 			}
 		}
+		// What it was asked to open is open now, or moot: it kept sessions.
+		if let Some(h) = self.host_mut(host) {
+			h.start = None;
+		}
 		self.watch(host);
 	}
 
@@ -1712,9 +1805,11 @@ impl Session {
 	}
 
 	/// Ends the wait for the remote session the window showed last
-	/// ([`Session::wait_for_remote`]) once its host attached, failed,
-	/// asks for its key to be confirmed or went; nothing while it is on its
-	/// way, or the remote hosts have yet to reconnect.
+	/// ([`Session::wait_for_remote`]) once its host attached and said what
+	/// its windows run (or kept the window waiting for too long), its link
+	/// went down, it failed, asks for its key to be confirmed or went;
+	/// nothing while it is on its way, or the remote hosts have yet to
+	/// reconnect.
 	#[cfg(native)]
 	pub(super) fn settle_remote_first(&mut self) {
 		let Some(wait) = &self.attached.remote_first else {
@@ -1723,25 +1818,28 @@ impl Session {
 		if self.daemon.restore.is_some() {
 			return;
 		}
-		let state = self
-			.hosts
-			.iter()
-			.find(|h| h.address() == wait.address)
-			.map(|h| &h.link.state);
-		let shown = match state {
-			Some(hosts::HostState::Connected | hosts::HostState::Stalled) => true,
-			Some(
-				hosts::HostState::Connecting
-				| hosts::HostState::Resuming
-				| hosts::HostState::Reconnecting { .. },
-			) => return,
+		let host = self.hosts.iter().find(|h| h.address() == wait.address);
+		let shown = match host.map(|h| &h.link.state) {
+			Some(hosts::HostState::Connected | hosts::HostState::Stalled) => {
+				// It has yet to say what its windows run.
+				if host.is_some_and(|h| {
+					self.visits(h.id) && h.choice.as_ref().is_some_and(|c| c.listening.is_some())
+				}) {
+					return;
+				}
+				true
+			},
+			Some(hosts::HostState::Connecting | hosts::HostState::Resuming) => return,
+			// Its link may stay down, and its list comes once it is back.
+			Some(hosts::HostState::Reconnecting { .. }) => true,
 			Some(hosts::HostState::Verify(_) | hosts::HostState::Failed(_)) | None => false,
 		};
 		self.end_remote_wait(shown);
 	}
 
 	/// A launch asked for a tab here while the window waited for the remote
-	/// session it showed last: the wait ends, and this machine's panes start.
+	/// session it showed last, or the user chose this machine: the wait
+	/// ends, and this machine's panes start.
 	#[cfg(native)]
 	pub(super) fn settle_launch_wait(&mut self) {
 		if self.attached.remote_first.is_some() {
@@ -1838,6 +1936,123 @@ impl Session {
 			self.space = current;
 			self.nav.active = shown.and_then(|t| self.tab_index(t)).unwrap_or(0);
 			self.touch();
+		}
+	}
+
+	/// What to hear host `host`'s windows on before a session starts there;
+	/// `None`: one starts at once (a phone, this machine, a host with a
+	/// session here or one asked to open at a project, or a daemon too old
+	/// to say).
+	#[cfg(native)]
+	pub(super) fn window_feed(&self, host: HostId) -> Option<AttentionFeed> {
+		if cfg!(not(hosts)) || host == LOCAL || !self.host_spaces(host).is_empty() {
+			return None;
+		}
+		self
+			.host(host)
+			.filter(|h| h.start.is_none())?
+			.link
+			.client()?
+			.attend()
+	}
+
+	/// Gives host `host`, with no session here, one: the one it kept for this
+	/// window when `start` says how it joins or it has a block; else a new
+	/// one, as `start` names it, or with a name of its own.
+	#[cfg(native)]
+	fn open_there(&mut self, host: HostId, start: Option<Adopt>) {
+		// Lost meanwhile, it keeps none: its picker still offers a new one.
+		let kept = self.host_mut(host).and_then(|h| h.choice.take()?.kept);
+		match (kept, start) {
+			(Some(kept), start) if start.is_some() || !kept.panes.is_empty() => {
+				self.adopt(host, kept, start.unwrap_or(Adopt::Show(Show::Saved)));
+				let own = serde_json::to_string(&self.structure(host)).unwrap_or_default();
+				if let Some(h) = self.host_mut(host) {
+					// Its next edit goes over the revision that came last.
+					h.ids.took(h.ids.sync.revision, own);
+				}
+			},
+			(_, Some(mode)) => self.fresh_host(host, mode),
+			(_, None) => {
+				self.new_space_on(host, None);
+			},
+		}
+	}
+
+	/// Opens the session host `host` waits for ([`Session::poll_choosing`]):
+	/// the user chose a new one over showing another of its windows.
+	#[cfg(native)]
+	pub fn choose_new_session(&mut self, host: HostId) {
+		if self.host(host).is_none() {
+			return;
+		}
+		self.open_there(host, None);
+		self.touch();
+	}
+
+	/// What the hosts whose window is still to be chosen said since the last
+	/// call that their windows run.
+	#[cfg(native)]
+	pub(super) fn listed_windows(&self) -> Vec<(HostId, Summary)> {
+		self
+			.hosts
+			.iter()
+			.filter_map(|h| Some((h.id, h.choice.as_ref()?.listening.as_ref()?.feed.latest()?)))
+			.collect()
+	}
+
+	/// Settles the hosts whose windows are `listed`
+	/// ([`Session::listed_windows`]): a session opens there when no other
+	/// window runs panes; else the user is asked which to show, when they
+	/// wait for it ([`super::Outbox::take_window_choice`]). True when any host
+	/// was settled.
+	#[cfg(native)]
+	pub(super) fn poll_choosing(&mut self, listed: Vec<(HostId, Summary)>) -> bool {
+		if listed.is_empty() {
+			return false;
+		}
+		for (id, summary) in listed {
+			let here = !self.host_spaces(id).is_empty();
+			let elsewhere = runs_elsewhere(&summary, &self.host_window(id));
+			let visited = self.take_visit(id);
+			let Some(h) = self.host_mut(id) else {
+				continue;
+			};
+			let listening = h.choice.as_mut().and_then(|c| c.listening.take());
+			let Some(Listening { feed, first }) = listening else {
+				continue;
+			};
+			if here {
+				h.choice = None;
+			} else if elsewhere {
+				if visited {
+					self.out.window_choice = Some(WindowChoice { host: id, feed, summary });
+				}
+			} else if visited || first {
+				// One nobody waits for joins behind what the window shows.
+				let mode = if visited {
+					Adopt::Show(Show::Saved)
+				} else {
+					Adopt::Join
+				};
+				self.open_there(id, first.then_some(mode));
+			}
+		}
+		self.touch();
+		true
+	}
+
+	/// Whether host `host` waits for which of its windows to show
+	/// ([`Choosing`]).
+	fn is_choosing(&self, host: HostId) -> bool {
+		#[cfg(native)]
+		{
+			self.host(host).is_some_and(|h| h.choice.is_some())
+		}
+		#[cfg(wasm)]
+		{
+			let _ = host;
+			false
 		}
 	}
 
@@ -2142,10 +2357,22 @@ impl Session {
 		let waits = self.attached.remote_first.is_some();
 		#[cfg(not(native))]
 		let waits = false;
+		// A host with a session here has its window chosen, and the user is
+		// no longer on their way there.
+		#[cfg(native)]
+		{
+			let here = |id: HostId| self.spaces.iter().any(|s| host_of(s.id) == id);
+			for host in &mut self.hosts {
+				host.choice.take_if(|_| here(host.id));
+			}
+			self.attached.visit.take_if(|v| here(v.host));
+		}
 		let ids: Vec<HostId> = self
 			.hosts
 			.iter()
-			.filter(|h| h.link.attached() && !(waits && h.id == LOCAL))
+			// One still being chosen keeps no structure: an empty one would
+			// stop its first window from handing over the sessions it kept.
+			.filter(|h| h.link.attached() && !(waits && h.id == LOCAL) && !self.is_choosing(h.id))
 			.map(|h| h.id)
 			.collect();
 		for id in ids {
@@ -2189,6 +2416,10 @@ impl Session {
 	/// this window's now, unless the daemon holds the window's already.
 	fn edits(&self, host: HostId) -> Option<(Structure, Structure)> {
 		let h = self.host(host)?;
+		// A host still being chosen shows nothing of its own to keep.
+		if self.is_choosing(host) {
+			return None;
+		}
 		let mine = self.structure(host);
 		if !h.ids.sync.waiting() {
 			let json = serde_json::to_string(&mine).ok()?;
@@ -2928,6 +3159,9 @@ impl Session {
 							tracing::warn!(host, error = %error, "cannot decode daemon layout");
 						})
 						&& !structure.spaces.is_empty()
+						// Still being chosen, its blank session waits for the
+						// choice.
+						&& !(structure.is_blank() && self.is_choosing(host))
 					{
 						let reveal = structure.reveal;
 						self.note_changed_tabs(host, &structure);
@@ -2943,7 +3177,17 @@ impl Session {
 							},
 							None => structure,
 						};
-						self.adopt(host, structure, Adopt::Update);
+						// A session that comes while the user waits for this
+						// host is what they went there for.
+						#[cfg(native)]
+						let mode = if self.host_spaces(host).is_empty() && self.take_visit(host) {
+							Adopt::Show(Show::Saved)
+						} else {
+							Adopt::Update
+						};
+						#[cfg(wasm)]
+						let mode = Adopt::Update;
+						self.adopt(host, structure, mode);
 						if let Some(pane) = reveal {
 							self.focus(tag(pane));
 						}
@@ -2964,8 +3208,15 @@ impl Session {
 							}
 						}
 					} else if let Some(h) = self.host_mut(host) {
-						// Not taken (it has no session): this window's next
-						// edit goes over it.
+						// Once the user chooses, the newest one opens.
+						#[cfg(native)]
+						if let Some(choosing) = &mut h.choice {
+							choosing.kept = serde_json::from_str(&json)
+								.ok()
+								.filter(|s: &Structure| !s.spaces.is_empty());
+						}
+						// Not taken (it has no session, or one that waits): this
+						// window's next edit goes over it.
 						h.ids.sync.took(revision, json);
 					}
 				},
@@ -3343,6 +3594,10 @@ impl Session {
 		let name = h.name.clone();
 		let address = h.address().to_owned();
 		self.attached.presence.remove(&host);
+		#[cfg(native)]
+		if !local {
+			self.stop_choosing(host);
+		}
 		if local {
 			#[cfg(native)]
 			if restarting {

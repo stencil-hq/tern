@@ -504,16 +504,27 @@ struct FileHead {
 	icon:    tern_icons::Icon,
 }
 
-/// What a remote program pane waits on from its host, shown over its body
-/// (`.tn-wait`) until it comes.
+/// What a pane waits on from a host, shown over its body (`.tn-wait`) until
+/// it comes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Wait {
-	/// The host's name.
-	host:   String,
+	/// What the chip says: the work, and the host's name.
+	say:    String,
 	/// Its screen has not come yet: placeholder lines stand in for it.
 	screen: bool,
-	/// The host stopped answering: what the pane shows may be behind.
-	link:   bool,
+	/// What it waits for.
+	what:   WaitsFor,
+}
+
+/// What a [`Wait`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitsFor {
+	/// The pane's screen.
+	Screen,
+	/// Its host to answer again: what the pane shows may be behind.
+	Link,
+	/// The host the user went to from here, not the pane's own.
+	Visit,
 }
 
 /// The header status slot's content ([`sync_head`]): the running dot, a
@@ -4481,46 +4492,61 @@ fn place_exit_line(ui: &mut Document, view: &PaneView, pane: &Pane, slot: NodeId
 	}
 }
 
-/// What remote program pane `id` waits on from its host: its screen, which
-/// streams in after the host attached (a long agent session's takes a
+/// What pane `id` waits on from a host. A remote program pane: its screen,
+/// which streams in after the host attached (a long agent session's takes a
 /// while), or the host itself while its link is stalled or reconnecting
 /// (the pane keeps showing what it had, the latest message and the composer
-/// included). Nothing for a local pane, an ended one or a block.
+/// included). The focused pane of any kind: the host the user went to, until
+/// it answers.
 fn wait_of(session: &Session, id: u64) -> Option<Wait> {
 	use crate::session::hosts::HostState;
-	let host = session.remote_host_of(id)?;
-	let pane = session
-		.pane(id)
-		.filter(|p| p.body.is_program() && p.alive())?;
-	let screen = pane.term.is_none();
-	let link = matches!(host.link.state, HostState::Stalled | HostState::Reconnecting { .. });
-	(screen || link).then(|| Wait { host: host.name.clone(), screen, link })
+	let reconnecting = |name: &str| tr!("stage.stage.reconnecting_to", w_host = name);
+	let own = session.remote_host_of(id).and_then(|host| {
+		let pane = session
+			.pane(id)
+			.filter(|p| p.body.is_program() && p.alive())?;
+		let screen = pane.term.is_none();
+		let link = matches!(host.link.state, HostState::Stalled | HostState::Reconnecting { .. });
+		(screen || link).then(|| {
+			let (say, what) = if link {
+				(reconnecting(&host.name), WaitsFor::Link)
+			} else {
+				(tr!("stage.stage.loading_from", w_host = host.name.as_str()), WaitsFor::Screen)
+			};
+			Wait { say, screen, what }
+		})
+	});
+	#[cfg(desktop)]
+	if session.focus_id() == Some(id)
+		&& let Some(host) = session.waits_for()
+	{
+		let say = match host.link.state {
+			HostState::Stalled | HostState::Reconnecting { .. } => reconnecting(&host.name),
+			_ => tr!("blocks.hosts.connecting_to_name", name = host.name.as_str()),
+		};
+		let screen = own.is_some_and(|w| w.screen);
+		return Some(Wait { say, screen, what: WaitsFor::Visit });
+	}
+	own
 }
 
-/// Syncs what a pane waits on from its host (`.tn-wait`): placeholder lines
+/// Syncs what a pane waits on from a host (`.tn-wait`): placeholder lines
 /// where its screen has not come, and a chip naming the work. Both show
 /// after a beat (`stage.css`), so a quick answer never flashes them.
 fn sync_wait(doc: &mut Document, inner: NodeId, wait: Option<Wait>) {
-	let wait = wait.map(|w| {
-		let say = if w.link {
-			tr!("stage.stage.reconnecting_to", w_host = w.host.as_str())
-		} else {
-			tr!("stage.stage.loading_from", w_host = w.host.as_str())
-		};
-		(w, say)
-	});
 	ui!(retain doc, inner =>
 		<div class="tn-wait">
-			if let Some((w, say)) = wait {
+			if let Some(w) = wait {
 				if w.screen {
 					<div class="tn-wait-sk" aria-hidden="true">
 						<span class="sk"/><span class="sk"/><span class="sk"/>
 						<span class="sk"/><span class="sk"/><span class="sk"/>
 					</div>
 				}
-				<div class="tn-wait-chip" class:link={w.link} role="status" title={say.as_str()}>
+				<div class="tn-wait-chip" class:link={w.what == WaitsFor::Link}
+					class:visit={w.what == WaitsFor::Visit} role="status" title={w.say.as_str()}>
 					<span class="tn-hdot busy" aria-hidden="true"/>
-					<span class="tn-wait-say">{say}</span>
+					<span class="tn-wait-say">{w.say}</span>
 				</div>
 			}
 		</div>
