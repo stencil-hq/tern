@@ -355,7 +355,7 @@ func csi(b []byte) (int, seqKind) {
 	if bytes.Equal(seq, pasteOn) {
 		return n, seqPaste
 	}
-	if b[i] == 'c' && i > 3 && b[2] == '?' && da1Params(seq[3:i]) {
+	if b[i] == 'c' && i >= 3 && b[2] == '?' && da1Params(seq[3:i]) {
 		return n, seqDA1
 	}
 	return n, seqKeys

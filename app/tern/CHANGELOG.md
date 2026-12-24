@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Go SDK: apps waited for the handshake to time out on terminals that sent a parameterless DA1 reply
+
 ## 1.0.4
 
 ### Added
