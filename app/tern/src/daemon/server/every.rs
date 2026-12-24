@@ -77,6 +77,7 @@ pub(super) fn merge(
 	for (_, s) in parts {
 		all.spaces.extend(s.spaces);
 		all.tabs.extend(s.tabs);
+		all.groups.extend(s.groups);
 		all.panes.extend(s.panes);
 		all.recent.extend(s.recent);
 		all.covers.extend(s.covers);
@@ -118,6 +119,7 @@ pub(super) fn split(
 			let mut kept = s.clone();
 			kept.spaces.clear();
 			kept.tabs.clear();
+			kept.groups.clear();
 			kept.panes.clear();
 			kept.covers.clear();
 			// Windows never publish it: gone once a window's edit goes in.
@@ -147,6 +149,13 @@ pub(super) fn split(
 			.chain(tab.pips.iter().map(|pip| pip.pane));
 		block_key.extend(blocks.map(|pane| (pane, key.clone())));
 		out.entry(key).or_default().tabs.push(tab);
+	}
+	for group in std::mem::take(&mut mine.groups) {
+		let key = space_key
+			.get(&group.space)
+			.map_or(home, String::as_str)
+			.to_owned();
+		out.entry(key).or_default().groups.push(group);
 	}
 	let placed = |block_key: &HashMap<u64, String>, pane: u64| {
 		block_key
@@ -472,5 +481,32 @@ mod tests {
 		assert_eq!(ids(&second).2, [311, 312, 500]);
 		assert_eq!(second.covers, [(311, 312)]);
 		assert_eq!(ids(&parsed(&changed, "")).2, [111, 211, 600]);
+	}
+
+	#[test]
+	fn tab_groups_merge_and_split_with_their_spaces() {
+		let mut p = parts();
+		p[0].1.groups.push(crate::session::attach::SavedGroup {
+			id:        901,
+			space:     1,
+			name:      String::from("API"),
+			color:     Some(crate::session::TabColor::Teal),
+			collapsed: false,
+		});
+		p[1].1.groups.push(crate::session::attach::SavedGroup {
+			id:        902,
+			space:     3,
+			name:      String::from("Agents"),
+			color:     Some(crate::session::TabColor::Purple),
+			collapsed: true,
+		});
+		let mut all = merge(p.clone(), None, &[]);
+		assert_eq!(all.groups.len(), 2);
+		all.groups[0].collapsed = true;
+		let changed = split(all, p, "", |_| None);
+		let first = parsed(&changed, "");
+		assert_eq!(first.groups.len(), 1);
+		assert_eq!(first.groups[0].id, 901);
+		assert!(first.groups[0].collapsed);
 	}
 }

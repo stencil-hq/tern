@@ -97,7 +97,7 @@ use super::{
 	keymap, menus, palette, panedrag,
 	reactive::{self, Change, Phase, Reaction},
 	tabdrag::{self, List},
-	tabrow,
+	tabgroup, tabrow,
 	touch::{self, Haptic},
 };
 use crate::{
@@ -183,6 +183,8 @@ pub struct TabRow {
 	pub id:       u64,
 	/// Its index into [`Session::tabs`] (what selecting it passes).
 	pub index:    usize,
+	/// Its tab group/folder id, if any.
+	pub group:    Option<u64>,
 	/// Title, without the session icon its focused leaf's icon wears
 	/// ([`Deck::beside`]).
 	pub title:    String,
@@ -404,8 +406,9 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 			TabRow {
 				id: t.id,
 				index: i,
+				group: t.group,
 				title: deck.beside(title),
-				color: t.color,
+				color: s.effective_tab_color(t),
 				limits: t.limits,
 				// Where the tab lists show a second line (rail, side lists), it
 				// leads with what the tab's icons say in words: the state a
@@ -472,6 +475,55 @@ pub fn tab_nodes(app: &Tern) -> Vec<(u64, NodeId)> {
 	buttons(app)
 		.filter(|&(id, _)| app.session.tab_by_id(id).is_some())
 		.collect()
+}
+
+/// Mounted tab group headers in `#tabbar`, in strip order.
+pub fn group_nodes(app: &Tern) -> Vec<(u64, NodeId)> {
+	app.ui
+		.children(app.tabbar.tabs)
+		.iter()
+		.filter_map(|&node| tabgroup::id(&app.ui, node).map(|id| (id, node)))
+		.filter(|&(id, _)| app.session.group_of(id).is_some())
+		.collect()
+}
+
+/// Top-level items in `#tabbar` for dragging a group header: each group
+/// header and each ungrouped tab, in strip order. `(is_group, id, node)`.
+pub fn top_nodes(app: &Tern) -> Vec<(bool, u64, NodeId)> {
+	app.ui
+		.children(app.tabbar.tabs)
+		.iter()
+		.filter_map(|&node| {
+			if let Some(gid) = tabgroup::id(&app.ui, node)
+				&& app.session.group_of(gid).is_some()
+			{
+				return Some((true, gid, node));
+			}
+			if let Some(tid) = tabrow::id(&app.ui, node)
+				&& app
+					.session
+					.tab_by_id(tid)
+					.is_some_and(|t| t.group.is_none())
+			{
+				return Some((false, tid, node));
+			}
+			None
+		})
+		.collect()
+}
+
+/// Anchor node for a popover over group `gid` (vertical list if active,
+/// else tab strip).
+pub fn group_anchor(app: &Tern, gid: u64) -> NodeId {
+	if super::vtabs::vertical(app)
+		&& let Some(node) = super::vtabs::group_header_node(app, gid)
+	{
+		return node;
+	}
+	group_nodes(app)
+		.into_iter()
+		.find_map(|(id, node)| (id == gid).then_some(node))
+		.unwrap_or(app.tabbar.tabs)
 }
 
 /// The strip that owns horizontal tab drags.
@@ -793,6 +845,11 @@ fn pick(app: &mut Tern, index: usize, mods: Modifiers) -> bool {
 	true
 }
 
+/// Clears any multi-selected tabs.
+pub fn clear_picked(app: &mut Tern) {
+	app.tabbar.picked.clear();
+}
+
 /// The tabs picked together ([`pick`]), by id: the current session's that
 /// are still open, while the active tab and at least one more are among
 /// them; else none.
@@ -851,17 +908,26 @@ fn flash(app: &mut Tern, node: NodeId) {
 }
 
 /// Where popovers about the active tab open: the active tab, in the
-/// vertical list while it shows.
+/// vertical list while it shows (falling back to its collapsed group header).
 pub fn anchor(app: &Tern) -> NodeId {
 	let s = &app.session;
-	if super::vtabs::vertical(app)
-		&& let Some(row) = s.tab().and_then(|t| super::vtabs::row(app, t.id))
-	{
-		return row;
+	if super::vtabs::vertical(app) {
+		if let Some(row) = s.tab().and_then(|t| super::vtabs::row(app, t.id)) {
+			return row;
+		}
+		if let Some(gid) = s.tab().and_then(|t| t.group)
+			&& let Some(node) = super::vtabs::group_header_node(app, gid)
+		{
+			return node;
+		}
 	}
-	s.tab()
-		.and_then(|tab| button(app, tab.id))
-		.unwrap_or(app.tabbar.tabs)
+	if let Some(node) = s.tab().and_then(|tab| button(app, tab.id)) {
+		return node;
+	}
+	if let Some(gid) = s.tab().and_then(|tab| tab.group) {
+		return group_anchor(app, gid);
+	}
+	app.tabbar.tabs
 }
 
 /// The shortest top bar (window px): a standard macOS title bar, so the
@@ -958,6 +1024,7 @@ pub fn mount(app: &mut Tern) {
 	let add_icon = stencil_icons::IconHandle { root: add_icon.expect("mounted tabbar add icon") };
 	let blocks = blocks.expect("mounted tabbar blocks");
 	tabrow::listen(ui, tabs);
+	tabgroup::listen(ui, tabs);
 	ui.on_action::<TabbarAction>(bar, |doc, act| {
 		let act = *act;
 		super::defer(doc, move |app| match act {
@@ -1129,6 +1196,82 @@ fn sync_prefs(app: &mut Tern) {
 	}
 }
 
+/// Key for a mounted child of `#tabbar .tb-tabs`: either a group header or
+/// a tab button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StripKey {
+	Group(u64),
+	Tab(u64),
+}
+
+struct GroupHead {
+	id:         u64,
+	name:       String,
+	color:      Option<TabColor>,
+	count:      usize,
+	collapsed:  bool,
+	has_active: bool,
+}
+
+enum StripItem {
+	Group(GroupHead),
+	Tab(usize),
+}
+
+impl StripItem {
+	const fn key(&self, rows: &[TabRow]) -> StripKey {
+		match self {
+			Self::Group(g) => StripKey::Group(g.id),
+			Self::Tab(i) => StripKey::Tab(rows[*i].id),
+		}
+	}
+}
+
+fn strip_items(s: &Session, rows: &[TabRow]) -> Vec<StripItem> {
+	let mut items = Vec::with_capacity(rows.len());
+	let mut last_group = None;
+	for (i, row) in rows.iter().enumerate() {
+		if row.group != last_group {
+			last_group = row.group;
+			if let Some(gid) = row.group
+				&& let Some(group) = s.group_of(gid)
+			{
+				let count = rows.iter().filter(|r| r.group == Some(gid)).count();
+				let has_active = rows.iter().any(|r| r.group == Some(gid) && r.on);
+				items.push(StripItem::Group(GroupHead {
+					id: gid,
+					name: group.name.clone(),
+					color: group.color,
+					count,
+					collapsed: group.collapsed,
+					has_active,
+				}));
+			}
+		}
+		let hidden = row
+			.group
+			.is_some_and(|gid| s.group_of(gid).is_some_and(|g| g.collapsed));
+		if !hidden {
+			items.push(StripItem::Tab(i));
+		}
+	}
+	items
+}
+
+fn live_strip_items(app: &Tern) -> Vec<(StripKey, NodeId)> {
+	app.ui
+		.children(app.tabbar.tabs)
+		.iter()
+		.filter_map(|&node| {
+			if let Some(gid) = tabgroup::id(&app.ui, node) {
+				Some((StripKey::Group(gid), node))
+			} else {
+				tabrow::id(&app.ui, node).map(|tid| (StripKey::Tab(tid), node))
+			}
+		})
+		.collect()
+}
+
 /// Syncs the tabs and the widget bar.
 pub fn sync(app: &mut Tern) {
 	let _span = tracing::trace_span!("tabbar_sync").entered();
@@ -1138,27 +1281,39 @@ pub fn sync(app: &mut Tern) {
 	// active) are dropped for good.
 	retain_picked(&app.session, &mut app.tabbar.picked);
 	let rows = rows_in(app, app.session.space, &app.tabbar.picked);
+	let items = strip_items(&app.session, &rows);
+	let live_items = live_strip_items(app);
 	let live: Buttons = buttons(app).collect();
 	let active = live
 		.iter()
 		.copied()
 		.find(|&(_, root)| app.ui.has_class(root, "on"));
-	let selected = active.map(|(id, _)| id) != rows.iter().find(|r| r.on).map(|r| r.id);
-	if live.len() != rows.len() || selected {
+	let visible_active = items.iter().find_map(|item| match item {
+		StripItem::Tab(i) if rows[*i].on => Some(rows[*i].id),
+		_ => None,
+	});
+	let selected = active.map(|(id, _)| id) != visible_active;
+	let same = live_items.len() == items.len()
+		&& live_items
+			.iter()
+			.zip(&items)
+			.all(|(&(key, _), item)| key == item.key(&rows));
+	if !same || selected {
 		app.tabbar.reveal = Some(Reveal::Selection);
 	} else if app.tabbar.reveal.is_none() && active.is_some_and(|(_, root)| active_shows(app, root))
 	{
 		app.tabbar.reveal = Some(Reveal::Reflow(app.ui.layout_revision(app.tabbar.tabs)));
 	}
-	if live.len() == rows.len() && live.iter().zip(&rows).all(|((id, _), row)| *id == row.id) {
-		update_tabs(app, &rows, &live, active, selected);
+	if same {
+		update_tabs(app, &items, &rows, &live_items, &live, active, selected);
 	} else {
 		end_motion(app);
-		if live.is_empty() || rows.is_empty() || !app.ui.layout_ready(app.tabbar.tabs) {
-			patch_tabs(app, &rows);
+		let has_visible_tabs = items.iter().any(|item| matches!(item, StripItem::Tab(_)));
+		if live.is_empty() || !has_visible_tabs || !app.ui.layout_ready(app.tabbar.tabs) {
+			patch_strip(app, &items, &rows);
 			stencil_kit::focus::rove(&mut app.ui, app.tabbar.tabs);
 		} else {
-			animate_tabs(app, &rows, &live, active);
+			animate_tabs(app, &items, &rows, &live, active);
 		}
 	}
 	// After both tab lists refilled their tabs.
@@ -1247,7 +1402,9 @@ fn set_typing(app: &mut Tern, on: bool) {
 /// once the strip shows the selected one.
 fn update_tabs(
 	app: &mut Tern,
+	items: &[StripItem],
 	rows: &[TabRow],
+	live_items: &[(StripKey, NodeId)],
 	live: &[(u64, NodeId)],
 	active: Option<(u64, NodeId)>,
 	selected: bool,
@@ -1264,10 +1421,17 @@ fn update_tabs(
 	// No key joined, left or moved. Keep the key table and any flight
 	// layer intact, even when the selection or its following neighbor changed.
 	let mut next = None;
-	for (i, &(_, node)) in live.iter().enumerate() {
-		patch_tab(&mut app.ui, node, rows, i);
-		if rows[i].on {
-			next = Some((&rows[i], node));
+	for (item, &(_, node)) in items.iter().zip(live_items) {
+		match item {
+			StripItem::Group(group) => {
+				patch_group_head(&mut app.ui, node, group);
+			},
+			&StripItem::Tab(i) => {
+				patch_tab(&mut app.ui, node, rows, i);
+				if rows[i].on {
+					next = Some((&rows[i], node));
+				}
+			},
 		}
 	}
 	if !selected {
@@ -1323,20 +1487,33 @@ fn tint_of(ui: &Document, root: NodeId) -> Option<TabColor> {
 		.and_then(|s| TabColor::ALL.into_iter().find(|c| c.key() == s.as_ref()))
 }
 
+fn patch_group_head(doc: &mut Document, node: NodeId, group: &GroupHead) {
+	tabgroup::patch(doc, node, tabgroup::Props {
+		group:      group.id,
+		name:       &group.name,
+		color:      group.color,
+		count:      group.count,
+		collapsed:  group.collapsed,
+		has_active: group.has_active,
+		bar:        true,
+	});
+}
+
 fn patch_tab(doc: &mut Document, node: NodeId, rows: &[TabRow], i: usize) {
 	let row = &rows[i];
 	tabrow::patch(doc, node, tabrow::Row {
-		tab:     row.id,
-		title:   &row.title,
-		named:   row.named,
-		labels:  &row.labels,
-		color:   row.color,
-		limits:  &row.limits,
-		deck:    &row.deck,
-		on:      row.on,
-		picked:  row.picked,
-		nth:     Some(i),
-		content: tabrow::Content::Bar {
+		tab:      row.id,
+		title:    &row.title,
+		named:    row.named,
+		labels:   &row.labels,
+		color:    row.color,
+		limits:   &row.limits,
+		deck:     &row.deck,
+		on:       row.on,
+		picked:   row.picked,
+		in_group: row.group.is_some(),
+		nth:      Some(i),
+		content:  tabrow::Content::Bar {
 			faces:    &row.faces,
 			sub:      &row.sub,
 			activity: row.activity,
@@ -1347,17 +1524,28 @@ fn patch_tab(doc: &mut Document, node: NodeId, rows: &[TabRow], i: usize) {
 	});
 }
 
-fn patch_tabs(app: &mut Tern, rows: &[TabRow]) {
+fn patch_strip(app: &mut Tern, items: &[StripItem], rows: &[TabRow]) {
 	let host = app.tabbar.tabs;
 	app.ui.reconcile_children(
 		host,
-		rows.iter().enumerate().map(|(i, row)| (host, row.id, i)),
-		|doc, parent, &id, &i| {
-			let root = tabrow::mount(doc, parent, id, List::Bar);
-			patch_tab(doc, root, rows, i);
-			root
+		items.iter().map(|item| (host, item.key(rows), item)),
+		|doc, parent, &key, item| match (key, item) {
+			(StripKey::Group(id), StripItem::Group(group)) => {
+				let root = tabgroup::mount(doc, parent, id, List::Bar);
+				patch_group_head(doc, root, group);
+				root
+			},
+			(StripKey::Tab(id), StripItem::Tab(i)) => {
+				let root = tabrow::mount(doc, parent, id, List::Bar);
+				patch_tab(doc, root, rows, *i);
+				root
+			},
+			_ => unreachable!("key matches strip item"),
 		},
-		|doc, node, _, &i| patch_tab(doc, node, rows, i),
+		|doc, node, _, item| match item {
+			StripItem::Group(group) => patch_group_head(doc, node, group),
+			StripItem::Tab(i) => patch_tab(doc, node, rows, *i),
+		},
 	);
 }
 
@@ -1483,6 +1671,7 @@ fn carry(ui: &mut Document, motion: &mut Motion, node: NodeId, (from, to): (Rect
 /// new contents fade in; the fill is there at once.
 fn animate_tabs(
 	app: &mut Tern,
+	items: &[StripItem],
 	rows: &[TabRow],
 	old: &[(u64, NodeId)],
 	previous: Option<(u64, NodeId)>,
@@ -1500,9 +1689,18 @@ fn animate_tabs(
 		.collect();
 	let active_was =
 		previous.map(|(tab, root)| Spot { tab, rect: was[&tab], color: tint_of(&app.ui, root) });
-	let next: HashSet<_> = rows.iter().map(|row| row.id).collect();
+	let next: HashSet<_> = items
+		.iter()
+		.filter_map(|item| match item {
+			StripItem::Tab(i) => Some(rows[*i].id),
+			StripItem::Group(_) => None,
+		})
+		.collect();
 	let swap = !old.iter().any(|(id, _)| next.contains(id));
-	let on = rows.iter().find(|row| row.on);
+	let on = items.iter().find_map(|item| match item {
+		StripItem::Tab(i) if rows[*i].on => Some(&rows[*i]),
+		_ => None,
+	});
 	let mut motion = Motion::default();
 	let mut span = if swap {
 		SWAP_OUT_MS + SWAP_GAP_MS + SWAP_IN_MS
@@ -1529,7 +1727,7 @@ fn animate_tabs(
 			}
 		}
 	}
-	patch_tabs(app, rows);
+	patch_strip(app, items, rows);
 	for &(node, _) in &leaving {
 		app.ui.cancel_exit(node);
 		app.ui.lift(node);
@@ -2802,6 +3000,18 @@ mod tests {
 		assert_eq!(app.session.nav.active, active, "the open tab stays open");
 	}
 
+	fn primary_click(app: &mut Tern, node: NodeId, clicks: u32) {
+		let Vec2 { x, y } = app.ui.rect(node).raw().center();
+		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, button, clicks, pointer, mods });
+		app.drain_deferred();
+		app.ui
+			.handle_input(InputEvent::PointerUp { x, y, button, pointer, mods });
+		app.drain_deferred();
+		app.render();
+	}
+
 	/// Double-clicking a tab in the strip opens the inline rename popover.
 	#[test]
 	fn double_clicking_a_tab_opens_rename_popover() {
@@ -2810,28 +3020,99 @@ mod tests {
 		app.render();
 		app.ui.update(1000.0);
 		let id = app.session.tabs[0].id;
-		let node = tab_nodes(&app)
-			.into_iter()
-			.find_map(|(t, n)| (t == id).then_some(n))
-			.expect("tab button");
-		let c = app.ui.rect(node).raw().center();
-		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
-		for clicks in [1, 2] {
-			app.ui.handle_input(InputEvent::PointerDown {
-				x: c.x,
-				y: c.y,
-				button,
-				clicks,
-				pointer,
-				mods,
-			});
-			app.drain_deferred();
-			app.ui
-				.handle_input(InputEvent::PointerUp { x: c.x, y: c.y, button, pointer, mods });
-			app.drain_deferred();
-			app.render();
-		}
+		let node = button(&app, id).expect("tab button");
+		primary_click(&mut app, node, 1);
+		assert!(!menus::editing(&app));
+		primary_click(&mut app, node, 2);
 		assert!(menus::editing(&app), "double click opens the rename field");
+	}
+
+	/// A tab group renders a header, inherits its color onto uncolored member
+	/// tabs, and collapsing it hides member tabs while highlighting the header
+	/// when it holds the active tab.
+	#[test]
+	fn tab_group_header_collapses_hides_members_and_highlights_active() {
+		let settings = Settings { layout: Layout::Rail, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		app.session.new_tab();
+		let t0 = app.session.tabs[0].id;
+		let t1 = app.session.tabs[1].id;
+		let gid = app
+			.session
+			.create_group(&[t0], String::from("Agents"), Some(TabColor::Purple))
+			.expect("group created");
+		app.session.select_tab(app.session.tab_index(t0).unwrap());
+		app.render();
+		app.ui.update(1000.0);
+
+		let headers = group_nodes(&app);
+		assert_eq!(headers.len(), 1);
+		assert_eq!(headers[0].0, gid);
+		let t0_node = button(&app, t0).expect("t0 mounted");
+		assert_eq!(tint_of(&app.ui, t0_node), Some(TabColor::Purple), "t0 inherits group color");
+		assert!(app.ui.has_class(t0_node, "in-group"));
+		assert!(button(&app, t1).is_some());
+
+		let chev = child(&app.ui, headers[0].1, "tn-tg-chev");
+		primary_click(&mut app, chev, 1);
+		app.ui.update(1200.0);
+		assert!(button(&app, t0).is_none(), "collapsed group hides member tab");
+		assert!(button(&app, t1).is_some(), "ungrouped tab stays visible");
+		let head = group_nodes(&app)[0].1;
+		assert!(app.ui.has_class(head, "collapsed"));
+		assert!(app.ui.has_class(head, "has-active"), "collapsed group highlights active tab");
+		assert_eq!(app.session.tab().map(|t| t.id), Some(t0), "active tab remains active");
+
+		let title = child(&app.ui, head, "tn-tg-name");
+		for clicks in [1, 2] {
+			primary_click(&mut app, title, clicks);
+			assert!(app.session.group_of(gid).unwrap().collapsed, "title never expands the group");
+			assert!(button(&app, t0).is_none());
+			assert_eq!(menus::editing(&app), clicks == 2);
+		}
+	}
+
+	fn commit_name(app: &mut Tern, name: &str) {
+		app.ui.handle_input(InputEvent::Text(name.to_owned()));
+		app.drain_deferred();
+		app.ui.handle_input(InputEvent::KeyDown {
+			key:      Key::Enter,
+			mods:     Modifiers::default(),
+			repeat:   false,
+			physical: Default::default(),
+		});
+		app.drain_deferred();
+		app.render();
+	}
+
+	#[test]
+	fn renaming_an_expanded_vertical_group_keeps_its_member_mounted() {
+		use crate::{settings::TabOrientation, view::vtabs};
+
+		let settings = Settings { tabs: TabOrientation::Vertical, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		Command::NewTabGroup.run(&mut app);
+		commit_name(&mut app, "Agents");
+		app.ui.update(1600.0);
+		let tab = &app.session.tabs[0];
+		let (id, gid) = (tab.id, tab.group.expect("command grouped the active tab"));
+		assert_eq!(app.session.group_of(gid).unwrap().name, "Agents");
+		let member = vtabs::row(&app, id).expect("visible member");
+		let head = vtabs::group_header_node(&app, gid).expect("group header");
+		let title = child(&app.ui, head, "tn-tg-name");
+		for clicks in [1, 2] {
+			primary_click(&mut app, title, clicks);
+			assert!(!app.session.group_of(gid).unwrap().collapsed);
+			assert_eq!(vtabs::row(&app, id), Some(member), "title never remounts the tab");
+			assert_eq!(menus::editing(&app), clicks == 2);
+		}
+		commit_name(&mut app, "Reviews");
+		assert_eq!(app.session.group_of(gid).unwrap().name, "Reviews");
+		assert_eq!(vtabs::row(&app, id), Some(member));
 	}
 
 	/// A wheel scrolls tabs that overflow with its vertical travel, but a

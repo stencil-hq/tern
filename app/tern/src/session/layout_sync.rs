@@ -137,6 +137,16 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			_ => {},
 		}
 	}
+	for group in &mine.groups {
+		let was = base.groups.iter().find(|g| g.id == group.id);
+		match (theirs.groups.iter().position(|g| g.id == group.id), was) {
+			(Some(at), Some(was)) if same(was, &theirs.groups[at]) => {
+				theirs.groups[at] = group.clone();
+			},
+			(None, None) => theirs.groups.push(group.clone()),
+			_ => {},
+		}
+	}
 	for tab in &mine.tabs {
 		let was = base.tabs.iter().find(|t| t.id == tab.id);
 		match (theirs.tabs.iter().position(|t| t.id == tab.id), was) {
@@ -202,6 +212,20 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			theirs.spaces.push(space.clone());
 		}
 	}
+	for tab in &theirs.tabs {
+		if let Some(gid) = tab.group
+			&& theirs.groups.iter().all(|g| g.id != gid)
+			&& let Some(group) = mine.groups.iter().find(|g| g.id == gid)
+		{
+			theirs.groups.push(group.clone());
+		}
+	}
+	super::tab::pack_groups(
+		&mut theirs.tabs,
+		&mut theirs.groups,
+		|t| (t.space, &mut t.group),
+		|g| (g.id, g.space),
+	);
 	theirs
 }
 
@@ -431,6 +455,27 @@ mod tests {
 		let s = rebase(&base, &mine, theirs);
 		assert_eq!(tabs(&s), [(10, vec![2, 3]), (11, vec![5])]);
 		assert_eq!(panes(&s), [2, 3, 5]);
+	}
+
+	#[test]
+	fn rebase_packs_new_group_members_and_drops_dangling_membership() {
+		let base = structure(vec![(10, leaf(2)), (11, leaf(3))]);
+		let mut mine = structure(vec![(10, leaf(2)), (12, leaf(4)), (11, leaf(3))]);
+		mine.groups.push(crate::session::attach::SavedGroup {
+			id:        20,
+			space:     1,
+			name:      "work".into(),
+			color:     None,
+			collapsed: true,
+		});
+		mine.tabs[0].group = Some(20);
+		mine.tabs[1].group = Some(20);
+		let mut theirs = base.clone();
+		theirs.tabs[1].group = Some(99);
+		let merged = rebase(&base, &mine, theirs);
+		let order: Vec<_> = merged.tabs.iter().map(|t| (t.id, t.group)).collect();
+		assert_eq!(order, [(10, Some(20)), (12, Some(20)), (11, None)]);
+		assert!(merged.groups[0].collapsed);
 	}
 
 	#[test]

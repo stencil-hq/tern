@@ -499,6 +499,59 @@ fn a_new_tab_opens_right_of_the_active_one_and_the_plus_buttons_last() {
 }
 
 #[test]
+fn only_new_tab_and_the_group_plus_join_and_expand_a_group() {
+	let mut s = session();
+	let first = s.tabs[0].id;
+	s.new_tab();
+	let second = s.tabs[1].id;
+	s.new_tab();
+	let group = s
+		.create_group(&[first, second], "work".into(), None)
+		.unwrap();
+	s.select_tab(0);
+	s.set_group_collapsed(group, true);
+	s.new_tab();
+	assert_eq!(s.tab().unwrap().group, Some(group));
+	assert_eq!(s.nav.active, 1);
+	assert!(!s.group_of(group).unwrap().collapsed);
+
+	s.set_group_collapsed(group, true);
+	s.new_space(None);
+	s.new_tab_in_group(group);
+	assert_eq!(s.tab().unwrap().group, Some(group));
+	assert_eq!(s.tabs[s.nav.active - 1].id, second);
+	assert!(!s.group_of(group).unwrap().collapsed);
+
+	s.set_group_collapsed(group, true);
+	for command in [None, Some(String::from("pwd"))] {
+		s.select_tab(0);
+		s.open_launch(s.space, s.tab_dir(), command);
+		assert_eq!(s.tab().unwrap().group, None);
+		assert_eq!(s.nav.active, 4);
+		assert!(s.group_of(group).unwrap().collapsed);
+	}
+	s.select_tab(0);
+	s.new_tab_with(Launch::default()).unwrap();
+	assert_eq!(s.tab().unwrap().group, None);
+	assert_eq!(s.nav.active, 4);
+	assert!(s.group_of(group).unwrap().collapsed);
+}
+
+#[test]
+fn splitting_a_grouped_fullscreen_block_opens_outside_the_group() {
+	let mut s = session();
+	let plane = s.new_workplane();
+	let group = s
+		.create_group(&[s.tabs[0].id, s.tabs[1].id], "work".into(), None)
+		.unwrap();
+	s.set_group_collapsed(group, true);
+	let pane = s.split_at(plane, Dir::Right, Launch::default()).unwrap();
+	assert_eq!(s.focus_id(), Some(pane));
+	assert_eq!(s.tab().unwrap().group, None);
+	assert!(s.group_of(group).unwrap().collapsed);
+}
+
+#[test]
 fn a_tab_wider_than_tall_splits_left_to_right_first_whatever_the_room() {
 	let mut s = session();
 	s.stage_size = stencil_math::Size::new(900.0, 700.0);
@@ -791,7 +844,11 @@ fn moving_a_tabs_only_pane_into_another_tab_closes_the_empty_tab() {
 	assert!(s.move_pane_to_new_tab(moved));
 	assert_eq!(s.tabs.len(), 3);
 	assert!(!s.move_pane_to_new_tab(moved));
+	let group = s
+		.create_group(&[s.tabs[0].id], "work".into(), None)
+		.unwrap();
 	assert!(s.move_pane_to_tab(first, 2));
+	assert!(s.group_of(group).is_none());
 	s.focus(first);
 	assert_eq!(s.tabs.len(), 2);
 	assert_eq!(s.tab().map(|t| t.root.leaves()), Some(vec![moved, first]));
@@ -909,6 +966,105 @@ fn moving_a_tab_wraps_and_keeps_it_active() {
 }
 
 #[test]
+fn keyboard_and_plugin_moves_cross_groups_without_joining_them() {
+	for collapsed in [false, true] {
+		let mut s = session();
+		s.new_tab();
+		s.new_tab();
+		s.new_tab();
+		let ids = |s: &Session| s.tabs.iter().map(|t| t.id).collect::<Vec<_>>();
+		let [a, b, c, d] = ids(&s)[..] else {
+			panic!("four tabs");
+		};
+		let group = s.create_group(&[b, c], "work".into(), None).unwrap();
+		s.set_group_collapsed(group, collapsed);
+		s.select_tab(0);
+		s.move_tab(1);
+		assert_eq!(ids(&s), [b, c, a, d]);
+		assert_eq!(s.tab().map(|t| (t.id, t.group)), Some((a, None)));
+		s.move_tab(-1);
+		assert_eq!(ids(&s), [a, b, c, d]);
+		s.move_tab_to(d, 2);
+		assert_eq!(ids(&s), [a, d, b, c]);
+		assert_eq!(s.tabs[1].group, None);
+		assert_eq!(s.tab().unwrap().id, a);
+		assert_eq!(s.group_of(group).unwrap().collapsed, collapsed);
+
+		s.move_tab_to_with_group(d, 2, Some(group));
+		assert_eq!(ids(&s), [a, b, d, c]);
+		assert_eq!(s.tabs[2].group, Some(group));
+	}
+}
+
+#[test]
+fn keyboard_moves_reorder_visible_members_then_step_out_at_the_group_edge() {
+	for collapsed in [false, true] {
+		let mut s = session();
+		s.new_tab();
+		s.new_tab();
+		let (a, b, c) = (s.tabs[0].id, s.tabs[1].id, s.tabs[2].id);
+		let group = s.create_group(&[a, b, c], "work".into(), None).unwrap();
+		s.set_group_collapsed(group, collapsed);
+		s.select_tab(1);
+		s.move_tab(1);
+		if !collapsed {
+			assert_eq!(s.tab().unwrap().group, Some(group));
+			assert_eq!(s.nav.active, 2);
+			s.move_tab(1);
+		}
+		assert_eq!(s.tab().map(|t| (t.id, t.group)), Some((b, None)));
+		assert_eq!(s.nav.active, 2);
+		s.move_tab(-1);
+		assert_eq!(s.nav.active, 0);
+		assert_eq!(s.group_tabs(group), [1, 2]);
+		s.select_tab(1);
+		s.move_tab(-1);
+		assert_eq!(s.tab().map(|t| (t.id, t.group)), Some((a, None)));
+		assert_eq!(s.group_tabs(group), [2]);
+		assert_eq!(s.group_of(group).unwrap().collapsed, collapsed);
+	}
+}
+
+#[test]
+fn dropping_on_a_group_from_either_side_appends_and_expands_it() {
+	let mut s = session();
+	s.new_tab();
+	s.new_tab();
+	s.new_tab();
+	let (a, b, c, d) = (s.tabs[0].id, s.tabs[1].id, s.tabs[2].id, s.tabs[3].id);
+	let group = s.create_group(&[b], "work".into(), None).unwrap();
+	s.set_group_collapsed(group, true);
+	assert!(s.add_tab_to_group(d, group));
+	assert!(!s.group_of(group).unwrap().collapsed);
+	assert!(s.add_tab_to_group(a, group));
+	assert_eq!(s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [b, d, a, c]);
+	assert_eq!(s.group_tabs(group), [0, 1, 2]);
+	s.remove_tab_from_group(d);
+	assert_eq!(s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [b, a, d, c]);
+	assert_eq!(s.tab().map(|t| (t.id, t.group)), Some((d, None)));
+}
+
+#[test]
+fn leaving_a_group_then_crossing_another_keeps_the_moved_tab_visible() {
+	let mut s = session();
+	s.new_tab();
+	s.new_tab();
+	let (a, b, c) = (s.tabs[0].id, s.tabs[1].id, s.tabs[2].id);
+	let first = s.create_group(&[a], "one".into(), None).unwrap();
+	let second = s.create_group(&[b, c], "two".into(), None).unwrap();
+	s.set_group_collapsed(second, true);
+	s.select_tab(0);
+	s.move_tab(1);
+	assert_eq!(s.nav.active, 0);
+	assert!(s.group_of(first).is_none());
+	s.move_tab(1);
+	assert_eq!(s.nav.active, 2);
+	assert_eq!(s.tab().map(|t| (t.id, t.group)), Some((a, None)));
+	assert_eq!(s.group_tabs(second), [0, 1]);
+	assert!(s.group_of(second).unwrap().collapsed);
+}
+
+#[test]
 fn moving_a_tab_to_a_place_steps_over_its_own_session_only_and_keeps_the_active_tab() {
 	let mut s = session();
 	let first = s.space;
@@ -952,11 +1108,13 @@ fn moving_a_whole_tab_keeps_its_panes_and_the_other_active_tab() {
 	let id = s.tab().unwrap().id;
 	s.color_tab(id, Some(TabColor::Teal));
 	let mut moved = s.tab().unwrap().clone();
+	let group = s.create_group(&[id], "work".into(), None).unwrap();
 	let destination = s.new_space(Some(String::from("website")));
 	let active = s.tab().unwrap().id;
 	moved.space = destination;
 
 	assert!(s.move_tab_to_space(id, destination));
+	assert!(s.group_of(group).is_none());
 	assert_eq!(s.tab().unwrap().id, active);
 	assert_eq!(s.tabs.last(), Some(&moved));
 	for pane in moved.blocks() {

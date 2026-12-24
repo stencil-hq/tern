@@ -31,6 +31,22 @@ pub struct Space {
 	pub park:             Park,
 }
 
+/// A collapsible named folder/group of tabs within a [`Space`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabFolder {
+	/// Stable id (allocated on the space's host).
+	pub id:        u64,
+	/// The [`Space`] it belongs to.
+	pub space:     u64,
+	/// What the user calls the group/folder.
+	pub name:      String,
+	/// Optional color label (`data-tc`), shared as default tint for uncolored
+	/// member tabs.
+	pub color:     Option<TabColor>,
+	/// Folded in tab bars and vertical tab lists: shows only its header.
+	pub collapsed: bool,
+}
+
 /// A tab: panes in a split tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
@@ -38,6 +54,8 @@ pub struct Tab {
 	pub id:      u64,
 	/// The [`Space`] it belongs to.
 	pub space:   u64,
+	/// The [`TabFolder`] it belongs to (in the same `space`), if any.
+	pub group:   Option<u64>,
 	/// The name the user gave it.
 	pub name:    Option<String>,
 	/// The color the user labeled it with (the tab menu's swatches).
@@ -70,6 +88,7 @@ impl Tab {
 		Self {
 			id,
 			space,
+			group: None,
 			name: None,
 			color: None,
 			limits: Limits::NONE,
@@ -173,4 +192,399 @@ impl Session {
 	pub fn tab_index(&self, id: u64) -> Option<usize> {
 		self.tabs.iter().position(|t| t.id == id)
 	}
+
+	/// Tab group `id`, in whichever space it belongs to.
+	pub fn group_of(&self, id: u64) -> Option<&TabFolder> {
+		self.groups.iter().find(|g| g.id == id)
+	}
+
+	/// Tab group `id`, mutably.
+	pub fn group_of_mut(&mut self, id: u64) -> Option<&mut TabFolder> {
+		self.groups.iter_mut().find(|g| g.id == id)
+	}
+
+	/// The tab groups in space `space`, in the order their first tab appears.
+	pub fn space_groups(&self, space: u64) -> Vec<&TabFolder> {
+		let mut groups = Vec::new();
+		let mut previous = None;
+		for tab in self.tabs.iter().filter(|t| t.space == space) {
+			if let Some(id) = tab.group
+				&& tab.group != previous
+				&& let Some(group) = self.group_of(id)
+			{
+				groups.push(group);
+			}
+			previous = tab.group;
+		}
+		groups
+	}
+
+	/// Indices into [`Session::tabs`] of every tab in group `group`.
+	pub fn group_tabs(&self, group: u64) -> Vec<usize> {
+		self
+			.tabs
+			.iter()
+			.enumerate()
+			.filter_map(|(i, t)| (t.group == Some(group)).then_some(i))
+			.collect()
+	}
+
+	/// The color a tab displays: its own explicit color, falling back to its
+	/// group's color when uncolored.
+	pub fn effective_tab_color(&self, tab: &Tab) -> Option<TabColor> {
+		tab.color
+			.or_else(|| tab.group.and_then(|gid| self.group_of(gid)?.color))
+	}
+
+	/// Creates a new tab group containing `tab_ids` (filtered to the first
+	/// valid tab's space), packing them contiguously at the first member's
+	/// position. Returns the new group's id, or `None` if no valid tab was
+	/// given.
+	pub fn create_group(
+		&mut self,
+		tab_ids: &[u64],
+		name: String,
+		color: Option<TabColor>,
+	) -> Option<u64> {
+		let first_id = tab_ids
+			.iter()
+			.copied()
+			.find(|&id| self.tab_by_id(id).is_some())?;
+		let space = self.tab_by_id(first_id)?.space;
+		let members: Vec<u64> = tab_ids
+			.iter()
+			.copied()
+			.filter(|&id| self.tab_by_id(id).is_some_and(|t| t.space == space))
+			.collect();
+		if members.is_empty() {
+			return None;
+		}
+		let host = hosts::host_of(space);
+		let id = self.id_on(host);
+		let name = name.trim().to_owned();
+		let color = color.or_else(|| self.tab_by_id(first_id).and_then(|t| t.color));
+		self
+			.groups
+			.push(TabFolder { id, space, name, color, collapsed: false });
+		// Set group on each member; `normalize_groups` packs them contiguously
+		// at the first member's position and removes any emptied old groups.
+		for &tid in &members {
+			if let Some(tab) = self.tab_by_id_mut(tid) {
+				tab.group = Some(id);
+			}
+		}
+		self.normalize_groups();
+		self.touch();
+		Some(id)
+	}
+
+	/// Names tab group `id`.
+	pub fn rename_group(&mut self, id: u64, name: String) {
+		let name = name.trim().to_owned();
+		if let Some(group) = self.group_of_mut(id) {
+			group.name = name;
+			self.touch();
+		}
+	}
+
+	/// Sets or clears tab group `id`'s color label.
+	pub fn color_group(&mut self, id: u64, color: Option<TabColor>) {
+		if let Some(group) = self.group_of_mut(id) {
+			group.color = color;
+			self.touch();
+		}
+	}
+
+	/// Collapses or expands tab group `id`.
+	pub fn set_group_collapsed(&mut self, id: u64, collapsed: bool) {
+		if let Some(group) = self.group_of_mut(id)
+			&& group.collapsed != collapsed
+		{
+			group.collapsed = collapsed;
+			self.touch();
+		}
+	}
+
+	/// Toggles tab group `id`'s collapsed state.
+	pub fn toggle_group_collapsed(&mut self, id: u64) {
+		if let Some(group) = self.group_of_mut(id) {
+			group.collapsed = !group.collapsed;
+			self.touch();
+		}
+	}
+
+	/// Adds tab `tab_id` to group `group_id` (same space only), moving it to
+	/// the end of that group's contiguous run and expanding the group if it
+	/// was collapsed.
+	pub fn add_tab_to_group(&mut self, tab_id: u64, group_id: u64) -> bool {
+		let Some((slots, from)) = self.tab_position(tab_id) else {
+			return false;
+		};
+		let Some(last) = slots
+			.iter()
+			.rposition(|&i| self.tabs[i].group == Some(group_id))
+		else {
+			return false;
+		};
+		if self.tabs[slots[from]].group == Some(group_id) {
+			return true;
+		}
+		if let Some(group) = self.group_of_mut(group_id) {
+			group.collapsed = false;
+		}
+		let to = last + usize::from(from > last);
+		self.reorder_tab(&slots, from, to, Some(group_id));
+		true
+	}
+
+	/// Removes tab `tab_id` from its group, placing it right after the group's
+	/// remaining tabs so the group stays contiguous.
+	pub fn remove_tab_from_group(&mut self, tab_id: u64) {
+		if let Some((slots, from)) = self.tab_position(tab_id)
+			&& self.tabs[slots[from]].group.is_some()
+		{
+			let to = self.group_edge(&slots, from, true);
+			self.reorder_tab(&slots, from, to, None);
+		}
+	}
+
+	/// Dissolves group `id`, leaving all of its tabs in place ungrouped.
+	pub fn ungroup(&mut self, id: u64) {
+		if self.group_of(id).is_none() {
+			return;
+		}
+		for tab in &mut self.tabs {
+			if tab.group == Some(id) {
+				tab.group = None;
+			}
+		}
+		self.groups.retain(|g| g.id != id);
+		self.touch();
+	}
+
+	/// Opens a new tab at the end of group `group_id` (switching to its space
+	/// and expanding the group if needed).
+	pub fn new_tab_in_group(&mut self, group_id: u64) {
+		let Some(last) = self.tabs.iter().rposition(|t| t.group == Some(group_id)) else {
+			return;
+		};
+		let space = self.tabs[last].space;
+		if self.space != space {
+			self.switch_space(space);
+		}
+		self.open_tab(space, self.tab_dir(), Some(last));
+	}
+
+	/// Where to insert an ungrouped tab after tab `at` without splitting
+	/// its group.
+	pub(super) fn after_tab(&self, at: usize) -> usize {
+		let Some(id) = self.tabs[at].group else {
+			return at + 1;
+		};
+		let last = self.tabs.iter().rposition(|t| t.group == Some(id));
+		last.unwrap_or(at) + 1
+	}
+
+	/// The slots in tab `id`'s space and its position among them.
+	pub(super) fn tab_position(&self, id: u64) -> Option<(Vec<usize>, usize)> {
+		let at = self.tab_index(id)?;
+		let slots = self.space_tabs(self.tabs[at].space);
+		let from = slots.iter().position(|&i| i == at)?;
+		Some((slots, from))
+	}
+
+	/// First or last position of the group at `at` within its space.
+	pub(super) fn group_edge(&self, slots: &[usize], at: usize, last: bool) -> usize {
+		let group = self.tabs[slots[at]].group;
+		let member = |&i: &usize| self.tabs[i].group == group;
+		if last {
+			slots.iter().rposition(member).unwrap_or(at)
+		} else {
+			slots.iter().position(member).unwrap_or(at)
+		}
+	}
+
+	/// Drops a dragged tab at `nth` in its space with the target's group.
+	/// Only an explicit drop can adopt a different group.
+	pub fn move_tab_to_with_group(&mut self, id: u64, nth: usize, group: Option<u64>) {
+		let Some((slots, from)) = self.tab_position(id) else {
+			return;
+		};
+		let space = self.tabs[slots[from]].space;
+		let group = group.filter(|&id| self.group_of(id).is_some_and(|g| g.space == space));
+		self.reorder_tab(&slots, from, nth.min(slots.len() - 1), group);
+	}
+
+	/// Move within one space's slots, leaving every other space and the
+	/// shown tab alone. Don't split a group we aren't joining.
+	pub(super) fn reorder_tab(
+		&mut self,
+		slots: &[usize],
+		from: usize,
+		mut to: usize,
+		group: Option<u64>,
+	) {
+		let old = self.tabs[slots[from]].group;
+		if from == to && old == group {
+			return;
+		}
+		let target = self.tabs[slots[to]].group;
+		if target.is_some() && target != old && target != group {
+			to = self.group_edge(slots, to, from < to);
+		}
+		let active = self.tabs.get(self.nav.active).map(|t| t.id);
+		if from < to {
+			for k in from..to {
+				self.tabs.swap(slots[k], slots[k + 1]);
+			}
+		} else {
+			for k in (to..from).rev() {
+				self.tabs.swap(slots[k], slots[k + 1]);
+			}
+		}
+		self.tabs[slots[to]].group = group;
+		if let Some(at) = active.and_then(|id| self.tab_index(id)) {
+			self.nav.active = at;
+		}
+		if group != old || (group.is_some() && target != group) {
+			self.normalize_groups();
+		}
+		self.touch();
+	}
+
+	/// Moves group `group_id` before `target_tab_id` among the non-members
+	/// (after it if `after`); `None` means the start or end of the space.
+	pub fn move_group_to(&mut self, group_id: u64, target_tab_id: Option<u64>, after: bool) {
+		let Some(space) = self.group_of(group_id).map(|g| g.space) else {
+			return;
+		};
+		let active = self.tabs.get(self.nav.active).map(|t| t.id);
+		let space_slots = self.space_tabs(space);
+		let mut members = Vec::new();
+		let mut others = Vec::new();
+		for &idx in &space_slots {
+			if self.tabs[idx].group == Some(group_id) {
+				members.push(self.tabs[idx].clone());
+			} else {
+				others.push(self.tabs[idx].clone());
+			}
+		}
+		if members.is_empty() {
+			return;
+		}
+		let insert_at = match target_tab_id {
+			Some(tid) => match others.iter().position(|t| t.id == tid) {
+				Some(pos) => pos + usize::from(after),
+				None => others.len(),
+			},
+			None => {
+				if after {
+					others.len()
+				} else {
+					0
+				}
+			},
+		};
+		let mut reordered = Vec::with_capacity(space_slots.len());
+		reordered.extend(others[..insert_at].iter().cloned());
+		reordered.extend(members);
+		reordered.extend(others[insert_at..].iter().cloned());
+		for (slot, tab) in space_slots.into_iter().zip(reordered) {
+			self.tabs[slot] = tab;
+		}
+		if let Some(at) = active.and_then(|a| self.tab_index(a)) {
+			self.nav.active = at;
+		}
+		self.normalize_groups();
+		self.touch();
+	}
+
+	/// A tab has left `group`; discard the folder if that was its last tab.
+	pub(super) fn prune_group(&mut self, group: Option<u64>) {
+		if let Some(id) = group
+			&& !self.tabs.iter().any(|t| t.group == group)
+		{
+			self.groups.retain(|g| g.id != id);
+		}
+	}
+
+	/// Repairs a restored layout or a change to group membership/order,
+	/// keeping the shown tab by id.
+	pub(super) fn normalize_groups(&mut self) {
+		let active = self.tabs.get(self.nav.active).map(|t| t.id);
+		pack_groups(
+			&mut self.tabs,
+			&mut self.groups,
+			|t| (t.space, &mut t.group),
+			|g| (g.id, g.space),
+		);
+		if let Some(at) = active.and_then(|id| self.tab_index(id)) {
+			self.nav.active = at;
+		}
+	}
+
+	/// Every group is one nonempty run in its own space.
+	#[cfg(debug_assertions)]
+	pub(super) fn check_groups(&self) {
+		for tab in &self.tabs {
+			if let Some(id) = tab.group {
+				debug_assert_eq!(self.group_of(id).map(|g| g.space), Some(tab.space), "tab {}", tab.id);
+			}
+		}
+		for group in &self.groups {
+			let mut tabs = self.tabs.iter().filter(|t| t.space == group.space);
+			let member = |t: &Tab| t.group == Some(group.id);
+			let has_member = tabs.any(member);
+			debug_assert!(has_member, "empty group {}", group.id);
+			let split = tabs.skip_while(|t| member(t)).any(member);
+			debug_assert!(!split, "split group {}", group.id);
+		}
+	}
+}
+
+/// Restore the same group invariants for live tabs and saved tabs during
+/// rebase. Slide later members up to the first, swapping only slots in the
+/// same space. Other spaces can be interleaved with this one.
+pub(super) fn pack_groups<T, G>(
+	tabs: &mut [T],
+	groups: &mut Vec<G>,
+	member: fn(&mut T) -> (u64, &mut Option<u64>),
+	folder: fn(&G) -> (u64, u64),
+) {
+	let mut spaces = HashMap::new();
+	groups.retain(|group| {
+		let (id, space) = folder(group);
+		if let std::collections::hash_map::Entry::Vacant(entry) = spaces.entry(id) {
+			entry.insert(space);
+			true
+		} else {
+			false
+		}
+	});
+	for tab in &mut *tabs {
+		let (space, group) = member(tab);
+		if group.is_some_and(|id| spaces.get(&id) != Some(&space)) {
+			*group = None;
+		}
+	}
+	groups.retain(|group| {
+		let (id, space) = folder(group);
+		let mut last = None;
+		for i in 0..tabs.len() {
+			if *member(&mut tabs[i]).1 != Some(id) {
+				continue;
+			}
+			let mut at = i;
+			if let Some(previous) = last {
+				for j in (previous + 1..i).rev() {
+					if member(&mut tabs[j]).0 == space {
+						tabs.swap(j, at);
+						at = j;
+					}
+				}
+			}
+			last = Some(at);
+		}
+		last.is_some()
+	});
 }

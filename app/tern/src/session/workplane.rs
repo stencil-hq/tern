@@ -431,10 +431,11 @@ impl Session {
 			.plugin
 			.events
 			.push(crate::plugins::Event::TabCreated { tab: id });
+		let insert = self.after_tab(at);
 		self
 			.tabs
-			.insert(at + 1, Tab { pips: tiles, ..Tab::alone(id, space, front) });
-		if self.nav.active > at {
+			.insert(insert, Tab { pips: tiles, ..Tab::alone(id, space, front) });
+		if self.nav.active >= insert {
 			self.nav.active += 1;
 		}
 		let name = self.pane(front).map_or_default(Pane::label);

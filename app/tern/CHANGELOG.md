@@ -15,6 +15,10 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+#### Tabs
+
+- **Tab groups**: organize tabs into named, colored groups you can collapse, expand and drag together in the tab bar, Rail and vertical list
+
 #### Plugins
 
 - Text in native UI can be struck through in its own color with the `strike` style

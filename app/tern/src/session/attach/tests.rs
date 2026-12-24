@@ -879,6 +879,70 @@ fn tab_colors_round_trip_and_older_tabs_read_uncolored() {
 	let old = r#"{"id":1,"space":1,"name":null,"root":{"Leaf":1},"focus":1,"zoomed":false}"#;
 	let tab: SavedTab = serde_json::from_str(old).expect("an older tab parses");
 	assert_eq!(tab.color, None);
+	assert_eq!(tab.group, None);
+}
+
+#[test]
+fn tab_groups_round_trip_inherit_color_and_clean_up_when_empty() {
+	let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
+	let t0 = s.tabs[0].id;
+	s.new_tab();
+	let t1 = s.tab().expect("tab 1").id;
+	s.new_tab();
+	let t2 = s.tab().expect("tab 2").id;
+
+	// Group non-adjacent tabs t0 and t2: packs them contiguously at t0's slot.
+	let gid = s
+		.create_group(&[t0, t2], String::from("Backend"), Some(TabColor::Blue))
+		.expect("group created");
+	let order: Vec<u64> = s.tabs.iter().map(|t| t.id).collect();
+	assert_eq!(order, [t0, t2, t1], "grouped tabs stay contiguous");
+	assert_eq!(s.effective_tab_color(s.tab_by_id(t0).unwrap()), Some(TabColor::Blue));
+	assert_eq!(s.effective_tab_color(s.tab_by_id(t2).unwrap()), Some(TabColor::Blue));
+	// Explicit tab color overrides inherited group color.
+	s.color_tab(t2, Some(TabColor::Orange));
+	assert_eq!(s.effective_tab_color(s.tab_by_id(t2).unwrap()), Some(TabColor::Orange));
+
+	// Collapsing group and opening ⌘T while active tab is in the group opens the
+	// new tab inside the same group and expands it.
+	s.select_tab(s.tab_index(t0).unwrap());
+	s.set_group_collapsed(gid, true);
+	assert!(s.group_of(gid).unwrap().collapsed);
+	s.new_tab();
+	let t3 = s.tab().expect("tab 3").id;
+	assert_eq!(s.tab_by_id(t3).unwrap().group, Some(gid));
+	assert!(!s.group_of(gid).unwrap().collapsed, "new tab expands collapsed group");
+
+	// Structure round-trip preserves groups, colors, collapsed state and
+	// membership.
+	s.set_group_collapsed(gid, true);
+	let json = serde_json::to_string(&s.structure(LOCAL)).expect("structure serializes");
+	let back: Structure = serde_json::from_str(&json).expect("structure parses");
+	assert_eq!(back.groups.len(), 1);
+	assert_eq!(back.groups[0].name, "Backend");
+	assert_eq!(back.groups[0].color, Some(TabColor::Blue));
+	assert!(back.groups[0].collapsed);
+	assert_eq!(
+		back
+			.tabs
+			.iter()
+			.filter(|t| t.group == Some(back.groups[0].id))
+			.count(),
+		3
+	);
+
+	// Closing a grouped tab and reopening it restores it to the same group.
+	let idx_t3 = s.tab_index(t3).unwrap();
+	s.close_tab(idx_t3);
+	assert!(s.reopen_closed_tab(None));
+	assert_eq!(s.tab().unwrap().group, Some(gid));
+
+	// Closing every remaining tab in the group automatically removes the empty
+	// group.
+	while let Some(idx) = s.tabs.iter().position(|t| t.group == Some(gid)) {
+		s.close_tab(idx);
+	}
+	assert!(s.group_of(gid).is_none(), "empty group auto-removes");
 }
 
 /// A tab's resource ceilings outlive the window in its structure (the
@@ -900,6 +964,28 @@ fn tab_limits_round_trip_and_older_tabs_read_unlimited() {
 	let old = r#"{"id":1,"space":1,"name":null,"root":{"Leaf":1},"focus":1,"zoomed":false}"#;
 	let tab: SavedTab = serde_json::from_str(old).expect("an older tab parses");
 	assert!(tab.limits.is_none());
+}
+
+#[test]
+fn adopting_a_layout_repacks_a_split_group_and_drops_a_missing_members_folder() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut s = attached(dir.path());
+	s.new_tab();
+	s.new_tab();
+	s.new_tab();
+	let (a, b, c, d) = (s.tabs[0].id, s.tabs[1].id, s.tabs[2].id, s.tabs[3].id);
+	let keep = s.create_group(&[a, b], "work".into(), None).unwrap();
+	let lost = s.create_group(&[d], "other".into(), None).unwrap();
+	s.select_tab(2);
+	let mut saved = s.structure(LOCAL);
+	saved.tabs.swap(1, 2);
+	let missing = saved.tabs[3].focus;
+	saved.panes.retain(|p| p.id != missing);
+	s.adopt(LOCAL, saved, Adopt::Update);
+	assert_eq!(s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [a, b, c]);
+	assert_eq!(s.group_tabs(keep), [0, 1]);
+	assert_eq!(s.tab().unwrap().id, c);
+	assert!(s.group_of(lost).is_none());
 }
 
 #[test]

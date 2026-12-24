@@ -101,6 +101,8 @@ pub enum List {
 enum What {
 	/// A tab, among its session's tabs.
 	Tab,
+	/// A tab group/folder header, among its session's top-level items.
+	Group,
 	/// A session's group in the vertical list, among its host's sessions.
 	Session,
 }
@@ -270,6 +272,15 @@ pub fn arm(app: &mut Tern, list: List, tab: u64, ev: &Event) {
 	start(app, list, What::Tab, tab, space, ev);
 }
 
+/// A press on tab group `group`'s header in `list`: arms a drag of the whole
+/// group among its session's tabs and groups.
+pub fn arm_group(app: &mut Tern, list: List, group: u64, ev: &Event) {
+	let Some(space) = app.session.group_of(group).map(|g| g.space) else {
+		return;
+	};
+	start(app, list, What::Group, group, space, ev);
+}
+
 /// A press on session `space`'s group head in the vertical list: a primary
 /// one (as [`arm`]) arms a drag of the whole group among its host's.
 pub fn arm_session(app: &mut Tern, space: u64, ev: &Event) {
@@ -425,6 +436,15 @@ fn shown(app: &Tern, list: List, what: What, space: u64) -> Vec<(u64, NodeId)> {
 	match (what, list) {
 		(What::Session, List::Vertical) => vtabs::groups_of(app, host_of(space)),
 		(What::Session, List::Bar) => Vec::new(),
+		(What::Group, List::Bar) if app.session.space == space => tabbar::top_nodes(app)
+			.into_iter()
+			.map(|(_, id, node)| (id, node))
+			.collect(),
+		(What::Group, List::Bar) => Vec::new(),
+		(What::Group, List::Vertical) => vtabs::top_nodes_of(app, space)
+			.into_iter()
+			.map(|(_, id, node)| (id, node))
+			.collect(),
 		(What::Tab, List::Bar) if app.session.space == space => tabbar::tab_nodes(app),
 		(What::Tab, List::Bar) => Vec::new(),
 		(What::Tab, List::Vertical) => vtabs::rows_of(app, space),
@@ -816,26 +836,94 @@ fn cancel_press(app: &mut Tern, p: Press) {
 	}
 }
 
-/// Commits a held tab or session to its target.
+/// Group header in `space` under viewport point `at`, if any.
+fn group_at(app: &Tern, list: List, space: u64, at: Vec2) -> Option<u64> {
+	let headers = match list {
+		List::Bar => tabbar::group_nodes(app),
+		List::Vertical => vtabs::group_headers_of(app, space),
+	};
+	headers.into_iter().find_map(|(gid, node)| {
+		app.ui
+			.rect_now(node)
+			.raw()
+			.contains_inclusive(at)
+			.then_some(gid)
+	})
+}
+
+/// Commits a held tab, tab group or session to its target.
 fn commit(app: &mut Tern, p: Press) {
 	if !p.lifted {
 		// A click: the tab's (or head's) own handlers take it.
 		return;
 	}
+	if p.what == What::Tab
+		&& let Some(gid) = group_at(app, p.list, p.space, p.at)
+		&& app
+			.session
+			.tab_by_id(p.id)
+			.is_some_and(|t| t.group != Some(gid))
+	{
+		app.tab_drag.landing = offsets(app, &p);
+		release(app, &p);
+		keep_card(app, &p, None);
+		app.session.add_tab_to_group(p.id, gid);
+		app.render();
+		app.tab_drag.landing.clear();
+		touch_down(app);
+		return;
+	}
+	if p.what == What::Group {
+		let target = (p.to != p.from)
+			.then(|| p.slots.get(p.to))
+			.flatten()
+			.copied();
+		let Some(target) = target else {
+			settle(app, &p);
+			return;
+		};
+		let after = p.to > p.from;
+		let anchor_tab = if app.session.group_of(target.id).is_some() {
+			let members = app.session.group_tabs(target.id);
+			if after {
+				members.last().map(|&i| app.session.tabs[i].id)
+			} else {
+				members.first().map(|&i| app.session.tabs[i].id)
+			}
+		} else {
+			Some(target.id)
+		};
+		app.tab_drag.landing = offsets(app, &p);
+		release(app, &p);
+		keep_card(app, &p, None);
+		app.session.move_group_to(p.id, anchor_tab, after);
+		app.render();
+		app.tab_drag.landing.clear();
+		touch_down(app);
+		return;
+	}
 	let s = &app.session;
-	let nth = (p.to != p.from)
+	let target_info = (p.to != p.from)
 		.then(|| p.slots.get(p.to))
 		.flatten()
 		.and_then(|target| match p.what {
-			What::Tab => s
-				.space_tabs(p.space)
-				.iter()
-				.position(|&i| s.tabs[i].id == target.id),
+			What::Tab => {
+				let nth = s
+					.space_tabs(p.space)
+					.iter()
+					.position(|&i| s.tabs[i].id == target.id)?;
+				let group = s.tab_by_id(target.id).and_then(|t| t.group);
+				Some((nth, group))
+			},
 			What::Session => s
 				.host_spaces(host_of(p.space))
 				.iter()
-				.position(|sp| sp.id == target.id),
+				.position(|sp| sp.id == target.id)
+				.map(|nth| (nth, None)),
+			What::Group => None,
 		});
+	let nth = target_info.map(|(nth, _)| nth);
+	let target_group = target_info.and_then(|(_, group)| group);
 	if nth.is_none() && p.target.is_none() {
 		settle(app, &p);
 		return;
@@ -850,9 +938,11 @@ fn commit(app: &mut Tern, p: Press) {
 		(What::Tab, Some((space, _)), _) => {
 			app.session.move_tab_to_space(p.id, space);
 		},
-		(What::Tab, None, Some(nth)) => app.session.move_tab_to(p.id, nth),
+		(What::Tab, None, Some(nth)) => {
+			app.session.move_tab_to_with_group(p.id, nth, target_group);
+		},
 		(What::Session, _, Some(nth)) => app.session.move_space_to(p.id, nth),
-		(_, _, None) => {},
+		(What::Group, ..) | (_, _, None) => {},
 	}
 	app.render();
 	app.tab_drag.landing.clear();

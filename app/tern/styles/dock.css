@@ -269,6 +269,10 @@
 		#tabbar .tb-fill[data-tc] {
 			background: rgb(from var(--tc) r g b/32%);
 		}
+		.tn-tg {
+			height: 30px;
+			border-radius: 8px;
+		}
 		/* one rhythm from the session button to +, as float's and tiles' strips keep (layouts.css) */
 		&.tabs-h #tabbar {
 			.tn-session-tab {

@@ -33,6 +33,8 @@ pub struct ClosedTab {
 	pub cwd:   std::path::PathBuf,
 	/// Its session.
 	space:     u64,
+	/// Its tab group/folder when it closed, if any.
+	group:     Option<u64>,
 	/// Its place among its session's tabs.
 	nth:       usize,
 	/// The name the user gave it.
@@ -88,6 +90,7 @@ impl Session {
 				.pane(focus)
 				.map_or_else(std::path::PathBuf::new, |p| p.dir.path.clone()),
 			space: tab.space,
+			group: tab.group,
 			nth,
 			name: tab.name.clone(),
 			color: tab.color,
@@ -182,9 +185,13 @@ impl Session {
 		if self.nav.active >= index {
 			self.nav.active += 1;
 		}
+		let group = closed
+			.group
+			.filter(|&gid| self.group_of(gid).is_some_and(|g| g.space == space));
 		self.tabs.insert(index, Tab {
 			id: tab,
 			space,
+			group,
 			name: closed.name,
 			color: closed.color,
 			limits: closed.limits,
@@ -203,6 +210,8 @@ impl Session {
 			self.start(id);
 		}
 		self.activate(index);
+		// The saved position can now be outside its group or split another.
+		self.normalize_groups();
 		self.touch();
 		true
 	}

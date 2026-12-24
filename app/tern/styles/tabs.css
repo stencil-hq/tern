@@ -491,7 +491,7 @@
 	}
 
 	/* tab color labels (session.rs TabColor, picked in the tab menu,
-   menus.rs): data-tc on a tab (tabbar.rs color) or a swatch sets --tc; a
+   menus.rs): data-tc on a tab (tabbar.rs color), a swatch or group header sets --tc; a
    labeled tab ends its row with a dot (Mission Control's tabs lead their
    caption with it), and where the active tab is a floating fill (float,
    tiles, studio) the fill takes the color, as does the fill gliding between
@@ -545,6 +545,180 @@
 	}
 	html.lay-studio.tn-themed .tt.on[data-tc] {
 		background-image: none;
+	}
+
+	/* ---------- collapsible tab groups / folders (view/tabgroup.rs) ---------- */
+	.tn-tg {
+		position: relative;
+		display: flex;
+		align-items: center;
+		flex: none;
+		gap: 5px;
+		height: 26px;
+		min-width: 0;
+		padding: 0 8px 0 4px;
+		border: 0;
+		border-radius: var(--tb-btn-r, 8px);
+		background: var(--fill-2);
+		color: var(--t2);
+		font: 500 12px/1.3 var(--sans);
+		letter-spacing: -0.003em;
+		white-space: nowrap;
+		transition:
+			background-color 0.15s var(--ease),
+			color 0.15s var(--ease),
+			box-shadow 0.15s var(--ease);
+		&:hover {
+			background: var(--fill-3);
+			color: var(--t1);
+			transition-duration: 0s;
+		}
+		&:active {
+			background: var(--fill-4);
+			transition-duration: 0s;
+		}
+		&[data-tc] .tn-tg-ico {
+			color: var(--tc);
+		}
+		&.collapsed.has-active {
+			background: var(--row-cur);
+			color: var(--t1);
+		}
+		&:focus-visible {
+			outline: none;
+			box-shadow: var(--row-focus);
+			transition: none;
+		}
+	}
+	html.lay-float #tabbar .tn-tg {
+		height: 24px;
+		padding: 0 9px 0 4px;
+	}
+	.tn-tg-chev {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 20px;
+		height: 20px;
+		padding: 0;
+		border: 0;
+		border-radius: var(--ctl-r-sm);
+		background: transparent;
+		color: var(--t3);
+		&:hover {
+			background: var(--fill-3);
+			color: var(--t1);
+		}
+		.ico {
+			width: 10px;
+			height: 10px;
+			transition: transform 0.16s var(--out);
+		}
+		.tn-tg.collapsed & .ico {
+			transform: rotate(-90deg);
+		}
+	}
+	.tn-tg-ico {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 14px;
+		height: 14px;
+		color: var(--t3);
+		.ico {
+			width: 13px;
+			height: 13px;
+		}
+	}
+	.tn-tg-name {
+		min-width: 0;
+		max-width: 140px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.tn-tg-n {
+		flex: none;
+		font: 400 11px/1.3 var(--sans);
+		font-variant-numeric: tabular-nums;
+		color: var(--t3);
+	}
+	.tn-tg-add {
+		display: none;
+		place-items: center;
+		flex: none;
+		width: 18px;
+		height: 18px;
+		margin-left: auto;
+		padding: 0;
+		border: 0;
+		border-radius: 5px;
+		background: transparent;
+		color: var(--t3);
+		opacity: 0;
+		pointer-events: none;
+		transition:
+			opacity 0.15s var(--ease),
+			background-color 0.15s var(--ease),
+			color 0.15s var(--ease);
+		.ico {
+			width: 11px;
+			height: 11px;
+		}
+		&:hover {
+			background: var(--fill-3);
+			color: var(--t1);
+			transition-duration: 0s;
+		}
+		&:active {
+			background: var(--fill-4);
+			transition-duration: 0s;
+		}
+	}
+	/* Rail horizontal column and vertical sidebar: folder headers span the column
+	   and member tabs indent cleanly beneath them (no side stripes). */
+	html.lay-rail.tabs-h #tabbar .tn-tg,
+	.tn-vt .tn-tg {
+		width: auto;
+		height: 28px;
+		padding: 0 6px 0 4px;
+		gap: 6px;
+		border-radius: 8px;
+		font-size: var(--fs-meta);
+		&.collapsed.has-active {
+			background: var(--sel-bg);
+			&:not(:focus-visible) {
+				box-shadow: var(--sel-shadow);
+			}
+		}
+		.tn-tg-name {
+			flex: 1 1 auto;
+			max-width: none;
+			text-align: left;
+		}
+		.tn-tg-add {
+			display: grid;
+		}
+		&:hover .tn-tg-add,
+		&:focus-within .tn-tg-add {
+			opacity: 1;
+			pointer-events: auto;
+			transition-duration: 0s;
+		}
+	}
+	html.lay-rail.tabs-h #tabbar .tn-tg {
+		margin-right: 10px;
+	}
+	html.lay-rail.tabs-h #tabbar .tt.in-group {
+		margin-left: 14px;
+	}
+	.tn-vt .nav-row.in-group {
+		width: auto;
+		margin-left: 14px;
+	}
+	/* dragged group header */
+	.tn-tg.lifted {
+		z-index: 4;
+		box-shadow: var(--lift-shadow);
 	}
 
 	/* a tab with resource limits: a quiet gauge after its title (tabbar.rs,

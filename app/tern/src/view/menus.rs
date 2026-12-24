@@ -145,6 +145,8 @@ fn opener(app: &Tern) -> Option<NodeId> {
 enum Renaming {
 	/// The tab with this stable id.
 	Tab(u64),
+	/// The tab group/folder with this stable id.
+	Group(u64),
 	/// Session (space) `id`.
 	Session(u64),
 	/// A new website data profile for browser block `id`
@@ -1317,8 +1319,8 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 		Some(id) => s.tab_by_id(id),
 		None => s.tab(),
 	};
-	let Some((id, space, color, limits, leaves)) =
-		target.map(|t| (t.id, t.space, t.color, t.limits, t.root.leaves().len()))
+	let Some((id, space, group, color, limits, leaves)) =
+		target.map(|t| (t.id, t.space, t.group, t.color, t.limits, t.root.leaves().len()))
 	else {
 		open(app, x, y, invoker, vec![item(Command::NewTab)]);
 		return;
@@ -1339,6 +1341,8 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 		MenuItem::row(stencil_i18n::tr!("core.menus.color"), swatches).lead(Icon::Palette),
 		MenuItem::separator(),
 	]);
+	items.extend(tab_group_rows(app, id, space, group));
+	items.push(MenuItem::separator());
 	items.extend(limit_rows(app, id));
 	#[cfg(cloud)]
 	let send = send_row(app, limits);
@@ -1450,6 +1454,157 @@ fn session_lock(app: &Tern, space: u64) -> MenuItem {
 				app.render();
 			});
 		})
+}
+
+/// Groups the target tabs and opens the name field on the newly mounted header.
+pub(super) fn new_group(app: &mut Tern, targets: &[u64]) {
+	tabbar::clear_picked(app);
+	if let Some(gid) = app.session.create_group(targets, String::new(), None) {
+		app.render();
+		let anchor = tabbar::group_anchor(app, gid);
+		rename_group(app, gid, anchor);
+	}
+}
+
+/// Tab group actions for tab `id` (or the multi-selected picked tabs when
+/// `id` is among them) inside `space`.
+fn tab_group_rows(app: &Tern, id: u64, space: u64, current_group: Option<u64>) -> Vec<MenuItem> {
+	let picked = super::tabbar::picked(app);
+	let multi = picked.contains(&id) && picked.len() > 1;
+	let targets: Rc<[u64]> = if multi { picked.into() } else { Rc::from([id]) };
+	let existing: Vec<(u64, String)> = app
+		.session
+		.space_groups(space)
+		.into_iter()
+		.filter(|g| multi || Some(g.id) != current_group)
+		.map(|g| {
+			let name = if g.name.trim().is_empty() {
+				stencil_i18n::tr!("core.menus.group_default").into_owned()
+			} else {
+				g.name.clone()
+			};
+			(g.id, name)
+		})
+		.collect();
+	let mut rows = Vec::new();
+	let new_label = if multi {
+		stencil_i18n::tr!("core.menus.new_group_with_tabs", count = targets.len())
+	} else {
+		stencil_i18n::tr!("core.menus.new_group_with_tab").into_owned()
+	};
+	let new_targets = Rc::clone(&targets);
+	rows.push(MenuItem::new(new_label).lead(Icon::FolderPlus).on_click(
+		move |doc: &mut Document| {
+			let targets = Rc::clone(&new_targets);
+			super::defer(doc, move |app| new_group(app, &targets));
+		},
+	));
+	if !existing.is_empty() {
+		let sub_label = if !multi && current_group.is_some() {
+			stencil_i18n::tr!("core.menus.move_to_group")
+		} else {
+			stencil_i18n::tr!("core.menus.add_to_group")
+		};
+		let dests: Vec<MenuItem> = existing
+			.into_iter()
+			.map(|(gid, name)| {
+				let targets = Rc::clone(&targets);
+				MenuItem::new(name)
+					.lead(Icon::Folder)
+					.on_click(move |doc: &mut Document| {
+						let targets = Rc::clone(&targets);
+						super::defer(doc, move |app| {
+							tabbar::clear_picked(app);
+							for &tid in targets.iter() {
+								app.session.add_tab_to_group(tid, gid);
+							}
+							app.render();
+						});
+					})
+			})
+			.collect();
+		rows.push(MenuItem::submenu(sub_label, dests).lead(Icon::Folder));
+	}
+	if !multi && current_group.is_some() {
+		rows.push(
+			MenuItem::new(stencil_i18n::tr!("core.menus.remove_from_group"))
+				.lead(Icon::FolderMinus)
+				.on_click(move |doc: &mut Document| {
+					super::defer(doc, move |app| {
+						app.session.remove_tab_from_group(id);
+						app.render();
+					});
+				}),
+		);
+	}
+	rows
+}
+
+/// Context menu for tab group `group_id` (anchored at its header `anchor`).
+pub fn group_menu(app: &mut Tern, group_id: u64, anchor: NodeId, x: f32, y: f32) {
+	let Some(group) = app.session.group_of(group_id) else {
+		return;
+	};
+	let (color, collapsed) = (group.color, group.collapsed);
+	let swatches = color_swatches(color, move |app, pick| {
+		app.session.color_group(group_id, pick);
+	});
+	let toggle_label = if collapsed {
+		stencil_i18n::tr!("core.menus.expand_group")
+	} else {
+		stencil_i18n::tr!("core.menus.collapse_group")
+	};
+	let toggle_icon = if collapsed { Icon::ChevR } else { Icon::Chev };
+	let items = vec![
+		MenuItem::new(stencil_i18n::tr!("core.menus.rename_group"))
+			.lead(Icon::Pen)
+			.on_click(move |doc: &mut Document| {
+				super::defer(doc, move |app| rename_group(app, group_id, anchor));
+			}),
+		MenuItem::row(stencil_i18n::tr!("core.menus.color"), swatches).lead(Icon::Palette),
+		MenuItem::separator(),
+		MenuItem::new(stencil_i18n::tr!("core.menus.new_tab_in_group"))
+			.lead(Icon::Plus)
+			.on_click(move |doc: &mut Document| {
+				super::defer(doc, move |app| {
+					app.session.new_tab_in_group(group_id);
+					app.render();
+				});
+			}),
+		MenuItem::new(toggle_label)
+			.lead(toggle_icon)
+			.on_click(move |doc: &mut Document| {
+				super::defer(doc, move |app| {
+					app.session.toggle_group_collapsed(group_id);
+					app.render();
+				});
+			}),
+		MenuItem::separator(),
+		MenuItem::new(stencil_i18n::tr!("core.menus.ungroup"))
+			.lead(Icon::FolderMinus)
+			.on_click(move |doc: &mut Document| {
+				super::defer(doc, move |app| {
+					app.session.ungroup(group_id);
+					app.render();
+				});
+			}),
+		MenuItem::new(stencil_i18n::tr!("core.menus.close_group"))
+			.lead(Icon::X)
+			.on_click(move |doc: &mut Document| {
+				super::defer(doc, move |app| {
+					let ids: Vec<u64> = app
+						.session
+						.group_tabs(group_id)
+						.into_iter()
+						.map(|i| app.session.tabs[i].id)
+						.collect();
+					if !ids.is_empty() {
+						super::guard::close_tabs(app, &ids);
+					}
+				});
+			}),
+	];
+	open_at(app, x, y, items);
 }
 
 /// The menu of session `space`'s head `head` in the vertical tab list:
@@ -1792,6 +1947,13 @@ fn tab_menu_skin(ui: &mut Document, host: NodeId) {
 /// the color off (as Finder's tag colors do), its × showing under the
 /// pointer.
 fn swatches(id: u64, current: Option<TabColor>) -> MenuChild {
+	color_swatches(current, move |app, pick| app.session.color_tab(id, pick))
+}
+
+fn color_swatches(
+	current: Option<TabColor>,
+	apply: impl Fn(&mut Tern, Option<TabColor>) + Copy + 'static,
+) -> MenuChild {
 	MenuChild::new(move |ui, slot| {
 		let label = |color| match color {
 			TabColor::Red => stencil_i18n::tr!("core.menus.swatch_red"),
@@ -1814,7 +1976,7 @@ fn swatches(id: u64, current: Option<TabColor>) -> MenuChild {
 						on:click={move |doc: &mut Document, _| {
 							let pick = (Some(color) != current).then_some(color);
 							super::defer(doc, move |app| {
-								app.session.color_tab(id, pick);
+								apply(app, pick);
 								app.render();
 							});
 						}}><i:x/></button>
@@ -1831,6 +1993,24 @@ pub fn rename(app: &mut Tern) {
 	if let Some(id) = app.session.tab().map(|t| t.id) {
 		rename_tab(app, id, tabbar::anchor(app));
 	}
+}
+
+/// Opens the rename field under `anchor` for tab group `id`.
+pub fn rename_group(app: &mut Tern, id: u64, anchor: NodeId) {
+	close(app);
+	let Some(current) = app.session.group_of(id).map(|g| g.name.clone()) else {
+		return;
+	};
+	let blank = stencil_i18n::tr!("core.menus.group_default");
+	open_rename(
+		app,
+		&stencil_i18n::tr!("core.menus.rename_group_2"),
+		&current,
+		&blank,
+		anchor,
+		Renaming::Group(id),
+		None,
+	);
 }
 
 /// Opens the shared rename field for a tab, active or not, at its card,
@@ -2103,6 +2283,7 @@ fn rename_commit(app: &mut Tern, pop: NodeId, name: &str) {
 	};
 	match target {
 		Renaming::Tab(id) => app.session.name_tab(id, Some(name)),
+		Renaming::Group(id) => app.session.rename_group(id, name.to_owned()),
 		Renaming::Session(id) => app.session.rename_space(id, name.to_owned()),
 		Renaming::Profile(id) => super::webdata::new_profile(app, id, name),
 		// GitHub takes no blank title.

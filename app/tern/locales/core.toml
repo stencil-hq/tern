@@ -41848,3 +41848,48 @@ ur = "ایجنٹ انسپیکٹر چھپائیں"
 vi = "Ẩn Trình kiểm tra tác nhân"
 zh-Hans = "隐藏智能体检查器"
 zh-Hant = "隱藏智慧代理檢閱器"
+
+[core.menus.group_default]
+en = "Group"
+
+[core.menus.new_tab_in_group]
+en = "New tab in group"
+
+[core.menus.new_group_with_tab]
+en = "New group with tab…"
+
+[core.menus.new_group_with_tabs]
+en = "{count, plural, other {New group with # tabs…}}"
+
+[core.menus.add_to_group]
+en = "Add to group"
+
+[core.menus.move_to_group]
+en = "Move to group"
+
+[core.menus.remove_from_group]
+en = "Remove from group"
+
+[core.menus.rename_group]
+en = "Rename group…"
+
+[core.menus.rename_group_2]
+en = "Rename group"
+
+[core.menus.collapse_group]
+en = "Collapse group"
+
+[core.menus.expand_group]
+en = "Expand group"
+
+[core.menus.ungroup]
+en = "Ungroup"
+
+[core.menus.close_group]
+en = "Close group"
+
+[core.commands.new_tab_group]
+en = "New Tab Group…"
+
+[core.commands.ungroup_tab]
+en = "Remove Tab from Group"

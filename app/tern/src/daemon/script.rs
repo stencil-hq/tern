@@ -2441,6 +2441,7 @@ impl SavedTab {
 		Self {
 			id,
 			space,
+			group: None,
 			name: None,
 			color: None,
 			limits: Limits::NONE,
@@ -2611,7 +2612,7 @@ impl Structure {
 		}
 		let (space, limits) = (self.tabs[at].space, self.tabs[at].limits);
 		let tab = SavedTab { pips: tiles, limits, ..SavedTab::alone(id, space, front) };
-		self.tabs.insert(at + 1, tab);
+		self.tabs.insert(self.after_tab(at), tab);
 	}
 
 	/// The session block `id` is in: its tab's, else the one whose deck
@@ -2700,13 +2701,22 @@ impl Structure {
 		}
 	}
 
-	/// Opens tab `tab` holding `pane` right after tab `at`, in its session
-	/// and held to its ceilings (a fork's tab); the tab shown stays.
+	/// Insert after the whole group, as a window does for an ungrouped tab.
+	fn after_tab(&self, at: usize) -> usize {
+		let Some(id) = self.tabs[at].group else {
+			return at + 1;
+		};
+		let last = self.tabs.iter().rposition(|t| t.group == Some(id));
+		last.unwrap_or(at) + 1
+	}
+
+	/// Opens tab `tab` holding `pane` after tab `at` or its group, in its
+	/// session and held to its ceilings (a fork's tab); the tab shown stays.
 	pub(super) fn open_tab_after(&mut self, at: usize, tab: u64, pane: SavedPane) {
 		let (space, limits) = (self.tabs[at].space, self.tabs[at].limits);
 		self
 			.tabs
-			.insert(at + 1, SavedTab { limits, ..SavedTab::alone(tab, space, pane.id) });
+			.insert(self.after_tab(at), SavedTab { limits, ..SavedTab::alone(tab, space, pane.id) });
 		self.panes.push(pane);
 	}
 
@@ -2863,6 +2873,11 @@ impl Structure {
 	/// session (else the previous) shown in its place; returns it.
 	fn drop_tab(&mut self, at: usize) -> SavedTab {
 		let tab = self.tabs.remove(at);
+		if let Some(id) = tab.group
+			&& !self.tabs.iter().any(|t| t.group == Some(id))
+		{
+			self.groups.retain(|g| g.id != id);
+		}
 		self.recent.retain(|&(_, t)| t != tab.id);
 		if self.active == Some(tab.id) {
 			let next = self.tabs[at..].iter().find(|t| t.space == tab.space);
@@ -2949,6 +2964,7 @@ impl Structure {
 			new_space
 		});
 		tab.space = space;
+		tab.group = None;
 		self.space = space;
 		self.active = Some(tab.id);
 		self.tabs.push(tab);
@@ -3554,6 +3570,30 @@ mod tests {
 		assert_eq!(s.tabs[1].limits, limits, "the source tab's ceilings hold the fork");
 		assert_eq!(s.active, Some(10));
 		assert!(s.panes.iter().any(|p| p.id == 7));
+	}
+
+	#[test]
+	fn a_fork_stays_outside_its_group_and_moving_the_last_member_removes_the_group() {
+		let mut s = structure();
+		s.groups.push(crate::session::attach::SavedGroup {
+			id:        30,
+			space:     1,
+			name:      "work".into(),
+			color:     None,
+			collapsed: true,
+		});
+		s.tabs[0].group = Some(30);
+		s.tabs[1].group = Some(30);
+		s.open_tab_after(0, 13, pane(7));
+		assert_eq!((s.tabs[2].id, s.tabs[2].group), (13, None));
+		assert!(s.groups[0].collapsed);
+		s.close_tab(0);
+		assert_eq!(s.groups[0].id, 30);
+		let (tab, panes) = s.take_tab(4).expect("take last member");
+		assert!(s.groups.is_empty());
+		let mut other = Structure::default();
+		other.land_tab(tab, panes, 50);
+		assert_eq!((other.tabs[0].space, other.tabs[0].group), (50, None));
 	}
 
 	#[test]

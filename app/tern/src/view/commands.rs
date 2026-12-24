@@ -519,6 +519,12 @@ pub enum Command {
 	/// Rename the active tab.
 	#[key(id = "rename_tab", label = "core.commands.rename_tab", icon = Icon::Pen)]
 	Rename,
+	/// Group the active (or picked) tab(s) into a new collapsible folder.
+	#[key(label = "core.commands.new_tab_group", icon = Icon::FolderPlus)]
+	NewTabGroup,
+	/// Remove the active tab from its tab group.
+	#[key(label = "core.commands.ungroup_tab", icon = Icon::FolderMinus)]
+	UngroupTab,
 	/// Larger text.
 	#[key(
 		id = "increase_font_size",
@@ -1755,6 +1761,8 @@ impl Command {
 					})
 			},
 			Self::ReopenClosedTab => app.session.closed_tabs().next().is_some(),
+			Self::NewTabGroup => app.session.tab().is_some(),
+			Self::UngroupTab => app.session.tab().is_some_and(|t| t.group.is_some()),
 			// A tidy title that differs from the one the tab has.
 			Self::TidyTabTitle => app
 				.session
@@ -2336,6 +2344,21 @@ impl Command {
 				palette::close(app);
 				menus::rename(app);
 				return;
+			},
+			Self::NewTabGroup => {
+				palette::close(app);
+				let picked = super::tabbar::picked(app);
+				if !picked.is_empty() {
+					menus::new_group(app, &picked);
+				} else if let Some(id) = app.session.tab().map(|t| t.id) {
+					menus::new_group(app, &[id]);
+				}
+				return;
+			},
+			Self::UngroupTab => {
+				if let Some(id) = app.session.tab().map(|t| t.id) {
+					app.session.remove_tab_from_group(id);
+				}
 			},
 			// The composer's text, else the grid's.
 			Self::SelectAll => {

@@ -217,6 +217,7 @@ pub mod surface_read;
 pub mod tabbar;
 pub mod tabcard;
 pub mod tabdrag;
+mod tabgroup;
 mod tabrow;
 pub mod tabswipe;
 pub mod term_actions;

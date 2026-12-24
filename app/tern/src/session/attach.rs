@@ -54,7 +54,8 @@ use stencil_webview::WebProfile;
 use web_time::Instant;
 
 use super::{
-	DEFAULT_SPACE, HibernatedMeta, Node, Pane, Park, PathBuf, Session, Space, Tab, TabColor, Toast,
+	DEFAULT_SPACE, HibernatedMeta, Node, Pane, Park, PathBuf, Session, Space, Tab, TabColor,
+	TabFolder, Toast,
 	hosts::{self, HostId, LOCAL, Show, Shown, host_of, native, tagged},
 	layout_sync, profile,
 };
@@ -596,6 +597,9 @@ pub struct Structure {
 	pub(crate) space:         u64,
 	/// Tabs of every session, in tab order.
 	pub(crate) tabs:          Vec<SavedTab>,
+	/// Named collapsible tab groups/folders across sessions.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub(crate) groups:        Vec<SavedGroup>,
 	/// The tab shown (id).
 	pub(crate) active:        Option<u64>,
 	/// Every pane.
@@ -662,6 +666,23 @@ pub struct SavedSpace {
 	pub(crate) park:      Park,
 }
 
+/// A saved [`TabFolder`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedGroup {
+	/// Id.
+	pub(crate) id:        u64,
+	/// Its session.
+	pub(crate) space:     u64,
+	/// Group/folder name.
+	pub(crate) name:      String,
+	/// Optional color label.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) color:     Option<TabColor>,
+	/// Folded in tab bars and vertical tab lists.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub(crate) collapsed: bool,
+}
+
 /// A saved [`Tab`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedTab {
@@ -669,6 +690,9 @@ pub struct SavedTab {
 	pub(crate) id:     u64,
 	/// Its session.
 	pub(crate) space:  u64,
+	/// Its tab group/folder, if any.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) group:  Option<u64>,
 	/// The name the user gave it.
 	pub(crate) name:   Option<String>,
 	/// Its color label.
@@ -1772,6 +1796,7 @@ impl Session {
 			let active = self.tab().map(|t| t.id);
 			self.panes.retain(|p| !local(p.id));
 			self.tabs.retain(|t| !local(t.id));
+			self.groups.retain(|g| !local(g.id));
 			self.nav.recent.retain(|s, _| !local(*s));
 			self.spaces.retain(|s| !local(s.id));
 			self.fresh = None;
@@ -1798,6 +1823,7 @@ impl Session {
 			let local = |id: &u64| host_of(*id) == LOCAL;
 			self.panes.retain(|p| !local(&p.id));
 			self.tabs.retain(|t| !local(&t.id));
+			self.groups.retain(|g| !local(&g.id));
 			self.nav.recent.retain(|s, _| !local(s));
 			self.spaces.retain(|s| !local(&s.id));
 			self.fresh = None;
@@ -1826,7 +1852,7 @@ impl Session {
 		let current = self.space;
 		match sent {
 			Some(sent) => self.open_sent(id, home, &sent),
-			None if launch.is_empty() => self.open_tab(id, home),
+			None if launch.is_empty() => self.open_tab(id, home, None),
 			None => {},
 		}
 		for (cwd, command) in launch {
@@ -1850,7 +1876,7 @@ impl Session {
 			tracing::warn!(?missing, "sent tab panes missing");
 		}
 		let Some(tab) = tab else {
-			self.open_tab(space, home);
+			self.open_tab(space, home, None);
 			return;
 		};
 		let leaves = self.tab_by_id(tab).map_or_default(|t| t.root.leaves());
@@ -2083,6 +2109,7 @@ impl Session {
 					SavedTab {
 						id: native(t.id),
 						space: native(t.space),
+						group: t.group.map(native),
 						name: t.name.clone(),
 						color: t.color,
 						limits: t.limits,
@@ -2101,6 +2128,18 @@ impl Session {
 				})
 				.collect(),
 			active: active.map(native),
+			groups: self
+				.groups
+				.iter()
+				.filter(|g| on(g.id))
+				.map(|g| SavedGroup {
+					id:        native(g.id),
+					space:     native(g.space),
+					name:      g.name.clone(),
+					color:     g.color,
+					collapsed: g.collapsed,
+				})
+				.collect(),
 			panes: self
 				.panes
 				.iter()
@@ -2330,6 +2369,14 @@ impl Session {
 			.collect();
 		self.spaces.splice(at..at, spaces);
 		self.tabs.retain(|t| host_of(t.id) != host);
+		self.groups.retain(|g| host_of(g.id) != host);
+		self.groups.extend(s.groups.into_iter().map(|g| TabFolder {
+			id:        tag(g.id),
+			space:     tag(g.space),
+			name:      g.name,
+			color:     g.color,
+			collapsed: g.collapsed,
+		}));
 		self.files.pins.retain(|&id, _| host_of(id) != host);
 		for t in &s.tabs {
 			if let Some(path) = &t.files {
@@ -2351,6 +2398,7 @@ impl Session {
 			Tab {
 				id: tag(t.id),
 				space: tag(t.space),
+				group: t.group.map(tag),
 				name: t.name,
 				color: t.color,
 				limits: t.limits,
@@ -2367,6 +2415,7 @@ impl Session {
 		self.rescue_orphans(host, s.active.map(tag));
 		self.settle_fullscreen(host);
 		self.settle_workplanes(host);
+		self.normalize_groups();
 		self.refill_spaces(&closed);
 		self.note_skipped(&skipped);
 		for id in legacy_locks {
@@ -2485,7 +2534,7 @@ impl Session {
 				hosts::remote_home()
 			};
 			tracing::warn!(space, "session of missing panes alone given a fresh tab");
-			self.open_tab(space, cwd);
+			self.open_tab(space, cwd, None);
 		}
 	}
 
@@ -2532,6 +2581,9 @@ impl Session {
 		}
 		self.settle_parks(host);
 		self.rescue_orphans(host, shown);
+		if !closed.is_empty() {
+			self.normalize_groups();
+		}
 		self.refill_spaces(&closed);
 		match shown.and_then(|t| self.tab_index(t)) {
 			Some(index) => self.nav.active = index,
