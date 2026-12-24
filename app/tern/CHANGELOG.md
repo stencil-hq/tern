@@ -24,11 +24,16 @@ versions (`src/changelog.rs`).
 ### Changed
 
 - Tables in chats have padded cells and give long text a readable width: short columns wrap to two lines first, then the table scrolls sideways
+- Scrolling a chat takes the GPU far less work under the composer and the Latest button, most of all in light themes
+- Chats, menus and Settings scroll with less GPU work on phones, most of all with Qualcomm Adreno graphics
+- Fast terminal output uses a fifth to a third less CPU, and output full of links almost 90% less
+- Text, emoji and blurred panels use less video memory, and long formatted text wraps to a new width faster
 
 ### Fixed
 
 - On macOS, browser blocks running out of sight for scripts kept sending frames to the window
 - On macOS, visible browser blocks used more CPU than needed when pages played animations
+- Links in scrollback could open another address after the window was resized while new links kept coming
 - Columns scrolled under a chat table's pinned first column showed through it
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
 - `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
@@ -98,6 +103,7 @@ versions (`src/changelog.rs`).
 - Tern could stay frozen after the display slept and woke until it was restarted
 - Clicking the Tern icon could fail to open a window after starting or restarting Tern from the command line
 - Tern could crash soon after its first launch on M4 Macs running macOS 15.2
+- Tern could use gigabytes of memory and slow down after a browser block kept playing in a window you could not see
 
 #### Windows
 

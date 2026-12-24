@@ -2247,7 +2247,11 @@ impl<'a> Emitter<'a> {
 		};
 		if let Some(vibrancy) = vibrant {
 			let mut layer = gfx::Layer::new(self.vibrant_bounds(node, origin, svg));
-			layer.vibrancy = Some(vibrancy);
+			if vibrancy.is_black() {
+				layer.filters = vec![gfx::Filter::BLACK_INK];
+			} else {
+				layer.vibrancy = Some(vibrancy);
+			}
 			// On the texel grid of the layer around it, so glyphs land as
 			// they would without it.
 			layer.set_raster_grid(self.scale, self.offset);
