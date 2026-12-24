@@ -369,6 +369,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- ACP chats could drop or corrupt pasted images and text when the terminal split clipboard data across packets.
 - Picking another session while one was loading could show the wrong conversation or send your message to the wrong session
 - Agent chats over ACP could stop answering when the agent used the pane's terminal
 - Antigravity chats showed raw tool names and wrong subagent states, and could start on the default model instead of yours
