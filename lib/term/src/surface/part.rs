@@ -319,3 +319,45 @@ pub fn omp_tool(node: &Node) -> Option<&str> {
 		.filter(|_| props.omp_tool)
 		.map(|role| &role[OMP_TOOL_PREFIX.len()..])
 }
+
+/// Most characters [`one_line`] keeps.
+const LABEL_CHARS: usize = 140;
+
+/// The chat topic prompt `node` belongs to (its `topic`), on one line
+/// ([`one_line`]); `None` without one, or when its name shows nothing.
+#[must_use]
+pub fn topic(node: &Node) -> Option<String> {
+	// Hangul fillers and the empty braille cell show nothing yet have a width.
+	let blank = |c: char| {
+		c.is_whitespace()
+			|| xutf::width_char(c) == 0
+			|| matches!(c, '\u{115f}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}')
+	};
+	text(node, "topic")
+		.filter(|name| !name.chars().all(blank))
+		.map(one_line)
+}
+
+/// `text` on one line, cut at 140 characters: what a scroll mark says.
+#[must_use]
+pub fn one_line(text: &str) -> String {
+	let mut label = String::new();
+	let mut chars = 0;
+	for word in text.split_whitespace() {
+		let len = word.chars().count();
+		if chars + len >= LABEL_CHARS {
+			if chars == 0 {
+				label.extend(word.chars().take(LABEL_CHARS - 1));
+			}
+			label.push('…');
+			break;
+		}
+		if chars > 0 {
+			label.push(' ');
+			chars += 1;
+		}
+		label.push_str(word);
+		chars += len;
+	}
+	label
+}

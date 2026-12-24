@@ -1115,7 +1115,8 @@ fn hello_is_answered_only_when_enabled_and_for_version_one() {
 			"hold",
 			"hibernate",
 			"links",
-			"picker-tap"
+			"picker-tap",
+			"topics"
 		])
 	);
 	let kinds = reply["kinds"].as_array().expect("the kinds");
@@ -1156,6 +1157,13 @@ fn hello_is_answered_only_when_enabled_and_for_version_one() {
 	let features = replies[0].1["features"].as_array().expect("the features");
 	assert!(!features.contains(&json!("links")), "{features:?}");
 	assert!(features.contains(&json!("inline")), "only the claimed links go");
+	// Nor topics while a view that marks every prompt shows the screen.
+	s.set_surface_blind(SurfaceBlind { topics: true, ..SurfaceBlind::default() });
+	s.feed(&hello);
+	let replies = messages(&s.take_replies());
+	let features = replies[0].1["features"].as_array().expect("the features");
+	assert!(!features.contains(&json!("topics")), "{features:?}");
+	assert!(features.contains(&json!("links")), "only the topics go");
 }
 
 #[test]

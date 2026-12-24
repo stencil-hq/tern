@@ -888,6 +888,8 @@ pub struct SurfaceBlind {
 	pub links:      bool,
 	/// Phone pickers that select without activating (feature `picker-tap`).
 	pub picker_tap: bool,
+	/// A chat's topics marked on its scrollbar (feature `topics`).
+	pub topics:     bool,
 }
 
 /// The program name and version a host announces to its children

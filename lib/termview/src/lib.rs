@@ -71,8 +71,9 @@
 //! appears while scrolling or when the pointer nears the right edge, then
 //! fades; its thumb drags and a press in its track pages. Landmarks a host
 //! puts in a surface block ([`Grid::set_marks`]: a chat's prompts) stay on
-//! the track as a minimap of ticks, the one being read lit, each naming
-//! itself in a tooltip and gliding the view to it when pressed; a finger
+//! the track as a minimap of ticks, one for each or, where they name their
+//! topics, one per topic; the one being read is lit, each names
+//! itself in a tooltip and glides the view to it when pressed; a finger
 //! held on them scrubs through the turns ([`Scrub`]). On a phone the back
 //! pill names the turn the program works on ([`Grid::set_live`]). A drag held
 //! past the top or bottom edge keeps selecting while the scrollback scrolls
@@ -199,7 +200,7 @@ mod track;
 mod typing;
 mod wheel;
 
-use std::{cell::RefCell, collections::VecDeque, fmt, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, fmt, rc::Rc, sync::Arc};
 
 use stencil_icons::{Icon, IconHandle};
 use stencil_kit::{
@@ -1356,8 +1357,8 @@ struct Track {
 	grip:       rail::Grip,
 	/// A finger on the turn rail ([`rail`]).
 	finger:     Option<rail::Finger>,
-	/// The ticks on the track, one per mark shown, in content order: the
-	/// rail's marks, in its order ([`Hit::Mark`]).
+	/// The ticks on the track, those of the blocks shown ([`Mark::tick`]),
+	/// in content order: the rail's marks, in its order ([`Hit::Mark`]).
 	tick_at:    Vec<Tick>,
 }
 
@@ -1496,16 +1497,26 @@ struct Spans {
 	grid_bar:  bool,
 }
 
-/// A landmark inside a surface block that the scrollbar's track shows as a
-/// tick ([`Grid::set_marks`]; a chat's prompts).
+/// A landmark inside a surface block ([`Grid::set_marks`]; a chat's
+/// prompts), which the scrollbar's track shows as a tick, or its topic as
+/// one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
+	/// What tells it from the block's other marks, the same as marks come
+	/// and go around it.
+	pub id:    Arc<str>,
 	/// Its top inside the block (px).
 	pub top:   f32,
 	/// Where the reply after it starts inside the block (px): what
 	/// [`Grid::scroll_to_reply`] heads for; `None` while none follows.
 	pub reply: Option<f32>,
-	/// What its tick's tooltip says.
+	/// The topic it belongs to, which its tick's tooltip says; `None` while
+	/// it has none.
+	pub topic: Option<Rc<str>>,
+	/// Whether the track shows it: marks of one topic share a tick, at the
+	/// first of them.
+	pub tick:  bool,
+	/// What its tick's tooltip says without a topic.
 	pub label: Rc<str>,
 }
 
@@ -1529,6 +1540,8 @@ pub struct ContentFit {
 struct Tick {
 	/// The block of its mark.
 	key:   SurfaceId,
+	/// Its mark's [`Mark::id`].
+	id:    Arc<str>,
 	/// Its mark's index in the block's marks.
 	index: usize,
 	/// Its y on the track (px): where it is drawn, kept while it stays on
@@ -1571,6 +1584,8 @@ struct Block {
 	height: f32,
 	/// Its landmarks, top to bottom ([`Grid::set_marks`]).
 	marks:  Vec<Mark>,
+	/// Those of them with a tick on the track ([`Mark::tick`]).
+	ticks:  Vec<usize>,
 }
 
 /// A finger on the grid or a chat's transcript: its pans scroll like the

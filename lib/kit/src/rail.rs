@@ -478,6 +478,9 @@ impl Rail {
 		if changed {
 			self.hover = self.hover.filter(|&i| i < n);
 			self.left = self.left.filter(|&i| i < n);
+			if let Some(Held::Thumb { mark, .. }) = &mut self.held {
+				*mark = mark.filter(|&(i, _)| i < n);
+			}
 		}
 		changed
 	}
@@ -685,6 +688,16 @@ pub fn release(doc: &mut Document, el: NodeId) -> Option<usize> {
 	let mark = doc.painted_mut::<Rail>(el)?.let_go();
 	doc.remove_class(el, "drag");
 	mark
+}
+
+/// Drops the click on a mark under the thumb that a press may still become,
+/// for a host whose marks now stand for something else; the thumb stays held.
+pub fn drop_click(doc: &mut Document, el: NodeId) {
+	if let Some(mut rail) = doc.painted_mut::<Rail>(el)
+		&& let Some(Held::Thumb { mark, .. }) = &mut rail.held
+	{
+		*mark = None;
+	}
 }
 
 /// Whether a press holds the rail.

@@ -691,6 +691,136 @@ fn a_paged_main_stands_in_cold_chunks_asks_for_near_ones_and_takes_them_in_place
 }
 
 #[test]
+fn each_run_of_a_topic_has_one_tick_and_so_have_the_prompts_after_the_last() {
+	use super::queries::{Stop, ticks};
+	let ticks = |topics: &[Option<&str>]| {
+		let stops: Vec<Stop<'_>> = topics.iter().map(|t| Stop::Prompt(*t)).collect();
+		let ticks = ticks(&stops);
+		(0..ticks.len()).filter(|&i| ticks[i].0).collect::<Vec<_>>()
+	};
+	let (a, b) = (Some("a"), Some("b"));
+	assert_eq!(ticks(&[]), [0; 0]);
+	assert_eq!(ticks(&[None, None, None]), [0, 1, 2], "without topics every prompt has one");
+	assert_eq!(ticks(&[a, a, b, b, a]), [0, 2, 4], "a name used again is another topic");
+	assert_eq!(ticks(&[a, a, b, None, None, None]), [0, 2, 3], "the newest share one");
+	assert_eq!(ticks(&[a, None, a, None, b]), [0, 4], "one left out goes with the topic before");
+	assert_eq!(ticks(&[None, None, a, b]), [0, 2, 3], "those before the first topic share one");
+	// The scrollback trimmed into a topic: what is left of it keeps a tick.
+	assert_eq!(ticks(&[a, b, b]), [0, 1]);
+}
+
+/// The prompts with a tick, each with the topic it says if any, in a
+/// hibernated chat with a prompt of each of `topics`, a chunk each, of which
+/// `loaded` are; then with all loaded.
+/// `kept`: whether the archive says the topics of its chunks.
+fn paged_ticks(topics: &[Option<&str>], loaded: &[u32], kept: bool) -> (Vec<String>, Vec<String>) {
+	let mut source = Keyboard::new();
+	let blocks: Vec<Value> = topics
+		.iter()
+		.enumerate()
+		.flat_map(|(n, topic)| {
+			[
+				json!({"id": format!("p{n}"), "k": "card",
+					"p": {"chatPart": "prompt", "topic": topic}, "c": [
+					{"id": format!("p{n}.md"), "k": "md", "p": {"text": format!("p{n}")}}]}),
+				json!({"id": format!("r{n}"), "k": "text", "p": {"text": "Answer"}}),
+			]
+		})
+		.collect();
+	source.frame(json!([["add", "main", "s1", null, {"id": "main", "k": "col", "c": blocks}]]));
+	let mut archive =
+		FrozenSurfaceArchive::from_surface(source.surface(), &HashMap::<String, f32>::default(), 2)
+			.expect("archive");
+	assert_eq!(archive.header.chunks.len(), topics.len());
+	if !kept {
+		for meta in &mut archive.header.chunks {
+			meta.topics = None;
+		}
+	}
+	// As a window gets it.
+	let header =
+		stencil_term::FrozenSurfaceHeader::decode(&archive.encode_header()).expect("header");
+	let chunk = |n| archive.decode_chunk(n).expect("a chunk");
+	let chunks: Vec<_> = loaded.iter().map(|&n| chunk(n)).collect();
+	let mut screen = Screen::with_config(80, 24, Config { surfaces: true, ..Config::default() });
+	let key = screen.load_hibernated_surface(&header, &chunks);
+	let mut ui = UiDocument::new();
+	let body = ui.body();
+	let mut view = View::mount(&mut ui, Hosts { main: body, dock: body, layer: body });
+	let mut ticked = |screen: &Screen| -> Vec<String> {
+		settle(&mut ui, &mut view, screen, key);
+		let surface = screen.surfaces().get(key).expect("paged");
+		let marks = view.marks(&mut ui, surface).expect("the marks changed");
+		marks
+			.iter()
+			.filter(|m| m.tick)
+			.map(|m| match &m.topic {
+				Some(topic) => format!("{} {topic}", m.label),
+				None => m.label.to_string(),
+			})
+			.collect()
+	};
+	let partly = ticked(&screen);
+	for n in (0..topics.len() as u32).filter(|n| !loaded.contains(n)) {
+		assert!(screen.splice_surface_chunk(key, chunk(n)));
+	}
+	(partly, ticked(&screen))
+}
+
+fn ids(ids: &[&str]) -> Vec<String> {
+	ids.iter().map(|&id| id.to_owned()).collect()
+}
+
+#[test]
+fn topics_of_one_name_around_a_chunk_not_loaded_have_a_tick_each() {
+	let (a, b) = (Some("a"), Some("b"));
+	let (partly, whole) = paged_ticks(&[a, b, a], &[0, 2], true);
+	assert_eq!(partly, ids(&["p0 a", "p2 a"]));
+	assert_eq!(whole, ids(&["p0 a", "p1 b", "p2 a"]));
+}
+
+#[test]
+fn a_topic_running_through_a_chunk_not_loaded_has_one_tick() {
+	let (a, b) = (Some("a"), Some("b"));
+	let (partly, whole) = paged_ticks(&[a, a, None, a, b], &[0, 3, 4], true);
+	assert_eq!(partly, ids(&["p0 a", "p4 b"]));
+	assert_eq!(whole, partly);
+	// Its start not loaded, its tick is at the first prompt that is.
+	let (partly, whole) = paged_ticks(&[a, b, b, b], &[2, 3], true);
+	assert_eq!(partly, ids(&["p2 b"]));
+	assert_eq!(whole, ids(&["p0 a", "p1 b"]));
+}
+
+#[test]
+fn a_topic_begun_in_a_chunk_not_loaded_is_named_at_a_prompt_that_does_not_say_it() {
+	let (a, b) = (Some("a"), Some("b"));
+	// No prompt loaded names it.
+	let (partly, whole) = paged_ticks(&[a, None, b], &[1, 2], true);
+	assert_eq!(partly, ids(&["p1 a", "p2 b"]));
+	assert_eq!(whole, ids(&["p0 a", "p2 b"]));
+	let (partly, _) = paged_ticks(&[a, None, b], &[1], true);
+	assert_eq!(partly, ids(&["p1 a"]), "the only prompt loaded has a tick");
+	// One further down does.
+	let (partly, _) = paged_ticks(&[a, b, None, b], &[0, 2, 3], true);
+	assert_eq!(partly, ids(&["p0 a", "p2 b"]));
+}
+
+#[test]
+fn the_newest_prompts_share_a_tick_while_every_topic_is_in_chunks_not_loaded() {
+	let (partly, whole) = paged_ticks(&[Some("a"), None, None, None], &[2, 3], true);
+	assert_eq!(partly, ids(&["p2"]));
+	assert_eq!(whole, ids(&["p0 a", "p1"]));
+}
+
+#[test]
+fn a_topic_goes_on_anew_past_a_chunk_whose_topics_are_not_known() {
+	let a = Some("a");
+	let (partly, whole) = paged_ticks(&[a, a, a], &[0, 2], false);
+	assert_eq!(partly, ids(&["p0 a", "p2 a"]), "a tick too many rather than a topic without one");
+	assert_eq!(whole, ids(&["p0 a"]));
+}
+
+#[test]
 fn hibernated_and_cold_paged_blocks_receive_sf_back() {
 	let mut pane = Keyboard::new();
 	pane.frame(json!([

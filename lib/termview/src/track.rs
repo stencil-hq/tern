@@ -14,14 +14,14 @@ impl Grid {
 		}
 	}
 
-	/// Places a tick on the track for every mark of the blocks laid out
-	/// (`track` px tall over `total` px of content) as the rail's landmarks,
-	/// labeled with the marks' labels, and lights the one being read: the
-	/// last starting above [`READING`] of the viewport, or during a glide the
-	/// mark it heads for, so the tick pressed lights at once instead of each
-	/// one the glide passes. A tick moves only once it lands on another
-	/// device pixel, so the sub-pixel drift of blocks re-measured while
-	/// scrolling leaves it where it is drawn.
+	/// Places the ticks of the blocks laid out ([`Mark::tick`]) on the
+	/// track (`track` px tall over `total` px of content) as the rail's
+	/// landmarks, labeled with their marks' topics, else labels, and lights the
+	/// one being read: the last starting above [`READING`] of the viewport, or
+	/// during a glide the one of the mark it heads for, so the tick pressed
+	/// lights at once instead of each one the glide passes. A tick moves only
+	/// once it lands on another device pixel, so the sub-pixel drift of
+	/// blocks re-measured while scrolling leaves it where it is drawn.
 	fn sync_ticks(&mut self, ui: &mut Document, track: f32, total: f64) {
 		let lead = self.view.view_h.mul_add(READING, self.view.scroll);
 		let scale = ui.scale;
@@ -29,42 +29,64 @@ impl Grid {
 		let Self {
 			surfaces: Surfaces { anchors, blocks, .. },
 			view: Viewport { layout, .. },
-			track: Track { tick_at, .. },
+			track: Track { tick_at, bar, .. },
 			scrolling: Scrolling { glide, .. },
 			..
 		} = self;
 		let mut n = 0;
 		let mut reading = None;
 		let mut target = None;
+		let mut regrouped = false;
 		for &(row, key) in anchors.iter() {
 			let Some(block) = blocks.iter().find(|b| b.key == key) else {
 				continue;
 			};
 			let base = layout.y(row);
-			for (index, mark) in block.marks.iter().enumerate() {
+			for &index in &block.ticks {
+				let mark = &block.marks[index];
 				let content = base + f64::from(mark.top);
 				if content <= lead {
 					reading = Some(n);
 				}
-				if glide.is_some_and(|g| g.key == key && g.index == index) {
+				if glide.is_some_and(|g| g.key == key && index <= g.index) {
 					target = Some(n);
 				}
 				let y = (px(content / total) * track).clamp(1.0, (track - 1.0).max(1.0));
-				// Whole device px apart differ by at least 1.
-				let y = match tick_at.get(n) {
-					Some(t) if (device(t.y) - device(y)).abs() < 0.5 => t.y,
-					_ => y,
-				};
-				let tick = Tick { key, index, y, label: Rc::clone(&mark.label) };
-				if n < tick_at.len() {
-					tick_at[n] = tick;
+				let label = mark.topic.as_ref().unwrap_or(&mark.label);
+				if let Some(tick) = tick_at.get_mut(n) {
+					if tick.key != key || tick.id != mark.id {
+						regrouped = true;
+						tick.key = key;
+						tick.id = Arc::clone(&mark.id);
+					}
+					tick.index = index;
+					// Whole device px apart differ by at least 1.
+					if (device(tick.y) - device(y)).abs() >= 0.5 {
+						tick.y = y;
+					}
+					if tick.label != *label {
+						tick.label = Rc::clone(label);
+					}
 				} else {
-					tick_at.push(tick);
+					tick_at.push(Tick {
+						key,
+						id: Arc::clone(&mark.id),
+						index,
+						y,
+						label: Rc::clone(label),
+					});
 				}
 				n += 1;
 			}
 		}
 		tick_at.truncate(n);
+		if regrouped {
+			// The one under the pointer or a press is another now: the pointer
+			// finds its own again as it moves.
+			overview::hover(ui, *bar, None);
+			overview::drop_click(ui, *bar);
+		}
+		rail::rename(ui, self);
 		let lit = target.or(reading);
 		// The rail measures in content px ([`Grid::sync_bar`]).
 		let unit = total / f64::from(track);

@@ -19856,6 +19856,183 @@ fn a_chat_part_decides_over_the_omp_role_even_one_tern_does_not_know() {
 	assert_eq!(labels, ["omp", "neutral"], "only the prompts are marks");
 }
 
+/// Turn `n` of a chat: a settled prompt, of `topic` if any, and its reply.
+fn topic_prompt(n: usize, topic: Option<&str>) -> Value {
+	let mut p = json!({"role": "omp.user"});
+	if let Some(topic) = topic {
+		p["topic"] = json!(topic);
+	}
+	json!({"id": format!("p{n}"), "k": "card", "p": p, "c": [
+		{"id": format!("p{n}.md"), "k": "md", "p": {"text": format!("Question {n}")}},
+		{"id": format!("p{n}.more"), "k": "section",
+			"p": {"head": "Details", "collapsible": true, "collapsed": true}, "c": [
+			{"id": format!("p{n}.body"), "k": "md", "p": {"text": "One detail."}},
+		]},
+	]})
+}
+
+/// `main` with `turns` turns, `topic` naming each prompt's topic.
+fn topic_chat(turns: usize, topic: impl Fn(usize) -> Option<&'static str>) -> Value {
+	let blocks: Vec<Value> = (0..turns)
+		.flat_map(|n| {
+			[
+				topic_prompt(n, topic(n)),
+				json!({"id": format!("r{n}"), "k": "col", "p": {"role": "omp.assistant"}, "c": [
+					{"id": format!("r{n}.md"), "k": "md", "p": {"text": format!("Answer {n}\n\nMore.")}},
+				]}),
+			]
+		})
+		.collect();
+	let settles = blocks
+		.iter()
+		.map(|b| json!(["settle", b["id"]]))
+		.collect::<Vec<_>>();
+	let mut ops = vec![json!(["add", "main", "s1", null, {"id": "main", "k": "col", "c": blocks}])];
+	ops.extend(settles);
+	json!(ops)
+}
+
+/// The ops omp names settled prompt `n`'s topic with.
+fn regroup_ops(n: usize, topic: &str) -> [Value; 3] {
+	let id = format!("p{n}");
+	[
+		json!(["del", id]),
+		json!(["add", id, "main", format!("r{n}"), topic_prompt(n, Some(topic))]),
+		json!(["settle", id]),
+	]
+}
+
+/// The marks of `pane`'s chat, `None` while as last reported.
+fn topic_report(pane: &mut Pane) -> Option<Vec<stencil_termview::Mark>> {
+	let surface = pane.screen.surfaces().live().expect("live surface");
+	pane.view.marks(&mut pane.app.ui, surface)
+}
+
+fn topic_names(marks: &[stencil_termview::Mark]) -> Vec<Option<&str>> {
+	marks.iter().map(|m| m.topic.as_deref()).collect()
+}
+
+#[test]
+fn prompts_report_their_topic_on_one_line_and_none_for_a_name_showing_nothing() {
+	let mut pane = chat_pane();
+	let long = "word ".repeat(100);
+	let blocks: Vec<Value> = [
+		Some("Login page"),
+		Some("  two\nlines\t"),
+		Some(long.as_str()),
+		Some("صفحة الدخول"),
+		Some(""),
+		Some(" \u{200f}\u{202e} "),
+		None,
+		// Fillers, a blank braille cell, a joiner, a lone variation selector
+		// and tags.
+		Some("\u{3164}"),
+		Some("\u{115f}\u{ffa0}"),
+		Some("\u{2800}"),
+		Some("\u{34f}"),
+		Some("\u{fe0f}"),
+		Some("\u{e0020}\u{e007f}"),
+	]
+	.into_iter()
+	.enumerate()
+	.map(|(n, topic)| topic_prompt(n, topic))
+	.collect();
+	pane.main(&blocks);
+	let marks = topic_report(&mut pane).expect("first report");
+	let names = topic_names(&marks);
+	assert_eq!(names[..2], [Some("Login page"), Some("two lines")]);
+	let cut = names[2].expect("a topic");
+	assert!(cut.ends_with('…') && cut.chars().count() <= 141, "{cut}");
+	assert_eq!(names[3], Some("صفحة الدخول"));
+	assert_eq!(names[4..], [None; 9]);
+	assert_eq!(&*marks[4].label, "Question 4", "a prompt keeps its text");
+	// A live prompt is named with a `set`, and loses its name with one.
+	pane.frame(json!([["set", "p6", {"topic": "Search"}], ["set", "p0", {"topic": null}]]));
+	pane.sync();
+	let marks = topic_report(&mut pane).expect("the topics changed");
+	assert_eq!(marks[6].topic.as_deref(), Some("Search"));
+	assert_eq!(marks[0].topic, None);
+}
+
+#[test]
+fn a_regroup_while_scrolled_up_moves_nothing_and_keeps_the_selection_and_the_match() {
+	let mut pane = chat_pane();
+	pane.frame(topic_chat(120, |_| None));
+	pane.clip(300.0);
+	pane.sync();
+	pane.scroll_to(2000.0);
+	pane.sync();
+	pane.sync();
+	let drawn: Vec<usize> = (0..120)
+		.filter(|n| pane.el(&format!("p{n}")).is_some())
+		.collect();
+	let read = drawn[drawn.len() / 2];
+	let (id, text) = (format!("p{read}"), format!("p{read}.md"));
+	let query = tern_surface::find::Query::new("Question").expect("query");
+	pane.view.set_hit(
+		&mut pane.app.ui,
+		Some(tern_surface::find::Hit { id: text.clone(), occurrence: Some((query, 0)) }),
+	);
+	pane.sync();
+	pane.sync();
+	let more = format!("p{read}.more");
+	pane.click(pane.child(pane.el(&more).expect("drawn"), "sf-section-head"));
+	pane.sync();
+	pane.pass(FOLDED_MS);
+	pane.sync();
+	let open = |pane: &mut Pane| {
+		let el = pane.el(&more).expect("drawn");
+		!pane.app.ui.has_class(el, "collapsed") && pane.app.ui.rect(el).raw().h > 40.0
+	};
+	assert!(open(&mut pane), "the user opened the prompt's fold");
+	let r = pane.app.ui.rect(pane.el(&text).expect("drawn")).raw();
+	pane.press(Vec2::new(r.x + 1.0, r.y + 8.0), 1);
+	pane.move_to(Vec2::new(r.x + 60.0, r.y + 8.0));
+	pane.release(Vec2::new(r.x + 60.0, r.y + 8.0));
+	let selected = stencil_ui::input::selection_text(&pane.app.ui);
+	assert!(!selected.is_empty(), "the prompt's text is selected");
+	let before = topic_report(&mut pane).expect("first report");
+	let state = |pane: &mut Pane| {
+		let el = pane.el(&id).expect("drawn");
+		let hit = pane.view.hit_rect(&mut pane.app.ui);
+		(el, pane.app.ui.rect(el).raw(), pane.scroll_top(), hit)
+	};
+	let was = state(&mut pane);
+	assert!(was.3.is_some(), "the match is marked");
+
+	let ops: Vec<Value> = (0..112)
+		.flat_map(|n| regroup_ops(n, if n < 60 { "Login page" } else { "Search" }))
+		.collect();
+	pane.frame(json!(ops));
+	pane.sync();
+	assert_eq!(state(&mut pane), was, "same element, place and match");
+	pane.sync();
+	assert_eq!(state(&mut pane), was);
+	assert_eq!(stencil_ui::input::selection_text(&pane.app.ui), selected);
+	assert!(open(&mut pane), "the fold stays open");
+	let after = topic_report(&mut pane).expect("the topics changed");
+	let tops = |marks: &[stencil_termview::Mark]| marks.iter().map(|m| m.top).collect::<Vec<_>>();
+	assert_eq!(tops(&after), tops(&before), "no mark moved");
+	assert_eq!(after[59].topic.as_deref(), Some("Login page"));
+	assert_eq!(after[60].topic.as_deref(), Some("Search"));
+	assert_eq!(after[112].topic, None, "the newest are not grouped yet");
+	assert!(topic_report(&mut pane).is_none(), "nothing more to report");
+}
+
+#[test]
+fn a_topic_trimmed_at_the_top_keeps_its_name_on_what_is_left() {
+	let mut pane = chat_pane();
+	pane.frame(topic_chat(6, |n| Some(if n < 3 { "Login page" } else { "Search" })));
+	pane.sync();
+	topic_report(&mut pane).expect("first report");
+	pane.frame(json!([["del", "p0"], ["del", "r0"], ["del", "p1"], ["del", "r1"]]));
+	pane.sync();
+	let marks = topic_report(&mut pane).expect("prompts went");
+	let (login, search) = (Some("Login page"), Some("Search"));
+	assert_eq!(topic_names(&marks), [login, search, search, search]);
+	assert_eq!(&*marks[0].label, "Question 2");
+}
+
 #[test]
 fn a_picker_preview_follows_the_child_marked_focused_over_the_omp_role() {
 	let mut pane = Pane::new();

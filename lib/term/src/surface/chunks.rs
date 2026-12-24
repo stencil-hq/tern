@@ -66,6 +66,11 @@ pub struct ChunkMeta {
 	pub estimated_height_px: f32,
 	/// Prompts (turn starts) among its blocks.
 	pub prompt_count:        u32,
+	/// The topics of its prompts ([`part::topic`]) in order, each run of one
+	/// once, so a host marks the topics of chunks loaded around it right.
+	/// `None` in an archive from before they were kept.
+	#[serde(default)]
+	pub topics:              Option<Vec<String>>,
 	/// Id of its first block.
 	pub first_block_id:      String,
 	/// Id of its last block.
@@ -301,6 +306,12 @@ impl FrozenSurfaceArchive {
 				.iter()
 				.filter(|block| part::chat(block) == Some(Chat::Prompt))
 				.count();
+			let mut topics: Vec<String> = blocks
+				.iter()
+				.filter(|block| part::chat(block) == Some(Chat::Prompt))
+				.filter_map(|block| part::topic(block))
+				.collect();
+			topics.dedup();
 			let index = u32::try_from(index).ok()?;
 			let mut settled = Vec::new();
 			let mut search = Vec::new();
@@ -340,6 +351,7 @@ impl FrozenSurfaceArchive {
 				search_len: u32::try_from(search.len()).ok()?,
 				estimated_height_px: height,
 				prompt_count: u32::try_from(prompt_count).ok()?,
+				topics: Some(topics),
 				first_block_id: chunk.top_ids.first().cloned().unwrap_or_default(),
 				last_block_id: chunk.top_ids.last().cloned().unwrap_or_default(),
 			});

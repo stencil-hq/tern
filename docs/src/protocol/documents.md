@@ -82,7 +82,7 @@ A transcript in `main` may opt into Tern's chat behaviours the same way. Set
 
 | `chatPart` | On | Unlocks |
 | --- | --- | --- |
-| `"prompt"` | a block of `main` | A prompt the user sent. Each one is a mark on the block's scrollbar, and on a phone a long press offers the turn's menu. `cx.agents` reads it as the user's message. |
+| `"prompt"` | a block of `main` | A prompt the user sent. Each one is a mark on the block's scrollbar, or each `topic` of them (below), and on a phone a long press offers the turn's menu. `cx.agents` reads it as the user's message. |
 | `"reply"` | a `col` (or `message`) of `main` | A reply; its children are what the program answered. On a phone a long press offers the turn's menu. `cx.agents` reads its text, without finished thoughts, as the assistant's message, with the `tool` nodes inside it as its tools. |
 | `"thought"` | a `section` inside a reply | Reasoning. Consecutive finished thoughts chain into one disclosure: siblings in one reply, or one ending a reply and the next opening the reply after it. With the user's *Fold thinking* switch off (the default), Tern keeps them open and flush with the answer. Hovered, a thought shows a Copy button that copies its children but the `head` child (an `md` as its Markdown source). A reply holding only thoughts is work for the work fold. An `md` inside reads no math. |
 | `"note"` | a block of `main` | A note on the work block before it: it folds into that block's run without counting. |
@@ -90,6 +90,17 @@ A transcript in `main` may opt into Tern's chat behaviours the same way. Set
 | `"hud"`, `"queue"` | dock children | Status pills and queued prompts, drawn on their own fill: the transcript's blur under the dock starts above the first dock child without one. |
 | `"welcome"` | a `card` of `main` | What an empty transcript opens with. While `main` holds only it, spacers, toasts, role-less `text` and notices, the composer of a floating chat style takes its seat over the card. |
 | `"notice"` | a block of `main` | A notice, not a turn: it keeps the empty transcript's composer seat. |
+
+String `topic` on a prompt names the topic of the chat it belongs to, for a
+Tern that lists the `topics` [feature](handshake.md#reply). Neighboring prompts
+with the same `topic` share one scrollbar mark, at the first of them, which
+shows the name; the replies between them don't split it, and the same name
+further down is a mark of its own. A prompt without a `topic` (or with a blank
+one) goes with the topic before it. Those after the last topic, which you have
+not grouped yet, share one mark that shows the first one's text. While no prompt
+has a `topic`, each is a mark. The name shows on one line, cut at 140
+characters. Change it any time with `set`, or with `del` and `add` under the same
+id for a block you settled: the reading position, selection and folds stay.
 
 Boolean `interrupted` on a reply says it stopped short, such as when the user
 interrupted it: it answers nothing, so the work fold leaves the work before it

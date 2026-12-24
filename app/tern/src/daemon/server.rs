@@ -3285,7 +3285,8 @@ impl Daemon {
 	/// place of the inline one (as a page over the pane); below
 	/// [`wire::HOLD_LEVEL`], a held key (as its auto-repeat); below
 	/// [`wire::LINKS_LEVEL`], an `md`'s claimed links (as their text);
-	/// below [`wire::PICKER_TAP_LEVEL`], a select-only phone tap.
+	/// below [`wire::PICKER_TAP_LEVEL`], a select-only phone tap; below
+	/// [`wire::TOPICS_LEVEL`], a chat's topics (as a mark per prompt).
 	fn blind(&self) -> SurfaceBlind {
 		self
 			.clients
@@ -3299,6 +3300,7 @@ impl Daemon {
 				hold:       level < wire::HOLD_LEVEL,
 				links:      level < wire::LINKS_LEVEL,
 				picker_tap: level < wire::PICKER_TAP_LEVEL,
+				topics:     level < wire::TOPICS_LEVEL,
 			})
 	}
 

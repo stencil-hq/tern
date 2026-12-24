@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- **Topics on the scrollbar**: long omp chats show one mark per topic instead of one per message, named when you point at it (needs an omp that names topics)
+
 ## 1.0.4
 
 ### Added

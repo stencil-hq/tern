@@ -33,8 +33,7 @@ fn the_back_pill_names_the_live_turn_only_while_the_program_works() {
 	let key = SurfaceId::new(1).unwrap();
 	handle.with_grid(&mut doc, |grid, doc| {
 		grid.block(doc, key);
-		let mark = |top| Mark { top, reply: None, label: Rc::from("prompt") };
-		grid.set_marks(key, vec![mark(0.0), mark(40.0)]);
+		grid.set_marks(key, topic_marks(&[None, None]));
 		grid.set_live(doc, true);
 		assert!(doc.has_class(grid.root(), "live"));
 		assert_eq!(doc.text_content(grid.pill.turn), "turn 2");
@@ -57,7 +56,14 @@ fn minimap_and_thumb_reset_when_overflow_ends_or_alt_screen_starts() {
 		let mut screen = stencil_term::Screen::new(80, 24);
 		let key = SurfaceId::new(1).unwrap();
 		grid.block(&mut doc, key);
-		grid.set_marks(key, vec![Mark { top: 20.0, reply: None, label: Rc::from("prompt") }]);
+		grid.set_marks(key, vec![Mark {
+			id:    Arc::from("p0"),
+			top:   20.0,
+			reply: None,
+			topic: None,
+			tick:  true,
+			label: Rc::from("prompt"),
+		}]);
 		grid.surfaces.anchors.push((0, key));
 		grid.view.layout = Layout::new(20.0, 0, 24, &[Span { row: 0, rows: 1, h: 1200.0 }], &[]);
 		grid.view.view_h = 600.0;
@@ -100,6 +106,94 @@ fn minimap_and_thumb_reset_when_overflow_ends_or_alt_screen_starts() {
 		assert_eq!(grid.track.tick_at.len(), 1);
 		assert_eq!(geometry(&doc, &grid), shown);
 	}
+}
+
+/// A chat's marks, one every 100 px, each of the topic named, if any, with a
+/// tick where that changes, or each one without topics.
+fn topic_marks(topics: &[Option<&str>]) -> Vec<Mark> {
+	topics
+		.iter()
+		.enumerate()
+		.map(|(i, topic)| {
+			let top = 100.0 * i as f32;
+			Mark {
+				id: format!("p{i}").into(),
+				top,
+				reply: Some(top + 40.0),
+				topic: topic.map(Rc::from),
+				tick: i == 0 || topics[i - 1] != *topic || topics.iter().all(Option::is_none),
+				label: format!("prompt {i}").into(),
+			}
+		})
+		.collect()
+}
+
+#[test]
+fn a_topics_tick_names_it_and_jumps_to_its_first_prompt_while_replies_go_one_by_one() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let body = doc.body();
+	let mut grid = Grid::mount(&mut doc, body);
+	doc.set_style(grid.root(), "width:800px;height:600px");
+	let inbox = stencil_term::Inbox::new();
+	let mut term = Terminal::remote(stencil_term::Screen::new(80, 24), Silent, &inbox);
+	let key = SurfaceId::new(1).unwrap();
+	grid.block(&mut doc, key);
+	let (login, search) = (Some("Login page"), Some("Search"));
+	grid.set_marks(key, topic_marks(&[login, login, login, search, search, search, None, None]));
+	grid.surfaces.anchors.push((0, key));
+	grid.view.layout = Layout::new(20.0, 0, 24, &[Span { row: 0, rows: 1, h: 3000.0 }], &[]);
+	grid.view.view_h = 300.0;
+	grid.view.scroll = 420.0;
+	doc.update(0.0);
+	grid.show_bar(&mut doc);
+	grid.sync_bar(&mut doc, term.screen(), None);
+	let shown = |grid: &Grid| -> Vec<(usize, String)> {
+		grid
+			.track
+			.tick_at
+			.iter()
+			.map(|t| (t.index, t.label.to_string()))
+			.collect()
+	};
+	assert_eq!(shown(&grid), [
+		(0, "Login page".to_owned()),
+		(3, "Search".to_owned()),
+		(6, "prompt 6".to_owned()),
+	]);
+	// A regroup under a resting pointer lets go of the tick it was on, which
+	// would name another topic.
+	let bar = grid.track.bar;
+	let at = overview::track_rect(&doc, bar).y + grid.track.tick_at[1].y;
+	overview::hover(&mut doc, bar, Some(at));
+	let title = |doc: &Document| {
+		doc.attr(bar, "title")
+			.and_then(|t| Some(t.text()?.into_owned()))
+	};
+	assert_eq!(title(&doc).as_deref(), Some("Search"));
+	let topics = [login, login, login, search, search, search, None, None];
+	grid.set_marks(key, topic_marks(&[login, search, search, search, search, search, None, None]));
+	grid.sync_bar(&mut doc, term.screen(), None);
+	assert_eq!(title(&doc), None);
+	grid.set_marks(key, topic_marks(&topics));
+	grid.sync_bar(&mut doc, term.screen(), None);
+	// A press on a topic's tick heads for its first prompt.
+	let top = grid.mark_scroll(key, 3, false).expect("a mark");
+	grid.glide_to(&mut doc, &mut term, key, grid.track.tick_at[1].index, false);
+	assert_eq!(grid.scrolling.glide.map(|g| g.index), Some(3));
+	assert!((top - 300.0).abs() <= MARK_LEAD + 20.0, "{top}");
+	// The reply command still goes back message by message, inside a topic.
+	grid.scrolling.glide = None;
+	grid.view.scroll = 520.0;
+	let mut heads = Vec::new();
+	for _ in 0..3 {
+		assert!(grid.scroll_to_reply(&mut doc, &mut term));
+		heads.push(grid.scrolling.glide.expect("a glide").index);
+	}
+	assert_eq!(heads, [4, 3, 2]);
 }
 
 /// A program served nowhere: the test hands the terminal its output.
@@ -1494,6 +1588,53 @@ impl Reader {
 		panic!("the grid never laid out");
 	}
 
+	/// Marks the block's children as a chat's prompts ([`topic_marks`]) and
+	/// draws them.
+	fn mark(&mut self, topics: &[Option<&str>]) {
+		self.set_marks(topic_marks(topics));
+	}
+
+	/// Gives the block `marks` and draws them.
+	fn set_marks(&mut self, marks: Vec<Mark>) {
+		self
+			.handle
+			.with(&mut self.ui, |grid, ui, term| {
+				grid.set_marks(self.key, marks);
+				grid.draw(ui, term.expect("terminal"));
+			})
+			.expect("mounted");
+		self.settle();
+	}
+
+	/// A `kind` event of `pointer` on tick `n` of the scrollbar.
+	fn at_tick(&self, kind: EventKind, pointer: stencil_ui::Pointer, n: usize) -> Event {
+		let track = &self.grid().track;
+		let mut ev = Event::new(kind, track.bar);
+		ev.y = overview::track_rect(&self.ui, track.bar).y + track.tick_at[n].y;
+		ev.pointer = pointer;
+		ev
+	}
+
+	/// Rests a finger on tick `n` until it grabs the rail.
+	fn grab(&mut self, n: usize) {
+		let finger = stencil_ui::Pointer {
+			kind: stencil_ui::PointerType::Touch,
+			id: 1,
+			..stencil_ui::Pointer::MOUSE
+		};
+		let mut ev = self.at_tick(EventKind::PointerDown, finger, n);
+		bar_down(&mut self.ui, self.handle.root(), &mut ev);
+		self.ui.update(self.ui.now + 1000.0);
+		self.ui.run_callbacks();
+		self.settle();
+	}
+
+	/// The scrub bubble's two lines.
+	fn bubble(&self) -> (String, String) {
+		let grip = self.grid().track.grip;
+		(self.ui.text_content(grip.title), self.ui.text_content(grip.sub))
+	}
+
 	/// How far down the block the view's top is (px).
 	fn read(&self) -> f32 {
 		self.grid().block_view(self.key).expect("the block shown").0
@@ -1522,6 +1663,103 @@ fn an_inline_transcript_scrolls_even_when_the_console_tracks_the_mouse() {
 		r.settle();
 		assert_eq!(r.read(), expected);
 	}
+}
+
+#[test]
+fn the_scrub_bubble_follows_the_topics_changing_under_a_resting_finger() {
+	let mut r = Reader::new();
+	let (login, search, deploy) = (Some("Login page"), Some("Search"), Some("Deploy"));
+	r.mark(&[login, login, login, search, search, search, None, None]);
+	r.grab(2);
+	let says = |title: &str, sub: &str| (title.to_owned(), sub.to_owned());
+	assert_eq!(r.bubble(), says("prompt 6", "turn 7 of 8"));
+	let read = r.read();
+	// Its tick gets a name where it is.
+	r.mark(&[login, login, login, search, search, search, deploy, deploy]);
+	assert_eq!(r.bubble(), says("Deploy", "turn 7 of 8"));
+	// Its topic starts earlier: the tick is another prompt's.
+	r.mark(&[login, login, search, search, search, deploy, deploy, deploy]);
+	assert_eq!(r.bubble(), says("Deploy", "turn 6 of 8"));
+	// Its tick goes, the ones before it stay.
+	r.mark(&[login, login, search, search, search, search, search, search]);
+	assert_eq!(r.bubble(), says("Search", "turn 3 of 8"));
+	// The end of that topic, with the prompt in view, becomes another.
+	r.mark(&[login, login, search, search, search, deploy, deploy, deploy]);
+	assert_eq!(r.bubble(), says("Deploy", "turn 6 of 8"));
+	assert_eq!(r.read(), read, "the view waits for the finger to move");
+	// None is left to name: the rail lets go.
+	r.mark(&[]);
+	assert!(!r.ui.has_class(r.grid().track.bar, "scrub"));
+}
+
+#[test]
+fn the_scrub_bubble_stays_with_the_prompt_in_view_as_more_load_above_it() {
+	let (login, search) = (Some("Login page"), Some("Search"));
+	for (topics, first, title, turn) in [
+		(&[None; 10], 5, "prompt 5", "turn 6 of 10"),
+		(
+			&[login, login, login, login, login, None, None, None, None, None],
+			5,
+			"prompt 5",
+			"turn 6 of 10",
+		),
+		(
+			&[login, login, search, search, search, search, None, None, None, None],
+			2,
+			"Search",
+			"turn 3 of 10",
+		),
+	] {
+		let mut r = Reader::new();
+		let marks = topic_marks(topics);
+		r.set_marks(marks[first..].to_vec());
+		r.grab(0);
+		assert_eq!(r.bubble().0, title);
+		let read = r.read();
+		r.set_marks(marks);
+		assert_eq!(r.bubble(), (title.to_owned(), turn.to_owned()));
+		assert_eq!(r.read(), read, "the view stays on it");
+	}
+}
+
+/// What a click on tick `n` of `was`, under the thumb, heads for once the
+/// marks become each of `then` in turn during the press.
+fn clicked(was: &[Mark], then: &[&[Mark]], n: usize) -> Option<usize> {
+	let mut r = Reader::new();
+	r.set_marks(was.to_vec());
+	let (handle, key) = (r.handle, r.key);
+	handle
+		.with(&mut r.ui, |grid, ui, term| {
+			let to = grid.block_y(key).expect("the block laid out") + 100.0;
+			grid.scroll_to(ui, term.expect("terminal"), to);
+		})
+		.expect("mounted");
+	r.settle();
+	let mut down = r.at_tick(EventKind::PointerDown, stencil_ui::Pointer::MOUSE, n);
+	let mut up = r.at_tick(EventKind::PointerUp, stencil_ui::Pointer::MOUSE, n);
+	bar_down(&mut r.ui, handle.root(), &mut down);
+	for marks in then {
+		r.set_marks(marks.to_vec());
+	}
+	assert!(overview::held(&r.ui, r.grid().track.bar), "the thumb stays held");
+	bar_up(&mut r.ui, handle.root(), &mut up);
+	r.grid().scrolling.glide.map(|g| g.index)
+}
+
+#[test]
+fn a_tick_becoming_another_prompts_during_a_press_under_the_thumb_drops_its_click() {
+	let (login, search) = (Some("Login page"), Some("Search"));
+	let plain = topic_marks(&[None; 8]);
+	assert_eq!(clicked(&plain, &[&plain], 2), Some(2));
+	let regrouped = topic_marks(&[login, login, login, search, search, search, None, None]);
+	assert_eq!(clicked(&plain, &[&regrouped], 2), None);
+	// Prompts loaded above it, without topics and in one.
+	assert_eq!(clicked(&plain[3..], &[&plain], 0), None);
+	let topic = topic_marks(&[login, login, login, None, None, None, None, None]);
+	assert_eq!(clicked(&topic[3..], &[&topic], 0), None);
+	// Its prompt goes, then another comes in its place.
+	let other = [&plain[..2], &plain[3..]].concat();
+	assert_eq!(clicked(&plain, &[&plain[..2], &other], 2), None);
 }
 
 #[test]

@@ -12,9 +12,11 @@
 //! ([`stencil_kit::rail::tap`]). Pointers that don't touch the screen keep
 //! the rail's press, thumb drag and paging.
 
+use std::sync::Arc;
+
 use stencil_kit::rail::{self as overview, Hit};
 use stencil_math::Vec2;
-use stencil_term::Terminal;
+use stencil_term::{SurfaceId, Terminal};
 use stencil_ui::{
 	Document, Event, NodeId, TimerId,
 	css::{Property as P, Transform},
@@ -48,7 +50,7 @@ pub struct Grip {
 }
 
 /// A finger on the rail.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Finger {
 	/// Where it touched down (viewport px).
 	start:  Vec2,
@@ -60,8 +62,9 @@ pub struct Finger {
 	held:   bool,
 	/// The hold's timer, until it fires or the finger pans or lifts.
 	timer:  Option<TimerId>,
-	/// The tick the knob is on while scrubbing.
-	turn:   Option<usize>,
+	/// The mark scrubbing last took the view to: its block and
+	/// [`crate::Mark::id`].
+	on:     Option<(SurfaceId, Arc<str>)>,
 }
 
 /// A press on the track: a finger on a chat's rail starts waiting for the
@@ -81,7 +84,7 @@ pub fn down(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
 	grid.scrolling.glide = None;
 	grid.scrolling.motion.clear();
 	grid.fingers.coast = None;
-	if let Some(timer) = grid.track.finger.and_then(|f| f.timer) {
+	if let Some(timer) = grid.track.finger.as_ref().and_then(|f| f.timer) {
 		doc.cancel_timer_for(root, timer);
 	}
 	let timer = doc.after_for(root, HOLD_MS, move |doc| hold(doc, root));
@@ -91,7 +94,7 @@ pub fn down(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
 		panned: false,
 		held:   false,
 		timer:  Some(timer),
-		turn:   None,
+		on:     None,
 	});
 	grid.show_bar(doc);
 	doc.set_state(root, node);
@@ -200,6 +203,21 @@ pub fn cancel(ui: &mut Document, grid: &mut Grid) {
 	ui.remove_class(grid.track.bar, "scrub");
 }
 
+/// Names a scrub's turn anew once the ticks are placed, as they may have been
+/// renamed or regrouped, or more loaded above: the bubble stays with the mark
+/// the view is at, names the turn nearest the knob once that mark is gone,
+/// and closes when none is left. The view stays until the finger moves.
+pub fn rename(ui: &mut Document, grid: &mut Grid) {
+	let Some(finger) = grid.track.finger.as_ref().filter(|f| f.held) else {
+		return;
+	};
+	let y = finger.y - overview::track_rect(ui, grid.track.bar).y;
+	match turn(grid, finger).or_else(|| nearest(grid, y)) {
+		Some(n) => name(ui, grid, n),
+		None => cancel(ui, grid),
+	}
+}
+
 /// Puts the knob at viewport y `y` on the track and, when the tick nearest
 /// it is another than before, names its turn in the bubble and jumps the
 /// view there (true).
@@ -210,27 +228,66 @@ fn seek(ui: &mut Document, grid: &mut Grid, term: &mut Terminal, y: f32) -> bool
 	let y = (y - track.y).clamp(0.0, track.h.max(0.0));
 	ui.style(grid.track.grip.el)
 		.set(P::Transform, Transform::translate_y(track.y - top + y));
-	let nearest = grid
+	let nearest = nearest(grid, y);
+	let Some(finger) = &grid.track.finger else {
+		return false;
+	};
+	let (Some(n), true) = (nearest, nearest != turn(grid, finger)) else {
+		return false;
+	};
+	name(ui, grid, n);
+	let Tick { key, index, ref id, .. } = grid.track.tick_at[n];
+	let on = Some((key, Arc::clone(id)));
+	if let Some(finger) = &mut grid.track.finger {
+		finger.on = on;
+	}
+	if let Some(to) = grid.mark_scroll(key, index, false) {
+		grid.scroll_to(ui, term, to);
+	}
+	true
+}
+
+/// The tick of the turn `finger` scrubbed to: its mark's own, else the one
+/// before it, which its mark shares. `None` before the first and once that
+/// mark is gone.
+fn turn(grid: &Grid, finger: &Finger) -> Option<usize> {
+	let (key, id) = finger.on.as_ref()?;
+	let block = grid.surfaces.blocks.iter().find(|b| b.key == *key)?;
+	let at = block.marks.iter().position(|m| m.id == *id)?;
+	grid
+		.track
+		.tick_at
+		.iter()
+		.rposition(|t| t.key == *key && t.index <= at)
+}
+
+/// The tick nearest `y` px down the track.
+fn nearest(grid: &Grid, y: f32) -> Option<usize> {
+	grid
 		.track
 		.tick_at
 		.iter()
 		.enumerate()
 		.min_by(|(_, a), (_, b)| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
-		.map(|(i, _)| i);
-	let Some(finger) = &mut grid.track.finger else {
-		return false;
-	};
-	let (Some(n), true) = (nearest, nearest != finger.turn) else {
-		return false;
-	};
-	finger.turn = Some(n);
+		.map(|(i, _)| i)
+}
+
+/// Names tick `n`'s turn in the bubble.
+fn name(ui: &mut Document, grid: &Grid, n: usize) {
 	let tick = &grid.track.tick_at[n];
-	let (key, index) = (tick.key, tick.index);
 	ui.set_text(grid.track.grip.title, &tick.label);
-	let of = grid.track.tick_at.len();
-	ui.set_text(grid.track.grip.sub, &stencil_i18n::tr!("grid.turn_of", turn = n + 1, total = of));
-	if let Some(to) = grid.mark_scroll(key, index, false) {
-		grid.scroll_to(ui, term, to);
+	// Counted in turns, also where a tick stands for a topic of several.
+	let (mut turn, mut total) = (tick.index + 1, 0);
+	for &(_, at) in &grid.surfaces.anchors {
+		if at == tick.key {
+			turn += total;
+		}
+		total += grid
+			.surfaces
+			.blocks
+			.iter()
+			.find(|b| b.key == at)
+			.map_or(0, |b| b.marks.len());
 	}
-	true
+	ui.set_text(grid.track.grip.sub, &stencil_i18n::tr!("grid.turn_of", turn = turn, total = total));
 }

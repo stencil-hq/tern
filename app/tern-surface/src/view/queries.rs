@@ -677,7 +677,7 @@ impl View {
 		let reported = &mut st.transcript.prompts;
 		let mut report = |id: &Arc<str>, node: &Node, top: f32, reply: Option<f32>| {
 			match reported.get_mut(n) {
-				Some(p) if p.id == *id => {
+				Some(p) if p.mark.id == *id => {
 					if p.subtree != doc.subtree_epoch(node) {
 						p.subtree = doc.subtree_epoch(node);
 						let label = prompt_label(doc, node);
@@ -685,6 +685,7 @@ impl View {
 							p.mark.label = label.into();
 							changed = true;
 						}
+						p.topic = part::topic(node);
 					}
 					if (p.mark.top - top).abs() >= 0.5
 						|| p.mark.reply.is_some() != reply.is_some()
@@ -700,10 +701,17 @@ impl View {
 					}
 				},
 				_ => {
-					let mark = Mark { top, reply, label: prompt_label(doc, node).into() };
-					reported.insert(n, Prompt {
+					let mark = Mark {
 						id: Arc::clone(id),
+						top,
+						reply,
+						topic: None,
+						tick: true,
+						label: prompt_label(doc, node).into(),
+					};
+					reported.insert(n, Prompt {
 						subtree: doc.subtree_epoch(node),
+						topic: part::topic(node),
 						mark,
 					});
 					changed = true;
@@ -751,6 +759,22 @@ impl View {
 			reported.truncate(n);
 			changed = true;
 		}
+		let (topics, marks): (Vec<_>, Vec<_>) = reported
+			.iter_mut()
+			.map(|p| (p.topic.as_deref(), &mut p.mark))
+			.unzip();
+		for (mark, (tick, topic)) in
+			marks
+				.into_iter()
+				.zip(ticks(&stops(doc, surface.paged(), &topics)))
+		{
+			changed |= mark.tick != tick;
+			mark.tick = tick;
+			if mark.topic.as_deref() != topic {
+				mark.topic = topic.map(Into::into);
+				changed = true;
+			}
+		}
 		changed.then(|| reported.iter().map(|p| p.mark.clone()).collect())
 	}
 
@@ -797,8 +821,91 @@ impl View {
 	}
 }
 
-/// A prompt's text for its scroll mark: its first Markdown's, on one line
-/// and cut at [`LABEL_CHARS`]; empty when it has none (only images).
+/// What `main` holds of the chat's topics, in order ([`stops`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Stop<'a> {
+	/// A prompt loaded, of this topic if any.
+	Prompt(Option<&'a str>),
+	/// Prompts of this topic in a chunk not loaded.
+	Unloaded(&'a str),
+	/// A chunk not loaded whose topics its archive does not say.
+	Unknown,
+}
+
+impl<'a> Stop<'a> {
+	const fn topic(self) -> Option<&'a str> {
+		match self {
+			Self::Prompt(topic) => topic,
+			Self::Unloaded(topic) => Some(topic),
+			Self::Unknown => None,
+		}
+	}
+}
+
+/// The prompts loaded, which name `topics` in order, and, between them,
+/// the topics of the chunks of a hibernated chat not loaded.
+fn stops<'a>(
+	doc: &Document,
+	paged: Option<&'a stencil_term::PagedMain>,
+	topics: &[Option<&'a str>],
+) -> Vec<Stop<'a>> {
+	let mut prompts = topics.iter().copied().map(Stop::Prompt);
+	let mut stops = Vec::with_capacity(topics.len());
+	for (meta, ids) in paged
+		.into_iter()
+		.flat_map(|p| p.chunks.iter().zip(&p.chunk_blocks).map(move |c| (p, c)))
+		.map(|(p, (meta, ids))| (meta, p.is_loaded(meta.index).then_some(ids)))
+	{
+		if let Some(ids) = ids {
+			let loaded = ids
+				.iter()
+				.filter(|id| doc.get(id).is_some_and(is_prompt))
+				.count();
+			stops.extend(prompts.by_ref().take(loaded));
+		} else if let Some(topics) = &meta.topics {
+			stops.extend(topics.iter().map(|t| Stop::Unloaded(t)));
+		} else {
+			stops.push(Stop::Unknown);
+		}
+	}
+	stops.extend(prompts);
+	stops
+}
+
+/// Whether each prompt of `stops` has a tick on the scrollbar, and the topic
+/// it goes with. Without topics every one has a tick. With them, it is the
+/// first one loaded of each run of one topic, where a prompt in no topic goes
+/// with the topic before it, also one begun in a chunk not loaded; those
+/// before the first topic share a tick, and so do those after the last one
+/// (a chat's newest prompts, not grouped yet). Past a chunk of unknown topics
+/// a run starts anew: a tick too many rather than a topic without one.
+pub(super) fn ticks<'a>(stops: &[Stop<'a>]) -> Vec<(bool, Option<&'a str>)> {
+	let last = stops.iter().rposition(|s| s.topic().is_some());
+	let mut run = None;
+	let mut starts = true;
+	let mut ticks = Vec::with_capacity(stops.len());
+	for (i, stop) in stops.iter().enumerate() {
+		let topic = stop.topic();
+		if matches!(stop, Stop::Unknown) {
+			run = None;
+			starts = true;
+		} else if topic.is_some() {
+			starts |= run != topic;
+			run = topic;
+		} else if last.is_none_or(|last| i > last) {
+			starts |= last.is_none() || run.is_some();
+			run = None;
+		}
+		if matches!(stop, Stop::Prompt(_)) {
+			ticks.push((starts, run));
+			starts = false;
+		}
+	}
+	ticks
+}
+
+/// A prompt's text for its scroll mark: its first Markdown's
+/// ([`part::one_line`]); empty when it has none (only images).
 fn prompt_label(doc: &Document, node: &Node) -> String {
 	fn first_md<'a>(doc: &'a Document, node: &'a Node) -> Option<&'a Node> {
 		if node.kind() == Kind::Md {
@@ -806,26 +913,7 @@ fn prompt_label(doc: &Document, node: &Node) -> String {
 		}
 		doc.children(node).find_map(|kid| first_md(doc, kid))
 	}
-	let text = first_md(doc, node).map_or_default(Node::text);
-	let mut label = String::new();
-	let mut chars = 0;
-	for word in text.split_whitespace() {
-		let len = word.chars().count();
-		if chars + len >= LABEL_CHARS {
-			if chars == 0 {
-				label.extend(word.chars().take(LABEL_CHARS - 1));
-			}
-			label.push('…');
-			break;
-		}
-		if chars > 0 {
-			label.push(' ');
-			chars += 1;
-		}
-		label.push_str(word);
-		chars += len;
-	}
-	label
+	part::one_line(first_md(doc, node).map_or_default(Node::text))
 }
 
 /// `el`'s `(top, height)` in `main`'s px where layout puts it: a layout

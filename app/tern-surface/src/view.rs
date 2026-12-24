@@ -199,8 +199,6 @@ pub const TAB_WIDTH: u8 = 3;
 const ESTIMATE_LINES: f32 = 3.0;
 /// Fewest columns a content estimate wraps text at.
 const ESTIMATE_COLS: usize = 20;
-/// Most characters of a prompt's text a scroll mark's label keeps.
-const LABEL_CHARS: usize = 140;
 
 /// Numbers the views' scope tokens ([`State::scope`]), process-wide.
 static SCOPES: AtomicU64 = AtomicU64::new(0);
@@ -2625,11 +2623,11 @@ impl Blocks {
 
 /// A prompt as [`View::marks`] last reported it.
 struct Prompt {
-	/// Its block's id.
-	id:      Arc<str>,
-	/// The block's `subtree` stamp its label was read at.
+	/// The block's `subtree` stamp its label and topic were read at.
 	subtree: EpochId,
-	/// What was reported.
+	/// The topic it names itself; its mark's may be the one before it.
+	topic:   Option<String>,
+	/// What was reported, under its block's id.
 	mark:    Mark,
 }
 

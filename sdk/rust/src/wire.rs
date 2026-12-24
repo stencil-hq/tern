@@ -316,6 +316,8 @@ pub mod feature {
 	pub const WINDOW: &str = "window";
 	/// Terminal: phone pickers honor `tap: "select"`.
 	pub const PICKER_TAP: &str = "picker-tap";
+	/// Terminal: a chat's prompts take a `topic`, marked on the scrollbar.
+	pub const TOPICS: &str = "topics";
 	/// Terminal: `o` takes `inline:true` on a `screen` surface to draw it in
 	/// place of the live inline surface, kept unseen until it closes.
 	pub const INLINE: &str = "inline";
