@@ -56,7 +56,7 @@ use crate::{
 	session::{
 		DEFAULT_SPACE, Park,
 		attach::{SavedPane, SavedSpace, SavedTab, Structure},
-		file::{SavedFile, opening_mode},
+		file::{SavedFile, line_mode, opening_mode},
 		notebook::NotebookBlock,
 		pip::{
 			BOARD_SIZE, BROWSER_SIZE, CANVAS_SIZE, DISASM_SIZE, FILE_SIZE, NOTEBOOK_SIZE, PROCS_SIZE,
@@ -1816,25 +1816,26 @@ impl Script {
 				TargetKind::File => {},
 			}
 			let goto = target.goto();
+			let kind = stencil_code::Kind::guess(path);
+			let line = target.line.map(stencil_code::LineRange::from);
 			let reuse = matches!(place, P::Default | P::Preview)
 				.then(|| self.structure.showing(&target.path))
 				.flatten();
 			if let Some(id) = reuse {
 				if let Some(file) = self.structure.file_mut(id) {
 					file.goto = goto;
-					if goto.is_some() && stencil_db::format::JSONL.names(path) {
-						file.mode = stencil_code::Mode::Source.name().to_owned();
+					if let (Some(line), Some(mode)) = (line, stencil_code::Mode::parse(&file.mode)) {
+						line_mode(kind, path, mode, line)
+							.name()
+							.clone_into(&mut file.mode);
 					}
 				}
 				blocks.push(id);
 				continue;
 			}
-			let kind = stencil_code::Kind::guess(path);
 			let saved = SavedFile {
 				path: target.path.clone(),
-				mode: opening_mode(kind, path, rendered, goto.is_some())
-					.name()
-					.to_owned(),
+				mode: opening_mode(kind, path, rendered, line).name().to_owned(),
 				line: 0,
 				col: 0,
 				sel: None,

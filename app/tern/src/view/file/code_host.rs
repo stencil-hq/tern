@@ -164,7 +164,7 @@ pub(in crate::view) fn open(app: &mut Tern, id: u64, target: &OpenTarget, mods: 
 	match target {
 		OpenTarget::Path { path, line, col, .. } if path.is_empty() => {
 			if let Some(line) = line {
-				goto(app, id, line.saturating_sub(1), col.unwrap_or(1).saturating_sub(1));
+				goto(app, id, *line, *col);
 			}
 		},
 		OpenTarget::Path { path, line, col, fragment } => {

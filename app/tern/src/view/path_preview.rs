@@ -27,8 +27,9 @@
 
 use std::path::Path;
 
+use stencil_code::LineRange;
 use stencil_highlight::Grammar;
-use stencil_i18n::tr;
+use stencil_i18n::{Arg, tr};
 use stencil_kit::{
 	AttachedPopover, Popover,
 	motion::{Pin, fling::SpringParams, reveal_spring},
@@ -130,8 +131,8 @@ enum Target {
 		file:    FileRef,
 		/// As written.
 		written: String,
-		/// Line (1-based).
-		line:    Option<u32>,
+		/// Line or lines (1-based).
+		line:    Option<LineRange>,
 		/// Column (1-based).
 		col:     Option<u32>,
 		/// It names a directory.
@@ -490,8 +491,10 @@ fn acts(app: &Tern, target: &Target) -> Vec<(String, Icon, bool, Act)> {
 	match target {
 		Target::Path { line, col, dir, .. } => {
 			let open = match (line, col) {
-				(Some(l), Some(c)) => tr!("phone.path_preview.open_at_column", line = *l, column = *c),
-				(Some(l), None) => tr!("phone.path_preview.open_at_line", line = *l),
+				(Some(l), Some(c)) => {
+					tr!("phone.path_preview.open_at_column", line = l.first, column = *c)
+				},
+				(Some(l), None) => tr!("phone.path_preview.open_at_line", line = Arg::display(l)),
 				_ => tr!("phone.path_preview.open").into_owned(),
 			};
 			let icon = if *dir { Icon::Folder } else { Icon::File };
@@ -573,7 +576,7 @@ fn load(app: &mut Tern) {
 	else {
 		return;
 	};
-	let (file, line) = (file.clone(), line.unwrap_or(1));
+	let (file, line) = (file.clone(), line.map_or(1, |lines| lines.first));
 	if let Some((text, _)) = file::open_text(app, &file) {
 		let mut picker = Picker::new(line);
 		for i in 0..text.len_lines() {
@@ -635,7 +638,7 @@ pub(super) fn poll(app: &mut Tern) {
 		return;
 	}
 	let (n, line) = match &pop.target {
-		Target::Path { line, .. } => (pop.n, line.unwrap_or(1)),
+		Target::Path { line, .. } => (pop.n, line.map_or(1, |lines| lines.first)),
 		Target::Url { .. } => return,
 	};
 	// Earlier previews' fetches land here too: only this one's shows.
@@ -648,7 +651,7 @@ pub(super) fn poll(app: &mut Tern) {
 	}
 }
 
-/// Fills the card's code area with `lines`, the linked line tinted and
+/// Fills the card's code area with `lines`, the linked ones tinted and
 /// the text highlighted for the file's language; without lines the card
 /// keeps its header alone.
 fn show(app: &mut Tern, lines: Option<Lines>) {
@@ -672,7 +675,7 @@ fn show(app: &mut Tern, lines: Option<Lines>) {
 	ui!(patch ui, code =>
 		<div class="tpp-code">
 			for (no, (slot, text)) in (lines.first..).zip(fill.iter_mut()), key = no {
-				<div class="tpp-ln" class:on={*line == Some(no)}>
+				<div class="tpp-ln" class:on={line.is_some_and(|linked| linked.contains(no))}>
 					<span class="tpp-no">{no.to_string()}</span>
 					<span ref={slot} class="tpp-tx">{text.as_str()}</span>
 				</div>

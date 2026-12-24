@@ -1276,6 +1276,15 @@
 			border-radius: 4px;
 			&.on {
 				background: var(--fill-2);
+				/* a run of them is one tint */
+				& + .on {
+					border-top-left-radius: 0;
+					border-top-right-radius: 0;
+				}
+				&:has(+ .on) {
+					border-bottom-left-radius: 0;
+					border-bottom-right-radius: 0;
+				}
 			}
 			> .no {
 				flex: none;

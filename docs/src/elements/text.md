@@ -207,7 +207,7 @@ plain click opens it too, unless ⇧ is held or the click ended a text selection
 | --- | --- |
 | A URL with a scheme (`https://…`, `mailto:…`) | Through the window's link handling, `tern.route.link` first (see [Routing](../guides/routing.md)) |
 | `file://…` | The file, in a file block, through Tern's system integration |
-| No scheme: a path (`./README.md`, `docs/a.md:12`, `../b.md#L3`, `src/a.rs:10-20`, `src/a.rs#L10-L20`, `~/x`, `C:\x`) | `%XX`-decoded; a relative one resolves against the pane's working directory (inside an `md` node with a `cwd`, against that folder), on the pane's host; it opens in a file block like a `file://` link, at the line (a range at its first line). A path that does not exist on this machine shows a toast naming the resolved path |
+| No scheme: a path (`./README.md`, `docs/a.md:12`, `../b.md#L3`, `src/a.rs:10-20`, `src/a.rs#L10-L20`, `~/x`, `C:\x`) | `%XX`-decoded; a relative one resolves against the pane's working directory (inside an `md` node with a `cwd`, against that folder), on the pane's host; it opens in a file block like a `file://` link, at the line (a range with its lines selected). A path that does not exist on this machine shows a toast naming the resolved path |
 
 `tern.ui.path(p, cwd)` builds a `path` span linked to the absolute `file://` URL.
 

@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use stencil_code::{Kind, Mode};
+use stencil_code::{Kind, LineRange, Mode};
 use stencil_encoding::hex;
 use stencil_filetype::{Class, FileType};
 
@@ -245,8 +245,8 @@ pub enum Where {
 pub struct Open {
 	/// The file.
 	pub file: FileRef,
-	/// The line to show (1-based).
-	pub line: Option<u32>,
+	/// The line to show (1-based), or the lines to select.
+	pub line: Option<LineRange>,
 	/// The column on that line (1-based, in characters).
 	pub col:  Option<u32>,
 	/// Which block shows it.
@@ -308,8 +308,9 @@ pub struct FileBlock {
 	/// recorded where its view stood. Without one, a new look at the file
 	/// starts at its first git change ([`Start`]).
 	pub saved_view: bool,
-	/// A caret target the view applies once (line and column, 0-based).
-	pub goto:       Option<(u32, u32)>,
+	/// A caret target the view applies once: the line, or the lines to
+	/// select, and the column (1-based).
+	pub goto:       Option<(LineRange, Option<u32>)>,
 	/// A 3D scene's viewpoint, by name, the view binds once (an `Anchor`
 	/// to `world.wrl#Entry` opened the file).
 	pub viewpoint:  Option<String>,
@@ -332,9 +333,9 @@ pub struct FileBlock {
 /// ([`FileBlock::start`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
-	/// On a caret target (an opened `FILE:LINE:COL`, a link): line and
-	/// column, 0-based.
-	Goto(u32, u32),
+	/// On a caret target (an opened `FILE:LINE:COL`, a link): line or lines,
+	/// and column, 1-based.
+	Goto(LineRange, Option<u32>),
 	/// Where it stood ([`FileBlock::view`]).
 	Saved,
 	/// On the file's first change against git once the diff lands (scrolled
@@ -386,6 +387,14 @@ pub struct SavedFile {
 	/// publish one.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub goto:    Option<(u32, u32)>,
+}
+
+impl SavedFile {
+	/// Its caret target as [`FileBlock::goto`] keeps one.
+	fn target(&self) -> Option<(LineRange, Option<u32>)> {
+		let (line, col) = self.goto?;
+		Some((line.saturating_add(1).into(), Some(col.saturating_add(1))))
+	}
 }
 
 impl FileBlock {
@@ -461,9 +470,7 @@ impl FileBlock {
 	pub fn follow(&mut self, host: HostId, saved: &SavedFile) {
 		let file = FileRef { host, path: PathBuf::from(&saved.path) };
 		if file == self.file {
-			if saved.goto.is_some() {
-				self.goto = saved.goto;
-			}
+			self.goto = saved.target().or(self.goto);
 			if let Some(mode) = Mode::parse(&saved.mode).filter(|&m| self.allows(m)) {
 				self.mode = mode;
 			}
@@ -480,9 +487,7 @@ impl FileBlock {
 	/// Takes a saved block's mode, view, preview state, note title and
 	/// caret target.
 	fn apply(&mut self, saved: &SavedFile) {
-		if saved.goto.is_some() {
-			self.goto = saved.goto;
-		}
+		self.goto = saved.target().or(self.goto);
 		if self.is_note() && saved.title.is_some() {
 			self.title.clone_from(&saved.title);
 		}
@@ -512,12 +517,10 @@ impl FileBlock {
 		}
 	}
 
-	/// A line link into JSON Lines addresses the source, not a record row.
-	fn target_line(&mut self, position: (u32, u32)) {
-		self.goto = Some(position);
-		if self.kind == Kind::Data && stencil_db::format::JSONL.names(&self.file.path) {
-			self.mode = Mode::Source;
-		}
+	/// Shows `line`, a link's, at `col` in the mode that can ([`line_mode`]).
+	fn target_line(&mut self, line: LineRange, col: Option<u32>) {
+		self.goto = Some((line, col));
+		self.mode = line_mode(self.kind, &self.file.path, self.mode, line);
 	}
 
 	/// Whether the block's kind can be shown in `mode`.
@@ -792,16 +795,44 @@ fn kind_of(file: &FileRef, rendered: bool) -> (Kind, Mode) {
 		return (Kind::Markdown, Kind::Markdown.default_mode(true));
 	}
 	let kind = Kind::guess(&file.path);
-	(kind, opening_mode(kind, &file.path, rendered, false))
+	(kind, opening_mode(kind, &file.path, rendered, None))
 }
 
 /// The default presentation of a file block opened by a window or the
-/// daemon. JSON Lines opens as records, unless a link addresses its source.
-pub(crate) fn opening_mode(kind: Kind, path: &Path, rendered: bool, at_line: bool) -> Mode {
-	if kind == Kind::Data && !at_line && stencil_db::format::JSONL.names(path) {
+/// daemon, at `line` when a link names one ([`line_mode`]). JSON Lines opens
+/// as records.
+pub(crate) fn opening_mode(
+	kind: Kind,
+	path: &Path,
+	rendered: bool,
+	line: Option<LineRange>,
+) -> Mode {
+	let mode = if kind == Kind::Data && stencil_db::format::JSONL.names(path) {
 		Mode::Outline
 	} else {
 		kind.default_mode(rendered)
+	};
+	line.map_or(mode, |line| line_mode(kind, path, mode, line))
+}
+
+/// The mode a link to `line` shows a `kind` file at `path` in, from `mode`.
+///
+/// That is `mode` itself, or the source when `mode` has nothing to show for
+/// the link: a picture, a diagram, bytes and rendered markup have no lines, a
+/// structured view reveals one entry but selects no range, and a line of JSON
+/// Lines is its source, not a record row.
+pub(crate) fn line_mode(kind: Kind, path: &Path, mode: Mode, line: LineRange) -> Mode {
+	let shown = match mode {
+		Mode::Image | Mode::Diagram | Mode::Hex => false,
+		Mode::Rendered => kind != Kind::Markup,
+		Mode::Outline => line.is_single() && !stencil_db::format::JSONL.names(path),
+		Mode::Form | Mode::Packages | Mode::Rules => line.is_single(),
+		_ => true,
+	};
+	if shown || !kind.modes(true).contains(&Mode::Source) {
+		mode
+	} else {
+		Mode::Source
 	}
 }
 
@@ -839,9 +870,6 @@ impl Session {
 			self.switch_host(file.host);
 		}
 		let rendered = self.settings.files.markdown_rendered;
-		let goto = open
-			.line
-			.map(|l| (l.saturating_sub(1), open.col.unwrap_or(1).saturating_sub(1)));
 		let glimpse = self.glimpse().map(|g| g.pane);
 		// Opening the file the glimpse shows somewhere lasting keeps the
 		// glimpse there instead of opening it twice.
@@ -850,9 +878,9 @@ impl Session {
 			&& self.keep_glimpse(open.how).is_some()
 		{
 			if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut)
-				&& let Some(position) = goto
+				&& let Some(line) = open.line
 			{
-				block.target_line(position);
+				block.target_line(line, open.col);
 			}
 			return Some(Opened { id, fresh: false });
 		}
@@ -976,9 +1004,9 @@ impl Session {
 			},
 		};
 		if let Some(block) = self.pane_mut(opened.id).and_then(Pane::file_mut)
-			&& let Some(position) = goto
+			&& let Some(line) = open.line
 		{
-			block.target_line(position);
+			block.target_line(line, open.col);
 		}
 		tracing::debug!(id = opened.id, host = file.host, fresh = opened.fresh, "file block opened");
 		self.note_file_focus();
@@ -1109,7 +1137,8 @@ impl Session {
 		{
 			block.kind = kind;
 			if kind == Kind::Hex || !kind.modes(rendered).contains(&block.mode) {
-				block.mode = opening_mode(kind, &block.file.path, rendered, block.goto.is_some());
+				let line = block.goto.map(|(line, _)| line);
+				block.mode = opening_mode(kind, &block.file.path, rendered, line);
 			}
 			self.touch();
 		}
@@ -1649,10 +1678,10 @@ mod tests {
 		let mode = |s: &Session, id| s.pane(id).unwrap().file().unwrap().mode;
 		assert_eq!(mode(&s, id), Mode::Outline);
 		let mut link = Open::new(file, Where::Default);
-		link.line = Some(3);
+		link.line = Some(3.into());
 		assert_eq!(s.open_file(&link).unwrap().id, id);
 		assert_eq!(mode(&s, id), Mode::Source);
-		assert_eq!(s.pane(id).unwrap().file().unwrap().goto, Some((2, 0)));
+		assert_eq!(s.pane(id).unwrap().file().unwrap().goto, Some((3.into(), None)));
 		assert_eq!(open(&mut s, "/tmp/events.NDJSON", Where::Default).id, id);
 		assert_eq!(mode(&s, id), Mode::Source, "revealing a file keeps its mode");
 		let table = s.swap_to_table(id).unwrap();
@@ -1825,6 +1854,36 @@ mod tests {
 	}
 
 	#[test]
+	fn a_link_to_lines_opens_the_source_where_the_view_cannot_show_them() {
+		let mut s = session();
+		let mut mode = |name: &str, line: LineRange| {
+			let file = FileRef::local(format!("/tmp/{name}"));
+			let open = Open { line: Some(line), ..Open::new(file, Where::Tab) };
+			let id = s.open_file(&open).expect("attached").id;
+			s.pane(id).and_then(Pane::file).expect("block").mode
+		};
+		let (line, range) = (LineRange::from(4), LineRange::new(4, 9));
+		// No lines in a picture, a diagram or rendered markup.
+		for name in ["logo.svg", "flow.mmd", "guide.rst"] {
+			assert_eq!(mode(name, line), Mode::Source, "{name}");
+		}
+		// A structured view reveals the entry on a line, and selects no range.
+		for (name, structured) in [
+			("Cargo.toml", Mode::Form),
+			("Cargo.lock", Mode::Packages),
+			("justfile", Mode::Form),
+			(".gitignore", Mode::Rules),
+		] {
+			assert_eq!(mode(name, line), structured, "{name}");
+			assert_eq!(mode(name, range), Mode::Source, "{name}");
+		}
+		// These show lines as they open, and a photo has none to show.
+		assert_eq!(mode("notes.md", range), Mode::Rendered);
+		assert_eq!(mode("main.rs", range), Mode::Text);
+		assert_eq!(mode("photo.png", range), Mode::Image);
+	}
+
+	#[test]
 	fn a_view_starts_at_a_line_then_its_saved_place_then_the_first_change() {
 		let mut s = session();
 		// A new look at a file: its first change (the top without one).
@@ -1833,13 +1892,13 @@ mod tests {
 		assert_eq!(start(&s, id), Some(Start::FirstChange));
 		// An explicit line wins over everything.
 		let line = Open {
-			line: Some(12),
+			line: Some(12.into()),
 			col: Some(3),
 			..Open::new(FileRef::local("/tmp/start-b.rs"), Where::Beside)
 		};
 		let lined = s.open_file(&line).expect("attached").id;
 		assert_ne!(lined, id);
-		assert_eq!(start(&s, lined), Some(Start::Goto(11, 2)));
+		assert_eq!(start(&s, lined), Some(Start::Goto(12.into(), Some(3))));
 		// Once its view stood somewhere, that is where it goes back to; a
 		// line target still wins.
 		s.set_file_view(id, ViewState { line: 40, ..ViewState::default() });
@@ -1847,8 +1906,8 @@ mod tests {
 		let block = s.pane(id).and_then(Pane::file).expect("block").clone();
 		let mut restored = FileBlock::restore(hosts::LOCAL, &block.saved());
 		assert_eq!(restored.start(), Start::Saved);
-		restored.goto = Some((7, 0));
-		assert_eq!(restored.start(), Start::Goto(7, 0));
+		restored.goto = Some((8.into(), None));
+		assert_eq!(restored.start(), Start::Goto(8.into(), None));
 		// The same block shown another file (the glimpse following the tree)
 		// is a new look.
 		let glimpse = open(&mut s, "/tmp/start-c.rs", Where::Glimpse).id;

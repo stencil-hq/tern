@@ -39,7 +39,7 @@ use std::{
 	},
 };
 
-use stencil_code::{Document, FileMeta, Kind, MenuContext, Mode, OpenTarget};
+use stencil_code::{Document, FileMeta, Kind, LineRange, MenuContext, Mode, OpenTarget};
 use stencil_editor::{
 	Bar, Crumb, Failure, FailureKind, FileAction, FileHandle, FileView, Load, SaveFailed,
 	SaveRequest, Status,
@@ -815,7 +815,7 @@ impl FirstChange {
 		let Some(line) = view.first_change(ui, doc) else {
 			return false;
 		};
-		view.goto(ui, doc, line, 0);
+		view.goto(ui, doc, (line + 1).into(), None);
 		true
 	}
 }

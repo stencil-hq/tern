@@ -57,7 +57,7 @@ pub fn seeded_note(app: &mut Tern, text: String) -> Result<u64, String> {
 	// The caret starts on the text's first line whether the view was made
 	// before the seed went in (which would carry the caret past it) or after.
 	if let Some(block) = app.session.pane_mut(id).and_then(Pane::file_mut) {
-		block.goto = Some((0, 0));
+		block.goto = Some((1.into(), None));
 	}
 	app.render();
 	Ok(id)

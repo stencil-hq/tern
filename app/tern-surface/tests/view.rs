@@ -5318,6 +5318,8 @@ fn a_running_reads_path_opens_the_file_without_its_question() {
 		("work/shot.png?q=Describe a/b, at 10:30", "work/shot.png"),
 		("data.json?q=.a[0]#L3", "data.json"),
 		("src/a.rs:3-9?q=why", "src/a.rs#L3-L9"),
+		("src/a.rs:5-16,90", "src/a.rs#L5-L16"),
+		("src/a.rs:19,59", "src/a.rs#L19"),
 	] {
 		assert_eq!(running("read", target), (target.to_owned(), file.to_owned()));
 	}
@@ -16095,7 +16097,9 @@ fn a_link_to_a_file_previews_its_lines_around_the_linked_one() {
 	let mut pane = Pane::new();
 	pane.main(&[
 		json!({"id": "far", "k": "text", "p": {"text": "elsewhere"}}),
-		json!({"id": "a", "k": "md", "p": {"text": "See [the parser](src/parse.rs#L20)."}}),
+		json!({"id": "a", "k": "md", "p": {
+			"text": "See [the parser](src/parse.rs#L20) and [its tests](src/parse.rs#L30-L32).",
+		}}),
 	]);
 	for (id, _) in stats(&mut pane) {
 		pane.view.file_stat(id, tern_surface::FileKind::File);
@@ -16136,14 +16140,25 @@ fn a_link_to_a_file_previews_its_lines_around_the_linked_one() {
 		.map(|&l| ui.text_content(ui.children(l)[0]))
 		.collect();
 	assert_eq!(numbers.first().map(String::as_str), Some("17"), "from a few lines before");
-	let on: Vec<String> = lines
-		.iter()
-		.filter(|&&l| ui.has_class(l, "on"))
-		.map(|&l| ui.text_content(l))
-		.collect();
-	assert_eq!(on, ["20fn f20() {}"], "the linked line marked");
+	let on = |pane: &Pane| -> Vec<String> {
+		let ui = &pane.app.ui;
+		with_class(pane, "sf-peek-ln")
+			.into_iter()
+			.filter(|&l| ui.has_class(l, "on"))
+			.map(|l| ui.text_content(l))
+			.collect()
+	};
+	assert_eq!(on(&pane), ["20fn f20() {}"], "the linked line marked");
 	let head = with_class(&pane, "sf-peek-head");
 	assert_eq!(pane.app.ui.text_content(head[0]), "src/parse.rs:20");
+
+	// A link to a range marks its lines.
+	let range = link_text(&pane, "its tests");
+	point_at_el(&mut pane, range);
+	wait(&mut pane, 400.0);
+	assert_eq!(on(&pane), ["30fn f30() {}", "31fn f31() {}", "32fn f32() {}"]);
+	let head = with_class(&pane, "sf-peek-head");
+	assert_eq!(pane.app.ui.text_content(head[0]), "src/parse.rs:30-32");
 
 	// Back on it later: the text read stays, nothing is asked again.
 	point_at(&mut pane, "far");

@@ -503,7 +503,7 @@ pub(super) fn follow_kinds(app: &mut Tern) {
 			continue;
 		}
 		let rendered = session.settings.files.markdown_rendered;
-		let opening = |k| crate::session::file::opening_mode(k, &block.file.path, rendered, false);
+		let opening = |k| crate::session::file::opening_mode(k, &block.file.path, rendered, None);
 		let default = (choice.is_none()
 			&& !block.saved_view
 			&& block.goto.is_none()
