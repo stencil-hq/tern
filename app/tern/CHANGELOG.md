@@ -57,6 +57,7 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Reopen closed tab could bring back agent chats that accepted typing but never sent prompts or showed slash-command completion
+- Closing Context Window in an empty omp chat could flash a purple-blue patch under the composer
 - Long permission choices in agent chats could push the button Enter selects off screen
 - An approval that an Antigravity subagent had stopped waiting for stayed open, so the chat kept asking for you and Allow did nothing
 - Editing an earlier prompt in an Antigravity chat (agy 1.6.0 or later) made it forget the files it had read and commands it had run
