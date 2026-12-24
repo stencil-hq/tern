@@ -2244,7 +2244,7 @@ cx.git:annotate("@focused", {
 		{path = "src/main.rs", id = "check", side = "new", from = 40, to = 42,
 		 title = "Empty input", text = "Check that this handles empty input.", tone = "warning"},
 	},
-	files = {["src/main.rs"] = {badge = "1"}},
+	files = {["src/main.rs"] = {badge = "1", tone = "warning"}},
 })
 ```
 
@@ -2261,10 +2261,17 @@ plugin unloads. Whole-file and rendered Markdown views show no notes.
   does: 1-based and inclusive. The note shows under line `to`; `from` is
   optional and cannot be after it. Optional `title` is plain single-line text
   up to 200 bytes, with no control characters. `text` must not be blank and is
-  at most 2048 bytes; `tone` is `"info"` (the default), `"warning"` or
-  `"error"`. A note on a folded line appears when that line is revealed.
-- `files` maps up to 512 paths to `{badge = "…"}`. Badges are one to eight
-  characters with no control characters or line breaks.
+  at most 2048 bytes. A note on a folded line appears when that line is revealed.
+- To follow edits, pass `quote`, the original text of line `to` including
+  indentation, without a line ending (up to 4096 bytes). As for review
+  comments, if that line changes the whole range moves to the nearest exact
+  match on the same side within 2000 lines, preferring the later line on a
+  tie. If no match is found the note says **Outdated**. Without `quote` the
+  note stays at the given line number.
+- `files` maps up to 512 paths to `{badge = "…", tone = "…"}`. Badges are
+  one to eight characters with no control characters or line breaks.
+- Both notes and badges take an optional `tone`: `"info"` (the default),
+  `"warning"`, `"error"` or `"success"`.
 - Use the literal repository-relative path shown in the file list (the new path
   for a rename), at most 4096 bytes, with `/` between components.
 

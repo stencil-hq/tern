@@ -1359,6 +1359,9 @@
 			&.bad > .ico {
 				color: var(--bad-ink);
 			}
+			&.ok > .ico {
+				color: var(--ok-ink);
+			}
 			&.cont {
 				padding-left: calc(32px * var(--tn-zoom, 1));
 			}

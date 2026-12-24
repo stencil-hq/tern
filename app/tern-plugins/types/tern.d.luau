@@ -1471,6 +1471,8 @@ export type GitReview = {
 }
 --- Repository input: descriptor from repo(), path, local pane id, or session:resolve-style spec.
 export type GitTarget = GitRepo | string | number
+--- The note glyph or file badge color; defaults to "info".
+export type GitAnnotationTone = "info" | "warning" | "error" | "success"
 --- Inline note under line `to` of a displayed diff, 1-based; `from` starts an inclusive range, as in GitReviewLines.
 --- Use the new path for a rename.
 export type GitNoteSpec = {
@@ -1479,9 +1481,11 @@ export type GitNoteSpec = {
 	side: "old" | "new",
 	from: number?,
 	to: number,
+	--- Original text of line `to`. Follow its nearest match or show the note as outdated.
+	quote: string?,
 	title: string?,
 	text: string,
-	tone: ("info" | "warning" | "error")?,
+	tone: GitAnnotationTone?,
 }
 --- Match a selected changes source, a GitReviewSource or a looser one; use full commit ids and exact ref names.
 export type GitAnnotationSource =
@@ -1496,7 +1500,7 @@ export type GitAnnotationSet = {
 	repo: string?,
 	source: (GitAnnotationSource | GitReviewSource)?,
 	notes: { GitNoteSpec }?,
-	files: { [string]: { badge: string } }?,
+	files: { [string]: { badge: string, tone: GitAnnotationTone? } }?,
 }
 --- Desktop window only: git block reads and mutations; await in Carly, :next(fn) in plugins.
 declare extern type GitCx with
