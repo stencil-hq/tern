@@ -90,7 +90,7 @@ impl View {
 						if kind == EventKind::PointerDown {
 							kinds::web::pressed(&mut st, doc, &rc, ev.target);
 						}
-						acts::outside(&mut st, doc, ev, in_layer);
+						acts::outside(&mut st, doc, kind, ev.target, ev.mods);
 					}
 				});
 			}

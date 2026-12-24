@@ -458,23 +458,32 @@ pub(super) fn common_actions(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 /// A composer press stays inside the content it writes to, but a click there
 /// leaves an independent text field.
 ///
-/// In the layer (`layer`), only a press in a modal overlay, on its backdrop
-/// or in its card, sends any: the `outside` actions of that overlay's own
-/// nodes it lands outside of (the modal blocks everything else). An
-/// overlay's inside is its card, so a backdrop press reaches the overlay's
-/// own `outside`.
-pub(super) fn outside(st: &mut State, ui: &mut stencil_ui::Document, ev: &Event, layer: bool) {
+/// In the layer, only a press in a modal overlay, on its backdrop or in its
+/// card, sends any: the `outside` actions of that overlay's own nodes it
+/// lands outside of (the modal blocks everything else). An overlay's inside
+/// is its card, so a backdrop press reaches the overlay's own `outside`.
+///
+/// `kind` is the press or click on `target`. A gesture that stands for a
+/// click elsewhere names that click's target
+/// ([`crate::kinds::ask_swipe`]).
+pub fn outside(
+	st: &mut State,
+	ui: &mut stencil_ui::Document,
+	kind: EventKind,
+	target: NodeId,
+	mods: Modifiers,
+) {
 	let mut listeners = st
 		.pointer
 		.outside
 		.iter()
-		.filter(|(_, (k, _))| *k == ev.kind)
+		.filter(|(_, (k, _))| *k == kind)
 		.peekable();
 	if listeners.peek().is_none() {
 		return;
 	}
-	let path: Vec<NodeId> = ui.inclusive_ancestors(ev.target).collect();
-	if ev.kind == EventKind::PointerDown
+	let path: Vec<NodeId> = ui.inclusive_ancestors(target).collect();
+	if kind == EventKind::PointerDown
 		&& st
 			.composer
 			.ids
@@ -487,7 +496,7 @@ pub(super) fn outside(st: &mut State, ui: &mut stencil_ui::Document, ev: &Event,
 		return;
 	}
 	// The innermost modal overlay the press is in.
-	let modal = layer.then(|| {
+	let modal = path.contains(&st.regions[2]).then(|| {
 		st.nodes
 			.of_kind(Kind::Overlay)
 			.filter(|m| ui.has_class(m.el, "modal"))
@@ -511,15 +520,15 @@ pub(super) fn outside(st: &mut State, ui: &mut stencil_ui::Document, ev: &Event,
 		};
 		if outside {
 			st.pointer.acts.push(Act {
-				id:   id.clone(),
+				id: id.clone(),
 				item: None,
 				what: Do::Action(act.clone()),
-				mods: ev.mods,
+				mods,
 			});
 		}
 	}
 	if st.pointer.acts.len() != before {
-		if ev.kind == EventKind::Click {
+		if kind == EventKind::Click {
 			commit_composition(st, ui);
 		}
 		st.dirty = true;

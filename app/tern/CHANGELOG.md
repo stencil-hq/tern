@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### iOS & Android
+
+- Swipe sideways on an omp question to go to the next or previous one; a swipe never answers or submits
+
 ## 1.0.4
 
 ### Added

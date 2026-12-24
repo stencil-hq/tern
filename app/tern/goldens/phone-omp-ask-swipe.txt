@@ -1,0 +1,12 @@
+# omp's questions on the smallest phone (320pt wide): the open question following a finger that
+# swipes to the next one, the tabs and buttons staying.
+size 320 568 3
+phone
+home-indicator 0
+ready
+surface-play "goldens/fixtures/omp-panel-ask-multi.jsonl" until 2
+wait 900
+touch down 1 200 380
+touch move 1 150 382 steps 4
+touch move 1 100 384 steps 4
+shot phone-omp-ask-swipe
