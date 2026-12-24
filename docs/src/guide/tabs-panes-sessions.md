@@ -103,7 +103,10 @@ the others.
 A block also drags by the grip on its top edge: onto another block to
 split, swap or float there, onto a tab, the New tab button or the pile of
 parked panes. Hold it over another tab for a moment and that tab opens
-under it, so you can drop it where you want it there.
+under it, so you can drop it where you want it there. Dropped on empty
+space in the tab bar or the sidebar, it gets a new tab: in the sidebar, in
+the session you drop it on. Cards drag out of the pile of parked panes the
+same way.
 
 Parked panes wait as a pile of cards on the window's bottom edge. **Parked
 panes** deals them out in columns by what they need from you: needs you,
