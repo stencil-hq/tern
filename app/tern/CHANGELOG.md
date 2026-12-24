@@ -89,7 +89,7 @@ versions (`src/changelog.rs`).
 
 #### macOS
 
-- Tern could stay frozen after the display slept and woke
+- The window or a browser block could stay frozen after the display slept and woke
 - Clicking the Tern icon could fail to open a window after starting Tern from the command line
 - Tern could crash soon after its first launch on M4 Macs running macOS 15.2
 - Browser blocks playing in a hidden window could use gigabytes of memory

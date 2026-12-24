@@ -98,31 +98,31 @@ define_class!(
 		#[unsafe(method(stencilWillSleep:))]
 		fn will_sleep(&self, _notification: &NSNotification) {
 			tracing::debug!("system will sleep");
-			broadcast(&Event::Power(PowerEvent::Suspend));
+			self.broadcast(&Event::Power(PowerEvent::Suspend));
 		}
 
 		#[unsafe(method(stencilDidWake:))]
 		fn did_wake(&self, _notification: &NSNotification) {
 			tracing::debug!("system did wake");
-			broadcast(&Event::Power(PowerEvent::Resume));
+			self.broadcast(&Event::Power(PowerEvent::Resume));
 		}
 
 		#[unsafe(method(stencilScreensDidWake:))]
 		fn screens_did_wake(&self, _notification: &NSNotification) {
 			tracing::debug!("displays did wake");
-			broadcast(&Event::Power(PowerEvent::DisplayWake));
+			self.broadcast(&Event::Power(PowerEvent::DisplayWake));
 		}
 
 		#[unsafe(method(stencilScreenLocked:))]
 		fn screen_locked(&self, _notification: &NSNotification) {
 			tracing::debug!("screen locked");
-			broadcast(&Event::Power(PowerEvent::Lock));
+			self.broadcast(&Event::Power(PowerEvent::Lock));
 		}
 
 		#[unsafe(method(stencilScreenUnlocked:))]
 		fn screen_unlocked(&self, _notification: &NSNotification) {
 			tracing::debug!("screen unlocked");
-			broadcast(&Event::Power(PowerEvent::Unlock));
+			self.broadcast(&Event::Power(PowerEvent::Unlock));
 		}
 
 		#[unsafe(method(stencilSystemColorsChanged:))]
@@ -130,14 +130,14 @@ define_class!(
 			let Some(color) = accent_color() else { return };
 			if ACCENT.replace(Some(color)) != Some(color) {
 				tracing::debug!("accent color changed");
-				broadcast(&Event::AccentColor(color));
+				self.broadcast(&Event::AccentColor(color));
 			}
 		}
 
 		#[unsafe(method(stencilScreensChanged:))]
 		fn screens_changed(&self, _notification: &NSNotification) {
 			tracing::debug!("display changed");
-			broadcast(&Event::DisplaysChanged);
+			self.broadcast(&Event::DisplaysChanged);
 		}
 
 		#[unsafe(method(stencilDidBecomeActive:))]
@@ -158,6 +158,18 @@ impl SystemObserver {
 		let this = Self::alloc(mtm).set_ivars(());
 		// SAFETY: `init` is NSObject's designated initializer.
 		unsafe { msg_send![super(this), init] }
+	}
+
+	/// Delivers `event` to every open window, refreshing the shared web
+	/// clock once rather than once per window.
+	fn broadcast(&self, event: &Event) {
+		#[cfg(feature = "webview")]
+		if rebuilds_display_clock(event) {
+			super::wpe::rebuild_display_link(self.mtm());
+		}
+		for view in window::open_views() {
+			view.dispatch(event.clone());
+		}
 	}
 }
 
@@ -242,11 +254,14 @@ pub fn install(mtm: MainThreadMarker) {
 	});
 }
 
-/// Delivers `event` to every open window.
-fn broadcast(event: &Event) {
-	for view in window::open_views() {
-		view.dispatch(event.clone());
-	}
+/// Wake, unlock and display changes can leave display links bound to a
+/// discarded display object, even if its display ID is unchanged.
+pub(super) fn rebuilds_display_clock(event: &Event) -> bool {
+	matches!(
+		event,
+		Event::Power(PowerEvent::Resume | PowerEvent::DisplayWake | PowerEvent::Unlock)
+			| Event::DisplaysChanged
+	)
 }
 
 /// Seconds since the last keyboard, mouse or trackpad input in the login
