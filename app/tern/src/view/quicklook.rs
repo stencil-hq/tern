@@ -45,7 +45,7 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use stencil_code::{CodeAction, Document, FileMeta, Kind, Mode, OpenTarget, work};
+use stencil_code::{CodeAction, Document, FileMeta, Kind, LineRange, Mode, OpenTarget, work};
 use stencil_editor::{
 	EditorAction, EditorPolicy, EditorSource, FileHandle, FileView, Load, Status,
 	human_size as human, markdown::Parsed,
@@ -66,6 +66,7 @@ use super::{
 	Tern,
 	file::{self, FileRef, Open, TEXT_BYTES, Where},
 };
+use crate::session::file::line_mode;
 
 /// The id the peek's file view and web page are hosted under (no block
 /// has it).
@@ -112,10 +113,22 @@ pub struct QuickLook {
 /// What a peek shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
-	/// A file, at a 1-based line and column.
-	File(FileRef, Option<u32>, Option<u32>),
+	/// A file, at a 1-based line (or lines) and column.
+	File(FileRef, Option<LineRange>, Option<u32>),
 	/// A web page.
 	Url(String),
+}
+
+impl Target {
+	/// The mode the peek shows it in once it is known to be `kind`: a
+	/// link's lines in one that has them ([`line_mode`]).
+	fn mode(&self, kind: Kind, rendered: bool) -> Mode {
+		let mode = kind.default_mode(rendered);
+		match self {
+			Self::File(file, Some(line), _) => line_mode(kind, &file.path, mode, *line),
+			_ => mode,
+		}
+	}
 }
 
 /// The open card.
@@ -156,9 +169,9 @@ struct Preview {
 	doc:    Rc<RefCell<Option<Document>>>,
 }
 
-/// The zero-based line and column to reveal once a force-click preview has a
+/// The line (or lines) and column to reveal once a force-click preview has a
 /// size.
-struct Reveal(u32, u32);
+struct Reveal(LineRange, Option<u32>);
 
 /// A Markdown text waiting for its tree ([`Preparse`]) to show rendered.
 struct Reading {
@@ -543,7 +556,8 @@ pub fn open(app: &mut Tern, owner: u64, target: &OpenTarget, at: Rect) -> bool {
 			}
 		},
 		Target::File(file, ..) => {
-			let preview = mount_view(app, card_body, kind);
+			let mode = target.mode(kind, app.session.settings.files.markdown_rendered);
+			let preview = mount_view(app, card_body, kind, mode);
 			if let Some(pop) = app.quicklook.pop.as_mut() {
 				pop.preview = Some(preview);
 			}
@@ -557,7 +571,7 @@ pub fn open(app: &mut Tern, owner: u64, target: &OpenTarget, at: Rect) -> bool {
 }
 
 /// Mounts the peek's file view, for a file of `kind`, into `body`.
-fn mount_view(app: &mut Tern, body: NodeId, kind: Kind) -> Preview {
+fn mount_view(app: &mut Tern, body: NodeId, kind: Kind, mode: Mode) -> Preview {
 	let rendered = app.session.settings.files.markdown_rendered;
 	let headless = app.session.ephemeral();
 	let waker = file::editor_host::waker(app);
@@ -570,14 +584,7 @@ fn mount_view(app: &mut Tern, body: NodeId, kind: Kind) -> Preview {
 		..EditorPolicy::default()
 	});
 	let doc = Rc::new(RefCell::new(None));
-	let handle = FileHandle::mount(
-		ui,
-		body,
-		kind,
-		kind.default_mode(rendered),
-		rendered,
-		Rc::clone(&doc) as EditorSource,
-	);
+	let handle = FileHandle::mount(ui, body, kind, mode, rendered, Rc::clone(&doc) as EditorSource);
 	handle.with_view(ui, |ui, view| view.set_headless(ui, headless));
 	ui.on_action::<EditorAction>(handle.root(), move |ui, event| {
 		let event = event.clone();
@@ -779,7 +786,7 @@ fn show_row(
 		preview
 	} else {
 		let body = child(&app.ui, root, "tn-ql-body");
-		mount_view(app, body, kind)
+		mount_view(app, body, kind, mode)
 	};
 	app.quicklook.pop = Some(Pop {
 		n,
@@ -1129,10 +1136,11 @@ fn set_kind(app: &mut Tern, kind: Kind) {
 	};
 	if pop.kind != kind {
 		pop.kind = kind;
+		let mode = pop.target.mode(kind, rendered);
 		if let Some(preview) = &pop.preview {
 			preview
 				.handle
-				.with_view(ui, |ui, view| view.set_kind(ui, kind, kind.default_mode(rendered)));
+				.with_view(ui, |ui, view| view.set_kind(ui, kind, mode));
 		}
 	}
 }
@@ -1227,8 +1235,7 @@ fn present_text(
 		}
 	});
 	if let Target::File(_, Some(line), col) = pop.target {
-		let target = Reveal(line.saturating_sub(1), col.unwrap_or(1).saturating_sub(1));
-		app.ui.set_state(preview.handle.root(), target);
+		app.ui.set_state(preview.handle.root(), Reveal(line, col));
 		reveal(&mut app.ui, preview.handle);
 	}
 }
@@ -1529,7 +1536,9 @@ pub fn state(app: &Tern) -> serde_json::Value {
 		return serde_json::Value::Null;
 	};
 	let (target, line) = match &pop.target {
-		Target::File(file, line, _) => (file.path.to_string_lossy().into_owned(), *line),
+		Target::File(file, line, _) => {
+			(file.path.to_string_lossy().into_owned(), line.map(|lines| lines.first))
+		},
 		Target::Url(url) => (url.clone(), None),
 	};
 	let text = pop

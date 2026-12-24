@@ -1997,7 +1997,7 @@ struct Launch {
 	/// `tern DIR`, or `tern FILE`'s directory.
 	target:  Option<PathBuf>,
 	/// `tern FILE[:LINE[:COL]]`: its directory, then the file in a tab.
-	file:    Option<(PathBuf, Option<u32>, Option<u32>)>,
+	file:    Option<(PathBuf, Option<stencil_code::LineRange>, Option<u32>)>,
 	/// `tern -e COMMAND…` ([`exec_argv`]): the launch's tab runs it.
 	command: Option<String>,
 }
@@ -2054,7 +2054,7 @@ impl Launch {
 /// Opens a launch's `tern FILE[:LINE[:COL]]` in a tab of its own.
 pub(super) fn open_file(
 	app: &mut Tern,
-	(path, line, col): (PathBuf, Option<u32>, Option<u32>),
+	(path, line, col): (PathBuf, Option<stencil_code::LineRange>, Option<u32>),
 ) -> Result<(), String> {
 	let path = dunce::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
 	let file = super::file::FileRef::local(path);
@@ -2655,7 +2655,7 @@ mod tests {
 		let launch = parse(&["project"]).expect("dir");
 		assert_eq!(launch.named_dir(), Some((project.clone(), true)), "a directory asks for a tab");
 		let launch = parse(&["project/notes.txt:3"]).expect("file");
-		assert_eq!(launch.file, Some((project.join("notes.txt"), Some(3), None)));
+		assert_eq!(launch.file, Some((project.join("notes.txt"), Some(3.into()), None)));
 		assert_eq!(launch.named_dir(), Some((project.clone(), false)), "the file has its own tab");
 		let launch = parse(&["--dir", "project"]).expect("--dir");
 		assert_eq!(launch.named_dir(), Some((project.clone(), false)));

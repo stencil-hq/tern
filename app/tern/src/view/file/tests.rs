@@ -255,7 +255,7 @@ fn a_local_page_from_the_files_pane_opens_in_a_browser_block() {
 	assert!(app.session.pane(page).and_then(Pane::file).is_none());
 	// A line asks for the source.
 	let mut source = Open::new(file, Where::Tab);
-	source.line = Some(1);
+	source.line = Some(1.into());
 	let source = open_from(&mut app, source, plugins::Origin::Files)
 		.block()
 		.expect("source");
@@ -352,7 +352,7 @@ fn windows_file_urls_keep_their_drive() {
 	assert_eq!(text(eza).as_deref(), Some(r"C:\Users\山田\メモ.txt"));
 	assert_eq!(text(r"file://host/C:\x").as_deref(), Some(r"C:\x"));
 	let at = file_url_text("file:///C:/a.rs#L3C9", true, |_| true);
-	assert_eq!(at, Some((String::from("C:/a.rs"), Some(3), Some(9))));
+	assert_eq!(at, Some((String::from("C:/a.rs"), Some(3.into()), Some(9))));
 	// Elsewhere the first segment is the host.
 	let unix = file_url_text("file://C:/x", false, |_| true);
 	assert_eq!(unix.map(|(path, ..)| path).as_deref(), Some("/x"));
@@ -375,7 +375,7 @@ fn windows_file_urls_round_trip_from_lens() {
 	assert_eq!(share.as_deref(), Some(r"\\server\share\山田\メモ.txt"));
 	assert_eq!(path("//サーバ/共有/a.txt").as_deref(), Some(r"\\サーバ\共有\a.txt"));
 	let at = open("file://server/share/a.rs#L3");
-	assert_eq!(at, Some((String::from(r"\\server\share\a.rs"), Some(3), None)));
+	assert_eq!(at, Some((String::from(r"\\server\share\a.rs"), Some(3.into()), None)));
 	// This machine's own name, `localhost` or none: a path here.
 	for url in ["file://me/Users/x", "file://localhost/Users/x", "file:///Users/x"] {
 		assert_eq!(open(url).map(|(path, ..)| path).as_deref(), Some("/Users/x"), "{url}");
@@ -412,7 +412,7 @@ fn remote_windows_paths_are_absolute_on_any_client() {
 	let unc = r"\\server\share\a.md";
 	assert_eq!(linked_path(host, Path::new("/home/me"), unc), Path::new(unc));
 	let link = file_url("file:///C:/Users/me/a.rs#L3", host, dir);
-	assert_eq!(link, Some((PathBuf::from("C:/Users/me/a.rs"), Some(3), None)));
+	assert_eq!(link, Some((PathBuf::from("C:/Users/me/a.rs"), Some(3.into()), None)));
 	let eza = file_url(r"file://C:\Users\me\a.rs", host, dir).map(|(path, ..)| path);
 	assert_eq!(eza, Some(PathBuf::from(r"C:\Users\me\a.rs")));
 }
@@ -1096,6 +1096,82 @@ fn lsp_definition_lands_on_the_symbol_in_loaded_and_unopened_files() {
 	assert_eq!(head(&app, target), source.find("other"));
 }
 
+/// A link to a range selects its lines: in a file still loading, in the one
+/// it left open, and in a manifest, whose form gives way to its source. A
+/// link to one line still puts a caret there.
+#[test]
+fn a_link_to_a_range_selects_its_lines() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, pane) = window_on(&hub(), dir.path());
+	file_in(dir.path(), "notes.txt", "one\ntwo\nthree\nfour\nfive\n");
+	file_in(dir.path(), "Cargo.toml", "[package]\nname = \"a\"\nversion = \"1.0.0\"\n");
+	let follow = |app: &mut Tern, url: &str| {
+		crate::view::open_url(app, pane, url, Modifiers::default());
+		focused(app).expect("the file's block")
+	};
+	let selected = |app: &Tern, id| {
+		let sel = super::views::code_handle(app, id)?
+			.view(&app.ui)?
+			.selections()
+			.primary();
+		let doc = app.files.doc_of_block(id)?.text.as_ref()?.borrow();
+		Some((doc.text.byte_to_line(sel.head) + 1, doc.text.text(sel.range()).into_owned()))
+	};
+	let lines = |first: usize, text: &str| Some((first, text.to_owned()));
+
+	let notes = follow(&mut app, "notes.txt:3-4");
+	until(&mut app, "the range in a file still loading", |app| {
+		selected(app, notes) == lines(3, "three\nfour\n")
+	});
+	assert_eq!(follow(&mut app, "notes.txt#L1-L2"), notes, "the block it is open in");
+	assert_eq!(selected(&app, notes), lines(1, "one\ntwo\n"));
+	follow(&mut app, "notes.txt:5");
+	assert_eq!(selected(&app, notes), lines(5, ""));
+
+	let manifest = follow(&mut app, "Cargo.toml:2");
+	let mode = |app: &Tern| {
+		app.session
+			.pane(manifest)
+			.and_then(Pane::file)
+			.map(|b| b.mode)
+	};
+	until(&mut app, "the manifest", |app| app.files.doc_of_block(manifest).is_some());
+	assert_eq!(mode(&app), Some(Mode::Form), "one line is an entry of the form");
+	assert_eq!(follow(&mut app, "Cargo.toml:2-3"), manifest);
+	until(&mut app, "the range in its source", |app| {
+		selected(app, manifest) == lines(2, "name = \"a\"\nversion = \"1.0.0\"\n")
+	});
+	assert_eq!(mode(&app), Some(Mode::Source));
+}
+
+/// Going back to a file shown as a picture shows the picture again: only a
+/// link to one of its lines opens the source.
+#[test]
+fn going_back_to_a_picture_keeps_it_a_picture() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, pane) = window_on(&hub(), dir.path());
+	file_in(dir.path(), "notes.txt", "one\ntwo\n");
+	let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"\n  width=\"9\" height=\"9\"/>\n";
+	let logo = file_in(dir.path(), "logo.svg", svg);
+	let picture = open(&mut app, Open::new(logo, Where::Beside)).expect("the picture");
+	let mode = |app: &Tern| {
+		app.session
+			.pane(picture)
+			.and_then(Pane::file)
+			.map(|b| b.mode)
+	};
+	assert_eq!(mode(&app), Some(Mode::Image));
+	crate::view::open_url(&mut app, picture, "notes.txt:2", Modifiers {
+		alt: true,
+		..Default::default()
+	});
+	assert_ne!(focused(&app), Some(picture));
+	assert!(nav::step(&mut app, false), "back to the picture");
+	assert_eq!((focused(&app), mode(&app)), (Some(picture), Some(Mode::Image)));
+	crate::view::open_url(&mut app, pane, "logo.svg:2", Modifiers::default());
+	assert_eq!((focused(&app), mode(&app)), (Some(picture), Some(Mode::Source)));
+}
+
 /// The palette's Search scope finds a line through the hub, marks the
 /// match and opens the file at it.
 #[test]
@@ -1130,7 +1206,7 @@ fn project_search_lists_matching_lines_and_opens_the_file_at_one() {
 		.filter_map(Pane::file)
 		.find(|b| b.file.name() == "notes.txt")
 		.expect("the file opened");
-	assert_eq!(opened.goto, Some((1, 5)));
+	assert_eq!(opened.goto, Some((2.into(), Some(6))));
 }
 
 /// Typing on in the palette's Search scope keeps the last rows listed
@@ -1249,7 +1325,7 @@ fn project_search_streams_matches_and_enter_opens_the_first() {
 		.filter_map(Pane::file)
 		.find(|b| b.file.name() == "engine.rs")
 		.expect("engine.rs opened");
-	assert_eq!(opened.goto, Some((0, 11)), "at the first match");
+	assert_eq!(opened.goto, Some((1.into(), Some(12))), "at the first match");
 }
 
 /// Typing on in the project search keeps the last matches listed while
@@ -1314,7 +1390,7 @@ fn workspace_symbols_jump_to_the_symbol() {
 		.filter_map(Pane::file)
 		.find(|b| b.file.name() == "engine.rs")
 		.expect("engine.rs opened");
-	assert_eq!(opened.goto.map(|(line, _)| line), Some(2));
+	assert_eq!(opened.goto.map(|(line, _)| line), Some(3.into()));
 }
 
 /// One block holds a document on each of two files, each saving its

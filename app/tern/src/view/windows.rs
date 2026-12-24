@@ -303,7 +303,7 @@ pub struct Launched {
 	/// What its first tab runs (`tern -e COMMAND`).
 	pub command: Option<String>,
 	/// `tern FILE[:LINE[:COL]]`: the file, opened in a tab of its own.
-	pub file:    Option<(std::path::PathBuf, Option<u32>, Option<u32>)>,
+	pub file:    Option<(std::path::PathBuf, Option<stencil_code::LineRange>, Option<u32>)>,
 }
 
 /// A window's entry among the open windows, gone with the window.

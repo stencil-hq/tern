@@ -60,7 +60,9 @@ A file block is an editor. Open one with:
   current folder…** in the palette, opens the same bar over that one folder
   rather than its whole project. A chip before the query names the folder;
   its × searches the whole project again.
-- A file link in terminal output, or the Files pane.
+- A file link in terminal output or a chat, or the Files pane. A link to a
+  line (`src/app.rs:12`) opens there; one to a range (`src/app.rs:10-20`,
+  `src/app.rs#L10-L20`) opens with those lines selected.
 - `tern open PATH[:LINE[:COL]]` from a shell in Tern; `--split right`,
   `--split down`, `--tab` and `--preview` choose where it opens.
 

@@ -935,8 +935,22 @@ fn a_link_to_another_files_heading_names_it() {
 		super::input::target_of("guide.md#setup-guide"),
 		path("guide.md", None, Some("setup-guide"))
 	);
-	assert_eq!(super::input::target_of("guide.md#L3"), path("guide.md", Some(3), None));
+	assert_eq!(super::input::target_of("guide.md#3-setup"), path("guide.md", None, Some("3-setup")));
+	assert_eq!(super::input::target_of("guide.md#L3"), path("guide.md", Some(3.into()), None));
 	assert_eq!(super::input::target_of("guide.md"), path("guide.md", None, None));
+}
+
+/// The lines a link names are selected as they render, from the first.
+#[test]
+fn a_range_of_source_lines_is_selected_as_it_renders() {
+	let text = "# One\n\nFirst para.\n\nSecond *para*.\n\nThird.\n";
+	let mut app = app(text);
+	frame(&mut app, 16.0);
+	let at = |s: &str| text.find(s).expect("in the text");
+	app.with(|md, ui, doc| md.goto_range(ui, doc, at("First")..at("\n\nThird")));
+	let sel = app.md().selection();
+	assert_eq!((sel.head, sel.anchor), (at("First"), at("\n\nThird")));
+	assert_eq!(app.md().editor.copy_text().as_deref(), Some("First para.\n\nSecond para."));
 }
 
 /// GitHub's `<details><summary>…</summary>`, Markdown, `</details>` draws

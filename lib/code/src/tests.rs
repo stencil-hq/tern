@@ -24,7 +24,9 @@ use stencil_ui::{
 };
 
 use super::{CodeView, Layout, WrapMode};
-use crate::{CodeAction, CodeHandle, Document, FileMeta, Kind, limits};
+use crate::{
+	CodeAction, CodeHandle, Document, FileMeta, Kind, LineRange, limits, sticky::MAX_STICKY_LINES,
+};
 
 /// The host requests the view made since the last call.
 fn requests(app: &mut App) -> Vec<HostRequest> {
@@ -335,6 +337,111 @@ fn a_railed_view_marks_its_changes_and_a_press_goes_to_one() {
 	frame(&mut app, now + 2000.0);
 	let landed = app.code.view(&app.ui).expect("mounted").offset();
 	assert!((landed - place).abs() < 0.5, "{landed} lands on {place}");
+}
+
+/// A range of lines is selected whole, the caret at its start: centered when
+/// it fits, asked before the first layout or after, else from its first line,
+/// clear of the scopes pinned over the top. What is past the end stops at it.
+#[test]
+fn a_range_of_lines_is_selected_and_shown() {
+	range_is_shown(WrapMode::Never);
+}
+
+/// As one whose lines, and the lines over it, wrap: none is measured when it
+/// is asked for.
+#[test]
+fn a_range_of_wrapped_lines_is_selected_and_shown() {
+	range_is_shown(WrapMode::Whitespace);
+}
+
+fn range_is_shown(wrap: WrapMode) {
+	let mut text = String::new();
+	for n in 1..=200 {
+		let _ = writeln!(text, "line {n} {}", "word ".repeat(n % 30));
+	}
+	let (mut app, _) = app(&text, Layout::Block, 320.0, 600.0);
+	app.code
+		.with(&mut app.ui, |ui, view, doc| view.set_wrap(ui, doc, wrap));
+	// What is selected, and the px over it and under it in the view.
+	let mut shown = |first: u32, last: u32| {
+		app.code.with(&mut app.ui, |ui, view, doc| {
+			view.goto_lines(ui, doc, LineRange::new(first, last));
+		});
+		for _ in 0..2 {
+			let now = app.ui.now + 16.0;
+			frame(&mut app, now);
+		}
+		app.code
+			.with(&mut app.ui, |ui, view, doc| {
+				let sel = view.sels.primary();
+				assert_eq!(sel.head, sel.start(), "the caret is at its start");
+				let port = ui.rect(view.nodes.text).raw();
+				let end = doc.text.byte_to_line(sel.end().saturating_sub(1));
+				let end = doc.text.line_range(end).end;
+				let over = view.row_viewport(ui, doc, sel.start());
+				let under = view.row_viewport(ui, doc, end);
+				(
+					doc.text.text(sel.range()).into_owned(),
+					over.map(|(top, _)| top - port.y),
+					under.map(|(_, bottom)| port.y + port.h - bottom),
+				)
+			})
+			.expect("mounted")
+	};
+	let lines = |first: usize, last: usize| -> String {
+		text
+			.split_inclusive('\n')
+			.skip(first - 1)
+			.take(last - first + 1)
+			.collect()
+	};
+	for (first, last) in [(50, 52), (120, 121)] {
+		let (selected, over, under) = shown(first, last);
+		assert_eq!(selected, lines(first as usize, last as usize));
+		let (over, under) = (over.expect("its start shows"), under.expect("its end shows"));
+		assert!((over - under).abs() < 1.0, "{over} over it, {under} under it");
+	}
+	let (selected, over, under) = shown(40, 150);
+	assert_eq!(selected, lines(40, 150));
+	assert_eq!(under, None, "too tall to fit");
+	let over = over.expect("its start shows");
+	assert_eq!(shown(195, 900).0, lines(195, 200));
+	assert_eq!(shown(900, 950).0, "", "a caret at the end");
+	let row = app.code.view(&app.ui).expect("mounted").row_h() as f32;
+	let pinned = MAX_STICKY_LINES as f32 * row;
+	assert!((over - pinned).abs() < 1.0, "{over} over it, {pinned} for the pinned scopes");
+}
+
+/// A goto with the open centers its line though the view ticks ahead of its
+/// first layout, with no height yet to center in. A place asked after it is
+/// where the view opens instead.
+#[test]
+fn a_goto_ticked_ahead_of_the_first_layout_waits_for_it() {
+	let shown = |place: Option<(usize, f32)>, line: usize| {
+		let (mut app, _) = app(&"line\n".repeat(200), Layout::Block, 320.0, 600.0);
+		app.code
+			.with(&mut app.ui, |ui, view, doc| view.goto(ui, doc, 100, None));
+		app.code.tick(&mut app.ui, 0.0, true);
+		app.code.with(&mut app.ui, |ui, view, doc| {
+			if let Some((line, y)) = place {
+				view.place(ui, doc, doc.text.line_to_byte(line - 1), y);
+			}
+		});
+		frame(&mut app, 0.0);
+		frame(&mut app, 16.0);
+		app.code
+			.with(&mut app.ui, |ui, view, doc| {
+				let port = ui.rect(view.nodes.text).raw();
+				let at = doc.text.line_to_byte(line - 1);
+				let (top, bottom) = view.row_viewport(ui, doc, at).expect("the line shows");
+				(top - port.y, port.y + port.h - bottom)
+			})
+			.expect("mounted")
+	};
+	let (over, under) = shown(None, 100);
+	assert!((over - under).abs() < 1.0, "{over} over it, {under} under it");
+	let (over, _) = shown(Some((150, 40.0)), 150);
+	assert!((over - 40.0).abs() < 1.0, "{over} over it");
 }
 
 /// Every text row in the frame holds what the display map says that row
@@ -1119,6 +1226,22 @@ mod folding {
 			// A caret placed inside the other (find, git changes) opens it.
 			view.set_caret(ui, doc, doc.text.line_to_byte(6) + 2);
 			assert!(view.text.map.folds().is_empty());
+		});
+	}
+
+	#[test]
+	fn a_range_unfolds_what_hides_its_ends() {
+		let (mut app, _) = app(SRC, Layout::Block, 320.0, 200.0);
+		frame(&mut app, 0.0);
+		frame(&mut app, 16.0);
+		app.code.with(&mut app.ui, |ui, view, doc| {
+			view.fold_chord(ui, doc, Chord::FoldAll);
+			view.goto_lines(ui, doc, LineRange::new(3, 6));
+			assert!(view.text.map.folds().is_empty(), "each end was in a fold");
+			view.fold_chord(ui, doc, Chord::FoldAll);
+			view.goto_lines(ui, doc, LineRange::new(1, 6));
+			assert_eq!(view.text.map.folds(), [(0, 3)], "one inside the range stays");
+			assert_eq!(view.sels.primary().range(), 0..doc.text.line_to_byte(6));
 		});
 	}
 

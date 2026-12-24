@@ -266,7 +266,7 @@ Hook name `route.open`.
 | Field | Meaning |
 | --- | --- |
 | `path` | Absolute path; canonical (symlinks and `..` resolved) when it exists |
-| `line`, `col` | Position to reveal, 1-based, when the request names one |
+| `line`, `col` | Position to reveal, 1-based, when the request names one (a range of lines: its first) |
 | `host` | Name of the host the file lives on |
 | `how` | Where it would open: `default`, `beside`, `below`, `split`, `tab`, `replace` (in place of the focused block), `over` (in the focused pane's slot until it closes), `preview`, `glimpse` (over the whole tab until a click outside it; a click on a file in the Files pane asks for it) |
 | `origin` | What asked: `palette`, `files` (the Files pane), `drop`, `link` (a file link in a pane or file block), `system` (Finder's Open With, the Dock), `cli` (`tern open`), `carly` (Carly's window context) |

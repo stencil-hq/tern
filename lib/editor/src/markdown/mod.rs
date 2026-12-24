@@ -771,9 +771,20 @@ impl MarkdownEditor {
 	/// Moves the caret (a collapsed selection) to `offset` and centers it
 	/// in the viewport (⌃G, a find match, a git change).
 	pub fn goto(&mut self, ui: &mut stencil_ui::Document, doc: &Document, offset: usize) {
+		self.goto_range(ui, doc, offset..offset);
+	}
+
+	/// Selects source bytes `range` (the lines a link names), the caret at its
+	/// start, and centers that in the viewport.
+	pub fn goto_range(
+		&mut self,
+		ui: &mut stencil_ui::Document,
+		doc: &Document,
+		range: Range<usize>,
+	) {
 		self.show(ui, doc);
-		let at = offset.min(self.editor.text().len());
-		self.select(ui, at, at);
+		let len = self.editor.text().len();
+		self.select(ui, range.end.min(len), range.start.min(len));
 		self.placement = Some((self.editor.state().selection.head(), None));
 		self.epoch = ui.now;
 		self.note_summary(doc);

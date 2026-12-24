@@ -219,7 +219,7 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 		if let Some(beside) = blocks.last().map(|w| w.block).or(near) {
 			app.session.focus(beside);
 		}
-		let open = Open { file, line: target.line, col: target.col, how };
+		let open = Open { file, line: target.line.map(Into::into), col: target.col, how };
 		match file::open_from(app, open, Origin::Cli) {
 			file::Opened::Block(id) => blocks.push(Watch::new(id, &target.path)),
 			// A plugin's route took it: nothing more for Tern to open.

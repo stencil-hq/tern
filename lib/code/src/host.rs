@@ -482,16 +482,72 @@ impl<'a> From<RefMut<'a, Document>> for DocMut<'a> {
 	}
 }
 
+/// The lines a link names, 1-based: one (`12`) or a range (`10-20`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineRange {
+	/// The first.
+	pub first: u32,
+	/// The last: [`Self::first`] for one line, never before it.
+	pub last:  u32,
+}
+
+impl LineRange {
+	/// Lines `first` to `last`; a range written backwards is its first line.
+	pub fn new(first: u32, last: u32) -> Self {
+		Self { first, last: last.max(first) }
+	}
+
+	/// Reads `12`, `10-20` or `10–20`, or the first of a list of them
+	/// (`10-20,35`): a link goes to one place.
+	pub fn parse(text: &str) -> Option<Self> {
+		let mut places = text
+			.split(',')
+			.map(|place| match place.split_once(['-', '–']) {
+				Some((first, last)) => Some(Self::new(first.parse().ok()?, last.parse().ok()?)),
+				None => place.parse::<u32>().ok().map(Self::from),
+			});
+		let first = places.next()??;
+		places.all(|place| place.is_some()).then_some(first)
+	}
+
+	/// Whether it is one line, where a caret goes, rather than a range to
+	/// select.
+	pub const fn is_single(self) -> bool {
+		self.first == self.last
+	}
+
+	/// Whether `line` is one of them.
+	pub const fn contains(self, line: u32) -> bool {
+		self.first <= line && line <= self.last
+	}
+}
+
+impl From<u32> for LineRange {
+	fn from(line: u32) -> Self {
+		Self { first: line, last: line }
+	}
+}
+
+impl fmt::Display for LineRange {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "{}", self.first)?;
+		if !self.is_single() {
+			write!(f, "-{}", self.last)?;
+		}
+		Ok(())
+	}
+}
+
 /// What a click or the location field asks the host to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenTarget {
 	/// A file path (absolute, or relative to the block's file), optionally
-	/// at a 1-based line and column.
+	/// at a 1-based line and column or a range of lines.
 	Path {
 		/// The path as written.
 		path:     String,
-		/// 1-based line.
-		line:     Option<u32>,
+		/// The line, or the lines to select.
+		line:     Option<LineRange>,
 		/// 1-based column.
 		col:      Option<u32>,
 		/// A named place to show it at: the viewpoint of a 3D scene (a VRML

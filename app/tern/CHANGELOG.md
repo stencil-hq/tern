@@ -13,6 +13,16 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Links to a range of lines (`src/app.rs:10-20`, `src/app.rs#L10-L20`) open the file with those lines selected, and link previews mark them all
+
+### Fixed
+
+- Files opened at a line (from a link, a search result or `tern open FILE:LINE`) could show it cut off at the top, or off screen between long wrapped lines
+- Links to a line of an SVG image, a diagram or an Org, reStructuredText or AsciiDoc file showed it drawn, without going to the line
+- Markdown links to a heading that starts with a number (`guide.md#3-setup`) went to that line instead
+
 ## 1.0.4
 
 ### Added

@@ -872,8 +872,8 @@ pub fn focus_goto(app: &mut Tern) {
 	}
 }
 
-/// Moves the caret to 0-based `line`, `col` (a `:line` link in the draft).
-pub fn goto(app: &mut Tern, line: u32, col: u32) {
+/// Moves the caret to `line`, `col` (a `:line` link in the draft).
+pub fn goto(app: &mut Tern, line: stencil_code::LineRange, col: Option<u32>) {
 	let Tern { ui, draft, .. } = app;
 	if let Some(open) = draft.open.as_ref() {
 		let doc = open.doc.borrow();

@@ -595,19 +595,30 @@ impl FileView {
 		}
 	}
 
-	/// Moves the caret to 0-based `line`, `col` and shows it (flashing the
-	/// line); binaries in hex go to that byte offset of `line` rows; a
-	/// rendered Markdown document puts its caret on the nearest stop.
-	pub fn goto(&mut self, ui: &mut UiDocument, doc: &Document, line: u32, col: u32) {
+	/// Moves the caret to `line`, `col` (1-based) and shows it (flashing the
+	/// line), or selects the lines of a range; binaries in hex go to that byte
+	/// offset of `line` rows; a rendered Markdown document puts its caret, or
+	/// the selection's ends, on the nearest stops; a structured view reveals
+	/// the entry there.
+	pub fn goto(&mut self, ui: &mut UiDocument, doc: &Document, lines: LineRange, col: Option<u32>) {
 		if self.mode == Mode::Rendered && self.kind != Kind::Markup && self.views.markdown.is_none() {
 			// Not shown yet (the goto came with the open): mount it first.
 			self.show(ui, Some(doc));
 		}
+		let line = lines.first.saturating_sub(1);
+		let col = col.unwrap_or(1).saturating_sub(1);
 		if self.mode == Mode::Rendered
 			&& self.kind != Kind::Markup
 			&& let Some(md) = self.views.markdown
 		{
-			let line = (line as usize).min(doc.text.len_lines().saturating_sub(1));
+			let end = doc.text.len_lines().saturating_sub(1);
+			let line = (line as usize).min(end);
+			if !lines.is_single() {
+				let last = (lines.last as usize - 1).min(end);
+				let range = doc.text.line_to_byte(line)..doc.text.line_range(last).end;
+				md.with_view(ui, |ui, md| md.goto_range(ui, doc, range));
+				return;
+			}
 			let text = doc.text.line(line);
 			let text = text.trim_end_matches(['\n', '\r']);
 			let at = text
@@ -627,7 +638,11 @@ impl FileView {
 			// Saturating: a saved caret target (`tern open FILE:LINE:COL`,
 			// a structure) may name any number.
 			code.with_view(ui, |ui, code| {
-				code.goto(ui, doc, (line as usize).saturating_add(1), Some(col.saturating_add(1)));
+				if lines.is_single() {
+					code.goto(ui, doc, (line as usize).saturating_add(1), Some(col.saturating_add(1)));
+				} else {
+					code.goto_lines(ui, doc, lines);
+				}
 			});
 		}
 	}
