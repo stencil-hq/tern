@@ -1813,7 +1813,7 @@ and one-based file `from` (default follows the view).
 | `terminal`, `agent` | `lines`, `more`, `surface` |
 | `plugin` | `title`, `text` (main, dock and layer) |
 | `browser` | `url`, `title`, `loading`, `progress`, `error`, `back`, `forward`, `driven` |
-| `file` | `path`, `host`, `file_kind`, `mode`, `dirty`, `load`, `first`, `total`, `lines`, `caret`, `selection`; media/hex: `size`, `image`, `hex` |
+| `file` | `path`, `host` (numeric `id` from `cx.hosts:list()`, not the name passed to `tern.route.open`), `file_kind`, `mode`, `dirty`, `load`, `first`, `total`, `lines`, `caret`, `selection`; media/hex: `size`, `image`, `hex` |
 | `git` | `root`, `ready`, `provisional`, `head`, `upstream`, `operation`, `staged`, `unstaged`, `conflicts`, `selection`, `open`, `commits`, `stashes`, `running` |
 | `database` | `path`, `memory`, `phase`, `read_only`, `dirty`, `area`, `schema`, `browse`, `execute`; cached query rows retain SQL NULL and mark unloaded rows |
 | `notebook` | `path`, `phase`, `kernel`, `dirty`, `active`, `cells` with source, outputs, tags, index, kind, execution count and state |

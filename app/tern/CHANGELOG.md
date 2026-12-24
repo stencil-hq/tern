@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Plugins: `luau-lsp` treated the host ID from `cx.session:read()` on a file block as a string instead of a number
+
 ## 1.0.4
 
 ### Added

@@ -1161,7 +1161,7 @@ export type BlockRead = { info: PaneInfo } & (
 		error: string?, back: boolean, forward: boolean, driven: boolean,
 	}
 	| {
-		kind: "file", path: string?, host: string?, file_kind: string?, mode: string?,
+		kind: "file", path: string?, host: number?, file_kind: string?, mode: string?,
 		dirty: boolean?, load: any?, first: number?, total: number?, lines: { string }?,
 		caret: { line: number, col: number }?, selection: any?, size: number?,
 		image: { [string]: any }?, hex: { [string]: any }?, more: number?,
