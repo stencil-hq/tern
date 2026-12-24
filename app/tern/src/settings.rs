@@ -2069,6 +2069,15 @@ pub fn viewer_projection(settings: &Settings) -> serde_json::Value {
 	serde_json::Value::Object(out)
 }
 
+/// What a window says of its own settings to a session daemon
+/// (`Request::ViewerSettings`): [`viewer_projection`], and whether it shows
+/// the agents tray (`agents_tray`), which plugins do not read.
+pub fn viewer_message(settings: &Settings) -> String {
+	let mut said = viewer_projection(settings);
+	said["agents_tray"] = settings.agents_tray.into();
+	said.to_string()
+}
+
 /// Why the last queued save failed to write, once (a window shows it).
 #[cfg(native)]
 pub fn save_failure() -> Option<String> {

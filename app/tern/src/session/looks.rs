@@ -13,13 +13,20 @@ impl Session {
 	/// Tells `client` the whole look (colors, surfaces, scrollback, lenses,
 	/// native prompts, the prompt config and any preview), so a host's
 	/// daemon draws its panes as this window does from the moment it joins.
+	///
+	/// A browser tab is a guest of the machine serving it, whose own settings
+	/// its daemon has: its page's would turn that machine's prompts and panes
+	/// to the defaults. It says only its own settings, which restyle nothing.
 	pub(crate) fn tell_looks(&self, client: &crate::daemon::client::Client) {
+		client.viewer_settings(crate::settings::viewer_message(&self.settings));
+		if cfg!(wasm) {
+			return;
+		}
 		client.theme(self.looks.theme);
 		client.surfaces(self.looks.surfaces);
 		client.scrollback(self.looks.scrollback);
 		client.lenses(self.settings.lenses_disabled.clone());
 		client.native_prompt(self.looks.native_prompt);
-		client.viewer_settings(crate::settings::viewer_projection(&self.settings).to_string());
 		client.prompt_config(self.looks.prompt.clone());
 		if self.looks.preview.is_some() {
 			client.prompt_preview(self.looks.preview.clone());
@@ -157,11 +164,11 @@ impl Session {
 		}
 	}
 
-	/// Tells every host's daemon this window's own settings a plugin UI may
-	/// read ([`crate::settings::viewer_projection`]): the VMs it runs for
-	/// this window read them, not the host's.
+	/// Tells every host's daemon this window's own settings
+	/// ([`crate::settings::viewer_message`]): the VMs it runs for this window
+	/// read them, not the host's.
 	pub(super) fn tell_viewer_settings(&self) {
-		let said = crate::settings::viewer_projection(&self.settings).to_string();
+		let said = crate::settings::viewer_message(&self.settings);
 		for client in self.clients() {
 			client.viewer_settings(said.clone());
 		}

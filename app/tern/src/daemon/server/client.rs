@@ -42,6 +42,9 @@ pub(super) struct Client {
 	pub(super) view:      View,
 	/// Its terminal colors, reported on attachment and appearance changes.
 	pub(super) theme:     Option<Box<stencil_term::Theme>>,
+	/// It goes without the agents tray ([`Request::Surfaces`],
+	/// [`Request::ViewerSettings`]); `None` until it says.
+	pub(super) no_tray:   Option<bool>,
 	/// It follows what the panes ask of their user
 	/// ([`Request::Attention`]).
 	pub(super) attention: bool,
@@ -492,6 +495,7 @@ impl Client {
 			key:                KeyState::default(),
 			view:               View::default(),
 			theme:              None,
+			no_tray:            None,
 			attention:          false,
 			#[cfg(hosts)]
 			away:               false,

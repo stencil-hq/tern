@@ -4815,6 +4815,200 @@ fn a_window_too_old_for_the_agents_tray_takes_it_from_programs_while_attached() 
 	assert!(!told[0].iter().any(|f| f == "tray"), "{told:?}");
 }
 
+/// Window `id` attaches, over the network when `remote`.
+fn attach_window(daemon: &mut Daemon, id: u64, remote: bool) {
+	let rx = join(daemon, id);
+	let identity = remote.then(|| {
+		Identity::chain(Vec::new(), Hop::new("SHA256:k", Method::Tailscale, "peer", "desk", "me"))
+	});
+	daemon.note(Note::Request(id, Request::Hello {
+		version: wire::VERSION,
+		identity,
+		kind: ClientKind::Window,
+		window: String::new(),
+		fresh: false,
+		every: false,
+	}));
+	heard(&rx);
+}
+
+/// Window `id` says its surface settings: `dark`, and the Agents tray on or
+/// off.
+fn say_tray(daemon: &mut Daemon, id: u64, dark: bool, tray: bool) {
+	daemon.note(Note::Request(id, Request::Surfaces {
+		enabled: true,
+		dark,
+		reduce_motion: false,
+		lenses: false,
+		complete: false,
+		hour12: false,
+		fold_lines: None,
+		no_tray: !tray,
+		keep_commands: false,
+	}));
+}
+
+/// Pane 7 with a program that opened a surface, so it listens; what it is
+/// written.
+fn listening_pane(daemon: &mut Daemon) -> flume::Receiver<Vec<u8>> {
+	fed_pane(daemon, 7, "");
+	let (tx, typed) = flume::unbounded();
+	let p = daemon.panes.get_mut(&7).expect("the pane");
+	let inbox = p.inbox.clone().expect("its inbox");
+	let config = stencil_term::Config { surfaces: true, ..stencil_term::Config::default() };
+	let screen = stencil_term::Screen::with_config(80, 24, config);
+	p.term = Terminal::remote(screen, Typed(tx), &inbox);
+	written(daemon, 7, b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
+	typed
+}
+
+/// Whether the agents tray was there in what pane 7's program last heard
+/// since the last call.
+fn tray_told(typed: &flume::Receiver<Vec<u8>>) -> Option<bool> {
+	features_told(typed)
+		.last()
+		.map(|features| features.iter().any(|f| f == "tray"))
+}
+
+/// Which of a window without the agents tray and one with it are remote.
+const TRAY_PAIRS: [(bool, bool); 4] = [(true, true), (false, true), (true, false), (false, false)];
+
+#[test]
+fn a_window_with_the_agents_tray_off_takes_it_from_programs_in_either_order() {
+	for (off_remote, on_remote) in TRAY_PAIRS {
+		for off_first in [true, false] {
+			let case = format!("off {off_remote}, on {on_remote}, off first {off_first}");
+			let (_wakeup, notes) = channel().expect("channel");
+			let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+			let typed = listening_pane(&mut daemon);
+			attach_window(&mut daemon, 1, off_remote);
+			attach_window(&mut daemon, 2, on_remote);
+			let said = if off_first {
+				[(1, false), (2, true)]
+			} else {
+				[(2, true), (1, false)]
+			};
+			for (id, tray) in said {
+				say_tray(&mut daemon, id, false, tray);
+			}
+			assert_eq!(tray_told(&typed), Some(false), "{case}");
+			// The other window's settings changing leave it so.
+			say_tray(&mut daemon, 2, true, true);
+			assert_eq!(tray_told(&typed), None, "said again: {case}");
+		}
+	}
+}
+
+#[test]
+fn a_window_that_left_no_longer_decides_the_agents_tray() {
+	for (off_remote, on_remote) in TRAY_PAIRS {
+		let case = format!("off {off_remote}, on {on_remote}");
+		let (_wakeup, notes) = channel().expect("channel");
+		let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+		listening_pane(&mut daemon);
+		let tray = |daemon: &Daemon| {
+			daemon.panes[&7]
+				.term
+				.screen()
+				.surface_features()
+				.contains(&"tray")
+		};
+		attach_window(&mut daemon, 1, off_remote);
+		say_tray(&mut daemon, 1, false, false);
+		attach_window(&mut daemon, 2, on_remote);
+		say_tray(&mut daemon, 2, false, true);
+		daemon.note(Note::Gone(2));
+		assert!(!tray(&daemon), "the one with the tray left: {case}");
+		// The last one leaving keeps what it said, for the next start too.
+		daemon.note(Note::Gone(1));
+		assert!(!tray(&daemon), "nobody attached: {case}");
+		let saved = daemon.snapshot(usize::MAX).surfaces;
+		assert!(saved.expect("a window said it").no_tray, "saved: {case}");
+	}
+}
+
+#[test]
+fn a_window_with_the_agents_tray_off_reconnecting_takes_it_again() {
+	for (off_remote, on_remote) in TRAY_PAIRS {
+		let case = format!("off {off_remote}, on {on_remote}");
+		let (_wakeup, notes) = channel().expect("channel");
+		let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+		let typed = listening_pane(&mut daemon);
+		attach_window(&mut daemon, 2, on_remote);
+		say_tray(&mut daemon, 2, false, true);
+		attach_window(&mut daemon, 1, off_remote);
+		say_tray(&mut daemon, 1, false, false);
+		features_told(&typed);
+		daemon.note(Note::Gone(1));
+		assert_eq!(tray_told(&typed), Some(true), "only the tray's window: {case}");
+		attach_window(&mut daemon, 3, off_remote);
+		say_tray(&mut daemon, 3, false, false);
+		assert_eq!(tray_told(&typed), Some(false), "reconnected: {case}");
+	}
+}
+
+/// What a session with the Agents tray on or off says of its own settings as
+/// it joins (`Session::tell_looks`). A browser tab says this and no looks;
+/// this one, built natively, says those too, which are left out here.
+#[cfg(desktop)]
+fn tab_settings(tray: bool) -> Request {
+	let (client, sent) = crate::daemon::client::recording(wire::VERSION, None);
+	let settings = Settings { agents_tray: tray, ..Settings::default() };
+	let mut session = crate::session::Session::new(settings, std::env::temp_dir(), true);
+	session.attach(client, crate::daemon::client::Welcome {
+		ids:      1,
+		layout:   None,
+		identity: Identity::local(),
+		conn:     1,
+		build:    None,
+		version:  wire::VERSION,
+		plugins:  None,
+		window:   Some(String::new()),
+	});
+	let said = sent
+		.lock()
+		.iter()
+		.find(|r| matches!(r, Request::ViewerSettings(_)))
+		.cloned();
+	said.expect("it says its settings")
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_reloaded_browser_tab_with_the_agents_tray_off_takes_it_again() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let typed = listening_pane(&mut daemon);
+	attach_window(&mut daemon, 1, false);
+	say_tray(&mut daemon, 1, false, true);
+	attach_window(&mut daemon, 2, false);
+	daemon.note(Note::Request(2, tab_settings(false)));
+	assert_eq!(tray_told(&typed), Some(false), "the tab joined");
+	daemon.note(Note::Gone(2));
+	assert_eq!(tray_told(&typed), Some(true), "it left to reload");
+	attach_window(&mut daemon, 3, false);
+	let before = daemon.panes[&7].term.screen().surface_env();
+	daemon.note(Note::Request(3, tab_settings(false)));
+	assert_eq!(tray_told(&typed), Some(false), "it is back");
+	let after = daemon.panes[&7].term.screen().surface_env();
+	assert_eq!(after, SurfaceEnv { no_tray: true, ..before }, "the machine's looks stay");
+}
+
+#[test]
+fn a_network_window_decides_the_agents_tray_but_no_other_surface_setting() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let typed = listening_pane(&mut daemon);
+	attach_window(&mut daemon, 1, false);
+	say_tray(&mut daemon, 1, false, true);
+	attach_window(&mut daemon, 2, true);
+	say_tray(&mut daemon, 2, true, false);
+	assert_eq!(tray_told(&typed), Some(false));
+	assert!(!daemon.panes[&7].term.screen().surface_env().dark, "this machine's window's look");
+	daemon.note(Note::Gone(2));
+	assert_eq!(tray_told(&typed), Some(true));
+}
+
 #[test]
 fn a_window_too_old_for_a_feature_takes_it_from_programs_while_attached() {
 	let (_wakeup, notes) = channel().expect("channel");

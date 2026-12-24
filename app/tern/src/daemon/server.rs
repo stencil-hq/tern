@@ -2393,8 +2393,8 @@ impl Daemon {
 				for (to, reply) in self.hubs.relay.left(id) {
 					self.send(to, &reply);
 				}
-				// A window too old for the agents tray or the job lines may have
-				// been the last.
+				// A window without the agents tray, or too old for the job lines,
+				// may have been the last.
 				self.apply_screen_env();
 				// What it showed may be shown nowhere now.
 				self.tell_sight();
@@ -2637,7 +2637,6 @@ impl Daemon {
 			Request::Scrollback { .. }
 			| Request::Lenses { .. }
 			| Request::NativePrompt(_)
-			| Request::Surfaces { .. }
 			| Request::PromptConfig(_)
 			| Request::PromptPreview(_)
 				if !self.sets_looks(from) =>
@@ -2703,20 +2702,27 @@ impl Daemon {
 				no_tray,
 				keep_commands,
 			} => {
-				let surfaces = SurfaceEnv {
-					enabled,
-					dark,
-					reduce_motion,
-					hour12,
-					lenses,
-					complete,
-					fold_lines,
-					no_tray,
-					keep_commands,
-				};
-				self.saves.dirty |= !self.defaults.told || surfaces != self.defaults.looks.surfaces;
-				self.defaults.looks.surfaces = surfaces;
-				self.defaults.told = true;
+				if let Some(client) = self.clients.get_mut(&from) {
+					client.no_tray = Some(no_tray);
+				}
+				// Another machine's window restyles nothing here (as above), but
+				// whether it draws the tray counts all the same.
+				if self.sets_looks(from) {
+					let surfaces = SurfaceEnv {
+						enabled,
+						dark,
+						reduce_motion,
+						hour12,
+						lenses,
+						complete,
+						fold_lines,
+						no_tray: self.defaults.looks.surfaces.no_tray,
+						keep_commands,
+					};
+					self.saves.dirty |= !self.defaults.told || surfaces != self.defaults.looks.surfaces;
+					self.defaults.looks.surfaces = surfaces;
+					self.defaults.told = true;
+				}
 				self.apply_screen_env();
 			},
 			Request::CloseWindow => self.close_window(from),
@@ -3261,12 +3267,32 @@ impl Daemon {
 	}
 
 	/// What the screens tell programs in the surface `hello`: what the
-	/// windows asked ([`Self::surfaces`]), without the agents tray while a
+	/// windows asked ([`Self::settle_tray`]), without the agents tray while a
 	/// window too old to draw it is attached ([`Self::tray_blind`]).
 	fn screen_env(&self) -> SurfaceEnv {
 		SurfaceEnv {
 			no_tray: self.defaults.looks.surfaces.no_tray || self.tray_blind(),
 			..self.defaults.looks.surfaces
+		}
+	}
+
+	/// Remembers whether the attached windows go without the agents tray:
+	/// one that turned it off takes it from programs, which then show their
+	/// running work themselves, or that window would show neither. While
+	/// none attached has said ([`Client::no_tray`]), what was remembered
+	/// stays.
+	fn settle_tray(&mut self) {
+		let said = self
+			.clients
+			.values()
+			.filter(|c| c.conn.ready && c.conn.kind.is_window())
+			.filter_map(|c| c.no_tray)
+			.max();
+		if let Some(no_tray) = said
+			&& no_tray != self.defaults.looks.surfaces.no_tray
+		{
+			self.defaults.looks.surfaces.no_tray = no_tray;
+			self.saves.dirty = true;
 		}
 	}
 
@@ -3317,6 +3343,7 @@ impl Daemon {
 	/// features change (as a window tells an older daemon's,
 	/// [`wire::FEATURES_LEVEL`]).
 	fn apply_screen_env(&mut self) {
+		self.settle_tray();
 		let env = self.screen_env();
 		let blind = self.blind();
 		for p in self.panes.values_mut() {

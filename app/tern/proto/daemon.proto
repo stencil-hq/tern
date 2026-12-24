@@ -659,9 +659,11 @@ message Request {
     string query = 5;
   }
   // The window's own settings a plugin UI's `settings` capability reads
-  // (level 78): JSON of the allowed keys only, sent as the window joins and
+  // (level 78): JSON of the allowed keys, sent as the window joins and
   // whenever they change, so a VM the daemon runs for this window reads the
-  // window's values, not the host's.
+  // window's values, not the host's. Its `agents_tray` (level 99), which no
+  // plugin reads, says whether the window shows the agents tray; absent (an
+  // older window): only its `Surfaces` say.
   message ViewerSettings {
     string settings = 1;
   }

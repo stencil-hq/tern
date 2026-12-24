@@ -1482,13 +1482,8 @@ impl Session {
 	) {
 		self.wakes.connect(&client);
 		// Panes its scripts start from now on get this window's colors and
-		// settings, and every pane its scrollback cap. A browser tab is a
-		// guest of the machine serving it, whose own settings its daemon
-		// has: its page's would turn that machine's prompts and panes to the
-		// defaults.
-		if !cfg!(wasm) {
-			self.tell_looks(&client);
-		}
+		// settings, and every pane its scrollback cap.
+		self.tell_looks(&client);
 		#[cfg(native)]
 		client.set_plugin_locale(&self.plugin.locale);
 		self.offer(host, &client, welcome.version);
@@ -3030,9 +3025,7 @@ impl Session {
 						// The connection reached may be a daemon that started or
 						// took over meanwhile, back on its host's settings: it
 						// draws this window's look again, as on joining.
-						if !cfg!(wasm) {
-							self.tell_looks(&daemon);
-						}
+						self.tell_looks(&daemon);
 						#[cfg(native)]
 						daemon.set_plugin_locale(&self.plugin.locale);
 						self.relist(host);

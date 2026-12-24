@@ -73,6 +73,7 @@ versions (`src/changelog.rs`).
 - Oversized provider logos covered the buttons and tabs next to them in omp's Provider icon sheet
 - After signing in to an agent with another account, its chat could keep showing the previous account's limits
 - Scrolling a chat while an agent worked used more GPU than needed at fractional display scales
+- With the agents tray turned off, an omp chat could show neither the tray nor the count of running agents and jobs while another window with the tray on was connected, or after it left
 
 #### Remote
 

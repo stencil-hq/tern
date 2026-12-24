@@ -594,21 +594,28 @@ impl Daemon {
 			.unwrap_or_else(|| tern_plugins::catalog::Catalog::default().to_json())
 	}
 
-	/// Window `from` said its own settings a plugin UI may read: only a
-	/// window's, only the allowed keys, kept until it leaves.
+	/// Window `from` said its own settings: whether it shows the agents tray,
+	/// and those a plugin UI may read (only a window's, only the allowed
+	/// keys), kept until it leaves.
 	pub(super) fn viewer_settings(&mut self, from: u64, settings: &str) {
+		let Some(client) = self
+			.clients
+			.get_mut(&from)
+			.filter(|c| c.conn.ready && c.conn.kind.is_window())
+		else {
+			return;
+		};
+		let Ok(serde_json::Value::Object(all)) = serde_json::from_str(settings) else {
+			return;
+		};
+		if let Some(tray) = all.get("agents_tray").and_then(serde_json::Value::as_bool)
+			&& client.no_tray != Some(!tray)
+		{
+			client.no_tray = Some(!tray);
+			self.apply_screen_env();
+		}
 		#[cfg(hosts)]
 		{
-			if !self
-				.clients
-				.get(&from)
-				.is_some_and(|c| c.conn.ready && c.conn.kind.is_window())
-			{
-				return;
-			}
-			let Ok(serde_json::Value::Object(all)) = serde_json::from_str(settings) else {
-				return;
-			};
 			let kept: serde_json::Map<_, _> = all
 				.into_iter()
 				.filter(|(k, _)| tern_plugins::replica::cap::SETTINGS.contains(&k.as_str()))
@@ -619,8 +626,6 @@ impl Daemon {
 				.write()
 				.insert(from, serde_json::Value::Object(kept));
 		}
-		#[cfg(not(hosts))]
-		let _ = (from, settings);
 	}
 
 	/// Rebuilds each window connection's board blocks from the structures

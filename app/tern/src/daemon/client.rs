@@ -2559,8 +2559,8 @@ impl Client {
 		self.shared.send(&Request::PluginUiInput { pane, input });
 	}
 
-	/// Tells the daemon this window's own settings a plugin UI may read
-	/// (JSON), for the VMs it runs here; nothing to a daemon older than
+	/// Tells the daemon this window's own settings
+	/// ([`Request::ViewerSettings`]); nothing to a daemon older than
 	/// [`wire::NAMED_UI_LEVEL`].
 	pub fn viewer_settings(&self, settings: String) {
 		if self.shared.level() >= wire::NAMED_UI_LEVEL {

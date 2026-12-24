@@ -148,8 +148,11 @@ waits for a pause first. Turn it off under Settings › Agents › Notifications
 
 Turn on **Agent Inspector** under Settings › Appearance › Programs or run
 **Show Agent Inspector** in the palette. The inspector follows the focused
-omp chat; while it is on, a button in the tab bar hides it. It needs
-**Agents tray** on the same settings page.
+omp chat; while it is on, a button in the tab bar hides it. Live activity and
+most agent controls need **Agents tray**, on the same settings page, turned on
+in every window connected to the machine running the chat, whichever session it
+shows, phones and browser tabs included. While one has it off, the inspector
+lists only the agents the chat itself shows.
 
 - Each row shows the agent's name, current activity, model and thinking
   effort when available. A dot next to the timer marks a running agent.

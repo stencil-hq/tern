@@ -482,8 +482,11 @@ pub enum Request {
 		/// The encoded step.
 		packet: Bytes,
 	},
-	/// The window's own settings a plugin UI may read (the allowed keys,
-	/// JSON), for the VMs this daemon runs for it.
+	/// The window's own settings (JSON): those a plugin UI may read (the
+	/// allowed keys), for the VMs this daemon runs for it, and
+	/// `agents_tray`, whether it shows the agents tray. They restyle
+	/// nothing, so a browser tab says them as it joins, unlike
+	/// [`Request::Surfaces`].
 	ViewerSettings(String),
 	/// Put pane `pane` to sleep: stop its program and page its surface to
 	/// disk; answered by [`Reply::SleepAnswer`] ([`HIBERNATE_LEVEL`]).
