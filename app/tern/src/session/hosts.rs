@@ -1240,17 +1240,23 @@ impl Session {
 			.collect()
 	}
 
+	/// The session [`Self::switch_host`] would land on for `id`: its last
+	/// shown session, else its first.
+	pub(super) fn target_space_on(&self, id: HostId) -> Option<u64> {
+		let last = self
+			.host(id)
+			.and_then(|h| h.space)
+			.filter(|&s| self.space_of(s).is_some());
+		last.or_else(|| self.host_spaces(id).first().map(|s| s.id))
+	}
+
 	/// Switches to host `id`: the session shown there last, else its first,
 	/// else a new one.
 	pub fn switch_host(&mut self, id: HostId) {
 		if self.host(id).is_none() || id == self.current_host() {
 			return;
 		}
-		let last = self
-			.host(id)
-			.and_then(|h| h.space)
-			.filter(|&s| self.space_of(s).is_some());
-		match last.or_else(|| self.host_spaces(id).first().map(|s| s.id)) {
+		match self.target_space_on(id) {
 			Some(space) => self.switch_space(space),
 			None => {
 				self.new_space_on(id, None);

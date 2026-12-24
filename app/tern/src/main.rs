@@ -68,9 +68,10 @@
 //! - `tern crash-report send` (hidden: a crash starts it, detached) sends the
 //!   pending crash reports and exits (`tern::crash`).
 //! - `tern open [--split right|down|--tab|--preview] [--wait]
-//!   PATH[:LINE[:COL]]…` shows files in file blocks beside the block it runs
-//!   in, starting Tern when none runs; `--wait` returns once they close, so
-//!   `EDITOR='tern open --wait'` works for `git commit` (`tern::daemon::open`).
+//!   PATH[:LINE[:COL]]|URL…` shows files in file blocks and `http(s)` URLs in
+//!   browser blocks beside the block it runs in, starting Tern when none runs;
+//!   `--wait` returns once they close, so `EDITOR='tern open --wait'` works for
+//!   `git commit` (`tern::daemon::open`).
 //!
 //! On Windows `tern.exe` is a GUI-subsystem program, so launching Tern opens
 //! no console window. Its command-line modes print through the handles they

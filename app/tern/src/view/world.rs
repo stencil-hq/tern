@@ -1639,7 +1639,7 @@ pub(super) const HELP: stencil_harness::Help = stencil_harness::Help {
 			"core.help.execute",
 		),
 		(
-			"tern open [--split right|down|--tab|--preview] [--wait] PATH[:LINE[:COL]]...",
+			"tern open [--split right|down|--tab|--preview] [--wait] PATH[:LINE[:COL]]|URL...",
 			"core.help.open",
 		),
 		(

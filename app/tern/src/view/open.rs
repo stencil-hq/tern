@@ -198,6 +198,9 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 	if request.place == Place::Preview && request.files.len() > 1 {
 		return Err(tr!("stage.open.a_preview_shows_one_file").into_owned());
 	}
+	if request.place == Place::Preview && request.has_urls() {
+		return Err(String::from("--preview only supports files, not URLs"));
+	}
 	let near = request.pane.filter(|&p| app.session.pane(p).is_some());
 	// A preview keeps the focus where the user has it: the asking pane is
 	// focused only to place the block beside it, in its own tab and session.
@@ -206,6 +209,15 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 		.flatten();
 	let mut blocks: Vec<Watch> = Vec::with_capacity(request.files.len());
 	for target in &request.files {
+		if let Some(raw_url) = target.url() {
+			let beside = blocks.last().map(|w| w.block).or(near);
+			if let Some(watch) =
+				open_url_target(app, host, raw_url, request.place, near, beside, blocks.len())?
+			{
+				blocks.push(watch);
+			}
+			continue;
+		}
 		let file = FileRef { host, path: target.path.clone().into() };
 		let how = match (request.place, blocks.len()) {
 			(Place::Preview, _) => Where::Preview,
@@ -246,6 +258,99 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 	Ok(blocks)
 }
 
+/// Opens an `http(s)` URL target from `tern open`: plugins' `tern.route.open`
+/// handlers see it first, else Tern's undriven browser open path opens (or
+/// reuses a matching pane for) it on `host`.
+fn open_url_target(
+	app: &mut Tern,
+	host: HostId,
+	raw_url: &str,
+	place: Place,
+	near: Option<u64>,
+	beside: Option<u64>,
+	index: usize,
+) -> Result<Option<Watch>, String> {
+	let url = crate::session::normalize_http_url(raw_url)?;
+	let reuse = place == Place::Default;
+	let profile = app.session.page_profile_for(host, near);
+	let existing = reuse
+		.then(|| {
+			app.session
+				.browser_matching(host, &profile, &url, |id| !app.automation.drives(id))
+		})
+		.flatten();
+	let how = match (place, index) {
+		(Place::Default, _) if existing.is_some() => Where::Default,
+		(Place::Tab, 0) => Where::Tab,
+		(Place::Down, 0) => Where::Below,
+		(Place::Default | Place::Right, 0) | (Place::Down, _) => Where::Beside,
+		_ => Where::Below,
+	};
+	let request = crate::plugins::OpenRequest {
+		path:   url.clone(),
+		line:   None,
+		col:    None,
+		host:   app.session.host(host).map_or_default(|h| h.name.clone()),
+		how:    String::from(file::how_name(how)),
+		origin: Origin::Cli,
+	};
+	match crate::plugins::route_open(app, &request) {
+		None => {},
+		Some(crate::plugins::Decision::Handled) => return Ok(None),
+		Some(crate::plugins::Decision::Block { kind, args }) => {
+			if let Some(pane) = beside.filter(|&p| hosts::host_of(p) == host) {
+				app.session.focus(pane);
+			}
+			let dir = near
+				.and_then(|p| app.session.pane(p))
+				.map(|p| p.dir.path.clone());
+			let Some(id) = app.session.routed_plugin_block(host, &kind, args, dir, how) else {
+				return Err(String::from("cannot open URL in a plugin block"));
+			};
+			app.render();
+			return Ok(Some(Watch::new(id, &url)));
+		},
+		Some(crate::plugins::Decision::Url(rewritten)) => {
+			if crate::session::has_http_scheme(&rewritten) {
+				let target_url = crate::session::normalize_http_url(&rewritten)?;
+				let Some(id) =
+					super::browser::open_for_host(app, host, &target_url, near, beside, how, reuse)
+				else {
+					return Err(String::from("cannot open URL in a browser block"));
+				};
+				return Ok(Some(Watch::new(id, &target_url)));
+			}
+			let focus = beside
+				.or_else(|| app.session.focus_id())
+				.unwrap_or_default();
+			if !super::routed_link(app, focus, &rewritten, stencil_ui::Modifiers::default()) {
+				super::follow_link(app, focus, &rewritten, stencil_ui::Modifiers::default(), false);
+			}
+			return Ok(None);
+		},
+		Some(crate::plugins::Decision::Path { path, how: named }) => {
+			if let Some(pane) = beside.filter(|&p| hosts::host_of(p) == host) {
+				app.session.focus(pane);
+			}
+			let file_ref = FileRef { host, path: std::path::PathBuf::from(&path) };
+			let how = named
+				.and_then(|h| crate::plugins::how(&h, app.session.focus_id()))
+				.unwrap_or(how);
+			return match file::open(app, Open { file: file_ref, line: None, col: None, how }) {
+				Some(id) => Ok(Some(Watch::new(id, &path))),
+				None => Err(tr!(
+					"stage.open.cannot_open_in_a_file_block",
+					target_path = stencil_i18n::Arg::display(&path),
+				)),
+			};
+		},
+	}
+	let Some(id) = super::browser::open_for_host(app, host, &url, near, beside, how, reuse) else {
+		return Err(String::from("cannot open URL in a browser block"));
+	};
+	Ok(Some(Watch::new(id, &url)))
+}
+
 /// Follows the blocks waited on (each render): says when one turns dirty
 /// or clean, and answers once all closed. A command that went away is
 /// forgotten.
@@ -255,9 +360,12 @@ pub fn sync(app: &mut Tern) {
 		let discarded = &mut wait.discarded;
 		wait.watches.retain_mut(|w| {
 			let pane = session.pane(w.block);
-			// A plugin block a route opened instead is waited on until it
-			// closes.
-			if pane.is_some_and(|p| p.plugin.is_some()) {
+			// A plugin block a route opened instead, or a browser block opened
+			// for a URL, is waited on until it closes.
+			if pane.is_some_and(|p| p.plugin.is_some())
+				|| (w.path.to_str().is_some_and(crate::session::has_http_scheme)
+					&& pane.is_some_and(|p| p.page().is_some()))
+			{
 				return true;
 			}
 			let shown = pane.and_then(Pane::file).filter(|b| w.shows(&b.file.path));
@@ -355,6 +463,12 @@ mod tests {
 
 	/// Sends `request` through the window's own socket, the window answering.
 	fn send(app: &mut Tern, request: Request) -> io::Result<Opened> {
+		send_for_host(app, hosts::LOCAL, request)
+	}
+
+	/// Sends `request` through the window's own socket for `host`, the window
+	/// answering.
+	fn send_for_host(app: &mut Tern, host: HostId, request: Request) -> io::Result<Opened> {
 		let listener = Listener::start(stencil_thread::Wake::Noop).expect("listener");
 		let socket = listener.socket().to_path_buf();
 		let command = stencil_thread::Builder::new("test-tern-open", stencil_thread::Qos::User)
@@ -365,7 +479,7 @@ mod tests {
 			let taken = listener.take();
 			if !taken.is_empty() {
 				for incoming in taken {
-					answer(app, hosts::LOCAL, incoming);
+					answer(app, host, incoming);
 				}
 				break;
 			}
@@ -373,6 +487,47 @@ mod tests {
 			std::thread::sleep(Duration::from_millis(5));
 		}
 		command.join().expect("the command")
+	}
+
+	/// `tern open` of `targets` through the window's own socket for `host`, as
+	/// the command runs it, the window answering; what the command gets.
+	fn tern_open_request(
+		app: &mut Tern,
+		host: HostId,
+		targets: Vec<Target>,
+		place: Place,
+		pane: Option<u64>,
+		wait: bool,
+	) -> io::Result<Opened> {
+		let request = Request {
+			files: targets,
+			place,
+			pane,
+			wait,
+			database: None,
+			crash: None,
+			transfer: None,
+			activation_token: None,
+		};
+		send_for_host(app, host, request)
+	}
+
+	/// `tern open` of a single URL on `host` with `place`.
+	fn tern_open_url(app: &mut Tern, host: HostId, url: &str, place: Place) -> io::Result<Opened> {
+		let target = Target::parse(url, std::path::Path::new("/")).expect("valid URL target");
+		tern_open_request(app, host, vec![target], place, None, false)
+	}
+
+	/// Count of browser blocks currently in tabs on `host`.
+	fn browser_blocks_on(app: &Tern, host: HostId) -> Vec<u64> {
+		app.session
+			.tabs
+			.iter()
+			.flat_map(crate::session::Tab::blocks)
+			.filter(|&id| {
+				hosts::host_of(id) == host && app.session.pane(id).and_then(Pane::page).is_some()
+			})
+			.collect()
 	}
 
 	/// A `tern open` a plugin's route handles opens nothing more and
@@ -402,6 +557,168 @@ mod tests {
 
 		let waited = tern_open(&mut app, &[&routed], true).expect("a handled --wait returns");
 		assert_eq!(waited, Opened { blocks: Vec::new(), discarded: false });
+	}
+
+	/// Explicit `tern open <url>` opens an undriven browser block even when
+	/// `LinkTarget::Browser` is set, and reuses + focuses a matching pane on
+	/// the same `(host, profile, normalized url)` across tabs.
+	#[test]
+	fn cli_open_url_creates_undriven_browser_under_link_target_browser_and_reuses_matching_pane() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let settings = Settings {
+			shell: String::from("/bin/sh"),
+			link_target: crate::settings::LinkTarget::Browser,
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+
+		let first = tern_open_url(&mut app, hosts::LOCAL, "https://example.com", Place::Default)
+			.expect("URL open succeeds even with LinkTarget::Browser");
+		assert_eq!(first.blocks.len(), 1);
+		let id = first.blocks[0];
+		assert!(!app.automation.drives(id), "must be undriven, not automation-driven");
+		assert_eq!(
+			app.session
+				.pane(id)
+				.and_then(Pane::page)
+				.map(|p| p.url.as_str()),
+			Some("https://example.com/")
+		);
+		assert_eq!(app.session.focus_id(), Some(id));
+		let browser_tab = app.session.tab_of(id).expect("browser pane in a tab");
+
+		// Switch to a different tab so reuse must switch tabs and refocus.
+		app.session.new_tab();
+		app.render();
+		assert_ne!(app.session.nav.active, browser_tab);
+		assert_ne!(app.session.focus_id(), Some(id));
+
+		// Equivalent unnormalized URL reuses the existing pane and activates its
+		// tab.
+		let second = tern_open_url(&mut app, hosts::LOCAL, "HTTPS://EXAMPLE.COM:443", Place::Default)
+			.expect("second open reuses existing pane");
+		assert_eq!(second.blocks, vec![id]);
+		assert_eq!(browser_blocks_on(&app, hosts::LOCAL), vec![id]);
+		assert_eq!(app.session.nav.active, browser_tab);
+		assert_eq!(app.session.focus_id(), Some(id));
+		assert!(!app.automation.drives(id));
+
+		// Explicit `--tab` creates a new undriven browser block instead of
+		// reusing.
+		let explicit_tab = tern_open_url(&mut app, hosts::LOCAL, "https://example.com/", Place::Tab)
+			.expect("--tab opens a fresh browser block");
+		assert_eq!(explicit_tab.blocks.len(), 1);
+		assert_ne!(explicit_tab.blocks[0], id);
+		assert!(!app.automation.drives(explicit_tab.blocks[0]));
+		assert_eq!(browser_blocks_on(&app, hosts::LOCAL).len(), 2);
+	}
+
+	/// Scoped reuse refuses to reuse panes when URL, website-data profile, or
+	/// host differs, and leaves parked browser panes untouched.
+	#[test]
+	fn cli_open_url_does_not_reuse_across_different_url_profile_host_or_parked_pane() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+
+		let first = tern_open_url(&mut app, hosts::LOCAL, "http://localhost:3000", Place::Default)
+			.expect("first open");
+		let local_id = first.blocks[0];
+
+		// 1. Different URL -> new block.
+		let other_url =
+			tern_open_url(&mut app, hosts::LOCAL, "http://localhost:3000/other", Place::Default)
+				.expect("different URL");
+		assert_ne!(other_url.blocks[0], local_id);
+
+		// 2. Different website-data profile -> new block (never leaks
+		//    cookies/sessions).
+		assert!(
+			app.session
+				.set_page_profile(local_id, stencil_webview::WebProfile::Named(String::from("Work")))
+		);
+		let diff_profile =
+			tern_open_url(&mut app, hosts::LOCAL, "http://localhost:3000", Place::Default)
+				.expect("different profile");
+		let shared_id = diff_profile.blocks[0];
+		assert_ne!(shared_id, local_id, "must not reuse pane with a different profile");
+		assert_eq!(
+			app.session
+				.pane(shared_id)
+				.and_then(Pane::page)
+				.map(|p| &p.profile),
+			Some(&stencil_webview::WebProfile::Default)
+		);
+
+		// 3. Different host -> new block (never hijacks local/remote localhost).
+		let remote = app.session.stage_host("me@remote").expect("remote host");
+		app.session
+			.new_space_on(remote, Some(String::from("remote")));
+		app.render();
+		let remote_open = tern_open_url(&mut app, remote, "http://localhost:3000", Place::Default)
+			.expect("remote host open");
+		let remote_id = remote_open.blocks[0];
+		assert_ne!(remote_id, shared_id);
+		assert_eq!(hosts::host_of(remote_id), remote);
+		assert_eq!(
+			tern_open_url(&mut app, remote, "http://localhost:3000/", Place::Default)
+				.expect("remote reuse")
+				.blocks,
+			vec![remote_id],
+			"second open on the same remote host reuses the remote pane"
+		);
+		assert_eq!(
+			tern_open_url(&mut app, hosts::LOCAL, "http://localhost:3000/", Place::Default)
+				.expect("local reuse")
+				.blocks,
+			vec![shared_id],
+			"local open still reuses the local pane, never the remote one"
+		);
+
+		// 4. Parked browser pane stays parked and is never hijacked.
+		assert!(app.session.park_pane(shared_id));
+		let after_park =
+			tern_open_url(&mut app, hosts::LOCAL, "http://localhost:3000", Place::Default)
+				.expect("open after park");
+		assert_ne!(after_park.blocks[0], shared_id);
+		assert!(app.session.parked(shared_id), "parked pane must stay parked");
+	}
+
+	/// `tern.route.open` hooks see `tern open <url>` with `origin == "cli"`
+	/// and can claim it without opening a browser block.
+	#[test]
+	fn cli_open_url_invokes_route_open_plugin_hooks() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let plugin = tempfile::tempdir().expect("tmp");
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		const URL_ROUTE: &str = r#"
+			local tern = require("tern")
+			tern.route.open(function(req)
+				if req.origin == "cli" and req.path == "https://handled.example/" then
+					return { handled = true }
+				end
+				return nil
+			end)
+		"#;
+		crate::plugins::load_entry(&mut app, plugin.path(), "url-router", URL_ROUTE);
+
+		let handled =
+			tern_open_url(&mut app, hosts::LOCAL, "https://handled.example", Place::Default)
+				.expect("plugin-handled URL succeeds");
+		assert_eq!(handled, Opened { blocks: Vec::new(), discarded: false });
+		assert!(browser_blocks_on(&app, hosts::LOCAL).is_empty());
+
+		let normal = tern_open_url(&mut app, hosts::LOCAL, "https://normal.example", Place::Default)
+			.expect("unhandled URL opens browser block");
+		assert_eq!(normal.blocks.len(), 1);
+		assert_eq!(browser_blocks_on(&app, hosts::LOCAL), normal.blocks);
 	}
 
 	/// Which activations the window asked the system for, each by whether it
@@ -444,5 +761,59 @@ mod tests {
 
 		send(&mut app, with_token(request(&[&plain], false))).expect("opens");
 		assert_eq!(activations(&app), [true]);
+	}
+
+	#[test]
+	fn preview_rejects_url_targets_and_session_profile_follows_host_last_active_space() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let mut settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		settings.browser_data = crate::settings::BrowserData::Session;
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+
+		// --preview rejects URL targets.
+		let err = tern_open_url(&mut app, hosts::LOCAL, "https://example.com", Place::Preview)
+			.expect_err("preview must reject URL");
+		assert!(err.to_string().contains("--preview"), "unexpected error: {err}");
+
+		// On a background host with two sessions, page_profile_for must match
+		// the host's last active session (which open_browser_on switches to),
+		// not the host's first session.
+		let remote = app.session.add_host("remote-box").expect("remote host");
+		let first_space = app
+			.session
+			.new_space_on(remote, Some(String::from("first")));
+		let second_space = app
+			.session
+			.new_space_on(remote, Some(String::from("second")));
+		assert_ne!(first_space, second_space);
+		let second_key = app
+			.session
+			.space_of(second_space)
+			.expect("second space")
+			.key
+			.clone();
+		// Leave remote while second_space is its active space, switching back to
+		// LOCAL.
+		app.session.switch_host(hosts::LOCAL);
+		assert_eq!(app.session.current_host(), hosts::LOCAL);
+
+		let opened = tern_open_url(&mut app, remote, "https://session.example", Place::Default)
+			.expect("remote URL opens");
+		let id = opened.blocks[0];
+		assert_eq!(app.session.pane_space(id), Some(second_space));
+		let profile = app
+			.session
+			.pane(id)
+			.and_then(Pane::page)
+			.expect("browser page")
+			.profile
+			.clone();
+		assert_eq!(
+			profile,
+			crate::session::webdata::Store::Session(second_key).profile(),
+			"opened browser profile must belong to the destination session"
+		);
 	}
 }

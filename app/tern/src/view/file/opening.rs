@@ -73,7 +73,7 @@ pub(in crate::view) fn open_link(app: &mut Tern, open: Open) -> Option<u64> {
 }
 
 /// The `how` name (`req.how` of `tern.route.open`) of `how`.
-pub(super) const fn how_name(how: Where) -> &'static str {
+pub(in crate::view) const fn how_name(how: Where) -> &'static str {
 	match how {
 		Where::Default => "default",
 		Where::Preview => "preview",

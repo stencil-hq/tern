@@ -16,6 +16,7 @@ versions (`src/changelog.rs`).
 ### Added
 
 - **Sound while Tern is in front**: hear an agent in another pane waiting for you or ending its turn (Settings › Agents › Notifications, off by default)
+- `tern open` opens `http://` and `https://` URLs in browser blocks and focuses an existing matching pane on the same host and profile instead of duplicating it
 
 #### macOS
 

@@ -30,6 +30,39 @@ use crate::{
 	layout::{Corner, Dir},
 };
 
+/// Whether `word` starts with an `http://` or `https://` scheme.
+pub fn has_http_scheme(word: &str) -> bool {
+	word
+		.get(..7)
+		.is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+		|| word
+			.get(..8)
+			.is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+}
+
+/// Validates and normalizes an `http://` or `https://` URL.
+///
+/// Rejects whitespace, control characters, non-HTTP(S) schemes, and URLs
+/// without a host. Returns the canonicalized URL string (lowercase scheme and
+/// host, default port stripped, empty path normalized to `/`, query and
+/// fragment preserved).
+///
+/// # Errors
+/// When `raw` is not a valid `http://` or `https://` URL.
+pub fn normalize_http_url(raw: &str) -> Result<String, String> {
+	if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+		return Err(String::from("invalid URL: must not contain whitespace or control characters"));
+	}
+	let parsed = url::Url::parse(raw).map_err(|error| format!("invalid URL: {error}"))?;
+	if !matches!(parsed.scheme(), "http" | "https") {
+		return Err(String::from("invalid URL: only http:// and https:// are supported"));
+	}
+	if parsed.host_str().is_none() {
+		return Err(String::from("invalid URL: missing host"));
+	}
+	Ok(parsed.into())
+}
+
 /// Whether this build's windows run browser ops.
 ///
 /// macOS, Linux and Windows windows do (`crate::view::automation` drives
@@ -204,6 +237,24 @@ impl Session {
 		Some(id)
 	}
 
+	/// Opens a browser block on host `host` showing `url` in `profile`'s
+	/// store where `how` places a new block, switching to `host`'s sessions
+	/// when needed so tabs never mix hosts; it takes focus. Returns its id,
+	/// or `None` when `host` is not attached.
+	pub fn open_browser_on(
+		&mut self,
+		host: HostId,
+		url: &str,
+		profile: WebProfile,
+		how: Where,
+	) -> Option<u64> {
+		self.host(host)?;
+		if host != self.current_host() {
+			self.switch_host(host);
+		}
+		Some(self.open_browser(Page { profile, ..Page::new(url.to_owned()) }, how, host))
+	}
+
 	/// Opens a browser block on host `host` showing `page` where `how`
 	/// places a new block, in the focused pane's directory; it takes focus.
 	/// Returns its id.
@@ -225,6 +276,45 @@ impl Session {
 				.and_then(Pane::page)
 				.is_some_and(|page| page.url == url)
 		})
+	}
+
+	/// The browser block in a tab matching `host`, website data `profile`,
+	/// and exact normalized `http(s)` `url` (filtered by `accept`), preferring
+	/// the active tab, then other tabs in the current session.
+	///
+	/// Parked browser panes are outside `self.tabs` and are never returned.
+	pub fn browser_matching(
+		&self,
+		host: HostId,
+		profile: &WebProfile,
+		url: &str,
+		mut accept: impl FnMut(u64) -> bool,
+	) -> Option<u64> {
+		let want = normalize_http_url(url).ok()?;
+		self
+			.tabs
+			.iter()
+			.enumerate()
+			.flat_map(|(at, tab)| {
+				let rank = if at == self.nav.active {
+					0u8
+				} else if tab.space == self.space {
+					1
+				} else {
+					2
+				};
+				tab.blocks().into_iter().map(move |id| (rank, id))
+			})
+			.filter(|&(_, id)| {
+				super::hosts::host_of(id) == host
+					&& accept(id)
+					&& self.pane(id).and_then(Pane::page).is_some_and(|page| {
+						page.profile == *profile
+							&& normalize_http_url(&page.url).ok().as_deref() == Some(want.as_str())
+					})
+			})
+			.min_by_key(|&(rank, _)| rank)
+			.map(|(_, id)| id)
 	}
 
 	/// Opens a browser block on `url` (blank while empty) floating over the

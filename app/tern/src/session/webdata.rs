@@ -211,6 +211,23 @@ pub fn space_key() -> String {
 	format!("{key:032x}")
 }
 
+/// Shared browser-data profile selection policy for both UI sessions and
+/// headless daemon opens.
+fn resolve_profile(data: &BrowserData, space: &str, repo: impl FnOnce() -> Store) -> WebProfile {
+	match data {
+		BrowserData::Shared => WebProfile::Default,
+		BrowserData::Repository => repo().profile(),
+		BrowserData::Session => Store::Session(space.to_owned()).profile(),
+		BrowserData::Profile(name) => Store::Named(name.clone()).profile(),
+	}
+}
+
+/// The store `data` names for a block on this machine in directory `cwd`
+/// and session keyed `space`.
+pub fn local_profile(data: &BrowserData, cwd: &Path, space: &str) -> WebProfile {
+	resolve_profile(data, space, || Store::Repository { host: None, root: repository_root(cwd) })
+}
+
 impl Session {
 	/// The store a new browser block in directory `cwd` on host `host`
 	/// starts in, as [`Settings::browser_data`] says ([`Self::data_profile`]
@@ -219,6 +236,47 @@ impl Session {
 	/// [`Settings::browser_data`]: crate::settings::Settings::browser_data
 	pub fn new_page_profile(&self, cwd: &Path, host: HostId) -> WebProfile {
 		self.data_profile(&self.settings.browser_data, cwd, host, &self.current_space().key)
+	}
+
+	/// The store a new browser block opened for `host` (from `anchor`, if
+	/// given and on `host`) starts in, as [`Settings::browser_data`] says.
+	///
+	/// [`Settings::browser_data`]: crate::settings::Settings::browser_data
+	pub fn page_profile_for(&self, host: HostId, anchor: Option<u64>) -> WebProfile {
+		let explicit = anchor
+			.filter(|&id| hosts::host_of(id) == host)
+			.and_then(|id| self.pane(id));
+		let space_id = explicit.and_then(|p| self.pane_space(p.id)).or_else(|| {
+			if host == self.current_host() {
+				Some(self.space)
+			} else {
+				self.target_space_on(host)
+			}
+		});
+		let pane = explicit.or_else(|| {
+			if host == self.current_host() {
+				self.focused().filter(|p| hosts::host_of(p.id) == host)
+			} else {
+				let target = space_id?;
+				let index = self
+					.nav
+					.recent
+					.get(&target)
+					.and_then(|&tab| self.tab_index(tab))
+					.or_else(|| self.space_tabs(target).first().copied())?;
+				let focus = self.tabs.get(index)?.focus;
+				self.pane(focus).filter(|p| hosts::host_of(p.id) == host)
+			}
+		});
+		let cwd = match pane {
+			Some(pane) => self.inherited_dir(pane),
+			None if host == hosts::LOCAL => self.local_home(),
+			None => hosts::remote_home(),
+		};
+		let space = space_id
+			.and_then(|s| self.space_of(s))
+			.unwrap_or_else(|| self.current_space());
+		self.data_profile(&self.settings.browser_data, &cwd, host, &space.key)
 	}
 
 	/// The store a page scripts open over block `owner` naming none starts
@@ -247,12 +305,7 @@ impl Session {
 	/// ([`repository_root`] on this machine; elsewhere the directory, named
 	/// with its host), the session's or a profile the user made.
 	fn data_profile(&self, data: &BrowserData, cwd: &Path, host: HostId, space: &str) -> WebProfile {
-		match data {
-			BrowserData::Shared => WebProfile::Default,
-			BrowserData::Repository => self.folder_store(cwd, host).profile(),
-			BrowserData::Session => Store::Session(space.to_owned()).profile(),
-			BrowserData::Profile(name) => Store::Named(name.clone()).profile(),
-		}
+		resolve_profile(data, space, || self.folder_store(cwd, host))
 	}
 
 	/// The repository store of a block in directory `cwd` on host `host`.

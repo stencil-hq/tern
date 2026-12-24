@@ -104,7 +104,7 @@ pub(crate) const SYNTAX: [(&str, &str); 53] = [
 	("agents", "tern agents transcript AGENT [--last N] [--json]"),
 	("agents", "tern agents wait AGENT [--until STATE,...] [--timeout SECONDS] [--json]"),
 	("events", "tern events [--filter KIND,...]           "),
-	("open", "tern open [--split right|down|--tab|--preview] [--wait] PATH[:LINE[:COL]]..."),
+	("open", "tern open [--split right|down|--tab|--preview] [--wait] PATH[:LINE[:COL]]|URL..."),
 	(
 		"db",
 		"tern db PATH|--project FILE [--read-only] [--sql FILE]... [--table T] [--import-csv \
@@ -984,10 +984,13 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 				.words
 				.iter()
 				.chain(&args.command)
-				.map(|word| Target::parse(word, &cwd))
-				.collect();
+				.map(|word| Target::parse(word, &cwd).map_err(Fail::Usage))
+				.collect::<Result<_, _>>()?;
 			if files.is_empty() {
 				return Err(Fail::Usage(stencil_i18n::tr!("daemon.cli.open_takes_file").into_owned()));
+			}
+			if place == Place::Preview && files.iter().any(|t| t.url().is_some()) {
+				return Err(Fail::Usage(String::from("--preview only supports files, not URLs")));
 			}
 			args.check_window()?;
 			let opened = open::open(&files, place, args.has("--wait"), args.value("--window"))?;

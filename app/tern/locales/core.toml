@@ -15524,7 +15524,7 @@ zh-Hans = "打开一个窗口，在标签页中从当前目录运行 COMMAND（�
 zh-Hant = "開啟一個視窗，在分頁中從目前目錄執行 COMMAND（僅可作為第一個引數，供桌面環境啟動終端機來執行命令）"
 
 [core.help.open]
-en = "show files in file blocks beside the block it runs in, starting Tern when none runs; --wait returns once they close, so EDITOR='tern open --wait' works"
+en = "show files in file blocks and http(s) URLs in browser blocks beside the block it runs in, starting Tern when none runs; --wait returns once they close, so EDITOR='tern open --wait' works"
 ar = "عرض الملفات في كتل ملفات بجوار الكتلة التي يُنفَّذ فيها الأمر، وتشغيل Tern إن لم يكن قيد التشغيل؛ لا يعود --wait إلا بعد إغلاق كتل الملفات، لذا يعمل EDITOR='tern open --wait'"
 bg = "показва файловете във файлови блокове до блока, в който се изпълнява командата, и стартира Tern, ако не работи; с --wait командата приключва след затварянето им, така че EDITOR='tern open --wait' работи"
 bn = "যে ব্লকে এটি চলে তার পাশে ফাইল ব্লকে ফাইলগুলি দেখান, যখন কোনোটি চলে না তখন Tern শুরু করে; --wait সেগুলি বন্ধ হওয়ার পরে ফিরে আসে, তাই EDITOR='tern open --wait' কাজ করে"

@@ -150,14 +150,21 @@ impl Windows {
 
 /// The window a CLI of window key `window` has open its files among
 /// `clients`: `focused` when it takes relayed opens ([`Request::Opens`])
-/// and shows that key, else the one of them that said hello last.
+/// and shows that key, else the one of them that said hello last. When
+/// `requires_urls` is true, only windows at [`wire::OPEN_URL_LEVEL`] or
+/// newer qualify so older windows never interpret a URL as a file path.
 pub(super) fn open_window(
 	clients: &HashMap<u64, Client>,
 	window: &str,
 	focused: Option<u64>,
+	requires_urls: bool,
 ) -> Option<u64> {
 	pick_window(clients, focused, |c| {
-		c.conn.ready && c.conn.kind.is_window() && c.offers.opens && c.key.window == window
+		c.conn.ready
+			&& c.conn.kind.is_window()
+			&& c.offers.opens
+			&& c.key.window == window
+			&& (!requires_urls || c.conn.version >= wire::OPEN_URL_LEVEL)
 	})
 }
 
