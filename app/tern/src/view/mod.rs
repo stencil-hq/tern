@@ -825,7 +825,14 @@ impl Tern {
 		ui.sync_locale();
 		ui.set_reversible_animations(&["dockFace"]);
 		ui.set_display_rate_animations(&["rd-burst"]);
-		stencil_kit::install(&mut ui, &[&stencil_theme_geist::GEIST, &stencil_theme_geist::PRODUCT]);
+		stencil_kit::install(&mut ui, &[
+			&stencil_kit::ThemePack {
+				#[cfg(target_os = "macos")]
+				emoji: None,
+				..stencil_theme_geist::GEIST
+			},
+			&stencil_theme_geist::PRODUCT,
+		]);
 		stencil_kit::add_sheets(&mut ui, stencil_markdown_view::SHEETS);
 		stencil_termview::add_symbols(&mut ui.fonts);
 		// Standalone figure exports can precede the first mounted diagram.
