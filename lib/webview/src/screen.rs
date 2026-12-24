@@ -65,7 +65,9 @@ pub fn repaint(doc: &mut Document, node: NodeId) {
 	if let Some((screen, _)) = doc.web_slot(node).and_then(|s| s.screen)
 		&& doc.contains(screen)
 	{
-		doc.mark_paint(screen);
+		// Only the pixels of this aria-hidden child changed. Keep the
+		// document generation (and the window's input context) intact.
+		doc.mark_repaint(screen);
 	}
 }
 
