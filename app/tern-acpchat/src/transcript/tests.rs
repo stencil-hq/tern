@@ -50,6 +50,14 @@ fn live_prompt_shows_previews_and_counts_only_missing_ones() {
 	assert!(at(&nodes, "main.e0.images").is_some());
 }
 
+/// A 1×1 PNG.
+fn pixel() -> Vec<u8> {
+	stencil_encoding::base64::decode_forgiving(
+		b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+	)
+	.expect("base64")
+}
+
 /// Applies `update` of thread `thread` at `now`; whether a call claims
 /// the thread.
 fn thread(t: &mut Transcript, thread: &str, update: Value, now: u64) -> bool {

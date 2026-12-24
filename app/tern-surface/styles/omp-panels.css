@@ -2416,6 +2416,15 @@
 		> .sf-text[data-role='omp.sheet.head'] + .sf-col {
 			padding-top: 10px;
 		}
+		/* the subagent that asks, quiet over the question */
+		> .sf-text[data-role='omp.ask.from'] {
+			padding: 14px var(--aq-x) 0;
+			font: 13px/1.4 var(--sans);
+			color: var(--t3);
+			+ .sf-col {
+				padding-top: 4px;
+			}
+		}
 		> .sf-col > .sf-md[data-role='omp.ask.question'] {
 			font: 550 14px/1.4 var(--sans);
 			letter-spacing: -0.012em;
@@ -4312,6 +4321,19 @@
 			overflow-x: auto;
 			overflow-y: hidden;
 			overscroll-behavior: contain;
+			/* as on the question strip, the ends fade over the strip inset and the selected tab is
+			   brought clear of them (scroll-padding) */
+			--job-fade: 16px;
+			scrollbar-width: none;
+			padding-inline: var(--job-fade);
+			scroll-padding: 0 var(--job-fade);
+			mask-image: linear-gradient(
+				90deg,
+				transparent,
+				#000 var(--job-fade),
+				#000 calc(100% - var(--job-fade)),
+				transparent
+			);
 			box-shadow: none;
 			gap: 4px;
 			:is(.sf-tab, .kit-tab-item) {
@@ -4375,7 +4397,10 @@
 		   icon and lines its first tab's label up under the title */
 		&.ph .sf-row[data-role='omp.jobs.bar'] {
 			--job-tab-h: 44px;
-			padding-inline-start: 12px;
+			padding-inline-start: 0;
+			.sf-tabs[data-role='omp.jobs.tabs'] {
+				--job-fade: 12px;
+			}
 			.sf-icon[data-role='omp.jobs.prefix'] {
 				display: none;
 			}

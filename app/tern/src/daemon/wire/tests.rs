@@ -1095,6 +1095,8 @@ fn omp_messages_round_trip_as_control_traffic() {
 		Err(OmpFailure::Missing),
 		Err(OmpFailure::Start(String::from("denied"))),
 		Err(OmpFailure::Exited(String::from("killed"))),
+		Err(OmpFailure::Failed { status: String::from("exit status: 1") }),
+		Err(OmpFailure::Unread),
 		Err(OmpFailure::Timeout { ms: 5 }),
 		Err(OmpFailure::Status { status: 429, message: String::from("slow down") }),
 		Err(OmpFailure::Lost),

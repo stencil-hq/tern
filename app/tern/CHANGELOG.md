@@ -21,10 +21,15 @@ versions (`src/changelog.rs`).
 
 - Text in native UI can be struck through in its own color with the `strike` style
 
+### Changed
+
+- Tables in chats have padded cells and give long text a readable width: short columns wrap to two lines first, then the table scrolls sideways
+
 ### Fixed
 
 - On macOS, browser blocks running out of sight for scripts kept sending frames to the window
 - On macOS, visible browser blocks used more CPU than needed when pages played animations
+- Columns scrolled under a chat table's pinned first column showed through it
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
 - `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
 - Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"
@@ -41,6 +46,12 @@ versions (`src/changelog.rs`).
 - Without a UTF-8 locale, `tmux -CC` could open blank and plain `tmux` panes could lose their directory and status line
 - Dock layout: the Notification Center slid in from the right edge, then opened again from the bell, and slid away when closed
 - Settings › Agents offered Hibernate idle panes where panes cannot hibernate, and could hide Wake on typing in a browser
+- Search command views could show missing results or wrong counts for commands like `rg -efoo` or `grep -nC 2`
+- Floating controls and the Native or Raw choice over a command view could be hard to read on a contrasting background
+- Usage widgets had no provider logo in many languages, and said that omp isn't installed in English whatever Tern's language
+- In Files, AltGr+N opened New File instead of typing its character
+- Additional windows could show you as signed out of Stencil and refuse to start sign-in
+- Parts of the file explorer, disassembler, widgets, SQLite dialogs, project search and settings were in English in Simplified Chinese
 
 #### omp & agent chats
 
@@ -52,10 +63,20 @@ versions (`src/changelog.rs`).
 - Quitting omp could leave text like `tsp;e;{"ev":"ack",…}` at the shell prompt, mostly on remote hosts
 - Bash command previews could bounce up and down while a short loop ran in an omp chat
 - Clicking the path of a file omp is still reading said "File not found" when omp had asked a question about it
+- Approvals didn't say which subagent asked, and an Antigravity subagent's commands showed in the main chat as the main agent's
+- Antigravity subagents showed failed commands as successful, with cut-off arguments and wrong times and line numbers
+- Pictures that Antigravity or its subagents looked at didn't show in the chat
+- Subagents' thoughts showed as replies and split the "Worked for" fold on a subagent's page
+- With omp's Tool Activity on Concise, calls made at once split the "Worked for" fold in two, and a folded call didn't open
+- The scrollbar covered the tabs in Background jobs, and a diagonal swipe over tabs could scroll them the wrong way
+- Oversized provider logos covered the buttons and tabs next to them in omp's Provider icon sheet
+- After signing in to an agent with another account, its chat could keep showing the previous account's limits
+- Scrolling a chat while an agent worked used more GPU than needed at fractional display scales
 
 #### Remote
 
 - Over a slow or dropped remote connection, a restarted terminal could show its old scrollback, or a chat could go blank
+- Linux hosts: one program running out of memory could drop every connection (existing hosts need `OOMPolicy=continue` in `tern-remote.service`)
 
 #### Tabs
 
@@ -69,11 +90,14 @@ versions (`src/changelog.rs`).
 
 - SDKs: Python and TypeScript missed keypad Enter, TypeScript lost the Meta modifier, and Go misread Backspace and some of F13-F20
 - The TypeScript SDK's list of known terminal features omitted image annotation
+- SDKs: modified symbols such as Powerline glyphs were missed, and Alt+Escape was lost before a cut-off key sequence
+- TypeScript SDK: cursor position replies were taken for F3; Go SDK: F3 with a modifier was missed in tmux
 
 #### macOS
 
 - Tern could stay frozen after the display slept and woke until it was restarted
 - Clicking the Tern icon could fail to open a window after starting or restarting Tern from the command line
+- Tern could crash soon after its first launch on M4 Macs running macOS 15.2
 
 #### Windows
 
@@ -85,10 +109,14 @@ versions (`src/changelog.rs`).
 - On Wayland, a file opened with `tern open` from a file manager or another program left the Tern window behind it
 - On NixOS, a tab with a CPU or memory limit could fail to open, saying `systemctl` isn't installed
 - On WSLg, the mouse wheel scrolled too slowly and without smoothing
+- On Wayland, a screen block could ask for permission to share the screen again after an update
 
 #### iOS & Android
 
 - In Add host, the device's SSH public key could run off the right edge of the screen
+- The file toolbar blocked taps on a video's playback controls on phones; Info is now in the top right corner
+- Videos could go silent after seeking or restarting playback on some Android phones
+- Push notifications and Live Activity updates could stop until Tern restarted after a rate limit
 
 ## 1.0.3
 

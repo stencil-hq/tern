@@ -29,14 +29,22 @@ pub struct Permission {
 	request:  acp::RequestPermissionRequest,
 	/// The question: the tool's title.
 	question: String,
+	/// The subagent that asks, when it isn't the chat's own agent.
+	from:     Option<String>,
 	/// The foot's buttons left to right, as indices into the options.
 	order:    Vec<usize>,
 }
 
 impl Permission {
 	/// The sheet for request `id`; `known` is the title of the transcript's
-	/// tool with the same id, for requests that carry none.
-	pub fn new(id: Value, request: acp::RequestPermissionRequest, known: Option<&str>) -> Self {
+	/// tool with the same id, for requests that carry none; `from` names the
+	/// subagent that asks.
+	pub fn new(
+		id: Value,
+		request: acp::RequestPermissionRequest,
+		known: Option<&str>,
+		from: Option<String>,
+	) -> Self {
 		let question = request
 			.tool_call
 			.fields
@@ -47,7 +55,8 @@ impl Permission {
 			.unwrap_or_else(|| {
 				stencil_i18n::tr!("overlays_permission.allow_this_tool_call").into_owned()
 			});
-		let mut sheet = Self { key: Self::key_for(&id), id, request, question, order: Vec::new() };
+		let mut sheet =
+			Self { key: Self::key_for(&id), id, request, question, from, order: Vec::new() };
 		let default = sheet.default();
 		let mut order: Vec<usize> = (0..sheet.request.options.len()).collect();
 		order.sort_by_key(|&i| {
@@ -219,9 +228,18 @@ impl Overlay for Permission {
 				primary: Some(i) == enter,
 			})
 			.collect();
+		// Its own node: Tern's notifications read the question's.
+		let from: Option<Node<Msg>> = self.from.as_deref().map(|agent| {
+			ui::text(stencil_i18n::tr!("overlays_permission.subagent_asks", agent = agent))
+				.key("from")
+				.role("omp.ask.from")
+				.wrap("word")
+				.into()
+		});
 		ui::col()
 			.key(self.key.as_str())
 			.role("omp.overlay.permission")
+			.children(from)
 			.child(
 				ui::col()
 					.gap("md")
@@ -291,7 +309,7 @@ mod tests {
 
 	#[test]
 	fn enter_allows_escape_rejects_once_and_digits_pick_left_to_right() {
-		let mut sheet = Permission::new(Value::from(6), request(), None);
+		let mut sheet = Permission::new(Value::from(6), request(), None, None);
 		assert_eq!(chosen(sheet.key_press(&Key::named("enter"))).as_deref(), Some("allow"));
 		assert_eq!(chosen(sheet.key_press(&Key::named("escape"))).as_deref(), Some("reject"));
 		assert_eq!(chosen(sheet.key_press(&Key::named("1"))).as_deref(), Some("never"));
@@ -304,7 +322,7 @@ mod tests {
 	#[test]
 	fn a_late_click_on_a_closed_sheet_does_not_name_the_next_ones_button() {
 		let key = |id: i32| {
-			let node = Permission::new(Value::from(id), request(), None).node("");
+			let node = Permission::new(Value::from(id), request(), None, None).node("");
 			node
 				.props()
 				.get("key")
@@ -317,7 +335,7 @@ mod tests {
 
 	#[test]
 	fn the_options_are_the_action_rows_buttons_rejects_first_and_the_default_last() {
-		let mut sheet = Permission::new(Value::from(9), request(), None);
+		let mut sheet = Permission::new(Value::from(9), request(), None, None);
 		let node = sheet.node("dock.composer.dialog.permission");
 		let prop = |n: &Node<Msg>, name: &str| {
 			n.props()

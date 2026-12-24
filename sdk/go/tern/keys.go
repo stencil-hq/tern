@@ -286,6 +286,16 @@ func (d *KeyDecoder) csi(b []byte, flush bool) (Key, int, bool) {
 		}
 		name, ok := tildeKeys[code]
 		return mods(Key{Name: name}, num(1)), n, ok
+	case final == 'R':
+		// Cursor position reports are CSI row;col R; tmux encodes modified F3 as CSI 1;mods R.
+		if len(fields) != 2 || fields[0] != "1" || strings.Contains(fields[1], ":") {
+			return Key{}, n, false
+		}
+		m := num(1)
+		if m < 2 || m > 16 {
+			return Key{}, n, false
+		}
+		return mods(Key{Name: "f3"}, m), n, true
 	case final == 'Z':
 		return mods(Key{Name: "tab", Shift: true}, num(1)), n, true
 	case final == 'u':
@@ -332,7 +342,7 @@ func kitty(fields []string, m int) (Key, bool) {
 		r = rune('0' + code - 57399)
 	case kittyKeypad[code] != 0:
 		r = kittyKeypad[code]
-	case code >= 57344:
+	case code >= 57344 && code <= 57454:
 		return Key{}, false
 	}
 	bits := max(m-1, 0)
@@ -406,7 +416,7 @@ func otherKey(code, m int) (Key, bool) {
 		}
 		return k, true
 	}
-	if code < 32 || (code >= 0x7f && code < 0xa0) || (code >= 57344 && code <= 63743) {
+	if code < 32 || (code >= 0x7f && code < 0xa0) || (code >= 57344 && code <= 57454) {
 		return Key{}, false
 	}
 	r := rune(code)

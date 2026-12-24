@@ -834,16 +834,40 @@ esac
 	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
 	daemon.agents.omp_launcher = omp;
 	let window = welcomed(&mut daemon, 1);
-	let mut ask = |ticket, fresh| {
+	let older = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, Request::Hello {
+		version:  wire::OMP_FAILURE_LEVEL - 1,
+		identity: None,
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+	}));
+	let mut ask_from = |from, ticket, fresh| {
 		let json = serde_json::to_string(&OmpRequest::Usage { ticket, fresh }).unwrap();
-		daemon.note(Note::Request(1, Request::Omp { id: 5, json }));
-		omp_answers(&window, 1, Duration::from_secs(10))
+		daemon.note(Note::Request(from, Request::Omp { id: 5, json }));
+		let frames = if from == 1 { &window } else { &older };
+		omp_answers(frames, 1, Duration::from_secs(10))
 	};
+	let mut ask = |ticket, fresh| ask_from(1, ticket, fresh);
 	assert_eq!(ask(1, false), [(5, 1, Ok(serde_json::json!({ "fresh": false })))]);
 	assert_eq!(ask(2, true), [(5, 2, Ok(serde_json::json!({ "fresh": true })))]);
 	write("#!/bin/sh\necho 'no login' >&2\nexit 1\n");
 	assert_eq!(ask(3, false), [(5, 3, Err(OmpFailure::Exited(String::from("no login"))))]);
+	// Tern's own reasons go typed, and in words to a window that can't read
+	// them.
+	let status = String::from("exit status: 1");
+	for (ticket, script, failure) in [
+		(5, "#!/bin/sh\nexit 1\n", OmpFailure::Failed { status }),
+		(6, "#!/bin/sh\necho nonsense\n", OmpFailure::Unread),
+	] {
+		write(script);
+		let words = OmpFailure::Exited(failure.to_string());
+		assert_eq!(ask_from(1, ticket, false), [(5, ticket, Err(failure))]);
+		assert_eq!(ask_from(2, ticket, false), [(5, ticket, Err(words))]);
+	}
 	std::fs::remove_dir_all(dir()).unwrap();
+	assert_eq!(ask_from(1, 4, false), [(5, 4, Err(OmpFailure::Missing))]);
 }
 
 /// The hosted Carly replies waiting on `rx`.

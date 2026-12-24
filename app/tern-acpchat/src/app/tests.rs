@@ -607,6 +607,87 @@ fn a_refused_steer_keeps_its_own_images() {
 	assert!(queue[1].attachments.is_empty());
 }
 
+#[test]
+fn a_subagents_pictures_upload_once_it_opens_the_latest_first() {
+	use crate::{
+		agy,
+		model::ToolStatus,
+		transcript::{Log, now_ms},
+	};
+
+	let dir = tempfile::tempdir().expect("dir");
+	// The result of `step`, its picture padded to 1.5 MB: not all go at once.
+	let result = |step: u64| {
+		let path = dir.path().join(format!("media_{step}.png"));
+		let mut png = stencil_encoding::base64::decode_forgiving(
+			b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+		)
+		.expect("base64");
+		png.resize(3 << 19, step as u8);
+		std::fs::write(&path, png).expect("write the picture");
+		json!({"type": "GENERIC", "status": "DONE", "step_index": step,
+			"content": "Showing binary file of type image/png (MediaResolution=high)",
+			"media": [{"mime_type": "image/png", "uri": path}]})
+	};
+	// A reply looking at a picture in each of `steps`, and their results.
+	let look = |steps: std::ops::Range<u64>| {
+		let call = json!({"name": "read_file", "args": {"Path": "\"shot.png\""}});
+		let reply = json!({"type": "PLANNER_RESPONSE", "status": "DONE",
+			"step_index": steps.start - 1, "created_at": "2026-12-23T17:10:15-07:00",
+			"tool_calls": steps.clone().map(|_| &call).collect::<Vec<_>>()});
+		std::iter::once(reply)
+			.chain(steps.map(result))
+			.map(|record| serde_json::from_value(record).expect("a record"))
+			.collect()
+	};
+	let mut chat = Chat::agy();
+	chat.app.transcript.submit("look", 0, now_ms());
+	for status in ["in_progress", "completed"] {
+		let launch = json!({"sessionUpdate": "tool_call", "toolCallId": "call", "status": status,
+			"title": "Run invoke_subagent", "name": "invoke_subagent",
+			"rawInput": {"Role": "Reader", "TypeName": "self", "Prompt": "look"}});
+		let launch = serde_json::from_value(launch).expect("a launch");
+		chat
+			.app
+			.transcript
+			.apply(launch, now_ms(), &mut |_, _| None);
+	}
+	assert_eq!(chat.app.transcript.agy_launch("call").as_deref(), Some("call"));
+	let observe = |chat: &mut Chat, steps: Vec<agy::Step>| {
+		let update = agy::Update {
+			call: "call".to_owned(),
+			session: "child".to_owned(),
+			status: ToolStatus::Running,
+			steps,
+		};
+		chat.app.transcript.observe("s1", update, now_ms());
+		chat.app.render(&mut chat.ui);
+	};
+	let shown = |chat: &Chat| -> Vec<u64> {
+		let child = chat.app.transcript.observed().next().expect("the child");
+		let Log::Local(log) = child.log else {
+			panic!("a log of its own")
+		};
+		let drawn = |step: &u64| {
+			log.tool(&format!("agy:{step}"))
+				.is_some_and(|tool| tool.image(0).is_some())
+		};
+		(0..9).filter(drawn).collect()
+	};
+
+	observe(&mut chat, look(2..5));
+	assert!(shown(&chat).is_empty(), "nobody looks at them yet");
+	chat.app.view_child("call");
+	chat.app.render(&mut chat.ui);
+	assert_eq!(shown(&chat), [3, 4]);
+	assert!(chat.app.screen.dirty, "the rest is still to come");
+	chat.app.render(&mut chat.ui);
+	assert_eq!(shown(&chat), [2, 3, 4]);
+	assert!(!chat.app.screen.dirty);
+	observe(&mut chat, look(6..7));
+	assert_eq!(shown(&chat), [2, 3, 4, 6], "one it looks at while open");
+}
+
 /// The reply that opens a TSP session.
 const HELLO: &[u8] = b"\x1b_tsp;r;{\"r\":\"hello\",\"v\":1,\"credits\":2}\x1b\\";
 
@@ -840,11 +921,18 @@ impl Chat {
 	}
 
 	fn stream_in(&mut self, session: &str, text: &str) {
-		let update = serde_json::from_value(json!({
-			"sessionUpdate": "agent_message_chunk",
-			"content": {"type": "text", "text": text},
-		}))
-		.expect("a reply chunk");
+		self.update_in(
+			session,
+			json!({
+				"sessionUpdate": "agent_message_chunk",
+				"content": {"type": "text", "text": text},
+			}),
+		);
+	}
+
+	/// The agent sends `update` on `session`.
+	fn update_in(&mut self, session: &str, update: Value) {
+		let update = serde_json::from_value(update).expect("a session update");
 		let note = acp::SessionNotification::new(acp::SessionId::new(session.to_owned()), update);
 		self.app.event(&mut self.ui, Event::Update(note));
 	}
@@ -1074,6 +1162,67 @@ fn a_steer_refused_for_a_sign_in_keeps_the_reply_and_asks_once_the_turn_settles(
 	chat.answer(Some("E"), auth());
 	chat.sign_in();
 	assert_eq!(chat.prompted(7), ["A", "B", "later", "C", "D", "E", "E"]);
+}
+
+#[test]
+fn an_approval_names_the_subagent_that_asks() {
+	/// The text of the node with `role` in the sheet.
+	fn text_of(node: &Node<Msg>, role: &str) -> Option<String> {
+		if node.props().get("role").and_then(Value::as_str) == Some(role) {
+			let mut text = String::new();
+			collect_text(node, &mut text);
+			return Some(text);
+		}
+		node.child_nodes().iter().find_map(|n| text_of(n, role))
+	}
+	const CHILD: &str = "3b3f949c-742c-4ba1-92fc-0f589485e94a";
+	let mut chat = Chat::agy();
+	chat.submit("Check the exit code", Delivery::Interrupt);
+	chat.update_in(
+		"s1",
+		json!({"sessionUpdate": "tool_call", "toolCallId": "call_IS", "name": "invoke_subagent",
+			"title": "Run invoke_subagent", "kind": "other", "status": "completed",
+			"rawInput": {"Prompt": "Run it.", "Role": "Exit checker", "TypeName": "self"}}),
+	);
+	chat.app.transcript.observe(
+		"s1",
+		crate::agy::Update {
+			call:    "call_IS".into(),
+			session: CHILD.into(),
+			status:  crate::model::ToolStatus::Running,
+			steps:   Vec::new(),
+		},
+		1_100,
+	);
+	// A subagent with an ACP session of its own, as Claude's and Codex's have.
+	chat.update_in(
+		"s1",
+		json!({"sessionUpdate": "subagent_update", "sessionId": "child", "title": "Reviewer",
+			"description": "Review it", "state": {"state": "running"}}),
+	);
+	let mut sheet = |session: &str, call: &str| {
+		// agy 1.6.3's request.
+		let request = serde_json::from_value(json!({"sessionId": session, "toolCall": {
+				"toolCallId": call, "name": "run_command", "kind": "execute", "status": "pending",
+				"title": "echo sub-ok; exit 3", "rawInput": {"CommandLine": "echo sub-ok; exit 3"}},
+			"options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}))
+		.expect("a permission request");
+		chat
+			.app
+			.event(&mut chat.ui, Event::Permission { id: json!(1), request });
+		chat.app.show_waiting();
+		let node = chat.app.overlays.dialog(DIALOG_ID).expect("the sheet");
+		chat.app.requests.clear(&mut chat.app.overlays);
+		// Tern's notifications read the question alone.
+		assert_eq!(text_of(&node, "omp.ask.question").as_deref(), Some("echo sub-ok; exit 3"));
+		text_of(&node, "omp.ask.from")
+	};
+	let asks = |name: &str| Some(format!("Subagent {name} asks for approval"));
+	assert_eq!(sheet("s1", &format!("{CHILD}:call_RC")), asks("Exit checker"));
+	assert_eq!(sheet("s1", "f8c1212e-8784-402f-8c84-e108523b26f3:call_RC"), asks("f8c1212e"));
+	assert_eq!(sheet("child", "toolu_01"), asks("Reviewer"));
+	assert_eq!(sheet("s1", "call_RC"), None, "the chat's own agent");
 }
 
 /// agy 1.6.1's `session/new` answer, trimmed: Gemini Neon at thinking level
@@ -1776,14 +1925,20 @@ fn quota_switch_discards_the_pending_answer_and_never_renames_a_reading() {
 			.as_deref(),
 		Some("sun@example.org")
 	);
+	let asked = |chat: &Chat| chat.app.requests.ids(|p| matches!(p, Pending::QuotaStatus));
+	let old = asked(&chat);
+	assert_eq!(old.len(), 1);
 	chat.app.event(&mut chat.ui, auth("moon@example.org"));
 	assert!(chat.app.agent.quota.snapshot.is_none());
-	assert!(
-		!chat
-			.app
-			.requests
-			.in_flight(|p| matches!(p, Pending::QuotaStatus))
-	);
+	let new = asked(&chat);
+	assert_eq!(new.len(), 1, "asked once for the new account");
+	assert_ne!(new, old);
+	let answer = Event::Answer { id: old[0], result: Ok(quota_snapshot(10, 20)) };
+	chat.app.event(&mut chat.ui, answer);
+	assert!(chat.app.agent.quota.snapshot.is_none(), "the old account's answer");
+	// The same account told again changes nothing.
+	chat.app.event(&mut chat.ui, auth("moon@example.org"));
+	assert_eq!(asked(&chat), new);
 	chat.app.event(&mut chat.ui, pushed());
 	assert_eq!(
 		chat
@@ -1833,6 +1988,65 @@ fn signing_out_drops_the_accounts_limits_without_an_auth_push() {
 	chat.app.event(&mut chat.ui, auth(out));
 	sign_out(&mut chat);
 	assert!(chat.app.sign_in.account.is_some());
+}
+
+#[test]
+fn signing_in_asks_for_the_limits_again() {
+	let mut chat = Chat::opened(json!({"protocolVersion":1,"agentCapabilities":{"quota":{}}}));
+	let pushed = QuotaStatus::parse(&quota_snapshot(10, 20)).unwrap();
+	chat.app.event(&mut chat.ui, Event::QuotaStatus(pushed));
+	assert!(chat.app.agent.quota.snapshot.is_some());
+
+	let request = Request {
+		what:   Pending::Authenticate,
+		method: acp::AGENT_METHOD_NAMES.authenticate,
+		params: Value::Null,
+	};
+	chat.app.answer(&mut chat.ui, request, Ok(json!({})));
+	assert!(chat.app.agent.quota.snapshot.is_none(), "it may be another account's");
+	assert!(chat.limit_facts().is_empty());
+	let asked = |sent: &[Value]| {
+		sent
+			.iter()
+			.filter(|m| m["method"] == ext::QUOTA_STATUS)
+			.count()
+	};
+	chat.wire_until(|sent| asked(sent) == 2);
+}
+
+/// The agent may tell the new account only after the sign-in ended, with the
+/// limits asked for already.
+#[test]
+fn an_account_told_after_signing_in_still_gets_its_limits() {
+	let mut chat = Chat::opened(json!({"protocolVersion":1,"agentCapabilities":{"quota":{}}}));
+	let auth = |status: Value| Event::AuthStatus(serde_json::from_value(status).unwrap());
+	let account = |email: &str| json!({"kind":"account","label":"Plan","account":{"email":email}});
+	chat
+		.app
+		.event(&mut chat.ui, auth(account("sun@example.org")));
+	let request = Request {
+		what:   Pending::Authenticate,
+		method: acp::AGENT_METHOD_NAMES.authenticate,
+		params: Value::Null,
+	};
+	chat.app.answer(&mut chat.ui, request, Ok(json!({})));
+	chat
+		.app
+		.event(&mut chat.ui, auth(account("moon@example.org")));
+	chat.reply(|p| matches!(p, Pending::QuotaStatus), Ok(quota_snapshot(10, 20)));
+	let snapshot = chat.app.agent.quota.snapshot.as_ref().expect("the limits");
+	assert_eq!(snapshot.account.as_deref(), Some("moon@example.org"));
+
+	// Signed out, there are none to ask for.
+	chat
+		.app
+		.event(&mut chat.ui, auth(json!({"kind":"none","label":"Not logged in"})));
+	assert!(
+		!chat
+			.app
+			.requests
+			.in_flight(|p| matches!(p, Pending::QuotaStatus))
+	);
 }
 
 #[test]

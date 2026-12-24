@@ -1891,7 +1891,8 @@ message Reply {
     string reply = 2;
   }
   // What omp session `id` (`Request.Omp`) reports (level 29): `reply` is
-  // `daemon::omp::OmpReply` JSON.
+  // `daemon::omp::OmpReply` JSON. The failures `Failed` and `Unread` go to
+  // windows of level 98 on; older ones get them in words, as `Exited`.
   message Omp {
     uint64 id = 1;
     string reply = 2;
