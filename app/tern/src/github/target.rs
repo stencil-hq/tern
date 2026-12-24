@@ -33,7 +33,8 @@ pub struct Repo {
 	/// The host it lives on, in lower case; saved only when not github.com.
 	#[serde(default = "default_host", skip_serializing_if = "is_default_host")]
 	pub host:  Cow<'static, str>,
-	/// Its owner: a user's or an organization's login.
+	/// Its owner: a user's or an organization's login, or the full path of a
+	/// nested group.
 	pub owner: String,
 	/// Its name.
 	pub name:  String,
@@ -531,10 +532,11 @@ mod tests {
 		assert_eq!(serde_json::from_str::<Repo>(saved).unwrap(), tern());
 		assert_eq!(serde_json::to_string(&tern()).unwrap(), saved);
 
-		let elsewhere = Repo { host: "git.example.com".into(), ..tern() };
+		let elsewhere =
+			Repo { host: "git.example.com".into(), ..Repo::new("group/subgroup", "tern") };
 		let saved = serde_json::to_string(&elsewhere).unwrap();
 		assert_eq!(serde_json::from_str::<Repo>(&saved).unwrap(), elsewhere);
-		assert_eq!(elsewhere.url(), "https://git.example.com/stencil-hq/tern");
+		assert_eq!(elsewhere.url(), "https://git.example.com/group/subgroup/tern");
 	}
 
 	#[test]
