@@ -14,6 +14,10 @@ use stencil_math::{Size, Vec2};
 use stencil_ui::{
 	Document, EditCommand, HostText, InputEvent, Modifiers, NodeId, Pointer, PointerButton,
 	ScrollBehavior, ScrollPhase, SvgElement, Tag, TextPos,
+	a11y::{
+		self,
+		accesskit::{Action, Role},
+	},
 	css::{self, FontFamily, GenericFamily, Keyword, Property},
 	gfx,
 };
@@ -18694,7 +18698,7 @@ fn the_work_heads_full_spotlight_total_changes_star_at_the_notice_threshold() {
 				note("n0", "muted", "held out · would save 374 toks"),
 				note("n1", "accent", "saved 1.8K toks"),
 			]),
-			1 => blocks.push(note("n2", "accent", "saved 441 toks")),
+			1 => blocks.push(note("n2", "accent", "saved 815 toks")),
 			2 => blocks.push(note("n3", "accent", "reshaped, +15 toks")),
 			3 => blocks.push(note("n4", "accent", "saved 7K toks")),
 			_ => {},
@@ -18708,7 +18712,8 @@ fn the_work_heads_full_spotlight_total_changes_star_at_the_notice_threshold() {
 	let head = with_class(&pane, "sf-work-head")[0];
 	let spot = pane.child(head, "sf-work-spot");
 	assert!(!pane.app.ui.has_class(spot, "sf-hidden"));
-	// 374 + 1.8k + 441 − 15 from folded steps, plus 7k from a visible step.
+	// 1.8k + 815 − 15 from folded steps, plus 7k from a visible step. The held
+	// out note saved nothing.
 	assert_eq!(pane.child_text(head, "sf-work-spot"), "\u{f005}9.6k");
 	assert_eq!(attr(&pane, spot, "data-tone").as_deref(), Some("accent"), "any applied");
 
@@ -18762,6 +18767,235 @@ fn a_click_on_a_spotlight_figure_runs_its_notes_action_and_keeps_the_step_open()
 	pane.pass(FOLDED_MS);
 	let ui = &pane.app.ui;
 	assert!(!ui.has_class(pane.el("t0").expect("drawn"), "sf-folded"), "the step stays open");
+}
+
+/// The role assistive technology can click `el` as, if any.
+fn clickable_as(pane: &Pane, el: NodeId) -> Option<Role> {
+	let id = a11y::node_id(el);
+	let tree = pane.app.ui.accessibility_tree(None);
+	let (_, node) = tree.nodes.iter().find(|(at, _)| *at == id)?;
+	node.supports_action(Action::Click).then(|| node.role())
+}
+
+/// Step `t{i}` with its Spotlight note, keyed `spotlight:c{i}`, saying `words`
+/// and offering `actions`.
+fn spotlit(i: usize, words: &str, actions: &Value) -> [Value; 2] {
+	[
+		ran(&format!("t{i}"), &format!("Step {i}"), "done"),
+		json!({"id": format!("n{i}"), "k": "text", "p": {"role": "omp.tool.spotlight",
+			"tone": "accent", "key": format!("spotlight:c{i}"), "actions": actions,
+			"spans": [{"t": "\u{f005}", "s": "icon"}, {"t": format!("spotlight: {words}")}]}}),
+	]
+}
+
+#[test]
+fn a_click_on_the_work_heads_spotlight_total_names_all_the_runs_notes() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	let run = json!({"click": "spotlight", "run": "spotlight.run"});
+	let mut blocks = vec![json!({"id": "q", "k": "md", "p": {"text": "Why?"}})];
+	// The first note's original is gone, the last has no figure to add.
+	blocks.extend(spotlit(0, "saved 200 toks", &json!({"click": "spotlight"})));
+	blocks.extend(spotlit(1, "saved 500 toks", &run));
+	blocks.extend(spotlit(2, "reshaped, +100 toks", &run));
+	blocks.extend(spotlit(3, "held out · would save 900 toks", &run));
+	blocks.extend(spotlit(4, "held out", &run));
+	blocks.push(answer("a"));
+	pane.main(&blocks);
+	pane.pass(FOLDED_MS);
+	let head = with_class(&pane, "sf-work-head")[0];
+	let spot = pane.child(head, "sf-work-spot");
+	assert_eq!(pane.child_text(spot, "sf-work-spot-count"), "600", "what was held out is apart");
+	assert_eq!(attr(&pane, spot, "role").as_deref(), Some("button"));
+	assert_eq!(attr(&pane, spot, "aria-label").as_deref(), Some("Spotlight 600"));
+	let label = pane.child(head, "sf-work-label");
+	let name = attr(&pane, label, "aria-label").expect("named");
+	assert!(!name.contains("Spotlight"), "the button alone says the count: {name}");
+	let unfolded = |pane: &Pane| attr(pane, label, "aria-expanded");
+	assert_eq!(unfolded(&pane).as_deref(), Some("false"));
+	pane.events();
+
+	let opened = json!({"ev": "action", "id": "n1", "act": "spotlight.run", "sf": "s1", "value":
+		r#"["spotlight:c0","spotlight:c1","spotlight:c2","spotlight:c3","spotlight:c4"]"#});
+	pane.click(spot);
+	pane.sync();
+	assert_eq!(pane.events(), std::slice::from_ref(&opened));
+	pane.app.ui.focus(spot);
+	pane.key(stencil_ui::Key::Enter);
+	pane.sync();
+	assert_eq!(pane.events(), [opened]);
+	pane.pass(FOLDED_MS);
+	assert_eq!(unfolded(&pane).as_deref(), Some("false"), "the run stays folded");
+
+	pane.click(label);
+	pane.sync();
+	pane.pass(FOLDED_MS);
+	assert_eq!(unfolded(&pane).as_deref(), Some("true"), "a click beside the star unfolds it");
+	assert_eq!(pane.events(), [] as [Value; 0]);
+}
+
+/// A grouped read held out whole says no count, yet its comparisons open.
+#[test]
+fn a_run_whose_spotlight_notes_have_no_count_still_opens_its_results() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	let mut blocks = vec![json!({"id": "q", "k": "md", "p": {"text": "Why?"}})];
+	blocks.extend(spotlit(0, "held out", &json!({"run": "spotlight.run"})));
+	blocks.push(answer("a"));
+	pane.main(&blocks);
+	pane.pass(FOLDED_MS);
+	let head = with_class(&pane, "sf-work-head")[0];
+	let spot = pane.child(head, "sf-work-spot");
+	assert!(!pane.app.ui.has_class(spot, "sf-hidden"));
+	assert_eq!(pane.child_text(head, "sf-work-spot"), "\u{f005}", "a star without a number");
+	assert_eq!(attr(&pane, spot, "aria-label").as_deref(), Some("Spotlight"));
+	assert_eq!(clickable_as(&pane, spot), Some(Role::Button));
+	pane.events();
+	pane.click(spot);
+	pane.sync();
+	assert_eq!(pane.events(), [json!({"ev": "action", "id": "n0", "act": "spotlight.run",
+		"sf": "s1", "value": r#"["spotlight:c0"]"#})]);
+
+	pane.frame(json!([["set", "n0", {"actions": {}}]]));
+	pane.sync();
+	assert!(pane.app.ui.has_class(spot, "sf-hidden"), "nothing to say or open");
+	pane.frame(json!([["set", "n0", {"actions": {"run": "spotlight.run"}}]]));
+	pane.sync();
+	assert!(!pane.app.ui.has_class(spot, "sf-hidden"));
+	pane.events();
+	pane.click(spot);
+	pane.sync();
+	assert_eq!(pane.events().len(), 1, "offered again, it opens them once");
+}
+
+/// omp's held-out notes say a count but bring no star of their own.
+#[test]
+fn a_run_whose_spotlight_results_were_all_held_out_shows_a_star_by_its_count() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	pane.main(&[
+		json!({"id": "q", "k": "md", "p": {"text": "Why?"}}),
+		ran("t0", "Step 0", "done"),
+		json!({"id": "n0", "k": "text", "p": {"role": "omp.tool.spotlight", "tone": "muted",
+			"key": "spotlight:c0", "actions": {"click": "spotlight", "run": "spotlight.run"},
+			"spans": [{"t": "spotlight: held out · would save 300 toks"}]}}),
+		answer("a"),
+	]);
+	pane.pass(FOLDED_MS);
+	let head = with_class(&pane, "sf-work-head")[0];
+	let spot = pane.child(head, "sf-work-spot");
+	assert_eq!(clickable_as(&pane, spot), Some(Role::Button));
+	assert_eq!(pane.child_text(head, "sf-work-spot"), "\u{f005}300");
+	let icon = pane.child(spot, "sf-work-spot-icon");
+	assert!(!pane.app.ui.has_class(icon, "sf-hidden"), "the star shows");
+}
+
+/// A step can carry held-out and applied notes together: its line and the head
+/// of a run without others count them alike.
+#[test]
+fn a_steps_spotlight_figure_leaves_out_what_was_held_out_as_the_heads_does() {
+	for (second, figure) in [("saved 1.8K toks", "1.8k"), ("held out · would save 400 toks", "700")]
+	{
+		let mut pane = Pane::new();
+		pane.work = true;
+		let [step, held] = spotlit(0, "held out · would save 300 toks", &json!({}));
+		let [_, second] = spotlit(1, second, &json!({}));
+		pane.main(&[
+			json!({"id": "q", "k": "md", "p": {"text": "Why?"}}),
+			step,
+			held,
+			second,
+			answer("a"),
+		]);
+		let head = with_class(&pane, "sf-work-head")[0];
+		let row = pane.child(work_line(&pane, "Step 0"), "sf-work-row");
+		for at in [head, row] {
+			let spot = pane.child(at, "sf-work-spot");
+			assert_eq!(pane.child_text(spot, "sf-work-spot-count"), figure);
+		}
+	}
+}
+
+#[test]
+fn the_spotlight_total_adds_up_exact_counts_when_the_notes_have_them() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	let mut blocks = vec![json!({"id": "q", "k": "md", "p": {"text": "Why?"}})];
+	for i in 0..2 {
+		let [step, mut note] = spotlit(i, "saved 1.6K toks", &json!({}));
+		note["p"]["aria"] = json!("spotlight: saved 1,550 toks");
+		blocks.extend([step, note]);
+	}
+	blocks.push(answer("a"));
+	pane.main(&blocks);
+	let spot = pane.child(with_class(&pane, "sf-work-head")[0], "sf-work-spot");
+	assert_eq!(pane.child_text(spot, "sf-work-spot-count"), "3.1k", "not 3.2k");
+}
+
+#[test]
+fn the_spotlight_total_of_a_run_still_working_takes_clicks_as_notes_arrive() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	let run = json!({"click": "spotlight", "run": "spotlight.run"});
+	let mut blocks = vec![json!({"id": "q", "k": "md", "p": {"text": "Why?"}})];
+	for i in 0..8 {
+		blocks.extend(spotlit(i, "saved 100 toks", &run));
+	}
+	blocks.push(bash("t8", "Step 8", "running"));
+	pane.main(&blocks);
+	let head = with_class(&pane, "sf-work-head")[0];
+	assert!(pane.app.ui.has_class(head, "working"));
+	let [_, late] = spotlit(8, "saved 50 toks", &run);
+	pane.frame(json!([["add", "n8", "main", null, late]]));
+	pane.sync();
+	pane.events();
+	pane.click(pane.child(head, "sf-work-spot"));
+	pane.sync();
+	let events = pane.events();
+	let keys: Vec<String> = (0..9).map(|i| format!("spotlight:c{i}")).collect();
+	assert_eq!(events.len(), 1);
+	assert_eq!(events[0]["value"], json!(json!(keys).to_string()), "held steps' notes too");
+}
+
+/// An omp that offers no results for the run (older, or their originals are
+/// gone) leaves the total a part of the head.
+#[test]
+fn a_spotlight_total_without_results_to_open_folds_with_the_head() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	let run = json!({"click": "spotlight", "run": "spotlight.run"});
+	let mut blocks = vec![json!({"id": "q", "k": "md", "p": {"text": "Why?"}})];
+	blocks.extend(spotlit(0, "saved 200 toks", &run));
+	blocks.push(answer("a"));
+	pane.main(&blocks);
+	pane.pass(FOLDED_MS);
+	let head = with_class(&pane, "sf-work-head")[0];
+	let spot = pane.child(head, "sf-work-spot");
+	assert!(pane.app.ui.has_class(spot, "sf-act"));
+	assert_eq!(clickable_as(&pane, spot), Some(Role::Button));
+	let label = pane.child(head, "sf-work-label");
+	let named = |pane: &Pane| {
+		attr(pane, label, "aria-label")
+			.expect("named")
+			.ends_with("Spotlight 200")
+	};
+	assert!(!named(&pane), "the button says the count");
+
+	pane.frame(json!([["set", "n0", {"actions": {"click": "spotlight"}}]]));
+	pane.sync();
+	assert!(!pane.app.ui.has_class(spot, "sf-act"));
+	assert_eq!(attr(&pane, spot, "role"), None);
+	assert_eq!(clickable_as(&pane, spot), None, "no click target beside the head's");
+	assert_eq!(clickable_as(&pane, label), Some(Role::Button));
+	assert!(named(&pane), "the head says the same count now");
+	let unfolded = |pane: &Pane| attr(pane, label, "aria-expanded");
+	assert_eq!(unfolded(&pane).as_deref(), Some("false"));
+	pane.events();
+	pane.click(spot);
+	pane.sync();
+	pane.pass(FOLDED_MS);
+	assert_eq!(unfolded(&pane).as_deref(), Some("true"), "the click unfolds the run");
+	assert_eq!(pane.events(), [] as [Value; 0]);
 }
 
 #[test]

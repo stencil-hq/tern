@@ -41,6 +41,14 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 				cx.st.event(ev);
 				continue;
 			},
+			Do::Spotlight(ids) => {
+				if let Some((note, act, keys)) = crate::fold::spotlight_run(cx.doc(), &ids) {
+					let mut ev = action_event(cx, note.id(), note, act, None, mods);
+					ev["value"] = json!(json!(keys).to_string());
+					cx.st.event(ev);
+				}
+				continue;
+			},
 			Do::Action(act) => act,
 		};
 		if item.is_none()
@@ -653,6 +661,23 @@ pub fn queue_line(
 		what: Do::Line(act.to_owned(), fields),
 		mods,
 	});
+	st.dirty = true;
+}
+
+/// Queues the click on the Spotlight total of the work run at `key`, holding
+/// blocks `ids`, for the next sync, after the composition under way
+/// ([`commit_composition`]).
+pub fn run_spotlight(
+	st: &mut State,
+	ui: &mut stencil_ui::Document,
+	key: &str,
+	ids: Vec<String>,
+	mods: Modifiers,
+) {
+	commit_composition(st, ui);
+	st.pointer
+		.acts
+		.push(Act { id: key.to_owned(), item: None, what: Do::Spotlight(ids), mods });
 	st.dirty = true;
 }
 

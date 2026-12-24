@@ -215,7 +215,7 @@ other terminal, tell a hold from the repeats yourself.
 
 The common `actions` prop says what a pointer does on a node. It is an
 object with an action per gesture, `{"click": act, "dblclick": act, "menu":
-[act…], "outside": act, "swipe": {"left"?, "right"?, "up"?, "down"?}}`,
+[act…], "outside": act, "run": act, "swipe": {"left"?, "right"?, "up"?, "down"?}}`,
 every key optional:
 
 ```json
@@ -276,6 +276,12 @@ every key optional:
   `meta` (⌘ is `meta`), and is absent when none is.
 - `values` is there when the node sits in an `el` `form`
   ([Form values](#form-values)).
+- `run`, on a Spotlight note (role `omp.tool.spotlight`), is what a click,
+  Enter or Space on the Spotlight total of the note's whole work run sends
+  ([`tool`](../elements/work.md#tool)). The event comes from the run's first
+  note that has one. Its `value` is a string to parse, holding the JSON array
+  of the `key`s of all the run's Spotlight notes, in order:
+  `"value":"[\"spotlight:c0\",\"spotlight:c1\"]"`.
 - `swipe` names an action per side the node can be thrown toward
   ([Throwing a node](#throwing-a-node)); its event is the click's, from the
   node thrown.

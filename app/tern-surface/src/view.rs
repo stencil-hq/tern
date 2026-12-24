@@ -1599,6 +1599,9 @@ enum Do {
 	/// Sends a `diff` line's action with its fields (`side`, `old`, `new`):
 	/// `actions.line` ([`crate::kinds::diff`]).
 	Line(String, serde_json::Map<String, Value>),
+	/// Opens the Spotlight results of the work run holding these blocks
+	/// ([`crate::fold::spotlight_run`]).
+	Spotlight(Vec<String>),
 	/// Reports a control the user flipped ([`kinds::el::changed`]).
 	Flip,
 	/// Copies a thought's text ([`crate::thoughts::text`]): its Copy button.

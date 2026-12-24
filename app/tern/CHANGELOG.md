@@ -15,6 +15,10 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+#### omp & agent chats
+
+- Click the Spotlight total beside "Worked for" to choose among all the results it saved tokens on and open their comparisons (needs an omp version that supports it)
+
 #### Plugins
 
 - Text in native UI can be struck through in its own color with the `strike` style
@@ -73,6 +77,7 @@ versions (`src/changelog.rs`).
 - Oversized provider logos covered the buttons and tabs next to them in omp's Provider icon sheet
 - After signing in to an agent with another account, its chat could keep showing the previous account's limits
 - Scrolling a chat while an agent worked used more GPU than needed at fractional display scales
+- Spotlight totals beside "Worked for" and on a step's line no longer count tokens that held-out results only would have saved
 
 #### Remote
 
