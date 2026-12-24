@@ -56,6 +56,14 @@ pub(super) fn tag(doc: &mut Document, prefs: prefs::Prefs) {
 		(stencil_i18n::tr!("prefs.agents.fold_thinking"), "thoughts expand reasoning collapse"),
 		(stencil_i18n::tr!("prefs.agents.thought_lines"), "thought lines thinking lines max lines"),
 		(
+			stencil_i18n::tr!("prefs.pages.idle_scrollback"),
+			"history buffer lines trim limit inactive memory ram",
+		),
+		(
+			stencil_i18n::tr!("prefs.pages.idle_scrollback_after"),
+			"history buffer trim inactive time minutes memory ram",
+		),
+		(
 			stencil_i18n::tr!("prefs.agents.hibernate_enabled"),
 			"hibernation sleep suspend idle memory ram experimental enable",
 		),

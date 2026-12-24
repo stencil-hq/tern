@@ -2660,6 +2660,20 @@ impl Session {
 					.map(|&id| native(id))
 					.collect()
 			};
+			let held: Vec<u64> = self
+				.panes
+				.iter()
+				.filter(|p| host_of(p.id) == host.id && !order[..shown].contains(&p.id))
+				.filter(|p| {
+					self.finding == Some(p.id)
+						|| p
+							.term
+							.as_ref()
+							.is_some_and(|term| term.with_screen_summary(|s| s.in_use))
+				})
+				.map(|p| native(p.id))
+				.collect();
+			client.hold(&held);
 			let shown = of_host(&order[..shown]).len();
 			client.prioritize_layout(&of_host(order), shown);
 			if shown > 0 {

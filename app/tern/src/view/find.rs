@@ -449,6 +449,11 @@ fn docked(app: &mut Tern, on: bool) {
 	app.ui.toggle_class(app.regions.panel, "ph-finding", on);
 }
 
+/// The pane the bar is open on.
+pub const fn pane(app: &Tern) -> Option<u64> {
+	app.find.pane
+}
+
 /// Whether the bar is open.
 pub const fn is_open(app: &Tern) -> bool {
 	app.find.pane.is_some()
@@ -1416,6 +1421,53 @@ mod tests {
 		assert!(!is_open(&app));
 		assert!(search::has_focus(&app));
 		assert_eq!(search::state(&app).expect("open")["query"], "needle");
+	}
+
+	/// Hiding the window leaves the bar open: the daemon hears that its pane is
+	/// in use, though an empty query marks nothing on the screen.
+	#[test]
+	fn an_open_bar_without_a_query_holds_its_pane_while_the_window_is_hidden() {
+		use crate::daemon::{
+			client,
+			identity::Identity,
+			wire::{Request, VERSION},
+		};
+
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let (client, sent) = client::recording(VERSION, None);
+		app.session.attach(client, crate::daemon::client::Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		app.render();
+		let id = app.session.focus_id().expect("a pane");
+		let held = |sent: &parking_lot::Mutex<Vec<Request>>| {
+			std::mem::take(&mut *sent.lock())
+				.into_iter()
+				.filter_map(|r| match r {
+					Request::Held { panes } => Some(panes),
+					_ => None,
+				})
+				.collect::<Vec<_>>()
+		};
+		open(&mut app);
+		assert!(app.find.bar().query(&app.ui).is_empty());
+		crate::view::services::session_news(&mut app);
+		assert_eq!(held(&sent), Vec::<Vec<u64>>::new(), "on screen it needs no holding");
+		app.ui.set_occluded(true);
+		crate::view::services::session_news(&mut app);
+		assert_eq!(held(&sent), [vec![crate::session::hosts::native(id)]]);
+		close(&mut app);
+		crate::view::services::session_news(&mut app);
+		assert_eq!(held(&sent), [Vec::<u64>::new()]);
 	}
 
 	/// Opening an open bar again selects the query kept from the last

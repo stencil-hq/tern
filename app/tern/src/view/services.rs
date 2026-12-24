@@ -522,8 +522,9 @@ pub(super) fn find_results(app: &mut Tern) {
 	}
 }
 
-fn session_news(app: &mut Tern) {
+pub(super) fn session_news(app: &mut Tern) {
 	app.session.set_window_shown(!app.ui.occluded());
+	app.session.finding = super::find::pane(app);
 	let polled = app.session.poll();
 	if polled != Polled::Nothing {
 		super::workplane::heard(app);

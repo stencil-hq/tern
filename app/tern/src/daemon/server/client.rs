@@ -161,6 +161,9 @@ pub(super) struct View {
 	bulk:             Option<Bulk>,
 	/// The panes it shows now, as it last said ([`Request::Shown`]).
 	pub(super) shown: Vec<u64>,
+	/// The panes out of its sight whose scrollback its user is at
+	/// ([`Request::Held`]).
+	pub(super) held:  Vec<u64>,
 	/// It said what it shows at least once: until then it has no say in
 	/// which panes are seen ([`super::Daemon::tell_sight`]).
 	pub(super) said:  bool,

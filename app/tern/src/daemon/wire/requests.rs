@@ -680,6 +680,13 @@ pub enum Request {
 		/// The panes.
 		panes: Vec<u64>,
 	},
+	/// The panes out of this window's sight whose scrollback its user is at
+	/// (scrolled back, with text selected or searched), each time that
+	/// changes ([`IDLE_SCROLLBACK_LEVEL`]): the daemon does not trim them.
+	Held {
+		/// The panes.
+		panes: Vec<u64>,
+	},
 	/// Whether this window reads pane `pane`'s checkout and shows it itself
 	/// ([`CHECKOUT_LEVEL`]): the pane's live surface hears (TSP `checkout`)
 	/// what the window whose sizes apply said last.

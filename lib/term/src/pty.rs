@@ -659,6 +659,9 @@ pub struct ScreenSummary<S> {
 	pub chat_doc:  Option<(crate::SurfaceId, crate::surface::EpochId)>,
 	/// The state and blocker of the current status record.
 	pub status:    Option<(crate::status::State, Option<crate::status::Blocker>)>,
+	/// The user is at something in the scrollback
+	/// ([`Screen::history_in_use`]).
+	pub in_use:    bool,
 }
 
 impl<'a> ScreenSummary<&'a str> {
@@ -675,6 +678,7 @@ impl<'a> ScreenSummary<&'a str> {
 				.rfind(|s| s.chat())
 				.map(|s| (s.key(), s.doc().epoch())),
 			status:    screen.status().current().map(|r| (r.state, r.blocker)),
+			in_use:    screen.history_in_use(),
 		}
 	}
 }
@@ -689,6 +693,7 @@ impl<S> ScreenSummary<S> {
 			drew: self.drew,
 			chat_doc: self.chat_doc,
 			status: self.status,
+			in_use: self.in_use,
 		}
 	}
 }

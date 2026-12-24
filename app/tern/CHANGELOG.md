@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Idle scrollback limit** (off by default): Settings › Terminal › Scrolling can permanently trim the oldest lines of long-idle terminals to save memory
+
 ## 1.0.4
 
 ### Added

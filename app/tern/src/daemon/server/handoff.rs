@@ -392,6 +392,7 @@ impl Daemon {
 				prompt: saved.prompt,
 				wrote_at: Instant::now(),
 				last_input_at: Instant::now(),
+				viewed_at: Instant::now(),
 				window: pane.window,
 				handles: HandleTracker { handle },
 				resume: saved.resume,

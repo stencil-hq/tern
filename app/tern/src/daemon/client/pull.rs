@@ -85,6 +85,8 @@ pub(super) struct Pull {
 	on:         bool,
 	/// A connection is up (welcomed, not lost since).
 	live:       bool,
+	/// Its daemon trims idle panes ([`wire::IDLE_SCROLLBACK_LEVEL`]).
+	trims:      bool,
 	/// The daemon run the mirrors' `seq`s count in (the last
 	/// [`wire::Reply::Panes`]'s).
 	epoch:      Option<u64>,
@@ -104,6 +106,8 @@ pub(super) struct Pull {
 	all:        bool,
 	/// What the last [`Request::Shown`] on this connection said.
 	told:       Option<Vec<u64>>,
+	/// The panes the window holds out of sight ([`Self::hold`]).
+	held:       Vec<u64>,
 	/// The scrollback page in flight: its pane and the request's name
 	/// ([`Request::HistoryPage`]'s `request`).
 	page:       Option<(u64, u64)>,
@@ -121,8 +125,12 @@ impl Pull {
 	/// window shows.
 	pub(super) fn welcomed(&mut self, version: u32, out: &mut Vec<Request>) {
 		self.on = version >= wire::PULL_LEVEL;
+		self.trims = version >= wire::IDLE_SCROLLBACK_LEVEL;
 		self.restart();
 		self.live = true;
+		if self.on && !self.held.is_empty() {
+			out.push(Request::Held { panes: self.held.clone() });
+		}
 		self.tell_shown(out);
 	}
 
@@ -427,6 +435,19 @@ impl Pull {
 		self.pump(out);
 	}
 
+	/// The panes out of sight whose scrollback the window's user is at are
+	/// `held` now.
+	pub(super) fn hold(&mut self, held: &[u64], out: &mut Vec<Request>) {
+		if self.held == held {
+			return;
+		}
+		self.held.clear();
+		self.held.extend_from_slice(held);
+		if self.on && self.live {
+			out.push(Request::Held { panes: held.to_vec() });
+		}
+	}
+
 	/// The view scrolled to the top of pane `pane`'s scrollback.
 	pub(super) fn want(&mut self, pane: u64, out: &mut Vec<Request>) {
 		if !self.on {
@@ -467,8 +488,9 @@ impl Pull {
 		let shown = &self.order[..self.shown];
 		let unchanged = match &self.told {
 			Some(told) => told == shown,
-			// Nothing shown yet: nothing to say.
-			None => shown.is_empty(),
+			// Nothing shown yet: nothing to say, but to a daemon that would
+			// take every pane for shown until it hears, once there are any.
+			None => shown.is_empty() && (!self.trims || self.order.is_empty()),
 		};
 		if !unchanged {
 			out.push(Request::Shown { panes: shown.to_vec() });

@@ -62,6 +62,19 @@ fn hibernate_defaults_partial_override_and_clamp() {
 }
 
 #[test]
+fn the_idle_scrollback_limit_is_off_by_default_and_belongs_to_the_host() {
+	use stencil_settings::Side;
+	let defaults = Settings::default();
+	assert_eq!((defaults.idle_scrollback_lines, defaults.idle_scrollback_minutes), (0, 60));
+	let json = r#"{"idle_scrollback_lines": 5000, "idle_scrollback_minutes": 0}"#;
+	let mut loaded: Settings = serde_json::from_str(json).expect("json");
+	loaded.clamp();
+	assert_eq!((loaded.idle_scrollback_lines, loaded.idle_scrollback_minutes), (5000, 1));
+	assert_eq!(side::of("idle_scrollback_lines"), Some(Side::HOST));
+	assert_eq!(side::of("idle_scrollback_minutes"), Some(Side::HOST));
+}
+
+#[test]
 fn saves_only_values_off_their_defaults() {
 	assert_eq!(Settings::default().changes().expect("json"), serde_json::json!({}));
 	let mut settings = Settings { font_size: 15, ..Settings::default() };

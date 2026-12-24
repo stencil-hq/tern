@@ -176,6 +176,9 @@ pub struct Session {
 	/// on another Space or hidden with its app ([`Self::set_window_shown`]).
 	/// Out of sight it draws and shows no pane.
 	window_shown:          bool,
+	/// The pane whose Find bar is open, with a query or none yet
+	/// (`view::find`): held from being trimmed while the window is hidden.
+	pub(crate) finding:    Option<u64>,
 	/// The window draws a split tab one pane at a time, the focused one, as
 	/// a zoom would (the phone shell; `view::stage::sync` says so): what
 	/// [`Self::drawn`] counts as in sight.
@@ -740,6 +743,7 @@ impl Session {
 			},
 			window_focused: true,
 			window_shown: true,
+			finding: None,
 			solo: false,
 			looks: Looks {
 				theme: stencil_term::Theme::default(),

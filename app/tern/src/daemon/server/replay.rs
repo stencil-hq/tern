@@ -112,6 +112,12 @@ impl Replay {
 		}
 	}
 
+	/// The pane's oldest scrollback lines went, with its output count at
+	/// `seq`: as after a renumbering, no replay spans it.
+	pub(super) const fn trimmed(&mut self, seq: u64) {
+		self.renumbered = Some(seq);
+	}
+
 	/// The frames sent after output `have`, oldest first; `None` when some
 	/// were dropped, or the scrollback was renumbered since. The caller
 	/// checks `have` is no later than the pane's count.

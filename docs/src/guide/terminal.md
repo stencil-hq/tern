@@ -61,6 +61,20 @@ Settings › Terminal › Scrolling › Scrollback sets how many lines each
 terminal keeps. The same section sets smooth scrolling, the scrollbar and
 scroll speed. **Restart shell** starts the block's shell again.
 
+To save memory, **Idle scrollback limit** in the same section makes idle
+terminals keep fewer lines; it is off by default. A terminal is idle once it
+has had no output and no input and has not been on screen for the time set by
+**Trim idle scrollback after** (60 minutes by default), even if a silent
+program still runs in it. Its oldest lines past the limit are then deleted for
+good. New output fills the scrollback up to the usual limit again, but deleted
+lines do not come back. Folded command output is deleted only whole, so a
+terminal whose limit falls inside a fold keeps more lines than the limit.
+Terminals left scrolled back, with text selected or with Find open are not
+trimmed, nor are those showing a full-screen program such as an editor. Going
+to another tab closes Find. The time starts over when a terminal leaves the
+screen, when its window closes and when you change either setting. A limit at
+or above Scrollback has no effect.
+
 ## Links
 
 Links in terminal output open with a click, or with ⌘-click (Ctrl-click)

@@ -1744,6 +1744,14 @@ impl Client {
 		});
 	}
 
+	/// Tells the daemon the panes out of sight whose scrollback the window's
+	/// user is at ([`Request::Held`]), when that changed.
+	pub(crate) fn hold(&self, held: &[u64]) {
+		self
+			.shared
+			.schedule(|panes, out| panes.pull.hold(held, out));
+	}
+
 	/// The view scrolled to the top of pane `pane`'s scrollback: its next
 	/// older page comes as an [`Update::History`], if the daemon has one
 	/// (pull level).

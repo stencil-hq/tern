@@ -19,7 +19,10 @@ use super::{
 	Screen,
 	selection::{Point, Selection, SelectionMode},
 };
-use crate::cell::{Attrs, Color, Line, Pen, Prompt, Style, Underline, Width};
+use crate::{
+	cell::{Attrs, Color, Line, Pen, Prompt, Style, Underline, Width},
+	surface::SurfaceState,
+};
 
 /// Which command output a navigation command or the embedder wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -282,10 +285,78 @@ impl Screen {
 		)
 		.entered();
 		self.trim_history();
+		self.history_dropped();
+	}
+
+	/// Drops the oldest scrollback lines past the newest `lines` (at least the
+	/// screen's height) for good, once: unlike
+	/// [`Screen::set_scrollback_lines`] the cap stays, so the scrollback grows
+	/// again as output comes. Absolute line numbers stay as they were.
+	///
+	/// It keeps more where dropping would take more than was asked: a folded
+	/// output goes only whole, and lines from the anchor of a surface that is
+	/// not closed on stay, since dropping the anchor would end the surface.
+	/// Returns how many lines went.
+	pub fn trim_scrollback(&mut self, lines: usize) -> usize {
+		let oldest = self.scroll.pushed - self.history_len() as u64;
+		let in_use = self
+			.tsp
+			.anchors
+			.iter()
+			.find(|(_, key)| {
+				self
+					.tsp
+					.surfaces
+					.get(*key)
+					.is_some_and(|s| s.state() != SurfaceState::Closed)
+			})
+			.map_or(self.scroll.pushed, |&(abs, _)| abs);
+		let start = self
+			.elide_trim_start(oldest, lines.max(self.rows))
+			.min(in_use);
+		let dropped = start.saturating_sub(oldest) as usize;
+		if dropped == 0 {
+			return 0;
+		}
+		for _ in 0..dropped {
+			self.drop_oldest();
+		}
+		self.scroll.history.shrink_to_fit();
+		self.bar_index_trim();
+		self.history_dropped();
+		dropped
+	}
+
+	/// Whether the user is at something in the scrollback: the view is
+	/// scrolled back, text is selected or a search marks its matches.
+	#[must_use]
+	pub const fn history_in_use(&self) -> bool {
+		self.scroll.offset > 0 || self.has_selection() || self.has_marker()
+	}
+
+	/// Many of the oldest lines went at once: what pointed at them follows.
+	fn history_dropped(&mut self) {
 		self.scroll.offset = self.scroll.offset.min(self.scroll.history.len());
 		self.scroll.last_visited_prompt = None;
 		self.forget_evicted_selection();
 		self.touch();
+	}
+
+	/// Drops the oldest line, with the surface it anchored and what a marker
+	/// on it held.
+	fn drop_oldest(&mut self) {
+		if let Some(deferred) = &mut self.scroll.deferred_history {
+			let (evicted, empty) = (deferred.history.drop_front(), deferred.history.is_empty());
+			if empty {
+				self.scroll.deferred_history = None;
+			}
+			if let Some(key) = evicted {
+				self.surface_evicted(key);
+			}
+		} else if let Some(key) = self.scroll.history.drop_front() {
+			self.surface_evicted(key);
+		}
+		self.elide_trim();
 	}
 
 	/// Drops the oldest lines past `history_cap` at once, with the surfaces
@@ -299,18 +370,7 @@ impl Screen {
 			while self.history_len() > 0
 				&& self.history_len() + self.shell.elided.folded() > self.scroll.history_cap
 			{
-				if let Some(deferred) = &mut self.scroll.deferred_history {
-					let (evicted, empty) = (deferred.history.drop_front(), deferred.history.is_empty());
-					if empty {
-						self.scroll.deferred_history = None;
-					}
-					if let Some(key) = evicted {
-						self.surface_evicted(key);
-					}
-				} else if let Some(key) = self.scroll.history.drop_front() {
-					self.surface_evicted(key);
-				}
-				self.elide_trim();
+				self.drop_oldest();
 			}
 			self.scroll.history.shrink_to_fit();
 		}

@@ -1086,6 +1086,8 @@ impl Daemon {
 				&& p.window != window
 			{
 				let left = std::mem::replace(&mut p.window, window.clone());
+				// The windows that kept it from being trimmed see it no more.
+				p.viewed_at = Instant::now();
 				tracing::debug!(id, from = %left, to = %window, "pane changed window keys");
 				moved.push(id);
 				if !keys.contains(&left) {

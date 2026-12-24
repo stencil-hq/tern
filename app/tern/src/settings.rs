@@ -941,6 +941,18 @@ pub struct Settings {
 	/// restore after a crash. Clear (⇧⌘K) and a program's `ESC [3J` drop the
 	/// scrollback and its pages in the daemon and every window.
 	pub scrollback_lines:        usize = crate::profile::SCROLLBACK_LINES,
+	/// The newest lines of scrollback a pane keeps once idle, to save memory
+	/// (0, the default: all of [`Self::scrollback_lines`]). Its oldest lines
+	/// past that are dropped for good, in the session daemon and every window;
+	/// with new output it grows up to the usual limit again. No effect from
+	/// [`Self::scrollback_lines`] up.
+	#[side(host)]
+	pub idle_scrollback_lines:   usize,
+	/// Minutes a pane goes without output, input and being on screen before
+	/// [`Self::idle_scrollback_lines`] applies. A pane left scrolled back, with
+	/// text selected or searched does not idle.
+	#[side(host)]
+	pub idle_scrollback_minutes: u32 = 60,
 	/// Shells draw their prompt as a native bar in [`Self::prompt_style`]
 	/// (zsh, bash, fish, nushell and PowerShell; `Imported` only where zsh runs
 	/// powerlevel10k); applies to shells started afterwards.
@@ -1822,6 +1834,9 @@ impl Settings {
 		settings.notebook.clamp();
 		settings.carly.clamp();
 		settings.hibernate.clamp();
+		settings.idle_scrollback_minutes = settings
+			.idle_scrollback_minutes
+			.clamp(1, MAX_HIBERNATE_IDLE_MINUTES);
 		settings.agents.clamp();
 		settings.lsp.clamp();
 		settings.push_gateway = settings
@@ -2116,7 +2131,8 @@ pub fn saved_since(seen: u64) -> Option<(u64, Settings)> {
 	})
 }
 
-/// The longest idle wait before a pane hibernates (minutes): a week.
+/// The longest idle wait before a pane hibernates or its scrollback is
+/// trimmed (minutes): a week.
 pub const MAX_HIBERNATE_IDLE_MINUTES: u32 = 7 * 24 * 60;
 
 /// The largest process-tree RSS threshold for idle hibernation (MiB): 1 TiB.

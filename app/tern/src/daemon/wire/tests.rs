@@ -188,6 +188,7 @@ fn every_message_round_trips_through_a_frame() {
 		Request::CloseWindow,
 		Request::FollowViewers,
 		Request::Viewed,
+		Request::Held { panes: vec![3, 9] },
 		Request::Stop,
 		Request::Upgrade {
 			id:       4,

@@ -799,6 +799,31 @@ pub fn terminal(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 		|s, v| s.scrollback_lines = usize::try_from(v).unwrap_or(profile::SCROLLBACK_LINES),
 		Steps::new(1_000, 10_000_000, 10_000).unit(stencil_i18n::tr!("prefs.units.lines")),
 	);
+	stepper(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.pages.idle_scrollback"),
+		&stencil_i18n::tr!("prefs.pages.idle_scrollback_hint"),
+		|s| i64::try_from(s.idle_scrollback_lines).unwrap_or(i64::MAX),
+		|s, v| s.idle_scrollback_lines = usize::try_from(v).unwrap_or(0),
+		Steps::new(0, 10_000_000, 1_000)
+			.unit(stencil_i18n::tr!("prefs.units.lines"))
+			.zero(stencil_i18n::tr!("prefs.zero.off")),
+	);
+	stepper(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.pages.idle_scrollback_after"),
+		&stencil_i18n::tr!("prefs.pages.idle_scrollback_after_hint"),
+		|s| i64::from(s.idle_scrollback_minutes),
+		|s, v| s.idle_scrollback_minutes = u32::try_from(v).unwrap_or(u32::MAX),
+		Steps::new(1, i64::from(settings::MAX_HIBERNATE_IDLE_MINUTES), 5)
+			.unit(stencil_i18n::tr!("prefs.units.min")),
+	);
 
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.pages.programs"));
 	switch(
