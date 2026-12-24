@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- TypeScript SDK: kitty Shift keys typed unshifted characters and associated text was ignored
+
 ## 1.0.4
 
 ### Added

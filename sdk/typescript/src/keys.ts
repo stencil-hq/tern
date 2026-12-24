@@ -163,14 +163,10 @@ const FIRST_FUNCTIONAL = 57344;
 const LAST_FUNCTIONAL = 57454;
 
 /**
- * The key a code point names, with `mods`. Codes in the functional range name keys in `kitty`
- * reports, nothing in modifyOtherKeys (`mok`) ones, and are characters when typed (`plain`).
+ * The key a code point names, with `mods`. Codes in the functional range name nothing in
+ * modifyOtherKeys (`mok`) reports and are characters when typed (`plain`).
  */
-function codeKey(
-   code: number,
-   mods: Mods,
-   source: 'kitty' | 'mok' | 'plain' = 'kitty'
-): Key | null {
+function codeKey(code: number, mods: Mods, source: 'mok' | 'plain'): Key | null {
    if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
       return null;
    const typing = !mods.ctrl && !mods.alt && !mods.meta;
@@ -186,17 +182,6 @@ function codeKey(
          return key('escape', mods);
       case 32:
          return key('space', mods, typing ? ' ' : undefined);
-   }
-   if (source === 'kitty') {
-      const named = KITTY_KEYS[code];
-      if (named !== undefined) return key(named, mods);
-      if (code >= 57376 && code <= 57398) return key(`f${code - 57376 + 13}`, mods);
-      if (code >= 57399 && code <= 57408) {
-         const digit = String(code - 57399);
-         return key(digit, mods, typing ? digit : undefined);
-      }
-      const pad = KEYPAD_CHARS[code];
-      if (pad !== undefined) return key(pad, mods, typing ? pad : undefined);
    }
    if (code < 32 || (code >= 0x7f && code < 0xa0)) return null;
    if (source !== 'plain' && code >= FIRST_FUNCTIONAL && code <= LAST_FUNCTIONAL) return null;
@@ -253,13 +238,10 @@ function csiParams(params: string): (number | undefined)[] {
 function csiKey(params: string, final: string): Key | null {
    if (!/^[0-9:;]*$/.test(params)) return null;
    // Kitty's event type follows the modifiers, not the key code or associated text.
-   if (/^[0-9:]*;[0-9]*:3(?:;|$)/.test(params)) return null;
+   if (/^[0-9:]*;[0-9]*:0*3(?:[:;]|$)/.test(params)) return null;
    const nums = csiParams(params);
    const mods = modsOf(nums[1]);
-   if (final === 'u') {
-      const code = nums[0];
-      return code === undefined ? null : codeKey(code, mods);
-   }
+   if (final === 'u') return kittyKey(params, nums[1], mods);
    if (final === '~') {
       if (nums[0] === 27 && nums[2] !== undefined) return codeKey(nums[2], mods, 'mok');
       const name = TILDE_KEYS[nums[0] ?? 0];
@@ -268,6 +250,115 @@ function csiKey(params: string, final: string): Key | null {
    if (final === 'Z') return key('tab', { ...mods, shift: true });
    const name = LETTER_KEYS[final];
    return name === undefined ? null : key(name, mods);
+}
+
+/** US layout character Shift gives when kitty omits a shifted code. */
+const US_SHIFT: Readonly<Record<string, string>> = {
+   '1': '!',
+   '2': '@',
+   '3': '#',
+   '4': '$',
+   '5': '%',
+   '6': '^',
+   '7': '&',
+   '8': '*',
+   '9': '(',
+   '0': ')',
+   '-': '_',
+   '=': '+',
+   '[': '{',
+   ']': '}',
+   '\\': '|',
+   ';': ':',
+   "'": '"',
+   ',': '<',
+   '.': '>',
+   '/': '?',
+   '`': '~',
+};
+
+function usShift(base: string): string {
+   const upper = base.toUpperCase();
+   return US_SHIFT[base] ?? (Array.from(upper).length === 1 ? upper : base);
+}
+
+/** A valid Unicode scalar value in a `:`-separated numeric field. */
+function scalarParam(part: string | undefined): number | undefined {
+   if (part === undefined || !/^[0-9]+$/.test(part)) return undefined;
+   const n = Number(part);
+   return n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? n : undefined;
+}
+
+/** A kitty character key from its base character, resolved text and modifiers. */
+function kittyCharKey(base: string, text: string | undefined, mods: Mods): Key {
+   const ch = text !== undefined && Array.from(text).length === 1 ? text : base;
+   const lower = ch.toLowerCase();
+   const folds = Array.from(lower).length === 1;
+   const name = ch === ' ' ? 'space' : folds ? lower : ch;
+   // Associated or explicit text never invents Shift; without text, an uppercase base still does.
+   const shift = text === undefined ? mods.shift || (folds && lower !== ch) : mods.shift;
+   return key(name, { ...mods, shift }, text);
+}
+
+/** Decodes a kitty `CSI code[:shifted][;mods[:event]][;text] u` key. */
+function kittyKey(params: string, modParam: number | undefined, mods: Mods): Key | null {
+   const fields = params === '' ? [] : params.split(';');
+   const codes = (fields[0] ?? '').split(':');
+   const codePart = codes[0] ?? '';
+   if (!/^[0-9]+$/.test(codePart)) return null;
+   const code = Number(codePart);
+   const sc = scalarParam(codes[1]);
+   const shifted = sc === undefined || sc === 0 ? undefined : String.fromCodePoint(sc);
+   let assoc: string | undefined;
+   if (fields.length > 2) {
+      let s = '';
+      for (const part of (fields[2] ?? '').split(':')) {
+         const cp = scalarParam(part);
+         if (cp !== undefined && !(cp < 0x20 || (cp >= 0x7f && cp <= 0x9f))) {
+            s += String.fromCodePoint(cp);
+         }
+      }
+      assoc = s === '' ? undefined : s;
+   }
+   if (code === 0) {
+      if (assoc === undefined) return null;
+      const first = Array.from(assoc)[0] ?? '';
+      return kittyCharKey(first, assoc, mods);
+   }
+   switch (code) {
+      case 13:
+         return key('enter', mods, assoc);
+      case 9:
+         return key('tab', mods, assoc);
+      case 8:
+      case 127:
+         return key('backspace', mods, assoc);
+      case 27:
+         return key('escape', mods, assoc);
+   }
+   const named = KITTY_KEYS[code];
+   if (named !== undefined) return key(named, mods, assoc);
+   if (code >= 57376 && code <= 57398) return key(`f${code - 57376 + 13}`, mods, assoc);
+   let base: string;
+   let keypad = false;
+   if (code >= 57399 && code <= 57408) {
+      base = String(code - 57399);
+      keypad = true;
+   } else if (KEYPAD_CHARS[code] !== undefined) {
+      base = KEYPAD_CHARS[code] ?? '';
+      keypad = true;
+   } else {
+      if (code < 32 || (code >= 0x7f && code < 0xa0)) return null;
+      if (code >= FIRST_FUNCTIONAL && code <= LAST_FUNCTIONAL) return null;
+      if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return null;
+      base = String.fromCodePoint(code);
+   }
+   const bits = Math.max(0, (modParam ?? 1) - 1);
+   const typing = (bits & 62) === 0;
+   const typed =
+      assoc ??
+      (typing ? (keypad ? base : mods.shift ? (shifted ?? usShift(base)) : base) : undefined);
+   return kittyCharKey(base, typed, mods);
 }
 
 /**
