@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Android had no way to add plugins: Settings › Plugins › Install… now takes a plugin's ZIP or `.tar.gz`, and Open plugins folder works
+- Android's Themes and Syntaxes folders could not be reached; they are now beside Fonts, over USB or with `adb push`
+
 ## 1.0.4
 
 ### Added

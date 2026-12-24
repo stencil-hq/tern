@@ -131,8 +131,11 @@ pub(crate) fn overridden() -> bool {
 /// Where this machine's plugin packages live; `None` without a config
 /// directory.
 ///
-/// `<config>/plugins`, on iOS and Android `<home>/Documents/Plugins` (on iOS
-/// the Files app's "On My iPhone/iPad › Tern › Plugins").
+/// `<config>/plugins`, on iOS and Android `<home>/Documents/Plugins`: on iOS
+/// the Files app's "On My iPhone/iPad › Tern › Plugins", on Android private to
+/// the app. A plugin is code, and before Android 11 other apps can write to
+/// the shared storage themes and fonts are on, so Settings › Plugins installs
+/// into it instead ([`cli::install_archive`]).
 #[cfg(native)]
 pub fn dir() -> Option<PathBuf> {
 	#[cfg(test)]

@@ -474,7 +474,7 @@ pub struct TernPrefsModel {
 	/// Version of window plugin state for rebuild key.
 	pub(super) plugin_window_version: u64,
 	/// Whether a plugin install is currently running.
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "android"))]
 	pub(super) install_busy: bool,
 	/// Current plugin Install… source string.
 	#[cfg(desktop)]
@@ -678,8 +678,8 @@ pub struct Prefs {
 	gpu:              Option<stencil_ui::gfx::GpuInfo>,
 	/// The Git page's path pickers and AI key field.
 	pub(crate) git:   git::GitPrefs,
-	/// The Plugins page's Install… field and running install.
-	#[cfg(desktop)]
+	/// The Plugins page's running install.
+	#[cfg(any(desktop, target_os = "android"))]
 	install:          plugins::Install,
 	/// The Appearance page's running Import theme.
 	#[cfg(desktop)]
@@ -693,10 +693,12 @@ pub struct Prefs {
 
 /// Reports a finished Plugins › Install… and applies a finished Hosts ›
 /// Cloud API key read, store or clear (`Tern::poll`).
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub fn poll(app: &mut Tern) {
 	plugins::poll(app);
+	#[cfg(desktop)]
 	hosts::poll(app);
+	#[cfg(desktop)]
 	appearance::poll(app);
 }
 
@@ -1214,9 +1216,12 @@ fn sync_from_app(app: &mut Tern, force_git: bool) {
 			.collect();
 		m.plugin_keys = app.plugins.keys().clone();
 	}
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "android"))]
 	{
 		m.install_busy = app.prefs.install.busy();
+	}
+	#[cfg(desktop)]
+	{
 		m.theme_import_busy = app.prefs.theme_import.busy();
 	}
 	#[cfg(native)]

@@ -219,6 +219,16 @@ Practical rules:
   `save` returned. Data in `tern.kv` and the data folder carries over too;
   store a format number beside it when its shape may change.
 
+## Android
+
+Tern on Android has no command line and no `git`, and its plugins folder is
+private to the app. Settings › Plugins › **Install…** picks an archive
+(`.zip`, `.tar.gz`) with the system's file picker and installs the package in
+it: the folder holding the `plugin.toml` nearest the archive's top, so the ZIP
+GitHub makes of a plugin's repository works as it is. Installing an id again
+replaces that copy. **Open plugins folder** shows the installed packages in
+Files, where they can be deleted.
+
 ## iOS
 
 Tern on iPhone and iPad has no command line and no `git`. Its plugins folder

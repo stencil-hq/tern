@@ -83,7 +83,7 @@ pub(crate) enum Capability {
 	Recordings,
 	#[cfg(desktop)]
 	Workplane,
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "android"))]
 	Prefs,
 	#[cfg(wasm)]
 	Fonts,
@@ -499,7 +499,7 @@ pub(super) fn session(app: &mut Tern) {
 	#[cfg(native)]
 	after_views(app, stage, &[Session, Files], super::file::served::poll);
 	after_views(app, window, &[Session], super::plugins::effects);
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "android"))]
 	{
 		let prefs = super::prefs::root(app);
 		after_views(app, prefs, &[Capability::Prefs], super::prefs::poll);

@@ -94,7 +94,7 @@ file, or build a CSS theme on it with `@import "tomorrow-night-eighties";`.
 | Folder | Holds | Read when |
 | --- | --- | --- |
 | `<config>/themes/`, beside `settings.json` | Tern's CSS themes, `<name>.css`, and omp themes, `<name>.json` (imported schemes) | Always. |
-| `Documents/Themes` in Tern's app storage, beside `Plugins` (on iOS, the Files app's On My iPhone or iPad › Tern › Themes) | Tern's CSS and omp themes | On iOS and Android, in place of `<config>/themes/`. |
+| `Themes` in Tern's app storage: on iOS the Files app's On My iPhone or iPad › Tern › Themes, on Android `Android/data/so.stencil.tern/files/Themes` (over USB or with `adb push`) | Tern's CSS and omp themes | On iOS and Android, in place of `<config>/themes/`. |
 | omp's `themes/`: `~/.omp/agent/themes/`, or `~/.omp/profiles/<name>/agent/themes/` for a named omp profile | omp's themes, `<name>.json` | omp is set up on this machine. |
 
 `<config>` is Tern's configuration directory

@@ -2220,6 +2220,25 @@ pub fn config_dir() -> Option<PathBuf> {
 	config_dir_in(Env::current())
 }
 
+/// Where a phone's user puts Tern's fonts, themes and syntaxes, a folder each.
+///
+/// On iOS `<home>/Documents`, the Files app's "On My iPhone › Tern"; on
+/// Android the app's external files, `Android/data/<package>/files` on shared
+/// storage (over USB, with `adb push`), else its internal files when there is
+/// no shared storage. Never plugins on Android ([`crate::plugins::dir`]).
+#[cfg(not(hosts))]
+pub fn documents_dir() -> Option<PathBuf> {
+	#[cfg(target_os = "android")]
+	let dir = stencil_platform::android::activity().and_then(|activity| {
+		activity
+			.external_data_path()
+			.or_else(|| activity.internal_data_path())
+	});
+	#[cfg(not(target_os = "android"))]
+	let dir = stencil_os::user::home().map(|home| home.join("Documents"));
+	dir
+}
+
 /// [`config_dir`] for `env` (another user's login environment, when the
 /// network service looks for their daemon).
 pub fn config_dir_in(env: Env<'_>) -> Option<PathBuf> {

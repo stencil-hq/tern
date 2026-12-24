@@ -32,8 +32,9 @@ Save this as `zed.sublime-syntax` in Tern's syntaxes folder, and `.zed`
 files, `zed` code blocks and diffs of `.zed` files are highlighted. **Open
 syntaxes folder** in the command palette opens the folder in Files, making it
 first if it is missing; Settings › Advanced › Syntaxes folder shows its path
-(`<config>/syntaxes`, or Tern › Syntaxes in the Files app on iPhone, iPad and
-Android). In a Markdown file, **Add a language…** at the end of a code
+(`<config>/syntaxes`, Tern › Syntaxes in the Files app on iPhone and iPad, or
+`Android/data/so.stencil.tern/files/Syntaxes` on Android, over USB or with
+`adb push`). In a Markdown file, **Add a language…** at the end of a code
 block's language menu opens this guide.
 
 - A syntax lists the `file_extensions` it highlights; its `name` is what a

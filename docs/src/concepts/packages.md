@@ -105,7 +105,8 @@ configuration directory and `<state>` its state directory:
 Packages live in `<config>/plugins/`; `tern plugin dir` prints it. On iOS
 the folder is the app's `Documents/Plugins`, which the Files app shows as
 On My iPhone (or iPad) › Tern › Plugins. iOS has no command line or `git`:
-copy a package folder there.
+copy a package folder there. On Android the folder is private to the app:
+Settings › Plugins › **Install…** adds a package from an archive.
 
 Tern reads the plugins folder's entries in name order:
 

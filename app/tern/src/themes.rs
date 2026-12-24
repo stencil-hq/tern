@@ -261,13 +261,14 @@ fn title_of(id: &str) -> String {
 }
 
 /// Tern's own theme folder: `themes/` beside `settings.json`, on iOS and
-/// Android `<home>/Documents/Themes` (the Files app's "On My iPhone › Tern ›
-/// Themes", beside Plugins); `None` without either directory.
+/// Android `Themes` in the folder the user reaches (`settings::documents_dir`);
+/// `None` without either directory.
 pub fn folder() -> Option<PathBuf> {
-	if cfg!(not(hosts)) {
-		return stencil_os::user::home().map(|home| home.join("Documents").join("Themes"));
-	}
-	crate::settings::config_dir().map(|dir| dir.join("themes"))
+	#[cfg(hosts)]
+	let dir = crate::settings::config_dir()?.join("themes");
+	#[cfg(not(hosts))]
+	let dir = crate::settings::documents_dir()?.join("Themes");
+	Some(dir)
 }
 
 /// Where the user's themes and omp's choice are read from.

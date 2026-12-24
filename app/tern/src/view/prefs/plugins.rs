@@ -1,11 +1,14 @@
 //! The Plugins page: the master switch, this machine's plugins (each with
-//! its status and a switch), Reload, the plugins folder, Install… and the
-//! remote hosts' plugins, read-only.
+//! its status and a switch), Reload, the plugins folder, Install… (desktop: a
+//! directory or git URL; Android: a picked archive) and the remote hosts'
+//! plugins, read-only.
 
 use stencil_kit::prefs::{actions, row, section, switch};
 #[cfg(desktop)]
 use stencil_ui::Event;
 use stencil_ui::{Document, NodeId, Tag, ui};
+#[cfg(target_os = "android")]
+use stencil_window::system::{DialogResult, OpenDialog, PickSource};
 use tern_icons::Icon;
 use tern_plugins::catalog::{Entry, Status};
 
@@ -14,16 +17,16 @@ use super::{TernPrefsModel, kit};
 use crate::view::Tern;
 use crate::view::commands::Command;
 
-/// An install running on its thread. Its editable source belongs to the page
-/// model.
-#[cfg(desktop)]
+/// An install running on its thread. The desktop's editable source belongs to
+/// the page model.
+#[cfg(any(desktop, target_os = "android"))]
 #[derive(Default)]
 pub struct Install {
 	/// The running install's outcome, once it ends.
 	running: Option<flume::Receiver<Result<crate::plugins::cli::Added, String>>>,
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 impl Install {
 	/// Whether an install is currently in flight.
 	pub(super) fn busy(&self) -> bool {
@@ -232,26 +235,25 @@ fn folder(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, sec: No
 			<div class="pf-status"><i:info/><span>{stencil_i18n::tr!("prefs.plugins.add_plugins_in_the_files_app_on")}</span></div>
 		);
 	}
-	#[cfg(target_os = "android")]
-	{
-		let status = doc.create(Tag::Div);
-		doc.append(sec, status);
-		ui!(patch doc, status =>
-			<div class="pf-status"><i:info/><span>{stencil_i18n::tr!("prefs.plugins.add_plugins_to_tern_s_documents_plugins")}</span></div>
-		);
-	}
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "android"))]
 	install_row(doc, prefs, model, sec);
-	#[cfg(not(desktop))]
+	#[cfg(not(any(desktop, target_os = "android")))]
 	let _ = model;
 }
 
-/// Opens the plugins folder, creating it first.
+/// Opens the plugins folder, creating it first: in the system's file
+/// manager, on Android (whose own cannot see it) in Files.
 #[cfg(native)]
 fn open_folder(app: &mut Tern) {
 	match crate::plugins::dir() {
 		Some(dir) => match std::fs::create_dir_all(&dir) {
+			#[cfg(not(target_os = "android"))]
 			Ok(()) => app.system.open_path(dir),
+			#[cfg(target_os = "android")]
+			Ok(()) => {
+				super::close(app);
+				crate::view::files::open_dir(app, &crate::view::file::FileRef::local(dir));
+			},
 			Err(error) => stencil_kit::toast_level(
 				&mut app.ui,
 				stencil_kit::ToastLevel::Error,
@@ -300,18 +302,68 @@ fn install_row(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, se
 	}
 }
 
-/// Installs the typed source on a thread; [`poll`] reports the outcome.
+/// The Install… row: a button that picks an archive ([`install`]).
+#[cfg(target_os = "android")]
+fn install_row(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, sec: NodeId) {
+	let ctl = actions(
+		doc,
+		prefs,
+		sec,
+		&stencil_i18n::tr!("prefs.plugins.install"),
+		&stencil_i18n::tr!("prefs.plugins.a_plugin_archive"),
+	);
+	let mut go = NodeId::default();
+	let wrap = doc.create(Tag::Div);
+	doc.append(ctl, wrap);
+	ui!(patch doc, wrap =>
+		<div class="pf-btns">
+			<button ref={&mut go} class="btn sm" on:click={|doc: &mut Document, _| crate::view::defer(doc, install)}><i:plus/>{stencil_i18n::tr!("prefs.plugins.install_2")}</button>
+		</div>
+	);
+	if model.install_busy {
+		doc.set_attr(go, "disabled", "true");
+	}
+}
+
+/// Installs the typed source.
 #[cfg(desktop)]
 fn install(app: &mut Tern) {
 	let source = app.prefs.model.borrow().install_source.trim().to_owned();
-	if source.is_empty() || app.prefs.install.running.is_some() {
+	if !source.is_empty() {
+		start(app, move || crate::plugins::cli::install(&source, false));
+	}
+}
+
+/// Opens the document picker, for any file since providers type archives
+/// differently, and installs the archive picked.
+#[cfg(target_os = "android")]
+fn install(app: &mut Tern) {
+	let dialog = OpenDialog { source: PickSource::Files, ..OpenDialog::default() };
+	app.system
+		.open_dialog_then(dialog, |app: &mut Tern, result| {
+			if let DialogResult::Open { blobs, .. } = result
+				&& let Some(blob) = blobs.into_iter().next()
+			{
+				start(app, move || crate::plugins::cli::install_archive(&blob.name, &blob.bytes));
+			}
+		});
+}
+
+/// Runs `work` on a thread unless an install is running; [`poll`] reports
+/// the outcome.
+#[cfg(any(desktop, target_os = "android"))]
+fn start(
+	app: &mut Tern,
+	work: impl FnOnce() -> std::io::Result<crate::plugins::cli::Added> + Send + 'static,
+) {
+	if app.prefs.install.busy() {
 		return;
 	}
 	let (tx, rx) = flume::bounded(1);
 	let wake = app.service_wake(crate::view::services::Capability::Prefs);
 	let spawned = stencil_thread::Builder::new("tern-plugin-install", stencil_thread::Qos::User)
 		.spawn(move || {
-			let result = crate::plugins::cli::install(&source, false).map_err(|e| e.to_string());
+			let result = work().map_err(|e| e.to_string());
 			let _ = tx.send(result);
 			wake.wake();
 		});
@@ -332,7 +384,7 @@ fn install(app: &mut Tern) {
 
 /// Reports a finished install as a toast, then reloads both contexts and
 /// the page.
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 pub fn poll(app: &mut Tern) {
 	let Some(rx) = &app.prefs.install.running else {
 		return;
@@ -345,6 +397,7 @@ pub fn poll(app: &mut Tern) {
 	app.prefs.install.running = None;
 	match result {
 		Ok(added) => {
+			#[cfg(desktop)]
 			app.prefs.model.borrow_mut().install_source.clear();
 			let title = stencil_i18n::tr!(
 				"prefs.plugins.installed_id_version",

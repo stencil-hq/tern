@@ -13,13 +13,15 @@
 //! names, so it never sees that one.
 
 use std::{
+	fmt::Display,
 	fs, io,
-	path::{Path, PathBuf},
+	path::{Component, Path, PathBuf},
 	process::{Command, Output, Stdio},
 	time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+use stencil_archive::{Archive, EntryKind, Format, Limits};
 use tern_plugins::{
 	catalog::{Catalog, Entry, Status},
 	manifest::{self, Manifest},
@@ -29,6 +31,15 @@ use crate::{daemon::script::Script, settings::Settings};
 
 /// The file in a copy installed from git that holds its [`Origin`].
 const ORIGIN: &str = ".tern-origin.json";
+
+/// Bounds on an archive [`install_archive`] unpacks: a phone holds it and one
+/// file at a time in memory.
+const ARCHIVE_LIMITS: Limits = Limits {
+	max_entries: 10_000,
+	max_entry_size: 64 << 20,
+	max_total_size: 256 << 20,
+	..Limits::DEFAULT
+};
 
 /// A package `install` or `link` put in place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -267,10 +278,89 @@ pub fn install(source: &str, force: bool) -> io::Result<Added> {
 	Ok(added)
 }
 
+/// Installs the package in the archive `bytes`, a file named `name`, as
+/// `<plugins>/<id>`, replacing an installed copy of the same id.
+///
+/// For Android, where the plugins directory is private to the app and the
+/// document picker answers with contents. The package is the folder holding
+/// the `plugin.toml` nearest the archive's top, so an archive of the package,
+/// of its folder, or GitHub's of its repository all work.
+///
+/// # Errors
+/// When `bytes` is not an archive [`Format`] reads or exceeds
+/// [`ARCHIVE_LIMITS`], holds no valid package or several side by side, a file
+/// in it would land outside the package, or writing fails.
+pub fn install_archive(name: &str, bytes: &[u8]) -> io::Result<Added> {
+	let plugins = plugins_dir()?;
+	fs::create_dir_all(&plugins)?;
+	let unpacked = Scratch(sibling(&plugins, "archive", "unpack"));
+	unpack(name, bytes, &unpacked.0)?;
+	let package = manifest::package(&unpacked.0).map_err(|why| not_a_plugin(name, why))?;
+	place(&plugins, &unpacked.0, package.manifest, None, true)
+}
+
+/// Writes the files of the package in archive `bytes` ([`install_archive`])
+/// to new directory `to`, which stays empty when it holds none. Links are
+/// left out.
+fn unpack(name: &str, bytes: &[u8], to: &Path) -> io::Result<()> {
+	let invalid = |why: stencil_archive::Error| not_a_plugin(name, why);
+	let format = Format::detect(name, bytes)
+		.ok_or_else(|| invalid(stencil_archive::Error::Unsupported(name.to_owned())))?;
+	let archive = Archive::open(bytes, format, ARCHIVE_LIMITS).map_err(invalid)?;
+	fs::create_dir(to)?;
+	let files = || {
+		archive
+			.entries()
+			.iter()
+			.filter(|entry| entry.kind == EntryKind::File)
+	};
+	let depth = |dir: &str| dir.matches('/').count();
+	let roots = || {
+		files()
+			.filter_map(|entry| entry.path.strip_suffix("plugin.toml"))
+			.filter(|dir| dir.is_empty() || dir.ends_with('/'))
+	};
+	let Some(root) = roots().min_by_key(|dir| depth(dir)) else {
+		return Ok(());
+	};
+	if roots().any(|dir| dir != root && depth(dir) == depth(root)) {
+		return Err(not_a_plugin(name, stencil_i18n::tr!("cli.plugins_cli.archive_holds_several")));
+	}
+	for entry in files() {
+		let Some(path) = entry.path.strip_prefix(root) else {
+			continue;
+		};
+		let path = Path::new(path);
+		if !path
+			.components()
+			.all(|part| matches!(part, Component::Normal(_)))
+		{
+			return Err(invalid(stencil_archive::Error::Malformed(entry.path.clone())));
+		}
+		let data = archive.read_entry(entry, ARCHIVE_LIMITS).map_err(invalid)?;
+		let file = to.join(path);
+		if let Some(dir) = file.parent() {
+			fs::create_dir_all(dir)?;
+		}
+		fs::write(file, data)?;
+	}
+	Ok(())
+}
+
 /// Installs the package in directory `from` as `<plugins>/<id>`, with
 /// `origin` recorded in the copy ([`install`]).
 fn put(plugins: &Path, from: &Path, origin: Option<&Origin>, force: bool) -> io::Result<Added> {
-	let manifest = validate(from)?;
+	place(plugins, from, validate(from)?, origin, force)
+}
+
+/// [`put`] for a package whose `manifest` was read already.
+fn place(
+	plugins: &Path,
+	from: &Path,
+	manifest: Manifest,
+	origin: Option<&Origin>,
+	force: bool,
+) -> io::Result<Added> {
 	let id = manifest.id.clone();
 	let dest = plugins.join(&id);
 	let found = manifest::load(plugins)
@@ -750,17 +840,21 @@ fn local_dir(path: &str) -> io::Result<PathBuf> {
 
 /// The manifest of the package in `dir`, whose entries and styles exist.
 fn validate(dir: &Path) -> io::Result<Manifest> {
-	let invalid = |why: String| {
-		io::Error::new(
-			io::ErrorKind::InvalidData,
-			stencil_i18n::tr!(
-				"cli.plugins_cli.is_not_a_plugin",
-				value_1 = stencil_i18n::Arg::display(&(dir.display())),
-				why = stencil_i18n::Arg::display(&why),
-			),
-		)
-	};
-	manifest::package(dir).map(|p| p.manifest).map_err(invalid)
+	manifest::package(dir)
+		.map(|p| p.manifest)
+		.map_err(|why| not_a_plugin(dir.display(), why))
+}
+
+/// `what` (a directory or an archive) holds no valid package, for `why`.
+fn not_a_plugin(what: impl Display, why: impl Display) -> io::Error {
+	io::Error::new(
+		io::ErrorKind::InvalidData,
+		stencil_i18n::tr!(
+			"cli.plugins_cli.is_not_a_plugin",
+			value_1 = stencil_i18n::Arg::display(&what),
+			why = stencil_i18n::Arg::display(&why),
+		),
+	)
 }
 
 /// Fails for an id that could name something outside the plugins
@@ -996,6 +1090,108 @@ mod tests {
 		assert_eq!(added.commit, None);
 		assert!(!added.dir.join(ORIGIN).exists());
 		assert_eq!(loaded(&plugins), ["x"]);
+	}
+
+	/// A `.tar.gz` of `files` (path, contents).
+	fn tar_gz(files: &[(&str, &str)]) -> Vec<u8> {
+		let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+		let mut tar = tar::Builder::new(gz);
+		for (path, text) in files {
+			let mut header = tar::Header::new_gnu();
+			// Raw: `set_path` refuses the `..` a hostile archive holds.
+			header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+			header.set_size(text.len() as u64);
+			header.set_mode(0o644);
+			header.set_cksum();
+			tar.append(&header, text.as_bytes()).unwrap();
+		}
+		tar.into_inner().unwrap().finish().unwrap()
+	}
+
+	/// A `.zip` of `files` (path, contents).
+	fn zip(files: &[(&str, &str)]) -> Vec<u8> {
+		files
+			.iter()
+			.fold(stencil_archive::zip::Builder::new(), |zip, (path, text)| {
+				zip.deflated(path, text.as_bytes())
+			})
+			.finish(b"")
+	}
+
+	/// A window plugin's manifest.
+	fn window_manifest(id: &str, version: &str) -> String {
+		format!(
+			"schema = 1\nid = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\nwindow = \
+			 \"src/window.luau\"\n"
+		)
+	}
+
+	/// A plugins directory for this thread, not made yet, and what holds it.
+	fn archive_dir() -> (tempfile::TempDir, PathBuf) {
+		let tmp = tempfile::tempdir().unwrap();
+		let plugins = tmp.path().join("plugins");
+		crate::plugins::use_dir_here(plugins.clone());
+		(tmp, plugins)
+	}
+
+	#[test]
+	fn an_archive_installs_the_package_nearest_its_top() {
+		let (_tmp, plugins) = archive_dir();
+		let one = window_manifest("x", "1");
+		let nested = window_manifest("fixture", "1");
+		let files = [
+			("x-main/tests/fixture/plugin.toml", nested.as_str()),
+			("x-main/plugin.toml", &one),
+			("x-main/src/window.luau", "-- one"),
+			("x-main/src/old.luau", ""),
+			("README.md", "beside the package"),
+		];
+		let added = install_archive("x-main.tar.gz", &tar_gz(&files)).unwrap();
+		assert_eq!((added.id.as_str(), added.version.as_str()), ("x", "1"));
+		assert_eq!(added.dir, plugins.join("x"));
+		assert_eq!(fs::read_to_string(added.dir.join("src/window.luau")).unwrap(), "-- one");
+
+		// The package itself at the top; the installed copy goes, old files too.
+		let two = window_manifest("x", "2");
+		let files = [("plugin.toml", two.as_str()), ("src/window.luau", "-- two")];
+		let added = install_archive("x.zip", &zip(&files)).unwrap();
+		assert_eq!(added.version, "2");
+		assert_eq!(fs::read_to_string(added.dir.join("src/window.luau")).unwrap(), "-- two");
+		assert!(!added.dir.join("src/old.luau").exists());
+		assert_eq!(loaded(&plugins), ["x"]);
+		assert_eq!(fs::read_dir(&plugins).unwrap().count(), 1, "scratch left behind");
+	}
+
+	#[test]
+	fn a_bad_archive_leaves_the_installed_plugin_alone() {
+		let (tmp, plugins) = archive_dir();
+		let one = window_manifest("x", "1");
+		let good = zip(&[("plugin.toml", &one), ("src/window.luau", "-- one")]);
+		install_archive("x.zip", &good).unwrap();
+
+		let bad = [
+			("photo.jpg", b"\xff\xd8\xff\xe0 no archive".to_vec()),
+			("cut.zip", good[..good.len() / 2].to_vec()),
+			("empty.zip", zip(&[("notes.txt", "")])),
+			// Names a window half it does not hold.
+			("half.zip", zip(&[("plugin.toml", &one)])),
+			("two.zip", zip(&[("a/plugin.toml", &one), ("b/plugin.toml", &one)])),
+			(
+				"climb.tar.gz",
+				tar_gz(&[
+					("plugin.toml", &one),
+					("src/window.luau", "-- bad"),
+					("../../escaped", "out"),
+				]),
+			),
+		];
+		for (name, bytes) in bad {
+			let error = install_archive(name, &bytes).expect_err(name).to_string();
+			assert!(error.contains(name), "{error}");
+			assert_eq!(fs::read_dir(&plugins).unwrap().count(), 1, "{name}: scratch left behind");
+		}
+		assert!(!tmp.path().join("escaped").exists());
+		assert_eq!(fs::read_to_string(plugins.join("x/src/window.luau")).unwrap(), "-- one");
 	}
 
 	#[test]

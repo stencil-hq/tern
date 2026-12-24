@@ -56,13 +56,13 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// Tern's syntax folder, or `None` without a suitable directory.
 ///
 /// It is `syntaxes/` beside `settings.json`, or on iOS and Android
-/// `<home>/Documents/Syntaxes` (the Files app's "On My iPhone › Tern
-/// › Syntaxes", beside Themes and Plugins).
+/// `Syntaxes` in the folder the user reaches (`settings::documents_dir`).
 pub fn folder() -> Option<PathBuf> {
-	if cfg!(not(hosts)) {
-		return stencil_os::user::home().map(|home| home.join("Documents").join("Syntaxes"));
-	}
-	crate::settings::config_dir().map(|dir| dir.join("syntaxes"))
+	#[cfg(hosts)]
+	let dir = crate::settings::config_dir()?.join("syntaxes");
+	#[cfg(not(hosts))]
+	let dir = crate::settings::documents_dir()?.join("Syntaxes");
+	Some(dir)
 }
 
 /// The grammars of the packages in `installed` that `switches` allow:

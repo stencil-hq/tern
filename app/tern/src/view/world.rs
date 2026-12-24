@@ -1840,6 +1840,7 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 	// Before the first text layout, so the Font setting finds their families.
 	#[cfg(any(target_os = "ios", target_os = "android"))]
 	if !headless {
+		make_user_folders();
 		register_fonts();
 	}
 	let launch = Launch::parse(args, Path::new(""))?;
@@ -2349,37 +2350,31 @@ fn file_manager_dir(cwd: &Path, home: &Path) -> bool {
 pub const DEVICE_KEY_ENV: &str = "TERN_DEVICE_KEY";
 
 /// The folder whose font files Tern registers at launch ([`register_fonts`]),
-/// which the user reaches without root: on iOS `<home>/Documents/Fonts`, the
-/// Files app's "On My iPhone › Tern › Fonts", beside Themes and Plugins; on
-/// Android `Fonts` in the app's external files, `Android/data/<package>/files`
-/// on shared storage (over USB, from a file manager, with `adb push`),
-/// else in its internal files when there is no shared storage.
+/// which the user reaches without root ([`crate::settings::documents_dir`]).
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub fn fonts_folder() -> Option<std::path::PathBuf> {
-	#[cfg(target_os = "ios")]
-	let base = stencil_os::user::home().map(|home| home.join("Documents"));
-	#[cfg(target_os = "android")]
-	let base = stencil_platform::android::activity().and_then(|activity| {
-		activity
-			.external_data_path()
-			.or_else(|| activity.internal_data_path())
-	});
-	base.map(|base| base.join("Fonts"))
+	crate::settings::documents_dir().map(|dir| dir.join("Fonts"))
 }
 
-/// Registers the font files of [`fonts_folder`] (made when missing) for
-/// this process: an app sees only the system's fonts and the ones it
-/// registers.
+/// Makes the folders a phone's user puts fonts, themes and syntaxes in, so
+/// a file manager or a computer over USB shows them.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn make_user_folders() {
+	let folders = [fonts_folder(), crate::themes::folder(), crate::syntaxes::folder()];
+	for dir in folders.into_iter().flatten() {
+		if let Err(error) = std::fs::create_dir_all(&dir) {
+			tracing::warn!(error = %error, dir = %dir.display(), "cannot make a user folder");
+		}
+	}
+}
+
+/// Registers the font files of [`fonts_folder`] for this process: an app
+/// sees only the system's fonts and the ones it registers.
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn register_fonts() {
-	let Some(dir) = fonts_folder() else {
-		return;
-	};
-	if let Err(error) = std::fs::create_dir_all(&dir) {
-		tracing::warn!(error = %error, dir = %dir.display(), "cannot make the fonts folder");
-		return;
+	if let Some(dir) = fonts_folder().filter(|dir| dir.is_dir()) {
+		stencil_ui::text::register_font_folder(&dir);
 	}
-	stencil_ui::text::register_font_folder(&dir);
 }
 
 /// iOS launch: takes the device key from [`DEVICE_KEY_ENV`] when set (else
