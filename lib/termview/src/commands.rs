@@ -22,6 +22,9 @@ use stencil_ui::{Document, EventKind, NodeId, Tag, css::Property as P};
 
 use crate::{Grid, Length, Terminal, gfx, inline::duration, lend, px};
 
+/// Width reserved for the command output controls.
+pub(super) const GUTTER: f32 = 20.0;
+
 /// What [`Grid::copy_command`] copies of a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandPart {
@@ -40,6 +43,8 @@ enum Action {
 	CopyOutput,
 	/// Folds the output, or unfolds it.
 	Fold,
+	/// Collapses this command's output without changing terminal contents.
+	ToggleOutput,
 }
 
 /// Where a block is drawn (px, viewport).
@@ -116,6 +121,10 @@ struct Block {
 	fold:   NodeId,
 	/// The Fold button's icon.
 	icon:   IconHandle,
+	/// Output disclosure in the left gutter.
+	gutter: NodeId,
+	/// Gutter disclosure icon.
+	gutter_icon: IconHandle,
 	/// The absolute line of the prompt it stands for, `None` while hidden:
 	/// a block keeps its elements, and the pointer over them, as it scrolls.
 	prompt: Option<u64>,
@@ -136,6 +145,19 @@ impl Block {
 		ui.add_class(el, "bare");
 		ui.add_class(el, "gone");
 		ui.append(host, el);
+		let gutter = ui.create(Tag::Button);
+		ui.add_class(gutter, "tv-cmd-gutter");
+		ui.add_class(gutter, "gone");
+		ui.append(el, gutter);
+		ui.on_event(gutter, EventKind::PointerDown, |_, ev| {
+			ev.stop();
+			ev.keep_focus();
+		});
+		ui.on_event(gutter, EventKind::Click, move |doc, ev| {
+			ev.stop();
+			act(doc, root, el, Action::ToggleOutput);
+		});
+		let gutter_icon = IconHandle::mount(Icon::ChevR, ui, gutter);
 		let bar = ui.create(Tag::Div);
 		ui.add_class(bar, "tv-cmd-bar");
 		ui.set_attr(bar, "role", "toolbar");
@@ -177,6 +199,8 @@ impl Block {
 			output,
 			fold,
 			icon,
+			gutter,
+			gutter_icon,
 			prompt: None,
 			place: None,
 			bar: Bar::default(),
@@ -185,7 +209,7 @@ impl Block {
 	}
 
 	/// Draws the block at `place` with toolbar `bar`.
-	fn show(&mut self, ui: &mut Document, place: Place, bar: Bar, first: bool) {
+	fn show(&mut self, ui: &mut Document, place: Place, bar: Bar, first: bool, collapsed: Option<bool>) {
 		if self.place != Some(place) {
 			if self.place.is_none() {
 				ui.remove_class(self.el, "gone");
@@ -199,6 +223,15 @@ impl Block {
 		if self.first != first {
 			ui.toggle_class(self.el, "first", first);
 			self.first = first;
+		}
+		ui.toggle_class(self.gutter, "gone", collapsed.is_none());
+		ui.toggle_class(self.gutter, "expanded", collapsed == Some(false));
+		ui.toggle_class(self.el, "output-open", collapsed == Some(false));
+		if let Some(collapsed) = collapsed {
+			let label = if collapsed { stencil_i18n::tr!("command.unfold") } else { stencil_i18n::tr!("command.fold") };
+			name(ui, self.gutter, &label);
+			ui.set_attr(self.gutter, "aria-expanded", if collapsed { "false" } else { "true" });
+			self.gutter_icon.show(ui, Icon::ChevR);
 		}
 		if self.bar == bar {
 			return;
@@ -254,6 +287,8 @@ struct Want {
 	bar:    Bar,
 	/// No divider shows above it.
 	first:  bool,
+	/// Whether output is collapsed, or not collapsible.
+	collapsed: Option<bool>,
 }
 
 /// The newest prompt above a view, kept between draws: a long output is
@@ -278,16 +313,23 @@ pub struct Commands {
 	clip:   Option<f32>,
 	/// The prompt last found above the view.
 	above:  Option<Above>,
+	/// Absolute prompt rows of collapsed commands.
+	collapsed: Vec<u64>,
 }
 
 impl Commands {
+	/// Restores outputs before removing their controls.
+	pub(super) fn expand_all(&mut self) {
+		self.collapsed.clear();
+	}
+
 	/// Mounts the host in `.tv-grid` (`body`), under the surface blocks
 	/// (`surfaces`).
 	pub fn mount(ui: &mut Document, body: NodeId, surfaces: NodeId) -> Self {
 		let host = ui.create(Tag::Div);
 		ui.add_class(host, "tv-cmds");
 		ui.insert_before(body, host, Some(surfaces));
-		Self { host, blocks: Vec::new(), clip: None, above: None }
+		Self { host, blocks: Vec::new(), clip: None, above: None, collapsed: Vec::new() }
 	}
 
 	/// Unmounts the blocks.
@@ -361,8 +403,28 @@ impl Commands {
 				});
 			let block = &mut self.blocks[i];
 			block.prompt = Some(want.prompt);
-			block.show(ui, want.place, want.bar, want.first);
+			block.show(ui, want.place, want.bar, want.first, want.collapsed);
 		}
+	}
+
+	/// Zero-height output spans for collapsed commands still in scrollback.
+	pub(super) fn collapsed_spans(&mut self, screen: &Screen) -> Vec<crate::Span> {
+		if screen.alt_screen() {
+			return Vec::new();
+		}
+		let first = -i64::try_from(screen.history_len()).unwrap_or(i64::MAX);
+		let end = i64::from(screen.rows());
+		self.collapsed.retain(|&prompt| {
+			let row = prompt.wrapping_sub(screen.lines_pushed()).cast_signed();
+			row >= first && row < end && screen.prompt_rows(row..row + 1).next().is_some()
+		});
+		self.collapsed.iter().filter_map(|&prompt| {
+			let row = prompt.wrapping_sub(screen.lines_pushed()).cast_signed();
+			let command = screen.command_at_with_surface(row)?;
+			let start = command.output?;
+			let end = screen.prompt_rows(start..end).next()?;
+			(start < end && !command.running).then_some(crate::Span { row: start, rows: end - start, h: 0.0 })
+		}).collect()
 	}
 }
 
@@ -414,6 +476,11 @@ pub fn sync(grid: &mut Grid, ui: &mut Document, screen: &Screen) {
 				},
 				bar:    Bar::of(screen.command_at(row)),
 				first:  at < 0.0 || row == layout.first || (screen.cleared() && row == 0),
+				collapsed: grid.options.command_gutter.then(|| screen.command_at_with_surface(row)).flatten().and_then(|command| {
+					let output = command.output?;
+					(!command.running && screen.prompt_rows(output..i64::from(screen.rows())).next().is_some())
+						.then_some(commands.collapsed.contains(&screen.abs_row_at_range(row)))
+				}),
 			});
 		}
 		// The next prompt coming up takes the toolbar out of the view.
@@ -510,6 +577,20 @@ impl Grid {
 	) -> bool {
 		let screen = term.screen();
 		let row = prompt.wrapping_sub(screen.lines_pushed()).cast_signed();
+		if matches!(action, Action::ToggleOutput) {
+			let Some(commands) = &mut self.commands else { return false; };
+			let Some(command) = screen.command_at_with_surface(row) else { return false; };
+			if command.running || command.output.is_none_or(|output| screen.prompt_rows(output..i64::from(screen.rows())).next().is_none()) {
+				return false;
+			}
+			if let Some(index) = commands.collapsed.iter().position(|&id| id == prompt) {
+				commands.collapsed.remove(index);
+			} else {
+				commands.collapsed.push(prompt);
+			}
+			self.draw(ui, term);
+			return true;
+		}
 		let Some(command) = screen.command_at(row) else {
 			return false;
 		};
@@ -524,6 +605,7 @@ impl Grid {
 				}
 				return folded;
 			},
+			Action::ToggleOutput => unreachable!(),
 		};
 		let Some(text) = text else {
 			return false;

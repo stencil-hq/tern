@@ -93,7 +93,7 @@ impl Layout {
 			let same = next.row == kept.row;
 			if same {
 				kept.gap += next.gap;
-				if kept.block.is_none()
+				if (kept.block.is_none() || next.block == Some(0.0))
 					&& let Some(h) = next.block
 				{
 					kept.block = Some(h);
@@ -108,6 +108,9 @@ impl Layout {
 			if let Some((idx, cover_end)) = cover
 				&& m.row < cover_end
 			{
+				if cleaned[idx].block == Some(0.0) {
+					continue;
+				}
 				if m.block.is_none() {
 					continue;
 				}
@@ -134,7 +137,9 @@ impl Layout {
 			m.extra = extra;
 			extra += m.adds(row_h);
 		}
-		let has_hidden = marks.iter().any(|m| m.block.is_some() && m.rows > 1);
+		let has_hidden = marks
+			.iter()
+			.any(|m| m.block.is_some_and(|h| h == 0.0) || m.block.is_some() && m.rows > 1);
 		Self { row_h, first, end, marks, extra, has_hidden }
 	}
 
@@ -148,10 +153,13 @@ impl Layout {
 		if !self.has_hidden {
 			return false;
 		}
-		let i = self.marks.partition_point(|m| m.row < row);
+		let i = self.marks.partition_point(|m| m.row <= row);
 		i.checked_sub(1)
 			.and_then(|j| self.marks.get(j))
-			.is_some_and(|m| m.block.is_some() && row < m.row + m.rows)
+			.is_some_and(|m| {
+				m.block
+					.is_some_and(|h| (h == 0.0 || row > m.row) && row < m.row + m.rows)
+			})
 	}
 
 	/// If `row` is hidden behind a multi-row block, returns the first visible
@@ -160,9 +168,15 @@ impl Layout {
 		if !self.has_hidden {
 			return row;
 		}
-		let i = self.marks.partition_point(|m| m.row < row);
+		let i = self.marks.partition_point(|m| m.row <= row);
 		match i.checked_sub(1).and_then(|j| self.marks.get(j)) {
-			Some(m) if m.block.is_some() && row < m.row + m.rows => m.row + m.rows,
+			Some(m)
+				if m
+					.block
+					.is_some_and(|h| (h == 0.0 || row > m.row) && row < m.row + m.rows) =>
+			{
+				m.row + m.rows
+			},
 			_ => row,
 		}
 	}
@@ -325,6 +339,23 @@ pub const fn rows(n: i64) -> f64 {
 mod tests {
 	use super::*;
 
+	#[test]
+	fn hidden_output_covers_surface_and_its_gap() {
+		let l = Layout::new(
+			10.0,
+			0,
+			6,
+			&[Span { row: 1, rows: 4, h: 0.0 }, Span { row: 3, rows: 1, h: 50.0 }],
+			&[Span { row: 3, rows: 1, h: 10.0 }],
+		);
+		assert_eq!(l.total(), 20.0);
+		for row in 1..5 {
+			assert!(l.hidden(row), "row {row}");
+			assert_eq!(l.next_visible(row), 5);
+		}
+		assert_eq!(l.at(10.0), (5, 0.0));
+	}
+
 	/// 10 px rows `-5..8`, a 45 px block at row 0, a 10 px one at row 3,
 	/// 10 px gaps above rows -2 and 5 and a 4 px one above row 0's block.
 	fn layout() -> Layout {
@@ -406,6 +437,15 @@ mod tests {
 		let empty = Layout::new(10.0, 0, 0, &[], &[]);
 		assert_eq!(empty.at(5.0), (0, 0.0));
 		assert!(!empty.segmented());
+	}
+
+	#[test]
+	fn zero_height_span_hides_all_its_rows() {
+		let layout = Layout::new(10.0, 0, 5, &[Span { row: 1, rows: 1, h: 0.0 }], &[]);
+		assert!(layout.hidden(1));
+		assert_eq!(layout.next_visible(1), 2);
+		assert_eq!(layout.total(), 40.0);
+		assert_eq!(layout.at(10.0), (2, 0.0));
 	}
 
 	#[test]

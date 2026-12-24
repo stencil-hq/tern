@@ -180,7 +180,8 @@ impl Grid {
 			return Fit::default();
 		};
 		self.fit_aside(ui, w);
-		let Some((cols, rows)) = grid_size(w - self.sizing.aside, h, m, self.options.padding) else {
+		let gutter = if self.options.command_blocks && self.options.command_gutter { commands::GUTTER } else { 0.0 };
+		let Some((cols, rows)) = grid_size(w - self.sizing.aside - gutter, h, m, self.options.padding) else {
 			return Fit::default();
 		};
 		let moved = self.fit_viewport(ui).draw || refit;

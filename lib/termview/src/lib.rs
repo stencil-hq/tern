@@ -785,6 +785,8 @@ pub struct Options {
 	/// it from the next and a toolbar on it under the pointer (see
 	/// `commands.rs`; off by default).
 	pub command_blocks: bool,
+	/// Show command output collapse controls and reserve their gutter.
+	pub command_gutter: bool,
 }
 
 /// What a plain right-click over cells does on Windows
@@ -846,6 +848,7 @@ impl Default for Options {
 			scrollbar:      Scrollbar::Auto,
 			right_click:    RightClick::Paste,
 			command_blocks: false,
+			command_gutter: true,
 		}
 	}
 }
@@ -1891,7 +1894,8 @@ impl Grid {
 		let padding = options.padding;
 		ui.style(self.root)
 			.var("--tv-px", Length::Px(padding.x))
-			.var("--tv-py", Length::Px(padding.y));
+			.var("--tv-py", Length::Px(padding.y))
+			.var("--tv-gutter", Length::Px(if options.command_blocks && options.command_gutter { commands::GUTTER } else { 0.0 }));
 		if padding.y != self.options.padding.y
 			&& let Some(docked) = self.dock.docked
 		{
@@ -1919,6 +1923,9 @@ impl Grid {
 			} else {
 				self.commands = Some(commands::Commands::mount(ui, self.body, self.surfaces.blocks_el));
 			}
+		}
+		if !options.command_gutter && let Some(commands) = &mut self.commands {
+			commands.expand_all();
 		}
 		let (old, new) = (self.options.cursor, options.cursor);
 		self.cursor.restyled |=

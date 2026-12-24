@@ -96,6 +96,11 @@ impl Grid {
 				.map_or(1, |s| i64::try_from(s.covered_rows().max(1)).unwrap_or(1));
 			Span { row, rows: covered, h: f64::from(h).max(row_h) }
 		}));
+		if owner.is_none()
+			&& let Some(commands) = &mut self.commands
+		{
+			next.extend(commands.collapsed_spans(screen));
+		}
 		let used = || i64::from(screen.used_rows());
 		let cleared = owner.is_none() && screen.cleared();
 		let first = owner.map_or_else(|| -i64::try_from(history).unwrap_or(i64::MAX), |(row, _)| row);

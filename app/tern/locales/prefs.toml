@@ -6731,6 +6731,12 @@ vi = "Hiện các lệnh được nhận diện (git, ls, cargo, docker…) dư�
 zh-Hans = "以原生视图显示可识别命令（git, ls, cargo, docker…）的输出；单击即可查看原始输出。"
 zh-Hant = "以原生檢視顯示可識別命令（git, ls, cargo, docker…）的輸出；按一下即可檢視原始輸出。"
 
+[prefs.pages.command_gutter]
+en = "Command output gutter"
+
+[prefs.pages.command_gutter_hint]
+en = "Show collapse controls beside command output."
+
 [prefs.pages.command_blocks]
 en = "Command blocks"
 ar = "كتل الأوامر"

@@ -887,7 +887,7 @@ fn a_control_chord_ending_a_composition_reaches_the_program_after_it() {
 	let screen = stencil_term::Screen::new(80, 24);
 	let inbox = stencil_term::Inbox::new();
 	let term = Rc::new(RefCell::new(Terminal::remote(screen, Recorder(sent.clone()), &inbox)));
-	let handle = GridHandle::mount(&mut doc, body, term);
+	let handle = GridHandle::mount(&mut doc, body, term.clone());
 	handle.with_grid(&mut doc, |grid, doc| {
 		grid.set_options(doc, Options { keyboard: Keyboard::Apple, ..Options::default() });
 	});
@@ -2140,6 +2140,100 @@ fn the_current_match_darkens_a_word_on_its_plate_only() {
 		}
 		strip.find(0..0);
 	}
+}
+
+#[test]
+fn hiding_command_gutter_restores_terminal_width() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07one\r\n\x1b]133;C\x07first\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &stencil_term::Inbox::new())));
+	let body = doc.body();
+	let handle = GridHandle::mount(&mut doc, body, term);
+	doc.set_style(handle.root(), "width:800px;height:600px");
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.set_options(doc, Options { command_blocks: true, ..Options::default() });
+		grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+	});
+	let draw = |doc: &mut Document| {
+		handle.with(doc, |grid, doc, term| grid.draw(doc, term.expect("a terminal")));
+		doc.update(0.0);
+	};
+	draw(&mut doc);
+	draw(&mut doc);
+	let rows = doc.query_all(".tv-rows").expect("selector")[0];
+	let x = doc.rect(rows).raw().x;
+	let buttons = doc.query_all(".tv-cmd-gutter:not(.gone)").expect("selector");
+	assert_eq!(buttons.len(), 1);
+	doc.click(buttons[0]);
+	draw(&mut doc);
+	handle.with_grid(&mut doc, |grid, _| assert!(grid.view.layout.hidden(1)));
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.set_options(doc, Options { command_blocks: true, command_gutter: false, ..Options::default() });
+	});
+	draw(&mut doc);
+	assert!(doc.query_all(".tv-cmd-gutter:not(.gone)").expect("selector").is_empty());
+	assert!(doc.rect(rows).raw().x < x);
+	handle.with_grid(&mut doc, |grid, _| assert!(!grid.view.layout.hidden(1)));
+}
+
+#[test]
+fn gutter_toggles_only_the_selected_command_output() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07one\r\n\x1b]133;C\x07first\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07two\r\n\x1b]133;C\x07second\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &stencil_term::Inbox::new())));
+	let body = doc.body();
+	let handle = GridHandle::mount(&mut doc, body, term.clone());
+	doc.set_style(handle.root(), "width:800px;height:600px");
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.set_options(doc, Options { command_blocks: true, ..Options::default() });
+		grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+	});
+	let draw = |doc: &mut Document| {
+		handle.with(doc, |grid, doc, term| grid.draw(doc, term.expect("a terminal")));
+		doc.update(0.0);
+	};
+	draw(&mut doc);
+	draw(&mut doc);
+	let before = term.borrow().screen().scrollback_text();
+	let buttons = doc.query_all(".tv-cmd-gutter:not(.gone)").expect("selector");
+	assert_eq!(buttons.len(), 2);
+	let gutter = doc.rect(buttons[0]).raw();
+	let rows = doc.query_all(".tv-rows").expect("selector")[0];
+	let text = doc.rect(rows).raw();
+	assert!(gutter.w > 0.0 && gutter.x + gutter.w <= text.x, "gutter {gutter:?}, text {text:?}");
+	doc.click(buttons[0]);
+	draw(&mut doc);
+	handle.with_grid(&mut doc, |grid, _| {
+		assert!(grid.view.layout.hidden(1));
+		assert!(!grid.view.layout.hidden(3));
+	});
+	assert_eq!(term.borrow().screen().scrollback_text(), before);
+	doc.click(buttons[0]);
+	draw(&mut doc);
+	handle.with_grid(&mut doc, |grid, _| assert!(!grid.view.layout.hidden(1)));
+	doc.click(buttons[1]);
+	draw(&mut doc);
+	term.borrow_mut().resize(4, 24);
+	draw(&mut doc);
+	let screen = term.borrow();
+	let screen = screen.screen();
+	let prompts: Vec<_> = screen.prompt_rows(-(screen.history_len() as i64)..i64::from(screen.rows())).collect();
+	let first = screen.command_at_with_surface(prompts[0]).and_then(|c| c.output).expect("first output");
+	let second = screen.command_at_with_surface(prompts[1]).and_then(|c| c.output).expect("second output");
+	handle.with_grid(&mut doc, |grid, _| {
+		assert!(!grid.view.layout.hidden(first), "first command stays open");
+		assert!(grid.view.layout.hidden(second), "second command stays collapsed after resize");
+	});
 }
 
 /// Command blocks: a line above every prompt after the first, and a toolbar
