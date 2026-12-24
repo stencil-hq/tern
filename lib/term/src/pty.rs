@@ -1264,6 +1264,8 @@ impl Terminal {
 		self.answer_kittens();
 		if changed {
 			self.release_held();
+		} else {
+			self.state.screen_mut().poll_history();
 		}
 		// A lens view the tick held back shows though no more output comes.
 		changed |= self.state.screen_mut().lens_fed();

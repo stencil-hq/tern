@@ -33,6 +33,7 @@ use crate::{
 	pb::term as pb,
 	prompt_bar::{BarState, PromptBar, RowBar},
 	surface::SurfaceId,
+	width::char_width,
 };
 
 /// A snapshot ([`crate::Screen::restore`]) whose bytes do not decode.
@@ -59,6 +60,61 @@ const SEG_MARK: u8 = 1 << 3;
 const SEG_BLANK: u8 = 1 << 4;
 /// Live-only segment flag: a run of plain `(Wide, Spacer)` pairs as UTF-8.
 const SEG_WIDE_UTF8: u8 = 1 << 5;
+/// Live-only combined flag (`SEG_PLAIN | SEG_WIDE_UTF8`): merged UTF-8 text
+/// run mixing narrow cells, standard `(Wide, Spacer)` pairs (`char_width ==
+/// 2`), and inline continuation strings (`0xF5..=0xFE` = 1..=10 B extra, `0xFF`
+/// + varint + bytes for longer extras).
+const SEG_MIXED_TEXT: u8 = SEG_PLAIN | SEG_WIDE_UTF8;
+/// Inline continuation escapes inside [`SEG_MIXED_TEXT`] (invalid UTF-8 bytes
+/// per RFC 3629: `0xF5..=0xFF`).
+const EXTRA_SHORT_MIN: u8 = 0xf5;
+const EXTRA_SHORT_MAX: u8 = 0xfe;
+const EXTRA_LONG: u8 = 0xff;
+/// Live-only segment flag: delta-encoded pen follows (1 mask byte + changed
+/// fields only, relative to the previous segment's pen in the line).
+const SEG_PEN_DELTA: u8 = 1 << 6;
+/// Live-only segment flag: reset active pen to `Style::DEFAULT` (0 payload
+/// bytes, replacing 5 zero bytes on SGR 0).
+const SEG_PEN_RESET: u8 = 1 << 7;
+
+/// Whether `cells[i]` (and `cells[i + 1]` when wide) can be encoded inside a
+/// [`SEG_MIXED_TEXT`] run with `(style, link, mark)`, returning `Some(step)`
+/// (`1` for narrow, `2` for a standard wide+spacer pair).
+#[inline]
+fn mixed_text_step(cells: &[Cell], i: usize, style: Style, link: u32, mark: u8) -> Option<usize> {
+	let c = cells[i];
+	if c.style() != style
+		|| c.link() != link
+		|| c.mark() != mark
+		|| c.multicell().is_some()
+		|| c.output_tab().is_some()
+	{
+		return None;
+	}
+	match c.width() {
+		Width::Narrow => (char_width(c.ch()) != 2).then_some(1),
+		Width::Wide => {
+			if char_width(c.ch()) != 2 {
+				return None;
+			}
+			let next = *cells.get(i + 1)?;
+			if next.width() == Width::Spacer
+				&& next.ch() == '\0'
+				&& next.style() == style
+				&& next.link() == link
+				&& next.mark() == mark
+				&& !next.has_extra()
+				&& next.multicell().is_none()
+				&& next.output_tab().is_none()
+			{
+				Some(2)
+			} else {
+				None
+			}
+		},
+		Width::Spacer => None,
+	}
+}
 /// Line flag: the line anchors a surface, whose handle follows.
 const LINE_SURFACE: u8 = 1 << 3;
 /// Line flag: a prompt bar is drawn above the line, whose JSON follows.
@@ -199,10 +255,36 @@ impl Writer {
 			}
 		}
 		let mut style = Style::DEFAULT;
+		let mut pen = Pen::default();
 		while let Some(&first) = rest.first() {
+			let new_style = first.style();
+			let style_changed = new_style != style;
+			let link = first.link();
+			let mark = first.mark();
 			let plain = first.is_plain();
-			let wide = !plain && live && is_wide_pair(rest);
-			let mut flags = if plain {
+			// Keep the NEON SIMD `push_plain_segment` fast path whenever the
+			// run starts with ASCII (at least 2 ASCII cells or end of styled
+			// run) or when encoding snapshot wire bytes (`!live`).
+			let use_plain_fast = plain
+				&& (!live
+					|| (first.ch().is_ascii()
+						&& rest.get(1).is_none_or(|next| {
+							next.style() != new_style
+								|| next.link() != link
+								|| next.mark() != mark
+								|| (next.is_plain() && next.ch().is_ascii())
+						})));
+			// For non-ASCII, wide, or combining-mark runs in live mode, merge
+			// consecutive narrow + standard wide+spacer + inline-extra cells of
+			// the same `(style, link, mark)` into one `SEG_MIXED_TEXT` segment,
+			// eliminating 3-byte segment switches on interleaved UTF-8/CJK/emoji.
+			let mixed =
+				live && !use_plain_fast && mixed_text_step(rest, 0, new_style, link, mark).is_some();
+			let wide = !use_plain_fast && !mixed && !plain && live && is_wide_pair(rest);
+			let mut flags = if mixed {
+				used_live = true;
+				SEG_MIXED_TEXT
+			} else if plain {
 				SEG_PLAIN
 			} else if wide {
 				used_live = true;
@@ -210,21 +292,38 @@ impl Writer {
 			} else {
 				0
 			};
-			let style_changed = first.style() != style;
-			let link = first.link();
-			let mark = first.mark();
 			// Fast path for the overwhelmingly common plain segment with no
 			// link and no mark: write header + pen + 2-byte length placeholder
 			// in one contiguous slice append.
-			if plain && link == 0 && mark == 0 {
+			if use_plain_fast && link == 0 && mark == 0 {
 				let header = if style_changed {
-					style = first.style();
-					let mut hdr = [0u8; 17];
-					hdr[0] = SEG_PLAIN | SEG_PEN;
-					let plen = Self::encode_style_bytes(style, (&mut hdr[1..15]).try_into().unwrap());
-					let header = self.0.len() + 1 + plen;
-					self.0.extend_from_slice(&hdr[..1 + plen + 2]);
-					header
+					if live && new_style == Style::DEFAULT {
+						used_live = true;
+						style = Style::DEFAULT;
+						pen = Pen::default();
+						let header = self.0.len() + 1;
+						self.0.extend_from_slice(&[SEG_PLAIN | SEG_PEN_RESET, 0, 0]);
+						header
+					} else if live {
+						used_live = true;
+						let next_pen = new_style.pen();
+						let mut hdr = [0u8; 16];
+						hdr[0] = SEG_PLAIN | SEG_PEN_DELTA;
+						let plen = encode_pen_delta_buf(&pen, &next_pen, &mut hdr[1..14]);
+						let header = self.0.len() + 1 + plen;
+						self.0.extend_from_slice(&hdr[..1 + plen + 2]);
+						style = new_style;
+						pen = next_pen;
+						header
+					} else {
+						style = new_style;
+						let mut hdr = [0u8; 17];
+						hdr[0] = SEG_PLAIN | SEG_PEN;
+						let plen = Self::encode_style_bytes(style, (&mut hdr[1..15]).try_into().unwrap());
+						let header = self.0.len() + 1 + plen;
+						self.0.extend_from_slice(&hdr[..1 + plen + 2]);
+						header
+					}
 				} else {
 					let header = self.0.len() + 1;
 					self.0.extend_from_slice(&[SEG_PLAIN, 0, 0]);
@@ -235,8 +334,25 @@ impl Writer {
 				rest = &rest[seg_cells..];
 				continue;
 			}
+			let mut delta_buf = [0u8; 13];
+			let mut delta_len = 0usize;
 			if style_changed {
-				flags |= SEG_PEN;
+				if live && new_style == Style::DEFAULT {
+					used_live = true;
+					flags |= SEG_PEN_RESET;
+					style = Style::DEFAULT;
+					pen = Pen::default();
+				} else if live {
+					used_live = true;
+					flags |= SEG_PEN_DELTA;
+					let next_pen = new_style.pen();
+					delta_len = encode_pen_delta_buf(&pen, &next_pen, &mut delta_buf);
+					style = new_style;
+					pen = next_pen;
+				} else {
+					flags |= SEG_PEN;
+					style = new_style;
+				}
 			}
 			if link != 0 {
 				flags |= SEG_LINK;
@@ -246,14 +362,48 @@ impl Writer {
 			}
 			self.u8(flags);
 			if style_changed {
-				style = first.style();
-				self.pen_style(style);
+				if delta_len > 0 {
+					self.0.extend_from_slice(&delta_buf[..delta_len]);
+				} else if !live {
+					self.pen_style(style);
+				}
 			}
 			if link != 0 {
 				self.uint(u64::from(link));
 			}
 			if mark != 0 {
 				self.u8(mark);
+			}
+			if mixed {
+				let header = self.0.len();
+				self.0.extend_from_slice(&[0, 0]);
+				let start = self.0.len();
+				let mut buf = [0u8; char::MAX_LEN_UTF8];
+				let mut k = 0usize;
+				while k < rest.len() {
+					let Some(step) = mixed_text_step(rest, k, new_style, link, mark) else {
+						break;
+					};
+					let cell = rest[k];
+					self
+						.0
+						.extend_from_slice(cell.ch().encode_utf8(&mut buf).as_bytes());
+					if let Some(extra) = line.extra_of(cell) {
+						let elen = extra.len();
+						if (1..=10).contains(&elen) {
+							self.u8(EXTRA_SHORT_MIN + (elen as u8 - 1));
+							self.0.extend_from_slice(extra.as_bytes());
+						} else {
+							self.u8(EXTRA_LONG);
+							self.str(extra);
+						}
+					}
+					k += step;
+				}
+				let utf8_bytes = self.0.len() - start;
+				self.patch_pair_header(header, k, utf8_bytes);
+				rest = &rest[k..];
+				continue;
 			}
 			if plain {
 				// Reserve two bytes for the common `< 128` cell/byte length
@@ -509,6 +659,7 @@ impl<'a> Reader<'a> {
 		let mut has_tabs = false;
 		let mut has_links = false;
 		let mut style = Style::DEFAULT;
+		let mut pen = Pen::default();
 		while line.cells().len() < count {
 			let seg = self.u8()?;
 			if live && seg == SEG_BLANK {
@@ -521,8 +672,15 @@ impl<'a> Reader<'a> {
 				cells.resize(new_len, Cell::BLANK);
 				continue;
 			}
-			if seg & SEG_PEN != 0 {
-				style = Style::new(&self.pen()?);
+			if live && seg & SEG_PEN_RESET != 0 {
+				pen = Pen::default();
+				style = Style::DEFAULT;
+			} else if live && seg & SEG_PEN_DELTA != 0 {
+				pen = decode_pen_delta(&pen, self)?;
+				style = Style::new(&pen);
+			} else if seg & SEG_PEN != 0 {
+				pen = self.pen()?;
+				style = Style::new(&pen);
 			}
 			let link = if seg & SEG_LINK != 0 { self.u32()? } else { 0 };
 			has_links |= link != 0;
@@ -533,6 +691,61 @@ impl<'a> Reader<'a> {
 			}
 			let mut base = Cell::text('\0', style, link);
 			base.set_mark(mark);
+			if live && (seg & SEG_MIXED_TEXT) == SEG_MIXED_TEXT {
+				let stream = self.bytes()?;
+				let before = line.cells().len();
+				let mut s = Reader::new(stream);
+				let mut spacer = base;
+				spacer.set_width(Width::Spacer);
+				let mut last_cell_col: Option<usize> = None;
+				while !s.done() {
+					let rest = &s.buf[s.at..];
+					let b0 = rest[0];
+					if b0 >= EXTRA_SHORT_MIN {
+						s.at += 1;
+						let extra = if b0 <= EXTRA_SHORT_MAX {
+							let elen = usize::from(b0 - EXTRA_SHORT_MIN) + 1;
+							std::str::from_utf8(s.take(elen)?).map_err(|_| Corrupt)?
+						} else {
+							s.str()?
+						};
+						let col = last_cell_col.ok_or(Corrupt)?;
+						line.set_extra(col, Some(extra));
+						continue;
+					}
+					let chunk_len = rest
+						.iter()
+						.position(|&b| b >= EXTRA_SHORT_MIN)
+						.unwrap_or(rest.len());
+					let text = std::str::from_utf8(s.take(chunk_len)?).map_err(|_| Corrupt)?;
+					let cells = line.cells_mut();
+					for ch in text.chars() {
+						let col = cells.len();
+						if char_width(ch) == 2 {
+							if col + 2 > count {
+								return Err(Corrupt);
+							}
+							let mut wide = base;
+							wide.set_ch(ch);
+							wide.set_width(Width::Wide);
+							cells.push(wide);
+							cells.push(spacer);
+						} else {
+							if col + 1 > count {
+								return Err(Corrupt);
+							}
+							let mut narrow = base;
+							narrow.set_ch(ch);
+							cells.push(narrow);
+						}
+						last_cell_col = Some(col);
+					}
+				}
+				if line.cells().len() - before != len {
+					return Err(Corrupt);
+				}
+				continue;
+			}
 			if seg & SEG_PLAIN != 0 {
 				let bytes = self.bytes()?;
 				let cells = line.cells_mut();
@@ -641,6 +854,605 @@ impl<'a> Reader<'a> {
 /// tags.
 const DEFAULT_PEN_BYTES: [u8; 5] = [0; 5];
 
+/// Encodes one color field inside a pen delta into `buf` at `pos`, returning
+/// its 2-bit tag (`0` = unchanged, `1` = Default, `2` = Indexed +1B, `3` = Rgb
+/// +3B).
+#[inline(always)]
+fn encode_color_delta(prev: Color, next: Color, buf: &mut [u8], pos: &mut usize) -> u8 {
+	if prev == next {
+		return 0;
+	}
+	match next {
+		Color::Default => 1,
+		Color::Indexed(i) => {
+			buf[*pos] = i;
+			*pos += 1;
+			2
+		},
+		Color::Rgb(Rgb8([r, g, b])) => {
+			buf[*pos] = r;
+			buf[*pos + 1] = g;
+			buf[*pos + 2] = b;
+			*pos += 3;
+			3
+		},
+	}
+}
+
+/// Encodes `prev -> next` into `buf` (1 mask byte + changed fields, `1..=13`
+/// bytes).
+#[inline]
+fn encode_pen_delta_buf(prev: &Pen, next: &Pen, buf: &mut [u8]) -> usize {
+	let mut pos = 1usize;
+	let mut mask = 0u8;
+	mask |= encode_color_delta(prev.fg, next.fg, buf, &mut pos);
+	mask |= encode_color_delta(prev.bg, next.bg, buf, &mut pos) << 2;
+	if prev.attrs != next.attrs {
+		mask |= 1 << 4;
+		buf[pos] = next.attrs.bits();
+		pos += 1;
+	}
+	if prev.underline != next.underline {
+		mask |= 1 << 5;
+		buf[pos] = next.underline.code();
+		pos += 1;
+	}
+	mask |= encode_color_delta(prev.underline_color, next.underline_color, buf, &mut pos) << 6;
+	buf[0] = mask;
+	pos
+}
+
+/// Decodes one color field from a 2-bit delta tag.
+fn decode_color_delta(prev: Color, tag: u8, r: &mut Reader<'_>) -> Result<Color, Corrupt> {
+	Ok(match tag & 0b11 {
+		0 => prev,
+		1 => Color::Default,
+		2 => Color::Indexed(r.u8()?),
+		_ => Color::Rgb(Rgb8(r.array()?)),
+	})
+}
+
+/// Decodes a delta-encoded pen onto `prev`.
+fn decode_pen_delta(prev: &Pen, r: &mut Reader<'_>) -> Result<Pen, Corrupt> {
+	let mask = r.u8()?;
+	let fg = decode_color_delta(prev.fg, mask, r)?;
+	let bg = decode_color_delta(prev.bg, mask >> 2, r)?;
+	let attrs = if mask & (1 << 4) != 0 {
+		Attrs::from_bits(r.u8()?)
+	} else {
+		prev.attrs
+	};
+	let underline = if mask & (1 << 5) != 0 {
+		Underline::from_code(r.u8()?).ok_or(Corrupt)?
+	} else {
+		prev.underline
+	};
+	let underline_color = decode_color_delta(prev.underline_color, mask >> 6, r)?;
+	Ok(Pen { fg, bg, underline_color, attrs, underline })
+}
+
+/// Advances `r` past a delta-encoded pen without constructing a [`Pen`].
+fn skip_pen_delta(r: &mut Reader<'_>) -> Result<(), Corrupt> {
+	let mask = r.u8()?;
+	let skip_color = |tag: u8, r: &mut Reader<'_>| -> Result<(), Corrupt> {
+		match tag & 0b11 {
+			0 | 1 => Ok(()),
+			2 => {
+				let _ = r.u8()?;
+				Ok(())
+			},
+			_ => {
+				let _ = r.take(3)?;
+				Ok(())
+			},
+		}
+	};
+	skip_color(mask, r)?;
+	skip_color(mask >> 2, r)?;
+	if mask & (1 << 4) != 0 {
+		let _ = r.u8()?;
+	}
+	if mask & (1 << 5) != 0 {
+		let _ = r.u8()?;
+	}
+	skip_color(mask >> 6, r)
+}
+
+/// Maximum canonical Huffman code length (bits); yields a 2048-entry (4 KiB)
+/// L1-resident decode table.
+const HUFF_MAX_BITS: usize = 11;
+const HUFF_TABLE_SIZE: usize = 1 << HUFF_MAX_BITS;
+
+/// MSB-first bit writer into a byte vector.
+struct BitWriter<'a> {
+	out:  &'a mut Vec<u8>,
+	acc:  u64,
+	bits: u32,
+}
+
+impl<'a> BitWriter<'a> {
+	const fn new(out: &'a mut Vec<u8>) -> Self {
+		Self { out, acc: 0, bits: 0 }
+	}
+
+	#[inline]
+	fn put(&mut self, val: u64, n: u32) {
+		self.acc = (self.acc << n) | val;
+		self.bits += n;
+		if self.bits >= 32 {
+			self.bits -= 32;
+			let word = (self.acc >> self.bits) as u32;
+			self.out.extend_from_slice(&word.to_be_bytes());
+		}
+	}
+
+	fn finish(mut self) {
+		while self.bits >= 8 {
+			self.bits -= 8;
+			self.out.push((self.acc >> self.bits) as u8);
+		}
+		if self.bits > 0 {
+			self.out.push((self.acc << (8 - self.bits)) as u8);
+		}
+	}
+}
+
+/// MSB-first bit reader over a byte slice.
+struct BitReader<'a> {
+	src:  &'a [u8],
+	pos:  usize,
+	acc:  u64,
+	bits: u32,
+}
+
+impl<'a> BitReader<'a> {
+	const fn new(src: &'a [u8]) -> Self {
+		Self { src, pos: 0, acc: 0, bits: 0 }
+	}
+
+	#[inline]
+	fn refill(&mut self) {
+		if self.bits <= 32 && self.pos + 4 <= self.src.len() {
+			let word = u32::from_be_bytes([
+				self.src[self.pos],
+				self.src[self.pos + 1],
+				self.src[self.pos + 2],
+				self.src[self.pos + 3],
+			]);
+			self.pos += 4;
+			self.acc = (self.acc << 32) | u64::from(word);
+			self.bits += 32;
+		} else {
+			while self.bits <= 56 && self.pos < self.src.len() {
+				self.acc = (self.acc << 8) | u64::from(self.src[self.pos]);
+				self.pos += 1;
+				self.bits += 8;
+			}
+		}
+	}
+
+	#[inline]
+	fn peek(&mut self, n: u32) -> u32 {
+		if self.bits < n {
+			self.refill();
+		}
+		if self.bits >= n {
+			((self.acc >> (self.bits - n)) & ((1u64 << n) - 1)) as u32
+		} else {
+			((self.acc << (n - self.bits)) & ((1u64 << n) - 1)) as u32
+		}
+	}
+
+	#[inline]
+	fn consume(&mut self, n: u32) -> Result<(), Corrupt> {
+		if self.bits < n {
+			self.refill();
+			if self.bits < n {
+				return Err(Corrupt);
+			}
+		}
+		self.bits -= n;
+		Ok(())
+	}
+
+	#[inline]
+	fn get(&mut self, n: u32) -> Result<u32, Corrupt> {
+		if self.bits < n {
+			self.refill();
+			if self.bits < n {
+				return Err(Corrupt);
+			}
+		}
+		self.bits -= n;
+		Ok(((self.acc >> self.bits) & ((1u64 << n) - 1)) as u32)
+	}
+}
+
+/// Computes length-limited (≤ [`HUFF_MAX_BITS`]) canonical Huffman code
+/// lengths.
+fn huff_build_lengths(counts: &[u32; 256]) -> Option<[u8; 256]> {
+	let mut syms: [(u32, u8); 256] = [(0, 0); 256];
+	let mut n = 0usize;
+	for (sym, &c) in counts.iter().enumerate() {
+		if c > 0 {
+			syms[n] = (c, sym as u8);
+			n += 1;
+		}
+	}
+	if n < 2 {
+		return None;
+	}
+	syms[..n].sort_unstable();
+
+	let mut weight = [0u64; 512];
+	let mut parent = [0u16; 512];
+	for i in 0..n {
+		weight[i] = u64::from(syms[i].0);
+	}
+	let mut leaf = 0usize;
+	let mut internal = n;
+	let mut next_node = n;
+	for _ in 0..n - 1 {
+		let pick = |leaf: &mut usize, internal: &mut usize| -> usize {
+			let use_leaf = *leaf < n && (*internal >= next_node || weight[*leaf] <= weight[*internal]);
+			if use_leaf {
+				let idx = *leaf;
+				*leaf += 1;
+				idx
+			} else {
+				let idx = *internal;
+				*internal += 1;
+				idx
+			}
+		};
+		let a = pick(&mut leaf, &mut internal);
+		let b = pick(&mut leaf, &mut internal);
+		weight[next_node] = weight[a] + weight[b];
+		parent[a] = next_node as u16;
+		parent[b] = next_node as u16;
+		next_node += 1;
+	}
+
+	let mut depth = [0u8; 512];
+	for i in (0..next_node - 1).rev() {
+		depth[i] = depth[usize::from(parent[i])] + 1;
+	}
+
+	let mut len_by_rank = [0u8; 256];
+	let mut overflow = false;
+	for i in 0..n {
+		let d = depth[i];
+		if d > HUFF_MAX_BITS as u8 {
+			len_by_rank[i] = HUFF_MAX_BITS as u8;
+			overflow = true;
+		} else {
+			len_by_rank[i] = d;
+		}
+	}
+	if overflow {
+		let limit = 1i32 << HUFF_MAX_BITS;
+		let mut kraft: i32 = len_by_rank[..n]
+			.iter()
+			.map(|&l| 1i32 << (HUFF_MAX_BITS - usize::from(l)))
+			.sum();
+		while kraft > limit {
+			for l in &mut len_by_rank[..n] {
+				if *l < HUFF_MAX_BITS as u8 {
+					let prev = 1i32 << (HUFF_MAX_BITS - usize::from(*l));
+					*l += 1;
+					kraft -= prev >> 1;
+					if kraft <= limit {
+						break;
+					}
+				}
+			}
+		}
+		for l in len_by_rank[..n].iter_mut().rev() {
+			while *l > 1 {
+				let gain = 1i32 << (HUFF_MAX_BITS - usize::from(*l));
+				if kraft + gain <= limit {
+					*l -= 1;
+					kraft += gain;
+				} else {
+					break;
+				}
+			}
+		}
+	}
+
+	let mut lengths = [0u8; 256];
+	for i in 0..n {
+		lengths[usize::from(syms[i].1)] = len_by_rank[i];
+	}
+	Some(lengths)
+}
+
+/// Assigns canonical MSB-first codes from `lengths`.
+fn huff_canonical_codes(lengths: &[u8; 256]) -> [u16; 256] {
+	let mut bl_count = [0u16; HUFF_MAX_BITS + 1];
+	for &l in lengths {
+		if l > 0 {
+			bl_count[usize::from(l)] += 1;
+		}
+	}
+	let mut next_code = [0u16; HUFF_MAX_BITS + 1];
+	let mut code = 0u16;
+	for bits in 1..=HUFF_MAX_BITS {
+		code = (code + bl_count[bits - 1]) << 1;
+		next_code[bits] = code;
+	}
+	let mut codes = [0u16; 256];
+	for (sym, &l) in lengths.iter().enumerate() {
+		if l > 0 {
+			let b = usize::from(l);
+			codes[sym] = next_code[b];
+			next_code[b] += 1;
+		}
+	}
+	codes
+}
+
+struct HuffPlan {
+	lengths:     [u8; 256],
+	min_sym:     usize,
+	max_sym:     usize,
+	total_bytes: usize,
+}
+
+impl HuffPlan {
+	fn build(counts: &[u32; 256]) -> Option<Self> {
+		let lengths = huff_build_lengths(counts)?;
+		let min_sym = lengths.iter().position(|&l| l > 0).unwrap_or(0);
+		let max_sym = lengths.iter().rposition(|&l| l > 0).unwrap_or(0);
+		let span = max_sym - min_sym + 1;
+		let header_bytes = 2 + span.div_ceil(2);
+		let total_bits: usize = counts
+			.iter()
+			.zip(lengths.iter())
+			.map(|(&c, &l)| (c as usize) * usize::from(l))
+			.sum();
+		let total_bytes = header_bytes + total_bits.div_ceil(8);
+		Some(Self { lengths, min_sym, max_sym, total_bytes })
+	}
+
+	fn encode(&self, src: &[u8], out: &mut Vec<u8>) {
+		let codes = huff_canonical_codes(&self.lengths);
+		let span = self.max_sym - self.min_sym + 1;
+		out.push(self.min_sym as u8);
+		out.push((span - 1) as u8);
+		for pair in self.lengths[self.min_sym..=self.max_sym].chunks(2) {
+			let lo = pair[0];
+			let hi = pair.get(1).copied().unwrap_or(0);
+			out.push(lo | (hi << 4));
+		}
+		let mut bw = BitWriter::new(out);
+		for &b in src {
+			let idx = usize::from(b);
+			bw.put(u64::from(codes[idx]), u32::from(self.lengths[idx]));
+		}
+		bw.finish();
+	}
+}
+
+/// Decodes a canonical 11-bit Huffman block (`[orig_len: u32 LE][payload]`)
+/// into `out`.
+pub(crate) fn decompress_huff_into(packed: &[u8], out: &mut Vec<u8>) -> Result<(), Corrupt> {
+	let header: [u8; 4] = packed
+		.get(..4)
+		.and_then(|s| s.try_into().ok())
+		.ok_or(Corrupt)?;
+	let orig_len = u32::from_le_bytes(header) as usize;
+	let src = &packed[4..];
+	if src.len() < 2 {
+		return Err(Corrupt);
+	}
+	let min_sym = usize::from(src[0]);
+	let span = usize::from(src[1]) + 1;
+	if min_sym + span > 256 {
+		return Err(Corrupt);
+	}
+	let nibble_bytes = span.div_ceil(2);
+	if src.len() < 2 + nibble_bytes {
+		return Err(Corrupt);
+	}
+	let mut lengths = [0u8; 256];
+	for i in 0..span {
+		let byte = src[2 + i / 2];
+		let l = if i & 1 == 0 { byte & 0x0f } else { byte >> 4 };
+		if usize::from(l) > HUFF_MAX_BITS {
+			return Err(Corrupt);
+		}
+		lengths[min_sym + i] = l;
+	}
+	let codes = huff_canonical_codes(&lengths);
+	let mut table = [0u16; HUFF_TABLE_SIZE];
+	for (sym, &l) in lengths.iter().enumerate() {
+		if l == 0 {
+			continue;
+		}
+		let shift = HUFF_MAX_BITS - usize::from(l);
+		let start = usize::from(codes[sym]) << shift;
+		let count = 1usize << shift;
+		if start + count > HUFF_TABLE_SIZE {
+			return Err(Corrupt);
+		}
+		let entry = ((sym as u16) << 4) | u16::from(l);
+		table[start..start + count].fill(entry);
+	}
+
+	let mut br = BitReader::new(&src[2 + nibble_bytes..]);
+	out.clear();
+	out.reserve(orig_len);
+	for _ in 0..orig_len {
+		let idx = br.peek(HUFF_MAX_BITS as u32) as usize;
+		let entry = table[idx];
+		let len = u32::from(entry & 0x0f);
+		if len == 0 {
+			return Err(Corrupt);
+		}
+		br.consume(len)?;
+		out.push((entry >> 4) as u8);
+	}
+	Ok(())
+}
+
+/// Bit-packs UTF-8 sequences in `src` by stripping continuation-byte `10`
+/// framing prefixes, returning `true` iff output stays strictly under `budget`.
+fn utf8bp_encode_if_smaller(src: &[u8], budget: usize, out: &mut Vec<u8>) -> bool {
+	let start = out.len();
+	let mut bw = BitWriter::new(out);
+	let mut i = 0;
+	let n = src.len();
+	while i < n {
+		let b0 = src[i];
+		if b0 < 0x80 {
+			bw.put(u64::from(b0), 8);
+			i += 1;
+		} else if (0xc2..=0xdf).contains(&b0) && i + 1 < n && (src[i + 1] & 0xc0) == 0x80 {
+			let cp = (u64::from(b0 & 0x1f) << 6) | u64::from(src[i + 1] & 0x3f);
+			bw.put((0b10 << 11) | cp, 13);
+			i += 2;
+		} else if (0xe0..=0xef).contains(&b0)
+			&& i + 2 < n
+			&& (src[i + 1] & 0xc0) == 0x80
+			&& (src[i + 2] & 0xc0) == 0x80
+		{
+			let cp = (u64::from(b0 & 0x0f) << 12)
+				| (u64::from(src[i + 1] & 0x3f) << 6)
+				| u64::from(src[i + 2] & 0x3f);
+			bw.put((0b110 << 16) | cp, 19);
+			i += 3;
+		} else if (0xf0..=0xf4).contains(&b0)
+			&& i + 3 < n
+			&& (src[i + 1] & 0xc0) == 0x80
+			&& (src[i + 2] & 0xc0) == 0x80
+			&& (src[i + 3] & 0xc0) == 0x80
+		{
+			let cp = (u64::from(b0 & 0x07) << 18)
+				| (u64::from(src[i + 1] & 0x3f) << 12)
+				| (u64::from(src[i + 2] & 0x3f) << 6)
+				| u64::from(src[i + 3] & 0x3f);
+			bw.put((0b1110 << 21) | cp, 25);
+			i += 4;
+		} else {
+			bw.put((0b1111 << 8) | u64::from(b0), 12);
+			i += 1;
+		}
+		if bw.out.len() - start >= budget {
+			bw.out.truncate(start);
+			return false;
+		}
+	}
+	bw.finish();
+	if out.len() - start >= budget {
+		out.truncate(start);
+		return false;
+	}
+	true
+}
+
+/// Decodes a UTF-8 codepoint bitpack block (`[orig_len: u32 LE][payload]`) into
+/// `out`.
+pub(crate) fn decompress_utf8bp_into(packed: &[u8], out: &mut Vec<u8>) -> Result<(), Corrupt> {
+	let header: [u8; 4] = packed
+		.get(..4)
+		.and_then(|s| s.try_into().ok())
+		.ok_or(Corrupt)?;
+	let orig_len = u32::from_le_bytes(header) as usize;
+	let mut br = BitReader::new(&packed[4..]);
+	out.clear();
+	out.reserve(orig_len);
+	while out.len() < orig_len {
+		let lead = br.peek(4);
+		if lead < 8 {
+			let b = br.get(8)? as u8;
+			out.push(b);
+		} else if lead < 12 {
+			br.consume(2)?;
+			let cp = br.get(11)?;
+			out.push(0xc0 | ((cp >> 6) as u8));
+			out.push(0x80 | ((cp & 0x3f) as u8));
+		} else if lead < 14 {
+			br.consume(3)?;
+			let cp = br.get(16)?;
+			out.push(0xe0 | ((cp >> 12) as u8));
+			out.push(0x80 | (((cp >> 6) & 0x3f) as u8));
+			out.push(0x80 | ((cp & 0x3f) as u8));
+		} else if lead == 14 {
+			br.consume(4)?;
+			let cp = br.get(21)?;
+			out.push(0xf0 | ((cp >> 18) as u8));
+			out.push(0x80 | (((cp >> 12) & 0x3f) as u8));
+			out.push(0x80 | (((cp >> 6) & 0x3f) as u8));
+			out.push(0x80 | ((cp & 0x3f) as u8));
+		} else {
+			br.consume(4)?;
+			let b = br.get(8)? as u8;
+			out.push(b);
+		}
+	}
+	if out.len() != orig_len {
+		return Err(Corrupt);
+	}
+	Ok(())
+}
+
+/// Exact lower bound (bytes) on UTF-8 codepoint bitpack output from byte
+/// counts.
+fn utf8bp_min_bytes(raw_len: usize, counts: &[u32; 256]) -> usize {
+	let c2: usize = counts[0xc2..=0xdf].iter().map(|&c| c as usize).sum();
+	let c3: usize = counts[0xe0..=0xef].iter().map(|&c| c as usize).sum();
+	let c4: usize = counts[0xf0..=0xf4].iter().map(|&c| c as usize).sum();
+	let max_saved_bytes = (c2 * 3 + c3 * 5 + c4 * 7) / 8;
+	raw_len.saturating_sub(max_saved_bytes)
+}
+
+/// Entropy compression winner from [`compress_entropy_into`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntropyKind {
+	Huff,
+	Utf8Bp,
+}
+
+/// Compresses high-entropy `raw` bytes into `dst` (prefixed with 4-byte LE raw
+/// length) using whichever of UTF-8 codepoint bitpacking or canonical 11-bit
+/// Huffman beats `budget` (total bytes including the 4-byte prefix). Uses byte
+/// frequencies to run at most one entropy encoder per page.
+pub(crate) fn compress_entropy_into(
+	raw: &[u8],
+	budget: usize,
+	dst: &mut Vec<u8>,
+) -> Option<EntropyKind> {
+	let raw_len = u32::try_from(raw.len()).ok()?;
+	if budget <= 8 || raw.len() < 64 {
+		return None;
+	}
+	let mut counts = [0u32; 256];
+	for &b in raw {
+		counts[usize::from(b)] += 1;
+	}
+	let payload_budget = budget - 4;
+	let huff_plan = HuffPlan::build(&counts).filter(|p| p.total_bytes < payload_budget);
+	let best_without_utf8bp = huff_plan.as_ref().map_or(payload_budget, |p| p.total_bytes);
+
+	if utf8bp_min_bytes(raw.len(), &counts) < best_without_utf8bp {
+		dst.clear();
+		dst.extend_from_slice(&raw_len.to_le_bytes());
+		if utf8bp_encode_if_smaller(raw, best_without_utf8bp, dst) {
+			return Some(EntropyKind::Utf8Bp);
+		}
+	}
+
+	if let Some(plan) = huff_plan {
+		dst.clear();
+		dst.reserve(4 + plan.total_bytes);
+		dst.extend_from_slice(&raw_len.to_le_bytes());
+		plan.encode(raw, dst);
+		return Some(EntropyKind::Huff);
+	}
+	None
+}
+
 /// How a page's packed lines are stored in memory or snapshots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Codec {
@@ -649,12 +1461,22 @@ pub(crate) enum Codec {
 	/// LZ4-compressed standard wire bytes (4-byte LE uncompressed length
 	/// followed by an LZ4 block).
 	WireLz4,
-	/// Live-extended in-memory format ([`encode_live`]) containing `SEG_BLANK`
-	/// or `SEG_WIDE_UTF8` segments, uncompressed.
+	/// Canonical 11-bit Huffman over standard wire bytes (4-byte LE raw length
+	/// followed by Huffman block).
+	WireHuff,
+	/// UTF-8 codepoint bitpack over standard wire bytes (4-byte LE raw length
+	/// followed by bitpacked stream).
+	WireUtf8Bp,
+	/// Live-extended in-memory format ([`encode_live`]) containing live-only
+	/// segments (`SEG_BLANK`, `SEG_WIDE_UTF8`, `SEG_PEN_DELTA`,
+	/// `SEG_PEN_RESET`), uncompressed.
 	Live,
-	/// LZ4-compressed [`Codec::Live`] bytes (4-byte LE uncompressed length
-	/// followed by an LZ4 block).
+	/// LZ4-compressed [`Codec::Live`] bytes.
 	LiveLz4,
+	/// Canonical 11-bit Huffman over [`Codec::Live`] bytes.
+	LiveHuff,
+	/// UTF-8 codepoint bitpack over [`Codec::Live`] bytes.
+	LiveUtf8Bp,
 	/// zlib deflate over standard wire bytes: snapshots and restored pages.
 	Deflate,
 }
@@ -667,6 +1489,24 @@ impl Codec {
 			Self::WireLz4 | Self::LiveLz4 => {
 				lz4_flex::block::compress_prepend_size(raw).into_boxed_slice()
 			},
+			Self::WireHuff | Self::LiveHuff => {
+				let mut counts = [0u32; 256];
+				for &b in raw {
+					counts[usize::from(b)] += 1;
+				}
+				let mut out = Vec::new();
+				out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+				if let Some(plan) = HuffPlan::build(&counts) {
+					plan.encode(raw, &mut out);
+				}
+				out.into_boxed_slice()
+			},
+			Self::WireUtf8Bp | Self::LiveUtf8Bp => {
+				let mut out = Vec::new();
+				out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+				let _ = utf8bp_encode_if_smaller(raw, usize::MAX, &mut out);
+				out.into_boxed_slice()
+			},
 			Self::Deflate => miniz_oxide::deflate::compress_to_vec(raw, 1).into_boxed_slice(),
 		}
 	}
@@ -678,7 +1518,35 @@ impl Codec {
 			Self::WireLz4 | Self::LiveLz4 => {
 				lz4_flex::block::decompress_size_prepended(packed).map_err(|_| Corrupt)
 			},
+			Self::WireHuff | Self::LiveHuff => {
+				let mut out = Vec::new();
+				decompress_huff_into(packed, &mut out)?;
+				Ok(out)
+			},
+			Self::WireUtf8Bp | Self::LiveUtf8Bp => {
+				let mut out = Vec::new();
+				decompress_utf8bp_into(packed, &mut out)?;
+				Ok(out)
+			},
 			Self::Deflate => miniz_oxide::inflate::decompress_to_vec(packed).map_err(|_| Corrupt),
+		}
+	}
+
+	/// Decompresses a live/wire compressed codec into reusable `out`.
+	pub(crate) fn decompress_into(self, packed: &[u8], out: &mut Vec<u8>) -> Result<(), Corrupt> {
+		match self {
+			Self::WireLz4 | Self::LiveLz4 => decompress_live_lz4_into(packed, out),
+			Self::WireHuff | Self::LiveHuff => decompress_huff_into(packed, out),
+			Self::WireUtf8Bp | Self::LiveUtf8Bp => decompress_utf8bp_into(packed, out),
+			Self::Wire | Self::Live => {
+				out.clear();
+				out.extend_from_slice(packed);
+				Ok(())
+			},
+			Self::Deflate => {
+				*out = miniz_oxide::inflate::decompress_to_vec(packed).map_err(|_| Corrupt)?;
+				Ok(())
+			},
 		}
 	}
 
@@ -687,27 +1555,50 @@ impl Codec {
 		matches!(self, Self::WireLz4 | Self::LiveLz4)
 	}
 
-	/// Whether this codec already holds standard snapshot wire bytes (no
-	/// `SEG_BLANK` or `SEG_WIDE_UTF8` segments).
-	pub(crate) const fn is_wire(self) -> bool {
-		matches!(self, Self::Wire | Self::WireLz4 | Self::Deflate)
+	/// Whether this codec stores compressed bytes (LZ4, Huffman, or UTF-8
+	/// bitpack).
+	pub(crate) const fn is_compressed_live(self) -> bool {
+		matches!(
+			self,
+			Self::WireLz4
+				| Self::LiveLz4
+				| Self::WireHuff
+				| Self::LiveHuff
+				| Self::WireUtf8Bp
+				| Self::LiveUtf8Bp
+		)
 	}
 
-	/// Returns the LZ4-compressed counterpart for an uncompressed live/wire
-	/// codec.
+	/// Whether this codec already holds standard snapshot wire bytes (no
+	/// live-only segments).
+	pub(crate) const fn is_wire(self) -> bool {
+		matches!(self, Self::Wire | Self::WireLz4 | Self::WireHuff | Self::WireUtf8Bp | Self::Deflate)
+	}
+
+	/// Returns the LZ4-compressed counterpart for a live/wire codec.
 	pub(crate) const fn as_lz4(self) -> Self {
 		match self {
-			Self::Wire | Self::WireLz4 => Self::WireLz4,
-			Self::Live | Self::LiveLz4 => Self::LiveLz4,
+			Self::Wire | Self::WireLz4 | Self::WireHuff | Self::WireUtf8Bp => Self::WireLz4,
+			Self::Live | Self::LiveLz4 | Self::LiveHuff | Self::LiveUtf8Bp => Self::LiveLz4,
 			Self::Deflate => Self::Deflate,
 		}
 	}
 
-	/// Returns the uncompressed counterpart for an LZ4 live/wire codec.
+	/// Returns the entropy-compressed counterpart for a live/wire codec.
+	pub(crate) const fn as_entropy(self, kind: EntropyKind) -> Self {
+		match (self.is_wire(), kind) {
+			(true, EntropyKind::Huff) => Self::WireHuff,
+			(true, EntropyKind::Utf8Bp) => Self::WireUtf8Bp,
+			(false, EntropyKind::Huff) => Self::LiveHuff,
+			(false, EntropyKind::Utf8Bp) => Self::LiveUtf8Bp,
+		}
+	}
+
+	/// Returns the uncompressed counterpart for a live/wire codec.
 	pub(crate) const fn as_raw(self) -> Self {
 		match self {
-			Self::Wire | Self::WireLz4 => Self::Wire,
-			Self::Live | Self::LiveLz4 => Self::Live,
+			Self::Wire | Self::WireLz4 | Self::WireHuff | Self::WireUtf8Bp => Self::Wire,
+			Self::Live | Self::LiveLz4 | Self::LiveHuff | Self::LiveUtf8Bp => Self::Live,
 			Self::Deflate => Self::Deflate,
 		}
 	}
@@ -1093,10 +1984,13 @@ pub(crate) fn decompress_live_lz4_into(packed: &[u8], out: &mut Vec<u8>) -> Resu
 pub(crate) fn decode_packed(codec: Codec, packed: &[u8]) -> Result<Vec<Line>, Corrupt> {
 	match codec {
 		Codec::Wire => decode_lines(packed),
-		Codec::WireLz4 => decode_lines(&codec.decompress(packed)?),
+		Codec::WireLz4 | Codec::WireHuff | Codec::WireUtf8Bp | Codec::Deflate => {
+			decode_lines(&codec.decompress(packed)?)
+		},
 		Codec::Live => decode_live(packed),
-		Codec::LiveLz4 => decode_live(&codec.decompress(packed)?),
-		Codec::Deflate => decode_lines(&codec.decompress(packed)?),
+		Codec::LiveLz4 | Codec::LiveHuff | Codec::LiveUtf8Bp => {
+			decode_live(&codec.decompress(packed)?)
+		},
 	}
 }
 
@@ -1129,7 +2023,10 @@ pub(crate) fn live_to_wire_ex(
 		}
 		let count = r.size()?;
 		let mut cells = 0usize;
-		let mut live_pen: &[u8] = &DEFAULT_PEN_BYTES;
+		let mut live_pen_state = Pen::default();
+		let mut live_pen_buf = [0u8; 14];
+		live_pen_buf[..5].copy_from_slice(&DEFAULT_PEN_BYTES);
+		let mut live_pen_len = 5usize;
 		let mut wire_pen_is_default = true;
 		let mut wire_matches_live = true;
 
@@ -1156,31 +2053,29 @@ pub(crate) fn live_to_wire_ex(
 				out.resize(out.len() + len, 0);
 				copied_up_to = r.at;
 				wire_pen_is_default = true;
-				wire_matches_live = live_pen == DEFAULT_PEN_BYTES;
+				wire_matches_live = live_pen_buf[..live_pen_len] == DEFAULT_PEN_BYTES[..];
 				continue;
 			}
 
 			let after_seg = r.at;
-			if seg & SEG_PEN != 0 {
+			let mut has_live_pen = false;
+			if seg & SEG_PEN_RESET != 0 {
+				has_live_pen = true;
+				live_pen_state = Pen::default();
+				live_pen_buf[..5].copy_from_slice(&DEFAULT_PEN_BYTES);
+				live_pen_len = 5;
+			} else if seg & SEG_PEN_DELTA != 0 {
+				has_live_pen = true;
+				live_pen_state = decode_pen_delta(&live_pen_state, &mut r)?;
+				live_pen_len = Style::new(&live_pen_state).encode_wire(&mut live_pen_buf);
+			} else if seg & SEG_PEN != 0 {
 				let pen_start = r.at;
-				let _ = r.u8()?;
-				let _ = Underline::from_code(r.u8()?).ok_or(Corrupt)?;
-				for _ in 0..3 {
-					match r.u8()? {
-						0 => {},
-						1 => {
-							let _ = r.u8()?;
-						},
-						2 => {
-							let _ = r.take(3)?;
-						},
-						_ => return Err(Corrupt),
-					}
-				}
-				live_pen = &live[pen_start..r.at];
+				live_pen_state = r.pen()?;
+				live_pen_len = r.at - pen_start;
+				live_pen_buf[..live_pen_len].copy_from_slice(&live[pen_start..r.at]);
 			}
 			let pen_end = r.at;
-			let need_pen = seg & SEG_PEN != 0 || !wire_matches_live;
+			let need_pen = has_live_pen || seg & SEG_PEN != 0 || !wire_matches_live;
 			let dropping_link = strip_links && seg & SEG_LINK != 0;
 			let link_mark_start = r.at;
 			if seg & SEG_LINK != 0 {
@@ -1197,18 +2092,113 @@ pub(crate) fn live_to_wire_ex(
 			}
 			cells += len;
 
-			if seg & SEG_WIDE_UTF8 != 0 {
-				let utf8 = r.bytes()?;
-				let text = std::str::from_utf8(utf8).map_err(|_| Corrupt)?;
+			if (seg & SEG_MIXED_TEXT) == SEG_MIXED_TEXT {
+				let stream = r.bytes()?;
 				flush(out, &mut copied_up_to, seg_pos);
-				let mut wire_flags =
-					(seg & !(SEG_WIDE_UTF8 | SEG_PEN)) | if need_pen { SEG_PEN } else { 0 };
+				// Transcode mixed text directly into a standard non-plain wire
+				// segment (zero `Line`/`Vec<Cell>` allocations).
+				let mut wire_flags = (seg
+					& !(SEG_PLAIN | SEG_WIDE_UTF8 | SEG_PEN | SEG_PEN_DELTA | SEG_PEN_RESET))
+					| if need_pen { SEG_PEN } else { 0 };
 				if dropping_link {
 					wire_flags &= !SEG_LINK;
 				}
 				out.push(wire_flags);
 				if need_pen {
-					out.extend_from_slice(live_pen);
+					out.extend_from_slice(&live_pen_buf[..live_pen_len]);
+				}
+				let lm_start = if dropping_link {
+					after_link
+				} else {
+					link_mark_start
+				};
+				out.extend_from_slice(&live[lm_start..link_mark_end]);
+				let mut len_buf = [0u8; 10];
+				let n = write_varint(len as u64, &mut len_buf);
+				out.extend_from_slice(&len_buf[..n]);
+
+				let mut s = Reader::new(stream);
+				let mut emitted = 0usize;
+				let mut last_tag_pos: Option<(usize, bool)> = None;
+				let mut var_buf = [0u8; 10];
+				while !s.done() {
+					let rest_s = &s.buf[s.at..];
+					let b0 = rest_s[0];
+					if b0 >= EXTRA_SHORT_MIN {
+						s.at += 1;
+						let extra = if b0 <= EXTRA_SHORT_MAX {
+							let elen = usize::from(b0 - EXTRA_SHORT_MIN) + 1;
+							s.take(elen)?
+						} else {
+							s.bytes()?
+						};
+						let (tag_pos, had_spacer) = last_tag_pos.ok_or(Corrupt)?;
+						// If the previous cell was wide, we already appended the
+						// 2-byte spacer `[2, 0]`; pop it, attach `extra` to the
+						// wide cell, and re-append `[2, 0]`.
+						if had_spacer {
+							out.truncate(out.len() - 2);
+						}
+						out[tag_pos] |= 0b100;
+						let elen_n = write_varint(extra.len() as u64, &mut var_buf);
+						out.extend_from_slice(&var_buf[..elen_n]);
+						out.extend_from_slice(extra);
+						if had_spacer {
+							out.extend_from_slice(&[2, 0]);
+						}
+						last_tag_pos = None;
+						continue;
+					}
+					let chunk_len = rest_s
+						.iter()
+						.position(|&b| b >= EXTRA_SHORT_MIN)
+						.unwrap_or(rest_s.len());
+					let text = std::str::from_utf8(s.take(chunk_len)?).map_err(|_| Corrupt)?;
+					for ch in text.chars() {
+						let cp = u32::from(ch);
+						let tag_pos = out.len();
+						if char_width(ch) == 2 {
+							emitted += 2;
+							if emitted > len {
+								return Err(Corrupt);
+							}
+							out.push(1);
+							let n = write_varint(u64::from(cp), &mut var_buf);
+							out.extend_from_slice(&var_buf[..n]);
+							out.extend_from_slice(&[2, 0]);
+							last_tag_pos = Some((tag_pos, true));
+						} else {
+							emitted += 1;
+							if emitted > len {
+								return Err(Corrupt);
+							}
+							out.push(0);
+							let n = write_varint(u64::from(cp), &mut var_buf);
+							out.extend_from_slice(&var_buf[..n]);
+							last_tag_pos = Some((tag_pos, false));
+						}
+					}
+				}
+				if emitted != len {
+					return Err(Corrupt);
+				}
+				copied_up_to = r.at;
+				wire_matches_live = true;
+				wire_pen_is_default = live_pen_buf[..live_pen_len] == DEFAULT_PEN_BYTES[..];
+				continue;
+			}
+			if seg & SEG_WIDE_UTF8 != 0 {
+				let utf8 = r.bytes()?;
+				let text = std::str::from_utf8(utf8).map_err(|_| Corrupt)?;
+				flush(out, &mut copied_up_to, seg_pos);
+				let mut wire_flags = (seg & !(SEG_WIDE_UTF8 | SEG_PEN | SEG_PEN_DELTA | SEG_PEN_RESET))
+					| if need_pen { SEG_PEN } else { 0 };
+				if dropping_link {
+					wire_flags &= !SEG_LINK;
+				}
+				out.push(wire_flags);
+				if need_pen {
+					out.extend_from_slice(&live_pen_buf[..live_pen_len]);
 				}
 				let lm_start = if dropping_link {
 					after_link
@@ -1268,7 +2258,7 @@ pub(crate) fn live_to_wire_ex(
 				}
 				copied_up_to = r.at;
 				wire_matches_live = true;
-				wire_pen_is_default = live_pen == DEFAULT_PEN_BYTES;
+				wire_pen_is_default = live_pen_buf[..live_pen_len] == DEFAULT_PEN_BYTES[..];
 				continue;
 			}
 
@@ -1289,9 +2279,9 @@ pub(crate) fn live_to_wire_ex(
 				}
 			}
 
-			if dropping_link || (need_pen && seg & SEG_PEN == 0) {
+			if dropping_link || has_live_pen || (need_pen && seg & SEG_PEN == 0) {
 				flush(out, &mut copied_up_to, seg_pos);
-				let mut wire_flags = seg;
+				let mut wire_flags = seg & !(SEG_PEN_DELTA | SEG_PEN_RESET);
 				if need_pen {
 					wire_flags |= SEG_PEN;
 				}
@@ -1300,14 +2290,14 @@ pub(crate) fn live_to_wire_ex(
 				}
 				out.push(wire_flags);
 				if need_pen {
-					out.extend_from_slice(live_pen);
+					out.extend_from_slice(&live_pen_buf[..live_pen_len]);
 				} else {
 					out.extend_from_slice(&live[after_seg..pen_end]);
 				}
 				copied_up_to = if dropping_link { after_link } else { pen_end };
 			}
 			wire_matches_live = true;
-			wire_pen_is_default = live_pen == DEFAULT_PEN_BYTES;
+			wire_pen_is_default = live_pen_buf[..live_pen_len] == DEFAULT_PEN_BYTES[..];
 		}
 	}
 	flush(out, &mut copied_up_to, live.len());
@@ -1404,7 +2394,11 @@ pub(crate) fn remap_live_links_into(
 				continue;
 			}
 			let pen_start = r.at;
-			if seg & SEG_PEN != 0 {
+			if seg & SEG_PEN_RESET != 0 {
+				// Zero payload bytes.
+			} else if seg & SEG_PEN_DELTA != 0 {
+				skip_pen_delta(&mut r)?;
+			} else if seg & SEG_PEN != 0 {
 				let _ = r.take(2)?;
 				for _ in 0..3 {
 					match r.u8()? {
@@ -1823,5 +2817,91 @@ mod tests {
 			assert_eq!(r.int(), Ok(v));
 		}
 		assert!(r.done());
+	}
+
+	#[test]
+	fn entropy_codecs_and_delta_pens_round_trip_and_transcode() {
+		// 1. Canonical 11-bit Huffman on high-entropy printable ASCII.
+		let mut state = 0x9e37_79b9_7f4a_7c15u64;
+		let mut ascii_lines = Vec::new();
+		for _ in 0..16 {
+			let mut line = Line::blank(80, Color::Default);
+			for cell in line.cells_mut() {
+				state = state
+					.wrapping_mul(6_364_136_223_846_793_005)
+					.wrapping_add(1);
+				let ch = char::from(b'!' + ((state >> 32) % 94) as u8);
+				*cell = Cell::text(ch, Style::DEFAULT, 0);
+			}
+			ascii_lines.push(line);
+		}
+		let mut w = Writer::default();
+		let used_live = encode_live(&mut w, &ascii_lines);
+		let base = if used_live { Codec::Live } else { Codec::Wire };
+		let mut dst = Vec::new();
+		let kind = compress_entropy_into(&w.0, w.0.len(), &mut dst).expect("huff shrinks ascii");
+		assert_eq!(kind, EntropyKind::Huff);
+		assert_eq!(decode_packed(base.as_entropy(kind), &dst), Ok(ascii_lines));
+
+		// 2. UTF-8 codepoint bitpack on high-entropy CJK wide pairs.
+		let mut utf8_lines = Vec::new();
+		for _ in 0..8 {
+			let mut line = Line::blank(80, Color::Default);
+			let cells = line.cells_mut();
+			let mut col = 0;
+			while col + 2 <= cells.len() {
+				state = state
+					.wrapping_mul(6_364_136_223_846_793_005)
+					.wrapping_add(1);
+				let cp = 0x4e00 + ((state >> 32) as u32 % 0x5000);
+				let ch = char::from_u32(cp).expect("cjk");
+				let mut wide = Cell::text(ch, Style::DEFAULT, 0);
+				wide.set_width(Width::Wide);
+				let mut spacer = Cell::text('\0', Style::DEFAULT, 0);
+				spacer.set_width(Width::Spacer);
+				cells[col] = wide;
+				cells[col + 1] = spacer;
+				col += 2;
+			}
+			utf8_lines.push(line);
+		}
+		let mut w2 = Writer::default();
+		let used_live2 = encode_live(&mut w2, &utf8_lines);
+		let base2 = if used_live2 { Codec::Live } else { Codec::Wire };
+		let kind2 = compress_entropy_into(&w2.0, w2.0.len(), &mut dst).expect("utf8bp shrinks cjk");
+		assert_eq!(kind2, EntropyKind::Utf8Bp);
+		assert_eq!(decode_packed(base2.as_entropy(kind2), &dst), Ok(utf8_lines));
+
+		// 3. Delta + reset pens + SEG_MIXED_TEXT (narrow + wide+spacer + short
+		// and long >10B continuation marks) + hyperlinks round-trip through
+		// decode_live, remap_live_links_into, and live_to_wire_ex.
+		let mut s = Screen::new(50, 3);
+		s.feed(
+			concat!(
+				"\x1b[38;2;10;20;30;48;5;196;1;4:3;58;2;1;2;3m",
+				"A\u{301}\u{302}\u{303}\u{304}\u{305}\u{306}",
+				"\x1b[22;39m\x1b]8;;https://d.test\x1b\\a漢\u{1f600}\u{200d}\u{1f600}b\x1b]8;;\x1b\\",
+				"\x1b[mplain\x1b[31mred\x1b[m\r\n",
+			)
+			.as_bytes(),
+		);
+		let lines: Vec<Line> = s.grid.iter().cloned().collect();
+		assert!(
+			lines[0]
+				.extra_of(lines[0].cells()[0])
+				.is_some_and(|e| e.len() > 10),
+			"cell 0 must exercise EXTRA_LONG (>10 bytes)"
+		);
+		let mut live_w = Writer::default();
+		assert!(encode_live(&mut live_w, &lines));
+		assert!(live_w.0.contains(&EXTRA_LONG), "encoded live bytes must emit EXTRA_LONG");
+		assert_eq!(decode_live(&live_w.0), Ok(lines.clone()));
+		let mut wire = Vec::new();
+		live_to_wire_ex(&live_w.0, &mut wire, false).expect("transcodes");
+		assert_eq!(decode_lines(&wire), Ok(lines));
+		let remapped = remap_live_links(&live_w.0, &mut |id| id + 7).expect("remaps");
+		assert!(remapped.has_links);
+		let decoded_remapped = decode_live(&remapped.bytes.expect("changed")).expect("decodes");
+		assert!(decoded_remapped[0].cells().iter().any(|c| c.link() == 8));
 	}
 }

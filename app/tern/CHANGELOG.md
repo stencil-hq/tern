@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Terminals use 25–50% less memory for scrollback history and OSC 8 hyperlinks
+
 ## 1.0.4
 
 ### Added
