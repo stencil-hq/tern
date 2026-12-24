@@ -226,11 +226,18 @@ impl VideoPlayer {
 			}
 		}
 
-		match portable::PortableVideoBackend::open(&source, headless, wake.clone()) {
-			Ok(backend) => {
-				return Ok(Self { backend: Box::new(backend), _temp_file: None });
-			},
+		let portable = portable::PortableVideoBackend::open(&source, headless, wake.clone())
+			.map(|backend| Self { backend: Box::new(backend), _temp_file: None });
+		match portable {
+			Ok(player) => return Ok(player),
 			Err(err) => {
+				#[cfg(target_os = "android")]
+				if !std::env::var_os("PATH")
+					.as_deref()
+					.is_some_and(ffmpeg_fallback::available_on_path)
+				{
+					return Err(err);
+				}
 				tracing::debug!(%err, "portable video backend declined video; falling back");
 				errors.push(format!("Portable: {err}"));
 			},
@@ -367,7 +374,6 @@ impl Drop for TempMediaFile {
 /// [`MediaSource::Bytes`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn materialize_path(source: &MediaSource) -> Result<(PathBuf, Option<TempMediaFile>)> {
-	static COUNTER: AtomicU64 = AtomicU64::new(0);
 	match source {
 		MediaSource::Path(path) => {
 			if !path.exists() {
@@ -379,17 +385,39 @@ pub(crate) fn materialize_path(source: &MediaSource) -> Result<(PathBuf, Option<
 			Ok((path.clone(), None))
 		},
 		MediaSource::Bytes { data, hint_ext } => {
-			let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-			let pid = std::process::id();
-			let ext = hint_ext
-				.as_deref()
-				.map(|e| e.trim_start_matches('.'))
-				.filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
-				.unwrap_or("bin");
-			let path = std::env::temp_dir().join(format!("stencil-av-{pid}-{id}.{ext}"));
-			std::fs::write(&path, data.as_ref())?;
-			Ok((path.clone(), Some(TempMediaFile { path })))
+			let (_, temp) = materialize_bytes(data.as_ref(), hint_ext.as_deref())?;
+			Ok((temp.path.clone(), Some(temp)))
 		},
+	}
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn materialize_bytes(
+	data: &[u8],
+	hint_ext: Option<&str>,
+) -> Result<(std::fs::File, TempMediaFile)> {
+	use std::io::{ErrorKind, Seek, Write};
+
+	static COUNTER: AtomicU64 = AtomicU64::new(0);
+	let pid = std::process::id();
+	let ext = hint_ext
+		.map(|e| e.trim_start_matches('.'))
+		.filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
+		.unwrap_or("bin");
+	let dir = std::env::temp_dir();
+	loop {
+		let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+		let path = dir.join(format!("stencil-av-{pid}-{id}.{ext}"));
+		let temp;
+		let mut file = match std::fs::File::create_new(&path) {
+			Ok(file) => file,
+			Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+			Err(err) => return Err(err.into()),
+		};
+		temp = TempMediaFile { path };
+		file.write_all(data)?;
+		file.rewind()?;
+		return Ok((file, temp));
 	}
 }
 

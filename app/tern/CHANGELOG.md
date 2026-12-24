@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- On Android, some H.264 videos could fail to play, show blank previews or report an unsupported format error
+
 ## 1.0.4
 
 ### Added
