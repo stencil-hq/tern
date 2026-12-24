@@ -10,7 +10,7 @@ use stencil_acp::{
 };
 
 use super::{
-	App, LastRun, Turn, Ui, params,
+	App, CLAUDE, LastRun, Turn, Ui, params,
 	requests::{Cancel, Pending, Scope, Sheet, Waiting, withdrawn_error},
 };
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
 	osc,
 	overlay::Feed,
 	overlays::{auth, roster::Roster},
+	skills,
 	transcript::{self, End, now_ms},
 };
 
@@ -132,9 +133,26 @@ impl App {
 				} else {
 					None
 				};
+				let mut skills = Vec::new();
+				if self.launch.agent.id == CLAUDE {
+					match &note.update {
+						acp::SessionUpdate::AvailableCommandsUpdate(u) => {
+							skills = skills::of(&u.available_commands);
+						},
+						acp::SessionUpdate::UserMessageChunk(chunk)
+							if self.transcript.is_skill_note(chunk) =>
+						{
+							return;
+						},
+						_ => {},
+					}
+				}
 				let effect = self.transcript.apply(note.update, now, &mut blob);
 				if effect == transcript::Effect::Commands {
+					self.transcript.session.skills = skills;
 					self.draft.completion.commands_changed();
+					// A prompt may wait for its skills to be known.
+					self.drain_queue(ui);
 				}
 				if let Some(id) = agy_call
 					&& let Some(call) = self.transcript.agy_launch(&id.0)
@@ -437,6 +455,7 @@ impl App {
 				stopping:  false,
 				preempted: false,
 				agent:     true,
+				skills:    Vec::new(),
 			});
 			ui.raw(osc::BUSY);
 		} else if self.prompts.turn.as_ref().is_some_and(|t| t.agent) {

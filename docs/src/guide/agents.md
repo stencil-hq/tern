@@ -61,6 +61,12 @@ interface. Settings › Agents › Custom agents adds any command that
 speaks ACP over stdio, and Settings › Agents › MCP servers gives agents in
 Tern's chat more tools.
 
+Type `/` at the start of a word anywhere in a message to pick one of the
+agent's commands or skills; Tern's own commands, such as `/new`, run from the
+start of a message only. In **Claude Code** chats a skill you name becomes a
+chip, and a message can name several: Tern asks Claude to load each one, and
+the chat says which it left out.
+
 After one of these agents was updated, the next new chat with it opens with
 a **What's New** card: the release notes since the version you last used,
 folded by kind. Type `/changelog` to see the notes of the installed version

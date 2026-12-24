@@ -101,10 +101,13 @@ use stencil_acp::{
 use stencil_filetype::FileType;
 use stencil_image::Format;
 
-use crate::model::{
-	Attachment, Block, CardAction, Compaction, CompactionStatus, Entry, Failure, Notice, PlanBody,
-	PlanDoc, Thinking, Tokens, Tone, Tool, ToolStatus, Turn, TurnStatus, User, assistant_only,
-	meta_name, meta_parent,
+use crate::{
+	model::{
+		Attachment, Block, CardAction, Compaction, CompactionStatus, Entry, Failure, Notice,
+		PlanBody, PlanDoc, Thinking, Tokens, Tone, Tool, ToolStatus, Turn, TurnStatus, User,
+		assistant_only, meta_name, meta_parent,
+	},
+	skills,
 };
 
 mod plans;
@@ -188,6 +191,9 @@ pub struct Usage {
 pub struct Session {
 	/// `available_commands_update`.
 	pub commands: Vec<acp::AvailableCommand>,
+	/// The names of the `commands` that are skills, in a Claude Code chat
+	/// ([`skills::of`]).
+	pub skills:   Vec<String>,
 	/// The current mode id (`current_mode_update`).
 	pub mode:     Option<String>,
 	/// `config_option_update` (the whole set).
@@ -705,6 +711,44 @@ impl Transcript {
 	/// Appends a notice line.
 	pub fn notice(&mut self, tone: Tone, text: impl Into<String>) -> usize {
 		self.push(Entry::Notice { tone, text: text.into(), href: None })
+	}
+
+	/// Whether the replayed `chunk` is the note the chat ended the prompt
+	/// before it with ([`skills::is_note`]), in the same message.
+	pub fn is_skill_note(&self, chunk: &acp::ContentChunk) -> bool {
+		let (acp::ContentBlock::Text(text), Some(message)) = (&chunk.content, &chunk.message_id)
+		else {
+			return false;
+		};
+		self.live.is_none()
+			&& self.items.last().is_some_and(|item| match &item.entry {
+				Entry::User(user) => {
+					user.message.as_deref() == Some(&*message.0)
+						&& skills::is_note(&text.text, &user.text)
+				},
+				_ => false,
+			})
+	}
+
+	/// Whether Claude Code's `Skill` tool loaded `skill` in the open session,
+	/// under its whole name or the one after its `plugin:`. What a rewind kept
+	/// of an older session on screen doesn't count.
+	pub fn loaded_skill(&self, skill: &str) -> bool {
+		let bare = skill.rsplit_once(':').map_or(skill, |(_, bare)| bare);
+		self.items[self.session_start..].iter().any(|item| {
+			let Entry::Turn(turn) = &item.entry else {
+				return false;
+			};
+			turn.blocks.iter().any(|block| match block {
+				Block::Tool(tool) if tool.name == "skill" && tool.status == ToolStatus::Done => tool
+					.raw_input
+					.as_ref()
+					.and_then(|input| input.get("skill")?.as_str())
+					.map(|name| name.trim_start_matches('/'))
+					.is_some_and(|name| name == skill || name == bare),
+				_ => false,
+			})
+		})
 	}
 
 	/// Appends a notice line whose text links to `href` (a saved file's

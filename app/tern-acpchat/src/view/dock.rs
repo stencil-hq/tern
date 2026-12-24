@@ -19,6 +19,7 @@ use tern_sdk::{
 use crate::{
 	composer::{Attachment, Composer, media_kind},
 	msg::Msg,
+	skills,
 	transcript::{Cost, Limits, Observed, Transcript},
 	view::{self, compact},
 };
@@ -474,9 +475,10 @@ fn composer(cx: &Dock<'_>) -> Node<Msg> {
 					.map(|(i, (id, a))| attachment_chip(*id, i, a)),
 			),
 	);
+	let chips = cx.composer.chips(&cx.transcript.session.skills);
 	let mut editor = ui::editor()
 		.key("input")
-		.text(cx.composer.text.as_str())
+		.text(skills::drawn(&cx.composer.text, &chips))
 		.cursor(cx.composer.cursor)
 		.placeholder(cx.placeholder.clone())
 		.sendable(cx.sendable)
@@ -485,6 +487,9 @@ fn composer(cx: &Dock<'_>) -> Node<Msg> {
 		.on_edit(|e| msg(Action::Edit(e.clone())))
 		.on_undo(msg(Action::Undo))
 		.on_send(|text| msg(Action::Send(text.to_owned())));
+	if !chips.is_empty() {
+		editor = editor.prop("decor", skills::decor(&cx.composer.text, &chips));
+	}
 	if !cx.ghost.is_empty() {
 		editor = editor.ghost(cx.ghost);
 	}

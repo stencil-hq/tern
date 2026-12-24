@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- **Skill chips**: skills you name in a Claude Code message show as chips, as in omp, and all of them load; the chat says when one didn't
+
+### Changed
+
+#### omp & agent chats
+
+- Typing `/` later in an agent chat's message, or on a new line, suggests the agent's commands and skills; `@` suggests files on new lines too
+
 ## 1.0.4
 
 ### Added

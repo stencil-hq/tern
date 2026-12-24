@@ -1,0 +1,6 @@
+# A command named after other text in the Claude Code chat: `/release` on the draft's second line
+# lists the skills that match at the caret, the first one's name ghosted.
+ready
+surface-play "goldens/fixtures/acp-slash-later.jsonl" until 7
+wait 300
+shot acp-slash-later

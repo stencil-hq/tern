@@ -4,7 +4,9 @@
 //! code units, as TSP's `cursor` and `edit` events count them.
 
 use std::{
+	borrow::Cow,
 	collections::VecDeque,
+	ops::Range,
 	path::{Path, PathBuf},
 	time::{Duration, Instant},
 };
@@ -15,7 +17,10 @@ use stencil_textbuf::segment::{
 };
 use tern_sdk::{Key, wire::Edit};
 
-use crate::history::{Browse, Dir, History};
+use crate::{
+	history::{Browse, Dir, History},
+	skills,
+};
 
 /// Typing within this window joins one undo step.
 const UNDO_MERGE: Duration = Duration::from_millis(800);
@@ -124,6 +129,9 @@ pub struct Composer {
 	browse:      Browse,
 	history:     History,
 	attachments: Vec<(u64, Attachment)>,
+	/// The caret ends a word being typed: one that reads as a skill's name so
+	/// far is no chip yet.
+	typing:      bool,
 }
 
 impl Composer {
@@ -141,12 +149,32 @@ impl Composer {
 			browse: Browse::new(),
 			history,
 			attachments: Vec::new(),
+			typing: false,
 		}
+	}
+
+	/// The byte ranges of the `skills` the draft names, each drawn as a chip
+	/// and edited as one piece.
+	pub fn chips(&self, skills: &[String]) -> Vec<Range<usize>> {
+		let mut chips = skills::named(&self.text, skills);
+		if self.typing {
+			chips.retain(|chip| chip.end != self.byte_cursor);
+		}
+		chips
+	}
+
+	/// Whether the caret stands right after a chip.
+	pub fn after_chip(&self, skills: &[String]) -> bool {
+		self
+			.chips(skills)
+			.iter()
+			.any(|chip| chip.end == self.byte_cursor)
 	}
 
 	/// Replaces the draft (one undo step), the caret at `cursor` or the end.
 	pub fn set(&mut self, text: impl Into<String>, cursor: Option<usize>) {
 		self.record(false);
+		self.typing = false;
 		self.text = text.into();
 		let end = len16(&self.text);
 		self.place(byte_of(&self.text, cursor.unwrap_or(end)));
@@ -170,6 +198,7 @@ impl Composer {
 	/// Types `s` at the caret; consecutive typing merges into one undo step.
 	pub fn insert(&mut self, s: &str) {
 		self.record(true);
+		self.typing = true;
 		let at = self.at();
 		self.text.insert_str(at, s);
 		self.place(at + s.len());
@@ -213,6 +242,7 @@ impl Composer {
 		self.redo.push(now);
 		self.place(prev.cursor);
 		self.last_edit = None;
+		self.typing = false;
 		self.changed();
 	}
 
@@ -228,12 +258,20 @@ impl Composer {
 		self.undo.push_back(now);
 		self.place(next.cursor);
 		self.last_edit = None;
+		self.typing = false;
 		self.changed();
 	}
 
-	/// Handles one editing key: readline motions and kills, history on ↑/↓
-	/// at the first/last line, undo/redo, pastes and typing.
+	/// [`Self::key_among`] in a draft that names no skills.
 	pub fn key(&mut self, key: &Key) -> KeyResult {
+		self.key_among(key, &[])
+	}
+
+	/// Handles one editing key: readline motions and kills, history on ↑/↓
+	/// at the first/last line, undo/redo, pastes and typing. The caret crosses
+	/// and a deletion takes the chips of `skills` whole.
+	pub fn key_among(&mut self, key: &Key, skills: &[String]) -> KeyResult {
+		let chips = &self.chips(skills);
 		let Key { alt, ctrl, meta, shift, .. } = *key;
 		let name = key.name.as_str();
 		let at = self.at();
@@ -276,11 +314,11 @@ impl Composer {
 		}
 		if ctrl && !meta && !alt {
 			match name {
-				"a" => self.move_to(line_start(text, at)),
-				"e" => self.move_to(line_end(text, at)),
-				"b" => self.move_to(prev_grapheme(text, at)),
-				"f" => self.move_to(next_grapheme(text, at)),
-				"d" => self.remove(at, next_grapheme(text, at)),
+				"a" => self.move_to(line_start(text, at), chips),
+				"e" => self.move_to(line_end(text, at), chips),
+				"b" => self.move_to(prev_grapheme(text, at), chips),
+				"f" => self.move_to(next_grapheme(text, at), chips),
+				"d" => self.remove(at, next_grapheme(text, at), chips),
 				"k" => {
 					// At a line's end, kill the newline itself (readline joins the
 					// lines).
@@ -290,21 +328,21 @@ impl Composer {
 					} else {
 						end
 					};
-					self.cut(at, to);
+					self.cut(at, to, chips);
 				},
-				"u" => self.cut(line_start(text, at), at),
-				"w" | "backspace" => self.cut(prev_word(text, at), at),
+				"u" => self.cut(line_start(text, at), at, chips),
+				"w" | "backspace" => self.cut(prev_word(text, at), at, chips),
 				"y" => {
 					if !self.kill.is_empty() {
 						let kill = self.kill.clone();
 						self.splice(self.cursor, self.cursor, &kill);
 					}
 				},
-				"delete" => self.cut(at, next_word(text, at)),
-				"home" => self.move_to(0),
-				"end" => self.move_to(text.len()),
-				"left" => self.move_to(prev_word(text, at)),
-				"right" => self.move_to(next_word(text, at)),
+				"delete" => self.cut(at, next_word(text, at), chips),
+				"home" => self.move_to(0, chips),
+				"end" => self.move_to(text.len(), chips),
+				"left" => self.move_to(prev_word(text, at), chips),
+				"right" => self.move_to(next_word(text, at), chips),
 				_ => return KeyResult::Ignored,
 			}
 			return KeyResult::Handled;
@@ -312,21 +350,21 @@ impl Composer {
 		// Readline's Meta word keys (Alt+B/F/D), as terminals send them.
 		if alt && !ctrl && !meta && matches!(name, "b" | "f" | "d") {
 			match name {
-				"b" => self.move_to(prev_word(text, at)),
-				"f" => self.move_to(next_word(text, at)),
-				_ => self.cut(at, next_word(text, at)),
+				"b" => self.move_to(prev_word(text, at), chips),
+				"f" => self.move_to(next_word(text, at), chips),
+				_ => self.cut(at, next_word(text, at), chips),
 			}
 			return KeyResult::Handled;
 		}
 		match name {
-			"backspace" if meta => self.cut(line_start(text, at), at),
+			"backspace" if meta => self.cut(line_start(text, at), at, chips),
 			"backspace" => {
 				let from = if alt {
 					prev_word(text, at)
 				} else {
 					prev_grapheme(text, at)
 				};
-				self.remove(from, at);
+				self.remove(from, at, chips);
 			},
 			"delete" => {
 				let to = if alt {
@@ -334,28 +372,34 @@ impl Composer {
 				} else {
 					next_grapheme(text, at)
 				};
-				self.remove(at, to);
+				self.remove(at, to, chips);
 			},
-			"left" => self.move_to(if meta {
-				line_start(text, at)
-			} else if alt {
-				prev_word(text, at)
-			} else {
-				prev_grapheme(text, at)
-			}),
-			"right" => self.move_to(if meta {
-				line_end(text, at)
-			} else if alt {
-				next_word(text, at)
-			} else {
-				next_grapheme(text, at)
-			}),
-			"home" => self.move_to(line_start(text, at)),
-			"end" => self.move_to(line_end(text, at)),
-			"up" if meta => self.move_to(0),
-			"up" => self.vertical(Dir::Up),
-			"down" if meta => self.move_to(text.len()),
-			"down" => self.vertical(Dir::Down),
+			"left" => self.move_to(
+				if meta {
+					line_start(text, at)
+				} else if alt {
+					prev_word(text, at)
+				} else {
+					prev_grapheme(text, at)
+				},
+				chips,
+			),
+			"right" => self.move_to(
+				if meta {
+					line_end(text, at)
+				} else if alt {
+					next_word(text, at)
+				} else {
+					next_grapheme(text, at)
+				},
+				chips,
+			),
+			"home" => self.move_to(line_start(text, at), chips),
+			"end" => self.move_to(line_end(text, at), chips),
+			"up" if meta => self.move_to(0, chips),
+			"up" => self.vertical(Dir::Up, chips),
+			"down" if meta => self.move_to(text.len(), chips),
+			"down" => self.vertical(Dir::Down, chips),
 			_ => match key.text.as_deref() {
 				Some(s) if !ctrl && !meta => self.insert(s),
 				_ => return KeyResult::Ignored,
@@ -367,6 +411,20 @@ impl Composer {
 	/// The prompts sent before, oldest first.
 	pub fn history(&self) -> &[String] {
 		self.history.items()
+	}
+
+	/// Has a native `edit` that hands back chips of `skills` as they were drawn
+	/// read as they were typed ([`skills::undrawn`]).
+	pub fn undraw(&self, edit: &mut Edit, skills: &[String]) {
+		if skills.is_empty() || edit.len != len16(&self.text) {
+			return;
+		}
+		let range = byte_of(&self.text, edit.from)..byte_of(&self.text, edit.to);
+		if let Some(was) = self.text.get(range)
+			&& let Cow::Owned(text) = skills::undrawn(&edit.text, was)
+		{
+			edit.text = text;
+		}
 	}
 
 	/// Applies a native edit, turning dropped media paths into removable chips.
@@ -447,6 +505,7 @@ impl Composer {
 		self.record(merge);
 		let from = byte_of(&self.text, from);
 		let to = byte_of(&self.text, to).max(from);
+		self.typing = merge || (s.is_empty() && in_word(&self.text[from..to]));
 		self.text.replace_range(from..to, s);
 		self.place(byte_of(&self.text, cursor));
 		self.changed();
@@ -455,7 +514,7 @@ impl Composer {
 	/// Moves the caret to line `dir`, or past the first/last line into the
 	/// prompt history, falling back to the text's start or end when history
 	/// does not step.
-	fn vertical(&mut self, dir: Dir) {
+	fn vertical(&mut self, dir: Dir, chips: &[Range<usize>]) {
 		let text = self.text.as_str();
 		let at = self.at();
 		let start = line_start(text, at);
@@ -470,7 +529,7 @@ impl Composer {
 					Dir::Up => 0,
 					Dir::Down => self.text.len(),
 				};
-				self.move_to(to);
+				self.move_to(to, chips);
 			}
 			return;
 		}
@@ -483,7 +542,7 @@ impl Composer {
 		// The same UTF-16 column can fall inside a wider grapheme (an emoji) on
 		// the target line.
 		let to = target + segment::snap(line, byte_of(line, col));
-		self.move_to(to);
+		self.move_to(to, chips);
 	}
 
 	/// Steps through the prompt history; stepping past the newest entry
@@ -493,38 +552,52 @@ impl Composer {
 			return false;
 		};
 		self.text = text;
+		self.typing = false;
 		self.place(self.text.len());
 		self.changed();
 		true
 	}
 
-	/// Moves the caret to byte offset `to`, ending the typing burst.
-	fn move_to(&mut self, to: usize) {
-		if to != self.at() {
+	/// Moves the caret to byte offset `to`, across the one of `chips` it is
+	/// in, ending the typing burst.
+	fn move_to(&mut self, to: usize, chips: &[Range<usize>]) {
+		let at = self.at();
+		let to = chips
+			.iter()
+			.find(|chip| chip.start < to && to < chip.end)
+			.map_or(to, |chip| if to < at { chip.start } else { chip.end });
+		if to != at {
+			self.typing = false;
 			self.place(to.min(self.text.len()));
 			self.last_edit = None;
 			self.changed();
 		}
 	}
 
-	/// Deletes bytes `[from, to)` as part of the typing burst.
-	fn remove(&mut self, from: usize, to: usize) {
+	/// Deletes bytes `[from, to)`, and the `chips` it touches whole, as part
+	/// of the typing burst.
+	fn remove(&mut self, from: usize, to: usize, chips: &[Range<usize>]) {
 		if from == to {
 			return;
 		}
+		let (from, to) = whole(from, to, chips);
 		self.record(true);
+		self.typing = in_word(&self.text[from..to]);
 		self.text.replace_range(from..to, "");
 		self.place(from);
 		self.changed();
 	}
 
-	/// Deletes bytes `[from, to)` into the kill ring, as its own undo step.
-	fn cut(&mut self, from: usize, to: usize) {
+	/// Deletes bytes `[from, to)`, and the `chips` it touches whole, into the
+	/// kill ring, as its own undo step.
+	fn cut(&mut self, from: usize, to: usize, chips: &[Range<usize>]) {
 		if from >= to {
 			return;
 		}
+		let (from, to) = whole(from, to, chips);
 		self.kill = self.text[from..to].to_owned();
 		self.record(false);
+		self.typing = false;
 		self.text.replace_range(from..to, "");
 		self.place(from);
 		self.changed();
@@ -573,6 +646,22 @@ fn byte_of(text: &str, at: usize) -> usize {
 		units = next;
 	}
 	text.len()
+}
+
+/// `[from, to)` with the `chips` it touches whole.
+fn whole(from: usize, to: usize, chips: &[Range<usize>]) -> (usize, usize) {
+	chips
+		.iter()
+		.filter(|chip| chip.start < to && from < chip.end)
+		.fold((from, to), |(from, to), chip| (from.min(chip.start), to.max(chip.end)))
+}
+
+/// Whether deleting `text` before the caret shortens the name being typed
+/// there, rather than what followed it.
+fn in_word(text: &str) -> bool {
+	text
+		.chars()
+		.all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':'))
 }
 
 /// The start of the line holding byte offset `at`.
@@ -738,6 +827,70 @@ mod tests {
 		c.key(&key("up"));
 		assert_eq!(c.text, "oldest");
 		assert_eq!(c.cursor, 0);
+	}
+
+	/// The skills `x-post` and `x-post-writer`.
+	fn skills() -> Vec<String> {
+		vec!["x-post".to_owned(), "x-post-writer".to_owned()]
+	}
+
+	/// The chips' texts.
+	fn chips(c: &Composer) -> Vec<&str> {
+		c.chips(&skills()).into_iter().map(|r| &c.text[r]).collect()
+	}
+
+	#[test]
+	fn a_skill_is_a_chip_once_its_name_is_typed_out() {
+		let mut c = Composer::new(History::default());
+		typed(&mut c, "use /x-post");
+		assert!(chips(&c).is_empty(), "it may go on");
+		typed(&mut c, "-writer");
+		assert!(chips(&c).is_empty());
+		typed(&mut c, " ");
+		assert_eq!(chips(&c), ["/x-post-writer"]);
+		// Deleting what follows a chip leaves it one.
+		c.key_among(&key("backspace"), &skills());
+		typed(&mut c, ".");
+		c.key_among(&key("backspace"), &skills());
+		assert_eq!(chips(&c), ["/x-post-writer"]);
+		// Deleting back to a shorter name is still typing.
+		c.set("", None);
+		typed(&mut c, "/x-posts");
+		c.key_among(&key("backspace"), &skills());
+		assert!(chips(&c).is_empty());
+	}
+
+	#[test]
+	fn a_chip_is_crossed_and_deleted_whole() {
+		let mut c = Composer::new(History::default());
+		typed(&mut c, "é /x-post ");
+		c.key_among(&key("backspace"), &skills());
+		assert_eq!(chips(&c), ["/x-post"], "the space after it goes first");
+		assert!(c.after_chip(&skills()));
+		c.key_among(&key("left"), &skills());
+		assert_eq!(c.cursor, 2);
+		c.key_among(&key("right"), &skills());
+		assert_eq!(c.cursor, 9);
+		c.key_among(&key("backspace"), &skills());
+		assert_eq!((c.text.as_str(), c.cursor), ("é ", 2));
+		c.undo();
+		assert_eq!(chips(&c), ["/x-post"]);
+		c.key_among(&key("home"), &skills());
+		c.key_among(&key("right"), &skills());
+		c.key_among(&key("right"), &skills());
+		c.key_among(&key("delete"), &skills());
+		assert_eq!(c.text, "é ");
+		c.undo();
+		c.key_among(&key("end"), &skills());
+		c.key_among(&chord_w(), &skills());
+		assert_eq!(c.text, "é ");
+		c.key_among(&Key { ctrl: true, ..Key::named("y") }, &skills());
+		assert_eq!(chips(&c), ["/x-post"], "a yank brings it back");
+	}
+
+	/// Ctrl+W.
+	fn chord_w() -> Key {
+		Key { ctrl: true, ..Key::named("w") }
 	}
 
 	#[test]

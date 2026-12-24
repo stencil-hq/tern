@@ -69,6 +69,13 @@ impl App {
 		let modal = self.overlays.modal() || child.is_some();
 		if modal {
 			self.draft.completion.dismiss();
+		} else if self
+			.draft
+			.composer
+			.after_chip(&self.transcript.session.skills)
+		{
+			// A chip is a name already picked.
+			self.draft.completion.close();
 		} else {
 			let commands = self.all_commands();
 			self.draft.completion.update(

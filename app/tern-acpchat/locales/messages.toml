@@ -16018,6 +16018,9 @@ vi = "Đang thiết lập {agent}"
 zh-Hans = "正在设置 {agent}"
 zh-Hant = "正在設定 {agent}"
 
+[app_prompts.didn_t_load]
+en = "{agent} didn't load {skills}"
+
 [app_prompts.doesn_t_take_images]
 en = "{agent} doesn't take images"
 ar = "لا يقبل {agent} الصور"

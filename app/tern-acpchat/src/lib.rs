@@ -34,6 +34,7 @@ mod prompt;
 pub mod quota;
 mod search;
 mod sessions;
+mod skills;
 mod transcript;
 mod view;
 
