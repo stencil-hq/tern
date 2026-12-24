@@ -125,9 +125,9 @@ note, which every tab of the session reaches.
 Open a source file to start an installed language server on **the host that owns the file**.
 Tern looks on that host’s PATH, then among the servers Zed downloaded on that host; it does
 not download servers itself. For example, Go uses `gopls`, Rust uses `rust-analyzer`, C and
-C++ use `clangd`, and shell scripts use `bash-language-server`. A script without an
-extension is read by its `#!` line, so `#!/usr/bin/env bash` gets Bash highlighting and
-the shell server.
+C++ use `clangd`, Elixir uses `elixir-ls`, and shell scripts use `bash-language-server`. A
+script without an extension is read by its `#!` line, so `#!/usr/bin/env bash` gets Bash
+highlighting and the shell server.
 
 To see server status, open **Edit widgets…** in the palette and add **Language Server**
 under **Focused pane**. Like **Branch**, it lives in the widget bar and follows focus.
