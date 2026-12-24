@@ -382,7 +382,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 				viewed,
 				body,
 				quiet,
-				url: format!("https://github.com/{repo}/blob/{}/{}", pull.head_ref_oid, file.path),
+				url: format!("{}/blob/{}/{}", repo.url(), pull.head_ref_oid, file.path),
 				inline,
 				above,
 				comments: count,

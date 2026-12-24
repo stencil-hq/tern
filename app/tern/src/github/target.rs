@@ -20,23 +20,39 @@
 //! assert_eq!(target.url(), "https://github.com/stencil-hq/tern/pull/91/files");
 //! ```
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use serde::{Deserialize, Serialize};
 
-/// A repository on github.com.
+/// The host of a repository that names none.
+const GITHUB: &str = "github.com";
+
+/// A repository on a code host.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Repo {
+	/// The host it lives on, in lower case; saved only when not github.com.
+	#[serde(default = "default_host", skip_serializing_if = "is_default_host")]
+	pub host:  Cow<'static, str>,
 	/// Its owner: a user's or an organization's login.
 	pub owner: String,
 	/// Its name.
 	pub name:  String,
 }
 
+/// [`Repo::host`] when a saved repository has none.
+const fn default_host() -> Cow<'static, str> {
+	Cow::Borrowed(GITHUB)
+}
+
+/// Whether `host` goes unsaved.
+fn is_default_host(host: &str) -> bool {
+	host == GITHUB
+}
+
 impl Repo {
-	/// `owner/name`.
+	/// `owner/name` on github.com.
 	pub fn new(owner: impl Into<String>, name: impl Into<String>) -> Self {
-		Self { owner: owner.into(), name: name.into() }
+		Self { host: default_host(), owner: owner.into(), name: name.into() }
 	}
 
 	/// The repository `text` names: `owner/name`, or a github.com remote URL
@@ -44,7 +60,7 @@ impl Repo {
 	pub fn parse(text: &str) -> Option<Self> {
 		let text = text.trim();
 		if let Some((owner, name)) = stencil_git::forge::github_repo(text) {
-			return Some(Self { owner, name });
+			return Some(Self::new(owner, name));
 		}
 		let (owner, name) = text.split_once('/')?;
 		let name = name.strip_suffix(".git").unwrap_or(name);
@@ -53,7 +69,12 @@ impl Repo {
 
 	/// Its page: `https://github.com/owner/name`.
 	pub fn url(&self) -> String {
-		format!("https://github.com/{}/{}", self.owner, self.name)
+		self.host_url(self)
+	}
+
+	/// The page at `path` on its host: `https://github.com/path`.
+	pub fn host_url(&self, path: impl fmt::Display) -> String {
+		format!("https://{}/{path}", self.host)
 	}
 }
 
@@ -502,6 +523,18 @@ mod tests {
 
 	fn tern() -> Repo {
 		Repo::new("stencil-hq", "tern")
+	}
+
+	#[test]
+	fn a_saved_repository_names_its_host_unless_it_is_github() {
+		let saved = r#"{"owner":"stencil-hq","name":"tern"}"#;
+		assert_eq!(serde_json::from_str::<Repo>(saved).unwrap(), tern());
+		assert_eq!(serde_json::to_string(&tern()).unwrap(), saved);
+
+		let elsewhere = Repo { host: "git.example.com".into(), ..tern() };
+		let saved = serde_json::to_string(&elsewhere).unwrap();
+		assert_eq!(serde_json::from_str::<Repo>(&saved).unwrap(), elsewhere);
+		assert_eq!(elsewhere.url(), "https://git.example.com/stencil-hq/tern");
 	}
 
 	#[test]

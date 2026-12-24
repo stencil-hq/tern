@@ -603,7 +603,7 @@ fn row<'a>(app: &Tern, cx: &Conversation<'a>, entry: Entry<'a>) -> Option<Row<'a
 							.unwrap_or_default()
 							.to_owned(),
 						short:    sha.chars().take(7).collect(),
-						url:      format!("https://github.com/{}/commit/{sha}", cx.repo),
+						url:      format!("{}/commit/{sha}", cx.repo.url()),
 					}
 				})
 				.collect();
@@ -772,7 +772,7 @@ fn event_line(app: &Tern, cx: &Conversation<'_>, e: &Event) -> Option<Line> {
 	let person = |a: Option<&model::Actor>| a.map_or_else(String::new, |a| a.shown().to_owned());
 	let sha = |s: Option<&str>| {
 		let s = s.unwrap_or_default();
-		Bit::Sha(s.chars().take(7).collect(), format!("https://github.com/{}/commit/{s}", cx.repo))
+		Bit::Sha(s.chars().take(7).collect(), format!("{}/commit/{s}", cx.repo.url()))
 	};
 	let t = Bit::Text;
 	let (glyph, rest): ((Icon, &'static str), Vec<Bit>) = match e.event.as_str() {

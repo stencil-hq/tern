@@ -332,7 +332,7 @@ fn header(app: &Tern, repo: &Repo, detail: &RunDetail, can_write: bool) -> Head 
 	let (branch, branch_url) = match head_repo {
 		Some(full) if full != repo.to_string() && !branch_name.is_empty() => (
 			format!("{}:{branch_name}", full.split('/').next().unwrap_or(full)),
-			format!("https://github.com/{full}/tree/{branch_name}"),
+			repo.host_url(format_args!("{full}/tree/{branch_name}")),
 		),
 		_ => (branch_name.clone(), format!("{}/tree/{branch_name}", repo.url())),
 	};
@@ -354,7 +354,7 @@ fn header(app: &Tern, repo: &Repo, detail: &RunDetail, can_write: bool) -> Head 
 		trigger,
 		pull,
 		avatar: (!actor.is_empty()).then(|| parts::avatar(app, &actor, "sm")),
-		actor_url: format!("https://github.com/{actor}"),
+		actor_url: repo.host_url(&actor),
 		actor,
 		branch,
 		branch_url,
