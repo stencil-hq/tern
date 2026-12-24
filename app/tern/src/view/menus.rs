@@ -59,6 +59,9 @@ pub struct Menus {
 	preview: Option<NodeId>,
 	/// The control the open menu was opened from ([`toggle_at`]).
 	invoker: Option<NodeId>,
+	/// The control [`show`] marked as pressed (`aria-expanded`) for the open
+	/// menu.
+	marked:  Option<NodeId>,
 	/// The open menu is a secondary press's ([`at_pointer`]): it stands
 	/// over what had the keys.
 	pressed: bool,
@@ -304,6 +307,7 @@ fn show(app: &mut Tern, x: f32, y: f32, invoker: Option<NodeId>, mut menu: Menu)
 	if let Some(n) = marked {
 		app.ui.set_attr(n, "aria-expanded", "true");
 	}
+	app.menus.marked = marked;
 	let handle = menu
 		// An item may have opened the next menu (a submenu) before this
 		// one closed: that one stays tracked.
@@ -363,6 +367,10 @@ pub fn close(app: &mut Tern) -> bool {
 	let mut closed = false;
 	app.menus.invoker = None;
 	app.menus.pressed = false;
+	// A menu closed from here doesn't run its `on_close`.
+	if let Some(n) = app.menus.marked.take().filter(|&n| app.ui.contains(n)) {
+		app.ui.remove_attr(n, "aria-expanded");
+	}
 	if let Some(menu) = app.menus.open.take() {
 		closed = menu.is_open(&app.ui);
 		menu.close(&mut app.ui);

@@ -27,11 +27,13 @@ versions (`src/changelog.rs`).
 - Fast terminal output uses a fifth to a third less CPU, and output full of links almost 90% less
 - Text, emoji and blurred panels use less video memory, and long formatted text wraps to a new width faster
 - In a git checkout, Files, Changes and Branches and tags are one-click buttons at the top of the Files pane in every layout, no longer behind the folder name (Settings › Files › View tabs)
+- The Files pane's `⋯` menu is there on Changes and Branches and tags too, not only on Files
 
 ### Fixed
 
 - Links in scrollback could open another address after the window was resized while new links kept coming
 - Columns scrolled under a chat table's pinned first column showed through it
+- A button whose menu you closed by clicking it again, such as `⋯` in the Files pane, no longer stays lit as if its menu were open
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
 - `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
 - Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"

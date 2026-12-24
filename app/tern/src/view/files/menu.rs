@@ -14,7 +14,7 @@ use super::{
 	input, ops,
 };
 use crate::{
-	filetree::{self, RootKey},
+	filetree::{self, FilesTab, RootKey},
 	session::hosts,
 	settings::{FileTreeSettings, FilesSort},
 	view::{commands::Command, menus},
@@ -399,8 +399,8 @@ pub fn area(app: &mut Tern, x: f32, y: f32) {
 	menus::open_at(app, x, y, items);
 }
 
-/// The header ⋯ button's menu (the empty area's) under the button
-/// `button`, which toggles it.
+/// The header ⋯ button's menu (the empty area's, on every tab) under the
+/// button `button`, which toggles it.
 pub fn more(app: &mut Tern, button: NodeId) {
 	let items = general(app);
 	menus::toggle_below(app, button, items);
@@ -408,9 +408,12 @@ pub fn more(app: &mut Tern, button: NodeId) {
 
 /// New (file, folder) · Paste · Collapse all · Pin/Follow · Open folder… ·
 /// Sort By › and the view toggles · Reveal root in Finder (Upload Files…
-/// on another host). Without a root only Open folder… and the view.
+/// on another host). Without a root only Open folder… and the view. Over a
+/// git tab, which covers the tree, only Open folder…, View tabs and Reveal
+/// root.
 fn general(app: &Tern) -> Vec<MenuItem> {
 	let s = &app.session.settings.file_tree;
+	let on_tree = super::tab(app) == FilesTab::Files;
 	let pinned = app
 		.session
 		.tab()
@@ -423,7 +426,7 @@ fn general(app: &Tern) -> Vec<MenuItem> {
 	};
 	let mut make = Vec::new();
 	let mut tree = Vec::new();
-	if has_root {
+	if has_root && on_tree {
 		make.push(new_row());
 		if can_paste(app) {
 			make.push(row(
@@ -449,49 +452,64 @@ fn general(app: &Tern) -> Vec<MenuItem> {
 		"",
 		super::open_folder,
 	));
-	let view = vec![
-		MenuItem::submenu(stencil_i18n::tr!("files_carly.files_menu.sort_by"), sort_rows(s))
-			.lead(Icon::ListOrdered),
-		row(
-			&stencil_i18n::tr!("files_carly.files_menu.show_hidden_files"),
-			Icon::EyeOff,
-			"shift+cmd+.",
-			|app| {
-				toggle(app, |s| s.hidden = !s.hidden);
-			},
-		)
-		.checked(s.hidden),
-		row(
-			&stencil_i18n::tr!("files_carly.files_menu.show_ignored_files"),
-			Icon::FunnelX,
-			"",
-			|app| {
-				toggle(app, |s| s.ignored = !s.ignored);
-			},
-		)
-		.checked(s.ignored),
-		row(
-			&stencil_i18n::tr!("files_carly.files_menu.search_ignored_files"),
-			Icon::Search,
-			"",
-			|app| {
-				toggle(app, |s| s.search_ignored = !s.search_ignored);
-			},
-		)
-		.checked(s.search_ignored),
-		row(&stencil_i18n::tr!("files_carly.files_menu.compact_folders"), Icon::Folder, "", |app| {
-			toggle(app, |s| s.compact = !s.compact);
-		})
-		.checked(s.compact),
-		row(&stencil_i18n::tr!("files_carly.files_menu.reveal_active_file"), Icon::Eye, "", |app| {
-			toggle(app, |s| s.reveal = !s.reveal);
-		})
-		.checked(s.reveal),
+	let mut view = Vec::new();
+	if on_tree {
+		view.extend([
+			MenuItem::submenu(stencil_i18n::tr!("files_carly.files_menu.sort_by"), sort_rows(s))
+				.lead(Icon::ListOrdered),
+			row(
+				&stencil_i18n::tr!("files_carly.files_menu.show_hidden_files"),
+				Icon::EyeOff,
+				"shift+cmd+.",
+				|app| {
+					toggle(app, |s| s.hidden = !s.hidden);
+				},
+			)
+			.checked(s.hidden),
+			row(
+				&stencil_i18n::tr!("files_carly.files_menu.show_ignored_files"),
+				Icon::FunnelX,
+				"",
+				|app| {
+					toggle(app, |s| s.ignored = !s.ignored);
+				},
+			)
+			.checked(s.ignored),
+			row(
+				&stencil_i18n::tr!("files_carly.files_menu.search_ignored_files"),
+				Icon::Search,
+				"",
+				|app| {
+					toggle(app, |s| s.search_ignored = !s.search_ignored);
+				},
+			)
+			.checked(s.search_ignored),
+			row(
+				&stencil_i18n::tr!("files_carly.files_menu.compact_folders"),
+				Icon::Folder,
+				"",
+				|app| {
+					toggle(app, |s| s.compact = !s.compact);
+				},
+			)
+			.checked(s.compact),
+			row(
+				&stencil_i18n::tr!("files_carly.files_menu.reveal_active_file"),
+				Icon::Eye,
+				"",
+				|app| {
+					toggle(app, |s| s.reveal = !s.reveal);
+				},
+			)
+			.checked(s.reveal),
+		]);
+	}
+	view.push(
 		row(&stencil_i18n::tr!("files_carly.files_menu.view_tabs"), Icon::Layers, "", |app| {
 			toggle(app, |s| s.view_tabs = !s.view_tabs);
 		})
 		.checked(s.view_tabs),
-	];
+	);
 	let mut place = Vec::new();
 	if has_root && local(app) {
 		place.push(row(
@@ -502,7 +520,7 @@ fn general(app: &Tern) -> Vec<MenuItem> {
 			"",
 			reveal_root,
 		));
-	} else if has_root {
+	} else if has_root && on_tree {
 		#[cfg(desktop)]
 		place.push(row(
 			&stencil_i18n::tr!("files_carly.files_menu.upload_files"),

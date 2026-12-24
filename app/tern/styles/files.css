@@ -488,8 +488,8 @@
    foot, and the column hangs from it, left-aligned, its corner under the title square and a concave shoulder joining
    the two where either is wider (-stencil-bridge). The column unrolls downward as its rows arrive one after another; it
    folds back faster, the rows together. A git tab's body (.ft-tab, styled by git-inspector.css and the Refs tab's
-   sheet) lies over the tree, which stays laid out but hidden (rows and scroll survive the switch); the tree's header
-   tools and filter are the Files tab's */
+   sheet) lies over the tree, which stays laid out but hidden (rows and scroll survive the switch); the pin and the
+   filter are the Files tab's, More stays on every tab */
 	.ft .ft-title.open {
 		background: var(--bg-6);
 		border-radius: 6px 6px 0 0;
@@ -621,15 +621,15 @@
 		}
 		&.t-changes .ft-filter,
 		&.t-refs .ft-filter,
-		&.t-changes .ft-rv:not(.ft-plugin),
-		&.t-refs .ft-rv:not(.ft-plugin) {
+		&.t-changes .ft-opt,
+		&.t-refs .ft-opt {
 			display: none;
 		}
-		/* …so the name keeps the room those tools would have taken */
+		/* …so the name keeps the room the pin would have taken */
 		&.t-changes .ft-head,
 		&.t-refs .ft-head {
 			--ft-kept: 1;
-			--ft-rv: 0;
+			--ft-rv: 1;
 		}
 	}
 

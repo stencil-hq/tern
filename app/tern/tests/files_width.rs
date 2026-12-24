@@ -131,15 +131,31 @@ fn the_side_tabs_switcher_stands_beside_hide_and_leaves_the_name_room() {
 		let gap = hide.x - (views.x + views.w);
 		assert!((0.0..=8.0).contains(&gap), "view {index}: {gap}px before Hide");
 		at.push(views.x);
-		// The pointer is in the pane, so the Files tab shows its tools.
-		if index == 1 {
-			let more = rect(".ft-tools > .ft-rv:not(.ft-opt)");
-			let room = more.x - rect(".ft-name").x;
-			assert!(more.x + more.w <= views.x, "More stands before the views");
-			assert!(room >= 56.0, "{room}px for the folder name");
-		}
+		// The pointer is in the pane, so every tab shows More.
+		let more = rect(".ft-tools > .ft-rv:not(.ft-opt)");
+		let room = more.x - rect(".ft-name").x;
+		assert!(more.w > 0.0 && more.x + more.w <= views.x, "More stands before the views");
+		assert!(room >= 56.0, "{room}px for the folder name");
 	}
 	assert!(at.iter().all(|x| (x - at[0]).abs() < 0.5), "the views moved: {at:?}");
+}
+
+#[test]
+fn a_second_click_on_more_lets_go_of_it() {
+	let mut session = files("files-more-toggle", 1280.0);
+	let more = "click \".ft-tools button[aria-label=More]\"";
+	let pressed = |session: &mut Session<Tern>| {
+		let ui = &session.app().ui;
+		!ui.query_all(".ft-tools button[aria-label=More][aria-expanded=true]")
+			.unwrap()
+			.is_empty()
+	};
+	run(&mut session, more);
+	run(&mut session, "wait 300");
+	assert!(pressed(&mut session), "pressed while its menu is open");
+	run(&mut session, more);
+	run(&mut session, "wait 300");
+	assert!(!pressed(&mut session), "still pressed with its menu closed");
 }
 
 #[test]
