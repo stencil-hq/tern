@@ -26,6 +26,7 @@ versions (`src/changelog.rs`).
 - Chats, menus and Settings scroll with less GPU work on phones, most of all with Qualcomm Adreno graphics
 - Fast terminal output uses a fifth to a third less CPU, and output full of links almost 90% less
 - Text, emoji and blurred panels use less video memory, and long formatted text wraps to a new width faster
+- Moving the pointer over tabs and typing in the command palette use less CPU
 
 ### Fixed
 

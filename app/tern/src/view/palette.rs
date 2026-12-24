@@ -1007,8 +1007,13 @@ pub fn mount(app: &mut Tern) {
 	let list = handle.list(ui).expect("palette list").root;
 	ui.add_class(list, "tn-pl-list");
 	ui.on_action::<PaletteAct>(handle.root, |doc, request| {
-		let request = request.clone();
-		crate::view::defer(doc, move |app| act(app, request));
+		match request.clone() {
+			// Both draw what they change, in the palette alone.
+			request @ (PaletteAct::Typed | PaletteAct::Avatar { .. }) => {
+				crate::view::defer_tracked(doc, move |app| act(app, request));
+			},
+			request => crate::view::defer(doc, move |app| act(app, request)),
+		}
 		true
 	});
 	app.palette = Palette {
@@ -1027,8 +1032,12 @@ pub fn mount(app: &mut Tern) {
 fn act(app: &mut Tern, act: PaletteAct) {
 	match act {
 		PaletteAct::Typed => {
+			let scope = app.palette.scope;
 			typed(app);
 			render(app);
+			if app.palette.scope != scope {
+				app.render_heard();
+			}
 		},
 		PaletteAct::Scope(scope) => set_scope(app, scope),
 		PaletteAct::Rename(id, row) if app.ui.contains(row) => rename_space(app, id, row),
@@ -3758,6 +3767,26 @@ mod tests {
 		assert_eq!(app.palette.scope, Scope::Commands, "`>` switches to Commands");
 		backspace(&mut app);
 		assert_eq!(app.palette.scope, Scope::All, "⌫ deletes the `>`");
+	}
+
+	#[test]
+	fn typing_lists_matches_without_presenting_the_other_views() {
+		use stencil_ui::InputEvent;
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		super::open(&mut app);
+		app.drain_deferred();
+		let presents = crate::view::reactive::count_presents(&mut app);
+		let all = app.palette.rows.borrow().len();
+		let input = app.palette.controller().input;
+		app.ui.focus(input);
+		app.ui.handle_input(InputEvent::Text("split".into()));
+		app.drain_deferred();
+		assert_eq!(super::query(&app), "split");
+		let listed = app.palette.rows.borrow().len();
+		assert!(listed > 0 && listed < all, "{listed} of {all} rows match");
+		assert_eq!(presents.get(), 0);
 	}
 
 	#[test]
