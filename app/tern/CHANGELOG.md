@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- TypeScript SDK: an Escape key breaking off an unfinished TSP message was dropped when input arrived in chunks
+
 ## 1.0.4
 
 ### Added
