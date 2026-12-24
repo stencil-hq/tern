@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Full-screen terminal apps could briefly go blank when splitting, closing or zooming panes, or when the Files sidebar opened or closed
+
 ## 1.0.4
 
 ### Added

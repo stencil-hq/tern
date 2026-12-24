@@ -1835,6 +1835,116 @@ fn shrinking_grid_resizes_once_when_the_split_lands() {
 	assert_eq!(widths, [initial, cols(&app)]);
 }
 
+fn install_full_screen_terminal(app: &mut Tern, id: u64) {
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.feed(b"\x1b[?1049h");
+	let (term, _rx) = capture_terminal(screen);
+	app.session.pane_mut(id).unwrap().term = Some(term);
+}
+
+/// The right edge of the program's grid stays within one cell of the
+/// pane's visible edge, even while the pane is still moving.
+fn fitted_full_screen_columns(app: &Tern, id: u64) -> u16 {
+	let handle = app.stage.grid_handle(id).unwrap();
+	let cell = handle.get(&app.ui).unwrap().cell().unwrap().size().w;
+	let width = app.ui.box_size(handle.root()).w - 2.0 * app.session.settings.padding().w;
+	let cols = app
+		.session
+		.pane(id)
+		.unwrap()
+		.term
+		.as_ref()
+		.unwrap()
+		.screen()
+		.cols();
+	assert!(
+		(f32::from(cols)..f32::from(cols) + 1.0).contains(&(width / cell)),
+		"the grid has {cols} columns, but the visible width fits {}",
+		width / cell
+	);
+	cols
+}
+
+#[test]
+fn a_full_screen_grid_follows_split_close_and_zoom() {
+	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	app.session.set_wake(stencil_thread::Wake::Noop);
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	let id = app.session.focus_id().unwrap();
+	install_full_screen_terminal(&mut app, id);
+	app.render();
+	frame_at(&mut app, 0.0);
+	frame_at(&mut app, 1000.0);
+	let wide = fitted_full_screen_columns(&app, id);
+
+	app.session.split(crate::layout::Axis::Row);
+	let neighbor = app.session.focus_id().unwrap();
+	app.render();
+	frame_at(&mut app, 1050.0);
+	let splitting = fitted_full_screen_columns(&app, id);
+	frame_at(&mut app, 2000.0);
+	let narrow = fitted_full_screen_columns(&app, id);
+	assert!(narrow < splitting && splitting < wide);
+
+	app.session.focus(id);
+	app.session.toggle_zoom();
+	app.render();
+	frame_at(&mut app, 2080.0);
+	let zooming = fitted_full_screen_columns(&app, id);
+	assert!(narrow < zooming && zooming < wide);
+	frame_at(&mut app, 3000.0);
+	app.session.toggle_zoom();
+	app.render();
+	frame_at(&mut app, 3080.0);
+	let unzooming = fitted_full_screen_columns(&app, id);
+	assert!(narrow < unzooming && unzooming < wide);
+	frame_at(&mut app, 4000.0);
+
+	app.session.focus(neighbor);
+	app.session.close_focused();
+	app.render();
+	frame_at(&mut app, 4050.0);
+	let closing = fitted_full_screen_columns(&app, id);
+	assert!(narrow < closing && closing < wide);
+	frame_at(&mut app, 5000.0);
+	assert_eq!(fitted_full_screen_columns(&app, id), wide);
+}
+
+/// A program drawing at the far edge must not see a width that the pane
+/// hasn't reached (or has already moved past) while Files slides.
+#[test]
+fn a_full_screen_terminal_fits_the_visible_width_while_files_slides() {
+	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+	let dir = tempfile::tempdir().unwrap();
+	let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+	app.session.set_wake(stencil_thread::Wake::Noop);
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	app.tree.own = Some(false);
+	app.session.split(crate::layout::Axis::Row);
+	let id = app.session.focus_id().unwrap();
+	install_full_screen_terminal(&mut app, id);
+	app.render();
+	frame_at(&mut app, 0.0);
+	frame_at(&mut app, 1000.0);
+
+	let fitted = |app: &Tern| fitted_full_screen_columns(app, id);
+	let wide = fitted(&app);
+	super::super::files::toggle(&mut app);
+	frame_at(&mut app, 1080.0);
+	let shrinking = fitted(&app);
+	frame_at(&mut app, 2000.0);
+	let narrow = fitted(&app);
+	assert!(narrow < shrinking && shrinking < wide);
+
+	super::super::files::toggle(&mut app);
+	frame_at(&mut app, 2080.0);
+	let growing = fitted(&app);
+	assert!(narrow < growing && growing < wide);
+	frame_at(&mut app, 3000.0);
+	assert_eq!(fitted(&app), wide);
+}
+
 /// Moving the keys from one chat to another opens the new one's composer at
 /// once and folds the old one's in the next frame: no frame restyles both. Back
 /// before that frame, the first never folds.

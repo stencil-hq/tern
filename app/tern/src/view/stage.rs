@@ -22,13 +22,12 @@
 //! that is all but there by [`SPLIT_MS`] for a split or a close (the new
 //! pane slides in from the split's edge while its neighbor gives way),
 //! [`MOVE_MS`] for a move, swap or drop, and [`ZOOM_MS`] for zoom (the
-//! siblings pushed off the edges, clipped, never scaled). A pane that grows
-//! or only moves is laid out at its new place at once (its grid resizes
-//! once, as it sets off) and shown as a moving rectangle on `transform` and
-//! `clip-path` ([`stencil_kit::motion::glide`]); one that shrinks travels
-//! its box itself ([`travel`]). Its surface blocks follow the dock every
-//! frame, but the terminal keeps its old grid until it lands so the
-//! program reflows just once in either direction.
+//! siblings pushed off the edges, clipped, never scaled). Moving panes and
+//! growing shells are laid out at their destination and uncovered by
+//! [`stencil_kit::motion::glide`]. Shrinking panes and resizing full-screen
+//! terminals animate their layout boxes ([`travel`]). A shrinking shell
+//! reflows on landing; a full-screen program takes each visible size so it
+//! can redraw within the pane.
 //! Every sampled spring ends within half a pixel of rest, so the landing
 //! frame changes nothing. A new pane rides in pinned to its moving edge; a
 //! closed pane's last frame slides out toward the edge its neighbor takes
@@ -181,8 +180,8 @@ fn slide_spring() -> SpringParams {
 }
 
 /// A pane whose box itself travels ([`travel`]): the box lays out anew
-/// every frame, the grid at rest. Its rectangle (fractions of the
-/// stage) is `to` plus each of x, y, w, h's offset on `spring`.
+/// every frame, with full-screen grids fitted to it. Its rectangle in stage
+/// fractions is `to` plus the spring's offsets in x, y, width and height.
 #[derive(Clone, Copy, Debug)]
 struct Travel {
 	/// The animation moving its box.
@@ -416,8 +415,8 @@ impl Look {
 type Paths = Vec<(u64, Path)>;
 
 /// How one pane moves: from which rectangle to which (fractions of the
-/// stage), shown on `transform` and `clip-path` ([`glide`]) while its box
-/// stays laid out at `layout`, its content kept to the `pin` edges.
+/// stage). A glide crops and translates the box at `layout`, keeping content
+/// to the `pin` edges; a travel animates the layout box itself.
 #[derive(Clone, Copy, Debug)]
 struct Path {
 	/// Where it starts (where it shows, once a motion under way moves it).
@@ -429,8 +428,8 @@ struct Path {
 	/// The edges its content keeps to.
 	pin:    (Pin, Pin),
 	/// A pane that stays on the stage ([`Path::kept`]): it follows a `from`
-	/// taken from where it shows ([`present`]), and travels its own box
-	/// when it shrinks ([`Path::shrinks`]).
+	/// taken from where it shows ([`present`]), and can travel its layout
+	/// box when its size changes ([`Path::travels_box`]).
 	fit:    bool,
 	/// How fast it moved as it set off (x, y, w, h, fractions per second):
 	/// a motion under way's speed.
@@ -447,17 +446,22 @@ impl Path {
 
 	/// A pane already on the stage going from `from` to `to`, its content
 	/// riding its moving top-left corner (terminal text is anchored there).
-	/// One that grows or only moves is laid out at its new place at once
-	/// (its grid resizes once, as it sets off) and uncovered; one that
-	/// shrinks travels its own box ([`Path::shrinks`]).
+	/// Resizing full-screen terminals and shrinking panes animate their
+	/// boxes; the rest glide at their destination size.
 	const fn kept(from: Rect, to: Rect) -> Self {
 		Self { from, to, layout: to, pin: (Pin::Start, Pin::Start), fit: true, v: [0.0; 4] }
 	}
 
-	/// A pane that stays and gives up room along either axis: its box
-	/// travels ([`travel`]), its grid reflowing when it lands.
-	fn shrinks(&self) -> bool {
-		self.fit && (self.from.w > self.to.w + EDGE_EPS || self.from.h > self.to.h + EDGE_EPS)
+	/// Shrinking panes travel their boxes instead of clipping to the
+	/// destination. A growing full-screen terminal does too: its program
+	/// can draw at the far edge, outside a glide's clip.
+	fn travels_box(&self, full_screen: impl FnOnce() -> bool) -> bool {
+		if !self.fit {
+			return false;
+		}
+		let dw = self.to.w - self.from.w;
+		let dh = self.to.h - self.from.h;
+		dw < -EDGE_EPS || dh < -EDGE_EPS || ((dw > EDGE_EPS || dh > EDGE_EPS) && full_screen())
 	}
 }
 
@@ -3070,8 +3074,8 @@ fn hand_off_focus(app: &mut Tern, now: Option<(u64, u64)>, rects: &[(u64, Rect)]
 /// come back the same way.
 ///
 /// A pane that stays keeps its content to its moving top-left corner
-/// (terminal text is anchored there), laid out to cover both its places
-/// ([`Path::kept`]): its grid never reflows on the way.
+/// (terminal text is anchored there), whether its box travels or glides
+/// ([`Path::kept`]).
 fn plan(
 	old: &[(u64, Rect)],
 	new: &[(u64, Rect)],
@@ -3216,6 +3220,12 @@ fn start_motion(
 		let Some(root) = app.stage.pane_root(*id) else {
 			continue;
 		};
+		let travels_box = p.travels_box(|| {
+			app.session
+				.pane(*id)
+				.and_then(|pane| pane.term.as_ref())
+				.is_some_and(|term| term.screen().alt_screen())
+		});
 		// What moved it before goes (sampled already, [`present`]): a
 		// travel's box, a glide's transform and crop.
 		let before = app
@@ -3229,11 +3239,11 @@ fn start_motion(
 			}
 			// A glide carries on from where it shows itself, unless the
 			// pane now travels its box.
-			if let Some(anim) = was_glide.filter(|_| p.shrinks()) {
+			if let Some(anim) = was_glide.filter(|_| travels_box) {
 				app.ui.anim_cancel(anim);
 			}
 		}
-		if p.shrinks() {
+		if travels_box {
 			let (t, ms) = travel(&mut app.ui, root, p, spring.spring, Size::new(w, h));
 			anims.push(t.anim);
 			span = span.max(ms);
@@ -3377,9 +3387,9 @@ fn present(app: &Tern, motion: Option<&Motion>, paths: &mut Paths, size: Size) {
 /// `size` px) on `spring`, from its speed: `left`/`top`/`width`/`height`
 /// keyframes, one per 120 Hz frame, until the spring is within half a
 /// pixel of rest and all but still (so the last step is under half a
-/// pixel), the last exactly `path.to`. Its grid waits for the travel to end
-/// ([`fit`]). Returns the travel and how long it plays
-/// (ms).
+/// pixel), the last exactly `path.to`. Full-screen programs follow the box;
+/// shell grids wait for it to settle ([`fit`]). Returns the travel and how
+/// long it plays (ms).
 fn travel(
 	doc: &mut Document,
 	root: NodeId,
@@ -3529,12 +3539,12 @@ fn start_slide(app: &mut Tern) {
 /// px) into the one it now has, over `ms` ([`glide_spring`]).
 ///
 /// The Files pane took its room or gave it back. Beside a split's new
-/// pane, each pane gives way, its box traveling; into a closed neighbor's
-/// room, each is laid out at its new size
-/// at once and uncovered from where it stood. Their content rides the
-/// moving edge and the dividers travel with them. A rearrangement under
-/// way lands first, the panes setting off from where it showed them (a
-/// slide turning around); [`end_motion`] lands this one.
+/// pane, each pane gives way, its box traveling. Into a closed neighbor's
+/// room, shell grids take their new size once and are uncovered from where
+/// they stood; full-screen programs follow the traveling box instead.
+/// The dividers travel with them. A rearrangement under way lands first,
+/// the panes setting off from where it showed them (a slide turning
+/// around); [`end_motion`] lands this one.
 pub fn resize_from(app: &mut Tern, was: gfx::Rect, ms: f64) {
 	let now = app.ui.rect(app.stage.root).raw();
 	if was == now {
@@ -4751,9 +4761,18 @@ pub fn fit(app: &mut Tern) {
 			view.surfaces.request_fit();
 			continue;
 		};
-		// Clip the old cells, but keep the reading anchor current as
-		// surface text wraps and the dock folds.
-		let held = traveling(view.id);
+		let Some(pane) = session.pane(view.id) else {
+			view.surfaces.request_fit();
+			continue;
+		};
+		let Some(term) = pane.term.as_ref().or(pane.ended.as_ref()) else {
+			view.surfaces.request_fit();
+			continue;
+		};
+		// A shell can keep its old rows clipped until motion ends. A
+		// full-screen program must hear each visible size so its redraw
+		// lands inside the box, not at the old screen's clipped edge.
+		let held = traveling(view.id) && !term.screen().alt_screen();
 		if held && view.surfaces.is_empty() {
 			view.pace.unsettled = true;
 			continue;
@@ -4764,14 +4783,6 @@ pub fn fit(app: &mut Tern) {
 		{
 			continue;
 		}
-		let Some(pane) = session.pane(view.id) else {
-			view.surfaces.request_fit();
-			continue;
-		};
-		let Some(term) = pane.term.as_ref().or(pane.ended.as_ref()) else {
-			view.surfaces.request_fit();
-			continue;
-		};
 		let sizing = if held || pane.term.is_none() {
 			Sizing::Fixed
 		} else if pane.hibernated {
