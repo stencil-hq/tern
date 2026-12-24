@@ -186,7 +186,13 @@ pub(super) fn reread(app: &mut Tern, doc: u64, stat: &Result<wire::Stat, wire::E
 			.registered::<stencil_editor::FileHandle>(shown.id)
 			.copied()
 		{
-			handle.with_view(ui, |ui, view| view.reset(ui));
+			handle.with_view(ui, |ui, view| {
+				// The PDF reader needs its old page layout when the new bytes
+				// arrive.
+				if view.mode() != Mode::Pdf {
+					view.reset(ui);
+				}
+			});
 		}
 	}
 	app.render();

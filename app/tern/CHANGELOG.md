@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A PDF could jump back to the first page when another program updated it
+
 ## 1.0.4
 
 ### Added
