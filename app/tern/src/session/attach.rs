@@ -4363,7 +4363,7 @@ impl stencil_term::Link for Asleep {
 				self.client.wake(self.pane);
 			}
 		} else {
-			self.client.asleep_paste(self.pane, text, flavors);
+			self.client.paste(self.pane, text, flavors);
 		}
 	}
 

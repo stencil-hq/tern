@@ -2527,7 +2527,7 @@ impl Daemon {
 		// Its user, not its view (TSP events, reports), is the pane's last
 		// typist, whose viewer hosts the program's live audio by default.
 		match &request {
-			Request::Input { pane, bytes } if live::typed(bytes) => self.live_typed(from, *pane),
+			Request::Input { pane, bytes } if wire::typed(bytes) => self.live_typed(from, *pane),
 			Request::Key { pane, .. } | Request::Paste { pane, .. } => self.live_typed(from, *pane),
 			_ => {},
 		}

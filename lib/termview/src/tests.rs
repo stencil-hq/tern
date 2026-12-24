@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+	Arc,
+	atomic::{AtomicBool, Ordering},
+};
 
 use parking_lot::Mutex;
 use stencil_math::Vec2;
@@ -838,6 +841,100 @@ impl stencil_term::Link for Recorder {
 	}
 
 	fn clear(&mut self) {}
+}
+
+/// A [`Recorder`] whose link is lost while the flag is set.
+struct Lossy(Recorder, Arc<AtomicBool>);
+
+impl stencil_term::Link for Lossy {
+	fn write(&mut self, bytes: &[u8]) {
+		self.0.write(bytes);
+	}
+
+	fn holds_input(&self) -> bool {
+		self.1.load(Ordering::Relaxed)
+	}
+
+	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
+
+	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
+
+	fn exit_status(&mut self) -> Option<i32> {
+		None
+	}
+
+	fn clear(&mut self) {}
+}
+
+/// A button pressed while the link is lost stays unknown to the program, also
+/// when a reconnect replaces the terminal before it is let go, and does not
+/// end the press of another button the program saw.
+#[test]
+fn a_press_dropped_with_the_link_is_neither_dragged_nor_released() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let body = doc.body();
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let lost = Arc::new(AtomicBool::new(false));
+	let terminal = || {
+		let mut screen = stencil_term::Screen::new(80, 24);
+		screen.feed(b"\x1b[?1002;1006h");
+		let link = Lossy(Recorder(Arc::clone(&sent)), Arc::clone(&lost));
+		Terminal::remote(screen, link, &stencil_term::Inbox::new())
+	};
+	let term = Rc::new(RefCell::new(terminal()));
+	let handle = GridHandle::mount(&mut doc, body, term.clone());
+	let root = handle.root();
+	doc.set_style(root, "width:800px;height:600px");
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.set_options(doc, Options { keyboard: Keyboard::Linux, ..Options::default() });
+		grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+		grid.draw(doc, &mut term.borrow_mut());
+	});
+	doc.update(0.0);
+	let mut at = |col| {
+		handle
+			.with_grid(&mut doc, |grid, doc| grid.cell_rect(doc, 2, col, 1).unwrap().center())
+			.unwrap()
+	};
+	let (from, to) = (at(3), at(6));
+	let mut mouse = |kind, button, at: Vec2| {
+		let mut ev = Event::new(kind, root);
+		ev.button = button;
+		ev.clicks = 1;
+		ev.x = at.x;
+		ev.y = at.y;
+		match kind {
+			EventKind::PointerDown => pointerdown(&mut doc, root, &mut ev),
+			EventKind::PointerMove => pointermove(&mut doc, root, &mut ev),
+			_ => pointerup(&mut doc, root, &ev),
+		}
+	};
+	let (left, right) = (PointerButton::Primary, PointerButton::Secondary);
+	let said = || String::from_utf8(std::mem::take(&mut *sent.lock())).unwrap();
+
+	for replaced in [false, true] {
+		lost.store(true, Ordering::Relaxed);
+		mouse(EventKind::PointerDown, left, from);
+		lost.store(false, Ordering::Relaxed);
+		if replaced {
+			*term.borrow_mut() = terminal();
+		}
+		mouse(EventKind::PointerMove, left, to);
+		mouse(EventKind::PointerUp, left, to);
+		assert_eq!(said(), "", "replaced: {replaced}");
+	}
+
+	mouse(EventKind::PointerDown, left, from);
+	lost.store(true, Ordering::Relaxed);
+	mouse(EventKind::PointerDown, right, from);
+	mouse(EventKind::PointerUp, right, from);
+	assert_eq!(said(), "\x1b[<0;4;3M", "the left button is still down");
+	mouse(EventKind::PointerUp, left, from);
+	assert_eq!(said(), "\x1b[<0;4;3m");
 }
 
 #[test]

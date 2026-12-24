@@ -51,77 +51,11 @@
 			display: block;
 		}
 
-		/* ---------- a lost link: the pane dims and keeps its rows */
-		#panel .tn-pane {
-			transition: opacity 0.3s var(--ease);
-		}
-		#panel.lk-lost .tn-pane {
-			opacity: 0.42;
-		}
-		/* the stage's own reconnecting chip: the pill below says it */
+		/* ---------- a lost link: the pane keeps its rows, one bar says it
+	   (not the stage's own reconnecting chip too) */
 		.tn-wait-chip.link {
 			display: none;
 		}
-
-		/* the title's line says it, warm while it reconnects, red once offline */
-		.ph-link {
-			display: none;
-			color: var(--warn-ink);
-			white-space: nowrap;
-			.ph-lt {
-				font-variant-numeric: tabular-nums;
-			}
-		}
-		#tn-ph-top.lk-on {
-			/* room for "reconnecting · 59s" under a short title */
-			.ph-head {
-				min-width: 136px;
-			}
-			.ph-head .ph-sub,
-			.ph-head.quiet .ph-sub {
-				max-height: 15px;
-				opacity: 1;
-			}
-			.ph-run,
-			.ph-place {
-				display: none;
-			}
-			.ph-link {
-				display: inline;
-			}
-		}
-		#tn-ph-top.lk-bad .ph-link {
-			color: var(--bad-ink);
-		}
-		/* the hairline at the bar's foot fills while it connects (inside the
-	   bar: the pane under it paints over what hangs below) */
-		.lk-fill {
-			position: absolute;
-			left: 0;
-			bottom: 0;
-			width: 100%;
-			height: 1px;
-			pointer-events: none;
-			background: var(--warn-mark, var(--warn));
-			transform-origin: 0 50%;
-			transform: scaleX(0);
-			opacity: 0;
-		}
-		#tn-ph-top.lk-on .lk-fill {
-			opacity: 1;
-			animation: lkFill 30s linear forwards;
-		}
-		#tn-ph-top.lk-bad .lk-fill {
-			background: var(--bad);
-			transform: none;
-			animation: none;
-		}
-		/* offline, the banner says so: no full-width red line under the bar */
-		#tn-ph-top.lk-bad .lk-fill {
-			display: none;
-		}
-
-		/* the banner under the top bar: the host, the try, Retry */
 		.lk-pill {
 			position: absolute;
 			z-index: 29;
@@ -130,79 +64,13 @@
 			right: 12px;
 			display: flex;
 			align-items: center;
-			gap: 10px;
-			height: 48px;
-			padding: 0 8px 0 14px;
+			gap: 6px;
+			min-height: 56px;
+			padding: 0 6px 0 0;
+			box-sizing: border-box;
 			border-radius: var(--ctl-r-touch);
 			background: var(--pop-fill);
 			/* controls-lint: allow floating connection banner glass */
-			backdrop-filter: var(--pop-filter);
-			box-shadow: var(--pop-shadow);
-			animation: lkDrop 0.5s var(--out);
-			@media (prefers-contrast: more) {
-				background: var(--bg-6);
-				backdrop-filter: none;
-			}
-			&[hidden] {
-				display: none;
-			}
-		}
-		.lk-ring {
-			flex: none;
-			width: 18px;
-			height: 18px;
-			box-sizing: border-box;
-			border-radius: 50%;
-			border: 2px solid var(--warn);
-			border-top-color: transparent;
-			animation: lkSpin 1s linear infinite;
-		}
-		.lk-tx {
-			flex: 1;
-			min-width: 0;
-			display: flex;
-			flex-direction: column;
-		}
-		.lk-say {
-			overflow: hidden;
-			font: 550 15px/19px var(--sans);
-			letter-spacing: -0.003em;
-			color: var(--t1);
-			text-overflow: ellipsis;
-			white-space: nowrap;
-		}
-		.lk-meta {
-			font: 400 13px/16px var(--sans);
-			color: var(--t3);
-			font-variant-numeric: tabular-nums;
-			white-space: nowrap;
-		}
-		.lk-retry {
-			display: inline-flex;
-			align-items: center;
-			gap: 6px;
-			flex: none;
-			height: 32px;
-			padding: 0 12px;
-			border-radius: var(--ctl-r-touch);
-			font: 550 14px/1 var(--sans);
-			color: var(--t1);
-			background-color: var(--fill-2);
-			&:active {
-				background-color: var(--fill-4);
-			}
-		}
-
-		/* the failure banner borrows the top bar and stays */
-		.lk-fail {
-			position: absolute;
-			z-index: 32;
-			top: 6px;
-			left: 8px;
-			right: 8px;
-			padding: 12px 12px 12px 12px;
-			border-radius: 26px;
-			background: var(--pop-fill);
 			backdrop-filter: var(--pop-filter);
 			box-shadow: var(--pop-shadow);
 			transition: transform 0.32s var(--out);
@@ -218,116 +86,123 @@
 				transition: none;
 			}
 		}
-		.lk-fail-row {
+		/* the words, one press: the host's page, the keys that wait */
+		.lk-tx {
+			flex: 1;
+			min-width: 0;
+			min-height: 56px;
 			display: flex;
-			align-items: flex-start;
-			gap: 12px;
+			align-items: center;
+			gap: 10px;
+			padding: 8px 0 8px 14px;
+			box-sizing: border-box;
+			text-align: left;
 		}
-		.lk-fail-ic {
-			position: relative;
+		.lk-ring {
+			flex: none;
+			width: 18px;
+			height: 18px;
+			box-sizing: border-box;
+			border-radius: 50%;
+			border: 2px solid var(--accent);
+			border-top-color: transparent;
+			animation: lkSpin 1s linear infinite;
+		}
+		.lk-bad-ic {
 			flex: none;
 			display: grid;
-			place-items: center;
-			width: 36px;
-			height: 36px;
-			border-radius: 9px;
-			color: var(--t2);
-			background-color: var(--fill-2);
-			box-shadow: inset 0 0 0 1px var(--l2);
+			color: var(--bad-ink);
 			.ico {
 				width: 18px;
 				height: 18px;
 			}
 		}
-		.lk-fail-k {
-			position: absolute;
-			right: -4px;
-			bottom: -4px;
-			display: grid;
-			place-items: center;
-			width: 16px;
-			height: 16px;
-			border-radius: 50%;
-			color: #fff;
-			background: var(--bad-fill);
-			.ico {
-				width: 10px;
-				height: 10px;
-			}
-		}
-		.lk-fail-tx {
+		.lk-lines {
 			flex: 1;
 			min-width: 0;
-		}
-		.lk-fail-hd {
 			display: flex;
-			align-items: baseline;
-			gap: 6px;
-			white-space: nowrap;
+			flex-direction: column;
 		}
-		.lk-fail-t {
+		/* beside a long Retry the state goes under the name */
+		.lk-hd {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: baseline;
+			gap: 0 6px;
+		}
+		.lk-say {
+			min-width: 0;
 			overflow: hidden;
-			font: 550 15px/20px var(--sans);
+			font: 550 15px/19px var(--sans);
+			letter-spacing: -0.003em;
 			color: var(--t1);
 			text-overflow: ellipsis;
-		}
-		.lk-fail-s {
-			font: 400 13px/1 var(--sans);
-			color: var(--t3);
-		}
-		.lk-fail-ago {
-			margin-left: auto;
-			font: 400 12px/1 var(--sans);
-			color: var(--t3);
-			font-variant-numeric: tabular-nums;
-		}
-		.lk-fail-b {
-			margin-top: 2px;
-			font: 400 14px/19px var(--sans);
-			color: var(--t2);
-			user-select: text;
-		}
-		.lk-fail-acts {
-			display: flex;
-			gap: 8px;
-			margin-top: 12px;
-			> * {
-				flex: 1;
-			}
-		}
-
-		/* the keys typed meanwhile, counted over the key row */
-		.lk-keys {
-			position: absolute;
-			z-index: 29;
-			left: 50%;
-			bottom: calc(var(--tn-home) + 12px);
-			transform: translateX(-50%);
-			display: flex;
-			align-items: center;
-			gap: 8px;
-			max-width: calc(100% - 32px);
-			height: 36px;
-			padding: 0 14px;
-			border-radius: 18px;
-			font: 400 13px/1 var(--sans);
-			font-variant-numeric: tabular-nums;
-			color: var(--warn-ink);
 			white-space: nowrap;
-			background-color: var(--warn-tint);
-			box-shadow: inset 0 0 0 1px var(--warn-border);
-			animation: lkUp 0.5s var(--out);
-			&[hidden] {
-				display: none;
-			}
-			.ico {
-				width: 13px;
-				height: 13px;
-			}
 		}
-		.lk-keys-t {
+		.lk-gone,
+		.lk-meta,
+		.lk-why {
+			font: 400 13px/17px var(--sans);
+			color: var(--t2);
+		}
+		.lk-gone {
+			min-width: 0;
 			overflow: hidden;
 			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.lk-meta {
+			overflow: hidden;
+			font-variant-numeric: tabular-nums;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		/* the whole reason is on the host's page */
+		.lk-why {
+			display: -webkit-box;
+			overflow: hidden;
+			overflow-wrap: anywhere;
+			-webkit-box-orient: vertical;
+			-webkit-line-clamp: 2;
+		}
+		.lk-retry {
+			display: inline-flex;
+			align-items: center;
+			gap: 6px;
+			flex: none;
+			height: 44px;
+			padding: 0 14px;
+			border-radius: var(--ctl-r-touch);
+			font: 550 14px/1 var(--sans);
+			white-space: nowrap;
+			color: var(--accent-ink);
+			background-color: var(--accent-tint);
+			&:active {
+				background-color: var(--accent-tint-strong);
+			}
+		}
+		/* a failed host's bar swiped away: the title's line says it instead */
+		.ph-link {
+			display: none;
+			min-width: 0;
+			overflow: hidden;
+			color: var(--bad-ink);
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		#tn-ph-top.lk-off {
+			.ph-head .ph-sub,
+			.ph-head.quiet .ph-sub {
+				max-height: 15px;
+				opacity: 1;
+			}
+			.ph-run,
+			.ph-place {
+				display: none;
+			}
+			.ph-link {
+				display: block;
+			}
 		}
 
 		/* ---------- an agent finishing in sight: the tab icon draws a check, the
@@ -1059,25 +934,11 @@
 		transform: rotate(360deg);
 	}
 }
-@keyframes lkFill {
-	from {
-		transform: scaleX(0);
-	}
-	to {
-		transform: scaleX(1);
-	}
-}
 @keyframes lkDrop {
 	from {
 		background-color: transparent;
 		backdrop-filter: none;
 		transform: translateY(-12px);
-	}
-}
-@keyframes lkUp {
-	from {
-		opacity: 0;
-		transform: translate(-50%, 8px);
 	}
 }
 @keyframes lkFade {
@@ -1117,13 +978,7 @@
 		.lk-busy {
 			animation: none;
 		}
-		#tn-ph-top.lk-on .lk-fill {
-			transform: none;
-			animation: none;
-		}
-		.lk-pill,
-		.lk-fail,
-		.lk-keys {
+		.lk-pill {
 			animation: lkFade 0.15s var(--ease);
 		}
 		.at-glint {

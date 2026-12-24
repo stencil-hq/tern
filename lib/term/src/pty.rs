@@ -712,6 +712,9 @@ pub struct Terminal {
 	last_mouse_cell: Option<(u16, u16)>,
 	/// The button currently held, filled into a motion that carries none.
 	held_button:     Option<MouseButton>,
+	/// The buttons pressed while the link was lost and not released since (a
+	/// bit each): the program never saw them go down.
+	unseen_buttons:  u16,
 	/// The last focus state reported by the embedder; focus events are only
 	/// sent on a real transition.
 	focus:           Option<bool>,
@@ -922,6 +925,7 @@ impl Terminal {
 			status: None,
 			last_mouse_cell: None,
 			held_button: None,
+			unseen_buttons: 0,
 			focus: None,
 			held_update: None,
 			predicted_at: None,
@@ -973,6 +977,7 @@ impl Terminal {
 			status,
 			last_mouse_cell: None,
 			held_button: None,
+			unseen_buttons: 0,
 			focus: None,
 			held_update: None,
 			predicted_at: None,
@@ -1002,6 +1007,7 @@ impl Terminal {
 			status:              None,
 			last_mouse_cell:     None,
 			held_button:         None,
+			unseen_buttons:      0,
 			focus:               None,
 			held_update:         None,
 			predicted_at:        None,
@@ -1491,12 +1497,37 @@ impl Terminal {
 	/// the event kind is not requested, the pointer is still in the same cell
 	/// during motion, or the encoding cannot express the coordinate — so the
 	/// embedder may use it for its own selection.
+	///
+	/// While the link is lost ([`Self::input_held`]) a report is consumed but
+	/// goes nowhere: it would act on whatever the program shows by the time the
+	/// link is back. So do the drag and the release of a button pressed
+	/// meanwhile, even once the link is back; the release of one pressed before
+	/// is still written.
 	pub fn mouse(&mut self, event: &MouseEvent) -> bool {
 		let tracking = self.screen().mouse_tracking();
 		let encoding = self.screen().mouse_encoding();
 		let changed = self.last_mouse_cell != Some((event.col, event.row));
 		self.last_mouse_cell = Some((event.col, event.row));
-		self.update_held_button(event);
+		let lost = self.input_held();
+		let button = event.button.map_or(0, |button| 1_u16 << button as u8);
+		let unseen = self.unseen_buttons & button != 0;
+		let dropped = match event.action {
+			crate::MouseAction::Press => lost,
+			crate::MouseAction::Release => unseen,
+			crate::MouseAction::Motion => lost || unseen,
+		};
+		match event.action {
+			// The program still holds a button whose release never came: the
+			// release of this press is that one's.
+			crate::MouseAction::Press if lost && self.held_button != event.button => {
+				self.unseen_buttons |= button;
+			},
+			crate::MouseAction::Press | crate::MouseAction::Release => self.unseen_buttons &= !button,
+			crate::MouseAction::Motion => {},
+		}
+		if !dropped {
+			self.update_held_button(event);
+		}
 		if tracking == crate::mouse::MouseTracking::Off {
 			return false;
 		}
@@ -1512,7 +1543,9 @@ impl Terminal {
 		}
 		match crate::mouse::encode_mouse(&event, tracking, encoding) {
 			Some(bytes) => {
-				self.write(&bytes);
+				if !dropped {
+					self.write(&bytes);
+				}
 				true
 			},
 			None => false,

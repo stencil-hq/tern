@@ -1,7 +1,6 @@
-# A lost connection on the phone: the pane dims and keeps its rows, the title's line says
-# "reconnecting · 4s" over a filling warn hairline, and a pill under the top bar names the host and
-# the try with Retry. Keys typed meanwhile are held and counted over the key row. Past 30 s a failure
-# banner borrows the top bar and stays (Details · Retry), the title's line red: "devbox · offline".
+# A lost connection on the phone: the pane keeps its rows as they were, and one bar under the top
+# bar names the host with the try, or how many typed keys wait for it, and Retry. Past 30 s the same
+# bar turns red and gives the reason.
 size 390 844 3
 phone
 home-indicator 34

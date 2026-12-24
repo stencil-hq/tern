@@ -20,8 +20,8 @@ use std::{
 use stencil_term::{MouseAction, MouseButton, Notification, Screen, status::Update};
 
 use super::{
-	ClientKind, Daemon, Pane, Reply, Request, framed, live,
-	wire::{ClientSummary, PaneSummary, Summary},
+	ClientKind, Daemon, Pane, Reply, Request, framed,
+	wire::{self, ClientSummary, PaneSummary, Summary},
 };
 use crate::{
 	agent_snapshot,
@@ -77,7 +77,7 @@ fn acts(bytes: &[u8]) -> bool {
 	if let Some([code, ..]) = bytes.strip_prefix(b"\x1b[M") {
 		return clicked(u32::from(code.wrapping_sub(32)));
 	}
-	live::typed(bytes)
+	wire::typed(bytes)
 		|| bytes
 			.windows(EV.len())
 			.enumerate()

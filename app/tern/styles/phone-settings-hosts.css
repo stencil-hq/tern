@@ -1,6 +1,6 @@
 /* Computers and hosts on the phone (html.tn-phone; view/prefs/host.rs, view/hosts.rs sheets):
    host rows (.tn-hr), the host page (.tn-hp-*), the thumb-zone bar (.tn-hl-bar), the Add host
-   sheet (.ps-sheet.tn-hs: field, suggestions, fingerprint blocks, setup, foot pills) and the
+   sheet (.ps-sheet.tn-hs: field, suggestions, fingerprint blocks, foot pills) and the
    confirm sheets (.ps-sheet.tn-hc). */
 
 @layer defaults;
@@ -456,14 +456,25 @@
 					display: none;
 				}
 			}
-			.tn-hd-stp {
-				min-height: var(--tp-row, 44px);
-				.lb {
-					font-size: var(--tp-text, 15px);
+			.tn-hd-head {
+				margin: 4px 0 12px;
+			}
+			.tn-hd-ic {
+				width: 36px;
+				height: 36px;
+				border-radius: 11px;
+				/* a key to compare is the step to take, not yet a fault */
+				&.warn {
+					color: var(--accent-ink);
+					background: var(--accent-tint);
 				}
-				.nt {
-					font: var(--tp-meta, 13px) / 18px var(--sans);
-				}
+			}
+			.tn-hd-t {
+				font: 600 18px/23px var(--sans);
+			}
+			.tn-hd-s {
+				font: var(--tp-meta, 13px) / 19px var(--sans);
+				color: var(--t2);
 			}
 			.tn-hs-foot {
 				flex: 1;

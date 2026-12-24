@@ -462,6 +462,7 @@ fn sleeping_return(app: &mut Tern, press: &KeyPress) -> Option<bool> {
 		decor:  draft.decor,
 		submit: true,
 	});
+	super::link::drafted(app, id);
 	app.session.wake_pane(id);
 	publish(app);
 	super::keys::publish(app);
@@ -885,6 +886,9 @@ fn edit(app: &mut Tern, op: EditOp<'_>) -> Option<bool> {
 		system.set_clipboard(view.clipboard(copied, term.screen().surfaces()));
 	}
 	keep_draft(app, id, wake);
+	if changes_text(op) {
+		super::link::drafted(app, id);
+	}
 	publish(app);
 	// The edit changed what the composer takes (typing goes over a new
 	// selection) without touching the DOM yet, so `keys::refresh` would

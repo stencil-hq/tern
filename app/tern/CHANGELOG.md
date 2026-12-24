@@ -27,6 +27,10 @@ versions (`src/changelog.rs`).
 - Fast terminal output uses a fifth to a third less CPU, and output full of links almost 90% less
 - Text, emoji and blurred panels use less video memory, and long formatted text wraps to a new width faster
 
+#### iOS & Android
+
+- A lost connection leaves the pane readable under one bar with Retry, which also says how many typed keys wait for the host
+
 ### Fixed
 
 - Links in scrollback could open another address after the window was resized while new links kept coming
@@ -53,6 +57,7 @@ versions (`src/changelog.rs`).
 - In Files, AltGr+N opened New File instead of typing its character
 - Additional windows could show you as signed out of Stencil and refuse to start sign-in
 - Parts of the file explorer, disassembler, widgets, SQLite dialogs, project search and settings were in English in Simplified Chinese
+- While a host reconnected, pasted text could arrive before what was typed ahead of it, and swipes and clicks in a full-screen program reached it later
 
 #### omp & agent chats
 
@@ -119,6 +124,9 @@ versions (`src/changelog.rs`).
 - The file toolbar blocked taps on a video's playback controls on phones; Info is now in the top right corner
 - Videos could go silent after seeking or restarting playback on some Android phones
 - Push notifications and Live Activity updates could stop until Tern restarted after a rate limit
+- Checking a new host's key showed the heading and its explanation as one block of plain text
+- The + button was cut off on narrow phones while a host reconnected
+- A failed host's notice you swiped away came back after a look at another host
 
 ## 1.0.3
 

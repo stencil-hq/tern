@@ -2007,21 +2007,6 @@ impl Client {
 			.send(&Request::Input { pane, bytes: Bytes::copy_from_slice(bytes) });
 	}
 
-	/// Sends a paste to a sleeping pane (waking it on the daemon), or holds
-	/// its text bytes while input is held across a disconnect.
-	pub fn asleep_paste(&self, pane: u64, text: &str, flavors: Vec<(String, Vec<u8>)>) {
-		{
-			let mut session = self.shared.session.lock();
-			if session.held.on {
-				if !text.is_empty() {
-					session.held.keep(pane, text.as_bytes());
-				}
-				return;
-			}
-		}
-		self.shared.paste(pane, text, flavors);
-	}
-
 	/// Whether pane input is currently held across a disconnect.
 	pub fn holds_input(&self) -> bool {
 		self.shared.session.lock().held.on
@@ -2126,7 +2111,7 @@ impl Client {
 	}
 
 	/// Pastes `text` and its clipboard flavors into `pane`, as a live terminal
-	/// does.
+	/// does; a sleeping pane wakes on the daemon.
 	pub fn paste(&self, pane: u64, text: &str, flavors: Vec<(String, Vec<u8>)>) {
 		self.shared.paste(pane, text, flavors);
 	}
@@ -3135,14 +3120,19 @@ impl Client {
 			}
 			std::mem::take(&mut session.held.panes)
 		};
-		for (pane, bytes, _) in out {
-			self
-				.shared
-				.send(&Request::Input { pane, bytes: Bytes::from(bytes) });
+		for (pane, kept, _) in out {
+			for input in kept {
+				match input {
+					shared::HeldInput::Bytes(bytes) => self
+						.shared
+						.send(&Request::Input { pane, bytes: Bytes::from(bytes) }),
+					shared::HeldInput::Paste(text, flavors) => self.shared.paste(pane, &text, flavors),
+				}
+			}
 		}
 	}
 
-	/// How many keys (writes) are held for pane `pane`'s program.
+	/// How many keys and pastes are held for pane `pane`'s program.
 	pub fn held_keys(&self, pane: u64) -> u32 {
 		self
 			.shared

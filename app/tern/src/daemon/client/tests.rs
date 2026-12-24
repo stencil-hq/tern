@@ -1131,6 +1131,63 @@ fn terminal_plugin_failure_retires_only_the_preceding_screen_in_another_viewer()
 	assert_eq!(surviving.screen().cols(), 30);
 }
 
+/// What is typed and pasted while the link is lost goes once, in the order it
+/// was made, to the panes it was meant for; a second loss starts afresh.
+#[test]
+fn input_held_while_the_link_is_lost_goes_once_and_in_order() {
+	let (client, sent) = recording(wire::VERSION, None);
+	let mut live = PaneLink { pane: 1, shared: Arc::clone(&client.shared) };
+	let key = |pane, bytes: &'static [u8]| Request::Input { pane, bytes: Bytes::from_static(bytes) };
+	let pasted = |pane, text: &str| Request::Paste { pane, text: text.into(), flavors: Vec::new() };
+	client.hold_input(true);
+	live.write(b"g");
+	// The view's own reports and events keep their place, but are no keys.
+	live.write(b"\x1b[I");
+	live.write(b"\x1b[<0;1;1m");
+	live.write(b"\x1b_tsp;e;{}\x1b\\");
+	live.write(b"\x1b_cmp;none;1;{}\x1b\\");
+	live.write(b"\x1b_tern-canvas;{}\x1b\\");
+	// Alt+_ is one, though a surface event starts with its two bytes.
+	live.write(b"\x1b_");
+	live.write(b"it ");
+	live.paste("st\n", Vec::new());
+	live.write(b"!");
+	client.asleep_input(2, b"x");
+	client.paste(2, "y", Vec::new());
+	// Another attempt, then the same loss told again.
+	client.hold_input(true);
+	assert_eq!(drain(&sent), []);
+	assert_eq!((client.held_keys(1), client.held_keys(2)), (5, 2));
+
+	client.hold_input(false);
+	assert_eq!(drain(&sent), [
+		key(
+			1,
+			b"g\x1b[I\x1b[<0;1;1m\x1b_tsp;e;{}\x1b\\\x1b_cmp;none;1;{}\x1b\\\
+			\x1b_tern-canvas;{}\x1b\\\x1b_it ",
+		),
+		pasted(1, "st\n"),
+		key(1, b"!"),
+		key(2, b"x"),
+		pasted(2, "y"),
+	]);
+	client.hold_input(false);
+	assert_eq!(drain(&sent), []);
+
+	// Dropped: that pane's keys and pastes, and no other's.
+	client.hold_input(true);
+	live.write(b"a");
+	live.paste("dropped", Vec::new());
+	client.asleep_input(2, b"x");
+	client.paste(2, "y", Vec::new());
+	client.drop_held(1);
+	assert_eq!((client.held_keys(1), client.held_keys(2)), (0, 2));
+	client.hold_input(false);
+	assert_eq!(drain(&sent), [key(2, b"x"), pasted(2, "y")]);
+	live.write(b"b");
+	assert_eq!(drain(&sent), [key(1, b"b")]);
+}
+
 #[test]
 fn sleeping_paste_preserves_non_text_clipboard_data() {
 	let (client, sent) = recording(wire::HIBERNATE_LEVEL, None);

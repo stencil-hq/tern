@@ -70,9 +70,9 @@ pub fn coast(ui: &mut Document, grid: &mut Grid, term: &mut Terminal) {
 	let decay = rate.powf(dt);
 	let travel = c.speed * (1.0 - decay) / -rate.ln();
 	c.speed *= decay;
-	scroll_by(ui, grid, term, &c.lift, travel, true);
+	let taken = scroll_by(ui, grid, term, &c.lift, travel, true);
 	// At an end, the band takes the rest of the flick and springs back.
-	if c.speed.abs() >= stop && grid.scrolling.band.over == 0.0 {
+	if taken && c.speed.abs() >= stop && grid.scrolling.band.over == 0.0 {
 		grid.fingers.coast = Some(c);
 	}
 }
@@ -115,7 +115,8 @@ pub fn in_dock_scroller(ui: &Document, target: NodeId) -> bool {
 
 /// Scrolls by `dy` px of wheel travel (positive: toward the live screen) at
 /// `ev`'s pointer, as [`wheel`] does; `precise` travel (a trackpad, a
-/// finger) rubber-bands past the ends.
+/// finger) rubber-bands past the ends. False when the travel was a program's
+/// whose link is lost: a flick ends there instead of reaching it once back.
 pub fn scroll_by(
 	ui: &mut Document,
 	grid: &mut Grid,
@@ -123,20 +124,22 @@ pub fn scroll_by(
 	ev: &Event,
 	dy: f32,
 	precise: bool,
-) {
-	if wheel_scrollback(ui, grid, term, ev, dy, precise) {
-		return;
+) -> bool {
+	if wheel_scrollback(ui, grid, term, ev, dy, precise) || term.screen().local_navigation() {
+		return true;
 	}
-	if term.screen().local_navigation() {
-		return;
+	// A lost link would keep the travel among the typed keys and play it back
+	// long after the finger left.
+	if term.input_held() {
+		return false;
 	}
 	let Some(m) = grid.sizing.metrics else {
-		return;
+		return true;
 	};
 	grid.scrolling.wheel += dy / m.h;
 	let whole = grid.scrolling.wheel.trunc();
 	if whole == 0.0 {
-		return;
+		return true;
 	}
 	grid.scrolling.wheel -= whole;
 	#[expect(clippy::cast_possible_truncation, reason = "a wheel event's line count")]
@@ -161,7 +164,7 @@ pub fn scroll_by(
 				});
 			}
 		}
-		return;
+		return true;
 	}
 	// The alternate screen: full-screen programs scroll by arrow keys.
 	let code = if lines > 0 {
@@ -173,6 +176,7 @@ pub fn scroll_by(
 		send_key(term, code, Mods::EMPTY, None);
 	}
 	grid.draw(ui, term);
+	true
 }
 
 /// The scrollback's share of [`scroll_by`]: pixel scrolling with eased wheel

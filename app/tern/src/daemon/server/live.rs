@@ -79,17 +79,6 @@ struct Call {
 	asked: Vec<LiveOp>,
 }
 
-/// Whether `bytes` a client sent a pane ([`Request::Input`]) are its
-/// user's typing, not what its view says on its own: TSP events and acks,
-/// focus reports and mouse reports.
-pub(super) fn typed(bytes: &[u8]) -> bool {
-	!(bytes.starts_with(b"\x1b_")
-		|| bytes.starts_with(b"\x1b[<")
-		|| bytes.starts_with(b"\x1b[M")
-		|| bytes == b"\x1b[I"
-		|| bytes == b"\x1b[O")
-}
-
 /// Whether `client` hosts live audio: a desktop Tern on another machine
 /// that said so ([`Request::LiveAudio`]).
 fn hosts_audio(client: &Client) -> bool {

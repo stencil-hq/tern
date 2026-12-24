@@ -579,8 +579,19 @@ impl Shared {
 		self.transport.send_pull(request, generation);
 	}
 
-	/// Forwards the text and all clipboard representations to the daemon.
+	/// Forwards the text and all clipboard representations to the daemon, or
+	/// holds them behind what was typed before while the link is lost.
 	pub(super) fn paste(&self, pane: u64, text: &str, flavors: Vec<(String, Vec<u8>)>) {
+		{
+			let mut session = self.session.lock();
+			if session.held.on {
+				session
+					.held
+					.pane(pane, 1)
+					.push(HeldInput::Paste(text.to_owned(), flavors));
+				return;
+			}
+		}
 		let flavors = flavors
 			.into_iter()
 			.map(|(mime, data)| (mime, Bytes::from(data)))
@@ -1663,21 +1674,44 @@ impl Shared {
 pub(super) struct Held {
 	/// Holding.
 	pub(super) on:    bool,
-	/// Each pane typed into meanwhile, in the order it first was: the bytes
-	/// and how many writes (keys, pastes) made them.
-	pub(super) panes: Vec<(u64, Vec<u8>, u32)>,
+	/// Each pane written to meanwhile, in the order it first was: what waits
+	/// for it and how many keys and pastes of its user are among that.
+	pub(super) panes: Vec<(u64, Vec<HeldInput>, u32)>,
+}
+
+/// Input in the order it was made: a paste stays one, as its daemon brackets
+/// it for the program and keeps its clipboard flavors.
+#[derive(Debug)]
+pub(super) enum HeldInput {
+	Bytes(Vec<u8>),
+	Paste(String, Vec<(String, Vec<u8>)>),
 }
 
 impl Held {
-	/// Keeps `bytes` written to pane `pane`.
+	/// Keeps `bytes` written to pane `pane`; what its view says on its own (a
+	/// focus report, say) keeps its place but is no key.
 	pub(super) fn keep(&mut self, pane: u64, bytes: &[u8]) {
-		match self.panes.iter_mut().find(|(p, ..)| *p == pane) {
-			Some((_, kept, keys)) => {
-				kept.extend_from_slice(bytes);
-				*keys += 1;
-			},
-			None => self.panes.push((pane, bytes.to_vec(), 1)),
+		let kept = self.pane(pane, u32::from(wire::typed(bytes)));
+		if let Some(HeldInput::Bytes(last)) = kept.last_mut() {
+			last.extend_from_slice(bytes);
+		} else {
+			kept.push(HeldInput::Bytes(bytes.to_vec()));
 		}
+	}
+
+	/// What waits for `pane`, `typed` more keys and pastes counted.
+	fn pane(&mut self, pane: u64, typed: u32) -> &mut Vec<HeldInput> {
+		let at = self
+			.panes
+			.iter()
+			.position(|(p, ..)| *p == pane)
+			.unwrap_or_else(|| {
+				self.panes.push((pane, Vec::new(), 0));
+				self.panes.len() - 1
+			});
+		let (_, kept, keys) = &mut self.panes[at];
+		*keys += typed;
+		kept
 	}
 }
 

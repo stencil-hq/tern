@@ -399,7 +399,12 @@ fn grid_press(
 			y:      px.1,
 		};
 		if term.mouse(&event) {
-			grid.mouse.held = Some(button);
+			// A press made while the link is lost never reaches the program: a
+			// button it saw pressed before stays the held one, and a terminal
+			// that replaces this one hears nothing of the dropped press.
+			if !term.input_held() {
+				grid.mouse.held = Some(button);
+			}
 			return Pressed::Done;
 		}
 	}
@@ -754,7 +759,8 @@ pub fn pointerup(doc: &mut Document, root: NodeId, ev: &Event) {
 				None => {},
 			}
 		}
-		if let (Some(button), Some(term)) = (grid.mouse.held.take(), term)
+		let released = mouse_button(ev.button);
+		if let (Some(button), Some(term)) = (grid.mouse.held.take_if(|held| *held == released), term)
 			&& let Some((at, px)) = grid.cell_at(ui, term, ev.x, ev.y)
 		{
 			let _ = term.mouse(&MouseEvent {

@@ -4,6 +4,8 @@
 
 mod checkout;
 #[cfg(unix)]
+mod host_link_phone;
+#[cfg(unix)]
 mod json_script;
 
 mod agents;

@@ -326,6 +326,11 @@ pub(in crate::view) struct Asleep {
 }
 
 pub(in crate::view) fn asleep() -> Asleep {
+	asleep_on(Session::attach)
+}
+
+/// [`asleep`], its daemon attached by `attach`.
+pub(in crate::view) fn asleep_on(attach: impl FnOnce(&mut Session, Client, Welcome)) -> Asleep {
 	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 	app.session.set_wake(stencil_thread::Wake::Noop);
@@ -341,13 +346,21 @@ pub(in crate::view) fn asleep() -> Asleep {
 		window:   Some(String::new()),
 	};
 	let client = Client::replaying(wire::VERSION);
-	app.session.attach(client.clone(), welcome);
-	while app.session.tabs.len() < 2 {
+	attach(&mut app.session, client.clone(), welcome);
+	// The tabs of a remote daemon come after this machine's.
+	let shown = app.session.tab().map(|t| t.id);
+	let first = app
+		.session
+		.tabs
+		.iter()
+		.position(|t| Some(t.id) == shown)
+		.unwrap_or(0);
+	while app.session.tabs.len() < first + 2 {
 		app.session.new_tab();
 	}
-	app.session.select_tab(1);
+	app.session.select_tab(first + 1);
 	let other = app.session.focus_id().expect("the second tab's pane");
-	app.session.select_tab(0);
+	app.session.select_tab(first);
 	let pane = app.session.focus_id().expect("the first tab's pane");
 
 	let lenses = std::sync::Arc::new(tern_lens::Registry::default());

@@ -904,6 +904,80 @@ fn mouse_reports_reach_the_program() {
 	);
 }
 
+/// A press made while the link is lost never reaches the program, nor do its
+/// drag and release once the link is back; the release of a button it saw
+/// pressed before does.
+#[test]
+fn mouse_reports_made_while_the_link_is_lost_go_nowhere() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	};
+
+	/// A link that is lost while its flag is set.
+	struct Lossy(flume::Sender<Vec<u8>>, Arc<AtomicBool>);
+	impl Link for Lossy {
+		fn write(&mut self, bytes: &[u8]) {
+			self.0.send(bytes.to_vec()).unwrap();
+		}
+
+		fn holds_input(&self) -> bool {
+			self.1.load(Ordering::Relaxed)
+		}
+
+		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
+
+		fn exit_status(&mut self) -> Option<i32> {
+			None
+		}
+
+		fn clear(&mut self) {}
+	}
+
+	let mut screen = Screen::with_config(20, 4, Config::default());
+	screen.feed(b"\x1b[?1002;1006h");
+	let (tx, rx) = flume::unbounded();
+	let lost = Arc::new(AtomicBool::new(false));
+	let mut term = Terminal::remote(screen, Lossy(tx, Arc::clone(&lost)), &Inbox::new());
+	let release = MouseEvent { action: MouseAction::Release, ..press(3, 2) };
+	let sent = || rx.drain().flatten().collect::<Vec<u8>>();
+
+	lost.store(true, Ordering::Relaxed);
+	assert!(term.mouse(&press(3, 2)), "no selection starts instead");
+	assert!(term.mouse(&release));
+	assert_eq!(sent(), b"", "the click goes nowhere");
+
+	lost.store(false, Ordering::Relaxed);
+	assert!(term.mouse(&press(3, 2)));
+	assert_eq!(sent(), b"\x1b[<0;4;3M");
+	lost.store(true, Ordering::Relaxed);
+	assert!(term.mouse(&release));
+	assert_eq!(sent(), b"\x1b[<0;4;3m", "no button stays down in the program");
+
+	// The link comes back while the button is down.
+	assert!(term.mouse(&press(3, 2)));
+	lost.store(false, Ordering::Relaxed);
+	let drag = MouseEvent { action: MouseAction::Motion, ..press(5, 2) };
+	assert!(term.mouse(&drag));
+	assert!(term.mouse(&release));
+	assert_eq!(sent(), b"", "the rest of a dropped press goes nowhere");
+	assert!(term.mouse(&press(3, 2)));
+	assert!(term.mouse(&release));
+	assert_eq!(sent(), b"\x1b[<0;4;3M\x1b[<0;4;3m", "the next click is whole");
+
+	// Another button pressed and released while the program holds one.
+	let right = Some(crate::MouseButton::Right);
+	assert!(term.mouse(&press(3, 2)));
+	lost.store(true, Ordering::Relaxed);
+	assert!(term.mouse(&MouseEvent { button: right, ..press(3, 2) }));
+	assert!(term.mouse(&MouseEvent { button: right, ..release }));
+	assert_eq!(sent(), b"\x1b[<0;4;3M", "the program never saw the other button");
+	assert!(term.mouse(&release));
+	assert_eq!(sent(), b"\x1b[<0;4;3m");
+}
+
 #[test]
 fn mouse_is_not_consumed_when_the_program_does_not_track() {
 	let mut term = echo_back("", 80);

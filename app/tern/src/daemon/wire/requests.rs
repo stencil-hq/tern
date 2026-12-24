@@ -24,6 +24,21 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+/// Whether `bytes` a client writes to a pane ([`Request::Input`]) are its
+/// user's typing, not what its view says on its own: TSP events and acks,
+/// answers to the shell's completion requests, canvas updates, focus reports
+/// and mouse reports.
+pub(in crate::daemon) fn typed(bytes: &[u8]) -> bool {
+	// `ESC _` and none of these names is Alt+_.
+	!(bytes.starts_with(b"\x1b_tsp;")
+		|| bytes.starts_with(b"\x1b_cmp;")
+		|| bytes.starts_with(b"\x1b_tern-canvas;")
+		|| bytes.starts_with(b"\x1b[<")
+		|| bytes.starts_with(b"\x1b[M")
+		|| bytes == b"\x1b[I"
+		|| bytes == b"\x1b[O")
+}
+
 /// What a window asks the daemon (not `Eq`: [`Request::Screen`] input
 /// carries coordinates as floats).
 #[derive(Clone, Debug, PartialEq)]

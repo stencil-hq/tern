@@ -217,9 +217,13 @@ fn audio_endpoints_list_remote_hosts_showing_the_pane_with_the_last_typist_activ
 	}));
 	let said = events(&told(&typed), "audio-endpoints");
 	assert_eq!(said.iter().map(endpoints).collect::<Vec<_>>(), [(vec![can.clone()], None)]);
-	// What a view sends on its own (a TSP event, a focus report) is
-	// nobody's typing.
-	for bytes in [&b"\x1b_tsp;e;{\"ev\":\"ack\",\"sf\":\"s\",\"s\":1}\x1b\\"[..], b"\x1b[I"] {
+	// What a view sends on its own (a TSP event, a dismissed completion, a
+	// focus report) is nobody's typing.
+	for bytes in [
+		&b"\x1b_tsp;e;{\"ev\":\"ack\",\"sf\":\"s\",\"s\":1}\x1b\\"[..],
+		b"\x1b_cmp;none;1;{\"q\":\"\"}\x1b\\",
+		b"\x1b[I",
+	] {
 		daemon
 			.note(Note::Request(2, Request::Input { pane: 7, bytes: Bytes::copy_from_slice(bytes) }));
 	}
@@ -234,6 +238,18 @@ fn audio_endpoints_list_remote_hosts_showing_the_pane_with_the_last_typist_activ
 		vec![can.clone()],
 		Some(String::from("2"))
 	)]);
+	// So is Alt+_, though a TSP event starts with its two bytes.
+	for (client, bytes, active) in [(1, &b"x"[..], None), (2, &b"\x1b_"[..], Some("2"))] {
+		daemon.note(Note::Request(client, Request::Input {
+			pane:  7,
+			bytes: Bytes::copy_from_slice(bytes),
+		}));
+		let said = events(&told(&typed), "audio-endpoints");
+		assert_eq!(said.iter().map(endpoints).collect::<Vec<_>>(), [(
+			vec![can.clone()],
+			active.map(String::from)
+		)]);
+	}
 	// Another comes to show the pane, then the active one leaves.
 	daemon.note(Note::Request(5, Request::Shown { panes: vec![7] }));
 	daemon.note(Note::Gone(2));

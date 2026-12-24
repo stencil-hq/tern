@@ -564,48 +564,9 @@
 	}
 }
 
-/* ---------- Add remote host */
-@scope (.tn-host-layer) {
-	:scope {
-		position: fixed;
-		z-index: 97;
-		padding-top: 14vh;
-	}
-	.tn-host-dialog {
-		max-width: 460px;
-		zoom: var(--tn-zoom, 1);
-		> .mdl-head,
-		> .mdl-foot {
-			display: none;
-		}
-		> .mdl-body {
-			padding: 0;
-		}
-	}
-	.tn-hd {
-		min-width: 0;
-		/* focus starts in the Host field: a hairline of accent, no glow
-	   (prefs.css `.pf-search`) */
-		.fld {
-			transition: box-shadow 0.15s var(--ease);
-			&:focus-within {
-				box-shadow: inset 0 0 0 1px var(--accent-ring);
-				transition: box-shadow 0s;
-			}
-			&.bad:focus-within {
-				box-shadow: inset 0 0 0 1px var(--bad-ring);
-			}
-		}
-	}
-	.tn-hd-step {
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		padding: 16px 16px 12px;
-		&[hidden] {
-			display: none;
-		}
-	}
+/* ---------- the head of a step of adding a host: what the dialog and the phone's sheet
+   (phone-settings-hosts.css) both show */
+@scope (.tn-host-layer, .ps-sheet.tn-hs) {
 	.tn-hd-head {
 		display: flex;
 		gap: 12px;
@@ -649,6 +610,50 @@
 			padding: 1px 4px;
 			border-radius: 4px;
 			background: var(--fill-2);
+		}
+	}
+}
+
+/* ---------- Add remote host */
+@scope (.tn-host-layer) {
+	:scope {
+		position: fixed;
+		z-index: 97;
+		padding-top: 14vh;
+	}
+	.tn-host-dialog {
+		max-width: 460px;
+		zoom: var(--tn-zoom, 1);
+		> .mdl-head,
+		> .mdl-foot {
+			display: none;
+		}
+		> .mdl-body {
+			padding: 0;
+		}
+	}
+	.tn-hd {
+		min-width: 0;
+		/* focus starts in the Host field: a hairline of accent, no glow
+	   (prefs.css `.pf-search`) */
+		.fld {
+			transition: box-shadow 0.15s var(--ease);
+			&:focus-within {
+				box-shadow: inset 0 0 0 1px var(--accent-ring);
+				transition: box-shadow 0s;
+			}
+			&.bad:focus-within {
+				box-shadow: inset 0 0 0 1px var(--bad-ring);
+			}
+		}
+	}
+	.tn-hd-step {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		padding: 16px 16px 12px;
+		&[hidden] {
+			display: none;
 		}
 	}
 	.tn-hd-l {
