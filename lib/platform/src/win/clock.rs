@@ -1,8 +1,8 @@
 //! The host clock (`QueryPerformanceCounter`) and the [`Pacer`], the frame
-//! clock: a thread that waits for each composition (`DwmFlush`) while frames
-//! are wanted and posts one tick per display refresh to the window, like a
-//! paused-when-idle `CADisplayLink` (a window timer ticks instead when the OS
-//! refuses the thread).
+//! clock: a thread that waits for each display refresh ([`wait_refresh`])
+//! while frames are wanted and posts one tick per refresh to the window, like
+//! a paused-when-idle `CADisplayLink` (a window timer ticks instead when the
+//! OS refuses the thread).
 
 use std::{
 	mem, ptr,
@@ -15,14 +15,20 @@ use std::{
 };
 
 use stencil_thread::{Builder, Qos};
-use windows_sys::Win32::{
-	Foundation::HWND,
-	Graphics::{
-		Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
-		Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW},
+use windows_sys::{
+	Win32::{
+		Foundation::{HANDLE, HWND, WAIT_OBJECT_0},
+		Graphics::{
+			Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
+			Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW},
+		},
+		System::{
+			LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+			Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+		},
+		UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer},
 	},
-	System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
-	UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer},
+	core::{s, w},
 };
 
 /// The timer procedure of a [`Pacer`] the OS refused its thread: posts the
@@ -76,6 +82,59 @@ pub(super) fn refresh_period() -> f64 {
 	} else {
 		FALLBACK_PERIOD
 	}
+}
+
+/// `DCompositionWaitForCompositorClock`: waits for the next refresh, one of
+/// `count` `handles` or `timeout` (ms). Answers `WAIT_OBJECT_0 + count` for a
+/// refresh, and fails at once while the display is off.
+type WaitForCompositorClock =
+	unsafe extern "system" fn(count: u32, handles: *const HANDLE, timeout: u32) -> u32;
+
+/// The compositor clock's wait, looked up at run time: Windows 10 has none,
+/// and an import of it would keep the app from starting there.
+static COMPOSITOR_CLOCK: LazyLock<Option<WaitForCompositorClock>> = LazyLock::new(|| {
+	// SAFETY: loads a system library, from the system directory only.
+	let module =
+		unsafe { LoadLibraryExW(w!("dcomp.dll"), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+	if module.is_null() {
+		return None;
+	}
+	// SAFETY: a plain export lookup in a loaded module.
+	let found = unsafe { GetProcAddress(module, s!("DCompositionWaitForCompositorClock")) }?;
+	// SAFETY: the export has the documented signature; the module stays loaded
+	// for the process.
+	Some(unsafe {
+		mem::transmute::<unsafe extern "system" fn() -> isize, WaitForCompositorClock>(found)
+	})
+});
+
+/// Longest wait for one refresh (ms), so a clock that stands still never
+/// holds a stopped thread.
+const REFRESH_TIMEOUT: u32 = 100;
+
+/// Blocks until the next display refresh and returns its host time.
+///
+/// Waits on the compositor clock where there is one (Windows 11), else for
+/// the next composition (`DwmFlush`). Compositions alone are no clock: DWM
+/// can drop to a few a second while the display and the compositor clock keep
+/// their full rate. A wait that fails or returns early (display off,
+/// composition idle) is padded to a full `period` (seconds), so callers never
+/// run faster than the display.
+pub(super) fn wait_refresh(period: f64) -> f64 {
+	let start = now();
+	let refreshed = match *COMPOSITOR_CLOCK {
+		// SAFETY: no handles are passed; blocks for the timeout at most.
+		Some(wait) => (unsafe { wait(0, ptr::null(), REFRESH_TIMEOUT) }) == WAIT_OBJECT_0,
+		// SAFETY: no arguments; blocks until the next composition.
+		None => (unsafe { DwmFlush() }) >= 0,
+	};
+	let finished = now();
+	let elapsed = finished - start;
+	if refreshed && elapsed >= period / 4.0 {
+		return finished;
+	}
+	thread::sleep(Duration::from_secs_f64((period - elapsed).max(0.0)));
+	now()
 }
 
 /// The frame clock shared by the window's thread and the pacing thread.
@@ -198,10 +257,9 @@ impl Pacer {
 		}
 	}
 
-	/// Thread body: while ticks are wanted, wait for the next composition and
-	/// post a tick unless one is still pending; park otherwise. `DwmFlush`
-	/// returning early (composition idle, or no DWM) is padded to a full
-	/// refresh so the window never ticks faster than the display.
+	/// Thread body: while ticks are wanted, wait for the next refresh
+	/// ([`wait_refresh`]) and post a tick unless one is still pending; park
+	/// otherwise.
 	fn run(&self) {
 		tracing::debug!("frame pacing started");
 		let mut last_post = f64::NEG_INFINITY;
@@ -221,17 +279,7 @@ impl Pacer {
 				continue;
 			}
 			let period = self.period();
-			let start = now();
-			// SAFETY: no arguments; blocks until the next composition.
-			let flushed = unsafe { DwmFlush() } >= 0;
-			let finished = now();
-			let elapsed = finished - start;
-			let tick = if !flushed || elapsed < period / 4.0 {
-				thread::sleep(Duration::from_secs_f64((period - elapsed).max(0.0)));
-				now()
-			} else {
-				finished
-			};
+			let tick = wait_refresh(period);
 			let limit = self.limit.load(Ordering::Relaxed);
 			if spacing != (limit, period.to_bits()) {
 				spacing = (limit, period.to_bits());

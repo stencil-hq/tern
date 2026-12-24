@@ -564,7 +564,7 @@ fn content_rect([width, height]: [u32; 2], requested: Option<[u32; 4]>) -> [u32;
 ///
 /// With vsync: FIFO, or Mailbox on display-paced desktop hosts where
 /// offered. Their hosts already pace frames on the display (Wayland's frame
-/// callbacks, the X11 host's refresh-rate timer, `DwmFlush`). FIFO can block
+/// callbacks, the X11 host's refresh-rate timer, DWM's clock). FIFO can block
 /// the presenting UI thread for a refresh once frames queue (or indefinitely
 /// while a Mesa window is hidden), holding back input and the next display
 /// callback. Mailbox still never tears: the compositor shows the newest whole

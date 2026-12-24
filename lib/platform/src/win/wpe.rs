@@ -56,12 +56,9 @@ use stencil_thread::{Builder, Qos, Wake};
 use windows::core::{PCWSTR, w};
 use windows_sys::Win32::{
 	Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-	Graphics::{
-		Dwm::DwmFlush,
-		Gdi::{
-			BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLORONCOLOR, DIB_RGB_COLORS, EndPaint,
-			InvalidateRect, PAINTSTRUCT, SRCCOPY, ScreenToClient, SetStretchBltMode, StretchDIBits,
-		},
+	Graphics::Gdi::{
+		BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLORONCOLOR, DIB_RGB_COLORS, EndPaint,
+		InvalidateRect, PAINTSTRUCT, SRCCOPY, ScreenToClient, SetStretchBltMode, StretchDIBits,
 	},
 	System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount64},
 	UI::{
@@ -319,14 +316,14 @@ unsafe extern "system" fn pump_proc(
 
 // --------------------------------------------------------------- clock
 
-/// The tick the pages' clock thread fires after each composition; `None`
+/// The tick the pages' clock thread fires after each display refresh; `None`
 /// while the engine observes no refreshes (the thread parks).
 static TICK: parking_lot::Mutex<Option<Tick>> = parking_lot::Mutex::new(None);
 
 /// The pages' clock thread, once the engine first observed the display.
 static VSYNC: OnceLock<Thread> = OnceLock::new();
 
-/// The primary display and its compositions as the pages' clock, so pages
+/// The primary display and its refreshes as the pages' clock, so pages
 /// animate and composite at the display's rate and phase.
 fn display_clock() -> Clock {
 	// SAFETY: plain getters of the primary display's size and the system DPI.
@@ -368,10 +365,8 @@ fn run(tick: Option<Tick>) {
 	}
 }
 
-/// The clock thread: while there is a tick, waits for the next composition
-/// (`DwmFlush`) and fires it; parks otherwise. A wait that returns early
-/// (composition idle, or no DWM) is padded to a full refresh, so pages never
-/// run faster than the display.
+/// The clock thread: while there is a tick, waits for the next display
+/// refresh ([`clock::wait_refresh`]) and fires it; parks otherwise.
 fn vsync() {
 	let mut period = clock::refresh_period();
 	loop {
@@ -381,13 +376,7 @@ fn vsync() {
 			period = clock::refresh_period();
 			continue;
 		};
-		let start = clock::now();
-		// SAFETY: no arguments; blocks until the next composition.
-		let flushed = unsafe { DwmFlush() } >= 0;
-		let elapsed = clock::now() - start;
-		if !flushed || elapsed < period / 4.0 {
-			thread::sleep(Duration::from_secs_f64((period - elapsed).max(0.0)));
-		}
+		clock::wait_refresh(period);
 		tick.fire();
 	}
 }
