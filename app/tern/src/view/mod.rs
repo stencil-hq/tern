@@ -203,6 +203,8 @@ pub mod session_link;
 pub mod sessions;
 #[cfg(native)]
 pub mod sessworld;
+#[cfg(native)]
+pub mod share_logs;
 pub mod shell;
 pub mod sidebar;
 pub mod softkeys;
@@ -573,6 +575,9 @@ pub struct Tern {
 	pub quicklook:            quicklook::QuickLook,
 	/// A surface image shown large.
 	pub lightbox:             lightbox::Lightbox,
+	/// The logs on their way to the share sheet.
+	#[cfg(native)]
+	pub share_logs:           share_logs::ShareLogs,
 	/// A surface image being drawn on ([`annotate`]).
 	pub annotator:            annotate::Annotator,
 	/// The media viewers in surfaces' `media` nodes.
@@ -933,6 +938,8 @@ impl Tern {
 			github: crate::github::GitHub::default(),
 			quicklook: quicklook::QuickLook::default(),
 			lightbox: lightbox::Lightbox::default(),
+			#[cfg(native)]
+			share_logs: share_logs::ShareLogs::default(),
 			annotator: annotate::Annotator::default(),
 			surface_media: surface_media::SurfaceMedia::default(),
 			surface_reads: surface_read::SurfaceReads::default(),

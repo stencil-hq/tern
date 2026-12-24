@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Open logs and app state showed the connect a computer page; it is now Share logs…, which shares Tern's log without the addresses of links
+
 ## 1.0.4
 
 ### Added

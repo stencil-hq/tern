@@ -337,6 +337,10 @@ mod i18n;
 #[allow(dead_code, reason = "only its tests run off iOS")]
 #[path = "ios/reasons.rs"]
 mod ios_reasons;
+// Which answers of the iOS share sheet end the share, tested everywhere.
+#[cfg(all(test, feature = "share", not(target_os = "ios")))]
+#[path = "ios/share_end.rs"]
+mod ios_share_end;
 #[cfg(target_os = "linux")]
 mod linux;
 // The Linux host's tray item (its dbusmenu layout and icon pixmaps), tested
