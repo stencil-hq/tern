@@ -22,22 +22,22 @@ use crate::session::{file::FileRef, hosts::LOCAL};
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A window: its files link and the replica of one document.
-struct Window {
+pub(super) struct Window {
 	/// The link.
-	files:  Files,
+	pub(super) files: Files,
 	/// The document.
-	doc:    u64,
+	pub(super) doc:   u64,
 	/// The replica.
-	rope:   Rope,
+	rope:             Rope,
 	/// Its text is complete.
-	loaded: bool,
+	loaded:           bool,
 	/// Everything heard, in order.
-	heard:  Vec<FileEvent>,
+	pub(super) heard: Vec<FileEvent>,
 }
 
 impl Window {
 	/// A window on `hub` opening `path`.
-	fn open(hub: &Arc<Hub>, path: &Path) -> Self {
+	pub(super) fn open(hub: &Arc<Hub>, path: &Path) -> Self {
 		let mut files = Files::new();
 		files.in_process(LOCAL, hub);
 		let doc = files.open(&FileRef::local(path), true);
@@ -64,7 +64,7 @@ impl Window {
 	}
 
 	/// Drives until `done` holds.
-	fn until(&mut self, done: impl Fn(&Self) -> bool) {
+	pub(super) fn until(&mut self, done: impl Fn(&Self) -> bool) {
 		let start = Instant::now();
 		loop {
 			self.drive();
@@ -77,7 +77,7 @@ impl Window {
 	}
 
 	/// Types `text` at `at`, as the view would: the replica first.
-	fn type_at(&mut self, at: usize, text: &str) {
+	pub(super) fn type_at(&mut self, at: usize, text: &str) {
 		let changes = ChangeSet::insert(self.rope.len(), at, text);
 		changes.apply(&mut self.rope);
 		self.files.edit(self.doc, &changes);
@@ -95,7 +95,7 @@ impl Window {
 }
 
 /// A file named `name` holding `text` in a new temporary directory.
-fn fixture(name: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
+pub(super) fn fixture(name: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
 	let dir = tempfile::tempdir().expect("temp dir");
 	let path = dir.path().join(name);
 	std::fs::write(&path, text).expect("write fixture");
@@ -104,7 +104,7 @@ fn fixture(name: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
 }
 
 /// A hub without journals.
-fn hub() -> Arc<Hub> {
+pub(super) fn hub() -> Arc<Hub> {
 	Arc::new(Hub::start(None).expect("hub"))
 }
 

@@ -225,39 +225,36 @@ pub(super) fn swap_to_table(app: &mut Tern, id: u64) {
 	app.render();
 }
 
-/// Writes block `block`'s text; returns its document, unless it has none.
+/// Writes block `block`'s text; returns the save's number, unless it has no
+/// document.
 pub(super) fn save_block(app: &mut Tern, block: u64) -> Option<u64> {
 	let doc = app.files.doc_of_block(block)?.id;
-	app.files.client.save(doc, None, None);
-	let now = app.ui.now;
-	if let Some(d) = app.files.doc_mut(doc) {
-		d.saving = Some(now);
-		d.savers.push_back(None);
-	}
-	Some(doc)
+	Some(ask_save(app, doc, None, None, false, None))
 }
 
 /// Writes block `block`'s text; once written, the block leaves as `leave`
 /// says.
 pub(super) fn save_then(app: &mut Tern, block: u64, leave: Leave) {
-	let Some(doc) = save_block(app, block) else {
+	let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) else {
 		return;
 	};
+	let save = ask_save(app, doc, None, None, false, None);
 	if let Some(d) = app.files.doc_mut(doc) {
-		d.leaving.push((block, leave));
+		d.leaving.push(Leaving { block, leave, save });
 	}
 }
 
 /// The question about closing `target` answered `button` for `blocks`:
 /// Save writes them and the close goes on once they are written
-/// ([`poll_close`]); Don't Save drops their text and the close goes on.
+/// ([`poll_close`]); Don't Save drops their text, but for what another
+/// window shows, and the close goes on.
 pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target, button: usize) {
 	match button {
 		0 => {
 			let saving: Vec<u64> = blocks
 				.iter()
 				.copied()
-				.filter(|&id| save_block(app, id).is_some())
+				.filter_map(|id| save_block(app, id))
 				.collect();
 			if saving.is_empty() {
 				go_on(app, target);
@@ -268,7 +265,7 @@ pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target
 		1 => {
 			for &id in blocks {
 				if let Some(doc) = app.files.doc_of_block(id).map(|d| d.id) {
-					app.files.client.revert(doc);
+					app.files.client.discard(doc);
 				}
 			}
 			app.files.settling.discarded.extend_from_slice(blocks);
@@ -285,18 +282,17 @@ pub(super) fn go_on(app: &mut Tern, target: guard::Target) {
 	app.files.settling.continuing = false;
 }
 
-/// Goes on with the close waiting on saves once they all ended; whether it
-/// did.
+/// Goes on with the close waiting on saves once each was answered (a failed
+/// one cancels it: [`cancel_close`]); whether it did.
 pub(super) fn poll_close(app: &mut Tern) -> bool {
 	let files = &app.files;
 	let written = files
 		.settling
 		.after_saves
 		.as_ref()
-		.is_some_and(|(_, blocks)| {
-			blocks
-				.iter()
-				.all(|&id| files.doc_of_block(id).is_none_or(|d| d.saving.is_none()))
+		.is_some_and(|(_, saves)| {
+			let mut waiting = files.docs.iter().flat_map(|d| &d.savers);
+			!waiting.any(|s| saves.contains(&s.save))
 		});
 	let Some((target, _)) = app.files.settling.after_saves.take_if(|_| written) else {
 		return false;
@@ -305,18 +301,13 @@ pub(super) fn poll_close(app: &mut Tern) -> bool {
 	true
 }
 
-/// A close waiting on document `doc`'s save stops: the save failed, so its
-/// blocks stay open with their text.
-pub(super) fn cancel_close(app: &mut Tern, doc: u64) {
-	let Files { settling, blocks, .. } = &mut app.files;
-	let waits = settling.after_saves.as_ref().is_some_and(|(_, waiting)| {
-		blocks
-			.iter()
-			.any(|s| s.doc == doc && waiting.contains(&s.id))
-	});
-	if waits {
-		settling.after_saves = None;
-	}
+/// A close waiting on one of `saves` stops: they failed, so its blocks stay
+/// open with their text.
+pub(super) fn cancel_close(app: &mut Tern, saves: &[u64]) {
+	app.files
+		.settling
+		.after_saves
+		.take_if(|(_, waiting)| waiting.iter().any(|save| saves.contains(save)));
 }
 
 /// The dialog asking `ask` answered `result`.
@@ -330,11 +321,7 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		(Ask::SaveAs(block), DialogResult::Save(Some(path))) => {
 			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
 				let to = path.clone();
-				app.files.client.save(doc, Some(to.clone()), None);
-				if let Some(d) = app.files.doc_mut(doc) {
-					d.saving = Some(app.ui.now);
-					d.savers.push_back(None);
-				}
+				ask_save(app, doc, Some(to.clone()), None, false, None);
 				let host = app
 					.session
 					.pane(block)
@@ -356,9 +343,10 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			save_then(app, block, Leave::Close);
 		},
 		(Ask::Close(block), DialogResult::Message { button: 1, .. }) => {
-			// Don't Save: the unsaved text goes with the block.
+			// Don't Save: the unsaved text goes with the block, unless
+			// another window shows it.
 			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
-				app.files.client.revert(doc);
+				app.files.client.discard(doc);
 			}
 			app.session.close_pane(block);
 		},
@@ -368,17 +356,13 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		},
 		(Ask::Table(block), DialogResult::Message { button: 1, .. }) => {
 			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
-				app.files.client.revert(doc);
+				app.files.client.discard(doc);
 			}
 			swap_to_table(app, block);
 		},
 		(Ask::Overwrite(block, hash), DialogResult::Message { button: 0, .. }) => {
 			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
-				app.files.client.save(doc, None, Some(hash));
-				if let Some(d) = app.files.doc_mut(doc) {
-					d.saving = Some(app.ui.now);
-					d.savers.push_back(None);
-				}
+				ask_save(app, doc, None, Some(hash), false, None);
 			}
 		},
 		(Ask::Overwrite(block, _), DialogResult::Message { button: 1, .. }) => {

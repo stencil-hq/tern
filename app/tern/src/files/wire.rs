@@ -35,7 +35,8 @@
 //!   the acknowledgement of `seq`.
 //! - [`Request::Save`] → [`Reply::Saved`] to every window, or
 //!   [`Reply::SaveFailed`] to the one saving (with the disk as it is now when
-//!   it changed since the buffer last matched it).
+//!   it changed since the buffer last matched it). Saves run in the order
+//!   asked, and each is answered under its own number.
 //! - The watcher reports outside changes as [`Reply::Changed`]: a clean buffer
 //!   follows the disk as an [`Reply::Edited`] with origin [`DISK`] and then
 //!   `Changed { kind: Reloaded }`; a dirty one gets `Modified` (the conflict
@@ -385,11 +386,17 @@ pub enum Request {
 		over:        Option<u64>,
 		/// Create missing parent directories.
 		create_dirs: bool,
+		/// The window's number for it, echoed in the answer (0 from windows
+		/// below [`crate::daemon::wire::SAVE_ANSWERS_LEVEL`]).
+		save:        u64,
 	},
 	/// Drop `handle`'s unsaved changes: back to the disk's content.
 	Revert {
 		/// The file.
-		handle: u64,
+		handle:  u64,
+		/// The window is about to close it: the changes stay while another
+		/// window shows them.
+		leaving: bool,
 	},
 	/// Read `handle`'s file again in another encoding (a label
 	/// `encoding_rs` knows), dropping unsaved changes.
@@ -605,13 +612,19 @@ pub enum Reply {
 		version: u64,
 		/// The file as written.
 		disk:    Disk,
+		/// The [`Request::Save`] it answers, to the window that asked; 0 to
+		/// the others.
+		save:    u64,
 	},
-	/// Saving `handle` failed.
+	/// Saving `handle` failed, or comparing it with the disk did.
 	SaveFailed {
 		/// The file.
 		handle:  u64,
 		/// Why.
 		failure: SaveFailure,
+		/// The [`Request::Save`] it answers; 0 when no window asked (a
+		/// comparison, a note's own save).
+		save:    u64,
 	},
 	/// `handle`'s file changed outside the hub.
 	Changed {
@@ -783,14 +796,17 @@ impl From<&Request> for pb::Request {
 				seq:     *seq,
 				changes: Some(put_changes(changes)),
 			}),
-			Request::Save { handle, version, to, over, create_dirs } => Kind::Save(w::Save {
+			Request::Save { handle, version, to, over, create_dirs, save } => Kind::Save(w::Save {
 				handle:      *handle,
 				version:     *version,
 				to:          to.clone(),
 				over:        *over,
 				create_dirs: *create_dirs,
+				save:        *save,
 			}),
-			Request::Revert { handle } => Kind::Revert(w::Revert { handle: *handle }),
+			Request::Revert { handle, leaving } => {
+				Kind::Revert(w::Revert { handle: *handle, leaving: *leaving })
+			},
 			Request::Reopen { handle, encoding } => {
 				Kind::Reopen(w::Reopen { handle: *handle, encoding: encoding.clone() })
 			},
@@ -887,8 +903,9 @@ impl TryFrom<pb::Request> for Request {
 				to:          m.to,
 				over:        m.over,
 				create_dirs: m.create_dirs,
+				save:        m.save,
 			},
-			Kind::Revert(m) => Self::Revert { handle: m.handle },
+			Kind::Revert(m) => Self::Revert { handle: m.handle, leaving: m.leaving },
 			Kind::Reopen(m) => Self::Reopen { handle: m.handle, encoding: m.encoding },
 			Kind::Close(m) => Self::Close { handle: m.handle },
 			Kind::Stat(m) => Self::Stat { id: m.id, path: m.path },
@@ -981,13 +998,15 @@ impl From<&Reply> for pb::Reply {
 				seq:     *seq,
 				changes: Some(put_changes(changes)),
 			}),
-			Reply::Saved { handle, version, disk } => Kind::Saved(w::Saved {
+			Reply::Saved { handle, version, disk, save } => Kind::Saved(w::Saved {
 				handle:  *handle,
 				version: *version,
 				disk:    Some(pb::Disk::from(*disk)),
+				save:    *save,
 			}),
-			Reply::SaveFailed { handle, failure } => Kind::SaveFailed(w::SaveFailed {
+			Reply::SaveFailed { handle, failure, save } => Kind::SaveFailed(w::SaveFailed {
 				handle:  *handle,
+				save:    *save,
 				failure: Some(match failure {
 					SaveFailure::Changed(disk) => w::save_failed::Failure::Changed((*disk).into()),
 					SaveFailure::Error(error) => w::save_failed::Failure::Error(error.into()),
@@ -1129,9 +1148,11 @@ impl TryFrom<pb::Reply> for Reply {
 				handle:  m.handle,
 				version: m.version,
 				disk:    m.disk.ok_or(DecodeError::Malformed)?.into(),
+				save:    m.save,
 			},
 			Kind::SaveFailed(m) => Self::SaveFailed {
 				handle:  m.handle,
+				save:    m.save,
 				failure: match m.failure.ok_or(DecodeError::Malformed)? {
 					w::save_failed::Failure::Changed(disk) => SaveFailure::Changed(disk.into()),
 					w::save_failed::Failure::Error(error) => SaveFailure::Error(Error::try_from(error)?),
@@ -1705,6 +1726,7 @@ mod tests {
 				to:          Some(String::from("/c")),
 				over:        Some(14),
 				create_dirs: true,
+				save:        14,
 			},
 			Request::Save {
 				handle:      12,
@@ -1712,8 +1734,10 @@ mod tests {
 				to:          None,
 				over:        None,
 				create_dirs: false,
+				save:        0,
 			},
-			Request::Revert { handle: 15 },
+			Request::Revert { handle: 15, leaving: false },
+			Request::Revert { handle: 15, leaving: true },
 			Request::Reopen { handle: 16, encoding: String::from("windows-1252") },
 			Request::Close { handle: 17 },
 			Request::Stat { id: 18, path: String::from("/d") },
@@ -1829,9 +1853,13 @@ mod tests {
 				seq:     0,
 				changes: change(3, 0..3, ""),
 			},
-			Reply::Saved { handle: 14, version: 15, disk },
-			Reply::SaveFailed { handle: 16, failure: SaveFailure::Changed(disk) },
-			Reply::SaveFailed { handle: 16, failure: SaveFailure::Error(Error::MissingParent) },
+			Reply::Saved { handle: 14, version: 15, disk, save: 16 },
+			Reply::SaveFailed { handle: 16, failure: SaveFailure::Changed(disk), save: 17 },
+			Reply::SaveFailed {
+				handle:  16,
+				failure: SaveFailure::Error(Error::MissingParent),
+				save:    0,
+			},
 			Reply::Changed { handle: 17, version: 18, disk: None, kind: DiskChange::Deleted },
 			Reply::Changed { handle: 17, version: 18, disk: None, kind: DiskChange::Binary },
 			Reply::Changed {

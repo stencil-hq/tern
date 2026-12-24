@@ -246,10 +246,15 @@ message Request {
     optional fixed64 over = 4;
     // Create missing parent directories.
     bool create_dirs = 5;
+    // The window's number for it, echoed in the answer.
+    uint64 save = 6;
   }
   // Drop a file's unsaved changes: back to the disk's content.
   message Revert {
     uint64 handle = 1;
+    // The window is about to close the file: the changes stay while another
+    // window shows it.
+    bool leaving = 2;
   }
   // Read a file again in another encoding, dropping unsaved changes.
   message Reopen {
@@ -453,8 +458,10 @@ message Reply {
     uint64 version = 2;
     // The file as written.
     Disk disk = 3;
+    // The `Save` it answers, to the window that asked; 0 to the others.
+    uint64 save = 4;
   }
-  // Saving a file failed.
+  // Saving a file failed, or comparing it with the disk did.
   message SaveFailed {
     uint64 handle = 1;
     oneof failure {
@@ -464,6 +471,9 @@ message Reply {
       // Writing failed.
       Error error = 3;
     }
+    // The `Save` it answers; 0 when no window asked (a comparison, a note's
+    // own save).
+    uint64 save = 4;
   }
   // How a file on disk changed.
   enum DiskChange {

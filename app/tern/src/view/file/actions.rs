@@ -148,13 +148,8 @@ pub fn action(app: &mut Tern, id: u64, action: FileAction) {
 		FileAction::Share => phone::share(app, id),
 		FileAction::CreateFolders => {
 			if let Some(doc) = doc {
-				let over = app.files.doc_mut(doc).and_then(|d| {
-					d.saving = Some(app.ui.now);
-					d.savers.push_back(None);
-					d.save_failed = None;
-					d.over.take()
-				});
-				app.files.client.save_creating(doc, None, over);
+				let over = app.files.doc_mut(doc).and_then(|d| d.over.take());
+				ask_save(app, doc, None, over, true, None);
 			}
 		},
 	}

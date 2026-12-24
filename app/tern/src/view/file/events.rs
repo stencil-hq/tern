@@ -76,6 +76,18 @@ pub(super) const fn held_doc(event: &FileEvent) -> Option<u64> {
 	}
 }
 
+/// Takes the saves numbered `saves` off those `d` waits for.
+fn answered(d: &mut Doc, saves: &[u64]) -> Vec<Saver> {
+	let savers = d
+		.savers
+		.extract_if(.., |s| saves.contains(&s.save))
+		.collect();
+	if d.savers.iter().all(|s| s.handle.is_some()) {
+		d.saving = None;
+	}
+	savers
+}
+
 /// Applies one file service event; whether the blocks need a render.
 pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 	let waker = app.files.waker.clone();
@@ -194,7 +206,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			if let Some(mine) = mine {
 				reopened(app, doc, mine, now);
 			}
-			wiki::loaded(app, doc, now);
+			wiki::loaded(app, doc);
 			true
 		},
 		FileEvent::Reopened { doc, meta, version, size, dirty } => {
@@ -371,22 +383,17 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			}
 			!ack
 		},
-		FileEvent::Saved { doc, disk, clean } => {
+		FileEvent::Saved { doc, disk, clean, saves } => {
 			let Some(d) = app.files.doc_mut(doc) else {
 				return false;
 			};
-			// Whose save it is: a clean one wrote what every save asked so
-			// far would have.
-			let savers: Vec<Option<(DocHandle, bool)>> = if clean {
-				d.savers.drain(..).collect()
-			} else {
-				d.savers.pop_front().into_iter().collect()
-			};
-			let handles: Vec<(DocHandle, bool)> = savers.into_iter().flatten().collect();
+			let handles: Vec<(DocHandle, bool)> = answered(d, &saves)
+				.into_iter()
+				.filter_map(|s| s.handle)
+				.collect();
 			if handles.is_empty() {
 				d.disk_seq += 1;
 			}
-			d.saving = None;
 			d.save_failed = None;
 			if clean {
 				d.saved = Some(app.ui.now);
@@ -398,17 +405,22 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			d.new_file = false;
 			d.bar = Bar::None;
 			d.restored = false;
-			d.auto = false;
 			// Typed while it saved: that text is still this window's to write.
 			d.edited &= !clean;
 			let later = d.edited && d.auto_at.is_none();
-			let leaving = std::mem::take(&mut d.leaving);
+			let leaving: Vec<Leaving> = d
+				.leaving
+				.extract_if(.., |l| saves.contains(&l.save))
+				.collect();
 			mark_dirty(app, doc, !clean);
-			for (id, leave) in leaving {
+			// Each asks or saves again over text typed since its save.
+			for Leaving { block, leave, .. } in leaving {
 				match leave {
-					Leave::Close => app.session.close_pane(id),
-					Leave::Table => swap_to_table(app, id),
-					Leave::Stage => disk::staged(app, id),
+					Leave::Close => {
+						close_pane(app, block);
+					},
+					Leave::Table => show_table(app, block),
+					Leave::Stage => disk::stage_resolved(app, block),
 				}
 			}
 			if later && let AutoSave::AfterDelay(ms) = app.session.settings.files.auto_save {
@@ -425,17 +437,25 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			app.files.blame.invalidate(doc);
 			true
 		},
-		FileEvent::SaveFailed { doc, failure } => {
+		FileEvent::SaveFailed { doc, failure, saves } => {
 			let Some(d) = app.files.doc_mut(doc) else {
 				return false;
 			};
+			let failed = answered(d, &saves);
+			// Only what waited for these saves stops: a newer one may still
+			// write the text.
+			d.leaving.retain(|l| !saves.contains(&l.save));
+			let newer = d.savers.iter().any(|s| s.handle.is_none());
+			let name = d.file.name().to_owned();
+			let path = d.file.path.clone();
+			cancel_close(app, &saves);
 			// A handle's save tells its handle only: no box, no bar.
-			if let Some((handle, _)) = d.savers.pop_front().flatten() {
-				let state = match failure {
-					wire::SaveFailure::Changed(disk) => SaveState::Changed(disk),
+			for (handle, _) in failed.iter().filter_map(|s| s.handle) {
+				let state = match &failure {
+					wire::SaveFailure::Changed(disk) => SaveState::Changed(*disk),
 					wire::SaveFailure::Error(error) => {
 						tracing::warn!(
-							id = doc, path = %d.file.path.display(), error = %error,
+							id = doc, path = %path.display(), error = %error,
 							"cannot save block document"
 						);
 						SaveState::Failed(error.to_string())
@@ -444,13 +464,18 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				if let Some(b) = app.files.handle_mut(handle) {
 					b.save = state;
 				}
+			}
+			let block = failed.iter().rfind(|s| s.handle.is_none());
+			if block.is_none() && !saves.is_empty() {
 				return true;
 			}
-			d.saving = None;
-			d.leaving.clear();
-			let auto = std::mem::take(&mut d.auto);
-			let name = d.file.name().to_owned();
+			let auto = block.is_some_and(|s| s.auto);
+			let Some(d) = app.files.doc_mut(doc) else {
+				return false;
+			};
 			match failure {
+				// An older hub's answer to a save given up with another.
+				wire::SaveFailure::Changed(_) if saves.is_empty() => {},
 				// An auto-save never writes over a change it did not see, and
 				// never asks: the conflict bar offers Compare / Keep mine.
 				wire::SaveFailure::Changed(disk) if auto => {
@@ -458,6 +483,8 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 					d.mtime = Some(disk.mtime);
 					d.bar = Bar::Conflict;
 				},
+				// Saves asked in a row meet the same change: the last one asks.
+				wire::SaveFailure::Changed(_) if newer => {},
 				wire::SaveFailure::Changed(disk) => {
 					let hash = disk.hash;
 					let block = app.files.blocks.iter().find(|s| s.doc == doc).map(|s| s.id);
@@ -500,7 +527,6 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 					});
 				},
 			}
-			cancel_close(app, doc);
 			true
 		},
 		FileEvent::Changed { doc, kind: wire::DiskChange::Binary, .. } => {
@@ -537,15 +563,8 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				return false;
 			};
 			d.read_only = Some(reason.clone());
-			// The client dropped the saves it held: the handles' end here.
-			let savers: Vec<(DocHandle, bool)> = d.savers.drain(..).flatten().collect();
 			if let Some(text) = &d.text {
 				text.borrow_mut().meta.read_only = Some(reason.clone());
-			}
-			for (handle, _) in savers {
-				if let Some(b) = app.files.handle_mut(handle) {
-					b.save = SaveState::Failed(reason.clone());
-				}
 			}
 			true
 		},

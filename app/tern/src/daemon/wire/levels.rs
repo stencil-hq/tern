@@ -215,13 +215,16 @@ use super::*;
 /// ([`Request::HistoryPage`]'s and [`Reply::History`]'s `request`).
 /// 98: why omp gave no usage report comes typed, for the window to word
 /// ([`super::super::omp::OmpFailure`], [`OMP_FAILURE_LEVEL`]).
+/// 99: the file hub runs every save asked and says which it answers, and
+/// keeps text another window shows when one leaves it unsaved
+/// ([`SAVE_ANSWERS_LEVEL`]).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 98;
+pub const VERSION: u32 = 99;
 
 /// The first level whose windows read
 /// [`OmpFailure::Failed`](super::super::omp::OmpFailure::Failed) and
@@ -303,6 +306,11 @@ pub const LARGE_UI_LEVEL: u32 = 86;
 /// First level whose file hub answers
 /// [`crate::files::wire::Request::Thumbnail`].
 pub const THUMBNAIL_LEVEL: u32 = 79;
+
+/// First level whose file hub answers each
+/// [`crate::files::wire::Request::Save`] under its number, and reads
+/// [`crate::files::wire::Request::Revert`]'s `leaving`.
+pub const SAVE_ANSWERS_LEVEL: u32 = 99;
 
 /// First level whose catalogs carry named UI entries and whose daemons
 /// answer [`Request::CapCall`]: an older window gets those plugins failed

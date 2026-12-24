@@ -2,7 +2,7 @@
 //! linked, blocks bound to documents.
 
 use super::*;
-use crate::settings::FileSettings;
+use crate::{session::Session, settings::FileSettings};
 
 /// The file editor's grid, shared by drafts and read-only previews.
 pub(in crate::view) fn text_prefs(files: &FileSettings) -> stencil_editor::Prefs {
@@ -461,8 +461,38 @@ pub(super) fn bind_blocks(app: &mut Tern) {
 		}
 		files.upsert_block(DocumentBinding { id, epoch, doc });
 	}
+	mark_last_holders(session, files);
 	files.bind_handles();
 	files.close_unused();
+}
+
+/// Marks a block dirty when its document has unsaved text and no block
+/// showing it is marked. A block opened on a file edited in another block
+/// starts out clean; once the other one closes, it holds the only copy, and
+/// closing it or opening another file in its place must not drop the text.
+fn mark_last_holders(session: &mut Session, files: &Files) {
+	let marked = |session: &Session, id| {
+		session
+			.pane(id)
+			.and_then(Pane::file)
+			.is_some_and(|b| b.dirty)
+	};
+	for doc in &files.docs {
+		if doc.load != Load::Ready || doc.text.is_none() || !files.client.dirty(doc.id) {
+			continue;
+		}
+		let mut showing = files
+			.blocks
+			.iter()
+			.filter(|s| s.doc == doc.id)
+			.map(|s| s.id);
+		let Some(first) = showing.next() else {
+			continue;
+		};
+		if !marked(session, first) && !showing.any(|id| marked(session, id)) {
+			session.set_file_dirty(first, true);
+		}
+	}
 }
 
 /// How a file of `kind` shows: structured data as plain text when Settings ›

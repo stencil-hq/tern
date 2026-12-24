@@ -271,14 +271,8 @@ pub(in crate::view) fn save(app: &mut Tern, id: u64, req: SaveRequest) {
 		}
 		return;
 	}
-	let now = app.ui.now;
-	let over = app.files.doc_mut(doc).and_then(|d| {
-		d.saving = Some(now);
-		d.savers.push_back(None);
-		d.save_failed = None;
-		d.over.take()
-	});
-	app.files.client.save(doc, req.as_path, over);
+	let over = app.files.doc_mut(doc).and_then(|d| d.over.take());
+	ask_save(app, doc, req.as_path, over, false, None);
 }
 
 /// Switches file block `id` to `mode` (or opens its table on desktop/phone).

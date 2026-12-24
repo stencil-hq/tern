@@ -875,6 +875,8 @@ enum Msg {
 		version: u64,
 		/// The connection that saved.
 		conn:    u64,
+		/// Its number for the save.
+		save:    u64,
 		/// Save As: the new path.
 		to:      Option<PathBuf>,
 		/// What happened.
@@ -1039,6 +1041,8 @@ struct Waiter {
 struct SaveRequest {
 	/// The connection saving ([`AUTO`]: the hub itself, saving a note).
 	conn:        u64,
+	/// Its window's number for it.
+	save:        u64,
 	/// Save As.
 	to:          Option<String>,
 	/// Overwrite this disk content.
@@ -1054,7 +1058,13 @@ const AUTO: u64 = 0;
 impl SaveRequest {
 	/// A note's own save.
 	const fn auto() -> Self {
-		Self { conn: AUTO, to: None, over: None, create_dirs: true }
+		Self {
+			conn:        AUTO,
+			save:        0,
+			to:          None,
+			over:        None,
+			create_dirs: true,
+		}
 	}
 }
 
@@ -1097,8 +1107,8 @@ struct Entry {
 	replicas:   Vec<Replica>,
 	/// A save runs.
 	saving:     bool,
-	/// A save to run after it.
-	save_next:  Option<SaveRequest>,
+	/// The saves to run after it, in order.
+	save_next:  VecDeque<SaveRequest>,
 	/// A comparison with the disk runs.
 	checking:   bool,
 	/// The disk changed again meanwhile.
@@ -1151,7 +1161,7 @@ impl Entry {
 			seen: None,
 			replicas: Vec::new(),
 			saving: false,
-			save_next: None,
+			save_next: VecDeque::new(),
 			checking: false,
 			recheck: false,
 			settling: None,
@@ -1536,8 +1546,8 @@ impl State {
 			Msg::Attached { handle, conn, replica, version } => {
 				self.attached(handle, conn, replica, version);
 			},
-			Msg::Saved { handle, version, conn, to, result } => {
-				self.saved(handle, version, conn, to, result);
+			Msg::Saved { handle, version, conn, save, to, result } => {
+				self.saved(handle, version, (conn, save), to, result);
 			},
 			Msg::Watch(paths) => {
 				tracing::debug!(count = paths.len(), "file watcher batch received");
@@ -1663,6 +1673,20 @@ impl State {
 
 	/// Sends `reply` to every window showing `handle`.
 	fn broadcast(&self, handle: u64, reply: &Reply) {
+		// No window's connection is `AUTO`.
+		self.broadcast_but(handle, AUTO, reply);
+	}
+
+	/// Whether a window other than `conn`'s shows `handle` now.
+	fn shown_elsewhere(&self, conn: u64, handle: u64) -> bool {
+		self
+			.files
+			.get(&handle)
+			.is_some_and(|e| e.replicas.iter().any(|r| r.conn.is_some_and(|c| c != conn)))
+	}
+
+	/// Sends `reply` to every window showing `handle` but `conn`'s.
+	fn broadcast_but(&self, handle: u64, conn: u64, reply: &Reply) {
 		let Some(entry) = self.files.get(&handle) else {
 			return;
 		};
@@ -1670,7 +1694,8 @@ impl State {
 			.replicas
 			.iter()
 			.filter_map(|r| r.conn)
-			.filter_map(|conn| self.conns.get(&conn))
+			.filter(|&c| c != conn)
+			.filter_map(|c| self.conns.get(&c))
 			.map(|c| &c.sink);
 		broadcast(sinks, reply);
 	}
@@ -1767,22 +1792,25 @@ impl State {
 			Request::Edit { handle, base, seq, changes } => {
 				self.edit(conn, handle, base, seq, changes);
 			},
-			Request::Save { handle, version: _, to, over, create_dirs } => {
+			Request::Save { handle, version: _, to, over, create_dirs, save } => {
 				if !self.may_edit(conn, handle) {
 					return;
 				}
 				let Some(entry) = self.files.get_mut(&handle) else {
-					return;
+					// Let go meanwhile (a note deleted elsewhere).
+					let failure = SaveFailure::Error(Error::NotFound);
+					return sink.send(Reply::SaveFailed { handle, failure, save });
 				};
-				let save = SaveRequest { conn, to, over, create_dirs };
+				let save = SaveRequest { conn, save, to, over, create_dirs };
 				if entry.saving || entry.loading.is_some() {
-					entry.save_next = Some(save);
+					entry.save_next.push_back(save);
 				} else {
 					self.start_save(handle, save);
 				}
 			},
-			Request::Revert { handle } => {
-				if self.may_edit(conn, handle) {
+			Request::Revert { handle, leaving } => {
+				let kept = leaving && self.shown_elsewhere(conn, handle);
+				if !kept && self.may_edit(conn, handle) {
 					self.check(handle, CheckKind::Revert(None));
 				}
 			},
@@ -2385,7 +2413,11 @@ impl State {
 		if self.files.get(&handle).is_some_and(|e| e.delete) {
 			return self.delete_now(handle);
 		}
-		if let Some(save) = self.files.get_mut(&handle).and_then(|e| e.save_next.take()) {
+		if let Some(save) = self
+			.files
+			.get_mut(&handle)
+			.and_then(|e| e.save_next.pop_front())
+		{
 			self.start_save(handle, save);
 		}
 		if recheck {
@@ -2727,7 +2759,7 @@ impl State {
 			over:        save.over,
 			create_dirs: save.create_dirs,
 		};
-		let (version, conn, tx) = (entry.version(), save.conn, self.tx.clone());
+		let (version, conn, number, tx) = (entry.version(), save.conn, save.save, self.tx.clone());
 		self.pool.run(move || {
 			let (to, result) = match job.run() {
 				Ok((target, written)) => ((!job.same).then_some(target), Ok(written)),
@@ -2745,17 +2777,18 @@ impl State {
 					(None, Err(error))
 				},
 			};
-			let _ = tx.send(Msg::Saved { handle, version, conn, to, result });
+			let _ = tx.send(Msg::Saved { handle, version, conn, save: number, to, result });
 		});
 	}
 
 	/// A save finished: the buffer is clean at `version` (moved to `to`
-	/// for Save As), or the saving window learns why not.
+	/// for Save As), or the saving window learns why not. `conn` asked for
+	/// it as `save`.
 	fn saved(
 		&mut self,
 		handle: u64,
 		version: u64,
-		conn: u64,
+		(conn, save): (u64, u64),
 		to: Option<PathBuf>,
 		result: Result<disk::Written, SaveFailure>,
 	) {
@@ -2813,7 +2846,9 @@ impl State {
 					// Another path: maybe another repository.
 					self.read_git([handle]);
 				}
-				self.broadcast(handle, &Reply::Saved { handle, version, disk: written.disk });
+				let disk = written.disk;
+				self.broadcast_but(handle, conn, &Reply::Saved { handle, version, disk, save: 0 });
+				self.send(conn, Reply::Saved { handle, version, disk, save });
 				if let Some(entry) = self.files.get(&handle)
 					&& entry.note.is_none()
 				{
@@ -2822,9 +2857,9 @@ impl State {
 				}
 			},
 			Err(failure) if conn == AUTO => {
-				self.broadcast(handle, &Reply::SaveFailed { handle, failure });
+				self.broadcast(handle, &Reply::SaveFailed { handle, failure, save: 0 });
 			},
-			Err(failure) => self.send(conn, Reply::SaveFailed { handle, failure }),
+			Err(failure) => self.send(conn, Reply::SaveFailed { handle, failure, save }),
 		}
 		let Some(entry) = self.files.get_mut(&handle) else {
 			return;
@@ -2832,14 +2867,18 @@ impl State {
 		if entry.delete {
 			return self.delete_now(handle);
 		}
-		if entry.closing && entry.replicas.is_empty() && entry.save_next.is_none() {
+		if entry.closing && entry.replicas.is_empty() && entry.save_next.is_empty() {
 			return self.drop_entry(handle);
 		}
 		if entry.recheck && !entry.checking {
 			entry.recheck = false;
 			self.check(handle, CheckKind::Watch);
 		}
-		if let Some(save) = self.files.get_mut(&handle).and_then(|e| e.save_next.take()) {
+		if let Some(save) = self
+			.files
+			.get_mut(&handle)
+			.and_then(|e| e.save_next.pop_front())
+		{
 			self.start_save(handle, save);
 		}
 	}
@@ -2935,7 +2974,7 @@ impl State {
 				tracing::warn!(id = handle, path = %entry.path.display(), error = %error,
 					"cannot check file changes");
 				let failure = SaveFailure::Error(error);
-				self.broadcast(handle, &Reply::SaveFailed { handle, failure });
+				self.broadcast(handle, &Reply::SaveFailed { handle, failure, save: 0 });
 			},
 		}
 		let Some(entry) = self.files.get_mut(&handle) else {
@@ -3109,6 +3148,10 @@ impl State {
 	/// Forgets `handle` (not its journal).
 	fn forget(&mut self, handle: u64) {
 		if let Some(entry) = self.files.remove(&handle) {
+			for next in entry.save_next {
+				let failure = SaveFailure::Error(Error::NotFound);
+				self.send(next.conn, Reply::SaveFailed { handle, failure, save: next.save });
+			}
 			if self.paths.get(&entry.path) == Some(&handle) {
 				self.paths.remove(&entry.path);
 			}
@@ -3166,7 +3209,12 @@ impl State {
 					entry.disk = Some(written.disk);
 					entry.clean = Some(version);
 					entry.save_at = None;
-					self.broadcast(handle, &Reply::Saved { handle, version, disk: written.disk });
+					self.broadcast(handle, &Reply::Saved {
+						handle,
+						version,
+						disk: written.disk,
+						save: 0,
+					});
 					if let Some(entry) = self.files.get(&handle)
 						&& entry.note.is_none()
 					{

@@ -288,15 +288,8 @@ pub(super) fn save_handle(
 	create_dirs: bool,
 ) {
 	let handle = app.files.handles[at].handle;
-	if let Some(d) = app.files.doc_mut(doc) {
-		let created = d.disk.is_none();
-		d.savers.push_back(Some((handle, created)));
-	}
-	if create_dirs {
-		app.files.client.save_creating(doc, to.clone(), over);
-	} else {
-		app.files.client.save(doc, to.clone(), over);
-	}
+	let created = app.files.doc(doc).is_some_and(|d| d.disk.is_none());
+	ask_save(app, doc, to.clone(), over, create_dirs, Some((handle, created)));
 	let Some(path) = to else {
 		return;
 	};

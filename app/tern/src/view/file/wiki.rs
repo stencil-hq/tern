@@ -376,8 +376,8 @@ fn ask(app: &mut Tern, id: u64, file: FileRef, beside: bool) {
 
 /// Document `doc` loaded: a note a Create opened is saved at once, so it
 /// exists on disk.
-pub(super) fn loaded(app: &mut Tern, doc: u64, now: f64) {
-	let Files { docs, doc_index, wiki, client, .. } = &mut app.files;
+pub(super) fn loaded(app: &mut Tern, doc: u64) {
+	let Files { docs, doc_index, wiki, .. } = &mut app.files;
 	let Some(d) = doc_index.get(&doc).copied().and_then(|i| docs.get_mut(i)) else {
 		return;
 	};
@@ -388,9 +388,6 @@ pub(super) fn loaded(app: &mut Tern, doc: u64, now: f64) {
 	if !d.new_file {
 		return;
 	}
-	d.saving = Some(now);
-	d.savers.push_back(None);
-	d.save_failed = None;
 	let over = d.over.take();
-	client.save(doc, None, over);
+	ask_save(app, doc, None, over, false, None);
 }
