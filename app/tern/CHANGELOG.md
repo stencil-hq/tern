@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- The Console chat style no longer prints triple-backtick fences around commands, code cells, code blocks and diagrams
+
 ## 1.0.4
 
 ### Added

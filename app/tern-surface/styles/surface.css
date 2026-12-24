@@ -64,20 +64,8 @@
 	.sf-tool-body .sf-shell {
 		flex-shrink: 0;
 	}
-	/* The console's runs read as a markdown fence (omp-chat-console.css draws it for the plain
-	   command code): the shell command segment keeps the same ```bash fence and left rule. */
-	.sf-chat-console .sf-tool [data-role='omp.run'] > .sf-shell::before,
-	.sf-chat-console .sf-tool [data-role='omp.run'] > .sf-shell::after {
-		content: '```';
-		display: block;
-		height: var(--sf-lh);
-		color: var(--t4);
-		user-select: none;
-		-webkit-user-select: none;
-	}
-	.sf-chat-console .sf-tool [data-role='omp.run'] > .sf-shell::before {
-		content: '```bash';
-	}
+	/* The console's runs hang their command behind a left rule (omp-chat-console.css draws it for
+	   the plain command code): the shell command segment keeps the same rule. */
 	.sf-chat-console .sf-tool [data-role='omp.run'] > .sf-shell > .sf-shell-main {
 		margin-left: calc(0.5 * var(--sf-cw));
 		padding-left: calc(1.5 * var(--sf-cw));

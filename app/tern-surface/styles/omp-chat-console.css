@@ -583,7 +583,7 @@
 	:scope .sf-tool-body > .sf-tool-hr::before {
 		display: none;
 	}
-	/* runs read as a fence after Run: ```bash, the input behind a rule, ```, the output, the foot */
+	/* runs read bare after Run: the input behind a rule, the output, the foot */
 	:scope .sf-tool [data-role='omp.run'] {
 		--run-px: 0px;
 		--run-py: 0px;
@@ -595,17 +595,9 @@
 	:scope .sf-tool [data-role='omp.run'] > * + * {
 		box-shadow: none;
 	}
-	:scope .sf-tool [data-role='omp.run'] > .sf-code::before,
-	:scope .sf-tool [data-role='omp.run'] > .sf-code::after {
-		content: '```';
-		display: block;
-		height: var(--sf-lh);
-		color: var(--t4);
-		user-select: none;
-		-webkit-user-select: none;
-	}
-	:scope .sf-tool [data-role='omp.run'] > .sf-code[data-role='omp.tool.bash.command']::before {
-		content: '```bash';
+	/* the input clear of the box's top edge and of the output under it */
+	:scope .sf-tool [data-role='omp.run'] > :is(.sf-code, .sf-shell):first-child {
+		padding-block: 4px;
 	}
 	:scope .sf-tool [data-role='omp.run'] > .sf-code > .sf-code-body {
 		margin-left: calc(0.5 * var(--sf-cw));
@@ -891,7 +883,7 @@
 		padding-left: calc(2 * var(--sf-cw));
 		box-shadow: inset 1px 0 0 var(--omp-mdQuoteBorder, var(--l3));
 	}
-	/* fences: ```lang, a left rule, ``` */
+	/* code blocks: the language over a left rule, no fence characters */
 	:scope .sf-md .md .code {
 		margin: 2px 0;
 		border-radius: 0;
@@ -910,9 +902,6 @@
 		font: inherit;
 		color: var(--t4);
 		opacity: 1;
-	}
-	:scope .sf-md .md .code-head::before {
-		content: '```';
 	}
 	:scope .sf-md .md .code-head .code-copy {
 		margin-left: auto;
@@ -945,22 +934,9 @@
 	:scope .sf-md .md .code.running .code-run {
 		opacity: 1;
 	}
-	/* a run's output follows the closing fence, as a command's output follows its prompt line */
-	:scope .sf-md .md .code.ran::after {
-		content: none;
-		display: none;
-	}
 	:scope .sf-md .md .code-out {
 		padding: 0;
 		box-shadow: none;
-	}
-	:scope .sf-md .md .code-out::before {
-		content: '```';
-		display: block;
-		height: var(--sf-lh);
-		color: var(--t4);
-		user-select: none;
-		-webkit-user-select: none;
 	}
 	:scope .sf-md .md .code-out-foot {
 		height: var(--sf-lh);
@@ -972,16 +948,8 @@
 		box-shadow: inset 1px 0 0 var(--l3);
 		color: var(--omp-mdCodeBlock, var(--t2));
 	}
-	:scope .sf-md .md .code::after {
-		content: '```';
-		display: block;
-		height: var(--sf-lh);
-		color: var(--t4);
-		user-select: none;
-		-webkit-user-select: none;
-	}
-	/* mermaid figures read as their fence: ```mermaid · kind, the diagram behind a left rule, ```;
-	   drawn straight on the transcript, the pane's ground their paper */
+	/* mermaid figures: a head naming the kind over the diagram behind a left rule, drawn straight on
+	   the transcript, the pane's ground their paper */
 	:scope .sf-md {
 		--fig-paper: var(--bg-3);
 	}
@@ -997,9 +965,6 @@
 		padding: 0;
 		font: inherit;
 		color: var(--t4);
-	}
-	:scope .sf-md .md .mfig-head::before {
-		content: '```';
 	}
 	:scope .sf-md .md .mfig-head .ico {
 		display: none;
@@ -1017,15 +982,7 @@
 		place-items: start;
 		box-shadow: inset 1px 0 0 var(--l3);
 	}
-	:scope .sf-md .md .mfig::after {
-		content: '```';
-		display: block;
-		height: var(--sf-lh);
-		color: var(--t4);
-		user-select: none;
-		-webkit-user-select: none;
-	}
-	/* model figures: ```obj, a space, what arrived; the reset button keeps its icon, a line tall */
+	/* model figures: obj, a space, what arrived; the reset button keeps its icon, a line tall */
 	:scope .sf-md .md .m3d-facts {
 		margin-left: var(--sf-cw);
 		font: inherit;
