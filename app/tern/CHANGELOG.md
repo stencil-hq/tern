@@ -15,6 +15,10 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+#### omp & agent chats
+
+- **Reply with Selection** can now be run from the command palette and bound to a key in Settings › Keyboard
+
 #### Plugins
 
 - Text in native UI can be struck through in its own color with the `strike` style

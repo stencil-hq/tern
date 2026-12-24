@@ -3190,6 +3190,7 @@ mod tests {
 				| Command::PromptUp
 				| Command::PromptDown
 				| Command::ReplyStart
+				| Command::ReplyWithSelection
 				| Command::OpenScrollback
 				| Command::CopyCommand
 				| Command::CopyCommandOutput

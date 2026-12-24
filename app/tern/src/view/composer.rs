@@ -914,6 +914,83 @@ mod tests {
 		assert_eq!(quote(" \n\t\n"), "", "nothing to reply to");
 	}
 
+	struct Pasted(std::sync::Arc<parking_lot::Mutex<Vec<String>>>);
+
+	impl stencil_term::Link for Pasted {
+		fn write(&mut self, _: &[u8]) {}
+
+		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+		fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
+			self.0.lock().push(text.to_owned());
+		}
+
+		fn exit_status(&mut self) -> Option<i32> {
+			None
+		}
+
+		fn clear(&mut self) {}
+	}
+
+	#[test]
+	fn reply_with_selection_quotes_a_transcript_selection_into_the_composer() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+		use crate::{session::Session, settings::Settings, view::commands::Command};
+
+		let pasted = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().expect("a pane");
+		app.session.pane_mut(pane).expect("the pane").term = Some(super::super::surface::omp_chat(
+			serde_json::json!({"sendable": true}),
+			Pasted(std::sync::Arc::clone(&pasted)),
+		));
+		app.render();
+		for now in [0.0, 500.0, 1000.0] {
+			stencil_window::update(&mut app, now);
+		}
+		assert!(!Command::ReplyWithSelection.available(&app), "no selection yet");
+		let (at, _) = app
+			.ui
+			.query_all(".md p")
+			.expect("a valid selector")
+			.into_iter()
+			.find_map(|p| {
+				let rect = app.ui.rect(p).raw();
+				let mut at = rect.center();
+				at.x = rect.x + 8.0;
+				let block = app.stage.surfaces(pane)?.markdown_at(&app.ui, at)?;
+				Some((at, block.root))
+			})
+			.expect("a visible Markdown paragraph");
+		let (x, y, pointer, mods) = (at.x, at.y, Pointer::MOUSE, Modifiers::default());
+		app.stage.lend_terms(&mut app.session);
+		app.ui.handle_input(InputEvent::PointerDown {
+			x,
+			y,
+			button: PointerButton::Primary,
+			clicks: 2,
+			pointer,
+			mods,
+		});
+		app.ui.handle_input(InputEvent::PointerUp {
+			x,
+			y,
+			button: PointerButton::Primary,
+			pointer,
+			mods,
+		});
+		app.stage.reclaim_terms(&mut app.session);
+		app.drain_deferred();
+		let quoted = reply_quote(&app, pane).expect("a transcript selection to quote");
+		assert!(Command::ReplyWithSelection.available(&app));
+		Command::ReplyWithSelection.run(&mut app);
+		app.drain_deferred();
+		assert_eq!(pasted.lock().as_slice(), [quoted.as_str()]);
+	}
+
 	#[test]
 	fn pane_and_program_chords_stay_out() {
 		let apple = |key: Key, m| command(Keyboard::Apple, key, m);

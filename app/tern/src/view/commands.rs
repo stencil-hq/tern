@@ -458,6 +458,11 @@ pub enum Command {
 	/// long one read from its end goes back to its start.
 	#[key(label = "core.commands.reply_start", icon = Icon::ChevUp)]
 	ReplyStart,
+	/// Quote the focused chat's selected transcript text into its docked
+	/// composer ([`super::composer::reply_quote`]), as the pane menu's Reply
+	/// with Selection does.
+	#[key(label = "core.commands.reply_with_selection", icon = Icon::TextQuote)]
+	ReplyWithSelection,
 	/// Edit the focused chat's draft in the editor ([`super::draft`]); in
 	/// the editor, put it back in the composer.
 	#[key(
@@ -1930,6 +1935,12 @@ impl Command {
 				.focus_id()
 				.and_then(|id| app.stage.grid(&app.ui, id))
 				.is_some_and(stencil_termview::Grid::has_marks),
+			// The focused pane has transcript text selected to quote into
+			// its docked composer.
+			Self::ReplyWithSelection => app
+				.session
+				.focus_id()
+				.is_some_and(|id| super::composer::reply_quote(app, id).is_some()),
 			// The focused pane shows a command block with that to copy.
 			Self::CopyCommand => has_command(app, CommandPart::Line),
 			Self::CopyCommandOutput => has_command(app, CommandPart::Output),
@@ -2408,6 +2419,15 @@ impl Command {
 			},
 			Self::ReplyStart => {
 				jump_reply(app);
+				return;
+			},
+			Self::ReplyWithSelection => {
+				palette::close(app);
+				if let Some(id) = app.session.focus_id()
+					&& let Some(quoted) = super::composer::reply_quote(app, id)
+				{
+					super::composer::reply(app, id, &quoted);
+				}
 				return;
 			},
 			Self::EditDraft => {
