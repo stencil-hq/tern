@@ -9,7 +9,10 @@
 //! Until a controller exists its web view keeps what the app asked for
 //! (address, place, visibility, focus) and applies it on arrival. Title,
 //! address, history, loading, failures, focus and new-window requests
-//! (which open nothing here) reach the app as [`Event::WebView`]. `WebView2`
+//! (which open nothing here) reach the app as [`Event::WebView`]; where the
+//! app allows it ([`WebViews::set_popups`]) a popup the user asked for is
+//! `WebView2`'s to open instead, in a window of its own that keeps
+//! `window.opener`. `WebView2`
 //! reports no scrolling: a script of the app's in the top frame
 //! ([`crate::webview::SCROLL_SCRIPT`]) posts the page's scroll offset through
 //! `chrome.webview`, reported as [`WebViewEvent::Scrolled`]. `WebView2`
@@ -76,7 +79,7 @@ use webview2_com::{
 		GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_2,
 		ICoreWebView2_15, ICoreWebView2Controller, ICoreWebView2Environment,
 		ICoreWebView2EnvironmentOptions, ICoreWebView2NavigationCompletedEventArgs2,
-		ICoreWebView2ProcessFailedEventArgs2,
+		ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2ProcessFailedEventArgs2,
 	},
 	NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
 	ProcessFailedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
@@ -179,6 +182,9 @@ struct Entry {
 	/// Its page leaves a plain Escape to the app ([`WebViewLook::escapes`];
 	/// shared with its accelerator key handler).
 	escapes:    Rc<Cell<bool>>,
+	/// Its page may open popups ([`WebViews::set_popups`]; shared with its
+	/// new-window handler).
+	popups:     Rc<Cell<bool>>,
 	/// What drives its page, from its first call on.
 	#[cfg(feature = "webview-drive")]
 	driver:     Option<Driver>,
@@ -238,6 +244,7 @@ impl WebViews {
 			file: Rc::default(),
 			playing: Rc::default(),
 			escapes: Rc::default(),
+			popups: Rc::default(),
 			#[cfg(feature = "webview-drive")]
 			driver: None,
 		});
@@ -436,6 +443,15 @@ impl WebViews {
 		let stills = std::mem::take(&mut *self.stills.lock());
 		for (id, still) in stills {
 			shared.dispatch(Event::WebView { id, event: WebViewEvent::Snapshot(still) });
+		}
+	}
+
+	/// Whether web view `id`'s page may open the popups the user asks it for
+	/// ([`is_popup`]) in windows of `WebView2`'s own; else they are reported,
+	/// as every other new window is ([`WebViewEvent::NewWindow`]).
+	pub fn set_popups(&self, id: WebViewId, on: bool) {
+		if let Some(entry) = self.views.borrow().iter().find(|e| e.id == id) {
+			entry.popups.set(on);
 		}
 	}
 
@@ -1180,7 +1196,7 @@ fn attach(weak: &Weak<Shared>, id: WebViewId, controller: ICoreWebView2Controlle
 			return;
 		},
 	};
-	let (file, keys) = {
+	let (file, popups, keys) = {
 		let views = shared.webviews.views.borrow();
 		let Some(entry) = views.iter().find(|e| e.id == id) else {
 			drop(views);
@@ -1188,12 +1204,12 @@ fn attach(weak: &Weak<Shared>, id: WebViewId, controller: ICoreWebView2Controlle
 			orphan(controller);
 			return;
 		};
-		(Rc::clone(&entry.file), PageKeys {
+		(Rc::clone(&entry.file), Rc::clone(&entry.popups), PageKeys {
 			playing: Rc::clone(&entry.playing),
 			escapes: Rc::clone(&entry.escapes),
 		})
 	};
-	let subscribed = subscribe(weak, id, &controller, &web, file, keys);
+	let subscribed = subscribe(weak, id, &controller, &web, file, popups, keys);
 	if let Err(e) = &subscribed {
 		tracing::warn!(id = id.0, code = e.code().0, error = %e, "WebView2 refused its handlers");
 		report(
@@ -1267,14 +1283,15 @@ fn app_first(vk: u32) -> bool {
 
 /// Reports `web`'s title, address, loading, failures, history, focus and
 /// new-window requests as web view `id`'s events, routes its accelerator
-/// keys through the window first, and serves its private origin from
-/// `file`.
+/// keys through the window first, serves its private origin from `file`, and
+/// leaves its popups to `WebView2` while `popups` ([`Entry::popups`]).
 fn subscribe(
 	weak: &Weak<Shared>,
 	id: WebViewId,
 	controller: &ICoreWebView2Controller,
 	web: &ICoreWebView2,
 	file: Rc<RefCell<Option<Scope>>>,
+	popups: Rc<Cell<bool>>,
 	keys: PageKeys,
 ) -> windows::core::Result<()> {
 	let mut token = 0_i64;
@@ -1471,6 +1488,19 @@ fn subscribe(
 	let w = weak.clone();
 	let new_window = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
 		if let Some(args) = args {
+			let popup = popups.get()
+				&& is_popup(&args).unwrap_or_else(|e| {
+					tracing::debug!(id = id.0, error = %e, "cannot read the new-window request");
+					false
+				});
+			if popup {
+				// Left unhandled, WebView2 opens the window itself and gives
+				// the page its `WindowProxy`: a page in a web view of the
+				// app's would have no `window.opener`, which sign-in popups
+				// answer through.
+				tracing::debug!(id = id.0, "web view popup left to WebView2");
+				return Ok(());
+			}
 			let mut uri = PWSTR::null();
 			// SAFETY: as above; handled, so WebView2 opens no window.
 			unsafe {
@@ -1628,6 +1658,22 @@ fn scroll_offset(json: &str) -> Option<f64> {
 	(key.trim().trim_matches('"') == crate::webview::SCROLL_HANDLER)
 		.then(|| value.trim().parse::<f64>().ok())
 		.flatten()
+}
+
+/// Whether a page's new-window request `args` is for a popup the user asked
+/// for: a window whose size or position it gave (`window.open(url, name,
+/// "width=…,height=…")`) from a click or key press. `WebView2` blocks no
+/// popups, so one a page opens by itself is not taken for the user's.
+fn is_popup(args: &ICoreWebView2NewWindowRequestedEventArgs) -> windows::core::Result<bool> {
+	let (mut user, mut size, mut position) = (BOOL::default(), BOOL::default(), BOOL::default());
+	// SAFETY: plain reads of the event's arguments.
+	unsafe {
+		args.IsUserInitiated(&mut user)?;
+		let features = args.WindowFeatures()?;
+		features.HasSize(&mut size)?;
+		features.HasPosition(&mut position)?;
+	}
+	Ok(user.as_bool() && (size.as_bool() || position.as_bool()))
 }
 
 /// `web`'s history state.

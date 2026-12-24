@@ -943,6 +943,7 @@ impl Host {
 		if let wpe::Recovery::Moved(moved) = recovery {
 			let webviews = &shared.webviews;
 			webviews.create(id, shared, &moved.url, moved.rect);
+			webviews.set_popups(id, moved.popups);
 			webviews.update(shared, id, moved.rect, Some(moved.look));
 			webviews.restack(id, moved.above);
 			webviews.set_visible(shared, id, moved.visible);
@@ -1000,6 +1001,20 @@ impl Host {
 		self
 			.shared
 			.defer(Deferred::Web(WebMutation::Visible(id, visible)));
+	}
+
+	/// Lets web view `id`'s page open the popups the user asks it for (a
+	/// click that ends in a `window.open` with a size or position) in windows
+	/// of `WebView2`'s own, unreported, where they keep their
+	/// `window.opener`; off (the default), they are reported as any new window
+	/// is ([`WebViewEvent::NewWindow`](crate::WebViewEvent::NewWindow)). A
+	/// page WPE WebKit draws always reports them.
+	#[cfg(feature = "webview")]
+	pub fn set_webview_popups(&mut self, id: WebViewId, on: bool) {
+		if self.shared.wpe.has(id) {
+			return self.shared.wpe.set_popups(id, on);
+		}
+		self.shared.webviews.set_popups(id, on);
 	}
 
 	/// Loads `url` in web view `id`.

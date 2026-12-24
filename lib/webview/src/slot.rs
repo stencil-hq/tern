@@ -125,7 +125,8 @@ pub enum WebEvent {
 	/// The web view gained (`true`) or lost keyboard focus.
 	Focus(bool),
 	/// The page asked for a new window (a `target="_blank"` link,
-	/// `window.open`) at this address; nothing opens unless the app does.
+	/// `window.open`) at this address; nothing opens unless the app does, or
+	/// lets the page open its popups ([`WebDocument::set_web_popups`]).
 	NewWindow(String),
 	/// The still asked for with [`WebDocument::web_snapshot`]: `key` is the
 	/// image, registered with the document and kept by the slot as its
@@ -422,6 +423,9 @@ pub struct WebSlot {
 	/// A plain Escape is the app's before the page's
 	/// ([`WebDocument::set_web_escapes`]).
 	pub escapes: bool,
+	/// The page may open popups in windows of the engine's own
+	/// ([`WebDocument::set_web_popups`]).
+	pub popups: bool,
 	/// While the element does not show, the size (CSS px) its page stays
 	/// live at out of sight ([`WebDocument::set_web_offstage`]); `None`: it
 	/// hides.
@@ -495,6 +499,7 @@ impl WebSlot {
 			page_zoom: 1.0,
 			isolated: false,
 			escapes: false,
+			popups: false,
 			offstage: None,
 			load: None,
 			navs: Vec::new(),
@@ -650,6 +655,14 @@ pub trait WebDocument {
 	/// a frame's keys never reach the app) give the page every key. Gives
 	/// the element a slot with no address yet when it has none.
 	fn set_web_escapes(&mut self, node: NodeId, escapes: bool);
+
+	/// Lets element `node`'s page open the popups the user asks it for (a
+	/// click that ends in a `window.open` with a size or position) in windows
+	/// of the engine's own, unreported: they keep their `window.opener`, which
+	/// sign-in popups answer through. Off (the default), and for every other
+	/// new window, the page only asks ([`WebEvent::NewWindow`]). `WebView2`
+	/// alone opens any (Windows). Ignored without a web view.
+	fn set_web_popups(&mut self, node: NodeId, popups: bool);
 
 	/// Keeps element `node`'s page live while the element does not show:
 	/// laid out at `size` (CSS px), painting and running its timers as a
@@ -834,6 +847,12 @@ impl WebDocument for Document {
 		{
 			slot.escapes = escapes;
 			self.mark_paint(node);
+		}
+	}
+
+	fn set_web_popups(&mut self, node: NodeId, popups: bool) {
+		if let Some(slot) = slot_mut(self, node) {
+			slot.popups = popups;
 		}
 	}
 

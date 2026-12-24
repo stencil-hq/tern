@@ -94,6 +94,7 @@ versions (`src/changelog.rs`).
 
 - Codex CLI and some other programs did not show images in WSL panes
 - `ssh` from nushell could fail with "missing or unsuitable terminal: xterm-kitty"
+- Signing in to a site through a popup, such as Sign in with Google, did not finish in browser blocks
 
 #### Linux
 

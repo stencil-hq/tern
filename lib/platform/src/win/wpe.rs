@@ -1036,6 +1036,9 @@ struct Entry {
 	store:   KeptStore,
 	/// The proxy its page loads through.
 	proxy:   Option<KeptProxy>,
+	/// Its page may open popups, once `WebView2` draws it
+	/// ([`Views::set_popups`]).
+	popups:  bool,
 }
 
 /// What became of a web view whose engine failed its page
@@ -1061,6 +1064,8 @@ pub struct Moved {
 	pub visible: bool,
 	/// It had the keyboard.
 	pub focused: bool,
+	/// Its page may open popups.
+	pub popups:  bool,
 	/// The sibling window right above its container (null: it was on top),
 	/// to stack the new one where it stood.
 	pub above:   HWND,
@@ -1185,6 +1190,14 @@ impl Views {
 		self.0.borrow().iter().any(|entry| entry.web.id == id)
 	}
 
+	/// Keeps whether web view `id`'s page may open popups for `WebView2`, if
+	/// the view moves there ([`Self::recover`]): WPE WebKit reports them all.
+	pub fn set_popups(&self, id: WebViewId, on: bool) {
+		if let Some(entry) = self.0.borrow_mut().iter_mut().find(|e| e.web.id == id) {
+			entry.popups = on;
+		}
+	}
+
 	/// Embeds web view `id` loading `url` at `rect` in `shared`'s window,
 	/// in front of the others, its data kept in `store` (through `proxy`:
 	/// in the store of the proxy's realm beside it); a page that cannot
@@ -1249,6 +1262,7 @@ impl Views {
 			address: Rc::clone(&address),
 			store: KeptStore::of(store),
 			proxy: proxy.map(KeptProxy::of),
+			popups: false,
 		};
 		Entry::arrange(&entry.placement(scale), entry.page);
 		show(entry.frame, entry.shown());
@@ -1307,6 +1321,7 @@ impl Views {
 			look: entry.look,
 			visible: entry.web.visible.get(),
 			focused,
+			popups: entry.popups,
 			above,
 		})))
 	}

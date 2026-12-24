@@ -237,6 +237,8 @@ struct Live {
 	addresses: Option<WebAddresses>,
 	/// What its page needs of the engine (its slot's when it was made).
 	needs:     WebNeeds,
+	/// Its page may open popups (as pushed).
+	popups:    bool,
 	/// Whether it shows (as pushed).
 	shown:     bool,
 	/// Its look as pushed (meaningful once it showed).
@@ -380,6 +382,12 @@ impl Views {
 			};
 			match self.live.iter_mut().find(|l| l.node == node) {
 				Some(live) => {
+					// Not part of its look, which waits for the page to show: a
+					// tab out of sight can ask for a popup too.
+					if slot.popups != live.popups {
+						live.popups = slot.popups;
+						host.set_webview_popups(live.id, slot.popups);
+					}
 					if requests.load {
 						host.webview_navigate(live.id, &slot.load_url());
 					}
@@ -426,6 +434,7 @@ impl Views {
 						"created a web view"
 					);
 					host.set_webview_visible(id, false);
+					host.set_webview_popups(id, slot.popups);
 					self.opened.push(node);
 					// It loads fresh (history commands were for no page), with
 					// the focus asked for before it existed.
@@ -466,6 +475,7 @@ impl Views {
 						proxy: slot.proxy.clone(),
 						addresses: slot.addresses.clone(),
 						needs: slot.needs,
+						popups: slot.popups,
 						shown: false,
 						next: look.clone(),
 						look,
@@ -838,6 +848,7 @@ mod tests {
 			proxy: None,
 			addresses: None,
 			needs: WebNeeds::Basic,
+			popups: false,
 			shown: true,
 			next: look.clone(),
 			look,
