@@ -912,7 +912,7 @@ pub struct Settings {
 	/// How chat transcripts on surfaces (omp's) read: Reader, Spine or
 	/// Console.
 	pub surface_chat:            Chat,
-	/// How wide the Reader and Spine chat styles' column runs: Standard, Wide
+	/// How wide a chat's column runs: Standard, Wide
 	/// or the pane's full width (Settings › Appearance › Programs › Chat width).
 	pub chat_width:              ChatWidth,
 	/// How an empty Reader chat opens: an intro picked per launch, or the

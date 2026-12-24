@@ -441,10 +441,7 @@ impl View {
 			fresh.then_some("sf-fresh"),
 			env.compact.then_some("sf-compact"),
 			st.look.skin.map(Chat::class),
-			st.look
-				.skin
-				.filter(|chat| chat.sized())
-				.and_then(|_| env.chat_width.class()),
+			st.look.skin.and_then(|_| env.chat_width.class()),
 			chat_skin.then_some(env.intro.class()),
 		];
 		if st.sync.classes != classes {

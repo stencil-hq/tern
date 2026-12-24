@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Chat width now works in the Console chat style, not only Reader and Spine
+
 ## 1.0.4
 
 ### Added

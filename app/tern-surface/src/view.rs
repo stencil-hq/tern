@@ -484,9 +484,8 @@ pub struct Env<'a> {
 	/// branch's pull request): chips in the composer bar after the place
 	/// ([`sync_tags`], `.sf-tags`).
 	pub tags:              Tags<'a>,
-	/// Tern's "Chat width": how wide the Reader and Spine chat styles' column
-	/// runs (`.sf-width-wide`, `.sf-width-full` on the regions); Console keeps
-	/// its own measure ([`Chat::sized`]).
+	/// Tern's "Chat width": how wide the chat style's column runs
+	/// (`.sf-width-wide`, `.sf-width-full` on the regions).
 	pub chat_width:        ChatWidth,
 	/// How an empty Reader chat opens (`.sf-intro-*` on the regions): Tern
 	/// picks one per launch unless its "Welcome intro" setting names one.
@@ -656,12 +655,6 @@ impl Chat {
 		}
 	}
 
-	/// Whether [`Env::chat_width`] sizes this style's column: Reader's and
-	/// Spine's; Console keeps its terminal measure.
-	pub const fn sized(self) -> bool {
-		matches!(self, Self::Reader | Self::Spine)
-	}
-
 	/// How this style's dock sits in the pane: the Reader's composer card
 	/// floats clear of its edges, the scrollbar and the transcript running
 	/// on beside and under it to the pane's bottom, and waits in the pane's
@@ -692,21 +685,20 @@ impl Chat {
 	}
 }
 
-/// How wide a chat's column runs in the styles it sizes ([`Env::chat_width`],
-/// [`Chat::sized`]).
+/// How wide a chat's column runs ([`Env::chat_width`]).
 ///
-/// The transcript keeps to it and the composer to a narrower box, both
-/// centered in the pane. Each style's sheet sets the widths.
+/// The transcript keeps to it, centered in the pane, as does the composer
+/// (Reader's on a narrower box). Each style's sheet sets the widths.
 #[derive(
 	Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum ChatWidth {
 	/// A reading column: Reader's on 880px, its composer 736px; Spine's 920px
-	/// column, its prose on 760px.
+	/// column, its prose on 760px; Console's 1040px.
 	#[default]
 	Standard,
 	/// A broader one: Reader's on 1000px, its composer 856px; Spine's 1240px
-	/// column, its prose on 1080px.
+	/// column, its prose on 1080px; Console's 1240px.
 	Wide,
 	/// The pane's whole width, the prose with it; Reader's composer 144px
 	/// narrower (at least 736px).
@@ -726,8 +718,7 @@ impl ChatWidth {
 		}
 	}
 
-	/// The class a sized style's regions carry for it; none for the standard
-	/// column.
+	/// The class the regions carry for it; none for the standard column.
 	const fn class(self) -> Option<&'static str> {
 		match self {
 			Self::Standard => None,

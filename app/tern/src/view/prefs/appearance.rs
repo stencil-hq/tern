@@ -821,7 +821,7 @@ fn programs(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		model,
 		sec,
 		&stencil_i18n::tr!("prefs.appearance.chat_width"),
-		&stencil_i18n::tr!("prefs.appearance.how_wide_reader_s_and_spine_s"),
+		&stencil_i18n::tr!("prefs.appearance.how_wide_the_chat_s_column_runs"),
 		&widths,
 		|s| s.chat_width,
 		|s, v| s.chat_width = v,

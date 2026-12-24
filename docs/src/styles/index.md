@@ -317,7 +317,7 @@ shape `main` itself:
 | --- | --- |
 | Reader | Centers `main`'s children on an 880px measure, 20px apart, with `24px 16px 20px` padding; the composer sits 144px inside the measure (Chat width Wide: 1000px; Full width: the pane's, `.sf-width-wide` / `.sf-width-full` on the regions). |
 | Spine | One column at most 920px wide (Chat width Wide: 1240px; Full width: the pane's, `.sf-width-wide` / `.sf-width-full` on the regions), centered, with a rail drawn by `main::before`. |
-| Console | One column at most 1040px wide, centered, with a 3-cell left gutter, children 0.75 lines apart. |
+| Console | One column at most 1040px wide (Chat width Wide: 1240px; Full width: the pane's, `.sf-width-wide` / `.sf-width-full` on the regions), centered, with a 3-cell left gutter, children 0.75 lines apart. |
 
 A plugin block is a **screen** surface: its regions mount in the pane's
 cover (`.tv-cover`), and every skin turns its measure off there, so `main`
