@@ -20,8 +20,9 @@
 //! `studio.css`, Settings alone) places and styles per layout (`html.lay-*`)
 //! and hides where a layout leaves them out. Tabs take
 //! dropped panes
-//! (`panedrag::attach_tab`), the new-tab button takes one into a tab of its
-//! own (`panedrag::attach_space`) and opens dropped files in new tabs
+//! (`panedrag::attach_tab`), the new-tab button and the strip's empty space
+//! take one into a tab of its own (`panedrag::attach_space`,
+//! `panedrag::attach_empty`), the button opens dropped files in new tabs
 //! (`files::drag::attach_new_tab`), and tabs are dragged to new places
 //! ([`tabdrag`]). Shift-clicks and ⌘-clicks (Ctrl on PCs) pick tabs
 //! together (`.picked`), which closing closes together ([`pick`],
@@ -969,6 +970,13 @@ pub fn mount(app: &mut Tern) {
 	super::sidebar::mount_rail_grip(ui, bar);
 	let add = super::addstrip::mount(ui, add_btn, add_icon, blocks);
 	panedrag::attach_space(ui, add_btn, None);
+	panedrag::attach_empty(ui, bar, move |doc, ev, _| {
+		let on = ev.target;
+		let empty = on == bar || on == inner || on == tabs || doc.has_class(on, "tb-sp");
+		// With vertical tabs the bar lists none: the sidebar takes the pane.
+		(empty && !doc.has_class(doc.root(), "tabs-v"))
+			.then_some(panedrag::Landing { space: None, lit: add_btn })
+	});
 	super::files::drag::attach_new_tab(ui, add_btn);
 	tabdrag::attach(ui, tabs, List::Bar);
 	// One Tab stop (the active tab); ← → Home End move to another, ⏎ / Space

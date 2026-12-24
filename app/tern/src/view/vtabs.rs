@@ -38,7 +38,8 @@
 //! session's on the same host, and dragging a
 //! group's head moves the whole session among its host's: the switcher
 //! order, which restarts keep ([`super::tabdrag`]). ⌥↑↓ on a focused head
-//! moves its session too.
+//! moves its session too. A pane dropped on the list's empty space gets a
+//! new tab in the session it was dropped on ([`landing`]).
 //!
 //! Switching animates FLIP-style: every tab measures where it was, the
 //! chrome switches, and each tab travels from its old place into its new
@@ -208,8 +209,28 @@ pub fn mount_list(app: &mut Tern, side: NodeId) {
 	let ghosts = ui!(retain ui, side => <div class="tn-vt tn-vt-ghosts" aria-hidden="true"/>);
 	ui.attach_component_sheets(ghosts, "tn-vt-ghosts", &[tabbar::TABS]);
 	tabdrag::attach(ui, list, List::Vertical);
+	panedrag::attach_empty(ui, list, landing);
 	ui.on_event(list, EventKind::Wheel, wheel);
 	app.vtabs.list = list;
+}
+
+/// Where `pane` dropped at `ev` on the list's empty space lands: the session
+/// around the pointer, else (between sessions, below the last) the nearest
+/// one above on the pane's host, as a pane cannot move to another.
+fn landing(doc: &Document, ev: &Event, pane: u64) -> Option<panedrag::Landing> {
+	let list = ev.current;
+	let entry = doc
+		.inclusive_ancestors(ev.target)
+		.find(|&n| doc.parent(n) == Some(list));
+	let (space, group) = match entry {
+		Some(entry) => mounted(doc, list).find(|(_, group)| group.root == entry),
+		None => mounted(doc, list)
+			.filter(|&(space, group)| {
+				host_of(space) == host_of(pane) && doc.rect_now(group.root).raw().y <= ev.y
+			})
+			.last(),
+	}?;
+	Some(panedrag::Landing { space: Some(space), lit: group.head })
 }
 
 /// Mounts the filter row into the sidebar: the field, and a Preferences

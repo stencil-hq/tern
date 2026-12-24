@@ -25,6 +25,10 @@ versions (`src/changelog.rs`).
 
 - Text in native UI can be struck through in its own color with the `strike` style
 
+#### Tabs
+
+- Drag a parked pane, or a block by its grip, onto empty space in the tab bar or sidebar to give it a new tab in that session
+
 ### Changed
 
 - **Lighter on your machine**: scrolling uses less GPU, fast terminal output less CPU, and text and blurred panels less video memory
