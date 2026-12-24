@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Linux
+
+- On GNOME 43 and older (Wayland), a maximized window could shrink after switching apps, and then needed two clicks to maximize
+- On GNOME 43 and older (Wayland), the quick terminal could grow each time it was shown again
+
 ## 1.0.4
 
 ### Added

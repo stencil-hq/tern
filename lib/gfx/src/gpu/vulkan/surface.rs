@@ -167,6 +167,9 @@ pub struct Swapchain {
 	fresh:      Vec<AtomicBool>,
 	/// The transform the swapchain was made with.
 	transform:  vk::SurfaceTransformFlagsKHR,
+	/// The size of its images in pixels.
+	#[cfg(target_os = "linux")]
+	size:       [u32; 2],
 	/// A Wayland swapchain belongs to exactly one mapping of its window.
 	#[cfg(target_os = "linux")]
 	generation: u64,
@@ -269,7 +272,8 @@ impl Swapchain {
 		};
 		#[cfg(target_os = "linux")]
 		let presented = if let Some(commits) = &self.handle.surface.commits {
-			let Some(result) = commits.present_buffer(self.generation, present) else {
+			let sized = || commits.commit_buffer(self.size, present);
+			let Some(result) = commits.present_buffer(self.generation, sized) else {
 				// Unmapped since acquire. Submission already signals this
 				// image's semaphore: retire the swapchain, never re-signal it.
 				// As on an out-of-date present the flight pins it until done.
@@ -729,6 +733,8 @@ impl backend::Surface<Vulkan> for Surface {
 			present,
 			transform,
 			#[cfg(target_os = "linux")]
+			size,
+			#[cfg(target_os = "linux")]
 			generation: self
 				.handle
 				.commits
@@ -872,6 +878,8 @@ impl Swapchain {
 			present: vec![present],
 			fresh: vec![AtomicBool::new(false)],
 			transform: vk::SurfaceTransformFlagsKHR::IDENTITY,
+			#[cfg(target_os = "linux")]
+			size: [1, 1],
 			#[cfg(target_os = "linux")]
 			generation: 0,
 			state: Mutex::default(),

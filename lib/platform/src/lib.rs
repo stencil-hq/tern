@@ -501,6 +501,13 @@ pub use webview::{
 #[cfg(windows)]
 pub use win::{Host, Proxy, Window};
 
+/// The device pixels a side of `points` covers at `scale`. A window's buffers
+/// are made in this size, which its Wayland host waits for: both must round
+/// the same way.
+pub fn device_pixels(points: f64, scale: f64) -> u32 {
+	(points * scale).round() as u32
+}
+
 /// Configuration of a window: the first one, opened by [`run`], and on
 /// macOS, Linux and Windows the ones opened through `Host::open_window`.
 ///
