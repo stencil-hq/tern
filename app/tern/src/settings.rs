@@ -23,7 +23,8 @@ pub use files::{
 };
 pub use keybinds::{Binding, DEFAULT_PREFIX, KeymapPreset, OptionKey, QuickStyle};
 pub use layout::{
-	Gaps, Layout, PaneHeaders, ProgramSettings, TabOrientation, WelcomeIntro, random_intro,
+	Gaps, Layout, PaneHeaders, PileScope, ProgramSettings, TabOrientation, WelcomeIntro,
+	random_intro,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -757,6 +758,9 @@ pub struct Settings {
 	pub system_traffic_lights:   bool = true,
 	/// When panes wear their headers.
 	pub pane_headers:            PaneHeaders,
+	/// Which tabs show a parked pane's card (Settings › Appearance › Show
+	/// parked panes).
+	pub park_pile_scope:         PileScope,
 	/// How far panes without focus recede under a wash (`.tn-pane.dim`,
 	/// `stage.css`) while a split or a focused picture-in-picture shares the
 	/// window, 0–[`MAX_DIM`] %: the share of contrast their text gives up;

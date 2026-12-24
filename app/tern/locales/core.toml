@@ -35748,6 +35748,12 @@ vi = "Luôn luôn"
 zh-Hans = "始终显示"
 zh-Hant = "始終顯示"
 
+[core.settings_pile_scope_label.every_tab]
+en = "In every tab"
+
+[core.settings_pile_scope_label.own_tab]
+en = "In their own tab"
+
 [core.settings_program_settings_label.window]
 en = "Window"
 ar = "نافذة"
