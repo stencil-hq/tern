@@ -913,7 +913,7 @@ fn run(text: &str, span: u32) -> InlineItem {
 }
 
 const fn edge(width: f32, start: bool, span: u32) -> InlineItem {
-	InlineItem::Edge { width, start, span }
+	InlineItem::Edge { width, start, span, bidi: None }
 }
 
 /// Lines holding any fragment of `span`.
@@ -2404,4 +2404,41 @@ fn font_metrics_round_to_device_px() {
 	assert_eq!(fonts.metrics(&style).ascent, 15.0);
 	fonts.set_device_scale(2.0);
 	assert_eq!(fonts.metrics(&style).ascent, 14.5);
+}
+
+#[test]
+fn an_isolate_orders_its_text_alone_and_adds_no_caret_stop() {
+	let mut fonts = fonts();
+	let isolate =
+		|start, control| InlineItem::Edge { width: 0.0, start, span: 2, bidi: Some(control) };
+	// Right-to-left prose around the command `--x`.
+	let items = [
+		run("אב ", 1),
+		isolate(true, '\u{2066}'),
+		run("--x", 3),
+		isolate(false, '\u{2069}'),
+		run(" גד", 4),
+	];
+	let paragraph = layout(&mut fonts, &items, None, &pre(Direction::Rtl));
+	let x = |span, offset| paragraph.caret(span, offset).0;
+	assert!(x(3, 0) < x(3, 1) && x(3, 1) < x(3, 2), "the dashes stay before the letter");
+	assert!(x(1, 0) > x(3, 2) && x(3, 0) > x(4, 4), "between its neighbors");
+
+	// It decides no direction, and its end is still the end of its text.
+	let items =
+		[run("ab ", 1), isolate(true, '\u{2067}'), run("--x", 3), isolate(false, '\u{2069}')];
+	let paragraph = layout(&mut fonts, &items, None, &pre(Direction::Auto));
+	assert!(!paragraph.is_rtl());
+	assert!(paragraph.caret(3, 0).0 > paragraph.caret(3, 2).0, "a right-to-left isolate");
+}
+
+#[test]
+fn padding_stays_on_both_sides_of_code_ending_a_right_to_left_line() {
+	let mut fonts = fonts();
+	let items = [run("אב ", 1), edge(5.0, true, 2), run("cd", 3), edge(7.0, false, 4)];
+	let paragraph = layout(&mut fonts, &items, None, &pre(Direction::Rtl));
+	let (start, end) = (paragraph.span_rects(2)[0], paragraph.span_rects(4)[0]);
+	let code = paragraph.span_rects(3)[0];
+	assert!((start.x + start.w - code.x).abs() < 1e-3, "{start:?} before {code:?}");
+	assert!((code.x + code.w - end.x).abs() < 1e-3, "{end:?} after {code:?}");
 }

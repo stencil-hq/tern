@@ -464,6 +464,10 @@ pub enum InlineItem {
 		start: bool,
 		/// Caller's span id.
 		span:  u32,
+		/// The bidi control this edge stands for (CSS `unicode-bidi`), such as
+		/// an isolate's U+2066 or U+2069. Only level resolution sees it: it is
+		/// no text of the paragraph.
+		bidi:  Option<char>,
 	},
 	/// A float among the content (CSS 2.1 §9.5): it takes no room on its
 	/// line; the [`Exclusions`] a paragraph is laid out around
@@ -1663,7 +1667,12 @@ impl Prepared {
 			para.direction
 		};
 		let base = bidi::base_level(&text, direction);
-		let bidi_text = if base.is_some() && vertical && infos.iter().any(upright) {
+		// Only a right-to-left isolate needs levels in left-to-right text.
+		let controls = items.iter().any(|item| {
+			matches!(item, InlineItem::Edge { bidi: Some(control), .. }
+				if base.is_some() || *control == '\u{2067}')
+		});
+		let mut bidi_text = if base.is_some() && vertical && infos.iter().any(upright) {
 			// Upright text participates in bidi as strong LTR. Keep the
 			// original offsets and the actual content used by shaping.
 			let mut bidi_text = text.as_ref().to_owned();
@@ -1683,11 +1692,20 @@ impl Prepared {
 		} else {
 			None
 		};
+		let bidi_starts = if controls {
+			let source = bidi_text.as_deref().unwrap_or(&text);
+			let (with, moved) = with_controls(source, items, &ranges, &item_clusters, &starts);
+			bidi_text = Some(with);
+			Cow::Owned(moved)
+		} else {
+			Cow::Borrowed(starts.as_slice())
+		};
 		let level = bidi_text
 			.as_deref()
 			.map_or(base, |text| bidi::base_level(text, direction));
 		if let Some(base) = level {
-			assign_levels(&mut clusters, &starts, bidi_text.as_deref().unwrap_or(&text), base);
+			let text = bidi_text.as_deref().unwrap_or(&text);
+			assign_levels(&mut clusters, &bidi_starts, text, base);
 		}
 		let text_clusters = clusters.len() - non_text;
 		let mut prepared = Self {
@@ -3624,6 +3642,7 @@ impl Prepared {
 			},
 			para,
 		);
+		level_edges(clusters, levels);
 		bidi::visual_order(levels, order);
 		let advance = |index: usize| xs[index + 1] - xs[index];
 		// Logical width (hanging spaces and all) against the content width (or
@@ -3763,9 +3782,31 @@ fn box_top(info: &ItemInfo, line: &Line) -> f32 {
 	}
 }
 
+/// `text` with the bidi controls its edges stand for ([`InlineItem::Edge`]),
+/// and where each cluster starts in it.
+fn with_controls(
+	text: &str,
+	items: &[InlineItem],
+	ranges: &[SpanRange],
+	item_clusters: &[Range<usize>],
+	starts: &[u32],
+) -> (String, Vec<u32>) {
+	let mut out = String::with_capacity(text.len() + items.len() * '\u{2066}'.len_utf8());
+	let mut moved = Vec::with_capacity(starts.len());
+	for ((item, range), clusters) in items.iter().zip(ranges).zip(item_clusters) {
+		let shift = (out.len() - range.bytes.start) as u32;
+		moved.extend(starts[clusters.clone()].iter().map(|start| start + shift));
+		if let InlineItem::Edge { bidi: Some(control), .. } = item {
+			out.push(*control);
+		}
+		out.push_str(&text[range.bytes.clone()]);
+	}
+	moved.push(out.len() as u32);
+	(out, moved)
+}
+
 /// Gives every cluster its embedding level in a paragraph of level `base`
-/// over the processed `text`, and marks white space for rule L1. Edges take
-/// the level of the content they are glued to.
+/// over the processed `text`, and marks white space for rule L1.
 fn assign_levels(clusters: &mut [Cluster], starts: &[u32], text: &str, base: Level) {
 	let _span = tracing::trace_span!("bidi_levels", bytes = text.len()).entered();
 	let info = BidiInfo::new(text, Some(base));
@@ -3778,14 +3819,19 @@ fn assign_levels(clusters: &mut [Cluster], starts: &[u32], text: &str, base: Lev
 			cluster.level = base.number();
 		}
 	}
+}
+
+/// Gives each edge among a line's `clusters` the level of the content it is
+/// glued to, so it stays at that content's side.
+fn level_edges(clusters: &[Cluster], levels: &mut [u8]) {
 	for index in 1..clusters.len() {
 		if clusters[index].kind == Kind::EdgeEnd {
-			clusters[index].level = clusters[index - 1].level;
+			levels[index] = levels[index - 1];
 		}
 	}
 	for index in (0..clusters.len().saturating_sub(1)).rev() {
 		if clusters[index].kind == Kind::EdgeStart {
-			clusters[index].level = clusters[index + 1].level;
+			levels[index] = levels[index + 1];
 		}
 	}
 }

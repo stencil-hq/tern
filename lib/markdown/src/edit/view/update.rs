@@ -24,7 +24,7 @@ use super::{
 	render::{HACK_TEXT, NodeView, NodeViews, display_text, mark_dom, node_dom},
 };
 use crate::{
-	Align,
+	Align, direction,
 	edit::{
 		model::{Attrs, Fragment, Mark, MarkSet, MarkType, Node, NodeType},
 		source,
@@ -427,9 +427,9 @@ impl Renderer<'_> {
 	}
 
 	/// What a default-drawn node's DOM takes from its children and
-	/// position: a list's `tasks` class and item numbers (stencil-ui
-	/// numbers markers from 1 and ignores `start`), a tight item's leading
-	/// paragraph margin, table cells' alignment.
+	/// position: a list's `tasks` and `rtl` classes and item numbers
+	/// (stencil-ui numbers markers from 1 and ignores `start`), a tight item's
+	/// leading paragraph margin, table cells' alignment.
 	fn patch(&mut self, id: DescId, node: &Node) {
 		let desc = self.tree.get(id);
 		if matches!(desc.kind, Kind::Node { custom: true, .. }) {
@@ -445,6 +445,8 @@ impl Renderer<'_> {
 					.iter()
 					.any(|li| li.attrs().checked().is_some());
 				self.ui.toggle_class(dom, "tasks", tasks);
+				let rtl = direction::node(node).unwrap_or(false);
+				self.ui.toggle_class(dom, "rtl", rtl);
 				let start = match node.attrs() {
 					Attrs::OrderedList { start, .. } if *start != 1 => Some(*start),
 					_ => None,

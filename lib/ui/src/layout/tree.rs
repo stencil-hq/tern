@@ -2223,6 +2223,9 @@ impl<'a> Tree<'a> {
 		let mut para = style::paragraph_style(&cs);
 		para.white_space = text::WhiteSpace::Pre;
 		para.ellipsis = false;
+		if cs.writing_axes().1 == K::Rtl {
+			para.direction = text::Direction::Rtl;
+		}
 		para.align = text::Align::Left;
 		para.span_style.raise = style::text_baseline_shift(&cs, &mut self.doc.fonts);
 		let items =
@@ -2270,6 +2273,8 @@ impl<'a> Tree<'a> {
 			} else {
 				il.border.top + il.padding.top - paragraph.width
 			}
+		} else if paragraph.is_rtl() {
+			il.width - il.border.right - il.padding.right
 		} else {
 			il.border.left + il.padding.left - paragraph.width
 		};
@@ -2344,6 +2349,8 @@ impl<'a> Tree<'a> {
 			} else {
 				il.border.top - hanging
 			}
+		} else if cs.writing_axes().1 == K::Rtl {
+			il.width - il.border.right + hanging - width
 		} else {
 			il.border.left - hanging
 		};

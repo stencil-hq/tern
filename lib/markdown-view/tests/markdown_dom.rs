@@ -1960,3 +1960,36 @@ fn code_blocks_highlight_in_the_background() {
 		"an unknown language stays plain"
 	);
 }
+
+/// A list hangs its markers on the side its source prose reads from: code
+/// blocks with their headers, inline code and commit chips do not decide.
+#[test]
+fn list_direction_comes_from_its_prose() {
+	let rtl = |src: &str| {
+		let (doc, md) = mount(src);
+		!with_class(&doc, md, "rtl").is_empty()
+	};
+	assert!(rtl("- שלום abc"));
+	assert!(rtl("- `f474651040` שלום."));
+	assert!(rtl("1. ```sh\n   ls\n   ```\n\n   שלום."));
+	assert!(rtl("- src/a.rs:4 שלום"));
+	assert!(!rtl("- abc שלום"));
+	assert!(!rtl("- `שלום` 12"));
+}
+
+/// Inline code keeps its own order inside a right-to-left list.
+#[test]
+fn inline_code_reads_left_to_right_in_a_right_to_left_list() {
+	let (mut doc, md) = mount("- הריצו `--help` עכשיו");
+	doc.add_sheet("markdown.css", stencil_markdown_view::SHEET.css);
+	doc.update(0.0);
+	let list = with_class(&doc, md, "rtl")[0];
+	let glyphs = doc.glyph_info(list);
+	let code: Vec<f32> = glyphs
+		.iter()
+		.filter(|g| doc.text_content(g.node) == "--help")
+		.map(|g| g.position.x)
+		.collect();
+	assert_eq!(code.len(), 6);
+	assert!(code.is_sorted(), "{code:?}");
+}

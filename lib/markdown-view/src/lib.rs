@@ -3396,7 +3396,9 @@ impl<'b> Builder<'b> {
 				p
 			},
 			Block::List { start, tight, tasks, items } => {
-				self.list(parent, *start, ListShape { tight: *tight, tasks: *tasks }, items)
+				let list = self.list(parent, *start, ListShape { tight: *tight, tasks: *tasks }, items);
+				self.doc.toggle_class(list, "rtl", block.reads_rtl());
+				list
 			},
 			Block::Callout { kind, title, blocks } => {
 				let callout = self.el(parent, Tag::Div, &["callout", kind.class()]);

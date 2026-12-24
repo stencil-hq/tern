@@ -526,6 +526,25 @@ fn text(t: &str) -> Fragment {
 }
 
 #[test]
+fn a_list_hangs_its_markers_on_the_side_its_prose_reads_from() {
+	let doc = doc_![ul![li![p![code!["ls"], " سلام"]]], ul![li![p!["abc"]]]]
+		.node()
+		.clone();
+	let (mut ui, mut view) = shown(&doc);
+	let second = doc.child(0).node_size();
+	let rtl =
+		|ui: &Document, view: &DocView, pos| ui.has_class(view.node_dom(pos).expect("drawn"), "rtl");
+	assert!(rtl(&ui, &view, 0), "inline code does not decide");
+	assert!(!rtl(&ui, &view, second));
+	// Typing before the Latin word turns its list around, deleting it back.
+	let next = step(&mut ui, &mut view, &doc, |tr| tr.insert(second + 3, text("ب ")));
+	assert!(rtl(&ui, &view, second));
+	let end = second + 3 + "ب ".len();
+	step(&mut ui, &mut view, &next, |tr| tr.delete(second + 3, end));
+	assert!(!rtl(&ui, &view, second));
+}
+
+#[test]
 fn draws_keep_the_dom_of_untouched_nodes() {
 	// `doesn't redraw nodes after changes`
 	let built = doc_![h1!["foo<a>"], p!["bar"]];

@@ -703,7 +703,7 @@ properties! {
 		WritingMode => "writing-mode", "horizontal-tb", true, false, Layout;
 		TextOrientation => "text-orientation", "mixed", true, false, Layout;
 		Direction => "direction", "ltr", true, false, Layout;
-		UnicodeBidi => "unicode-bidi", "normal", false, false, Paint;
+		UnicodeBidi => "unicode-bidi", "normal", false, false, Layout;
 		FontVariationSettings => "font-variation-settings", "normal", true, false, Layout;
 		FontOpticalSizing => "font-optical-sizing", "auto", true, false, Layout;
 		// Keep the logical longhands consecutive for `is_logical`.

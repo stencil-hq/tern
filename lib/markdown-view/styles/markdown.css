@@ -17,6 +17,22 @@
 	.br {
 		display: block;
 	}
+	/* each block reads by its own first strong letter */
+	:is(p, h1, h2, h3, h4, .li-t, th, td, dt, dd, .md-summary) {
+		unicode-bidi: plaintext;
+	}
+	/* inline code reads left to right by itself and leaves its paragraph's direction to the prose */
+	:not(pre) > code {
+		direction: ltr;
+		unicode-bidi: isolate;
+	}
+	/* a list whose text reads right to left (`Block::reads_rtl`) hangs its markers on the right */
+	:is(ul, ol) {
+		direction: ltr;
+		&.rtl {
+			direction: rtl;
+		}
+	}
 	li > .li-t {
 		display: block;
 	}
@@ -41,17 +57,17 @@
 	}
 	ul.tasks li ul {
 		list-style-type: disc;
-		padding-left: 22px;
+		padding-inline-start: 22px;
 		li {
 			display: list-item;
-			padding-left: 3px;
+			padding-inline-start: 3px;
 		}
 		&.tasks {
 			list-style-type: none;
-			padding-left: 0;
+			padding-inline-start: 0;
 			li {
 				display: flex;
-				padding-left: 0;
+				padding-inline-start: 0;
 			}
 		}
 	}

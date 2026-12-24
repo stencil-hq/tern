@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Persian, Arabic and Hebrew paragraphs and lists in chats and Markdown read from the left with their punctuation out of place; they now start from the right
+
 ## 1.0.4
 
 ### Added
