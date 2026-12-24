@@ -34,6 +34,54 @@ impl Grid {
 			.unwrap_or_else(|| f32::from(slot) * h)
 	}
 
+	/// The columns (first, count) the `cols` from logical column `col` on of
+	/// drawn slot `slot` show between, whatever else lies there: what is
+	/// placed beside them.
+	fn shown_cols(&self, doc: &Document, slot: u16, col: u16, cols: u16) -> (u16, u16) {
+		let cells = doc.painted::<Cells>(self.drawn.rows_el);
+		let row = cells
+			.as_ref()
+			.and_then(|cells| cells.frame.rows.get(usize::from(slot)));
+		let spans = row.map_or_default(|row| row.spans(col, cols));
+		match (spans.first(), spans.last()) {
+			(Some(&(from, _)), Some(&(last, n))) => (from, last + n - from),
+			_ => (col, cols),
+		}
+	}
+
+	/// The column logical cell (`row`, `col`) is drawn at, and whether its
+	/// text reads right to left; `row` is a visible row, or a range row when
+	/// hidden rows exist.
+	pub(super) fn shown_cell(&self, doc: &Document, row: i64, col: u16) -> (u16, bool) {
+		let slot = if self.drawn.ranges.is_empty() {
+			u16::try_from(row).ok()
+		} else {
+			self.slot_of(row)
+		};
+		let cells = doc.painted::<Cells>(self.drawn.rows_el);
+		slot
+			.zip(cells.as_ref())
+			.and_then(|(slot, cells)| cells.frame.rows.get(usize::from(slot)))
+			.map_or((col, false), |row| {
+				let shown = row.shown(col);
+				(shown, row.reads_rtl(shown))
+			})
+	}
+
+	/// The logical column drawn at column `col` of range row `range`.
+	pub(super) fn logical_col(&self, doc: &Document, range: i64, col: u16) -> u16 {
+		let slot = if self.drawn.ranges.is_empty() {
+			u16::try_from(range + self.drawn.offset).ok()
+		} else {
+			self.slot_of(range)
+		};
+		let cells = doc.painted::<Cells>(self.drawn.rows_el);
+		slot
+			.zip(cells.as_ref())
+			.and_then(|(slot, cells)| cells.frame.rows.get(usize::from(slot)))
+			.map_or(col, |row| row.logical(col))
+	}
+
 	/// Maps range row `range` to its index in `frame.rows` when drawn under
 	/// a layout with hidden covered rows.
 	pub(super) fn slot_of(&self, range: i64) -> Option<u16> {
@@ -340,6 +388,9 @@ impl Grid {
 			.filter(|_| self.editor.placement.at.is_none())
 			.and_then(|p| {
 				let (r, c) = cursor_cell_slot?;
+				// Placed by the columns the row is drawn at.
+				let row = frame.rows.get(usize::from(r));
+				let c = row.map_or(c, |row| row.shown(c));
 				Composition::lay_out(&p, (r, c), screen.cols())
 			})
 			.filter(|c| on_view(&tops, c.row));
@@ -433,25 +484,39 @@ impl Grid {
 			Some((r, _, caret)) => cursor_shown.then_some((r, caret)),
 			None => cursor,
 		};
+		// The row that holds cursor cell (`r`, `c`), its logical column there
+		// and the one it is drawn at. A composition has a row of its own and
+		// lies where the cells around it are drawn, so does the caret after it.
+		let cell = |(r, c): (u16, u16)| {
+			let under = usize::from(r);
+			let shown = |row: usize| frame.rows.get(row).map_or(c, |row| row.shown(c));
+			match (composed, frame.composed) {
+				(Some((_, end, _)), Some(own)) if c < end => (own, c, shown(own)),
+				(Some(_), _) => {
+					let logical = frame.rows.get(under).map_or(c, |row| row.logical(c));
+					(under, logical, c)
+				},
+				_ => (under, c, shown(under)),
+			}
+		};
 		let (ch, cols, word) = at
-			.and_then(|(r, c)| {
-				let row = match composed {
-					Some((_, end, _)) if c < end => frame.composed?,
-					_ => usize::from(r),
-				};
-				let runs = |row: usize| frame.rows.get(row)?.runs.as_deref();
-				let (ch, cols) = cell_text(runs(row)?, c);
+			.map(cell)
+			.and_then(|(row, c, shown)| {
+				let (ch, cols) = cell_text(frame.rows.get(row)?.logical_runs()?, c);
 				// One being composed that ends here lies in a row of its own.
 				let composed = frame.composed.filter(|_| ch.trim().is_empty());
 				let word = std::iter::once(row)
 					.chain(composed)
-					.find(|&row| runs(row).is_some_and(|runs| in_word(runs, c)));
+					.find(|&row| frame.rows.get(row).is_some_and(|row| row.in_word(shown)));
 				Some((ch.to_owned(), cols, word))
 			})
 			.unwrap_or_default();
+		let drawn_at = |at: (u16, u16)| (at.0, cell(at).2);
 		let field = composed
 			.map(|(r, _, caret)| (r, caret))
-			.or(cursor_cell_slot);
+			.or(cursor_cell_slot)
+			.map(drawn_at);
+		let at = at.map(drawn_at);
 		let y = at
 			.and_then(|(r, _)| frame.tops.get(usize::from(r)).copied())
 			.unwrap_or(0.0);
@@ -671,6 +736,19 @@ impl Grid {
 			}
 			return;
 		};
+		// Over the stretch the match starts in, never text between its parts.
+		let (col, cols) = {
+			let cells = ui.painted::<Cells>(self.drawn.rows_el);
+			let row = cells
+				.as_ref()
+				.and_then(|cells| cells.frame.rows.get(usize::from(row)));
+			row.and_then(|row| {
+				let first = row.shown(col);
+				let mut spans = row.spans(col, cols).into_iter();
+				spans.find(|&(from, n)| (from..from + n).contains(&first))
+			})
+			.unwrap_or((col, cols))
+		};
 		let rect =
 			gfx::Rect::new(f32::from(col) * m.w, self.slot_top(ui, row), f32::from(cols) * m.w, m.h);
 		let old = self.flash.pulse_rect.replace(rect);
@@ -738,6 +816,7 @@ impl Grid {
 	pub fn hit_rect(&self, ui: &Document) -> Option<gfx::Rect> {
 		let (slot, col, cols) = ui.painted::<Cells>(self.drawn.rows_el)?.frame.hit?;
 		let m = self.sizing.metrics?;
+		let (col, cols) = self.shown_cols(ui, slot, col, cols);
 		let rect = stencil_ui::PxRect::new(gfx::Rect::new(
 			f32::from(col) * m.w,
 			self.slot_top(ui, slot),
@@ -766,6 +845,12 @@ impl Grid {
 		cols: u16,
 	) -> Option<(NodeId, stencil_ui::PxRect<stencil_ui::LocalPx>)> {
 		let m = self.sizing.metrics?;
+		let slot = if self.drawn.ranges.is_empty() {
+			Some(row)
+		} else {
+			self.slot_of(i64::from(row) - self.drawn.offset)
+		};
+		let (col, cols) = slot.map_or((col, cols), |slot| self.shown_cols(doc, slot, col, cols));
 		Some((
 			self.drawn.rows_el,
 			stencil_ui::PxRect::new(gfx::Rect::new(

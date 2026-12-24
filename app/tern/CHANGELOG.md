@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Persian, Arabic and Hebrew showed letters in reverse order in terminals; each row now reads in the right order, and copying it still gives the text as printed
+
 ## 1.0.4
 
 ### Added

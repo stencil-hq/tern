@@ -64,7 +64,7 @@ impl Grid {
 		if !self.view.layout.segmented() && !self.view.pixels {
 			let vis = i64::from(clamp(dy, m.h, screen.rows()));
 			let range = vis - i64::try_from(screen.display_offset()).unwrap_or(0);
-			return Some(((range, col), px));
+			return Some(((range, self.logical_col(ui, range, col)), px));
 		}
 		// Through the layout: a point on a block selects up to its anchor
 		// row's start or end, one in the gap above a row (a prompt bar) from
@@ -75,7 +75,7 @@ impl Grid {
 			_ if into < 0.0 => 0,
 			Some(b) if into < b.h * 0.5 => 0,
 			Some(_) => screen.cols().saturating_sub(1),
-			None => col,
+			None => self.logical_col(ui, row, col),
 		};
 		Some(((row, col), px))
 	}

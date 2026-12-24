@@ -62,7 +62,7 @@ impl Text {
 			let col = caret
 				.filter(|&(cr, _)| usize::from(cr) == r)
 				.map(|(_, c)| c);
-			let caret_at = line(row.runs.as_deref().unwrap_or_default(), col, &mut text);
+			let caret_at = line(row.logical_runs().unwrap_or_default(), col, &mut text);
 			chars += text[start..].chars().count() + 1;
 			if chars > MAX_ACCESSIBLE_TEXT {
 				// Whole lines only: the window ends before this one.

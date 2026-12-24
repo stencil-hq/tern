@@ -2295,3 +2295,73 @@ fn command_blocks_keep_the_toolbar_of_a_command_whose_prompt_is_above_the_view()
 		assert!(!grid.has_command(CommandPart::Line), "off");
 	});
 }
+
+/// A drawn grid showing what `output` prints, its touch selection on.
+fn drawn_grid(output: &str) -> (Document, GridHandle, Rc<RefCell<Terminal>>) {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let body = doc.body();
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.feed(output.as_bytes());
+	let inbox = stencil_term::Inbox::new();
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &inbox)));
+	let handle = GridHandle::mount(&mut doc, body, term.clone());
+	doc.set_style(handle.root(), "width:800px;height:600px");
+	doc.update(0.0);
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+		grid.draw(doc, &mut term.borrow_mut());
+	});
+	doc.update(0.0);
+	(doc, handle, term)
+}
+
+#[test]
+fn a_composition_and_its_caret_show_where_the_cursor_is_drawn() {
+	// Drawn `דגבא`, the cursor on `ב`, the second letter from the right.
+	let (mut doc, handle, term) = drawn_grid("אבגד\x1b[2G");
+	let caret = |grid: &Grid| {
+		let caret = grid.cursor.caret.as_ref().expect("a caret");
+		(caret.at, caret.field)
+	};
+	handle.with_grid(&mut doc, |grid, _| {
+		assert_eq!(caret(grid), (Some((0, 2)), Some((0, 2))));
+		assert!(
+			matches!(grid.cursor.covered, paint::Covered::Word { col: 2, .. }),
+			"the letter as its row draws it"
+		);
+	});
+	let input = handle.get(&doc).unwrap().input();
+	doc.focus(input);
+	doc.handle_input(stencil_ui::InputEvent::Preedit { text: String::from("xy"), cursor: None });
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.draw(doc, &mut term.borrow_mut());
+		assert_eq!(caret(grid), (Some((0, 4)), Some((0, 4))), "after `xy`");
+		let cells = doc.painted::<Cells>(grid.drawn.rows_el).expect("cells");
+		let own = cells.frame.composed.expect("a composition");
+		let runs = cells.frame.rows[own].runs.as_deref().expect("its runs");
+		assert_eq!((runs[0].text.as_str(), runs[0].col), ("xy", 2));
+	});
+}
+
+#[test]
+fn touch_handles_stand_at_the_ends_of_right_to_left_text() {
+	// Drawn `הדג בא ab`: the last word shows first, at columns 0 to 2.
+	let (mut doc, handle, term) = drawn_grid("ab אב גדה");
+	let word = handle
+		.with_grid(&mut doc, |grid, doc| grid.cell_rect(doc, 0, 7, 1).unwrap().center())
+		.unwrap();
+	touchsel::hold(&mut doc, handle.root(), word.x, word.y);
+	doc.update(0.0);
+	assert_eq!(term.borrow().screen().selection_text().as_deref(), Some("גדה"));
+	let mut middle = |selector: &str| {
+		let node = doc.query_all(selector).expect("a selector")[0];
+		doc.rect(node).raw().center().x
+	};
+	let left = middle(".tv-tsel");
+	assert!((middle(".tv-handle.start") - left - 3.0 * 8.0).abs() < 0.01, "its right edge");
+	assert!((middle(".tv-handle.end") - left).abs() < 0.01, "its left edge");
+}

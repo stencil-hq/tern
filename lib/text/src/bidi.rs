@@ -7,7 +7,7 @@
 //! here: [`base_level`] returns `None` and layout keeps its plain
 //! left-to-right path.
 
-use unicode_bidi::{BidiClass, Level};
+use unicode_bidi::{BidiClass, BidiInfo, Level};
 
 /// Base direction of a paragraph (CSS `direction`, HTML `dir`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -86,6 +86,52 @@ pub fn base_level(text: &str, direction: Direction) -> Option<Level> {
 			})
 		},
 	}
+}
+
+/// The direction of `c` when it is a strong character: a letter, not a digit,
+/// a mark or punctuation.
+pub fn strong(c: char) -> Option<Direction> {
+	match unicode_bidi::bidi_class(c) {
+		BidiClass::L => Some(Direction::Ltr),
+		BidiClass::R | BidiClass::AL => Some(Direction::Rtl),
+		_ => None,
+	}
+}
+
+/// The embedding level of each cluster of `text` in a paragraph of level
+/// `base` (rules P to I) and whether it is white space for rule L1. The
+/// clusters lie between consecutive `starts`; an empty one takes `base`.
+pub fn resolve(text: &str, starts: &[u32], base: Level) -> impl Iterator<Item = (u8, bool)> {
+	let info = BidiInfo::new(text, Some(base));
+	starts.array_windows().map(move |&[start, end]| {
+		let at = start as usize;
+		match info.levels.get(at) {
+			Some(level) if end > start => (level.number(), is_white(info.original_classes[at])),
+			_ => (base.number(), false),
+		}
+	})
+}
+
+/// How a line that is laid out on cells of its own, not by
+/// [`layout`](crate::layout), reads: a terminal's row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CellOrder {
+	/// The embedding level of each cell: right to left when odd.
+	pub levels: Vec<u8>,
+	/// The cells from left to right.
+	pub visual: Vec<u32>,
+}
+
+/// Orders the cells of line `text`, which lie between consecutive `starts`
+/// (byte offsets, the last one its end), as a paragraph read `rtl` or not.
+pub fn order_cells(text: &str, starts: &[u32], rtl: bool) -> CellOrder {
+	let base = if rtl { Level::rtl() } else { Level::ltr() };
+	let (mut levels, white): (Vec<u8>, Vec<bool>) = resolve(text, starts, base).unzip();
+	let class = |at: usize| if white[at] { Reset::White } else { Reset::Keep };
+	reset(&mut levels, class, base.number());
+	let mut visual = Vec::new();
+	visual_order(&levels, &mut visual);
+	CellOrder { levels, visual }
 }
 
 /// Rule L1 over one line's `levels` (logical order): separators, and the
@@ -177,6 +223,16 @@ mod tests {
 		assert_eq!(base_level("مرحبا abc", Direction::Ltr), Some(Level::ltr()));
 		assert_eq!(base_level("abc \u{202b}x", Direction::Ltr), Some(Level::ltr()));
 		assert_eq!(base_level("abc שלום", Direction::LtrOverride), None);
+	}
+
+	#[test]
+	fn cells_order_as_a_line_of_text_does() {
+		// "ab CD " with CD right to left: the space at the end stays there.
+		let starts = [0, 1, 2, 3, 5, 7, 8];
+		let ltr = order_cells("ab אב ", &starts, false);
+		assert_eq!((ltr.levels, ltr.visual), (vec![0, 0, 0, 1, 1, 0], vec![0, 1, 2, 4, 3, 5]));
+		let rtl = order_cells("ab אב ", &starts, true);
+		assert_eq!((rtl.levels, rtl.visual), (vec![2, 2, 1, 1, 1, 1], vec![5, 4, 3, 2, 0, 1]));
 	}
 
 	#[test]
