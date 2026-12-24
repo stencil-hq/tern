@@ -112,6 +112,10 @@ versions (`src/changelog.rs`).
 - Videos could go silent after seeking or restarting on some Android phones
 - The SSH public key in Add host could run off the screen
 
+#### Windows
+
+- A paste of a few kilobytes into a remote session, or just connecting, could freeze all its panes when AdGuard's SockFilter driver was on
+
 ## 1.0.3
 
 ### Added
