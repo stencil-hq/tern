@@ -235,11 +235,23 @@
 			background: var(--bg-6);
 			box-shadow: 0 -1px 0 var(--l2);
 		}
+		/* the keys that type keep their width and scroll sideways; Find stands
+	   after them, always on screen */
+		.ed-keys-run {
+			flex: 1 1 0;
+			min-width: 0;
+			display: flex;
+			gap: 3px;
+			overflow-x: auto;
+			scrollbar-width: none;
+			touch-action: pan-x;
+		}
 		/* a key: a flat chip 32px tall, its target the strip's height (the
 	   clear border is the finger's) */
 		.ed-key {
-			flex: 1 1 0;
-			min-width: 32px;
+			flex: 1 0 44px;
+			min-width: 44px;
+			touch-action: pan-x;
 			height: var(--tp-ctl);
 			display: inline-flex;
 			align-items: center;
@@ -259,6 +271,7 @@
 				height: 17px;
 			}
 			&.find {
+				flex-grow: 0;
 				color: var(--accent-ink);
 			}
 		}
@@ -353,7 +366,10 @@
 			}
 			.ed-ph-step {
 				width: 36px;
-				height: 40px;
+				height: var(--ed-pill-ic);
+				@media (max-width: 429px) {
+					width: var(--tp-ctl);
+				}
 				display: inline-flex;
 				align-items: center;
 				justify-content: center;

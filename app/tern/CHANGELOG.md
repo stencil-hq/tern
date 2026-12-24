@@ -13,6 +13,15 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Done stays on screen while you edit a file on a narrow phone, also in a conflict or with a long file name
+- The keys above the keyboard in a file are full size: the ones that type swipe sideways, and Find stays on screen beside them
+- A file's change count, view switch, buttons and conflict choices no longer overlap or get cut off; the count and its ‹ › hide where they don't fit
+- Every page of the menu over text selected in a terminal is in reach on a narrow phone
+
 ## 1.0.4
 
 ### Added

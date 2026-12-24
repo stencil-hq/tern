@@ -48,11 +48,11 @@ const ROW_H: f64 = 32.0;
 const FOLD_H: f64 = 40.0;
 /// Space above the first row (px).
 const PAD_TOP: f64 = 8.0;
-/// Space the last row keeps clear of the pill (px).
-const PAD_BOTTOM: f64 = 104.0;
-/// The inspector card's height (px; `.ed-hx-insp`), kept clear above the
-/// pill for the picked byte.
-const CARD_H: f64 = 128.0;
+/// Space under the last row (px), above the room the styles keep clear of
+/// the pill (`.ed-hx-touch`'s foot padding).
+const PAD_BOTTOM: f64 = 10.0;
+/// Space between the picked byte's row and the inspector (px).
+const CARD_GAP: f64 = 2.0;
 /// Fewest all-zero rows that fold.
 const FOLD_MIN: u64 = 2;
 /// Rows in a page.
@@ -466,13 +466,22 @@ impl HexView {
 		}
 	}
 
+	/// Where the last row ends once scrolled to (px from the view's top):
+	/// above the pill, as of the last layout.
+	fn touch_foot(&self, ui: &Document) -> f64 {
+		self
+			.touch
+			.as_ref()
+			.map_or(0.0, |t| f64::from(ui.content_size(t.layer).h) - PAD_BOTTOM)
+	}
+
 	/// Scrolls the list `dy` px (positive toward the end); whether it
 	/// moved.
 	#[expect(
 		clippy::while_float,
 		reason = "each pass steps a row up and stops at row 0, so it terminates"
 	)]
-	fn touch_scroll(&mut self, dy: f64) -> bool {
+	fn touch_scroll(&mut self, ui: &Document, dy: f64) -> bool {
 		let Some(t) = self.touch.as_ref() else {
 			return false;
 		};
@@ -501,17 +510,17 @@ impl HexView {
 			into += top.height();
 		}
 		// The end: the last row stays above the pill.
-		let view = f64::from(self.size.h);
+		let foot = self.touch_foot(ui);
 		let mut below = PAD_TOP - into;
 		let mut item = top.clone();
 		loop {
 			below += item.height();
-			if below >= view - PAD_BOTTOM || item.end() >= rows {
+			if below >= foot || item.end() >= rows {
 				break;
 			}
 			item = self.item_at(item.end());
 		}
-		let mut short = view - PAD_BOTTOM - below;
+		let mut short = foot - below;
 		while short > 0.0 && (into > 0.0 || top.start() > 0) {
 			if into >= short {
 				into -= short;
@@ -548,10 +557,18 @@ impl HexView {
 		t.dirty = true;
 		t.flick = None;
 		let view = f64::from(self.size.h);
-		let clear = PAD_BOTTOM + if t.picked.is_some() { CARD_H } else { 0.0 };
 		// The row's y from the top of the list as it scrolls now.
 		let mut y = PAD_TOP - t.into;
 		let mut item = t.top;
+		let foot = if t.picked.is_some() {
+			let (layer, card) = (t.layer, t.card.root);
+			// Lays out the inspector if this pick just showed it.
+			ui.rect(card);
+			// Where it comes to rest, not where its rise has it now.
+			f64::from(ui.offset_in(card, layer).y) - CARD_GAP
+		} else {
+			self.touch_foot(ui)
+		};
 		let rows = rows_of(self.len());
 		let mut found = None;
 		while y < view && item < rows {
@@ -563,14 +580,14 @@ impl HexView {
 			y += it.height();
 			item = it.end();
 		}
-		let want = (view - clear - ROW_H).max(PAD_TOP);
+		let want = (foot - ROW_H).max(PAD_TOP);
 		match found {
 			Some(y) if !center && (PAD_TOP..=want).contains(&y) => {},
 			Some(y) if !center && y < PAD_TOP => {
-				self.touch_scroll(y - PAD_TOP);
+				self.touch_scroll(ui, y - PAD_TOP);
 			},
 			Some(y) if !center => {
-				self.touch_scroll(y - want);
+				self.touch_scroll(ui, y - want);
 			},
 			_ => {
 				if let Some(t) = self.touch.as_mut() {
@@ -578,7 +595,7 @@ impl HexView {
 					t.into = 0.0;
 				}
 				let mid = if center { (want - PAD_TOP) * 0.5 } else { 0.0 };
-				self.touch_scroll(-mid);
+				self.touch_scroll(ui, -mid);
 			},
 		}
 		self.touch_layout(ui);
@@ -692,7 +709,7 @@ impl HexView {
 		let mut moved = false;
 		if let Some(mut flick) = t.flick.take() {
 			let (travel, on) = flick.step(now);
-			let scrolled = self.touch_scroll(travel[1]);
+			let scrolled = self.touch_scroll(ui, travel[1]);
 			moved |= scrolled;
 			if scrolled
 				&& on
@@ -915,7 +932,7 @@ fn moved(ui: &mut Document, root: NodeId, ev: &Event) {
 		};
 		if let Some(travel) = finger.to(ui, ev.x, ev.y, ev.time) {
 			t.panned = true;
-			if view.touch_scroll(travel[1]) {
+			if view.touch_scroll(ui, travel[1]) {
 				view.touch_layout(ui);
 			}
 		}
@@ -990,7 +1007,7 @@ pub(super) fn wheel(view: &mut HexView, ui: &mut Document, dy: f64) {
 	if let Some(t) = view.touch.as_mut() {
 		t.flick = None;
 	}
-	if view.touch_scroll(dy) {
+	if view.touch_scroll(ui, dy) {
 		view.touch_layout(ui);
 	}
 }
