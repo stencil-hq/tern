@@ -1926,14 +1926,23 @@ impl Worker {
 		if repair {
 			self.trace_stamp(1, false);
 		}
-		#[cfg(target_os = "linux")]
-		if !old_size && let Some(commits) = &surface.commits {
-			commits.buffer_size(texture.size);
-		}
 		if let Some(window) = &swap.surface {
 			let result = {
 				let _span = tracing::trace_span!("gl_swap", sample = self.gpu_trace.sample()).entered();
-				self.current.swap(window, plan.swap_damage.as_deref())
+				let damage = plan.swap_damage.as_deref();
+				#[cfg(target_os = "linux")]
+				{
+					match &surface.commits {
+						Some(commits) if !old_size => {
+							commits.commit_buffer(texture.size, || self.current.swap(window, damage))
+						},
+						_ => self.current.swap(window, damage),
+					}
+				}
+				#[cfg(not(target_os = "linux"))]
+				{
+					self.current.swap(window, damage)
+				}
 			};
 			if let Err(e) = result {
 				swap.history.clear();

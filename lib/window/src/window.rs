@@ -2242,7 +2242,7 @@ pub fn checked_surface(
 		surface.set_opaque(gpu, false);
 	}
 	let (size, scale) = (host.size(), host.scale());
-	let px = |v: f64| (v * scale).round() as u32;
+	let px = |v: f64| stencil_platform::device_pixels(v, scale);
 	surface.try_configure(gpu, px(f64::from(size.w)), px(f64::from(size.h)))?;
 	Ok(surface)
 }
@@ -2427,7 +2427,7 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 			}
 			#[cfg(not(target_os = "android"))]
 			{
-				let px = |v: f64| (v * scale).round() as u32;
+				let px = |v: f64| stencil_platform::device_pixels(v, scale);
 				// The surface runs on under the right safe-area inset; the
 				// viewport stops before it, so only what overflows the
 				// window's right edge shows there.

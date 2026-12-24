@@ -272,10 +272,7 @@ impl Swapchain {
 		};
 		#[cfg(target_os = "linux")]
 		let presented = if let Some(commits) = &self.handle.surface.commits {
-			let sized = || {
-				commits.buffer_size(self.size);
-				present()
-			};
+			let sized = || commits.commit_buffer(self.size, present);
 			let Some(result) = commits.present_buffer(self.generation, sized) else {
 				// Unmapped since acquire. Submission already signals this
 				// image's semaphore: retire the swapchain, never re-signal it.
