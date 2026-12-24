@@ -21,11 +21,11 @@ use super::{
 	services::Capability,
 };
 use crate::{
-	daemon::open::{Incoming, Place, Replier, Reply, Request, Transfer, Watch},
+	daemon::open::{Diff, DiffSide, Incoming, Place, Replier, Reply, Request, Transfer, Watch},
 	plugins::Origin,
 	session::{
 		Pane,
-		file::{FileRef, Open, Where},
+		file::{FileDiff, FileRef, Open, Where},
 		hosts::{self, HostId},
 	},
 };
@@ -116,7 +116,9 @@ fn answer(app: &mut Tern, host: HostId, Incoming { request, mut reply }: Incomin
 		super::quick::reveal(app);
 		app.system.activate_app_with_token(token);
 	}
-	let blocks = watches.iter().map(|w| w.block).collect();
+	let mut blocks: Vec<u64> = watches.iter().map(|w| w.block).collect();
+	// A diff's block is watched for each of its files.
+	blocks.dedup();
 	if !reply.send(&Reply::Opened { blocks }) || !request.wait {
 		return;
 	}
@@ -168,6 +170,9 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 		super::stage::crash_pane(app, pane, why)?;
 		// It shows no file; `tern debug crash-pane` never waits.
 		return Ok(vec![Watch::new(pane, "")]);
+	}
+	if let Some(diff) = &request.diff {
+		return open_diff(app, request.pane, diff, host);
 	}
 	// `tern db`: a database with its command-line startup.
 	if let Some(db) = &request.database {
@@ -246,6 +251,52 @@ fn open(app: &mut Tern, request: &Request, host: HostId) -> Result<Vec<Watch>, S
 	Ok(blocks)
 }
 
+/// Shows `diff` over the tab of pane `near`, which runs `tern diff` on host
+/// `host`. Routes don't see it: they choose a block for one file.
+fn open_diff(
+	app: &mut Tern,
+	near: Option<u64>,
+	diff: &Diff,
+	host: HostId,
+) -> Result<Vec<Watch>, String> {
+	use stencil_code::Side;
+
+	let (old, new) = (diff.old.as_ref(), diff.new.as_ref());
+	let (old_copy, new_copy) =
+		(diff.copies.contains(&DiffSide::Old), diff.copies.contains(&DiffSide::New));
+	let (side, path, other) = match (old, new) {
+		(Some(path), None) => (Side::Old, path, None),
+		(Some(path), Some(other)) if new_copy && !old_copy => (Side::Old, path, Some(other)),
+		(other, Some(path)) => (Side::New, path, other),
+		(None, None) => return Err(tr!("daemon.open.diff_without_files").into_owned()),
+	};
+	let (copy, other_copy) = match side {
+		Side::Old => (old_copy, new_copy),
+		Side::New => (new_copy, old_copy),
+	};
+	if let Some(near) = near.filter(|&p| app.session.pane(p).is_some()) {
+		app.session.focus(near);
+	}
+	let file = FileRef { host, path: path.into() };
+	let spec = FileDiff {
+		side,
+		other: other.map(Into::into),
+		copy,
+		// One document can't be both sides.
+		other_copy: other_copy || other == Some(path),
+		label: diff.label.clone(),
+		dirty: false,
+		other_dirty: false,
+		focused: None,
+	};
+	let id = app.session.open_diff(file, spec).ok_or_else(|| {
+		tr!("stage.open.cannot_open_in_a_file_block", target_path = stencil_i18n::Arg::display(path))
+	})?;
+	app.render();
+	let files = std::iter::once(path).chain(other);
+	Ok(files.map(|path| Watch::new(id, path)).collect())
+}
+
 /// Follows the blocks waited on (each render): says when one turns dirty
 /// or clean, and answers once all closed. A command that went away is
 /// forgotten.
@@ -260,9 +311,17 @@ pub fn sync(app: &mut Tern) {
 			if pane.is_some_and(|p| p.plugin.is_some()) {
 				return true;
 			}
-			let shown = pane.and_then(Pane::file).filter(|b| w.shows(&b.file.path));
-			if let Some(block) = shown {
-				w.saw(block.dirty);
+			let dirty = pane.and_then(Pane::file).and_then(|b| match &b.diff {
+				Some(d) if w.shows(&b.file.path) => Some(d.dirty),
+				Some(d) => d
+					.other
+					.as_deref()
+					.is_some_and(|other| w.shows(other))
+					.then_some(d.other_dirty),
+				None => w.shows(&b.file.path).then_some(b.dirty),
+			});
+			if let Some(dirty) = dirty {
+				w.saw(dirty);
 				true
 			} else {
 				*discarded |= w.discarded();
@@ -349,6 +408,7 @@ mod tests {
 			database: None,
 			crash: None,
 			transfer: None,
+			diff: None,
 			activation_token: None,
 		}
 	}

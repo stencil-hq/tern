@@ -16,13 +16,16 @@ use crate::{CodeView, Document, Slot, git, host, input};
 impl CodeView {
 	/// Sets the stored versions git markers compare against (the index and
 	/// `HEAD`, from the host's repository; [`git::pick_first`] picks one);
-	/// `None` removes the markers.
+	/// `None` removes the markers. A view showing a diff keeps its own.
 	pub fn set_git_bases(
 		&mut self,
 		ui: &mut stencil_ui::Document,
 		doc: &Document,
 		bases: Option<git::Bases>,
 	) {
+		if self.compare.is_some() || self.unified.is_some() {
+			return;
+		}
 		self.catch_up(doc);
 		self.git.changes.set_bases(bases);
 		self.rail.marks_key = None;
@@ -87,14 +90,19 @@ impl CodeView {
 		self.layout(ui, doc);
 	}
 
-	/// Whether the inline diff shows now: on and not capped.
+	/// Whether the inline diff shows now: on (always for a unified diff) and
+	/// not capped.
 	pub(crate) const fn inline_shown(&self) -> bool {
-		self.git.inline && !self.git.changes.capped()
+		(self.git.inline || self.unified.is_some()) && !self.git.changes.capped()
 	}
 
-	/// Whether hunk `h` shows its base lines as phantom rows.
+	/// Whether hunk `h` shows its base lines as phantom rows (a compared
+	/// view's are on the other side).
 	pub(crate) fn expanded(&self, h: &git::Hunk) -> bool {
-		let open = self.git.old_open || h.kind == git::Kind::Deleted;
+		if self.compare.is_some() {
+			return false;
+		}
+		let open = self.git.old_open || self.unified.is_some() || h.kind == git::Kind::Deleted;
 		!h.old.is_empty() && (open != self.git.flipped.contains(&h.old.start))
 	}
 
@@ -105,32 +113,21 @@ impl CodeView {
 	/// held.
 	pub(crate) fn sync_phantoms(&mut self, refill: bool) {
 		let before = self.text.map.phantoms_above(self.scroll.anchor.line);
-		let mut rows: Vec<(usize, u32)> = if self.inline_shown() {
+		let mut rows: Vec<(usize, u32)> = if self.compare.is_some() {
+			self.compare_rows()
+		} else if self.inline_shown() {
 			self
 				.git
 				.changes
 				.hunks()
 				.iter()
 				.filter(|h| self.expanded(h))
-				.map(git::phantom_rows)
+				.map(|h| self.base_rows(h))
 				.collect()
 		} else {
 			Vec::new()
 		};
-		// Multi-line ghost continuation rows below the caret line.
-		if let Some(ghost_rows) = self.ghost_phantom_rows() {
-			rows.push(ghost_rows);
-		}
-		// The inline AI prompt block's room above its range, and its inserted
-		// preview rows.
-		if let Some(ai) = &self.inline_ai {
-			rows.push((ai.anchor_lines.start, ai.room_above(ai.anchor_lines.start)));
-			rows.extend(ai.phantom_rows());
-		}
-		// A finger's hunk bar takes its room as blank phantom rows.
-		if let Some(room) = self.bar_room() {
-			rows.push(room);
-		}
+		rows.extend(self.extra_rows());
 		rows.sort_by_key(|&(line, _)| line);
 		let changed = self.text.map.set_phantoms(rows);
 		if changed {
@@ -152,6 +149,22 @@ impl CodeView {
 			}
 			self.rows.stale = true;
 		}
+	}
+
+	/// The phantom rows that are no git change's: a completion's lines, the
+	/// inline AI prompt's room and preview, a finger's hunk bar.
+	pub(crate) fn extra_rows(&self) -> Vec<(usize, u32)> {
+		// Multi-line ghost continuation rows below the caret line.
+		let mut rows: Vec<(usize, u32)> = self.ghost_phantom_rows().into_iter().collect();
+		// The inline AI prompt block's room above its range, and its inserted
+		// preview rows.
+		if let Some(ai) = &self.inline_ai {
+			rows.push((ai.anchor_lines.start, ai.room_above(ai.anchor_lines.start)));
+			rows.extend(ai.phantom_rows());
+		}
+		// A finger's hunk bar takes its room as blank phantom rows.
+		rows.extend(self.bar_room());
+		rows
 	}
 
 	/// Whether hunk `i`'s old lines show and hide inline (its marker folds
@@ -261,10 +274,14 @@ impl CodeView {
 	}
 
 	/// The hunk shown on visual row `row` (a phantom row's hunk, or the
-	/// hunk marking the row's line).
+	/// hunk marking the row's line). None in a compared view: its host
+	/// draws what a change offers between the sides.
 	pub(crate) fn hunk_on_row(&self, row: u64) -> Option<usize> {
+		if self.compare.is_some() {
+			return None;
+		}
 		match self.text.map.slot(row) {
-			Slot::Phantom(line, _) => git::above(self.git.changes.hunks(), line),
+			Slot::Phantom(line, _) => self.base_hunk(line),
 			Slot::Text(line, _) => git::find(self.git.changes.hunks(), line),
 		}
 	}
@@ -283,6 +300,10 @@ impl CodeView {
 			return;
 		};
 		let h = self.git.changes.hunks()[i].clone();
+		let folds = self.folds_old(i);
+		if !folds && !self.git.changes.can_stage() && doc.read_only() {
+			return;
+		}
 		let root = self.nodes.root;
 		let hover_root = ui.create(Tag::Div);
 		ui.append(root, hover_root);
@@ -290,7 +311,7 @@ impl CodeView {
 			<div class="ed-hunk" role="toolbar" aria-label={stencil_i18n::tr!("changes.change")}/>
 		);
 		ui.on_event(hover_root, EventKind::PointerDown, |_, ev| ev.stop());
-		if self.inline_shown() && !h.old.is_empty() {
+		if folds {
 			let shown = self.expanded(&h);
 			let title = if shown {
 				stencil_i18n::tr!("changes.hide_title")
@@ -365,7 +386,8 @@ impl CodeView {
 		let h = &self.git.changes.hunks()[i];
 		let last = doc.text.len_lines() - 1;
 		let line = h.new.start.min(last);
-		let top = if self.expanded(h) && self.inline_shown() {
+		let above = h.new.is_empty() || self.unified != Some(crate::Side::Old);
+		let top = if above && self.expanded(h) && self.inline_shown() {
 			self.text.map.top_of(line)
 		} else {
 			self.text.map.row_of(line)

@@ -42,6 +42,13 @@
 //! import — carried to the window in the block ([`Startup`]) and done
 //! there once the database opened.
 //!
+//! `tern diff OLD NEW` ([`open_diff`]) shows two versions of a file side by
+//! side over the tab ([`Diff`]), through the same routes. It opens only in
+//! a window: the one showing its pane, else (run outside Tern, or with that
+//! window closed) any on this machine; with none, whoever watches from
+//! another machine, it starts one and asks again. A window from before
+//! diffs answers as to an open of no files.
+//!
 //! A program that launches `tern open` passes its `xdg_activation` token in
 //! `XDG_ACTIVATION_TOKEN`. The request carries it, and the window that takes
 //! the request raises itself with it once a file opened (never for
@@ -92,6 +99,17 @@ const MAX_REQUEST: u64 = 1 << 20;
 /// Most replies queued for one client before its slow connection is dropped.
 const MAX_REPLIES: usize = 64;
 
+/// `path` (relative to `cwd`) made absolute and, when it exists, canonical
+/// (a new file's directory is).
+fn absolute(path: &str, cwd: &Path) -> String {
+	let path = cwd.join(path);
+	let canonical = dunce::canonicalize(&path).ok().or_else(|| {
+		let dir = dunce::canonicalize(path.parent()?).ok()?;
+		Some(dir.join(path.file_name()?))
+	});
+	canonical.unwrap_or(path).to_string_lossy().into_owned()
+}
+
 /// A file to open and where to put the caret.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
@@ -111,14 +129,7 @@ impl Target {
 	/// and column. The path is made absolute and, when it exists,
 	/// canonical (a new file's directory is).
 	pub fn parse(word: &str, cwd: &Path) -> Self {
-		let absolute = |p: &str| {
-			let path = cwd.join(p);
-			let canonical = dunce::canonicalize(&path).ok().or_else(|| {
-				let dir = dunce::canonicalize(path.parent()?).ok()?;
-				Some(dir.join(path.file_name()?))
-			});
-			canonical.unwrap_or(path).to_string_lossy().into_owned()
-		};
+		let absolute = |p: &str| absolute(p, cwd);
 		let number = |s: &str| -> Option<u32> {
 			(!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 				.then(|| s.parse().ok())
@@ -192,10 +203,102 @@ pub struct Request {
 	/// is empty then).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub transfer:         Option<Transfer>,
+	/// Two versions of a file `tern diff` compares (`files` is empty then).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub diff:             Option<Diff>,
 	/// The launcher's `xdg_activation` token (`XDG_ACTIVATION_TOKEN`), with
 	/// which the window may raise itself.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub activation_token: Option<String>,
+}
+
+/// Two versions of a file to show side by side (`tern diff`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diff {
+	/// The version before, absolute (`None`: there was no file).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub old:    Option<String>,
+	/// The version after, absolute (`None`: there is no file).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub new:    Option<String>,
+	/// The sides that are temporary copies: read-only until unlocked.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub copies: Vec<DiffSide>,
+	/// What the diff is called, as given.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub label:  Option<String>,
+}
+
+/// A side of a [`Diff`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffSide {
+	/// The version before.
+	Old,
+	/// The version after.
+	New,
+}
+
+impl Diff {
+	/// The diff of `old` and `new` (relative to `cwd`; the null device: no
+	/// file). `label` names the file they are versions of: a side git wrote
+	/// out for the diff ([`is_temporary`]) that is not that very file is a
+	/// copy. Without a label neither is.
+	///
+	/// # Errors
+	/// When a side cannot be read or is a folder, or both are the null
+	/// device.
+	pub fn resolve(old: &str, new: &str, label: Option<&str>, cwd: &Path) -> io::Result<Self> {
+		let side = |word: &str| -> io::Result<Option<String>> {
+			if is_null_device(word) {
+				return Ok(None);
+			}
+			let path = absolute(word, cwd);
+			let failed = |e: io::Error| io::Error::new(e.kind(), format!("{word}: {e}"));
+			if std::fs::metadata(&path).map_err(failed)?.is_dir() {
+				return Err(failed(io::ErrorKind::IsADirectory.into()));
+			}
+			Ok(Some(path))
+		};
+		let (old, new) = (side(old)?, side(new)?);
+		if old.is_none() && new.is_none() {
+			return Err(io::Error::new(
+				io::ErrorKind::InvalidInput,
+				stencil_i18n::tr!("daemon.open.diff_without_files",).into_owned(),
+			));
+		}
+		let copies = label.map_or_default(|label| {
+			let file = absolute(label, cwd);
+			let is_copy = |path: &String| *path != file && is_temporary(Path::new(path));
+			[(DiffSide::Old, &old), (DiffSide::New, &new)]
+				.into_iter()
+				.filter(|(_, path)| path.as_ref().is_some_and(is_copy))
+				.map(|(side, _)| side)
+				.collect()
+		});
+		Ok(Self { old, new, copies, label: label.map(str::to_owned) })
+	}
+}
+
+/// Whether `path` is where git puts the versions a difftool compares: in the
+/// temporary directory, or a folder it names for them.
+fn is_temporary(path: &Path) -> bool {
+	let temp = std::env::temp_dir();
+	path.starts_with(dunce::canonicalize(&temp).unwrap_or(temp))
+		|| path.components().any(|part| {
+			let name = part.as_os_str().to_string_lossy();
+			name.starts_with("git-blob-") || name.starts_with("git-difftool.")
+		})
+}
+
+/// Whether `word` is how git names a side without a file: `/dev/null`, or
+/// what a Windows shell makes of it.
+fn is_null_device(word: &str) -> bool {
+	word == "/dev/null"
+		|| cfg!(windows)
+			&& [r"nul", r"\\.\nul"]
+				.iter()
+				.any(|null| word.eq_ignore_ascii_case(null))
 }
 
 /// What `tern download` or `tern upload` asks the window showing its pane.
@@ -592,6 +695,7 @@ pub fn open(
 			database: None,
 			crash: None,
 			transfer: None,
+			diff: None,
 			activation_token: activation_token(),
 		};
 		return in_window(Path::new(&socket), &request);
@@ -605,12 +709,89 @@ pub fn open(
 		database: None,
 		crash: None,
 		transfer: None,
+		diff: None,
 		activation_token: activation_token(),
 	};
 	if let Some(opened) = relayed(&script, &request)? {
 		return Ok(opened);
 	}
 	in_daemon(script, near, files, place, wait)
+}
+
+/// Shows `diff` side by side over the tab this process runs in, in the Tern
+/// it runs under (see the [module docs](self)); with `wait`, returns once it
+/// closed.
+///
+/// # Errors
+/// When no window takes it, none can be started, or it is too old.
+pub fn open_diff(diff: &Diff, wait: bool, window: Option<&str>) -> io::Result<Opened> {
+	/// How often a window just started is asked again.
+	const RETRY: Duration = Duration::from_millis(200);
+	let _span = tracing::debug_span!("open_diff", wait).entered();
+	let set = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty());
+	let request = |pane| Request {
+		files: Vec::new(),
+		place: Place::Default,
+		pane,
+		wait,
+		database: None,
+		crash: None,
+		transfer: None,
+		diff: Some(diff.clone()),
+		activation_token: activation_token(),
+	};
+	let opened = if let Some(socket) = set(WINDOW_SOCKET_ENV) {
+		let pane = set(WINDOW_PANE_ENV).and_then(|p| p.to_str()?.parse().ok());
+		in_window(Path::new(&socket), &request(pane))?
+	} else {
+		let (script, near) = daemon(window)?;
+		let ask = || -> io::Result<Option<Opened>> {
+			if near.is_some() || window.is_some() {
+				let opened = relayed(&script, &request(near))?;
+				if opened.is_some() || window.is_some() {
+					return Ok(opened);
+				}
+			}
+			// A new connection: windows come and go. An older daemon doesn't
+			// say which there are.
+			let Ok(keys) = script.in_window(script.key())?.window_keys() else {
+				return relayed(&script, &request(None));
+			};
+			for key in keys {
+				let opened = relayed(&script.in_window(&key)?, &request(None))?;
+				if opened.is_some() {
+					return Ok(opened);
+				}
+			}
+			Ok(None)
+		};
+		let mut opened = ask()?;
+		if opened.is_none() && window.is_none() {
+			let dir = diff
+				.new
+				.as_ref()
+				.or(diff.old.as_ref())
+				.and_then(|f| Path::new(f).parent())
+				.map_or_else(crate::session::home_dir, Path::to_path_buf);
+			launch_window(&dir)
+				.map_err(|e| io::Error::new(e.kind(), format!("could not open a window: {e}")))?;
+			let deadline = Instant::now() + WINDOW_STARTUP;
+			while opened.is_none() && Instant::now() < deadline {
+				thread::sleep(RETRY);
+				opened = ask()?;
+			}
+		}
+		opened.ok_or_else(|| {
+			io::Error::other(stencil_i18n::tr!("daemon.open.diff_no_window",).into_owned())
+		})?
+	};
+	if opened.blocks.is_empty() {
+		return Err(io::Error::new(
+			io::ErrorKind::Unsupported,
+			stencil_i18n::tr!("daemon.open.diff_window_too_old",).into_owned(),
+		));
+	}
+	Ok(opened)
 }
 
 /// Crashes the surface view of the pane this process runs in.
@@ -657,6 +838,7 @@ pub fn crash_pane() -> io::Result<()> {
 			stencil_i18n::tr!("daemon.open.developer_triggered_pane_crash").into_owned(),
 		),
 		transfer:         None,
+		diff:             None,
 		activation_token: None,
 	};
 	let opened = if let Some(socket) = window {
@@ -735,6 +917,7 @@ pub fn transfer(transfer: Transfer) -> io::Result<Vec<String>> {
 		database: None,
 		crash: None,
 		transfer: Some(transfer.clone()),
+		diff: None,
 		activation_token: None,
 	};
 	if let Some(socket) = set(WINDOW_SOCKET_ENV) {
@@ -795,6 +978,7 @@ pub fn open_database(db: &Database, place: Place, window: Option<&str>) -> io::R
 			database: Some(db.clone()),
 			crash: None,
 			transfer: None,
+			diff: None,
 			activation_token: activation_token(),
 		};
 		return in_window(Path::new(&socket), &request);
@@ -1015,6 +1199,7 @@ mod tests {
 			transfer:         Some(Transfer::Download {
 				files: vec![Remote { path: String::from("/srv/logs"), dir: true }],
 			}),
+			diff:             None,
 			activation_token: None,
 		};
 		let json = serde_json::to_value(&request).expect("encoded");
@@ -1090,6 +1275,55 @@ mod tests {
 		std::fs::write(dir.join("b:7"), "").expect("write");
 		assert_eq!(Target::parse("b:7", &dir), Target { path: at("b:7"), line: None, col: None });
 		assert_eq!(Target::parse("c:x", &dir).path, at("c:x"));
+	}
+
+	#[test]
+	fn only_the_copies_git_wrote_for_a_diff_are_locked() {
+		let tmp = tempfile::tempdir().expect("tmp");
+		let dir = dunce::canonicalize(tmp.path()).expect("canonical");
+		let copy = dir.join("git-blob-ab");
+		std::fs::create_dir(&copy).expect("folder");
+		for file in [dir.join("a b é.rs"), copy.join("a b é.rs")] {
+			std::fs::write(file, "x").expect("write");
+		}
+		let temp = copy.join("a b é.rs").to_string_lossy().into_owned();
+		let work = "a b é.rs";
+		let copies = |old: &str, new: &str, label: Option<&str>| {
+			Diff::resolve(old, new, label, &dir)
+				.expect("resolved")
+				.copies
+		};
+		let (old, new) = (DiffSide::Old, DiffSide::New);
+		assert_eq!(copies(&temp, work, Some(work)), [old]);
+		assert_eq!(copies(work, &temp, Some(work)), [new], "reversed");
+		assert_eq!(copies(&temp, &temp, Some(work)), [old, new], "two commits");
+		assert_eq!(copies(&temp, "/dev/null", Some(work)), [old], "deleted");
+		assert_eq!(copies("/dev/null", work, Some(work)), [], "added");
+		assert_eq!(copies(work, &temp, None), [], "no label");
+		// A file outside the temporary directory is itself, whatever the diff
+		// is called.
+		let exe = std::env::current_exe().expect("this test");
+		assert_eq!(copies(&exe.to_string_lossy(), work, Some(work)), []);
+
+		let gone = Diff::resolve(&temp, "/dev/null", None, &dir).expect("resolved");
+		assert_eq!(gone.new, None);
+		Diff::resolve("/dev/null", "/dev/null", None, &dir).expect_err("no file");
+		Diff::resolve(&temp, "missing.rs", None, &dir).expect_err("a missing file");
+		Diff::resolve(".", work, None, &dir).expect_err("a folder");
+	}
+
+	#[test]
+	fn an_older_window_reads_a_diff_request_as_an_open_of_no_files() {
+		let diff = Diff {
+			old:    Some(String::from("/a")),
+			new:    None,
+			copies: vec![DiffSide::Old],
+			label:  None,
+		};
+		let request = serde_json::json!({ "files": [], "diff": diff });
+		assert_eq!(request["diff"], serde_json::json!({ "old": "/a", "copies": ["old"] }));
+		let read = serde_json::from_value::<Request>(request).expect("decoded");
+		assert_eq!((read.files.len(), read.diff), (0, Some(diff)));
 	}
 
 	#[test]

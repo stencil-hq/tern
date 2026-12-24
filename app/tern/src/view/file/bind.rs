@@ -161,6 +161,26 @@ impl Reaction for FilePane {
 			vim_mode: settings.files.vim_mode,
 			..text_prefs(&settings.files)
 		};
+		// Beside another version, what would move one side's rows or crowd
+		// its half is off.
+		let prefs = if block.diff.is_some() {
+			stencil_editor::Prefs {
+				wrap: false,
+				sticky_scroll: false,
+				minimap: false,
+				blame_inline: false,
+				blame_gutter: false,
+				..prefs
+			}
+		} else {
+			prefs
+		};
+		if let Some(sides) = files.sides.get_mut(&id) {
+			sides.set_prefs(&prefs);
+		}
+		let Some(doc) = files.doc_of_block(id) else {
+			return;
+		};
 		let table = if block.kind == Kind::Data {
 			stencil_db::format::JSONL.names(&block.file.path)
 		} else {
@@ -203,6 +223,8 @@ impl Reaction for FilePane {
 			view.set_prefs(ui, text_borrow.as_deref(), prefs);
 			match (&text_borrow, &doc.bytes, &doc.pages) {
 				(Some(text), ..) => view.show(ui, Some(text)),
+				// The diff says that it has no text to compare.
+				_ if block.diff.is_some() => {},
 				(None, Some(bytes), _) => view.show_bytes(ui, bytes),
 				(None, None, Some(pages)) => view.show_pages(ui, pages),
 				(None, None, None) => {},
@@ -420,22 +442,30 @@ pub(super) fn bind_blocks(app: &mut Tern) {
 	for pane in &session.panes {
 		let Some(block) = pane.file() else { continue };
 		let (id, epoch, file) = (pane.id, block.epoch, &block.file);
+		let copy = block.diff.as_ref().is_some_and(|d| d.copy);
 		if files.routes.contains_key(&id)
 			|| files.block(id).is_some_and(|s| s.epoch == epoch)
 			|| !files.is_linked(file.host)
 		{
 			continue;
 		}
-		let doc = if let Some(d) = files.doc_of(file) {
+		let held = files
+			.docs
+			.iter()
+			.find(|d| d.copy == copy && d.file == *file);
+		let doc = if let Some(d) = held {
 			d.id
 		} else {
 			let doc = files.client.open(file, true);
-			files.push_doc(Doc::new(doc, file.clone(), block.kind));
+			files.push_doc(Doc { copy, ..Doc::new(doc, file.clone(), block.kind) });
 			doc
 		};
 		if let Some(handle) = stage.registered::<stencil_editor::FileHandle>(id).copied() {
 			let _ = ui.take_state::<FirstChange>(handle.root());
-			let git = files.doc(doc).map(|d| (d.text.clone(), d.git.clone()));
+			let git = files
+				.doc(doc)
+				.filter(|_| block.diff.is_none())
+				.map(|d| (d.text.clone(), d.git.clone()));
 			let entries = files
 				.blame
 				.entries(doc)
@@ -491,7 +521,8 @@ pub(super) fn follow_kinds(app: &mut Tern) {
 		let choice = choices
 			.get(&shown.id)
 			.filter(|(epoch, _)| *epoch == shown.epoch);
-		let kind = if choice.is_some_and(|(_, as_text)| *as_text) {
+		// A diff shows text, or says that it can't.
+		let kind = if choice.is_some_and(|(_, as_text)| *as_text) || session.is_diff(shown.id) {
 			Kind::Code
 		} else {
 			shown_kind(&session.settings, doc.kind)

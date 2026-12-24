@@ -120,6 +120,46 @@ changed on disk is never saved over.
 session, beside the focused block. **Session note** shows the session's own
 note, which every tab of the session reaches.
 
+## Comparing two versions
+
+`tern diff OLD NEW` in a shell in Tern shows two versions of a file side by
+side over the tab: OLD on the left, NEW on the right, whole files that scroll
+together and stay lined up while you type. It opens at the first change.
+
+- Both sides are the files themselves, with Vim mode, undo, find and ⌘S
+  (Ctrl+S), which saves the side you are in. Language server features work on
+  NEW only.
+- The arrows between the sides copy a change to the side they point at, as one
+  undo step. The chevrons above, or ⌥F5 and ⌥⇧F5 (Alt+F5, Alt+Shift+F5), go to
+  the next and previous change.
+- The keys that move focus between blocks move between the sides too, then on
+  to the block beside the diff.
+- The last button above switches between side by side and one column, for every
+  diff from then on. A narrow diff opens in one column whatever you chose.
+- Esc or × closes it, asking first when there is unsaved text; in Vim mode Esc
+  belongs to the editor, so use `:q` or `:wq`. With `--wait` the command
+  returns then.
+- Run outside Tern, it opens in a Tern window you have open on this machine,
+  else starts one.
+- `/dev/null` stands for a file that isn't there.
+- Lines don't wrap or fold here, and past 200,000 lines or 2,000 changes the
+  sides no longer line up. Binary files show a notice.
+
+To use it as git's difftool, add to your git config:
+
+```ini
+[diff]
+	tool = tern
+[difftool]
+	prompt = false
+[difftool "tern"]
+	cmd = tern diff --wait --label \"$MERGED\" \"$LOCAL\" \"$REMOTE\"
+```
+
+`--label` names the file being compared, so the temporary copies git makes of
+its other versions open read-only. Click **Read-only** to edit one anyway; git
+deletes it when the diff closes.
+
 ## Language servers
 
 Open a source file to start an installed language server on **the host that owns the file**.

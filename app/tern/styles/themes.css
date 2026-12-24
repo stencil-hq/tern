@@ -227,7 +227,7 @@
 
 	/* Keep the theme's hues, but give names and punctuation a quiet base in files.
    Other code surfaces (command output, chat, notebooks) keep the full palette. */
-	.ed-body > .ed-code {
+	:is(.ed-body, .tn-cmp-side) > .ed-code {
 		font-family: var(--tn-editor-font, var(--mono));
 		--tv-thicken: var(--tn-editor-thicken, none);
 		--ed-fg: color-mix(in oklab, var(--tv-fg) 90%, var(--tv-bg));

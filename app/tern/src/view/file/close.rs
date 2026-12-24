@@ -31,18 +31,11 @@ pub fn close_pane(app: &mut Tern, id: u64) -> bool {
 		close_now(app, id);
 		return true;
 	}
-	let name = app
-		.session
-		.pane(id)
-		.and_then(Pane::file)
-		.map_or_default(|b| b.file.name().to_owned());
+	let names = unsaved_names(app, &[id]);
 	let message = MessageBox {
 		kind:     MessageKind::Warning,
 		title:    Some(stencil_i18n::tr!("files_carly.file_close.close").into_owned()),
-		message:  stencil_i18n::tr!(
-			"files_carly.file_close.save_changes_to_name",
-			name = stencil_i18n::Arg::display(&name)
-		),
+		message:  save_changes(&names),
 		detail:   Some(
 			stencil_i18n::tr!("files_carly.file_close.your_changes_are_lost_if_you_don_t_save_them")
 				.into_owned(),
@@ -58,6 +51,36 @@ pub fn close_pane(app: &mut Tern, id: u64) -> bool {
 	};
 	ask_message(app, message, Ask::Close(id));
 	false
+}
+
+/// The names of the unsaved files of `blocks`: a diff's may be either of its
+/// files, or both.
+fn unsaved_names(app: &Tern, blocks: &[u64]) -> Vec<String> {
+	let mut names = Vec::new();
+	for &id in blocks {
+		if app.session.is_diff(id) {
+			let dirty = app.files.unsaved_docs(id);
+			let files = dirty.iter().filter_map(|&doc| app.files.doc(doc));
+			names.extend(files.map(|d| d.file.name().to_owned()));
+		} else if let Some(b) = app.session.pane(id).and_then(Pane::file) {
+			names.push(b.file.name().to_owned());
+		}
+	}
+	names
+}
+
+/// The question whether to save the files `names`.
+fn save_changes(names: &[String]) -> String {
+	match names {
+		[name] => stencil_i18n::tr!(
+			"files_carly.file_close.save_changes_to_name",
+			name = stencil_i18n::Arg::display(&name)
+		),
+		many => stencil_i18n::tr!(
+			"files_carly.file_close.count_plural_one_save_changes_to_file_other_save_change",
+			count = many.len()
+		),
+	}
 }
 
 /// Closes block `id` without asking.
@@ -105,17 +128,18 @@ pub(super) fn losing_text(app: &Tern, closing: &[u64]) -> Vec<u64> {
 		{
 			continue;
 		}
-		let doc = files.doc_of_block(id).map(|d| d.id);
-		let kept = doc.is_some_and(|doc| {
-			docs.contains(&doc)
-				|| files
+		let mut unsaved = files.unsaved_docs(id);
+		let unbound = unsaved.is_empty();
+		unsaved.retain(|&doc| {
+			!docs.contains(&doc)
+				&& !files
 					.blocks
 					.iter()
 					.any(|s| s.doc == doc && !closing.contains(&s.id))
 		});
-		if !kept {
+		if unbound || !unsaved.is_empty() {
 			losing.push(id);
-			docs.extend(doc);
+			docs.extend(unsaved);
 		}
 	}
 	losing
@@ -138,22 +162,11 @@ pub fn guard_close(app: &mut Tern, target: guard::Target) -> bool {
 		.into_iter()
 		.filter(|id| !discarded.contains(id))
 		.collect();
-	let names: Vec<&str> = unsaved
-		.iter()
-		.filter_map(|&id| app.session.pane(id).and_then(Pane::file))
-		.map(|b| b.file.name())
-		.collect();
-	let message = match names.as_slice() {
-		[] => return false,
-		[name] => stencil_i18n::tr!(
-			"files_carly.file_close.save_changes_to_name",
-			name = stencil_i18n::Arg::display(&name)
-		),
-		many => stencil_i18n::tr!(
-			"files_carly.file_close.count_plural_one_save_changes_to_file_other_save_change",
-			count = many.len()
-		),
-	};
+	let names = unsaved_names(app, &unsaved);
+	if names.is_empty() {
+		return false;
+	}
+	let message = save_changes(&names);
 	let message = MessageBox {
 		kind: MessageKind::Warning,
 		title: Some(stencil_i18n::tr!("files_carly.file_close.close").into_owned()),
@@ -225,26 +238,35 @@ pub(super) fn swap_to_table(app: &mut Tern, id: u64) {
 	app.render();
 }
 
-/// Writes block `block`'s text; returns its document, unless it has none.
-pub(super) fn save_block(app: &mut Tern, block: u64) -> Option<u64> {
-	let doc = app.files.doc_of_block(block)?.id;
-	app.files.client.save(doc, None, None);
+/// Writes document `doc`'s text.
+pub(super) fn save_doc(app: &mut Tern, doc: u64) {
 	let now = app.ui.now;
-	if let Some(d) = app.files.doc_mut(doc) {
+	let over = app.files.doc_mut(doc).and_then(|d| {
 		d.saving = Some(now);
 		d.savers.push_back(None);
+		d.save_failed = None;
+		d.over.take()
+	});
+	app.files.client.save(doc, None, over);
+}
+
+/// Writes block `block`'s text (a diff's unsaved files); returns its
+/// documents.
+pub(super) fn save_block(app: &mut Tern, block: u64) -> Vec<u64> {
+	let docs = app.files.unsaved_docs(block);
+	for &doc in &docs {
+		save_doc(app, doc);
 	}
-	Some(doc)
+	docs
 }
 
 /// Writes block `block`'s text; once written, the block leaves as `leave`
 /// says.
 pub(super) fn save_then(app: &mut Tern, block: u64, leave: Leave) {
-	let Some(doc) = save_block(app, block) else {
-		return;
-	};
-	if let Some(d) = app.files.doc_mut(doc) {
-		d.leaving.push((block, leave));
+	for doc in save_block(app, block) {
+		if let Some(d) = app.files.doc_mut(doc) {
+			d.leaving.push((block, leave));
+		}
 	}
 }
 
@@ -257,7 +279,7 @@ pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target
 			let saving: Vec<u64> = blocks
 				.iter()
 				.copied()
-				.filter(|&id| save_block(app, id).is_some())
+				.filter(|&id| !save_block(app, id).is_empty())
 				.collect();
 			if saving.is_empty() {
 				go_on(app, target);
@@ -267,7 +289,7 @@ pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target
 		},
 		1 => {
 			for &id in blocks {
-				if let Some(doc) = app.files.doc_of_block(id).map(|d| d.id) {
+				for doc in app.files.unsaved_docs(id) {
 					app.files.client.revert(doc);
 				}
 			}
@@ -294,9 +316,11 @@ pub(super) fn poll_close(app: &mut Tern) -> bool {
 		.after_saves
 		.as_ref()
 		.is_some_and(|(_, blocks)| {
-			blocks
-				.iter()
-				.all(|&id| files.doc_of_block(id).is_none_or(|d| d.saving.is_none()))
+			blocks.iter().all(|&id| {
+				files
+					.docs_of(id)
+					.all(|doc| files.doc(doc).is_none_or(|d| d.saving.is_none()))
+			})
 		});
 	let Some((target, _)) = app.files.settling.after_saves.take_if(|_| written) else {
 		return false;
@@ -308,15 +332,11 @@ pub(super) fn poll_close(app: &mut Tern) -> bool {
 /// A close waiting on document `doc`'s save stops: the save failed, so its
 /// blocks stay open with their text.
 pub(super) fn cancel_close(app: &mut Tern, doc: u64) {
-	let Files { settling, blocks, .. } = &mut app.files;
-	let waits = settling.after_saves.as_ref().is_some_and(|(_, waiting)| {
-		blocks
-			.iter()
-			.any(|s| s.doc == doc && waiting.contains(&s.id))
-	});
-	if waits {
-		settling.after_saves = None;
-	}
+	let shown = app.files.blocks_of(doc);
+	app.files
+		.settling
+		.after_saves
+		.take_if(|(_, waiting)| shown.iter().any(|id| waiting.contains(id)));
 }
 
 /// The dialog asking `ask` answered `result`.
@@ -357,7 +377,7 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		},
 		(Ask::Close(block), DialogResult::Message { button: 1, .. }) => {
 			// Don't Save: the unsaved text goes with the block.
-			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
+			for doc in app.files.unsaved_docs(block) {
 				app.files.client.revert(doc);
 			}
 			app.session.close_pane(block);
@@ -372,16 +392,15 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			}
 			swap_to_table(app, block);
 		},
-		(Ask::Overwrite(block, hash), DialogResult::Message { button: 0, .. }) => {
-			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
-				app.files.client.save(doc, None, Some(hash));
-				if let Some(d) = app.files.doc_mut(doc) {
-					d.saving = Some(app.ui.now);
-					d.savers.push_back(None);
-				}
+		(Ask::Overwrite { doc, hash, .. }, DialogResult::Message { button: 0, .. }) => {
+			if let Some(d) = app.files.doc_mut(doc) {
+				d.over = Some(hash);
+				save_doc(app, doc);
 			}
 		},
-		(Ask::Overwrite(block, _), DialogResult::Message { button: 1, .. }) => {
+		(Ask::Overwrite { block, doc, .. }, DialogResult::Message { button: 1, .. })
+			if app.files.doc_of_block(block).is_some_and(|d| d.id == doc) =>
+		{
 			action(app, block, FileAction::Compare);
 		},
 		(Ask::CloseAll { blocks, target }, DialogResult::Message { button, .. }) => {

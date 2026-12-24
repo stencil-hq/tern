@@ -15568,6 +15568,9 @@ vi = "hiển thị tệp trong các khối tệp bên cạnh khối mà nó ch�
 zh-Hans = "在运行该命令的块旁以文件块显示文件；如果 Tern 未运行，则启动 Tern。--wait 会等到这些文件块关闭后才返回，因此可使用 EDITOR='tern open --wait'"
 zh-Hant = "在執行該命令的區塊旁以檔案區塊顯示檔案；如果 Tern 未執行，則啟動 Tern。--wait 會等到這些檔案區塊關閉後才返回，因此可使用 EDITOR='tern open --wait'"
 
+[core.help.diff]
+en = "compare and edit two files side by side over the tab; --wait returns once it closes, so `git difftool` works"
+
 [core.help.scripting]
 en = "script sessions from the command line, every window following live, with Tern running or inside a Tern pane (`tern COMMAND --help` shows a command's arguments)"
 ar = "تحكّم في الجلسات برمجيًا من سطر الأوامر، وتابع التغييرات لحظيًا في كل نافذة. يجب أن يكون Tern قيد التشغيل أو أن تُنفّذ الأوامر داخل جزء من Tern (يعرض `tern COMMAND --help` وسيطات الأمر)"

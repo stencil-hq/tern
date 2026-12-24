@@ -276,6 +276,10 @@ pub fn settled(app: &Tern, id: u64) -> bool {
 	{
 		return false;
 	}
+	let sides = app.files.sides.get(&id);
+	if app.session.is_diff(id) && !sides.is_some_and(super::sides::Sides::settled) {
+		return false;
+	}
 	let view = file_handle(app, id).and_then(|h| h.view(&app.ui));
 	match doc.load {
 		// Held after its first chunk (`file hold`): as far as it gets.

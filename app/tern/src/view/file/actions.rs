@@ -205,6 +205,9 @@ pub fn command(app: &mut Tern, command: crate::view::commands::Command) {
 	let Some(id) = focused(app) else {
 		return;
 	};
+	if sides::command(app, id, command) {
+		return;
+	}
 	match command {
 		Command::Save => save(app, id),
 		Command::SaveAs => action(app, id, FileAction::SaveAs),

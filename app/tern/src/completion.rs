@@ -216,6 +216,16 @@ const COMMANDS: &[Cmd] = &[
 		dashes: Some(Arg::Path),
 		..cmd("open", "show files in file blocks beside this one")
 	},
+	Cmd {
+		flags: &[
+			JSON,
+			WINDOW,
+			valued("--label", "the file compared: only the side that is it can be edited", Arg::Path),
+			flag("--wait", "return once the diff closes"),
+		],
+		args: &[Arg::Path, Arg::Path],
+		..cmd("diff", "compare two versions of a file side by side")
+	},
 	Cmd { flags: SCRIPT, ..cmd("ls", "sessions, tabs and blocks") },
 	Cmd { flags: SCRIPT, ..cmd("inspect", "sessions, every pane and every client") },
 	Cmd {

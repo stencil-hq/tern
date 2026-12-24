@@ -47158,3 +47158,81 @@ ur = "{count} آئٹمز کو {folder}/ میں منتقل کر دیا گیا"
 vi = "Đã di chuyển {count} mục đến {folder}/"
 zh-Hans = "已将 {count} 个项目移动到 {folder}/"
 zh-Hant = "已將 {count} 個項目移動到 {folder}/"
+
+[files_carly.file_sides.old]
+en = "Old"
+
+[files_carly.file_sides.new]
+en = "New"
+
+[files_carly.file_sides.working_file]
+en = "Working file"
+
+[files_carly.file_sides.read_only]
+en = "Read-only"
+
+[files_carly.file_sides.no_file]
+en = "No file"
+
+[files_carly.file_sides.no_changes]
+en = "No changes"
+
+[files_carly.file_sides.too_large_to_align]
+en = "Too large to line up"
+
+[files_carly.file_sides.binary]
+en = "Binary files can't be compared here"
+
+[files_carly.file_sides.too_large]
+en = "{name} is too large to compare"
+
+[files_carly.file_sides.cant_read]
+en = "Couldn't read {name}"
+
+[files_carly.file_sides.previous_change]
+en = "Previous change"
+
+[files_carly.file_sides.next_change]
+en = "Next change"
+
+[files_carly.file_sides.copy_left]
+en = "Copy to the left side"
+
+[files_carly.file_sides.copy_right]
+en = "Copy to the right side"
+
+[files_carly.file_sides.unlock]
+en = "Unlock to edit this temporary copy"
+
+[files_carly.file_sides.unlock_hint]
+en = "Click Read-only above it to edit it anyway"
+
+[files_carly.file_sides.temporary]
+en = "Temporary copy"
+
+[files_carly.file_sides.temporary_title]
+en = "Changes here go when git deletes the copy"
+
+[files_carly.file_sides.side_by_side]
+en = "Show side by side"
+
+[files_carly.file_sides.inline]
+en = "Show in one column"
+
+[files_carly.file_sides.cant_save]
+en = "Couldn't save {name}"
+
+[files_carly.file_sides.side_is_read_only]
+en = "This side is read-only"
+
+[files_carly.file_sides.other_side]
+en = "Compared text"
+
+[files_carly.file_sides.copy]
+en = "Copy"
+
+[files_carly.file_sides.select_all]
+en = "Select all"
+
+[files_carly.file_sides.find]
+en = "Find"

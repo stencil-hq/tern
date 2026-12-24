@@ -19,6 +19,7 @@ pub fn tick(app: &mut Tern, visible: &[u64], window: bool) -> bool {
 			frames |= handle.tick(&mut app.ui, now, window);
 		}
 	}
+	frames |= super::sides::tick(app, visible, window);
 	if first_changes(app, visible) {
 		// The widget bar names the caret's new line.
 		app.render();
@@ -57,7 +58,7 @@ pub(super) fn code_handle(app: &Tern, id: u64) -> Option<stencil_code::CodeHandl
 /// Moves the visible views waiting for their file's first change there
 /// once its diff landed ([`FirstChange`]); whether any moved.
 pub(super) fn first_changes(app: &mut Tern, visible: &[u64]) -> bool {
-	let Tern { ui, stage, files, .. } = app;
+	let Tern { ui, stage, files, session, .. } = app;
 	let mut moved = false;
 	for &id in visible {
 		let Some(&handle) = stage.registered::<FileHandle>(id) else {
@@ -72,8 +73,16 @@ pub(super) fn first_changes(app: &mut Tern, visible: &[u64]) -> bool {
 		};
 		let Some(text) = &doc.text else { continue };
 		let text = text.borrow();
-		if let Some(did_move) =
-			handle.with_view(ui, |ui, view| first.advance(ui, view, &text, doc.git_known))
+		// A diff's changes are against its other side.
+		let known = if session.is_diff(id) {
+			files
+				.sides
+				.get(&id)
+				.is_some_and(super::sides::Sides::paired)
+		} else {
+			doc.git_known
+		};
+		if let Some(did_move) = handle.with_view(ui, |ui, view| first.advance(ui, view, &text, known))
 		{
 			ui.set_state(root, first);
 			moved |= did_move;

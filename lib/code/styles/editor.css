@@ -42,6 +42,8 @@
 	--ed-git-del-bg: var(--bad-tint);
 	--ed-git-mod-word: var(--warn-tint-strong);
 	--ed-git-del-word: var(--bad-tint-strong);
+	--ed-git-add-word: var(--ok-tint-strong);
+	--ed-pad: var(--l2);
 	/* Inline AI: the gutter band over the range the assistant rewrites, faint
   where its answer hasn't reached yet */
 	--ed-ai-lane: var(--accent);

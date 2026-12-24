@@ -1016,6 +1016,9 @@ export type PaneInfo = {
 	url: string?,
 	path: string?,
 	block: string?,
+	--- Window only: the side of a side-by-side diff that has the keyboard (or had it last): "old" is the
+	--- left one, "new" the right one; nil in one column and for any other block.
+	diff_side: ("old" | "new")?,
 }
 
 --- Existing status-formatter input; backing program and busy remain populated for every kind.

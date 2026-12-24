@@ -260,6 +260,34 @@ impl Open {
 	}
 }
 
+/// What a file block compares its file with, side by side (`tern diff`).
+///
+/// The block's own file is the newer side that is no copy, else the newer one
+/// there is. It lasts as long as the block: a restart brings unsaved text
+/// back in a plain file block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileDiff {
+	/// The version the block's own file is.
+	pub side:        stencil_code::Side,
+	/// The other version's file, on the same host (`None`: there is none).
+	pub other:       Option<PathBuf>,
+	/// The block's own file is a temporary copy of a version: edits go when
+	/// it does, so it is read-only until unlocked.
+	pub copy:        bool,
+	/// The other version's file is one.
+	pub other_copy:  bool,
+	/// What the diff is called; the file's name without one.
+	pub label:       Option<String>,
+	/// The block's own file has unsaved changes ([`FileBlock::dirty`]:
+	/// either has).
+	pub dirty:       bool,
+	/// The other version's file has.
+	pub other_dirty: bool,
+	/// The version whose side has the keyboard, or had it last (`None`
+	/// while two sides don't show).
+	pub focused:     Option<stencil_code::Side>,
+}
+
 /// Where a file block's view stood.
 ///
 /// Persisted, restored when the block
@@ -326,6 +354,8 @@ pub struct FileBlock {
 	pub epoch:      u64,
 	/// A note's title ([`note_title`]; `None`: no words yet).
 	pub title:      Option<String>,
+	/// The version its file is compared with, side by side.
+	pub diff:       Option<Box<FileDiff>>,
 }
 
 /// Where a file block's view starts once its text is in
@@ -410,6 +440,7 @@ impl FileBlock {
 			focused_at: 0,
 			epoch: 0,
 			title: None,
+			diff: None,
 		}
 	}
 
@@ -418,11 +449,13 @@ impl FileBlock {
 		self.file.is_note()
 	}
 
-	/// What the block is called: a note's title (or [`UNTITLED_NOTE`]),
-	/// else the file's name.
+	/// What the block is called: a note's title (or [`UNTITLED_NOTE`]), a
+	/// diff's label, else the file's name.
 	pub fn name(&self) -> &str {
 		if self.is_note() {
 			self.title.as_deref().unwrap_or(UNTITLED_NOTE)
+		} else if let Some(label) = self.diff.as_ref().and_then(|d| d.label.as_deref()) {
+			label
 		} else {
 			self.file.name()
 		}
@@ -532,6 +565,7 @@ impl FileBlock {
 		if old != self.file {
 			self.back.push(old);
 			self.forward.clear();
+			self.diff = None;
 		}
 		self.reset(rendered);
 	}
@@ -551,9 +585,14 @@ impl FileBlock {
 	}
 
 	/// Whether another file may take its place: it is clean (a preview's
-	/// first edit pins it, so a dirty preview is pinned) and not a note
-	/// (a note is its own place).
+	/// first edit pins it, so a dirty preview is pinned) and neither a note
+	/// (a note is its own place) nor a diff (a command may wait on it).
 	pub fn replaceable(&self) -> bool {
+		self.disposable() && self.diff.is_none()
+	}
+
+	/// Whether ending it loses nothing: it is clean and not a note.
+	pub fn disposable(&self) -> bool {
 		!self.dirty && !self.is_note()
 	}
 
@@ -825,9 +864,51 @@ impl Session {
 		}
 	}
 
+	/// Shows `file` compared with another version as `diff` says, as the
+	/// active tab's glimpse, and focuses it. Its id; `None` when the file's
+	/// host is not attached.
+	pub fn open_diff(&mut self, file: FileRef, diff: FileDiff) -> Option<u64> {
+		self.host(file.host)?;
+		if file.host != self.current_host() {
+			self.switch_host(file.host);
+		}
+		let id = self.add_file_block(file, false, false);
+		if let Some(block) = self.pane_mut(id).and_then(Pane::file_mut) {
+			// Both sides are text, whatever view the file's own block has.
+			block.kind = Kind::Code;
+			block.mode = Kind::Code.default_mode(false);
+			block.diff = Some(Box::new(diff));
+		}
+		let focus = self.focus_id();
+		self.put(focus, id, Where::Glimpse);
+		self.focus(id);
+		tracing::debug!(id, "diff opened");
+		self.note_file_focus();
+		self.touch();
+		Some(id)
+	}
+
+	/// Whether block `id` compares two versions of a file.
+	pub fn is_diff(&self, id: u64) -> bool {
+		self
+			.pane(id)
+			.and_then(Pane::file)
+			.is_some_and(|b| b.diff.is_some())
+	}
+
 	/// Opens `open.file` per `open.how` (see [`Where`]); `None` when the
-	/// file's host is not attached.
+	/// file's host is not attached. A diff stays until it is closed: what
+	/// would take its place opens in the default one, and its file opens in a
+	/// block of its own.
 	pub fn open_file(&mut self, open: &Open) -> Option<Opened> {
+		let replaces_diff = match open.how {
+			Where::Glimpse => self.glimpse().is_some_and(|g| self.is_diff(g.pane)),
+			Where::Replace(id) => self.is_diff(id) && !self.shows(id, &open.file),
+			_ => false,
+		};
+		if replaces_diff {
+			return self.open_file(&Open { how: Where::Default, ..open.clone() });
+		}
 		let file = &open.file;
 		let _span = tracing::debug_span!("file_block_open", host = file.host,
 			path = %file.path.display())
@@ -845,7 +926,7 @@ impl Session {
 		let glimpse = self.glimpse().map(|g| g.pane);
 		// Opening the file the glimpse shows somewhere lasting keeps the
 		// glimpse there instead of opening it twice.
-		if let Some(id) = glimpse.filter(|&id| self.shows(id, file))
+		if let Some(id) = glimpse.filter(|&id| self.holds(id, file))
 			&& !matches!(open.how, Where::Glimpse | Where::Preview)
 			&& self.keep_glimpse(open.how).is_some()
 		{
@@ -883,7 +964,7 @@ impl Session {
 				if let Some(id) = self
 					.tab_blocks()
 					.into_iter()
-					.find(|&id| self.shows(id, file))
+					.find(|&id| self.holds(id, file))
 				{
 					if !preview {
 						self.focus(id);
@@ -894,7 +975,7 @@ impl Session {
 						self
 							.file_block_ids()
 							.into_iter()
-							.find(|&id| self.shows(id, file))
+							.find(|&id| self.holds(id, file))
 					})
 					.flatten()
 				{
@@ -1010,12 +1091,15 @@ impl Session {
 			.map(|(id, _)| id)
 	}
 
-	/// Every file block showing `file`, in every tab.
+	/// Every file block showing `file`, in every tab, diffs aside.
 	pub fn blocks_showing(&self, file: &FileRef) -> Vec<u64> {
 		self
 			.panes
 			.iter()
-			.filter(|p| p.file().is_some_and(|b| &b.file == file))
+			.filter(|p| {
+				p.file()
+					.is_some_and(|b| &b.file == file && b.diff.is_none())
+			})
 			.map(|p| p.id)
 			.collect()
 	}
@@ -1084,6 +1168,32 @@ impl Session {
 			block.preview = false;
 		}
 		self.touch();
+	}
+
+	/// [`Self::set_file_dirty`] for a diff: its own file, and the other
+	/// version's.
+	pub fn set_diff_dirty(&mut self, id: u64, own: bool, other: bool) {
+		let block = self.pane_mut(id).and_then(Pane::file_mut);
+		let Some(diff) = block.and_then(|b| b.diff.as_deref_mut()) else {
+			return;
+		};
+		if (diff.dirty, diff.other_dirty) != (own, other) {
+			(diff.dirty, diff.other_dirty) = (own, other);
+			self.touch();
+		}
+		self.set_file_dirty(id, own || other);
+	}
+
+	/// Diff `id`'s side `focused` has the keyboard, or gets it when the
+	/// focus comes to the block.
+	pub fn set_diff_focused(&mut self, id: u64, focused: Option<stencil_code::Side>) {
+		let block = self.pane_mut(id).and_then(Pane::file_mut);
+		if let Some(diff) = block.and_then(|b| b.diff.as_deref_mut())
+			&& diff.focused != focused
+		{
+			diff.focused = focused;
+			self.touch();
+		}
 	}
 
 	/// Shows file block `id` in `mode` (when its kind allows it).
@@ -1297,6 +1407,12 @@ impl Session {
 	/// The active tab's blocks, in reading order.
 	fn tab_blocks(&self) -> Vec<u64> {
 		self.tab().map_or_default(|t| t.root.leaves())
+	}
+
+	/// Whether pane `id` is where `file` is open: a block showing it, not a
+	/// diff.
+	fn holds(&self, id: u64, file: &FileRef) -> bool {
+		self.shows(id, file) && !self.is_diff(id)
 	}
 
 	/// Whether pane `id` is a file block showing `file`.

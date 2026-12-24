@@ -48,6 +48,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
 		"phone_diff_wrap",
 		"phone_diff_split",
 		"diff_image_split",
+		"file_diff_inline",
 		"diff_markdown_rendered",
 		"diff_whitespace",
 	]),

@@ -222,8 +222,12 @@ mod fill {
 	pub const AI_LANE: usize = 42;
 	/// The band where the answer hasn't reached (`--ed-ai-lane-wait`).
 	pub const AI_LANE_WAIT: usize = 43;
+	/// Side by side: changed words of the new side.
+	pub const WORD_ADD: usize = 44;
+	/// Side by side: the hatching where a side has no lines.
+	pub const PAD: usize = 45;
 	/// Number of fill slots.
-	pub const COUNT: usize = 44;
+	pub const COUNT: usize = 46;
 }
 
 /// Custom properties of the fills, by slot.
@@ -272,6 +276,8 @@ const FILL_VARS: [&str; fill::COUNT] = [
 	"--ed-blame-local",
 	"--ed-ai-lane",
 	"--ed-ai-lane-wait",
+	"--ed-git-add-word",
+	"--ed-pad",
 ];
 
 /// Git marker: added lines.
@@ -292,6 +298,8 @@ pub const TINT_ADD: u8 = 1;
 pub const TINT_MOD: u8 = 2;
 /// Inline diff tint: a deleted line (a phantom row).
 pub const TINT_DEL: u8 = 3;
+/// Side-by-side diff tint: a line the new side added or changed.
+pub const TINT_NEW: u8 = 4;
 /// Phantom row kind: a git-deleted base line.
 pub const PHANTOM_GIT: u8 = 0;
 /// Phantom row kind: a multi-line ghost-text completion continuation line.
@@ -302,6 +310,8 @@ pub const PHANTOM_AI_DEL: u8 = 2;
 pub const PHANTOM_AI_ADD: u8 = 3;
 /// Phantom row kind: blank spacing room (e.g. a finger's hunk bar).
 pub const PHANTOM_ROOM: u8 = 4;
+/// Phantom row kind: a compared side has no line here (hatched).
+pub const PHANTOM_PAD: u8 = 5;
 /// Width of the git lane (px).
 pub const GIT_LANE: f32 = 3.0;
 /// Fold lane: a foldable line's ▾ (shown while the pointer is over the
@@ -332,6 +342,23 @@ pub const GUTTER_PAD: u32 = 3;
 /// Fewest digit cells the numbers column takes, so short files keep a
 /// stable column and the text does not shift at line 10 or 100.
 pub const GUTTER_MIN_DIGITS: u32 = 3;
+
+/// Diagonal 1 px lines over a row `h` px tall. They repeat a whole number
+/// of times down a row, so rows under each other join.
+fn hatching(color: Rgba, h: f32) -> gfx::Paint {
+	/// The lines' distance down a row, about.
+	const STEP: f32 = 10.0;
+	let step = h / (h / STEP).round().max(1.0);
+	// Along the diagonal the lines are `step / √2` apart.
+	let end = step * 0.5;
+	let line = std::f32::consts::SQRT_2 / step;
+	let none = color.with_alpha(0.0);
+	let stop = |offset, color| gfx::Stop { offset, color };
+	let geometry =
+		gfx::GradientGeometry::Linear { start: gfx::Vec2::ZERO, end: gfx::Vec2::new(end, end) };
+	let stops = [stop(0.0, color), stop(line, color), stop(line, none), stop(1.0, none)];
+	gfx::Paint::Gradient(gfx::Gradient::new(geometry, stops).with_spread(gfx::Spread::Repeat))
+}
 
 /// The gutter's width in cells for a document of `lines` lines: the lead,
 /// the numbers column sized to the digit count, the marker gap.
@@ -1059,7 +1086,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 	// Inline diff tints under everything, across the text's width.
 	for (i, row) in rows.iter().enumerate() {
 		let slot = match row.tint {
-			TINT_ADD => fill::TINT_ADD,
+			TINT_ADD | TINT_NEW => fill::TINT_ADD,
 			TINT_MOD => fill::TINT_MOD,
 			TINT_DEL => fill::TINT_DEL,
 			_ => continue,
@@ -1067,6 +1094,16 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 		if let Some(y) = row_top(first + i as u64) {
 			cx.scene
 				.fill(gfx::Rect::new(clip.x, y, clip.w, m.h), gfx::Radii::ZERO, &solid(slot));
+		}
+	}
+	for (i, row) in rows.iter().enumerate() {
+		if row.ghost.is_some()
+			&& row.phantom_kind == PHANTOM_PAD
+			&& let Some(y) = row_top(first + i as u64)
+		{
+			let rect = gfx::Rect::new(content.x, y, clip.right() - content.x, m.h);
+			cx.scene
+				.fill(rect, gfx::Radii::ZERO, &hatching(inks.fill[fill::PAD], m.h));
 		}
 	}
 	if *focused {
@@ -1113,12 +1150,11 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 				);
 			}
 		}
-		let word =
-			if (row.ghost.is_some() && row.phantom_kind != PHANTOM_AI_ADD) || row.tint == TINT_DEL {
-				fill::WORD_DEL
-			} else {
-				fill::WORD_MOD
-			};
+		let word = match row.tint {
+			TINT_DEL => fill::WORD_DEL,
+			TINT_NEW => fill::WORD_ADD,
+			_ => fill::WORD_MOD,
+		};
 		let words = row.words.iter().map(|&(a, b)| (a, b, word));
 		let occur = row.occur.iter().map(|&(a, b)| (a, b, fill::OCCUR));
 		for (a, b, slot) in words.chain(occur) {

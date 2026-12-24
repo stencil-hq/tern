@@ -247,15 +247,23 @@ pub(super) fn reopened(app: &mut Tern, doc: u64, mine: Mine, now: f64) {
 
 /// Marks every block showing document `doc` dirty or clean.
 pub(super) fn mark_dirty(app: &mut Tern, doc: u64, dirty: bool) {
-	let blocks: Vec<u64> = app
-		.files
-		.blocks
-		.iter()
-		.filter(|s| s.doc == doc)
-		.map(|s| s.id)
-		.collect();
-	for id in blocks {
-		app.session.set_file_dirty(id, dirty);
+	for id in app.files.blocks_of(doc) {
+		if app.session.is_diff(id) {
+			let own = app.files.doc_of_block(id).map(|d| d.id);
+			let other = app.files.other_doc(id).map(|d| d.id);
+			let [own, other] = [own, other].map(|side| {
+				side.is_some_and(|side| {
+					if side == doc {
+						dirty
+					} else {
+						app.files.client.dirty(side)
+					}
+				})
+			});
+			app.session.set_diff_dirty(id, own, other);
+		} else {
+			app.session.set_file_dirty(id, dirty);
+		}
 	}
 }
 
@@ -292,7 +300,8 @@ pub(super) fn status(
 		crumbs,
 		note,
 		load: doc.load.clone(),
-		bar: doc.bar,
+		// Git deletes its copies while they may still show.
+		bar: if doc.copy { Bar::None } else { doc.bar },
 		new_file: doc.new_file,
 		read_only,
 		restored: doc.restored,

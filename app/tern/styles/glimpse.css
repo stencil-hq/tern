@@ -135,6 +135,10 @@
 		.tn-gl-foot {
 			display: flex;
 		}
+		/* a press outside leaves a diff open: the foot's words don't hold */
+		&.tn-diff .tn-gl-foot {
+			display: none;
+		}
 	}
 
 	/* A summoned pane stays where it lives: above the glimpse and the cards behind it (.tn-sm-stack, z 29), at the

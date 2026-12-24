@@ -104,6 +104,345 @@ fn frame(app: &mut App, now: f64) {
 	app.ui.update(now);
 }
 
+/// Two views of one side-by-side diff.
+struct Pair {
+	/// The host, whose view leads.
+	app:       App,
+	/// The other side.
+	other:     CodeHandle,
+	/// Its document.
+	other_doc: Rc<RefCell<Document>>,
+	/// The clock.
+	now:       f64,
+}
+
+/// `new` (the side leading, editable) compared with `old`.
+fn pair(old: &str, new: &str) -> Pair {
+	let (mut app, _) = app(new, Layout::Block, 640.0, 200.0);
+	let meta = FileMeta::new("old.dat", Kind::Code, old.len() as u64, Default::default(), false);
+	let other_doc = Rc::new(RefCell::new(Document::new(Rope::from(old), meta, &Wake::Noop)));
+	// A parent of its own: a parent retains one view per mount site.
+	let body = app.ui.body();
+	let side = app.ui.create(stencil_ui::Tag::Div);
+	app.ui.append(body, side);
+	app.ui
+		.style(side)
+		.set(P::Display, K::Flex)
+		.set(P::Width, 320.0_f32)
+		.set(P::Height, 200.0_f32);
+	let other = CodeHandle::mount(&mut app.ui, side, Rc::clone(&other_doc) as _, Layout::Block);
+	assert!(app.code.compare(&mut app.ui, other, crate::Side::New));
+	let mut pair = Pair { app, other, other_doc, now: 0.0 };
+	pair.settle();
+	pair
+}
+
+impl Pair {
+	/// One frame of both views.
+	fn frame(&mut self) {
+		self.now += 16.0;
+		frame(&mut self.app, self.now);
+		self.other.tick(&mut self.app.ui, self.now, true);
+		self.app.ui.update(self.now);
+	}
+
+	/// Frames until the diff of the text as it is landed.
+	fn settle(&mut self) {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			self.frame();
+			let view = self.app.code.view(&self.app.ui).expect("mounted");
+			if view.laid_out() && view.changes().settled(&self.app.doc.borrow()) {
+				break;
+			}
+			assert!(Instant::now() < deadline, "the diff lands");
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		self.frame();
+	}
+
+	/// Replaces lines `lines` of the leading side with `text`.
+	fn replace(&mut self, lines: std::ops::Range<usize>, text: &str) {
+		let changes = {
+			let doc = self.app.doc.borrow();
+			let at = |line: usize| {
+				if line >= doc.text.len_lines() {
+					doc.text.len()
+				} else {
+					doc.text.line_to_byte(line)
+				}
+			};
+			ChangeSet::replace(doc.text.len(), at(lines.start)..at(lines.end), text)
+		};
+		let kind = stencil_textbuf::EditKind::Replace;
+		self.app.code.apply_changes(&mut self.app.ui, changes, kind);
+	}
+
+	/// Every line the two texts share is on the same visual row of both
+	/// sides, which are as tall and scrolled alike.
+	fn assert_aligned(&self, when: &str) {
+		let new = self.app.code.view(&self.app.ui).expect("mounted");
+		let old = self.other.view(&self.app.ui).expect("mounted");
+		let (a, b) = (self.app.doc.borrow(), self.other_doc.borrow());
+		assert_eq!(new.text.map.rows(), old.text.map.rows(), "{when}: as many rows");
+		assert_eq!(new.offset(), old.offset(), "{when}: scrolled alike");
+		let end = crate::git::Hunk {
+			kind: crate::git::Kind::Added,
+			new:  a.text.len_lines()..a.text.len_lines(),
+			old:  b.text.len_lines()..b.text.len_lines(),
+		};
+		let (mut n, mut o) = (0, 0);
+		for hunk in new.hunks().iter().chain([&end]) {
+			assert_eq!(hunk.new.start - n, hunk.old.start - o, "{when}: equal runs");
+			for (n, o) in (n..hunk.new.start).zip(o..hunk.old.start) {
+				assert_eq!(a.text.line(n), b.text.line(o), "{when}: the same line");
+				assert_eq!(
+					new.text.map.row_of(n),
+					old.text.map.row_of(o),
+					"{when}: line {n} beside {o}"
+				);
+			}
+			(n, o) = (hunk.new.end, hunk.old.end);
+		}
+	}
+}
+
+#[test]
+fn compared_sides_stay_aligned_through_edits_undo_and_reverts() {
+	let old: String = (0..60).map(|i| format!("line {i}\n")).collect();
+	// Changed on the first line, longer in the middle, shorter further
+	// down, without the last line's break.
+	let new = old
+		.replacen("line 0\n", "first\nand more\n", 1)
+		.replacen("line 20\n", "a\nb\nc\nd\n", 1)
+		.replacen("line 30\nline 31\nline 32\n", "", 1);
+	let new = new.trim_end();
+	let mut pair = pair(&old, new);
+	pair.assert_aligned("opened");
+	assert!(
+		pair
+			.app
+			.code
+			.view(&pair.app.ui)
+			.expect("mounted")
+			.hunks()
+			.len()
+			>= 4
+	);
+
+	pair.replace(5..5, "typed\nin\nthree lines\n");
+	pair.frame();
+	pair.assert_aligned("the frame after typing");
+	pair.replace(10..19, "");
+	pair.frame();
+	pair.assert_aligned("the frame after deleting");
+	for _ in 0..2 {
+		pair.app.code.command(&mut pair.app.ui, EditCommand::Undo);
+		pair.frame();
+		pair.assert_aligned("undone");
+	}
+	pair.app.code.command(&mut pair.app.ui, EditCommand::Redo);
+	pair.frame();
+	pair.assert_aligned("redone");
+
+	loop {
+		let reverted = pair
+			.app
+			.code
+			.with(&mut pair.app.ui, |_, view, doc| view.revert_change(doc, 0))
+			.flatten();
+		let Some(changes) = reverted else { break };
+		let before = pair
+			.app
+			.code
+			.view(&pair.app.ui)
+			.expect("mounted")
+			.hunks()
+			.len();
+		pair
+			.app
+			.code
+			.apply_changes(&mut pair.app.ui, changes, stencil_textbuf::EditKind::Replace);
+		pair.settle();
+		pair.assert_aligned("reverted a change");
+		let after = pair
+			.app
+			.code
+			.view(&pair.app.ui)
+			.expect("mounted")
+			.hunks()
+			.len();
+		assert!(after < before, "a revert ends its change ({before} to {after})");
+	}
+	let text = pair.app.doc.borrow().text.to_string();
+	assert_eq!(text, old, "every change reverted is the old text");
+}
+
+#[test]
+fn compared_sides_line_up_when_one_is_empty_or_reloads() {
+	for (old, new) in [("", "a\nb\nc\n"), ("a\nb\nc\n", ""), ("a\nb", "a\nb\nc")] {
+		let pair = pair(old, new);
+		pair.assert_aligned(&format!("{old:?} beside {new:?}"));
+	}
+	let mut pair = pair("a\nb\nc\n", "a\nx\nc\n");
+	pair
+		.app
+		.doc
+		.borrow_mut()
+		.reset(Rope::from("0\na\nb\nc\nd\n"));
+	pair.settle();
+	pair.assert_aligned("reloaded from disk");
+}
+
+#[test]
+fn scrolling_either_compared_side_moves_the_other_at_once() {
+	let old: String = (0..200).map(|i| format!("line {i}\n")).collect();
+	let new = old.replacen("line 50\n", "", 1);
+	let mut pair = pair(&old, &new);
+	let end = pair.app.doc.borrow().text.len();
+	pair
+		.app
+		.code
+		.with(&mut pair.app.ui, |ui, view, doc| view.reveal(ui, doc, end, false));
+	let there = pair.app.code.view(&pair.app.ui).expect("mounted").offset();
+	assert!(there > 0.0);
+	pair.assert_aligned("the leading side scrolled");
+	pair
+		.other
+		.with(&mut pair.app.ui, |ui, view, doc| view.reveal(ui, doc, 0, false));
+	assert_eq!(pair.app.code.view(&pair.app.ui).expect("mounted").offset(), 0.0);
+	pair.assert_aligned("the other side scrolled");
+	pair.frame();
+	pair.assert_aligned("a frame later");
+}
+
+/// The rows a view shows, each after what it is in the diff: `-` only in the
+/// old version, `+` only in the new one, else a space.
+fn unified_rows(code: CodeHandle, ui: &UiDocument) -> Vec<String> {
+	let view = code.view(ui).expect("mounted");
+	let frame = view.rows.frame.borrow();
+	let sign = |tint| match tint {
+		crate::paint::TINT_DEL => '-',
+		crate::paint::TINT_NEW => '+',
+		_ => ' ',
+	};
+	frame
+		.rows
+		.iter()
+		.map(|row| format!("{}{}", sign(row.tint), row.text))
+		.collect()
+}
+
+#[test]
+fn a_unified_diff_shows_both_versions_in_one_view() {
+	let (old, new) = ("a\nb\nc\nd\ne\nz", "a\nB\nB2\nc\ne\nf\nz");
+	let mut pair = pair(old, new);
+	assert!(
+		pair
+			.app
+			.code
+			.unify(&mut pair.app.ui, pair.other, crate::Side::New)
+	);
+	pair.settle();
+	let shown = unified_rows(pair.app.code, &pair.app.ui);
+	assert_eq!(shown, [" a", "-b", "+B", "+B2", " c", "-d", " e", "+f", " z"]);
+
+	// The view's own text is the old version: what the new one has comes
+	// under it.
+	let mut swapped = self::pair(new, old);
+	assert!(
+		swapped
+			.app
+			.code
+			.unify(&mut swapped.app.ui, swapped.other, crate::Side::Old)
+	);
+	swapped.settle();
+	assert_eq!(unified_rows(swapped.app.code, &swapped.app.ui), shown);
+}
+
+#[test]
+fn a_diff_goes_between_one_view_and_two() {
+	let old: String = (0..60).map(|i| format!("line {i}\n")).collect();
+	let new = old
+		.replacen("line 3\n", "a\nb\n", 1)
+		.replacen("line 40\nline 41\n", "", 1);
+	let mut pair = pair(&old, &new);
+	let wraps = |pair: &Pair| {
+		let view = pair.app.code.view(&pair.app.ui).expect("mounted");
+		view.text.wrap
+	};
+	// Asked for while side by side: it waits.
+	pair.app.code.with(&mut pair.app.ui, |ui, view, doc| {
+		view.set_wrap(ui, doc, crate::WrapMode::Word);
+	});
+	assert_eq!(wraps(&pair), crate::WrapMode::Never);
+	for _ in 0..2 {
+		assert!(
+			pair
+				.app
+				.code
+				.unify(&mut pair.app.ui, pair.other, crate::Side::New)
+		);
+		pair.settle();
+		assert_eq!(wraps(&pair), crate::WrapMode::Word);
+		let view = pair.app.code.view(&pair.app.ui).expect("mounted");
+		let removed: usize = view.hunks().iter().map(|h| h.old.len()).sum();
+		let lines = pair.app.doc.borrow().text.len_lines();
+		assert_eq!(view.text.map.rows(), (lines + removed) as u64, "the removed lines have rows");
+
+		assert!(
+			pair
+				.app
+				.code
+				.compare(&mut pair.app.ui, pair.other, crate::Side::New)
+		);
+		pair.settle();
+		assert_eq!(wraps(&pair), crate::WrapMode::Never);
+		pair.assert_aligned("side by side again");
+	}
+}
+
+#[test]
+fn a_unified_diff_follows_edits_and_keeps_its_base() {
+	let mut pair = pair("a\nb\nc\n", "a\nB\nc\n");
+	assert!(
+		pair
+			.app
+			.code
+			.unify(&mut pair.app.ui, pair.other, crate::Side::New)
+	);
+	let bases = crate::git::Bases { index: Some(Rope::from("a\nB\nc\n")), head: None, stage: true };
+	pair.app.code.with(&mut pair.app.ui, |ui, view, doc| {
+		view.set_git_bases(ui, doc, Some(bases));
+	});
+	pair.replace(2..2, "typed\n");
+	pair.settle();
+	assert_eq!(unified_rows(pair.app.code, &pair.app.ui), [" a", "-b", "+B", "+typed", " c", " "]);
+	let changes = pair
+		.app
+		.code
+		.with(&mut pair.app.ui, |_, view, doc| view.revert_change(doc, 0))
+		.flatten()
+		.expect("a change");
+	let kind = stencil_textbuf::EditKind::Replace;
+	pair.app.code.apply_changes(&mut pair.app.ui, changes, kind);
+	pair.settle();
+	assert_eq!(unified_rows(pair.app.code, &pair.app.ui), [" a", " b", " c", " "]);
+}
+
+#[test]
+fn a_compared_view_keeps_its_diff_when_git_answers() {
+	let mut pair = pair("a\nb\n", "a\nc\n");
+	let bases = crate::git::Bases { index: Some(Rope::from("a\nc\n")), head: None, stage: true };
+	pair.app.code.with(&mut pair.app.ui, |ui, view, doc| {
+		view.set_git_bases(ui, doc, Some(bases));
+	});
+	pair.settle();
+	let view = pair.app.code.view(&pair.app.ui).expect("mounted");
+	assert_eq!(view.hunks().len(), 1, "still against the other side");
+	assert!(!view.changes().can_stage());
+}
+
 /// A real wheel event over the code text.
 fn wheel(app: &mut App, dx: f32, dy: f32, precise: bool) {
 	let text = app.code.view(&app.ui).expect("mounted").nodes.text;

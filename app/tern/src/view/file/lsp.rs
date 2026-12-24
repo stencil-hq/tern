@@ -415,6 +415,9 @@ pub(in crate::view) struct FocusedServer<'a> {
 /// The language server language of `doc`: its path's, or for an unnamed
 /// script, its interpreter line's.
 pub(super) fn doc_language(doc: &Doc) -> Option<&'static str> {
+	if doc.copy {
+		return None;
+	}
 	match &doc.text {
 		Some(text) => language_id_for_text(&doc.file.path, &text.borrow().text),
 		None => language_id_for_path(&doc.file.path),

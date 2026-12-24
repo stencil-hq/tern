@@ -22,7 +22,7 @@ use stencil_term::{CaptureFormat, Mods, MouseAction, MouseButton};
 use super::{
 	agents,
 	client::{Client, Restarted},
-	open::{self, Place, Target},
+	open::{self, Diff, Place, Target},
 	script::{self, Block, Created, Inspection, Launch, Move, Script, Tree},
 	wire::{self, ClientKind, Events, ProcessInfo, Until},
 };
@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// The commands, as `tern <command>` (`crate::completion` completes each).
-pub(crate) const COMMANDS: [&str; 35] = [
+pub(crate) const COMMANDS: [&str; 36] = [
 	"ls",
 	"inspect",
 	"new",
@@ -58,6 +58,7 @@ pub(crate) const COMMANDS: [&str; 35] = [
 	"agents",
 	"events",
 	"open",
+	"diff",
 	"db",
 	"browser",
 	"plugin",
@@ -73,7 +74,7 @@ pub(crate) const COMMANDS: [&str; 35] = [
 /// Every command's syntax, a line each (some take two), as `tern <command>
 /// --help` and a wrong call show them (`crate::completion` completes every
 /// flag they name).
-pub(crate) const SYNTAX: [(&str, &str); 53] = [
+pub(crate) const SYNTAX: [(&str, &str); 54] = [
 	("ls", "tern ls [--json]                          "),
 	("inspect", "tern inspect [--json]                     "),
 	("new", "tern new session NAME [LAUNCH]            "),
@@ -105,6 +106,7 @@ pub(crate) const SYNTAX: [(&str, &str); 53] = [
 	("agents", "tern agents wait AGENT [--until STATE,...] [--timeout SECONDS] [--json]"),
 	("events", "tern events [--filter KIND,...]           "),
 	("open", "tern open [--split right|down|--tab|--preview] [--wait] PATH[:LINE[:COL]]..."),
+	("diff", "tern diff [--wait] [--label PATH] OLD NEW"),
 	(
 		"db",
 		"tern db PATH|--project FILE [--read-only] [--sql FILE]... [--table T] [--import-csv \
@@ -167,6 +169,7 @@ const SYNTAX_DESCRIPTIONS: [Option<&str>; SYNTAX.len()] = [
 	Some("daemon.cli.events_summary"),
 	None,
 	None,
+	None,
 	Some("daemon.cli.browser_summary"),
 	Some("daemon.cli.browser_extension_add_summary"),
 	Some("daemon.cli.browser_extension_list_summary"),
@@ -206,7 +209,7 @@ fn block_note() -> std::borrow::Cow<'static, str> {
 }
 
 /// Details of the commands that have more to say than their syntax.
-const DETAILS: [(&str, &str); 19] = [
+const DETAILS: [(&str, &str); 20] = [
 	("record", "daemon.cli.record_details"),
 	("move", "daemon.cli.move_details"),
 	("download", "daemon.cli.download_details"),
@@ -221,6 +224,7 @@ const DETAILS: [(&str, &str); 19] = [
 	("park", "daemon.cli.park_details"),
 	("unpark", "daemon.cli.unpark_details"),
 	("open", "daemon.cli.open_details"),
+	("diff", "daemon.cli.diff_details"),
 	("db", "daemon.cli.db_details"),
 	("browser", "daemon.cli.browser_details"),
 	("plugin", "daemon.cli.plugin_details"),
@@ -284,7 +288,8 @@ fn usage(name: &str) -> String {
 }
 
 /// Flags that take a value.
-const VALUED: [&str; 16] = [
+const VALUED: [&str; 17] = [
+	"--label",
 	"--window",
 	"--cwd",
 	"--until",
@@ -991,6 +996,27 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 			}
 			args.check_window()?;
 			let opened = open::open(&files, place, args.has("--wait"), args.value("--window"))?;
+			if json {
+				print_json(&opened)?;
+			}
+			Ok(if opened.discarded {
+				ExitCode::FAILURE
+			} else {
+				ExitCode::SUCCESS
+			})
+		},
+		("diff", _) => {
+			args.allow(&["--wait", "--label"])?;
+			let words: Vec<&String> = args.words.iter().chain(&args.command).collect();
+			let [old, new] = words[..] else {
+				return Err(Fail::Usage(
+					stencil_i18n::tr!("daemon.cli.diff_takes_two_files",).into_owned(),
+				));
+			};
+			let cwd = std::env::current_dir()?;
+			let diff = Diff::resolve(old, new, args.value("--label"), &cwd)?;
+			args.check_window()?;
+			let opened = open::open_diff(&diff, args.has("--wait"), args.value("--window"))?;
 			if json {
 				print_json(&opened)?;
 			}

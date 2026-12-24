@@ -1642,6 +1642,7 @@ pub(super) const HELP: stencil_harness::Help = stencil_harness::Help {
 			"tern open [--split right|down|--tab|--preview] [--wait] PATH[:LINE[:COL]]...",
 			"core.help.open",
 		),
+		("tern diff [--wait] [--label PATH] OLD NEW", "core.help.diff"),
 		(
 			"tern ls|inspect|new|split|run|move|pip|dock|rename|focus|close|kill|wait|keep-open|send|\
 			 capture|process|events|browser ...",

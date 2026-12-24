@@ -249,6 +249,14 @@ impl CodeView {
 
 	/// Turns Sticky Scroll enclosing scope headers on or off.
 	pub fn set_sticky_scroll(&mut self, ui: &mut stencil_ui::Document, on: bool) {
+		// Pinned headers would cover other rows on each compared side.
+		let on = match &mut self.compare {
+			Some(c) => {
+				c.sticky = on;
+				false
+			},
+			None => on,
+		};
 		if on != self.text.sticky_scroll {
 			self.text.sticky_scroll = on;
 			self.rows.stale = true;
@@ -369,6 +377,14 @@ impl CodeView {
 	/// Sets where soft wrap breaks lines ([`WrapMode::Never`]: off; off past
 	/// the wrap tier too); the anchor line stays at the top.
 	pub fn set_wrap(&mut self, ui: &mut stencil_ui::Document, doc: &Document, mode: WrapMode) {
+		// Wrapping one compared side alone would move its rows.
+		let mode = match &mut self.compare {
+			Some(c) => {
+				c.wrap = mode;
+				WrapMode::Never
+			},
+			None => mode,
+		};
 		if mode != self.text.wrap {
 			tracing::debug!(?mode, "soft wrap mode");
 		}

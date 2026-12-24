@@ -104,6 +104,10 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			} else {
 				tier.reason().map(Cow::into_owned)
 			};
+			d.denied = d.read_only.is_some();
+			if d.copy && !d.denied && !d.unlocked {
+				d.read_only = Some(sides::copy_reason());
+			}
 			d.restored = meta.restored;
 			let kind = if crate::files::accepts_text(d.kind) {
 				d.kind
@@ -405,6 +409,10 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			let leaving = std::mem::take(&mut d.leaving);
 			mark_dirty(app, doc, !clean);
 			for (id, leave) in leaving {
+				// A diff leaves once both its files are written.
+				if app.files.is_leaving(id) {
+					continue;
+				}
 				match leave {
 					Leave::Close => app.session.close_pane(id),
 					Leave::Table => swap_to_table(app, id),
@@ -447,7 +455,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				return true;
 			}
 			d.saving = None;
-			d.leaving.clear();
+			let staying = std::mem::take(&mut d.leaving);
 			let auto = std::mem::take(&mut d.auto);
 			let name = d.file.name().to_owned();
 			match failure {
@@ -460,32 +468,38 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				},
 				wire::SaveFailure::Changed(disk) => {
 					let hash = disk.hash;
-					let block = app.files.blocks.iter().find(|s| s.doc == doc).map(|s| s.id);
-					if let Some(block) = block {
+					if let Some(&block) = app.files.blocks_of(doc).first() {
+						// Compare shows a block's own file only.
+						let own = app.files.doc_of_block(block).is_some_and(|d| d.id == doc);
+						let compare =
+							own.then(|| stencil_i18n::tr!("files_carly.file_events.compare").into_owned());
+						let detail = own.then(|| {
+							stencil_i18n::tr!(
+								"files_carly.file_events.compare_shows_the_disk_version_beside_yours"
+							)
+							.into_owned()
+						});
+						let buttons: Vec<String> = std::iter::once(
+							stencil_i18n::tr!("files_carly.file_events.overwrite").into_owned(),
+						)
+						.chain(compare)
+						.chain([stencil_i18n::tr!("files_carly.file_events.cancel").into_owned()])
+						.collect();
 						let message = MessageBox {
-							kind:     MessageKind::Warning,
-							title:    Some(stencil_i18n::tr!("files_carly.file_events.save").into_owned()),
-							message:  stencil_i18n::tr!(
+							kind: MessageKind::Warning,
+							title: Some(stencil_i18n::tr!("files_carly.file_events.save").into_owned()),
+							message: stencil_i18n::tr!(
 								"files_carly.file_events.\
 								 name_changed_on_disk_since_you_opened_it_overwrite",
 								name = stencil_i18n::Arg::display(&name)
 							),
-							detail:   Some(
-								stencil_i18n::tr!(
-									"files_carly.file_events.compare_shows_the_disk_version_beside_yours"
-								)
-								.into_owned(),
-							),
-							buttons:  vec![
-								stencil_i18n::tr!("files_carly.file_events.overwrite").into_owned(),
-								stencil_i18n::tr!("files_carly.file_events.compare").into_owned(),
-								stencil_i18n::tr!("files_carly.file_events.cancel").into_owned(),
-							],
-							default:  0,
-							cancel:   Some(2),
+							detail,
+							cancel: Some(buttons.len() - 1),
+							buttons,
+							default: 0,
 							checkbox: None,
 						};
-						ask_message(app, message, Ask::Overwrite(block, hash));
+						ask_message(app, message, Ask::Overwrite { block, doc, hash });
 					}
 				},
 				wire::SaveFailure::Error(error) => {
@@ -498,7 +512,11 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 						message:        error.to_string(),
 						missing_parent: matches!(error, wire::Error::MissingParent),
 					});
+					sides::save_failed(app, doc, &name, &error.to_string());
 				},
+			}
+			for (id, _) in staying {
+				app.files.stay(id);
 			}
 			cancel_close(app, doc);
 			true
@@ -537,6 +555,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				return false;
 			};
 			d.read_only = Some(reason.clone());
+			d.denied = true;
 			// The client dropped the saves it held: the handles' end here.
 			let savers: Vec<(DocHandle, bool)> = d.savers.drain(..).flatten().collect();
 			if let Some(text) = &d.text {
@@ -564,9 +583,14 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				d.staging = d.staging.saturating_sub(1);
 			}
 			let name = d.file.name().to_owned();
-			let Tern { ui, stage, files, .. } = app;
+			let Tern { ui, stage, files, session, .. } = app;
 			let text = files.doc(doc).and_then(|d| d.text.clone());
-			for shown in files.blocks.iter().filter(|s| s.doc == doc) {
+			// A diff compares with its other side instead.
+			let blocks = files
+				.blocks
+				.iter()
+				.filter(|s| s.doc == doc && !session.is_diff(s.id));
+			for shown in blocks {
 				if let Some(handle) = stage
 					.registered::<stencil_editor::FileHandle>(shown.id)
 					.copied()

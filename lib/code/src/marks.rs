@@ -29,6 +29,7 @@ impl CodeView {
 		let any_selected = self.sels.iter().any(|s| !s.is_empty());
 		let hunks = self.git.changes.hunks();
 		let inline = self.inline_shown();
+		let side = self.compared().or(self.unified);
 		let snippet_stops = self
 			.snippet
 			.as_ref()
@@ -103,7 +104,7 @@ impl CodeView {
 			// Phantom rows hold no text: no carets, selections or finds.
 			if let Some(k) = row.ghost {
 				match row.phantom_kind {
-					paint::PHANTOM_COMPLETION | paint::PHANTOM_ROOM => {
+					paint::PHANTOM_COMPLETION | paint::PHANTOM_ROOM | paint::PHANTOM_PAD => {
 						row.git = 0;
 						row.tint = 0;
 						row.words.clear();
@@ -133,9 +134,13 @@ impl CodeView {
 							continue;
 						}
 						let k = k - skip;
-						row.git = paint::GIT_PHANTOM;
-						row.tint = paint::TINT_DEL;
-						let marks = git::above(hunks, row.line)
+						(row.git, row.tint) = if self.unified == Some(crate::Side::Old) {
+							(paint::GIT_ADD, paint::TINT_NEW)
+						} else {
+							(paint::GIT_PHANTOM, paint::TINT_DEL)
+						};
+						let marks = self
+							.base_hunk(row.line)
 							.and_then(|h| self.git.changes.words(h))
 							.and_then(|w| w.old.get(k as usize));
 						word_cols(row, 0, marks);
@@ -184,6 +189,20 @@ impl CodeView {
 					Some(git::Kind::Modified) if inline => paint::TINT_MOD,
 					_ => 0,
 				};
+				// In a diff of two versions, a change is what this one lost or
+				// gained: the base's lines are on the other side, or rows of
+				// their own.
+				if let Some(side) = side {
+					(row.git, row.tint) = match (side, h.map(|h| h.kind)) {
+						(_, None) => (0, 0),
+						(_, Some(git::Kind::Deleted)) if self.compare.is_none() => (row.git, row.tint),
+						(_, Some(git::Kind::Deleted)) => (0, 0),
+						(crate::Side::Old, _) if inline => (paint::GIT_PHANTOM, paint::TINT_DEL),
+						(crate::Side::New, _) if inline => (paint::GIT_ADD, paint::TINT_NEW),
+						(crate::Side::Old, _) => (paint::GIT_PHANTOM, 0),
+						(crate::Side::New, _) => (paint::GIT_ADD, 0),
+					};
+				}
 				let marks = match (at, h) {
 					(Some(i), Some(h)) if inline && h.kind == git::Kind::Modified => self
 						.git

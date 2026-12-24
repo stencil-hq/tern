@@ -143,18 +143,24 @@ pub(in crate::view) fn edited(app: &mut Tern, id: u64, tx: &Transaction) {
 	} else {
 		// Other blocks on the same document repaint; the header is as
 		// it was.
-		if let Some(text) = app.files.doc(doc).and_then(|d| d.text.as_ref()) {
-			let text = text.borrow();
-			for other in app
-				.files
-				.blocks
-				.iter()
-				.filter(|s| s.doc == doc && s.id != id)
-			{
-				if let Some(&handle) = app.stage.registered::<FileHandle>(other.id) {
-					handle.with_view(&mut app.ui, |ui, view| view.show(ui, Some(&text)));
-				}
-			}
+		repaint(app, doc, Some(id));
+	}
+}
+
+/// Shows an edit of document `doc` in the blocks on it, `except` aside.
+pub(super) fn repaint(app: &mut Tern, doc: u64, except: Option<u64>) {
+	let Some(text) = app.files.doc(doc).and_then(|d| d.text.as_ref()) else {
+		return;
+	};
+	let text = text.borrow();
+	for shown in app
+		.files
+		.blocks
+		.iter()
+		.filter(|s| s.doc == doc && Some(s.id) != except)
+	{
+		if let Some(&handle) = app.stage.registered::<FileHandle>(shown.id) {
+			handle.with_view(&mut app.ui, |ui, view| view.show(ui, Some(&text)));
 		}
 	}
 }
@@ -327,6 +333,10 @@ pub(in crate::view) fn run_target(app: &mut Tern, id: u64, runnable: &stencil_co
 /// Flashes the read-only lock and shows the read-only toast once for block
 /// `id`.
 pub(in crate::view) fn refused(app: &mut Tern, id: u64) {
+	if app.session.is_diff(id) {
+		sides::refused(app, id, false);
+		return;
+	}
 	if let Some(handle) = file_handle(app, id) {
 		handle.with_view(&mut app.ui, |ui, view| view.flash_lock(ui));
 	}
@@ -386,9 +396,21 @@ pub(in crate::view) fn vim_ex(app: &mut Tern, id: u64, cmd: stencil_vim::ExComma
 		ExCommand::Quit { force: false } => {
 			crate::view::guard::close(app, crate::view::guard::Target::Pane(id));
 		},
+		ExCommand::WriteQuit if app.session.is_diff(id) => sides::write_quit(app, id),
 		ExCommand::WriteQuit => {
+			let dirty = app
+				.session
+				.pane(id)
+				.and_then(Pane::file)
+				.is_some_and(|b| b.dirty && !b.file.path.as_os_str().is_empty());
 			save(app, id);
-			crate::view::guard::close(app, crate::view::guard::Target::Pane(id));
+			if dirty && let Some(doc) = app.files.doc_of_block(id).map(|d| d.id) {
+				if let Some(d) = app.files.doc_mut(doc) {
+					d.leaving.push((id, Leave::Close));
+				}
+			} else {
+				crate::view::guard::close(app, crate::view::guard::Target::Pane(id));
+			}
 		},
 		ExCommand::Edit(path) => {
 			if let Some(file) = linked_file(app, id, &path) {

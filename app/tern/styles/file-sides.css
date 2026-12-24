@@ -1,0 +1,183 @@
+/* Side-by-side diffs (view/file/sides.rs, `tern diff`): a caption per side
+   over two editors, and between them the strip whose arrows put the other
+   side's lines in a change's place. Both sides start at the same height and
+   are as wide, so their rows line up across the strip. A block too narrow for
+   two (.inline) shows one side alone, the other's lines in it. */
+
+@layer defaults;
+
+@scope (.tn-cmp) {
+	:scope {
+		/* Neither side can be edited: nothing to copy over, a hairline divides them. */
+		--cmp-strip: 1px;
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		min-height: 0;
+		&.edit-old,
+		&.edit-new {
+			--cmp-strip: 28px;
+		}
+		&.edit-old.edit-new {
+			--cmp-strip: 50px;
+		}
+		&.noted .tn-cmp-cols,
+		&:not(.noted) .tn-cmp-note {
+			display: none;
+		}
+	}
+	.tn-cmp-head {
+		flex: none;
+		display: flex;
+		align-items: center;
+		height: 34px;
+		padding-left: 12px;
+		font-size: 12px;
+		color: var(--t2);
+		box-shadow: inset 0 -1px 0 var(--l1);
+		zoom: var(--tn-zoom, 1);
+	}
+	.tn-cmp-cap {
+		flex: none;
+		width: 50%;
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		min-width: 0;
+		&.new {
+			flex: 1;
+			width: auto;
+			padding-left: calc(var(--cmp-strip) * 0.5);
+		}
+	}
+	.tn-cmp-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.tn-cmp-ro {
+		flex: none;
+		color: var(--t3);
+	}
+	.tn-cmp-lock {
+		display: flex;
+		align-items: center;
+		align-self: center;
+		gap: 4px;
+		border-radius: 4px;
+		svg,
+		i {
+			width: 12px;
+			height: 12px;
+		}
+		&:hover,
+		&:focus-visible {
+			color: var(--t1);
+		}
+	}
+	.tn-cmp-lay {
+		flex: none;
+		margin-right: 8px;
+	}
+	.tn-cmp-count {
+		flex: none;
+		margin: 0 8px;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-variant-numeric: tabular-nums;
+	}
+	.tn-cmp-add {
+		color: var(--ok-ink);
+	}
+	.tn-cmp-del {
+		color: var(--bad-ink);
+	}
+	.tn-cmp-at {
+		min-width: 28px;
+		text-align: center;
+	}
+	.tn-cmp-cols {
+		flex: 1;
+		display: flex;
+		min-height: 0;
+	}
+	.tn-cmp-side {
+		flex: 1 1 0;
+		display: flex;
+		min-width: 0;
+		min-height: 0;
+		/* the block's own surface shows: a fill here would square off its round corner */
+		&:not(.other) > .ed {
+			background: transparent;
+		}
+	}
+	:scope.inline {
+		.tn-cmp-strip,
+		.tn-cmp-side.other {
+			display: none;
+		}
+		/* one line for both versions: old → new; only the block's own file can be edited, so only its lock shows */
+		.tn-cmp-cap {
+			flex: 0 1 auto;
+			width: auto;
+			&:not(.own) .tn-cmp-ro:not(.missing) {
+				display: none;
+			}
+			&.new {
+				flex: 1 1 0;
+				padding-left: 8px;
+				&::before {
+					content: '→';
+					color: var(--t3);
+				}
+			}
+		}
+	}
+	.tn-cmp-strip {
+		position: relative;
+		flex: none;
+		width: var(--cmp-strip);
+		overflow: hidden;
+		box-shadow: inset 1px 0 0 var(--l1);
+		.tn-cmp:is(.edit-old, .edit-new) > .tn-cmp-cols > & {
+			box-shadow:
+				inset 1px 0 0 var(--l1),
+				inset -1px 0 0 var(--l1);
+		}
+	}
+	.tn-cmp-arrow {
+		position: absolute;
+		left: 4px;
+		display: none;
+		&.on {
+			display: block;
+		}
+		.tn-cmp-take {
+			display: flex;
+			gap: 2px;
+		}
+		.icon-btn {
+			display: none;
+			width: 20px;
+			height: 20px;
+		}
+	}
+	:scope.edit-old .tn-cmp-arrow .to-old,
+	:scope.edit-new .tn-cmp-arrow .to-new {
+		display: flex;
+	}
+	.tn-cmp-note {
+		flex: 1;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 13px;
+		color: var(--t3);
+		&:focus-visible {
+			outline: none;
+			box-shadow: none;
+		}
+	}
+}

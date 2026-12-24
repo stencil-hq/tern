@@ -74,6 +74,21 @@ pub enum File {
 		/// Don't wait for the load.
 		nowait: bool,
 	},
+	/// Compares two files side by side over the tab, as `tern diff` does.
+	///
+	/// The paths are as for `file open`. The old one is a locked copy, as
+	/// git's are, unless `both`; the new one is one too when `fixed`.
+	#[op("file diff {old} {new} [fixed] [both]")]
+	Diff {
+		/// The version before.
+		old:   OpenPath,
+		/// The version after.
+		new:   OpenPath,
+		/// Both sides are locked copies.
+		fixed: bool,
+		/// Neither side is a copy.
+		both:  bool,
+	},
 	/// Generates a fixture into the session's scratch directory and opens it.
 	///
 	/// Large ones are made once per session.
@@ -677,6 +692,26 @@ impl File {
 				open(app, &staged, *how, *at)?;
 				return Ok(if *nowait { Settle::NONE } else { loaded });
 			},
+			Self::Diff { old, new, fixed, both } => {
+				let at =
+					|path: &OpenPath| staged(path.0.path()).map_err(|e| fail(format!("{path}: {e}")));
+				let diff = crate::session::file::FileDiff {
+					side:        stencil_code::Side::New,
+					other:       Some(at(old)?),
+					copy:        *fixed,
+					other_copy:  !both,
+					label:       None,
+					dirty:       false,
+					other_dirty: false,
+					focused:     None,
+				};
+				let file = FileRef::local(at(new)?);
+				app.session
+					.open_diff(file, diff)
+					.ok_or_else(|| fail(format!("{new} did not open")))?;
+				app.render();
+				return Ok(loaded);
+			},
 			Self::Scratch { name, how, nowait } => {
 				let path = scratch(&name.0).map_err(|e| fail(format!("scratch {name}: {e}")))?;
 				open(app, &path, *how, None)?;
@@ -937,6 +972,7 @@ impl File {
 				});
 			},
 			Self::Open { .. }
+			| Self::Diff { .. }
 			| Self::Scratch { .. }
 			| Self::Fixture { .. }
 			| Self::Wait
@@ -1210,7 +1246,16 @@ fn copy_dated(from: &Path, to: &Path) -> std::io::Result<()> {
 		std::fs::create_dir_all(parent)?;
 	}
 	std::fs::copy(from, to)?;
-	std::fs::File::open(to)?.set_modified(std::time::UNIX_EPOCH + FIXTURE_MTIME)
+	date(to)
+}
+
+/// Dates file `path` [`FIXTURE_MTIME`].
+fn date(path: &Path) -> std::io::Result<()> {
+	// Windows sets a file's times only through a handle that can write.
+	std::fs::OpenOptions::new()
+		.write(true)
+		.open(path)?
+		.set_modified(std::time::UNIX_EPOCH + FIXTURE_MTIME)
 }
 
 /// Generates `fixture`; returns the file to open.
@@ -1327,7 +1372,7 @@ fn generate(fixture: Generated) -> std::io::Result<PathBuf> {
 			wav.extend_from_slice(&data_len.to_le_bytes());
 			wav.resize(44 + data_len as usize, 0);
 			std::fs::write(&path, wav)?;
-			std::fs::File::open(&path)?.set_modified(std::time::UNIX_EPOCH + FIXTURE_MTIME)?;
+			date(&path)?;
 			Ok(path)
 		},
 		Generated::External => {
@@ -1340,7 +1385,7 @@ fn generate(fixture: Generated) -> std::io::Result<PathBuf> {
 			];
 			wmv.resize(1_644, 0);
 			std::fs::write(&path, wmv)?;
-			std::fs::File::open(&path)?.set_modified(std::time::UNIX_EPOCH + FIXTURE_MTIME)?;
+			date(&path)?;
 			Ok(path)
 		},
 		Generated::GitIgnore => rules_repo().map(|dir| dir.join(".gitignore")),
@@ -1348,7 +1393,7 @@ fn generate(fixture: Generated) -> std::io::Result<PathBuf> {
 		Generated::MsgPack => {
 			let path = fresh("msgpack")?.join("record.msgpack");
 			std::fs::write(&path, msgpack())?;
-			std::fs::File::open(&path)?.set_modified(std::time::UNIX_EPOCH + FIXTURE_MTIME)?;
+			date(&path)?;
 			Ok(path)
 		},
 	}

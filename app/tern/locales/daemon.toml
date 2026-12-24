@@ -225,6 +225,21 @@ vi = "`tern move BLOCK window KEY` di chuyển khối (với các hình của n�
 zh-Hans = "`tern move BLOCK window KEY` 将块及其画中画一起移到\n指定键的窗口（\"\" 表示第一个窗口）当前显示的会话中，\n在新标签页中显示；--whole-tab 会移动整个\n标签页。程序会继续运行。"
 zh-Hant = "`tern move BLOCK window KEY` 將區塊及其子母畫面一起移到\n指定鍵的視窗（\"\" 表示第一個視窗）目前顯示的工作階段中，\n在新分頁中顯示；--whole-tab 會移動整個\n分頁。程式會繼續執行。"
 
+[daemon.cli.diff_details]
+en = "`tern diff` shows two versions of a file side by side over the tab, OLD on the\nleft and NEW on the right, whole and scrolling together; where it is narrow, in\none column with OLD's lines among NEW's. Both files are yours to edit and\nsave. --label names the file at PATH they are versions of, so git's\ntemporary copies are read-only until you unlock them. /dev/null stands for\nno file. Without a Tern window open it starts one. --wait returns\nonce the diff closes: 0 when it was saved or clean, 1 when unsaved changes\nwere discarded. For `git difftool`, set difftool.tern.cmd to\ntern diff --wait --label \"$MERGED\" \"$LOCAL\" \"$REMOTE\""
+
+[daemon.cli.diff_takes_two_files]
+en = "diff takes two files, OLD and NEW"
+
+[daemon.open.diff_without_files]
+en = "neither side of the diff is a file"
+
+[daemon.open.diff_no_window]
+en = "no Tern window can show the diff"
+
+[daemon.open.diff_window_too_old]
+en = "the Tern window showing this pane is too old for `tern diff`; update Tern on its machine"
+
 [daemon.cli.download_details]
 en = "`tern download` copies the files and folders at PATH (relative to this\ndirectory) to the Downloads folder of the machine whose Tern window shows\nthis terminal: in a block on a remote host, the machine you sit at. Taken\nnames get a number, nothing is overwritten. It prints where each went."
 ar = "ينسخ `tern download` الملفات والمجلدات الموجودة في PATH (بالنسبة إلى هذا\nالدليل) إلى مجلد التنزيلات على الجهاز الذي تعرض نافذة Tern فيه\nهذه الطرفية. إذا كانت الكتلة على مضيف بعيد، فالوجهة هي الجهاز الذي تستخدمه. يُضاف رقم إلى\nأي اسم مستخدم بالفعل، ولا يُستبدل أي عنصر موجود. يطبع الأمر وجهة كل عنصر."

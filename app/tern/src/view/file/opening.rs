@@ -752,7 +752,7 @@ pub fn goto(app: &mut Tern, id: u64, line: u32, col: u32) {
 	let doc = session
 		.pane(id)
 		.and_then(Pane::file)
-		.and_then(|b| files.doc_of(&b.file))
+		.and_then(|b| files.doc_of_block(id).filter(|d| d.file == b.file))
 		.filter(|d| d.load == Load::Ready)
 		.and_then(|d| d.text.clone());
 	match doc {

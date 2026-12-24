@@ -88,11 +88,25 @@ impl CodeView {
 			}
 		}
 		let (text, map, labels) = (&doc.text, &self.text.map, &self.rail.change_labels);
+		let (compared, unified) = (self.compared(), self.unified);
 		let y = |row: u64| row as f64 * h;
 		let at = |b: usize| y(map.row_of(text.byte_to_line(b.min(text.len()))));
 		let marks = self.rail.jumps.iter().map(|&jump| match jump {
 			Jump::Change(k) => {
 				let hunk = &hunks[k];
+				if let Some(side) = compared {
+					let rows = self.change_rows(hunk);
+					let tone = match (hunk.kind, side) {
+						(git::Kind::Modified, _) => Tone::Changed,
+						(git::Kind::Added, crate::Side::New) | (git::Kind::Deleted, crate::Side::Old) => {
+							Tone::Added
+						},
+						_ => Tone::Deleted,
+					};
+					return Mark::new(y(rows.start), y(rows.end - rows.start), tone)
+						.lit(key.change == Some(k))
+						.label(Rc::clone(&labels[k]));
+				}
 				let top = map.row_of(hunk.new.start);
 				// Through the last line's rows (a folded one: its header's
 				// row); a deletion is the row it sits on.
@@ -107,10 +121,11 @@ impl CodeView {
 					};
 					map.row_of(last) + u64::from(rows)
 				};
-				let tone = match hunk.kind {
-					git::Kind::Added => Tone::Added,
-					git::Kind::Modified => Tone::Changed,
-					git::Kind::Deleted => Tone::Deleted,
+				let tone = match (hunk.kind, unified) {
+					(git::Kind::Modified, _) => Tone::Changed,
+					(git::Kind::Added, Some(crate::Side::Old)) => Tone::Deleted,
+					(git::Kind::Deleted, Some(crate::Side::Old)) | (git::Kind::Added, _) => Tone::Added,
+					(git::Kind::Deleted, _) => Tone::Deleted,
 				};
 				Mark::new(y(top), y(end.saturating_sub(top).max(1)), tone)
 					.lit(key.change == Some(k))

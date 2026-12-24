@@ -1758,6 +1758,7 @@ end
 | Method | Returns |
 | --- | --- |
 | `panes()` | Every pane of the window, in a tab or parked, as [`PaneInfo`](#ternchromestatus) (`cwd` is always a string here) |
+| `pane(spec)` | The pane `spec` names, as `resolve` takes it, or `nil`. Of a side-by-side diff `diff_side` is the side with the keyboard, or the one that had it last: `"old"` (left) or `"new"` (right); it is `nil` in one column and for other blocks |
 | `tabs()` | Every tab of the window, in every session, as [`TabInfo`](#ternchrometab_title) |
 | `focused()` | The focused pane's id, or `nil` |
 | `resolve(spec)` | The pane `spec` names, or `nil`: `"@focused"`, a pane id, an exact title, a title in any case, then a program name, parked panes included; among several matches, one in the active tab first, then one in any tab before a parked one |

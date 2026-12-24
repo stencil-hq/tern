@@ -9,8 +9,9 @@
 //!
 //! A press outside it closes it (light dismiss), except on the surface it
 //! opened from ([`set_invoker`]: the Files pane, whose clicks show another
-//! file in it instead) and except while it holds unsaved text, which only
-//! its × or Esc close, asking first. Esc closes it from inside it and from
+//! file in it instead) and except while it holds unsaved text or a diff
+//! (`tern diff`: git would go on to the next file), which only its × or Esc
+//! close, asking first about the text. Esc closes it from inside it and from
 //! the Files pane ([`escape`]). Its header's buttons keep it beside its
 //! owner or in a new tab, and its picture-in-picture button floats it
 //! ([`keep`]).
@@ -242,7 +243,7 @@ fn dismiss(app: &mut Tern, id: u64) {
 		return;
 	}
 	app.glimpse.invoker = invoker;
-	if super::file::loses_text(app, id) {
+	if app.session.is_diff(id) || super::file::loses_text(app, id) {
 		app.render();
 		return;
 	}
