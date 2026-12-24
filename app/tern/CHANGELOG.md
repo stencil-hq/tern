@@ -16,6 +16,7 @@ versions (`src/changelog.rs`).
 ### Added
 
 - **Sound while Tern is in front**: hear an agent in another pane waiting for you or ending its turn (Settings › Agents › Notifications, off by default)
+- Detect custom URL schemes in terminal output by listing them in `extra_url_schemes` in `settings.json`
 
 #### macOS
 

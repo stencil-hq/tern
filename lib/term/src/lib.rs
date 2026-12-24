@@ -65,7 +65,11 @@ pub use self::{
 		Protocol, ReadRequest,
 	},
 	colors::{Palette, PaletteGenerate, ResolvedColors, Role, Theme, TransparentColor},
-	config::{Config, SURFACE_BUDGET, StripTrailingSpaces, URL_PREFIXES},
+	config::{
+		Config, MAX_EXTRA_URL_SCHEMES, MAX_URL_SCHEME_LEN, SURFACE_BUDGET, StripTrailingSpaces,
+		URL_PREFIXES, blocked_url_scheme, is_blocked_url_scheme, merge_url_prefixes,
+		normalize_url_scheme, sanitize_extra_url_schemes,
+	},
 	dnd::{
 		DndAction, DragData, DragImage, DragNotify, DragRequest, DropOffer, DropOps, Errno, FsObject,
 	},

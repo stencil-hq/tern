@@ -370,6 +370,7 @@ fn blank_screen(cols: u16, rows: u16, settings: &Settings) -> Screen {
 	Screen::with_config(cols, rows, Config {
 		surfaces: true,
 		scrollback_lines: settings.scrollback_lines,
+		url_prefixes: settings.url_prefixes(),
 		term_program: Some(TermProgram {
 			name:    String::from("tern"),
 			version: String::from(crate::VERSION),

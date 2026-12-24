@@ -143,6 +143,103 @@ pub const URL_PREFIXES: [&str; 15] = [
 	"mailto", "news", "sftp", "ssh",
 ];
 
+/// Maximum length (ASCII bytes) of a custom URL scheme name.
+pub const MAX_URL_SCHEME_LEN: usize = 64;
+
+/// Maximum number of extra user-configured URL schemes accepted beyond
+/// [`URL_PREFIXES`].
+pub const MAX_EXTRA_URL_SCHEMES: usize = 64;
+
+/// Scriptable or pseudo-URL schemes that are never allowed as detected or
+/// opened terminal URL prefixes.
+const BLOCKED_URL_SCHEMES: [&str; 5] = ["about", "blob", "data", "javascript", "vbscript"];
+
+/// Returns the blocked scriptable/pseudo scheme name (such as `"javascript"`
+/// or `"data"`) if `url` uses one, matched ASCII case-insensitively.
+#[must_use]
+pub fn blocked_url_scheme(url: &str) -> Option<&'static str> {
+	let (scheme, _) = url.trim().split_once(':')?;
+	BLOCKED_URL_SCHEMES
+		.iter()
+		.copied()
+		.find(|blocked| scheme.eq_ignore_ascii_case(blocked))
+}
+
+/// Whether `url` uses a blocked scriptable/pseudo scheme (such as
+/// `javascript:` or `data:`), matched ASCII case-insensitively.
+#[must_use]
+pub fn is_blocked_url_scheme(url: &str) -> bool {
+	blocked_url_scheme(url).is_some()
+}
+
+/// Normalizes a user-configured URL scheme name (e.g. `"Obsidian://"` →
+/// `"obsidian"`), enforcing RFC 3986 scheme syntax (at least 2 characters so
+/// single-letter Windows drive prefixes like `C:` stay unambiguous),
+/// [`MAX_URL_SCHEME_LEN`], and rejecting [`BLOCKED_URL_SCHEMES`].
+#[must_use]
+pub fn normalize_url_scheme(raw: &str) -> Option<String> {
+	let trimmed = raw.trim();
+	let scheme = trimmed
+		.strip_suffix("://")
+		.or_else(|| trimmed.strip_suffix(':'))
+		.unwrap_or(trimmed);
+	if scheme.len() < 2 || scheme.len() > MAX_URL_SCHEME_LEN {
+		return None;
+	}
+	let bytes = scheme.as_bytes();
+	if !bytes[0].is_ascii_alphabetic()
+		|| !bytes[1..]
+			.iter()
+			.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+	{
+		return None;
+	}
+	let normalized = scheme.to_ascii_lowercase();
+	if BLOCKED_URL_SCHEMES.contains(&normalized.as_str()) {
+		return None;
+	}
+	Some(normalized)
+}
+
+/// Validates, normalizes, deduplicates (including against [`URL_PREFIXES`]),
+/// and bounds `extra` to [`MAX_EXTRA_URL_SCHEMES`].
+#[must_use]
+pub fn sanitize_extra_url_schemes<I, S>(extra: I) -> Vec<String>
+where
+	I: IntoIterator<Item = S>,
+	S: AsRef<str>,
+{
+	let mut out = Vec::new();
+	for raw in extra {
+		if out.len() >= MAX_EXTRA_URL_SCHEMES {
+			break;
+		}
+		let Some(scheme) = normalize_url_scheme(raw.as_ref()) else {
+			continue;
+		};
+		if URL_PREFIXES.contains(&scheme.as_str()) || out.contains(&scheme) {
+			continue;
+		}
+		out.push(scheme);
+	}
+	out
+}
+
+/// Extends the built-in [`URL_PREFIXES`] with sanitized `extra` URL schemes.
+#[must_use]
+pub fn merge_url_prefixes<I, S>(extra: I) -> Vec<String>
+where
+	I: IntoIterator<Item = S>,
+	S: AsRef<str>,
+{
+	let mut prefixes: Vec<String> = URL_PREFIXES
+		.iter()
+		.map(|prefix| (*prefix).to_owned())
+		.collect();
+	prefixes.extend(sanitize_extra_url_schemes(extra));
+	prefixes
+}
+
 /// What [`Screen::selection_text`] does with trailing whitespace, kitty's
 /// `strip_trailing_spaces` option.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -186,6 +283,100 @@ impl Default for Config {
 			relay_blobs: false,
 			lenses: None,
 			fold_long_output: false,
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn url_scheme_normalization_validates_syntax_and_rejects_blocked_schemes() {
+		assert_eq!(normalize_url_scheme("obsidian").as_deref(), Some("obsidian"));
+		assert_eq!(normalize_url_scheme("  Obsidian:// ").as_deref(), Some("obsidian"));
+		assert_eq!(normalize_url_scheme("Linear:").as_deref(), Some("linear"));
+		assert_eq!(normalize_url_scheme("my-app+v2.1").as_deref(), Some("my-app+v2.1"));
+
+		for bad in [
+			"",
+			"   ",
+			"x",
+			"c:",
+			"C://",
+			"://",
+			"1abc",
+			"-abc",
+			"bad scheme",
+			"bad_scheme",
+			"http://example.com",
+			"obsidian://open",
+			"javascript",
+			"JavaScript://",
+			"data:",
+			"VBSCRIPT",
+			"blob://",
+			"about:",
+			&"a".repeat(MAX_URL_SCHEME_LEN + 1),
+		] {
+			assert_eq!(normalize_url_scheme(bad), None, "must reject {bad:?}");
+		}
+		assert!(normalize_url_scheme(&"a".repeat(MAX_URL_SCHEME_LEN)).is_some());
+	}
+
+	#[test]
+	fn merge_url_prefixes_preserves_defaults_dedups_and_enforces_cap() {
+		assert_eq!(
+			merge_url_prefixes(std::iter::empty::<&str>()),
+			URL_PREFIXES
+				.iter()
+				.map(|p| (*p).to_owned())
+				.collect::<Vec<_>>()
+		);
+		let merged = merge_url_prefixes([
+			"Obsidian://",
+			"http",
+			"HTTPS://",
+			"javascript",
+			"linear:",
+			"obsidian",
+			"data",
+			"figma",
+		]);
+		assert_eq!(&merged[..URL_PREFIXES.len()], &URL_PREFIXES);
+		assert_eq!(&merged[URL_PREFIXES.len()..], &["obsidian", "linear", "figma"]);
+
+		let many: Vec<String> = (0..MAX_EXTRA_URL_SCHEMES + 20)
+			.map(|i| format!("scheme{i}"))
+			.collect();
+		let capped = sanitize_extra_url_schemes(&many);
+		assert_eq!(capped.len(), MAX_EXTRA_URL_SCHEMES);
+		assert_eq!(capped.first().map(String::as_str), Some("scheme0"));
+		assert_eq!(capped.last().map(String::as_str), Some("scheme63"));
+	}
+
+	#[test]
+	fn blocked_url_scheme_matches_case_insensitively() {
+		for (blocked, expected) in [
+			("javascript:alert(1)", "javascript"),
+			("  JAVASCRIPT://alert(1)", "javascript"),
+			("data:text/html,<h1>hi</h1>", "data"),
+			("VbScript:msgbox(1)", "vbscript"),
+			("blob:https://example.com/123", "blob"),
+			("about:blank", "about"),
+		] {
+			assert_eq!(blocked_url_scheme(blocked), Some(expected), "must block {blocked:?}");
+			assert!(is_blocked_url_scheme(blocked), "must block {blocked:?}");
+		}
+		for allowed in [
+			"obsidian://open?vault=notes",
+			"linear://issue/ENG-1",
+			"https://example.com",
+			"file:///tmp/a.txt",
+			"mailto:a@example.com",
+			"relative/path.rs",
+		] {
+			assert!(!is_blocked_url_scheme(allowed), "must allow {allowed:?}");
 		}
 	}
 }

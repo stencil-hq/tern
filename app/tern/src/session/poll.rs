@@ -96,6 +96,7 @@ impl Session {
 			let screen = term.screen_mut();
 			screen.set_clipboard_policy(clipboard_policy);
 			screen.set_allow_hyperlinks(hyperlinks);
+			screens |= screen.set_url_prefixes(&self.url_prefixes);
 			let listened = term.screen().surfaces().listening();
 			screens |= term.pump();
 			let events = term.events();

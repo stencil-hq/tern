@@ -1574,4 +1574,25 @@ mod tests {
 		)]);
 		assert_eq!(urls("www.conf and a.www.example.com"), []);
 	}
+
+	#[test]
+	fn custom_url_schemes_are_marked_only_when_configured() {
+		let text = "go obsidian://open?vault=notes and my-app+1://item/42";
+		let mut screen = Screen::new(80, 3);
+		screen.feed(text.as_bytes());
+		let marked_urls = |screen: &Screen| -> Vec<String> {
+			scanned(screen)
+				.into_iter()
+				.filter_map(|m| match m.link {
+					Link::Url { url, .. } => Some(url),
+					Link::Path { .. } => None,
+				})
+				.collect()
+		};
+		assert!(marked_urls(&screen).is_empty());
+
+		let prefixes = stencil_term::merge_url_prefixes(["obsidian", "my-app+1", "javascript"]);
+		screen.set_url_prefixes(&prefixes);
+		assert_eq!(marked_urls(&screen), ["obsidian://open?vault=notes", "my-app+1://item/42",]);
+	}
 }

@@ -182,6 +182,9 @@ pub struct Session {
 	pub solo:              bool,
 	/// How every screen looks and behaves, as told to the daemons ([`Looks`]).
 	looks:                 Looks,
+	/// Resolved URL schemes detected by this window's terminal screens
+	/// ([`Settings::url_prefixes`]).
+	url_prefixes:          Vec<String>,
 	/// The built-in lenses every screen here runs, with the ones turned off
 	/// as told to the daemons ([`Settings::lenses_disabled`], applied by
 	/// [`Self::apply_lenses`]).
@@ -650,6 +653,7 @@ impl Session {
 		let scrollback = settings.scrollback_lines;
 		let native_prompt = settings.native_prompt;
 		let lenses = tern_lens::Registry::new(&settings.lenses_disabled);
+		let url_prefixes = settings.url_prefixes();
 		let prompt_config = settings.prompt_config();
 		let names = if ephemeral {
 			NAME_SEED
@@ -761,6 +765,7 @@ impl Session {
 					keep_commands,
 				},
 			},
+			url_prefixes,
 			lenses: lenses.clone(),
 			prompts: prompt::Prompts::default(),
 			version: 0,
@@ -1742,7 +1747,8 @@ impl Session {
 				reopens,
 			};
 			daemon.surfaces(surfaces);
-			let config = profile::config(colors, scrollback, lenses);
+			let mut config = profile::config(colors, scrollback, lenses);
+			config.url_prefixes.clone_from(&self.url_prefixes);
 			let mut term = if replace {
 				match daemon.restart_pane(spawn, config) {
 					crate::daemon::client::RestartOutcome::Atomic(restart_id) => {
@@ -1889,7 +1895,10 @@ impl Session {
 			cwd,
 			cols,
 			rows,
-			config: profile::config(self.looks.theme, self.looks.scrollback, lenses),
+			config: stencil_term::Config {
+				url_prefixes: self.url_prefixes.clone(),
+				..profile::config(self.looks.theme, self.looks.scrollback, lenses)
+			},
 			shell_integration: native
 				.map_or(ShellIntegration::Enabled, ShellIntegration::NativePrompt),
 			base_env: base_env.as_deref(),
@@ -4337,6 +4346,7 @@ impl Session {
 		#[cfg(desktop)]
 		self.agents.configure(&self.settings.agents);
 		self.apply_scrollback();
+		self.apply_url_prefixes();
 		self.apply_native_prompt();
 		self.apply_lenses();
 		self.apply_prompt_config();
@@ -4392,6 +4402,7 @@ impl Session {
 		#[cfg(desktop)]
 		self.agents.configure(&self.settings.agents);
 		self.apply_scrollback();
+		self.apply_url_prefixes();
 		self.apply_native_prompt();
 		self.apply_lenses();
 		self.apply_prompt_config();

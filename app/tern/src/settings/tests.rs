@@ -803,3 +803,52 @@ fn hibernate_settings_route_host_and_viewer_sides() {
 	assert_eq!(side::of("hibernate.lazy_restore"), Some(Side::HOST));
 	assert_eq!(side::of("hibernate.wake_on_type"), Some(Side::VIEWER));
 }
+
+#[test]
+fn extra_url_schemes_default_sanitize_and_reject_unsafe_entries() {
+	let defaults = Settings::default();
+	assert!(defaults.extra_url_schemes.is_empty());
+	assert_eq!(
+		defaults.url_prefixes(),
+		stencil_term::URL_PREFIXES
+			.iter()
+			.map(|p| (*p).to_owned())
+			.collect::<Vec<_>>()
+	);
+
+	let loaded = Settings::parse(
+		br#"{"extra_url_schemes":["Obsidian://","http","linear:","obsidian","javascript","DATA:","vbscript://","blob","about","bad scheme","1bad","figma"]}"#,
+	);
+	assert_eq!(loaded.extra_url_schemes, ["obsidian", "linear", "figma"]);
+	assert_eq!(
+		loaded.changes().expect("settings diff"),
+		serde_json::json!({"extra_url_schemes": ["obsidian", "linear", "figma"]})
+	);
+	let prefixes = loaded.url_prefixes();
+	assert_eq!(&prefixes[..stencil_term::URL_PREFIXES.len()], &stencil_term::URL_PREFIXES);
+	assert_eq!(&prefixes[stencil_term::URL_PREFIXES.len()..], &["obsidian", "linear", "figma"]);
+
+	// Direct in-memory mutation without clamp() still rejects dangerous schemes
+	// and enforces the cap when computing url_prefixes().
+	let unclamped = Settings {
+		extra_url_schemes: vec![
+			String::from("javascript"),
+			String::from("data"),
+			String::from("vbscript"),
+			String::from("raycast://"),
+		],
+		..Settings::default()
+	};
+	let prefixes = unclamped.url_prefixes();
+	assert!(prefixes.iter().any(|p| p == "raycast"));
+	for blocked in ["javascript", "data", "vbscript", "blob", "about"] {
+		assert!(!prefixes.iter().any(|p| p == blocked), "blocked scheme leaked: {blocked}");
+	}
+
+	let over_cap: Vec<String> = (0..stencil_term::MAX_EXTRA_URL_SCHEMES + 10)
+		.map(|i| format!("custom{i}"))
+		.collect();
+	let mut capped = Settings { extra_url_schemes: over_cap, ..Settings::default() };
+	capped.clamp();
+	assert_eq!(capped.extra_url_schemes.len(), stencil_term::MAX_EXTRA_URL_SCHEMES);
+}
