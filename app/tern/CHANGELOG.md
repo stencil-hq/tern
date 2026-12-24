@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Elixir language server**: with elixir-ls installed, Elixir files get completion, go to definition, hover and diagnostics, Dialyzer's included
+
 ## 1.0.4
 
 ### Added

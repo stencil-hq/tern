@@ -194,6 +194,13 @@ pub const BUILTIN_SERVERS: &[ServerSpec] = &[
 		languages:    &["typst"],
 		root_markers: &["typst.toml", ".git"],
 	},
+	ServerSpec {
+		name:         "elixir-ls",
+		binary:       "elixir-ls",
+		args:         &[],
+		languages:    &["elixir"],
+		root_markers: &["mix.exs", ".git"],
+	},
 ];
 
 /// Maps a file path to its standard LSP `languageId`.
@@ -249,6 +256,7 @@ fn language_id_for_type(kind: stencil_filetype::FileType) -> Option<&'static str
 		F::Toml => "toml",
 		F::Markdown | F::Mdx => "markdown",
 		F::Typst => "typst",
+		F::Elixir => "elixir",
 		_ => return None,
 	})
 }
@@ -556,6 +564,8 @@ mod tests {
 		assert_eq!(language_id_for_path(Path::new("mod.mxx")), Some("cpp"));
 		assert_eq!(language_id_for_path(Path::new("mod.ccm")), Some("cpp"));
 		assert_eq!(language_id_for_path(Path::new("mod.cxxm")), Some("cpp"));
+		assert_eq!(language_id_for_path(Path::new("lib/app.ex")), Some("elixir"));
+		assert_eq!(language_id_for_path(Path::new("mix.exs")), Some("elixir"));
 		assert_eq!(language_id_for_path(Path::new("unknown.xyz")), None);
 	}
 
