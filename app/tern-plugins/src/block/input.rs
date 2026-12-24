@@ -375,6 +375,11 @@ fn kitty(code: u32, shifted: Option<char>, mods: u32, text: Option<String>) -> O
 	if (57376..=57398).contains(&code) {
 		return Some(Key::named(&format!("f{}", code - 57376 + 13)));
 	}
+	if code == 0 {
+		let t = text?;
+		let first = t.chars().next()?;
+		return Some(Key { text: Some(t), ..Key::typing(first) });
+	}
 	let base = match code {
 		57399..=57408 => char::from_digit(code - 57399, 10)?,
 		57409 => '.',
@@ -388,13 +393,14 @@ fn kitty(code: u32, shifted: Option<char>, mods: u32, text: Option<String>) -> O
 		57344.. => return None,
 		_ => char::from_u32(code)?,
 	};
-	let plain = mods & !1 & 0b11_1111 == 0;
+	let plain = mods & 0b11_1110 == 0;
+	let keypad = matches!(code, 57399..=57413 | 57415..=57416);
 	let text = text.or_else(|| {
 		plain.then(|| {
-			let c = if mods & 1 == 0 {
+			let c = if mods & 1 == 0 || keypad {
 				base
 			} else {
-				shifted.unwrap_or_else(|| us_shift(base))
+				shifted.unwrap_or_else(|| tern_sdk::keys::us_shift(base))
 			};
 			c.to_string()
 		})
@@ -409,35 +415,6 @@ fn kitty(code: u32, shifted: Option<char>, mods: u32, text: Option<String>) -> O
 		},
 		None => Key { text: None, ..Key::typing(base) },
 	})
-}
-
-/// The character shift gives key `c` on a US layout.
-const fn us_shift(c: char) -> char {
-	match c {
-		'a'..='z' => c.to_ascii_uppercase(),
-		'1' => '!',
-		'2' => '@',
-		'3' => '#',
-		'4' => '$',
-		'5' => '%',
-		'6' => '^',
-		'7' => '&',
-		'8' => '*',
-		'9' => '(',
-		'0' => ')',
-		'-' => '_',
-		'=' => '+',
-		'[' => '{',
-		']' => '}',
-		'\\' => '|',
-		';' => ':',
-		'\'' => '"',
-		',' => '<',
-		'.' => '>',
-		'/' => '?',
-		'`' => '~',
-		other => other,
-	}
 }
 
 /// Where a block's process exit status is kept: set by the worker, read by
@@ -589,6 +566,7 @@ mod tests {
 		assert_eq!(key(b"\x1b[3;9~"), Key { meta: true, ..k("delete", None) });
 		assert_eq!(key(b"\x1b[57399u"), k("0", Some("0")));
 		assert_eq!(key(b"\x1b[57413u"), k("+", Some("+")));
+		assert_eq!(key(b"\x1b[57415;2u"), Key { shift: true, ..k("=", Some("=")) });
 		assert_eq!(key(b"\x1b[57376u"), k("f13", None));
 		assert_eq!(key(b"\x1b[99;13u"), Key { ctrl: true, meta: true, ..k("c", None) });
 		let mut d = Decoder::default();
