@@ -181,6 +181,8 @@ impl Grid {
 		let mut bars = Vec::new();
 		// Styled and shaped bars: (top, runs, a shaped bar's plates).
 		let mut styled = Vec::new();
+		let mut carry = Vec::new();
+		let mut carried: Vec<(i64, u16)> = Vec::new();
 		let mut changed = {
 			let Some(mut cells) = ui.painted_mut::<Cells>(self.drawn.rows_el) else {
 				return;
@@ -222,6 +224,37 @@ impl Grid {
 						}
 					}
 				};
+			// Multicell origins above the viewport whose lower rows reach into it.
+			let mut push_carry = |range: i64, top: f32| {
+				if self.view.layout.hidden(range)
+					|| self.view.layout.block(range).is_some()
+					|| range >= self.view.layout.end
+					|| top + m.h > 0.0
+					|| top + 7.0 * m.h <= 0.0
+					|| !drawn.has_tall_multicell_at_range(range)
+				{
+					return;
+				}
+				let mut runs = drawn.runs_at_range(range);
+				runs.retain(|r| {
+					r.multicell.is_some_and(|b| {
+						b.cells_high() > 1 && top + f32::from(b.cells_high()) * m.h > 0.0
+					})
+				});
+				if !runs.is_empty() {
+					carry.push((range, top, runs));
+				}
+			};
+			let first = if has_hidden {
+				self.drawn.ranges.first().copied()
+			} else {
+				(n > 0).then_some(-offset)
+			};
+			if let Some(first) = first {
+				for range in (first - 6).max(self.view.layout.first)..first {
+					push_carry(range, px(self.view.layout.y(range) - self.view.scroll));
+				}
+			}
 			if has_hidden {
 				for (&range, row) in self.drawn.ranges.iter().zip(&mut frame.rows) {
 					let top = px(self.view.layout.y(range) - self.view.scroll);
@@ -242,6 +275,7 @@ impl Grid {
 						}
 					};
 					changed |= if !shown {
+						push_carry(range, top);
 						row.clear()
 					} else if stamped {
 						row.set_from(
@@ -277,6 +311,7 @@ impl Grid {
 						}
 					};
 					changed |= if !shown {
+						push_carry(range, top);
 						row.clear()
 					} else if stamped {
 						row.set_from(Source { stamp: drawn.row_stamp(v), abs: drawn.abs_row(v) }, runs)
@@ -285,6 +320,12 @@ impl Grid {
 					};
 					push_bar(range, bar, &mut styled, &mut bars);
 				}
+			}
+			for (range, top, runs) in carry {
+				if let Ok(slot) = u16::try_from(n + styled.len()) {
+					carried.push((range, slot));
+				}
+				styled.push((top, runs, None));
 			}
 			// Styled and shaped bars paint as rows of their own after the grid's.
 			frame.rows.resize_with(n + styled.len(), Row::default);
@@ -580,15 +621,20 @@ impl Grid {
 		self.sync_bar(ui, term.screen(), docked);
 		let rows = i64::from(term.screen().rows());
 		let shown = self.drawn.hit.and_then(|(r, c, cols)| {
-			let slot = if self.drawn.ranges.is_empty() {
-				let row = r.checked_add(offset)?;
-				(0..rows)
-					.contains(&row)
-					.then(|| u16::try_from(row).ok())
-					.flatten()?
-			} else {
-				self.slot_of(r)?
-			};
+			let slot = carried
+				.iter()
+				.find_map(|&(range, slot)| (range == r).then_some(slot))
+				.or_else(|| {
+					if self.drawn.ranges.is_empty() {
+						let row = r.checked_add(offset)?;
+						(0..rows)
+							.contains(&row)
+							.then(|| u16::try_from(row).ok())
+							.flatten()
+					} else {
+						self.slot_of(r)
+					}
+				})?;
 			Some((slot, c, cols))
 		});
 		let rehit = ui
@@ -671,8 +717,14 @@ impl Grid {
 			}
 			return;
 		};
-		let rect =
-			gfx::Rect::new(f32::from(col) * m.w, self.slot_top(ui, row), f32::from(cols) * m.w, m.h);
+		let top = self.slot_top(ui, row);
+		if top + m.h <= 0.0 {
+			if self.flash.pulse_rect.take().is_some() {
+				ui.remove_class(pulse, "on");
+			}
+			return;
+		}
+		let rect = gfx::Rect::new(f32::from(col) * m.w, top, f32::from(cols) * m.w, m.h);
 		let old = self.flash.pulse_rect.replace(rect);
 		if old != Some(rect) {
 			ui.set_style(

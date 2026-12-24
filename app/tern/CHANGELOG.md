@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Text sized with OSC 66 now draws at its requested scale and alignment instead of at normal size
+
 ## 1.0.4
 
 ### Added

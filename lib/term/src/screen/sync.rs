@@ -245,6 +245,23 @@ impl Shown<'_> {
 			})
 	}
 
+	/// Range-row counterpart of [`Screen::has_tall_multicell_at_range`].
+	#[must_use]
+	pub fn has_tall_multicell_at_range(&self, row: i64) -> bool {
+		let Some(frozen) = self.frozen else {
+			return self.screen.has_tall_multicell_at_range(row);
+		};
+		usize::try_from(row)
+			.ok()
+			.and_then(|r| frozen.frame.lines.get(r))
+			.is_some_and(|line| {
+				line.cells().iter().any(|c| {
+					c.multicell()
+						.is_some_and(|b| b.is_origin() && b.cells_high() > 1)
+				})
+			})
+	}
+
 	/// Range-row counterpart of [`Shown::runs`].
 	#[must_use]
 	pub fn runs_at_range(&self, row: i64) -> Vec<Run> {

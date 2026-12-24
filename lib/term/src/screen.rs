@@ -1198,6 +1198,20 @@ impl Screen {
 		})
 	}
 
+	/// Whether range row `row` has any multicell origin taller than one row.
+	#[must_use]
+	pub fn has_tall_multicell_at_range(&self, row: i64) -> bool {
+		if !self.scroll.blocks || (self.alt_screen() && row < 0) {
+			return false;
+		}
+		self.line_at_range(row).is_some_and(|line| {
+			line.cells().iter().any(|c| {
+				c.multicell()
+					.is_some_and(|b| b.is_origin() && b.cells_high() > 1)
+			})
+		})
+	}
+
 	/// Absolute line number of range row `row` (0 is the live grid's top row,
 	/// negative values index scrollback).
 	#[must_use]
@@ -1324,6 +1338,7 @@ impl Screen {
 						&& run.link == cell.link()
 						&& run.mark == mark
 						&& run.selected == selected
+						&& usize::from(run.col + run.cols) == col
 						&& run.multicell.is_none()
 						&& cell.multicell().is_none() =>
 				{
