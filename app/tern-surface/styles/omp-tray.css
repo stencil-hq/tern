@@ -356,8 +356,8 @@
 			}
 		}
 		/* the MAIN bar (tray.rs `main_bar`): its lane at the row's left, never scrolling, a hairline
-		   before the first card, MAIN reading bottom to top. On the main session it marks where you
-		   are, quiet; while you view a subagent (.live) it is the way back */
+		   before the first card, MAIN reading bottom to top. On the main session it wears the
+		   selected plate: it is where you are. While you view a subagent (.live) it is the way back */
 		.sf-tray-main {
 			position: absolute;
 			left: 0;
@@ -376,14 +376,13 @@
 			background: none;
 			box-shadow: inset -1px 0 0 var(--l1);
 			font: 500 11px/1 var(--sans);
-			/* on the main session the lane is just a hairline; the label shows only as the way back */
-			color: var(--t3);
+			color: var(--t1);
 			cursor: default;
 			transition:
 				background-color 0.12s var(--ease),
 				color 0.12s var(--ease);
-			&:not(.live) .sf-tray-main-label {
-				visibility: hidden;
+			&:not(.live) {
+				background-color: var(--row-cur);
 			}
 			.sf-tray-main-label {
 				display: block;
@@ -393,7 +392,6 @@
 			/* viewing an agent: the way back, a button on a face of its own */
 			&.live {
 				background-color: var(--fill-2);
-				color: var(--t1);
 				cursor: pointer;
 				&:hover {
 					background-color: var(--fill-3);
@@ -407,6 +405,40 @@
 			&.sel {
 				background-color: var(--row-cur);
 			}
+		}
+		/* the bar's plate runs to the tray's foot: through the lane under the cards (the bar's own
+		   height) and the 16px tucked behind the composer (the tray's ::after), which show around
+		   the composer's rounded corner */
+		/* a skin that rings the tray (Spine, Console) sets --sf-tray-edge(-b) so the bar sits inside
+		   the ring instead of painting over it, its corners (--sf-tray-main-r) following the tray's */
+		.sf-tray-main {
+			left: var(--sf-tray-edge, 0px);
+			top: var(--sf-tray-edge, 0px);
+			width: calc(var(--sf-tray-main-w) - var(--sf-tray-edge, 0px));
+			border-radius: var(--sf-tray-main-r, 0);
+		}
+		&.tier-full .sf-tray-main {
+			height: calc(78px - var(--sf-tray-edge, 0px) - var(--sf-tray-edge-b, 0px));
+		}
+		&.peek .sf-tray-main {
+			border-radius: 0;
+		}
+		&.tier-full:not(.closed, .empty)::after {
+			content: '';
+			position: absolute;
+			left: 0;
+			bottom: 0;
+			width: 20px;
+			height: var(--sf-tray-tuck, 16px);
+			background-color: var(--row-cur);
+			box-shadow: inset -1px 0 0 var(--l1);
+			pointer-events: none;
+		}
+		&.tier-full:has(> .sf-tray-cards > .sf-tray-main.live)::after {
+			background-color: var(--fill-2);
+		}
+		&.tier-full:has(> .sf-tray-cards > .sf-tray-main.live:hover)::after {
+			background-color: var(--fill-3);
 		}
 		.sf-tray-cards:has(> .sf-tray-strip:focus) > .sf-tray-main.sel {
 			box-shadow: inset 0 0 0 1px var(--accent-ring);
@@ -537,6 +569,28 @@
 				box-shadow:
 					inset 0 0 0 1px var(--accent-ring),
 					inset 0 0 0 2px var(--warn-border);
+			}
+		}
+		/* on the main session at rest the MAIN bar alone is lit: the first card, where the keyboard
+		   would start, reads as any other until the keyboard or a closer look is in the row */
+		&:not(.peek) .sf-tray-cards:has(> .sf-tray-main[aria-current]) > .sf-tray-strip:not(:focus) {
+			> .sf-tray-card[aria-selected='true']:not(.grouped, .viewed) {
+				background-color: transparent;
+				&:hover {
+					background-color: var(--fill-2);
+				}
+				&:active {
+					background-color: var(--fill-3);
+				}
+				&:not(:hover) > .sf-tray-cue {
+					opacity: 0;
+				}
+				& + .sf-tray-card::before {
+					opacity: 1;
+				}
+			}
+			~ .sf-tray-lane .sf-tray-segs > i.sel::after {
+				display: none;
 			}
 		}
 

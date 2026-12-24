@@ -188,7 +188,9 @@
 //! views a subagent (`.live`, [`Tray::backable`]) a click runs the viewing
 //! header's `omp.composer.exit` click action on that node, as the header's
 //! own way back does ([`back_to_main`]); on the main session it says where
-//! the user is (disabled, `aria-current`) and a click does nothing.
+//! the user is (disabled, `aria-current`), wearing the selected plate in
+//! place of the resting card's until the keyboard or a closer look is in the
+//! row (CSS), and a click does nothing.
 //!
 //! Keyboard: the keyboard is in the composer or in the row, and the row's
 //! selection carries the keyboard's ring only while the row has it (CSS
