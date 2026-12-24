@@ -2251,6 +2251,75 @@ fn shell_streaming_row_splices_preserve_source_spans_and_selection() {
 }
 
 #[test]
+fn shell_running_loop_holds_the_preview_until_the_playhead_leaves_it() {
+	let mut presentation = json!({"running": true, "rows": shell_rows(&[
+		(0, "echo start"),
+		(0, "echo ready"),
+		(0, "for i in 1 2 3:"),
+		(1, "echo a"),
+		(1, "echo b"),
+		(1, "echo c"),
+		(0, "echo finished"),
+		(0, "echo done"),
+	])});
+	presentation["rows"][3]["active"] = json!(true);
+	let mut pane = Pane::new();
+	pane.main(&[
+		json!({"id":"cmd","k":"shell","p":{"presentation": presentation, "preview": {"lines": 6}}}),
+	]);
+	pane.sync();
+	let initial = shell_visible(&mut pane);
+	assert_eq!(initial.last().map(String::as_str), Some("echo c"));
+	let mut step = |from: usize, to: usize| {
+		presentation["rows"][from]["active"] = json!(false);
+		presentation["rows"][to]["active"] = json!(true);
+		pane.frame(json!([["set", "cmd", {"presentation": presentation}]]));
+		pane.sync();
+		elapse(&mut pane, 250.0);
+		shell_visible(&mut pane)
+	};
+	for (from, to) in [(3, 4), (4, 5), (5, 3)] {
+		assert_eq!(step(from, to), initial, "loop step {from} → {to} moved the preview");
+	}
+	assert_eq!(step(3, 7).last().map(String::as_str), Some("echo done"));
+	assert_eq!(step(7, 0), initial, "follow the playhead back above the window");
+}
+
+/// A pin that shortens the view can push the playhead out of it; the preview
+/// then follows it for good instead of ending on another scope's pin.
+#[test]
+fn shell_running_preview_settles_when_a_pin_hides_the_playhead() {
+	let mut presentation = json!({"running": true, "rows": shell_rows(&[
+		(0, "r0"),
+		(0, "r1"),
+		(0, "r2"),
+		(0, "for i in 1 2 3:"),
+		(1, "r4"),
+		(1, "r5"),
+		(0, "r6"),
+		(0, "r7"),
+		(0, "r8"),
+		(0, "r9"),
+		(0, "r10"),
+		(0, "r11"),
+	])});
+	presentation["rows"][6]["active"] = json!(true);
+	let mut pane = Pane::new();
+	pane.main(&[
+		json!({"id":"cmd","k":"shell","p":{"presentation": presentation, "preview": {"lines": 6}}}),
+	]);
+	pane.sync();
+	assert_eq!(all(&pane, ".sf-shell-pins > .sf-shell-row").len(), 1, "the loop's head pins");
+	presentation["rows"][6]["active"] = json!(false);
+	presentation["rows"][9]["active"] = json!(true);
+	pane.frame(json!([["set", "cmd", {"presentation": presentation}]]));
+	pane.sync();
+	elapse(&mut pane, 250.0);
+	assert_eq!(shell_visible(&mut pane), ["r6", "r7", "r8", "r9", "r10", "r11"]);
+	assert!(all(&pane, ".sf-shell-pins > .sf-shell-row").is_empty());
+}
+
+#[test]
 fn shell_running_command_follows_its_playhead_under_at_most_two_pinned_heads() {
 	let mut presentation = shell_presentation(1);
 	presentation["preferences"]["split"] = json!(false);
@@ -5218,6 +5287,44 @@ fn a_command_prop_feeds_copy_command() {
 	assert!(!pane.app.ui.has_class(button, "sf-hidden"));
 	pane.click(button);
 	assert_eq!(pane.view.take(), [Output::Copy { text: "ls -la".into(), node: Some("t".into()) }]);
+}
+
+/// omp's read takes a question after the path (`?q=`), and names the file
+/// itself (`href`) only once it has read it.
+#[test]
+fn a_running_reads_path_opens_the_file_without_its_question() {
+	let opens = |props: Value| {
+		let mut pane = Pane::new();
+		pane.frame(json!([["add", "main", "s1", null, {"id": "main", "k": "col", "c": [
+			{"id": "t", "k": "tool", "p": props},
+		]}]]));
+		pane.sync();
+		let head = pane.child(pane.el("t").expect("tool drawn"), "sf-tool-head");
+		let target = pane.child(pane.child(head, "sf-tool-line"), "sf-tool-target");
+		let shown = pane.app.ui.text_content(target);
+		pane.view.take();
+		pane.click(target);
+		let opened = pane.view.take().into_iter().find_map(|out| match out {
+			Output::Open { target, .. } => Some(target),
+			_ => None,
+		});
+		(shown, opened.expect("the path opens"))
+	};
+	let running = |name: &str, target: &str| {
+		opens(json!({"name": name, "target": target, "targetKind": "path", "status": "running"}))
+	};
+	for (target, file) in [
+		("work/shot.png", "work/shot.png"),
+		("work/shot.png?q=Describe a/b, at 10:30", "work/shot.png"),
+		("data.json?q=.a[0]#L3", "data.json"),
+		("src/a.rs:3-9?q=why", "src/a.rs#L3-L9"),
+	] {
+		assert_eq!(running("read", target), (target.to_owned(), file.to_owned()));
+	}
+	assert_eq!(running("write", "a?q=b.txt").1, "a?q=b.txt");
+	let read = json!({"name": "read", "target": "shot.png?q=at 10:30", "targetKind": "path",
+		"status": "done", "href": "file:///w/shot.png"});
+	assert_eq!(opens(read).1, "file:///w/shot.png");
 }
 
 #[test]

@@ -24,7 +24,7 @@ use crate::{
 		auth::Method,
 		completion,
 		link::Link,
-		permission::{self, Permission},
+		permission::Permission,
 		picker,
 		plan::PlanSheet,
 	},
@@ -607,7 +607,8 @@ impl App {
 					.unwrap_or_else(|| stencil_i18n::tr!("app_input.permission").into_owned());
 				let sheet = Permission::new(id.clone(), *request, known.as_deref());
 				self.overlays.open(sheet);
-				(id, permission::KEY.to_owned(), (osc::Kind::Permission, title))
+				let key = Permission::key_for(&id);
+				(id, key, (osc::Kind::Permission, title))
 			},
 			Waiting::Ask(id, message, form) => {
 				let blocker = question(message.clone());

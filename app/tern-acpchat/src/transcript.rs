@@ -387,7 +387,8 @@ impl RelayText {
 /// fingerprint of the message group's text and its occurrence; Codex resolves
 /// it against the item ids of its turns (its agent message chunks carry the
 /// item id) and forks after the turn holding it, falling back to the
-/// fingerprint of an agent message's text. Both read the same id: the
+/// fingerprint of an agent message's text. Antigravity resolves only the id
+/// (`step-<n>`) and forks after the turn holding it. All read the same id: the
 /// `messageId` of the turn's last text block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForkPoint {
@@ -484,6 +485,10 @@ pub struct Transcript {
 	next:          u64,
 	/// The prefix the first edited prompt must bring to a fresh session.
 	rewind_prefix: usize,
+	/// The open session's first entry. Those before it were kept from one it
+	/// replaced: it doesn't hold their messages, and may use their ids again
+	/// (Antigravity's count its steps).
+	session_start: usize,
 	/// The streaming turn's index.
 	live:          Option<usize>,
 	/// The live turn's earlier segments (entry indices, oldest first): each
@@ -674,6 +679,7 @@ impl Transcript {
 	fn reset(&mut self, keep: usize) {
 		self.items.truncate(keep);
 		self.rewind_prefix = self.items.len();
+		self.session_start = self.items.len();
 		self.live = None;
 		self.segments.clear();
 		self.submission = None;
@@ -1460,14 +1466,18 @@ impl Transcript {
 	/// differ only by a `:segment:<n>` suffix are one message, and a steer
 	/// splitting a turn into segments doesn't split its messages, as Claude
 	/// groups them), and its occurrence counts the distinct messages with the
-	/// same text before it in the transcript, plus one. `None` for an entry
-	/// that isn't a turn or a turn without such a block.
+	/// same text before it in the session, plus one. `None` for an entry that
+	/// isn't a turn of the open session or a turn without such a block.
 	pub fn fork_point(&self, index: usize) -> Option<ForkPoint> {
+		if index < self.session_start {
+			return None;
+		}
 		let Entry::Turn(turn) = self.get(index)? else {
 			return None;
 		};
 		let message_id = turn.last_message()?.to_owned();
-		let messages = assistant_messages(self.items.iter().filter_map(|item| match &item.entry {
+		let session = &self.items[self.session_start..];
+		let messages = assistant_messages(session.iter().filter_map(|item| match &item.entry {
 			Entry::Turn(turn) => Some(&**turn),
 			_ => None,
 		}));
@@ -1485,7 +1495,9 @@ impl Transcript {
 	}
 
 	/// Cut immediately before the chosen prompt. Even a capable adapter
-	/// can omit a message id, in which case a native cut isn't possible.
+	/// can omit a message id, in which case a native cut isn't possible. Nor
+	/// is it right after a prompt that got no answer of its own (a steer
+	/// before any output): the cut would drop that prompt too.
 	pub fn rewind_point(&self, index: usize, can_cut: bool) -> Option<Rewind> {
 		self.user_text(index)?;
 		let earlier = &self.items[..index];
@@ -1498,7 +1510,7 @@ impl Transcript {
 		if can_cut
 			&& let Some(turn) = earlier
 				.iter()
-				.rposition(|item| matches!(item.entry, Entry::Turn(_)))
+				.rposition(|item| matches!(item.entry, Entry::User(_) | Entry::Turn(_)))
 			&& let Some(point) = self.fork_point(turn)
 		{
 			return Some(Rewind::At(point));

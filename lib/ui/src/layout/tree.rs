@@ -3785,10 +3785,13 @@ pub(crate) fn place_layer_anchors(doc: &mut Document) {
 			},
 			AnchorSizing::Menu { .. } => None,
 		};
+		let mut joined = seam.is_some();
 		let (placed, height, constrained) = if let AnchorSizing::EndAt(edge) = sizing
 			&& tree.doc.contains(edge)
 		{
-			let height = (tree.doc.rect_now(edge).raw().y - l.location.y).max(0.0);
+			let at = tree.doc.rect_now(edge).raw();
+			joined = l.location.x < at.right() && l.location.x + width > at.x;
+			let height = (at.y - l.location.y).max(0.0);
 			(
 				crate::placement::Placement {
 					x:     l.location.x,
@@ -3855,7 +3858,7 @@ pub(crate) fn place_layer_anchors(doc: &mut Document) {
 				bounds: gfx::Rect::new(placed.x, placed.y, width, height),
 				reference,
 				side: placed.side,
-				joined: seam.is_some(),
+				joined,
 				constrained,
 				zoom,
 			};

@@ -29,6 +29,66 @@ versions (`src/changelog.rs`).
 - `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
 - Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"
 - Files or text dropped just as the view under the pointer redrew were ignored
+- Pasting over a selection could freeze the editor with word wrap on and deleted lines visible inline
+- Opening a YAML file nested thousands of levels deep crashed Tern
+- Semantic highlighting from some language servers could color the wrong part of a line in the editor
+- The added and removed line counts in a git diff's header stacked on two lines, and ran together on phones
+- Tooltips with a long file path ran past their edge and over the window instead of wrapping
+- M4A audio could not replay or loop after reaching the end
+- System notifications could stay on screen after a program stopped waiting for you or you had seen its pane
+- Agent notifications showed a box or question mark in place of a session's icon
+- Processes showed an error instead of the list in Japanese, Hungarian and Norwegian, or when a filter or a parent process's name contained `%`
+- Without a UTF-8 locale, `tmux -CC` could open blank and plain `tmux` panes could lose their directory and status line
+- Dock layout: the Notification Center slid in from the right edge, then opened again from the bell, and slid away when closed
+- Settings › Agents offered Hibernate idle panes where panes cannot hibernate, and could hide Wake on typing in a browser
+
+#### omp & agent chats
+
+- Reopen closed tab could bring back agent chats that accepted typing but never sent prompts or showed slash-command completion
+- Long permission choices in agent chats could push the button Enter selects off screen
+- An approval that an Antigravity subagent had stopped waiting for stayed open, so the chat kept asking for you and Allow did nothing
+- Editing an earlier prompt in an Antigravity chat (agy 1.6.0 or later) made it forget the files it had read and commands it had run
+- Long-running agent chats whose scrollback was still loading when Tern reattached could open blank until restarted
+- Quitting omp could leave text like `tsp;e;{"ev":"ack",…}` at the shell prompt, mostly on remote hosts
+- Bash command previews could bounce up and down while a short loop ran in an omp chat
+- Clicking the path of a file omp is still reading said "File not found" when omp had asked a question about it
+
+#### Remote
+
+- Over a slow or dropped remote connection, a restarted terminal could show its old scrollback, or a chat could go blank
+
+#### Tabs
+
+- While you dragged a side tab, the long titles of the others spilled over the terminal
+
+#### Browser blocks
+
+- Browser blocks on a remote Windows computer showed a whole path as their profile's name and listed their repository twice in the profile menu
+
+#### Plugins
+
+- SDKs: Python and TypeScript missed keypad Enter, TypeScript lost the Meta modifier, and Go misread Backspace and some of F13-F20
+- The TypeScript SDK's list of known terminal features omitted image annotation
+
+#### macOS
+
+- Tern could stay frozen after the display slept and woke until it was restarted
+- Clicking the Tern icon could fail to open a window after starting or restarting Tern from the command line
+
+#### Windows
+
+- Codex CLI and other programs that detect the terminal from its environment did not show images in WSL panes
+- `ssh` from nushell could end with "missing or unsuitable terminal: xterm-kitty", such as when it starts tmux
+
+#### Linux
+
+- On Wayland, a file opened with `tern open` from a file manager or another program left the Tern window behind it
+- On NixOS, a tab with a CPU or memory limit could fail to open, saying `systemctl` isn't installed
+- On WSLg, the mouse wheel scrolled too slowly and without smoothing
+
+#### iOS & Android
+
+- In Add host, the device's SSH public key could run off the right edge of the screen
 
 ## 1.0.3
 

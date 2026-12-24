@@ -18,11 +18,11 @@ use crate::{
 	view::tools::{diff_text, lang_of},
 };
 
-/// The permission sheet's key (one shows at a time; the rest queue).
-pub const KEY: &str = "permission";
-
-/// One permission request on screen.
+/// One permission request on screen (the rest queue).
 pub struct Permission {
+	/// The sheet's key, its request's own: a click still on its way when the
+	/// sheet closes must not land on the next request's button.
+	key:      String,
 	/// The JSON-RPC id to answer.
 	id:       Value,
 	/// The request.
@@ -47,7 +47,7 @@ impl Permission {
 			.unwrap_or_else(|| {
 				stencil_i18n::tr!("overlays_permission.allow_this_tool_call").into_owned()
 			});
-		let mut sheet = Self { id, request, question, order: Vec::new() };
+		let mut sheet = Self { key: Self::key_for(&id), id, request, question, order: Vec::new() };
 		let default = sheet.default();
 		let mut order: Vec<usize> = (0..sheet.request.options.len()).collect();
 		order.sort_by_key(|&i| {
@@ -59,6 +59,11 @@ impl Permission {
 		});
 		sheet.order = order;
 		sheet
+	}
+
+	/// The overlay key of the sheet for request `id`.
+	pub fn key_for(id: &Value) -> String {
+		format!("permission-{id}")
 	}
 
 	/// The option Enter picks: the first `allow_once`, else `allow_always`.
@@ -160,7 +165,7 @@ fn path_text(path: &Path) -> String {
 
 impl Overlay for Permission {
 	fn key(&self) -> &str {
-		KEY
+		&self.key
 	}
 
 	fn docked(&self) -> bool {
@@ -215,7 +220,7 @@ impl Overlay for Permission {
 			})
 			.collect();
 		ui::col()
-			.key(KEY)
+			.key(self.key.as_str())
 			.role("omp.overlay.permission")
 			.child(
 				ui::col()
@@ -228,7 +233,7 @@ impl Overlay for Permission {
 					)
 					.children(self.detail()),
 			)
-			.child(actions_row(KEY, &buttons))
+			.child(actions_row(&self.key, &buttons))
 			.into()
 	}
 
@@ -292,6 +297,22 @@ mod tests {
 		assert_eq!(chosen(sheet.key_press(&Key::named("1"))).as_deref(), Some("never"));
 		assert_eq!(chosen(sheet.key_press(&Key::named("3"))).as_deref(), Some("allow"));
 		assert_eq!(chosen(sheet.key_press(&Key::named("4"))), None);
+	}
+
+	/// The next request's sheet can take a closed one's place before a click
+	/// on that one arrives, which must then name nothing.
+	#[test]
+	fn a_late_click_on_a_closed_sheet_does_not_name_the_next_ones_button() {
+		let key = |id: i32| {
+			let node = Permission::new(Value::from(id), request(), None).node("");
+			node
+				.props()
+				.get("key")
+				.and_then(Value::as_str)
+				.expect("the sheet's key")
+				.to_owned()
+		};
+		assert_ne!(key(1), key(2));
 	}
 
 	#[test]

@@ -294,6 +294,49 @@ fn esc_ends_its_sessions_requests_and_its_prompts_only() {
 }
 
 #[test]
+fn an_approval_closes_once_its_call_settles_without_an_answer() {
+	/// A subagent's call: its conversation id, then the call's.
+	const CALL: &str = "3b3f949c-742c-4ba1-92fc-0f589485e94a:call_RC";
+	let mut chat = Chat::agy();
+	chat.submit("Check the exit code", Delivery::Interrupt);
+	for (id, call, title) in [(1, CALL, "echo sub-ok; exit 3"), (2, "call_LS", "ls")] {
+		let request = serde_json::from_value(json!({"sessionId": "s1",
+			"toolCall": {"toolCallId": call, "title": title, "kind": "execute", "status": "pending"},
+			"options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}))
+		.expect("a permission request");
+		chat
+			.app
+			.event(&mut chat.ui, Event::Permission { id: json!(id), request });
+	}
+	let mut asks_after = |session: &str, call: &str, status: &str| {
+		let update = serde_json::from_value(
+			json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": status}),
+		)
+		.expect("a call's update");
+		let note = acp::SessionNotification::new(acp::SessionId::new(session.to_owned()), update);
+		chat.app.event(&mut chat.ui, Event::Update(note));
+		chat.app.show_waiting();
+		chat
+			.app
+			.requests
+			.blocker()
+			.map(|(_, title)| title.to_owned())
+	};
+	let first = Some("echo sub-ok; exit 3".to_owned());
+	assert_eq!(asks_after("s1", CALL, "pending"), first);
+	assert_eq!(asks_after("s1", "call_RF", "failed"), first, "another call");
+	assert_eq!(asks_after("child", CALL, "failed"), first, "another session's call");
+	// What agy 1.6.3 sends after 60 seconds without an answer.
+	assert_eq!(asks_after("s1", CALL, "in_progress"), first);
+	assert_eq!(asks_after("s1", CALL, "failed").as_deref(), Some("ls"), "the next approval");
+	assert_eq!(
+		chat.wire(2)[1],
+		json!({"jsonrpc": "2.0", "id": 1, "result": {"outcome": {"outcome": "cancelled"}}})
+	);
+}
+
+#[test]
 fn mcp_servers_go_by_the_agents_transports() {
 	let servers = vec![
 		acp::McpServer::Stdio(acp::McpServerStdio::new("files", "/usr/bin/mcp-files")),
@@ -946,6 +989,42 @@ fn antigravity_turns_take_a_second_prompt_and_end_with_its_answer() {
 }
 
 #[test]
+fn editing_an_antigravity_prompt_cuts_the_session_before_it_where_agy_can() {
+	for (version, method) in [("1.6.0", "session/fork"), ("1.5.32", "session/new")] {
+		let mut chat = Chat::with(json!({
+			"protocolVersion": 1,
+			"agentCapabilities": {"loadSession": true, "sessionCapabilities": {"fork": {}}},
+			"agentInfo": {"name": "Antigravity ACP Server", "version": version},
+		}));
+		for (text, id) in [("A", "step-1"), ("B", "step-2")] {
+			chat.submit(text, Delivery::Interrupt);
+			let update = serde_json::from_value(json!({
+				"sessionUpdate": "agent_message_chunk",
+				"messageId": id,
+				"content": {"type": "text", "text": "reply"},
+			}))
+			.expect("a reply chunk");
+			let note = acp::SessionNotification::new(acp::SessionId::new("s1"), update);
+			chat.app.event(&mut chat.ui, Event::Update(note));
+			chat.answer(Some(text), Ok(json!({"stopReason": "end_turn"})));
+		}
+		let items = chat.app.transcript.items();
+		let second = items
+			.iter()
+			.rposition(|item| matches!(item.entry, Entry::User(_)))
+			.expect("B's card");
+		chat.app.rewind(second);
+		assert_eq!(chat.app.draft.composer.text, "B");
+		let edit = &chat.wire(3)[2];
+		assert_eq!(edit["method"], method, "{version}");
+		if method == "session/fork" {
+			assert_eq!(edit["params"]["sessionId"], "s1");
+			assert_eq!(edit["params"]["_meta"]["jetbrains"]["air"]["fork"]["messageId"], "step-1");
+		}
+	}
+}
+
+#[test]
 fn a_steer_refused_for_a_sign_in_keeps_the_reply_and_asks_once_the_turn_settles() {
 	let auth = || Err(RpcError::new(RpcError::AUTH_REQUIRED, "Authentication required"));
 	let end_turn = || Ok(json!({"stopReason": "end_turn"}));
@@ -1043,6 +1122,101 @@ fn a_saved_antigravity_model_lands_before_the_launch_prompt() {
 		"session/set_config_option",
 		"session/prompt"
 	]);
+}
+
+#[test]
+fn rewinding_an_antigravity_chat_forks_it_after_the_answer_before_the_prompt() {
+	// What agy 1.6.3 answers `initialize` with, trimmed. Its messages carry
+	// their step as an id since 1.5.28, which also learned to cut there.
+	let init = json!({
+		"protocolVersion": 1,
+		"agentInfo": {"name": "Antigravity ACP Server", "version": "1.6.3"},
+		"agentCapabilities": {"loadSession": true, "sessionCapabilities": {"fork": {}, "resume": {}}},
+	});
+	let rewound = |ids: bool| {
+		let mut chat = Chat::with(init.clone());
+		for (prompt, answer, step) in [("first", "ONE", "step-2"), ("second", "TWO", "step-4")] {
+			chat.submit(prompt, Delivery::Interrupt);
+			let mut chunk = json!({"sessionUpdate": "agent_message_chunk",
+				"content": {"type": "text", "text": answer}});
+			if ids {
+				chunk["messageId"] = json!(step);
+			}
+			let update = serde_json::from_value(chunk).expect("a reply chunk");
+			let note = acp::SessionNotification::new(acp::SessionId::new("s1"), update);
+			chat.app.event(&mut chat.ui, Event::Update(note));
+			chat.answer(Some(prompt), Ok(json!({"stopReason": "end_turn"})));
+		}
+		let second = (0..chat.app.transcript.items().len())
+			.find(|&i| chat.app.transcript.user_text(i) == Some("second"))
+			.expect("the second prompt");
+		chat.app.rewind(second);
+		assert_eq!(chat.app.draft.composer.text, "second");
+		chat
+	};
+
+	let mut chat = rewound(true);
+	let fork = &chat.wire(3)[2];
+	assert_eq!(
+		(&fork["method"], &fork["params"]["sessionId"]),
+		(&json!("session/fork"), &json!("s1"))
+	);
+	assert_eq!(
+		fork["params"]["_meta"]["jetbrains"]["air"]["fork"],
+		json!({"version": 1, "messageId": "step-2", "messageFingerprint": ext::fingerprint("ONE"),
+			"messageOccurrence": 1})
+	);
+	chat.reply(|p| matches!(p, Pending::Fork(_)), Ok(json!({"sessionId": "s2"})));
+	let load = &chat.wire(4)[3];
+	assert_eq!(
+		(&load["method"], &load["params"]["sessionId"]),
+		(&json!("session/load"), &json!("s2"))
+	);
+
+	// agy won't fork a conversation that has run subagents: the messages
+	// before the prompt go along as text.
+	let mut chat = rewound(true);
+	let error = RpcError {
+		code:    -32603,
+		message: "Failed to fork session s1: failed to fork conversation s1: forking is not \
+		          supported for conversations that have invoked subagents"
+			.to_owned(),
+		data:    None,
+	};
+	chat.reply(|p| matches!(p, Pending::Fork(_)), Err(error));
+	assert_eq!(chat.wire(4)[3]["method"], "session/new");
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s3"})));
+	assert_eq!(chat.app.draft.composer.text, "second");
+	let texts: Vec<&str> = (0..chat.app.transcript.items().len())
+		.filter_map(|i| chat.app.transcript.user_text(i))
+		.collect();
+	assert_eq!(texts, ["first"]);
+	assert!(chat.app.transcript.rewind_context().is_some());
+	assert!(
+		!chat
+			.app
+			.transcript
+			.items()
+			.iter()
+			.any(|item| matches!(item.entry, Entry::Error { .. }))
+	);
+	// The new session counts its steps from the start, so the kept answer's id
+	// names another message there: editing again can't cut at it.
+	chat.submit("second", Delivery::Interrupt);
+	let update = serde_json::from_value(json!({"sessionUpdate": "agent_message_chunk",
+		"messageId": "step-2", "content": {"type": "text", "text": "TWO"}}))
+	.expect("a reply chunk");
+	let note = acp::SessionNotification::new(acp::SessionId::new("s3"), update);
+	chat.app.event(&mut chat.ui, Event::Update(note));
+	chat.answer(Some("second"), Ok(json!({"stopReason": "end_turn"})));
+	let second = (0..chat.app.transcript.items().len())
+		.find(|&i| chat.app.transcript.user_text(i) == Some("second"))
+		.expect("the second prompt");
+	chat.app.rewind(second);
+	assert_eq!(chat.wire(6)[5]["method"], "session/new");
+
+	// An older agy sends no ids to cut at.
+	assert_eq!(rewound(false).wire(3)[2]["method"], "session/new");
 }
 
 #[test]

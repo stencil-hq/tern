@@ -274,7 +274,8 @@ class KeyDecoder:
         if nxt == 0x4F:  # SS3
             if i + 2 >= n:
                 return (None, n - i) if final else (None, 0)
-            name = _CSI_LETTER.get(chr(buf[i + 2]))
+            ch = chr(buf[i + 2])
+            name = "enter" if ch == "M" else _CSI_LETTER.get(ch)
             return (Key(name) if name else None), 3
         if nxt == 0x1B:
             if i + 2 >= n:

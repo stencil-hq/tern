@@ -5110,6 +5110,42 @@ fn a_daemon_acknowledges_hidden_and_detached_pane_frames_so_programs_never_stall
 	assert_eq!(acks_in(&take_events()), [3], "detached frame acked immediately");
 }
 
+#[test]
+fn a_window_ack_for_a_surface_its_program_closed_meanwhile_never_reaches_the_shell() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let (tx, typed) = flume::unbounded();
+	let p = daemon.panes.get_mut(&7).expect("the pane");
+	let inbox = p.inbox.clone().expect("its inbox");
+	let config = stencil_term::Config { surfaces: true, ..stencil_term::Config::default() };
+	let screen = stencil_term::Screen::with_config(80, 24, config);
+	p.term = Terminal::remote(screen, Typed(tx), &inbox);
+	let _window = welcomed(&mut daemon, 1);
+	daemon.note(Note::Request(1, Request::Shown { panes: vec![7] }));
+	let take = || -> Vec<u8> { typed.try_iter().flatten().collect() };
+	let input = |daemon: &mut Daemon, bytes: &'static [u8]| {
+		daemon.note(Note::Request(1, Request::Input { pane: 7, bytes: Bytes::from_static(bytes) }));
+	};
+	let ack = |s: u64| format!("\x1b_tsp;e;{{\"ev\":\"ack\",\"sf\":\"s:1\",\"s\":{s}}}\x1b\\");
+	written(&mut daemon, 7, b"\x1b_tsp;o;{\"id\":\"s:1\",\"mode\":\"flow\"}\x1b\\");
+	written(&mut daemon, 7, b"\x1b_tsp;f;{\"sf\":\"s:1\",\"s\":1,\"ops\":[]}\x1b\\");
+	written(&mut daemon, 7, b"\x1b_tsp;f;{\"sf\":\"s:1\",\"s\":2,\"ops\":[]}\x1b\\");
+	take();
+	// The window drew frame 1 while the surface was open: omp reads it.
+	input(&mut daemon, b"\x1b_tsp;e;{\"ev\":\"ack\",\"sf\":\"s:1\",\"s\":1}\x1b\\");
+	assert_eq!(String::from_utf8_lossy(&take()), ack(1));
+	// omp closes its surface and exits; the window, a network trip behind,
+	// draws frame 2 and acks it. The shell would read that as typed text.
+	written(&mut daemon, 7, b"\x1b_tsp;x;{\"id\":\"s:1\",\"keep\":true}\x1b\\");
+	take();
+	input(&mut daemon, b"\x1b_tsp;e;{\"ev\":\"ack\",\"sf\":\"s:1\",\"s\":2}\x1b\\");
+	assert_eq!(take(), b"", "the ack for the closed surface is dropped");
+	// What the user types around such an event still reaches the shell.
+	input(&mut daemon, b"ls\x1b_tsp;e;{\"ev\":\"resize\",\"cols\":80}\x1b\\\r");
+	assert_eq!(take(), b"ls\r");
+}
+
 /// Window `id` of the first key saying hello at protocol level
 /// `version`; its welcome waits on the receiver.
 fn hello_at(daemon: &mut Daemon, id: u64, version: u32) -> Frames {
@@ -5726,13 +5762,25 @@ fn history_pages_tile_the_scrollback_from_where_the_sync_left_it() {
 	let (mut before, mut next, mut pages) = (end, 1000, 0);
 	loop {
 		let max = 1 << 10;
-		daemon.note(Note::Request(1, Request::HistoryPage { pane: 7, before, max, generation }));
+		let request = pages + 1;
+		let page = Request::HistoryPage { pane: 7, before, max, generation, request };
+		daemon.note(Note::Request(1, page));
 		let replies = heard(&window);
-		let [Reply::History { pane: 7, cols: 20, bytes, top, more, generation: numbering }] =
-			&replies[..]
+		let [
+			Reply::History {
+				pane: 7,
+				cols: 20,
+				bytes,
+				top,
+				more,
+				generation: numbering,
+				request: answered,
+			},
+		] = &replies[..]
 		else {
 			panic!("one page: {replies:?}");
 		};
+		assert_eq!(*answered, request, "a page names the request it answers");
 		generation = *numbering;
 		mirror.restore_history(bytes).expect("restores");
 		pages += 1;
@@ -5761,8 +5809,13 @@ fn history_pages_tile_the_scrollback_from_where_the_sync_left_it() {
 		.collect();
 	assert_eq!(numbers, (0..end).collect::<Vec<_>>());
 	// No such pane: an empty last page.
-	let missing =
-		Request::HistoryPage { pane: 8, before: 5, max: 1 << 10, generation: 2 };
+	let missing = Request::HistoryPage {
+		pane:       8,
+		before:     5,
+		max:        1 << 10,
+		generation: 2,
+		request:    90,
+	};
 	daemon.note(Note::Request(1, missing));
 	assert_eq!(heard(&window), [Reply::History {
 		pane:       8,
@@ -5771,6 +5824,7 @@ fn history_pages_tile_the_scrollback_from_where_the_sync_left_it() {
 		top:        5,
 		more:       false,
 		generation: 2,
+		request:    90,
 	}]);
 }
 
@@ -5793,7 +5847,7 @@ fn paged(
 	pane: u64,
 	(before, generation): (u64, u64),
 ) -> Vec<Reply> {
-	let page = Request::HistoryPage { pane, before, max: 1 << 10, generation };
+	let page = Request::HistoryPage { pane, before, max: 1 << 10, generation, request: 1 };
 	daemon.note(Note::Request(id, page));
 	applied(daemon, rx, id)
 }
@@ -7970,12 +8024,13 @@ mod hibernation {
 			before:     history_lines,
 			max:        64 * 1024,
 			generation: snapshot,
+			request:    4,
 		});
 		let page = heard(&window);
 		assert!(
 			page.iter().any(|r| matches!(
 				r,
-				Reply::History { pane: 7, bytes, generation, .. }
+				Reply::History { pane: 7, bytes, generation, request: 4, .. }
 				if !bytes.is_empty() && *generation == snapshot
 			)),
 			"expected non-empty cold scrollback page: {page:?}"
@@ -7986,6 +8041,7 @@ mod hibernation {
 			before:     history_lines,
 			max:        64 * 1024,
 			generation: snapshot.wrapping_add(1),
+			request:    5,
 		});
 		let resync = applied(&mut daemon, &window, 1);
 		assert!(

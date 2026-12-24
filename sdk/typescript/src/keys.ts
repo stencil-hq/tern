@@ -69,7 +69,7 @@ function modsOf(param: number | undefined): Mods {
       shift: (bits & 1) !== 0,
       alt: (bits & 2) !== 0,
       ctrl: (bits & 4) !== 0,
-      meta: (bits & 8) !== 0,
+      meta: (bits & (8 | 32)) !== 0,
    };
 }
 
@@ -375,7 +375,10 @@ export class KeyDecoder {
          this.#paste = [];
          return j + 1 - start;
       }
-      const found = csiKey(params, String.fromCharCode(f));
+      const found =
+         intro === 0x4f && params === '' && f === 0x4d
+            ? key('enter', NO_MODS)
+            : csiKey(params, String.fromCharCode(f));
       if (found && alt) {
          out.push(
             key(found.name, { ctrl: found.ctrl, alt: true, shift: found.shift, meta: found.meta })

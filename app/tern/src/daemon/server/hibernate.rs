@@ -1167,8 +1167,8 @@ impl Daemon {
 	}
 
 	/// Can this host verify the foreground job both before and after sleep?
-	const fn supports_sleep() -> bool {
-		cfg!(any(target_os = "macos", target_os = "linux"))
+	fn supports_sleep() -> bool {
+		HibernateSettings::supported_on(std::env::consts::OS)
 	}
 
 	/// How pane `p`'s program would run again, when it provably would: its

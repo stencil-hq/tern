@@ -339,6 +339,13 @@ fn every_message_round_trips_through_a_frame() {
 		Request::Blobs { pane: 7, ids: Vec::new() },
 		Request::TmuxWindow { pane: 7, window: 3 },
 		Request::TmuxPane { pane: 9 },
+		Request::HistoryPage {
+			pane:       7,
+			before:     1 << 40,
+			max:        1 << 18,
+			generation: 3,
+			request:    5,
+		},
 		Request::Checkout { pane: 7, shown: true },
 		Request::Checkout { pane: u64::MAX, shown: false },
 		Request::Attention { on: true },
@@ -502,6 +509,7 @@ fn every_message_round_trips_through_a_frame() {
 			top:        1 << 40,
 			more:       true,
 			generation: 3,
+			request:    5,
 		},
 		Reply::Output {
 			pane:   2,

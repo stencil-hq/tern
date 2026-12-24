@@ -100,6 +100,7 @@ impl App {
 	pub(super) fn event(&mut self, ui: &mut Ui, event: Event) {
 		match event {
 			Event::Update(note) => {
+				self.call_settled(&note);
 				let now = now_ms();
 				let tern = &mut ui.tern;
 				let mut blob = |bytes: Vec<u8>, mime: &str| {
@@ -241,7 +242,7 @@ impl App {
 		let creating = self.session.id.is_none()
 			|| self
 				.requests
-				.in_flight(|p| matches!(p, Pending::New(..) | Pending::Fork));
+				.in_flight(|p| matches!(p, Pending::New(..) | Pending::Fork(_)));
 		if creating {
 			Route::Either
 		} else {
@@ -276,6 +277,27 @@ impl App {
 			|request, _| request == id,
 			|sheet| sheet.owed().then(|| Err(withdrawn_error())),
 		);
+	}
+
+	/// A tool call that settled no longer takes the approval it asked for:
+	/// Antigravity gives up on a subagent's after a minute, without
+	/// withdrawing the request. Its sheet closes (or it leaves the queue),
+	/// answered cancelled.
+	fn call_settled(&mut self, note: &acp::SessionNotification) {
+		let (id, status) = match &note.update {
+			acp::SessionUpdate::ToolCall(c) => (&c.tool_call_id, Some(c.status)),
+			acp::SessionUpdate::ToolCallUpdate(u) => (&u.tool_call_id, u.fields.status),
+			_ => return,
+		};
+		if status.is_some_and(|s| ToolStatus::from_acp(s).settled()) {
+			self.end_requests(
+				|_, scope| {
+					matches!(scope, Scope::Call { session, call }
+						if *session == note.session_id && call == id)
+				},
+				|sheet| sheet.cancelled().map(Ok),
+			);
+		}
 	}
 
 	/// The user cancelled `cancel`: the agent requests it scopes close and

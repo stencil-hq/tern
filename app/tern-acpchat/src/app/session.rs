@@ -266,13 +266,14 @@ impl App {
 		}
 	}
 
-	/// `session/fork` of session `id` in the chat's folder, cut after the
-	/// message `at` names when given; the copy opens once forked.
-	pub(super) fn fork_session(&mut self, id: acp::SessionId, at: Option<&ForkPoint>) {
+	/// `session/fork` of session `id` in the chat's folder; the copy opens
+	/// once forked. For a rewind it is cut after the message `cut` names, with
+	/// the transcript entries to keep should the agent refuse.
+	pub(super) fn fork_session(&mut self, id: acp::SessionId, cut: Option<(&ForkPoint, usize)>) {
 		let dirs = self.launch.add_dirs.clone();
 		let (servers, dirs) = self.extras(&dirs);
 		let mut meta = self.session_meta();
-		if let Some(at) = at {
+		if let Some((at, _)) = cut {
 			let fork = ext::fork_meta(&at.message_id, at.fingerprint.as_deref(), at.occurrence);
 			meta = Some(merge_meta(meta, fork));
 		}
@@ -280,7 +281,8 @@ impl App {
 			.mcp_servers(servers)
 			.additional_directories(dirs)
 			.meta(meta);
-		self.request(acp::AGENT_METHOD_NAMES.session_fork, &request, Pending::Fork);
+		let keep = cut.map(|(_, keep)| keep);
+		self.request(acp::AGENT_METHOD_NAMES.session_fork, &request, Pending::Fork(keep));
 	}
 
 	/// `session/new`.
@@ -330,7 +332,7 @@ impl App {
 	/// or where it moves would reach the session it replaces.
 	pub(super) fn opening_session(&self) -> bool {
 		self.requests.in_flight(|p| {
-			matches!(p, Pending::New(..) | Pending::Fork | Pending::Load(_) | Pending::Resume(_))
+			matches!(p, Pending::New(..) | Pending::Fork(_) | Pending::Load(_) | Pending::Resume(_))
 		})
 	}
 
