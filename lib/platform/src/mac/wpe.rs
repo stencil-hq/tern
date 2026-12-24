@@ -1886,14 +1886,18 @@ fn web(
 /// ([`unplaced`]).
 const UNPLACED: Duration = Duration::from_secs(1);
 
-/// Whether `web`'s page runs (is presented): while it shows, or a script
-/// drives it.
-fn running(web: &Web) -> bool {
+/// Unlike an in-process view, a hosted page keeps running scripts and
+/// answering captures without presenting buffers to the window.
+fn present(page: &Page, web: &Web, offstage: bool) {
+	if let Page::Agent(hosted) = page {
+		hosted.set_visible(web.visible.get() && !offstage);
+		return;
+	}
 	#[cfg(feature = "webview-drive")]
 	let driven = web.driver.borrow().is_some();
 	#[cfg(not(feature = "webview-drive"))]
 	let driven = false;
-	web.visible.get() || driven
+	page.set_visible(web.visible.get() || driven);
 }
 
 /// `web`, never shown yet, was hidden: its page stays presented a while
@@ -1910,7 +1914,7 @@ fn unplaced(web: &Rc<Web>, mtm: MainThreadMarker) {
 		if let Some(web) = web.into_inner(mtm).upgrade()
 			&& !web.visible.get()
 		{
-			web.with_page(|page| page.set_visible(running(&web)));
+			web.with_page(|page| present(page, &web, false));
 		}
 	};
 	let queued = DispatchTime::try_from(UNPLACED)
@@ -2035,8 +2039,9 @@ impl Entry {
 		if width > 0 {
 			page.resize(width, height, scale);
 		}
-		page.set_visible(self.web.visible.get());
-		if self.look.borrow().offstage {
+		let offstage = self.look.borrow().offstage;
+		present(&page, &self.web, offstage);
+		if offstage {
 			page.set_muted(true);
 		}
 		page.set_focused(self.web.focused.get());
@@ -2224,7 +2229,12 @@ impl Views {
 		if let Some(look) = look {
 			let mut old = entry.look.borrow_mut();
 			if old.offstage != look.offstage {
-				entry.web.with_page(|page| page.set_muted(look.offstage));
+				entry.web.with_page(|page| {
+					page.set_muted(look.offstage);
+					if matches!(page, Page::Agent(_)) {
+						present(page, &entry.web, look.offstage);
+					}
+				});
 			}
 			placed |= old.clip != look.clip
 				|| old.size != look.size
@@ -2280,7 +2290,7 @@ impl Views {
 		}
 		entry
 			.web
-			.with_page(|page| page.set_visible(running(&entry.web)));
+			.with_page(|page| present(page, &entry.web, entry.look.borrow().offstage));
 	}
 
 	/// Loads `url` in web view `id`.

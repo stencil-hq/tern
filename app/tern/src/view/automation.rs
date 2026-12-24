@@ -201,31 +201,37 @@ impl Ring {
 #[derive(Debug)]
 struct Driven {
 	/// The block.
-	block:    u64,
+	block:      u64,
 	/// The settings ops sent (op name, the op), the last of each kind, in
 	/// the order sent.
-	settings: Vec<(String, Json)>,
+	settings:   Vec<(String, Json)>,
 	/// How dialogs are answered.
-	policy:   Policy,
+	policy:     Policy,
 	/// A dialog waits for `dialog`.
-	dialog:   bool,
+	dialog:     bool,
 	/// A file chooser waits for `files`.
-	chooser:  bool,
+	chooser:    bool,
 	/// The files call the next file chooser gets ([`WebCall::Files`]).
-	preset:   Option<WebCall>,
+	preset:     Option<WebCall>,
 	/// What happened.
-	ring:     Ring,
+	ring:       Ring,
 	/// A native view shows the page (it reported [`WebReport::Opened`]).
-	opened:   bool,
+	opened:     bool,
 	/// The size (CSS px) its page last laid out at on screen, docked.
-	size:     Option<Size>,
+	size:       Option<Size>,
 	/// Scripts took it over from the user (their first op on a block they
 	/// did not `open`).
-	adopted:  bool,
+	adopted:    bool,
 	/// The document time (ms) it stays busy until ([`touch`]).
-	busy:     f64,
+	busy:       f64,
 	/// The browser view's one pending check for the end of script activity.
-	idle:     Option<(NodeId, TimerId)>,
+	idle:       Option<(NodeId, TimerId)>,
+	/// Only pages opened with `background: true` may pause animation frames.
+	may_pause:  bool,
+	/// The page asked to pause. A different tab can take its place in the block.
+	background: Option<NodeId>,
+	/// The last outstanding activity change, to ignore obsolete answers.
+	activity:   Option<u64>,
 }
 
 /// What a script's answer to a held dialog or file chooser consumed: held
@@ -441,9 +447,11 @@ pub fn report(app: &mut Tern, node: NodeId, report: WebReport) {
 			let Some(block) = block_of_node(app, node) else {
 				return;
 			};
-			let Some(driven) = app.automation.blocks.iter_mut().find(|d| d.block == block) else {
+			let Some(at) = app.automation.blocks.iter().position(|d| d.block == block) else {
 				return;
 			};
+			app.automation.set_background(at, None);
+			let driven = &mut app.automation.blocks[at];
 			driven.opened = true;
 			let settings: Vec<Json> = driven.settings.iter().map(|(_, op)| op.clone()).collect();
 			let web = &mut app.automation.web;
@@ -673,6 +681,16 @@ fn on_block(app: &mut Tern, to: &To, block: u64, name: &str, op: &Json) -> Optio
 	else {
 		return Some(Err(no_block(host_of_caller(to), block)));
 	};
+	// Web calls run in queue order, before the window's next placement.
+	// Wake even for a release, so the user gets a running page back.
+	if let Some(at) = app
+		.automation
+		.blocks
+		.iter()
+		.position(|d| d.block == block && d.background.is_some())
+	{
+		app.automation.set_background(at, None);
+	}
 	let target = Target { to, block, node };
 	match name {
 		"close" => Some(Ok(close(app, block))),
@@ -1042,11 +1060,13 @@ fn open(app: &mut Tern, to: &To, op: &Json) -> Result<(), Fail> {
 		Some(Json::String(name)) if !name.is_empty() => WebProfile::Named(name.clone()),
 		Some(_) => return Err(Fail::invalid(tr!("stage.automation.open_profile_must_be_a_name"))),
 	};
-	let show = match op.get("show") {
-		None | Some(Json::Null) => true,
-		Some(Json::Bool(show)) => *show,
-		Some(_) => return Err(Fail::invalid(tr!("stage.automation.open_show_must_be_true_or"))),
+	let boolean = |key: &str, default| match op.get(key) {
+		None | Some(Json::Null) => Ok(default),
+		Some(Json::Bool(value)) => Ok(*value),
+		Some(_) => Err(Fail::invalid(tr!("stage.automation.open_boolean_field", key = key))),
 	};
+	let may_pause = boolean("background", false)? && cfg!(target_os = "macos");
+	let show = boolean("show", true)?;
 	let dock = match op.get("how") {
 		None | Some(Json::Null) => None,
 		Some(how) => Some(match how.as_str() {
@@ -1109,6 +1129,7 @@ fn open(app: &mut Tern, to: &To, op: &Json) -> Result<(), Fail> {
 		return Err(Fail::new("failed", tr!("stage.automation.the_browser_block_did_not_mount")));
 	};
 	let mut driven = Driven::new(block);
+	driven.may_pause = may_pause;
 	if !show {
 		// No picture in picture keeps its page size: the block does.
 		driven.size = Some(natural);
@@ -1238,6 +1259,9 @@ impl Driven {
 			adopted: false,
 			busy: 0.0,
 			idle: None,
+			may_pause: false,
+			background: None,
+			activity: None,
 		}
 	}
 
@@ -1305,6 +1329,41 @@ fn settle(app: &mut Tern, block: u64, owner: NodeId) {
 	app.automation.blocks[at].check_idle(&mut app.ui, owner, wait);
 }
 
+impl Automation {
+	/// Queue activity changes on the same channel as captures and evaluations.
+	fn set_background(&mut self, at: usize, page: Option<NodeId>) {
+		#[cfg(target_os = "macos")]
+		{
+			let driven = &mut self.blocks[at];
+			if driven.background == page {
+				return;
+			}
+			// Restore the old tab even when a different window switched this
+			// block.
+			for (target, pause) in [(driven.background, false), (page, true)] {
+				if let Some(node) = target {
+					let id = self.web.call(node, WebCall::Background(pause));
+					self
+						.waiting
+						.insert(id, Waiting::Own { block: driven.block });
+					driven.activity = Some(id);
+				}
+			}
+			driven.background = page;
+		}
+		#[cfg(not(target_os = "macos"))]
+		let _ = (at, page);
+	}
+
+	fn can_pause(&self, driven: &Driven, now: f64) -> bool {
+		driven.may_pause
+			&& driven.opened
+			&& !driven.dialog
+			&& !driven.chooser
+			&& !self.busy(driven.block, now)
+	}
+}
+
 /// Keeps the pages scripts drive live while their block is not on screen
 /// (run before the window syncs its web views).
 ///
@@ -1312,8 +1371,18 @@ fn settle(app: &mut Tern, block: u64, owner: NodeId) {
 /// at a picture in picture's page size, else the size the block last showed
 /// at, else [`DEFAULT_SIZE`]. Undriven pages hide as background tabs do.
 pub fn keep_live(app: &mut Tern) {
-	let Tern { automation, stage, session, ui, .. } = app;
-	for driven in &mut automation.blocks {
+	let mut visible = None;
+	for at in 0..app.automation.blocks.len() {
+		let driven = &app.automation.blocks[at];
+		let block = driven.block;
+		let background = app.automation.can_pause(driven, app.ui.now)
+			&& !shown(
+				app,
+				visible.get_or_insert_with(|| app.session.tab().map_or_default(|t| t.visible())),
+				block,
+			);
+		let Tern { automation, stage, session, ui, .. } = app;
+		let driven = &mut automation.blocks[at];
 		let Some(node) = stage
 			.registered::<stencil_kit::browser::Browser>(driven.block)
 			.and_then(|web| web.page(ui))
@@ -1329,6 +1398,7 @@ pub fn keep_live(app: &mut Tern) {
 		}
 		let size = natural.or(driven.size).unwrap_or(DEFAULT_SIZE);
 		ui.set_web_offstage(node, Some(size));
+		automation.set_background(at, background.then_some(node));
 	}
 }
 
@@ -1398,6 +1468,8 @@ fn blocks(app: &Tern, host: HostId) -> Json {
 				"owner": app.session.pip(block).map(|p| p.owner),
 				"shown": shown(app, &visible, block),
 				"driven": app.automation.drives(block),
+				"busy": app.automation.busy(block, app.ui.now),
+				"background": app.automation.blocks.iter().any(|d| d.block == block && d.background.is_some()),
 			}))
 		})
 		.collect();
@@ -1668,7 +1740,21 @@ fn answered(app: &mut Tern, id: u64, result: Result<webcall::WebAnswer, String>)
 		// Answered either way: the page takes calls (a headless session's
 		// refuse them all).
 		Waiting::Arm { block } => finish_open(app, block),
-		Waiting::Own { .. } => {},
+		Waiting::Own { block } => {
+			if let Some(driven) = app
+				.automation
+				.blocks
+				.iter_mut()
+				.find(|d| d.block == block && d.activity == Some(id))
+			{
+				driven.activity = None;
+				if let Err(why) = result {
+					tracing::debug!(block, %why, "page could not change background activity");
+					driven.may_pause = false;
+					driven.background = None;
+				}
+			}
+		},
 	}
 }
 
@@ -1715,6 +1801,24 @@ fn page_report(app: &mut Tern, block: u64, node: NodeId, event: &WebPageEvent) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn an_idle_page_waits_for_work_and_user_prompts_before_backgrounding() {
+		let mut automation = Automation::default();
+		let mut page = Driven::new(7);
+		page.opened = true;
+		page.busy = BUSY_MS;
+		automation.blocks.push(page);
+		assert!(!automation.can_pause(&automation.blocks[0], BUSY_MS));
+		automation.blocks[0].may_pause = true;
+		assert!(!automation.can_pause(&automation.blocks[0], BUSY_MS - 1.0));
+		assert!(automation.can_pause(&automation.blocks[0], BUSY_MS));
+		automation.blocks[0].dialog = true;
+		assert!(!automation.can_pause(&automation.blocks[0], BUSY_MS));
+		automation.blocks[0].dialog = false;
+		automation.blocks[0].chooser = true;
+		assert!(!automation.can_pause(&automation.blocks[0], BUSY_MS));
+	}
 
 	#[test]
 	fn the_ring_numbers_events_keeps_the_newest_and_counts_what_a_reader_missed() {

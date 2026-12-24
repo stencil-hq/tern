@@ -137,6 +137,10 @@ pub enum WebCall {
 	/// The CSS media type pages see (`print`, `screen`; `None`: the
 	/// engine's). Answers [`WebAnswer::Done`].
 	Media(Option<String>),
+	/// Let an idle, offscreen page use the engine's background policy.
+	/// Restore it before driving the page again. Answers [`WebAnswer::Done`].
+	#[cfg(target_os = "macos")]
+	Background(bool),
 	/// Reports JavaScript dialogs ([`WebPageEvent::Dialog`]), each kept open
 	/// until [`WebCall::Dialog`] answers it; `false` gives the engine's
 	/// answers again (an alert is dismissed, a confirm refused, a prompt

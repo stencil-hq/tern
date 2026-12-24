@@ -14,6 +14,15 @@ inspector. **New browser picture in picture** ⌥⇧⌘B (Ctrl+Alt+Shift+B) floa
 a page over your blocks, and **Open URL in split** opens an address beside
 the focused block.
 
+Scripts that open a page with `tern browser` can pass `"background":true`
+to `open` on macOS with a supporting ABHost. Four seconds after the last
+operation, a page out of sight can become hidden to the website and pause
+animation frames. Showing it, driving it again or releasing it wakes it.
+Leave this off for pages that must keep animating between calls. Older
+hosts keep pages running. The `blocks` operation reports `shown`, `driven`,
+`busy` (an operation is pending or recent) and `background` (the requested
+background state) without waking a page.
+
 Web links in terminal output open in a browser block unless Settings ›
 General › Links › Open web links in says Default browser.
 

@@ -13,8 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- On macOS, scripts can ask idle browser blocks to pause animations out of sight with `background: true` on hosts that support it
+
 ### Fixed
 
+- On macOS, browser blocks running out of sight for scripts kept sending frames to the window
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
 - `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
 - Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"

@@ -370,6 +370,8 @@ const fn op_kind(op: &WebCall) -> &'static str {
 		WebCall::Agent(_) => "agent",
 		WebCall::Appearance(_) => "appearance",
 		WebCall::Media(_) => "media",
+		#[cfg(target_os = "macos")]
+		WebCall::Background(_) => "background",
 		WebCall::Dialogs(_) => "dialogs",
 		WebCall::Dialog { .. } => "dialog",
 		WebCall::Files(_) => "files",
@@ -748,6 +750,10 @@ impl Inner {
 			WebCall::Media(_) => Some(Err(String::from(
 				"media: WebKitGTK and WPE WebKit have no CSS media type override",
 			))),
+			#[cfg(target_os = "macos")]
+			WebCall::Background(_) => {
+				Some(Err(stencil_i18n::tr!("web_error.drive_unsupported").into_owned()))
+			},
 			WebCall::Dialogs(report) => {
 				let held = {
 					let mut drive = self.drive.borrow_mut();
