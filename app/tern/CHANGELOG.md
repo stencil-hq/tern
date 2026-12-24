@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- After resizing a pane and quitting omp, typing could overwrite the resume command above the PowerShell prompt
+
 ## 1.0.4
 
 ### Added

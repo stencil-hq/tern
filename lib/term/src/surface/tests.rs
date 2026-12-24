@@ -1850,6 +1850,55 @@ fn a_session_closed_without_keep_gives_the_cursor_back_at_once() {
 }
 
 #[test]
+fn conpty_echo_lands_on_the_prompt_after_resizing_an_inline_session() {
+	let mut s = screen(24, 8, 100, crate::SURFACE_BUDGET);
+	s.feed(b"\x1b[?9001h$ omp\r\n");
+	s.feed(&msg("o", &json!({"id": "s1"})));
+	s.resize(20, 6);
+	s.feed(&msg("x", &json!({"id": "s1", "keep": false})));
+	// The resume hint and prompt use relative motion. PSReadLine echoes
+	// at the absolute position known to the console, which saw no anchor.
+	s.feed(b"\r\nResume with\r\nomp --resume id\r\n\x1b]133;A\x07PS> ");
+	s.feed(b"\x1b[5;5Habc\x1b[D");
+	assert_eq!(rows_of(&s), ["$ omp", "", "Resume with", "omp --resume id", "PS> abc", ""]);
+	assert_eq!(s.cursor_cell(), Some((4, 6)));
+}
+
+#[test]
+fn resizing_an_inline_session_keeps_output_on_the_anchor() {
+	let mut s = screen(24, 8, 100, crate::SURFACE_BUDGET);
+	s.feed(b"\x1b[?9001h$ omp\r\n");
+	s.feed(&msg("o", &json!({"id": "s1"})));
+	s.resize(20, 6);
+	s.feed(b"\x1b[2;1Houtput\x1b[3;1H");
+	s.feed(&msg("x", &json!({"id": "s1", "keep": false})));
+	s.feed(b"PS> ");
+	assert_eq!(rows_of(&s), ["$ omp", "output", "PS>", "", "", ""]);
+}
+
+#[test]
+fn resizing_an_inline_session_opened_on_an_occupied_bottom_row_keeps_the_cursor_there() {
+	let mut s = screen(24, 4, 100, crate::SURFACE_BUDGET);
+	s.feed(b"\x1b[?9001h\x1b[4;1Houtput\r");
+	s.feed(&msg("o", &json!({"id": "s1"})));
+	s.resize(20, 4);
+	s.feed(&msg("x", &json!({"id": "s1", "keep": false})));
+	assert_eq!(s.cursor_cell(), Some((3, 0)));
+}
+
+#[test]
+fn resizing_an_inline_session_keeps_output_below_the_anchor() {
+	let mut s = screen(24, 8, 100, crate::SURFACE_BUDGET);
+	s.feed(b"\x1b[?9001h$ omp\r\n");
+	s.feed(&msg("o", &json!({"id": "s1"})));
+	s.resize(20, 6);
+	s.feed(b"output\r");
+	s.feed(&msg("x", &json!({"id": "s1", "keep": false})));
+	assert_eq!(s.cursor_cell(), Some((2, 0)));
+	assert_eq!(rows_of(&s)[2], "output");
+}
+
+#[test]
 fn the_anchor_scrolled_in_at_the_bottom_scrolls_back_out_with_the_prompt() {
 	let mut s = screen(10, 4, 100, crate::SURFACE_BUDGET);
 	s.feed(b"a\r\nb\r\nc\r\n$ omp\r\n");
