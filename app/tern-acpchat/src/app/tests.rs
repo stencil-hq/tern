@@ -199,6 +199,97 @@ fn enter_interrupts_a_running_turn_and_a_follow_up_waits_for_it() {
 	assert!(!Gate { session: false, ..IDLE }.drains());
 }
 
+#[test]
+fn a_new_chats_initial_context_belongs_to_its_returned_session() {
+	for (reports, expected) in [
+		(&[("previous", 120_000)][..], None),
+		(&[("fresh", 5_000), ("previous", 120_000)][..], Some((5_000, 200_000))),
+		(&[("previous", 120_000), ("fresh", 5_000)][..], Some((5_000, 200_000))),
+	] {
+		let mut chat = Chat::awaiting_new_session(json!({"protocolVersion": 1}));
+		for (session, used) in reports {
+			chat.update_in(
+				session,
+				json!({"sessionUpdate": "usage_update", "used": used, "size": 200_000}),
+			);
+		}
+		chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "fresh"})));
+		assert_eq!(
+			chat
+				.app
+				.transcript
+				.session
+				.usage
+				.as_ref()
+				.map(|u| (u.used, u.size)),
+			expected,
+			"{reports:?}"
+		);
+	}
+}
+
+#[test]
+fn replayed_usage_supersedes_an_earlier_unclaimed_reading() {
+	let mut chat = Chat::opening();
+	chat.app.launch.start = crate::Start::Pick(None);
+	chat.app.answer(
+		&mut chat.ui,
+		Request {
+			what:   Pending::Initialize,
+			method: acp::AGENT_METHOD_NAMES.initialize,
+			params: Value::Null,
+		},
+		Ok(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}})),
+	);
+	chat.update_in(
+		"saved",
+		json!({"sessionUpdate": "usage_update", "used": 120_000, "size": 200_000}),
+	);
+	chat.app.reopen(acp::SessionId::new("saved"));
+	chat
+		.update_in("saved", json!({"sessionUpdate": "usage_update", "used": 5_000, "size": 200_000}));
+	chat.reply(|p| matches!(p, Pending::Load(_)), Ok(json!({})));
+	assert_eq!(chat.app.transcript.session.usage.as_ref().map(|u| u.used), Some(5_000));
+}
+
+#[test]
+fn switching_chats_preserves_only_the_new_sessions_initial_context() {
+	let mut chat = Chat::opened(json!({"protocolVersion": 1}));
+	chat.update_in("s1", json!({"sessionUpdate": "usage_update", "used": 120_000, "size": 200_000}));
+	chat.app.new_session();
+	chat
+		.update_in("fresh", json!({"sessionUpdate": "usage_update", "used": 5_000, "size": 200_000}));
+	assert_eq!(chat.app.transcript.session.usage.as_ref().map(|u| u.used), Some(120_000));
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "fresh"})));
+	assert_eq!(chat.app.transcript.session.usage.as_ref().map(|u| u.used), Some(5_000));
+	chat.update_in("s1", json!({"sessionUpdate": "usage_update", "used": 130_000, "size": 200_000}));
+	assert_eq!(chat.app.transcript.session.usage.as_ref().map(|u| u.used), Some(5_000));
+}
+
+#[test]
+fn a_failed_new_chat_does_not_change_or_seed_a_later_context() {
+	for code in [RpcError::INVALID_PARAMS, RpcError::REQUEST_CANCELLED] {
+		let mut chat = Chat::opened(json!({"protocolVersion": 1}));
+		chat.update_in(
+			"s1",
+			json!({"sessionUpdate": "usage_update", "used": 120_000, "size": 200_000}),
+		);
+		chat.app.new_session();
+		chat.update_in(
+			"fresh",
+			json!({"sessionUpdate": "usage_update", "used": 5_000, "size": 200_000}),
+		);
+		chat.reply(
+			|p| matches!(p, Pending::New(..)),
+			Err(RpcError { code, message: "fixture refuses session creation".to_owned(), data: None }),
+		);
+		assert_eq!(chat.app.transcript.session.usage.as_ref().map(|u| u.used), Some(120_000));
+		chat.app.new_session();
+		chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "fresh"})));
+		assert!(chat.app.transcript.session.usage.is_none());
+	}
+}
+
 /// A queued prompt `text` without images, sent with Enter.
 fn queued(text: &str) -> Queued {
 	Queued {
@@ -793,6 +884,13 @@ impl Chat {
 	/// A chat after `initialize` answered `init` and its first session
 	/// opened as `s1`. A `quota/status` request stays pending.
 	fn opened(init: Value) -> Self {
+		let mut chat = Self::awaiting_new_session(init);
+		chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s1"})));
+		chat
+	}
+
+	/// Initialized, while `session/new` awaits its session id.
+	fn awaiting_new_session(init: Value) -> Self {
 		let mut chat = Self::opening();
 		chat.app.answer(
 			&mut chat.ui,
@@ -804,7 +902,6 @@ impl Chat {
 			Ok(init),
 		);
 		assert_eq!(chat.sent(1), ["session/new"]);
-		chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s1"})));
 		chat
 	}
 

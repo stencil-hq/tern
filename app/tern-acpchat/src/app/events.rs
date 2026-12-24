@@ -103,7 +103,11 @@ impl App {
 				let now = now_ms();
 				let mut blob = |bytes: Vec<u8>, mime: &str| ui.blob(bytes, mime);
 				match self.route(&note.session_id) {
-					Route::Open => {},
+					Route::Open => {
+						if matches!(note.update, acp::SessionUpdate::UsageUpdate(_)) {
+							self.session.pending_usage.remove(&note.session_id);
+						}
+					},
 					Route::Thread => {
 						// A subagent's or Codex collab agent's thread lands under
 						// its card.
@@ -119,6 +123,10 @@ impl App {
 							now,
 							&mut blob,
 						) {
+							return;
+						}
+						if let acp::SessionUpdate::UsageUpdate(usage) = note.update {
+							self.session.pending_usage.insert(note.session_id, usage);
 							return;
 						}
 					},

@@ -287,6 +287,9 @@ impl App {
 	/// A request failed: `-32000` (and Goose's missing provider) opens the
 	/// sign-in sheet; `-32800` means it was cancelled.
 	fn refused(&mut self, ui: &mut Ui, request: Request, err: RpcError) {
+		if matches!(request.what, Pending::New(..) | Pending::Fork(_)) {
+			self.session.pending_usage.clear();
+		}
 		if err.code == RpcError::REQUEST_CANCELLED {
 			return self.request_cancelled(ui, request);
 		}

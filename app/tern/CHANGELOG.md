@@ -56,6 +56,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- A new agent chat could show another session's context usage or lose its own initial token count
 - Reopen closed tab could bring back agent chats that accepted typing but never sent prompts or showed slash-command completion
 - Long permission choices in agent chats could push the button Enter selects off screen
 - An approval that an Antigravity subagent had stopped waiting for stayed open, so the chat kept asking for you and Allow did nothing

@@ -348,30 +348,32 @@ struct SignIn {
 /// models, and how the sessions picker lists the others.
 struct SessionState {
 	/// The open session.
-	id:       Option<acp::SessionId>,
+	id:            Option<acp::SessionId>,
 	/// Local Antigravity work belongs to one parent, even during session/load.
-	observer: Option<(acp::SessionId, crate::agy::Observer)>,
+	observer:      Option<(acp::SessionId, crate::agy::Observer)>,
 	/// The session a load or resume is opening.
-	opening:  Option<acp::SessionId>,
+	opening:       Option<acp::SessionId>,
+	/// Usage received before creation identifies the session it belongs to.
+	pending_usage: std::collections::HashMap<acp::SessionId, acp::UsageUpdate>,
 	/// The folder and directories the chat moves to once the session being
 	/// loaded opens.
-	moving:   Option<(acp::SessionId, Place)>,
+	moving:        Option<(acp::SessionId, Place)>,
 	/// The chat a `session/load` set aside, back should the load fail.
-	kept:     Option<Transcript>,
+	kept:          Option<Transcript>,
 	/// Which sessions the sessions picker lists.
-	scope:    overlay::Scope,
+	scope:         overlay::Scope,
 	/// Tern's session index, for an agent that loads sessions but can't list
 	/// them.
-	index:    Option<Index>,
+	index:         Option<Index>,
 	/// The session's modes (the current one is the transcript's).
-	modes:    Option<acp::SessionModeState>,
+	modes:         Option<acp::SessionModeState>,
 	/// The legacy `models` state (Gemini, Qwen, `OpenCode`; Grok's
 	/// `initialize._meta.modelState`), used when no model option exists.
-	legacy:   Option<legacy::Models>,
+	legacy:        Option<legacy::Models>,
 	/// The once-per-chat notices about launch options the agent can't take.
-	noticed:  Noticed,
+	noticed:       Noticed,
 	/// The first session's `--model`/`--mode`/`--prompt` are applied.
-	started:  bool,
+	started:       bool,
 }
 
 /// The user's turns: the running one, the prompts waiting for it and the
@@ -513,17 +515,18 @@ impl App {
 			agent: Agent::default(),
 			sign_in: SignIn::default(),
 			session: SessionState {
-				id:       None,
-				observer: None,
-				opening:  None,
-				moving:   None,
-				kept:     None,
-				scope:    overlay::Scope::Here,
-				index:    None,
-				modes:    None,
-				legacy:   None,
-				noticed:  Noticed::default(),
-				started:  false,
+				id:            None,
+				observer:      None,
+				opening:       None,
+				pending_usage: std::collections::HashMap::new(),
+				moving:        None,
+				kept:          None,
+				scope:         overlay::Scope::Here,
+				index:         None,
+				modes:         None,
+				legacy:        None,
+				noticed:       Noticed::default(),
+				started:       false,
 			},
 			requests: Requests::default(),
 			prompts: Prompts::default(),

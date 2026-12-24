@@ -414,6 +414,7 @@ impl App {
 	/// (its answer awaited up to [`CLOSE_WAIT`]), then its stdin closes and it
 	/// is reaped (killed if it lingers), so it never outlives the chat.
 	pub(super) fn stop_agent(&mut self) {
+		self.session.pending_usage.clear();
 		self.agent.quota = super::Quota::default();
 		let Some(mut client) = self.agent.client.take() else {
 			return;
