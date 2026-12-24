@@ -464,6 +464,12 @@ pub(super) fn unbound(press: &KeyPress) -> bool {
 	chords(press).any(|chord| keymap.unbinds(&[chord]))
 }
 
+/// Whether the keymap runs an action for `press` alone where focus is.
+pub(super) fn bound(app: &Tern, press: &KeyPress) -> bool {
+	let keymap = keymap::current();
+	chords(press).any(|chord| keymap.get(&[chord]).iter().any(|a| applies(app, a)))
+}
+
 /// Whether a sequence's last key repeats `action` on its own for
 /// [`REPEAT_MS`] (tmux binds its pane keys `-r`).
 const fn repeats(action: &Action) -> bool {
@@ -1286,13 +1292,14 @@ pub(super) fn publish(app: &mut Tern) {
 		let hold = super::composer::hold(app, id);
 		panes.insert(id, PaneKeys { pages, hold });
 	}
+	let composer = super::composer::Keys::of(app);
 	let settings = &app.session.settings;
 	let context = KeyContext {
 		applies,
 		option: settings.option_as_alt.alt(),
 		keyboard: settings.keyboard(),
 		media: media_focused(app),
-		composer: super::composer::Keys::of(app),
+		composer,
 		copies: super::transcript::takes(app, &ctrl_c),
 		closes_popover: closes_popover(app, &escape),
 		leaves_agent: super::surface::leaves_agent(app, &escape),

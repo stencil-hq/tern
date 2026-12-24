@@ -684,11 +684,29 @@ enum Unclosed<'a> {
 /// A list marker at the start of a line's content.
 pub struct Marker {
 	/// Start number of an ordered marker.
-	start: Option<u64>,
+	start:            Option<u64>,
 	/// Bullet character or ordered delimiter.
-	ch:    u8,
+	ch:               u8,
 	/// Marker width in bytes.
-	width: usize,
+	pub(crate) width: usize,
+}
+
+/// The number and delimiter leading an ordered list item (`2.`, `2)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderedMarker {
+	/// The item's number.
+	pub number: u64,
+	/// `.` or `)`.
+	pub delim:  char,
+	/// Width in bytes, without the space after it.
+	pub width:  usize,
+}
+
+/// The ordered list marker at the start of `rest`, followed by a space, tab
+/// or the line end.
+pub fn ordered_marker(rest: &str) -> Option<OrderedMarker> {
+	let Marker { start, ch, width } = list_marker(rest)?;
+	Some(OrderedMarker { number: start?, delim: char::from(ch), width })
 }
 
 /// The list marker at the start of `rest`, followed by a space, tab or the

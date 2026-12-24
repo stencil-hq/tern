@@ -1068,19 +1068,22 @@ impl<'a> Accepting<'a> {
 
 /// Whether native editing may take `op` from the program, whichever editor
 /// has the focus: it is on, the program applies what `op` would send it
-/// (undo needs the `undo` feature), and `op` is not a list's key.
+/// (undo needs the `undo` feature), `op` is not a list's key, and a line
+/// break is in a Markdown prompt.
 fn edits_natively(ui: &stencil_ui::Document, st: &State, op: EditOp<'_>) -> bool {
 	st.host.native_edit
 		&& (st.host.features.undo || op != EditOp::Command(EditCommand::Undo))
 		&& !lists_at_caret(ui, st, op)
+		&& (st.editing.markdown_prompt || op != EditOp::Command(EditCommand::InsertNewline))
 }
 
 /// Whether `op` is a plain ↑/↓ while a list or inline picker is open at the
 /// caret, Shift+←/→ while an inline picker is open, or a plain ←/→ while
-/// that picker draws `tiles`: the program's keys, which walk the list or the
-/// tiles or step the highlighted row's `level` (omp's thinking effort, shown
-/// once the first step opts in). A row with no level leaves Shift+←/→ to
-/// the program's own selection, as native editing would.
+/// that picker draws `tiles`, or a line break while an inline picker is open:
+/// the program's keys, which walk the list or the tiles or step the
+/// highlighted row's `level` (omp's thinking effort, shown once the first
+/// step opts in). A row with no level leaves Shift+←/→ to the program's own
+/// selection, as native editing would.
 fn lists_at_caret(ui: &stencil_ui::Document, st: &State, op: EditOp<'_>) -> bool {
 	let EditOp::Command(cmd) = op else {
 		return false;
@@ -1089,6 +1092,7 @@ fn lists_at_caret(ui: &stencil_ui::Document, st: &State, op: EditOp<'_>) -> bool
 		EditCommand::MoveLeft { extend } | EditCommand::MoveRight { extend } => {
 			inline_picker(ui, st).is_some_and(|el| extend || ui.has_class(el, "lay-tiles"))
 		},
+		EditCommand::InsertNewline => inline_picker(ui, st).is_some(),
 		_ => {
 			Motion::of(cmd).is_some_and(|(m, extend)| m.is_vertical() && !extend)
 				&& list_at_caret(ui, st)

@@ -56,6 +56,30 @@ pub fn backtick_runs(text: &str) -> impl Iterator<Item = BacktickRun> {
 	})
 }
 
+/// Whether `text` ends inside a fenced code block it leaves open, at any
+/// depth: a list item's fence may open on its marker's line or be indented
+/// under it.
+pub fn leaves_fence_open(text: &str) -> bool {
+	let mut open: Option<&str> = None;
+	for line in text.lines() {
+		let mut rest = line.trim();
+		if open.is_none() {
+			while let Some(marker) = list_marker(rest) {
+				rest = rest[marker.width..].trim_start();
+			}
+		}
+		let Some((run, info)) = fence_line(rest) else {
+			continue;
+		};
+		open = match open {
+			Some(run_open) if info.is_empty() && run.starts_with(run_open) => None,
+			None if !(run.starts_with('`') && info.contains('`')) => Some(run),
+			unchanged => unchanged,
+		};
+	}
+	open.is_some()
+}
+
 /// Calls `each` with the ranges of `text` a code span can lie in: its
 /// paragraphs, which a blank line, a fenced block or the next list item ends.
 /// Fenced blocks and fence lines indented as code are in none.

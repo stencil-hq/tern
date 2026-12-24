@@ -21055,3 +21055,93 @@ fn offscreen_work_runs_materialize_head_dom_lazily_on_scroll() {
 		"clicking a lazily materialized head toggles disclosure"
 	);
 }
+
+/// ⇧⏎ in a list item of the prompt composer goes to the program as one
+/// `edit`, measured against typing it has not shown yet; in any other field
+/// the key is the program's.
+#[test]
+fn a_line_break_continues_a_numbered_list_in_the_prompt_composer_only() {
+	let line_break = EditOp::Command(EditCommand::InsertNewline);
+	let field = |kind: &str, part: serde_json::Value| {
+		let mut pane = Pane::new();
+		pane.frame(json!([
+			["add", "dock", "s1", null, {"id": "dock", "k": "col", "p": part, "c": [
+				{"id": "ed", "k": kind, "p": {"text": "1. on", "cursor": 5}},
+			]}],
+			["focus", "ed"],
+		]));
+		pane.sync();
+		pane
+	};
+	let mut pane = field("editor", json!({"composerPart": "composer"}));
+	pane.view.sent(&mut pane.app.ui, EditSent::Text("e"));
+	let edited = pane
+		.view
+		.edit(&mut pane.app.ui, line_break)
+		.expect("continues the list");
+	assert_eq!(
+		edited.event,
+		Some(
+			json!({"ev": "edit", "sf": "s1", "id": "ed", "from": 6, "to": 6, "text": "\n2. ", "cursor": 10, "len": 6})
+		)
+	);
+	for (kind, part) in [("editor", json!({})), ("input", json!({"composerPart": "composer"}))] {
+		let pane = field(kind, part);
+		assert!(!pane.view.accepts(&pane.app.ui, line_break), "{kind}: the key is the program's");
+	}
+}
+
+/// omp's composer turned to bash, Python or an answer keeps its row and
+/// editor, and there a line break is omp's.
+#[test]
+fn a_line_break_is_omps_in_its_command_and_answer_editors() {
+	let line_break = EditOp::Command(EditCommand::InsertNewline);
+	let mut pane = Pane::new();
+	pane.frame(json!([
+		["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+			{"id": "k", "k": "col", "p": {"role": "omp.editor"}, "c": [
+				{"id": "line", "k": "row", "p": {"role": "omp.composer.line"}, "c": [
+					{"id": "ed", "k": "editor", "p": {"text": "1. one", "cursor": 6}},
+				]},
+			]},
+		]}],
+		["focus", "ed"],
+	]));
+	pane.sync();
+	assert!(pane.view.accepts(&pane.app.ui, line_break));
+	for role in ["omp.editor.bash", "omp.editor.python", "omp.editor.ask"] {
+		pane.frame(json!([["set", "k", {"role": role}]]));
+		pane.sync();
+		assert!(!pane.view.accepts(&pane.app.ui, line_break), "{role}");
+	}
+}
+
+/// A program's composer holds code or an answer by its own props, with the
+/// same editor in it; back to a prompt, a line break continues the list again.
+#[test]
+fn a_line_break_is_the_programs_while_its_composer_holds_code_or_an_answer() {
+	let line_break = EditOp::Command(EditCommand::InsertNewline);
+	let mut pane = Pane::new();
+	pane.frame(json!([
+		["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+			{"id": "k", "k": "col", "p": {"composerPart": "composer"}, "c": [
+				{"id": "ed", "k": "editor", "p": {"text": "1. one", "cursor": 6}},
+			]},
+		]}],
+		["focus", "ed"],
+	]));
+	pane.sync();
+	assert!(pane.view.accepts(&pane.app.ui, line_break));
+	for (id, on, off) in [
+		("k", json!({"ask": true}), json!({"ask": false})),
+		("k", json!({"markdown": false}), json!({"markdown": true})),
+		("ed", json!({"lang": "sh"}), json!({"lang": ""})),
+	] {
+		pane.frame(json!([["set", id, on]]));
+		pane.sync();
+		assert!(!pane.view.accepts(&pane.app.ui, line_break), "{on}");
+		pane.frame(json!([["set", id, off]]));
+		pane.sync();
+		assert!(pane.view.accepts(&pane.app.ui, line_break), "{off}");
+	}
+}
