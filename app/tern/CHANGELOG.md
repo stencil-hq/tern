@@ -56,6 +56,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- Whitespace-only drafts in ACP chats could clear themselves or interrupt a reply when prompts were queued
 - Reopen closed tab could bring back agent chats that accepted typing but never sent prompts or showed slash-command completion
 - Long permission choices in agent chats could push the button Enter selects off screen
 - An approval that an Antigravity subagent had stopped waiting for stayed open, so the chat kept asking for you and Allow did nothing

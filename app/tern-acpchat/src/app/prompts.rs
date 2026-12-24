@@ -270,6 +270,19 @@ impl App {
 		}
 	}
 
+	/// Rejects a blank draft before taking it; empty Enter still controls the
+	/// queue.
+	pub(super) fn submit_draft(&mut self, ui: &mut Ui, delivery: Delivery) {
+		if !self.draft.composer.text.is_empty()
+			&& self.draft.composer.text.trim().is_empty()
+			&& self.draft.composer.attachments().is_empty()
+		{
+			return;
+		}
+		let text = self.draft.composer.take();
+		self.submit(ui, &text, delivery);
+	}
+
 	/// Sends what the user wrote with the composer's images: a local command
 	/// runs here; else it goes where [`Gate::lane`] says for `delivery`. An
 	/// empty submit that interrupts while a turn runs and prompts are queued
@@ -277,7 +290,8 @@ impl App {
 	pub(super) fn submit(&mut self, ui: &mut Ui, raw: &str, delivery: Delivery) {
 		let text = raw.trim();
 		if text.is_empty() && self.draft.composer.attachments().is_empty() {
-			if delivery == Delivery::Interrupt
+			if raw.is_empty()
+				&& delivery == Delivery::Interrupt
 				&& self.prompts.turn.is_some()
 				&& !self.prompts.queue.is_empty()
 			{
