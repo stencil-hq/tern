@@ -1747,12 +1747,13 @@ impl Worker {
 		let surface = &drawable.surface;
 		#[cfg(target_os = "linux")]
 		if let Some(commits) = &surface.commits {
-			if commits
-				.present(drawable.generation, || {
-					self.present_window(surface, drawable.damage.as_deref());
-				})
-				.is_none()
-			{
+			let mut presented = commits.present(drawable.generation, || {
+				self.present_window(surface, drawable.damage.as_deref())
+			});
+			if presented == Some(true) {
+				presented = commits.present(drawable.generation, || self.present_window(surface, None));
+			}
+			if presented.is_none() {
 				// Damage was relative to a frame this mapping never showed.
 				surface.swap.lock().history.clear();
 			}
@@ -1764,14 +1765,15 @@ impl Worker {
 	/// Shows `surface`'s frame: blits its texture into the window's back
 	/// buffer upside down (limited to the buffer-age repair region when
 	/// supported and trustworthy `damage` was supplied) and swaps. A failure
-	/// loses the surface, never the device.
-	fn present_window(&mut self, surface: &SurfaceState, damage: Option<&[[u32; 4]]>) {
+	/// loses the surface, never the device. Returns whether the swap showed
+	/// a buffer from before a resize (Wayland): swap again for the new size.
+	fn present_window(&mut self, surface: &SurfaceState, damage: Option<&[[u32; 4]]>) -> bool {
 		if surface.lost.load(Ordering::Acquire) {
-			return;
+			return false;
 		}
 		let swap = &mut *surface.swap.lock();
 		let (Some(window), Some(texture)) = (&swap.surface, &swap.texture) else {
-			return;
+			return false;
 		};
 		let texture = Arc::clone(texture);
 		// Mesa's Intel driver under Wayland fails a present with no EGL
@@ -1785,8 +1787,20 @@ impl Worker {
 		if let Err(e) = self.current.draw_to(window) {
 			swap.history.clear();
 			lose("making the context current with the window", e);
-			return;
+			return false;
 		}
+		// A driver may have picked its back buffer before the resize. Only the
+		// first swap after it can show that one: a size reported later is not
+		// believed, or the host would wait for the new size forever.
+		#[cfg(target_os = "linux")]
+		let old_size = swap.pending
+			&& surface.commits.is_some()
+			&& self
+				.current
+				.surface_size(window)
+				.is_some_and(|size| size != texture.size);
+		#[cfg(not(target_os = "linux"))]
+		let old_size = false;
 		if swap.pending {
 			swap.pending = false;
 			if let Err(e) = self.current.swap_interval(swap.interval) {
@@ -1828,7 +1842,7 @@ impl Worker {
 			.plan(texture.size, damage, buffer_age, surface_size);
 		let Some(fbo) = self.framebuffer(&texture, None) else {
 			swap.history.clear();
-			return;
+			return false;
 		};
 		let [width, height] = texture.size.map(|n| n as i32);
 		let opaque_alpha = swap.opaque && surface.config.alpha;
@@ -1912,6 +1926,10 @@ impl Worker {
 		if repair {
 			self.trace_stamp(1, false);
 		}
+		#[cfg(target_os = "linux")]
+		if !old_size && let Some(commits) = &surface.commits {
+			commits.buffer_size(texture.size);
+		}
 		if let Some(window) = &swap.surface {
 			let result = {
 				let _span = tracing::trace_span!("gl_swap", sample = self.gpu_trace.sample()).entered();
@@ -1925,10 +1943,14 @@ impl Worker {
 				{
 					let _ = self.current.offscreen();
 				}
-			} else {
-				swap.history.commit(plan);
+				return false;
 			}
+			swap.history.commit(plan);
 		}
+		if old_size {
+			swap.history.clear();
+		}
+		old_size
 	}
 
 	/// Deletes `gone`, and the framebuffers it was attached to.

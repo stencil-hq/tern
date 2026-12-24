@@ -15,6 +15,7 @@ use parking_lot::{Condvar, Mutex};
 pub struct CommitGate {
 	state:    Mutex<State>,
 	idle:     Condvar,
+	sized:    Box<dyn Fn([u32; 2]) + Send + Sync>,
 	deferred: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -53,7 +54,28 @@ impl CommitGate {
 	/// Starts suspended. `deferred` sends a commit from the worker, including
 	/// any flush normally done at the end of the UI loop's turn.
 	pub fn new(deferred: impl Fn() + Send + Sync + 'static) -> Self {
-		Self { state: Mutex::default(), idle: Condvar::new(), deferred: Box::new(deferred) }
+		Self {
+			state:    Mutex::default(),
+			idle:     Condvar::new(),
+			sized:    Box::new(|_| {}),
+			deferred: Box::new(deferred),
+		}
+	}
+
+	/// Queues with `sized` the state that must reach the target in the same
+	/// commit as a buffer of the size (pixels) it is given
+	/// ([`Self::buffer_size`]).
+	#[must_use]
+	pub fn with_sized(mut self, sized: impl Fn([u32; 2]) + Send + Sync + 'static) -> Self {
+		self.sized = Box::new(sized);
+		self
+	}
+
+	/// The driver is about to commit a buffer of `size` pixels. Call it
+	/// inside the present, whose ownership keeps UI commits from taking the
+	/// state queued here before the buffer does.
+	pub fn buffer_size(&self, size: [u32; 2]) {
+		(self.sized)(size);
 	}
 
 	/// The mapping a newly configured target belongs to, even before it
@@ -261,6 +283,24 @@ mod tests {
 			"late callback",
 			"deferred commit",
 		]);
+	}
+
+	#[test]
+	fn state_for_a_buffer_size_goes_out_with_that_buffer_not_a_ui_commit() {
+		let wire = Arc::new(Mutex::new(Vec::new()));
+		let (queued, deferred) = (Arc::clone(&wire), Arc::clone(&wire));
+		let gate = CommitGate::new(move || deferred.lock().push("deferred commit".to_owned()))
+			.with_sized(move |[w, h]| queued.lock().push(format!("geometry {w}x{h}")));
+		gate.resume();
+		let frame = gate.acquire().unwrap();
+		let result = gate.present_buffer(frame, || {
+			gate.buffer_size([1920, 1080]);
+			gate.commit(|| panic!("must not take the geometry from the buffer"));
+			wire.lock().push("buffer".to_owned());
+			Ok::<_, ()>(())
+		});
+		assert_eq!(result, Some(Ok(())));
+		assert_eq!(*wire.lock(), ["geometry 1920x1080", "buffer", "deferred commit"]);
 	}
 
 	#[cfg(native)]

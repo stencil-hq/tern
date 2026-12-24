@@ -27,6 +27,7 @@ use std::{
 	sync::Arc,
 };
 
+use parking_lot::Mutex;
 use stencil_thread::CommitGate;
 use wayland_client::{
 	Connection, Proxy as _,
@@ -391,8 +392,9 @@ fn output_at(screens: &[DRect], at: Option<DVec2>) -> Option<usize> {
 		.or_else(|| (!screens.is_empty()).then_some(0))
 }
 
-/// The only Wayland objects shared with the driver thread. Both are
-/// thread-safe; event dispatch and the window itself stay on the UI thread.
+/// The surface and connection shared with the driver thread, which also sends
+/// each [`Reply`]. All are thread-safe; event dispatch and the window itself
+/// stay on the UI thread.
 /// Keeping this in the gate pins the proxy even for a swapchain image that
 /// outlives the app's GPU surface, or an EGL surface still current at close.
 struct SurfaceOwner {
@@ -412,6 +414,70 @@ impl Drop for SurfaceOwner {
 	fn drop(&mut self) {
 		self.surface.destroy();
 		super::alive(self.connection.flush());
+	}
+}
+
+/// What a toplevel tells the compositor with the first buffer of a new size.
+///
+/// A commit without that buffer must not carry it: Mutter before 44 clamps
+/// the window geometry to the buffer attached and later configures the window
+/// with the clamped size, still maximized. Nor may the acknowledgement go out
+/// alone, as Weston disconnects a client that acknowledges a maximized state
+/// with the geometry of another size.
+struct Reply {
+	/// The role object.
+	surface:  XdgSurface,
+	/// The surface's scaling, whose destination is the window's size.
+	viewport: Option<WpViewport>,
+	/// The configure to acknowledge (`None`: the app resized the window, or
+	/// the configure was acknowledged already).
+	serial:   Option<u32>,
+	/// The window geometry in points.
+	size:     (i32, i32),
+}
+
+impl Reply {
+	/// Queues the requests for the surface's next commit.
+	fn send(&self) {
+		if let Some(serial) = self.serial {
+			self.surface.ack_configure(serial);
+		}
+		let (width, height) = self.size;
+		self.surface.set_window_geometry(0, 0, width, height);
+		if let Some(viewport) = &self.viewport {
+			viewport.set_destination(width, height);
+		}
+	}
+}
+
+/// Replies waiting for a buffer of their size in pixels, oldest first.
+#[derive(Debug)]
+struct Replies<T>(Vec<([u32; 2], T)>);
+
+impl<T> Replies<T> {
+	/// Adds the reply that goes with a buffer of `pixels`.
+	fn push(&mut self, pixels: [u32; 2], reply: T) {
+		self.0.push((pixels, reply));
+	}
+
+	/// The latest reply, whose buffer will have `pixels` now.
+	fn latest(&mut self, pixels: [u32; 2]) -> Option<&mut T> {
+		self.0.last_mut().map(|(waits, reply)| {
+			*waits = pixels;
+			reply
+		})
+	}
+
+	/// Takes the latest reply a buffer of `pixels` answers. Older ones are
+	/// dropped: it supersedes them. Newer ones keep waiting for theirs.
+	fn take(&mut self, pixels: [u32; 2]) -> Option<T> {
+		let at = self.0.iter().rposition(|(waits, _)| *waits == pixels)?;
+		self.0.drain(..=at).next_back().map(|(_, reply)| reply)
+	}
+
+	/// Forgets every reply.
+	fn clear(&mut self) {
+		self.0.clear();
 	}
 }
 
@@ -450,8 +516,13 @@ pub struct Toplevel {
 	backdrop:    Cell<Backdrop>,
 	/// The blur region last sent (`None`: none).
 	blurred:     RefCell<Option<Vec<[i32; 4]>>>,
-	/// The window geometry last set.
+	/// The window geometry last set, or waiting in `replies`.
 	geometry:    Cell<Option<(i32, i32)>>,
+	/// What the presenting thread sends with the buffers of new sizes.
+	replies:     Arc<Mutex<Replies<Reply>>>,
+	/// The configure being applied, until [`Toplevel::sync`] knows whether
+	/// it resizes the window.
+	acking:      Cell<Option<u32>>,
 	/// Fractional scale notifications.
 	fractional:  Option<WpFractionalScaleV1>,
 	/// Buffer-to-surface scaling (with `fractional`).
@@ -546,10 +617,18 @@ impl Toplevel {
 		// No WSI user can exist until the surface is handed out below. Its
 		// first buffer must wait for the compositor's initial configure.
 		let owner = SurfaceOwner { surface: surface.clone(), connection: wl.connection.clone() };
+		let replies = Arc::new(Mutex::new(Replies::<Reply>(Vec::new())));
+		let waiting = Arc::clone(&replies);
+		let commits = CommitGate::new(move || owner.commit()).with_sized(move |pixels| {
+			let reply = waiting.lock().take(pixels);
+			if let Some(reply) = reply {
+				reply.send();
+			}
+		});
 		Self {
 			wl: Rc::clone(wl),
 			surface,
-			commits: Arc::new(CommitGate::new(move || owner.commit())),
+			commits: Arc::new(commits),
 			role,
 			mapped: Cell::new(options.visible),
 			input: RefCell::new(input),
@@ -562,6 +641,8 @@ impl Toplevel {
 			backdrop: Cell::new(Backdrop::Material),
 			blurred: RefCell::new(None),
 			geometry: Cell::new(None),
+			replies,
+			acking: Cell::new(None),
 			bounds: Cell::new(None),
 			fractional,
 			viewport,
@@ -594,6 +675,7 @@ impl Toplevel {
 	pub fn destroy(&self) {
 		self.mapped.set(false);
 		self.commits.suspend();
+		self.replies.lock().clear();
 		self.unacked.set(None);
 		if let Some(inhibitor) = self.inhibitor.borrow_mut().take() {
 			inhibitor.destroy();
@@ -684,16 +766,14 @@ impl Toplevel {
 			.take()
 			.is_some_and(|scale| self.fraction.replace(Some(scale)) != Some(scale));
 		if let Some(serial) = self.unacked.take() {
-			match &self.role {
-				Role::Xdg(xdg) => {
-					if let Some(shell) = &*xdg.shell.borrow() {
-						shell.surface.ack_configure(serial);
-					}
-				},
-				Role::Layer(layer) => layer.role.ack_configure(serial),
+			if let Role::Layer(layer) = &self.role {
+				layer.role.ack_configure(serial);
 			}
 			if !self.mapped.get() {
 				return;
+			}
+			if matches!(self.role, Role::Xdg(_)) {
+				self.acking.set(Some(serial));
 			}
 			// `configure` can draw synchronously. Only the acknowledged role
 			// may receive a buffer; queued work for the old one stays invalid.
@@ -759,14 +839,7 @@ impl Toplevel {
 		if width <= 0 || height <= 0 {
 			return false;
 		}
-		let resized = self.geometry.replace(Some((width, height))) != Some((width, height));
-		if resized
-			&& let Role::Xdg(xdg) = &self.role
-			&& let Some(shell) = &*xdg.shell.borrow()
-		{
-			shell.surface.set_window_geometry(0, 0, width, height);
-		}
-		let mut changed = resized;
+		let mut changed = self.sync_geometry(win, (width, height));
 		if let Some(frame) = &self.frame {
 			let look = self.framed(win).then(|| Look {
 				size:      (width, height),
@@ -780,6 +853,53 @@ impl Toplevel {
 			self.commits.request_frame_commit();
 		}
 		self.sync_blur(win) || changed
+	}
+
+	/// Answers the configure being applied, if any, and gives the toplevel
+	/// the window geometry `size` (points) when it changed: together, with
+	/// the first buffer of that size ([`Reply`]). Returns whether anything
+	/// changed.
+	fn sync_geometry(&self, win: &Win, size: (i32, i32)) -> bool {
+		let Role::Xdg(xdg) = &self.role else {
+			return self.geometry.replace(Some(size)) != Some(size);
+		};
+		let shell = xdg.shell.borrow();
+		let Some(shell) = &*shell else {
+			return false;
+		};
+		let scale = self.scale(win);
+		let pixels = [size.0, size.1].map(|points| (f64::from(points) * scale).round() as u32);
+		let serial = self.acking.take();
+		if self.geometry.get().is_none() && serial.is_none() {
+			// A window shown again can hear of its scale before the new role's
+			// first configure, whose acknowledgement must not wait.
+			return false;
+		}
+		let mut replies = self.replies.lock();
+		let was = self.geometry.replace(Some(size));
+		if was == Some(size) {
+			match (replies.latest(pixels), serial) {
+				(Some(reply), Some(_)) => reply.serial = serial,
+				(None, Some(serial)) => {
+					shell.surface.ack_configure(serial);
+					self.commits.request_frame_commit();
+				},
+				(_, None) => {},
+			}
+			return false;
+		}
+		let mut reply =
+			Reply { surface: shell.surface.clone(), viewport: self.viewport.clone(), serial, size };
+		if was.is_none() {
+			// A new role must be acknowledged before any buffer, whatever
+			// its size. Compositors ignore a geometry without a buffer, so
+			// it is sent again with the first one.
+			reply.send();
+			reply.serial = None;
+			self.commits.request_frame_commit();
+		}
+		replies.push(pixels, reply);
+		true
 	}
 
 	/// Sends the blur region the backdrop asks for when it changed: the
@@ -931,7 +1051,10 @@ impl Toplevel {
 	pub fn resized(&self, _win: &Win, size: DSize, scale: f64) {
 		match &self.viewport {
 			Some(viewport) => {
-				viewport.set_destination(size.w.round() as i32, size.h.round() as i32);
+				// A toplevel's goes with its geometry ([`Reply`]).
+				if matches!(self.role, Role::Layer(_)) {
+					viewport.set_destination(size.w.round() as i32, size.h.round() as i32);
+				}
 			},
 			None => self.surface.set_buffer_scale(scale as i32),
 		}
@@ -1153,6 +1276,7 @@ impl Toplevel {
 			xdg.destroy();
 			// The next toplevel's first configure sets it again.
 			self.geometry.set(None);
+			self.replies.lock().clear();
 		}
 		self.unacked.set(None);
 		// No frame callback comes for an unmapped surface.
@@ -1704,6 +1828,34 @@ mod tests {
 		assert_eq!(on_grid(size(1051.0, 519.0), 1.1, none), size(1051.0, 519.0), "grid too coarse");
 		assert_eq!(on_grid(size(401.0, 301.0), 1.25, size(401.0, 301.0)), size(404.0, 304.0), "min");
 		assert_eq!(on_grid(size(3.0, 2.0), 1.25, none), size(4.0, 4.0), "never empty");
+	}
+
+	#[test]
+	fn replies_wait_for_the_buffer_of_their_size() {
+		let (small, large) = ([1280, 800], [1920, 1080]);
+		let mut replies = Replies(Vec::new());
+		replies.push(large, 1);
+		assert_eq!(replies.take(small), None, "a frame drawn before the resize");
+		assert_eq!(replies.take(large), Some(1));
+		assert_eq!(replies.take(large), None, "sent once");
+
+		// The window moves on while the driver still presents older sizes.
+		replies.push(large, 2);
+		replies.push(small, 3);
+		assert_eq!(replies.take(large), Some(2));
+		assert_eq!(replies.take(small), Some(3));
+
+		// Sizes the driver skipped are superseded by a later one.
+		replies.push(large, 4);
+		replies.push(small, 5);
+		assert_eq!(replies.take(small), Some(5));
+		assert_eq!(replies.take(large), None);
+
+		// The scale changed before the frame was drawn.
+		replies.push(large, 6);
+		assert_eq!(replies.latest([3840, 2160]), Some(&mut 6));
+		assert_eq!(replies.take(large), None);
+		assert_eq!(replies.take([3840, 2160]), Some(6));
 	}
 
 	#[test]

@@ -18,6 +18,8 @@ versions (`src/changelog.rs`).
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
 - `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
 - Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"
+- On GNOME 43 and older (Wayland), a maximized window could shrink after switching apps, and then needed two clicks to maximize
+- On GNOME 43 and older (Wayland), the quick terminal could grow each time it was shown again
 
 ## 1.0.3
 
