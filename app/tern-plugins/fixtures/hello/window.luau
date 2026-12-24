@@ -91,6 +91,29 @@ tern.command({
 	end,
 })
 
+tern.command({
+	id = "project",
+	title = "Hello project",
+	icon = "folder",
+	run = function(cx)
+		cx:pick({
+			placeholder = "Switch project…",
+			icon = "folder",
+			action = "switch",
+			placement = "window",
+			items = {
+				{ label = "tern", detail = "~/src/tern", group = "Open", current = true },
+				{ label = "website", detail = "~/src/website", group = "Open" },
+				{ label = "notes", detail = "~/notes", group = "Recent" },
+			},
+		}):next(function(item, _err, cx)
+			if cx then
+				cx:toast("info", "Project", item and item.label or "dismissed")
+			end
+		end)
+	end,
+})
+
 local function canvas_view(status)
 	return tern.ui.col({
 		tern.ui.node("text", { key = "status", text = status }),

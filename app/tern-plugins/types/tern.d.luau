@@ -2891,10 +2891,10 @@ declare extern type WindowCx with
 	function action(self, name: string, args: ReportArgs?): ()
 	--- Opens Carly and asks a shown question from a plugin callback.
 	function ask_carly(self, text: string): ()
-	--- Asks the user to choose one of `opts.items` in a picker over the focused pane; resolves with
-	--- the chosen item (the table passed in), nil when the user dismissed the picker.
+	--- Asks the user to choose one of `opts.items` in a picker, over the focused pane by default;
+	--- resolves with the chosen item (the table passed in), nil when the user dismissed the picker.
 	function pick(self, opts: PickOptions): Awaitable<PickItem?>
-	--- Asks the user to type a line in a field over the focused pane; resolves with the text,
+	--- Asks the user to type a line in a field, over the focused pane by default; resolves with the text,
 	--- nil when the user dismissed it.
 	function prompt(self, opts: PromptOptions?): Awaitable<string?>
 	--- Shows a toast; `sub` is a secondary line.
@@ -2959,6 +2959,9 @@ export type PickOptions = {
 	icon: string?,
 	--- What ↵ does, in the key legend (default `select`).
 	action: string?,
+	--- Where it is drawn (default `"pane"`, over the focused pane); `"window"` draws it like the command
+	--- palette, over the dimmed window.
+	placement: ("pane" | "window")?,
 }
 
 --- Window only: what `cx:prompt` asks.
@@ -2971,6 +2974,8 @@ export type PromptOptions = {
 	icon: string?,
 	--- What ↵ does, in the key legend (default `confirm`).
 	action: string?,
+	--- Where it is drawn, as for `cx:pick`.
+	placement: ("pane" | "window")?,
 }
 
 --- Desktop window only: durable Carly task. Exactly one of when/on is required.

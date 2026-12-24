@@ -23,6 +23,7 @@ versions (`src/changelog.rs`).
 
 #### Plugins
 
+- `cx:pick` and `cx:prompt` can open like the command palette (`placement = "window"`)
 - Text in native UI can be struck through in its own color with the `strike` style
 
 ### Changed

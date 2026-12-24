@@ -51,8 +51,9 @@
 //!   prompt ([`super::file::send`]).
 //! - **Plugin questions** ([`ask`], a plugin's `cx:pick` and `cx:prompt`): the
 //!   plugin's items to choose from, or a line to type, over the focused pane
-//!   without dimming the window. The answer goes back to the plugin; closing
-//!   the picker any other way answers `None`.
+//!   without dimming the window, or in the command palette's place
+//!   ([`Placement::Window`]). The answer goes back to the plugin; closing the
+//!   picker any other way answers `None`.
 //! - **Host path asks** ([`pick_path`], [`super::pathask`] off this machine):
 //!   the file browser over the asked host's files ([`Browse::Pick`]), the host
 //!   named on the path line. Open lists directories and the files with the
@@ -189,6 +190,17 @@ pub struct Ask {
 	pub action:      String,
 	/// What it asks for.
 	pub question:    Question,
+	/// Where it is drawn.
+	pub placement:   Placement,
+}
+
+/// Where a plugin's question is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+	/// Over the focused pane, the window undimmed.
+	Pane,
+	/// Like the command palette: centered over the dimmed window.
+	Window,
 }
 
 /// What a plugin asks for.
@@ -973,13 +985,15 @@ pub fn open_snippets(app: &mut Tern, block_id: u64, defs: Vec<stencil_code::Snip
 	]);
 }
 
-/// Asks a plugin's question over the focused pane; `reply` takes the answer
-/// once the picker closes.
+/// Asks a plugin's question where its [`Ask::placement`] says; `reply` takes
+/// the answer once the picker closes.
 ///
-/// The card sits across the pane near its top and the window stays
-/// undimmed; without a pane on screen it is centered over the dimmed window.
+/// [`Placement::Pane`]: the card sits across the pane near its top and the
+/// window stays undimmed; without a pane on screen it is centered over the
+/// dimmed window. [`Placement::Window`]: it takes the command palette's place,
+/// dim and instant arrival.
 pub fn ask(app: &mut Tern, ask: Ask, reply: impl FnOnce(Option<Answer>) + 'static) {
-	let Ask { placeholder, icon, action, question } = ask;
+	let Ask { placeholder, icon, action, question, placement } = ask;
 	let (mode, value) = match question {
 		Question::Items(items) => (Mode::Items(items.into()), None),
 		Question::Text(value) => (Mode::Text, Some(value)),
@@ -1005,13 +1019,18 @@ pub fn ask(app: &mut Tern, ask: Ask, reply: impl FnOnce(Option<Answer>) + 'stati
 			(&["esc"], &tr!("stage.picker.hint_cancel")),
 		]),
 	}
-	app.ui.add_class(root, "anchored");
-	if !app
-		.session
-		.focus_id()
-		.is_some_and(|pane| place_over(app, pane))
-	{
-		app.ui.remove_class(root, "anchored");
+	match placement {
+		Placement::Window => app.ui.add_class(root, "like-palette"),
+		Placement::Pane => {
+			app.ui.add_class(root, "anchored");
+			if !app
+				.session
+				.focus_id()
+				.is_some_and(|pane| place_over(app, pane))
+			{
+				app.ui.remove_class(root, "anchored");
+			}
+		},
 	}
 	super::dock::sync_queries(app);
 }
@@ -1111,6 +1130,7 @@ fn open(app: &mut Tern, mode: Mode, icon: Icon, label: &str, placeholder: &str) 
 	ui.cancel_exit(root);
 	ui.remove_attr(root, "hidden");
 	ui.remove_class(root, "anchored");
+	ui.remove_class(root, "like-palette");
 	ui.remove_attr(list, "hidden");
 	ui.set_style(card, "");
 	ui.set_attr(card, "aria-label", label.to_owned());

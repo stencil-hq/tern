@@ -1236,8 +1236,8 @@ running raises `cx is already in use`.
 | `cx:command(id)` | Runs built-in command `id`; overrides don't run | ``unknown command `<id>` `` |
 | `cx:action(name)` | Runs any keymap action, including `plugin.<id>.<command>`, with ordinary window-plugin capabilities for Carly too | Unknown action or plugin handler |
 | `cx:ask_carly(text)` | Opens Carly and asks a shown question from any window-plugin context, including callbacks, exports and Carly itself | Empty question |
-| `cx:pick(opts)` | [Asks the user](#asking-the-user) to choose one of `opts.items` in a picker over the focused pane; resolves with the chosen item, `nil` when dismissed | `cx:pick: items is missing`, `cx:pick: items is empty`, `cx:pick: item <n> is not a table`, `cx:pick: item <n> has no label` |
-| `cx:prompt(opts?)` | [Asks the user](#asking-the-user) to type a line in a field over the focused pane; resolves with the text, `nil` when dismissed | |
+| `cx:pick(opts)` | [Asks the user](#asking-the-user) to choose one of `opts.items` in a picker, over the focused pane by default; resolves with the chosen item, `nil` when dismissed | `cx:pick: items is missing`, `cx:pick: items is empty`, `cx:pick: item <n> is not a table`, `cx:pick: item <n> has no label`, `cx:pick: placement must be "pane" or "window"` |
+| `cx:prompt(opts?)` | [Asks the user](#asking-the-user) to type a line in a field, over the focused pane by default; resolves with the text, `nil` when dismissed | `cx:prompt: placement must be "pane" or "window"` |
 | `cx:toast(level, text, sub?)` | Shows a toast in this window; `sub` is a second line | ``unknown toast level `<level>` (success, info, warning or error)`` |
 | `cx:notify(opts)` | [Posts a system notification](#system-notifications) under Tern's name while Tern is not the active app; `true` when it posted, `false` while Tern is active (nothing posts: toast instead) | `cx:notify: title is missing`, `cx:notify: only plugins post notifications` (Carly) |
 | `cx:remove_notification(id?)` | Takes back this plugin's notification `id` (default `""`), shown or not | `cx:notify: only plugins post notifications` (Carly) |
@@ -1308,7 +1308,10 @@ takes its notification out of Notification Center.
 
 `cx:pick` and `cx:prompt` ask the person at the window a question in
 Tern's own picker, drawn over the focused pane without dimming the rest of
-the window (centered over the dimmed window when no pane shows). They
+the window (centered over the dimmed window when no pane shows). With
+`placement = "window"` it is drawn like the command palette instead, over the
+dimmed window: use it for a choice that is not about one pane, such as a
+project or session switcher. They
 return at once with an [awaitable](api-shared.md#awaitables-and-ternsleep); the answer arrives in
 `:next(function(answer, err, cx) … end)` with a fresh `cx`, or through
 `await` in Carly's Lua.
@@ -1318,8 +1321,9 @@ type PickItem = {
 	label: string, detail: string?, group: string?, icon: string?, current: boolean?,
 	[string]: any,
 }
-type PickOptions = { items: { PickItem }, placeholder: string?, icon: string?, action: string? }
-type PromptOptions = { value: string?, placeholder: string?, icon: string?, action: string? }
+type Placement = "pane" | "window"
+type PickOptions = { items: { PickItem }, placeholder: string?, icon: string?, action: string?, placement: Placement? }
+type PromptOptions = { value: string?, placeholder: string?, icon: string?, action: string?, placement: Placement? }
 ```
 
 | Option | Meaning |
@@ -1329,6 +1333,7 @@ type PromptOptions = { value: string?, placeholder: string?, icon: string?, acti
 | `placeholder` | The empty field's hint, also the picker's accessible name |
 | `icon` | The field's Tern icon; unknown or absent shows `puzzle` |
 | `action` | What ↵ does, shown in the key legend: `select` (pick) or `confirm` (prompt) unless given |
+| `placement` | `"pane"` (default) draws it over the focused pane, `"window"` like the command palette; anything else raises |
 
 | Item field | Meaning |
 | --- | --- |

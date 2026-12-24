@@ -11,11 +11,16 @@
 
 /* ---------- palette */
 /* ⌘K is pressed all day: the dim and the card are there on the frame the key lands (the kit fades
-   and scales them in; the pickers on this card keep their own arrival, picker.css) */
+   and scales them in; the pickers on this card keep their own arrival, picker.css, unless placed like
+   the palette) */
 @scope (#pal, #pick, #thm) {
 	:scope#pal.tn-pal {
 		z-index: 95;
-		/* open only: Esc's exit (.closing, below) must win */
+	}
+	/* a plugin's question placed in the window arrives as the palette does; open only: Esc's exit
+	   (.closing, below) must win */
+	:scope#pal.tn-pal,
+	:scope#pick.like-palette {
 		html:not(.tn-phone) &:not(.closing) {
 			animation: none;
 			> .tn-cmdk {
