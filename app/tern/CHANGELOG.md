@@ -15,6 +15,10 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+#### omp & agent chats
+
+- Click a chat's chip in omp's composer to open that chat, as in a sent message
+
 #### Plugins
 
 - Text in native UI can be struck through in its own color with the `strike` style

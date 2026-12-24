@@ -10697,6 +10697,57 @@ fn a_click_on_a_skill_chip_in_the_composer_opens_its_skill_file() {
 }
 
 #[test]
+fn a_click_on_a_chat_chip_in_the_composer_opens_the_chat() {
+	let chat = "tern://omp?v=1&pane=7&session=%2Fs%2Fa.jsonl";
+	let mention = |label: &str, url: &str, link: Option<&str>| {
+		let mut atom = json!({"type": "mention", "url": url, "category": "chat", "label": label});
+		if let Some(link) = link {
+			atom["link"] = link.into();
+		}
+		atom
+	};
+	let mut pane = Pane::new();
+	pane.plain = true;
+	pane.frame(json!([
+		["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+			{"id": "ed", "k": "editor", "p": {
+				"text": "known other plain", "cursor": 17, "decor": [
+					{"from": 0, "to": 5, "s": "accent strong", "atom": true,
+					 "richAtom": mention("known", "session://a", Some(chat)), "plain": "session://a"},
+					{"from": 6, "to": 11, "s": "accent strong", "atom": true,
+					 "richAtom": mention("other", chat, None), "plain": chat},
+					{"from": 12, "to": 17, "s": "accent strong", "atom": true,
+					 "richAtom": mention("plain", "session://b", None), "plain": "session://b"},
+				],
+			}},
+		]}],
+		["focus", "ed"],
+	]));
+	pane.sync();
+	pane.view.take();
+	for chip in ["known", "other"] {
+		pane.click(link_text(&pane, chip));
+		pane.sync();
+		let opened: Vec<_> = pane
+			.view
+			.take()
+			.into_iter()
+			.filter(|out| matches!(out, Output::Open { .. }))
+			.collect();
+		let open = Output::Open { target: chat.into(), mods: Modifiers::default() };
+		assert_eq!(opened, [open], "{chip}");
+	}
+	let ui = &pane.app.ui;
+	let plain_links = ui
+		.nodes
+		.iter()
+		.filter(|(id, _)| ui.is_attached(*id) && ui.has_class(*id, "sf-link"))
+		.filter(|(id, _)| ui.text_content(*id) == "plain")
+		.count();
+	assert_eq!(plain_links, 0, "a session:// mention opens nothing in Tern");
+}
+
+#[test]
 fn a_cmd_click_on_a_link_opens_it_over_its_item_or_click_action() {
 	let link = |url: &str| json!([{"t": "here", "href": url}, {"t": " and more"}]);
 	let mut pane = Pane::new();
