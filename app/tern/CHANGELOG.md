@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Scrolling a chat uses less GPU time, especially in large windows on high-resolution displays
+
 ## 1.0.4
 
 ### Added
