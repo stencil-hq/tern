@@ -25,8 +25,10 @@ impl App {
 			&& self.agent.can_fork()
 			&& self.agent.caps().is_some_and(|c| c.load_session);
 		match self.transcript.rewind_point(entry, can_cut) {
-			Some(Rewind::Start) => self.new_session(),
-			Some(Rewind::WithContext(keep)) => self.new_session_with_prefix(keep),
+			Some(Rewind::Start) => self.new_session_with_prefix(0, self.session.id.clone()),
+			Some(Rewind::WithContext(keep)) => {
+				self.new_session_with_prefix(keep, self.session.id.clone());
+			},
 			Some(Rewind::At(point)) => {
 				let Some(id) = self.session.id.clone() else {
 					return;

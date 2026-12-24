@@ -11,6 +11,7 @@ use stencil_acp::{
 use super::{
 	App, Ui,
 	requests::{Cancel, Pending, Request},
+	session::Opened,
 	sign_in::{AuthNeed, auth_need, merge_methods},
 };
 use crate::{
@@ -112,7 +113,7 @@ impl App {
 				},
 				Err(err) => self.malformed("initialize", &err),
 			},
-			Pending::New(keep, renewal) => {
+			Pending::New(keep, renewal, from) => {
 				match serde_json::from_value::<acp::NewSessionResponse>(result) {
 					Ok(r) => {
 						if self.session.id.is_some() {
@@ -136,24 +137,25 @@ impl App {
 						if let Some(place) = renewal {
 							self.renewed(&r.session_id, place);
 						}
-						let agent = &self.launch.agent;
-						let default = if agent.id == "agy"
-							&& agent.source == Source::BuiltIn
-							&& (self.session.started || self.launch.model.is_none())
-						{
-							std::env::home_dir()
-								.filter(|home| home.is_absolute())
-								.and_then(|home| crate::agy::default_model(&home))
+						let opened = if let Some(from) = from {
+							self.copy_settings(&from.0, &r.session_id);
+							Opened::Reopened
+						} else if self.agy() && (self.session.started || self.launch.model.is_none()) {
+							Opened::New(
+								std::env::home_dir()
+									.filter(|home| home.is_absolute())
+									.and_then(|home| crate::agy::default_model(&home)),
+							)
 						} else {
-							None
+							Opened::New(None)
 						};
-						self.adopt(ui, r.session_id, r.modes, r.config_options, default.as_deref());
+						self.adopt(ui, r.session_id, r.modes, r.config_options, opened);
 					},
 					Err(err) => self.malformed("session/new", &err),
 				}
 			},
 			Pending::Load(id) => match serde_json::from_value::<acp::LoadSessionResponse>(result) {
-				Ok(r) => self.adopt(ui, id, r.modes, r.config_options, None),
+				Ok(r) => self.adopt(ui, id, r.modes, r.config_options, Opened::Reopened),
 				Err(err) => self.reopen_failed(&id, |app| app.malformed(request.method, &err)),
 			},
 			Pending::Resume(id) => {
@@ -167,16 +169,22 @@ impl App {
 								agent = self.name()
 							),
 						);
-						self.adopt(ui, id, r.modes, r.config_options, None);
+						self.adopt(ui, id, r.modes, r.config_options, Opened::Reopened);
 					},
 					Err(err) => self.reopen_failed(&id, |app| app.malformed(request.method, &err)),
 				}
 			},
 			Pending::Fork(_) => match serde_json::from_value::<acp::ForkSessionResponse>(result) {
-				Ok(r) if self.agent.caps().is_some_and(|c| c.load_session) => self.reopen(r.session_id),
 				Ok(r) => {
-					self.transcript.forget_rewind_context();
-					self.adopt(ui, r.session_id, r.modes, r.config_options, None);
+					if let Some(from) = request.params["sessionId"].as_str() {
+						self.copy_settings(from, &r.session_id);
+					}
+					if self.agent.caps().is_some_and(|c| c.load_session) {
+						self.reopen(r.session_id);
+					} else {
+						self.transcript.forget_rewind_context();
+						self.adopt(ui, r.session_id, r.modes, r.config_options, Opened::Reopened);
+					}
 				},
 				Err(err) => self.malformed("session/fork", &err),
 			},
@@ -212,7 +220,9 @@ impl App {
 				self.overlays.close(auth::KEY);
 				self.signed_in(ui);
 			},
-			Pending::SetMode(mode) => {
+			Pending::SetMode { mode, picked } => {
+				let category = acp::SessionConfigOptionCategory::Mode;
+				self.setting_accepted(&request.params, category, &mode.0, picked);
 				if let Some(modes) = &mut self.session.modes {
 					modes.current_mode_id = mode;
 				}
@@ -220,9 +230,12 @@ impl App {
 			},
 			// A prompt held for the model goes once its thinking level, sent
 			// now, is answered too.
-			Pending::SetConfig { effort } => {
+			Pending::SetConfig { setting, effort, picked } => {
 				if let Ok(r) = serde_json::from_value::<acp::SetSessionConfigOptionResponse>(result) {
 					self.transcript.session.config = r.config_options;
+				}
+				if let Some((category, value)) = setting {
+					self.setting_accepted(&request.params, category, &value.0, picked);
 				}
 				if let Some(effort) = effort {
 					self.apply_effort(&effort.0);
@@ -249,6 +262,8 @@ impl App {
 				);
 			},
 			Pending::SetLegacyModel { model, effort } => {
+				let category = acp::SessionConfigOptionCategory::Model;
+				self.setting_accepted(&request.params, category, &model, false);
 				if let Some(models) = &mut self.session.legacy {
 					models.current = model;
 				}
@@ -334,7 +349,7 @@ impl App {
 			// The rewind goes on without the agent's own cut.
 			Pending::Fork(Some(keep)) => {
 				tracing::debug!(code = err.code, message = %err.message, "a cut was refused");
-				self.new_session_with_prefix(keep);
+				self.new_session_with_prefix(keep, self.session.id.clone());
 			},
 			Pending::New(..) | Pending::Fork(None) => {
 				self.session_error(err);
@@ -355,7 +370,7 @@ impl App {
 					vec![CardAction::Restart],
 				);
 			},
-			Pending::SetMode(_) | Pending::SetConfig { .. } | Pending::SetLegacyModel { .. } => {
+			Pending::SetMode { .. } | Pending::SetConfig { .. } | Pending::SetLegacyModel { .. } => {
 				self.transcript.notice(Tone::Error, err.message);
 				self.drain_queue(ui);
 			},
@@ -405,7 +420,7 @@ impl App {
 				Feed::Failed(stencil_i18n::tr!("app_answers.cancelled").into_owned()),
 			),
 			Pending::Steer => self.steered(ui, None),
-			Pending::SetMode(_) | Pending::SetConfig { .. } | Pending::SetLegacyModel { .. } => {
+			Pending::SetMode { .. } | Pending::SetConfig { .. } | Pending::SetLegacyModel { .. } => {
 				self.drain_queue(ui);
 			},
 			// The sign-in sheet's spinner stops; it stays for another try.

@@ -60,6 +60,7 @@ versions (`src/changelog.rs`).
 - Approvals didn't say which subagent asked
 - Antigravity: approvals could get stuck open, and editing an earlier prompt lost the agent's context
 - Antigravity: pictures were missing, and subagents' commands showed wrong results or appeared in the main chat
+- Antigravity: chats forgot their mode, model and thinking level after a restart
 - Subagents' thoughts showed as replies, and "Worked for" folds could split in two
 - Quitting omp could leave stray text at the shell prompt
 - Bash command previews could bounce up and down

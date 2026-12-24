@@ -10,7 +10,7 @@ use std::{
 
 use flume::{Receiver, Sender};
 use rusqlite::{Connection, OpenFlags};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use stencil_hash::HashMap;
 use stencil_thread::{Builder, Qos, Wake};
 
@@ -36,6 +36,88 @@ pub(crate) fn default_model(home: &Path) -> Option<String> {
 	let settings: Settings = serde_json::from_slice(&bytes).ok()?;
 	let model = settings.model.trim();
 	(!model.is_empty()).then(|| model.to_owned())
+}
+
+/// What an Antigravity chat was set to, saved because `agy acp` opens every
+/// session, loaded ones included, on its defaults.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct ChatSettings {
+	pub mode:          Option<String>,
+	pub model:         Option<String>,
+	pub thought_level: Option<String>,
+}
+
+/// Session `session`'s settings in `state_dir`; none when nothing was saved or
+/// what was saved can't be read.
+pub(crate) fn chat_settings(state_dir: &Path, session: &str) -> ChatSettings {
+	chat_file(state_dir, session)
+		.and_then(|path| {
+			let text = read_saved(&path)?;
+			serde_json::from_str(&text)
+				.inspect_err(|err| {
+					tracing::warn!(path = %path.display(), %err, "parsing saved Antigravity settings failed");
+				})
+				.ok()
+		})
+		.unwrap_or_default()
+}
+
+/// Saves `settings` for [`chat_settings`].
+pub(crate) fn save_chat_settings(
+	state_dir: &Path,
+	session: &str,
+	settings: &ChatSettings,
+) -> io::Result<()> {
+	let Some(path) = chat_file(state_dir, session) else {
+		return Ok(());
+	};
+	write_saved(&path, &serde_json::to_vec(settings)?)
+}
+
+/// `<state_dir>/agy/<session>.json`; none for an id the agent sent that could
+/// name a file elsewhere.
+fn chat_file(state_dir: &Path, session: &str) -> Option<PathBuf> {
+	let plain = !session.is_empty()
+		&& session
+			.bytes()
+			.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+	plain.then(|| state_dir.join("agy").join(format!("{session}.json")))
+}
+
+/// The mode the user last picked in any chat, which a new one starts in.
+pub(crate) fn picked_mode(state_dir: &Path) -> Option<String> {
+	let mode = read_saved(&state_dir.join("agy-mode"))?;
+	let mode = mode.trim();
+	(!mode.is_empty()).then(|| mode.to_owned())
+}
+
+/// Saves `mode` for [`picked_mode`].
+pub(crate) fn save_picked_mode(state_dir: &Path, mode: &str) -> io::Result<()> {
+	write_saved(&state_dir.join("agy-mode"), mode.as_bytes())
+}
+
+/// The text saved at `path`; `None` when there is none or it can't be read.
+fn read_saved(path: &Path) -> Option<String> {
+	match std::fs::read_to_string(path) {
+		Ok(text) => Some(text),
+		Err(err) => {
+			if err.kind() != io::ErrorKind::NotFound {
+				tracing::warn!(path = %path.display(), %err, "reading saved Antigravity settings failed");
+			}
+			None
+		},
+	}
+}
+
+/// Replaces the file at `path` through a temporary one, so a crash leaves its
+/// old or its new content.
+fn write_saved(path: &Path, bytes: &[u8]) -> io::Result<()> {
+	if let Some(dir) = path.parent() {
+		std::fs::create_dir_all(dir)?;
+	}
+	let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+	std::fs::write(&temp, bytes)?;
+	std::fs::rename(&temp, path)
 }
 
 /// One batch of new records and the child's current state (`Pending` if

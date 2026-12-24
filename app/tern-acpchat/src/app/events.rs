@@ -132,6 +132,7 @@ impl App {
 				} else {
 					None
 				};
+				self.save_reported_settings(&note.session_id, &note.update);
 				let effect = self.transcript.apply(note.update, now, &mut blob);
 				if effect == transcript::Effect::Commands {
 					self.draft.completion.commands_changed();

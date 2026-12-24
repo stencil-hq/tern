@@ -106,7 +106,7 @@ impl App {
 			"model" if arg.is_empty() => self.open_model(),
 			"model" => self.apply_model(arg),
 			"mode" if arg.is_empty() => self.open_mode(),
-			"mode" => self.apply_mode(arg),
+			"mode" => self.apply_mode(arg, true),
 			"config" => {
 				if self.transcript.session.config.is_empty() {
 					self.transcript.notice(
@@ -405,7 +405,7 @@ impl App {
 			.filter(|m| m.available_modes.len() > 1)
 		{
 			let id = next_mode(modes, self.transcript.session.mode.as_deref());
-			return self.set_mode(id);
+			return self.set_mode(id, true);
 		}
 		self.cycle_option(&acp::SessionConfigOptionCategory::Mode);
 	}
@@ -418,7 +418,7 @@ impl App {
 	/// Steps the select option of `category` to its next value.
 	fn cycle_option(&mut self, category: &acp::SessionConfigOptionCategory) {
 		if let Some((id, value)) = next_value(&self.transcript.session.config, category) {
-			self.set_config(id, acp::SessionConfigOptionValue::value_id(value));
+			self.pick_config(id, acp::SessionConfigOptionValue::value_id(value));
 		}
 	}
 }

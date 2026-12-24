@@ -16,8 +16,9 @@ pub(super) enum Pending {
 	Initialize,
 	/// `session/new`, retaining this many transcript entries for a rewind;
 	/// with the place it stands in for a session the agent can't reopen,
-	/// where the chat moves once it opens.
-	New(usize, Option<Place>),
+	/// where the chat moves once it opens, and the chat a rewind goes on
+	/// from.
+	New(usize, Option<Place>, Option<acp::SessionId>),
 	/// `session/load` of this session.
 	Load(acp::SessionId),
 	/// `session/resume` of this session.
@@ -35,13 +36,24 @@ pub(super) enum Pending {
 	Prompt(Option<String>),
 	/// `authenticate`.
 	Authenticate,
-	/// `session/set_mode` to this mode.
-	SetMode(acp::SessionModeId),
+	/// `session/set_mode` to `mode`.
+	SetMode {
+		/// The mode.
+		mode:   acp::SessionModeId,
+		/// The user chose it, so new chats start in it once it is accepted.
+		picked: bool,
+	},
 	/// `session/set_config_option`; once it is answered, thought level
 	/// `effort` (the model switcher's, after its model).
 	SetConfig {
+		/// What it sets: the option's category and value. `None` for an
+		/// option without one, or a switch.
+		setting: Option<(acp::SessionConfigOptionCategory, acp::SessionConfigValueId)>,
 		/// The thought level's value to set next.
-		effort: Option<acp::SessionConfigValueId>,
+		effort:  Option<acp::SessionConfigValueId>,
+		/// The user chose the value. A mode chosen this way is what new chats
+		/// start in once it is accepted.
+		picked:  bool,
 	},
 	/// `_session/steering` of the steer out (`Prompts::steering`).
 	Steer,
@@ -61,6 +73,25 @@ pub(super) enum Pending {
 		/// The thought level's value to set next.
 		effort: Option<acp::SessionConfigValueId>,
 	},
+}
+
+impl Pending {
+	/// Whether the answer to this request, or the one that follows it,
+	/// settles the `category` setting.
+	pub(super) fn sets(&self, category: &acp::SessionConfigOptionCategory) -> bool {
+		use acp::SessionConfigOptionCategory::{Mode, Model, ThoughtLevel};
+		match self {
+			Self::SetMode { .. } => *category == Mode,
+			Self::SetConfig { setting, effort, .. } => {
+				setting.as_ref().is_some_and(|(set, _)| set == category)
+					|| effort.is_some() && *category == ThoughtLevel
+			},
+			Self::SetLegacyModel { effort, .. } => {
+				*category == Model || effort.is_some() && *category == ThoughtLevel
+			},
+			_ => false,
+		}
+	}
 }
 
 /// An outstanding request, kept whole so a sign-in can send it again.

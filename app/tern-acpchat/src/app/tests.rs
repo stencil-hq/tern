@@ -26,7 +26,7 @@ use super::{
 	render::{legacy_current, placeholder},
 	requests::{Cancel, Pending, Scope, Sheet, withdrawn_error},
 	session::{
-		config_pick, legacy_find, list_request, mcp_for, merge_meta, place_of, saved_model,
+		Opened, config_pick, legacy_find, list_request, mcp_for, merge_meta, place_of, saved_model,
 		usable_dirs,
 	},
 	sign_in::{AuthNeed, auth_need, merge_methods},
@@ -794,18 +794,20 @@ impl Chat {
 	/// opened as `s1`. A `quota/status` request stays pending.
 	fn opened(init: Value) -> Self {
 		let mut chat = Self::opening();
-		chat.app.answer(
-			&mut chat.ui,
-			Request {
-				what:   Pending::Initialize,
-				method: acp::AGENT_METHOD_NAMES.initialize,
-				params: Value::Null,
-			},
-			Ok(init),
-		);
+		chat.initialize(init);
 		assert_eq!(chat.sent(1), ["session/new"]);
 		chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s1"})));
 		chat
+	}
+
+	/// The agent answers `initialize` with `init`.
+	fn initialize(&mut self, init: Value) {
+		let request = Request {
+			what:   Pending::Initialize,
+			method: acp::AGENT_METHOD_NAMES.initialize,
+			params: Value::Null,
+		};
+		self.app.answer(&mut self.ui, request, Ok(init));
 	}
 
 	/// A chat connected to its scripted agent, before `initialize` answered
@@ -876,8 +878,17 @@ impl Chat {
 
 	/// The user runs `act` with `value` on node `id`, as Tern reports it.
 	fn act(&mut self, id: &str, act: &str, value: Value) {
+		self.report(json!({"ev": "action", "sf": SURFACE, "id": id, "act": act, "value": value}));
+	}
+
+	/// The user activates row `item` of list `id`.
+	fn activate(&mut self, id: &str, item: &str) {
+		self.report(json!({"ev": "activate", "sf": SURFACE, "id": id, "item": item}));
+	}
+
+	/// Tern sends `event` about the rendered view.
+	fn report(&mut self, event: Value) {
 		self.app.render(&mut self.ui);
-		let event = json!({"ev": "action", "sf": SURFACE, "id": id, "act": act, "value": value});
 		let bytes = format!("\x1b_tsp;e;{event}\x1b\\").into_bytes();
 		self.input.send(bytes).expect("the terminal");
 		let input = self
@@ -886,7 +897,7 @@ impl Chat {
 			.next(Some(Duration::ZERO))
 			.expect("reading the terminal")
 			.expect("the action");
-		assert!(matches!(input, tern_sdk::Input::Msg(..)), "nothing on {id} takes {act}");
+		assert!(matches!(input, tern_sdk::Input::Msg(..)), "nothing takes {event}");
 		self.app.input(&mut self.ui, input);
 	}
 
@@ -1253,9 +1264,13 @@ fn a_saved_antigravity_model_lands_before_the_launch_prompt() {
 	chat.app.launch.prompt = Some("hi".to_owned());
 	chat.app.session.legacy = legacy::Models::from_response(&session);
 	let id = acp::SessionId::new("s1");
-	chat
-		.app
-		.adopt(&mut chat.ui, id, None, Some(config), Some("Gemini 4 Neon (XHigh)"));
+	chat.app.adopt(
+		&mut chat.ui,
+		id,
+		None,
+		Some(config),
+		Opened::New(Some("Gemini 4 Neon (XHigh)".to_owned())),
+	);
 	// The model goes first, and the prompt waits for it and for the thinking
 	// level, which only goes once the model is set.
 	assert_eq!(chat.sent(1), ["session/set_config_option"]);
@@ -1270,6 +1285,305 @@ fn a_saved_antigravity_model_lands_before_the_launch_prompt() {
 		"session/set_config_option",
 		"session/set_config_option",
 		"session/prompt"
+	]);
+}
+
+/// An Antigravity chat seen from the agent, which opens every session, loaded
+/// ones included, on its defaults.
+struct Agy {
+	chat: Chat,
+	/// How many of the messages sent to the agent it has read.
+	read: usize,
+}
+
+impl Agy {
+	/// A chat whose new session the agent names `id`.
+	fn new(state: &Path, id: &str) -> Self {
+		Self::launch(state, id, |_| {})
+	}
+
+	/// A chat launched to resume session `id`.
+	fn resume(state: &Path, id: &str) -> Self {
+		Self::launch(state, id, |launch| launch.start = crate::Start::Resume(id.to_owned()))
+	}
+
+	/// A chat that opened session `id` after `set` changed its launch.
+	fn launch(state: &Path, id: &str, set: impl FnOnce(&mut Launch)) -> Self {
+		let mut chat = Chat::opening();
+		chat.app.launch.state_dir = state.to_owned();
+		set(&mut chat.app.launch);
+		chat.initialize(json!({
+			"protocolVersion": 1,
+			"agentInfo": {"name": "Antigravity ACP Server", "version": "1.6.3"},
+			"agentCapabilities": {"loadSession": true, "sessionCapabilities": {"fork": {}}},
+		}));
+		let mut agy = Self { chat, read: 0 };
+		agy.open(id);
+		agy
+	}
+
+	/// The next message sent to the agent.
+	fn next(&mut self) -> Value {
+		let message = self.chat.wire(self.read + 1).swap_remove(self.read);
+		self.read += 1;
+		message
+	}
+
+	fn respond(&mut self, request: &Value, result: Result<Value, RpcError>) {
+		let id = request["id"].as_u64().expect("a request id");
+		self
+			.chat
+			.app
+			.event(&mut self.chat.ui, Event::Answer { id, result });
+	}
+
+	/// The agent answers the session request it was just sent with session
+	/// `id`, on its defaults.
+	fn open(&mut self, id: &str) {
+		let request = self.next();
+		let method = request["method"].as_str().expect("a method");
+		assert!(method.starts_with("session/"), "not a session request: {request}");
+		let select = |name: &str, values: &[&str]| {
+			let options: Vec<Value> = values
+				.iter()
+				.map(|v| json!({"value": v, "name": v}))
+				.collect();
+			json!({"id": name, "name": name, "category": name, "type": "select",
+				"currentValue": values[0], "options": options})
+		};
+		let modes = ["default", "auto", "plan"].map(|m| json!({"id": m, "name": m}));
+		let session = json!({
+			"sessionId": id,
+			"modes": {"currentModeId": "default", "availableModes": modes},
+			"configOptions": [
+				select("model", &["m1", "m2", "m3"]),
+				select("thought_level", &["high", "low"]),
+				select("mode", &["default", "auto", "plan"]),
+			],
+		});
+		self.respond(&request, Ok(session));
+	}
+
+	/// The `name=value` of the `count` settings sent next, each accepted.
+	fn settings(&mut self, count: usize) -> Vec<String> {
+		(0..count)
+			.map(|_| {
+				let request = self.next();
+				let params = &request["params"];
+				let text = |key: &str| params[key].as_str().expect("text");
+				let setting = match request["method"].as_str() {
+					Some("session/set_mode") => format!("mode={}", text("modeId")),
+					Some("session/set_config_option") => {
+						format!("{}={}", text("configId"), text("value"))
+					},
+					_ => panic!("not a setting: {request}"),
+				};
+				self.respond(&request, Ok(json!({})));
+				setting
+			})
+			.collect()
+	}
+
+	/// The user runs `/name value`, and the agent accepts it.
+	fn command(&mut self, name: &str, value: &str) {
+		self.chat.app.local(&mut self.chat.ui, name, value);
+		self.settings(1);
+	}
+
+	/// The user sends a prompt, which goes straight out because the chat has
+	/// nothing left to set, and the agent ends the turn.
+	fn prompt(&mut self) {
+		self.chat.submit("hi", Delivery::Interrupt);
+		let request = self.next();
+		assert_eq!(request["method"], "session/prompt", "{request}");
+		self.respond(&request, Ok(json!({"stopReason": "end_turn"})));
+	}
+
+	/// The user edits prompt `nth`, counting from 0.
+	fn edit_prompt(&mut self, nth: usize) {
+		let entry = (0..100)
+			.filter(|&i| self.chat.app.transcript.user_text(i).is_some())
+			.nth(nth)
+			.expect("a prompt");
+		self.chat.app.rewind(entry);
+	}
+
+	/// The agent reports `update` about session `id`.
+	fn report(&mut self, id: &str, update: Value) {
+		let update = serde_json::from_value(update).expect("an update");
+		let note = acp::SessionNotification::new(acp::SessionId::new(id.to_owned()), update);
+		self.chat.app.event(&mut self.chat.ui, Event::Update(note));
+	}
+}
+
+/// Session `a` set to model `m2`, mode `plan` and thought level `low`.
+fn customized_agy_chat(state: &Path) -> Agy {
+	let mut chat = Agy::new(state, "a");
+	chat.command("model", "m2");
+	chat.command("mode", "plan");
+	chat.chat.app.cycle_effort();
+	chat.settings(1);
+	chat
+}
+
+#[test]
+fn each_antigravity_chat_gets_its_own_settings_back() {
+	let state = tempfile::tempdir().expect("state");
+	let state = state.path();
+	customized_agy_chat(state);
+	let mut b = Agy::new(state, "b");
+	assert_eq!(b.settings(1), ["mode=plan"], "a new chat starts in the picked mode");
+	b.chat.app.open_mode();
+	b.chat.activate("layer.modes", "default");
+	b.settings(1);
+	// Alt+M: the next mode.
+	b.chat.app.cycle_mode();
+	assert_eq!(b.settings(1), ["mode=auto"]);
+
+	assert_eq!(Agy::resume(state, "a").settings(3), ["model=m2", "mode=plan", "thought_level=low"]);
+	assert_eq!(Agy::resume(state, "b").settings(1), ["mode=auto"]);
+	// Resuming `a` picked nothing, and `--mode` is for its own chat.
+	let mut flagged = Agy::launch(state, "c", |launch| launch.mode = Some("plan".to_owned()));
+	assert_eq!(flagged.settings(1), ["mode=plan"]);
+	let mut d = Agy::new(state, "d");
+	assert_eq!(d.settings(1), ["mode=auto"]);
+	// A pick from the settings list counts too.
+	d.chat.app.local(&mut d.chat.ui, "config", "");
+	d.chat.activate("layer.config", "mode");
+	d.chat.activate("layer.modes", "plan");
+	d.settings(1);
+	assert_eq!(Agy::new(state, "e").settings(1), ["mode=plan"]);
+}
+
+#[test]
+fn a_model_given_at_launch_wins_over_the_resumed_chats() {
+	let state = tempfile::tempdir().expect("state");
+	customized_agy_chat(state.path());
+	let mut chat = Agy::launch(state.path(), "a", |launch| {
+		launch.start = crate::Start::Resume("a".to_owned());
+		launch.model = Some("m3".to_owned());
+	});
+	assert_eq!(chat.settings(3), ["model=m3", "thought_level=low", "mode=plan"]);
+}
+
+#[test]
+fn a_rewound_antigravity_chat_keeps_its_settings() {
+	let state = tempfile::tempdir().expect("state");
+	let state = state.path();
+	let mut untouched = Agy::new(state, "a");
+	untouched.prompt();
+	let mut chat = Agy::new(state, "b");
+	chat.command("model", "m2");
+	chat.command("mode", "plan");
+	chat.prompt();
+	let mut other = Agy::new(state, "c");
+	other.settings(1);
+	other.command("mode", "auto");
+
+	// Nothing comes before the first prompt, so editing it opens a new session.
+	chat.edit_prompt(0);
+	chat.open("b2");
+	assert_eq!(chat.settings(2), ["model=m2", "mode=plan"]);
+	// A chat that stayed on the default mode doesn't take a later pick.
+	untouched.edit_prompt(0);
+	untouched.open("a2");
+	untouched.prompt();
+}
+
+#[test]
+fn a_rewind_antigravity_refuses_to_cut_keeps_the_chats_settings() {
+	let state = tempfile::tempdir().expect("state");
+	let state = state.path();
+	let mut chat = Agy::new(state, "a");
+	chat.command("mode", "plan");
+	chat.chat.submit("first", Delivery::Interrupt);
+	let prompt = chat.next();
+	chat.report(
+		"a",
+		json!({"sessionUpdate": "agent_message_chunk", "messageId": "1",
+			"content": {"type": "text", "text": "ok"}}),
+	);
+	chat.respond(&prompt, Ok(json!({"stopReason": "end_turn"})));
+	chat.prompt();
+	let mut other = Agy::new(state, "b");
+	other.settings(1);
+	other.command("mode", "auto");
+
+	chat.edit_prompt(1);
+	let fork = chat.next();
+	assert_eq!(fork["method"], "session/fork");
+	let refused = RpcError { code: -32603, message: "no".to_owned(), data: None };
+	chat.respond(&fork, Err(refused));
+	chat.open("a2");
+	assert_eq!(chat.settings(1), ["mode=plan"]);
+}
+
+#[test]
+fn a_forked_antigravity_chat_starts_with_its_sources_settings() {
+	let state = tempfile::tempdir().expect("state");
+	let state = state.path();
+	Agy::new(state, "a").command("mode", "plan");
+	Agy::new(state, "b").command("mode", "auto");
+	let mut chat = Agy::new(state, "c");
+	chat.settings(1);
+	chat.chat.app.fork_session(acp::SessionId::new("a"), None);
+	// `session/fork`, then the load of the copy.
+	chat.open("f");
+	chat.open("f");
+	assert_eq!(chat.settings(1), ["mode=plan"]);
+}
+
+#[test]
+fn a_refused_antigravity_setting_is_not_saved() {
+	let state = tempfile::tempdir().expect("state");
+	let mut chat = Agy::new(state.path(), "a");
+	chat.chat.app.local(&mut chat.chat.ui, "mode", "auto");
+	let request = chat.next();
+	let refused = RpcError { code: -32602, message: "no".to_owned(), data: None };
+	chat.respond(&request, Err(refused));
+	Agy::resume(state.path(), "a").prompt();
+	Agy::new(state.path(), "b").prompt();
+}
+
+#[test]
+fn settings_antigravity_changes_itself_are_restored() {
+	let state = tempfile::tempdir().expect("state");
+	let mut chat = Agy::new(state.path(), "a");
+	chat.report("a", json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}));
+	chat.report(
+		"a",
+		json!({"sessionUpdate": "config_option_update", "configOptions": [{
+			"id": "thought_level", "name": "thought_level", "category": "thought_level",
+			"type": "select", "currentValue": "low", "options": [{"value": "low", "name": "low"}],
+		}]}),
+	);
+	assert_eq!(Agy::resume(state.path(), "a").settings(2), ["thought_level=low", "mode=plan"]);
+	// The user picked nothing, so new chats stay on the default mode.
+	Agy::new(state.path(), "b").prompt();
+}
+
+#[test]
+fn a_restart_halfway_through_a_restore_loses_no_setting() {
+	let state = tempfile::tempdir().expect("state");
+	customized_agy_chat(state.path());
+	let mut halfway = Agy::resume(state.path(), "a");
+	let model = halfway.next();
+	let _mode = halfway.next();
+	// Along with the model, the agent reports the defaults the restore is
+	// still replacing.
+	let option = |name: &str, value: &str| {
+		json!({"id": name, "name": name, "category": name, "type": "select",
+			"currentValue": value, "options": [{"value": value, "name": value}]})
+	};
+	let options =
+		[option("model", "m2"), option("thought_level", "high"), option("mode", "default")];
+	halfway.report("a", json!({"sessionUpdate": "config_option_update", "configOptions": options}));
+	halfway.respond(&model, Ok(json!({})));
+
+	assert_eq!(Agy::resume(state.path(), "a").settings(3), [
+		"model=m2",
+		"mode=plan",
+		"thought_level=low"
 	]);
 }
 

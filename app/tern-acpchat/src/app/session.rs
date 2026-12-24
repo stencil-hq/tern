@@ -15,7 +15,7 @@ use super::{
 	requests::{Pending, Request},
 };
 use crate::{
-	Start,
+	Start, agy,
 	config::{choices, select_of},
 	model::{Entry, Tone},
 	osc,
@@ -24,6 +24,14 @@ use crate::{
 	transcript::ForkPoint,
 	view::dock::{Delivery, Queued},
 };
+
+/// How a session [`App::adopt`] takes on came to be.
+pub(super) enum Opened {
+	/// Created now, with the model agy's own settings name, if it applies.
+	New(Option<String>),
+	/// Loaded, resumed, forked or rewound: it gets back what it was set to.
+	Reopened,
+}
 
 /// The MCP servers whose transport the agent takes (stdio always; HTTP and
 /// SSE when `mcpCapabilities` says so), and the names of those left out.
@@ -284,21 +292,25 @@ impl App {
 		self.request(acp::AGENT_METHOD_NAMES.session_fork, &request, Pending::Fork(keep));
 	}
 
-	/// `session/new`.
+	/// `session/new`: a chat of its own.
 	pub(super) fn new_session(&mut self) {
-		self.new_session_with_prefix(0);
+		self.new_session_with_prefix(0, None);
 	}
 
-	/// Keep the cut on the request, so a failed switch leaves the old
-	/// transcript intact and a retried request uses the same boundary.
-	pub(super) fn new_session_with_prefix(&mut self, keep: usize) {
+	/// `session/new`; for a rewind the agent can't cut, the chat goes on from
+	/// session `from`, with its first `keep` entries and its settings.
+	///
+	/// Both ride on the request, so a failed switch leaves the old transcript
+	/// intact and a retried request uses the same boundary.
+	pub(super) fn new_session_with_prefix(&mut self, keep: usize, from: Option<acp::SessionId>) {
 		let dirs = self.launch.add_dirs.clone();
 		let (servers, dirs) = self.extras(&dirs);
 		let request = acp::NewSessionRequest::new(self.launch.cwd.clone())
 			.mcp_servers(servers)
 			.additional_directories(dirs)
 			.meta(self.session_meta());
-		self.request(acp::AGENT_METHOD_NAMES.session_new, &request, Pending::New(keep, None));
+		let what = Pending::New(keep, None, from);
+		self.request(acp::AGENT_METHOD_NAMES.session_new, &request, what);
 	}
 
 	/// `session/new` in `place`, standing in for a session the agent can't
@@ -310,7 +322,8 @@ impl App {
 			.mcp_servers(servers)
 			.additional_directories(dirs)
 			.meta(self.session_meta());
-		self.request(acp::AGENT_METHOD_NAMES.session_new, &request, Pending::New(0, Some(place)));
+		let what = Pending::New(0, Some(place), None);
+		self.request(acp::AGENT_METHOD_NAMES.session_new, &request, what);
 	}
 
 	/// The session [`Self::renew_in`] asked for opened as `id`: it says why
@@ -342,7 +355,7 @@ impl App {
 		self.requests.in_flight(|p| {
 			matches!(
 				p,
-				Pending::SetConfig { .. } | Pending::SetLegacyModel { .. } | Pending::SetMode(_)
+				Pending::SetConfig { .. } | Pending::SetLegacyModel { .. } | Pending::SetMode { .. }
 			)
 		})
 	}
@@ -628,14 +641,15 @@ impl App {
 	}
 
 	/// A session exists: the user variable, its modes and options, the
-	/// launch's `--model`/`--mode`/`--prompt`, then the queue.
+	/// launch's `--model`/`--mode`/`--prompt`, Antigravity's saved settings
+	/// ([`Opened`]), then the queue.
 	pub(super) fn adopt(
 		&mut self,
 		ui: &mut Ui,
 		id: acp::SessionId,
 		modes: Option<acp::SessionModeState>,
 		config: Option<Vec<acp::SessionConfigOption>>,
-		default_model: Option<&str>,
+		opened: Opened,
 	) {
 		ui.raw(&osc::session(&self.launch.agent.id, &id.0));
 		// A load already reset the transcript before its replay. A new
@@ -687,7 +701,7 @@ impl App {
 		self.sign_in.signed_out = false;
 		self.index_session(None);
 		self.ask_quota();
-		if let Some(saved) = default_model
+		if let Opened::New(Some(saved)) = &opened
 			&& let Some((model, effort)) =
 				saved_model(&self.transcript.session.config, self.session.legacy.as_ref(), saved)
 		{
@@ -695,16 +709,14 @@ impl App {
 			let effort = effort.filter(|_| self.session.started || self.launch.effort.is_none());
 			self.switch_model(model, effort);
 		}
-		if !self.session.started {
+		let first = !self.session.started;
+		if first {
 			self.session.started = true;
 			if let Some(model) = self.launch.model.clone() {
 				self.apply_model(&model);
 			}
 			if let Some(effort) = self.launch.effort.clone() {
 				self.apply_effort(&effort);
-			}
-			if let Some(mode) = self.launch.mode.clone() {
-				self.apply_mode(&mode);
 			}
 			if let Some(text) = self.launch.prompt.take() {
 				self.prompts.queue.insert(0, Queued {
@@ -714,7 +726,49 @@ impl App {
 				});
 			}
 		}
+		// `--mode` applies only to the session the chat launches with.
+		let mut mode = self.launch.mode.take();
+		if self.agy()
+			&& let Some(id) = &self.session.id
+		{
+			match opened {
+				Opened::New(_) => {
+					mode = mode.or_else(|| agy::picked_mode(&self.launch.state_dir));
+				},
+				Opened::Reopened => {
+					let saved = agy::chat_settings(&self.launch.state_dir, &id.0);
+					let launched_model = first && self.launch.model.is_some();
+					let launched_effort = first && self.launch.effort.is_some();
+					self.restore_model(
+						saved.model.filter(|_| !launched_model),
+						saved.thought_level.filter(|_| !launched_effort),
+					);
+					mode = mode.or(saved.mode);
+				},
+			}
+		}
+		if let Some(mode) = mode {
+			self.apply_mode(&mode, false);
+		}
 		self.drain_queue(ui);
+	}
+
+	/// Sets a reopened chat's `model`, then thought level `effort`, which only
+	/// goes once the agent agreed to a change of model.
+	fn restore_model(&mut self, model: Option<String>, effort: Option<String>) {
+		if let Some(model) = model {
+			let config = &self.transcript.session.config;
+			if let Some((id, value, false)) =
+				config_pick(config, &acp::SessionConfigOptionCategory::Model, &model)
+			{
+				let effort = effort.map(acp::SessionConfigValueId::new);
+				return self.switch_model(overlay::ModelChoice::Config(id, value), effort);
+			}
+			self.apply_model(&model);
+		}
+		if let Some(effort) = effort {
+			self.apply_effort(&effort);
+		}
 	}
 
 	/// `--model`: the model option's value matching `model` by id, else by
@@ -783,7 +837,7 @@ impl App {
 	) {
 		match model {
 			overlay::ModelChoice::Config(id, value) => {
-				self.change_config(id, acp::SessionConfigOptionValue::value_id(value), effort);
+				self.change_config(id, acp::SessionConfigOptionValue::value_id(value), effort, false);
 			},
 			overlay::ModelChoice::Legacy(model) => self.set_legacy_model(model, effort),
 		}
@@ -803,8 +857,10 @@ impl App {
 		});
 	}
 
-	/// `--mode`: a session mode by id or name, else the mode option's value.
-	pub(super) fn apply_mode(&mut self, mode: &str) {
+	/// Switches to `mode` (from `--mode`, `/mode` or what was saved): a session
+	/// mode by id or name, else the mode option's value. `picked`: the user
+	/// chose it just now.
+	pub(super) fn apply_mode(&mut self, mode: &str, picked: bool) {
 		let by_mode = self.session.modes.as_ref().and_then(|m| {
 			m.available_modes
 				.iter()
@@ -817,12 +873,13 @@ impl App {
 				.map(|x| x.id.clone())
 		});
 		if let Some(id) = by_mode {
-			return self.set_mode(id);
+			return self.set_mode(id, picked);
 		}
 		let config = &self.transcript.session.config;
 		match config_pick(config, &acp::SessionConfigOptionCategory::Mode, mode) {
 			Some((id, value, _)) => {
-				self.set_config(id, acp::SessionConfigOptionValue::value_id(value));
+				let value = acp::SessionConfigOptionValue::value_id(value);
+				self.change_config(id, value, None, picked);
 			},
 			None => {
 				self.transcript.notice(
@@ -833,15 +890,111 @@ impl App {
 		}
 	}
 
-	/// `session/set_mode`.
-	pub(super) fn set_mode(&mut self, mode: acp::SessionModeId) {
+	/// The agent accepted `value` for the `category` setting of the session
+	/// `params` names. Antigravity's is saved for when the chat is reopened,
+	/// and a mode the user picked for new chats too.
+	pub(super) fn setting_accepted(
+		&self,
+		params: &Value,
+		category: acp::SessionConfigOptionCategory,
+		value: &str,
+		picked: bool,
+	) {
+		let Some(session) = params["sessionId"].as_str().filter(|_| self.agy()) else {
+			return;
+		};
+		let picked = picked && category == acp::SessionConfigOptionCategory::Mode;
+		self.save_settings(session, [(category, value)]);
+		if picked && let Err(err) = agy::save_picked_mode(&self.launch.state_dir, value) {
+			tracing::warn!(%err, "saving the Antigravity mode failed");
+		}
+	}
+
+	/// The agent sent `update` about `session`. Settings Antigravity reports
+	/// for the open chat are saved, except one that a request of the chat's
+	/// own is still settling: until then the report can hold a default that a
+	/// restore is about to replace.
+	pub(super) fn save_reported_settings(
+		&self,
+		session: &acp::SessionId,
+		update: &acp::SessionUpdate,
+	) {
+		use acp::SessionConfigOptionCategory::{Mode, Model, ThoughtLevel};
+		if !self.agy() || self.session.id.as_ref() != Some(session) {
+			return;
+		}
+		let unsettled = |category: &acp::SessionConfigOptionCategory| {
+			!self.requests.in_flight(|p| p.sets(category))
+		};
+		match update {
+			acp::SessionUpdate::CurrentModeUpdate(u) if unsettled(&Mode) => {
+				self.save_settings(&session.0, [(Mode, &*u.current_mode_id.0)]);
+			},
+			acp::SessionUpdate::ConfigOptionUpdate(u) => {
+				let reported = [Mode, Model, ThoughtLevel]
+					.into_iter()
+					.filter(unsettled)
+					.filter_map(|category| {
+						let (_, select) = select_of(&u.config_options, &category)?;
+						Some((category, &*select.current_value.0))
+					});
+				self.save_settings(&session.0, reported);
+			},
+			_ => {},
+		}
+	}
+
+	/// Saves `settings` as Antigravity session `session`'s, keeping the ones
+	/// they don't name.
+	fn save_settings<'a>(
+		&self,
+		session: &str,
+		settings: impl IntoIterator<Item = (acp::SessionConfigOptionCategory, &'a str)>,
+	) {
+		use acp::SessionConfigOptionCategory::{Mode, Model, ThoughtLevel};
+		let state_dir = &self.launch.state_dir;
+		let mut saved = agy::chat_settings(state_dir, session);
+		let mut changed = false;
+		for (category, value) in settings {
+			let slot = match category {
+				Mode => &mut saved.mode,
+				Model => &mut saved.model,
+				ThoughtLevel => &mut saved.thought_level,
+				_ => continue,
+			};
+			if slot.as_deref() != Some(value) {
+				*slot = Some(value.to_owned());
+				changed = true;
+			}
+		}
+		if changed && let Err(err) = agy::save_chat_settings(state_dir, session, &saved) {
+			tracing::warn!(%err, "saving the Antigravity chat's settings failed");
+		}
+	}
+
+	/// Session `to` goes on from session `from`, as a fork or a rewind: it
+	/// starts with that chat's settings.
+	pub(super) fn copy_settings(&self, from: &str, to: &acp::SessionId) {
+		if !self.agy() {
+			return;
+		}
+		let state_dir = &self.launch.state_dir;
+		let saved = agy::chat_settings(state_dir, from);
+		if let Err(err) = agy::save_chat_settings(state_dir, &to.0, &saved) {
+			tracing::warn!(%err, "copying the Antigravity chat's settings failed");
+		}
+	}
+
+	/// `session/set_mode`. `picked`: the user chose the mode just now.
+	pub(super) fn set_mode(&mut self, mode: acp::SessionModeId, picked: bool) {
 		let Some(session) = self.session.id.clone() else {
 			return;
 		};
 		// Shown at once; the answer (or a `current_mode_update`) confirms.
 		self.transcript.session.mode = Some(mode.0.to_string());
 		let request = acp::SetSessionModeRequest::new(session, mode.clone());
-		self.request(acp::AGENT_METHOD_NAMES.session_set_mode, &request, Pending::SetMode(mode));
+		let what = Pending::SetMode { mode, picked };
+		self.request(acp::AGENT_METHOD_NAMES.session_set_mode, &request, what);
 	}
 
 	/// `session/set_config_option`.
@@ -850,7 +1003,16 @@ impl App {
 		id: acp::SessionConfigId,
 		value: acp::SessionConfigOptionValue,
 	) {
-		self.change_config(id, value, None);
+		self.change_config(id, value, None, false);
+	}
+
+	/// [`Self::set_config`] for a value the user chose just now.
+	pub(super) fn pick_config(
+		&mut self,
+		id: acp::SessionConfigId,
+		value: acp::SessionConfigOptionValue,
+	) {
+		self.change_config(id, value, None, true);
 	}
 
 	/// `session/set_config_option`, then thought level `effort` once it is
@@ -860,14 +1022,22 @@ impl App {
 		id: acp::SessionConfigId,
 		value: acp::SessionConfigOptionValue,
 		effort: Option<acp::SessionConfigValueId>,
+		picked: bool,
 	) {
 		let Some(session) = self.session.id.clone() else {
 			return;
 		};
 		// Shown at once; the answer carries the whole set.
+		let mut setting = None;
 		for option in &mut self.transcript.session.config {
 			if option.id != id {
 				continue;
+			}
+			if let acp::SessionConfigOptionValue::ValueId { value } = &value {
+				setting = option
+					.category
+					.clone()
+					.map(|category| (category, value.clone()));
 			}
 			match (&mut option.kind, &value) {
 				(
@@ -889,7 +1059,7 @@ impl App {
 		self.request(
 			acp::AGENT_METHOD_NAMES.session_set_config_option,
 			&request,
-			Pending::SetConfig { effort },
+			Pending::SetConfig { setting, effort, picked },
 		);
 	}
 }

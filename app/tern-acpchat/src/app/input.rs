@@ -533,8 +533,8 @@ impl App {
 					vec![CardAction::SignIn],
 				);
 			},
-			Effect::SetConfig { id, value } => self.set_config(id, value),
-			Effect::SetMode(mode) => self.set_mode(mode),
+			Effect::SetConfig { id, value } => self.pick_config(id, value),
+			Effect::SetMode(mode) => self.set_mode(mode, true),
 			Effect::Load { id, cwd, add_dirs } => {
 				if self.prompts.turn.is_some() {
 					self.transcript.notice(
