@@ -222,13 +222,29 @@
 		font-size: 13px;
 		color: var(--t3);
 	}
+	/* the foot: the filter row and, above it, Restart to update and Send to
+   cloud, the same size as the filter. update.css and cloud.css decide when
+   they show. */
+	#sidebar .tn-vt-foot {
+		flex: none;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		margin: 2px 4px 4px;
+		> button {
+			height: 30px;
+			margin: 0;
+			padding: 0 10px;
+			border-radius: 8px;
+			font-size: 13px;
+		}
+	}
 	.tn-vt-find {
 		flex: none;
 		display: flex;
 		align-items: center;
 		gap: 8px;
 		height: 30px;
-		margin: 2px 4px 4px;
 		padding: 0 10px;
 		border-radius: 8px;
 		background: var(--fill-2);
@@ -265,7 +281,8 @@
 		.tn-vt .nav-row .meta.keys {
 			display: none;
 		}
-		.tn-vt-find {
+		.tn-vt-find,
+		#sidebar .tn-vt-foot > button {
 			padding: 0 7px;
 		}
 	}

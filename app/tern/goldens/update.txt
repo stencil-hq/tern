@@ -12,10 +12,16 @@ shot update-rail-vertical
 tabs horizontal
 layout float
 shot update-float
+tabs vertical
+shot update-float-vertical
+tabs horizontal
 layout tiles
 shot update-tiles
 layout studio
 shot update-studio
+tabs vertical
+shot update-studio-vertical
+tabs horizontal
 layout tiles
 palette "update"
 shot update-palette
