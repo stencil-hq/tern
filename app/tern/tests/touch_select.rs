@@ -230,6 +230,129 @@ fn a_tap_below_the_tablet_grip_reaches_the_terminal() {
 	assert_eq!(run(&mut session, "state").unwrap()["menu"], true);
 }
 
+/// The touch layouts: the phone shell, a phone on its side and a tablet, both
+/// of which keep the desktop's layout.
+const LAYOUTS: [(&str, &str, bool); 3] = [
+	("phone", "size 390 844 3", true),
+	("phone on its side", "size 844 390 3", false),
+	("tablet", "size 1180 820 2", false),
+];
+
+/// A touch client in the layout `size` gives it.
+fn touch_layout(dir: &tempfile::TempDir, size: &str, shell: bool) -> Session<Tern> {
+	let mut session = phone(dir);
+	run(&mut session, size);
+	run(&mut session, "wait 500");
+	let ui = &session.app().ui;
+	assert_eq!(ui.has_class(ui.root(), "tn-phone"), shell, "{size}: the phone shell");
+	session
+}
+
+/// Fills the pane with a chat, or a terminal's output, that overflows it.
+fn overflow(session: &mut Session<Tern>, dir: &tempfile::TempDir, chat: bool) {
+	if chat {
+		run(session, r#"surface-play "goldens/fixtures/omp-scrollback.jsonl" until s:1#141"#);
+	} else {
+		run(session, &output(dir, &"scrollback\n".repeat(200)));
+		run(session, r#"expect "scrollback""#);
+	}
+	run(session, "wait 900");
+}
+
+/// Where a finger reaches the pane's scrollbar, near its outer edge: scrolled
+/// first, since it may take touches only while it shows.
+fn scrollbar(session: &mut Session<Tern>) -> (f32, f32) {
+	run(session, "scroll 3");
+	run(session, "wait 100");
+	let ui = &session.app().ui;
+	let bar = ui.query_all(".tv-bar.has").unwrap()[0];
+	let r = ui.rect_now(bar).raw();
+	let (x, y) = (r.right() - 4.0, r.center().y);
+	let hit = ui.hit_test(x, y).expect("the scrollbar");
+	assert_eq!(ui.closest(hit, ".tv-bar"), Some(bar), "the scrollbar takes the touch");
+	(x, y)
+}
+
+/// Presses the scrollbar (`tap`, `hold` or `drag`) and checks that typing is
+/// `on` or off as the finger lands, before it lifts and after.
+fn press_scrollbar(session: &mut Session<Tern>, layout: &str, press: &str, on: bool) {
+	let check = |session: &mut Session<Tern>, when: &str| {
+		assert_eq!(
+			(typing(session), engaged(session)),
+			(on, on),
+			"{layout}: a {press} on the scrollbar, {when}: (field focused, typing)"
+		);
+	};
+	let (x, mut y) = scrollbar(session);
+	run(session, &format!("touch down 1 {x} {y}"));
+	check(session, "landed");
+	match press {
+		"hold" => drop(run(session, "wait 700")),
+		"drag" => {
+			y -= 60.0;
+			run(session, &format!("touch move 1 {x} {y} steps 6"));
+		},
+		_ => {},
+	}
+	check(session, "before it lifts");
+	run(session, &format!("touch up 1 {x} {y}"));
+	run(session, "wait 300");
+	check(session, "lifted");
+}
+
+fn engaged(session: &mut Session<Tern>) -> bool {
+	run(session, "state").unwrap()["softkeys"]["typing"] == true
+}
+
+#[test]
+fn a_chats_scrollbar_never_raises_the_keyboard_and_its_composer_does() {
+	for (layout, size, shell) in LAYOUTS {
+		let dir = tempfile::tempdir().expect("shots");
+		let mut session = touch_layout(&dir, size, shell);
+		overflow(&mut session, &dir, true);
+		press_scrollbar(&mut session, layout, "drag", false);
+		press_scrollbar(&mut session, layout, "hold", false);
+		tap(&mut session, "[data-role='omp.editor']");
+		assert!(typing(&mut session) && engaged(&mut session), "{layout}: the composer types");
+		let (x, y) = scrollbar(&mut session);
+		run(&mut session, &format!("touch down 1 {x} {y}"));
+		assert!(typing(&mut session), "{layout}: the field stays while the finger is down");
+		// Held, the finger grabs the rail; the keyboard going down under its
+		// drag would resize the track and jump to another turn.
+		run(&mut session, "wait 400");
+		run(&mut session, &format!("touch move 1 {x} {} steps 6", y - 60.0));
+		assert!(
+			typing(&mut session) && engaged(&mut session),
+			"{layout}: the keyboard stays up until the drag lifts"
+		);
+		run(&mut session, &format!("touch up 1 {x} {}", y - 60.0));
+		run(&mut session, "wait 300");
+		assert!(
+			!typing(&mut session) && !engaged(&mut session),
+			"{layout}: the keyboard goes down as the finger lifts"
+		);
+		press_scrollbar(&mut session, layout, "tap", false);
+	}
+}
+
+#[test]
+fn a_terminals_scrollbar_neither_raises_the_keyboard_nor_puts_it_away() {
+	for (layout, size, shell) in LAYOUTS {
+		let dir = tempfile::tempdir().expect("shots");
+		let mut session = touch_layout(&dir, size, shell);
+		overflow(&mut session, &dir, false);
+		for press in ["tap", "hold", "drag"] {
+			press_scrollbar(&mut session, layout, press, false);
+		}
+		let (x, y) = scrollbar(&mut session);
+		tap_at(&mut session, x - 150.0, y);
+		assert!(typing(&mut session) && engaged(&mut session), "{layout}: the cells type");
+		for press in ["tap", "hold", "drag"] {
+			press_scrollbar(&mut session, layout, press, true);
+		}
+	}
+}
+
 #[test]
 fn native_surface_fields_and_program_owned_codes_receive_their_own_input() {
 	let dir = tempfile::tempdir().unwrap();
