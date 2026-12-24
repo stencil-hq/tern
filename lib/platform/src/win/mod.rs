@@ -4,7 +4,7 @@
 //! native title bar (dark when apps use the dark theme) and the app's icon
 //! at its DPI (see `icon`), a DXGI swapchain on a `DirectComposition`
 //! visual over its client area, and a frame clock that ticks on display
-//! refreshes (`DwmFlush`) while frames are requested. A window opened with
+//! refreshes (see `clock`) while frames are requested. A window opened with
 //! [`Chrome::Client`](crate::Chrome::Client) trades the title bar for a
 //! custom frame while it has no menu bar and is not in full screen (see
 //! `frame`): no caption, the side and bottom borders and a band along the
