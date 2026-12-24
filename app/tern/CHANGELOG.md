@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- curl output picked the wrong view or stayed plain when options were bundled (`curl -so -`) or values started with `-` (`curl -d -h`)
+
 ## 1.0.4
 
 ### Added
