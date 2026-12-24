@@ -1,0 +1,25 @@
+# The Files pane's views as one-click tabs on a row under its header, where the title bar has no place for them (rail):
+# at rest (files-header-tabs), with the pointer over the header and its tools shown (files-header-tabs-hover), with
+# Changes picked by one click (files-header-tabs-changes), and at a larger font (files-header-tabs-large).
+ready
+layout rail
+ready
+files fixture git
+ready
+files expand src src/view
+files wait
+move 900 500
+wait 300
+shot files-header-tabs
+hover .ft-head
+wait 300
+shot files-header-tabs-hover
+click ".ft-seg .fv-b:nth-child(2)"
+git wait
+wait 300
+shot files-header-tabs-changes
+click ".ft-seg .fv-b:nth-child(1)"
+ui-font-size 21
+move 900 500
+wait 300
+shot files-header-tabs-large

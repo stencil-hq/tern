@@ -3,9 +3,8 @@
 ready
 files fixture git
 ready
-click .ft-title
+click ".tb-fv .fv-b:nth-child(2)"
 wait 400
-click ".ft-views .ft-view:nth-child(2)"
 git wait
 click ".ki-row.ki-file[data-path='src/view/rows.rs'] .ki-name"
 git wait

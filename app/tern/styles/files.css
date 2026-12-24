@@ -53,6 +53,7 @@
 	}
 	/* the content follows the font size (view/zoom.rs); the pane's width (--ft-w, the stage's margin) and its grip stay window px */
 	.ft-head,
+	.ft-segs,
 	.ft-filter,
 	.ft-main,
 	.ft-foot {
@@ -75,6 +76,7 @@
 			background: none;
 			box-shadow: none;
 			.ft-head,
+			.ft-segs,
 			.ft-foot {
 				box-shadow: none;
 			}
@@ -147,7 +149,7 @@
 	   comes back from that fade */
 		transition: opacity 0.2s var(--ease);
 		&.enter {
-			> :is(.ft-head, .ft-filter, .ft-foot),
+			> :is(.ft-head, .ft-segs, .ft-filter, .ft-foot),
 			> .ft-main > * {
 				animation: ft-arrive 0.22s var(--out) both;
 			}
@@ -454,8 +456,35 @@
 		}
 	}
 
-	/* ---------- views: Files · Changes · Branches & tags (view/files/switch.rs), offered only in a git checkout (.on). They
-   drop out of the header's title as one body with it (.open on both): the title takes the body's face and squares its
+	/* ---------- the views as one-click tabs on a row under the header, sharing its width (their look: the end of this
+   sheet); header and row read as one, so the hairline goes under the row */
+	.ft-segs {
+		display: none;
+		flex: none;
+		padding: 0 6px 6px;
+		box-shadow: inset 0 -1px 0 var(--l1);
+		&.on {
+			display: block;
+		}
+		.ft-seg {
+			display: flex;
+			height: 26px;
+			.fv-b {
+				flex: 1;
+				.ico {
+					width: 14px;
+					height: 14px;
+				}
+			}
+		}
+	}
+	.ft .ft-head:has(+ .ft-segs.on) {
+		box-shadow: none;
+	}
+
+	/* ---------- views, with View tabs off: Files · Changes · Branches & tags (view/files/switch.rs), offered only in a git
+   checkout (.on). They drop out of the header's title as one body with it (.open on both): the title takes the body's
+   face and squares its
    foot, and the column hangs from it, left-aligned, its corner under the title square and a concave shoulder joining
    the two where either is wider (-stencil-bridge). The column unrolls downward as its rows arrive one after another; it
    folds back faster, the rows together. A git tab's body (.ft-tab, styled by git-inspector.css and the Refs tab's

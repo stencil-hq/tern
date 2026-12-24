@@ -143,7 +143,7 @@ fn the_side_tabs_switcher_stands_beside_hide_and_leaves_the_name_room() {
 }
 
 #[test]
-fn side_tabs_keep_the_files_view_when_the_switcher_moves_to_the_dropdown() {
+fn side_tabs_keep_the_files_view_when_the_switcher_moves_under_the_header() {
 	let mut session = window("files-side-views", 1280.0);
 	for line in [
 		"ready",
@@ -171,9 +171,17 @@ fn side_tabs_keep_the_files_view_when_the_switcher_moves_to_the_dropdown() {
 	}
 
 	run(&mut session, "files width 180");
-	run(&mut session, "click .ft-title");
-	run(&mut session, "wait 400");
-	run(&mut session, "click \".ft-views .ft-view:nth-child(2)\"");
+	run(&mut session, "wait 50");
+	assert_eq!(
+		session
+			.app()
+			.ui
+			.query_all(".ft-fv:not(.out)")
+			.unwrap()
+			.len(),
+		0
+	);
+	run(&mut session, "click \".ft-segs.on .fv-b:nth-child(2)\"");
 	assert_eq!(session.app().session.files.tab, FilesTab::Changes);
 
 	run(&mut session, "files width 320");

@@ -3,8 +3,8 @@
 # (files-band-changes), another on it hides the pane, the views fading from the title bar, the pane tools' Files
 # toggle left to open it (files-band-closed). With a second session its button's name leaves the views no room over the
 # 256px pane: the name folds away, the button keeping its glyph (files-band-icon). A narrower pane leaves no room
-# even so: the views leave the title bar, the name comes back and the header's title drops them down again
-# (files-band-fallback); a wider pane makes room beside the whole name (files-band-wide).
+# even so: the views leave the title bar for a row under the pane's header and the name comes back (files-band-fallback); a wider
+# pane makes room beside the whole name (files-band-wide).
 ready
 decorations lights
 account signed-in "ada"

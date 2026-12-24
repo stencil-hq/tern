@@ -11,10 +11,11 @@
 //! Tabs: **Files** (the tree), **Changes** (the working tree's staging
 //! lists and commit composer, [`crate::view::git::changes`]) and **Refs**
 //! (the ref digest, [`crate::view::git::refs`]). They show only while the
-//! pane follows a git checkout ([`crate::view::git::focused_root`]): as
-//! one-click tabs in the title bar over the pane or in its header where
-//! they have room ([`band`]), else dropping down from the title ([`switch`]);
-//! the chosen tab is kept ([`filetree::FilesTab`]). A git tab's body lies
+//! pane follows a git checkout ([`crate::view::git::focused_root`]), in one
+//! place ([`Views`]): one-click tabs in the title bar over the pane or in its
+//! header where they have room ([`band`]), else on a row under the header;
+//! with View tabs off, dropping down from the title ([`switch`]).
+//! The chosen tab is kept ([`filetree::FilesTab`]). A git tab's body lies
 //! over the tree, which stays laid out (hidden, not removed), so coming
 //! back finds its rows and scroll as they were; the tree's keys apply on
 //! the Files tab only.
@@ -22,13 +23,15 @@
 //! DOM:
 //!
 //! ```text
-//! nav.ft[aria-label=Files]   (.t-changes / .t-refs: that tab shows; .tabs: the segmented switcher
-//!                            shows the views, [`band`])
+//! nav.ft[aria-label=Files]   (.t-changes / .t-refs: that tab shows; .tabs: the views show as
+//!                            one-click tabs: [`Views::Band`], `Header` or `Row`)
 //!   header.ft-head
 //!     button.ft-title  glyph · root name · host chip · chevron (the views' door, [`switch`])
 //!     div.ft-tools     pin · plugins · more (new file, collapse all, …) · div.ft-fv (the views as
 //!                      segments, with Side tabs, [`band::Segments`]) · hide
 //!     div.ft-views[role=tablist]  Files · Changes · Branches & tags, dropped from the title
+//!   div.ft-segs               (.on: the views' tabs are here)
+//!     div.ft-seg[role=tablist]    the views as glyph tabs sharing the row's width
 //!   div.ft-filter   funnel · input · count (shown on ⌘F or /)
 //!   div.ft-main                 a retained fragment ([`sync_retention`])
 //!     div.ft-body[role=tree]   the scroller: div.rows virtual container (rows.rs)
@@ -166,12 +169,44 @@ struct HeadProps {
 	plugins:     Vec<crate::plugins::PaneButton>,
 	/// Active tab.
 	tab:         FilesTab,
-	/// Whether the pane follows a git checkout.
-	in_repo:     bool,
+	/// Where the views are switched.
+	views:       Views,
 	/// The header offers the segments with Side tabs.
 	header_tabs: bool,
-	/// One-click tabs replace the title's dropdown ([`band::holds`]).
-	view_tabs:   bool,
+}
+
+/// Where the pane's views are switched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Views {
+	/// Nowhere: the pane follows no git checkout.
+	#[default]
+	None,
+	/// One-click tabs in the title bar over the pane ([`band::holds`]).
+	Band,
+	/// One-click tabs in the pane's header, with Side tabs.
+	Header,
+	/// One-click tabs on a row under the header.
+	Row,
+	/// Dropped from the header's title (View tabs off, [`switch`]).
+	Menu,
+}
+
+impl Views {
+	fn of(app: &Tern) -> Self {
+		if !in_repo(app) {
+			Self::None
+		} else if band::holds(app) {
+			if band::in_header(app) {
+				Self::Header
+			} else {
+				Self::Band
+			}
+		} else if app.session.settings.file_tree.view_tabs {
+			Self::Row
+		} else {
+			Self::Menu
+		}
+	}
 }
 
 /// The state card shown over the body.
@@ -203,20 +238,34 @@ struct PaneProps {
 pub(super) enum TreeAction {
 	SwitchToggle,
 	ChooseTab(FilesTab),
+	/// A click on a view's tab under the header, by the pointer or a key.
+	PickTab {
+		tab:     FilesTab,
+		pointer: bool,
+	},
 	TogglePin,
 	MoreMenu(NodeId),
 	ToggleOpen,
-	Plugin { plugin: String, id: String },
+	Plugin {
+		plugin: String,
+		id:     String,
+	},
 	NewFile,
 	OpenFolder,
-	GripDown { current: NodeId, x: f32 },
+	GripDown {
+		current: NodeId,
+		x:       f32,
+	},
 	GripMove(f32),
 	GripUp(NodeId),
 	ResetWidth,
 	FlushStore,
 	SlideEnd,
 	SyncCard,
-	RevealDone { row: usize, focus: bool },
+	RevealDone {
+		row:   usize,
+		focus: bool,
+	},
 	Prefetch(NodeIx),
 	EndTypeAhead(f64),
 	Spring(NodeIx),
@@ -280,14 +329,14 @@ impl RetainedComponent for FilesPane {
 		ui!(patch doc, root =>
 			<nav class="ft"
 				class:offline={head.offline}
-				class:tabs={head.view_tabs}
+				class:tabs={matches!(head.views, Views::Band | Views::Header | Views::Row)}
 				class:t-changes={head.tab == FilesTab::Changes}
 				class:t-refs={head.tab == FilesTab::Refs}
 				aria-label={stencil_i18n::tr!("files_carly.files_mod.files")}>
 				<header class="ft-head" class:pinned={head.pinned}
-					class:segmented={head.header_tabs && head.view_tabs}
+					class:segmented={head.views == Views::Header}
 					style:--ft-pb={head.plugins.len()}>
-					<button class="ft-title" type="button" disabled={(!head.in_repo).then_some(true)}
+					<button class="ft-title" type="button" disabled={(head.views != Views::Menu).then_some(true)}
 						title={head.has_root.then_some(head.name.as_str())}
 						on:click={TreeAction::SwitchToggle}>
 						<span class="ft-gl" aria-hidden="true"><i:folder/></span>
@@ -330,7 +379,7 @@ impl RetainedComponent for FilesPane {
 							<i:more/>
 						</button>
 						if head.header_tabs {
-							<band::Segments props={(band::Placement::Header, head.view_tabs.then_some(head.tab))}/>
+							<band::Segments props={(band::Placement::Header, (head.views == Views::Header).then_some(head.tab))}/>
 						}
 						<button class="icon-btn ft-hb ft-hide"
 							title={toggle_title(true)}
@@ -356,6 +405,21 @@ impl RetainedComponent for FilesPane {
 						</button>
 					</div>
 				</header>
+				<div class="ft-segs" class:on={head.views == Views::Row}>
+					<div class="fv-switch ft-seg" role="tablist"
+						aria-label={stencil_i18n::tr!("files_carly.files_mod.files_pane")}>
+						for (tab, icon) in band::VIEWS, key = tab as usize {
+							<button class="fv-b" class:on={head.tab == tab} type="button"
+								role="tab" aria-selected={if head.tab == tab { "true" } else { "false" }}
+								title={band::view_name(tab)} aria-label={band::view_name(tab)}
+								on:click={move |doc, ev| {
+									doc.emit(ev.current, TreeAction::PickTab { tab, pointer: ev.clicks > 0 });
+								}}>
+								<Icon props={icon}/>
+							</button>
+						}
+					</div>
+				</div>
 				<div class="ft-filter" hidden={!props.filter_on}>
 					<i:funnel/>
 					<input ref={&mut input} type="text"
@@ -557,6 +621,11 @@ impl TreeView {
 	}
 }
 
+/// The one-click view tabs under the header.
+fn seg_node(app: &Tern) -> Option<NodeId> {
+	part(&app.ui, app.tree.root, &["ft-segs", "ft-seg"])
+}
+
 /// The switcher's `(title, tabs, tab_buttons)` nodes for [`switch`].
 pub(super) fn switch_nodes(app: &Tern) -> Option<(NodeId, NodeId, [NodeId; 3])> {
 	let head = part(&app.ui, app.tree.root, &["ft-head"])?;
@@ -648,27 +717,27 @@ pub fn show_tab(app: &mut Tern, tab: FilesTab) {
 	app.render();
 }
 
-/// Brings the views' column and the bodies to the tab shown.
+/// Brings the views' switchers and the bodies to the tab shown.
 fn sync_tabs(app: &mut Tern) {
-	let repo = in_repo(app);
-	let menu = repo && !band::holds(app);
-	let shown = (tab(app), repo, menu);
-	let Some((_, tabs, _)) = switch_nodes(app) else {
+	let views = Views::of(app);
+	let shown = (tab(app), views);
+	let (Some((_, tabs, _)), Some(seg)) = (switch_nodes(app), seg_node(app)) else {
 		return;
 	};
 	let had_focus = has_focus(app);
 	if !app.ui.memo::<FilesTab, _>(tabs, shown, |doc, tabs| {
 		stencil_kit::focus::rove(doc, tabs);
+		stencil_kit::focus::rove(doc, seg);
 	}) {
 		return;
 	}
-	switch::offer(app, menu);
+	switch::offer(app, views == Views::Menu);
 	// Focus stays in the pane, on the tab now shown (on the views while
 	// their arrows move through them).
 	let on_views = app.ui.focused().is_some_and(|f| {
 		app.ui
 			.ancestors(f)
-			.any(|a| a == tabs || (!menu && app.ui.has_class(a, "ft-fv")))
+			.any(|a| a == tabs || a == seg || (views == Views::Header && app.ui.has_class(a, "ft-fv")))
 	});
 	if had_focus && !on_views {
 		focus_tab(app);
@@ -693,6 +762,13 @@ fn on_tree_action(app: &mut Tern, action: &TreeAction) -> bool {
 	match action {
 		TreeAction::SwitchToggle => switch::toggle(app),
 		TreeAction::ChooseTab(tab) => switch::choose(app, *tab),
+		TreeAction::PickTab { tab, pointer } => {
+			show_tab(app, *tab);
+			// A pointer goes on in the view it chose; the arrows stay on the tabs.
+			if *pointer {
+				focus_tab(app);
+			}
+		},
 		TreeAction::TogglePin => toggle_pin(app),
 		TreeAction::MoreMenu(node) => menu::more(app, *node),
 		TreeAction::ToggleOpen => toggle(app),
@@ -725,10 +801,11 @@ fn on_tree_action(app: &mut Tern, action: &TreeAction) -> bool {
 fn mount(app: &mut Tern) {
 	let stage = app.stage.root();
 	let stride = rows::stride(app);
-	let props = pane_props(app, in_repo(app));
+	let props = pane_props(app);
 	let root = app.ui.mount_component::<FilesPane>(stage, props);
 	app.tree.root = root;
 	let tabs = part(&app.ui, root, &["ft-head", "ft-views"]).expect("mounted Files pane tabs");
+	let seg = seg_node(app).expect("mounted Files pane view tabs");
 	let items = items(app).expect("mounted Files pane items");
 	app.ui
 		.set_uniform_items(items, stencil_ui::ItemSelection::Widget, 0, stride);
@@ -747,6 +824,7 @@ fn mount(app: &mut Tern) {
 		true
 	});
 	stencil_kit::focus::roving(&mut app.ui, tabs, stencil_kit::focus::Axis::Column);
+	stencil_kit::focus::roving(&mut app.ui, seg, stencil_kit::focus::Axis::Row);
 	switch::attach(app);
 	input::attach(app);
 	drag::attach(app);
@@ -1004,15 +1082,15 @@ pub fn sync(app: &mut Tern) {
 /// Patches [`FilesPane`] with the current props.
 fn sync_props(app: &mut Tern) {
 	let root = app.tree.root;
-	let props = pane_props(app, in_repo(app));
+	let props = pane_props(app);
 	app.ui.patch_component::<FilesPane>(root, props);
 }
 
 /// Builds the full [`PaneProps`] snapshot for [`FilesPane`].
-fn pane_props(app: &mut Tern, in_repo: bool) -> PaneProps {
+fn pane_props(app: &mut Tern) -> PaneProps {
 	let (filter_on, filter_count, filter_clear) = filter_props(app);
 	PaneProps {
-		head: head_props(app, in_repo),
+		head: head_props(app),
 		filter_on,
 		filter_count,
 		filter_clear,
@@ -1381,10 +1459,10 @@ fn grip_up(app: &mut Tern, current: NodeId) {
 }
 
 /// The header (root name, host chip, pin) and footer props.
-fn head_props(app: &Tern, in_repo: bool) -> HeadProps {
+fn head_props(app: &Tern) -> HeadProps {
 	let files = &app.session.files;
+	let views = Views::of(app);
 	let header_tabs = band::in_header(app);
-	let view_tabs = band::holds(app);
 	let plugins = app.plugins.files_buttons().to_vec();
 	let tab = tab(app);
 	let Some(root) = files.root() else {
@@ -1398,9 +1476,8 @@ fn head_props(app: &Tern, in_repo: bool) -> HeadProps {
 			pending: pending.is_some(),
 			plugins,
 			tab,
-			in_repo,
+			views,
 			header_tabs,
-			view_tabs,
 			..HeadProps::default()
 		};
 	};
@@ -1431,9 +1508,8 @@ fn head_props(app: &Tern, in_repo: bool) -> HeadProps {
 			.is_some_and(|p| p.body.is_program() && !p.dir.reported),
 		plugins,
 		tab,
-		in_repo,
+		views,
 		header_tabs,
-		view_tabs,
 	}
 }
 

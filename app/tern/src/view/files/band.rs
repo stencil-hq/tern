@@ -14,11 +14,11 @@
 //! name folds away and the button keeps its glyph (its name still its
 //! tooltip and accessible name). Where it has no room even so (a narrow
 //! pane, a large avatar: [`fit`] measures each frame), it leaves the band,
-//! the name comes back and the header's title drops the views down instead
-//! ([`super::switch`]). With Side tabs, the same control sits in the
-//! Files pane's header beside Hide (`.ft-fv`), where that leaves the folder
-//! name [`HEAD_NAME`] with every header tool shown. With either placement,
-//! the Changes sheet omits its duplicate ±.
+//! the name comes back and a row under the pane's header shows the views
+//! instead ([`super::Views::Row`]). With Side tabs, the same control sits in
+//! the Files pane's header beside Hide (`.ft-fv`), where that leaves the
+//! folder name [`HEAD_NAME`] with every header tool shown, else on that row
+//! too. In every placement the Changes sheet omits its duplicate ±.
 
 use stencil_ui::{Document, NodeId, RetainedComponent, Tag, css::Length, ui};
 use tern_icons::Icon;
@@ -78,7 +78,7 @@ enum Fit {
 	Full,
 	/// Only with the session button's name folded away.
 	Icon,
-	/// Not at all: the header's title drops the views down.
+	/// Not at all: a row under the pane's header shows the views.
 	Out,
 }
 
@@ -138,13 +138,13 @@ impl RetainedComponent for Segments {
 struct Pick(FilesTab);
 
 /// The views, in their segments' order.
-const VIEWS: [(FilesTab, Icon); 3] = [
+pub(super) const VIEWS: [(FilesTab, Icon); 3] = [
 	(FilesTab::Files, Icon::Files),
 	(FilesTab::Changes, Icon::Diff),
 	(FilesTab::Refs, Icon::Branch),
 ];
 
-fn view_name(tab: FilesTab) -> std::borrow::Cow<'static, str> {
+pub(super) fn view_name(tab: FilesTab) -> std::borrow::Cow<'static, str> {
 	match tab {
 		FilesTab::Files => stencil_i18n::tr!("files_carly.files_mod.files"),
 		FilesTab::Changes => stencil_i18n::tr!("files_carly.files_mod.changes"),

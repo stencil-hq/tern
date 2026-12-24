@@ -1,7 +1,7 @@
 # Files in a git checkout with View tabs on (the default): Files, Changes and Branches & Tags as one-click glyph
 # tabs in the title bar over the pane (files-view-tabs), then the Changes tab picked
 # with one click, the Changes sheet's ± gone (files-view-tabs-changes), and Focus File Tree from the palette back on the tree
-# (files-view-tabs-tree). Dark: files-view-tabs-dark.
+# (files-view-tabs-tree). Dark: files-view-tabs-dark. Where the title bar has no place for them: files-header-tabs.
 ready
 git open fixture
 git wait

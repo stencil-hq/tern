@@ -1,16 +1,15 @@
-# The Files pane's views dropped from its title: a click on the folder's name in a git checkout and
-# Files, Changes and Branches & tags hang from it as one body, Files marked; then Changes chosen. The traffic lights,
-# a second session's button and a narrow pane leave the title bar over the pane no room for the views, even with the
-# session's name folded (files-band).
+# The Files pane's views dropped from its title, with View tabs turned off in the header's ⋯ menu: a click on the
+# folder's name in a git checkout and Files, Changes and Branches & tags hang from it as one body, Files marked; then
+# Changes chosen.
 ready
-decorations lights
-session new "api"
-session switch "Default"
 files fixture git
-files width 200
 ready
 files expand src src/view
 files wait
+click ".ft-tools button[aria-label=More]"
+wait 300
+click ".pop .mi:nth-last-of-type(2)"
+wait 300
 click .ft-title
 wait 400
 shot files-views

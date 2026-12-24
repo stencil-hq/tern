@@ -1,14 +1,14 @@
-//! The Files pane's view switcher: the header's title.
+//! The Files pane's view switcher with View tabs off: the header's title.
 //!
 //! In a git checkout the title (folder glyph, root name, host chip and a
-//! chevron) is the door to the pane's views (Files, Changes, Branches &
+//! chevron) is then the door to the pane's views (Files, Changes, Branches &
 //! tags): a click on it, or ↓ while it has focus, drops them down out of it
 //! as one body with it (`.ft-views.open`, files.css), the view shown
 //! marked. A choice shows that view and folds the column, as do Esc,
 //! another click on the title and input elsewhere. ↑ ↓ Home End move
 //! through the views (kit roving focus). Outside a checkout, or while the
-//! segmented switcher shows the views ([`super::band`]), the title is a
-//! label (`disabled`).
+//! views show as one-click tabs ([`super::Views`]), the title is a label
+//! (`disabled`).
 
 use stencil_ui::{
 	Document, Event, EventKind, Key, NodeId,
@@ -32,8 +32,8 @@ pub fn attach(app: &mut Tern) {
 	}
 }
 
-/// Offers the views from the title while the pane follows a git checkout
-/// (`on`), else folds them and leaves the title a label.
+/// Offers the views from the title (`on`), else folds them and leaves the
+/// title a label.
 pub fn offer(app: &mut Tern, on: bool) {
 	if !on {
 		fold(app);
