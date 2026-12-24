@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Live git log command views left out lines still arriving for the newest commit until the command ended
+- Blame command views split author names containing numbers, putting the rest of the name into the age column
+
 ## 1.0.4
 
 ### Added
