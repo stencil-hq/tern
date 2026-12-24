@@ -407,6 +407,9 @@ pub enum World {
 	/// Profile blocks ([`super::profiler::Script`]).
 	#[op(flatten)]
 	Profile(super::profiler::Script),
+	/// Disassembler blocks ([`super::disasm::world::Script`]).
+	#[op(flatten)]
+	Disasm(super::disasm::world::Script),
 	/// Workplanes ([`super::workplane::Script`]).
 	#[op(flatten)]
 	Workplane(super::workplane::Script),
@@ -1071,6 +1074,7 @@ impl scenario::World for World {
 				app.render();
 				return script.run(app);
 			},
+			Self::Disasm(script) => return Ok(script.run(app)),
 			Self::Workplane(script) => return script.run(app),
 			Self::Account(script) => return script.run(app),
 			#[cfg(target_os = "macos")]

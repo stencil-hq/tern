@@ -82,6 +82,7 @@ def _arm_sigint():
 _arm_sigint()
 import ida_auto  # noqa: E402
 import ida_bytes  # noqa: E402
+import ida_dirtree  # noqa: E402
 import ida_domain  # noqa: E402
 import ida_entry  # noqa: E402
 import ida_funcs  # noqa: E402
@@ -283,6 +284,13 @@ def _invalidate_caches():
     global _LINEAR_INDEX, _PATCHED_EAS
     _LINEAR_INDEX = None
     _PATCHED_EAS = None
+    _invalidate_function_lists()
+
+
+def _invalidate_function_lists():
+    global _FUNC_FOLDERS
+    _FUNC_FOLDERS = None
+    _FUNC_ORDERS.clear()
 
 
 def _invalidate_linear_cache():
@@ -2140,6 +2148,7 @@ def _binary_meta():
             "type_libs": hasattr(ida_typeinf, "add_til"),
             "signatures": hasattr(ida_funcs, "get_idasgn_qty"),
             "export_files": True,
+            "function_folders": _func_dirtree() is not None,
         },
         "counts": {
             "functions": n_funcs,
@@ -2160,6 +2169,7 @@ def _binary_meta():
 
 _DIRTY = False
 _IDB_HOOKS = None
+_FOLDER_HOOKS = None
 _HEXRAYS_HOOKS = None
 
 
@@ -2207,6 +2217,17 @@ _DirtyIdbHooks = _dirty_hooks(
     invalidate_linear=True,
 )
 
+class _FolderHooks(ida_idp.IDB_Hooks):
+    """Tracks folder edits, including those a script makes."""
+
+    def _on_event(self, *args):
+        _mark_dirty()
+        _invalidate_function_lists()
+        return 0
+
+    dirtree_mkdir = dirtree_rmdir = dirtree_link = dirtree_move = dirtree_rminode = dirtree_bulk_move = _on_event
+
+
 _DirtyHexraysHooks = _dirty_hooks(
     ida_hexrays.Hexrays_Hooks,
     ("lvar_name_changed", "lvar_type_changed", "lvar_cmt_changed", "lvar_mapping_changed", "cmt_changed"),
@@ -2226,7 +2247,7 @@ def _open_db(path, opts):
 
 
 def _rpc_open(params):
-    global DB, _DIRTY, _IDB_HOOKS, _HEXRAYS_HOOKS, _HAS_HEXRAYS
+    global DB, _DIRTY, _IDB_HOOKS, _FOLDER_HOOKS, _HEXRAYS_HOOKS, _HAS_HEXRAYS
     if DB is not None:
         raise RuntimeError("a database is already open in this worker")
     path = params["path"]
@@ -2241,6 +2262,8 @@ def _rpc_open(params):
     _invalidate_caches()
     _IDB_HOOKS = _DirtyIdbHooks()
     _IDB_HOOKS.hook()
+    _FOLDER_HOOKS = _FolderHooks()
+    _FOLDER_HOOKS.hook()
     _HAS_HEXRAYS = False
     try:
         if ida_hexrays.init_hexrays_plugin():
@@ -3397,39 +3420,126 @@ def _rpc_decompile_ex(params):
 # ---------------------------------------------------------------------------
 
 
+# Largest page a list RPC returns.
+_MAX_PAGE = 20000
+# Function lists kept in order, so that paging through one doesn't rebuild it.
+_MAX_FUNC_ORDERS = 8
+_FUNC_ORDERS = {}
+_FUNC_FOLDERS = None
+
+
+def _func_dirtree():
+    return ida_dirtree.get_std_dirtree(ida_dirtree.DIRTREE_FUNCS)
+
+
+class _FolderVisitor(ida_dirtree.dirtree_visitor_t):
+    def __init__(self, tree):
+        super().__init__()
+        self.tree = tree
+        self.paths = {}
+        self.entries = []
+
+    def visit(self, cursor, entry):
+        if entry.isdir:
+            self.paths[entry.idx] = self.tree.get_abspath(cursor)
+        elif cursor.parent != ida_dirtree.direntry_t.ROOTIDX:
+            self.entries.append((cursor.parent, int(entry.idx)))
+        return 0
+
+
+def _function_folders():
+    """(entries by folder path, folder path by function EA) for every folder but the root.
+
+    A database can list a function at the root as well as in a folder; the folder counts.
+    """
+    global _FUNC_FOLDERS
+    if _FUNC_FOLDERS is None:
+        members, folder_of = {}, {}
+        tree = _func_dirtree()
+        if tree is not None:
+            visitor = _FolderVisitor(tree)
+            tree.traverse(visitor)
+            members = {path: set() for path in visitor.paths.values() if path != "/"}
+            for parent, ea in visitor.entries:
+                path = visitor.paths[parent]
+                members[path].add(ea)
+                folder_of[ea] = path
+        _FUNC_FOLDERS = (members, folder_of)
+    return _FUNC_FOLDERS
+
+
+def _is_named(ea):
+    return not ida_bytes.has_dummy_name(ida_bytes.get_flags(ea))
+
+
+def _function_order(sort, pattern, named_only, folder):
+    """Start EAs of the matching functions in `sort` order; `folder` "/" is what no folder holds."""
+    key = (sort, pattern, named_only, folder)
+    order = _FUNC_ORDERS.get(key)
+    if order is not None:
+        return order
+    if folder is None:
+        order = [int(f.start_ea) for f in _funcs()]
+    elif folder == "/":
+        folder_of = _function_folders()[1]
+        order = [ea for ea in (int(f.start_ea) for f in _funcs()) if ea not in folder_of]
+    else:
+        order = sorted(ea for ea in _function_folders()[0].get(folder, ()) if _is_func_start(ea))
+    if named_only:
+        order = [ea for ea in order if _is_named(ea)]
+    rx = _regex(pattern)
+    if rx is not None:
+        order = [ea for ea in order if _function_matches(rx, ea)]
+    if sort == "name":
+        order.sort(key=lambda ea: _shown_name(ea).lower())
+    elif sort == "size_desc":
+        order.sort(key=lambda ea: -int(_get_func(ea).size()))
+    elif sort == "xrefs_desc":
+        order.sort(key=lambda ea: -_count_xrefs_to(ea))
+    if len(_FUNC_ORDERS) >= _MAX_FUNC_ORDERS:
+        del _FUNC_ORDERS[next(iter(_FUNC_ORDERS))]
+    _FUNC_ORDERS[key] = order
+    return order
+
+
+def _is_func_start(ea):
+    f = _get_func(ea)
+    return f is not None and int(f.start_ea) == ea
+
+
+def _function_name(ea):
+    return ida_funcs.get_func_name(ea) or f"sub_{ea:x}"
+
+
+def _shown_name(ea):
+    name = _function_name(ea)
+    return (_demangle(name) if _is_named(ea) else None) or name
+
+
+def _function_matches(rx, ea):
+    name = _function_name(ea)
+    if rx.search(name) or rx.search(f"0x{ea:x}"):
+        return True
+    dem = _demangle(name) if _is_named(ea) else None
+    return bool(dem and rx.search(dem))
+
+
 def _rpc_list_functions(params):
     _db()
     offset = max(0, int(params.get("offset") or 0))
-    limit = max(1, min(5000, int(params.get("limit") or 200)))
-    rx = _regex(params.get("filter"))
-    sort = (params.get("sort") or "address").lower()
-    need_xrefs_all = sort == "xrefs_desc"
-
-    entries = []
-    for f in _funcs():
-        start_ea = int(f.start_ea)
-        end_ea = int(f.end_ea)
-        name = ida_funcs.get_func_name(start_ea) or f"sub_{start_ea:x}"
-        dem = _demangle(name)
-        if rx is not None and not (rx.search(name) or (dem and rx.search(dem)) or rx.search(f"0x{start_ea:x}")):
-            continue
-        size = max(0, int(f.size()))
-        xrefs = _count_xrefs_to(start_ea) if need_xrefs_all else 0
-        entries.append((start_ea, end_ea, name, dem, size, _func_flags(f), xrefs))
-
-    if sort == "name":
-        entries.sort(key=lambda e: (e[3] or e[2]).lower())
-    elif sort == "size_desc":
-        entries.sort(key=lambda e: (-e[4], e[0]))
-    elif sort == "xrefs_desc":
-        entries.sort(key=lambda e: (-e[6], e[0]))
-    else:
-        entries.sort(key=lambda e: e[0])
-
-    total = len(entries)
-    page = entries[offset : offset + limit]
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit") or 200)))
+    order = _function_order(
+        (params.get("sort") or "address").lower(),
+        params.get("filter") or None,
+        bool(params.get("named_only")),
+        params.get("folder"),
+    )
+    folder_of = _function_folders()[1]
     items = []
-    for start_ea, end_ea, name, dem, size, fflags, xrefs in page:
+    for start_ea in order[offset : offset + limit]:
+        f = _get_func(start_ea)
+        name = _function_name(start_ea)
+        fflags = _func_flags(f)
         flags_list = []
         if fflags & ida_funcs.FUNC_LIB:
             flags_list.append("lib")
@@ -3442,16 +3552,245 @@ def _rpc_list_functions(params):
         items.append(
             {
                 "ea": start_ea,
-                "end_ea": end_ea,
+                "end_ea": int(f.end_ea),
                 "name": name,
-                "demangled": dem,
-                "size": size,
+                "demangled": _demangle(name),
+                "size": max(0, int(f.size())),
                 "seg": _seg_name_at(start_ea),
                 "flags": flags_list,
-                "xrefs": xrefs if need_xrefs_all else _count_xrefs_to(start_ea),
+                "xrefs": _count_xrefs_to(start_ea),
+                "folder": folder_of.get(start_ea),
             }
         )
-    return {"total": total, "offset": offset, "items": items}
+    return {"total": len(order), "offset": offset, "items": items}
+
+
+def _rpc_list_function_folders(params):
+    _db()
+    named_only = bool(params.get("named_only"))
+    members = _function_folders()[0]
+    return [
+        {
+            "path": path,
+            "functions": sum(1 for ea in members[path] if _is_func_start(ea) and (not named_only or _is_named(ea))),
+        }
+        for path in sorted(members, key=lambda path: [(part.lower(), part) for part in path.split("/")])
+    ]
+
+
+def _require_func_dirtree():
+    _db()
+    tree = _func_dirtree()
+    if tree is None:
+        raise RuntimeError("this database has no function folders")
+    return tree
+
+
+def _folder_path(raw):
+    return "/" + "/".join(part for part in str(raw or "").split("/") if part)
+
+
+def _folder_parent(path):
+    return path.rsplit("/", 1)[0] or "/"
+
+
+def _check_folder(tree, code, what):
+    if code != ida_dirtree.DTE_OK:
+        raise ValueError(f"{what}: {tree.errstr(code)}")
+
+
+def _entry_path(tree, ea):
+    return tree.get_abspath(tree.find_entry(ida_dirtree.direntry_t(ea, False)))
+
+
+class _FolderEdits:
+    """Folder writes that are undone, last first, when the block raises."""
+
+    def __init__(self, tree):
+        self.tree = tree
+        self.undo = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _type, error, _traceback):
+        if error is None:
+            return
+        failed = []
+        for path, rank, inverse in reversed(self.undo):
+            try:
+                self._restore(path, rank, inverse)
+            except Exception as e:
+                failed.append(str(e))
+        _invalidate_function_lists()
+        if failed:
+            message = _error(error)["message"]
+            raise RuntimeError(f"{message}; the folders were not fully restored: {'; '.join(failed)}") from error
+
+    def _rank(self, path):
+        """Position of `path` in its folder, None if there is no such entry."""
+        cursor = self.tree.make_cursor(path)
+        return cursor.rank if self.tree.resolve_cursor(cursor).valid() else None
+
+    def _write(self, path, what, write, inverse):
+        """Run `write`, which adds or removes the entry `path`."""
+        # Logged first: an interrupt can land right after the write.
+        self.undo.append((path, self._rank(path), inverse))
+        _check_folder(self.tree, write(), what)
+
+    def _restore(self, path, rank, inverse):
+        now = self._rank(path)
+        if (now is None) == (rank is None):
+            return
+        _check_folder(self.tree, inverse(), f"cannot restore {path[1:]}")
+        if rank is not None:
+            delta = rank - self._rank(path)
+            if delta:
+                _check_folder(self.tree, self.tree.change_rank(path, delta), f"cannot reorder {path[1:]}")
+
+    def mkdir(self, path, what):
+        self._write(path, what, lambda: self.tree.mkdir(path), lambda: self.tree.rmdir(path))
+
+    def rmdir(self, path, what):
+        self._write(path, what, lambda: self.tree.rmdir(path), lambda: self.tree.mkdir(path))
+
+    def link(self, path, what):
+        self._write(path, what, lambda: self.tree.link(path), lambda: self.tree.unlink(path))
+
+    def unlink(self, path, what):
+        self._write(path, what, lambda: self.tree.unlink(path), lambda: self.tree.link(path))
+
+    def move(self, src, dst, what):
+        """Move the entry `src` to `dst`, which keeps its name."""
+        self._write(
+            src,
+            what,
+            lambda: self.tree.rename(src, _folder_parent(dst)),
+            lambda: self.tree.rename(dst, _folder_parent(src)),
+        )
+
+    def move_functions(self, moves):
+        for src, dst, what in moves:
+            if self._rank(dst) is None:
+                self.move(src, dst, what)
+                continue
+            # The target lists the function already: drop the other entry.
+            self.unlink(src, what)
+            if self._rank(dst) is None:
+                self.link(dst, what)
+
+
+def _plan_moves(tree, eas, folder, source=None):
+    """(path, new path, error text) per function to move to `folder`; raises if one cannot move.
+
+    `source` is the folder to take the functions from, for those that several folders list.
+    """
+    moves = []
+    for ea in dict.fromkeys(eas):
+        src = _entry_path(tree, ea)
+        if not src:
+            raise LookupError(f"no function at 0x{ea:x}")
+        name = src.rsplit("/", 1)[1]
+        if source is not None:
+            src = f"{source}/{name}"
+        if _folder_parent(src) == folder:
+            continue
+        what = f"cannot move {_function_name(ea)}"
+        dst = _folder_path(f"{folder}/{name}")
+        # A folder can have the function's name, and a path then means the folder.
+        entry = tree.resolve_path(src)
+        if not entry.valid():
+            _check_folder(tree, ida_dirtree.DTE_NOT_FOUND, what)
+        target = tree.resolve_path(dst)
+        if entry.isdir or (target.valid() and (target.isdir or int(target.idx) != ea)):
+            _check_folder(tree, ida_dirtree.DTE_ALREADY_EXISTS, what)
+        moves.append((src, dst, what))
+    return moves
+
+
+def _folder_result(summary):
+    return {"ea": None, "summary": summary, "invalidated": ["folders"]}
+
+
+def _rpc_create_function_folder(params):
+    tree = _require_func_dirtree()
+    path = _folder_path(params.get("path"))
+    if path == "/":
+        raise ValueError("a folder needs a name")
+    if tree.isdir(path):
+        raise ValueError(f"{path[1:]} already exists")
+    what = f"cannot create {path[1:]}"
+    missing = []
+    folder = path
+    while not tree.isdir(folder):
+        if tree.resolve_path(folder).valid():
+            _check_folder(tree, ida_dirtree.DTE_ALREADY_EXISTS, what)
+        missing.append(folder)
+        folder = _folder_parent(folder)
+    moves = _plan_moves(tree, [int(ea) for ea in params.get("functions") or ()], path)
+    with _FolderEdits(tree) as edits:
+        for folder in reversed(missing):
+            edits.mkdir(folder, what)
+        edits.move_functions(moves)
+    return _folder_result(f"Created folder {path[1:]}")
+
+
+def _rpc_rename_function_folder(params):
+    tree = _require_func_dirtree()
+    path, new_path = _folder_path(params.get("path")), _folder_path(params.get("new_path"))
+    if path == "/" or not tree.isdir(path):
+        raise LookupError(f"no folder {path[1:]}")
+    if new_path == path:
+        return _folder_result("")
+    # IDA never returns from moving a folder into itself.
+    if new_path == "/" or new_path.startswith(path + "/"):
+        raise ValueError(f"cannot move {path[1:]} to {new_path}")
+    if tree.isdir(new_path):
+        raise ValueError(f"{new_path[1:]} already exists")
+    _check_folder(tree, tree.rename(path, new_path), f"cannot rename {path[1:]}")
+    return _folder_result(f"Renamed folder to {new_path[1:]}")
+
+
+def _rpc_delete_function_folder(params):
+    """Remove a folder, leaving what it held in its parent."""
+    tree = _require_func_dirtree()
+    path = _folder_path(params.get("path"))
+    if path == "/" or not tree.isdir(path):
+        raise LookupError(f"no folder {path[1:]}")
+    parent = _folder_parent(path)
+    members = _function_folders()[0]
+    children = []
+    for child in members:
+        if _folder_parent(child) != path:
+            continue
+        target = _folder_path(f"{parent}/{child.rsplit('/', 1)[1]}")
+        if tree.isdir(target):
+            raise ValueError(f"{target[1:]} already exists")
+        what = f"cannot move {child[1:]}"
+        if tree.resolve_path(target).valid():
+            _check_folder(tree, ida_dirtree.DTE_ALREADY_EXISTS, what)
+        children.append((child, target, what))
+    moves = _plan_moves(tree, sorted(members[path]), parent, path)
+    with _FolderEdits(tree) as edits:
+        edits.move_functions(moves)
+        for child, target, what in children:
+            edits.move(child, target, what)
+        edits.rmdir(path, f"cannot delete {path[1:]}")
+    return _folder_result(f"Deleted folder {path[1:]}")
+
+
+def _rpc_move_functions(params):
+    tree = _require_func_dirtree()
+    folder = _folder_path(params.get("folder"))
+    if not tree.isdir(folder):
+        raise LookupError(f"no folder {folder[1:]}")
+    eas = [int(ea) for ea in params.get("functions") or ()]
+    moves = _plan_moves(tree, eas, folder)
+    with _FolderEdits(tree) as edits:
+        edits.move_functions(moves)
+    what = _function_name(eas[0]) if len(eas) == 1 else f"{len(eas)} functions"
+    where = f"to {folder[1:]}" if folder != "/" else "out of its folder"
+    return _folder_result(f"Moved {what} {where}")
 
 
 def _string_encoding(strtype, text):
@@ -3472,7 +3811,7 @@ def _string_encoding(strtype, text):
 def _rpc_list_strings(params):
     db = _db()
     offset = max(0, int(params.get("offset") or 0))
-    limit = max(1, min(5000, int(params.get("limit") or 200)))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit") or 200)))
     rx = _regex(params.get("filter"))
     sort = (params.get("sort") or "address").lower()
     need_xrefs_all = sort == "xrefs_desc"
@@ -3517,7 +3856,7 @@ def _rpc_list_strings(params):
 def _rpc_list_imports(params):
     db = _db()
     offset = max(0, int(params.get("offset") or 0))
-    limit = max(1, min(5000, int(params.get("limit") or 200)))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit") or 200)))
     rx = _regex(params.get("filter"))
     sort = (params.get("sort") or "address").lower()
     need_xrefs_all = sort == "xrefs_desc"
@@ -3558,7 +3897,7 @@ def _rpc_list_imports(params):
 def _rpc_list_exports(params):
     db = _db()
     offset = max(0, int(params.get("offset") or 0))
-    limit = max(1, min(5000, int(params.get("limit") or 200)))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit") or 200)))
     rx = _regex(params.get("filter"))
     sort = (params.get("sort") or "address").lower()
 
@@ -3637,7 +3976,7 @@ def _tif_summary_details(tif):
 def _rpc_list_types(params):
     _db()
     offset = max(0, int(params.get("offset") or 0))
-    limit = max(1, min(5000, int(params.get("limit") or 200)))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit") or 200)))
     rx = _regex(params.get("filter"))
 
     til = ida_typeinf.get_idati()
@@ -5305,7 +5644,7 @@ def _classify_name_kind(ea, import_eas, export_eas):
 def _rpc_list_names(params):
     db = _db()
     offset = max(0, int(params.get("offset") or 0))
-    limit = max(1, min(5000, int(params.get("limit") or 200)))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit") or 200)))
     rx = _regex(params.get("filter"))
     sort = (params.get("sort") or "address").lower()
     need_xrefs_all = sort == "xrefs_desc"
@@ -5364,7 +5703,7 @@ def _rpc_list_names(params):
 def _rpc_list_problems(params):
     _db()
     offset = max(0, int(params.get("offset") or 0))
-    limit = max(1, min(5000, int(params.get("limit") or 200)))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit") or 200)))
     entries = list(_iter_problems())
     entries.sort(key=lambda e: (e[0], e[1]))
     total = len(entries)
@@ -6509,6 +6848,11 @@ _METHODS = {
     "decompile": _rpc_decompile,
     "decompile_ex": _rpc_decompile_ex,
     "list_functions": _rpc_list_functions,
+    "list_function_folders": _rpc_list_function_folders,
+    "create_function_folder": _rpc_create_function_folder,
+    "rename_function_folder": _rpc_rename_function_folder,
+    "delete_function_folder": _rpc_delete_function_folder,
+    "move_functions": _rpc_move_functions,
     "list_strings": _rpc_list_strings,
     "list_imports": _rpc_list_imports,
     "list_exports": _rpc_list_exports,

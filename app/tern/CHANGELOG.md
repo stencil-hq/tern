@@ -13,6 +13,22 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Function folders in the disassembler**: folders made in IDA show in the Functions list; right-click a function or folder to create, rename, delete or move
+- Disassembler: hide functions without a name of their own from the Functions list
+
+### Changed
+
+- Disassembler: Functions, Names, Strings and the other lists load more as you scroll
+
+### Fixed
+
+- Disassembler: lists stopped loading after a few thousand rows
+- Disassembler: a list kept showing an old filter's results after the filter was cleared in another list
+- Disassembler: a rename or other edit the database refuses now says why
+- Disassembler: jumping to a function not loaded in the list yet could leave the graph or pseudocode on the previous one
+
 ## 1.0.4
 
 ### Added

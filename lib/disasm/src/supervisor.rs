@@ -213,30 +213,67 @@ pub struct DisasmSession {
 	cancel:      Arc<CancelState>,
 }
 
+/// The backend's end of a [`DisasmSession`]: the operations asked for and the
+/// events answering them.
+pub struct DisasmPeer {
+	cmd_rx:   Receiver<SupervisorCmd>,
+	event_tx: Sender<DisasmEvent>,
+	wake:     Wake,
+}
+
+impl DisasmPeer {
+	/// The next operation and the ticket its reply goes under, waiting for one;
+	/// `None` once the session closed.
+	pub fn recv(&self) -> Option<(u64, DisasmOp)> {
+		match self.cmd_rx.recv() {
+			Ok(SupervisorCmd::Op { ticket, op }) => Some((ticket, op)),
+			Ok(SupervisorCmd::Shutdown { .. }) | Err(_) => None,
+		}
+	}
+
+	/// The next operation already asked for, if any.
+	pub fn try_recv(&self) -> Option<(u64, DisasmOp)> {
+		match self.cmd_rx.try_recv() {
+			Ok(SupervisorCmd::Op { ticket, op }) => Some((ticket, op)),
+			Ok(SupervisorCmd::Shutdown { .. }) | Err(_) => None,
+		}
+	}
+
+	/// Sends `event` to the session.
+	pub fn send(&self, event: DisasmEvent) {
+		Emit { tx: &self.event_tx, wake: &self.wake }.send(event);
+	}
+}
+
 impl DisasmSession {
-	/// Spawn a background supervisor thread that resolves the backend, prepares
-	/// the database store, starts and authenticates the Python worker, opens the
-	/// binary, and services [`DisasmOp`]s.
-	pub fn start(opts: DisasmOpenOptions, wake: Wake) -> Self {
+	/// A session whose backend is the caller, at the other end.
+	pub fn pair(wake: Wake) -> (Self, DisasmPeer) {
 		let (cmd_tx, cmd_rx) = flume::unbounded();
 		let (event_tx, event_rx) = flume::unbounded();
-		let cancel = Arc::new(CancelState::new());
-		let cancel_bg = Arc::clone(&cancel);
-
-		let spawn_res = Builder::new("disasm-supervisor", Qos::User).spawn(move || {
-			run_supervisor(opts, cmd_rx, event_tx, wake, cancel_bg);
-		});
-		if let Err(err) = spawn_res {
-			tracing::error!(error = %err, "failed to spawn disasm-supervisor thread");
-		}
-
-		Self {
+		let session = Self {
 			cmd_tx,
 			event_rx,
 			next_ticket: AtomicU64::new(1),
 			closed: AtomicBool::new(false),
-			cancel,
+			cancel: Arc::new(CancelState::new()),
+		};
+		(session, DisasmPeer { cmd_rx, event_tx, wake })
+	}
+
+	/// Spawn a background supervisor thread that resolves the backend, prepares
+	/// the database store, starts and authenticates the Python worker, opens the
+	/// binary, and services [`DisasmOp`]s.
+	pub fn start(opts: DisasmOpenOptions, wake: Wake) -> Self {
+		let (session, DisasmPeer { cmd_rx, event_tx, wake }) = Self::pair(wake);
+		let cancel = Arc::clone(&session.cancel);
+
+		let spawn_res = Builder::new("disasm-supervisor", Qos::User).spawn(move || {
+			run_supervisor(opts, cmd_rx, event_tx, wake, cancel);
+		});
+		if let Err(err) = spawn_res {
+			tracing::error!(error = %err, "failed to spawn disasm-supervisor thread");
 		}
+		session
 	}
 
 	/// Enqueue a [`DisasmOp`] and return its monotonic ticket ID (matched on
@@ -1008,10 +1045,32 @@ fn encode_op(op: &DisasmOp) -> (&'static str, Value) {
 		DisasmOp::Decompile { func_ea, il_level } => {
 			("decompile", json!({ "func_ea": func_ea, "il_level": il_level }))
 		},
-		DisasmOp::ListFunctions { offset, limit, filter, sort } => (
+		DisasmOp::ListFunctions { offset, limit, filter, sort, named_only, folder } => (
 			"list_functions",
-			json!({ "offset": offset, "limit": limit, "filter": filter, "sort": sort }),
+			json!({
+				"offset": offset,
+				"limit": limit,
+				"filter": filter,
+				"sort": sort,
+				"named_only": named_only,
+				"folder": folder,
+			}),
 		),
+		DisasmOp::ListFunctionFolders { named_only } => {
+			("list_function_folders", json!({ "named_only": named_only }))
+		},
+		DisasmOp::CreateFunctionFolder { path, functions } => {
+			("create_function_folder", json!({ "path": path, "functions": functions }))
+		},
+		DisasmOp::RenameFunctionFolder { path, new_path } => {
+			("rename_function_folder", json!({ "path": path, "new_path": new_path }))
+		},
+		DisasmOp::DeleteFunctionFolder { path } => {
+			("delete_function_folder", json!({ "path": path }))
+		},
+		DisasmOp::MoveFunctions { functions, folder } => {
+			("move_functions", json!({ "functions": functions, "folder": folder }))
+		},
 		DisasmOp::ListStrings { offset, limit, filter, sort } => (
 			"list_strings",
 			json!({ "offset": offset, "limit": limit, "filter": filter, "sort": sort }),
@@ -1211,6 +1270,9 @@ fn decode_reply(op: &DisasmOp, val: Value, fallback_db_path: &str) -> Result<Dis
 			DisasmReply::Decompile(serde_json::from_value(val)?)
 		},
 		DisasmOp::ListFunctions { .. } => DisasmReply::Functions(serde_json::from_value(val)?),
+		DisasmOp::ListFunctionFolders { .. } => {
+			DisasmReply::FunctionFolders(serde_json::from_value(val)?)
+		},
 		DisasmOp::ListStrings { .. } => DisasmReply::Strings(serde_json::from_value(val)?),
 		DisasmOp::ListImports { .. } => DisasmReply::Imports(serde_json::from_value(val)?),
 		DisasmOp::ListExports { .. } => DisasmReply::Exports(serde_json::from_value(val)?),
@@ -1254,6 +1316,10 @@ fn decode_reply(op: &DisasmOp, val: Value, fallback_db_path: &str) -> Result<Dis
 		| DisasmOp::MakeDataEx { .. }
 		| DisasmOp::SetOperandReprEx { .. }
 		| DisasmOp::DeleteFunction { .. }
+		| DisasmOp::CreateFunctionFolder { .. }
+		| DisasmOp::RenameFunctionFolder { .. }
+		| DisasmOp::DeleteFunctionFolder { .. }
+		| DisasmOp::MoveFunctions { .. }
 		| DisasmOp::EditFunction { .. }
 		| DisasmOp::SetFuncEnd { .. }
 		| DisasmOp::RenameStackVar { .. }
@@ -1317,6 +1383,23 @@ mod tests {
 				"set_operand_repr_ex",
 			),
 			(DisasmOp::DeleteFunction { ea: 1 }, "delete_function"),
+			(DisasmOp::ListFunctionFolders { named_only: true }, "list_function_folders"),
+			(
+				DisasmOp::CreateFunctionFolder { path: String::from("/net"), functions: vec![1] },
+				"create_function_folder",
+			),
+			(
+				DisasmOp::RenameFunctionFolder {
+					path:     String::from("/net"),
+					new_path: String::from("/http"),
+				},
+				"rename_function_folder",
+			),
+			(DisasmOp::DeleteFunctionFolder { path: String::from("/net") }, "delete_function_folder"),
+			(
+				DisasmOp::MoveFunctions { functions: vec![1], folder: String::from("/") },
+				"move_functions",
+			),
 			(
 				DisasmOp::EditFunction {
 					ea:       1,

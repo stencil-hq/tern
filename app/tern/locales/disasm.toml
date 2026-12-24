@@ -1123,6 +1123,11 @@ vi = "Chuyển đổi chế độ hiển thị thanh bên"
 zh-Hans = "切换侧边栏显示状态"
 zh-Hant = "切換側邊欄顯示方式"
 
+[disasm.delete_folder_keep_functions]
+en = "Delete folder, keep functions"
+tr = "Klasörü sil, işlevleri koru"
+zh-Hans = "删除文件夹，保留函数"
+
 [disasm.disassembler_drawer]
 en = "Disassembler Drawer"
 ar = "درج المفكك"
@@ -1483,51 +1488,6 @@ vi = "Máy tính biểu thức"
 zh-Hans = "表达式计算器"
 zh-Hant = "運算式計算機"
 
-[disasm.fetch_next_page]
-en = "Fetch next page"
-ar = "جلب الصفحة التالية"
-bg = "Зареждане на следващата страница"
-bn = "পরের পৃষ্ঠা আনুন"
-cs = "Načíst další stránku"
-da = "Hent næste side"
-de = "Nächste Seite laden"
-el = "Φόρτωση επόμενης σελίδας"
-es = "Obtener la página siguiente"
-et = "Too järgmine leht"
-fa = "دریافت صفحهٔ بعد"
-fi = "Hae seuraava sivu"
-fil = "Kunin ang susunod na pahina"
-fr = "Charger la page suivante"
-he = "אחזור העמוד הבא"
-hi = "अगला पृष्ठ लाएँ"
-hr = "Dohvati sljedeću stranicu"
-hu = "Következő oldal lekérése"
-id = "Ambil halaman berikutnya"
-it = "Carica pagina successiva"
-ja = "次のページを取得"
-kk = "Келесі бетті алу"
-ko = "다음 페이지 가져오기"
-lt = "Gauti kitą puslapį"
-ms = "Ambil halaman seterusnya"
-nb = "Hent neste side"
-nl = "Volgende pagina ophalen"
-pl = "Pobierz następną stronę"
-pt-BR = "Buscar próxima página"
-pt-PT = "Obter página seguinte"
-ro = "Preia pagina următoare"
-ru = "Загрузить следующую страницу"
-si = "ඊළඟ පිටුව ලබාගන්න"
-sk = "Načítať ďalšiu stránku"
-sr = "Преузми следећу страницу"
-sv = "Hämta nästa sida"
-th = "ดึงหน้าถัดไป"
-tr = "Sonraki sayfayı yükle"
-uk = "Отримати наступну сторінку"
-ur = "اگلا صفحہ حاصل کریں"
-vi = "Tải trang tiếp theo"
-zh-Hans = "加载下一页"
-zh-Hant = "擷取下一頁"
-
 [disasm.file]
 en = "File"
 ar = "ملف"
@@ -1707,6 +1667,11 @@ ur = "گراف کو ویو میں فٹ کریں (0)"
 vi = "Vừa khít đồ thị với khung nhìn (0)"
 zh-Hans = "将图形适应到视图 (0)"
 zh-Hant = "將圖表縮放至符合檢視（0）"
+
+[disasm.folder_name]
+en = "Folder name"
+tr = "Klasör adı"
+zh-Hans = "文件夹名称"
 
 [disasm.forward]
 en = "Forward"
@@ -2289,50 +2254,6 @@ vi = "Tải"
 zh-Hans = "加载"
 zh-Hant = "載入"
 
-[disasm.load_more]
-en = "Load more"
-ar = "تحميل المزيد"
-bg = "Зареди още"
-cs = "Načíst další"
-da = "Indlæs flere"
-de = "Mehr laden"
-el = "Φόρτωση περισσότερων"
-es = "Cargar más"
-et = "Laadi rohkem"
-fa = "بارگذاری بیشتر"
-fi = "Lataa lisää"
-fil = "Mag-load pa"
-fr = "Charger plus"
-he = "טעינת עוד"
-hi = "और लोड करें"
-hr = "Učitaj još"
-hu = "Továbbiak betöltése"
-id = "Muat lebih banyak"
-it = "Carica altro"
-ja = "さらに読み込む"
-kk = "Тағы жүктеу"
-ko = "더 불러오기"
-lt = "Įkelti daugiau"
-ms = "Muat lagi"
-nb = "Last inn mer"
-nl = "Meer laden"
-pl = "Wczytaj więcej"
-pt-BR = "Carregar mais"
-pt-PT = "Carregar mais"
-ro = "Încarcă mai multe"
-ru = "Загрузить ещё"
-si = "තවත් පූරණය කරන්න"
-sk = "Načítať viac"
-sr = "Учитај још"
-sv = "Läs in fler"
-th = "โหลดเพิ่มเติม"
-tr = "Daha fazla yükle"
-uk = "Завантажити ще"
-ur = "مزید لوڈ کریں"
-vi = "Tải thêm"
-zh-Hans = "加载更多"
-zh-Hant = "載入更多"
-
 [disasm.loading]
 en = "loading…"
 ar = "جارٍ التحميل…"
@@ -2377,6 +2298,11 @@ vi = "đang tải…"
 zh-Hans = "正在加载…"
 zh-Hant = "載入中…"
 
+[disasm.move_to_folder]
+en = "Move to folder"
+tr = "Klasöre taşı"
+zh-Hans = "移动到文件夹"
+
 [disasm.name]
 en = "Name"
 ar = "الاسم"
@@ -2420,6 +2346,11 @@ ur = "نام"
 vi = "Tên"
 zh-Hans = "名称"
 zh-Hant = "名稱"
+
+[disasm.named_only]
+en = "Hide functions without a name"
+tr = "Adsız işlevleri gizle"
+zh-Hans = "隐藏未命名的函数"
 
 [disasm.navigate_back]
 en = "Navigate back"
@@ -2642,6 +2573,21 @@ ur = "نیویگیٹر کے سیکشن"
 vi = "Các mục của trình điều hướng"
 zh-Hans = "导航栏区段"
 zh-Hant = "導覽器區段"
+
+[disasm.new_folder]
+en = "New folder…"
+tr = "Yeni klasör…"
+zh-Hans = "新建文件夹…"
+
+[disasm.new_folder_inside]
+en = "New folder inside…"
+tr = "İçinde yeni klasör…"
+zh-Hans = "在其中新建文件夹…"
+
+[disasm.new_folder_title]
+en = "New folder"
+tr = "Yeni klasör"
+zh-Hans = "新建文件夹"
 
 [disasm.no_database_mutations_recorded_in_this_session]
 en = "No database mutations recorded in this session."
@@ -3171,6 +3117,11 @@ vi = "Xóa dấu trang"
 zh-Hans = "移除书签"
 zh-Hant = "移除書籤"
 
+[disasm.remove_from_folder]
+en = "Remove from folder"
+tr = "Klasörden çıkar"
+zh-Hans = "从文件夹中移除"
+
 [disasm.rename]
 en = "Rename…"
 ar = "إعادة التسمية…"
@@ -3215,6 +3166,11 @@ ur = "نام تبدیل کریں…"
 vi = "Đổi tên…"
 zh-Hans = "重命名…"
 zh-Hant = "重新命名…"
+
+[disasm.rename_folder_title]
+en = "Rename folder"
+tr = "Klasörü yeniden adlandır"
+zh-Hans = "重命名文件夹"
 
 [disasm.rename_variable]
 en = "Rename variable"

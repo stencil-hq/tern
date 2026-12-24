@@ -2280,7 +2280,7 @@ fn jump_candidates(view: &DisasmView, block: &DisasmBlock, raw_query: &str) -> V
 		}
 	}
 
-	for func in &view.sidebar.functions {
+	for func in view.sidebar.loaded_functions() {
 		let label = func.demangled.as_deref().unwrap_or(&func.name);
 		let score =
 			match_score(&ql, label, Some(func.ea)).or_else(|| match_score(&ql, &func.name, None));

@@ -32,7 +32,7 @@ use stencil_ui::{
 use tern_icons::Icon;
 use tern_surface::Misspelling;
 
-use super::{Tern, ask, browser, commands::Command, file, guard, keys, tabbar};
+use super::{Tern, ask, browser, commands::Command, disasm::FolderEdit, file, guard, keys, tabbar};
 #[cfg(cloud)]
 use crate::settings::cloud::MachineSize;
 use crate::{
@@ -158,6 +158,8 @@ enum Renaming {
 	Saved(crate::daemon::remote::HostSpec),
 	/// A pull request's (`true`) or issue's title on GitHub.
 	GitHub(crate::github::Repo, u64, bool),
+	/// A function folder of disassembler block `id`, new or renamed.
+	FunctionFolder(u64, FolderEdit),
 }
 
 impl Menus {
@@ -1964,6 +1966,28 @@ pub fn new_profile(app: &mut Tern, id: u64, anchor: NodeId) {
 	);
 }
 
+/// Opens the name field under `anchor` (a row of the Functions list, or its New
+/// folder button) for a function folder of disassembler block `id`.
+pub fn name_function_folder(app: &mut Tern, id: u64, anchor: NodeId, edit: FolderEdit) {
+	close(app);
+	let (title, current) = match &edit {
+		FolderEdit::Create { .. } => (stencil_i18n::tr!("disasm.new_folder_title"), String::new()),
+		FolderEdit::Rename { path } => {
+			let name = path.rsplit('/').next().unwrap_or_default();
+			(stencil_i18n::tr!("disasm.rename_folder_title"), name.to_owned())
+		},
+	};
+	open_rename(
+		app,
+		&title,
+		&current,
+		&stencil_i18n::tr!("disasm.folder_name"),
+		anchor,
+		Renaming::FunctionFolder(id, edit),
+		None,
+	);
+}
+
 /// The rename field under `anchor`, holding `current`: a menu whose first
 /// row is the field itself, borderless, `blank` (what a blank name gives)
 /// as its italic placeholder and `title` (what ↵ does) at its end; `tidy`,
@@ -2115,6 +2139,13 @@ fn rename_commit(app: &mut Tern, pop: NodeId, name: &str) {
 			});
 		},
 		Renaming::GitHub(..) => {},
+		Renaming::FunctionFolder(id, edit) => {
+			// A folder needs a name.
+			let name = name.trim();
+			if !name.is_empty() {
+				super::disasm::send_op(app, id, edit.named(name));
+			}
+		},
 		#[cfg(native)]
 		Renaming::Host(id) => app.session.rename_host(id, name),
 		#[cfg(native)]

@@ -14,10 +14,10 @@ use stencil_disasm::{
 	StringEncoding, TokenKind,
 };
 use stencil_kit::{MenuChild, MenuItem, ToastLevel};
-use stencil_ui::Document;
+use stencil_ui::{Document, NodeId};
 use tern_icons::Icon;
 
-use super::{ActiveModal, PendingKind, TopMenuKind, chord_label};
+use super::{ActiveModal, FolderEdit, PendingKind, TopMenuKind, chord_label};
 use crate::{
 	session::{
 		Pane,
@@ -1481,7 +1481,7 @@ pub fn hex_byte(app: &mut Tern, id: u64, x: f32, y: f32, ea: u64, hex_sel: &str,
 
 /// Opens the right-click context menu for a function row in the Navigator
 /// sidebar.
-pub fn function_row(app: &mut Tern, id: u64, x: f32, y: f32, ea: u64, name: String) {
+pub fn function_row(app: &mut Tern, id: u64, row: NodeId, x: f32, y: f32, ea: u64, name: String) {
 	let ea_str = fmt_ea(app, id, ea);
 	let bookmarked = is_bookmarked(app, id, ea);
 	let name_for_rename = name.clone();
@@ -1502,7 +1502,7 @@ pub fn function_row(app: &mut Tern, id: u64, x: f32, y: f32, ea: u64, name: Stri
 			}),
 	];
 
-	let items = vec![
+	let mut items = vec![
 		MenuItem::new("Jump to")
 			.lead(Icon::ArrowRight)
 			.keys("enter")
@@ -1603,6 +1603,94 @@ pub fn function_row(app: &mut Tern, id: u64, x: f32, y: f32, ea: u64, name: Stri
 			}),
 	];
 
+	if let Some(folders) = build_folder_submenu(app, id, row, ea) {
+		// Beside the other edits, before Copy and Delete.
+		items.insert(items.len() - 4, folders);
+	}
+
+	view_menus::open_at(app, x, y, items);
+}
+
+/// "Move to folder" for the function at `ea`, where the backend has folders.
+fn build_folder_submenu(app: &Tern, id: u64, row: NodeId, ea: u64) -> Option<MenuItem> {
+	let view = app
+		.stage
+		.registered::<crate::view::disasm::DisasmView>(id)?;
+	if !view.meta.capabilities.function_folders {
+		return None;
+	}
+	let current = view.sidebar.function(ea).and_then(|f| f.folder.as_deref());
+	let move_to = |item: MenuItem, folder: String| {
+		item.on_click(move |doc: &mut Document| {
+			let folder = folder.clone();
+			crate::view::defer(doc, move |app| {
+				super::send_op(app, id, DisasmOp::MoveFunctions { functions: vec![ea], folder });
+			});
+		})
+	};
+	let mut items = vec![
+		MenuItem::new(stencil_i18n::tr!("disasm.new_folder"))
+			.lead(Icon::FolderPlus)
+			.on_click(move |doc: &mut Document| {
+				crate::view::defer(doc, move |app| new_folder(app, id, row, "/", vec![ea]));
+			}),
+	];
+	if current.is_some() {
+		items.push(move_to(
+			MenuItem::new(stencil_i18n::tr!("disasm.remove_from_folder")).lead(Icon::FolderMinus),
+			String::from("/"),
+		));
+	}
+	if !view.sidebar.folders.is_empty() {
+		items.push(MenuItem::separator());
+	}
+	for folder in &view.sidebar.folders {
+		items.push(move_to(
+			MenuItem::new(folder.path.trim_start_matches('/'))
+				.lead(Icon::Folder)
+				.checked(current == Some(folder.path.as_str())),
+			folder.path.clone(),
+		));
+	}
+	Some(MenuItem::submenu(stencil_i18n::tr!("disasm.move_to_folder"), items).lead(Icon::Folder))
+}
+
+/// Asks, under `anchor`, for the name of a new folder inside `parent`, moving
+/// `functions` into it.
+pub fn new_folder(app: &mut Tern, id: u64, anchor: NodeId, parent: &str, functions: Vec<u64>) {
+	let edit = FolderEdit::Create { parent: parent.to_owned(), functions };
+	view_menus::name_function_folder(app, id, anchor, edit);
+}
+
+/// Context menu for the folder at `row` in the Functions navigator.
+pub fn folder_row(app: &mut Tern, id: u64, row: NodeId, x: f32, y: f32, path: &str) {
+	let (inside, renamed, deleted) = (path.to_owned(), path.to_owned(), path.to_owned());
+	let items = vec![
+		MenuItem::new(stencil_i18n::tr!("disasm.new_folder_inside"))
+			.lead(Icon::FolderPlus)
+			.on_click(move |doc: &mut Document| {
+				let inside = inside.clone();
+				crate::view::defer(doc, move |app| new_folder(app, id, row, &inside, Vec::new()));
+			}),
+		MenuItem::new(stencil_i18n::tr!("disasm.rename"))
+			.lead(Icon::Pen)
+			.on_click(move |doc: &mut Document| {
+				let path = renamed.clone();
+				crate::view::defer(doc, move |app| {
+					view_menus::name_function_folder(app, id, row, FolderEdit::Rename { path });
+				});
+			}),
+		MenuItem::separator(),
+		MenuItem::new(stencil_i18n::tr!("disasm.delete_folder_keep_functions"))
+			.lead(Icon::Trash)
+			.danger()
+			.on_click(move |doc: &mut Document| {
+				let path = deleted.clone();
+				crate::view::defer(doc, move |app| {
+					super::send_op(app, id, DisasmOp::DeleteFunctionFolder { path });
+				});
+			}),
+	];
 	view_menus::open_at(app, x, y, items);
 }
 

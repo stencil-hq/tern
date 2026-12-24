@@ -2844,15 +2844,23 @@ def _rpc_decompile_ex(params):
     return _do_decompile(params["func_ea"], params.get("il_level"), params.get("options") or {})
 
 
+# Largest page a list RPC returns.
+_MAX_PAGE = 20000
+
+
 def _rpc_list_functions(params):
     offset = max(0, int(params.get("offset", 0)))
-    limit = max(1, min(1000, int(params.get("limit", 200))))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit", 200))))
     rx = _regex(params.get("filter"))
     sort = str(params.get("sort", "address")).lower()
     need_all_xrefs = sort == "xrefs_desc"
 
+    named_only = bool(params.get("named_only"))
+
     entries = []
     for f in _funcs():
+        if named_only and f.getSymbol().getSource() == SourceType.DEFAULT:
+            continue
         name = str(f.getName())
         demangled = _demangle(name)
         if rx is not None and not (rx.search(name) or (demangled and rx.search(demangled))):
@@ -2920,7 +2928,7 @@ def _string_encoding(data, sdi):
 
 def _rpc_list_strings(params):
     offset = max(0, int(params.get("offset", 0)))
-    limit = max(1, min(1000, int(params.get("limit", 200))))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit", 200))))
     rx = _regex(params.get("filter"))
     sort = str(params.get("sort", "address")).lower()
     need_all_xrefs = sort == "xrefs_desc"
@@ -2967,7 +2975,7 @@ def _rpc_list_strings(params):
 
 def _rpc_list_imports(params):
     offset = max(0, int(params.get("offset", 0)))
-    limit = max(1, min(1000, int(params.get("limit", 200))))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit", 200))))
     rx = _regex(params.get("filter"))
 
     program = _program()
@@ -3008,7 +3016,7 @@ def _rpc_list_imports(params):
 
 def _rpc_list_exports(params):
     offset = max(0, int(params.get("offset", 0)))
-    limit = max(1, min(1000, int(params.get("limit", 200))))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit", 200))))
     rx = _regex(params.get("filter"))
 
     rows = []
@@ -3043,7 +3051,7 @@ def _type_member_count(dt, kind):
 
 def _rpc_list_types(params):
     offset = max(0, int(params.get("offset", 0)))
-    limit = max(1, min(1000, int(params.get("limit", 200))))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit", 200))))
     rx = _regex(params.get("filter"))
 
     seen = _collect_local_types()
@@ -4455,7 +4463,7 @@ def _rpc_copy_pseudo_comments(params):
 
 def _rpc_list_names(params):
     offset = max(0, int(params.get("offset", 0)))
-    limit = max(1, min(2000, int(params.get("limit", 200))))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit", 200))))
     rx = _regex(params.get("filter"))
     sort = str(params.get("sort", "address")).lower()
 
@@ -4531,7 +4539,7 @@ def _rpc_list_names(params):
 
 def _rpc_list_problems(params):
     offset = max(0, int(params.get("offset", 0)))
-    limit = max(1, min(2000, int(params.get("limit", 200))))
+    limit = max(1, min(_MAX_PAGE, int(params.get("limit", 200))))
     program = _program()
     bm = program.getBookmarkManager()
 
