@@ -66,6 +66,17 @@ def test_plain_tables_align_columns() -> None:
     assert tern_sdk.plain(el).split("\n") == ["Cargo.toml  2.1K", "README.md   14K"]
 
 
+def test_plain_ansi_loses_escapes_with_intermediate_and_private_final_bytes() -> None:
+    # `tput sgr0` (`ESC ( B`), the keypad modes `less` sets (`ESC =`, `ESC >`),
+    # cursor save and restore, line drawing and a reset.
+    text = (
+        "\x1b[1mok\x1b(B\x1b[m done\n\x1b[?1h\x1b=text\x1b[?1l\x1b>\n"
+        "\x1b7saved\x1b8\n\x1b(0lqk\x1b(B\n\x1bcreset \x1b#8x"
+    )
+    assert tern_sdk.plain(ui.ansi(text)).split("\n") == ["ok done", "text", "saved", "lqk", "reset x"]
+    assert tern_sdk.plain(ui.rows(["\x1b(Bone", "two\x1b>"])).split("\n") == ["one", "two"]
+
+
 def test_plain_el_blocks_and_controls() -> None:
     assert tern_sdk.plain(form()).split("\n") == ["Which size?", "( ) Small (*) Large [ Create ]"]
     lst = ui.html.ul(ui.html.li("a"), ui.html.li("b"))

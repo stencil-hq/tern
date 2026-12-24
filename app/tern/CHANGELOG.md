@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Plugins
+
+- SDKs: plain text kept parts of some escape sequences in ANSI text, such as a `B` after `tput sgr0` or a `=` from `less`
+
 ## 1.0.4
 
 ### Added

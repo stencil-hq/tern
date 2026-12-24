@@ -106,7 +106,7 @@ def ask(
 # ---------------------------------------------------------------------------
 # Plain text
 
-_ANSI: Final = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])")
+_ANSI: Final = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]*[0-~])")
 _BLOCK_TAGS: Final = frozenset(
     "div p section header footer nav aside main article figure blockquote ul ol li dl dt dd "
     "h1 h2 h3 h4 pre hr table thead tbody tr form".split()

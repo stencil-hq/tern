@@ -54,7 +54,7 @@ const ATTACHED_UNITS = ['%', '‰', '°', '×', 'x', '′', '″', "'", '"'];
 /** CSI, OSC and other escape sequences, for stripping ANSI text. */
 const ESCAPES =
    // oxlint-disable-next-line no-control-regex
-   /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g;
+   /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]*[0-~])/g;
 
 /** The plain text of spans or a string. */
 function spansText(value: Json | undefined): string {

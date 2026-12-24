@@ -392,6 +392,11 @@ fn strip(text: &str) -> String {
 						}
 					}
 				},
+				// Intermediate bytes, then the final one (`ESC ( B`).
+				Some('\x20'..='\x2f') => {
+					while chars.next_if(|c| ('\x20'..='\x2f').contains(c)).is_some() {}
+					chars.next_if(|c| ('\x30'..='\x7e').contains(c));
+				},
 				_ => {},
 			},
 			'\n' | '\t' => out.push(c),
@@ -1599,6 +1604,20 @@ mod tests {
 				.child(html::button("Create"))])
 			.dock([ui::ansi("\x1b[1;32mok\x1b[0m done\r\n")]);
 		assert_eq!(plain(view, 40), "Which size?\n(*) Small\n[ Create ]\nok done\n");
+	}
+
+	#[test]
+	fn ansi_loses_escapes_with_intermediate_and_private_final_bytes() {
+		// `tput sgr0` (`ESC ( B`), the keypad modes `less` sets (`ESC =`,
+		// `ESC >`), cursor save and restore, line drawing and a reset.
+		let text = concat!(
+			"\x1b[1mok\x1b(B\x1b[m done\n",
+			"\x1b[?1h\x1b=text\x1b[?1l\x1b>\n",
+			"\x1b7saved\x1b8\n",
+			"\x1b(0lqk\x1b(B\n",
+			"\x1bcreset \x1b#8x",
+		);
+		assert_eq!(plain(ui::ansi(text), 40), "ok done\ntext\nsaved\nlqk\nreset x\n");
 	}
 
 	#[test]
