@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- **Numbered lists continue themselves**: ⇧↩ (Shift+Enter) after `1.` in the composer starts `2.`, and on an empty item ends the list
+
 ## 1.0.4
 
 ### Added

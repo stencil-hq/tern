@@ -43,9 +43,10 @@ reach it as an event it drops.
   text changes. With a selection, typing, pasting, IME commits, ⌫, ⌦ (with
   their word and line variants) and ⌘X or ⌃X replace it, ⌘C copies it
   locally, and a plain arrow collapses it. Without one, only the selecting
-  keys, the drawn-line moves and the word and line deletes below are
-  Tern's: ⌘C, ⌘X, ⌃X, ⌫, ⌦ and on PC keyboards Ctrl+V stay yours. An empty
-  field has nothing to select, so every key there stays yours (undo aside).
+  keys, the drawn-line moves, the word and line deletes and the list line
+  breaks below are Tern's: ⌘C, ⌘X, ⌃X, ⌫, ⌦ and on PC keyboards Ctrl+V stay
+  yours. An empty field has nothing to select, so every key there stays
+  yours (undo aside).
 - A click in a field places the caret: an `edit` event with `from == to`,
   sent only when the caret moved. In a field without the focus it follows
   a `focus` event ([Events](#events)). On macOS the click that brings the
@@ -62,6 +63,11 @@ reach it as an event it drops.
   and Ctrl+Delete on PC keyboards) the word before or after the caret, as a
   text field does: one `edit` event replacing that range with `""`. With
   nothing to delete (⌘⌫ at a line's start) the key is yours.
+- ⇧↩ (Shift+Enter) in an ordered Markdown list item of a prompt composer's
+  `editor` starts the next item: after `1. one` you get one `edit` inserting
+  a line break and `2. `. On an item left empty it ends the list, an `edit`
+  clearing the marker (an empty first item still continues). Anywhere else,
+  a fenced code block included, the key is yours.
 - Otherwise every key is yours as before: ↑ on the first drawn line and ↓ on
   the last (your history), ↑ and ↓ while an `overlay` anchored at the caret
   is open (its list). On PC keyboards, without a selection, Ctrl+Home/End

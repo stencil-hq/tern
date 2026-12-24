@@ -25,6 +25,7 @@
 //! | ⌘C, ⌘X or ⌃X | copy, cut the selection |
 //! | ⌃V | paste, for a program that reads pastes itself ([`reads_pastes`]) |
 //! | ⌘Z or ⌃Z | undo |
+//! | ⇧↩ | in an ordered Markdown list item, start the next one, or end the list on an empty one; elsewhere the program's |
 //! | ←/→/↑/↓ … , ⌫, ⌦, typing, pasting | collapse, delete or replace the selection |
 //!
 //! On PC keyboards (Windows, Linux), as their text fields have it:
@@ -39,6 +40,7 @@
 //! | Ctrl+C, Ctrl+X | copy, cut the selection |
 //! | Ctrl+V | paste over the selection, as Edit › Paste does |
 //! | Ctrl+Z | undo |
+//! | Shift+Enter | as ⇧↩ on Apple keyboards |
 //! | ←/→/↑/↓ …, Backspace, Delete (Ctrl: word), typing, pasting | collapse, delete or replace the selection |
 //!
 //! An open picker's search (omp's Switch Model, the session list) is the
@@ -59,9 +61,9 @@
 //! its images and files ([`reads_pastes`]): such a program reads no
 //! clipboard of its own (Tern's agent chats), or another machine's.
 //!
-//! Without a selection only the selecting keys, the drawn-line moves and
-//! the moves to the text's start or end are Tern's; the rest stay the
-//! program's (its word moves, ⌃X, and on
+//! Without a selection only the selecting keys, the drawn-line moves, the
+//! moves to the text's start or end and ⇧↩ in a list item are Tern's; the rest
+//! stay the program's (its word moves, ⌃X, and on
 //! PCs Ctrl+C, Ctrl+V and Ctrl+Backspace), and so does every key while it edits
 //! in Vim mode or when the composer is empty. On Apple keyboards ⌃A stays the
 //! program's line start; `"ctrl+a": "edit.select_all"` in `keybinds` makes it
@@ -148,6 +150,7 @@ const fn pc_command(key: Key, m: Modifiers) -> Option<EditCommand> {
 		Key::Backspace => E::DeleteBackward,
 		Key::Delete if word => E::DeleteWordForward,
 		Key::Delete => E::DeleteForward,
+		Key::Enter if m.shift && !word => E::InsertNewline,
 		Key::Char('a' | 'A') if word && !m.shift => E::SelectAll,
 		Key::Char('c' | 'C') if word && !m.shift => E::Copy,
 		Key::Char('x' | 'X') if word && !m.shift => E::Cut,
@@ -202,6 +205,7 @@ const fn apple_command(key: Key, m: Modifiers) -> Option<EditCommand> {
 		Key::Delete if m.primary => E::DeleteToLineEnd,
 		Key::Delete if m.alt => E::DeleteWordForward,
 		Key::Delete => E::DeleteForward,
+		Key::Enter if m.shift && !m.primary && !m.alt => E::InsertNewline,
 		Key::Char('a' | 'A') if m.primary && !m.shift => E::SelectAll,
 		Key::Char('c' | 'C') if m.primary && !m.shift => E::Copy,
 		Key::Char('x' | 'X') if m.primary && !m.shift => E::Cut,
@@ -278,7 +282,7 @@ pub(super) struct Keys {
 
 impl Keys {
 	/// The focused composer's keys now.
-	pub(super) fn of(app: &Tern) -> Self {
+	pub(super) fn of(app: &mut Tern) -> Self {
 		use EditCommand as E;
 		let keyboard = app.session.settings.keyboard();
 		let Some(id) = focused_grid(app) else {
@@ -296,6 +300,7 @@ impl Keys {
 			E::Copy,
 			E::Cut,
 			E::Undo,
+			E::InsertNewline,
 		];
 		let view = focused_view(app);
 		let inserts = view.is_some_and(|v| v.accepts(&app.ui, EditOp::Insert("")));
@@ -311,6 +316,10 @@ impl Keys {
 		});
 		if inserts || pastes {
 			takes.push(E::Paste);
+		}
+		let line_break = KeyPress::new(Key::Enter, Modifiers { shift: true, ..Modifiers::default() });
+		if takes.contains(&E::InsertNewline) && !breaks_lines(app, id, &line_break) {
+			takes.retain(|&c| c != E::InsertNewline);
 		}
 		Self { keyboard, takes, pastes, inserts, sleeps: inserts && sleeping(app, id) }
 	}
@@ -374,6 +383,15 @@ fn focused_view(app: &Tern) -> Option<&tern_surface::View> {
 	app.stage.surfaces(id)?.editing(term)
 }
 
+/// Whether `press`, a line break, may edit pane `id`'s composer: `keybinds`
+/// give it no action there, and no input waits that it would overtake (a
+/// Return its starting agent does not take yet, [`hold`]).
+fn breaks_lines(app: &mut Tern, id: u64, press: &KeyPress) -> bool {
+	!super::keys::bound(app, press)
+		&& !app.stage.grid(&app.ui, id).is_some_and(|grid| grid.holds())
+		&& hold(app, id) == Hold::Nothing
+}
+
 /// Runs `press` in the focused composer; false when it is not the
 /// composer's.
 pub fn key(app: &mut Tern, press: &KeyPress) -> bool {
@@ -385,6 +403,11 @@ pub fn key(app: &mut Tern, press: &KeyPress) -> bool {
 	}
 	let keyboard = app.session.settings.keyboard();
 	match press_command(keyboard, press) {
+		Some(EditCommand::InsertNewline)
+			if !focused_grid(app).is_some_and(|id| breaks_lines(app, id, press)) =>
+		{
+			false
+		},
 		Some(command) => run(app, command),
 		None => apple_paste(keyboard, press) && reads_pastes(app) && run(app, EditCommand::Paste),
 	}
@@ -445,7 +468,8 @@ fn sleeping_return(app: &mut Tern, press: &KeyPress) -> Option<bool> {
 		return None;
 	}
 	if press.mods.shift || press.mods.alt {
-		return Some(apply(app, EditOp::Insert("\n")));
+		let continued = !press.mods.alt && apply(app, EditOp::Command(EditCommand::InsertNewline));
+		return Some(continued || apply(app, EditOp::Insert("\n")));
 	}
 	let pane = app.session.pane_mut(id)?;
 	let term = pane.term.as_mut()?;
@@ -509,6 +533,7 @@ const fn changes_text(op: EditOp<'_>) -> bool {
 					| E::DeleteToLineEnd
 					| E::Cut
 					| E::Undo
+					| E::InsertNewline
 			)
 	)
 }
@@ -973,6 +998,20 @@ mod tests {
 	}
 
 	#[test]
+	fn only_shift_return_breaks_a_line() {
+		let shift = mods(true, false, false);
+		for keyboard in [Keyboard::Apple, Keyboard::Swapped, Keyboard::Windows, Keyboard::Linux] {
+			let on = |m| command(keyboard, Key::Enter, m);
+			assert_eq!(on(shift), Some(EditCommand::InsertNewline));
+			// Return sends, and ⌥, ⌃ and ⌘ Return are the program's and the app's.
+			assert_eq!(on(Modifiers::default()), None);
+			assert_eq!(on(Modifiers { alt: true, ..shift }), None);
+			assert_eq!(on(Modifiers { primary: true, ..shift }), None);
+			assert_eq!(on(Modifiers { secondary: true, ..shift }), None);
+		}
+	}
+
+	#[test]
 	fn option_up_and_down_move_by_paragraph_on_macs() {
 		use EditCommand as E;
 		let (alt, alt_shift) = (mods(false, true, false), mods(true, true, false));
@@ -1045,6 +1084,68 @@ mod tests {
 			assert_eq!(on(Key::Left, false, true, true), None);
 			assert_eq!(on(Key::Up, false, true, true), None);
 			assert_eq!(on(Key::Right, false, false, true), None);
+		}
+	}
+
+	#[test]
+	fn a_users_shift_return_keybind_comes_before_the_next_list_item() {
+		use super::super::{keymap, surface};
+		use crate::{
+			session::{Session, tests::Played},
+			settings::{Binding, Settings},
+		};
+
+		let line_break = KeyPress::new(Key::Enter, mods(true, false, false));
+		for bound in [false, true] {
+			let mut settings = Settings::default();
+			if bound {
+				let action = Binding::One("new_tab".into());
+				settings.keybinds.insert("shift+enter".into(), action);
+			}
+			let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+			app.session.set_wake(stencil_thread::Wake::Noop);
+			app.ui.set_viewport(1280.0, 800.0, 1.0);
+			let errors = keymap::apply(&app.session.settings, app.plugins.keys());
+			assert!(errors.is_empty(), "{errors:?}");
+			let pane = app.session.focus_id().expect("the first tab's pane");
+			let draft = serde_json::json!({"text": "1. one", "cursor": 6});
+			app.session.pane_mut(pane).expect("the pane").term =
+				Some(surface::omp_chat(draft, Played));
+			app.render();
+			app.ui.dispatch_pending();
+			app.drain_deferred();
+			assert_eq!(Keys::of(&mut app).takes(&line_break), !bound);
+			assert_eq!(key(&mut app, &line_break), !bound);
+		}
+	}
+
+	#[test]
+	fn shift_return_never_overtakes_a_return_a_launching_agent_does_not_take_yet() {
+		use super::super::surface;
+		use crate::{
+			session::{Session, tests::Played},
+			settings::Settings,
+		};
+
+		let line_break = KeyPress::new(Key::Enter, mods(true, false, false));
+		for ready in [false, true] {
+			let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+			app.session.set_wake(stencil_thread::Wake::Noop);
+			app.ui.set_viewport(1280.0, 800.0, 1.0);
+			let id = app
+				.session
+				.new_agent(std::env::temp_dir(), String::from("omp"), None);
+			let draft = serde_json::json!({"text": "1. one", "cursor": 6, "sendable": ready});
+			let pane = app.session.pane_mut(id).expect("agent");
+			pane.term = Some(surface::omp_chat(draft, Played));
+			pane.agent.launching = true;
+			app.session.focus(id);
+			app.render();
+			app.ui.dispatch_pending();
+			app.drain_deferred();
+			assert_eq!(focused_grid(&app), Some(id));
+			assert_eq!(Keys::of(&mut app).takes(&line_break), ready);
+			assert_eq!(key(&mut app, &line_break), ready);
 		}
 	}
 

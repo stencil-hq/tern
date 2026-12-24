@@ -1691,6 +1691,20 @@ fn queue_prefix(text: &str, decor: &[Decor]) -> Option<Range<usize>> {
 	(marked && (text.starts_with("->") || text.starts_with("=>"))).then_some(0..2)
 }
 
+/// Whether `node` is an editor for a prompt written in Markdown: in a prompt
+/// composer, its draft neither code (`lang`, `markdown: false`, omp's bash and
+/// Python) nor the answer to a question.
+pub fn takes_markdown_prompt(doc: &TermDoc, node: &Node) -> bool {
+	node.kind() == Kind::Editor
+		&& stencil_term::surface::part::in_prompt_composer(doc, node)
+		&& in_composer(doc, node)
+		&& Props(node.props()).str("lang").is_none_or(str::is_empty)
+		&& !std::iter::successors(Some(node), |n| n.parent().and_then(|id| doc.get(id))).any(|n| {
+			stencil_term::surface::part::asks(n)
+				|| matches!(n.role(), Some("omp.editor.bash" | "omp.editor.python"))
+		})
+}
+
 /// Whether this editor requests Markdown drawing, directly or on its container.
 fn in_composer(doc: &TermDoc, node: &Node) -> bool {
 	let mut at = Some(node);

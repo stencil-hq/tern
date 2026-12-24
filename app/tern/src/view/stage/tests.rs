@@ -686,6 +686,28 @@ fn typing_in_a_hibernated_composer_updates_locally_and_respects_wake_on_type() {
 	assert!(waking(&app, pane), "the first keystroke wakes it");
 }
 
+#[test]
+fn shift_return_in_a_hibernated_composer_continues_a_numbered_list() {
+	use super::super::composer;
+
+	let Asleep { mut app, pane, .. } = asleep();
+	app.session.settings.hibernate.wake_on_type = false;
+	let shift_return = KeyPress::new(Key::Enter, Modifiers { shift: true, ..Modifiers::default() });
+	assert!(composer::insert(&mut app, "Do:"));
+	assert!(composer::key(&mut app, &shift_return));
+	assert!(composer::insert(&mut app, "1. one"));
+	assert!(composer::key(&mut app, &shift_return));
+	assert_eq!(draft(&app, pane), Some("Do:\n1. one\n2. "));
+	assert!(composer::key(&mut app, &shift_return));
+	assert_eq!(draft(&app, pane), Some("Do:\n1. one\n"));
+
+	// ⌥⏎ breaks the line and no more.
+	let option_return = KeyPress::new(Key::Enter, Modifiers { alt: true, ..Modifiers::default() });
+	assert!(composer::insert(&mut app, "1. two"));
+	assert!(composer::key(&mut app, &option_return));
+	assert_eq!(draft(&app, pane), Some("Do:\n1. one\n1. two\n"));
+}
+
 /// Flipping away from a sleeping pane and back keeps its transcript mounted,
 /// each visit counting its time out of sight anew.
 #[test]

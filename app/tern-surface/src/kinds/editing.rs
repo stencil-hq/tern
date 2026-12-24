@@ -23,6 +23,7 @@
 
 use std::collections::VecDeque;
 
+use stencil_markdown::{OrderedMarker, leaves_fence_open, ordered_marker};
 use stencil_textbuf::segment;
 use stencil_ui::EditCommand;
 
@@ -186,6 +187,7 @@ pub enum Plan {
 /// and deletes, typing, cut and copy act on it. An empty text has nothing to
 /// select: every key stays the program's (omp's ⇧↑ recalls a queued message
 /// there). Undo always applies, so a draft cleared by mistake comes back.
+/// A line break applies in an ordered list item only ([`continue_list`]).
 pub fn plan(
 	text: &str,
 	cursor: usize,
@@ -213,6 +215,10 @@ pub fn plan(
 		Op::Insert(typed) => {
 			let (from, to) = sel?.range();
 			return Some(Plan::Replace { from, to, text: typed.to_owned(), copy: None });
+		},
+		Op::Command(EditCommand::InsertNewline) => {
+			let at = cursor.min(len);
+			return continue_list(text, sel.map_or((at, at), Sel::range));
 		},
 		Op::Command(cmd) => cmd,
 	};
@@ -289,6 +295,54 @@ pub fn plan(
 		},
 		_ => None,
 	}
+}
+
+/// A line break over `from..to` (UTF-16) in an ordered Markdown list item:
+/// the next line starts with the next number, indented alike.
+///
+/// On an item left empty after another ([`follows_item`]) it ends the list
+/// instead, clearing the marker; an empty first item still continues, so a
+/// list can be numbered before it is written. `None` outside an item's content
+/// and in a fenced code block.
+fn continue_list(text: &str, (from, to): (usize, usize)) -> Option<Plan> {
+	let at = utf16_to_byte(text, from);
+	let (start, end) = (
+		utf16_to_byte(text, step(text, from, Motion::LineStart)),
+		utf16_to_byte(text, step(text, from, Motion::LineEnd)),
+	);
+	let line = &text[start..end];
+	let item = line.trim_start_matches([' ', '\t']);
+	let indent = &line[..line.len() - item.len()];
+	let OrderedMarker { number, delim, width } = ordered_marker(item)?;
+	if at < start + indent.len() + width || leaves_fence_open(&text[..start]) {
+		return None;
+	}
+	let empty = from == to && item[width..].trim().is_empty();
+	if empty && follows_item(&text[..start], indent.len(), number) {
+		return Some(Plan::Replace {
+			from: byte_to_utf16(text, start),
+			to:   byte_to_utf16(text, end),
+			text: String::new(),
+			copy: None,
+		});
+	}
+	let text = format!("\n{indent}{}{delim} ", number + 1);
+	Some(Plan::Replace { from, to, text, copy: None })
+}
+
+/// Whether item `number`, indented by `indent` bytes, is the next one of a
+/// list `before` ends with. Blank lines and deeper ones (an item's further
+/// lines and nested lists) lie between items.
+fn follows_item(before: &str, indent: usize, number: u64) -> bool {
+	before
+		.lines()
+		.rev()
+		.map(|line| (line.len() - line.trim_start_matches([' ', '\t']).len(), line))
+		.find(|(lead, line)| !line.trim().is_empty() && *lead <= indent)
+		.is_some_and(|(lead, line)| {
+			lead == indent
+				&& ordered_marker(&line[lead..]).is_some_and(|item| item.number + 1 == number)
+		})
 }
 
 /// What `op` does at the caret (`cursor`, UTF-16) of a hibernated editor.
@@ -828,6 +882,71 @@ mod tests {
 		);
 		// Enter, Tab, Escape stay the program's.
 		assert_eq!(run(t, 0, Some(sel(0, 3)), cmd(EditCommand::InsertNewline)), None);
+	}
+
+	/// The text after a line break at `cursor` or over `sel`, its caret as `|`;
+	/// `None` when the key stays the program's.
+	fn broken(text: &str, cursor: usize, sel: Option<Sel>) -> Option<String> {
+		match run(text, cursor, sel, cmd(EditCommand::InsertNewline))? {
+			Plan::Replace { from, to, text: with, copy: None } => {
+				let after = Echo { text: text.to_owned(), cursor }.replaced(from, to, &with);
+				Some(after.typed("|").text)
+			},
+			plan => panic!("not a replacement: {plan:?}"),
+		}
+	}
+
+	#[test]
+	fn a_line_break_numbers_the_next_list_item() {
+		let at_end = |text: &str| broken(text, len16(text), None);
+		assert_eq!(at_end("1.").as_deref(), Some("1.\n2. |"));
+		assert_eq!(at_end("1. ").as_deref(), Some("1. \n2. |"));
+		assert_eq!(at_end("Do:\n9. añade 😀").as_deref(), Some("Do:\n9. añade 😀\n10. |"));
+		assert_eq!(at_end("1) one").as_deref(), Some("1) one\n2) |"));
+		assert_eq!(at_end("1. one\n   1. in").as_deref(), Some("1. one\n   1. in\n   2. |"));
+		// Inside an item the rest of its line moves to the new one.
+		assert_eq!(broken("1. onetwo\nend", 6, None).as_deref(), Some("1. one\n2. |two\nend"));
+		// A selection is replaced.
+		assert_eq!(broken("1. one two", 0, Some(sel(10, 6))).as_deref(), Some("1. one\n2. |"));
+	}
+
+	#[test]
+	fn a_line_break_on_an_empty_item_ends_the_list() {
+		assert_eq!(broken("1. one\n2. ", 10, None).as_deref(), Some("1. one\n|"));
+		assert_eq!(broken("1. one\n2. \nend", 9, None).as_deref(), Some("1. one\n|\nend"));
+		let at_end = |text: &str| broken(text, len16(text), None);
+		// Past an item's further lines, a nested list and blank lines.
+		assert_eq!(at_end("1. a\n   b\n   1. c\n\n2. ").as_deref(), Some("1. a\n   b\n   1. c\n\n|"));
+	}
+
+	#[test]
+	fn a_line_break_never_clears_a_number_that_starts_a_list() {
+		let at_end = |text: &str| broken(text, len16(text), None);
+		assert_eq!(at_end("Answers:\n3.").as_deref(), Some("Answers:\n3.\n4. |"));
+		assert_eq!(at_end("1. one\n5.").as_deref(), Some("1. one\n5.\n6. |"));
+		assert_eq!(at_end("1. one\n   2.").as_deref(), Some("1. one\n   2.\n   3. |"));
+	}
+
+	#[test]
+	fn a_line_break_in_a_fenced_code_block_is_the_programs() {
+		let at_end = |text: &str| broken(text, len16(text), None);
+		assert_eq!(at_end("```\n1. raw"), None);
+		assert_eq!(at_end("~~~sh\n1. a\n2. "), None);
+		// An item's own fence, under its marker or on its line.
+		assert_eq!(at_end("10. run\n    ```\n    1. raw"), None);
+		let after = "1. ```sh\n   ls\n   ```\n2. next";
+		assert_eq!(at_end(after), Some(format!("{after}\n3. |")));
+		assert_eq!(at_end("```\nraw\n```\n1. one").as_deref(), Some("```\nraw\n```\n1. one\n2. |"));
+	}
+
+	#[test]
+	fn a_line_break_outside_a_list_item_is_the_programs() {
+		for text in ["one", "- one", "1.5 times", "1.one", "2024", "1. one\nplain"] {
+			assert_eq!(broken(text, len16(text), None), None, "{text:?}");
+		}
+		// Before or inside the marker.
+		assert_eq!(broken("1. one", 0, None), None);
+		assert_eq!(broken("1. one", 1, None), None);
 	}
 
 	#[test]
