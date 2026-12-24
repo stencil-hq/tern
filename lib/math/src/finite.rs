@@ -7,7 +7,7 @@ use std::fmt;
 ///
 /// [`Self::new`] is the one rejection point: a non-finite input yields
 /// `None` and the boundary taking it leaves its state as it was.
-#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FiniteF32(f32);
 
 impl FiniteF32 {
@@ -74,6 +74,13 @@ impl Ord for FiniteF32 {
 	#[inline]
 	fn cmp(&self, other: &Self) -> std::cmp::Ordering {
 		self.0.total_cmp(&other.0)
+	}
+}
+
+impl PartialOrd for FiniteF32 {
+	#[inline]
+	fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+		Some(self.cmp(other))
 	}
 }
 
