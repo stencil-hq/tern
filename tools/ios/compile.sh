@@ -37,7 +37,11 @@ fi
 
 target=aarch64-apple-ios
 rustup target add "$target" >&2
-export SDKROOT=$sdk IPHONEOS_DEPLOYMENT_TARGET=$ios_target
+# CMake before 3.31 (it builds opus) takes an iOS SDK only by its name. The
+# path stays the same between builds: cargo compiles the C again when it changes.
+named=$(mkdir -p "${CARGO_TARGET_DIR:-target}/ios" && cd "${CARGO_TARGET_DIR:-target}/ios" && pwd)/iPhoneOS.sdk
+ln -sfn "$(cd "$sdk" && pwd)" "$named"
+export SDKROOT=$named IPHONEOS_DEPLOYMENT_TARGET=$ios_target
 export CC_aarch64_apple_ios=clang CXX_aarch64_apple_ios=clang++ AR_aarch64_apple_ios=llvm-ar
 # cc probes for optional flags with -Werror: clang's warning that the SDK is
 # another platform's would fail every probe, and drop the flags.

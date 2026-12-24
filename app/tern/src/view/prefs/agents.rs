@@ -57,7 +57,7 @@ fn host_agents(model: &mut TernPrefsModel) -> &mut AgentSettings {
 pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	default(doc, prefs, model);
 	chat(doc, prefs, model);
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "ios"))]
 	live_voice(doc, prefs, model);
 	notifications(doc, prefs, model);
 	hibernation(doc, prefs, model, cfg!(wasm));
@@ -244,13 +244,49 @@ fn default(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	);
 }
 
-/// Live voice: the microphone and speaker this window hosts an omp's
-/// `/live` voice with, for an omp on another machine
-/// ([`crate::live_audio`]): this machine's devices, saved by id, the system
-/// default first. A saved device not plugged in stays listed by its id.
-#[cfg(desktop)]
+/// Settings for an omp's `/live` on another machine. On iPhone and iPad
+/// the system chooses the microphone and speaker together.
+#[cfg(any(desktop, target_os = "ios"))]
 fn live_voice(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.agents.live_voice"));
+	#[cfg(desktop)]
+	live_devices(doc, prefs, model, sec);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.live_echo_cancellation"),
+		&stencil_i18n::tr!("prefs.agents.live_echo_cancellation_detail"),
+		|s| s.live_echo_cancellation,
+		|s, v| s.live_echo_cancellation = v,
+	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.live_noise_suppression"),
+		&stencil_i18n::tr!("prefs.agents.live_noise_suppression_detail"),
+		|s| s.live_noise_suppression,
+		|s, v| s.live_noise_suppression = v,
+	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.live_auto_gain"),
+		&stencil_i18n::tr!("prefs.agents.live_auto_gain_detail"),
+		|s| s.live_auto_gain,
+		|s, v| s.live_auto_gain = v,
+	);
+}
+
+/// Desktop devices by id, system default first. A saved device not
+/// plugged in stays listed by its id.
+#[cfg(desktop)]
+fn live_devices(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, sec: NodeId) {
 	let options = |devices: omp_voice::VoiceResult<Vec<omp_voice::device::AudioDevice>>,
 	               saved: &str| {
 		let default = stencil_i18n::tr!("prefs.agents.live_system_default").into_owned();
@@ -293,36 +329,6 @@ fn live_voice(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel)
 		&named(&outputs),
 		|s| s.live_output.clone(),
 		|s, v| s.live_output = v,
-	);
-	switch(
-		doc,
-		prefs,
-		model,
-		sec,
-		&stencil_i18n::tr!("prefs.agents.live_echo_cancellation"),
-		&stencil_i18n::tr!("prefs.agents.live_echo_cancellation_detail"),
-		|s| s.live_echo_cancellation,
-		|s, v| s.live_echo_cancellation = v,
-	);
-	switch(
-		doc,
-		prefs,
-		model,
-		sec,
-		&stencil_i18n::tr!("prefs.agents.live_noise_suppression"),
-		&stencil_i18n::tr!("prefs.agents.live_noise_suppression_detail"),
-		|s| s.live_noise_suppression,
-		|s, v| s.live_noise_suppression = v,
-	);
-	switch(
-		doc,
-		prefs,
-		model,
-		sec,
-		&stencil_i18n::tr!("prefs.agents.live_auto_gain"),
-		&stencil_i18n::tr!("prefs.agents.live_auto_gain_detail"),
-		|s| s.live_auto_gain,
-		|s, v| s.live_auto_gain = v,
 	);
 }
 

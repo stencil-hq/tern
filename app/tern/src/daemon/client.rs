@@ -2395,8 +2395,8 @@ impl Client {
 	}
 
 	/// Tells the daemon this window hosts the live audio of the panes it
-	/// shows ([`Request::LiveAudio`]): a desktop Tern on another machine
-	/// then gets [`Update::LiveCall`]s.
+	/// shows ([`Request::LiveAudio`]): on another machine it then gets
+	/// [`Update::LiveCall`]s.
 	pub fn offer_live_audio(&self) {
 		self.shared.offer(Offer::LiveAudio);
 	}

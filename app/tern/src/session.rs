@@ -206,7 +206,7 @@ pub struct Session {
 	window_key:            String,
 	/// The live audio calls this window hosts for programs on other
 	/// machines ([`crate::live_audio`]).
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "ios"))]
 	live:                  crate::live_audio::LiveAudio,
 	/// The machines the spaces run on, this one first ([`hosts`]): each
 	/// with its daemon client and id block.
@@ -769,7 +769,7 @@ impl Session {
 			#[cfg(unix)]
 			private_home: home,
 			window_key: String::new(),
-			#[cfg(desktop)]
+			#[cfg(any(desktop, target_os = "ios"))]
 			live: crate::live_audio::LiveAudio::default(),
 			hosts: vec![hosts::Host::local(2, lenses)],
 			wakes: Wakes {

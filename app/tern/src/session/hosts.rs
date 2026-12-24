@@ -1300,6 +1300,10 @@ impl Session {
 	/// machine when it was there.
 	#[cfg(native)]
 	pub(super) fn drop_host_state(&mut self, id: HostId) {
+		// A host taken away sends no Lost update: end the calls this window
+		// hosts for it here, or their microphone stays on.
+		#[cfg(any(desktop, target_os = "ios"))]
+		self.live.reconnected(id, None);
 		if let Some(host) = self.host_mut(id) {
 			host.git = None;
 		}

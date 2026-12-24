@@ -279,7 +279,7 @@ pub const HOLD_LEVEL: u32 = 83;
 /// First level whose clients on another machine host a pane program's
 /// live audio (TSP feature `live-audio`).
 ///
-/// A desktop Tern says so after its hello ([`Request::LiveAudio`]), and
+/// A viewer says so after its hello ([`Request::LiveAudio`]), and
 /// the daemon then lists it among the pane's `audio-endpoints` and routes
 /// the program's `live-*` queries to it ([`Reply::LiveCall`]).
 pub const LIVE_AUDIO_LEVEL: u32 = 82;

@@ -810,8 +810,8 @@ pub enum Request {
 		action: RecordAction,
 	},
 	/// This client hosts the live audio of the panes it shows for their
-	/// programs (right after its hello; [`LIVE_AUDIO_LEVEL`]): a desktop
-	/// Tern on another machine. Only a [`ClientKind::Remote`] one's counts.
+	/// programs (right after its hello; [`LIVE_AUDIO_LEVEL`]). The daemon
+	/// counts this offer only from a [`ClientKind::Remote`] viewer.
 	LiveAudio,
 	/// The hosting viewer's answer to [`Reply::LiveCall`] `op` of pane
 	/// `pane`'s call `call` ([`LIVE_AUDIO_LEVEL`]), which the daemon writes

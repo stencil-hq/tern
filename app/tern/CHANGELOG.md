@@ -27,6 +27,10 @@ versions (`src/changelog.rs`).
 
 - Text in native UI can be struck through in its own color with the `strike` style
 
+#### iOS & Android
+
+- On iPhone and iPad, talk to omp on another computer with `/live` using your device's microphone and speaker or a headset
+
 ### Changed
 
 - **Lighter on your machine**: scrolling uses less GPU, fast terminal output less CPU, and text and blurred panels less video memory
@@ -72,6 +76,7 @@ versions (`src/changelog.rs`).
 - Linux hosts: one program running out of memory could drop every connection (existing hosts need `OOMPolicy=continue` in `tern-remote.service`)
 - Logging in to a host could ask the wrong hardware key to sign, ignoring `IdentitiesOnly` in `~/.ssh/config`
 - A key that didn't sign in time, such as an untouched hardware key, was reported as the host not answering
+- Your microphone could stay on after you disconnected or removed a host during a live voice call
 
 #### Tabs
 

@@ -1446,9 +1446,9 @@ impl Session {
 	/// daemon heard none of it, so scripts there would get `no_window`.
 	fn offer(&self, host: HostId, client: &Client, level: u32) {
 		super::web::offer_browsers(host, client, level);
-		// A desktop window hosts the live audio of another machine's panes
-		// ([`crate::live_audio`]); its own machine's share its devices.
-		#[cfg(desktop)]
+		// Host live audio for remote panes only. Local programs already
+		// share this window's devices.
+		#[cfg(any(desktop, target_os = "ios"))]
 		if host != LOCAL && level >= crate::daemon::wire::LIVE_AUDIO_LEVEL {
 			client.offer_live_audio();
 		}
@@ -3031,7 +3031,7 @@ impl Session {
 				Update::Link(link) => {
 					// A new connection's daemon knows none of the calls the
 					// last one's hosted.
-					#[cfg(desktop)]
+					#[cfg(any(desktop, target_os = "ios"))]
 					self.live.reconnected(host, Some(daemon.conn_id()));
 					if self.link_changed(host, link) {
 						// The connection reached may be a daemon that started or
@@ -3046,19 +3046,19 @@ impl Session {
 					}
 				},
 				Update::Lost => {
-					#[cfg(desktop)]
+					#[cfg(any(desktop, target_os = "ios"))]
 					self.live.reconnected(host, None);
 					self.lose_host(host);
 				},
-				#[cfg(desktop)]
+				#[cfg(any(desktop, target_os = "ios"))]
 				Update::LiveCall { pane, call, ask, conn } => {
 					let media = crate::live_audio::Media::of(&self.settings);
 					self
 						.live
 						.call(host, &daemon, (pane, call, conn), ask, &media);
 				},
-				// Never offered ([`crate::live_audio`] is desktop only).
-				#[cfg(not(desktop))]
+				// Web and Android viewers never offer live audio.
+				#[cfg(not(any(desktop, target_os = "ios")))]
 				Update::LiveCall { .. } => {},
 				Update::BrowserCall { call, json, conn } => {
 					self.queue_browser_call(host, &daemon, (call, conn), json);
