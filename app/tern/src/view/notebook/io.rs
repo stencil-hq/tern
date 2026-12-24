@@ -1344,7 +1344,7 @@ pub fn blocks_of(app: &Tern, target: guard::Target) -> Vec<u64> {
 		guard::Target::Pane(id) => vec![id],
 		guard::Target::Tab(id) => in_tabs(&|t| t.id == id),
 		guard::Target::Space(id) => in_tabs(&|t| t.space == id),
-		guard::Target::Window => in_tabs(&|_| true),
+		guard::Target::Window | guard::Target::WindowEnd => in_tabs(&|_| true),
 	};
 	ids.into_iter()
 		.filter(|id| {

@@ -409,7 +409,7 @@ pub fn quit(app: &mut Tern, host: HostId, targets: super::procs::Targets, force:
 /// What closing `target` does to the window's programs, host by host:
 /// nothing to say of anything but a window that closes for good.
 fn fate_of(app: &Tern, target: guard::Target) -> CloseFate {
-	if target == guard::Target::Window && super::windows::close_ends_sessions(app) {
+	if target == guard::Target::WindowEnd {
 		app.session.close_fate()
 	} else {
 		CloseFate::default()
@@ -448,7 +448,7 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		(guard::Target::Pane(_), 1) => String::from("block"),
 		(guard::Target::Tab(_), 1) => String::from("tab"),
 		(guard::Target::Space(_), 1) => String::from("session"),
-		(guard::Target::Window, _) => String::from("window"),
+		(guard::Target::Window | guard::Target::WindowEnd, _) => String::from("window"),
 		(guard::Target::Pane(_), n) => format!("{n} blocks"),
 		(guard::Target::Tab(_), n) => format!("{n} tabs"),
 		(guard::Target::Space(_), n) => format!("{n} sessions"),
@@ -458,31 +458,17 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		[one] => Some(tr!("stage.ask.is_running", one = AsRef::<str>::as_ref(&one))),
 		many => Some(tr!("stage.ask.programs_running", many_len = many.len())),
 	};
-	// Closing the last window quits the app, which keeps its programs; any
-	// other window ends those nobody else holds ([`super::windows::close`]).
-	let window = target == guard::Target::Window;
-	let keeps = window && !super::windows::close_ends_sessions(app);
 	let fate = fate_of(app, target);
-	let ends = if window {
-		guard::blocks(app, target)
-			.into_iter()
-			.filter(|&id| fate.ends.contains(&hosts::host_of(id)))
-			.filter_map(|id| app.session.pane(id))
-			.any(Pane::runs_program)
-	} else {
-		!running.is_empty()
+	let kept = target == guard::Target::WindowEnd && fate.ends.is_empty() && !fate.stays.is_empty();
+	let detail = match target {
+		guard::Target::Window if app.session.attached() => tr!("stage.ask.keeps_programs"),
+		guard::Target::WindowEnd if kept => tr!("stage.ask.keeps_programs"),
+		guard::Target::WindowEnd if running.is_empty() => tr!("stage.ask.window_end_shells"),
+		guard::Target::WindowEnd => tr!("stage.ask.window_end_programs"),
+		_ if running.is_empty() => tr!("stage.ask.shells_end"),
+		_ => tr!("stage.ask.programs_end"),
 	};
-	let mut details: Vec<String> = Vec::new();
-	if keeps {
-		details.push(tr!("stage.ask.keeps_programs").into_owned());
-	} else if fate.stays.is_empty() || !fate.ends.is_empty() {
-		let end = if ends {
-			tr!("stage.ask.programs_end")
-		} else {
-			tr!("stage.ask.shells_end")
-		};
-		details.push(end.into_owned());
-	}
+	let mut details = vec![detail.into_owned()];
 	if !fate.stays.is_empty() {
 		details.push(if fate.ends.is_empty() && !fate.keeping.is_empty() {
 			let who = viewers(&fate.keeping);
@@ -506,6 +492,11 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 	if let Some(open) = app.asks.closing.take() {
 		open.close(&mut app.ui);
 	}
+	let ends = match target {
+		guard::Target::WindowEnd => !kept,
+		guard::Target::Window if app.session.attached() => false,
+		_ => !running.is_empty(),
+	};
 	let panel = app.regions.panel;
 	let handle = Dialog::new(tr!("stage.ask.close", what = AsRef::<str>::as_ref(&what)))
 		.alert()
@@ -1162,9 +1153,9 @@ mod tests {
 		assert!(app.session.pane(pane).is_none(), "Close ends it");
 	}
 
-	/// Closing one of several windows says that its programs run on while
-	/// somebody views them elsewhere, and who; once that viewer left, the
-	/// answer to it closes nothing and the question says they end.
+	/// Close Window & End Sessions says that programs run on while somebody
+	/// views them elsewhere, and who; once that viewer left, the answer
+	/// closes nothing and the question says they end.
 	#[cfg(desktop)]
 	#[test]
 	fn a_window_viewed_elsewhere_asks_again_once_its_programs_would_end() {
@@ -1229,15 +1220,22 @@ mod tests {
 			keeping: vec![String::from("can@laptop")],
 			losing:  Vec::new(),
 		}));
-		assert_eq!(guard::close(&mut app, guard::Target::Window), guard::Closing::Asking);
+		assert_eq!(guard::close(&mut app, guard::Target::WindowEnd), guard::Closing::Asking);
 		let text = asked(&app).expect("a question");
-		assert!(text.contains(&keeps[..]) && !text.contains(&ends[..]), "{text}");
+		let ending = tr!("stage.ask.window_end_programs");
+		assert!(
+			text.contains(&keeps[..]) && !text.contains(&ends[..]) && !text.contains(&ending[..]),
+			"{text}"
+		);
 
 		client.hear(Reply::Viewers(Viewers::default()));
 		confirm(&mut app);
 		assert!(!app.close_window, "nobody was told the programs end");
 		let text = asked(&app).expect("another question");
-		assert!(text.contains(&ends[..]) && !text.contains(&keeps[..]), "{text}");
+		assert!(
+			(text.contains(&ends[..]) || text.contains(&ending[..])) && !text.contains(&keeps[..]),
+			"{text}"
+		);
 		confirm(&mut app);
 		assert!(app.close_window);
 	}

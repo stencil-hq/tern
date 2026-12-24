@@ -41848,3 +41848,6 @@ ur = "ایجنٹ انسپیکٹر چھپائیں"
 vi = "Ẩn Trình kiểm tra tác nhân"
 zh-Hans = "隐藏智能体检查器"
 zh-Hant = "隱藏智慧代理檢閱器"
+
+[core.commands.close_window_end_sessions]
+en = "Close Window & End Sessions"

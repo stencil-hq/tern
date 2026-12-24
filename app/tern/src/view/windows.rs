@@ -21,10 +21,8 @@
 //! it in a window of its own, `launch`). Quitting keeps
 //! every window's sessions in the daemon for the next launch, each window
 //! leaving it as it quits rather than as the process exits
-//! (`leave_daemon`), as does
-//! closing the last window, which
-//! quits the app. Closing a window while others stay open closes it for
-//! good ([`close`]): its programs end and it does not come back. Windows
+//! (`leave_daemon`), as does closing any window. Only Close Window & End
+//! Sessions ends programs, and only when no other window shows them. Windows
 //! share the Stencil account. One carries the updater: the first, and once it
 //! closed the first of those still open ([`inherit`]). Each window's
 //! title is its session's name, so Mission Control and the Window menu tell
@@ -1082,46 +1080,21 @@ pub fn open_keys() -> Vec<String> {
 	})
 }
 
-/// Whether closing window `app` now ends its sessions.
-///
-/// It does while another of the process's windows than the quick terminal
-/// stays open and no quit is under way. Closing the last window quits the
-/// app, which keeps them for the next launch.
-pub fn close_ends_sessions(app: &Tern) -> bool {
-	let Some(id) = slot_of(app) else {
-		return false;
-	};
-	REGISTRY.with_borrow(|r| {
-		let quick = r.quick_slot();
-		r.quitting.is_none()
-			&& r
-				.open
-				.iter()
-				.any(|(slot, _)| *slot != id && Some(*slot) != quick)
-	})
-}
-
-/// Window `app` closes now, running its side of quitting first.
+/// Detach window `app`, or end its sessions not mirrored in another window
+/// when the user explicitly chose Close Window & End Sessions.
 ///
 /// Closed notes within their Undo go, unsaved text and queued settings
-/// saves are written, as for ⌘Q. It closes for good
-/// ([`Session::close_window`]: its sessions end and no launch reopens it)
-/// when [`close_ends_sessions`], else keeping them (`leave_daemon`). The
-/// last open window quits the app with it, so it also installs a
-/// downloaded build.
-///
-/// [`Session::close_window`]: crate::session::Session::close_window
-pub fn close(app: &mut Tern) {
+/// saves are written, as for ⌘Q. The last open window quits the app with it,
+/// so it also installs a downloaded build.
+pub fn close(app: &mut Tern, end_sessions: bool) {
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	take_back(app);
-	let ends = close_ends_sessions(app);
 	let last = alone(app);
 	super::window::quit(app, last);
-	if ends {
+	if end_sessions {
 		app.session.close_window();
-	}
-	#[cfg(desktop)]
-	if !ends {
+	} else {
+		#[cfg(desktop)]
 		leave_daemon(app);
 	}
 	#[cfg(desktop)]

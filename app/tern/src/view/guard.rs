@@ -8,14 +8,11 @@
 //! blocks it held when locked, with a toast. Otherwise
 //! [`Settings::confirm_close`](crate::settings::Settings::confirm_close)
 //! says whether a dialog ([`super::ask::close`]) asks first: never,
-//! when a program other than an idle shell would end, or always. Closing a
-//! window while others stay open ends its programs, unless someone views
-//! them in a window elsewhere (the dialog says which), and it does not come
-//! back ([`super::windows::close`]), so a locked session refuses it too;
-//! closing the last window quits the app, whose programs keep running in
-//! the daemon for the next launch, so the lock leaves it alone. The
-//! confirmation applies either way, to quitting (⌘Q, Quit Tern) too
-//! ([`quit`]). SQLite blocks with
+//! when a program other than an idle shell would end, or always. Closing
+//! a window and quitting detach from the daemon. Only an explicit
+//! [`Target::WindowEnd`] ends sessions not shown in another window, so a
+//! lock refuses that command but not a detach. The confirmation applies
+//! either way, to quitting (⌘Q, Quit Tern) too ([`quit`]). SQLite blocks with
 //! unwritten changes (or in-memory data) ask Write / Discard / Cancel before
 //! any of these, the window and quitting included
 //! (`super::sqlite::guard_close`); notebooks with unsaved changes ask Save
@@ -45,8 +42,10 @@ pub enum Target {
 	Tab(u64),
 	/// Session (space) `id`.
 	Space(u64),
-	/// The window.
+	/// The window (detaches and keeps sessions alive in the daemon).
 	Window,
+	/// Close the window and end sessions not shown in another window.
+	WindowEnd,
 }
 
 /// The immediate outcome of a guarded close request.
@@ -121,13 +120,13 @@ pub fn close_or_window(app: &mut Tern, target: Option<Target>) {
 	}
 }
 
-/// The window's close button was pressed: whether to keep it open, asking
-/// first as [`close`] does (the answer closes it on the next sync).
+/// The window's close button was pressed: whether to keep it open.
+///
+/// When attached to the session daemon, closing a window detaches cleanly
+/// and keeps every program and agent running mid-turn, so running-program
+/// prompts are skipped (while `ConfirmClose::Always` and unsaved
+/// SQLite/notebook checks are still honored).
 pub fn window_requested(app: &mut Tern) -> bool {
-	if let Some(space) = locked(app, Target::Window) {
-		refuse_locked(app, space);
-		return true;
-	}
 	// Closing the window closes its database connections.
 	if super::sqlite::guard_close(app, Target::Window) {
 		return true;
@@ -138,7 +137,7 @@ pub fn window_requested(app: &mut Tern) -> bool {
 	}
 	let running = running(app, Target::Window);
 	if !asks(app.session.settings.confirm_close, running.len()) {
-		super::windows::close(app);
+		super::windows::close(app, false);
 		return false;
 	}
 	super::ask::close(app, vec![Target::Window], &running);
@@ -181,12 +180,9 @@ pub fn close_tabs(app: &mut Tern, ids: &[u64]) -> Closing {
 
 /// Whether a message box asks before quitting.
 ///
-/// Quitting (⌘Q, Quit Tern in the menus and the palette) was asked, its
-/// unsaved databases and notebooks settled; the box asks first, as closing
-/// the last window does ([`window_requested`]), per
-/// [`Settings::confirm_close`](crate::settings::Settings::confirm_close)
-/// and the window's busy programs. Its answer quits
-/// ([`super::ask::quit_tern`]).
+/// When attached to the session daemon, quitting detaches cleanly and leaves
+/// all live programs and agents running mid-turn, so running-program prompts
+/// are skipped while `ConfirmClose::Always` is still honored.
 pub fn quit(app: &mut Tern) -> bool {
 	let running = running(app, Target::Window);
 	if !asks(app.session.settings.confirm_close, running.len()) {
@@ -239,8 +235,8 @@ pub fn perform(app: &mut Tern, target: Target) -> bool {
 			}
 		},
 		Target::Space(id) => app.session.close_space(id),
-		Target::Window => {
-			super::windows::close(app);
+		Target::Window | Target::WindowEnd => {
+			super::windows::close(app, target == Target::WindowEnd);
 			app.close_window = true;
 		},
 	}
@@ -266,9 +262,9 @@ const fn asks(policy: ConfirmClose, running: usize) -> bool {
 	}
 }
 
-/// The locked session `target` belongs to, if it does: for the window, a
-/// locked session of its own when closing it ends its sessions
-/// ([`super::windows::close_ends_sessions`]).
+/// The locked session `target` belongs to, if it does: for
+/// [`Target::WindowEnd`], any locked session in the window; a normal
+/// [`Target::Window`] close only detaches, so locks do not block it.
 fn locked(app: &Tern, target: Target) -> Option<u64> {
 	let s = &app.session;
 	let space = match target {
@@ -284,7 +280,7 @@ fn locked(app: &Tern, target: Target) -> Option<u64> {
 				.then_some(space.id);
 		},
 		Target::Space(id) => id,
-		Target::Window if super::windows::close_ends_sessions(app) => {
+		Target::WindowEnd => {
 			return s.spaces.iter().map(|sp| sp.id).find(|&id| s.is_locked(id));
 		},
 		Target::Window => return None,
@@ -292,11 +288,13 @@ fn locked(app: &Tern, target: Target) -> Option<u64> {
 	s.is_locked(space).then_some(space)
 }
 
-/// The labels of the busy programs ([`Pane::runs_program`]) closing
-/// `target` would end (for the last window, and one viewed elsewhere: that
-/// it would leave running).
+/// The busy programs a close could end. Detaching leaves them all running;
+/// [`ConfirmClose::Always`] still asks even with an empty list.
 pub(super) fn running(app: &Tern, target: Target) -> Vec<String> {
 	let s = &app.session;
+	if target == Target::Window && s.attached() {
+		return Vec::new();
+	}
 	blocks(app, target)
 		.into_iter()
 		.filter_map(|id| s.pane(id))
@@ -317,7 +315,7 @@ pub(super) fn blocks(app: &Tern, target: Target) -> Vec<u64> {
 			.filter(|t| t.space == id)
 			.flat_map(|t| t.blocks())
 			.collect(),
-		Target::Window => s.tabs.iter().flat_map(|t| t.blocks()).collect(),
+		Target::Window | Target::WindowEnd => s.tabs.iter().flat_map(|t| t.blocks()).collect(),
 	}
 }
 
@@ -397,5 +395,133 @@ mod tests {
 			shut(&mut app);
 			assert!(!super::super::file::note_undo_pending(&app), "the note went with the window");
 		}
+	}
+
+	/// Closing a daemon-backed secondary window detaches its live PTY so a
+	/// subsequent attach finds it still running, honors `ConfirmClose::Always`
+	/// while skipping running-program prompts on detach, and lets explicit
+	/// `Target::WindowEnd` refuse when locked and remove the session when
+	/// unlocked.
+	#[test]
+	#[cfg(all(unix, desktop))]
+	fn daemon_secondary_window_detaches_on_close_and_ends_on_window_end() {
+		use std::{
+			thread,
+			time::{Duration, Instant},
+		};
+
+		use crate::daemon::{client::Client, wire::ClientKind};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let socket = crate::daemon::private_socket(dir.path());
+		let served = socket.clone();
+		stencil_thread::Builder::new("tern-guard-daemon", stencil_thread::Qos::User)
+			.spawn(move || crate::daemon::serve(&served))
+			.expect("daemon thread");
+
+		let connect = |kind, key: &str| {
+			let deadline = Instant::now() + Duration::from_secs(5);
+			loop {
+				match Client::connect_as(&socket, kind, key) {
+					Ok(attached) => break attached,
+					Err(error) => assert!(Instant::now() < deadline, "no daemon: {error}"),
+				}
+				thread::sleep(Duration::from_millis(5));
+			}
+		};
+
+		let (script, _) = connect(ClientKind::Cli, "2");
+		let attach_window = |key: &str, confirm_close: ConfirmClose| {
+			let (client, welcome) = connect(ClientKind::Window, key);
+			let conn = client.conn_id();
+			let settings =
+				Settings { shell: String::from("/bin/sh"), confirm_close, ..Default::default() };
+			let mut session = Session::new(settings, dir.path().to_path_buf(), true);
+			session.set_window_key(String::from(key));
+			session.attach(client, welcome);
+			session.set_wake(stencil_thread::Wake::Noop);
+			(Tern::new(session), conn)
+		};
+
+		let wait_detached = |conn: u64| {
+			let deadline = Instant::now() + Duration::from_secs(5);
+			while script
+				.inspect()
+				.expect("inspect")
+				.clients
+				.iter()
+				.any(|c| c.conn == conn)
+			{
+				assert!(Instant::now() < deadline, "window {conn} stayed attached");
+				thread::sleep(Duration::from_millis(10));
+			}
+		};
+
+		let (mut primary, _) = attach_window("", ConfirmClose::RunningPrograms);
+		let (mut secondary, conn1) = attach_window("2", ConfirmClose::Always);
+		let pane_id = secondary.session.new_agent_block(String::from("sleep 60"));
+		assert!(
+			secondary
+				.session
+				.pane(pane_id)
+				.expect("live pane")
+				.runs_program()
+		);
+
+		// `ConfirmClose::Always` is still honored on normal window close and
+		// quit.
+		assert!(window_requested(&mut secondary), "Always prompts on window close");
+		assert!(quit(&mut secondary), "Always prompts on quit");
+		assert_eq!(close(&mut secondary, Target::Window), Closing::Asking);
+
+		// Under `RunningPrograms`, normal close detaches without prompting and
+		// keeps the secondary window's live PTY alive in the daemon.
+		secondary.session.settings.confirm_close = ConfirmClose::RunningPrograms;
+		assert!(!quit(&mut secondary), "RunningPrograms skips quit prompt when attached");
+		assert!(!window_requested(&mut secondary), "RunningPrograms detaches without prompting");
+		wait_detached(conn1);
+
+		let inspect = script.inspect().expect("inspect after detach");
+		assert!(
+			inspect
+				.panes
+				.iter()
+				.any(|p| p.pane == pane_id && p.exited.is_none() && !p.hibernated),
+			"detached secondary window kept its live PTY in the daemon"
+		);
+
+		// Reattaching to key "2" picks up the same live PTY.
+		let (mut reattached, conn2) = attach_window("2", ConfirmClose::Never);
+		assert_eq!(
+			reattached.session.focus_id(),
+			Some(pane_id),
+			"reattached window resumed the surviving pane"
+		);
+
+		// Locked session blocks `Target::WindowEnd` but never blocks detach.
+		let space = reattached.session.space;
+		reattached.session.set_locked(space, true);
+		assert_eq!(locked(&reattached, Target::Window), None);
+		assert_eq!(close(&mut reattached, Target::WindowEnd), Closing::Refused);
+
+		// Unlocking allows `Target::WindowEnd` to close the window and end its
+		// PTY.
+		reattached.session.set_locked(space, false);
+		assert_eq!(close(&mut reattached, Target::WindowEnd), Closing::Closed);
+		wait_detached(conn2);
+
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while script
+			.inspect()
+			.expect("inspect after WindowEnd")
+			.panes
+			.iter()
+			.any(|p| p.pane == pane_id)
+		{
+			assert!(Instant::now() < deadline, "WindowEnd did not end secondary window's PTY");
+			thread::sleep(Duration::from_millis(10));
+		}
+		primary.session.close_window();
+		script.shutdown(true).expect("stop private daemon");
 	}
 }

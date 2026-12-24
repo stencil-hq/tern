@@ -21,6 +21,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- Closing a window keeps its terminals running; **Close Window & End Sessions** ends only sessions not open in another window
 - Tables in chats have padded cells and give long text a readable width: short columns wrap to two lines first, then the table scrolls sideways
 - Scrolling a chat takes the GPU far less work under the composer and the Latest button, most of all in light themes
 - Chats, menus and Settings scroll with less GPU work on phones, most of all with Qualcomm Adreno graphics

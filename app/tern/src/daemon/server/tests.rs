@@ -1366,6 +1366,29 @@ fn sessions_kept_without_blocks_survive_an_idle_stop_and_a_cold_restore() {
 	assert!(!next.windows.layouts.contains_key("2"));
 }
 
+#[test]
+fn panes_in_one_directory_resume_only_their_own_chat() {
+	let (_wakeup, mut daemon) = profile_daemon();
+	for (id, session) in [(1, "codex:first"), (2, "codex:second")] {
+		fed_pane(&mut daemon, id, "");
+		let mut pane = Daemon::snapshot_pane(id, &daemon.panes[&id], 0);
+		pane.program = String::from("/bin/sh");
+		pane.cwd = String::from("/tmp/my  repo");
+		pane.command = Some(String::from("codex -C '/tmp/my  repo'"));
+		pane.acp_session = Some(session.to_owned());
+		let line = daemon
+			.plan_launch(&pane, true)
+			.typed
+			.expect("resume a chat");
+		assert!(line.ends_with(&format!(" --resume '{session}'")), "{line}");
+		pane.acp_session = None;
+		assert_eq!(
+			daemon.plan_launch(&pane, true).typed.as_deref(),
+			Some("codex -C '/tmp/my  repo'")
+		);
+	}
+}
+
 #[cfg(unix)]
 #[test]
 fn a_chat_whose_folder_is_missing_waits_for_it_instead_of_resuming_elsewhere() {

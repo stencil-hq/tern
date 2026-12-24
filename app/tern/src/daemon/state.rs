@@ -1097,8 +1097,13 @@ pub(super) fn clean_resume_dir(dir: &Path) {
 
 /// What a restored login shell (its `args` run no command) is typed at its
 /// first prompt to run again `command`, the command line it was running:
-/// the line as it was, when [`restartable`]. `None` when `args` run a
+/// the line verbatim, when [`restartable`]. `None` when `args` run a
 /// command (`-c`: [`rerun`] runs it again) or the line is not restartable.
+///
+/// Exact conversation resume happens earlier via OSC 7577 ([`plan_resume`])
+/// or saved chat handles ([`relaunch`] / [`typed_reopen`]). Without a saved
+/// session ID, the fallback keeps the command verbatim rather than guessing
+/// `--continue` / `--last` across multiple panes in the same project.
 pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<String> {
 	if args.iter().any(|a| a == "-c") {
 		return None;
@@ -1110,8 +1115,8 @@ pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<Stri
 /// one simple command (no list, pipe, redirection, substitution, variable
 /// or control character, which could do more than start it) whose program
 /// is interactive and does nothing until asked: an agent CLI, a terminal
-/// editor, a monitor, a pager, lazygit. Builds, servers and scripts are
-/// not: running them again unasked could repeat what they did.
+/// editor, a monitor, a pager, lazygit. This classifies the executable,
+/// never rewrites its arguments or infers a session from the directory.
 pub(super) fn restartable(line: &str) -> bool {
 	use crate::program::Program;
 	if line.trim().is_empty()
@@ -2667,6 +2672,13 @@ mod tests {
 			"claude",
 			"claude --dangerously-skip-permissions",
 			"FOO=1 codex",
+			"codex resume abc",
+			"opencode",
+			"opencode run \"Explain this repository\"",
+			"env FOO=1 opencode --model foo run 'prompt'",
+			"codex -C '/tmp/my  repo' exec 'prompt'",
+			"claude -p \"summarize\"",
+			"gemini -p \"summarize\"",
 			"/opt/homebrew/bin/nvim notes.md",
 			"tern acp claude",
 			"omp",
@@ -2678,13 +2690,21 @@ mod tests {
 			"nvim.exe",
 		] {
 			assert!(restartable(line) || line.starts_with("tern acp"), "{line:?}");
-			// An agent pane whose chat reported no session runs it again.
+			// An agent pane whose chat reported no session runs it again verbatim
+			// without guessing `--continue` / `--last` across sibling panes.
 			let args = own(&["-l", "-c", line]);
 			assert_eq!(rerun("/bin/zsh", &args), Some(args.clone()), "{line:?}");
-			// A shell that was running it gets it typed again.
-			assert_eq!(typed_rerun(&own(&["-l"]), Some(line)).is_some(), restartable(line));
+			let expected = restartable(line).then_some(line);
+			assert_eq!(typed_rerun(&own(&["-l"]), Some(line)).as_deref(), expected);
 		}
-		assert_eq!(typed_rerun(&own(&["-l"]), Some("claude")).as_deref(), Some("claude"));
+		assert_eq!(
+			typed_rerun(&own(&["-l"]), Some("codex -C '/tmp/my  repo'")).as_deref(),
+			Some("codex -C '/tmp/my  repo'")
+		);
+		assert_eq!(
+			typed_rerun(&own(&["-l"]), Some("opencode run \"Explain this repository\"")).as_deref(),
+			Some("opencode run \"Explain this repository\"")
+		);
 		for line in [
 			"",
 			"make deploy",

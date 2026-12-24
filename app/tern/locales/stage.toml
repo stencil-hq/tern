@@ -59215,3 +59215,9 @@ ur = "ٹیپ"
 vi = "Băng ghi"
 zh-Hans = "时间线"
 zh-Hant = "時間軸"
+
+[stage.ask.window_end_programs]
+en = "Programs end immediately without saving their work. Sessions open in another window keep running."
+
+[stage.ask.window_end_shells]
+en = "This ends the window’s sessions except those open in another window."
