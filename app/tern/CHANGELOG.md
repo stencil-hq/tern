@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening a file inside the folder shown in Files could switch to a subfolder and collapse the tree
+
 ## 1.0.4
 
 ### Added

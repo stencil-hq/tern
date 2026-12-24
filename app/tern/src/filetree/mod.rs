@@ -635,7 +635,7 @@ pub fn set_watching(session: &mut Session, on: bool) {
 }
 
 /// The folder the active tab's root should be: its pin, else the focused
-/// block's directory (an editor block's file's folder) on its host.
+/// block's directory. The flag skips project lookup for an exact root.
 pub fn wanted(session: &Session) -> Option<(HostId, PathBuf, bool)> {
 	let tab = session.tab()?;
 	if let Some(pin) = session.files.pins.get(&tab.id) {
@@ -647,7 +647,15 @@ pub fn wanted(session: &Session) -> Option<(HostId, PathBuf, bool)> {
 		// A note has no folder: keep the last root.
 		return (!file.file.is_note()).then(|| {
 			let host = file.file.host;
-			(host, crate::pathlink::tree_dir(host, file.file.dir()), false)
+			let dir = crate::pathlink::tree_dir(host, file.file.dir());
+			// Keep the expanded tree when a file inside it takes focus.
+			if let Some(root) = session.files.root()
+				&& root.key.host == host
+				&& dir.starts_with(&root.key.path)
+			{
+				return (host, root.key.path.clone(), true);
+			}
+			(host, dir, false)
 		});
 	}
 	if pane.dir.host.is_some() {
@@ -678,10 +686,10 @@ pub fn wanted(session: &Session) -> Option<(HostId, PathBuf, bool)> {
 /// Follows the active tab: resolves the focused block's project (cached,
 /// off the UI thread) or its pin, and shows that root.
 pub fn follow(session: &mut Session) {
-	let Some((host, dir, pinned)) = wanted(session) else {
+	let Some((host, dir, exact)) = wanted(session) else {
 		return;
 	};
-	if pinned {
+	if exact {
 		show_root(session, RootKey { host, path: dir });
 		return;
 	}
@@ -1881,6 +1889,35 @@ pub fn under_root(root: &Root, host: HostId, path: &Path) -> Option<RelPath> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn opening_a_file_keeps_the_tree_that_contains_it() {
+		use crate::session::file::{FileRef, Open, Where};
+
+		let dir = tempfile::tempdir().unwrap();
+		let project = dir.path().join("project");
+		let repo = project.join("repo");
+		let other = dir.path().join("project-other");
+		let mut session = Session::new(crate::settings::Settings::default(), dir.path().into(), true);
+		session.set_wake(stencil_thread::Wake::Noop);
+		show_root(&mut session, RootKey { host: LOCAL, path: project.clone() });
+		session.files.root_mut().unwrap().scroll = 120.0;
+		for (root, expected) in [(&repo, &project), (&other, &other)] {
+			let src = root.join("src");
+			session
+				.files
+				.projects
+				.insert((LOCAL, src.clone()), root.clone());
+			let file = FileRef::local(src.join("main.rs"));
+			session.open_file(&Open::new(file, Where::Tab)).unwrap();
+			follow(&mut session);
+			let shown = session.files.root().unwrap();
+			assert_eq!(&shown.key.path, expected);
+			if root == &repo {
+				assert_eq!(shown.scroll, 120.0);
+			}
+		}
+	}
 
 	#[cfg(windows)]
 	#[test]
