@@ -354,7 +354,7 @@ fn header(app: &Tern, repo: &Repo, detail: &RunDetail, can_write: bool) -> Head 
 		attempt: (run.run_attempt > 1).then(|| tr!("github_run.attempt", number = run.run_attempt)),
 		trigger,
 		pull,
-		avatar: (!actor.is_empty()).then(|| parts::avatar(app, &actor, "sm")),
+		avatar: (!actor.is_empty()).then(|| parts::avatar(app, repo, &actor, "sm")),
 		actor_url: repo.host_url(&actor),
 		actor,
 		branch,

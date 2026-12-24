@@ -12,8 +12,12 @@
 //! worker wakes the window), which the views then draw. Changes
 //! ([`GitHub::act`]) run the same way; once one lands, what it changed is
 //! asked again. Older answers stay shown while newer ones are fetched.
+//!
+//! Merge requests on the GitLab hosts `glab` is signed in to are pull
+//! requests here ([`gitlab`]); [`GitHub::target`] reads both addresses.
 
 pub mod diff;
+pub mod gitlab;
 pub mod model;
 pub mod query;
 pub mod target;
@@ -59,12 +63,18 @@ enum Done {
 	Fetched(Query, Box<Result<Data, Fail>>),
 	/// A change's outcome.
 	Acted(Act, Result<(), Fail>),
+	/// The GitLab hosts signed in to.
+	Hosts(Vec<String>),
 }
 
 /// The window's cache of GitHub answers and its line to the workers.
 pub struct GitHub {
 	/// Where answers come from.
 	source:  Arc<Source>,
+	/// The GitLab hosts signed in to.
+	hosts:   Vec<String>,
+	/// Those are being looked up.
+	finding: bool,
 	/// Each query's slot.
 	slots:   HashMap<Query, Slot>,
 	/// Changes still running.
@@ -84,6 +94,8 @@ impl Default for GitHub {
 		let (tx, rx) = flume::unbounded();
 		Self {
 			source: Arc::new(Source::Off),
+			hosts: Vec::new(),
+			finding: false,
 			slots: HashMap::default(),
 			acting: Vec::new(),
 			tx,
@@ -103,6 +115,28 @@ impl GitHub {
 		for slot in self.slots.values_mut() {
 			slot.at = None;
 		}
+		self.find_hosts();
+	}
+
+	/// Looks up the GitLab hosts signed in to, on a worker: at start, and
+	/// again for an address that may be on one signed in to since.
+	pub fn find_hosts(&mut self) {
+		if self.finding || !self.online() {
+			return;
+		}
+		self.finding = true;
+		self.spawn(|source| Done::Hosts(gitlab::hosts(source)));
+	}
+
+	/// The GitLab hosts signed in to, once looked up.
+	pub fn hosts(&self) -> &[String] {
+		&self.hosts
+	}
+
+	/// The page address `url` shows, on github.com or a GitLab host signed
+	/// in to.
+	pub fn target(&self, url: &str) -> Option<Target> {
+		Target::parse(url).or_else(|| Target::parse_gitlab(url, &self.hosts))
 	}
 
 	/// Whether answers come from anywhere ([`Source::Off`] answers none).
@@ -157,9 +191,9 @@ impl GitHub {
 		}
 	}
 
-	/// Whether any query is being asked.
+	/// Whether anything is being asked.
 	pub fn busy(&self) -> bool {
-		self.slots.values().any(|s| s.busy) || !self.acting.is_empty()
+		self.finding || self.slots.values().any(|s| s.busy) || !self.acting.is_empty()
 	}
 
 	/// Runs `act`; [`Self::poll`] reports how it went. A change already
@@ -169,11 +203,9 @@ impl GitHub {
 			return;
 		}
 		self.acting.push(act.clone());
-		let (source, tx, wake) = (Arc::clone(&self.source), self.tx.clone(), self.wake.clone());
-		spawn(move || {
-			let result = query::act(&source, &act);
-			let _ = tx.send(Done::Acted(act, result));
-			wake.wake();
+		self.spawn(move |source| {
+			let result = query::act(source, &act);
+			Done::Acted(act, result)
 		});
 	}
 
@@ -208,6 +240,10 @@ impl GitHub {
 						self.refresh_after(&act);
 					}
 					acted.push(Acted { act, result });
+				},
+				Done::Hosts(hosts) => {
+					self.finding = false;
+					self.hosts = hosts;
 				},
 			}
 		}
@@ -255,23 +291,31 @@ impl GitHub {
 
 	/// Asks `query` on a worker.
 	fn spawn_fetch(&self, query: Query) {
+		self.spawn(move |source| {
+			let result = query::fetch(source, &query);
+			Done::Fetched(query, Box::new(result))
+		});
+	}
+
+	/// Runs `job` on a worker; [`Self::poll`] takes what it sends back.
+	fn spawn(&self, job: impl FnOnce(&Source) -> Done + Send + 'static) {
 		let (source, tx, wake) = (Arc::clone(&self.source), self.tx.clone(), self.wake.clone());
 		spawn(move || {
-			let result = query::fetch(&source, &query);
-			let _ = tx.send(Done::Fetched(query, Box::new(result)));
+			let _ = tx.send(job(&source));
 			wake.wake();
 		});
 	}
 }
 
-/// The github.com repository of the checkout holding `dir`.
+/// The repository of the checkout holding `dir`, on github.com or one of
+/// the GitLab `hosts`.
 ///
 /// Its `upstream` remote's (a fork's pull requests and issues live there),
-/// else `origin`'s, else the first github.com remote's; `None` outside a
-/// checkout or without a github.com remote. Reads the checkout's git
+/// else `origin`'s, else the first other remote's on those hosts; `None`
+/// outside a checkout or without such a remote. Reads the checkout's git
 /// config, nothing more.
 #[cfg(native)]
-pub fn repo_at(dir: &Path) -> Option<Repo> {
+pub fn repo_at(dir: &Path, hosts: &[String]) -> Option<Repo> {
 	let info = stencil_vcs::git::discover_info(dir).ok()??;
 	let config = std::fs::read_to_string(info.common_dir.join("config")).ok()?;
 	let remotes = remotes(&config);
@@ -279,14 +323,12 @@ pub fn repo_at(dir: &Path) -> Option<Repo> {
 		.iter()
 		.filter_map(|name| remotes.iter().find(|(n, _)| n == name))
 		.chain(&remotes)
-		.find_map(|(_, url)| {
-			stencil_git::forge::github_repo(url).map(|(owner, name)| Repo::new(owner, name))
-		})
+		.find_map(|(_, url)| Repo::from_remote(url, hosts))
 }
 
 /// On wasm32 there is no local checkout to read.
 #[cfg(not(native))]
-pub fn repo_at(_dir: &Path) -> Option<Repo> {
+pub fn repo_at(_dir: &Path, _hosts: &[String]) -> Option<Repo> {
 	None
 }
 
@@ -397,13 +439,16 @@ mod tests {
 		std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
 		std::fs::write(dir.path().join(".git/config"), config).expect("config");
 		std::fs::create_dir_all(dir.path().join("src")).expect("src");
-		assert_eq!(repo_at(&dir.path().join("src")), Some(Repo::new("stencil-hq", "tern")));
+		assert_eq!(repo_at(&dir.path().join("src"), &[]), Some(Repo::new("stencil-hq", "tern")));
 		std::fs::write(
 			dir.path().join(".git/config"),
 			"[remote \"mirror\"]\n\turl = https://gitlab.com/a/b\n[remote \"backup\"]\n\turl = https://github.com/ada/tern\n",
 		)
 		.expect("config");
-		assert_eq!(repo_at(dir.path()), Some(Repo::new("ada", "tern")));
+		assert_eq!(repo_at(dir.path(), &[]), Some(Repo::new("ada", "tern")));
+		// Signed in to its host, the first remote is a GitLab project.
+		let mirror = repo_at(dir.path(), &[String::from("gitlab.com")]);
+		assert_eq!(mirror.map(|r| r.url()).as_deref(), Some("https://gitlab.com/a/b"));
 	}
 
 	#[test]

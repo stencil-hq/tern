@@ -392,7 +392,11 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, cx: &Conversation<'_>)
 		None => rows.extend(fallback(app, cx)),
 	}
 	let loading = events.is_none() && slot.fail.is_none();
-	let fail = slot.fail.as_ref().filter(|_| events.is_none()).map(why);
+	let fail = slot
+		.fail
+		.as_ref()
+		.filter(|_| events.is_none())
+		.map(|fail| why(fail, cx.repo));
 	let images = app.notebooks.images.clone();
 	let draw = Draw { repo: cx.repo, block: id, images: &images };
 	ui!(retain &mut app.ui, host =>
@@ -417,11 +421,12 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, cx: &Conversation<'_>)
 	);
 }
 
-/// What `gh` said when `fail` happened (its own words for a refusal).
-pub(super) fn why(fail: &Fail) -> String {
+/// What `gh` or `glab` said when `fail` happened to a question about `repo`
+/// (its own words for a refusal).
+pub(super) fn why(fail: &Fail, repo: &Repo) -> String {
 	match fail {
 		Fail::Gh(why) => why.trim().to_owned(),
-		other => super::failure(other).0.into_owned(),
+		other => super::failure(other, repo).0,
 	}
 }
 
@@ -457,7 +462,7 @@ fn opening<'a>(app: &Tern, cx: &Conversation<'a>) -> Row<'a> {
 	Row {
 		key:  String::from("opening"),
 		kind: Kind::Post(Post {
-			avatar:    parts::avatar(app, o.author, "lg"),
+			avatar:    parts::avatar(app, cx.repo, o.author, "lg"),
 			login:     o.author.to_owned(),
 			role:      role(o.association),
 			verdict:   None,
@@ -481,7 +486,7 @@ fn fallback<'a>(app: &Tern, cx: &Conversation<'a>) -> Vec<Row<'a>> {
 		rows.push((c.created_at.clone(), Row {
 			key:  format!("c{}", c.id),
 			kind: Kind::Post(Post {
-				avatar:    parts::avatar(app, login, "lg"),
+				avatar:    parts::avatar(app, cx.repo, login, "lg"),
 				login:     login.to_owned(),
 				role:      role(&c.author_association),
 				verdict:   None,
@@ -507,7 +512,7 @@ fn fallback<'a>(app: &Tern, cx: &Conversation<'a>) -> Vec<Row<'a>> {
 			key:  format!("r{}", r.id),
 			kind: Kind::Review(
 				Post {
-					avatar: parts::avatar(app, login, "lg"),
+					avatar: parts::avatar(app, cx.repo, login, "lg"),
 					login: login.to_owned(),
 					role: role(&r.author_association),
 					verdict: Some(glyph),
@@ -547,8 +552,9 @@ fn verdict(state: &str, before: Option<&str>) -> ((Icon, &'static str), Cow<'sta
 /// drawn for.
 fn row<'a>(app: &Tern, cx: &Conversation<'a>, entry: Entry<'a>) -> Option<Row<'a>> {
 	Some(match entry {
-		Entry::Comment(e) => {
-			Row { key: format!("c{}", e.id.unwrap_or_default()), kind: Kind::Post(comment(app, e)) }
+		Entry::Comment(e) => Row {
+			key:  format!("c{}", e.id.unwrap_or_default()),
+			kind: Kind::Post(comment(app, cx, e)),
 		},
 		Entry::Review(e, threads, before) => {
 			let state = e.state.as_deref().unwrap_or_default();
@@ -561,7 +567,7 @@ fn row<'a>(app: &Tern, cx: &Conversation<'a>, entry: Entry<'a>) -> Option<Row<'a
 					key,
 					kind: Kind::Line(Line {
 						glyph,
-						avatar: Some(parts::avatar(app, &who, "sm")),
+						avatar: Some(parts::avatar(app, cx.repo, &who, "sm")),
 						bits: vec![
 							Bit::Who(who),
 							if struck {
@@ -574,12 +580,12 @@ fn row<'a>(app: &Tern, cx: &Conversation<'a>, entry: Entry<'a>) -> Option<Row<'a
 					}),
 				});
 			}
-			let mut post = comment(app, e);
+			let mut post = comment(app, cx, e);
 			post.verdict = Some(glyph);
 			post.verb = verb;
 			post.struck = struck;
 			post.edited = false;
-			let notes = threads.into_iter().map(|t| note(app, &t)).collect();
+			let notes = threads.into_iter().map(|t| note(app, cx, &t)).collect();
 			Row { key, kind: Kind::Review(post, notes) }
 		},
 		Entry::Commits(push) => {
@@ -603,7 +609,7 @@ fn row<'a>(app: &Tern, cx: &Conversation<'a>, entry: Entry<'a>) -> Option<Row<'a
 							.unwrap_or_default()
 							.to_owned(),
 						short:    sha.chars().take(7).collect(),
-						url:      cx.repo.host_url(format_args!("{}/commit/{sha}", cx.repo)),
+						url:      cx.repo.page(format_args!("commit/{sha}")),
 					}
 				})
 				.collect();
@@ -612,7 +618,7 @@ fn row<'a>(app: &Tern, cx: &Conversation<'a>, entry: Entry<'a>) -> Option<Row<'a
 				kind: Kind::Push(
 					Line {
 						glyph:  (Icon::Commit, ""),
-						avatar: Some(parts::avatar(app, &login, "sm")),
+						avatar: Some(parts::avatar(app, cx.repo, &login, "sm")),
 						bits:   vec![
 							Bit::Who(login),
 							Bit::Text(tr!("github_pull.ev.added_commits", count = count).into()),
@@ -662,7 +668,7 @@ fn row<'a>(app: &Tern, cx: &Conversation<'a>, entry: Entry<'a>) -> Option<Row<'a
 				key:  format!("l{}", first.id.unwrap_or_default()),
 				kind: Kind::Line(Line {
 					glyph: (Icon::Tag, ""),
-					avatar: Some(parts::avatar(app, &who, "sm")),
+					avatar: Some(parts::avatar(app, cx.repo, &who, "sm")),
 					bits,
 					at: group
 						.last()
@@ -676,12 +682,13 @@ fn row<'a>(app: &Tern, cx: &Conversation<'a>, entry: Entry<'a>) -> Option<Row<'a
 	})
 }
 
-/// Event `e`'s row key: its id, else what happened when and, for a
-/// cross-reference (which never has an id), the page of the issue that
-/// mentioned this one, so two mentions in one second stay apart.
+/// Event `e`'s row key: its id and what happened (one GitLab note can tell
+/// two things), else what happened when and, for a cross-reference (which
+/// never has an id), the page of the issue that mentioned this one, so two
+/// mentions in one second stay apart.
 fn event_key(e: &Event) -> String {
 	if let Some(id) = e.id {
-		return format!("e{id}");
+		return format!("e{id}{}", e.event);
 	}
 	let source = e
 		.source
@@ -705,7 +712,7 @@ fn commit_login<'a>(commits: &'a [Commit], e: &Event) -> Option<&'a str> {
 }
 
 /// Comment (or review) event `e` as a post.
-fn comment<'a>(app: &Tern, e: &'a Event) -> Post<'a> {
+fn comment<'a>(app: &Tern, cx: &Conversation<'_>, e: &'a Event) -> Post<'a> {
 	let who = e.who();
 	let at = e.when().unwrap_or_default().to_owned();
 	let edited = e
@@ -718,7 +725,7 @@ fn comment<'a>(app: &Tern, e: &'a Event) -> Post<'a> {
 				.is_some_and(|(u, c)| u - c > TOGETHER)
 		});
 	Post {
-		avatar: parts::avatar(app, &who, "lg"),
+		avatar: parts::avatar(app, cx.repo, &who, "lg"),
 		role: role(e.author_association.as_deref().unwrap_or_default()),
 		login: who,
 		verdict: None,
@@ -733,11 +740,11 @@ fn comment<'a>(app: &Tern, e: &'a Event) -> Post<'a> {
 }
 
 /// Thread `t` as drawn.
-fn note<'a>(app: &Tern, t: &Thread<'a>) -> Note<'a> {
+fn note<'a>(app: &Tern, cx: &Conversation<'_>, t: &Thread<'a>) -> Note<'a> {
 	let post = |c: &'a ReviewComment| {
 		let login = c.user.as_ref().map_or("ghost", model::Actor::shown);
 		Post {
-			avatar:    parts::avatar(app, login, "sm"),
+			avatar:    parts::avatar(app, cx.repo, login, "sm"),
 			login:     login.to_owned(),
 			role:      role(&c.author_association),
 			verdict:   None,
@@ -772,10 +779,7 @@ fn event_line(app: &Tern, cx: &Conversation<'_>, e: &Event) -> Option<Line> {
 	let person = |a: Option<&model::Actor>| a.map_or_else(String::new, |a| a.shown().to_owned());
 	let sha = |s: Option<&str>| {
 		let s = s.unwrap_or_default();
-		Bit::Sha(
-			s.chars().take(7).collect(),
-			cx.repo.host_url(format_args!("{}/commit/{s}", cx.repo)),
-		)
+		Bit::Sha(s.chars().take(7).collect(), cx.repo.page(format_args!("commit/{s}")))
 	};
 	let t = Bit::Text;
 	let (glyph, rest): ((Icon, &'static str), Vec<Bit>) = match e.event.as_str() {
@@ -936,7 +940,7 @@ fn event_line(app: &Tern, cx: &Conversation<'_>, e: &Event) -> Option<Line> {
 	bits.extend(rest);
 	Some(Line {
 		glyph,
-		avatar: (!who.is_empty()).then(|| parts::avatar(app, &who, "sm")),
+		avatar: (!who.is_empty()).then(|| parts::avatar(app, cx.repo, &who, "sm")),
 		bits,
 		at: e.when().unwrap_or_default().to_owned(),
 	})
@@ -1217,7 +1221,7 @@ mod tests {
 		let b = mention("https://github.com/o/r/pull/13875");
 		assert_ne!(event_key(&a), event_key(&b));
 		let with_id = Event { id: Some(7), ..a.clone() };
-		assert_eq!(event_key(&with_id), "e7");
+		assert_eq!(event_key(&with_id), "e7cross-referenced");
 	}
 
 	#[test]

@@ -136,7 +136,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, facts: &Facts<'_>) {
 				continue;
 			}
 			items.push(Item::Person {
-				avatar:  parts::avatar(app, login, "sm"),
+				avatar:  parts::avatar(app, repo, login, "sm"),
 				login:   login.to_owned(),
 				mark:    review_mark(&review.state),
 				pending: false,
@@ -145,7 +145,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, facts: &Facts<'_>) {
 		for request in facts.requests {
 			let login = request.shown();
 			items.push(Item::Person {
-				avatar:  parts::avatar(app, login, "sm"),
+				avatar:  parts::avatar(app, repo, login, "sm"),
 				login:   login.to_owned(),
 				mark:    None,
 				pending: true,
@@ -167,7 +167,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, facts: &Facts<'_>) {
 		.assignees
 		.iter()
 		.map(|a| Item::Person {
-			avatar:  parts::avatar(app, a.shown(), "sm"),
+			avatar:  parts::avatar(app, repo, a.shown(), "sm"),
 			login:   a.shown().to_owned(),
 			mark:    None,
 			pending: false,
@@ -221,26 +221,29 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, facts: &Facts<'_>) {
 		)],
 		chips: false,
 	});
-	let mut items: Vec<Item> = facts
-		.projects
-		.iter()
-		.map(|p| Item::Fact {
-			icon:   Icon::Table,
-			title:  p.title.clone(),
-			detail: p.status.as_ref().map_or_default(|s| s.name.clone()),
-		})
-		.collect();
-	if items.is_empty() {
-		items.push(Item::None(tr!("github_pull.rail.no_projects")));
+	// GitLab has no boards an item is put on.
+	if repo.is_github() {
+		let mut items: Vec<Item> = facts
+			.projects
+			.iter()
+			.map(|p| Item::Fact {
+				icon:   Icon::Table,
+				title:  p.title.clone(),
+				detail: p.status.as_ref().map_or_default(|s| s.name.clone()),
+			})
+			.collect();
+		if items.is_empty() {
+			items.push(Item::None(tr!("github_pull.rail.no_projects")));
+		}
+		sections.push(Section {
+			key: "projects",
+			title: tr!("github_pull.rail.projects"),
+			gear: None,
+			busy: false,
+			items,
+			chips: false,
+		});
 	}
-	sections.push(Section {
-		key: "projects",
-		title: tr!("github_pull.rail.projects"),
-		gear: None,
-		busy: false,
-		items,
-		chips: false,
-	});
 	let mut items: Vec<Item> = facts
 		.development
 		.iter()

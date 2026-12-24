@@ -100,7 +100,9 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, target: &Target) {
 		PullStatus::Merged => pull.merged_at.as_deref().map(parts::ago),
 		_ => None,
 	};
-	let mine = info.is_some_and(|i| !i.viewer.is_empty() && i.viewer == author);
+	// GitLab's are only read here.
+	let editable = repo.is_github();
+	let mine = editable && info.is_some_and(|i| !i.viewer.is_empty() && i.viewer == author);
 	let tools = more::Tools {
 		repo: repo.clone(),
 		number,
@@ -119,7 +121,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, target: &Target) {
 				<div class="gh-pv-top">
 					<h1 class="gh-pv-title">
 						<span class="gh-pv-tt">{pull.title.clone()}</span>
-						<span class="gh-pv-num">{format!("#{number}")}</span>
+						<span class="gh-pv-num">{repo.pull_ref(number)}</span>
 					</h1>
 					<div class="gh-pv-host" ref={&mut tools_host}/>
 				</div>
@@ -162,7 +164,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, target: &Target) {
 					<div class="gh-pv-main">
 						<div class="gh-pv-host" ref={&mut tl_host}/>
 						<div class="gh-pv-host" ref={&mut merge_host}/>
-						<div class="gh-pv-host" ref={&mut cmp_host}/>
+						<div class="gh-pv-host" class:gone={!editable} ref={&mut cmp_host}/>
 					</div>
 					<div class="gh-pv-side" ref={&mut rail_host}/>
 				</div>
@@ -214,7 +216,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, target: &Target) {
 			if let Some(merge_host) = merge_host {
 				merge_box(app, id, merge_host, repo, pull, info, tally);
 			}
-			if let Some(cmp_host) = cmp_host {
+			if let Some(cmp_host) = cmp_host.filter(|_| editable) {
 				let viewer = info.map_or("", |i| i.viewer.as_str());
 				compose::sync(
 					app,
@@ -377,8 +379,8 @@ fn review_fact(pull: &Pull) -> Fact {
 	}
 }
 
-/// The mergeability fact of `pull`.
-fn merge_fact(pull: &Pull) -> Fact {
+/// The mergeability fact of `pull` of `repo`.
+fn merge_fact(repo: &Repo, pull: &Pull) -> Fact {
 	let fact = |glyph, title, detail: Cow<'static, str>| Fact {
 		glyph,
 		title,
@@ -389,7 +391,7 @@ fn merge_fact(pull: &Pull) -> Fact {
 		return fact(
 			(Icon::Warn, "bad"),
 			tr!("github_pull.merge.conflicts"),
-			tr!("github_pull.merge.conflicts_sub"),
+			tr!("github_pull.merge.conflicts_sub", forge = repo.forge()).into(),
 		);
 	}
 	match pull.merge_state_status.as_str() {
@@ -410,7 +412,11 @@ fn merge_fact(pull: &Pull) -> Fact {
 		),
 		"DRAFT" => fact(
 			(Icon::PullRequestDraft, "off"),
-			tr!("github_pull.merge.draft"),
+			if repo.is_github() {
+				tr!("github_pull.merge.draft")
+			} else {
+				parts::pull_word(PullStatus::Draft)
+			},
 			tr!("github_pull.merge.draft_sub"),
 		),
 		"CLEAN" | "HAS_HOOKS" => fact(
@@ -443,7 +449,7 @@ fn merge_box(
 	if open {
 		facts.push(review_fact(pull));
 		facts.extend(checks_fact(tally, checks_href));
-		facts.push(merge_fact(pull));
+		facts.push(merge_fact(repo, pull));
 	}
 	let auto = pull.auto_merge_request.as_ref().map(|a| {
 		let how = match a.merge_method.as_str() {
@@ -549,7 +555,7 @@ fn merge_box(
 							<span class="gh-mb-note" class:gone={!delete || draft}>{tr!("github_pull.merge.deletes_branch")}</span>
 						</div>
 					}
-					if !write && info.is_some() {
+					if !write && info.is_some() && repo.is_github() {
 						<div class="gh-mb-act"><span class="gh-mb-note">{tr!("github_pull.merge.no_write")}</span></div>
 					}
 				</section>

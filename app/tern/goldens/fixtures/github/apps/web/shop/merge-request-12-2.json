@@ -1,0 +1,44 @@
+{
+	"data": {
+		"project": {
+			"mergeRequest": {
+				"commits": {
+					"pageInfo": {
+						"hasNextPage": false,
+						"endCursor": "Mg"
+					},
+					"nodes": [
+						{
+							"sha": "3f9d2c1a7b6e5d4c3b2a19080706050403020100",
+							"title": "Move the cart to the new session",
+							"description": "The old one is gone by then.",
+							"authoredDate": "2026-09-20T08:50:00Z",
+							"authorName": "Ada",
+							"authorEmail": "ada@example.com",
+							"author": {
+								"username": "ada"
+							}
+						}
+					]
+				},
+				"notes": {
+					"pageInfo": {
+						"hasNextPage": false,
+						"endCursor": null
+					},
+					"nodes": []
+				},
+				"headPipeline": {
+					"status": "SUCCESS",
+					"jobs": {
+						"pageInfo": {
+							"hasNextPage": false,
+							"endCursor": null
+						},
+						"nodes": []
+					}
+				}
+			}
+		}
+	}
+}

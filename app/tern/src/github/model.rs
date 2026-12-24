@@ -16,8 +16,16 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Deserializer};
 
 /// `null` as the type's default (`gh` writes `null` for an empty body).
-fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+pub(super) fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+	d: D,
+) -> Result<T, D::Error> {
 	Option::<T>::deserialize(d).map(Option::unwrap_or_default)
+}
+
+/// A color without the `#` GitLab puts before it.
+fn color<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+	let color: String = nullable(d)?;
+	Ok(color.trim_start_matches('#').to_owned())
 }
 
 /// Someone on GitHub: a user, a bot or an app.
@@ -25,7 +33,7 @@ fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> R
 #[serde(default)]
 pub struct Actor {
 	/// Their login (`octocat`; `dependabot[bot]`).
-	#[serde(deserialize_with = "nullable")]
+	#[serde(alias = "username", deserialize_with = "nullable")]
 	pub login:  String,
 	/// Their profile name, when GitHub gave it.
 	pub name:   Option<String>,
@@ -101,9 +109,10 @@ impl RepoInfo {
 #[serde(default)]
 pub struct Label {
 	/// Its name.
+	#[serde(alias = "title")]
 	pub name:        String,
 	/// Its color: six hex digits, no `#` (`d73a4a`).
-	#[serde(deserialize_with = "nullable")]
+	#[serde(deserialize_with = "color")]
 	pub color:       String,
 	/// What it is for.
 	pub description: Option<String>,
@@ -118,7 +127,7 @@ pub struct Milestone {
 	/// Its number in the repository.
 	pub number:      u64,
 	/// When it is due (ISO 8601).
-	#[serde(alias = "dueOn", alias = "due_on")]
+	#[serde(alias = "dueOn", alias = "due_on", alias = "dueDate")]
 	pub due:         Option<String>,
 	/// What it is for.
 	pub description: Option<String>,

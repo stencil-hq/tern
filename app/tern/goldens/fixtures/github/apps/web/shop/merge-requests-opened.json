@@ -1,0 +1,185 @@
+{
+	"data": {
+		"project": {
+			"found": {
+				"count": 4,
+				"pageInfo": {
+					"hasNextPage": false,
+					"endCursor": null
+				},
+				"nodes": [
+					{
+						"iid": "14",
+						"title": "Draft: Show delivery dates in the cart",
+						"webUrl": "https://gitlab.example.com/apps/web/shop/-/merge_requests/14",
+						"state": "opened",
+						"draft": true,
+						"createdAt": "2026-09-22T08:10:00Z",
+						"updatedAt": "2026-09-22T09:00:00Z",
+						"closedAt": null,
+						"mergedAt": null,
+						"userNotesCount": 0,
+						"sourceBranch": "delivery-dates",
+						"targetBranch": "main",
+						"detailedMergeStatus": "DRAFT_STATUS",
+						"author": {
+							"username": "cy"
+						},
+						"approvedBy": {
+							"nodes": []
+						},
+						"labels": {
+							"nodes": [
+								{
+									"title": "cart",
+									"color": "#5cb85c",
+									"description": ""
+								},
+								{
+									"title": "ui",
+									"color": "#428bca",
+									"description": ""
+								}
+							]
+						},
+						"assignees": {
+							"nodes": []
+						},
+						"milestone": null,
+						"headPipeline": {
+							"status": "RUNNING"
+						}
+					},
+					{
+						"iid": "13",
+						"title": "Update the payment SDK to 9.2",
+						"webUrl": "https://gitlab.example.com/apps/web/shop/-/merge_requests/13",
+						"state": "opened",
+						"draft": false,
+						"createdAt": "2026-09-21T15:30:00Z",
+						"updatedAt": "2026-09-22T07:45:00Z",
+						"closedAt": null,
+						"mergedAt": null,
+						"userNotesCount": 2,
+						"sourceBranch": "payment-sdk",
+						"targetBranch": "main",
+						"detailedMergeStatus": "NOT_APPROVED",
+						"author": {
+							"username": "bo"
+						},
+						"approvedBy": {
+							"nodes": []
+						},
+						"labels": {
+							"nodes": []
+						},
+						"assignees": {
+							"nodes": [
+								{
+									"username": "bo"
+								}
+							]
+						},
+						"milestone": null,
+						"headPipeline": {
+							"status": "FAILED"
+						}
+					},
+					{
+						"iid": "12",
+						"title": "Keep the cart when a session expires",
+						"webUrl": "https://gitlab.example.com/apps/web/shop/-/merge_requests/12",
+						"state": "opened",
+						"draft": false,
+						"createdAt": "2026-09-20T09:00:00Z",
+						"updatedAt": "2026-09-22T10:20:00Z",
+						"closedAt": null,
+						"mergedAt": null,
+						"userNotesCount": 5,
+						"sourceBranch": "keep-cart",
+						"targetBranch": "main",
+						"detailedMergeStatus": "MERGEABLE",
+						"author": {
+							"username": "ada"
+						},
+						"approvedBy": {
+							"nodes": [
+								{
+									"username": "bo"
+								}
+							]
+						},
+						"labels": {
+							"nodes": [
+								{
+									"title": "bug",
+									"color": "#d9534f",
+									"description": "Something is broken"
+								},
+								{
+									"title": "cart",
+									"color": "#5cb85c",
+									"description": ""
+								}
+							]
+						},
+						"assignees": {
+							"nodes": [
+								{
+									"username": "ada"
+								}
+							]
+						},
+						"milestone": {
+							"title": "Autumn release"
+						},
+						"headPipeline": {
+							"status": "SUCCESS"
+						}
+					},
+					{
+						"iid": "9",
+						"title": "Translate the checkout",
+						"webUrl": "https://gitlab.example.com/apps/web/shop/-/merge_requests/9",
+						"state": "opened",
+						"draft": false,
+						"createdAt": "2026-09-17T11:00:00Z",
+						"updatedAt": "2026-09-18T12:00:00Z",
+						"closedAt": null,
+						"mergedAt": null,
+						"userNotesCount": 1,
+						"sourceBranch": "checkout-texts",
+						"targetBranch": "main",
+						"detailedMergeStatus": "CONFLICT",
+						"author": {
+							"username": "dee"
+						},
+						"approvedBy": {
+							"nodes": []
+						},
+						"labels": {
+							"nodes": [
+								{
+									"title": "ui",
+									"color": "#428bca",
+									"description": ""
+								}
+							]
+						},
+						"assignees": {
+							"nodes": []
+						},
+						"milestone": null,
+						"headPipeline": null
+					}
+				]
+			},
+			"open": {
+				"count": 4
+			},
+			"closed": {
+				"count": 2
+			}
+		}
+	}
+}

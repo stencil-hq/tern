@@ -27,7 +27,7 @@ use tern_icons::Icon;
 use super::{FRESH_LIST, FRESH_LIVE, GitHubView, Tern, parts};
 use crate::{
 	github::{
-		Fail, Query, Repo, RunFilter, State as Which, Target,
+		Query, Repo, RunFilter, State as Which, Target,
 		model::{Found, Item, Outcome, PullStatus, Run, Runs, Workflow},
 	},
 	view::git::avatar::AuthorAvatar,
@@ -119,20 +119,10 @@ enum Tail {
 	Failed(String, Query),
 }
 
-/// What a failure says, for an inline error.
-fn fail_text(fail: &Fail) -> String {
-	match fail {
-		Fail::Gh(why) => why.trim().to_owned(),
-		Fail::NoGh => tr!("github.note.no_gh").into_owned(),
-		Fail::SignedOut => tr!("github.note.signed_out").into_owned(),
-		Fail::Unavailable => tr!("github.note.unavailable").into_owned(),
-	}
-}
-
 /// How `query` ended up when it has no answer: being asked, or failed.
 fn pending(app: &Tern, query: &Query) -> Tail {
 	match app.github.slot(query).and_then(|s| s.fail.as_ref()) {
-		Some(fail) => Tail::Failed(fail_text(fail), query.clone()),
+		Some(fail) => Tail::Failed(super::timeline::why(fail, query.repo()), query.clone()),
 		None => Tail::Loading,
 	}
 }
@@ -301,7 +291,7 @@ fn items(
 	let mut add = |app: &Tern, found: &[Item], rows: &mut Vec<ItemRow>| {
 		for item in found {
 			if seen.insert(item.number) {
-				rows.push(item_row(app, item));
+				rows.push(item_row(app, repo, item));
 			}
 		}
 	};
@@ -323,16 +313,16 @@ fn items(
 	}
 	let choices = choices(target, repo, state, query, open, closed);
 	let section = if pulls {
-		tr!("github.section.pulls")
+		parts::pulls_word(repo)
 	} else {
 		tr!("github.section.issues")
 	};
-	let placeholder = if pulls {
-		tr!("github_list.search_pulls")
-	} else {
-		tr!("github_list.search_issues")
+	let placeholder = match (pulls, repo.is_github()) {
+		(true, true) => tr!("github_list.search_pulls"),
+		(true, false) => tr!("github_list.search_merge_requests"),
+		(false, _) => tr!("github_list.search_issues"),
 	};
-	let (empty_icon, empty) = empty_words(pulls, state, query);
+	let (empty_icon, empty) = empty_words(repo, pulls, state, query);
 	let cur = mark.cur.filter(|n| rows.iter().any(|r| r.number == *n));
 	let cols = Columns::of(&rows);
 	let cleared = with_query(target, String::new());
@@ -488,8 +478,8 @@ fn with_query(target: &Target, query: String) -> Target {
 	target
 }
 
-/// The empty list's glyph and words.
-fn empty_words(pulls: bool, state: Which, query: &str) -> (Icon, String) {
+/// The glyph and words of an empty list of `repo`.
+fn empty_words(repo: &Repo, pulls: bool, state: Which, query: &str) -> (Icon, String) {
 	let icon = if pulls {
 		Icon::PullRequest
 	} else {
@@ -499,6 +489,7 @@ fn empty_words(pulls: bool, state: Which, query: &str) -> (Icon, String) {
 		return (Icon::Search, tr!("github_list.empty.query").into_owned());
 	}
 	let words = match (pulls, state) {
+		(true, _) if !repo.is_github() => tr!("github_list.empty.merge_requests"),
 		(true, Which::Open) => tr!("github_list.empty.pulls_open"),
 		(true, Which::Closed) => tr!("github_list.empty.pulls_closed"),
 		(true, Which::Merged) => tr!("github_list.empty.pulls_merged"),
@@ -510,8 +501,8 @@ fn empty_words(pulls: bool, state: Which, query: &str) -> (Icon, String) {
 	(icon, words.into_owned())
 }
 
-/// `item` as its row draws it.
-fn item_row(app: &Tern, item: &Item) -> ItemRow {
+/// `item` of `repo` as its row draws it.
+fn item_row(app: &Tern, repo: &Repo, item: &Item) -> ItemRow {
 	let (icon, tone, state) = if item.pull {
 		let status = item.pull_status();
 		let (icon, tone) = parts::pull_glyph(status);
@@ -521,7 +512,7 @@ fn item_row(app: &Tern, item: &Item) -> ItemRow {
 		let (icon, tone) = parts::issue_glyph(status);
 		(icon, tone, parts::issue_word(status))
 	};
-	let (meta, when) = item_meta(item);
+	let (meta, when) = item_meta(repo, item);
 	let checks = item.checks.as_deref().map(|rollup| {
 		let outcome = rollup_outcome(rollup);
 		let (icon, tone) = parts::outcome_glyph(outcome);
@@ -531,7 +522,7 @@ fn item_row(app: &Tern, item: &Item) -> ItemRow {
 		.assignees
 		.iter()
 		.take(3)
-		.map(|a| parts::avatar(app, &a.login, ""))
+		.map(|a| parts::avatar(app, repo, &a.login, ""))
 		.collect();
 	let logins: Vec<&str> = item.assignees.iter().map(|a| a.login.as_str()).collect();
 	ItemRow {
@@ -565,8 +556,12 @@ fn item_row(app: &Tern, item: &Item) -> ItemRow {
 /// An item's meta line (`#91 opened 2 hours ago by grace`, `#88 by ada was
 /// merged yesterday`, `#60 by mira was closed 3 days ago`) and the date of
 /// its time.
-fn item_meta(item: &Item) -> (String, String) {
-	let number = item.number.to_string();
+fn item_meta(repo: &Repo, item: &Item) -> (String, String) {
+	let number = if item.pull {
+		repo.pull_ref(item.number)
+	} else {
+		format!("#{}", item.number)
+	};
 	let author = item.author.as_ref().map_or("ghost", |a| a.login.as_str());
 	let merged = item
 		.pull

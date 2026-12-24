@@ -183,7 +183,7 @@ fn row(app: &Tern, repo: &Repo, number: u64, c: &model::Commit, open: &HashSet<S
 		.authors
 		.iter()
 		.take(2)
-		.map(|a| avatar(app, a, size))
+		.map(|a| avatar(app, repo, a, size))
 		.collect();
 	Row {
 		oid: c.oid.clone(),
@@ -194,7 +194,11 @@ fn row(app: &Tern, repo: &Repo, number: u64, c: &model::Commit, open: &HashSet<S
 		who,
 		when: tr!("github_tabs.commits.committed", when = parts::ago(&c.committed_date)),
 		date: parts::date(&c.committed_date),
-		url: repo.host_url(format_args!("{repo}/pull/{number}/commits/{}", c.oid)),
+		url: if repo.is_github() {
+			repo.page(format_args!("pull/{number}/commits/{}", c.oid))
+		} else {
+			repo.page(format_args!("commit/{}", c.oid))
+		},
 		avatars,
 	}
 }
@@ -208,13 +212,15 @@ fn author_name(a: &CommitAuthor) -> &str {
 	}
 }
 
-/// Author `a`'s avatar: their GitHub picture by login, else their
+/// Author `a`'s avatar in `repo`: their GitHub picture by login, else their
 /// initials (and their email's picture, when the cache finds one).
-fn avatar(app: &Tern, a: &CommitAuthor, size: &str) -> AuthorAvatar {
+fn avatar(app: &Tern, repo: &Repo, a: &CommitAuthor, size: &str) -> AuthorAvatar {
 	if !a.login.is_empty() {
-		return parts::avatar(app, &a.login, size);
+		return parts::avatar(app, repo, &a.login, size);
 	}
-	app.git.avatars.request(&app.session.repos, &a.email);
+	if repo.is_github() {
+		app.git.avatars.request(&app.session.repos, &a.email);
+	}
 	AuthorAvatar::default()
 		.name(a.name.clone())
 		.email(a.email.clone())

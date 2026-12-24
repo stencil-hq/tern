@@ -18,6 +18,10 @@
 //! click opens them where web links open. Links inside a block (its
 //! Markdown, its rows' `data-href`) take the same way, so a page's links
 //! move the block along its history.
+//!
+//! Merge requests on the GitLab hosts `glab` is signed in to show on the
+//! pull request pages, to read: what changes one stays off them, and
+//! GitLab's other pages open in the default browser.
 
 mod checks;
 mod commits;
@@ -201,7 +205,7 @@ fn poll(app: &mut Tern) {
 			Err(fail) => {
 				let why = match &fail {
 					Fail::Gh(why) => why.trim().to_owned(),
-					other => failure(other).0.into_owned(),
+					other => failure(other, act.repo()).0,
 				};
 				stencil_kit::toast_level(&mut app.ui, ToastLevel::Error, &failed(&act), &why);
 			},
@@ -357,12 +361,12 @@ impl Page {
 fn title(app: &Tern, target: &Target) -> Option<String> {
 	let main = primary(target);
 	Some(match target {
-		Target::Pulls { .. } => tr!("github.section.pulls").into_owned(),
+		Target::Pulls { repo, .. } => parts::pulls_word(repo).into_owned(),
 		Target::Issues { .. } => tr!("github.section.issues").into_owned(),
 		Target::Runs { .. } => tr!("github.section.runs").into_owned(),
-		Target::Pull { .. } => {
+		Target::Pull { repo, .. } => {
 			let pull = app.github.get::<model::Pull>(&main)?;
-			format!("#{} {}", pull.number, pull.title)
+			format!("{} {}", repo.pull_ref(pull.number), pull.title)
 		},
 		Target::Issue { .. } => {
 			let issue = app.github.get::<model::Issue>(&main)?;
@@ -385,8 +389,9 @@ fn note_sync(app: &mut Tern, id: u64, host: NodeId, target: &Target, slot: &Slot
 	let fail = slot.fail.clone().filter(|_| !ready);
 	let loading = !ready && fail.is_none();
 	let list = target.page().is_list();
-	let (title, sub) = fail.as_ref().map_or_default(failure);
-	let (title, sub) = (title.into_owned(), sub.into_owned());
+	let repo = target.repo();
+	let (title, sub) = fail.as_ref().map_or_default(|fail| failure(fail, repo));
+	let external = tr!("github.head.open_on_github", forge = repo.forge());
 	let detail = match &fail {
 		Some(Fail::Gh(why)) => why.trim().to_owned(),
 		_ => String::new(),
@@ -420,7 +425,7 @@ fn note_sync(app: &mut Tern, id: u64, host: NodeId, target: &Target, slot: &Slot
 							crate::view::defer(doc, move |app| reload(app, id));
 						}}>{tr!("github.note.retry")}</button>
 					<button class="btn sm quiet" type="button" data-href={url.clone()}>
-						{tr!("github.head.open_on_github")}</button>
+						{external}</button>
 				</div>
 			</div>
 		</div>
@@ -430,31 +435,52 @@ fn note_sync(app: &mut Tern, id: u64, host: NodeId, target: &Target, slot: &Slot
 /// The skeleton rows' widths while a page loads.
 const SKELETON: [&str; 6] = ["72%", "58%", "66%", "44%", "61%", "50%"];
 
-/// A failure's title and what fixes it.
-fn failure(fail: &Fail) -> (std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>) {
+/// The title of failure `fail` of a question about `repo`, and what fixes
+/// it.
+fn failure(fail: &Fail, repo: &Repo) -> (String, String) {
+	let (forge, cli) = (repo.forge(), repo.cli());
 	match fail {
-		Fail::NoGh => (tr!("github.note.no_gh"), tr!("github.note.no_gh_sub")),
-		Fail::SignedOut => (tr!("github.note.signed_out"), tr!("github.note.signed_out_sub")),
-		Fail::Unavailable => (tr!("github.note.unavailable"), tr!("github.note.unavailable_sub")),
-		Fail::Gh(_) => (tr!("github.note.failed"), tr!("github.note.failed_sub")),
+		Fail::NoGh => (
+			tr!("github.note.no_gh", forge = forge),
+			tr!("github.note.no_gh_sub", forge = forge, cli = cli),
+		),
+		Fail::SignedOut => (
+			tr!("github.note.signed_out", forge = forge),
+			tr!("github.note.signed_out_sub", cli = cli, host = repo.host.as_ref()),
+		),
+		Fail::Unavailable => (
+			tr!("github.note.unavailable", forge = forge),
+			tr!("github.note.unavailable_sub", forge = forge),
+		),
+		Fail::Gh(_) => {
+			(tr!("github.note.failed", forge = forge), tr!("github.note.failed_sub", cli = cli))
+		},
 	}
 }
 
-/// Signs `gh` in: a tab beside the block runs `gh auth login`, whose
-/// prompts the user answers there.
+/// Signs `gh` or `glab` in to the page's host: a tab beside the block runs
+/// its `auth login`, whose prompts the user answers there.
 fn sign_in(app: &mut Tern, id: u64) {
-	let cwd = app.session.pane(id).map(|p| p.dir.path.clone());
-	app.session.new_tab_with(crate::session::Launch {
-		cwd,
-		command: Some(String::from("gh auth login --hostname github.com --web")),
-		block: None,
-	});
+	let Some(pane) = app.session.pane(id) else {
+		return;
+	};
+	let Some(repo) = pane.github().map(|b| b.target.repo()) else {
+		return;
+	};
+	let web = if repo.is_github() { " --web" } else { "" };
+	let command = format!("{} auth login --hostname {}{web}", repo.cli(), repo.host);
+	let cwd = Some(pane.dir.path.clone());
+	app.session
+		.new_tab_with(crate::session::Launch { cwd, command: Some(command), block: None });
 	app.render();
 }
 
-/// Shows `target` in GitHub block `id`, history kept.
+/// Shows `target` in GitHub block `id`, history kept; one no block draws,
+/// in the default browser.
 pub(super) fn navigate(app: &mut Tern, id: u64, target: Target) {
-	if app.session.navigate_github(id, target) {
+	if !target.is_drawn() {
+		app.system.open_url(target.url());
+	} else if app.session.navigate_github(id, target) {
 		app.render();
 	}
 }
@@ -650,8 +676,12 @@ fn link(doc: &Document, node: NodeId) -> Option<String> {
 
 /// Opens `target` in a GitHub block ([`crate::session::Session::open_github`]:
 /// the focused one, one in the tab, else a new one beside the focused
-/// pane).
+/// pane); one no block draws, in the default browser.
 pub fn open(app: &mut Tern, target: Target) {
+	if !target.is_drawn() {
+		app.system.open_url(target.url());
+		return;
+	}
 	app.session.open_github(target, Where::Beside);
 	app.render();
 }
@@ -665,7 +695,11 @@ pub fn route(app: &mut Tern, id: u64, url: &str) -> bool {
 	if !app.session.settings.github_links || !app.github.online() {
 		return false;
 	}
-	let Some(target) = Target::parse(url) else {
+	let Some(target) = app.github.target(url) else {
+		// Its host may have been signed in to since the last look.
+		if url.contains("/-/merge_requests") {
+			app.github.find_hosts();
+		}
 		return false;
 	};
 	if app.session.pane(id).is_some_and(Pane::is_github) {
@@ -684,6 +718,8 @@ pub fn route(app: &mut Tern, id: u64, url: &str) -> bool {
 /// focused GitHub block, else of the checkout the focused pane is in.
 pub fn list(app: &mut Tern, page: Page) {
 	let Some(repo) = focused_repo(app) else {
+		// Its host may have been signed in to since the last look.
+		app.github.find_hosts();
 		stencil_kit::toast_level(
 			&mut app.ui,
 			ToastLevel::Error,
@@ -712,7 +748,7 @@ fn focused_repo(app: &Tern) -> Option<Repo> {
 	if !crate::session::hosts::on_this_machine(crate::session::hosts::host_of(pane.id)) {
 		return None;
 	}
-	crate::github::repo_at(&pane.dir.path)
+	crate::github::repo_at(&pane.dir.path, app.github.hosts())
 }
 
 /// Whether the palette offers the GitHub lists: in windows that ask
@@ -981,5 +1017,42 @@ mod tests {
 		let open = blocks(&app);
 		assert_eq!(open.len(), 1);
 		assert_eq!(open[0].target, issue);
+	}
+
+	/// A merge request on a self-hosted GitLab `glab` is signed in to: its
+	/// link opens the block, which tells its story and offers no change;
+	/// GitLab's issue pages stay web pages.
+	#[test]
+	fn merge_requests_open_to_read() {
+		let (mut app, _dir) = window();
+		app.ui.set_viewport(1600.0, 1000.0, 1.0);
+		settle(&mut app);
+		let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/goldens/fixtures/github");
+		app.github
+			.start(Source::Fixtures(fixtures.into()), stencil_thread::Wake::default());
+		settle(&mut app);
+		let term = app.session.focus_id().expect("a terminal");
+		let project = "https://gitlab.example.com/apps/web/shop/-";
+		for page in ["issues/31", "merge_requests/12"] {
+			let url = format!("{project}/{page}");
+			crate::view::follow_link(&mut app, term, &url, Modifiers::default(), true);
+		}
+		settle(&mut app);
+
+		let urls: Vec<String> = blocks(&app).iter().map(|b| b.target.url()).collect();
+		assert_eq!(urls, [format!("{project}/merge_requests/12")]);
+		assert_eq!(texts(&app, ".gh-pv-num"), ["!12"]);
+		let page = texts(&app, ".gh-pv").concat();
+		for told in [
+			"Move the cart to the new session",
+			"What if the new session has items already?",
+			"They stay: merge keeps both.",
+			"Does this cover guests too?",
+			"bo, cy.lee",
+			"Due Oct 15, 2026",
+		] {
+			assert!(page.contains(told), "{told}: {page}");
+		}
+		assert!(texts(&app, ".gh-pv textarea, .gh-pv [contenteditable]").is_empty(), "no composer");
 	}
 }
