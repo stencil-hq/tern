@@ -82,6 +82,7 @@ versions (`src/changelog.rs`).
 #### Tabs
 
 - While you dragged a side tab, the long titles of the others spilled over the terminal
+- Swiping to another tab with three fingers did nothing right after closing the tab overview
 
 #### Browser blocks
 
