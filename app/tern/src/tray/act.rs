@@ -246,7 +246,19 @@ fn stop_note(answer: Result<Stop, String>, gone: bool) -> Option<Note> {
 /// now, and whether the system starts the daemon at login. Reads a file
 /// and asks the system, so not for the loop's thread once it runs.
 pub(super) fn shown() -> Shown {
-	Shown { share_sessions: Settings::saved_share_sessions(), login: login() }
+	#[cfg(windows)]
+	let settings = crate::settings::file()
+		.as_deref()
+		.map_or_else(Settings::default, Settings::tray_preferences);
+	Shown {
+		share_sessions:        Settings::saved_share_sessions(),
+		login:                 login(),
+		#[cfg(windows)]
+		icon:                  settings.tray_icon,
+		#[cfg(windows)]
+		quick:                 crate::view::windows::parse_hotkey(&settings, &settings.quick_hotkey)
+			.and_then(Result::ok),
+	}
 }
 
 /// Whether the system starts the daemon at login ([`daemon::LOGIN`]), as
@@ -493,6 +505,21 @@ mod tests {
 		for what in [Show::Front, Show::Pane(7), Show::NewWindow, Show::Window(String::from("2"))] {
 			assert_eq!(after_launch(what.clone()), what);
 		}
+	}
+
+	#[test]
+	fn the_tray_yields_the_quick_hotkey_only_while_a_local_window_is_attached() {
+		use super::super::quick_hotkey_for_tray;
+
+		let key = Some("Alt+K".parse().expect("accelerator"));
+		let mut summary = attached(ClientKind::Remote);
+		assert_eq!(quick_hotkey_for_tray(key, &summary), key);
+		summary.clients.extend(attached(ClientKind::Window).clients);
+		assert_eq!(quick_hotkey_for_tray(key, &summary), None);
+		summary
+			.clients
+			.retain(|client| client.kind != ClientKind::Window);
+		assert_eq!(quick_hotkey_for_tray(key, &summary), key);
 	}
 
 	#[test]
