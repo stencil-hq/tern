@@ -149,7 +149,7 @@ use stencil_textbuf::{
 };
 use stencil_ui::{
 	Document, EditCommand, Event, EventKind, FieldLine, HostText, InlineStyle, NodeId, NodeKind,
-	PointerButton, ScrollbarPolicy, SvgElement, Tag, TextPos,
+	PointerButton, ScrollBehavior, ScrollbarPolicy, SvgElement, Tag, TextPos,
 	css::{Length, Property as P, Transform},
 	gfx,
 	input::{Preedit, selection_range},
@@ -538,6 +538,8 @@ struct Ed {
 	cursor:     usize,
 	/// The program's caret as it last sent it.
 	reported:   usize,
+	/// Text changes, including predicted edits but not caret placement.
+	edits:      u64,
 	/// The program's ghost (a suffix it suggests at its caret) as last
 	/// sent; none for a secret.
 	ghost:      String,
@@ -923,6 +925,13 @@ impl Ed {
 		Some((d.text.as_str(), self.cursor))
 	}
 
+	/// Where the caret lands (UTF-16) once the program shows what is typed and
+	/// composed at `now`: a commit or an echo moves it no further.
+	fn lands(&self, now: f64) -> usize {
+		let typed = self.state(now).map_or_default(|(_, cursor)| cursor);
+		typed + self.preedit.as_ref().map_or_default(|p| len16(&p.text))
+	}
+
 	/// [`Ed::state`], owned.
 	fn echo(&self, now: f64) -> Option<Echo> {
 		self
@@ -944,6 +953,7 @@ impl Ed {
 
 	fn expect_edit(&mut self, next: Echo, from: usize, to: usize, inserted: usize) {
 		let splice = (from != to || inserted != 0).then_some(Splice { from, to, inserted });
+		self.edits += u64::from(splice.is_some());
 		self.expect(next, splice);
 	}
 
@@ -1284,8 +1294,16 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	if redrawn || ed.showing != showing {
 		show_eye(ui, el, ed.eye, showing);
 	}
+	// A secret can change without changing its dots, and vice versa.
+	let edited = ed
+		.drawn
+		.as_ref()
+		.is_some_and(|d| ed.secret.as_deref().unwrap_or(&d.text) != text);
+	let was_masked = ed.masked();
 	ed.showing = showing;
 	ed.secret = secret.then(|| text.to_owned());
+	// Word drags use byte offsets into the drawing, not the value.
+	let changed = edited || was_masked != ed.masked();
 	let shown: Cow<'_, str> = if ed.masked() {
 		Cow::Owned(mask(text))
 	} else {
@@ -1361,13 +1379,12 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		ed.ahead.send(text)
 	};
 	let started = ed.highlight(text, grammar.filter(|_| p.bool("highlight") != Some(false)));
-	let edited = ed.drawn.as_ref().is_some_and(|d| d.text != shown);
 	if !markdown {
 		ed.preview = None;
 	} else if edited || ed.preview.is_none() {
 		ed.preview = Some(Preview::parse(text));
 	}
-	if edited || ed.focused != focused {
+	if changed || ed.focused != focused {
 		ed.revealed = None;
 	}
 	ed.focused = focused;
@@ -1384,13 +1401,13 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	} else {
 		ed.predict.reconcile(text, cursor, ui.now);
 	}
-	if edited {
+	// A partial echo leaves the rest of the predicted edits in the queue.
+	let unexpected = !foreseen && ed.predict.newest().is_none();
+	if changed {
+		ed.edits += u64::from(edited && unexpected);
 		ed.word = None;
 	}
-	if ((edited || pending_text) && !foreseen && ed.predict.newest().is_none())
-		|| mode.is_some()
-		|| readonly
-	{
+	if ((changed || pending_text) && unexpected) || mode.is_some() || readonly {
 		ed.sel = None;
 		ed.word = None;
 		ed.goal = None;
@@ -1921,14 +1938,20 @@ pub fn heard(m: &mut Mounted, now: f64) -> bool {
 /// Drops what editor `m` expects once its wait is over without a match
 /// ([`editing::Predict::expire`]), and the typing drawn for it; whether the
 /// drawing changed.
-pub fn lapse(ui: &mut Document, m: &mut Mounted) -> bool {
+pub fn lapse(ui: &mut Document, m: &mut Mounted, sheet: Option<&mut Sheet>) -> bool {
 	if m.get::<Ed>().is_none() {
 		return false;
 	}
 	let el = m.el;
 	let ed = m.state::<Ed>();
 	let selected = ed.sel.is_some();
-	ed.expire_prediction(ui.now);
+	if ed.predict.expired(ui.now) {
+		ed.clear_prediction();
+		// Nothing was typed after all, for the sheet to come back to.
+		if let Some(sheet) = sheet {
+			sheet.cursor = Some(ed.lands(ui.now));
+		}
+	}
 	if selected && ed.sel.is_none() {
 		ed.reselect(ui, el);
 		return true;
@@ -3236,6 +3259,7 @@ fn flip_secret(st: &mut State, ui: &mut Document, id: &str) {
 	};
 	let showing = !ed.showing;
 	let text = if showing { real.to_owned() } else { mask(real) };
+	ed.word = None;
 	ed.showing = showing;
 	show_eye(ui, el, ed.eye, showing);
 	let ahead = ed.ahead_shown(&text, ui.now).into_owned();
@@ -3863,6 +3887,119 @@ struct Revealed {
 	cursor:   usize,
 	/// Offset writer revision after this reveal.
 	revision: u64,
+}
+
+/// What the sheet around the focused field last showed ([`follow`]).
+pub struct Sheet {
+	el:       NodeId,
+	height:   f32,
+	field:    f32,
+	at:       Vec2,
+	cursor:   Option<usize>,
+	/// Compare edits only outside composition: a commit confirms the preedit.
+	edits:    Option<u64>,
+	revision: u64,
+	/// Bring the field back when the pane takes focus.
+	pending:  bool,
+}
+
+impl Sheet {
+	/// A press picks what's visible. Don't move it as the pane takes focus.
+	pub fn pressed(&mut self, ui: &Document, target: NodeId) {
+		if self.pending && ui.inclusive_ancestors(target).any(|el| el == self.el) {
+			self.pending = false;
+		}
+	}
+
+	/// Count composing in place as a caret move.
+	pub const fn forget_cursor(&mut self) {
+		self.cursor = None;
+	}
+}
+
+/// Keeps the focused field `m` in view of `sheet`, what scrolls around it: all
+/// of it while it fits, else its caret.
+///
+/// The sheet stays where the user scrolls it until the caret moves out of
+/// sight, or it shrinks as a phone's keyboard opens. While the pane is not
+/// `typed` in, nothing moves it.
+pub fn follow(
+	ui: &mut Document,
+	node: &Node,
+	m: &Mounted,
+	sheet: NodeId,
+	typed: bool,
+	revealed: &mut Option<Sheet>,
+) {
+	// A device field draws its own; `followCursor: false` leaves it alone.
+	let caret = m
+		.caret
+		.filter(|_| Props(node.props()).bool("followCursor") != Some(false));
+	let ed = caret.and_then(|_| m.get::<Ed>());
+	let now = Sheet {
+		el:       sheet,
+		height:   ui.client_size(sheet).h,
+		field:    ui.box_size(m.el).h,
+		at:       ed.map_or_default(|ed| ed.at),
+		cursor:   ed.map(|ed| ed.lands(ui.now)),
+		edits:    ed.filter(|ed| ed.preedit.is_none()).map(|ed| ed.edits),
+		revision: ui.scroll_revision(sheet),
+		pending:  false,
+	};
+	let last = revealed
+		.take()
+		.filter(|last| last.el == sheet)
+		.unwrap_or(Sheet { pending: true, ..now });
+	let scrolled = last.revision != now.revision;
+	let shrunk = now.height < last.height;
+	let edited = last.edits.zip(now.edits).is_some_and(|(a, b)| a != b);
+	let moved =
+		now.cursor.is_some() && (last.cursor != now.cursor || (!scrolled && last.at != now.at));
+	if !typed {
+		// Defer the reveal, not the cursor update, so a press can cancel it.
+		let pending = last.pending || shrunk || last.field != now.field || moved || edited;
+		*revealed = Some(Sheet { pending, revision: last.revision, ..now });
+		return;
+	}
+	// An edit can replace a selection without changing the cursor offset.
+	let resized = last.field != now.field || last.height != now.height;
+	let reveal = edited || shrunk || (!scrolled && (last.pending || resized));
+	if !reveal && !moved {
+		*revealed = Some(Sheet { revision: last.revision, ..now });
+		return;
+	}
+	let [view, field] = [sheet, m.el].map(|el| ui.rect_now(el).raw());
+	// What has no caret to follow shows from its start.
+	let caret = caret.map_or(gfx::Rect { h: view.h, ..field }, |caret| {
+		let caret = ui.rect_now(caret).raw();
+		// Scrolled out of sight inside the field, it stands at its edge.
+		let y = caret.y.min(field.y + field.h - caret.h).max(field.y);
+		gfx::Rect { y, ..caret }
+	});
+	// How far the caret reaches past the sheet's edges, negative over its top.
+	let past = (caret.y - view.y).min(0.0) + (caret.bottom() - view.bottom()).max(0.0);
+	if reveal || past.abs() >= caret.h {
+		reveal_in(ui, sheet, if field.h <= view.h { field } else { caret });
+	} else if past != 0.0 {
+		// Partly in sight, as a click puts it: only the rest of it comes into
+		// view, which keeps the text under the pointer.
+		let at = ui.node(sheet).scroll;
+		ui.scroll_to(sheet, at[0], at[1] + past, ScrollBehavior::Instant);
+	}
+	*revealed = Some(Sheet { revision: ui.scroll_revision(sheet), ..now });
+}
+
+/// Scrolls `sheet` as little as shows viewport rect `r`, clear of its edges by
+/// its `scroll-padding` as far as there is room.
+fn reveal_in(ui: &mut Document, sheet: NodeId, r: gfx::Rect) {
+	let view = ui.client_size(sheet).h;
+	let at = ui.node(sheet).scroll;
+	let top = r.y - ui.rect_now(sheet).raw().y + at[1];
+	let style = &ui.node(sheet).style().computed;
+	let [above, below] = [P::ScrollPaddingTop, P::ScrollPaddingBottom]
+		.map(|p| style.px(p, view).min((view - r.h) / 2.0));
+	let to = reveal(top - above, top + r.h + below, at[1], view, ui.scroll_size(sheet).h);
+	ui.scroll_to(sheet, at[0], to, ScrollBehavior::Instant);
 }
 
 /// A replacement can wrap before the first surviving source glyph.

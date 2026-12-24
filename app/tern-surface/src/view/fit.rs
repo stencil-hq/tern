@@ -45,6 +45,7 @@ pub(super) fn refocus(cx: &mut Cx<'_>) -> bool {
 	}
 	let old = std::mem::replace(&mut cx.st.editing.focus, focus.clone());
 	cx.st.editing.focus_moved = focus.is_some();
+	cx.st.editing.revealed = None;
 	for id in [old, focus].into_iter().flatten() {
 		let Some(node) = cx.doc().get(&id) else {
 			continue;
@@ -188,34 +189,38 @@ pub(super) fn reveal(cx: &mut Cx<'_>) -> bool {
 
 /// Brings the node the focus moved to into view, after the fits so heights
 /// are current, as a `reveal` to `nearest` would: a field the program
-/// focuses below the fold of a form or a sheet scrolls into it. Only inside
-/// a scroll view of `dock` or `layer`, so the composer and what sits beside
-/// it never move, and the pane stays put; a node in `main` is the host's to
-/// scroll.
+/// focuses below the fold of a form or a sheet scrolls into it, and stays in
+/// view while it is typed in ([`kinds::editor::follow`]). Only inside a scroll
+/// view of `dock` or `layer`, so the composer and what sits beside it never
+/// move, and the pane stays put; a node in `main` is the host's to scroll.
 pub(super) fn reveal_focus(cx: &mut Cx<'_>) {
-	if !std::mem::take(&mut cx.st.editing.focus_moved) {
-		return;
-	}
-	let focused = cx
-		.st
-		.editing
-		.focus
-		.as_ref()
-		.and_then(|id| cx.st.nodes.get(id));
-	let Some(el) = focused.map(|m| m.el) else {
+	let doc = cx.doc();
+	let State { nodes, editing, regions, .. } = &mut *cx.st;
+	let moved = std::mem::take(&mut editing.focus_moved);
+	let focus = editing.focus.as_deref();
+	let Some((node, m)) = focus.and_then(|id| doc.get(id).zip(nodes.get(id))) else {
 		return;
 	};
-	let regions = cx.st.regions;
-	let mut scrolls = false;
-	let region = cx.ui.inclusive_ancestors(el).skip(1).find(|&at| {
+	let mut sheet = None;
+	let region = cx.ui.inclusive_ancestors(m.el).skip(1).find(|&at| {
 		if regions.contains(&at) {
 			return true;
 		}
-		scrolls |= cx.ui.user_scrollable(at)[1];
+		if sheet.is_none() && cx.ui.user_scrollable(at)[1] {
+			sheet = Some(at);
+		}
 		false
 	});
-	if scrolls && region.is_some_and(|region| region != regions[0]) {
-		cx.ui.scroll_into_view(el, ScrollBlock::Nearest);
+	if let Some(sheet) = sheet
+		&& region.is_some_and(|region| region != regions[0])
+	{
+		if moved {
+			cx.ui.scroll_into_view(m.el, ScrollBlock::Nearest);
+		}
+		kinds::editor::follow(cx.ui, node, m, sheet, cx.env.focused, &mut editing.revealed);
+	} else {
+		// Where nothing scrolls, nothing stays scrolled away.
+		editing.revealed = None;
 	}
 }
 

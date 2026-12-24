@@ -120,6 +120,7 @@ versions (`src/changelog.rs`).
 - OpenCode chats opened from another folder failed to resume; they now reopen in the session's own folder
 - Lists in omp's code review, git view and extension links could leave most of the pane empty, or run past its edge in a narrow one
 - A long note on an answered `ask` question ran past the edge of its card
+- Text typed in a sheet, such as a sign-in code, could run out of view or hide once a phone's keyboard opened
 - The copy icon covered the last characters of a device code when signing in
 - A notification during a reply could leave its Copy button and turn summary covering the request metrics
 

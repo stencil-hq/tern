@@ -417,6 +417,10 @@ impl View {
 			&& let Some(m) = st.nodes.get_mut(&id)
 			&& kinds::editor::compose(ui, m, preedit)
 		{
+			// Composing is typing, even where it leaves the caret in place.
+			if let Some(sheet) = &mut st.editing.revealed {
+				sheet.forget_cursor();
+			}
 			st.refit.push(id);
 			st.dirty = true;
 		}
@@ -1138,7 +1142,7 @@ pub(super) fn program_drew(cx: &mut Cx<'_>) {
 		if st
 			.nodes
 			.get_mut(&id)
-			.is_some_and(|m| kinds::editor::lapse(ui, m))
+			.is_some_and(|m| kinds::editor::lapse(ui, m, st.editing.revealed.as_mut()))
 		{
 			st.refit.push(id);
 			st.dirty = true;

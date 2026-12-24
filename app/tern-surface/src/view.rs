@@ -2146,6 +2146,9 @@ pub struct Editing {
 	/// The focus moved to a node since the last fit, which brings it into
 	/// view ([`reveal_focus`]).
 	focus_moved: bool,
+	/// Where the sheet around the focused field last had it in view
+	/// ([`kinds::editor::follow`]); none: it comes into view.
+	revealed: Option<kinds::editor::Sheet>,
 	/// The editor drawing the host's IME composition ([`View::compose`]).
 	composing: Option<String>,
 	/// The editor whose caret and selection the host's text interaction
