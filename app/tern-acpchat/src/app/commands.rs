@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use stencil_acp::{acp, traffic};
 use tern_sdk::wire;
 
-use super::{App, CLAUDE, LogView, Ui};
+use super::{App, CLAUDE, LogView, Ui, requests::SettingOrigin};
 use crate::{
 	Exit,
 	config::{choices, select_of},
@@ -104,9 +104,9 @@ impl App {
 		match name {
 			"agent" => self.overlays.open(Picker::agents(&self.launch)),
 			"model" if arg.is_empty() => self.open_model(),
-			"model" => self.apply_model(arg),
+			"model" => self.apply_model(arg, None),
 			"mode" if arg.is_empty() => self.open_mode(),
-			"mode" => self.apply_mode(arg),
+			"mode" => self.apply_mode(arg, SettingOrigin::UserPick),
 			"config" => {
 				if self.transcript.session.config.is_empty() {
 					self.transcript.notice(
@@ -114,9 +114,8 @@ impl App {
 						stencil_i18n::tr!("app_commands.has_no_settings_to_change", agent = self.name()),
 					);
 				} else {
-					self
-						.overlays
-						.open(Picker::config(&self.transcript.session.config));
+					let config = self.requests.shown_config(&self.transcript.session.config);
+					self.overlays.open(Picker::config(&config));
 				}
 			},
 			"sessions" if self.agent.can_list() || self.session.index.is_some() => {
@@ -347,7 +346,7 @@ impl App {
 	/// The model switcher over the `category: model` option's values, else
 	/// the legacy `models` state's, its slider over the thought level's.
 	pub(super) fn open_model(&mut self) {
-		let config = &self.transcript.session.config;
+		let config = &self.requests.shown_config(&self.transcript.session.config);
 		let effort = select_of(config, &acp::SessionConfigOptionCategory::ThoughtLevel)
 			.map(|(option, _)| option);
 		let picker = match select_of(config, &acp::SessionConfigOptionCategory::Model) {
@@ -378,14 +377,20 @@ impl App {
 			.filter(|m| m.available_modes.len() > 1)
 		{
 			let mut modes = modes.clone();
-			if let Some(current) = &self.transcript.session.mode {
-				modes.current_mode_id = acp::SessionModeId::new(current.as_str());
+			if let Some(current) = self
+				.requests
+				.shown_mode(self.transcript.session.mode.as_deref())
+			{
+				modes.current_mode_id = acp::SessionModeId::new(current);
 			}
 			return self.overlays.open(Picker::modes(&modes));
 		}
-		match select_of(&self.transcript.session.config, &acp::SessionConfigOptionCategory::Mode)
-			.and_then(|(option, _)| Picker::values(option))
-		{
+		let picker = select_of(
+			&self.requests.shown_config(&self.transcript.session.config),
+			&acp::SessionConfigOptionCategory::Mode,
+		)
+		.and_then(|(option, _)| Picker::values(option));
+		match picker {
 			Some(picker) => self.overlays.open(picker),
 			None => {
 				self.transcript.notice(
@@ -404,8 +409,11 @@ impl App {
 			.as_ref()
 			.filter(|m| m.available_modes.len() > 1)
 		{
-			let id = next_mode(modes, self.transcript.session.mode.as_deref());
-			return self.set_mode(id);
+			let current = self
+				.requests
+				.shown_mode(self.transcript.session.mode.as_deref());
+			let id = next_mode(modes, current);
+			return self.set_mode(id, SettingOrigin::UserPick);
 		}
 		self.cycle_option(&acp::SessionConfigOptionCategory::Mode);
 	}
@@ -417,8 +425,9 @@ impl App {
 
 	/// Steps the select option of `category` to its next value.
 	fn cycle_option(&mut self, category: &acp::SessionConfigOptionCategory) {
-		if let Some((id, value)) = next_value(&self.transcript.session.config, category) {
-			self.set_config(id, acp::SessionConfigOptionValue::value_id(value));
+		let next = next_value(&self.requests.shown_config(&self.transcript.session.config), category);
+		if let Some((id, value)) = next {
+			self.pick_config(id, acp::SessionConfigOptionValue::value_id(value));
 		}
 	}
 }

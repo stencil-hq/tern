@@ -9,7 +9,7 @@ use tern_sdk::{Input, Key, wire};
 
 use super::{
 	App, INPUT_ID, Ui, params,
-	requests::{Pending, Request, Sheet, Shown, Waiting},
+	requests::{Pending, Request, SettingOrigin, Sheet, Shown, Waiting},
 	session::place_of,
 };
 use crate::{
@@ -533,8 +533,8 @@ impl App {
 					vec![CardAction::SignIn],
 				);
 			},
-			Effect::SetConfig { id, value } => self.set_config(id, value),
-			Effect::SetMode(mode) => self.set_mode(mode),
+			Effect::SetConfig { id, value } => self.pick_config(id, value),
+			Effect::SetMode(mode) => self.set_mode(mode, SettingOrigin::UserPick),
 			Effect::Load { id, cwd, add_dirs } => {
 				if self.prompts.turn.is_some() {
 					self.transcript.notice(

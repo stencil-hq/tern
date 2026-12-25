@@ -188,9 +188,11 @@ pub struct Usage {
 pub struct Session {
 	/// `available_commands_update`.
 	pub commands: Vec<acp::AvailableCommand>,
-	/// The current mode id (`current_mode_update`).
+	/// The current mode id (`current_mode_update`), as the agent has it.
 	pub mode:     Option<String>,
-	/// `config_option_update` (the whole set).
+	/// `config_option_update` (the whole set), as the agent has it. The chat
+	/// shows this and [`Self::mode`] with its unanswered changes on top
+	/// (`Requests::shown_config`, `Requests::shown_mode`).
 	pub config:   Vec<acp::SessionConfigOption>,
 	/// `usage_update`.
 	pub usage:    Option<Usage>,

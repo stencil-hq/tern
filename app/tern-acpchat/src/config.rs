@@ -45,6 +45,25 @@ pub fn select_of<'a>(
 	})
 }
 
+/// Sets option `id` of `options` to `value`.
+pub fn set_value(
+	options: &mut [acp::SessionConfigOption],
+	id: &acp::SessionConfigId,
+	value: &acp::SessionConfigOptionValue,
+) {
+	for option in options.iter_mut().filter(|o| o.id == *id) {
+		match (&mut option.kind, value) {
+			(acp::SessionConfigKind::Select(s), acp::SessionConfigOptionValue::ValueId { value }) => {
+				s.current_value = value.clone();
+			},
+			(acp::SessionConfigKind::Boolean(b), acp::SessionConfigOptionValue::Boolean { value }) => {
+				b.current_value = *value;
+			},
+			_ => {},
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use serde_json::json;

@@ -1,13 +1,16 @@
 //! The requests between the chat and the agent: ours in flight, and the
 //! agent's waiting on the user behind their sheets ([`Requests`]).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+	borrow::Cow,
+	collections::{BTreeMap, HashSet, VecDeque},
+};
 
 use serde_json::Value;
 use stencil_acp::{Client, RpcError, acp, ext::cursor};
 
 use super::{params, session::Place};
-use crate::{osc, overlay::Stack};
+use crate::{config::set_value, osc, overlay::Stack};
 
 /// What an outstanding request was for.
 #[derive(Clone, Debug)]
@@ -16,8 +19,9 @@ pub(super) enum Pending {
 	Initialize,
 	/// `session/new`, retaining this many transcript entries for a rewind;
 	/// with the place it stands in for a session the agent can't reopen,
-	/// where the chat moves once it opens.
-	New(usize, Option<Place>),
+	/// where the chat moves once it opens, and the chat a rewind goes on
+	/// from.
+	New(usize, Option<Place>, Option<acp::SessionId>),
 	/// `session/load` of this session.
 	Load(acp::SessionId),
 	/// `session/resume` of this session.
@@ -35,13 +39,24 @@ pub(super) enum Pending {
 	Prompt(Option<String>),
 	/// `authenticate`.
 	Authenticate,
-	/// `session/set_mode` to this mode.
-	SetMode(acp::SessionModeId),
+	/// `session/set_mode` to `mode`.
+	SetMode {
+		/// The mode.
+		mode:   acp::SessionModeId,
+		/// Who chose it.
+		origin: SettingOrigin,
+	},
 	/// `session/set_config_option`; once it is answered, thought level
-	/// `effort` (the model switcher's, after its model).
+	/// `effort` (the one asked for along with a model).
 	SetConfig {
+		/// The option.
+		id:     acp::SessionConfigId,
+		/// Its new value.
+		value:  acp::SessionConfigOptionValue,
 		/// The thought level's value to set next.
 		effort: Option<acp::SessionConfigValueId>,
+		/// Who chose the value.
+		origin: SettingOrigin,
 	},
 	/// `_session/steering` of the steer out (`Prompts::steering`).
 	Steer,
@@ -54,13 +69,31 @@ pub(super) enum Pending {
 	/// `quota/status`: the account's quota snapshot.
 	QuotaStatus,
 	/// The legacy `session/set_model` to `model`; once it is answered,
-	/// thought level `effort` (the model switcher's).
+	/// thought level `effort` (the one asked for along with it).
 	SetLegacyModel {
 		/// The model.
 		model:  String,
 		/// The thought level's value to set next.
 		effort: Option<acp::SessionConfigValueId>,
 	},
+}
+
+/// Who chose the value a setting request carries.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SettingOrigin {
+	/// The user, just now. A mode chosen this way is what new Antigravity
+	/// chats start in once it is accepted.
+	UserPick,
+	/// Anything that new chats don't follow: a launch flag, a saved setting or
+	/// the model switcher.
+	Automatic,
+}
+
+impl Pending {
+	/// Whether this request changes one of the chat's settings.
+	pub(super) const fn is_setting(&self) -> bool {
+		matches!(self, Self::SetMode { .. } | Self::SetConfig { .. } | Self::SetLegacyModel { .. })
+	}
 }
 
 /// An outstanding request, kept whole so a sign-in can send it again.
@@ -271,7 +304,7 @@ impl Shown {
 #[derive(Default)]
 pub(super) struct Requests {
 	/// Our requests in flight, by id.
-	pending:   HashMap<u64, Request>,
+	pending:   BTreeMap<u64, Request>,
 	/// Our requests in flight we withdrew (`$/cancel_request`).
 	abandoned: HashSet<u64>,
 	/// Agent requests waiting for their sheet.
@@ -298,6 +331,36 @@ impl Requests {
 	pub(super) fn answered(&mut self, id: u64) -> Option<Request> {
 		self.abandoned.remove(&id);
 		self.pending.remove(&id)
+	}
+
+	/// `config`, the options as the agent has them, as the chat shows them:
+	/// with the values its unanswered requests ask for. A refused value drops
+	/// out with its request.
+	pub(super) fn shown_config<'a>(
+		&self,
+		config: &'a [acp::SessionConfigOption],
+	) -> Cow<'a, [acp::SessionConfigOption]> {
+		let mut shown = Cow::Borrowed(config);
+		// Ids only go up, so a later request wins.
+		for request in self.pending.values() {
+			if let Pending::SetConfig { id, value, .. } = &request.what {
+				set_value(shown.to_mut(), id, value);
+			}
+		}
+		shown
+	}
+
+	/// [`Self::shown_config`] for the session mode `mode`.
+	pub(super) fn shown_mode<'a>(&'a self, mode: Option<&'a str>) -> Option<&'a str> {
+		self
+			.pending
+			.values()
+			.rev()
+			.find_map(|request| match &request.what {
+				Pending::SetMode { mode, .. } => Some(&*mode.0),
+				_ => None,
+			})
+			.or(mode)
 	}
 
 	/// Whether one of our requests in flight is one `picks` chooses.
@@ -346,7 +409,7 @@ impl Requests {
 		picks: impl Fn(&Pending) -> bool,
 	) -> Vec<u64> {
 		let mut ids = Vec::new();
-		for (id, _) in self.pending.extract_if(|_, r| picks(&r.what)) {
+		for (id, _) in self.pending.extract_if(.., |_, r| picks(&r.what)) {
 			if !self.abandoned.remove(&id)
 				&& let Some(client) = client
 			{
