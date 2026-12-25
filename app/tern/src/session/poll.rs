@@ -2,7 +2,7 @@
 
 use stencil_filetype::{clipboard::Text, mime};
 
-use super::*;
+use super::{exits::Exit, *};
 
 /// What [`Session::poll`] changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -477,6 +477,19 @@ impl Session {
 			// In sight (drawn in the window that has the keys), the pane's own
 			// card says how it ended: a toast would say it twice.
 			let in_sight = status != 0 && self.window_focused && self.drawn(id);
+			// A reconnect or a launch hears of an old failure again. The
+			// window that started a pane never hears its first instance.
+			let news = status != 0
+				&& self
+					.client_of(id)
+					.and_then(crate::daemon::client::Client::run)
+					.zip(self.pane(id))
+					.map(|(run, pane)| Exit {
+						run,
+						pane: hosts::native(id),
+						instance: pane.instance.max(1),
+					})
+					.is_none_or(|exit| self.exits.tell(exit));
 			if status == 0 && !kept {
 				self.close_pane(id);
 			} else if let Some(place) = self.pane(id).map(|p| self.place(p).label)
@@ -488,7 +501,7 @@ impl Session {
 				pane.agent.error = None;
 				pane.agent.carly_turn = false;
 				// A kept-open pane whose program succeeded just stays to be read.
-				if status == 0 {
+				if !news {
 					continue;
 				}
 				if focus != Some(id) {
@@ -532,6 +545,9 @@ impl Session {
 				},
 				AlertChange::ResolveStatusWait(id) => self.resolve_status_wait(id),
 			}
+		}
+		if self.window_focused {
+			self.exits.save();
 		}
 		if clipboard.is_some() {
 			self.out.clipboard = clipboard;

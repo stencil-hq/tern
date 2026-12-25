@@ -468,6 +468,10 @@ struct Daemon {
 	/// Panes windows closed while their programs ran, oldest first, for a
 	/// [`Spawn::reopens`] to start again ([`Daemon::keep_closed`]).
 	closed:       VecDeque<PaneState>,
+	/// Where the panes dropped in this run stood, by id: their last
+	/// [`Pane::instance`] and [`Pane::seq`], which a program started again
+	/// under that id goes on from ([`Daemon::numbered`]).
+	retired:      HashMap<u64, (u64, u64)>,
 	/// Last advertised hibernation capabilities and pin states.
 	sleep_states: HashMap<u64, (bool, bool)>,
 	/// Connections by id.
@@ -1087,6 +1091,7 @@ impl Daemon {
 		Self {
 			panes: BTreeMap::new(),
 			closed: VecDeque::new(),
+			retired: HashMap::new(),
 			sleep_states: HashMap::new(),
 			clients: HashMap::new(),
 			waits: Vec::new(),
@@ -3637,7 +3642,16 @@ impl Daemon {
 		let replacing_block =
 			(restart && current.is_some() && spawn.plugin.is_some()).then(|| window.clone());
 		match self.start_reopened(spawn, identity, window) {
-			Ok(()) => self.started(spawn.pane, from, skip, restart_id),
+			Ok(()) => {
+				// A window takes a pane it starts for its id's first program;
+				// only the screen tells one that knows of instances otherwise.
+				let later = self.panes.get(&spawn.pane).is_some_and(|p| p.instance > 1);
+				let skip = skip.filter(|id| {
+					let client = self.clients.get(id);
+					!later || client.is_some_and(|c| c.conn.version < wire::HIBERNATE_LEVEL)
+				});
+				self.started(spawn.pane, from, skip, restart_id);
+			},
 			Err(error) => {
 				tracing::error!(id = spawn.pane, error = %error, "cannot spawn pane process");
 				let failed = Reply::Failed {
@@ -4135,13 +4149,12 @@ impl Daemon {
 		resume_file: Option<&Path>,
 	) -> Result<(), String> {
 		let _span = tracing::debug_span!("pane_spawn", id = spawn.pane).entered();
-		let instance = self.panes.get(&spawn.pane).map_or(1, |p| p.instance + 1);
 		if let Some(launch) = &spawn.plugin {
 			// The plugin host keys its running blocks by pane id.
 			if self.panes.contains_key(&spawn.pane) {
 				self.drop_pane(spawn.pane);
 			}
-			return self.start_block(spawn, launch, identity, window, instance);
+			return self.start_block(spawn, launch, identity, window);
 		}
 		let Spawned { term, program, args, cwd } =
 			self.spawn_term(spawn, &identity, &window, resume_file, &[])?;
@@ -4156,6 +4169,7 @@ impl Daemon {
 		if self.panes.contains_key(&spawn.pane) {
 			self.drop_pane(spawn.pane);
 		}
+		let (instance, seq, sent) = self.numbered(spawn.pane);
 		let now = Instant::now();
 		self.panes.insert(spawn.pane, Pane {
 			term,
@@ -4185,8 +4199,8 @@ impl Daemon {
 			shadow: None,
 			cc: None,
 			limits: spawn.limits,
-			seq: 0,
-			sent: Replay::default(),
+			seq,
+			sent,
 			attention: Attention::new(),
 			state_dirty: true,
 			persisted: false,

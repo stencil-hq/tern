@@ -877,9 +877,8 @@ impl Shared {
 			// The screen carries what the engine sent before it.
 			state.prompt = None;
 			state.child_pid = None;
-			if let Some(status) = exited {
-				state.exit = Some(status);
-			}
+			// One without a status runs: its last program's is no more.
+			state.exit = exited;
 			state.kept = keep_open;
 			let pending = Pending {
 				screen,

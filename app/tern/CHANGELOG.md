@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A program that failed on a remote host was announced again after reconnecting, and on iOS and Android at every launch
+- A program restarted from another window could still show as ended while it ran
+
 ## 1.0.4
 
 ### Added

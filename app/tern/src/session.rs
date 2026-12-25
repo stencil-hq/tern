@@ -231,6 +231,8 @@ pub struct Session {
 	attached:              attach::Attached,
 	/// What panes did out of sight, newest first ([`crate::inbox`]).
 	pub inbox:             crate::inbox::Inbox,
+	/// The failed programs it told of ([`exits`]).
+	exits:                 exits::Exits,
 	/// Panes waiting on you drawn over the active tab, front first
 	/// ([`summon`]): this window's alone, never saved.
 	summoned:              Vec<u64>,
@@ -785,6 +787,13 @@ impl Session {
 			names,
 			attached: attach::Attached::default(),
 			inbox: crate::inbox::Inbox::new(!ephemeral),
+			// A desktop app seldom ends; a phone's does all the time.
+			exits: if cfg!(all(native, not(hosts))) && !ephemeral {
+				crate::settings::config_dir()
+					.map_or_default(|dir| exits::Exits::kept(dir.join("told-exits")))
+			} else {
+				exits::Exits::default()
+			},
 			summoned: Vec::new(),
 			power_off: false,
 			clock_origin: (!ephemeral).then(Instant::now),
@@ -4571,6 +4580,7 @@ mod closed;
 #[cfg(native)]
 mod control;
 pub mod disasm;
+mod exits;
 pub mod explorer;
 pub mod file;
 pub mod fullscreen;

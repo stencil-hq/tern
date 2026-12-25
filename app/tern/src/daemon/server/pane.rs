@@ -347,6 +347,10 @@ impl Daemon {
 		// Its calls' media stops.
 		self.live_dropped(pane);
 		let mut dropped = self.panes.remove(&pane);
+		// No program ever starts under a tmux mirror's id.
+		if let Some(p) = dropped.as_ref().filter(|p| p.shadow.is_none()) {
+			self.retired.insert(pane, (p.instance, p.seq));
+		}
 		self.sleep_states.remove(&pane);
 		// A start in its place (a restart, a pane waiting for its folder
 		// starting its program) or a close ends its wait.
@@ -371,5 +375,18 @@ impl Daemon {
 		self.windows.checkouts.remove(&pane);
 		self.prompts.close(pane);
 		dropped
+	}
+
+	/// The [`Pane::instance`], [`Pane::seq`] and [`Pane::sent`] a program
+	/// starting as pane `pane` begins with. After another of that id in this
+	/// run ([`Self::drop_pane`]) they go on from it, so windows tell the two
+	/// apart and a mirror of the old one takes a fresh screen.
+	pub(super) fn numbered(&mut self, pane: u64) -> (u64, u64, Replay) {
+		let mut sent = Replay::default();
+		let Some((instance, seq)) = self.retired.remove(&pane) else {
+			return (1, 0, sent);
+		};
+		sent.invalidate(seq + 1);
+		(instance + 1, seq + 1, sent)
 	}
 }

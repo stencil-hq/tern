@@ -2067,3 +2067,254 @@ fn attach_keeps_scrollback_that_arrives_before_a_snapshot_installs() {
 		.screen();
 	assert_eq!(screen2.history_len(), 1);
 }
+
+/// Failed programs a host's daemon keeps, told of once each
+/// ([`crate::session::exits`]).
+#[cfg(desktop)]
+pub(in crate::session) mod failures {
+	use std::{thread, time::Duration};
+
+	use bytes::Bytes;
+
+	use crate::{
+		daemon::{
+			client::{self, Client, Welcome},
+			identity::Identity,
+			wire::{Reply, VERSION},
+		},
+		plugins::cx::agents,
+		session::{Alert, Session, hosts},
+		settings::Settings,
+	};
+
+	/// A host's daemon as a window hears it: run `run`, with a pane out of
+	/// sight, whose program fails, and one in front.
+	pub(in crate::session) struct Host {
+		client: Client,
+		run:    u64,
+		/// The daemon's id of the pane out of sight.
+		pane:   u64,
+		layout: String,
+	}
+
+	impl Host {
+		pub(in crate::session) fn new(run: u64) -> Self {
+			let mut kept = Session::new(Settings::default(), std::env::temp_dir(), true);
+			let pane = hosts::native(kept.focus_id().expect("a pane"));
+			kept.new_tab();
+			Self {
+				client: client::recording(VERSION, None).0,
+				run,
+				pane,
+				layout: serde_json::to_string(&kept.structure(hosts::LOCAL)).expect("a structure"),
+			}
+		}
+
+		/// The same daemon, as a new launch of the app reaches it.
+		pub(in crate::session) fn relaunched(&self) -> Self {
+			Self {
+				client: client::recording(VERSION, None).0,
+				run:    self.run,
+				pane:   self.pane,
+				layout: self.layout.clone(),
+			}
+		}
+
+		/// Attaches it to `s` at `address`; the window's id of the pane.
+		pub(in crate::session) fn attach(&self, s: &mut Session, address: &str) -> u64 {
+			let host = s
+				.attach_client(address, self.client.clone(), self.welcome())
+				.expect("the host attaches");
+			hosts::tagged(host, self.pane)
+		}
+
+		fn welcome(&self) -> Welcome {
+			Welcome {
+				ids:      1 << 20,
+				layout:   Some(self.layout.clone()),
+				identity: Identity::local(),
+				conn:     1,
+				build:    None,
+				version:  VERSION,
+				plugins:  None,
+				window:   Some(String::new()),
+			}
+		}
+
+		/// A connection's daemon sends the pane's screen: that of its
+		/// `instance`th program, which `exited` or runs.
+		pub(in crate::session) fn connects(
+			&self,
+			s: &mut Session,
+			instance: u64,
+			exited: Option<i32>,
+		) {
+			self
+				.client
+				.hear(Reply::Panes { epoch: self.run, panes: vec![self.pane] });
+			let screen = stencil_term::Screen::with_config(80, 24, stencil_term::Config::default());
+			self.client.hear(Reply::Snapshot {
+				pane: self.pane,
+				cols: 80,
+				rows: 24,
+				exited,
+				keep_open: true,
+				screen: Bytes::from(screen.save()),
+				instance,
+				restart_id: 0,
+			});
+			// Its screen may be read on a worker. One the window never takes
+			// shows in what the test asserts next.
+			for _ in 0..200 {
+				s.poll();
+				if !self.client.screen_waits(self.pane) {
+					break;
+				}
+				thread::sleep(Duration::from_millis(5));
+			}
+			s.poll();
+		}
+
+		/// The daemon dropped the pane's block and could not start another.
+		pub(in crate::session) fn fails_to_restart(&self, s: &mut Session) {
+			self.client.hear(Reply::Failed {
+				pane:       self.pane,
+				error:      String::from("no such block"),
+				terminal:   true,
+				restart_id: 0,
+			});
+			s.poll();
+		}
+	}
+
+	pub(in crate::session) fn window() -> Session {
+		Session::new(Settings::default(), std::env::temp_dir(), true)
+	}
+
+	/// How often the window said something of pane `id` in a toast: once for
+	/// each exit it tells of.
+	pub(in crate::session) fn told(s: &Session, id: u64) -> usize {
+		s.out.toasts.iter().filter(|t| t.pane == Some(id)).count()
+	}
+
+	/// Whether the inbox lists an exit of pane `id`.
+	pub(in crate::session) fn listed(s: &Session, id: u64) -> bool {
+		s.inbox
+			.entries()
+			.iter()
+			.any(|e| e.pane == id && matches!(e.alert, Alert::Exited(_)))
+	}
+
+	#[test]
+	fn reconnects_tell_of_a_failure_once() {
+		let host = Host::new(7);
+		let mut s = window();
+		let id = host.attach(&mut s, "me@box");
+		host.connects(&mut s, 1, Some(2));
+		assert_eq!((told(&s, id), listed(&s, id)), (1, true), "failed while the window was away");
+		let next = s.inbox.next();
+		for _ in 0..3 {
+			host.connects(&mut s, 1, Some(2));
+		}
+		assert_eq!((told(&s, id), s.inbox.next()), (1, next));
+		assert_eq!(s.pane(id).and_then(|p| p.exited), Some(2), "the pane still says so");
+	}
+
+	#[test]
+	fn a_dismissed_failure_stays_away_after_a_reconnect() {
+		let host = Host::new(7);
+		let mut s = window();
+		let id = host.attach(&mut s, "me@box");
+		host.connects(&mut s, 1, Some(2));
+		let seq = s.inbox.entries().first().expect("an entry").seq;
+		s.dismiss_entry(seq);
+		host.connects(&mut s, 1, Some(2));
+		assert!(!listed(&s, id));
+		assert_eq!(told(&s, id), 1);
+	}
+
+	#[test]
+	fn a_failure_after_a_restart_elsewhere_is_told() {
+		let host = Host::new(7);
+		let mut s = window();
+		let id = host.attach(&mut s, "me@box");
+		host.connects(&mut s, 1, Some(2));
+		assert_eq!(agents::state(s.pane(id).expect("the pane")), "exited");
+		// Another window restarted it: it runs, whatever its last program did.
+		host.connects(&mut s, 2, None);
+		assert_eq!(told(&s, id), 1);
+		let pane = s.pane(id).expect("the pane");
+		assert!(pane.term.is_some() && pane.exited.is_none(), "it runs");
+		assert_ne!(agents::state(pane), "exited", "plugins see it run");
+		host
+			.client
+			.hear(Reply::Exited { pane: host.pane, status: 2 });
+		s.poll();
+		assert_eq!(told(&s, id), 2);
+		// And once more while the window was away.
+		host.connects(&mut s, 3, Some(2));
+		assert_eq!(told(&s, id), 3);
+	}
+
+	/// A daemon from before it numbered on counts from 1 after this.
+	#[test]
+	fn a_failure_after_a_failed_restart_is_told() {
+		let host = Host::new(7);
+		let mut s = window();
+		let id = host.attach(&mut s, "me@box");
+		host.connects(&mut s, 1, Some(2));
+		host.fails_to_restart(&mut s);
+		let before = told(&s, id);
+		host.connects(&mut s, 1, Some(2));
+		assert_eq!(told(&s, id), before + 1);
+	}
+
+	#[test]
+	fn a_host_attached_again_tells_only_of_a_new_failure() {
+		let host = Host::new(7);
+		let mut s = window();
+		let id = host.attach(&mut s, "me@box");
+		host.connects(&mut s, 1, Some(2));
+		// Its link was given up, and a retry made another.
+		let again = host.relaunched();
+		s.attach_host(hosts::host_of(id), again.client.clone(), again.welcome());
+		again.connects(&mut s, 1, Some(2));
+		assert_eq!(told(&s, id), 1);
+		let again = host.relaunched();
+		s.attach_host(hosts::host_of(id), again.client.clone(), again.welcome());
+		again.connects(&mut s, 2, Some(2));
+		assert_eq!(told(&s, id), 2, "restarted and failed while the window was away");
+	}
+
+	#[test]
+	fn a_program_the_window_started_is_told_of_once() {
+		let host = Host::new(7);
+		let mut s = window();
+		let id = host.attach(&mut s, "me@box");
+		host.connects(&mut s, 1, None);
+		// The daemon sends no screen, so no instance, to the window that
+		// started a program.
+		s.pane_mut(id).expect("the pane").instance = 0;
+		host
+			.client
+			.hear(Reply::Exited { pane: host.pane, status: 2 });
+		s.poll();
+		assert_eq!(told(&s, id), 1);
+		host.connects(&mut s, 1, Some(2));
+		assert_eq!(told(&s, id), 1);
+	}
+
+	#[test]
+	fn the_same_pane_number_on_two_hosts_is_two_failures() {
+		let (a, b) = (Host::new(7), Host::new(8));
+		assert_eq!(a.pane, b.pane);
+		let mut s = window();
+		let on_a = a.attach(&mut s, "me@box");
+		let on_b = b.attach(&mut s, "me@desk");
+		a.connects(&mut s, 1, Some(2));
+		b.connects(&mut s, 1, Some(2));
+		a.connects(&mut s, 1, Some(2));
+		assert_eq!((told(&s, on_a), told(&s, on_b)), (1, 1));
+		assert!(listed(&s, on_a) && listed(&s, on_b));
+	}
+}

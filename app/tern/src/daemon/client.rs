@@ -1926,6 +1926,13 @@ impl Client {
 		self.shared.level() >= wire::HIBERNATE_LEVEL
 	}
 
+	/// The daemon's run, a random number, once it listed its panes; `None`
+	/// too for one that does not number the programs of a pane.
+	pub(crate) fn run(&self) -> Option<u64> {
+		let run = self.shared.panes.lock().pull.epoch();
+		run.filter(|_| self.hibernates())
+	}
+
 	/// Sends a hibernation request bound to the current connection generation,
 	/// only to a daemon that understands it.
 	fn send_sleep(&self, request: impl FnOnce() -> Request) -> bool {

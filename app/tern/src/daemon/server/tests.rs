@@ -7426,6 +7426,69 @@ mod hibernation {
 	}
 
 	#[test]
+	fn a_program_started_again_after_a_failed_block_restart_is_numbered_on() {
+		let dir = tempfile::tempdir().unwrap();
+		let (_wakeup, notes) = channel().unwrap();
+		let mut daemon = hibernating(&dir.path().join("daemon.sock"), Store::new(None), notes);
+		fed_pane(&mut daemon, 7, "");
+		let launch = PluginLaunch { kind: "removed.block".into(), ..PluginLaunch::default() };
+		daemon.panes.get_mut(&7).unwrap().plugin = Some(launch.clone());
+		let window = hello_at(&mut daemon, 1, wire::VERSION);
+		let mut block = shell(dir.path(), &[]);
+		block.plugin = Some(launch);
+		daemon.request(1, Request::RestartPane { id: 10, spawn: block });
+		assert!(!daemon.panes.contains_key(&7), "the block is gone");
+		heard(&window);
+		let numbered = |replies: &[Reply]| {
+			replies.iter().find_map(|r| match r {
+				Reply::Snapshot { pane: 7, instance, .. } => Some(*instance),
+				_ => None,
+			})
+		};
+		let cat = shell(dir.path(), &["-c", "exec /bin/cat"]);
+		daemon.request(1, Request::RestartPane { id: 11, spawn: cat.clone() });
+		assert_eq!(numbered(&heard(&window)), Some(2));
+		// The window that starts it anew must hear it is not the first.
+		daemon.request(1, Request::Kill { pane: 7 });
+		daemon.request(1, Request::Spawn(cat));
+		assert_eq!(numbered(&heard(&window)), Some(3));
+	}
+
+	#[test]
+	fn a_window_away_during_a_restart_takes_the_new_programs_screen() {
+		let dir = tempfile::tempdir().unwrap();
+		let (wakeup, notes) = channel().unwrap();
+		let mut daemon = hibernating(&dir.path().join("daemon.sock"), Store::new(None), notes);
+		let epoch = daemon.epoch;
+		fed_pane(&mut daemon, 7, "");
+		let away = hello_at(&mut daemon, 1, wire::VERSION);
+		synced(&mut daemon, &away, 1, 7, epoch, None);
+		written(&mut daemon, 7, b"one\r\n");
+		written(&mut daemon, 7, b"two\r\n");
+		let have = outputs(&heard(&away)).last().map(|(seq, _)| *seq);
+		assert_eq!(have, Some(2));
+		daemon.note(Note::Gone(1));
+
+		let other = hello_at(&mut daemon, 2, wire::VERSION);
+		heard(&other);
+		daemon.request(2, Request::RestartPane {
+			id:    9,
+			spawn: shell(dir.path(), &["-c", "while :; do echo new; sleep 0.02; done"]),
+		});
+		// It writes as often as the old one had, and more.
+		run_until(&mut daemon, &wakeup, &[&other], |_, seen| outputs(&seen[0]).len() >= 3);
+
+		let back = hello_at(&mut daemon, 3, wire::VERSION);
+		heard(&back);
+		let replies = synced(&mut daemon, &back, 3, 7, epoch, have);
+		let shown = replies.iter().find_map(|r| match r {
+			Reply::Snapshot { pane: 7, instance, exited, .. } => Some((*instance, *exited)),
+			_ => None,
+		});
+		assert_eq!(shown, Some((2, None)), "{replies:?}");
+	}
+
+	#[test]
 	fn a_replacement_foreground_job_stays_live_without_inheriting_queued_chat_input() {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
