@@ -99,6 +99,19 @@ fn minimap_and_thumb_reset_when_overflow_ends_or_alt_screen_starts() {
 		grid.sync_bar(&mut doc, &screen, None);
 		assert_eq!(grid.track.tick_at.len(), 1);
 		assert_eq!(geometry(&doc, &grid), shown);
+
+		// A phone tap cannot jump to an invisible turn, even under the thumb.
+		grid.set_touch(&mut doc, true);
+		grid.sync_bar(&mut doc, &screen, None);
+		let bar = grid.track.bar;
+		let y = overview::track_rect(&doc, bar).y + grid.track.tick_at[0].y;
+		assert!(!matches!(overview::tap(&doc, bar, y), Some(Hit::Mark(_))));
+		doc.add_class(bar, "scrub");
+		grid.sync_bar(&mut doc, &screen, None);
+		assert_eq!(overview::tap(&doc, bar, y), Some(Hit::Mark(0)));
+		doc.remove_class(bar, "scrub");
+		grid.sync_bar(&mut doc, &screen, None);
+		assert!(!matches!(overview::tap(&doc, bar, y), Some(Hit::Mark(_))));
 	}
 }
 

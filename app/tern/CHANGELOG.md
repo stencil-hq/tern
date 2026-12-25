@@ -13,6 +13,23 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- The keyboard toolbar keeps Control, Paste and Hide in reach. Swipe through shortcuts or tap the arrows to move the cursor.
+- In omp, hold the scroll bar to show and scrub through turns. Activity dots no longer repeat the current pane’s status.
+- While omp works, elapsed time and usage appear together below the task name.
+
+### Fixed
+
+#### iOS & Android
+
+- Settings › Hosts keeps connection details open through status changes. Long host names wrap without pushing confirmation actions out of reach.
+- Swiping across the arrow keys no longer opens History. Custom keyboard rows keep their scroll position when reopened.
+- Switching from a file to a terminal no longer leaves the file’s folder or save status beside the current directory.
+- New shows whether a block will open in this tab or a new one. The tab switcher skips the pane count when there’s only one pane.
+
 ## 1.0.4
 
 ### Added

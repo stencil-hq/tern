@@ -633,8 +633,8 @@ fn total(p: Props<'_>) -> Option<String> {
 /// caption `cap` on a phone while the composer folds, in the place of the
 /// session's name, and puts it back over the composer otherwise ([`port`]).
 /// While it shows something the caption is `.sf-busy` and holds the
-/// composer's usage too, which the sheet sets under the turn's time. True
-/// when the DOM changed.
+/// composer's usage too, alongside the turn's time.
+/// True when the DOM changed.
 fn sync_status(cx: &mut Cx<'_>, cap: &mut CaptionView) -> bool {
 	let doc = cx.doc();
 	let status = (cx.env.phone && composer_folds(cx.env, cx.st, doc))

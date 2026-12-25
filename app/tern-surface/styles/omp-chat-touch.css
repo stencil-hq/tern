@@ -4,6 +4,16 @@
 
 @scope (html.tn-phone) {
 	html.tn-phone {
+		/* The job's timer already shows activity. Keep queued work distinct. */
+		[data-role^='omp.hud.job.dot'] {
+			display: none;
+			animation: none;
+		}
+		[data-role='omp.hud.job.dot.queued'] + [data-role='omp.hud.job.name'] {
+			color: var(--t3);
+			font-style: italic;
+		}
+
 		/* a long press on a chat's transcript (a chat-styled `main`, view.rs `Chat::class`) opens
 		   the hold menu, not a word selection: its Select text… shows the turn's text to select (the
 		   kinds' own `user-select: text`, a markdown text's or a code block's, gives way here). Other

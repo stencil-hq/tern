@@ -65,6 +65,12 @@ impl Grid {
 			}
 		}
 		tick_at.truncate(n);
+		// Touch keeps the positions for the long-press scrubber, but a
+		// hidden landmark must not intercept a tap or a thumb press.
+		if self.fingers.inline.is_some() && !ui.has_class(self.track.bar, "scrub") {
+			overview::set_marks(ui, self.track.bar, std::iter::empty());
+			return;
+		}
 		let lit = target.or(reading);
 		// The rail measures in content px ([`Grid::sync_bar`]).
 		let unit = total / f64::from(track);

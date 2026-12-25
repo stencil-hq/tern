@@ -1,20 +1,6 @@
-/* The key row (html.tn-touch, view/extrakeys.rs): caps just over the
-   software keyboard while a terminal or a chat's composer has the keys,
-   the pane stopping above them, in the phone shell's card or, with the
-   shell off (a phone on its side, a tablet), at the window's foot. Each cap
-   is 44–52pt wide in a 48pt bar and 44pt tall, labelled in lowercase sans;
-   an arrow's top-left corner names the page key a swipe up on it presses;
-   at a prompt a dim History clock marks ↑, fading .2s away in a
-   full-screen program or a chat (#tn-ph-keys.ek-full). A cap tints the
-   frame a finger lands (.tp-press) and fades in .2s, with no dip, like the
-   keyboard's own keys.
-
-   A cap stacks its face (.ek-l) and .ek-c, the chord ctrl makes of it.
-   Latching ctrl (#tn-ph-keys.ek-chords) cross-fades caps to their chords;
-   ctrl fills with the accent and draws a lock glyph once locked. The
-   user's keys (.ek-mine, html.ek-two) ride above the built-ins. Either
-   strip scrolls sideways when its keys outgrow it. */
-
+/* The default keyboard toolbar pins the modifiers and tools around a
+   scrolling strip. The arrow toggle swaps only the middle. Custom orders
+   and user chords scroll intact. */
 @layer defaults;
 
 @scope (html.tn-touch) {
@@ -29,72 +15,107 @@
 			display: flex;
 			flex-direction: column;
 			align-items: center;
+			justify-content: center;
 			gap: 4px;
-			padding: 2px 3px;
-			background: var(--bg-2);
-			box-shadow: 0 -1px 0 var(--l2);
+			padding-inline: 6px;
+			background: var(--bg-3);
 			&[hidden] {
 				display: none;
 			}
 		}
 		.ek-main,
-		.ek-mine {
-			width: max-content;
-			max-width: 100%;
-			height: 44px;
-			flex: none;
+		.ek-mine,
+		.ek-side,
+		.ek-symbols {
 			display: flex;
-			gap: 1px;
-			min-width: 0;
-			overflow-x: auto;
-			scrollbar-width: none;
-			touch-action: pan-x;
+			flex: none;
+		}
+		.ek-main,
+		.ek-mine {
+			width: 100%;
+			max-width: 600px;
+			height: 44px;
+			gap: 6px;
 			&[hidden] {
 				display: none;
 			}
 		}
-		.ek-main > .ek-k {
-			width: 52px;
-			min-width: 44px;
-			flex: 0 1 52px;
+		.ek-side,
+		.ek-middle,
+		.ek-mine {
+			background: var(--fill-2);
+			border-radius: 18px;
+			overflow: hidden;
+		}
+		.ek-middle,
+		.ek-mine {
+			min-width: 0;
+			overflow-x: auto;
+			scrollbar-width: none;
+			touch-action: pan-x;
+		}
+		.ek-middle {
+			display: flex;
+			flex: 1;
+		}
+		.ek-grouped:not(.ek-arrows) .ek-middle {
+			mask-image: linear-gradient(
+				to right,
+				transparent,
+				#000 12px,
+				#000 calc(100% - 12px),
+				transparent
+			);
+		}
+		.ek-k {
+			position: relative;
+			width: 44px;
+			flex: 0 0 44px;
+			min-width: 0;
+			height: 44px;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			border-radius: var(--ctl-r-touch);
+			color: var(--t1);
+			font: 500 15px/1 var(--sans);
 			touch-action: pan-x;
 			&[hidden] {
 				display: none;
 			}
 			.ico {
-				width: 18px;
-				height: 18px;
+				width: 20px;
+				height: 20px;
 			}
-		}
-		.ek-k.ek-u {
-			flex: 1 0 auto;
-			min-width: 47px;
-			padding: 0 10px;
-			display: flex;
-			align-items: center;
-			justify-content: center;
-			white-space: nowrap;
-			font-size: 13px;
-		}
-
-		/* ---------- a cap */
-		.ek-k {
-			position: relative;
-			min-width: 0;
-			border-radius: 8px;
-			background-color: var(--fill-2);
-			color: var(--t1);
-			font: 500 15px/1 var(--sans);
 			&.tp-press {
-				transition:
-					background-image 0.2s var(--out),
-					transform 0.2s var(--out);
+				transition: background-image 0.2s var(--out);
 			}
-			&.ek-alt[aria-pressed='true'] {
+			&[aria-pressed='true'] {
 				color: var(--accent-ink);
 				background-color: var(--accent-tint-strong);
 			}
 		}
+		.ek-main:not(.ek-grouped) :is(.ek-side, .ek-symbols),
+		.ek-grouped:not(.ek-arrows) .ek-arrow,
+		.ek-grouped.ek-arrows .ek-middle > :not(.ek-arrow) {
+			display: none;
+		}
+		.ek-main:not(.ek-grouped) .ek-middle > .ek-k,
+		.ek-grouped.ek-arrows .ek-arrow {
+			flex-grow: 1;
+		}
+		.ek-symbols .ek-k {
+			font-size: 18px;
+		}
+		.ek-k.ek-u {
+			flex: 1 0 auto;
+			width: auto;
+			min-width: 47px;
+			padding: 0 10px;
+			white-space: nowrap;
+			font-size: 13px;
+		}
+		/* Ctrl cross-fades each key to the chord that will actually be sent. */
 		.ek-l,
 		.ek-f,
 		.ek-c {
@@ -108,38 +129,6 @@
 		.ek-c {
 			transition: opacity 150ms var(--out);
 		}
-		/* the corner glyph: History's clock on ↑ at a prompt */
-		.ek-g {
-			position: absolute;
-			top: 4px;
-			right: 5px;
-			width: 11px;
-			height: 11px;
-			display: flex;
-			align-items: center;
-			justify-content: center;
-			font: 500 11px/1 var(--sans);
-			color: var(--t4);
-			transition: opacity 0.2s var(--ease);
-			svg {
-				width: 11px;
-				height: 11px;
-			}
-		}
-		#tn-ph-keys.ek-full .ek-g {
-			opacity: 0;
-		}
-		/* what a swipe up on an arrow presses, named small in its top-left
-	   corner (clear of ↑'s History clock) */
-		.ek-s {
-			position: absolute;
-			top: 4px;
-			left: 5px;
-			font: 500 9px/1 var(--sans);
-			color: var(--t4);
-		}
-
-		/* ---------- the chords ctrl makes of the other caps */
 		.ek-c {
 			flex-direction: column;
 			gap: 3px;
@@ -150,88 +139,48 @@
 			color: var(--t1);
 		}
 		.ek-cn {
+			max-width: 100%;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
 			font: 500 11px/1 var(--sans);
 			color: var(--t3);
 		}
-		#tn-ph-keys.ek-chords {
-			.ek-k:not(.ek-ctl) .ek-l {
+		#tn-ph-keys.ek-chords .ek-k:not(.ek-ctl, .ek-nc) {
+			.ek-l {
 				opacity: 0;
 			}
 			.ek-c {
 				opacity: 1;
 			}
-			/* a cap with no chord in a chat's layer keeps its face */
-			.ek-k.ek-nc .ek-l {
-				opacity: 1;
-			}
-			.ek-k.ek-nc .ek-c {
-				opacity: 0;
-			}
-		}
-		/* ---------- ctrl: latched, it fills with the accent and underlines;
-	   locked, it shows the lock */
-		.ek-ctl {
-			&::before {
-				content: '';
-				position: absolute;
-				inset: 0;
-				border-radius: inherit;
-				background: var(--accent-tint-strong);
-				box-shadow: inset 0 0 0 1px var(--accent-ring);
-				opacity: 0;
-				transform: scale(0.86);
-				transition:
-					opacity 0.15s var(--out),
-					transform 0.5s spring(500ms, 0.15);
-			}
-			&::after {
-				content: '';
-				position: absolute;
-				left: calc(50% - 9px);
-				bottom: 6px;
-				width: 18px;
-				height: 2px;
-				border-radius: 1px;
-				background: var(--accent-ink);
-				opacity: 0;
-				transition: opacity 0.15s var(--out);
-			}
-			.ek-f {
-				transition: color 0.15s var(--out);
-			}
-			&[aria-pressed='true'] {
-				&::before {
-					opacity: 1;
-					transform: none;
-				}
-				&::after {
-					opacity: 1;
-				}
-				.ek-f {
-					color: var(--accent-ink);
-				}
-			}
 		}
 		.ek-lock {
 			position: absolute;
 			top: 4px;
-			right: 5px;
+			right: 4px;
 			width: 11px;
 			height: 11px;
-			color: var(--accent-ink);
 			opacity: 0;
-			transform: scale(0.5);
-			transition:
-				opacity 0.15s var(--out),
-				transform 0.5s spring(500ms, 0.15);
-			svg {
+			transition: opacity 0.15s var(--out);
+			.ico {
 				width: 11px;
 				height: 11px;
 			}
 		}
 		.ek-ctl.ek-locked .ek-lock {
 			opacity: 1;
-			transform: none;
+		}
+		/* Leave four 44pt arrows even on a 320pt phone. */
+		@media (max-width: 375px) {
+			#tn-ph-keys {
+				padding-inline: 4px;
+			}
+			.ek-main.ek-arrows {
+				gap: 2px;
+				.ek-lead > :not(.ek-ctl) {
+					display: none;
+				}
+			}
 		}
 	}
 }

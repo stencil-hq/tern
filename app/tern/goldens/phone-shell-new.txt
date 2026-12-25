@@ -1,4 +1,4 @@
-# New (shell-04 B): a tap on + opens the folder pill and New tab | In tab, six tiles, then the
+# New (shell-04 B): a tap on + opens the folder and a labeled destination toggle, six tiles, then the
 # workspace blocks. Held instead (the owner's note on attention-05), + reaches Carly as the bell
 # held does: the Attention sheet rises with her field focused.
 size 390 844 3
@@ -8,6 +8,10 @@ ready
 click .ph-add
 wait 600
 shot phone-shell-new
+click .pn-place
+wait 400
+shot phone-shell-new-in-tab
+click .pn-place
 click .ps-done
 wait 600
 touch down 1 363 26

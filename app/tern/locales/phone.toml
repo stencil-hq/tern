@@ -13812,7 +13812,7 @@ tr = "Sekmede"
 uk = "У вкладці"
 ur = "ٹیب میں"
 vi = "Trong thẻ"
-zh-Hans = "在标签页中"
+zh-Hans = "当前标签页"
 zh-Hant = "在分頁中"
 
 [phone.new.place_toggle]
@@ -14847,7 +14847,7 @@ tr = "burada çalışma kopyası yok"
 uk = "тут немає робочої копії"
 ur = "یہاں کوئی چیک آؤٹ نہیں ہے"
 vi = "không có bản làm việc ở đây"
-zh-Hans = "此处没有检出的代码"
+zh-Hans = "未检出代码"
 zh-Hant = "這裡沒有 Git 工作副本"
 
 [phone.new.start_in]

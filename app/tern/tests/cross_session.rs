@@ -14,6 +14,42 @@ fn run(session: &mut Session<Tern>, line: &str) -> Option<Json> {
 	result.unwrap_or_else(|e| panic!("{line}: {e}"))
 }
 
+#[test]
+fn phone_session_replaces_file_subtitle_with_only_the_new_directory() {
+	let dir = tempfile::tempdir().expect("scratch directory");
+	let folder = dir.path().join("previous-folder");
+	std::fs::create_dir(&folder).unwrap();
+	let file = folder.join("notes.txt");
+	std::fs::write(&file, "A note").unwrap();
+	let args = vec![String::from("--dir"), dir.path().to_string_lossy().into_owned()];
+	let mut session = Session::<Tern>::new(args).expect("a GPU and a boot");
+	let viewport = Viewport { width: 390.0, height: 844.0, scale: 1.0 };
+	session
+		.open("phone-session", dir.path().to_owned(), viewport, false, "")
+		.expect("tern boots");
+	let open = format!("file open {:?} tab", file.to_string_lossy());
+	for line in ["phone", "ready", &open, "file wait"] {
+		run(&mut session, line);
+	}
+	let subtitle = |app: &Tern| {
+		app.ui.text_content(
+			app.ui
+				.get_element_by_id("tn-ph-place")
+				.expect("phone subtitle"),
+		)
+	};
+	assert!(subtitle(session.app()).contains("previous-folder"));
+	for line in ["session new review", "ready", "click .ph-head", "wait 600"] {
+		run(&mut session, line);
+	}
+	let app = session.app();
+	let active = app.session.focused().expect("new shell");
+	let expected = app.session.place(active).label;
+	assert_eq!(subtitle(app), expected);
+	let row = app.ui.query_all(".pw-row.on .pw-sub").unwrap()[0];
+	assert_eq!(app.ui.text_content(row), expected, "no position count for one pane");
+}
+
 /// The current session's name.
 fn current(session: &mut Session<Tern>) -> String {
 	let s = &session.app().session;

@@ -2870,6 +2870,15 @@
 		left: 16px;
 		right: 16px;
 		height: 2px;
+		:is(.sf-mt-lbl, .sf-mt-total) {
+			top: auto;
+			bottom: 4px;
+		}
+		&:not(:active, :focus-visible) {
+			:is(.sf-mt-lbl, .sf-mt-total, .sf-mt-mark:not(.sf-act)) {
+				display: none;
+			}
+		}
 	}
 	html.tn-phone [data-role='omp.composer.context'] .sf-mt-track {
 		top: 0;

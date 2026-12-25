@@ -576,7 +576,7 @@
 }
 /* on a phone: a 44pt glass pill centred above the dock (a chat's working
    row and composer), "↓ Latest" and, while the program works, the live
-   turn ("● turn 11", Grid::set_live). It shows from a screen back (.far),
+   turn ("turn 11", Grid::set_live). It shows from a screen back (.far),
    rising 8px as it fades in, and fades out over .15s; a tap glides to the
    end (Grid::glide_to_end) */
 html.tn-phone .tv-back {
@@ -634,18 +634,10 @@ html.tn-phone .tv.live .tv-back {
 	.turn {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
 		margin-left: 4px;
 		font: 400 var(--tp-meta) / 1 var(--sans);
-		color: var(--live-ink);
+		color: var(--t2);
 		-stencil-vibrancy: none;
-		&::before {
-			content: '';
-			width: 6px;
-			height: 6px;
-			border-radius: 999px;
-			background: var(--live);
-		}
 	}
 }
 @media (prefers-reduced-motion: reduce) {

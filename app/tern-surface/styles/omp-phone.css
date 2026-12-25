@@ -619,9 +619,7 @@
 		}
 		/* the folded composer's caption (view/composer.rs `sync_caption`): the top bar names the
 		   session, so the pill says who a message goes to, quiet as a placeholder, or shows the draft
-		   waiting behind its pen. While omp works, its status (`sync_status`: the Spindle, the turn's
-		   time, what it is doing) leads the pill in their place at the pill's type size, a draft left
-		   meanwhile its pen alone after it */
+		   waiting behind its pen. While omp works, a draft keeps just its pen beside the task. */
 		.sf-chat-reader .sf-caption {
 			height: 24px;
 			margin-top: -12px;
@@ -640,88 +638,75 @@
 				font: 15px/1 var(--sans);
 				color: var(--t2);
 			}
-			[data-role='omp.working'] :is(.sf-shimmer, [data-role='omp.working.label']) {
-				font: 15px/24px var(--sans);
-				letter-spacing: -0.003em;
-			}
-			[data-role='omp.working'] .sf-elapsed {
-				font: 13px/24px var(--sans);
-				font-variant-numeric: tabular-nums;
-			}
 			&.sf-busy > .sf-caption-name,
 			&.sf-busy .sf-caption-draft > span,
 			&.sf-drafted > .sf-caption-name {
 				display: none;
 			}
 		}
-		/* working, the caption is a grid: the Spindle, the turn's time over the cost (moved in from the
-		   bar's end, `sync_status`), a hairline down both, then what omp is doing, a draft's pen last */
+		/* The task gets the full first line. Elapsed time and spend share a
+		   baseline below it, so ticking digits never move the task or pen. */
 		.sf-chat-reader .sf-caption.sf-busy {
 			display: grid;
-			grid-template-columns: auto auto auto minmax(0, 1fr) auto;
+			grid-template-columns: auto auto minmax(0, 1fr) auto;
+			grid-template-rows: 18px 14px;
 			align-content: center;
 			gap: 0 8px;
 			height: 32px;
 			margin-top: -16px;
-			> .sf-col[data-role='omp.hud.status'],
-			.sf-row[data-role='omp.working'] {
+			> .sf-col[data-role='omp.hud.status'] {
 				display: contents;
 			}
-			.sf-row[data-role='omp.working'] > * {
-				grid-row: 1 / 3;
-				align-self: center;
+			.sf-row[data-role='omp.working'] {
+				display: contents;
+				> :not(.sf-spinner, .sf-elapsed, .sf-shimmer, [data-role='omp.working.label']) {
+					display: none;
+				}
+				> .sf-spinner {
+					grid-column: 1;
+					grid-row: 1 / 3;
+				}
+				> :is(.sf-shimmer, [data-role='omp.working.label']) {
+					grid-column: 2 / 4;
+					grid-row: 1;
+					display: block;
+					font: 500 14px/18px var(--sans);
+				}
+				> .sf-elapsed {
+					grid-column: 2;
+					color: var(--t3);
+					-stencil-vibrancy: secondary;
+				}
 			}
-			.sf-row[data-role='omp.working']
-				> :not(.sf-spinner, .sf-elapsed, .sf-shimmer, [data-role^='omp.working.']) {
-				display: none;
-			}
-			.sf-row[data-role='omp.working'] > .sf-spinner {
-				grid-column: 1;
-			}
-			.sf-row[data-role='omp.working'] > .sf-elapsed {
-				grid-column: 2;
-				grid-row: 1;
-				align-self: end;
-				font: 12px/15px var(--sans);
-				font-variant-numeric: tabular-nums;
-				color: var(--t2);
-			}
-			> [data-role='omp.composer.usage'] {
-				grid-column: 2;
+			.sf-row[data-role='omp.working'] > .sf-elapsed,
+			> .sf-text[data-role='omp.composer.usage'] {
 				grid-row: 2;
-				align-self: start;
-				padding: 0;
-				font: 11px/13px var(--sans);
+				font: 400 12px/14px var(--sans);
 				font-variant-numeric: tabular-nums;
-			}
-			.sf-row[data-role='omp.working'] > [data-role='omp.working.sep'] {
-				grid-column: 3;
-				height: 22px;
-				margin: 0;
-			}
-			.sf-row[data-role='omp.working'] > :is(.sf-shimmer, [data-role='omp.working.label']) {
-				grid-column: 4;
-				display: block;
-				min-width: 0;
-				overflow: hidden;
-				text-overflow: ellipsis;
 				white-space: nowrap;
 			}
+			> [data-role='omp.composer.usage'] {
+				grid-column: 3;
+				justify-self: start;
+				min-width: 0;
+				max-width: 100%;
+				padding: 0;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
 			.sf-row[data-role='omp.hint.retry'] {
-				grid-column: 1 / 5;
+				grid-column: 1 / 4;
 				grid-row: 1 / 3;
 			}
 			> .sf-caption-draft {
-				grid-column: 5;
+				grid-column: 4;
 				grid-row: 1 / 3;
 			}
 		}
 		.sf-chat-reader [data-role='omp.composer.usage'] {
 			font-size: 11px;
 		}
-		/* the context meter keeps its look (the line on the composer's top edge, its share and window
-		   over it); folded, the pill under it is the target (a tap unfolds it), so a finger passes
-		   through the meter */
+		/* Folded, a tap on the context track opens the composer beneath it. */
 		.sf-chat-reader.sf-folded .sf-meter[data-role='omp.composer.context'] {
 			pointer-events: none;
 		}

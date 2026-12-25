@@ -322,6 +322,12 @@ fn press(doc: &mut Document, ev: &mut Event) {
 	if !doc.has_class(doc.root(), "tn-touch") || ev.button != PointerButton::Primary {
 		return;
 	}
+	// A rail gesture navigates the transcript. Neither open the
+	// keyboard nor collapse a composer that is already typing.
+	if doc.closest(ev.target, ".tv-bar").is_some() {
+		doc.preserve_press_focus();
+		return;
+	}
 	if ev.pointer.kind == PointerType::Mouse {
 		st.engaged = true;
 		set_press(doc, st);

@@ -428,6 +428,8 @@ pub struct TernPrefsModel {
 	pub(super) host_prefs_asked: bool,
 	/// Host whose subpage shows over Hosts on the phone.
 	pub(super) host: Option<crate::session::hosts::HostId>,
+	/// Connection disclosure for this visit, independent of live host updates.
+	host_expanded: bool,
 	/// Snapshotted session hosts.
 	pub(super) hosts: Rc<[HostSnapshot]>,
 	/// Host alias suggestions from `~/.ssh/config`.
@@ -555,6 +557,11 @@ pub struct TernPrefsModel {
 }
 
 impl TernPrefsModel {
+	fn select_host(&mut self, id: crate::session::hosts::HostId) {
+		self.host = Some(id);
+		self.host_expanded = false;
+	}
+
 	/// Mounted kit handle.
 	pub(super) const fn prefs(&self) -> kit::Prefs {
 		self.kit
@@ -1036,8 +1043,8 @@ impl PrefsModel for TernPrefsModel {
 		self
 			.hosts
 			.iter()
-			.find(|h| h.id == id)
-			.map(|h| h.name.clone())
+			.any(|h| h.id == id)
+			.then(|| stencil_i18n::tr!("stage.hosts.host_details").into_owned())
 	}
 
 	fn leave_subpage(&mut self, _doc: &mut Document) {
@@ -1371,14 +1378,14 @@ pub fn open(app: &mut Tern, page: Option<Page>) {
 pub fn open_host(app: &mut Tern, id: crate::session::hosts::HostId) {
 	open(app, Some(Page::Hosts));
 	if super::phone::on(app) && app.session.host(id).is_some() {
-		app.prefs.model.borrow_mut().host = Some(id);
+		app.prefs.model.borrow_mut().select_host(id);
 		app.render();
 	}
 }
 
 /// Shows host `id`'s page over Hosts (the phone's host rows push it).
 pub(super) fn push_host(doc: &mut Document, prefs: kit::Prefs, id: crate::session::hosts::HostId) {
-	with_model(doc, prefs, |m| m.host = Some(id));
+	with_model(doc, prefs, |m| m.select_host(id));
 	defer(doc, |app| app.render());
 }
 

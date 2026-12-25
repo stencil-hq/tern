@@ -1,0 +1,31 @@
+# A long login, an SSH fingerprint and a phone-width host name. Open Settings
+# without any earlier sheet, reveal the connection, then return to the actions.
+size 360 780 3
+phone
+home-indicator 34
+ready
+locale zh-Hans
+remote loopback dev@build
+remote loopback developer-with-a-long-login@studio-macbook-pro.example.net
+remote identity studio-macbook-pro.example.net SHA256:Vn8Rt2Lw5Kq1Xz7Mp3Hs9Bd4Fj6Gc0Ya2Ue8Ti1Ro5 ssh-key 192.0.2.10 developer
+prefs hosts
+wait 600
+click ".tn-hr:nth-child(2)"
+wait 600
+shot host-summary
+click ".tn-hp-head"
+wait 400
+shot host-details
+click "[data-key=notices]"
+wait 400
+shot host-notices
+click ".tn-hp-head"
+wait 400
+click "[data-key=disconnect]"
+wait 600
+shot host-disconnect
+click "#ps-cancel"
+wait 500
+click "[data-key=forget]"
+wait 600
+shot host-forget

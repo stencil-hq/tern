@@ -1,0 +1,8 @@
+# Running jobs keep their timers, and queued names stay distinct without activity dots.
+size 390 844 3
+phone
+home-indicator 34
+ready
+surface-play "goldens/fixtures/fleet-jobs.jsonl" until 1
+wait 700
+shot phone-chat-jobs
