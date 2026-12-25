@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Keep commands out of Agents with `agent = false` in window plugins or `--no-agent` on `tern new tab` and `tern split`.
+
 ## 1.0.4
 
 ### Added

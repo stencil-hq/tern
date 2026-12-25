@@ -2360,7 +2360,9 @@ independently verify it, then call `:trust(host, fingerprint)` or use the
 host dialog. A mismatching fingerprint errors rather than accepting a key.
 
 `:switch(host)` shows the connected host's last session. `:terminal(host,
-{cwd?, command?})` opens and focuses a shell tab there, returning its pane id.
+{cwd?, command?, agent?})` opens and focuses a shell tab there, returning its
+pane id. As in [`Launch`](#launch), `agent = false` keeps the command out of
+agent lists.
 `:disconnect(host)` disconnects and forgets a remote machine; its programs
 keep running there. The local host cannot be disconnected.
 
@@ -2681,6 +2683,7 @@ focus, tab switching, file/URL opening and terminal creation.
 type Launch = {
 	cwd: string?,
 	command: string?,
+	agent: boolean?,
 	block: string?,
 	args: { string }?,
 }
@@ -2690,10 +2693,18 @@ type Launch = {
 | --- | --- |
 | `cwd` | Working directory (default: where a new tab or split starts) |
 | `command` | A command line the pane's login shell runs instead of an interactive shell |
+| `agent` | Set to `false` to run `command` as a terminal instead of an agent |
 | `block` | A plugin block kind `"<plugin>.<id>"`; the pane runs that block instead (and `command` is unused) |
 | `args` | The block's launch arguments |
 
 No `launch` (or an empty one) runs a shell.
+
+For example, `cx.layout:new_tab({command = "htop", agent = false})` opens
+a terminal (`kind = "terminal"`). Even if the program later opens a chat,
+it stays out of the Agents widget and `cx.agents:list()`, and `cx.agents:ask`
+refuses it. The same option works in a split or workspace leaf. Omit `agent`
+or pass `true` for the usual behavior. Without a command or when opening a
+plugin block, the option has no effect.
 
 Carly's `new_tab`, `split` and workspace `tab` launches use the anchor block's
 machine and directory, ignoring the new-tab Home preference; `split` anchors to

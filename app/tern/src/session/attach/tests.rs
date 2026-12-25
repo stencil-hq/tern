@@ -93,6 +93,22 @@ fn a_lost_host_says_so_only_with_its_notices_on() {
 }
 
 #[test]
+fn command_terminals_keep_their_role_and_older_commands_are_agents() {
+	let old = r#"{"id":1,"cwd":"/tmp","command":"htop"}"#;
+	let saved: SavedPane = serde_json::from_str(old).unwrap();
+	assert!(saved.pane(LOCAL, 1).is_agent());
+
+	let json = r#"{"id":1,"cwd":"/tmp","command":"htop","no_agent":true}"#;
+	let saved: SavedPane = serde_json::from_str(json).unwrap();
+	let pane = saved.pane(LOCAL, 1);
+	let json = serde_json::to_string(&SavedPane::of(&pane, 1)).unwrap();
+	let saved: SavedPane = serde_json::from_str(&json).unwrap();
+	let restored = saved.pane(LOCAL, 1);
+	assert_eq!(restored.agent.command.as_deref(), Some("htop"));
+	assert!(!restored.is_agent());
+}
+
+#[test]
 fn browser_blocks_round_trip_and_older_structures_read_as_terminals() {
 	let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
 	let shell = s.focus_id().expect("the first tab has a pane");

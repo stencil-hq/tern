@@ -191,7 +191,7 @@ impl Session {
 		let focus = self.focus_id();
 		let how = if plugin.fullscreen { Where::Tab } else { how };
 		// A plugin block runs no program to confine.
-		let id = self.add_pane_on(host, cwd, None, Some(plugin), None);
+		let id = self.add_pane_on(host, cwd, None, false, Some(plugin), None);
 		match how {
 			Where::Tab => self.open_beside(None, id),
 			Where::Pip => {

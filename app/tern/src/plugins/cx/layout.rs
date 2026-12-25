@@ -237,18 +237,30 @@ pub(super) fn launch(spec: Option<&Table>) -> mlua::Result<Launch> {
 	let Some(spec) = spec else {
 		return Ok(Launch::default());
 	};
-	let block = spec
+	let mut launch = terminal_launch(Some(spec))?;
+	launch.block = spec
 		.get::<Option<String>>("block")?
 		.map(|kind| -> mlua::Result<_> {
 			Ok(PluginBlock {
 				kind,
 				args: spec.get::<Option<Vec<String>>>("args")?.unwrap_or_default(),
 			})
-		});
+		})
+		.transpose()?;
+	Ok(launch)
+}
+
+/// The terminal options shared with `cx.hosts:terminal`, which opens no plugin
+/// blocks.
+pub(super) fn terminal_launch(spec: Option<&Table>) -> mlua::Result<Launch> {
+	let Some(spec) = spec else {
+		return Ok(Launch::default());
+	};
 	Ok(Launch {
-		cwd:     spec.get::<Option<String>>("cwd")?.map(PathBuf::from),
-		command: spec.get("command")?,
-		block:   block.transpose()?,
+		cwd:      spec.get::<Option<String>>("cwd")?.map(PathBuf::from),
+		command:  spec.get("command")?,
+		no_agent: spec.get::<Option<bool>>("agent")? == Some(false),
+		block:    None,
 	})
 }
 

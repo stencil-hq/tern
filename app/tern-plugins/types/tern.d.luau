@@ -1285,7 +1285,8 @@ declare extern type HostsCx with
 	function disconnect(self, host: HostSpec): ()
 	--- Opens and focuses a shell tab on a connected host; command runs in its login shell.
 	--- Returns the pane id, usable with cx.session:read, cx:run and cx.session:settle.
-	function terminal(self, host: HostSpec?, opts: { cwd: string?, command: string? }?): number
+	--- As in Launch, `agent = false` keeps the command out of agent lists.
+	function terminal(self, host: HostSpec?, opts: { cwd: string?, command: string?, agent: boolean? }?): number
 	--- Plugins only: sends `data` (JSON-able) to this plugin's host half on `host` (nil: the current one), whose
 	--- `message` hooks answer it; resolves with the answer, fails when the host can't take it, no hook answers or
 	--- none does within opts.timeout_ms (default 30000, at most 600000).
@@ -2091,6 +2092,8 @@ export type Launch = {
 	cwd: string?,
 	--- Shell command line to run.
 	command: string?,
+	--- Set false to keep the command a terminal, out of agent lists and `cx.agents:ask`.
+	agent: boolean?,
 	--- Plugin block kind (`"plugin.kind"`).
 	block: string?,
 	--- Block launch arguments.
