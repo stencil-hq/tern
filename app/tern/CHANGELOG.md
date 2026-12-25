@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Antigravity: a file read that came back cut short still showed every line asked for as read
+
 ## 1.0.4
 
 ### Added
