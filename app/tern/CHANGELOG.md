@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Icons, borders and scrolled Settings text could disappear or glitch on Qualcomm Adreno GPUs, most visibly with anti-aliasing off
+
 ## 1.0.4
 
 ### Added

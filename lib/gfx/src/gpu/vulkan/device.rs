@@ -247,6 +247,8 @@ pub struct Shared {
 	pub depth_format:    vk::Format,
 	/// The PCI vendor.
 	pub vendor:          u32,
+	/// Reported Vulkan driver ID, if available.
+	pub driver_id:       Option<vk::DriverId>,
 	/// A layout has a texture the vertex stage reads: passes then make
 	/// earlier attachment writes visible to vertex shaders too.
 	pub vertex_textures: AtomicBool,
@@ -2082,6 +2084,7 @@ impl Device {
 			caps,
 			depth_format,
 			vendor: properties.vendor_id,
+			driver_id: adapter.driver_id,
 			vertex_textures: AtomicBool::new(false),
 			pipeline_cache,
 			cache: saver,
