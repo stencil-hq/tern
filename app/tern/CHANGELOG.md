@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- After updating Tern, an older remote service could keep running the old build and Connect from mobile could ask you to turn remote access on again
+
 ## 1.0.4
 
 ### Added
