@@ -279,6 +279,28 @@ pub struct Position {
 	pub y:         f32,
 }
 
+/// The Python interpreter the app resolved for this file, as the toolbar's
+/// Python chip shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PythonStatus {
+	/// The interpreter's short label on the chip.
+	pub label:     String,
+	/// The interpreter's path.
+	pub path:      String,
+	/// The interpreter was chosen automatically (not by the user).
+	pub automatic: bool,
+}
+
+/// The language server the app resolved for this file, as the toolbar's
+/// language button shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LspStatus {
+	/// The server's short name (`ty`, `basedpyright`, or `LSP`).
+	pub label: String,
+	/// The server's lifecycle state.
+	pub state: String,
+}
+
 /// Everything the app knows about a block's file that the view shows
 /// ([`FileView::status`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -334,6 +356,10 @@ pub struct Status {
 	pub encoding:    Option<String>,
 	/// The text's line endings (`LF`, `CRLF`, `Mixed`).
 	pub eol:         Option<String>,
+	/// The Python interpreter resolved for this file.
+	pub python:      Option<PythonStatus>,
+	/// The language server resolved for this file.
+	pub lsp:         Option<LspStatus>,
 }
 
 /// A file block's view (see the module docs).
@@ -382,9 +408,11 @@ pub struct FileView {
 struct Head {
 	/// `.ed-bar`.
 	bar:       NodeId,
-	/// `.kit-toolbar-menu`: `⋯`, then a block's close button
+	/// `.kit-toolbar-menu`: the language chip, `⋯`, then a block's close button
 	/// ([`FileView::add_close`]).
 	menu:      NodeId,
+	/// `.ed-chips`: the Python/LSP chip, left of `⋯`.
+	language:  NodeId,
 	/// Back button.
 	back:      NodeId,
 	/// Forward button.
@@ -706,6 +734,10 @@ impl FileView {
 		ui.append(toolbar.actions, mode_t);
 		ui.add_class(mode_t, "ed-mode-t");
 
+		let language = ui.create(Tag::Span);
+		ui.append(toolbar.menu, language);
+		ui.add_class(language, "ed-chips");
+
 		let menu = ui.create(Tag::Span);
 		ui.append(toolbar.menu, menu);
 
@@ -766,6 +798,7 @@ impl FileView {
 				loc_dot,
 				loc_in,
 				chips,
+				language,
 				new_file: None,
 				git_chip,
 				git_steps,

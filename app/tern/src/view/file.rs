@@ -176,6 +176,7 @@ mod grammars;
 mod handles;
 mod info;
 pub mod inline_ai;
+mod language;
 mod loading;
 pub(in crate::view) mod lsp;
 pub mod nav;
@@ -187,6 +188,7 @@ mod paths;
 pub mod phone;
 pub mod predict;
 mod preview;
+mod python;
 mod quick;
 mod record;
 mod saves;
@@ -421,6 +423,10 @@ pub struct Files {
 	blame:                blame::BlameManager,
 	/// Per-document `.editorconfig` overrides (cached on first lookup).
 	editorconfigs:        HashMap<u64, Option<crate::settings::EditorConfigOverrides>>,
+	/// Python interpreter pickers and their remote restart state.
+	pub(super) python:    python::ViewState,
+	/// The file toolbar's combined Python/LSP popup.
+	pub(super) language:  language::ViewState,
 }
 
 /// Where closing a tab or session stands with the unsaved text of its file

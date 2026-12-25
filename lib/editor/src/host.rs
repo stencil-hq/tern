@@ -579,6 +579,12 @@ pub enum EditorAction {
 	Mode(Mode),
 	/// A toolbar, bar, card, or menu action (`FileAction`).
 	File(FileAction),
+	/// The Python/LSP chip was clicked; the host opens its language popup
+	/// anchored at `node`.
+	Python(NodeId),
+	/// The LSP chip of a non-Python file was clicked; the host opens its
+	/// language popup anchored at `node`.
+	Lsp(NodeId),
 	/// A local edit was applied to the document (by Markdown, data, or table
 	/// views).
 	Edited(Transaction),

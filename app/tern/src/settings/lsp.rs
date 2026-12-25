@@ -10,6 +10,62 @@ use stencil_settings::settings;
 /// The longest idle timeout Settings and `settings.json` keep, in seconds.
 pub const MAX_IDLE_TIMEOUT_SECS: u32 = 60 * 60;
 
+/// Non-empty entries of [`LspSettings::custom_commands`], trimmed.
+fn custom_entries(commands: &str) -> impl Iterator<Item = &str> {
+	commands
+		.split([';', '\n'])
+		.map(str::trim)
+		.filter(|entry| !entry.is_empty())
+}
+
+/// Removes `language`'s custom command entries from `commands`, keeping the
+/// remaining entries and separators as written; `None` when nothing matched.
+fn remove_custom_language(commands: &str, language: &str) -> Option<String> {
+	let mut changed = false;
+	let mut started = false;
+	let mut pending_space = "";
+	let mut kept = String::with_capacity(commands.len());
+	for part in commands.split_inclusive([';', '\n']) {
+		let sep_len = part
+			.chars()
+			.next_back()
+			.filter(|ch| *ch == ';' || *ch == '\n')
+			.map_or(0, char::len_utf8);
+		let body = &part[..part.len() - sep_len];
+		let leading_len = body.len() - body.trim_start().len();
+		let leading = &body[..leading_len];
+		let matches = body
+			.trim()
+			.split_once('=')
+			.is_some_and(|(lang, _)| lang.trim() == language);
+		if matches {
+			changed = true;
+			if started && pending_space.is_empty() {
+				pending_space = leading;
+			}
+			continue;
+		}
+		if started {
+			if leading.is_empty() {
+				kept.push_str(pending_space);
+			} else {
+				kept.push_str(leading);
+			}
+			kept.push_str(&body[leading_len..]);
+			kept.push_str(&part[body.len()..]);
+		} else {
+			kept.push_str(part.trim_start());
+			started = true;
+		}
+		pending_space = "";
+	}
+	changed.then(|| {
+		kept
+			.trim_end_matches(|ch: char| ch == ';' || ch.is_whitespace())
+			.to_owned()
+	})
+}
+
 /// Language Server Protocol (LSP) preferences.
 #[settings]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,12 +112,39 @@ impl LspSettings {
 			.retain(|lang, server| !lang.trim().is_empty() && !server.trim().is_empty());
 	}
 
+	/// Selects built-in server `server` for `language`, removing any
+	/// language-level custom command that would shadow it.
+	pub fn choose_builtin(&mut self, language: &str, server: &str) {
+		self
+			.preferred
+			.insert(language.to_owned(), server.to_owned());
+		if let Some(commands) = remove_custom_language(&self.custom_commands, language) {
+			self.custom_commands = commands;
+		}
+		if let Some(over) = self.servers.get_mut(language) {
+			if over.command.take().is_some() {
+				over.args = None;
+			}
+			over.disabled = false;
+		}
+		if self.servers.get(language).is_some_and(|over| {
+			over.command.is_none()
+				&& over.args.is_none()
+				&& !over.disabled
+				&& over.initialization_options.is_none()
+		}) {
+			self.servers.remove(language);
+		}
+		if let Some(over) = self.servers.get_mut(server) {
+			over.disabled = false;
+		}
+	}
+
 	/// Converts user preferences into the wire [`LspConfig`] sent to file hubs.
 	#[must_use]
 	pub fn to_lsp_config(&self) -> LspConfig {
 		let mut servers = self.servers.clone();
-		for entry in self.custom_commands.split([';', '\n']) {
-			let entry = entry.trim();
+		for entry in custom_entries(&self.custom_commands) {
 			let Some((lang, rhs)) = entry.split_once('=') else {
 				continue;
 			};
@@ -152,5 +235,58 @@ mod tests {
 		);
 		assert_eq!(cfg.servers["python"].command.as_deref(), Some("pylsp"));
 		assert_eq!(cfg.servers["python"].args, Some(vec![String::from("--check-parent-process")]));
+	}
+
+	#[test]
+	fn choosing_a_builtin_server_clears_language_custom_commands() {
+		let mut settings = LspSettings {
+			custom_commands: String::from(
+				"rust=rust-analyzer; python=pylsp --check-parent-process\ngo=gopls",
+			),
+			servers: BTreeMap::from([
+				(String::from("python"), ServerOverride {
+					command:                Some(String::from("/old/python-ls")),
+					args:                   Some(vec![String::from("--stdio")]),
+					initialization_options: Some(serde_json::json!({"mode": "workspace"})),
+					disabled:               true,
+				}),
+				(String::from("ty"), ServerOverride { disabled: true, ..ServerOverride::default() }),
+			]),
+			..LspSettings::default()
+		};
+		settings.choose_builtin("python", "ty");
+		assert_eq!(settings.preferred.get("python").map(String::as_str), Some("ty"));
+		assert_eq!(settings.custom_commands, "rust=rust-analyzer; go=gopls");
+		assert!(!settings.servers["ty"].disabled);
+		let python = &settings.servers["python"];
+		assert!(python.command.is_none());
+		assert!(python.args.is_none());
+		assert!(!python.disabled);
+		assert_eq!(python.initialization_options, Some(serde_json::json!({"mode": "workspace"})));
+		let cfg = settings.to_lsp_config();
+		assert!(cfg.servers["python"].command.is_none());
+		assert!(cfg.servers["python"].args.is_none());
+		assert_eq!(cfg.preferred.get("python").map(String::as_str), Some("ty"));
+
+		settings
+			.servers
+			.insert(String::from("python"), ServerOverride {
+				command: Some(String::from("/old/python-ls")),
+				..ServerOverride::default()
+			});
+		settings.choose_builtin("python", "ty");
+		assert!(!settings.servers.contains_key("python"));
+	}
+
+	#[test]
+	fn choosing_a_builtin_server_keeps_unrelated_command_text() {
+		let mut settings = LspSettings {
+			custom_commands: String::from("rust=rust-analyzer\npython=pylsp\ngo=gopls"),
+			..LspSettings::default()
+		};
+		settings.choose_builtin("lua", "lua-ls");
+		assert_eq!(settings.custom_commands, "rust=rust-analyzer\npython=pylsp\ngo=gopls");
+		settings.choose_builtin("python", "ty");
+		assert_eq!(settings.custom_commands, "rust=rust-analyzer\ngo=gopls");
 	}
 }

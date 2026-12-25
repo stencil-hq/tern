@@ -145,3 +145,142 @@ fn sizes_read_like_finder() {
 	assert_eq!(human_size(18_000_000), "18 MB");
 	assert_eq!(human_size(1_200_000_000), "1.2 GB");
 }
+
+#[test]
+fn python_chip_renders_once_and_emits_its_anchor() {
+	use std::cell::RefCell;
+
+	use stencil_icons::{Icon, IconHandle};
+	use stencil_ui::Tag;
+
+	let mut doc = stencil_ui::Document::new();
+	doc.set_viewport(900.0, 600.0, 1.0);
+	let body = doc.body();
+	let source: EditorSource = Rc::new(RefCell::new(None));
+	let file = FileView::mount(&mut doc, body, Kind::Code, Mode::Text, false, source);
+	let actions = Rc::new(RefCell::new(Vec::new()));
+	let log = Rc::clone(&actions);
+	doc.on_action::<EditorAction>(file.root(), move |_, action| {
+		log.borrow_mut().push(action.clone());
+		true
+	});
+	let mut status = Status { path: "/work/main.py".into(), ..Status::default() };
+	status.python = Some(PythonStatus {
+		label:     "Python 3.12".into(),
+		path:      "/usr/bin/python3".into(),
+		automatic: true,
+	});
+	let chips = |doc: &stencil_ui::Document| {
+		let head = &file.view(doc).expect("file view").head;
+		doc.children(head.language).to_vec()
+	};
+	file.with_view(&mut doc, |ui, view| view.status(ui, &status, 0.0));
+	let shown = chips(&doc);
+	let python = *shown
+		.iter()
+		.find(|&&node| doc.has_class(node, "python"))
+		.expect("python chip");
+	assert_eq!(doc.node(python).tag(), Some(Tag::Button));
+	assert!(doc.has_class(python, "ed-lang"));
+	assert_eq!(
+		doc.attr(python, "aria-haspopup")
+			.and_then(|v| v.text())
+			.as_deref(),
+		Some("dialog")
+	);
+	let title = doc
+		.attr(python, "title")
+		.and_then(|v| v.text())
+		.unwrap_or_default();
+	assert!(title.contains("Python 3.12"), "{title}");
+	assert!(title.contains("/usr/bin/python3"), "{title}");
+	assert_eq!(title.lines().count(), 2, "{title}");
+	let view = file.view(&doc).expect("file view");
+	let menu = doc.children(view.head.menu).to_vec();
+	assert_eq!(menu.first().copied(), Some(view.head.language));
+	assert!(doc.has_class(view.head.language, "ed-chips"));
+	assert!(
+		menu
+			.iter()
+			.flat_map(|&node| doc.children(node).iter().copied())
+			.any(|node| doc.has_class(node, "ed-more")),
+		"the more button shares the menu slot with the Python chip"
+	);
+	let icons: Vec<NodeId> = doc
+		.children(python)
+		.iter()
+		.copied()
+		.filter(|&node| doc.node(node).tag() == Some(Tag::Svg))
+		.collect();
+	let icon = icons
+		.iter()
+		.copied()
+		.find(|&node| IconHandle { root: node }.current(&doc) == Some(Icon::MiPython.any()))
+		.expect("python icon");
+	assert_eq!(IconHandle { root: icon }.current(&doc), Some(Icon::MiPython.any()));
+	assert!(
+		icons
+			.iter()
+			.any(|&node| IconHandle { root: node }.current(&doc) == Some(Icon::Chev.any())),
+		"the button carries the dropdown chevron"
+	);
+	assert_eq!(
+		shown
+			.iter()
+			.filter(|&&node| doc.has_class(node, "python"))
+			.count(),
+		1
+	);
+	assert!(doc.click(python));
+	assert_eq!(*actions.borrow(), [EditorAction::Python(python)]);
+
+	// A label change updates the same chip; an unrelated status update does
+	// not duplicate it.
+	status.python.as_mut().expect("python").label = "Python 3.13".into();
+	status.updated = true;
+	file.with_view(&mut doc, |ui, view| view.status(ui, &status, 0.0));
+	let shown = chips(&doc);
+	let python_now: Vec<NodeId> = shown
+		.iter()
+		.copied()
+		.filter(|&node| doc.has_class(node, "python"))
+		.collect();
+	assert_eq!(python_now, [python]);
+	let title = doc
+		.attr(python, "title")
+		.and_then(|v| v.text())
+		.unwrap_or_default();
+	assert!(title.contains("Python 3.13"), "{title}");
+
+	// The LSP status joins the same button; a non-Python source gets its own
+	// LSP button.
+	status.lsp = Some(LspStatus { label: "ty".into(), state: "Ready".into() });
+	file.with_view(&mut doc, |ui, view| view.status(ui, &status, 0.0));
+	let title = doc
+		.attr(python, "title")
+		.and_then(|v| v.text())
+		.unwrap_or_default();
+	assert!(title.contains("ty · Ready"), "{title}");
+	assert!(
+		!doc
+			.children(python)
+			.iter()
+			.any(|&node| doc.has_class(node, "ed-chip-dot"))
+	);
+	status.python = None;
+	file.with_view(&mut doc, |ui, view| view.status(ui, &status, 0.0));
+	let shown = chips(&doc);
+	let lsp = *shown
+		.iter()
+		.find(|&&node| doc.has_class(node, "lsp"))
+		.expect("lsp chip");
+	assert_eq!(doc.node(lsp).tag(), Some(Tag::Button));
+	assert!(doc.has_class(lsp, "ed-lang"));
+	let title = doc
+		.attr(lsp, "title")
+		.and_then(|v| v.text())
+		.unwrap_or_default();
+	assert_eq!(title, "ty · Ready");
+	assert!(doc.click(lsp));
+	assert_eq!(actions.borrow().last(), Some(&EditorAction::Lsp(lsp)));
+}

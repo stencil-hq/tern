@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Python interpreters**: a Python file's toolbar shows its interpreter and language server in one button, defaults to the nearest virtual environment, and opens one popup to choose the interpreter or an installed server, clearing any custom Python command
+- Source files show their language server in that toolbar button; its popup shows the server status and switches, restarts or disables installed servers
+- Python language servers start in the chosen environment (a venv's own server first, else the system one), and shells started in that workspace inherit the environment, with its name in the prompt
+
 ## 1.0.4
 
 ### Added

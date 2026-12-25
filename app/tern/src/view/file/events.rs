@@ -16,6 +16,7 @@ pub fn poll(app: &mut Tern) {
 	}
 	let events: Vec<FileEvent> = app.files.client.poll().collect();
 	let mut render = poll_io(app);
+	render |= super::python::poll(app);
 	if events.is_empty() && !render {
 		return;
 	}
