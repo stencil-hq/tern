@@ -575,6 +575,9 @@
 			width: 30px;
 			height: 30px;
 		}
+		&.app {
+			box-shadow: none;
+		}
 	}
 	.pr-fmain {
 		flex: 1;

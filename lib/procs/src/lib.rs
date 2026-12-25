@@ -51,6 +51,7 @@ mod i18n;
 mod gpu;
 #[cfg(desktop)]
 mod hub;
+mod icon;
 #[cfg(desktop)]
 mod monitor;
 #[cfg(desktop)]
@@ -70,6 +71,7 @@ mod vm;
 
 #[cfg(desktop)]
 pub use hub::{Hub, Lease};
+pub use icon::{AppIcon, executable_icon};
 #[cfg(desktop)]
 pub use monitor::Monitor;
 #[cfg(desktop)]

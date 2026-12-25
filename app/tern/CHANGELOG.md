@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Windows
+
+- Processes shows native Windows application icons for running local executables
+
 ## 1.0.4
 
 ### Added
