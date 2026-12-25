@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- Dragging a Tern window to a snap zone in Magnet moved it without taking the previewed size
+
 ## 1.0.4
 
 ### Added
