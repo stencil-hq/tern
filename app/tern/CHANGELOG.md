@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening some CSV files that aren't UTF-8 could crash
+
 ## 1.0.4
 
 ### Added
