@@ -1522,16 +1522,21 @@ impl Gpu {
 	/// the frame first drawing them spent on the UI thread. Until
 	/// [`Self::warm_background`] finishes, frames skip those effects and
 	/// redraw as each lands, so a caller of this calls it next.
-	pub fn warm(&self) {
+	///
+	/// # Errors
+	/// The driver refused a pipeline every window draws with, so no window
+	/// can show anything on this device; the rest is left unbuilt.
+	pub fn warm(&self) -> Result<(), Error> {
 		let mut pipelines = self.pipelines.lock();
 		let pipes = pipelines.get_or_insert_with(|| renderer::Pipelines::new(&self.device));
+		pipes.usable(&self.device)?;
 		#[cfg(windows)]
 		if self.api() == gpu::Api::Direct3D11 {
 			// Register slots for custom filters and paints without running
 			// their FXC compiles until phase 2 (`Self::warm_background`).
 			pipes.sync_custom_inner(&self.device, false);
 			pipes.warm_d3d11_core(&self.device);
-			return;
+			return Ok(());
 		}
 		// Filters registered before the device opened start building here,
 		// in slots every renderer (`Self::pipelines`) shares.
@@ -1557,6 +1562,7 @@ impl Gpu {
 				}
 			}
 		}
+		Ok(())
 	}
 
 	/// Finishes phase-2 pipeline warming in the background after the device

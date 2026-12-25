@@ -99,6 +99,7 @@ versions (`src/changelog.rs`).
 - Tern could stay frozen after the display slept and woke until it was restarted
 - Clicking the Tern icon could fail to open a window after starting or restarting Tern from the command line
 - Tern could crash soon after its first launch on M4 Macs running macOS 15.2
+- On a Mac whose graphics driver can't run Tern, it stayed in the Dock with no window instead of saying why in a dialog
 - Tern could use gigabytes of memory and slow down after a browser block kept playing in a window you could not see
 
 #### Windows
