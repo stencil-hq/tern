@@ -15,11 +15,6 @@ use stencil_notebook::{
 	python::{self, Interpreter},
 };
 
-/// The login environment kernels and interpreter discovery see.
-fn login_env() -> Option<Vec<(String, String)>> {
-	stencil_login::env::pane("python3", &[]).map(std::borrow::Cow::into_owned)
-}
-
 /// Starts a kernel the way a shell starts.
 ///
 /// The login environment, the interpreter `python` or the automatic one
@@ -36,7 +31,7 @@ pub fn start(
 	figure: FigureFormat,
 	wake: stencil_thread::Wake,
 ) -> Result<(Process, PathBuf), String> {
-	let env = login_env();
+	let env = crate::python::login_env();
 	let cwd = if dir.is_dir() {
 		dir.to_path_buf()
 	} else {
@@ -58,7 +53,7 @@ pub fn start(
 /// The interpreters for a notebook in `dir`, as the login environment
 /// finds them (folder environments, conda, pyenv, uv, `PATH`).
 pub fn interpreters(dir: &Path) -> Vec<Interpreter> {
-	python::discover(dir, login_env().as_deref())
+	python::discover(dir, crate::python::login_env().as_deref())
 }
 
 /// Where kernels install their package and outputs write their pages:

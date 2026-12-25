@@ -52,52 +52,65 @@ pub fn interpreters_for(dir: &Path) -> Vec<stencil_notebook::python::Interpreter
 	}
 }
 
-/// The nearest automatic interpreter for `file` (its folder up to the root,
-/// then the login environment's active environment and `PATH`).
-pub fn automatic_for(file: &Path, env: Option<&[(String, String)]>) -> Option<PathBuf> {
+/// The nearest automatic interpreter for `path` (a file or directory): its
+/// folder up to the root, then the login environment's active environment
+/// and `PATH`.
+pub fn automatic_for(path: &Path, env: Option<&[(String, String)]>) -> Option<PathBuf> {
 	#[cfg(desktop)]
 	{
-		let dir = if file.is_dir() {
-			file
+		let dir = if path.is_dir() {
+			path
 		} else {
-			file.parent().unwrap_or(file)
+			path.parent().unwrap_or(path)
 		};
 		stencil_notebook::python::default_for(dir, env)
 	}
 	#[cfg(not(desktop))]
 	{
-		let _ = (file, env);
+		let _ = (path, env);
 		None
 	}
 }
 
-/// The interpreter chosen for `file` or its nearest ancestor directory with
-/// one (an explicit automatic override stops the walk).
-pub fn chosen_for(file: &Path, settings: &PythonSettings) -> Option<PathBuf> {
-	settings.chosen_for(file).map(Path::to_path_buf)
-}
-
-/// The interpreter a Python file uses: the nearest ancestor directory's
-/// chosen interpreter, else the automatic nearest one.
+/// The interpreter a Python file or directory uses: the nearest ancestor
+/// directory's chosen interpreter, else the automatic nearest one.
 pub fn resolve_for(
-	file: &Path,
+	path: &Path,
 	settings: &PythonSettings,
 	env: Option<&[(String, String)]>,
 ) -> Option<PathBuf> {
 	settings
-		.chosen_for(file)
+		.chosen_for(path)
 		.map(Path::to_path_buf)
-		.or_else(|| automatic_for(file, env))
+		.or_else(|| automatic_for(path, env))
+}
+
+/// Applies the workspace environment for a shell starting in `dir` when its
+/// interpreter belongs to a virtual or conda environment.
+///
+/// Discovery reads the login shell's environment ([`login_env`]), not the
+/// pane's `base_env`, so an environment activated by login startup files is
+/// found too.
+pub fn apply_shell_environment(
+	vars: &mut Vec<(String, String)>,
+	base_env: Option<&[(String, String)]>,
+	dir: &Path,
+	settings: &PythonSettings,
+) {
+	let login = login_env();
+	if let Some(interpreter) = resolve_for(dir, settings, login.as_deref()) {
+		apply_terminal_environment(vars, base_env, &interpreter);
+	}
 }
 
 /// A short name for an interpreter path: its environment's folder name when
 /// it is in a venv/conda environment, else the executable's file name.
 pub fn label_for(interpreter: &Path) -> String {
 	#[cfg(desktop)]
-	if let Some(root) = stencil_notebook::python::env_root(interpreter) {
-		if let Some(name) = root.file_name().and_then(|n| n.to_str()) {
-			return name.to_owned();
-		}
+	if let Some(root) = stencil_notebook::python::env_root(interpreter)
+		&& let Some(name) = root.file_name().and_then(|n| n.to_str())
+	{
+		return name.to_owned();
 	}
 	interpreter
 		.file_name()
@@ -259,6 +272,45 @@ mod tests {
 
 	#[cfg(desktop)]
 	#[test]
+	fn a_directory_resolves_the_same_interpreter_as_a_file_in_it() {
+		let tmp = tempfile::tempdir().expect("temp");
+		let root = tmp.path().join("project");
+		let pkg = root.join("pkg");
+		fs::create_dir_all(&pkg).expect("dirs");
+		fs::write(root.join("pyproject.toml"), "[project]\n").expect("marker");
+		let near = fake_env(&pkg.join(".venv"));
+		let mut settings = PythonSettings::default();
+		assert_eq!(resolve_for(&pkg, &settings, Some(&[])), Some(near.clone()));
+		assert_eq!(resolve_for(&pkg.join("main.py"), &settings, Some(&[])), Some(near));
+
+		let chosen = PathBuf::from("/chosen/.venv/bin/python");
+		settings.set(&workspace_root(&pkg.join("main.py")), Some(&chosen));
+		assert_eq!(resolve_for(&pkg, &settings, Some(&[])), Some(chosen.clone()));
+		assert_eq!(resolve_for(&pkg.join("main.py"), &settings, Some(&[])), Some(chosen));
+	}
+
+	#[cfg(all(desktop, unix))]
+	#[test]
+	fn a_system_python_on_path_adds_no_shell_environment() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let tmp = tempfile::tempdir().expect("temp");
+		let bin = tmp.path().join("bin");
+		fs::create_dir_all(&bin).expect("bin");
+		let python = bin.join("python3");
+		fs::write(&python, "").expect("python");
+		fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).expect("mode");
+		let env = [(String::from("PATH"), bin.to_string_lossy().into_owned())];
+		let settings = PythonSettings::default();
+		let interpreter = resolve_for(tmp.path(), &settings, Some(&env)).expect("system python");
+		assert_eq!(interpreter, python);
+		let mut vars = Vec::new();
+		apply_terminal_environment(&mut vars, Some(&env), &interpreter);
+		assert!(vars.is_empty(), "a system interpreter adds no environment: {vars:?}");
+	}
+
+	#[cfg(desktop)]
+	#[test]
 	fn parallel_venvs_use_the_nearest_one_and_no_explicit_choice() {
 		let tmp = tempfile::tempdir().expect("temp");
 		let root = tmp.path().join("project");
@@ -293,19 +345,19 @@ mod tests {
 		let mut settings = PythonSettings::default();
 		let parent = PathBuf::from("/chosen/python");
 		settings.set(&workspace_root(&repo.join("other.py")), Some(&parent));
-		assert_eq!(chosen_for(&file, &settings), Some(parent.clone()));
+		assert_eq!(settings.chosen_for(&file), Some(parent.as_path()));
 		assert_eq!(resolve_for(&file, &settings, Some(&[])), Some(parent.clone()));
 
 		settings.set(&workspace_root(&file), None);
-		assert_eq!(chosen_for(&file, &settings), None);
-		assert_eq!(chosen_for(&repo.join("other.py"), &settings), Some(parent.clone()));
+		assert_eq!(settings.chosen_for(&file), None);
+		assert_eq!(settings.chosen_for(&repo.join("other.py")), Some(parent.as_path()));
 
 		let child = PathBuf::from("/chosen/child-python");
 		settings.set(&workspace_root(&file), Some(&child));
-		assert_eq!(chosen_for(&file, &settings), Some(child.clone()));
-		assert_eq!(chosen_for(&repo.join("other.py"), &settings), Some(parent));
+		assert_eq!(settings.chosen_for(&file), Some(child.as_path()));
+		assert_eq!(settings.chosen_for(&repo.join("other.py")), Some(parent.as_path()));
 		settings.set(&workspace_root(&file), None);
-		assert_eq!(chosen_for(&file, &settings), None);
+		assert_eq!(settings.chosen_for(&file), None);
 	}
 
 	#[cfg(desktop)]

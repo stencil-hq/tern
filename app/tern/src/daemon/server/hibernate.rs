@@ -769,8 +769,8 @@ fn session_unchanged(meta: &ColdMeta) -> bool {
 		.is_none_or(|file| meta.omp_file_stat.is_some() && file_stat(file) == meta.omp_file_stat)
 }
 
-fn interactive_shell(p: &Pane) -> bool {
-	!p.args.iter().any(|arg| arg == "-c") && state::Flavor::of(&p.program).is_some()
+fn resumable_interactive_shell(p: &Pane) -> bool {
+	state::Flavor::of(&p.program).is_some() && profile::is_prompt_args(&p.program, &p.args)
 }
 
 fn foreground_group(term: &Terminal) -> Option<u32> {
@@ -1345,7 +1345,7 @@ impl Daemon {
 			return Err(reason);
 		}
 		let recipe = Self::resume_recipe(pane, p).ok_or("nothing would resume its program")?;
-		let job = foreground(&p.term, interactive_shell(p))
+		let job = foreground(&p.term, resumable_interactive_shell(p))
 			.ok_or("cannot identify a single foreground job")?;
 		let owns = match &recipe {
 			ResumeRecipe::Osc7577(r, _) => r.pid == job.pid && r.started == Some(job.started),
@@ -1513,7 +1513,7 @@ impl Daemon {
 		let launch = self
 			.launch_of(&probe)
 			.ok_or("its program cannot be started again")?;
-		let interactive = interactive_shell(p);
+		let interactive = resumable_interactive_shell(p);
 		let shell_kept = interactive && p.term.integrated();
 		if shell_kept && kept_line(&p.program, &launch).is_none() {
 			return Err("its shell cannot resume this job in place".into());
