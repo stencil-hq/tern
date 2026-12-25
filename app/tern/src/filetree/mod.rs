@@ -827,9 +827,14 @@ pub fn set_tab(session: &mut Session, tab: FilesTab) {
 	session.files.store.set_tab(tab);
 }
 
-/// Pins (or unpins with `None`) the active tab's root.
+/// Pins (or unpins with `None`) the active tab's root. Without a tab there is
+/// nothing to pin to: the root only shows.
 pub fn pin(session: &mut Session, key: Option<RootKey>) {
 	let Some(tab) = session.tab().map(|t| t.id) else {
+		if let Some(key) = key {
+			show_root(session, key);
+			session.files.generation += 1;
+		}
 		return;
 	};
 	if let Some(key) = key {

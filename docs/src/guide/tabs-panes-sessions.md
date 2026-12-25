@@ -129,7 +129,9 @@ they say. While Files has focus, ⇧⌘N makes a new folder there instead.
 drag a tab onto another session on the same computer to move it there.
 
 With **New tabs start in** set to **Current directory**, an empty session
-remembers its last directory for new tabs until you close the window.
+remembers its last directory for new tabs until you close the window. In a
+session on this computer, a folder you pick with **Files: Open folder…**
+while it is empty takes that directory's place.
 
 The palette (⌘K) finds panes in the current session. **Find pane in all
 sessions…** ⌃⌥⌘K (Ctrl+Alt+Shift+Space), or the palette's Panes tab, finds

@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Open folder… in the Files pane did nothing with every tab closed, and the next tab opened in the last terminal's folder
+
 ## 1.0.4
 
 ### Added
