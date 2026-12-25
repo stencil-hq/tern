@@ -193,7 +193,7 @@ pub struct Decor {
 	pub rich_atom: Option<Value>,
 	/// Plain-text clipboard fallback for the range.
 	pub plain:     Option<String>,
-	/// What a click on the range opens: a skill chip's `SKILL.md`.
+	/// What a click on the range opens ([`atom_href`]).
 	pub href:      Option<String>,
 	/// Whether a click opens this pasted-text atom for editing.
 	pub paste:     bool,
@@ -207,11 +207,7 @@ impl Decor {
 		let atom = p.bool("atom");
 		let rich_atom = p.get("richAtom").filter(|atom| atom.is_object());
 		let plain = p.str("plain");
-		let href = rich_atom
-			.filter(|atom| atom.get("type").and_then(Value::as_str) == Some("skill"))
-			.and_then(|atom| atom.get("path")?.as_str())
-			.filter(|path| !path.is_empty())
-			.map(str::to_owned);
+		let href = rich_atom.and_then(atom_href).map(str::to_owned);
 		let paste = plain.is_some()
 			&& rich_atom.is_some_and(|atom| atom.get("type").and_then(Value::as_str) == Some("paste"));
 		if from >= to
@@ -3602,6 +3598,21 @@ fn draw_text(
 				draw_math(ui, parent, idx, m);
 			}
 		}
+	}
+}
+
+/// What a click on the chip of `atom` opens: a skill's `SKILL.md`, or the omp
+/// chat a mention links to. A mention names its chat by `link` beside a `url`
+/// only omp reads (`session://…`), or by a `tern://omp` `url` alone.
+fn atom_href(atom: &Value) -> Option<&str> {
+	let field = |name| atom.get(name).and_then(Value::as_str);
+	match field("type")? {
+		"skill" => field("path").filter(|path| !path.is_empty()),
+		"mention" => [field("link"), field("url")]
+			.into_iter()
+			.flatten()
+			.find(|url| url.starts_with("tern://omp?")),
+		_ => None,
 	}
 }
 

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- Click a chat's chip in omp's composer to open that chat, as in a sent message
+
 ## 1.0.4
 
 ### Added
