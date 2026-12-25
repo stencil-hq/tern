@@ -27,6 +27,7 @@ const COMMANDS: &[(&str, &str)] = &[
 	("config", "commands.config"),
 	("sessions", "commands.sessions"),
 	("new", "commands.new"),
+	("clear", "commands.new"),
 	("fork", "commands.fork"),
 	("rewind", "commands.rewind"),
 	("agents", "commands.agents"),
@@ -129,7 +130,7 @@ impl App {
 				self.session.scope = overlay::Scope::Here;
 				self.fetch_sessions(None);
 			},
-			"new" => {
+			"new" | "clear" if name == "new" || arg.is_empty() && !self.advertises("clear") => {
 				if self.prompts.turn.is_some() {
 					self.cancel_turn(ui);
 				}
@@ -213,27 +214,32 @@ impl App {
 				"fork" => fork,
 				"logout" => logout,
 				"changelog" => news,
+				"clear" => !self.advertises("clear"),
 				_ => true,
 			})
 			.map(|(n, d)| ((*n).to_owned(), stencil_i18n::tr!(d).into_owned()))
 			.collect()
 	}
 
+	/// Whether the agent advertises `name`.
+	fn advertises(&self, name: &str) -> bool {
+		self
+			.transcript
+			.session
+			.commands
+			.iter()
+			.any(|c| c.name == name)
+	}
+
 	/// Whether `/changelog` is the chat's: the agent publishes release notes
 	/// and has no command of that name itself.
 	fn has_news(&self) -> bool {
-		self.launch.agent.news().is_some()
-			&& !self
-				.transcript
-				.session
-				.commands
-				.iter()
-				.any(|c| c.name == "changelog")
+		self.launch.agent.news().is_some() && !self.advertises("changelog")
 	}
 
 	/// The agent's commands a typed `/name` reaches: those named like one of
-	/// the chat's own run the chat's, except `/changelog`
-	/// ([`App::has_news`]).
+	/// the chat's own run the chat's, except `/changelog` and an agent's own
+	/// `/clear` ([`App::has_news`], [`App::advertises`]).
 	fn agent_commands(&self) -> Vec<(String, String)> {
 		self
 			.transcript
@@ -243,7 +249,7 @@ impl App {
 			.filter(|c| {
 				!COMMANDS
 					.iter()
-					.any(|(name, _)| *name == c.name && *name != "changelog")
+					.any(|(name, _)| *name == c.name && *name != "changelog" && *name != "clear")
 			})
 			.map(|c| (c.name.clone(), c.description.clone()))
 			.collect()

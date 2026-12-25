@@ -1698,6 +1698,37 @@ fn a_new_session_stands_in_for_one_the_agent_cant_reopen_once_it_opens() {
 	assert!(warned);
 }
 
+#[test]
+fn clear_starts_a_new_chat_when_the_agent_has_no_own() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+	chat.submit("/clear", Delivery::Interrupt);
+	assert_eq!(chat.sent(1), ["session/new"]);
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s2"})));
+	assert_eq!(chat.app.session.id, Some(acp::SessionId::new("s2")));
+}
+
+#[test]
+fn clear_with_more_text_goes_to_the_agent() {
+	for draft in ["/clear the build folder", "/clear\n\nA pasted explanation\nof two lines"] {
+		let mut chat = Chat::with(json!({"protocolVersion": 1}));
+		chat.submit(draft, Delivery::Interrupt);
+		assert_eq!(chat.sent(1), ["session/prompt"]);
+		assert_eq!(chat.prompted(1), [draft]);
+	}
+}
+
+#[test]
+fn an_agent_keeps_its_own_clear() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+	chat.app.transcript.session.commands =
+		vec![acp::AvailableCommand::new("clear", "The agent's own")];
+	let commands = chat.app.all_commands();
+	let own: Vec<_> = commands.iter().filter(|(n, _)| n == "clear").collect();
+	assert!(matches!(own[..], [(_, about)] if about == "The agent's own"));
+	chat.submit("/clear", Delivery::Interrupt);
+	assert_eq!(chat.prompted(1), ["/clear"]);
+}
+
 /// A plan quota snapshot with the 5-hour and weekly windows used at
 /// `five_hour` and `seven_day` percent.
 fn quota_snapshot(five_hour: u64, seven_day: u64) -> Value {

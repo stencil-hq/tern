@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- `/clear` did not start a new chat in Claude and Codex chats
+
 ## 1.0.4
 
 ### Added
