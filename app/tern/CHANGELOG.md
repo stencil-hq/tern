@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Refreshing the agent list could still miss installed agents after a slow login shell finished starting
+
 ## 1.0.4
 
 ### Added
