@@ -37,7 +37,8 @@ use super::{
 #[cfg(target_os = "linux")]
 use crate::linux::web::gtk;
 use crate::{
-	PointerButton, WebInspector, WebNav, WebProxy, WebStore, WebViewSnapshot, webdrive::fnv,
+	ClipboardData, PointerButton, WebInspector, WebNav, WebProxy, WebStore, WebViewSnapshot,
+	webdrive::fnv,
 };
 
 /// A page's frame, handed to the presenter while the engine's callback
@@ -632,6 +633,28 @@ impl Engine {
 			Self::Wpe(engine) => engine.stage_paste(text, html),
 			#[cfg(target_os = "linux")]
 			Self::Gtk(engine) => engine.stage_paste(text),
+		}
+	}
+
+	/// Installs the host callback receiving local WPE Platform clipboard writes
+	/// (no-op on backends that do not bridge writes directly).
+	pub fn set_clipboard_write(&self, write: impl Fn(&ClipboardData) + 'static) {
+		match self {
+			Self::Wpe(engine) => engine.set_clipboard_write(write),
+			#[cfg(target_os = "linux")]
+			Self::Gtk(_) => {
+				let _ = write;
+			},
+		}
+	}
+
+	/// Whether local clipboard writes are bridged directly to the host
+	/// clipboard.
+	pub fn bridges_clipboard_writes(&self) -> bool {
+		match self {
+			Self::Wpe(engine) => engine.bridges_clipboard_writes(),
+			#[cfg(target_os = "linux")]
+			Self::Gtk(_) => false,
 		}
 	}
 

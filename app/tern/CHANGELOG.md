@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Copying from a page's button or script in a Linux browser block could leave the system clipboard unchanged
+
 ## 1.0.4
 
 ### Added

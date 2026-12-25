@@ -52,12 +52,12 @@ use super::{
 	webkit::{self, Report, View},
 	wpe_platform::{self, Platform},
 };
-#[cfg(target_os = "linux")]
-use crate::{PointerButton, linux::web::egl};
 use crate::{
-	WebInspector, WebProxy, WebStore,
+	ClipboardData, WebInspector, WebProxy, WebStore,
 	dl::{Library, api},
 };
+#[cfg(target_os = "linux")]
+use crate::{PointerButton, linux::web::egl};
 
 #[cfg(target_os = "linux")]
 api! {
@@ -746,6 +746,34 @@ impl Engine {
 				}
 			},
 			Backend::Platform(platform) => platform.stage_paste(&self.glib, text, html),
+		}
+	}
+
+	/// Installs the host callback receiving local WPE Platform clipboard writes
+	/// (no-op on legacy `WPEBackend-fdo`, which keeps its own pasteboard).
+	#[cfg_attr(
+		not(target_os = "linux"),
+		allow(
+			dead_code,
+			reason = "only Linux installs a host clipboard sink on the in-process engine"
+		)
+	)]
+	pub fn set_clipboard_write(&self, write: impl Fn(&ClipboardData) + 'static) {
+		match &self.backend {
+			#[cfg(target_os = "linux")]
+			Backend::Fdo { .. } => {
+				let _ = write;
+			},
+			Backend::Platform(_) => Platform::set_clipboard_write(write),
+		}
+	}
+
+	/// Whether local clipboard writes are bridged directly through WPE Platform.
+	pub fn bridges_clipboard_writes(&self) -> bool {
+		match &self.backend {
+			#[cfg(target_os = "linux")]
+			Backend::Fdo { .. } => false,
+			Backend::Platform(_) => Platform::has_clipboard_write(),
 		}
 	}
 

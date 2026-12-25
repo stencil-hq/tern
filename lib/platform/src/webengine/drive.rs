@@ -1002,10 +1002,10 @@ impl Inner {
 		}
 	}
 
-	/// [`WebCall::Edit`]. Copy and cut keep what the page's `copy`/`cut`
-	/// event put on the clipboard (the engines' own clipboards are not the
-	/// desktop's here) and put it on the system clipboard; paste puts the
-	/// system clipboard on the engine's, then pastes.
+	/// [`WebCall::Edit`]. On backends that bridge clipboard writes directly,
+	/// copy and cut just run the editing command; otherwise they keep what the
+	/// page's `copy`/`cut` event put on the clipboard and put it on the system
+	/// clipboard. Paste puts the system clipboard on the engine's, then pastes.
 	fn edit(self: &Rc<Self>, call: u64, edit: WebEdit) -> Option<Result<WebAnswer, String>> {
 		let command = match edit {
 			WebEdit::Copy => "Copy",
@@ -1017,6 +1017,11 @@ impl Inner {
 		};
 		match edit {
 			WebEdit::Copy | WebEdit::Cut => {
+				if self.engine.bridges_clipboard_writes() {
+					self.command(command);
+					self.after_round_trip(call);
+					return None;
+				}
 				let kind = if edit == WebEdit::Copy { "copy" } else { "cut" };
 				let keep = KEEP_COPY.replace("__KIND__", kind);
 				let this = Rc::downgrade(self);

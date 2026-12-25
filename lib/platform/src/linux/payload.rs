@@ -246,7 +246,13 @@ impl Selection {
 	fn read(&self, decode: bool) -> ClipboardData {
 		match self {
 			Self::Empty => ClipboardData::default(),
-			Self::Served(payload) if decode => payload.clip.clone(),
+			Self::Served(payload) if decode => {
+				let mut clip = payload.clip.clone();
+				if clip.image.is_none() && clip.files.is_empty() {
+					clip.image = payload.bytes(PNG).and_then(|png| decode_png(&png));
+				}
+				clip
+			},
 			Self::Served(payload) => ClipboardData { image: None, ..payload.clip.clone() },
 			Self::Remote(remote) => {
 				let offered = remote.offered();
@@ -432,5 +438,41 @@ mod tests {
 		);
 		assert_eq!(clip.text.as_deref(), Some("UTF8_STRING"), "UTF-8 text before Latin-1");
 		assert_eq!(asked, ["UTF8_STRING", "text/uri-list"], "only offered types are read");
+	}
+
+	#[test]
+	fn served_selection_lazily_decodes_custom_png_on_data_only() {
+		use stencil_color::Rgba8;
+
+		let image = Image {
+			width:    2,
+			height:   1,
+			scale:    1.0,
+			pixels:   [Rgba8([19, 17, 13, 255]), Rgba8([7, 5, 3, 255])].into(),
+			template: false,
+		};
+		let png = crate::clipboard_png::encode(&image).expect("encode test png");
+
+		let data =
+			ClipboardData { custom: vec![(PNG.to_owned(), png.clone())], ..ClipboardData::default() };
+		let selection = Selection::Served(Arc::new(Payload::clipboard(&data)));
+		assert!(selection.data_undecoded().image.is_none());
+
+		let decoded = selection
+			.data()
+			.image
+			.expect("served raw PNG decodes on data()");
+		assert_eq!(decoded.width, 2);
+		assert_eq!(decoded.height, 1);
+		assert!((decoded.scale - 1.0).abs() < f64::EPSILON);
+		assert_eq!(&*decoded.pixels, &*image.pixels);
+
+		let with_files = ClipboardData {
+			files: vec![PathBuf::from("/tmp/a.png")],
+			custom: vec![(PNG.to_owned(), png)],
+			..ClipboardData::default()
+		};
+		let with_files_selection = Selection::Served(Arc::new(Payload::clipboard(&with_files)));
+		assert!(with_files_selection.data().image.is_none());
 	}
 }
