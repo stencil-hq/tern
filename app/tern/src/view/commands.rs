@@ -1940,7 +1940,7 @@ impl Command {
 			Self::ReplyWithSelection => app
 				.session
 				.focus_id()
-				.is_some_and(|id| super::composer::reply_quote(app, id).is_some()),
+				.is_some_and(|id| super::composer::can_reply(app, id)),
 			// The focused pane shows a command block with that to copy.
 			Self::CopyCommand => has_command(app, CommandPart::Line),
 			Self::CopyCommandOutput => has_command(app, CommandPart::Output),

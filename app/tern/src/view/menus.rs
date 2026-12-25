@@ -722,9 +722,11 @@ fn open_pane_menu(
 	// A program's docked composer (omp's, an ACP chat's) takes the selection
 	// as a quote to reply under.
 	if selected && let Some(quoted) = super::composer::reply_quote(app, id) {
+		let command = Command::ReplyWithSelection;
 		items.push(
-			MenuItem::new(stencil_i18n::tr!("core.menus.reply_with_selection"))
-				.lead(Icon::TextQuote)
+			MenuItem::new(command.label())
+				.lead(command.icon())
+				.sub(keycaps(command))
 				.on_click(move |doc: &mut Document| {
 					let quoted = quoted.clone();
 					super::defer(doc, move |app| super::composer::reply(app, id, &quoted));

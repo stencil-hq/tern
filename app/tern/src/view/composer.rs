@@ -781,27 +781,38 @@ pub fn release(app: &mut Tern) {
 	app.stage.reclaim_terms(&mut app.session);
 }
 
-/// Pane `id`'s selected transcript text ([`super::read::selection`]) quoted
-/// for a reply ([`quote`]), when its program has a docked composer (its
-/// focused editor sits in the dock, [`stencil_termview::Grid::set_caret`])
-/// and the selection lies outside the dock; `None` otherwise.
+/// A selection outside the dock and a composer in it. The keymap asks
+/// while a selection is being dragged, so don't copy the transcript here.
+pub(super) fn can_reply(app: &Tern, id: u64) -> bool {
+	let Some(term) = app.session.pane(id).and_then(|pane| pane.term.as_ref()) else {
+		return false;
+	};
+	let Some(grid) = app.stage.grid(&app.ui, id) else {
+		return false;
+	};
+	let dock = grid.dock();
+	if let Some(s) = super::read::document_selection(app, id) {
+		// The composer's own text and its chips aren't transcript text.
+		if app.ui.ancestors(s.anchor.node).any(|a| a == dock) {
+			return false;
+		}
+	} else if !term.screen().has_selection() {
+		return false;
+	}
+	app.stage
+		.surfaces(id)
+		.and_then(|views| views.editing(term))
+		.and_then(|view| view.caret(&app.ui))
+		.is_some_and(|caret| app.ui.ancestors(caret).any(|a| a == dock))
+}
+
+/// Pane `id`'s selected transcript text as a Markdown reply, unless blank.
 pub fn reply_quote(app: &Tern, id: u64) -> Option<String> {
-	let term = app.session.pane(id)?.term.as_ref()?;
-	let dock = app.stage.grid(&app.ui, id)?.dock();
-	let caret = app.stage.surfaces(id)?.editing(term)?.caret(&app.ui)?;
-	if !app.ui.ancestors(caret).any(|a| a == dock) {
+	if !can_reply(app, id) {
 		return None;
 	}
-	// Text selected in the dock is the composer's own or its chips'.
-	let in_dock = app
-		.ui
-		.input()
-		.selection()
-		.is_some_and(|s| app.ui.ancestors(s.anchor.node).any(|a| a == dock));
-	if in_dock {
-		return None;
-	}
-	Some(quote(&super::read::selection(app, id)?)).filter(|q| !q.is_empty())
+	let quoted = quote(&super::read::selection(app, id)?);
+	(!quoted.is_empty()).then_some(quoted)
 }
 
 /// The pane menu's Reply with Selection: pastes `quoted` ([`reply_quote`])
@@ -896,7 +907,18 @@ fn edit(app: &mut Tern, op: EditOp<'_>) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::Arc;
+
+	use parking_lot::Mutex;
+	use stencil_ui::{Held, InputEvent, Pointer, PointerButton};
+	use stencil_window::Doc;
+
 	use super::*;
+	use crate::{
+		session::Session,
+		settings::{Binding, Settings},
+		view::{commands::Command, keys, palette},
+	};
 
 	const fn mods(shift: bool, alt: bool, meta: bool) -> Modifiers {
 		Modifiers { shift, secondary: false, alt, primary: meta, alt_right: false }
@@ -914,15 +936,21 @@ mod tests {
 		assert_eq!(quote(" \n\t\n"), "", "nothing to reply to");
 	}
 
-	struct Pasted(std::sync::Arc<parking_lot::Mutex<Vec<String>>>);
+	#[derive(Clone, Default)]
+	struct ChatInput {
+		written: Arc<Mutex<Vec<u8>>>,
+		pasted:  Arc<Mutex<Vec<String>>>,
+	}
 
-	impl stencil_term::Link for Pasted {
-		fn write(&mut self, _: &[u8]) {}
+	impl stencil_term::Link for ChatInput {
+		fn write(&mut self, bytes: &[u8]) {
+			self.written.lock().extend_from_slice(bytes);
+		}
 
 		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
 
 		fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
-			self.0.lock().push(text.to_owned());
+			self.pasted.lock().push(text.to_owned());
 		}
 
 		fn exit_status(&mut self) -> Option<i32> {
@@ -932,27 +960,42 @@ mod tests {
 		fn clear(&mut self) {}
 	}
 
-	#[test]
-	fn reply_with_selection_quotes_a_transcript_selection_into_the_composer() {
-		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
-
-		use crate::{session::Session, settings::Settings, view::commands::Command};
-
-		let pasted = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+	fn reply_chat(settings: Settings) -> (Tern, ChatInput) {
+		let input = ChatInput::default();
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 		app.session.set_wake(stencil_thread::Wake::Noop);
 		app.ui.set_viewport(1280.0, 800.0, 1.0);
 		let pane = app.session.focus_id().expect("a pane");
 		app.session.pane_mut(pane).expect("the pane").term = Some(super::super::surface::omp_chat(
 			serde_json::json!({"sendable": true}),
-			Pasted(std::sync::Arc::clone(&pasted)),
+			input.clone(),
 		));
 		app.render();
 		for now in [0.0, 500.0, 1000.0] {
 			stencil_window::update(&mut app, now);
 		}
-		assert!(!Command::ReplyWithSelection.available(&app), "no selection yet");
-		let (at, _) = app
+		input.written.lock().clear();
+		(app, input)
+	}
+
+	fn dispatch(app: &mut Tern, event: InputEvent) {
+		keys::refresh(app);
+		app.ui().handle_input(event);
+		app.stage.reclaim_terms(&mut app.session);
+		app.drain_deferred();
+	}
+
+	fn click(app: &mut Tern, at: stencil_math::Vec2, clicks: u32) {
+		let (x, y, pointer, mods) = (at.x, at.y, Pointer::MOUSE, Modifiers::default());
+		let button = PointerButton::Primary;
+		dispatch(app, InputEvent::PointerDown { x, y, button, clicks, pointer, mods });
+		dispatch(app, InputEvent::PointerUp { x, y, button, pointer, mods });
+	}
+
+	/// Double-click a word and return the quote the pane menu would insert.
+	fn select_transcript(app: &mut Tern) -> String {
+		let pane = app.session.focus_id().expect("a pane");
+		let at = app
 			.ui
 			.query_all(".md p")
 			.expect("a valid selector")
@@ -961,34 +1004,62 @@ mod tests {
 				let rect = app.ui.rect(p).raw();
 				let mut at = rect.center();
 				at.x = rect.x + 8.0;
-				let block = app.stage.surfaces(pane)?.markdown_at(&app.ui, at)?;
-				Some((at, block.root))
+				app.stage.surfaces(pane)?.markdown_at(&app.ui, at)?;
+				Some(at)
 			})
 			.expect("a visible Markdown paragraph");
-		let (x, y, pointer, mods) = (at.x, at.y, Pointer::MOUSE, Modifiers::default());
-		app.stage.lend_terms(&mut app.session);
-		app.ui.handle_input(InputEvent::PointerDown {
-			x,
-			y,
-			button: PointerButton::Primary,
-			clicks: 2,
-			pointer,
-			mods,
-		});
-		app.ui.handle_input(InputEvent::PointerUp {
-			x,
-			y,
-			button: PointerButton::Primary,
-			pointer,
-			mods,
-		});
-		app.stage.reclaim_terms(&mut app.session);
-		app.drain_deferred();
-		let quoted = reply_quote(&app, pane).expect("a transcript selection to quote");
-		assert!(Command::ReplyWithSelection.available(&app));
-		Command::ReplyWithSelection.run(&mut app);
-		app.drain_deferred();
-		assert_eq!(pasted.lock().as_slice(), [quoted.as_str()]);
+		click(app, at, 2);
+		reply_quote(app, pane).expect("a transcript selection to quote")
+	}
+
+	#[test]
+	fn reply_with_selection_binding_only_takes_the_key_with_a_selection() {
+		let settings = Settings {
+			keybinds: [("ctrl+r".into(), Binding::One("reply_with_selection".into()))].into(),
+			..Settings::default()
+		};
+		let (mut app, input) = reply_chat(settings);
+		let mods =
+			Held { ctrl: true, ..Held::default() }.modifiers(app.session.settings.keyboard().keymap());
+		let press = |app: &mut Tern| {
+			let key = Key::Char('r');
+			let physical = Default::default();
+			dispatch(app, InputEvent::KeyDown { key, mods, physical, repeat: false });
+			dispatch(app, InputEvent::KeyUp { key, mods, physical });
+		};
+		assert!(!Command::ReplyWithSelection.available(&app));
+		press(&mut app);
+		assert_eq!(&*input.written.lock(), b"\x12", "Ctrl+R reaches the program");
+		assert!(input.pasted.lock().is_empty());
+
+		let quoted = select_transcript(&mut app);
+		input.written.lock().clear();
+		press(&mut app);
+		assert_eq!(input.pasted.lock().as_slice(), [quoted]);
+		assert!(input.written.lock().is_empty(), "no Ctrl+R or submission");
+	}
+
+	#[test]
+	fn clicking_reply_with_selection_in_the_palette_quotes_the_selected_word() {
+		let (mut app, input) = reply_chat(Settings::default());
+		let quoted = select_transcript(&mut app);
+		palette::open_commands(&mut app);
+		let label = Command::ReplyWithSelection.label();
+		dispatch(&mut app, InputEvent::Text(label.to_string()));
+		for now in [1100.0, 1500.0] {
+			stencil_window::update(&mut app, now);
+		}
+		let row = app
+			.ui
+			.query_all(".tn-pl-item")
+			.unwrap()
+			.into_iter()
+			.find(|&row| app.ui.text_content(row).contains(label.as_ref()))
+			.expect("the Reply with Selection result");
+		let at = app.ui.rect(row).raw().center();
+		click(&mut app, at, 1);
+		assert!(!palette::is_open(&app));
+		assert_eq!(input.pasted.lock().as_slice(), [quoted]);
 	}
 
 	#[test]
@@ -1134,8 +1205,6 @@ mod tests {
 	#[test]
 	fn a_launching_agent_holds_returns_until_its_composer_takes_them_and_then_never_again() {
 		use std::path::PathBuf;
-
-		use crate::{session::Session, settings::Settings};
 
 		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
 		let id = app
