@@ -16,9 +16,10 @@ use crate::{event::Attachment, heartbeat, schedule::TaskId};
 #[cfg(native)]
 const SYSTEM: &str = include_str!("../prompts/system.md");
 
-/// The realtime voice's instructions: a Handlebars template omp renders with
-/// `firstName` and `username`.
-pub const LIVE: &str = include_str!("../prompts/live.md");
+/// The realtime voice's instructions: `{{name}}` filled by [`live`], the rest
+/// a Handlebars template omp renders with `firstName` and `username`.
+#[cfg(native)]
+const LIVE: &str = include_str!("../prompts/live.md");
 
 /// The silent turn before a conversation is archived: Carly saves what is
 /// worth keeping, then answers [`NO_REPLY`](crate::heartbeat::NO_REPLY).
@@ -122,18 +123,34 @@ pub struct Host {
 	pub guide: String,
 }
 
-/// The system prompt: Carly's identity and rules, the host's guide, and the
-/// workspace's files as they stand (`memory`, from
-/// [`Workspace::bootstrap`]).
+/// The name the assistant goes by: `name` trimmed, [`NAME`](crate::NAME) for
+/// an empty one.
+pub fn name(name: &str) -> &str {
+	match name.trim() {
+		"" => crate::NAME,
+		name => name,
+	}
+}
+
+/// The system prompt: the identity of the assistant called `name` and her
+/// rules, the host's guide, and the workspace's files as they stand
+/// (`memory`, from [`Workspace::bootstrap`]).
 #[cfg(native)]
-pub fn system(host: &Host, workspace: &Workspace, memory: &str) -> String {
+pub fn system(name: &str, host: &Host, workspace: &Workspace, memory: &str) -> String {
 	let memory = if memory.is_empty() { "(empty)" } else { memory };
 	fill(SYSTEM, &[
+		("name", name),
 		("host_name", &host.name),
 		("host", host.guide.trim()),
 		("workspace", &workspace.root().display().to_string()),
 		("memory", memory),
 	])
+}
+
+/// The realtime voice's instructions for the assistant called `name`.
+#[cfg(native)]
+pub fn live(name: &str) -> String {
+	fill(LIVE, &[("name", name)])
 }
 
 /// The user's `text` behind the `context` the host gathered (none: the
@@ -312,7 +329,7 @@ fn blocks(mut blocks: &str) -> Option<Vec<Mention>> {
 /// `template` with each `{{key}}` replaced by its value; values are not
 /// scanned again, so a file quoting `{{memory}}` stays as written.
 #[cfg(native)]
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
+pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
 	let mut out =
 		String::with_capacity(template.len() + values.iter().map(|(_, v)| v.len()).sum::<usize>());
 	let mut rest = template;
@@ -350,13 +367,20 @@ mod tests {
 	fn the_system_prompt_carries_the_host_and_the_memory() {
 		let host = Host { name: String::from("Tern"), guide: String::from("Blocks live in tabs.") };
 		let ws = Workspace::new(PathBuf::from("/carly"));
-		let prompt = system(&host, &ws, "<file path=\"USER.md\">\nLikes jj\n</file>");
+		let prompt = system(name(" "), &host, &ws, "<file path=\"USER.md\">\nLikes jj\n</file>");
 		assert!(prompt.starts_with("You are Carly, the personal assistant built into Tern."));
+		assert!(
+			system(name(" Ada "), &host, &ws, "")
+				.starts_with("You are Ada, the personal assistant built into Tern.")
+		);
+		let voice = live("Ada");
+		assert!(voice.starts_with("You: Ada, the voice of {{firstName}}'s"), "{voice}");
+		assert!(!voice.contains("Carly"), "{voice}");
 		assert!(prompt.contains("# Where you are\nBlocks live in tabs.\n"));
 		assert!(
 			prompt.contains("# Your workspace (/carly)\n<file path=\"USER.md\">\nLikes jj\n</file>")
 		);
-		assert!(system(&host, &ws, "").contains("(empty)"));
+		assert!(system(crate::NAME, &host, &ws, "").contains("(empty)"));
 	}
 
 	#[test]

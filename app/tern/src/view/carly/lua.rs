@@ -435,7 +435,8 @@ pub fn canvas_action(app: &mut Tern, event: &serde_json::Value) -> bool {
 			Err(error) => {
 				app.session.out.toast(crate::session::Toast {
 					level: stencil_kit::ToastLevel::Error,
-					text:  String::from("Carly: canvas action failed"),
+					text:  crate::settings::carly::named("Carly: canvas action failed".into())
+						.into_owned(),
 					sub:   error.to_string(),
 					pane:  event.get("pane").and_then(serde_json::Value::as_u64),
 				});

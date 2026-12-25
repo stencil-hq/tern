@@ -209,6 +209,17 @@ impl Brain {
 		}
 	}
 
+	/// Calls her `name` (empty: the default) in her prompt: a running agent
+	/// in this process takes it with its next request, a hosted one the next
+	/// time this window opens it.
+	pub fn set_name(&mut self, name: &str) {
+		match self {
+			#[cfg(desktop)]
+			Self::Local(agent) => agent.set_name(name),
+			Self::Host(host) => name.clone_into(&mut host.open.name),
+		}
+	}
+
 	/// Only the machine that runs omp resolves a missing selector.
 	pub fn set_model(&mut self, settings: &crate::settings::carly::CarlySettings) {
 		match self {

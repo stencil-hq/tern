@@ -262,8 +262,12 @@ can switch tabs, open files, start agents and draw on canvas blocks.
   still types a space. It uses omp's speech-to-text (`stt.enabled` in omp's
   settings) and works in desktop windows while her voice is off.
 
-Settings › Carly sets her model, her memory (Markdown files she reads at
-the start of every conversation and writes as she learns), her voice and
-how often she goes through her heartbeat checklist.
+Settings › Carly sets her name, her model, her memory (Markdown files she
+reads at the start of every conversation and writes as she learns), her voice
+and how often she goes through her heartbeat checklist.
+A name you give her replaces Carly in her block's title, the palette, alerts
+and Settings, and she answers to it; action ids (`carly`, `new_carly_block`),
+setting keys and the `tern.carly` plugin API stay as they are. The `SOUL.md`
+in her memory keeps the name it was created with until you or she edits it.
 Leave the model blank on a phone or in the browser to use the host’s Carly
 model. If the host has no model selected, Carly uses `@smol`.

@@ -71,6 +71,9 @@ pub struct Config {
 	pub launcher:  Launcher,
 	/// The omp model selector (`@smol`).
 	pub model:     String,
+	/// What the user calls her (empty: [`NAME`](crate::NAME)); her prompts and
+	/// a new workspace's files say it.
+	pub name:      String,
 	/// The memory workspace ([`Workspace`]).
 	pub workspace: PathBuf,
 	/// This window's own state: the system prompt, omp's sessions and the
@@ -272,6 +275,19 @@ impl Agent {
 		self.pump();
 	}
 
+	/// Goes by `name` from the next child on: a running one is replaced once
+	/// in-flight work settles, as for [`Self::configure`].
+	pub fn set_name(&mut self, name: &str) {
+		if self.config.name == name {
+			return;
+		}
+		name.clone_into(&mut self.config.name);
+		if let Some(child) = &mut self.child {
+			child.stale = true;
+		}
+		self.pump();
+	}
+
 	/// Uses `model` for the next request, after any in-flight work settles.
 	/// Voice is stopped and restored across the child replacement.
 	pub fn set_model(&mut self, model: &str) {
@@ -415,7 +431,7 @@ impl Agent {
 		voice.clone_into(&mut self.voice_name);
 		self.ensure_child();
 		let id = self.id();
-		let mut frame = json!({ "id": id, "type": "live_start", "instructions": prompt::LIVE });
+		let mut frame = json!({ "id": id, "type": "live_start", "instructions": prompt::live(prompt::name(&self.config.name)) });
 		if !voice.trim().is_empty() {
 			frame["voice"] = json!(voice.trim());
 		}
@@ -750,7 +766,7 @@ impl Agent {
 
 	/// Writes the system prompt and starts omp.
 	fn spawn(&mut self, wake: Wake) -> Result<Child, String> {
-		if let Err(e) = self.workspace.ensure() {
+		if let Err(e) = self.workspace.ensure(prompt::name(&self.config.name)) {
 			tracing::warn!(error = %e, "cannot seed carly's workspace");
 		}
 		let day = self.load_day();
@@ -767,8 +783,12 @@ impl Agent {
 		let state = &self.config.state;
 		fs::create_dir_all(state.join("sessions"))
 			.map_err(|e| stencil_i18n::tr!("error.prepare", error = e.to_string()))?;
-		let system =
-			prompt::system(&self.config.host, &self.workspace, &self.workspace.bootstrap(today));
+		let system = prompt::system(
+			prompt::name(&self.config.name),
+			&self.config.host,
+			&self.workspace,
+			&self.workspace.bootstrap(today),
+		);
 		let system_file = state.join("system.md");
 		write_private(&system_file, &system)
 			.map_err(|e| stencil_i18n::tr!("error.prompt", error = e.to_string()))?;
@@ -1269,7 +1289,7 @@ impl Agent {
 					return Some(Answer::err("text is empty"));
 				}
 				match ws
-					.ensure()
+					.ensure(prompt::name(&self.config.name))
 					.and_then(|()| ws.write(target, text("text"), mode, &Zoned::now()))
 				{
 					Ok(file) => Answer::ok(format!("Saved to {file}.")),
@@ -1676,6 +1696,7 @@ done
 			let mut carly = Agent::new(Config {
 				launcher,
 				model: String::from("@smol"),
+				name: String::new(),
 				workspace: root.join("workspace"),
 				state: root.join("state").join("main"),
 				host: prompt::Host {
@@ -1742,7 +1763,7 @@ done
 		/// Writes the heartbeat's checklist (`HEARTBEAT.md`).
 		fn checklist(&self, text: &str) {
 			let workspace = self.carly.workspace();
-			workspace.ensure().unwrap();
+			workspace.ensure(crate::NAME).unwrap();
 			fs::write(workspace.root().join(memory::HEARTBEAT), text).unwrap();
 		}
 	}
@@ -2454,7 +2475,7 @@ done
 	#[test]
 	fn reset_bootstrap_includes_memory_saved_by_the_flush() {
 		let mut fake = Fake::new();
-		fake.carly.workspace.ensure().unwrap();
+		fake.carly.workspace.ensure(crate::NAME).unwrap();
 		fs::write(fake.carly.workspace.root().join("USER.md"), "OLD-PREFERENCE").unwrap();
 		fake.carly.ask("hi", Vec::new(), "");
 		fake.settled();

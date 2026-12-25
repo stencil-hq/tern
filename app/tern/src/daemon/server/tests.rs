@@ -916,6 +916,7 @@ fn hosted_carly_parks_per_actor_and_key_and_a_swept_park_starts_over() {
 			take,
 			seen,
 			model: String::from("@smol"),
+			name: String::new(),
 			host: tern_carly::prompt::Host::default(),
 			tools: Vec::new(),
 			heartbeat: None,

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Carly
+
+- **Rename the assistant**: Settings › Carly › Name calls her what you like in her block's title, the palette, alerts and Settings, and she answers to it
+
 ## 1.0.4
 
 ### Added

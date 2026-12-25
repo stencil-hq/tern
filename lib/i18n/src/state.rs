@@ -96,6 +96,12 @@ fn bump_revision() {
 	REVISION.fetch_add(1, Ordering::Release);
 }
 
+/// Starts a new [`revision`] without a locale change: what an app
+/// substitutes into its messages changed, so text shown from them is stale.
+pub fn invalidate() {
+	bump_revision();
+}
+
 fn change_locale(update: impl FnOnce(&mut State) -> bool) {
 	let notice = {
 		let mut state = STATE.write();

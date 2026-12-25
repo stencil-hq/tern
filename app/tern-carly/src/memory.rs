@@ -122,13 +122,14 @@ impl Workspace {
 		&self.root
 	}
 
-	/// Creates the folder and seeds every missing file from its template.
-	pub fn ensure(&self) -> io::Result<()> {
+	/// Creates the folder and seeds every missing file from its template,
+	/// which calls the assistant `name`.
+	pub fn ensure(&self, name: &str) -> io::Result<()> {
 		fs::create_dir_all(self.root.join(DAILY))?;
-		for (name, template) in SEEDS {
-			let path = self.root.join(name);
+		for (file, template) in SEEDS {
+			let path = self.root.join(file);
 			if !path.exists() {
-				fs::write(path, template)?;
+				fs::write(path, crate::prompt::fill(template, &[("name", name)]))?;
 			}
 		}
 		Ok(())
@@ -422,8 +423,18 @@ mod tests {
 	fn workspace() -> (tempfile::TempDir, Workspace) {
 		let dir = tempfile::tempdir().expect("a temporary directory");
 		let ws = Workspace::new(dir.path().join("carly"));
-		ws.ensure().expect("the workspace seeds");
+		ws.ensure(crate::NAME).expect("the workspace seeds");
 		(dir, ws)
+	}
+
+	#[test]
+	fn ensure_seeds_the_given_name_into_a_new_soul() {
+		let dir = tempfile::tempdir().unwrap();
+		let ws = Workspace::new(dir.path().join("carly"));
+		ws.ensure("Ada").unwrap();
+		let soul = fs::read_to_string(ws.root().join(SOUL)).unwrap();
+		assert!(soul.starts_with("# Ada\n\nYou are Ada, the assistant"), "{soul}");
+		assert!(!soul.contains("Carly") && !soul.contains("{{"), "{soul}");
 	}
 
 	#[test]
@@ -431,7 +442,7 @@ mod tests {
 		let (_dir, ws) = workspace();
 		fs::write(ws.root().join(USER), "Prefers terse answers.\n").unwrap();
 		fs::remove_file(ws.root().join(MEMORY)).unwrap();
-		ws.ensure().unwrap();
+		ws.ensure(crate::NAME).unwrap();
 		assert_eq!(fs::read_to_string(ws.root().join(USER)).unwrap(), "Prefers terse answers.\n");
 		assert!(ws.root().join(MEMORY).is_file());
 	}

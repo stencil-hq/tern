@@ -14,7 +14,7 @@ Every change applies at once.
 | Lenses | Each built-in command lens, on or off |
 | Databases | SQLite blocks |
 | Notebooks | Notebook blocks: the kernel, running, editing, outputs, saving |
-| Carly | Carly's model, memory, voice and schedule |
+| Carly | Carly's name, model, memory, voice and schedule |
 | Keyboard | Every shortcut, a preset from another terminal, modifiers, global hotkeys, the quick terminal, input methods, Secure Keyboard Entry |
 | Git | Git blocks and the repository in focus |
 | Plugins | Which plugins load; reload and install |

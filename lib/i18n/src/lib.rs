@@ -34,7 +34,7 @@ pub use plural::{PluralCategory, PluralOperands, cardinal, ordinal};
 pub use state::load_overlay_dir;
 pub use state::{
 	ChangeGuard, active_locale, apply_preference, available_locales, clear_overlays, direction,
-	is_rtl, lookup_domain, on_change, pin, pinned, process_locale, register_catalog,
+	invalidate, is_rtl, lookup_domain, on_change, pin, pinned, process_locale, register_catalog,
 	registered_catalogs, revision, set_harness_locale, set_locale, set_system_locales,
 	set_system_separators, system_locales, system_separators, with_locale,
 };

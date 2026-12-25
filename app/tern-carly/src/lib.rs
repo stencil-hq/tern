@@ -61,3 +61,6 @@ pub use prompt::{Asked, Mention, MentionKind, Request};
 #[cfg(native)]
 pub use rpc::Launcher;
 pub use schedule::{By, Days, Outcome, Run, Schedule, ScheduleError, Task, TaskId, When};
+
+/// What the assistant is called unless the user renames her.
+pub const NAME: &str = "Carly";

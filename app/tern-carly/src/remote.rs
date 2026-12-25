@@ -84,6 +84,10 @@ pub struct Open {
 	pub seen:      Option<u64>,
 	/// The omp model selector, empty to use the host's own setting.
 	pub model:     String,
+	/// What the user calls her, empty for the default (as from a window that
+	/// sends none).
+	#[serde(default)]
+	pub name:      String,
 	/// What the window says about itself (its build's guide).
 	pub host:      prompt::Host,
 	/// The window build's host tools.
@@ -157,6 +161,7 @@ mod tests {
 			take:      true,
 			seen:      Some(4),
 			model:     String::from("@smol"),
+			name:      String::new(),
 			host:      prompt::Host { name: String::from("Tern"), guide: String::from("Tabs.") },
 			tools:     vec![Tool {
 				name:        Cow::Borrowed("read_block"),

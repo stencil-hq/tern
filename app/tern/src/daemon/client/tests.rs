@@ -805,6 +805,7 @@ fn a_reattach_opens_the_hosted_carly_again_after_what_was_seen() {
 		take:      true,
 		seen:      None,
 		model:     String::from("@smol"),
+		name:      String::new(),
 		host:      tern_carly::prompt::Host::default(),
 		tools:     Vec::new(),
 		heartbeat: None,

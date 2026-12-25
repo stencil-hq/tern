@@ -1,28 +1,50 @@
 //! Tern's compiled translations and startup language selection.
+//!
+//! Messages name the assistant "Carly"; [`t`] and [`tf`] hand them out under
+//! the name the user gave her (`settings::carly::named`).
 
-use stencil_i18n::LanguagePref;
+use std::borrow::Cow;
 
-stencil_i18n::catalog! {
-	domain: "stencil-tern",
-	files: [
-		"locales/core.toml",
-		"locales/prefs.toml",
-		"locales/stage.toml",
-		"locales/phone.toml",
-		"locales/widgets.toml",
-		"locales/sqlite.toml",
-		"locales/disasm.toml",
-		"locales/git.toml",
-		"locales/github.toml",
-		"locales/github_list.toml",
-		"locales/github_pull.toml",
-		"locales/github_run.toml",
-		"locales/github_tabs.toml",
-		"locales/blocks.toml",
-		"locales/files_carly.toml",
-		"locales/daemon.toml",
-		"locales/cli.toml",
-	],
+use stencil_i18n::{Arg, LanguagePref};
+
+#[allow(dead_code, reason = "catalog macro defines every lookup helper")]
+mod messages {
+	stencil_i18n::catalog! {
+		domain: "stencil-tern",
+		files: [
+			"locales/core.toml",
+			"locales/prefs.toml",
+			"locales/stage.toml",
+			"locales/phone.toml",
+			"locales/widgets.toml",
+			"locales/sqlite.toml",
+			"locales/disasm.toml",
+			"locales/git.toml",
+			"locales/github.toml",
+			"locales/github_list.toml",
+			"locales/github_pull.toml",
+			"locales/github_run.toml",
+			"locales/github_tabs.toml",
+			"locales/blocks.toml",
+			"locales/files_carly.toml",
+			"locales/daemon.toml",
+			"locales/cli.toml",
+		],
+	}
+}
+
+pub use messages::{CATALOG, init, t_for};
+
+use crate::settings::carly::named;
+
+/// Looks up a message for the active locale.
+pub fn t(key: &str) -> Cow<'static, str> {
+	named(messages::t(key))
+}
+
+/// Formats a message with named arguments for the active locale.
+pub fn tf(key: &str, args: &[(&str, Arg<'_>)]) -> String {
+	named(Cow::Owned(messages::tf(key, args))).into_owned()
 }
 
 /// Initializes localization for a live window or CLI, then applies its language

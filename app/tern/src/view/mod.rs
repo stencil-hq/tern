@@ -812,6 +812,7 @@ impl Tern {
 	/// Boots the document over `session`: design system, stylesheets, the
 	/// shell and every view, then the first render.
 	pub fn new(mut session: Session) -> Self {
+		crate::settings::carly::show_name(session.settings.carly.name());
 		if session.ephemeral() {
 			crate::i18n::init();
 		} else {
@@ -1198,6 +1199,10 @@ impl Tern {
 		let _span = tracing::trace_span!("host_and_theme").entered();
 		if self.language != self.session.settings.language {
 			self.apply_language();
+		}
+		// A renamed assistant changes messages as a language does.
+		if crate::settings::carly::show_name(self.session.settings.carly.name()) {
+			stencil_i18n::invalidate();
 		}
 		if stencil_i18n::revision() != self.locale_rev {
 			stencil_window::Doc::locale_changed(self);

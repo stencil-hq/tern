@@ -618,7 +618,8 @@ pub fn read(app: &Tern, caps: &Caps) -> Value {
 			asked.into_iter().chain(answered)
 		})
 		.collect();
-	json!({ "title": crate::session::carly::TITLE, "messages": messages, "more": more })
+	let title = crate::settings::carly::named(crate::session::carly::TITLE.into());
+	json!({ "title": title, "messages": messages, "more": more })
 }
 
 /// Brings `view` up to `carly`'s conversation.
