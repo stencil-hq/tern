@@ -12702,6 +12702,44 @@ fn a_tabs_strip_selects_through_the_kit_tablist_and_keeps_its_label_spans() {
 	assert_eq!(all(&pane, ".sf-t-muted").len(), 1, "the label spans stay drawn");
 }
 
+/// Re-patching a `tabs` strip must not restore the kit's plain fallback text
+/// into a `label_slot` whose rich spans are unchanged.
+#[test]
+fn tabs_strip_with_multispan_labels_does_not_duplicate_on_repatch() {
+	let mut pane = Pane::new();
+	let items = |count: &str| {
+		json!([
+			{"id": "changing", "label": [{"t": "Count "}, {"t": count, "s": "muted"}]},
+			{"id": "static", "label": [{"t": "Static "}, {"t": "0", "s": "muted"}]},
+			{"id": "styled", "label": [{"t": "Styled", "s": "muted"}]},
+			{"id": "single", "label": [{"t": "Single"}]},
+			{"id": "plain", "label": "Plain"},
+		])
+	};
+	let texts = |pane: &Pane| -> Vec<String> {
+		all(pane, ".sf-tab")
+			.into_iter()
+			.map(|tab| pane.app.ui.text_content(tab))
+			.collect()
+	};
+
+	pane.main(&[json!({"id": "t", "k": "tabs", "p": {
+		"active": "changing",
+		"items": items("1"),
+	}})]);
+	assert_eq!(texts(&pane), ["Count 1", "Static 0", "Styled", "Single", "Plain"]);
+
+	// A second patch with unchanged items must not double any tab's label.
+	pane.frame(json!([["set", "t", {"active": "changing", "items": items("1")}]]));
+	pane.sync();
+	assert_eq!(texts(&pane), ["Count 1", "Static 0", "Styled", "Single", "Plain"]);
+
+	// Updating one multi-span tab leaves the other tabs rendered once.
+	pane.frame(json!([["set", "t", {"active": "static", "items": items("2")}]]));
+	pane.sync();
+	assert_eq!(texts(&pane), ["Count 2", "Static 0", "Styled", "Single", "Plain"]);
+}
+
 /// The jobs sheet with more tabs than its strip fits, `active` selected.
 fn job_tabs(active: &str) -> (Pane, NodeId, Vec<NodeId>) {
 	tabs_strip(active, "omp.jobs.tabs")

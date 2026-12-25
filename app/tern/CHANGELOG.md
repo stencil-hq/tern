@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Plugin tab strips with multi-span labels could show each tab's label twice until it changed
+
 ## 1.0.4
 
 ### Added
