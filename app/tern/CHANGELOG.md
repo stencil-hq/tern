@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- In nushell, the native views of `git status`, `git log` and other commands turned into plain output once the command finished
+
 ## 1.0.4
 
 ### Added

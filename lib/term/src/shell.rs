@@ -3159,6 +3159,13 @@ exit
 		assert!(!output.contains("\x1b]133;C\x1b\\"), "{output:?}");
 		// An empty line ran nothing, so nothing ended (and `exit` never does).
 		assert_eq!(output.matches("\x1b]133;D").count(), 1, "{output:?}");
+		// nu's cursor key reset would end a command's native view: it comes once
+		// the command has finished, before the next prompt.
+		let (_, ran) = output.split_once("\x1b]133;C;").expect("a command");
+		let (ran, after) = ran.split_once("\x1b]133;D;").expect("its end");
+		let (after, _) = after.split_once("\x1b]133;A").expect("the next prompt");
+		assert!(!ran.contains("\x1b[?1l"), "reset cursor keys in a command:\n{output:?}");
+		assert!(after.contains("\x1b[?1l"), "never reset cursor keys:\n{output:?}");
 		let _ = fs::remove_dir_all(&home);
 		let _ = fs::remove_dir_all(&cwd);
 		let _ = fs::remove_dir_all(&integration);
