@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Password and secret fields could leak their text into surrounding accessibility labels and descriptions
+
 ## 1.0.4
 
 ### Added
