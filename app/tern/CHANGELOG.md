@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- In Spine and Console chats on phones, the bottom of the message bar and the marks on the context line could be cut off
+
 ## 1.0.4
 
 ### Added

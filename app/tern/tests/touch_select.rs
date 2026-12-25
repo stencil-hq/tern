@@ -140,6 +140,36 @@ fn typing(session: &mut Session<Tern>) -> bool {
 }
 
 #[test]
+fn full_width_chat_bars_clear_the_home_indicator_and_keyboard_on_phones() {
+	for style in ["Spine", "Console"] {
+		let dir = tempfile::tempdir().expect("shots");
+		let mut session = phone(&dir);
+		run(&mut session, "home-indicator 34");
+		run(&mut session, &format!(r#"palette "Chat style: {style}""#));
+		run(&mut session, "key Enter");
+		run(&mut session, r#"surface-play "goldens/fixtures/omp-chat.jsonl" until 3"#);
+		run(&mut session, "wait 900");
+		for folded in [true, false] {
+			if !folded {
+				tap(&mut session, ".sf-folded .sf-caption");
+				keyboard_up(&mut session);
+				assert!(typing(&mut session));
+			}
+			let ui = &session.app().ui;
+			let rect = |sel| ui.rect_now(ui.query_all(sel).unwrap()[0]).raw();
+			let bar = rect("[data-role='omp.composer.bar']");
+			let foot = if folded { 844.0 - 34.0 } else { 470.0 };
+			assert!(
+				bar.x >= 0.0 && bar.x + bar.w <= 390.0 && bar.y + bar.h <= foot,
+				"{style}: bar {bar:?} spills past the sides or foot ({foot})"
+			);
+			let mark = rect("[data-role='omp.composer.context'] .sf-mt-mark > svg");
+			assert!(mark.y + mark.h <= bar.y, "{style}: context mark {mark:?} in bar {bar:?}");
+		}
+	}
+}
+
+#[test]
 fn a_tap_on_interactive_console_output_keeps_the_keyboard_input_focused() {
 	let dir = tempfile::tempdir().expect("shots");
 	let mut session = phone(&dir);
