@@ -277,6 +277,42 @@ impl HubLsp {
 			}
 			return;
 		}
+		if method == "restart-python-workspace" {
+			let path = match serde_json::from_str::<String>(&params_json) {
+				Ok(path) => path,
+				Err(err) => {
+					sink.send(Reply::LspResponse {
+						id,
+						ok: false,
+						payload_json: Value::String(err.to_string()).to_string(),
+					});
+					return;
+				},
+			};
+			let root = crate::python::workspace_root(Path::new(&path));
+			let mgr = Arc::clone(&self.manager);
+			let replies = sink.clone();
+			let worker =
+				stencil_thread::Builder::new("tern-lsp-restart", Qos::User).spawn(move || {
+					let ok = mgr.restart_where(move |doc_path, language| {
+						language == "python" && crate::python::workspace_root(doc_path) == root
+					});
+					let payload = if ok {
+						Value::Null
+					} else {
+						Value::String("No server to restart".to_owned())
+					};
+					replies.send(Reply::LspResponse { id, ok, payload_json: payload.to_string() });
+				});
+			if let Err(err) = worker {
+				sink.send(Reply::LspResponse {
+					id,
+					ok: false,
+					payload_json: Value::String(err.to_string()).to_string(),
+				});
+			}
+			return;
+		}
 		let Some(client) = self.manager.client_for(&path) else {
 			let detail = match self.manager.status_for(&path) {
 				Some(info) => match info.status {

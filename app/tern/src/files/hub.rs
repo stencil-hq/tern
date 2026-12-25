@@ -2103,7 +2103,8 @@ impl State {
 					self.apply_workspace_edit(conn, id, &params_json, sink);
 					return;
 				}
-				if method == "restart" && self.conns[&conn].access != Access::Edit {
+				let restart = matches!(method.as_str(), "restart" | "restart-python-workspace");
+				if restart && self.conns[&conn].access != Access::Edit {
 					sink.send(Reply::LspResponse {
 						id,
 						ok: false,
@@ -2111,7 +2112,8 @@ impl State {
 					});
 					return;
 				}
-				if method == "restart" && handle == 0 {
+				let host_request = restart || method == "installed-servers";
+				if host_request && handle == 0 {
 					self.lsp.dispatch_request(
 						conn,
 						id,

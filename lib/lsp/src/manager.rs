@@ -652,6 +652,44 @@ impl LspManager {
 		true
 	}
 
+	/// Restarts every server whose documents match `matches(path, language)`,
+	/// detaching each shared server once and reattaching all of its
+	/// documents. Returns false when disabled or nothing matched.
+	pub fn restart_where(self: &Arc<Self>, matches: impl Fn(&Path, &str) -> bool) -> bool {
+		let mut inner = self.inner.lock();
+		if !inner.config.enabled || inner.servers.is_empty() {
+			return false;
+		}
+		let mut keys: Vec<ServerKey> = Vec::new();
+		for (path, doc) in &inner.docs {
+			let Some(key) = &doc.server else { continue };
+			if matches(path, doc.language) && !keys.contains(key) {
+				keys.push(key.clone());
+			}
+		}
+		if keys.is_empty() {
+			return false;
+		}
+		let paths: Vec<PathBuf> = inner
+			.docs
+			.iter()
+			.filter(|(_, doc)| doc.server.as_ref().is_some_and(|key| keys.contains(key)))
+			.map(|(path, _)| path.clone())
+			.collect();
+		let mut clients = Vec::new();
+		for key in &keys {
+			clients.extend(self.detach(&mut inner, Some(key)));
+		}
+		for path in paths {
+			self.attach(&mut inner, &path);
+		}
+		drop(inner);
+		for client in clients {
+			client.shutdown();
+		}
+		true
+	}
+
 	/// Stops active processes and invalidates any initialization still in
 	/// flight.
 	pub fn shutdown_all(&self) {
