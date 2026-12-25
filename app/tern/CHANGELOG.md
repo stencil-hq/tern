@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Plugins
+
+- `agent_finished` could miss exits from chat plugin blocks and agents launched in a shell
+
 ## 1.0.4
 
 ### Added

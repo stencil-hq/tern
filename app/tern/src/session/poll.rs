@@ -430,6 +430,10 @@ impl Session {
 				}
 			}
 			if let Some(status) = term.exit_status() {
+				// A chat surface or the shell's running command can be
+				// the only sign this was an agent. Both go away below.
+				exits.push((pane.id, status, pane.is_agent()));
+				let term = pane.term.as_mut().expect("the exiting terminal");
 				term.screen_mut().close_live_surfaces();
 				term.screen_mut().program_exited();
 				if pane.handing_over() {
@@ -440,7 +444,6 @@ impl Session {
 				pane.title.clear();
 				pane.signals.progress = None;
 				alerts.push(AlertChange::ResolveStatusWait(pane.id));
-				exits.push((pane.id, status));
 				changed = true;
 			} else {
 				changed |= pane.replay_wake_input();
@@ -461,9 +464,9 @@ impl Session {
 		changed |= crate::plugins::ops::agents::poll(self);
 		self.hook_here(heard, &exits);
 		screens |= self.retry_lens_views(Instant::now());
-		for (id, status) in exits {
+		for (id, status, was_agent) in exits {
 			tracing::debug!(id, status, "pane program exited");
-			if self.pane(id).is_some_and(Pane::is_agent) {
+			if was_agent {
 				self
 					.plugin
 					.events

@@ -704,6 +704,66 @@ fn program_status_refreshes_attention_and_progress_without_repeating_completion(
 }
 
 #[test]
+fn plugins_hear_each_agent_exit_once() {
+	struct Exited;
+	impl stencil_term::Link for Exited {
+		fn write(&mut self, _: &[u8]) {}
+
+		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
+
+		fn exit_status(&mut self) -> Option<i32> {
+			Some(0)
+		}
+
+		fn clear(&mut self) {}
+	}
+
+	let mut s = session();
+	let shell = s.focus_id().expect("shell");
+	s.split(Axis::Row);
+	let chat = s.focus_id().expect("chat");
+	s.split(Axis::Row);
+	let agent = s.focus_id().expect("agent");
+	s.split(Axis::Row);
+	let other = s.focus_id().expect("other");
+	s.pane_mut(chat).expect("chat").plugin = Some(PluginPane {
+		kind:       String::from("demo.chat"),
+		args:       Vec::new(),
+		title:      String::from("Chat"),
+		icon:       String::from("puzzle"),
+		fullscreen: false,
+	});
+	s.pane_mut(agent).expect("agent").agent.command = Some("omp".into());
+	for (id, output) in [
+		(shell, "\x1b]133;A\x07$ \x1b]133;C;cmdline=omp\x07"),
+		(chat, "\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"screen\",\"chat\":true}\x1b\\"),
+		(agent, ""),
+		(other, "\x1b]133;A\x07$ \x1b]133;C;cmdline=make\x07"),
+	] {
+		let config = stencil_term::Config { surfaces: true, ..stencil_term::Config::default() };
+		let screen = stencil_term::Screen::with_config(80, 24, config);
+		let feed = stencil_term::Inbox::new();
+		feed.push(output.as_bytes());
+		s.pane_mut(id).expect("pane").term = Some(Terminal::remote(screen, Exited, &feed));
+	}
+	s.poll();
+	s.poll();
+	let mut ends: Vec<_> = s
+		.plugin
+		.events
+		.iter()
+		.filter_map(|event| match event {
+			crate::plugins::Event::AgentFinished { pane, end } => Some((*pane, *end)),
+			_ => None,
+		})
+		.collect();
+	ends.sort_by_key(|&(pane, _)| pane);
+	assert_eq!(ends, [shell, chat, agent].map(|id| (id, TurnEnd::Exited)));
+}
+
+#[test]
 fn an_agent_turn_ends_for_plugins_unless_a_prompt_waits_for_it() {
 	let mut s = session();
 	let agent = s.focus_id().expect("a pane");

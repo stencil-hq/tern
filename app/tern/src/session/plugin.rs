@@ -1187,7 +1187,7 @@ impl Session {
 			reason = "no plugins run in this process here"
 		)
 	)]
-	pub(super) fn hook_here(&self, heard: usize, exits: &[(u64, i32)]) {
+	pub(super) fn hook_here(&self, heard: usize, exits: &[(u64, i32, bool)]) {
 		#[cfg(desktop)]
 		{
 			use crate::plugins::Event;
@@ -1222,7 +1222,7 @@ impl Session {
 					local.runtime.hook(hook);
 				}
 			}
-			for &(pane, status) in exits.iter().filter(|(pane, _)| here(*pane)) {
+			for &(pane, status, _) in exits.iter().filter(|(pane, ..)| here(*pane)) {
 				local.runtime.hook(HostEvent::PaneExited { pane, status });
 			}
 		}
