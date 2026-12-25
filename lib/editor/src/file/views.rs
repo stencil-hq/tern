@@ -4,6 +4,12 @@ use std::rc::Rc;
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reset {
+	NewFile,
+	Reload,
+}
+
 impl FileView {
 	/// Puts the caret at the start of the text view's top line and gives
 	/// it the keyboard: the pill's Edit.
@@ -696,6 +702,16 @@ impl FileView {
 	/// The block now shows another file: drops the views and what they
 	/// showed (the status follows from the host).
 	pub fn reset(&mut self, ui: &mut UiDocument) {
+		self.reset_views(ui, Reset::NewFile);
+	}
+
+	/// Invalidates views that must reopen an updated file but keeps the PDF
+	/// view mounted so it can carry its reading position to the new bytes.
+	pub fn reload_from_disk(&mut self, ui: &mut UiDocument) {
+		self.reset_views(ui, Reset::Reload);
+	}
+
+	fn reset_views(&mut self, ui: &mut UiDocument, reason: Reset) {
 		if let Some(code) = self.views.code.take() {
 			ui.remove(code.root());
 		}
@@ -715,7 +731,9 @@ impl FileView {
 			markup.release(ui);
 			ui.remove(markup.root());
 		}
-		if let Some(pdf) = self.views.pdf.take() {
+		if reason == Reset::NewFile
+			&& let Some(pdf) = self.views.pdf.take()
+		{
 			let tools = pdf.get(ui).map(PdfView::tools);
 			pdf.with(ui, |ui, pdf| pdf.release(ui));
 			if let Some(tools) = tools {

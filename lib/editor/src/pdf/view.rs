@@ -18,7 +18,7 @@ use std::{
 
 use stencil_code::{
 	CodePolicy, MenuContext, OpenTarget,
-	find::{FindAction, FindBar, FindDirection, FindSkin, Mode as FindMode},
+	find::{FindAction, FindBar, FindDirection, FindSkin, Hits, Mode as FindMode},
 	keys::Chord,
 	work::{self, Budget, Handle, Task},
 };
@@ -285,10 +285,10 @@ struct DragState {
 	link:    bool,
 }
 
-/// Document point anchored to a specific scroll-viewport position across zoom
-/// or rotation (preserves both X and Y scroll coordinates).
+/// Page-relative point kept at the same place in the scroll viewport when pages
+/// are laid out again.
 #[derive(Clone, Copy, Debug)]
-struct ZoomAnchor {
+struct PageAnchor {
 	/// 0-based page index closest to the anchor point.
 	page_idx: usize,
 	/// Fractional X position inside `page.rect` (`0.0`..=`1.0`).
@@ -371,6 +371,8 @@ pub struct PdfView {
 	waker:           Wake,
 	/// Raw PDF bytes currently shown or being opened.
 	bytes:           Option<Arc<[u8]>>,
+	/// Reading position from the last successful version of this file.
+	reload_anchor:   Option<PageAnchor>,
 	/// Unique id of the currently loaded document.
 	doc_id:          u64,
 	/// Open document handle, once loaded.
@@ -657,6 +659,7 @@ impl PdfView {
 			cache: PageCache::new(CACHE_BUDGET_BYTES),
 			waker: waker.clone(),
 			bytes: None,
+			reload_anchor: None,
 			doc_id: 0,
 			doc: None,
 			metadata: None,
@@ -720,11 +723,14 @@ impl PdfView {
 		}
 	}
 
-	/// Shows PDF `bytes`, opening asynchronously on a worker thread. Cheap when
-	/// `bytes` is the same buffer already shown.
+	/// Opens PDF `bytes` on a worker thread, preserving the reading position on
+	/// reload. A different file gets a new view; the same buffer is a no-op.
 	pub fn show(&mut self, ui: &mut Document, bytes: &Arc<[u8]>, waker: &Wake) {
 		if self.bytes.as_ref().is_some_and(|b| Arc::ptr_eq(b, bytes)) {
 			return;
+		}
+		if let Some(anchor) = self.capture_page_anchor(ui, self.reading_point()) {
+			self.reload_anchor = Some(anchor);
 		}
 		self.waker = waker.clone();
 		self.clear(ui);
@@ -1114,11 +1120,11 @@ impl PdfView {
 		}
 		let anchor = match live {
 			Some(l) => self.anchor_for_doc_point(l.anchor_doc, l.anchor_view),
-			None => self.capture_zoom_anchor(ui, self.viewport_center()),
+			None => self.capture_page_anchor(ui, self.viewport_center()),
 		};
 		self.zoom = zoom;
 		self.relayout_pages(ui);
-		self.restore_zoom_anchor(ui, anchor);
+		self.restore_page_anchor(ui, anchor);
 		self.update_current_page_from_scroll(ui, self.last_scroll.1);
 		self.sync_toolbar_readouts(ui);
 		self.rebuild_selection_rects();
@@ -1137,15 +1143,7 @@ impl PdfView {
 		}
 		let target_scale = target_scale.clamp(MIN_ZOOM_PCT / 100.0, MAX_ZOOM_PCT / 100.0);
 		let view_pt = self.viewport_point(ui, ev_x, ev_y);
-		let scroll = ui.node(self.scroll).scroll;
-
-		let anchor_doc = if let Some(prev) = self.live_zoom {
-			let prev_ratio = (prev.scale / self.scale.max(1e-4)).max(1e-4);
-			prev.anchor_doc + (view_pt - prev.anchor_view) / prev_ratio
-		} else {
-			Vec2::new(scroll.x + view_pt.x, scroll.y + view_pt.y)
-		};
-
+		let anchor_doc = self.doc_point_at(ui, view_pt);
 		let settle_at = ui.now + LIVE_ZOOM_SETTLE_MS;
 		let live = LiveZoom { scale: target_scale, anchor_doc, anchor_view: view_pt, settle_at };
 		self.live_zoom = Some(live);
@@ -1188,7 +1186,7 @@ impl PdfView {
 		let anchor = self.anchor_for_doc_point(live.anchor_doc, live.anchor_view);
 		self.zoom = PdfZoom::Percent((live.scale * 100.0).clamp(MIN_ZOOM_PCT, MAX_ZOOM_PCT));
 		self.relayout_pages(ui);
-		self.restore_zoom_anchor(ui, anchor);
+		self.restore_page_anchor(ui, anchor);
 		self.update_current_page_from_scroll(ui, self.last_scroll.1);
 		self.sync_toolbar_readouts(ui);
 		self.rebuild_selection_rects();
@@ -1236,10 +1234,10 @@ impl PdfView {
 		if self.live_zoom.is_some() {
 			self.commit_live_zoom(ui);
 		}
-		let anchor = self.capture_zoom_anchor(ui, self.viewport_center());
+		let anchor = self.capture_page_anchor(ui, self.viewport_center());
 		self.rotation = (self.rotation + 90).rem_euclid(360);
 		self.relayout_pages(ui);
-		self.restore_zoom_anchor(ui, anchor);
+		self.restore_page_anchor(ui, anchor);
 		self.rebuild_selection_rects();
 		self.rebuild_match_rects();
 		self.pages_dirty = true;
@@ -1572,6 +1570,7 @@ impl PdfView {
 		self.opening = None;
 		self.in_flight.clear();
 		self.failed_pages.clear();
+		self.find.hits = Hits::default();
 		self.searching = None;
 		self.search_hits.clear();
 		self.current_hit = None;
@@ -1590,6 +1589,7 @@ impl PdfView {
 		self.selection = None;
 		self.drag = None;
 		self.current_page = 0;
+		self.last_scroll = (0.0, 0.0);
 		self.pw_input = None;
 		self.outline_open = false;
 
@@ -1610,6 +1610,7 @@ impl PdfView {
 		ui.add_class(self.outline_btn, "ed-off");
 		ui.add_class(self.outline_sep, "ed-off");
 		ui.remove_class(self.outline_btn, "on");
+		ui.set_attr(self.outline_btn, "aria-pressed", "false");
 		ui.remove_class(self.root, "loading");
 		ui.set_scroll(self.scroll, 0.0, 0.0);
 		self.sync_toolbar_readouts(ui);
@@ -1647,6 +1648,7 @@ impl PdfView {
 			let mut scene = self.scene.borrow_mut();
 			scene.doc_id = self.doc_id;
 			scene.rotation = self.rotation;
+			scene.current_page = self.current_page;
 			scene.pages = opened
 				.pages
 				.into_iter()
@@ -1671,9 +1673,30 @@ impl PdfView {
 			self.populate_outline(ui);
 		}
 
-		// Measure viewport & lay out pages immediately.
+		// Restore the anchor against the new geometry before rendering visible
+		// pages.
 		self.viewport = self.read_viewport_size(ui);
 		self.relayout_pages(ui);
+		if let Some(mut anchor) = self.reload_anchor.take() {
+			let last = self.num_pages().saturating_sub(1);
+			let page_removed = anchor.page_idx > last;
+			anchor.page_idx = anchor.page_idx.min(last);
+			anchor.view = self.reading_point();
+			self.restore_page_anchor(ui, Some(anchor));
+			if page_removed {
+				// A short last page can sit below the reading point even at maximum
+				// scroll.
+				self.set_current_page(ui, last);
+			} else {
+				self.update_current_page_from_scroll(ui, self.last_scroll.1);
+			}
+		}
+		if self.find.is_open() {
+			// Search the new bytes without scrolling away from the restored
+			// position.
+			self.find_changed(ui);
+			self.seek_hit = false;
+		}
 		self.sync_toolbar_readouts(ui);
 		self.pages_dirty = true;
 		self.queue_visible_pages();
@@ -1911,11 +1934,11 @@ impl PdfView {
 				self.commit_live_zoom(ui);
 			}
 			let prev_scale = self.scale;
-			let anchor = self.capture_zoom_anchor(ui, self.viewport_center());
+			let anchor = self.capture_page_anchor(ui, self.viewport_center());
 			self.viewport = vp;
 			self.relayout_pages(ui);
 			if matches!(self.zoom, PdfZoom::FitWidth | PdfZoom::FitPage) {
-				self.restore_zoom_anchor(ui, anchor);
+				self.restore_page_anchor(ui, anchor);
 				self.rebuild_selection_rects();
 				self.rebuild_match_rects();
 			}
@@ -1940,10 +1963,9 @@ impl PdfView {
 		}
 	}
 
-	/// Updates `current_page` to the page intersecting the vertical midpoint of
-	/// the scroll viewport.
+	/// Updates `current_page` to the page at the viewport's reading point.
 	fn update_current_page_from_scroll(&mut self, ui: &mut Document, scroll_y: f32) {
-		let mid_y = scroll_y + self.viewport.h * 0.4;
+		let mid_y = scroll_y + self.reading_point().y;
 		let idx = {
 			let scene = self.scene.borrow();
 			if scene.pages.is_empty() {
@@ -2094,16 +2116,30 @@ impl PdfView {
 		Vec2::new((x - rect.x) / z, (y - rect.y) / z)
 	}
 
-	/// Captures the page-relative anchor under scroll-viewport point `view_pt`.
-	fn capture_zoom_anchor(&self, ui: &Document, view_pt: Vec2) -> Option<ZoomAnchor> {
-		let scroll = ui.node(self.scroll).scroll;
-		let doc_pt = Vec2::new(scroll.x + view_pt.x, scroll.y + view_pt.y);
-		self.anchor_for_doc_point(doc_pt, view_pt)
+	/// Point in the viewport used to identify the current page.
+	fn reading_point(&self) -> Vec2 {
+		Vec2::new(self.viewport.w * 0.5, self.viewport.h * 0.4)
 	}
 
-	/// Builds a [`ZoomAnchor`] for committed-canvas point `doc_pt` anchored at
+	/// Maps a viewport point to the committed page stack, even during preview
+	/// zoom.
+	fn doc_point_at(&self, ui: &Document, view_pt: Vec2) -> Vec2 {
+		if let Some(live) = self.live_zoom {
+			let ratio = (live.scale / self.scale.max(1e-4)).max(1e-4);
+			live.anchor_doc + (view_pt - live.anchor_view) / ratio
+		} else {
+			ui.node(self.scroll).scroll + view_pt
+		}
+	}
+
+	/// Captures the page-relative anchor under scroll-viewport point `view_pt`.
+	fn capture_page_anchor(&self, ui: &Document, view_pt: Vec2) -> Option<PageAnchor> {
+		self.anchor_for_doc_point(self.doc_point_at(ui, view_pt), view_pt)
+	}
+
+	/// Builds a [`PageAnchor`] for committed-canvas point `doc_pt` anchored at
 	/// scroll-viewport point `view_pt`.
-	fn anchor_for_doc_point(&self, doc_pt: Vec2, view_pt: Vec2) -> Option<ZoomAnchor> {
+	fn anchor_for_doc_point(&self, doc_pt: Vec2, view_pt: Vec2) -> Option<PageAnchor> {
 		let scene = self.scene.borrow();
 		if scene.pages.is_empty() {
 			return None;
@@ -2123,12 +2159,12 @@ impl PdfView {
 		} else {
 			0.0
 		};
-		Some(ZoomAnchor { page_idx, norm_x, norm_y, view: view_pt })
+		Some(PageAnchor { page_idx, norm_x, norm_y, view: view_pt })
 	}
 
 	/// Restores both X and Y scroll coordinates so `anchor`'s document point
 	/// lands back at `anchor.view` in the scroll viewport.
-	fn restore_zoom_anchor(&mut self, ui: &mut Document, anchor: Option<ZoomAnchor>) {
+	fn restore_page_anchor(&mut self, ui: &mut Document, anchor: Option<PageAnchor>) {
 		let Some(anchor) = anchor else {
 			return;
 		};
@@ -3076,6 +3112,40 @@ mod tests {
 	}
 
 	#[test]
+	fn reload_refreshes_open_find_without_moving() {
+		let mut app = mount_pdf(sample_pdf());
+		let pdf_h = app.pdf().unwrap();
+		pdf_h.with(&mut app.doc, |doc, pdf| {
+			pdf.open_find(doc);
+			pdf.find.set_query(doc, "Hello");
+			pdf.find_changed(doc);
+		});
+		settle(&mut app);
+		let (scroll, y) = {
+			let pdf = pdf_h.get(&app.doc).unwrap();
+			assert_eq!(pdf.search_hits.len(), 1);
+			(pdf.scroll, pdf.scene.borrow().pages[1].rect.y + 80.0)
+		};
+		app.doc.set_scroll(scroll, 0.0, y);
+		settle(&mut app);
+
+		// Same length, so the xref offsets stay valid.
+		let (old, new) = (b"Second Page Text", b"Hello Again Text");
+		let mut bytes = sample_pdf().to_vec();
+		let at = bytes.windows(old.len()).position(|w| w == old).unwrap();
+		bytes[at..at + new.len()].copy_from_slice(new);
+		app.file
+			.with_view(&mut app.doc, |doc, view| view.show_bytes(doc, &Arc::from(bytes)));
+		settle(&mut app);
+
+		let pdf = pdf_h.get(&app.doc).unwrap();
+		assert!(pdf.find.is_open());
+		assert_eq!(pdf.search_hits.len(), 2);
+		assert_eq!(pdf.current_page(), 2);
+		assert!((app.doc.node(scroll).scroll.y - y).abs() <= 1.0);
+	}
+
+	#[test]
 	fn opens_renders_navigates_selects_and_searches_pdf() {
 		let mut app = mount_pdf(sample_pdf());
 		{
@@ -3277,7 +3347,7 @@ mod tests {
 				let sr = doc.rect_now(pdf.scroll).raw();
 				let view_pt = Vec2::new(320.0, 240.0);
 				let win = (sr.x + view_pt.x, sr.y + view_pt.y);
-				let anchor = pdf.capture_zoom_anchor(doc, view_pt).expect("zoom anchor");
+				let anchor = pdf.capture_page_anchor(doc, view_pt).expect("zoom anchor");
 				(sr, pdf.scale, anchor, win)
 			})
 			.unwrap();

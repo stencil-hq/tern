@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- PDF previews jumped back to page 1 when the file changed on disk
+
 ## 1.0.4
 
 ### Added

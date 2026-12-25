@@ -179,14 +179,13 @@ pub(super) fn reread(app: &mut Tern, doc: u64, stat: &Result<wire::Stat, wire::E
 	d.updated = Some(now);
 	let large = stat.size > stencil_code::limits::TEXT;
 	inspect_document(app, doc, stat.size, large, true);
-	// A player/reader showing the same local path must reopen it.
 	let Tern { ui, stage, files, .. } = app;
 	for shown in files.blocks.iter().filter(|s| s.doc == doc) {
 		if let Some(handle) = stage
 			.registered::<stencil_editor::FileHandle>(shown.id)
 			.copied()
 		{
-			handle.with_view(ui, |ui, view| view.reset(ui));
+			handle.with_view(ui, |ui, view| view.reload_from_disk(ui));
 		}
 	}
 	app.render();

@@ -2,7 +2,12 @@
 //! `Mode::Pdf` without touching a platform webview (`.ed-ext-page`), renders
 //! its page graphics cleanly, and switches to hex and back.
 
-use std::fmt::Write as _;
+use std::{
+	fmt::Write as _,
+	path::Path,
+	thread,
+	time::{Duration, Instant},
+};
 
 use stencil_harness::{Session, Viewport};
 use stencil_image::{Format, Limits, decode};
@@ -15,55 +20,47 @@ fn run(session: &mut Session<Tern>, line: &str) -> Option<Json> {
 	result.unwrap_or_else(|e| panic!("{line}: {e}"))
 }
 
-/// Builds a valid 2-page PDF 1.4 with a vivid red rectangle on page 1 and a
-/// vivid blue rectangle on page 2.
-fn two_page_pdf() -> Vec<u8> {
-	let mut pdf = Vec::new();
-	pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+/// Builds a PDF with one page per height in points, red on page 1 and blue on
+/// the others.
+fn pdf_fixture(heights: &[u32]) -> String {
+	let pages = heights.len();
+	let mut pdf = String::from("%PDF-1.4\n");
 	let mut offsets = vec![0usize];
-
-	let mut push_obj = |body: &[u8]| {
+	let mut push_obj = |body: &str| {
 		let id = offsets.len();
 		offsets.push(pdf.len());
-		pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
-		pdf.extend_from_slice(body);
-		pdf.extend_from_slice(b"\nendobj\n");
+		let _ = writeln!(pdf, "{id} 0 obj\n{body}\nendobj");
 	};
 
-	// 1: Catalog
-	push_obj(b"<< /Type /Catalog /Pages 2 0 R >>");
-	// 2: Pages (2 pages)
-	push_obj(b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>");
-	// 3: Page 1 (400 × 300 pt)
-	push_obj(
-		b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >> /Contents 4 0 R >>",
-	);
-	// 4: Page 1 content stream (red filled rectangle)
-	let s1 = "0.85 0.15 0.15 rg 40 40 320 220 re f\n";
-	let mut obj4 = String::new();
-	let _ = write!(obj4, "<< /Length {} >>\nstream\n{s1}endstream", s1.len());
-	push_obj(obj4.as_bytes());
-	// 5: Page 2 (400 × 300 pt)
-	push_obj(
-		b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >> /Contents 6 0 R >>",
-	);
-	// 6: Page 2 content stream (blue filled rectangle)
-	let s2 = "0.15 0.35 0.85 rg 40 40 320 220 re f\n";
-	let mut obj6 = String::new();
-	let _ = write!(obj6, "<< /Length {} >>\nstream\n{s2}endstream", s2.len());
-	push_obj(obj6.as_bytes());
+	push_obj("<< /Type /Catalog /Pages 2 0 R >>");
+	let mut kids = String::new();
+	for i in 0..pages {
+		let _ = write!(kids, "{} 0 R ", 3 + i * 2);
+	}
+	push_obj(&format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"));
+	for (i, height) in heights.iter().enumerate() {
+		let contents = 4 + i * 2;
+		push_obj(&format!(
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 {height}] /Resources << >> /Contents \
+			 {contents} 0 R >>"
+		));
+		let color = if i == 0 {
+			"0.85 0.15 0.15"
+		} else {
+			"0.15 0.35 0.85"
+		};
+		let stream = format!("{color} rg 40 40 320 220 re f\n");
+		push_obj(&format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()));
+	}
 
 	let xref_offset = pdf.len();
 	let count = offsets.len();
-	pdf.extend_from_slice(format!("xref\n0 {count}\n").as_bytes());
-	pdf.extend_from_slice(b"0000000000 65535 f \n");
-	for &off in &offsets[1..] {
-		pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+	let _ = writeln!(pdf, "xref\n0 {count}\n0000000000 65535 f ");
+	for off in &offsets[1..] {
+		let _ = writeln!(pdf, "{off:010} 00000 n ");
 	}
-	pdf.extend_from_slice(
-		format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n")
-			.as_bytes(),
-	);
+	let _ =
+		writeln!(pdf, "trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF");
 	pdf
 }
 
@@ -73,14 +70,13 @@ fn count(session: &mut Session<Tern>, selector: &str) -> usize {
 	dump["elements"].as_array().map_or(0, Vec::len)
 }
 
-#[test]
-fn pdf_opens_natively_and_renders_pixels_without_webview() {
-	let dir = tempfile::tempdir().expect("tempdir");
-	let pdf_path = dir.path().join("multi-page.pdf");
-	std::fs::write(&pdf_path, two_page_pdf()).expect("write pdf");
-	let out_dir = dir.path().join("shots");
+/// Opens an on-disk fixture in the native file block.
+fn open_pdf(dir: &Path, heights: &[u32]) -> Session<Tern> {
+	let pdf_path = dir.join("multi-page.pdf");
+	std::fs::write(&pdf_path, pdf_fixture(heights)).expect("write pdf");
+	let out_dir = dir.join("shots");
 
-	let args = vec![String::from("--dir"), dir.path().to_string_lossy().into_owned()];
+	let args = vec![String::from("--dir"), dir.to_string_lossy().into_owned()];
 	let mut session = Session::<Tern>::new(args).expect("a GPU and a boot");
 	let viewport = Viewport { width: 1100.0, height: 800.0, scale: 1.0 };
 	session
@@ -88,10 +84,64 @@ fn pdf_opens_natively_and_renders_pixels_without_webview() {
 		.expect("tern boots");
 
 	let pdf_str = pdf_path.to_string_lossy();
-	let open_cmd = format!("file open {pdf_str:?}");
+	let open_cmd = format!("file open {pdf_str:?} tab");
 	for line in ["ready", &open_cmd, "file wait", "wait 200"] {
 		run(&mut session, line);
 	}
+	session
+}
+
+#[test]
+fn pdf_reload_preserves_reading_position() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = open_pdf(dir.path(), &[300; 3]);
+	let page = |session: &mut Session<Tern>| {
+		run(session, "tree .ed-pdf-page").expect("page readout")["nodes"][0]["text"].take()
+	};
+	let rewrite = |session: &mut Session<Tern>, heights: &[u32]| {
+		let pages = heights.len();
+		run(session, &format!("file disk {:?}", pdf_fixture(heights)));
+		// The file watcher and PDF parser both run independently of app time.
+		let deadline = Instant::now() + Duration::from_secs(5);
+		let total = format!(" / {pages}");
+		loop {
+			run(session, "wait 50");
+			let readout = page(session);
+			if readout.as_str().is_some_and(|text| text.ends_with(&total)) {
+				run(session, "file wait");
+				break;
+			}
+			assert!(Instant::now() < deadline, "PDF did not reload to {pages} pages: {readout}");
+			thread::sleep(Duration::from_millis(10));
+		}
+	};
+	let canvas_y = |session: &mut Session<Tern>| {
+		run(session, "dump .ed-pdf-canvas").expect("page stack")["elements"][0]["rect"][1]
+			.as_f64()
+			.expect("canvas y")
+	};
+
+	let top = canvas_y(&mut session);
+	for line in ["hover .ed-pdf-scroll", "wheel 0 1500", "wait 400"] {
+		run(&mut session, line);
+	}
+	assert_eq!(page(&mut session), "3 / 3");
+	let before = canvas_y(&mut session);
+	assert!(before < top, "the page stack must be scrolled before the rewrite");
+
+	rewrite(&mut session, &[300; 4]);
+	assert_eq!(page(&mut session), "3 / 4", "reloaded PDF must keep the current page");
+	let after = canvas_y(&mut session);
+	assert!((after - before).abs() <= 1.0, "reading position moved: {before} → {after}");
+
+	rewrite(&mut session, &[300, 60]);
+	assert_eq!(page(&mut session), "2 / 2", "when the current page is removed, use the last page");
+}
+
+#[test]
+fn pdf_opens_natively_and_renders_pixels_without_webview() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = open_pdf(dir.path(), &[300; 2]);
 
 	let state = run(&mut session, "state").expect("state replies");
 	let blocks = state["file_blocks"].as_array().expect("file_blocks array");
