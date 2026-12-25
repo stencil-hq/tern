@@ -130,7 +130,7 @@ impl Session {
 	/// Ends tab `at`'s glimpse; one holding work ([`Self::disposable`]) is
 	/// kept beside its owner instead, or, its owner having its tab to itself
 	/// ([`Self::indivisible`]), in a tab of its own after every tab.
-	fn dismiss_glimpse(&mut self, at: usize) {
+	pub(crate) fn dismiss_glimpse(&mut self, at: usize) {
 		let Some(g) = self.tabs.get(at).and_then(|t| t.glimpse) else {
 			return;
 		};

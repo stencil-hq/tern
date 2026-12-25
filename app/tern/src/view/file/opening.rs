@@ -162,6 +162,15 @@ fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 					})
 			});
 		if let Some(id) = existing {
+			// The look at its source that led here is over.
+			if app
+				.session
+				.glimpse()
+				.and_then(|g| app.session.pane(g.pane)?.file())
+				.is_some_and(|b| b.file == open.file)
+			{
+				app.session.dismiss_glimpse(app.session.nav.active);
+			}
 			app.session.focus(id);
 			if let Some(url) = url.filter(|_| app.session.pane(id).and_then(Pane::page).is_some()) {
 				crate::view::browser::load(app, id, &url);
@@ -174,8 +183,20 @@ fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 	// files.
 	nav::record_current(app);
 	let origin = crate::view::profiler::origin(app);
+	let glimpsed = app.session.glimpse().map(|g| g.pane);
 	let opened = app.session.open_file(&open)?;
-	if !open.file.is_note() && (opened.fresh || app.files.routes.contains_key(&opened.id)) {
+	// A glimpse kept by this open showed the source of what opens as a page
+	// or in the disassembler: it is routed again, unless it has unsaved text.
+	let pending = app.files.routes.contains_key(&opened.id);
+	let kept = !pending
+		&& glimpsed == Some(opened.id)
+		&& !app.session.is_glimpse(opened.id)
+		&& app
+			.session
+			.pane(opened.id)
+			.and_then(Pane::file)
+			.is_some_and(|b| !b.dirty);
+	if !open.file.is_note() && (opened.fresh || kept || pending) {
 		let epoch = app.session.pane(opened.id)?.file()?.epoch;
 		let reading = app
 			.files
@@ -183,7 +204,7 @@ fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 			.get(&opened.id)
 			.is_some_and(|r| r.epoch == epoch && r.reading);
 		let route =
-			Route { epoch, page, how: open.how, at_line: open.line.is_some(), origin, reading };
+			Route { epoch, page, how: open.how, at_line: open.line.is_some(), origin, reading, kept };
 		// A hover or another block may already hold the file. Reuse its
 		// bounded prefix rather than starting a second network request.
 		let held = app.files.doc_of(&open.file);
@@ -259,6 +280,9 @@ pub(super) struct Route {
 	at_line: bool,
 	origin:  Option<u64>,
 	reading: bool,
+	/// A glimpse its first route settled, opened to stay: only what a
+	/// glimpse withholds is left to choose (a table shown as text stays so).
+	kept:    bool,
 }
 
 /// Inspect the file through its owning hub before attaching a document,
@@ -357,6 +381,8 @@ fn bind_target(app: &mut Tern, id: u64, file: FileRef, route: Route, head: Optio
 			compatible && stencil_disasm::is_supported_binary(&path, bytes)
 		}) {
 		Body::Disasm(Box::new(DisasmBlock::new(path, None, &app.session.settings.disasm)))
+	} else if route.kept {
+		return;
 	} else {
 		match kind {
 			TargetKind::File => return,

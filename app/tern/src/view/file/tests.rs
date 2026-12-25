@@ -262,6 +262,68 @@ fn a_local_page_from_the_files_pane_opens_in_a_browser_block() {
 	assert!(app.session.pane(source).and_then(Pane::file).is_some());
 }
 
+/// A double click on a Files row glimpses the file first, then opens it:
+/// the glimpse's source gives way to the page, in the block it was kept in.
+/// With the page open already, the glimpse ends and the page takes focus.
+#[test]
+fn a_glimpsed_page_opened_to_stay_shows_the_page() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, _) = window_on(&hub(), dir.path());
+	for (name, how) in [("default.html", Where::Default), ("tab.html", Where::Tab)] {
+		let file = file_in(dir.path(), name, "<!doctype html><h1>hi</h1>");
+		let url = stencil_os::path::file_url(&file.path).expect("url");
+		let glimpse =
+			open_from(&mut app, Open::new(file.clone(), Where::Glimpse), plugins::Origin::Files)
+				.block()
+				.expect("glimpse");
+		until(&mut app, "the glimpse's source", |app| {
+			!app.files.routes.contains_key(&glimpse)
+				&& app
+					.files
+					.doc_of(&file)
+					.is_some_and(|d| d.load == Load::Ready)
+		});
+		assert!(app.session.pane(glimpse).and_then(Pane::file).is_some(), "a glimpse shows source");
+		let page = open_from(&mut app, Open::new(file, how), plugins::Origin::Files)
+			.block()
+			.expect("page");
+		assert_eq!(page, glimpse, "the glimpse is kept, not opened twice");
+		until(&mut app, "the page", |app| app.session.browser_showing(&url) == Some(page));
+		assert!(!app.session.is_glimpse(page));
+	}
+
+	let file = FileRef::local(dir.path().canonicalize().expect("dir").join("tab.html"));
+	let page = app.session.focus_id();
+	open_from(&mut app, Open::new(file.clone(), Where::Glimpse), plugins::Origin::Files);
+	assert!(app.session.glimpse().is_some());
+	let again = open_from(&mut app, Open::new(file, Where::Default), plugins::Origin::Files).block();
+	assert_eq!(again, page, "the page already open is shown");
+	assert!(app.session.glimpse().is_none(), "no source is left over the page");
+}
+
+/// A glimpse with unsaved text stays an editor when it is kept.
+#[test]
+fn a_glimpsed_page_with_unsaved_text_keeps_its_source() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = file_in(dir.path(), "edited.html", "<!doctype html><h1>hi</h1>");
+	let glimpse =
+		open_from(&mut app, Open::new(file.clone(), Where::Glimpse), plugins::Origin::Files)
+			.block()
+			.expect("glimpse");
+	until(&mut app, "the glimpse's source", |app| app.files.doc_of_block(glimpse).is_some());
+	app.session.set_file_dirty(glimpse, true);
+	let kept = open_from(&mut app, Open::new(file, Where::Default), plugins::Origin::Files).block();
+	assert_eq!(kept, Some(glimpse));
+	assert!(
+		app.session
+			.pane(glimpse)
+			.and_then(Pane::file)
+			.is_some_and(|b| b.dirty)
+	);
+	assert!(!app.files.routes.contains_key(&glimpse));
+}
+
 #[test]
 fn owning_hub_routes_the_contents_not_the_suffix_and_never_promotes_markup() {
 	let dir = tempfile::tempdir().expect("tmp");
