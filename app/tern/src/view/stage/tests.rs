@@ -136,15 +136,19 @@ fn chat_surface(turns: usize) -> Vec<u8> {
 
 /// A screen its program drew [`chat_surface`] of `turns` turns on.
 fn chat_screen(turns: usize) -> stencil_term::Screen {
-	let lenses = std::sync::Arc::new(tern_lens::Registry::default());
-	let config = crate::profile::config(stencil_term::Theme::default(), 1000, lenses);
-	let mut screen = stencil_term::Screen::with_config(80, 24, config);
+	let mut screen = stencil_term::Screen::with_config(80, 24, surface_config());
 	screen.set_surface_env(stencil_term::SurfaceEnv {
 		enabled: true,
 		..stencil_term::SurfaceEnv::default()
 	});
 	screen.feed(&chat_surface(turns));
 	screen
+}
+
+/// A pane's screen settings, without lenses.
+fn surface_config() -> stencil_term::Config {
+	let lenses = std::sync::Arc::new(tern_lens::Registry::default());
+	crate::profile::config(stencil_term::Theme::default(), 1000, lenses)
 }
 
 #[test]
@@ -469,6 +473,422 @@ fn panes_shed_on_a_memory_warning_mount_again_as_they_show() {
 	frame_at(&mut app, 25.0);
 	deliver(&mut app);
 	assert!(mounted(&app, away), "shown again, its transcript mounts");
+}
+
+/// The phone client, at any width, never warms up a tab it did not show: its
+/// views, which would stay with their pictures, mount as the tab shows.
+#[test]
+fn a_phone_mounts_a_tab_only_as_it_shows() {
+	// At 1024 px, as on a tablet, the client wears no phone shell.
+	for (width, phone) in [(414.0, false), (414.0, true), (1024.0, true)] {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(width, 896.0, 2.0);
+		if phone {
+			crate::view::phone::Script::Phone(None)
+				.run(&mut app)
+				.unwrap();
+		}
+		app.session.new_tab();
+		let away = app.session.focus_id().expect("the second tab's pane");
+		app.session.select_tab(0);
+		let shown = app.session.focus_id().expect("the first tab's pane");
+		let inbox = stencil_term::Inbox::new();
+		for pane in [shown, away] {
+			app.session.pane_mut(pane).expect("the pane").term =
+				Some(stencil_term::Terminal::remote(chat_screen(3), Played, &inbox));
+		}
+		app.render();
+		assert_eq!(crate::view::phone::client(&app), phone);
+		assert_eq!(crate::view::phone::on(&app), phone && width < 600.0);
+		let mounted = |app: &Tern, pane| app.stage.surfaces(pane).is_some_and(|v| !v.is_empty());
+		let mut t = 0.0;
+		for _ in 0..240 {
+			t += 8.33;
+			frame_at(&mut app, t);
+		}
+		assert!(mounted(&app, shown));
+		assert_eq!(mounted(&app, away), !phone, "warmed up at rest, {width} px, phone: {phone}");
+
+		app.session.select_tab(1);
+		app.render();
+		frame_at(&mut app, t + 8.33);
+		deliver(&mut app);
+		assert!(mounted(&app, away), "it mounts as it shows");
+	}
+}
+
+/// The touch client, `width` px wide, with one tab.
+fn touch_client(width: f32) -> Tern {
+	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	app.session.set_wake(stencil_thread::Wake::Noop);
+	app.ui.set_viewport(width, 896.0, 2.0);
+	crate::view::phone::Script::Phone(None)
+		.run(&mut app)
+		.unwrap();
+	app
+}
+
+/// Pane `pane`'s program writes `bytes`.
+fn feed(app: &mut Tern, pane: u64, bytes: &[u8]) {
+	app.stage.reclaim_terms(&mut app.session);
+	app.session
+		.pane_mut(pane)
+		.and_then(|p| p.term.as_mut())
+		.expect("a terminal")
+		.screen_mut()
+		.feed(bytes);
+}
+
+/// The touch client, `width` px wide, its second tab's pane holding the chat
+/// `bytes` draw, rested 2 s and then showing that tab for the first time: the
+/// app on the frame that shows it, the pane, and that frame's time.
+fn first_open(width: f32, bytes: &[u8]) -> (Tern, u64, f64) {
+	let mut app = touch_client(width);
+	app.session.new_tab();
+	let pane = app.session.focus_id().expect("the second tab's pane");
+	feed(&mut app, pane, bytes);
+	app.session.select_tab(0);
+	app.render();
+	let mut t = 0.0;
+	for _ in 0..240 {
+		t += 8.33;
+		frame_at(&mut app, t);
+	}
+	assert!(app.stage.surfaces(pane).is_none_or(|v| v.is_empty()), "nothing mounts unopened");
+	app.session.select_tab(1);
+	app.render();
+	t += 8.33;
+	frame_at(&mut app, t);
+	(app, pane, t)
+}
+
+/// The opacity `el` shows at: its own and its ancestors'.
+fn opacity(ui: &stencil_ui::Document, el: NodeId) -> f32 {
+	std::iter::once(el)
+		.chain(ui.ancestors(el))
+		.filter_map(|n| ui.node(n).style().computed.number(Property::Opacity))
+		.product()
+}
+
+/// The golden omp chat, its surface left open (the recording ends closing
+/// it), and its last frame's number.
+fn open_chat() -> (Vec<u8>, u64) {
+	let recording = std::fs::read_to_string("goldens/fixtures/omp-scrollback.jsonl").unwrap();
+	let open = recording
+		.lines()
+		.filter(|line| !line.contains(r#""verb":"x""#))
+		.collect::<Vec<_>>();
+	let last = open
+		.iter()
+		.filter_map(|line| {
+			serde_json::from_str::<serde_json::Value>(line).ok()?["body"]["s"].as_u64()
+		})
+		.max()
+		.expect("a frame");
+	(super::super::surface::recorded(&open.join("\n")), last)
+}
+
+/// The transcript's blocks in view, 896 px high: each one's text and opacity.
+fn messages_in_view(app: &Tern) -> Vec<(String, f32)> {
+	let ui = &app.ui;
+	ui.query_all(".sf-main > [data-id]")
+		.unwrap()
+		.into_iter()
+		.filter(|&el| {
+			let r = ui.rect_now(el).raw();
+			r.h > 0.0 && r.bottom() > 0.0 && r.y < 896.0
+		})
+		.map(|el| (ui.text_content(el), opacity(ui, el)))
+		.collect()
+}
+
+/// A chat opened for the first time on a phone or a tablet shows the messages
+/// in view on that very frame, none of them arriving.
+#[test]
+fn a_phone_shows_a_chat_at_once_as_it_first_opens() {
+	let (bytes, _) = open_chat();
+	for width in [414.0, 1024.0] {
+		let (app, ..) = first_open(width, &bytes);
+		let shown = messages_in_view(&app);
+		for text in ["step 12", "Turn 12 done."] {
+			assert!(shown.iter().any(|(t, _)| t.contains(text)), "{width}, {text}: {shown:?}");
+		}
+		assert!(shown.iter().all(|&(_, o)| o == 1.0), "{width}: messages arrive: {shown:?}");
+	}
+}
+
+/// A message that comes a frame after a phone first opened its chat arrives
+/// as any other, the ones before it staying as they were.
+#[test]
+fn a_message_right_after_a_chat_first_opens_still_arrives() {
+	let (bytes, last) = open_chat();
+	let (mut app, pane, t) = first_open(414.0, &bytes);
+	let frame = serde_json::json!({"sf": "s:1", "s": last + 1, "ops": [
+		["add", "late", "main", null, {"id": "late", "k": "col", "p": {"role": "omp.assistant"}, "c": [
+			{"id": "late/t", "k": "md", "p": {"text": "A late reply."}},
+		]}],
+	]});
+	feed(&mut app, pane, format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+	app.render();
+	frame_at(&mut app, t + 8.33);
+	let shown = messages_in_view(&app);
+	let (late, before): (Vec<_>, Vec<_>) = shown
+		.iter()
+		.partition(|(text, _)| text.contains("A late reply."));
+	assert!(matches!(late[..], [&(_, o)] if o < 1.0), "it arrives: {shown:?}");
+	assert!(!before.is_empty() && before.iter().all(|&&(_, o)| o == 1.0), "{shown:?}");
+}
+
+/// A notice a chat raised before a phone first opened it is old news, also
+/// when the transcript's lookahead only draws it some frames later.
+#[test]
+fn a_phone_first_opens_a_chat_without_its_old_notices() {
+	let (bytes, _) = open_chat();
+	let (mut app, _, mut t) = first_open(414.0, &bytes);
+	for frame in 0..20 {
+		deliver(&mut app);
+		let ui = &app.ui;
+		assert!(!ui.text_content(ui.root()).contains("Tool output expansion"), "frame {frame}");
+		t += 8.33;
+		frame_at(&mut app, t);
+	}
+}
+
+/// The first `lines` messages of the golden omp chat: 4 open its surface and
+/// add the welcome card, 12 its first prompt too.
+fn chat_start(lines: usize) -> Vec<u8> {
+	let recording = std::fs::read_to_string("goldens/fixtures/omp-scrollback.jsonl").unwrap();
+	let start = recording.lines().take(lines).collect::<Vec<_>>();
+	super::super::surface::recorded(&start.join("\n"))
+}
+
+/// The opacity the welcome's tip shows at.
+fn tip_opacity(app: &Tern) -> f32 {
+	let tips = app.ui.query_all("[data-role='omp.welcome.tip']").unwrap();
+	opacity(&app.ui, *tips.first().expect("the welcome's tip"))
+}
+
+/// A chat that starts in the pane on screen, with a first prompt or without,
+/// plays its opening: the welcome's tip fades in, stays to be read and fades
+/// out.
+#[test]
+fn a_chat_started_in_sight_on_a_phone_shows_its_welcome_tip() {
+	for (width, lines) in [(414.0, 4), (1024.0, 4), (414.0, 12)] {
+		let mut app = touch_client(width);
+		let pane = app.session.focus_id().expect("the tab's pane");
+		app.render();
+		let mut t = 8.33;
+		frame_at(&mut app, t);
+		feed(&mut app, pane, &chat_start(lines));
+		app.render();
+		let mut tip = Vec::new();
+		for _ in 0..100 {
+			t += 100.0;
+			frame_at(&mut app, t);
+			tip.push(tip_opacity(&app));
+		}
+		assert!(tip[0] < 0.1, "{width}: it fades in: {tip:?}");
+		let read = tip.iter().filter(|&&o| o > 0.9).count();
+		assert!(read > 40, "{width}: it stays some seconds: {tip:?}");
+		assert!(tip[99] < 0.1, "{width}: it fades out: {tip:?}");
+	}
+}
+
+/// A chat that started in a tab the user had left still shows its welcome tip
+/// once the tab shows again, but not a notice it raised meanwhile.
+#[test]
+fn a_chat_started_in_a_tab_left_on_a_phone_shows_its_tip_without_its_old_notices() {
+	let mut app = touch_client(414.0);
+	app.session.new_tab();
+	let pane = app.session.focus_id().expect("the second tab's pane");
+	app.render();
+	frame_at(&mut app, 8.33);
+	app.session.select_tab(0);
+	app.render();
+	frame_at(&mut app, 16.66);
+	let notice = serde_json::json!({"sf": "s:1", "s": 3, "ops": [
+		["add", "old", "main", null, {"id": "old", "k": "toast", "p": {"text": "An old notice", "ttl": 60000}}],
+	]});
+	let mut bytes = chat_start(4);
+	bytes.extend_from_slice(format!("\x1b_tsp;f;{notice}\x1b\\").as_bytes());
+	feed(&mut app, pane, &bytes);
+	app.session.select_tab(1);
+	app.render();
+	let mut t = 16.66;
+	for frame in 0..30 {
+		t += 100.0;
+		frame_at(&mut app, t);
+		deliver(&mut app);
+		let ui = &app.ui;
+		assert!(!ui.text_content(ui.root()).contains("An old notice"), "frame {frame}");
+	}
+	assert!(tip_opacity(&app) > 0.9, "3 s in, the tip can be read");
+	let fresh = serde_json::json!({"sf": "s:1", "s": 4, "ops": [
+		["add", "new", "main", null, {"id": "new", "k": "toast", "p": {"text": "A new notice", "ttl": 60000}}],
+	]});
+	feed(&mut app, pane, format!("\x1b_tsp;f;{fresh}\x1b\\").as_bytes());
+	app.render();
+	frame_at(&mut app, t + 8.33);
+	deliver(&mut app);
+	let ui = &app.ui;
+	assert!(ui.text_content(ui.root()).contains("A new notice"), "a later notice shows");
+}
+
+/// Whether a notice saying `text` shows in the window.
+fn notice_shows(app: &Tern, text: &str) -> bool {
+	let ui = &app.ui;
+	ui.query_all(".toast")
+		.unwrap()
+		.into_iter()
+		.any(|el| ui.text_content(el).contains(text))
+}
+
+/// Frame `s` of surface `s1`, which adds notice `id` saying `text` to `main`.
+fn notice(s: u64, id: &str, text: &str) -> Vec<u8> {
+	let frame = serde_json::json!({"sf": "s1", "s": s, "ops": [
+		["add", id, "main", null, {"id": id, "k": "toast", "p": {"text": text, "tone": "error"}}],
+	]});
+	format!("\x1b_tsp;f;{frame}\x1b\\").into_bytes()
+}
+
+/// A notice a program that is no chat raised in a tab never shown, on its
+/// inline surface or on a page over the pane (a plugin's block), stays quiet
+/// as a phone first opens the tab; one raised after that shows.
+#[test]
+fn a_phone_first_opens_any_surface_without_its_old_notices() {
+	for (width, mode) in [(414.0, "inline"), (414.0, "screen"), (1024.0, "screen")] {
+		let mut app = touch_client(width);
+		app.session.new_tab();
+		let pane = app.session.focus_id().expect("the second tab's pane");
+		app.session.select_tab(0);
+		app.render();
+		frame_at(&mut app, 8.33);
+		let open = serde_json::json!({"id": "s1", "mode": mode});
+		let frame = serde_json::json!({"sf": "s1", "s": 1, "ops": [
+			["add", "main", "s1", null, {"id": "main", "k": "col", "c": [
+				{"id": "body", "k": "text", "p": {"text": "A plugin's view"}},
+			]}],
+		]});
+		feed(&mut app, pane, format!("\x1b_tsp;o;{open}\x1b\\\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		feed(&mut app, pane, &notice(2, "old", "An old notice"));
+		app.session.select_tab(1);
+		app.render();
+		let mut t = 8.33;
+		for frame in 0..10 {
+			t += 8.33;
+			frame_at(&mut app, t);
+			deliver(&mut app);
+			assert!(!notice_shows(&app, "An old notice"), "{width}, {mode}: frame {frame}");
+		}
+		let ui = &app.ui;
+		assert!(ui.text_content(ui.root()).contains("A plugin's view"), "{width}, {mode}: it shows");
+		feed(&mut app, pane, &notice(3, "new", "A new notice"));
+		app.render();
+		frame_at(&mut app, t + 8.33);
+		assert!(notice_shows(&app, "A new notice"), "{width}, {mode}: a later notice shows");
+	}
+}
+
+/// A notice that comes in one batch with a chat's earlier turns, to the pane
+/// on show, is news: it shows, while the turns show settled. So whether the
+/// program sent them (a chat resumed) or the screen the pane waited for held
+/// them.
+#[test]
+fn a_notice_that_comes_with_a_chats_history_in_sight_on_a_phone_shows() {
+	for (width, restored) in [(414.0, false), (414.0, true), (1024.0, false)] {
+		let mut app = touch_client(width);
+		let pane = app.session.focus_id().expect("the tab's pane");
+		if restored {
+			app.session.pane_mut(pane).expect("the pane").term = None;
+		}
+		app.render();
+		frame_at(&mut app, 8.33);
+		if restored {
+			let saved = chat_screen(2).save();
+			let screen = stencil_term::Screen::restore(&saved, surface_config()).expect("a snapshot");
+			app.session.pane_mut(pane).expect("the pane").term =
+				Some(stencil_term::Terminal::remote(screen, Played, &stencil_term::Inbox::new()));
+		} else {
+			feed(&mut app, pane, &chat_surface(2));
+		}
+		feed(&mut app, pane, &notice(2, "live", "3 servers connected"));
+		app.render();
+		frame_at(&mut app, 16.66);
+		let shown = messages_in_view(&app);
+		assert!(shown.iter().any(|(text, _)| text.contains("Question 1")), "{width}: {shown:?}");
+		assert!(shown.iter().all(|&(_, o)| o == 1.0), "{width}: messages arrive: {shown:?}");
+		assert!(notice_shows(&app, "3 servers connected"), "{width}, restored: {restored}");
+	}
+}
+
+/// A chat started elsewhere that comes with the screen the pane on show takes
+/// from its daemon (a phone back online) shows at once, also while it holds
+/// only its first prompt.
+#[test]
+fn a_chat_a_phone_catches_up_on_in_sight_shows_at_once() {
+	let mut app = touch_client(414.0);
+	let pane = app.session.focus_id().expect("the tab's pane");
+	app.render();
+	frame_at(&mut app, 8.33);
+	feed(&mut app, pane, &chat_start(12));
+	let term = &mut app.session.pane_mut(pane).expect("the pane").term;
+	let saved = term.as_ref().expect("a terminal").screen().save();
+	let screen = stencil_term::Screen::restore(&saved, surface_config()).expect("a snapshot");
+	*term = Some(stencil_term::Terminal::remote(screen, Played, &stencil_term::Inbox::new()));
+	app.render();
+	frame_at(&mut app, 16.66);
+	let shown = messages_in_view(&app);
+	assert!(shown.iter().any(|(text, _)| text.contains("step 0")), "{shown:?}");
+	assert!(shown.iter().all(|&(_, o)| o == 1.0), "messages arrive: {shown:?}");
+}
+
+/// More messages in view than a frame's mount budget show at once too: the
+/// first frame holds all of them, and only what is out of view fills in.
+#[test]
+fn a_phone_first_opens_a_dense_chat_with_every_message_in_view() {
+	let (app, pane, _) = first_open(414.0, &chat_surface(60));
+	let ui = &app.ui;
+	let root = app.stage.pane_root(pane).expect("its view");
+	assert!(!filling(ui, root), "the transcript waits unseen");
+	let main = ui.query_all(".sf-main:not(.sf-hidden)").unwrap()[0];
+	let (mounted, visible) = (ui.mounted_items(main), ui.visible_items(main));
+	assert!(visible.len() > 12, "over the budget: {visible:?}");
+	assert!(
+		mounted.start <= visible.start && visible.end <= mounted.end,
+		"{visible:?} of {mounted:?}"
+	);
+	assert!(mounted.len() < 240, "the rest fills in later: {mounted:?}");
+	assert_eq!(opacity(ui, main), 1.0);
+}
+
+/// Opening a chat of long replies builds the few in view, not the screenful
+/// of short ones their count would make before its own grid is measured.
+#[test]
+fn a_phone_first_opens_long_replies_building_only_those_in_view() {
+	let text = "A line of a long reply that wraps on a phone.\n\n".repeat(30);
+	let replies: Vec<_> = (0..40)
+		.map(|i| {
+			serde_json::json!({"id": format!("r{i}"), "k": "col", "p": {"role": "omp.assistant"}, "c": [
+				{"id": format!("r{i}/t"), "k": "md", "p": {"text": text}},
+			]})
+		})
+		.collect();
+	let open = serde_json::json!({"id": "s1", "mode": "inline", "role": "omp.session"});
+	let frame = serde_json::json!({"sf": "s1", "s": 1, "ops": [
+		["add", "main", "s1", null, {"id": "main", "k": "col", "c": replies}],
+	]});
+	let bytes = format!("\x1b_tsp;o;{open}\x1b\\\x1b_tsp;f;{frame}\x1b\\");
+	let (app, ..) = first_open(414.0, bytes.as_bytes());
+	let ui = &app.ui;
+	let main = ui.query_all(".sf-main:not(.sf-hidden)").unwrap()[0];
+	assert_eq!(ui.items_len(main), 40);
+	let built = (0..40)
+		.filter(|&i| ui.item_extent(main, i).epoch != 0)
+		.count();
+	assert!((1..=5).contains(&built), "built {built} for {:?} in view", ui.visible_items(main));
 }
 
 /// The daemon starts waking sleeping pane `id` of `app`.

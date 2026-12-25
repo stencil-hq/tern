@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- While idle on phones and tablets, Tern loaded pictures from chats you had not opened
+
 ## 1.0.4
 
 ### Added

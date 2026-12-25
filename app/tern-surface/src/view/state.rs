@@ -265,6 +265,12 @@ impl State {
 		!birth.newer_than(self.host.settled_through)
 	}
 
+	/// Whether a notice last changed at `epoch` came while the view was out
+	/// of sight, even if layout mounts it only now.
+	pub(crate) fn old_notice(&self, epoch: EpochId) -> bool {
+		!self.host.visible || !epoch.newer_than(self.host.notices_through)
+	}
+
 	/// Whether a node was added as the view watched, rather than coming
 	/// into reach from a document it already held.
 	pub(crate) fn arrived(&self, epoch: EpochId) -> bool {
