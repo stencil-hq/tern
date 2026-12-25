@@ -1727,7 +1727,9 @@ fn mount_pane(app: &mut Tern, id: u64) {
 /// mirror go ([`crate::session::Session::evict_hibernated_pane`]); its
 /// draft rides its wake ([`super::composer::keep_draft`]). An awake one
 /// keeps its terminal, its program's screen, from which its views mount
-/// again as it shows.
+/// again as it shows, unless this is a phone's memory warning: then its
+/// terminal goes too ([`crate::session::Session::evict_awake_pane`]) and
+/// its daemon syncs it again as it shows.
 fn drop_views(app: &mut Tern, panes: &[u64]) {
 	let mut asks = Vec::new();
 	for &me in panes {
@@ -1742,6 +1744,7 @@ fn drop_views(app: &mut Tern, panes: &[u64]) {
 			view.surfaces.take_parted(&mut asks);
 		}
 		app.session.evict_hibernated_pane(me);
+		app.session.evict_awake_pane(me);
 	}
 	if !asks.is_empty() {
 		super::surface::answer(app, asks);
@@ -1769,44 +1772,54 @@ fn let_go(app: &mut Tern) {
 #[derive(Clone, Copy, Debug)]
 struct Held {
 	/// The pane.
-	id:      u64,
+	id:       u64,
 	/// Laid out by the last sync: shown, or warming up out of sight.
-	placed:  bool,
+	placed:   bool,
 	/// It has surface views to let go of.
-	mounted: bool,
+	mounted:  bool,
+	/// It has an off-screen terminal a phone's warning can let go of (its
+	/// daemon syncs it again as it shows).
+	terminal: bool,
 	/// Asleep: its daemon keeps its program, and its draft rides its wake.
-	asleep:  bool,
+	asleep:   bool,
 	/// Its composer holds text, which an awake program may not have taken
 	/// yet (its host unreachable, its edits on their way).
-	draft:   bool,
+	draft:    bool,
 }
 
-/// The panes a memory warning lets go of their views: those with views
-/// that the last sync did not lay out, but an awake pane whose composer
-/// holds text, which keeps its views so no keystroke is lost.
+/// The panes a memory warning lets go of their views or terminal: those
+/// the last sync did not lay out, but an awake pane whose composer holds
+/// text, which keeps its views so no keystroke is lost.
 fn sheddable(panes: impl IntoIterator<Item = Held>) -> Vec<u64> {
 	panes
 		.into_iter()
-		.filter(|p| !p.placed && p.mounted && (p.asleep || !p.draft))
+		.filter(|p| !p.placed && (p.mounted || p.terminal) && (p.asleep || !p.draft))
 		.map(|p| p.id)
 		.collect()
 }
 
 /// The system is short of memory: every pane out of sight lets go of its
-/// views as a sleeping one does ([`drop_views`], [`sheddable`]), and those
-/// in sight of the pictures scrolled out of them; all come back as they
-/// show. The window then lets go of what it no longer draws.
+/// views as a sleeping one does ([`drop_views`], [`sheddable`]), a phone's
+/// awake panes out of sight of their terminals too, and those in sight of
+/// the pictures scrolled out of them; all come back as they show. The
+/// window then lets go of what it no longer draws.
 pub(super) fn shed(app: &mut Tern) {
+	let every = app.session.shows_every();
 	let held: Vec<Held> = app
 		.stage
 		.panes
 		.iter()
 		.map(|view| Held {
-			id:      view.id,
-			placed:  view.placed,
-			mounted: !view.surfaces.is_empty(),
-			asleep:  app.session.pane(view.id).is_some_and(|p| p.hibernated),
-			draft:   view.surfaces.has_draft(&app.ui),
+			id:       view.id,
+			placed:   view.placed,
+			mounted:  !view.surfaces.is_empty(),
+			terminal: every
+				&& app
+					.session
+					.pane(view.id)
+					.is_some_and(|p| p.term.is_some() && p.exited.is_none()),
+			asleep:   app.session.pane(view.id).is_some_and(|p| p.hibernated),
+			draft:    view.surfaces.has_draft(&app.ui),
 		})
 		.collect();
 	let dropped = sheddable(held);

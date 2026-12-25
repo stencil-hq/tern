@@ -2011,7 +2011,7 @@ impl Session {
 	}
 
 	/// Host `host`'s structure in its daemon's ids.
-	pub(super) fn structure(&self, host: HostId) -> Structure {
+	pub(crate) fn structure(&self, host: HostId) -> Structure {
 		let on = |id: u64| host_of(id) == host;
 		let mut recent: Vec<(u64, u64)> = self
 			.nav
@@ -2587,13 +2587,26 @@ impl Session {
 		changed | self.restore_history()
 	}
 
+	/// Whether any attached host serves this window as a phone's, showing
+	/// every window's sessions at once ([`Client::shows_every`]).
+	pub(crate) fn shows_every(&self) -> bool {
+		self
+			.hosts
+			.iter()
+			.any(|host| host.link.client().is_some_and(Client::shows_every))
+	}
+
 	/// The panes (tagged ids) in the order the window wants their screens,
 	/// and how many lead it on screen: the focused pane, the rest of its
 	/// tab's and the front summoned pane, the current space's parked panes
 	/// (their cards show them:
 	/// [`Park::newest`]), those of its other tabs (the nearest first), then
 	/// the other spaces' tabs' and parked panes. The stage warms the tabs'
-	/// panes up in this order too (`view::stage`).
+	/// panes up in this order too (`view::stage`). A phone showing every
+	/// window's sessions at once ([`Self::shows_every`]) lists only the
+	/// pane(s) its tab draws now, so the other sessions' screens stay on
+	/// their host until opened and the phone's memory does not grow with
+	/// every tab open there.
 	pub(crate) fn sync_order(&self) -> (Vec<u64>, usize) {
 		let (order, shown, _) = self.ranked_order();
 		(order, shown)
@@ -2615,31 +2628,44 @@ impl Session {
 		};
 		let tab_panes = |tab: &Tab| std::iter::once(tab.focus).chain(tab.visible());
 		let mut order: Vec<u64> = Vec::with_capacity(self.panes.len());
+		let every = self.shows_every();
 		if let Some(tab) = self.tab() {
-			order.extend(tab_panes(tab).filter(&mut unseen));
+			if every {
+				// A phone draws one pane at a time where it is solo (the
+				// phone shell): only what its tab draws now.
+				order.extend(
+					tab_panes(tab)
+						.filter(|&id| self.drawn(id))
+						.filter(&mut unseen),
+				);
+			} else {
+				order.extend(tab_panes(tab).filter(&mut unseen));
+			}
 		}
 		order.extend(self.summoned().first().copied().filter(&mut unseen));
 		let shown = order.len();
-		order.extend(self.park().newest().filter(&mut unseen));
-		let mut near = self.space_tabs(self.space);
-		near.sort_by_key(|&i| i.abs_diff(self.nav.active));
-		for i in near {
-			order.extend(tab_panes(&self.tabs[i]).filter(&mut unseen));
-		}
-		for space in self.spaces.iter().filter(|s| s.id != self.space) {
-			for tab in self.tabs.iter().filter(|t| t.space == space.id) {
-				order.extend(tab_panes(tab).filter(&mut unseen));
+		if !every {
+			order.extend(self.park().newest().filter(&mut unseen));
+			let mut near = self.space_tabs(self.space);
+			near.sort_by_key(|&i| i.abs_diff(self.nav.active));
+			for i in near {
+				order.extend(tab_panes(&self.tabs[i]).filter(&mut unseen));
 			}
-			order.extend(space.park.newest().filter(&mut unseen));
-		}
-		// Include covered and stashed panes and the tmux mirrors behind
-		// them. A daemon can also list programs outside this session.
-		for pane in &self.panes {
-			if unseen(&pane.id) {
-				order.push(pane.id);
+			for space in self.spaces.iter().filter(|s| s.id != self.space) {
+				for tab in self.tabs.iter().filter(|t| t.space == space.id) {
+					order.extend(tab_panes(tab).filter(&mut unseen));
+				}
+				order.extend(space.park.newest().filter(&mut unseen));
 			}
-			if let Some(tmux) = &pane.tmux {
-				order.extend(tmux.mirrors.iter().map(|m| m.id).filter(&mut unseen));
+			// Include covered and stashed panes and the tmux mirrors behind
+			// them. A daemon can also list programs outside this session.
+			for pane in &self.panes {
+				if unseen(&pane.id) {
+					order.push(pane.id);
+				}
+				if let Some(tmux) = &pane.tmux {
+					order.extend(tmux.mirrors.iter().map(|m| m.id).filter(&mut unseen));
+				}
 			}
 		}
 		(order, shown, ranks)
@@ -4252,6 +4278,43 @@ impl Session {
 		self.attached.histories.retain(|(pid, ..)| *pid != id);
 		client.unregister_cold_inbox(native(id));
 		client.drop_hibernated_mirror(native(id));
+	}
+
+	/// Lets awake pane `id`, out of sight on a phone under memory pressure,
+	/// go of its terminal: its program keeps running on its daemon, which
+	/// syncs its screen again when the pane shows
+	/// ([`Self::restore_screens`]). Nothing for an already sleeping pane,
+	/// an exited program's screen, a local terminal that would not come
+	/// back, a plugin block, or a pane whose composer holds text (the
+	/// caller keeps those).
+	pub fn evict_awake_pane(&mut self, id: u64) {
+		let Some(client) = self.client_of(id).cloned() else {
+			return;
+		};
+		if !client.shows_every() {
+			return;
+		}
+		let Some(pane) = self.pane_mut(id) else {
+			return;
+		};
+		if pane.hibernated
+			|| pane.waking
+			|| pane.restarting
+			|| pane.exited.is_some()
+			|| pane.plugin.is_some()
+			|| !pane.body.is_program()
+			|| !pane
+				.term
+				.as_ref()
+				.is_some_and(stencil_term::Terminal::is_remote)
+		{
+			return;
+		}
+		pane.term = None;
+		self.attached.histories.retain(|(pid, ..)| *pid != id);
+		self.attached.resyncs.remove(&id);
+		client.unregister_cold_inbox(native(id));
+		client.evict_pane(native(id));
 	}
 
 	/// Rebuilds sleeping pane `id`'s terminal, back in sight, from what its

@@ -59,6 +59,66 @@ fn restart_is_one_replacement_even_if_the_mirror_missed_the_wake() {
 	}
 }
 
+/// A phone showing every window's sessions at once restores only the pane
+/// it shows, then requests another as its tab is opened.
+#[cfg(desktop)]
+#[test]
+fn a_phone_restores_only_the_pane_on_screen_and_loads_another_when_shown() {
+	use crate::daemon::{
+		client,
+		identity::Identity,
+		wire::{Reply, Request, VERSION},
+	};
+
+	let mut session = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+	session.set_wake(stencil_thread::Wake::Noop);
+	session.new_tab();
+	let away = session.focus_id().expect("the second tab's pane");
+	session.select_tab(0);
+	let shown = session.focus_id().expect("the first tab's pane");
+	let layout = serde_json::to_string(&session.structure(LOCAL)).expect("structure serializes");
+	let (client, sent) = client::recording_every(VERSION, true, None);
+	session.attach(client.clone(), Welcome {
+		ids:      1,
+		layout:   Some(layout),
+		identity: Identity::local(),
+		conn:     1,
+		build:    None,
+		version:  VERSION,
+		plugins:  None,
+		window:   Some(String::new()),
+	});
+	client.replay(Reply::Panes { epoch: 7, panes: vec![native(shown), native(away)] });
+	sent.lock().clear();
+	session.publish();
+	let requests = std::mem::take(&mut *sent.lock());
+	let synced: Vec<u64> = requests
+		.iter()
+		.filter_map(|request| match request {
+			Request::Sync { pane, .. } => Some(*pane),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(synced, [native(shown)], "only the pane on screen syncs");
+	assert_eq!(
+		requests
+			.iter()
+			.find(|request| matches!(request, Request::Shown { .. })),
+		Some(&Request::Shown { panes: vec![native(shown)] }),
+	);
+
+	sent.lock().clear();
+	session.select_tab(1);
+	session.publish();
+	let requests = std::mem::take(&mut *sent.lock());
+	assert!(
+		requests
+			.iter()
+			.any(|request| matches!(request, Request::Sync { pane, .. } if *pane == native(away))),
+		"the opened tab's pane syncs"
+	);
+}
+
 #[cfg(desktop)]
 #[test]
 fn sleeping_paste_keeps_image_only_clipboard_data() {

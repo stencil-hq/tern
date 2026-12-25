@@ -407,22 +407,53 @@ pub(in crate::view) fn asleep() -> Asleep {
 	Asleep { app, pane, other, archive, client }
 }
 
-/// A memory warning drops the views of the panes the last sync did not lay
-/// out, but an awake one's whose composer holds text, which no keystroke
-/// may lose; a sleeping pane's draft rides its wake, so it goes all the
-/// same.
+/// A memory warning drops the views and, on a phone, terminals of the
+/// panes the last sync did not lay out, but an awake one's whose composer
+/// holds text, which no keystroke may lose; a sleeping pane's draft rides
+/// its wake, so it goes all the same.
 #[test]
 fn a_memory_warning_sheds_panes_out_of_sight_but_awake_drafts() {
-	let held = |id, placed, asleep, draft| Held { id, placed, mounted: true, asleep, draft };
+	let held = |id, placed, asleep, draft| Held {
+		id,
+		placed,
+		mounted: true,
+		terminal: false,
+		asleep,
+		draft,
+	};
 	let dropped = sheddable([
 		held(1, true, false, false),
 		held(2, false, false, false),
 		held(3, false, false, true),
 		held(4, false, true, true),
 		held(5, true, true, false),
-		Held { id: 6, placed: false, mounted: false, asleep: false, draft: false },
+		Held {
+			id:       6,
+			placed:   false,
+			mounted:  false,
+			terminal: false,
+			asleep:   false,
+			draft:    false,
+		},
+		// A phone pane never shown has no mounted views, only its terminal.
+		Held {
+			id:       7,
+			placed:   false,
+			mounted:  false,
+			terminal: true,
+			asleep:   false,
+			draft:    false,
+		},
+		Held {
+			id:       8,
+			placed:   false,
+			mounted:  false,
+			terminal: true,
+			asleep:   false,
+			draft:    true,
+		},
 	]);
-	assert_eq!(dropped, [2, 4], "out of sight with views, and no awake draft");
+	assert_eq!(dropped, [2, 4, 7], "out of sight with views or a terminal, and no awake draft");
 }
 
 /// After a memory warning a pane out of sight has let go of its views and
@@ -469,6 +500,90 @@ fn panes_shed_on_a_memory_warning_mount_again_as_they_show() {
 	frame_at(&mut app, 25.0);
 	deliver(&mut app);
 	assert!(mounted(&app, away), "shown again, its transcript mounts");
+}
+
+/// On a phone showing every window's sessions at once, a memory warning
+/// lets an awake pane out of sight go of its terminal as well as its
+/// views; showing it again syncs its program's screen.
+#[cfg(desktop)]
+#[test]
+fn a_phone_memory_warning_evicts_an_awake_pane_out_of_sight_and_it_loads_again() {
+	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	app.session.set_wake(stencil_thread::Wake::Noop);
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	app.session.new_tab();
+	let away = app.session.focus_id().expect("the second tab's pane");
+	app.session.select_tab(0);
+	let shown = app.session.focus_id().expect("the first tab's pane");
+	let inbox = stencil_term::Inbox::new();
+	for pane in [shown, away] {
+		app.session.pane_mut(pane).expect("the pane").term =
+			Some(stencil_term::Terminal::remote(chat_screen(3), Played, &inbox));
+	}
+	let layout = serde_json::to_string(&app.session.structure(crate::session::hosts::LOCAL))
+		.expect("structure");
+	let (client, sent) = crate::daemon::client::recording_every(wire::VERSION, true, None);
+	app.session.attach(client.clone(), Welcome {
+		ids:      1,
+		layout:   Some(layout),
+		identity: Identity::local(),
+		conn:     1,
+		build:    None,
+		version:  wire::VERSION,
+		plugins:  None,
+		window:   Some(String::new()),
+	});
+	client.replay(wire::Reply::Panes {
+		epoch: 7,
+		panes: vec![crate::session::hosts::native(shown), crate::session::hosts::native(away)],
+	});
+	app.render();
+	let mounted = |app: &Tern, pane| app.stage.surfaces(pane).is_some_and(|v| !v.is_empty());
+	assert!(app.session.pane(away).is_some_and(|p| p.term.is_some()));
+	assert!(!mounted(&app, away), "the pane never shown mounts no views");
+	sent.lock().clear();
+
+	app.system_event(&SystemEvent::Power(PowerEvent::LowMemory));
+	assert!(
+		app.session.pane(shown).is_some_and(|p| p.term.is_some()),
+		"the pane in sight keeps its terminal"
+	);
+	assert!(
+		app.session.pane(away).is_some_and(|p| p.term.is_none()),
+		"the awake pane out of sight lets its terminal go"
+	);
+
+	app.session.select_tab(1);
+	app.render();
+	let requests = std::mem::take(&mut *sent.lock());
+	assert!(
+		requests
+			.iter()
+			.any(|request| matches!(request, wire::Request::Sync { pane, .. }
+				if *pane == crate::session::hosts::native(away))),
+		"opening it asks its daemon for its screen again"
+	);
+	let live = chat_screen(4);
+	client.replay(wire::Reply::Snapshot {
+		pane:       crate::session::hosts::native(away),
+		cols:       80,
+		rows:       24,
+		exited:     None,
+		keep_open:  false,
+		screen:     live.save().into(),
+		instance:   1,
+		restart_id: 0,
+	});
+	app.session.poll();
+	app.render();
+	frame_at(&mut app, 25.0);
+	deliver(&mut app);
+	assert!(
+		app.session.pane(away).is_some_and(|p| p.term.is_some()),
+		"shown again, its screen comes back"
+	);
+	assert!(mounted(&app, away), "and its views mount");
 }
 
 /// The daemon starts waking sleeping pane `id` of `app`.

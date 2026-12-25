@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Keeping many tabs open on your computer no longer makes the phone run out of memory and close Tern
+
 ## 1.0.4
 
 ### Added

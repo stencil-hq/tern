@@ -291,6 +291,18 @@ impl Pull {
 		}
 	}
 
+	/// The window lets awake pane `pane`'s mirror go (a phone out of sight
+	/// under memory pressure): it starts afresh and only syncs once the
+	/// window shows it again.
+	pub(super) fn evict(&mut self, pane: u64) {
+		self.drop_page(pane);
+		if let Some(mirror) = self.mirrors.get_mut(&pane) {
+			*mirror = Mirror::due();
+		} else if self.panes.contains(&pane) {
+			self.mirrors.insert(pane, Mirror::due());
+		}
+	}
+
 	/// Pane `pane` is in sync at output `seq` (`lines`: where its first
 	/// scrollback page ends, in the daemon's scrollback numbering
 	/// `numbering`; `replayed`: its mirror kept its screen, and its paging

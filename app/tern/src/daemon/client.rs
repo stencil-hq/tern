@@ -2068,6 +2068,24 @@ impl Client {
 		self.shared.panes.lock().pull.evict_hibernated(pane);
 	}
 
+	/// Lets awake pane `pane`'s mirror go: the daemon keeps running the
+	/// program, its queued output and waiting screen are dropped (their
+	/// credit returned) and the next sync starts afresh when the window
+	/// shows it again ([`Client::prioritize`]). Until then output the
+	/// daemon still sends for this pane is dropped.
+	pub(crate) fn evict_pane(&self, pane: u64) {
+		self.shared.schedule(|panes, out| {
+			self.shared.discard_inbox(panes, pane);
+			if let Some(state) = panes.map.get_mut(&pane) {
+				state.cold_inbox = None;
+			}
+			panes.pull.evict(pane);
+			// An evicted pane still listed as shown syncs at once, so it
+			// cannot stay blank if its tab is already the one drawn.
+			panes.pull.pump(out);
+		});
+	}
+
 	/// Shows window `@window` of the tmux session the tmux client in pane
 	/// `pane` shows (a click on its native status line); a daemon before
 	/// [`wire::TMUX_LEVEL`] never told the window about it.
@@ -3474,6 +3492,22 @@ impl Transport for Recorder {
 pub(crate) fn recording(level: u32, room: Option<Room>) -> (Client, Arc<Mutex<Vec<Request>>>) {
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
+	shared.welcomed(0, level, room);
+	(Client::from_shared(shared), sent)
+}
+
+/// [`recording`] for a phone's window showing every window's sessions at
+/// once ([`Client::shows_every`]).
+#[cfg(all(test, desktop))]
+pub(crate) fn recording_every(
+	level: u32,
+	every: bool,
+	room: Option<Room>,
+) -> (Client, Arc<Mutex<Vec<Request>>>) {
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let mut shared = Shared::new(Recorder(Arc::clone(&sent)));
+	shared.every = every;
+	let shared = Arc::new(shared);
 	shared.welcomed(0, level, room);
 	(Client::from_shared(shared), sent)
 }
