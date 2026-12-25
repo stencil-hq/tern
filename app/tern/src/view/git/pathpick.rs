@@ -64,6 +64,8 @@ pub struct Entry {
 	pub dir:  bool,
 	/// A directory holding a git repository (`.git` inside).
 	pub repo: bool,
+	/// Local file version for reusing thumbnails as rows scroll back into view.
+	pub meta: Option<(i64, u64)>,
 }
 
 /// The path `text` names: `~` and `~/…` expand to `home`, relative paths
@@ -138,11 +140,16 @@ pub fn list(dir: &Path, prefix: &str, kind: Kind) -> Vec<Entry> {
 			}
 			let path = item.path();
 			// `metadata` follows symlinks, so a linked directory lists as one.
-			let dir = std::fs::metadata(&path).is_ok_and(|m| m.is_dir());
+			let metadata = std::fs::metadata(&path).ok();
+			let dir = metadata.as_ref().is_some_and(|m| m.is_dir());
 			if !dir && kind == Kind::Dir {
 				return None;
 			}
-			Some(Entry { repo: dir && is_repo(&path), name, dir })
+			let meta = metadata.filter(|m| m.is_file()).and_then(|m| {
+				let time = jiff::Timestamp::try_from(m.modified().ok()?).ok()?;
+				Some((time.as_second(), m.len()))
+			});
+			Some(Entry { repo: dir && is_repo(&path), name, dir, meta })
 		})
 		.collect();
 	entries.sort_by(|a, b| {
@@ -467,7 +474,7 @@ fn arrive(
 	let (kind, prefix) = (picker.kind, picker.asked.1.clone());
 	render(doc, input, picker, here, repo, &prefix, || empty_note(kind, &prefix, missing));
 	let row = moved.and_then(|name| picker.entries.iter().position(|e| e.name == name));
-	picker.navigated = row.is_some();
+	picker.navigated = row.is_some() && picker.completion.is_some();
 	if let (Some(row), Some(completion)) = (row, picker.completion) {
 		completion.select(doc, row, ListboxReveal::Nearest);
 	}
@@ -512,7 +519,7 @@ pub fn poll(app: &mut Tern) {
 			.into_iter()
 			.filter(|e| e.name().to_lowercase().starts_with(&want))
 			.filter(|e| e.dir || kind == Kind::File)
-			.map(|e| Entry { name: e.name().to_owned(), dir: e.dir, repo: false })
+			.map(|e| Entry { name: e.name().to_owned(), dir: e.dir, repo: false, meta: None })
 			.collect();
 		entries.sort_by(|a, b| {
 			b.dir
@@ -540,9 +547,27 @@ fn render(
 	prefix: &str,
 	note: impl FnOnce() -> String,
 ) {
+	// An exact file gets the preview space even when other names share
+	// its prefix. Keep the directory listing for subsequent edits, but
+	// detach the popup and its accessibility anchor like any empty list.
+	let entries = picker.entries.as_slice();
+	#[cfg(desktop)]
+	let entries = if let Some(slots) = doc.state_mut::<Thumbnails>(input) {
+		slots.0.clear();
+		if entries
+			.iter()
+			.any(|entry| !entry.dir && entry.name == prefix)
+		{
+			picker.navigated = false;
+			&[][..]
+		} else {
+			entries
+		}
+	} else {
+		entries
+	};
 	let cut = prefix.chars().count();
-	let rows: Vec<_> = picker
-		.entries
+	let rows: Vec<_> = entries
 		.iter()
 		.map(|entry| {
 			let icon = if entry.repo {
@@ -613,6 +638,71 @@ fn render(
 		}
 	}
 	picker.completion = Some(completion);
+	#[cfg(desktop)]
+	if doc.state::<Thumbnails>(input).is_some() {
+		let dir = expand(&picker.asked.0, Some(&crate::session::home_dir()));
+		let mut slots = Vec::new();
+		for (i, row) in completion.list().shown_nodes(doc) {
+			let entry = &picker.entries[i];
+			let path = dir.join(&entry.name);
+			let media = !entry.dir
+				&& stencil_filetype::FileType::from_path(&path)
+					.is_some_and(stencil_av::thumbnail::supports);
+			doc.toggle_class(row, "pp-media", media);
+			if media && let Some(lead) = completion.lead_slot(doc, i) {
+				slots.push(ThumbnailRow { lead, path, meta: entry.meta });
+			}
+		}
+		doc.set_state(input, Thumbnails(slots));
+		refresh_thumbnails(doc, input);
+	}
+}
+
+#[cfg(desktop)]
+struct ThumbnailRow {
+	lead: NodeId,
+	path: PathBuf,
+	meta: Option<(i64, u64)>,
+}
+
+#[cfg(desktop)]
+struct Thumbnails(Vec<ThumbnailRow>);
+
+/// Opt a local file picker into image thumbnails. Only decode rows in view.
+#[cfg(desktop)]
+pub(in crate::view) fn thumbnails(doc: &mut Document, input: NodeId) {
+	const SHEET: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/path-thumbnails.css");
+	let _ = doc.add_component_sheet("listbox", &SHEET);
+
+	doc.set_state(input, Thumbnails(Vec::new()));
+	doc.on(input, EventKind::Focus, move |doc, _| refresh_thumbnails(doc, input));
+	doc.on(input, EventKind::Blur, move |doc, _| refresh_thumbnails(doc, input));
+}
+
+#[cfg(desktop)]
+pub(in crate::view) fn refresh_thumbnails(doc: &mut Document, input: NodeId) {
+	if doc.state::<Thumbnails>(input).is_none() {
+		return;
+	}
+	doc.after_layout(input, move |doc| {
+		doc.with_node_state(input, |doc, slots: &mut Thumbnails| {
+			for ThumbnailRow { lead, path, meta } in &slots.0 {
+				if !doc.contains(*lead) {
+					continue;
+				}
+				let visible = doc.focused() == Some(input)
+					&& doc
+						.visible_part(*lead)
+						.is_some_and(|[top, bottom]| bottom > top);
+				crate::view::explorer::local_thumbnail(
+					doc,
+					*lead,
+					visible.then_some(path.as_path()),
+					*meta,
+				);
+			}
+		});
+	});
 }
 
 /// Re-lists the completions of the picker at `input` (after the host set
@@ -666,6 +756,12 @@ fn keydown(doc: &mut Document, ev: &mut Event) {
 	let m = ev.mods;
 	let plain = !m.primary && !m.secondary && !m.alt;
 	let Some(completion) = picker.completion.filter(|_| !picker.entries.is_empty()) else {
+		// An exact file has matches but no popup. Keep the page's arrow
+		// navigation from moving focus away before Enter applies the path.
+		if !picker.entries.is_empty() && matches!(ev.key, Some(Key::Up | Key::Down)) && plain {
+			ev.stop();
+			return;
+		}
 		// The rows are on their way. Tab waits for them and Enter for Tab; a
 		// second Tab leaves a folder that does not answer.
 		let hold = plain
@@ -893,6 +989,142 @@ mod tests {
 		}
 	}
 
+	#[cfg(desktop)]
+	impl Mounted {
+		fn background(dir: &Path) -> Self {
+			use crate::view::prefs;
+
+			let mut app = Tern::new(Session::new(Settings::default(), dir.to_owned(), true));
+			let (tx, wakes) = flume::bounded(1);
+			app.wakes
+				.bus
+				.set_wake(stencil_thread::Wake::Channel(tx.clone()));
+			app.ui.set_work_wake(stencil_thread::Wake::Channel(tx));
+			app.ui.set_viewport(1280.0, 800.0, 1.0);
+			prefs::open(&mut app, Some(prefs::Page::Appearance));
+			app.render();
+			app.drain_deferred();
+			let field = app.prefs.git.pickers.last().unwrap().input;
+			app.ui.update(1000.0);
+			app.ui.focus(field);
+			app.ui
+				.scroll_into_view(field, stencil_ui::ScrollBlock::Center);
+			Self { app, wakes, field, changed: Rc::default() }
+		}
+
+		fn wait_until(&mut self, ready: impl Fn(&Tern) -> bool) {
+			let deadline = std::time::Instant::now() + Duration::from_secs(5);
+			loop {
+				self.app.poll();
+				self.app.ui.dispatch_pending();
+				self.app.ui.begin_layout_batch();
+				self.app.ui.update(2000.0);
+				self.app.ui.finish_layout(|_| {});
+				self.app.drain_deferred();
+				if ready(&self.app) {
+					return;
+				}
+				self
+					.wakes
+					.recv_deadline(deadline)
+					.expect("background picker ready");
+			}
+		}
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn an_exact_picture_closes_completions_and_enter_applies_the_draft() {
+		use crate::settings::BackgroundSource;
+
+		let dir = tempfile::tempdir().unwrap();
+		let file = dir.path().join("wallpaper");
+		let other = dir.path().join("wallpaper-copy.png");
+		let pixels = [stencil_color::Rgba8::new(9, 8, 7, 255)];
+		stencil_image::encode_png(1, 1, &pixels, std::fs::File::create(&file).unwrap()).unwrap();
+		std::fs::copy(&file, &other).unwrap();
+		let mut m = Mounted::background(dir.path());
+		m.type_text(&format!("{}/wall", dir.path().display()));
+		m.settle();
+		assert!(m.app.ui.attr(m.field, "aria-activedescendant").is_some());
+		m.type_text(other.to_str().unwrap());
+		assert!(m.app.ui.attr(m.field, "aria-controls").is_none());
+		m.app.drain_deferred();
+		// Change the path before the queued result can be delivered. The
+		// old image may paint in the list, never as the current draft.
+		m.type_text(&format!("{}/wall", dir.path().display()));
+		m.settle();
+		m.wait_until(|app| !app.ui.query_all(".pp-media .has-thumb").unwrap().is_empty());
+		assert!(
+			m.app
+				.ui
+				.query_all(".tn-bg-preview.has-thumb")
+				.unwrap()
+				.is_empty()
+		);
+		m.type_text(file.to_str().unwrap());
+		m.settle();
+		m.wait_until(|app| {
+			!app
+				.ui
+				.query_all(".tn-bg-preview.has-thumb")
+				.unwrap()
+				.is_empty()
+		});
+		assert!(m.app.session.settings.background.source.is_none());
+		assert!(m.app.ui.attr(m.field, "aria-controls").is_none());
+		assert!(m.app.ui.attr(m.field, "aria-activedescendant").is_none());
+		assert!(
+			m.app
+				.ui
+				.query_all(".tn-bg-picker .pp.has")
+				.unwrap()
+				.is_empty()
+		);
+		m.press(Key::Down);
+		assert_eq!(m.app.ui.focused(), Some(m.field));
+		m.press(Key::Enter);
+		m.wait_until(|app| app.session.settings.background.source.is_some());
+		assert_eq!(
+			m.app.session.settings.background.source,
+			Some(BackgroundSource::File(file.to_str().unwrap().to_owned()))
+		);
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn scrolling_settings_reveals_thumbnails_and_blurring_releases_them() {
+		let dir = tempfile::tempdir().unwrap();
+		for i in 0..4 {
+			std::fs::copy("goldens/fixtures/files/photo.jpg", dir.path().join(format!("{i}.jpg")))
+				.unwrap();
+		}
+		let mut m = Mounted::background(dir.path());
+		m.app
+			.ui
+			.scroll_into_view(m.field, stencil_ui::ScrollBlock::End);
+		m.type_text(&format!("{}/", dir.path().display()));
+		m.settle();
+		m.app.ui.update(2000.0);
+		let lead = m
+			.app
+			.ui
+			.state::<Listing>(m.field)
+			.unwrap()
+			.completion
+			.unwrap()
+			.row(&m.app.ui, 3)
+			.unwrap()
+			.lead;
+		assert!(!m.app.ui.has_class(lead, "has-thumb"));
+		m.app
+			.ui
+			.scroll_into_view(m.field, stencil_ui::ScrollBlock::Start);
+		m.wait_until(|app| app.ui.has_class(lead, "has-thumb"));
+		m.app.ui.blur();
+		m.wait_until(|app| !app.ui.has_class(lead, "has-thumb"));
+	}
+
 	#[cfg(native)]
 	#[test]
 	fn a_local_picker_completes_only_the_latest_directory() {
@@ -967,7 +1199,7 @@ mod tests {
 		let home = tree.0.clone();
 		let found = completions("~/mu", Kind::Dir, Some(&home));
 		assert_eq!(complete("~/mu", &found[0]), "~/music/", "keeps the tilde form");
-		let file = Entry { name: String::from("a.patch"), dir: false, repo: false };
+		let file = Entry { name: String::from("a.patch"), dir: false, repo: false, meta: None };
 		assert_eq!(complete("~/x/a.p", &file), "~/x/a.patch", "files get no slash");
 	}
 }

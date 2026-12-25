@@ -1694,6 +1694,13 @@ fn dim(doc: &mut Document, stage: NodeId, on: bool) -> NodeId {
 pub(in crate::view) fn install(app: &mut Tern) {
 	let owner = app.prefs.kit.root();
 	reactive::install::<Prefs>(&mut app.ui, owner, ());
+	// Both the page and the popup can clip the focused path picker's rows.
+	#[cfg(desktop)]
+	app.ui.on_capture(owner, EventKind::Scroll, |doc, _| {
+		if let Some(input) = doc.focused() {
+			super::git::pathpick::refresh_thumbnails(doc, input);
+		}
+	});
 	// The long-press theme preview opens a kit menu outside the sheet.
 	let _ = app
 		.ui

@@ -1118,6 +1118,18 @@
 		}
 	}
 
+	.tn-bg-picker {
+		flex-wrap: wrap;
+	}
+	.tn-bg-preview:not(.has-thumb) {
+		display: none;
+	}
+	.tn-bg-preview {
+		flex: 0 0 100%;
+		height: 144px;
+		object-fit: contain;
+	}
+
 	/* ---------- two steppers in one row (Appearance › Padding: across, down), each just its number */
 	.pf-ctl.pair .pf-step .v {
 		min-width: 44px;

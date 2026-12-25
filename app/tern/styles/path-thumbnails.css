@@ -1,0 +1,12 @@
+/* Background image candidates in the path picker's nested listbox. */
+.pp-item.pp-media {
+	height: 48px;
+	.ck-ic {
+		width: 56px;
+		height: 40px;
+		object-fit: contain;
+		&.has-thumb .ico {
+			display: none;
+		}
+	}
+}

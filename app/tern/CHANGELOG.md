@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Settings › Appearance › Background shows thumbnails beside filenames and a larger preview before you apply an image.
+
 ## 1.0.4
 
 ### Added
