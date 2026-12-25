@@ -13,6 +13,14 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Closing something unsaved again while Tern asked about it, or quitting again, opened another question each time
+
+#### Linux
+
+- Questions such as "Save changes?" could open behind the window, out of sight; Tern now asks them inside it
+
 ## 1.0.4
 
 ### Added

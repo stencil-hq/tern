@@ -682,6 +682,12 @@ impl System {
 		self.take_then(id)
 	}
 
+	/// Whether a window shows this document, so its dialogs are the host's
+	/// (false headless, where the `dialog` command answers them).
+	pub const fn attached(&self) -> bool {
+		self.live_allowed.is_some()
+	}
+
 	/// The dialogs opened and not answered yet, oldest first.
 	pub fn dialogs(&self) -> impl Iterator<Item = DialogId> + '_ {
 		self.pending.iter().map(|(id, _)| *id)

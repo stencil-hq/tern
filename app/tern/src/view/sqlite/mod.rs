@@ -99,7 +99,9 @@ use stencil_window::system::{
 use tern_icons::Icon;
 
 use super::{
-	Tern, guard,
+	Tern,
+	ask::Question,
+	guard,
 	keymap::{self, SqliteChord, sqlite::tools::Key as ToolsKey},
 	menus,
 	pathask::{self, PathAsk, PathKind},
@@ -3172,9 +3174,15 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 		cancel: Some(cancel),
 		checkbox: None,
 	};
-	message_box_then(app, message, move |app, result| {
+	let question = if writes {
+		Question::safe(message)
+	} else {
+		message.into()
+	};
+	let blocks = ids.clone();
+	message_box_once(app, &ids, question, move |app, result| {
 		if let DialogResult::Message { button, .. } = result {
-			answer_close(app, &ids, writes, then, button);
+			answer_close(app, &blocks, writes, then, button);
 		}
 	});
 	true
@@ -3247,17 +3255,34 @@ fn continue_close(app: &mut Tern, then: Then) {
 	app.render();
 }
 
-/// Opens native message box `message`; its answer runs `then`, after
-/// which the window renders.
+/// Asks `question` ([`crate::view::ask::message_box_then`]); its answer runs
+/// `then`, after which the window renders.
 pub fn message_box_then(
 	app: &mut Tern,
-	message: MessageBox,
+	question: impl Into<Question>,
 	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
 ) {
 	app.sqlite.asking += 1;
-	crate::view::ask::message_box_then(app, message, move |app: &mut Tern, result| {
+	crate::view::ask::message_box_then(app, question, move |app: &mut Tern, result| {
 		answered(app, result, then);
 	});
+}
+
+/// [`message_box_then`] for a question about `blocks` a close asks, once
+/// while it is open ([`crate::view::ask::message_box_once`]).
+pub fn message_box_once(
+	app: &mut Tern,
+	blocks: &[u64],
+	question: impl Into<Question>,
+	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
+) {
+	let opened =
+		crate::view::ask::message_box_once(app, blocks, question, move |app: &mut Tern, result| {
+			answered(app, result, then);
+		});
+	if opened {
+		app.sqlite.asking += 1;
+	}
 }
 
 /// Opens native open dialog `dialog`; its answer runs `then`, after which
@@ -4444,7 +4469,7 @@ pub fn memory_db(sql: &str) -> Db {
 
 #[cfg(test)]
 mod access_tests {
-	use super::{Phase, SqliteView, Status};
+	use super::{DialogResult, Phase, SqliteView, Status};
 	use crate::{
 		session::{
 			Session,
@@ -4452,7 +4477,7 @@ mod access_tests {
 			sqlite::{Start, Target},
 		},
 		settings::Settings,
-		view::Tern,
+		view::{Tern, guard},
 	};
 
 	/// The grids' sources decide an edit or a drop with the access the
@@ -4475,6 +4500,54 @@ mod access_tests {
 		view.set_status(Status::default());
 		view.set_phase(Phase::Failed(String::from("gone")));
 		assert!(!view.browse.look.borrow().writable, "nothing to write once it failed");
+	}
+
+	/// Closing an in-memory database again while it asks opens no second
+	/// question, and nothing counts as asked once it is answered.
+	#[test]
+	fn closing_a_database_again_keeps_its_one_question() {
+		let dir = tempfile::tempdir().unwrap();
+		let settings =
+			Settings { confirm_close: crate::settings::ConfirmClose::Never, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		let id = app
+			.session
+			.new_sqlite(Target::Memory, Start::Open, Where::Beside);
+		let until = |app: &mut Tern, what: &str, done: &dyn Fn(&SqliteView) -> bool| {
+			let deadline = web_time::Instant::now() + std::time::Duration::from_secs(10);
+			while !app.stage.registered::<SqliteView>(id).is_some_and(done) {
+				assert!(web_time::Instant::now() < deadline, "gave up waiting for {what}");
+				app.poll();
+				app.render();
+				std::thread::sleep(std::time::Duration::from_millis(5));
+			}
+		};
+		until(&mut app, "the database", &SqliteView::is_open);
+		let batch = super::Op::Batch {
+			sql:        String::from("CREATE TABLE t (a)"),
+			mode:       stencil_db::sqlite::run::Batch::Revertible,
+			undo_point: true,
+		};
+		let view = app.stage.registered_mut::<SqliteView>(id).unwrap();
+		view.submit("a table", true, batch);
+		until(&mut app, "its table", &|view| !view.schema.is_empty());
+
+		for (button, closes) in [(1, false), (0, true)] {
+			for _ in 0..3 {
+				let asked = guard::close(&mut app, guard::Target::Pane(id));
+				assert_eq!(asked, guard::Closing::Asking);
+			}
+			let [question] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+				panic!("one question for three requests");
+			};
+			assert_eq!(app.sqlite.asking, 1);
+			let result = DialogResult::Message { button, checked: false };
+			stencil_window::system::answer_dialog(&mut app, question, result);
+			assert_eq!(app.sqlite.asking, 0, "button {button}");
+			assert_eq!(app.system.dialogs().count(), 0, "button {button}");
+			assert_eq!(app.session.pane(id).is_none(), closes, "button {button}");
+		}
 	}
 }
 

@@ -2554,6 +2554,61 @@ mod tests {
 		}
 	}
 
+	/// Closing an unsaved notebook again while it asks opens no second
+	/// question; once cancelled, closing asks again.
+	#[cfg(desktop)]
+	#[test]
+	fn closing_an_unsaved_notebook_again_keeps_its_one_question() {
+		use std::time::Duration;
+
+		use super::{NotebookView, ops};
+		use crate::{
+			session::Session,
+			settings::{ConfirmClose, Settings},
+			view::{Tern, guard},
+		};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let settings = Settings {
+			shell: String::from("/bin/sh"),
+			confirm_close: ConfirmClose::Never,
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		super::new_notebook(&mut app);
+		app.render();
+		let id = app.session.focus_id().expect("the notebook");
+		assert!(app.session.pane(id).is_some_and(|p| p.notebook().is_some()));
+		let deadline = web_time::Instant::now() + Duration::from_secs(10);
+		while app
+			.stage
+			.registered::<NotebookView>(id)
+			.is_none_or(|view| view.model.is_none())
+		{
+			assert!(web_time::Instant::now() < deadline, "the notebook never opened");
+			app.poll();
+			app.render();
+			std::thread::sleep(Duration::from_millis(5));
+		}
+		ops::insert(&mut app, id, ops::Place::Below, stencil_notebook::CellKind::Code, false);
+
+		for (button, closes) in [(2, false), (1, true)] {
+			for _ in 0..3 {
+				let asked = guard::close(&mut app, guard::Target::Pane(id));
+				assert_eq!(asked, guard::Closing::Asking);
+			}
+			let [question] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+				panic!("one question for three requests");
+			};
+			let result = stencil_window::system::DialogResult::Message { button, checked: false };
+			stencil_window::system::answer_dialog(&mut app, question, result);
+			assert_eq!(app.system.dialogs().count(), 0, "button {button}");
+			assert_eq!(app.session.pane(id).is_none(), closes, "button {button}");
+		}
+	}
+
 	/// A notebook on a host whose daemon predates notebook sessions loads
 	/// through its hub but shows the too-old bar, and runs nothing there.
 	#[cfg(desktop)]

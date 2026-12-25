@@ -55,6 +55,7 @@ use crate::{
 	settings::sqlite::SqliteSettings,
 	view::{
 		Tern,
+		ask::Question,
 		keymap::{self, SqliteChord, sqlite::execute::Key as Chord},
 		menus,
 	},
@@ -1161,6 +1162,6 @@ fn answer(app: &mut Tern, id: u64, asked: Asked, result: DialogResult) {
 
 /// Asks the native `message` for block `id`'s area; its answer comes back
 /// through [`answer`] as `asked`.
-fn ask(app: &mut Tern, id: u64, message: stencil_window::system::MessageBox, asked: Asked) {
-	super::message_box_then(app, message, move |app, result| answer(app, id, asked, result));
+fn ask(app: &mut Tern, id: u64, question: impl Into<Question>, asked: Asked) {
+	super::message_box_then(app, question, move |app, result| answer(app, id, asked, result));
 }

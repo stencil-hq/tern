@@ -16,7 +16,7 @@ use stencil_window::system::{MessageBox, MessageKind};
 use super::{Asked, run, tabs};
 use crate::{
 	session::{Pane, sqlite::Target},
-	view::{Tern, sqlite::project},
+	view::{Tern, ask::Question, sqlite::project},
 };
 
 /// One question before the close.
@@ -160,7 +160,7 @@ fn next(app: &mut Tern, id: u64) {
 			super::ask(
 				app,
 				id,
-				MessageBox {
+				Question::safe(MessageBox {
 					kind:     MessageKind::Warning,
 					title:    Some(tr!("sqlite.execute_close.unsaved_sql_file").into_owned()),
 					message:  tr!(
@@ -174,7 +174,7 @@ fn next(app: &mut Tern, id: u64) {
 					default:  0,
 					cancel:   Some(2),
 					checkbox: None,
-				},
+				}),
 				Asked::GuardFile(key),
 			);
 		},
@@ -194,7 +194,7 @@ fn next(app: &mut Tern, id: u64) {
 			super::ask(
 				app,
 				id,
-				MessageBox {
+				Question::safe(MessageBox {
 					kind: MessageKind::Warning,
 					title: Some(tr!("sqlite.execute_close.unsaved_sql_tabs").into_owned()),
 					message,
@@ -205,7 +205,7 @@ fn next(app: &mut Tern, id: u64) {
 					default: 0,
 					cancel: Some(2),
 					checkbox: None,
-				},
+				}),
 				Asked::GuardBuffers,
 			);
 		},

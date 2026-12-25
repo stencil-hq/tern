@@ -42,6 +42,7 @@ use crate::{
 	settings::sqlite::SqliteSettings,
 	view::{
 		Tern,
+		ask::Question,
 		file::{self, DocHandle, SaveState},
 		keymap,
 		pathask::{self, PathAsk, PathKind},
@@ -729,7 +730,7 @@ pub fn ask_close(app: &mut Tern, id: u64, key: Option<u32>) {
 		super::ask(
 			app,
 			id,
-			MessageBox {
+			Question::safe(MessageBox {
 				kind: MessageKind::Warning,
 				title: Some(tr!("sqlite.execute_tabs.unsaved_sql").into_owned()),
 				message,
@@ -749,7 +750,7 @@ pub fn ask_close(app: &mut Tern, id: u64, key: Option<u32>) {
 				default: 0,
 				cancel: Some(2),
 				checkbox: None,
-			},
+			}),
 			Asked::CloseUnsaved(key),
 		);
 		return;

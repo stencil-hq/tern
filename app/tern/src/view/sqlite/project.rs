@@ -38,6 +38,7 @@ use crate::{
 	settings::sqlite::PROJECT_EXTENSION,
 	view::{
 		Tern,
+		ask::Question,
 		file::{self, DocHandle, SaveState},
 		guard,
 		keymap::{self, SqliteChord, sqlite::tools::Key as Chord},
@@ -484,7 +485,7 @@ pub fn ask_close(
 		cancel:   Some(2),
 		checkbox: None,
 	};
-	super::message_box_then(app, message, then);
+	super::message_box_once(app, &[id], Question::safe(message), then);
 	true
 }
 
