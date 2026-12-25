@@ -647,7 +647,12 @@ fn visual_line(doc: &Document, node: NodeId, at: usize) -> (usize, usize) {
 	let Some(para) = value_paragraph(doc, node) else {
 		return (0, value.len());
 	};
-	let line = line_at(para, para.caret(0, at).1);
+	let (_, y, height) = para.caret(0, at);
+	// Zero-height lines share a y coordinate, so use explicit line breaks.
+	if height <= 0.0 {
+		return segment::line_at(value, at);
+	}
+	let line = line_at(para, y);
 	(line_start(para, value, line), line_end(para, value, line))
 }
 

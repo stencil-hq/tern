@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Deleting to the start of a line could crash Tern in a multiline field with zero line height
+
 ## 1.0.4
 
 ### Added

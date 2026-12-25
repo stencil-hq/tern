@@ -2304,6 +2304,18 @@ fn textarea_set_value_normalizes_and_fires_nothing() {
 }
 
 #[test]
+fn textarea_deletes_within_the_current_line_at_zero_line_height() {
+	let (mut app, area) = textarea_app("width:300px;height:100px;line-height:0");
+	app.ui.set_input_value(area, "abc\ndef");
+	app.ui.update(16.0);
+	command(&mut app, EditCommand::MoveDocStart { extend: false });
+	command(&mut app, EditCommand::DeleteToLineStart);
+	assert_eq!(app.ui.input_value(area), "abc\ndef");
+	command(&mut app, EditCommand::DeleteToLineEnd);
+	assert_eq!(app.ui.input_value(area), "\ndef");
+}
+
+#[test]
 fn textarea_up_down_follow_explicit_lines_and_keep_the_goal_x() {
 	let (mut app, area) = textarea_app("width:300px");
 	app.ui.set_input_value(area, "abc\na\nabd");
