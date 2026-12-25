@@ -1222,10 +1222,6 @@ impl Inner {
 		self.drive.driven.set(true);
 		let mut typing = false;
 		match &op {
-			#[cfg(target_os = "macos")]
-			WebCall::Background(_) if !self.host.background.get() => {
-				return Some(Err(stencil_i18n::tr!("web_error.drive_unsupported").into_owned()));
-			},
 			WebCall::Edit(edit) => {
 				let then = self.answering(call, Answers::Done, |_| {});
 				self.edit(Edit::from(*edit), clipboard, then);

@@ -92,8 +92,6 @@ pub fn op(call: WebCall) -> Result<Op, String> {
 			done("appearance", json!({ "value": value }))
 		},
 		WebCall::Media(media) => done("media", json!({ "value": media })),
-		#[cfg(target_os = "macos")]
-		WebCall::Background(value) => done("background", json!({ "value": value })),
 		// An app's page answers dialogs as the engine would unless the app
 		// asked to hear of them: the host's `default` holds the ones that
 		// ask something.
@@ -334,13 +332,6 @@ mod tests {
 			op(WebCall::Dialogs(false)),
 			Ok(("dialogs", json!({ "policy": "dismiss" }), Answers::Done))
 		);
-		#[cfg(target_os = "macos")]
-		for value in [true, false] {
-			assert_eq!(
-				op(WebCall::Background(value)),
-				Ok(("background", json!({ "value": value }), Answers::Done))
-			);
-		}
 		assert_eq!(op(WebCall::Credentials(None)), Ok(("credentials", json!({}), Answers::Done)));
 		assert_eq!(
 			op(WebCall::Appearance(Some(true))),

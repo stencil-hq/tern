@@ -560,9 +560,6 @@ impl Driver {
 				unsafe { web.setMediaType(media.map(|m| NSString::from_str(&m)).as_deref()) };
 				done
 			},
-			WebCall::Background(_) => {
-				Some(Err(stencil_i18n::tr!("web_error.drive_unsupported").into_owned()))
-			},
 			WebCall::Dialogs(report) => {
 				let held = {
 					let mut drive = iv.drive.borrow_mut();

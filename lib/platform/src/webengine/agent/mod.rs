@@ -258,9 +258,6 @@ pub struct Host {
 	/// It opens a page's Web Inspector in a block of its own
 	/// ([`Page::inspect`]).
 	inspects:         Cell<bool>,
-	/// The host can put an individual view in the background.
-	#[cfg(target_os = "macos")]
-	background:       Cell<bool>,
 	/// It connects to servers ahead of pages ([`Host::warm`]); `None`
 	/// until its welcome says.
 	preconnects:      Cell<Option<bool>>,
@@ -341,8 +338,6 @@ impl Host {
 			welcomed: Cell::new(false),
 			system_clipboard: Cell::new(false),
 			inspects: Cell::new(false),
-			#[cfg(target_os = "macos")]
-			background: Cell::new(false),
 			preconnects: Cell::new(None),
 			pool: pool::Pool::default(),
 		};
@@ -512,8 +507,6 @@ impl Host {
 					);
 					self.system_clipboard.set(welcome.has("systemClipboard"));
 					self.inspects.set(welcome.has("inspect"));
-					#[cfg(target_os = "macos")]
-					self.background.set(welcome.has("background"));
 					self.preconnects.set(Some(welcome.has("preconnect")));
 					if welcome.revision < wire::REVISION {
 						let build = match (&welcome.commit, &welcome.built) {
