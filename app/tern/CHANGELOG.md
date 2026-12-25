@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Images in an agent's messages could stay placeholders when its pane was on a remote host
+
 ## 1.0.4
 
 ### Added
