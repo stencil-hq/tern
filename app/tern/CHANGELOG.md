@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- On touchscreens, swiping outside the selection handles cleared the selected text instead of scrolling the terminal
+
 ## 1.0.4
 
 ### Added

@@ -73,6 +73,29 @@ fn a_long_press_selection_in_a_phone_terminal_keeps_the_keyboard_down() {
 }
 
 #[test]
+fn panning_away_from_the_handles_keeps_the_terminal_selection() {
+	let dir = tempfile::tempdir().unwrap();
+	let mut session = phone(&dir);
+	run(&mut session, &output(&dir, &"word\n".repeat(80)));
+	for line in [
+		"wait 300",
+		"touch down 1 20 420",
+		"wait 600",
+		"touch up 1 20 420",
+		"wait 300",
+		"touch down 2 255 495",
+		"touch move 2 255 595 steps 8",
+		"touch up 2 255 595",
+	] {
+		run(&mut session, line);
+	}
+	let pane = session.app().session.focused().unwrap();
+	let screen = pane.term.as_ref().unwrap().screen();
+	assert!(screen.display_offset() > 0, "the pan scrolls into history");
+	assert_eq!(screen.selection_text().as_deref(), Some("word"));
+}
+
+#[test]
 fn a_tablet_long_press_selects_shell_output_in_the_desktop_layout() {
 	let dir = tempfile::tempdir().expect("shots");
 	let mut session = Session::<Tern>::new(Vec::new()).expect("a GPU and a boot");
