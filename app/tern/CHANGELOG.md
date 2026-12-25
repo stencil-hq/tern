@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Clicking or scrolling outside a menu with an open submenu could freeze Tern
+
 ## 1.0.4
 
 ### Added

@@ -2119,6 +2119,33 @@ fn a_press_outside_dismisses_a_popup_before_any_handler_can_keep_it() {
 }
 
 #[test]
+fn a_menu_with_a_submenu_can_rearm_for_the_next_outside_press() {
+	use crate::top_layer::{InputTrap, LayerTier};
+	let mut app = app();
+	let body = app.ui.body();
+	let menu = el(&mut app, body, Tag::Div);
+	let submenu = el(&mut app, menu, Tag::Div);
+	app.ui
+		.show_top_layer(menu, LayerTier::Menu, InputTrap::None);
+	app.ui.set_layer_light_dismiss(menu, None);
+	app.ui
+		.show_top_layer(submenu, LayerTier::Menu, InputTrap::None);
+	let log = app.log.clone();
+	app.ui.on_layer_dismiss(menu, move |doc| {
+		log.push("dismiss");
+		if log.len() == 1 {
+			doc.set_layer_light_dismiss(menu, None);
+		} else {
+			doc.remove(menu);
+		}
+	});
+	send(&mut app, down(1), Some(body));
+	assert_eq!(app.log, ["dismiss"]);
+	send(&mut app, down(1), Some(body));
+	assert!(!app.ui.contains(menu));
+}
+
+#[test]
 fn input_inside_a_lower_popup_dismisses_only_those_above_it() {
 	let mut app = app();
 	let body = app.ui.body();
