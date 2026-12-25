@@ -301,6 +301,37 @@ impl Display {
 		offered
 	}
 
+	/// All EGL configs matching `attributes`, in EGL's sort order.
+	fn choose_all_configs(&self, attributes: &[egl::Int]) -> Result<Vec<egl::Config>, egl::Error> {
+		let count = self.lib.matching_config_count(self.handle, attributes)?;
+		if count == 0 {
+			return Ok(Vec::new());
+		}
+		let mut configs = Vec::with_capacity(count);
+		self
+			.lib
+			.choose_config(self.handle, attributes, &mut configs)?;
+		Ok(configs)
+	}
+
+	/// Reads the attributes [`pick_config`] inspects for `config`.
+	fn config_attrs(&self, config: egl::Config) -> ConfigAttrs {
+		let attribute = |name| {
+			self
+				.lib
+				.get_config_attrib(self.handle, config, name)
+				.unwrap_or(-1)
+		};
+		ConfigAttrs {
+			red:              attribute(egl::RED_SIZE),
+			green:            attribute(egl::GREEN_SIZE),
+			blue:             attribute(egl::BLUE_SIZE),
+			alpha:            attribute(egl::ALPHA_SIZE),
+			sample_buffers:   attribute(egl::SAMPLE_BUFFERS),
+			native_visual_id: attribute(egl::NATIVE_VISUAL_ID),
+		}
+	}
+
 	/// An RGBA8 config of the API, window-capable where windows present,
 	/// with alpha where one has it.
 	fn config_for(&self, desktop: bool, windows: bool) -> Option<egl::Config> {
@@ -313,28 +344,24 @@ impl Display {
 		if !self.surfaceless {
 			surfaces |= egl::PBUFFER_BIT;
 		}
-		[8, 0].into_iter().find_map(|alpha| {
-			let attributes = [
-				egl::RED_SIZE,
-				8,
-				egl::GREEN_SIZE,
-				8,
-				egl::BLUE_SIZE,
-				8,
-				egl::ALPHA_SIZE,
-				alpha,
-				egl::RENDERABLE_TYPE,
-				renderable,
-				egl::SURFACE_TYPE,
-				surfaces,
-				egl::NONE,
-			];
-			self
-				.lib
-				.choose_first_config(self.handle, &attributes)
-				.ok()
-				.flatten()
-		})
+		let attributes = [
+			egl::RED_SIZE,
+			8,
+			egl::GREEN_SIZE,
+			8,
+			egl::BLUE_SIZE,
+			8,
+			egl::RENDERABLE_TYPE,
+			renderable,
+			egl::SURFACE_TYPE,
+			surfaces,
+			egl::NONE,
+		];
+		let configs = self.choose_all_configs(&attributes).ok()?;
+		let attrs: Vec<_> = configs.iter().map(|&c| self.config_attrs(c)).collect();
+		pick_config(&attrs, None)
+			.map(|i| configs[i])
+			.or_else(|| configs.first().copied())
 	}
 
 	/// A context of the chosen API, config and robustness.
@@ -585,17 +612,9 @@ impl Display {
 			egl::WINDOW_BIT,
 			egl::NONE,
 		];
-		let mut configs = Vec::with_capacity(64);
-		self
-			.lib
-			.choose_config(self.handle, &base, &mut configs)
+		let configs = self
+			.choose_all_configs(&base)
 			.map_err(|e| Error::CreateSurface(format!("eglChooseConfig: {e}")))?;
-		let attribute = |config, name| {
-			self
-				.lib
-				.get_config_attrib(self.handle, config, name)
-				.unwrap_or(-1)
-		};
 		let visual: Option<u32> = match window {
 			#[cfg(target_os = "linux")]
 			Window::Xcb { connection, window } => self
@@ -604,23 +623,9 @@ impl Display {
 				.and_then(|xcb| xcb.visual(connection, window)),
 			_ => None,
 		};
-		let fits = |config: &egl::Config| {
-			// A multisampled window takes no blit of the frame
-			// (`glBlitFramebuffer` into it fails): the window would stay black.
-			attribute(*config, egl::SAMPLE_BUFFERS) == 0
-				&& match visual {
-					Some(visual) => attribute(*config, egl::NATIVE_VISUAL_ID) == visual as i32,
-					None => true,
-				}
-		};
-		// Alpha first (it composites where the window system can), then
-		// any; among those, the first in EGL's order (the fewest samples,
-		// depth and stencil bits).
-		configs
-			.iter()
-			.copied()
-			.filter(fits)
-			.min_by_key(|&config| attribute(config, egl::ALPHA_SIZE) != 8)
+		let attrs: Vec<_> = configs.iter().map(|&c| self.config_attrs(c)).collect();
+		pick_config(&attrs, visual)
+			.map(|i| configs[i])
 			.ok_or_else(|| {
 				Error::CreateSurface(
 					stencil_i18n::tr!("error.no_egl_config_draws_to_the_window").into_owned(),
@@ -795,6 +800,34 @@ fn swap_buffers_with_damage(
 	};
 	load("EGL_KHR_swap_buffers_with_damage", "eglSwapBuffersWithDamageKHR")
 		.or_else(|| load("EGL_EXT_swap_buffers_with_damage", "eglSwapBuffersWithDamageEXT"))
+}
+
+/// The attributes of an EGL config inspected when choosing one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConfigAttrs {
+	red:              i32,
+	green:            i32,
+	blue:             i32,
+	alpha:            i32,
+	sample_buffers:   i32,
+	native_visual_id: i32,
+}
+
+/// Picks the best single-sampled config matching `visual` (if any):
+/// RGBA8 (`8-8-8-8`) first, then any `alpha == 8`, then RGB8 (`8-8-8`),
+/// then any remaining fit; ties preserve EGL's order (fewest depth/stencil
+/// bits first).
+fn pick_config(configs: &[ConfigAttrs], visual: Option<u32>) -> Option<usize> {
+	configs
+		.iter()
+		.enumerate()
+		.filter(|(_, c)| {
+			// A multisampled window takes no blit of the frame
+			// (`glBlitFramebuffer` into it fails): the window would stay black.
+			c.sample_buffers == 0 && visual.is_none_or(|v| c.native_visual_id == v as i32)
+		})
+		.min_by_key(|(_, c)| (c.alpha != 8, (c.red, c.green, c.blue) != (8, 8, 8)))
+		.map(|(i, _)| i)
 }
 
 /// The name of an API in messages.
@@ -1246,5 +1279,72 @@ impl Xcb {
 			libc::free(reply.cast());
 			Some(visual)
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{ConfigAttrs, pick_config};
+
+	const fn cfg(red: i32, green: i32, blue: i32, alpha: i32) -> ConfigAttrs {
+		ConfigAttrs { red, green, blue, alpha, sample_buffers: 0, native_visual_id: 0 }
+	}
+
+	#[test]
+	fn picks_rgba8_past_64_configs() {
+		// Mirror Mesa 26.2.4's EGL 1.5 sort order: wider R+G+B formats come
+		// before 8-8-8-8, pushing all RGBA8 configs past index 64.
+		let mut configs = Vec::with_capacity(120);
+		configs.extend(std::iter::repeat_n(cfg(16, 16, 16, 0), 20));
+		configs.extend(std::iter::repeat_n(cfg(16, 16, 16, 16), 20));
+		configs.extend(std::iter::repeat_n(cfg(10, 10, 10, 0), 20));
+		configs.extend(std::iter::repeat_n(cfg(10, 10, 10, 2), 20));
+		configs.extend(std::iter::repeat_n(cfg(8, 8, 8, 0), 20));
+		configs.extend(std::iter::repeat_n(cfg(8, 8, 8, 8), 20));
+
+		assert_eq!(pick_config(&configs, None), Some(100));
+	}
+
+	#[test]
+	fn skips_multisampled_rgba8() {
+		let multisampled = ConfigAttrs { sample_buffers: 1, ..cfg(8, 8, 8, 8) };
+		let single = cfg(8, 8, 8, 8);
+
+		assert_eq!(pick_config(&[multisampled, single], None), Some(1));
+		assert_eq!(pick_config(&[multisampled], None), None);
+	}
+
+	#[test]
+	fn filters_strictly_by_x11_visual() {
+		let configs = [
+			ConfigAttrs { native_visual_id: 0x21, ..cfg(8, 8, 8, 0) },
+			ConfigAttrs { sample_buffers: 1, native_visual_id: 0x42, ..cfg(8, 8, 8, 8) },
+			ConfigAttrs { native_visual_id: 0x42, ..cfg(8, 8, 8, 8) },
+		];
+
+		assert_eq!(pick_config(&configs, Some(0x21)), Some(0));
+		assert_eq!(pick_config(&configs, Some(0x42)), Some(2));
+		assert_eq!(pick_config(&configs, Some(0x99)), None);
+	}
+
+	#[test]
+	fn falls_back_to_rgb8_then_wider_without_alpha8() {
+		let rgb8 = [cfg(16, 16, 16, 0), cfg(10, 10, 10, 2), cfg(8, 8, 8, 0)];
+		assert_eq!(pick_config(&rgb8, None), Some(2));
+
+		let wide_only = [cfg(10, 10, 10, 0), cfg(16, 16, 16, 0)];
+		assert_eq!(pick_config(&wide_only, None), Some(0));
+
+		let non_rgb8_alpha8 = [cfg(8, 8, 8, 0), cfg(10, 10, 10, 8)];
+		assert_eq!(pick_config(&non_rgb8_alpha8, None), Some(1));
+
+		let rgba8_over_wide_alpha8 = [cfg(10, 10, 10, 8), cfg(8, 8, 8, 8)];
+		assert_eq!(pick_config(&rgba8_over_wide_alpha8, None), Some(1));
+	}
+
+	#[test]
+	fn preserves_egl_order_on_ties() {
+		let configs = [cfg(10, 10, 10, 0), cfg(8, 8, 8, 8), cfg(8, 8, 8, 8), cfg(8, 8, 8, 8)];
+		assert_eq!(pick_config(&configs, None), Some(1));
 	}
 }

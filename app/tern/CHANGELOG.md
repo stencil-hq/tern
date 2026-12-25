@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- On Linux with OpenGL, transparent windows such as the desktop pet could appear with an opaque white background
+
 ## 1.0.4
 
 ### Added
