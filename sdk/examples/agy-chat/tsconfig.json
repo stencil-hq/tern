@@ -1,0 +1,26 @@
+{
+   "compilerOptions": {
+      "target": "ES2022",
+      "module": "ESNext",
+      "moduleResolution": "bundler",
+      "lib": ["ES2024", "ESNext.Disposable"],
+      "types": ["bun-types"],
+      "strict": true,
+      "skipLibCheck": true,
+      "noEmit": true,
+      "allowImportingTsExtensions": true,
+      "resolveJsonModule": true,
+      "isolatedModules": true,
+      "verbatimModuleSyntax": true,
+      "noUncheckedIndexedAccess": true,
+      "exactOptionalPropertyTypes": true,
+      "jsx": "react-jsx",
+      "jsxImportSource": "@stencil-hq/tern",
+      "paths": {
+         "@stencil-hq/tern": ["../../typescript/src/index.ts"],
+         "@stencil-hq/tern/jsx-runtime": ["../../typescript/src/jsx-runtime.ts"],
+         "@stencil-hq/tern/jsx-dev-runtime": ["../../typescript/src/jsx-dev-runtime.ts"]
+      }
+   },
+   "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts"]
+}

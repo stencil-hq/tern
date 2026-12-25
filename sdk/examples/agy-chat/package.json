@@ -1,0 +1,17 @@
+{
+   "name": "agy-chat",
+   "private": true,
+   "version": "0.1.0",
+   "description": "A small Antigravity (agy acp) chat drawn with the Tern TypeScript SDK",
+   "license": "MIT",
+   "type": "module",
+   "scripts": {
+      "start": "bun run src/index.tsx",
+      "test": "bun test",
+      "typecheck": "tsc --noEmit"
+   },
+   "devDependencies": {
+      "bun-types": "1.5.0",
+      "typescript": "6.0.3"
+   }
+}

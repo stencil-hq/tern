@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- The TypeScript SDK ships a small Antigravity chat example over `agy acp`
+
 ## 1.0.4
 
 ### Added
