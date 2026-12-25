@@ -397,14 +397,14 @@ fn build_menu_bar(app: &Tern, mac: bool) -> Menu {
 	file_menu = file_menu.role(Role::Close);
 
 	let shell_menu = Menu::new()
-		.item(cmd_item(Command::SplitRight))
+		.item(cmd_item_for(app, Command::SplitRight))
 		.item(cmd_item(Command::SplitDown))
 		.item(cmd_item(Command::Zoom))
 		.separator()
 		.item(cmd_item(Command::NextTab))
 		.item(cmd_item(Command::PrevTab))
 		.separator()
-		.item(cmd_item(Command::Find));
+		.item(cmd_item_for(app, Command::Find));
 
 	let view_menu = Menu::new()
 		.item(cmd_item(Command::ShowCommands))
@@ -501,9 +501,49 @@ const fn update_item(_app: &Tern) -> Option<Action> {
 	None
 }
 
+/// Whether the native menu bar omits `command`'s colliding key equivalent
+/// (`⌘D` for Split Right, `⌘F` for Find) while an App Mode block is focused so
+/// the chord reaches the page instead, while keeping the menu row clickable.
+pub fn menu_declines(app: &Tern, command: Command) -> bool {
+	if !super::browser::focused_app_mode(app) {
+		return false;
+	}
+	let keymap = super::keymap::current();
+	keymap
+		.keys(&super::keymap::Action::Run(command))
+		.find_map(|keys| match keys {
+			[chord] => chord_accelerator(chord).map(|_| chord),
+			_ => None,
+		})
+		.is_some_and(|chord| is_app_mode_menu_collision(chord, command))
+}
+
+fn is_app_mode_menu_collision(chord: &stencil_ui::Shortcut, command: Command) -> bool {
+	let m = chord.mods;
+	if !(m.primary && !m.secondary && !m.alt && !m.shift) {
+		return false;
+	}
+	match command {
+		Command::SplitRight => matches!(chord.key, stencil_ui::Key::Char('d' | 'D')),
+		Command::Find => matches!(chord.key, stencil_ui::Key::Char('f' | 'F')),
+		_ => false,
+	}
+}
+
 /// A menu item driven directly by `command`'s id, label, and bound keys.
 fn cmd_item(command: Command) -> Action {
 	with_keys(Action::new(command.id(), command.label()), command)
+}
+
+/// Like [`cmd_item`], omitting the accelerator when App Mode is focused and
+/// the item's key equivalent collides with a web-app shortcut (`⌘D`, `⌘F`).
+fn cmd_item_for(app: &Tern, command: Command) -> Action {
+	let item = Action::new(command.id(), command.label());
+	if menu_declines(app, command) {
+		item
+	} else {
+		with_keys(item, command)
+	}
 }
 
 /// A menu item for `command` with a stable item `id` and custom `label`.

@@ -1,0 +1,19 @@
+# Browser block App Mode: a tabbed browser block (two tabs, showing both
+# `.kit-web-tabs` and `.kit-web-bar`) before and after toggling App Mode, which
+# hides both chrome rows so the page fills the pane cleanly below its header.
+ready
+browser open "http://localhost:3000/dashboard"
+webview ".tn-pane.on .kit-web-page" url "http://localhost:3000/dashboard"
+webview ".tn-pane.on .kit-web-page" title "Dashboard"
+webview ".tn-pane.on .kit-web-page" loading 1
+click .tn-pane.on .kit-web-add
+type "http://localhost:3000/canvas"
+key Enter
+webview ".tn-pane.on .kit-web-page:not([hidden])" url "http://localhost:3000/canvas"
+webview ".tn-pane.on .kit-web-page:not([hidden])" title "Canvas"
+webview ".tn-pane.on .kit-web-page:not([hidden])" loading 1
+wait 350
+shot browser-app-mode-before
+browser app-mode
+wait 350
+shot browser-app-mode

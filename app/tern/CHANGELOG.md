@@ -18,6 +18,7 @@ versions (`src/changelog.rs`).
 ### Added
 
 - **Sound while Tern is in front**: hear an agent in another pane waiting for you or ending its turn (Settings › Agents › Notifications, off by default)
+- **App Mode for browser blocks**: hide the browser toolbar and tab strip while locked to the current origin (auto-exits on cross-origin navigation, passes app chords like ⌘D, ⌘F, ⌘L, and ⌘+/−/0 through to the page)
 
 #### macOS
 

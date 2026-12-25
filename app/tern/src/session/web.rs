@@ -14,7 +14,7 @@
 //! another attached window opens and closes the tabs another did, and
 //! loads a tab's address only when it was sent somewhere since.
 
-use stencil_kit::browser::{Page, TabEdit, Tabs};
+use stencil_kit::browser::{Page, TabEdit, Tabs, app_origin};
 use stencil_math::Size;
 #[cfg(native)]
 use stencil_webview::WebProxy;
@@ -23,12 +23,47 @@ use stencil_webview::{WebEvent, WebProfile};
 use super::{
 	Pane, Session,
 	file::Where,
-	hosts::{HostId, LOCAL},
+	hosts::{self, HostId, LOCAL},
 };
 use crate::{
 	daemon::client::Client,
 	layout::{Corner, Dir},
 };
+
+/// A browser block's tabs and optional App Mode origin lock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrowserBlock {
+	/// The block's pages as tabs.
+	pub tabs:       Tabs,
+	/// Canonical strict origin while App Mode is active (`None`: full browser
+	/// chrome).
+	pub app_origin: Option<String>,
+}
+
+impl BrowserBlock {
+	/// A browser block in normal mode showing `tabs`.
+	pub const fn new(tabs: Tabs) -> Self {
+		Self { tabs, app_origin: None }
+	}
+
+	/// A browser block showing `tabs` with an optional locked App Mode origin.
+	pub const fn with_app_origin(tabs: Tabs, app_origin: Option<String>) -> Self {
+		Self { tabs, app_origin }
+	}
+
+	/// Exits App Mode if the shown tab's URL no longer strictly matches the
+	/// locked origin. Returns whether App Mode exited.
+	pub(super) fn enforce_origin(&mut self) -> bool {
+		let Some(locked) = self.app_origin.as_deref() else {
+			return false;
+		};
+		if app_origin(&self.tabs.shown().url).as_deref() == Some(locked) {
+			return false;
+		}
+		self.app_origin = None;
+		true
+	}
+}
 
 /// Whether this build's windows run browser ops.
 ///
@@ -294,13 +329,73 @@ impl Session {
 		Some((host.name.clone(), proxy))
 	}
 
+	/// Whether browser block `id` is eligible to enter or leave App Mode
+	/// (local, non-`PiP` browser block with a strict origin or already active).
+	pub fn can_app_mode(&self, id: u64) -> bool {
+		if self.is_pip(id) || !hosts::on_this_machine(hosts::host_of(id)) {
+			return false;
+		}
+		self
+			.pane(id)
+			.and_then(Pane::browser_block)
+			.is_some_and(|block| {
+				block.app_origin.is_some() || app_origin(&block.tabs.shown().url).is_some()
+			})
+	}
+
+	/// Whether browser block `id` is currently in App Mode (always false on
+	/// `PiP` and remote-host blocks).
+	pub fn is_app_mode(&self, id: u64) -> bool {
+		if self.is_pip(id) || !hosts::on_this_machine(hosts::host_of(id)) {
+			return false;
+		}
+		self
+			.pane(id)
+			.and_then(Pane::browser_block)
+			.is_some_and(|block| block.app_origin.is_some())
+	}
+
+	/// Enables or disables App Mode on browser block `id`.
+	///
+	/// Fails closed (returns `false`) on non-browser blocks, `PiP` blocks,
+	/// remote-host blocks, or pages without a strict origin. Returns whether
+	/// the mode changed.
+	pub fn set_app_mode(&mut self, id: u64, on: bool) -> bool {
+		if !on {
+			let changed = self
+				.pane_mut(id)
+				.and_then(Pane::browser_block_mut)
+				.is_some_and(|block| block.app_origin.take().is_some());
+			if changed {
+				self.touch();
+			}
+			return changed;
+		}
+		if self.is_pip(id) || !hosts::on_this_machine(hosts::host_of(id)) {
+			return false;
+		}
+		let Some(block) = self.pane_mut(id).and_then(Pane::browser_block_mut) else {
+			return false;
+		};
+		let Some(origin) = app_origin(&block.tabs.shown().url) else {
+			return false;
+		};
+		if block.app_origin.as_deref() == Some(origin.as_str()) {
+			return false;
+		}
+		block.app_origin = Some(origin);
+		self.touch();
+		true
+	}
+
 	/// Points browser block `id`'s shown tab at `url`: every window's web
-	/// view of it loads it.
+	/// view of it loads it. Exits App Mode if `url` leaves the locked origin.
 	pub fn navigate(&mut self, id: u64, url: &str) {
-		let Some(page) = self.pane_mut(id).and_then(Pane::page_mut) else {
+		let Some(block) = self.pane_mut(id).and_then(Pane::browser_block_mut) else {
 			return;
 		};
-		page.navigate(url);
+		block.tabs.shown_mut().navigate(url);
+		block.enforce_origin();
 		self.touch();
 	}
 
@@ -319,13 +414,17 @@ impl Session {
 	}
 
 	/// Applies what the web view of browser block `id`'s tab `tab` reported;
-	/// whether anything shown changed.
+	/// whether anything shown changed. Exits App Mode immediately when the
+	/// shown tab lands on a different origin.
 	pub fn web_event(&mut self, id: u64, tab: u64, event: &WebEvent) -> bool {
-		let changed = self
-			.pane_mut(id)
-			.and_then(Pane::tabs_mut)
-			.and_then(|tabs| tabs.get_mut(tab))
-			.is_some_and(|page| page.apply(event));
+		let Some(block) = self.pane_mut(id).and_then(Pane::browser_block_mut) else {
+			return false;
+		};
+		let changed = block
+			.tabs
+			.get_mut(tab)
+			.is_some_and(|page| page.apply(event))
+			| (tab == block.tabs.shown_key() && block.enforce_origin());
 		if changed {
 			self.touch();
 		}
@@ -342,6 +441,12 @@ impl Session {
 		let moved = src
 			.tabs_mut()?
 			.transfer(key, dst.tabs_mut()?, at, same_host)?;
+		if let Some(block) = src.browser_block_mut() {
+			block.enforce_origin();
+		}
+		if let Some(block) = dst.browser_block_mut() {
+			block.enforce_origin();
+		}
 		self.touch();
 		Some(moved)
 	}
@@ -349,10 +454,10 @@ impl Session {
 	/// Applies what the user did to browser block `id`'s tabs (every window
 	/// follows); whether they changed.
 	pub fn edit_tabs(&mut self, id: u64, edit: TabEdit) -> bool {
-		let changed = self
-			.pane_mut(id)
-			.and_then(Pane::tabs_mut)
-			.is_some_and(|tabs| tabs.edit(edit));
+		let Some(block) = self.pane_mut(id).and_then(Pane::browser_block_mut) else {
+			return false;
+		};
+		let changed = block.tabs.edit(edit) | block.enforce_origin();
 		if changed {
 			self.touch();
 		}
@@ -363,11 +468,14 @@ impl Session {
 	/// `after`, keeping its data in the block's store, and shows it: a page's
 	/// new window in a block with tabs. Whether the block is there.
 	pub fn open_web_tab(&mut self, id: u64, url: &str, after: u64) -> bool {
-		let Some(tabs) = self.pane_mut(id).and_then(Pane::tabs_mut) else {
+		let Some(block) = self.pane_mut(id).and_then(Pane::browser_block_mut) else {
 			return false;
 		};
-		let profile = tabs.shown().profile.clone();
-		tabs.open(Page { profile, ..Page::new(url.to_owned()) }, Some(after));
+		let profile = block.tabs.shown().profile.clone();
+		block
+			.tabs
+			.open(Page { profile, ..Page::new(url.to_owned()) }, Some(after));
+		block.enforce_origin();
 		self.touch();
 		true
 	}

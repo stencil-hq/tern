@@ -691,8 +691,22 @@ fn open_pane_menu(
 	items.extend(super::canvas::pane_items(app, id));
 	// A screen block: fit or actual size, control or view only, reconnect.
 	items.extend(super::screen::pane_items(app, id));
-	// A browser block: its page's Web Inspector.
+	// A browser block: App Mode (when eligible) and its page's Web Inspector.
 	if page {
+		if super::browser::can_app_mode(app, id) {
+			let on = super::browser::app_mode_active(app, id);
+			items.push(
+				MenuItem::new(Command::AppMode.label())
+					.lead(Command::AppMode.icon())
+					.sub(keycaps(Command::AppMode))
+					.checked(on)
+					.on_click(move |doc: &mut Document| {
+						super::defer(doc, move |app| {
+							super::browser::set_app_mode(app, id, !on);
+						});
+					}),
+			);
+		}
 		items.push(item(Command::InspectPage));
 		items.push(MenuItem::separator());
 	}

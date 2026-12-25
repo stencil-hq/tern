@@ -9,6 +9,7 @@ mod json_script;
 mod agents;
 mod av_view;
 mod browser;
+mod browser_app_mode;
 mod bundle;
 mod cli;
 mod cloud;

@@ -733,6 +733,10 @@ pub struct SavedPane {
 	/// one tab, keyed 0, and older structures).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) tabs:           Option<SavedWebTabs>,
+	/// A browser block is in App Mode (toolbar and tab strip hidden, locked
+	/// to its current origin; older structures have none).
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub(crate) app_mode:       bool,
 	/// A file block's file and view (`None`: not a file block; older
 	/// structures have none).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -875,6 +879,7 @@ impl SavedPane {
 			zoom: p.page().map(|w| w.zoom).filter(|&zoom| zoom != 1.0),
 			sent: p.page().map_or_default(|w| w.sent),
 			tabs: p.tabs().and_then(SavedWebTabs::of),
+			app_mode: p.app_mode(),
 			file: p.file().map(super::file::FileBlock::saved),
 			procs: p.procs().copied(),
 			git: p.git().cloned(),
@@ -904,7 +909,11 @@ impl SavedPane {
 	pub(crate) fn pane(&self, host: HostId, id: u64) -> Pane {
 		let cwd = self.cwd.clone();
 		let mut pane = if let Some(url) = &self.browser {
-			Pane::browser(id, cwd, self.web_tabs(url))
+			let tabs = self.web_tabs(url);
+			let app_origin = (self.app_mode && hosts::on_this_machine(host))
+				.then(|| stencil_kit::browser::app_origin(&tabs.shown().url))
+				.flatten();
+			Pane::browser_with(id, cwd, tabs, app_origin)
 		} else if let Some(file) = &self.file {
 			Pane::file_block(id, super::file::FileBlock::restore(host, file))
 		} else if let Some(procs) = self.procs {
@@ -2250,6 +2259,11 @@ impl Session {
 		// A safe start: a pane whose restore panics is skipped, the others
 		// restore (#113).
 		let mut skipped = Vec::new();
+		let pip_panes: stencil_hash::HashSet<u64> = s
+			.tabs
+			.iter()
+			.flat_map(|tab| tab.pips.iter().map(|pip| pip.pane))
+			.collect();
 		for saved in s.panes {
 			let (id, label) = (saved.id, saved_label(&saved));
 			// AssertUnwindSafe: the restore shares `old` alone (the client
@@ -2261,6 +2275,11 @@ impl Session {
 				AssertUnwindSafe(|| restore_pane(host, saved, &mut old, &daemon, &config)),
 			);
 			if let Some(mut pane) = restored {
+				if pip_panes.contains(&id)
+					&& let Some(block) = pane.browser_block_mut()
+				{
+					block.app_origin = None;
+				}
 				if pane.shell.is_empty() {
 					pane.shell.clone_from(&shell);
 				}
@@ -3972,12 +3991,20 @@ fn restore_pane(
 		},
 		Some(at) => {
 			let mut pane = old.swap_remove(at);
-			// Another window opened, closed, moved or showed its browser
-			// block's tabs: this one follows.
+			// Another window opened, closed, moved, showed its browser
+			// block's tabs, or toggled App Mode: this one follows.
 			if let Some(url) = &saved.browser
-				&& let Some(tabs) = pane.tabs_mut()
+				&& let Some(block) = pane.browser_block_mut()
 			{
-				follow_tabs(tabs, &saved.web_tabs(url));
+				follow_tabs(&mut block.tabs, &saved.web_tabs(url));
+				block.app_origin = if saved.app_mode
+					&& hosts::on_this_machine(host)
+					&& stencil_kit::browser::same_app_origin(&block.tabs.shown().url, url)
+				{
+					stencil_kit::browser::app_origin(&block.tabs.shown().url)
+				} else {
+					None
+				};
 			}
 			// Another window's file block now shows another file.
 			if let (Some(block), Some(file)) = (pane.file_mut(), saved.file) {

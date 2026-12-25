@@ -1119,7 +1119,8 @@ fn outline(app: &Tern, out: &mut String) {
 pub fn describe(app: &Tern, pane: &Pane) -> String {
 	let mut out = format!("[{}] {} \"{}\"", pane.id, kind(pane), pane.label());
 	match &pane.body {
-		Body::Browser(tabs) => {
+		Body::Browser(block) => {
+			let tabs = &block.tabs;
 			let page = tabs.shown();
 			let _ = write!(out, " · {}", page.url);
 			if page.loading.is_some() {

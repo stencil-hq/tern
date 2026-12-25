@@ -79,8 +79,8 @@ impl Alert {
 pub enum Body {
 	/// A program on a pseudoterminal (a shell or agent block).
 	Program,
-	/// A browser block's pages as tabs; such a pane runs no program.
-	Browser(Tabs),
+	/// A browser block's pages and App Mode state; such a pane runs no program.
+	Browser(BrowserBlock),
 	/// A file block ([`file`]); such a pane runs no program.
 	File(Box<FileBlock>),
 	/// A task-manager block ([`procs`]); such a pane runs no program.
@@ -1199,8 +1199,21 @@ impl Pane {
 
 	/// A browser block showing `tabs`, in `cwd` (the directory of the pane
 	/// it opened beside).
-	pub(super) fn browser(id: u64, cwd: PathBuf, tabs: Tabs) -> Self {
-		Self { body: Body::Browser(tabs), ..Self::new(id, cwd, None) }
+	pub(crate) fn browser(id: u64, cwd: PathBuf, tabs: Tabs) -> Self {
+		Self::browser_with(id, cwd, tabs, None)
+	}
+
+	/// A browser block showing `tabs` with an optional locked App Mode origin.
+	pub(super) fn browser_with(
+		id: u64,
+		cwd: PathBuf,
+		tabs: Tabs,
+		app_origin: Option<String>,
+	) -> Self {
+		Self {
+			body: Body::Browser(BrowserBlock::with_app_origin(tabs, app_origin)),
+			..Self::new(id, cwd, None)
+		}
 	}
 
 	/// A file block showing `block`'s file, in the file's directory.
@@ -1440,10 +1453,39 @@ impl Pane {
 		self.tabs_mut().map(Tabs::shown_mut)
 	}
 
+	/// A browser block's state.
+	pub const fn browser_block(&self) -> Option<&BrowserBlock> {
+		match &self.body {
+			Body::Browser(block) => Some(block),
+			_ => None,
+		}
+	}
+
+	/// A browser block's state, mutably.
+	pub const fn browser_block_mut(&mut self) -> Option<&mut BrowserBlock> {
+		match &mut self.body {
+			Body::Browser(block) => Some(block),
+			_ => None,
+		}
+	}
+
+	/// Whether a browser block has App Mode active.
+	pub const fn app_mode(&self) -> bool {
+		match &self.body {
+			Body::Browser(block) => block.app_origin.is_some(),
+			_ => false,
+		}
+	}
+
+	/// A browser block's locked App Mode origin, when active.
+	pub fn app_origin(&self) -> Option<&str> {
+		self.browser_block()?.app_origin.as_deref()
+	}
+
 	/// A browser block's tabs.
 	pub const fn tabs(&self) -> Option<&Tabs> {
 		match &self.body {
-			Body::Browser(tabs) => Some(tabs),
+			Body::Browser(block) => Some(&block.tabs),
 			_ => None,
 		}
 	}
@@ -1451,7 +1493,7 @@ impl Pane {
 	/// A browser block's tabs, mutably.
 	pub const fn tabs_mut(&mut self) -> Option<&mut Tabs> {
 		match &mut self.body {
-			Body::Browser(tabs) => Some(tabs),
+			Body::Browser(block) => Some(&mut block.tabs),
 			_ => None,
 		}
 	}
@@ -1480,8 +1522,8 @@ impl Pane {
 	/// and until it sets one the title its surface opened with stands in.
 	pub fn title(&self) -> Option<&str> {
 		match &self.body {
-			Body::Browser(tabs) => {
-				return Some(tabs.shown().title.trim()).filter(|t| !t.is_empty());
+			Body::Browser(block) => {
+				return Some(block.tabs.shown().title.trim()).filter(|t| !t.is_empty());
 			},
 			Body::File(file) => return Some(file.name()),
 			Body::Procs(_) => return Some(procs::TITLE),

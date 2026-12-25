@@ -257,11 +257,12 @@ pub(super) fn new_window(app: &mut Tern, id: u64, tab: u64, url: &str) {
 	if super::automation::new_window(app, id, url) {
 		return;
 	}
-	let tabbed = app
-		.session
-		.pane(id)
-		.and_then(Pane::tabs)
-		.is_some_and(|tabs| tabs.len() > 1);
+	let tabbed = !app_mode_active(app, id)
+		&& app
+			.session
+			.pane(id)
+			.and_then(Pane::tabs)
+			.is_some_and(|tabs| tabs.len() > 1);
 	if tabbed && app.session.open_web_tab(id, url, tab) {
 		app.render();
 		return;
@@ -518,6 +519,7 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 /// out of sight too: a page pointed elsewhere in a tab not shown, or a PiP
 /// not placed, still loads.
 fn sync_page(app: &mut Tern, id: u64) {
+	let app_mode = app_mode_active(app, id);
 	let Tern { ui, stage, session, .. } = app;
 	let (Some(&web), Some(tabs)) =
 		(stage.registered::<Browser>(id), session.pane(id).and_then(Pane::tabs))
@@ -533,6 +535,7 @@ fn sync_page(app: &mut Tern, id: u64) {
 	let served = super::file::served::addresses(session, id);
 	web.with(ui, |ui, view| {
 		view.show(ui, tabs);
+		view.set_app_mode(ui, app_mode);
 		// The phone's address capsule names the shown page's site.
 		if let Some(fld) = ui.parent(view.field()) {
 			label(ui, fld, tabs.shown());
@@ -916,6 +919,53 @@ pub fn focused(app: &Tern) -> bool {
 	app.session.focused().is_some_and(|p| p.page().is_some())
 }
 
+/// Whether browser block `id` may enter or leave App Mode on this surface
+/// (disabled on phone, `PiP`, remote hosts, and blank/non-origin pages).
+pub fn can_app_mode(app: &Tern, id: u64) -> bool {
+	!super::phone::on(app) && app.session.can_app_mode(id)
+}
+
+/// Whether the focused block may enter or leave App Mode on this surface.
+pub fn can_focused_app_mode(app: &Tern) -> bool {
+	app.session
+		.focus_id()
+		.is_some_and(|id| can_app_mode(app, id))
+}
+
+/// Whether App Mode is currently active on browser block `id` (never on
+/// phone, `PiP`, or remote-host blocks).
+pub fn app_mode_active(app: &Tern, id: u64) -> bool {
+	!super::phone::on(app) && app.session.is_app_mode(id)
+}
+
+/// Whether the focused block is a browser block in App Mode.
+pub fn focused_app_mode(app: &Tern) -> bool {
+	app.session
+		.focus_id()
+		.is_some_and(|id| app_mode_active(app, id))
+}
+
+/// Enables or disables App Mode on browser block `id` and re-renders.
+pub fn set_app_mode(app: &mut Tern, id: u64, on: bool) -> bool {
+	if on && super::phone::on(app) {
+		return false;
+	}
+	if !app.session.set_app_mode(id, on) {
+		return false;
+	}
+	app.render();
+	true
+}
+
+/// Toggles App Mode on the focused browser block.
+pub fn toggle_app_mode(app: &mut Tern) -> bool {
+	let Some(id) = app.session.focus_id() else {
+		return false;
+	};
+	let on = !app_mode_active(app, id);
+	set_app_mode(app, id, on)
+}
+
 /// The phone: browser block `id`'s page scrolled down (`down`, being read)
 /// or back up. Reading shrinks the address pill to a line holding the
 /// page's host, centered; scrolling up brings it back.
@@ -1252,6 +1302,9 @@ pub enum Script {
 	/// Opens the focused browser block's ⋯ sheet (the phone).
 	#[op("browser actions")]
 	Actions,
+	/// Toggles App Mode on the focused browser block.
+	#[op("browser app-mode")]
+	AppMode,
 }
 
 impl Script {
@@ -1282,6 +1335,10 @@ impl Script {
 					));
 				};
 				actions(app, id, more);
+			},
+			Self::AppMode => {
+				app.render();
+				toggle_app_mode(app);
 			},
 		}
 		Ok(Settle::After(SETTLED_MS))
@@ -1480,5 +1537,324 @@ mod tests {
 		Command::FontUp.run(&mut app);
 		assert!(app.session.settings.font_size > font);
 		assert_eq!(zoom(&mut app), factor(&app) * 1.5, "⌘+ still zooms it with the window");
+	}
+
+	#[test]
+	fn app_mode_exits_on_cross_origin_and_spoof_navigations_and_keeps_same_origin() {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Default::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let id = app
+			.session
+			.new_browser("http://localhost:3000/dashboard", Where::Tab);
+		app.render();
+
+		assert!(set_app_mode(&mut app, id, true));
+		assert!(app_mode_active(&app, id));
+		assert!(web(&app, id).is_some_and(|w| app.ui.has_class(w.root(), "app-mode")));
+
+		// Same origin (different path/query/hash) keeps App Mode.
+		page_event(
+			&mut app,
+			id,
+			0,
+			&WebEvent::Url(String::from("http://localhost:3000/settings?tab=2#top")),
+		);
+		assert!(app_mode_active(&app, id), "same origin keeps App Mode");
+
+		// Prefix spoof must fail closed and exit App Mode immediately.
+		page_event(
+			&mut app,
+			id,
+			0,
+			&WebEvent::Url(String::from("http://localhost:3000.example.com/login")),
+		);
+		assert!(!app_mode_active(&app, id), "prefix spoof must exit App Mode");
+		assert!(!web(&app, id).is_some_and(|w| app.ui.has_class(w.root(), "app-mode")));
+
+		// Re-enter on http://localhost:3000, then test different port and different scheme.
+		app.session.navigate(id, "http://localhost:3000/home");
+		assert!(set_app_mode(&mut app, id, true));
+		page_event(&mut app, id, 0, &WebEvent::Url(String::from("http://localhost:3001/home")));
+		assert!(!app_mode_active(&app, id), "different port exits App Mode");
+
+		app.session.navigate(id, "http://localhost:3000/home");
+		assert!(set_app_mode(&mut app, id, true));
+		page_event(&mut app, id, 0, &WebEvent::Url(String::from("https://localhost:3000/home")));
+		assert!(!app_mode_active(&app, id), "different scheme exits App Mode");
+
+		// file:// keeps App Mode on same file hash/query changes, exits on another file or http(s).
+		app.session.navigate(id, "file:///tmp/demo/index.html");
+		assert!(set_app_mode(&mut app, id, true));
+		page_event(&mut app, id, 0, &WebEvent::Url(String::from("file:///tmp/demo/index.html#view")));
+		assert!(app_mode_active(&app, id), "same file:// with fragment keeps App Mode");
+		page_event(&mut app, id, 0, &WebEvent::Url(String::from("https://example.com/")));
+		assert!(!app_mode_active(&app, id), "file:// navigating to https:// exits App Mode");
+
+		// Blank page cannot enter App Mode.
+		app.session.navigate(id, "");
+		assert!(!can_app_mode(&app, id));
+		assert!(!set_app_mode(&mut app, id, true));
+	}
+
+	#[test]
+	fn app_mode_is_disabled_on_pip_phone_and_remote_panes() {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Default::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let id = app
+			.session
+			.new_browser("http://localhost:3000/", Where::Beside);
+		app.render();
+
+		// Entering App Mode works on a normal desktop browser split.
+		assert!(set_app_mode(&mut app, id, true));
+		assert!(app_mode_active(&app, id));
+
+		// Popping out to PiP immediately exits App Mode and blocks re-enabling.
+		assert!(app.session.float(id, None, None));
+		app.render();
+		assert!(!app.session.is_app_mode(id));
+		assert!(!can_app_mode(&app, id));
+		assert!(!set_app_mode(&mut app, id, true));
+
+		// New browser PiP cannot enter App Mode either.
+		let pip = app
+			.session
+			.new_browser_pip("http://localhost:3000/")
+			.expect("browser pip");
+		assert!(!can_app_mode(&app, pip));
+		assert!(!set_app_mode(&mut app, pip, true));
+
+		// Phone layout disables App Mode even on a normal tiled browser block.
+		let desktop = app
+			.session
+			.new_browser("http://localhost:3000/", Where::Tab);
+		app.render();
+		assert!(set_app_mode(&mut app, desktop, true));
+		assert!(app_mode_active(&app, desktop));
+		app.ui.set_viewport(390.0, 844.0, 3.0);
+		super::super::phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("phone shell");
+		app.render();
+		assert!(super::super::phone::on(&app), "phone shell active at 390×844");
+		assert!(!can_app_mode(&app, desktop), "hidden on phone");
+		assert!(!app_mode_active(&app, desktop), "inactive on phone");
+		assert!(!Command::AppMode.available(&app), "Command::AppMode hidden on phone");
+		assert!(
+			!web(&app, desktop).is_some_and(|w| app.ui.has_class(w.root(), "app-mode")),
+			"phone shell removes .app-mode class"
+		);
+
+		// Remote-host browser block fails closed.
+		let remote_id = crate::session::hosts::tagged(1, 99);
+		let remote_pane = crate::session::Pane::browser(
+			remote_id,
+			std::env::temp_dir(),
+			Tabs::new(Page::new(String::from("http://localhost:3000/"))),
+		);
+		app.session.panes.push(remote_pane);
+		assert!(!app.session.can_app_mode(remote_id));
+		assert!(!app.session.set_app_mode(remote_id, true));
+		assert!(!app.session.is_app_mode(remote_id));
+	}
+
+	#[test]
+	fn app_mode_passes_app_shortcuts_through_and_declines_native_menu_split_and_find() {
+		use stencil_ui::{Key, KeyPress, Modifiers};
+		use stencil_window::Doc as _;
+
+		let settings = Settings { shell: String::from("/bin/sh"), ..Default::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let _id = app
+			.session
+			.new_browser("http://localhost:3000/", Where::Tab);
+		app.render();
+
+		let cmd = Modifiers { primary: true, ..Modifiers::default() };
+		let alt = Modifiers { alt: true, ..Modifiers::default() };
+		let press = |c: char, mods| KeyPress::new(Key::Char(c), mods);
+
+		// Normal browser mode: Tern owns ⌘D, ⌘F, ⌘+, ⌘-, ⌘0, ⌘[, ⌘], ⌘L and
+		// native menu enables SplitRight/Find.
+		assert!(super::super::keys::kept(&app, &press('d', cmd)), "normal mode owns ⌘D");
+		assert!(super::super::keys::kept(&app, &press('f', cmd)), "normal mode owns ⌘F");
+		assert!(super::super::keys::kept(&app, &press('=', cmd)), "normal mode owns ⌘+");
+		assert!(super::super::keys::kept(&app, &press('-', cmd)), "normal mode owns ⌘-");
+		assert!(super::super::keys::kept(&app, &press('0', cmd)), "normal mode owns ⌘0");
+		assert!(super::super::keys::kept(&app, &press('[', cmd)), "normal mode owns ⌘[");
+		assert!(super::super::keys::kept(&app, &press(']', cmd)), "normal mode owns ⌘]");
+		assert!(super::super::keys::kept(&app, &press('l', cmd)), "normal mode owns ⌘L");
+		assert!(!super::super::window::menu_declines(&app, Command::SplitRight));
+		assert!(!super::super::window::menu_declines(&app, Command::Find));
+
+		// Enter App Mode.
+		Command::AppMode.run(&mut app);
+		assert!(focused_app_mode(&app));
+		assert!(Command::AppMode.current(&app));
+
+		// App Mode passes all of ⌘D, ⌘F, ⌘+, ⌘-, ⌘0, ⌘[, ⌘], ⌘L through to the
+		// web app.
+		for ch in ['d', 'f', '=', '+', '-', '0', '[', ']', 'l'] {
+			assert!(
+				!super::super::keys::kept(&app, &press(ch, cmd)),
+				"App Mode must pass ⌘{ch} to the web app"
+			);
+		}
+		// Escape hatches & navigation stay owned by Tern, and Option chords
+		// remain untouched.
+		assert!(super::super::keys::kept(&app, &press('w', cmd)), "⌘W stays Tern escape hatch");
+		assert!(super::super::keys::kept(&app, &press('k', cmd)), "⌘K palette stays Tern");
+		assert!(super::super::keys::kept(&app, &press('1', alt)), "⌥1 tab chord stays untouched");
+
+		// Native menu bar keeps SplitRight and Find enabled and clickable,
+		// omitting only their colliding key equivalents while App Mode is
+		// focused.
+		assert!(super::super::window::menu_declines(&app, Command::SplitRight));
+		assert!(super::super::window::menu_declines(&app, Command::Find));
+		if let Some(bar) = super::super::window::menu_bar(&app) {
+			let entries =
+				stencil_platform::menu::resolve(&bar, stencil_platform::menu::Target::Mac, "Tern");
+			let find_item = |target_id: &str| {
+				fn walk(entries: &[stencil_platform::menu::Entry], id: &str) -> Option<(bool, bool)> {
+					for e in entries {
+						match e {
+							stencil_platform::menu::Entry::Item(i) if matches!(&i.command, stencil_platform::menu::Command::Id(s) if s == id) =>
+							{
+								return Some((i.enabled, i.accelerator.is_some()));
+							},
+							stencil_platform::menu::Entry::Branch(b) => {
+								if let Some(found) = walk(&b.entries, id) {
+									return Some(found);
+								}
+							},
+							_ => {},
+						}
+					}
+					None
+				}
+				walk(&entries, target_id)
+			};
+			assert_eq!(find_item(Command::SplitRight.id()), Some((true, false)));
+			assert_eq!(find_item(Command::Find.id()), Some((true, false)));
+		}
+
+		// User-remapped SplitRight chord (non-colliding) stays owned by Tern in
+		// App Mode.
+		let mut remapped = app.session.settings.clone();
+		let alt_cmd_d = super::super::keymap::extra_key(&remapped, "alt+cmd+d").expect("chord");
+		super::super::keymap::bind(
+			&mut remapped,
+			&alt_cmd_d,
+			&super::super::keymap::Action::Run(Command::SplitRight),
+		);
+		let (remapped_map, _) = super::super::keymap::Keymap::on(
+			stencil_termview::Keyboard::Apple,
+			&remapped,
+			&crate::plugins::PluginKeys::default(),
+		);
+		let alt_cmd = Modifiers { primary: true, alt: true, ..Modifiers::default() };
+		assert!(
+			super::super::keys::kept_with(
+				&app,
+				&remapped_map,
+				stencil_termview::Keyboard::Apple,
+				&press('d', alt_cmd),
+			),
+			"remapped SplitRight stays owned by Tern in App Mode"
+		);
+
+		// PC non-colliding defaults (Ctrl+Shift+Enter, Ctrl+Shift+[,
+		// Ctrl+Shift+]) stay owned by Tern in App Mode, while Ctrl+F still passes
+		// through.
+		let (pc_map, _) = super::super::keymap::Keymap::on(
+			stencil_termview::Keyboard::Linux,
+			&Settings::default(),
+			&crate::plugins::PluginKeys::default(),
+		);
+		let ctrl_shift = Modifiers { primary: true, shift: true, ..Modifiers::default() };
+		assert!(
+			super::super::keys::kept_with(
+				&app,
+				&pc_map,
+				stencil_termview::Keyboard::Linux,
+				&KeyPress::new(Key::Enter, ctrl_shift),
+			),
+			"PC Ctrl+Shift+Enter SplitRight stays owned by Tern in App Mode"
+		);
+		assert!(
+			super::super::keys::kept_with(
+				&app,
+				&pc_map,
+				stencil_termview::Keyboard::Linux,
+				&KeyPress::new(Key::Char('['), ctrl_shift),
+			),
+			"PC Ctrl+Shift+[ PrevPane stays owned by Tern in App Mode"
+		);
+		assert!(
+			super::super::keys::kept_with(
+				&app,
+				&pc_map,
+				stencil_termview::Keyboard::Linux,
+				&KeyPress::new(Key::Char(']'), ctrl_shift),
+			),
+			"PC Ctrl+Shift+] NextPane stays owned by Tern in App Mode"
+		);
+		assert!(
+			!super::super::keys::kept_with(
+				&app,
+				&pc_map,
+				stencil_termview::Keyboard::Linux,
+				&press('f', cmd),
+			),
+			"PC Ctrl+F still passes through to the web app in App Mode"
+		);
+
+		// Explicit menu click for SplitRight still splits around an App Mode
+		// block.
+		let panes_before = app.session.tab().expect("tab").root.leaves().len();
+		app.menu_action(Command::SplitRight.id());
+		assert_eq!(
+			app.session.tab().expect("tab").root.leaves().len(),
+			panes_before + 1,
+			"explicit Shell › Split Right menu action still splits around App Mode"
+		);
+
+		// Refocus the App Mode browser block, then exit App Mode and verify
+		// accelerators and Tern ownership are restored.
+		app.session.focus(_id);
+		app.render();
+		Command::AppMode.run(&mut app);
+		assert!(!focused_app_mode(&app));
+		assert!(super::super::keys::kept(&app, &press('d', cmd)));
+		assert!(super::super::keys::kept(&app, &press('f', cmd)));
+		assert!(super::super::keys::kept(&app, &press('l', cmd)));
+		assert!(!super::super::window::menu_declines(&app, Command::SplitRight));
+		assert!(!super::super::window::menu_declines(&app, Command::Find));
+		if let Some(bar) = super::super::window::menu_bar(&app) {
+			let entries =
+				stencil_platform::menu::resolve(&bar, stencil_platform::menu::Target::Mac, "Tern");
+			let has_accel = |target_id: &str| {
+				fn walk(entries: &[stencil_platform::menu::Entry], id: &str) -> Option<bool> {
+					for e in entries {
+						match e {
+							stencil_platform::menu::Entry::Item(i) if matches!(&i.command, stencil_platform::menu::Command::Id(s) if s == id) =>
+							{
+								return Some(i.accelerator.is_some());
+							},
+							stencil_platform::menu::Entry::Branch(b) => {
+								if let Some(found) = walk(&b.entries, id) {
+									return Some(found);
+								}
+							},
+							_ => {},
+						}
+					}
+					None
+				}
+				walk(&entries, target_id)
+			};
+			assert_eq!(has_accel(Command::SplitRight.id()), Some(true));
+			assert_eq!(has_accel(Command::Find.id()), Some(true));
+		}
 	}
 }

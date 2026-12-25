@@ -1879,6 +1879,99 @@ fn a_sent_tab_opens_with_its_splits_sizes_focus_name_and_color() {
 	assert_eq!(tab.color, Some(TabColor::Teal));
 }
 
+#[test]
+fn browser_app_mode_round_trips_omits_false_and_fails_closed_on_remote_hosts() {
+	let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
+	let normal = s.new_browser("http://localhost:3000/a", crate::session::file::Where::Beside);
+	let app_pane =
+		s.new_browser("http://localhost:3000/dashboard", crate::session::file::Where::Beside);
+	assert!(s.set_app_mode(app_pane, true));
+	assert!(s.is_app_mode(app_pane));
+	assert!(!s.is_app_mode(normal));
+
+	let json = serde_json::to_string(&s.structure(LOCAL)).expect("structure serializes");
+	assert_eq!(
+		json.matches(r#""app_mode":true"#).count(),
+		1,
+		"only enabled panes serialize app_mode"
+	);
+	assert!(!json.contains(r#""app_mode":false"#), "false must be omitted from JSON");
+
+	let back: Structure = serde_json::from_str(&json).expect("structure parses");
+	let saved_normal = back
+		.panes
+		.iter()
+		.find(|p| p.id == native(normal))
+		.expect("normal browser pane saved");
+	let saved_app = back
+		.panes
+		.iter()
+		.find(|p| p.id == native(app_pane))
+		.expect("app-mode browser pane saved");
+	assert!(!saved_normal.app_mode);
+	assert!(saved_app.app_mode);
+
+	let restored_local = saved_app.pane(LOCAL, app_pane);
+	assert!(restored_local.app_mode());
+	assert_eq!(restored_local.app_origin(), Some("http://localhost:3000"));
+
+	// Older structures without app_mode default to false.
+	let old: SavedPane = serde_json::from_str(
+		r#"{"id":1,"cwd":"/tmp","command":null,"browser":"http://localhost:3000/"}"#,
+	)
+	.expect("older pane parses");
+	assert!(!old.app_mode);
+	assert!(!old.pane(LOCAL, 1).app_mode());
+
+	// Remote-host browser blocks fail closed on restore even if saved with
+	// app_mode: true.
+	let remote: HostId = 1;
+	let restored_remote = saved_app.pane(remote, tagged(remote, saved_app.id));
+	assert!(!restored_remote.app_mode());
+	assert_eq!(restored_remote.app_origin(), None);
+}
+
+#[test]
+fn browser_app_mode_syncs_across_windows_on_same_origin_and_exits_on_mismatch() {
+	let dir = tempfile::tempdir().expect("dir");
+	let mut a = attached(dir.path());
+	let b = attached(dir.path());
+
+	let web = a.new_browser("http://localhost:3000/home", crate::session::file::Where::Beside);
+	let mut saved = SavedPane::of(a.pane(web).expect("pane"), native(web));
+	assert!(!saved.app_mode);
+
+	let mut old = vec![saved.pane(LOCAL, web)];
+	let client = b
+		.host(LOCAL)
+		.and_then(|h| h.link.client.clone())
+		.expect("client");
+	let config = stencil_term::Config::default();
+
+	// Enabling App Mode on window A syncs into window B while B is on the same
+	// origin.
+	saved.app_mode = true;
+	let synced = restore_pane(LOCAL, saved.clone(), &mut old, &client, &config);
+	assert!(synced.app_mode());
+	assert_eq!(synced.app_origin(), Some("http://localhost:3000"));
+
+	// If window B itself navigated to a different origin, it must NOT enter App
+	// Mode.
+	let mut diverged = synced;
+	diverged.tabs_mut().expect("tabs").shown_mut().url = String::from("https://other.example/");
+	let mut old = vec![diverged];
+	let after_mismatch = restore_pane(LOCAL, saved.clone(), &mut old, &client, &config);
+	assert!(!after_mismatch.app_mode());
+
+	// Disabling App Mode on window A clears it on window B.
+	let back_same = saved.pane(LOCAL, web);
+	assert!(back_same.app_mode());
+	saved.app_mode = false;
+	let mut old = vec![back_same];
+	let cleared = restore_pane(LOCAL, saved, &mut old, &client, &config);
+	assert!(!cleared.app_mode());
+}
+
 #[cfg(desktop)]
 #[test]
 fn attach_keeps_scrollback_that_arrives_before_a_snapshot_installs() {

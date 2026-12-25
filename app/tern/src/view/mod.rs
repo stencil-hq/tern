@@ -525,6 +525,9 @@ pub struct Tern {
 	pub insp_dock:            inspector_dock::Dock,
 	/// The native menu bar ([`window::menu_bar`]).
 	pub bar:                  stencil_window::Menus,
+	/// Whether the menu bar was last built with an App Mode browser block
+	/// focused (`SplitRight` and `Find` declined).
+	app_mode_menu:            bool,
 	/// Secure Keyboard Entry as the window last showed it.
 	pub secure:               secure::Secure,
 	/// The window controls drawn without server-side decorations.
@@ -911,6 +914,7 @@ impl Tern {
 			tree: files::TreeView::default(),
 			insp_dock: inspector_dock::Dock::default(),
 			bar: stencil_window::Menus::default(),
+			app_mode_menu: false,
 			secure: secure::Secure::default(),
 			csd: stencil_kit::chrome::controls::WindowControls::default(),
 			zoom: zoom::Zoom::default(),
@@ -1252,6 +1256,11 @@ impl Tern {
 	/// Host requests consume the final state of the mounted presentations:
 	/// banners and summons can already be displaying the pending toast.
 	fn commit_host_effects(&mut self) {
+		let app_mode_menu = browser::focused_app_mode(self);
+		if self.app_mode_menu != app_mode_menu {
+			self.app_mode_menu = app_mode_menu;
+			self.bar.set_bar(window::menu_bar(self));
+		}
 		carly::configure(self);
 		#[cfg(native)]
 		daemon::offer(self);
