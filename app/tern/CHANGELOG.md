@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Using Replace in the code editor could skip the next match
+
 ## 1.0.4
 
 ### Added

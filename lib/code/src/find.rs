@@ -1311,9 +1311,6 @@ impl CodeView {
 		};
 		self.apply(ui, doc, &tx);
 		self.find_changed(ui, doc);
-		if !all {
-			self.find_step(ui, doc, false);
-		}
 		Some(tx)
 	}
 

@@ -1150,6 +1150,24 @@ mod folding {
 	}
 }
 
+#[test]
+fn replace_selects_the_next_match_once() {
+	let (mut app, _) = app("foo foo foo", Layout::Block, 320.0, 200.0);
+	app.code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.search(ui, doc, "foo", true, false);
+			ui.set_input_value(view.search.find.nodes().replace, "bar");
+			view.find_replace(ui, doc, false).expect("first match");
+			assert_eq!(view.selections().primary().range(), 4..7);
+
+			ui.set_input_value(view.search.find.nodes().replace, "foobar");
+			view.find_replace(ui, doc, false).expect("second match");
+			assert_eq!(doc.text.text(0..doc.text.len()), "bar foobar foo");
+			assert_eq!(view.selections().primary().range(), 11..14);
+		})
+		.expect("mounted");
+}
+
 /// The selection's other occurrences on a mounted block view: tinted rows
 /// at once, scrollbar ticks once the selection rests, nothing under find.
 mod occurrences {
