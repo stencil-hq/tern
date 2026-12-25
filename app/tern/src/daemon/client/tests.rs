@@ -2527,3 +2527,18 @@ fn history_updates_carry_the_latest_screen_instance() {
 			.any(|update| matches!(update, Update::History { pane: 7, instance: 5, .. }))
 	);
 }
+
+/// The tray helper runs with [`crate::daemon::SOCKET_ENV`] naming the
+/// user's own socket: a daemon it starts there must not inherit it, or it
+/// shows no tray. One on another socket keeps it for its panes.
+#[test]
+fn only_a_daemon_on_a_moved_socket_inherits_the_socket_variable() {
+	let removed = |socket: &Path| {
+		daemon_command(Path::new("tern"), socket)
+			.get_envs()
+			.any(|(key, value)| key == crate::daemon::SOCKET_ENV && value.is_none())
+	};
+	let own = crate::daemon::own_socket_path().expect("the user's own socket");
+	assert!(removed(&own), "the user's own daemon");
+	assert!(!removed(&own.with_added_extension("moved")), "a daemon beside it");
+}

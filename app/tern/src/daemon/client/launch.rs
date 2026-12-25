@@ -150,14 +150,7 @@ pub(in crate::daemon) fn start_daemon(exe: &Path, socket: &Path) -> io::Result<(
 /// # Errors
 /// When the process cannot start.
 pub(in crate::daemon) fn spawn_daemon(exe: &Path, socket: &Path) -> io::Result<()> {
-	let mut command = std::process::Command::new(daemon_program(exe));
-	command
-		.arg("daemon")
-		.arg("--socket")
-		.arg(socket)
-		.stdin(std::process::Stdio::null())
-		.stdout(std::process::Stdio::null())
-		.stderr(std::process::Stdio::null());
+	let mut command = daemon_command(exe, socket);
 	#[cfg(unix)]
 	{
 		use std::os::unix::process::CommandExt as _;
@@ -194,6 +187,27 @@ pub(in crate::daemon) fn spawn_daemon(exe: &Path, socket: &Path) -> io::Result<(
 		tracing::warn!(pid, error = %error, "cannot start the daemon's reaper");
 	}
 	Ok(())
+}
+
+/// `exe`'s `tern daemon` on `socket`, with no stdio.
+///
+/// The user's own daemon does not inherit [`crate::daemon::SOCKET_ENV`]: the
+/// tray helper has it set to that very socket, and a daemon started with it
+/// takes itself for one moved elsewhere and shows no tray. On any other
+/// socket the daemon keeps it, for its panes to find the same daemon.
+pub(super) fn daemon_command(exe: &Path, socket: &Path) -> std::process::Command {
+	let mut command = std::process::Command::new(daemon_program(exe));
+	command
+		.arg("daemon")
+		.arg("--socket")
+		.arg(socket)
+		.stdin(std::process::Stdio::null())
+		.stdout(std::process::Stdio::null())
+		.stderr(std::process::Stdio::null());
+	if crate::daemon::own_socket_path().as_deref() == Some(socket) {
+		command.env_remove(crate::daemon::SOCKET_ENV);
+	}
+	command
 }
 
 /// The program `exe`'s `tern daemon` runs: Tern.app's own executable, as

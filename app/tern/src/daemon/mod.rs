@@ -856,10 +856,16 @@ pub const LOGIN: Agent = Agent::login("login", &["daemon", "--login"]);
 /// its state apart (`tern-%USERNAME%-admin.state`); the two never attach to
 /// each other's daemon.
 pub fn socket_path() -> Option<PathBuf> {
-	let env = Env::current();
-	let path = socket_path_in(env)?;
+	Env::current().path(SOCKET_ENV).or_else(own_socket_path)
+}
+
+/// Where the user's own daemon listens: [`socket_path`] unmoved by
+/// [`SOCKET_ENV`].
+fn own_socket_path() -> Option<PathBuf> {
+	let unset = |key: &str| (key != SOCKET_ENV).then(|| std::env::var_os(key)).flatten();
+	let path = socket_path_in(Env::new(&unset))?;
 	#[cfg(windows)]
-	if env.path(SOCKET_ENV).is_none() && transport::sid::elevated() {
+	if transport::sid::elevated() {
 		let mut name = path.into_os_string();
 		name.push("-admin");
 		return Some(PathBuf::from(name));

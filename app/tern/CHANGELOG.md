@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- The tray icon stayed gone after Restart Session Daemon from its menu, until the next start of Tern
+
 ## 1.0.4
 
 ### Added
