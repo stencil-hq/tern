@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Antigravity subagent transcripts skipped follow-up instructions sent by the main agent
+
 ## 1.0.4
 
 ### Added
