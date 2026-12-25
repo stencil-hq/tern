@@ -3645,11 +3645,19 @@ enum RepeatCount {
 	Auto { fit: bool },
 }
 
+/// The most tracks a `repeat(<integer>, …)` fills a list up to. Layout drops
+/// the tracks past its own limit, which is the same.
+const MAX_TRACKS: usize = 10_000;
+
 /// Parses a grid track list, `<track-list>` or `<auto-track-list>`:
 /// `repeat(<integer>, …)` expands; one `repeat(auto-fill | auto-fit, …)`
 /// may stand among tracks that are all `<fixed-size>`s, its own included.
+///
+/// An expansion stops at [`MAX_TRACKS`].
 pub fn track_list<'i>(input: &mut Parser<'i>) -> ResultAt<'i, TrackList> {
 	let mut list = TrackList { tracks: CssList::new(), repeat: None };
+	// Counts the tracks an expansion leaves out, too.
+	let mut all_fixed = true;
 	loop {
 		let state = input.state();
 		let at_end = matches!(input.next(), Err(_) | Ok(Token::Delim('/')));
@@ -3661,7 +3669,9 @@ pub fn track_list<'i>(input: &mut Parser<'i>) -> ResultAt<'i, TrackList> {
 			.try_parse(|i| i.expect_function_matching("repeat"))
 			.is_ok();
 		if !is_repeat {
-			list.tracks.push(track_size(input)?);
+			let track = track_size(input)?;
+			all_fixed &= track.is_fixed();
+			list.tracks.push(track);
 			continue;
 		}
 		let (count, inner) =
@@ -3679,11 +3689,15 @@ pub fn track_list<'i>(input: &mut Parser<'i>) -> ResultAt<'i, TrackList> {
 				}
 				Ok((count, inner))
 			})?;
+		all_fixed &= inner.iter().all(TrackSize::is_fixed);
 		match count {
 			RepeatCount::Times(count) if count > 0 && !inner.is_empty() => {
-				for _ in 0..count {
-					list.tracks.extend(inner.iter().cloned());
-				}
+				let tracks = count
+					.saturating_mul(inner.len())
+					.min(MAX_TRACKS.saturating_sub(list.tracks.len()));
+				list
+					.tracks
+					.extend(inner.iter().cycle().take(tracks).cloned());
 			},
 			RepeatCount::Auto { fit } if list.repeat.is_none() && !inner.is_empty() => {
 				let (Ok(start), Ok(end)) =
@@ -3700,7 +3714,7 @@ pub fn track_list<'i>(input: &mut Parser<'i>) -> ResultAt<'i, TrackList> {
 	if list.tracks.is_empty() {
 		return reject!("error.expected_a_track_list");
 	}
-	if list.repeat.is_some() && !list.tracks.iter().all(TrackSize::is_fixed) {
+	if list.repeat.is_some() && !all_fixed {
 		return reject!("error.invalid_repeat");
 	}
 	Ok(list)
