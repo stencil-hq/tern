@@ -2528,17 +2528,47 @@ fn history_updates_carry_the_latest_screen_instance() {
 	);
 }
 
-/// The tray helper runs with [`crate::daemon::SOCKET_ENV`] naming the
-/// user's own socket: a daemon it starts there must not inherit it, or it
-/// shows no tray. One on another socket keeps it for its panes.
+/// The tray helper runs with [`crate::daemon::SOCKET_ENV`] naming its
+/// daemon's socket. The daemon it starts there shows a tray again on the
+/// user's own socket, elevated or not, and none on a moved one.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
-fn only_a_daemon_on_a_moved_socket_inherits_the_socket_variable() {
-	let removed = |socket: &Path| {
-		daemon_command(Path::new("tern"), socket)
-			.get_envs()
-			.any(|(key, value)| key == crate::daemon::SOCKET_ENV && value.is_none())
+fn a_daemon_restarted_from_the_tray_shows_a_tray_of_its_own() {
+	use std::ffi::{OsStr, OsString};
+
+	use stencil_os::user::Env;
+
+	use crate::daemon::{SOCKET_ENV, is_own_daemon, own_socket_path_in};
+
+	let user = |key: &str| match key {
+		"USERNAME" => Some(OsString::from("alice")),
+		"XDG_RUNTIME_DIR" => Some(OsString::from("/run/user/1000")),
+		_ => None,
 	};
-	let own = crate::daemon::own_socket_path().expect("the user's own socket");
-	assert!(removed(&own), "the user's own daemon");
-	assert!(!removed(&own.with_added_extension("moved")), "a daemon beside it");
+	let shows_tray = |socket: &Path, own: &Path, elevated: bool| {
+		let command = tray_daemon_command(Path::new("tern"), socket, Some(own));
+		let mut args = command.get_args().skip_while(|arg| *arg != "--socket");
+		let listens = Path::new(args.nth(1).expect("the socket's argument"));
+		// The helper's environment, with what the command changes in it.
+		let env = |key: &str| match command.get_envs().find(|(name, _)| *name == key) {
+			Some((_, value)) => value.map(OsStr::to_owned),
+			None if key == SOCKET_ENV => Some(socket.into()),
+			None => user(key),
+		};
+		is_own_daemon(listens, Env::new(&env), elevated)
+	};
+	for elevated in [false, true] {
+		let own = own_socket_path_in(Env::new(&user), elevated).expect("the user's own socket");
+		if cfg!(windows) {
+			let pipe = if elevated {
+				r"\\.\pipe\tern-alice-admin"
+			} else {
+				r"\\.\pipe\tern-alice"
+			};
+			assert_eq!(own, Path::new(pipe));
+		}
+		assert!(shows_tray(&own, &own, elevated), "elevated: {elevated}");
+		let moved = own.with_added_extension("moved");
+		assert!(!shows_tray(&moved, &own, elevated), "moved, elevated: {elevated}");
+	}
 }

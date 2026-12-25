@@ -805,6 +805,8 @@ pub use state::{handoff_token, own_acp, read_state, state_dir, window_journals};
 use state::{held_marker, is_held};
 use stencil_os::user::Env;
 use stencil_platform::Agent;
+#[cfg(windows)]
+use transport::sid::elevated;
 #[cfg(native)]
 pub use whoami::main as whoami;
 
@@ -862,23 +864,41 @@ pub fn socket_path() -> Option<PathBuf> {
 /// Where the user's own daemon listens: [`socket_path`] unmoved by
 /// [`SOCKET_ENV`].
 fn own_socket_path() -> Option<PathBuf> {
-	let unset = |key: &str| (key != SOCKET_ENV).then(|| std::env::var_os(key)).flatten();
-	let path = socket_path_in(Env::new(&unset))?;
-	#[cfg(windows)]
-	if transport::sid::elevated() {
-		let mut name = path.into_os_string();
-		name.push("-admin");
-		return Some(PathBuf::from(name));
+	own_socket_path_in(Env::current(), elevated())
+}
+
+/// [`own_socket_path`] for a process in `env`, `elevated` or not.
+fn own_socket_path_in(env: Env<'_>, elevated: bool) -> Option<PathBuf> {
+	let path = default_socket_path_in(env)?;
+	if !elevated {
+		return Some(path);
 	}
-	Some(path)
+	let mut name = path.into_os_string();
+	name.push("-admin");
+	Some(PathBuf::from(name))
+}
+
+/// Whether this process runs elevated, which only Windows tells apart.
+#[cfg(not(windows))]
+const fn elevated() -> bool {
+	false
+}
+
+/// Whether a `tern daemon` on `socket`, started in `env`, is its user's own:
+/// the one that shows a tray ([module docs](self#tray)).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn is_own_daemon(socket: &std::path::Path, env: Env<'_>, elevated: bool) -> bool {
+	env.path(SOCKET_ENV).is_none() && own_socket_path_in(env, elevated).as_deref() == Some(socket)
 }
 
 /// [`socket_path`] for `env`: the network service finds a user's daemon
 /// from that user's login environment.
 pub fn socket_path_in(env: Env<'_>) -> Option<PathBuf> {
-	if let Some(path) = env.path(SOCKET_ENV) {
-		return Some(path);
-	}
+	env.path(SOCKET_ENV).or_else(|| default_socket_path_in(env))
+}
+
+/// [`socket_path_in`] unmoved by [`SOCKET_ENV`].
+pub(crate) fn default_socket_path_in(env: Env<'_>) -> Option<PathBuf> {
 	if cfg!(windows) {
 		let user = env.var("USERNAME")?;
 		return Some(PathBuf::from(format!(r"\\.\pipe\tern-{}", user.display())));

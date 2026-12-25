@@ -1,5 +1,7 @@
 //! Starting, stopping and replacing this machine's daemon process.
 
+use std::process::{Command, Stdio};
+
 use super::*;
 
 /// Whether the daemon on `socket` was gone within `wait`: its socket
@@ -107,6 +109,25 @@ pub(in crate::daemon) fn stop(pid: u32, socket: &Path) -> Result<(), String> {
 /// # Errors
 /// When the process cannot start.
 pub(in crate::daemon) fn start_daemon(exe: &Path, socket: &Path) -> io::Result<()> {
+	start(exe, socket, daemon_command(exe, socket))
+}
+
+/// [`start_daemon`] for the tray helper ([`tray_daemon_command`]).
+///
+/// # Errors
+/// When the process cannot start.
+pub(super) fn start_daemon_from_tray(exe: &Path, socket: &Path) -> io::Result<()> {
+	let own = crate::daemon::own_socket_path();
+	start(exe, socket, tray_daemon_command(exe, socket, own.as_deref()))
+}
+
+/// [`start_daemon`], spawning `command` where the launch agent does not
+/// start.
+#[cfg_attr(
+	not(target_os = "macos"),
+	expect(unused_variables, reason = "only macOS has a launch agent")
+)]
+fn start(exe: &Path, socket: &Path, command: Command) -> io::Result<()> {
 	#[cfg(target_os = "macos")]
 	if agent_serves(exe, socket) {
 		match stencil_platform::agent_process(&crate::daemon::AGENT) {
@@ -134,7 +155,7 @@ pub(in crate::daemon) fn start_daemon(exe: &Path, socket: &Path) -> io::Result<(
 			},
 		}
 	}
-	spawn_daemon(exe, socket)
+	spawn(command)
 }
 
 /// Spawns `exe`'s daemon program ([`daemon_program`]) on `socket` as a
@@ -150,7 +171,11 @@ pub(in crate::daemon) fn start_daemon(exe: &Path, socket: &Path) -> io::Result<(
 /// # Errors
 /// When the process cannot start.
 pub(in crate::daemon) fn spawn_daemon(exe: &Path, socket: &Path) -> io::Result<()> {
-	let mut command = daemon_command(exe, socket);
+	spawn(daemon_command(exe, socket))
+}
+
+/// Spawns `command`, a daemon's, detached as [`spawn_daemon`] says.
+fn spawn(mut command: Command) -> io::Result<()> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::process::CommandExt as _;
@@ -190,21 +215,25 @@ pub(in crate::daemon) fn spawn_daemon(exe: &Path, socket: &Path) -> io::Result<(
 }
 
 /// `exe`'s `tern daemon` on `socket`, with no stdio.
-///
-/// The user's own daemon does not inherit [`crate::daemon::SOCKET_ENV`]: the
-/// tray helper has it set to that very socket, and a daemon started with it
-/// takes itself for one moved elsewhere and shows no tray. On any other
-/// socket the daemon keeps it, for its panes to find the same daemon.
-pub(super) fn daemon_command(exe: &Path, socket: &Path) -> std::process::Command {
-	let mut command = std::process::Command::new(daemon_program(exe));
+fn daemon_command(exe: &Path, socket: &Path) -> Command {
+	let mut command = Command::new(daemon_program(exe));
 	command
 		.arg("daemon")
 		.arg("--socket")
 		.arg(socket)
-		.stdin(std::process::Stdio::null())
-		.stdout(std::process::Stdio::null())
-		.stderr(std::process::Stdio::null());
-	if crate::daemon::own_socket_path().as_deref() == Some(socket) {
+		.stdin(Stdio::null())
+		.stdout(Stdio::null())
+		.stderr(Stdio::null());
+	command
+}
+
+/// [`daemon_command`] for the tray helper, whose user's own daemon listens
+/// on `own`. The helper has [`crate::daemon::SOCKET_ENV`] set to its
+/// daemon's socket: a daemon on `own` that inherited it would take itself
+/// for one moved elsewhere and show no tray.
+pub(super) fn tray_daemon_command(exe: &Path, socket: &Path, own: Option<&Path>) -> Command {
+	let mut command = daemon_command(exe, socket);
+	if own == Some(socket) {
 		command.env_remove(crate::daemon::SOCKET_ENV);
 	}
 	command
