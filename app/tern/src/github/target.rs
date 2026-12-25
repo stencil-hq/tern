@@ -68,6 +68,11 @@ impl Repo {
 		(valid_owner(owner) && valid_name(name)).then(|| Self::new(owner, name))
 	}
 
+	/// Whether it lives on github.com.
+	pub fn is_github(&self) -> bool {
+		self.host == GITHUB
+	}
+
 	/// Its page: `https://github.com/owner/name`.
 	pub fn url(&self) -> String {
 		self.host_url(self)
@@ -528,9 +533,9 @@ mod tests {
 
 	#[test]
 	fn a_saved_repository_names_its_host_unless_it_is_github() {
-		let saved = r#"{"owner":"stencil-hq","name":"tern"}"#;
-		assert_eq!(serde_json::from_str::<Repo>(saved).unwrap(), tern());
-		assert_eq!(serde_json::to_string(&tern()).unwrap(), saved);
+		let saved = serde_json::json!({ "owner": "stencil-hq", "name": "tern" });
+		assert_eq!(serde_json::to_value(tern()).unwrap(), saved);
+		assert_eq!(serde_json::from_value::<Repo>(saved).unwrap(), tern());
 
 		let elsewhere =
 			Repo { host: "git.example.com".into(), ..Repo::new("group/subgroup", "tern") };
