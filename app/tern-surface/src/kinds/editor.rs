@@ -3315,11 +3315,10 @@ fn hook_scroll(cx: &mut Cx<'_>, id: &str, m: &Mounted) {
 		if ev.target != scroll {
 			return;
 		}
-		let zoom = st.zoom;
 		if let Some(m) = st.nodes.get(&key)
 			&& let Some(ed) = m.get::<Ed>()
 		{
-			place_thumb(ui, m.el, ed, zoom);
+			place_thumb(ui, m.el, ed);
 		}
 	});
 }
@@ -3328,8 +3327,8 @@ fn hook_scroll(cx: &mut Cx<'_>, id: &str, m: &Mounted) {
 /// (`.sf-ed-thumb.on`) while its capped text overflows, where the overlay
 /// scrollbar's thumb runs (the document's [`ScrollbarPolicy`]): a long text
 /// shows it holds more before anyone scrolls it, and the overlay's own thumb
-/// draws over it while that shows. `zoom` is the region's.
-fn place_thumb(ui: &mut Document, el: NodeId, ed: &Ed, zoom: f32) {
+/// draws over it while that shows.
+fn place_thumb(ui: &mut Document, el: NodeId, ed: &Ed) {
 	let (Some(scroll), Some(thumb)) = (ed.scroll, ed.thumb) else {
 		return;
 	};
@@ -3345,7 +3344,7 @@ fn place_thumb(ui: &mut Document, el: NodeId, ed: &Ed, zoom: f32) {
 	let size = (len * view.h / total).max(24.0).min(len);
 	let along = (ui.node(scroll).scroll[1] / (total - view.h)).clamp(0.0, 1.0);
 	let at = ui.offset_in(scroll, el);
-	let z = zoom.max(0.01);
+	let z = zoom(ui, el).max(0.01);
 	ui.style(thumb)
 		.set(P::Left, (at.x + view.w - inset - width) / z)
 		.set(P::Top, (at.y + inset + along * (len - size)) / z)
@@ -3769,7 +3768,7 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	if moved {
 		cx.st.refit.push(node.id().to_owned());
 	} else {
-		place_caret(cx.ui, ed, cx.st.zoom);
+		place_caret(cx.ui, ed);
 	}
 }
 
@@ -3778,7 +3777,7 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 pub fn settle(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	scroll_to(cx, node, m);
 	if let Some(ed) = m.get::<Ed>() {
-		place_thumb(cx.ui, m.el, ed, cx.st.zoom);
+		place_thumb(cx.ui, m.el, ed);
 	}
 }
 
@@ -3789,7 +3788,7 @@ fn scroll_to(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	let multi = node.kind() == Kind::Editor;
 	let top = Props(node.props()).count("topline").filter(|_| multi);
 	let ed = m.state::<Ed>();
-	place_gutters(cx.ui, ed, cx.st.zoom);
+	place_gutters(cx.ui, ed);
 	let (Some(scroll), Some(caret)) = (ed.scroll, ed.caret) else {
 		return;
 	};
@@ -3881,7 +3880,7 @@ fn line_pos(ui: &Document, flow: NodeId, d: &Drawn, runs: &[Run], start: usize) 
 }
 
 /// Aligns gutter entries with logical line starts, including wrapped lines.
-fn place_gutters(ui: &mut Document, ed: &Ed, zoom: f32) {
+fn place_gutters(ui: &mut Document, ed: &Ed) {
 	let (Some(flow), Some(d)) = (ed.text, ed.drawn.as_ref()) else {
 		return;
 	};
@@ -3893,6 +3892,7 @@ fn place_gutters(ui: &mut Document, ed: &Ed, zoom: f32) {
 	};
 	let origin = ui.rect_now(flow).raw();
 	let height = ui.client_size(flow).h;
+	let zoom = zoom(ui, flow);
 	let scale = if height > 0.0 { origin.h / height } else { 1.0 };
 	for i in 0..ui.children(flow).len() {
 		let gutter = ui.children(flow)[i];
@@ -3936,13 +3936,16 @@ fn line_start_byte(text: &str, line: usize) -> usize {
 	text.len()
 }
 
+/// The CSS zoom field `el` is drawn at: the region's, times that of a sheet
+/// scaled to its room (`forms_phone.rs`).
+fn zoom(ui: &Document, el: NodeId) -> f32 {
+	ui.node(el).style().computed.zoom()
+}
+
 /// Moves editor `ed`'s caret, drawn out of the text's lines at its flow's
 /// padding-box origin (`input.css`), to its place in the text
-/// ([`caret_place`]), else to the start of the flow's content. `zoom` is
-/// the region's ([`State::zoom`]).
-///
-/// [`State::zoom`]: crate::view::State::zoom
-fn place_caret(ui: &mut Document, ed: &mut Ed, zoom: f32) {
+/// ([`caret_place`]), else to the start of the flow's content.
+fn place_caret(ui: &mut Document, ed: &mut Ed) {
 	let (Some(flow), Some(caret)) = (ed.text, ed.caret) else {
 		return;
 	};
@@ -3963,6 +3966,7 @@ fn place_caret(ui: &mut Document, ed: &mut Ed, zoom: f32) {
 	let at = p - border;
 	if at != ed.at {
 		ed.at = at;
+		let zoom = zoom(ui, flow);
 		ui.style(caret)
 			.set(P::Transform, Transform::translate(at.x / zoom, at.y / zoom));
 	}

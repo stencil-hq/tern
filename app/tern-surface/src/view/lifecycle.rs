@@ -514,6 +514,7 @@ impl View {
 				changed |= sync_region(&mut cx, region, el, reflow);
 				if i == 1 {
 					kinds::forms_phone::sync(&mut cx);
+					kinds::forms_phone::sync_prompt(&mut cx);
 				}
 				if i == 2 {
 					let layer = cx.st.regions[2];
@@ -579,7 +580,10 @@ impl View {
 		}
 		changed |= decos;
 		sync_fold(&mut cx);
-		changed |= refocus(&mut cx);
+		if refocus(&mut cx) {
+			kinds::forms_phone::sync_typed(&mut cx);
+			changed = true;
+		}
 		send_unsent(&mut cx);
 		changed |= redraw_edited(&mut cx);
 		let blobs = env.surfaces.blob_version();

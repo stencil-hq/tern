@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- With the keyboard open, an extension's prompt in omp could hide its title, its field, the reason your input was refused and Submit
+
 ## 1.0.4
 
 ### Added
