@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening a TOML file nested thousands of levels deep crashed Tern
+
 ## 1.0.4
 
 ### Added
