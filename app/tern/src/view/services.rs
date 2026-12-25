@@ -530,6 +530,10 @@ fn session_news(app: &mut Tern) {
 	}
 	// Reconnected hosts must reach their block sessions before rendering.
 	super::reconnect::poll(app);
+	#[cfg(desktop)]
+	if polled == Polled::State {
+		super::hosts::update::reconcile(app);
+	}
 	if super::record::poll(app) || polled == Polled::State {
 		app.render_heard();
 	} else if polled == Polled::Screens {

@@ -44,8 +44,13 @@ pub enum UpdateEvent {
 	Installed(String),
 	/// The host runs that build, the newest, already.
 	Current(String),
-	/// Why it failed.
-	Failed(String),
+	/// Why it failed, and which version it tried if the build was resolved.
+	Failed {
+		/// The reason for the failure.
+		why:     String,
+		/// The version from the build index.
+		version: Option<String>,
+	},
 }
 
 /// An update of a host's service under way on a thread of its own,
@@ -93,7 +98,7 @@ impl HostUpdate {
 fn run(spec: &HostSpec, target: &str, emit: &mut dyn FnMut(UpdateEvent)) -> UpdateEvent {
 	let offer = match update::newest(target) {
 		Ok(offer) => offer,
-		Err(why) => return UpdateEvent::Failed(why),
+		Err(why) => return UpdateEvent::Failed { why, version: None },
 	};
 	let label = offer.release.label();
 	emit(UpdateEvent::Downloading {
@@ -114,7 +119,7 @@ fn run(spec: &HostSpec, target: &str, emit: &mut dyn FnMut(UpdateEvent)) -> Upda
 		Ok(false) => UpdateEvent::Current(label),
 		Err(why) => {
 			tracing::warn!(error = %why, "remote host update failed");
-			UpdateEvent::Failed(why)
+			UpdateEvent::Failed { why, version: Some(offer.release.version) }
 		},
 	}
 }

@@ -289,6 +289,8 @@ pub(in crate::view) fn install(app: &mut Tern) {
 	reactive::install::<Hosts>(&mut app.ui, bar, ());
 	#[cfg(native)]
 	app.subscribe(app.stage.root(), &[Capability::Hosts], poll);
+	#[cfg(desktop)]
+	update::listen(app);
 }
 
 /// Shows `state` on connection dot `dot` (`.tn-hdot` plus its state

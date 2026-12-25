@@ -1066,6 +1066,15 @@ fn a_window_updates_a_users_service_over_its_link_from_the_build_index() {
 		std::thread::sleep(Duration::from_millis(20));
 	}
 	assert_eq!(server.updates.restart.exe.lock().as_deref(), Some(install.exe()));
+
+	// The accept loop in this test does not restart the process. A second
+	// client arriving before the restart should receive the busy refusal.
+	let refused = client::update_service(&spec, &options, &Build::from(&offer), &mut |_, _| {});
+	assert_eq!(
+		refused.as_ref().map_err(String::as_str),
+		Err("Another update of this host is under way.")
+	);
+	assert_eq!(downloads.load(Ordering::SeqCst), 1);
 }
 
 /// The system service installs as root no build a client names: it takes

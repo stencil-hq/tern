@@ -59,7 +59,7 @@ use crate::daemon::{
 use crate::daemon::{
 	client::{Client, GitLink, LinkState},
 	identity::Identity,
-	remote::{Service, Upgrade},
+	remote::Service,
 	wire::{SharedHost, Viewers},
 };
 
@@ -740,13 +740,6 @@ impl Host {
 			.staged
 			.clone()
 			.or_else(|| self.link.client().and_then(Client::service))
-	}
-
-	/// How to update it, while attached and running a Tern older than this
-	/// one, or any this development build could update
-	/// ([`Service::upgrade`]).
-	pub fn upgrade(&self) -> Option<Upgrade> {
-		self.service()?.upgrade(crate::release())
 	}
 
 	/// The hosts its machine saved and shares, as its daemon last said them

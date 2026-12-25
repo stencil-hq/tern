@@ -34,9 +34,8 @@ use crate::{
 /// build, once accepted.
 const UPDATE_WAIT: Duration = Duration::from_secs(30);
 
-/// How long the service waits, after saying an update is installed, for
-/// the client to hang up before it starts again (closing first would drop
-/// the news).
+/// How long the service waits for the client to read the outcome and hang up
+/// (closing first would drop the news).
 const UPDATE_GOODBYE: Duration = Duration::from_secs(3);
 
 /// How the service takes an update over the link, over its installation.
@@ -179,14 +178,18 @@ pub(super) async fn serve_update(
 ) {
 	let outcome = update_service(server, peer, identity, &mut send, &mut recv).await;
 	match outcome {
-		Ok(Some(exe)) => {
-			// The client hangs up once it has the news.
-			let _ = tokio::time::timeout(UPDATE_GOODBYE, read_frame(&mut recv, proto::MAX_AUTH_FRAME))
-				.await;
+		Ok(restart) => {
+			// The client hangs up once it reads Updated, even for a refusal.
+			if send.finish().is_ok() {
+				let _ =
+					tokio::time::timeout(UPDATE_GOODBYE, read_frame(&mut recv, proto::MAX_AUTH_FRAME))
+						.await;
+			}
 			conn.close(0, b"bye");
-			server.updates.restart.request(exe);
+			if let Some(exe) = restart {
+				server.updates.restart.request(exe);
+			}
 		},
-		Ok(None) => conn.close(0, b"bye"),
 		Err(error) => {
 			log(peer, &format!("left the update: {error}"));
 			conn.close(0, b"bye");

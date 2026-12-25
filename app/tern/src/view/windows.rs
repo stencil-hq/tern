@@ -1507,6 +1507,7 @@ fn show(
 	session.join_daemon(client, welcome);
 	let mut app = Tern::new(session);
 	super::account::share(owner, &mut app);
+	super::hosts::update::share(owner, &mut app);
 	stencil_kit::set_glass(&mut app.ui);
 	match action {
 		Open::Quick => {

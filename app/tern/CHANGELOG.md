@@ -76,6 +76,7 @@ versions (`src/changelog.rs`).
 
 #### Remote
 
+- Two windows could update the same host at once, then keep showing “Update failed” even after the host reconnected on the new version
 - Over a slow or dropped remote connection, a restarted terminal could show its old scrollback, or a chat could go blank
 - Linux hosts: one program running out of memory could drop every connection (existing hosts need `OOMPolicy=continue` in `tern-remote.service`)
 
