@@ -623,9 +623,26 @@ impl Transcript {
 		self.rewind_prefix = 0;
 	}
 
+	/// The kept entries can include attachments and tools without any dialogue.
+	pub(crate) fn has_rewind_dialogue(&self) -> bool {
+		self
+			.items
+			.iter()
+			.take(self.rewind_prefix)
+			.any(|item| match &item.entry {
+				Entry::User(user) => !user.text.trim().is_empty(),
+				Entry::Turn(turn) => turn
+					.blocks
+					.iter()
+					.any(|block| matches!(block, Block::Text(text, _) if !text.trim().is_empty())),
+				_ => false,
+			})
+	}
+
 	/// One model-only block of prior conversation, never a sequence of
 	/// prompts to run. JSON string quoting keeps even multiline messages
-	/// within their own record. Exclude tools, attachments and thoughts.
+	/// within their own record. Exclude tools, attachments, thoughts and
+	/// notices.
 	pub fn rewind_context(&self) -> Option<acp::ContentBlock> {
 		if self.rewind_prefix == 0 {
 			return None;

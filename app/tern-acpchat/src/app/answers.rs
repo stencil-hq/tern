@@ -14,7 +14,7 @@ use super::{
 	sign_in::{AuthNeed, auth_need, merge_methods},
 };
 use crate::{
-	model::{CardAction, Tone},
+	model::{CardAction, Entry, Tone},
 	osc,
 	overlay::Feed,
 	overlays::{auth, picker},
@@ -131,6 +131,21 @@ impl App {
 							self.sign_in.offer = None;
 							self.news.forget();
 							self.transcript.start_session(keep);
+							if self.transcript.has_rewind_dialogue() {
+								let text = stencil_i18n::tr!(
+									"app_answers.still_has_the_earlier_messages",
+									agent = self.name()
+								);
+								// Editing the same prompt again can keep its notice.
+								let last = self.transcript.items().last().map(|item| &item.entry);
+								if !matches!(
+									last,
+									Some(Entry::Notice { tone: Tone::Info, text: previous, href: None })
+										if *previous == text
+								) {
+									self.transcript.notice(Tone::Info, text);
+								}
+							}
 							ui.raw(&osc::title(self.name()));
 						}
 						if let Some(place) = renewal {

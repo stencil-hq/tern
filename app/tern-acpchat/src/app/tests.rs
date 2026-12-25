@@ -1283,23 +1283,8 @@ fn rewinding_an_antigravity_chat_forks_it_after_the_answer_before_the_prompt() {
 		"agentCapabilities": {"loadSession": true, "sessionCapabilities": {"fork": {}, "resume": {}}},
 	});
 	let rewound = |ids: bool| {
-		let mut chat = Chat::with(init.clone());
-		for (prompt, answer, step) in [("first", "ONE", "step-2"), ("second", "TWO", "step-4")] {
-			chat.submit(prompt, Delivery::Interrupt);
-			let mut chunk = json!({"sessionUpdate": "agent_message_chunk",
-				"content": {"type": "text", "text": answer}});
-			if ids {
-				chunk["messageId"] = json!(step);
-			}
-			let update = serde_json::from_value(chunk).expect("a reply chunk");
-			let note = acp::SessionNotification::new(acp::SessionId::new("s1"), update);
-			chat.app.event(&mut chat.ui, Event::Update(note));
-			chat.answer(Some(prompt), Ok(json!({"stopReason": "end_turn"})));
-		}
-		let second = (0..chat.app.transcript.items().len())
-			.find(|&i| chat.app.transcript.user_text(i) == Some("second"))
-			.expect("the second prompt");
-		chat.app.rewind(second);
+		let mut chat = rewind_chat(init.clone(), ids);
+		rewind_to(&mut chat, "second");
 		assert_eq!(chat.app.draft.composer.text, "second");
 		chat
 	};
@@ -1321,6 +1306,8 @@ fn rewinding_an_antigravity_chat_forks_it_after_the_answer_before_the_prompt() {
 		(&load["method"], &load["params"]["sessionId"]),
 		(&json!("session/load"), &json!("s2"))
 	);
+	chat.reply(|p| matches!(p, Pending::Load(_)), Ok(json!({})));
+	assert_eq!(rewind_notices(&chat), 0);
 
 	// agy won't fork a conversation that has run subagents: the messages
 	// before the prompt go along as text.
@@ -1334,6 +1321,7 @@ fn rewinding_an_antigravity_chat_forks_it_after_the_answer_before_the_prompt() {
 	};
 	chat.reply(|p| matches!(p, Pending::Fork(_)), Err(error));
 	assert_eq!(chat.wire(4)[3]["method"], "session/new");
+	assert_eq!(rewind_notices(&chat), 0, "the replacement hasn't opened");
 	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s3"})));
 	assert_eq!(chat.app.draft.composer.text, "second");
 	let texts: Vec<&str> = (0..chat.app.transcript.items().len())
@@ -1349,6 +1337,13 @@ fn rewinding_an_antigravity_chat_forks_it_after_the_answer_before_the_prompt() {
 			.iter()
 			.any(|item| matches!(item.entry, Entry::Error { .. }))
 	);
+	assert_eq!(rewind_notices(&chat), 1);
+	let Some(Entry::Notice { tone: Tone::Info, text, href: None }) =
+		chat.app.transcript.items().last().map(|item| &item.entry)
+	else {
+		panic!("an inline notice at the end of the kept conversation");
+	};
+	let notice = text.clone();
 	// The new session counts its steps from the start, so the kept answer's id
 	// names another message there: editing again can't cut at it.
 	chat.submit("second", Delivery::Interrupt);
@@ -1363,9 +1358,96 @@ fn rewinding_an_antigravity_chat_forks_it_after_the_answer_before_the_prompt() {
 		.expect("the second prompt");
 	chat.app.rewind(second);
 	assert_eq!(chat.wire(6)[5]["method"], "session/new");
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s4"})));
+	assert_eq!(rewind_notices(&chat), 1, "no duplicate at the same rewind point");
+	chat.submit("second", Delivery::Interrupt);
+	let sent = chat.wire(7);
+	let history = sent[6]["params"]["prompt"][0]["text"]
+		.as_str()
+		.expect("the context block");
+	assert!(history.contains("User: \"first\"") && history.contains("Assistant: \"ONE\""));
+	assert!(!history.contains(&notice), "the inline notice isn't dialogue");
 
 	// An older agy sends no ids to cut at.
 	assert_eq!(rewound(false).wire(3)[2]["method"], "session/new");
+}
+
+fn rewind_chat(init: Value, ids: bool) -> Chat {
+	let mut chat = Chat::with(init);
+	for (prompt, answer, step) in [("first", "ONE", "step-2"), ("second", "TWO", "step-4")] {
+		chat.submit(prompt, Delivery::Interrupt);
+		let mut chunk = json!({"sessionUpdate": "agent_message_chunk",
+			"content": {"type": "text", "text": answer}});
+		if ids {
+			chunk["messageId"] = json!(step);
+		}
+		chat.update_in("s1", chunk);
+		chat.answer(Some(prompt), Ok(json!({"stopReason": "end_turn"})));
+	}
+	chat
+}
+
+fn rewind_to(chat: &mut Chat, prompt: &str) {
+	let entry = (0..chat.app.transcript.items().len())
+		.find(|&i| chat.app.transcript.user_text(i) == Some(prompt))
+		.expect("the prompt to edit");
+	chat.app.rewind(entry);
+}
+
+fn rewind_notices(chat: &Chat) -> usize {
+	chat
+		.app
+		.transcript
+		.items()
+		.iter()
+		.filter(|item| matches!(item.entry, Entry::Notice { tone: Tone::Info, .. }))
+		.count()
+}
+
+#[test]
+fn an_agent_that_cannot_cut_shows_a_rewind_notice_only_after_the_replacement_opens() {
+	let mut chat =
+		rewind_chat(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}), true);
+	rewind_to(&mut chat, "second");
+	assert_eq!(chat.wire(3)[2]["method"], "session/new");
+	let error = RpcError { code: -32603, message: "Could not start".into(), data: None };
+	chat.reply(|p| matches!(p, Pending::New(..)), Err(error));
+	assert_eq!(rewind_notices(&chat), 0);
+	assert!(matches!(
+		chat.app.transcript.items().last().map(|item| &item.entry),
+		Some(Entry::Error { .. })
+	));
+
+	rewind_to(&mut chat, "second");
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s2"})));
+	assert_eq!(rewind_notices(&chat), 1);
+
+	chat.submit("/new", Delivery::Interrupt);
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s3"})));
+	assert_eq!(rewind_notices(&chat), 0, "an ordinary new chat");
+}
+
+#[test]
+fn rewinding_to_the_first_prompt_shows_no_notice() {
+	let mut chat = rewind_chat(json!({"protocolVersion": 1}), false);
+	rewind_to(&mut chat, "first");
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s2"})));
+	assert_eq!(rewind_notices(&chat), 0);
+}
+
+#[test]
+fn rewinding_past_an_attachment_without_any_dialogue_shows_no_notice() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+	chat.app.transcript.submit("", 1, 1_000);
+	chat
+		.app
+		.transcript
+		.end_turn(End::Response(json!({"stopReason": "end_turn"})), 1_100);
+	chat.submit("second", Delivery::Interrupt);
+	chat.answer(Some("second"), Ok(json!({"stopReason": "end_turn"})));
+	rewind_to(&mut chat, "second");
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s2"})));
+	assert_eq!(rewind_notices(&chat), 0);
 }
 
 #[test]

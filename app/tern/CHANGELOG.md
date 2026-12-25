@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- The chat gave no notice when a rewind kept earlier messages but left out tool results and attachments
+
 ## 1.0.4
 
 ### Added
