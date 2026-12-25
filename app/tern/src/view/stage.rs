@@ -4625,6 +4625,8 @@ pub fn focus_grid(app: &mut Tern) {
 		return;
 	}
 	let Some(id) = app.session.focus_id() else {
+		// An empty session has no pane to take focus from the last one's.
+		super::softkeys::let_go(app);
 		return;
 	};
 	// A shown field or dialog outside the panes (the find bar, a sheet, the

@@ -3598,6 +3598,8 @@ fn palette_key(doc: &mut Document, ev: &mut Event, handle: PaletteHandle) -> boo
 
 #[cfg(test)]
 mod tests {
+	use stencil_ui::{InputEvent, Key, Modifiers};
+
 	use super::{Action, Command, Scope, Tern};
 	use crate::{session::Session, settings::Settings};
 
@@ -3685,6 +3687,51 @@ mod tests {
 		super::run_found(&mut app, pick, "publish");
 		assert_eq!(app.session.space, away, "switched to the pane's session");
 		assert_eq!(app.session.focus_id(), Some(there), "focused the pane");
+	}
+
+	/// ↵ on a session without tabs switches there and stays, though closing
+	/// the palette gave focus back to the terminal it opened over; Escape
+	/// leaves that terminal its focus.
+	#[test]
+	fn choosing_an_empty_session_leaves_the_focused_terminal() {
+		let settings = Settings {
+			shell: "/bin/sh".to_owned(),
+			close_empty_sessions: false,
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let home = app.session.space;
+		let empty = app.session.new_space(Some("empty".to_owned()));
+		app.session.close_tab(app.session.nav.active);
+		app.session.switch_space(home);
+		app.render();
+		let terminal = app.ui.focused().expect("the terminal has the keys");
+
+		let press = |app: &mut Tern, key| {
+			super::toggle_scope(app, Scope::Sessions);
+			super::set_query(app, "empty");
+			app.ui.handle_input(InputEvent::KeyDown {
+				key,
+				mods: Modifiers::default(),
+				repeat: false,
+				physical: Default::default(),
+			});
+			// The closed palette's focus events, then what they deferred.
+			for _ in 0..3 {
+				app.drain_deferred();
+				app.ui.dispatch_pending();
+			}
+			app.drain_deferred();
+		};
+		press(&mut app, Key::Escape);
+		assert_eq!((app.session.space, app.ui.focused()), (home, Some(terminal)));
+
+		press(&mut app, Key::Enter);
+		assert_eq!(app.session.space, empty, "the chosen session stays shown");
+		assert!(app.session.space_tabs(empty).is_empty(), "and empty");
+		assert_eq!(app.ui.focused(), None, "no pane out of sight has the keys");
 	}
 
 	/// The Running scope lists the panes of every session where a command

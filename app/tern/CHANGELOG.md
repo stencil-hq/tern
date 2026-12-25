@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Switching to a session without tabs could jump back, or send your typing to a file hidden in the session you left
+
 ## 1.0.4
 
 ### Added

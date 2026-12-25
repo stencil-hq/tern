@@ -250,15 +250,15 @@ pub fn end_typing(app: &mut Tern, pane: u64) {
 	follow_focus(app);
 }
 
-/// Lets go of what the panes may not keep while [`may_focus`] says no
-/// (`stage::focus_grid`).
+/// Lets go of what the panes may not keep while [`may_focus`] says no, or
+/// while the session shown is empty (`stage::focus_grid`).
 ///
 /// That is a pane's input, so the keyboard goes down, and focus resting in
 /// a pane the session's focus left (a canvas, a board's cards). No pane
-/// takes it from there on a touch client, so its queued focus event would
-/// claim the pane back (`stage::mount_pane`) and the drawer's or the
-/// switcher's choice would not stick. The peeked pane, shown over the
-/// focused one, keeps its own.
+/// takes it from there on a touch client or in an empty session, so its
+/// queued focus event would claim the pane back (`stage::mount_pane`) and
+/// the drawer's, the switcher's or the palette's choice would not stick. The
+/// peeked pane, shown over the focused one, keeps its own.
 pub fn let_go(app: &mut Tern) {
 	let Some(focused) = app.ui.focused() else {
 		return;
