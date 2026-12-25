@@ -77,7 +77,7 @@ use self::unix::Local;
 use self::windows::Local;
 use crate::{
 	CellSize, Event, Key, KeyAction, KeyEvent, Mods, MouseButton, MouseEvent, RelayedBlob,
-	RelayedImage, Screen,
+	RelayedImage, Screen, surface::ComposerDraft,
 };
 #[cfg(native)]
 use crate::{Config, TermProgram, shell, terminfo};
@@ -314,6 +314,11 @@ pub trait Link: Send {
 	fn tell_checkout(&mut self, _shown: bool) -> bool {
 		false
 	}
+
+	/// Whether nothing is behind the link any more ([`Terminal::detach`]).
+	fn gone(&self) -> bool {
+		false
+	}
 }
 
 /// Whether resizing `screen` to `cols`×`rows` fits a full-screen program's
@@ -339,6 +344,27 @@ pub enum Sight {
 	/// nothing (an older session daemon): the window tells its tab
 	/// switches only.
 	Shared,
+}
+
+/// The link of a terminal whose far end is gone ([`Terminal::detach`]).
+struct Gone;
+
+impl Link for Gone {
+	fn write(&mut self, _bytes: &[u8]) {}
+
+	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
+
+	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
+
+	fn exit_status(&mut self) -> Option<i32> {
+		None
+	}
+
+	fn clear(&mut self) {}
+
+	fn gone(&self) -> bool {
+		true
+	}
 }
 
 /// A program served nowhere: a test hands its [`Terminal::remote`] the
@@ -739,6 +765,10 @@ pub struct Terminal {
 	/// Its program started with Tern's shell integration
 	/// ([`Terminal::integrated`]).
 	integrated:      bool,
+	/// Cut off with output still to parse ([`Terminal::settle`]).
+	draining:        bool,
+	/// What the lost program's composer showed ([`Terminal::take_composed`]).
+	composed:        Option<ComposerDraft>,
 }
 
 /// Input held back for a shell's first prompt ([`Terminal::expect_prompt`]).
@@ -932,6 +962,8 @@ impl Terminal {
 			held: None,
 			deferred: None,
 			integrated,
+			draining: false,
+			composed: None,
 		})
 	}
 
@@ -982,6 +1014,8 @@ impl Terminal {
 			held: None,
 			deferred: None,
 			integrated: false,
+			draining: false,
+			composed: None,
 		})
 	}
 
@@ -1012,6 +1046,8 @@ impl Terminal {
 			held:                None,
 			deferred:            None,
 			integrated:          false,
+			draining:            false,
+			composed:            None,
 		}
 	}
 
@@ -1081,12 +1117,87 @@ impl Terminal {
 		matches!(self.backend, Backend::Remote { .. })
 	}
 
+	/// Cuts a remote terminal off its lost far end. What the program wrote
+	/// stays to be read, scrolled, searched and copied, whatever size the
+	/// terminal takes from then on; input of every kind goes nowhere, now and
+	/// later, and leaves the view where it is. Output that came before and is
+	/// not parsed yet still goes to the screen ([`Self::settle`]).
+	pub fn detach(&mut self) {
+		#[cfg_attr(
+			wasm,
+			expect(irrefutable_let_patterns, reason = "every terminal is remote on the web")
+		)]
+		let Backend::Remote { link, .. } = &mut self.backend else {
+			return;
+		};
+		*link = Box::new(Gone);
+		self.held = None;
+		self.deferred = None;
+		#[cfg(unix)]
+		{
+			self.asking = None;
+		}
+		self.draining = true;
+		self.settle();
+	}
+
+	/// Goes on with the output a [`Self::detach`] found unparsed, as a pump
+	/// does; true when that was the last of it. Until then the terminal
+	/// takes no other size: that output was written for this one.
+	pub fn settle(&mut self) -> bool {
+		#[cfg_attr(
+			wasm,
+			expect(irrefutable_let_patterns, reason = "every terminal is remote on the web")
+		)]
+		let Backend::Remote { inbox, .. } = &mut self.backend else {
+			return false;
+		};
+		if !self.draining || !self.state.drain(inbox) {
+			return false;
+		}
+		*inbox = Inbox::new();
+		self.draining = false;
+		let screen = self.state.screen_mut();
+		self.composed = screen.surfaces().prompt();
+		screen.far_end_gone();
+		self.flush_replies();
+		true
+	}
+
+	/// Whether output that came before [`Self::detach`] is still to be parsed
+	/// ([`Self::settle`]).
+	#[must_use]
+	pub const fn draining(&self) -> bool {
+		self.draining
+	}
+
+	/// Takes the prompt the lost program last showed in its composer
+	/// ([`crate::Surfaces::prompt`]), which its closed surface shows no more.
+	pub const fn take_composed(&mut self) -> Option<ComposerDraft> {
+		self.composed.take()
+	}
+
+	/// A terminal showing `screen`, the last its far end sent before it was
+	/// lost, as one [`Self::detach`] cut off.
+	#[must_use]
+	pub fn kept(screen: Screen) -> Self {
+		let mut term = Self::remote(screen, Gone, &Inbox::new());
+		term.detach();
+		term
+	}
+
+	/// Whether [`Self::detach`] cut this terminal off its far end.
+	#[must_use]
+	pub fn detached(&self) -> bool {
+		matches!(&self.backend, Backend::Remote { link, .. } if link.gone())
+	}
+
 	/// Whether a remote program's link is lost and holds what is written to
 	/// it until it is back ([`Link::holds_input`]): a surface's clicks made
 	/// now act on a frame the program may no longer show.
 	#[must_use]
 	pub fn input_held(&self) -> bool {
-		matches!(&self.backend, Backend::Remote { link, .. } if link.holds_input())
+		matches!(&self.backend, Backend::Remote { link, .. } if self.draining || link.holds_input())
 	}
 
 	/// Whether the far end tells the program's surfaces its size
@@ -1151,7 +1262,7 @@ impl Terminal {
 	/// the screen): the host should pump again soon, whether or not it draws.
 	#[must_use]
 	pub fn backlogged(&self) -> bool {
-		self.state.backlogged()
+		self.draining || self.state.backlogged()
 	}
 
 	/// Parses this remote terminal's output on a background worker,
@@ -1327,6 +1438,9 @@ impl Terminal {
 	/// for `kitten ssh` (a password, say), input answers it instead of
 	/// reaching the program.
 	pub fn write(&mut self, bytes: &[u8]) {
+		if self.detached() {
+			return;
+		}
 		self.state.screen_mut().scroll_display(i32::MIN);
 		if let Some(input) = &mut self.deferred {
 			input.write(bytes);
@@ -1359,6 +1473,9 @@ impl Terminal {
 	/// the flavors are dropped. A remote terminal hands the paste to the far
 	/// end ([`Link::paste`]).
 	pub fn paste(&mut self, text: &str, flavors: Vec<(String, Vec<u8>)>) {
+		if self.detached() {
+			return;
+		}
 		if let Some(input) = &mut self.deferred {
 			self.state.screen_mut().scroll_display(i32::MIN);
 			input.paste(text, flavors);
@@ -1421,6 +1538,9 @@ impl Terminal {
 	/// kitty does.
 	#[must_use]
 	pub fn key(&mut self, event: &KeyEvent<'_>) -> bool {
+		if self.detached() {
+			return false;
+		}
 		// Pushed kitty flags win over modifyOtherKeys, as in kitty and foot.
 		let flags = self.screen().key_flags();
 		let other = if flags == 0 {
@@ -1525,6 +1645,9 @@ impl Terminal {
 	/// nothing in any other encoding. Returns whether a report was written.
 	#[must_use]
 	pub fn mouse_leave(&mut self, mods: crate::Mods, x: u32, y: u32) -> bool {
+		if self.detached() {
+			return false;
+		}
 		match crate::mouse::encode_mouse_leave(mods, x, y, self.screen().mouse_encoding()) {
 			Some(bytes) => {
 				self.write(&bytes);
@@ -1577,6 +1700,9 @@ impl Terminal {
 	/// it and [`Terminal::pump_tee`] passes it on to every mirror. A remote
 	/// terminal asks the far end instead ([`Link::clear`]).
 	pub fn clear(&mut self) {
+		if self.detached() {
+			return;
+		}
 		match &mut self.backend {
 			Backend::Remote { link, .. } => {
 				link.clear();
@@ -1602,6 +1728,9 @@ impl Terminal {
 	/// screen. The pixel size reported to the pty keeps the last cell size set
 	/// with [`Terminal::resize_pixels`].
 	pub fn resize(&mut self, cols: u16, rows: u16) {
+		if self.draining {
+			return;
+		}
 		let (cols, rows) = (cols.max(1), rows.max(1));
 		if !self.untold && (cols, rows) == (self.screen().cols(), self.screen().rows()) {
 			return;
@@ -1613,6 +1742,9 @@ impl Terminal {
 	/// pseudoterminal both the cell count and the pixel size, as kitty's
 	/// window does.
 	pub fn resize_pixels(&mut self, cols: u16, rows: u16, cell: CellSize) {
+		if self.draining {
+			return;
+		}
 		let (cols, rows) = (cols.max(1), rows.max(1));
 		let screen = self.state.screen_mut();
 		let cell_changed = screen.cell_size() != cell;
@@ -1628,6 +1760,9 @@ impl Terminal {
 	/// view resizing frame by frame over a shell that redraws its prompt on
 	/// every size it hears of ([`Screen::redraws_prompt`]).
 	pub fn reflow_pixels(&mut self, cols: u16, rows: u16, cell: CellSize) {
+		if self.draining {
+			return;
+		}
 		let (cols, rows) = (cols.max(1), rows.max(1));
 		let screen = self.state.screen_mut();
 		let cell_changed = screen.cell_size() != cell;
@@ -1645,6 +1780,9 @@ impl Terminal {
 	/// scrollback packed until [`Terminal::settle_reflow`], and notifies the
 	/// pseudoterminal when `tell` is true.
 	pub fn resize_interactive(&mut self, cols: u16, rows: u16, cell: CellSize, tell: bool) {
+		if self.draining {
+			return;
+		}
 		let (cols, rows) = (cols.max(1), rows.max(1));
 		let screen = self.state.screen_mut();
 		let cell_changed = screen.cell_size() != cell;

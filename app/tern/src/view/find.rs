@@ -71,7 +71,10 @@ use super::{
 	surface::NodeHit,
 	touch::{self, Haptic},
 };
-use crate::{daemon::wire::SurfaceSearchHit, session::Session};
+use crate::{
+	daemon::wire::SurfaceSearchHit,
+	session::{Pane, Session},
+};
 
 /// One match.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -696,7 +699,7 @@ pub fn follow(app: &mut Tern) {
 		let Tern { ui, session, stage, find, .. } = &mut *app;
 		if let Some((top, h)) = stage.surfaces(id).and_then(|views| views.hit_offset(n.key))
 			&& let (Some(term), Some(handle)) =
-				(session.pane_mut(id).and_then(|p| p.term.as_mut()), stage.grid_handle(id))
+				(session.pane_mut(id).and_then(Pane::shown_mut), stage.grid_handle(id))
 		{
 			handle.with_term(ui, Some(term), |grid, ui, term| {
 				if let Some(term) = term {
@@ -771,7 +774,7 @@ fn unmark(app: &mut Tern, id: u64) {
 	app.find.nudge = 0.0;
 	app.ui.remove_class(app.find.bar().nodes().root, "dodged");
 	let Tern { ui, session, stage, .. } = app;
-	if let Some(term) = session.pane_mut(id).and_then(|p| p.term.as_mut()) {
+	if let Some(term) = session.pane_mut(id).and_then(Pane::shown_mut) {
 		term.screen_mut().set_marker(None);
 		if let Some(handle) = stage.grid_handle(id) {
 			handle.with_grid(ui, |grid, ui| grid.set_hit(ui, term, None));
@@ -821,11 +824,9 @@ fn complete_cold(app: &mut Tern, id: u64) -> bool {
 /// Replace cold counts for newly loaded pages with their actual matches
 /// without asking the daemon to scan the same archive again.
 fn refresh_nodes(app: &mut Tern, id: u64) {
-	let (Some(term), Some(query), Some(views)) = (
-		app.session.pane(id).and_then(|p| p.term.as_ref()),
-		app.find.query.as_ref(),
-		app.stage.surfaces(id),
-	) else {
+	let (Some(term), Some(query), Some(views)) =
+		(app.session.pane(id).and_then(Pane::shown), app.find.query.as_ref(), app.stage.surfaces(id))
+	else {
 		return;
 	};
 	let screen = term.screen();
@@ -985,7 +986,7 @@ fn search(app: &mut Tern, id: u64) -> bool {
 	let query = Query::new(&text);
 	app.session
 		.search_hibernated_surface(id, app.find.generation, &text);
-	let Some(term) = app.session.pane_mut(id).and_then(|p| p.term.as_mut()) else {
+	let Some(term) = app.session.pane_mut(id).and_then(Pane::shown_mut) else {
 		return false;
 	};
 	let screen = term.screen_mut();
@@ -1061,13 +1062,13 @@ fn apply(app: &mut Tern) {
 		let history_len = app
 			.session
 			.pane(id)
-			.and_then(|p| p.term.as_ref())
+			.and_then(Pane::shown)
 			.map_or(0, |t| t.screen().history_len());
 		if !text.is_empty() && history_len > ASYNC_SEARCH_THRESHOLD {
 			cancel_search(app, Some(id));
 			app.find.cached = None;
 			let marker = Marker::itext(&text, 1).ok();
-			if let Some(term) = app.session.pane_mut(id).and_then(|p| p.term.as_mut()) {
+			if let Some(term) = app.session.pane_mut(id).and_then(Pane::shown_mut) {
 				// O(1) virtual marker highlights visible rows on frame 0.
 				term.screen_mut().set_marker(marker);
 			}
@@ -1100,7 +1101,7 @@ fn start_async_search(app: &mut Tern, generation: u64) {
 	let Some(marker) = Marker::itext(&text, 1).ok() else {
 		return;
 	};
-	let Some(term) = app.session.pane_mut(id).and_then(|p| p.term.as_mut()) else {
+	let Some(term) = app.session.pane_mut(id).and_then(Pane::shown_mut) else {
 		return;
 	};
 	let screen = term.screen_mut();
@@ -1157,7 +1158,7 @@ pub fn poll(app: &mut Tern) -> bool {
 			.collect();
 		app.session
 			.search_hibernated_surface(done.pane, done.generation, &done.query);
-		let term = app.session.pane(done.pane).and_then(|p| p.term.as_ref());
+		let term = app.session.pane(done.pane).and_then(Pane::shown);
 		if let (Some(query), Some(term), Some(views)) = (&query, term, app.stage.surfaces(done.pane))
 		{
 			hits.extend(
@@ -1209,9 +1210,7 @@ pub fn step(app: &mut Tern, back: bool) {
 		.map(|(h, occ)| (h.clone(), occ));
 	let text = app.find.bar().query(&app.ui);
 	let pane = app.session.pane(id);
-	let version = pane
-		.and_then(|p| p.term.as_ref())
-		.map(|t| t.screen().version());
+	let version = pane.and_then(Pane::shown).map(|t| t.screen().version());
 	let cache = app
 		.find
 		.cached
@@ -1286,7 +1285,7 @@ fn show(app: &mut Tern, id: u64) {
 	let mut cold = None;
 	let Tern { ui, session, stage, find, .. } = app;
 	let (Some(term), Some(handle), Some(views)) = (
-		session.pane_mut(id).and_then(|p| p.term.as_mut()),
+		session.pane_mut(id).and_then(Pane::shown_mut),
 		stage.grid_handle(id),
 		stage.surfaces_only_mut(id),
 	) else {

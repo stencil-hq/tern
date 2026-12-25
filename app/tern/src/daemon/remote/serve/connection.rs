@@ -119,11 +119,21 @@ async fn handle(server: Arc<Server>, direct: Option<Direct>, arriving: Arriving)
 					authed.account.name
 				),
 			);
+			// The system service does not know: it starts an account's daemon
+			// whether or not its user stopped it.
+			let held = match &server.mode {
+				Mode::User { .. } => {
+					crate::daemon::socket_path().and_then(|socket| crate::daemon::stopped_on(&socket))
+				},
+				#[cfg(unix)]
+				Mode::System { .. } => None,
+			};
 			// The client authenticated: it hears why, and hears it before
 			// the connection closes (closing drops what is unsent).
 			let denied = ServerMsg::Denied {
 				reason: String::from(proto::NO_SESSION),
 				detail: error.to_string(),
+				held,
 			};
 			let _ = proto::write_msg(&mut send, &denied).await;
 			let _ = send.finish();
@@ -253,8 +263,11 @@ async fn sign_in(
 			// Whatever the cause, the peer hears the same words after the
 			// same delay.
 			tokio::time::sleep(server.connections.gate.deny_delay()).await;
-			let denied =
-				ServerMsg::Denied { reason: String::from(proto::DENIED), detail: String::new() };
+			let denied = ServerMsg::Denied {
+				reason: String::from(proto::DENIED),
+				detail: String::new(),
+				held:   None,
+			};
 			let _ = proto::write_msg(&mut send, &denied).await;
 			let _ = send.finish();
 			let _ = tokio::time::timeout(Duration::from_secs(1), send.stopped()).await;

@@ -81,11 +81,12 @@ use crate::{
 /// says whether it forwards connections, and the client opens [`Open`]
 /// streams; 8: the system service fetches the newest build itself,
 /// [`ClientMsg::Fetch`], which carried an access token until the build
-/// service answered anyone).
+/// service answered anyone; 9: a refused session says whether its user
+/// stopped it, [`ServerMsg::Denied`]'s `held`).
 ///
 /// Bumped when a message, a field or a value is added, never a gate: the
 /// server serves a client of any version, skipping what it does not know.
-pub(super) const VERSION: u32 = 8;
+pub(super) const VERSION: u32 = 9;
 /// The largest frame accepted before authentication completes.
 pub(super) const MAX_AUTH_FRAME: usize = 64 << 10;
 /// What [`read_server`] says of an answer in JSON: the service there is
@@ -230,6 +231,11 @@ pub(super) enum ServerMsg {
 		/// Why the session could not start, told only a peer that
 		/// authenticated ([`NO_SESSION`]); empty otherwise.
 		detail: String,
+		/// Whether the session is missing because its user stopped it on the
+		/// host ([`NO_SESSION`]), which no retry undoes. `None` from a host
+		/// that does not know (the system service, one before handshake 9)
+		/// and on every other refusal.
+		held:   Option<bool>,
 	},
 	/// An update under way: bytes of the build downloaded so far.
 	UpdateProgress {
@@ -387,10 +393,13 @@ impl From<&ServerMsg> for pb::ServerMsg {
 					compress: compress.name().to_owned(),
 				})
 			},
-			ServerMsg::Denied { reason, detail } => server_msg::Kind::Denied(server_msg::Denied {
-				reason: reason.clone(),
-				detail: detail.clone(),
-			}),
+			ServerMsg::Denied { reason, detail, held } => {
+				server_msg::Kind::Denied(server_msg::Denied {
+					reason: reason.clone(),
+					detail: detail.clone(),
+					held:   *held,
+				})
+			},
 			ServerMsg::UpdateProgress { downloaded, size } => {
 				server_msg::Kind::UpdateProgress(server_msg::UpdateProgress {
 					downloaded: *downloaded,
@@ -423,7 +432,9 @@ impl TryFrom<pb::ServerMsg> for ServerMsg {
 				compress: Codec::named(&m.compress)?,
 				service:  m.service.map(Service::from),
 			},
-			server_msg::Kind::Denied(m) => Self::Denied { reason: m.reason, detail: m.detail },
+			server_msg::Kind::Denied(m) => {
+				Self::Denied { reason: m.reason, detail: m.detail, held: m.held }
+			},
 			server_msg::Kind::UpdateProgress(m) => {
 				Self::UpdateProgress { downloaded: m.downloaded, size: m.size }
 			},
@@ -951,10 +962,11 @@ mod tests {
 				compress: Codec::None,
 				service:  Some(Service { system: true, updates: false, fetches: true, ..service() }),
 			},
-			ServerMsg::Denied { reason: String::from("no"), detail: String::new() },
+			ServerMsg::Denied { reason: String::from("no"), detail: String::new(), held: None },
 			ServerMsg::Denied {
 				reason: String::from(NO_SESSION),
 				detail: String::from("/home/u/.config/tern: not private"),
+				held:   Some(true),
 			},
 			ServerMsg::UpdateProgress { downloaded: 1 << 20, size: 40 << 20 },
 			ServerMsg::Updated(Ok(true)),

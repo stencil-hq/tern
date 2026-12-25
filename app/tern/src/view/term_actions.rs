@@ -31,6 +31,7 @@ use super::{
 	softkeys, term_history, term_run,
 	touch::{self, Haptic},
 };
+use crate::session::Pane;
 
 /// The terminal sheets' stylesheet (`styles/term-actions.css`): the Actions
 /// sheet (`.ta-acts`) and, for [`term_history`], the History sheet
@@ -140,7 +141,7 @@ fn build(app: &mut Tern, page: NodeId, id: u64) {
 		.icon(Icon::File)
 		.value(tr!("phone.term_actions.line_count", count = grouped(facts.lines)))
 		.key("open-scrollback")
-		.disabled(!facts.live)
+		.disabled(!facts.text)
 		.on_click(|doc| super::defer(doc, |app| run(app, Command::OpenScrollback)))
 		.mount(ui, group);
 	Row::new(tr!("phone.term_actions.fold_long_output"))
@@ -205,7 +206,10 @@ struct Facts {
 	folder:   String,
 	/// Lines in the scrollback and on the screen.
 	lines:    usize,
-	/// The shell runs (it has a terminal to clear or save).
+	/// It shows a terminal's text, a lost host's included
+	/// ([`Pane::shown`]).
+	text:     bool,
+	/// The shell runs (it has a terminal to clear).
 	live:     bool,
 	/// The shell marks its commands (OSC 133), so output can be selected
 	/// and folded by command.
@@ -220,8 +224,8 @@ impl Facts {
 	/// Reads them off pane `id`.
 	fn of(app: &Tern, id: u64) -> Self {
 		let pane = app.session.pane(id);
-		let term = pane.and_then(|p| p.term.as_ref());
-		let lines = term.map_or(0, |t| {
+		let shown = pane.and_then(Pane::shown);
+		let lines = shown.map_or(0, |t| {
 			let screen = t.screen();
 			screen.history_len() + usize::from(screen.rows())
 		});
@@ -245,7 +249,8 @@ impl Facts {
 			commands: term_history::count(app),
 			folder: term_history::folder_label(app, id),
 			lines,
-			live: term.is_some(),
+			text: shown.is_some(),
+			live: pane.is_some_and(|p| p.term.is_some()),
 			blocks,
 			shell,
 		}

@@ -706,6 +706,8 @@ struct PaneView {
 	rec:       super::record::Pill,
 	/// `.tn-body`, which a ripple distorts.
 	inner:     NodeId,
+	/// `.tn-kept`, over its body while it shows a lost host's last screen.
+	kept:      NodeId,
 	/// A terminal's broadcast input mark (`.tn-bcast`), shown while typing
 	/// in the focused terminal reaches it ([`super::broadcast`]).
 	bcast:     Option<NodeId>,
@@ -744,6 +746,28 @@ struct PaneView {
 }
 
 impl PaneView {
+	/// Keeps with `pane`, whose host was lost, what was typed for its program
+	/// and never reached it: the drafts of its fields, then what its grid
+	/// held behind them. Before its views sync: the fields go with the
+	/// program ([`Terminal::detach`]).
+	fn keep_typed(&mut self, ui: &mut Document, pane: &mut Pane) {
+		let composed = pane.composed.as_ref().map(|draft| draft.node_id.clone());
+		let mut edited = false;
+		let typed = self
+			.surfaces
+			.take_unsent(ui.now, |field| edited |= composed.as_deref() == Some(field));
+		// Edited since, the draft holds what the program showed too.
+		if edited {
+			pane.composed = None;
+		}
+		let mut typed = typed.unwrap_or_default();
+		if let Some(grid) = self.body.grid_mut(ui).filter(|g| g.holds()) {
+			typed.push_str(&grid.take_held());
+		}
+		pane.recover_typed(&typed);
+		pane.keep_composed_if_gone();
+	}
+
 	/// The live surface owns key dispatch and, while a sheet covers it,
 	/// the touch area at the top of the pane.
 	fn bind_grid(&self, ui: &mut Document, grid: &Grid, term: Option<&Terminal>) {
@@ -1058,7 +1082,7 @@ impl Stage {
 			};
 			if let Some(slot) = view.body.term_slot()
 				&& slot.borrow().is_none()
-				&& let Some(term) = pane.term.take()
+				&& let Some(term) = pane.lend_shown()
 			{
 				*slot.borrow_mut() = Some(term);
 			}
@@ -1076,7 +1100,7 @@ impl Stage {
 			if let Some(slot) = view.body.term_slot()
 				&& let Some(term) = slot.borrow_mut().take()
 			{
-				pane.term = Some(term);
+				pane.return_shown(term);
 			}
 			view.tmux.reclaim_terms(pane);
 		}
@@ -1530,7 +1554,7 @@ fn mount_pane(app: &mut Tern, id: u64) {
 	let root = app.stage.root;
 	let doc: &mut Document = &mut app.ui;
 	let mut bar = NodeId::default();
-	let mut inner = NodeId::default();
+	let (mut inner, mut kept) = (NodeId::default(), NodeId::default());
 	// The body is a renderer-owned slot. Patching the header must never
 	// disturb its grid, editor, surface views, focus or scroll position.
 	let pane_root = doc.create(Tag::Section);
@@ -1538,6 +1562,7 @@ fn mount_pane(app: &mut Tern, id: u64) {
 	ui!(patch doc, pane_root =>
 		<section class="tn-pane off" aria-label={tr!("stage.stage.shell_block")}>
 			<header ref={&mut bar} class="tn-head"/>
+			<div ref={&mut kept} class="tn-kept"/>
 			<div ref={&mut inner} class="tn-body"/>
 		</section>
 	);
@@ -1704,6 +1729,7 @@ fn mount_pane(app: &mut Tern, id: u64) {
 		root: pane_root,
 		rec,
 		inner,
+		kept,
 		bcast,
 		body,
 		surfaces: super::surface::Views::default(),
@@ -1758,7 +1784,11 @@ fn let_go(app: &mut Tern) {
 		.iter_mut()
 		.filter_map(|view| view.lets_go.take_if(|at| now >= *at).map(|_| view.id))
 		// It may have woken since the last sync.
-		.filter(|&id| session.pane(id).is_some_and(|p| p.hibernated))
+		.filter(|&id| {
+			session
+				.pane(id)
+				.is_some_and(|p| p.hibernated || p.lets_go())
+		})
 		.collect();
 	if !due.is_empty() {
 		drop_views(app, &due);
@@ -1997,7 +2027,7 @@ fn head_press(app: &mut Tern, id: u64, ev: &mut Event) {
 		let selected = app
 			.session
 			.pane(id)
-			.and_then(|p| p.term.as_ref())
+			.and_then(Pane::shown)
 			.and_then(|t| t.screen().selection_text())
 			.is_some_and(|t| !t.is_empty());
 		ev.stop();
@@ -2695,6 +2725,12 @@ fn sync(app: &mut Tern, change: Change) {
 		// A pane on its way out of sight (zooming in) shows until the
 		// motion ends.
 		let me = view.id;
+		if let Some(pane) = session
+			.pane_mut(me)
+			.filter(|p| p.kept().is_some_and(|term| !term.draining()))
+		{
+			view.keep_typed(ui, pane);
+		}
 		let summoned = front == Some(me);
 		let session_pip = session.is_pip(me);
 		let floating = !summoned && (session_pip || pip.shows(me));
@@ -2765,7 +2801,7 @@ fn sync(app: &mut Tern, change: Change) {
 					super::surface::hide(&mut view.surfaces, term);
 				}
 				super::tmux::hide(&mut view.tmux, pane);
-				pane.hibernated && (pane.term.is_some() || !view.surfaces.is_empty())
+				pane.lets_go() || (pane.hibernated && !view.surfaces.is_empty())
 			} else {
 				false
 			};
@@ -2790,6 +2826,7 @@ fn sync(app: &mut Tern, change: Change) {
 		{
 			session.hydrate_hibernated_pane(me);
 		}
+		session.hydrate_lost_pane(me);
 		// A wake that failed says so once; the frozen transcript stays.
 		let wake_error = session.pane(me).and_then(|p| p.wake_error.as_deref());
 		if wake_error.is_some() != view.wake_told {
@@ -2892,6 +2929,21 @@ fn sync(app: &mut Tern, change: Change) {
 			}
 		});
 		let wait = wait_of(session, view.id);
+		let kept = session.pane(view.id).is_some_and(|p| p.kept().is_some());
+		let host = kept.then(|| session.remote_host_of(view.id)).flatten();
+		let lost = host.and_then(|h| match &h.link.state {
+			crate::session::hosts::HostState::Failed(why) => Some((h.id, why.clone())),
+			_ => None,
+		});
+		// Back, a host sends the screen again or says the program is gone.
+		let again = if session.gone(view.id) {
+			Some(true)
+		} else {
+			use crate::session::hosts::HostState::{Connected, Reconnecting, Stalled};
+			host
+				.is_none_or(|h| !matches!(h.link.state, Connected | Stalled | Reconnecting { .. }))
+				.then_some(false)
+		};
 		let Some(pane) = session.pane_mut(view.id) else {
 			continue;
 		};
@@ -2931,6 +2983,7 @@ fn sync(app: &mut Tern, change: Change) {
 		let zoomed = worn.zoomed && on && !session_pip;
 		let lone = worn.lone && lying.is_none();
 		sync_head(ui, view, pane, &place, git, zoomed, lone, studio, float);
+		sync_kept(ui, view, pane, lost, again);
 		sync_card(ui, view, pane, &place, one);
 		sync_wait(ui, view.inner, wait);
 		// A program drawing a live surface shows its own progress (omp's
@@ -4386,12 +4439,12 @@ fn card_host(doc: &mut Document, inner: NodeId) -> NodeId {
 /// contrast and the card is the exit line and recover bar instead
 /// ([`super::term_run::exit_card`]).
 fn sync_card(ui: &mut Document, view: &PaneView, pane: &Pane, place: &Place, phone: bool) {
-	let ended = pane.error.is_some() || pane.exited.is_some();
+	let ended = pane.kept().is_none() && (pane.error.is_some() || pane.exited.is_some());
 	ui.toggle_class(view.root, "ended", ended);
 	ui.toggle_class(view.root, "ta-exited", phone && ended);
 	let id = view.id;
 	let host = card_host(ui, view.inner);
-	let desktop = if phone {
+	let desktop = if phone || !ended {
 		None
 	} else if let Some(error) = &pane.error {
 		Some((
@@ -4449,6 +4502,61 @@ fn sync_card(ui: &mut Document, view: &PaneView, pane: &Pane, place: &Place, pho
 		}
 		place_exit_line(ui, view, pane, slot);
 	}
+}
+
+/// Syncs the bar over the body of a pane whose host was lost: its error,
+/// why (`lost`: the host and its words) and, in `again`, the way back
+/// (false: reach the host) or a new program (true: its own is gone). The
+/// pane's text stays whole under it, to be read and copied.
+fn sync_kept(
+	ui: &mut Document,
+	view: &PaneView,
+	pane: &Pane,
+	lost: Option<(crate::session::hosts::HostId, String)>,
+	again: Option<bool>,
+) {
+	let error = pane.kept().and(pane.error.as_deref());
+	ui.toggle_class(view.root, "kept", error.is_some());
+	let id = view.id;
+	ui!(patch ui, view.kept =>
+		<div class="tn-kept">
+			if let Some(error) = error {
+				<div class="tn-kept-bar" role="alert">
+					<i:warn/>
+					<div class="tn-kept-t">
+						<div>{error}</div>
+						if let Some((_, why)) = &lost {
+							<div class="tn-kept-why">{why.as_str()}</div>
+						}
+					</div>
+					if let Some(new) = again {
+						<button class="btn sm" on:click={move |doc, _| super::defer(doc, move |app| {
+							if new {
+								app.session.restart(id);
+							} else {
+								app.session.retry(id);
+							}
+							app.render();
+						})}>
+							<i:refresh/>{if new { tr!("stage.stage.restart") } else { tr!("stage.stage.retry") }}
+						</button>
+					}
+					if let Some(host) = lost.as_ref().map(|(host, _)| *host) {
+						<button class="btn sm quiet" on:click={move |doc, _| super::defer(doc, move |app| {
+							super::prefs::open_host(app, host);
+						})}>
+							{tr!("stage.link.details")}
+						</button>
+					}
+					<button class="btn sm quiet" on:click={move |doc, _| super::defer(doc, move |app| {
+						super::guard::close(app, super::guard::Target::Pane(id));
+					})}>
+						{tr!("stage.stage.close")}
+					</button>
+				</div>
+			}
+		</div>
+	);
 }
 
 /// Puts the phone's exit line on the row where the ended screen's cursor
@@ -4772,9 +4880,9 @@ pub fn fit(app: &mut Tern) {
 			view.surfaces.request_fit();
 			continue;
 		};
-		let sizing = if held || pane.term.is_none() {
+		let sizing = if held || pane.shown().is_none() {
 			Sizing::Fixed
-		} else if pane.hibernated {
+		} else if pane.hibernated || pane.term.is_none() {
 			Sizing::Local
 		} else {
 			Sizing::Live
@@ -4916,7 +5024,8 @@ fn resize(session: &mut Session, plans: &[(u64, super::surface::Planned, bool)])
 			if pane.hibernated {
 				asleep.push(pane.id);
 			}
-			Some((pane.term.as_mut()?, resize, pane.hibernated))
+			let local = pane.hibernated || pane.term.is_none();
+			Some((pane.shown_mut()?, resize, local))
 		})
 		.collect();
 	let _span =
@@ -5057,23 +5166,21 @@ pub fn tick(app: &mut Tern) -> bool {
 				// This window's own PTYs (headless runs) say nothing when a prompt
 				// starts; the daemon's panes wake the window ([`super::secure`]).
 				grid.set_password_input(doc, password);
-				let term = session.pane_mut(view.id).and_then(|p| p.term.as_mut());
+				let term = session.pane_mut(view.id).and_then(Pane::shown_mut);
 				more |= grid.tick(doc, term, window);
 				if let Some(pane) = session.pane_mut(view.id) {
 					let focused = typed == Some(view.id);
 					more |= super::tmux::tick(doc, &mut view.tmux, pane, focused, window, &shown);
 				}
 			}
-			// A pane without a live terminal, one that never had a surface, or
+			// A pane without a terminal to show, one that never had a surface, or
 			// whose last one is dropped, has nothing to sync: its place, caption
 			// and directory are not worked out.
 			let surface_active = redraw
-				|| session.pane(view.id).is_some_and(|pane| {
-					pane
-						.term
-						.as_ref()
-						.is_some_and(|t| !view.surfaces.is_empty() || !t.screen().surfaces().is_empty())
-				});
+				|| session
+					.pane(view.id)
+					.and_then(Pane::shown)
+					.is_some_and(|t| !view.surfaces.is_empty() || !t.screen().surfaces().is_empty());
 			if !surface_active {
 				return;
 			}
@@ -5103,7 +5210,7 @@ pub fn tick(app: &mut Tern) -> bool {
 				if let Some(style) = style {
 					view.sync_grid(doc, grid, pane, &me, &shown, style);
 				}
-				if active && let Some(term) = pane.term.as_mut() {
+				if active && let Some(term) = pane.shown_mut() {
 					more |= super::surface::tick(doc, grid, &mut view.surfaces, term, &me, &shown);
 					view.bind_grid(doc, grid, Some(term));
 				}
@@ -5131,5 +5238,7 @@ pub fn sizes(app: &Tern) -> Vec<(u64, u16, u16)> {
 		.collect()
 }
 
+#[cfg(all(test, desktop))]
+mod lost;
 #[cfg(test)]
 pub(in crate::view) mod tests;

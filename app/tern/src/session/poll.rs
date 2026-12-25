@@ -81,6 +81,7 @@ impl Session {
 		let parsed = self.parse_wake();
 		for pane in &mut self.panes {
 			let Some(term) = pane.term.as_mut() else {
+				changed |= pane.settle();
 				continue;
 			};
 			if held.contains(&hosts::host_of(pane.id)) {
@@ -97,7 +98,10 @@ impl Session {
 			screen.set_clipboard_policy(clipboard_policy);
 			screen.set_allow_hyperlinks(hyperlinks);
 			let listened = term.screen().surfaces().listening();
-			screens |= term.pump();
+			if term.pump() {
+				screens = true;
+				pane.retired = None;
+			}
 			let events = term.events();
 			let seen = focus == Some(pane.id);
 			#[cfg(native)]

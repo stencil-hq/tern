@@ -934,6 +934,13 @@ pub(crate) fn held_refusal(socket: &std::path::Path, host: &str) -> Option<Strin
 	})
 }
 
+/// Whether the user of the daemon on `socket` stopped it ([`hold`]); `None`
+/// when that cannot be read.
+#[cfg(desktop)]
+pub(crate) fn stopped_on(socket: &std::path::Path) -> Option<bool> {
+	held_marker(socket)?.try_exists().ok()
+}
+
 /// A browser automation error answer ([module docs](self#browser-automation)):
 /// `{"error": {"kind": kind, "message": message}}`, `kind` one of
 /// `invalid`, `not_found`, `no_window`, `window_closed`, `unsupported`,

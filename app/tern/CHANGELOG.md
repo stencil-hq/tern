@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Losing the connection to a remote host took away its terminals' text: it now stays to read, scroll, search and copy, and an unsent prompt opens as a draft
+- Return or Retry started a new shell in place of a session its host no longer runs: the pane now waits for Restart
+- Reconnecting to a remote host gave up when a session there could not start: it now keeps trying
+
 ## 1.0.4
 
 ### Added

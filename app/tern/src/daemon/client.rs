@@ -472,7 +472,7 @@ pub enum RestartOutcome {
 	/// Atomic restart sent to a level-81+ daemon; replies carry this id.
 	Atomic(u64),
 	/// Legacy daemon: killed and spawned a fresh blank terminal immediately.
-	Legacy(Terminal),
+	Legacy(Box<Terminal>),
 }
 
 /// A pane's restored terminal together with its snapshot metadata.
@@ -1540,7 +1540,7 @@ impl Client {
 		let pane = spawn.pane;
 		if !self.hibernates() {
 			self.shared.send(&Request::Kill { pane });
-			return RestartOutcome::Legacy(self.spawn_terminal(spawn, config, true));
+			return RestartOutcome::Legacy(Box::new(self.spawn_terminal(spawn, config, true)));
 		}
 		let restart_id = self.shared.subsystems().answers.next_id();
 		let generation = {
@@ -1804,6 +1804,12 @@ impl Client {
 	#[cfg(all(test, desktop))]
 	pub(crate) fn hear(&self, reply: Reply) {
 		self.shared.apply(reply);
+	}
+
+	/// The daemon is gone for good (window tests).
+	#[cfg(all(test, desktop))]
+	pub(crate) fn lose(&self) {
+		self.shared.push(Update::Lost);
 	}
 
 	/// Closes this window for good, not as the app quits: unless another

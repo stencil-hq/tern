@@ -258,10 +258,9 @@ impl Mount {
 	/// another incarnation, or the user's approvals changed. Such a mount
 	/// is retired and opened again with a fresh lease.
 	pub(crate) fn stale(&self, session: &Session, bundle: &UiBundle) -> bool {
-		let approved = session.plugin_approvals(self.on, &self.lease.plugin, &bundle.name);
+		let lease = &self.lease;
 		link_incarnation(session, self.on) != self.connection
-			|| tern_plugins::replica::cap::authorize(&bundle.capabilities, approved)
-				!= self.lease.names()
+			|| super::granted(session, &lease.plugin, bundle, self.on, lease.pane) != lease.names()
 	}
 
 	/// The connection its leaves come from.

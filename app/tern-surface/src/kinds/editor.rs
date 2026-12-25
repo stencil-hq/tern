@@ -1844,6 +1844,18 @@ pub fn unsent(m: &Mounted) -> bool {
 	m.get::<Ed>().is_some_and(|ed| ed.unsent.is_some())
 }
 
+/// Takes editor `m`'s unsent draft ([`go_offline`]) for the host to keep,
+/// its program being gone for good; `None` without one, when it is empty and
+/// for a secret, which is never kept.
+pub fn take_unsent(m: &mut Mounted) -> Option<String> {
+	if !unsent(m) {
+		return None;
+	}
+	let ed = m.state::<Ed>();
+	let text = ed.unsent.take()?.draft.text;
+	(ed.secret.is_none() && !text.is_empty()).then_some(text)
+}
+
 /// The `edit` event bringing editor `m`'s program (node `id`, its text
 /// `program`) to the draft edited while its link was lost, the link being
 /// back at `now`: all of the program's text replaced, measured against it.

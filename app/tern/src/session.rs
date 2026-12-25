@@ -1750,7 +1750,7 @@ impl Session {
 						pane.begin_restart();
 						return;
 					},
-					crate::daemon::client::RestartOutcome::Legacy(term) => term,
+					crate::daemon::client::RestartOutcome::Legacy(term) => *term,
 				}
 			} else {
 				daemon.spawn(spawn, config)
@@ -2714,13 +2714,28 @@ impl Session {
 		tab
 	}
 
-	/// Restarts pane `id`'s program in its directory.
+	/// Restarts pane `id`'s program in its directory. The text kept of a lost
+	/// host's ([`Pane::kept`]) stays while nothing can start there.
 	pub fn restart(&mut self, id: u64) {
 		tracing::debug!(id, "pane restart requested");
-		let atomic = self.client_of(id).is_some_and(|client| client.hibernates());
-		let Some(pane) = self.pane_mut(id).filter(|p| p.body.is_program()) else {
+		let client = self.client_of(id);
+		let atomic = client.is_some_and(|client| client.hibernates());
+		let lost = client.is_none();
+		if self
+			.pane(id)
+			.is_none_or(|p| !p.body.is_program() || (lost && p.keeps()))
+		{
+			return;
+		}
+		self.hydrate_lost_pane(id);
+		let Some(pane) = self.pane_mut(id) else {
 			return;
 		};
+		pane.keep_composed();
+		// Back when nothing starts in its place.
+		let kept = (!atomic)
+			.then(|| pane.ended.take_if(|t| t.detached()))
+			.flatten();
 		// An atomic replacement can fail without disturbing the old job.
 		// Keep the mirror and its unsent drafts until the new screen arrives.
 		if !atomic {
@@ -2729,6 +2744,13 @@ impl Session {
 		// Only the daemon knows whether an in-flight wake has committed.
 		let limits = self.tab_of(id).and_then(|at| self.tab_limits(at));
 		self.start_in(id, limits, true);
+		if let Some(pane) = self.pane_mut(id).filter(|_| kept.is_some()) {
+			if pane.term.is_some() {
+				pane.retired = kept;
+			} else {
+				pane.ended = kept;
+			}
+		}
 		self.touch();
 	}
 
@@ -2737,7 +2759,9 @@ impl Session {
 	/// ([`Self::retry_host`], as the host's own Retry does), whose daemon
 	/// then hands the pane its program back; any other pane restarts its
 	/// program ([`Self::restart`]), which there would only say again that
-	/// the host is not connected.
+	/// the host is not connected. Never one whose text is kept
+	/// ([`Pane::kept`]): its host is back, and either sends its screen or
+	/// runs it no more ([`Self::gone`]).
 	pub fn retry(&mut self, id: u64) {
 		// The web client has no other hosts to reconnect to.
 		#[cfg(native)]
@@ -2748,6 +2772,9 @@ impl Session {
 				self.retry_host(host);
 				return;
 			}
+		}
+		if self.pane(id).is_some_and(Pane::keeps) {
+			return;
 		}
 		self.restart(id);
 	}
@@ -4468,11 +4495,10 @@ impl Session {
 	/// do screens and scrollback the last poll left for the next
 	/// (`Session::restore_screens`).
 	pub fn backlogged(&self) -> bool {
-		self
-			.panes
-			.iter()
-			.any(|p| p.term.as_ref().is_some_and(Terminal::backlogged))
-			|| self.mirrors_backlogged()
+		self.panes.iter().any(|p| {
+			let mut terms = p.term.iter().chain(&p.ended);
+			terms.any(Terminal::backlogged)
+		}) || self.mirrors_backlogged()
 			|| self.attached.restoring
 	}
 

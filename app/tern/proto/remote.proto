@@ -211,6 +211,10 @@ message ServerMsg {
     // authenticated (with `reason` "the session could not start");
     // empty otherwise.
     string detail = 2;
+    // Whether the session is missing because its user stopped it on the
+    // host; absent from a host that does not know (the system service, one
+    // before handshake 9) and on other refusals.
+    optional bool held = 3;
   }
 
   // An update under way: bytes of the build downloaded so far.

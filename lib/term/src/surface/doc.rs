@@ -1210,6 +1210,24 @@ impl Document {
 		}
 	}
 
+	/// Whether its `main` holds something.
+	pub(crate) fn filled(&self) -> bool {
+		self
+			.nodes
+			.get("main")
+			.is_some_and(|main| !main.children.is_empty())
+	}
+
+	/// The program is gone for good under a page: as [`Document::close`], but
+	/// every region stays where it shows, bar a `layer` over a filled `main`
+	/// (a dialog nobody answers, hiding what is to be read).
+	pub(crate) fn keep_page(&mut self) {
+		if self.filled() {
+			self.hibernate();
+		}
+		self.focus = None;
+	}
+
 	/// Hibernation: drops `layer` and any toast or overlay elsewhere outside
 	/// `main` (none would ever be answered), the pending `reveal` and
 	/// `scroll` requests and the suspension. Unlike [`Document::close`],

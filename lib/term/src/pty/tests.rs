@@ -2857,3 +2857,253 @@ fn shell_integration_resume_file_emits_command_lifecycle_in_bash_and_zsh() {
 		let _ = std::fs::remove_dir_all(&fixture);
 	}
 }
+
+/// Everything a terminal tells its far end, in words.
+struct Told(flume::Sender<String>);
+
+impl Link for Told {
+	fn write(&mut self, bytes: &[u8]) {
+		let _ = self.0.send(format!("write {bytes:?}"));
+	}
+
+	fn resize(&mut self, cols: u16, rows: u16, _: u16, _: u16) {
+		let _ = self.0.send(format!("resize {cols}x{rows}"));
+	}
+
+	fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
+		let _ = self.0.send(format!("paste {text}"));
+	}
+
+	fn exit_status(&mut self) -> Option<i32> {
+		None
+	}
+
+	fn clear(&mut self) {
+		let _ = self.0.send(String::from("clear"));
+	}
+}
+
+/// Lets a detached terminal parse all it was sent, as a window's polls do.
+fn settles(term: &mut Terminal) {
+	while term.draining() {
+		term.settle();
+		term.release();
+		std::thread::sleep(Duration::from_millis(1));
+	}
+}
+
+/// A terminal cut off with much output unparsed holds its owner up no longer
+/// than a pump does, reaches no program meanwhile, and shows all of it in
+/// the end.
+#[test]
+fn a_flooded_terminal_detaches_at_once_and_loses_no_output() {
+	for background in [false, true] {
+		let (tx, told) = flume::unbounded();
+		let inbox = Inbox::new();
+		let config = crate::Config { scrollback_lines: 100, ..crate::Config::default() };
+		let mut term = Terminal::remote(Screen::with_config(20, 4, config), Told(tx), &inbox);
+		let flood = b"a line of a build\r\n".repeat(1 << 20);
+		for part in flood.chunks(1 << 20) {
+			inbox.push(part);
+		}
+		inbox.push(b"the end");
+		if background {
+			term.parse_in_background(Wake::Noop);
+			term.release();
+		}
+		term.detach();
+		assert!(term.detached() && term.draining() && term.backlogged(), "most is to come");
+		told.drain().for_each(drop);
+		term.write(b"typed");
+		term.resize(30, 4);
+		assert_eq!(told.drain().count(), 0);
+		settles(&mut term);
+		let text = term.screen().scrollback_text();
+		assert!(text.ends_with("a line of a build\nthe end\n"), "{text}");
+		term.resize(30, 4);
+		assert_eq!(term.screen().cols(), 30, "it takes sizes again");
+	}
+}
+
+#[test]
+fn a_detached_terminal_keeps_its_text_and_place_and_sends_nothing() {
+	for background in [false, true] {
+		let (tx, told) = flume::unbounded();
+		let inbox = Inbox::new();
+		let mut term = Terminal::remote(Screen::new(20, 4), Told(tx), &inbox);
+		if background {
+			term.parse_in_background(Wake::Noop);
+			term.release();
+		}
+		// Mouse, focus and visibility reports and bracketed paste are on.
+		inbox.push(b"\x1b[?1000h\x1b[?1003h\x1b[?1016h\x1b[?1004h\x1b[?2033h\x1b[?2004h");
+		for i in 0..40 {
+			inbox.push(format!("line {i}\r\n").as_bytes());
+		}
+		term.detach();
+		assert!(term.detached());
+		settles(&mut term);
+		let text = term.screen().scrollback_text();
+		assert!(text.starts_with("line 0\n") && text.contains("line 39"), "all of it came: {text}");
+		term.scroll(5);
+		told.drain().for_each(drop);
+
+		term.write(b"typed");
+		term.paste("pasted", Vec::new());
+		assert!(!term.key(&escape()));
+		assert!(!term.mouse(&press(3, 2)));
+		assert!(!term.mouse_leave(Mods::EMPTY, 1, 1));
+		assert!(!term.focus(true));
+		term.set_visible(false);
+		term.clear();
+		term.respond(|screen| screen.feed(b"\x1b[c\x1b[6n"));
+		inbox.push(b"too late");
+		term.pump();
+		assert_eq!(term.screen().display_offset(), 5, "the reader stays there");
+		assert_eq!(term.screen().scrollback_text(), text);
+		term.resize(30, 4);
+		assert_eq!(told.drain().collect::<Vec<_>>(), Vec::<String>::new());
+	}
+}
+
+/// A terminal cut off while its screen showed what `bytes` drew.
+fn lost(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
+	let config = crate::Config { surfaces: true, ..crate::Config::default() };
+	let mut screen = Screen::with_config(cols, rows, config);
+	screen.set_surface_env(crate::SurfaceEnv { enabled: true, ..crate::SurfaceEnv::default() });
+	screen.feed(bytes);
+	Terminal::kept(screen)
+}
+
+/// Nothing draws a detached screen again, so no size may take text off it:
+/// not the rows of a full-screen program, not the command typed at a prompt,
+/// not sized text, not the oldest line of a full scrollback.
+#[test]
+fn a_detached_screen_loses_no_text_to_any_size() {
+	let mut full = b"$ less notes\r\n\x1b[?1049h".to_vec();
+	for i in 0..24 {
+		full.extend_from_slice(format!("\x1b[{};1Hrow {i:02} {:->70}", i + 1, "end").as_bytes());
+	}
+	let mut term = lost(80, 24, &full);
+	let text = term.screen().scrollback_text();
+	assert!(text.starts_with("$ less notes\nrow 00 ") && text.contains("row 23 "), "{text}");
+	for (cols, rows) in [(80, 22), (31, 5), (1, 1), (80, 24), (200, 50)] {
+		term.resize(cols, rows);
+		assert_eq!(term.screen().scrollback_text(), text, "at {cols}x{rows}");
+	}
+
+	let typed = format!("echo {:=>60}", "end");
+	let mut term = lost(80, 4, format!("\x1b]133;A\x07$ \x1b]133;B\x07{typed}").as_bytes());
+	term.resize(20, 4);
+	assert_eq!(term.screen().scrollback_text(), format!("$ {typed}\n"));
+
+	let sized = "a\x1b]66;s=2;big\x07b\r\n\x1b]66;w=2;e\u{301}x\x07!";
+	let mut live = Screen::new(20, 6);
+	live.feed(sized.as_bytes());
+	let text = live.scrollback_text();
+	assert!(text.contains("abigb") && text.contains("e\u{301}x!"), "{text}");
+	let mut term = lost(20, 6, sized.as_bytes());
+	assert_eq!(term.screen().scrollback_text(), text);
+	term.resize(3, 6);
+	assert_eq!(term.screen().scrollback_text(), text);
+
+	let config = crate::Config { scrollback_lines: 10, ..crate::Config::default() };
+	let mut screen = Screen::with_config(20, 4, config);
+	for i in 0..40 {
+		screen.feed(format!("line {i} of forty\r\n").as_bytes());
+	}
+	let oldest = screen.scrollback_text();
+	let mut term = Terminal::kept(screen);
+	term.resize(5, 4);
+	assert_eq!(term.screen().scrollback_text(), oldest);
+}
+
+/// An image a full-screen program drew stays beside its text, also once a
+/// smaller size puts both in the scrollback.
+#[test]
+fn a_detached_screen_keeps_a_full_screen_programs_images() {
+	let mut drawn = b"\x1b[?1049h".to_vec();
+	for i in 0..6 {
+		drawn.extend_from_slice(format!("\x1b[{};1Hrow {i}", i + 1).as_bytes());
+	}
+	drawn.extend_from_slice(b"\x1b[3;10H\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=7,q=2,C=1;AAAA\x1b\\");
+	let mut term = lost(20, 6, &drawn);
+	let placed = |term: &mut Terminal| {
+		let layers = term.screen_mut().layers();
+		layers
+			.iter()
+			.map(|l| (l.image_id, l.row))
+			.collect::<Vec<_>>()
+	};
+	assert_eq!(placed(&mut term), [(7, 2)]);
+	term.resize(20, 2);
+	term.scroll(3);
+	assert!(screen_text(&term).trim_end().ends_with("row 2"), "{}", screen_text(&term));
+	assert_eq!(placed(&mut term), [(7, 1)]);
+}
+
+/// Every surface on screen as the far end went shows on, closed; none takes
+/// input or sleeps.
+#[test]
+fn a_detached_screen_keeps_what_its_surfaces_showed() {
+	let open = |o: &str, id: &str, text: &str| {
+		format!(
+			"\x1b_tsp;o;{o}\x1b\\\x1b_tsp;f;{{\"sf\":\"{id}\",\"s\":1,\"ops\":[[\"add\",\"main\",\"\
+			 {id}\",null,{{\"id\":\"main\",\"k\":\"col\",\"c\":[{{\"id\":\"t\",\"k\":\"text\",\"p\":\
+			 {{\"text\":\"{text}\"}}}}]}}],[\"add\",\"layer\",\"{id}\",null,{{\"id\":\"layer\",\"k\":\
+			 \"col\"}}]]}}\x1b\\"
+		)
+	};
+	let chat = open(r#"{"id":"chat"}"#, "chat", "hello");
+	let page = open(r#"{"id":"app","mode":"screen"}"#, "app", "deploys");
+	let agent = open(r#"{"id":"sub","mode":"screen","inline":true}"#, "sub", "subagent");
+	let shown = |term: &Terminal| {
+		let surfaces = term.screen().surfaces();
+		assert!(
+			!surfaces.listening() && surfaces.live().is_none() && surfaces.hibernated().is_none()
+		);
+		assert!(
+			surfaces
+				.iter()
+				.all(|s| s.doc().get("t").is_some() && s.doc().get("layer").is_none())
+		);
+		surfaces
+			.iter()
+			.map(|s| s.id().to_owned())
+			.collect::<Vec<_>>()
+	};
+
+	let term = lost(40, 10, page.as_bytes());
+	assert_eq!(shown(&term), ["app"]);
+	assert_eq!(term.screen().surfaces().page().map(crate::Surface::id), Some("app"));
+
+	let term = lost(40, 10, format!("\x1b[?1049h{page}").as_bytes());
+	assert_eq!(term.screen().surfaces().page().map(crate::Surface::id), Some("app"));
+
+	// A subagent's chat in place of the session's joins the transcript.
+	let term = lost(40, 10, format!("{chat}{agent}").as_bytes());
+	assert_eq!(shown(&term), ["chat", "sub"]);
+	assert_eq!(term.screen().anchors().len(), 2);
+	assert!(term.screen().surfaces().page().is_none());
+
+	// A page goes as its program would take it, whichever buffer it is on:
+	// what is to be read lies under it.
+	let git = page.replace("app", "git");
+	for over in [page.clone(), format!("{page}{git}"), format!("\x1b[?1049h{page}")] {
+		let term = lost(40, 10, format!("{chat}{over}").as_bytes());
+		assert_eq!(shown(&term), ["chat"]);
+		assert!(term.screen().surfaces().page().is_none());
+	}
+	let term = lost(40, 10, format!("{chat}{agent}\x1b[?1049h{page}").as_bytes());
+	assert_eq!(shown(&term), ["chat", "sub"]);
+	assert!(term.screen().surfaces().page().is_none());
+	assert_eq!(term.screen().history_len(), 0, "the blank alternate screen went with its page");
+
+	let config = crate::Config { surfaces: true, ..crate::Config::default() };
+	let mut screen = Screen::with_config(40, 10, config);
+	screen.set_surface_env(crate::SurfaceEnv { enabled: true, ..crate::SurfaceEnv::default() });
+	screen.feed(chat.as_bytes());
+	assert!(screen.hibernate_live_surfaces());
+	let term = Terminal::kept(screen);
+	assert_eq!(shown(&term), ["chat"]);
+}

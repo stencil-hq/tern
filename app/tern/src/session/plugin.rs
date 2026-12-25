@@ -537,7 +537,7 @@ impl Session {
 		pane: u64,
 	) -> Option<(&tern_plugins::catalog::UiBundle, &tern_plugins::replica::Model)> {
 		let p = self.pane(pane)?;
-		if p.ended.is_some() {
+		if p.ended.is_some() && p.kept().is_none() {
 			return None;
 		}
 		let kind = &p.plugin.as_ref()?.kind;
@@ -552,8 +552,13 @@ impl Session {
 			.then_some((bundle, &replica.model))
 	}
 
-	/// Capture the route and epoch of the pane's current service.
+	/// Capture the route and epoch of the pane's current service. Events of a
+	/// lost host's kept pane ([`Pane::kept`](super::Pane::kept)) are dropped:
+	/// without a sink they would wait and go once the host is back.
 	pub fn plugin_ui_sink(&self, pane: u64) -> Option<tern_plugins::replica::ServiceSink> {
+		if self.pane(pane)?.kept().is_some() {
+			return Some(std::rc::Rc::new(|_| {}));
+		}
 		let host = hosts::host_of(pane);
 		let epoch = self.plugin_ui(pane)?.1.epoch;
 		let event = move |ev: &tern_plugins::replica::UiEvent| {

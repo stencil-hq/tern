@@ -1027,7 +1027,7 @@ fn applies_at(app: &Tern, here: &Here<'_>, action: &Action) -> bool {
 				&& app
 					.session
 					.focused()
-					.and_then(|p| p.term.as_ref())
+					.and_then(crate::session::Pane::shown)
 					.is_some_and(|t| !t.screen().alt_screen())
 		},
 		_ => true,
@@ -1264,11 +1264,20 @@ pub(super) fn publish(app: &mut Tern) {
 	let ctrl_c = KeyPress::new(Key::Char('c'), Modifiers { primary: true, ..Modifiers::default() });
 	// Only visible panes (not hidden tabs with `.off`) can receive keyboard
 	// dispatch, so skip hidden panes to avoid locking background parsers or
-	// walking surface trees for off-screen tabs on every turn.
+	// walking surface trees for off-screen tabs on every turn. One whose grid
+	// holds typing behind an unsent draft still says so: its Return would go
+	// ahead of the draft otherwise (`composer::release`).
 	let ids: Vec<u64> = app
 		.stage
 		.grid_handles()
-		.filter(|&(_, root, _)| !app.ui.has_class(root, "off"))
+		.filter(|&(id, root, grid)| {
+			!app.ui.has_class(root, "off")
+				|| (grid.get(&app.ui).is_some_and(stencil_termview::Grid::holds)
+					&& app
+						.stage
+						.surfaces(id)
+						.is_some_and(super::surface::Views::unsent))
+		})
 		.map(|(id, ..)| id)
 		.collect();
 	let mut panes = stencil_hash::HashMap::with_capacity_and_hasher(ids.len(), Default::default());
@@ -1277,6 +1286,7 @@ pub(super) fn publish(app: &mut Tern) {
 		// program.
 		let pages = app.session.pane(id).is_some_and(|p| {
 			p.hibernated
+				|| p.kept().is_some()
 				|| p
 					.term
 					.as_ref()
@@ -2056,7 +2066,7 @@ pub fn copy(app: &mut Tern, id: u64) -> bool {
 		return true;
 	}
 	let Tern { ui, session, stage, .. } = app;
-	let term = session.pane(id).and_then(|p| p.term.as_ref());
+	let term = session.pane(id).and_then(crate::session::Pane::shown);
 	stage
 		.grid_handle(id)
 		.and_then(|handle| handle.with_grid(ui, |grid, doc| grid.copy(doc, term)))

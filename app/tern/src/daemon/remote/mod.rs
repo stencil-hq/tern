@@ -419,8 +419,8 @@ use std::process::ExitCode;
 
 #[cfg(native)]
 pub use client::{
-	Auth, ConnectError, Denial, DenialStage, OfferedKey, Options, Unreachable, Way, connect,
-	connect_with, trust, warm_relay,
+	Auth, ConnectError, Denial, DenialStage, NoSession, OfferedKey, Options, Unreachable, Way,
+	connect, connect_with, trust, warm_relay,
 };
 #[cfg(native)]
 pub use discover::{Peer, PeerSource, discover};

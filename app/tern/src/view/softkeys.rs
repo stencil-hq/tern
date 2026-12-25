@@ -296,6 +296,8 @@ fn types(doc: &Document, target: NodeId) -> bool {
 	doc.closest(target, SURFACE).is_none()
 		&& doc.closest(target, "button").is_none()
 		&& doc.state::<PluginGrid>(tv).is_none()
+		// Nothing hears typing into a lost host's screen.
+		&& doc.closest(target, ".tn-pane.kept").is_none()
 		&& (doc.closest(target, ".tv-block").is_none() || !chat(doc, tv))
 }
 

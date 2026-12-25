@@ -132,7 +132,7 @@ fn kept(cx: &Cx<'_>) -> Option<Kept> {
 	{
 		return None;
 	}
-	let screen = cx.app.session.focused()?.term.as_ref()?.screen();
+	let screen = cx.app.session.focused()?.shown()?.screen();
 	if screen.alt_screen() {
 		return None;
 	}

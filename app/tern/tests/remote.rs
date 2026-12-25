@@ -109,6 +109,16 @@ impl Server {
 		}
 	}
 
+	/// Asks it to stop as a restart of the service does (`SIGTERM`): it
+	/// tells its clients, which else wait out their idle timeout.
+	fn terminate(&self) {
+		let killed = Command::new("kill")
+			.args(["-TERM", &self.child.id().to_string()])
+			.status()
+			.expect("kill");
+		assert!(killed.success());
+	}
+
 	/// The first line of its log that `wanted` accepts, once there is one.
 	fn logged(&self, what: &str, wanted: impl Fn(&str) -> bool) -> String {
 		let deadline = Instant::now() + WAIT;
@@ -479,11 +489,7 @@ fn a_host_reached_by_endpoint_id_logs_in_through_the_relay_and_hears_a_restart()
 
 	// A restart closes the connection saying so: the client reconnects
 	// knowing why rather than after its idle timeout.
-	let killed = Command::new("kill")
-		.args(["-TERM", &server.child.id().to_string()])
-		.status()
-		.expect("kill");
-	assert!(killed.success());
+	server.terminate();
 	let updates = wait_update(&client, "the link noticing", |u| {
 		matches!(u, Update::Link(LinkState::Reconnecting { .. }))
 	});
@@ -2177,4 +2183,173 @@ fn phone_renames_connected_and_saved_hosts_sharing_an_ip_without_reconnecting() 
 
 fn app_row_name(app: &Tern, node: stencil_ui::NodeId) -> String {
 	app.ui.text_content(node)
+}
+
+/// The text pane `pane` shows, of a live or a last screen.
+fn shown(app: &Tern, pane: u64) -> String {
+	let pane = app.session.pane(pane).expect("the pane");
+	pane
+		.term
+		.as_ref()
+		.or(pane.ended.as_ref())
+		.map_or_default(|t| t.screen().scrollback_text())
+}
+
+/// Stops `server`, `app`'s host `host`, once the window heard; the port it
+/// was on.
+fn goes_down(app: &mut Tern, host: HostId, server: Server) -> u16 {
+	server.terminate();
+	view_until(app, "the link noticing", |app| {
+		matches!(app.session.host(host)?.link.state, hosts::HostState::Reconnecting { .. })
+			.then_some(())
+	});
+	server.port
+}
+
+/// A host that turns this device away for good after an outage takes the
+/// connection, not the text on screen.
+#[test]
+fn a_host_lost_for_good_leaves_its_text_to_be_read() {
+	let (_tmp, dir) = scratch();
+	let me = key(&dir.join("id_me"));
+	authorize(&dir, &[&me]);
+	let (server, _) = serve_home(&dir);
+	let mut app = window(&dir);
+	let host = attach(&mut app, &dir, &server);
+	let pane = app.session.focus_id().expect("the host's pane");
+	type_into(&mut app.session, pane, "printf 'kept %s\\n' text\r");
+	view_until(&mut app, "the command's output", |app| {
+		shown(app, pane).contains("kept text").then_some(())
+	});
+
+	authorize(&dir, &[]);
+	let port = goes_down(&mut app, host, server);
+	let _server = serve(&dir, port);
+	view_until(&mut app, "the host turning this device away", |app| {
+		app.session.pane(pane)?.error.as_ref().map(|_| ())
+	});
+	assert!(shown(&app, pane).contains("kept text"), "the text went with the connection");
+	assert!(app.session.pane(pane).is_some_and(|p| p.term.is_none()), "no program runs behind it");
+}
+
+/// A host answering with another key than the one pinned is not trusted
+/// again by itself; its text stays, under the reason.
+#[test]
+fn a_host_whose_key_changed_leaves_its_text_and_says_why() {
+	let (_tmp, dir) = scratch();
+	let me = key(&dir.join("id_me"));
+	authorize(&dir, &[&me]);
+	let (server, _) = serve_home(&dir);
+	let mut app = window(&dir);
+	let host = attach(&mut app, &dir, &server);
+	let pane = app.session.focus_id().expect("the host's pane");
+	type_into(&mut app.session, pane, "printf 'kept %s\\n' text\r");
+	view_until(&mut app, "the command's output", |app| {
+		shown(app, pane).contains("kept text").then_some(())
+	});
+
+	let (_other_tmp, other) = scratch();
+	authorize(&other, &[&me]);
+	let port = goes_down(&mut app, host, server);
+	let _impostor = serve(&other, port);
+	view_until(&mut app, "the changed key ending it", |app| {
+		app.session.pane(pane)?.error.as_ref().map(|_| ())
+	});
+	assert!(shown(&app, pane).contains("kept text"), "the text went with the connection");
+	let hosts::HostState::Failed(why) = &app.session.host(host).expect("the host").link.state else {
+		panic!("it did not fail");
+	};
+	let bar = app.ui.query_all(".tn-kept-bar").expect("a selector");
+	assert!(app.ui.text_content(bar[0]).contains(why.as_str()), "the bar says why: {why}");
+}
+
+/// The user service for `dir`'s keys on `port` (0: any), its daemon's socket
+/// in the folder `dir/run`.
+fn serve_run(dir: &Path, port: u16) -> Server {
+	launch(
+		Command::new(checkout::tern())
+			.args(["remote", "serve", "--user", "--relay", "none"])
+			.args(["--listen", &format!("127.0.0.1:{port}")])
+			.arg("--authorized-keys")
+			.arg(dir.join("authorized_keys"))
+			.env("TERN_CONFIG_DIR", dir.join("server"))
+			.env("TERN_DAEMON_SOCKET", dir.join("run").join(DAEMON_SOCKET))
+			.env("SHELL", ACCOUNT_SHELL),
+	)
+}
+
+/// A client of a [`serve_run`] service in a new directory, whose daemon and
+/// service then went away; with the directory and the port it was on.
+fn cut_off() -> (Scratch, PathBuf, Client, u16) {
+	let tmp = tempfile::tempdir().expect("tmp");
+	let dir = tmp.path().canonicalize().expect("real path");
+	let run = dir.join("run");
+	std::fs::create_dir(&run).expect("a folder for the socket");
+	std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+	let scratch = Scratch { _tmp: tmp, socket: run.join(DAEMON_SOCKET) };
+	let me = key(&dir.join("id_me"));
+	authorize(&dir, &[&me]);
+	let server = serve_run(&dir, 0);
+	let spec = pinned(&dir, &server, None);
+	let (client, _) = connect_with(&spec, &options(&dir, &dir.join("id_me"))).expect("logs in");
+	server.terminate();
+	wait_update(&client, "the link noticing", |u| {
+		matches!(u, Update::Link(LinkState::Reconnecting { .. }))
+	});
+	let port = server.port;
+	drop(server);
+	clear_socket(&scratch.socket);
+	(scratch, dir, client, port)
+}
+
+/// How often `server` could not start the session.
+fn refusals(server: &Server) -> usize {
+	let log = server.log.lock();
+	log.iter().filter(|l| l.contains("could not start")).count()
+}
+
+/// Whether `update` says how reconnecting ended.
+const fn settled(update: &Update) -> bool {
+	matches!(update, Update::Lost | Update::Link(LinkState::Connected))
+}
+
+/// A session that could not start for a while (its socket's folder open to
+/// everyone, here) comes back by itself once it can.
+#[test]
+fn a_session_that_cannot_start_yet_is_tried_again() {
+	let (_tmp, dir, client, port) = cut_off();
+	let run = dir.join("run");
+	std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+	client.updates();
+	let server = serve_run(&dir, port);
+	let deadline = Instant::now() + WAIT;
+	while refusals(&server) < 2 {
+		let updates = client.updates();
+		assert!(!updates.contains(&Update::Lost), "gave up: {updates:?}");
+		assert!(Instant::now() < deadline, "it was not tried twice");
+		thread::sleep(Duration::from_millis(20));
+	}
+	std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+	let updates = wait_update(&client, "the link coming back", settled);
+	assert!(!updates.contains(&Update::Lost), "gave up: {updates:?}");
+}
+
+/// Sessions their user stopped on the host stay stopped: the client is told
+/// so once and leaves it at that.
+#[test]
+fn a_session_its_user_stopped_is_not_tried_again() {
+	let (scratch, dir, client, port) = cut_off();
+	std::fs::write(scratch.socket.with_added_extension("held"), "0").expect("the marker");
+	client.updates();
+	let server = serve_run(&dir, port);
+	let updates = wait_update(&client, "the end of it", settled);
+	assert!(updates.contains(&Update::Lost), "it came back: {updates:?}");
+	// The host's log comes through a pipe, maybe after its answer.
+	let deadline = Instant::now() + WAIT;
+	while refusals(&server) == 0 {
+		assert!(Instant::now() < deadline, "the host never said it refused");
+		thread::sleep(Duration::from_millis(20));
+	}
+	assert_eq!(refusals(&server), 1);
+	assert!(!scratch.socket.exists(), "nothing started");
 }

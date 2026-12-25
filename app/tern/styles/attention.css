@@ -55,7 +55,7 @@
 		#panel .tn-pane {
 			transition: opacity 0.3s var(--ease);
 		}
-		#panel.lk-lost .tn-pane {
+		#panel.lk-lost .tn-pane:not(.kept) {
 			opacity: 0.42;
 		}
 		/* the stage's own reconnecting chip: the pill below says it */

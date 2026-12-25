@@ -2300,6 +2300,36 @@ impl Graphics {
 		}
 	}
 
+	/// Takes over every image of `other`, the manager of another buffer whose
+	/// rows this one's took: their placements stay on the rows they are on.
+	pub(crate) fn absorb(&mut self, mut other: Self) {
+		if other.images.is_empty() {
+			return;
+		}
+		// The next scan places them again from the text.
+		other.remove_all_cell_images();
+		let base = self.image_id_counter;
+		for (id, mut image) in other.images {
+			// Placeholder cells name their image by its client id: the rows
+			// taken over are the ones on screen.
+			for own in self.images.values_mut() {
+				if own.client_id == image.client_id {
+					own.client_id = 0;
+				}
+			}
+			image.internal_id += base;
+			for placement in image.placements.values_mut() {
+				if let Some((parent, _)) = &mut placement.parent {
+					*parent += base;
+				}
+			}
+			self.images.insert(id + base, image);
+		}
+		self.image_id_counter += other.image_id_counter;
+		self.used_storage += other.used_storage;
+		self.touch();
+	}
+
 	/// Remove every placement that is visible on screen; with `all` set, the
 	/// ones in scrollback go as well and the images are freed.
 	///

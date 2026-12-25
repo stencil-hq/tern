@@ -183,6 +183,45 @@ impl View {
 			.any(|kind| st.nodes.of_kind(kind).any(kinds::editor::unsent))
 	}
 
+	/// Takes the text the program, gone for good at `now`, never showed: the
+	/// drafts of [`View::set_offline`] and what was typed just before, a
+	/// line for each field, and tells `drafted` the node of each. The editors
+	/// then draw the program's text again.
+	pub fn take_unsent(&mut self, now: f64, mut drafted: impl FnMut(&str)) -> Option<String> {
+		let mut st = self.st.borrow_mut();
+		let st = &mut *st;
+		if st.host.hibernated || !st.host.features.edit {
+			return None;
+		}
+		let mut fields = Vec::new();
+		for kind in [Kind::Editor, Kind::Input] {
+			fields.extend(st.nodes.entries_of_kind(kind).map(|(id, _)| id.clone()));
+		}
+		let mut all: Option<String> = None;
+		for id in fields {
+			let Some(m) = st.nodes.get_mut(&id) else {
+				continue;
+			};
+			kinds::editor::go_offline(m, now);
+			if !kinds::editor::unsent(m) {
+				continue;
+			}
+			drafted(&id);
+			if let Some(text) = kinds::editor::take_unsent(m) {
+				match &mut all {
+					Some(all) => {
+						all.push('\n');
+						all.push_str(&text);
+					},
+					None => all = Some(text),
+				}
+			}
+			st.editing.redraw.push(id);
+			st.dirty = true;
+		}
+		all
+	}
+
 	/// The host wrote `sent` to the program at the focused editor's caret
 	/// ([`kinds::editor::sent`]): the typing draws at the caret at once, and
 	/// native editing and [`View::host_text`] work on what its text and caret

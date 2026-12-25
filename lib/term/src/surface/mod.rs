@@ -210,6 +210,9 @@ pub struct Surface {
 	/// ([`crate::Screen::hibernate_live_surfaces`]): neither open nor
 	/// closed, it keeps `main` and `dock` until a program adopts it.
 	pub(crate) hibernated:     bool,
+	/// A page its program left over the pane as its far end was lost
+	/// ([`crate::Terminal::detach`]): closed, it shows on, inert.
+	pub(crate) kept:           bool,
 	/// The paging of a `main` holding only some chunks of a frozen
 	/// transcript ([`Surface::from_frozen_tail`]).
 	pub(crate) paged:          Option<PagedMain>,
@@ -299,6 +302,7 @@ impl Surface {
 			closable: false,
 			seeded: false,
 			hibernated: false,
+			kept: false,
 			paged: None,
 			wire: WireCache::default(),
 			covered_rows: 1,
@@ -1057,6 +1061,25 @@ impl Surfaces {
 			.or_else(|| self.hibernated())
 	}
 
+	/// The prompt in the composer of the main screen's session surface
+	/// ([`Surface::composer_draft`]), or of the one standing in for it;
+	/// `None` when it is empty or a secret.
+	#[must_use]
+	pub fn prompt(&self) -> Option<ComposerDraft> {
+		let surface = self
+			.stand_in()
+			.filter(|s| s.drawn)
+			.and_then(|s| self.get(s.screen))
+			.or_else(|| self.active_inline())?;
+		let draft = surface.composer_draft()?;
+		let secret = surface
+			.doc()
+			.get(&draft.node_id)
+			.and_then(|field| field.prop("secret"))
+			.and_then(Value::as_bool);
+		(secret != Some(true) && !draft.text.is_empty()).then_some(draft)
+	}
+
 	/// The handle of [`Surfaces::active_inline`].
 	#[must_use]
 	pub fn active_inline_id(&self) -> Option<SurfaceId> {
@@ -1100,10 +1123,14 @@ impl Surfaces {
 	}
 
 	/// The live surface while it covers the pane as a page
-	/// ([`Surfaces::covers`]).
+	/// ([`Surfaces::covers`]), or the page that did when the program's far
+	/// end was lost ([`crate::Terminal::detach`]).
 	#[must_use]
 	pub fn page(&self) -> Option<&Surface> {
-		self.live().filter(|s| self.covers(s))
+		self
+			.live()
+			.filter(|s| self.covers(s))
+			.or_else(|| self.list.iter().find(|s| s.kept))
 	}
 
 	/// The program speaking the protocol, by the name its `hello` gave

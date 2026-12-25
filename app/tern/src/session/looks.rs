@@ -122,7 +122,7 @@ impl Session {
 		for client in self.clients() {
 			client.theme(colors);
 		}
-		for term in self.panes.iter_mut().filter_map(|p| p.term.as_mut()) {
+		for term in self.panes.iter_mut().filter_map(Pane::shown_mut) {
 			term.respond(|screen| screen.set_theme(colors));
 		}
 	}

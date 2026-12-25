@@ -24,9 +24,12 @@ use stencil_ui::{Document, Event, NodeId, css::Length, ui};
 use tern_icons::Icon;
 
 use super::{Card, Cx, Tern};
-use crate::view::{
-	commands::Command,
-	prefs::{self, Page},
+use crate::{
+	session::Pane,
+	view::{
+		commands::Command,
+		prefs::{self, Page},
+	},
 };
 
 /// The map's width in its viewBox units: the card's inner width (px).
@@ -141,7 +144,7 @@ fn watch(doc: &mut Document, body: NodeId, was: Seen) {
 			let now = app
 				.session
 				.focused()
-				.and_then(|pane| Some((pane.id, pane.term.as_ref()?.screen().display_offset())));
+				.and_then(|pane| Some((pane.id, pane.shown()?.screen().display_offset())));
 			if now == was {
 				watch(&mut app.ui, body, was);
 			} else {
@@ -154,7 +157,7 @@ fn watch(doc: &mut Document, body: NodeId, was: Seen) {
 /// What the focused terminal keeps now; `None` for a pane without one.
 fn read(app: &Tern) -> Option<Kept> {
 	let pane = app.session.focused()?;
-	let screen = pane.term.as_ref()?.screen();
+	let screen = pane.shown()?.screen();
 	let lines = screen.history_len();
 	let rows = usize::from(screen.rows());
 	let limit = app.session.settings.scrollback_lines.max(rows);
@@ -444,7 +447,7 @@ fn last_failed(app: &mut Tern) {
 
 /// The focused pane's screen.
 fn focused_screen(app: &Tern) -> Option<&Screen> {
-	Some(app.session.focused()?.term.as_ref()?.screen())
+	Some(app.session.focused()?.shown()?.screen())
 }
 
 /// Scrolls the focused terminal's view to `offset` lines back.
@@ -454,7 +457,7 @@ fn scroll_to(app: &mut Tern, offset: usize) {
 	};
 	let Tern { ui, session, stage, .. } = app;
 	let (Some(term), Some(handle)) =
-		(session.pane_mut(id).and_then(|p| p.term.as_mut()), stage.grid_handle(id))
+		(session.pane_mut(id).and_then(Pane::shown_mut), stage.grid_handle(id))
 	else {
 		return;
 	};

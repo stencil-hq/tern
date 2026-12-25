@@ -1087,6 +1087,7 @@ fn segments(ui: &mut Document, layer: NodeId, body: Rect, marks: &PaneMarks) {
 fn marked(screen: &Screen) -> bool {
 	!screen.alt_screen()
 		&& !screen.mouse_reporting()
+		&& screen.surfaces().page().is_none()
 		&& screen.surfaces().live().is_none_or(|s| {
 			s.mode() != SurfaceMode::Screen
 				&& !(s.mode() == SurfaceMode::Inline && s.state() == SurfaceState::Live)

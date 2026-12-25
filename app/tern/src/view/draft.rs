@@ -93,7 +93,7 @@ impl Open {
 	const fn composer(&self) -> Option<&Composer> {
 		match &self.source {
 			Source::Composer(composer) => Some(composer),
-			Source::Value | Source::Pasted(_) | Source::Recovered => None,
+			Source::Value | Source::Pasted(_) | Source::Recovered(_) => None,
 		}
 	}
 }
@@ -107,9 +107,9 @@ enum Source {
 	/// A pasted text: read-only from a sent message (`None`), or editable for
 	/// a composer chip (`Some`).
 	Pasted(Option<PasteTarget>),
-	/// Unsent input recovered locally; dismissal must never edit a program's
-	/// composer.
-	Recovered,
+	/// Unsent input recovered locally, as it was opened; dismissal must never
+	/// edit a program's composer.
+	Recovered(String),
 }
 
 /// The composer node and its text and caret before editing.
@@ -166,7 +166,7 @@ fn draft_open(app: &Tern) -> bool {
 	app.draft
 		.open
 		.as_ref()
-		.is_some_and(|o| matches!(o.source, Source::Composer(_) | Source::Recovered))
+		.is_some_and(|o| matches!(o.source, Source::Composer(_) | Source::Recovered(_)))
 }
 
 /// The editor of a structured value or a pasted text has focus, rather than
@@ -215,6 +215,7 @@ fn has_draft(app: &Tern, pane: u64) -> bool {
 		return false;
 	};
 	p.unsent.is_some()
+		|| p.composed.is_some()
 		|| p
 			.term
 			.as_ref()
@@ -239,13 +240,16 @@ pub fn open(app: &mut Tern, pane: u64) -> bool {
 	if is_open(app) {
 		return false;
 	}
+	if let Some(owner) = app.session.pane_mut(pane) {
+		owner.keep_composed();
+	}
 	if let Some(owner) = app.session.pane_mut(pane)
 		&& let Some(text) = owner.unsent.as_mut()
 	{
 		// Keep the pane marked as holding unsent work while the editor owns it.
 		let text = std::mem::take(text);
 		owner.show_unsent = false;
-		open_local(app, pane, &text, Source::Recovered);
+		open_local(app, pane, &text, Source::Recovered(text.clone()));
 		return true;
 	}
 	let Some(draft) = draft(app, pane) else {
@@ -347,7 +351,7 @@ fn open_local(app: &mut Tern, pane: u64, text: &str, source: Source) {
 		.pane(pane)
 		.map_or_default(crate::session::Pane::label);
 	let (name, header) = match &source {
-		Source::Recovered => (tr!("stage.draft.unsent"), Header::Recovered),
+		Source::Recovered(_) => (tr!("stage.draft.unsent"), Header::Recovered),
 		Source::Pasted(Some(_)) => (tr!("stage.draft.pasted_text"), Header::Composer),
 		_ => (tr!("stage.draft.pasted_text"), Header::ReadOnly),
 	};
@@ -631,15 +635,32 @@ fn shut(app: &mut Tern, exit: Exit) -> bool {
 	let Open { pane, source, root, view, doc, .. } = open;
 	let value = matches!(source, Source::Value);
 	let (composer, paste) = match source {
-		Source::Recovered => {
+		Source::Recovered(was) => {
 			if let Some(owner) = app.session.pane_mut(pane) {
-				let newer = owner.unsent.take().filter(|text| !text.is_empty());
-				if exit == Exit::Apply && !doc.borrow().text.is_empty() {
-					owner.keep_unsent(doc.borrow().text.to_string());
+				let mut newer = owner.unsent.take().filter(|text| !text.is_empty());
+				let doc = doc.borrow();
+				let unedited = exit == Exit::Apply && doc.text == *was.as_str();
+				// Its host, lost again meanwhile, left the same prompt.
+				let repeats = owner.repeats.as_deref().map(|text| text.trim_matches('\n'));
+				if unedited
+					&& newer
+						.take_if(|text| repeats == Some(text.as_str()) && was.ends_with(text.as_str()))
+						.is_some()
+				{
+					owner.show_unsent = false;
+				}
+				// Edited, all of it is the user's.
+				if !unedited && newer.is_none() {
+					owner.repeats = None;
+				}
+				if exit == Exit::Apply && !doc.text.is_empty() {
+					owner.keep_unsent(doc.text.to_string());
 				}
 				if let Some(text) = newer {
 					owner.keep_unsent(text);
 				}
+				// Its host may be back meanwhile, showing the same.
+				owner.drop_repeated();
 			}
 			(None, None)
 		},
@@ -1089,7 +1110,8 @@ mod tests {
 		keys::apply(&mut app);
 		app.render();
 		let id = app.session.focus_id().unwrap();
-		open_local(&mut app, id, "First\n\nSecond", Source::Recovered);
+		let text = "First\n\nSecond";
+		open_local(&mut app, id, text, Source::Recovered(text.to_owned()));
 		mode(&mut app, Mode::Rendered);
 		keys::publish(&mut app);
 		let root = app.draft.open.as_ref().unwrap().view.root();

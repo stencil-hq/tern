@@ -404,7 +404,7 @@ pub fn pip_menu(app: &mut Tern, id: u64, invoker: Option<NodeId>, x: f32, y: f32
 		// Copy only over a selection (the grid's, or the chat's text); a
 		// chat stands over the terminal's scrollback and shell.
 		let grid = pane
-			.and_then(|p| p.term.as_ref())
+			.and_then(crate::session::Pane::shown)
 			.and_then(|t| t.screen().selection_text())
 			.is_some_and(|t| !t.is_empty());
 		let selected = grid || !stencil_ui::input::selection_text(&app.ui).is_empty();

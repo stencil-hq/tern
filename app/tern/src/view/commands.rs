@@ -21,7 +21,7 @@ use tern_surface::Chat;
 use super::{Tern, find, hosts, keymap, menus, palette, picker, prefs, theme_picker, vtabs};
 use crate::{
 	layout::{Axis, Corner, Dir, Share},
-	session::Scroll,
+	session::{Pane, Scroll},
 	settings::{
 		self, BlockKind, FocusEdge, Headings, Layout, MarkdownColors, PaneHeaders, TabOrientation,
 		ThemePref, prompt::Part as PromptPart,
@@ -3135,7 +3135,7 @@ fn scroll(app: &mut Tern, by: Scroll) {
 		return;
 	};
 	let Tern { ui, session, .. } = app;
-	let Some(term) = session.pane_mut(id).and_then(|p| p.term.as_mut()) else {
+	let Some(term) = session.pane_mut(id).and_then(Pane::shown_mut) else {
 		return;
 	};
 	let page = i32::from(term.screen().rows().saturating_sub(1).max(1));
@@ -3159,7 +3159,7 @@ fn jump_prompt(app: &mut Tern, delta: i32) {
 		return;
 	};
 	let Tern { ui, session, .. } = app;
-	if let Some(term) = session.pane_mut(id).and_then(|p| p.term.as_mut()) {
+	if let Some(term) = session.pane_mut(id).and_then(Pane::shown_mut) {
 		handle.with_term(ui, Some(term), |grid, ui, term| {
 			if let Some(term) = term {
 				grid.scroll_to_prompt(ui, term, delta);
@@ -3178,7 +3178,7 @@ fn jump_reply(app: &mut Tern) {
 		return;
 	};
 	let Tern { ui, session, .. } = app;
-	if let Some(term) = session.pane_mut(id).and_then(|p| p.term.as_mut()) {
+	if let Some(term) = session.pane_mut(id).and_then(Pane::shown_mut) {
 		handle.with_term(ui, Some(term), |grid, ui, term| {
 			if let Some(term) = term {
 				grid.scroll_to_reply(ui, term);
@@ -3206,7 +3206,7 @@ fn copy_command(app: &mut Tern, part: CommandPart) {
 		return;
 	};
 	let Tern { ui, session, .. } = app;
-	if let Some(term) = session.pane_mut(id).and_then(|p| p.term.as_mut()) {
+	if let Some(term) = session.pane_mut(id).and_then(Pane::shown_mut) {
 		handle.with_term(ui, Some(term), |grid, ui, term| {
 			if let Some(term) = term {
 				grid.copy_command(ui, term, part);
@@ -3225,7 +3225,7 @@ fn fold_output(app: &mut Tern) {
 		return;
 	};
 	let Tern { ui, session, .. } = app;
-	if let Some(term) = session.pane_mut(id).and_then(|p| p.term.as_mut()) {
+	if let Some(term) = session.pane_mut(id).and_then(Pane::shown_mut) {
 		handle.with_term(ui, Some(term), |grid, ui, term| {
 			if let Some(term) = term {
 				grid.toggle_fold(ui, term);
@@ -3279,7 +3279,7 @@ fn open_scrollback(app: &mut Tern) {
 	let Some(pane) = app.session.focused() else {
 		return;
 	};
-	let Some(text) = pane.term.as_ref().map(|t| t.screen().scrollback_text()) else {
+	let Some(text) = pane.shown().map(|t| t.screen().scrollback_text()) else {
 		return;
 	};
 	let path =
@@ -3453,7 +3453,13 @@ pub fn select_all(app: &mut Tern) -> bool {
 		return true;
 	}
 	if let Some(handle) = app.stage.grid_handle(id) {
-		handle.with_term(&mut app.ui, app.session.term_or_mirror_mut(id), |grid, doc, term| {
+		let kept = app.session.pane(id).is_some_and(|p| p.kept().is_some());
+		let term = if kept {
+			app.session.pane_mut(id).and_then(Pane::shown_mut)
+		} else {
+			app.session.term_or_mirror_mut(id)
+		};
+		handle.with_term(&mut app.ui, term, |grid, doc, term| {
 			if let Some(term) = term {
 				grid.select_all(doc, term);
 			}

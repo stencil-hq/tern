@@ -2786,6 +2786,36 @@ impl Session {
 		started
 	}
 
+	/// Whether pane `id`'s host, reached again, runs the program of its kept
+	/// screen ([`Pane::kept`]) no more: only [`Session::restart`] gives it
+	/// one, a new one. A daemon that pushes its screens never says.
+	pub fn gone(&self, id: u64) -> bool {
+		self.pane(id).is_some_and(Pane::keeps)
+			&& self.client_of(id).is_some_and(|client| {
+				client.level() >= crate::daemon::wire::PULL_LEVEL && !client.screen_due(native(id))
+			})
+	}
+
+	/// Says so over the kept screens of host `host`'s panes whose programs
+	/// are gone ([`Session::gone`]); true when one is new.
+	fn mark_gone(&mut self, host: HostId) -> bool {
+		let mut marked = false;
+		for i in 0..self.panes.len() {
+			let id = self.panes[i].id;
+			if host_of(id) != host || !self.gone(id) {
+				continue;
+			}
+			// Said once: why a Restart since then failed stays.
+			let pane = &mut self.panes[i];
+			if !std::mem::replace(&mut pane.said_gone, true) {
+				let gone = stencil_i18n::tr!("stage.session_link.the_session_is_gone");
+				pane.error = Some(gone.into_owned());
+				marked = true;
+			}
+		}
+		marked
+	}
+
 	/// Gives host `host`'s panes that wait for a terminal the screens that
 	/// came for them (those marked lost with their host's last connection
 	/// included, and those a reconnect re-sent, [`Update::Resync`]), in the
@@ -2990,7 +3020,12 @@ impl Session {
 							&& (p.term.is_some() || p.hibernated);
 						if !survived {
 							p.term = None;
-							p.ended = None;
+							p.ended.take_if(|t| !t.detached());
+							if let Some(kept) = p.retired.take() {
+								p.ended = Some(kept);
+								// Else it counts as started, and its Restart goes.
+								daemon.forget(pane);
+							}
 							p.error = Some(error.clone());
 						}
 						if p.plugin.is_some() {
@@ -3237,6 +3272,8 @@ impl Session {
 					}
 					meta.title.clone_into(&mut p.title);
 					p.ended = None;
+					p.frozen = None;
+					p.composed = None;
 					p.hibernate_meta = Some(meta);
 					if on_screen && current {
 						seed(p);
@@ -3257,6 +3294,7 @@ impl Session {
 						daemon.unregister_cold_inbox(pane);
 						daemon.drop_hibernated_mirror(pane);
 					}
+					p.drop_repeated();
 				},
 				Update::Waking { pane, instance } => {
 					if let Some(p) = self.pane_mut(tag(pane)) {
@@ -3318,6 +3356,7 @@ impl Session {
 		if self.host(host).is_some_and(|h| h.link.attached()) {
 			changed |= self.restore_screens(host, &daemon, &config, ranks, shown, restored);
 			changed |= self.start_gone(host, &daemon);
+			changed |= self.mark_gone(host);
 		}
 		changed | self.hear_host(host)
 	}
@@ -3369,9 +3408,16 @@ impl Session {
 			)
 		};
 		self.drop_terminals(host, &error);
+		// The bar over the focused pane's kept text says it already.
+		let said = self.window_shown
+			&& self
+				.focus_id()
+				.filter(|&id| host_of(id) == host)
+				.and_then(|id| self.pane(id))
+				.is_some_and(Pane::keeps);
 		// A remote host whose notices are off shows the loss only in its
 		// status.
-		if !local && !self.host_notices(&address) {
+		if !local && (said || !self.host_notices(&address)) {
 			self.touch();
 			return;
 		}
@@ -3404,7 +3450,8 @@ impl Session {
 
 	/// Ends the terminals host `host`'s daemon fed, which is gone: `error`
 	/// shows in their panes until a daemon sends their screens again
-	/// ([`Session::adopt`] takes them for panes without one).
+	/// ([`Session::adopt`] takes them for panes without one). A remote host's
+	/// stay to be read meanwhile ([`Pane::kept`]).
 	fn drop_terminals(&mut self, host: HostId, error: &str) {
 		// Their scrollback and fresh screens went with them.
 		self
@@ -3416,16 +3463,32 @@ impl Session {
 			pane.cancel_restart();
 			// The next daemon counts screens from 1 again.
 			pane.instance = 0;
+			pane.said_gone = false;
+			// Lost again: that takes the place of what was said since.
+			if pane.term.is_none() && pane.keeps() {
+				pane.error = Some(error.to_owned());
+			}
 			// Its sleep went with the daemon that kept it; a reattach says
 			// again whether it sleeps.
 			if std::mem::take(&mut pane.hibernated) {
 				pane.waking = false;
 				pane.wake_error = None;
-				pane.hibernate_meta = None;
 				pane.cold_search = None;
 				pane.pending_chunks.clear();
+				let meta = pane.hibernate_meta.take();
 				if pane.term.is_none() {
 					pane.error = Some(error.to_owned());
+					// Out of sight, what its daemon showed of it is all the
+					// window has of its text.
+					if let Some(mut meta) = meta.filter(|meta| host != LOCAL && meta.shows()) {
+						// A draft edited asleep holds the prompt shown there too.
+						meta.rebuilt = pane
+							.wake_input
+							.as_ref()
+							.is_some_and(super::WakeQueue::drafts);
+						pane.recover_wake_input();
+						pane.frozen = Some(meta);
+					}
 				}
 			}
 			if pane
@@ -3433,7 +3496,19 @@ impl Session {
 				.as_ref()
 				.is_some_and(stencil_term::Terminal::is_remote)
 			{
-				pane.term = None;
+				if host == LOCAL {
+					pane.term = None;
+				} else {
+					// Nothing typed for the lost program is sent later.
+					pane.recover_wake_input();
+					let blank = pane.term.take();
+					// A program that wrote nothing yet replaced no text.
+					pane.ended = pane.retired.take().or(blank);
+					if let Some(term) = pane.ended.as_mut().filter(|t| !t.detached()) {
+						term.detach();
+					}
+					pane.note_composed();
+				}
 				pane.commands.running = None;
 				pane.error = Some(error.to_owned());
 			}
@@ -4196,9 +4271,10 @@ impl Session {
 	}
 
 	/// Queues `input` for pane `id` and wakes it when sleeping; returns `false`
-	/// when the pane no longer exists.
+	/// when the pane no longer exists or only shows the text kept of a lost
+	/// host's ([`Pane::kept`]), which nothing may reach later.
 	pub(crate) fn wake_with(&mut self, id: u64, input: super::WakeInput) -> bool {
-		let Some(pane) = self.pane_mut(id) else {
+		let Some(pane) = self.pane_mut(id).filter(|p| !p.keeps()) else {
 			return false;
 		};
 		pane.wake_queue().push(input);
@@ -4240,6 +4316,10 @@ impl Session {
 	/// mirror ([`Client::drop_hibernated_mirror`]); what its daemon showed of
 	/// it stays to rebuild it ([`Self::hydrate_hibernated_pane`]).
 	pub fn evict_hibernated_pane(&mut self, id: u64) {
+		if let Some(pane) = self.pane_mut(id).filter(|p| p.frozen.is_some()) {
+			pane.ended = None;
+			return;
+		}
 		let Some(client) = self.client_of(id).cloned() else {
 			return;
 		};
@@ -4276,10 +4356,10 @@ impl Session {
 		else {
 			return;
 		};
-		if pane
+		if !pane
 			.hibernate_meta
 			.as_ref()
-			.is_none_or(|m| m.tail_screen.is_empty() && m.header.is_empty())
+			.is_some_and(HibernatedMeta::shows)
 		{
 			return;
 		}
@@ -4289,6 +4369,39 @@ impl Session {
 		pane.term =
 			Some(hibernated_terminal(native(id), meta, &client, (*config).clone(), surfaces, &queue));
 		seed(pane);
+		pane.drop_repeated();
+	}
+
+	/// Builds the kept screen ([`Pane::kept`]) of pane `id`, asleep and out of
+	/// sight when its host was lost, from what its daemon showed of it.
+	/// Nothing for a pane that has its screen or left none.
+	pub fn hydrate_lost_pane(&mut self, id: u64) {
+		let surfaces = self.looks.surfaces;
+		let Some(config) = self
+			.hosts
+			.iter_mut()
+			.find(|h| h.id == host_of(id))
+			.map(|h| h.mirror_config(&self.looks.theme, self.looks.scrollback))
+		else {
+			return;
+		};
+		let Some(pane) = self
+			.pane_mut(id)
+			.filter(|p| p.term.is_none() && p.ended.is_none())
+		else {
+			return;
+		};
+		let Some(meta) = &mut pane.frozen else {
+			return;
+		};
+		let first = !std::mem::replace(&mut meta.rebuilt, true);
+		let screen = frozen_screen(native(id), meta, (*config).clone(), surfaces);
+		pane.ended = Some(stencil_term::Terminal::kept(screen));
+		// Built again, its prompt was kept or shown already.
+		if first {
+			pane.note_composed();
+			pane.keep_composed_if_gone();
+		}
 	}
 
 	/// Tells sleeping pane `id`'s daemon the size the window gives it
@@ -4415,6 +4528,10 @@ fn install_taken_terminal(
 	}
 	daemon.unregister_cold_inbox(native(pane.id));
 	pane.install_mirror(taken.term);
+	pane.resume_composed();
+	pane.ended = None;
+	pane.frozen = None;
+	pane.retired = None;
 	pane.error = None;
 	// Awake again; what was typed or clicked asleep stays for its
 	// live surface to replay.
@@ -4427,8 +4544,7 @@ fn install_taken_terminal(
 }
 
 /// Sleeping pane `pane`'s (the daemon's id) terminal, from what its daemon
-/// showed of it: its frozen screen (a blank one of its size when that does
-/// not read), with its frozen surface and the chunks that came with it.
+/// showed of it ([`frozen_screen`]).
 fn hibernated_terminal(
 	pane: u64,
 	meta: &HibernatedMeta,
@@ -4437,17 +4553,8 @@ fn hibernated_terminal(
 	surfaces: stencil_term::SurfaceEnv,
 	input: &super::WakeQueue,
 ) -> stencil_term::Terminal {
-	let mut screen = stencil_term::Screen::restore(&meta.tail_screen, config.clone())
-		.unwrap_or_else(|_| stencil_term::Screen::with_config(meta.cols, meta.rows, config));
-	screen.set_surface_env(surfaces);
-	if !meta.header.is_empty() {
-		if let Some(header) = stencil_term::FrozenSurfaceHeader::decode(&meta.header) {
-			screen.index_hibernated_surface(&header, &meta.loaded);
-			input.restore(&mut screen);
-		} else {
-			tracing::warn!(pane, "cannot decode a sleeping pane's surface header");
-		}
-	}
+	let mut screen = frozen_screen(pane, meta, config, surfaces);
+	input.restore(&mut screen);
 	let inbox = stencil_term::Inbox::new();
 	client.register_cold_inbox(pane, &inbox);
 	let mut term = stencil_term::Terminal::remote(
@@ -4457,6 +4564,28 @@ fn hibernated_terminal(
 	);
 	term.set_local_navigation(true);
 	term
+}
+
+/// What sleeping pane `pane`'s (the daemon's id) daemon showed of it: its
+/// frozen screen (a blank one of its size when that does not read), with its
+/// frozen surface and the chunks that came with it.
+fn frozen_screen(
+	pane: u64,
+	meta: &HibernatedMeta,
+	config: stencil_term::Config,
+	surfaces: stencil_term::SurfaceEnv,
+) -> stencil_term::Screen {
+	let mut screen = stencil_term::Screen::restore(&meta.tail_screen, config.clone())
+		.unwrap_or_else(|_| stencil_term::Screen::with_config(meta.cols, meta.rows, config));
+	screen.set_surface_env(surfaces);
+	if !meta.header.is_empty() {
+		if let Some(header) = stencil_term::FrozenSurfaceHeader::decode(&meta.header) {
+			screen.index_hibernated_surface(&header, &meta.loaded);
+		} else {
+			tracing::warn!(pane, "cannot decode a sleeping pane's surface header");
+		}
+	}
+	screen
 }
 
 /// Seeds pane `pane`'s caption, directory and progress from the screen it
@@ -4595,5 +4724,7 @@ fn redial_with(
 	Redial { rx, closed, awaited: false }
 }
 
+#[cfg(all(test, desktop))]
+mod lost;
 #[cfg(test)]
 mod tests;

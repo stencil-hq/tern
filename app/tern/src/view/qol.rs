@@ -5,6 +5,7 @@ use stencil_i18n::tr;
 use stencil_window::grammar::Grammar;
 
 use super::{Tern, keys, theme_picker};
+use crate::session::Pane;
 
 /// A `QoL` world command.
 #[derive(Clone, Debug, PartialEq, Eq, Grammar)]
@@ -88,7 +89,7 @@ impl Qol {
 				};
 				let Tern { ui, session, stage, .. } = app;
 				if let (Some(term), Some(handle)) =
-					(session.pane_mut(id).and_then(|p| p.term.as_mut()), stage.grid_handle(id))
+					(session.pane_mut(id).and_then(Pane::shown_mut), stage.grid_handle(id))
 				{
 					handle.with_grid(ui, |grid, ui| grid.scroll_by(ui, term, *lines));
 				}

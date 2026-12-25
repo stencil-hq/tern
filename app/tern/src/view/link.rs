@@ -229,6 +229,10 @@ fn controls(app: &mut Tern, win: NodeId, connection: Option<(HostId, u64, f64)>)
 	let failed = host.and_then(|h| failure(&h.link.state, ms));
 	let failing = failed.is_some();
 	let count = connection.map_or(0, |(_, pane, _)| held(app, pane));
+	// The bar over the pane's kept text says it already.
+	let said = connection
+		.and_then(|(_, pane, _)| app.session.pane(pane))
+		.is_some_and(|p| p.kept().is_some());
 	let busy = app
 		.phone_ui
 		.link
@@ -274,7 +278,7 @@ fn controls(app: &mut Tern, win: NodeId, connection: Option<(HostId, u64, f64)>)
 		</div>
 	);
 	ui!(retain ui, win =>
-		<div class="lk-fail" role="alert" hidden={!failing || app.phone_ui.link.hid}
+		<div class="lk-fail" role="alert" hidden={!failing || said || app.phone_ui.link.hid}
 			aria-label={tr!("stage.link.disconnected_2", w_name = name, why = why)}
 			on:pointerdown={|doc, ev| fail_down(doc, ev)} on:pointermove={|doc, ev| fail_move(doc, ev)}
 			on:pointerup={|doc, ev| fail_up(doc, ev)} on:pointercancel={|doc, ev| fail_cancel(doc, ev)}>

@@ -1331,6 +1331,51 @@
 		opacity: 0.7;
 		transition: opacity 0.3s var(--ease);
 	}
+	/* a lost host's last screen: read as it was, the bar over it */
+	.tn-kept {
+		display: none;
+		flex: none;
+		zoom: var(--tn-zoom, 1);
+		.tn-pane.kept & {
+			display: block;
+		}
+	}
+	.tn-kept-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+		padding: 6px 8px 6px 12px;
+		background: var(--bad-tint);
+		.ico {
+			flex: none;
+			width: 15px;
+			height: 15px;
+		}
+		> .ico {
+			color: var(--bad-ink);
+		}
+		.btn {
+			flex: none;
+		}
+		html.tn-phone & .btn {
+			min-height: 44px;
+		}
+	}
+	.tn-kept-t {
+		flex: 1 1 200px;
+		max-height: 8em;
+		overflow-y: auto;
+		min-width: 0;
+		font: 500 13px/1.4 var(--sans);
+		color: var(--t1);
+		overflow-wrap: anywhere;
+	}
+	.tn-kept-why {
+		font-weight: 400;
+		color: var(--t2);
+		user-select: text;
+	}
 	.tn-card {
 		pointer-events: auto;
 		display: flex;

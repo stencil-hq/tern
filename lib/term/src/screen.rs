@@ -22,6 +22,7 @@ mod graphics;
 mod history;
 mod lens;
 mod links;
+mod lost;
 mod marks;
 mod modes;
 mod osc;

@@ -48,10 +48,30 @@ fn mount_host(doc: &mut Document) -> NodeId {
 	parent
 }
 
+/// The capability names `plugin`'s UI entry `bundle` may reach mounted for
+/// `pane` (or a window slot) on host `host`: those the user approved of what
+/// the entry declares ([`tern_plugins::replica::cap::authorize`]), the same
+/// rule the daemon's browser VMs follow. None in a lost host's kept pane
+/// ([`crate::session::Pane::kept`]), which reaches nothing there.
+fn granted(
+	session: &Session,
+	plugin: &str,
+	bundle: &UiBundle,
+	host: crate::session::hosts::HostId,
+	pane: Option<u64>,
+) -> Vec<String> {
+	if pane
+		.and_then(|id| session.pane(id))
+		.is_some_and(|p| p.kept().is_some())
+	{
+		return Vec::new();
+	}
+	let approved = session.plugin_approvals(host, plugin, &bundle.name);
+	tern_plugins::replica::cap::authorize(&bundle.capabilities, approved)
+}
+
 /// The lease for `plugin`'s UI entry `bundle` mounted for `pane` (or a
-/// window slot) on host `host`: the names the user approved of what the
-/// entry declares ([`tern_plugins::replica::cap::authorize`]), the same
-/// rule the daemon's browser VMs follow.
+/// window slot) on host `host`, over the names it is [`granted`].
 pub(crate) fn lease(
 	session: &Session,
 	plugin: &str,
@@ -59,14 +79,12 @@ pub(crate) fn lease(
 	host: crate::session::hosts::HostId,
 	pane: Option<u64>,
 ) -> std::rc::Rc<tern_plugins::replica::cap::Access> {
-	let approved = session.plugin_approvals(host, plugin, &bundle.name);
-	let names = tern_plugins::replica::cap::authorize(&bundle.capabilities, approved);
 	tern_plugins::replica::cap::Access::new(
 		plugin,
 		bundle.name.clone(),
 		u64::from(host),
 		pane,
-		names,
+		granted(session, plugin, bundle, host, pane),
 	)
 }
 
@@ -147,6 +165,9 @@ pub(super) struct View {
 	leaves:     providers::Leaves,
 	policy:     tern_plugins::catalog::NativeResources,
 	connection: Option<u64>,
+	/// It shows a lost host's kept pane ([`crate::session::Pane::kept`]):
+	/// its instance reaches nothing.
+	kept:       bool,
 	slot:       Option<Slot>,
 	instance:   Option<Instance>,
 	hash:       String,
@@ -208,20 +229,21 @@ impl View {
 	) {
 		let connection = providers::incarnation(session, self.pane);
 		let on = crate::session::hosts::host_of(self.pane);
-		let granted = tern_plugins::replica::cap::authorize(
-			&bundle.capabilities,
-			session.plugin_approvals(on, &model.plugin, &bundle.name),
-		);
-		// A reload, a reconnect or a changed approval ends the lease with the
-		// instance; the next one leases anew.
+		let kept = session.pane(self.pane).is_some_and(|p| p.kept().is_some());
+		let granted = granted(session, &model.plugin, bundle, on, Some(self.pane));
+		// A reload, a reconnect, the live screen in place of a kept one or a
+		// changed approval ends the lease with the instance; the next one
+		// leases anew.
 		let replaced = self.epoch != model.epoch
 			|| self.hash != bundle.hash
 			|| self.slot != Some(bundle.slot)
 			|| self.policy != bundle.native_resources
 			|| self.connection != connection
+			|| self.kept != kept
 			|| self.granted != granted;
 		self.policy = bundle.native_resources;
 		self.connection = connection;
+		self.kept = kept;
 		self.granted = granted;
 		if self.slot != Some(bundle.slot) {
 			// The stage registers both pane slots on every pane's root
@@ -370,6 +392,7 @@ pub(super) static FACTORY: Factory = Factory {
 			leaves: Default::default(),
 			policy: Default::default(),
 			connection: None,
+			kept: false,
 			slot: None,
 			instance: None,
 			hash: String::new(),

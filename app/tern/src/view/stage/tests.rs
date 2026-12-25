@@ -17,14 +17,14 @@ use crate::{
 mod folds;
 
 /// A frame at `t` ms, as a window draws it; whether it asks for another.
-fn frame_at(app: &mut Tern, t: f64) -> bool {
+pub(super) fn frame_at(app: &mut Tern, t: f64) -> bool {
 	let ticked = stencil_window::Doc::tick(app, t);
 	stencil_window::update(app, t) || ticked
 }
 
 /// Plays from `t` until a sleeping pane that just left sight has let its
 /// terminal and views go ([`LINGER_MS`]); the time then.
-fn outlast(app: &mut Tern, t: f64) -> f64 {
+pub(super) fn outlast(app: &mut Tern, t: f64) -> f64 {
 	let due = t + LINGER_MS;
 	frame_at(app, due);
 	frame_at(app, due + 8.33);
@@ -99,7 +99,7 @@ fn a_tab_never_shown_warms_up_while_the_window_rests() {
 
 /// Delivers the Focus/Blur events focus moves queued, then the frame's
 /// deferred hooks, as a frame does.
-fn deliver(app: &mut Tern) {
+pub(super) fn deliver(app: &mut Tern) {
 	app.ui.dispatch_pending();
 	app.drain_deferred();
 }
@@ -135,7 +135,7 @@ fn chat_surface(turns: usize) -> Vec<u8> {
 }
 
 /// A screen its program drew [`chat_surface`] of `turns` turns on.
-fn chat_screen(turns: usize) -> stencil_term::Screen {
+pub(super) fn chat_screen(turns: usize) -> stencil_term::Screen {
 	let lenses = std::sync::Arc::new(tern_lens::Registry::default());
 	let config = crate::profile::config(stencil_term::Theme::default(), 1000, lenses);
 	let mut screen = stencil_term::Screen::with_config(80, 24, config);
@@ -326,6 +326,12 @@ pub(in crate::view) struct Asleep {
 }
 
 pub(in crate::view) fn asleep() -> Asleep {
+	asleep_on(None, &[])
+}
+
+/// [`asleep`], on the remote host at address `host` if any, its chat drawn
+/// with `ops` too.
+pub(super) fn asleep_on(host: Option<&str>, ops: &[serde_json::Value]) -> Asleep {
 	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 	app.session.set_wake(stencil_thread::Wake::Noop);
@@ -341,14 +347,25 @@ pub(in crate::view) fn asleep() -> Asleep {
 		window:   Some(String::new()),
 	};
 	let client = Client::replaying(wire::VERSION);
-	app.session.attach(client.clone(), welcome);
-	while app.session.tabs.len() < 2 {
+	let (pane, other) = if let Some(host) = host {
+		app.session
+			.attach_client(host, client.clone(), welcome)
+			.expect("attaches");
+		let pane = app.session.focus_id().expect("the host's pane");
 		app.session.new_tab();
-	}
-	app.session.select_tab(1);
-	let other = app.session.focus_id().expect("the second tab's pane");
-	app.session.select_tab(0);
-	let pane = app.session.focus_id().expect("the first tab's pane");
+		let other = app.session.focus_id().expect("its second tab's pane");
+		app.session.focus(pane);
+		(pane, other)
+	} else {
+		app.session.attach(client.clone(), welcome);
+		while app.session.tabs.len() < 2 {
+			app.session.new_tab();
+		}
+		app.session.select_tab(1);
+		let other = app.session.focus_id().expect("the second tab's pane");
+		app.session.select_tab(0);
+		(app.session.focus_id().expect("the first tab's pane"), other)
+	};
 
 	let lenses = std::sync::Arc::new(tern_lens::Registry::default());
 	let config = crate::profile::config(stencil_term::Theme::default(), 1000, lenses);
@@ -358,6 +375,8 @@ pub(in crate::view) fn asleep() -> Asleep {
 		..stencil_term::SurfaceEnv::default()
 	});
 	screen.feed(&chat_surface(10));
+	let frame = serde_json::json!({"sf": "s1", "s": 2, "ops": ops});
+	screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
 	let surface = screen
 		.surfaces()
 		.iter()
@@ -966,7 +985,7 @@ fn sleeping_focus_reports_stay_local() {
 }
 
 /// A program whose received keys, pastes and surface events are observable.
-fn capture_terminal(
+pub(super) fn capture_terminal(
 	screen: stencil_term::Screen,
 ) -> (stencil_term::Terminal, flume::Receiver<Vec<u8>>) {
 	struct Input(flume::Sender<Vec<u8>>);
@@ -1082,7 +1101,7 @@ fn send_pressed_while_the_link_is_lost_goes_once_when_it_is_back() {
 	assert_eq!(actions(), ["send"]);
 }
 
-fn captured_events(bytes: &[u8]) -> Vec<serde_json::Value> {
+pub(super) fn captured_events(bytes: &[u8]) -> Vec<serde_json::Value> {
 	std::str::from_utf8(bytes)
 		.unwrap()
 		.split("\x1b_tsp;e;")

@@ -530,19 +530,45 @@ impl Lease {
 	}
 }
 
+impl Lease {
+	/// Parses the rest of `inbox`, whose far end is gone, as a pump does: within
+	/// its budget here, or on the worker, never waiting for it. True once all of
+	/// it is in the screen, which no worker touches from then on.
+	pub(super) fn drain(&mut self, inbox: &Inbox) -> bool {
+		#[cfg(native)]
+		if !self.try_acquire() {
+			return false;
+		}
+		self.pump(inbox, None);
+		if self.exit_pending(inbox) {
+			return false;
+		}
+		#[cfg(native)]
+		self.end_job();
+		true
+	}
+
+	/// Takes the background job off the inbox. The in-flight slice can
+	/// finish, but neither it nor an inbox that outlives this terminal may
+	/// start another.
+	#[cfg(native)]
+	fn end_job(&mut self) -> Option<Arc<Job>> {
+		let job = self.job.take()?;
+		let mut registered = job.inbox.job.lock();
+		if std::ptr::eq(registered.as_ptr(), Arc::as_ptr(&job)) {
+			*registered = std::sync::Weak::new();
+		}
+		drop(registered);
+		*job.worker.lock() = Worker::Closed;
+		job.ready.notify_one();
+		Some(job)
+	}
+}
+
 #[cfg(native)]
 impl Drop for Lease {
 	fn drop(&mut self) {
-		if let Some(job) = self.job.take() {
-			// The in-flight slice can finish, but neither it nor an inbox
-			// that outlives this terminal may start another.
-			let mut registered = job.inbox.job.lock();
-			if std::ptr::eq(registered.as_ptr(), Arc::as_ptr(&job)) {
-				*registered = std::sync::Weak::new();
-			}
-			drop(registered);
-			*job.worker.lock() = Worker::Closed;
-			job.ready.notify_one();
+		if let Some(job) = self.end_job() {
 			// Unlock on the leasing thread. A cold pane has no remaining
 			// worker to free its scrollback and surface documents; a whole
 			// host can detach (or replace all its screens) in one turn.

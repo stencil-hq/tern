@@ -230,8 +230,18 @@ pub enum DenialStage {
 		user: Option<String>,
 		/// What failed, as the host said (`None` from a host before it
 		/// said).
-		why:  Option<String>,
+		why:  Option<NoSession>,
 	},
+}
+
+/// Why a host that let the user in started no session for them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoSession {
+	/// What failed, in the host's words.
+	pub detail: String,
+	/// Whether its user stopped the session daemon there (`None` from a host
+	/// that does not know).
+	pub held:   Option<bool>,
 }
 
 /// A connection attempt that got no answer.
@@ -347,8 +357,8 @@ impl fmt::Display for Denial {
 				"{} as {user}: it accepted the key {key} but not its signature; {log} says why",
 				self.reason
 			),
-			DenialStage::Session { user, why: Some(why) } => {
-				write!(f, "{} as {}: {why}", self.reason, user.as_deref().unwrap_or(who))
+			DenialStage::Session { user, why: Some(NoSession { detail, .. }) } => {
+				write!(f, "{} as {}: {detail}", self.reason, user.as_deref().unwrap_or(who))
 			},
 			DenialStage::Session { user, why: None } => write!(
 				f,
@@ -475,16 +485,22 @@ impl ConnectError {
 	}
 
 	/// Whether retrying cannot help (the user must act). A host closing
-	/// the connection — a service restarting, say — is not such a case.
+	/// the connection (a service restarting, say) is not such a case, nor
+	/// is one whose session did not start though nobody stopped it. A host
+	/// that doesn't say which (the system service, one before handshake 9)
+	/// might start a stopped one when asked again, so it is not asked.
 	pub const fn fatal(&self) -> bool {
-		matches!(
-			self,
+		match self {
+			Self::Denied(denial) => !matches!(denial.stage, DenialStage::Session {
+				why: Some(NoSession { held: Some(false), .. }),
+				..
+			}),
 			Self::UnknownHost { .. }
-				| Self::HostKeyMismatch { .. }
-				| Self::Denied(_)
-				| Self::NoCredentials(_)
-				| Self::LegacyHost { .. }
-		)
+			| Self::HostKeyMismatch { .. }
+			| Self::NoCredentials(_)
+			| Self::LegacyHost { .. } => true,
+			Self::Unsigned { .. } | Self::Unreachable(_) | Self::Protocol(_) => false,
+		}
 	}
 }
 
@@ -2613,13 +2629,13 @@ async fn authenticate(
 			ServerMsg::UpdateProgress { .. } | ServerMsg::Updated(_) => {
 				return Err(ConnectError::Protocol(String::from("update news before the acceptance")));
 			},
-			ServerMsg::Denied { reason, detail } => {
+			ServerMsg::Denied { reason, detail, held } => {
 				let stage = match challenged {
 					_ if reason == proto::NO_SESSION => DenialStage::Session {
 						user: challenged
 							.map(|(_, user)| user)
 							.or_else(|| asked.user.map(str::to_owned)),
-						why:  Some(detail).filter(|d| !d.is_empty()),
+						why:  (!detail.is_empty()).then_some(NoSession { detail, held }),
 					},
 					None => DenialStage::Hello,
 					Some((credential, user)) => {
@@ -2808,6 +2824,30 @@ mod tests {
 			}
 		}
 		sent
+	}
+
+	/// Only a host that says nobody stopped the session is asked again; one
+	/// that cannot say might start a stopped one.
+	#[test]
+	fn a_session_that_did_not_start_is_asked_for_again_unless_it_was_stopped() {
+		let denied = |stage| {
+			ConnectError::Denied(Box::new(Denial {
+				user: None,
+				keys: Vec::new(),
+				tailscale: false,
+				stage,
+				reason: String::from("no"),
+			}))
+		};
+		let session = |held| {
+			let why = Some(NoSession { detail: String::from("not private"), held });
+			denied(DenialStage::Session { user: None, why })
+		};
+		assert!(!session(Some(false)).fatal());
+		assert!(session(Some(true)).fatal());
+		assert!(session(None).fatal());
+		assert!(denied(DenialStage::Session { user: None, why: None }).fatal());
+		assert!(denied(DenialStage::Hello).fatal());
 	}
 
 	/// Git requests still queued on the link when it drops never reach the

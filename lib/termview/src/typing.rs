@@ -125,6 +125,10 @@ impl Grid {
 		sending: bool,
 		send: impl FnOnce(&mut Terminal),
 	) {
+		// Nothing hears it: a lost program's text stays where it is read.
+		if term.detached() {
+			return;
+		}
 		if self.typing.selection.take().is_some() {
 			term.screen_mut().clear_selection();
 		}
@@ -146,7 +150,7 @@ impl Grid {
 	/// user (a paste, dropped or picked paths), as typing goes: the view
 	/// stays put while the docked composer has the keys.
 	pub fn show_input(&mut self, ui: &mut Document, term: &mut Terminal) {
-		if !self.at_composer() {
+		if !self.at_composer() && !term.detached() {
 			self.scroll_to_end(ui, term);
 		}
 	}
@@ -216,19 +220,32 @@ impl Grid {
 			.iter()
 			.rposition(|h| matches!(h, Held::Key { key: TermKey::Enter, .. }))
 			.map_or(0, |at| at + 1);
-		let mut line = String::new();
-		for h in held.range(start..) {
-			match h {
-				Held::Text(text) => line.push_str(text),
-				Held::Key { key: TermKey::Backspace, .. } => {
-					let last = xutf::graphemes_str(&line).next_back().map_or(0, str::len);
-					line.truncate(line.len() - last);
-				},
-				Held::Key { .. } => {},
-			}
-		}
-		line
+		held_text(held.range(start..))
 	}
+
+	/// Takes the held typing back from a program that is gone, as text: a
+	/// line per Return.
+	pub fn take_held(&mut self) -> String {
+		held_text(mem::take(&mut self.typing.held).iter())
+	}
+}
+
+/// What `held` reads as: Returns break the line, ⌫ erases within it, other
+/// keys leave nothing.
+fn held_text<'a>(held: impl Iterator<Item = &'a Held>) -> String {
+	let mut out = String::new();
+	for h in held {
+		match h {
+			Held::Text(text) => out.push_str(text),
+			Held::Key { key: TermKey::Enter, .. } => out.push('\n'),
+			Held::Key { key: TermKey::Backspace, .. } if !out.ends_with('\n') => {
+				let last = xutf::graphemes_str(&out).next_back().map_or(0, str::len);
+				out.truncate(out.len() - last);
+			},
+			Held::Key { .. } => {},
+		}
+	}
+	out
 }
 
 /// Typing a grid holds for its program ([`TermPolicy::holds`]).

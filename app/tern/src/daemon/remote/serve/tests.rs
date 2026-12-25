@@ -813,6 +813,16 @@ fn remote_clients_must_say_hello_before_anything_else() {
 	assert_eq!(stamp(&whoami).expect("after the hello"), whoami);
 }
 
+/// Whether `heard` refuses a peer that did not authenticate, telling it
+/// nothing else.
+fn says_only_denied(heard: &ServerMsg) -> bool {
+	use crate::pb::remote::{self as pb, server_msg};
+
+	// As sent, whose fields left out are the default: one added later counts.
+	let denied = server_msg::Denied { reason: String::from(proto::DENIED), ..Default::default() };
+	pb::ServerMsg::from(heard) == pb::ServerMsg { kind: Some(server_msg::Kind::Denied(denied)) }
+}
+
 #[test]
 fn each_refusal_is_logged_with_its_cause_and_key_but_sounds_the_same_to_the_peer() {
 	use stencil_sshkey::{PrivateKey, Sshsig, sshsig_data};
@@ -928,8 +938,10 @@ fn each_refusal_is_logged_with_its_cause_and_key_but_sounds_the_same_to_the_peer
 		<[_; 3]>::try_from(outcomes).expect("three attempts");
 	// The peer hears the same words whatever the cause (only the
 	// challenge, by design, told the last one its key was accepted).
-	let denied = ServerMsg::Denied { reason: String::from(proto::DENIED), detail: String::new() };
-	assert_eq!([&first.1, &second.1, &third.1], [&denied, &denied, &denied]);
+	for heard in [&first.1, &second.1, &third.1] {
+		assert!(says_only_denied(heard), "{heard:?}");
+	}
+	assert_eq!([&first.1, &first.1], [&second.1, &third.1]);
 	assert_eq!([first.0, second.0, third.0], [false, false, true]);
 	// The log names the key and the check it failed.
 	let check = |key: &PrivateKey, authorized: Authorized, rule: bool| KeyCheck {
@@ -1227,10 +1239,7 @@ fn a_bound_proof_logs_in_at_once_and_only_on_its_own_connection() {
 			panic!("the replayed proof was not refused with a decision");
 		};
 		assert!(matches!(denial.cause, Cause::Proof { .. }), "{:?}", denial.cause);
-		assert_eq!(heard, ServerMsg::Denied {
-			reason: String::from(proto::DENIED),
-			detail: String::new(),
-		});
+		assert!(says_only_denied(&heard), "{heard:?}");
 	});
 }
 

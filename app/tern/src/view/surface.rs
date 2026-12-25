@@ -1478,6 +1478,8 @@ impl Views {
 			// often it is pressed, and goes after the draft's edits if the
 			// composer still offers it.
 			let stale = term.input_held();
+			// A kept screen's plugin may run again on its host by now.
+			let gone = term.detached();
 			let waits = stale || m.view.unsent();
 			let send = if waits {
 				None
@@ -1492,7 +1494,7 @@ impl Views {
 					Output::Event(event) if waits && sends(term.screen().surfaces(), m.key, &event) => {
 						m.send = Some(event);
 					},
-					Output::Event(_) if stale => {},
+					Output::Event(_) if stale || (gone && (canvas || plugin_lens)) => {},
 					// Clicks, and splits let go of (`change`), go to the
 					// canvas's owner.
 					Output::Event(event) if canvas => {
@@ -2211,6 +2213,26 @@ impl Views {
 	/// that the program does not show yet ([`View::unsent`]).
 	pub fn unsent(&self) -> bool {
 		self.mounted.iter().any(|m| m.view.unsent())
+	}
+
+	/// Takes what was typed for a program that is gone for good and never
+	/// showed it ([`View::take_unsent`]); a press on Send waiting with it
+	/// ([`Mounted::send`]) is dropped.
+	pub fn take_unsent(&mut self, now: f64, mut drafted: impl FnMut(&str)) -> Option<String> {
+		let mut all: Option<String> = None;
+		for m in &mut self.mounted {
+			m.send = None;
+			if let Some(text) = m.view.take_unsent(now, &mut drafted) {
+				match &mut all {
+					Some(all) => {
+						all.push('\n');
+						all.push_str(&text);
+					},
+					None => all = Some(text),
+				}
+			}
+		}
+		all
 	}
 
 	/// Applies native editing `op` to the live view's focused editor
