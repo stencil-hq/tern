@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening a file with thousands of chained calls or strings joined with `+` crashed Tern
+
 ## 1.0.4
 
 ### Added
