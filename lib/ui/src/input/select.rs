@@ -1010,13 +1010,15 @@ impl Bounds {
 	}
 }
 
-/// Whether `node` is not `display: none`.
+/// Whether neither `node` nor any ancestor has `display: none`.
 fn shown(doc: &Document, node: NodeId) -> bool {
-	!doc
-		.node(node)
-		.style
-		.computed
-		.is(Property::Display, Keyword::None)
+	doc.inclusive_ancestors(node).all(|n| {
+		!doc
+			.node(n)
+			.style
+			.computed
+			.is(Property::Display, Keyword::None)
+	})
 }
 
 /// Whether element `node` copies its source ([`Document::set_copy_source`]).
@@ -1112,7 +1114,7 @@ fn crossed_row(doc: &Document, bounds: &Bounds, node: NodeId) -> bool {
 		&& !bounds.end_chain.contains(node)
 		&& serializer(doc).is_some_and(|s| s.one_line(doc, node))
 		&& selectable(doc, node)
-		&& doc.inclusive_ancestors(node).all(|n| shown(doc, n))
+		&& shown(doc, node)
 }
 
 /// The document's selection serializer, if it has one.

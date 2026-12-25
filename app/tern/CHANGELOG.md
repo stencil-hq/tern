@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Copying text across a collapsed section could include hidden text from inside it
+
 ## 1.0.4
 
 ### Added

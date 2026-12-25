@@ -4062,7 +4062,8 @@ fn an_element_copying_its_source_copies_it_as_a_block() {
 	let body = app.ui.body();
 	let before = el(&mut app, body, Tag::P);
 	app.ui.append_text(before, "intro");
-	let region = el(&mut app, body, Tag::Div);
+	let wrapper = el(&mut app, body, Tag::Div);
+	let region = el(&mut app, wrapper, Tag::Div);
 	let one = el(&mut app, region, Tag::P);
 	app.ui.append_text(one, "one");
 	let two = el(&mut app, region, Tag::P);
@@ -4079,6 +4080,12 @@ fn an_element_copying_its_source_copies_it_as_a_block() {
 	assert_eq!(selection_source(&app.ui), "[0..out]\n\noutro");
 	select_between(&mut app, before, two);
 	assert_eq!(selection_source(&app.ui), "intro\n\n[out..3]");
+
+	app.ui.set_style(wrapper, "display:none");
+	app.ui.update(0.0);
+	select_between(&mut app, before, after);
+	assert_eq!(selection_text(&app.ui), "intro\noutro");
+	assert_eq!(selection_source(&app.ui), "intro\noutro");
 }
 
 /// A selection covering a typeset formula (an `svg` with no text) copies
