@@ -18765,6 +18765,12 @@ vi = "Tiêu đề khung"
 zh-Hans = "窗格标题栏"
 zh-Hant = "窗格標題欄"
 
+[prefs.appearance.show_parked_panes]
+en = "Show parked panes"
+
+[prefs.appearance.show_parked_panes_hint]
+en = "The cards at the bottom of the window: in every tab of their session, or only in the tab each was parked from. A card whose tab is gone shows in every tab."
+
 [prefs.appearance.the_pane_s_title_with_its_split]
 en = "The pane's title with its split, float, zoom and close buttons; never, once a tab is split, or on every pane. Unless the widget bar holds the Directory widget, the header also names the directory and branch."
 ar = "يعرض الرأس عنوان الجزء وأزرار التقسيم والتعويم والتكبير والإغلاق. يمكن إخفاؤه دائمًا، أو إظهاره عند تقسيم علامة التبويب، أو إظهاره في كل جزء. ويعرض أيضًا اسم الدليل والفرع ما لم يتضمن شريط الأدوات المصغّرة أداة «الدليل»."

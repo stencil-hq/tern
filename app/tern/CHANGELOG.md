@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Parked panes per tab**: Settings › Appearance › Show parked panes can keep each parked pane's card in the tab it was parked from instead of every tab
+
 ## 1.0.4
 
 ### Added

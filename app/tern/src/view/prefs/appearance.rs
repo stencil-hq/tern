@@ -70,7 +70,7 @@ use crate::{
 	settings::{
 		ComposerText, DEFAULT_BLUR, DEFAULT_GLASS_FROST, DEFAULT_PADDING, DEFAULT_WEIGHT, Density,
 		DiffLayout, FIXED_BLUR, Headings, Layout, MAX_BLUR, MAX_CURSOR_GLIDE, MAX_DIM, MAX_GAP,
-		MAX_PADDING, MarkdownColors, Material, PaneHeaders, PointerShape, ProgramSettings,
+		MAX_PADDING, MarkdownColors, Material, PaneHeaders, PileScope, PointerShape, ProgramSettings,
 		ReduceMotion, Ripples, Settings, TAB_WIDTH_RANGE, TabOrientation, ThemePref, WEIGHT_RANGE,
 		WelcomeIntro,
 	},
@@ -335,6 +335,24 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 			.unit(stencil_i18n::tr!("prefs.units.percent"))
 			.zero(stencil_i18n::tr!("prefs.zero.off")),
 	);
+	// The phone shell has no pile.
+	if !phone {
+		let labels = PileScope::ALL.map(PileScope::localized_label);
+		let scopes = std::array::from_fn::<_, { PileScope::ALL.len() }, _>(|i| {
+			(PileScope::ALL[i], labels[i].as_ref())
+		});
+		segmented(
+			doc,
+			prefs,
+			model,
+			sec,
+			&stencil_i18n::tr!("prefs.appearance.show_parked_panes"),
+			&stencil_i18n::tr!("prefs.appearance.show_parked_panes_hint"),
+			&scopes,
+			|s| s.park_pile_scope,
+			|s, v| s.park_pile_scope = v,
+		);
+	}
 	if model.has_widget_bar {
 		let ctl = actions(
 			doc,
