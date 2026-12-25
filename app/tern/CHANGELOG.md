@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Tear off remote tabs**: drag a remote host's tab out of the window, or use Move tab to window…, to open it in another window, its programs still running
+
 ## 1.0.4
 
 ### Added

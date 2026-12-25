@@ -4612,7 +4612,7 @@ pub use file::FileBlock;
 pub use git::GitBlock;
 pub use github::GitHubBlock;
 pub use glimpse::Glimpse;
-pub use handoff::Handoff;
+pub use handoff::{Handoff, Stays};
 pub use notebook::NotebookBlock;
 pub use park::Park;
 pub use plugin::{PluginBlock, PluginPane};

@@ -1743,6 +1743,24 @@ fn another_machines_window_takes_the_sessions_no_window_shows() {
 	let phone = join(&mut daemon, 2);
 	daemon.note(Note::Request(2, hello(chain(), "")));
 	assert_eq!(welcome(&heard(&phone)), (Some(String::from("2")), Some(kept)));
+	daemon.note(Note::Gone(2));
+	// One opening afresh for a tab moved to it takes neither those nor a
+	// key that holds sessions.
+	for (id, asked) in [(5, "5"), (6, "2")] {
+		let torn = join(&mut daemon, id);
+		let mut fresh = hello(chain(), asked);
+		if let Request::Hello { fresh, .. } = &mut fresh {
+			*fresh = true;
+		}
+		daemon.note(Note::Request(id, fresh));
+		let (window, layout) = welcome(&heard(&torn));
+		assert_ne!(window.as_deref(), Some("2"));
+		assert_eq!(layout, None);
+		daemon.note(Note::Gone(id));
+	}
+	let phone = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, hello(chain(), "2")));
+	heard(&phone);
 	// Shown there, they are no one else's: another machine's new
 	// window gets a key of its own.
 	let other = join(&mut daemon, 3);

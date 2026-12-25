@@ -68,12 +68,23 @@ use stencil_platform::Host;
 use stencil_window::Accelerator;
 
 use super::Tern;
+#[cfg(desktop)]
+use crate::session::hosts;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::{
-	daemon::client::{Attach, Client, ConnectError, Welcome},
-	session::attach::{Dial, DialMode},
+	daemon::{
+		client::{Attach, Client, ConnectError, Welcome},
+		remote,
+	},
+	session::{
+		attach::{Dial, DialMode},
+		hosts::Route,
+	},
 };
-use crate::{session::Handoff, settings::QuickStyle};
+use crate::{
+	session::{Handoff, Stays},
+	settings::QuickStyle,
+};
 
 #[cfg(any(target_os = "macos", windows))]
 mod lease;
@@ -124,9 +135,18 @@ struct Registry {
 	/// Panes on their way to a new window still opening, by its key: they
 	/// go to its slot once it registers ([`attach`]).
 	arriving:   Vec<(String, Handoff)>,
+	/// Panes on their way whose window closed or lost their host before it
+	/// took them ([`Registry::strand`]): the first window connected to that
+	/// host takes them as it syncs.
+	stranded:   Vec<Handoff>,
 	/// Each open window's title, as it last set it ([`sync`]): what Move
 	/// pane to window… lists.
 	titles:     BTreeMap<u64, String>,
+	/// The remote hosts each open window is connected to, as it last synced
+	/// ([`sync`]): each one's address, with the key the window has there.
+	/// They can take the panes of those hosts ([`takers`]).
+	#[cfg(desktop)]
+	remotes:    BTreeMap<u64, Vec<(String, String)>>,
 	/// New windows opened to take panes moved to them ([`move_to`]): the
 	/// tab each opened with gives way to those panes.
 	opened_for: BTreeSet<u64>,
@@ -227,6 +247,14 @@ pub struct Window {
 	/// Panes moved to the new window [`sync`] opens next ([`move_to`]).
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	carried:  Vec<Handoff>,
+	/// Panes of remote hosts moving to a new window ([`move_to`]), while
+	/// that window's connection to their host comes up: they show here until
+	/// it opens.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	reaching: Vec<Reaching>,
+	/// Those whose connection came up; [`sync`] opens their windows.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	reached:  Vec<Reached>,
 	/// Launches handed over to this Tern that open windows of their own
 	/// ([`launch`]); [`sync`] opens them.
 	#[cfg(target_os = "linux")]
@@ -257,6 +285,31 @@ struct Opening {
 	dial:   Dial,
 }
 
+/// A new window's connection to the remote host whose panes move to it, on
+/// its way.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+struct Reaching {
+	/// What moves there.
+	moving: Moving,
+	/// Their host.
+	route:  Route,
+	/// The key asked for there, no other window's meanwhile.
+	key:    String,
+	dial:   Dial<(), remote::ConnectError>,
+}
+
+/// A new window's connection to the remote host whose panes move to it
+/// ([`Reaching`]).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+struct Reached {
+	/// What moves there.
+	moving:  Moving,
+	/// Their host.
+	route:   Route,
+	client:  Client,
+	welcome: Welcome,
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 enum Open {
 	Restore,
@@ -264,6 +317,11 @@ enum Open {
 	New {
 		dir:     std::path::PathBuf,
 		carried: Vec<Handoff>,
+	},
+	/// A new window for panes of a remote host, connected to it.
+	Move {
+		dir:     std::path::PathBuf,
+		reached: Box<Reached>,
 	},
 	#[cfg(target_os = "linux")]
 	Launch(Launched),
@@ -275,13 +333,16 @@ impl Drop for Window {
 		let opening = self.opening.take();
 		// The Quick Terminal it was yet to open: no window opens it now.
 		let quick = std::mem::take(&mut self.quick);
-		if opening.is_none() && !quick {
+		if opening.is_none() && !quick && self.reaching.is_empty() {
 			return;
 		}
 		let _ = REGISTRY.try_with(|registry| {
 			let mut r = registry.borrow_mut();
 			if let Some(opening) = &opening {
 				r.release(&opening.key, &opening.action);
+			}
+			for reaching in &self.reaching {
+				r.keys.remove(&reaching.key);
 			}
 			if quick {
 				r.quick_abandoned();
@@ -343,7 +404,16 @@ impl Drop for Slot {
 				if held && r.hotkeys != Hotkeys::default() {
 					takeover.extend(r.holder().and_then(|slot| r.wake_of(slot)));
 				}
-				// Panes on their way to it open in another window.
+				// Panes on their way to it open in another window: a remote
+				// host's in one connected to that host.
+				let remote: Vec<Handoff> = r
+					.handoffs
+					.extract_if(.., |(slot, handoff)| *slot == id && !handoff.is_local())
+					.map(|(_, handoff)| handoff)
+					.collect();
+				for handoff in remote {
+					takeover.extend(r.strand(handoff));
+				}
 				if let Some(to) = r.main_window()
 					&& r.handoffs.iter().any(|(slot, _)| *slot == id)
 				{
@@ -410,6 +480,8 @@ impl Registry {
 	fn closed(&mut self, slot: u64) {
 		self.open.retain(|(open, _)| *open != slot);
 		self.titles.remove(&slot);
+		#[cfg(desktop)]
+		self.remotes.remove(&slot);
 		self.opened_for.remove(&slot);
 		if let Some(key) = self.open_keys.remove(&slot)
 			&& !self.open_keys.values().any(|open| *open == key)
@@ -471,6 +543,15 @@ impl Registry {
 			.main
 			.filter(|main| self.open.iter().any(|(slot, _)| slot == main))
 			.or_else(|| self.holder())
+	}
+
+	/// Keeps `handoff`, which the window it was for can't take, for the
+	/// first window that can; returns the wakes of those to ask.
+	#[must_use = "the windows look for stranded panes as they sync"]
+	fn strand(&mut self, handoff: Handoff) -> Vec<stencil_thread::Wake> {
+		tracing::info!("panes handed over wait for a window connected to their host");
+		self.stranded.push(handoff);
+		self.open.iter().map(|(_, wake)| wake.clone()).collect()
 	}
 
 	/// The wake of open window `slot`.
@@ -890,6 +971,17 @@ pub fn hand_over(handoff: Handoff) -> Option<Handoff> {
 	None
 }
 
+/// Shows `handoff`, which was to leave window `app`, there again; with its
+/// daemon gone from there meanwhile, in the first window connected to it.
+pub fn bring_back(app: &mut Tern, handoff: Handoff) {
+	if let Some(handoff) = app.session.adopt_pane(handoff) {
+		let wakes = REGISTRY.with_borrow_mut(|r| r.strand(handoff));
+		for wake in wakes {
+			wake.wake();
+		}
+	}
+}
+
 /// What to call the window of window key `key`: `Window 1` for the first
 /// (the empty key), `Window N` for key `N`, the quick terminal by its
 /// name, another key as it is.
@@ -935,6 +1027,30 @@ pub fn others(app: &Tern) -> Vec<Other> {
 	})
 }
 
+/// The windows of [`others`] that can take `moving`: all of them for what
+/// runs on this machine, for a remote host's those connected to it as
+/// another window there (one of the same key shows it already).
+pub fn takers(app: &Tern, moving: Moving) -> Vec<Other> {
+	#[cfg_attr(not(desktop), expect(unused_mut, reason = "only desktop windows have others"))]
+	let mut others = others(app);
+	#[cfg(not(desktop))]
+	let _ = moving;
+	#[cfg(desktop)]
+	if let Some(host) = app.session.remote_host_of(moving.id()) {
+		let key = app.session.host_window(host.id);
+		REGISTRY.with_borrow(|r| {
+			others.retain(|other| {
+				r.remotes.get(&other.slot).is_some_and(|remotes| {
+					remotes
+						.iter()
+						.any(|(address, theirs)| address == host.address() && theirs != key)
+				})
+			});
+		});
+	}
+	others
+}
+
 /// Where [`move_to`] moves panes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -959,6 +1075,32 @@ pub enum Moving {
 	Tab(u64),
 }
 
+impl Moving {
+	/// Its id, tagged with its host.
+	#[cfg(desktop)]
+	const fn id(self) -> u64 {
+		match self {
+			Self::Pane(id) | Self::Tab(id) => id,
+		}
+	}
+
+	/// Why session `s` can't let it go to another window; `None`: it can.
+	fn stays(self, s: &crate::session::Session) -> Option<Stays> {
+		match self {
+			Self::Pane(pane) => s.pane_stays(pane),
+			Self::Tab(tab) => s.tab_stays(tab),
+		}
+	}
+
+	/// Takes it out of session `s` for another window.
+	fn release(self, s: &mut crate::session::Session) -> Option<Handoff> {
+		match self {
+			Self::Pane(pane) => s.release_pane(pane),
+			Self::Tab(tab) => s.release_tab(tab),
+		}
+	}
+}
+
 /// Moves `moving` out of window `app` into window `to`, its programs
 /// running on.
 ///
@@ -968,7 +1110,9 @@ pub enum Moving {
 /// other window shows them in a tab of their own, focused, coming to the
 /// front as it syncs ([`sync`]). A new window opens first, as New Window
 /// does, and takes them as it opens; one that can't open gives them back
-/// here. A toast says why when nothing can move.
+/// here. For a remote host's panes it first connects to that host, and they
+/// leave this window only once it did. A toast says why when nothing can
+/// move.
 pub fn move_to(app: &mut Tern, moving: Moving, to: Target) {
 	let open = match to {
 		Target::Open(slot) => REGISTRY.with_borrow(|r| r.wake_of(slot)).map(Some),
@@ -980,23 +1124,29 @@ pub fn move_to(app: &mut Tern, moving: Moving, to: Target) {
 		}
 		return;
 	};
-	let released = match moving {
-		Moving::Pane(pane) => app.session.release_pane(pane),
-		Moving::Tab(tab) => app.session.release_tab(tab),
-	};
-	let Some(handoff) = released else {
-		let what = match moving {
-			Moving::Pane(_) => tr!("stage.windows.only_a_terminal_running_on_this_machine"),
-			Moving::Tab(_) => {
-				tr!("stage.windows.only_a_tab_of_terminals_running_on")
-			},
-		};
-		stencil_kit::toast_level(
-			&mut app.ui,
-			ToastLevel::Info,
-			&tr!("stage.windows.couldn_t_move_it"),
-			&what,
-		);
+	if let Some(why) = moving.stays(&app.session) {
+		stays(app, moving, why);
+		return;
+	}
+	// The window picked may have lost the host since it was offered.
+	#[cfg(desktop)]
+	if let Target::Open(slot) = to
+		&& let Some(host) = app.session.remote_host_of(moving.id())
+		&& !takers(app, moving).iter().any(|other| other.slot == slot)
+	{
+		let why = tr!("stage.windows.that_window_isn_t_connected_to", name = host.name.as_str());
+		couldnt_move(app, &why);
+		return;
+	}
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	if to == Target::New
+		&& let Some(route) = app.session.route_to(hosts::host_of(moving.id()))
+	{
+		reach(app, moving, route);
+		return;
+	}
+	let Some(handoff) = moving.release(&mut app.session) else {
+		stays(app, moving, Stays::Kind);
 		return;
 	};
 	match (to, wake) {
@@ -1010,9 +1160,98 @@ pub fn move_to(app: &mut Tern, moving: Moving, to: Target) {
 			app.windows.new = true;
 		},
 		#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-		_ => app.session.adopt_pane(handoff),
+		_ => bring_back(app, handoff),
 	}
 	app.render();
+}
+
+/// Says in window `app` that `moving` can't leave it, and `why`.
+fn stays(app: &mut Tern, moving: Moving, why: Stays) {
+	let what = match why {
+		Stays::Kind => match moving {
+			Moving::Pane(_) => tr!("stage.windows.only_a_running_terminal"),
+			Moving::Tab(_) => tr!("stage.windows.only_a_tab_of_running_terminals"),
+		},
+		Stays::Unreachable(id) => {
+			if let Some(host) = app.session.host(id).filter(|h| !h.is_local()) {
+				tr!("stage.transfer.isn_t_connected", name = host.name.as_str()).into()
+			} else {
+				tr!("stage.windows.a_window_s_sessions_need_this_machine")
+			}
+		},
+		Stays::Outdated(id) => {
+			if let Some(host) = app.session.host(id).filter(|h| !h.is_local()) {
+				tr!("stage.hosts.runs_an_older_tern", name = host.name.as_str()).into()
+			} else {
+				tr!("stage.windows.this_machine_s_session_daemon_runs_another")
+			}
+		},
+	};
+	couldnt_move(app, &what);
+}
+
+/// Says in window `app` that what was to move to another window stays, and
+/// `why`.
+fn couldnt_move(app: &mut Tern, why: &str) {
+	stencil_kit::toast_level(
+		&mut app.ui,
+		ToastLevel::Info,
+		&tr!("stage.windows.couldn_t_move_it"),
+		why,
+	);
+}
+
+/// Starts connecting a new window for `moving` to its host, by `route`;
+/// [`open_windows`] opens it once connected. Nothing for what is on its way
+/// already.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn reach(app: &mut Tern, moving: Moving, route: Route) {
+	let under_way = app.windows.reaching.iter().any(|r| r.moving == moving)
+		|| app.windows.reached.iter().any(|r| r.moving == moving)
+		|| matches!(
+			&app.windows.opening,
+			Some(Opening { action: Open::Move { reached, .. }, .. }) if reached.moving == moving
+		);
+	if under_way {
+		return;
+	}
+	let key = REGISTRY.with_borrow(|r| lowest_free(&r.keys));
+	match app.session.dial_route(&route, key.clone()) {
+		Ok(dial) => {
+			REGISTRY.with_borrow_mut(|r| r.keys.insert(key.clone()));
+			app.windows
+				.reaching
+				.push(Reaching { moving, route, key, dial });
+		},
+		Err(error) => {
+			failed(app, &tr!("stage.windows.couldn_t_open_a_new_window"), &error);
+		},
+	}
+}
+
+/// Takes the connections of new windows to remote hosts ([`reach`]) that
+/// came up, or says why one didn't: what was to move stays.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn poll_reaching(app: &mut Tern) {
+	let mut at = 0;
+	while let Some(reaching) = app.windows.reaching.get(at) {
+		let Some(result) = reaching.dial.take() else {
+			at += 1;
+			continue;
+		};
+		let Reaching { moving, route, key, .. } = app.windows.reaching.remove(at);
+		REGISTRY.with_borrow_mut(|r| r.keys.remove(&key));
+		match result {
+			Ok((client, welcome, ())) => {
+				app.windows
+					.reached
+					.push(Reached { moving, route, client, welcome });
+			},
+			Err(error) => {
+				failed(app, &tr!("stage.windows.couldn_t_open_a_new_window"), &error);
+			},
+		}
+	}
 }
 
 /// Whether one of the process's windows other than the quick terminal has
@@ -1206,9 +1445,27 @@ pub(super) fn leave_daemon(app: &mut Tern) {
 /// Panes moving to a new window still to open come back to window `app` as
 /// it closes or quits: the daemon moves them only once that window
 /// publishes, so they would end with this window's sessions or run on out
-/// of every window. The window they were for no longer opens.
+/// of every window. The window they were for no longer opens. A remote
+/// host's panes never left: the connections of their new windows go.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn take_back(app: &mut Tern) {
+	let reaching = std::mem::take(&mut app.windows.reaching);
+	REGISTRY.with_borrow_mut(|r| {
+		for reaching in &reaching {
+			r.keys.remove(&reaching.key);
+		}
+	});
+	for reached in app.windows.reached.drain(..) {
+		reached.client.detach();
+	}
+	if matches!(&app.windows.opening, Some(Opening { action: Open::Move { .. }, .. }))
+		&& let Some(Opening { key, action, .. }) = app.windows.opening.take()
+	{
+		REGISTRY.with_borrow_mut(|r| r.release(&key, &action));
+		if let Open::Move { reached, .. } = action {
+			reached.client.detach();
+		}
+	}
 	let mut carried = Vec::new();
 	if matches!(
 		&app.windows.opening,
@@ -1225,7 +1482,7 @@ fn take_back(app: &mut Tern) {
 		carried.append(&mut app.windows.carried);
 	}
 	for handoff in carried {
-		app.session.adopt_pane(handoff);
+		bring_back(app, handoff);
 	}
 }
 
@@ -1328,32 +1585,8 @@ pub fn sync(app: &mut Tern, host: &mut Host) {
 		}
 		open_windows(app, host);
 		// Panes another window handed over open here, in front.
-		let id = slot_of(app);
-		let (handed, opened) = REGISTRY.with_borrow_mut(|r| {
-			let handed: Vec<Handoff> = r
-				.handoffs
-				.extract_if(.., |(to, _)| Some(*to) == id)
-				.map(|(_, handoff)| handoff)
-				.collect();
-			let opened = !handed.is_empty() && id.is_some_and(|id| r.opened_for.remove(&id));
-			(handed, opened)
-		});
-		if !handed.is_empty() {
-			// A window opened to take them has nothing else to show: the
-			// tab it opened with gives way.
-			let surplus: Vec<u64> = if opened {
-				app.session.tabs.iter().map(|t| t.id).collect()
-			} else {
-				Vec::new()
-			};
-			for handoff in handed {
-				app.session.adopt_pane(handoff);
-			}
-			for tab in surplus {
-				if let Some(at) = app.session.tab_index(tab) {
-					app.session.close_tab(at);
-				}
-			}
+		let (handed, opened) = handed_to(app);
+		if take(app, handed, opened) {
 			host.window().show(true);
 			app.render();
 		}
@@ -1401,11 +1634,133 @@ pub fn sync(app: &mut Tern, host: &mut Host) {
 			}
 		});
 	}
+	#[cfg(desktop)]
+	note_remotes(app);
+}
+
+/// Notes the remote hosts window `app` is connected to, for the others to
+/// offer it ([`takers`]). It runs on every sync: nothing is copied while
+/// they stay the same.
+#[cfg(desktop)]
+fn note_remotes(app: &Tern) {
+	let Some(id) = slot_of(app) else {
+		return;
+	};
+	REGISTRY.with_borrow_mut(|r| {
+		let known = r.remotes.entry(id).or_default();
+		let same = known
+			.iter()
+			.map(|(address, key)| (address.as_str(), key.as_str()))
+			.eq(remotes_of(&app.session));
+		if !same {
+			*known = remotes_of(&app.session)
+				.map(|(address, key)| (address.to_owned(), key.to_owned()))
+				.collect();
+		}
+	});
+}
+
+/// Takes from the registry the panes window `app` is to show now: those
+/// moved to it, with whether it opened for them, and those no other window
+/// could take, when it can.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn handed_to(app: &Tern) -> (Vec<Handoff>, bool) {
+	let Some(id) = slot_of(app) else {
+		return (Vec::new(), false);
+	};
+	REGISTRY.with_borrow_mut(|r| {
+		let mut handed: Vec<Handoff> = r
+			.handoffs
+			.extract_if(.., |(to, _)| *to == id)
+			.map(|(_, handoff)| handoff)
+			.collect();
+		let opened = !handed.is_empty() && r.opened_for.remove(&id);
+		if r.quick_slot() != Some(id) {
+			handed.extend(r.stranded.extract_if(.., |h| app.session.can_adopt(h)));
+		}
+		(handed, opened)
+	})
+}
+
+/// Shows the panes `handed` to window `app` there; `opened`: it opened to
+/// take them, and has nothing else to show, so the tab it opened with gives
+/// way. Panes of a host it lost meanwhile go to a window that has it.
+/// Returns whether it took any.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn take(app: &mut Tern, handed: Vec<Handoff>, opened: bool) -> bool {
+	if handed.is_empty() {
+		return false;
+	}
+	let surplus = if opened {
+		opened_with(&app.session)
+	} else {
+		Vec::new()
+	};
+	let mut took = false;
+	for handoff in handed {
+		if app.session.can_adopt(&handoff) {
+			took = true;
+		}
+		bring_back(app, handoff);
+	}
+	if took {
+		give_way(&mut app.session, &surplus);
+	}
+	took
+}
+
+/// The remote hosts window `s` is connected to, each one's address with
+/// the key the window has there.
+#[cfg(desktop)]
+fn remotes_of(s: &crate::session::Session) -> impl Iterator<Item = (&str, &str)> {
+	s.hosts()
+		.iter()
+		.filter(|h| !h.is_local() && h.link.state == hosts::HostState::Connected)
+		.map(|h| (h.address(), s.host_window(h.id)))
+}
+
+/// The tabs a window opened to take panes started with: this machine's,
+/// and those of a host that kept nothing for it (what a host kept is no
+/// new window's to close).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn opened_with(s: &crate::session::Session) -> Vec<u64> {
+	s.tabs
+		.iter()
+		.map(|t| t.id)
+		.filter(|&id| {
+			s.host(hosts::host_of(id))
+				.is_some_and(|h| h.is_local() || h.new_session)
+		})
+		.collect()
+}
+
+/// Closes `surplus`, the tabs a window opened with ([`opened_with`]), now
+/// that it shows the panes it opened for, and this machine's session with
+/// them when those panes are a remote host's.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn give_way(s: &mut crate::session::Session, surplus: &[u64]) {
+	for &tab in surplus {
+		if let Some(at) = s.tab_index(tab) {
+			s.close_tab(at);
+		}
+	}
+	if s.current_host() == hosts::LOCAL {
+		return;
+	}
+	let bare: Vec<u64> = s
+		.host_spaces(hosts::LOCAL)
+		.iter()
+		.map(|space| space.id)
+		.filter(|&space| s.space_tabs(space).is_empty())
+		.collect();
+	for space in bare {
+		s.close_space(space);
+	}
 }
 
 /// Says in window `app` that a window couldn't open (`title`) and why.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn failed(app: &mut Tern, title: &str, error: &ConnectError) {
+fn failed(app: &mut Tern, title: &str, error: &impl std::fmt::Display) {
 	tracing::warn!(error = %error, "cannot open window");
 	let why = error.to_string();
 	stencil_kit::toast_level(&mut app.ui, ToastLevel::Error, title, &why);
@@ -1433,6 +1788,7 @@ fn open_windows(app: &mut Tern, host: &mut Host) {
 	if super::update::recovering(app) {
 		return;
 	}
+	poll_reaching(app);
 	if let Some(opening) = &app.windows.opening {
 		let Some(result) = opening.dial.take() else {
 			return;
@@ -1492,6 +1848,18 @@ fn next_open(app: &mut Tern) -> Option<(String, Open)> {
 	if std::mem::take(&mut app.windows.quick) {
 		return Some((String::from(crate::daemon::QUICK_WINDOW), Open::Quick));
 	}
+	if !app.windows.reached.is_empty() {
+		let reached = app.windows.reached.remove(0);
+		// The key it has on its host, where it can have that here too.
+		let key = reached
+			.welcome
+			.window
+			.clone()
+			.filter(|key| !key.is_empty() && !REGISTRY.with_borrow(|r| r.keys.contains(key)))
+			.unwrap_or_else(fresh);
+		let dir = app.session.settings.start_folder_dir();
+		return Some((key, Open::Move { dir, reached: Box::new(reached) }));
+	}
 	if !std::mem::take(&mut app.windows.new) {
 		return None;
 	}
@@ -1513,8 +1881,13 @@ fn refused(app: &mut Tern, key: &str, action: Open, error: &ConnectError) {
 		Open::Restore => tr!("stage.windows.couldn_t_reopen_a_window"),
 		Open::New { carried, .. } => {
 			for handoff in carried {
-				app.session.adopt_pane(handoff);
+				bring_back(app, handoff);
 			}
+			tr!("stage.windows.couldn_t_open_a_new_window")
+		},
+		// What was to move never left.
+		Open::Move { reached, .. } => {
+			reached.client.detach();
 			tr!("stage.windows.couldn_t_open_a_new_window")
 		},
 		#[cfg(target_os = "linux")]
@@ -1525,15 +1898,29 @@ fn refused(app: &mut Tern, key: &str, action: Open, error: &ConnectError) {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn show(
-	owner: &Tern,
+	owner: &mut Tern,
 	host: &mut Host,
 	key: String,
-	action: Open,
+	mut action: Open,
 	client: Client,
 	welcome: Welcome,
 ) {
+	// It closed, ended or lost its host while the new window's was reached.
+	action = match action {
+		Open::Move { dir, reached } => match reached.moving.stays(&owner.session) {
+			Some(why) => {
+				REGISTRY.with_borrow_mut(|r| r.keys.remove(&key));
+				client.detach();
+				reached.client.detach();
+				stays(owner, reached.moving, why);
+				return;
+			},
+			None => Open::Move { dir, reached },
+		},
+		action => action,
+	};
 	let dir = match &action {
-		Open::New { dir, .. } => dir.clone(),
+		Open::New { dir, .. } | Open::Move { dir, .. } => dir.clone(),
 		#[cfg(target_os = "linux")]
 		Open::Launch(launch) => launch.dir.clone(),
 		Open::Restore | Open::Quick => owner.session.settings.start_folder_dir(),
@@ -1558,6 +1945,10 @@ fn show(
 		});
 	}
 	session.join_daemon(client, welcome);
+	if let Open::Move { dir, reached } = action {
+		let carried = join_moved(owner, &mut session, *reached);
+		action = Open::New { dir, carried: carried.into_iter().collect() };
+	}
 	let mut app = Tern::new(session);
 	super::account::share(owner, &mut app);
 	stencil_kit::set_glass(&mut app.ui);
@@ -1590,6 +1981,24 @@ fn show(
 		_ => {},
 	}
 	let _ = stencil_window::open_app(host, app, &super::window::options(), TARGET);
+}
+
+/// Connects the new window `session` to the host of `reached` and takes
+/// what moves there out of window `owner`, for the new one to adopt.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn join_moved(
+	owner: &mut Tern,
+	session: &mut crate::session::Session,
+	reached: Reached,
+) -> Option<Handoff> {
+	let Reached { moving, route, client, welcome } = reached;
+	if let Err(error) = session.attach_route(route, client, welcome) {
+		failed(owner, &tr!("stage.windows.couldn_t_move_it"), &error);
+		return None;
+	}
+	let handoff = moving.release(&mut owner.session);
+	owner.render();
+	handoff
 }
 
 /// What window `app` does about quitting now; `asked`: ⌘Q (or a restart)
@@ -1724,6 +2133,290 @@ mod tests {
 		drop(second);
 		assert!(woken.load(Ordering::Relaxed));
 		assert_eq!(dock_badge(&first), Some(1));
+	}
+
+	/// Window `key` of a daemon serving `socket`, once it answers.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	fn attached(socket: &std::path::Path, key: &str) -> (Client, Welcome) {
+		use std::time::{Duration, Instant};
+
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			match Client::connect_as(socket, crate::daemon::wire::ClientKind::Window, key) {
+				Ok(attached) => return attached,
+				Err(error) => assert!(Instant::now() < deadline, "no daemon: {error}"),
+			}
+			std::thread::sleep(Duration::from_millis(5));
+		}
+	}
+
+	/// A window with a session of its own on this machine, run by the daemon
+	/// at `socket`.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	fn window(socket: &std::path::Path, key: &str) -> Tern {
+		let settings =
+			crate::settings::Settings { shell: String::from("/bin/sh"), ..Default::default() };
+		let mut session = crate::session::Session::new(settings, std::env::temp_dir(), true);
+		session.set_wake(stencil_thread::Wake::Noop);
+		session.set_window_key(key.to_owned());
+		let (client, welcome) = attached(socket, key);
+		session.join_daemon(client, welcome);
+		Tern::new(session)
+	}
+
+	/// The sockets of two daemons serving in `dir`: this machine's and a
+	/// remote host's. The host's panes run `/bin/sh`, whatever login shell
+	/// the account has.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	fn daemons(dir: &std::path::Path) -> [std::path::PathBuf; 2] {
+		// SAFETY: nextest runs each test in a process of its own, and the
+		// daemons' threads, which read the environment, start after this.
+		#[cfg(unix)]
+		unsafe {
+			std::env::set_var("SHELL", "/bin/sh");
+		}
+		["here", "there"].map(|name| {
+			let dir = dir.join(name);
+			std::fs::create_dir_all(&dir).expect("a directory");
+			let socket = crate::daemon::private_socket(&dir);
+			let served = socket.clone();
+			stencil_thread::Builder::new("tern-test-daemon", stencil_thread::Qos::User)
+				.spawn(move || crate::daemon::serve(&served))
+				.expect("daemon thread");
+			socket
+		})
+	}
+
+	/// Window `key` of this machine's daemon at `here`, registered among the
+	/// open ones and showing the host "box", served at `there`.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	fn beside(here: &std::path::Path, there: &std::path::Path, key: &str) -> (Tern, hosts::HostId) {
+		let mut app = window(here, key);
+		let (client, welcome) = attached(there, key);
+		let host = app
+			.session
+			.attach_client("box", client, welcome)
+			.expect("the host attaches");
+		attach(&mut app, stencil_thread::Wake::Noop);
+		note_remotes(&app);
+		(app, host)
+	}
+
+	/// The text of window `app`'s toasts.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	fn toasts(app: &Tern) -> String {
+		app.ui
+			.query_all(".toast")
+			.unwrap_or_default()
+			.into_iter()
+			.map(|n| app.ui.text_content(n))
+			.collect()
+	}
+
+	/// A window picked for a remote tab that lost the host since is refused,
+	/// saying so, and the tab stays.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[test]
+	fn a_remote_tab_stays_when_the_window_picked_lost_its_host() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let [here, there] = daemons(dir.path());
+		let (mut owner, _) = beside(&here, &there, "2");
+		let (mut other, host) = beside(&here, &there, "3");
+		let moving = Moving::Tab(owner.session.tab().expect("the host's tab").id);
+		let slot = slot_of(&other).expect("registered");
+		assert_eq!(takers(&owner, moving).len(), 1);
+		other.session.disconnect_host(host);
+		note_remotes(&other);
+
+		move_to(&mut owner, moving, Target::Open(slot));
+		assert!(owner.session.tab_index(moving.id()).is_some(), "it stays");
+		assert!(REGISTRY.with_borrow(|r| r.handoffs.is_empty()));
+		let said = toasts(&owner);
+		assert!(
+			said.contains(&*tr!("stage.windows.that_window_isn_t_connected_to", name = "box")),
+			"{said}"
+		);
+	}
+
+	/// Panes under way to a window that closes go to one connected to their
+	/// host, not to one that can't show them.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[test]
+	fn a_remote_tab_on_its_way_to_a_closing_window_goes_to_one_with_its_host() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let [here, there] = daemons(dir.path());
+		let (mut owner, _) = beside(&here, &there, "2");
+		let (closing, _) = beside(&here, &there, "3");
+		let mut without = window(&here, "4");
+		attach(&mut without, stencil_thread::Wake::Noop);
+		focus(&mut without, true);
+		owner.session.new_tab();
+		let moving = Moving::Tab(owner.session.tab().expect("the host's tab").id);
+		let slot = slot_of(&closing).expect("registered");
+		move_to(&mut owner, moving, Target::Open(slot));
+		assert!(owner.session.tab_index(moving.id()).is_none(), "it left");
+		drop(closing);
+
+		let tabs = without.session.tabs.len();
+		let handed = handed_to(&without).0;
+		assert!(!take(&mut without, handed, false));
+		assert_eq!(without.session.tabs.len(), tabs, "it can't show them");
+		let handed = handed_to(&owner).0;
+		assert!(take(&mut owner, handed, false));
+		assert!(owner.session.tab_index(moving.id()).is_some(), "it shows again");
+		assert!(REGISTRY.with_borrow(|r| r.stranded.is_empty()));
+	}
+
+	/// A window that lost the host before it took the panes leaves them to
+	/// another that has it, keeping its own tabs.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[test]
+	fn a_remote_tab_a_window_cannot_take_goes_to_one_that_can() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let [here, there] = daemons(dir.path());
+		let (mut owner, _) = beside(&here, &there, "2");
+		let (mut other, host) = beside(&here, &there, "3");
+		owner.session.new_tab();
+		let moving = Moving::Tab(owner.session.tab().expect("the host's tab").id);
+		move_to(&mut owner, moving, Target::Open(slot_of(&other).expect("registered")));
+		other.session.disconnect_host(host);
+		let tabs = other.session.tabs.len();
+		let handed = handed_to(&other).0;
+		assert_eq!(handed.len(), 1);
+		assert!(!take(&mut other, handed, true));
+		assert_eq!(other.session.tabs.len(), tabs, "what it opened with stays");
+		let handed = handed_to(&owner).0;
+		assert!(take(&mut owner, handed, false));
+		assert!(owner.session.tab_index(moving.id()).is_some(), "it shows again");
+	}
+
+	/// A split tab of a remote host moves to a new window: it goes with its
+	/// splits under the slot the host has there, its programs neither ended
+	/// nor started again, and the window shows nothing else.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[test]
+	fn a_remote_tab_moves_to_a_new_window_that_shows_nothing_else() {
+		use std::time::{Duration, Instant};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let [here, there] = daemons(dir.path());
+		let mut owner = window(&here, "2");
+		// Another host first: "box" has another slot here than in the new
+		// window.
+		owner.session.stage_host("other").expect("a host");
+		let (client, welcome) = attached(&there, "2");
+		let host = owner
+			.session
+			.attach_client("box", client, welcome)
+			.expect("the host attaches");
+		owner.session.new_tab();
+		owner.session.split(crate::layout::Axis::Row);
+		let tab = owner.session.tab().expect("a tab");
+		let (moved, panes) = (tab.id, tab.blocks());
+		assert_eq!((hosts::host_of(moved), panes.len()), (host, 2));
+		let deadline = Instant::now() + Duration::from_secs(20);
+		// The process of each pane that moves, once it runs.
+		let programs = |client: &Client| -> Vec<u32> {
+			panes
+				.iter()
+				.filter_map(|&id| client.process(hosts::native(id)).ok()?.child)
+				.map(|child| child.pid)
+				.collect()
+		};
+		let (watcher, _) = attached(&there, "9");
+		let running = loop {
+			owner.session.poll();
+			let running = programs(&watcher);
+			if running.len() == 2 {
+				break running;
+			}
+			assert!(Instant::now() < deadline, "its shells never started: {running:?}");
+			std::thread::sleep(Duration::from_millis(10));
+		};
+		let moving = Moving::Tab(moved);
+		assert_eq!(moving.stays(&owner.session), None);
+
+		let mut opened = window(&here, "3");
+		let route = owner.session.route_to(host).expect("a remote host");
+		let (client, welcome) = attached(&there, "3");
+		let reached = Reached { moving, route, client, welcome };
+		let handoff = join_moved(&mut owner, &mut opened.session, reached).expect("it leaves");
+		assert!(owner.session.tab_index(moved).is_none(), "gone from its window");
+		let surplus = opened_with(&opened.session);
+		assert!(opened.session.adopt_pane(handoff).is_none(), "it takes it");
+		give_way(&mut opened.session, &surplus);
+
+		let s = &opened.session;
+		let [tab] = &s.tabs[..] else {
+			panic!("one tab, not {}", s.tabs.len());
+		};
+		let there_now = hosts::host_of(tab.id);
+		assert_ne!(there_now, host, "the host has another slot here");
+		assert!(
+			s.host(there_now)
+				.is_some_and(|h| h.address() == owner_address(&owner, host))
+		);
+		let native = |ids: &[u64]| ids.iter().map(|&id| hosts::native(id)).collect::<Vec<_>>();
+		assert_eq!(native(&tab.blocks()), native(&panes), "its splits as they were");
+		assert_eq!(s.spaces.len(), 1, "no session of this machine beside it");
+		// Its programs show there, never ended or started again.
+		loop {
+			owner.session.poll();
+			opened.session.poll();
+			let s = &opened.session;
+			if s.tabs[0]
+				.blocks()
+				.iter()
+				.all(|&id| s.pane(id).is_some_and(|p| p.term.is_some()))
+			{
+				break;
+			}
+			assert!(Instant::now() < deadline, "their screens never came");
+			std::thread::sleep(Duration::from_millis(10));
+		}
+		assert_eq!(programs(&watcher), running);
+	}
+
+	/// The address of host `host` of window `app`.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	fn owner_address(app: &Tern, host: hosts::HostId) -> &str {
+		app.session.host(host).expect("the host").address()
+	}
+
+	/// The tabs a remote host kept under the key it gave a new window are not
+	/// the window's to close: only its own fresh ones give way.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[test]
+	fn a_new_window_never_closes_what_its_host_kept() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let socket = crate::daemon::private_socket(dir.path());
+		let served = socket.clone();
+		stencil_thread::Builder::new("tern-test-daemon", stencil_thread::Qos::User)
+			.spawn(move || crate::daemon::serve(&served))
+			.expect("daemon thread");
+		let kept = window(&socket, "4");
+		assert_eq!(kept.session.tabs.len(), 1);
+		let mut opened = window(&socket, "5");
+		let own: Vec<u64> = opened.session.tabs.iter().map(|t| t.id).collect();
+		// Its structure is there once the daemon answers after it.
+		let host = kept
+			.session
+			.host(hosts::LOCAL)
+			.and_then(|h| h.link.client());
+		host.expect("attached").inspect().expect("inspects");
+		let (client, welcome) = attached(&socket, "4");
+		let host = opened
+			.session
+			.attach_client("box", client, welcome)
+			.expect("the host attaches");
+		assert!(
+			opened
+				.session
+				.tabs
+				.iter()
+				.any(|t| hosts::host_of(t.id) == host)
+		);
+		assert_eq!(opened_with(&opened.session), own);
 	}
 
 	/// The global hotkey settings register their keys from the window (alone

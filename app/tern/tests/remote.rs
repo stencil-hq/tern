@@ -279,6 +279,7 @@ fn options(dir: &Path, key: &Path) -> Options {
 		known_hosts:  dir.join("known_hosts"),
 		timeout:      Duration::from_secs(10),
 		window:       String::new(),
+		fresh:        false,
 		every:        false,
 		pair:         None,
 		bound:        true,
@@ -1070,6 +1071,56 @@ fn attach(app: &mut Tern, dir: &Path, server: &Server) -> HostId {
 		app.session.pane(pane)?.term.as_ref().map(|_| ())
 	});
 	host
+}
+
+/// A tab dragged out of a window onto a host goes to a new window with a
+/// connection of its own there: the shell runs on where it was, and shows
+/// what it printed before.
+#[test]
+fn a_remote_tab_runs_on_in_another_window_with_its_own_connection() {
+	let (_tmp, dir) = scratch();
+	let me = key(&dir.join("id_me"));
+	authorize(&dir, &[&me]);
+	let (server, _home) = serve_home(&dir);
+	let mut from = window(&dir);
+	let host = attach(&mut from, &dir, &server);
+	let pane = from.session.focus_id().expect("the host's shell");
+	type_into(&mut from.session, pane, "kept=still-here; echo before-$kept\r");
+	wait_pane(&mut from.session, pane, "its output", |t| t.contains("before-still-here"));
+	from.session.new_tab();
+
+	// The new window asks for a key of its own, as a second window does.
+	let spec = pinned(&dir, &server, None);
+	let fresh =
+		Options { window: String::from("2"), fresh: true, ..options(&dir, &dir.join("id_me")) };
+	let (client, welcome) = connect_with(&spec, &fresh).expect("logs in again");
+	assert_eq!(welcome.window.as_deref(), Some("2"));
+	assert_eq!(welcome.layout, None, "nothing of the first window's");
+	let mut to = window(&dir);
+	let there = to
+		.session
+		.attach_client(&spec.to_string(), client, welcome)
+		.expect("the host attaches");
+	to.session.set_wake(stencil_thread::Wake::Noop);
+
+	let at = from.session.tab_of(pane).expect("its tab");
+	let tab = from.session.tabs[at].id;
+	assert!(from.session.can_hand_off_tab(tab), "a connected host's tab can leave");
+	let handoff = from.session.release_tab(tab).expect("it leaves");
+	assert!(to.session.adopt_pane(handoff).is_none(), "it takes it");
+	let moved = to.session.focus_id().expect("the tab shows");
+	assert_eq!((host_of(moved), hosts::native(moved)), (there, hosts::native(pane)));
+	wait_pane(&mut to.session, moved, "its screen", |t| t.contains("before-still-here"));
+	type_into(&mut to.session, moved, "echo after-$kept\r");
+	wait_pane(&mut to.session, moved, "the same shell", |t| t.contains("after-still-here"));
+	let _ = from.session.poll();
+	assert!(from.session.pane(pane).is_none(), "gone from the first window");
+	assert_eq!(host_of(pane), host);
+
+	// The next one asking for that key gets another, and none of its tabs.
+	let (next, welcome) = connect_with(&spec, &fresh).expect("logs in once more");
+	assert_eq!((welcome.window.as_deref(), welcome.layout), (Some("3"), None));
+	next.detach();
 }
 
 /// Runs `line` in pane `pane`'s shell on the host, then has the shell report

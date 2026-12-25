@@ -128,6 +128,10 @@ they say. While Files has focus, ⇧⌘N makes a new folder there instead.
 **Lock session** keeps a session from being closed. With tabs down the side,
 drag a tab onto another session on the same computer to move it there.
 
+Drag a tab out of the window, away from its list, to open it in a new
+window, or choose **Move tab to window…**; its programs keep running. A tab
+of a remote host leaves once the new window has connected to that host.
+
 With **New tabs start in** set to **Current directory**, an empty session
 remembers its last directory for new tabs until you close the window.
 

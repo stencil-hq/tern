@@ -595,7 +595,8 @@ impl Daemon {
 	/// key from 2 that no window (another machine's included) shows and no
 	/// structure holds: a window of its own. Another machine's window
 	/// (`vouched` for, and a window) may take kept sessions instead
-	/// ([`Daemon::orphan_for`]).
+	/// ([`Daemon::orphan_for`]), unless it opens afresh: it takes a tab torn
+	/// off one of its machine's windows, and nothing else.
 	pub(super) fn claim(
 		&self,
 		asked: String,
@@ -604,6 +605,7 @@ impl Daemon {
 		kind: ClientKind,
 	) -> String {
 		if vouched
+			&& !fresh
 			&& kind == ClientKind::Window
 			&& let Some(kept) = self.orphan_for(&asked)
 		{

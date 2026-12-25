@@ -796,10 +796,15 @@ fn show_tearing(app: &mut Tern, host: NodeId, at: Vec2, tearing: bool) {
 /// A tab released [`outside`] the window moves whole to a new window (Move
 /// tab to window… → New window), its programs running on. One that can't
 /// springs back into its place, a toast saying why when it can't be handed
-/// off.
+/// off. A remote host's tab springs back too: it leaves once the new window
+/// is connected to that host.
 fn tear_off(app: &mut Tern, p: &Press) {
 	if tears(app, p) {
-		release(app, p);
+		if app.session.remote_host_of(p.id).is_some() {
+			settle(app, p);
+		} else {
+			release(app, p);
+		}
 	} else {
 		settle(app, p);
 		if app.session.tabs.len() < 2 || !windows::can_open(app) {

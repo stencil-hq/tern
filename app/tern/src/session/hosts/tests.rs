@@ -500,3 +500,94 @@ fn host_names_match_ignoring_case_and_domain() {
 	assert!(!same_host("box.lan", "box.home"));
 	assert!(!same_host("boxer", "box"));
 }
+
+/// The key a host gave a torn-off window, remembered over a relaunch, stays
+/// the window's own: closing it ends its programs there, which a window the
+/// user picked would keep.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn a_torn_off_window_still_ends_its_programs_when_closed_after_a_relaunch() {
+	let dir = tempfile::tempdir().expect("tmp");
+	// SAFETY: nextest runs each test in a process of its own; nothing else
+	// reads the environment yet.
+	unsafe {
+		std::env::set_var(crate::settings::CONFIG_DIR_ENV, dir.path().join("config"));
+		// The login shell the host's panes run, whatever the account's is.
+		#[cfg(unix)]
+		std::env::set_var("SHELL", "/bin/sh");
+	}
+	let socket = crate::daemon::private_socket(dir.path());
+	let served = socket.clone();
+	stencil_thread::Builder::new("tern-test-daemon", stencil_thread::Qos::User)
+		.spawn(move || crate::daemon::serve(&served))
+		.expect("daemon thread");
+	let deadline = Instant::now() + Duration::from_secs(20);
+	let dial = |key: &str| loop {
+		match Client::connect_as(&socket, crate::daemon::wire::ClientKind::Window, key) {
+			Ok(attached) => break attached,
+			Err(error) => assert!(Instant::now() < deadline, "no daemon: {error}"),
+		}
+		std::thread::sleep(Duration::from_millis(5));
+	};
+	let launch = || {
+		let mut s = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), false);
+		s.set_wake(Wake::Noop);
+		s.set_window_key(String::from("3"));
+		s
+	};
+	// Nothing listens there: the relaunched window's own dial fails.
+	let spec = parse("127.0.0.1:1").expect("an address");
+	let remembered = || remote::remembered_window(&spec, "3");
+
+	let mut torn = launch();
+	let (client, welcome) = dial("7");
+	let route = Route { spec: spec.clone(), name: None };
+	torn
+		.attach_route(route, client, welcome)
+		.expect("the host attaches");
+	assert_eq!(remembered(), Some(remote::HostWindow::Own(String::from("7"))));
+	let (watcher, _) = dial("9");
+	let pane = native(torn.focus_id().expect("the host's shell"));
+	let running = || {
+		watcher
+			.process(pane)
+			.is_ok_and(|process| process.child.is_some())
+	};
+	while !running() {
+		assert!(Instant::now() < deadline, "its shell never started");
+		torn.poll();
+		std::thread::sleep(Duration::from_millis(20));
+	}
+	// Its structure is there once the daemon answers after it.
+	torn.publish();
+	let kept = torn
+		.hosts
+		.iter()
+		.find_map(|h| h.link.client()?.inspect().ok()?.layout);
+	assert!(kept.is_some(), "the host keeps its sessions");
+	// Tern quits: the connection ends with its process.
+	for host in &mut torn.hosts {
+		if let Some(client) = host.link.client.take() {
+			client.detach();
+		}
+	}
+	drop(torn);
+
+	let mut again = launch();
+	let host = again.add_host("127.0.0.1:1").expect("a host");
+	assert_eq!(again.host_window(host), "7", "it asks for its sessions there");
+	let (client, welcome) = dial("7");
+	assert!(welcome.layout.is_some(), "the host kept them");
+	again.attach_host(host, client, welcome);
+	// Once the daemon saw the first connection go, no window holds them.
+	while !again.close_fate().ends.contains(&host) {
+		assert!(Instant::now() < deadline, "{:?}", again.close_fate());
+		std::thread::sleep(Duration::from_millis(20));
+	}
+	again.close_window();
+	assert_eq!(remembered(), None, "the next window of this key starts anew");
+	while running() {
+		assert!(Instant::now() < deadline, "its programs run on");
+		std::thread::sleep(Duration::from_millis(20));
+	}
+}

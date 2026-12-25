@@ -59,7 +59,8 @@
 //! structure names panes no window shows, and its welcome names that key
 //! (the window asks for it again as it reconnects): sessions left running
 //! by a window that never came back show there rather than beside an empty
-//! session of its own. The first window's welcome lists the keys whose
+//! session of its own (one opening afresh for a tab moved to it takes none).
+//! The first window's welcome lists the keys whose
 //! structures no window shows (`"windows"` in its structure) for it to
 //! open again at launch; a key whose structure lost its last pane is
 //! forgotten (unless it names the remote session its window shows: its

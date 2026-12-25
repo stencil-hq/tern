@@ -440,7 +440,7 @@ enum Delivery<R> {
 
 #[cfg(native)]
 impl<T: Send + 'static, E: Send + 'static> Dial<T, E> {
-	fn start(
+	pub(super) fn start(
 		wake: Wake,
 		dial: impl FnOnce() -> DialResult<T, E> + Send + 'static,
 	) -> std::io::Result<Self> {
@@ -1967,6 +1967,12 @@ impl Session {
 			}
 			#[cfg(native)]
 			if let Some(spec) = host.spec.clone() {
+				// The next window of this key there starts anew.
+				if !self.ephemeral
+					&& let Err(error) = crate::daemon::remote::remember_window(&spec, &key, None)
+				{
+					tracing::warn!(host = host.id, error = %error, "cannot forget the host's window");
+				}
 				let key = host.key.clone().unwrap_or_else(|| key.clone());
 				Self::close_remote(spec, key, host.link.client.take());
 				continue;

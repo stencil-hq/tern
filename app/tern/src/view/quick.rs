@@ -306,7 +306,7 @@ pub fn keep(app: &mut Tern) {
 	};
 	if let Some(handoff) = super::windows::hand_over(handoff) {
 		// No window took it after all: it stays here.
-		app.session.adopt_pane(handoff);
+		super::windows::bring_back(app, handoff);
 		return;
 	}
 	if let Some(quick) = app.desktop.quick.as_mut() {

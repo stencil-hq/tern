@@ -897,7 +897,7 @@ fn take_offer(app: &mut Tern) {
 		|| app.session.current_host() != host
 		|| is_open(app)
 		|| super::palette::is_open(app)
-		|| !runs_elsewhere(&summary, &app.session.host_window(host))
+		|| !runs_elsewhere(&summary, app.session.host_window(host))
 	{
 		return;
 	}
@@ -2028,7 +2028,7 @@ fn rows(app: &Tern, query: &str) -> Vec<Row> {
 		Some(Mode::Browse { kind, dir, .. }) => browse_rows(p, *kind, dir, query),
 		Some(Mode::MoveTo(pane)) => move_rows(app, *pane, query),
 		Some(Mode::MoveToSession(pane)) => session_rows(app, *pane, query),
-		Some(Mode::MoveToWindow(_)) => window_rows(app, query),
+		Some(Mode::MoveToWindow(moving)) => window_rows(app, *moving, query),
 		#[cfg(native)]
 		Some(Mode::HostWindows(host)) => host_window_rows(app, *host, query),
 		Some(Mode::PipOver(pane)) => owner_rows(app, *pane, query),
@@ -2280,8 +2280,8 @@ fn window_row(
 
 /// The rows of Move pane to window…: the process's other windows, each
 /// with its title, then a new window when this one can open one.
-fn window_rows(app: &Tern, query: &str) -> Vec<Row> {
-	let mut out: Vec<Row> = windows::others(app)
+fn window_rows(app: &Tern, moving: Moving, query: &str) -> Vec<Row> {
+	let mut out: Vec<Row> = windows::takers(app, moving)
 		.into_iter()
 		.filter_map(|other| {
 			let pick = Pick::OpenWindow(other.slot);

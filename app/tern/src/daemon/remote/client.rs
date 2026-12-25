@@ -14,7 +14,7 @@ use std::{
 	path::PathBuf,
 	sync::{
 		Arc, LazyLock, Weak,
-		atomic::{AtomicU64, Ordering},
+		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::Duration,
 };
@@ -97,6 +97,10 @@ pub struct Options {
 	/// The window key the window attaches as (empty: the first window):
 	/// the host keeps a structure per window key.
 	pub window:       String,
+	/// Whether the first hello asks for a window of its own
+	/// ([`Request::Hello`]'s `fresh`): the host gives another key when a
+	/// structure holds `window` already. Reconnects ask for the key given.
+	pub fresh:        bool,
 	/// Show every window's sessions of the host at once
 	/// ([`Request::Hello`]'s `every`) rather than the window `window`'s:
 	/// on by default on a phone, whose one window stands for the host.
@@ -122,6 +126,7 @@ impl Default for Options {
 			known_hosts:  super::known_hosts_path().unwrap_or_else(|| PathBuf::from("known_hosts")),
 			timeout:      Duration::from_secs(10),
 			window:       String::new(),
+			fresh:        false,
 			every:        cfg!(not(hosts)),
 			pair:         None,
 			bound:        true,
@@ -1109,6 +1114,9 @@ struct Link {
 	/// the host's last welcome gave (it may hand a window sessions it kept
 	/// under another key), so a reconnect gets the same sessions back.
 	window:  Mutex<String>,
+	/// Whether the next hello asks for a window of its own
+	/// ([`Options::fresh`]): until the first welcome names its key.
+	fresh:   AtomicBool,
 	/// What it shares with its page proxy: its runtime and connection.
 	tunnels: Arc<Tunnels>,
 	/// Non-blocking byte budget shared with [`Remote`].
@@ -1469,6 +1477,7 @@ impl Link {
 			update: false,
 			pair: Mutex::new(options.pair.clone()),
 			window: Mutex::new(options.window.clone()),
+			fresh: AtomicBool::new(options.fresh),
 			tunnels: Arc::default(),
 			queued: Arc::new(BoundedQueue::new(SEND_BUDGET)),
 		}
@@ -1950,7 +1959,7 @@ impl Link {
 				identity: None,
 				kind:     ClientKind::Window,
 				window:   self.window.lock().clone(),
-				fresh:    false,
+				fresh:    self.fresh.load(Ordering::Relaxed),
 				every:    self.options.every,
 			}
 			.encode();
@@ -1984,6 +1993,7 @@ impl Link {
 				if let Some(key) = &welcome.window {
 					self.window.lock().clone_from(key);
 				}
+				self.fresh.store(false, Ordering::Relaxed);
 				timing.welcomed = start.elapsed();
 				Ok((session, welcome, timing))
 			},

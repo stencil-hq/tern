@@ -46,6 +46,8 @@ use tern_plugins::{
 };
 use web_time::Instant;
 
+#[cfg(desktop)]
+use super::attach::Dial;
 #[cfg(native)]
 use super::{DEFAULT_SPACE, Toast};
 use super::{Park, PathBuf, Session, Space};
@@ -330,8 +332,9 @@ pub struct Host {
 	#[cfg(native)]
 	pub(super) named:  bool,
 	/// The window key its daemon took this window as, as its last welcome
-	/// said (remote hosts): it may hand the window sessions it kept under
-	/// another key ([`Session::connect_host`], [`Session::close_remote`]).
+	/// said, or as remembered from an earlier launch (remote hosts): it may
+	/// hand the window sessions it kept under another key
+	/// ([`Session::connect_host`], [`Session::close_remote`]).
 	#[cfg(native)]
 	pub(super) key:    Option<String>,
 	/// The window of its own the user chose for this window to show there
@@ -365,6 +368,17 @@ pub struct Host {
 	/// The hosts its machine saved and shares, as its daemon last said
 	/// them (remote hosts; [`Session::shared_hosts`]).
 	pub(super) shared: Vec<SharedHost>,
+}
+
+/// How a window reaches a remote host another window shows
+/// ([`Session::route_to`]).
+#[cfg(native)]
+#[derive(Clone, Debug)]
+pub struct Route {
+	/// Where it is.
+	pub(super) spec: HostSpec,
+	/// The display name the user gave it.
+	pub(super) name: Option<String>,
 }
 
 /// What closing the window for good does to the programs of each host it
@@ -1666,6 +1680,66 @@ impl Session {
 		Ok(id)
 	}
 
+	/// How another window reaches host `id` ([`Self::attach_route`]); `None`
+	/// for this machine.
+	#[cfg(native)]
+	pub fn route_to(&self, id: HostId) -> Option<Route> {
+		let host = self.host(id)?;
+		let spec = host.spec.clone()?;
+		Some(Route { spec, name: host.named.then(|| host.name.clone()) })
+	}
+
+	/// Connects to the host of `route` once more, for a window about to
+	/// open: as a window of its own there, of key `window` unless the host
+	/// keeps sessions under it (the welcome names the key). Nothing in this
+	/// window changes.
+	///
+	/// # Errors
+	/// When the connecting thread cannot start.
+	#[cfg(desktop)]
+	pub(crate) fn dial_route(
+		&self,
+		route: &Route,
+		window: String,
+	) -> std::io::Result<Dial<(), ConnectError>> {
+		let spec = route.spec.clone();
+		let options = remote::Options { window, fresh: true, ..remote::Options::default() };
+		Dial::start(self.waker(), move || {
+			let _span = tracing::debug_span!("remote_window_handshake").entered();
+			remote::connect_with(&spec, &options).map(|(client, welcome)| (client, welcome, ()))
+		})
+	}
+
+	/// Adds the host of `route` over `client`, connected for this window
+	/// ([`Self::dial_route`]), and shows its sessions; returns its id. A key
+	/// given there other than this window's own is remembered, so a relaunch
+	/// finds its sessions again; they stay this window's to close.
+	///
+	/// # Errors
+	/// When every host slot is taken.
+	#[cfg(desktop)]
+	pub(crate) fn attach_route(
+		&mut self,
+		route: Route,
+		client: Client,
+		welcome: Welcome,
+	) -> Result<HostId, String> {
+		let Route { spec, name } = route;
+		let given = welcome.window.clone();
+		let id = self.register_host(spec.clone(), name, Some(Show::Saved))?;
+		self.attach_host(id, client, welcome);
+		self.name_by_identity(id);
+		let own = given
+			.filter(|key| *key != self.window_key)
+			.map(remote::HostWindow::Own);
+		if !self.ephemeral
+			&& let Err(error) = remote::remember_window(&spec, &self.window_key, own)
+		{
+			tracing::warn!(host = id, error = %error, "cannot remember the host's window");
+		}
+		Ok(id)
+	}
+
 	/// Calls host `id`, when reached by endpoint id and not named by the
 	/// user, what its verified hop says it is (`user@host`) rather than by
 	/// the id.
@@ -2026,7 +2100,13 @@ impl Session {
 		host.settable = false;
 		host.changed_key = None;
 		if host.picked.is_none() && !ephemeral {
-			host.picked = remote::picked_window(&spec, &own);
+			match remote::remembered_window(&spec, &own) {
+				Some(remote::HostWindow::Picked(key)) => host.picked = Some(key),
+				Some(remote::HostWindow::Own(key)) => {
+					host.key.get_or_insert(key);
+				},
+				None => {},
+			}
 		}
 		// The window of the host the user picked, else the sessions the
 		// host gave this window last time, else its own.
@@ -2080,11 +2160,11 @@ impl Session {
 	/// The window key of remote host `id` this window shows: the one the
 	/// user picked ([`Self::show_host_window`]), else the one its daemon
 	/// took this window as, else this window's own key.
-	pub fn host_window(&self, id: HostId) -> String {
+	pub fn host_window(&self, id: HostId) -> &str {
 		self
 			.host(id)
-			.and_then(|h| h.picked.clone().or_else(|| h.key.clone()))
-			.unwrap_or_else(|| self.window_key.clone())
+			.and_then(|h| h.picked.as_deref().or(h.key.as_deref()))
+			.unwrap_or(&self.window_key)
 	}
 
 	/// Follows what remote host `id`'s windows show ([`Client::attend`]):
@@ -2114,7 +2194,7 @@ impl Session {
 	/// (their programs keep running there) and the link attaches again as
 	/// that window, mirroring it beside whichever window shows it there,
 	/// and shows the session it showed. Remembered for this window
-	/// (`remote::set_picked_window`), so it shows that window there after
+	/// (`remote::remember_window`), so it shows that window there after
 	/// a relaunch too; this window's own key there is no pick. Closing this
 	/// window never closes a picked window of the host.
 	pub fn show_host_window(&mut self, id: HostId, key: String) {
@@ -2145,7 +2225,8 @@ impl Session {
 		self.drop_host_state(id);
 		if !ephemeral
 			&& let Some(spec) = &spec
-			&& let Err(error) = remote::set_picked_window(spec, &own, picked.as_deref())
+			&& let Err(error) =
+				remote::remember_window(spec, &own, picked.map(remote::HostWindow::Picked))
 		{
 			tracing::warn!(host = id, error = %error, "cannot remember the host's window");
 		}
@@ -2189,7 +2270,8 @@ impl Session {
 		let picked = (key != own || !settled).then_some(key);
 		if settled
 			&& !self.ephemeral
-			&& let Err(error) = remote::set_picked_window(&spec, &own, picked.as_deref())
+			&& let Err(error) =
+				remote::remember_window(&spec, &own, picked.clone().map(remote::HostWindow::Picked))
 		{
 			tracing::warn!(error = %error, "cannot remember the host's window");
 		}
@@ -2217,7 +2299,7 @@ impl Session {
 		host.picked = None;
 		if !ephemeral
 			&& let Some(spec) = &host.spec
-			&& let Err(error) = remote::set_picked_window(spec, &own, None)
+			&& let Err(error) = remote::remember_window(spec, &own, None)
 		{
 			tracing::warn!(host = id, error = %error, "cannot forget the host's window");
 		}

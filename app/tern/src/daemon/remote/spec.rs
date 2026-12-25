@@ -485,26 +485,45 @@ struct PickedWindow {
 	window: String,
 	/// The host's window it shows.
 	picked: String,
+	/// The host gave it that window as its own there; the user picked no
+	/// other window's.
+	own:    bool,
+}
+
+/// The host's window a window of this machine shows there
+/// ([`remembered_window`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostWindow {
+	/// Another window's, of this key: the user picked it.
+	Picked(String),
+	/// Its own, which has this key there.
+	Own(String),
 }
 
 /// The window of host `spec` this machine's window of key `window` shows
-/// (the user picked it), if any.
-pub fn picked_window(spec: &HostSpec, window: &str) -> Option<String> {
+/// when it isn't simply the one of the same key.
+pub fn remembered_window(spec: &HostSpec, window: &str) -> Option<HostWindow> {
 	let path = picked_windows_path()?;
 	let spec = spec.to_string();
 	read_picked(&path)
 		.into_iter()
 		.find(|p| p.spec == spec && p.window == window)
-		.map(|p| p.picked)
+		.map(|p| {
+			if p.own {
+				HostWindow::Own(p.picked)
+			} else {
+				HostWindow::Picked(p.picked)
+			}
+		})
 }
 
 /// Remembers that this machine's window of key `window` shows host
-/// `spec`'s window of key `picked` (`None`: its own again), for the next
-/// launch.
+/// `spec`'s window `shown` (`None`: the one of the same key again), for the
+/// next launch.
 ///
 /// # Errors
 /// When there is no config directory or the file cannot be written.
-pub fn set_picked_window(spec: &HostSpec, window: &str, picked: Option<&str>) -> io::Result<()> {
+pub fn remember_window(spec: &HostSpec, window: &str, shown: Option<HostWindow>) -> io::Result<()> {
 	let path = picked_windows_path().ok_or_else(|| {
 		io::Error::other(stencil_i18n::tr!("daemon.remote_spec.no_config_directory",).into_owned())
 	})?;
@@ -512,8 +531,12 @@ pub fn set_picked_window(spec: &HostSpec, window: &str, picked: Option<&str>) ->
 	let mut all = read_picked(&path);
 	let before = all.clone();
 	all.retain(|p| !(p.spec == spec && p.window == window));
-	if let Some(picked) = picked {
-		all.push(PickedWindow { spec, window: window.to_owned(), picked: picked.to_owned() });
+	if let Some(shown) = shown {
+		let (picked, own) = match shown {
+			HostWindow::Picked(key) => (key, false),
+			HostWindow::Own(key) => (key, true),
+		};
+		all.push(PickedWindow { spec, window: window.to_owned(), picked, own });
 	}
 	if all == before {
 		return Ok(());
@@ -537,14 +560,19 @@ fn forget_picked(spec: &HostSpec) -> io::Result<()> {
 	write_picked(&path, &all)
 }
 
+/// The fourth field of a line in the `host-windows` file whose window is
+/// this machine's window's own there ([`HostWindow::Own`]).
+const OWN: &str = "own";
+
 /// `host-windows` in Tern's config directory.
 fn picked_windows_path() -> Option<PathBuf> {
 	crate::settings::config_dir().map(|dir| dir.join("host-windows"))
 }
 
 /// The picked windows in the file at `path`: a tab-separated line each of
-/// the host, this machine's window key and the host's window key (`#`
-/// comments and bad lines skipped).
+/// the host, this machine's window key and the host's window key, then
+/// [`OWN`] for one the user did not pick (`#` comments and bad lines
+/// skipped).
 fn read_picked(path: &Path) -> Vec<PickedWindow> {
 	let text = std::fs::read_to_string(path).unwrap_or_else(|error| {
 		if error.kind() != io::ErrorKind::NotFound {
@@ -558,10 +586,16 @@ fn read_picked(path: &Path) -> Vec<PickedWindow> {
 		.filter_map(|line| {
 			let mut fields = line.split('\t');
 			let (spec, window, picked) = (fields.next()?, fields.next()?, fields.next()?);
+			let own = match fields.next() {
+				None => false,
+				Some(OWN) => true,
+				Some(_) => return None,
+			};
 			(fields.next().is_none() && !spec.is_empty()).then(|| PickedWindow {
-				spec:   spec.to_owned(),
+				spec: spec.to_owned(),
 				window: window.to_owned(),
 				picked: picked.to_owned(),
+				own,
 			})
 		})
 		.collect()
@@ -575,10 +609,15 @@ fn write_picked(path: &Path, all: &[PickedWindow]) -> io::Result<()> {
 	let mut text =
 		stencil_i18n::tr!("daemon.remote_spec.windows_hosts_s_windows_show_instead",).into_owned();
 	for p in all {
-		for (field, end) in [(&p.spec, '\t'), (&p.window, '\t'), (&p.picked, '\n')] {
+		for (field, end) in [(&p.spec, "\t"), (&p.window, "\t"), (&p.picked, "")] {
 			text.push_str(field);
-			text.push(end);
+			text.push_str(end);
 		}
+		if p.own {
+			text.push('\t');
+			text.push_str(OWN);
+		}
+		text.push('\n');
 	}
 	let tmp = path.with_extension("tmp");
 	std::fs::write(&tmp, text)?;
@@ -849,11 +888,13 @@ mod tests {
 				spec:   format!("me@{new}"),
 				window: String::new(),
 				picked: String::from("2"),
+				own:    false,
 			},
 			PickedWindow {
 				spec:   String::from("a"),
 				window: String::new(),
 				picked: String::from("3"),
+				own:    false,
 			},
 		]);
 		assert_eq!(
@@ -961,19 +1002,23 @@ mod tests {
 		// else reads the environment here.
 		unsafe { std::env::set_var(crate::settings::CONFIG_DIR_ENV, dir.path()) };
 		let (box_, other) = (spec(Some("me"), "box", DEFAULT_PORT), spec(None, "other", 9));
-		assert_eq!(picked_window(&box_, ""), None, "no file yet");
-		set_picked_window(&box_, "", Some("2")).expect("save");
-		set_picked_window(&box_, "3", Some("")).expect("save");
-		set_picked_window(&other, "", Some("4")).expect("save");
-		assert_eq!(picked_window(&box_, "").as_deref(), Some("2"));
-		assert_eq!(picked_window(&box_, "3").as_deref(), Some(""), "the host's first window");
-		assert_eq!(picked_window(&box_, "2"), None, "another window of this machine");
-		set_picked_window(&box_, "", Some("5")).expect("save");
-		assert_eq!(picked_window(&box_, "").as_deref(), Some("5"), "a new pick replaces it");
-		set_picked_window(&box_, "", None).expect("save");
-		assert_eq!(picked_window(&box_, ""), None, "back to its own");
+		let picked = |key: &str| HostWindow::Picked(key.to_owned());
+		assert_eq!(remembered_window(&box_, ""), None, "no file yet");
+		remember_window(&box_, "", Some(picked("2"))).expect("save");
+		remember_window(&box_, "3", Some(picked(""))).expect("save");
+		remember_window(&other, "", Some(picked("4"))).expect("save");
+		assert_eq!(remembered_window(&box_, ""), Some(picked("2")));
+		assert_eq!(remembered_window(&box_, "3"), Some(picked("")), "the host's first window");
+		assert_eq!(remembered_window(&box_, "2"), None, "another window of this machine");
+		remember_window(&box_, "", Some(picked("5"))).expect("save");
+		assert_eq!(remembered_window(&box_, ""), Some(picked("5")), "a new pick replaces it");
+		remember_window(&box_, "", None).expect("save");
+		assert_eq!(remembered_window(&box_, ""), None, "back to its own");
+		let own = HostWindow::Own(String::from("6"));
+		remember_window(&box_, "4", Some(own.clone())).expect("save");
+		assert_eq!(remembered_window(&box_, "4"), Some(own), "its own there is no pick");
 		remove_host(&box_).expect("forget");
-		assert_eq!(picked_window(&box_, "3"), None, "a forgotten host's picks go");
-		assert_eq!(picked_window(&other, "").as_deref(), Some("4"), "another host's stay");
+		assert_eq!(remembered_window(&box_, "3"), None, "a forgotten host's picks go");
+		assert_eq!(remembered_window(&other, ""), Some(picked("4")), "another host's stay");
 	}
 }
