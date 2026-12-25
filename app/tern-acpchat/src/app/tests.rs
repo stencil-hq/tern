@@ -166,6 +166,7 @@ const IDLE: Gate = Gate {
 	steering: false,
 	steers:   true,
 	owed:     false,
+	held:     false,
 };
 
 #[test]
@@ -192,6 +193,10 @@ fn enter_interrupts_a_running_turn_and_a_follow_up_waits_for_it() {
 	assert_eq!(Gate { stopping: true, ..running }.lane(Delivery::Interrupt), Lane::Queue);
 	// A follow-up neither steers nor stops the turn, and starts one when idle.
 	assert_eq!(running.lane(Delivery::FollowUp), Lane::Queue);
+	// One the agent can't take as a steer waits without stopping the turn.
+	assert_eq!(Gate { held: true, ..running }.lane(Delivery::Interrupt), Lane::Queue);
+	assert_eq!(Gate { held: true, ..plain }.lane(Delivery::Interrupt), Lane::Interrupt);
+	assert_eq!(Gate { held: true, ..IDLE }.lane(Delivery::Interrupt), Lane::Prompt);
 	assert_eq!(plain.lane(Delivery::FollowUp), Lane::Queue);
 	assert_eq!(IDLE.lane(Delivery::FollowUp), Lane::Prompt);
 	assert!(!running.drains());
@@ -1053,6 +1058,65 @@ impl Chat {
 			.filter(|item| matches!(item.entry, Entry::User(_)))
 			.count()
 	}
+}
+
+#[test]
+fn codex_commands_wait_for_the_turn_while_other_agents_steer_them() {
+	let init = |name: &str| {
+		json!({
+			"protocolVersion": 1,
+			"agentInfo": {"name": name, "version": "1.0.0"},
+			"_meta": {"steering": {"supported": true}},
+		})
+	};
+	let commands = || {
+		vec![
+			acp::AvailableCommand::new("status", "Show status"),
+			acp::AvailableCommand::new("$tidy", "Tidy up"),
+		]
+	};
+
+	let mut codex = Chat::opened(init("@agentclientprotocol/codex-acp"));
+	codex.app.transcript.session.commands = commands();
+	codex.submit("A", Delivery::Interrupt);
+	codex.submit("/status", Delivery::Interrupt);
+	assert_eq!(codex.sent(2), ["session/new", "session/prompt"]);
+	assert_eq!(texts(&codex.app.prompts.queue), ["/status"]);
+	// What follows the command waits behind it, ahead of the follow-ups.
+	codex.submit("later", Delivery::FollowUp);
+	codex.submit("B", Delivery::Interrupt);
+	assert_eq!(codex.sent(2), ["session/new", "session/prompt"]);
+	assert_eq!(texts(&codex.app.prompts.queue), ["/status", "B", "later"]);
+	codex.answer(Some("A"), Ok(json!({"stopReason": "end_turn"})));
+	assert_eq!(codex.sent(3), ["session/new", "session/prompt", "session/prompt"]);
+	assert_eq!(codex.prompted(2), ["A", "/status"]);
+	// Nor does anything overtake it during the command's own turn.
+	codex.submit("C", Delivery::Interrupt);
+	assert_eq!(codex.sent(3), ["session/new", "session/prompt", "session/prompt"]);
+	assert_eq!(texts(&codex.app.prompts.queue), ["B", "C", "later"]);
+
+	// A command queued as a follow-up holds nothing back.
+	let mut follow = Chat::opened(init("@agentclientprotocol/codex-acp"));
+	follow.app.transcript.session.commands = commands();
+	follow.submit("A", Delivery::Interrupt);
+	follow.submit("/status", Delivery::FollowUp);
+	follow.submit("B", Delivery::Interrupt);
+	assert_eq!(follow.sent(3), ["session/new", "session/prompt", "_session/steering"]);
+	assert_eq!(texts(&follow.app.prompts.queue), ["/status"]);
+
+	let mut skill = Chat::opened(init("@agentclientprotocol/codex-acp"));
+	skill.app.transcript.session.commands = commands();
+	skill.submit("A", Delivery::Interrupt);
+	skill.submit("/$tidy", Delivery::Interrupt);
+	assert_eq!(skill.sent(3), ["session/new", "session/prompt", "_session/steering"]);
+	assert!(skill.app.prompts.queue.is_empty());
+
+	let mut claude = Chat::opened(init("claude-agent-acp"));
+	claude.app.transcript.session.commands = commands();
+	claude.submit("A", Delivery::Interrupt);
+	claude.submit("/status", Delivery::Interrupt);
+	assert_eq!(claude.sent(3), ["session/new", "session/prompt", "_session/steering"]);
+	assert!(claude.app.prompts.queue.is_empty());
 }
 
 #[test]

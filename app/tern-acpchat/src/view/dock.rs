@@ -39,7 +39,9 @@ pub struct Queued {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
 	/// Enter: now. The agent takes it into the turn as a steer when it can,
-	/// else the turn stops and the prompt goes next.
+	/// else the turn stops and the prompt goes next. A command the agent
+	/// can't run from a steer waits for the turn to end instead, as does what
+	/// follows it.
 	Interrupt,
 	/// Ctrl+Enter or Ctrl+Q: once the turn ends, behind every prompt that
 	/// interrupts it.

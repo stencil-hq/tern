@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{acp, news::Version};
+use crate::{acp, catalog::CODEX_ADAPTER, news::Version};
 
 /// `value[key]` as an owned string; `None` when absent or not a string.
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -103,6 +103,17 @@ pub fn prompt_steering(init: &acp::InitializeResponse) -> bool {
 		.agent_info
 		.as_ref()
 		.is_some_and(|info| info.name == ANTIGRAVITY)
+}
+
+/// Whether commands steer the running turn instead of waiting for it to end.
+///
+/// Codex's `_session/steering` passes the text to the model unparsed, so its
+/// commands wait for the turn to end. Other agents handle the command.
+pub fn steers_commands(init: &acp::InitializeResponse) -> bool {
+	init
+		.agent_info
+		.as_ref()
+		.is_none_or(|info| info.name != CODEX_ADAPTER)
 }
 
 /// `_session/steering` params: `{sessionId, prompt, _meta: {steering:

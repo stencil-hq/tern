@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Commands such as `/status` or `/compact` sent while Codex was working went to the model as text; they now run when the turn ends
+
 ## 1.0.4
 
 ### Added
