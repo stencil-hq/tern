@@ -1558,6 +1558,11 @@
 			letter-spacing: -0.03em;
 			color: var(--t1);
 		}
+		.hp-early {
+			margin: 10px 24px 0;
+			font: 400 15px/20px var(--sans);
+			color: var(--t2);
+		}
 		.hp-group {
 			margin: 0 12px;
 			overflow: hidden;

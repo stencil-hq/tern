@@ -177,6 +177,9 @@ pub(super) struct ConnMeta {
 	/// What the window offered the daemon ([`Offer`] bits): said again to
 	/// each connection a reconnected link reaches, which keeps none of it.
 	pub(super) offers:   AtomicU8,
+	/// The screens the window took ([`Client::screens_taken`]).
+	#[cfg(any(not(hosts), test))]
+	pub(super) taken:    AtomicU64,
 	/// [`Panes::pull`]'s generation, stored under the panes lock whenever it
 	/// can change, so pane credit and the link's queue check it without
 	/// that lock.
@@ -476,6 +479,8 @@ impl Shared {
 				#[cfg(native)]
 				away: AtomicBool::new(false),
 				offers: AtomicU8::new(0),
+				#[cfg(any(not(hosts), test))]
+				taken: AtomicU64::new(0),
 				pull_gen,
 			},
 			panes: PriorityMutex::new(panes),

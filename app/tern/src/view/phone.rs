@@ -2172,6 +2172,10 @@ pub enum Script {
 	/// `remote state` moves it on.
 	#[op("phone returning {address}")]
 	Returning(String),
+	/// Relaunches after a launch that ended while it restored: no host is
+	/// reopened, and the list of hosts opens and says why.
+	#[op("phone ended-early")]
+	EndedEarly,
 	/// Makes the window's screen a large Android one (bare: on), or not: a
 	/// tablet, an unfolded foldable or a monitor in desktop mode. Wider than
 	/// the shell, the phone client there wears the desktop's sizes.
@@ -2201,6 +2205,7 @@ impl Script {
 					.stage_host(address)
 					.map_err(CommandError::Failed)?;
 			},
+			Self::EndedEarly => super::phone_hosts::launched(app, true),
 			Self::Large(on) => app.phone_ui.bar.large = on.is_none_or(OnOff::on),
 			Self::Unfolded(on) => app.phone_ui.bar.unfolded = on.is_none_or(OnOff::on),
 			Self::Phone(on) => app.phone_ui.bar.client = on.is_none_or(OnOff::on),

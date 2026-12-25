@@ -1,0 +1,9 @@
+# A launch after one that ended while it reopened the last chat, in a wide window of the phone
+# client (an iPad): a toast says why no host was reopened, and the hosts show in the palette.
+size 1180 820 2
+phone
+phone no-host
+ready
+phone ended-early
+wait 600
+shot phone-ended-early-wide

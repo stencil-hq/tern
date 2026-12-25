@@ -524,7 +524,11 @@ pub(super) fn find_results(app: &mut Tern) {
 
 fn session_news(app: &mut Tern) {
 	app.session.set_window_shown(!app.ui.occluded());
+	#[cfg(any(not(hosts), test))]
+	super::phone_hosts::hold_restores(app);
 	let polled = app.session.poll();
+	#[cfg(any(not(hosts), test))]
+	super::phone_hosts::mark_waiting(app);
 	if polled != Polled::Nothing {
 		super::workplane::heard(app);
 	}

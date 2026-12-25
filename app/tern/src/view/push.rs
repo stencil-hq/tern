@@ -380,6 +380,18 @@ pub fn clicked(app: &mut Tern, id: &str) -> bool {
 	true
 }
 
+/// The host in the window that a click waits for to open its chat.
+pub fn click_host(app: &Tern) -> Option<HostId> {
+	let Target::Pane(address, _) = target(app) else {
+		return None;
+	};
+	app.session
+		.hosts()
+		.iter()
+		.find(|h| h.address() == address)
+		.map(|h| h.id)
+}
+
 /// Opens host `host`'s session on its pane `pane` (its daemon's number,
 /// which cannot name another host's pane): all a pushed notification's
 /// click does.
@@ -720,7 +732,8 @@ fn reconnecting(session: &Session, address: &str) -> bool {
 /// Follows the waiting click as far as it goes now: opens its host's
 /// session on the pane when the host is attached, asks the host to connect
 /// (once) when it is not, and drops a click whose grant is unknown or whose
-/// host stays unreachable.
+/// host stays unreachable. Only a session that opens takes the place of the
+/// hosts a launch started on.
 fn follow(app: &mut Tern) {
 	let (address, pane) = match target(app) {
 		Target::Pending => return,
@@ -742,6 +755,7 @@ fn follow(app: &mut Tern) {
 				return;
 			};
 			if click.since.elapsed() <= CLICK_WAIT {
+				super::phone_hosts::make_way(app);
 				match pane {
 					Some(pane) => open(app, host, pane),
 					None => open_surface(app, host),
@@ -1082,6 +1096,144 @@ mod tests {
 
 		run(&mut s, remote, false);
 		assert!(!asks(&s), "the agent finished: an idle app is not kept running");
+	}
+
+	/// Attaches a host over a client of no daemon, the window staying where
+	/// it was: the id of a pushed notification about its pane, whose grant
+	/// the phone holds, and the pane.
+	fn attached(app: &mut Tern) -> (String, u64) {
+		use crate::daemon::{
+			client::{Client, Welcome},
+			identity::Identity,
+			wire,
+		};
+
+		let home = app.session.space;
+		let welcome = Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   None,
+		};
+		let host = app
+			.session
+			.attach_client("me@devbox", Client::replaying(wire::VERSION), welcome)
+			.expect("the host attaches");
+		let pane = app
+			.session
+			.panes
+			.iter()
+			.find(|p| host_of(p.id) == host)
+			.map(|p| p.id)
+			.expect("a pane on the host");
+		app.session.switch_space(home);
+		let address = app.session.host(host).expect("a host").address().to_owned();
+		app.push.held = Some(vec![(String::from("g2"), address)]);
+		(push::id("g2", native(pane)), pane)
+	}
+
+	/// After a launch that ended early, the list of hosts and its reason stay
+	/// until a tapped notification opens a chat: one that leads nowhere, or
+	/// whose host has yet to answer, takes neither away.
+	#[test]
+	fn a_pushed_click_takes_the_early_ends_hosts_away_only_for_its_chat() {
+		use super::super::phone_hosts;
+
+		let mut app = phone();
+		let says_why = |app: &Tern| {
+			phone_hosts::is_open(app) && app.ui.query_all(".hp-early").unwrap().len() == 1
+		};
+		phone_hosts::launched(&mut app, true);
+		assert!(clicked(&mut app, "gone.pane-7"));
+		phone_hosts::watch_launch(&mut app);
+		assert!(says_why(&app), "tapped before the first frame");
+		assert!(clicked(&mut app, "gone.pane-7"));
+		assert!(says_why(&app), "tapped over the page");
+
+		let host = app.session.stage_host("me@buildbox").expect("a host");
+		let address = app.session.host(host).expect("staged").address().to_owned();
+		app.push.held = Some(vec![(String::from("g1"), address)]);
+		assert!(clicked(&mut app, "g1.pane-7"));
+		phone_hosts::watch_launch(&mut app);
+		assert!(says_why(&app), "its host may never answer");
+		app.session
+			.set_host_state(host, HostState::Failed(String::from("unreachable")));
+		app.push.click.as_mut().expect("it waits").asked = true;
+		poll(&mut app);
+		assert!(app.push.click.is_none(), "dropped");
+		phone_hosts::watch_launch(&mut app);
+		assert!(says_why(&app), "its host did not answer");
+
+		let (id, pane) = attached(&mut app);
+		assert_ne!(app.session.focus_id(), Some(pane));
+		assert!(clicked(&mut app, &id));
+		assert!(!phone_hosts::is_open(&app));
+		assert_eq!(app.session.focus_id(), Some(pane));
+	}
+
+	/// A tapped notification whose host has yet to answer holds back only that
+	/// host: another one the user opens ends the reason, and the pictures
+	/// shared meanwhile ask for a chat.
+	#[test]
+	fn a_pushed_click_that_waits_leaves_the_other_hosts_to_be_opened() {
+		use super::super::{phone_hosts, phone_sheet, received};
+
+		let mut app = phone();
+		let reasons = |app: &Tern| app.ui.query_all(".hp-early").unwrap().len();
+		phone_hosts::launched(&mut app, true);
+		received::received(&mut app, &[std::path::PathBuf::from("/tmp/one.png")]);
+		let clicked_host = app.session.stage_host("me@buildbox").expect("a host");
+		let address = app
+			.session
+			.host(clicked_host)
+			.expect("staged")
+			.address()
+			.to_owned();
+		app.push.held = Some(vec![(String::from("g1"), address)]);
+		assert!(clicked(&mut app, "g1.pane-7"));
+		phone_hosts::watch_launch(&mut app);
+		assert_eq!(reasons(&app), 1);
+
+		// Its own host answers: the click is still to open the chat there.
+		app.session
+			.set_host_state(clicked_host, HostState::Connected);
+		phone_hosts::watch_launch(&mut app);
+		assert_eq!(reasons(&app), 1);
+		assert!(!phone_sheet::is_open(&app));
+
+		app.session
+			.set_host_state(clicked_host, HostState::Connecting);
+		let other = app.session.stage_host("me@devbox").expect("a host");
+		app.session.set_host_state(other, HostState::Connected);
+		phone_hosts::watch_launch(&mut app);
+		assert!(app.push.click.is_some(), "the click still waits");
+		assert_eq!(reasons(&app), 0);
+		assert!(phone_sheet::is_open(&app), "the pictures ask for a chat");
+	}
+
+	/// In a wide window the hosts show in the palette, which makes way too.
+	#[test]
+	fn a_pushed_click_closes_the_palette_an_early_end_opened() {
+		use super::super::{palette, phone_hosts};
+
+		let mut app = phone();
+		app.ui.set_viewport(1180.0, 820.0, 2.0);
+		app.render();
+		phone_hosts::launched(&mut app, true);
+		phone_hosts::watch_launch(&mut app);
+		assert!(palette::is_open(&app));
+		assert_eq!(palette::scope(&app), palette::Scope::Hosts);
+		assert!(clicked(&mut app, "gone.pane-7"));
+		assert!(palette::is_open(&app), "nothing opened in its place");
+
+		let (id, pane) = attached(&mut app);
+		assert!(clicked(&mut app, &id));
+		assert!(!palette::is_open(&app), "the chat is in view");
+		assert_eq!(app.session.focus_id(), Some(pane));
 	}
 
 	#[test]

@@ -85,6 +85,9 @@ pub struct Launch {
 	wake:             Wake,
 	/// Frames begun since the wake arrived, or two once it was handed over.
 	frames:           u8,
+	/// The phone's marker of a launch still restoring.
+	#[cfg(any(not(hosts), test))]
+	pub(super) guard: Option<crate::restore_guard::Guard>,
 	/// The UI clock's 30-second health timer has been armed in this window.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	health_timer:     bool,
@@ -98,6 +101,8 @@ impl Default for Launch {
 		Self {
 			wake: Wake::Noop,
 			frames: 2,
+			#[cfg(any(not(hosts), test))]
+			guard: None,
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			health_timer: false,
 			#[cfg(windows)]
@@ -1570,6 +1575,10 @@ impl Doc for Tern {
 		self.launch = Launch {
 			wake: bus.waker(Capability::Session),
 			frames: 0,
+			#[cfg(any(not(hosts), test))]
+			guard: self.launch.guard.take().inspect(|guard| {
+				guard.set_wake(bus.waker(Capability::Session));
+			}),
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			health_timer: false,
 			#[cfg(windows)]
@@ -1827,6 +1836,7 @@ impl Doc for Tern {
 		// the keyboard and the inbox even when no render took place.
 		palette::tick(self);
 		super::phone::follow(self);
+		super::phone_hosts::watch_launch(self);
 		super::sidebar::sync_width(self);
 		super::inbox::sync_sight(self);
 		super::canvas::tick(self);
@@ -2026,6 +2036,11 @@ impl HasSystem for Tern {
 			},
 			// A phone's app came to the front or left it: what posts follows.
 			SystemEvent::AppPhase(phase) => {
+				#[cfg(any(not(hosts), test))]
+				if let Some(guard) = &mut self.launch.guard {
+					guard.phase(*phase == stencil_platform::AppPhase::Active);
+					super::phone_hosts::hold_restores(self);
+				}
 				super::notices::phase(self, *phase);
 				return;
 			},

@@ -1686,6 +1686,8 @@ impl Client {
 		}
 		let term =
 			Terminal::remote(screen, PaneLink { pane, shared: Arc::clone(&self.shared) }, &inbox);
+		#[cfg(any(not(hosts), test))]
+		self.shared.meta.taken.fetch_add(1, Ordering::Relaxed);
 		Some(TakenTerminal { term, instance, restart_id })
 	}
 
@@ -2039,6 +2041,8 @@ impl Client {
 	/// Registers `inbox` to receive [`wire::Reply::Blob`]s for sleeping pane
 	/// `pane` without reinstating a live output inbox.
 	pub fn register_cold_inbox(&self, pane: u64, inbox: &Inbox) {
+		#[cfg(any(not(hosts), test))]
+		self.shared.meta.taken.fetch_add(1, Ordering::Relaxed);
 		self
 			.shared
 			.panes
@@ -3029,6 +3033,31 @@ impl Client {
 	/// Takes what arrived for the UI thread.
 	pub fn updates(&self) -> Vec<Update> {
 		std::mem::take(&mut self.shared.session.lock().updates)
+	}
+
+	/// [`Self::updates`] while screens may not be taken: news of the link
+	/// alone. `None`, taking nothing, when there is more.
+	pub(crate) fn link_updates(&self) -> Option<Vec<Update>> {
+		let mut session = self.shared.session.lock();
+		session
+			.updates
+			.iter()
+			.all(|u| matches!(u, Update::Link(_) | Update::Lost))
+			.then(|| std::mem::take(&mut session.updates))
+	}
+
+	/// Whether any pane's screen came and waits for
+	/// [`Client::take_terminal`].
+	pub(crate) fn any_screen_waits(&self) -> bool {
+		let panes = self.shared.panes.lock();
+		panes.map.values().any(|state| state.pending.is_some())
+	}
+
+	/// How many screens the window took on this client, live and frozen, one
+	/// that replaced another included.
+	#[cfg(any(not(hosts), test))]
+	pub(crate) fn screens_taken(&self) -> u64 {
+		self.shared.meta.taken.load(Ordering::Relaxed)
 	}
 
 	/// The remote host as its new key names it, when connecting moved the

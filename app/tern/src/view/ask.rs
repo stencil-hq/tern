@@ -872,6 +872,14 @@ pub fn pair(app: &mut Tern, link: crate::daemon::remote::pair::Link) {
 	app.asks.pairing = Some(handle);
 }
 
+/// Whether the pairing question ([`pair`]) is on screen.
+#[cfg(native)]
+pub fn pairing(app: &Tern) -> bool {
+	app.asks
+		.pairing
+		.is_some_and(|dialog| dialog.is_open(&app.ui))
+}
+
 /// Shows `question`, whose answer runs [`answer`] with `ask`.
 fn ask(app: &mut Tern, question: MessageBox, ask: Ask) {
 	message_box_then(app, question, move |app, result| answer(app, ask, &result));

@@ -318,6 +318,11 @@ pub(super) struct Attached {
 	/// Screens or scrollback wait for a later poll
 	/// ([`Session::backlogged`]).
 	pub(super) restoring:    bool,
+	/// Nothing is taken from remote hosts but news of their links
+	/// ([`Session::hold_restores`]).
+	pub(super) shut:         bool,
+	/// Something came from one meanwhile.
+	pub(super) waits:        bool,
 	/// The window closed for good ([`Session::close_window`]), or left this
 	/// machine's daemon quitting with the app ([`Session::leave_daemon`]):
 	/// it publishes nothing more.
@@ -2560,6 +2565,27 @@ impl Session {
 		self.attached.deferred.remove(&id);
 	}
 
+	/// Has what comes from remote hosts, but for news of their links, wait
+	/// (`shut`) or be taken again; true when something had waited, which the
+	/// next [`Self::poll`] takes.
+	#[cfg(any(not(hosts), test))]
+	pub(crate) fn hold_restores(&mut self, shut: bool) -> bool {
+		self.attached.shut = shut;
+		let freed = !shut && std::mem::take(&mut self.attached.waits);
+		if freed {
+			self
+				.wakes
+				.publish(crate::view::services::Capability::Session);
+		}
+		freed
+	}
+
+	/// Whether something waits as [`Self::hold_restores`] says.
+	#[cfg(any(not(hosts), test))]
+	pub(crate) const fn restores_wait(&self) -> bool {
+		self.attached.waits
+	}
+
 	/// Applies what every host's daemon sent since the last call; true when
 	/// anything changed.
 	pub(super) fn apply_daemon(&mut self) -> bool {
@@ -2859,7 +2885,16 @@ impl Session {
 			return false;
 		};
 		let tag = |id: u64| tagged(host, id);
-		let updates = daemon.updates();
+		let shut = self.attached.shut && host != hosts::LOCAL;
+		let updates = if shut {
+			let Some(updates) = daemon.link_updates() else {
+				self.attached.waits = true;
+				return false;
+			};
+			updates
+		} else {
+			daemon.updates()
+		};
 		let mut changed = !updates.is_empty();
 		let config = machine.mirror_config(&self.looks.theme, self.looks.scrollback);
 		// tmux pane mirrors whose screen arrived after the view named them.
@@ -2869,7 +2904,7 @@ impl Session {
 			.filter(|p| host_of(p.id) == host)
 			.filter_map(|p| p.tmux.as_mut())
 			.flat_map(|t| &mut t.mirrors)
-			.filter(|m| m.term.is_none() && daemon.screen_ready(native(m.id)))
+			.filter(|m| !shut && m.term.is_none() && daemon.screen_ready(native(m.id)))
 		{
 			if let Some(term) = daemon.take_terminal(native(mirror.id), (*config).clone()) {
 				mirror.term = Some(term);
@@ -3315,7 +3350,9 @@ impl Session {
 			}
 		}
 		// After the updates: a lost host has no screens to give.
-		if self.host(host).is_some_and(|h| h.link.attached()) {
+		if shut {
+			self.attached.waits |= daemon.any_screen_waits();
+		} else if self.host(host).is_some_and(|h| h.link.attached()) {
 			changed |= self.restore_screens(host, &daemon, &config, ranks, shown, restored);
 			changed |= self.start_gone(host, &daemon);
 		}
@@ -4258,6 +4295,15 @@ impl Session {
 	/// daemon showed of it. Without that, the pane being on screen has the
 	/// window sync it again ([`Client::prioritize`]), which brings it.
 	pub fn hydrate_hibernated_pane(&mut self, id: u64) {
+		if self.attached.shut && host_of(id) != hosts::LOCAL {
+			if !std::mem::replace(&mut self.attached.waits, true) {
+				#[cfg(native)]
+				self
+					.wakes
+					.publish(crate::view::services::Capability::Session);
+			}
+			return;
+		}
 		let Some(client) = self.client_of(id).cloned() else {
 			return;
 		};

@@ -69,14 +69,20 @@ pub fn confirmed(app: &mut Tern, url: &str) {
 /// in ([`crate::session::Session::pair_host`]).
 pub fn pair(app: &mut Tern, link: &Link) {
 	tracing::info!(host = %link.name, "pairing with a Connect from mobile code");
-	if let Err(error) = app.session.pair_host(link) {
-		stencil_kit::toast_level(
+	match app.session.pair_host(link) {
+		Ok(host) => super::phone_hosts::pairing(app, host),
+		Err(error) => stencil_kit::toast_level(
 			&mut app.ui,
 			ToastLevel::Error,
 			&tr!("stage.pair.could_not_pair_with", link_name = AsRef::<str>::as_ref(&link.name)),
 			&error,
-		);
+		),
 	}
+}
+
+/// Whether the question whether to pair waits for its answer.
+pub fn asks(app: &Tern) -> bool {
+	super::scan::confirming(app) || super::ask::pairing(app)
 }
 
 /// The pairing link `url`; `None`, a toast saying why, when Tern can't use
@@ -120,8 +126,130 @@ mod tests {
 		daemon::remote::pair::{SECRET_LEN, sample_host},
 		session::{Session, hosts::HostState},
 		settings::Settings,
-		view::phone::Script,
+		view::{palette, phone::Script, phone_hosts},
 	};
+
+	/// A phone client in a window of `width` by `height`, launched after one
+	/// that ended early.
+	fn after_an_early_end(width: f32, height: f32) -> Tern {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(width, height, 2.0);
+		Script::Phone(None).run(&mut app).expect("a phone client");
+		app.render();
+		phone_hosts::launched(&mut app, true);
+		app
+	}
+
+	/// A link to pair with a computer no window has.
+	fn sample_link() -> Link {
+		let (id, fingerprint) = sample_host();
+		Link {
+			id,
+			fingerprint,
+			name: String::from("Paired workstation"),
+			user: String::from("you"),
+			secret: URL_SAFE_NO_PAD.encode([5; SECRET_LEN]),
+			expires: None,
+			addrs: Vec::new(),
+		}
+	}
+
+	/// The host `link` names is reached, or not.
+	fn answers(app: &mut Tern, link: &Link, state: HostState) {
+		let address = link.spec().to_string();
+		let host = app
+			.session
+			.hosts()
+			.iter()
+			.find(|h| h.address() == address)
+			.map(|h| h.id)
+			.expect("Pair added it");
+		app.session.set_host_state(host, state);
+		phone_hosts::watch_launch(app);
+	}
+
+	/// After an early end, the list of hosts waits for a pairing question and
+	/// its computer, whose sessions it never covers; it comes when either
+	/// leads nowhere.
+	#[test]
+	fn a_pairing_link_after_an_early_end_shows_the_paired_computer() {
+		let link = sample_link();
+		let tap = |app: &mut Tern, button| {
+			let button = app.ui.query_all(button).expect("selector")[0];
+			assert!(app.ui.click(button));
+			app.drain_deferred();
+			phone_hosts::watch_launch(app);
+		};
+		let launch = || {
+			let mut app = after_an_early_end(390.0, 844.0);
+			app.system_event(&SystemEvent::OpenUrl(link.to_url()));
+			phone_hosts::watch_launch(&mut app);
+			assert!(!phone_hosts::is_open(&app), "the question comes first");
+			app
+		};
+
+		let mut app = launch();
+		tap(&mut app, ".tn-pp-pair");
+		assert!(!phone_hosts::is_open(&app), "it is being reached");
+		answers(&mut app, &link, HostState::Connected);
+		assert!(!phone_hosts::is_open(&app), "its sessions show");
+
+		let mut app = launch();
+		tap(&mut app, ".tn-pp-pair");
+		answers(&mut app, &link, HostState::Failed(String::from("refused")));
+		assert!(phone_hosts::is_open(&app));
+
+		// Another host is opened meanwhile: nothing is left to explain.
+		let mut app = launch();
+		let other = app.session.stage_host("me@devbox").expect("a host");
+		crate::view::received::received(&mut app, &[PathBuf::from("/tmp/one.png")]);
+		app.session.set_host_state(other, HostState::Connected);
+		phone_hosts::watch_launch(&mut app);
+		assert!(asks(&app), "the pictures do not take the question's place");
+		tap(&mut app, ".tn-pp-pair");
+		answers(&mut app, &link, HostState::Failed(String::from("refused")));
+		assert!(!phone_hosts::is_open(&app));
+
+		let mut app = launch();
+		tap(&mut app, ".tn-pp-confirm .tn-pp-alt");
+		assert!(phone_hosts::is_open(&app));
+
+		// The link comes while the list shows.
+		app.system_event(&SystemEvent::OpenUrl(link.to_url()));
+		tap(&mut app, ".tn-pp-pair");
+		assert!(phone_hosts::is_open(&app));
+		answers(&mut app, &link, HostState::Connected);
+		assert!(!phone_hosts::is_open(&app), "it makes way for the sessions");
+	}
+
+	/// In a wide window the palette takes the list's part.
+	#[test]
+	fn a_pairing_link_after_an_early_end_keeps_the_palette_off_its_question() {
+		let link = sample_link();
+		let press = |app: &mut Tern, key| {
+			app.ui.handle_input(stencil_ui::InputEvent::KeyDown {
+				key,
+				mods: stencil_ui::Modifiers::default(),
+				repeat: false,
+				physical: Default::default(),
+			});
+			app.drain_deferred();
+			phone_hosts::watch_launch(app);
+		};
+		let mut app = after_an_early_end(1180.0, 820.0);
+		app.system_event(&SystemEvent::OpenUrl(link.to_url()));
+		phone_hosts::watch_launch(&mut app);
+		assert!(asks(&app));
+		assert!(!palette::is_open(&app), "the question comes first");
+		press(&mut app, stencil_ui::Key::Escape);
+		assert!(!asks(&app));
+		assert!(palette::is_open(&app));
+
+		app.system_event(&SystemEvent::OpenUrl(link.to_url()));
+		press(&mut app, stencil_ui::Key::Enter);
+		answers(&mut app, &link, HostState::Connected);
+		assert!(!palette::is_open(&app), "it makes way for the sessions");
+	}
 
 	/// A phone client whose window became phone-sized with no render since
 	/// takes the phone shell before it asks: the scanner's confirm card
@@ -133,16 +261,7 @@ mod tests {
 		assert!(Script::Phone(None).run(&mut app).is_ok(), "a phone client");
 		app.ui.set_viewport(390.0, 844.0, 1.0);
 		assert!(!crate::view::phone::on(&app), "no render has applied the shell yet");
-		let (id, fingerprint) = sample_host();
-		let link = Link {
-			id,
-			fingerprint,
-			name: String::from("Paired workstation"),
-			user: String::from("you"),
-			secret: URL_SAFE_NO_PAD.encode([5; SECRET_LEN]),
-			expires: None,
-			addrs: Vec::new(),
-		};
+		let link = sample_link();
 		let address = link.spec().to_string();
 		let paired = |app: &Tern| app.session.hosts().iter().any(|h| h.address() == address);
 		let count = |app: &Tern, selector| app.ui.query_all(selector).expect("selector").len();
@@ -166,16 +285,7 @@ mod tests {
 	#[test]
 	fn a_pairing_link_the_system_opens_asks_before_adding_the_host_it_names() {
 		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
-		let (id, fingerprint) = sample_host();
-		let link = Link {
-			id,
-			fingerprint,
-			name: String::from("Paired workstation"),
-			user: String::from("you"),
-			secret: URL_SAFE_NO_PAD.encode([5; SECRET_LEN]),
-			expires: None,
-			addrs: Vec::new(),
-		};
+		let link = sample_link();
 		// By its address: this machine may share the name.
 		let address = link.spec().to_string();
 		let paired = |app: &Tern| app.session.hosts().iter().any(|h| h.address() == address);

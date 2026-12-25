@@ -939,16 +939,26 @@ enum Attempt {
 #[cfg(native)]
 pub(super) struct Attempts {
 	/// Cloned into each worker.
-	tx: Sender<Attempt>,
+	tx:   Sender<Attempt>,
 	/// Drained by [`Session::poll`].
-	rx: Receiver<Attempt>,
+	rx:   Receiver<Attempt>,
+	/// Those that connected while [`Session::hold_restores`] says to wait.
+	held: Vec<Attempt>,
+}
+
+#[cfg(native)]
+impl Attempt {
+	/// Whether it has a client to attach.
+	const fn connected(&self) -> bool {
+		matches!(self, Self::Finished { result: Ok(_), .. } | Self::Paired { result: Ok(_), .. })
+	}
 }
 
 #[cfg(native)]
 impl Default for Attempts {
 	fn default() -> Self {
 		let (tx, rx) = flume::unbounded();
-		Self { tx, rx }
+		Self { tx, rx, held: Vec::new() }
 	}
 }
 
@@ -2501,9 +2511,12 @@ impl Session {
 
 	/// Applies finished connection attempts; true when any finished.
 	pub(super) fn poll_attempts(&mut self) -> bool {
-		let mut attempts: Vec<Attempt> = Vec::new();
-		while let Ok(attempt) = self.daemon.attempts.rx.try_recv() {
-			attempts.push(attempt);
+		let mut attempts = std::mem::take(&mut self.daemon.attempts.held);
+		attempts.extend(self.daemon.attempts.rx.try_iter());
+		if self.attached.shut {
+			// Attaching a host takes the screens it already sent.
+			(self.daemon.attempts.held, attempts) = attempts.into_iter().partition(Attempt::connected);
+			self.attached.waits |= !self.daemon.attempts.held.is_empty();
 		}
 		let changed = !attempts.is_empty();
 		for attempt in attempts {

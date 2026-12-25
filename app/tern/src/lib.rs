@@ -124,6 +124,8 @@ pub mod push;
 pub mod record;
 #[cfg(desktop)]
 pub mod report;
+#[cfg(any(not(hosts), test))]
+mod restore_guard;
 pub mod reviews;
 #[cfg(desktop)]
 pub mod sandbox;

@@ -1937,10 +1937,24 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 		crate::firstrun::integrate(crate::firstrun::Integration::Refresh);
 	}
 	#[cfg(not(hosts))]
-	if !headless {
+	let guard = (!headless)
+		.then(crate::restore_guard::Guard::start)
+		.flatten();
+	#[cfg(not(hosts))]
+	let ended_early = session.settings.reconnect_hosts
+		&& guard
+			.as_ref()
+			.is_some_and(crate::restore_guard::Guard::ended_early);
+	#[cfg(not(hosts))]
+	if !headless && !ended_early {
 		session.remote_only();
 	}
 	let mut app = Tern::new(session);
+	#[cfg(not(hosts))]
+	{
+		app.launch.guard = guard;
+		super::phone_hosts::launched(&mut app, ended_early);
+	}
 	// The view built: the kit, its fonts and the plugins loaded.
 	stencil_window::perf::launch_mark("ui");
 	// Offscreen frames have no desktop behind them to show through (nor do

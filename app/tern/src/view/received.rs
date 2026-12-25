@@ -11,6 +11,11 @@
 //! ↑ ↓ and ↵ choosing. Choosing shows that chat and attaches the pictures to
 //! its prompt as + › Photo Library would ([`super::attach::shared`]).
 //!
+//! After a launch that restored nothing
+//! ([`super::phone_hosts::restored_nothing`]) no host is on its way: the
+//! pictures wait without the chooser, which would cover the list of hosts,
+//! until its user opened one.
+//!
 //! Tern launched for the share lists nothing until its hosts connect: the
 //! list fills in as their sessions arrive, saying meanwhile
 //! which host it waits for. Cancel drops the pictures; their copies stay
@@ -123,6 +128,20 @@ pub fn received(app: &mut Tern, paths: &[PathBuf]) {
 	if phone::client(app) {
 		phone::apply(app);
 	}
+	if !super::phone_hosts::restored_nothing(app) {
+		ask(app);
+	}
+}
+
+/// Asks where the pictures go that waited for a host.
+pub fn ask_waiting(app: &mut Tern) {
+	if !app.received.files.is_empty() && app.received.chooser.is_none() {
+		ask(app);
+	}
+}
+
+/// Opens the chooser for the pictures waiting, in place of the one on screen.
+fn ask(app: &mut Tern) {
 	app.received.opened += 1;
 	let opened = app.received.opened;
 	dismiss(app);
@@ -341,6 +360,8 @@ fn choose(app: &mut Tern, opened: u64, pane: u64) {
 		return;
 	}
 	let files = std::mem::take(&mut app.received.files);
+	// First, so that the keyboard does not go back to what it hides.
+	super::phone_hosts::make_way(app);
 	dismiss(app);
 	tracing::debug!(pane, files = files.len(), "shared pictures go to a chat");
 	app.session.focus(pane);
@@ -363,5 +384,131 @@ fn dropped(app: &mut Tern, opened: u64) {
 	if app.received.opened == opened {
 		app.received.files.clear();
 		app.received.chooser = None;
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{
+		daemon::{
+			client::{Client, Welcome},
+			identity::Identity,
+			wire,
+		},
+		session::{
+			hosts::{HostId, HostState},
+			tests::Played,
+		},
+		settings::Settings,
+		view::phone_hosts,
+	};
+
+	fn phone() -> Tern {
+		stencil_platform::set_app_identity(<Tern as stencil_window::App>::identity());
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(390.0, 844.0, 3.0);
+		for script in [phone::Script::Phone(None), phone::Script::NoHost] {
+			script.run(&mut app).expect("the phone shell");
+		}
+		app
+	}
+
+	/// Attaches a host over a client of no daemon.
+	fn attach(app: &mut Tern) -> HostId {
+		let welcome = Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   None,
+		};
+		app.session
+			.attach_client("me@buildbox", Client::replaying(wire::VERSION), welcome)
+			.expect("the host attaches")
+	}
+
+	/// The list of hosts stays usable, the pictures wait through a host that
+	/// does not answer, and the chooser comes once one did.
+	#[test]
+	fn pictures_shared_after_an_early_end_wait_for_a_host() {
+		let mut app = phone();
+		phone_hosts::launched(&mut app, true);
+		received(&mut app, &[PathBuf::from("/tmp/one.png")]);
+		phone_hosts::watch_launch(&mut app);
+		let listed = |app: &Tern| phone_hosts::is_open(app) && !phone_sheet::is_open(app);
+		assert!(listed(&app), "nothing covers the hosts");
+		assert!(app.session.hosts().iter().all(|h| h.is_local()), "nothing is restored");
+
+		let host = app.session.stage_host("me@devbox").expect("the host opens");
+		phone_hosts::watch_launch(&mut app);
+		assert!(listed(&app), "it may never answer");
+		app.session
+			.set_host_state(host, HostState::Failed(String::from("unreachable")));
+		received(&mut app, &[PathBuf::from("/tmp/two.png")]);
+		phone_hosts::watch_launch(&mut app);
+		assert!(listed(&app), "another one can be chosen");
+		assert_eq!(app.received.files.len(), 2, "the pictures are kept");
+
+		attach(&mut app);
+		phone_hosts::watch_launch(&mut app);
+		assert!(phone_sheet::is_open(&app), "now there is a chat to choose");
+		assert_eq!(app.received.files.len(), 2);
+
+		let opened = app.received.opened;
+		dropped(&mut app, opened);
+		phone_sheet::close(&mut app);
+		phone_hosts::watch_launch(&mut app);
+		assert!(app.received.chooser.is_none(), "it asks once");
+	}
+
+	/// The list of hosts an early end opened is still up as the chooser comes:
+	/// the chat chosen takes its place.
+	#[test]
+	fn a_chat_chosen_after_an_early_end_takes_the_place_of_the_hosts() {
+		let dir = tempfile::tempdir().expect("a temporary directory");
+		let picture = dir.path().join("one.png");
+		let mut png = Vec::new();
+		stencil_image::encode_png(1, 1, &[stencil_color::Rgba8::new(9, 8, 7, 255)], &mut png)
+			.expect("a PNG");
+		std::fs::write(&picture, png).expect("a picture");
+
+		let mut app = phone();
+		phone_hosts::launched(&mut app, true);
+		received(&mut app, &[picture]);
+		phone_hosts::watch_launch(&mut app);
+		let host = attach(&mut app);
+		let pane = app
+			.session
+			.panes
+			.iter()
+			.find(|p| host_of(p.id) == host)
+			.map(|p| p.id)
+			.expect("a pane on the host");
+		let mut screen = stencil_term::Screen::new(80, 24);
+		screen.feed(b"\x1b[?5522h");
+		app.session.pane_mut(pane).expect("the pane").term =
+			Some(stencil_term::Terminal::remote(screen, Played, &stencil_term::Inbox::new()));
+		phone_hosts::watch_launch(&mut app);
+		assert!(phone_hosts::is_open(&app) && phone_sheet::is_open(&app));
+
+		let row = app.ui.query_all(".rc-sheet .pw-row").expect("selector")[0];
+		assert!(app.ui.click(row));
+		app.drain_deferred();
+		assert!(!phone_sheet::is_open(&app));
+		assert!(app.received.files.is_empty(), "the pictures went to the chat");
+		assert_eq!(app.session.focus_id(), Some(pane));
+		assert!(!phone_hosts::is_open(&app), "the chat is in view");
+	}
+
+	#[test]
+	fn pictures_shared_after_a_good_launch_ask_at_once() {
+		let mut app = phone();
+		phone_hosts::launched(&mut app, false);
+		received(&mut app, &[PathBuf::from("/tmp/one.png")]);
+		assert!(phone_sheet::is_open(&app));
 	}
 }

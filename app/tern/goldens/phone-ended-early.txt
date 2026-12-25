@@ -1,0 +1,10 @@
+# The iPhone app after a launch that ended while it reopened the last chat: no host is reopened, and
+# the list of hosts opens and says why.
+size 390 844 3
+phone
+phone no-host
+home-indicator 34
+ready
+phone ended-early
+wait 600
+shot phone-ended-early

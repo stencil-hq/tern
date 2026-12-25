@@ -477,6 +477,11 @@ pub fn confirm(app: &mut Tern, url: String) {
 	}
 }
 
+/// Whether the confirm card shows, waiting for Pair or Cancel.
+pub const fn confirming(app: &Tern) -> bool {
+	app.scan.found.is_some()
+}
+
 /// The sheet closed, however: the camera stops and a waiting code goes.
 fn closed_phone(app: &mut Tern) {
 	app.scan.found = None;
