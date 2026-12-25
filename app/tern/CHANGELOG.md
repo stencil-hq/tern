@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Plugins
+
+- `focus` and `pane_closed` events triggered by plugin commands or timers could wait for unrelated activity in an idle window
+
 ## 1.0.4
 
 ### Added
