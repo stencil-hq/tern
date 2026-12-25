@@ -363,6 +363,35 @@
 			left: 0;
 			top: 0;
 			z-index: 2;
+			box-shadow: inset -1px 0 0 var(--l1);
+			/* on the main session the lane is just a hairline; the label shows only as the way back */
+			&:not(.live) .sf-tray-rail-label {
+				visibility: hidden;
+			}
+		}
+		.sf-tray-card > .sf-tray-rail-label {
+			display: none;
+		}
+		/* in the dots tier too, so that the row keeps its layout while it folds; seated in the floating
+		   card it is a card */
+		&:not(.tier-row) :where(.sf-tray-strip) > .sf-tray-done {
+			margin-left: auto;
+			box-shadow: inset 1px 0 0 var(--l1);
+			/* turned, its width runs along the bar's height: a long word ends in an ellipsis inside
+			   it. The line is as tall as the bar is wide, so no script's marks are cut */
+			.sf-tray-rail-label {
+				max-width: 60px;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				line-height: var(--sf-tray-main-w);
+			}
+			&::before,
+			& > :not(.sf-tray-rail-label) {
+				display: none;
+			}
+		}
+		.sf-tray-main,
+		&:not(.tier-row) :where(.sf-tray-strip) > .sf-tray-done {
 			display: grid;
 			/* the label's track is as wide as the label before it turns, wider than the bar: centered
 			   too, or MAIN sits right of the middle */
@@ -374,24 +403,19 @@
 			border: 0;
 			border-radius: 0;
 			background: none;
-			box-shadow: inset -1px 0 0 var(--l1);
 			font: 500 11px/1 var(--sans);
-			/* on the main session the lane is just a hairline; the label shows only as the way back */
 			color: var(--t3);
 			cursor: default;
 			transition:
 				background-color 0.12s var(--ease),
 				color 0.12s var(--ease);
-			&:not(.live) .sf-tray-main-label {
-				visibility: hidden;
-			}
-			.sf-tray-main-label {
+			.sf-tray-rail-label {
 				display: block;
 				white-space: nowrap;
 				transform: rotate(-90deg);
 			}
-			/* viewing an agent: the way back, a button on a face of its own */
-			&.live {
+			&.live,
+			&.sf-tray-done {
 				background-color: var(--fill-2);
 				color: var(--t1);
 				cursor: pointer;
@@ -404,7 +428,8 @@
 				}
 			}
 			/* the keyboard's, as a selected card */
-			&.sel {
+			&.sel,
+			&[aria-selected='true'] {
 				background-color: var(--row-cur);
 			}
 		}
@@ -1166,7 +1191,7 @@
 			font: 600 11px/20px var(--sans);
 			letter-spacing: 0.02em;
 			text-transform: none;
-			.sf-tray-main-label {
+			.sf-tray-rail-label {
 				transform: none;
 			}
 		}

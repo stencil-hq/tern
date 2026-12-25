@@ -33,9 +33,11 @@
 //! composer: the tray then closes with its own bottom radius instead of
 //! tucking behind it.
 //!
-//! Widths ([`fit`]): every card is at least [`MIN_CARD`] wide, `k = ⌊row
-//! width / MIN_CARD⌋` cards a page (one under [`NARROW`]); when all fit they
-//! share the row equally (a lone card at most [`LONE`]), else the row
+//! Widths ([`fit`]): a done card sent last, after other cards, that stands
+//! for more than one agent (`count`) stays in the strip but takes only the
+//! MAIN bar's width. Regular cards are at least [`MIN_CARD`] wide,
+//! `k = ⌊row width / MIN_CARD⌋` cards a page (one under [`NARROW`]); when all
+//! fit they share the row equally (a lone card at most [`LONE`]), else the row
 //! scrolls sideways a card at a time (`.over`: CSS snaps per card, fades
 //! the side that has more and shows the chevrons there on hover, which page
 //! by `k`; a vertical wheel moves it a card per [`WHEEL_STEP`] px), and the
@@ -344,6 +346,9 @@ pub const BRIEF_W: f32 = 216.0;
 pub const MIN_CARD: f32 = 200.0;
 /// The widest lone card (CSS px).
 pub const LONE: f32 = 360.0;
+/// How far (px) from its end the row still counts as scrolled there: its
+/// boxes are laid out in 1/64 px and its scroll stops on whole px.
+const END_SLOP: f32 = 4.0;
 /// Under this row width (CSS px) a page holds one card.
 pub const NARROW: f32 = 420.0;
 /// The vertical wheel distance (px) that moves the row one card.
@@ -580,6 +585,8 @@ pub struct Tray {
 	cw:          f32,
 	/// The cards overflow the row.
 	over:        bool,
+	/// The done bar's width (window px), 0 without one.
+	bar:         f32,
 	/// The pointer is over the tray, over the status row.
 	hover:       [bool; 2],
 	/// When the pointer's interaction ends after it left (ms).
@@ -893,6 +900,20 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		ui.add_class(c.el, "sf-tray-card");
 		// The done card has no menu to hold for.
 		ui.toggle_class(c.el, "sf-tray-holds", c.r#ref != "done");
+		// A summary of one agent keeps the card, whose line names it, and so does
+		// one with no other card to make room for.
+		let rail = !phone
+			&& drawn.len() > 1
+			&& c.r#ref == "done"
+			&& c.count > 1
+			&& drawn.last().is_some_and(|last| last.el == c.el);
+		ui.toggle_class(c.el, "sf-tray-done", rail);
+		if rail {
+			let label = deco(ui, c.el, "sf-tray-rail-label", |ui, el| ui.append(c.el, el));
+			// Not omp's name (`12 more done`), which the bar has no room for: the
+			// count comes first, so a long word is what gets cut.
+			ui.set_text(label, &format!("{} {}", c.count, c.status.word()));
+		}
 		ui.set_attr(c.el, "role", "option");
 		ui.set_attr(c.el, "id", card_dom_id(&c.id));
 		mark_status(ui, c.el, c);
@@ -1449,7 +1470,7 @@ fn build(cx: &mut Cx<'_>, el: NodeId, id: &str) -> Dom {
 	ui.set_attr(main, "tabindex", "-1");
 	ui.set_attr(main, "id", format!("sf-tray-main-{id}"));
 	ui.set_attr(main, "aria-label", tr!("tray.main_session"));
-	let main_label = div(ui, main, "sf-tray-main-label", Tag::Span);
+	let main_label = div(ui, main, "sf-tray-rail-label", Tag::Span);
 	ui.append_text(main_label, &tr!("tray.main"));
 	let strip = div(ui, cards, "sf-tray-strip", Tag::Div);
 	ui.set_attr(strip, "role", "listbox");
@@ -2358,7 +2379,8 @@ fn select(ui: &mut UiDocument, t: &mut Tray, i: usize, reveal: Reveal) {
 	#[expect(clippy::cast_precision_loss, reason = "card counts")]
 	let to = match reveal {
 		Reveal::Nearest | Reveal::Step => {
-			let (l, r) = (i as f32 * t.cw, (i + 1) as f32 * t.cw);
+			let l = i as f32 * t.cw;
+			let r = l + ui.box_size(c.el).w;
 			if l < s + 1.0 {
 				l
 			} else if r > s + w - 1.0 {
@@ -2415,6 +2437,10 @@ fn first_shown(ui: &UiDocument, t: &Tray) -> usize {
 	};
 	if t.cw <= 0.0 {
 		return 0;
+	}
+	// The last step can be just the width of the done bar.
+	if t.over && ui.node(strip).scroll[0] >= ui.max_scroll(strip)[0] - 0.5 {
+		return t.cards.len().saturating_sub(t.per);
 	}
 	#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a card index")]
 	let first = (ui.node(strip).scroll[0] / t.cw).round().max(0.0) as usize;
@@ -2621,6 +2647,10 @@ fn draw(ui: &mut UiDocument, t: &Tray) {
 			Some(i) == sel
 		};
 		ui.set_attr(c.el, "aria-selected", if selected { "true" } else { "false" });
+		if c.r#ref == "done" && c.look {
+			let open = t.open.as_deref() == Some(&c.id);
+			ui.set_attr(c.el, "aria-expanded", if open { "true" } else { "false" });
+		}
 		ui.toggle_class(c.el, "grouped", grouped);
 		ui.toggle_class(c.el, "line", Some(i) == cursor);
 		ui.toggle_class(c.el, "viewed", Some(i) == viewed);
@@ -2859,21 +2889,34 @@ fn stack(ui: &mut UiDocument, el: NodeId, n: usize) {
 
 /// Follows the row's scroll: the fades and chevrons on the sides that have
 /// more, the scrubber's window.
+///
+/// The row's end comes from the widths [`size`] chose: it draws before the
+/// layout that applies them, when the strip's `max_scroll` is still the old
+/// one.
 fn window(ui: &mut UiDocument, t: &Tray) {
 	let Some(d) = t.dom.as_ref() else { return };
-	let s = ui.node(d.strip).scroll[0];
-	let max = ui.max_scroll(d.strip)[0];
-	ui.toggle_class(d.root, "more-l", t.over && s > 1.0);
-	ui.toggle_class(d.root, "more-r", t.over && s < max - 1.0);
+	// The one-line tier does not scroll, and a row that fits is at its start.
+	let over = t.over && t.tier != Tier::Row;
+	let s = if over {
+		ui.node(d.strip).scroll[0]
+	} else {
+		0.0
+	};
+	let right = s + ui.box_size(d.strip).w;
 	let n = t.cards.len();
+	#[expect(clippy::cast_precision_loss, reason = "card counts")]
+	let nf = n as f32;
+	let regular = if t.bar > 0.0 { nf - 1.0 } else { nf };
+	let end = !over || right >= regular * t.cw + t.bar - END_SLOP;
+	ui.toggle_class(d.root, "more-l", s > 1.0);
+	ui.toggle_class(d.root, "more-r", !end);
 	if n == 0 || t.cw <= 0.0 {
 		return;
 	}
-	let w = ui.box_size(d.strip).w;
-	#[expect(clippy::cast_precision_loss, reason = "card counts")]
-	let nf = n as f32;
 	let a = s / t.cw;
-	let b = (s + w) / t.cw;
+	// The last segment stands for the entire summary, even on a short final
+	// step.
+	let b = if end { nf } else { right / t.cw };
 	ui.style(d.win)
 		.var("--sf-tray-win-l", Length::Percent(a / nf * 100.0))
 		.var("--sf-tray-win-w", Length::Percent((b.min(nf) - a) / nf * 100.0));
@@ -2949,7 +2992,7 @@ fn size(cx: &mut Cx<'_>, m: &mut Mounted) {
 	let Some(t) = m.state.as_mut().and_then(|s| s.downcast_mut::<Tray>()) else {
 		return;
 	};
-	let Some((root, strip)) = t.dom.as_ref().map(|d| (d.root, d.strip)) else {
+	let Some((root, strip, cards)) = t.dom.as_ref().map(|d| (d.root, d.strip, d.cards)) else {
 		return;
 	};
 	let floor = editor.and_then(|el| {
@@ -2966,21 +3009,34 @@ fn size(cx: &mut Cx<'_>, m: &mut Mounted) {
 	let zoom = ui.zoom_of(strip).at_least(0.01);
 	let w = ui.box_size(strip).w;
 	let local = zoom.local(w);
-	let n = t.cards.len();
+	// Folded to dots too: the row keeps its widths while it shrinks and grows.
+	let rail = t.tier != Tier::Row
+		&& t
+			.cards
+			.last()
+			.is_some_and(|c| ui.has_class(c.el, "sf-tray-done"));
+	let n = t.cards.len() - usize::from(rail);
+	// As wide as the MAIN bar, whose lane is what the strip leaves of its row:
+	// folded, MAIN itself has no box.
+	let bar = if rail { ui.box_size(cards).w - w } else { 0.0 };
+	let available = w - bar;
 	#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "cards a page")]
 	let per = if local < NARROW {
 		1
 	} else {
 		((local / MIN_CARD).floor() as usize).max(1)
 	};
-	let over = n > per;
+	// Keep whole pages and snap points when overflowing. Only the final
+	// step is shorter; the listbox, its options and their order never change.
+	#[expect(clippy::cast_precision_loss, reason = "card counts")]
+	let over = n > per || (rail && n as f32 * MIN_CARD > zoom.local(available));
 	#[expect(clippy::cast_precision_loss, reason = "card counts")]
 	let cw = if over {
 		w / per as f32
 	} else if n <= 1 {
-		w.min(LONE * zoom.factor())
+		available.min(LONE * zoom.factor())
 	} else {
-		w / n as f32
+		available / n as f32
 	};
 	// The status row gives way by the tray's width: the todo's label under
 	// 640px.
@@ -2996,11 +3052,12 @@ fn size(cx: &mut Cx<'_>, m: &mut Mounted) {
 		Squeeze::Roomy
 	};
 	t.squeeze = squeeze;
-	if (t.per, t.over, t.cw) == (per, over, cw) {
+	if (t.per, t.over, t.cw, t.bar) == (per, over, cw, bar) {
 		return;
 	}
 	t.per = per;
 	t.over = over;
+	t.bar = bar;
 	t.cw = cw;
 	ui.style(strip)
 		.var("--sf-tray-cw", Length::Px(zoom.local(cw)));

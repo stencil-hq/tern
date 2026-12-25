@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- The Agents tray shows the finished count in a narrow bar to the right of its other cards, leaving more room for running and failed agents
+
 ## 1.0.4
 
 ### Added
