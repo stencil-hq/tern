@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Making a terminal pane shorter or narrower could move the cursor or shell prompt to the wrong line
+
 ## 1.0.4
 
 ### Added
