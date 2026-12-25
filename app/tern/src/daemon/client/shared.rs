@@ -107,7 +107,7 @@ impl<T> Registry<T> {
 /// Every session registry of a connection.
 pub(super) struct Subsystems {
 	/// Listings in flight.
-	pub(super) listings:    Registry<Arc<Mutex<Listed>>>,
+	pub(super) listings:    Registry<Arc<Listed>>,
 	/// Where the answers to questions in flight go, by request id (also
 	/// the ids of requests whose answers come among the updates).
 	pub(super) answers:     Registry<Sender<Reply>>,
@@ -1052,7 +1052,7 @@ impl Shared {
 			Reply::Dir { id, root, entries, done, error } => {
 				let listing = self.subsystems().listings.get(id).cloned();
 				if let Some(listing) = listing {
-					listing.lock().receive(entries, root, done, error);
+					listing.receive(entries, root, done, error);
 					if done {
 						self.subsystems().listings.remove(id);
 					}
@@ -1481,7 +1481,7 @@ impl Shared {
 			(listings, Arc::clone(&subsystems.git))
 		};
 		for listing in listings {
-			listing.lock().fail(error);
+			listing.fail(error);
 		}
 		// Edits queue until the link is back.
 		self.link_news(crate::files::client::Inbound::Down, crate::canvas::client::Inbound::Down);

@@ -629,6 +629,41 @@ fn sqlite_reply(reply: &crate::daemon::sqlite::SqliteReply) -> Reply {
 	Reply::Sqlite { id: 1, json: serde_json::to_string(reply).unwrap() }
 }
 
+#[cfg(native)]
+#[test]
+fn a_directory_wait_keeps_partial_batches_until_completion_or_disconnect() {
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
+	let client = Client::from_shared(Arc::clone(&shared));
+	let list = || client.list_dir("/home", Depth::Children { hidden: true }, false);
+	let listing = list();
+	let [Request::ListDir { id, .. }] = drain(&sent)[..] else {
+		panic!("expected a directory request");
+	};
+	let batch = |name: &str, done| Reply::Dir {
+		id,
+		root: String::from("/home"),
+		entries: vec![Entry { rel: name.to_owned(), dir: false }],
+		done,
+		error: None,
+	};
+	shared.apply(batch("first", false));
+	assert!(listing.wait(Duration::ZERO).is_none());
+	shared.apply(batch("second", true));
+	let entries = listing.wait(Duration::ZERO).expect("already complete");
+	assert_eq!(entries.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>(), ["first", "second"]);
+
+	let interrupted = list();
+	shared.end_pending("offline");
+	assert!(
+		interrupted
+			.wait(Duration::ZERO)
+			.expect("connection ended")
+			.is_empty()
+	);
+	assert_eq!(interrupted.error().as_deref(), Some("offline"));
+}
+
 /// A client at the SQLite level recording what it sends.
 fn sqlite_client() -> (Client, Arc<Mutex<Vec<Request>>>) {
 	let sent = Arc::new(Mutex::new(Vec::new()));

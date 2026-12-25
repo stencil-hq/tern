@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Downloading a remote folder with many subfolders could take extra time before the first file was copied
+
 ## 1.0.4
 
 ### Added
