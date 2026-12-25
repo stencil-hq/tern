@@ -1108,6 +1108,10 @@ pub struct Settings {
 	/// completion, diagnostics, and custom server commands.
 	#[section]
 	pub lsp:                     lsp::LspSettings,
+	/// Python interpreters chosen per workspace on the machine that runs
+	/// the files and shells.
+	#[section]
+	pub python:                  python::PythonSettings,
 	/// The Files pane (the file tree): shown, width, what it lists.
 	#[section]
 	pub file_tree:               FileTreeSettings,
@@ -1824,6 +1828,7 @@ impl Settings {
 		settings.hibernate.clamp();
 		settings.agents.clamp();
 		settings.lsp.clamp();
+		settings.python.clamp();
 		settings.push_gateway = settings
 			.push_gateway
 			.take()
@@ -2177,6 +2182,7 @@ mod layout;
 pub mod lsp;
 pub mod notebook;
 pub mod prompt;
+pub mod python;
 pub(crate) mod schema;
 mod shell;
 pub mod side;

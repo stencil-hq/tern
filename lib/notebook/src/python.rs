@@ -167,6 +167,14 @@ fn is_env(dir: &Path) -> bool {
 	dir.join("pyvenv.cfg").is_file() || dir.join("conda-meta").is_dir()
 }
 
+/// The virtual or conda environment directory `interpreter` belongs to, if
+/// any. A system or standalone install returns `None`.
+#[cfg(desktop)]
+#[must_use]
+pub fn env_root(interpreter: &Path) -> Option<PathBuf> {
+	env_of(interpreter).map(Path::to_path_buf)
+}
+
 /// The environment directory an executable belongs to, if any.
 #[cfg(desktop)]
 fn env_of(exe: &Path) -> Option<&Path> {
