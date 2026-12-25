@@ -1771,6 +1771,10 @@
 		content: 'esc ';
 		color: var(--t2);
 	}
+	/* viewing a subagent (agents.rs `sync`), esc goes back to the main session: not Stop's key */
+	:scope .ag-viewing [data-role='omp.composer.stop']::before {
+		content: none;
+	}
 	:scope [data-role='omp.composer.stop']:hover {
 		background: none;
 		color: var(--omp-error, var(--bad-ink));

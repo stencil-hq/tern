@@ -1897,6 +1897,34 @@ fn a_key_the_ime_passes_back_after_committing_reaches_handlers() {
 	assert_eq!(app.log, ["input", "input"], "after its release the key is gone");
 }
 
+#[test]
+fn handlers_tell_a_held_keys_repeats_from_a_press_through_the_ime_too() {
+	let (mut app, area) = textarea_app("");
+	app.ui
+		.on(area, EventKind::KeyDown, |doc: &mut Document, event: &mut Event| {
+			push_log(doc, if event.repeat { "repeat" } else { "press" });
+			event.prevent();
+		});
+	let enter = |repeat| InputEvent::KeyDown {
+		key: Key::Enter,
+		mods: Modifiers::default(),
+		repeat,
+		physical: Physical::default(),
+	};
+	send(&mut app, enter(false), None);
+	send(&mut app, enter(true), None);
+	assert_eq!(app.log, ["press", "repeat"]);
+	for (repeat, heard) in [(false, "press"), (true, "repeat")] {
+		send(&mut app, InputEvent::Preedit { text: "녀".into(), cursor: None }, None);
+		app.log.clear();
+		send(&mut app, enter(repeat), None);
+		assert!(app.log.is_empty(), "the IME has it first");
+		send(&mut app, InputEvent::Preedit { text: String::new(), cursor: None }, None);
+		command(&mut app, EditCommand::InsertNewline);
+		assert_eq!(app.log, [heard]);
+	}
+}
+
 /// While a native view has the keyboard, the app's handlers see its chords
 /// first: one they prevent stays the app's, any other goes on to the view, ⌘C
 /// too (it copies the page's selection, not one left in the document).

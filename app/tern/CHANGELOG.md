@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- An omp agent that runs outside its session was offered Stop turn, which killed it: it now offers only Kill, which asks for a second press (needs an omp that says so)
+- Stop named Esc as its key while you viewed an omp subagent, where Esc goes back to the main session
+
 ## 1.0.4
 
 ### Added

@@ -404,6 +404,22 @@ impl State {
 		self.pointer.actions.get(id)?.click.as_deref()
 	}
 
+	/// Whether node `id`'s own menu (`actions.menu`) has an entry, at any
+	/// depth, whose action is named `name` (what comes before a `=`).
+	pub(crate) fn menu_lists(&self, id: &str, name: &str) -> bool {
+		fn lists(items: &[MenuItem], name: &str) -> bool {
+			items.iter().any(|i| {
+				let own = i.act.split_once('=').map_or(i.act.as_str(), |(n, _)| n);
+				own == name || lists(&i.items, name)
+			})
+		}
+		self
+			.pointer
+			.actions
+			.get(id)
+			.is_some_and(|a| lists(&a.menu, name))
+	}
+
 	/// Queues the `change` of control `id`, which the user just flipped, for
 	/// the next sync ([`kinds::el::changed`]).
 	pub(crate) fn flipped(&mut self, id: &str) {
