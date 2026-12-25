@@ -28,6 +28,7 @@ mod pane_resize;
 mod park_blocks;
 mod park_dodge;
 mod pdf_view;
+mod phone_pull_mode;
 mod plan_doc;
 mod plugin_load;
 mod plugin_resize;

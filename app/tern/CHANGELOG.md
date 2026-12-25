@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Choosing a mode after holding Pull in a git block pulled at once, from a menu partly off the screen
+
 ## 1.0.4
 
 ### Added

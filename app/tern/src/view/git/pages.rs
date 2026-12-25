@@ -397,7 +397,7 @@ fn handle_action(app: &mut Tern, id: u64, action: &PagesAction) {
 			app.session.repos.pull(&o.root, None);
 			app.render();
 		}),
-		PagesAction::HoldPull(rect) => hold_pull(app, id, *rect),
+		PagesAction::HoldPull(rect) => hold_pull(app, *rect),
 		PagesAction::Push => act(app, id, |app, o| {
 			super::run(app, o, Op::Push { force: false });
 			app.render();
@@ -747,16 +747,13 @@ fn set_tab(app: &mut Tern, id: u64, tab: Tab) {
 	app.render();
 }
 
-/// Long press on Pull: its mode menu.
-fn hold_pull(app: &mut Tern, id: u64, rect: gfx::Rect) {
-	let Some(origin) = Origin::block(app, id) else {
-		return;
-	};
+/// Long press on Pull: its mode menu, which sets the mode as the ⋯ sheet's
+/// choice does and never pulls.
+fn hold_pull(app: &mut Tern, rect: gfx::Rect) {
 	let current = app.session.settings.git.pull_mode;
 	let acts = PullMode::ALL
 		.into_iter()
 		.map(|mode| {
-			let o = origin.clone();
 			let icon = if mode == current {
 				Icon::Check
 			} else {
@@ -766,8 +763,6 @@ fn hold_pull(app: &mut Tern, id: u64, rect: gfx::Rect) {
 				touch::haptic(app, Haptic::Selection);
 				app.session.settings.git.pull_mode = mode;
 				app.session.save_settings();
-				app.session.repos.pull(&o.root, Some(mode));
-				app.render();
 			})
 		})
 		.collect();
@@ -1827,7 +1822,7 @@ pub enum Anchor {
 	/// Under a peek card at the top of the screen.
 	Peek,
 	/// Above (or under, without room) the control at this rect, its trailing
-	/// edges aligned.
+	/// edges aligned as far as the menu stays on screen.
 	Above(gfx::Rect),
 	/// By a finger at this point.
 	Point(Vec2),
@@ -1970,7 +1965,7 @@ fn place_menu(app: &mut Tern, layer: NodeId, stack: NodeId, anchor: Anchor) {
 			app.ui.add_class(layer, "peeking");
 		},
 		Anchor::Above(r) => {
-			style(app, P::Right, (vw - (r.x + r.w)).max(edge));
+			style(app, P::Right, (vw - (r.x + r.w)).clamp(edge, (vw - width - edge).max(edge)));
 			if r.y > vh / 2.0 {
 				style(app, P::Bottom, vh - r.y + 8.0);
 			} else {
