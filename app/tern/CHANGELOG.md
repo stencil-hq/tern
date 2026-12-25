@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Embedded browser pages on Windows no longer stay stuck in a mouse-drag or hover state after a context menu or window switch interrupts a click
+
 ## 1.0.4
 
 ### Added
