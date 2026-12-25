@@ -48,6 +48,29 @@ on this machine, as you: install it and sign in with `gh auth login` (a
 block that finds it signed out offers to). Phones and browser tabs open
 GitHub pages in the browser.
 
+### GitLab merge requests
+
+The same blocks show merge requests on gitlab.com and on self-hosted GitLab
+servers: a project's list, and each one's conversation, commits, pipeline
+jobs and changes, with its reviewers, assignees, labels, milestone and the
+issues it closes. **List pull requests** lists them when the focused block's
+repository is on GitLab, and links to them open like GitHub's. Filter the
+list with `label:`, `author:`, `assignee:` and `reviewer:`.
+
+They are there to read: comment, approve and merge on GitLab, which ↗ in the
+toolbar opens. Issues, pipelines and job logs open in the browser.
+
+Tern reads GitLab through the [GitLab CLI](https://gitlab.com/gitlab-org/cli)
+on this machine, as you. Install it and sign in to each server you use:
+
+```sh
+glab auth login --hostname gitlab.com
+glab auth login --hostname gitlab.example.com
+```
+
+Servers that need a port, a path or plain `http` in their address open in
+the browser.
+
 ## Moving around
 
 In a git block or the Files pane's git tabs:

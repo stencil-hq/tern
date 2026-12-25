@@ -12,6 +12,9 @@
 //! Headless sessions read the same answers from fixture files instead
 //! ([`Source::Fixtures`]): `<dir>/<owner>/<name>/<file>`, each file what
 //! `gh` printed for one call (the names are on each call below).
+//!
+//! A repository on a GitLab host is read through `glab` instead
+//! ([`gitlab`]); nothing changes there yet.
 
 use std::path::PathBuf;
 
@@ -19,6 +22,7 @@ use serde::Deserialize;
 
 use super::{
 	diff::{self, FileDiff},
+	gitlab,
 	model::{
 		Artifact, Event, Found, Issue, Item, Job, JobLog, Pull, RepoInfo, ReviewComment, RunDetail,
 		Runs, Workflow,
@@ -505,17 +509,17 @@ impl Act {
 	}
 }
 
-/// Why GitHub could not answer.
+/// Why GitHub, or a GitLab host, could not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fail {
-	/// `gh` is not installed.
+	/// `gh` (`glab` for GitLab) is not installed.
 	NoGh,
-	/// `gh` is signed out of github.com.
+	/// It is signed out of the repository's host.
 	SignedOut,
 	/// This window asks GitHub nothing (a headless session without
-	/// fixtures, a phone, a browser tab).
+	/// fixtures, a phone, a browser tab), or not this of a GitLab host.
 	Unavailable,
-	/// `gh` failed: its message.
+	/// `gh` or `glab` failed: its message.
 	Gh(String),
 }
 
@@ -523,7 +527,9 @@ impl Fail {
 	/// The failure `gh`'s error `why` (its status and standard error) says.
 	fn of(why: String) -> Self {
 		let lower = why.to_ascii_lowercase();
-		if lower.contains("gh auth login")
+		// `gh auth login`, `glab auth login`.
+		if lower.contains(" auth login")
+			|| lower.contains("http 401")
 			|| lower.contains("not logged in")
 			|| lower.contains("authentication required")
 		{
@@ -540,7 +546,7 @@ pub enum Source {
 	/// Nowhere: every query fails with [`Fail::Unavailable`].
 	#[default]
 	Off,
-	/// `gh`.
+	/// `gh`, and `glab` for GitLab hosts.
 	Gh,
 	/// Fixture files under this folder (headless sessions).
 	Fixtures(PathBuf),
@@ -554,9 +560,9 @@ const JSON_LIMIT: usize = 32 << 20;
 const TEXT_LIMIT: usize = 96 << 20;
 
 impl Source {
-	/// Runs `gh args` with `input` on its standard input, or reads fixture
-	/// `file` of `repo`: what it printed.
-	fn call(
+	/// Runs `gh args` (`glab args` for a GitLab `repo`) with `input` on its
+	/// standard input, or reads fixture `file` of `repo`: what it printed.
+	pub(super) fn call(
 		&self,
 		repo: &Repo,
 		args: &[&str],
@@ -574,7 +580,7 @@ impl Source {
 				let ext = std::path::Path::new(file).extension();
 				let text =
 					ext.is_some_and(|e| e.eq_ignore_ascii_case("diff") || e.eq_ignore_ascii_case("txt"));
-				gh(args, input, if text { TEXT_LIMIT } else { JSON_LIMIT })
+				run(repo.cli(), args, input, if text { TEXT_LIMIT } else { JSON_LIMIT })
 			},
 			#[cfg(not(desktop))]
 			Self::Gh => {
@@ -585,9 +591,9 @@ impl Source {
 	}
 }
 
-/// Runs `gh args` (input on its standard input): its output.
+/// Runs `program args` (input on its standard input): its output.
 #[cfg(desktop)]
-fn gh(args: &[&str], input: Option<&[u8]>, limit: usize) -> Result<Vec<u8>, Fail> {
+fn run(program: &str, args: &[&str], input: Option<&[u8]>, limit: usize) -> Result<Vec<u8>, Fail> {
 	use std::time::{Duration, Instant};
 
 	use stencil_os::{
@@ -598,33 +604,40 @@ fn gh(args: &[&str], input: Option<&[u8]>, limit: usize) -> Result<Vec<u8>, Fail
 	/// How long one call may take.
 	const TIMEOUT: Duration = Duration::from_mins(2);
 
-	let _span = tracing::debug_span!("gh", args = %args.join(" ")).entered();
-	let mut command = stencil_login::env::command("gh", args).ok_or(Fail::NoGh)?;
+	let _span = tracing::debug_span!("forge", program, args = %args.join(" ")).entered();
+	let mut command = stencil_login::env::command(program, args).ok_or(Fail::NoGh)?;
 	console::windowless(&mut command)
 		.current_dir(std::env::temp_dir())
 		.env("GH_PROMPT_DISABLED", "1")
 		.env("GH_NO_UPDATE_NOTIFIER", "1")
+		.env("NO_PROMPT", "1")
+		.env("GLAB_CHECK_UPDATE", "false")
 		.env("NO_COLOR", "1");
 	bounded::output(command, input, Instant::now() + TIMEOUT, limit).map_err(|e| match e {
 		Bounded::NotFound => Fail::NoGh,
 		Bounded::Failed(why) => {
-			tracing::debug!(%why, "gh failed");
+			tracing::debug!(%why, program, "forge call failed");
 			Fail::of(why)
 		},
 	})
 }
 
+/// The failure of an answer that did not read.
+fn unexpected(error: serde_json::Error) -> Fail {
+	Fail::Gh(format!("unexpected answer: {error}"))
+}
+
 /// Reads `bytes` as JSON.
-fn json<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Fail> {
-	serde_json::from_slice(bytes).map_err(|e| Fail::Gh(format!("unexpected answer from gh: {e}")))
+pub(super) fn json<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Fail> {
+	serde_json::from_slice(bytes).map_err(unexpected)
 }
 
 /// Reads `gh api --paginate`'s pages (one JSON array after another) as one
 /// list.
-fn pages<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<Vec<T>, Fail> {
+pub(super) fn pages<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<Vec<T>, Fail> {
 	let mut out = Vec::new();
 	for page in serde_json::Deserializer::from_slice(bytes).into_iter::<Vec<T>>() {
-		out.extend(page.map_err(|e| Fail::Gh(format!("unexpected answer from gh: {e}")))?);
+		out.extend(page.map_err(unexpected)?);
 	}
 	Ok(out)
 }
@@ -659,6 +672,9 @@ fn issue(
 /// not exist among those), or its answer did not read.
 pub fn fetch(source: &Source, query: &Query) -> Result<Data, Fail> {
 	let repo = query.repo();
+	if !repo.is_github() {
+		return gitlab::fetch(source, query);
+	}
 	let slug = repo.to_string();
 	let call = |args: &[&str], file: &str| source.call(repo, args, None, file);
 	match query {
@@ -797,8 +813,12 @@ const ANNOTATED_JOBS: usize = 12;
 /// # Errors
 ///
 /// [`Fail`] when `gh` is missing, signed out or refused (its message says
-/// why: no permission, checks failing, a conflict).
+/// why: no permission, checks failing, a conflict), or for a repository on
+/// a GitLab host: `gh` would change github.com's of the same name.
 pub fn act(source: &Source, act: &Act) -> Result<(), Fail> {
+	if !act.repo().is_github() {
+		return Err(Fail::Unavailable);
+	}
 	if let Source::Fixtures(_) = source {
 		return Ok(());
 	}
@@ -874,7 +894,7 @@ fn as_strs(args: &[String]) -> Vec<&str> {
 fn paged_field<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<Vec<T>, Fail> {
 	serde_json::Deserializer::from_slice(bytes)
 		.into_iter::<T>()
-		.map(|page| page.map_err(|e| Fail::Gh(format!("unexpected answer from gh: {e}"))))
+		.map(|page| page.map_err(unexpected))
 		.collect()
 }
 
@@ -922,17 +942,33 @@ const SEARCH_QUERY: &str = "query($q: String!, $open: String!, $closed: String!,
   }
 }";
 
-/// A GraphQL list of nodes (`{ "nodes": [...] }`).
+/// A GraphQL list of nodes (`{ "nodes": [...] }`), and whether it goes on
+/// when the query asked.
 #[derive(Deserialize)]
 #[serde(bound = "T: Deserialize<'de>")]
-struct Nodes<T> {
+pub(super) struct Nodes<T> {
+	/// The nodes.
 	#[serde(default)]
-	nodes: Vec<T>,
+	pub(super) nodes:     Vec<T>,
+	/// Where it goes on.
+	#[serde(default, rename = "pageInfo")]
+	pub(super) page_info: PageInfo,
+}
+
+impl<T> Nodes<T> {
+	/// Adds its next page; one past the end is empty and names no cursor.
+	pub(super) fn append(&mut self, more: Self) {
+		self.nodes.extend(more.nodes);
+		self.page_info.has_next_page = more.page_info.has_next_page;
+		if more.page_info.end_cursor.is_some() {
+			self.page_info.end_cursor = more.page_info.end_cursor;
+		}
+	}
 }
 
 impl<T> Default for Nodes<T> {
 	fn default() -> Self {
-		Self { nodes: Vec::new() }
+		Self { nodes: Vec::new(), page_info: PageInfo::default() }
 	}
 }
 
@@ -1015,11 +1051,14 @@ struct SearchPage {
 	nodes:       Vec<SearchNode>,
 }
 
+/// Whether a GraphQL list goes on, and from where.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct PageInfo {
-	has_next_page: bool,
-	end_cursor:    Option<String>,
+pub(super) struct PageInfo {
+	/// There is another page.
+	pub(super) has_next_page: bool,
+	/// The cursor it starts after.
+	pub(super) end_cursor:    Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1051,8 +1090,9 @@ struct SearchNode {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Title {
-	title: String,
+pub(super) struct Title {
+	/// The title.
+	pub(super) title: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -1256,6 +1296,14 @@ mod tests {
 		assert_eq!(fetch(&Source::Off, &Query::Pull(tern(), 7)), Err(Fail::Unavailable));
 		let cancel = Act::Cancel { repo: tern(), run: 1 };
 		assert_eq!(act(&source, &cancel), Ok(()));
+	}
+
+	#[test]
+	fn changes_on_other_hosts_never_reach_gh() {
+		let elsewhere =
+			Repo { host: "git.example.com".into(), ..Repo::new("group/subgroup", "tern") };
+		let cancel = Act::Cancel { repo: elsewhere, run: 1 };
+		assert_eq!(act(&Source::Gh, &cancel), Err(Fail::Unavailable));
 	}
 
 	#[test]

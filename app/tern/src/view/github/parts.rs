@@ -41,6 +41,16 @@ pub(super) fn took(start: Option<&str>, end: Option<&str>) -> Option<String> {
 	})
 }
 
+/// What `repo`'s host calls its pull requests (`Pull requests`, `Merge
+/// requests`).
+pub(super) fn pulls_word(repo: &Repo) -> Cow<'static, str> {
+	if repo.is_github() {
+		tr!("github.section.pulls")
+	} else {
+		tr!("github.section.merge_requests")
+	}
+}
+
 /// A pull request state's glyph and tone class (`open`, `draft`,
 /// `merged`, `closed`: `.gh-tone.*` in `github.css`).
 pub(super) const fn pull_glyph(status: PullStatus) -> (Icon, &'static str) {
@@ -113,23 +123,20 @@ pub(super) fn label_color(label: &Label) -> Option<String> {
 	(hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("#{hex}"))
 }
 
-/// The address a login's avatar resolves through (`login@users.noreply…`:
-/// the git block's avatar cache fetches GitHub's picture for it).
-pub(super) fn avatar_email(login: &str) -> String {
-	format!("{login}@users.noreply.github.com")
-}
-
-/// Asks the avatar cache for `login`'s picture, and the props of a disc
-/// showing it with `class` (`gh-av` sizes it; add `sm` or `lg`). Only
-/// answers from GitHub itself fetch pictures: a fixture's people are
-/// nobody's, and their discs keep their initials.
+/// Asks the avatar cache for the picture of `login` on `repo`'s host, and
+/// the props of a disc showing it with `class` (`gh-av` sizes it; add `sm`
+/// or `lg`). Only answers from GitHub itself fetch pictures: a fixture's
+/// people are nobody's, GitHub must not learn a GitLab host's logins, and
+/// their discs keep their initials.
 pub(super) fn avatar(
 	app: &Tern,
+	repo: &Repo,
 	login: &str,
 	class: &str,
 ) -> crate::view::git::avatar::AuthorAvatar {
-	let email = avatar_email(login);
-	if *app.github.source() == crate::github::Source::Gh {
+	// The cache fetches GitHub's picture for this address.
+	let email = format!("{login}@users.noreply.{}", repo.host);
+	if repo.is_github() && *app.github.source() == crate::github::Source::Gh {
 		app.git.avatars.request(&app.session.repos, &email);
 	}
 	crate::view::git::avatar::AuthorAvatar::default()
@@ -170,8 +177,9 @@ pub(super) struct ProseProps<'a> {
 
 /// A Markdown body (a description, a comment, a review): GitHub's
 /// Markdown drawn natively, its pictures through the window's cache, its
-/// `#123`, `owner/repo#123` and `@login` references linked as GitHub links
-/// them. Links open through the block ([`super::links`]).
+/// `#123`, `owner/repo#123`, `@login` and GitLab's `!123` references linked
+/// as their host links them. Links open through the block
+/// ([`super::links`]).
 pub(super) struct Prose;
 
 /// A mounted [`Prose`]: its Markdown and the picture revision it showed.
@@ -213,8 +221,8 @@ impl RetainedComponent for Prose {
 	}
 }
 
-/// Appends prose `text` to `el`, its references to GitHub as links:
-/// `#123` (in `repo`), `owner/name#123` and `@login`.
+/// Appends prose `text` to `el`, its references as links: `#123` (in
+/// `repo`), `owner/name#123` and `@login`; on a GitLab host `!123` too.
 fn autolink(doc: &mut Document, el: NodeId, text: &str, repo: &Repo) {
 	let mut plain = 0;
 	for (start, end, href) in references(text, repo) {
@@ -233,34 +241,36 @@ fn autolink(doc: &mut Document, el: NodeId, text: &str, repo: &Repo) {
 	}
 }
 
-/// The GitHub references in `text`: each one's byte range and address.
+/// The references in `text`, a body in `repo`: each one's byte range and
+/// address.
 fn references(text: &str, repo: &Repo) -> Vec<(usize, usize, String)> {
+	let gitlab = !repo.is_github();
 	let bytes = text.as_bytes();
 	let mut out = Vec::new();
 	let mut i = 0;
 	while i < bytes.len() {
 		let starts_word = i == 0 || !slug_byte(bytes[i - 1]);
 		match bytes[i] {
-			b'#' if starts_word || slug_before(text, i).is_some() => {
+			sigil @ (b'#' | b'!') if sigil == b'#' || gitlab => {
+				let named =
+					slug_before(text, i, repo).or_else(|| starts_word.then(|| (i, repo.clone())));
 				let digits = bytes[i + 1..]
 					.iter()
 					.take_while(|b| b.is_ascii_digit())
 					.count();
 				let end = i + 1 + digits;
-				if digits > 0
+				if let Some((start, repo)) = named
+					&& digits > 0
 					&& bytes
 						.get(end)
 						.is_none_or(|&b| !slug_byte(b) || b == b'.' || b == b'/')
 				{
-					let (start, slug) = match slug_before(text, i) {
-						Some(start) => (start, text[start..i].to_owned()),
-						None => (i, repo.to_string()),
+					let pages = if sigil == b'#' {
+						"issues"
+					} else {
+						"merge_requests"
 					};
-					out.push((
-						start,
-						end,
-						format!("https://github.com/{slug}/issues/{}", &text[i + 1..end]),
-					));
+					out.push((start, end, repo.page(format_args!("{pages}/{}", &text[i + 1..end]))));
 					i = end;
 					continue;
 				}
@@ -268,14 +278,23 @@ fn references(text: &str, repo: &Repo) -> Vec<(usize, usize, String)> {
 			b'@' if starts_word => {
 				let len = bytes[i + 1..]
 					.iter()
-					.take_while(|&&b| b.is_ascii_alphanumeric() || b == b'-')
+					.take_while(|&&b| {
+						b.is_ascii_alphanumeric() || b == b'-' || gitlab && matches!(b, b'_' | b'.')
+					})
 					.count();
-				let end = i + 1 + len;
+				let mut end = i + 1 + len;
+				if gitlab {
+					// The dot that ends a sentence is no part of a login.
+					end = i + 1 + text[i + 1..end].trim_end_matches('.').len();
+				}
+				let len = end - i - 1;
 				if len > 0
 					&& bytes[i + 1] != b'-'
-					&& bytes.get(end).is_none_or(|&b| b != b'@' && b != b'.')
+					&& bytes
+						.get(end)
+						.is_none_or(|&b| b != b'@' && (gitlab || b != b'.'))
 				{
-					out.push((i, end, format!("https://github.com/{}", &text[i + 1..end])));
+					out.push((i, end, repo.host_url(&text[i + 1..end])));
 					i = end;
 					continue;
 				}
@@ -294,18 +313,15 @@ const fn slug_byte(b: u8) -> bool {
 	b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/')
 }
 
-/// Where an `owner/name` written right before byte `hash` starts, when one
-/// is.
-fn slug_before(text: &str, hash: usize) -> Option<usize> {
-	let head = &text[..hash];
+/// The repository on `repo`'s host whose `owner/name` is written right
+/// before byte `sigil`, and where that starts.
+fn slug_before(text: &str, sigil: usize, repo: &Repo) -> Option<(usize, Repo)> {
+	let head = &text[..sigil];
 	let start = head
 		.bytes()
 		.rposition(|b| !slug_byte(b))
 		.map_or(0, |at| at + 1);
-	let slug = &head[start..];
-	Repo::parse(slug)
-		.filter(|r| r.to_string() == slug)
-		.map(|_| start)
+	Some((start, repo.sibling(&head[start..])?))
 }
 
 #[cfg(test)]
@@ -326,6 +342,22 @@ mod tests {
 			("#78", "https://github.com/stencil-hq/tern/issues/78"),
 			("ada/fork#3", "https://github.com/ada/fork/issues/3"),
 			("@octo-cat", "https://github.com/octo-cat"),
+		]);
+	}
+
+	#[test]
+	fn references_on_a_gitlab_host_link_as_gitlab_links_them() {
+		let repo = Repo { host: "git.example.com".into(), ..Repo::new("ada", "tern") };
+		let text = "#1, !2, apps/web/shop!3 and @c.y_z. Not wow!4";
+		let found: Vec<(&str, String)> = references(text, &repo)
+			.into_iter()
+			.map(|(s, e, href)| (&text[s..e], href))
+			.collect();
+		assert_eq!(found, [
+			("#1", "https://git.example.com/ada/tern/-/issues/1".to_owned()),
+			("!2", "https://git.example.com/ada/tern/-/merge_requests/2".to_owned()),
+			("apps/web/shop!3", "https://git.example.com/apps/web/shop/-/merge_requests/3".to_owned()),
+			("@c.y_z", "https://git.example.com/c.y_z".to_owned()),
 		]);
 	}
 

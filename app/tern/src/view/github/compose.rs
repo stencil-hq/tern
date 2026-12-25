@@ -98,7 +98,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, c: &Composer<'_>, pick
 	let approving = reviewing(Verdict::Approve);
 	let requesting = reviewing(Verdict::RequestChanges);
 	let closing = acting(|a| matches!(a, Act::SetOpen { .. }));
-	let avatar = parts::avatar(app, c.viewer, "lg");
+	let avatar = parts::avatar(app, c.repo, c.viewer, "lg");
 	let (pull, open) = (c.pull, c.open);
 	let close_label = if !empty {
 		tr!("github_pull.compose.close_with_comment")

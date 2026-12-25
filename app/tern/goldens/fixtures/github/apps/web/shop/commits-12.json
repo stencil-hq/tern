@@ -1,0 +1,16 @@
+[
+	{
+		"id": "a41c0de9f8e7d6c5b4a392817060504030201000",
+		"message": "Test that the cart moves\n",
+		"author_name": "Ada",
+		"author_email": "ada@example.com",
+		"committed_date": "2026-09-21T10:00:00.000+00:00"
+	},
+	{
+		"id": "3f9d2c1a7b6e5d4c3b2a19080706050403020100",
+		"message": "Move the cart to the new session\n\nThe old one is gone by then.\n",
+		"author_name": "Ada",
+		"author_email": "ada@example.com",
+		"committed_date": "2026-09-20T08:50:00.000+00:00"
+	}
+]

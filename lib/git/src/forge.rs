@@ -1,10 +1,10 @@
-//! The code host behind a repository: which github.com repository a remote
+//! The code host behind a repository: which host and repository a remote
 //! names, and the GitHub token API calls authenticate with.
 
-/// `(owner, repo)` of a github.com remote URL: `https://github.com/o/r.git`,
-/// `ssh://git@github.com/o/r`, scp-style `git@github.com:o/r.git`; `None`
-/// for other hosts or malformed paths.
-pub fn github_repo(url: &str) -> Option<(String, String)> {
+/// `(host, path)` of a remote URL (`https://host/path.git`,
+/// `ssh://git@host/path`, scp-style `git@host:path.git`): the host in lower
+/// case without its port, the path without `.git`; `None` for a local path.
+pub fn remote(url: &str) -> Option<(String, &str)> {
 	let url = url.trim();
 	let (authority, path) = match url.split_once("://") {
 		Some((_, rest)) => rest.split_once('/')?,
@@ -14,14 +14,18 @@ pub fn github_repo(url: &str) -> Option<(String, String)> {
 		.rsplit_once('@')
 		.map_or(authority, |(_, host)| host);
 	let host = host.split_once(':').map_or(host, |(host, _)| host);
-	if !["github.com", "www.github.com", "ssh.github.com"]
-		.iter()
-		.any(|known| host.eq_ignore_ascii_case(known))
-	{
+	let path = path.trim_matches('/');
+	Some((host.to_ascii_lowercase(), path.strip_suffix(".git").unwrap_or(path)))
+}
+
+/// `(owner, repo)` of a github.com remote URL: `https://github.com/o/r.git`,
+/// `ssh://git@github.com/o/r`, scp-style `git@github.com:o/r.git`; `None`
+/// for other hosts or malformed paths.
+pub fn github_repo(url: &str) -> Option<(String, String)> {
+	let (host, path) = remote(url)?;
+	if !matches!(host.as_str(), "github.com" | "www.github.com" | "ssh.github.com") {
 		return None;
 	}
-	let path = path.trim_matches('/');
-	let path = path.strip_suffix(".git").unwrap_or(path);
 	let (owner, repo) = path.split_once('/')?;
 	let valid = |part: &str| !part.is_empty() && !part.contains(['/', '?', '#', ' ']);
 	(valid(owner) && valid(repo)).then(|| (owner.to_owned(), repo.to_owned()))

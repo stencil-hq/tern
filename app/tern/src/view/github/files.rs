@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
 	github::{
-		Answer, Data, Fail, Query, Repo,
+		Answer, Data, Query, Repo,
 		diff::{Change, FileDiff},
 		model::{self, ReviewComment},
 	},
@@ -165,15 +165,16 @@ fn flatten(dir: &Dir, prefix: &str, depth: u16, shut: &HashSet<String>, rows: &m
 	}
 }
 
-/// `comments` as threads by path: each opening comment with its replies.
-fn threads(app: &Tern, comments: &[ReviewComment]) -> HashMap<String, Vec<Thread>> {
+/// `comments` in `repo` as threads by path: each opening comment with its
+/// replies.
+fn threads(app: &Tern, repo: &Repo, comments: &[ReviewComment]) -> HashMap<String, Vec<Thread>> {
 	let mut out: HashMap<String, Vec<Thread>> = HashMap::default();
 	let mut root_of: HashMap<u64, (String, usize)> = HashMap::default();
 	for c in comments {
 		let login = c.user.as_ref().map_or_default(|u| u.login.clone());
 		let note = Note {
 			id: c.id,
-			avatar: parts::avatar(app, &login, "sm"),
+			avatar: parts::avatar(app, repo, &login, "sm"),
 			login,
 			body: c.body.clone(),
 			when: parts::ago(&c.created_at),
@@ -309,7 +310,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 	let mut comments = app
 		.github
 		.get::<Vec<ReviewComment>>(&notes_q)
-		.map_or_default(|list| threads(app, list));
+		.map_or_default(|list| threads(app, repo, list));
 	let texts = texts(app, id, repo, pull);
 	let host_of = Host { repo: repo.clone(), block: id, images: app.notebooks.images.clone() };
 	let (split, wrap, zoom) = (diff::splits(app), diff::wraps(app), zoom::factor(app));
@@ -382,7 +383,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 				viewed,
 				body,
 				quiet,
-				url: format!("https://github.com/{repo}/blob/{}/{}", pull.head_ref_oid, file.path),
+				url: repo.page(format_args!("blob/{}/{}", pull.head_ref_oid, file.path)),
 				inline,
 				above,
 				comments: count,
@@ -400,10 +401,8 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 	let (adds, dels) = files
 		.iter()
 		.fold((0u32, 0u32), |(a, d), f| (a + f.adds, d + f.dels));
-	let fail_text = failed.as_ref().map(|f| match f {
-		Fail::Gh(why) => why.trim().to_owned(),
-		other => super::failure(other).0.into_owned(),
-	});
+	let fail_text = failed.as_ref().map(|fail| super::timeline::why(fail, repo));
+	let open = tr!("github_tabs.files.open", forge = repo.forge());
 	let notes_fail = notes_slot.fail.is_some() && notes_slot.data.is_none();
 	// A diff fills its card, a 1px edge on either side.
 	let width = st
@@ -560,8 +559,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, repo: &Repo, pull: &mo
 									on:click={|doc: &mut Document, ev: &mut Event| super::commits::copied(doc, ev.current)}>
 									<i:copy/><i:check/></button>
 								<button class="icon-btn ghf-act" type="button" data-href={s.url.clone()}
-									aria-label={tr!("github_tabs.files.open")}
-									title={tr!("github_tabs.files.open")}><i:open/></button>
+									aria-label={open.as_str()} title={open.as_str()}><i:open/></button>
 							</header>
 							<div class="ghf-body" class:gone={s.show == Show::Shut}>
 								if s.show == Show::Held {
@@ -686,10 +684,7 @@ fn texts(
 		}
 		let slot = github.slot(query).cloned().unwrap_or_default();
 		if let (None, false, Some(fail)) = (&slot.data, slot.busy, &slot.fail) {
-			let why = match fail {
-				Fail::Gh(why) => why.trim().to_owned(),
-				other => super::failure(other).0.into_owned(),
-			};
+			let why = super::timeline::why(fail, repo);
 			let title = tr!("git.diff_body.couldn_t_load_this_file");
 			stencil_kit::toast_level(ui, ToastLevel::Error, &title, &why);
 			return false;

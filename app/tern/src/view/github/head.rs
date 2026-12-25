@@ -8,7 +8,7 @@ use stencil_kit::MenuItem;
 use stencil_ui::{Document, Event, NodeId, RetainedComponent, Tag, ui};
 use tern_icons::Icon;
 
-use super::Tern;
+use super::{Tern, parts};
 use crate::{
 	github::{Page, Repo, RunFilter, State, Target},
 	session::GitHubBlock,
@@ -29,6 +29,8 @@ struct Bar {
 	leaf:     String,
 	/// Something of the page is being asked.
 	busy:     bool,
+	/// What the ↗ button does (`Open on GitHub`).
+	external: String,
 	/// The page's address, the ↗ button's tooltip.
 	url:      String,
 }
@@ -66,7 +68,7 @@ impl RetainedComponent for Toolbar {
 		let back = super::super::git::spelled(&tr!("github.head.back"), "cmd+[");
 		let forward = super::super::git::spelled(&tr!("github.head.forward"), "cmd+]");
 		let reload = super::super::git::spelled(&tr!("github.head.reload"), "cmd+r");
-		let (owner, name) = bar.repo.split_once('/').unwrap_or(("", &bar.repo));
+		let (owner, name) = bar.repo.rsplit_once('/').unwrap_or(("", &bar.repo));
 		ui!(patch doc, root =>
 			<div class="gh-tb">
 				<button class="icon-btn gh-tb-b" type="button" disabled={!bar.history.0}
@@ -97,8 +99,8 @@ impl RetainedComponent for Toolbar {
 					aria-label={tr!("github.head.reload")} title={reload}
 					on:click={BarAction::Reload}><i:refresh/></button>
 				<button class="icon-btn gh-tb-b gh-ext" type="button"
-					aria-label={tr!("github.head.open_on_github")}
-					title={format!("{}\n{}", tr!("github.head.open_on_github"), bar.url)}
+					aria-label={bar.external.clone()}
+					title={format!("{}\n{}", bar.external, bar.url)}
 					on:click={BarAction::External}><i:open/></button>
 			</div>
 		);
@@ -110,12 +112,13 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, block: &GitHubBlock) {
 	let target = &block.target;
 	let repo = target.repo();
 	let section = match target.page() {
-		Page::Pulls | Page::Pull => tr!("github.section.pulls"),
+		Page::Pulls | Page::Pull => parts::pulls_word(repo),
 		Page::Issues | Page::Issue => tr!("github.section.issues"),
 		Page::Runs | Page::Run => tr!("github.section.runs"),
 	};
 	let leaf = match target {
-		Target::Pull { number, .. } | Target::Issue { number, .. } => format!("#{number}"),
+		Target::Pull { number, .. } => repo.pull_ref(*number),
+		Target::Issue { number, .. } => format!("#{number}"),
 		Target::Run { .. } => app
 			.github
 			.get::<crate::github::model::RunDetail>(&super::primary(target))
@@ -134,6 +137,7 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, block: &GitHubBlock) {
 		section: section.into_owned(),
 		leaf,
 		busy,
+		external: tr!("github.head.open_on_github", forge = repo.forge()),
 		url: target.url(),
 	};
 	ui!(retain &mut app.ui, host =>
@@ -170,7 +174,7 @@ fn sections(app: &mut Tern, id: u64, anchor: NodeId) {
 		list => list,
 	};
 	let lists = [
-		(Page::Pulls, Icon::PullRequest, tr!("github.section.pulls"), pulls(&repo)),
+		(Page::Pulls, Icon::PullRequest, parts::pulls_word(&repo), pulls(&repo)),
 		(Page::Issues, Icon::Issue, tr!("github.section.issues"), Target::Issues {
 			repo:  repo.clone(),
 			state: State::Open,

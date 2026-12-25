@@ -17,6 +17,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- **GitLab merge requests**: read merge requests on gitlab.com and self-hosted GitLab servers in the same blocks as GitHub pull requests: lists, conversations, commits, pipeline jobs and diffs (sign in with `glab auth login`)
 - **Sound while Tern is in front**: hear an agent in another pane waiting for you or ending its turn (Settings › Agents › Notifications, off by default)
 
 #### macOS

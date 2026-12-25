@@ -1,0 +1,30 @@
+diff --git a/src/cart.rs b/src/cart.rs
+index 5a1f0c2..c93b7de 100644
+--- a/src/cart.rs
++++ b/src/cart.rs
+@@ -9,9 +9,11 @@ impl Cart {
+ 	}
+ 
+ 	/// Signs `user` in again.
+-	pub fn renew(&mut self, user: &User) {
+-		*self = Self::new(user);
++	pub fn renew(&mut self, user: &User, old: Session) {
++		// The old session goes, its items stay.
++		self.merge(old.into_cart());
++		self.owner = user.id;
+ 	}
+ 
+ 	/// How many items it holds.
+ 	pub fn len(&self) -> usize {
+diff --git a/tests/cart.rs b/tests/cart.rs
+new file mode 100644
+index 0000000..7be20a4
+--- /dev/null
++++ b/tests/cart.rs
+@@ -0,0 +1,6 @@
++#[test]
++fn a_new_session_keeps_the_cart() {
++	let mut cart = cart_of(2);
++	cart.renew(&ada(), expired(3));
++	assert_eq!(cart.len(), 5);
++}

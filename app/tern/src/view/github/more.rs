@@ -91,7 +91,8 @@ fn menu(app: &mut Tern, id: u64, anchor: NodeId, tools: &Tools) {
 		);
 	}
 	if let Some(dir) = checkout(app, id, tools) {
-		let number = tools.number;
+		let (cli, number) = (tools.repo.cli(), tools.number);
+		let noun = if tools.repo.is_github() { "pr" } else { "mr" };
 		items.push(
 			MenuItem::new(tr!("github.more.check_out"))
 				.lead(Icon::Branch)
@@ -100,7 +101,7 @@ fn menu(app: &mut Tern, id: u64, anchor: NodeId, tools: &Tools) {
 					crate::view::defer(doc, move |app| {
 						app.session.new_tab_with(Launch {
 							cwd: Some(dir),
-							command: Some(format!("gh pr checkout {number}")),
+							command: Some(format!("{cli} {noun} checkout {number}")),
 							..Launch::default()
 						});
 						app.render();
@@ -119,11 +120,11 @@ fn menu(app: &mut Tern, id: u64, anchor: NodeId, tools: &Tools) {
 
 /// Where a pull request checks out: the folder GitHub block `id` was
 /// opened from, when it is a checkout of the pull request's repository on
-/// this machine and `gh` answers this window.
+/// this machine and `gh` or `glab` answers this window.
 fn checkout(app: &Tern, id: u64, tools: &Tools) -> Option<PathBuf> {
 	if !tools.pull || *app.github.source() != Source::Gh || !on_this_machine(host_of(id)) {
 		return None;
 	}
 	let dir = &app.session.pane(id)?.dir.path;
-	(repo_at(dir).as_ref() == Some(&tools.repo)).then(|| dir.clone())
+	(repo_at(dir, app.github.hosts()).as_ref() == Some(&tools.repo)).then(|| dir.clone())
 }
