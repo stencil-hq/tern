@@ -259,7 +259,7 @@ fn references(text: &str, repo: &Repo) -> Vec<(usize, usize, String)> {
 					out.push((
 						start,
 						end,
-						format!("https://github.com/{slug}/issues/{}", &text[i + 1..end]),
+						repo.host_url(format_args!("{slug}/issues/{}", &text[i + 1..end])),
 					));
 					i = end;
 					continue;
@@ -275,7 +275,7 @@ fn references(text: &str, repo: &Repo) -> Vec<(usize, usize, String)> {
 					&& bytes[i + 1] != b'-'
 					&& bytes.get(end).is_none_or(|&b| b != b'@' && b != b'.')
 				{
-					out.push((i, end, format!("https://github.com/{}", &text[i + 1..end])));
+					out.push((i, end, repo.host_url(&text[i + 1..end])));
 					i = end;
 					continue;
 				}
@@ -326,6 +326,20 @@ mod tests {
 			("#78", "https://github.com/stencil-hq/tern/issues/78"),
 			("ada/fork#3", "https://github.com/ada/fork/issues/3"),
 			("@octo-cat", "https://github.com/octo-cat"),
+		]);
+	}
+
+	#[test]
+	fn references_link_to_the_repositorys_own_host() {
+		let repo = Repo { host: "git.example.com".into(), ..Repo::new("ada", "tern") };
+		let links: Vec<String> = references("#1, bo/fork#2 and @cy", &repo)
+			.into_iter()
+			.map(|(_, _, href)| href)
+			.collect();
+		assert_eq!(links, [
+			"https://git.example.com/ada/tern/issues/1",
+			"https://git.example.com/bo/fork/issues/2",
+			"https://git.example.com/cy",
 		]);
 	}
 
