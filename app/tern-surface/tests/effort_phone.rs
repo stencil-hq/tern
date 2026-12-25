@@ -1,6 +1,6 @@
-//! omp's thinking level on a phone: the model sheet's stops and the composer
-//! effort chip's pull-down both set it with the chip's `thinking.set` action,
-//! the level as its value.
+//! omp's thinking level on a phone: the model sheet's stops set it with the
+//! composer's effort chip's `thinking.set` action, the level as its value (+
+//! lists the levels too: `composer_phone.rs`).
 
 use serde_json::{Value, json};
 use stencil_ui::NodeId;
@@ -122,38 +122,17 @@ fn a_programs_models_picker_keeps_its_primary_action_on_a_phone() {
 }
 
 #[test]
-fn persistent_follows_the_live_choices_and_is_not_a_meter_rung() {
+fn persistent_is_not_a_meter_rung() {
 	let mut pane = Pane::phone_composer();
-	let chip = pane.el("fx").unwrap();
 	let glyph = pane.el("fx/g").unwrap();
 	pane
 		.frame(json!([["set", "fx/g", {"level":"max", "levels":["off","high","max","persistent"]}]]));
-	pane.sync();
-	pane.click(chip);
-	pane.sync();
-	// The top row starts outside the menu's scaled hit area while it opens.
-	pane.now += 600.0;
-	pane.sync();
-	let persistent = pane.by_value("sf-eff-opt", "persistent");
-	pane.click(persistent);
-	pane.sync();
-	assert_eq!(pane.events(), [set("persistent")]);
-
 	pane.frame(json!([["set", "fx/g", {"level":"persistent"}]]));
 	pane.sync();
 	assert!(!pane.app.ui.has_class(glyph, "unknown"));
 	assert!(pane.app.ui.attr(glyph, "aria-valuenow").is_none());
 	pane.frame(json!([["set", "fx/g", {"level":"high", "levels":["off","high"]}]]));
 	pane.sync();
-	pane.click(chip);
-	pane.sync();
-	assert!(pane.app.ui.has_class(persistent, "sf-hidden"));
-	assert!(
-		!pane
-			.app
-			.ui
-			.has_class(pane.by_value("sf-eff-opt", "high"), "sf-hidden")
-	);
 	assert_eq!(
 		pane
 			.app
@@ -164,17 +143,4 @@ fn persistent_follows_the_live_choices_and_is_not_a_meter_rung() {
 			.as_deref(),
 		Some("4")
 	);
-}
-
-#[test]
-fn the_composer_pull_down_sets_the_level() {
-	let mut pane = Pane::phone_composer();
-	let chip = pane.el("fx").expect("the effort chip drawn");
-	pane.click(chip);
-	pane.sync();
-	assert!(pane.events().is_empty(), "a tap opens the levels instead of cycling");
-	let low = pane.by_value("sf-eff-opt", "low");
-	pane.click(low);
-	pane.sync();
-	assert_eq!(pane.events(), [set("low")]);
 }

@@ -1,10 +1,10 @@
 # A chat (omp) on an iPhone: the pane runs edge to edge, down under the home indicator, and the
-# composer, at a phone's type size, rests folded to one row: a pill floating over the home
-# indicator, concentric with the screen's corners. Nothing is focused until a finger taps the
-# composer: then it unfolds and spreads nearly to the window's edges, just over the keyboard (no
-# key row: that's for terminals). A tap on the transcript lets go again, so the keyboard goes down
-# and the composer folds back into its pill. The window short of its height, the home indicator
-# out of it, stands in for the keyboard being up.
+# composer, at a phone's type size, is one rounded box floating over the home indicator, one row at
+# rest: +, who a message goes to, and Send. Nothing is focused until a finger taps the composer:
+# then the box grows with the draft, + and the model and Send under it, as wide as before, just over
+# the keyboard. A tap on the transcript lets go again, so the keyboard goes down and the box is one
+# row again. The window short of its height, the home indicator out of it, stands in for the
+# keyboard being up.
 size 390 844 3
 phone
 home-indicator 34

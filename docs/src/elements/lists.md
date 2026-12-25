@@ -1416,10 +1416,13 @@ selectable list in your own layout use [`list`](#list).
   `"aside"` draws an `md` sheet's default, no preview.
 - **Narrow sheets.** Under 760px wide the scope column folds into a head
   button (`.narrow`) whose menu sends the same `scope` action (a `rail`
-  stays), and the subtitle hides. A side preview moves below the list under 980px
+  stays), and the subtitle hides, except on the sheets without a `query`
+  named below. A side preview moves below the list under 980px
   (`.pv-below-auto`); under 640px the preview hides and so does the count
   (`.pv-hide`). An `md` sheet shows its subtitle only without a `query`:
   the head is then the title with the subtitle on a line under it.
+  On a phone a sheet of any size without a `query` shows its subtitle under
+  the title, wrapped, and a long one scrolls.
 - **Rows** are virtualized with fixed heights per layout: `rows` 36px,
   `cards` 54px, `timeline` 26px (34px for `node = "user"`), `tree` 24px; group
   headers 32px. One selection bar (`.pk-selbar`) slides between rows. The

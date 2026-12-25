@@ -982,8 +982,8 @@ impl Chat {
 		self.wire_until(|sent| sent.len() >= count)
 	}
 
-	/// The dock's limit facts: each fact's text and tooltip.
-	fn limit_facts(&self) -> Vec<(String, Option<String>)> {
+	/// The dock's nodes.
+	fn dock_nodes(&self) -> Vec<Node<Msg>> {
 		let cx = Dock {
 			composer:    &self.app.draft.composer,
 			placeholder: "".into(),
@@ -1006,8 +1006,13 @@ impl Chat {
 			ghost:       "",
 			folded:      false,
 		};
+		dock::nodes(&cx, None)
+	}
+
+	/// The dock's limit facts: each fact's text and tooltip.
+	fn limit_facts(&self) -> Vec<(String, Option<String>)> {
 		let mut facts = Vec::new();
-		for node in dock::nodes(&cx, None) {
+		for node in self.dock_nodes() {
 			collect_facts(&node, &mut facts);
 		}
 		facts
@@ -1074,6 +1079,35 @@ fn antigravity_turns_take_a_second_prompt_and_end_with_its_answer() {
 	assert_eq!(chat.sent(3), ["session/prompt", "session/prompt", "session/prompt"]);
 	chat.answer(Some("later"), end_turn());
 	assert!(chat.app.prompts.turn.is_none());
+}
+
+/// The composer's own `submit`, which a phone's Send runs while a turn does:
+/// the draft steers the turn, or is queued for an agent that takes no steer.
+#[test]
+fn submitting_the_composer_during_a_turn_steers_it_or_queues_the_draft() {
+	fn composer(node: &Node<Msg>) -> Option<&Node<Msg>> {
+		if node.props().get("composerPart").and_then(Value::as_str) == Some("composer") {
+			return Some(node);
+		}
+		node.child_nodes().iter().find_map(composer)
+	}
+	let mut chat = Chat::agy();
+	chat.submit("A", Delivery::Interrupt);
+	let nodes = chat.dock_nodes();
+	let col = nodes.iter().find_map(composer).expect("the composer");
+	assert_eq!(col.props().get("steer"), Some(&json!(true)), "a phone offers Send");
+
+	chat.app.draft.composer.set("B", None);
+	chat.act("dock.composer.editor", "submit", Value::Null);
+	assert_eq!(chat.prompted(2), ["A", "B"]);
+	assert!(chat.app.draft.composer.text.is_empty() && chat.app.prompts.queue.is_empty());
+
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+	chat.submit("A", Delivery::Interrupt);
+	chat.app.draft.composer.set("B", None);
+	chat.act("dock.composer.editor", "submit", Value::Null);
+	assert_eq!(texts(&chat.app.prompts.queue), ["B"]);
+	assert!(chat.app.draft.composer.text.is_empty());
 }
 
 #[test]

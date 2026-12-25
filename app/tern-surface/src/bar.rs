@@ -47,8 +47,10 @@
 //!
 //! The folded composer's caption (the view's `.sf-caption` deco, laid over
 //! the bar) then gets the room up to the usage ([`end_caption`]), so a long
-//! session name ellipsizes before it rather than running under it; with the
-//! usage in it (a phone's pill while omp works), up to the dictation.
+//! session name ellipsizes before it rather than running under it.
+//!
+//! A phone's row has a fixed set of buttons and lists the rest under +
+//! ([`view::View::composer_menu`]): nothing is fitted there.
 //!
 //! DOM: an item gone carries `.sf-cut`; the merged glyph is a
 //! `span.sf-deco.sf-effort[data-role=omp.composer.model.effort]` leading the
@@ -202,7 +204,10 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 	let bar = view::composer_bar(cx.st, doc)
 		.filter(|n| Props(n.props()).bool("responsive").unwrap_or(true))
 		.and_then(|n| Some((n, cx.st.nodes.get(n.id())?.el)));
-	let Some((bar, el)) = bar else {
+	if let Some((_, el)) = bar.filter(|_| cx.env.phone) {
+		cx.ui.remove_class(el, "sf-measure");
+	}
+	let Some((bar, el)) = bar.filter(|_| !cx.env.phone) else {
 		let Some(m) = std::mem::take(&mut cx.st.composer.bar).merged else {
 			return false;
 		};
@@ -302,7 +307,7 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 				finish_measure(cx, el, f32::INFINITY);
 			},
 			Trial::Caption { headroom } => {
-				end_caption(cx, bar, el, steps[USAGE]);
+				end_caption(cx, el, steps[USAGE]);
 				if let Some(extras) = extras {
 					cx.st.refit.push(extras.id().to_owned());
 				}
@@ -329,7 +334,7 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 		})
 		&& fits_whole(cx.ui, el)
 	{
-		end_caption(cx, bar, el, steps[USAGE]);
+		end_caption(cx, el, steps[USAGE]);
 		let widths = rigid(cx.ui, el, flexible);
 		let sizes = extras.and_then(|x| fact_widths(cx, x));
 		cx.st.composer.bar.held = Some(Held { widths, facts, sizes, headroom: f32::INFINITY });
@@ -338,7 +343,7 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 	if let Some(width_delta) = check
 		&& holds(cx, el, place, flexible, extras, width_delta)
 	{
-		end_caption(cx, bar, el, steps[USAGE]);
+		end_caption(cx, el, steps[USAGE]);
 		if width_delta != 0.0
 			&& let Some(extras) = extras
 			&& flexible[1].is_some_and(|x| cx.ui.node(x).layout().has_box)
@@ -353,7 +358,7 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 		if measuring {
 			finish_measure(cx, el, f32::INFINITY);
 		} else {
-			end_caption(cx, bar, el, None);
+			end_caption(cx, el, None);
 		}
 		return cx.ui.generation() != before;
 	}
@@ -617,22 +622,12 @@ fn finish_measure(cx: &mut Cx<'_>, el: NodeId, headroom: f32) {
 	cx.st.composer.bar.trial = Some(Trial::Caption { headroom });
 }
 
-/// The drawn dictation control (`omp.composer.dictation`) of bar `bar`.
-fn dictation(cx: &Cx<'_>, bar: &Node) -> Option<NodeId> {
-	cx.doc()
-		.children(bar)
-		.find(|n| Props(n.props()).str("role") == Some("omp.composer.dictation"))
-		.and_then(|n| cx.st.nodes.get(n.id()))
-		.map(|m| m.el)
-}
-
-/// Ends the folded caption in bar `el` where `usage` begins, or, while the
-/// usage shows in the caption (composer.rs `sync_status`), where
-/// `dictation` does, else at the bar's end: its `--sf-caption-end`, the CSS
-/// px from the bar's right padding edge to that item's left edge. None while
-/// the usage is cut or absent (the sheet's default). Read only after the
-/// ordinary flex layout has replaced the natural-width measurement.
-fn end_caption(cx: &mut Cx<'_>, bar: &Node, el: NodeId, usage: Option<NodeId>) {
+/// Ends the folded caption in bar `el` where `usage` begins: its
+/// `--sf-caption-end`, the CSS px from the bar's right padding edge to that
+/// item's left edge. None while the usage is cut or absent (the sheet's
+/// default). Read only after the ordinary flex layout has replaced the
+/// natural-width measurement.
+fn end_caption(cx: &mut Cx<'_>, el: NodeId, usage: Option<NodeId>) {
 	let caption_class = Atom::new("sf-caption");
 	let Some(caption) = cx
 		.ui
@@ -643,21 +638,13 @@ fn end_caption(cx: &mut Cx<'_>, bar: &Node, el: NodeId, usage: Option<NodeId>) {
 	else {
 		return;
 	};
-	let moved = usage.is_some_and(|u| cx.ui.parent(u) == Some(caption));
-	let bound = if moved {
-		dictation(cx, bar)
-	} else {
-		usage.filter(|&u| !cx.ui.has_class(u, "sf-cut"))
-	};
-	let end = match bound {
-		Some(bound) => {
+	let end = usage
+		.filter(|&u| !cx.ui.has_class(u, "sf-cut"))
+		.map(|usage| {
 			let l = cx.ui.node(el).layout();
-			let end = l.width - l.border.right - cx.ui.node(bound).layout().x;
-			Some(cx.st.css(end.max(0.0)))
-		},
-		None if moved => Some(cx.st.css(cx.ui.node(el).layout().padding.right)),
-		None => None,
-	};
+			let end = l.width - l.border.right - cx.ui.node(usage).layout().x;
+			cx.st.css(end.max(0.0))
+		});
 	if cx.st.composer.bar.caption_end == Some((caption, end)) {
 		return;
 	}
@@ -967,6 +954,7 @@ mod tests {
 				images:            None,
 				images_version:    0,
 				attach:            false,
+				offers:            Default::default(),
 				draft_editor:      false,
 				web:               None,
 			};

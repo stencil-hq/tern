@@ -571,7 +571,6 @@ const fn has_fit(kind: Kind) -> bool {
 			| Kind::Status
 			| Kind::Overlay
 			| Kind::Picker
-			| Kind::Effort
 			| Kind::Prefs
 			| Kind::Tool
 			| Kind::Checklist

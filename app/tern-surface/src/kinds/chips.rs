@@ -48,7 +48,7 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 			ui.toggle_class(m.el, "sf-kbd-tap", phone && tap);
 			if phone && tap {
 				let icon = if keys == ["enter"] {
-					Icon::Send
+					Icon::ArrowUp
 				} else {
 					Icon::ChevR
 				};

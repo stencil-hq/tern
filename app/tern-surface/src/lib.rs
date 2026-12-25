@@ -221,7 +221,7 @@ pub const SHEETS: &[Sheet] = &[
 	sheet!("../styles/omp-chat-reader.css", effects, image = "omp-intro"),
 	sheet!("../styles/omp-chat-spine.css", effects),
 	sheet!("../styles/omp-chat-console.css", effects),
-	sheet!("../styles/omp-phone.css"),
+	sheet!("../styles/omp-phone.css", effects),
 	sheet!("../styles/omp-phone-pickers.css"),
 	sheet!("../styles/omp-phone-panels.css"),
 	sheet!("../styles/omp-phone-forms.css"),

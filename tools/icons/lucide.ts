@@ -45,7 +45,7 @@ const ICONS = [
    'kanban=square-kanban', 'key', 'key-round', 'keyboard', 'laptop', 'lasso', 'layers',
    'lightbulb', 'line=slash', 'link', 'list', 'list-checks', 'list-ordered', 'list-tree', 'lock',
    'log-in', 'log-out', 'map', 'merge=git-merge', 'milestone', 'message=message-square',
-   'message-alert=message-square-warning', 'message-off=message-square-off', 'mic', 'minus',
+   'message-alert=message-square-warning', 'message-off=message-square-off', 'mic', 'mic-off', 'minus',
    'monitor', 'moon', 'more=ellipsis', 'newspaper', 'note=notepad-text', 'octagon-alert',
    'open=arrow-up-right', 'package', 'page-menu=text-align-start', 'palette', 'pause', 'pen',
    'pilcrow', 'pin', 'play', 'plug', 'plus', 'polygon=pentagon', 'power', 'prompt=terminal',

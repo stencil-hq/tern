@@ -119,17 +119,13 @@ fn quick_tiles(app: &mut Tern, page: NodeId) {
 	let git = status.git.as_ref().map_or_else(
 		|| tr!("phone.actions.this_checkout").into_owned(),
 		|g| {
-			let counts: Vec<String> = [("●", g.modified), ("+", g.staged), ("?", g.untracked)]
-				.into_iter()
-				.filter(|&(_, n)| n > 0)
-				.map(|(mark, n)| format!("{mark}{n}"))
-				.collect();
-			if counts.is_empty() {
+			let changes = crate::gitinfo::marks(g);
+			if changes.is_empty() {
 				g.branch
 					.clone()
 					.unwrap_or_else(|| tr!("phone.actions.clean").into_owned())
 			} else {
-				counts.join(" ")
+				changes
 			}
 		},
 	);

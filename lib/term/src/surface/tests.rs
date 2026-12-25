@@ -2929,6 +2929,9 @@ fn a_part_prop_decides_alone_and_omps_roles_stand_in_without_one() {
 			node("crumb", "text", json!({"role": "omp.composer.crumb"})),
 			node("own-bar", "row", json!({"role": "omp.composer.model", "composerPart": "bar"})),
 			node("own-ask", "col", json!({"composerPart": "composer", "ask": true})),
+			node("borrowed", "col", json!({"role": "omp.editor", "composerPart": "composer"})),
+			node("steered", "col", json!({"composerPart": "composer", "steer": true})),
+			node("unsteered", "col", json!({"role": "omp.editor", "steer": false})),
 			node("chip", "text", json!({"role": "omp.status.model"})),
 		]}),
 	));
@@ -2963,6 +2966,9 @@ fn a_part_prop_decides_alone_and_omps_roles_stand_in_without_one() {
 	assert_eq!(part::composer(get("own-bar")), Some("bar"));
 	assert_eq!(part::composer(get("plain")), None);
 	assert!(part::asks(get("ask")) && part::asks(get("own-ask")) && !part::asks(get("editor")));
+	let steers =
+		["editor", "borrowed", "steered", "unsteered", "plain"].map(|id| part::steers(get(id)));
+	assert_eq!(steers, [true, false, true, false, false]);
 	let prompts: Vec<bool> = ["editor", "ask", "crumb", "own-bar", "own-ask", "plain"]
 		.into_iter()
 		.map(|id| part::takes_prompts(get(id)))

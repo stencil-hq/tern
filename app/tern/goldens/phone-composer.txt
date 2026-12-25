@@ -1,0 +1,32 @@
+# A chat's composer on a phone, one rounded box in every chat style: not typing, one row (+, who a
+# message goes to, Send, gray with nothing to send); while a turn runs, Stop in Send's place under the
+# working row; + with the files, the branch and what else the program's bar holds; typing, the draft
+# over + and the model, its ring how full the context is, Send filled, and Send again, not Stop,
+# while the turn runs with a draft.
+size 390 844 3
+phone
+home-indicator 34
+ready
+surface-play "goldens/fixtures/phone-composer.jsonl" until 1
+feed "goldens/fixtures/paste-events.txt"
+wait 600
+shot phone-composer
+click .sf-attach
+wait 800
+shot phone-composer-plus
+click .ps-done
+wait 800
+touch down 1 180 775
+touch up 1 180 775
+wait 600
+home-indicator 0
+size 390 510 3
+surface-play "goldens/fixtures/phone-composer.jsonl" from 1 until 2
+wait 500
+shot phone-composer-typing
+surface-play "goldens/fixtures/phone-composer.jsonl" from 2 until 3
+wait 500
+shot phone-composer-working
+surface-play "goldens/fixtures/phone-composer.jsonl" from 3 until 4
+wait 500
+shot phone-composer-steer

@@ -330,6 +330,7 @@ fn draw_hidden(app: &mut Tern, pane: u64) {
 		.focus_id()
 		.and_then(|id| app.stage.grid(&app.ui, id))
 		.and_then(stencil_termview::Grid::cell);
+	let offers = surface::offers(&app.session, pane);
 	let Tern { ui, stage, session, .. } = app;
 	let (Some(handle), Some(views), Some(p)) =
 		(stage.grid_handle(pane), stage.surfaces_only_mut(pane), session.pane_mut(pane))
@@ -338,16 +339,17 @@ fn draw_hidden(app: &mut Tern, pane: u64) {
 	};
 	let caption = p.label();
 	let me = surface::PaneCx {
-		id:       pane,
-		dir:      p.dir.path.clone(),
-		focused:  false,
-		caption:  surface::caption(p, &caption),
-		place:    None,
+		id: pane,
+		dir: p.dir.path.clone(),
+		focused: false,
+		caption: surface::caption(p, &caption),
+		place: None,
 		run_code: false,
-		attach:   false,
-		profile:  "",
-		pull:     None,
-		git:      None,
+		attach: false,
+		offers,
+		profile: "",
+		pull: None,
+		git: None,
 		checkout: false,
 	};
 	let Some(term) = p.term.as_mut().or(p.ended.as_mut()) else {

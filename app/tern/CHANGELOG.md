@@ -13,6 +13,27 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- **One composer box in chats**: it grows as you type, + holds files, the branch and session facts, and Send returns while the agent works once you type
+- Chats on a phone hide the microphone button, which recorded on the computer instead of the phone
+- **Larger `/live` call panel on a phone**: tap the microphone to mute, pick the speaker beside it, and End call is bright red in every theme
+
+### Fixed
+
+#### iOS & Android
+
+- The question or note at the top of a phone sheet was cut off, and large sheets left the note out
+- Viewing a read-only subagent on a phone hid its name and Back
+
+### Removed
+
+#### Plugins
+
+- The `spend` prop of a `text`: phones list a composer's cost behind + as the program wrote it
+
 ## 1.0.4
 
 ### Added

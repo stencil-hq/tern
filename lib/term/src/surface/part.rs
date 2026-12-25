@@ -24,7 +24,7 @@
 
 use serde_json::{Map, Value};
 
-use super::doc::{Document, Node};
+use super::doc::{Document, Kind, Node};
 
 /// `node`'s string prop `key`.
 fn text<'n>(node: &'n Node, key: &str) -> Option<&'n str> {
@@ -68,6 +68,35 @@ pub fn composer(node: &Node) -> Option<&str> {
 	})
 }
 
+/// Whether composer container `node` of `doc` takes its draft now as the
+/// action `submit`: it [`steers`], and its editor accepts a send.
+#[must_use]
+pub fn takes_submit(doc: &Document, node: &Node) -> bool {
+	fn editor<'d>(doc: &'d Document, node: &'d Node) -> Option<&'d Node> {
+		if node.kind() == Kind::Editor {
+			return Some(node);
+		}
+		doc.children(node).find_map(|child| editor(doc, child))
+	}
+	let on = |node: &Node, key| node.prop(key).and_then(Value::as_bool) == Some(true);
+	steers(node)
+		&& editor(doc, node).is_some_and(|editor| {
+			on(editor, "sendable")
+				&& !["readonly", "disabled", "hidden"]
+					.into_iter()
+					.any(|key| on(editor, key))
+		})
+}
+
+/// Whether action `act` on `node` of `doc` sends a composer's draft: a click
+/// on its Send, or `submit` on a container that takes one ([`takes_submit`]).
+#[must_use]
+pub fn sends(doc: &Document, node: &Node, act: &str) -> bool {
+	node.role() == Some("omp.composer.send")
+		&& node.prop("hidden").and_then(Value::as_bool) != Some(true)
+		|| act == "submit" && composer(node) == Some("composer") && takes_submit(doc, node)
+}
+
 /// Whether composer container `node` shows a question in place of its draft:
 /// `ask: true`, else omp's `omp.editor.ask`.
 #[must_use]
@@ -90,6 +119,25 @@ pub fn stays(node: &Node) -> bool {
 		.prop("stay")
 		.and_then(Value::as_bool)
 		.unwrap_or_else(|| node.role() == Some("omp.editor.btw"))
+}
+
+/// Whether composer container `node` takes the action `submit` while a turn
+/// runs, sending its draft into that turn.
+///
+/// `steer: true`, else omp's editor family (`omp.editor…`) where no
+/// `composerPart` names the container: Tern 1.0.3's ACP chats borrow omp's
+/// role beside a `composerPart` and drop that action.
+#[must_use]
+pub fn steers(node: &Node) -> bool {
+	node
+		.prop("steer")
+		.and_then(Value::as_bool)
+		.unwrap_or_else(|| {
+			text(node, "composerPart").is_none()
+				&& node
+					.role()
+					.is_some_and(|role| role.starts_with("omp.editor"))
+		})
 }
 
 /// Whether the field itself or an ancestor is a composer that [`stays`].

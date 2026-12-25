@@ -1,15 +1,11 @@
-# Attaching to a chat (omp) on a phone: with the composer open, + leads its bar as Send's twin
-# at its other end, a 32px disc in a 44px target (phone-chat-attach); folded, it fades with the
-# bar. One tap anywhere on its target opens its menu over it, here a finger's by the screen's
-# edge (the drawer's edge strip stands aside while the composer is open; the context line's
-# labels under its foot lie under it too): Photo Library, Take Photo, Choose Files
-# (phone-chat-attach-menu), each the system's own picker. A picture chosen alone goes to omp
-# as a pasted image, which omp attaches to the prompt as it does a screenshot pasted on the
-# computer (phone-chat-attach-picked: headless answers with a file, no toast); other files go
-# as files.
-# omp reads pastes (`paste-events.txt` turns that on), else there is no +. On a tablet's wider
-# window the composer keeps it (phone-chat-attach-tablet). Run from the repository root (the
-# picked file's path).
+# Attaching to a chat (omp) on a phone: + in the composer's row opens its sheet with Photo Library,
+# Take Photo and Choose Files first (phone-chat-attach-sheet), each the system's own picker. A picture
+# chosen alone goes to omp as a pasted image, which omp attaches to the prompt as it does a screenshot
+# pasted on the computer (phone-chat-attach-picked: headless answers with a file, no toast); other
+# files go as files.
+# omp reads pastes (`paste-events.txt` turns that on), else the sheet has none of the three. On a
+# tablet's wider window the composer keeps + and its menu (phone-chat-attach-tablet). Run from the
+# repository root (the picked file's path).
 size 390 844 3
 phone
 home-indicator 34
@@ -22,13 +18,11 @@ touch up 1 150 790
 home-indicator 0
 size 390 470 3
 wait 500
-shot phone-chat-attach
-touch down 1 10 398
-touch up 1 10 398
-wait 300
-shot phone-chat-attach-menu
-click ".pop > .mi"
-wait 200
+click .sf-attach
+wait 800
+shot phone-chat-attach-sheet
+click ".ps-row[data-key=attach]"
+wait 600
 dialog open app/tern/goldens/fixtures/files/wide.png
 wait 300
 shot phone-chat-attach-picked

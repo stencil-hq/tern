@@ -292,8 +292,9 @@ card goes on the preferred side when it fits there or that side has at least
 as much room, else flips (`.above` when it ends up above), is clamped 8 px
 inside the layer, and gets a `max-height` (its body scrolls) when short of
 room. While the anchor isn't drawn, the card hides (`.lost`); a caret anchor
-naming a node that is not an `editor` or `input` counts as not drawn. `id` is
-the full node id (`main.draft`).
+naming a node that is not an `editor` or `input` counts as not drawn. On a
+phone, a card anchored to a composer part that left the row (listed behind +)
+goes beside the composer instead. `id` is the full node id (`main.draft`).
 
 **Size (`size`).** `sm` 320 px, `md` 480 px, `lg` 720 px wide (never wider
 than the layer), or `full`: a sheet filling the layer with 8 px inset and

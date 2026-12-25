@@ -16,9 +16,9 @@
 //! A browser's own chooser already offers the three: on the web client
 //! the + opens it at once, for pictures.
 
+use std::{borrow::Cow, io, path::PathBuf};
 #[cfg(native)]
 use std::{fs::File, io::Read as _, path::Path};
-use std::{io, path::PathBuf};
 
 #[cfg(native)]
 use stencil_filetype::clipboard::PICTURE_HEAD;
@@ -29,29 +29,46 @@ use stencil_kit::ToastLevel;
 use stencil_kit::{Menu, MenuItem};
 use stencil_ui::{Blob, NodeId};
 use stencil_window::system::{DialogResult, FileFilter, OpenDialog, PickSource};
-#[cfg(native)]
 use tern_icons::Icon;
 
-use super::{Tern, menus, touch::Haptic};
+use super::{Tern, menus, softkeys, touch::Haptic};
 #[cfg(native)]
 use crate::session::hosts;
 
+/// What can be attached: Photo Library, Take Photo and Choose Files, each
+/// with its icon and its picker.
+#[cfg(native)]
+pub fn sources() -> [(Cow<'static, str>, Icon, PickSource); 3] {
+	[
+		(tr!("stage.attach.photo_library"), Icon::Image, PickSource::Photos),
+		(tr!("stage.attach.take_photo"), Icon::Camera, PickSource::Camera),
+		(tr!("stage.attach.choose_files"), Icon::Folder, PickSource::Files),
+	]
+}
+
+/// A browser's own chooser offers the library, the camera and files.
+#[cfg(wasm)]
+pub fn sources() -> [(Cow<'static, str>, Icon, PickSource); 1] {
+	[(tr!("stage.attach.attach_image"), Icon::Image, PickSource::Photos)]
+}
+
 /// Opens the + menu of pane `pane`'s composer over its button `anchor`
-/// (which toggles it): Photo Library, Take Photo and Choose Files, each
-/// asking its picker for what to attach ([`pick`]).
+/// (which toggles it): the [`sources`], each asking its picker for what to
+/// attach ([`pick`]). A phone's + opens a sheet instead
+/// ([`super::phone_composer`]).
 #[cfg(native)]
 pub fn menu(app: &mut Tern, pane: u64, anchor: NodeId) {
-	let item = |label: &str, icon: Icon, source: PickSource| {
-		MenuItem::new(label)
-			.lead(icon)
-			.on_click(move |doc| super::defer(doc, move |app| pick(app, pane, source)))
-	};
+	// The tap on its row lets go of the keys.
+	let typing = softkeys::may_focus(app);
 	// Its rows are a thumb's (`.tn-attach-menu`, phone.css).
-	let menu = Menu::default().class("tn-attach-menu").items([
-		item(&tr!("stage.attach.photo_library"), Icon::Image, PickSource::Photos),
-		item(&tr!("stage.attach.take_photo"), Icon::Camera, PickSource::Camera),
-		item(&tr!("stage.attach.choose_files"), Icon::Folder, PickSource::Files),
-	]);
+	let menu =
+		Menu::default()
+			.class("tn-attach-menu")
+			.items(sources().map(|(label, icon, source)| {
+				MenuItem::new(label)
+					.lead(icon)
+					.on_click(move |doc| super::defer(doc, move |app| pick(app, pane, source, typing)))
+			}));
 	if menus::toggle_above(app, anchor, menu).is_some() {
 		super::touch::haptic(app, Haptic::Light);
 	}
@@ -61,11 +78,14 @@ pub fn menu(app: &mut Tern, pane: u64, anchor: NodeId) {
 /// prompt: it offers the photo library, the camera and files itself.
 #[cfg(wasm)]
 pub fn menu(app: &mut Tern, pane: u64, _anchor: NodeId) {
-	pick(app, pane, PickSource::Photos);
+	let typing = softkeys::may_focus(app);
+	pick(app, pane, PickSource::Photos, typing);
 }
 
 /// Asks for photos, a camera shot or files for pane `pane`'s prompt.
-fn pick(app: &mut Tern, pane: u64, source: PickSource) {
+/// `typing`: whether the prompt had the keys as + was pressed
+/// ([`softkeys::may_focus`]), and has them again after the picker.
+pub fn pick(app: &mut Tern, pane: u64, source: PickSource, typing: bool) {
 	let pictures = || FileFilter {
 		name:       tr!("stage.attach.images").into_owned(),
 		extensions: CHAT_PICTURES
@@ -93,10 +113,12 @@ fn pick(app: &mut Tern, pane: u64, source: PickSource) {
 	app.system
 		.open_dialog_then(dialog, move |app: &mut Tern, result| {
 			picked(app, pane, source, &result);
-			// The + is the prompt's: whatever the picker answered, the prompt
-			// has the keys once it is gone (the tap that opened it let go of
-			// them, and the picker took the keyboard), to type on or to send.
-			menus::retype(app);
+			// Whatever the picker answered, typing goes on where it was (the
+			// tap that opened it let go of the keys, and the picker took the
+			// keyboard); a composer that was folded stays folded.
+			if typing {
+				menus::retype(app);
+			}
 		});
 }
 

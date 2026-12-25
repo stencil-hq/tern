@@ -1474,8 +1474,21 @@ impl Row {
 		self
 	}
 
-	/// Appends it to `group`; returns it.
+	/// Appends it to `group`; returns it. Without an action or a switch it is
+	/// a fact to read, no button; a disabled one stays a button.
 	pub fn mount(self, ui: &mut Document, group: NodeId) -> NodeId {
+		if self.click.is_none() && self.toggle.is_none() && !self.disabled {
+			let row = ui.create(Tag::Div);
+			ui.append(group, row);
+			return ui!(patch ui, row =>
+				<div class="ps-row" class:lg={self.tall} class:bad={self.bad}
+					title={self.title.as_deref()} data-key={self.key}>
+					if let Some(icon) = self.icon { <i:{icon} aria-hidden="true"/> }
+					<span class="ps-lbl">{self.label}</span>
+					if let Some(value) = self.value { <span class="ps-val">{value}</span> }
+				</div>
+			);
+		}
 		let row = ui.create(Tag::Button);
 		ui.append(group, row);
 		let checked = match self.trail {
@@ -1731,6 +1744,28 @@ mod tests {
 	/// filling it.
 	fn phone() -> Geom {
 		Geom::of(390.0, 844.0, 778.0, 778.0, true)
+	}
+
+	/// A row that does nothing is a fact, no button; one that can't act now is
+	/// a disabled button.
+	#[test]
+	fn a_row_without_an_action_is_no_button() {
+		use stencil_ui::{Document, Tag};
+		let mut ui = Document::new();
+		let group = ui.create(Tag::Div);
+		let tag = |ui: &Document, row| ui.node(row).tag();
+		let fact = super::Row::new("Context")
+			.value("60%")
+			.mount(&mut ui, group);
+		assert_eq!(tag(&ui, fact), Some(Tag::Div));
+		for row in [
+			super::Row::new("Git").on_click(|_| {}),
+			super::Row::new("Wrap").switch(true, |_, _| {}),
+			super::Row::new("Limits").disabled(true),
+		] {
+			let row = row.mount(&mut ui, group);
+			assert_eq!(tag(&ui, row), Some(Tag::Button));
+		}
 	}
 
 	#[test]

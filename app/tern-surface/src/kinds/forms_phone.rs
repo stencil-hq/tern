@@ -620,7 +620,7 @@ fn fit_editor(cx: &mut Cx<'_>, node: &Node, el: NodeId) {
 }
 
 /// The plain text of a `text` node's props (`spans` or `text`).
-fn span_text(p: Props<'_>) -> String {
+pub fn span_text(p: Props<'_>) -> String {
 	if let Some(t) = p.str("text") {
 		return t.to_owned();
 	}

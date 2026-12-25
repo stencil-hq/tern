@@ -287,6 +287,19 @@ pub fn unfit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	s.undone = Some((at, std::mem::replace(&mut s.shown, full)));
 }
 
+/// How much of text `el`'s width, as laid out, its letters don't get while
+/// decoration `decor` ([`Mounted::decor`]) leads them: up to where they
+/// start, and the padding after them. 0 without one in `el`.
+fn reserved(ui: &Document, el: NodeId, decor: Option<NodeId>) -> f32 {
+	let kids = ui.children(el);
+	let decor = decor.filter(|decor| kids.contains(decor));
+	let Some(run) = decor.and_then(|decor| kids.iter().find(|&&kid| kid != decor)) else {
+		return 0.0;
+	};
+	let lead = ui.rect_now(*run).raw().x - ui.rect_now(el).raw().x;
+	lead + ui.node(el).layout().padding.right
+}
+
 /// Truncates or clamps the spans to the element's width, as laid out after
 /// [`unfit`].
 pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
@@ -295,7 +308,7 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		return;
 	};
 	let cell = cx.env.cell.w;
-	let el = m.el;
+	let (el, decor) = (m.el, m.decor);
 	let s = m.state::<TextState>();
 	if std::mem::take(&mut s.stands) {
 		return;
@@ -313,13 +326,16 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 				s.full.clone()
 			} else {
 				let total = text::width(&s.full).max(1);
+				let reserved = reserved(cx.ui, el, decor);
 				#[expect(
 					clippy::cast_possible_truncation,
 					clippy::cast_sign_loss,
 					clippy::cast_precision_loss,
 					reason = "a small positive character count"
 				)]
-				let cols = ((total as f32) * width / natural).floor().max(1.0) as usize;
+				let cols = ((total as f32) * (width - reserved) / (natural - reserved))
+					.floor()
+					.max(1.0) as usize;
 				// In sans the estimate is an average: "…" is about two
 				// letters wide, and the letters kept may run wider than the
 				// text's mean. Two cells fewer keep a cut inside the edge.
@@ -389,7 +405,10 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 #[cfg(test)]
 mod tests {
 	use serde_json::{Value, json};
-	use stencil_ui::{Tag, css::Property};
+	use stencil_ui::{
+		Tag,
+		css::{Keyword, Property},
+	};
 
 	use super::*;
 
@@ -416,6 +435,36 @@ mod tests {
 		ui.style(sibling).set(Property::Width, 60.0);
 		ui.update(ui.now);
 		assert_ne!(row(&ui, text), before, "a sibling took another width");
+	}
+
+	/// Any owner's decoration takes its room from the letters, for as long as
+	/// it is in the text.
+	#[test]
+	fn a_leading_decoration_takes_its_room_from_the_letters() {
+		let mut ui = Document::new();
+		let body = ui.body();
+		let el = ui.create(Tag::Div);
+		ui.append(body, el);
+		ui.style(el)
+			.set(Property::Display, Keyword::Flex)
+			.set(Property::Width, 200.0)
+			.set(Property::PaddingLeft, 5.0)
+			.set(Property::PaddingRight, 8.0);
+		let [decor, run] = [20.0, 40.0].map(|width| {
+			let kid = ui.create(Tag::Div);
+			ui.style(kid)
+				.set(Property::Width, width)
+				.set(Property::Height, 10.0);
+			ui.append(el, kid);
+			kid
+		});
+		ui.update(ui.now);
+		assert_eq!(reserved(&ui, el, Some(decor)), 5.0 + 20.0 + 8.0);
+		assert_eq!(reserved(&ui, el, None), 0.0, "a text without one is measured as ever");
+		ui.remove(decor);
+		ui.update(ui.now);
+		assert_eq!(reserved(&ui, el, Some(decor)), 0.0, "gone with its element");
+		assert_eq!(ui.children(el), [run]);
 	}
 
 	fn wrap(props: &Value) -> Wrap {

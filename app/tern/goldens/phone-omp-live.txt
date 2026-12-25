@@ -1,0 +1,20 @@
+# omp's /live call panel on a phone, over the composer: the phase and the voice model, the wave, then
+# one row with the microphone as the mute button, the speaker and a wide red End call; speaking, the
+# caption under the wave; muted, the microphone slashed on an inverted fill; and omp's list of
+# speakers as a sheet, its note wrapped whole.
+size 390 844 3
+phone
+home-indicator 34
+ready
+surface-play "goldens/fixtures/phone-omp-live.jsonl" until 1
+wait 600
+shot phone-omp-live
+surface-play "goldens/fixtures/phone-omp-live.jsonl" from 1 until 2
+wait 600
+shot phone-omp-live-speaking
+surface-play "goldens/fixtures/phone-omp-live.jsonl" from 2 until 3
+wait 600
+shot phone-omp-live-muted
+surface-play "goldens/fixtures/phone-omp-live.jsonl" from 3 until 4
+wait 800
+shot phone-omp-live-speakers

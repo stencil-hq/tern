@@ -143,6 +143,7 @@ fn main() {
 				images: None,
 				images_version: 0,
 				attach: false,
+				offers: Default::default(),
 				draft_editor: false,
 				web: None,
 			};

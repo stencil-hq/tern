@@ -115,119 +115,53 @@
 		#panel .tn-focus {
 			display: none;
 		}
-		/* a chat's composer at a phone's type size. At rest, folded, it is a
-	   pill a thumb finds, floating concentric with the screen's corners
-	   (--ph-island); typing (#panel.ph-typing, softkeys.rs) it spreads
-	   nearly to the window's edges, just over the keyboard, round all
-	   around. The dock it sits in drops the terminal's padding. */
+		/* a chat's composer at a phone's type size: one box floating over the home indicator, or,
+	   while the user types (#panel.ph-typing, softkeys.rs), just over the keyboard (its row and
+	   buttons: surface omp-phone.css). The dock it sits in drops the terminal's padding. */
 		.tv-dock {
 			left: 0;
 			right: 0;
 			bottom: 0;
 		}
-		.sf-chat-reader .sf-col[data-role^='omp.editor'] {
+		.sf-chat-reader .sf-col[data-composer-part='composer'],
+		.sf-chat-reader.sf-folded .sf-col[data-composer-part='composer'] {
 			align-self: stretch;
 			width: auto;
+			min-height: 0;
 			max-width: none;
-			margin: 0 8px calc(var(--tn-home) * 0.4 + 6px);
-			padding: 12px 12px 8px 16px;
-			/* unfolding, the pill springs open (snappy); the rows' height glides
-		   beside it (surface view.rs `fold_row`) */
-			transition:
-				margin 0.7s spring(500ms, 0.15),
-				border-radius 0.7s spring(500ms, 0.15),
-				padding 0.7s spring(500ms, 0.15),
-				gap 0.7s spring(500ms, 0.15),
-				box-shadow 0.3s var(--ease);
+			margin: 0 12px calc(var(--tn-home) * 0.4 + 8px);
+			transition: margin 0.5s var(--ph-spring);
 			.sf-editor {
 				--sf-lh: 24px;
 				font-size: 16px;
 				line-height: 24px;
 			}
 		}
-		#panel.ph-typing .sf-chat-reader .sf-col[data-role^='omp.editor'] {
-			margin: 0 4px 4px;
-			padding: 14px 14px 8px 18px;
+		#panel.ph-typing .sf-chat-reader .sf-col[data-composer-part='composer'] {
+			margin-bottom: 8px;
 		}
-		.sf-chat-reader.sf-folded .sf-col[data-role^='omp.editor'] {
-			min-height: 48px;
-			margin: 0 var(--ph-island) var(--ph-island);
-			/* the folded bar is 24px: 12px each side centers it in the pill */
-			padding: 12px 12px 12px 18px;
-			border-radius: 24px;
-			/* folding, it draws back into the pill quicker, without the give */
-			transition:
-				margin 0.6s spring(400ms, 0),
-				border-radius 0.6s spring(400ms, 0),
-				padding 0.6s spring(400ms, 0),
-				gap 0.6s spring(400ms, 0),
-				box-shadow 0.3s var(--ease);
-		}
-		/* folded, the pill carries omp's turn (the Spindle leads its caption, surface composer.rs
-	   `sync_status`), so the job lines (omp-composer.css) stand over the pill as a list instead
-	   of a tree hanging from a working row that is no longer there: no hooks, as wide as the
-	   pill, each dot in the Spindle's column (the pill's 18px padding plus half the Spindle) */
-		.sf-chat-reader.sf-folded .sf-col[data-role='omp.hud.jobs'] {
-			--job-trunk: 25px;
-			align-self: stretch;
-			width: auto;
-			margin: 0 var(--ph-island) 6px;
-			[data-role='omp.hud.job.hook'] {
-				display: none;
-			}
-			.sf-row:is([data-role='omp.hud.job'], [data-role='omp.hud.job.more']) {
-				padding-left: calc(var(--job-trunk) - 3px);
-			}
-		}
-		/* unfolding, the caption leaves before the text and chips come in
-	   (omp-composer.css): they fade in once the pill has begun to open */
+		/* opening, the placeholder leaves before the draft comes in (omp-composer.css) */
 		.sf-chat-reader:not(.sf-folded)
-			.sf-col[data-role^='omp.editor']
-			> :is(
-				[data-role='omp.composer.focus'],
-				[data-role='omp.composer.line'],
-				[data-role='omp.composer.chips'],
-				.sf-editor
-			) {
+			.sf-col[data-composer-part='composer']
+			> :is([data-composer-part='fold-row'], [data-composer-part='attachments'], .sf-editor) {
 			transition-delay: 0.08s, 0s;
-		}
-		.sf-chat-reader:not(.sf-folded)
-			.sf-row[data-role='omp.composer.bar']
-			> :is(
-				[data-role='omp.composer.model'],
-				[data-role='omp.composer.effort'],
-				[data-role='omp.composer.mode'],
-				[data-role='omp.composer.rate'],
-				[data-role='omp.composer.extras'],
-				[data-role='omp.composer.send'],
-				[data-role='omp.composer.stop'],
-				.sf-attach,
-				.sf-place
-			) {
-			transition-delay: 0.08s, 0.08s, 0s, 0s, 0s;
-		}
-		.sf-chat-reader .sf-caption {
-			font-size: 15px;
 		}
 		/* held, a chat's composer lists its agents (surface agents.rs `list`) on a menu rising out of
 	   it as one body, as what the Dock layout opens stands on the dock (dock.css): it buds from
 	   the composer where the finger held, as wide as it, rests on a neck with concave fillets
 	   (phone_rise.rs seats it) and sinks back in as it closes. The join paints one opaque face,
 	   so while the menu is drawn the composer wears the menu's (until the joined menu leaves) and puts away
-	   what would cross the neck: its ring, its rim and the context line */
-		.sf-chat-reader .sf-col[data-role^='omp.editor'] {
+	   what would cross the neck: its ring */
+		.sf-chat-reader .sf-col[data-composer-part='composer'] {
 			-stencil-bridge: bridge(--ph-composer top 24px 24px);
 		}
-		body:has(> .pop.ph-risen) #panel .sf-chat-reader .sf-col[data-role^='omp.editor'] {
+		body:has(> .pop.ph-risen) #panel .sf-chat-reader .sf-col[data-composer-part='composer'] {
 			background: var(--ph-rise);
 			backdrop-filter: none;
 			box-shadow: none;
 			&::before,
 			&::after {
 				display: none;
-			}
-			> .sf-meter[data-role='omp.composer.context'] {
-				visibility: hidden;
 			}
 		}
 		/* exit-lint: allow its exit is the island closing back into the composer (.closing below), never a fade */

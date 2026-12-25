@@ -520,6 +520,11 @@
 				color: #fff;
 			}
 		}
+		/* an approval in the composer's place, open and folded alike */
+		.sf-chat-reader .sf-col[data-role='omp.editor.ask.approval'] {
+			padding: 12px 12px 12px 18px;
+			border-radius: 24px;
+		}
 		/* An agent's question over the composer (omp-panels.css): an approval's command or diff
 		   scrolls in a shorter box; the answers at finger size. */
 		.sf-region.sf-dock
@@ -561,173 +566,328 @@
 				height: 18px;
 			}
 		}
-		/* Send: a 44px target drawn as the 32px disc it was (the disc its ::before), reaching 12px
-		   into the gap before it and over and under the bar, so it lays out as the disc did and the
-		   bar keeps room for its chips (bar.rs measures where it ends) */
-		.sf-chat-reader:not(.sf-folded) [data-role='omp.composer.send'].sf-kbd-tap {
-			position: relative;
-			width: var(--tp-ctl);
-			height: var(--tp-ctl);
-			margin: -6px 0 -6px -12px;
-			color: var(--t1);
+		/* ---------- the composer (view/composer_phone.rs): one box, its buttons 40px in
+		   44px targets, in every chat style. Nobody typing (folded): +, who a message goes to, the
+		   microphone, Send, in one row.
+		   Typing: the draft on top, and the model beside +. What else omp's bar holds is behind +; how
+		   full the context is, the ring in the model's button. omp's question in its place (above) is
+		   no composer: it keeps its opaque face */
+		.sf-chat-reader
+			.sf-col[data-composer-part='composer']:where(
+				:not([data-role^='omp.editor.ask'], [data-ask])
+			) {
+			--ph-btn: 40px;
+			gap: 0;
+			padding: 7px;
+			border-radius: 28px;
+			-stencil-rim: none;
+			box-shadow: inset 0 0 0 1px var(--l3);
+			/* the same face open and folded: never the small glass of a folded desktop bar */
+			background: var(--composer-face);
+			backdrop-filter: var(--composer-filter);
+			-stencil-backdrop-sense: none;
 			&::before {
-				content: '';
-				position: absolute;
-				left: 12px;
-				top: 6px;
-				width: 32px;
-				height: 32px;
+				display: none;
+			}
+			> .sf-meter[data-role='omp.composer.context'] {
+				display: none;
+			}
+			> :is([data-composer-part='fold-row'], .sf-editor) {
+				margin: 8px 11px 10px;
+			}
+			/* the box is the field: its editor is no well inside it, in a row or on its own */
+			.sf-editor {
+				padding: 0;
+				border-radius: 0;
+				background: none;
+				box-shadow: none;
+			}
+			/* nor are its rows narrowed or inset past the box's own padding, as a plain column's in the
+			   dock are (omp-chat-reader.css) */
+			> :is(.sf-editor, .sf-row[data-composer-part]) {
+				align-self: stretch;
+				width: auto;
+				max-width: none;
+			}
+			> :is(
+				.sf-editor,
+				.sf-row[data-composer-part='bar'],
+				.sf-row[data-composer-part]:not([data-role])
+			) {
+				padding-inline: 0;
+			}
+			> :is([data-role='omp.composer.focus'], [data-role='omp.composer.to']) {
+				margin: 4px 11px 0;
+			}
+			/* alone (a read-only view of a subagent), the header is the box's one row: no draft to
+			   set off */
+			> [data-role='omp.composer.focus']:only-child {
+				height: var(--ph-btn);
+				margin: 0 5px 0 11px;
+				padding-bottom: 0;
+				box-shadow: none;
+			}
+			> [data-composer-part='attachments'] {
+				margin: 5px 5px 0;
+			}
+		}
+		/* a /btw note keeps its ring: who the message goes to */
+		.sf-chat-reader .sf-col[data-role='omp.editor.btw'] {
+			box-shadow: inset 0 0 0 1px var(--accent-ring);
+		}
+		/* under a mode's bud the outline runs round both (omp-composer.css), in place of the ring */
+		.sf-chat-reader:not(.sf-folded) .sf-col[data-composer-part='composer'].sf-budded {
+			--bud-at: 28px;
+			box-shadow: none;
+			&::after {
+				-stencil-shape-stroke: 1px;
+				background: var(--l3);
+			}
+			&[data-role='omp.editor.btw']::after {
+				background: var(--accent-ring);
+			}
+		}
+		.sf-chat-reader.sf-folded
+			.sf-col[data-composer-part='composer']
+			> :is([data-composer-part='fold-row'], [data-composer-part='attachments'], .sf-editor) {
+			min-height: 0;
+			overflow: hidden;
+			opacity: 0;
+			pointer-events: none;
+			margin-top: 0;
+			margin-bottom: 0;
+		}
+		/* the draft's addressee is no row the view folds shut (composer.rs `composer_rows`) */
+		.sf-chat-reader.sf-folded
+			.sf-col[data-composer-part='composer']
+			> [data-role='omp.composer.to'] {
+			display: none;
+		}
+		.sf-chat-reader .sf-row[data-composer-part='bar'],
+		.sf-chat-reader.sf-folded .sf-row[data-composer-part='bar'] {
+			gap: 4px;
+			min-height: var(--ph-btn);
+			margin: 0;
+			> * {
+				-stencil-vibrancy: none;
+			}
+			> :is(
+				[data-composer-part='effort'],
+				[data-role='omp.composer.mode'],
+				[data-composer-part='rate'],
+				[data-composer-part='extras'],
+				[data-composer-part='usage'],
+				.sf-elsewhere
+			) {
+				display: none;
+			}
+			/* a growing gap (an empty row, a spacer) spreads a desktop's bar; here the caption takes the
+			   room between the buttons */
+			> :is(.sf-row:empty, .sf-col:empty, .sf-spacer) {
+				display: none;
+			}
+			/* the row's buttons, open and folded; a Send the program takes no tap on (omp's while it
+			   records) stays the hidden hint above */
+			> :is(
+				.sf-attach,
+				.sf-send,
+				[data-role='omp.composer.send']:where(:not(.sf-phone-hint)),
+				[data-role='omp.composer.stop'],
+				[data-role='omp.composer.skip'],
+				[data-role='omp.composer.dictation']
+			) {
+				position: relative;
+				inset: auto;
+				display: inline-flex;
+				flex: none;
+				align-items: center;
+				justify-content: center;
+				min-width: var(--ph-btn);
+				height: var(--ph-btn);
+				margin: 0;
+				padding: 0;
+				border: 0;
 				border-radius: 50%;
+				background: none;
+				box-shadow: none;
+				color: var(--t1);
+				opacity: 1;
+				transform: none;
+				pointer-events: auto;
+				.ico {
+					width: 21px;
+					height: 21px;
+				}
+				&:active {
+					scale: 0.94;
+				}
+				/* a finger's target, 44px round the 40px disc */
+				&::after {
+					content: '';
+					position: absolute;
+					inset: -2px;
+				}
+			}
+			> .sf-attach:active,
+			> [data-role='omp.composer.dictation']:active {
 				background: var(--fill-3);
 			}
-			.ico {
-				position: relative;
-				margin-left: 12px;
-				width: 16px;
-				height: 16px;
+			/* Send, Stop: the ink disc closing the row */
+			> :is(.sf-send, [data-role='omp.composer.send'], [data-role='omp.composer.stop']) {
+				order: 4;
+				background: var(--t1);
+				color: rgb(from var(--bg-2) r g b/1);
 			}
-		}
-		/* + (omp-chat-reader.css): Send's twin at the bar's other end, a 44px target drawn as a
-		   32px disc (its ::before) of the quiet fill, reaching 6px over and under the bar and into
-		   the gaps beside it, so it lays out as the disc does. It lies over the context meter's
-		   share and window, which run along the composer's foot under it */
-		.sf-chat-reader .sf-attach {
-			--sf-attach: var(--tp-ctl);
-			position: relative;
-			z-index: 4;
-			margin: -6px;
-			background: none;
-			box-shadow: none;
-			color: var(--t1);
-			&::before {
-				content: '';
-				position: absolute;
-				inset: 6px;
-				border-radius: 50%;
+			/* their labels are their names alone (omp-chat-reader.css); unclipped, for the target
+			   round the disc */
+			> :is([data-role='omp.composer.stop'], [data-role='omp.composer.skip']) {
+				overflow: visible;
+				color: transparent;
+			}
+			> [data-role='omp.composer.stop']::before {
+				inset: 0;
+				width: 12px;
+				height: 12px;
+				margin: auto;
+				border-radius: 2.5px;
+			}
+			> [data-role='omp.composer.skip'] {
+				order: 4;
+				box-shadow: inset 0 0 0 1px var(--warn-ring);
+				&::before {
+					scale: 1.25;
+				}
+			}
+			/* nothing to send: Send takes the tap and does nothing (`PhoneRow::mutes`) */
+			&.sf-blank > [data-role='omp.composer.send'] {
 				background: var(--fill-2);
-				transition: background-color 0.15s var(--ease);
+				color: var(--t3);
+				&:active {
+					scale: none;
+				}
 			}
-			&:active::before {
-				background: var(--fill-4);
-				transition-duration: 0s;
+			/* something to send while a turn runs: Send takes Stop's place */
+			&.sf-steers > [data-role='omp.composer.stop'] {
+				display: none;
 			}
-			.ico {
+			> .sf-ghost {
+				position: absolute;
+				inset: 0 0 auto auto;
+				translate: none;
+				pointer-events: none;
+			}
+			/* the microphone; recording, omp's own chip: a stop square, the voice and the time */
+			> [data-role='omp.composer.dictation'] {
+				order: 3;
+				&.sf-elsewhere {
+					display: none;
+				}
+				> .sf-icon {
+					width: 21px;
+					height: 21px;
+				}
+				&:is([data-tone='error'], [data-tone='pending']) {
+					padding: 0 14px;
+					border-radius: calc(var(--ph-btn) / 2);
+				}
+				&[data-tone='error'] {
+					background: var(--bad-tint);
+					color: var(--bad-ink);
+					> .sf-icon {
+						width: 11px;
+						height: 11px;
+					}
+				}
+				&[data-tone='pending'] {
+					background: var(--fill-2);
+				}
+			}
+			/* the model: a 34px pill in a 44px target, led by the context's ring */
+			> [data-composer-part='model'] {
+				order: 1;
 				position: relative;
-				width: 18px;
-				height: 18px;
+				flex: 0 1 auto;
+				min-width: 0;
+				height: 34px;
+				gap: 7px;
+				padding: 0 10px 0 12px;
+				border-radius: 17px;
+				font: 14px/1 var(--sans);
+				color: var(--t1);
+				animation: ph-fade 0.2s linear;
+				&::after {
+					content: '';
+					position: absolute;
+					inset: -5px 0;
+				}
+				> .sf-effort {
+					display: none;
+				}
+				/* a model that is a mere text lays its ring out as a row's does */
+				&:where(.sf-text) {
+					display: inline-flex;
+					align-items: center;
+				}
 			}
 		}
-		/* the folded composer's caption (view/composer.rs `sync_caption`): the top bar names the
-		   session, so the pill says who a message goes to, quiet as a placeholder, or shows the draft
-		   waiting behind its pen. While omp works, its status (`sync_status`: the Spindle, the turn's
-		   time, what it is doing) leads the pill in their place at the pill's type size, a draft left
-		   meanwhile its pen alone after it */
+		.sf-chat-reader.sf-folded .sf-row[data-composer-part='bar'] > [data-composer-part='model'] {
+			display: none;
+		}
+		/* Settings › Context line: on, the ring stands in for the model's own icon; off, no ring */
+		&:not(.tn-no-context) .sf-model-icon,
+		&.tn-no-context .sf-ctx {
+			display: none;
+		}
+		.sf-ctx {
+			--sf-ctx-ink: var(--accent);
+			order: -1;
+			flex: none;
+			width: 14px;
+			height: 14px;
+			border-radius: 50%;
+			background: conic-gradient(var(--sf-ctx-ink) calc(var(--sf-ctx, 0) * 1turn), var(--l4) 0);
+			mask-image: radial-gradient(
+				closest-side,
+				transparent calc(100% - 2.5px),
+				#000 calc(100% - 2px)
+			);
+			&[data-level='warn'] {
+				--sf-ctx-ink: var(--warn);
+			}
+			&[data-level='bad'] {
+				--sf-ctx-ink: var(--bad);
+			}
+		}
+		/* who a message goes to, as the row's placeholder, or the draft waiting behind its pen; it
+		   takes the room between the buttons, open too (unseen) */
 		.sf-chat-reader .sf-caption {
+			position: static;
+			order: 2;
+			flex: 1 1 0;
+			min-width: 0;
 			height: 24px;
-			margin-top: -12px;
+			margin: 0;
+			padding: 0 4px 0 0;
 			gap: 8px;
+			font: 16px/24px var(--sans);
 			.sf-caption-name {
 				color: var(--t3);
 			}
-			> .sf-col[data-role='omp.hud.status'] {
-				flex: 0 1 auto;
-				min-width: 0;
+			.sf-caption-draft {
+				font: 16px/24px var(--sans);
+				color: var(--t1);
 			}
-			.sf-row:is([data-role='omp.working'], [data-role='omp.hint.retry']) {
-				height: 24px;
-				padding: 0;
-				gap: 8px;
-				font: 15px/1 var(--sans);
-				color: var(--t2);
-			}
-			[data-role='omp.working'] :is(.sf-shimmer, [data-role='omp.working.label']) {
-				font: 15px/24px var(--sans);
-				letter-spacing: -0.003em;
-			}
-			[data-role='omp.working'] .sf-elapsed {
-				font: 13px/24px var(--sans);
-				font-variant-numeric: tabular-nums;
-			}
-			&.sf-busy > .sf-caption-name,
-			&.sf-busy .sf-caption-draft > span,
 			&.sf-drafted > .sf-caption-name {
 				display: none;
 			}
 		}
-		/* working, the caption is a grid: the Spindle, the turn's time over the cost (moved in from the
-		   bar's end, `sync_status`), a hairline down both, then what omp is doing, a draft's pen last */
-		.sf-chat-reader .sf-caption.sf-busy {
-			display: grid;
-			grid-template-columns: auto auto auto minmax(0, 1fr) auto;
-			align-content: center;
-			gap: 0 8px;
-			height: 32px;
-			margin-top: -16px;
-			> .sf-col[data-role='omp.hud.status'],
-			.sf-row[data-role='omp.working'] {
-				display: contents;
-			}
-			.sf-row[data-role='omp.working'] > * {
-				grid-row: 1 / 3;
-				align-self: center;
-			}
-			.sf-row[data-role='omp.working']
-				> :not(.sf-spinner, .sf-elapsed, .sf-shimmer, [data-role^='omp.working.']) {
-				display: none;
-			}
-			.sf-row[data-role='omp.working'] > .sf-spinner {
-				grid-column: 1;
-			}
-			.sf-row[data-role='omp.working'] > .sf-elapsed {
-				grid-column: 2;
-				grid-row: 1;
-				align-self: end;
-				font: 12px/15px var(--sans);
-				font-variant-numeric: tabular-nums;
-				color: var(--t2);
-			}
-			> [data-role='omp.composer.usage'] {
-				grid-column: 2;
-				grid-row: 2;
-				align-self: start;
-				padding: 0;
-				font: 11px/13px var(--sans);
-				font-variant-numeric: tabular-nums;
-			}
-			.sf-row[data-role='omp.working'] > [data-role='omp.working.sep'] {
-				grid-column: 3;
-				height: 22px;
-				margin: 0;
-			}
-			.sf-row[data-role='omp.working'] > :is(.sf-shimmer, [data-role='omp.working.label']) {
-				grid-column: 4;
-				display: block;
-				min-width: 0;
-				overflow: hidden;
-				text-overflow: ellipsis;
-				white-space: nowrap;
-			}
-			.sf-row[data-role='omp.hint.retry'] {
-				grid-column: 1 / 5;
-				grid-row: 1 / 3;
-			}
-			> .sf-caption-draft {
-				grid-column: 5;
-				grid-row: 1 / 3;
-			}
-		}
-		.sf-chat-reader [data-role='omp.composer.usage'] {
-			font-size: 11px;
-		}
-		/* the context meter keeps its look (the line on the composer's top edge, its share and window
-		   over it); folded, the pill under it is the target (a tap unfolds it), so a finger passes
-		   through the meter */
-		.sf-chat-reader.sf-folded .sf-meter[data-role='omp.composer.context'] {
-			pointer-events: none;
+		/* no + leads the row: the text starts where the draft does */
+		.sf-chat-reader .sf-row[data-composer-part='bar'].sf-no-attach > .sf-caption {
+			padding-left: 11px;
 		}
 		/* the HUD's chips: 44px to a finger, drawn where they were (their padding taken back by a
-		   negative margin) */
-		.sf-region.sf-dock .sf-row > .sf-text.sf-act.nowrap {
+		   negative margin); the composer's bar sizes its own */
+		.sf-region.sf-dock .sf-row:not([data-composer-part='bar']) > .sf-text.sf-act.nowrap {
 			display: inline-flex;
 			align-items: center;
 			justify-content: center;
@@ -787,6 +947,109 @@
 		/* an answer's link keeps its underline: a finger has no hover to show it */
 		.sf-region.sf-main.sf-chat-reader [data-role^='omp.assistant'] > .sf-md .md a {
 			text-decoration-color: var(--accent-border);
+		}
+		/* the /live call panel: phase and voice model on top, the wave, the words coming in, then the
+		   call's controls across the card. The program sends phase, model and controls as one row after
+		   the words, the controls in a row of their own or (omp 19.8.8 and older) straight in it; both
+		   rows dissolve into the body, which places their parts by `order` */
+		.sf-region.sf-dock
+			.sf-col[data-role='omp.dock.dialog']:has(> .sf-card[data-role='omp.app.live']) {
+			border-radius: 28px;
+			box-shadow: inset 0 0 0 1px var(--l3);
+			-stencil-rim: none;
+		}
+		.sf-card[data-role='omp.app.live'] {
+			background-image: none;
+			> .sf-card-body {
+				flex-flow: row wrap;
+				align-items: center;
+				gap: 6px;
+				padding: 6px 12px 12px;
+				> * {
+					flex: 0 0 100%;
+				}
+			}
+			.sf-row:is([data-role='omp.actions'], [data-role='omp.app.live.controls']) {
+				display: contents;
+			}
+			.sf-row[data-role='omp.actions'] > .sf-spacer {
+				display: none;
+			}
+			.sf-row[data-role='omp.actions'] > :is(.sf-spinner, [data-role='omp.app.live.phase']) {
+				min-height: 44px;
+				padding-left: 7px;
+				font: 500 15px/20px var(--sans);
+			}
+			.sf-button[data-role='omp.app.qbtn'] {
+				height: 44px;
+				margin-left: auto;
+				border-radius: var(--ctl-r-touch);
+				font: 500 13px/18px var(--sans);
+			}
+			.sf-meter[data-role='omp.app.live.wave'] {
+				order: 1;
+				flex: 0 0 calc(100% - 10px);
+				margin: 0 5px 5px;
+				.sf-mt-wave {
+					height: 36px;
+				}
+			}
+			.sf-text[data-role='omp.app.live.transcript'] {
+				order: 2;
+				padding: 0 5px 8px;
+				font: 400 15px/20px var(--sans);
+				.sf-t-accent {
+					color: var(--t1);
+				}
+			}
+			.sf-button:is([data-role='omp.btn'], [data-role^='omp.app.ibtn']) {
+				order: 3;
+				height: 44px;
+				min-width: 44px;
+				padding: 0 6px;
+				border-radius: var(--ctl-r-touch);
+				font: 500 15px/20px var(--sans);
+				color: var(--t1);
+				background: var(--fill-2);
+				&:active {
+					background: var(--fill-4);
+				}
+				.ico {
+					width: 19px;
+					height: 19px;
+				}
+			}
+			.sf-button[data-role^='omp.app.ibtn'] {
+				order: 4;
+			}
+			.sf-button[data-role='omp.btn'] {
+				flex: 1 0 auto;
+				/* Mute as the microphone (view/live_phone.rs), inverted while muted; the speaker's
+				   button follows it, whatever order omp sends them in */
+				&.sf-live-mic {
+					flex: 1 0 44px;
+					&.on {
+						color: var(--bg-2);
+						background: var(--t1);
+						&:active {
+							background: var(--t2);
+						}
+					}
+				}
+				/* End call: one fixed red under white text (4.9:1), not the theme's danger fill, because
+				   ending a call must stand out in every theme */
+				&.danger {
+					--end-call: #d52e43;
+					--end-call-press: color-mix(in oklab, var(--end-call), black 20%);
+					order: 5;
+					flex: 2 0 auto;
+					color: #fff;
+					background: var(--end-call);
+					&:active {
+						background: var(--end-call-press);
+					}
+				}
+			}
 		}
 	}
 }

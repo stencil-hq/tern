@@ -136,7 +136,7 @@ pub fn sends(node: &Node) -> Option<String> {
 /// What a drawn button keeps between passes: the keys drawn into its slot
 /// and the busy ring's node.
 #[derive(Default)]
-pub(super) struct Btn {
+pub(crate) struct Btn {
 	/// The key names drawn.
 	keys:         Vec<String>,
 	/// Whether [`Kbds`] has been attached to the keys slot.
@@ -205,7 +205,7 @@ pub fn draw(ui: &mut Document, el: NodeId, look: &Look<'_>) {
 /// names `el` `sf-button`, as the sheets expect: a node's button has it from
 /// the walk already, but one drawn into a kind's own element (a table cell, a
 /// bar, a menu's trigger) has only this.
-pub(super) fn sync(
+pub(crate) fn sync(
 	ui: &mut Document,
 	el: NodeId,
 	look: &Look<'_>,

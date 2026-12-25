@@ -63,7 +63,7 @@ const MEDIA: Record<string, true> = {
 	'lib/platform/styles/dialog.css': true,
 	'lib/platform/styles/menu.css': true,
 };
-/** Fixed palettes (syntax, lanes, flame hues, traffic lights, a color picker's spectrum): literals in their definitions only. */
+/** Fixed palettes (syntax, lanes, flame hues, traffic lights, a color picker's spectrum, End call's red): literals in their definitions only. */
 const PALETTES: [RegExp, RegExp][] = [
 	[/^lib\/highlight\/styles\/highlight\.css$/, /^--tk-/],
 	[/^lib\/termview\/styles\/termview\.css$/, /^--(ansi\d+|tv-)/],
@@ -72,6 +72,7 @@ const PALETTES: [RegExp, RegExp][] = [
 	[/^app\/tern\/styles\/disasm\.css$/, /^--da-/],
 	[/^lib\/devtools\/styles\/[\w-]+\.css$/, /^--(dt|perf|an)-/],
 	[/^app\/tern\/styles\/profiler\.css$/, /^--fl-/],
+	[/^app\/tern-surface\/styles\/omp-phone\.css$/, /^--end-call(-press)?$/],
 	[/^lib\/theme-geist\/styles\/product\.css$/, /^--ink-pen/],
 	[/^lib\/canvas\/styles\/canvas\.css$/, /^--cv-spectrum$/],
 ];

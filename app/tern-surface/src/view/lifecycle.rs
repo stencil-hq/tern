@@ -39,6 +39,7 @@ impl View {
 			walk: Walk::default(),
 			dock_motion: DockMotion::default(),
 			composer: Composer::default(),
+			live: LiveCall::default(),
 			fit: Fits::default(),
 			transcript: Transcript {
 				blocks:        Blocks::new(),
@@ -440,7 +441,6 @@ impl View {
 			env.wrap_code.then_some("sf-wrap-code"),
 			fresh.then_some("sf-fresh"),
 			env.compact.then_some("sf-compact"),
-			st.look.skin.map(Chat::class),
 			st.look
 				.skin
 				.filter(|chat| chat.sized())
@@ -459,6 +459,31 @@ impl View {
 					if let Some(class) = new {
 						ui.add_class(el, class);
 					}
+				}
+				*old = new;
+			}
+		}
+		// A phone has one composer, the Reader's floating box, under every
+		// style's transcript and in a surface no chat style draws: its row
+		// ([`sync_phone`]) is only whole with that sheet.
+		let skin = st.look.skin.map(Chat::class);
+		let dock = st
+			.look
+			.skin
+			.or_else(|| (env.phone && composer_node(st, surface.doc()).is_some()).then_some(env.chat))
+			.map(|chat| chat.dock(env.phone).class());
+		for ((&el, old), new) in st
+			.regions
+			.iter()
+			.zip(&mut st.sync.skins)
+			.zip([skin, dock, skin])
+		{
+			if *old != new {
+				if let Some(class) = *old {
+					ui.remove_class(el, class);
+				}
+				if let Some(class) = new {
+					ui.add_class(el, class);
 				}
 				*old = new;
 			}
@@ -582,6 +607,8 @@ impl View {
 		changed |= refocus(&mut cx);
 		send_unsent(&mut cx);
 		changed |= redraw_edited(&mut cx);
+		changed |= sync_phone(&mut cx);
+		changed |= sync_live(&mut cx);
 		let blobs = env.surfaces.blob_version();
 		if cx.st.resources.blob_version != blobs {
 			cx.st.resources.blob_version = blobs;
