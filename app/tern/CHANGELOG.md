@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- Disconnecting from a host also forgot it; it now stays saved until you forget it, and reconnects at launch while Reconnect to remote hosts is on
+- The open host switcher listed the saved hosts as they were when it opened; it now follows hosts that join or leave the window meanwhile
+
 ## 1.0.4
 
 ### Added

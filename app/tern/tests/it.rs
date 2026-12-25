@@ -14,6 +14,7 @@ mod cli;
 mod cloud;
 mod cross_session;
 mod daemon;
+mod disconnect_host;
 mod dock_ask;
 mod draft;
 mod files_delete;

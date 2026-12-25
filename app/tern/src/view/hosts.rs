@@ -222,8 +222,13 @@ pub struct Hosts {
 	dialog:    Dialog,
 	/// What the palette's Hosts scope does.
 	pub pick:  Pick,
-	/// The disconnected saved hosts offered when switching or forgetting.
+	/// The disconnected saved hosts offered when switching or forgetting, as
+	/// the palette lists them: its rows index them, so only listing replaces
+	/// them ([`sync_saved`]).
 	pub saved: Vec<crate::daemon::remote::SavedHost>,
+	/// The addresses of the window's hosts [`Self::saved`] was read beside;
+	/// `None` reads it anew.
+	beside:    Option<Vec<String>>,
 	/// Updates of remote hosts under way.
 	#[cfg(desktop)]
 	updates:   update::Updates,
@@ -973,14 +978,15 @@ fn host_rtt(app: &Tern, id: HostId) -> Option<u128> {
 	app.session.pane_rtt(pane.id).map(|d| d.as_millis())
 }
 
-/// Disconnects from host `id` and says so; a cloud machine's host asks
-/// first, since disconnecting releases the machine ([`super::cloud`]).
+/// Disconnects from host `id` and says so; it stays saved, to connect to
+/// again or to forget ([`forget_saved`]). A cloud machine's host asks first,
+/// since disconnecting releases the machine ([`super::cloud`]).
 pub fn disconnect(app: &mut Tern, id: HostId) {
-	let Some(name) = app
+	let Some((name, address)) = app
 		.session
 		.host(id)
 		.filter(|h| !h.is_local())
-		.map(|h| h.name.clone())
+		.map(|h| (h.name.clone(), h.address().to_owned()))
 	else {
 		return;
 	};
@@ -990,11 +996,20 @@ pub fn disconnect(app: &mut Tern, id: HostId) {
 		return;
 	}
 	#[cfg(native)]
-	app.session.disconnect_host(id);
+	app.session.detach_host(id);
+	// A host is saved once it first connected: one that never did is gone.
+	let saved = !app.session.is_ephemeral()
+		&& crate::daemon::remote::hosts()
+			.iter()
+			.any(|h| h.spec.to_string() == address);
 	stencil_kit::toast(
 		&mut app.ui,
 		&tr!("stage.hosts.disconnected_from", name = AsRef::<str>::as_ref(&name)),
-		&tr!("stage.hosts.its_sessions_keep_running_there"),
+		&if saved {
+			tr!("phone.hosts.its_sessions_keep_running_there_settings_hosts_can")
+		} else {
+			tr!("stage.hosts.its_sessions_keep_running_there")
+		},
 	);
 	app.render();
 }
@@ -1005,9 +1020,7 @@ pub fn disconnect(app: &mut Tern, id: HostId) {
 pub fn open_pick(app: &mut Tern, pick: Pick) {
 	palette::open(app);
 	app.hosts.pick = pick;
-	if matches!(pick, Pick::Switch | Pick::Forget) && !app.session.is_ephemeral() {
-		app.hosts.saved = unconnected(app);
-	}
+	app.hosts.beside = None;
 	palette::set_scope(app, palette::Scope::Hosts);
 }
 
@@ -1083,18 +1096,24 @@ pub(super) fn connect_saved(app: &mut Tern, address: &str) {
 	app.render();
 }
 
-/// The saved hosts not in the window now.
-fn unconnected(app: &Tern) -> Vec<crate::daemon::remote::SavedHost> {
+/// Reads the saved hosts not in the window for the palette's rows about to
+/// be listed: as the pick opens, then only once a host joined or left the
+/// window, not on every keystroke.
+pub(super) fn sync_saved(app: &mut Tern) {
+	if !matches!(app.hosts.pick, Pick::Switch | Pick::Forget) || app.session.is_ephemeral() {
+		return;
+	}
+	let shown = app.session.hosts().iter().map(|h| h.address());
+	if let Some(beside) = &app.hosts.beside
+		&& shown.clone().eq(beside.iter().map(String::as_str))
+	{
+		return;
+	}
+	let beside: Vec<String> = shown.map(str::to_owned).collect();
 	let mut saved = crate::daemon::remote::hosts();
-	saved.retain(|h| {
-		let address = h.spec.to_string();
-		!app
-			.session
-			.hosts()
-			.iter()
-			.any(|shown| shown.address() == address)
-	});
-	saved
+	saved.retain(|h| !beside.contains(&h.spec.to_string()));
+	app.hosts.saved = saved;
+	app.hosts.beside = Some(beside);
 }
 
 /// Forget…: asks first, saying exactly what goes, then takes host `spec`
