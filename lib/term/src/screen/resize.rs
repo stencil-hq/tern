@@ -150,6 +150,7 @@ impl Screen {
 			.unwrap_or_else(|| std::mem::take(&mut self.grid));
 		let grid_content = reflow::content_rows(main_grid.iter());
 		let content_before = history_len + grid_content;
+		let main_cursor = main_active.then_some(cursor);
 		let mut track = vec![
 			// The main savepoint, then the cursor (which is only tracked on
 			// the main screen), then where the source grid begins: kitty keeps
@@ -159,7 +160,7 @@ impl Screen {
 				history_len + main_saved.map_or_default(|saved| saved.0),
 				main_saved.map_or_default(|saved| saved.1),
 			),
-			(history_len + cursor.0, cursor.1),
+			(history_len + main_cursor.map_or_default(|c| c.0), main_cursor.map_or_default(|c| c.1)),
 			(history_len, 0),
 		];
 		let seam_clean = history_len == 0

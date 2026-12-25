@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Resizing a terminal pane while in a full-screen program could push shell output into scrollback and leave a blank screen on exit
+
 ## 1.0.4
 
 ### Added
