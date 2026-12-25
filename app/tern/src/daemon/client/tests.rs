@@ -306,6 +306,30 @@ fn a_hello_nobody_takes_is_silent() {
 	assert!(matches!(ConnectError::from(error), ConnectError::Silent));
 }
 
+/// A daemon saving its state holds its lock and may still accept: the
+/// wait for it to go asks the lock first, so it makes no connection for
+/// the daemon to take as a window and detach while it stops.
+#[cfg(unix)]
+#[test]
+fn waiting_for_a_stopping_daemon_connects_to_nothing_while_it_holds_its_lock() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let socket = super::super::private_socket(dir.path());
+	let lock = std::fs::File::create(transport::lock_path(&socket)).expect("lock file");
+	lock.try_lock().expect("claims the socket");
+	let wait = Duration::from_millis(20);
+	assert!(!gone_within(&socket, wait), "claimed but not listening yet");
+
+	let listener = std::os::unix::net::UnixListener::bind(&socket).expect("listens");
+	listener.set_nonblocking(true).expect("nonblocking");
+	assert!(!gone_within(&socket, wait), "it holds its lock");
+	let error = listener.accept().expect_err("nothing connected to it");
+	assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+
+	drop(listener);
+	drop(lock);
+	assert!(gone_within(&socket, Duration::from_secs(1)), "the lock and the socket are free");
+}
+
 /// Why [`Refusing`] cannot become another build in place.
 #[cfg(unix)]
 const NO_HANDOFF: &str = "cannot write the handoff file";

@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Stopping or restarting the session daemon no longer floods its log with thousands of “daemon client detached” lines
+
 ## 1.0.4
 
 ### Added
