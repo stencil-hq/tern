@@ -1286,6 +1286,41 @@ fn a_surface_program_is_not_named_after_the_command_line_that_started_it() {
 }
 
 #[test]
+fn a_chats_tab_is_offered_its_whole_title() {
+	const TITLE: &str = "PI: Launch pilot and recon of the parser";
+	let mut s = session();
+	let id = s.focus_id().expect("a pane");
+	let tidy = |s: &Session| s.tidy_name(s.tab().expect("a tab").id);
+
+	// Typed at a shell: the command line runs while the chat shows.
+	let omp = tsp("o", serde_json::json!({"id": "s:1", "mode": "inline", "role": "omp.session"}));
+	let start = format!("\x1b]133;C;cmdline=omp\x07{omp}\x1b]0;{TITLE}\x07");
+	showing(&mut s, id, &start);
+	assert_eq!(tidy(&s), None, "the tab shows it already");
+	s.rename_tab(Some("mine"));
+	assert_eq!(tidy(&s).as_deref(), Some(TITLE));
+
+	// Asleep, no surface of it is live and no command line runs.
+	let pane = s.pane_mut(id).expect("the pane");
+	pane.term = None;
+	pane.commands.running = None;
+	pane.hibernate_meta = Some(HibernatedMeta {
+		snapshot:         1,
+		mirror_gen:       1,
+		title:            TITLE.to_owned(),
+		cwd:              String::from("/tmp"),
+		cols:             80,
+		rows:             24,
+		omp_session_file: Some(String::from("/tmp/s.jsonl")),
+		header:           bytes::Bytes::new(),
+		tail_screen:      bytes::Bytes::new(),
+		loaded:           Vec::new(),
+		rebuilt:          false,
+	});
+	assert_eq!(tidy(&s).as_deref(), Some(TITLE));
+}
+
+#[test]
 fn a_streamed_surface_frame_changes_the_pane_screen_not_the_session() {
 	let mut s = session();
 	let id = s.focus_id().expect("a pane");
