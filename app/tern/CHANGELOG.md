@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- An image shown at a huge size could crash its pane or put the cursor in the wrong place
+
 ## 1.0.4
 
 ### Added

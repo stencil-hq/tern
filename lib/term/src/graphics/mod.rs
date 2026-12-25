@@ -509,10 +509,10 @@ impl Graphics {
 					src_y: p.src_y,
 					src_width: p.src_width,
 					src_height: p.src_height,
-					num_cols: p.num_cols,
-					num_rows: p.num_rows,
-					effective_num_cols: p.effective_num_cols,
-					effective_num_rows: p.effective_num_rows,
+					num_cols: p.num_cols.min(placement::MAX_CELLS),
+					num_rows: p.num_rows.min(placement::MAX_CELLS),
+					effective_num_cols: p.effective_num_cols.min(placement::MAX_CELLS),
+					effective_num_rows: p.effective_num_rows.min(placement::MAX_CELLS),
 					cell_x_offset: p.cell_x_offset,
 					cell_y_offset: p.cell_y_offset,
 					z_index: p.z_index,
@@ -3032,16 +3032,16 @@ impl PlacementView {
 			1.0
 		};
 		let (right, bottom) = if self.num_rows > 0 {
-			let bottom = (self.row + self.num_rows as i32) as f32 * ch;
+			let bottom = (self.row as f32 + self.num_rows as f32) * ch;
 			let right = if self.num_cols > 0 {
-				(self.col + self.num_cols as i32) as f32 * cw
+				(self.col as f32 + self.num_cols as f32) * cw
 			} else {
 				left + (bottom - top) * aspect
 			};
 			(right, bottom)
 		} else {
 			let right = if self.num_cols > 0 {
-				(self.col + self.num_cols as i32) as f32 * cw
+				(self.col as f32 + self.num_cols as f32) * cw
 			} else {
 				left + self.src_width
 			};
@@ -3554,6 +3554,38 @@ mod tests {
 			(normalized.0 - 0.2).abs() < 1e-6 && (normalized.3 - 0.3).abs() < 1e-6,
 			"{normalized:?}"
 		);
+	}
+
+	#[test]
+	fn a_huge_size_at_a_huge_offset_can_be_drawn() {
+		let mut game = Graphics::new();
+		send(&mut game, &ctx(), "a=T,f=24,i=1,p=1,s=1,v=1", &rgb(1, 1));
+		let relative = "a=p,i=1,p=2,P=1,Q=1,H=1073741824,V=1073741824,c=4294967295,r=4294967295";
+		send(&mut game, &ctx(), relative, b"");
+		let views = game.visible_placements();
+		let view = views
+			.iter()
+			.find(|v| v.placement_id == 2)
+			.expect("a placement");
+		assert_eq!((view.row, view.col), (1 << 30, 1 << 30));
+		let rect = view.dest_rect(ctx().cell);
+		assert!(rect.w > 0.0 && rect.h > 0.0);
+	}
+
+	#[test]
+	fn a_restored_placement_has_a_bounded_size() {
+		let mut game = Graphics::new();
+		send(&mut game, &ctx(), "a=T,f=24,i=1,s=1,v=1,c=1,r=1", &rgb(1, 1));
+		let mut saved = game.save_snapshot().expect("a snapshot");
+		// What a version without the bound saved for `c=4294967295,r=2147483648`.
+		let placement = &mut saved.images[0].placements[0];
+		(placement.num_cols, placement.effective_num_cols) = (u32::MAX, u32::MAX);
+		(placement.num_rows, placement.effective_num_rows) = (1 << 31, 1 << 31);
+		let mut restored = Graphics::new();
+		assert!(restored.restore_snapshot(saved));
+		let view = restored.visible_placements().pop().expect("a placement");
+		let max = placement::MAX_CELLS;
+		assert_eq!((view.num_cols, view.num_rows, view.cols, view.rows), (max, max, max, max));
 	}
 
 	#[test]
