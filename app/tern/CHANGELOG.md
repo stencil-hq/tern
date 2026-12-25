@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Plugins can set `min_tern_version` in `plugin.toml` so Tern tells you which release you need before installing or loading them
+
 ## 1.0.4
 
 ### Added
