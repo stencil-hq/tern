@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- In Files, symbols on folders such as `apps` and `images` overlapped the folder outline
+
 ## 1.0.4
 
 ### Added
