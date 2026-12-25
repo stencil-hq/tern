@@ -1197,12 +1197,8 @@ impl Session {
 			let here = |pane: u64| hosts::host_of(pane) == LOCAL;
 			for event in self.plugin.events.get(heard..).unwrap_or_default() {
 				let hook = match event {
-					Event::CommandStarted { pane, line } => HostEvent::CommandStarted {
-						pane: *pane,
-						line: line.clone(),
-						cwd:  self
-							.pane(*pane)
-							.map(|p| p.dir.path.to_string_lossy().into_owned()),
+					Event::CommandStarted { pane, line, cwd } => {
+						HostEvent::CommandStarted { pane: *pane, line: line.clone(), cwd: cwd.clone() }
 					},
 					Event::CommandFinished { pane, line, status, took_ms } => {
 						HostEvent::CommandFinished {

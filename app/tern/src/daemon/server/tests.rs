@@ -191,6 +191,79 @@ fn viewer_settings_keep_only_a_windows_allowed_keys_until_it_leaves() {
 	assert!(daemon.hubs.viewers.read().is_empty(), "forgotten with the window");
 }
 
+#[cfg(desktop)]
+#[test]
+fn host_plugins_hear_the_directory_at_each_command_start() {
+	use tern_plugins::{effect::Effect, host::Out};
+
+	use crate::session::{Session, tests::Played};
+
+	let dir = tempfile::tempdir().unwrap();
+	let probe = dir.path().join("probe");
+	std::fs::create_dir(&probe).unwrap();
+	std::fs::write(
+		probe.join("plugin.toml"),
+		"schema = 1\nid = \"probe\"\nname = \"Probe\"\nversion = \"1\"\nhost = \"host.luau\"\n",
+	)
+	.unwrap();
+	std::fs::write(
+		probe.join("host.luau"),
+		r#"
+		local tern = require("tern")
+		tern.on("command_started", function(ev, cx)
+			cx:toast("info", ev.line .. ":" .. tostring(ev.cwd))
+		end)
+	"#,
+	)
+	.unwrap();
+	crate::plugins::use_dir_here(dir.path().to_owned());
+	let output = concat!(
+		"\x1b]133;C;cmdline=first\x07\x1b]133;D;0\x07",
+		"\x1b]7;file:///tmp\x07\x1b]133;C;cmdline=second\x07",
+		"\x1b]7;file:///\x07\x1b]133;D;0\x07\x1b]133;C;cmdline=last\x07",
+	);
+	let toast = |effect| match effect {
+		Effect::Toast { text, .. } => Some(text),
+		_ => None,
+	};
+	let (_wake, mut daemon) = profile_daemon();
+	daemon.load_plugins(&Settings::default());
+	fed_pane(&mut daemon, 7, "");
+	written(&mut daemon, 7, output.as_bytes());
+	let runtime = daemon.hubs.plugins.as_ref().unwrap();
+	let mut remote = Vec::new();
+	let until = Instant::now() + Duration::from_secs(5);
+	while !runtime.quiet() {
+		assert!(Instant::now() < until, "host plugin busy");
+		for out in runtime.drain() {
+			if let Out::Effects { effects, .. } = out {
+				remote.extend(effects.into_iter().filter_map(toast));
+			}
+		}
+	}
+
+	let mut session = Session::new(Settings::default(), dir.path().to_owned(), true);
+	session.reload_plugins();
+	let id = session.focus_id().unwrap();
+	let inbox = Inbox::new();
+	let screen = stencil_term::Screen::new(80, 24);
+	session.pane_mut(id).unwrap().term = Some(Terminal::remote(screen, Played, &inbox));
+	inbox.push(output.as_bytes());
+	session.poll();
+	while !session.plugins_quiet() {
+		assert!(Instant::now() < until, "standalone plugin busy");
+		session.poll();
+	}
+	let local: Vec<_> = session
+		.out
+		.take_plugin_effects()
+		.into_iter()
+		.filter_map(|(_, e)| toast(e))
+		.collect();
+	let expected = ["first:nil", "second:/tmp", "last:/"];
+	assert_eq!([remote, local], [expected, expected]);
+}
+
 #[test]
 fn live_credit_travels_with_output_only_to_windows_that_parse_it() {
 	let (_, notes) = channel().unwrap();

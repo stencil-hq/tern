@@ -1334,7 +1334,7 @@ fn event_table(lua: &Lua, event: &Event) -> mlua::Result<Table> {
 			t.set("pane", lua_id(*pane))?;
 		},
 		Event::TabCreated { tab } | Event::TabClosed { tab } => t.set("tab", lua_id(*tab))?,
-		Event::CommandStarted { pane, line } => {
+		Event::CommandStarted { pane, line, .. } => {
 			t.set("pane", lua_id(*pane))?;
 			t.set("line", line.as_str())?;
 		},

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Plugins
+
+- Host `command_started` handlers could see a later working directory instead of the one reported when the command began
+
 ## 1.0.4
 
 ### Added

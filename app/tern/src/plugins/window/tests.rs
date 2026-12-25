@@ -474,7 +474,11 @@ fn command_flood_is_bounded_and_yields_to_timers_and_lifecycle() {
 	app.session
 		.plugin
 		.events
-		.extend((0..3 * EVENT_LIMIT).map(|n| Event::CommandStarted { pane: 1, line: n.to_string() }));
+		.extend((0..3 * EVENT_LIMIT).map(|n| Event::CommandStarted {
+			pane: 1,
+			line: n.to_string(),
+			cwd:  None,
+		}));
 	app.session
 		.plugin
 		.events

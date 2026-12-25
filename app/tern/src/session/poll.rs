@@ -160,7 +160,7 @@ impl Session {
 							.prompts
 							.observe(pane.id, &pane.dir.path, Some(state), new_prompt);
 					},
-					ShellEvent::CommandStarted { cmdline } => {
+					ShellEvent::CommandStarted { cmdline, cwd } => {
 						pane.commands.handles.command_started();
 						self.out.completions.push(Completing::Moved(pane.id));
 						self
@@ -169,6 +169,7 @@ impl Session {
 							.push(crate::plugins::Event::CommandStarted {
 								pane: pane.id,
 								line: cmdline.clone(),
+								cwd,
 							});
 						pane.commands.generation = pane
 							.commands
