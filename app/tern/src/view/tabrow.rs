@@ -169,9 +169,10 @@ pub(super) enum Content<'a> {
 		peer:     u32,
 		headed:   bool,
 	},
-	/// `activity`: what the tab's agent says it is doing, a second line
-	/// under the title (empty: none; [`Settings::tab_activity`](crate::settings::Settings)).
-	Vertical { hits: &'a [usize], activity: &'a str },
+	/// `sub`: a second line under the title (empty: none), its agent's
+	/// activity when `activity` ([`Settings::tab_activity`](crate::settings::Settings)),
+	/// else where the tab is ([`tabbar::whereabouts`]).
+	Vertical { hits: &'a [usize], sub: &'a str, activity: bool },
 }
 
 pub(super) struct Row<'a> {
@@ -195,8 +196,8 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 		Content::Bar { faces, sub, activity, post, peer, headed } => {
 			(true, faces, sub, activity, post, peer, headed, &[][..])
 		},
-		Content::Vertical { hits, activity } => {
-			(false, &[][..], activity, !activity.is_empty(), false, 0, false, hits)
+		Content::Vertical { hits, sub, activity } => {
+			(false, &[][..], sub, activity, false, 0, false, hits)
 		},
 	};
 	let props = Props {
@@ -255,7 +256,7 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 	ui!(patch doc, root =>
 		<button class={if bar { "tt kit-tab" } else { "nav-row" }} class:on={row.on}
 			class:picked={row.picked} class:working={row.deck.working()} class:post={post}
-			class:headed={headed} class:act-on={!bar && !sub.is_empty()}
+			class:headed={headed} class:two-line={!bar && !sub.is_empty()}
 			class:tn-pc={peer > 0} class:odd={peer % 2 == 1} data-tc={row.color.map(TabColor::key)}
 			role={bar.then_some("tab")} aria-current={(!bar && row.on).then_some("page")}
 			aria-selected={bar.then_some(if row.on { "true" } else { "false" })}
@@ -276,7 +277,7 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 						}
 					</span>
 					if !sub.is_empty() {
-						<span class="act">{sub}</span>
+						<span class="sub">{sub}</span>
 					}
 				</span>
 			}

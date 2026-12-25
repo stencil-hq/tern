@@ -407,24 +407,13 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 				title: deck.beside(title),
 				color: t.color,
 				limits: t.limits,
-				// Where the tab lists show a second line (rail, side lists), it
-				// leads with what the tab's icons say in words: the state a
-				// glyph's tint and badge alone would leave to guess. With
-				// Settings::tab_activity, what the agent says it is doing takes
-				// the line while it works: the words for the state, and more.
-				sub: if let Some(activity) = activity {
-					activity.to_owned()
-				} else {
-					let place = if panes > 1 {
-						stencil_i18n::tr!("core.tabbar.panes", cwd = cwd.as_str(), count = panes)
-					} else {
-						cwd
-					};
-					match deck.mark().filter(|_| layout.is_some()) {
-						Some(mark) => format!("{} · {place}", mark.sentence()),
-						None => place,
-					}
-				},
+				// With Settings::tab_activity, what the agent says it is doing
+				// takes the line while it works: the words for the state, and
+				// more.
+				sub: activity.map_or_else(
+					|| whereabouts(deck.mark().filter(|_| layout.is_some()), cwd, panes),
+					str::to_owned,
+				),
 				activity: activity.is_some(),
 				panes,
 				on,
@@ -438,6 +427,23 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 			}
 		})
 		.collect()
+}
+
+/// A tab's second line in Rail: what its icons say in words (`mark`, the
+/// state a glyph's tint and badge alone would leave to guess), then its
+/// focused leaf's directory `cwd`, with the pane count when split. Rail's
+/// own column and its side list ([`super::vtabs`]) show it.
+pub fn whereabouts(mark: Option<deck::Mark>, cwd: String, panes: usize) -> String {
+	let place = if panes > 1 {
+		stencil_i18n::tr!("core.tabbar.panes", cwd = cwd.as_str(), count = panes)
+	} else {
+		cwd
+	};
+	match mark {
+		Some(mark) if place.is_empty() => mark.sentence(),
+		Some(mark) => format!("{} · {place}", mark.sentence()),
+		None => place,
+	}
 }
 
 /// Tab `t`'s name: a plugin's title (`tern.chrome.tab_title`), else the

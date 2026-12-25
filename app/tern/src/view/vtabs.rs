@@ -7,8 +7,10 @@
 //! row instead, [`reveal_active`]), each row a Deck icon (its tiles wearing
 //! their panes' states), the title (a glint sweeping it while the pane it
 //! names works, [`Deck::working`]), the shortcut where it fits and the color
-//! label, with a filter at the foot. With remote hosts in the window the list
-//! spans hosts: each remote host heads its sessions with its name and
+//! label, with a filter at the foot. In Rail a second line under the title
+//! says the tab's state in words and its directory, as the tabs of rail's own
+//! column do ([`tabbar::whereabouts`]). With remote hosts in the window the
+//! list spans hosts: each remote host heads its sessions with its name and
 //! connection — a steady dot while live, a shimmer while reconnecting, a
 //! red dot and Retry once it gave up — and a press on the head opens the
 //! host popover ([`super::hosts`]). This Mac's sessions come first, headed
@@ -105,7 +107,7 @@ impl Reaction for Vtabs {
 use crate::{
 	limits::Limits,
 	session::{
-		Session, TabColor,
+		Pane, Session, TabColor,
 		hosts::{self, HostId, HostState, host_of},
 	},
 	settings::{Layout, TabOrientation},
@@ -155,9 +157,12 @@ struct Row {
 	/// its shortcut and number pick); `None` for a tab they leave out
 	/// (another session's, unless the numbers run through every session).
 	nth:      Option<usize>,
-	/// What its focused pane's agent says it is doing, while
+	/// Its second line (empty: none): its agent's activity, else in Rail
+	/// where it is ([`tabbar::whereabouts`]).
+	sub:      String,
+	/// `sub` is what its focused pane's agent says it is doing, while
 	/// [`Settings::tab_activity`](crate::settings::Settings) shows it.
-	activity: Option<String>,
+	activity: bool,
 }
 
 /// One host's head ([`heads`]).
@@ -420,9 +425,11 @@ fn heads(s: &Session) -> Vec<Head> {
 /// ([`Session::listed_spaces`]): the order stays put as sessions are
 /// switched. `picked`: the tabs picked together ([`tabbar::picked`]). A
 /// plugin's `tern.chrome.tab_title` titles the rows where it gives one.
+/// `layout`: the window's ([`super::shell::layout`]).
 fn groups(
 	s: &Session,
 	plugins: &crate::plugins::Window,
+	layout: Option<Layout>,
 	query: &str,
 	picked: &[u64],
 ) -> Vec<Group> {
@@ -456,6 +463,19 @@ fn groups(
 					let title = deck.beside(title);
 					let option = ListboxRow { label: title, ..ListboxRow::default() };
 					let hits = option.matches(query)?.hits;
+					let pane = s.pane(tab.focused_leaf());
+					let activity = pane
+						.filter(|_| s.settings.tab_activity)
+						.and_then(Pane::activity);
+					let sub = match activity {
+						Some(activity) => activity.to_owned(),
+						None if layout == Some(Layout::Rail) => tabbar::whereabouts(
+							deck.mark(),
+							pane.map_or_default(|p| s.place(p).label),
+							tab.root.leaves().len(),
+						),
+						None => String::new(),
+					};
 					Some(Row {
 						tab: tab.id,
 						title: option.label,
@@ -468,11 +488,8 @@ fn groups(
 						named,
 						labels: s.tab_labels(tab),
 						nth: (global || current).then_some(first + nth),
-						activity: s
-							.settings
-							.tab_activity
-							.then(|| s.pane(tab.focused_leaf())?.activity().map(str::to_owned))
-							.flatten(),
+						sub,
+						activity: activity.is_some(),
 					})
 				})
 				.collect();
@@ -518,7 +535,8 @@ fn sync(app: &mut Tern) {
 	}
 	let input = app.vtabs.field.expect("mounted tab filter").input;
 	let query = app.ui.input_value(input).trim();
-	let mut groups = groups(&app.session, &app.plugins, query, &tabbar::picked(app));
+	let layout = super::shell::layout(app);
+	let mut groups = groups(&app.session, &app.plugins, layout, query, &tabbar::picked(app));
 	let heads = heads(&app.session);
 	let empty = groups
 		.is_empty()
@@ -765,7 +783,8 @@ fn patch_row(doc: &mut Document, root: NodeId, row: &Row) {
 		nth:     row.nth,
 		content: tabrow::Content::Vertical {
 			hits:     &row.hits,
-			activity: row.activity.as_deref().unwrap_or_default(),
+			sub:      &row.sub,
+			activity: row.activity,
 		},
 	});
 }
@@ -1183,10 +1202,10 @@ pub(in crate::view) mod tests {
 		assert_eq!(retries(&app), 0);
 	}
 
-	/// The activity lines the side tabs show, top to bottom.
-	fn activity_lines(app: &Tern) -> Vec<String> {
+	/// The second lines the side tabs show, top to bottom.
+	fn second_lines(app: &Tern) -> Vec<String> {
 		app.ui
-			.query_all(".tn-vt .nav-row .act")
+			.query_all(".tn-vt .nav-row .sub")
 			.expect("parses")
 			.into_iter()
 			.map(|n| app.ui.text_content(n))
@@ -1237,12 +1256,15 @@ pub(in crate::view) mod tests {
 		// "Running the checkout tests"
 		let working = b"\x1b]7501;state=working:app=omp:msg=UnVubmluZyB0aGUgY2hlY2tvdXQgdGVzdHM=\x07";
 		print(&mut app, working);
-		assert!(activity_lines(&app).is_empty(), "off by default");
+		assert!(second_lines(&app).is_empty(), "off by default");
 
 		app.session.settings.tab_activity = true;
 		app.render();
-		assert_eq!(activity_lines(&app), ["Running the checkout tests"]);
-		let rows = app.ui.query_all(".tn-vt .nav-row.act-on").expect("parses");
+		assert_eq!(second_lines(&app), ["Running the checkout tests"]);
+		let rows = app
+			.ui
+			.query_all(".tn-vt .nav-row.two-line")
+			.expect("parses");
 		let &[row] = rows.as_slice() else {
 			panic!("one row says it, not {}", rows.len())
 		};
@@ -1259,7 +1281,7 @@ pub(in crate::view) mod tests {
 
 		// "Allow edit?"
 		print(&mut app, b"\x1b]7501;state=blocked:kind=permission:app=omp:msg=QWxsb3cgZWRpdD8=\x07");
-		assert_eq!(activity_lines(&app), ["Allow edit?"]);
+		assert_eq!(second_lines(&app), ["Allow edit?"]);
 
 		app.session.settings.tabs = TabOrientation::Horizontal;
 		app.session.settings.layout = Layout::Rail;
@@ -1280,16 +1302,56 @@ pub(in crate::view) mod tests {
 			&mut app,
 			b"\x1b]7501;state=working:app=omp\x07\x1b]7501;id=jobs/1:state=working:title=QnVpbGQgdGhlIGRvY3M=\x07",
 		);
-		assert_eq!(activity_lines(&app), ["Build the docs"]);
+		assert_eq!(second_lines(&app), ["Build the docs"]);
 
 		print(&mut app, b"\x1b]7501;state=done:app=omp:msg=RG9uZQ==\x07");
-		assert!(activity_lines(&app).is_empty(), "a finished agent is not doing anything");
+		assert!(second_lines(&app).is_empty(), "a finished agent is not doing anything");
 		assert!(
 			app.ui
-				.query_all(".tn-vt .nav-row.act-on")
+				.query_all(".tn-vt .nav-row.two-line")
 				.expect("parses")
 				.is_empty()
 		);
+	}
+
+	/// In Rail each side tab, another session's too, says under its title
+	/// where it is, led by its state in words while it has one; its agent's
+	/// activity takes the line when set. The other layouts keep one line.
+	#[test]
+	fn a_rail_side_tab_says_its_state_and_directory() {
+		use crate::session::Alert;
+
+		let settings =
+			Settings { tabs: TabOrientation::Vertical, layout: Layout::Rail, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/srv/api"), true));
+		let away = app.session.focus_id().expect("a pane");
+		app.session.new_space(Some(String::from("website")));
+		let here = app.session.focus_id().expect("a pane");
+		app.session.pane_mut(here).expect("the pane").dir.path = PathBuf::from("/srv/web");
+		app.render();
+		assert_eq!(second_lines(&app), ["/srv/api", "/srv/web"]);
+
+		app.session
+			.record(away, Alert::Waiting, String::from("Allow edit?"));
+		app.render();
+		assert_eq!(second_lines(&app), ["Waiting for you · /srv/api", "/srv/web"]);
+		app.session.record(away, Alert::Bell, String::new());
+		app.session.pane_mut(here).expect("the pane").dir.path = PathBuf::from("/srv/docs");
+		app.render();
+		assert_eq!(second_lines(&app)[1], "/srv/docs", "it follows the directory");
+
+		// "Running the checkout tests"
+		let working = b"\x1b]7501;state=working:app=omp:msg=UnVubmluZyB0aGUgY2hlY2tvdXQgdGVzdHM=\x07";
+		print(&mut app, working);
+		assert_eq!(second_lines(&app)[1], "Working · /srv/docs");
+		app.session.settings.tab_activity = true;
+		app.render();
+		assert_eq!(second_lines(&app)[1], "Running the checkout tests");
+		app.session.settings.tab_activity = false;
+
+		app.session.settings.layout = Layout::Tiles;
+		app.render();
+		assert!(second_lines(&app).is_empty(), "only Rail says where its side tabs are");
 	}
 
 	/// A window with tabs down the side and twelve more sessions of four

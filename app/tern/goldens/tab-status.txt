@@ -3,7 +3,8 @@
 # monochrome symbol (a color emoji too) and a state recolors it: an agent working (OSC 7501)
 # breathes a neutral gray, one waiting on you is --accent; out of sight, a finish is --ok, a
 # failure --bad, the bell --accent. Full-color Deck tiles wear the state as a pip instead. A tab's
-# color label ends its row. Tiles (text tabs), rail (Deck icons) and the vertical list.
+# color label ends its row. Tiles (text tabs), rail (Deck icons) and the vertical list, whose rows
+# in rail say the state and directory on a second line, as rail's own tabs do.
 ready
 layout tiles
 split right
@@ -39,3 +40,6 @@ layout tiles
 tabs vertical
 wait 400
 shot tab-status-vertical
+layout rail
+wait 400
+shot tab-status-rail-vertical
