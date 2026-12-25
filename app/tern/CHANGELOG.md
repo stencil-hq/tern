@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Arabic and other right-to-left Markdown now reads right to left and aligns correctly, keeping English words in order
+
 ## 1.0.4
 
 ### Added

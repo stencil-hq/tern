@@ -89,6 +89,18 @@ impl Renderer<'_> {
 			// through `render` anew.
 			return false;
 		}
+		let dom = self.tree.get(id).dom;
+		match node.kind() {
+			NodeType::Blockquote | NodeType::BulletList | NodeType::OrderedList => {
+				let rtl = super::render::block_rtl(node);
+				self.ui.toggle_class(dom, "md-rtl", rtl);
+			},
+			NodeType::Table => {
+				let rtl = super::render::block_rtl(node);
+				self.ui.toggle_class(dom, "md-rtl-tbl", rtl);
+			},
+			_ => {},
+		}
 		self.update_inner(id, node);
 		true
 	}

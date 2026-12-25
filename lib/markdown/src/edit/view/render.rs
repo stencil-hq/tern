@@ -121,6 +121,18 @@ fn child(ui: &mut Document, parent: NodeId, tag: Tag, classes: &[&str]) -> NodeI
 	node
 }
 
+/// Whether a block's first strong character reads right to left: lists and
+/// quotes wear `md-rtl` so their CSS logical spacing follows the text.
+pub(super) fn block_rtl(node: &Node) -> bool {
+	fn first(node: &Node) -> Option<bool> {
+		if let Some(text) = node.text() {
+			return stencil_ui::text::first_strong_rtl(text);
+		}
+		(0..node.child_count()).find_map(|i| first(node.child(i)))
+	}
+	first(node).unwrap_or(false)
+}
+
 /// The default DOM of `node` (not text): its element and content element.
 pub(super) fn node_dom(ui: &mut Document, node: &Node) -> (NodeId, Option<NodeId>) {
 	let attrs = node.attrs();
@@ -141,7 +153,13 @@ pub(super) fn node_dom(ui: &mut Document, node: &Node) -> (NodeId, Option<NodeId
 			};
 			same(el(ui, tag, class))
 		},
-		NodeType::Blockquote => same(el(ui, Tag::Blockquote, &[])),
+		NodeType::Blockquote => {
+			let dom = el(ui, Tag::Blockquote, &[]);
+			if block_rtl(node) {
+				ui.add_class(dom, "md-rtl");
+			}
+			same(dom)
+		},
 		NodeType::Callout => {
 			let kind = match attrs {
 				Attrs::Callout(kind) => kind.class(),
@@ -155,6 +173,7 @@ pub(super) fn node_dom(ui: &mut Document, node: &Node) -> (NodeId, Option<NodeId
 		},
 		NodeType::CodeBlock => {
 			let dom = el(ui, Tag::Div, &["code"]);
+			ui.set_attr(dom, "dir", "ltr");
 			let head = child(ui, dom, Tag::Div, &["code-head"]);
 			let label = child(ui, head, Tag::Span, &[]);
 			let lang = attrs.language().unwrap_or("").to_ascii_lowercase();
@@ -165,6 +184,7 @@ pub(super) fn node_dom(ui: &mut Document, node: &Node) -> (NodeId, Option<NodeId
 		},
 		NodeType::FrontMatter => {
 			let dom = el(ui, Tag::Div, &["code", "meta"]);
+			ui.set_attr(dom, "dir", "ltr");
 			ui.set_attr(dom, "aria-label", stencil_i18n::tr!("view.front_matter"));
 			let pre = child(ui, dom, Tag::Pre, &[]);
 			let code = child(ui, pre, Tag::Code, &[]);
@@ -172,15 +192,25 @@ pub(super) fn node_dom(ui: &mut Document, node: &Node) -> (NodeId, Option<NodeId
 		},
 		NodeType::MathBlock => {
 			let dom = el(ui, Tag::Div, &["math-display"]);
+			ui.set_attr(dom, "dir", "ltr");
 			let code = child(ui, dom, Tag::Code, &[]);
 			ui.append_text(code, source(attrs));
 			(dom, None)
 		},
 		NodeType::HtmlBlock => same(el(ui, Tag::Div, &["md-html"])),
 		NodeType::HorizontalRule => (el(ui, Tag::Hr, &[]), None),
-		NodeType::BulletList => same(el(ui, Tag::Ul, &[])),
+		NodeType::BulletList => {
+			let dom = el(ui, Tag::Ul, &[]);
+			if block_rtl(node) {
+				ui.add_class(dom, "md-rtl");
+			}
+			same(dom)
+		},
 		NodeType::OrderedList => {
 			let dom = el(ui, Tag::Ol, &[]);
+			if block_rtl(node) {
+				ui.add_class(dom, "md-rtl");
+			}
 			if let Attrs::OrderedList { start, .. } = attrs
 				&& *start != 1
 			{
@@ -206,6 +236,9 @@ pub(super) fn node_dom(ui: &mut Document, node: &Node) -> (NodeId, Option<NodeId
 		},
 		NodeType::Table => {
 			let dom = el(ui, Tag::Div, &["tbl"]);
+			if block_rtl(node) {
+				ui.add_class(dom, "md-rtl-tbl");
+			}
 			let table = child(ui, dom, Tag::Table, &[]);
 			child(ui, table, Tag::Thead, &[]);
 			child(ui, table, Tag::Tbody, &[]);

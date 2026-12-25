@@ -444,19 +444,22 @@ impl MatchSig {
 pub struct ComputedStyle {
 	/// In groups shared with the parent's, the undeclared style's and
 	/// earlier versions of this style ([`groups`]).
-	values:             Values,
+	values:                    Values,
 	/// Custom properties in scope.
-	pub vars:           Rc<Vars>,
+	pub vars:                  Rc<Vars>,
 	/// Some value read viewport units: a resize re-cascades the element
 	/// ([`viewport_changed`]).
-	pub reads_viewport: bool,
+	pub reads_viewport:        bool,
 	/// Some declared value picked a `light-dark()` branch (directly or
 	/// through `var()`): it computes differently under the other color
 	/// scheme. An element without one takes an inherited `color-scheme`
 	/// change as a copy instead of a cascade ([`spares`]).
-	pub reads_scheme:   bool,
+	pub reads_scheme:          bool,
 	/// Relative lengths that depend on the document root or font selection.
-	length_reads:       LengthReads,
+	length_reads:              LengthReads,
+	/// Whether the text direction comes from an inherited HTML `dir="auto"`
+	/// rather than a CSS `direction` or concrete `dir` attribute.
+	pub(crate) direction_auto: bool,
 }
 
 impl Default for ComputedStyle {
@@ -479,6 +482,7 @@ fn initial_now() -> Rc<ComputedStyle> {
 		reads_viewport: false,
 		reads_scheme:   false,
 		length_reads:   LengthReads::default(),
+		direction_auto: false,
 	})
 }
 
@@ -504,11 +508,13 @@ impl ComputedStyle {
 	/// or the parent's change for a map that is the parent's), so a restyle
 	/// does not compare them name by name again.
 	fn differs(&self, other: &Self, vars: VarMask) -> bool {
-		let Self { values, vars: map, reads_viewport, reads_scheme, length_reads } = self;
+		let Self { values, vars: map, reads_viewport, reads_scheme, length_reads, direction_auto } =
+			self;
 		*values != other.values
 			|| *reads_viewport != other.reads_viewport
 			|| *reads_scheme != other.reads_scheme
 			|| *length_reads != other.length_reads
+			|| *direction_auto != other.direction_auto
 			|| (!Rc::ptr_eq(map, &other.vars) && !vars.is_empty())
 	}
 
@@ -516,6 +522,17 @@ impl ComputedStyle {
 	/// `other`, skipping the groups they share.
 	pub(crate) fn for_each_difference(&self, other: &Self, f: impl FnMut(Property)) {
 		self.values.for_each_difference(&other.values, f);
+	}
+
+	/// The base direction paragraphs of this style read in.
+	pub(crate) fn text_direction(&self) -> text::Direction {
+		if self.direction_auto {
+			text::Direction::Auto
+		} else if self.keyword(Property::Direction) == Some(Keyword::Rtl) {
+			text::Direction::Rtl
+		} else {
+			text::Direction::Ltr
+		}
 	}
 
 	/// The computed writing mode and used inline direction for property mapping.
@@ -1316,6 +1333,7 @@ impl Shared {
 	fn reads_like(&self, parent: &Rc<ComputedStyle>) -> bool {
 		Rc::ptr_eq(&self.parent, parent)
 			|| (Rc::ptr_eq(&self.parent.vars, &parent.vars)
+				&& self.parent.direction_auto == parent.direction_auto
 				&& if self.reads_reset {
 					self.parent.values == parent.values
 				} else {
@@ -2493,6 +2511,7 @@ pub(crate) fn starting_style(doc: &Document, node: NodeId) -> Option<ComputedSty
 		pseudo: n.pseudo,
 		inline: n.inline.as_deref(),
 		hints: &hints,
+		dom_dir: dom_dir(n),
 		parent,
 		initial: &doc.styles.initial,
 		lengths: lengths(doc, root),
@@ -2524,6 +2543,7 @@ pub(crate) fn svg_instance_style<'a>(
 		pseudo:      None,
 		inline:      n.inline.as_deref(),
 		hints:       &hints,
+		dom_dir:     dom_dir(n),
 		parent:      Some(parent),
 		initial:     &doc.styles.initial,
 		lengths:     Lengths { viewport, source, ..lengths(doc, false) },
@@ -2566,13 +2586,13 @@ pub(crate) fn attr_changed(doc: &mut Document, node: NodeId, name: Atom) {
 	if matches!(tag, Tag::SvgElement(SvgElement::Path)) && name.is("d") {
 		doc.nodes[node].style.svg_path_hint.take();
 	}
+	if name.is("dir") {
+		doc.mark_cascade(node);
+	}
 	if tag.is_text_field() && (name.is("placeholder") || name.is("type")) {
 		// The placeholder is laid out as the field's text, and a password's
 		// value as masks.
 		doc.mark_layout(node);
-	}
-	if name.is("dir") {
-		direction_changed(doc, node, name);
 	}
 	if matches!(tag, Tag::Td | Tag::Th) && name.is("colspan") {
 		// The table places and sizes its cells by it.
@@ -2589,9 +2609,8 @@ pub(crate) fn attr_changed(doc: &mut Document, node: NodeId, name: Atom) {
 			doc.recheck_field_spelling(node);
 		}
 	}
-	let metadata =
-		name.is("title") || name.is("lang") || name.is("dir") || name.text().starts_with("aria-");
-	if (!metadata && !svg) || doc.styles.deps.tests_attr(doc, node, name) {
+	let metadata = name.is("title") || name.is("lang") || name.text().starts_with("aria-");
+	if name.is("dir") || (!metadata && !svg) || doc.styles.deps.tests_attr(doc, node, name) {
 		doc.mark_style(node);
 	} else if [&doc.nodes[node].style.pseudo.before, &doc.nodes[node].style.pseudo.after]
 		.into_iter()
@@ -2616,22 +2635,6 @@ pub(crate) fn attr_changed(doc: &mut Document, node: NodeId, name: Atom) {
 		doc.mark_cascade(node);
 	} else {
 		doc.mark_paint(node);
-	}
-}
-
-/// Reshapes cached field text wherever it inherits the changed direction.
-fn direction_changed(doc: &mut Document, root: NodeId, name: Atom) {
-	let mut pending: SmallVec<[NodeId; 16]> = SmallVec::new();
-	pending.push(root);
-	while let Some(id) = pending.pop() {
-		let n = &doc.nodes[id];
-		if id != root && direction_attr(n.attr(name)).is_some() {
-			continue;
-		}
-		pending.extend_from_slice(&n.children);
-		if n.tag().is_some_and(Tag::is_text_field) {
-			doc.relayout(id);
-		}
 	}
 }
 
@@ -3282,7 +3285,8 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 		// Without inline style, presentational hints (SVG) or an animation,
 		// the element's cascade reads only what an earlier element's may have
 		// read: identical siblings (code tokens, list rows) take one style.
-		let shares = !has_inline && !hinted && !animated && n.anim.overlay().is_empty();
+		let shares =
+			!has_inline && !hinted && !animated && n.anim.overlay().is_empty() && dom_dir(n).is_none();
 		let hash =
 			(shares && parent_style.is_some()).then(|| hash_shared(&n.style.cache.matched, blockify));
 		let shared = parent_style
@@ -3305,6 +3309,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 				pseudo: None,
 				inline: n.inline.as_deref(),
 				hints: &hints,
+				dom_dir: dom_dir(n),
 				parent: parent_style.as_deref(),
 				initial: &doc.styles.initial,
 				lengths: lengths(doc, node == root),
@@ -4472,6 +4477,12 @@ fn diff(
 	let mut invalidation = Invalidation::None;
 	let mut inherit = false;
 	let mut changed: Longhands = [0; WORDS];
+	if old.direction_auto != new.direction_auto {
+		let i = Property::Direction.index();
+		changed[i / 64] |= 1 << (i % 64);
+		invalidation = invalidation.max(Property::Direction.invalidation());
+		inherit = true;
+	}
 	old.values.for_each_difference(&new.values, |p| {
 		if candidates.is_none_or(|set| has_longhand(set, p)) {
 			let i = p.index();
@@ -4718,6 +4729,7 @@ fn revar(doc: &Document, node: NodeId, parent: VarMask) -> Revar {
 			pseudo:      None,
 			inline:      n.inline.as_deref(),
 			hints:       &[],
+			dom_dir:     dom_dir(n),
 			parent:      n.parent.map(|p| &*doc.nodes[p].style.computed),
 			initial:     &doc.styles.initial,
 			lengths:     lengths(doc, node == doc.root()),
@@ -4763,6 +4775,7 @@ fn revar(doc: &Document, node: NodeId, parent: VarMask) -> Revar {
 		reads_viewport: base.reads_viewport,
 		reads_scheme: base.reads_scheme,
 		length_reads: base.length_reads,
+		direction_auto: base.direction_auto,
 	};
 	Revar::Swapped(Box::new(style), changed)
 }
@@ -4817,6 +4830,7 @@ fn update_pseudo_styles(doc: &mut Document, node: NodeId) {
 				pseudo: Some(kind),
 				inline: None,
 				hints: &[],
+				dom_dir: None,
 				parent: Some(parent),
 				initial: &styles.initial,
 				lengths: lengths(doc, false),
@@ -5486,11 +5500,7 @@ pub fn paragraph_style(style: &ComputedStyle) -> text::ParagraphStyle {
 		},
 		align,
 		tab_size,
-		direction: if rtl {
-			text::Direction::Rtl
-		} else {
-			text::Direction::Ltr
-		},
+		direction: style.text_direction(),
 		writing_mode,
 		span_style,
 		span_styles: Vec::new(),
@@ -5566,20 +5576,9 @@ pub fn text_align(style: &ComputedStyle, rtl: bool) -> text::Align {
 	}
 }
 
-/// Base direction of node `node`'s text: the `dir` attribute (`ltr`, `rtl`,
-/// `auto`) of it or its nearest ancestor element with one (HTML
-/// directionality), left to right without.
+/// Base direction of node `node`'s text.
 pub fn direction(doc: &Document, node: NodeId) -> text::Direction {
-	let name = Atom::new("dir");
-	let mut at = Some(node);
-	while let Some(id) = at {
-		let n = &doc.nodes[id];
-		if let Some(direction) = direction_attr(n.attr(name)) {
-			return direction;
-		}
-		at = n.parent;
-	}
-	text::Direction::Ltr
+	doc.nodes[node].style.computed.text_direction()
 }
 
 /// The base direction named by an HTML `dir` attribute.
@@ -5596,22 +5595,25 @@ pub(crate) fn direction_attr(value: Option<&AttrValue>) -> Option<text::Directio
 	}
 }
 
-/// `para` laid out in direction `direction` (from [`direction`]) with
-/// `style`'s `text-align` mapped by the direction `text` resolves to; a
-/// left-to-right `direction` leaves it as [`paragraph_style`] made it.
-pub fn set_direction(
-	para: &mut text::ParagraphStyle,
-	style: &ComputedStyle,
-	direction: text::Direction,
-	text: &str,
-) {
-	if direction != text::Direction::Ltr
-		&& !(para.writing_mode.is_vertical()
-			&& para.span_style.orientation == text::TextOrientation::Upright)
+/// `para` laid out in `style`'s direction with `text-align` mapped by the
+/// direction `text` resolves to.
+pub fn set_direction(para: &mut text::ParagraphStyle, style: &ComputedStyle, text: &str) {
+	let direction = style.text_direction();
+	if !(para.writing_mode.is_vertical()
+		&& para.span_style.orientation == text::TextOrientation::Upright)
 	{
 		para.direction = direction;
 		para.align = text_align(style, direction.resolves_rtl(text));
 	}
+}
+
+/// The HTML `dir` attribute of `n`, when it names a direction.
+fn dom_dir(n: &Node) -> Option<text::Direction> {
+	if n.pseudo.is_some() {
+		return None;
+	}
+	let name = Atom::lookup("dir")?;
+	direction_attr(n.attr(name))
 }
 
 /// An accessibility preference changed: re-evaluate `@media`.

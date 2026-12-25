@@ -383,6 +383,7 @@ impl PatchPane {
 			let file = &changes.files[i];
 			let root = el(cx.ui, part.body, Tag::Div, "sf-wr-diff");
 			cx.ui.add_class(root, "sf-diff");
+			cx.ui.set_attr(root, "dir", "ltr");
 			cx.ui.add_class(part.body, "drawn");
 			let mut diff = RecordedDiff::new(cx, root, &file.path, &file.hunks);
 			if i == self.current.file {

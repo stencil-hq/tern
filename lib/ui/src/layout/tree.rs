@@ -1470,8 +1470,7 @@ impl<'a> Tree<'a> {
 		para.ellipsis = false;
 		// `dir`: right-to-left and mixed values lay out bidirectionally, and
 		// `text-align: start` follows the direction.
-		let direction = style::direction(self.doc, n);
-		style::set_direction(&mut para, &node.style.computed, direction, &content);
+		style::set_direction(&mut para, &node.style.computed, &content);
 		para.span_style.raise = style::text_baseline_shift(&node.style.computed, &mut self.doc.fonts);
 		let items =
 			[text::InlineItem::Text { text: content, style: style::text_style(&style), span: 0 }];
@@ -2220,10 +2219,21 @@ impl<'a> Tree<'a> {
 			}
 		}
 		let cs = computed(self.doc, marker);
+		let rtl = cs.writing_axes().1 == K::Rtl;
 		let mut para = style::paragraph_style(&cs);
 		para.white_space = text::WhiteSpace::Pre;
 		para.ellipsis = false;
 		para.align = text::Align::Left;
+		if !para.writing_mode.is_vertical() {
+			para.direction = text::Direction::Ltr;
+			if rtl {
+				let trimmed = content.trim_end_matches(' ');
+				if trimmed.len() != content.len() {
+					let spaces = content[trimmed.len()..].to_owned();
+					content = format!("{spaces}{trimmed}");
+				}
+			}
+		}
 		para.span_style.raise = style::text_baseline_shift(&cs, &mut self.doc.fonts);
 		let items =
 			[text::InlineItem::Text { text: content, style: style::text_style(&cs), span: 0 }];
@@ -2245,10 +2255,11 @@ impl<'a> Tree<'a> {
 		})
 	}
 
-	/// Positions an outside `::marker` to the left of the list item's content
-	/// box, on the item's first baseline.
+	/// Positions an outside `::marker` outside the list item's content box on
+	/// its inline-start side, on the item's first baseline.
 	fn place_marker(&mut self, item: NodeId, marker: NodeId) {
 		let cs = computed(self.doc, marker);
+		let rtl = cs.writing_axes().1 == K::Rtl;
 		let shape = match cs.keyword(P::ListStyleType) {
 			Some(K::Disc) => Some(SymbolShape::Disc),
 			Some(K::Circle) => Some(SymbolShape::Circle),
@@ -2265,11 +2276,13 @@ impl<'a> Tree<'a> {
 		let mode = paragraph.writing_mode;
 		let baseline = self.marker_baseline(item, own_baseline);
 		let before = if mode.is_vertical() {
-			if paragraph.is_rtl() {
+			if rtl {
 				il.height - il.border.bottom - il.padding.bottom
 			} else {
 				il.border.top + il.padding.top - paragraph.width
 			}
+		} else if rtl {
+			il.width - il.border.right - il.padding.right
 		} else {
 			il.border.left + il.padding.left - paragraph.width
 		};
@@ -2338,12 +2351,15 @@ impl<'a> Tree<'a> {
 		// content box.
 		let mode = style::text_writing_mode(cs);
 		let hanging = px(offset) + (MARKER_PADDING + 1) as f32;
+		let rtl = cs.writing_axes().1 == K::Rtl;
 		let before = if mode.is_vertical() {
-			if cs.writing_axes().1 == K::Rtl {
+			if rtl {
 				il.height - il.border.bottom + hanging - width
 			} else {
 				il.border.top - hanging
 			}
+		} else if rtl {
+			il.width - il.border.right + hanging - width
 		} else {
 			il.border.left - hanging
 		};

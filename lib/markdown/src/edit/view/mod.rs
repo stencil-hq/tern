@@ -74,6 +74,7 @@ impl DocView {
 	pub fn mount(ui: &mut Document, parent: NodeId) -> Self {
 		let root = ui.create(Tag::Div);
 		ui.add_class(root, "md");
+		ui.set_attr(root, "dir", "auto");
 		// Every typed space shows and moves the caret (soft breaks draw as
 		// spaces).
 		ui.style(root).text(P::WhiteSpace, "pre-wrap");

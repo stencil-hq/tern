@@ -80,6 +80,195 @@ fn vertical_glyph_ink_keeps_upright_glyphs_from_turning_twice() {
 }
 
 #[test]
+fn dir_auto_lays_arabic_paragraphs_right_to_left_around_english() {
+	let mut d = doc(
+		".p{font:14px/20px sans-serif;width:300px}
+		 .forced{direction:rtl}
+		 .left{text-align:left}",
+	);
+	let body = d.body();
+	let ar = el(&mut d, body, Tag::Div, "p");
+	d.set_attr(ar, "dir", "auto");
+	d.append_text(ar, "مرحبا Tern");
+	let en = el(&mut d, body, Tag::Div, "p");
+	d.set_attr(en, "dir", "auto");
+	d.append_text(en, "Hello مرحبا");
+	let forced = el(&mut d, body, Tag::Div, "p forced");
+	d.set_attr(forced, "dir", "auto");
+	d.append_text(forced, "English");
+	let explicit = el(&mut d, body, Tag::Div, "p");
+	d.set_attr(explicit, "dir", "rtl");
+	d.append_text(explicit, "English");
+	let left_aligned = el(&mut d, body, Tag::Div, "p left");
+	d.set_attr(left_aligned, "dir", "auto");
+	d.append_text(left_aligned, "مرحبا");
+	let ordered = el(&mut d, body, Tag::Div, "p");
+	d.set_attr(ordered, "dir", "ltr");
+	d.append_text(ordered, "Hello مرحبا بك");
+	d.flush();
+
+	let para = |d: &Document, n: NodeId| d.node(n).layout.inline.as_ref().unwrap().paragraph.clone();
+	let rtl = para(&d, ar);
+	assert!(rtl.is_rtl() && rtl.is_bidi(), "Arabic-first paragraph resolves right to left");
+	let start = rtl.caret(1, 0).0;
+	let end = rtl.caret(1, "مرحبا Tern".len()).0;
+	assert!(start > end, "the logical start sits right of the end: {start} <= {end}");
+	let left = rtl.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left > 20.0, "the line is right aligned in the 300px box: starts at {left}");
+
+	let ltr = para(&d, en);
+	assert!(!ltr.is_rtl(), "English-first paragraph stays left to right");
+	let start = ltr.caret(1, 0).0;
+	let end = ltr.caret(1, "Hello مرحبا".len()).0;
+	assert!(start < end, "the logical start sits left of the end: {start} >= {end}");
+	let left = ltr.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left < 1.0, "the line is left aligned: starts at {left}");
+
+	let css = para(&d, forced);
+	assert!(css.is_rtl(), "CSS direction: rtl still overrides dir=auto");
+
+	let explicit = para(&d, explicit);
+	assert!(explicit.is_rtl(), "dir=rtl lays English out right to left");
+	let left_edge = explicit.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left_edge > 20.0, "dir=rtl right aligns: starts at {left_edge}");
+
+	let left_aligned = para(&d, left_aligned);
+	assert!(left_aligned.is_rtl(), "Arabic text resolves right to left");
+	let left_edge = left_aligned.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left_edge < 1.0, "explicit text-align: left stays left: starts at {left_edge}");
+
+	let ordered = para(&d, ordered);
+	assert!(!ordered.is_rtl());
+	let first = ordered.caret(1, 6).0;
+	let second = ordered.caret(1, 17).0;
+	assert!(first > second, "the first Arabic word sits right of the second: {first} <= {second}");
+
+	let nested = el(&mut d, body, Tag::Div, "p");
+	d.set_attr(nested, "dir", "ltr");
+	let hash = el(&mut d, nested, Tag::Span, "");
+	d.append_text(hash, "#");
+	let comment = el(&mut d, nested, Tag::Span, "tk-comment");
+	let comment_text = d.append_text(comment, "هذا تعليق عربي داخل كتلة الكود");
+	d.flush();
+	let nested_ifc = d.node(nested).layout.inline.as_ref().unwrap();
+	let span = nested_ifc
+		.spans
+		.iter()
+		.position(|&id| id == comment_text)
+		.unwrap() as u32;
+	let nested_para = &nested_ifc.paragraph;
+	assert!(!nested_para.is_rtl());
+	let first = nested_para.caret(span, 0).0;
+	let second = nested_para.caret(span, 7).0;
+	assert!(first > second, "the first Arabic word sits right of the second: {first} <= {second}");
+	let _ = (hash, comment);
+
+	d.set_attr(ar, "dir", "ltr");
+	d.flush();
+	let changed = para(&d, ar);
+	assert!(!changed.is_rtl(), "a changed dir lays the paragraph out again");
+	let left = changed.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left < 1.0, "now left aligned: starts at {left}");
+}
+
+#[test]
+fn dir_auto_applies_in_table_cells() {
+	let mut d = doc(
+		".t{font:14px/20px sans-serif;width:300px}table{border-collapse:collapse}th,td{padding:0 \
+		 16px 0 0}",
+	);
+	let body = d.body();
+	let wrap = el(&mut d, body, Tag::Div, "t");
+	d.set_attr(wrap, "dir", "auto");
+	let table = el(&mut d, wrap, Tag::Table, "");
+	let head = el(&mut d, table, Tag::Thead, "");
+	let row = el(&mut d, head, Tag::Tr, "");
+	let cell = el(&mut d, row, Tag::Th, "");
+	d.append_text(cell, "عربي");
+	let body_rows = el(&mut d, table, Tag::Tbody, "");
+	let body_row = el(&mut d, body_rows, Tag::Tr, "");
+	let value = el(&mut d, body_row, Tag::Td, "");
+	d.append_text(value, "الاتجاه التلقائي");
+	d.flush();
+	let para = d
+		.node(cell)
+		.layout
+		.inline
+		.as_ref()
+		.unwrap()
+		.paragraph
+		.clone();
+	assert!(para.is_rtl(), "an Arabic table cell resolves right to left");
+	let left = para.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	let width = d.box_size(cell).w;
+	assert!(left > width * 0.2, "the cell text is right aligned in {width}px: {left}");
+}
+
+#[test]
+fn dir_auto_follows_text_direction_changes() {
+	let mut d = doc(".p{font:14px/20px sans-serif;width:300px}.n{white-space:nowrap}");
+	let body = d.body();
+	let wrap = el(&mut d, body, Tag::Div, "p");
+	d.set_attr(wrap, "dir", "auto");
+	let wrapped = d.append_text(wrap, "Hello");
+	let nowrap = el(&mut d, body, Tag::Div, "p n");
+	d.set_attr(nowrap, "dir", "auto");
+	let fixed = d.append_text(nowrap, "123");
+	d.flush();
+
+	let para = |d: &Document, n: NodeId| d.node(n).layout.inline.as_ref().unwrap().paragraph.clone();
+	let left_edge = |p: &crate::text::Paragraph| {
+		p.lines[0]
+			.runs
+			.iter()
+			.map(|r| r.x)
+			.fold(f32::INFINITY, f32::min)
+	};
+	assert!(!para(&d, wrap).is_rtl());
+	assert!(!para(&d, nowrap).is_rtl());
+
+	d.set_text(wrapped, "مرحبا");
+	d.set_text(fixed, "123 مرحبا");
+	d.flush();
+	let rtl = para(&d, wrap);
+	assert!(rtl.is_rtl(), "text changed to Arabic resolves right to left");
+	assert!(left_edge(&rtl) > 20.0, "right aligned after the change");
+	let fixed_rtl = para(&d, nowrap);
+	assert!(fixed_rtl.is_rtl(), "a nowrap text changed to Arabic resolves right to left");
+	assert!(left_edge(&fixed_rtl) > 20.0, "right aligned after the change");
+
+	d.set_text(wrapped, "Hello again");
+	d.set_text(fixed, "123 again");
+	d.flush();
+	assert!(!para(&d, wrap).is_rtl(), "text changed back to English resolves left to right");
+	assert!(!para(&d, nowrap).is_rtl(), "nowrap text changed back resolves left to right");
+}
+
+#[test]
 fn vertical_baseline_shift_raises_toward_block_start() {
 	let mut d = doc(
 		".v{writing-mode:vertical-rl;font-size:20px;line-height:24px}
@@ -1292,6 +1481,185 @@ fn disc_marker_is_a_blink_symbol() {
 	let ifc = d.node(li).layout.inline.as_ref().unwrap();
 	let baseline = ifc.origin[1] + ifc.paragraph.lines[0].baseline;
 	assert_eq!(l.y, baseline - ascent as f32);
+}
+
+#[test]
+fn rtl_markers_sit_at_the_inline_end_and_mirror_list_indent() {
+	let mut d = doc(
+		".md-rtl{direction:rtl}ul{padding-inline:22px \
+		 0;font-size:14px;line-height:20px}li{padding-inline-start:3px}",
+	);
+	let body = d.body();
+	let ul = el(&mut d, body, Tag::Ul, "md-rtl");
+	let li = el(&mut d, ul, Tag::Li, "");
+	d.append_text(li, "مرحبا");
+	d.flush();
+	let list = rect(&d, ul);
+	let item = rect(&d, li);
+	let marker = rect(&d, d.children(li)[0]);
+	assert!(item.x.abs() < 1.0, "the list indent moved to the right: item starts at {}", item.x);
+	assert!(
+		marker.x >= item.x + item.w,
+		"the marker hangs right of the item: {marker:?} vs {item:?}"
+	);
+	assert!(marker.x + marker.w <= list.x + list.w, "the marker stays inside the list: {marker:?}");
+	assert!((list.x + list.w - (item.x + item.w) - 22.0).abs() < 1.0, "the right padding is kept");
+
+	let ol = el(&mut d, body, Tag::Ol, "md-rtl");
+	let number = el(&mut d, ol, Tag::Li, "");
+	d.append_text(number, "مرحبا");
+	d.flush();
+	let item = rect(&d, number);
+	let marker = rect(&d, d.children(number)[0]);
+	assert!(marker.x + marker.w > item.x + item.w, "the number sits right of the item");
+}
+
+#[test]
+fn dir_auto_resolves_each_paragraph_under_an_rtl_ancestor() {
+	let mut d = doc(".p{font:14px/20px sans-serif;width:300px}");
+	let body = d.body();
+	let parent = el(&mut d, body, Tag::Div, "");
+	d.set_attr(parent, "dir", "rtl");
+	let ar = el(&mut d, parent, Tag::Div, "p");
+	d.set_attr(ar, "dir", "auto");
+	d.append_text(ar, "مرحبا");
+	let en = el(&mut d, parent, Tag::Div, "p");
+	d.set_attr(en, "dir", "auto");
+	d.append_text(en, "Hello");
+	d.flush();
+	let para = |n| d.node(n).layout.inline.as_ref().unwrap().paragraph.clone();
+	assert!(para(ar).is_rtl());
+	assert!(!para(en).is_rtl(), "an English dir=auto paragraph stays left to right");
+	let left = para(en).lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left < 1.0, "and left aligned: starts at {left}");
+}
+
+#[test]
+fn inherited_css_direction_does_not_override_dir_auto() {
+	let mut d = doc(".p{font:14px/20px sans-serif;width:300px}.rtl{direction:rtl}");
+	let body = d.body();
+	let parent = el(&mut d, body, Tag::Div, "rtl");
+	let en = el(&mut d, parent, Tag::Div, "p");
+	d.set_attr(en, "dir", "auto");
+	d.append_text(en, "Hello");
+	let ar = el(&mut d, parent, Tag::Div, "p");
+	d.set_attr(ar, "dir", "auto");
+	d.append_text(ar, "مرحبا");
+	d.flush();
+	let para = |n| d.node(n).layout.inline.as_ref().unwrap().paragraph.clone();
+	assert!(
+		!para(en).is_rtl(),
+		"inherited CSS direction does not pin an auto paragraph right to left"
+	);
+	assert!(para(ar).is_rtl());
+}
+
+#[test]
+fn local_css_direction_overrides_dir_auto_and_logical_sides_agree() {
+	let mut d = doc(
+		".p{font:14px/20px sans-serif;width:300px}
+		 .ltr{direction:ltr;padding-inline-start:12px}
+		 .rtl{direction:rtl;padding-inline-start:18px}",
+	);
+	let body = d.body();
+	let ltr = el(&mut d, body, Tag::Div, "p ltr");
+	d.set_attr(ltr, "dir", "auto");
+	d.append_text(ltr, "مرحبا");
+	let rtl = el(&mut d, body, Tag::Div, "p rtl");
+	d.set_attr(rtl, "dir", "auto");
+	d.append_text(rtl, "Hello");
+	d.flush();
+
+	let para = |n| d.node(n).layout.inline.as_ref().unwrap().paragraph.clone();
+	let left = para(ltr);
+	assert!(!left.is_rtl(), "author direction:ltr overrides dir=auto");
+	let left_edge = left.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left_edge < 1.0, "the paragraph aligns left: starts at {left_edge}");
+	assert_eq!(d.node(ltr).layout.padding.left, 12.0);
+	assert_eq!(d.node(ltr).layout.padding.right, 0.0);
+
+	let right = para(rtl);
+	assert!(right.is_rtl(), "author direction:rtl overrides dir=auto");
+	assert_eq!(d.node(rtl).layout.padding.left, 0.0);
+	assert_eq!(d.node(rtl).layout.padding.right, 18.0);
+}
+
+#[test]
+fn explicit_dir_ltr_overrides_inherited_rtl_quote() {
+	let mut d = doc(
+		".quote{direction:rtl;padding-inline-start:20px}
+		 .code{padding-inline-start:8px}
+		 .p{font:14px/20px sans-serif}",
+	);
+	let body = d.body();
+	let quote = el(&mut d, body, Tag::Blockquote, "quote");
+	let code = el(&mut d, quote, Tag::Div, "code");
+	d.set_attr(code, "dir", "ltr");
+	d.append_text(code, "مرحبا");
+	d.flush();
+
+	let para = d
+		.node(code)
+		.layout
+		.inline
+		.as_ref()
+		.unwrap()
+		.paragraph
+		.clone();
+	assert!(!para.is_rtl(), "dir=ltr under an RTL quote stays left to right");
+	let left_edge = para.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left_edge < 1.0, "the paragraph aligns left: starts at {left_edge}");
+	assert_eq!(d.node(quote).layout.padding.left, 0.0);
+	assert_eq!(d.node(quote).layout.padding.right, 20.0);
+	assert_eq!(d.node(code).layout.padding.left, 8.0);
+	assert_eq!(d.node(code).layout.padding.right, 0.0);
+}
+
+#[test]
+fn direction_css_rule_invalidates_auto_layout() {
+	let mut d = doc(".p{font:14px/20px sans-serif;width:300px}.rtl{direction:rtl}");
+	let body = d.body();
+	let parent = el(&mut d, body, Tag::Div, "rtl");
+	let p = el(&mut d, parent, Tag::Div, "p");
+	d.set_attr(p, "dir", "auto");
+	d.append_text(p, "Hello");
+	d.flush();
+	let para = |d: &Document| d.node(p).layout.inline.as_ref().unwrap().paragraph.clone();
+	assert!(!para(&d).is_rtl(), "English under dir=auto starts left to right");
+	assert!(
+		para(&d).lines[0]
+			.runs
+			.iter()
+			.map(|r| r.x)
+			.fold(f32::INFINITY, f32::min)
+			< 1.0,
+		"and left aligned"
+	);
+
+	let errors = d.add_sheet("late.css", ".override{direction:rtl}");
+	assert!(errors.is_empty(), "{errors:?}");
+	d.add_class(p, "override");
+	d.flush();
+	let changed = para(&d);
+	assert!(changed.is_rtl(), "a local direction:rtl rule invalidates the auto paragraph");
+	let left = changed.lines[0]
+		.runs
+		.iter()
+		.map(|r| r.x)
+		.fold(f32::INFINITY, f32::min);
+	assert!(left > 20.0, "and right aligns it: starts at {left}");
 }
 
 #[test]

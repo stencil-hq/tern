@@ -53,8 +53,8 @@ mod tests {
 		with_locale(ar, || {
 			assert!(ui.sync_locale());
 			check_attrs(&ui, "ar", "rtl");
-			assert_eq!(style::direction(&ui, input), Direction::Rtl);
 			ui.flush();
+			assert_eq!(style::direction(&ui, input), Direction::Rtl);
 			assert!(
 				ui.node(input)
 					.layout
@@ -72,8 +72,8 @@ mod tests {
 		with_locale(Locale::EN, || {
 			assert!(ui.sync_locale());
 			check_attrs(&ui, "en", "ltr");
-			assert_eq!(style::direction(&ui, input), Direction::Ltr);
 			ui.flush();
+			assert_eq!(style::direction(&ui, input), Direction::Ltr);
 			assert!(
 				!ui.node(input)
 					.layout

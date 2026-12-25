@@ -1,0 +1,5 @@
+# Arabic chat reply: right-to-left prose with mixed English, lists, a quote, a table and code.
+ready
+surface-play "goldens/fixtures/omp-arabic.jsonl" until 46
+wait 300
+shot omp-arabic

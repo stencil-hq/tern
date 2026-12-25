@@ -366,6 +366,36 @@ fn end_of_textblock_vertically_follows_visual_lines() {
 }
 
 #[test]
+fn arabic_blocks_set_rtl_and_mirror_list_markers() {
+	let doc = doc_![
+		ul![li![p!["مرحبا"]]],
+		blockquote![p!["اقتباس"]],
+		table(&[&["عربي", "English"], &["قيمة", "value"]]),
+		pre_info!("text"; "# تعليق عربي")
+	]
+	.node()
+	.clone();
+	let (ui, view) = shown(&doc);
+	let section = ui.children(view.root())[0];
+	let blocks = ui.children(section).to_vec();
+	assert_eq!(ui.node(blocks[0]).tag(), Some(Tag::Ul));
+	assert_eq!(ui.node(blocks[1]).tag(), Some(Tag::Blockquote));
+	assert!(ui.has_class(blocks[0], "md-rtl"));
+	assert!(ui.has_class(blocks[1], "md-rtl"));
+	assert!(ui.has_class(blocks[2], "md-rtl-tbl"));
+	assert_eq!(ui.attr(blocks[3], "dir").and_then(|v| v.text()).as_deref(), Some("ltr"));
+	let list = blocks[0];
+	let li = ui.children(list)[0];
+	let marker = ui.children(li)[0];
+	let item = ui.rect_now(li).raw();
+	let marker = ui.rect_now(marker).raw();
+	assert!(
+		marker.x >= item.x + item.w,
+		"the bullet sits right of the item: {marker:?} vs {item:?}"
+	);
+}
+
+#[test]
 fn dom_matches_the_rendered_markdown() {
 	let doc = doc_![
 		h!(5; "five"),

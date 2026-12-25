@@ -1546,6 +1546,7 @@ fn new_gap(ui: &mut Document, key: u64) -> Row {
 
 /// Mounts the fixed elements into `el`.
 fn build(ui: &mut Document, el: NodeId) -> Dom {
+	ui.set_attr(el, "dir", "ltr");
 	let head = ui.create(Tag::Div);
 	ui.add_class(head, "sf-code-head");
 	ui.add_class(head, "sf-hidden");

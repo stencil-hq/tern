@@ -1,4 +1,11 @@
 /* markdown beyond the prototype (MarkdownView): math, h5/h6, breaks, loose items, swatches, images, raw html */
+.md-rtl {
+	direction: rtl;
+}
+.md-rtl-tbl > table {
+	direction: rtl;
+	margin-left: auto;
+}
 .md {
 	h4 {
 		&.h5 {
@@ -41,17 +48,17 @@
 	}
 	ul.tasks li ul {
 		list-style-type: disc;
-		padding-left: 22px;
+		padding-inline-start: 22px;
 		li {
 			display: list-item;
-			padding-left: 3px;
+			padding-inline-start: 3px;
 		}
 		&.tasks {
 			list-style-type: none;
-			padding-left: 0;
+			padding-inline: 0;
 			li {
 				display: flex;
-				padding-left: 0;
+				padding-inline-start: 0;
 			}
 		}
 	}

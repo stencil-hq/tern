@@ -823,17 +823,17 @@
 	}
 	:scope .sf-md .md ul:not(.tasks) {
 		list-style: none;
-		padding-left: 0;
+		padding-inline: 0;
 	}
 	:scope .sf-md .md ul:not(.tasks) > li {
 		position: relative;
 		margin: 0 0 2px;
-		padding-left: calc(2 * var(--sf-cw));
+		padding-inline-start: calc(2 * var(--sf-cw));
 	}
 	:scope .sf-md .md ul:not(.tasks) > li::before {
 		content: '-';
 		position: absolute;
-		left: 0;
+		inset-inline-start: 0;
 		top: 0;
 		/* a glyph, not the house dot: none of its box */
 		width: auto;
@@ -852,7 +852,7 @@
 		margin-top: 2px;
 	}
 	:scope .sf-md .md ol {
-		padding-left: calc(3 * var(--sf-cw));
+		padding-inline: calc(3 * var(--sf-cw)) 0;
 	}
 	:scope .sf-md .md .callout {
 		gap: var(--sf-cw);
@@ -887,9 +887,12 @@
 		margin-top: calc((var(--sf-lh) - 14px) / 2);
 	}
 	:scope .sf-md .md blockquote {
-		border-left: 0;
-		padding-left: calc(2 * var(--sf-cw));
+		border-inline-start: 0;
+		padding-inline: calc(2 * var(--sf-cw)) 0;
 		box-shadow: inset 1px 0 0 var(--omp-mdQuoteBorder, var(--l3));
+	}
+	:scope .sf-md .md blockquote.md-rtl {
+		box-shadow: inset -1px 0 0 var(--omp-mdQuoteBorder, var(--l3));
 	}
 	/* fences: ```lang, a left rule, ``` */
 	:scope .sf-md .md .code {

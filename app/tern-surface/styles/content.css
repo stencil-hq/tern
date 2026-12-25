@@ -208,11 +208,11 @@
 	.sf-md .md ul,
 	.sf-md .md ol {
 		margin: 0 0 calc(0.5 * var(--sf-lh));
-		padding-left: calc(2 * var(--sf-cw));
+		padding-inline: calc(2 * var(--sf-cw)) 0;
 	}
 	.sf-md .md li {
 		margin: 0 0 4px;
-		padding-left: 2px;
+		padding-inline-start: 2px;
 	}
 	.sf-md .md li::marker {
 		color: var(--omp-mdListBullet, var(--t3));
@@ -230,8 +230,9 @@
 	}
 	.sf-md .md blockquote {
 		margin: 0 0 10px;
-		padding: 0 0 0 calc(1.5 * var(--sf-cw));
-		border-left: 2px solid var(--omp-mdQuoteBorder, var(--l3));
+		padding-block: 0;
+		padding-inline: calc(1.5 * var(--sf-cw)) 0;
+		border-inline-start: 2px solid var(--omp-mdQuoteBorder, var(--l3));
 		color: var(--omp-mdQuote, var(--t2));
 	}
 	.sf-md .md hr {
@@ -258,10 +259,16 @@
 	}
 	.sf-md .md tr:not(.md-det) > :is(th, td):first-child {
 		position: sticky;
-		left: 0;
+		inset-inline-start: 0;
 		z-index: 1;
 		animation: sf-tbl-pin linear both;
 		animation-timeline: --tbl;
+	}
+	.sf-md .md :is(.md-rtl, .md-rtl-tbl) tr:not(.md-det) > :is(th, td):first-child {
+		animation-name: sf-tbl-pin-rtl;
+	}
+	.sf-md .md .tbl.md-rtl-tbl {
+		animation-name: sf-tbl-edge-rtl;
 	}
 }
 @keyframes sf-tbl-pin {
@@ -274,6 +281,16 @@
 	}
 }
 
+@keyframes sf-tbl-pin-rtl {
+	1%,
+	to {
+		background-color: var(--composer-face);
+		/* not the composer's blur: under the veil it looks the same and costs a blur pass per row */
+		backdrop-filter: opacity(0);
+		box-shadow: -1px 0 0 var(--l1);
+	}
+}
+
 @keyframes sf-tbl-edge {
 	from,
 	96% {
@@ -283,6 +300,16 @@
 	   knockout (sf-tbl-pin) erases the table's columns and not the pane behind them */
 	to {
 		mask-image: linear-gradient(90deg, #000 calc(100% - 32px), #000);
+	}
+}
+
+@keyframes sf-tbl-edge-rtl {
+	from,
+	96% {
+		mask-image: linear-gradient(270deg, #000 calc(100% - 32px), transparent);
+	}
+	to {
+		mask-image: linear-gradient(270deg, #000 calc(100% - 32px), #000);
 	}
 }
 

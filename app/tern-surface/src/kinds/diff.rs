@@ -1518,6 +1518,7 @@ pub fn mount_patch(
 	let tab = tab.max(1);
 	ui.add_class(root, "sf-region");
 	ui.add_class(root, "sf-diff");
+	ui.set_attr(root, "dir", "ltr");
 	ui.style(root)
 		.var("--sf-fs", Length::Px(f32::from(font)))
 		.var("--sf-cw", Length::Px(cell))

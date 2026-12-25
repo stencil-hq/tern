@@ -26,6 +26,7 @@ use crate::{
 	},
 	font_metrics::{self, LengthSource},
 	gfx,
+	text::Direction,
 };
 
 /// Number of built-in longhands.
@@ -43,6 +44,8 @@ pub(super) struct CascadeInput<'a> {
 	pub pseudo:      Option<PseudoElement>,
 	/// Inline style (elements only).
 	pub inline:      Option<&'a InlineStyle>,
+	/// The element's HTML `dir` attribute direction, if any.
+	pub dom_dir:     Option<Direction>,
 	/// Presentational hints (SVG presentation attributes): author-level
 	/// declarations ordered before every author rule.
 	pub hints:       &'a [Declaration],
@@ -334,7 +337,19 @@ pub(super) fn cascade(input: &CascadeInput<'_>) -> ComputedStyle {
 			}
 		};
 		let mode = axis(Property::WritingMode, Keyword::HorizontalTb);
-		let mut direction = axis(Property::Direction, Keyword::Ltr);
+		let direction_slot = Property::Direction.index();
+		let mut direction = match input.dom_dir {
+			Some(Direction::Ltr | Direction::Rtl)
+				if matches!(declared.slots[direction_slot], Slot::None) =>
+			{
+				if input.dom_dir == Some(Direction::Rtl) {
+					Keyword::Rtl
+				} else {
+					Keyword::Ltr
+				}
+			},
+			_ => axis(Property::Direction, Keyword::Ltr),
+		};
 		if direction == Keyword::Rtl
 			&& super::vertical_writing_mode(mode)
 			&& axis(Property::TextOrientation, Keyword::Mixed) == Keyword::Upright
@@ -931,9 +946,34 @@ fn compute(
 	{
 		values.set(Property::Display, Value::Keyword(blockified(k)));
 	}
+	let direction = Property::Direction.index();
+	let direction_declared = declared.mask[direction / 64] & (1 << (direction % 64)) != 0;
+	if !direction_declared {
+		match input.dom_dir {
+			Some(Direction::Ltr) => values.set(Property::Direction, Value::Keyword(Keyword::Ltr)),
+			Some(Direction::Rtl) => values.set(Property::Direction, Value::Keyword(Keyword::Rtl)),
+			_ => {},
+		}
+	}
+	let direction_auto = if direction_declared {
+		false
+	} else {
+		match input.dom_dir {
+			Some(Direction::Auto) => true,
+			Some(Direction::Ltr | Direction::Rtl) => false,
+			Some(Direction::LtrOverride) | None => parent.direction_auto,
+		}
+	};
 	let values = values.finish(input.old_values);
 	let length_reads = reads.get();
-	ComputedStyle { values, vars, reads_viewport: length_reads.viewport, reads_scheme, length_reads }
+	ComputedStyle {
+		values,
+		vars,
+		reads_viewport: length_reads.viewport,
+		reads_scheme,
+		length_reads,
+		direction_auto,
+	}
 }
 
 /// Computes CSS absolute sizes against the default 16px medium size, and

@@ -34,6 +34,19 @@ impl Direction {
 	}
 }
 
+/// Whether `text`'s first strong character reads right to left; `None`
+/// when it has none.
+pub fn first_strong_rtl(text: &str) -> Option<bool> {
+	use unicode_bidi::BidiClass::{AL, L, R};
+	text
+		.chars()
+		.find_map(|c| match unicode_bidi::bidi_class(c) {
+			L => Some(false),
+			R | AL => Some(true),
+			_ => None,
+		})
+}
+
 /// How rule L1 treats a cluster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reset {

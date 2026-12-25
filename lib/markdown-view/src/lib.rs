@@ -1433,6 +1433,7 @@ impl MarkdownView {
 	pub fn mount(self, doc: &mut Document, parent: NodeId) -> MarkdownHandle {
 		let root = doc.create(Tag::Div);
 		doc.add_class(root, "md");
+		doc.set_attr(root, "dir", "auto");
 		doc.append(parent, root);
 		let mut handle = MarkdownHandle {
 			root,
@@ -2953,6 +2954,7 @@ impl<'b> Builder<'b> {
 	/// ([`Self::diff_layout`]).
 	fn diff(&mut self, parent: NodeId, files: &[DiffFile], arriving: bool) -> NodeId {
 		let wrap = self.el(parent, Tag::Div, &["md-diff"]);
+		self.doc.set_attr(wrap, "dir", "ltr");
 		for file in files {
 			let section = self.el(wrap, Tag::Div, &["md-diff-file"]);
 			let digits = number_digits(file);
@@ -3443,6 +3445,11 @@ impl<'b> Builder<'b> {
 			},
 			Block::Quote(blocks) => {
 				let quote = self.el(parent, Tag::Blockquote, &[]);
+				let mut text = String::new();
+				blocks_text(blocks, &mut text);
+				if is_rtl(&text) {
+					self.doc.add_class(quote, "md-rtl");
+				}
 				for b in blocks {
 					self.block(quote, b);
 				}
@@ -3513,6 +3520,13 @@ impl<'b> Builder<'b> {
 	) -> NodeId {
 		let tag = if start.is_some() { Tag::Ol } else { Tag::Ul };
 		let list = self.el(parent, tag, if shape.tasks { &["tasks"] } else { &[] });
+		let mut text = String::new();
+		for item in items {
+			blocks_text(&item.blocks, &mut text);
+		}
+		if is_rtl(&text) {
+			self.doc.add_class(list, "md-rtl");
+		}
 		let first = start.filter(|&n| n != 1);
 		if let Some(n) = first {
 			self.doc.set_attr(list, "start", n.to_string());
@@ -3631,6 +3645,21 @@ impl<'b> Builder<'b> {
 	) -> NodeId {
 		let wrap = self.el(parent, Tag::Div, &["tbl"]);
 		let table = self.el(wrap, Tag::Table, &[]);
+		let mut text = String::new();
+		for content in head {
+			text.push_str(&plain(content));
+		}
+		for row in rows {
+			for cell in row {
+				match cell {
+					Cell::Inline(content) => text.push_str(&plain(content)),
+					Cell::Severity { text: label, .. } => text.push_str(label),
+				}
+			}
+		}
+		if is_rtl(&text) {
+			self.doc.add_class(wrap, "md-rtl-tbl");
+		}
 		let details = if self.sink.is_none() {
 			detail_columns(head, rows)
 		} else {
@@ -3784,6 +3813,7 @@ impl<'b> Builder<'b> {
 	/// [`Fence`] with [`Hooks::fences`]).
 	fn code(&mut self, parent: NodeId, lang: &str, text: &str, mapped: bool) -> NodeId {
 		let wrap = self.el(parent, Tag::Div, &["code"]);
+		self.doc.set_attr(wrap, "dir", "ltr");
 		let head = self.el(wrap, Tag::Div, &["code-head"]);
 		let label = self.el(head, Tag::Span, &[]);
 		let lang = lang.to_ascii_lowercase();
@@ -4016,6 +4046,7 @@ impl<'b> Builder<'b> {
 						.any(|&child| doc.has_class(child, "mfig-src"))
 				{
 					let pre = doc.create(Tag::Pre);
+					doc.set_attr(pre, "dir", "ltr");
 					doc.add_class(pre, "mfig-src");
 					doc.append(fig, pre);
 					let code = doc.create(Tag::Code);
@@ -4595,6 +4626,115 @@ const fn align_class(align: Align) -> &'static str {
 	}
 }
 
+/// Appends the text of `blocks` to `out`: lists, quotes and tables read it to
+/// pick `md-rtl` (their CSS logical spacing follows the text).
+fn blocks_text(blocks: &[Block], out: &mut String) {
+	for block in blocks {
+		match block {
+			Block::Heading { content, .. } | Block::Paragraph(content) => {
+				out.push_str(&plain(content));
+			},
+			Block::List { items, .. } => {
+				for item in items {
+					blocks_text(&item.blocks, out);
+				}
+			},
+			Block::Callout { title, blocks, .. } => {
+				out.push_str(&plain(title));
+				blocks_text(blocks, out);
+			},
+			Block::Details { summary, blocks } => {
+				out.push_str(&plain(summary));
+				blocks_text(blocks, out);
+			},
+			Block::Tabs(panes) | Block::Columns(panes) | Block::Cards(panes) => {
+				for pane in panes {
+					out.push_str(&plain(&pane.title));
+					blocks_text(&pane.blocks, out);
+				}
+			},
+			Block::Steps(parts) => {
+				for part in parts {
+					match part {
+						StepsPart::Block(block) => blocks_text(std::slice::from_ref(block), out),
+						StepsPart::Steps(steps) => {
+							for step in steps {
+								blocks_text(&step.blocks, out);
+							}
+						},
+					}
+				}
+			},
+			Block::Stats { before, tiles, after } => {
+				blocks_text(before, out);
+				for tile in tiles {
+					for inline in [&tile.from, &tile.value, &tile.label].into_iter().flatten() {
+						out.push_str(&plain(inline));
+					}
+					blocks_text(&tile.blocks, out);
+				}
+				blocks_text(after, out);
+			},
+			Block::Tree { before, nodes, after } => {
+				fn walk(nodes: &[TreeNode], out: &mut String) {
+					for node in nodes {
+						if let Some(label) = &node.label {
+							out.push_str(&plain(label));
+						}
+						blocks_text(&node.blocks, out);
+						walk(&node.children, out);
+						blocks_text(&node.after, out);
+					}
+				}
+				blocks_text(before, out);
+				walk(nodes, out);
+				blocks_text(after, out);
+			},
+			Block::Table { head, rows, .. } => {
+				for content in head {
+					out.push_str(&plain(content));
+				}
+				for row in rows {
+					for cell in row {
+						match cell {
+							Cell::Inline(content) => out.push_str(&plain(content)),
+							Cell::Severity { text, .. } => out.push_str(text),
+						}
+					}
+				}
+			},
+			Block::Html(raw) => {
+				if let Some(markup) = markup::html_block(raw) {
+					elements_text(&markup.elements, out);
+				} else {
+					out.push_str(raw);
+				}
+			},
+			Block::Quote(blocks) => blocks_text(blocks, out),
+			_ => {},
+		}
+	}
+}
+
+/// Appends the text of README HTML elements to `out`.
+fn elements_text(elements: &[Element], out: &mut String) {
+	for element in elements {
+		match element {
+			Element::Block(block) => blocks_text(std::slice::from_ref(block), out),
+			Element::Div { children, .. } => elements_text(children, out),
+			Element::Details { summary, children, .. } => {
+				out.push_str(&plain(summary));
+				elements_text(children, out);
+			},
+		}
+	}
+}
+
+/// Whether the first strong character of `text` reads right to left.
+fn is_rtl(text: &str) -> bool {
+	stencil_ui::text::Direction::Auto.resolves_rtl(text)
+}
+
 /// Whether code span text `text` reads as a commit hash: 7 to 40 lowercase
 /// hex digits, at least one a digit and one a letter (`f474651040`; not
 /// `deadbeef` or `1234567`, which read as words and numbers).
@@ -4729,6 +4869,81 @@ mod tests {
 			.source(source)
 			.streaming(true)
 			.mount(doc, body)
+	}
+
+	#[test]
+	fn code_and_diff_blocks_declare_left_to_right() {
+		let mut doc = Document::new();
+		Markdown::register();
+		let body = doc.body();
+		let handle = MarkdownView::default()
+			.source(
+				"```text\nمرحبا Tern\n```\n\n```diff\n--- a\n+++ b\n@@ -1 +1 @@\n-مرحبا\n+hello\n```",
+			)
+			.mount(&mut doc, body);
+		assert_eq!(
+			doc.attr(handle.root, "dir")
+				.and_then(|v| v.text().map(Cow::into_owned))
+				.as_deref(),
+			Some("auto")
+		);
+		let dir = |node| {
+			doc.attr(node, "dir")
+				.and_then(|v| v.text())
+				.map(Cow::into_owned)
+		};
+		let codes = doc.query_all(".code").unwrap();
+		assert_eq!(codes.len(), 1);
+		assert_eq!(dir(codes[0]).as_deref(), Some("ltr"));
+		let diffs = doc.query_all(".md-diff").unwrap();
+		assert_eq!(diffs.len(), 1);
+		assert_eq!(dir(diffs[0]).as_deref(), Some("ltr"));
+	}
+
+	#[test]
+	fn lists_and_quotes_declare_their_text_direction() {
+		let mut doc = Document::new();
+		Markdown::register();
+		let body = doc.body();
+		MarkdownView::default()
+			.source(
+				"- مرحبا\n\n> اقتباس\n\n- hello\n\n> quote\n\n| عربي | English |\n| --- | --- |\n| \
+				 قيمة | value |\n",
+			)
+			.mount(&mut doc, body);
+		let lists = doc.query_all("ul").unwrap();
+		assert_eq!(lists.len(), 2);
+		assert!(doc.has_class(lists[0], "md-rtl"));
+		assert!(!doc.has_class(lists[1], "md-rtl"));
+		let quotes = doc.query_all("blockquote").unwrap();
+		assert_eq!(quotes.len(), 2);
+		assert!(doc.has_class(quotes[0], "md-rtl"));
+		assert!(!doc.has_class(quotes[1], "md-rtl"));
+		let tables = doc.query_all(".tbl").unwrap();
+		assert_eq!(tables.len(), 1);
+		assert!(doc.has_class(tables[0], "md-rtl-tbl"));
+	}
+
+	#[test]
+	fn quote_containing_an_arabic_table_is_rtl() {
+		let mut doc = Document::new();
+		Markdown::register();
+		let body = doc.body();
+		MarkdownView::default()
+			.source("> | عربي |\n> | --- |\n> | قيمة |\n")
+			.mount(&mut doc, body);
+		let quote = doc.query_all("blockquote").unwrap()[0];
+		assert!(doc.has_class(quote, "md-rtl"));
+	}
+
+	#[test]
+	fn streaming_appends_update_list_direction() {
+		let mut doc = Document::new();
+		Markdown::register();
+		let mut handle = streaming(&mut doc, "- ");
+		handle.append(&mut doc, "مرحبا");
+		let list = doc.query_all("ul").unwrap()[0];
+		assert!(doc.has_class(list, "md-rtl"));
 	}
 
 	fn has_tag(doc: &Document, node: NodeId, name: &str) -> bool {

@@ -79,7 +79,7 @@ pub use backend::prefetch_families;
 pub use backend::prefetch_rasterization;
 #[cfg(any(coretext, portable))]
 pub use backend::register_font_folder;
-pub use bidi::Direction;
+pub use bidi::{Direction, first_strong_rtl};
 #[cfg(portable)]
 pub use fonts::MissingHook;
 pub use fonts::{

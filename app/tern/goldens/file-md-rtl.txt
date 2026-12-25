@@ -1,0 +1,4 @@
+# Arabic markdown reads right to left: mixed English keeps its order and code stays left to right.
+ready
+file open notes-arabic.md split
+shot file-md-rtl

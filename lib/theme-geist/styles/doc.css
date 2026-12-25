@@ -202,11 +202,11 @@
 	ul,
 	ol {
 		margin: 0 0 16px;
-		padding-left: 22px;
+		padding-inline: 22px 0;
 	}
 	li {
 		margin: 0 0 5px;
-		padding-left: 3px;
+		padding-inline-start: 3px;
 	}
 	ol li::marker {
 		font: 12px var(--sans);
@@ -215,12 +215,12 @@
 	}
 	ul.tasks {
 		list-style: none;
-		padding-left: 0;
+		padding-inline: 0;
 		li {
 			display: flex;
 			gap: 10px;
 			align-items: flex-start;
-			padding-left: 0;
+			padding-inline-start: 0;
 		}
 	}
 	.cb {
@@ -257,8 +257,9 @@
 	}
 	blockquote {
 		margin: 0 0 16px;
-		padding: 2px 0 2px 16px;
-		border-left: 2px solid var(--l3);
+		padding-block: 2px;
+		padding-inline: 16px 0;
+		border-inline-start: 2px solid var(--l3);
 		color: var(--t2);
 	}
 }
@@ -316,13 +317,16 @@
 	   timeline is inactive while everything fits) */
 	tr:not(.md-det) > :is(th, td):first-child {
 		position: sticky;
-		left: 0;
+		inset-inline-start: 0;
 		z-index: 1;
 		animation: tbl-pin linear both;
 		animation-timeline: --tbl;
 	}
+	:is(.md-rtl, .md-rtl-tbl) tr:not(.md-det) > :is(th, td):first-child {
+		animation-name: tbl-pin-rtl;
+	}
 	th {
-		text-align: left;
+		text-align: start;
 		font-weight: 500;
 		font-size: 12px;
 		color: var(--t3);
@@ -349,6 +353,14 @@
 		background-color: var(--composer-face);
 		backdrop-filter: var(--composer-filter);
 		box-shadow: 1px 0 0 var(--l2);
+	}
+}
+@keyframes tbl-pin-rtl {
+	1%,
+	to {
+		background-color: var(--composer-face);
+		backdrop-filter: var(--composer-filter);
+		box-shadow: -1px 0 0 var(--l2);
 	}
 }
 .sev {
@@ -463,17 +475,17 @@
    unpainted, so a copy still heads each item's line with `• `. Doc surfaces only: a surface's chat
    Markdown (`.sf-md`) draws its own bullets */
 :is(.md, .prose):not(.sf-md, .sf-md *) ul:not(.tasks) {
-	padding-left: 0;
+	padding-inline: 0;
 	> li {
 		position: relative;
-		padding-left: 16px;
+		padding-inline-start: 16px;
 		&::marker {
 			color: transparent;
 		}
 		&::before {
 			content: '';
 			position: absolute;
-			left: 4px;
+			inset-inline-start: 4px;
 			top: var(--li-dot-y, calc(0.75em - 2px));
 			width: 4px;
 			height: 4px;

@@ -441,6 +441,7 @@ fn pins_column(tree: &Tree<'_>, cell: NodeId) -> bool {
 #[inline(never)]
 pub(super) fn compute(tree: &mut Tree<'_>, table: NodeId, inputs: LayoutInput) -> LayoutOutput {
 	let cs = computed(tree.doc, table);
+	let rtl = cs.writing_axes().1 == K::Rtl;
 	let basis = inputs.parent_size.width.unwrap_or(0.0);
 	let b = edges(&cs, BORDER, basis);
 	let p = edges(&cs, PADDING, basis);
@@ -584,6 +585,12 @@ pub(super) fn compute(tree: &mut Tree<'_>, table: NodeId, inputs: LayoutInput) -
 	let span_w = |slot: &Slot| {
 		widths[slot.col..slot.col + slot.cols].iter().sum::<f32>() + spacing * (slot.cols - 1) as f32
 	};
+	// A right-to-left table mirrors its columns inside the row: source
+	// column 0 is the rightmost, and a spanning cell mirrors with its columns.
+	let cell_x = |slot: &Slot, w: f32| {
+		let x = col_x[slot.col];
+		if rtl { row_w - x - w } else { x }
+	};
 
 	// Row heights: a row's own `height` and its cells'.
 	let mut heights: Vec<f32> = rows
@@ -642,7 +649,7 @@ pub(super) fn compute(tree: &mut Tree<'_>, table: NodeId, inputs: LayoutInput) -
 			let cb = edges(&cell_cs, BORDER, row_w);
 			let cp = edges(&cell_cs, PADDING, row_w);
 			tree.doc.nodes[cell].layout.data.unrounded = Layout {
-				location:            Point { x: col_x[slot.col], y: 0.0 },
+				location:            Point { x: cell_x(slot, w), y: 0.0 },
 				size:                Size { width: w, height },
 				scrollable_overflow: out.scrollable_overflow,
 				border:              Rect {
@@ -708,9 +715,159 @@ fn set_box(tree: &mut Tree<'_>, node: NodeId, origin: gfx::Vec2, size: gfx::Size
 #[cfg(test)]
 mod tests {
 	use super::{Column, Shrink, distribute};
+	use crate::{Document, NodeId, Tag, css::Property as P, gfx, paint::geometry::sticky_offset};
 
 	fn auto(min: f32, max: f32) -> Column {
 		Column { min, max, constrained: false }
+	}
+
+	fn doc(css: &str) -> Document {
+		let mut doc = Document::new();
+		let errors = doc.add_sheet("base.css", "html,body{margin:0} *{box-sizing:border-box}");
+		assert!(errors.is_empty(), "{errors:?}");
+		let errors = doc.add_sheet("test.css", css);
+		assert!(errors.is_empty(), "{errors:?}");
+		doc
+	}
+
+	fn el(doc: &mut Document, parent: NodeId, tag: Tag, class: &str) -> NodeId {
+		let node = doc.create(tag);
+		if !class.is_empty() {
+			for c in class.split(' ') {
+				doc.add_class(node, c);
+			}
+		}
+		doc.append(parent, node);
+		node
+	}
+
+	fn rect(doc: &Document, node: NodeId) -> gfx::Rect {
+		gfx::Rect::from_origin_size(doc.offset_in(node, doc.body()), doc.box_size(node))
+	}
+
+	fn row(doc: &mut Document, table: NodeId, classes: &[&str]) -> Vec<NodeId> {
+		let tr = el(doc, table, Tag::Tr, "");
+		classes
+			.iter()
+			.map(|&class| {
+				let td = el(doc, tr, Tag::Td, class);
+				doc.append_text(td, class);
+				td
+			})
+			.collect()
+	}
+
+	#[test]
+	fn rtl_tables_mirror_columns_and_spans() {
+		let mut d = doc(
+			"table{border-collapse:collapse;width:300px}td{padding:0}.rtl{direction:rtl}.a{width:\
+			 100px}.b{width:120px}.c{width:80px}",
+		);
+		let body = d.body();
+		let ltr_table = el(&mut d, body, Tag::Table, "");
+		let ltr = row(&mut d, ltr_table, &["a", "b", "c"]);
+		let tr = el(&mut d, ltr_table, Tag::Tr, "");
+		let ltr_span = el(&mut d, tr, Tag::Td, "");
+		d.set_attr(ltr_span, "colspan", "2");
+		d.append_text(ltr_span, "ab");
+		let ltr_last = el(&mut d, tr, Tag::Td, "c");
+		d.append_text(ltr_last, "c");
+
+		let rtl_table = el(&mut d, body, Tag::Table, "rtl");
+		let rtl = row(&mut d, rtl_table, &["a", "b", "c"]);
+		let tr = el(&mut d, rtl_table, Tag::Tr, "");
+		let rtl_span = el(&mut d, tr, Tag::Td, "");
+		d.set_attr(rtl_span, "colspan", "2");
+		d.append_text(rtl_span, "ab");
+		let rtl_last = el(&mut d, tr, Tag::Td, "c");
+		d.append_text(rtl_last, "c");
+		d.flush();
+
+		let ltr: Vec<_> = ltr.iter().map(|&c| rect(&d, c)).collect();
+		let rtl: Vec<_> = rtl.iter().map(|&c| rect(&d, c)).collect();
+		assert!(ltr[0].x < ltr[1].x && ltr[1].x < ltr[2].x, "{ltr:?}");
+		assert!(rtl[0].x > rtl[1].x && rtl[1].x > rtl[2].x, "{rtl:?}");
+		for (a, b) in ltr.iter().zip(&rtl) {
+			assert!((a.w - b.w).abs() < 0.05, "column widths unchanged: {a:?} vs {b:?}");
+		}
+		let lt = rect(&d, ltr_table);
+		let rt = rect(&d, rtl_table);
+		assert!((ltr[0].x - lt.x).abs() < 0.05, "LTR column 0 starts at the left");
+		assert!((rtl[0].x + rtl[0].w - (rt.x + rt.w)).abs() < 0.05, "RTL column 0 ends at the right");
+		let lspan = rect(&d, ltr_span);
+		let rspan = rect(&d, rtl_span);
+		let llast = rect(&d, ltr_last);
+		let rlast = rect(&d, rtl_last);
+		assert!((lspan.x - lt.x).abs() < 0.05, "{lspan:?}");
+		assert!((llast.x - (lspan.x + lspan.w)).abs() < 0.05, "{llast:?} {lspan:?}");
+		assert!((rspan.x + rspan.w - (rt.x + rt.w)).abs() < 0.05, "{rspan:?}");
+		assert!((rspan.x - (rlast.x + rlast.w)).abs() < 0.05, "{rspan:?} {rlast:?}");
+		assert!((rlast.x - rt.x).abs() < 0.05, "{rlast:?}");
+		assert!((rtl[0].x + rtl[0].w - (rspan.x + rspan.w)).abs() < 0.05, "{:?} {rspan:?}", rtl[0]);
+		assert!((rtl[2].x - rlast.x).abs() < 0.05, "{:?} {rlast:?}", rtl[2]);
+	}
+
+	#[test]
+	fn rtl_table_spacing_mirrors_inside_the_row() {
+		let mut d =
+			doc("td{padding:0}.rtl{direction:rtl}.a{width:100px}.b{width:120px}.c{width:80px}");
+		let body = d.body();
+		let table = el(&mut d, body, Tag::Table, "rtl");
+		let cells = row(&mut d, table, &["a", "b", "c"]);
+		d.flush();
+		let t = rect(&d, table);
+		let c: Vec<_> = cells.iter().map(|&n| rect(&d, n)).collect();
+		assert!((t.w - 308.0).abs() < 0.05, "{t:?}");
+		assert!((c[0].x + c[0].w - (t.x + t.w - 2.0)).abs() < 0.05, "{c:?} {t:?}");
+		assert!((c[2].x - (t.x + 2.0)).abs() < 0.05, "{c:?} {t:?}");
+		assert!((c[0].x - (c[1].x + c[1].w + 2.0)).abs() < 0.05, "{c:?}");
+		assert!((c[1].x - (c[2].x + c[2].w + 2.0)).abs() < 0.05, "{c:?}");
+	}
+
+	#[test]
+	fn wide_rtl_table_scrolls_under_its_pinned_right_column() {
+		let mut d = doc(
+			".tbl{width:200px;overflow-x:auto;overflow-y:hidden}.md-rtl-tbl > \
+			 table{direction:rtl;margin-left:auto}table{border-collapse:collapse}td{padding:0;height:\
+			 20px}tr > td:first-child{position:sticky;inset-inline-start:0}.a{width:120px;min-width:\
+			 120px}.b{width:400px;min-width:400px}",
+		);
+		let body = d.body();
+		let wrap = el(&mut d, body, Tag::Div, "tbl md-rtl-tbl");
+		let table = el(&mut d, wrap, Tag::Table, "");
+		let tr = el(&mut d, table, Tag::Tr, "");
+		let first = el(&mut d, tr, Tag::Td, "a");
+		d.append_text(first, "العمود");
+		let second = el(&mut d, tr, Tag::Td, "b");
+		d.append_text(second, "English");
+		d.flush();
+
+		let a = rect(&d, first);
+		let b = rect(&d, second);
+		let t = rect(&d, table);
+		assert!(a.x > b.x, "source column 0 is right of column 1: {a:?} {b:?}");
+		assert!((a.x + a.w - (t.x + t.w)).abs() < 0.05, "{a:?} {t:?}");
+		let max = d.max_scroll(wrap);
+		assert!(max.x > 0.0, "a wide RTL table still scrolls: {max:?}");
+
+		let cs = &d.node(first).style.computed;
+		assert_eq!(cs.px_opt(P::Right, 200.0), Some(0.0), "pinned at the inline start");
+		assert_eq!(cs.px_opt(P::Left, 200.0), None, "not pinned at the physical left");
+		let pinned = |d: &Document| d.scrolled_offset_in(first, wrap).x + sticky_offset(d, first).x;
+		let x = pinned(&d);
+		assert!(
+			(x + a.w - 200.0).abs() < 0.05,
+			"the first column starts pinned to the right edge: {x}..{}",
+			x + a.w
+		);
+		d.set_scroll(wrap, max.x, 0.0);
+		d.flush();
+		let x = pinned(&d);
+		assert!(
+			(x + a.w - 200.0).abs() < 0.05,
+			"the first column stays pinned to the right edge at the scroll end: {x}..{}",
+			x + a.w
+		);
 	}
 
 	#[test]

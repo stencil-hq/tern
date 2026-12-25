@@ -169,24 +169,24 @@
 	   whatever the shared prose sheet does; nested ones hollow and a step quieter; numbers hang in 22px */
 	:scope [data-role^='omp.assistant'] > .sf-md .md :is(ul, ol) {
 		margin: 0 0 10px;
-		padding-left: 22px;
+		padding-inline: 22px 0;
 	}
 	:scope [data-role^='omp.assistant'] > .sf-md .md li {
 		margin: 0 0 4px;
-		padding-left: 0;
+		padding-inline-start: 0;
 	}
 	:scope [data-role^='omp.assistant'] > .sf-md .md ul:not(.tasks) {
-		padding-left: 0;
+		padding-inline: 0;
 		> li {
 			position: relative;
-			padding-left: 16px;
+			padding-inline-start: 16px;
 			&::marker {
 				color: transparent;
 			}
 			&::before {
 				content: '';
 				position: absolute;
-				left: 4px;
+				inset-inline-start: 4px;
 				top: 8px;
 				width: 4px;
 				height: 4px;
@@ -214,7 +214,7 @@
 		color: var(--t2);
 	}
 	:scope [data-role^='omp.assistant'] > .sf-md .md blockquote {
-		padding-left: 14px;
+		padding-inline-start: 14px;
 	}
 	:scope [data-role^='omp.assistant'] > .sf-md .md th {
 		font-size: 13px;
@@ -572,7 +572,7 @@
 	:scope .sf-tool-body .sf-md[data-role='omp.tool.edit.change'] .md :is(ul, ol),
 	:scope .sf-card.sf-irc > .sf-card-body > .sf-md .md :is(ul, ol) {
 		margin: 0 0 6px;
-		padding-left: 18px;
+		padding-inline: 18px 0;
 	}
 	:scope .sf-tool-body > .sf-md .md > *:last-child,
 	:scope .sf-tool-body .sf-md[data-role='omp.tool.edit.change'] .md > *:last-child,
