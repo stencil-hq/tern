@@ -1093,6 +1093,32 @@ fn agents_asks_the_windows_for_their_agents_and_waits_until_one_is_idle() {
 }
 
 #[test]
+fn agents_wait_reads_a_reply_ready_during_the_last_poll_interval() {
+	let d = daemon("agents-last-poll");
+	let (window, _) = connect(&d.socket);
+	window.take_controls();
+	window.inspect().expect("the daemon answers");
+
+	// The agent finishes as soon as the window takes its first snapshot.
+	for timeout in ["0.25", "0.26"] {
+		let mut working = true;
+		let (output, _) = tern_answered(
+			&d.socket,
+			&[&window],
+			&["agents", "wait", "7", "--timeout", timeout],
+			|_, _| {
+				if std::mem::take(&mut working) {
+					Some(agent_answer(agent_row(7, "working", None), false, None))
+				} else {
+					Some(agent_answer(agent_row(7, "idle", Some("done")), false, Some("reply")))
+				}
+			},
+		);
+		assert_eq!(printed(&output), "done\n", "timeout {timeout}");
+	}
+}
+
+#[test]
 fn agents_wait_times_out_when_a_connected_window_does_not_answer_in_time() {
 	let d = daemon("agents-timeout");
 	let (window, _) = connect(&d.socket);

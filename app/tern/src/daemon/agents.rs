@@ -179,6 +179,7 @@ pub fn wait(script: &Script, agent: &str, until: Until, timeout: Duration) -> io
 	// The question was open when last looked: the row asked for after that
 	// shows it, not the one before it.
 	let mut open = false;
+	let mut last_poll = false;
 	// Every question to the window has a number of its own, so that none
 	// gets the answer to an earlier one, of another `tern` either.
 	let mut asks = u64::from(process::id()) << 32;
@@ -210,7 +211,19 @@ pub fn wait(script: &Script, agent: &str, until: Until, timeout: Duration) -> io
 			_ => open = false,
 		}
 		if !open {
-			std::thread::sleep(WAIT_POLL.min(remaining()));
+			let budget = remaining();
+			if last_poll {
+				std::thread::sleep(budget);
+				return Err(timed_out());
+			}
+			// A read started at the deadline cannot get a reply. A full poll
+			// must still leave a quarter of the interval for the final read.
+			last_poll = budget <= WAIT_POLL + WAIT_POLL / 4;
+			std::thread::sleep(if last_poll {
+				budget.saturating_sub(budget / 4)
+			} else {
+				WAIT_POLL
+			});
 		}
 		let (found, next, next_facts) = get(&line)?;
 		if found != pane {

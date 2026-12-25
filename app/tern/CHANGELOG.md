@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- `tern agents wait` could time out without checking again when the agent finished during the last quarter-second
+
 ## 1.0.4
 
 ### Added
