@@ -2032,3 +2032,16 @@ fn inspect_json_embeds_the_structure_as_json() {
 	let event = serde_json::to_value(Event::PaneExited { pane: 4, status: 2 }).expect("serializes");
 	assert_eq!(event, serde_json::json!({"event": "pane_exited", "pane": 4, "status": 2}));
 }
+
+#[test]
+fn a_tracked_input_and_its_acknowledgement_round_trip() {
+	let request = Request::TrackedInput {
+		pane:   7,
+		bytes:  Bytes::from_static(b"hi\r"),
+		input:  1 << 40,
+		writer: u64::MAX,
+	};
+	assert_eq!(Request::decode(Bytes::from(request.encode())), Ok(request));
+	let reply = Reply::InputAck { pane: 7, input: 1 << 40 };
+	assert_eq!(Reply::decode(Bytes::from(reply.encode())), Ok(reply));
+}

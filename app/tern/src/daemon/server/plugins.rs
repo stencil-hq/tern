@@ -351,6 +351,7 @@ impl Daemon {
 				keep_awake: false,
 				instance,
 				last_cpu: None,
+				input_seen: Default::default(),
 			});
 			self.sync_panes();
 			Ok(())

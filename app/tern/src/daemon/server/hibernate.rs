@@ -2782,6 +2782,7 @@ impl Daemon {
 			keep_awake:    saved.keep_awake,
 			instance:      1,
 			last_cpu:      None,
+			input_seen:    Default::default(),
 		});
 		self.sync_panes();
 	}

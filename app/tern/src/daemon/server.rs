@@ -2485,7 +2485,7 @@ impl Daemon {
 			id = from,
 			kind = request_kind(&request),
 			bytes = match &request {
-				Request::Input { bytes, .. } => bytes.len(),
+				Request::Input { bytes, .. } | Request::TrackedInput { bytes, .. } => bytes.len(),
 				Request::Layout(json)
 				| Request::SwapLayout { json, .. }
 				| Request::Browser { json, .. }
@@ -2510,6 +2510,27 @@ impl Daemon {
 			self.note(Note::Gone(from));
 			return;
 		}
+		// Input carrying a delivery token: a window replays what it sent
+		// before its link dropped. Apply each token once and acknowledge
+		// it, so the window forgets it; the rest is an ordinary input.
+		let request = match request {
+			Request::TrackedInput { pane, bytes, input, writer } => {
+				let duplicate = match self.panes.get_mut(&pane) {
+					Some(p) if p.input_seen.get(&writer).is_some_and(|&last| input <= last) => true,
+					Some(p) => {
+						p.input_seen.insert(writer, input);
+						false
+					},
+					None => false,
+				};
+				self.send(from, &Reply::InputAck { pane, input });
+				if duplicate {
+					return;
+				}
+				Request::Input { pane, bytes }
+			},
+			other => other,
+		};
 		// What the user types into a pane answers the notice it waited
 		// with.
 		let typed = match &request {
@@ -3100,6 +3121,9 @@ impl Daemon {
 			},
 			Request::SurfaceSearch { id, pane, snapshot, query, case_sensitive, loaded } => {
 				self.surface_search(from, id, pane, snapshot, query, case_sensitive, loaded);
+			},
+			Request::TrackedInput { .. } => {
+				unreachable!("tracked input is converted before dispatch")
 			},
 		}
 	}
@@ -4194,6 +4218,7 @@ impl Daemon {
 			keep_awake: false,
 			instance,
 			last_cpu: None,
+			input_seen: Default::default(),
 		});
 		self.prompt_open(spawn.pane);
 		self.sync_panes();
@@ -4347,7 +4372,7 @@ const fn request_kind(request: &Request) -> &'static str {
 		Request::Hello { .. } => "hello",
 		Request::Spawn(_) => "spawn",
 		Request::RestartPane { .. } => "restart_pane",
-		Request::Input { .. } => "input",
+		Request::Input { .. } | Request::TrackedInput { .. } => "input",
 		Request::Resize { .. } => "resize",
 		Request::Kill { .. } => "kill",
 		Request::Clear { .. } => "clear",

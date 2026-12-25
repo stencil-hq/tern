@@ -1900,9 +1900,7 @@ impl Client {
 
 	/// Writes `bytes` to pane `pane`'s program as they are.
 	pub fn input(&self, pane: u64, bytes: &[u8]) {
-		self
-			.shared
-			.send(&Request::Input { pane, bytes: Bytes::copy_from_slice(bytes) });
+		self.shared.input(pane, bytes);
 	}
 
 	/// Resizes pane `pane` to `cols`×`rows` over a `width`×`height` pixel
@@ -2003,9 +2001,7 @@ impl Client {
 				return;
 			}
 		}
-		self
-			.shared
-			.send(&Request::Input { pane, bytes: Bytes::copy_from_slice(bytes) });
+		self.shared.input(pane, bytes);
 	}
 
 	/// Sends a paste to a sleeping pane (waking it on the daemon), or holds
@@ -3137,9 +3133,7 @@ impl Client {
 			std::mem::take(&mut session.held.panes)
 		};
 		for (pane, bytes, _) in out {
-			self
-				.shared
-				.send(&Request::Input { pane, bytes: Bytes::from(bytes) });
+			self.shared.input(pane, &bytes);
 		}
 	}
 

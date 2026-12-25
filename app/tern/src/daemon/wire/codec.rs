@@ -24,6 +24,14 @@ impl From<&Request> for pb::Request {
 			Request::Input { pane, bytes } => {
 				Kind::Input(request::Input { pane: *pane, bytes: bytes.clone() })
 			},
+			Request::TrackedInput { pane, bytes, input, writer } => {
+				Kind::TrackedInput(request::TrackedInput {
+					pane:   *pane,
+					bytes:  bytes.clone(),
+					input:  *input,
+					writer: *writer,
+				})
+			},
 			&Request::Resize { pane, cols, rows, width, height } => Kind::Resize(request::Resize {
 				pane,
 				cols: u32::from(cols),
@@ -363,6 +371,12 @@ impl TryFrom<pb::Request> for Request {
 				spawn: m.spawn.ok_or(DecodeError::Malformed)?.try_into()?,
 			},
 			Kind::Input(m) => Self::Input { pane: m.pane, bytes: m.bytes },
+			Kind::TrackedInput(m) => Self::TrackedInput {
+				pane:   m.pane,
+				bytes:  m.bytes,
+				input:  m.input,
+				writer: m.writer,
+			},
 			Kind::Resize(m) => Self::Resize {
 				pane:   m.pane,
 				cols:   u16_of(m.cols)?,
@@ -947,6 +961,7 @@ impl From<&Reply> for pb::Reply {
 				keeping: viewers.keeping.clone(),
 				losing:  viewers.losing.clone(),
 			}),
+			&Reply::InputAck { pane, input } => Kind::InputAck(reply::InputAck { pane, input }),
 			Reply::Shutdown { id, outcome } => {
 				Kind::Shutdown(reply::Shutdown { id: *id, outcome: Some(outcome.into()) })
 			},
@@ -1203,6 +1218,7 @@ impl TryFrom<pb::Reply> for Reply {
 			Kind::HostSettings(m) => Self::HostSettings { settings: m.settings, error: m.error },
 			Kind::Attention(m) => Self::Attention(m.try_into()?),
 			Kind::Viewers(m) => Self::Viewers(Viewers { keeping: m.keeping, losing: m.losing }),
+			Kind::InputAck(m) => Self::InputAck { pane: m.pane, input: m.input },
 			// An outcome this build does not know is a newer daemon's.
 			Kind::Shutdown(m) => {
 				Self::Shutdown { id: m.id, outcome: m.outcome.ok_or(DecodeError::Unknown)?.into() }

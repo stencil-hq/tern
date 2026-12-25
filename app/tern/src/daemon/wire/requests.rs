@@ -74,6 +74,19 @@ pub enum Request {
 		/// Bytes to write.
 		bytes: Bytes,
 	},
+	/// Input for pane `pane`'s program with a delivery token
+	/// ([`INPUT_ACK_LEVEL`]): the daemon applies each `(writer, input)`
+	/// once and answers [`Reply::InputAck`].
+	TrackedInput {
+		/// The pane.
+		pane:   u64,
+		/// Bytes to write.
+		bytes:  Bytes,
+		/// The window's input token (nonzero).
+		input:  u64,
+		/// The window's nonce, unchanged across reconnects.
+		writer: u64,
+	},
 	/// Resize pane `pane`'s pseudoterminal.
 	Resize {
 		/// The pane.

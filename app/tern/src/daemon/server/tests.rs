@@ -4662,6 +4662,7 @@ pub(super) fn fed_pane(daemon: &mut Daemon, pane: u64, window: &str) {
 		keep_awake: false,
 		instance: 1,
 		last_cpu: None,
+		input_seen: Default::default(),
 	});
 }
 
@@ -8111,4 +8112,42 @@ fn an_older_window_hears_a_large_ui_entry_failed() {
 		assert_eq!(old.plugins[1].status, Status::Ready);
 		assert_eq!(old.plugins[1].ui.len(), 1);
 	}
+}
+
+/// A tracked input replayed on a new connection after its acknowledgement
+/// was lost is written to the program once; the window hears the token
+/// applied both times, and the next input goes through.
+#[test]
+fn a_replayed_tracked_input_is_written_once_and_acknowledged() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let (tx, typed) = flume::unbounded();
+	let p = daemon.panes.get_mut(&7).expect("the pane");
+	let inbox = p.inbox.clone().expect("its inbox");
+	p.term = Terminal::remote(stencil_term::Screen::new(20, 4), Typed(tx), &inbox);
+	let first = hello_at(&mut daemon, 1, wire::VERSION);
+	heard(&first);
+	let take = || -> Vec<u8> { typed.try_iter().flatten().collect() };
+	let input = |input| Request::TrackedInput {
+		pane: 7,
+		bytes: Bytes::from_static(b"hi\r"),
+		input,
+		writer: 9,
+	};
+	daemon.note(Note::Request(1, input(1)));
+	assert_eq!(take(), b"hi\r", "the input reaches the program");
+	assert_eq!(heard(&first), [Reply::InputAck { pane: 7, input: 1 }]);
+
+	// The window reconnects as another connection with the same pending
+	// token: the daemon has it already, so it is not written again.
+	let second = hello_at(&mut daemon, 2, wire::VERSION);
+	heard(&second);
+	daemon.note(Note::Request(2, input(1)));
+	assert!(take().is_empty(), "a replayed token is applied once");
+	assert_eq!(heard(&second), [Reply::InputAck { pane: 7, input: 1 }]);
+
+	daemon.note(Note::Request(2, input(2)));
+	assert_eq!(take(), b"hi\r", "the next token reaches the program");
+	assert_eq!(heard(&second), [Reply::InputAck { pane: 7, input: 2 }]);
 }

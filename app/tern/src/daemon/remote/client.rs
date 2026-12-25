@@ -9,6 +9,7 @@
 //! link's own first ([`Link::race`]).
 
 use std::{
+	collections::VecDeque,
 	fmt, io,
 	net::SocketAddr,
 	path::PathBuf,
@@ -553,6 +554,7 @@ pub fn connect_with(spec: &HostSpec, options: &Options) -> Result<(Client, Welco
 		rtt: Arc::clone(&link.rtt),
 		retry,
 		tunnels: Arc::clone(&link.tunnels),
+		replay: Arc::clone(&link.replay),
 	});
 	shared.every = options.every;
 	let shared = Arc::new(shared);
@@ -939,6 +941,9 @@ struct Remote {
 	retry:   mpsc::UnboundedSender<Ask>,
 	/// What the link shares with its page proxy.
 	tunnels: Arc<Tunnels>,
+	/// Input replayed ahead of queued requests after a reconnect
+	/// ([`Transport::replay`]), encoded frames in order.
+	replay:  Arc<Mutex<VecDeque<Vec<u8>>>>,
 }
 
 impl Remote {
@@ -964,6 +969,25 @@ impl Transport for Remote {
 	fn send(&self, request: &Request) {
 		let frame = request.encode();
 		self.enqueue(frame.len(), Outgoing::Frame(frame));
+	}
+
+	fn replay(&self, requests: &[Request]) {
+		self.replay.lock().clear();
+		for frame in requests.iter().map(Request::encode) {
+			let len = frame.len();
+			if let PushOutcome::Overflow { waiting } = self.queued.push(len, || {
+				self.replay.lock().push_back(frame);
+				true
+			}) {
+				tracing::warn!(
+					waiting,
+					frame = len,
+					budget = self.queued.budget(),
+					"remote send backlog exceeded; resetting link"
+				);
+				let _ = self.retry.send(Ask::Retry);
+			}
+		}
 	}
 
 	fn send_git(&self, request: &Request, epoch: u64) {
@@ -1113,6 +1137,9 @@ struct Link {
 	tunnels: Arc<Tunnels>,
 	/// Non-blocking byte budget shared with [`Remote`].
 	queued:  Arc<BoundedQueue>,
+	/// Input replayed ahead of queued requests after a reconnect
+	/// ([`Transport::replay`]), shared with [`Remote`].
+	replay:  Arc<Mutex<VecDeque<Vec<u8>>>>,
 }
 
 /// How a link reaches its host: a lane per way, and what they dial from,
@@ -1471,6 +1498,7 @@ impl Link {
 			window: Mutex::new(options.window.clone()),
 			tunnels: Arc::default(),
 			queued: Arc::new(BoundedQueue::new(SEND_BUDGET)),
+			replay: Arc::default(),
 		}
 	}
 
@@ -1738,6 +1766,17 @@ impl Link {
 		let mut writing = false;
 		let gone = || String::from("the control stream closed");
 		loop {
+			if !writing {
+				let frame = self.replay.lock().pop_front();
+				if let Some(frame) = frame {
+					self.queued.took(frame.len());
+					if session.frames.send(frame).is_err() {
+						return Pumped::Lost(gone());
+					}
+					writing = true;
+					continue;
+				}
+			}
 			tokio::select! {
 				reply = session.replies.recv() => {
 					let Some(reply) = reply else {
@@ -2824,6 +2863,7 @@ mod tests {
 			rtt,
 			retry,
 			tunnels: Arc::default(),
+			replay: Arc::default(),
 		}));
 		shared.welcomed(0, wire::GIT_LEVEL, None);
 		let client = Client::from_shared(Arc::clone(&shared));
@@ -2940,6 +2980,7 @@ mod tests {
 			rtt: Arc::new(AtomicU64::new(0)),
 			retry,
 			tunnels: Arc::default(),
+			replay: Arc::default(),
 		};
 		let req = |len| Request::Input { pane: 1, bytes: Bytes::from(vec![b'a'; len]) };
 		remote.send(&req(600));
@@ -3050,6 +3091,7 @@ mod tests {
 			rtt,
 			retry,
 			tunnels: Arc::default(),
+			replay: Arc::default(),
 		}));
 		let client = Client::from_shared(shared);
 		let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3081,6 +3123,7 @@ mod tests {
 			rtt,
 			retry,
 			tunnels: Arc::default(),
+			replay: Arc::default(),
 		}));
 		let client = Client::from_shared(shared);
 		let runtime = tokio::runtime::Builder::new_current_thread()

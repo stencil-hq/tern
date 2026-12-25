@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- Messages sent from a remote chat while its connection dropped could be lost; they now go once after reconnecting
+
 ## 1.0.4
 
 ### Added

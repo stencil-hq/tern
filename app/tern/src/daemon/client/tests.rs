@@ -2527,3 +2527,57 @@ fn history_updates_carry_the_latest_screen_instance() {
 			.any(|update| matches!(update, Update::History { pane: 7, instance: 5, .. }))
 	);
 }
+
+/// Input written before its connection dropped goes out again on the next
+/// one: the daemon may never have heard the first copy.
+#[test]
+fn input_written_before_a_drop_is_replayed_on_reconnect() {
+	let (client, sent) = recording(wire::VERSION, None);
+	client.input(7, b"hello\r");
+	let first = sent.lock().clone();
+	assert_eq!(first.len(), 1, "{first:?}");
+	// The connection drops after the input reached the wire and before any
+	// acknowledgement came back.
+	client.shared.end_pending("the connection dropped");
+	client.shared.reconnected();
+	let replay = sent.lock().clone();
+	assert_eq!(replay.len(), 2, "the input is kept for the next connection: {replay:?}");
+	assert_eq!(replay[1], first[0], "the same delivery token goes out again");
+}
+
+/// An acknowledgement takes the input out of the replay set, so a later
+/// reconnect does not send it again.
+#[test]
+fn an_acknowledged_input_is_not_replayed_again() {
+	let (client, sent) = recording(wire::VERSION, None);
+	client.input(7, b"hello\r");
+	let first = sent.lock().clone();
+	let [Request::TrackedInput { pane, input, .. }] = first.as_slice() else {
+		panic!("input carries a delivery token: {first:?}");
+	};
+	let (pane, input) = (*pane, *input);
+	client.shared.end_pending("the connection dropped");
+	client.shared.reconnected();
+	assert_eq!(sent.lock().len(), 2, "the unacknowledged input was replayed");
+	client.shared.apply(Reply::InputAck { pane, input });
+	client.shared.reconnected();
+	assert_eq!(sent.lock().len(), 2, "an acknowledged input is not replayed");
+}
+
+/// A daemon too old to acknowledge input still hears it as before, once.
+#[test]
+fn input_to_a_daemon_before_the_ack_level_is_not_tracked() {
+	let (client, sent) = recording(wire::INPUT_ACK_LEVEL - 1, None);
+	client.input(7, b"hello\r");
+	assert!(
+		matches!(
+			sent.lock().as_slice(),
+			[Request::Input { pane: 7, bytes }] if bytes.as_ref() == b"hello\r"
+		),
+		"{:?}",
+		sent.lock()
+	);
+	client.shared.end_pending("the connection dropped");
+	client.shared.reconnected();
+	assert_eq!(sent.lock().len(), 1, "an old daemon gets no replay");
+}

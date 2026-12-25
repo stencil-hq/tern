@@ -282,6 +282,20 @@ message Request {
     // Bytes to write.
     bytes bytes = 2;
   }
+  // Input for a pane's program carrying a delivery token (level 99), so
+  // a window whose link drops before the daemon's answer can send it
+  // again: the daemon applies each `(writer, input)` once and answers with
+  // `Reply.InputAck`. `writer` is the window's nonce, the same across
+  // reconnects; `input` counts up for that window (nonzero).
+  message TrackedInput {
+    uint64 pane = 1;
+    // Bytes to write.
+    bytes bytes = 2;
+    // The window's input token (nonzero).
+    uint64 input = 3;
+    // The window's nonce, unchanged across reconnects.
+    uint64 writer = 4;
+  }
   // Resize a pane's pseudoterminal.
   message Resize {
     uint64 pane = 1;
@@ -1134,6 +1148,8 @@ message Request {
     // Level 96.
     FollowViewers follow_viewers = 94;
     Viewed viewed = 95;
+    // Level 99.
+    TrackedInput tracked_input = 96;
   }
   // 71: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 23, 29, 71;
@@ -2031,6 +2047,13 @@ message Reply {
     uint64 id = 3;
     bool input = 4;
   }
+  // An input token was applied (level 99): the answer to
+  // `Request.TrackedInput`, sent again for one already applied. The window
+  // forgets what it kept for a later connection up to `input`.
+  message InputAck {
+    uint64 pane = 1;
+    uint64 input = 2;
+  }
   // Initial sleep eligibility and pin, and changes to either (level 84).
   message SleepState {
     uint64 pane = 1;
@@ -2158,6 +2181,8 @@ message Reply {
     PluginAnswer plugin_answer = 75;
     // Level 96.
     Viewers viewers = 76;
+    // Level 99.
+    InputAck input_ack = 77;
   }
   // 59: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 17, 21, 59;

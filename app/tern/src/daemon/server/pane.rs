@@ -129,6 +129,10 @@ pub(super) struct Pane {
 	/// Per-process `(pid, started, cpu_ns)` samples at the last idle scan and
 	/// when they were read, to tell a quiet program from a busy one.
 	pub(super) last_cpu:      Option<(Vec<(u32, u64, u64)>, Instant)>,
+	/// Last input token applied for each window
+	/// ([`Request::TrackedInput`]'s `writer` and `input`): one a window
+	/// replays after a lost link is not written to the program again.
+	pub(super) input_seen:    HashMap<u64, u64>,
 }
 
 /// What the daemon knows of a tmux client in front of a pane's shell,

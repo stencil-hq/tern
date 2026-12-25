@@ -702,6 +702,16 @@ pub enum Reply {
 	/// [`Request::FollowViewers`] ([`VIEWERS_LEVEL`]): once someone does,
 	/// then at each change.
 	Viewers(Viewers),
+	/// Input `input` of pane `pane` was applied
+	/// ([`Request::TrackedInput`], [`INPUT_ACK_LEVEL`]): sent again for one
+	/// already applied. The window forgets what it kept for a later
+	/// connection up to `input`.
+	InputAck {
+		/// The pane.
+		pane:  u64,
+		/// The input token.
+		input: u64,
+	},
 	/// Pane `pane`'s program asks this viewer, which hosts its call `call`,
 	/// to act on the call's media ([`LIVE_AUDIO_LEVEL`]; only to a client
 	/// that said [`Request::LiveAudio`]): answer with

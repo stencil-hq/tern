@@ -391,6 +391,10 @@ pub(super) struct SessionState {
 	/// What panes' programs were typed while the session holds input
 	/// ([`Client::hold_input`]): kept here, counted, until the link is back.
 	pub(super) held:      Held,
+	/// Input sent with a delivery token and not yet acknowledged
+	/// ([`Request::TrackedInput`] and [`Reply::InputAck`]): replayed in order
+	/// on the connection after a link drops.
+	pub(super) inputs:    Inputs,
 	/// The look the window last told the daemon ([`Client::theme`] and
 	/// the rest): the screens this connection hands out take its surfaces
 	/// and shown prompt ([`Client::spawn`], [`Client::take_terminal`]).
@@ -570,6 +574,59 @@ impl Shared {
 	pub(in crate::daemon) fn send(&self, request: &Request) {
 		crate::record::request(self.recording, request);
 		self.transport.send(request);
+	}
+
+	/// Writes `bytes` to pane `pane`'s program. A daemon that acknowledges
+	/// input ([`wire::INPUT_ACK_LEVEL`]) gets a token with them, kept until
+	/// it is acknowledged, so a link lost before the answer came cannot
+	/// lose them: the next connection replays them in order.
+	pub(super) fn input(&self, pane: u64, bytes: &[u8]) {
+		let bytes = Bytes::copy_from_slice(bytes);
+		if self.level() >= wire::INPUT_ACK_LEVEL {
+			let (writer, input) = self.session.lock().inputs.push(pane, bytes.clone());
+			self.send(&Request::TrackedInput { pane, bytes, input, writer });
+		} else {
+			self.send(&Request::Input { pane, bytes });
+		}
+	}
+
+	/// Sends `requests` ahead of what a reconnected link still has queued.
+	fn replay(&self, requests: &[Request]) {
+		for request in requests {
+			crate::record::request(self.recording, request);
+		}
+		self.transport.replay(requests);
+	}
+
+	/// Sends what the daemon has not acknowledged on the connection that
+	/// follows a lost one, in order. A daemon too old to acknowledge gets
+	/// it once and the window forgets it.
+	fn replay_inputs(&self) {
+		let tracked = self.level() >= wire::INPUT_ACK_LEVEL;
+		let (writer, pending) = {
+			let mut session = self.session.lock();
+			let writer = session.inputs.writer;
+			let pending = if tracked {
+				session.inputs.panes.clone()
+			} else {
+				std::mem::take(&mut session.inputs.panes)
+			};
+			(writer, pending)
+		};
+		if pending.is_empty() {
+			return;
+		}
+		let mut requests = Vec::new();
+		for (pane, entries) in pending {
+			for (input, bytes) in entries {
+				requests.push(if tracked {
+					Request::TrackedInput { pane, bytes, input, writer }
+				} else {
+					Request::Input { pane, bytes }
+				});
+			}
+		}
+		self.replay(&requests);
 	}
 
 	/// Sends a request bound to connection `generation` so a reconnect drops
@@ -1408,6 +1465,7 @@ impl Shared {
 				self.push(Update::ControlCall { call, line, conn });
 			},
 			Reply::Viewers(viewers) => self.session.lock().viewers = viewers,
+			Reply::InputAck { pane, input } => self.session.lock().inputs.acked(pane, input),
 			Reply::LiveCall { pane, call, ask } => {
 				let conn = self.meta.conn.load(Ordering::Relaxed);
 				self.push(Update::LiveCall { pane, call, ask, conn });
@@ -1554,13 +1612,15 @@ impl Shared {
 	}
 
 	/// Picks everything up again on the daemon connection a reconnected
-	/// link reached, which knows none of it: subscribes again to the events
-	/// and summaries followed before (and says the app is away when it is),
-	/// lets SQLite ops through again, then has every session reconnect in
-	/// turn (Files trees, git, screens, processes, profiles, omp, notebooks,
-	/// SQLite: each track re-sends what its engine needs).
+	/// link reached, which knows none of it: replays unacknowledged input,
+	/// subscribes again to the events and summaries followed before (and
+	/// says the app is away when it is), lets SQLite ops through again,
+	/// then has every session reconnect in turn (Files trees, git, screens,
+	/// processes, profiles, omp, notebooks, SQLite: each track re-sends
+	/// what its engine needs).
 	#[cfg(native)]
 	pub(in crate::daemon) fn reconnected(&self) {
+		self.replay_inputs();
 		let (events, attending) = {
 			let session = self.session.lock();
 			(session.feed.as_ref().map(|(events, _)| *events), session.attention.is_some())
@@ -1658,6 +1718,51 @@ impl Shared {
 	}
 }
 
+/// Input sent with a delivery token and not yet acknowledged
+/// ([`Request::TrackedInput`]).
+#[derive(Debug)]
+pub(super) struct Inputs {
+	/// This window's nonce across reconnects: a new process makes another.
+	writer: u64,
+	/// The last input token handed out.
+	next:   u64,
+	/// Each pane's unacknowledged inputs, oldest first.
+	panes:  Vec<(u64, Vec<(u64, Bytes)>)>,
+}
+
+impl Default for Inputs {
+	fn default() -> Self {
+		let writer = crate::random()
+			.map_or(0, |bits| u64::try_from(bits & u128::from(u64::MAX)).unwrap_or(0))
+			| 1;
+		Self { writer, next: 0, panes: Vec::new() }
+	}
+}
+
+impl Inputs {
+	/// Keeps `bytes` for pane `pane` under a fresh token: `(writer, input)`.
+	fn push(&mut self, pane: u64, bytes: Bytes) -> (u64, u64) {
+		self.next += 1;
+		let input = self.next;
+		match self.panes.iter_mut().find(|(p, ..)| *p == pane) {
+			Some((_, entries)) => entries.push((input, bytes)),
+			None => self.panes.push((pane, vec![(input, bytes)])),
+		}
+		(self.writer, input)
+	}
+
+	/// Forgets pane `pane`'s inputs up to `input`: the daemon applied them.
+	fn acked(&mut self, pane: u64, input: u64) {
+		if let Some(at) = self.panes.iter().position(|(p, ..)| *p == pane) {
+			let entries = &mut self.panes[at].1;
+			entries.retain(|(id, _)| *id > input);
+			if entries.is_empty() {
+				self.panes.remove(at);
+			}
+		}
+	}
+}
+
 /// Input held while a link is lost ([`Client::hold_input`]).
 #[derive(Debug, Default)]
 pub(super) struct Held {
@@ -1699,9 +1804,7 @@ impl Link for PaneLink {
 				return;
 			}
 		}
-		self
-			.shared
-			.send(&Request::Input { pane: self.pane, bytes: Bytes::copy_from_slice(bytes) });
+		self.shared.input(self.pane, bytes);
 	}
 
 	fn holds_input(&self) -> bool {

@@ -8,6 +8,15 @@ use super::*;
 pub(in crate::daemon) trait Transport: Send + Sync {
 	/// Sends a request; a broken connection shows up as an [`Update`].
 	fn send(&self, request: &Request);
+	/// Sends `requests` before anything else still queued on a reconnected
+	/// link: a window's unacknowledged input, replayed in order. A link
+	/// that queues across outages sends them ahead of its queue; a local
+	/// one sends them now.
+	fn replay(&self, requests: &[Request]) {
+		for request in requests {
+			self.send(request);
+		}
+	}
 	/// Sends git `request` ([`Request::Git`]), made while the link was in
 	/// git epoch `_epoch` ([`Shared::git_current`]). A link that queues
 	/// requests across an outage drops the ones it has not written once
