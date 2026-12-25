@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Searching a file for some regular expressions, such as `(?-u).`, could crash the editor
+
 ## 1.0.4
 
 ### Added
