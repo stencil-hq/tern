@@ -259,6 +259,12 @@ pub fn idle_seconds() -> f64 {
 	)
 }
 
+/// The longest gap between the clicks of a double click (System Settings ›
+/// Mouse › Double-click speed).
+pub fn double_click_time() -> Duration {
+	Duration::from_secs_f64(NSEvent::doubleClickInterval())
+}
+
 /// How long ago the last keyboard, mouse or trackpad input reached the HID
 /// system: its `HIDIdleTime` in the `IORegistry`.
 ///

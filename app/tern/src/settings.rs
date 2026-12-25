@@ -322,8 +322,8 @@ pub struct SavedGpu {
 	pub opengl:   bool,
 }
 
-/// Which click opens a link (a URL in terminal output, a link on a program
-/// surface). ⌘-click always does.
+/// Which click opens a link (a URL or a file path in terminal output, a link
+/// on a program surface). ⌘-click always does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkClick {
 	/// A click on its own: a drag still selects, ⇧-click extends a

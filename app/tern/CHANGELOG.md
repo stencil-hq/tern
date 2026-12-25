@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- File paths in terminal output opened only with ⌘-click (Ctrl-click) when Settings › General › Links › Open links with was Click
+
 ## 1.0.4
 
 ### Added

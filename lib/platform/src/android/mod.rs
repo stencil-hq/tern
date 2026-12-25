@@ -100,6 +100,7 @@ use android_activity::{
 	ndk::native_window::NativeWindow,
 };
 pub use host::{Host, Proxy};
+pub(crate) use input::MULTI_CLICK;
 use jni::{JavaVM, jni_sig, jni_str, objects::JObject};
 use parking_lot::Mutex;
 

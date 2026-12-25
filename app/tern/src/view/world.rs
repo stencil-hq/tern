@@ -70,7 +70,8 @@ pub enum World {
 	/// Waits until the path under the pointer has been checked for
 	/// existence.
 	///
-	/// The link modifier held ([`super::termlinks`]).
+	/// The link modifier held, or a plain click opening links
+	/// ([`super::termlinks`]).
 	#[op("link-read")]
 	LinkRead,
 	/// Holds a finger on the first link the phone marks in the focused pane

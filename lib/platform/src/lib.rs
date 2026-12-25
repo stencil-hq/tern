@@ -477,7 +477,7 @@ pub use stencil_math::{Rect, Size, Vec2};
 pub use system::OpenTarget;
 pub use system::{
 	AppPhase, Display, HapticCapability, HapticFeedback, HapticOutcome, HostError, KeepAwake,
-	PowerEvent, Progress, REVEAL, in_file_manager_label, reveal_label, user_idle,
+	PowerEvent, Progress, REVEAL, double_click_time, in_file_manager_label, reveal_label, user_idle,
 };
 #[cfg(feature = "notifications")]
 pub use system::{

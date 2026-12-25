@@ -651,6 +651,14 @@ impl Exists {
 		self.known.clear();
 	}
 
+	/// Forgets which paths were missing, to ask about them again; those found
+	/// stay known.
+	pub fn forget_missing(&mut self) {
+		for known in self.known.values_mut() {
+			known.retain(|_, kind| *kind != Kind::Missing);
+		}
+	}
+
 	/// Takes the worker's answers; true when any arrived.
 	#[cfg(native)]
 	pub fn poll(&mut self) -> bool {
@@ -1007,6 +1015,24 @@ mod tests {
 			8
 		});
 		assert!(asked, "a fresh hover asks again");
+	}
+
+	#[test]
+	fn only_missing_paths_are_asked_again_without_a_fresh_hover() {
+		let mut exists = Exists::default();
+		let (host, found, missing) = (3, Path::new("~/src/a.rs"), Path::new("~/src/b.rs"));
+		exists.ask(host, found, |_| 7);
+		exists.ask(host, missing, |_| 8);
+		assert!(exists.answer(7, Kind::File) && exists.answer(8, Kind::Missing));
+		exists.forget_missing();
+		exists.ask(host, found, |_| unreachable!("its answer is known"));
+		assert_eq!(exists.get(host, found), Some(Kind::File));
+		let mut asked = false;
+		exists.ask(host, missing, |_| {
+			asked = true;
+			9
+		});
+		assert!(asked, "it may have been written since");
 	}
 
 	#[test]
