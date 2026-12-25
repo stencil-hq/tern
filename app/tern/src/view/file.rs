@@ -257,7 +257,7 @@ use opening::*;
 pub use opening::{Held, open_held};
 pub use opening::{associations, goto, moved, open, open_files, open_from, removed};
 use paste::*;
-pub use paste::{paste_markdown_image, pasted_markdown, takes_markdown};
+pub use paste::{paste_markdown_image, pasted_markdown, takes_image, takes_markdown};
 #[cfg(desktop)]
 pub(crate) use paths::resolve_job;
 pub(super) use paths::{HubPath, linked_file};
@@ -381,6 +381,9 @@ pub struct Files {
 	last_handle:          u64,
 	/// Stats [`stat`] asked, by ticket, and where each answer goes.
 	stats:                Vec<(u64, StatReply)>,
+	/// Pasted images on their way into their notes, in the order pasted
+	/// ([`save_with_note`]).
+	note_images:          Vec<NoteImage>,
 	/// Byte fetches of blocks that ended ([`fetch_bytes`]): block, key,
 	/// bytes or why not.
 	arrived:              Vec<(u64, String, Fetched)>,
@@ -862,6 +865,20 @@ enum Leave {
 	Stage,
 }
 
+/// Where a note's Save As stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SaveAs {
+	/// None under way.
+	#[default]
+	Idle,
+	/// Its hub has not answered: the note is not closed (which would delete
+	/// it) and takes no image (the new file would not get it).
+	Pending,
+	/// The last one failed: the block says so until the user saves again,
+	/// whatever the note's own saves do.
+	Failed,
+}
+
 /// One open file.
 struct Doc {
 	/// The client's id for it.
@@ -910,6 +927,8 @@ struct Doc {
 	saved_undo:  usize,
 	/// The last save failed (the block shows why, with the fix).
 	save_failed: Option<SaveFailed>,
+	/// Where its Save As stands, for a note.
+	save_as:     SaveAs,
 	/// Blocks leaving once this save finishes.
 	leaving:     Vec<(u64, Leave)>,
 	/// The user kept their text over this disk version (its hash): the next
@@ -963,6 +982,21 @@ struct Mine {
 }
 
 impl Doc {
+	/// A Save As of this note was sent to its hub.
+	fn save_as_sent(&mut self) {
+		self.save_as = SaveAs::Pending;
+		self.save_failed = None;
+	}
+
+	/// No answer to a Save As under way comes any more: the blocks waiting
+	/// for it stay.
+	fn save_as_lost(&mut self) {
+		if self.save_as == SaveAs::Pending {
+			self.save_as = SaveAs::Idle;
+			self.leaving.clear();
+		}
+	}
+
 	/// Its stored git versions as a hover card takes them ([`peeked`]).
 	fn peek_git(&self) -> PeekGit {
 		if self.git_known {
@@ -995,6 +1029,7 @@ impl Doc {
 			saved: None,
 			saved_undo: 0,
 			save_failed: None,
+			save_as: SaveAs::Idle,
 			leaving: Vec::new(),
 			over: None,
 			size: 0,

@@ -403,6 +403,20 @@ fn set_image_inserts_an_image() {
 }
 
 #[test]
+fn an_image_at_the_head_keeps_the_selected_text() {
+	let image = || Image { src: "a.png".into(), alt: "A".into(), title: None, tag: None };
+	let placed = |doc: &Built, want: &Built| {
+		apply(doc, insert_image_at_head(image()), Some(want));
+	};
+	// Selected forward, backward, and without a selection.
+	placed(&doc_![p!["1<a>2<b>3"]], &doc_![p!["12", img_of("a.png", "A"), "<a>3"]]);
+	placed(&doc_![p!["1<b>2<a>3"]], &doc_![p!["1", img_of("a.png", "A"), "<a>23"]]);
+	placed(&doc_![p!["1<a>2"]], &doc_![p!["1", img_of("a.png", "A"), "<a>2"]]);
+	// A selected rule stays too: the image gets a paragraph after it.
+	placed(&doc_!["<a>", hr(), p!["1"]], &doc_![hr(), p![img_of("a.png", "A")], p!["1"]]);
+}
+
+#[test]
 fn insert_math_block_and_inline_math() {
 	apply(
 		&doc_![p!["a<a>b"]],

@@ -1375,8 +1375,8 @@ fn ask_paste(app: &mut Tern) {
 
 /// Edit ▸ Paste's routes ([`Tern::paste`]): a canvas holding the keys, the
 /// draft editor ([`paste_draft`]), a rendered Markdown view's copied
-/// Markdown, a grid ([`paste`]). Whether one took it; else the window
-/// pastes the text into the focused field.
+/// Markdown, a note's image, a grid ([`paste`]). Whether one took it; else the
+/// window pastes the text into the focused field.
 fn paste_doc(app: &mut Tern, clipboard: &dyn stencil_window::Clipboard) -> bool {
 	if super::canvas::takes_paste(app) && super::canvas::paste(app, clipboard) {
 		return true;
@@ -1388,6 +1388,14 @@ fn paste_doc(app: &mut Tern, clipboard: &dyn stencil_window::Clipboard) -> bool 
 	// Rendered Markdown pastes copied Markdown with its formatting.
 	if let Some(markdown) = super::file::pasted_markdown(app, clipboard) {
 		app.ui.handle_input(InputEvent::Paste(markdown));
+		app.render();
+		return true;
+	}
+	if super::file::takes_image(app)
+		&& clipboard.text().is_none_or(|text| text.is_empty())
+		&& let Some(image) = clipboard.data().image
+	{
+		super::file::paste_markdown_image(app, image);
 		app.render();
 		return true;
 	}
@@ -1756,7 +1764,9 @@ impl Doc for Tern {
 		// The system clipboard waits on the app that copied: what reads more
 		// than the text reads it off the UI thread ([`read_paste`]); a grid's
 		// and a draft's paste take their own routes there.
-		if (super::canvas::takes_paste(self) || super::file::takes_markdown(self))
+		if (super::canvas::takes_paste(self)
+			|| super::file::takes_markdown(self)
+			|| super::file::takes_image(self))
 			&& let Some(reader) = clipboard.detach()
 		{
 			read_paste(self, reader, Landing::Doc);

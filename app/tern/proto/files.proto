@@ -216,6 +216,8 @@ message Request {
   // `Reply.Bytes` pieces.
   message Bytes {
     uint64 id = 1;
+    // A path, or an image kept with a note (`note:<name>`, the name
+    // `Reply.NoteImage` gave).
     string path = 2;
     uint64 offset = 3;
     uint64 len = 4;
@@ -350,6 +352,14 @@ message Request {
   message EndWorkspaceSymbols {
     uint64 id = 1;
   }
+  // Keep a PNG of at most 20 MiB with a note: `Reply.NoteImage`, or
+  // `Reply.Failed`.
+  message SaveNoteImage {
+    uint64 id = 1;
+    // The note (`note:<id>`).
+    string path = 2;
+    bytes png = 3;
+  }
 
 
   oneof kind {
@@ -376,6 +386,7 @@ message Request {
     WorkspaceSymbols workspace_symbols = 21;
     EndWorkspaceSymbols end_workspace_symbols = 22;
     Thumbnail thumbnail = 23;
+    SaveNoteImage save_note_image = 24;
   }
 }
 
@@ -585,6 +596,13 @@ message Reply {
     repeated WorkspaceSymbol symbols = 3;
     bool done = 4;
   }
+  // Answer to `Request.SaveNoteImage`.
+  message NoteImage {
+    uint64 id = 1;
+    // How the note's text links to the image; `Request.Bytes` reads it as
+    // `note:<name>`.
+    string name = 2;
+  }
 
   oneof kind {
     Meta meta = 1;
@@ -606,5 +624,6 @@ message Reply {
     Replaced replaced = 17;
     Formatted formatted = 18;
     WorkspaceSymbols workspace_symbols = 19;
+    NoteImage note_image = 20;
   }
 }

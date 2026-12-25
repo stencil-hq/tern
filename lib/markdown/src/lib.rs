@@ -57,7 +57,8 @@
 //! stays text. `[INFERENCE]` in prose is an [`Inline::Pill`],
 //! `[INFERENCE: note]` an [`Inline::Note`].
 //!
-//! Link fragments name headings by GitHub's anchors ([`anchor`]).
+//! Link fragments name headings by GitHub's anchors ([`anchor`]). [`targets()`]
+//! lists what a document's images and links point at.
 //!
 //! Editing (feature `editor`): `edit` is the rich Markdown editor — an
 //! immutable document tree of blocks and marked inline content over this
@@ -85,6 +86,7 @@ mod map;
 pub mod markup;
 mod math;
 mod tag;
+mod targets;
 pub mod tsv;
 
 use std::borrow::Cow;
@@ -100,6 +102,7 @@ pub use self::{
 	map::{AtomKind, BlockKind, BlockSpan, Marks, Pair, Pos, Run, RunKind, SourceMap},
 	math::{Math, Span as MathSpan},
 	tag::{HtmlToken, TagKind, html_tag, html_tokens, is_void, needs_closing, open_elements},
+	targets::targets,
 };
 
 /// Open containers ([`Block::Quote`], lists, their items, directives)

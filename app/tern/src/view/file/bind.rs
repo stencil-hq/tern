@@ -106,9 +106,10 @@ impl Reaction for FilePane {
 			return;
 		};
 		source.0.borrow_mut().clone_from(&doc.text);
-		let link_base = (!block.is_note() && crate::session::hosts::on_this_machine(block.file.host))
-			.then(|| block.file.dir());
+		let here = crate::session::hosts::on_this_machine(block.file.host);
+		let link_base = (!block.is_note() && here).then(|| block.file.dir());
 		ui.provide(root, editor_host::FileLinkBase(link_base));
+		ui.provide(root, editor_host::RemoteNote(block.is_note() && !here));
 		let lsp_click = session.settings.lsp.enabled
 			&& super::lsp::doc_language(doc)
 				.zip(files.client.lsp_config())

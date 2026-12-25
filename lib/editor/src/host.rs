@@ -229,9 +229,16 @@ pub struct EditorPolicy {
 	pub markdown_keys:      fn(&stencil_ui::Document, crate::markdown::keys::Chord) -> String,
 	/// Pastes a clipboard image into rendered Markdown (`false` when none).
 	pub paste_image:        Option<Rc<dyn Fn(&mut stencil_ui::Document, NodeId) -> bool>>,
-	/// Offers a file picker for an image in rendered Markdown.
+	/// Offers a file picker for images in rendered Markdown, answered with
+	/// [`insert_files_at_caret`](crate::markdown::MarkdownEditor::insert_files_at_caret)
+	/// (`false` when there is none: an image whose path the user types goes in).
 	pub pick_image:         Option<Rc<dyn Fn(&mut stencil_ui::Document, NodeId) -> bool>>,
-	/// Resolves a dropped file `path` into a document link target.
+	/// Whether dropped files may be linked in rendered Markdown, asked before
+	/// anything goes in. A host that answers `false` says why itself: nothing of
+	/// the drop goes in. It runs while the view is lent out. `None` takes all.
+	pub take_files: Option<Rc<dyn Fn(&mut stencil_ui::Document, NodeId, &[PathBuf]) -> bool>>,
+	/// Resolves a dropped file `path` into the path the document links to, not
+	/// escaped.
 	pub link_path: Option<Rc<dyn Fn(&stencil_ui::Document, NodeId, &Path) -> Option<String>>>,
 	/// Whether `[[` in rendered Markdown lists notes to link: the host
 	/// answers [`EditorAction::WikiNotes`] and opens
@@ -313,6 +320,7 @@ impl Default for EditorPolicy {
 			markdown_keys:      default_markdown_keys,
 			paste_image:        None,
 			pick_image:         None,
+			take_files:         None,
 			link_path:          None,
 			wiki_links:         false,
 			popup:              None,
@@ -349,6 +357,7 @@ impl PartialEq for EditorPolicy {
 			&& std::ptr::fn_addr_eq(self.markdown_keys, other.markdown_keys)
 			&& opt_rc_eq(&self.paste_image, &other.paste_image)
 			&& opt_rc_eq(&self.pick_image, &other.pick_image)
+			&& opt_rc_eq(&self.take_files, &other.take_files)
 			&& opt_rc_eq(&self.link_path, &other.link_path)
 			&& self.wiki_links == other.wiki_links
 			&& opt_rc_eq(&self.popup, &other.popup)
@@ -370,6 +379,7 @@ impl fmt::Debug for EditorPolicy {
 			.field("history", &self.history.is_some())
 			.field("paste_image", &self.paste_image.is_some())
 			.field("pick_image", &self.pick_image.is_some())
+			.field("take_files", &self.take_files.is_some())
 			.field("link_path", &self.link_path.is_some())
 			.field("wiki_links", &self.wiki_links)
 			.field("popup", &self.popup.is_some())

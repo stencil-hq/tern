@@ -209,8 +209,14 @@ pub fn fetch_asset(app: &mut Tern, id: u64, file: &FileRef, path: &str) {
 /// README's, else that absolute path; `~/` under the home; otherwise under
 /// the file's folder. Its `?query` and `#fragment` (GitHub's
 /// `#gh-dark-mode-only`) name no part of its file; its `%XX` escapes are
-/// its name's.
+/// its name's. An image kept with a note is `note:<name>`, which the note's
+/// hub reads ([`wire::Request::SaveNoteImage`]).
 pub(super) fn asset_path(base: &FileRef, src: &str) -> PathBuf {
+	if base.is_note()
+		&& let Some(name) = wire::linked_image(src)
+	{
+		return PathBuf::from(format!("{}{name}", wire::NOTE_PREFIX));
+	}
 	let src = src.split(['#', '?']).next().unwrap_or(src);
 	if let Some((path, ..)) = super::paths::file_url(src, base.host, &base.dir()) {
 		return normalize(&path);

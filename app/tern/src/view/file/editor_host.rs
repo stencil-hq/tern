@@ -5,6 +5,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
 use stencil_editor::{
 	EditorAction, EditorData, EditorPolicy, FileView, VideoFocus, VideoHandle, VideoView,
+	markdown::{MarkdownEditor, is_image},
 };
 
 use super::*;
@@ -35,6 +36,11 @@ impl EditorData for SharedEditorSource {
 /// Synced base directory on a file view's root for [`EditorPolicy::link_path`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct FileLinkBase(pub(super) Option<PathBuf>);
+
+/// Whether a file view shows a note on another host, which can link to no image
+/// on this machine; on its root for [`EditorPolicy::take_files`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RemoteNote(pub(super) bool);
 
 /// Temporarily holds a pasted image on the file view's root across
 /// `handle_input(InputEvent::Paste)` so [`EditorPolicy::paste_image`] can claim
@@ -116,9 +122,27 @@ pub(in crate::view) fn policy(app: &Tern, id: u64) -> EditorPolicy {
 				return false;
 			};
 			crate::view::defer(doc, move |app| {
-				paste_image_with(app, id, &image);
+				paste_image_with(app, id, image);
 			});
 			true
+		})),
+		pick_image: Some(Rc::new(move |doc, _| {
+			// A browser tab names no paths to link to.
+			if cfg!(wasm) {
+				return false;
+			}
+			crate::view::defer(doc, move |app| pick_images(app, id));
+			true
+		})),
+		take_files: Some(Rc::new(|doc, root, files| {
+			let remote_note = doc
+				.context::<RemoteNote>(root)
+				.is_some_and(|remote| remote.0);
+			let refused = remote_note && files.iter().any(|path| is_image(path));
+			if refused {
+				images_refused(doc);
+			}
+			!refused
 		})),
 		link_path: Some(Rc::new(|doc, root, path| {
 			let base = doc.context::<FileLinkBase>(root)?;
@@ -276,6 +300,9 @@ pub(in crate::view) fn save(app: &mut Tern, id: u64, req: SaveRequest) {
 		d.saving = Some(now);
 		d.savers.push_back(None);
 		d.save_failed = None;
+		if req.as_path.is_some() && d.file.is_note() {
+			d.save_as_sent();
+		}
 		d.over.take()
 	});
 	app.files.client.save(doc, req.as_path, over);
@@ -360,11 +387,15 @@ pub(in crate::view) fn view_diagram(app: &mut Tern, _id: u64, source: &str) {
 }
 
 /// Saves pasted `image` beside file block `id` and inserts its Markdown image
-/// link.
-pub(super) fn paste_image_with(app: &mut Tern, id: u64, image: &stencil_window::Image) -> bool {
+/// link; a note's image goes to its hub first ([`save_with_note`]).
+pub(super) fn paste_image_with(app: &mut Tern, id: u64, image: stencil_window::Image) -> bool {
 	#[cfg(native)]
 	{
-		let Some(name) = save_pasted(app, id, image) else {
+		if let Some(note) = shown_note(app, id) {
+			save_with_note(app, id, note, image);
+			return true;
+		}
+		let Some(name) = save_pasted(app, id, &image) else {
 			stencil_kit::toast(
 				&mut app.ui,
 				&stencil_i18n::tr!("files_carly.file_editor_host.the_pasted_image_can_t_be_saved_here"),
@@ -372,22 +403,7 @@ pub(super) fn paste_image_with(app: &mut Tern, id: u64, image: &stencil_window::
 			);
 			return false;
 		};
-		let txs = file_handle(app, id)
-			.and_then(|handle| {
-				handle.with(&mut app.ui, |ui, view, doc| {
-					let doc = doc?;
-					let md = view.markdown()?;
-					md.with_view(ui, |ui, md| md.insert_image(ui, doc, &name))
-				})
-			})
-			.flatten()
-			.unwrap_or_default();
-		for tx in &txs {
-			super::code_host::edited(app, id, tx);
-		}
-		if !txs.is_empty() {
-			super::code_host::selection_changed(app, id);
-		}
+		insert_image(app, id, &name);
 		true
 	}
 	#[cfg(wasm)]
@@ -395,6 +411,103 @@ pub(super) fn paste_image_with(app: &mut Tern, id: u64, image: &stencil_window::
 		let _ = (app, id, image);
 		false
 	}
+}
+
+/// Inserts an image linking to `name` over the selection of file block `id`'s
+/// Markdown view; whether it went in.
+#[cfg(native)]
+fn insert_image(app: &mut Tern, id: u64, name: &str) -> bool {
+	insert_with(app, id, |ui, md, doc| md.insert_image(ui, doc, name))
+}
+
+/// Inserts an image linking to `name` at the caret of file block `id`'s
+/// Markdown view, keeping selected text: the user may have selected it since
+/// the paste. Whether it went in.
+pub(super) fn insert_note_image(app: &mut Tern, id: u64, name: &str) -> bool {
+	insert_with(app, id, |ui, md, doc| md.insert_image_at_caret(ui, doc, name))
+}
+
+/// Says a file on another host can link to no image on this machine.
+fn images_refused(doc: &mut UiDocument) {
+	stencil_kit::toast_level(
+		doc,
+		stencil_kit::ToastLevel::Error,
+		&stencil_i18n::tr!("files_carly.file_editor_host.images_here_can_t_show_in_a_note_there"),
+		"",
+	);
+}
+
+/// Asks which images on this machine to link in file block `id`
+/// ([`link_picked`]); a file on another host says why it takes none.
+fn pick_images(app: &mut Tern, id: u64) {
+	let Some(block) = app.session.pane(id).and_then(Pane::file) else {
+		return;
+	};
+	if !crate::session::hosts::on_this_machine(block.file.host) {
+		images_refused(&mut app.ui);
+		return;
+	}
+	let Some(doc) = app.files.doc_of_block(id).map(|d| d.id) else {
+		return;
+	};
+	app.system.open_dialog_then(
+		crate::view::canvas::image_dialog(),
+		move |app: &mut Tern, result| {
+			// Both are empty when canceled; Android names no paths.
+			if let DialogResult::Open { files, blobs } = result
+				&& !(files.is_empty() && blobs.is_empty())
+			{
+				link_picked(app, id, doc, &files);
+			}
+		},
+	);
+}
+
+/// Links the picked `files` at the caret of file block `id`,
+/// if it still shows document `doc` rendered. Else an error message says they
+/// did not go in, unless the block closed: then there is nowhere to miss them.
+fn link_picked(app: &mut Tern, id: u64, doc: u64, files: &[PathBuf]) {
+	if app.session.pane(id).is_none() {
+		return;
+	}
+	let shown = app.files.doc_of_block(id).is_some_and(|d| d.id == doc) && rendered(app, id);
+	let linked = shown
+		&& !files.is_empty()
+		&& insert_with(app, id, |ui, md, doc| md.insert_files_at_caret(ui, doc, files));
+	if !linked {
+		stencil_kit::toast_level(
+			&mut app.ui,
+			stencil_kit::ToastLevel::Error,
+			&stencil_i18n::tr!("stage.lightbox.image_failed"),
+			"",
+		);
+	}
+}
+
+/// Runs `insert` on file block `id`'s Markdown view and forwards the changes
+/// it made; whether it made any.
+fn insert_with(
+	app: &mut Tern,
+	id: u64,
+	insert: impl FnOnce(&mut UiDocument, &mut MarkdownEditor, &mut Document) -> Vec<Transaction>,
+) -> bool {
+	let txs = file_handle(app, id)
+		.and_then(|handle| {
+			handle.with(&mut app.ui, |ui, view, doc| {
+				let doc = doc?;
+				let md = view.markdown()?;
+				md.with_view(ui, |ui, md| insert(ui, md, doc))
+			})
+		})
+		.flatten()
+		.unwrap_or_default();
+	for tx in &txs {
+		super::code_host::edited(app, id, tx);
+	}
+	if !txs.is_empty() {
+		super::code_host::selection_changed(app, id);
+	}
+	!txs.is_empty()
 }
 
 /// Opens the phone record sheet for row `record` of file block `id`.

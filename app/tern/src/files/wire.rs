@@ -28,6 +28,8 @@
 //!   after every change the watcher sees), until [`Request::Unwatch`].
 //! - [`Request::Thumbnail`] → [`Reply::Bytes`] of a bounded preview PNG, never
 //!   bytes of the original media.
+//! - [`Request::SaveNoteImage`] → [`Reply::NoteImage`]: the hub keeps an image
+//!   with a note, and [`Request::Bytes`] of `note:<name>` reads it back.
 //! - [`Request::Edit`] carries a window's change against the hub version it
 //!   last saw (`base`) with its sequence number; the hub transforms it over the
 //!   changes sequenced since, applies it and relays it to every window holding
@@ -92,15 +94,45 @@ pub const CHUNK: usize = 1 << 20;
 /// RGBA image including filtering, compression and container overhead.
 pub const MAX_THUMBNAIL_BYTES: u64 = 2 << 20;
 
+/// Maximum PNG bytes of an image kept with a note
+/// ([`Request::SaveNoteImage`]); the window and the hub both check it.
+pub const MAX_NOTE_IMAGE_BYTES: usize = 20 << 20;
+
 /// The path prefix naming a note (`note:<id>`).
 pub const NOTE_PREFIX: &str = "note:";
 
 /// The id of note path `path` (`note:<id>`): 1–64 ASCII letters, digits,
 /// `-` or `_` (so it is always a plain file name).
 pub fn note_id(path: &str) -> Option<&str> {
-	let id = path.strip_prefix(NOTE_PREFIX)?;
+	path.strip_prefix(NOTE_PREFIX).filter(|id| is_note_id(id))
+}
+
+/// Whether `id` can name a note ([`note_id`]).
+fn is_note_id(id: &str) -> bool {
 	let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-	(!id.is_empty() && id.len() <= 64 && id.chars().all(plain)).then_some(id)
+	!id.is_empty() && id.len() <= 64 && id.chars().all(plain)
+}
+
+/// Whether `name` is an image a hub keeps with a note: `<note id>-<digits>.png`
+/// ([`Reply::NoteImage`]), so always a plain file name.
+pub fn is_note_image(name: &str) -> bool {
+	image_owner(name).is_some()
+}
+
+/// The id of the note that image `name` is kept with ([`is_note_image`]).
+pub fn image_owner(name: &str) -> Option<&str> {
+	let (id, n) = name.strip_suffix(".png")?.rsplit_once('-')?;
+	let numbered = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+	(numbered && is_note_id(id)).then_some(id)
+}
+
+/// The kept image ([`is_note_image`]) a note's text means by link target
+/// `target`, whose `?query` and `#fragment` name no part of it.
+pub fn linked_image(target: &str) -> Option<&str> {
+	target
+		.split(['#', '?'])
+		.next()
+		.filter(|name| is_note_image(name))
 }
 
 /// A file's state on disk, as the hub last read or wrote it.
@@ -343,7 +375,8 @@ pub enum Request {
 	Bytes {
 		/// The window's id for the answer.
 		id:     u64,
-		/// The file.
+		/// The file, or `note:<name>` for an image kept with a note
+		/// ([`is_note_image`]).
 		path:   String,
 		/// First byte.
 		offset: u64,
@@ -529,6 +562,16 @@ pub enum Request {
 	EndWorkspaceSymbols {
 		/// The query id.
 		id: u64,
+	},
+	/// Keep `png` (at most [`MAX_NOTE_IMAGE_BYTES`]) with note `path`
+	/// (`note:<id>`): [`Reply::NoteImage`], or [`Reply::Failed`].
+	SaveNoteImage {
+		/// The window's id for the answer.
+		id:   u64,
+		/// The note's path.
+		path: String,
+		/// The image, encoded as PNG.
+		png:  Bytes,
 	},
 }
 
@@ -751,6 +794,14 @@ pub enum Reply {
 		/// Whether indexing finished.
 		done:    bool,
 	},
+	/// Answer to [`Request::SaveNoteImage`] `id`.
+	NoteImage {
+		/// The request id.
+		id:   u64,
+		/// The image's file name ([`is_note_image`]): what the note's text
+		/// links to.
+		name: String,
+	},
 }
 
 impl From<&Request> for pb::Request {
@@ -851,6 +902,11 @@ impl From<&Request> for pb::Request {
 			Request::EndWorkspaceSymbols { id } => {
 				Kind::EndWorkspaceSymbols(w::EndWorkspaceSymbols { id: *id })
 			},
+			Request::SaveNoteImage { id, path, png } => Kind::SaveNoteImage(w::SaveNoteImage {
+				id:   *id,
+				path: path.clone(),
+				png:  png.clone(),
+			}),
 		};
 		Self { kind: Some(kind) }
 	}
@@ -875,6 +931,7 @@ impl TryFrom<pb::Request> for Request {
 				Self::Bytes { id: m.id, path: m.path, offset: m.offset, len: m.len }
 			},
 			Kind::Thumbnail(m) => Self::Thumbnail { id: m.id, path: m.path },
+			Kind::SaveNoteImage(m) => Self::SaveNoteImage { id: m.id, path: m.path, png: m.png },
 			Kind::Edit(m) => Self::Edit {
 				handle:  m.handle,
 				base:    m.base,
@@ -1084,6 +1141,9 @@ impl From<&Reply> for pb::Reply {
 					done:    *done,
 				})
 			},
+			Reply::NoteImage { id, name } => {
+				Kind::NoteImage(w::NoteImage { id: *id, name: name.clone() })
+			},
 		};
 		Self { kind: Some(kind) }
 	}
@@ -1229,6 +1289,7 @@ impl TryFrom<pb::Reply> for Reply {
 					.collect(),
 				done:    m.done,
 			},
+			Kind::NoteImage(m) => Self::NoteImage { id: m.id, name: m.name },
 		})
 	}
 }
@@ -1718,6 +1779,11 @@ mod tests {
 			Request::Close { handle: 17 },
 			Request::Stat { id: 18, path: String::from("/d") },
 			Request::DeleteNote { path: String::from("note:0123abcd") },
+			Request::SaveNoteImage {
+				id:   36,
+				path: String::from("note:0123abcd"),
+				png:  Bytes::from_static(b"\x89PNG"),
+			},
 			Request::Stage { handle: 19, hunk: String::from("@@ -1,1 +1,1 @@\n-a\n+b\n") },
 			Request::Watch { id: 20, path: String::from("/f.pdf") },
 			Request::Unwatch { id: 20 },
@@ -1960,10 +2026,38 @@ mod tests {
 				}],
 				done:    true,
 			},
+			Reply::NoteImage { id: 36, name: String::from("0123abcd-1.png") },
 		];
 		for reply in replies {
 			let framed = DaemonReply::File(reply);
 			assert_eq!(DaemonReply::decode(Bytes::from(framed.encode())), Ok(framed));
+		}
+	}
+
+	#[test]
+	fn only_a_note_id_and_a_number_name_a_note_image() {
+		let longest = format!("{}-1.png", "a".repeat(64));
+		for name in ["0a1b-1.png", "with-dash_2-10.png", longest.as_str()] {
+			assert!(is_note_image(name), "{name}");
+		}
+		let too_long = format!("{}-1.png", "a".repeat(65));
+		for name in [
+			"",
+			"0a1b.md",
+			"0a1b.png",
+			"0a1b-.png",
+			"-1.png",
+			"0a1b-x.png",
+			"0a1b-+1.png",
+			"0a1b-1.PNG",
+			"0a1b-1.png/",
+			"../0a1b-1.png",
+			"/etc/0a1b-1.png",
+			"a\\b-1.png",
+			"note:0a1b-1.png",
+			too_long.as_str(),
+		] {
+			assert!(!is_note_image(name), "{name}");
 		}
 	}
 

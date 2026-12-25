@@ -528,13 +528,25 @@ pub fn set_horizontal_rule(cx: &mut Cx<'_>) -> bool {
 	true
 }
 
-/// Inserts an image.
+/// Inserts an image over the selection.
 pub fn set_image(image: Image) -> impl Fn(&mut Cx<'_>) -> bool {
-	let attrs = Attrs::Image(Arc::new(image));
+	core::insert_content(image_content(image), InsertOptions::default())
+}
+
+/// Inserts an image at the selection's head, keeping what is selected; the
+/// caret goes after the image.
+pub fn insert_image_at_head(image: Image) -> impl Fn(&mut Cx<'_>) -> bool {
+	let content = image_content(image);
 	move |cx| {
-		let node = NodeType::Image.create(Some(attrs.clone()), Fragment::empty(), MarkSet::none());
-		core::insert_content(Content::Node(node), InsertOptions::default())(cx)
+		let at = InsertAt::Pos(cx.selection().head());
+		core::insert_content_at(at, content.clone(), InsertOptions::default())(cx)
 	}
+}
+
+/// `image` as a node to insert.
+fn image_content(image: Image) -> Content {
+	let attrs = Attrs::Image(Arc::new(image));
+	Content::Node(NodeType::Image.create(Some(attrs), Fragment::empty(), MarkSet::none()))
 }
 
 /// Inserts a math block of `tex` at the selection's start (Tiptap's

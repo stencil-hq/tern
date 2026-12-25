@@ -98,12 +98,18 @@
 //! edit (and when its last window closes it, and before it stops), with
 //! no check against the disk and no journal (the save is as frequent and
 //! as atomic): a note is never dirty. [`Request::DeleteNote`] removes one;
-//! Save As turns one into an ordinary file (the note file goes). A note
+//! Save As turns one into an ordinary file (the note file goes). An image
+//! pasted into a note ([`Request::SaveNoteImage`]) is kept beside it as
+//! `<notes dir>/<id>-<n>.png`; the note links to it by that name, and
+//! [`Request::Bytes`] of `note:<name>` reads it. A note's images go with its
+//! file, whether its text still links to them or not; Save As first copies
+//! those the text links to (any note's) beside the new file, and fails when
+//! one cannot be copied. A note
 //! whose deletion never arrived (its window's link was down and the window
 //! went away) is found once per hub lifetime by [`Hub::reconcile_notes`]:
 //! the daemon hands it the notes its first structure names, and note files
 //! nothing names, that are not open and were not written in the last
-//! [`ORPHAN_AGE`], go.
+//! [`ORPHAN_AGE`], go; so do images as old whose note file is gone.
 
 use std::{
 	collections::{HashMap, VecDeque},
@@ -130,8 +136,9 @@ use super::{
 	disk::{self, Blocks},
 	journal,
 	wire::{
-		CHUNK, DISK, Disk, DiskChange, EntryKind, Error, GitBases, Meta, NOTE_PREFIX, REPLACE,
-		ReplaceError, ReplaceTarget, Reply, Request, SaveFailure, note_id,
+		CHUNK, DISK, Disk, DiskChange, EntryKind, Error, GitBases, MAX_NOTE_IMAGE_BYTES, Meta,
+		NOTE_PREFIX, REPLACE, ReplaceError, ReplaceTarget, Reply, Request, SaveFailure, image_owner,
+		is_note_image, linked_image, note_id,
 	},
 };
 use crate::{daemon::outbox::Outbox, pb};
@@ -521,51 +528,210 @@ impl Notes {
 	fn file(&self, id: &str) -> PathBuf {
 		self.dir.join(format!("{id}.md"))
 	}
+
+	/// The file a read of `path` by range means: an image kept with a note
+	/// (`note:<name>`), else the path itself. `None` for any other `note:`
+	/// path.
+	fn readable(&self, path: &str) -> Option<PathBuf> {
+		match path.strip_prefix(NOTE_PREFIX) {
+			Some(name) => is_note_image(name).then(|| self.dir.join(name)),
+			None => Some(expand_home(path)),
+		}
+	}
 }
 
-/// Removes the note files (`<id>.md`) in `dir` whose id is not in `keep`
-/// and that were not written for `age`.
-fn remove_orphans(dir: &Path, keep: &[String], age: Duration) {
+/// Keeps `png` with note `id`, whose file is `note`, as `<id>-<n>.png`
+/// beside it (the first free `n`): the image's file name.
+fn save_note_image(note: &Path, id: &str, png: &[u8]) -> Result<String, Error> {
+	use std::io::Write as _;
+	if png.len() > MAX_NOTE_IMAGE_BYTES {
+		return Err(Error::TooLarge(png.len() as u64));
+	}
+	if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+		return Err(Error::Io(String::from("not a PNG image")));
+	}
+	let mut n = 1u64;
+	let (name, path, mut file) = loop {
+		let name = format!("{id}-{n}.png");
+		let path = note.with_file_name(&name);
+		match stencil_os::fs::private_files()
+			.write(true)
+			.create_new(true)
+			.open(&path)
+		{
+			Ok(file) => break (name, path, file),
+			Err(error) if error.kind() == io::ErrorKind::AlreadyExists => n += 1,
+			Err(error) => return Err(error.into()),
+		}
+	};
+	// The note is looked for last: one deleted meanwhile takes no image,
+	// which nothing would remove.
+	let kept = file
+		.write_all(png)
+		.and_then(|()| file.sync_all())
+		.and_then(|()| std::fs::metadata(note));
+	drop(file);
+	if let Err(error) = kept {
+		if let Err(error) = std::fs::remove_file(&path) {
+			tracing::warn!(path = %path.display(), error = %error, "cannot remove unkept note image");
+		}
+		return Err(error.into());
+	}
+	Ok(name)
+}
+
+/// Copies the images kept in `notes` that `text` links to beside `target`,
+/// the file `text` is about to be written to: the copies made. A copy that
+/// fails, or another file with an image's name, undoes them all.
+fn copy_note_images(notes: &Path, text: &str, target: &Path) -> Result<Vec<PathBuf>, Error> {
+	let targets = stencil_markdown::targets(text);
+	let mut names: Vec<&str> = targets.iter().filter_map(|t| linked_image(t)).collect();
+	names.sort_unstable();
+	names.dedup();
+	let mut copies = Vec::new();
+	for name in names {
+		let to = target.with_file_name(name);
+		match copy_note_image(&notes.join(name), &to) {
+			Ok(true) => copies.push(to),
+			Ok(false) => {},
+			Err(error) => {
+				remove_copies(&copies);
+				return Err(error);
+			},
+		}
+	}
+	Ok(copies)
+}
+
+/// Copies kept image `from` to `to`, a new file with a new file's usual
+/// permissions; whether it made one. It does not when `to` holds the same
+/// already, nor when `from` is gone (the note shows it as missing, too).
+fn copy_note_image(from: &Path, to: &Path) -> Result<bool, Error> {
+	let mut image = match std::fs::File::open(from) {
+		Ok(image) => image,
+		Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+		Err(error) => return Err(error.into()),
+	};
+	let mut copy = match std::fs::File::create_new(to) {
+		Ok(copy) => copy,
+		Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+			if same_content(from, to) {
+				return Ok(false);
+			}
+			let name = to.file_name().unwrap_or_default().to_string_lossy();
+			return Err(Error::Io(stencil_i18n::tr!(
+				"cli.files_hub.a_different_file_has_the_images_name",
+				name = stencil_i18n::Arg::display(&name),
+			)));
+		},
+		Err(error) => return Err(error.into()),
+	};
+	let copied = io::copy(&mut image, &mut copy).and_then(|_| copy.sync_all());
+	drop(copy);
+	if let Err(error) = copied {
+		remove_copies(&[to.to_path_buf()]);
+		return Err(error.into());
+	}
+	Ok(true)
+}
+
+/// Whether `a` and `b` are both files holding the same bytes.
+fn same_content(a: &Path, b: &Path) -> bool {
+	let file = |path| disk::stat(path).ok().filter(|s| s.kind == EntryKind::File);
+	let (Some(one), Some(other)) = (file(a), file(b)) else {
+		return false;
+	};
+	one.size == other.size
+		&& matches!((disk::hash(a), disk::hash(b)), (Ok((_, a)), Ok((_, b))) if a == b)
+}
+
+/// Removes `copies`, made for a Save As that failed.
+fn remove_copies(copies: &[PathBuf]) {
+	for copy in copies {
+		if let Err(error) = std::fs::remove_file(copy) {
+			tracing::warn!(path = %copy.display(), error = %error, "cannot remove note image copy");
+		}
+	}
+}
+
+/// Removes note file `note`, then the images kept with it: in this order,
+/// as [`save_note_image`] looks for the note last. A note that cannot be
+/// removed keeps its images.
+fn remove_note(note: &Path) {
+	if let Err(error) = std::fs::remove_file(note)
+		&& error.kind() != io::ErrorKind::NotFound
+	{
+		tracing::warn!(path = %note.display(), error = %error, "cannot remove note");
+		return;
+	}
+	if let Some(dir) = note.parent()
+		&& let Some(id) = note.file_stem().and_then(|id| id.to_str())
+	{
+		remove_images(dir, |owner, _| owner == id);
+	}
+}
+
+/// Removes the kept images in `dir` that `goes` says to, by their note's id
+/// and their file.
+fn remove_images(dir: &Path, goes: impl Fn(&str, &std::fs::DirEntry) -> bool) {
+	for (name, entry) in notes_dir_files(dir) {
+		if image_owner(&name).is_some_and(|owner| goes(owner, &entry))
+			&& let Err(error) = std::fs::remove_file(entry.path())
+		{
+			tracing::warn!(path = %entry.path().display(), error = %error, "cannot remove note image");
+		}
+	}
+}
+
+/// The files in notes folder `dir` with their names (none when it is
+/// missing).
+fn notes_dir_files(dir: &Path) -> Vec<(String, std::fs::DirEntry)> {
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
 		Err(error) => {
 			if error.kind() != io::ErrorKind::NotFound {
-				tracing::warn!(path = %dir.display(), error = %error, "cannot list orphan notes");
+				tracing::warn!(path = %dir.display(), error = %error, "cannot list notes");
 			}
-			return;
+			return Vec::new();
 		},
 	};
+	entries
+		.filter_map(|entry| {
+			let entry = entry
+				.inspect_err(|error| {
+					tracing::warn!(path = %dir.display(), error = %error, "cannot inspect note file");
+				})
+				.ok()?;
+			Some((entry.file_name().into_string().ok()?, entry))
+		})
+		.collect()
+}
+
+/// Removes the note files (`<id>.md`) in `dir` whose id is not in `keep`
+/// and that were not written for `age`, with their images, and the images
+/// as old whose note file is gone (a crash or a late write left them).
+fn remove_orphans(dir: &Path, keep: &[String], age: Duration) {
 	let now = std::time::SystemTime::now();
-	for entry in entries.filter_map(|entry| {
+	let old = |entry: &std::fs::DirEntry| {
 		entry
-			.inspect_err(|error| {
-				tracing::warn!(path = %dir.display(), error = %error, "cannot inspect orphan note");
-			})
-			.ok()
-	}) {
-		let path = entry.path();
-		let Some(id) = path
-			.file_name()
-			.and_then(|n| n.to_str())
-			.and_then(|n| n.strip_suffix(".md"))
-		else {
-			continue;
-		};
-		if keep.iter().any(|k| k == id) {
-			continue;
-		}
-		let old = entry
 			.metadata()
 			.and_then(|m| m.modified())
 			.inspect_err(|error| {
-				tracing::warn!(path = %path.display(), error = %error,
+				tracing::warn!(path = %entry.path().display(), error = %error,
 					"cannot read orphan note metadata");
 			})
-			.is_ok_and(|at| now.duration_since(at).is_ok_and(|d| d >= age));
-		if old && let Err(error) = std::fs::remove_file(&path) {
-			tracing::warn!(path = %path.display(), error = %error, "cannot remove orphan note");
+			.is_ok_and(|at| now.duration_since(at).is_ok_and(|d| d >= age))
+	};
+	let kept = |id: &str| keep.iter().any(|k| k == id);
+	for (name, entry) in notes_dir_files(dir) {
+		if name.strip_suffix(".md").is_some_and(|id| !kept(id)) && old(&entry) {
+			remove_note(&entry.path());
 		}
 	}
+	remove_images(dir, |owner, entry| {
+		let note = dir.join(format!("{owner}.md"));
+		!kept(owner) && old(entry) && note.try_exists().is_ok_and(|there| !there)
+	});
 }
 
 /// The ids of every note path (`"note:<id>"`, quoted) in `text`: the
@@ -1729,8 +1895,10 @@ impl State {
 				self.resume(conn, id, &path, handle, replica, version);
 			},
 			Request::Bytes { id, path, offset, len } => {
+				let Some(path) = self.notes.readable(&path) else {
+					return sink.send(Reply::Failed { id, error: Error::Denied });
+				};
 				self.pool.run(move || {
-					let path = expand_home(&path);
 					let result =
 						disk::read_range(&path, offset, len, CHUNK, |offset, bytes, size, last| {
 							sink.send(Reply::Bytes { id, offset, bytes: bytes.into(), size, last });
@@ -2073,6 +2241,26 @@ impl State {
 				{
 					self.delete_note(&path);
 				}
+			},
+			Request::SaveNoteImage { id, path, png } => {
+				// Failed, not refused: the window waits for this request's end.
+				let edits = self
+					.conns
+					.get(&conn)
+					.is_some_and(|c| c.access == Access::Edit);
+				let Some(note) = note_id(&path).filter(|_| edits).map(str::to_owned) else {
+					return sink.send(Reply::Failed { id, error: Error::Denied });
+				};
+				let file = self.notes.file(&note);
+				self.pool.run(move || {
+					sink.send(match save_note_image(&file, &note, &png) {
+						Ok(name) => Reply::NoteImage { id, name },
+						Err(error) => {
+							tracing::warn!(path = %file.display(), error = %error, "cannot keep note image");
+							Reply::Failed { id, error }
+						},
+					});
+				});
 			},
 			Request::LspConfig { config } => {
 				// Launch settings can name an executable: read-only clients
@@ -2726,6 +2914,7 @@ impl State {
 			base:        entry.disk,
 			over:        save.over,
 			create_dirs: save.create_dirs,
+			images_from: (save.to.is_some() && entry.note.is_some()).then(|| self.notes.dir.clone()),
 		};
 		let (version, conn, tx) = (entry.version(), save.conn, self.tx.clone());
 		self.pool.run(move || {
@@ -2782,17 +2971,12 @@ impl State {
 				if let Some(to) = moved {
 					let from = std::mem::replace(&mut entry.path, to.clone());
 					if entry.note.take().is_some() {
-						// Saved As a file of its own: the note is gone.
+						// Saved As a file of its own: the note is gone, and
+						// deleting it meanwhile does not mean the new file.
 						entry.save_at = None;
+						entry.delete = false;
 						let note = from.clone();
-						self.pool.run(move || {
-							if let Err(error) = std::fs::remove_file(&note)
-								&& error.kind() != io::ErrorKind::NotFound
-							{
-								tracing::warn!(path = %note.display(), error = %error,
-									"cannot remove exported note");
-							}
-						});
+						self.pool.run(move || remove_note(&note));
 					}
 					if let Some(dir) = &self.journals
 						&& entry.journaled.is_some()
@@ -2824,7 +3008,13 @@ impl State {
 			Err(failure) if conn == AUTO => {
 				self.broadcast(handle, &Reply::SaveFailed { handle, failure });
 			},
-			Err(failure) => self.send(conn, Reply::SaveFailed { handle, failure }),
+			Err(failure) => {
+				// A Save As took the place of the note's own save, still due.
+				if entry.note.is_some() && !entry.is_clean() && entry.save_next.is_none() {
+					entry.save_next = Some(SaveRequest::auto());
+				}
+				self.send(conn, Reply::SaveFailed { handle, failure });
+			},
 		}
 		let Some(entry) = self.files.get_mut(&handle) else {
 			return;
@@ -3033,8 +3223,8 @@ impl State {
 		}
 	}
 
-	/// Deletes note `path` (`note:<id>`): its buffer and its file, once a
-	/// load or save of it is done.
+	/// Deletes note `path` (`note:<id>`): its buffer, its file and its
+	/// images, once a load or save of it is done.
 	fn delete_note(&mut self, path: &str) {
 		let Some(id) = note_id(path) else {
 			return;
@@ -3053,19 +3243,13 @@ impl State {
 			Some((handle, false)) => self.delete_now(handle),
 			None => {
 				let file = self.notes.file(id);
-				self.pool.run(move || {
-					if let Err(error) = std::fs::remove_file(&file)
-						&& error.kind() != io::ErrorKind::NotFound
-					{
-						tracing::warn!(path = %file.display(), error = %error, "cannot delete note");
-					}
-				});
+				self.pool.run(move || remove_note(&file));
 			},
 		}
 	}
 
-	/// Deletes, on a worker, the note files not in `keep`, not open and
-	/// left alone for [`ORPHAN_AGE`] (the first call only).
+	/// Deletes, on a worker, the notes not in `keep`, not open and left
+	/// alone for [`ORPHAN_AGE`] ([`remove_orphans`]; the first call only).
 	fn reconcile(&mut self, mut keep: Vec<String>) {
 		if std::mem::replace(&mut self.reconciled, true) {
 			return;
@@ -3077,7 +3261,7 @@ impl State {
 			.run(move || remove_orphans(&dir, &keep, ORPHAN_AGE));
 	}
 
-	/// Forgets note `handle` and removes its file.
+	/// Forgets note `handle` and removes its file and its images.
 	fn delete_now(&mut self, handle: u64) {
 		let Some(entry) = self.files.get(&handle) else {
 			return;
@@ -3086,13 +3270,7 @@ impl State {
 		let reply = Outside::Deleted.reply(handle, entry.version());
 		self.broadcast(handle, &reply);
 		self.forget(handle);
-		self.pool.run(move || {
-			if let Err(error) = std::fs::remove_file(&file)
-				&& error.kind() != io::ErrorKind::NotFound
-			{
-				tracing::warn!(path = %file.display(), error = %error, "cannot delete open note");
-			}
-		});
+		self.pool.run(move || remove_note(&file));
 	}
 
 	/// Forgets `handle` and its journal.
@@ -3350,11 +3528,14 @@ struct SaveJob {
 	create_dirs: bool,
 	/// Check the file did not change since the buffer last matched it.
 	check:       bool,
+	/// Save As of a note: the folder of the images its text links to, which
+	/// are copied beside the new file.
+	images_from: Option<PathBuf>,
 }
 
 impl SaveJob {
-	/// Checks the disk did not change unseen, then writes: the file
-	/// written and how.
+	/// Checks the disk did not change unseen, copies a note's images, then
+	/// writes: the file written and how.
 	fn run(&self) -> Result<(PathBuf, disk::Written), SaveFailure> {
 		let _span = tracing::debug_span!("file_save", path = %self.path.display(),
 			bytes = self.rope.len())
@@ -3388,8 +3569,17 @@ impl SaveJob {
 			}
 		}
 		let target = disk::target(&self.path).map_err(failed)?;
+		let copies = match &self.images_from {
+			Some(notes) => {
+				copy_note_images(notes, &self.rope.to_string(), &target).map_err(SaveFailure::Error)?
+			},
+			None => Vec::new(),
+		};
 		let written =
-			disk::save(&target, encoding::encode(&self.rope, &self.text)).map_err(failed)?;
+			disk::save(&target, encoding::encode(&self.rope, &self.text)).map_err(|error| {
+				remove_copies(&copies);
+				failed(error)
+			})?;
 		Ok((target, written))
 	}
 }

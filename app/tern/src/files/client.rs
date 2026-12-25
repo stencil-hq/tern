@@ -287,6 +287,13 @@ pub enum FileEvent {
 		/// Indexing finished.
 		done:    bool,
 	},
+	/// The image [`Files::save_note_image`] sent is kept with its note.
+	NoteImage {
+		/// The request.
+		ticket: u64,
+		/// What the note's text links to.
+		name:   String,
+	},
 	/// Request `ticket` failed (an open: the document is gone).
 	Failed {
 		/// The request.
@@ -319,7 +326,8 @@ pub enum FileEvent {
 		/// Diagnostics with UTF-8 byte ranges.
 		diagnostics: Vec<LspDiagnostic>,
 	},
-	/// A disconnected host's reported server states are no longer current.
+	/// A disconnected host's reported server states are no longer current, and
+	/// what the window still meant to send it is not sent.
 	LspDisconnected {
 		/// The host whose link went away.
 		host: HostId,
@@ -432,11 +440,13 @@ enum Ticket {
 	Format(HostId),
 	/// A workspace symbol query on a host ([`Files::workspace_symbols`]).
 	WorkspaceSymbols(HostId),
+	/// An image sent to a note on a host ([`Files::save_note_image`]).
+	NoteImage(HostId),
 }
 
 impl Ticket {
-	/// The host of a one-off read (bytes or a stat): not sent again when its
-	/// link comes back, so failed when it drops.
+	/// The host of a one-off request (bytes, a stat, a note's image): not
+	/// sent again when its link comes back, so failed when it drops.
 	const fn read_on(&self) -> Option<HostId> {
 		match self {
 			Self::Bytes(Reading { host, .. })
@@ -447,7 +457,8 @@ impl Ticket {
 			| Self::LspQuery(host)
 			| Self::Replace(host)
 			| Self::Format(host)
-			| Self::WorkspaceSymbols(host) => Some(*host),
+			| Self::WorkspaceSymbols(host)
+			| Self::NoteImage(host) => Some(*host),
 			Self::Open | Self::Resume(_) | Self::Watch(..) => None,
 		}
 	}
@@ -778,6 +789,26 @@ impl Files {
 		ticket
 	}
 
+	/// Has the hub of note `file`'s host keep `png` with it:
+	/// [`FileEvent::NoteImage`], or [`FileEvent::Failed`]. An older daemon
+	/// would ignore the request, so fail it locally.
+	pub fn save_note_image(&mut self, file: &FileRef, png: bytes::Bytes) -> u64 {
+		let ticket = self.ticket();
+		self.tickets.insert(ticket, Ticket::NoteImage(file.host));
+		if let Some(Link::Daemon { client, .. }) = self.links.get(&file.host)
+			&& client.level() < crate::daemon::wire::NOTE_IMAGE_LEVEL
+		{
+			self.fail(ticket, Error::Io(String::from("the host does not keep images with notes")));
+		} else {
+			self.ask(file.host, ticket, Request::SaveNoteImage {
+				id: ticket,
+				path: path_string(&file.path),
+				png,
+			});
+		}
+		ticket
+	}
+
 	/// What `file` is: [`FileEvent::Stat`].
 	pub fn stat(&mut self, file: &FileRef) -> u64 {
 		let ticket = self.ticket();
@@ -1068,9 +1099,9 @@ impl Files {
 			self.forget(ticket);
 		}
 		self.events.push(FileEvent::Failed { ticket, error });
-		if matches!(what, Some(Ticket::Thumbnail(..))) {
+		if matches!(what, Some(Ticket::Thumbnail(..) | Ticket::NoteImage(_))) {
 			// A disconnected or older host never sends a reply to wake the
-			// Files subscriber that delivers this thumbnail's callback.
+			// Files subscriber that delivers this request's answer.
 			Wake::Later(self.wake.clone()).wake();
 		}
 	}
@@ -1380,6 +1411,7 @@ impl Files {
 				Reply::Replaced { .. } => "replaced",
 				Reply::Formatted { .. } => "formatted",
 				Reply::WorkspaceSymbols { .. } => "workspace_symbols",
+				Reply::NoteImage { .. } => "note_image",
 			},
 			"file message received"
 		);
@@ -1653,6 +1685,12 @@ impl Files {
 				self
 					.events
 					.push(FileEvent::WorkspaceSymbols { ticket: id, root, symbols, done });
+			},
+			Reply::NoteImage { id, name } => {
+				if matches!(self.tickets.get(&id), Some(Ticket::NoteImage(_))) {
+					self.tickets.remove(&id);
+					self.events.push(FileEvent::NoteImage { ticket: id, name });
+				}
 			},
 			Reply::Resumed { id, handle, version: _ } => {
 				let Some(Ticket::Resume(doc)) = self.tickets.remove(&id) else {

@@ -71,6 +71,65 @@ fn markdown_images_resolve_against_the_file() {
 	let outside = FileRef { host: LOCAL, path: tmp.path().join("notes.md") };
 	assert_eq!(asset_path(&outside, "/img/a.png"), PathBuf::from("/img/a.png"));
 	assert_eq!(asset_path(&outside, "~/a.png"), crate::session::home_dir().join("a.png"));
+	// A note's own images are its hub's to find, on whichever host.
+	let note = FileRef::note(7, "0a1b");
+	assert_eq!(asset_path(&note, "0a1b-1.png"), PathBuf::from("note:0a1b-1.png"));
+	assert_eq!(asset_path(&note, "/shots/0a1b-1.png"), PathBuf::from("/shots/0a1b-1.png"));
+	assert_eq!(asset_path(&readme, "0a1b-1.png"), repo.join("docs/0a1b-1.png"));
+}
+
+/// The images the window's Markdown views hold, in order.
+fn md_images(app: &Tern) -> Vec<NodeId> {
+	md_images_in(app, app.ui.body())
+}
+
+/// [`md_images`] under `root`.
+fn md_images_in(app: &Tern, root: NodeId) -> Vec<NodeId> {
+	fn collect(ui: &stencil_ui::Document, id: NodeId, out: &mut Vec<NodeId>) {
+		if ui.has_class(id, "md-img") {
+			out.push(id);
+		}
+		for &c in ui.children(id) {
+			collect(ui, c, out);
+		}
+	}
+	let mut found = Vec::new();
+	collect(&app.ui, root, &mut found);
+	found
+}
+
+/// [`md_images`]' alternative texts, and whether each is drawn, missing or
+/// still loading.
+fn images_shown(app: &Tern) -> Vec<(String, &'static str)> {
+	md_images(app)
+		.into_iter()
+		.map(|el| {
+			let alt = app
+				.ui
+				.attr(el, "aria-label")
+				.and_then(|a| a.text())
+				.map_or_default(|a| a.into_owned());
+			let state = if app.ui.has_class(el, "framed") {
+				"drawn"
+			} else if app.ui.has_class(el, "missing") {
+				"missing"
+			} else {
+				"loading"
+			};
+			(alt, state)
+		})
+		.collect()
+}
+
+/// A frame: the hub's answers, the views' ticks (asking for images, landing
+/// decodes) and the callbacks they queue.
+fn frame(app: &mut Tern) {
+	poll(app);
+	app.render();
+	crate::view::stage::tick(app);
+	app.ui.run_callbacks();
+	app.drain_deferred();
+	app.ui.update(0.0);
 }
 
 /// A rendered Markdown file draws its images from disk through the file
@@ -114,36 +173,6 @@ fn a_rendered_markdown_file_shows_its_images() {
 	let file = file_in(&dir, "doc.md", &text);
 	open(&mut app, Open::new(file, Where::Default)).expect("a block");
 
-	fn images(ui: &stencil_ui::Document, id: NodeId, out: &mut Vec<NodeId>) {
-		if ui.has_class(id, "md-img") {
-			out.push(id);
-		}
-		for &c in ui.children(id) {
-			images(ui, c, out);
-		}
-	}
-	let shown = |app: &Tern| {
-		let mut found = Vec::new();
-		images(&app.ui, app.ui.body(), &mut found);
-		found
-			.into_iter()
-			.map(|el| {
-				let alt = app
-					.ui
-					.attr(el, "aria-label")
-					.and_then(|a| a.text())
-					.map_or_default(|a| a.into_owned());
-				let state = if app.ui.has_class(el, "framed") {
-					"drawn"
-				} else if app.ui.has_class(el, "missing") {
-					"missing"
-				} else {
-					"loading"
-				};
-				(alt, state)
-			})
-			.collect::<Vec<_>>()
-	};
 	let want = [
 		("relative", "drawn"),
 		("wide", "drawn"),
@@ -154,22 +183,9 @@ fn a_rendered_markdown_file_shows_its_images() {
 		("html", "drawn"),
 	]
 	.map(|(alt, state)| (alt.to_owned(), state));
-	let deadline = Instant::now() + Duration::from_secs(10);
-	while shown(&app) != want {
-		assert!(Instant::now() < deadline, "the images never landed: {:?}", shown(&app));
-		// A frame: the hub's answers, the views' ticks (asking for images,
-		// landing decodes) and the callbacks they queue.
-		poll(&mut app);
-		app.render();
-		crate::view::stage::tick(&mut app);
-		app.ui.run_callbacks();
-		app.drain_deferred();
-		app.ui.update(0.0);
-		thread::sleep(Duration::from_millis(5));
-	}
+	frames_until(&mut app, "the images landing", |app| images_shown(app) == want);
 
-	let mut found = Vec::new();
-	images(&app.ui, app.ui.body(), &mut found);
+	let found = md_images(&app);
 	let wide = app.ui.rect(found[1]).raw();
 	let column = app
 		.ui
@@ -1695,6 +1711,931 @@ fn a_closed_empty_session_note_leaves_no_file() {
 	let h = open_document(&mut app, block, &file, false);
 	until(&mut app, "the note loading again", |app| loaded(app, h));
 	assert_eq!(text_of(&app, h).as_deref(), Some(""));
+}
+
+/// Runs frames until `done` holds.
+fn frames_until(app: &mut Tern, what: &str, done: impl Fn(&Tern) -> bool) {
+	let deadline = Instant::now() + Duration::from_secs(20);
+	while !done(app) {
+		assert!(
+			Instant::now() < deadline,
+			"gave up waiting for {what}; images shown: {:?}",
+			images_shown(app)
+		);
+		frame(app);
+		thread::sleep(Duration::from_millis(5));
+	}
+}
+
+/// Runs frames until block `block`'s document is loaded.
+fn loaded_in(app: &mut Tern, block: u64) {
+	frames_until(app, "the document loading", |app| {
+		app.files
+			.doc_of_block(block)
+			.is_some_and(|d| d.load == Load::Ready)
+	});
+}
+
+/// A hub keeping its notes under `dir`, and their folder.
+fn notes_hub(dir: &Path) -> (Arc<crate::files::hub::Hub>, PathBuf) {
+	let journals = dir.join("buffers");
+	let hub = crate::files::hub::Hub::start(Some(journals.clone())).expect("hub");
+	(Arc::new(hub), crate::files::hub::notes_dir(&journals))
+}
+
+/// A new note holding `Look`, the caret after it: its block and its id.
+fn note_with_caret(app: &mut Tern) -> (u64, String) {
+	let block = app.session.new_note().expect("a note block");
+	app.render();
+	loaded_in(app, block);
+	crate::view::stage::focus_grid(app);
+	app.ui
+		.handle_input(stencil_ui::InputEvent::Text("Look".into()));
+	deliver(app);
+	assert_eq!(text(app, block).as_deref().map(str::trim_end), Some("Look"));
+	let file = shown_note(app, block).expect("a note");
+	let id = file.path.to_str().and_then(|p| p.strip_prefix("note:"));
+	(block, id.expect("a note id").to_owned())
+}
+
+/// A clipboard image of `side` × `side` pixels: flat, or noise no PNG makes
+/// smaller.
+fn clipboard_image(side: u32, noise: bool) -> stencil_window::Image {
+	let mut seed = 0x2545_f491_u32;
+	let pixels = (0..side * side)
+		.map(|_| {
+			if noise {
+				seed ^= seed << 13;
+				seed ^= seed >> 17;
+				seed ^= seed << 5;
+			}
+			let [r, g, b, a] = seed.to_le_bytes();
+			stencil_color::Rgba8::new(r, g, b, a)
+		})
+		.collect();
+	stencil_window::Image { width: side, height: side, scale: 1.0, pixels, template: false }
+}
+
+/// Ctrl+V (⌘V) with only `image` on the clipboard; whether Tern took it.
+fn paste_image(app: &mut Tern, image: stencil_window::Image) -> bool {
+	let clipboard = stencil_window::ClipboardData { image: Some(image), ..Default::default() };
+	let took = stencil_window::Doc::paste(app, &clipboard);
+	deliver(app);
+	took
+}
+
+/// How many error messages show.
+fn errors_shown(app: &Tern) -> usize {
+	let ui = &app.ui;
+	ui.children(ui.body())
+		.iter()
+		.filter(|&&node| ui.has_class(node, "toast") && ui.has_class(node, "err"))
+		.count()
+}
+
+/// Takes the messages away: a new one replaces the one before it.
+fn clear_toasts(app: &mut Tern) {
+	for toast in app.ui.query_all_in(app.ui.body(), ".toast").unwrap() {
+		app.ui.remove(toast);
+	}
+}
+
+/// The PNG files in `dir`, sorted.
+fn pngs_in(dir: &Path) -> Vec<String> {
+	let mut names: Vec<String> = std::fs::read_dir(dir)
+		.expect("a folder")
+		.map(|entry| {
+			entry
+				.expect("an entry")
+				.file_name()
+				.into_string()
+				.expect("UTF-8")
+		})
+		.filter(|name| name.ends_with(".png"))
+		.collect();
+	names.sort();
+	names
+}
+
+/// An image pasted into a note goes to the note's hub and shows at the caret,
+/// and shows again after the note closes and reopens and after its hub
+/// restarts.
+#[test]
+fn an_image_pasted_into_a_note_shows_and_is_still_there_later() {
+	let drawn = |n: usize| {
+		move |app: &Tern| {
+			let shown = images_shown(app);
+			shown.len() == n && shown.iter().all(|(_, state)| *state == "drawn")
+		}
+	};
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, notes) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, id) = note_with_caret(&mut app);
+	assert!(paste_image(&mut app, clipboard_image(40, false)));
+	frames_until(&mut app, "the pasted image", drawn(1));
+	assert!(paste_image(&mut app, clipboard_image(30, false)));
+	frames_until(&mut app, "the second image", drawn(2));
+	let linked = format!("Look![]({id}-1.png)![]({id}-2.png)");
+	assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some(linked.as_str()));
+	assert_eq!(pngs_in(&notes), [format!("{id}-1.png"), format!("{id}-2.png")]);
+	assert_eq!(errors_shown(&app), 0);
+
+	assert!(close_pane(&mut app, block));
+	assert!(app.session.pane(block).is_none());
+	reopen_last_note(&mut app);
+	let note = FileRef::note(LOCAL, &id);
+	// Only its own: the closed block's view may still be on its way out.
+	frames_until(&mut app, "the images of the reopened note", |app| {
+		let shown = app.session.blocks_showing(&note);
+		let Some(root) = shown.first().and_then(|&block| app.stage.pane_root(block)) else {
+			return false;
+		};
+		let images = md_images_in(app, root);
+		images.len() == 2 && images.iter().all(|&el| app.ui.has_class(el, "framed"))
+	});
+
+	drop(app);
+	drop(hub);
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	open(&mut app, Open::new(note, Where::Beside)).expect("the note's block");
+	frames_until(&mut app, "the images after a restart", drawn(2));
+}
+
+/// Save As of a note with an image: the block stays the note while it fails,
+/// and shows the new file, its image beside it, once it is written.
+#[test]
+fn save_as_keeps_the_note_until_the_file_is_written() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let out = dir.path().join("out");
+	std::fs::create_dir(&out).expect("a folder");
+	let out = dunce::canonicalize(out).expect("canonical");
+	let (hub, notes) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, id) = note_with_caret(&mut app);
+	assert!(paste_image(&mut app, clipboard_image(40, false)));
+	let image = format!("{id}-1.png");
+	let file = notes.join(format!("{id}.md"));
+	frames_until(&mut app, "the note saving itself", |_| {
+		std::fs::read_to_string(&file).is_ok_and(|text| text.contains(&image))
+	});
+	let to = out.join("kept.md");
+	let save_as = |app: &mut Tern| {
+		answer(app, Ask::SaveAs(block), &DialogResult::Save(Some(to.clone())));
+	};
+
+	std::fs::write(out.join(&image), "someone's").expect("another file");
+	save_as(&mut app);
+	frames_until(&mut app, "the failed save", |app| {
+		app.files
+			.doc_of_block(block)
+			.is_some_and(|d| d.save_failed.is_some())
+	});
+	assert_eq!(shown_note(&app, block), Some(FileRef::note(LOCAL, &id)));
+	assert!(!to.exists());
+
+	// Closed before the answer: the note is still there to be saved, and
+	// its own save of the text just typed leaves the message up.
+	crate::view::stage::focus_grid(&mut app);
+	app.ui
+		.handle_input(stencil_ui::InputEvent::Text(" again".into()));
+	deliver(&mut app);
+	save_as(&mut app);
+	close_pane(&mut app, block);
+	frames_until(&mut app, "the note saving what was typed", |_| {
+		std::fs::read_to_string(&file).is_ok_and(|text| text.contains("again"))
+	});
+	for _ in 0..20 {
+		frame(&mut app);
+		thread::sleep(Duration::from_millis(5));
+	}
+	assert_eq!(shown_note(&app, block), Some(FileRef::note(LOCAL, &id)));
+	let failed = app
+		.files
+		.doc_of_block(block)
+		.map(|d| d.save_failed.is_some());
+	assert_eq!(failed, Some(true));
+	assert!(app.files.closing.is_empty(), "nothing deletes the note later");
+
+	std::fs::remove_file(out.join(&image)).expect("out of the way");
+	save_as(&mut app);
+	frames_until(&mut app, "the block showing the new file", |app| shown_note(app, block).is_none());
+	let shown = app
+		.session
+		.pane(block)
+		.and_then(Pane::file)
+		.expect("a file");
+	assert_eq!(shown.file, FileRef { host: LOCAL, path: to.clone() });
+	assert_eq!(pngs_in(&out), [image]);
+
+	// Read anew, the image comes from beside the file.
+	assert!(close_pane(&mut app, block));
+	frames_until(&mut app, "the note's image going", |_| pngs_in(&notes).is_empty());
+	open(&mut app, Open::new(FileRef { host: LOCAL, path: to }, Where::Beside)).expect("a block");
+	frames_until(&mut app, "the image beside the file", |app| {
+		matches!(&images_shown(app)[..], [(_, "drawn")])
+	});
+}
+
+/// A note closed before Save As is answered closes once the file is written,
+/// with no Undo.
+#[test]
+fn a_note_closed_while_save_as_runs_goes_once_the_file_is_written() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	let to = dir.path().join("kept.md");
+	answer(&mut app, Ask::SaveAs(block), &DialogResult::Save(Some(to.clone())));
+	close_pane(&mut app, block);
+	assert!(shown_note(&app, block).is_some(), "it waits for the answer");
+	frames_until(&mut app, "the block closing", |app| app.session.pane(block).is_none());
+	assert_eq!(std::fs::read_to_string(&to).expect("the file").trim_end(), "Look");
+	assert!(app.files.closing.is_empty());
+}
+
+/// An image the hub keeps while Save As runs would be missing beside the new
+/// file: an error message says so and nothing links to it.
+#[test]
+fn a_note_being_saved_as_a_file_takes_no_image() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let out = dir.path().join("out");
+	std::fs::create_dir(&out).expect("a folder");
+	let (hub, notes) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	assert!(paste_image(&mut app, clipboard_image(8, false)));
+	// No whole frames: one could take the hub's answer as well.
+	let deadline = Instant::now() + Duration::from_secs(10);
+	while !matches!(&app.files.note_images[..], [NoteImage { stage: NoteImageStage::Sent(_), .. }]) {
+		assert!(Instant::now() < deadline, "the image was never sent");
+		poll(&mut app);
+		thread::sleep(Duration::from_millis(1));
+	}
+	let to = DialogResult::Save(Some(out.join("kept.md")));
+	answer(&mut app, Ask::SaveAs(block), &to);
+	frames_until(&mut app, "the new file and the error message", |app| {
+		shown_note(app, block).is_none() && errors_shown(app) == 1
+	});
+	assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some("Look"));
+	frames_until(&mut app, "the note's image going", |_| pngs_in(&notes).is_empty());
+	assert!(pngs_in(&out).is_empty());
+}
+
+/// The image goes to the hub of the note's own host, not this machine's.
+#[test]
+fn a_pasted_image_goes_to_the_notes_own_host() {
+	let (here, there) = (tempfile::tempdir().expect("tmp"), tempfile::tempdir().expect("tmp"));
+	let ((hub, notes), (far, far_notes)) = (notes_hub(here.path()), notes_hub(there.path()));
+	let (mut app, _) = window_on(&hub, here.path());
+	let (block, id) = note_with_caret(&mut app);
+	let host = 7;
+	app.files.client.in_process(host, &far);
+	app.files.client.open(&FileRef::note(host, &id), true);
+	until(&mut app, "the note on the other host", |_| far_notes.join(format!("{id}.md")).exists());
+	app.session
+		.pane_mut(block)
+		.and_then(Pane::file_mut)
+		.expect("a note block")
+		.file
+		.host = host;
+	editor_host::paste_image_with(&mut app, block, clipboard_image(8, false));
+	// No render: the session has no such host to draw the block for.
+	let deadline = Instant::now() + Duration::from_secs(10);
+	while pngs_in(&far_notes).is_empty() {
+		assert!(Instant::now() < deadline, "the image never reached the note's host");
+		poll(&mut app);
+		thread::sleep(Duration::from_millis(5));
+	}
+	assert!(pngs_in(&notes).is_empty());
+}
+
+/// A paste the note cannot take says so and links nothing: over the size
+/// limit, or on a host whose Tern keeps no images.
+#[test]
+fn an_image_that_cannot_be_kept_shows_an_error_and_no_link() {
+	for too_large in [true, false] {
+		let dir = tempfile::tempdir().expect("tmp");
+		let (hub, notes) = notes_hub(dir.path());
+		let (mut app, _) = window_on(&hub, dir.path());
+		let (block, _) = note_with_caret(&mut app);
+		let image = if too_large {
+			clipboard_image(2400, true)
+		} else {
+			let older = crate::daemon::wire::NOTE_IMAGE_LEVEL - 1;
+			app.files.client.connect(LOCAL, &Client::replaying(older));
+			// The link it replaced is gone before the paste.
+			poll(&mut app);
+			clipboard_image(8, false)
+		};
+		assert!(paste_image(&mut app, image));
+		frames_until(&mut app, "the error message", |app| errors_shown(app) == 1);
+		assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some("Look"));
+		assert!(pngs_in(&notes).is_empty());
+	}
+}
+
+/// This machine's hub played by the test: the window's link to it, and what
+/// the window sent over it.
+#[cfg(desktop)]
+struct PlayedHub {
+	link: Client,
+	sent: Arc<parking_lot::Mutex<Vec<crate::daemon::wire::Request>>>,
+}
+
+#[cfg(desktop)]
+impl PlayedHub {
+	/// Links `app` to it in place of the hub that loaded its files.
+	fn replacing(app: &mut Tern) -> Self {
+		let level = crate::daemon::wire::VERSION;
+		let (link, sent) = crate::daemon::client::recording(level, None);
+		app.files.client.connect(LOCAL, &link);
+		poll(app);
+		Self { link, sent }
+	}
+
+	/// The images it was sent, in order: the request each answer names, and
+	/// the image's width.
+	fn images(&self) -> Vec<(u64, u32)> {
+		let sent = self.sent.lock();
+		sent
+			.iter()
+			.filter_map(|request| match request {
+				crate::daemon::wire::Request::File(wire::Request::SaveNoteImage {
+					id, png, ..
+				}) => {
+					let width = png[16..20].try_into().expect("a PNG's header");
+					Some((*id, u32::from_be_bytes(width)))
+				},
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// Runs frames until it was sent image number `n` (from 1): its request.
+	fn image(&self, app: &mut Tern, n: usize) -> u64 {
+		frames_until(app, "an image reaching the hub", |_| self.images().len() >= n);
+		self.images()[n - 1].0
+	}
+
+	/// Answers request `id`: the image is kept as `name`, or it failed.
+	fn answer(&self, id: u64, name: Option<&str>) {
+		let reply = match name {
+			Some(name) => wire::Reply::NoteImage { id, name: name.to_owned() },
+			None => wire::Reply::Failed { id, error: wire::Error::Io(String::from("disk full")) },
+		};
+		self.link.replay(crate::daemon::wire::Reply::File(reply));
+	}
+}
+
+/// Runs frames for as long as anything wrong would take to show.
+#[cfg(desktop)]
+fn settle(app: &mut Tern) {
+	for _ in 0..40 {
+		frame(app);
+		thread::sleep(Duration::from_millis(5));
+	}
+}
+
+/// Images pasted in a row reach the hub one at a time, each after the answer
+/// to the one before, in the order pasted though the first takes longest to
+/// encode.
+#[cfg(desktop)]
+#[test]
+fn images_pasted_in_a_row_are_sent_one_at_a_time_in_order() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	let hub = PlayedHub::replacing(&mut app);
+	for side in [900, 9, 10] {
+		assert!(paste_image(&mut app, clipboard_image(side, side == 900)));
+	}
+	for (n, name) in ["a-1.png", "a-2.png", "a-3.png"].into_iter().enumerate() {
+		let asked = hub.image(&mut app, n + 1);
+		settle(&mut app);
+		assert_eq!(hub.images().len(), n + 1, "the next one waits for the answer");
+		hub.answer(asked, Some(name));
+	}
+	let linked = "Look![](a-1.png)![](a-2.png)![](a-3.png)";
+	frames_until(&mut app, "the three links", |app| {
+		text(app, block).as_deref().map(str::trim_end) == Some(linked)
+	});
+	let widths: Vec<u32> = hub.images().iter().map(|(_, width)| *width).collect();
+	assert_eq!(widths, [900, 9, 10]);
+	assert_eq!(errors_shown(&app), 0);
+}
+
+/// A dropped link fails the image on its way and the one waiting: an error
+/// message, and no link once it is back, even for an answer that still comes.
+/// The next paste works.
+#[cfg(desktop)]
+#[test]
+fn a_dropped_link_fails_every_pasted_image_and_the_next_paste_works() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	let hub = PlayedHub::replacing(&mut app);
+	assert!(paste_image(&mut app, clipboard_image(8, false)));
+	assert!(paste_image(&mut app, clipboard_image(9, false)));
+	let asked = hub.image(&mut app, 1);
+
+	// Back before the window looks: a request sent again would go through.
+	crate::daemon::client::drop_link(&hub.link);
+	crate::daemon::client::restore_link(&hub.link);
+	hub.answer(asked, Some("a-1.png"));
+	frames_until(&mut app, "the error message", |app| errors_shown(app) == 1);
+	settle(&mut app);
+	assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some("Look"));
+	assert_eq!(hub.images().len(), 1, "the one waiting is not sent");
+
+	// Pasted during an outage: refused at once.
+	crate::daemon::client::drop_link(&hub.link);
+	frame(&mut app);
+	clear_toasts(&mut app);
+	assert!(paste_image(&mut app, clipboard_image(9, false)));
+	assert_eq!(errors_shown(&app), 1);
+	crate::daemon::client::restore_link(&hub.link);
+	settle(&mut app);
+	assert_eq!(hub.images().len(), 1);
+
+	assert!(paste_image(&mut app, clipboard_image(10, false)));
+	let asked = hub.image(&mut app, 2);
+	hub.answer(asked, Some("a-2.png"));
+	frames_until(&mut app, "the next image's link", |app| {
+		text(app, block).as_deref().map(str::trim_end) == Some("Look![](a-2.png)")
+	});
+}
+
+/// An image the hub cannot keep fails alone: the one waiting behind it goes.
+#[cfg(desktop)]
+#[test]
+fn an_image_that_fails_lets_the_next_one_go() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	let hub = PlayedHub::replacing(&mut app);
+	// The first is over the size limit, the second fails at the hub.
+	assert!(paste_image(&mut app, clipboard_image(2400, true)));
+	assert!(paste_image(&mut app, clipboard_image(8, false)));
+	assert!(paste_image(&mut app, clipboard_image(9, false)));
+	let asked = hub.image(&mut app, 1);
+	assert_eq!(errors_shown(&app), 1);
+	clear_toasts(&mut app);
+	hub.answer(asked, None);
+	let asked = hub.image(&mut app, 2);
+	assert_eq!(errors_shown(&app), 1);
+	hub.answer(asked, Some("a-1.png"));
+	frames_until(&mut app, "the last image's link", |app| {
+		text(app, block).as_deref().map(str::trim_end) == Some("Look![](a-1.png)")
+	});
+}
+
+/// An image still waiting when Save As starts is not sent, and says so.
+#[cfg(desktop)]
+#[test]
+fn an_image_waiting_when_save_as_starts_is_not_sent() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	let hub = PlayedHub::replacing(&mut app);
+	assert!(paste_image(&mut app, clipboard_image(8, false)));
+	assert!(paste_image(&mut app, clipboard_image(9, false)));
+	let asked = hub.image(&mut app, 1);
+	let to = DialogResult::Save(Some(dir.path().join("kept.md")));
+	answer(&mut app, Ask::SaveAs(block), &to);
+	hub.answer(asked, Some("a-1.png"));
+	frames_until(&mut app, "the error message", |app| errors_shown(app) == 1);
+	settle(&mut app);
+	assert_eq!(hub.images().len(), 1);
+	assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some("Look"));
+}
+
+/// The image goes in where the caret is when the answer comes, and text
+/// selected by then stays.
+#[cfg(desktop)]
+#[test]
+fn an_image_goes_in_at_the_caret_of_the_moment_and_replaces_nothing() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	let hub = PlayedHub::replacing(&mut app);
+	assert!(paste_image(&mut app, clipboard_image(8, false)));
+	let asked = hub.image(&mut app, 1);
+	for _ in 0..2 {
+		let left = stencil_ui::EditCommand::MoveLeft { extend: true };
+		app.ui.handle_input(stencil_ui::InputEvent::Command(left));
+		deliver(&mut app);
+	}
+	hub.answer(asked, Some("a-1.png"));
+	frames_until(&mut app, "the link", |app| {
+		text(app, block).is_some_and(|text| text.contains("a-1.png"))
+	});
+	assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some("Lo![](a-1.png)ok"));
+}
+
+/// A note closed before the answer gets no link and no other block does; its
+/// images still waiting are not sent, and another note's are.
+#[cfg(desktop)]
+#[test]
+fn a_note_closed_before_the_answer_gets_no_image() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, file) = window_on(&hub, dir.path());
+	let (other, _) = note_with_caret(&mut app);
+	let (block, _) = note_with_caret(&mut app);
+	let hub = PlayedHub::replacing(&mut app);
+	assert!(paste_image(&mut app, clipboard_image(8, false)));
+	assert!(paste_image(&mut app, clipboard_image(9, false)));
+	let asked = hub.image(&mut app, 1);
+	assert!(close_pane(&mut app, block));
+	editor_host::paste_image_with(&mut app, other, clipboard_image(10, false));
+	hub.answer(asked, Some("a-1.png"));
+
+	let asked = hub.image(&mut app, 2);
+	assert_eq!(hub.images()[1].1, 10, "the closed note's second image is not sent");
+	assert_eq!(text(&app, other).as_deref().map(str::trim_end), Some("Look"));
+	assert_eq!(text(&app, file).as_deref().map(str::trim_end), Some(""));
+	assert_eq!(errors_shown(&app), 0);
+	hub.answer(asked, Some("b-1.png"));
+	frames_until(&mut app, "the other note's link", |app| {
+		text(app, other).as_deref().map(str::trim_end) == Some("Look![](b-1.png)")
+	});
+}
+
+/// Counts the PNG encodings of the thread it is the subscriber of.
+#[cfg(desktop)]
+struct EncodingsHere(Arc<AtomicU64>);
+
+#[cfg(desktop)]
+impl tracing::Subscriber for EncodingsHere {
+	fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+		metadata.is_span() && metadata.name() == "encode_png"
+	}
+
+	fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+		self.0.fetch_add(1, Ordering::Relaxed);
+		tracing::span::Id::from_u64(1)
+	}
+
+	fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+	fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+	fn event(&self, _: &tracing::Event<'_>) {}
+
+	fn enter(&self, _: &tracing::span::Id) {}
+
+	fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A pasted image is encoded on another thread than the window's.
+#[cfg(desktop)]
+#[test]
+fn a_pasted_image_is_encoded_off_the_windows_thread() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	note_with_caret(&mut app);
+	let hub = PlayedHub::replacing(&mut app);
+	let here = Arc::new(AtomicU64::new(0));
+	tracing::subscriber::with_default(EncodingsHere(Arc::clone(&here)), || {
+		// Counted on this thread. First, as tracing asks only the first thread
+		// to reach the span whether anyone listens to it.
+		let dot = [stencil_color::Rgba8::new(0, 0, 0, 255)];
+		stencil_image::encode_png(1, 1, &dot, std::io::sink()).expect("a PNG");
+		assert_eq!(here.load(Ordering::Relaxed), 1);
+
+		assert!(paste_image(&mut app, clipboard_image(8, false)));
+		hub.image(&mut app, 1);
+		assert_eq!(here.load(Ordering::Relaxed), 1);
+	});
+}
+
+/// A note showing its Markdown source, or one this window may not change,
+/// refuses a pasted image with an error message.
+#[test]
+fn a_note_in_source_or_read_only_refuses_a_pasted_image() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, notes) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	let refuses = |app: &mut Tern| {
+		crate::view::stage::focus_grid(app);
+		assert!(paste_image(app, clipboard_image(8, false)));
+		assert_eq!(errors_shown(app), 1);
+		assert_eq!(text(app, block).as_deref().map(str::trim_end), Some("Look"));
+	};
+	app.session.set_file_mode(block, Mode::Source);
+	app.render();
+	refuses(&mut app);
+
+	clear_toasts(&mut app);
+	app.session.set_file_mode(block, Mode::Rendered);
+	app.render();
+	let doc = app.files.doc_of_block(block).expect("its document");
+	let shown = Rc::clone(doc.text.as_ref().expect("its text"));
+	shown.borrow_mut().meta.read_only = Some(String::from("view only"));
+	refuses(&mut app);
+	for _ in 0..20 {
+		frame(&mut app);
+		thread::sleep(Duration::from_millis(5));
+	}
+	assert!(pngs_in(&notes).is_empty());
+}
+
+/// Drops `files` of this machine on the middle of block `block`.
+fn drop_on(app: &mut Tern, block: u64, files: &[PathBuf]) {
+	use stencil_ui::{DragData, DragOps, DropOp, InputEvent};
+	frame(app);
+	let pane = app.stage.pane_root(block).expect("the block's view");
+	let stencil_math::Vec2 { x, y } = app.ui.rect(pane).raw().center();
+	let data = DragData { files: files.to_vec(), ..DragData::default() };
+	let (kinds, allowed, mods) = (data.kinds(), DragOps::ALL, Modifiers::default());
+	app.ui
+		.handle_input(InputEvent::DragEnter { x, y, kinds, allowed, mods });
+	deliver(app);
+	app.ui
+		.handle_input(InputEvent::Drop { x, y, data, op: DropOp::Copy });
+	deliver(app);
+}
+
+/// Writes a small PNG at each of `files`.
+fn write_pngs(files: &[PathBuf]) {
+	for path in files {
+		let pixels = [stencil_color::Rgba8::new(40, 120, 220, 255); 400];
+		let out = std::fs::File::create(path).expect("a file");
+		stencil_image::encode_png(20, 20, &pixels, out).expect("a PNG");
+	}
+}
+
+/// Images dropped on a note or a Markdown file of this machine show from
+/// where they are, in order, whatever their names hold; nothing is copied.
+#[cfg(unix)]
+#[test]
+fn dropped_images_show_from_where_they_are() {
+	for in_note in [true, false] {
+		let dir = tempfile::tempdir().expect("tmp");
+		let root = dunce::canonicalize(dir.path()).expect("canonical");
+		let (hub, notes) = notes_hub(&root);
+		let (mut app, file) = window_on(&hub, &root);
+		let pictures = root.join("pictures");
+		std::fs::create_dir(&pictures).expect("a folder");
+		let names = ["a#1?.png", "100%25 (b) [c].png"];
+		let files = names.map(|name| pictures.join(name));
+		write_pngs(&files);
+		let (block, folder) = if in_note {
+			(note_with_caret(&mut app).0, pictures.display().to_string())
+		} else {
+			loaded_in(&mut app, file);
+			(file, String::from("pictures"))
+		};
+
+		drop_on(&mut app, block, &files);
+		frames_until(&mut app, "the dropped images", |app| {
+			let shown = images_shown(app);
+			shown.len() == 2 && shown.iter().all(|(_, state)| *state == "drawn")
+		});
+		let links = stencil_markdown::targets(&text(&app, block).expect("its text"));
+		let named = ["a%231%3F.png", "100%2525 (b) [c].png"].map(|name| format!("{folder}/{name}"));
+		assert_eq!(links, named);
+		assert!(!notes.exists() || pngs_in(&notes).is_empty());
+		assert!(pngs_in(&root).is_empty());
+		assert_eq!(pngs_in(&pictures).len(), 2);
+		assert_eq!(errors_shown(&app), 0);
+	}
+}
+
+/// A note on another host takes no image of this machine, nor what is dropped
+/// with it, and says so; other files, and images dropped on a Markdown file
+/// there, become links as before.
+#[test]
+fn a_note_on_another_host_refuses_dropped_images() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, notes) = notes_hub(dir.path());
+	let (mut app, file) = window_on(&hub, dir.path());
+	let (note, _) = note_with_caret(&mut app);
+	loaded_in(&mut app, file);
+	let host = app.session.stage_host("me@devbox").expect("a host");
+	for block in [note, file] {
+		app.session
+			.pane_mut(block)
+			.and_then(Pane::file_mut)
+			.expect("a file block")
+			.file
+			.host = host;
+	}
+	let (image, paper) = (PathBuf::from("/shots/a.png"), PathBuf::from("/shots/paper.pdf"));
+
+	drop_on(&mut app, note, &[paper.clone(), image.clone()]);
+	assert_eq!(errors_shown(&app), 1);
+	assert_eq!(text(&app, note).as_deref().map(str::trim_end), Some("Look"));
+	assert!(pngs_in(&notes).is_empty());
+
+	clear_toasts(&mut app);
+	drop_on(&mut app, note, &[paper]);
+	drop_on(&mut app, file, &[image]);
+	assert_eq!(errors_shown(&app), 0);
+	let links = |block| stencil_markdown::targets(&text(&app, block).expect("its text"));
+	assert_eq!(links(note), ["/shots/paper.pdf"]);
+	assert_eq!(links(file), ["/shots/a.png"]);
+}
+
+/// Types ` /image` at the caret, which opens the slash menu on **Image**.
+fn type_slash_image(app: &mut Tern) {
+	for text in [" ", "/image"] {
+		app.ui
+			.handle_input(stencil_ui::InputEvent::Text(text.into()));
+		deliver(app);
+	}
+	frame(app);
+}
+
+/// Presses Enter, which chooses the slash menu's entry.
+fn press_enter(app: &mut Tern) {
+	app.ui.handle_input(stencil_ui::InputEvent::KeyDown {
+		key:      stencil_ui::Key::Enter,
+		mods:     Modifiers::default(),
+		repeat:   false,
+		physical: Default::default(),
+	});
+	deliver(app);
+}
+
+/// Answers the one open dialog with `files` (none: Cancel).
+fn pick(app: &mut Tern, files: &[PathBuf]) {
+	let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+		panic!("one file dialog");
+	};
+	let picked = DialogResult::Open { files: files.to_vec(), blobs: Vec::new() };
+	stencil_window::system::answer_dialog(app, id, picked);
+	deliver(app);
+}
+
+/// The slash menu's Image links each picked file at the caret, by full path in
+/// a note and relative to a Markdown file; Cancel changes nothing.
+#[cfg(unix)]
+#[test]
+fn images_picked_from_the_slash_menu_are_linked_at_the_caret() {
+	for in_note in [true, false] {
+		let dir = tempfile::tempdir().expect("tmp");
+		let root = dunce::canonicalize(dir.path()).expect("canonical");
+		let (hub, notes) = notes_hub(&root);
+		let (mut app, file) = window_on(&hub, &root);
+		let pictures = root.join("pictures");
+		std::fs::create_dir(&pictures).expect("a folder");
+		let files = ["a#1.png", "b.png"].map(|name| pictures.join(name));
+		write_pngs(&files);
+		let (block, folder) = if in_note {
+			(note_with_caret(&mut app).0, pictures.display().to_string())
+		} else {
+			loaded_in(&mut app, file);
+			crate::view::stage::focus_grid(&mut app);
+			app.ui
+				.handle_input(stencil_ui::InputEvent::Text("Look".into()));
+			deliver(&mut app);
+			(file, String::from("pictures"))
+		};
+
+		type_slash_image(&mut app);
+		press_enter(&mut app);
+		pick(&mut app, &files);
+		let want = ["a#1", "b"].map(|alt| (alt.to_owned(), "drawn"));
+		frames_until(&mut app, "the picked images", |app| images_shown(app) == want);
+		let linked = format!("Look ![a#1]({folder}/a%231.png)![b]({folder}/b.png)");
+		assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some(linked.as_str()));
+		assert!(!notes.exists() || pngs_in(&notes).is_empty());
+
+		type_slash_image(&mut app);
+		press_enter(&mut app);
+		let state = |app: &Tern| {
+			let doc = app.files.doc_of_block(block).and_then(|d| d.text.clone());
+			(text(app, block), doc.expect("its document").borrow().version)
+		};
+		let before = state(&app);
+		pick(&mut app, &[]);
+		assert_eq!(state(&app), before);
+		assert_eq!(errors_shown(&app), 0);
+	}
+}
+
+/// On another host no dialog opens, in a note or a Markdown file: an error
+/// message shows and nothing is linked.
+#[test]
+fn a_file_on_another_host_opens_no_image_dialog() {
+	for in_note in [true, false] {
+		let dir = tempfile::tempdir().expect("tmp");
+		let (hub, _) = notes_hub(dir.path());
+		let (mut app, file) = window_on(&hub, dir.path());
+		let block = if in_note {
+			note_with_caret(&mut app).0
+		} else {
+			loaded_in(&mut app, file);
+			crate::view::stage::focus_grid(&mut app);
+			file
+		};
+		type_slash_image(&mut app);
+		let host = app.session.stage_host("me@devbox").expect("a host");
+		app.session
+			.pane_mut(block)
+			.and_then(Pane::file_mut)
+			.expect("a file block")
+			.file
+			.host = host;
+		press_enter(&mut app);
+		assert_eq!(app.system.dialogs().count(), 0);
+		assert_eq!(errors_shown(&app), 1);
+		assert!(!text(&app, block).expect("its text").contains("!["));
+	}
+}
+
+/// A note closed while the dialog is open takes no link, and says nothing.
+#[test]
+fn a_note_closed_while_images_are_picked_gets_no_link() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, id) = note_with_caret(&mut app);
+	type_slash_image(&mut app);
+	press_enter(&mut app);
+	assert!(close_pane(&mut app, block));
+	pick(&mut app, &[dir.path().join("a.png")]);
+	frame(&mut app);
+	assert_eq!(errors_shown(&app), 0);
+	reopen_last_note(&mut app);
+	let shown = app.session.blocks_showing(&FileRef::note(LOCAL, &id));
+	let [again] = shown[..] else {
+		panic!("the note in one block");
+	};
+	loaded_in(&mut app, again);
+	let text = text(&app, again).expect("its text");
+	assert!(text.starts_with("Look") && !text.contains("a.png"), "{text:?}");
+}
+
+/// A note switched to its source while the dialog is open takes no link, and
+/// says so.
+#[test]
+fn a_note_in_source_gets_no_picked_image() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, _) = notes_hub(dir.path());
+	let (mut app, _) = window_on(&hub, dir.path());
+	let (block, _) = note_with_caret(&mut app);
+	type_slash_image(&mut app);
+	press_enter(&mut app);
+	editor_host::mode(&mut app, block, Mode::Source);
+	frame(&mut app);
+	let before = text(&app, block);
+	pick(&mut app, &[dir.path().join("a.png")]);
+	assert_eq!(errors_shown(&app), 1);
+	assert_eq!(text(&app, block), before);
+}
+
+/// The dialog takes several files, of types a link shows as an image.
+#[test]
+fn the_image_dialog_offers_the_types_tern_shows() {
+	let dialog = crate::view::canvas::image_dialog();
+	assert!(dialog.multiple);
+	let [images] = &dialog.filters[..] else {
+		panic!("one kind of file");
+	};
+	for ext in &images.extensions {
+		let name = format!("a.{ext}");
+		assert!(stencil_editor::markdown::is_image(Path::new(&name)), "{name}");
+	}
+	for ext in ["png", "jpg", "svg"] {
+		assert!(images.extensions.iter().any(|e| e == ext), "{ext}");
+	}
+}
+
+/// A Markdown file's pasted image is saved beside it and linked; its source
+/// view takes none and says nothing.
+#[test]
+fn an_image_pasted_into_a_markdown_file_is_saved_beside_it() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (hub, notes) = notes_hub(dir.path());
+	let (mut app, block) = window_on(&hub, dir.path());
+	loaded_in(&mut app, block);
+	crate::view::stage::focus_grid(&mut app);
+	assert!(paste_markdown_image(&mut app, clipboard_image(8, false)));
+	deliver(&mut app);
+	let linked = "![](block-1.png)";
+	assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some(linked));
+	assert_eq!(pngs_in(dir.path()), ["block-1.png"]);
+
+	app.session.set_file_mode(block, Mode::Source);
+	app.render();
+	crate::view::stage::focus_grid(&mut app);
+	paste_markdown_image(&mut app, clipboard_image(8, false));
+	deliver(&mut app);
+	assert_eq!(text(&app, block).as_deref().map(str::trim_end), Some(linked));
+	assert_eq!(pngs_in(dir.path()), ["block-1.png"]);
+	assert_eq!(errors_shown(&app), 0);
+	assert!(!notes.exists() || pngs_in(&notes).is_empty());
 }
 
 /// A Linux host's path a Windows client folded keeps `/`, so the host

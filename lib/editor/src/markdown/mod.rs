@@ -66,8 +66,9 @@ mod overlay;
 mod tests;
 mod wraps;
 
-use std::{borrow::Cow, cell::RefCell, ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
+pub use chrome::clipboard::is_image;
 pub(crate) use chrome::clipboard::{menu_command, menu_copy_markdown, menu_diagram};
 pub use find::find_chord;
 pub(crate) use input::{Did, report};
@@ -83,7 +84,10 @@ use stencil_markdown::{
 	anchor::{self, Slugger},
 	edit::{
 		Attrs, Editor, EditorEvent, Image, MarkType, Node, NodeType, Output,
-		Selection as TreeSelection, commands::blocks, rules::MathInput, view::input as view_input,
+		Selection as TreeSelection,
+		commands::{Cx, blocks},
+		rules::MathInput,
+		view::input as view_input,
 	},
 };
 use stencil_markdown_view::Hooks;
@@ -1038,21 +1042,56 @@ impl MarkdownEditor {
 	}
 
 	/// Inserts an image of `path` (relative to the document) at the
-	/// selection: the host's answer to a pasted or picked image
-	/// ([`EditorPolicy::paste_image`], [`EditorPolicy::pick_image`]). The
-	/// transactions applied to `doc`, in order, for the host to forward.
+	/// selection: the host's answer to a pasted image
+	/// ([`EditorPolicy::paste_image`]). The transactions applied to `doc`, in
+	/// order, for the host to forward.
 	pub fn insert_image(
 		&mut self,
 		ui: &mut stencil_ui::Document,
 		doc: &mut Document,
 		path: &str,
 	) -> Vec<Transaction> {
+		self.run_edit(ui, doc, blocks::set_image(untitled(path)))
+	}
+
+	/// [`Self::insert_image`] at the caret (a selection's head), keeping what
+	/// is selected: for an image that comes after the user went on editing.
+	pub fn insert_image_at_caret(
+		&mut self,
+		ui: &mut stencil_ui::Document,
+		doc: &mut Document,
+		path: &str,
+	) -> Vec<Transaction> {
+		self.run_edit(ui, doc, blocks::insert_image_at_head(untitled(path)))
+	}
+
+	/// Links `files` at the caret (a selection's head), keeping what is
+	/// selected: the host's answer to picked images
+	/// ([`EditorPolicy::pick_image`]). Each is linked as a dropped file is, all
+	/// in one change.
+	pub fn insert_files_at_caret(
+		&mut self,
+		ui: &mut stencil_ui::Document,
+		doc: &mut Document,
+		files: &[PathBuf],
+	) -> Vec<Transaction> {
+		let link = chrome::clipboard::link_files_at_head(ui, self.root, files);
+		self.run_edit(ui, doc, link)
+	}
+
+	/// Runs `cmd` for the host: the transactions it applied to `doc`, in
+	/// order.
+	fn run_edit(
+		&mut self,
+		ui: &mut stencil_ui::Document,
+		doc: &mut Document,
+		cmd: impl Fn(&mut Cx<'_>) -> bool,
+	) -> Vec<Transaction> {
 		self.show(ui, doc);
-		let image = Image { src: path.to_owned(), alt: String::new(), title: None, tag: None };
 		let hooks = hooks(ui, self.root);
 		if self
 			.editor
-			.run(ui, blocks::set_image(image), &mut self.kit.views(&hooks))
+			.run(ui, cmd, &mut self.kit.views(&hooks))
 			.is_none()
 		{
 			return Vec::new();
@@ -1269,6 +1308,11 @@ impl MarkdownEditor {
 		self.epoch = ui.now;
 		self.dirty = true;
 	}
+}
+
+/// An image of `path` without alternative text or title.
+fn untitled(path: &str) -> Image {
+	Image { src: path.to_owned(), alt: String::new(), title: None, tag: None }
 }
 
 /// The edits (old range, new length) that took the text from a view's

@@ -127,6 +127,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				let dirty = app.files.client.dirty(doc);
 				mark_dirty(app, doc, dirty);
 			}
+			note_became_file(app, doc, &meta.path);
 			true
 		},
 		FileEvent::Chunk { doc, offset, text, done, total } => {
@@ -213,6 +214,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 					});
 				}
 				d.disk_seq += 1;
+				d.save_as_lost();
 			}
 			apply(app, FileEvent::Meta { doc, meta, version, size, first: false }, now)
 		},
@@ -324,6 +326,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			crate::view::palette::workspace_symbols_found(app, ticket, &root, symbols, done);
 			false
 		},
+		FileEvent::NoteImage { ticket, name } => note_image_saved(app, ticket, Some(&name)),
 		FileEvent::Stat { ticket, stat, .. } => {
 			if let Some(at) = app.files.stats.iter().position(|(t, _)| *t == ticket) {
 				let (_, reply) = app.files.stats.swap_remove(at);
@@ -386,8 +389,15 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			if handles.is_empty() {
 				d.disk_seq += 1;
 			}
-			d.saving = None;
-			d.save_failed = None;
+			// A note's own save, not the Save As the user asked for: that one's
+			// answer is still to come, or its failure still to be seen.
+			let pending = d.save_as == SaveAs::Pending;
+			if !pending {
+				d.saving = None;
+			}
+			if d.save_as != SaveAs::Failed {
+				d.save_failed = None;
+			}
 			if clean {
 				d.saved = Some(app.ui.now);
 				d.saved_undo = d.text.as_ref().map_or(0, |t| t.borrow().history.undo_len());
@@ -402,7 +412,11 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			// Typed while it saved: that text is still this window's to write.
 			d.edited &= !clean;
 			let later = d.edited && d.auto_at.is_none();
-			let leaving = std::mem::take(&mut d.leaving);
+			let leaving = if pending {
+				Vec::new()
+			} else {
+				std::mem::take(&mut d.leaving)
+			};
 			mark_dirty(app, doc, !clean);
 			for (id, leave) in leaving {
 				match leave {
@@ -448,6 +462,11 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			}
 			d.saving = None;
 			d.leaving.clear();
+			d.save_as = if d.save_as == SaveAs::Pending {
+				SaveAs::Failed
+			} else {
+				SaveAs::Idle
+			};
 			let auto = std::mem::take(&mut d.auto);
 			let name = d.file.name().to_owned();
 			match failure {
@@ -537,6 +556,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				return false;
 			};
 			d.read_only = Some(reason.clone());
+			d.save_as_lost();
 			// The client dropped the saves it held: the handles' end here.
 			let savers: Vec<(DocHandle, bool)> = d.savers.drain(..).flatten().collect();
 			if let Some(text) = &d.text {
@@ -617,6 +637,10 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				return true;
 			}
 			if crate::view::termlinks::answer(app, ticket, None) {
+				return true;
+			}
+			if note_image_saved(app, ticket, None) {
+				tracing::warn!(id = ticket, error = %error, "pasted image not kept with its note");
 				return true;
 			}
 			if let Some(at) = app.files.fetches.iter().position(|f| f.ticket == ticket) {
@@ -701,9 +725,11 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 		},
 		FileEvent::LspDiagnostics { doc, diagnostics } => lsp::on_diagnostics(app, doc, diagnostics),
 		FileEvent::LspDisconnected { host } => {
-			for doc in app.files.docs.iter().filter(|d| d.file.host == host) {
+			for doc in app.files.docs.iter_mut().filter(|d| d.file.host == host) {
 				app.files.lsp.forget_doc(doc.id);
+				doc.save_as_lost();
 			}
+			note_images_lost(app, host);
 			true
 		},
 		FileEvent::LspStatus { doc, server, language, workspace, status, capabilities } => {

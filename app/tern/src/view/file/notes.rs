@@ -67,8 +67,18 @@ pub fn seeded_note(app: &mut Tern, text: String) -> Result<u64, String> {
 /// block's note starts empty again from its command). One with text that
 /// a session or block names stays for its command to bring back; any other
 /// hides with an Undo toast and goes for good when the Undo runs out.
-/// Another block on the same note keeps it either way.
+/// Another block on the same note keeps it either way. One whose Save As is
+/// under way closes once the file is written, and stays when that fails.
 pub(super) fn close_note(app: &mut Tern, id: u64) {
+	let doc = app.files.doc_of_block(id).map(|d| d.id);
+	if let Some(d) = doc.and_then(|doc| app.files.doc_mut(doc))
+		&& d.save_as == SaveAs::Pending
+	{
+		if !d.leaving.contains(&(id, Leave::Close)) {
+			d.leaving.push((id, Leave::Close));
+		}
+		return;
+	}
 	// Where it stood comes back with Undo.
 	record(app, Some(id));
 	let Some(block) = app.session.pane(id).and_then(Pane::file).cloned() else {

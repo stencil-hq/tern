@@ -721,6 +721,26 @@ pub(super) fn follow(app: &mut Tern, from: &FileRef, to: &FileRef) -> bool {
 	true
 }
 
+/// Document `doc`'s hub knows it as `path` now: when it was a note, Save As
+/// made it that file, and its blocks follow.
+pub(super) fn note_became_file(app: &mut Tern, doc: u64, path: &str) {
+	let Some(note) = app
+		.files
+		.doc(doc)
+		.map(|d| d.file.clone())
+		.filter(FileRef::is_note)
+	else {
+		return;
+	};
+	if wire::note_id(path).is_none() {
+		if let Some(d) = app.files.doc_mut(doc) {
+			d.save_as = SaveAs::Idle;
+		}
+		let file = FileRef { host: note.host, path: PathBuf::from(path) };
+		follow(app, &note, &file);
+	}
+}
+
 /// A file the tree trashed (or a directory holding open files): clean
 /// blocks show the deleted bar with Close, dirty ones keep their text as
 /// unsaved work at the old path (Save recreates it).
