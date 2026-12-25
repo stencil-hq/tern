@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- The editor could crash when cutting the last two lines of a file with multiple carets.
+
 ## 1.0.4
 
 ### Added

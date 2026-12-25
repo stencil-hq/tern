@@ -1117,16 +1117,16 @@ pub fn cut(cx: &Ctx<'_>) -> Outcome {
 		if last == Some(line) {
 			continue;
 		}
-		last = Some(line);
 		let r = text.line_range(line);
 		let end = r.end + text.line_end_len(line);
-		// The last line takes the break before it instead.
-		let start = if text.line_end_len(line) == 0 && line > 0 {
+		// The last line takes the break before it unless that line was also cut.
+		let start = if text.line_end_len(line) == 0 && line > 0 && last != Some(line - 1) {
 			text.line_range(line - 1).end
 		} else {
 			r.start
 		};
 		b.delete(start..end);
+		last = Some(line);
 	}
 	let changes = b.finish();
 	let mut after = cx.sels.clone();
@@ -1545,6 +1545,16 @@ mod tests {
 		assert_eq!(copied(&text, &sels), "a\nc\n");
 		assert_eq!(run("a\nb|\nc", cut), "a\n|c");
 		assert_eq!(run("a\nb|", cut), "a|");
+		assert_eq!(run("a|\nb\nc|", cut), "|b|");
+	}
+
+	#[test]
+	fn cut_adjacent_last_lines_with_multiple_carets() {
+		assert_eq!(run("|foo\n|bar", cut), "|");
+		assert_eq!(run("keep\nf|oo\nb|ar", cut), "keep\n|");
+		assert_eq!(run("keep\r\nf|oo\r\nb|ar", cut), "keep\r\n|");
+		assert_eq!(run("keep\nf|o|o\nb|ar", cut), "keep\n|");
+		assert_eq!(run("keep\nfoo|\n|", cut), "keep\n|");
 	}
 
 	#[test]
