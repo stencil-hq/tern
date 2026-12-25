@@ -360,6 +360,25 @@ fn an_explicit_reveal_wins_over_an_edit_in_the_same_sheet() {
 	assert!(shows(&p, ".sf-caret"), "typing resumes following");
 }
 
+/// omp's docked question form, its cursor moving to "Other": one frame
+/// reveals that row and focuses the input it opens below.
+#[test]
+fn a_field_focused_along_with_a_reveal_comes_into_view() {
+	// A tall answer shows its caret, and an unfocused pane its field.
+	for (typed, phrases, shown) in [(true, 24, ".sf-caret"), (false, 1, "[data-id=answer]")] {
+		let mut p = answering("editor", 0);
+		answer(&mut p, phrases);
+		p.focused = typed;
+		p.frame(json!([["focus", null]]));
+		cap(&mut p, 2);
+		scroll_up(&mut p);
+		assert!(!shows(&p, shown));
+		p.frame(json!([["reveal", "b", "nearest"], ["focus", "answer"]]));
+		p.sync();
+		assert!(shows(&p, shown), "typed: {typed}");
+	}
+}
+
 #[test]
 fn partial_echoes_leave_the_sheet_where_it_was_scrolled() {
 	let mut p = answering("editor", 0);

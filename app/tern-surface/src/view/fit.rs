@@ -216,10 +216,11 @@ pub(super) fn reveal_focus(cx: &mut Cx<'_>) {
 	if let Some(sheet) = sheet
 		&& region.is_some_and(|region| region != regions[0])
 	{
+		// A field the focus moves to comes into view whatever the frame reveals.
 		let explicit = target.is_some_and(|el| {
-			cx.ui.contains(el) && cx.ui.inclusive_ancestors(el).any(|at| at == sheet)
+			!moved && cx.ui.contains(el) && cx.ui.inclusive_ancestors(el).any(|at| at == sheet)
 		});
-		if moved && !explicit {
+		if moved {
 			cx.ui.scroll_into_view(m.el, ScrollBlock::Nearest);
 		}
 		kinds::editor::follow(cx.ui, node, m, sheet, cx.env.focused, explicit, &mut editing.revealed);
