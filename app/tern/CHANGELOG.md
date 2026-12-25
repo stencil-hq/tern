@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Carly could pause before returning a process list that was already available
+
 ## 1.0.4
 
 ### Added
