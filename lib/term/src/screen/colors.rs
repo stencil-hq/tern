@@ -131,7 +131,11 @@ impl Screen {
 	pub fn set_theme(&mut self, theme: Theme) {
 		let dark = self.palette.is_dark();
 		self.palette.set_theme(theme);
+		if let Some(held) = self.held_palette_mut() {
+			held.set_theme(theme);
+		}
 		self.config.theme = theme;
+		self.touch();
 		self.colors_changed(dark);
 	}
 
@@ -146,6 +150,9 @@ impl Screen {
 		let dark = self.palette.is_dark();
 		let colors = (self.palette.default_fg(), self.palette.default_bg());
 		self.palette.rebase_theme(theme);
+		if let Some(held) = self.held_palette_mut() {
+			held.rebase_theme(theme);
+		}
 		self.config.theme = theme;
 		if self.palette.is_dark() == dark
 			&& colors != (self.palette.default_fg(), self.palette.default_bg())

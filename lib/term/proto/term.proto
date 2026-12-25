@@ -280,6 +280,32 @@ message Screen {
   // window attaching after a program reported one (omp its session file)
   // still reads it. Left out of public copies.
   repeated UserVar user_vars = 54;
+  // The indexed colors the program set and the color stack; absent when it
+  // set and pushed none.
+  Palette palette = 55;
+}
+
+// An indexed color a program set (OSC 4).
+message IndexedColor {
+  uint32 index = 1;
+  // `0x00RRGGBB`.
+  fixed32 rgb = 2;
+}
+
+// The indexed colors a program set over the theme's: the ones not listed, and
+// the default and other dynamic colors, follow the theme of whoever restores
+// them.
+message Colors {
+  repeated IndexedColor indexed = 1;
+}
+
+// A program's changes to the terminal's colors (`colors::Palette`).
+message Palette {
+  Colors live = 1;
+  // The color stack's slots (XTPUSHCOLORS), oldest first, and how many of
+  // them are in use.
+  repeated Colors stack = 2;
+  uint32 depth = 3;
 }
 
 // An OSC 1337 user variable (`SetUserVar`).
@@ -301,6 +327,8 @@ message HeldFrame {
   // Whether `cursor_shape` was set explicitly (DECSCUSR).
   bool cursor_shape_set = 7;
   bool cursor_blink = 8;
+  // The indexed colors the program had set as the update began.
+  Colors colors = 9;
 }
 
 // Which part of a CSI sequence a `ParserState` is accumulating.

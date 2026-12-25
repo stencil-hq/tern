@@ -1670,9 +1670,7 @@ impl Client {
 		let mut screen = match restored {
 			Some(mut screen) => {
 				// The window may have changed its settings while the job ran.
-				if screen.palette().theme() != &config.theme {
-					screen.set_theme(config.theme);
-				}
+				screen.rebase_theme(config.theme);
 				screen.set_scrollback_lines(config.scrollback_lines);
 				screen
 			},

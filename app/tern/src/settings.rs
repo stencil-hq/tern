@@ -775,6 +775,9 @@ pub struct Settings {
 	/// `toggle_widget_bar`): it keeps [`Self::widgets`] for when it shows
 	/// again, as it does once its editor opens.
 	pub widgets_hidden:          bool,
+	/// Colors 16 to 255 are blended from the theme's own instead of the fixed
+	/// xterm ones ([`crate::profile::theme`]).
+	pub blend_palette:           bool,
 	/// tmux running in a pane has its status line drawn as Tern's own, in
 	/// the pane headers' look (`view::tmux`).
 	pub tmux_status:             bool = true,

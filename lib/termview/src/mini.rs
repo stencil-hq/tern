@@ -225,10 +225,11 @@ impl Mini {
 			let recolor = doc
 				.painted_mut::<Frame>(inner.rows_el)
 				.is_some_and(|mut frame| {
-					if frame.palette.palette_table() == source.palette().palette_table() {
+					let shown = source.shown();
+					if frame.palette.palette_table() == shown.palette().palette_table() {
 						return false;
 					}
-					frame.palette.clone_from(source.palette());
+					frame.palette.clone_from(shown.palette());
 					frame.invalidate();
 					true
 				});

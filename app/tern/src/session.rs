@@ -970,7 +970,12 @@ impl Session {
 				.agents
 				.start(self.wakes.wake.clone(), &self.settings.agents);
 		}
-		self.wakes.ready = true;
+		let first = !std::mem::replace(&mut self.wakes.ready, true);
+		if first && !cfg!(wasm) {
+			for client in self.clients() {
+				client.theme(self.looks.theme);
+			}
+		}
 		#[cfg(native)]
 		self.settle_daemon();
 		#[cfg(wasm)]

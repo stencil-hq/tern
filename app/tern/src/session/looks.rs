@@ -13,8 +13,11 @@ impl Session {
 	/// Tells `client` the whole look (colors, surfaces, scrollback, lenses,
 	/// native prompts, the prompt config and any preview), so a host's
 	/// daemon draws its panes as this window does from the moment it joins.
+	/// Its colors follow once the window has its own ([`Session::set_wake`]).
 	pub(crate) fn tell_looks(&self, client: &crate::daemon::client::Client) {
-		client.theme(self.looks.theme);
+		if self.wakes.ready {
+			client.theme(self.looks.theme);
+		}
 		client.surfaces(self.looks.surfaces);
 		client.scrollback(self.looks.scrollback);
 		client.lenses(self.settings.lenses_disabled.clone());
@@ -114,16 +117,30 @@ impl Session {
 	/// Switches every program (and those started later) to `colors`, the
 	/// applied theme variant's ([`profile::theme`]); programs that asked
 	/// get a color-scheme report when it flips between light and dark.
+	///
+	/// Colors the programs set go, except before the first frame: the window
+	/// learns the system's appearance only as it opens, and has shown them
+	/// over no others yet.
 	pub fn set_colors(&mut self, colors: stencil_term::Theme) {
 		if self.looks.theme == colors {
 			return;
 		}
 		self.looks.theme = colors;
-		for client in self.clients() {
-			client.theme(colors);
-		}
-		for term in self.panes.iter_mut().filter_map(|p| p.term.as_mut()) {
-			term.respond(|screen| screen.set_theme(colors));
+		let settled = self.wakes.ready || cfg!(wasm);
+		let apply = if settled {
+			for client in self.clients() {
+				client.theme(colors);
+			}
+			stencil_term::Screen::set_theme
+		} else {
+			stencil_term::Screen::rebase_theme
+		};
+		for pane in &mut self.panes {
+			let mirrors = pane.tmux.iter_mut().flat_map(|t| &mut t.mirrors);
+			let terms = pane.term.iter_mut().chain(&mut pane.ended);
+			for term in terms.chain(mirrors.filter_map(|m| m.term.as_mut())) {
+				term.respond(|screen| apply(screen, colors));
+			}
 		}
 	}
 

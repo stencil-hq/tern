@@ -19,6 +19,64 @@ fn reattach_keeps_the_program_behind_a_conversation_title() {
 	}
 }
 
+/// A reopened window joins its daemon before it knows its appearance.
+#[cfg(desktop)]
+#[test]
+fn a_window_tells_its_daemon_one_theme_as_it_opens_and_keeps_the_programs_colors() {
+	use stencil_color::Rgb8;
+	use stencil_term::{Inbox, Screen, Terminal, Theme};
+
+	use crate::{
+		daemon::{
+			client,
+			identity::Identity,
+			wire::{Request, VERSION},
+		},
+		session::tests::Played,
+	};
+
+	let (client, sent) = client::recording(VERSION, None);
+	let mut session = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+	session.attach(client, Welcome {
+		ids:      1,
+		layout:   None,
+		identity: Identity::local(),
+		conn:     1,
+		build:    None,
+		version:  VERSION,
+		plugins:  None,
+		window:   Some(String::new()),
+	});
+	let mut screen = Screen::new(80, 24);
+	screen.feed(b"\x1b]4;81;#010203\x07");
+	let id = session.focus_id().unwrap();
+	session.pane_mut(id).unwrap().term = Some(Terminal::remote(screen, Played, &Inbox::new()));
+	let set = Rgb8::new(1, 2, 3);
+	let color = |session: &Session| {
+		let term = session.pane(id).unwrap().term.as_ref().unwrap();
+		term.screen().palette().palette(81)
+	};
+	let told = || -> Vec<Theme> {
+		let sent = std::mem::take(&mut *sent.lock());
+		let themes = sent.into_iter().filter_map(|r| match r {
+			Request::Theme(theme) => Some(*theme),
+			_ => None,
+		});
+		themes.collect()
+	};
+	let theme = |gray| Theme { background: Rgb8::new(gray, gray, gray), ..Theme::default() };
+	session.set_colors(theme(250));
+	session.set_colors(theme(20));
+	assert!(told().is_empty(), "not the window's own yet");
+	assert_eq!(color(&session), set);
+	session.set_wake(stencil_thread::Wake::Noop);
+	assert_eq!(told(), [theme(20)]);
+	assert_eq!(color(&session), set);
+	session.set_colors(theme(250));
+	assert_eq!(told(), [theme(250)]);
+	assert_ne!(color(&session), set, "a theme changed since drops them");
+}
+
 #[cfg(desktop)]
 #[test]
 fn restart_is_one_replacement_even_if_the_mirror_missed_the_wake() {

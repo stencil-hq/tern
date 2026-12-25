@@ -35,7 +35,7 @@ use stencil_kit::{
 };
 use stencil_math::Vec2;
 use stencil_os::user::Env;
-use stencil_term::{Config, Lenses, TermProgram, Theme};
+use stencil_term::{Config, Lenses, PaletteGenerate, TermProgram, Theme};
 use stencil_termview::{Keyboard, Options, Pointer, RightClick, Scrollbar};
 use stencil_ui::text::{Family, FontSystem, LineHeight, TextStyle};
 use stencil_window::grammar::Grammar;
@@ -375,9 +375,10 @@ pub const SCROLLBACK_LINES: usize = 200_000;
 pub const FOLD_OUTPUT_LINES: u32 = 100_000;
 
 /// The terminal colors programs see (OSC 4/10/11/12 queries, color-scheme
-/// reports) for a theme variant: its 16 ANSI colors over the xterm cube,
-/// its foreground, background and cursor.
-pub fn theme(variant: &Variant) -> Theme {
+/// reports) for a theme variant: its 16 ANSI colors over the xterm cube, or
+/// with `blend` over a cube and gray ramp blended from them, its foreground,
+/// background and cursor.
+pub fn theme(variant: &Variant, blend: bool) -> Theme {
 	let mut theme = Theme {
 		background: variant.background,
 		foreground: variant.foreground,
@@ -386,6 +387,9 @@ pub fn theme(variant: &Variant) -> Theme {
 		..Theme::default()
 	};
 	theme.palette[..variant.ansi.len()].copy_from_slice(&variant.ansi);
+	if blend {
+		theme.generate_palette(PaletteGenerate::Semantic);
+	}
 	theme
 }
 
@@ -486,11 +490,26 @@ mod tests {
 			.get(themes.chosen(true, None))
 			.expect("default")
 			.variant;
-		let seen = theme(&variant);
+		let seen = theme(&variant, false);
 		assert_eq!((seen.background, seen.foreground), (variant.background, variant.foreground));
 		assert_eq!(seen.palette[..16], variant.ansi);
 		// Beyond the 16 base colors the xterm cube is untouched.
 		assert_eq!(seen.palette[200], Theme::default().palette[200]);
+	}
+
+	#[test]
+	fn a_blended_palette_runs_between_the_themes_own_colors() {
+		let themes = themes::Themes::builtin();
+		let variant = themes
+			.get(themes.chosen(true, None))
+			.expect("default")
+			.variant;
+		let seen = theme(&variant, true);
+		assert_eq!(seen.palette[..16], variant.ansi, "the 16 stay the theme's");
+		// The cube's corners: background, red, green, blue and foreground.
+		let corners = [16, 196, 46, 21, 231].map(|i| seen.palette[i]);
+		let [_, red, green, _, blue, ..] = variant.ansi;
+		assert_eq!(corners, [variant.background, red, green, blue, variant.foreground]);
 	}
 
 	#[test]

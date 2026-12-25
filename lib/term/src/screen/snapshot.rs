@@ -66,6 +66,7 @@ use super::{
 use crate::{
 	Config,
 	cell::{Attrs, Color, Line, Pen, Style, Underline},
+	colors::Palette,
 	keys::KeyFlagStack,
 	mouse::{MouseEncoding, MouseTracking},
 	notify::ProgressState,
@@ -384,6 +385,12 @@ impl Screen {
 			// provisional bar is the live one.
 			..Bars::default()
 		};
+		if let Some(palette) = m.palette {
+			if !s.palette.restore(palette) {
+				return Err(Corrupt);
+			}
+			s.prompt_bar_theme();
+		}
 		s.restore_surfaces(m.surfaces_next, &m.surfaces, true);
 		if m.cell_width > 0 && m.cell_height > 0 {
 			let cell = crate::CellSize::new(m.cell_width, m.cell_height);
@@ -408,7 +415,7 @@ impl Screen {
 			return Err(Corrupt);
 		}
 		if let Some(held) = m.held.filter(|_| s.synchronized()) {
-			let frame = frame_of(held, rows, cols)?;
+			let frame = frame_of(held, rows, cols, Palette::new(s.config.theme))?;
 			s.hold(frame);
 		}
 		Ok(s)
@@ -523,6 +530,7 @@ fn message(s: &Screen, surfaces: bool, live: bool) -> pb::Screen {
 		cell_width: if live { s.cell_px.width } else { 0 },
 		cell_height: if live { s.cell_px.height } else { 0 },
 		held: s.held().map(pb::HeldFrame::from),
+		palette: s.palette.save(),
 	}
 }
 
@@ -537,13 +545,22 @@ impl From<&Frame> for pb::HeldFrame {
 			cursor_shape:     shape_code(f.shape),
 			cursor_shape_set: f.shape_set,
 			cursor_blink:     f.blink,
+			colors:           Some(f.palette.save_live()),
 		}
 	}
 }
 
 /// The frame a held synchronized update draws, as `h` describes it, inside
-/// a `rows`×`cols` grid.
-fn frame_of(h: pb::HeldFrame, rows: usize, cols: usize) -> Result<Frame, Corrupt> {
+/// a `rows`×`cols` grid, its colors over `palette`'s theme.
+fn frame_of(
+	h: pb::HeldFrame,
+	rows: usize,
+	cols: usize,
+	mut palette: Palette,
+) -> Result<Frame, Corrupt> {
+	if !palette.restore_live(h.colors.unwrap_or_default()) {
+		return Err(Corrupt);
+	}
 	let cell = |v: u32, end: usize| {
 		u16::try_from(v)
 			.ok()
@@ -561,6 +578,7 @@ fn frame_of(h: pb::HeldFrame, rows: usize, cols: usize) -> Result<Frame, Corrupt
 		shape: shape_of(h.cursor_shape)?,
 		shape_set: h.cursor_shape_set,
 		blink: h.cursor_blink,
+		palette,
 	})
 }
 
@@ -1043,6 +1061,26 @@ mod tests {
 			.restore_history(&s.save_history())
 			.expect("restores history");
 		copy
+	}
+
+	#[test]
+	fn a_live_checkpoint_keeps_the_programs_colors_over_the_viewers_theme() {
+		let mut s = Screen::new(10, 2);
+		// Pushed with 81 set, then 82 set, then 81 dropped inside an update.
+		s.feed(b"\x1b]4;81;#010203\x07\x1b[#P\x1b]4;82;#040506\x07x\x1b[?2026h\x1b]104;81\x07");
+		let mut theme = crate::Theme::default();
+		theme.palette[81] = Rgb8::new(7, 8, 9);
+		theme.palette[83] = Rgb8::new(10, 11, 12);
+		let config = Config { theme, ..Config::default() };
+		let mut copy = Screen::restore(&s.save_live(), config).expect("restores");
+		let colors = |p: &Palette| [81, 82, 83].map(|i| p.palette(i));
+		let (set, other) = (Rgb8::new(1, 2, 3), Rgb8::new(4, 5, 6));
+		assert_eq!(colors(copy.shown().palette()), [set, other, theme.palette[83]], "held");
+		assert_eq!(colors(copy.palette()), [theme.palette[81], other, theme.palette[83]]);
+		copy.feed(b"\x1b[?2026l\x1b[#Q");
+		assert_eq!(colors(copy.shown().palette()), [set, theme.palette[82], theme.palette[83]]);
+		copy.feed(b"\x1b]104;81\x07");
+		assert_eq!(copy.palette().palette(81), theme.palette[81], "reset to the viewer's");
 	}
 
 	#[test]

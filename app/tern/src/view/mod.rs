@@ -477,6 +477,9 @@ pub struct Tern {
 	/// The colors the window is tinted with (compared, not the catalog
 	/// index: omp's themes reload while Tern runs).
 	pub tint:                 Option<crate::themes::Variant>,
+	/// The programs' palette is blended from [`Self::tint`]
+	/// ([`crate::settings::Settings::blend_palette`]).
+	pub blended:              bool,
 	/// The CSS theme laid over [`Self::tint`] ([`crate::themes::Theme::sheet`]).
 	pub overlay:              Option<Arc<str>>,
 	/// The needs-attention inbox: its badges and the Notification Center.
@@ -888,6 +891,7 @@ impl Tern {
 			theme_picker: theme_picker::ThemePicker::default(),
 			hud: hud::Hud::default(),
 			tint: None,
+			blended: false,
 			overlay: None,
 			inbox: inbox::Inbox::default(),
 			banners: banners::Banners::default(),
@@ -1473,6 +1477,7 @@ impl Tern {
 				Theme::Light
 			};
 			self.tint != Some(chosen.variant)
+				|| self.blended != self.session.settings.blend_palette
 				|| self.overlay != chosen.sheet
 				|| theme != self.theme
 				|| Theme::current(&self.ui) != theme
@@ -1540,11 +1545,18 @@ impl Tern {
 				.set_preferences(stencil_ui::Preferences { dark: scheme, ..preferences });
 			turned = true;
 		}
-		if self.tint != Some(variant) || self.overlay != sheet {
+		let tinted = self.tint != Some(variant) || self.overlay != sheet;
+		if tinted {
 			self.tint = Some(variant);
 			theme_picker::tint(self, &variant, sheet.as_deref());
 			self.overlay = sheet;
-			self.session.set_colors(crate::profile::theme(&variant));
+		}
+		let blend = self.session.settings.blend_palette;
+		if tinted || self.blended != blend {
+			self.blended = blend;
+			self
+				.session
+				.set_colors(crate::profile::theme(&variant, blend));
 		}
 		self
 			.session

@@ -8,7 +8,10 @@
 use std::sync::atomic::Ordering;
 
 use super::{CursorShape, Marker, NEXT_VERSION, Run, Screen, Selection};
-use crate::cell::{Color, Line};
+use crate::{
+	cell::{Color, Line},
+	colors::Palette,
+};
 
 /// The live screen as a synchronized update began: its [`Frame`] and what
 /// draws over it.
@@ -28,8 +31,8 @@ pub(super) struct Frozen {
 	marker_version: u64,
 }
 
-/// What a held synchronized update draws: the grid's rows and the cursor,
-/// all a snapshot carries of the update ([`Screen::save`]).
+/// What a held synchronized update draws: the grid's rows, the cursor and
+/// the colors, all a snapshot carries of the update ([`Screen::save`]).
 #[derive(Debug)]
 pub(super) struct Frame {
 	/// The grid's rows.
@@ -44,6 +47,8 @@ pub(super) struct Frame {
 	pub(super) shape_set:   bool,
 	/// [`Screen::cursor_blink`].
 	pub(super) blink:       bool,
+	/// The live colors, without the color stack.
+	pub(super) palette:     Palette,
 }
 
 impl Screen {
@@ -122,6 +127,7 @@ impl Screen {
 			shape:       self.look.cursor_shape,
 			shape_set:   self.look.cursor_shape_set,
 			blink:       self.modes.cursor_blink,
+			palette:     self.palette.flat(),
 		});
 	}
 
@@ -136,6 +142,16 @@ impl Screen {
 			marker: self.scroll.marker.clone(),
 			marker_version: self.scroll.marker_version,
 		});
+	}
+
+	/// The colors a held synchronized update draws in: a changed theme shows
+	/// at once, not as the update ends.
+	pub(super) fn held_palette_mut(&mut self) -> Option<&mut Palette> {
+		self
+			.vt
+			.frozen
+			.as_mut()
+			.map(|frozen| &mut frozen.frame.palette)
 	}
 
 	/// The frame a held synchronized update draws; `None` when none holds.
@@ -160,6 +176,15 @@ impl Shown<'_> {
 		match self.frozen {
 			Some(frozen) => frozen.version,
 			None => self.screen.version(),
+		}
+	}
+
+	/// [`Screen::palette`] of what shows.
+	#[must_use]
+	pub const fn palette(&self) -> &Palette {
+		match self.frozen {
+			Some(frozen) => &frozen.frame.palette,
+			None => self.screen.palette(),
 		}
 	}
 

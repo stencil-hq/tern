@@ -1,0 +1,14 @@
+# A program's own colors on an iPhone's terminal (OSC 4): 81 is orange and 212 green, in the cube and
+# in the text under it, over xterm's colors and then over the theme's blended ones; 75 follows the
+# palette.
+size 390 844 3
+phone
+home-indicator 34
+ready
+feed "goldens/fixtures/palette-osc4.txt"
+wait 300
+shot phone-palette-osc4-off
+blend-palette on
+feed "goldens/fixtures/palette-osc4.txt"
+wait 300
+shot phone-palette-osc4

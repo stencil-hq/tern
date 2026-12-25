@@ -116,6 +116,7 @@ top-level state fields.
 | --- | --- |
 | `theme [dark\|light] "<name>"` | Keeps a named theme's look for the supplied appearance, else the look the name names for its own appearance. |
 | `themes ["<name>"]` | Opens the theme picker, previewing the named look when supplied (switching the picker to its appearance). |
+| `blend-palette on\|off` | Blends colors 16 to 255 from the theme's own, or draws xterm's fixed ones (`blend_palette` in `settings.json`). |
 | `scroll <lines>` | Scrolls the focused terminal back by a signed whole number of lines; negative values move toward the live end. |
 | `copy` | Copies the focused pane's selection and shows copy feedback. |
 

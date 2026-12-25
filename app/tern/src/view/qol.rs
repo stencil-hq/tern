@@ -2,7 +2,7 @@
 
 use stencil_harness::CommandError;
 use stencil_i18n::tr;
-use stencil_window::grammar::Grammar;
+use stencil_window::grammar::{Grammar, OnOff};
 
 use super::{Tern, keys, theme_picker};
 
@@ -29,6 +29,10 @@ pub enum Qol {
 	/// The arrowed theme previews live on the window.
 	#[op("themes [{name}]")]
 	Themes(Option<String>),
+	/// Blends colors 16 to 255 from the theme's own, or draws xterm's fixed
+	/// ones ([`crate::settings::Settings::blend_palette`]).
+	#[op("blend-palette {on}")]
+	BlendPalette(OnOff),
 	/// Scrolls the focused pane that many lines back (negative: towards the
 	/// live end).
 	///
@@ -81,6 +85,10 @@ impl Qol {
 				{
 					return Err(CommandError::Failed(format!("no theme called {name:?}")));
 				}
+			},
+			Self::BlendPalette(on) => {
+				app.session.settings.blend_palette = on.on();
+				app.render();
 			},
 			Self::Scroll(lines) => {
 				let Some(id) = app.session.focus_id() else {

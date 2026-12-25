@@ -13,6 +13,14 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Blended 256 colors**: programs' 256-color shades can follow the theme instead of xterm's fixed ones (`"blend_palette": true` in `settings.json`)
+
+### Fixed
+
+- Colors 16 to 255 a program set (OSC 4) weren't drawn, and colors 0 to 255 it set were lost when a window reattached
+
 ## 1.0.4
 
 ### Added
