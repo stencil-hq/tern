@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Cutting the last two lines with multiple cursors could crash the code editor when the file had no trailing newline
+
 ## 1.0.4
 
 ### Added

@@ -1117,16 +1117,16 @@ pub fn cut(cx: &Ctx<'_>) -> Outcome {
 		if last == Some(line) {
 			continue;
 		}
-		last = Some(line);
 		let r = text.line_range(line);
-		let end = r.end + text.line_end_len(line);
-		// The last line takes the break before it instead.
-		let start = if text.line_end_len(line) == 0 && line > 0 {
+		let eol = text.line_end_len(line);
+		// The last line takes the preceding break only if still available.
+		let start = if eol == 0 && line > 0 && last != Some(line - 1) {
 			text.line_range(line - 1).end
 		} else {
 			r.start
 		};
-		b.delete(start..end);
+		b.delete(start..r.end + eol);
+		last = Some(line);
 	}
 	let changes = b.finish();
 	let mut after = cx.sels.clone();
@@ -1545,6 +1545,10 @@ mod tests {
 		assert_eq!(copied(&text, &sels), "a\nc\n");
 		assert_eq!(run("a\nb|\nc", cut), "a\n|c");
 		assert_eq!(run("a\nb|", cut), "a|");
+		let (text, sels) = parse("|foo\n|bar");
+		assert_eq!(copied(&text, &sels), "foo\nbar\n");
+		assert_eq!(run("|foo\n|bar", cut), "|");
+		assert_eq!(run("keep\r\n|foo\r\n|bar", cut), "keep\r\n|");
 	}
 
 	#[test]
