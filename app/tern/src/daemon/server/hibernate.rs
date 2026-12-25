@@ -1152,7 +1152,16 @@ impl Daemon {
 				"its program works",
 			),
 			(
-				matches!(p.attention.state(), AttentionState::Working | AttentionState::Waiting),
+				matches!(p.attention.state(), AttentionState::Working | AttentionState::Waiting)
+					|| surfaces.stand_in().is_some_and(|s| {
+						!s.drawn
+							&& surfaces
+								.get(s.inline)
+								.is_some_and(|s| s.doc().has_blocking_overlay())
+					})
+					|| surfaces
+						.live()
+						.is_some_and(|s| s.doc().has_blocking_overlay()),
 				"its program waits on its user",
 			),
 			(surfaces.page().is_some(), "its program shows a page"),
@@ -1173,7 +1182,7 @@ impl Daemon {
 
 	/// How pane `p`'s program would run again, when it provably would: its
 	/// OSC 7577 record, else the chat its program reported.
-	fn resume_recipe(pane: u64, p: &Pane) -> Option<ResumeRecipe> {
+	fn resume_recipe(pane: u64, p: &Pane) -> Option<(ResumeRecipe, bool)> {
 		if !p.resume.is_empty()
 			&& !stencil_os::user::is_elevated()
 			&& let Some(user) = stencil_os::user::current_id()
@@ -1185,14 +1194,17 @@ impl Daemon {
 				if record.exited_at_ms.is_some() || record.started.is_none() {
 					return None;
 				}
-				return Some(ResumeRecipe::Osc7577(Box::new(Record::from(record)), probe.saved_at_ms));
+				return Some((
+					ResumeRecipe::Osc7577(Box::new(Record::from(record)), probe.saved_at_ms),
+					false,
+				));
 			}
 		}
 		match p.handles.handle.as_ref()? {
 			Handle::Omp(file) if Path::new(file).is_file() => {
-				Some(ResumeRecipe::OmpSession(file.clone()))
+				Some((ResumeRecipe::OmpSession(file.clone()), true))
 			},
-			Handle::Acp(session) => Some(ResumeRecipe::AcpSession(session.clone())),
+			Handle::Acp(session) => Some((ResumeRecipe::AcpSession(session.clone()), true)),
 			Handle::Omp(_) => None,
 		}
 	}
@@ -1330,7 +1342,7 @@ impl Daemon {
 		&self,
 		pane: u64,
 		manual: bool,
-	) -> Result<(ResumeRecipe, process::Job), &'static str> {
+	) -> Result<(ResumeRecipe, process::Job, bool), &'static str> {
 		let p = self.panes.get(&pane).ok_or("no such pane")?;
 		if !self.defaults.hibernate.enabled {
 			return Err("hibernation is off (Settings › Agents › Hibernation)");
@@ -1344,7 +1356,8 @@ impl Daemon {
 		if let Some(reason) = self.sleep_blocker(pane, manual) {
 			return Err(reason);
 		}
-		let recipe = Self::resume_recipe(pane, p).ok_or("nothing would resume its program")?;
+		let (recipe, chat) =
+			Self::resume_recipe(pane, p).ok_or("nothing would resume its program")?;
 		let job = foreground(&p.term, interactive_shell(p))
 			.ok_or("cannot identify a single foreground job")?;
 		let owns = match &recipe {
@@ -1359,7 +1372,7 @@ impl Daemon {
 		if !owns {
 			return Err("the resume command does not belong to the foreground job");
 		}
-		Ok((recipe, job))
+		Ok((recipe, job, chat))
 	}
 
 	/// Whether a user can put the pane to sleep, independent of its idle timer.
@@ -1422,7 +1435,11 @@ impl Daemon {
 			return;
 		}
 		self.reload_hibernate();
-		let settings = self.defaults.hibernate.clone();
+		self.scan_idle_with(self.defaults.hibernate.clone());
+	}
+
+	/// Applies one idle scan with an already loaded host policy.
+	pub(super) fn scan_idle_with(&mut self, settings: HibernateSettings) {
 		if !settings.enabled
 			|| (settings.idle_minutes == 0 && settings.visible_idle_minutes == 0)
 			|| self.legacy_viewer()
@@ -1449,18 +1466,25 @@ impl Daemon {
 				settings.idle_minutes
 			};
 			let limit = Duration::from_secs(u64::from(minutes) * 60);
-			if minutes == 0 || p.wrote_at.elapsed() < limit || p.last_input_at.elapsed() < limit {
+			if minutes == 0 || p.last_input_at.elapsed() < limit {
 				if let Some(p) = self.panes.get_mut(&pane) {
 					p.last_cpu = None;
 				}
 				continue;
 			}
-			let Ok((recipe, job)) = self.sleep_candidate(pane, false) else {
+			let Ok((recipe, job, chat)) = self.sleep_candidate(pane, false) else {
 				if let Some(p) = self.panes.get_mut(&pane) {
 					p.last_cpu = None;
 				}
 				continue;
 			};
+			let activity = if chat { p.attention.since } else { p.wrote_at };
+			if activity.elapsed() < limit {
+				if let Some(p) = self.panes.get_mut(&pane) {
+					p.last_cpu = None;
+				}
+				continue;
+			}
 			let Some(p) = self.panes.get_mut(&pane) else {
 				continue;
 			};
@@ -1487,7 +1511,7 @@ impl Daemon {
 
 	/// Requests manual hibernation, reporting refusal to the caller.
 	pub(super) fn begin_hibernate(&mut self, pane: u64) -> Result<(), String> {
-		let (recipe, job) = self.sleep_candidate(pane, true)?;
+		let (recipe, job, _) = self.sleep_candidate(pane, true)?;
 		self.put_to_sleep(pane, true, recipe, job)
 	}
 

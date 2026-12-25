@@ -6709,6 +6709,186 @@ fn settle_sleep(daemon: &mut Daemon, wakeup: &Wakeup) {
 	}
 }
 
+/// A quiet, resumable real job with a previous low-CPU sample.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn idle_chat(daemon: &mut Daemon) -> process::Job {
+	let (_, job, _) = daemon.sleep_candidate(7, false).expect("resumable chat");
+	let (samples, _) = process::tree_usage(job.pid, false);
+	let ago = Instant::now()
+		.checked_sub(Duration::from_secs(120))
+		.unwrap();
+	let pane = daemon.panes.get_mut(&7).unwrap();
+	pane.last_input_at = ago;
+	pane.wrote_at = ago;
+	pane.attention.since = ago;
+	pane.last_cpu = Some((samples.expect("live job samples"), ago));
+	daemon.defaults.hibernate.idle_minutes = 1;
+	daemon.defaults.hibernate.visible_idle_minutes = 1;
+	daemon.defaults.hibernate.min_rss_mb = 0;
+	job
+}
+
+/// An idle chat's rendering traffic must not keep its worker and heap alive.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn idle_chat_background_output_does_not_prevent_hibernation() {
+	let dir = tempfile::tempdir().unwrap();
+	let (wakeup, mut daemon, _window, _session) = sleepy_daemon(dir.path(), "exit 0");
+	let job = idle_chat(&mut daemon);
+	let pane = daemon.panes.get_mut(&7).unwrap();
+	pane
+		.term
+		.screen_mut()
+		.feed(b"\x1b_tsp;f;{\"sf\":\"s1\",\"s\":2,\"ops\":[[\"set\",\"ed\",{\"cursor\":0}]]}\x1b\\");
+	answer(7, pane);
+	pane.wrote_at = Instant::now();
+	daemon.scan_idle_with(daemon.defaults.hibernate.clone());
+	settle_sleep(&mut daemon, &wakeup);
+	assert!(daemon.panes[&7].is_hibernated(), "background rendering kept the idle chat awake");
+	assert!(!job.alive(), "a hibernated chat must release its worker process");
+	assert!(daemon.panes[&7].term.child_pid().is_none());
+	assert!(daemon.panes[&7].term.screen().surfaces().live().is_none());
+}
+
+/// A finished turn starts a full idle interval even after a long one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn completed_chat_turn_starts_a_fresh_idle_interval() {
+	let dir = tempfile::tempdir().unwrap();
+	let (wakeup, mut daemon, _window, _session) = sleepy_daemon(dir.path(), "exit 0");
+	let job = idle_chat(&mut daemon);
+	let pane = daemon.panes.get_mut(&7).unwrap();
+	pane.term.screen_mut().feed(b"\x1b]7501;state=working\x07");
+	answer(7, pane);
+	pane.attention.since = Instant::now()
+		.checked_sub(Duration::from_secs(120))
+		.unwrap();
+	pane.term.screen_mut().feed(b"\x1b]7501;state=done\x07");
+	answer(7, pane);
+	daemon.scan_idle_with(daemon.defaults.hibernate.clone());
+	assert!(daemon.panes[&7].sleep.is_awake() && job.alive(), "Done starts a fresh interval");
+	daemon.panes.get_mut(&7).unwrap().attention.since = Instant::now()
+		.checked_sub(Duration::from_secs(120))
+		.unwrap();
+	let (samples, _) = process::tree_usage(job.pid, false);
+	let settings = daemon.defaults.hibernate.clone();
+	let pane = daemon.panes.get_mut(&7).unwrap();
+	pane.last_cpu = Some((samples.expect("samples after Done"), pane.attention.since));
+	daemon.scan_idle_with(settings);
+	settle_sleep(&mut daemon, &wakeup);
+	assert!(
+		daemon.panes[&7].is_hibernated() && !job.alive(),
+		"the finished turn hibernates after its interval"
+	);
+}
+
+/// A slow, non-chat foreground process stays awake despite a stale chat handle.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_slow_live_program_behind_a_stale_chat_handle_does_not_hibernate() {
+	let dir = tempfile::tempdir().unwrap();
+	let (wakeup, mut daemon, _window, _session) = sleepy_daemon(dir.path(), "exit 0");
+	daemon.request(1, Request::RestartPane {
+		id:    2,
+		spawn: Spawn {
+			pane:      7,
+			cwd:       dir.path().to_string_lossy().into_owned(),
+			program:   "/bin/sh".into(),
+			args:      vec!["-c".into(), "sleep 60 & sleep 60; wait".into()],
+			cols:      80,
+			rows:      24,
+			theme:     None,
+			keep_open: false,
+			prompt:    None,
+			plugin:    None,
+			limits:    None,
+			reopens:   None,
+		},
+	});
+	let root = daemon.panes[&7].term.child_pid().unwrap();
+	run_until(&mut daemon, &wakeup, &[], |_, _| process::descendants(root).len() == 2);
+	let mut jobs = process::descendants(root);
+	jobs.sort();
+	let pid = jobs
+		.into_iter()
+		.find(|pid| process::argv(*pid).is_some_and(|argv| argv.iter().any(|arg| arg == "60")))
+		.unwrap();
+	let owner = process::validate_resume_owner(pid, Some(root)).unwrap();
+	let mut argv = process::argv(pid).expect("the foreground sleep");
+	argv[1] = "0".into();
+	daemon.panes.get_mut(&7).unwrap().resume.push(ResumeRecord {
+		pid,
+		argv,
+		cwd: None,
+		process_cwd: owner.cwd,
+		first_process: owner.first_process,
+		ancestors: owner.ancestors,
+		user: stencil_os::user::current_id().unwrap(),
+		started: owner.started,
+		exited_at_ms: None,
+	});
+	let pane = daemon.panes.get_mut(&7).unwrap();
+	pane.handles.handle = Some(Handle::Acp("stale".into()));
+	let ago = Instant::now()
+		.checked_sub(Duration::from_secs(120))
+		.unwrap();
+	pane.wrote_at = ago;
+	pane.last_input_at = ago;
+	daemon.defaults.hibernate.idle_minutes = 1;
+	daemon.defaults.hibernate.visible_idle_minutes = 1;
+	daemon.defaults.hibernate.min_rss_mb = 0;
+	daemon.scan_idle_with(daemon.defaults.hibernate.clone());
+	assert!(daemon.panes[&7].sleep.is_awake(), "a live non-chat program was put to sleep");
+	assert!(process::same_alive(pid, None));
+}
+
+/// Ignoring rendering must not stop work, permissions, new input or a
+/// just-ended turn.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn idle_chat_hibernation_preserves_work_prompts_and_recent_activity() {
+	let cases: [(&str, &[u8], bool); 5] = [
+		("working", b"\x1b]7501;state=working\x07", false),
+		("blocked", b"\x1b]7501;state=blocked\x07", false),
+		(
+			"permission overlay",
+			b"\x1b_tsp;f;{\"sf\":\"s1\",\"s\":2,\"ops\":[[\"add\",\"ov\",\"s1\",null,{\"id\":\"ov\",\"k\":\"col\",\"p\":{\"role\":\"omp.overlay.permission\"}}]]}\x1b\\",
+			false,
+		),
+		("recent input", b"", true),
+		("just finished", b"\x1b]7501;state=done\x07", false),
+	];
+	for (case, output, recent_input) in cases {
+		let dir = tempfile::tempdir().unwrap();
+		let (_wakeup, mut daemon, _window, _session) = sleepy_daemon(dir.path(), "exit 0");
+		let job = idle_chat(&mut daemon);
+		let pane = daemon.panes.get_mut(&7).unwrap();
+		if case == "permission overlay" {
+			pane
+				.term
+				.screen_mut()
+				.feed(b"\x1b_tsp;o;{\"id\":\"s2\",\"mode\":\"screen\",\"inline\":true}\x1b\\");
+			assert!(
+				pane.term.screen().surfaces().page().is_none(),
+				"the undrawn screen still leaves the chat in view"
+			);
+		}
+		pane.term.screen_mut().feed(output);
+		answer(7, pane);
+		pane.wrote_at = Instant::now();
+		if case != "just finished" {
+			pane.attention.since = Instant::now()
+				.checked_sub(Duration::from_secs(120))
+				.unwrap();
+		}
+		if recent_input {
+			pane.last_input_at = Instant::now();
+		}
+		daemon.scan_idle_with(daemon.defaults.hibernate.clone());
+		assert!(daemon.panes[&7].sleep.is_awake() && job.alive(), "{case} was put to sleep");
+	}
+}
+
 /// A program put to sleep while it works is heard working again once it
 /// woke.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -7059,7 +7239,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		std::fs::write(dir.path().join("ignore-term"), "").unwrap();
 		let (wakeup, mut daemon, window, _) = sleepy_daemon(dir.path(), "exit 0");
-		let (recipe, job) = daemon.sleep_candidate(7, false).unwrap();
+		let (recipe, job, _) = daemon.sleep_candidate(7, false).unwrap();
 		daemon.put_to_sleep(7, false, recipe, job).unwrap();
 		let path = daemon.panes[&7].sleep.snapshot_path().unwrap().to_owned();
 		for bytes in ["first", " second\r"] {
@@ -7093,7 +7273,7 @@ mod hibernation {
 			let dir = tempfile::tempdir().unwrap();
 			std::fs::write(dir.path().join("linger"), "").unwrap();
 			let (wakeup, mut daemon, _window, _) = sleepy_daemon(dir.path(), "exit 0");
-			let (recipe, job) = daemon.sleep_candidate(7, manual).unwrap();
+			let (recipe, job, _) = daemon.sleep_candidate(7, manual).unwrap();
 			daemon.put_to_sleep(7, manual, recipe, job).unwrap();
 			run_until(&mut daemon, &wakeup, &[], |daemon, _| {
 				daemon.panes[&7].term.screen().surfaces().live().is_none()

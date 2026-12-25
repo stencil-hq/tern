@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Background chat redraws could keep idle agents awake and using memory after the hibernation timeout
+
 ## 1.0.4
 
 ### Added
