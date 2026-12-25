@@ -10,15 +10,15 @@
 //! - `table`: `cols [{id, head, align, truncate, priority, grow, mono}]` and
 //!   `rows [{id, cells:{col: cell}, disabled, menu, title}]` as a CSS grid with
 //!   hairline rows and a small sans header. [`fit`] sizes the columns from
-//!   their natural widths in cells: when they do not fit the element, the
-//!   lowest `priority` columns hide first (ties: the rightmost first; a missing
-//!   priority is 0) until they do or one is left ([`visible_columns`]); spare
-//!   width goes to `grow` columns. Cells cut with an ellipsis per their
-//!   column's `truncate` (`end` in CSS, `start`/`middle` by
-//!   [`text::truncate`]); `mono` columns' cells carry `.mono`. DOM:
-//!   `div.sf-table` holds `div.sf-tbl(role=table)`, which holds the head row
-//!   `div.sf-tbl-row.head` of `div.sf-tbl-h` and `div.sf-tbl-body` (role
-//!   rowgroup) of `div.sf-tbl-row(role=row)`, each a grid inheriting
+//!   their natural widths (in cells; as drawn in a proportional face): when
+//!   they do not fit the element, the lowest `priority` columns hide first
+//!   (ties: the rightmost first; a missing priority is 0) until they do or one
+//!   is left ([`visible_columns`]); spare width goes to `grow` columns. Cells
+//!   cut with an ellipsis per their column's `truncate` (`end` in CSS,
+//!   `start`/`middle` by [`text::truncate`]); `mono` columns' cells carry
+//!   `.mono`. DOM: `div.sf-table` holds `div.sf-tbl(role=table)`, which holds
+//!   the head row `div.sf-tbl-row.head` of `div.sf-tbl-h` and `div.sf-tbl-body`
+//!   (role rowgroup) of `div.sf-tbl-row(role=row)`, each a grid inheriting
 //!   `.sf-tbl`'s column tracks, of `div.sf-tbl-c(role=cell)`.
 //!
 //!   Cells ([`Shape`]; any other value degrades to text, [`fallback`]):
@@ -522,10 +522,15 @@ struct Table {
 	/// `.sf-tbl-body`: the virtual container of the rows.
 	body:        Option<NodeId>,
 	/// `.sf-tbl-probe`: a hidden row measured by [`fit`]: [`PROBE`] zeros
-	/// in the cells' face, then each column's head at its natural width.
+	/// and as many `i`s in the cells' face, then each column's head and its
+	/// [`Sample`]s at their natural widths.
 	probe:       Option<NodeId>,
 	/// The probe's zeros.
 	zeros:       Option<NodeId>,
+	/// The probe's `i`s: narrower than the zeros in a proportional face.
+	thin:        Option<NodeId>,
+	/// The probe's widest cell texts, by column.
+	samples:     Vec<Vec<Sample>>,
 	/// The probe's heads, by column (empty without heads).
 	measures:    Vec<NodeId>,
 	/// Columns drawn.
@@ -583,7 +588,46 @@ struct RowMap {
 	/// Indices in the source array, with invalid rows and duplicates omitted.
 	indices: Vec<usize>,
 	/// Widths of the widest cells (the heads are measured in fit).
-	natural: Vec<usize>,
+	natural: Vec<Widest>,
+}
+
+/// The widest cells of a column.
+#[derive(Clone, Default)]
+struct Widest {
+	/// Of every cell, in cells.
+	all:   usize,
+	/// Of the cells that are not text (meters, badges, …), in cells.
+	fixed: usize,
+	/// The [`SAMPLES`] text cells likely drawn widest in a proportional face:
+	/// [`heft`] and source row, widest first.
+	texts: Vec<(usize, usize)>,
+}
+
+impl Widest {
+	/// Takes in the column's cell `value` of source row `index`.
+	fn add(&mut self, value: &Value, index: usize) {
+		let cells = cell_width(value);
+		self.all = self.all.max(cells);
+		let Some(heft) = text_heft(value) else {
+			self.fixed = self.fixed.max(cells);
+			return;
+		};
+		let at = self.texts.partition_point(|&(h, _)| h >= heft);
+		if at < SAMPLES {
+			self.texts.truncate(SAMPLES - 1);
+			self.texts.insert(at, (heft, index));
+		}
+	}
+}
+
+/// A cell text drawn in a table's probe, to be measured as laid out.
+struct Sample {
+	/// `.sf-tbl-c`, at its natural width.
+	el:    NodeId,
+	/// The spans drawn.
+	spans: Vec<Span>,
+	/// Cells its dot or icon takes ([`Shape::lead`]).
+	lead:  usize,
 }
 
 /// The program-owned query behind a surface table's sorting controls.
@@ -989,7 +1033,11 @@ fn table(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, first: bool) {
 		s.head_box = None;
 		s.shown = vec![true; cols.len()];
 		s.template.clear();
-		for gone in s.measures.drain(..) {
+		for gone in s
+			.measures
+			.drain(..)
+			.chain(s.samples.drain(..).flatten().map(|sample| sample.el))
+		{
 			ui.remove(gone);
 		}
 		if check || cols.iter().any(|c| !c.head.is_empty()) {
@@ -1068,7 +1116,7 @@ fn table(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, first: bool) {
 		let mut seen = HashSet::default();
 		map.indices.clear();
 		map.natural.clear();
-		map.natural.resize(s.cols.len(), 0);
+		map.natural.resize(s.cols.len(), Widest::default());
 		s.ids.clear();
 		for (index, value) in raw.iter().enumerate() {
 			let Some(row) = value.as_object().map(Props) else {
@@ -1083,8 +1131,10 @@ fn table(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, first: bool) {
 				s.ids.push((id.to_owned(), button::disabled(row).is_some()));
 			}
 			let cells = row.obj("cells");
-			for (col, width) in s.cols.iter().zip(&mut map.natural) {
-				*width = (*width).max(cells.and_then(|c| c.0.get(&col.id)).map_or(0, cell_width));
+			for (col, widest) in s.cols.iter().zip(&mut map.natural) {
+				if let Some(value) = cells.and_then(|c| c.0.get(&col.id)) {
+					widest.add(value, index);
+				}
 			}
 		}
 		map
@@ -1099,6 +1149,9 @@ fn table(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, first: bool) {
 		ui.toggle_class(empty_el, "sf-hidden", row_count != 0 || s.empty.is_empty());
 	}
 	if source_changed {
+		if let Some(probe) = s.probe {
+			draw_samples(ui, probe, &mut s.samples, &s.cols, &map.natural, raw);
+		}
 		s.item_stride = stride;
 		let stamp = stencil_hash::hash((epoch, stride.to_bits()));
 		let selection = if s.pick {
@@ -1230,13 +1283,56 @@ fn build_table(ui: &mut Document, el: NodeId, s: &mut Table) -> NodeId {
 	let probe = ui.create(Tag::Div);
 	ui.add_class(probe, "sf-tbl-probe");
 	ui.set_attr(probe, "aria-hidden", "true");
-	let zeros = ui.create(Tag::Span);
-	ui.append_text(zeros, &"0".repeat(PROBE));
-	ui.append(probe, zeros);
+	let [zeros, thin] = ["0", "i"].map(|c| {
+		let run = ui.create(Tag::Span);
+		ui.append_text(run, &c.repeat(PROBE));
+		ui.append(probe, run);
+		run
+	});
 	ui.append(el, probe);
 	s.probe = Some(probe);
 	s.zeros = Some(zeros);
+	s.thin = Some(thin);
 	body
+}
+
+/// Draws each column's widest texts ([`Widest::texts`]) in `probe`, patching
+/// only what changed.
+fn draw_samples(
+	ui: &mut Document,
+	probe: NodeId,
+	samples: &mut Vec<Vec<Sample>>,
+	cols: &[Col],
+	natural: &[Widest],
+	rows: &[Value],
+) {
+	samples.resize_with(cols.len(), Vec::new);
+	for ((col, widest), drawn) in cols.iter().zip(natural).zip(samples) {
+		for gone in drawn.drain(widest.texts.len().min(drawn.len())..) {
+			ui.remove(gone.el);
+		}
+		for (i, &(_, row)) in widest.texts.iter().enumerate() {
+			let (shape, mut spans) = Shape::parse(&rows[row]["cells"][&col.id]);
+			// Unseen text must not animate.
+			for span in &mut spans {
+				span.fx.clear();
+			}
+			if i == drawn.len() {
+				let el = ui.create(Tag::Div);
+				ui.add_class(el, "sf-tbl-c");
+				align_class(ui, el, &col.align);
+				ui.toggle_class(el, "mono", col.mono);
+				ui.append(probe, el);
+				drawn.push(Sample { el, spans: Vec::new(), lead: 0 });
+			}
+			let sample = &mut drawn[i];
+			sample.lead = shape.as_ref().map_or(0, Shape::lead);
+			if sample.spans != spans {
+				text::render(ui, sample.el, &spans);
+				sample.spans = spans;
+			}
+		}
+	}
 }
 
 /// Mounts row `id`: its checkbox cell when `check`, then an empty cell per
@@ -1940,21 +2036,59 @@ pub(crate) fn reveal_hit(
 /// Width in cells from the wire ([`text::cells`]: a wide character takes
 /// two), without allocating styled spans or meter parts.
 fn raw_width(value: &Value) -> usize {
+	raw_sum(value, text::cells)
+}
+
+/// The sum of `measure` over the wire text `value`'s runs.
+fn raw_sum(value: &Value, measure: fn(&str) -> usize) -> usize {
 	match value {
-		Value::String(s) => text::cells(s),
+		Value::String(s) => measure(s),
 		Value::Array(spans) => spans
 			.iter()
 			.map(|span| match span {
-				Value::String(s) => text::cells(s),
-				Value::Object(o) => o
-					.get("t")
-					.and_then(Value::as_str)
-					.map_or_default(text::cells),
+				Value::String(s) => measure(s),
+				Value::Object(o) => o.get("t").and_then(Value::as_str).map_or_default(measure),
 				_ => 0,
 			})
 			.sum(),
 		_ => 0,
 	}
+}
+
+/// Roughly how wide a proportional face draws `s`, in tenths of an em: good
+/// enough to rank texts without shaping them, not to size a column.
+fn heft(s: &str) -> usize {
+	s.chars()
+		.map(|c| match c {
+			'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | ' ' => 3,
+			'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '-' | '/' => 4,
+			'm' | 'w' | 'M' | 'W' | '@' | '%' => 9,
+			'A'..='Z' | '0'..='9' => 7,
+			' '..='~' => 6,
+			_ => 6 * text::cells(c.encode_utf8(&mut [0; 4])),
+		})
+		.sum()
+}
+
+/// The [`heft`] of the text cell `value` shows; `None` for a meter, spark,
+/// badge or button.
+fn text_heft(value: &Value) -> Option<usize> {
+	let Some(o) = value.as_object() else {
+		return Some(match value {
+			Value::String(_) | Value::Array(_) => raw_sum(value, heft),
+			_ => heft(&text::plain(&fallback(value))),
+		});
+	};
+	if ["meter", "spark", "badge", "button"]
+		.iter()
+		.any(|key| o.get(*key).is_some_and(Value::is_object))
+	{
+		return None;
+	}
+	Some(match o.get("text") {
+		Some(text) => raw_sum(text, heft),
+		None => heft(&text::plain(&fallback(value))),
+	})
 }
 
 /// Estimated wrapped lines without allocating offscreen styled text.
@@ -2032,8 +2166,12 @@ fn align_class(ui: &mut Document, el: NodeId, align: &str) {
 /// Cells a `grow` column keeps before other columns give up width.
 const ELASTIC_CELLS: f32 = 24.0;
 
-/// Characters in a table's advance probe.
+/// Characters in each of a table's advance probes.
 const PROBE: usize = 32;
+
+/// Cell texts a table measures per column in a proportional face: [`heft`]
+/// only ranks them roughly, so more than the first.
+const SAMPLES: usize = 3;
 
 /// Hides low-priority columns that do not fit, sizes the tracks and cuts
 /// `start`/`middle` cells to their column.
@@ -2073,6 +2211,12 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		.filter(|w| *w > 0.0)
 		.unwrap_or(cell)
 		.max(1.0);
+	// A proportional face draws most text far narrower than its cells: there
+	// the widest texts count as drawn too.
+	let proportional = s
+		.thin
+		.zip(s.zeros)
+		.is_some_and(|(thin, zeros)| ui.box_size(thin).w + 1.0 < ui.box_size(zeros).w);
 	// Whole pixels, rounded up: a track written to one decimal must not
 	// fall a hair under its text. Heads are sans and measured as drawn.
 	#[expect(clippy::cast_precision_loss, reason = "cell counts far below 2^24")]
@@ -2080,9 +2224,17 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		.natural
 		.iter()
 		.enumerate()
-		.map(|(i, &n)| {
+		.map(|(i, widest)| {
 			let head = s.measures.get(i).map_or_default(|&h| ui.box_size(h).w);
-			(n as f32 * cw + pad).max(head).ceil()
+			let cells = if proportional {
+				s.samples[i]
+					.iter()
+					.map(|t| ui.box_size(t.el).w + t.lead as f32 * cw)
+					.fold(widest.fixed as f32 * cw + pad, f32::max)
+			} else {
+				widest.all as f32 * cw + pad
+			};
+			cells.max(head).ceil()
 		})
 		.collect();
 	let floor = ELASTIC_CELLS * cw + pad;
@@ -2137,10 +2289,11 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 			reason = "non-negative, small"
 		)]
 		let room = ((w - pad).max(0.0) / cw + 0.01).floor() as usize;
+		let whole = proportional && w >= natural[i];
 		for row in &mut s.rows {
 			let cell = &mut row.cells[i];
 			let room = room.saturating_sub(cell.shape.as_ref().map_or(0, Shape::lead));
-			let cut = (text::width(&cell.spans) > room).then_some(room);
+			let cut = (!whole && text::width(&cell.spans) > room).then_some(room);
 			if cut == cell.cut {
 				continue;
 			}

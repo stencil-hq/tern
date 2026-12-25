@@ -185,11 +185,14 @@
 		position: relative;
 		min-width: 0;
 	}
-	/* measured by kinds/data.rs fit, never seen: zeros in the cells' face (their real advance), then each head at its natural width */
+	/* measured by kinds/data.rs fit, never seen: zeros and `i`s in the cells' face (their real advance, and whether it is proportional), then each head and each column's widest texts at their natural widths; no size of its own, so they never widen a scroller */
 	.sf-tbl-probe {
 		position: absolute;
 		left: 0;
 		top: 0;
+		width: 0;
+		height: 0;
+		overflow: hidden;
 		display: flex;
 		align-items: flex-start;
 		visibility: hidden;

@@ -201,7 +201,7 @@ font: sans in a [`font: "sans"`](../protocol/surfaces.md#open-and-close) region 
 
 **Column sizing.** Tern measures each column's natural width: its widest cell (in cells of the cell font, a wide
 character such as Chinese, Japanese or Korean counting two; a meter or spark cell counts as 8, a button cell as its
-label plus its padding) plus the 14px cell padding, or
+label plus its padding; in a proportional font, text counts as wide as it is drawn) plus the 14px cell padding, or
 its header as drawn, whichever is wider. When the columns do not fit the table's width, columns hide, lowest
 `priority` first (a missing priority is `0`; ties hide the rightmost first), until the rest fit or one column is
 left. For this test a `grow` column counts as at most 24 characters wide:

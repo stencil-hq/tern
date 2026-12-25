@@ -9205,6 +9205,83 @@ fn ids_and_heads_beside_a_long_command_show_whole() {
 	}
 }
 
+/// The columns `table` shows by its heads, and whether every text cell of
+/// them shows whole: neither cut nor clipped.
+fn table_columns(pane: &mut Pane) -> (Vec<String>, bool) {
+	pane.sync();
+	pane.sync();
+	let ui = &mut pane.app.ui;
+	ui.update(ui.now);
+	let shown = |class: &str| {
+		ui.query_all(&format!(".sf-tbl .{class}:not(.off)"))
+			.expect("selector")
+	};
+	let heads = shown("sf-tbl-h")
+		.iter()
+		.map(|&h| ui.text_content(h))
+		.collect();
+	let whole = shown("sf-tbl-c").iter().all(|&cell| {
+		let inline = ui.node(cell).layout().inline.as_ref().expect("text cell");
+		!ui.text_content(cell).contains('…')
+			&& inline.paragraph.max_content <= ui.client_size(cell).w - 14.0
+	});
+	(heads, whole)
+}
+
+#[test]
+fn a_proportional_table_hides_columns_by_the_text_as_drawn() {
+	let table = |accounts: &[&str]| {
+		let rows: Vec<Value> = accounts
+			.iter()
+			.enumerate()
+			.map(|(i, account)| {
+				json!({"id": format!("r{i}"), "cells": {
+					"limit": "7 day limit", "left": "62% left", "reset": "in 3d 4h", "account": account,
+				}})
+			})
+			.collect();
+		json!({"cols": [
+			{"id": "limit", "head": "Limit", "grow": 1, "priority": 4},
+			{"id": "left", "head": "Left", "align": "end", "priority": 3},
+			{"id": "reset", "head": "Resets", "priority": 2},
+			{"id": "account", "head": "Account", "truncate": "middle", "priority": 1},
+		], "rows": rows})
+	};
+	// Fits as drawn, but not at a cell a character.
+	let long = "william.illingworth@example.com (Illingworth & Little Ltd.)";
+	// Fewer characters than the others, yet drawn wider.
+	let wide = "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
+	let all = ["Limit", "Left", "Resets", "Account"];
+	// The same table in a monospace region counts its cells, and hides.
+	// A stylesheet can also set the face (omp's usage table does).
+	let styled = ".sf-table { font: 13px/1.4 var(--sans) }";
+	for (font, css, accounts, columns) in [
+		("sans", "", vec![long, "sam@example.com"], &all[..]),
+		("sans", "", vec![long, long, long, long, wide], &all[..]),
+		("mono", styled, vec![long, "sam@example.com"], &all[..]),
+		("mono", "", vec![long, "sam@example.com"], &all[..3]),
+	] {
+		let mut pane = Pane::new();
+		pane.app.ui.add_sheet("face.css", css);
+		pane.app.ui.set_viewport(640.0, 600.0, 1.0);
+		pane
+			.screen
+			.feed(&apc("o", &json!({"id": "s1", "mode": "inline", "font": font})));
+		pane.frame(json!([["add", "main", "s1", null, {"id": "main", "k": "col", "c": [
+			{"id": "t", "k": "table", "p": table(&accounts)},
+		]}]]));
+		let (heads, whole) = table_columns(&mut pane);
+		assert_eq!(heads, columns, "{font} {css}: {accounts:?}");
+		assert!(whole, "{font} {css}: a cell is cut beside spare width: {accounts:?}");
+
+		// Too long as drawn: the lowest priority hides, and comes back.
+		pane.frame(json!([["set", "t", table(&[&long.repeat(2)])]]));
+		assert_eq!(table_columns(&mut pane).0, all[..3], "{font}");
+		pane.frame(json!([["set", "t", table(&["sam@example.com"])]]));
+		assert_eq!(table_columns(&mut pane), (all.map(str::to_owned).to_vec(), true), "{font}");
+	}
+}
+
 /// Whether `needle` shows in laid-out text: in the DOM and not inside what
 /// `content-visibility` skips.
 fn laid_out(pane: &Pane, needle: &str) -> bool {

@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Tables in a proportional font, such as omp's usage details, hid columns that had room to show
+
 ## 1.0.4
 
 ### Added
