@@ -463,13 +463,21 @@ impl Session {
 		screens |= self.retry_lens_views(Instant::now());
 		for (id, status) in exits {
 			tracing::debug!(id, status, "pane program exited");
-			if self.pane(id).is_some_and(Pane::is_agent) {
+			let pane = self.pane(id);
+			let agent = pane.is_some_and(Pane::is_agent);
+			let unsent = pane.is_some_and(|p| p.unsent.is_some());
+			if pane.is_some_and(|p| p.exited.is_none()) {
+				self
+					.plugin
+					.events
+					.push(crate::plugins::Event::PaneExited { pane: id, status });
+			}
+			if agent {
 				self
 					.plugin
 					.events
 					.push(crate::plugins::Event::AgentFinished { pane: id, end: TurnEnd::Exited });
 			}
-			let unsent = self.pane(id).is_some_and(|p| p.unsent.is_some());
 			if !unsent && self.end_session_on_success(id, status) {
 				continue;
 			}

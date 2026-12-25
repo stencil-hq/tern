@@ -2151,7 +2151,8 @@ export type TitleEvent = {
 	title: string,
 }
 
---- Host only: `pane_exited` payload: a pane's program exited.
+--- `pane_exited` payload: a pane's program exited, even if the pane stays open.
+--- A window reports an exit when it first learns of it, even on attach or reconnect.
 export type PaneExitedEvent = {
 	--- Pane id.
 	pane: number,
@@ -3347,7 +3348,8 @@ declare tern: {
 	--- `message(ev: HostMessage, cx: EffectCx) -> any` (a window half's `cx.hosts:send`; a non-nil return answers it).
 	--- Both deliver `locale(ev: LocaleEvent)` when their locale changes; window handlers also receive `cx`.
 	--- Window: `window_start(cx: WindowCx)` and `(ev, cx: WindowCx)`
-	--- for `focus`, `pane_created`, `pane_closed` (PaneLifecycleEvent), `tab_created`, `tab_closed` (TabEvent), `command_started`, `command_finished`, `cwd`,
+	--- for `focus`, `pane_created`, `pane_closed` (PaneLifecycleEvent), `pane_exited` (PaneExitedEvent),
+	--- `tab_created`, `tab_closed` (TabEvent), `command_started`, `command_finished`, `cwd`,
 	--- `title`, `agent_finished`, `agent_state` (AgentStateEvent), `review_changed` (ReviewChangedEvent),
 	--- `git_changed` (GitChangedEvent),
 	--- `float_moved` (FloatMovedEvent), `split_resized` (SplitResizedEvent), `zoom_changed` (ZoomChangedEvent), `session_ended` (SessionEndedEvent), `budget`

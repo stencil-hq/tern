@@ -1206,6 +1206,71 @@ fn ui_entry_styles_install_with_the_package_sheet() {
 	assert!(sheet.rules > 0, "the scoped rule parses");
 }
 
+/// A program that exits without a final shell integration mark.
+struct Exited(i32);
+
+impl stencil_term::Link for Exited {
+	fn write(&mut self, _: &[u8]) {}
+
+	fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+	fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
+
+	fn exit_status(&mut self) -> Option<i32> {
+		Some(self.0)
+	}
+
+	fn clear(&mut self) {}
+}
+
+#[test]
+fn pane_exited_reaches_an_idle_window_once_before_any_close() {
+	use stencil_term::{Inbox, Screen, Terminal};
+
+	let dir = tempfile::tempdir().unwrap();
+	let probe = start(
+		dir.path(),
+		"probe",
+		r#"
+		local tern = require("tern")
+		heard = {}
+		tern.on("pane_exited", function(ev)
+			table.insert(heard, string.format("%d exited %d", ev.pane, ev.status))
+		end)
+		tern.on("pane_closed", function(ev)
+			table.insert(heard, string.format("%d closed", ev.pane))
+		end)
+	"#,
+	);
+	let mut app = event_app(vec![probe]);
+	let kept = app.session.focus_id().unwrap();
+	app.session.new_tab();
+	let closed = app.session.focus_id().unwrap();
+	let frame = |app: &mut Tern, t| {
+		let _ = stencil_window::Doc::tick(app, t);
+		stencil_window::update(app, t);
+	};
+	frame(&mut app, 16.0);
+	let exit = |app: &mut Tern, pane, status, t| {
+		app.session.pane_mut(pane).unwrap().term =
+			Some(Terminal::remote(Screen::new(80, 24), Exited(status), &Inbox::new()));
+		// A terminal wakes the session, not the plugin runtime.
+		app.session.waker().wake();
+		frame(app, t);
+	};
+	exit(&mut app, kept, 7, 32.0);
+	assert_eq!(app.session.pane(kept).unwrap().exited, Some(7));
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), [format!("{kept} exited 7")]);
+	exit(&mut app, closed, 0, 48.0);
+	app.session.waker().wake();
+	frame(&mut app, 64.0);
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), [
+		format!("{kept} exited 7"),
+		format!("{closed} exited 0"),
+		format!("{closed} closed"),
+	]);
+}
+
 /// Zoom on, then off, tells `zoom_changed` each time with the tab; a
 /// toggle that leaves the zoom as it was (a tab of one block) tells
 /// nothing.

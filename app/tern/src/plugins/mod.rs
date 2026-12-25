@@ -458,6 +458,13 @@ pub enum Event {
 		/// The pane.
 		pane: u64,
 	},
+	/// A pane's program exited (`pane_exited`), whether or not the pane closes.
+	PaneExited {
+		/// The pane.
+		pane:   u64,
+		/// The program's exit status.
+		status: i32,
+	},
 	/// A tab was opened (`tab_created`).
 	TabCreated {
 		/// The tab.
@@ -605,6 +612,7 @@ impl Event {
 			Self::Focus { .. } => "focus",
 			Self::PaneCreated { .. } => "pane_created",
 			Self::PaneClosed { .. } => "pane_closed",
+			Self::PaneExited { .. } => "pane_exited",
 			Self::TabCreated { .. } => "tab_created",
 			Self::TabClosed { .. } => "tab_closed",
 			Self::CommandStarted { .. } => "command_started",

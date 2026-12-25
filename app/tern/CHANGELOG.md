@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Plugins
+
+- Window plugins can hear when a pane's program exits with `tern.on("pane_exited", …)`, even if the pane stays open
+
 ## 1.0.4
 
 ### Added

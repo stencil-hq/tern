@@ -1036,6 +1036,7 @@ a fresh `cx`, except `window_start`, which receives only `cx`.
 | `window_start` | `(cx)` |
 | `focus` | `({pane, tab}, cx)` |
 | `pane_created`, `pane_closed` | `({pane}, cx)` |
+| `pane_exited` | `({pane, status}, cx)`: a pane's program exited, even if the pane stays open |
 | `tab_created`, `tab_closed` | `({tab}, cx)` |
 | `command_started` | `({pane, line}, cx)` |
 | `command_finished` | `({pane, line, status, took_ms}, cx)` |
