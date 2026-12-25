@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Windows another device was mirroring did not reopen when Tern launched, and an empty window could open in their place
+
 ## 1.0.4
 
 ### Added

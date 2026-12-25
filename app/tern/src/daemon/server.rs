@@ -41,9 +41,9 @@
 //! a launch's first window, its key's structure gone so, takes a kept
 //! window's key instead ([`Daemon::kept_for_first`]). The first window of a
 //! launch or of a restart's replacement hears the keys whose structure no
-//! window shows, the empty one's included, and opens their windows
-//! ([`Daemon::opens_kept`]): a restart never leaves a window's sessions
-//! running unseen, whichever keys its windows showed.
+//! window of this machine shows, the empty one's included, and opens their
+//! windows ([`Daemon::opens_kept`]): a restart never leaves a window's
+//! sessions running unseen, whichever keys its windows showed.
 //!
 //! The daemon hosts this machine's plugins' host halves ([`plugins`]):
 //! their lenses read its panes' commands, their blocks run as panes, and
@@ -2329,15 +2329,16 @@ impl Daemon {
 					#[cfg(hosts)]
 					self.hubs.viewers.write().remove(&id);
 					tracing::info!(id, kind = ?client.conn.kind, "daemon client detached");
-					// The last window of its key, one of this machine's,
-					// leaving without closing for good leaves its sessions
-					// for a launch beside another window to take.
+					// The last window of this machine showing its key,
+					// leaving without closing for good, leaves its sessions
+					// for a launch beside another window to take, also
+					// while another machine mirrors them.
 					if client.conn.ready
 						&& client.conn.kind == ClientKind::Window
 						&& !client.key.closed
 						&& !client.key.every
 						&& window_key(&client.key.window)
-						&& !self.shows(&client.key.window)
+						&& !self.shown_here(&client.key.window)
 					{
 						self.windows.dropped.insert(client.key.window.clone());
 					}
@@ -3419,8 +3420,9 @@ impl Daemon {
 		client.key.every = key.every;
 		client.key.known = key.known;
 		client.key.viewed = version < wire::VIEWERS_LEVEL;
-		// Shown again, its sessions are no launch's to take.
-		if client.conn.kind.is_window() && !client.key.every {
+		// Shown here again, its sessions are no launch's to take; another
+		// machine's mirror leaves them to one.
+		if client.conn.kind == ClientKind::Window && !client.key.every {
 			self.windows.dropped.remove(&client.key.window);
 		}
 		// A JSON script asks for no files or canvases.

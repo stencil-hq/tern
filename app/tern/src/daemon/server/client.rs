@@ -122,8 +122,8 @@ impl KeyState {
 	}
 
 	/// Whether it is a window of window key `key`: its own, unless it closed
-	/// for good or shows every window. Such a window keeps launches from
-	/// reopening the key.
+	/// for good or shows every window. Such a window of this machine keeps
+	/// launches from reopening the key ([`Daemon::shown_here`]).
 	pub(super) fn shows(&self, key: &str) -> bool {
 		!self.closed && !self.every && self.window == key
 	}

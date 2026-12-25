@@ -2758,6 +2758,151 @@ fn a_launch_beside_a_window_takes_the_sessions_a_killed_window_left() {
 	assert_eq!(welcome(&heard(&after)), (Some(String::from("3")), None));
 }
 
+/// Another machine's window mirroring a kept window is no window of this
+/// machine: with the first window bare, the next launch here still takes
+/// the kept window's sessions, beside the mirror.
+#[test]
+fn a_launch_takes_a_kept_window_that_only_another_machine_shows() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let hello = |window: &str, fresh| Request::Hello {
+		version: wire::VERSION,
+		identity: None,
+		kind: ClientKind::Window,
+		window: window.to_owned(),
+		fresh,
+		every: false,
+	};
+	let welcome = |replies: &[Reply]| match replies {
+		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
+		other => panic!("no welcome: {other:?}"),
+	};
+	let kept = r#"{"panes":[{"id":7}],"spaces":[1]}"#;
+	// This machine shows a first window that holds nothing and window 2,
+	// which another machine mirrors.
+	let first = join(&mut daemon, 1);
+	daemon.note(Note::Request(1, hello("", true)));
+	let second = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, hello("2", true)));
+	heard(&first);
+	heard(&second);
+	daemon.note(Note::Request(1, Request::Layout(String::from(r#"{"panes":[],"spaces":[1]}"#))));
+	daemon.note(Note::Request(2, Request::Layout(kept.to_owned())));
+	let mirror = join(&mut daemon, 3);
+	daemon.note(Note::Request(3, remote_hello(wire::VERSION, "2")));
+	assert_eq!(welcome(&heard(&mirror)), (Some(String::from("2")), Some(kept.to_owned())));
+	// Tern quits here, keeping window 2's sessions; the mirror stays.
+	daemon.note(Note::Gone(1));
+	daemon.note(Note::Gone(2));
+	// The next launch's first window shows window 2's sessions, not an
+	// empty one that no window of this machine would ever show beside.
+	let launch = join(&mut daemon, 4);
+	daemon.note(Note::Request(4, hello("", true)));
+	assert_eq!(welcome(&heard(&launch)), (Some(String::from("2")), Some(kept.to_owned())));
+}
+
+/// With sessions of its own, the first window of the next launch stays
+/// the first window and reopens the kept window another machine mirrors.
+#[test]
+fn a_launch_reopens_a_kept_window_that_only_another_machine_shows() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let hello = |window: &str, fresh| Request::Hello {
+		version: wire::VERSION,
+		identity: None,
+		kind: ClientKind::Window,
+		window: window.to_owned(),
+		fresh,
+		every: false,
+	};
+	let welcome = |replies: &[Reply]| match replies {
+		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
+		other => panic!("no welcome: {other:?}"),
+	};
+	let main = r#"{"panes":[{"id":6}],"spaces":[1]}"#;
+	let kept = r#"{"panes":[{"id":7}],"spaces":[1]}"#;
+	let first = join(&mut daemon, 1);
+	daemon.note(Note::Request(1, hello("", true)));
+	let second = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, hello("2", true)));
+	heard(&first);
+	heard(&second);
+	daemon.note(Note::Request(1, Request::Layout(main.to_owned())));
+	daemon.note(Note::Request(2, Request::Layout(kept.to_owned())));
+	let mirror = join(&mut daemon, 3);
+	daemon.note(Note::Request(3, remote_hello(wire::VERSION, "2")));
+	heard(&mirror);
+	// Tern quits here, keeping both windows' sessions; the mirror stays.
+	daemon.note(Note::Gone(1));
+	daemon.note(Note::Gone(2));
+	// The next launch's first window hears of window 2 to reopen…
+	let launch = join(&mut daemon, 4);
+	daemon.note(Note::Request(4, hello("", true)));
+	let (key, layout) = welcome(&heard(&launch));
+	assert_eq!(key.as_deref(), Some(""));
+	let layout: serde_json::Value =
+		serde_json::from_str(&layout.expect("its structure")).expect("JSON");
+	let mut expected: serde_json::Value = serde_json::from_str(main).expect("JSON");
+	expected["windows"] = serde_json::json!(["2"]);
+	assert_eq!(layout, expected);
+	// …which reopens as itself, beside the mirror.
+	let reopened = join(&mut daemon, 5);
+	daemon.note(Note::Request(5, hello("2", false)));
+	assert_eq!(welcome(&heard(&reopened)), (Some(String::from("2")), Some(kept.to_owned())));
+}
+
+/// A window of this machine killed beside the first window leaves its
+/// sessions for a launch to take, though another machine mirrors it as it
+/// goes and connects to it again afterwards: a mirror neither stands in
+/// for the window that left nor shows its sessions here again.
+#[test]
+fn a_launch_takes_the_sessions_a_killed_window_left_to_its_mirror() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let hello = |window: &str, fresh| Request::Hello {
+		version: wire::VERSION,
+		identity: None,
+		kind: ClientKind::Window,
+		window: window.to_owned(),
+		fresh,
+		every: false,
+	};
+	let welcome = |replies: &[Reply]| match replies {
+		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
+		other => panic!("no welcome: {other:?}"),
+	};
+	let kept = r#"{"panes":[{"id":7}],"spaces":[1]}"#;
+	let shown = join(&mut daemon, 1);
+	daemon.note(Note::Request(1, hello("", true)));
+	heard(&shown);
+	daemon.note(Note::Request(1, Request::Layout(String::from(r#"{"panes":[{"id":6}]}"#))));
+	// A second Tern launches beside the first window, in window 2, which
+	// another machine mirrors.
+	let beside = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, hello("", true)));
+	assert_eq!(welcome(&heard(&beside)).0.as_deref(), Some("2"));
+	daemon.note(Note::Request(2, Request::Layout(kept.to_owned())));
+	let mirror = join(&mut daemon, 3);
+	daemon.note(Note::Request(3, remote_hello(wire::VERSION, "2")));
+	assert_eq!(welcome(&heard(&mirror)), (Some(String::from("2")), Some(kept.to_owned())));
+	// The second Tern is killed without closing its window, and the
+	// mirror loses its connection and comes back.
+	daemon.note(Note::Gone(2));
+	daemon.note(Note::Gone(3));
+	let again = join(&mut daemon, 4);
+	daemon.note(Note::Request(4, remote_hello(wire::VERSION, "2")));
+	assert_eq!(welcome(&heard(&again)), (Some(String::from("2")), Some(kept.to_owned())));
+	// Relaunched beside the first window, it takes window 2's sessions
+	// rather than a key of its own…
+	let relaunch = join(&mut daemon, 5);
+	daemon.note(Note::Request(5, hello("", true)));
+	assert_eq!(welcome(&heard(&relaunch)), (Some(String::from("2")), Some(kept.to_owned())));
+	// …once: shown here again, they are no launch's to take.
+	let more = join(&mut daemon, 6);
+	daemon.note(Note::Request(6, hello("", true)));
+	assert_eq!(welcome(&heard(&more)), (Some(String::from("3")), None));
+}
+
 /// The update report: a Tern launched while another still showed the
 /// first window took a key of its own, then the other quit, leaving the
 /// first window's sessions with no window. Restarting the new Tern

@@ -18,7 +18,8 @@ pub(super) struct Windows {
 	pub(super) revision:   u64,
 	/// The window keys whose last window, one of this machine's
 	/// ([`ClientKind::Window`]), left without closing for good (killed,
-	/// crashed, quit, its connection lost) and that no window showed since:
+	/// crashed, quit, its connection lost) and that no window of this
+	/// machine showed since, whether or not another machine mirrors them:
 	/// a launch beside another window takes their sessions
 	/// ([`Daemon::dropped_for_launch`]).
 	pub(super) dropped:    stencil_hash::HashSet<String>,
@@ -396,8 +397,8 @@ impl Daemon {
 	/// The structure of window key `window` a window of that key is
 	/// welcomed with; a launch's or a restart's `first` window
 	/// ([`Daemon::opens_kept`]) that is local also gets the other keys whose
-	/// structure no window shows ([`with_windows`]), the first window's
-	/// among them, for it to open their windows.
+	/// structure no window of this machine shows ([`with_windows`]), the
+	/// first window's among them, for it to open their windows.
 	pub(super) fn welcome_layout(
 		&self,
 		window: &str,
@@ -416,16 +417,18 @@ impl Daemon {
 		}
 	}
 
-	/// The keys whose structure no window shows: windows a launch or a
-	/// restart reopens. The quick terminal's ([`QUICK_WINDOW`]) is never
-	/// one: its structure waits for the quick terminal to open again.
+	/// The keys whose structure no window of this machine shows
+	/// ([`Daemon::shown_here`]): windows a launch or a restart reopens,
+	/// beside another machine's window that mirrors one. The quick
+	/// terminal's ([`QUICK_WINDOW`]) is never one: its structure waits for
+	/// the quick terminal to open again.
 	pub(super) fn detached(&self) -> impl Iterator<Item = &str> {
 		self
 			.windows
 			.layouts
 			.keys()
 			.map(String::as_str)
-			.filter(move |&key| reopens(key) && !self.shows(key))
+			.filter(move |&key| reopens(key) && !self.shown_here(key))
 	}
 
 	/// Whether window client `id`, saying hello for window key `window`
@@ -455,8 +458,8 @@ impl Daemon {
 	/// asking afresh (`fresh`) for the empty key `window` whose structure
 	/// is gone (that window was closed for good while another stayed open)
 	/// or holds nothing ([`Daemon::first_is_bare`]) takes the lowest key no
-	/// window shows: else it would open an empty session beside the windows
-	/// it reopens, launch after launch.
+	/// window of this machine shows: else it would open an empty session
+	/// beside the windows it reopens, launch after launch.
 	pub(super) fn kept_for_first(
 		&self,
 		window: &str,
@@ -573,9 +576,12 @@ impl Daemon {
 	/// Whether a window of the daemon's own user ([`ClientKind::Window`]:
 	/// not a script, nor a client the network service vouched for) shows
 	/// window key `key`, one closed for good aside: a window opening
-	/// afresh makes way for those alone. Another machine's window keeps
-	/// the key it asked for to mirror this machine's window of that key,
-	/// so this machine's window mirrors it in turn, whichever came first.
+	/// afresh makes way for those alone, and those alone keep a launch
+	/// from reopening the key ([`Daemon::detached`]) or taking the sessions
+	/// its window left ([`Windows::dropped`]). Another machine's window
+	/// keeps the key it asked for to mirror this machine's window of that
+	/// key, so this machine's window mirrors it in turn, whichever came
+	/// first.
 	pub(super) fn shown_here(&self, key: &str) -> bool {
 		self
 			.clients
@@ -659,7 +665,7 @@ impl Daemon {
 	/// The key whose sessions a launch's first window takes, beside another
 	/// window of this machine showing the first key, rather than a key of
 	/// its own; `None` for none: the lowest key whose window of this machine
-	/// left without closing for good and no window showed since
+	/// left without closing for good and none of this machine showed since
 	/// ([`Daemon::dropped`]), and whose structure still names panes. That
 	/// window was killed, crashed or replaced by a relaunch: without this
 	/// each relaunch would leave its programs running unseen, and the next
