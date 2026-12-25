@@ -385,7 +385,7 @@ fn strip(text: &str) -> String {
 						}
 					}
 				},
-				Some(']' | '_' | 'P' | '^') => {
+				Some(']' | '_' | 'P' | 'X' | '^') => {
 					while let Some(c) = chars.next() {
 						if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
 							break;
@@ -1618,6 +1618,13 @@ mod tests {
 			"\x1bcreset \x1b#8x",
 		);
 		assert_eq!(plain(ui::ansi(text), 40), "ok done\ntext\nsaved\nlqk\nreset x\n");
+	}
+
+	#[test]
+	fn ansi_loses_the_text_inside_control_strings() {
+		// A title (OSC), DCS, SOS, PM and APC.
+		let text = "a\x1b]0;title\x07b\x1bPdcs\x1b\\c\x1bXsos\x1b\\d\x1b^pm\x1b\\e\x1b_apc\x1b\\f";
+		assert_eq!(plain(ui::ansi(text), 40), "abcdef\n");
 	}
 
 	#[test]
