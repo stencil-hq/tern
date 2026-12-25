@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A program that asked to move by a huge number of tab stops could freeze its pane
+
 ## 1.0.4
 
 ### Added

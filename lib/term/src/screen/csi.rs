@@ -136,6 +136,10 @@ impl Screen {
 				if let Some(n) = Self::one(csi) {
 					for _ in 0..n.max(1) {
 						self.tab(false);
+						// Further tabs stay in the last column.
+						if self.cursor.col + 1 == self.cols {
+							break;
+						}
 					}
 				}
 			},
@@ -750,6 +754,22 @@ mod tests {
 		assert_eq!(s.cursor(), Some((4, 4)));
 		s.feed(b"\x1b[2;2H");
 		assert_eq!(s.cursor(), Some((1, 1)));
+	}
+
+	#[test]
+	fn cht_stops_at_the_last_column() {
+		// Counted out in full, these take minutes.
+		let mut s = screen(20, 2, "ab");
+		s.feed("\x1b[4294967295I".repeat(16).as_bytes());
+		assert_eq!(s.cursor(), Some((0, 19)));
+		s.feed(b"c");
+		assert_eq!(rows(&s), [format!("ab{}c", " ".repeat(17)), String::new()]);
+		// With a stop in every column a count is as many columns.
+		let mut s = screen(20, 1, &" \x1bH".repeat(19));
+		s.feed(b"\r\x1b[7I");
+		assert_eq!(s.cursor(), Some((0, 7)));
+		s.feed(b"\x1b[12I");
+		assert_eq!(s.cursor(), Some((0, 19)));
 	}
 
 	#[test]
