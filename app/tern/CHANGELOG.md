@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Choosing Rename on a host, tab or session now raises the keyboard right away and keeps the field above it
+
 ## 1.0.4
 
 ### Added

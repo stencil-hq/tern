@@ -9,7 +9,7 @@ use super::{
 	ChainKind, Cursor, Drag, Event, EventKind, Modifiers, Pointer, PointerButton, PointerType,
 	Press, aim,
 	dispatch::{dispatch, element_of},
-	field, focus, host_text, resizer, scrollbar, select, set_chain, touch,
+	field, focus, handles, host_text, resizer, scrollbar, select, set_chain, touch,
 };
 use crate::{
 	Document, NodeId, SelectionHandles, Tag,
@@ -314,7 +314,11 @@ fn default_down(doc: &mut Document, down: &Event, p: &PointerInput) -> bool {
 		if finger && touch::host_owned(doc, target, p.pos) {
 			None
 		} else {
-			field::pointer_down(doc, target, p.pos, p.clicks, p.mods.shift)
+			let drag = field::pointer_down(doc, target, p.pos, p.clicks, p.mods.shift);
+			if finger {
+				handles::arm_field(doc, target);
+			}
+			drag
 		}
 	} else if !finger && select::can_start(doc, target) {
 		select::pointer_down(doc, target, p.pos, p.clicks, p.mods.shift)
@@ -402,6 +406,11 @@ pub(super) fn moved(doc: &mut Document, mut hit: Option<NodeId>, mut p: PointerI
 		match doc.input.drag {
 			Some(Drag::Field { unit, origin }) => {
 				field::drag(doc, unit, origin, p.pos);
+				if doc.direct(p.pointer)
+					&& let Some(node) = doc.focused()
+				{
+					handles::arm_field(doc, node);
+				}
 			},
 			Some(Drag::Text { unit, origin }) => {
 				if let Some(hit) = hit {

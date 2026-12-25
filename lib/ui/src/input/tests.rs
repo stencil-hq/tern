@@ -6108,6 +6108,89 @@ fn a_long_press_in_a_field_selects_its_word_where_handles_show() {
 	assert_eq!(caret(&app, input), (0, 5));
 }
 
+/// Programmatic `focus` + `select_input_range` after tapping another control
+/// (e.g. a Rename menu item) keeps Android teardrop handles hidden, while
+/// touch double-tap and touch-active Select All show draggable handles.
+#[test]
+fn programmatic_field_selection_hides_handles_until_touch_selects() {
+	let (mut app, input) = field_app();
+	let body = app.ui.body();
+	let button = el(&mut app, body, Tag::Button);
+	app.ui.set_input_value(input, "218 extra");
+	app.ui.blur();
+	app.ui.update(0.0);
+	app.ui.host.caps.edit_menus = true;
+	app.ui.host.caps.selection_handles = crate::SelectionHandles::Teardrop;
+	app.ui.host.caps.text_interaction = false;
+
+	// (a) Tap a button, then programmatically focus and select the field.
+	send(&mut app, touch_down(1, 2.0, 60.0), Some(button));
+	send(&mut app, touch_up(1, 2.0, 60.0), Some(button));
+	app.ui.focus(input);
+	app.ui.select_input_range(input, 0, 3);
+	app.ui.update(16.0);
+	assert_eq!(caret(&app, input), (0, 3));
+
+	let lines = app.ui.field_lines(input);
+	let end_x = lines[0]
+		.stops
+		.iter()
+		.find(|&&(at, _)| at == 3)
+		.expect("stop at 3")
+		.1;
+	let grip = gfx::Vec2::new(end_x + 11.0, lines[0].rect.bottom() + 11.0);
+	app.ui.input.loupe = super::Loupe::Unchanged;
+	send(&mut app, touch_down(2, grip.x, grip.y), None);
+	assert_eq!(
+		app.ui.input.loupe,
+		super::Loupe::Unchanged,
+		"programmatic selection must not show or grab teardrop handles"
+	);
+	send(&mut app, touch_up(2, grip.x, grip.y), None);
+
+	// (b) Touch double-tap inside the field selects the first word and shows
+	// draggable teardrop handles.
+	let word_at = gfx::Vec2::new(lines[0].rect.x + 2.0, lines[0].rect.center().y);
+	send(
+		&mut app,
+		InputEvent::PointerDown {
+			x:       word_at.x,
+			y:       word_at.y,
+			button:  PointerButton::Primary,
+			clicks:  2,
+			pointer: Pointer { kind: PointerType::Touch, id: 3, primary: true, ..Pointer::MOUSE },
+			mods:    Modifiers::default(),
+		},
+		Some(input),
+	);
+	send(&mut app, touch_up(3, word_at.x, word_at.y), Some(input));
+	assert_eq!(caret(&app, input), (0, 3));
+	app.ui.input.loupe = super::Loupe::Unchanged;
+	send(&mut app, touch_down(4, grip.x, grip.y), None);
+	assert!(
+		matches!(std::mem::take(&mut app.ui.input.loupe), super::Loupe::Show(_)),
+		"touch double-tap arms the teardrop handle"
+	);
+	send(&mut app, touch_move(4, grip.x + 200.0, grip.y), None);
+	send(&mut app, touch_up(4, grip.x + 200.0, grip.y), None);
+	assert_eq!(caret(&app, input), (0, 9), "dragging the armed handle extends selection");
+
+	// (c) EditCommand::SelectAll while touch-active also arms handles.
+	app.ui.select_input_range(input, 0, 3);
+	app.ui.update(32.0);
+	send(&mut app, InputEvent::Command(EditCommand::SelectAll), None);
+	assert_eq!(caret(&app, input), (0, 9));
+	let all_end_x = lines[0].stops.last().expect("end stop").1;
+	let all_grip = gfx::Vec2::new(all_end_x + 11.0, lines[0].rect.bottom() + 11.0);
+	app.ui.input.loupe = super::Loupe::Unchanged;
+	send(&mut app, touch_down(5, all_grip.x, all_grip.y), None);
+	assert!(
+		matches!(std::mem::take(&mut app.ui.input.loupe), super::Loupe::Show(_)),
+		"touch-active SelectAll arms teardrop handles"
+	);
+	send(&mut app, touch_up(5, all_grip.x, all_grip.y), None);
+}
+
 /// Where the host's text interaction edits the focused field (iOS), a
 /// finger's press on it leaves the caret alone and arms no long press, and
 /// the document paints no caret (no blink wakeups); the mouse still places

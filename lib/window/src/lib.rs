@@ -1023,6 +1023,7 @@ impl HostSync {
 	/// dropped here. Tooltips are not native: the app's extensions draw them
 	/// into the document ([`Extension::updated`]).
 	pub fn push(&mut self, host: &mut Host, doc: &mut Document, cursor: bool) {
+		doc.flush_field_reveal();
 		let ime = doc.focused().is_none_or(|n| doc.ime(n));
 		let input_changed = convert::sync_text_input(
 			doc,
@@ -1414,5 +1415,72 @@ mod frame_tests {
 		step(&mut state, &mut doc, 0.0);
 		doc.write = true;
 		step(&mut state, &mut doc, 10.0);
+	}
+
+	#[test]
+	fn deferred_focus_publishes_text_input_before_touch_tap_drains() {
+		use stencil_ui::{HostRequest, PointerButton, PointerType};
+
+		let mut doc = Document::new();
+		doc.set_viewport(390.0, 844.0, 1.0);
+		let errors = doc.add_sheet(
+			"deferred-ime.css",
+			"html,body{margin:0}button{display:block;width:120px;height:44px}input{display:block;\
+			 width:200px;height:36px}",
+		);
+		assert!(errors.is_empty(), "{errors:?}");
+		let body = doc.body();
+		let button = doc.create(Tag::Button);
+		doc.append(body, button);
+		let input = doc.create(Tag::Input);
+		doc.append(body, input);
+		doc.set_input_value(input, "218");
+		doc.update(0.0);
+
+		let touch = Pointer {
+			kind: PointerType::Touch,
+			id: 1,
+			pressure: 0.5,
+			primary: true,
+			..Pointer::MOUSE
+		};
+		let mods = Modifiers::default();
+		doc.handle_input(InputEvent::PointerDown {
+			x: 20.0,
+			y: 20.0,
+			button: PointerButton::Primary,
+			clicks: 1,
+			pointer: touch,
+			mods,
+		});
+		doc.handle_input(InputEvent::PointerUp {
+			x: 20.0,
+			y: 20.0,
+			button: PointerButton::Primary,
+			pointer: touch,
+			mods,
+		});
+
+		// Deferred click callback focuses and selects the input outside
+		// handle_input.
+		doc.focus(input);
+		doc.select_input_range(input, 0, 3);
+		assert_eq!(doc.input().caret(), None, "caret awaits reveal before HostSync::push");
+
+		doc.flush_field_reveal();
+		let (mut text_input, mut lines) = (None, None);
+		let changed = crate::convert::sync_text_input(&doc, true, &mut text_input, &mut lines);
+		assert!(changed, "text input transitioned on in the tap turn");
+		let ti = text_input.expect("text input is published before tapped drains");
+		let field = ti.field.expect("mirrored field snapshot");
+		assert_eq!(field.text, "218");
+		assert_eq!(field.selection, (0, 3));
+
+		let mut reqs = Vec::new();
+		doc.drain_host_requests(&mut reqs);
+		assert!(
+			reqs.contains(&HostRequest::Tapped(PointerType::Touch)),
+			"touch tap drains in the same turn after text input is on: {reqs:?}"
+		);
 	}
 }

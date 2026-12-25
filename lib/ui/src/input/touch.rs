@@ -944,6 +944,7 @@ pub(super) fn long_press(doc: &mut Document) -> bool {
 				focus::set_focus(doc, Some(node), focus::FocusType::Mouse);
 			}
 			if let Some(drag) = field::select_word(doc, node, press.pos) {
+				handles::arm_field(doc, node);
 				doc.input.drag = Some(drag);
 				doc.input.touch.select = Some(Owner::Field(node));
 				return true;

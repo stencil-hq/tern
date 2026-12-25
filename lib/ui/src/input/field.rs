@@ -301,7 +301,7 @@ fn request_reveal(doc: &mut Document, node: NodeId) {
 	}
 }
 
-pub(super) fn flush_reveal(doc: &mut Document) {
+pub(crate) fn flush_reveal(doc: &mut Document) {
 	if let Some(node) = doc.input.reveal.take()
 		&& doc.focused() == Some(node)
 	{

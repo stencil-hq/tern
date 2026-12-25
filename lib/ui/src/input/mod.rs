@@ -94,7 +94,7 @@ pub(crate) mod dismiss;
 pub(crate) mod dispatch;
 mod drag;
 pub mod edit;
-mod field;
+pub(crate) mod field;
 mod focus;
 mod gesture;
 pub(crate) mod glyphs;

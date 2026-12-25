@@ -6,7 +6,7 @@
 
 use super::{
 	BeforeInput, EditCommand, Event, EventKind, FieldBehavior, Key, KeyPress, Modifiers, Physical,
-	Preedit, assist, dispatch::dispatch, edit, field, focus, select,
+	Preedit, assist, dispatch::dispatch, edit, field, focus, handles, select,
 };
 use crate::{Document, NodeId, Tag};
 
@@ -209,6 +209,7 @@ pub(super) fn command(doc: &mut Document, command: EditCommand) -> bool {
 		// selected value, offering Copy and Cut.
 		Some(node) if command == EditCommand::SelectAll && menu_field == Some(node) => {
 			let ran = field::command(doc, node, command);
+			handles::arm_field(doc, node);
 			let r = doc.rect_now(node).raw();
 			assist::field_menu(doc, node, r);
 			ran
@@ -217,7 +218,11 @@ pub(super) fn command(doc: &mut Document, command: EditCommand) -> bool {
 		// terminal's hidden input under its selected transcript) copies
 		// that text when nothing in it is selected.
 		Some(node) => {
-			field::command(doc, node, command) || (command == EditCommand::Copy && select::copy(doc))
+			let ran = field::command(doc, node, command);
+			if command == EditCommand::SelectAll {
+				handles::arm_field(doc, node);
+			}
+			ran || (command == EditCommand::Copy && select::copy(doc))
 		},
 		None => command == EditCommand::Copy && select::copy(doc),
 	}

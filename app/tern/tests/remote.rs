@@ -1785,7 +1785,7 @@ fn switch_host_uses_the_keyboard_for_saved_and_attached_hosts() {
 
 #[test]
 fn phone_renames_connected_and_saved_hosts_sharing_an_ip_without_reconnecting() {
-	use stencil_ui::{InputEvent, Key, Modifiers, NodeId, Pointer, PointerButton};
+	use stencil_ui::{InputEvent, Key, Modifiers, NodeId, Pointer, PointerButton, PointerType};
 	use stencil_window::App as _;
 	use tern::{daemon::remote, session::hosts::HostState, settings};
 
@@ -1881,27 +1881,32 @@ fn phone_renames_connected_and_saved_hosts_sharing_an_ip_without_reconnecting() 
 	let click = |app: &mut Tern, node: NodeId, button: PointerButton, now: &mut f64| {
 		let at = app.ui.rect(node).raw().center();
 		let mods = Modifiers::default();
+		let pointer = if button == PointerButton::Primary {
+			Pointer { kind: PointerType::Touch, id: 1, pressure: 0.5, primary: true, ..Pointer::MOUSE }
+		} else {
+			Pointer::MOUSE
+		};
 		app.ui.handle_input(InputEvent::PointerDown {
 			x: at.x,
 			y: at.y,
 			button,
 			clicks: 1,
-			pointer: Pointer::MOUSE,
+			pointer,
 			mods,
 		});
 		if button == PointerButton::Primary {
-			app.ui.handle_input(InputEvent::PointerUp {
-				x: at.x,
-				y: at.y,
-				button,
-				pointer: Pointer::MOUSE,
-				mods,
-			});
+			app.ui
+				.handle_input(InputEvent::PointerUp { x: at.x, y: at.y, button, pointer, mods });
 		}
 		pump(app, now);
 	};
 	let commit_rename = |app: &mut Tern, expected_current: &str, next_name: &str, now: &mut f64| {
 		assert!(view::menus::editing(app), "rename popover opened");
+		// Start and settle the phSheetUp entrance (500ms) so rect_now reflects
+		// the resting box even when opened directly (without a preceding click).
+		pump(app, now);
+		*now += 600.0;
+		pump(app, now);
 		let pops = app.ui.query_all(".pop.tn-rename").expect("selector");
 		assert_eq!(pops.len(), 1, "one rename popover");
 		let pop = pops[0];
@@ -1912,10 +1917,12 @@ fn phone_renames_connected_and_saved_hosts_sharing_an_ip_without_reconnecting() 
 				r.w > 0.0
 					&& r.h > 0.0
 					&& r.x >= 0.0
-					&& r.y >= 0.0
+					&& r.y >= 62.0
 					&& r.x + r.w <= vp.w + 0.5
-					&& r.y + r.h <= vp.h + 0.5,
-				"{label}: rename popover {r:?} out of viewport {vp:?}"
+					&& r.y + r.h <= vp.h + 0.5
+					&& (vp.h - (r.y + r.h)) <= 46.0
+					&& (r.w - (vp.w - 16.0)).abs() <= 1.0,
+				"{label}: rename popover {r:?} not docked at bottom of viewport {vp:?}"
 			);
 		};
 		check_in_bounds(app, "full phone viewport");
@@ -2173,6 +2180,25 @@ fn phone_renames_connected_and_saved_hosts_sharing_an_ip_without_reconnecting() 
 		app_row_name(&reloaded, reloaded_saved).contains("Production"),
 		"reloaded Production name persisted"
 	);
+
+	// 5. Tab rename on phone with hidden desktop tabbar and 62pt Dynamic Island
+	//    status-bar inset (#656) docks at the bottom, never at y=56.
+	view::phone_hosts::close(&mut reloaded);
+	view::window::set_status_bar(&mut reloaded, 62.0);
+	pump(&mut reloaded, &mut now);
+	let initial_tab = reloaded
+		.session
+		.tab()
+		.map(|t| reloaded.session.tab_title(t))
+		.expect("phone window has an active tab");
+	view::menus::rename(&mut reloaded);
+	commit_rename(&mut reloaded, &initial_tab, "Ops", &mut now);
+	let renamed_tab = reloaded
+		.session
+		.tab()
+		.map(|t| reloaded.session.tab_title(t))
+		.expect("active tab");
+	assert_eq!(renamed_tab, "Ops");
 }
 
 fn app_row_name(app: &Tern, node: stencil_ui::NodeId) -> String {

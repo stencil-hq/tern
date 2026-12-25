@@ -2064,25 +2064,11 @@ fn open_rename(
 		}
 		true
 	});
-	let rect = app.ui.rect(origin);
-	let raw = rect.raw();
 	if !super::phone::on(app) {
+		let raw = app.ui.rect(origin).raw();
 		place_at(&mut app.ui, pop, raw.x, raw.y + raw.h + 6.0);
-	} else if origin == app.ui.body() || raw.is_empty() {
-		place_at(&mut app.ui, pop, 8.0, 56.0);
-	} else {
-		app.ui.set_layer_anchor_sizing(
-			pop,
-			Some(AnchorPlacement {
-				anchor: Anchor::Rect(rect),
-				prefer: Side::Below,
-				gap:    6.0,
-				margin: 8.0,
-			}),
-			AnchorSizing::Fixed(Overflow::Flip),
-		);
+		super::dock::seat(app, pop, Some(origin), raw.x, raw.y);
 	}
-	super::dock::seat(app, pop, Some(origin), raw.x, raw.y);
 	app.menus.rename = Some(pop);
 	app.ui.show_top_layer(
 		pop,
