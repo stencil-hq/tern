@@ -1436,6 +1436,14 @@ pub fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 	true
 }
 
+/// Whether any notebook in this window still has unsaved changes or a save in
+/// flight that must be settled before quitting.
+pub(super) fn has_unsettled_quit_work(app: &Tern) -> bool {
+	app.stage
+		.registered_views::<crate::view::notebook::NotebookView>()
+		.any(|v| (!v.settled && v.dirty()) || saving(app, v.id))
+}
+
 /// The close question answered with `button`.
 fn answer_close(app: &mut Tern, blocks: &[u64], then: Then, button: usize) {
 	if button > 1 {
@@ -1447,9 +1455,26 @@ fn answer_close(app: &mut Tern, blocks: &[u64], then: Then, button: usize) {
 				view.closing = None;
 			}
 		}
+		if then == Then::Quit {
+			crate::view::windows::cancel_quit_active(app);
+		}
 		return;
 	}
 	let mut saves = Vec::new();
+	let abort_unsaved = |app: &mut Tern, saves: &[u64]| {
+		for &rest in blocks {
+			if !saves.contains(&rest)
+				&& let Some(view) = app
+					.stage
+					.registered_mut::<crate::view::notebook::NotebookView>(rest)
+			{
+				view.closing = None;
+			}
+		}
+		if then == Then::Quit {
+			crate::view::windows::cancel_quit_active(app);
+		}
+	};
 	for &id in blocks {
 		if button == 0 {
 			let Some(untitled) = app
@@ -1458,22 +1483,19 @@ fn answer_close(app: &mut Tern, blocks: &[u64], then: Then, button: usize) {
 				.and_then(Pane::notebook)
 				.map(|b| b.untitled)
 			else {
+				abort_unsaved(app, &saves);
 				return;
 			};
 			if untitled {
 				// Where to save is a dialog of its own: the block stays open
 				// until it is answered and closing is asked for again.
 				ask_save_as(app, id, false);
-				if let Some(view) = app
-					.stage
-					.registered_mut::<crate::view::notebook::NotebookView>(id)
-				{
-					view.closing = None;
-				}
+				abort_unsaved(app, &saves);
 				return;
 			}
 			let again = Again { checkpoint: true, to: None, rename: None };
 			if !write(app, id, again, None) {
+				abort_unsaved(app, &saves);
 				return;
 			}
 			saves.push(id);
@@ -1504,7 +1526,7 @@ fn cancel_close(app: &mut Tern, id: u64) {
 	{
 		return;
 	}
-	if let Some((blocks, _)) = app.notebooks.after_saves.take() {
+	if let Some((blocks, then)) = app.notebooks.after_saves.take() {
 		for id in blocks {
 			if let Some(view) = app
 				.stage
@@ -1512,6 +1534,9 @@ fn cancel_close(app: &mut Tern, id: u64) {
 			{
 				view.closing = None;
 			}
+		}
+		if then == Then::Quit {
+			crate::view::windows::cancel_quit_active(app);
 		}
 	}
 }
@@ -1546,7 +1571,7 @@ fn go_on(app: &mut Tern, then: Then) {
 		Then::Close(target) => {
 			guard::close(app, target);
 		},
-		Then::Quit => crate::view::commands::Command::Quit.run(app),
+		Then::Quit => crate::view::windows::resume_quit(app),
 	}
 	app.notebooks.continuing = false;
 	app.render();

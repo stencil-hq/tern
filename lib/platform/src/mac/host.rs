@@ -11,7 +11,7 @@ use std::{
 	},
 };
 
-use dispatch2::{DispatchQueue, MainThreadBound};
+use dispatch2::MainThreadBound;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
 	NSApplication, NSApplicationActivationPolicy, NSColor, NSCursor, NSEventType, NSScreen,
@@ -28,7 +28,7 @@ use super::notify;
 #[cfg(feature = "share")]
 use super::share;
 use super::{
-	Post as _, clipboard, dialog, dock, secure_input, shell, shortcuts, system,
+	clipboard, dialog, dock, post_main, secure_input, shell, shortcuts, system,
 	view::{Deferred, StencilView},
 	window,
 };
@@ -1013,9 +1013,23 @@ impl Host {
 			.start_drag(data, image.map(|(image, at)| (image, at.as_dvec2())), allowed);
 	}
 
-	/// Terminates the application after the current callback returns.
+	/// Terminates the application after the current callback returns, or
+	/// replies `YES` to an active macOS `NSTerminateLater` request.
+	///
+	/// Process-scoped: still runs if this window closes and detaches its view
+	/// before the deferred command queue drains.
 	pub fn quit(&mut self) {
-		self.view.defer(Deferred::Quit);
+		crate::window_commands::submit(QueuedCommand::app_quit());
+	}
+
+	/// Cancels an active macOS `applicationShouldTerminate:` request
+	/// (`NSTerminateLater` → `replyToApplicationShouldTerminate(false)`, or
+	/// synchronous `NSTerminateCancel`). No-op outside an active quit request.
+	///
+	/// Process-scoped: still runs if this window closes before the deferred
+	/// command queue drains.
+	pub fn cancel_quit(&mut self) {
+		crate::window_commands::submit(QueuedCommand::app_cancel_quit());
 	}
 
 	/// Brings the app to the front from wherever the user is (a global
@@ -1536,6 +1550,8 @@ enum Mutation {
 enum CommandTarget {
 	View(Retained<StencilView>, Deferred),
 	Window(Window, Mutation),
+	AppQuit,
+	AppCancelQuit,
 }
 
 pub(crate) struct QueuedCommand(CommandTarget);
@@ -1545,11 +1561,29 @@ impl QueuedCommand {
 		Self(CommandTarget::View(view, action))
 	}
 
+	pub(super) const fn app_quit() -> Self {
+		Self(CommandTarget::AppQuit)
+	}
+
+	pub(super) const fn app_cancel_quit() -> Self {
+		Self(CommandTarget::AppCancelQuit)
+	}
+
 	pub(crate) fn apply(self) {
 		match self.0 {
 			CommandTarget::View(view, action) => {
 				if view.is_attached() {
 					view.perform(action);
+				}
+			},
+			CommandTarget::AppQuit => {
+				if let Some(mtm) = MainThreadMarker::new() {
+					window::terminate(mtm);
+				}
+			},
+			CommandTarget::AppCancelQuit => {
+				if let Some(mtm) = MainThreadMarker::new() {
+					window::cancel_terminate(mtm);
 				}
 			},
 			CommandTarget::Window(w, action) if w.is_open() => match action {
@@ -1768,7 +1802,7 @@ impl Proxy {
 		}
 		let view = Arc::clone(&self.view);
 		let queued = Arc::clone(&self.queued);
-		DispatchQueue::main().post(move || {
+		post_main(move || {
 			// Cleared before the app runs, so a wake posted meanwhile queues
 			// the next one; acquiring makes the work posted before every
 			// covered wake visible to this one.

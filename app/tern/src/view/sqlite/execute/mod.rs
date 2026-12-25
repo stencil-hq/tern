@@ -44,7 +44,7 @@ use tern_icons::Icon;
 
 pub(super) use self::log::find_keys as log_find_keys;
 pub use self::{
-	close::{guard_close, project_saved, project_unsaved},
+	close::{guard_close, has_guard_work, project_saved, project_unsaved},
 	log::{LogView, find as find_log, focused as log_focused, mount_log, sync_log},
 	results::{load_all, plot_feed, select_rows},
 	script::Script,

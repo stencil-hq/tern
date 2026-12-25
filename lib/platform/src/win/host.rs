@@ -379,6 +379,10 @@ impl Host {
 		self.shared.defer(Deferred::Quit);
 	}
 
+	/// No-op: only macOS replies to `applicationShouldTerminate:`
+	/// asynchronously.
+	pub const fn cancel_quit(&mut self) {}
+
 	/// This window's menu bar (`None` removes it; there is none by default)
 	/// and its accelerators, which unconsumed key-downs trigger. The bar
 	/// takes its height from the client area, except when installed before

@@ -101,7 +101,7 @@ mod webinput {
 mod webstore;
 #[cfg(feature = "webview")]
 mod webview;
-mod window;
+pub mod window;
 #[cfg(feature = "webview")]
 pub mod wpe;
 
@@ -116,6 +116,44 @@ pub use webstore::proxies as web_proxies;
 pub use window::run;
 
 use crate::dispatch::{Post, contain};
+
+/// Schedules `work` once on the main run loop in both normal modes
+/// (`kCFRunLoopCommonModes`) and AppKit's modal termination mode
+/// (`NSModalPanelRunLoopMode`), so wakes, dialog presentation, file-write
+/// replies, and quit-retry callbacks still run while AppKit waits on
+/// `NSTerminateLater`.
+pub(super) fn post_main(work: impl FnOnce() + Send + 'static) {
+	use block2::{DynBlock, RcBlock};
+	use dispatch2::DispatchQueue;
+	use objc2_core_foundation::{CFArray, CFRunLoop, CFString, CFType, kCFRunLoopCommonModes};
+	use parking_lot::Mutex;
+
+	// SAFETY: `kCFRunLoopCommonModes` is an immutable CoreFoundation constant.
+	if let Some(main) = CFRunLoop::main()
+		&& let Some(common) = unsafe { kCFRunLoopCommonModes }
+	{
+		let modal = CFString::from_static_str("NSModalPanelRunLoopMode");
+		let modes = CFArray::from_objects(&[common, &*modal]);
+		let slot = Mutex::new(Some(work));
+		let block = RcBlock::new(move || {
+			if let Some(work) = slot.lock().take() {
+				contain(work);
+			}
+		});
+		unsafe extern "C-unwind" {
+			fn CFRunLoopPerformBlock(rl: &CFRunLoop, mode: &CFType, block: &DynBlock<dyn Fn()>);
+		}
+		// SAFETY: `main` is the live main `CFRunLoop`, `modes` is a valid
+		// `CFArray` of run-loop mode strings (`&CFType`), and `block` is a
+		// heap-allocated `RcBlock` copied by CoreFoundation before returning.
+		unsafe {
+			CFRunLoopPerformBlock(&main, modes.as_ref(), &block);
+		}
+		main.wake_up();
+		return;
+	}
+	DispatchQueue::main().post(work);
+}
 
 /// The process's main bundle; `None` when macOS cannot locate the
 /// executable the process runs, where `NSBundle::mainBundle` panics (a

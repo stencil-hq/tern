@@ -205,6 +205,9 @@ pub fn poll(app: &mut Tern, id: u64) -> bool {
 					&why,
 				);
 				execute::project_unsaved(app, id);
+				if close {
+					super::cancel_closing(app, id);
+				}
 			},
 		},
 	}
@@ -316,6 +319,9 @@ pub fn ask_save_as(app: &mut Tern, id: u64, close: bool) {
 			save_to(app, id, &sqbpro::with_extension(&file.path), close);
 		} else {
 			execute::project_unsaved(app, id);
+			if close {
+				super::cancel_closing(app, id);
+			}
 		}
 		app.render();
 	});

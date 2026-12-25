@@ -241,8 +241,11 @@ pub fn poll(app: &mut Tern, id: u64) -> bool {
 			Err(message) => {
 				tracing::warn!(id, job = %task.fail, "tools job failed");
 				stencil_kit::toast_level(&mut app.ui, ToastLevel::Error, &task.fail, &message);
-				if matches!(task.then, Then::ProjectSaved { .. }) {
+				if let Then::ProjectSaved { close, .. } = task.then {
 					execute::project_unsaved(app, id);
+					if close {
+						super::cancel_closing(app, id);
+					}
 				}
 			},
 		}

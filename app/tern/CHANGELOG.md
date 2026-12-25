@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- Quitting Tern from the menu bar, the Dock, or system shutdown could bypass unsaved-work prompts and confirmation dialogs or skip saving window state
+
 ## 1.0.4
 
 ### Added

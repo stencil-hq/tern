@@ -695,6 +695,10 @@ impl Host {
 	/// them).
 	pub const fn quit(&mut self) {}
 
+	/// No-op: only macOS replies to `applicationShouldTerminate:`
+	/// asynchronously.
+	pub const fn cancel_quit(&mut self) {}
+
 	/// No-op: the app's one window is the system's to close (devtools and
 	/// other window docs call it on every host).
 	pub const fn close(&mut self) {}

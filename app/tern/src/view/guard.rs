@@ -179,20 +179,13 @@ pub fn close_tabs(app: &mut Tern, ids: &[u64]) -> Closing {
 	}
 }
 
-/// Whether a message box asks before quitting.
-///
-/// Quitting (⌘Q, Quit Tern in the menus and the palette) was asked, its
-/// unsaved databases and notebooks settled; the box asks first, as closing
-/// the last window does ([`window_requested`]), per
-/// [`Settings::confirm_close`](crate::settings::Settings::confirm_close)
-/// and the window's busy programs. Its answer quits
-/// ([`super::ask::quit_tern`]).
-pub fn quit(app: &mut Tern) -> bool {
-	let running = running(app, Target::Window);
+/// Whether a message box asks before quitting under `attempt` given all
+/// windows' `running` busy program labels (`Settings::confirm_close`).
+pub fn asks_quit(app: &mut Tern, attempt: u64, running: &[String]) -> bool {
 	if !asks(app.session.settings.confirm_close, running.len()) {
 		return false;
 	}
-	super::ask::quit_tern(app, &running);
+	super::ask::quit_tern(app, attempt, running);
 	true
 }
 

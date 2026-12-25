@@ -12,7 +12,6 @@ use std::{
 	mem::ManuallyDrop,
 };
 
-use dispatch2::DispatchQueue;
 use objc2::{
 	DefinedClass, MainThreadOnly, define_class, msg_send,
 	rc::Retained,
@@ -21,12 +20,12 @@ use objc2::{
 #[cfg(feature = "tray")]
 use objc2_app_kit::NSMenu;
 use objc2_app_kit::{
-	NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions,
-	NSBackingStoreType, NSButton, NSColor, NSFloatingWindowLevel, NSPanel, NSResponder, NSScreen,
-	NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-	NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
-	NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTabbingMode,
-	NSWindowTitleVisibility,
+	NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+	NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor,
+	NSFloatingWindowLevel, NSPanel, NSResponder, NSScreen, NSStatusWindowLevel, NSView,
+	NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+	NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState,
+	NSWindowStyleMask, NSWindowTabbingMode, NSWindowTitleVisibility,
 };
 use objc2_core_graphics::CGDisplayIsBuiltin;
 use objc2_foundation::{
@@ -35,9 +34,9 @@ use objc2_foundation::{
 };
 
 use super::{
-	Post as _, app_events,
+	app_events,
 	host::{Host, Window},
-	menu, system,
+	menu, post_main, system,
 	view::{StencilView, ViewConfig},
 };
 use crate::{App, Chrome, DRect, DVec2, Event, Level, Material, Vec2, WindowOptions};
@@ -56,6 +55,536 @@ thread_local! {
 	/// closes. Never dropped: the process exits with its windows.
 	static OPEN_WINDOWS: ManuallyDrop<RefCell<Vec<OpenWindow>>> =
 		const { ManuallyDrop::new(RefCell::new(Vec::new())) };
+
+	/// Process-wide termination state coordinating `applicationShouldTerminate:`
+	/// with programmatic `Host::quit()` and `Host::cancel_quit()`.
+	static TERMINATE: Cell<TerminateMachine> = const { Cell::new(TerminateMachine::new()) };
+}
+
+/// Phase of an AppKit termination sequence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TerminateState {
+	/// No termination is under way.
+	#[default]
+	Idle,
+	/// Inside `applicationShouldTerminate:`, routing [`Event::QuitRequested`].
+	Asking,
+	/// [`terminate`] ran synchronously while in `Asking`:
+	/// `applicationShouldTerminate:` will return `TerminateNow`.
+	ConfirmedInCallback,
+	/// [`cancel_terminate`] ran synchronously while in `Asking`:
+	/// `applicationShouldTerminate:` will return `TerminateCancel`.
+	CanceledInCallback,
+	/// AppKit is waiting for one `replyToApplicationShouldTerminate:` call.
+	AwaitingReply,
+	/// Termination was committed (`terminate:` or `reply(true)` already sent).
+	Committed,
+}
+
+/// Pure reply mirror of `NSApplicationTerminateReply` for unit testing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminateReply {
+	Now,
+	Cancel,
+	Later,
+}
+
+impl TerminateReply {
+	const fn into_ns(self) -> NSApplicationTerminateReply {
+		match self {
+			Self::Now => NSApplicationTerminateReply::TerminateNow,
+			Self::Cancel => NSApplicationTerminateReply::TerminateCancel,
+			Self::Later => NSApplicationTerminateReply::TerminateLater,
+		}
+	}
+}
+
+/// What [`terminate`] must tell AppKit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminateAction {
+	/// Already confirmed or committed; do not re-enter AppKit.
+	None,
+	/// Complete an outstanding `TerminateLater` with `YES`.
+	ReplyNow,
+	/// Initiate a fresh `NSApplication.terminate:`.
+	CallTerminate,
+}
+
+/// What [`cancel_terminate`] must tell AppKit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CancelAction {
+	/// No `TerminateLater` reply is currently pending.
+	None,
+	/// Complete an outstanding `TerminateLater` with `NO`.
+	ReplyCancel,
+}
+
+/// Decision on entering `applicationShouldTerminate:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BeginResult {
+	/// Return immediately without mutating outer state.
+	Reply(TerminateReply),
+	/// Route [`Event::QuitRequested`] to attached candidates.
+	Route,
+}
+
+/// Decision on leaving `applicationShouldTerminate:` after candidate routing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FinishAction {
+	/// Return `reply` directly to AppKit.
+	Reply(TerminateReply),
+	/// Return `TerminateCancel` and retry once busy callbacks unwind.
+	CancelAndRetry { schedule: bool },
+}
+
+/// Pure state machine governing `applicationShouldTerminate:`,
+/// [`terminate`], [`cancel_terminate`], and coalesced busy-candidate retries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TerminateMachine {
+	state:         TerminateState,
+	pending_retry: bool,
+	retry_posted:  bool,
+}
+
+impl TerminateMachine {
+	const fn new() -> Self {
+		Self { state: TerminateState::Idle, pending_retry: false, retry_posted: false }
+	}
+
+	const fn is_resolved_in_callback(self) -> bool {
+		matches!(
+			self.state,
+			TerminateState::ConfirmedInCallback
+				| TerminateState::CanceledInCallback
+				| TerminateState::Committed
+		)
+	}
+
+	const fn on_cancel_terminate(&mut self) -> CancelAction {
+		match self.state {
+			TerminateState::Asking => {
+				self.state = TerminateState::CanceledInCallback;
+				CancelAction::None
+			},
+			TerminateState::AwaitingReply => {
+				self.state = TerminateState::Idle;
+				self.pending_retry = false;
+				self.retry_posted = false;
+				CancelAction::ReplyCancel
+			},
+			TerminateState::Idle
+			| TerminateState::CanceledInCallback
+			| TerminateState::ConfirmedInCallback
+			| TerminateState::Committed => CancelAction::None,
+		}
+	}
+
+	const fn on_terminate(&mut self) -> TerminateAction {
+		self.pending_retry = false;
+		self.retry_posted = false;
+		match self.state {
+			TerminateState::Idle => {
+				self.state = TerminateState::Committed;
+				TerminateAction::CallTerminate
+			},
+			TerminateState::Asking | TerminateState::CanceledInCallback => {
+				self.state = TerminateState::ConfirmedInCallback;
+				TerminateAction::None
+			},
+			TerminateState::ConfirmedInCallback | TerminateState::Committed => TerminateAction::None,
+			TerminateState::AwaitingReply => {
+				self.state = TerminateState::Committed;
+				TerminateAction::ReplyNow
+			},
+		}
+	}
+
+	const fn on_terminate_returned(&mut self) {
+		if matches!(self.state, TerminateState::Committed) {
+			self.state = TerminateState::Idle;
+		}
+	}
+
+	const fn on_all_windows_closed(&mut self) -> bool {
+		if matches!(self.state, TerminateState::AwaitingReply) {
+			self.state = TerminateState::Committed;
+			self.pending_retry = false;
+			self.retry_posted = false;
+			true
+		} else {
+			false
+		}
+	}
+
+	const fn begin_should_terminate(&mut self) -> BeginResult {
+		match self.state {
+			TerminateState::Committed => BeginResult::Reply(TerminateReply::Now),
+			TerminateState::Asking
+			| TerminateState::ConfirmedInCallback
+			| TerminateState::CanceledInCallback
+			| TerminateState::AwaitingReply => BeginResult::Reply(TerminateReply::Cancel),
+			TerminateState::Idle => {
+				self.state = TerminateState::Asking;
+				BeginResult::Route
+			},
+		}
+	}
+
+	/// Completes `applicationShouldTerminate:`.
+	///
+	/// Consuming [`Event::QuitRequested`] without a synchronous `quit()` or
+	/// `cancel_quit()` holds the original termination request open via
+	/// `NSTerminateLater` when `can_defer` is true (no outer platform
+	/// callback/command drain or busy view client sits on the stack), so
+	/// macOS logout/shutdown resumes if the user approves a prompt and
+	/// cancels if the user declines.
+	const fn finish_should_terminate(
+		&mut self,
+		consumed: bool,
+		had_busy: bool,
+		can_defer: bool,
+	) -> FinishAction {
+		match self.state {
+			TerminateState::ConfirmedInCallback => {
+				self.state = TerminateState::Committed;
+				self.pending_retry = false;
+				self.retry_posted = false;
+				FinishAction::Reply(TerminateReply::Now)
+			},
+			TerminateState::CanceledInCallback => {
+				self.state = TerminateState::Idle;
+				self.pending_retry = false;
+				self.retry_posted = false;
+				FinishAction::Reply(TerminateReply::Cancel)
+			},
+			TerminateState::Asking if consumed && can_defer => {
+				self.state = TerminateState::AwaitingReply;
+				self.pending_retry = false;
+				self.retry_posted = false;
+				FinishAction::Reply(TerminateReply::Later)
+			},
+			TerminateState::Asking if consumed => {
+				// Re-entrant callback/drain is on the stack: do not enter
+				// AppKit's modal termination wait; completion uses `Host::quit()`
+				// once the outer stack unwinds.
+				self.state = TerminateState::Idle;
+				self.pending_retry = false;
+				self.retry_posted = false;
+				FinishAction::Reply(TerminateReply::Cancel)
+			},
+			TerminateState::Asking if had_busy => {
+				self.state = TerminateState::Idle;
+				self.pending_retry = true;
+				// If the blocking callback already unwound (`can_defer`),
+				// post now; otherwise `on_callbacks_unwound` posts once it does.
+				let schedule = can_defer && !self.retry_posted;
+				if schedule {
+					self.retry_posted = true;
+				}
+				FinishAction::CancelAndRetry { schedule }
+			},
+			TerminateState::Asking => {
+				self.state = TerminateState::Committed;
+				self.pending_retry = false;
+				self.retry_posted = false;
+				FinishAction::Reply(TerminateReply::Now)
+			},
+			TerminateState::Committed => FinishAction::Reply(TerminateReply::Now),
+			TerminateState::Idle | TerminateState::AwaitingReply => {
+				FinishAction::Reply(TerminateReply::Cancel)
+			},
+		}
+	}
+
+	const fn abort_should_terminate(&mut self) {
+		if matches!(
+			self.state,
+			TerminateState::Asking
+				| TerminateState::ConfirmedInCallback
+				| TerminateState::CanceledInCallback
+		) {
+			self.state = TerminateState::Idle;
+		}
+	}
+
+	const fn has_pending_retry(self) -> bool {
+		matches!(self.state, TerminateState::Idle) && self.pending_retry && !self.retry_posted
+	}
+
+	const fn on_callbacks_unwound(&mut self) -> bool {
+		if self.has_pending_retry() {
+			self.retry_posted = true;
+			true
+		} else {
+			false
+		}
+	}
+
+	const fn begin_retry(&mut self) -> bool {
+		self.retry_posted = false;
+		if matches!(self.state, TerminateState::Idle) && self.pending_retry {
+			self.pending_retry = false;
+			true
+		} else {
+			false
+		}
+	}
+
+	const fn rearm_retry(&mut self, can_schedule_now: bool) -> bool {
+		if !matches!(self.state, TerminateState::Idle) {
+			return false;
+		}
+		self.pending_retry = true;
+		if can_schedule_now && !self.retry_posted {
+			self.retry_posted = true;
+			true
+		} else {
+			false
+		}
+	}
+}
+
+/// Candidate window metadata used to compute app-level quit routing order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CandidateMeta {
+	index:    usize,
+	attached: bool,
+	visible:  bool,
+	is_key:   bool,
+	is_main:  bool,
+}
+
+/// Orders attached candidate indices by routing priority:
+/// key window -> main window -> other visible windows -> remaining windows,
+/// deduplicated while preserving opening order within each tier.
+fn order_candidates(entries: &[CandidateMeta]) -> Vec<usize> {
+	let mut ordered = Vec::with_capacity(entries.len());
+	let mut push = |index: usize| {
+		if !ordered.contains(&index) {
+			ordered.push(index);
+		}
+	};
+	for entry in entries.iter().filter(|e| e.attached && e.is_key) {
+		push(entry.index);
+	}
+	for entry in entries.iter().filter(|e| e.attached && e.is_main) {
+		push(entry.index);
+	}
+	for entry in entries.iter().filter(|e| e.attached && e.visible) {
+		push(entry.index);
+	}
+	for entry in entries.iter().filter(|e| e.attached) {
+		push(entry.index);
+	}
+	ordered
+}
+
+/// Retained attached candidate views in [`order_candidates`] priority order,
+/// snapshotted so `OPEN_WINDOWS` is never borrowed across app callbacks.
+fn candidate_views(mtm: MainThreadMarker) -> Vec<Retained<StencilView>> {
+	let app = NSApplication::sharedApplication(mtm);
+	let key = app.keyWindow();
+	let main = app.mainWindow();
+	OPEN_WINDOWS.with(|open| {
+		let open = open.borrow();
+		let meta: Vec<CandidateMeta> = open
+			.iter()
+			.enumerate()
+			.map(|(index, entry)| CandidateMeta {
+				index,
+				attached: entry.delegate.ivars().is_attached(),
+				visible: entry.window.isVisible(),
+				is_key: key.as_deref() == Some(&*entry.window),
+				is_main: main.as_deref() == Some(&*entry.window),
+			})
+			.collect();
+		order_candidates(&meta)
+			.into_iter()
+			.map(|index| open[index].delegate.ivars().clone())
+			.collect()
+	})
+}
+
+/// Resets an outer `should_terminate` pass if a callback unwinds.
+struct ShouldTerminateGuard {
+	armed: bool,
+}
+
+impl ShouldTerminateGuard {
+	const fn new() -> Self {
+		Self { armed: true }
+	}
+
+	const fn disarm(&mut self) {
+		self.armed = false;
+	}
+}
+
+impl Drop for ShouldTerminateGuard {
+	fn drop(&mut self) {
+		if self.armed {
+			TERMINATE.with(|cell| {
+				let mut machine = cell.get();
+				machine.abort_should_terminate();
+				cell.set(machine);
+			});
+		}
+	}
+}
+
+/// Routes [`Event::QuitRequested`] across attached candidates in priority
+/// order. Returns `(consumed, had_busy)`.
+fn route_quit_request(mtm: MainThreadMarker) -> (bool, bool) {
+	let mut had_busy = false;
+	for view in candidate_views(mtm) {
+		if !view.is_attached() {
+			continue;
+		}
+		match view.try_dispatch(Event::QuitRequested) {
+			Some(true) => return (true, had_busy),
+			Some(false) => {
+				if TERMINATE.with(|cell| cell.get().is_resolved_in_callback()) {
+					return (false, had_busy);
+				}
+			},
+			None => had_busy = true,
+		}
+	}
+	(false, had_busy)
+}
+
+/// Whether any attached window's app client is currently borrowed on the
+/// stack.
+fn any_view_busy() -> bool {
+	OPEN_WINDOWS.with(|open| {
+		open
+			.borrow()
+			.iter()
+			.any(|entry| entry.delegate.ivars().is_busy())
+	})
+}
+
+/// Whether it is safe to enter AppKit's modal `NSTerminateLater` wait (no
+/// outer callback/drain or borrowed view client can block completion).
+fn can_defer_terminate() -> bool {
+	!crate::window_commands::is_nested() && !any_view_busy()
+}
+
+/// `AppDelegate::applicationShouldTerminate:` handler.
+fn should_terminate(mtm: MainThreadMarker) -> NSApplicationTerminateReply {
+	let begin = TERMINATE.with(|cell| {
+		let mut machine = cell.get();
+		let result = machine.begin_should_terminate();
+		cell.set(machine);
+		result
+	});
+	match begin {
+		BeginResult::Reply(reply) => return reply.into_ns(),
+		BeginResult::Route => {},
+	}
+	// If any outer callback/drain is active or any attached sibling's client
+	// is currently borrowed, postpone application-wide routing until unwind so
+	// no window commits Phase 2 against a busy sibling's stale cached state.
+	let (consumed, had_busy) = if can_defer_terminate() {
+		let mut guard = ShouldTerminateGuard::new();
+		let res = route_quit_request(mtm);
+		guard.disarm();
+		res
+	} else {
+		(false, true)
+	};
+	let can_defer = can_defer_terminate();
+	let finish = TERMINATE.with(|cell| {
+		let mut machine = cell.get();
+		let action = machine.finish_should_terminate(consumed, had_busy, can_defer);
+		cell.set(machine);
+		action
+	});
+	match finish {
+		FinishAction::Reply(reply) => reply.into_ns(),
+		FinishAction::CancelAndRetry { schedule } => {
+			if schedule {
+				post_main(resume_pending_quit);
+			}
+			NSApplicationTerminateReply::TerminateCancel
+		},
+	}
+}
+
+/// Called once the outermost callback and command drain finish unwinding:
+/// wakes a pending busy-candidate quit retry without spinning.
+pub fn on_callbacks_unwound() {
+	if !TERMINATE.with(|cell| cell.get().has_pending_retry()) {
+		return;
+	}
+	if any_view_busy() {
+		return;
+	}
+	let schedule = TERMINATE.with(|cell| {
+		let mut machine = cell.get();
+		let schedule = machine.on_callbacks_unwound();
+		cell.set(machine);
+		schedule
+	});
+	if schedule {
+		post_main(resume_pending_quit);
+	}
+}
+
+/// Retries a quit request that encountered a busy (re-entrant) candidate once
+/// the main thread unwinds, preserving full multi-candidate routing.
+fn resume_pending_quit() {
+	let Some(mtm) = MainThreadMarker::new() else {
+		return;
+	};
+	let proceed = TERMINATE.with(|cell| {
+		let mut machine = cell.get();
+		let ok = machine.begin_retry();
+		cell.set(machine);
+		ok
+	});
+	if !proceed {
+		return;
+	}
+	let (consumed, had_busy) = if can_defer_terminate() {
+		route_quit_request(mtm)
+	} else {
+		(false, true)
+	};
+	if consumed || TERMINATE.with(|cell| cell.get().state != TerminateState::Idle) {
+		return;
+	}
+	if had_busy {
+		let can_now = can_defer_terminate();
+		let schedule = TERMINATE.with(|cell| {
+			let mut machine = cell.get();
+			let schedule = machine.rearm_retry(can_now);
+			cell.set(machine);
+			schedule
+		});
+		if schedule {
+			post_main(resume_pending_quit);
+		}
+	} else {
+		terminate(mtm);
+	}
+}
+
+/// Cancels an active `applicationShouldTerminate:` request, replying `NO` to
+/// AppKit when waiting on `NSTerminateLater`.
+pub(super) fn cancel_terminate(mtm: MainThreadMarker) {
+	let action = TERMINATE.with(|cell| {
+		let mut machine = cell.get();
+		let action = machine.on_cancel_terminate();
+		cell.set(machine);
+		action
+	});
+	match action {
+		CancelAction::None => {},
+		CancelAction::ReplyCancel => {
+			NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(false);
+		},
+	}
 }
 
 /// Every open window's view whose app is attached, in opening order: the
@@ -234,6 +763,16 @@ define_class!(
 			!is_accessory(sender)
 		}
 
+		// Native Quit (app menu `Role::Quit`, Dock Quit, logout/shutdown):
+		// route through `Event::QuitRequested` unless already committed.
+		#[unsafe(method(applicationShouldTerminate:))]
+		fn application_should_terminate(
+			&self,
+			_sender: &NSApplication,
+		) -> NSApplicationTerminateReply {
+			should_terminate(self.mtm())
+		}
+
 		// `terminate:` exits the process once this returns: the last chance
 		// for what the app queued to finish on its way out.
 		#[unsafe(method(applicationWillTerminate:))]
@@ -376,7 +915,7 @@ define_class!(
 			// Released once AppKit is done closing, never inside the
 			// delegate's own callback.
 			let delegate = std::ptr::from_ref(self).addr();
-			DispatchQueue::main().post(move || forget_window(delegate));
+			post_main(move || forget_window(delegate));
 		}
 	}
 );
@@ -512,8 +1051,19 @@ fn forget_window(delegate: usize) {
 	if let Some((closed, last)) = closed {
 		closed.window.setDelegate(None);
 		let mtm = closed.window.mtm();
-		if last && is_accessory(&NSApplication::sharedApplication(mtm)) {
-			terminate(mtm);
+		if last {
+			let app = NSApplication::sharedApplication(mtm);
+			let reply = TERMINATE.with(|cell| {
+				let mut machine = cell.get();
+				let reply = machine.on_all_windows_closed();
+				cell.set(machine);
+				reply
+			});
+			if reply {
+				app.replyToApplicationShouldTerminate(true);
+			} else if is_accessory(&app) {
+				terminate(mtm);
+			}
 		}
 	}
 }
@@ -523,11 +1073,41 @@ fn forget_window(delegate: usize) {
 /// alert forward and cancel termination. Lift that veto only here, without
 /// answering the alert or changing how AppKit handles a Dock quit request.
 pub(super) fn terminate(mtm: MainThreadMarker) {
-	let app = NSApplication::sharedApplication(mtm);
-	for window in app.windows().iter() {
-		window.setPreventsApplicationTerminationWhenModal(false);
+	let action = TERMINATE.with(|cell| {
+		let mut machine = cell.get();
+		let action = machine.on_terminate();
+		cell.set(machine);
+		action
+	});
+	match action {
+		TerminateAction::None => {},
+		TerminateAction::ReplyNow => {
+			NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(true);
+		},
+		TerminateAction::CallTerminate => {
+			let app = NSApplication::sharedApplication(mtm);
+			let modal_vetoed: Vec<Retained<NSWindow>> = app
+				.windows()
+				.iter()
+				.filter(|window| window.preventsApplicationTerminationWhenModal())
+				.collect();
+			for window in &modal_vetoed {
+				window.setPreventsApplicationTerminationWhenModal(false);
+			}
+			app.terminate(None);
+			// `terminate:` normally exits the process and never returns; if
+			// AppKit refused termination anyway, restore modal flags and state.
+			for window in &modal_vetoed {
+				window.setPreventsApplicationTerminationWhenModal(true);
+			}
+			TERMINATE.with(|cell| {
+				let mut machine = cell.get();
+				machine.on_terminate_returned();
+				cell.set(machine);
+			});
+			tracing::warn!("NSApplication.terminate: returned without terminating");
+		},
 	}
-	app.terminate(None);
 }
 
 /// Creates and configures a window, registers it, attaches the app and
@@ -840,5 +1420,249 @@ pub fn titlebar_double_click(window: &NSWindow) {
 			window.miniaturize(None);
 		},
 		None => window.zoom(None),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn synchronous_confirm_returns_now_and_ignores_duplicate_terminate() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		// First Host::quit() inside applicationShouldTerminate: confirms
+		// without recursively invoking NSApp.terminate:.
+		assert_eq!(m.on_terminate(), TerminateAction::None);
+		assert_eq!(m.state, TerminateState::ConfirmedInCallback);
+		// A second Host::quit() before the delegate returns must not recurse.
+		assert_eq!(m.on_terminate(), TerminateAction::None);
+		assert_eq!(m.state, TerminateState::ConfirmedInCallback);
+		// A nested applicationShouldTerminate: must not reset outer state.
+		assert_eq!(m.begin_should_terminate(), BeginResult::Reply(TerminateReply::Cancel));
+		assert_eq!(m.state, TerminateState::ConfirmedInCallback);
+		// Confirmed wins even if the candidate returned unconsumed.
+		assert_eq!(
+			m.finish_should_terminate(false, false, true),
+			FinishAction::Reply(TerminateReply::Now)
+		);
+		assert_eq!(m.state, TerminateState::Committed);
+		// Committed Host::quit() is idempotent.
+		assert_eq!(m.on_terminate(), TerminateAction::None);
+		assert_eq!(m.begin_should_terminate(), BeginResult::Reply(TerminateReply::Now));
+	}
+
+	#[test]
+	fn consumed_quit_holds_terminate_later_and_completes_once() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(
+			m.finish_should_terminate(true, false, true),
+			FinishAction::Reply(TerminateReply::Later)
+		);
+		assert_eq!(m.state, TerminateState::AwaitingReply);
+		// Re-entrant terminate request while awaiting reply is ignored.
+		assert_eq!(m.begin_should_terminate(), BeginResult::Reply(TerminateReply::Cancel));
+		assert_eq!(m.state, TerminateState::AwaitingReply);
+		// Final Host::quit() replies YES once, never initiating a second
+		// terminate:.
+		assert_eq!(m.on_terminate(), TerminateAction::ReplyNow);
+		assert_eq!(m.state, TerminateState::Committed);
+		assert_eq!(m.on_terminate(), TerminateAction::None);
+		// Late cancel after commit is ignored.
+		assert_eq!(m.on_cancel_terminate(), CancelAction::None);
+	}
+
+	#[test]
+	fn consumed_quit_cancel_replies_no_and_allows_subsequent_quits() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(
+			m.finish_should_terminate(true, false, true),
+			FinishAction::Reply(TerminateReply::Later)
+		);
+		assert_eq!(m.state, TerminateState::AwaitingReply);
+		assert_eq!(m.on_cancel_terminate(), CancelAction::ReplyCancel);
+		assert_eq!(m.state, TerminateState::Idle);
+		// Duplicate cancel in Idle is a no-op.
+		assert_eq!(m.on_cancel_terminate(), CancelAction::None);
+		// User retries later and commits programmatically via Host::quit().
+		assert_eq!(m.on_terminate(), TerminateAction::CallTerminate);
+		assert_eq!(m.state, TerminateState::Committed);
+		assert_eq!(m.begin_should_terminate(), BeginResult::Reply(TerminateReply::Now));
+	}
+
+	#[test]
+	fn synchronous_cancel_inside_callback_returns_cancel_immediately() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(m.on_cancel_terminate(), CancelAction::None);
+		assert_eq!(m.state, TerminateState::CanceledInCallback);
+		assert_eq!(
+			m.finish_should_terminate(true, false, true),
+			FinishAction::Reply(TerminateReply::Cancel)
+		);
+		assert_eq!(m.state, TerminateState::Idle);
+	}
+
+	#[test]
+	fn consumed_quit_under_nested_callback_or_busy_sibling_cancels_instead_of_deadlocking() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		// Another window's client is borrowed or window_commands is nested:
+		// refusing TerminateLater avoids a modal-loop circular wait.
+		assert_eq!(
+			m.finish_should_terminate(true, true, false),
+			FinishAction::Reply(TerminateReply::Cancel)
+		);
+		assert_eq!(m.state, TerminateState::Idle);
+		// Once the outer callback unwinds and cleanup finishes, Host::quit()
+		// commits cleanly via CallTerminate.
+		assert_eq!(m.on_terminate(), TerminateAction::CallTerminate);
+		assert_eq!(m.state, TerminateState::Committed);
+	}
+
+	#[test]
+	fn all_windows_closing_while_awaiting_reply_completes_termination() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(
+			m.finish_should_terminate(true, false, true),
+			FinishAction::Reply(TerminateReply::Later)
+		);
+		assert!(m.on_all_windows_closed());
+		assert_eq!(m.state, TerminateState::Committed);
+		assert!(!m.on_all_windows_closed());
+	}
+
+	#[test]
+	fn unconsumed_with_no_busy_candidates_terminates_now() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(
+			m.finish_should_terminate(false, false, true),
+			FinishAction::Reply(TerminateReply::Now)
+		);
+		assert_eq!(m.state, TerminateState::Committed);
+	}
+
+	#[test]
+	fn busy_candidate_coalesces_two_native_requests_and_wakes_on_unwind() {
+		let mut m = TerminateMachine::new();
+		// First native request sees a busy candidate while callback stack is
+		// nested: cancels without spinning; waits for on_callbacks_unwound().
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(m.finish_should_terminate(false, true, false), FinishAction::CancelAndRetry {
+			schedule: false,
+		});
+		// Second full native request before unwind still coalesces.
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(m.finish_should_terminate(false, true, false), FinishAction::CancelAndRetry {
+			schedule: false,
+		});
+		// Callback unwinds: schedules exactly one retry.
+		assert!(m.on_callbacks_unwound());
+		assert!(!m.on_callbacks_unwound());
+		assert!(m.begin_retry());
+		assert!(!m.begin_retry());
+		// A programmatic terminate clears any pending retry.
+		assert!(!m.rearm_retry(false));
+		assert_eq!(m.on_terminate(), TerminateAction::CallTerminate);
+		assert!(!m.on_callbacks_unwound());
+		assert!(!m.begin_retry());
+	}
+
+	#[test]
+	fn busy_sibling_postpones_routing_until_unwind_without_committing() {
+		let mut m = TerminateMachine::new();
+		assert!(!m.has_pending_retry());
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		// Busy sibling/nested callback skips routing (`consumed = false, had_busy
+		// = true, can_defer = false`).
+		assert_eq!(m.finish_should_terminate(false, true, false), FinishAction::CancelAndRetry {
+			schedule: false,
+		});
+		assert_eq!(m.state, TerminateState::Idle);
+		assert!(m.has_pending_retry());
+		// Outermost unwind schedules exactly one retry.
+		assert!(m.on_callbacks_unwound());
+		assert!(!m.has_pending_retry());
+		assert!(!m.on_callbacks_unwound());
+		assert!(m.begin_retry());
+		// After unwind, consumed quit holds TerminateLater cleanly.
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(
+			m.finish_should_terminate(true, false, true),
+			FinishAction::Reply(TerminateReply::Later)
+		);
+	}
+
+	#[test]
+	fn unexpected_terminate_return_resets_committed_to_idle() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.on_terminate(), TerminateAction::CallTerminate);
+		assert_eq!(m.state, TerminateState::Committed);
+		m.on_terminate_returned();
+		assert_eq!(m.state, TerminateState::Idle);
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+	}
+
+	#[test]
+	fn unwind_abort_resets_asking_without_touching_committed_or_awaiting() {
+		let mut m = TerminateMachine::new();
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		m.abort_should_terminate();
+		assert_eq!(m.state, TerminateState::Idle);
+
+		assert_eq!(m.begin_should_terminate(), BeginResult::Route);
+		assert_eq!(
+			m.finish_should_terminate(true, false, true),
+			FinishAction::Reply(TerminateReply::Later)
+		);
+		m.abort_should_terminate();
+		assert_eq!(m.state, TerminateState::AwaitingReply);
+	}
+
+	#[test]
+	fn candidate_ordering_prioritizes_key_then_main_then_visible_then_hidden() {
+		let meta = |index, attached, visible, is_key, is_main| CandidateMeta {
+			index,
+			attached,
+			visible,
+			is_key,
+			is_main,
+		};
+		// Key and main refer to the same view: deduplicated.
+		assert_eq!(
+			order_candidates(&[meta(0, true, true, false, false), meta(1, true, true, true, true)]),
+			vec![1, 0]
+		);
+		// Key is an auxiliary panel (e.g. devtools), main is the document window.
+		assert_eq!(
+			order_candidates(&[
+				meta(0, true, false, false, false),
+				meta(1, true, true, false, true),
+				meta(2, true, true, true, false),
+			]),
+			vec![2, 1, 0]
+		);
+		// Native About panel is key (not in OPEN_WINDOWS) and main is nil:
+		// visible windows precede hidden ones, detached windows skipped.
+		assert_eq!(
+			order_candidates(&[
+				meta(0, false, true, false, false),
+				meta(1, true, false, false, false),
+				meta(2, true, true, false, false),
+			]),
+			vec![2, 1]
+		);
+		// All windows hidden/minimized: opening order preserved.
+		assert_eq!(
+			order_candidates(&[
+				meta(0, true, false, false, false),
+				meta(1, true, false, false, false)
+			]),
+			vec![0, 1]
+		);
 	}
 }

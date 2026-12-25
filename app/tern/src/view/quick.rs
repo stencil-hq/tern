@@ -150,6 +150,8 @@ pub struct Quick {
 	/// The vibrancy clip set last (the reveal, macOS).
 	#[cfg(target_os = "macos")]
 	clip:     Option<(Rect, f64)>,
+	/// Finalized as the last main window closed ([`finish_closing`]).
+	closed:   bool,
 }
 
 /// The quick terminal's window options.
@@ -258,8 +260,13 @@ pub const fn reveal(app: &mut Tern) {
 /// setting keeps it ([`Settings::quick_autohide`]).
 ///
 /// [`Settings::quick_autohide`]: crate::settings::Settings::quick_autohide
-pub const fn blurred(app: &mut Tern) {
+pub fn blurred(app: &mut Tern) {
 	let autohide = app.session.settings.quick_autohide;
+	// Do not roll up while a native dialog sheet (e.g. unsaved-work prompt)
+	// took key status from the quick terminal.
+	if app.system.dialogs().next().is_some() {
+		return;
+	}
 	if let Some(quick) = app.desktop.quick.as_mut()
 		&& autohide
 		&& quick.shown
@@ -315,6 +322,51 @@ pub fn keep(app: &mut Tern) {
 	app.render();
 }
 
+/// Outcome of finalizing the quick terminal when the last main window closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinishClosing {
+	/// The quick terminal was not asked to close with the last main window.
+	None,
+	/// Unsaved SQLite or notebook work in the quick terminal started a guarded
+	/// quit review; keep the window open until the user decides.
+	Reviewing,
+	/// The quick terminal finalized (`window::quit` + `leave_daemon`) and may
+	/// now close or terminate.
+	Closed,
+}
+
+/// Finalizes the quick terminal once the last main window closed
+/// ([`super::windows::close`]): reviews any unsaved SQLite or notebook data
+/// first, otherwise runs its quit cleanup and leaves the daemon once.
+pub fn finish_closing(app: &mut Tern) -> FinishClosing {
+	let Some(q) = app.desktop.quick.as_ref() else {
+		return FinishClosing::None;
+	};
+	if q.closed {
+		return FinishClosing::Closed;
+	}
+	// Consume any pending last-main-window closing handoff even when a quit
+	// review is already active so cancelling the review cannot immediately
+	// re-trigger closing.
+	let closing = super::windows::take_quick_closing(app);
+	if super::windows::is_reviewing() {
+		return FinishClosing::Reviewing;
+	}
+	if !closing {
+		return FinishClosing::None;
+	}
+	if super::sqlite::has_unsettled_quit_work(app) || super::notebook::has_unsettled_quit_work(app) {
+		super::windows::begin_quit(app);
+		return FinishClosing::Reviewing;
+	}
+	quick_mut(app).closed = true;
+	let last = super::windows::alone(app);
+	super::window::quit(app, last);
+	#[cfg(desktop)]
+	super::windows::leave_daemon(app);
+	FinishClosing::Closed
+}
+
 /// Brings the quick terminal's window in step, after every event, wake and
 /// frame ([`super::window`]'s turn). Returns whether its window closed (the
 /// last other window did: it keeps its sessions).
@@ -326,11 +378,13 @@ pub fn keep(app: &mut Tern) {
 /// window's vibrancy, and orders the window out once a dismissal settles,
 /// keeping Drop's size as its user left it.
 pub fn sync(app: &mut Tern, host: &mut Host) -> bool {
-	if app.desktop.quick.is_none() {
+	let Some(q) = app.desktop.quick.as_ref() else {
 		return false;
+	};
+	if q.closed {
+		return true;
 	}
-	if super::windows::take_quick_closing(app) {
-		super::window::quit(app, false);
+	if finish_closing(app) == FinishClosing::Closed {
 		host.close();
 		return true;
 	}

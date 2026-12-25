@@ -783,6 +783,10 @@ impl Host {
 		self.win.shared.quitting.set(true);
 	}
 
+	/// No-op: only macOS replies to `applicationShouldTerminate:`
+	/// asynchronously.
+	pub const fn cancel_quit(&mut self) {}
+
 	/// Closes this window after the current callback returns, dropping its
 	/// app; the last window closing ends [`run`](crate::run).
 	pub fn close(&mut self) {

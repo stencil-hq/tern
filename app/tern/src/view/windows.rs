@@ -91,52 +91,66 @@ struct Registry {
 	/// takes one: a window's key leaves with it ([`Registry::closed`]), for
 	/// the next new window to take again (the daemon still gives that one
 	/// another key while it keeps sessions under it).
-	keys:       BTreeSet<String>,
+	keys:            BTreeSet<String>,
 	/// The open windows' slots and wakes.
-	open:       Vec<(u64, stencil_thread::Wake)>,
+	open:            Vec<(u64, stencil_thread::Wake)>,
 	/// Each window's nonzero count of panes with unread agent activity.
 	#[cfg(any(target_os = "macos", test))]
-	unread:     BTreeMap<u64, usize>,
+	unread:          BTreeMap<u64, usize>,
 	/// The count last sent to the process-wide Dock tile; zero clears it.
 	#[cfg(any(target_os = "macos", test))]
-	badged:     usize,
+	badged:          usize,
 	/// The persistent session key of each live slot.
-	open_keys:  BTreeMap<u64, String>,
+	open_keys:       BTreeMap<u64, String>,
 	/// The last slot given.
-	next:       u64,
+	next:            u64,
 	/// A quit under way.
-	quitting:   Option<Quitting>,
+	quitting:        Option<Quitting>,
+	/// Slot that just retired Phase 1 review and set `app.quit = true`,
+	/// closing the admission gap before [`quitting`](Self::quitting) begins.
+	committing_quit: Option<u64>,
+	/// Phase 1 lazy quit review across open windows before
+	/// [`quitting`](Self::quitting).
+	review:          Option<QuitReview>,
+	/// Monotonic quit review attempt counter.
+	quit_attempt:    u64,
+	/// Slot to bring forward when a duplicate quit request arrives while
+	/// another window is showing its quit-review prompt.
+	raise_active:    Option<u64>,
+	/// A quit review was canceled; the next window sync notifies the host
+	/// (`Host::cancel_quit`).
+	cancel_pending:  bool,
 	/// The settings every window follows, as the window that last changed
 	/// one has them ([`sync_global`]).
-	global:     Common,
+	global:          Common,
 	/// The global hotkeys the process registers (from [`Registry::global`]).
-	hotkeys:    Hotkeys,
+	hotkeys:         Hotkeys,
 	/// The window with focus.
-	focused:    Option<u64>,
+	focused:         Option<u64>,
 	/// The window other than the quick terminal that had the focus last:
 	/// panes the quick terminal hands over open there.
-	main:       Option<u64>,
+	main:            Option<u64>,
 	/// The quick terminal.
-	quick:      Quick,
+	quick:           Quick,
 	/// Panes on their way to another window ([`hand_over`], [`move_to`]),
 	/// each with the slot of the window to open them.
-	handoffs:   Vec<(u64, Handoff)>,
+	handoffs:        Vec<(u64, Handoff)>,
 	/// Panes on their way to a new window still opening, by its key: they
 	/// go to its slot once it registers ([`attach`]).
-	arriving:   Vec<(String, Handoff)>,
+	arriving:        Vec<(String, Handoff)>,
 	/// Each open window's title, as it last set it ([`sync`]): what Move
 	/// pane to window… lists.
-	titles:     BTreeMap<u64, String>,
+	titles:          BTreeMap<u64, String>,
 	/// New windows opened to take panes moved to them ([`move_to`]): the
 	/// tab each opened with gives way to those panes.
-	opened_for: BTreeSet<u64>,
+	opened_for:      BTreeSet<u64>,
 	/// The window that carries the updater and the
 	/// tool managers, once one does ([`Registry::inherits`]).
-	carrier:    Option<u64>,
+	carrier:         Option<u64>,
 	/// What the carrier left under way as it closed, for the window that
 	/// takes over ([`leave_pending`]).
 	#[cfg(desktop)]
-	pending:    Pending,
+	pending:         Pending,
 }
 
 /// What the window carrying the updater and the tool managers still did
@@ -199,6 +213,48 @@ enum QuickWindow {
 	Open(u64),
 }
 
+/// Stage of a lazy cross-window quit review ([`QuitReview`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReviewPhase {
+	/// Settling unsaved SQLite and notebook work across open windows.
+	Data,
+	/// Collecting fresh live running-program labels across open windows right
+	/// before the final confirmation prompt.
+	Running,
+	/// Presenting the final `Ask::QuitTern` confirmation on the active window.
+	Confirming,
+}
+
+/// Phase 1 of quitting: every open window settles its unsaved SQLite/notebook
+/// work and reports fresh running programs before any window begins tearing
+/// down ([`Quitting`]).
+struct QuitReview {
+	/// Monotonic attempt id matching `Ask::QuitTern(attempt)`.
+	attempt:         u64,
+	/// Window that started the quit (runs the final confirmation and commit
+	/// when still open).
+	asker:           Option<u64>,
+	/// Window currently driving the active step.
+	active:          u64,
+	/// Current review phase.
+	phase:           ReviewPhase,
+	/// Windows whose SQLite and notebook guards have run at least once during
+	/// this attempt (subsequent visits use `recheck_quit` to preserve Don't
+	/// Save / Discard choices).
+	visited_once:    BTreeSet<u64>,
+	/// Windows whose SQLite and notebook guards settled for this pass.
+	data_settled:    BTreeSet<u64>,
+	/// Windows whose fresh live running programs were sampled after `Data`.
+	running_checked: BTreeSet<u64>,
+	/// Fresh running-program labels per window sampled during `Running`.
+	running:         BTreeMap<u64, Vec<String>>,
+	/// The user already approved `Ask::QuitTern` and we are running a final
+	/// data recheck sweep before committing.
+	confirmed:       bool,
+	/// Whether `active` is waiting on a dialog or in-flight save.
+	asking:          bool,
+}
+
 /// A quit under way: the window that asked runs its quit (and the
 /// update's install or relaunch) last, after every other window ran its
 /// own.
@@ -221,33 +277,37 @@ thread_local! {
 pub struct Window {
 	/// One hello at a time, preserving the order of restored windows.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	opening:  Option<Opening>,
+	opening:        Option<Opening>,
 	/// ⌘N asked for a new window; [`sync`] opens it.
-	new:      bool,
+	new:            bool,
 	/// Panes moved to the new window [`sync`] opens next ([`move_to`]).
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	carried:  Vec<Handoff>,
+	carried:        Vec<Handoff>,
 	/// Launches handed over to this Tern that open windows of their own
 	/// ([`launch`]); [`sync`] opens them.
 	#[cfg(target_os = "linux")]
-	launches: Vec<Launched>,
+	launches:       Vec<Launched>,
 	/// Window keys the tray asked to reopen ([`tray_asked`]); [`sync`]
 	/// opens them.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	reopens:  Vec<String>,
+	reopens:        Vec<String>,
 	/// The quick terminal's hotkey asked for it while none was open:
 	/// [`sync`] opens it.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	quick:    bool,
+	quick:          bool,
 	/// Its entry among the open windows, once it can be woken.
-	slot:     Option<Slot>,
+	slot:           Option<Slot>,
 	/// The process-wide settings as this window last saw them.
-	seen:     Common,
+	seen:           Common,
 	/// The process's window saves of settings as this window last counted
 	/// them ([`follow_saves`]).
-	saves:    u64,
+	saves:          u64,
 	/// The global hotkeys this window holds for the process.
-	held:     Hotkeys,
+	held:           Hotkeys,
+	/// Active quit review attempt for an unattached window (no `Slot`).
+	review_attempt: Option<u64>,
+	/// Pending `Host::cancel_quit()` notification for an unattached window.
+	cancel_quit:    bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -318,6 +378,12 @@ impl Drop for Slot {
 				let mut r = registry.borrow_mut();
 				let held = r.holder() == Some(id);
 				r.closed(id);
+				if r.raise_active == Some(id) {
+					r.raise_active = None;
+				}
+				if r.committing_quit == Some(id) {
+					r.committing_quit = None;
+				}
 				if r.focused == Some(id) {
 					r.focused = None;
 				}
@@ -353,6 +419,68 @@ impl Drop for Slot {
 						}
 					}
 					takeover.extend(r.wake_of(to));
+				}
+				let Registry { open, review: active_review, cancel_pending, raise_active, .. } =
+					&mut *r;
+				let wake_in = |slot: u64| {
+					open
+						.iter()
+						.find(|(open, _)| *open == slot)
+						.map(|(_, wake)| wake.clone())
+				};
+				if let Some(review) = active_review {
+					review.visited_once.remove(&id);
+					review.data_settled.remove(&id);
+					review.running_checked.remove(&id);
+					review.running.remove(&id);
+					if review.asker == Some(id) {
+						review.asker = None;
+					}
+					if review.active == id {
+						if review.asking {
+							*active_review = None;
+							*raise_active = None;
+							*cancel_pending = true;
+							takeover.extend(open.first().map(|(_, wake)| wake.clone()));
+						} else if let Some(next) = match review.phase {
+							ReviewPhase::Data => next_for_data(open, &review.data_settled).or_else(|| {
+								if review.confirmed {
+									review
+										.asker
+										.filter(|&a| wake_in(a).is_some())
+										.or_else(|| open.first().map(|(slot, _)| *slot))
+								} else {
+									next_for_running(open, &review.running_checked, review.asker)
+								}
+							}),
+							ReviewPhase::Running => {
+								next_for_running(open, &review.running_checked, review.asker)
+									.or_else(|| review.asker.filter(|&a| wake_in(a).is_some()))
+									.or_else(|| open.first().map(|(slot, _)| *slot))
+							},
+							ReviewPhase::Confirming => review
+								.asker
+								.filter(|&a| wake_in(a).is_some())
+								.or_else(|| open.first().map(|(slot, _)| *slot)),
+						} {
+							if review.phase == ReviewPhase::Data
+								&& next_for_data(open, &review.data_settled).is_none()
+							{
+								if review.confirmed {
+									review.phase = ReviewPhase::Confirming;
+								} else {
+									review.phase = ReviewPhase::Running;
+									review.running_checked.clear();
+									review.running.clear();
+								}
+							}
+							review.active = next;
+							takeover.extend(wake_in(next));
+						} else {
+							*active_review = None;
+							*raise_active = None;
+						}
+					}
 				}
 				let Some(q) = &mut r.quitting else {
 					return takeover;
@@ -1159,7 +1287,13 @@ pub fn close(app: &mut Tern) {
 	take_back(app);
 	let ends = close_ends_sessions(app);
 	let last = alone(app);
-	super::window::quit(app, last);
+	// When the last main window closes while Quick Terminal is open, defer
+	// irreversible process-wide teardown (Clawdi, auto-update install) to
+	// Quick Terminal so cancelling Quick Terminal's unsaved-work review never
+	// leaves the app open after shutdown work has started.
+	let handoff_quick =
+		last && !app.is_quick() && REGISTRY.with_borrow(|r| r.quick_slot().is_some());
+	super::window::quit(app, last && !handoff_quick);
 	if ends {
 		app.session.close_window();
 	}
@@ -1173,7 +1307,7 @@ pub fn close(app: &mut Tern) {
 	}
 	// The quick terminal goes with the last other window, keeping its
 	// sessions: its window would keep the app running.
-	if last && !app.is_quick() {
+	if handoff_quick {
 		let wake = REGISTRY.with_borrow_mut(|r| {
 			let slot = r.quick_slot()?;
 			r.quick.closing = true;
@@ -1231,7 +1365,7 @@ fn take_back(app: &mut Tern) {
 
 /// Whether window `app` is the process's only open window, the quick
 /// terminal aside unless it is that (one that can't be woken is on its own).
-fn alone(app: &Tern) -> bool {
+pub(super) fn alone(app: &Tern) -> bool {
 	let Some(id) = slot_of(app) else {
 		return true;
 	};
@@ -1430,7 +1564,7 @@ pub(super) const fn restoring(app: &Tern) -> bool {
 /// the daemon accepted it. Don't race the launch window's own upgrade.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn open_windows(app: &mut Tern, host: &mut Host) {
-	if super::update::recovering(app) {
+	if app.quit || super::update::recovering(app) || is_quitting() || is_reviewing() {
 		return;
 	}
 	if let Some(opening) = &app.windows.opening {
@@ -1592,6 +1726,520 @@ fn show(
 	let _ = stencil_window::open_app(host, app, &super::window::options(), TARGET);
 }
 
+/// First open window slot whose SQLite/notebook data has not yet settled.
+fn next_for_data(
+	open: &[(u64, stencil_thread::Wake)],
+	data_settled: &BTreeSet<u64>,
+) -> Option<u64> {
+	open
+		.iter()
+		.map(|(slot, _)| *slot)
+		.find(|slot| !data_settled.contains(slot))
+}
+
+/// Next open window slot whose fresh running-program snapshot has not yet been
+/// collected, ordering `asker` last so it can present the confirmation dialog
+/// directly without an extra wake.
+fn next_for_running(
+	open: &[(u64, stencil_thread::Wake)],
+	running_checked: &BTreeSet<u64>,
+	asker: Option<u64>,
+) -> Option<u64> {
+	open
+		.iter()
+		.map(|(slot, _)| *slot)
+		.find(|&slot| Some(slot) != asker && !running_checked.contains(&slot))
+		.or_else(|| {
+			asker.filter(|slot| {
+				open.iter().any(|(open, _)| open == slot) && !running_checked.contains(slot)
+			})
+		})
+}
+
+/// Whether a Phase 2 quit (`quitting` or an atomic review-to-quit commit) is
+/// currently under way across the process's windows.
+pub fn is_quitting() -> bool {
+	REGISTRY.with_borrow(|r| r.quitting.is_some() || r.committing_quit.is_some())
+}
+
+/// Whether a Phase 1 cross-window quit review is currently active.
+pub fn is_reviewing() -> bool {
+	REGISTRY.with_borrow(|r| r.review.is_some())
+}
+
+/// Whether any quit review or Phase 2 shutdown is currently active for `app`
+/// (used before plugin overrides so duplicate requests do not re-invoke
+/// `tern.override("quit")`).
+pub fn quit_in_progress(app: &Tern) -> bool {
+	if app.quit {
+		return true;
+	}
+	if slot_of(app).is_none() {
+		return app.windows.review_attempt.is_some();
+	}
+	REGISTRY
+		.with_borrow(|r| r.quitting.is_some() || r.committing_quit.is_some() || r.review.is_some())
+}
+
+/// Allocates a fresh monotonic quit-review attempt id.
+fn next_quit_attempt() -> u64 {
+	REGISTRY.with_borrow_mut(|r| {
+		r.quit_attempt += 1;
+		r.quit_attempt
+	})
+}
+
+/// Starts a guarded quit (from ⌘Q, the palette, the macOS app menu, Dock
+/// Quit, or system shutdown/logout).
+///
+/// Prevents duplicate quit workflows across windows and lazily inspects open
+/// windows only when quitting starts: first settling unsaved SQLite/notebook
+/// work across every window, then sampling fresh live running-program labels
+/// right before presenting the confirmation prompt.
+pub fn begin_quit(app: &mut Tern) {
+	let Some(id) = slot_of(app) else {
+		if app.windows.review_attempt.is_some() {
+			return;
+		}
+		app.windows.cancel_quit = false;
+		let attempt = next_quit_attempt();
+		app.windows.review_attempt = Some(attempt);
+		review_unattached(app, attempt);
+		return;
+	};
+	enum Action {
+		Ignore,
+		RaiseSelf,
+		Wake(stencil_thread::Wake),
+		Review,
+	}
+	let action = REGISTRY.with_borrow_mut(|r| {
+		if r.quitting.is_some() || r.committing_quit.is_some() {
+			return Action::Ignore;
+		}
+		if let Some(review) = &r.review {
+			if review.active == id {
+				return Action::RaiseSelf;
+			}
+			r.raise_active = Some(review.active);
+			return r
+				.wake_of(review.active)
+				.map_or(Action::Ignore, Action::Wake);
+		}
+		r.cancel_pending = false;
+		r.quit_attempt += 1;
+		let attempt = r.quit_attempt;
+		r.review = Some(QuitReview {
+			attempt,
+			asker: Some(id),
+			active: id,
+			phase: ReviewPhase::Data,
+			visited_once: BTreeSet::new(),
+			data_settled: BTreeSet::new(),
+			running_checked: BTreeSet::new(),
+			running: BTreeMap::new(),
+			confirmed: false,
+			asking: false,
+		});
+		Action::Review
+	});
+	match action {
+		Action::Ignore => {},
+		Action::RaiseSelf => {
+			if !app.ui.window_focused() && app.system.dialogs().next().is_some() {
+				super::notices::bring_forward(app, None);
+			}
+		},
+		Action::Wake(wake) => wake.wake(),
+		Action::Review => review_active(app),
+	}
+}
+
+/// Resumes the active quit review on window `app` after a SQLite or notebook
+/// prompt/save step settled.
+pub fn resume_quit(app: &mut Tern) {
+	let Some(id) = slot_of(app) else {
+		if let Some(attempt) = app.windows.review_attempt {
+			review_unattached(app, attempt);
+		}
+		return;
+	};
+	let active = REGISTRY.with_borrow_mut(|r| {
+		let Some(review) = &mut r.review else {
+			return false;
+		};
+		if review.active != id || review.phase != ReviewPhase::Data {
+			return false;
+		}
+		review.asking = false;
+		true
+	});
+	if active {
+		review_active(app);
+	}
+}
+
+/// Confirms the final `Ask::QuitTern` prompt for `attempt`, running a final
+/// data recheck across open windows (so edits made in another window while the
+/// confirmation sheet was open are never silently discarded) before entering
+/// Phase 2 (`quitting`).
+pub fn confirm_quit(app: &mut Tern, attempt: u64) {
+	let Some(id) = slot_of(app) else {
+		if app.windows.review_attempt == Some(attempt) {
+			if super::sqlite::recheck_quit(app) || super::notebook::recheck_quit(app) {
+				return;
+			}
+			app.windows.review_attempt = None;
+			app.quit = true;
+		}
+		return;
+	};
+	let proceed = REGISTRY.with_borrow_mut(|r| {
+		let Some(review) = r.review.as_mut() else {
+			return false;
+		};
+		if review.attempt != attempt || review.active != id || review.phase != ReviewPhase::Confirming
+		{
+			return false;
+		}
+		review.confirmed = true;
+		review.asking = false;
+		review.data_settled.clear();
+		review.phase = ReviewPhase::Data;
+		review.active = id;
+		true
+	});
+	if proceed {
+		review_active(app);
+	}
+}
+
+/// Cancels the active quit review for `attempt` without tearing down any
+/// window and records a pending host cancel notification (`Host::cancel_quit`).
+pub fn cancel_quit(app: &mut Tern, attempt: u64) {
+	if app.windows.review_attempt == Some(attempt) {
+		app.windows.review_attempt = None;
+		app.windows.cancel_quit = true;
+	}
+	if let Some(id) = slot_of(app) {
+		REGISTRY.with_borrow_mut(|r| {
+			if r
+				.review
+				.as_ref()
+				.is_some_and(|review| review.attempt == attempt && review.active == id)
+			{
+				r.review = None;
+				r.raise_active = None;
+				r.cancel_pending = true;
+			}
+		});
+	}
+}
+
+/// Cancels the active quit review owned by window `app` when a SQLite or
+/// notebook `Then::Quit` prompt is canceled or its save fails.
+pub fn cancel_quit_active(app: &mut Tern) {
+	if app.windows.review_attempt.take().is_some() {
+		app.windows.cancel_quit = true;
+	}
+	if let Some(id) = slot_of(app) {
+		REGISTRY.with_borrow_mut(|r| {
+			if r
+				.review
+				.as_ref()
+				.is_some_and(|review| review.active == id && review.phase == ReviewPhase::Data)
+			{
+				r.review = None;
+				r.raise_active = None;
+				r.cancel_pending = true;
+			}
+		});
+	}
+}
+
+/// Consumes any pending quit-cancel notification so the window's `sync`
+/// replies `Host::cancel_quit()` to AppKit's `NSTerminateLater`.
+pub fn take_quit_cancelled(app: &mut Tern) -> bool {
+	if std::mem::take(&mut app.windows.cancel_quit) {
+		return true;
+	}
+	REGISTRY.with_borrow_mut(|r| std::mem::take(&mut r.cancel_pending))
+}
+
+/// Advances a cross-window quit review when window `app` is its active step,
+/// or brings `app` forward if a duplicate quit targeted its open prompt.
+pub fn poll_review(app: &mut Tern) {
+	let Some(id) = slot_of(app) else {
+		return;
+	};
+	let (raise, run) = REGISTRY.with_borrow_mut(|r| {
+		let raise = if r.raise_active == Some(id) {
+			r.raise_active = None;
+			true
+		} else {
+			false
+		};
+		let run = r
+			.review
+			.as_ref()
+			.is_some_and(|review| review.active == id && !review.asking);
+		(raise, run)
+	});
+	if raise && !app.ui.window_focused() && app.system.dialogs().next().is_some() {
+		super::notices::bring_forward(app, None);
+	}
+	if run {
+		review_active(app);
+	}
+}
+
+/// Runs Phase 1 review on an unattached window (no `Slot`).
+fn review_unattached(app: &mut Tern, attempt: u64) {
+	if super::sqlite::guard_quit(app) || super::notebook::guard_quit(app) {
+		return;
+	}
+	let running = super::guard::running(app, super::guard::Target::Window);
+	if super::guard::asks_quit(app, attempt, &running) {
+		return;
+	}
+	app.windows.review_attempt = None;
+	app.quit = true;
+}
+
+/// Runs the active Phase 1 review step on registered window `app`.
+fn review_active(app: &mut Tern) {
+	let Some(id) = slot_of(app) else {
+		return;
+	};
+	loop {
+		let state = REGISTRY.with_borrow_mut(|r| {
+			let review = r.review.as_mut()?;
+			if review.active != id || review.asking {
+				return None;
+			}
+			let first_visit = review.phase == ReviewPhase::Data && review.visited_once.insert(id);
+			Some((review.attempt, review.phase, first_visit, review.confirmed))
+		});
+		let Some((attempt, phase, first_visit, confirmed)) = state else {
+			return;
+		};
+		match phase {
+			ReviewPhase::Data => {
+				let dialogs_before = app.system.dialogs().count();
+				let asks = if first_visit {
+					super::sqlite::guard_quit(app) || super::notebook::guard_quit(app)
+				} else {
+					super::sqlite::recheck_quit(app) || super::notebook::recheck_quit(app)
+				};
+				if asks {
+					REGISTRY.with_borrow_mut(|r| {
+						if let Some(review) = &mut r.review
+							&& review.attempt == attempt
+							&& review.active == id
+						{
+							review.confirmed = false;
+							review.asking = true;
+						}
+					});
+					if !app.ui.window_focused() && app.system.dialogs().count() > dialogs_before {
+						super::notices::bring_forward(app, None);
+					}
+					return;
+				}
+				enum AfterData {
+					Done,
+					ContinueHere,
+					Wake(stencil_thread::Wake),
+				}
+				let next = REGISTRY.with_borrow_mut(|r| {
+					let Registry { open, review, .. } = &mut *r;
+					let wake_in = |slot: u64| {
+						open
+							.iter()
+							.find(|(open, _)| *open == slot)
+							.map(|(_, wake)| wake.clone())
+					};
+					let Some(review) = review.as_mut() else {
+						return AfterData::Done;
+					};
+					if review.attempt != attempt || review.active != id {
+						return AfterData::Done;
+					}
+					review.data_settled.insert(id);
+					if let Some(next) = next_for_data(open, &review.data_settled) {
+						review.active = next;
+						return if next == id {
+							AfterData::ContinueHere
+						} else {
+							wake_in(next).map_or(AfterData::Done, AfterData::Wake)
+						};
+					}
+					if review.confirmed {
+						review.phase = ReviewPhase::Confirming;
+						if let Some(asker) = review.asker
+							&& asker != id
+							&& let Some(wake) = wake_in(asker)
+						{
+							review.active = asker;
+							return AfterData::Wake(wake);
+						}
+						return AfterData::ContinueHere;
+					}
+					// Every open window settled its SQLite/notebook data: now
+					// collect fresh live running-program snapshots across all
+					// windows right before confirmation.
+					review.phase = ReviewPhase::Running;
+					review.running_checked.clear();
+					review.running.clear();
+					if let Some(next) = next_for_running(open, &review.running_checked, review.asker) {
+						review.active = next;
+						return if next == id {
+							AfterData::ContinueHere
+						} else {
+							wake_in(next).map_or(AfterData::Done, AfterData::Wake)
+						};
+					}
+					review.phase = ReviewPhase::Confirming;
+					AfterData::ContinueHere
+				});
+				match next {
+					AfterData::Done => return,
+					AfterData::ContinueHere => {},
+					AfterData::Wake(wake) => {
+						wake.wake();
+						return;
+					},
+				}
+			},
+			ReviewPhase::Running => {
+				// Re-check for any newly dirtied blocks while preserving
+				// already-settled Don't Save / Discard choices (`continuing`).
+				let dialogs_before = app.system.dialogs().count();
+				if super::sqlite::recheck_quit(app) || super::notebook::recheck_quit(app) {
+					REGISTRY.with_borrow_mut(|r| {
+						if let Some(review) = &mut r.review
+							&& review.attempt == attempt
+							&& review.active == id
+						{
+							review.phase = ReviewPhase::Data;
+							review.data_settled.remove(&id);
+							review.asking = true;
+						}
+					});
+					if !app.ui.window_focused() && app.system.dialogs().count() > dialogs_before {
+						super::notices::bring_forward(app, None);
+					}
+					return;
+				}
+				let mine = super::guard::running(app, super::guard::Target::Window);
+				enum AfterRunning {
+					Done,
+					ContinueHere,
+					Wake(stencil_thread::Wake),
+				}
+				let next = REGISTRY.with_borrow_mut(|r| {
+					let Registry { open, review, .. } = &mut *r;
+					let wake_in = |slot: u64| {
+						open
+							.iter()
+							.find(|(open, _)| *open == slot)
+							.map(|(_, wake)| wake.clone())
+					};
+					let Some(review) = review.as_mut() else {
+						return AfterRunning::Done;
+					};
+					if review.attempt != attempt || review.active != id {
+						return AfterRunning::Done;
+					}
+					review.running_checked.insert(id);
+					review.running.insert(id, mine);
+					if let Some(unsettled) = next_for_data(open, &review.data_settled) {
+						review.phase = ReviewPhase::Data;
+						review.active = unsettled;
+						return if unsettled == id {
+							AfterRunning::ContinueHere
+						} else {
+							wake_in(unsettled).map_or(AfterRunning::Done, AfterRunning::Wake)
+						};
+					}
+					if let Some(next) = next_for_running(open, &review.running_checked, review.asker) {
+						review.active = next;
+						return if next == id {
+							AfterRunning::ContinueHere
+						} else {
+							wake_in(next).map_or(AfterRunning::Done, AfterRunning::Wake)
+						};
+					}
+					review.phase = ReviewPhase::Confirming;
+					if let Some(asker) = review.asker
+						&& asker != id
+						&& let Some(wake) = wake_in(asker)
+					{
+						review.active = asker;
+						return AfterRunning::Wake(wake);
+					}
+					AfterRunning::ContinueHere
+				});
+				match next {
+					AfterRunning::Done => return,
+					AfterRunning::ContinueHere => {},
+					AfterRunning::Wake(wake) => {
+						wake.wake();
+						return;
+					},
+				}
+			},
+			ReviewPhase::Confirming => {
+				if !confirmed {
+					let running = REGISTRY.with_borrow(|r| {
+						let review = r.review.as_ref()?;
+						if review.attempt != attempt || review.active != id {
+							return None;
+						}
+						Some(
+							review
+								.running
+								.values()
+								.flat_map(|labels| labels.iter().cloned())
+								.collect::<Vec<String>>(),
+						)
+					});
+					let Some(running) = running else {
+						return;
+					};
+					if super::guard::asks_quit(app, attempt, &running) {
+						REGISTRY.with_borrow_mut(|r| {
+							if let Some(review) = &mut r.review
+								&& review.attempt == attempt
+								&& review.active == id
+							{
+								review.asking = true;
+							}
+						});
+						if !app.ui.window_focused() {
+							super::notices::bring_forward(app, None);
+						}
+						return;
+					}
+				}
+				REGISTRY.with_borrow_mut(|r| {
+					if r
+						.review
+						.as_ref()
+						.is_some_and(|review| review.attempt == attempt)
+					{
+						r.review = None;
+						r.raise_active = None;
+						r.committing_quit = Some(id);
+					}
+				});
+				app.quit = true;
+				return;
+			},
+		}
+	}
+}
+
 /// What window `app` does about quitting now; `asked`: ⌘Q (or a restart)
 /// asked here, which begins it: every other window is woken to run its
 /// quit, and this one runs its own last.
@@ -1603,6 +2251,10 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 	let (quit, wakes) = REGISTRY.with_borrow_mut(|r| {
 		let mut wakes: Vec<stencil_thread::Wake> = Vec::new();
 		if asked && r.quitting.is_none() {
+			r.review = None;
+			r.raise_active = None;
+			r.committing_quit = None;
+			r.cancel_pending = false;
 			let others = r.open.iter().filter(|(slot, _)| *slot != id);
 			wakes.extend(others.clone().map(|(_, wake)| wake.clone()));
 			let due = others.map(|(slot, _)| *slot).collect();
@@ -1904,5 +2556,240 @@ mod tests {
 		assert_eq!(lowest_free(&r.keys), "3", "another window still shows 2");
 		r.closed(mirror);
 		assert_eq!(lowest_free(&r.keys), "2");
+	}
+
+	/// Dirty notebook quit review: Cancel signals `take_quit_cancelled` and
+	/// keeps the window open; Don't Save commits quit without re-prompting.
+	#[test]
+	fn dirty_notebook_quit_cancel_and_discard() {
+		use stencil_window::system::DialogResult;
+
+		let settings = crate::settings::Settings {
+			shell: String::from("/bin/sh"),
+			confirm_close: crate::settings::ConfirmClose::Never,
+			..Default::default()
+		};
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let _nb = super::super::notebook::seed_dirty_for_test(&mut app);
+		attach(&mut app, stencil_thread::Wake::Noop);
+
+		// Cancel stops quit and latches `take_quit_cancelled` for
+		// Host::cancel_quit().
+		super::super::commands::Command::Quit.run(&mut app);
+		assert!(is_reviewing() && !app.quit);
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected dirty notebook dialog");
+		};
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Message {
+			button:  2,
+			checked: false,
+		});
+		assert!(!is_reviewing() && !app.quit);
+		assert!(take_quit_cancelled(&mut app), "Cancel signals Host::cancel_quit()");
+		assert!(!take_quit_cancelled(&mut app));
+
+		// Don't Save settles the notebook and commits quit without re-prompting.
+		super::super::commands::Command::Quit.run(&mut app);
+		let [id2] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected dirty notebook dialog on retry");
+		};
+		stencil_window::system::answer_dialog(&mut app, id2, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		assert!(app.quit && !is_reviewing());
+		assert_eq!(app.system.dialogs().count(), 0);
+		assert!(!take_quit_cancelled(&mut app));
+	}
+
+	/// Dirty SQLite quit review: Cancel signals `take_quit_cancelled` and
+	/// keeps the window open; Discard commits quit cleanly.
+	#[test]
+	fn dirty_sqlite_quit_cancel_and_discard() {
+		use stencil_window::system::DialogResult;
+
+		let settings = crate::settings::Settings {
+			shell: String::from("/bin/sh"),
+			confirm_close: crate::settings::ConfirmClose::Never,
+			..Default::default()
+		};
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let _sq = super::super::sqlite::seed_dirty_for_test(&mut app);
+		attach(&mut app, stencil_thread::Wake::Noop);
+
+		// Cancel latches `take_quit_cancelled`.
+		super::super::commands::Command::Quit.run(&mut app);
+		assert!(is_reviewing() && !app.quit);
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected dirty sqlite dialog");
+		};
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Message {
+			button:  2,
+			checked: false,
+		});
+		assert!(!is_reviewing() && !app.quit);
+		assert!(take_quit_cancelled(&mut app), "Cancel signals Host::cancel_quit()");
+
+		// Discard commits quit without re-prompting.
+		super::super::commands::Command::Quit.run(&mut app);
+		let [id2] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected dirty sqlite dialog on retry");
+		};
+		stencil_window::system::answer_dialog(&mut app, id2, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		assert!(app.quit && !is_reviewing());
+		assert_eq!(app.system.dialogs().count(), 0);
+	}
+
+	/// Multi-window quit refreshes running-program labels after unsaved-data
+	/// prompts finish: a command in Window A that exits while Window B's
+	/// notebook prompt is open must NOT trigger a stale confirmation dialog.
+	#[test]
+	fn multi_window_quit_refreshes_running_programs_after_data_prompts() {
+		use stencil_window::system::DialogResult;
+
+		let settings = || crate::settings::Settings {
+			shell: String::from("/bin/sh"),
+			confirm_close: crate::settings::ConfirmClose::RunningPrograms,
+			..Default::default()
+		};
+		let mut a = Tern::new(Session::new(settings(), std::env::temp_dir(), true));
+		let mut b = Tern::new(Session::new(settings(), std::env::temp_dir(), true));
+		let pane_a = a.session.focus_id().expect("pane A");
+		a.session.pane_mut(pane_a).expect("pane A").commands.running =
+			Some(crate::session::Running {
+				line:    String::from("sleep 300"),
+				started: web_time::Instant::now(),
+			});
+		let _nb_b = super::super::notebook::seed_dirty_for_test(&mut b);
+		attach(&mut a, stencil_thread::Wake::Noop);
+		attach(&mut b, stencil_thread::Wake::Noop);
+
+		// Start quit on Window A: A has no dirty data so review advances to B.
+		super::super::commands::Command::Quit.run(&mut a);
+		assert!(is_reviewing() && !a.quit);
+		poll_review(&mut b);
+		let [id_b] = b.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected dirty notebook dialog on Window B");
+		};
+
+		// Window A's running command finishes while Window B's dialog is open.
+		a.session.pane_mut(pane_a).expect("pane A").commands.running = None;
+
+		// Answering Don't Save on Window B transitions to the fresh Running
+		// sweep (B -> A), which sees no running commands and commits directly.
+		stencil_window::system::answer_dialog(&mut b, id_b, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		poll_review(&mut a);
+		assert!(a.quit, "Window A commits without prompting about exited command");
+		assert_eq!(a.system.dialogs().count(), 0);
+		assert_eq!(b.system.dialogs().count(), 0);
+	}
+
+	/// Cancelling Quick Terminal's unsaved-work review after the last main
+	/// window closed leaves the app open, signals `take_quit_cancelled`, and
+	/// does not re-prompt on the next turn.
+	#[test]
+	fn cancelling_quick_terminal_review_after_last_main_does_not_reprompt() {
+		use stencil_window::system::DialogResult;
+
+		let settings = || crate::settings::Settings {
+			shell: String::from("/bin/sh"),
+			confirm_close: crate::settings::ConfirmClose::Never,
+			..Default::default()
+		};
+		let mut main_win = Tern::new(Session::new(settings(), std::env::temp_dir(), true));
+		let mut qt = Tern::new(Session::new(settings(), std::env::temp_dir(), true));
+		let _nb = super::super::notebook::seed_dirty_for_test(&mut qt);
+		super::super::quick::mount(&mut qt);
+		attach(&mut main_win, stencil_thread::Wake::Noop);
+		attach(&mut qt, stencil_thread::Wake::Noop);
+
+		close(&mut main_win);
+		drop(main_win);
+
+		assert_eq!(
+			super::super::quick::finish_closing(&mut qt),
+			super::super::quick::FinishClosing::Reviewing
+		);
+		assert!(is_reviewing());
+		let [dlg] = qt.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected quick terminal notebook dialog");
+		};
+		stencil_window::system::answer_dialog(&mut qt, dlg, DialogResult::Message {
+			button:  2,
+			checked: false,
+		});
+		assert!(!is_reviewing() && !qt.quit);
+		assert!(take_quit_cancelled(&mut qt));
+		assert_eq!(
+			super::super::quick::finish_closing(&mut qt),
+			super::super::quick::FinishClosing::None
+		);
+		assert!(!is_reviewing());
+	}
+
+	/// Editing a notebook in Window B while Window A's `Ask::QuitTern`
+	/// confirmation sheet is open must still prompt for Window B's newly
+	/// dirtied notebook when Quit is clicked on Window A.
+	#[test]
+	fn sibling_edit_during_quit_confirmation_is_prompted_on_confirm() {
+		use stencil_window::system::DialogResult;
+
+		let settings = || crate::settings::Settings {
+			shell: String::from("/bin/sh"),
+			confirm_close: crate::settings::ConfirmClose::Always,
+			..Default::default()
+		};
+		let mut a = Tern::new(Session::new(settings(), std::env::temp_dir(), true));
+		let mut b = Tern::new(Session::new(settings(), std::env::temp_dir(), true));
+		attach(&mut a, stencil_thread::Wake::Noop);
+		attach(&mut b, stencil_thread::Wake::Noop);
+
+		// Start quit on Window A: both clean, so Window A shows Ask::QuitTern.
+		super::super::commands::Command::Quit.run(&mut a);
+		poll_review(&mut b);
+		poll_review(&mut a);
+		let [confirm_id] = a.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected Ask::QuitTern on Window A");
+		};
+
+		// While Window A's confirmation sheet is open, user dirties a notebook
+		// in Window B.
+		let _nb_b = super::super::notebook::seed_dirty_for_test(&mut b);
+
+		// User clicks Quit on Window A: post-confirm sweep checks Window B and
+		// prompts for its newly dirtied notebook instead of silently dropping it.
+		stencil_window::system::answer_dialog(&mut a, confirm_id, DialogResult::Message {
+			button:  0,
+			checked: false,
+		});
+		assert!(!a.quit && is_reviewing());
+		poll_review(&mut b);
+		let [nb_dlg] = b.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected newly dirtied notebook dialog on Window B");
+		};
+
+		// Answering Don't Save on Window B finishes cleanly (and confirms
+		// again since ConfirmClose::Always).
+		stencil_window::system::answer_dialog(&mut b, nb_dlg, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		poll_review(&mut a);
+		let [confirm_id2] = a.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected final confirmation after newly dirtied notebook settled");
+		};
+		stencil_window::system::answer_dialog(&mut a, confirm_id2, DialogResult::Message {
+			button:  0,
+			checked: false,
+		});
+		poll_review(&mut b);
+		poll_review(&mut a);
+		assert!(a.quit && !is_reviewing());
 	}
 }

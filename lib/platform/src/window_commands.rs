@@ -37,10 +37,31 @@ thread_local! {
 	static DEPTH: Cell<usize> = const { Cell::new(0) };
 	static DRAINING: Cell<bool> = const { Cell::new(false) };
 	static QUEUE: RefCell<VecDeque<Job>> = const { RefCell::new(VecDeque::new()) };
+	#[cfg(test)]
+	static UNWOUND_NOTIFICATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Notifies observers once the outermost callback and command drain have both
+/// unwound (`DEPTH == 0 && !DRAINING`).
+fn notify_settled() {
+	if DEPTH.get() != 0 || DRAINING.get() || std::thread::panicking() {
+		return;
+	}
+	#[cfg(test)]
+	UNWOUND_NOTIFICATIONS.set(UNWOUND_NOTIFICATIONS.get() + 1);
+	#[cfg(target_os = "macos")]
+	crate::mac::window::on_callbacks_unwound();
 }
 
 /// Held until the platform restores the client borrowed by this callback.
 pub(crate) struct Callback;
+
+/// Whether any platform callback or deferred command drain is currently
+/// active on this thread.
+#[cfg(target_os = "macos")]
+pub fn is_nested() -> bool {
+	DEPTH.get() != 0 || DRAINING.get()
+}
 
 impl Callback {
 	pub(crate) fn enter() -> Self {
@@ -52,12 +73,16 @@ impl Callback {
 impl Drop for Callback {
 	fn drop(&mut self) {
 		DEPTH.set(DEPTH.get() - 1);
-		if DEPTH.get() == 0 && !DRAINING.get() && !QUEUE.with_borrow(VecDeque::is_empty) {
-			if std::thread::panicking() {
-				QUEUE.with_borrow_mut(VecDeque::clear);
-			} else {
-				drain(|| {});
+		if DEPTH.get() == 0 && !DRAINING.get() {
+			if !QUEUE.with_borrow(VecDeque::is_empty) {
+				if std::thread::panicking() {
+					QUEUE.with_borrow_mut(VecDeque::clear);
+				} else {
+					drain(|| {});
+					return;
+				}
 			}
+			notify_settled();
 		}
 	}
 }
@@ -72,6 +97,8 @@ fn drain(run: impl FnOnce()) {
 			DRAINING.set(false);
 			if std::thread::panicking() {
 				QUEUE.with_borrow_mut(VecDeque::clear);
+			} else {
+				notify_settled();
 			}
 		}
 	}
@@ -157,5 +184,22 @@ mod tests {
 		assert!(log.borrow().is_empty());
 		drop(outer);
 		assert_eq!(*log.borrow(), [1, 2, 3]);
+	}
+
+	#[test]
+	fn standalone_command_drain_notifies_once_when_outermost_settles() {
+		UNWOUND_NOTIFICATIONS.set(0);
+		let nested_seen = Rc::new(RefCell::new(false));
+		submit(&nested_seen, |nested_seen| {
+			let callback = Callback::enter();
+			#[cfg(target_os = "macos")]
+			assert!(is_nested());
+			*nested_seen.borrow_mut() = true;
+			drop(callback);
+			// Still inside the standalone drain: must not notify prematurely.
+			assert_eq!(UNWOUND_NOTIFICATIONS.get(), 0);
+		});
+		assert!(*nested_seen.borrow());
+		assert_eq!(UNWOUND_NOTIFICATIONS.get(), 1);
 	}
 }

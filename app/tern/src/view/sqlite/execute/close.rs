@@ -83,6 +83,25 @@ fn steps(tabs: &[TabFacts], buffers: bool, running: bool) -> VecDeque<Step> {
 	steps
 }
 
+/// Whether block `id`'s Execute area currently has unsaved SQL tabs or
+/// running statements that [`guard_close`] would ask about.
+pub fn has_guard_work(app: &Tern, id: u64) -> bool {
+	let Some(view) = app.stage.registered::<crate::view::sqlite::SqliteView>(id) else {
+		return false;
+	};
+	let x = &view.execute;
+	if x.guard.is_some() || x.running.is_some() {
+		return true;
+	}
+	let block = app.session.pane(id).and_then(Pane::sqlite);
+	let project_capable = block.is_some_and(|b| !matches!(b.target, Target::Memory));
+	let buffers = app.session.settings.sqlite.ask_sql_tabs && project_capable;
+	x.tabs.iter().any(|t| {
+		t.modified
+			&& (t.file.is_some() || (buffers && !t.doc.borrow().text.to_string().trim().is_empty()))
+	})
+}
+
 /// Before block `id` closes: asks about unsaved SQL tabs and running
 /// statements.
 ///
@@ -262,6 +281,7 @@ pub fn cancel(app: &mut Tern, id: u64) {
 	{
 		tracing::debug!(block = id, "sql close cancelled");
 	}
+	super::super::cancel_closing(app, id);
 }
 
 /// Tab `key`'s unsaved-file question answered with `button`: Save writes

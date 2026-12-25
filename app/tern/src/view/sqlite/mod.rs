@@ -2173,11 +2173,12 @@ fn poll_jobs(app: &mut Tern, id: u64) -> bool {
 		view.then = None;
 		view.settled = true;
 	}
-	let failed_write = view.then.is_some() && view.jobs.is_empty() && view.status.dirty;
-	if failed_write {
+	let failed_then = if view.then.is_some() && view.jobs.is_empty() && view.status.dirty {
 		// The write failed: the close it was for stops here.
-		view.then = None;
-	}
+		view.then.take()
+	} else {
+		None
+	};
 	for (level, text, sub, done, failure) in toasts {
 		// The phone's capsule and pages show what these say.
 		if phone::landed(app, id, &done, failure.as_deref()) {
@@ -2187,6 +2188,8 @@ fn poll_jobs(app: &mut Tern, id: u64) -> bool {
 	}
 	if let Some(then) = then {
 		continue_close(app, then);
+	} else if failed_then == Some(Then::Quit) {
+		super::windows::cancel_quit_active(app);
 	}
 	landed
 }
@@ -2952,6 +2955,66 @@ pub fn guard_quit(app: &mut Tern) -> bool {
 	sequence(app, &blocks, Then::Quit)
 }
 
+/// Re-checks whether any newly dirtied SQLite block needs prompting before
+/// quitting while preserving blocks already settled in this quit attempt.
+pub fn recheck_quit(app: &mut Tern) -> bool {
+	app.sqlite.continuing = true;
+	let asks = guard_quit(app);
+	app.sqlite.continuing = false;
+	asks
+}
+
+/// Whether any SQLite block in this window has unsettled unsaved work or an
+/// active close/quit prompt.
+pub fn has_unsettled_quit_work(app: &Tern) -> bool {
+	let blocks: Vec<u64> = app
+		.stage
+		.registered_views::<crate::view::sqlite::SqliteView>()
+		.map(|v| v.id)
+		.collect();
+	blocks.into_iter().any(|id| {
+		let Some(view) = app.stage.registered::<crate::view::sqlite::SqliteView>(id) else {
+			return false;
+		};
+		let Some(block) = app.session.pane(id).and_then(Pane::sqlite) else {
+			return false;
+		};
+		view.closing.is_some()
+			|| view.then.is_some()
+			|| (!view.cleared.cell && cell::needs_resolve(&view.cell))
+			|| (!view.cleared.tabs && execute::has_guard_work(app, id))
+			|| (!view.cleared.project && project::modified(app, id))
+			|| needs_asking(view, block)
+	})
+}
+
+/// Opens an in-memory SQLite block and marks it dirty for quit-guard tests.
+#[cfg(test)]
+pub(in crate::view) fn seed_dirty_for_test(app: &mut Tern) -> u64 {
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	new_memory(app);
+	let id = app.session.focus_id().expect("sqlite block");
+	let view = app
+		.stage
+		.registered_mut::<SqliteView>(id)
+		.expect("sqlite view registered");
+	view.phase = Phase::Open;
+	view.status.dirty = true;
+	id
+}
+
+/// Clears block `id`'s pending close-step marker and cancels an active quit
+/// review when the canceled step belonged to `Then::Quit`.
+pub(super) fn cancel_closing(app: &mut Tern, id: u64) {
+	let was = app
+		.stage
+		.registered_mut::<crate::view::sqlite::SqliteView>(id)
+		.and_then(|view| view.closing.take());
+	if was == Some(Then::Quit) {
+		super::windows::cancel_quit_active(app);
+	}
+}
+
 /// The close sequence over `blocks` toward `then`: a fresh close starts
 /// every block's steps over, one going on after an answer keeps them.
 fn sequence(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
@@ -3060,12 +3123,7 @@ fn answer_project(app: &mut Tern, id: u64, button: usize) {
 		1 => cleared(app, id, Stage::Project),
 		_ => {
 			tracing::debug!(id, "close cancelled at the project");
-			if let Some(view) = app
-				.stage
-				.registered_mut::<crate::view::sqlite::SqliteView>(id)
-			{
-				view.closing = None;
-			}
+			cancel_closing(app, id);
 		},
 	}
 }
@@ -3173,9 +3231,11 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 		checkbox: None,
 	};
 	message_box_then(app, message, move |app, result| {
-		if let DialogResult::Message { button, .. } = result {
-			answer_close(app, &ids, writes, then, button);
-		}
+		let button = match result {
+			DialogResult::Message { button, .. } => button,
+			_ => cancel,
+		};
+		answer_close(app, &ids, writes, then, button);
 	});
 	true
 }
@@ -3185,6 +3245,9 @@ fn answer_close(app: &mut Tern, blocks: &[u64], writes: bool, then: Then, button
 	let write_all = writes && button == 0;
 	let discard = (writes && button == 1) || (!writes && button == 0);
 	if !write_all && !discard {
+		if then == Then::Quit {
+			super::windows::cancel_quit_active(app);
+		}
 		return;
 	}
 	let mut waiting = false;
@@ -3238,7 +3301,7 @@ fn continue_close(app: &mut Tern, then: Then) {
 		Then::Close(target) => {
 			guard::close(app, target);
 		},
-		Then::Quit => super::commands::Command::Quit.run(app),
+		Then::Quit => super::windows::resume_quit(app),
 		Then::Text(id) => swap_to_text(app, id),
 	}
 	// A guard that returned before reaching the sequence (a locked

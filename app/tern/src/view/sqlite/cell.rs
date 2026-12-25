@@ -577,6 +577,11 @@ impl CodeData for OptDoc {
 	}
 }
 
+/// Whether the Edit Cell sheet holds unapplied edits or an active resolution.
+pub const fn needs_resolve(cv: &CellView) -> bool {
+	cv.modified || cv.resolving.is_some()
+}
+
 /// The Edit Cell sheet.
 pub struct CellView {
 	/// `.sq-sheet-pane.sq-cell`.
@@ -1008,6 +1013,7 @@ fn cancel_resolving(app: &mut Tern, id: u64) {
 		tracing::debug!(block = id, "cell edits kept");
 		show(ui, cv, settings);
 	}
+	super::cancel_closing(app, id);
 	app.render();
 }
 

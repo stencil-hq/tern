@@ -705,6 +705,12 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D> + 'static> stenc
 		if let Some(window) = &mut self.window {
 			return window.event(host, event);
 		}
+		// A window still opening its GPU has no user state to guard; let
+		// app-level quit routing pass to any already-open window (or exit
+		// cleanly if none is open).
+		if matches!(event, Event::QuitRequested) {
+			return false;
+		}
 		self.waited.push(event);
 		true
 	}

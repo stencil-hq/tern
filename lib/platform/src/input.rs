@@ -316,6 +316,17 @@ pub enum Event {
 	/// window closes after the event; consume it to keep the window open. The
 	/// other hosts close their windows without asking.
 	CloseRequested,
+	/// The user or system asked to quit the application (macOS
+	/// `applicationShouldTerminate:`, from the app menu's Quit item, the Dock
+	/// menu, or system logout/shutdown). Distinct from [`Event::CloseRequested`]
+	/// (closing one window) and [`Host::quit`](crate::Host::quit) (an
+	/// unconditional termination command). Unconsumed, the application
+	/// terminates immediately; consume it to hold the termination request open
+	/// asynchronously (`NSTerminateLater` on macOS, keeping system logout or
+	/// shutdown pending) until the application either accepts it with
+	/// [`Host::quit`](crate::Host::quit) or cancels it with
+	/// [`Host::cancel_quit`](crate::Host::cancel_quit).
+	QuitRequested,
 	/// A menu [`Action`](crate::Action) was chosen (from the window's menu
 	/// bar, a context menu, the Dock or tray menu, or by its accelerator):
 	/// its [`id`](crate::Action::id).

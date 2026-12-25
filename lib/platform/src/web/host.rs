@@ -354,6 +354,10 @@ impl Host {
 		self.shared.request_quit();
 	}
 
+	/// No-op: only macOS replies to `applicationShouldTerminate:`
+	/// asynchronously.
+	pub const fn cancel_quit(&mut self) {}
+
 	/// No-op: a page cannot bring its tab to the front.
 	pub const fn activate_app(&mut self) {}
 

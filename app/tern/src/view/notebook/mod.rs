@@ -1962,6 +1962,36 @@ pub fn guard_quit(app: &mut Tern) -> bool {
 	io::ask_close(app, &blocks, io::Then::Quit)
 }
 
+/// Re-checks whether any newly dirtied notebook needs prompting before
+/// quitting while preserving blocks already settled in this quit attempt.
+pub fn recheck_quit(app: &mut Tern) -> bool {
+	app.notebooks.continuing = true;
+	let asks = guard_quit(app);
+	app.notebooks.continuing = false;
+	asks
+}
+
+/// Whether any notebook in this window still has unsettled unsaved changes or
+/// a save in flight.
+pub fn has_unsettled_quit_work(app: &Tern) -> bool {
+	io::has_unsettled_quit_work(app)
+}
+
+/// Opens a new notebook and marks it dirty for quit-guard tests.
+#[cfg(test)]
+pub(in crate::view) fn seed_dirty_for_test(app: &mut Tern) -> u64 {
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	new_notebook(app);
+	app.render();
+	let id = app.session.focus_id().expect("notebook block");
+	let view = app
+		.stage
+		.registered_mut::<NotebookView>(id)
+		.expect("notebook view registered");
+	view.model.as_mut().expect("notebook model").changed = true;
+	id
+}
+
 /// File menu item ids.
 const NEW_ITEM: &str = "notebook.new";
 /// Open Notebook….

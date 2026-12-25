@@ -81,12 +81,14 @@ const PREVIEW: usize = 300;
 #[derive(Default)]
 pub struct Asks {
 	/// The panes with a copy question open.
-	copying: Vec<u64>,
+	copying:             Vec<u64>,
 	/// The close question on screen ([`close`]).
-	closing: Option<DialogHandle>,
+	closing:             Option<DialogHandle>,
 	/// The pairing question on screen ([`pair`]).
 	#[cfg(native)]
-	pairing: Option<DialogHandle>,
+	pairing:             Option<DialogHandle>,
+	/// A quit confirmation dialog is currently open on this window.
+	pub(super) quitting: bool,
 }
 
 /// What a message box asks.
@@ -135,8 +137,8 @@ enum Ask {
 		/// Its new limits.
 		limits: Limits,
 	},
-	/// Quitting Tern: button 0 quits.
-	QuitTern,
+	/// Quitting Tern (for review `attempt`): button 0 confirms quit.
+	QuitTern(u64),
 	/// Erasing the website data `profile` names: button 0 erases it.
 	ClearWebData(WebProfile),
 	/// Deleting the website data profile the user made named this, with
@@ -586,10 +588,14 @@ pub fn limit(app: &mut Tern, tab: u64, limits: Limits, running: &[String]) {
 	ask(app, question, Ask::Limit { tab, limits });
 }
 
-/// Asks whether to quit Tern while the window's `running` programs (labels)
-/// are busy ([`guard::quit`]): Quit or Cancel. Programs on this machine
+/// Asks whether to quit Tern while the windows' `running` programs (labels)
+/// are busy ([`guard::asks_quit`]): Quit or Cancel. Programs on this machine
 /// keep running in its daemon, unless it runs them itself.
-pub fn quit_tern(app: &mut Tern, running: &[String]) {
+pub fn quit_tern(app: &mut Tern, attempt: u64, running: &[String]) {
+	if app.asks.quitting {
+		return;
+	}
+	app.asks.quitting = true;
 	let message = match running {
 		[] => tr!("stage.ask.quit_tern").into_owned(),
 		[one] => tr!("stage.ask.quit_tern_is_running", one = AsRef::<str>::as_ref(&one)),
@@ -610,7 +616,7 @@ pub fn quit_tern(app: &mut Tern, running: &[String]) {
 		cancel: Some(1),
 		checkbox: None,
 	};
-	ask(app, question, Ask::QuitTern);
+	ask(app, question, Ask::QuitTern(attempt));
 }
 
 /// Asks whether to disconnect from cloud host `host`, which discards
@@ -1013,6 +1019,15 @@ fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 	if let Ask::Copy { pane, .. } = ask {
 		app.asks.copying.retain(|p| *p != pane);
 	}
+	if let Ask::QuitTern(attempt) = ask {
+		app.asks.quitting = false;
+		if matches!(result, DialogResult::Message { button: 0, .. }) {
+			super::windows::confirm_quit(app, attempt);
+		} else {
+			super::windows::cancel_quit(app, attempt);
+		}
+		return;
+	}
 	let DialogResult::Message { button, .. } = *result else {
 		return;
 	};
@@ -1037,7 +1052,7 @@ fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			super::procs::confirmed(app, host, targets, signal);
 		},
 		Ask::Limit { tab, limits } if button == 0 => app.session.limit_tab(tab, limits),
-		Ask::QuitTern if button == 0 => app.quit = true,
+		Ask::QuitTern(_) => unreachable!("handled above"),
 		Ask::ClearWebData(profile) if button == 0 => app.ui.clear_web_data(&profile),
 		Ask::DeleteProfile(name) if button == 0 => super::webdata::delete_profile(app, &name),
 		#[cfg(desktop)]
@@ -1327,5 +1342,42 @@ mod tests {
 			let open = idle.system.dialogs().count();
 			assert_eq!((idle.quit, open), (!asks, usize::from(asks)), "{policy:?}");
 		}
+	}
+
+	/// Repeated quit requests while a quit confirmation is open do not stack
+	/// dialogs or bypass the prompt when the running program finishes;
+	/// canceling clears the guard so a subsequent quit asks again.
+	#[test]
+	fn duplicate_quit_does_not_stack_or_bypass_and_cancel_allows_retry() {
+		let mut app = sleeping(ConfirmClose::RunningPrograms);
+		Command::Quit.run(&mut app);
+		assert_eq!(app.system.dialogs().count(), 1);
+		let pane = app.session.focus_id().expect("a pane");
+		app.session
+			.pane_mut(pane)
+			.expect("the pane")
+			.commands
+			.running = None;
+		Command::Quit.run(&mut app);
+		assert!(!app.quit);
+		assert_eq!(app.system.dialogs().count(), 1);
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("one quit dialog");
+		};
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		assert!(!app.quit);
+		assert!(!app.asks.quitting);
+		assert!(super::super::windows::take_quit_cancelled(&mut app));
+		app.session
+			.pane_mut(pane)
+			.expect("the pane")
+			.commands
+			.running =
+			Some(Running { line: String::from("sleep 300"), started: web_time::Instant::now() });
+		Command::Quit.run(&mut app);
+		assert_eq!(app.system.dialogs().count(), 1);
 	}
 }

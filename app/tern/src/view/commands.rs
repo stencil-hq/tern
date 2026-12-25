@@ -2008,6 +2008,13 @@ impl Command {
 	/// Runs the command and re-renders.
 	pub fn run(self, app: &mut Tern) {
 		let _span = tracing::trace_span!("ui_command", kind = self.id()).entered();
+		// Duplicate quit requests during an active quit review or shutdown
+		// stay suppressed before plugin overrides so one user quit never
+		// invokes `tern.override("quit")` multiple times.
+		if self == Self::Quit && super::windows::quit_in_progress(app) {
+			super::windows::begin_quit(app);
+			return;
+		}
 		// A plugin's `tern.override` may take it over (its `cx:command` runs
 		// this built-in: the plugins are out of reach while it runs).
 		if crate::plugins::override_command(app, self.id()) {
@@ -2029,17 +2036,8 @@ impl Command {
 			tracing::debug!(kind = self.id(), "view operation requested");
 		}
 		menus::close(app);
-		// Unwritten database changes ask first; the answer quits.
-		if self == Self::Quit && super::sqlite::guard_quit(app) {
-			return;
-		}
-		// Unsaved notebooks ask first too.
-		if self == Self::Quit && super::notebook::guard_quit(app) {
-			return;
-		}
-		// Busy programs ask as closing the last window does
-		// (`confirm_close`); the answer quits.
-		if self == Self::Quit && super::guard::quit(app) {
+		if self == Self::Quit {
+			super::windows::begin_quit(app);
 			return;
 		}
 		let s = &mut app.session;
@@ -2540,7 +2538,7 @@ impl Command {
 				open_syntaxes_folder(app);
 				return;
 			},
-			Self::Quit => app.quit = true,
+			Self::Quit => unreachable!("handled above by windows::begin_quit"),
 			Self::Inbox => {
 				super::inbox::shortcut(app);
 				return;

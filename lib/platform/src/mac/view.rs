@@ -24,10 +24,11 @@ use objc2_app_kit::{
 	NSAllRomanInputSourcesLocaleIdentifier, NSAppearanceCustomization, NSAppearanceNameAqua,
 	NSAppearanceNameDarkAqua, NSApplication, NSCursor, NSDragOperation, NSDraggingContext,
 	NSDraggingInfo, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags, NSEventType,
-	NSMenu, NSMenuItem, NSResponder, NSScreen, NSTextCursorAccessoryPlacement, NSTextInputClient,
-	NSTouch, NSTouchPhase, NSTouchTypeMask, NSTrackingArea, NSTrackingAreaOptions, NSView,
-	NSViewFrameDidChangeNotification, NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
-	NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+	NSMenu, NSMenuItem, NSModalPanelRunLoopMode, NSResponder, NSScreen,
+	NSTextCursorAccessoryPlacement, NSTextInputClient, NSTouch, NSTouchPhase, NSTouchTypeMask,
+	NSTrackingArea, NSTrackingAreaOptions, NSView, NSViewFrameDidChangeNotification,
+	NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy, NSWorkspace,
+	NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 #[cfg(feature = "tray")]
 use objc2_app_kit::{NSCellImagePosition, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
@@ -107,8 +108,6 @@ pub enum Deferred {
 	Maximize,
 	/// `toggleFullScreen:`.
 	ToggleFullScreen,
-	/// Terminate the application.
-	Quit,
 	/// Close the window (`close`, which skips `windowShouldClose:`).
 	Close,
 	/// Show the requested context menus (`popup_next`).
@@ -1542,6 +1541,12 @@ impl StencilView {
 		self.ivars().attached.get()
 	}
 
+	/// Whether this attached view's app client is currently borrowed by an
+	/// active callback on the stack.
+	pub(super) fn is_busy(&self) -> bool {
+		self.ivars().attached.get() && self.ivars().client.borrow().is_none()
+	}
+
 	/// The view's accessibility adapter and state.
 	pub(crate) fn accessibility(&self) -> &Accessibility {
 		&self.ivars().accessibility
@@ -2353,8 +2358,12 @@ impl StencilView {
 			// ceiling (ProMotion's) would ask a 144 or 165 Hz display for a
 			// rate its refreshes do not divide into.
 			// SAFETY: scheduling on the main run loop from the main thread;
-			// the mode is an immutable Foundation constant.
-			unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+			// both mode constants are immutable Foundation/AppKit globals.
+			unsafe {
+				let run_loop = NSRunLoop::mainRunLoop();
+				link.addToRunLoop_forMode(&run_loop, NSRunLoopCommonModes);
+				link.addToRunLoop_forMode(&run_loop, NSModalPanelRunLoopMode);
+			}
 			Clock::Link(link)
 		} else {
 			let interval = 1.0 / hz;
@@ -2373,8 +2382,12 @@ impl StencilView {
 			};
 			timer.setFireDate(&NSDate::distantFuture());
 			// SAFETY: scheduling on the main run loop from the main thread;
-			// the mode is an immutable Foundation constant.
-			unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+			// both mode constants are immutable Foundation/AppKit globals.
+			unsafe {
+				let run_loop = NSRunLoop::mainRunLoop();
+				run_loop.addTimer_forMode(&timer, NSRunLoopCommonModes);
+				run_loop.addTimer_forMode(&timer, NSModalPanelRunLoopMode);
+			}
 			Clock::Timer { timer, interval, paused: Cell::new(true), next: Cell::new(0.0) }
 		};
 		self.ivars().clock.replace(Some(clock));
@@ -2616,7 +2629,6 @@ impl StencilView {
 					window.toggleFullScreen(None);
 				}
 			},
-			Deferred::Quit => window::terminate(self.mtm()),
 			Deferred::Close => {
 				if let Some(window) = self.window() {
 					window.close();
@@ -2652,11 +2664,30 @@ impl StencilView {
 		if !iv.attached.get() {
 			return false;
 		}
-		let taken = iv.client.borrow_mut().take();
-		let Some(mut client) = taken else {
+		let Some(client) = iv.client.borrow_mut().take() else {
 			iv.queued.borrow_mut().push(Queued::Event(event));
 			return false;
 		};
+		self.dispatch_taken(client, event)
+	}
+
+	/// Delivers an event to the app if its client is not currently borrowed
+	/// (without queuing on re-entrancy). Returns `None` while busy,
+	/// `Some(false)` when detached or unconsumed, and `Some(true)` when
+	/// consumed.
+	pub(super) fn try_dispatch(&self, event: Event) -> Option<bool> {
+		let iv = self.ivars();
+		if !iv.attached.get() {
+			return Some(false);
+		}
+		let client = iv.client.borrow_mut().take()?;
+		Some(self.dispatch_taken(client, event))
+	}
+
+	/// Runs `event` against `client` (already taken from `iv.client`), then
+	/// restores the client and drains deferred work.
+	fn dispatch_taken(&self, mut client: Client, event: Event) -> bool {
+		let iv = self.ivars();
 		// Display sleep or reconnection can leave the link on a display macOS
 		// discarded; rebuild it when the system reports the display back,
 		// whether or not an occlusion change follows.

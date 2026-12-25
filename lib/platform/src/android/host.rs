@@ -848,6 +848,10 @@ impl Host {
 	/// No-op: the system ends the activity.
 	pub const fn quit(&mut self) {}
 
+	/// No-op: only macOS replies to `applicationShouldTerminate:`
+	/// asynchronously.
+	pub const fn cancel_quit(&mut self) {}
+
 	/// No-op: the activity's one window is the system's to close.
 	pub const fn close(&mut self) {}
 

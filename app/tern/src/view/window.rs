@@ -1696,6 +1696,26 @@ impl Doc for Tern {
 		if matches!(event, Event::CloseRequested) {
 			return super::guard::window_requested(self);
 		}
+		if matches!(event, Event::QuitRequested) {
+			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+			match super::quick::finish_closing(self) {
+				super::quick::FinishClosing::Closed => {
+					host.quit();
+					return true;
+				},
+				super::quick::FinishClosing::Reviewing => return true,
+				super::quick::FinishClosing::None => {},
+			}
+			if !super::windows::is_quitting() {
+				Command::Quit.run(self);
+			}
+			// If a synchronous plugin override vetoed quit without starting a
+			// review or teardown, cancel the pending AppKit termination now.
+			if !self.quit && !super::windows::quit_in_progress(self) {
+				host.cancel_quit();
+			}
+			return true;
+		}
 		false
 	}
 
@@ -2211,6 +2231,13 @@ impl Tern {
 			// The pointer lock of a grab, the full screen of a screen block.
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			super::screen::host_sync(self, host);
+			// Drive an in-progress cross-window quit review before consuming
+			// raise requests or syncing Quick Terminal visibility, so a prompt
+			// opened here brings its window forward in the same turn.
+			super::windows::poll_review(self);
+			if super::windows::take_quit_cancelled(self) {
+				host.cancel_quit();
+			}
 			// A click on an agent's notification brings this window, the one
 			// holding its pane, in front of Tern's others.
 			let raise = super::notices::take_raise(self);
