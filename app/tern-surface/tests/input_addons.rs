@@ -106,6 +106,32 @@ fn buttons_send_their_act_and_copy_copies_the_text() {
 }
 
 #[test]
+fn masking_or_revealing_a_secret_ends_a_word_drag() {
+	for reveal in [true, false] {
+		let mut pane = pane_with(json!([
+			{"id": "pw", "k": "input", "p": {
+				"text": "alpha beta gamma", "cursor": 8, "secret": true, "reveal": reveal
+			}},
+		]));
+		pane.frame(json!([["focus", "pw"]]));
+		pane.sync();
+		let caret = pane.app.ui.rect(part(&pane, "pw", "sf-caret")).raw();
+		let at = (caret.x - 2.0, caret.center().y);
+		pane.press(at.into(), 2);
+		assert!(!pane.selected("pw").is_empty());
+
+		pane.frame(json!([["set", "pw", {"reveal": !reveal}]]));
+		pane.sync();
+		let flow = pane.app.ui.rect(part(&pane, "pw", "sf-ed-text")).raw();
+		let start = (flow.x + 1.0, flow.center().y);
+		pane.move_to(start.into());
+		assert_eq!(pane.selected("pw"), "", "drag after reveal: {}", !reveal);
+		pane.release(start.into());
+		assert_eq!(pane.selected("pw"), "");
+	}
+}
+
+#[test]
 fn a_secret_shows_dots_until_its_eye_reveals_it_locally() {
 	let mut pane = pane_with(json!([
 		{"id": "pw", "k": "input", "p": {"key": "pw", "text": "hunter2", "cursor": 7, "secret": true}},

@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- The cursor in a form or sheet could scroll out of view as you typed or when the on-screen keyboard opened
+- Hidden password fields could lose pasted text or typing that replaced a selection while a remote connection was down
+
 ## 1.0.4
 
 ### Added

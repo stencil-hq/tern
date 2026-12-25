@@ -91,6 +91,8 @@ reach it as an event it drops.
   `len` against the text you show; when that text moves on first (input
   that was already on its way), the `edit` comes again against it, until
   you show the draft. A Return typed meanwhile reaches you after it.
+  A `secret` field, even when revealed, keeps no draft and does not retry
+  unconfirmed edits on reconnect.
 
 **Undo.** With the `undo` feature too, ⌘Z or ⌃Z (Ctrl+Z on PC keyboards) in a
 natively edited field goes to you as one `undo` event instead of a key, with

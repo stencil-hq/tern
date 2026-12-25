@@ -2109,6 +2109,8 @@ pub(crate) struct Scrolling {
 	/// Last `reveal` serial handled, with the document instance it counts
 	/// in: serials of another instance have no order with it.
 	revealed:       Option<(InstanceUid, u64)>,
+	/// A sheet's explicit target until the fits reach `reveal_focus`.
+	target:         Option<NodeId>,
 	/// Last `scroll` serial handled and its instance; `None` until the first
 	/// sync, which takes a request made before this view existed as handled,
 	/// as a document read anew takes its own.
@@ -2146,6 +2148,9 @@ pub struct Editing {
 	/// The focus moved to a node since the last fit, which brings it into
 	/// view ([`reveal_focus`]).
 	focus_moved: bool,
+	/// Where the sheet around the focused field last had it in view
+	/// ([`kinds::editor::follow`]); none: it comes into view.
+	revealed: Option<kinds::editor::Sheet>,
 	/// The editor drawing the host's IME composition ([`View::compose`]).
 	composing: Option<String>,
 	/// The editor whose caret and selection the host's text interaction
