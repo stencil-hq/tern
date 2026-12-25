@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Searching panes in the command palette also finds them by their tab's name and folder
+
 ## 1.0.4
 
 ### Added
