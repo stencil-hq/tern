@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Code in the latest reply could flicker between plain and colored text while a long chat was opening
+
 ## 1.0.4
 
 ### Added

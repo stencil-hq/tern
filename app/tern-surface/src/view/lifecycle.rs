@@ -769,9 +769,13 @@ impl View {
 			return false;
 		}
 		st.fit.settled = None;
-		// On a switch the grid just positioned the transcript at its end.
-		// Don't materialize the previous clip before that placement lands.
-		if (synced || st.transcript.fill.replacing) && ui.needs_flush() {
+		// The grid just placed the transcript (at its end on a switch, or on
+		// the same reply below history that arrived above it), so the window
+		// the engine wants is still the previous clip's. Mounting it would
+		// drop what shows, only to mount it anew once that placement lands.
+		if (synced || st.transcript.fill.replacing || ui.items_pending(st.regions[0]))
+			&& ui.needs_flush()
+		{
 			return true;
 		}
 		if !ui.node(st.regions[0]).layout().has_box {
