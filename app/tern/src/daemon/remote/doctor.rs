@@ -25,6 +25,7 @@
 use std::{
 	fmt::{self, Write as _},
 	net::{SocketAddr, ToSocketAddrs as _},
+	path::Path,
 	process::ExitCode,
 	sync::Arc,
 	time::Duration,
@@ -366,17 +367,15 @@ fn unresolved(spec: &HostSpec, why: &str) -> Check {
 	.fix(stencil_i18n::tr!("daemon.remote_doctor.looks_names_up_dns_ssh_config"))
 }
 
-/// The keys this machine offers `spec`'s host (over `network` when reached
-/// on one), as connecting gathers them.
-fn identities(spec: &HostSpec, network: Option<Network>, report: &mut Report) {
-	let home = crate::session::home_dir();
-	let ssh = ssh_config::lookup(&home, &spec.host, spec.user.as_deref());
-	let socket = client::agent_socket(&ssh);
-	report.add(match &socket {
+/// The `agent` check for `socket` (`None`: no agent configured): the keys the
+/// agent lists, or why it did not answer. Listing is bounded, so a stale or
+/// wedged agent cannot stall the doctor.
+fn agent_check(socket: Option<&Path>) -> Check {
+	match socket {
 		None => {
 			Check::warn("agent", stencil_i18n::tr!("daemon.remote_doctor.no_ssh_agent_ssh_auth_sock",))
 		},
-		Some(path) => match agent::connect(path).and_then(|mut a| a.identities()) {
+		Some(path) => match agent::identities(path) {
 			Ok(keys) => Check::ok(
 				"agent",
 				stencil_i18n::tr!(
@@ -389,10 +388,27 @@ fn identities(spec: &HostSpec, network: Option<Network>, report: &mut Report) {
 				stencil_i18n::tr!("daemon.remote_doctor.socket_stale_tmux_after_reattaching_eval"),
 			),
 		},
-	});
+	}
+}
+
+/// The keys this machine offers `spec`'s host (over `network` when reached
+/// on one), as connecting gathers them.
+fn identities(spec: &HostSpec, network: Option<Network>, report: &mut Report) {
+	let home = crate::session::home_dir();
+	let ssh = ssh_config::lookup(&home, &spec.host, spec.user.as_deref());
+	let socket = client::agent_socket(&ssh);
+	let check = agent_check(socket.as_deref());
+	// An agent that failed once (stale, or wedged past its timeout) is not
+	// asked again: the inventory falls back to key files.
+	let usable = if check.status == Status::Ok {
+		socket.as_deref()
+	} else {
+		None
+	};
+	report.add(check);
 	let (credentials, skipped) = match proof::ssh::inventory(
 		&KeySource::Auto,
-		socket.as_deref(),
+		usable,
 		&ssh,
 		&home,
 		client::preferred_keys(&KeySource::Auto),
@@ -2218,6 +2234,36 @@ mod tests {
 		// Over Mesh, elsewhere, and through the relay, SSH keys are all there is.
 		assert_eq!(no_keys(Some(Network::Mesh)).status, Status::Fail);
 		assert_eq!(no_keys(None).status, Status::Fail);
+	}
+
+	#[test]
+	fn no_ssh_agent_is_a_warning_without_waiting() {
+		let check = agent_check(None);
+		assert_eq!(check.status, Status::Warn, "{check}");
+		assert!(check.detail.contains("no ssh-agent"), "{check}");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn an_agent_that_never_answers_warns_within_the_bound() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let path = dir.path().join("agent.sock");
+		// A listening socket takes the connection into its backlog and never
+		// replies, as a wedged or stale agent does.
+		let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+		let started = std::time::Instant::now();
+		let check = agent_check(Some(&path));
+		let elapsed = started.elapsed();
+		assert_eq!(check.status, Status::Warn, "{check}");
+		assert!(check.detail.contains("did not answer"), "{check}");
+		assert!(
+			check
+				.fix
+				.as_deref()
+				.is_some_and(|fix| fix.contains("stale")),
+			"{check}"
+		);
+		assert!(elapsed < Duration::from_secs(5), "doctor stalled for {elapsed:?}");
 	}
 
 	#[test]

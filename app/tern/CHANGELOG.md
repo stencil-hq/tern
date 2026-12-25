@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- `tern remote doctor` and remote connections no longer hang when `ssh-agent` accepts a connection but never answers
+
 ## 1.0.4
 
 ### Added

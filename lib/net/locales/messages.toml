@@ -5668,6 +5668,9 @@ vi = "ssh-agent từ chối ký"
 zh-Hans = "ssh-agent 拒绝签名"
 zh-Hant = "SSH 代理拒絕簽名"
 
+[ssh_agent.timeout]
+en = "ssh-agent did not answer within {secs} s"
+
 [ssh_agent.too_large]
 en = "message too large"
 ar = "الرسالة أكبر من الحد المسموح"

@@ -297,7 +297,7 @@ pub fn inventory(
 				),
 			)
 		});
-		match socket.and_then(|s| agent::connect(s)?.identities().map(|keys| (s, keys))) {
+		match socket.and_then(|s| agent::identities(s).map(|keys| (s, keys))) {
 			Ok((socket, keys)) => {
 				let mut offered = Vec::new();
 				for (blob, comment) in keys {
