@@ -502,8 +502,8 @@ pub struct PaneCx<'a> {
 	/// folded composer's caption.
 	pub caption:  Caption<'a>,
 	/// The pane's directory for the composer bar
-	/// ([`tern_surface::Env::place`]), none when the window shows it
-	/// already (the widget bar's Directory widget, a pane header).
+	/// ([`tern_surface::Env::place`]), its folder chip the way to move the
+	/// session elsewhere.
 	pub place:    Option<&'a Place>,
 	/// Shell code blocks offer Run ([`tern_surface::Env::run_code`]):
 	/// the pane's program runs on this machine ([`runs::here`]).
@@ -2619,7 +2619,6 @@ impl Views {
 		pane: u64,
 		sizing: Sizing,
 		focused: bool,
-		places: bool,
 		run_code: bool,
 	) -> Option<Planned> {
 		let screen = term.screen();
@@ -2635,7 +2634,7 @@ impl Views {
 				ui.generation(),
 				ui.placement_epoch(),
 				cx.inputs(pane),
-				(sizing, focused, places, run_code),
+				(sizing, focused, run_code),
 				screen.version(),
 				screen.display_offset(),
 				(screen.alt_screen(), screen.paste_events(), cell.width, cell.height),

@@ -388,8 +388,6 @@ struct Look {
 	pip_focused: bool,
 	/// The focused pane fills the tab.
 	zoomed:      bool,
-	/// The window names the panes' directories already ([`places_shown`]).
-	places:      bool,
 	/// Tree panes wear their headers (Preferences › Panes).
 	headed:      bool,
 }
@@ -406,7 +404,6 @@ impl Look {
 			lone: tab.is_some_and(|t| t.root.leaves().len() == 1),
 			pip_focused: tab.is_some_and(|t| t.pip(t.focus).is_some()),
 			zoomed: tab.is_some_and(|t| t.zoomed),
-			places: places_shown(app, tab),
 			headed: app.session.settings.pane_headers.shows(multi),
 		}
 	}
@@ -2267,10 +2264,7 @@ fn fit_warm(app: &mut Tern, cx: &super::surface::Cx) {
 	}
 	let tab = app.session.tab_of(w.pane).map(|at| &app.session.tabs[at]);
 	let look = Look::of(app, tab);
-	let place = app
-		.session
-		.pane(w.pane)
-		.and_then(|p| composer_place(look.places, || app.session.place(p)));
+	let place = app.session.pane(w.pane).map(|p| app.session.place(p));
 	let run_code = super::runs::here(&app.session, w.pane);
 	let tags = app.session.chat_tags(w.pane);
 	let checkout = app.session.shows_checkout(w.pane);
@@ -2907,7 +2901,7 @@ fn sync(app: &mut Tern, change: Change) {
 				dir: pane.dir.path.clone(),
 				focused: worn.typed == Some(view.id),
 				caption: super::surface::caption(pane, &label),
-				place: composer_place(worn.places, || &place),
+				place: Some(&place),
 				run_code,
 				attach: super::surface::attaches(pane),
 				profile: &tags.profile,
@@ -4096,25 +4090,6 @@ pub fn sync_heads(app: &mut Tern) {
 	}
 }
 
-/// Whether the window names its panes' directories itself: the widget bar's
-/// Directory widget (the focused pane's; the quick terminal has no bar, and
-/// a bar put away shows none), or headers on `tab`'s panes.
-fn places_shown(app: &Tern, tab: Option<&Tab>) -> bool {
-	let settings = &app.session.settings;
-	(!app.is_quick()
-		&& !settings.widgets_hidden
-		&& crate::widgets::holds(&settings.widgets, crate::widgets::Builtin::Cwd))
-		|| tab.is_some_and(|t| settings.pane_headers.shows(t.laid().len() > 1))
-}
-
-/// Supplies the composer's directory ([`tern_surface::Env::place`]) only
-/// when the window doesn't already name it. The stage borrows the place it
-/// built for the pane header; the clock and fit needn't even build it when
-/// hidden.
-fn composer_place<P>(shown: bool, place: impl FnOnce() -> P) -> Option<P> {
-	(!shown).then(place)
-}
-
 /// Syncs a pane's header (`studio`: titled as a window title, like the
 /// studio layout's tabs, [`Pane::caption`]): the title, the directory as
 /// `place` names it unless the title already says it (a `lone` pane's
@@ -4731,7 +4706,6 @@ pub fn fit(app: &mut Tern) {
 	super::banners::place(app);
 	let visible = drawn(app);
 	let typed = typed_in(app, keyed(app));
-	let places = places_shown(app, shown(app));
 	let shown = super::surface::Cx::of(app, true);
 	let mut asks = Vec::new();
 	let mut resized = false;
@@ -4788,7 +4762,6 @@ pub fn fit(app: &mut Tern) {
 			view.id,
 			sizing,
 			typed == Some(view.id),
-			places,
 			run_code,
 		) {
 			// Rewrapping a long scrollback takes a frame of its own: one in
@@ -4824,9 +4797,7 @@ pub fn fit(app: &mut Tern) {
 			.map(|&(_, planned, run_code)| {
 				(
 					planned,
-					session
-						.pane(view.id)
-						.and_then(|p| composer_place(places, || session.place(p))),
+					session.pane(view.id).map(|p| session.place(p)),
 					run_code,
 					session.chat_tags(view.id),
 					session.shows_checkout(view.id),
@@ -4991,7 +4962,6 @@ pub fn tick(app: &mut Tern) -> bool {
 	let visible_set: HashSet<u64> = visible.iter().copied().collect();
 	let focus = keyed(app);
 	let typed = typed_in(app, focus);
-	let places = places_shown(app, shown(app));
 	let window = app.session.window_focused;
 	let shown = super::surface::Cx::of(app, true);
 	let pacing = *FOCUS_PACE;
@@ -5080,7 +5050,7 @@ pub fn tick(app: &mut Tern) -> bool {
 			let Some(pane) = session.pane(view.id) else {
 				return;
 			};
-			let place = composer_place(places, || session.place(pane));
+			let place = session.place(pane);
 			let run_code = super::runs::here(session, view.id);
 			let tags = session.chat_tags(view.id);
 			let checkout = session.shows_checkout(view.id);
@@ -5092,7 +5062,7 @@ pub fn tick(app: &mut Tern) -> bool {
 					dir: pane.dir.path.clone(),
 					focused: typed == Some(view.id),
 					caption,
-					place: place.as_ref(),
+					place: Some(&place),
 					run_code,
 					attach: super::surface::attaches(pane),
 					profile: &tags.profile,

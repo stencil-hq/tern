@@ -6,7 +6,8 @@
    exit/error card and the empty state. The header names the pane's
    directory and branch unless the widget bar names them (its Directory
    and Branch widgets: html.tn-w-cwd, html.tn-w-git), which is then their
-   one home.
+   one home, or the composer's folder chip already names the pane's
+   directory.
 
    The pane's chrome follows the font size (view/zoom.rs): the header, the
    card, the progress bar and the empty state carry
@@ -145,7 +146,8 @@
 		}
 	}
 	html.tn-w-cwd .tn-head .tn-cwd,
-	html.tn-w-git .tn-head .tn-git {
+	html.tn-w-git .tn-head .tn-git,
+	.tn-pane:has(.sf-dock:not(.sf-folded) .sf-place:not(.sf-cut)) .tn-head .tn-cwd {
 		display: none;
 	}
 	.tn-pane.on .tn-head {

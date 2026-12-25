@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- The composer's folder button for moving an agent chat to another directory could vanish when pane headers or the Directory widget named the directory
+
 ## 1.0.4
 
 ### Added

@@ -2116,6 +2116,58 @@ fn unchanged_pane_header_does_not_repatch_dom_on_repeat_render() {
 	assert_eq!(title_before, title_after);
 }
 
+/// The composer's folder chip is the only control that moves a session to
+/// another directory: read-only pane headers and the Directory widget must
+/// not take it away.
+#[test]
+fn the_composer_keeps_its_folder_chip_when_headers_or_the_directory_widget_name_it() {
+	use crate::{settings::PaneHeaders, widgets::Placed};
+
+	let cases = [
+		(
+			"headers always",
+			Settings { pane_headers: PaneHeaders::Always, ..Settings::default() },
+			false,
+		),
+		(
+			"headers when split",
+			Settings { pane_headers: PaneHeaders::Split, ..Settings::default() },
+			true,
+		),
+		(
+			"directory widget",
+			Settings { widgets: vec![Placed::new("cwd")], ..Settings::default() },
+			false,
+		),
+	];
+	for (case, settings, split) in cases {
+		let settings = Settings { shell: String::from("/bin/sh"), ..settings };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		if split {
+			app.session.split(crate::layout::Axis::Row);
+		}
+		let pane = app.session.focus_id().expect("the pane");
+		app.session.pane_mut(pane).expect("the pane").term = Some(super::super::surface::omp_chat(
+			serde_json::json!({}),
+			crate::session::tests::Played,
+		));
+		app.render();
+		deliver(&mut app);
+		frame_at(&mut app, 8.33);
+		deliver(&mut app);
+		let root = app.stage.pane_root(pane).expect("the pane view");
+		let chip = app
+			.ui
+			.query_all(".sf-place")
+			.expect("a selector")
+			.into_iter()
+			.find(|&el| app.ui.ancestors(el).any(|at| at == root));
+		assert!(chip.is_some(), "{case}: the composer keeps its folder chip");
+	}
+}
+
 #[test]
 fn desktop_termlinks_sync_does_not_touch_dom_without_phone_marks() {
 	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };

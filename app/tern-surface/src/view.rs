@@ -220,8 +220,8 @@ pub struct Hosts {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Place<'a> {
 	/// What the chip reads (`stencil`, `~/notes`), its leading directories
-	/// giving way before its last one. Empty: no chip (the host shows it
-	/// elsewhere, or doesn't know).
+	/// giving way before its last one. Empty: no chip (the host doesn't
+	/// know where the program works).
 	pub label: &'a str,
 	/// The whole path: the chip's tooltip.
 	pub path:  &'a str,
