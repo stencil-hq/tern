@@ -1859,6 +1859,7 @@ impl Daemon {
 	/// Pane `pane`'s program stopped: the pane sleeps, its terminal gone (or
 	/// its shell kept, on a fresh screen) and its windows told.
 	fn finish_hibernate(&mut self, pane: u64) {
+		self.mic_drop(pane);
 		let keeps = matches!(
 			self.panes.get(&pane).map(|p| &p.sleep),
 			Some(Sleep::Hibernating(h)) if h.shell_kept

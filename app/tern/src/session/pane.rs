@@ -345,7 +345,9 @@ pub enum WakeInput {
 		decor:  Option<serde_json::Value>,
 		submit: bool,
 	},
-	Action(serde_json::Value),
+	/// A control's event, and when it was used
+	/// ([`stencil_time::clock::instant`]).
+	Action(serde_json::Value, Instant),
 	Move(String),
 	Bytes(Vec<u8>),
 	Paste(String, Vec<(String, Vec<u8>)>),
@@ -490,7 +492,7 @@ impl WakeQueue {
 						text
 					}
 				},
-				WakeInput::Action(_) | WakeInput::Move(_) => {
+				WakeInput::Action(..) | WakeInput::Move(_) => {
 					canceled = true;
 					continue;
 				},
@@ -896,9 +898,9 @@ impl Pane {
 						len = text.encode_utf16().count();
 					}
 				},
-				WakeInput::Action(mut event) => {
+				WakeInput::Action(mut event, at) => {
 					event["sf"] = Value::String(sf.clone());
-					term.respond(|s| s.surface_event(&event));
+					term.replay_event(&event, at);
 				},
 				WakeInput::Move(dir) => {
 					if let Some(composer) = &composer {

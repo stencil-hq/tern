@@ -250,6 +250,22 @@ pub trait DeferredInput: Send {
 pub trait Link: Send {
 	/// Sends input to the program.
 	fn write(&mut self, bytes: &[u8]);
+	/// Sends input from the viewer's surfaces. Keep local user gestures
+	/// distinct from arbitrary bytes typed or pasted into the terminal.
+	fn surface_input(&mut self, bytes: &[u8]) {
+		self.write(bytes);
+	}
+	/// [`Self::surface_input`] which waited for the program since the user
+	/// acted at `_at` ([`Terminal::replay_event`]).
+	fn replayed_input(&mut self, bytes: &[u8], _at: Instant) {
+		self.surface_input(bytes);
+	}
+	/// The user ended what a gesture started by one that is no input for the
+	/// program: `bytes` is the `hold` event of a key released in a field whose
+	/// surface it has closed since ([`Terminal::release_hold`]), or a tap on
+	/// the dictation button while the link is lost
+	/// ([`Terminal::stop_dictation`]). It starts nothing.
+	fn unheard_release(&mut self, _bytes: &[u8]) {}
 	/// Resizes the program's pseudoterminal to `cols`×`rows` cells covering
 	/// `width`×`height` pixels.
 	fn resize(&mut self, cols: u16, rows: u16, width: u16, height: u16);
@@ -1260,7 +1276,7 @@ impl Terminal {
 		{
 			link.want_blobs(missing);
 		}
-		self.flush_replies();
+		self.flush_replies(None);
 		self.answer_kittens();
 		if changed {
 			self.release_held();
@@ -1562,7 +1578,7 @@ impl Terminal {
 	/// are acknowledged as they apply instead ([`Screen::surface_rendered`]).
 	pub fn set_visible(&mut self, visible: bool) {
 		self.state.screen_mut().set_visibility(visible);
-		self.flush_replies();
+		self.flush_replies(None);
 	}
 
 	/// Takes the events the program raised for the embedder (bell, …), oldest
@@ -1595,7 +1611,44 @@ impl Terminal {
 	/// to the program immediately.
 	pub fn respond(&mut self, f: impl FnOnce(&mut Screen)) {
 		f(self.state.screen_mut());
-		self.flush_replies();
+		self.flush_replies(None);
+	}
+
+	/// Tells the program of a view's `event` that waited for it since the
+	/// user caused it at `at`, on [`stencil_time::clock::instant`]'s clock.
+	pub fn replay_event(&mut self, event: &serde_json::Value, at: Instant) {
+		self.state.screen_mut().surface_event(event);
+		self.flush_replies(Some(at));
+	}
+
+	/// Tells the program that a key held in one of its fields came up
+	/// (`event`, a `hold`). The link hears it even when the program closed
+	/// the field's surface meanwhile: what the hold started must still end.
+	pub fn release_hold(&mut self, event: &serde_json::Value) {
+		if self.state.screen().surface_hears(event) {
+			self.respond(|s| s.surface_event(event));
+			return;
+		}
+		match &mut self.backend {
+			#[cfg(native)]
+			Backend::Pty(_) => {
+				// A local program records by itself.
+			},
+			Backend::Remote { link, .. } => {
+				link.unheard_release(&crate::surface::wire::encode("e", event));
+			},
+		}
+	}
+
+	/// Ends what the dictation button started when a view's `event`, dropped
+	/// as the link is lost ([`Self::input_held`]), is a tap on it: the
+	/// microphone is this side's and must not wait for the link.
+	pub fn stop_dictation(&mut self, event: &serde_json::Value) {
+		if let Backend::Remote { link, .. } = &mut self.backend
+			&& crate::surface::gesture_of(event) == Some(crate::MicGesture::Toggle)
+		{
+			link.unheard_release(&crate::surface::wire::encode("e", event));
+		}
 	}
 
 	/// Resizes the pseudoterminal (the program gets `SIGWINCH`) and the
@@ -2042,8 +2095,9 @@ impl Terminal {
 	/// after the plain replies ([`Terminal::send_bulk`]), so a large paste
 	/// never holds up typed input. Once a local program has exited they are
 	/// dropped: the terminal now belongs to whatever started it (a shell),
-	/// which would take them as typed input.
-	fn flush_replies(&mut self) {
+	/// which would take them as typed input. `acted` is when the user caused
+	/// input that waited ([`Terminal::replay_event`]).
+	fn flush_replies(&mut self, acted: Option<Instant>) {
 		let exited = self.local_exited();
 		let screen = self.state.screen_mut();
 		let replies = screen.take_replies();
@@ -2070,7 +2124,14 @@ impl Terminal {
 			self.send(&answers);
 		}
 		if !input.is_empty() {
-			self.send(&input);
+			match &mut self.backend {
+				#[cfg(native)]
+				Backend::Pty(local) => local.send(&input),
+				Backend::Remote { link, .. } => match acted {
+					Some(at) => link.replayed_input(&input, at),
+					None => link.surface_input(&input),
+				},
+			}
 		}
 	}
 

@@ -449,6 +449,30 @@ fn every_message_round_trips_through_a_frame() {
 			call:  String::from("c"),
 			event: LiveEvent::Ended { error: None },
 		},
+		Request::MicReply {
+			pane:   4,
+			stream: "m".into(),
+			op:     MicOp::Open,
+			rate:   16_000,
+			error:  None,
+		},
+		Request::MicReply {
+			pane:   4,
+			stream: "m".into(),
+			op:     MicOp::Close,
+			rate:   0,
+			error:  None,
+		},
+		Request::MicEvent {
+			pane:   4,
+			stream: "m".into(),
+			event:  MicEvent::Audio { pcm: Bytes::from_static(b"\x00\x80\xff\x7f"), level: 0.5 },
+		},
+		Request::MicEvent {
+			pane:   4,
+			stream: "m".into(),
+			event:  MicEvent::Ended { error: Some("device disconnected".into()) },
+		},
 	];
 	for message in requests {
 		let mut stream = Vec::new();
@@ -579,6 +603,8 @@ fn every_message_round_trips_through_a_frame() {
 		Reply::LiveCall { pane: 4, call: String::from("c"), ask: LiveAsk::Mute { muted: true } },
 		Reply::LiveCall { pane: 4, call: String::from("c"), ask: LiveAsk::Mute { muted: false } },
 		Reply::LiveCall { pane: 4, call: String::from("c"), ask: LiveAsk::Close },
+		Reply::MicCall { pane: 4, stream: "m".into(), ask: MicAsk::Open { rate: 16_000 } },
+		Reply::MicCall { pane: 4, stream: "m".into(), ask: MicAsk::Close },
 		Reply::SharedHosts(Vec::new()),
 		Reply::SharedHosts(vec![
 			SharedHost { address: String::from("me@devbox:8376"), name: None },

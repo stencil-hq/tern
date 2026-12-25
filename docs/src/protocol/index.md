@@ -104,6 +104,8 @@ A fuller form is in [HTML Elements](../elements/el.md#recipe-a-styled-form).
 | [Input and Events](input.md) | Keys, native editing, pointer actions, every event Tern sends |
 | [Stylesheets and Icons](theme.md) | Program stylesheets, icon glyphs |
 | [Flow Control, Persistence and Security](operations.md) | Credits, retention, snapshots, debugging, limits |
+| [Live Audio](live-audio.md) | Remote voice calls and audio endpoints |
+| [Microphone Streams](microphone.md) | Push-to-talk, recording permission, audio and levels |
 | [SDKs](sdks.md) | Libraries for Rust, Python, Go and TypeScript that speak all of the above |
 
 The node vocabulary, every kind with its props, is in [Elements](../elements/index.md),

@@ -386,39 +386,45 @@ impl Panes {
 /// The session's queues, feeds and the settings the window last gave.
 #[derive(Default)]
 pub(super) struct SessionState {
+	/// One local push-to-talk gesture authorizes at most one recording: its
+	/// pane and when the user made it ([`stencil_time::clock::instant`]).
+	pub(super) mic_gesture: Option<(u64, Instant)>,
+	/// Stop locally on release, even if the program has stalled or the link is
+	/// slow.
+	pub(super) mic_stop:    Option<(u64, Weak<AtomicBool>)>,
 	/// Updates for the session.
-	pub(super) updates:   Vec<Update>,
+	pub(super) updates:     Vec<Update>,
 	/// What panes' programs were typed while the session holds input
 	/// ([`Client::hold_input`]): kept here, counted, until the link is back.
-	pub(super) held:      Held,
+	pub(super) held:        Held,
 	/// The look the window last told the daemon ([`Client::theme`] and
 	/// the rest): the screens this connection hands out take its surfaces
 	/// and shown prompt ([`Client::spawn`], [`Client::take_terminal`]).
-	pub(super) looks:     Looks,
+	pub(super) looks:       Looks,
 	/// The daemon's machine as its last welcome said: the most a tab's
 	/// resource ceilings can be there.
-	pub(super) room:      Option<Room>,
+	pub(super) room:        Option<Room>,
 	/// What the remote host's Tern service said it is at the link's last
 	/// login ([`Client::service`]); unset over a local socket.
-	pub(super) service:   Option<crate::daemon::remote::Service>,
+	pub(super) service:     Option<crate::daemon::remote::Service>,
 	/// The events subscribed to and where they go.
-	pub(super) feed:      Option<(Events, Sender<Event>)>,
+	pub(super) feed:        Option<(Events, Sender<Event>)>,
 	/// Where the panes' attention summaries go while they are followed
 	/// ([`Client::attend`]).
-	pub(super) attention: Option<Sender<Summary>>,
+	pub(super) attention:   Option<Sender<Summary>>,
 	/// Who else views the window's sessions, as this connection's daemon
 	/// last said ([`Client::viewers`]).
-	pub(super) viewers:   wire::Viewers,
+	pub(super) viewers:     wire::Viewers,
 	/// Where file hub replies and link news go (`crate::files::client`).
-	pub(super) files:     Option<crate::files::client::LinkSink>,
+	pub(super) files:       Option<crate::files::client::LinkSink>,
 	/// Where canvas hub replies and link news go (`crate::canvas::client`).
-	pub(super) canvases:  Option<crate::canvas::client::LinkSink>,
+	pub(super) canvases:    Option<crate::canvas::client::LinkSink>,
 	/// The recordings that ended for the window ([`Client::take_recorded`]).
-	pub(super) recorded:  Vec<Recorded>,
+	pub(super) recorded:    Vec<Recorded>,
 	/// The remote host as its new key names it, when connecting moved it
 	/// there ([`Client::moved_to`]).
 	#[cfg(native)]
-	pub(super) moved:     Option<crate::daemon::remote::HostSpec>,
+	pub(super) moved:       Option<crate::daemon::remote::HostSpec>,
 }
 
 /// State shared by the client, its reader and every link.
@@ -570,6 +576,16 @@ impl Shared {
 	pub(in crate::daemon) fn send(&self, request: &Request) {
 		crate::record::request(self.recording, request);
 		self.transport.send(request);
+	}
+
+	/// A recording never leaves the link that opened it. Do not log samples.
+	#[cfg(desktop)]
+	pub(super) fn send_mic(&self, (conn, generation): (u64, u64), request: &Request) {
+		if self.meta.conn.load(Ordering::Relaxed) == conn
+			&& self.meta.pull_gen.load(Ordering::Relaxed) == generation
+		{
+			self.transport.send_pull(request, generation);
+		}
 	}
 
 	/// Sends a request bound to connection `generation` so a reconnect drops
@@ -1412,6 +1428,11 @@ impl Shared {
 				let conn = self.meta.conn.load(Ordering::Relaxed);
 				self.push(Update::LiveCall { pane, call, ask, conn });
 			},
+			Reply::MicCall { pane, stream, ask } => {
+				let conn =
+					(self.meta.conn.load(Ordering::Relaxed), self.meta.pull_gen.load(Ordering::Relaxed));
+				self.push(Update::MicCall { pane, stream, ask, conn });
+			},
 			Reply::Relaunch => self.push(Update::Relaunch),
 			Reply::RestartFailed { error } => self.push(Update::RestartFailed(error)),
 			// A tray reading its summaries hears through their feed ending,
@@ -1447,6 +1468,16 @@ impl Shared {
 	/// waited for a password or were recorded: that comes again with the
 	/// next welcome.
 	pub(in crate::daemon) fn end_pending(&self, error: &str) {
+		{
+			let mut session = self.session.lock();
+			session.mic_gesture = None;
+			// Its recording ends with the connection, also one whose microphone
+			// still opens: a release from now on is plain input, which the
+			// program hears once the link is back.
+			if let Some(stop) = session.mic_stop.take().and_then(|(_, stop)| stop.upgrade()) {
+				stop.store(true, Ordering::Release);
+			}
+		}
 		let failed_restarts: Vec<(u64, u64)> = {
 			let mut panes = self.panes.lock();
 			panes.checkpoint = None;
@@ -1679,6 +1710,21 @@ impl Held {
 			None => self.panes.push((pane, bytes.to_vec(), 1)),
 		}
 	}
+
+	/// Whether a push-to-talk press kept for pane `pane` has no release yet.
+	fn presses(&self, pane: u64) -> bool {
+		const EVENT: &[u8] = b"\x1b_tsp;e;";
+		self
+			.panes
+			.iter()
+			.find(|(p, ..)| *p == pane)
+			.is_some_and(|(_, kept, _)| {
+				kept
+					.windows(EVENT.len())
+					.position(|part| part == EVENT)
+					.is_some_and(|at| stencil_term::mic_gesture(&kept[at..]) == Some(MicGesture::Press))
+			})
+	}
 }
 
 /// A remote pane's link: input and sizes go to the daemon, the exit status
@@ -1690,6 +1736,61 @@ pub(super) struct PaneLink {
 	pub(super) shared: Arc<Shared>,
 }
 
+impl PaneLink {
+	/// `bytes` typed into the pane.
+	fn input(&self, bytes: &[u8]) -> Request {
+		Request::Input { pane: self.pane, bytes: Bytes::copy_from_slice(bytes) }
+	}
+
+	/// Sends input `bytes`, whose microphone gesture `gesture` the user made
+	/// at `at`.
+	fn gesture_input(&mut self, bytes: &[u8], gesture: MicGesture, at: Instant) {
+		let Some(stop) = self.mic_gestured(gesture, at) else {
+			self.write(bytes);
+			return;
+		};
+		// Never held for a lost link: the recorder's close is not either, and
+		// must not overtake it.
+		self.shared.send(&self.input(bytes));
+		stop.store(true, Ordering::Release);
+		// A press that waits for the link needs its release after it too.
+		let mut session = self.shared.session.lock();
+		if gesture == MicGesture::Release && session.held.on && session.held.presses(self.pane) {
+			session.held.keep(self.pane, bytes);
+		}
+	}
+
+	/// Takes the user's `gesture`, made at `at` in the pane, for its
+	/// microphone: grants or withdraws a recording, or returns the stop flag
+	/// of the one it ends. Set that once the daemon was sent the gesture: by
+	/// it the daemon knows why the recorder, which closes at once, ended.
+	fn mic_gestured(&self, gesture: MicGesture, at: Instant) -> Option<Arc<AtomicBool>> {
+		let mut session = self.shared.session.lock();
+		// A press leaves a running recording (one the button started) to its
+		// release, which ends it, or to the next tap.
+		if gesture != MicGesture::Press
+			&& let Some((pane, stop)) = &session.mic_stop
+			&& *pane == self.pane
+			&& let Some(stop) = stop.upgrade()
+			&& !stop.load(Ordering::Acquire)
+		{
+			session.mic_gesture = None;
+			return Some(stop);
+		}
+		let grants = match gesture {
+			MicGesture::Press => true,
+			MicGesture::Release => false,
+			// A second tap takes back a first one no recording used,
+			// however old: a model may have loaded for minutes.
+			MicGesture::Toggle => session
+				.mic_gesture
+				.is_none_or(|(pane, _)| pane != self.pane),
+		};
+		session.mic_gesture = (grants && !session.held.on).then_some((self.pane, at));
+		None
+	}
+}
+
 impl Link for PaneLink {
 	fn write(&mut self, bytes: &[u8]) {
 		{
@@ -1699,9 +1800,35 @@ impl Link for PaneLink {
 				return;
 			}
 		}
-		self
-			.shared
-			.send(&Request::Input { pane: self.pane, bytes: Bytes::copy_from_slice(bytes) });
+		self.shared.send(&self.input(bytes));
+	}
+
+	fn surface_input(&mut self, bytes: &[u8]) {
+		match stencil_term::mic_gesture(bytes) {
+			Some(gesture) => self.gesture_input(bytes, gesture, stencil_time::clock::instant()),
+			None => self.write(bytes),
+		}
+	}
+
+	fn replayed_input(&mut self, bytes: &[u8], at: Instant) {
+		match stencil_term::mic_gesture(bytes) {
+			Some(gesture) => self.gesture_input(bytes, gesture, at),
+			None => self.write(bytes),
+		}
+	}
+
+	fn unheard_release(&mut self, bytes: &[u8]) {
+		// A daemon that records from here tells its program of the end by it.
+		// Any other could hand it to a shell as typed text, so it goes to this
+		// connection's or none, and at once though the link may be lost: the
+		// recorder's close follows it. The generation is read first: a
+		// connection lost meanwhile takes its recording along.
+		let generation = self.shared.meta.pull_gen.load(Ordering::Relaxed);
+		let at = stencil_time::clock::instant();
+		if let Some(stop) = self.mic_gestured(MicGesture::Release, at) {
+			self.shared.send_gen(&self.input(bytes), generation);
+			stop.store(true, Ordering::Release);
+		}
 	}
 
 	fn holds_input(&self) -> bool {

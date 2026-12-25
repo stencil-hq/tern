@@ -244,6 +244,70 @@ pub enum LiveEvent {
 	},
 }
 
+/// What the daemon asks the viewer recording a pane program's microphone
+/// stream ([`Reply::MicCall`]): the program's `mic-*` query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicAsk {
+	/// Open the microphone and send its audio at `rate`; answer with the
+	/// rate it records at.
+	Open {
+		/// The sample rate in Hz.
+		rate: u32,
+	},
+	/// Send what is recorded so far, then stop and release the microphone.
+	Close,
+}
+
+impl MicAsk {
+	/// Which query it is, as its answer names it.
+	#[must_use]
+	pub const fn op(self) -> MicOp {
+		match self {
+			Self::Open { .. } => MicOp::Open,
+			Self::Close => MicOp::Close,
+		}
+	}
+}
+
+/// Which microphone stream query a [`Request::MicReply`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicOp {
+	/// `mic-open`.
+	Open,
+	/// `mic-close`.
+	Close,
+}
+
+impl MicOp {
+	/// The query's TSP name, which its `r` repeats.
+	#[must_use]
+	pub const fn name(self) -> &'static str {
+		match self {
+			Self::Open => "mic-open",
+			Self::Close => "mic-close",
+		}
+	}
+}
+
+/// What the viewer recording a microphone stream sends the pane's program
+/// ([`Request::MicEvent`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MicEvent {
+	/// The next of the recording (TSP `mic-audio`), about 20 a second.
+	Audio {
+		/// 16-bit little-endian mono PCM at the stream's rate.
+		pcm:   Bytes,
+		/// Its RMS level in `[0, 1]`.
+		level: f32,
+	},
+	/// The stream ended on its own: its microphone failed (TSP
+	/// `mic-ended`).
+	Ended {
+		/// Why.
+		error: Option<String>,
+	},
+}
+
 /// What a [`Request::Record`] does to a pane's recording.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordAction {

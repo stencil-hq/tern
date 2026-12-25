@@ -62280,6 +62280,12 @@ vi = "Trong khi bạn dùng Tern, thỉnh thoảng phân tích hiệu năng củ
 zh-Hans = "使用 Tern 时，会不时对其进行几秒钟的性能分析，并将摘要保存在日志文件夹中。`tern perf` 会报告时间花在了哪里。不会发送任何数据。"
 zh-Hant = "使用 Tern 時，不定時進行數秒的效能分析，並將摘要保存在記錄資料夾中。`tern perf` 會報告時間花在哪裡。不會傳送任何資料。"
 
+[prefs.agents.remote_dictation]
+en = "Remote dictation"
+
+[prefs.agents.remote_dictation_detail]
+en = "Turn on only if you trust every remote host you connect to: programs there can hear this microphone while you hold a push-to-talk key or after you tap the dictation button."
+
 [prefs.agents.live_voice]
 en = "Live voice"
 ar = "الصوت المباشر"

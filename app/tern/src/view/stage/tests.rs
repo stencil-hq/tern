@@ -326,6 +326,11 @@ pub(in crate::view) struct Asleep {
 }
 
 pub(in crate::view) fn asleep() -> Asleep {
+	asleep_showing(&chat_surface(10))
+}
+
+/// [`asleep`] with the chat surface `chat` draws.
+fn asleep_showing(chat: &[u8]) -> Asleep {
 	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 	app.session.set_wake(stencil_thread::Wake::Noop);
@@ -357,7 +362,7 @@ pub(in crate::view) fn asleep() -> Asleep {
 		enabled: true,
 		..stencil_term::SurfaceEnv::default()
 	});
-	screen.feed(&chat_surface(10));
+	screen.feed(chat);
 	let surface = screen
 		.surfaces()
 		.iter()
@@ -1080,6 +1085,123 @@ fn send_pressed_while_the_link_is_lost_goes_once_when_it_is_back() {
 		t += 100.0;
 	}
 	assert_eq!(actions(), ["send"]);
+}
+
+/// Adds a dictation button to [`chat_surface`]'s dock.
+#[cfg(desktop)]
+fn dictation_button() -> Vec<u8> {
+	let frame = serde_json::json!({"sf": "s1", "s": 2, "ops": [
+		["add", "mic", "dock", null, {"id": "mic", "k": "button", "p": {
+			"role": "test.mic", "text": "Dictate", "actions": {"click": "dictation.toggle"},
+		}}],
+	]});
+	format!("\x1b_tsp;f;{frame}\x1b\\").into_bytes()
+}
+
+/// The dictation button ends its recording, or takes back a tap no recording
+/// used yet, though the link is lost. It starts none then, and the tap does
+/// not wait for the link to be back.
+#[cfg(desktop)]
+#[test]
+fn the_dictation_button_stops_the_microphone_while_the_link_is_lost() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	};
+
+	use crate::{daemon::client, session::hosts::native};
+
+	let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	let pane = app.session.focus_id().unwrap();
+	let (client, sent) = client::recording(wire::VERSION, None);
+	client
+		.surfaces(stencil_term::SurfaceEnv { enabled: true, ..stencil_term::SurfaceEnv::default() });
+	let mut screen = chat_screen(1);
+	screen.feed(&dictation_button());
+	client.replay(wire::Reply::Snapshot {
+		pane:       native(pane),
+		cols:       80,
+		rows:       24,
+		exited:     None,
+		keep_open:  false,
+		screen:     screen.save().into(),
+		instance:   0,
+		restart_id: 0,
+	});
+	let term = client.take_terminal(native(pane), stencil_term::Config::default());
+	app.session.pane_mut(pane).unwrap().term = Some(term.expect("the pane's terminal"));
+	app.render();
+	frame_at(&mut app, 0.0);
+	deliver(&mut app);
+	let mut t = 100.0;
+	let mut tap = |app: &mut Tern| {
+		let node = app.ui.query_all("[data-role='test.mic']").unwrap()[0];
+		assert!(app.ui.click(node));
+		app.stage.reclaim_terms(&mut app.session);
+		deliver(app);
+		app.render();
+		frame_at(app, t);
+		t += 100.0;
+	};
+	let taps = || {
+		std::mem::take(&mut *sent.lock())
+			.iter()
+			.filter(|request| {
+				matches!(request, wire::Request::Input { bytes, .. }
+					if stencil_term::mic_gesture(bytes) == Some(stencil_term::MicGesture::Toggle))
+			})
+			.count()
+	};
+
+	tap(&mut app);
+	assert_eq!(taps(), 1);
+	assert!(client.take_mic_gesture(native(pane)), "the tap allows a recording");
+	let stop = Arc::new(AtomicBool::new(false));
+	client.bind_mic(native(pane), &stop);
+	client.hold_input(true);
+	tap(&mut app);
+	assert!(stop.load(Ordering::Acquire), "the microphone stops at once");
+	assert_eq!(taps(), 1, "the daemon hears why ahead of the recorder's close");
+	client.unbind_mic(&stop);
+
+	tap(&mut app);
+	client.hold_input(false);
+	assert!(!client.take_mic_gesture(native(pane)), "a tap on a lost link starts nothing");
+	assert_eq!(taps(), 0, "nor once it is back");
+
+	tap(&mut app);
+	client.hold_input(true);
+	tap(&mut app);
+	client.hold_input(false);
+	assert!(!client.take_mic_gesture(native(pane)), "a second tap takes the first back");
+}
+
+/// A dictation tap that woke a pane allows a recording for 30 s from the tap,
+/// however long its program took to be able to hear of it.
+#[cfg(desktop)]
+#[test]
+fn a_dictation_tap_replayed_to_a_woken_program_is_as_old_as_the_tap() {
+	use crate::session::hosts::native;
+	let chat = [chat_surface(10), dictation_button()].concat();
+	for (woken_after, allowed) in [(5_000.0, true), (300_000.0, false)] {
+		stencil_time::clock::set_virtual(0.0);
+		let Asleep { mut app, pane, client, .. } = asleep_showing(&chat);
+		let node = app.ui.query_all("[data-role='test.mic']").unwrap()[0];
+		assert!(app.ui.click(node));
+		app.stage.reclaim_terms(&mut app.session);
+		deliver(&mut app);
+		app.render();
+		frame_at(&mut app, 16.66);
+		deliver(&mut app);
+		assert!(waking(&app, pane), "the tap wakes it");
+		wakes(&mut app, &client, pane);
+		stencil_time::clock::set_virtual(woken_after);
+		woke(&mut app, &client, pane);
+		app.session.poll();
+		assert!(!app.session.pane(pane).unwrap().handing_over(), "the program heard the tap");
+		assert_eq!(client.take_mic_gesture(native(pane)), allowed, "after {woken_after} ms");
+	}
 }
 
 fn captured_events(bytes: &[u8]) -> Vec<serde_json::Value> {
@@ -1924,7 +2046,10 @@ fn failed_wake_recovery_does_not_duplicate_unsubmitted_draft_across_action() {
 		.pane_mut(pane)
 		.unwrap()
 		.wake_queue()
-		.push(crate::session::WakeInput::Action(serde_json::json!({"ev": "action", "id": "btn"})));
+		.push(crate::session::WakeInput::Action(
+			serde_json::json!({"ev": "action", "id": "btn"}),
+			stencil_time::clock::instant(),
+		));
 	assert!(composer::insert(&mut app, "b"));
 	client.replay(wire::Reply::SleepAnswer {
 		id:    0,

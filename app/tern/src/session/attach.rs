@@ -1932,6 +1932,8 @@ impl Session {
 	/// redialled, the redial's worker says it there once it reaches one
 	/// ([`Redial::closed`]). The window publishes nothing more.
 	pub fn close_window(&mut self) {
+		#[cfg(desktop)]
+		self.end_audio();
 		#[cfg(native)]
 		{
 			self.attached.connecting = None;
@@ -1991,6 +1993,8 @@ impl Session {
 	/// publishes nothing more.
 	#[cfg(native)]
 	pub fn leave_daemon(&mut self) {
+		#[cfg(desktop)]
+		self.end_audio();
 		self.publish();
 		self.attached.connecting = None;
 		self.attached.restart = None;
@@ -2889,6 +2893,7 @@ impl Session {
 					Update::Lost => "lost",
 					Update::BrowserCall { .. } => "browser_call",
 					Update::LiveCall { .. } => "live_call",
+					Update::MicCall { .. } => "mic_call",
 					Update::ControlCall { .. } => "control_call",
 					Update::Relaunch => "relaunch",
 					Update::RestartFailed(_) => "restart_failed",
@@ -3045,11 +3050,7 @@ impl Session {
 						self.relist(host);
 					}
 				},
-				Update::Lost => {
-					#[cfg(desktop)]
-					self.live.reconnected(host, None);
-					self.lose_host(host);
-				},
+				Update::Lost => self.lose_host(host),
 				#[cfg(desktop)]
 				Update::LiveCall { pane, call, ask, conn } => {
 					let media = crate::live_audio::Media::of(&self.settings);
@@ -3057,9 +3058,21 @@ impl Session {
 						.live
 						.call(host, &daemon, (pane, call, conn), ask, &media);
 				},
+				#[cfg(desktop)]
+				Update::MicCall { pane, stream, ask, conn } => {
+					let media = crate::live_audio::Media::of(&self.settings);
+					self.live.mic(
+						host,
+						&daemon,
+						(pane, stream, conn),
+						ask,
+						&media,
+						host != LOCAL && self.settings.remote_dictation,
+					);
+				},
 				// Never offered ([`crate::live_audio`] is desktop only).
 				#[cfg(not(desktop))]
-				Update::LiveCall { .. } => {},
+				Update::LiveCall { .. } | Update::MicCall { .. } => {},
 				Update::BrowserCall { call, json, conn } => {
 					self.queue_browser_call(host, &daemon, (call, conn), json);
 				},
@@ -3325,8 +3338,10 @@ impl Session {
 	/// Host `host`'s daemon went away. This machine's: its panes end here
 	/// (↵ restarts one in this process) and new ones run locally. A remote
 	/// host's: its panes stay, marked, until a retry reattaches them.
-	fn lose_host(&mut self, host: HostId) {
+	pub(super) fn lose_host(&mut self, host: HostId) {
 		tracing::info!(host, "daemon detached");
+		#[cfg(desktop)]
+		self.live.reconnected(host, None);
 		#[cfg(native)]
 		let restarting = host == LOCAL && self.restarting_daemon();
 		let Some(h) = self.host_mut(host) else {

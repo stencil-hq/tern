@@ -86,6 +86,7 @@ Guide: [`docs/src/guide/remote.md`](docs/src/guide/remote.md). Transport: [`lib/
 - **In a browser.** `tern web serve` serves a WebAssembly client that draws the terminal on a `<canvas>` with WebGPU ([`app/tern-web`](app/tern-web/src/lib.rs)).
 - **Windows as a host.** Connect from mobile, `tern remote serve` and Add remote host work with a Windows PC as the host ([changelog 0.9.7](app/tern/CHANGELOG.md)).
 - **Remote live voice.** omp's `/live` on another machine can use the microphone and speaker of the Tern you view it from, with echo cancellation, noise suppression and auto gain ([`docs/src/protocol/live-audio.md`](docs/src/protocol/live-audio.md)).
+- **Remote dictation.** With Remote dictation enabled in Settings › Agents › Chat, hold Space in a remote omp to dictate through this computer's microphone ([Microphone Streams](docs/src/protocol/microphone.md)).
 
 ### Blocks
 

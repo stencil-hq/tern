@@ -338,6 +338,26 @@ impl From<&Request> for pb::Request {
 					}),
 				})
 			},
+			Request::MicReply { pane, stream, op, rate, error } => Kind::MicReply(request::MicReply {
+				pane:   *pane,
+				stream: stream.clone(),
+				op:     mic_op_code(*op),
+				rate:   *rate,
+				error:  error.clone(),
+			}),
+			Request::MicEvent { pane, stream, event } => {
+				use request::mic_event::{Audio, Ended, Event};
+				Kind::MicEvent(request::MicEvent {
+					pane:   *pane,
+					stream: stream.clone(),
+					event:  Some(match event {
+						MicEvent::Audio { pcm, level } => {
+							Event::Audio(Audio { pcm: pcm.clone(), level: *level })
+						},
+						MicEvent::Ended { error } => Event::Ended(Ended { error: error.clone() }),
+					}),
+				})
+			},
 		};
 		Self { kind: Some(kind) }
 	}
@@ -617,6 +637,24 @@ impl TryFrom<pb::Request> for Request {
 					event: match m.event.ok_or(DecodeError::Unknown)? {
 						Event::Levels(l) => LiveEvent::Levels { input: l.input, output: l.output },
 						Event::Ended(e) => LiveEvent::Ended { error: e.error },
+					},
+				}
+			},
+			Kind::MicReply(m) => Self::MicReply {
+				pane:   m.pane,
+				stream: m.stream,
+				op:     mic_op_of(m.op)?,
+				rate:   m.rate,
+				error:  m.error,
+			},
+			Kind::MicEvent(m) => {
+				use request::mic_event::Event;
+				Self::MicEvent {
+					pane:   m.pane,
+					stream: m.stream,
+					event:  match m.event.ok_or(DecodeError::Unknown)? {
+						Event::Audio(a) => MicEvent::Audio { pcm: a.pcm, level: a.level },
+						Event::Ended(e) => MicEvent::Ended { error: e.error },
 					},
 				}
 			},
@@ -1010,6 +1048,15 @@ impl From<&Reply> for pb::Reply {
 					muted,
 				})
 			},
+			Reply::MicCall { pane, stream, ask } => Kind::MicCall(reply::MicCall {
+				pane:   *pane,
+				stream: stream.clone(),
+				op:     mic_op_code(ask.op()),
+				rate:   match *ask {
+					MicAsk::Open { rate } => rate,
+					MicAsk::Close => 0,
+				},
+			}),
 		};
 		Self { kind: Some(kind) }
 	}
@@ -1257,6 +1304,14 @@ impl TryFrom<pb::Reply> for Reply {
 					LiveOp::Answer => LiveAsk::Answer { sdp: m.sdp },
 					LiveOp::Mute => LiveAsk::Mute { muted: m.muted },
 					LiveOp::Close => LiveAsk::Close,
+				},
+			},
+			Kind::MicCall(m) => Self::MicCall {
+				pane:   m.pane,
+				stream: m.stream,
+				ask:    match mic_op_of(m.op)? {
+					MicOp::Open => MicAsk::Open { rate: m.rate },
+					MicOp::Close => MicAsk::Close,
 				},
 			},
 		})

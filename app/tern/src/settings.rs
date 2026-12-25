@@ -670,6 +670,9 @@ pub struct Settings {
 	pub code_font:               String,
 	/// What an agent block runs, through the login shell (`omp`).
 	pub agent_command:           String = String::from(DEFAULT_AGENT),
+	/// Allow remote programs to stream this device's microphone for
+	/// dictation after a local hold or a microphone button press.
+	pub remote_dictation:        bool,
 	/// The microphone this window hosts an omp's `/live` voice with, for an
 	/// omp on another machine (Settings › Agents › Live voice ›
 	/// Microphone): a device id (`crate::live_audio`); empty uses the

@@ -54,6 +54,14 @@ enum LiveOp {
   LIVE_OP_CLOSE = 4;
 }
 
+// A pane program's microphone stream query (TSP `mic-open`, `mic-close`).
+// Every microphone message is of level 99: `MicReply`, `MicEvent`, `MicCall`.
+enum MicOp {
+  MIC_OP_UNSPECIFIED = 0;
+  MIC_OP_OPEN = 1;
+  MIC_OP_CLOSE = 2;
+}
+
 // What a tray asks a window on the daemon's machine to show
 // (`Request.Show`, `Reply.Show`; level 49).
 message Show {
@@ -1000,6 +1008,38 @@ message Request {
       Ended ended = 4;
     }
   }
+  // The recording viewer's answer to `Reply.MicCall` `op` of pane `pane`'s
+  // microphone stream `stream`, written to the program as the query's `r`.
+  message MicReply {
+    uint64 pane = 1;
+    // The program's token for the stream.
+    string stream = 2;
+    MicOp op = 3;
+    // The sample rate it records at (`MIC_OP_OPEN` only).
+    uint32 rate = 4;
+    // Why it failed.
+    optional string error = 5;
+  }
+  // What the recording viewer of pane `pane`'s microphone stream `stream`
+  // sends its program; dropped from any other client.
+  message MicEvent {
+    // The next of the recording: 16-bit little-endian mono PCM at the
+    // stream's rate, and its RMS level in [0, 1].
+    message Audio {
+      bytes pcm = 1;
+      float level = 2;
+    }
+    // The stream ended on its own (its microphone failed).
+    message Ended {
+      optional string error = 1;
+    }
+    uint64 pane = 1;
+    string stream = 2;
+    oneof event {
+      Audio audio = 3;
+      Ended ended = 4;
+    }
+  }
 
   oneof kind {
     Hello hello = 1;
@@ -1134,6 +1174,9 @@ message Request {
     // Level 96.
     FollowViewers follow_viewers = 94;
     Viewed viewed = 95;
+    // The level of `MicOp`.
+    MicReply mic_reply = 96;
+    MicEvent mic_event = 97;
   }
   // 71: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 23, 29, 71;
@@ -1647,6 +1690,17 @@ message Reply {
     // Muted (`LIVE_OP_MUTE`).
     bool muted = 5;
   }
+  // Pane `pane`'s program asks this viewer, which records its microphone
+  // stream `stream`, to start or stop it (only to a client at the level of
+  // `MicOp` that said `Request.LiveAudio`): answer with `Request.MicReply`.
+  message MicCall {
+    uint64 pane = 1;
+    // The program's token for the stream.
+    string stream = 2;
+    MicOp op = 3;
+    // The sample rate to record at (`MIC_OP_OPEN`).
+    uint32 rate = 4;
+  }
   // A browser automation op for this window to run and answer with
   // `Request.BrowserAnswer` carrying `call`.
   message BrowserCall {
@@ -2158,6 +2212,8 @@ message Reply {
     PluginAnswer plugin_answer = 75;
     // Level 96.
     Viewers viewers = 76;
+    // The level of `MicOp`.
+    MicCall mic_call = 77;
   }
   // 59: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 17, 21, 59;

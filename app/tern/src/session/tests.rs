@@ -1202,6 +1202,336 @@ fn a_window_out_of_sight_tells_its_panes_programs() {
 	assert_eq!(visible(), [true], "back");
 }
 
+/// A recording revoked while its microphone still opens (a slow device, the
+/// system's permission prompt) is over at once: the next press starts a new
+/// one, which its release still ends once the old one's device answered.
+#[cfg(desktop)]
+#[test]
+fn a_press_after_a_revoked_opening_records_anew() {
+	use crate::{
+		daemon::wire::{MicOp, Request},
+		live_audio::Media,
+		view::Tern,
+	};
+
+	let mut app = Tern::new(session());
+	let RemotePane { host, client, sent, mut term } = remote_pane(&mut app);
+	let answered = |stream: &str, op: MicOp, fails: bool| {
+		sends(&sent, &|r| {
+			matches!(r, Request::MicReply { stream: s, op: o, error, .. }
+				if s == stream && *o == op && error.is_some() == fails)
+		})
+	};
+	type Revoke = fn(&mut Tern, hosts::HostId);
+	let revokes: [(&str, Revoke); 2] = [
+		("setting", |app, _| {
+			app.session.settings.remote_dictation = false;
+			app.session.save_settings();
+		}),
+		("link", |app, host| app.session.live.reconnected(host, None)),
+	];
+	for (why, revoke) in revokes {
+		let media = Media::of(&app.session.settings);
+		let (opening, opens) = flume::bounded(1);
+		let (answer, device) = flume::bounded::<()>(1);
+		hold(&mut term, true);
+		let old = format!("{why}-old");
+		let (ids, ask) = mic_open(&client, &old);
+		app.session
+			.live
+			.mic_with(host, &client, ids, ask, &media, true, move |_, tap| {
+				let _ = opening.send(());
+				let _ = device.recv();
+				Ok(tap)
+			});
+		opens
+			.recv_timeout(std::time::Duration::from_secs(2))
+			.expect("the device opens");
+		revoke(&mut app, host);
+
+		hold(&mut term, true);
+		let new = format!("{why}-new");
+		let (ids, ask) = mic_open(&client, &new);
+		app.session
+			.live
+			.mic_with(host, &client, ids, ask, &media, true, |_, tap| Ok(tap));
+		assert!(answered(&new, MicOp::Open, false), "{why}: the next press records");
+		answer.send(()).expect("the old recording's worker");
+		assert!(answered(&old, MicOp::Open, true), "{why}: the revoked one never opens");
+		hold(&mut term, false);
+		assert!(answered(&new, MicOp::Close, false), "{why}: its release ends the new one");
+	}
+}
+
+/// However a host leaves the window, its recording ends there: the
+/// microphone closes, and another host's program can record.
+#[cfg(desktop)]
+#[test]
+fn a_host_that_goes_away_ends_its_recording() {
+	use crate::{
+		daemon::wire::{MicOp, Request},
+		live_audio::Media,
+		view::Tern,
+	};
+
+	type Leave = fn(&mut Session, hosts::HostId);
+	let leaves: [(&str, Leave); 4] = [
+		("disconnected", |s, host| s.disconnect_host(host)),
+		("detached", |s, host| s.detach_host(host)),
+		("shown as another window", |s, host| s.show_host_window(host, String::from("3"))),
+		("lost", |s, host| s.lose_host(host)),
+	];
+	for (why, leave) in leaves {
+		let mut app = Tern::new(session());
+		let RemotePane { host, client, mut term, .. } = remote_pane(&mut app);
+		let media = Media::of(&app.session.settings);
+		let (device, closed) = flume::bounded::<()>(0);
+		hold(&mut term, true);
+		let (ids, ask) = mic_open(&client, "speech");
+		app.session
+			.live
+			.mic_with(host, &client, ids, ask, &media, true, |_, tap| Ok((tap, device)));
+		leave(&mut app.session, host);
+		assert_eq!(
+			closed.recv_timeout(std::time::Duration::from_secs(2)),
+			Err(flume::RecvTimeoutError::Disconnected),
+			"{why}: the microphone closes"
+		);
+
+		let RemotePane { host, client, sent, mut term } = remote_pane(&mut app);
+		hold(&mut term, true);
+		let (ids, ask) = mic_open(&client, "other");
+		app.session
+			.live
+			.mic_with(host, &client, ids, ask, &media, true, |_, tap| Ok(tap));
+		assert!(
+			sends(&sent, &|r| matches!(r, Request::MicReply { op: MicOp::Open, error: None, .. })),
+			"{why}: another host records"
+		);
+	}
+}
+
+/// A window that closes, for good or with the app, ends a recording the user
+/// never stopped: the microphone closes though the process goes on.
+#[cfg(desktop)]
+#[test]
+fn a_window_that_closes_ends_its_recording() {
+	use crate::{
+		daemon::wire::{MicOp, Request},
+		live_audio::Media,
+		view::Tern,
+	};
+
+	type Leave = fn(&mut Session);
+	let leaves: [(&str, Leave); 2] =
+		[("closed for good", Session::close_window), ("quit", Session::leave_daemon)];
+	for (why, leave) in leaves {
+		let mut app = Tern::new(session());
+		let RemotePane { host, client, sent, mut term } = remote_pane(&mut app);
+		let media = Media::of(&app.session.settings);
+		let (device, closed) = flume::bounded::<()>(0);
+		hold(&mut term, true);
+		let (ids, ask) = mic_open(&client, "speech");
+		app.session
+			.live
+			.mic_with(host, &client, ids, ask, &media, true, |_, tap| Ok((tap, device)));
+		assert!(
+			sends(&sent, &|r| matches!(r, Request::MicReply { op: MicOp::Open, error: None, .. })),
+			"{why}: it records"
+		);
+		leave(&mut app.session);
+		assert_eq!(
+			closed.recv_timeout(std::time::Duration::from_secs(2)),
+			Err(flume::RecvTimeoutError::Disconnected),
+			"{why}: the microphone closes"
+		);
+	}
+}
+
+/// A recording does not outlive the window's audio, however that goes: the
+/// worker that captures keeps nothing of it alive.
+#[cfg(desktop)]
+#[test]
+fn a_recording_ends_with_its_windows_audio() {
+	use crate::{
+		daemon::wire::{MicOp, Request},
+		live_audio::{LiveAudio, Media},
+		view::Tern,
+	};
+
+	let mut app = Tern::new(session());
+	let RemotePane { host, client, sent, mut term } = remote_pane(&mut app);
+	let media = Media::of(&app.session.settings);
+	let (device, closed) = flume::bounded::<()>(0);
+	let live = LiveAudio::default();
+	hold(&mut term, true);
+	let (ids, ask) = mic_open(&client, "speech");
+	live.mic_with(host, &client, ids, ask, &media, true, |_, tap| Ok((tap, device)));
+	assert!(
+		sends(&sent, &|r| matches!(r, Request::MicReply { op: MicOp::Open, error: None, .. })),
+		"it records"
+	);
+	drop(live);
+	assert_eq!(
+		closed.recv_timeout(std::time::Duration::from_secs(2)),
+		Err(flume::RecvTimeoutError::Disconnected),
+		"the microphone closes"
+	);
+}
+
+/// A press released before its microphone opened is over: the next one
+/// records, and its own release ends it.
+#[cfg(desktop)]
+#[test]
+fn a_press_after_one_released_while_opening_records() {
+	use crate::{
+		daemon::wire::{MicOp, Request},
+		live_audio::Media,
+		view::Tern,
+	};
+
+	let mut app = Tern::new(session());
+	let RemotePane { host, client, sent, mut term } = remote_pane(&mut app);
+	let media = Media::of(&app.session.settings);
+	let answered = |stream: &str, op: MicOp| {
+		sends(&sent, &|r| {
+			matches!(r, Request::MicReply { stream: s, op: o, error: None, .. }
+				if s == stream && *o == op)
+		})
+	};
+	let (opening, opens) = flume::bounded(1);
+	let (answer, device) = flume::bounded::<()>(1);
+	hold(&mut term, true);
+	let (ids, ask) = mic_open(&client, "old");
+	app.session
+		.live
+		.mic_with(host, &client, ids, ask, &media, true, move |_, tap| {
+			let _ = opening.send(());
+			let _ = device.recv();
+			Ok(tap)
+		});
+	opens
+		.recv_timeout(std::time::Duration::from_secs(2))
+		.expect("the device opens");
+	hold(&mut term, false);
+
+	hold(&mut term, true);
+	let (ids, ask) = mic_open(&client, "new");
+	app.session
+		.live
+		.mic_with(host, &client, ids, ask, &media, true, |_, tap| Ok(tap));
+	assert!(answered("new", MicOp::Open), "the next press records");
+	answer.send(()).expect("the released recording's worker");
+	assert!(answered("old", MicOp::Close), "the released one closes");
+	hold(&mut term, false);
+	assert!(answered("new", MicOp::Close), "its own release ends the new one");
+}
+
+/// A host's pane `7` whose program shows a surface.
+#[cfg(desktop)]
+struct RemotePane {
+	host:   hosts::HostId,
+	client: crate::daemon::client::Client,
+	/// What the window sent the host.
+	sent:   Arc<parking_lot::Mutex<Vec<crate::daemon::wire::Request>>>,
+	term:   stencil_term::Terminal,
+}
+
+#[cfg(desktop)]
+fn remote_pane(app: &mut crate::view::Tern) -> RemotePane {
+	use crate::daemon::{
+		client::{self, Welcome},
+		identity::Identity,
+		wire::{Reply, VERSION},
+	};
+
+	let (client, sent) = client::recording(VERSION, None);
+	let host = app
+		.session
+		.attach_client("box", client.clone(), Welcome {
+			ids:      1 << 20,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  VERSION,
+			plugins:  None,
+			window:   Some(String::from("2")),
+		})
+		.expect("a host");
+	let env = stencil_term::SurfaceEnv { enabled: true, ..Default::default() };
+	client.surfaces(env);
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.set_surface_env(env);
+	screen.feed(tsp("o", serde_json::json!({"id": "s"})).as_bytes());
+	client.hear(Reply::Snapshot {
+		pane:       7,
+		cols:       80,
+		rows:       24,
+		exited:     None,
+		keep_open:  false,
+		screen:     screen.save().into(),
+		instance:   0,
+		restart_id: 0,
+	});
+	let term = client
+		.take_terminal(7, stencil_term::Config::default())
+		.expect("the pane's terminal");
+	RemotePane { host, client, sent, term }
+}
+
+/// The user presses (`on`) or releases the push-to-talk key in `term`.
+#[cfg(desktop)]
+fn hold(term: &mut stencil_term::Terminal, on: bool) {
+	let hold = serde_json::json!({
+		"ev": "hold", "sf": "s", "id": "composer", "key": "space", "on": on,
+	});
+	term.respond(|s| s.surface_event(&hold));
+}
+
+/// Pane `7`'s program opens the microphone as `stream`: the query as the
+/// window takes it.
+#[cfg(desktop)]
+fn mic_open(
+	client: &crate::daemon::client::Client,
+	stream: &str,
+) -> ((u64, String, (u64, u64)), crate::daemon::wire::MicAsk) {
+	use crate::daemon::{
+		client::Update,
+		wire::{MicAsk, Reply},
+	};
+
+	client.hear(Reply::MicCall {
+		pane:   7,
+		stream: stream.to_owned(),
+		ask:    MicAsk::Open { rate: stencil_term::MIC_RATE },
+	});
+	client
+		.updates()
+		.into_iter()
+		.find_map(|update| match update {
+			Update::MicCall { pane, stream, ask, conn } => Some(((pane, stream, conn), ask)),
+			_ => None,
+		})
+		.expect("the program's query")
+}
+
+/// Whether a request like `what` is among `sent` within two seconds.
+#[cfg(desktop)]
+fn sends(
+	sent: &parking_lot::Mutex<Vec<crate::daemon::wire::Request>>,
+	what: &dyn Fn(&crate::daemon::wire::Request) -> bool,
+) -> bool {
+	let end = Instant::now() + std::time::Duration::from_secs(2);
+	while Instant::now() < end {
+		if sent.lock().iter().any(what) {
+			return true;
+		}
+		std::thread::sleep(std::time::Duration::from_millis(5));
+	}
+	false
+}
+
 /// One TSP message.
 fn tsp(verb: &str, body: serde_json::Value) -> String {
 	format!("\x1b_tsp;{verb};{body}\x1b\\")

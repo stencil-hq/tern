@@ -42,9 +42,9 @@ use crate::{
 	events::Event,
 	surface::{
 		Buffer, DecodedChunk, Document, FrozenSurfaceHeader, Hello, Kind, LiveQuery, MAX_BLOB,
-		MAX_SHEETS, NamedMedia, Program, ProgramFeatures, ProgramSheet, RelayedBlob, Surface,
-		SurfaceBlind, SurfaceEnv, SurfaceFont, SurfaceId, SurfaceMode, SurfaceState, Surfaces,
-		blob_cache, decor_blobs,
+		MAX_SHEETS, MIC_RATE, NamedMedia, Program, ProgramFeatures, ProgramSheet, RelayedBlob,
+		Surface, SurfaceBlind, SurfaceEnv, SurfaceFont, SurfaceId, SurfaceMode, SurfaceState,
+		Surfaces, blob_cache, decor_blobs,
 		wire::{self, APC_LIMIT, Joined, Message},
 	},
 };
@@ -264,9 +264,9 @@ impl Screen {
 	/// The features the `hello` reply lists now: every one this terminal
 	/// has, but `tray` while [`SurfaceEnv::no_tray`] and what the views
 	/// cannot draw or report ([`Self::set_surface_blind`]), plus `live-audio`
-	/// for a program that asked for it while the host routes it
-	/// ([`Self::set_live_audio`]). A host sends them in a `features` event
-	/// when that changes.
+	/// and `mic-stream` for a program that asked for them while the host
+	/// routes them ([`Self::set_live_audio`]). A host sends them in a
+	/// `features` event when that changes.
 	#[must_use]
 	pub fn surface_features(&self) -> Vec<&'static str> {
 		let no_tray = self.tsp.surfaces.env.no_tray;
@@ -286,15 +286,19 @@ impl Screen {
 		if self.live_audio() {
 			features.push("live-audio");
 		}
+		if self.mic_stream() {
+			features.push("mic-stream");
+		}
 		features
 	}
 
-	/// Routes the program's live audio (feature `live-audio`): the `hello`
-	/// reply lists it for a program that asks for it, and its `live-*`
-	/// queries wait in [`Self::take_live_queries`] for the host, which
-	/// answers them ([`Self::live_reply`]) and tells the program what its
-	/// viewers do ([`Self::live_event`]). Off until set: a mirror never
-	/// routes, so only the screen its pseudoterminal feeds does.
+	/// Routes the program's live audio and microphone streams (features
+	/// `live-audio` and `mic-stream`): the `hello` reply lists each for a
+	/// program that asks for it, and its `live-*` and `mic-*` queries wait
+	/// in [`Self::take_live_queries`] for the host, which answers them
+	/// ([`Self::live_reply`]) and tells the program what its viewers do
+	/// ([`Self::live_event`]). Off until set: a mirror never routes, so only
+	/// the screen its pseudoterminal feeds does.
 	pub const fn set_live_audio(&mut self, on: bool) {
 		self.tsp.live_audio = on;
 	}
@@ -312,6 +316,27 @@ impl Screen {
 			}
 	}
 
+	/// Whether the program in front has a viewer stream its microphone
+	/// here: the host routes it ([`Self::set_live_audio`]), the program's
+	/// `hello` listed `mic-stream` and answers reach it.
+	#[must_use]
+	pub const fn mic_stream(&self) -> bool {
+		self.tsp.live_audio
+			&& self.tsp.surfaces.program.answers()
+			&& match self.tsp.surfaces.program.hello() {
+				Some(hello) => hello.features.mic_stream,
+				None => false,
+			}
+	}
+
+	/// Whether the program in front hears of its viewers' audio
+	/// (`audio-endpoints`): it speaks live audio ([`Self::live_audio`]) or
+	/// microphone streams ([`Self::mic_stream`]).
+	#[must_use]
+	pub const fn audio_routed(&self) -> bool {
+		self.live_audio() || self.mic_stream()
+	}
+
 	/// Queues `query` for the host; a host that never takes them keeps
 	/// only the first few.
 	fn live_query(&mut self, query: LiveQuery) {
@@ -322,27 +347,29 @@ impl Screen {
 		}
 	}
 
-	/// Takes the program's live audio queries since the last call, oldest
-	/// first ([`LiveQuery`]).
+	/// Takes the program's live audio and microphone queries since the last
+	/// call, oldest first ([`LiveQuery`]).
 	pub fn take_live_queries(&mut self) -> Vec<LiveQuery> {
 		std::mem::take(&mut self.tsp.live)
 	}
 
-	/// Queues the answer `r` to a live audio query (`{"r":"live-offer",…}`)
-	/// while the program speaks live audio ([`Self::live_audio`]): a gone
-	/// program's shell would take it as typed text.
+	/// Queues the answer `r` to a live audio or microphone query
+	/// (`{"r":"live-offer",…}`) while the program speaks either
+	/// ([`Self::audio_routed`]): a gone program's shell would take it as
+	/// typed text.
 	pub fn live_reply(&mut self, reply: &Value) {
-		if self.live_audio() {
+		if self.audio_routed() {
 			self.surface_reply("r", reply);
 		}
 	}
 
-	/// Queues a live audio event (`audio-endpoints`, `live-levels`,
-	/// `live-ended`) while the program speaks live audio
-	/// ([`Self::live_audio`]), whether or not a surface of its listens:
-	/// with the answers, as the host, not a view, says it.
+	/// Queues a live audio or microphone event (`audio-endpoints`,
+	/// `live-levels`, `live-ended`, `mic-audio`, `mic-ended`) while the
+	/// program speaks either ([`Self::audio_routed`]), whether or not a
+	/// surface of its listens: with the answers, as the host, not a view,
+	/// says it.
 	pub fn live_event(&mut self, event: &Value) {
-		if self.live_audio() {
+		if self.audio_routed() {
 			self.surface_reply("e", event);
 		}
 	}
@@ -536,7 +563,7 @@ impl Screen {
 	/// Whether a program reads `event` ([`Screen::surface_event`]): one
 	/// naming a surface (`sf`) needs that surface open and listening
 	/// ([`Surface::listens`]), any other some listening surface.
-	fn surface_hears(&self, event: &Value) -> bool {
+	pub(crate) fn surface_hears(&self, event: &Value) -> bool {
 		match event.get("sf").and_then(Value::as_str) {
 			Some(sf) => self
 				.tsp
@@ -546,6 +573,22 @@ impl Screen {
 				.is_some_and(Surface::listens),
 			None => self.tsp.surfaces.listening(),
 		}
+	}
+
+	/// Whether the program can act on the microphone gesture in `input`
+	/// ([`crate::mic_gesture`]): the surface on top is still the one it names,
+	/// with the field or button in it.
+	#[must_use]
+	pub fn hears_gesture(&self, input: &[u8]) -> bool {
+		let Some((_, event)) = crate::surface::gesture_event(input) else {
+			return false;
+		};
+		let named = |key| event.get(key).and_then(Value::as_str);
+		self.tsp.surfaces.live().is_some_and(|s| {
+			s.listens()
+				&& named("sf") == Some(s.id())
+				&& named("id").is_some_and(|id| s.doc().get(id).is_some())
+		})
 	}
 
 	/// `bytes` written to the program, less the host events
@@ -1003,7 +1046,7 @@ impl Screen {
 					|p| (p.name.clone(), p.version.clone()),
 				);
 				let kinds: Vec<&str> = Kind::ALL.iter().map(|k| k.as_str()).collect();
-				let live = self.live_audio();
+				let live = self.audio_routed();
 				let reply = json!({
 					"r": "hello",
 					"v": VERSION,
@@ -1053,6 +1096,29 @@ impl Screen {
 						LiveQuery::Mute { call, muted }
 					},
 					_ => LiveQuery::Close { call },
+				};
+				self.live_query(query);
+			},
+			Some(q @ ("mic-open" | "mic-close")) => {
+				if !self.mic_stream() || self.tsp.surfaces_restoring {
+					return;
+				}
+				let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_owned);
+				let Some(stream) = text("stream").filter(|stream| !stream.is_empty()) else {
+					self.surface_error(None, None, format!("{q} without stream"));
+					return;
+				};
+				let query = if q == "mic-open" {
+					// A rate that is no number is no rate the host records at.
+					let rate = body.get("rate").map_or(MIC_RATE, |rate| {
+						rate
+							.as_u64()
+							.and_then(|rate| u32::try_from(rate).ok())
+							.unwrap_or(0)
+					});
+					LiveQuery::MicOpen { stream, endpoint: text("endpoint").unwrap_or_default(), rate }
+				} else {
+					LiveQuery::MicClose { stream }
 				};
 				self.live_query(query);
 			},

@@ -382,3 +382,490 @@ fn a_call_outlives_its_viewer_leaving_the_pane_until_the_program_closes_it() {
 	]);
 	assert!(events(&said, "live-ended").is_empty(), "the program closed it");
 }
+
+fn mic_asks(rx: &Frames) -> Vec<wire::MicAsk> {
+	heard(rx)
+		.into_iter()
+		.filter_map(|reply| match reply {
+			Reply::MicCall { pane: 7, ask, .. } => Some(ask),
+			_ => None,
+		})
+		.collect()
+}
+
+#[test]
+fn microphone_follows_the_typist_but_a_recording_never_moves() {
+	let ((mut daemon, _wake), typed) = daemon();
+	let owner = viewer(&mut daemon, 2, wire::VERSION, &[7], true);
+	let other = viewer(&mut daemon, 3, wire::VERSION, &[7], true);
+	let old = viewer(&mut daemon, 4, wire::MIC_STREAM_LEVEL - 1, &[7], true);
+	let gesture = Request::Input {
+		pane:  7,
+		bytes: Bytes::from_static(b"\x1b_tsp;e;{\"ev\":\"hold\",\"on\":true}\x1b\\"),
+	};
+	let open = json!({"q":"mic-open","stream":"one","endpoint":"2"});
+	hello(&mut daemon, &["live-audio", "mic-stream"]);
+	daemon.note(Note::Request(2, gesture.clone()));
+	let endpoints = events(&told(&typed), "audio-endpoints");
+	let latest = endpoints.last().unwrap();
+	assert_eq!(latest["active"], "2");
+	assert_eq!(latest["endpoints"][0]["mic"], true);
+	assert!(latest["endpoints"][2].get("mic").is_none());
+	ask(&mut daemon, &json!({"q":"mic-open","stream":"bad","endpoint":"3"}));
+	assert!(answers(&told(&typed))[0]["error"].is_string());
+	ask(&mut daemon, &open);
+	assert_eq!(mic_asks(&owner), [wire::MicAsk::Open { rate: 16_000 }]);
+	let reply = Request::MicReply {
+		pane:   7,
+		stream: "one".into(),
+		op:     wire::MicOp::Open,
+		rate:   16_000,
+		error:  None,
+	};
+	let chunk = Request::MicEvent {
+		pane:   7,
+		stream: "one".into(),
+		event:  wire::MicEvent::Audio { pcm: Bytes::from_static(b"\x00\x40"), level: 0.5 },
+	};
+	daemon.note(Note::Request(3, reply.clone()));
+	daemon.note(Note::Request(2, chunk.clone()));
+	assert!(told(&typed).is_empty(), "only the owner may open; no audio before it answers");
+	daemon.note(Note::Request(2, reply));
+	daemon.note(Note::Request(3, chunk.clone()));
+	assert_eq!(told(&typed), [("r".into(), json!({"r":"mic-open","stream":"one","rate":16000}))]);
+	daemon.note(Note::Request(3, gesture));
+	assert_eq!(mic_asks(&owner), [wire::MicAsk::Close]);
+	assert!(mic_asks(&other).is_empty() && mic_asks(&old).is_empty());
+	assert_eq!(events(&told(&typed), "mic-ended")[0]["stream"], "one");
+	daemon.note(Note::Request(2, chunk));
+	assert!(told(&typed).is_empty(), "old audio must not reach the new typist");
+}
+
+/// Tern 1.0.3 (level 96), 1.0.4 (level 98) and the builds between them host
+/// live audio and read no microphone query.
+#[test]
+fn a_viewer_released_before_microphone_streams_is_never_asked_to_record() {
+	for level in 96..=98 {
+		let ((mut daemon, _wake), typed) = daemon();
+		let released = viewer(&mut daemon, 2, level, &[7], true);
+		hello(&mut daemon, &["live-audio", "mic-stream"]);
+		daemon.note(Note::Request(2, Request::Input { pane: 7, bytes: Bytes::from_static(b" ") }));
+		let endpoints = events(&told(&typed), "audio-endpoints");
+		let latest = endpoints.last().unwrap();
+		assert_eq!(latest["active"], "2", "level {level} still hosts calls");
+		assert!(latest["endpoints"][0].get("mic").is_none(), "level {level} is no microphone");
+		ask(&mut daemon, &json!({"q":"mic-open","stream":"one","endpoint":"2"}));
+		assert!(
+			answers(&told(&typed))[0]["error"].is_string(),
+			"level {level}: refused, not left waiting"
+		);
+		assert!(mic_asks(&released).is_empty(), "level {level} is not asked");
+	}
+}
+
+/// Hiding a pane ends its recording for the program too, which has heard no
+/// release. The recorder may close the moment it is stopped, so what the
+/// daemon hears first decides whether the program is told.
+#[cfg(desktop)]
+#[test]
+fn hiding_a_pane_tells_its_program_that_the_recording_ended() {
+	use std::{
+		sync::{
+			Arc,
+			atomic::{AtomicBool, Ordering},
+		},
+		time::Duration,
+	};
+
+	use crate::daemon::client::{Client, Shared, Transport};
+
+	fn reply(op: wire::MicOp, rate: u32) -> Request {
+		Request::MicReply { pane: 7, stream: "one".into(), op, rate, error: None }
+	}
+	/// A link whose recorder closes as soon as it is stopped.
+	struct Link {
+		stop: Arc<AtomicBool>,
+		tx:   flume::Sender<Request>,
+	}
+	impl Transport for Link {
+		fn send(&self, request: &Request) {
+			if self.stop.swap(false, Ordering::AcqRel) {
+				self.tx.send(reply(wire::MicOp::Close, 0)).unwrap();
+			}
+			self.tx.send(request.clone()).unwrap();
+		}
+
+		fn close(&self) {}
+
+		fn rtt(&self) -> Option<Duration> {
+			None
+		}
+	}
+	type Hide = fn(&Client);
+	let hides: [(&str, Hide); 2] = [
+		("prioritize", |c| c.prioritize(&[8, 7], 1)),
+		("prioritize_layout", |c| c.prioritize_layout(&[8, 7], 1)),
+	];
+	for (why, hide) in hides {
+		let ((mut daemon, _wake), typed) = daemon();
+		let _owner = viewer(&mut daemon, 2, wire::VERSION, &[7], true);
+		hello(&mut daemon, &["mic-stream"]);
+		daemon.note(Note::Request(2, Request::Input { pane: 7, bytes: Bytes::from_static(b" ") }));
+		ask(&mut daemon, &json!({"q":"mic-open","stream":"one","endpoint":"2"}));
+		daemon.note(Note::Request(2, reply(wire::MicOp::Open, 16_000)));
+		told(&typed);
+
+		let stop = Arc::new(AtomicBool::new(false));
+		let (tx, rx) = flume::unbounded();
+		let shared = Arc::new(Shared::new(Link { stop: Arc::clone(&stop), tx }));
+		shared.welcomed(2, wire::VERSION, None);
+		let client = Client::from_shared(shared);
+		client.prioritize(&[7, 8], 1);
+		client.bind_mic(7, &stop);
+		rx.try_iter().for_each(drop);
+		hide(&client);
+		for request in rx.try_iter() {
+			daemon.note(Note::Request(2, request));
+		}
+		assert!(stop.load(Ordering::Acquire), "{why}: the recorder stops, once that is told");
+		let ended = told(&typed);
+		assert_eq!(events(&ended, "mic-ended").len(), 1, "{why}: {ended:?}");
+		daemon.note(Note::Request(2, reply(wire::MicOp::Close, 0)));
+		assert!(told(&typed).is_empty(), "{why}: its close adds nothing");
+	}
+}
+
+/// Pane `7`'s program shows a push-to-talk field, and the viewer that
+/// holds its key records for it as stream `one`, or still opens
+/// (`opening`).
+fn held_recording(opening: bool) -> ((Daemon, Wakeup), flume::Receiver<Vec<u8>>, Frames) {
+	let ((mut daemon, wake), typed) = daemon();
+	let owner = viewer(&mut daemon, 2, wire::VERSION, &[7], true);
+	hello(&mut daemon, &["mic-stream"]);
+	draws(&mut daemon, "o", &json!({"id": "s"}));
+	let field = json!({"id": "f", "k": "input", "p": {"text": "", "hold": ["space"]}});
+	let field = json!(["add", "main", "s", null, {"id": "main", "k": "col", "c": [field]}]);
+	draws(&mut daemon, "f", &json!({"sf": "s", "s": 1, "ops": [field]}));
+	let p = &daemon.panes[&7];
+	let live = p.term.screen().surfaces().live().expect("the surface");
+	assert!(live.doc().get("f").is_some(), "the field");
+	holds(&mut daemon, true);
+	ask(&mut daemon, &json!({"q":"mic-open","stream":"one","endpoint":"2"}));
+	if !opening {
+		answers_mic(&mut daemon, wire::MicOp::Open);
+	}
+	mic_asks(&owner);
+	told(&typed);
+	((daemon, wake), typed, owner)
+}
+
+/// Pane `7`'s program sends TSP message `verb`.
+fn draws(daemon: &mut Daemon, verb: &str, body: &Value) {
+	written(daemon, 7, format!("\x1b_tsp;{verb};{body}\x1b\\").as_bytes());
+}
+
+/// The viewer's user presses (`on`) or releases the field's key.
+fn holds(daemon: &mut Daemon, on: bool) {
+	let event = json!({"ev": "hold", "sf": "s", "id": "f", "key": "space", "on": on});
+	let bytes = Bytes::from(format!("\x1b_tsp;e;{event}\x1b\\"));
+	daemon.note(Note::Request(2, Request::Input { pane: 7, bytes }));
+}
+
+/// The viewer answers for stream `one`.
+fn answers_mic(daemon: &mut Daemon, op: wire::MicOp) {
+	let rate = if op == wire::MicOp::Open { 16_000 } else { 0 };
+	daemon.note(Note::Request(2, Request::MicReply {
+		pane: 7,
+		stream: "one".into(),
+		op,
+		rate,
+		error: None,
+	}));
+}
+
+/// What a program may do to a held field so that it never reads the release.
+const TAKEN: [(&str, &str, &str); 3] = [
+	("closed", "x", r#"{"id":"s","keep":false}"#),
+	("covered", "o", r#"{"id":"over","mode":"screen"}"#),
+	("field gone", "f", r#"{"sf":"s","s":2,"ops":[["del","f"]]}"#),
+];
+
+/// A program that took the held field away can't read the release. It gets
+/// the last samples, then `mic-ended`, also when it took the field away just
+/// as the key came up.
+#[test]
+fn a_release_the_program_cannot_read_still_ends_its_recording() {
+	for (why, verb, body) in TAKEN {
+		let body: Value = serde_json::from_str(body).unwrap();
+		for order in ["before the release", "before the close", "after the close"] {
+			let ((mut daemon, _wake), typed, _owner) = held_recording(false);
+			if order == "before the release" {
+				draws(&mut daemon, verb, &body);
+			}
+			holds(&mut daemon, false);
+			if order == "before the close" {
+				draws(&mut daemon, verb, &body);
+			}
+			assert!(
+				events(&told(&typed), "mic-ended").is_empty(),
+				"{why} {order}: samples may follow"
+			);
+			daemon.note(Note::Request(2, Request::MicEvent {
+				pane:   7,
+				stream: "one".into(),
+				event:  wire::MicEvent::Audio { pcm: Bytes::from_static(b"\x00\x40"), level: 0.5 },
+			}));
+			answers_mic(&mut daemon, wire::MicOp::Close);
+			if order == "after the close" {
+				draws(&mut daemon, verb, &body);
+			}
+			let said = told(&typed);
+			let evs: Vec<_> = said
+				.iter()
+				.filter_map(|(_, body)| body["ev"].as_str())
+				.filter(|ev| ev.starts_with("mic-"))
+				.collect();
+			assert_eq!(evs, ["mic-audio", "mic-ended"], "{why} {order}");
+			ask(&mut daemon, &json!({"q":"mic-open","stream":"two","endpoint":"2"}));
+			assert!(answers(&told(&typed)).is_empty(), "{why} {order}: the pane can record again");
+		}
+	}
+}
+
+/// An open may wait on a permission prompt for long: a release its program
+/// can't read fails it at once.
+#[test]
+fn a_release_the_program_cannot_read_fails_a_pending_open() {
+	for (why, verb, body) in TAKEN {
+		let body: Value = serde_json::from_str(body).unwrap();
+		for first in [true, false] {
+			let ((mut daemon, _wake), typed, owner) = held_recording(true);
+			if first {
+				draws(&mut daemon, verb, &body);
+			}
+			holds(&mut daemon, false);
+			if !first {
+				draws(&mut daemon, verb, &body);
+			}
+			let failed = answers(&told(&typed));
+			assert_eq!(failed.len(), 1, "{why}: {failed:?}");
+			assert_eq!(failed[0]["r"], "mic-open", "{why}");
+			assert!(failed[0]["error"].is_string(), "{why}");
+			assert_eq!(mic_asks(&owner), [wire::MicAsk::Close], "{why}");
+			answers_mic(&mut daemon, wire::MicOp::Close);
+			assert!(told(&typed).is_empty(), "{why}: told once");
+		}
+	}
+}
+
+/// A program that reads the release closes the stream itself and hears of no
+/// other end, even when it takes the field away afterwards.
+#[test]
+fn a_release_the_program_reads_leaves_the_close_to_it() {
+	let ((mut daemon, _wake), typed, _owner) = held_recording(false);
+	holds(&mut daemon, false);
+	answers_mic(&mut daemon, wire::MicOp::Close);
+	assert!(events(&told(&typed), "mic-ended").is_empty());
+	ask(&mut daemon, &json!({"q":"mic-close","stream":"one"}));
+	draws(&mut daemon, "f", &json!({"sf": "s", "s": 2, "ops": [["del", "f"]]}));
+	let said = told(&typed);
+	assert_eq!(answers(&said), [json!({"r":"mic-close","stream":"one"})]);
+	assert!(events(&said, "mic-ended").is_empty());
+}
+
+/// A program that exits ends its recording with it.
+#[test]
+fn an_exited_program_ends_its_recording() {
+	struct Exited;
+	impl stencil_term::Link for Exited {
+		fn write(&mut self, _: &[u8]) {}
+
+		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
+
+		fn exit_status(&mut self) -> Option<i32> {
+			Some(0)
+		}
+
+		fn clear(&mut self) {}
+	}
+	let ((mut daemon, _wake), _typed, owner) = held_recording(false);
+	let p = daemon.panes.get_mut(&7).unwrap();
+	let screen = stencil_term::Screen::new(80, 24);
+	p.term = Terminal::remote(screen, Exited, &stencil_term::Inbox::new());
+	daemon.reap();
+	assert_eq!(mic_asks(&owner), [wire::MicAsk::Close]);
+}
+
+#[test]
+fn a_lost_viewer_or_program_ends_even_a_pending_microphone_open() {
+	let ((mut daemon, _wake), typed) = daemon();
+	let owner = viewer(&mut daemon, 2, wire::VERSION, &[7], true);
+	hello(&mut daemon, &["mic-stream"]);
+	daemon.note(Note::Request(2, Request::Input { pane: 7, bytes: Bytes::from_static(b" ") }));
+	let open = json!({"q":"mic-open","stream":"pending","endpoint":"2"});
+	ask(&mut daemon, &open);
+	mic_asks(&owner);
+	told(&typed);
+	written(&mut daemon, 7, b"\x1b]133;A\x07$ ");
+	assert_eq!(mic_asks(&owner), [wire::MicAsk::Close]);
+	assert!(told(&typed).is_empty(), "no microphone replies for the shell");
+	hello(&mut daemon, &["mic-stream"]);
+	ask(&mut daemon, &open);
+	told(&typed);
+	daemon.note(Note::Gone(2));
+	assert!(answers(&told(&typed))[0]["error"].is_string());
+}
+
+#[test]
+fn release_during_a_permission_prompt_does_not_wait_for_the_viewer() {
+	let ((mut daemon, _wake), typed) = daemon();
+	let owner = viewer(&mut daemon, 2, wire::VERSION, &[7], true);
+	hello(&mut daemon, &["mic-stream"]);
+	daemon.note(Note::Request(2, Request::Input { pane: 7, bytes: Bytes::from_static(b" ") }));
+	told(&typed);
+	ask(&mut daemon, &json!({"q":"mic-open","stream":"pending","endpoint":"2"}));
+	ask(&mut daemon, &json!({"q":"mic-close","stream":"pending"}));
+	assert_eq!(mic_asks(&owner), [wire::MicAsk::Open { rate: 16_000 }, wire::MicAsk::Close]);
+	let replies = answers(&told(&typed));
+	assert_eq!(replies[0]["r"], "mic-open");
+	assert!(replies[0]["error"].is_string());
+	assert_eq!(replies[1], json!({"r":"mic-close","stream":"pending"}));
+	daemon.note(Note::Request(2, Request::MicReply {
+		pane:   7,
+		stream: "pending".into(),
+		op:     wire::MicOp::Open,
+		rate:   16_000,
+		error:  None,
+	}));
+	assert!(told(&typed).is_empty(), "late permission cannot reopen the recording");
+}
+
+/// The only substitute is the physical input. Both directions cross the
+/// daemon codec, including the final partial packet after release.
+#[cfg(desktop)]
+#[test]
+fn streamed_microphone_delivers_its_last_samples_before_the_close_reply() {
+	use std::{sync::Arc, time::Duration};
+
+	use crate::{
+		daemon::client::{self, Shared, Transport, Update},
+		live_audio::{LiveAudio, Media},
+	};
+
+	struct Link(flume::Sender<Bytes>);
+	impl Transport for Link {
+		fn send(&self, request: &Request) {
+			self.0.send(Bytes::from(request.encode())).unwrap();
+		}
+
+		fn close(&self) {}
+
+		fn rtt(&self) -> Option<Duration> {
+			None
+		}
+	}
+	let ((mut daemon, _wake), typed) = daemon();
+	let owner = viewer(&mut daemon, 2, wire::VERSION, &[7], true);
+	let (tx, rx) = flume::unbounded();
+	let shared = Arc::new(Shared::new(Link(tx)));
+	shared.welcomed(2, wire::VERSION, None);
+	let client = client::Client::from_shared(Arc::clone(&shared));
+	client.surfaces(SurfaceEnv { enabled: true, ..SurfaceEnv::default() });
+	let mut mirror = stencil_term::Screen::new(80, 24);
+	mirror.set_surface_env(SurfaceEnv { enabled: true, ..SurfaceEnv::default() });
+	mirror.feed(b"\x1b_tsp;o;{\"id\":\"s\"}\x1b\\");
+	shared.apply(Reply::Snapshot {
+		pane:       7,
+		cols:       80,
+		rows:       24,
+		exited:     None,
+		keep_open:  false,
+		screen:     Bytes::from(mirror.save()),
+		instance:   0,
+		restart_id: 0,
+	});
+	let mut terminal = client
+		.take_terminal(7, stencil_term::Config::default())
+		.unwrap();
+	let window = LiveAudio::default();
+	let media = Media {
+		input:      Some("selected".into()),
+		output:     None,
+		processing: omp_voice::live::AudioProcessing::NONE,
+	};
+	let relay = |daemon: &mut Daemon| {
+		let bytes = rx
+			.recv_timeout(Duration::from_secs(2))
+			.expect("viewer response");
+		daemon.note(Note::Request(2, Request::decode(bytes).unwrap()));
+	};
+	let dispatch = |allowed| {
+		for reply in heard(&owner) {
+			shared.apply(reply);
+		}
+		for update in client.updates() {
+			if let Update::MicCall { pane, stream, conn, ask } = update {
+				window.mic_with(
+					1,
+					&client,
+					(pane, stream, conn),
+					ask,
+					&media,
+					allowed,
+					move |device, tap| {
+						assert!(allowed);
+						assert_eq!(device.as_deref(), Some("selected"));
+						tap.push(&[0.5; 317]);
+						tap.push(&[0.5; 483]);
+						tap.push(&[-1., 0., 1.]);
+						Ok(tap)
+					},
+				);
+			}
+		}
+	};
+	rx.try_iter().for_each(drop);
+	hello(&mut daemon, &["mic-stream"]);
+	let gesture = json!({"ev":"hold", "sf":"s", "id":"composer", "key":"space", "on":true});
+	terminal.respond(|s| s.surface_event(&gesture));
+	relay(&mut daemon);
+	told(&typed);
+	let open = json!({"q":"mic-open", "stream":"speech", "endpoint":"2", "rate":16000});
+	ask(&mut daemon, &open);
+	dispatch(false);
+	relay(&mut daemon);
+	assert!(answers(&told(&typed))[0]["error"].is_string(), "local opt-in is required");
+	terminal.respond(|s| s.surface_event(&gesture));
+	relay(&mut daemon);
+	told(&typed);
+	ask(&mut daemon, &open);
+	dispatch(true);
+	relay(&mut daemon);
+	relay(&mut daemon);
+	// Close before the last partial batch has been emitted by the worker.
+	ask(&mut daemon, &json!({"q":"mic-close", "stream":"speech"}));
+	dispatch(true);
+	relay(&mut daemon);
+	relay(&mut daemon);
+	let messages = told(&typed);
+	assert_eq!(messages[0].1, json!({"r":"mic-open", "stream":"speech", "rate":16000}));
+	assert_eq!(messages[1].1["level"], 0.5);
+	assert_eq!(messages[2].1["pcm"], "AIAAAP9/");
+	assert_eq!(messages[3].1, json!({"r":"mic-close", "stream":"speech"}));
+	// Disabling the viewer preference cuts off the recording locally.
+	terminal.respond(|s| s.surface_event(&gesture));
+	relay(&mut daemon);
+	told(&typed);
+	ask(&mut daemon, &json!({"q":"mic-open", "stream":"next", "endpoint":"2"}));
+	dispatch(true);
+	relay(&mut daemon);
+	relay(&mut daemon);
+	told(&typed);
+	window.revoke_mic();
+	relay(&mut daemon);
+	let ended = told(&typed);
+	assert_eq!(events(&ended, "mic-ended")[0]["stream"], "next");
+	assert!(events(&ended, "mic-audio").is_empty(), "no tail after revocation");
+}

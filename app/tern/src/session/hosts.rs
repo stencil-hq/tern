@@ -1296,10 +1296,14 @@ impl Session {
 	}
 
 	/// Drops host `id`'s sessions, tabs and panes from the window (their
-	/// programs keep running on it); the current session moves to this
+	/// programs keep running on it), and ends the recording and live calls
+	/// this window hosts for them (a client detached here reports no
+	/// [`Update::Lost`]); the current session moves to this
 	/// machine when it was there.
 	#[cfg(native)]
 	pub(super) fn drop_host_state(&mut self, id: HostId) {
+		#[cfg(desktop)]
+		self.live.reconnected(id, None);
 		if let Some(host) = self.host_mut(id) {
 			host.git = None;
 		}

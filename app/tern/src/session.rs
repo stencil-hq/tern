@@ -2372,6 +2372,21 @@ impl Session {
 		}
 	}
 
+	/// Ends the dictation and live calls this window hosts, as it closes or
+	/// quits: a client detached here reports no
+	/// [`Update::Lost`](crate::daemon::client::Update::Lost), and a remote
+	/// host's may stay linked until the process exits.
+	#[cfg(desktop)]
+	fn end_audio(&self) {
+		for client in self.clients() {
+			client.drop_mic_gesture();
+		}
+		self.live.revoke_mic();
+		for host in &self.hosts {
+			self.live.reconnected(host.id, None);
+		}
+	}
+
 	/// The user typed or pressed in this window: the programs it shows
 	/// take its sizes again on every host, where another window (a phone,
 	/// a browser) may have taken them while this one kept its focus
@@ -4333,6 +4348,10 @@ impl Session {
 
 	/// Puts settings just read or taken on in effect.
 	fn apply_reloaded(&mut self) {
+		#[cfg(desktop)]
+		if !self.settings.remote_dictation {
+			self.live.revoke_mic();
+		}
 		self.repos.configure(&self.settings.git);
 		#[cfg(desktop)]
 		self.agents.configure(&self.settings.agents);
@@ -4387,6 +4406,10 @@ impl Session {
 	/// thread); a failure becomes an error toast, at once or from
 	/// [`Self::poll`] once the write fails.
 	pub fn save_settings(&mut self) {
+		#[cfg(desktop)]
+		if !self.settings.remote_dictation {
+			self.live.revoke_mic();
+		}
 		self.touch();
 		self.repos.configure(&self.settings.git);
 		#[cfg(desktop)]

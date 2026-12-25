@@ -839,4 +839,30 @@ pub enum Request {
 		/// What happened.
 		event: LiveEvent,
 	},
+	/// The recording viewer's answer to [`Reply::MicCall`] `op` of pane
+	/// `pane`'s microphone stream `stream` ([`MIC_STREAM_LEVEL`]), which the
+	/// daemon writes to the program as the query's `r`.
+	MicReply {
+		/// The pane.
+		pane:   u64,
+		/// The program's token for the stream.
+		stream: String,
+		/// The query answered.
+		op:     MicOp,
+		/// The sample rate it records at ([`MicOp::Open`] only; else 0).
+		rate:   u32,
+		/// Why it failed.
+		error:  Option<String>,
+	},
+	/// What the recording viewer of pane `pane`'s microphone stream
+	/// `stream` sends its program ([`MIC_STREAM_LEVEL`]); the daemon drops
+	/// it from any other client.
+	MicEvent {
+		/// The pane.
+		pane:   u64,
+		/// The program's token for the stream.
+		stream: String,
+		/// The audio, or its end.
+		event:  MicEvent,
+	},
 }

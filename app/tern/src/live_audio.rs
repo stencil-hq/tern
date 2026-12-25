@@ -21,6 +21,8 @@
 //! callbacks on its thread; the calls live in a map they share with the UI
 //! thread.
 
+mod mic;
+
 use std::{
 	collections::HashMap,
 	sync::{
@@ -103,6 +105,8 @@ type Shared = Mutex<HashMap<Key, Arc<Hosted>>>;
 pub struct LiveAudio {
 	/// By call.
 	calls: Arc<Shared>,
+	/// Microphone-only streams share the call's platform and settings.
+	mics:  mic::Streams,
 }
 
 /// One hosted call's media.
@@ -243,6 +247,7 @@ impl LiveAudio {
 	/// Host `host`'s connection is now `conn` (`None`: it is gone): the
 	/// calls of any other end with it, as its daemon ended them.
 	pub fn reconnected(&self, host: HostId, conn: Option<u64>) {
+		self.mics.reconnected(host, conn);
 		let mut ended = Vec::new();
 		self.calls.lock().retain(|key, hosted| {
 			let keep = key.0 != host || Some(key.1) == conn;

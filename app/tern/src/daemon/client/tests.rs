@@ -1759,6 +1759,235 @@ fn a_viewed_window_says_so_once_on_each_connection() {
 	assert_eq!(drain(&sent), [Request::FollowViewers, Request::Viewed]);
 }
 
+#[test]
+fn live_mic_needs_a_fresh_local_gesture_on_the_same_pane_and_connection() {
+	let shared = Arc::new(Shared::new(Recorder(Arc::default())));
+	let client = Client::from_shared(Arc::clone(&shared));
+	let mut link = PaneLink { pane: 7, shared: Arc::clone(&shared) };
+	let hold = b"\x1b_tsp;e;{\"ev\":\"hold\",\"on\":true}\x1b\\";
+	link.write(hold);
+	assert!(!client.take_mic_gesture(7), "typing alone cannot authorize capture");
+	link.surface_input(hold);
+	assert!(!client.take_mic_gesture(8));
+	link.surface_input(hold);
+	link.surface_input(b"\x1b_tsp;e;{\"ev\":\"hold\",\"on\":false}\x1b\\");
+	assert!(!client.take_mic_gesture(7), "release before the open");
+	link.surface_input(b"\x1b_tsp;e;{\"ev\":\"action\",\"act\":\"dictation.toggle\"}\x1b\\");
+	assert!(client.take_mic_gesture(7));
+	assert!(!client.take_mic_gesture(7), "cannot reuse approval");
+	link.surface_input(hold);
+	shared.end_pending("connection lost");
+	assert!(!client.take_mic_gesture(7), "a reconnect cannot inherit a previous hold");
+	let stop = Arc::new(AtomicBool::new(false));
+	client.bind_mic(7, &stop);
+	link.surface_input(b"\x1b_tsp;e;{\"ev\":\"hold\",\"on\":false}\x1b\\");
+	assert!(stop.load(Ordering::Acquire), "release stops capture without a server roundtrip");
+	let hide = Arc::new(AtomicBool::new(false));
+	client.bind_mic(7, &hide);
+	client.prioritize(&[8, 7], 1);
+	assert!(hide.load(Ordering::Acquire), "a hidden pane loses its grant");
+	let tab = Arc::new(AtomicBool::new(false));
+	client.bind_mic(7, &tab);
+	client.prioritize_layout(&[7, 8], 1);
+	assert!(!tab.load(Ordering::Acquire), "a shown pane keeps recording");
+	client.prioritize_layout(&[8, 7], 1);
+	assert!(tab.load(Ordering::Acquire), "a window's tab switch hides it too");
+}
+
+/// The dictation button starts and stops alike: a tap before the microphone
+/// opened takes the one before it back, however long ago that was.
+#[test]
+fn a_second_dictation_tap_withdraws_the_first_ones_microphone_grant() {
+	let shared = Arc::new(Shared::new(Recorder(Arc::default())));
+	let client = Client::from_shared(Arc::clone(&shared));
+	let mut link = PaneLink { pane: 7, shared: Arc::clone(&shared) };
+	let mut other = PaneLink { pane: 8, shared: Arc::clone(&shared) };
+	let tap = b"\x1b_tsp;e;{\"ev\":\"action\",\"act\":\"dictation.toggle\"}\x1b\\";
+	link.surface_input(tap);
+	link.surface_input(tap);
+	assert!(!client.take_mic_gesture(7), "the second tap cancels");
+	link.surface_input(tap);
+	link.surface_input(tap);
+	link.surface_input(tap);
+	assert!(client.take_mic_gesture(7), "the tap after a canceled one starts again");
+	link.surface_input(tap);
+	let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+	shared.session.lock().mic_gesture = Some((7, long_ago));
+	link.surface_input(tap);
+	assert!(!client.take_mic_gesture(7), "a late cancel grants nothing");
+	other.surface_input(tap);
+	link.surface_input(tap);
+	assert!(client.take_mic_gesture(7), "another pane's tap is not this one's");
+}
+
+/// Holding the push-to-talk key while a recording the button started runs
+/// cuts nothing off: the release ends it, or a tap. The press still allows a
+/// recording of its own once that one is over.
+#[test]
+fn a_hold_during_a_recording_leaves_it_running_until_the_release() {
+	let shared = Arc::new(Shared::new(Recorder(Arc::default())));
+	let client = Client::from_shared(Arc::clone(&shared));
+	let mut link = PaneLink { pane: 7, shared: Arc::clone(&shared) };
+	let press = b"\x1b_tsp;e;{\"ev\":\"hold\",\"on\":true}\x1b\\";
+	let release = b"\x1b_tsp;e;{\"ev\":\"hold\",\"on\":false}\x1b\\";
+	let tap = b"\x1b_tsp;e;{\"ev\":\"action\",\"act\":\"dictation.toggle\"}\x1b\\";
+	for (how, end) in [("release", &release[..]), ("tap", &tap[..])] {
+		link.surface_input(tap);
+		assert!(client.take_mic_gesture(7), "{how}: the tap allows the recording");
+		let stop = Arc::new(AtomicBool::new(false));
+		client.bind_mic(7, &stop);
+		link.surface_input(press);
+		assert!(!stop.load(Ordering::Acquire), "{how}: the press leaves it running");
+		link.surface_input(end);
+		assert!(stop.load(Ordering::Acquire), "{how}: ends it");
+		assert!(!client.take_mic_gesture(7), "{how}: the press allows nothing after it");
+	}
+	let stop = Arc::new(AtomicBool::new(false));
+	client.bind_mic(7, &stop);
+	link.surface_input(press);
+	client.unbind_mic(&stop);
+	assert!(client.take_mic_gesture(7), "still held once the recording is over");
+}
+
+/// The key ends its recording, or withdraws its grant, though the program
+/// closed the field's surface while it was down or the link stalled. The
+/// daemon is sent the release before the recorder can close, and one the
+/// program no longer reads only on the connection that recorded.
+#[test]
+fn a_release_ends_the_recording_after_its_surface_closed_or_its_link_stalled() {
+	struct Told {
+		bytes:   Bytes,
+		/// The recording was stopped by then.
+		stopped: bool,
+		/// It is dropped once the connection is.
+		bound:   bool,
+	}
+	struct Watching {
+		stop: Arc<AtomicBool>,
+		sent: Arc<Mutex<Vec<Told>>>,
+	}
+	impl Watching {
+		fn told(&self, request: &Request, bound: bool) {
+			if let Request::Input { bytes, .. } = request {
+				let stopped = self.stop.load(Ordering::Acquire);
+				self
+					.sent
+					.lock()
+					.push(Told { bytes: bytes.clone(), stopped, bound });
+			}
+		}
+	}
+	impl Transport for Watching {
+		fn send(&self, request: &Request) {
+			self.told(request, false);
+		}
+
+		fn send_pull(&self, request: &Request, _: u64) {
+			self.told(request, true);
+		}
+
+		fn close(&self) {}
+
+		fn rtt(&self) -> Option<Duration> {
+			None
+		}
+	}
+	let hold =
+		|on: bool| serde_json::json!({"ev": "hold", "sf": "s", "id": "f", "key": "space", "on": on});
+	for (closed, stalled) in [(false, false), (true, true), (false, true), (true, false)] {
+		let why = format!("closed {closed}, stalled {stalled}");
+		let stop = Arc::new(AtomicBool::new(false));
+		let sent = Arc::new(Mutex::new(Vec::new()));
+		let shared =
+			Arc::new(Shared::new(Watching { stop: Arc::clone(&stop), sent: Arc::clone(&sent) }));
+		shared.welcomed(1, wire::VERSION, None);
+		let client = Client::from_shared(Arc::clone(&shared));
+		let env = stencil_term::SurfaceEnv { enabled: true, ..Default::default() };
+		client.surfaces(env);
+		let mut screen = Screen::new(80, 24);
+		screen.set_surface_env(env);
+		screen.feed(b"\x1b_tsp;o;{\"id\":\"s\"}\x1b\\");
+		shared.apply(Reply::Snapshot {
+			pane:       7,
+			cols:       80,
+			rows:       24,
+			exited:     None,
+			keep_open:  false,
+			screen:     screen.save().into(),
+			instance:   0,
+			restart_id: 0,
+		});
+		let mut term = client.take_terminal(7, Config::default()).unwrap();
+		let press = |term: &mut Terminal, bind: bool| {
+			term.screen_mut().feed(b"\x1b_tsp;o;{\"id\":\"s\"}\x1b\\");
+			term.respond(|s| s.surface_event(&hold(true)));
+			if bind {
+				assert!(client.take_mic_gesture(7), "{why}: the press allows a recording");
+				client.bind_mic(7, &stop);
+			}
+			if closed {
+				term
+					.screen_mut()
+					.feed(b"\x1b_tsp;x;{\"id\":\"s\",\"keep\":false}\x1b\\");
+			}
+			client.hold_input(stalled);
+			sent.lock().clear();
+			term.release_hold(&hold(false));
+		};
+		press(&mut term, false);
+		assert!(!client.take_mic_gesture(7), "{why}: an unused grant is withdrawn");
+		client.hold_input(false);
+		assert_eq!(sent.lock().len(), usize::from(!closed), "{why}: no stray input");
+		press(&mut term, true);
+		assert!(stop.load(Ordering::Acquire), "{why}: the recording stops");
+		let told = std::mem::take(&mut *sent.lock());
+		assert_eq!(told.len(), 1, "{why}: the daemon hears at once");
+		assert_eq!(stencil_term::mic_gesture(&told[0].bytes), Some(MicGesture::Release));
+		assert!(!told[0].stopped, "{why}: before the recorder closes");
+		assert_eq!(told[0].bound, closed, "{why}");
+		client.hold_input(false);
+		assert!(sent.lock().is_empty(), "{why}: and only once");
+	}
+}
+
+/// The key pressed and released during a stall, while a recording the button
+/// started runs: the release ends that at once, and still follows its press
+/// when the link is back, so the program sees no key held for good.
+#[test]
+fn a_release_that_ends_a_recording_still_follows_a_press_held_for_the_link() {
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
+	let client = Client::from_shared(Arc::clone(&shared));
+	let mut link = PaneLink { pane: 7, shared: Arc::clone(&shared) };
+	let press = b"\x1b_tsp;e;{\"ev\":\"hold\",\"on\":true}\x1b\\";
+	let release = b"\x1b_tsp;e;{\"ev\":\"hold\",\"on\":false}\x1b\\";
+	let input = |bytes: Vec<u8>| Request::Input { pane: 7, bytes: Bytes::from(bytes) };
+	let stop = Arc::new(AtomicBool::new(false));
+	client.bind_mic(7, &stop);
+	client.hold_input(true);
+	link.write(b" ");
+	link.surface_input(press);
+	assert!(drain(&sent).is_empty(), "held");
+	link.surface_input(release);
+	assert!(stop.load(Ordering::Acquire));
+	assert_eq!(drain(&sent), [input(release.to_vec())]);
+	client.hold_input(false);
+	assert_eq!(drain(&sent), [input([b" ", &press[..], release].concat())]);
+
+	// The connection is gone, and its recording with it: the release waits
+	// for the next one, as the program may still show the field.
+	let stop = Arc::new(AtomicBool::new(false));
+	client.bind_mic(7, &stop);
+	client.hold_input(true);
+	shared.end_pending("connection lost");
+	assert!(stop.load(Ordering::Acquire), "it is over before its worker notices");
+	drain(&sent);
+	link.surface_input(release);
+	assert!(drain(&sent).is_empty(), "nothing for the lost connection");
+	client.hold_input(false);
+	assert_eq!(drain(&sent), [input(release.to_vec())]);
+}
+
 /// Takes what a recording client sent since the last call.
 fn drain(sent: &Mutex<Vec<Request>>) -> Vec<Request> {
 	std::mem::take(&mut *sent.lock())

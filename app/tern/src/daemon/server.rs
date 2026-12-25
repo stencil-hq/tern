@@ -2289,6 +2289,8 @@ impl Daemon {
 				self.output(pane);
 				self.cast_ended(pane);
 			}
+			// So does what it had a viewer's microphone record.
+			self.mic_drop(pane);
 			self.tell_pane(pane, &Reply::Exited { pane, status });
 			self.emit(&Event::PaneExited { pane, status });
 			self.hook(pane, Hook::Exited(status));
@@ -2530,6 +2532,9 @@ impl Daemon {
 			Request::Input { pane, bytes } if live::typed(bytes) => self.live_typed(from, *pane),
 			Request::Key { pane, .. } | Request::Paste { pane, .. } => self.live_typed(from, *pane),
 			_ => {},
+		}
+		if let Request::Input { pane, bytes } = &request {
+			self.mic_released(from, *pane, bytes);
 		}
 		// A phone that speaks may have handed the gateway the token its
 		// live surface's state waits for.
@@ -2829,6 +2834,10 @@ impl Daemon {
 				self.live_answered(from, pane, &call, op, sdp, error);
 			},
 			Request::LiveEvent { pane, call, event } => self.live_heard(from, pane, &call, event),
+			Request::MicReply { pane, stream, op, rate, error } => {
+				self.mic_answered(from, pane, &stream, op, rate, error.as_deref());
+			},
+			Request::MicEvent { pane, stream, event } => self.mic_heard(from, pane, &stream, event),
 			Request::Checkout { pane, shown } => {
 				if !self.panes.contains_key(&pane) {
 					return;
@@ -4380,6 +4389,8 @@ const fn request_kind(request: &Request) -> &'static str {
 		Request::LiveAudio => "live_audio",
 		Request::LiveReply { .. } => "live_reply",
 		Request::LiveEvent { .. } => "live_event",
+		Request::MicReply { .. } => "mic_reply",
+		Request::MicEvent { .. } => "mic_event",
 		Request::Key { .. } => "key",
 		Request::Mouse { .. } => "mouse",
 		Request::Paste { .. } => "paste",
