@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A long run of signs in the disassembly calculator could crash Tern
+
 ## 1.0.4
 
 ### Added
