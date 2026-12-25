@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A damaged session snapshot could wipe text already restored
+
 ## 1.0.4
 
 ### Added
