@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- An approval arriving in a chat that already had focus could stay hidden, and its Needs you card offered a reply instead of Allow / Deny
+
 ## 1.0.4
 
 ### Added

@@ -1051,8 +1051,9 @@ pub struct PaneSignals {
 
 /// What views other than a pane's surface views read of its program's
 /// surfaces: the live surface, its title (the pane's label), the program's
-/// name, whether it listens and whether it speaks omp. A surface frame
-/// changing none of them changes only the pane's screen ([`Session::poll`]).
+/// name, whether it listens and whether it speaks omp, and the structured
+/// prompt its waiting status asks. A surface frame changing none of them
+/// changes only the pane's screen ([`Session::poll`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SurfaceFacts {
 	/// Surface handles belong to this terminal, even across a pane reconnect.
@@ -1067,6 +1068,8 @@ pub(super) struct SurfaceFacts {
 	pub(super) listening: bool,
 	/// The live surface speaks omp.
 	pub(super) omp:       bool,
+	/// The question, approval or plan its blocked status waits on.
+	pub(super) prompt:    Option<attention::Prompt>,
 }
 
 impl SurfaceFacts {
@@ -1083,10 +1086,26 @@ impl SurfaceFacts {
 			app:       surfaces.app().map(str::to_owned),
 			listening: surfaces.listening(),
 			omp:       live.is_some_and(stencil_term::Surface::speaks_omp),
+			prompt:    Self::prompt(term),
 		}
 	}
 
-	/// Whether `term` still shows these, without allocating.
+	/// The structured prompt views outside its pane read: while `term`'s
+	/// program is blocked, or before it reported a status and may wait on a
+	/// notification. Elsewhere (streaming output of a working program) none
+	/// is read, so it costs no prompt scan.
+	fn prompt(term: &Terminal) -> Option<attention::Prompt> {
+		let screen = term.screen();
+		let status = screen.status();
+		let asks = status
+			.current()
+			.is_some_and(|record| record.state == State::Blocked)
+			|| !status.reported();
+		asks.then(|| attention::prompt_all(screen, "")).flatten()
+	}
+
+	/// Whether `term` still shows these: the surface facts, and while its
+	/// program is blocked, the prompt it asks.
 	pub(super) fn holds(&self, term: &Terminal) -> bool {
 		let surfaces = term.screen().surfaces();
 		let live = surfaces.live();
@@ -1096,6 +1115,7 @@ impl SurfaceFacts {
 			&& self.app.as_deref() == surfaces.app()
 			&& self.listening == surfaces.listening()
 			&& self.omp == live.is_some_and(stencil_term::Surface::speaks_omp)
+			&& self.prompt == Self::prompt(term)
 	}
 }
 
