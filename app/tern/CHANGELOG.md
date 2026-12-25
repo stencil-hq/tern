@@ -13,6 +13,15 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Text still being composed (Japanese, Chinese, Korean) moved into a question an agent opened, a composer opened over the terminal, the main chat when a subagent's closed, or a restarted pane
+- A pane restarted from another window while this one was disconnected could go on showing the old program's screen
+
+#### iOS & Android
+
+- iOS: text still being composed (Japanese, Chinese, Korean) moved into the prompt you switched to, even on another host
+
 ## 1.0.4
 
 ### Added

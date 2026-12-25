@@ -539,6 +539,12 @@ pub enum Update {
 		/// The pane.
 		pane: u64,
 	},
+	/// The daemon listed its panes on a new connection: panes started over it
+	/// before that run in its run `run` ([`wire::Reply::Panes`]'s `epoch`).
+	Listed {
+		/// The daemon's run.
+		run: u64,
+	},
 	/// A network link's state changed.
 	Link(LinkState),
 	/// A script's browser automation op for this window
@@ -1577,8 +1583,10 @@ impl Client {
 				panes.checkpoint.take_if(|(of, ..)| *of == pane);
 			}
 			let inbox = self.shared.pane_inbox(&mut panes, pane);
+			let run = panes.pull.run();
 			let state = panes.map.entry(pane).or_default();
 			state.pending = None;
+			state.screen_run = run;
 			state.child_pid = None;
 			state.inbox = Some(inbox.clone());
 			state.cold_inbox = None;
@@ -1764,6 +1772,14 @@ impl Client {
 	/// [`Client::take_terminal`].
 	pub fn screen_waits(&self, pane: u64) -> bool {
 		self.shared.panes.lock().waits(pane)
+	}
+
+	/// The daemon run pane `pane`'s latest screen came from, or that it was
+	/// started in ([`wire::Reply::Panes`]'s `epoch`): lifecycle instances
+	/// count within one. `None` from a daemon that names none, or before it
+	/// did ([`Update::Listed`]).
+	pub(crate) fn screen_run(&self, pane: u64) -> Option<u64> {
+		self.shared.panes.lock().map.get(&pane)?.screen_run
 	}
 
 	/// Whether taking this pending screen can make progress. In particular

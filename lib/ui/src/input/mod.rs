@@ -1072,9 +1072,19 @@ pub struct InputState {
 	pub(crate) paste_primary: bool,
 	/// A view took typing ([`HostRequest::HidePointer`]).
 	pub(crate) hide_pointer: bool,
-	/// The app committed a composition itself
+	/// The app ended a composition itself
 	/// ([`HostRequest::EndComposition`]).
 	pub(crate) end_composition: bool,
+	/// How many compositions the app dropped ([`Document::drop_composition`]).
+	pub(crate) dropped_compositions: u64,
+	/// The field whose composition the last input event ended, and whether
+	/// the app dropped it since: hosts end a composition right before they
+	/// commit its text, so an [`InputEvent::Text`] next is its commit. Any
+	/// other event or a frame forgets it.
+	pub(crate) ended_composition: Option<(NodeId, bool)>,
+	/// The field whose `Input` event being delivered is a composition's
+	/// commit ([`InputState::committing`]).
+	pub(crate) committing: Option<NodeId>,
 	/// A finger or pen tapped (its press clicked; [`HostRequest::Tapped`]).
 	pub(crate) tapped: Option<PointerType>,
 	/// The edit menu to show ([`Document::show_edit_menu`];
@@ -1315,6 +1325,20 @@ impl InputState {
 		if let Some(out_drag) = self.start_drag() {
 			out.push(HostRequest::StartDrag(out_drag));
 		}
+	}
+
+	/// How many compositions the app dropped in a field that kept the focus
+	/// ([`Document::drop_composition`]), each of which starts the host's input
+	/// method afresh there.
+	pub const fn dropped_compositions(&self) -> u64 {
+		self.dropped_compositions
+	}
+
+	/// The text field whose `Input` event being delivered commits what an
+	/// input method composed there, rather than text typed at once: a handler
+	/// may still refuse it ([`Document::drop_composition`]).
+	pub const fn committing(&self) -> Option<NodeId> {
+		self.committing
 	}
 
 	/// The button held down since a pointer press the document saw, until
@@ -1720,6 +1744,7 @@ pub(crate) fn caret_color(style: &crate::ComputedStyle) -> stencil_color::Rgba {
 /// caret blink, the tooltip delay and the long press are timers instead:
 /// [`caret_due`], [`InputState::tooltip_due`], [`InputState::long_press_due`]).
 pub(crate) fn tick(doc: &mut crate::Document) -> bool {
+	doc.input.ended_composition = None;
 	if let Some(focused) = doc.input.focused
 		&& (!doc.contains(focused) || !doc.is_attached(focused))
 	{
@@ -2043,6 +2068,7 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 	if !matches!(event, InputEvent::KeyUnclaimed) {
 		doc.input.held_key = None;
 	}
+	let ended = doc.input.ended_composition.take();
 	let handled = match event {
 		InputEvent::PointerMove { x, y, pointer, mods } => {
 			if let Some(ran) = handles::moved(doc, pointer.id, gfx::Vec2::new(x, y)) {
@@ -2172,7 +2198,16 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 			true
 		}),
 		InputEvent::KeyUp { key, mods, physical } => keys::up(doc, key, mods, physical),
-		InputEvent::Text(text) => keys::text(doc, text, false),
+		InputEvent::Text(text) => {
+			let field = focus::focused_field(doc);
+			// Its field lost the focus, or what it was for lost the field.
+			if ended.is_some_and(|(node, dropped)| dropped || field != Some(node)) {
+				return finish(doc, true);
+			}
+			doc.input.committing =
+				field.filter(|&n| ended.is_some() || doc.node(n).input.field().preedit.is_some());
+			keys::text(doc, text, false)
+		},
 		InputEvent::Paste(text) => keys::text(doc, text, true),
 		InputEvent::Preedit { text, cursor } => keys::preedit(doc, Preedit { text, cursor }),
 		InputEvent::Command(command) => keys::command(doc, command),
@@ -2216,6 +2251,7 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 /// field whose caret moved into view. Returns `handled`.
 fn finish(doc: &mut Document, handled: bool) -> bool {
 	dispatch::flush_pending(doc);
+	doc.input.committing = None;
 	hold::sync(doc);
 	doc.input.time = None;
 	doc.input.predicted.clear();
@@ -2290,7 +2326,9 @@ impl Document {
 	/// from [`Document::focus`] / [`Document::blur`]). Returns whether any
 	/// handler ran.
 	pub fn dispatch_pending(&mut self) -> bool {
-		dispatch::flush_pending(self)
+		let ran = dispatch::flush_pending(self);
+		self.input.committing = None;
+		ran
 	}
 
 	/// Clicks `node` (DOM `el.click()`): a Click with `clicks == 0`, as a

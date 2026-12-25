@@ -157,7 +157,7 @@ impl Document {
 
 	/// What taking the app's text input `input` changes.
 	pub fn changes(&self, input: Option<&TextInput>) -> Changes {
-		let ended = input.is_none() && self.is_composing();
+		let ended = self.is_composing() && self.leaves(input);
 		let old = self.field();
 		let new = input.and_then(|input| input.field.as_ref());
 		let forgets = self.forgets(input);
@@ -170,7 +170,11 @@ impl Document {
 			},
 			_ => false,
 		};
-		Changes { text: ended || forgets || value, selection: forgets || selection, geometry }
+		Changes {
+			text: ended || forgets || value,
+			selection: ended || forgets || selection,
+			geometry,
+		}
 	}
 
 	/// Whether `input` shows another field or another value than the
@@ -180,25 +184,40 @@ impl Document {
 		self.field().map(|f| (f.id, &f.text)) != new.map(|f| (f.id, &f.text))
 	}
 
-	/// Takes the app's text input (`None`: text input off, which ends any
-	/// composition). The typed text goes with the element it was typed in.
+	/// Drops the composition, as a blurred field does, when `input` leaves
+	/// the text composed in: text input goes off, focus moves to another
+	/// element or the app's own focus to another of its texts. The input
+	/// delegate hears of the change after this, so an `unmarkText` it answers
+	/// with commits nothing into the text that has the keys now.
+	pub fn leave(&mut self, input: Option<&TextInput>) {
+		if self.leaves(input) {
+			self.take_marked();
+		}
+	}
+
+	/// Whether `input` is off or shows another text than the document's
+	/// ([`TextInput::element`], [`TextInput::restarts`]).
+	fn leaves(&self, input: Option<&TextInput>) -> bool {
+		let id = |input: &TextInput| (input.element, input.restarts);
+		self.input.as_ref().map(id) != input.map(id)
+	}
+
+	/// Takes the app's text input (`None`: text input off), ending the
+	/// composition of a text it leaves ([`Self::leave`]). The typed text goes
+	/// with the element it was typed in.
 	/// A report of the same field and value without lines keeps the lines
 	/// it had: the app lays the field out a frame after the caret moves
 	/// (a program's composer redraws its suggestion away, its Markdown at
 	/// the caret), meanwhile positions still have their places
 	/// ([`Self::closest`], [`Self::caret_rect`]).
 	pub fn set_input(&mut self, mut input: Option<TextInput>) {
+		self.leave(input.as_ref());
 		let forgets = self.forgets(input.as_ref());
-		let ended = input.is_none() && self.is_composing();
-		if forgets || ended || self.changes_value(input.as_ref()) {
+		if forgets || self.changes_value(input.as_ref()) {
 			self.revision += 1;
 		}
 		if forgets {
 			self.typed.clear();
-		}
-		if input.is_none() {
-			self.marked.clear();
-			self.marked_selection = (0, 0);
 		}
 		let old = self.input.take().and_then(|old| old.field);
 		if let Some(new) = input.as_mut().and_then(|input| input.field.as_mut())
@@ -221,14 +240,7 @@ impl Document {
 	/// stops taking prose (a terminal's composer gave way to its cells).
 	fn forgets(&self, input: Option<&TextInput>) -> bool {
 		!self.typed.is_empty()
-			&& input.is_none_or(|new| {
-				!new.autocorrect
-					|| new.field.is_some()
-					|| self
-						.input
-						.as_ref()
-						.is_none_or(|old| old.element != new.element)
-			})
+			&& input.is_none_or(|new| !new.autocorrect || new.field.is_some() || self.leaves(input))
 	}
 
 	/// The input system typed (committed) `text` at the caret: without a
@@ -789,6 +801,7 @@ mod tests {
 			element:     7,
 			autocorrect: true,
 			secret:      false,
+			restarts:    0,
 			field:       Some(TextField {
 				id: 7,
 				live: false,
@@ -944,6 +957,44 @@ mod tests {
 		// A report of the same text changes no revision.
 		composer.set_input(Some(field("/sw", (1, 1), &[])));
 		assert_eq!(composer.revision(), now, "a caret move is no text change");
+	}
+
+	#[test]
+	fn a_composition_never_moves_to_another_text() {
+		let mut other = field("other", (1, 4), &[(0, 5)]);
+		other.element = 8;
+		other.field.as_mut().unwrap().id = 8;
+		// A program moved its focus between two texts of one element.
+		let mut moved = field("other", (1, 4), &[(0, 5)]);
+		moved.restarts = 1;
+		for (next, text, selection) in [
+			(other, "other", (1, 4)),
+			(moved, "other", (1, 4)),
+			(fieldless(8, true), APP_TEXT, (1, 1)),
+		] {
+			let mut doc = doc(field("a longer draft", (14, 14), &[(0, 14)]));
+			doc.set_marked("かな".into(), 1, 1);
+			let same = field("a longer draft", (14, 14), &[(0, 14)]);
+			assert_eq!(doc.changes(Some(&same)), Changes::default());
+			doc.set_input(Some(same));
+			assert!(doc.is_composing(), "a report of the same text keeps it");
+
+			let (held, end) = (doc.revision(), doc.end());
+			let changes = doc.changes(Some(&next));
+			assert!(changes.text && changes.selection, "the input delegate hears of it");
+			doc.leave(Some(&next));
+			assert!(doc.take_marked().is_empty(), "nothing left for unmarkText to commit");
+			doc.set_input(Some(next));
+			assert_ne!(doc.revision(), held);
+			assert_eq!(doc.text_in(0, doc.end()), text);
+			assert_eq!(doc.selection(), selection);
+			// Positions held from the text it left answer inside the new one.
+			assert_eq!(doc.moved(end, 1, held), Some(doc.end()));
+			assert_eq!(doc.text_in(end, end + 9), "");
+			assert_eq!(doc.caret_rect(end), doc.caret_rect(doc.end()));
+			assert_eq!(doc.first_rect(end, end + 9), doc.caret_rect(doc.end()));
+			assert_eq!(doc.highlights(end, end + 9).len(), 1);
+		}
 	}
 
 	#[test]

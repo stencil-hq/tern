@@ -255,6 +255,8 @@ pub(super) struct PaneState {
 	/// late cold page arriving after [`Reply::Waking`] is not attributed to the
 	/// incoming live instance.
 	pub(super) screen_instance: u64,
+	/// The daemon run the latest screen came from ([`Client::screen_run`]).
+	pub(super) screen_run:      Option<u64>,
 	/// In-flight atomic [`Request::RestartPane`] id, if any.
 	pub(super) pending_restart: Option<u64>,
 	/// Receipts received but not yet returned for this particular mirror.
@@ -855,6 +857,7 @@ impl Shared {
 	) {
 		let (known, previous) = {
 			let mut panes = self.panes.lock();
+			let run = panes.pull.run();
 			let state = panes.map.entry(pane).or_default();
 			if instance != 0 && instance < state.last_instance {
 				return;
@@ -863,6 +866,7 @@ impl Shared {
 				state.last_instance = instance;
 			}
 			state.screen_instance = instance;
+			state.screen_run = run;
 			if restart_id != 0 && state.pending_restart == Some(restart_id) {
 				state.pending_restart = None;
 			}
@@ -1123,6 +1127,7 @@ impl Shared {
 				// Retire only what preceded this snapshot. Waiting for the
 				// window to evict it could discard a subsequent wake instead.
 				self.schedule(|panes, out| {
+					let run = panes.pull.run();
 					let state = panes.map.entry(pane).or_default();
 					if instance != 0 && instance < state.last_instance {
 						accepted = false;
@@ -1132,6 +1137,7 @@ impl Shared {
 						state.last_instance = instance;
 					}
 					state.screen_instance = instance;
+					state.screen_run = run;
 					state.child_pid = None;
 					self.discard_inbox(panes, pane);
 					panes.checkpoint.take_if(|(of, ..)| *of == pane);
@@ -1255,7 +1261,7 @@ impl Shared {
 			// adopted the layout the welcome carried.
 			Reply::Panes { epoch, panes } => {
 				self.schedule(|state, out| state.pull.listed(epoch, panes, out));
-				self.notify(Capability::Session);
+				self.push(Update::Listed { run: epoch });
 			},
 			Reply::Synced { pane, seq, lines, replayed, gone, generation, child_pid } => {
 				self.schedule(|panes, out| {

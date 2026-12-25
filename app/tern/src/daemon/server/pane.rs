@@ -124,7 +124,8 @@ pub(super) struct Pane {
 	/// ([`Request::SetKeepAwake`]).
 	pub(super) keep_awake:    bool,
 	/// Monotonic per-pane lifecycle instance (starts at 1; incremented on
-	/// restarts, hibernation completion, wake completion, and sleep cancel).
+	/// restarts, hibernation completion, wake completion, and a sleep canceled
+	/// because another job took the terminal).
 	pub(super) instance:      u64,
 	/// Per-process `(pid, started, cpu_ns)` samples at the last idle scan and
 	/// when they were read, to tell a quiet program from a busy one.

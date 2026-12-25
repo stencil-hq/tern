@@ -25,6 +25,10 @@ pub struct TextInput {
 	/// moves to another input, so a host restarts its input method session
 	/// there and a composition never commits into a different input.
 	pub element:     u64,
+	/// How many compositions the app dropped because its own focus moved to
+	/// another of the texts it keeps for one `element` (a program's composer
+	/// and its question): a composition never commits across a change.
+	pub restarts:    u64,
 	/// The text system may correct the words typed into the focused input
 	/// (iOS autocorrection and its spell checking): it takes prose, as the
 	/// HTML `spellcheck` state says. Hosts without such corrections ignore

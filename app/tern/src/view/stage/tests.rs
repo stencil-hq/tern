@@ -1,6 +1,6 @@
 use stencil_kit::Select;
 use stencil_platform::PowerEvent;
-use stencil_ui::{InputEvent, Key, KeyPress, Modifiers, Pointer, PointerButton};
+use stencil_ui::{HostRequest, InputEvent, Key, KeyPress, Modifiers, Pointer, PointerButton};
 use stencil_window::system::{HasSystem, SystemEvent};
 
 use super::*;
@@ -2142,4 +2142,646 @@ fn grid_style_wires_windows_right_click_setting() {
 	let menu =
 		Settings { right_click: crate::settings::RightClick::ContextMenu, ..Settings::default() };
 	assert_eq!(GridStyle::of(&menu, false).options.right_click, stencil_termview::RightClick::Menu);
+}
+
+/// A pane showing [`chat_surface`], its field focused for an input method to
+/// compose in.
+struct Composing {
+	app:   Tern,
+	pane:  u64,
+	/// The grid's field, which every editor of the pane's surfaces types
+	/// through.
+	input: stencil_ui::NodeId,
+	now:   f64,
+}
+
+impl Composing {
+	fn new() -> Self {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		let pane = app.session.focus_id().unwrap();
+		let input = app.stage.grid(&app.ui, pane).unwrap().input();
+		let mut this = Self { app, pane, input, now: 0.0 };
+		this.feed(&chat_surface(1));
+		this.app.ui.focus(input);
+		this
+	}
+
+	/// A pane this window started in its daemon instead, its program showing
+	/// the chat; no screen of the daemon's came for it yet.
+	fn started() -> (Self, Client) {
+		let Asleep { mut app, other: pane, client, .. } = asleep();
+		app.session.select_tab(1);
+		app.render();
+		let input = app.stage.grid(&app.ui, pane).unwrap().input();
+		let mut this = Self { app, pane, input, now: 50.0 };
+		this.feed(&chat_surface(1));
+		this.app.ui.focus(input);
+		(this, client)
+	}
+
+	/// A sleeping pane's composer instead, and what waking it needs.
+	fn asleep() -> (Self, stencil_term::FrozenSurfaceArchive, Client) {
+		let Asleep { app, pane, archive, client, .. } = asleep();
+		let input = app.stage.grid(&app.ui, pane).unwrap().input();
+		assert_eq!(app.ui.focused(), Some(input), "its composer has the keys");
+		(Self { app, pane, input, now: 50.0 }, archive, client)
+	}
+
+	/// The handle and wire id of the surface that takes the keys.
+	fn surface(&mut self) -> (stencil_term::SurfaceId, String) {
+		let app = &mut self.app;
+		app.stage.reclaim_terms(&mut app.session);
+		let term = app.session.pane(self.pane).unwrap().term.as_ref().unwrap();
+		let surfaces = term.screen().surfaces();
+		let surface = surfaces.live().or_else(|| surfaces.hibernated()).unwrap();
+		(surface.key(), surface.id().to_owned())
+	}
+
+	/// The daemon sends the pane's live `screen`, of lifecycle `instance`.
+	fn snapshot(
+		&mut self,
+		client: &Client,
+		screen: &stencil_term::Screen,
+		instance: u64,
+		restart_id: u64,
+	) {
+		client.replay(wire::Reply::Snapshot {
+			pane: crate::session::hosts::native(self.pane),
+			cols: 80,
+			rows: 24,
+			exited: None,
+			keep_open: false,
+			screen: screen.save().into(),
+			instance,
+			restart_id,
+		});
+		self.app.stage.reclaim_terms(&mut self.app.session);
+		self.app.session.poll();
+		self.frame();
+		assert!(!self.app.session.pane(self.pane).unwrap().hibernated, "its live screen shows");
+	}
+
+	/// The pane is awake, its program having drawn `screen`; what it receives.
+	fn wake(&mut self, screen: stencil_term::Screen) -> flume::Receiver<Vec<u8>> {
+		let app = &mut self.app;
+		app.stage.reclaim_terms(&mut app.session);
+		let (term, rx) = capture_terminal(screen);
+		let p = app.session.pane_mut(self.pane).unwrap();
+		p.waking = false;
+		p.hibernated = false;
+		p.hibernate_meta = None;
+		p.install_mirror(term);
+		self.frame();
+		rx
+	}
+
+	fn frame(&mut self) {
+		self.app.render();
+		self.now += 50.0;
+		frame_at(&mut self.app, self.now);
+	}
+
+	/// The program writes `bytes`.
+	fn feed(&mut self, bytes: &[u8]) {
+		self.hear(bytes);
+		self.frame();
+	}
+
+	/// The program wrote `bytes`, which no frame shows yet.
+	fn hear(&mut self, bytes: &[u8]) {
+		let app = &mut self.app;
+		app.stage.reclaim_terms(&mut app.session);
+		let term = app.session.pane_mut(self.pane).unwrap().term.as_mut();
+		term.unwrap().screen_mut().feed(bytes);
+	}
+
+	/// An input event as the window hands it over, and no frame.
+	fn input(&mut self, event: InputEvent) {
+		self.app.stage.lend_terms(&mut self.app.session);
+		self.app.ui.handle_input(event);
+	}
+
+	/// The program sends surface `sf` its frame `s` of `ops`.
+	fn ops(&mut self, sf: &str, s: u32, ops: &serde_json::Value) {
+		self.feed(&surface_frame(sf, s, ops));
+	}
+
+	/// The program opens a subagent's chat over its own and focuses its
+	/// composer.
+	fn open_subagent(&mut self) {
+		self.feed(
+			b"\x1b_tsp;o;{\"id\":\"sub\",\"mode\":\"screen\",\"inline\":true,\"role\":\"omp.session\"}\x1b\\",
+		);
+		self.ops(
+			"sub",
+			1,
+			&serde_json::json!([
+				["add", "main", "sub", null, {"id": "main", "k": "col", "c": [
+					{"id": "a", "k": "text", "p": {"text": "Reply"}},
+				]}],
+				["add", "dock", "sub", null, {"id": "dock", "k": "col", "c": [
+					{"id": "input", "k": "editor", "p": {"text": ""}},
+				]}],
+				["focus", "input"],
+			]),
+		);
+	}
+
+	/// The input method composes `text`, which the focused editor draws.
+	fn compose(&mut self, text: &str) {
+		self
+			.app
+			.ui
+			.handle_input(InputEvent::Preedit { text: text.into(), cursor: None });
+		self.frame();
+		self.assert_composing(text);
+		self.app.ui.drain_host_requests(&mut Vec::new());
+	}
+
+	fn assert_composing(&self, text: &str) {
+		let ui = &self.app.ui;
+		let preedit = ui.node(self.input).input().preedit();
+		assert_eq!(preedit.map(|p| p.text.as_str()), Some(text));
+		let drawn = ui.query_all(".sf-ed-preedit").unwrap();
+		assert_eq!(drawn.len(), 1, "one editor draws it");
+		assert_eq!(ui.text_content(drawn[0]), text);
+	}
+
+	/// The composition is gone with nothing committed, for the host's input
+	/// method too, though the grid's field kept the keyboard.
+	fn assert_dropped(&mut self) {
+		let ui = &mut self.app.ui;
+		assert_eq!(ui.focused(), Some(self.input), "the grid's field keeps the keyboard");
+		assert!(ui.node(self.input).input().preedit().is_none(), "the composition ended");
+		assert!(ui.query_all(".sf-ed-preedit").unwrap().is_empty(), "and none is drawn");
+		assert_eq!(ui.input_value(self.input), "", "nor committed");
+		let mut requests = Vec::new();
+		ui.drain_host_requests(&mut requests);
+		assert!(requests.contains(&HostRequest::EndComposition), "{requests:?}");
+	}
+}
+
+/// Frame `s` of `ops` for surface `sf`.
+fn surface_frame(sf: &str, s: u32, ops: &serde_json::Value) -> Vec<u8> {
+	let frame = serde_json::json!({"sf": sf, "s": s, "ops": ops});
+	format!("\x1b_tsp;f;{frame}\x1b\\").into_bytes()
+}
+
+/// The frame that puts a question in [`chat_surface`]'s dock and focuses it.
+fn question() -> Vec<u8> {
+	let question = serde_json::json!({"id": "q", "k": "input", "p": {"text": "answer"}});
+	surface_frame(
+		"s1",
+		2,
+		&serde_json::json!([["add", "q", "dock", null, question], ["focus", "q"]]),
+	)
+}
+
+/// A screen that takes surfaces and shows none.
+fn cells() -> stencil_term::Screen {
+	stencil_term::Screen::with_config(80, 24, stencil_term::Config {
+		surfaces: true,
+		..stencil_term::Config::default()
+	})
+}
+
+/// Text composed at the cells ends there when the program opens a surface
+/// with a focused editor, though the grid's field keeps the keyboard.
+#[test]
+fn a_composition_at_the_cells_ends_when_an_editor_opens() {
+	let mut t = Composing::new();
+	let _rx = t.wake(cells());
+	t.input(InputEvent::Preedit { text: "かな".into(), cursor: None });
+	t.frame();
+	let preedit = t.app.ui.node(t.input).input().preedit();
+	assert_eq!(preedit.map(|p| p.text.as_str()), Some("かな"), "the cells keep it");
+	t.app.ui.drain_host_requests(&mut Vec::new());
+	t.feed(&chat_surface(1));
+	t.assert_dropped();
+}
+
+/// How a host commits a composition ([`Composing::input`]).
+#[derive(Clone, Copy, Debug)]
+enum Commit {
+	/// It ends the composition, then sends the text.
+	Ended,
+	/// The same, the program's change drawn between the two.
+	Drawn,
+	/// The text alone.
+	Text,
+}
+
+/// The input method commits after the program moved the keys and before a
+/// frame shows it: the text reaches neither field. Without a move it goes to
+/// the program at once, and so does text typed after one.
+#[test]
+fn a_commit_before_the_next_frame_never_reaches_another_field() {
+	let screens: [(fn() -> stencil_term::Screen, _); 2] =
+		[(|| chat_screen(1), question()), (cells, chat_surface(1))];
+	for (screen, change) in screens {
+		for how in [Commit::Ended, Commit::Drawn, Commit::Text] {
+			for moves in [true, false] {
+				let mut t = Composing::new();
+				let rx = t.wake(screen());
+				t.input(InputEvent::Preedit { text: "かな".into(), cursor: None });
+				t.frame();
+				t.app.ui.drain_host_requests(&mut Vec::new());
+				rx.drain().for_each(drop);
+
+				let change: &[u8] = if moves { &change } else { b"" };
+				if !matches!(how, Commit::Drawn) {
+					t.hear(change);
+				}
+				if !matches!(how, Commit::Text) {
+					t.input(InputEvent::Preedit { text: String::new(), cursor: None });
+				}
+				if matches!(how, Commit::Drawn) {
+					t.hear(change);
+					t.app.render();
+				}
+				t.input(InputEvent::Text("かな".into()));
+				let received = |rx: &flume::Receiver<Vec<u8>>| {
+					String::from_utf8(rx.drain().flatten().collect()).unwrap()
+				};
+				let got = received(&rx);
+				assert_eq!(got.matches("かな").count(), usize::from(!moves), "{how:?}: {got:?}");
+				if moves {
+					t.frame();
+					t.assert_dropped();
+					assert!(!received(&rx).contains("かな"), "{how:?}: nor later");
+				}
+				t.input(InputEvent::Text("x".into()));
+				assert!(received(&rx).contains('x'), "{how:?}: what is typed next goes on");
+			}
+		}
+	}
+}
+
+/// Text typed at once, with nothing composed, goes to what has the keys.
+#[test]
+fn typing_before_the_next_frame_follows_the_focus() {
+	let mut t = Composing::new();
+	let rx = t.wake(chat_screen(1));
+	t.hear(&question());
+	t.input(InputEvent::Text("x".into()));
+	assert!(rx.drain().flatten().any(|b| b == b'x'));
+}
+
+/// A program that moves its focus from the composer to a question while an
+/// input method composes ends the composition there: both take their text
+/// through the grid's one field, so it would commit into the question.
+#[test]
+fn a_composition_ends_when_the_program_moves_its_focus() {
+	use serde_json::json;
+
+	let mut t = Composing::new();
+	t.compose("かな");
+	t.ops("s1", 2, &json!([["set", "ed", {"text": "draft"}]]));
+	t.assert_composing("かな");
+
+	let question = json!({"id": "q", "k": "input", "p": {"text": "answer"}});
+	t.ops("s1", 3, &json!([["add", "q", "dock", null, question], ["focus", "q"]]));
+	t.assert_dropped();
+}
+
+/// So does one whose first text comes in the very frame that moves the focus,
+/// before the composer ever drew it.
+#[test]
+fn a_composition_ends_when_the_program_moves_its_focus_before_it_is_drawn() {
+	use serde_json::json;
+
+	let mut t = Composing::new();
+	t.app.ui.drain_host_requests(&mut Vec::new());
+	t.app
+		.ui
+		.handle_input(InputEvent::Preedit { text: "か".into(), cursor: None });
+	let question = json!({"id": "q", "k": "input", "p": {"text": "answer"}});
+	t.ops("s1", 2, &json!([["add", "q", "dock", null, question], ["focus", "q"]]));
+	t.assert_dropped();
+}
+
+/// So does one in a subagent's chat that closes: its view goes with it, and
+/// the session's composer beneath has the keys.
+#[test]
+fn a_composition_ends_when_the_program_moves_its_focus_by_closing_a_surface() {
+	let mut t = Composing::new();
+	t.open_subagent();
+	t.compose("かな");
+	t.feed(b"\x1b_tsp;x;{\"id\":\"sub\"}\x1b\\");
+	t.assert_dropped();
+}
+
+/// The session's chat closing beneath a subagent's draws the latter anew, as
+/// a page; its composer keeps the keys, so the composition goes on.
+#[test]
+fn a_composition_outlasts_its_surface_becoming_a_page() {
+	let mut t = Composing::new();
+	t.open_subagent();
+	t.compose("かな");
+	t.feed(b"\x1b_tsp;x;{\"id\":\"s1\",\"keep\":true}\x1b\\");
+	t.assert_composing("かな");
+}
+
+/// The screen a sleeping pane's program starts on as it wakes, seeded with
+/// the documents the pane showed asleep, as its daemon does.
+fn waking_screen() -> stencil_term::Screen {
+	let mut screen = stencil_term::Screen::with_config(80, 24, stencil_term::Config {
+		surfaces: true,
+		..stencil_term::Config::default()
+	});
+	let (next, documents) = chat_screen(10).history_surfaces();
+	screen.seed_surfaces(next, &documents);
+	screen.feed(
+		b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"edit\"]}\x1b\\",
+	);
+	screen
+}
+
+/// A sleeping pane that wakes has its chat back under a new handle, whether
+/// its program opens it anew or adopts it: the composition goes on in its
+/// composer and commits there.
+#[test]
+fn a_composition_outlasts_its_pane_waking() {
+	for adopts in [false, true] {
+		let (mut t, archive, _) = Composing::asleep();
+		t.compose("かな");
+		let (frozen, id) = t.surface();
+		let mut screen = waking_screen();
+		let rx = if adopts {
+			let chunks: Vec<_> = (archive.header.chunks.iter())
+				.map(|chunk| archive.decode_chunk(chunk.index).unwrap())
+				.collect();
+			screen.load_hibernated_surface(&archive.header, &chunks);
+			screen.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"adopt\":true}\x1b\\");
+			// Its composer comes in a later frame than its transcript.
+			let rx = t.wake(screen);
+			let preedit = t.app.ui.node(t.input).input().preedit();
+			assert_eq!(preedit.map(|p| p.text.as_str()), Some("かな"), "until then it is kept");
+			let dock = serde_json::json!({"id": "dock", "k": "col", "c": [
+				{"id": "composer", "k": "col", "p": {"composerPart": "composer"}, "c": [
+					{"id": "ed", "k": "editor", "p": {"text": ""}},
+				]},
+			]});
+			t.ops("s1", 2, &serde_json::json!([["add", "dock", "s1", null, dock], ["focus", "ed"]]));
+			rx
+		} else {
+			screen.feed(&chat_surface(1));
+			t.wake(screen)
+		};
+		let (live, live_id) = t.surface();
+		assert_ne!(live, frozen, "adopts: {adopts}");
+		assert_eq!(live_id, id, "adopts: {adopts}");
+		t.assert_composing("かな");
+		let mut requests = Vec::new();
+		t.app.ui.drain_host_requests(&mut requests);
+		assert!(!requests.contains(&HostRequest::EndComposition), "{requests:?}");
+
+		rx.drain().for_each(drop);
+		t.app.stage.lend_terms(&mut t.app.session);
+		t.app.ui.handle_input(InputEvent::Text("かな".into()));
+		t.frame();
+		let bytes: Vec<u8> = rx.drain().flatten().collect();
+		let received = String::from_utf8(bytes).unwrap();
+		assert_eq!(received.matches("かな").count(), 1, "adopts: {adopts}, {received:?}");
+		assert!(t.app.ui.query_all(".sf-ed-preedit").unwrap().is_empty());
+	}
+}
+
+/// A pane that wakes with another surface over its chat, or with another
+/// field focused, ends the composition.
+#[test]
+fn a_composition_ends_when_its_pane_wakes_in_another_field() {
+	for (from, to) in [("\"s1\"", "\"s2\""), ("\"ed\"", "\"q\"")] {
+		let (mut t, ..) = Composing::asleep();
+		t.compose("かな");
+		let mut screen = waking_screen();
+		let chat = String::from_utf8(chat_surface(1)).unwrap();
+		screen.feed(chat.replace(from, to).as_bytes());
+		t.wake(screen);
+		t.assert_dropped();
+	}
+}
+
+/// A restart, this window's or another's, puts another chat in the pane,
+/// though its surface has the handle and the wire id of the one before.
+#[test]
+fn a_composition_ends_when_its_pane_restarts() {
+	for here in [true, false] {
+		let (mut t, _, client) = Composing::asleep();
+		t.compose("かな");
+		let before = t.surface();
+		if here {
+			t.app.session.restart(t.pane);
+		}
+		let asked = t.app.session.pane(t.pane).unwrap().restart_id;
+		assert_eq!(asked.is_some(), here);
+		t.snapshot(&client, &chat_screen(1), 1, asked.unwrap_or(7));
+		assert_eq!(t.surface(), before);
+		t.assert_dropped();
+	}
+}
+
+/// So does one typed at the cells of a program without a surface.
+#[test]
+fn a_composition_at_the_cells_ends_when_its_pane_restarts() {
+	for here in [true, false] {
+		let (mut t, _, client) = Composing::asleep();
+		let blank = stencil_term::Screen::with_config(80, 24, stencil_term::Config::default());
+		t.snapshot(&client, &blank, 1, 0);
+		t.app.ui.focus(t.input);
+		t.app
+			.ui
+			.handle_input(InputEvent::Preedit { text: "かな".into(), cursor: None });
+		t.frame();
+		let preedit = t.app.ui.node(t.input).input().preedit();
+		assert_eq!(preedit.map(|p| p.text.as_str()), Some("かな"));
+		t.app.ui.drain_host_requests(&mut Vec::new());
+
+		if here {
+			t.app.session.restart(t.pane);
+		}
+		let asked = t.app.session.pane(t.pane).unwrap().restart_id;
+		assert_eq!(asked.is_some(), here);
+		t.snapshot(&client, &blank, 2, asked.unwrap_or(7));
+		t.assert_dropped();
+	}
+}
+
+/// When the text was composed at the cells, as the link to the pane's daemon
+/// went.
+#[derive(Clone, Copy, Debug)]
+enum Link {
+	/// Before it dropped; it came back by itself, the pane's screen kept.
+	Dropped,
+	/// Before it was lost, the pane's terminal with it.
+	Lost,
+	/// Between losing it and the next screen.
+	Down,
+}
+
+/// So does one typed there when the pane's daemon went and the next one, whose
+/// instances count from 1 again, sends the screen of the program it started
+/// instead, or the same one restarted it meanwhile. The same program's screen
+/// leaves the composition be.
+#[test]
+fn a_composition_at_the_cells_ends_when_its_program_went_with_its_daemon() {
+	for link in [Link::Lost, Link::Down, Link::Dropped] {
+		for (run, instance, keeps) in [(8, 1, false), (7, 2, false), (7, 1, true)] {
+			let (mut t, _, client) = Composing::asleep();
+			let panes: Vec<u64> = (t.app.session.panes.iter())
+				.map(|p| crate::session::hosts::native(p.id))
+				.collect();
+			client.replay(wire::Reply::Panes { epoch: 7, panes: panes.clone() });
+			t.snapshot(&client, &cells(), 1, 0);
+			t.app.ui.focus(t.input);
+			if matches!(link, Link::Lost | Link::Down) {
+				if matches!(link, Link::Lost) {
+					t.input(InputEvent::Preedit { text: "かな".into(), cursor: None });
+					t.frame();
+				}
+				t.app.stage.reclaim_terms(&mut t.app.session);
+				t.app.session.lose_terminals();
+				t.frame();
+			}
+			if matches!(link, Link::Down | Link::Dropped) {
+				t.input(InputEvent::Preedit { text: "かな".into(), cursor: None });
+				t.frame();
+			}
+			t.app.ui.drain_host_requests(&mut Vec::new());
+			client.replay(wire::Reply::Panes { epoch: run, panes });
+			t.snapshot(&client, &cells(), instance, 0);
+			if keeps {
+				let preedit = t.app.ui.node(t.input).input().preedit();
+				let preedit = preedit.map(|p| p.text.as_str());
+				assert_eq!(preedit, Some("かな"), "{link:?}, the same program");
+			} else {
+				t.assert_dropped();
+			}
+		}
+	}
+}
+
+/// A program this window started before its daemon said which run it is
+/// belongs to that run: its own screen leaves the composition be, and the
+/// next run's ends it.
+#[test]
+fn a_composition_outlasts_only_the_run_its_program_started_in() {
+	for (run, keeps) in [(7, true), (8, false)] {
+		let (mut t, client) = Composing::started();
+		let panes: Vec<u64> = (t.app.session.panes.iter())
+			.map(|p| crate::session::hosts::native(p.id))
+			.collect();
+		client.replay(wire::Reply::Panes { epoch: 7, panes: panes.clone() });
+		t.app.stage.reclaim_terms(&mut t.app.session);
+		t.app.session.poll();
+		t.compose("かな");
+		client.replay(wire::Reply::Panes { epoch: run, panes });
+		t.snapshot(&client, &chat_screen(1), 1, 0);
+		if keeps {
+			t.assert_composing("かな");
+		} else {
+			t.assert_dropped();
+		}
+	}
+}
+
+/// One in a sleeping pane's composer goes on when the link is lost and the
+/// pane is awake by the time it is back, its chat under a new handle.
+#[test]
+fn a_composition_outlasts_its_pane_waking_while_the_link_was_lost() {
+	let (mut t, _, client) = Composing::asleep();
+	t.compose("かな");
+	let (frozen, id) = t.surface();
+	t.app.session.lose_terminals();
+	t.frame();
+	let mut screen = waking_screen();
+	screen.feed(&chat_surface(1));
+	t.snapshot(&client, &screen, 2, 0);
+	let (live, live_id) = t.surface();
+	assert_ne!(live, frozen);
+	assert_eq!(live_id, id);
+	t.assert_composing("かな");
+}
+
+/// A window whose link was down as another restarted the pane gets the new
+/// program's screen without word of the restart, its chat under the handle
+/// and the wire id of the one before. The same program's screen, sent again,
+/// leaves the composition be.
+#[test]
+fn a_composition_ends_when_its_pane_restarted_while_the_link_was_down() {
+	for (started_here, restarted) in [(false, false), (false, true), (true, false), (true, true)] {
+		let (mut t, client) = if started_here {
+			Composing::started()
+		} else {
+			let (mut t, _, client) = Composing::asleep();
+			t.snapshot(&client, &chat_screen(1), 1, 0);
+			(t, client)
+		};
+		t.compose("かな");
+		let before = t.surface();
+		t.snapshot(&client, &chat_screen(1), 1 + u64::from(restarted), 0);
+		assert_eq!(t.surface(), before);
+		if restarted {
+			t.assert_dropped();
+		} else {
+			t.assert_composing("かな");
+		}
+	}
+}
+
+/// So does one in a pane that slept as the link went down: only its surface's
+/// handle, counted from 1 again, tells the restart from a wake.
+#[test]
+fn a_composition_ends_when_its_sleeping_pane_restarted_while_the_link_was_down() {
+	let (mut t, _, client) = Composing::asleep();
+	t.compose("かな");
+	let before = t.surface();
+	t.snapshot(&client, &chat_screen(1), 1, 0);
+	assert_eq!(t.surface(), before);
+	t.assert_dropped();
+}
+
+/// A pane that falls asleep keeps the composition in its composer, unless it
+/// was restarted before it slept while the link was down.
+#[test]
+fn a_composition_outlasts_its_pane_falling_asleep_but_no_restart_before() {
+	for (instance, restarted) in [(2, false), (3, true)] {
+		let (mut t, _, client) = Composing::asleep();
+		let pane = t.app.session.pane(t.pane).unwrap();
+		let frozen = pane.hibernate_meta.as_ref().unwrap();
+		let asleep = wire::Reply::Hibernated {
+			pane: crate::session::hosts::native(t.pane),
+			snapshot: frozen.snapshot,
+			title: frozen.title.clone(),
+			cwd: frozen.cwd.clone(),
+			cols: frozen.cols,
+			rows: frozen.rows,
+			omp_session_file: None,
+			keep_awake: false,
+			header: frozen.header.clone(),
+			tail_screen: frozen.tail_screen.clone(),
+			tail_chunks: 1,
+			loaded_chunks: frozen.loaded.clone(),
+			wake_error: None,
+			instance,
+			history_lines: 0,
+		};
+		t.snapshot(&client, &chat_screen(10), 1, 0);
+		t.compose("かな");
+		let before = t.surface();
+		client.replay(asleep);
+		t.app.session.poll();
+		t.frame();
+		assert!(t.app.session.pane(t.pane).unwrap().hibernated);
+		assert_eq!(t.surface(), before);
+		if restarted {
+			t.assert_dropped();
+		} else {
+			t.assert_composing("かな");
+		}
+	}
 }

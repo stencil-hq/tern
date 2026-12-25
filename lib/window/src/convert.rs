@@ -42,6 +42,7 @@ pub fn text_input(doc: &Document, fields: bool) -> Option<platform::TextInput> {
 	Some(platform::TextInput {
 		caret,
 		element: focused.map_or_default(|node| a11y::node_id(node).0),
+		restarts: doc.input().dropped_compositions(),
 		autocorrect: focused.is_some_and(|node| doc.spellchecks(node)),
 		secret: doc.password_focused(),
 		field,
@@ -74,7 +75,9 @@ pub fn sync_text_input(
 		};
 		let autocorrect = doc.spellchecks(node);
 		let secret = doc.password_focused();
+		let restarts = doc.input().dropped_compositions();
 		let changed = caret != input.caret
+			|| restarts != input.restarts
 			|| autocorrect != input.autocorrect
 			|| secret != input.secret
 			|| selection != field.selection
@@ -86,6 +89,7 @@ pub fn sync_text_input(
 		input.caret = caret;
 		input.autocorrect = autocorrect;
 		input.secret = secret;
+		input.restarts = restarts;
 		return changed;
 	}
 	*lines = key;
@@ -315,6 +319,26 @@ mod tests {
 		let moved = old.as_ref().unwrap().field.as_ref().unwrap();
 		assert_eq!(moved.selection, (1, 4));
 		assert_eq!(moved.lines[0].stops.as_ptr(), stops, "same glyph snapshot");
+	}
+
+	#[test]
+	fn a_dropped_composition_restarts_the_input_method_over_the_same_text() {
+		let mut doc = Document::new();
+		let field = doc.create(stencil_ui::Tag::Textarea);
+		doc.append(doc.body(), field);
+		doc.focus(field);
+		doc.update(0.0);
+		doc.set_host_text(field, Some(stencil_ui::HostText::default()));
+		let (mut old, mut lines) = (None, None);
+		assert!(sync_text_input(&doc, true, &mut old, &mut lines));
+		assert!(!doc.drop_composition(field), "none under way");
+		assert!(!sync_text_input(&doc, true, &mut old, &mut lines));
+		doc.handle_input(InputEvent::Preedit { text: "か".into(), cursor: None });
+		assert!(doc.drop_composition(field));
+		assert_eq!(doc.input_value(field), "");
+		let before = old.as_ref().unwrap().restarts;
+		assert!(sync_text_input(&doc, true, &mut old, &mut lines));
+		assert_ne!(old.unwrap().restarts, before);
 	}
 
 	#[test]

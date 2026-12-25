@@ -1541,6 +1541,9 @@ pub fn install(app: &mut Tern) {
 	for kind in [EventKind::KeyDown, EventKind::KeyUp, EventKind::FocusOut] {
 		app.ui.on_capture(body, kind, super::surface::hold::event);
 	}
+	// A composition's commit, ahead of the grid that sends it.
+	app.ui
+		.on_capture(body, EventKind::Input, super::surface::commit_event);
 }
 
 fn follow_numbers_event(doc: &mut Document, ev: &mut Event) {

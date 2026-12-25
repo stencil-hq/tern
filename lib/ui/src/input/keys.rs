@@ -173,7 +173,11 @@ pub(super) fn preedit(doc: &mut Document, preedit: Preedit) -> bool {
 	let Some(node) = focus::focused_field(doc) else {
 		return false;
 	};
+	let ends = preedit.text.is_empty() && doc.node(node).input.field().preedit.is_some();
 	field::compose(doc, node, preedit.text, preedit.cursor);
+	if ends {
+		doc.input.ended_composition = Some((node, false));
+	}
 	true
 }
 

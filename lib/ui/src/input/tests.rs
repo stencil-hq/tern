@@ -1830,6 +1830,33 @@ fn ime_preedit_then_commit() {
 	assert_eq!(app.log, ["input"]);
 }
 
+/// Hosts end a composition and commit its text in two events: what the app
+/// or a focus change does between them keeps the text from another field.
+#[test]
+fn a_commit_goes_only_where_it_was_composed() {
+	let compose = |app: &mut App, text: &str| {
+		send(app, InputEvent::Preedit { text: text.into(), cursor: None }, None);
+	};
+	let (mut app, input) = field_app();
+	compose(&mut app, "ni");
+	compose(&mut app, "");
+	assert!(app.ui.drop_composition(input));
+	send(&mut app, InputEvent::Text("你".into()), None);
+	assert_eq!(app.ui.input_value(input), "", "dropped between the two");
+	send(&mut app, InputEvent::Text("a".into()), None);
+	assert_eq!(app.ui.input_value(input), "a", "and nothing after it");
+
+	compose(&mut app, "ni");
+	compose(&mut app, "");
+	let other = app.ui.create(Tag::Input);
+	app.ui.append(app.ui.body(), other);
+	app.ui.focus(other);
+	send(&mut app, InputEvent::Text("你".into()), None);
+	assert_eq!((app.ui.input_value(input), app.ui.input_value(other)), ("a", ""));
+	send(&mut app, InputEvent::Text("b".into()), None);
+	assert_eq!(app.ui.input_value(other), "b");
+}
+
 #[test]
 fn keys_go_to_the_focused_field_and_are_left_to_the_host_unless_prevented() {
 	let (mut app, input) = field_app();

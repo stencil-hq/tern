@@ -2885,6 +2885,7 @@ impl Session {
 					Update::LayoutSwapped { .. } => "layout_swapped",
 					Update::Failed { .. } => "failed",
 					Update::Resync { .. } => "resync",
+					Update::Listed { .. } => "listed",
 					Update::Link(_) => "link",
 					Update::Lost => "lost",
 					Update::BrowserCall { .. } => "browser_call",
@@ -3026,6 +3027,11 @@ impl Session {
 						}
 					} else if self.pane(tag(pane)).is_some() && daemon.screen_waits(pane) {
 						self.attached.resyncs.insert(tag(pane));
+					}
+				},
+				Update::Listed { run } => {
+					for pane in self.panes.iter_mut().filter(|p| host_of(p.id) == host) {
+						pane.listed(run);
 					}
 				},
 				Update::Link(link) => {
@@ -3218,7 +3224,7 @@ impl Session {
 							.hibernate_meta
 							.as_ref()
 							.is_some_and(|held| held.rebuilt && held.shows_as(&meta));
-					p.instance = instance;
+					p.enter_instance(daemon.screen_run(pane), instance, true);
 					p.cold_search = None;
 					p.hibernated = true;
 					p.waking = false;
@@ -3415,7 +3421,7 @@ impl Session {
 		for pane in self.panes.iter_mut().filter(|p| host_of(p.id) == host) {
 			pane.cancel_restart();
 			// The next daemon counts screens from 1 again.
-			pane.instance = 0;
+			pane.leave_instance();
 			// Its sleep went with the daemon that kept it; a reattach says
 			// again whether it sleeps.
 			if std::mem::take(&mut pane.hibernated) {
@@ -4408,8 +4414,10 @@ fn install_taken_terminal(
 		pane.reset_for_restart();
 	} else {
 		pane.wake_error = None;
+		// Another window may have restarted it.
+		pane.replaced |= taken.restart_id != 0;
 	}
-	pane.instance = taken.instance;
+	pane.enter_instance(daemon.screen_run(native(pane.id)), taken.instance, false);
 	if let Some(histories) = histories {
 		histories.retain(|(id, inst, _)| *id != pane.id || *inst == taken.instance);
 	}

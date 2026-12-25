@@ -1778,7 +1778,8 @@ impl StencilView {
 
 	/// Enables (`Some`) or disables text input. The input system hears of
 	/// the app's own changes to the field's text and selection (not of the
-	/// outcome of its edits); turning text input off ends a composition.
+	/// outcome of its edits); turning text input off or
+	/// moving it to another text drops a composition.
 	/// The field's geometry moving, as it does a frame after every edit,
 	/// the keyboard's own included, only lays the text interaction's caret
 	/// and handles out again ([`Self::sync_text_interaction`]: one over each
@@ -1800,6 +1801,9 @@ impl StencilView {
 		let relaid = changes.geometry && displays_selection();
 		changes.selection |= changes.geometry && !relaid;
 		let tell = !iv.editing.get();
+		// First: UIKit may commit the composition (`unmarkText`) as it hears of
+		// the change, and the app already has its focus on the next text.
+		iv.document.borrow_mut().leave(input);
 		if tell {
 			self.notify(changes, false);
 		}

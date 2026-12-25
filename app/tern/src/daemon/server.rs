@@ -4135,13 +4135,26 @@ impl Daemon {
 		resume_file: Option<&Path>,
 	) -> Result<(), String> {
 		let _span = tracing::debug_span!("pane_spawn", id = spawn.pane).entered();
-		let instance = self.panes.get(&spawn.pane).map_or(1, |p| p.instance + 1);
+		// Counting on from the program it replaces, with none of that one's
+		// output kept: a mirror still of it takes a fresh screen, never the
+		// new program's output over the old screen.
+		let (instance, seq) = self
+			.panes
+			.get(&spawn.pane)
+			.map_or((1, 0), |p| (p.instance + 1, p.seq + 1));
+		let mut sent = Replay::default();
+		sent.invalidate(seq);
 		if let Some(launch) = &spawn.plugin {
 			// The plugin host keys its running blocks by pane id.
 			if self.panes.contains_key(&spawn.pane) {
 				self.drop_pane(spawn.pane);
 			}
-			return self.start_block(spawn, launch, identity, window, instance);
+			self.start_block(spawn, launch, identity, window, instance)?;
+			if let Some(p) = self.panes.get_mut(&spawn.pane) {
+				p.seq = seq;
+				p.sent = sent;
+			}
+			return Ok(());
 		}
 		let Spawned { term, program, args, cwd } =
 			self.spawn_term(spawn, &identity, &window, resume_file, &[])?;
@@ -4185,8 +4198,8 @@ impl Daemon {
 			shadow: None,
 			cc: None,
 			limits: spawn.limits,
-			seq: 0,
-			sent: Replay::default(),
+			seq,
+			sent,
 			attention: Attention::new(),
 			state_dirty: true,
 			persisted: false,

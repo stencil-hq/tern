@@ -133,6 +133,12 @@ impl Pull {
 		self.live = false;
 	}
 
+	/// The daemon run the current connection reached, once it listed its
+	/// panes.
+	pub(super) fn run(&self) -> Option<u64> {
+		self.epoch.filter(|_| self.listed)
+	}
+
 	/// The connection the requests asked for now are for.
 	pub(super) const fn generation(&self) -> u64 {
 		self.generation

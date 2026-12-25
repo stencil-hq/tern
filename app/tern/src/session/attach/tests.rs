@@ -1,6 +1,14 @@
 use super::*;
 use crate::session::hosts::HostState;
 
+impl Session {
+	/// This machine's daemon went away with the terminals it fed, and no
+	/// worker redials the user's own ([`Session::lose_host`] starts one).
+	pub(crate) fn lose_terminals(&mut self) {
+		self.drop_terminals(LOCAL, "Disconnected");
+	}
+}
+
 #[test]
 fn reattach_keeps_the_program_behind_a_conversation_title() {
 	use stencil_term::{Inbox, Screen, Terminal};

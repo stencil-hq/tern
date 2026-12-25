@@ -5215,6 +5215,59 @@ fn applied(daemon: &mut Daemon, rx: &Frames, id: u64) -> Vec<Reply> {
 	replies
 }
 
+/// A window away while another restarted a pane takes the new program's
+/// screen, however much that program wrote since: its output never replays
+/// onto the screen of the one before.
+#[cfg(unix)]
+#[test]
+fn a_mirror_of_the_program_before_a_restart_takes_a_fresh_screen() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let away = hello_at(&mut daemon, 1, wire::VERSION);
+	let epoch = daemon.epoch;
+	written(&mut daemon, 7, b"old");
+	synced(&mut daemon, &away, 1, 7, epoch, None);
+	let have = daemon.panes[&7].seq;
+	daemon.note(Note::Gone(1));
+
+	let _here = hello_at(&mut daemon, 2, wire::VERSION);
+	daemon.request(2, Request::RestartPane {
+		id:    9,
+		spawn: Spawn {
+			pane:      7,
+			cwd:       String::from("/"),
+			program:   String::from("/bin/cat"),
+			args:      Vec::new(),
+			cols:      20,
+			rows:      4,
+			theme:     None,
+			keep_open: false,
+			prompt:    None,
+			plugin:    None,
+			limits:    None,
+			reopens:   None,
+		},
+	});
+	// The test writes the new program's output.
+	let inbox = Inbox::new();
+	let pane = daemon.panes.get_mut(&7).expect("the pane restarted");
+	pane.term = Terminal::remote(stencil_term::Screen::new(20, 4), Quiet, &inbox);
+	pane.inbox = Some(inbox);
+	for _ in 0..=have {
+		written(&mut daemon, 7, b"new");
+	}
+
+	let back = hello_at(&mut daemon, 3, wire::VERSION);
+	let replies = synced(&mut daemon, &back, 3, 7, epoch, Some(have));
+	assert!(
+		replies
+			.iter()
+			.any(|r| matches!(r, Reply::Snapshot { pane: 7, instance: 2, .. })),
+		"{replies:?}"
+	);
+}
+
 /// The replies on pane `pane`'s stream among `replies`.
 fn of_pane(replies: Vec<Reply>, pane: u64) -> Vec<Reply> {
 	replies
@@ -7062,6 +7115,7 @@ mod hibernation {
 		let (recipe, job) = daemon.sleep_candidate(7, false).unwrap();
 		daemon.put_to_sleep(7, false, recipe, job).unwrap();
 		let path = daemon.panes[&7].sleep.snapshot_path().unwrap().to_owned();
+		let before = daemon.panes[&7].instance;
 		for bytes in ["first", " second\r"] {
 			daemon
 				.request(1, Request::Input { pane: 7, bytes: Bytes::from_static(bytes.as_bytes()) });
@@ -7078,7 +7132,8 @@ mod hibernation {
 		assert!(
 			replies
 				.iter()
-				.any(|r| matches!(r, Reply::Snapshot { pane: 7, .. }))
+				.any(|r| matches!(r, Reply::Snapshot { pane: 7, instance, .. } if *instance == before)),
+			"the same program goes on: {replies:?}"
 		);
 		run_until(&mut daemon, &wakeup, &[], |_, _| {
 			std::fs::read(dir.path().join("received")).is_ok_and(|text| text == b"first second\n")

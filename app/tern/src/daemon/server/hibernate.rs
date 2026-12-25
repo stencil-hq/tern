@@ -1735,7 +1735,9 @@ impl Daemon {
 		let now = Instant::now();
 		p.wrote_at = now;
 		p.last_input_at = now;
-		p.instance += 1;
+		// The original job goes on as the instance windows know it as: they
+		// take another one for a program that replaced it.
+		p.instance += u64::from(!original);
 		p.seq += 1;
 		p.sent.invalidate(p.seq);
 		p.last_cpu = None;
