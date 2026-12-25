@@ -231,7 +231,7 @@ pub use self::{
 	commands::CommandPart,
 	copy::{CopyOutcome, PagedCopy},
 	inline::Control,
-	keys::{Keyboard, OptionAsAlt},
+	keys::{Keyboard, OptionAsAlt, send_key},
 	prompt::{PromptGlyphs, PromptSample},
 	rail::Scrub,
 	surfaces::Cover,
@@ -240,7 +240,7 @@ pub use self::{
 };
 use self::{
 	compose::Composition,
-	keys::{Press, page_scrollback, press, send_key, term_mods},
+	keys::{Press, page_scrollback, press, term_mods},
 	look::{cell_text, in_word},
 	paint::{Face, Frame, Row, Source},
 	pointer::{pointerdown, pointermove, pointerup},
@@ -426,6 +426,9 @@ pub struct TermPolicy {
 	/// Text typed, committed by an IME, or pasted into the grid before it
 	/// goes to the program: true when the host took it instead.
 	pub take_text:     Option<Rc<dyn Fn(&mut Document, NodeId, &str) -> bool>>,
+	/// Takes terminal-bound input that must wait behind an earlier operation.
+	/// Platform key handling and editor-owned text don't go through this hook.
+	pub queue_input:   Option<Rc<dyn Fn(&mut Document, NodeId, Sending<'_>) -> bool>>,
 	/// A key or text is about to go to the program.
 	pub sending:       Option<Rc<dyn Fn(&mut Document, NodeId, Sending<'_>)>>,
 	/// The host's text system moved the selection in the reported input text
@@ -454,6 +457,7 @@ impl PartialEq for TermPolicy {
 			&& rc_eq(&self.pages, &other.pages)
 			&& rc_eq(&self.holds, &other.holds)
 			&& rc_eq(&self.take_text, &other.take_text)
+			&& rc_eq(&self.queue_input, &other.queue_input)
 			&& rc_eq(&self.sending, &other.sending)
 			&& rc_eq(&self.select_text, &other.select_text)
 			&& rc_eq(&self.hold_gesture, &other.hold_gesture)
@@ -471,6 +475,7 @@ impl fmt::Debug for TermPolicy {
 			.field("pages", &self.pages.as_ref().map(|_| ".."))
 			.field("holds", &self.holds.as_ref().map(|_| ".."))
 			.field("take_text", &self.take_text.as_ref().map(|_| ".."))
+			.field("queue_input", &self.queue_input.as_ref().map(|_| ".."))
 			.field("sending", &self.sending.as_ref().map(|_| ".."))
 			.field("select_text", &self.select_text.as_ref().map(|_| ".."))
 			.field("hold_gesture", &self.hold_gesture.as_ref().map(|_| ".."))

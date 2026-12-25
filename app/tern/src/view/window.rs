@@ -11,7 +11,7 @@
 //! pane of a restored session would otherwise delay the first frame). The
 //! first frame never waits for a shell's output or its scrollback.
 
-use std::collections::VecDeque;
+use std::{borrow::Cow, collections::VecDeque};
 
 use stencil_canvas::{
 	doc::Doc as CanvasDoc,
@@ -31,7 +31,8 @@ use stencil_platform::{
 };
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use stencil_platform::{Display, Rect};
-use stencil_termview::Keyboard;
+use stencil_term::{Key as TermKey, Mods};
+use stencil_termview::{Keyboard, Sending};
 use stencil_thread::Wake;
 use stencil_ui::{
 	Document, InputEvent, Modifiers, Preferences, css::Length, input::EditMenu,
@@ -598,18 +599,41 @@ pub(super) fn quit(app: &mut Tern, last: bool) {
 	let _ = last;
 }
 
+/// An explicitly focused field takes precedence over a request to paste into a
+/// pane.
+fn paste_target(app: &Tern, to: super::Paste) -> super::Paste {
+	if app
+		.ui
+		.focused()
+		.is_some_and(|n| super::keys::is_field(app, n) || app.ui.edit_context(n).is_some())
+	{
+		super::Paste::Text
+	} else {
+		to
+	}
+}
+
+/// The terminal a clipboard request targets, if it isn't for a separate editor.
+fn paste_terminal(app: &Tern, to: super::Paste) -> Option<u64> {
+	match to {
+		super::Paste::Text => super::composer::focused_grid(app),
+		super::Paste::Pane
+			if !super::screen::focused(app)
+				&& super::sqlite::focused(app).is_none()
+				&& super::notebook::focused(app).is_none() =>
+		{
+			app.session.focus_id()
+		},
+		super::Paste::Pane => None,
+	}
+}
+
 /// Pastes the clipboard where `to` says: the focused view's text, or the
 /// focused block (a screen's host, a SQLite or notebook block, else the
 /// pane, [`paste_pane`]). A focused grid takes either kind, every paste key
 /// and menu alike.
 fn paste(app: &mut Tern, to: super::Paste, clipboard: &dyn stencil_window::Clipboard) {
-	// A focused text field (an omp popup's) takes a menu's or the palette's
-	// paste too.
-	let field = app
-		.ui
-		.focused()
-		.is_some_and(|n| super::keys::is_field(app, n) || app.ui.edit_context(n).is_some());
-	let to = if field { super::Paste::Text } else { to };
+	let to = paste_target(app, to);
 	if let (super::Paste::Text, Some(pane)) = (to, super::composer::focused_grid(app)) {
 		if let Some(reader) = clipboard.detach() {
 			read_paste(app, reader, Landing::Pane(pane));
@@ -627,19 +651,8 @@ fn paste(app: &mut Tern, to: super::Paste, clipboard: &dyn stencil_window::Clipb
 	// thread, a terminal pane's paste for that pane, else for this paste to
 	// carry out once read.
 	if let Some(reader) = clipboard.detach() {
-		let landing = match to {
-			super::Paste::Pane
-				if !super::screen::focused(app)
-					&& super::sqlite::focused(app).is_none()
-					&& super::notebook::focused(app).is_none() =>
-			{
-				app.session.focus_id().map(Landing::Pane)
-			},
-			_ => Some(Landing::Paste(to)),
-		};
-		if let Some(landing) = landing {
-			read_paste(app, reader, landing);
-		}
+		let landing = paste_terminal(app, to).map_or(Landing::Paste(to), Landing::Pane);
+		read_paste(app, reader, landing);
 		return;
 	}
 	let text = clipboard.text().filter(|t| !t.is_empty());
@@ -735,7 +748,7 @@ fn canvas_clip(app: &mut Tern, data: &mut ClipboardData) -> Option<CanvasPicture
 
 /// Offers a rendered canvas to the program as a PNG, not clipboard markup.
 pub(super) fn paste_canvas(app: &mut Tern, pane: u64, picture: CanvasPicture) {
-	hand_on(app, pane, "", Vec::new(), Picture::Work(Job::Draw(picture)));
+	hand_on(app, pane, Pending::canvas(picture));
 }
 
 /// The clipboard's standard flavors, with pictures and omp's `RichText` as
@@ -790,12 +803,22 @@ pub(super) fn paste_files(app: &mut Tern, pane: u64, files: Vec<std::path::PathB
 /// ([`Request::Paste`](crate::daemon::wire::Request::Paste)). Files pasted
 /// into another machine's pane are copied there first and pasted as their
 /// copies' paths ([`super::upload`]).
-pub(super) fn paste_pane(app: &mut Tern, pane: u64, mut data: stencil_window::ClipboardData) {
+pub(super) fn paste_pane(app: &mut Tern, pane: u64, data: ClipboardData) {
+	if let Some(queue) = Pastes::queue(&mut app.ui, pane) {
+		queue.push_back(PaneInput::Clipboard(Box::new(data)));
+	} else if let Some(paste) = prepare_pane_paste(app, pane, data) {
+		hand_on(app, pane, paste);
+	}
+}
+
+/// Resolves the clipboard flavors once the paste reaches the front of the
+/// pane's queue.
+fn prepare_pane_paste(app: &mut Tern, pane: u64, mut data: ClipboardData) -> Option<Pending> {
 	#[cfg(native)]
 	if !data.files.is_empty() && !hosts::on_this_machine(hosts::host_of(pane)) {
 		let target = super::upload::Target::Pane { pane, paste: true };
 		super::upload::start(app, hosts::host_of(pane), data.files, target);
-		return;
+		return None;
 	}
 	let screen = app
 		.session
@@ -810,8 +833,7 @@ pub(super) fn paste_pane(app: &mut Tern, pane: u64, mut data: stencil_window::Cl
 		if super::composer::focused_grid(app) == Some(pane) {
 			super::composer::insert(app, "");
 		}
-		paste_canvas(app, pane, picture);
-		return;
+		return Some(Pending::canvas(picture));
 	}
 	let text = if data.files.is_empty() {
 		data.text.take().filter(|t| !t.is_empty())
@@ -825,7 +847,7 @@ pub(super) fn paste_pane(app: &mut Tern, pane: u64, mut data: stencil_window::Cl
 			if let Some(text) = &text
 				&& super::composer::insert(app, text)
 			{
-				return;
+				return None;
 			}
 		} else if reads {
 			if text.is_some() || !plain {
@@ -834,7 +856,7 @@ pub(super) fn paste_pane(app: &mut Tern, pane: u64, mut data: stencil_window::Cl
 		} else if let Some(text) = &text
 			&& super::composer::insert(app, text)
 		{
-			return;
+			return None;
 		}
 	}
 	let elsewhere = !hosts::on_this_machine(hosts::host_of(pane));
@@ -849,7 +871,7 @@ pub(super) fn paste_pane(app: &mut Tern, pane: u64, mut data: stencil_window::Cl
 		Some(picture) => flavors(data, picture),
 		None => (Vec::new(), Picture::None),
 	};
-	hand_on(app, pane, text.as_deref().unwrap_or_default(), rest, picture);
+	Some(Pending { text: text.unwrap_or_default(), rest, picture })
 }
 
 /// A paste's picture, as it is handed on: ready, or a job for a worker
@@ -895,6 +917,33 @@ struct Pending {
 	rest:    Vec<(String, Vec<u8>)>,
 	/// Where its picture is.
 	picture: Picture,
+}
+
+impl Pending {
+	/// The paste produced by copying a canvas selection.
+	fn canvas(picture: CanvasPicture) -> Self {
+		Self {
+			text:    String::new(),
+			rest:    Vec::new(),
+			picture: Picture::Work(Job::Draw(picture)),
+		}
+	}
+}
+
+/// The ordered input of a pane while a clipboard read or picture is in flight.
+enum PaneInput {
+	/// A request whose clipboard owner hasn't answered yet.
+	Reading,
+	/// Clipboard data ready for routing and flavor selection.
+	Clipboard(Box<ClipboardData>),
+	/// A prepared paste, possibly still waiting for its picture.
+	Paste(Pending),
+	/// Committed text to write as typed.
+	Text(String),
+	/// A terminal key with its modifiers and US layout key.
+	Key(TermKey, Mods, Option<char>),
+	/// The bytes from a user-configured `text:` keybind.
+	Bytes(Cow<'static, [u8]>),
 }
 
 /// A worker's answer: the pane, and the picture it made (MIME type, bytes),
@@ -965,6 +1014,13 @@ fn read_paste(app: &mut Tern, reader: Box<dyn stencil_window::Clipboard + Send>,
 	// The block the paste was asked in: its landing must find it focused
 	// still ([`land_paste`]).
 	let block = app.session.focus_id();
+	if let Landing::Pane(pane) = landing {
+		Pastes::get(&mut app.ui)
+			.queue
+			.entry(pane)
+			.or_default()
+			.push_back(PaneInput::Reading);
+	}
 	// A pane's or a draft's paste reads what it hands on; the others read
 	// everything any route reads, to run in memory.
 	let whole = !matches!(landing, Landing::Pane(_) | Landing::Draft);
@@ -1006,12 +1062,16 @@ fn read_ahead(clipboard: &dyn stencil_window::Clipboard) -> ClipboardData {
 /// (logged) otherwise, as a pane's paste is when its pane closed.
 fn land_paste(app: &mut Tern, landing: Landing, block: Option<u64>, data: ClipboardData) {
 	if let Landing::Pane(pane) = landing {
-		if app.session.pane(pane).is_none() {
-			tracing::info!(pane, "the pane closed before the clipboard was read: paste discarded");
-			return;
+		// The clipboard reader answers in request order, including for one pane.
+		if let Some(queue) = Pastes::queue(&mut app.ui, pane)
+			&& let Some(read) = queue
+				.iter_mut()
+				.find(|item| matches!(item, PaneInput::Reading))
+		{
+			*read = PaneInput::Clipboard(Box::new(data));
+			advance(app, pane);
+			app.render();
 		}
-		paste_pane(app, pane, data);
-		app.render();
 		return;
 	}
 	if app.session.focus_id() != block {
@@ -1055,15 +1115,64 @@ fn land_paste(app: &mut Tern, landing: Landing, block: Option<u64>, data: Clipbo
 	app.render();
 }
 
-/// The panes' pastes waiting for their pictures to encode, off the UI
-/// thread ([`paste_pane`]): the workers' channel and each pane's queue, in
-/// order. Kept on [`Tern`] like the draft editor's picture decoders.
+/// Terminal input waiting for off-thread clipboard work, shared by the grid
+/// callbacks and the window's paste handlers.
 #[derive(Default)]
-pub struct Pastes {
-	/// The workers' channel, made at the first encode.
+struct Pastes {
 	workers: Option<(flume::Sender<Encoded>, Wake)>,
-	/// Queued pastes by pane, oldest first.
-	queue:   stencil_hash::HashMap<u64, VecDeque<Pending>>,
+	queue:   stencil_hash::HashMap<u64, VecDeque<PaneInput>>,
+}
+
+impl Pastes {
+	fn get(doc: &mut Document) -> &mut Self {
+		let root = doc.root();
+		if doc.state::<Self>(root).is_none() {
+			doc.set_state(root, Self::default());
+		}
+		doc.state_mut::<Self>(root)
+			.expect("document root holds its paste queues")
+	}
+
+	fn queue(doc: &mut Document, pane: u64) -> Option<&mut VecDeque<PaneInput>> {
+		doc.state_mut::<Self>(doc.root())?.queue.get_mut(&pane)
+	}
+}
+
+/// Accepts input already routed to this pane if an earlier paste has not
+/// landed.
+pub(super) fn queue_grid_input(doc: &mut Document, pane: u64, input: Sending<'_>) -> bool {
+	let Some(queue) = Pastes::queue(doc, pane) else {
+		return false;
+	};
+	queue.push_back(match input {
+		Sending::Key(key, mods, base) => PaneInput::Key(key, mods, base),
+		Sending::Text(text) => PaneInput::Text(text.to_owned()),
+		Sending::Paste(text) => PaneInput::Paste(Pending {
+			text:    text.to_owned(),
+			rest:    Vec::new(),
+			picture: Picture::None,
+		}),
+	});
+	true
+}
+
+/// Enqueues raw bytes from a keybind, or hands them back if nothing is pending.
+pub(super) fn queue_keybind(
+	doc: &mut Document,
+	pane: u64,
+	bytes: Cow<'static, [u8]>,
+) -> Option<Cow<'static, [u8]>> {
+	if let Some(queue) = Pastes::queue(doc, pane) {
+		queue.push_back(PaneInput::Bytes(bytes));
+		None
+	} else {
+		Some(bytes)
+	}
+}
+
+/// Pastes text already in memory, in order with any pending clipboard reads.
+pub(super) fn paste_text(app: &mut Tern, pane: u64, text: String) {
+	hand_on(app, pane, Pending { text, rest: Vec::new(), picture: Picture::None });
 }
 
 /// The flavors of clipboard `data` beside its picture a paste event offers
@@ -1184,56 +1293,100 @@ fn offered(picture: Picture, mut rest: Vec<(String, Vec<u8>)>) -> Vec<(String, V
 	rest
 }
 
-/// Hands a paste into `pane` on ([`super::ask::paste`]), encoding its
-/// picture off the UI thread when `picture` needs it ([`Encode`]). A paste
-/// behind another for the same pane waits its turn, so a pane's pastes hand
-/// on in order ([`finish_paste`]).
-fn hand_on(app: &mut Tern, pane: u64, text: &str, rest: Vec<(String, Vec<u8>)>, picture: Picture) {
-	let waiting = app
-		.pastes
-		.queue
-		.get(&pane)
-		.is_some_and(|queue| !queue.is_empty());
-	if !waiting && !matches!(picture, Picture::Work(_)) {
-		super::ask::paste(app, pane, text, offered(picture, rest));
-		return;
-	}
-	app.pastes
-		.queue
-		.entry(pane)
-		.or_default()
-		.push_back(Pending { text: text.to_owned(), rest, picture });
-	if !waiting {
+/// Hands on a ready paste immediately unless an earlier input or its own
+/// picture needs work.
+fn hand_on(app: &mut Tern, pane: u64, paste: Pending) {
+	if let Some(queue) = Pastes::queue(&mut app.ui, pane) {
+		queue.push_back(PaneInput::Paste(paste));
+	} else if matches!(paste.picture, Picture::Work(_)) {
+		Pastes::get(&mut app.ui)
+			.queue
+			.insert(pane, VecDeque::from([PaneInput::Paste(paste)]));
 		advance(app, pane);
+	} else {
+		super::ask::paste(app, pane, &paste.text, offered(paste.picture, paste.rest));
 	}
 }
 
-/// Hands on the pastes queued for `pane` in order, starting the encode of
-/// the one at the front where it needs one ([`hand_on`], [`finish_paste`]).
+/// Sends ready input in arrival order, stopping at the first unfinished paste.
 fn advance(app: &mut Tern, pane: u64) {
-	let mut ready = Vec::new();
-	let mut job = None;
-	if let Some(queue) = app.pastes.queue.get_mut(&pane) {
-		while let Some(head) = queue.front_mut() {
-			match std::mem::replace(&mut head.picture, Picture::Running) {
-				Picture::Running => break,
-				Picture::Work(work) => {
-					job = Some(work);
-					break;
-				},
-				picture => {
-					if let Some(Pending { text, rest, .. }) = queue.pop_front() {
-						ready.push((text, offered(picture, rest)));
-					}
-				},
-			}
+	if app.session.pane(pane).is_none() && app.session.mirror_host(pane).is_none() {
+		Pastes::get(&mut app.ui).queue.remove(&pane);
+		return;
+	}
+	while let Some(queue) = Pastes::queue(&mut app.ui, pane) {
+		match queue.front_mut() {
+			Some(PaneInput::Reading) => return,
+			Some(PaneInput::Paste(Pending { picture: Picture::Running, .. })) => return,
+			Some(PaneInput::Paste(Pending { picture: picture @ Picture::Work(_), .. })) => {
+				let Picture::Work(job) = std::mem::replace(picture, Picture::Running) else {
+					unreachable!();
+				};
+				start_picture(app, pane, job);
+				return;
+			},
+			_ => {},
 		}
-		if queue.is_empty() {
-			app.pastes.queue.remove(&pane);
+		match queue.pop_front() {
+			None => {
+				Pastes::get(&mut app.ui).queue.remove(&pane);
+				return;
+			},
+			Some(PaneInput::Clipboard(data)) => {
+				if let Some(paste) = prepare_pane_paste(app, pane, *data) {
+					Pastes::get(&mut app.ui)
+						.queue
+						.entry(pane)
+						.or_default()
+						.push_front(PaneInput::Paste(paste));
+				}
+			},
+			Some(PaneInput::Paste(paste)) => {
+				super::ask::paste(app, pane, &paste.text, offered(paste.picture, paste.rest));
+			},
+			Some(PaneInput::Text(text)) => send_queued(app, pane, Sending::Text(&text)),
+			Some(PaneInput::Key(key, mods, base)) => {
+				send_queued(app, pane, Sending::Key(key, mods, base));
+			},
+			Some(PaneInput::Bytes(bytes)) => super::keys::send_bytes(app, pane, &bytes),
+			Some(PaneInput::Reading) => unreachable!(),
 		}
 	}
+}
+
+/// Sends typing that was already routed to this pane, without dispatching
+/// another window key event or consulting the current focus.
+fn send_queued(app: &mut Tern, pane: u64, input: Sending<'_>) {
+	super::composer::send_kept(app, pane);
+	let handle = app.stage.grid_handle(pane);
+	let term = app.session.term_or_mirror_mut(pane);
+	if let Some(handle) = handle {
+		handle.with_term(&mut app.ui, term, |grid, doc, term| {
+			let Some(term) = term else {
+				return;
+			};
+			match input {
+				Sending::Text(text) => grid.type_bytes(doc, term, text.as_bytes()),
+				Sending::Key(key, mods, base) => grid.type_key(doc, term, key, mods, base),
+				Sending::Paste(_) => unreachable!(),
+			}
+		});
+	} else if let Some(term) = term {
+		match input {
+			Sending::Text(text) => term.write(text.as_bytes()),
+			Sending::Key(key, mods, base) => stencil_termview::send_key(term, key, mods, base),
+			Sending::Paste(_) => unreachable!(),
+		}
+	}
+	super::grid_sending(app, pane, input);
+	super::grid_typed(app, pane);
+}
+
+/// Starts the picture job at the queue's head, handing its result back to that
+/// queue.
+fn start_picture(app: &mut Tern, pane: u64, job: Job) {
 	match job {
-		Some(Job::Draw(picture)) => {
+		Job::Draw(picture) => {
 			app.ui
 				.picture_for(app.stage.root(), picture, move |doc, pixels| {
 					super::defer(doc, move |app| match pixels {
@@ -1242,11 +1395,7 @@ fn advance(app: &mut Tern, pane: u64) {
 					});
 				});
 		},
-		Some(Job::Encode(job)) => spawn_encode(app, pane, job),
-		None => {},
-	}
-	for (text, flavors) in ready {
-		super::ask::paste(app, pane, &text, flavors);
+		Job::Encode(job) => spawn_encode(app, pane, job),
 	}
 }
 
@@ -1255,7 +1404,10 @@ fn advance(app: &mut Tern, pane: u64) {
 /// when it answers.
 fn spawn_encode(app: &mut Tern, pane: u64, job: Encode) {
 	let stage = app.stage.root();
-	let (tx, wake) = app.pastes.workers.get_or_insert_with(|| {
+	let pastes = Pastes::get(&mut app.ui);
+	let (tx, wake) = if let Some(workers) = &pastes.workers {
+		workers.clone()
+	} else {
 		let (tx, rx) = flume::unbounded();
 		let wake = app.ui.receive(stage, rx, move |doc, answer| {
 			super::defer(doc, move |app| {
@@ -1264,9 +1416,8 @@ fn spawn_encode(app: &mut Tern, pane: u64, job: Encode) {
 				}
 			});
 		});
-		(tx, wake)
-	});
-	let (tx, wake) = (tx.clone(), wake.clone());
+		Pastes::get(&mut app.ui).workers.insert((tx, wake)).clone()
+	};
 	let run = move || {
 		let _span = tracing::debug_span!("paste_encode").entered();
 		if tx.send((pane, encode(job))).is_ok() {
@@ -1282,11 +1433,8 @@ fn spawn_encode(app: &mut Tern, pane: u64, job: Encode) {
 
 /// Completes the front paste and starts the next for this pane.
 fn finish_paste(app: &mut Tern, (pane, picture): Encoded) {
-	let Some(head) = app
-		.pastes
-		.queue
-		.get_mut(&pane)
-		.and_then(VecDeque::front_mut)
+	let Some(PaneInput::Paste(head)) =
+		Pastes::queue(&mut app.ui, pane).and_then(VecDeque::front_mut)
 	else {
 		return;
 	};
@@ -1305,7 +1453,15 @@ fn finish_paste(app: &mut Tern, (pane, picture): Encoded) {
 fn paste_asked(app: &mut Tern, clipboard: &dyn stencil_window::Clipboard) {
 	if let Some(reader) = clipboard.detach() {
 		let asked = Asked::take(app);
-		if !asked.is_empty() {
+		if !asked.files
+			&& asked.canvas.is_none()
+			&& let Some(to) = asked.to
+			&& !super::carly::attach::takes_paste(app)
+			&& !super::canvas::takes_paste(app)
+			&& let Some(pane) = paste_terminal(app, paste_target(app, to))
+		{
+			read_paste(app, reader, Landing::Pane(pane));
+		} else if !asked.is_empty() {
 			read_paste(app, reader, Landing::Asked(asked));
 		}
 		return;
@@ -2715,17 +2871,51 @@ mod tests {
 		}
 	}
 
-	/// Pastes from an app that stopped answering return to the UI at once
-	/// and land in the pane, in order, once the clipboard answers.
+	/// A slow clipboard can't overtake typing or stall key dispatch.
 	#[test]
 	fn a_stalled_clipboard_pastes_once_it_answers() {
 		let mut app = showing_pastes();
-		let (answer, gate) = flume::bounded::<()>(0);
+		let (first, gate_one) = flume::bounded::<()>(0);
+		let (second, gate_two) = flume::bounded::<()>(0);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		super::super::keys::apply(&mut app);
+		app.render();
+		super::super::stage::focus_grid(&mut app);
+
 		let started = Instant::now();
-		for text in ["one", "two"] {
-			paste(&mut app, super::super::Paste::Pane, &Stalled { gate: gate.clone(), text });
-		}
-		assert!(started.elapsed() < Duration::from_secs(1), "the pastes waited on the clipboard");
+		assert!(Doc::paste(&mut app, &Stalled { gate: gate_one, text: "one" }));
+		let (code, unshifted) = Key::Char('t').us_physical();
+		let down = InputEvent::KeyDown {
+			key:      Key::Char('t'),
+			mods:     Modifiers::default(),
+			repeat:   false,
+			physical: stencil_ui::Physical { code, unshifted },
+		};
+		assert!(!app.ui().handle_input(down), "the host must still deliver the typed text");
+		assert!(
+			app.ui()
+				.handle_input(InputEvent::Text(String::from("typed")))
+		);
+		app.stage.reclaim_terms(&mut app.session);
+		app.drain_deferred();
+
+		app.input.paste = Some(super::super::Paste::Text);
+		paste_asked(&mut app, &Stalled { gate: gate_two, text: "two" });
+		let ctrl = stencil_ui::Held { ctrl: true, ..Default::default() }
+			.modifiers(app.session.settings.keyboard().keymap());
+		let (code, unshifted) = Key::Char('w').us_physical();
+		app.ui.set_menus_next(true);
+		app.ui().handle_input(InputEvent::KeyDown {
+			key:      Key::Char('w'),
+			mods:     ctrl,
+			repeat:   false,
+			physical: stencil_ui::Physical { code, unshifted },
+		});
+		assert!(app.ui.holds_key(), "native menu arbitration must still run");
+		app.ui().handle_input(InputEvent::KeyUnclaimed);
+		app.stage.reclaim_terms(&mut app.session);
+		app.drain_deferred();
+		assert!(started.elapsed() < Duration::from_secs(1), "input waited on the clipboard");
 		let shown = |app: &mut Tern| {
 			app.ui.drain_work();
 			app.drain_deferred();
@@ -2735,18 +2925,22 @@ mod tests {
 				.and_then(|p| p.term.as_ref())
 				.map_or_default(|t| t.screen().scrollback_text())
 		};
-		thread::sleep(Duration::from_millis(200));
-		assert!(!shown(&mut app).contains("^[[200~"), "nothing lands before the clipboard answers");
-		drop(answer);
-		let deadline = Instant::now() + Duration::from_secs(10);
-		loop {
-			let text = shown(&mut app);
-			if text.contains("^[[200~one^[[201~^[[200~two^[[201~") {
-				break;
+		let wait_for = |app: &mut Tern, expected: &str| {
+			let deadline = Instant::now() + Duration::from_secs(10);
+			loop {
+				let text = shown(app);
+				if text.contains(expected) {
+					break text;
+				}
+				assert!(Instant::now() < deadline, "expected {expected:?}, saw {text:?}");
+				thread::sleep(Duration::from_millis(20));
 			}
-			assert!(Instant::now() < deadline, "never pasted in order: {text}");
-			thread::sleep(Duration::from_millis(20));
-		}
+		};
+		drop(first);
+		let text = wait_for(&mut app, "^[[200~one^[[201~typed");
+		assert!(!text.contains("^W") && !text.contains("^[[200~two"), "{text}");
+		drop(second);
+		wait_for(&mut app, "^[[200~one^[[201~typed^[[200~two^[[201~^W");
 	}
 
 	/// A window reopens where it was while a display still shows enough of

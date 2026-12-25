@@ -29,6 +29,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Keys typed just after a terminal paste could reach the shell before the pasted text when the clipboard was slow
 - Links in scrollback could open another address after the window was resized while new links kept coming
 - Columns scrolled under a chat table's pinned first column showed through it
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)

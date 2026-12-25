@@ -1939,6 +1939,19 @@ fn pressed(app: &mut Tern, action: Action) {
 	run(app, action);
 }
 
+/// Sends a keymap's terminal bytes once earlier input to this pane has landed.
+pub(super) fn send_bytes(app: &mut Tern, id: u64, bytes: &[u8]) {
+	if let Some(handle) = app.stage.grid_handle(id) {
+		app.stage.lend_terms(&mut app.session);
+		stencil_termview::release_held(&mut app.ui, handle.root());
+		app.stage.reclaim_terms(&mut app.session);
+	}
+	super::composer::send_kept(app, id);
+	super::composer::sent(app, id, tern_surface::EditSent::Other);
+	super::broadcast::type_bytes(app, id, bytes);
+	super::grid_typed(app, id);
+}
+
 /// Runs a shortcut's action.
 pub(super) fn run(app: &mut Tern, action: Action) {
 	let _span = tracing::trace_span!("keymap_action").entered();
@@ -1965,19 +1978,10 @@ pub(super) fn run(app: &mut Tern, action: Action) {
 			command.run(app);
 		},
 		Action::Send(bytes) => {
-			if let Some(id) = app.session.focus_id() {
-				if let Some(handle) = app.stage.grid_handle(id) {
-					app.stage.lend_terms(&mut app.session);
-					stencil_termview::release_held(&mut app.ui, handle.root());
-					app.stage.reclaim_terms(&mut app.session);
-				}
-				super::composer::send_kept(app, id);
-				super::composer::sent(app, id, tern_surface::EditSent::Other);
-				super::broadcast::type_bytes(app, id, &bytes);
-				tabbar::typed(app);
-				super::summon::typed(app);
-				super::pip::typed(app, id);
-				super::park::dodge(app);
+			if let Some(id) = app.session.focus_id()
+				&& let Some(bytes) = super::window::queue_keybind(&mut app.ui, id, bytes)
+			{
+				send_bytes(app, id, &bytes);
 			}
 			app.render();
 		},

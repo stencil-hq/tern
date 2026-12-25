@@ -542,9 +542,6 @@ pub struct Tern {
 	pub needs:                Box<needs::Needs>,
 	/// A chat composer's draft in the editor ([`draft`]).
 	pub draft:                draft::DraftEditor,
-	/// The panes' pastes whose pictures encode off the UI thread
-	/// ([`window::Pastes`]).
-	pub pastes:               window::Pastes,
 	/// Open files: their documents and the file service.
 	pub files:                file::Files,
 	/// The task-manager blocks' sampler and samples.
@@ -919,7 +916,6 @@ impl Tern {
 			summon: summon::Summons::default(),
 			needs: Box::default(),
 			draft: draft::DraftEditor::default(),
-			pastes: window::Pastes::default(),
 			files: file::Files::default(),
 			procs: procs::Procs::default(),
 			sqlite: sqlite::Sqlite::default(),
@@ -1237,6 +1233,7 @@ impl Tern {
 				holds: Some(std::rc::Rc::new(grid_holds)),
 				take_text: Some(std::rc::Rc::new(grid_text)),
 				hold_gesture: Some(std::rc::Rc::new(grid_hold)),
+				queue_input: Some(std::rc::Rc::new(queue_grid_input)),
 				sending: Some(std::rc::Rc::new(before_grid_send)),
 				select_text: Some(std::rc::Rc::new(grid_select)),
 				..TermPolicy::default()
@@ -1620,7 +1617,7 @@ fn handle_term_action(app: &mut Tern, id: u64, action: TermAction) {
 				stencil_termview::Scrub::Turn => touch::Haptic::Selection,
 			});
 		},
-		TermAction::Paste(text) => ask::paste(app, id, &text, Vec::new()),
+		TermAction::Paste(text) => window::paste_text(app, id, text),
 	}
 }
 
@@ -1699,6 +1696,14 @@ fn grid_text(doc: &mut Document, _: NodeId, text: &str) -> bool {
 		return true;
 	}
 	false
+}
+
+/// Queues input already routed to a terminal behind that pane's pending paste.
+fn queue_grid_input(doc: &mut Document, root: NodeId, input: Sending<'_>) -> bool {
+	let Some(&GridOwner { id, .. }) = doc.state::<GridOwner>(root) else {
+		return false;
+	};
+	window::queue_grid_input(doc, id, input)
 }
 
 /// TermPolicy calls this while the terminal is lent to the document and

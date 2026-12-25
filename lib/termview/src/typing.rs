@@ -505,7 +505,15 @@ fn perform(doc: &mut Document, root: NodeId, pressed: &KeyPress, press: Press) -
 			show_held(doc, root);
 			return true;
 		}
-		if let Some(f) = policy(doc, root).sending.as_ref() {
+		let p = policy(doc, root);
+		if p
+			.queue_input
+			.as_ref()
+			.is_some_and(|f| f(doc, root, sending))
+		{
+			return true;
+		}
+		if let Some(f) = p.sending.as_ref() {
 			f(doc, root, sending);
 		}
 	}
@@ -593,7 +601,12 @@ pub fn input(doc: &mut Document, root: NodeId, ev: &Event) {
 		return;
 	}
 	let p = policy(doc, root);
-	if p.take_text.as_ref().is_some_and(|f| f(doc, root, &text)) {
+	if p.take_text.as_ref().is_some_and(|f| f(doc, root, &text))
+		|| p
+			.queue_input
+			.as_ref()
+			.is_some_and(|f| f(doc, root, sending))
+	{
 		return;
 	}
 	if let Some(f) = p.sending.as_ref() {
