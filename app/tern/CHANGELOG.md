@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- Opening Tern from the Dock or Finder could fail with a `-600` error after a screen-sharing session kept running in the background
+
 ## 1.0.4
 
 ### Added
