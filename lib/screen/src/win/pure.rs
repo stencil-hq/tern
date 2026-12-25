@@ -283,8 +283,10 @@ impl Wheel {
 	pub fn add(&mut self, dx: f32, dy: f32, lines: bool) -> (i32, i32) {
 		let unit = if lines { NOTCH } else { NOTCH / NOTCH_PIXELS };
 		let take = |acc: &mut f32, amount: f32| {
+			// Bounded before it is added: a huge scroll would overflow the
+			// carry to infinity, and every later scroll would stay there.
 			*acc += if amount.is_finite() {
-				amount * unit
+				(amount * unit).clamp(-1e6, 1e6)
 			} else {
 				0.0
 			};
@@ -452,6 +454,17 @@ mod tests {
 		assert_eq!(((i64::from(nx) * 3840) >> 16, (i64::from(ny) * 1080) >> 16), (0, 0));
 		let (nx, ny) = absolute(5000.0, 5000.0, output, screen);
 		assert_eq!(((i64::from(nx) * 3840) >> 16, (i64::from(ny) * 1080) >> 16), (1919, 1079));
+	}
+
+	#[test]
+	fn huge_scroll_leaves_the_next_ones_alone() {
+		let mut wheel = Wheel::default();
+		for huge in [f32::MAX, -f32::MAX] {
+			let sent = 1_000_000 * huge.signum() as i32;
+			assert_eq!(wheel.add(huge, huge, true), (sent, -sent));
+			assert_eq!(wheel.add(0.0, 0.0, true), (0, 0));
+			assert_eq!(wheel.add(1.0, -1.0, true), (120, 120));
+		}
 	}
 
 	#[test]
