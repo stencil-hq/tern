@@ -39,6 +39,27 @@ curl -fsSL https://stencil.so/tern.sh | sh
 irm https://stencil.so/tern.ps1 | iex
 ```
 
+**Nix** (Linux x86-64/ARM64 · Apple silicon macOS)
+
+```sh
+nix profile install github:stencil-hq/tern
+```
+
+or
+
+```nix
+# Add the input to your flake:
+{
+  inputs.tern.url = "github:stencil-hq/tern";
+}
+# Add to your packages e.g.
+{
+  environment.systemPackages = [ inputs.tern.packages.${pkgs.stdenv.hostPlatform.system}.tern ];
+}
+```
+
+Or run without installing via `nix run github:stencil-hq/tern`. Nix manages updates for Nix-installed builds (the built-in updater is disabled).
+
 The installers ([`install.sh`](install.sh), [`install.ps1`](install.ps1)) check each download against the release's signed manifest, and Tern then keeps itself up to date. Installers and archives for every platform, phones included, are on [build.stencil.so/tern](https://build.stencil.so/tern); [Getting Started](https://docs.stencil.so/tern/guide/getting-started.html) covers installing and the first launch.
 
 | Platform | Builds |
@@ -111,7 +132,7 @@ just tern-sdk-docs
 
 ## Building from source
 
-You need [rustup](https://rustup.rs) and [just](https://github.com/casey/just). The pinned nightly toolchain in `rust-toolchain.toml` installs itself on the first build.
+You need [rustup](https://rustup.rs) and [just](https://github.com/casey/just) (or enter the Nix dev shell with `nix develop`). The pinned nightly toolchain in `rust-toolchain.toml` installs itself on the first build.
 
 ```sh
 just tern     # build and run Tern (release) with one tab in the current directory

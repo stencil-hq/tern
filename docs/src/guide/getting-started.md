@@ -14,6 +14,27 @@ On Windows, run in PowerShell:
 irm https://stencil.so/tern.ps1 | iex
 ```
 
+With Nix (Linux x86-64/ARM64 and Apple silicon macOS):
+
+```sh
+nix profile install github:stencil-hq/tern
+```
+
+or
+
+```nix
+# Add the input to your flake:
+{
+  inputs.tern.url = "github:stencil-hq/tern";
+}
+# Add to your packages e.g.
+{
+  environment.systemPackages = [ inputs.tern.packages.${pkgs.stdenv.hostPlatform.system}.tern ];
+}
+```
+
+Or run without installing via `nix run github:stencil-hq/tern`. Nix manages updates for Nix-installed builds (the built-in updater is disabled).
+
 The installer downloads the newest release for your machine, checks it
 against the release's signed manifest and installs it where Tern keeps itself
 up to date:
