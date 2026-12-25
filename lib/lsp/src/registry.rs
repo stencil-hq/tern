@@ -22,6 +22,17 @@ pub struct ServerSpec {
 	pub root_markers: &'static [&'static str],
 }
 
+/// Per-workspace launch environment supplied by the host for a server
+/// process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceEnvironment {
+	/// Absolute directories placed ahead of the host PATH for executable
+	/// discovery and for the child process.
+	pub path_prepend: Vec<PathBuf>,
+	/// Environment variables applied on top of the host environment.
+	pub vars:         Vec<(String, String)>,
+}
+
 /// Resolved launch command for a language server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedServer {
@@ -38,6 +49,8 @@ pub struct ResolvedServer {
 	pub workspace_root:         PathBuf,
 	/// Optional initialization options from user override.
 	pub initialization_options: Option<Value>,
+	/// Environment variables overriding the host environment.
+	pub env:                    Vec<(String, String)>,
 }
 
 /// Built-in server registry in preference order per language.
@@ -90,11 +103,37 @@ pub const BUILTIN_SERVERS: &[ServerSpec] = &[
 		],
 	},
 	ServerSpec {
+		name:         "ty",
+		binary:       "ty",
+		args:         &["server"],
+		languages:    &["python"],
+		root_markers: &[
+			"pyproject.toml",
+			"pyrightconfig.json",
+			"setup.py",
+			"requirements.txt",
+			".git",
+		],
+	},
+	ServerSpec {
 		name:         "pylsp",
 		binary:       "pylsp",
 		args:         &[],
 		languages:    &["python"],
 		root_markers: &["pyproject.toml", "setup.py", "requirements.txt", ".git"],
+	},
+	ServerSpec {
+		name:         "ruff",
+		binary:       "ruff",
+		args:         &["server"],
+		languages:    &["python"],
+		root_markers: &[
+			"pyproject.toml",
+			"pyrightconfig.json",
+			"setup.py",
+			"requirements.txt",
+			".git",
+		],
 	},
 	ServerSpec {
 		name:         "gopls",
@@ -276,6 +315,28 @@ fn builtins(lang: &str) -> impl Iterator<Item = &'static ServerSpec> + '_ {
 		.filter(move |s| s.languages.contains(&lang))
 }
 
+/// The built-in server candidates for `lang`, in preference order.
+pub fn builtin_servers(lang: &str) -> impl Iterator<Item = &'static ServerSpec> + '_ {
+	builtins(lang)
+}
+
+/// Enabled built-in candidates for `lang`, with the configured preferred
+/// server first and the remaining candidates in registry order.
+fn ordered_builtins<'a>(
+	lang: &'a str,
+	config: &'a LspConfig,
+) -> impl Iterator<Item = &'static ServerSpec> + 'a {
+	let preferred = config
+		.preferred
+		.get(lang)
+		.and_then(|name| builtins(lang).find(|spec| spec.name == name))
+		.filter(|spec| enabled(spec, config));
+	let preferred_name = preferred.map(|spec| spec.name);
+	let rest =
+		builtins(lang).filter(move |spec| enabled(spec, config) && Some(spec.name) != preferred_name);
+	preferred.into_iter().chain(rest)
+}
+
 fn enabled(spec: &ServerSpec, config: &LspConfig) -> bool {
 	!config.servers.get(spec.name).is_some_and(|o| o.disabled)
 }
@@ -301,14 +362,13 @@ pub enum ServerPreference {
 pub fn preferred_server(lang: &str, config: &LspConfig) -> Option<ServerPreference> {
 	let ov = config.servers.get(lang);
 	let custom = command(ov).is_some();
-	let mut specs = builtins(lang).peekable();
-	if !custom && specs.peek().is_none() {
+	if !custom && builtins(lang).next().is_none() {
 		return None;
 	}
 	if !config.enabled || ov.is_some_and(|o| o.disabled) {
 		return Some(ServerPreference::Disabled);
 	}
-	let primary = specs.find(|s| enabled(s, config));
+	let primary = ordered_builtins(lang, config).next();
 	Some(if custom {
 		ServerPreference::Custom(primary.map_or(&[".git"][..], |s| s.root_markers))
 	} else {
@@ -363,10 +423,11 @@ pub(crate) fn resolve_server(
 			args: ov.and_then(|o| o.args.clone()).unwrap_or_default(),
 			workspace_root: workspace_root.to_owned(),
 			initialization_options: ov.and_then(|o| o.initialization_options.clone()),
+			env: Vec::new(),
 		});
 	}
 
-	let specs = || builtins(lang).filter(move |s| enabled(s, config));
+	let specs = || ordered_builtins(lang, config);
 	let mut found = None;
 	for spec in specs() {
 		let server_ov = config.servers.get(spec.name);
@@ -411,6 +472,7 @@ pub(crate) fn resolve_server(
 			initialization_options: server_ov
 				.and_then(|o| o.initialization_options.clone())
 				.or_else(|| ov.and_then(|o| o.initialization_options.clone())),
+			env: Vec::new(),
 		});
 	}
 	let programs: Vec<_> = specs().map(|s| s.binary).collect();
@@ -751,5 +813,85 @@ mod tests {
 			std::env::split_paths(&yaml.path).any(|dir| dir == zed_node_bin.parent().unwrap()),
 			"an npm extension server without node on PATH borrows Zed's"
 		);
+	}
+
+	#[test]
+	fn python_candidates_keep_preference_order() {
+		let candidates: Vec<_> = builtins("python").collect();
+		let names: Vec<_> = candidates.iter().map(|spec| spec.name).collect();
+		assert_eq!(names, ["basedpyright", "pyright", "ty", "pylsp", "ruff"]);
+		for (name, binary) in [("ty", "ty"), ("ruff", "ruff")] {
+			let spec = candidates
+				.iter()
+				.find(|spec| spec.name == name)
+				.expect("candidate");
+			assert_eq!(spec.binary, binary);
+			assert_eq!(spec.args, ["server"]);
+			assert!(spec.languages.contains(&"python"));
+		}
+	}
+
+	#[test]
+	fn preferred_python_server_leads_and_falls_back_when_disabled() {
+		let mut cfg = LspConfig { enabled: true, ..LspConfig::default() };
+		cfg.preferred.insert("python".to_owned(), "ty".to_owned());
+		assert!(matches!(
+			preferred_server("python", &cfg),
+			Some(ServerPreference::Builtin(spec)) if spec.name == "ty"
+		));
+		cfg.servers
+			.insert("ty".to_owned(), ServerOverride { disabled: true, ..ServerOverride::default() });
+		assert!(matches!(
+			preferred_server("python", &cfg),
+			Some(ServerPreference::Builtin(spec)) if spec.name == "basedpyright"
+		));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn resolve_server_prefers_the_configured_server_when_installed() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let base = tempfile::tempdir().unwrap();
+		let bin = base.path().join("bin");
+		std::fs::create_dir_all(&bin).unwrap();
+		let executable = |name: &str| {
+			let path = bin.join(name);
+			std::fs::write(&path, "#!/bin/sh\n").unwrap();
+			std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+			path
+		};
+		executable("basedpyright-langserver");
+		let ty = executable("ty");
+		let mut cfg = LspConfig { enabled: true, ..LspConfig::default() };
+		cfg.preferred.insert("python".to_owned(), "ty".to_owned());
+		let resolved = resolve_server("python", base.path(), &cfg, bin.as_os_str(), &[]).unwrap();
+		assert_eq!(resolved.command, ty);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn prepended_venv_binary_wins_and_falls_back_to_system_path() {
+		use std::os::unix::fs::PermissionsExt;
+		let base = tempfile::tempdir().unwrap();
+		let executable = |file: PathBuf| {
+			std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+			std::fs::write(&file, "#!/bin/sh\n").unwrap();
+			std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+			file
+		};
+		let venv_bin = base.path().join("venv/bin");
+		let system_bin = base.path().join("system/bin");
+		let venv_server = executable(venv_bin.join("rust-analyzer"));
+		let system_server = executable(system_bin.join("rust-analyzer"));
+		let cfg = LspConfig { enabled: true, ..LspConfig::default() };
+		let path = std::env::join_paths([venv_bin.as_path(), system_bin.as_path()]).unwrap();
+
+		let resolved = resolve_server("rust", base.path(), &cfg, &path, &[]).unwrap();
+		assert_eq!(resolved.command, venv_server);
+
+		std::fs::remove_file(&venv_server).unwrap();
+		let resolved = resolve_server("rust", base.path(), &cfg, &path, &[]).unwrap();
+		assert_eq!(resolved.command, system_server);
 	}
 }

@@ -200,6 +200,9 @@ pub(in crate::view) fn dispatch(app: &mut Tern, id: u64, action: EditorAction) {
 		EditorAction::Asset(path) => asset(app, id, &path),
 		EditorAction::ViewDiagram(source) => view_diagram(app, id, &source),
 		EditorAction::AddLanguage => add_language(app, id),
+		EditorAction::Python(node) | EditorAction::Lsp(node) => {
+			super::language::chip_menu(app, id, node)
+		},
 		EditorAction::Record(record) => self::record(app, id, record),
 		EditorAction::Crumb { at, node } => crumb(app, id, at, node),
 		EditorAction::Activate => activate(app, id),

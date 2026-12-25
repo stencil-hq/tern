@@ -191,7 +191,7 @@ impl PromptStyle {
 				"command_execution_time",
 				"background_jobs",
 			]),
-			Self::Robbyrussell => left(&["dir", "vcs"]),
+			Self::Robbyrussell => left(&["dir", "vcs", "virtualenv"]),
 			Self::Agnoster => left(&["status", "virtualenv", "context", "dir", "vcs"]),
 			Self::Catppuccin => left(&[
 				"os_icon",
@@ -229,6 +229,7 @@ impl PromptStyle {
 				"context",
 				"dir",
 				"vcs",
+				"virtualenv",
 				"go_version",
 				"haskell_stack",
 				"java_version",
@@ -245,6 +246,7 @@ impl PromptStyle {
 				"rust_version",
 				"go_version",
 				"php_version",
+				"virtualenv",
 				"time",
 			]),
 		}

@@ -88,6 +88,8 @@ enum Pending {
 	SemanticTokens { block: u64, doc: u64, version: u64 },
 	/// Manual server restart.
 	Restart,
+	/// Installed built-in servers for the language of `block`.
+	Servers { block: u64, language: String },
 }
 
 /// Coordinates and disposition of the latest definition gesture.
@@ -222,11 +224,10 @@ pub(super) fn sync_config(app: &mut Tern) {
 		let signatures_off =
 			!desired.signature_help && previous.as_ref().is_some_and(|p| p.signature_help);
 		let config = desired.to_lsp_config();
-		let rebind = app
-			.files
-			.client
-			.lsp_config()
-			.is_some_and(|sent| sent.servers != config.servers);
+		let rebind =
+			app.files.client.lsp_config().is_some_and(|sent| {
+				sent.servers != config.servers || sent.preferred != config.preferred
+			});
 		app.files.client.set_lsp_config(config);
 		if turning_off || rebind {
 			clear_all(app);
@@ -424,7 +425,11 @@ pub(super) fn doc_language(doc: &Doc) -> Option<&'static str> {
 /// Reads only the focused source's host report; unsupported views have no
 /// widget face.
 pub(in crate::view) fn focused_server(app: &Tern) -> Option<FocusedServer<'_>> {
-	let block = app.session.focus_id()?;
+	server_for_block(app, app.session.focus_id()?)
+}
+
+/// Reads file block `block`'s host report; unsupported views have no face.
+pub(in crate::view) fn server_for_block(app: &Tern, block: u64) -> Option<FocusedServer<'_>> {
 	let pane = app.session.pane(block)?.file()?;
 	if !pane.mode.is_code() || pane.is_note() {
 		return None;
@@ -464,6 +469,43 @@ pub(in crate::view) fn focused_server(app: &Tern) -> Option<FocusedServer<'_>> {
 		enabled,
 		online,
 	})
+}
+
+/// The compact language-server status shown on file block `block`'s toolbar
+/// chip, if there is one to show.
+pub(super) fn chip_status(app: &Tern, block: u64) -> Option<stencil_editor::file::LspStatus> {
+	let server = server_for_block(app, block)?;
+	if server.state == Status::Off && server.server.is_none() {
+		return None;
+	}
+	Some(stencil_editor::file::LspStatus {
+		label: server.server.unwrap_or("LSP").to_owned(),
+		state: server.state.label().into_owned(),
+	})
+}
+
+/// Asks `host` which built-in servers for `language` are installed, for
+/// `path`'s workspace environment.
+pub(super) fn request_servers(
+	app: &mut Tern,
+	block: u64,
+	host: HostId,
+	language: &str,
+	path: &Path,
+) {
+	let params = json!({
+		"language": language,
+		"path": path.to_string_lossy(),
+	})
+	.to_string();
+	let ticket = app
+		.files
+		.client
+		.lsp_host_request(host, "installed-servers", params);
+	app.files
+		.lsp
+		.pending
+		.insert(ticket, Pending::Servers { block, language: language.to_owned() });
 }
 
 /// Handles `FileEvent::LspDiagnostics`.
@@ -551,6 +593,7 @@ pub(super) fn on_status(
 	if ready {
 		refresh_semantic(app, doc);
 	}
+	super::language::refresh(app);
 	true
 }
 
@@ -601,6 +644,9 @@ pub(super) fn on_response(app: &mut Tern, ticket: u64, ok: bool, payload_json: S
 					&stencil_i18n::tr!("widgets.cards_lsp.title"),
 					&msg,
 				);
+			},
+			Pending::Servers { block, language } => {
+				super::language::servers_landed(app, block, &language, Err(msg));
 			},
 			_ => tracing::debug!(ticket, error = %msg, "LSP background request failed"),
 		}
@@ -847,6 +893,12 @@ pub(super) fn on_response(app: &mut Tern, ticket: u64, ok: bool, payload_json: S
 			);
 			return true;
 		},
+		Pending::Servers { block, language } => {
+			let result = serde_json::from_str::<Vec<super::language::ServerCandidate>>(&payload_json)
+				.map_err(|err| err.to_string());
+			super::language::servers_landed(app, block, &language, result);
+			return true;
+		},
 	}
 	false
 }
@@ -1024,6 +1076,26 @@ pub(super) fn toggle_lsp(app: &mut Tern) {
 		}),
 	);
 	app.render();
+}
+
+/// Restarts the Python language servers on `host` for `path`'s workspace
+/// after the Python interpreter choice changed. The host computes the
+/// workspace root and restarts each shared server once.
+pub(super) fn restart_python_workspace(
+	app: &mut Tern,
+	host: crate::session::hosts::HostId,
+	path: &Path,
+) {
+	if !app.session.settings.lsp.enabled {
+		return;
+	}
+	let params = serde_json::to_string(&stencil_files::proto::path_string(path))
+		.unwrap_or_else(|_| "\"\"".to_owned());
+	let ticket = app
+		.files
+		.client
+		.lsp_host_request(host, "restart-python-workspace", params);
+	app.files.lsp.pending.insert(ticket, Pending::Restart);
 }
 
 /// Restarts the active language server for `block` (or all servers if `None`).

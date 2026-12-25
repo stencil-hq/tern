@@ -1,0 +1,131 @@
+/* The combined Python interpreter / language server popup on file blocks.
+   Its frame is the widget card (widget-cards.css); this sheet adds the
+   selectable interpreter and language server rows. */
+
+@layer defaults;
+
+@scope (.lng-pop) {
+	.lng-sec {
+		padding-bottom: 6px;
+	}
+
+	.wgc-sub {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.lng-foot {
+		justify-content: flex-end;
+		gap: 2px;
+		min-height: 0;
+		padding: 5px 7px;
+		.wgc-act.danger:hover {
+			color: var(--bad-ink);
+			background: var(--bad-tint);
+		}
+	}
+
+	.lng-list {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		margin: 2px -4px 0;
+		max-height: 196px;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+	}
+
+	.lng-pick {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		min-height: 32px;
+		padding: 4px 8px;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--t2);
+		text-align: left;
+		font: 400 12px/1.25 var(--sans);
+		cursor: default;
+		&:hover {
+			background: var(--fill-2);
+			color: var(--t1);
+		}
+		&.on {
+			background: var(--row-cur);
+			color: var(--t1);
+			.lng-pick-sub {
+				color: var(--t2);
+			}
+		}
+	}
+
+	.lng-pick-main {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 1px;
+		min-width: 0;
+	}
+
+	.lng-pick-label {
+		overflow: hidden;
+		font-weight: 500;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.lng-pick-sub {
+		overflow: hidden;
+		font-size: 11px;
+		color: var(--t3);
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		-stencil-ellipsis-at: middle;
+	}
+
+	.lng-check {
+		flex: none;
+		width: 13px;
+		height: 13px;
+		color: var(--t2);
+		opacity: 0;
+	}
+
+	.lng-pick.on .lng-check {
+		opacity: 1;
+	}
+
+	.lng-action-ico {
+		flex: none;
+		width: 13px;
+		height: 13px;
+		color: var(--t3);
+	}
+
+	.lng-empty {
+		padding: 4px 8px;
+		font-size: 11.5px;
+		color: var(--t3);
+	}
+
+	.lng-facts {
+		margin-top: 4px;
+		.wgc-row {
+			min-height: 20px;
+			line-height: 20px;
+		}
+	}
+
+	.lng-error-sec {
+		padding-top: 4px;
+		.wgc-row {
+			min-height: 24px;
+			line-height: 24px;
+		}
+	}
+}

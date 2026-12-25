@@ -196,7 +196,9 @@ impl FileView {
 			|| old.updated != status.updated
 			|| old.read_only != status.read_only
 			|| old.fallback != status.fallback
-			|| old.large != status.large;
+			|| old.large != status.large
+			|| old.python != status.python
+			|| old.lsp != status.lsp;
 		if dirty_changed
 			|| chips_changed
 			|| old.path != status.path
@@ -219,6 +221,9 @@ impl FileView {
 		}
 		if first || old.bar != status.bar || old.save_failed != status.save_failed {
 			self.sync_bar(ui, status.bar, status.save_failed.as_ref());
+		}
+		if first || old.python != status.python || old.lsp != status.lsp {
+			self.sync_language(ui, status);
 		}
 		if chips_changed
 			&& let Some(chip) = self.sync_chips(ui, status)
@@ -1233,6 +1238,44 @@ impl FileView {
 			</div>
 		);
 		self.disk.card.set_note(has_conflict.then_some(disk_note));
+	}
+
+	/// Syncs the combined Python/LSP button in the menu slot, left of `⋯`.
+	fn sync_language(&mut self, ui: &mut UiDocument, status: &Status) {
+		let root = self.root;
+		let (title, python) = if let Some(python) = &status.python {
+			let mut tip = python.label.clone();
+			if !python.path.is_empty() {
+				tip.push('\n');
+				tip.push_str(&python.path);
+			}
+			if let Some(lsp) = &status.lsp {
+				tip.push('\n');
+				tip.push_str(&format!("{} · {}", lsp.label, lsp.state));
+			}
+			(tip, true)
+		} else if let Some(lsp) = &status.lsp {
+			(format!("{} · {}", lsp.label, lsp.state), false)
+		} else {
+			(String::new(), false)
+		};
+		ui!(patch ui, self.head.language =>
+			<span class="ed-chips">
+				if python {
+					<button class="ed-lang python" aria-haspopup="dialog" title={title.clone()} aria-label={title.clone()}
+						on:click={move |ui, ev| ui.emit(root, EditorAction::Python(ev.current))}>
+						<i:mi-python/>
+						<i:chev class="ed-lang-chev" aria-hidden="true"/>
+					</button>
+				} else if status.lsp.is_some() {
+					<button class="ed-lang lsp" aria-haspopup="dialog" title={title.clone()} aria-label={title.clone()}
+						on:click={move |ui, ev| ui.emit(root, EditorAction::Lsp(ev.current))}>
+						<i:code/>
+						<i:chev class="ed-lang-chev" aria-hidden="true"/>
+					</button>
+				}
+			</span>
+		);
 	}
 
 	/// Syncs the toolbar chips; returns the "Updated from disk" chip when

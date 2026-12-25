@@ -121,6 +121,7 @@ pub mod program;
 pub mod pulls;
 #[cfg(native)]
 pub mod push;
+pub mod python;
 pub mod record;
 #[cfg(desktop)]
 pub mod report;

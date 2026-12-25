@@ -97,6 +97,20 @@ fn presets_resolve_to_their_bundles_and_picks_override_them() {
 		(tern.git, tern.dir, tern.icons, tern.spaced),
 		(GitFormat::Counts, DirFormat::Short, true, false)
 	);
+	assert!(
+		PromptStyle::ALL
+			.into_iter()
+			.filter(|&style| style != PromptStyle::Imported)
+			.all(|style| {
+				let layout = style.default_layout();
+				layout
+					.left
+					.iter()
+					.chain(&layout.right)
+					.any(|segment| segment == "virtualenv")
+			}),
+		"every native prompt preset shows the active Python environment"
+	);
 	let classic = PromptStyle::Classic.parts();
 	assert_eq!((classic.frame, classic.line_end, classic.gap), (Frame::Rounded, true, Gap::Line));
 	let lean = PromptStyle::Lean.parts();

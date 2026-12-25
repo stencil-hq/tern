@@ -88,9 +88,12 @@ shell pane it is about to start. The `SpawnSpec` holds `program`, `args`,
 `cwd` (always set) and `env`, and `env` is only what the
 daemon itself sets on top of the pane's base environment:
 
+A shell starting in a Python workspace also receives `VIRTUAL_ENV` or
+`CONDA_PREFIX` and a `PATH` with the environment's `bin` first.
+
 | In `spec.env` | Not in `spec.env` |
 | --- | --- |
-| `TERN_PANE`, `TERN_IDENTITY`, `TERN_PANE_SOCKET`, `TERN_WINDOW_KEY`, `TERN_WINDOW_SOCKET`, `TERN_EXE`, `TERN_LENSES`, `TERN_LENSES_OFF`, `TERN_COMPLETE`, `TERN_BLOB_DIR` | `HOME`, `PATH`, `USER`, `SHELL`, anything from your profile |
+| `TERN_PANE`, `TERN_IDENTITY`, `TERN_PANE_SOCKET`, `TERN_WINDOW_KEY`, `TERN_WINDOW_SOCKET`, `TERN_EXE`, `TERN_LENSES`, `TERN_LENSES_OFF`, `TERN_COMPLETE`, `TERN_BLOB_DIR`, and a Python workspace's environment | `HOME`, `USER`, `SHELL`, anything from your profile outside that environment |
 
 A local pane starts from a fresh login's environment (your account's
 `HOME`, `USER`, `SHELL` and a `PATH` the login shell builds; on Windows the
