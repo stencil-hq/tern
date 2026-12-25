@@ -79,18 +79,36 @@ reach it as an event it drops.
   input queued before it, so keep applying input in the order it arrives.
 - Text typed at your `cursor` draws there at once, before you read it, and
   stays while you draw nothing (you are still starting, or your event loop
-  is busy), however long. It goes when a frame shows it, or five seconds
-  after your first frame since the last key when none does. The keys still
-  reach you as typed and in order, so a Return typed after the text sends
-  it. On iPhone and iPad the system's caret sits after it while the input
-  travels to you.
+  is busy), however long. It goes when a frame shows it. When none does, it
+  goes five seconds after your first frame since the last key, but not
+  before you drew five frames since that key: earlier ones may have left
+  before you read it. The keys still reach you as typed and in order, so a
+  Return typed after the text sends it. On iPhone and iPad the system's
+  caret sits after it while the input travels to you.
+- After a key or paste whose effect Tern cannot foresee, no `edit` replaces
+  typing you have not shown until you show it, one second passed since you
+  drew five frames after it (they tell that you read it), or a time limit ends
+  the wait (a minute after a frame, five minutes without one). What replaces
+  only text typed since that key reaches you as ⌫ and typed text; anything
+  else reaches you as the key or text it is, at your `cursor`.
+- A message sent from a prompt composer (Return, or a click on
+  `omp.composer.send`) stays drawn whole, dimmed, while you still show an
+  older part of it. It goes once you show an empty text or a draft of your
+  own, one second after you drew five frames since the Return (they tell
+  that you read it), five seconds after your first frame since if you show
+  all of it (you did not take it), and otherwise a minute after that frame,
+  or five minutes after the Return. Typing and ⌫ after it draw below it.
+  Meanwhile native editing steps aside: its keys reach you as keys, and
+  undo does nothing. Set `sendable: false` while Return would not send.
 - While the link to a program on another machine is lost, a field keeps
   what is typed into it (and what was on its way when the link went) as a
   draft, drawn in place of your text; nothing goes to you. Once the link is
   back you get the draft as one `edit` replacing all your text, measured by
   `len` against the text you show; when that text moves on first (input
   that was already on its way), the `edit` comes again against it, until
-  you show the draft. A Return typed meanwhile reaches you after it.
+  you show the draft. A Return typed meanwhile reaches you after it. What
+  is typed after a message on its way, or after a key whose effect Tern
+  cannot foresee, is no draft: it reaches you as keys, behind that input.
 
 **Undo.** With the `undo` feature too, ⌘Z or ⌃Z (Ctrl+Z on PC keyboards) in a
 natively edited field goes to you as one `undo` event instead of a key, with

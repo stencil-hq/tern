@@ -30,6 +30,13 @@ const CTRL_G: &str = if stencil_termview::Keyboard::HOST.is_pc() {
 	"key Control+g"
 };
 
+/// omp's line break ⌃J (Ctrl+J), as [`CTRL_G`].
+const CTRL_J: &str = if stencil_termview::Keyboard::HOST.is_pc() {
+	"key Meta+j"
+} else {
+	"key Control+j"
+};
+
 /// Runs control line `line`; panics on an error.
 fn run(session: &mut Session<Tern>, line: &str) -> Option<Json> {
 	let (result, _) = session.control(line);
@@ -145,6 +152,127 @@ fn typing_right_after_select_all_replaces_the_whole_draft() {
 	assert_eq!(edit["to"], DRAFT.len(), "{edit}");
 	assert_eq!(edit["len"], DRAFT.len(), "no key reached the program ahead of it: {edit}");
 	assert_eq!(edit["text"], "k", "the first key replaces the selection: {edit}");
+}
+
+/// Lays the window out as a phone and taps the composer, which takes the
+/// keyboard.
+fn tap_composer(session: &mut Session<Tern>) {
+	for line in ["phone", "size 390 844 3", "wait 700"] {
+		run(session, line);
+	}
+	let ui = &session.app().ui;
+	let composer = ui.query_all("[data-role='omp.editor']").expect("selector")[0];
+	let at = ui.rect_now(composer).raw().center();
+	run(session, &format!("touch tap 1 {} {}", at.x, at.y));
+	run(session, "wait 500");
+}
+
+/// The composer's text as drawn, the typing the program has not echoed yet
+/// included, and whether it is marked as sent.
+fn composer(session: &mut Session<Tern>) -> (String, bool) {
+	let ui = &session.app().ui;
+	let found = |selector| ui.query_all(selector).expect("selector").first().copied();
+	let text = found(".sf-editor .sf-ed-text").expect("composer drawn");
+	(ui.text_content(text), found(".sf-editor.sent").is_some())
+}
+
+/// omp's frame `n` showing `text` in its composer, the caret at its end.
+fn answer(session: &mut Session<Tern>, n: u32, text: &str) {
+	let dir = tempfile::tempdir().expect("scratch directory");
+	let path = dir.path().join("answer.jsonl");
+	let frame = json!({"dir": "out", "verb": "f", "body": {"sf": "s:1", "s": n, "ops": [
+		["set", "n.input", {"text": text, "cursor": text.len()}]
+	]}});
+	fs::write(&path, format!("{frame}\n")).expect("write fixture");
+	run(session, &format!("surface-play {:?}", path.display().to_string()));
+	run(session, "wait 300");
+}
+
+/// Return pressed before the program echoed the last keys (typed, or composed
+/// by an input method) leaves the whole message drawn and marked as on its
+/// way, on the desktop and on a phone; what is typed next stays after it.
+#[test]
+fn a_draft_sent_to_a_busy_program_stays_whole_until_it_answers() {
+	for phone in [false, true] {
+		let mut session = open_draft(if phone { "sent-phone" } else { "sent-desktop" });
+		if phone {
+			tap_composer(&mut session);
+		}
+		let at = |typed: &str| format!("{}{typed}{}", &DRAFT[..CARET], &DRAFT[CARET..]);
+		for line in ["type \" one\"", "preedit \" tw\"", "commit \" two\"", "wait 100"] {
+			run(&mut session, line);
+		}
+		assert_eq!(composer(&mut session), (at(" one two"), false), "phone: {phone}");
+		// Far longer than the wait that dropped the typing.
+		for line in ["key Enter", "wait 10000"] {
+			run(&mut session, line);
+		}
+		assert_eq!(composer(&mut session), (at(" one two"), true), "phone: {phone}");
+		for line in ["type \"next\"", "wait 100"] {
+			run(&mut session, line);
+		}
+		assert_eq!(composer(&mut session), (at(" one two") + "\nnext", true), "phone: {phone}");
+		// The program takes the draft: only the typing after it is left.
+		answer(&mut session, 2, "");
+		assert_eq!(composer(&mut session), ("next".to_owned(), false), "phone: {phone}");
+	}
+}
+
+/// A line break or a paste the program has not shown yet has no certain
+/// drawing: the composer shows the program's text and marks nothing as sent.
+#[test]
+fn a_line_break_or_paste_before_return_marks_no_message() {
+	for key in ["key Shift+Enter", "key Alt+Enter", CTRL_J] {
+		let mut session = open_draft("sent-line-break");
+		for line in ["type \" one\"", key, "type \"two\"", "key Enter", "wait 100"] {
+			run(&mut session, line);
+		}
+		assert_eq!(composer(&mut session), (DRAFT.to_owned(), false), "{key}");
+	}
+	let mut session = open_draft("sent-paste");
+	run(&mut session, "type \"see \"");
+	let pane = session.app().session.focus_id().expect("omp's pane");
+	session.app().paste_into(pane, "src/main.rs", Vec::new());
+	for line in ["key Enter", "wait 100"] {
+		run(&mut session, line);
+	}
+	assert_eq!(composer(&mut session), (DRAFT.to_owned(), false));
+}
+
+/// Text of the chat is still selected and copied while a message is on its
+/// way, and the copy key never reaches the program, where it would drop what
+/// was typed since.
+#[test]
+fn the_chat_is_copied_while_a_message_is_on_its_way() {
+	let mut session = open_draft("sent-copy");
+	for line in ["type \" one\"", "key Enter", "type \"next\"", "wait 100"] {
+		run(&mut session, line);
+	}
+	let sent = composer(&mut session);
+	assert!(sent.1 && sent.0.ends_with("\nnext"), "{sent:?}");
+	for line in ["dblclick \"[data-id='s.0'] p\"", "wait 100"] {
+		run(&mut session, line);
+	}
+	assert!(session.app().ui.input().selection().is_some(), "a word of the chat is selected");
+	for line in ["key Meta+c", "wait 100"] {
+		run(&mut session, line);
+	}
+	assert_eq!(composer(&mut session), sent);
+}
+
+/// Another tab ends the drawing of a message on its way: back in its own,
+/// the composer shows what the program does.
+#[test]
+fn a_message_on_its_way_stops_drawing_once_another_tab_shows() {
+	let mut session = open_draft("sent-tab");
+	for line in ["type \" one\"", "key Enter", "wait 100"] {
+		run(&mut session, line);
+	}
+	assert!(composer(&mut session).1);
+	for line in ["tab new", "wait 300", "tab prev", "wait 300"] {
+		run(&mut session, line);
+	}
+	assert_eq!(composer(&mut session), (DRAFT.to_owned(), false));
 }
 
 #[test]

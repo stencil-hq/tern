@@ -106,8 +106,8 @@ use stencil_term::{
 	Key as TermKey, Mods,
 	surface::{Kind, part},
 };
-use stencil_termview::{Keyboard, Sending};
-use stencil_ui::{EditCommand, Key, KeyPress, Modifiers};
+use stencil_termview::{Grid, Keyboard, Sending};
+use stencil_ui::{Document, EditCommand, Key, KeyPress, Modifiers};
 use tern_surface::{EditOp, EditSent, kinds::editing::byte_to_utf16};
 
 use super::Tern;
@@ -525,6 +525,54 @@ pub fn publish(app: &mut Tern) {
 		show(app, old, false);
 	}
 	app.input.host_text = pane.filter(|&id| show(app, id, true));
+	if let Some(old) = app.input.tracked.filter(|&old| Some(old) != pane) {
+		let Tern { ui, session, stage, .. } = &mut *app;
+		if let Some(term) = session.pane(old).and_then(|p| p.term.as_ref())
+			&& let Some(view) = stage.surfaces_only_mut(old).and_then(|v| v.live_mut(term))
+		{
+			view.stop_sending(ui);
+		}
+	}
+	app.input.tracked = pane.filter(|&id| tracks(app, id));
+}
+
+/// Whether focused pane `id`'s composer follows what goes to its program
+/// ([`sent`]): a message is on its way from it, or the host's text system may
+/// read its text ([`tern_surface::View::readable`]).
+fn tracks(app: &Tern, id: u64) -> bool {
+	let Tern { ui, session, stage, .. } = app;
+	let Some(view) = session
+		.pane(id)
+		.and_then(|p| p.term.as_ref())
+		.zip(stage.surfaces(id))
+		.and_then(|(term, views)| views.editing(term))
+	else {
+		return false;
+	};
+	view.sending() || (stage.grid(ui, id).is_some_and(|g| at_field(ui, g)) && view.readable(ui))
+}
+
+/// Whether `grid`'s input has the keys and sits at its live surface's focused
+/// editor.
+fn at_field(ui: &Document, grid: &Grid) -> bool {
+	grid.at_surface_field() && ui.focused() == Some(grid.input())
+}
+
+/// Tells pane `id`'s composer which composition its grid's field holds now
+/// ([`tern_surface::View::compose`]), ahead of input that changes its text.
+///
+/// That input may have committed the one drawn last frame, and what the host
+/// reads holds still only until a composition ends.
+fn compose(app: &mut Tern, id: u64) {
+	let Tern { ui, session, stage, .. } = app;
+	let Some(preedit) = stage.grid(ui, id).map(|g| g.composition(ui).cloned()) else {
+		return;
+	};
+	if let Some(term) = session.pane(id).and_then(|p| p.term.as_ref())
+		&& let Some(views) = stage.surfaces_only_mut(id)
+	{
+		views.compose(ui, term, preedit.as_ref());
+	}
 }
 
 /// Publishes pane `id`'s composer while `shown` ([`publish`]), else takes
@@ -534,10 +582,10 @@ fn show(app: &mut Tern, id: u64, shown: bool) -> bool {
 	let Some(handle) = stage.grid_handle(id) else {
 		return false;
 	};
-	let Some((input, at_field)) = handle.get(ui).map(|g| (g.input(), g.at_surface_field())) else {
+	let Some((input, at_field)) = handle.get(ui).map(|g| (g.input(), at_field(ui, g))) else {
 		return false;
 	};
-	let shown = shown && at_field && ui.focused() == Some(input);
+	let shown = shown && at_field;
 	let text = stage
 		.surfaces_only_mut(id)
 		.zip(session.pane(id).and_then(|p| p.term.as_ref()))
@@ -558,9 +606,10 @@ pub fn published(app: &Tern, id: u64) -> bool {
 }
 
 /// Input is about to go to pane `id`'s program
-/// (`TermPolicy::sending`): while its composer is published, what it
+/// (`TermPolicy::sending`): while its composer follows it, what it
 /// does to the text is expected until the program shows it ([`sent`]):
-/// typing and a plain ⌫ are foreseen, other keys and pastes are not.
+/// typing, a plain ⌫ and the keys that send the draft are foreseen, other
+/// keys and pastes are not.
 /// A manual prompt takes over from Carly without waiting for a status change.
 pub fn sending(app: &mut Tern, id: u64, input: Sending<'_>) {
 	// The sleeping link sends the input or queues it behind the last local
@@ -580,6 +629,14 @@ pub fn sending(app: &mut Tern, id: u64, input: Sending<'_>) {
 	let sent = match input {
 		Sending::Text(text) => EditSent::Text(text),
 		Sending::Key(TermKey::Backspace, Mods::EMPTY, _) => EditSent::Backspace,
+		Sending::Key(key, mods, _)
+			if app
+				.session
+				.pane(id)
+				.is_some_and(|pane| submits_prompt(pane, key, mods)) =>
+		{
+			EditSent::Clear
+		},
 		Sending::Key(..) | Sending::Paste(_) => EditSent::Other,
 	};
 	self::sent(app, id, sent);
@@ -611,13 +668,14 @@ fn submits_prompt(pane: &Pane, key: TermKey, mods: Mods) -> bool {
 }
 
 /// Pane `id`'s program is about to get `sent` at its composer's caret:
-/// while the composer is published, the prediction of its text follows
-/// ([`tern_surface::View::sent`]), the composer draws it, and the host
+/// while the composer follows that ([`tracks`]), the prediction of its text
+/// does ([`tern_surface::View::sent`]), the composer draws it, and the host
 /// reads the result.
 pub fn sent(app: &mut Tern, id: u64, sent: EditSent<'_>) {
-	if !published(app, id) {
+	if app.input.tracked != Some(id) {
 		return;
 	}
+	compose(app, id);
 	let Tern { ui, session, stage, .. } = app;
 	let Some(term) = session.pane(id).and_then(|p| p.term.as_ref()) else {
 		return;
@@ -665,6 +723,8 @@ pub fn select(app: &mut Tern, id: u64, anchor: usize, focus: usize) -> bool {
 		keep_draft(app, id, false);
 	}
 	publish(app);
+	// The text that follows goes over the range, in the same turn too.
+	super::keys::publish(app);
 	app.render();
 	true
 }
@@ -872,6 +932,7 @@ fn edit(app: &mut Tern, op: EditOp<'_>) -> Option<bool> {
 	let id = focused_grid(app)?;
 	let wake = changes_text(op)
 		&& (app.session.settings.hibernate.wake_on_type || matches!(op, EditOp::Insert("/" | "@")));
+	compose(app, id);
 	let Tern { ui, session, stage, system, .. } = app;
 	let term = session
 		.pane_mut(id)

@@ -207,6 +207,48 @@ fn leaving_an_agent_tracks_actionable_exits_and_layer_changes() {
 	assert!(!leaves(&pane), "removing the exit invalidates its ancestors' stamp");
 }
 
+/// Escape stays the program's while it has yet to show typing, also after a
+/// key of unknown effect or a message, where no edit builds on that typing.
+#[test]
+fn leaving_an_agent_never_leaves_unshown_typing_behind() {
+	const OTHER: EditSent<'_> = EditSent::Other;
+	const CLEAR: EditSent<'_> = EditSent::Clear;
+	const HI: EditSent<'_> = EditSent::Text("hi");
+	const WAIT: EditSent<'_> = EditSent::Text("w");
+	let cases: [(&str, &[EditSent<'_>], bool); 7] = [
+		("", &[OTHER], true),
+		("", &[OTHER, WAIT], false),
+		("", &[OTHER, WAIT, EditSent::Backspace], true),
+		("", &[HI, CLEAR, WAIT], false),
+		("", &[HI, CLEAR, OTHER, WAIT], false),
+		("one", &[CLEAR], false),
+		("one", &[CLEAR, WAIT, EditSent::Backspace], false),
+	];
+	for (shown, keys, leaves) in cases {
+		let mut pane = Keyboard::new();
+		pane.screen.feed(
+			b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"t\",\"features\":[\"edit\"]}\x1b\\",
+		);
+		pane.frame(json!([
+			["add", "dock", "s1", null, {"id":"dock", "k":"col", "c":[
+				{"id":"col", "k":"col", "p":{"composerPart":"composer"}, "c":[
+					{"id":"exit", "k":"row", "p":{"composerPart":"exit", "actions":{"click":"root"}}},
+					{"id":"ed", "k":"editor", "p":{"text":shown, "cursor":shown.len()}}
+				]}
+			]}],
+			["focus", "ed"]
+		]));
+		for &key in keys {
+			pane.view.sent(&mut pane.ui, key);
+		}
+		pane.sync();
+		assert_eq!(pane.view.leaves_agent(&pane.ui, pane.surface()), leaves, "{shown:?} {keys:?}");
+		// The message stops drawing before the program read any of it.
+		pane.view.stop_sending(&mut pane.ui);
+		assert_eq!(pane.view.leaves_agent(&pane.ui, pane.surface()), leaves, "{shown:?} {keys:?}");
+	}
+}
+
 #[test]
 fn a_settled_fit_holds_while_only_another_part_of_the_window_lays_out() {
 	let mut ui = UiDocument::new();
@@ -400,6 +442,50 @@ fn a_draft_typed_while_the_link_is_lost_is_what_the_program_gets() {
 	pane.frame(json!([composer("abc def ghi", 11)]));
 	assert!(!pane.view.unsent(), "the program shows the draft");
 	assert!(edits(&mut pane).is_empty());
+}
+
+/// Typing after a message the lost link holds is no draft: its keys go
+/// behind the message, and nothing puts the text in a second time, though it
+/// equals the message or starts it.
+#[test]
+fn typing_after_a_draft_sent_into_a_lost_link_goes_after_it() {
+	let mut pane = Keyboard::new();
+	pane
+		.screen
+		.feed(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"t\",\"features\":[\"edit\",\"send\"]}\x1b\\");
+	pane.frame(json!([
+		["add", "dock", "s1", null, {"id":"dock", "k":"col", "c":[
+			{"id":"col", "k":"col", "p":{"composerPart":"composer"}, "c":[
+				{"id":"ed", "k":"editor", "p":{"text":"abc", "cursor":3}}
+			]}
+		]}],
+		["focus", "ed"]
+	]));
+	pane.sync();
+	for typed in ["ghi", "abc def", "abc"] {
+		pane.frame(json!([["set", "ed", {"text": "abc", "cursor": 3}]]));
+		pane.sync();
+		pane.view.sent(&mut pane.ui, EditSent::Text(" def"));
+		pane.view.sent(&mut pane.ui, EditSent::Clear);
+		pane.view.set_offline(true, pane.ui.now);
+		pane.view.sent(&mut pane.ui, EditSent::Text(typed));
+		pane.sync();
+		assert!(!pane.view.unsent(), "{typed}: the link keeps it all");
+		pane.view.set_offline(false, pane.ui.now);
+		for shown in ["abc", "abc def", "", typed] {
+			pane.frame(json!([["set", "ed", {"text": shown, "cursor": shown.len()}]]));
+			pane.sync();
+			let edit = pane
+				.view
+				.take()
+				.into_iter()
+				.find(|out| matches!(out, Output::Event(event) if event["ev"] == "edit"));
+			assert!(edit.is_none(), "{typed}: shown {shown:?}");
+		}
+		pane.view.sent(&mut pane.ui, EditSent::Clear);
+		pane.frame(json!([["set", "ed", {"text": "", "cursor": 0}]]));
+		pane.sync();
+	}
 }
 
 #[test]

@@ -2169,6 +2169,9 @@ pub struct Editing {
 	/// once the link is back sees to it until it settles
 	/// ([`kinds::editor::resend`]).
 	pub(crate) waiting: bool,
+	/// The link is back while a message was on its way: the next sync stops
+	/// drawing it ([`kinds::editor::stop_sending`]).
+	pub(crate) settle: bool,
 }
 
 /// Pointer actions: each node's `actions` prop, and the actions waiting

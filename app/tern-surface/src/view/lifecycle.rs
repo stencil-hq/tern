@@ -136,6 +136,8 @@ impl View {
 	pub fn switch_chat(&mut self, ui: &mut stencil_ui::Document, surface: &Surface) {
 		let mut st = self.st.borrow_mut();
 		st.replay(ui, surface.doc().epoch());
+		// A message on its way when the other chat took the pane.
+		stop_sending(ui, &mut st);
 		// Leaving display:none restarts CSS arrivals. Retained blocks
 		// don't pass through mount_block again when Main comes back.
 		for &el in &st.transcript.blocks.order {
@@ -231,6 +233,24 @@ impl View {
 		features.edit |= hibernated;
 		st.host.features = features;
 		st.host.native_edit = env.native_editing && st.host.features.edit;
+		if hibernated && !st.host.hibernated {
+			for kind in [Kind::Editor, Kind::Input] {
+				let ids: Vec<_> = st
+					.nodes
+					.entries_of_kind(kind)
+					.filter(|(_, m)| kinds::editor::unanswered(m))
+					.map(|(id, _)| id.clone())
+					.collect();
+				for id in ids {
+					if let Some(m) = st.nodes.get_mut(&id) {
+						kinds::editor::forget(ui, m);
+					}
+				}
+			}
+		}
+		if st.editing.settle {
+			stop_sending(ui, st);
+		}
 		st.host.hibernated = hibernated;
 		st.host.plain_links = env.plain_links;
 		// A device-mode change (desktop ↔ phone) redraws every phone-dependent
@@ -549,7 +569,7 @@ impl View {
 		}
 		// After the editors matched their expectations against the frame.
 		if drew.is_some() {
-			program_drew(&mut cx);
+			program_drew(&mut cx, surface.seq());
 		}
 		crate::transition::collect(&mut cx);
 		// After the regions drew the hosts; before `force` ends, which redraws

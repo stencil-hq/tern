@@ -1163,8 +1163,8 @@ fn correct(app: &mut Tern, id: u64, typo: &Misspelling, guess: &str) {
 		return;
 	};
 	let event = stage
-		.surfaces(id)
-		.and_then(|views| views.live(term))
+		.surfaces_only_mut(id)
+		.and_then(|views| views.live_mut(term))
 		.and_then(|view| view.replace(typo, guess));
 	if let Some(event) = event {
 		term.respond(|s| s.surface_event(&event));

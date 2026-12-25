@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- A message sent while omp was busy could look cut short and unsent in the composer
+
 ## 1.0.4
 
 ### Added

@@ -744,6 +744,9 @@ pub struct Input {
 	/// The pane whose grid's input field shows its composer to the host's
 	/// text system ([`composer::publish`]).
 	pub host_text:  Option<u64>,
+	/// The focused pane while its composer follows what goes to its program
+	/// ([`composer::sent`]), whatever the host's text system reads of it.
+	pub tracked:    Option<u64>,
 }
 
 /// Window services and frame deadlines shared by the mounted views.

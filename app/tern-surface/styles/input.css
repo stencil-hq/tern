@@ -49,6 +49,15 @@
 	:is(.sf-editor, .sf-input).unsent .sf-ed-text {
 		color: var(--t2);
 	}
+	/* a draft sent that the program has not taken yet: after a moment, so a quick one never flickers */
+	:is(.sf-editor, .sf-input).sent .sf-ed-text {
+		color: var(--t2);
+		transition: color 0.2s var(--ease) 0.4s;
+	}
+	/* what is typed after it is not sent */
+	.sf-ed-next {
+		color: var(--tv-fg, var(--t1));
+	}
 	.sf-ed-scroll {
 		flex: 1;
 		min-width: 0;

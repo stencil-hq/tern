@@ -1082,6 +1082,513 @@ fn send_pressed_while_the_link_is_lost_goes_once_when_it_is_back() {
 	assert_eq!(actions(), ["send"]);
 }
 
+/// Return on a program that does not answer for ten seconds writes the text
+/// and one Return, whatever the composer draws meanwhile and while the user
+/// types on; the program's answers write nothing more. The send button sends
+/// the text whole though a list is open at the caret, whose row Return would
+/// accept.
+#[test]
+fn a_draft_sent_to_a_busy_program_goes_exactly_once() {
+	for (send_button, list) in [(false, false), (true, false), (true, true)] {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().unwrap();
+		let mut screen = chat_screen(1);
+		screen.feed(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"edit\",\"send\"]}\x1b\\");
+		let frame = serde_json::json!({"sf": "s1", "s": 2, "ops": [
+			["add", "send", "composer", null, {"id": "send", "k": "kbd", "p": {
+				"role": "omp.composer.send", "keys": ["enter"], "actions": {"click": "submit"},
+			}}],
+		]});
+		screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		if list {
+			let frame = serde_json::json!({"sf": "s1", "s": 3, "ops": [
+				["add", "layer", "s1", null, {"id": "layer", "k": "col", "c": [
+					{"id": "ac", "k": "overlay",
+						"p": {"anchor": {"caret": "ed"}, "role": "omp.autocomplete"},
+						"c": [{"id": "ac.list", "k": "list", "c": [
+							{"id": "ac.row", "k": "item", "p": {"label": "hello"}},
+						]}]},
+				]}],
+			]});
+			screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		}
+		let (term, rx) = capture_terminal(screen);
+		app.session.pane_mut(pane).unwrap().term = Some(term);
+		let mut t = 0.0;
+		// Frames 100 ms apart.
+		let mut play = |app: &mut Tern, frames: usize| {
+			for _ in 0..frames {
+				t += 100.0;
+				app.stage.reclaim_terms(&mut app.session);
+				deliver(app);
+				app.render();
+				frame_at(app, t);
+			}
+		};
+		// As the window does: the grid has its terminal while a key is handled.
+		let type_text = |app: &mut Tern, text: &str| {
+			for c in text.chars() {
+				app.stage.lend_terms(&mut app.session);
+				let taken = app.ui.handle_input(InputEvent::KeyDown {
+					key:      Key::Char(c),
+					mods:     Modifiers::default(),
+					repeat:   false,
+					physical: Default::default(),
+				});
+				if !taken {
+					app.ui.handle_input(InputEvent::Text(c.to_string()));
+				}
+				app.stage.reclaim_terms(&mut app.session);
+				deliver(app);
+			}
+		};
+		let drawn = |app: &Tern| {
+			let ui = &app.ui;
+			let ed = ui.query_all(".sf-editor").unwrap()[0];
+			let text = ui.query_all(".sf-editor .sf-ed-text").unwrap()[0];
+			(ui.text_content(text), ui.has_class(ed, "sent"))
+		};
+		play(&mut app, 5);
+		rx.drain().for_each(drop);
+		type_text(&mut app, "hello");
+		app.stage.lend_terms(&mut app.session);
+		if send_button {
+			let node = app.ui.query_all("[data-role='omp.composer.send']").unwrap()[0];
+			assert!(app.ui.click(node));
+		} else {
+			app.ui.handle_input(InputEvent::KeyDown {
+				key:      Key::Enter,
+				mods:     Modifiers::default(),
+				repeat:   false,
+				physical: Default::default(),
+			});
+		}
+		play(&mut app, 100);
+		assert_eq!(drawn(&app), ("hello".to_owned(), true), "button: {send_button}, list: {list}");
+		type_text(&mut app, "next");
+		play(&mut app, 100);
+		assert_eq!(drawn(&app), ("hello\nnext".to_owned(), true), "button: {send_button}");
+		// The answers: the draft taken, then the typing after it.
+		for (s, text) in [(3, "hello"), (4, ""), (5, "next")] {
+			let frame = serde_json::json!({"sf": "s1", "s": s + i32::from(list), "ops": [
+				["set", "ed", {"text": text, "cursor": text.len()}],
+			]});
+			let term = app.session.pane_mut(pane).unwrap().term.as_mut().unwrap();
+			term
+				.screen_mut()
+				.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+			play(&mut app, 5);
+		}
+		assert_eq!(drawn(&app), ("next".to_owned(), false), "button: {send_button}");
+		let bytes: Vec<u8> = rx.drain().flatten().collect();
+		let events: Vec<_> = captured_events(&bytes)
+			.into_iter()
+			.filter(|e| matches!(e["ev"].as_str(), Some("edit" | "send" | "action")))
+			.map(|e| e["ev"].as_str().unwrap().to_owned())
+			.collect();
+		let mut keys = String::from_utf8(bytes).unwrap();
+		while let Some(from) = keys.find("\x1b_") {
+			let len = keys[from..].find("\x1b\\").expect("a whole event") + 2;
+			keys.replace_range(from..from + len, "");
+		}
+		if send_button {
+			assert_eq!((keys.as_str(), events.as_slice()), ("hellonext", &["action".to_owned()][..]));
+		} else {
+			assert_eq!((keys.as_str(), events.len()), ("hello\rnext", 0));
+		}
+	}
+}
+
+/// A word an input method commits is the composer's at once, though no frame
+/// passes since the composition: the keyboard reads it back with the commit,
+/// where any other text restarts Android's.
+#[test]
+fn a_committed_word_is_read_back_before_the_next_frame() {
+	let mut chat = Composing::new();
+	for (word, read) in [("hello", "hello"), (" world", "hello world")] {
+		chat.input(InputEvent::Preedit { text: word.to_owned(), cursor: None });
+		chat.play(2);
+		let before = read.strip_suffix(word).unwrap();
+		assert_eq!(chat.reads().as_deref(), Some(before), "held while it composes");
+		chat.input(InputEvent::Preedit { text: String::new(), cursor: None });
+		chat.input(InputEvent::Text(word.to_owned()));
+		assert_eq!(chat.reads().as_deref(), Some(read));
+		chat.play(2);
+		assert_eq!(chat.reads().as_deref(), Some(read));
+	}
+}
+
+/// A word composed since a message was on its way still draws, and sends
+/// whole, when the message is taken before Return commits the word.
+#[test]
+fn a_word_composed_across_a_message_taken_is_sent_whole() {
+	let mut chat = Composing::new();
+	let enter = || InputEvent::KeyDown {
+		key:      Key::Enter,
+		mods:     Modifiers::default(),
+		repeat:   false,
+		physical: Default::default(),
+	};
+	chat.input(InputEvent::Text("one".to_owned()));
+	chat.input(enter());
+	assert_eq!(chat.drawn(), ("one".to_owned(), true));
+	chat.input(InputEvent::Preedit { text: "two".to_owned(), cursor: None });
+	chat.play(2);
+	chat.show(2, "one");
+	chat.show(3, "");
+	assert_eq!(chat.drawn(), ("two".to_owned(), false), "the message is taken");
+	assert_eq!(chat.reads(), None, "held while it composes");
+	chat.input(InputEvent::Text("two".to_owned()));
+	assert_eq!(chat.reads().as_deref(), Some("two"));
+	chat.input(enter());
+	chat.play(5);
+	assert_eq!(chat.drawn(), ("two".to_owned(), true));
+	chat.show(4, "two");
+	chat.show(5, "");
+	assert_eq!(chat.drawn(), (String::new(), false));
+	let bytes: Vec<u8> = chat.written.drain().flatten().collect();
+	let written = String::from_utf8(bytes).unwrap();
+	for message in ["one\r", "two\r"] {
+		assert_eq!(written.matches(message).count(), 1, "{message:?} in {written:?}");
+	}
+}
+
+/// An omp chat whose empty composer an input method types into.
+struct Composing {
+	app:     Tern,
+	pane:    u64,
+	now:     f64,
+	/// What went to omp.
+	written: flume::Receiver<Vec<u8>>,
+}
+
+impl Composing {
+	fn new() -> Self {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().unwrap();
+		let mut screen = chat_screen(1);
+		screen.feed(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"edit\",\"send\"]}\x1b\\");
+		let (term, written) = capture_terminal(screen);
+		app.session.pane_mut(pane).unwrap().term = Some(term);
+		let mut chat = Self { app, pane, now: 0.0, written };
+		chat.play(5);
+		chat
+	}
+
+	/// Draws `frames` frames 100 ms apart.
+	fn play(&mut self, frames: usize) {
+		for _ in 0..frames {
+			self.now += 100.0;
+			self.app.stage.reclaim_terms(&mut self.app.session);
+			deliver(&mut self.app);
+			self.app.render();
+			frame_at(&mut self.app, self.now);
+		}
+	}
+
+	/// `event` as the window hands it over, with no frame after it.
+	fn input(&mut self, event: InputEvent) {
+		self.app.stage.lend_terms(&mut self.app.session);
+		self.app.ui.handle_input(event);
+		self.app.stage.reclaim_terms(&mut self.app.session);
+		deliver(&mut self.app);
+	}
+
+	/// The program shows `text` in its composer with its frame `s`.
+	fn show(&mut self, s: u32, text: &str) {
+		let frame = serde_json::json!({"sf": "s1", "s": s, "ops": [
+			["set", "ed", {"text": text, "cursor": text.len()}],
+		]});
+		let term = self.app.session.pane_mut(self.pane).unwrap().term.as_mut();
+		term
+			.unwrap()
+			.screen_mut()
+			.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		self.play(2);
+	}
+
+	/// The composer's text as the host's text system reads it.
+	fn reads(&self) -> Option<String> {
+		let ui = &self.app.ui;
+		let input = self.app.stage.grid(ui, self.pane)?.input();
+		ui.host_text(input).map(|host| host.text.clone())
+	}
+
+	/// The composer as drawn, and whether it marks a message as sent.
+	fn drawn(&self) -> (String, bool) {
+		let ui = &self.app.ui;
+		let ed = ui.query_all(".sf-editor").unwrap()[0];
+		let text = ui.query_all(".sf-editor .sf-ed-text").unwrap()[0];
+		(ui.text_content(text), ui.has_class(ed, "sent"))
+	}
+}
+
+/// A phone keyboard correcting a word typed after a key of unknown effect
+/// reaches the program as ⌫ and typed text behind it, never as
+/// an `edit` event and never as the word a second time.
+#[test]
+fn a_keyboard_correction_the_program_cannot_take_as_an_edit_goes_as_keys() {
+	for (word, with, keys_sent) in [
+		((3, 6), "the", "\x7f\x7f\x7fhe "),
+		((6, 7), "", "\x7f"),
+		((3, 7), "a\nb", "\x7f\x7f\x7f\x7fa\nb"),
+		// The word before that key stays; what is typed over it still goes.
+		((0, 3), "X", "X"),
+		((0, 3), "a\nb", "a\nb"),
+		((0, 3), "", ""),
+	] {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().unwrap();
+		let mut screen = chat_screen(1);
+		screen.feed(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"edit\",\"send\"]}\x1b\\");
+		let frame = serde_json::json!({"sf": "s1", "s": 2, "ops": [["set", "ed", {"text": "one", "cursor": 3}]]});
+		screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		let (term, rx) = capture_terminal(screen);
+		app.session.pane_mut(pane).unwrap().term = Some(term);
+		let mut t = 0.0;
+		let mut play = |app: &mut Tern| {
+			for _ in 0..5 {
+				t += 100.0;
+				app.stage.reclaim_terms(&mut app.session);
+				deliver(app);
+				app.render();
+				frame_at(app, t);
+			}
+		};
+		play(&mut app);
+		rx.drain().for_each(drop);
+		let key = InputEvent::KeyDown {
+			key:      Key::Escape,
+			mods:     Modifiers::default(),
+			repeat:   false,
+			physical: Default::default(),
+		};
+		for event in [
+			key,
+			InputEvent::Text("teh ".to_owned()),
+			InputEvent::Select { anchor: word.0, focus: word.1 },
+			if with.is_empty() {
+				InputEvent::KeyDown {
+					key:      Key::Backspace,
+					mods:     Modifiers::default(),
+					repeat:   false,
+					physical: Default::default(),
+				}
+			} else {
+				InputEvent::Text(with.to_owned())
+			},
+		] {
+			app.stage.lend_terms(&mut app.session);
+			app.ui.handle_input(event);
+			app.stage.reclaim_terms(&mut app.session);
+			deliver(&mut app);
+		}
+		play(&mut app);
+		let bytes: Vec<u8> = rx.drain().flatten().collect();
+		assert!(
+			captured_events(&bytes)
+				.iter()
+				.all(|event| event["ev"] != "edit")
+		);
+		let mut keys = String::from_utf8(bytes).unwrap();
+		while let Some(from) = keys.find("\x1b_") {
+			let len = keys[from..].find("\x1b\\").expect("a whole event") + 2;
+			keys.replace_range(from..from + len, "");
+		}
+		assert_eq!(keys, format!("\x1bteh {keys_sent}"));
+	}
+}
+
+/// Typing while the link to a remote chat is lost and back reaches the agent
+/// once, whatever was typed before it (a message it equals or starts, or
+/// none), when the program answers (before the draft is given up or after)
+/// and when Return is pressed (while the link is lost, or once it is back
+/// and before the program answers). No older text draws as sent.
+#[test]
+fn typing_around_a_lost_link_is_sent_exactly_once() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	};
+
+	/// A link that keeps what is written while its flag is set, as a remote
+	/// host's does.
+	struct Holding(flume::Sender<Vec<u8>>, Arc<AtomicBool>);
+	impl stencil_term::Link for Holding {
+		fn write(&mut self, bytes: &[u8]) {
+			self.0.send(bytes.to_vec()).unwrap();
+		}
+
+		fn holds_input(&self) -> bool {
+			self.1.load(Ordering::Relaxed)
+		}
+
+		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
+
+		fn exit_status(&mut self) -> Option<i32> {
+			None
+		}
+
+		fn clear(&mut self) {}
+	}
+
+	/// The program: its composer's text and the messages it was sent.
+	#[derive(Default)]
+	struct Program {
+		text: String,
+		sent: Vec<String>,
+	}
+	impl Program {
+		/// Reads `input` in order, as docs/src/protocol/input.md has it.
+		fn read(&mut self, input: &str) {
+			let mut rest = input;
+			while let Some(c) = rest.chars().next() {
+				if rest.starts_with("\x1b_") {
+					let (event, after) = rest.split_once("\x1b\\").expect("a whole event");
+					rest = after;
+					if let Some(event) = event.strip_prefix("\x1b_tsp;e;") {
+						let event: serde_json::Value = serde_json::from_str(event).unwrap();
+						let at = |name: &str| event[name].as_u64().unwrap() as usize;
+						if event["ev"] == "edit" && at("len") == self.text.len() {
+							let with = event["text"].as_str().unwrap();
+							self.text.replace_range(at("from")..at("to"), with);
+						}
+					}
+					continue;
+				}
+				rest = &rest[c.len_utf8()..];
+				if c == '\r' {
+					self.sent.push(std::mem::take(&mut self.text));
+				} else {
+					self.text.push(c);
+				}
+			}
+		}
+	}
+
+	// The text shown first, the message sent before the typing, the typing.
+	let cases = [
+		("", Some("yes"), "yes"),
+		("", Some("run the tests"), "run the"),
+		("", Some("one"), "two"),
+		("abc", None, " def"),
+	];
+	for (shown, message, typed) in cases {
+		for typed_lost in [false, true] {
+			for return_lost in [false, true] {
+				for busy in [10, 80] {
+					let case = format!("{message:?} {typed:?} {typed_lost} {return_lost} {busy}");
+					let mut app =
+						Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+					app.ui.set_viewport(1280.0, 800.0, 1.0);
+					let pane = app.session.focus_id().unwrap();
+					let mut screen = chat_screen(1);
+					screen.feed(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"edit\",\"send\"]}\x1b\\");
+					let show = |screen: &mut stencil_term::Screen, s: u32, text: &str| {
+						let frame = serde_json::json!({"sf": "s1", "s": s, "ops": [
+							["set", "ed", {"text": text, "cursor": text.len()}],
+						]});
+						screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+					};
+					show(&mut screen, 2, shown);
+					let (tx, rx) = flume::unbounded();
+					let lost = Arc::new(AtomicBool::new(false));
+					app.session.pane_mut(pane).unwrap().term = Some(stencil_term::Terminal::remote(
+						screen,
+						Holding(tx, Arc::clone(&lost)),
+						&stencil_term::Inbox::new(),
+					));
+					let mut t = 0.0;
+					// Frames 100 ms apart; the texts drawn as sent.
+					let mut play = |app: &mut Tern, frames: usize| {
+						let mut marked = Vec::new();
+						for _ in 0..frames {
+							t += 100.0;
+							app.stage.reclaim_terms(&mut app.session);
+							deliver(app);
+							app.render();
+							frame_at(app, t);
+							let ui = &app.ui;
+							if ui.has_class(ui.query_all(".sf-editor").unwrap()[0], "sent") {
+								let text = ui.query_all(".sf-editor .sf-ed-text").unwrap()[0];
+								marked.push(ui.text_content(text));
+							}
+						}
+						marked
+					};
+					let press = |app: &mut Tern, key: Key| {
+						app.stage.lend_terms(&mut app.session);
+						let taken = app.ui.handle_input(InputEvent::KeyDown {
+							key,
+							mods: Modifiers::default(),
+							repeat: false,
+							physical: Default::default(),
+						});
+						if let (Key::Char(c), false) = (key, taken) {
+							app.ui.handle_input(InputEvent::Text(c.to_string()));
+						}
+						app.stage.reclaim_terms(&mut app.session);
+						deliver(app);
+					};
+					let write = |app: &mut Tern, text: &str| {
+						text.chars().for_each(|c| press(app, Key::Char(c)));
+					};
+					play(&mut app, 5);
+					rx.drain().for_each(drop);
+
+					if let Some(message) = message {
+						write(&mut app, message);
+						press(&mut app, Key::Enter);
+					}
+					if !typed_lost {
+						write(&mut app, typed);
+					}
+					play(&mut app, 2);
+					lost.store(true, Ordering::Relaxed);
+					play(&mut app, 2);
+					if typed_lost {
+						write(&mut app, typed);
+					}
+					if return_lost {
+						press(&mut app, Key::Enter);
+					}
+					play(&mut app, 2);
+					lost.store(false, Ordering::Relaxed);
+					play(&mut app, 2);
+					if !return_lost {
+						press(&mut app, Key::Enter);
+					}
+					let marked = play(&mut app, busy);
+					assert!(marked.iter().all(|text| shown.is_empty() || text != shown), "{case}");
+
+					// It reads on, showing every step, until long after a
+					// draft is given up.
+					let mut program = Program { text: shown.to_owned(), sent: Vec::new() };
+					let mut s = 3;
+					for _ in 0..20 {
+						for input in rx.drain() {
+							program.read(std::str::from_utf8(&input).unwrap());
+							let term = app.session.pane_mut(pane).unwrap().term.as_mut().unwrap();
+							show(term.screen_mut(), s, &program.text);
+							s += 1;
+							play(&mut app, 1);
+						}
+						play(&mut app, 5);
+					}
+					let mut wanted: Vec<_> = message.map(str::to_owned).into_iter().collect();
+					wanted.push(format!("{shown}{typed}"));
+					assert_eq!((program.sent, program.text.as_str()), (wanted, ""), "{case}");
+				}
+			}
+		}
+	}
+}
+
 fn captured_events(bytes: &[u8]) -> Vec<serde_json::Value> {
 	std::str::from_utf8(bytes)
 		.unwrap()

@@ -131,7 +131,9 @@ pub use self::{
 	haptic::Haptic,
 	kinds::{
 		editing::{Op as EditOp, Sent as EditSent},
-		editor::{Copied, CopiedDecor, Edited, Misspelling, OMP_RICHTEXT_FLAVOR, OMP_RICHTEXT_MIME},
+		editor::{
+			Copied, CopiedDecor, Edited, Misspelling, OMP_RICHTEXT_FLAVOR, OMP_RICHTEXT_MIME, Retype,
+		},
 		meter::Wave,
 		run::{Ran, RunId, Shell},
 	},
