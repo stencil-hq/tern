@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- The DevTools Recorder no longer crashes when you edit, delete or replay steps right after pressing a key
+
 ## 1.0.4
 
 ### Added
