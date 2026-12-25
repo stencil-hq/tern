@@ -55,6 +55,12 @@ impl Entry {
 	pub fn name(&self) -> &str {
 		self.rel.rsplit('/').next().unwrap_or(&self.rel)
 	}
+
+	/// Its path, listed below `dir`: a POSIX host's keeps `/` on any client, a
+	/// Windows host's gets `\` from a Windows client and `/` from another.
+	pub fn under(&self, dir: &Path) -> PathBuf {
+		stencil_files::proto::join(dir, self.rel.as_bytes())
+	}
 }
 
 /// Sorts `entries` into Files' order ([`stencil_files::sort::order`]:

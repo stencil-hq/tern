@@ -290,18 +290,22 @@ pub fn join(dir: &Path, path: &Path) -> PathBuf {
 	out
 }
 
+/// The folder holding `path`, by the rules of the host that owns it; `None`
+/// for a root, a Windows host's (`C:\`) on any machine too.
+pub fn parent(path: &Path) -> Option<&Path> {
+	match path.to_str().filter(|text| !text.starts_with('/')) {
+		Some(text) if windows_absolute(text).is_some() => {
+			windows_split(text).map(|(dir, _)| Path::new(dir))
+		},
+		_ => path.parent(),
+	}
+}
+
 /// `path`'s sibling `name`, spelled as the file tree spells its entries.
 /// `name` is one name whatever it looks like: a POSIX host may hold a file
 /// called `C:`.
 pub fn with_file_name(path: &Path, name: &str) -> PathBuf {
-	let parent = path
-		.to_str()
-		.filter(|text| !text.starts_with('/'))
-		.and_then(windows_split)
-		.map(|(dir, _)| Path::new(dir))
-		.or_else(|| path.parent())
-		.unwrap_or(path);
-	stencil_files::proto::join(parent, name.as_bytes())
+	stencil_files::proto::join(parent(path).unwrap_or(path), name.as_bytes())
 }
 
 /// Local file trees run in the window, bypassing the daemon's translation
@@ -791,6 +795,21 @@ mod tests {
 		assert_eq!(at("/x/y", Path::new(r"D:\proj")).as_os_str(), r"D:\x\y");
 		// `~` is still the home directory.
 		assert_eq!(at("~/notes.txt", cwd), Path::new("/home/me/notes.txt"));
+	}
+
+	#[test]
+	fn a_folder_s_parent_follows_its_hosts_rules_on_any_machine() {
+		for (path, expected) in [
+			("/home/me/project", Some("/home/me")),
+			("/home/me/C:", Some("/home/me")),
+			("/", None),
+			(r"C:\Users\me", Some(r"C:\Users")),
+			(r"C:\Users", Some(r"C:\")),
+			(r"C:\", None),
+			(r"\\box\share", None),
+		] {
+			assert_eq!(parent(Path::new(path)), expected.map(Path::new), "{path}");
+		}
 	}
 
 	#[test]
