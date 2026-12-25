@@ -444,6 +444,47 @@ fn cached_scope_roots_follow_nested_boundaries_and_moves() {
 }
 
 #[test]
+fn ancestor_change_before_scope_pseudo_invalidates_scoped_subjects() {
+	let mut doc = doc_with(
+		"@scope (#bar) {
+			html.outline :scope#bar { padding-left: 4px }
+			html.outline :scope#bar .item { margin-left: 6px }
+			html.divided :scope#bar { padding-left: 8px }
+			html.divided :scope#bar .item { margin-left: 12px }
+			html.accent :scope#bar .item:not(:scope) { margin-top: 9px }
+		}",
+	);
+	let html = doc.root();
+	let body = doc.body();
+	let bar = el(&mut doc, body, Tag::Div, "");
+	doc.set_attr(bar, "id", "bar");
+	let item = el(&mut doc, bar, Tag::Div, "item");
+	doc.add_class(html, "outline");
+
+	assert_eq!(px(&style(&mut doc, bar), Property::PaddingLeft), 4.0);
+	assert_eq!(px(&style(&mut doc, item), Property::MarginLeft), 6.0);
+	assert_eq!(px(&style(&mut doc, item), Property::MarginTop), 0.0);
+
+	// Switching directly between two ancestor classes whose rules all
+	// contain `:scope` must re-match both the scope root and descendants.
+	doc.remove_class(html, "outline");
+	doc.add_class(html, "divided");
+	assert_eq!(px(&style(&mut doc, bar), Property::PaddingLeft), 8.0);
+	assert_eq!(px(&style(&mut doc, item), Property::MarginLeft), 12.0);
+
+	doc.remove_class(html, "divided");
+	doc.add_class(html, "outline");
+	assert_eq!(px(&style(&mut doc, bar), Property::PaddingLeft), 4.0);
+	assert_eq!(px(&style(&mut doc, item), Property::MarginLeft), 6.0);
+
+	// `:not(:scope)` in an invalidation subject must not invert into `:not(*)`.
+	doc.add_class(html, "accent");
+	assert_eq!(px(&style(&mut doc, item), Property::MarginTop), 9.0);
+	doc.remove_class(html, "accent");
+	assert_eq!(px(&style(&mut doc, item), Property::MarginTop), 0.0);
+}
+
+#[test]
 fn saturated_descendant_keys_keep_scope_matching_and_other_keys_precise() {
 	let mut doc = doc_with(
 		".gate *, [data-mode] *, #panel * { padding-right:1px }

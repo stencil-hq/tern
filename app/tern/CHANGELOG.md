@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Switching between Outline and Divided in the widget editor did not update the bar preview until you closed the editor or switched windows
+
 ## 1.0.4
 
 ### Added
