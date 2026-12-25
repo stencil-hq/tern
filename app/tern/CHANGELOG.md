@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- Opening a new window or the quick terminal no longer connects to every saved remote host
+
 ## 1.0.4
 
 ### Added

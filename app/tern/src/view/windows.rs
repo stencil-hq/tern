@@ -1557,7 +1557,14 @@ fn show(
 			r.keys.insert(given.clone());
 		});
 	}
-	session.join_daemon(client, welcome);
+	let restore = match &action {
+		Open::Restore => crate::session::hosts::RestoreIntent::Restore,
+		Open::Quick => crate::session::hosts::RestoreIntent::Quick,
+		Open::New { .. } => crate::session::hosts::RestoreIntent::Fresh,
+		#[cfg(target_os = "linux")]
+		Open::Launch(_) => crate::session::hosts::RestoreIntent::Fresh,
+	};
+	session.join_daemon(client, welcome, restore);
 	let mut app = Tern::new(session);
 	super::account::share(owner, &mut app);
 	stencil_kit::set_glass(&mut app.ui);

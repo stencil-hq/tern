@@ -2067,3 +2067,250 @@ fn attach_keeps_scrollback_that_arrives_before_a_snapshot_installs() {
 		.screen();
 	assert_eq!(screen2.history_len(), 1);
 }
+
+#[cfg(desktop)]
+#[test]
+fn fresh_desktop_windows_suppress_remote_host_reconnection() {
+	use std::time::{Duration, Instant};
+
+	let cfg = tempfile::tempdir().expect("config dir");
+	// SAFETY: nextest runs each test in its own process.
+	unsafe { std::env::set_var(crate::settings::CONFIG_DIR_ENV, cfg.path()) };
+	std::fs::write(cfg.path().join("hosts"), "me@127.0.0.1:42001\nme@127.0.0.2:42002\n")
+		.expect("hosts file");
+
+	let sock_dir = tempfile::tempdir().expect("socket dir");
+	let socket = crate::daemon::private_socket(sock_dir.path());
+	let served = socket.clone();
+	stencil_thread::Builder::new("tern-test-daemon", stencil_thread::Qos::User)
+		.spawn(move || crate::daemon::serve(&served))
+		.expect("daemon thread");
+	let connect = |key: &str, attach: Attach| {
+		let deadline = Instant::now() + Duration::from_secs(5);
+		loop {
+			match Client::connect_window(&socket, key, attach) {
+				Ok(pair) => return pair,
+				Err(error) => assert!(Instant::now() < deadline, "daemon unavailable: {error}"),
+			}
+			thread::sleep(Duration::from_millis(5));
+		}
+	};
+	let new_session = || {
+		let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
+		// Non-ephemeral so restore_hosts reads the isolated hosts file.
+		s.ephemeral = false;
+		s
+	};
+	let remotes = |s: &Session| -> Vec<String> {
+		s.hosts()
+			.iter()
+			.filter(|h| !h.is_local())
+			.map(|h| h.address().to_owned())
+			.collect()
+	};
+	let wake_session = |s: &mut Session| {
+		s.set_wake(Wake::Noop);
+	};
+
+	// 0. Cold first-window launch ("", layout: None) still restores saved
+	// hosts.
+	{
+		let mut s = new_session();
+		s.daemon.restore.get_or_insert(hosts::Restore {
+			intent: hosts::RestoreIntent::Launch,
+			shown:  None,
+			only:   None,
+		});
+		let (client, welcome) = connect("", Attach::Fresh);
+		assert_eq!(welcome.window.as_deref(), Some(""));
+		s.attach(client, welcome);
+		wake_session(&mut s);
+		assert_eq!(
+			remotes(&s),
+			["me@127.0.0.1:42001", "me@127.0.0.2:42002"],
+			"cold primary launch restores saved hosts"
+		);
+		s.close_window();
+	}
+
+	// 1. Fresh secondary window (Cmd+N / Open::New) — both wake orderings
+	// register zero remote hosts even with reconnect_hosts=true.
+	for wake_first in [false, true] {
+		let mut s = new_session();
+		s.set_window_key(String::from("2"));
+		if wake_first {
+			wake_session(&mut s);
+		}
+		let (client, welcome) = connect("2", Attach::Fresh);
+		s.join_daemon(client, welcome, hosts::RestoreIntent::Fresh);
+		if !wake_first {
+			wake_session(&mut s);
+		}
+		assert!(
+			remotes(&s).is_empty(),
+			"fresh window (wake_first={wake_first}) must not register remote hosts: {:?}",
+			remotes(&s)
+		);
+		// Rejoining the local daemon later must not re-arm host restoration.
+		let (client2, welcome2) = connect("2", Attach::Restore);
+		s.join_host(LOCAL, client2, welcome2, true, None);
+		assert!(remotes(&s).is_empty(), "rejoin must not restore hosts on a fresh window");
+		s.close_window();
+	}
+
+	// 2. First-use Quick Terminal (no saved workspace; even if the daemon
+	// synthesizes a startup-only `windows` envelope) registers zero remote
+	// hosts.
+	{
+		let mut s = new_session();
+		s.set_window_key(String::from(crate::daemon::QUICK_WINDOW));
+		let (client, welcome) = connect(crate::daemon::QUICK_WINDOW, Attach::Restore);
+		s.join_daemon(client, welcome, hosts::RestoreIntent::Quick);
+		wake_session(&mut s);
+		assert!(remotes(&s).is_empty(), "first-use quick terminal starts local-only");
+		s.leave_daemon();
+	}
+
+	// 3. Quick Terminal with a local-only saved layout (shown: None) stays
+	// local-only instead of reconnecting every saved host.
+	{
+		let mut s = new_session();
+		s.set_window_key(String::from(crate::daemon::QUICK_WINDOW));
+		let (client, mut welcome) = connect(crate::daemon::QUICK_WINDOW, Attach::Restore);
+		welcome.layout = Some(serde_json::to_string(&s.structure(LOCAL)).expect("layout json"));
+		s.join_daemon(client, welcome, hosts::RestoreIntent::Quick);
+		wake_session(&mut s);
+		assert!(remotes(&s).is_empty(), "local-only quick terminal stays local-only");
+		s.leave_daemon();
+	}
+
+	// 4. Quick Terminal with a saved remote foreground restores ONLY that host
+	// and waits for it before creating a local default session.
+	{
+		let mut s = new_session();
+		s.set_window_key(String::from(crate::daemon::QUICK_WINDOW));
+		let (client, mut welcome) = connect(crate::daemon::QUICK_WINDOW, Attach::Restore);
+		let remote_only = Structure {
+			shown: Some(hosts::Shown {
+				host:  String::from("me@127.0.0.1:42001"),
+				space: 1,
+				tab:   Some(1),
+			}),
+			..Structure::default()
+		};
+		welcome.layout = Some(serde_json::to_string(&remote_only).expect("layout json"));
+		s.join_daemon(client, welcome, hosts::RestoreIntent::Quick);
+		assert!(
+			s.attached.remote_first.is_some(),
+			"quick terminal with saved remote foreground waits for that host"
+		);
+		wake_session(&mut s);
+		assert_eq!(
+			remotes(&s),
+			["me@127.0.0.1:42001"],
+			"quick terminal restores only its saved foreground remote host"
+		);
+		s.leave_daemon();
+	}
+
+	// 5. Primary launch beside an active Window 1 receiving a freshly minted
+	// numbered key with no workspace (or startup-only layout) starts
+	// local-only.
+	let (holder, holder_welcome) = connect("", Attach::Fresh);
+	assert_eq!(holder_welcome.window.as_deref(), Some(""), "holder claims the primary key");
+	{
+		let mut s = new_session();
+		s.daemon.restore.get_or_insert(hosts::Restore {
+			intent: hosts::RestoreIntent::Launch,
+			shown:  None,
+			only:   None,
+		});
+		let (client, welcome) = connect("", Attach::Fresh);
+		assert_ne!(welcome.window.as_deref(), Some(""), "assigned a fresh numbered key");
+		s.attach(client, welcome);
+		wake_session(&mut s);
+		assert!(
+			remotes(&s).is_empty(),
+			"primary launch assigned fresh numbered key must not restore hosts"
+		);
+		s.leave_daemon();
+	}
+	{
+		// Synthetic startup-only layout (no local spaces, no shown remote) on
+		// a freshly minted numbered key is not a workspace.
+		let mut s = new_session();
+		s.daemon.restore.get_or_insert(hosts::Restore {
+			intent: hosts::RestoreIntent::Launch,
+			shown:  None,
+			only:   None,
+		});
+		let (client, mut welcome) = connect("", Attach::Fresh);
+		assert_ne!(welcome.window.as_deref(), Some(""), "assigned a fresh numbered key");
+		welcome.layout = Some(String::from(r#"{"windows":["3"]}"#));
+		s.attach(client, welcome);
+		wake_session(&mut s);
+		assert!(
+			remotes(&s).is_empty(),
+			"startup-only layout on fresh numbered key must not trigger restore"
+		);
+		s.leave_daemon();
+	}
+
+	// 6. Primary launch adopting an existing numbered workspace WITH layout
+	// still restores saved hosts.
+	{
+		let mut s = new_session();
+		s.daemon.restore.get_or_insert(hosts::Restore {
+			intent: hosts::RestoreIntent::Launch,
+			shown:  None,
+			only:   None,
+		});
+		let (client, mut welcome) = connect("", Attach::Fresh);
+		welcome.layout = Some(serde_json::to_string(&s.structure(LOCAL)).expect("layout json"));
+		s.attach(client, welcome);
+		wake_session(&mut s);
+		assert_eq!(
+			remotes(&s),
+			["me@127.0.0.1:42001", "me@127.0.0.2:42002"],
+			"adopted numbered workspace still restores saved hosts"
+		);
+		s.leave_daemon();
+	}
+
+	// 7. Explicit Open::Restore and predecessor restore_windows preserve
+	// restore intent even when the daemon has no local layout.
+	{
+		let mut s = new_session();
+		s.set_window_key(String::from("9"));
+		let (client, welcome) = connect("9", Attach::Restore);
+		assert!(welcome.layout.is_none());
+		s.join_daemon(client, welcome, hosts::RestoreIntent::Restore);
+		wake_session(&mut s);
+		assert_eq!(
+			remotes(&s),
+			["me@127.0.0.1:42001", "me@127.0.0.2:42002"],
+			"explicit Open::Restore keeps restore intent without local layout"
+		);
+		s.leave_daemon();
+	}
+	{
+		let mut s = new_session();
+		s.restore_windows(vec![String::from("10")]);
+		s.daemon.restore.get_or_insert(hosts::Restore {
+			intent: hosts::RestoreIntent::Restore,
+			shown:  None,
+			only:   None,
+		});
+		let (client, welcome) = connect("10", Attach::Restore);
+		assert!(welcome.layout.is_none());
+		s.attach(client, welcome);
+		wake_session(&mut s);
+		assert_eq!(
+			remotes(&s),
+			["me@127.0.0.1:42001", "me@127.0.0.2:42002"],
+			"predecessor restore_windows keeps restore intent without local layout"
+		);
+		s.leave_daemon();
+	}
+	holder.detach();
+}

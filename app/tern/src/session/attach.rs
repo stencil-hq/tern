@@ -1022,14 +1022,32 @@ impl Session {
 	/// programs wait for the welcome, not its first frame.
 	#[cfg(native)]
 	pub fn attach_daemon(&mut self) {
-		self.daemon.restore.get_or_insert_default();
+		let intent = if self.attached.restore {
+			hosts::RestoreIntent::Restore
+		} else {
+			hosts::RestoreIntent::Launch
+		};
+		self
+			.daemon
+			.restore
+			.get_or_insert(hosts::Restore { intent, shown: None, only: None });
 		self.connect_daemon(DialMode::Launch);
 	}
 
 	/// A secondary window opens only once its worker has joined the daemon.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	pub(crate) fn join_daemon(&mut self, client: Client, welcome: Welcome) {
-		self.daemon.restore.get_or_insert_default();
+	pub(crate) fn join_daemon(
+		&mut self,
+		client: Client,
+		welcome: Welcome,
+		intent: hosts::RestoreIntent,
+	) {
+		if intent != hosts::RestoreIntent::Fresh {
+			self
+				.daemon
+				.restore
+				.get_or_insert(hosts::Restore { intent, shown: None, only: None });
+		}
 		self.attach(client, welcome);
 	}
 
@@ -1514,6 +1532,12 @@ impl Session {
 		} else {
 			welcome.window.clone()
 		};
+		#[cfg(native)]
+		let asked_key = if host == LOCAL {
+			self.window_key.clone()
+		} else {
+			String::new()
+		};
 		if host == LOCAL
 			&& let Some(key) = welcome.window
 		{
@@ -1593,6 +1617,10 @@ impl Session {
 		// Only a native window reconnects the remote hosts it showed,
 		// one whose sessions were all on a remote host (it kept none
 		// here) included.
+		#[cfg(desktop)]
+		let has_workspace = saved
+			.as_ref()
+			.is_some_and(|s| !s.spaces.is_empty() || s.shown.is_some());
 		#[cfg(native)]
 		let shown_remote = if host == LOCAL
 			&& !rejoin
@@ -1605,6 +1633,33 @@ impl Session {
 		} else {
 			None
 		};
+		// Fresh desktop windows, first-use/local-only Quick Terminals, and
+		// primary launches given a freshly minted numbered key start
+		// local-only instead of reconnecting every saved remote host.
+		#[cfg(desktop)]
+		if host == LOCAL && !rejoin {
+			let keep = match self.daemon.restore.as_mut() {
+				None => false,
+				Some(restore) => match restore.intent {
+					hosts::RestoreIntent::Fresh => false,
+					hosts::RestoreIntent::Restore => true,
+					hosts::RestoreIntent::Launch => {
+						has_workspace || !asked_key.is_empty() || self.window_key.is_empty()
+					},
+					hosts::RestoreIntent::Quick => {
+						if let Some(shown) = &restore.shown {
+							restore.only = Some(shown.host.clone());
+							true
+						} else {
+							false
+						}
+					},
+				},
+			};
+			if !keep {
+				self.daemon.restore = None;
+			}
+		}
 		let saved = saved.filter(|s| !s.spaces.is_empty());
 		let rebased = edits.is_some() && saved.is_some();
 		let saved = match (saved, edits) {
@@ -1660,8 +1715,14 @@ impl Session {
 			#[cfg(native)]
 			let waits = host == LOCAL && {
 				let reconnects = !self.ephemeral && self.settings.reconnect_hosts;
+				let only = self
+					.daemon
+					.restore
+					.as_ref()
+					.and_then(|restore| restore.only.clone());
 				self.wait_for_remote(shown_remote, |address| {
 					reconnects
+						&& only.as_deref().is_none_or(|only| only == address)
 						&& crate::daemon::remote::hosts()
 							.iter()
 							.any(|saved| saved.spec.to_string() == address)

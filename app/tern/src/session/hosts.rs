@@ -789,12 +789,34 @@ pub struct Offered {
 	pub name:    String,
 }
 
+/// Why a window asks to reconnect saved remote hosts once its local daemon
+/// settles.
+#[cfg(native)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RestoreIntent {
+	/// A launch's primary window (`attach_daemon` without predecessor keys).
+	#[default]
+	Launch,
+	/// An explicitly restored window (restart replacement or `Open::Restore`).
+	Restore,
+	/// An explicitly fresh desktop window (`Open::New`, Linux `Open::Launch`).
+	Fresh,
+	/// Quick Terminal (`Open::Quick`): local-only unless it had a saved remote
+	/// foreground session.
+	Quick,
+}
+
 /// Remote hosts to reconnect to at the next wake (a relaunch).
 #[cfg(native)]
 #[derive(Clone, Debug, Default)]
 pub(super) struct Restore {
+	/// Why this window asks to restore remote hosts.
+	pub intent: RestoreIntent,
 	/// The remote session the window showed last, to show again.
-	pub shown: Option<Shown>,
+	pub shown:  Option<Shown>,
+	/// Narrow restoration to one saved host address (e.g. a Quick Terminal
+	/// resuming its saved remote foreground).
+	pub only:   Option<String>,
 }
 
 /// How long a remote client waits before reconnect attempt `attempt`
@@ -2476,6 +2498,9 @@ impl Session {
 		};
 		for (i, remote::SavedHost { spec, name }) in saved.into_iter().enumerate() {
 			let address = spec.to_string();
+			if restore.only.as_deref().is_some_and(|only| only != address) {
+				continue;
+			}
 			if self.hosts.iter().any(|h| h.address() == address) {
 				continue;
 			}

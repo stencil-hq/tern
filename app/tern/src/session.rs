@@ -464,7 +464,9 @@ impl LocalDaemon {
 	/// The saved structure showed `shown` last: a restore of the remote
 	/// hosts, when one is asked for, shows it again.
 	fn restore_shown(&mut self, shown: Option<hosts::Shown>) {
-		self.restore = self.restore.take().map(|_| hosts::Restore { shown });
+		if let Some(restore) = &mut self.restore {
+			restore.shown = shown;
+		}
 	}
 
 	/// Has the owning view take the opens it relays; false when it does
