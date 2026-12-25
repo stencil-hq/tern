@@ -946,4 +946,27 @@ mod tests {
 		stencil_window::update(&mut app, 300.0);
 		beside(&mut app);
 	}
+
+	/// The bar keeps its own text on one line; a card mounted in it still
+	/// wraps a sentence longer than its width.
+	#[test]
+	fn a_sentence_wraps_inside_its_card() {
+		let settings = Settings { widgets: vec![Placed::new("load")], ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.widgets.feeds.fixture(stencil_time::clock::now());
+		app.render();
+		stencil_window::update(&mut app, 0.0);
+		let widget = super::super::slot_at(&app, 0).unwrap();
+		show(&mut app, widget, true);
+		stencil_window::update(&mut app, 1000.0);
+		let card = app.widgets.cards.active.expect("the card shows").1.root;
+		let sentence = app.ui.query_all(".wgc-load-say > span").unwrap()[1];
+		let (card, text) = (app.ui.rect(card).raw(), app.ui.rect(sentence).raw());
+		assert!(text.w > 0.0 && text.h > 16.0, "more than one line: {text:?}");
+		assert!(
+			text.x >= card.x + 12.0 && text.x + text.w <= card.x + card.w - 12.0,
+			"{text:?} within the padding of {card:?}"
+		);
+	}
 }

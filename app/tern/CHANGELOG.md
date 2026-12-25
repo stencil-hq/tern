@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Long sentences in a status bar widget's card, such as the Load average verdict, ran past the card's edge instead of wrapping
+
 ## 1.0.4
 
 ### Added
