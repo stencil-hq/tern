@@ -1006,6 +1006,13 @@ mod tests {
 	}
 
 	#[test]
+	fn unscroll_below_a_header_leaves_scrollback_alone() {
+		let s = screen(6, 4, "hist\r\nheader\r\na\r\nb\r\nfooter\x1b[2;3r\x1b[1+T");
+		assert_eq!(rows(&s), ["header", "", "a", "footer"]);
+		assert_eq!(s.history_len(), 1);
+	}
+
+	#[test]
 	fn unscroll_fills_from_the_scrollback() {
 		let mut s = screen(5, 3, "one\r\ntwo\r\nthree\r\nfour\r\nfive");
 		let viewport = rows(&s);

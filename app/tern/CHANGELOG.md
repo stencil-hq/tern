@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Scrolling back down in a terminal app could replace its fixed header with a line from scrollback
+
 ## 1.0.4
 
 ### Added
