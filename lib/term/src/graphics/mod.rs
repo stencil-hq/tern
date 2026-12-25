@@ -614,6 +614,19 @@ impl Graphics {
 
 	// Command handling {{{
 
+	/// Whether `cmd` is a trailing direct continuation chunk for an upload
+	/// whose image was already removed.
+	fn is_orphaned_continuation(&self, cmd: &Command) -> bool {
+		self.loading.aborted
+			&& cmd.action.is_none()
+			&& cmd.transmission.unwrap_or(Transmission::Direct) == Transmission::Direct
+			&& cmd.id == 0
+			&& cmd.image_number == 0
+			&& cmd.data_width == 0
+			&& cmd.data_height == 0
+			&& cmd.format == 0
+	}
+
 	/// The action of a command, filling in the default for a chunk that carries
 	/// no `a` key: a chunk of an animation frame upload continues that upload,
 	/// everything else is a transmission.
@@ -621,7 +634,7 @@ impl Graphics {
 		if let Some(action) = cmd.action {
 			return action;
 		}
-		if self.loading.loading_for.is_some()
+		if (self.loading.loading_for.is_some() || self.is_orphaned_continuation(cmd))
 			&& self.loading.start_command.action == Some(Action::Frame)
 		{
 			return Action::Frame;
@@ -651,7 +664,8 @@ impl Graphics {
 		// What `handle_add` takes the command for: the start of an upload,
 		// or a chunk continuing the one in progress.
 		let direct = cmd.transmission.unwrap_or(Transmission::Direct) == Transmission::Direct;
-		let first = !(direct && self.loading.loading_for.is_some());
+		let first =
+			!(direct && (self.loading.loading_for.is_some() || self.is_orphaned_continuation(cmd)));
 		let added = self.handle_add(cmd, data, iid, is_query, reply);
 		// An upload from a file, a temporary file or shared memory is relayed
 		// as a direct one is: the host has read (and for the last two,
@@ -710,6 +724,14 @@ impl Graphics {
 		is_query: bool,
 		reply: &mut Reply,
 	) -> Option<u64> {
+		if self.is_orphaned_continuation(cmd) {
+			self.loading.aborted = cmd.more;
+			reply.fail(
+				Code::EIlseq,
+				stencil_i18n::tr!("graphics_mod.more_payload_loading_refers_to_non_existent_image"),
+			);
+			return None;
+		}
 		let starts_upload = !(cmd.transmission.unwrap_or(Transmission::Direct)
 			== Transmission::Direct
 			&& self.loading.loading_for.is_some());
@@ -734,6 +756,7 @@ impl Graphics {
 		};
 		let image_id = if starts_upload {
 			self.loading.loading_for = None;
+			self.loading.aborted = false;
 			if command.data_width > MAX_IMAGE_DIMENSION || command.data_height > MAX_IMAGE_DIMENSION {
 				tracing::warn!(
 					width = command.data_width,
@@ -1352,6 +1375,7 @@ impl Graphics {
 			// A delete aborts an upload that is still in progress.
 			self.loading.release_buffers();
 		}
+		self.loading.aborted = false;
 		let spec = cmd.delete_action.unwrap_or_default();
 		let free = spec.free;
 		if cmd.placement_id == 0 {
@@ -1501,7 +1525,9 @@ impl Graphics {
 		// that describe the frame come from the command that started the
 		// upload, exactly as for a chunked image transmission.
 		let transmission = cmd.transmission.unwrap_or(Transmission::Direct);
-		let continuation = transmission == Transmission::Direct && self.loading.loading_for.is_some();
+		let orphaned = self.is_orphaned_continuation(cmd);
+		let continuation =
+			transmission == Transmission::Direct && (self.loading.loading_for.is_some() || orphaned);
 		let command: Command;
 		let cmd = if continuation {
 			let mut start = self.loading.start_command.clone();
@@ -1512,16 +1538,34 @@ impl Graphics {
 		} else {
 			cmd
 		};
+		if orphaned {
+			self.loading.aborted = cmd.more;
+			reply.fail(
+				Code::ENoEnt,
+				stencil_i18n::tr!(
+					"graphics_mod.animation_command_refers_to_non_existent_image_with_id_and_n",
+					id = cmd.id,
+					image_number = cmd.image_number
+				),
+			);
+			outcome.reply = reply.finish(ReplyHeader::from_command(cmd), false);
+			return;
+		}
+		self.loading.aborted = false;
 		if cmd.id == 0 && cmd.image_number == 0 && self.loading.loading_for.is_none() {
 			// Kitty logs "Add frame data command without image id or number"
 			// and answers nothing.
 			return;
 		}
-		let Some(image_id) = self
+		let Some((image_id, extra_frames)) = self
 			.loading
 			.loading_for
 			.map_or_else(|| self.lookup_image(cmd), |loading_for| Some(loading_for.image))
+			.and_then(|id| self.images.get(&id).map(|image| (id, image.frame_count())))
 		else {
+			if self.loading.loading_for.is_some() {
+				self.loading.release_buffers();
+			}
 			reply.fail(
 				Code::ENoEnt,
 				stencil_i18n::tr!(
@@ -1535,7 +1579,6 @@ impl Graphics {
 		};
 		// The frame number is 1-based; the two frames past the last one are the
 		// ones a new frame may take.
-		let extra_frames = self.images[&image_id].frame_count();
 		let mut frame_number = cmd.num_lines;
 		if frame_number == 0 || frame_number > extra_frames + 2 {
 			frame_number = extra_frames + 2;
@@ -2151,6 +2194,14 @@ impl Graphics {
 
 	/// Drop an image and everything it accounts for.
 	fn remove_image(&mut self, internal_id: u64) {
+		if self
+			.loading
+			.loading_for
+			.is_some_and(|loading| loading.image == internal_id)
+		{
+			self.loading.release_buffers();
+			self.loading.aborted = true;
+		}
 		if let Some(image) = self.images.remove(&internal_id) {
 			self.used_storage = self.used_storage.saturating_sub(image.used_storage);
 			self.touch();
@@ -2890,6 +2941,10 @@ struct LoadData {
 	start_command:    Command,
 	/// The image the upload belongs to, while an upload is in progress.
 	loading_for:      Option<LoadingFor>,
+	/// Whether the image for the last chunked upload was removed before the
+	/// upload finished, so trailing chunks are rejected without creating an
+	/// anonymous image.
+	aborted:          bool,
 }
 
 /// Which image an upload in progress belongs to.
@@ -3829,6 +3884,73 @@ mod tests {
 		game.clear(true);
 		assert!(game.visible_placements().is_empty());
 		assert_eq!(game.image_count(), 0);
+	}
+
+	#[test]
+	fn clearing_aborts_in_progress_chunked_uploads() {
+		let mut game = Graphics::new();
+		let ctx = ctx();
+
+		// Start a chunked root transmit without placing the image, clear the
+		// screen, and send a trailing continuation chunk: preserve the EILSEQ
+		// error for the original image ID and leave no empty image behind.
+		let _ = send(&mut game, &ctx, "a=t,f=32,i=1,s=1,v=1,m=1", &[]);
+		assert!(game.loading.loading_for.is_some());
+		assert_eq!(game.image_count(), 1);
+
+		game.clear(false);
+		assert!(game.loading.loading_for.is_none());
+		assert_eq!(game.image_count(), 0);
+
+		let trailing = send(&mut game, &ctx, "m=0", &[0, 0, 0, 255]);
+		assert!(reply(&trailing).starts_with("\u{1b}_Gi=1;EILSEQ:"));
+		assert!(game.loading.loading_for.is_none());
+		assert_eq!(game.image_count(), 0);
+
+		// Start another chunked transmit, clear, and send a=f with no id/number
+		// (ignored cleanly) and with the dropped id (ENOENT).
+		let _ = send(&mut game, &ctx, "a=t,f=32,i=1,s=1,v=1,m=1", &[]);
+		game.clear(false);
+		let no_id = send(&mut game, &ctx, "a=f", &[]);
+		assert!(no_id.reply.is_none());
+		assert_eq!(game.image_count(), 0);
+
+		let missing = send(&mut game, &ctx, "a=f,i=1", &[]);
+		assert!(reply(&missing).starts_with("\u{1b}_Gi=1;ENOENT:"));
+		assert_eq!(game.image_count(), 0);
+
+		// Start a chunked animation frame upload on an unplaced image, then clear
+		// and continue: reject with ENOENT and leave no empty image behind.
+		let ok = send(&mut game, &ctx, "a=t,f=32,i=2,s=1,v=1", &[0, 0, 0, 255]);
+		assert_eq!(reply(&ok), "\u{1b}_Gi=2;OK\u{1b}\\");
+		let _ = send(&mut game, &ctx, "a=f,i=2,s=1,v=1,m=1", &[]);
+		assert!(game.loading.loading_for.is_some());
+
+		game.clear(false);
+		assert!(game.loading.loading_for.is_none());
+		assert_eq!(game.image_count(), 0);
+
+		let cont = send(&mut game, &ctx, "m=0", &[0, 0, 0, 255]);
+		assert!(game.loading.loading_for.is_none());
+		assert_eq!(game.image_count(), 0);
+		assert!(reply(&cont).starts_with("\u{1b}_Gi=2,r=2;ENOENT:"));
+
+		// End-to-end through Screen::feed with ED 2, ED 3, and RIS.
+		for reset in [b"\x1b[2J".as_slice(), b"\x1b[3J".as_slice(), b"\x1bc".as_slice()] {
+			let mut screen = crate::Screen::new(80, 24);
+			screen.feed(b"\x1b_Ga=t,f=32,i=1,s=1,v=1,m=1;\x1b\\");
+			screen.feed(reset);
+			let _ = screen.take_replies();
+			screen.feed(b"\x1b_Ga=f;\x1b\\");
+			assert!(screen.take_replies().is_empty());
+			screen.feed(b"\x1b_Ga=f,i=1;\x1b\\");
+			let replies = screen.take_replies();
+			assert!(
+				std::str::from_utf8(&replies)
+					.unwrap_or("")
+					.starts_with("\u{1b}_Gi=1;ENOENT:")
+			);
+		}
 	}
 
 	#[test]

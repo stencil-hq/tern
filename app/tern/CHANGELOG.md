@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Clearing or resetting the terminal during a chunked Kitty graphics upload could crash Tern
+
 ## 1.0.4
 
 ### Added
