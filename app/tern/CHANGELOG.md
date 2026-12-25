@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Tern flashed on Android phones with PowerVR graphics, such as the Pixel 10 Pro, most of all while the keyboard opened or closed
+
 ## 1.0.4
 
 ### Added
