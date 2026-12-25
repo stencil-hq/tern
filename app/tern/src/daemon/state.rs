@@ -1652,7 +1652,9 @@ impl Store {
 		}
 	}
 
-	/// Waits for the last write.
+	/// Waits for the last write. The writer the next save starts knows none
+	/// of the panes saved before: each is saved whole again, or leaves the
+	/// state file.
 	pub(super) fn close(&mut self) {
 		self.tx = None;
 		if let Some(thread) = self.thread.take()

@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Panes could be missing after a session daemon restart when an earlier update had failed to switch the daemon to the new build
+- An update could end your programs when the session daemon was slow to save its sessions (Linux)
+
 ## 1.0.4
 
 ### Added

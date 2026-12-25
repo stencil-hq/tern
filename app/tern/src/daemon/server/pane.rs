@@ -115,7 +115,8 @@ pub(super) struct Pane {
 	/// Whether any field serialized into [`PaneState`] changed since this pane
 	/// was last snapshotted for incremental autosave.
 	pub(super) state_dirty:   bool,
-	/// Whether this pane has been sent to [`Store`] at least once.
+	/// Whether this pane has been sent to [`Store`] at least once since its
+	/// writer last started ([`Daemon::unpack`]).
 	pub(super) persisted:     bool,
 	/// Whether it sleeps ([`hibernate`](super::hibernate)): asleep, its
 	/// terminal is a one-cell stand-in and its output reaches nobody.
