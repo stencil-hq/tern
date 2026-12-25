@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Org files with accented or non-Latin letters in a `#+` line could not be shown formatted
+
 ## 1.0.4
 
 ### Added
