@@ -73,7 +73,7 @@ pub(crate) const COMMANDS: [&str; 35] = [
 /// Every command's syntax, a line each (some take two), as `tern <command>
 /// --help` and a wrong call show them (`crate::completion` completes every
 /// flag they name).
-pub(crate) const SYNTAX: [(&str, &str); 53] = [
+pub(crate) const SYNTAX: [(&str, &str); 54] = [
 	("ls", "tern ls [--json]                          "),
 	("inspect", "tern inspect [--json]                     "),
 	("new", "tern new session NAME [LAUNCH]            "),
@@ -111,6 +111,7 @@ pub(crate) const SYNTAX: [(&str, &str); 53] = [
 		 FILE]...",
 	),
 	("browser", "tern browser JSON [--timeout SECONDS]     "),
+	("browser", "tern browser --stdio                     "),
 	("browser", "tern browser extension add PATH|ZIP       "),
 	("browser", "tern browser extension list | remove ID   "),
 	("plugin", "tern plugin list                          "),
@@ -168,6 +169,7 @@ const SYNTAX_DESCRIPTIONS: [Option<&str>; SYNTAX.len()] = [
 	None,
 	None,
 	Some("daemon.cli.browser_summary"),
+	Some("daemon.cli.browser_stdio_summary"),
 	Some("daemon.cli.browser_extension_add_summary"),
 	Some("daemon.cli.browser_extension_list_summary"),
 	Some("daemon.cli.plugin_summary"),
@@ -864,6 +866,11 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 			io::ErrorKind::Unsupported,
 			stencil_i18n::tr!("daemon.cli.extensions_macos_only").into_owned(),
 		))),
+		("browser", []) if args.has("--stdio") => {
+			args.allow(&["--stdio"])?;
+			super::json::stdio()?;
+			Ok(ExitCode::SUCCESS)
+		},
 		("browser", [op]) => {
 			args.allow(&["--timeout"])?;
 			let timeout = args.timeout()?;

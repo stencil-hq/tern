@@ -15,6 +15,12 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- `tern browser` can open a page over the calling pane or explicitly target `@focused`
+
+#### Windows
+
+- WSL panes can open and drive browser blocks in their Tern window through Windows interop
+
 #### macOS
 
 - Settings › Agents › Notifications › Dock badge counts panes with unread requests, finished turns or failed turns, even with system notifications off

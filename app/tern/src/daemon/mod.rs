@@ -588,12 +588,11 @@
 //! or `{"error": {"kind", "message"}}`, [`browser_error`]) goes back as
 //! [`Reply::Browser`](wire::Reply::Browser) under the script's id. An op
 //! goes to the window its `block` lives in: the one whose `open` answered
-//! with it, until a `close` of it succeeds; else to the focused window of
-//! the script's key, else that key's window that said hello last, else the
-//! same among every key's (a JSON script always says the first window's
-//! key, though its pane may show in another window or the first may be
-//! closed). With no such window on this machine, the op goes to a client
-//! on another machine that runs browser ops (from
+//! with it, until a `close` of it succeeds; else to the focused or newest
+//! window of the pane's key (`owner` or the JSON hello's `pane`), else the
+//! script's key if no pane is known. A script without pane context can fall
+//! back to another local window. With no such window on this machine, the
+//! op goes to a client on another machine that runs browser ops (from
 //! [`wire::REMOTE_BROWSERS_LEVEL`] on; a desktop Tern attached over `tern
 //! remote serve` says so while this host's pages load through it) and
 //! shows the session the op belongs to, the window key of the pane its
@@ -617,8 +616,9 @@
 //! A program that does not link Tern (omp's `browser` tool, which finds the
 //! socket in `TERN_PANE_SOCKET`) sends the same ops in JSON frames instead
 //! (`json.rs`): `{"hello":{}}`, then `{"id":N,"browser":OP}` answered by
-//! `{"id":N,"browser":ANSWER}`. The relay serves it as any other script,
-//! and it depends on no protocol level. Its connection is a session: when
+//! `{"id":N,"browser":ANSWER}`. In WSL, clients can send these frames over
+//! `"$TERN_WSL_EXE" browser --stdio`; the bridge adds the calling pane to
+//! the hello. Its connection is a session: when
 //! it closes, every block its ops named and it did not `close` or `release`
 //! goes back to the user as if it had sent `release`.
 //!

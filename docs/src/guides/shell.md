@@ -117,6 +117,7 @@ integration needs nushell 0.103 or later.
 | `TERN_WINDOW_KEY` | Panes the daemon starts | The window the pane was opened in (empty: the first) |
 | `TERN_IDENTITY` | Panes the daemon starts | Who started the pane, as JSON: the chain of people and machines from the keyboard to this user (what `tern whoami` prints) |
 | `TERN_EXE` | Every pane | The `tern` executable that started it |
+| `TERN_WSL_EXE` | WSL panes in Windows Tern | The Windows Tern launcher as a WSL path, for invoking `tern` commands through interop |
 
 `TERM_PROGRAM=tern` is the check to use from a startup file:
 

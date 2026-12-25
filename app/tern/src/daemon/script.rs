@@ -1668,12 +1668,30 @@ impl Script {
 	}
 
 	/// Runs the browser automation op `json` in a window (`tern browser`),
-	/// waiting at most `timeout`; the answer's JSON.
+	/// waiting at most `timeout`; the answer's JSON. An `open` can name
+	/// `@focused` as its owner, or omit the owner inside a daemon pane.
 	///
 	/// # Errors
 	/// When the time runs out ([`io::ErrorKind::TimedOut`]) or the daemon
 	/// goes away.
 	pub fn browser(&self, json: &str, timeout: Option<Duration>) -> io::Result<String> {
+		use serde_json::Value;
+		if let Ok(Value::Object(mut op)) = serde_json::from_str(json)
+			&& op.get("op").and_then(Value::as_str) == Some("open")
+		{
+			let pane = match op.get("owner") {
+				Some(Value::String(owner)) if owner == FOCUSED => match self.resolve(FOCUSED) {
+					Ok(pane) => Some(pane),
+					Err(error) => return Ok(super::browser_error("not_found", &error.to_string())),
+				},
+				None => pane_here(&self.socket).filter(|&pane| self.runs(pane)),
+				_ => None,
+			};
+			if let Some(pane) = pane {
+				op.insert(String::from("owner"), Value::from(pane));
+				return self.client.browser(&Value::Object(op).to_string(), timeout);
+			}
+		}
 		self.client.browser(json, timeout)
 	}
 

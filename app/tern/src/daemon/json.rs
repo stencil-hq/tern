@@ -28,7 +28,8 @@
 //!
 //! Members and message kinds a side does not know are skipped; a frame
 //! that is no such object ends the connection. A JSON script is a
-//! [`ClientKind::Cli`] client of the first window's key.
+//! [`ClientKind::Cli`] client of the first window's key. A hello may name
+//! a `pane` so browser calls follow the pane's current window instead.
 //!
 //! A connection's first frame picks its protocol ([`opens`]): a JSON object
 //! starts with `{`, which no protobuf `Request` does (0x7B would be field 15
@@ -54,10 +55,18 @@
 //! [`ClientKind::Cli`]: super::wire::ClientKind::Cli
 //! [`read_frame`]: super::wire::read_frame
 
+use std::{
+	io::{self, BufRead as _, BufReader, Write as _},
+	net::Shutdown,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::wire::{DecodeError, Reply};
+use super::{
+	script, transport,
+	wire::{self, DecodeError, Reply},
+};
 use crate::layout::Axis;
 
 /// Whether `payload`, a connection's first frame, opens a JSON script's
@@ -70,7 +79,10 @@ pub(super) fn opens(payload: &[u8]) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Message {
 	/// `{"hello":…}`: greet it.
-	Hello,
+	Hello {
+		/// The pane the script runs in, when it knows one.
+		pane: Option<u64>,
+	},
 	/// `{"id":…,"browser":…}`: the browser op `json` under the script's `id`.
 	Browser {
 		/// The script's id for the answer.
@@ -222,6 +234,12 @@ impl NoToken {
 	}
 }
 
+/// Optional pane context for a JSON script's browser calls.
+#[derive(Deserialize)]
+struct Hello {
+	pane: Option<u64>,
+}
+
 /// A frame's members this build reads.
 #[derive(Deserialize)]
 struct Frame<'a> {
@@ -253,7 +271,11 @@ pub(super) fn decode(payload: &[u8]) -> Result<Message, DecodeError> {
 	}
 	let frame: Frame<'_> = serde_json::from_slice(payload).map_err(|_| DecodeError::Malformed)?;
 	match frame {
-		Frame { hello: Some(_), .. } => Ok(Message::Hello),
+		Frame { hello: Some(hello), .. } => Ok(Message::Hello {
+			pane: serde_json::from_str::<Hello>(hello.get())
+				.ok()
+				.and_then(|hello| hello.pane),
+		}),
 		Frame { browser: Some(op), id: Some(id), .. } => {
 			Ok(Message::Browser { id, json: op.get().to_owned() })
 		},
@@ -266,6 +288,60 @@ pub(super) fn decode(payload: &[u8]) -> Result<Message, DecodeError> {
 		| Frame { fork: Some(_), id: None, .. }
 		| Frame { stencil: Some(_), id: None, .. } => Err(DecodeError::Malformed),
 		Frame { .. } => Err(DecodeError::Unknown),
+	}
+}
+
+/// Bridges framed JSON stdio to the pane's daemon, including from WSL interop.
+pub(super) fn stdio() -> io::Result<()> {
+	let socket = script::socket().ok_or_else(|| {
+		io::Error::new(
+			io::ErrorKind::NotFound,
+			stencil_i18n::tr!("daemon.script.no_directory_s_socket").into_owned(),
+		)
+	})?;
+	let mut stream = transport::connect(&socket)?;
+	let hello = wire::read_frame(&mut io::stdin().lock())?;
+	if !matches!(decode(&hello), Ok(Message::Hello { .. })) {
+		return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a JSON hello frame"));
+	}
+	let context = script::pane_here(&socket)
+		.map(|pane| serde_json::json!({ "hello": { "pane": pane } }).to_string());
+	let payload = context.as_deref().map_or(hello.as_slice(), str::as_bytes);
+	wire::write_frame(&mut stream, &wire::frame(payload)?)?;
+
+	let mut input = stream.try_clone()?;
+	let (done, status) = flume::bounded(1);
+	stencil_thread::Builder::new("json-script-stdin", stencil_thread::Qos::User).spawn(
+		move || {
+			let result = io::copy(&mut io::stdin().lock(), &mut input).map(|_| ());
+			let _ = done.send(result);
+			let _ = input.shutdown(Shutdown::Both);
+		},
+	)?;
+
+	let output = (|| {
+		let mut stream = BufReader::new(stream);
+		let mut stdout = io::stdout().lock();
+		loop {
+			let bytes = stream.fill_buf()?;
+			if bytes.is_empty() {
+				return Ok(());
+			}
+			stdout.write_all(bytes)?;
+			stdout.flush()?;
+			let len = bytes.len();
+			stream.consume(len);
+		}
+	})();
+	match status.try_recv() {
+		Ok(result) => result.and(output.or_else(|error: io::Error| {
+			if error.kind() == io::ErrorKind::BrokenPipe {
+				Ok(())
+			} else {
+				Err(error)
+			}
+		})),
+		Err(_) => output,
 	}
 }
 
@@ -319,7 +395,7 @@ mod tests {
 
 	#[test]
 	fn frames_decode_to_what_they_say_and_only_objects_with_an_op_id_pass() {
-		assert_eq!(decode(br#"{"hello":{},"from":"omp"}"#), Ok(Message::Hello));
+		assert_eq!(decode(br#"{"hello":{},"from":"omp"}"#), Ok(Message::Hello { pane: None }));
 		assert_eq!(
 			decode(br#"{"id":7,"browser":{"op":"state", "block":3}}"#),
 			Ok(Message::Browser { id: 7, json: String::from(r#"{"op":"state", "block":3}"#) }),

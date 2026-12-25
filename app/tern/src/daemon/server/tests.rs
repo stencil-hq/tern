@@ -2360,7 +2360,8 @@ fn with_no_local_window_a_browser_op_goes_to_a_remote_client_showing_its_session
 	// A block's client keeps its ops while it is connected.
 	assert_eq!(pick(&daemon, "3", None, Some(4), None), Some(4));
 
-	// A window on this machine still comes first, whatever key it shows.
+	// A local window of another key does not take a pane's browser ops,
+	// but remains a fallback for scripts without pane context.
 	let local = join(&mut daemon, 5);
 	daemon.note(Note::Request(5, Request::Hello {
 		version:  wire::VERSION,
@@ -2372,7 +2373,8 @@ fn with_no_local_window_a_browser_op_goes_to_a_remote_client_showing_its_session
 	}));
 	daemon.note(Note::Request(5, Request::Browsers));
 	heard(&local);
-	assert_eq!(pick(&daemon, "", Some(1), None, Some((7, ""))), Some(5));
+	assert_eq!(pick(&daemon, "", Some(1), None, Some((7, ""))), Some(1));
+	assert_eq!(pick(&daemon, "", Some(1), None, None), Some(5));
 }
 
 #[test]

@@ -195,11 +195,9 @@ pub(super) fn pick_window(
 /// The window a browser op of window key `window`'s script goes to among
 /// `clients`: `pinned` (the window its block lives in) while it is
 /// connected, else `focused`, else the one that said hello last among the
-/// windows of that key, else among any key's (a JSON script, omp's
-/// `browser` tool, always says the first window's key, which may be closed
-/// or not the one showing its pane); only local windows that run browser
-/// ops ([`Request::Browsers`]: not a browser tab of `tern web serve`, which
-/// drives none).
+/// windows of the pane's key when known, else the script's key. Only
+/// scripts without a pane fall back to another local window's key, and
+/// only windows that offer browser ops ([`Request::Browsers`]) qualify.
 ///
 /// With no such window on this machine, a client on another machine that
 /// runs them ([`ClientKind::Remote`], [`wire::REMOTE_BROWSERS_LEVEL`]) and
@@ -228,8 +226,8 @@ pub(super) fn browser_window(
 	};
 	pinned
 		.filter(|id| clients.get(id).is_some_and(browses))
-		.or_else(|| pick_window(clients, focused, |c| local(c) && c.key.window == window))
-		.or_else(|| pick_window(clients, focused, local))
+		.or_else(|| pick_window(clients, focused, |c| local(c) && c.key.window == session))
+		.or_else(|| pick_window(clients, focused, |c| owner.is_none() && local(c)))
 		.or_else(|| {
 			let (pane, _) = owner?;
 			pick_window(clients, focused, |c| remote(c) && c.view.shown.contains(&pane))

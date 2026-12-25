@@ -1485,6 +1485,9 @@ vi = "các dòng JSON cho đến khi bị ngắt"
 zh-Hans = "逐行输出 JSON，直到被中断"
 zh-Hant = "逐行輸出 JSON，直到被中斷"
 
+[daemon.cli.browser_stdio_summary]
+en = "relay framed JSON between stdin/stdout and the session daemon"
+
 [daemon.cli.browser_summary]
 en = "a browser automation op, its JSON answer"
 ar = "ينفّذ عملية أتمتة في المتصفح ويطبع ردّها بتنسيق JSON"

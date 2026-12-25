@@ -38,6 +38,52 @@ pub const PANE_SOCKET_ENV: &str = "TERN_PANE_SOCKET";
 /// window's structure.
 pub const WINDOW_KEY_ENV: &str = "TERN_WINDOW_KEY";
 
+/// Shares pane context through Windows interop and gives Linux clients the
+/// translated launcher path without activating native shell integration.
+#[cfg(any(windows, test))]
+pub(super) fn share_with_wsl(env: &mut Vec<(String, String)>, base: Option<&[(String, String)]>) {
+	const VAR: &str = "WSLENV";
+	const LAUNCHER: &str = "TERN_WSL_EXE";
+	const ROUND_TRIP: [&str; 3] = [PANE_ENV, PANE_SOCKET_ENV, WINDOW_KEY_ENV];
+
+	fn listed(vars: &[(String, String)]) -> Option<&str> {
+		vars
+			.iter()
+			.rev()
+			.find(|(key, _)| key.eq_ignore_ascii_case(VAR))
+			.map(|(_, value)| value.as_str())
+	}
+
+	let inherited;
+	let current = match (listed(env), base) {
+		(Some(listed), _) => listed,
+		(None, Some(base)) => listed(base).unwrap_or_default(),
+		(None, None) => {
+			inherited = std::env::var(VAR).unwrap_or_default();
+			&inherited
+		},
+	};
+	let mut shared = String::new();
+	for entry in current.split(':').filter(|entry| !entry.is_empty()) {
+		let name = entry.split_once('/').map_or(entry, |(name, _)| name);
+		if !name.eq_ignore_ascii_case(LAUNCHER)
+			&& !ROUND_TRIP.iter().any(|key| key.eq_ignore_ascii_case(name))
+		{
+			shared.push_str(entry);
+			shared.push(':');
+		}
+	}
+	// IDs and the Windows pipe name must make the round trip unchanged.
+	for key in ROUND_TRIP {
+		shared.push_str(key);
+		shared.push(':');
+	}
+	shared.push_str(LAUNCHER);
+	shared.push_str("/up");
+	env.push((String::from(VAR), shared));
+	env.push((String::from(LAUNCHER), String::from(crate::exe().unwrap_or_default())));
+}
+
 /// Longest identity string kept (principals, hosts, users, addresses).
 const MAX_LEN: usize = 128;
 /// Most hops a chain keeps: a client cannot grow it without bound.
@@ -235,6 +281,18 @@ pub fn hostname() -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn wsl_pane_context_round_trips_without_translating_the_pipe() {
+		let base = [("WSLENV".into(), "GOPATH/l:TERN_PANE/u".into())];
+		let mut env = Vec::new();
+		share_with_wsl(&mut env, Some(&base));
+		assert_eq!(env[0].1, "GOPATH/l:TERN_PANE:TERN_PANE_SOCKET:TERN_WINDOW_KEY:TERN_WSL_EXE/up",);
+
+		let mut env = vec![("wslenv".into(), "CUSTOM/p:tern_pane_socket/p".into())];
+		share_with_wsl(&mut env, Some(&base));
+		assert_eq!(env[1].1, "CUSTOM/p:TERN_PANE:TERN_PANE_SOCKET:TERN_WINDOW_KEY:TERN_WSL_EXE/up",);
+	}
 
 	/// A remote hop.
 	fn hop(principal: &str, host: &str) -> Hop {

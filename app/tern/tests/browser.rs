@@ -7,7 +7,7 @@
 
 use std::{
 	path::{Path, PathBuf},
-	process::{Child, Command, Output},
+	process::{Child, Command, Output, Stdio},
 	thread,
 	time::{Duration, Instant},
 };
@@ -16,7 +16,8 @@ use json_script::JsonScript;
 use serde_json::{Value, json};
 use tern::daemon::{
 	client::{Client, Update, Welcome},
-	wire::ClientKind,
+	script::{Launch, Script},
+	wire::{self, ClientKind},
 };
 
 use crate::{checkout, json_script};
@@ -68,16 +69,25 @@ fn connect(socket: &Path, kind: ClientKind) -> (Client, Welcome) {
 
 /// `tern browser OP` against the daemon on `socket`, started.
 fn browser(socket: &Path, op: &Value) -> Child {
-	Command::new(checkout::tern())
-		.args(["browser", &op.to_string(), "--timeout", "15"])
+	browser_command(socket)
+		.args([&op.to_string(), "--timeout", "15"])
+		.spawn()
+		.expect("tern browser runs")
+}
+
+/// Builds a browser command with no inherited pane context.
+fn browser_command(socket: &Path) -> Command {
+	let mut command = Command::new(checkout::tern());
+	command
+		.arg("browser")
 		.env("TERN_DAEMON_SOCKET", socket)
+		.env_remove("TERN_PANE")
 		.env_remove("TERN_PANE_SOCKET")
 		.env_remove("TERN_WINDOW_KEY")
 		.env_remove("TERN_WINDOW_SOCKET")
-		.stdout(std::process::Stdio::piped())
-		.stderr(std::process::Stdio::piped())
-		.spawn()
-		.expect("tern browser runs")
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped());
+	command
 }
 
 /// What a finished `tern browser` printed, parsed, and whether it exited 0.
@@ -218,6 +228,95 @@ fn a_json_script_greets_and_gets_each_answer_under_its_own_id() {
 	window.answer_browser(state, String::from(r#"{"ok":"#));
 	let broken = script.next();
 	assert_eq!((&broken["id"], &broken["browser"]["error"]["kind"]), (&json!(9), &json!("failed")));
+}
+
+#[test]
+fn cli_open_resolves_the_calling_pane_or_focused_pane_in_its_window() {
+	let d = daemon("owner");
+	let (first, _) = connect(&d.socket, ClientKind::Window);
+	offer(&first);
+	let (second, _) = Client::connect_as(&d.socket, ClientKind::Window, "2").expect("second window");
+	offer(&second);
+	take_focus(&first);
+	let mut script = Script::connect_in(&d.socket, "2").expect("script in the second window");
+	let launch = Launch::default();
+	let pane = script.new_session("WSL", &launch).expect("a calling pane");
+	let next = script.new_tab(pane.session, &launch).expect("another pane");
+	script.focus(next.block).expect("focus the other pane");
+
+	for (op, owner) in [
+		(json!({ "op": "open", "how": "beside" }), pane.block),
+		(json!({ "op": "open", "owner": "@focused", "how": "beside" }), next.block),
+		(json!({ "op": "open", "owner": pane.block, "how": "beside" }), pane.block),
+	] {
+		let child = browser_command(&d.socket)
+			.args([&op.to_string(), "--timeout", "15"])
+			.env("TERN_PANE", pane.block.to_string())
+			.env("TERN_PANE_SOCKET", &d.socket)
+			// A pane moved to window 2 still has the key it started with.
+			.env("TERN_WINDOW_KEY", "")
+			.spawn()
+			.expect("tern browser runs");
+		let (call, op) = next_call(&second);
+		assert_eq!(op, json!({ "op": "open", "owner": owner, "how": "beside" }));
+		second.answer_browser(call, String::from(r#"{"ok":{"block":42}}"#));
+		let output = child.wait_with_output().expect("tern browser ends");
+		assert_eq!(answer_of(&output), (json!({ "ok": { "block": 42 } }), true));
+	}
+}
+
+#[test]
+fn stdio_json_session_uses_the_panes_window_and_releases_on_eof() {
+	let d = daemon("stdio");
+	let (first, _) = connect(&d.socket, ClientKind::Window);
+	offer(&first);
+	let (second, _) = Client::connect_as(&d.socket, ClientKind::Window, "2").expect("second window");
+	offer(&second);
+	take_focus(&first);
+	let pane = Script::connect_in(&d.socket, "2")
+		.expect("script in the second window")
+		.new_session("WSL", &Launch::default())
+		.expect("a calling pane")
+		.block;
+
+	let mut child = browser_command(&d.socket)
+		.arg("--stdio")
+		.env("TERN_PANE", pane.to_string())
+		.env("TERN_PANE_SOCKET", &d.socket)
+		.stdin(Stdio::piped())
+		.spawn()
+		.expect("stdio bridge starts");
+	let mut stdin = child.stdin.take().expect("piped stdin");
+	let mut stdout = child.stdout.take().expect("piped stdout");
+	let mut send = |frame: Value| {
+		let bytes = wire::frame(frame.to_string().as_bytes()).expect("frame");
+		wire::write_frame(&mut stdin, &bytes).expect("send frame");
+	};
+	let mut receive = || -> Value {
+		let payload = wire::read_frame(&mut stdout).expect("receive frame");
+		serde_json::from_slice(&payload).expect("JSON payload")
+	};
+	send(json!({ "hello": {} }));
+	send(json!({ "id": 11, "browser": { "op": "blocks" } }));
+	let (call, blocks) = next_call(&second);
+	assert_eq!(blocks, json!({ "op": "blocks" }));
+	second.answer_browser(call, String::from(r#"{"ok":{"blocks":[]}}"#));
+
+	let open = json!({ "op": "open", "owner": pane, "url": "about:blank" });
+	send(json!({ "id": 12, "browser": open }));
+	let (call, op) = next_call(&second);
+	assert_eq!(op, open);
+	second.answer_browser(call, String::from(r#"{"ok":{"block":42}}"#));
+	assert!(receive()["welcome"].is_object());
+	assert_eq!(receive(), json!({ "id": 11, "browser": { "ok": { "blocks": [] } } }));
+	assert_eq!(receive(), json!({ "id": 12, "browser": { "ok": { "block": 42 } } }));
+
+	drop(stdin);
+	let (call, release) = next_call(&second);
+	assert_eq!(release, json!({ "op": "release", "block": 42 }));
+	second.answer_browser(call, String::from(r#"{"ok":{}}"#));
+	let output = child.wait_with_output().expect("stdio bridge ends");
+	assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
 /// Window `window` runs browser ops, and the daemon has heard it.

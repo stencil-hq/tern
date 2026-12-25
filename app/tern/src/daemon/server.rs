@@ -252,7 +252,12 @@ enum Note {
 		packet: bytes::Bytes,
 	},
 	/// A JSON script ([`json`]) said hello.
-	JsonHello(u64),
+	JsonHello {
+		/// The script's connection.
+		id:   u64,
+		/// The pane it runs in.
+		pane: Option<u64>,
+	},
 	/// The push sender says what became of a message
 	/// ([`Daemon::push_outcome`]).
 	#[cfg(hosts)]
@@ -1054,7 +1059,7 @@ fn decode_request(id: u64, payload: Vec<u8>, is_json: bool) -> Result<Note, Deco
 	.entered();
 	if is_json {
 		json::decode(&payload).map(|message| match message {
-			json::Message::Hello => Note::JsonHello(id),
+			json::Message::Hello { pane } => Note::JsonHello { id, pane },
 			json::Message::Browser { id: op, json } => {
 				Note::Request(id, Request::Browser { id: op, json })
 			},
@@ -2416,9 +2421,10 @@ impl Daemon {
 			Note::Push(outcome) => self.push_outcome(&outcome),
 			#[cfg(hosts)]
 			Note::Answers(polled) => self.push_answers(&polled),
-			Note::JsonHello(id) => {
+			Note::JsonHello { id, pane } => {
 				if let Some(client) = self.clients.get_mut(&id) {
 					client.conn.json = true;
+					client.conn.script_pane = pane;
 				}
 				self.hubs.relay.session(id);
 				let hello = Request::Hello {
@@ -2999,25 +3005,15 @@ impl Daemon {
 			Request::Canvas(request) => self.canvas(from, request),
 			// Scripts drive browsers; windows and remote clients do not.
 			Request::Browser { id, json } => {
-				if self
-					.clients
-					.get(&from)
-					.is_some_and(|c| c.conn.kind == ClientKind::Cli)
+				if let Some(client) = self.clients.get(&from)
+					&& client.conn.kind == ClientKind::Cli
 				{
-					let window = self.window_of(from);
-					let Self {
-						hubs: Hubs { relay, .. },
-						clients,
-						windows: Windows { focused, .. },
-						panes,
-						..
-					} = self;
-					let (to, reply) = relay.ask(from, id, json, |pinned, owner| {
-						// The pane an op's `owner` names (an `open`'s)
-						// picks the session it shows in; else the
-						// script's own key does.
-						let owner = owner.and_then(|o| Some((o, panes.get(&o)?.window.as_str())));
-						browser_window(clients, &window, *focused, pinned, owner)
+					let window = &client.key.window;
+					let pane = client.conn.script_pane;
+					let (to, reply) = self.hubs.relay.ask(from, id, json, |pinned, owner| {
+						let locate = |o| Some((o, self.panes.get(&o)?.window.as_str()));
+						let owner = owner.and_then(locate).or_else(|| pane.and_then(locate));
+						browser_window(&self.clients, window, self.windows.focused, pinned, owner)
 					});
 					self.send(to, &reply);
 				}
@@ -4277,6 +4273,8 @@ impl Daemon {
 			.map(String::as_str)
 			.collect();
 		let base_env = stencil_login::env::pane(&program, &argv);
+		#[cfg(windows)]
+		super::identity::share_with_wsl(&mut env, base_env.as_deref());
 		// Opened from another machine, `pbcopy` copies to that machine's
 		// clipboard.
 		#[cfg(all(unix, hosts))]

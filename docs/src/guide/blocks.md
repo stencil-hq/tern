@@ -38,6 +38,21 @@ profile chip so you can sign in there for them, unless the agent names a
 picks another store for them: the shared one, per repository or per
 session (by the block the page floats over), or a profile you made.
 
+From a pane, `tern browser '{"op":"open","url":"https://example.com"}'`
+opens over the calling pane. Set `"owner":"@focused"` to open over the
+focused block instead, or pass its numeric id.
+
+On Windows, new WSL panes can run the same command through interop, using
+`"$TERN_WSL_EXE" browser …`. Pages load in the Windows window through WebView2,
+so a Linux development server is reachable if WSL forwards its port to Windows.
+
+JSON clients in WSL can spawn `"$TERN_WSL_EXE" browser --stdio` with piped stdin
+and stdout instead of opening the Windows named pipe in `TERN_PANE_SOCKET`.
+Send the same frames as on the daemon socket: a little-endian 32-bit
+length followed by UTF-8 JSON, starting with `{"hello":{}}`. Browser calls
+follow the pane's window, and closing stdin releases pages as a socket
+disconnect would. The client must support launching the bridge.
+
 Settings › General › Browser › Close after opening in default browser makes
 a block's Open in default browser button also close the block, or just its
 shown tab when it has more.
