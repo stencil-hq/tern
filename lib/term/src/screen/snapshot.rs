@@ -279,6 +279,7 @@ impl Screen {
 			*abs += added;
 		}
 		self.elide_prepended(added);
+		self.shift_held(added.cast_signed());
 		let base = self.scroll.pushed - self.scroll.history.len() as u64;
 		for &(i, key) in found.iter().rev() {
 			self.tsp.anchors.push_front((base + i as u64, key));
@@ -408,7 +409,7 @@ impl Screen {
 			return Err(Corrupt);
 		}
 		if let Some(held) = m.held.filter(|_| s.synchronized()) {
-			let frame = frame_of(held, rows, cols)?;
+			let frame = frame_of(held, rows, cols, s.alt_screen())?;
 			s.hold(frame);
 		}
 		Ok(s)
@@ -537,13 +538,20 @@ impl From<&Frame> for pb::HeldFrame {
 			cursor_shape:     shape_code(f.shape),
 			cursor_shape_set: f.shape_set,
 			cursor_blink:     f.blink,
+			alt_screen:       Some(f.alt_screen),
 		}
 	}
 }
 
 /// The frame a held synchronized update draws, as `h` describes it, inside
-/// a `rows`×`cols` grid.
-fn frame_of(h: pb::HeldFrame, rows: usize, cols: usize) -> Result<Frame, Corrupt> {
+/// a `rows`×`cols` grid; of the buffer `alt_screen` names when `h` does not
+/// say.
+fn frame_of(
+	h: pb::HeldFrame,
+	rows: usize,
+	cols: usize,
+	alt_screen: bool,
+) -> Result<Frame, Corrupt> {
 	let cell = |v: u32, end: usize| {
 		u16::try_from(v)
 			.ok()
@@ -561,6 +569,7 @@ fn frame_of(h: pb::HeldFrame, rows: usize, cols: usize) -> Result<Frame, Corrupt
 		shape: shape_of(h.cursor_shape)?,
 		shape_set: h.cursor_shape_set,
 		blink: h.cursor_blink,
+		alt_screen: h.alt_screen.unwrap_or(alt_screen),
 	})
 }
 
@@ -1114,6 +1123,19 @@ mod tests {
 		s.feed(b"\x1b[?1049l");
 		copy.feed(b"\x1b[?1049l");
 		assert_eq!(seen(&copy), seen(&s));
+	}
+
+	#[test]
+	fn a_held_frame_without_its_buffer_is_read_as_the_active_screens() {
+		for (enter, first) in [("", "r2"), ("\x1b[?1049h", "r0")] {
+			let mut s = Screen::new(10, 4);
+			s.feed(format!("{enter}r0\r\nr1\r\nr2\r\nr3\x1b[?2026h").as_bytes());
+			let mut message = pb::Screen::from(&s);
+			message.held.as_mut().expect("an update holds").alt_screen = None;
+			let mut copy = Screen::from_message(message, Config::default()).expect("restores");
+			copy.resize(10, 2);
+			assert_eq!(copy.shown().runs(0)[0].text, first);
+		}
 	}
 
 	#[test]

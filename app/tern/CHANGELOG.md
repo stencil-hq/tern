@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Resizing a terminal pane during an in-flight redraw could show stale text or clip the bottom rows
+
 ## 1.0.4
 
 ### Added
