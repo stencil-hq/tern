@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Windows
+
+- Native Windows builds of tmux work in a pane as on macOS and Linux: its status line, programs such as omp and new panes' directories are Tern's own
+
+### Fixed
+
+#### omp & agent chats
+
+- omp in a tmux pane sometimes started in plain text instead of drawing natively
+
 ## 1.0.4
 
 ### Added
