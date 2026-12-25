@@ -1,0 +1,61 @@
+# Folding that phone and opening it again with a tab in use: the tab, its
+# scrollback, the half-typed line and the focus stay (foldable-spread-fold,
+# -folded, -again). The list eases in beside the tab as the phone opens
+# (-opening) and is gone at once when it folds; a drawer left open, or on its
+# way back, becomes the list (-from-drawer, -closing-drawer).
+size 867 669 3
+phone
+phone unfolded
+home-indicator 21
+ready
+run "ls -G"
+tab new
+ready
+run "seq 1 80"
+touch down 1 560 400
+touch up 1 560 400
+wait 300
+type "echo half typed"
+expect "echo half typed"
+shot foldable-spread-fold
+phone unfolded off
+size 382 644 3
+expect "echo half typed"
+shot foldable-spread-fold-folded
+phone unfolded
+size 867 669 3
+wait 400
+expect "echo half typed"
+shot foldable-spread-fold-again
+type " and more"
+expect "echo half typed and more"
+phone unfolded off
+size 382 644 3
+wait 300
+click .ph-menu
+wait 600
+phone unfolded
+size 867 669 3
+wait 600
+shot foldable-spread-fold-from-drawer
+type " still"
+expect "echo half typed and more still"
+phone unfolded off
+size 382 644 3
+wait 300
+click .ph-menu
+wait 600
+click .ph-menu
+wait 60
+phone unfolded
+size 867 669 3
+wait 900
+shot foldable-spread-fold-closing-drawer
+phone unfolded off
+size 382 644 3
+wait 300
+freeze-anims
+phone unfolded
+size 867 669 3
+motion-at 60
+shot foldable-spread-fold-opening

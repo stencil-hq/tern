@@ -83,7 +83,7 @@ use stencil_i18n::tr;
 use stencil_kit::{
 	DotState, StatusDot,
 	motion::{
-		Keyframe, SAMPLE_HZ,
+		Keyframe, OUT, SAMPLE_HZ,
 		fling::{self, SpringParams},
 		timing,
 	},
@@ -155,9 +155,16 @@ impl Reaction for Phone {
 			app.phone_ui.bar.prev = None;
 			set_open(app, false);
 		}
-		if app.phone_ui.bar.open || app.phone_ui.bar.drag.is_some() {
+		// Where the list stands beside the window it is always there,
+		// so its rows stay in step without an open drawer.
+		if app.phone_ui.bar.spread || app.phone_ui.bar.open || app.phone_ui.bar.drag.is_some() {
 			sync_drawer(app);
 			super::phone_search::sync(app);
+		}
+		if app.phone_ui.bar.spread {
+			// The widget bar runs across the foot then, so its faces follow
+			// the same renders as the list.
+			super::widgets::sync(app);
 		}
 	}
 }
@@ -176,11 +183,20 @@ const HOSTLESS: bool = cfg!(not(hosts));
 /// The widest window that takes the shell (px): an iPhone in portrait, an
 /// iPad's Slide Over.
 const COMPACT: f32 = 600.0;
+/// The window width (px) at which the shell shows as the list beside the
+/// chat (`html.tn-spread`): room for both, as on iPhone Duo's inner display
+/// (867 px beside its side bar), where a Galaxy Z Fold's or Pixel Fold's
+/// (about 760 px) keeps the drawer.
+const SPREAD_W: f32 = 840.0;
+/// How far (px) and how long (ms) the list comes in as the phone opens up
+/// ([`ease_list_in`]).
+const LIST_X: f32 = 24.0;
+const LIST_MS: f64 = 240.0;
 /// The longest window side (dp) that still takes the shell on a screen at
 /// least 600 dp across ([`unfolded`]): a foldable phone opened up (the Galaxy
 /// Z Fold's and Pixel Fold's inner screens, about 750 × 830, either way up),
 /// short of the smallest tablets' long side.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 const UNFOLDED: i32 = 960;
 /// How far behind its place the drawer waits under the window, as a
 /// fraction of its width (the `-0.3` in `phone.css`): it follows the window
@@ -223,6 +239,9 @@ pub struct Phone {
 	/// A scenario made its screen a foldable phone's opened up (`phone
 	/// unfolded`).
 	unfolded:          bool,
+	/// The shell shows as the list beside the window (`html.tn-spread`,
+	/// [`spread_wanted`]).
+	spread:            bool,
 	/// The drawer is open.
 	open:              bool,
 	/// Bumped as the drawer opens or closes, so a late hide leaves a newer
@@ -839,14 +858,28 @@ fn wanted(app: &Tern) -> bool {
 /// shorter than [`UNFOLDED`] either way, as the software keyboard leaves it.
 /// Too small for the desktop's panes side by side and too wide for
 /// [`COMPACT`], it is a phone held in two hands. A phone on its side (under
-/// 600 dp across) and a tablet keep the desktop layouts. A scenario's `phone
-/// unfolded` stands in for one.
+/// 600 dp across) and a tablet keep the desktop layouts. On iOS the room
+/// itself says so ([`spreads`]): iPhone Duo's inner display on its side, the
+/// keyboard up or not. A scenario's `phone unfolded` stands in for one.
 fn unfolded(app: &Tern) -> bool {
 	#[cfg(target_os = "android")]
 	if let Some(screen) = stencil_platform::android::screen_dp() {
 		return screen.smallest >= 600 && screen.width.max(screen.height) < UNFOLDED;
 	}
+	#[cfg(target_os = "ios")]
+	if spreads(stencil_platform::ios::root_size()) {
+		return true;
+	}
 	app.phone_ui.bar.unfolded
+}
+
+/// Whether a root view of this size (points) has room for the list beside
+/// the window but not for the desktop's panes: wide enough for both
+/// ([`SPREAD_W`]), at least 600 high and shorter than [`UNFOLDED`]. Size alone
+/// decides, never the device's idiom, as Apple asks of apps on iPhone Duo.
+#[cfg(any(target_os = "ios", test))]
+fn spreads((width, height): (f32, f32)) -> bool {
+	(SPREAD_W..UNFOLDED as f32).contains(&width) && (600.0..=width).contains(&height)
 }
 
 /// Whether the window's screen is a large Android one (a tablet, an
@@ -860,6 +893,12 @@ fn large(app: &Tern) -> bool {
 	app.phone_ui.bar.large
 }
 
+/// Whether the shell's list stands beside its window (`html.tn-spread`):
+/// `spread_wanted`, as last applied.
+pub const fn spread(app: &Tern) -> bool {
+	app.phone_ui.bar.spread
+}
+
 /// Whether the touch client, wider than the shell, wears the desktop's sizes
 /// (`html.tn-desk`): on a large Android screen ([`large`]).
 pub const fn desk(app: &Tern) -> bool {
@@ -871,10 +910,55 @@ fn desk_wanted(app: &Tern) -> bool {
 	client(app) && !wanted(app) && large(app)
 }
 
+/// Whether the shell should show as the list beside the window
+/// (`html.tn-spread`): it fills a foldable phone opened up, at least
+/// [`SPREAD_W`] px wide.
+fn spread_wanted(app: &Tern) -> bool {
+	wanted(app) && unfolded(app) && app.ui.viewport.w >= SPREAD_W
+}
+
+/// Makes the drawer's element a permanent column: visible,
+/// interactive and reachable, as `mount` left it hidden and aria-hidden.
+fn pin_list(app: &mut Tern) {
+	let root = slot(&app.ui, "tn-drawer");
+	app.ui.remove_attr(root, "hidden");
+	app.ui.set_attr(root, "aria-hidden", "false");
+	app.ui.set_attr(root, "aria-modal", "false");
+	app.ui.remove_attr(root, "inert");
+}
+
+/// Restores the drawer's element to what `mount` gave it: hidden,
+/// aria-hidden, waiting for the drawer to slide in.
+fn drawer_at_rest(app: &mut Tern) {
+	let root = slot(&app.ui, "tn-drawer");
+	app.ui.set_attr(root, "hidden", true);
+	app.ui.set_attr(root, "aria-hidden", "true");
+	app.ui.set_attr(root, "aria-modal", "false");
+}
+
+/// The list comes in beside the window as the phone opens up: a short way from
+/// the edge it stands at. The window is in its place at once, so nothing that
+/// is being read or typed moves; folding only takes the list away.
+fn ease_list_in(app: &mut Tern) {
+	let still = app.ui.preferences().reduce_motion;
+	let root = slot(&app.ui, "tn-drawer");
+	let from = if still { 0.0 } else { -LIST_X };
+	let keys = vec![
+		Keyframe::new()
+			.set(P::Opacity, 0.0_f32)
+			.set(P::Transform, Transform::translate_x(from)),
+		Keyframe::new()
+			.set(P::Opacity, 1.0_f32)
+			.set(P::Transform, Transform::translate_x(0.0)),
+	];
+	app.ui.animate(root, keys, timing(LIST_MS, OUT, Fill::None));
+}
+
 /// Turns the shell on or off as the window's width and the client call for it.
 ///
 /// `html.tn-phone`, the bell into the top bar and the settings sheet over the
-/// whole window, or back. Runs before the views sync (they read [`on`]).
+/// whole window, or back; `html.tn-spread` when the shell shows as the list
+/// beside the chat. Runs before the views sync (they read [`on`]).
 pub fn apply(app: &mut Tern) {
 	let desk = desk_wanted(app);
 	if desk != app.phone_ui.bar.desk {
@@ -883,7 +967,36 @@ pub fn apply(app: &mut Tern) {
 		let html = app.ui.root();
 		app.ui.toggle_class(html, "tn-desk", desk);
 	}
-	let on = wanted(app);
+	// `html.tn-spread` follows the width and the fold, not only the shell:
+	// widening past `SPREAD_W` or opening the fold must switch the list into
+	// place, and the shell going off takes it with it. The stored flag
+	// drives the drawer guards, so it lands before they read it.
+	let wanted = wanted(app);
+	let spread = spread_wanted(app);
+	if spread != app.phone_ui.bar.spread {
+		if spread {
+			// A drawer out, or on its way, goes back the ordinary way while
+			// the flag still lets it; its pending hide must not reach the
+			// list it becomes.
+			end_drag(app);
+			close(app);
+			app.phone_ui.bar.seq = app.phone_ui.bar.seq.wrapping_add(1);
+		}
+		app.phone_ui.bar.spread = spread;
+		let html = app.ui.root();
+		app.ui.toggle_class(html, "tn-spread", spread);
+		if spread {
+			// The list is a permanent column: visible, interactive,
+			// reachable.
+			pin_list(app);
+			if app.phone_ui.bar.on {
+				ease_list_in(app);
+			}
+		} else {
+			drawer_at_rest(app);
+		}
+	}
+	let on = wanted;
 	if on == app.phone_ui.bar.on {
 		return;
 	}
@@ -966,11 +1079,16 @@ fn present_hello(app: &mut Tern, win: NodeId) {
 	}
 }
 
-/// Re-renders once the window crossed [`COMPACT`] (each frame: a rotation,
-/// a resize, Slide Over) or moved to a screen of another class (a monitor
-/// connected for desktop mode).
+/// Re-renders once the window calls for another shell.
+///
+/// Each frame: it crossed [`COMPACT`] (a rotation, a resize, Slide Over),
+/// moved to a screen of another class (a monitor connected for desktop
+/// mode), or a phone opened up or folded ([`spread_wanted`]).
 pub fn follow(app: &mut Tern) {
-	if wanted(app) != app.phone_ui.bar.on || desk_wanted(app) != app.phone_ui.bar.desk {
+	if wanted(app) != app.phone_ui.bar.on
+		|| desk_wanted(app) != app.phone_ui.bar.desk
+		|| spread_wanted(app) != app.phone_ui.bar.spread
+	{
 		app.render();
 	}
 }
@@ -1783,9 +1901,18 @@ pub fn back(app: &mut Tern) -> bool {
 }
 
 /// Slides the drawer in, the keyboard in it; transient menus, the palette
-/// and the inbox close.
+/// and the inbox close. Where the list stands beside the
+/// window it is already there: only the transients close.
 pub fn open(app: &mut Tern) {
 	if !app.phone_ui.bar.on || app.phone_ui.bar.open {
+		return;
+	}
+	if app.phone_ui.bar.spread {
+		menus::close(app);
+		palette::close(app);
+		if inbox::is_open(app) {
+			inbox::close(app);
+		}
 		return;
 	}
 	menus::close(app);
@@ -1803,8 +1930,14 @@ pub fn open(app: &mut Tern) {
 	app.ui.focus(root);
 }
 
-/// Slides the drawer out and gives the keyboard back to what had it.
+/// Slides the drawer out and gives the keyboard back to what had it. A list
+/// standing beside the window stays: only the search and a swipe finish.
 pub fn close(app: &mut Tern) {
+	if app.phone_ui.bar.spread {
+		super::phone_search::end(app);
+		super::phone_swipe::close(app);
+		return;
+	}
 	if !app.phone_ui.bar.open {
 		return;
 	}
@@ -1828,8 +1961,13 @@ fn reveal_tab(ui: &mut Document, root: NodeId) {
 }
 
 /// Shows the drawer open or closed; a closed one hides from assistive tech
-/// and the keyboard once it slid out of sight.
+/// and the keyboard once it slid out of sight. A list standing beside the
+/// window never slides: only the state is kept.
 fn set_open(app: &mut Tern, open: bool) {
+	if app.phone_ui.bar.spread {
+		app.phone_ui.bar.open = open;
+		return;
+	}
 	app.phone_ui.bar.open = open;
 	app.phone_ui.bar.seq = app.phone_ui.bar.seq.wrapping_add(1);
 	stop_settling(app);
@@ -2207,5 +2345,22 @@ impl Script {
 		}
 		app.render();
 		Ok(Settle::After(450.0))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::spreads;
+
+	#[test]
+	fn only_a_foldable_opened_on_its_side_spreads() {
+		assert!(spreads((951.0, 669.0)), "iPhone Duo opened up");
+		assert!(!spreads((669.0, 951.0)), "opened up, held upright");
+		assert!(!spreads((466.0, 678.0)), "folded");
+		assert!(!spreads((956.0, 440.0)), "an iPhone Pro Max on its side");
+		assert!(!spreads((1133.0, 744.0)), "an iPad mini on its side");
+		assert!(!spreads((744.0, 1133.0)), "an iPad mini upright");
+		assert!(!spreads((795.0, 834.0)), "two thirds of an iPad's Split View");
+		assert!(!spreads((0.0, 0.0)), "before the first layout");
 	}
 }

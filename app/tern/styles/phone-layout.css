@@ -656,6 +656,72 @@
 			}
 		}
 	}
+
+	/* ---------- a foldable phone opened up on its side (html.tn-spread,
+	   phone.rs): the list stands beside the window instead of
+	   lying under it, and the widget bar runs along the foot of both. With
+	   the keyboard up both make way and the window takes the whole width.
+	   Neither slides, and nothing opens or shades the other. */
+	:scope.tn-spread {
+		--ph-dw: 280px;
+		--ph-wg: 24px;
+		#tn-drawer,
+		#tn-ph-win {
+			bottom: var(--ph-wg);
+			transform: none;
+			transition: none;
+			will-change: auto;
+		}
+		#tn-ph-win {
+			left: var(--ph-dw);
+			border-left: 1px solid var(--l1);
+		}
+		#tn-ph-scrim,
+		#tn-ph-edge,
+		.ph-menu {
+			display: none;
+		}
+		/* the terminal's keys, under the window alone */
+		#tn-ph-keys {
+			left: var(--ph-dw);
+			bottom: var(--ph-wg);
+		}
+		#widgetbar {
+			position: fixed;
+			z-index: 30;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			height: var(--ph-wg);
+			display: flex;
+			align-items: center;
+			padding: 0 12px;
+			border-top: 1px solid var(--l1);
+			font: 12px var(--sans);
+			color: var(--t4);
+			white-space: nowrap;
+			font-variant-numeric: tabular-nums;
+			pointer-events: none;
+			.wg-row {
+				height: 100%;
+				pointer-events: auto;
+			}
+		}
+	}
+	@media (max-height: 420px) {
+		:scope.tn-spread {
+			--ph-wg: 0px;
+			#tn-drawer,
+			#widgetbar {
+				display: none;
+			}
+			#tn-ph-win,
+			#tn-ph-keys {
+				left: 0;
+				border-left: 0;
+			}
+		}
+	}
 }
 @keyframes phSheetIn {
 	from {

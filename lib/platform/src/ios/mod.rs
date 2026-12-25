@@ -79,7 +79,7 @@ mod view;
 #[cfg(feature = "webview")]
 mod webview;
 
-pub use app::run;
+pub use app::{root_size, run};
 pub use host::{Host, Proxy};
 pub use keyrow::RowKey;
 #[cfg(feature = "notifications")]

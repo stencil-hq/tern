@@ -18,6 +18,7 @@
 use std::{
 	cell::{Cell, RefCell},
 	ffi::CStr,
+	sync::atomic::{AtomicU64, Ordering},
 };
 
 #[cfg(feature = "notifications")]
@@ -67,6 +68,18 @@ thread_local! {
 	static WINDOW: RefCell<Option<Retained<UIWindow>>> = const { RefCell::new(None) };
 	/// Events that arrived before the view did.
 	static EARLY: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The root view's size as `lay_out` last measured it ([`root_size`]): the
+/// bits of its width and height (`f32`), width first.
+static ROOT_SIZE: AtomicU64 = AtomicU64::new(0);
+
+/// The size of the app's root view in points, the keyboard and the safe
+/// areas not taken off: what room the app has, whatever device or window
+/// gives it. Zero before the first layout.
+pub fn root_size() -> (f32, f32) {
+	let bits = ROOT_SIZE.load(Ordering::Relaxed);
+	(f32::from_bits((bits >> 32) as u32), f32::from_bits(bits as u32))
 }
 
 /// Runs the UIKit application with `app` in its window; never returns.
@@ -650,6 +663,12 @@ impl StencilViewController {
 			(bounds.size.width - insets.left).max(0.0),
 			(bounds.size.height - top - bottom).max(0.0),
 		);
+		// Before the overscan and the frame, which each lay out and draw at
+		// once: a fold that arrived after them would show one frame of the
+		// layout it leaves.
+		let (width, height) = (bounds.size.width as f32, bounds.size.height as f32);
+		ROOT_SIZE
+			.store(u64::from(width.to_bits()) << 32 | u64::from(height.to_bits()), Ordering::Relaxed);
 		// Before the frame: the layout it brings reports the size without it.
 		self
 			.ivars()

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### iOS & Android
+
+- On wide foldable phones, opening the phone shows your sessions and tabs beside the active tab. Folding it keeps your place and what you typed.
+
 ## 1.0.4
 
 ### Added

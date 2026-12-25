@@ -301,7 +301,7 @@ mod identity;
 mod input;
 mod instance;
 #[cfg(target_os = "ios")]
-mod ios;
+pub mod ios;
 #[allow(dead_code, reason = "each host maps from a different column")]
 mod keycodes;
 #[cfg(all(feature = "webview", any(target_os = "macos", target_os = "ios")))]

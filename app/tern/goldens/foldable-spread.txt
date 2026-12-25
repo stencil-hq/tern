@@ -1,0 +1,23 @@
+# Tern on a foldable phone whose inner screen has room for the list beside the
+# open tab (iPhone Duo's, 867 × 669 points beside its side bar): the phone
+# shell with its drawer's list as a fixed column and the widget bar along the
+# foot (foldable-spread), not the desktop layout a tablet gets. Choosing the
+# other tab in the list moves neither (foldable-spread-other); with the keyboard
+# up both make way for the tab (foldable-spread-keyboard).
+size 867 669 3
+phone
+phone unfolded
+home-indicator 21
+ready
+run "ls -G"
+tab new
+ready
+run "git log --oneline -6 --color=always"
+shot foldable-spread
+click ".dw-tab:not(.on)"
+wait 600
+shot foldable-spread-other
+home-indicator 0
+size 867 339 3
+wait 400
+shot foldable-spread-keyboard

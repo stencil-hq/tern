@@ -212,10 +212,13 @@ pub fn mount(app: &mut Tern) {
 	app.widgets.empty = empty;
 }
 
-/// Whether window `app` has a widget bar: not the phone shell (its top bar
-/// names the directory and branch) nor the quick terminal, a terminal alone.
+/// Whether window `app` has a widget bar.
+///
+/// Not the phone shell (its top bar names the directory and branch) unless
+/// its list stands beside the window ([`super::phone::spread`]), nor the quick
+/// terminal, a terminal alone.
 pub const fn has_bar(app: &Tern) -> bool {
-	!super::phone::on(app) && !app.is_quick()
+	(!super::phone::on(app) || super::phone::spread(app)) && !app.is_quick()
 }
 
 /// Whether the widget bar runs along the window's top edge rather than its
