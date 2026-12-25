@@ -675,6 +675,7 @@ impl Pane {
 		self.pending_chunks.clear();
 		self.can_sleep = false;
 		self.agent.prompt = None;
+		self.agent.prompt_target = None;
 		self.agent.pending = false;
 		self.agent.error = None;
 		self.agent.carly_turn = false;
@@ -708,6 +709,7 @@ impl Pane {
 			}
 		}
 		if self.agent.prompt.take().is_some() {
+			self.agent.prompt_target = None;
 			self.agent.pending = false;
 			self.agent.carly_turn = false;
 			self.agent.error = Some(error.clone());
@@ -1001,6 +1003,18 @@ pub struct PaneCommands {
 	pub(super) handles: shell_events::HandleTracker,
 }
 
+/// The agent conversation a queued prompt was addressed to, captured when
+/// the prompt was queued so delivery never falls back to a shell or
+/// another session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptTarget {
+	/// The queued prompt was addressed to a chat surface and must never
+	/// fall back to typing into a shell PTY.
+	pub chat:        bool,
+	/// The omp session file active when the prompt was queued, if known.
+	pub omp_session: Option<String>,
+}
+
 /// A pane's agent: what an agent block runs and the prompt handed to it.
 pub struct AgentTurn {
 	/// What an agent block runs through the login shell; `None` for a
@@ -1011,6 +1025,8 @@ pub struct AgentTurn {
 	pub pending:            bool,
 	/// A window-owned agent prompt, handed to its program once input is ready.
 	pub prompt:             Option<String>,
+	/// The agent conversation [`Self::prompt`] was addressed to.
+	pub prompt_target:      Option<PromptTarget>,
 	/// Why a queued prompt cannot be delivered; reported by agent list/wait.
 	pub error:              Option<String>,
 	/// Carly prompted the agent's turn, queued or under way. A user prompt or
@@ -1101,7 +1117,7 @@ impl SurfaceFacts {
 
 /// A chat agent's `hello` name. Protocol names are usually lowercase:
 /// don't allocate a normalized name on every window observation.
-fn chat_hello(name: &str) -> bool {
+pub fn chat_hello(name: &str) -> bool {
 	let lower;
 	let name = if name
 		.bytes()
@@ -1138,6 +1154,7 @@ impl Pane {
 				command,
 				pending: false,
 				prompt: None,
+				prompt_target: None,
 				error: None,
 				carly_turn: false,
 				launching: false,

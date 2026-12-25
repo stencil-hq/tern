@@ -1266,6 +1266,7 @@ mod tests {
 		let pane = app.session.pane_mut(id).expect("agent");
 		assert_eq!(pane.agent.prompt.as_deref(), Some("original"));
 		pane.agent.prompt = None;
+		pane.agent.prompt_target = None;
 		pane.agent.error = None;
 		agent_lua(&lua, &mut app, &plugin, errors);
 		assert!(input.lock().is_empty());
@@ -1597,5 +1598,165 @@ mod tests {
 		feed(&mut app.session, id, b"\x1b]9;4;3\x07");
 		app.session.poll();
 		assert!(app.session.pane(id).expect("omp").carly_working());
+	}
+
+	#[test]
+	fn agents_queued_chat_prompt_in_shell_is_dropped_when_omp_exits() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.session.new_block(crate::settings::BlockKind::Shell);
+		let id = app.session.focus_id().expect("shell");
+		assert!(app.session.pane(id).expect("shell").agent.command.is_none());
+		let input = fixture_features(&mut app.session, id, &["edit", "undo", "send"], false);
+		let lua = mlua::Lua::new();
+		let plugin = Caller::Plugin("test".into());
+		lua.globals().set("pane", lua_id(id)).expect("pane");
+		agent_lua(
+			&lua,
+			&mut app,
+			&plugin,
+			"assert(cx.agents:try_ask(pane, 'echo should-not-run').status == 'queued')",
+		);
+		// omp closes its surface and exits back to the shell prompt.
+		feed(&mut app.session, id, format!("\x1b_tsp;x;{}\x1b\\", json!({"id": "s:1"})).as_bytes());
+		feed(&mut app.session, id, b"\x1b]133;A\x07$ \x1b]133;B\x07");
+		assert!(poll(&mut app.session));
+		assert!(input.lock().is_empty(), "queued chat prompt must never be typed into the shell");
+		let pane = app.session.pane(id).expect("shell");
+		assert!(pane.agent.prompt.is_none());
+		assert!(pane.agent.prompt_target.is_none());
+		assert!(!pane.agent.pending);
+		assert!(
+			pane
+				.agent
+				.error
+				.as_deref()
+				.is_some_and(|e| e.contains("exited")),
+			"expected exit delivery error, got {:?}",
+			pane.agent.error
+		);
+		assert_eq!(row(&app, pane)["delivery_error"], json!(pane.agent.error));
+		assert!(!poll(&mut app.session));
+		assert!(input.lock().is_empty());
+	}
+
+	#[test]
+	fn agents_queued_prompt_on_hibernated_shell_chat_is_dropped_if_wake_lands_at_shell() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.session.new_block(crate::settings::BlockKind::Shell);
+		let id = app.session.focus_id().expect("shell");
+		let pane = app.session.pane_mut(id).expect("shell");
+		assert!(pane.agent.command.is_none());
+		pane.hibernated = true;
+		pane.hibernate_meta = Some(crate::session::HibernatedMeta {
+			snapshot:         1,
+			mirror_gen:       1,
+			title:            String::from("omp"),
+			cwd:              String::from("/tmp"),
+			cols:             80,
+			rows:             24,
+			omp_session_file: Some(String::from("/tmp/hibernated.jsonl")),
+			header:           bytes::Bytes::new(),
+			tail_screen:      bytes::Bytes::new(),
+			loaded:           Vec::new(),
+			rebuilt:          false,
+		});
+		let lua = mlua::Lua::new();
+		let plugin = Caller::Plugin("test".into());
+		lua.globals().set("pane", lua_id(id)).expect("pane");
+		agent_lua(
+			&lua,
+			&mut app,
+			&plugin,
+			"assert(cx.agents:try_ask(pane, 'echo should-not-run').status == 'queued')",
+		);
+		// The pane wakes back at a plain shell prompt with no omp surface.
+		let mut screen = stencil_term::Screen::new(80, 24);
+		screen.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+		let input = attach(&mut app.session, id, screen);
+		let pane = app.session.pane_mut(id).expect("shell");
+		pane.hibernated = false;
+		pane.waking = false;
+		pane.hibernate_meta = None;
+		assert!(poll(&mut app.session));
+		assert!(input.lock().is_empty(), "queued prompt must never be typed into the woken shell");
+		let pane = app.session.pane(id).expect("shell");
+		assert!(pane.agent.prompt.is_none());
+		assert!(pane.agent.prompt_target.is_none());
+		assert!(!pane.agent.pending);
+		assert!(
+			pane
+				.agent
+				.error
+				.as_deref()
+				.is_some_and(|e| e.contains("exited")),
+			"expected exit delivery error, got {:?}",
+			pane.agent.error
+		);
+		assert_eq!(row(&app, pane)["delivery_error"], json!(pane.agent.error));
+	}
+
+	#[test]
+	fn agents_queued_prompt_is_dropped_when_omp_session_changes() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let id = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), String::from("omp"), None);
+		let input = fixture_features(&mut app.session, id, &["edit", "undo", "send"], false);
+		let (path_a, b64_a, path_b, b64_b) = if cfg!(windows) {
+			(
+				r"C:\sessions\session-a.jsonl",
+				"Qzpcc2Vzc2lvbnNcc2Vzc2lvbi1hLmpzb25s",
+				r"C:\sessions\session-b.jsonl",
+				"Qzpcc2Vzc2lvbnNcc2Vzc2lvbi1iLmpzb25s",
+			)
+		} else {
+			(
+				"/tmp/session-a.jsonl",
+				"L3RtcC9zZXNzaW9uLWEuanNvbmw=",
+				"/tmp/session-b.jsonl",
+				"L3RtcC9zZXNzaW9uLWIuanNvbmw=",
+			)
+		};
+		feed(
+			&mut app.session,
+			id,
+			format!("\x1b]1337;SetUserVar=omp_session_file={b64_a}\x07").as_bytes(),
+		);
+		assert_eq!(app.session.pane(id).expect("agent").omp_session(), Some(path_a));
+		let lua = mlua::Lua::new();
+		let plugin = Caller::Plugin("test".into());
+		lua.globals().set("pane", lua_id(id)).expect("pane");
+		agent_lua(
+			&lua,
+			&mut app,
+			&plugin,
+			"assert(cx.agents:try_ask(pane, 'for session a').status == 'queued')",
+		);
+		feed(
+			&mut app.session,
+			id,
+			format!("\x1b]1337;SetUserVar=omp_session_file={b64_b}\x07").as_bytes(),
+		);
+		assert_eq!(app.session.pane(id).expect("agent").omp_session(), Some(path_b));
+		sendability(&mut app.session, id, 100, true);
+		assert!(poll(&mut app.session));
+		assert!(
+			input.lock().is_empty(),
+			"queued prompt must never be delivered to a different session"
+		);
+		let pane = app.session.pane(id).expect("agent");
+		assert!(pane.agent.prompt.is_none());
+		assert!(pane.agent.prompt_target.is_none());
+		assert!(!pane.agent.pending);
+		assert!(
+			pane
+				.agent
+				.error
+				.as_deref()
+				.is_some_and(|e| e.contains("session changed")),
+			"expected session changed delivery error, got {:?}",
+			pane.agent.error
+		);
+		assert_eq!(row(&app, pane)["delivery_error"], json!(pane.agent.error));
 	}
 }

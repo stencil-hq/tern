@@ -11,7 +11,7 @@ use serde_json::{Value as Json, json};
 use stencil_term::surface::{Document, Kind, Node, Surface, part};
 
 use crate::{
-	session::{Pane, Session, hosts},
+	session::{Pane, PromptTarget, Session, hosts},
 	settings::AgentPlacement,
 	view::{Tern, read::Caps},
 };
@@ -183,11 +183,52 @@ fn launchable(command: &str, cwd: &std::path::Path, prompt: &str) -> Result<(), 
 	Ok(())
 }
 
+/// Captures the conversation a queued prompt was addressed to so delivery
+/// never falls back to a shell or another session.
+fn prompt_target(pane: &Pane) -> PromptTarget {
+	let chat = pane.shows_chat()
+		|| chat(pane).is_some()
+		|| pane.term.as_ref().is_some_and(|t| {
+			t.screen()
+				.surfaces()
+				.app()
+				.is_some_and(crate::session::chat_hello)
+		})
+		|| pane
+			.hibernate_meta
+			.as_ref()
+			.is_some_and(|m| m.omp_session_file.is_some())
+		|| pane
+			.agent
+			.command
+			.as_deref()
+			.is_some_and(crate::program::Program::launches_chat)
+		|| pane
+			.commands
+			.running
+			.as_ref()
+			.is_some_and(|r| crate::program::Program::of_line(&r.line).is_chat_agent());
+	#[cfg(native)]
+	let omp_session = pane.omp_session().map(str::to_owned).or_else(|| {
+		pane
+			.hibernate_meta
+			.as_ref()
+			.and_then(|m| m.omp_session_file.clone())
+	});
+	#[cfg(not(native))]
+	let omp_session = pane
+		.hibernate_meta
+		.as_ref()
+		.and_then(|m| m.omp_session_file.clone());
+	PromptTarget { chat, omp_session }
+}
+
 /// Queues `prompt` as new agent block `id`'s first, delivered once its
 /// program is ready ([`poll`]); `carly` marks Carly's turn.
 fn queue(app: &mut Tern, id: u64, prompt: String, carly: bool) {
 	let pane = app.session.pane_mut(id).expect("new agent");
 	pane.agent.prompt = Some(prompt);
+	pane.agent.prompt_target = Some(prompt_target(pane));
 	pane.agent.pending = true;
 	pane.agent.carly_turn = carly;
 	app.session.wake_pane(id);
@@ -200,6 +241,24 @@ enum Delivery {
 	Pty,
 }
 
+/// Why a queued or submitted prompt cannot be delivered.
+enum ReadyError {
+	/// Keep `pane.agent.prompt` while reporting `pane.agent.error` (e.g.
+	/// outdated omp lacking the TSP `send` feature).
+	Keep(String),
+	/// Drop `pane.agent.prompt` and report `pane.agent.error` (the
+	/// conversation it was queued for ended or changed).
+	Drop(String),
+}
+
+impl ReadyError {
+	fn into_string(self) -> String {
+		match self {
+			Self::Keep(error) | Self::Drop(error) => error,
+		}
+	}
+}
+
 /// Whether the program can accept this prompt, not merely edit its composer.
 ///
 /// A chat ([`Surface::chat`]) and omp take it only through the TSP `send`
@@ -209,13 +268,26 @@ enum Delivery {
 /// program's surface takes it in its first editable field (by `send` when it
 /// has the feature, else typed); one without a surface is typed at its
 /// prompt. A plugin block is never typed into.
-fn ready(pane: &Pane, prompt: &str) -> Result<Option<Delivery>, String> {
+fn ready(
+	pane: &Pane,
+	prompt: &str,
+	target: Option<&PromptTarget>,
+) -> Result<Option<Delivery>, ReadyError> {
 	if pane.hibernated || pane.waking || pane.handing_over() {
 		return Ok(None);
 	}
 	let Some(term) = pane.term.as_ref().filter(|_| pane.alive()) else {
 		return Ok(None);
 	};
+	#[cfg(native)]
+	if let Some(expected) = target.and_then(|t| t.omp_session.as_deref())
+		&& let Some(current) = pane.omp_session()
+		&& current != expected
+	{
+		return Err(ReadyError::Drop(String::from(
+			"the agent session changed before the prompt was delivered",
+		)));
+	}
 	let surfaces = term.screen().surfaces();
 	let omp = surfaces.app() == Some("omp")
 		|| pane.agent.command.as_deref().is_some_and(|command| {
@@ -226,15 +298,20 @@ fn ready(pane: &Pane, prompt: &str) -> Result<Option<Delivery>, String> {
 			return Ok(None);
 		}
 		let chat = omp || surface.chat();
+		if target.is_some_and(|t| t.chat) && !chat {
+			return Err(ReadyError::Drop(String::from(
+				"the agent chat closed before the prompt was delivered",
+			)));
+		}
 		let dialect = omp || surface.speaks_omp();
 		if chat && !surfaces.features().send {
-			return Err(String::from(if dialect {
+			return Err(ReadyError::Keep(String::from(if dialect {
 				"native omp does not support prompt send; update omp to a version advertising the TSP \
 				 send feature"
 			} else {
 				"this chat does not support prompt send: its program does not advertise the TSP send \
 				 feature"
-			}));
+			})));
 		}
 		let doc = surface.doc();
 		let target_ready = |node: &Node| {
@@ -244,7 +321,7 @@ fn ready(pane: &Pane, prompt: &str) -> Result<Option<Delivery>, String> {
 				&& (!surfaces.features().send
 					|| node.props().get("sendable").and_then(Json::as_bool) == Some(true))
 		};
-		let target = if chat {
+		let editor = if chat {
 			find(doc, doc.root(), &|node| {
 				target_ready(node)
 					&& (!dialect || doc.focus() == Some(node.id()))
@@ -253,14 +330,24 @@ fn ready(pane: &Pane, prompt: &str) -> Result<Option<Delivery>, String> {
 		} else {
 			find(doc, doc.root(), &target_ready)
 		};
-		return Ok(target.and_then(|node| {
+		return Ok(editor.and_then(|node| {
 			if surfaces.features().send {
 				Some(Delivery::Native(json!({ "ev": "send", "sf": surface.id(),
 					"id": node.id(), "text": prompt })))
+			} else if target.is_some_and(|t| t.chat) {
+				None
 			} else {
 				pane.plugin.is_none().then_some(Delivery::Pty)
 			}
 		}));
+	}
+	if target.is_some_and(|t| t.chat) {
+		if pane.agent.command.is_none() && !pane.starting_chat() {
+			return Err(ReadyError::Drop(String::from(
+				"the agent exited before the prompt was delivered",
+			)));
+		}
+		return Ok(None);
 	}
 	Ok((!omp && pane.plugin.is_none() && pane.at_prompt()).then_some(Delivery::Pty))
 }
@@ -271,10 +358,12 @@ pub fn poll(session: &mut Session) -> bool {
 	for pane in &mut session.panes {
 		if exited(pane) {
 			changed |= pane.agent.prompt.is_some()
+				|| pane.agent.prompt_target.is_some()
 				|| pane.agent.pending
 				|| pane.agent.error.is_some()
 				|| pane.agent.carly_turn;
 			pane.agent.prompt = None;
+			pane.agent.prompt_target = None;
 			pane.agent.pending = false;
 			pane.agent.error = None;
 			pane.agent.carly_turn = false;
@@ -288,13 +377,22 @@ pub fn poll(session: &mut Session) -> bool {
 		else {
 			continue;
 		};
-		match ready(pane, prompt) {
+		match ready(pane, prompt, pane.agent.prompt_target.as_ref()) {
 			Ok(Some(delivery)) => {
 				let prompt = pane.agent.prompt.take().expect("queued prompt");
+				pane.agent.prompt_target = None;
 				type_prompt(pane, &prompt, delivery);
 				changed = true;
 			},
-			Err(error) => {
+			Err(ReadyError::Keep(error)) => {
+				pane.agent.error = Some(error);
+				pane.agent.pending = false;
+				pane.agent.carly_turn = false;
+				changed = true;
+			},
+			Err(ReadyError::Drop(error)) => {
+				pane.agent.prompt = None;
+				pane.agent.prompt_target = None;
 				pane.agent.error = Some(error);
 				pane.agent.pending = false;
 				pane.agent.carly_turn = false;
@@ -351,17 +449,22 @@ fn admit(app: &mut Tern, id: Option<u64>, prompt: &str, carly: bool) -> Result<A
 		if pane.agent.prompt.is_some() {
 			return Err(error.clone());
 		}
-		// A failed wake resolved the old prompt. A new prompt is a new attempt.
+		// A failed wake or dropped prompt resolved the old prompt. A new prompt
+		// is a new attempt.
 		pane.agent.error = None;
 	}
 	if pane.agent.prompt.is_some() || pane.agent.pending {
 		return Ok(Admission::Busy);
 	}
-	let admission = if let Some(delivery) = ready(pane, prompt)? {
+	let target = prompt_target(pane);
+	let admission = if let Some(delivery) =
+		ready(pane, prompt, Some(&target)).map_err(ReadyError::into_string)?
+	{
 		type_prompt(pane, prompt, delivery);
 		Admission::Accepted
 	} else {
 		pane.agent.prompt = Some(prompt.to_owned());
+		pane.agent.prompt_target = Some(target);
 		pane.agent.pending = true;
 		app.session.wake_pane(id);
 		Admission::Queued

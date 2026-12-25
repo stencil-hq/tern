@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A prompt queued for a chat agent started from a shell could be typed and run in the shell if the agent exited first
+
 ## 1.0.4
 
 ### Added

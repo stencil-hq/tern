@@ -484,6 +484,7 @@ impl Session {
 			{
 				pane.exited = Some(status);
 				pane.agent.prompt = None;
+				pane.agent.prompt_target = None;
 				pane.agent.pending = false;
 				pane.agent.error = None;
 				pane.agent.carly_turn = false;

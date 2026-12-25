@@ -4558,8 +4558,10 @@ pub use arrangement::{
 };
 pub use outbox::{Clip, Completing, Outbox, Toast};
 use pane::SurfaceFacts;
-pub use pane::{Alert, Body, Finished, HibernatedMeta, Pane, PaneNotes, RAN, Ran, Running};
-pub(crate) use pane::{ColdSearch, WakeInput, WakeQueue};
+pub use pane::{
+	Alert, Body, Finished, HibernatedMeta, Pane, PaneNotes, PromptTarget, RAN, Ran, Running,
+};
+pub(crate) use pane::{ColdSearch, WakeInput, WakeQueue, chat_hello};
 pub use poll::Polled;
 pub use tab::{Space, Tab, TabColor};
 pub(crate) mod attach;
