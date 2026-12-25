@@ -262,7 +262,8 @@ impl App {
 						_ => None,
 					})
 			});
-		let meta = osc::StatusMeta { model: self.active_model(), tokens };
+		let config = self.requests.shown_config(&self.transcript.session.config);
+		let meta = osc::StatusMeta { model: self.active_model(&config), tokens };
 		let report = osc::status(state, kind, &self.launch.agent.id, msg, meta);
 		if self.status.reported.as_ref() != Some(&report) {
 			ui.raw(&report);

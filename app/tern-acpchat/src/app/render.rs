@@ -29,9 +29,13 @@ pub(super) fn placeholder(title: Option<&str>, agent: &str) -> ui::Text {
 }
 
 impl App {
-	/// The active model's name, when the session reports one.
-	pub(super) fn active_model(&self) -> Option<&str> {
-		match select_of(&self.transcript.session.config, &acp::SessionConfigOptionCategory::Model) {
+	/// The active model's name in `config`, the options as shown, when the
+	/// session reports one.
+	pub(super) fn active_model<'a>(
+		&'a self,
+		config: &'a [acp::SessionConfigOption],
+	) -> Option<&'a str> {
+		match select_of(config, &acp::SessionConfigOptionCategory::Model) {
 			Some((_, s)) => current_name(s),
 			None => self.session.legacy.as_ref().map(legacy_current),
 		}
@@ -108,8 +112,8 @@ impl App {
 				.age
 				.get_or_insert_with(|| i64::try_from(turn.started.elapsed().as_millis()).unwrap_or(0))
 		});
-		let config = &self.transcript.session.config;
-		let model = self.active_model().unwrap_or(&self.launch.agent.name);
+		let config = &self.requests.shown_config(&self.transcript.session.config);
+		let model = self.active_model(config).unwrap_or(&self.launch.agent.name);
 		let effort = select_of(config, &acp::SessionConfigOptionCategory::ThoughtLevel)
 			.and_then(|(_, s)| current_name(s));
 		let mode = match self
@@ -119,7 +123,9 @@ impl App {
 			.filter(|m| m.available_modes.len() > 1)
 		{
 			Some(modes) => {
-				let current = self.transcript.session.mode.as_deref();
+				let current = self
+					.requests
+					.shown_mode(self.transcript.session.mode.as_deref());
 				modes
 					.available_modes
 					.iter()

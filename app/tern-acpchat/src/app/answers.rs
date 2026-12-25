@@ -10,12 +10,12 @@ use stencil_acp::{
 
 use super::{
 	App, Ui,
-	requests::{Cancel, Pending, Request, SettingOrigin},
+	requests::{Cancel, Pending, Request},
 	session::Opened,
 	sign_in::{AuthNeed, auth_need, merge_methods},
 };
 use crate::{
-	config::select_of,
+	config::{select_of, set_value},
 	model::{CardAction, Tone},
 	osc,
 	overlay::Feed,
@@ -222,41 +222,33 @@ impl App {
 				self.signed_in(ui);
 			},
 			Pending::SetMode { mode, origin } => {
-				let category = acp::SessionConfigOptionCategory::Mode;
-				self.setting_accepted(&request.params, category, &mode.0, origin);
-				if self.answers_open_session(&request.params)
-					&& let Some(modes) = &mut self.session.modes
-				{
+				self.remember_picked_mode(&mode.0, origin);
+				self.transcript.session.mode = Some(mode.0.to_string());
+				if let Some(modes) = &mut self.session.modes {
 					modes.current_mode_id = mode;
 				}
-				self.drain_queue(ui);
+				self.setting_answered(ui);
 			},
 			// A prompt held for the model goes once its thinking level, sent
 			// now, is answered too.
-			Pending::SetConfig { setting, effort, origin } => {
-				let open = self.answers_open_session(&request.params);
-				let reply = serde_json::from_value::<acp::SetSessionConfigOptionResponse>(result).ok();
-				if let Some((category, asked)) = setting {
-					// The agent's own value, which can differ from the one asked
+			Pending::SetConfig { id, value, effort, origin } => {
+				match serde_json::from_value::<acp::SetSessionConfigOptionResponse>(result) {
+					// The agent's own values, which can differ from the one asked
 					// for.
-					let value = reply
-						.as_ref()
-						.and_then(|r| select_of(&r.config_options, &category))
-						.map_or(asked, |(_, select)| select.current_value.clone());
-					self.setting_accepted(&request.params, category, &value.0, origin);
+					Ok(reply) => self.transcript.session.config = reply.config_options,
+					// It agreed without saying what it has now.
+					Err(_) => set_value(&mut self.transcript.session.config, &id, &value),
 				}
-				if let Some(reply) = reply {
-					if let Some(session) = request.params["sessionId"].as_str() {
-						self.save_current_settings(session, &reply.config_options, effort.is_some());
-					}
-					if open {
-						self.transcript.session.config = reply.config_options;
-					}
+				let mode = acp::SessionConfigOptionCategory::Mode;
+				if let Some((option, select)) = select_of(&self.transcript.session.config, &mode)
+					&& option.id == id
+				{
+					self.remember_picked_mode(&select.current_value.0, origin);
 				}
-				if open && let Some(effort) = effort {
+				if let Some(effort) = effort {
 					self.apply_effort(&effort.0);
 				}
-				self.drain_queue(ui);
+				self.setting_answered(ui);
 			},
 			Pending::Steer => self.steered(ui, SteerOutcome::parse(&result)),
 			Pending::Delete(id) => {
@@ -278,30 +270,21 @@ impl App {
 				);
 			},
 			Pending::SetLegacyModel { model, effort } => {
-				let category = acp::SessionConfigOptionCategory::Model;
-				self.setting_accepted(&request.params, category, &model, SettingOrigin::Automatic);
-				if self.answers_open_session(&request.params) {
-					if let Some(models) = &mut self.session.legacy {
-						models.current = model;
-					}
-					if let Some(effort) = effort {
-						self.apply_effort(&effort.0);
-					}
+				if let Some(models) = &mut self.session.legacy {
+					models.current = model;
 				}
-				self.drain_queue(ui);
+				if let Some(effort) = effort {
+					self.apply_effort(&effort.0);
+				}
+				self.setting_answered(ui);
 			},
 		}
 	}
 
-	/// Whether `params` name the session the chat is on. A reply can come after
-	/// the picker moved to another chat: it is saved for the chat that asked
-	/// and changes nothing in this one.
-	fn answers_open_session(&self, params: &Value) -> bool {
-		self
-			.session
-			.id
-			.as_ref()
-			.is_some_and(|id| params["sessionId"].as_str() == Some(&*id.0))
+	/// A change of setting was accepted, refused or withdrawn.
+	fn setting_answered(&mut self, ui: &mut Ui) {
+		self.save_settled_settings();
+		self.drain_queue(ui);
 	}
 
 	/// An answer that didn't parse.
@@ -401,7 +384,7 @@ impl App {
 			},
 			Pending::SetMode { .. } | Pending::SetConfig { .. } | Pending::SetLegacyModel { .. } => {
 				self.transcript.notice(Tone::Error, err.message);
-				self.drain_queue(ui);
+				self.setting_answered(ui);
 			},
 			Pending::Steer => {
 				tracing::debug!(code = err.code, message = %err.message, "a steer was refused");
@@ -450,7 +433,7 @@ impl App {
 			),
 			Pending::Steer => self.steered(ui, None),
 			Pending::SetMode { .. } | Pending::SetConfig { .. } | Pending::SetLegacyModel { .. } => {
-				self.drain_queue(ui);
+				self.setting_answered(ui);
 			},
 			// The sign-in sheet's spinner stops; it stays for another try.
 			Pending::Authenticate => self.overlays.feed(

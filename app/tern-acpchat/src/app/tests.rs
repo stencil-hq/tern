@@ -1332,11 +1332,16 @@ impl Agy {
 		agy
 	}
 
-	/// The next message sent to the agent.
+	/// The next request sent to the agent.
 	fn next(&mut self) -> Value {
-		let message = self.chat.wire(self.read + 1).swap_remove(self.read);
-		self.read += 1;
-		message
+		loop {
+			let message = self.chat.wire(self.read + 1).swap_remove(self.read);
+			self.read += 1;
+			// Notifications, such as a request's withdrawal, have no id.
+			if message.get("id").is_some() {
+				return message;
+			}
+		}
 	}
 
 	fn respond(&mut self, request: &Value, result: Result<Value, RpcError>) {
@@ -1565,8 +1570,7 @@ fn a_rewind_antigravity_refuses_to_cut_keeps_the_chats_settings() {
 	chat.edit_prompt(1);
 	let fork = chat.next();
 	assert_eq!(fork["method"], "session/fork");
-	let refused = RpcError { code: -32603, message: "no".to_owned(), data: None };
-	chat.respond(&fork, Err(refused));
+	chat.respond(&fork, Err(refusal()));
 	chat.open("a2");
 	assert_eq!(chat.settings(1), ["mode=plan"]);
 }
@@ -1586,14 +1590,72 @@ fn a_forked_antigravity_chat_starts_with_its_sources_settings() {
 	assert_eq!(chat.settings(1), ["mode=plan"]);
 }
 
+fn refusal() -> RpcError {
+	RpcError { code: -32603, message: "no".to_owned(), data: None }
+}
+
+#[test]
+fn a_refused_mode_change_leaves_the_chat_on_its_old_mode() {
+	let mut chat = Chat::opening();
+	chat.initialize(json!({"protocolVersion": 1}));
+	assert_eq!(chat.sent(1), ["session/new"]);
+	let modes = ["default", "plan"].map(|m| json!({"id": m, "name": m}));
+	let session = json!({"sessionId": "s1",
+		"modes": {"currentModeId": "default", "availableModes": modes}});
+	chat.reply(|p| matches!(p, Pending::New(..)), Ok(session));
+	chat.app.cycle_mode();
+	chat.reply(|p| matches!(p, Pending::SetMode { .. }), Err(refusal()));
+	// Still on `default`, so the next mode is `plan` again.
+	chat.app.cycle_mode();
+	assert_eq!(chat.wire(3)[2]["params"]["modeId"], "plan");
+}
+
+#[test]
+fn a_refused_option_change_leaves_the_chat_on_its_old_value() {
+	let state = tempfile::tempdir().expect("state");
+	let mut chat = Agy::new(state.path(), "a");
+	chat.chat.app.cycle_effort();
+	let request = chat.next();
+	assert_eq!(request["params"]["value"], "low");
+	chat.respond(&request, Err(refusal()));
+	chat.chat.app.cycle_effort();
+	assert_eq!(chat.settings(1), ["thought_level=low"]);
+}
+
+#[test]
+fn a_new_chats_launch_effort_is_matched_against_its_launch_model() {
+	let state = tempfile::tempdir().expect("state");
+	let mut chat = Agy::launch(state.path(), "a", |launch| {
+		launch.model = Some("m2".to_owned());
+		launch.effort = Some("xhigh".to_owned());
+	});
+	let model = chat.next();
+	assert_eq!(model["params"]["value"], "m2");
+	let options = [select("model", &["m2"]), select("thought_level", &["high", "xhigh"])];
+	chat.respond(&model, Ok(json!({"configOptions": options})));
+	assert_eq!(chat.settings(1), ["thought_level=xhigh"]);
+}
+
+#[test]
+fn quitting_while_an_antigravity_chat_restores_loses_nothing() {
+	let state = tempfile::tempdir().expect("state");
+	customized_agy_chat(state.path());
+	let mut chat = Agy::resume(state.path(), "a");
+	// The agent answers for the model only, then the chat quits.
+	let model = chat.next();
+	chat.respond(&model, Ok(json!({})));
+	drop(chat);
+	let mut a = Agy::resume(state.path(), "a");
+	assert_eq!(a.settings(3), ["model=m2", "mode=plan", "thought_level=low"]);
+}
+
 #[test]
 fn a_refused_antigravity_setting_is_not_saved() {
 	let state = tempfile::tempdir().expect("state");
 	let mut chat = Agy::new(state.path(), "a");
 	chat.chat.app.local(&mut chat.chat.ui, "mode", "auto");
 	let request = chat.next();
-	let refused = RpcError { code: -32602, message: "no".to_owned(), data: None };
-	chat.respond(&request, Err(refused));
+	chat.respond(&request, Err(refusal()));
 	Agy::resume(state.path(), "a").prompt();
 	Agy::new(state.path(), "b").prompt();
 }
@@ -1739,7 +1801,7 @@ fn rewinding_an_antigravity_chat_forks_it_after_the_answer_before_the_prompt() {
 fn only_antigravity_takes_a_model_name_for_the_id_it_spells() {
 	let mut agy = Chat::agy();
 	agy.app.session.legacy = legacy::Models::from_response(&agy_session());
-	agy.app.apply_model("Gemini 4 Neon (XHigh)");
+	agy.app.apply_model("Gemini 4 Neon (XHigh)", None);
 	assert_eq!(agy.wire(1)[0]["params"]["modelId"], "gemini-4-neon-xhigh");
 	// Grok lists `grok-4` as `Grok 4`: `grok/4` names neither.
 	let mut grok = Chat::agy();
@@ -1747,7 +1809,7 @@ fn only_antigravity_takes_a_model_name_for_the_id_it_spells() {
 	grok.app.session.legacy = legacy::Models::from_response(&json!({"sessionId": "s1", "models": {
 		"currentModelId": "grok-3", "availableModels": [
 			{"modelId": "grok-3", "name": "Grok 3"}, {"modelId": "grok-4", "name": "Grok 4"}]}}));
-	grok.app.apply_model("grok/4");
+	grok.app.apply_model("grok/4", None);
 	assert!(grok.app.requests.ids(|_| true).is_empty(), "no model change");
 	let warned = grok.app.transcript.items().iter().any(|item| {
 		matches!(&item.entry, Entry::Notice { tone: Tone::Warning, text, .. } if text.contains("grok/4"))
