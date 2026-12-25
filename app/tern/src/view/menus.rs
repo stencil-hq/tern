@@ -1357,6 +1357,9 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 		}
 	}
 	items.extend([MenuItem::separator(), item(Command::NewTab)]);
+	if super::vtabs::vertical(app) {
+		items.push(item(Command::NewSession));
+	}
 	items.extend(tab_moves(app, id, inactive));
 	let lock_at = items.len();
 	items.push(MenuItem::separator());
@@ -1453,8 +1456,7 @@ fn session_lock(app: &Tern, space: u64) -> MenuItem {
 }
 
 /// The menu of session `space`'s head `head` in the vertical tab list:
-/// rename, a new tab in it, lock and close, about that session without
-/// switching to it (but for New tab, which shows the tab it makes).
+/// rename, a new tab in it, a new session on its host, lock and close.
 pub fn session_menu(app: &mut Tern, space: u64, head: NodeId, x: f32, y: f32) {
 	if app.session.space_of(space).is_none() {
 		return;
@@ -1464,18 +1466,22 @@ pub fn session_menu(app: &mut Tern, space: u64, head: NodeId, x: f32, y: f32) {
 			.lead(command.icon())
 			.sub(keycaps(command))
 	};
-	let items = vec![
-		row(Command::RenameSession).on_click(move |doc: &mut Document| {
-			super::defer(doc, move |app| rename_session(app, space, head));
-		}),
-		row(Command::NewTab).on_click(move |doc: &mut Document| {
+	let create = |command: Command| {
+		row(command).on_click(move |doc: &mut Document| {
 			super::defer(doc, move |app| {
 				if space != app.session.space {
 					app.session.switch_space(space);
 				}
-				Command::NewTab.run(app);
+				command.run(app);
 			});
+		})
+	};
+	let items = vec![
+		row(Command::RenameSession).on_click(move |doc: &mut Document| {
+			super::defer(doc, move |app| rename_session(app, space, head));
 		}),
+		create(Command::NewTab),
+		create(Command::NewSession),
 		MenuItem::separator(),
 		session_lock(app, space),
 		row(Command::CloseSession).on_click(move |doc: &mut Document| {

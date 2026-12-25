@@ -52,7 +52,10 @@ to Settings › General.
 
 Tabs run along the top or down the side: Settings › Appearance › Interface
 style › Tabs, or **Toggle tab orientation** ⇧⌘S (Ctrl+Shift+\\). Side tabs
-list every session's tabs. With **Hide side tabs** on, the list tucks into
+list every session's tabs. Right-click a session heading, a tab or empty
+space in the sidebar and choose **New session** to start one.
+
+With **Hide side tabs** on, the list tucks into
 a strip at the window's edge and slides out while the pointer rests there;
 **Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\) hides or shows it. The same
 section has **Scroll over side tabs to switch tabs**, **Number side tabs

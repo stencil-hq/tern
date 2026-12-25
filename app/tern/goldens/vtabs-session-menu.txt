@@ -1,4 +1,4 @@
-# Vertical tabs: a right click on a session's head opens its menu (rename, new tab, lock, close).
+# Vertical tabs: a right click on a session's head opens its menu.
 ready
 session rename "a-session-with-a-very-long-name-that-runs-past-the-column"
 tab new

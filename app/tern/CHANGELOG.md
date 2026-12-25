@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Tabs
+
+- Right-click a session heading, a tab or empty space in the sidebar to start a new session
+
 ## 1.0.4
 
 ### Added

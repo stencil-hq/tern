@@ -92,6 +92,21 @@ pub fn mount(app: &mut Tern) {
 	vtabs::mount_filter(app, side);
 	inbox::foot_badge(app, side);
 	mount_grip(&mut app.ui, side, "tn-vt-grip", true);
+	let list = vtabs::list(app);
+	app.ui
+		.on_event(side, EventKind::PointerDown, move |doc, ev| {
+			if ev.button == PointerButton::Secondary
+				&& (ev.target == side || ev.target == list || doc.has_class(ev.target, "tn-vt-none"))
+			{
+				ev.prevent();
+				ev.stop();
+				let (x, y) = (ev.x, ev.y);
+				super::defer(doc, move |app| {
+					let new_session = menus::item(super::commands::Command::NewSession);
+					menus::open_at(app, x, y, vec![new_session]);
+				});
+			}
+		});
 	let body = app.ui.body();
 	// Tracked: the pointer only schedules a reveal (whose action presents)
 	// and `sync` patches what it changes, so neither presents the window.
