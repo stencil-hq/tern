@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- The next character could overwrite an emoji that narrowed to text width at the right edge of the terminal
+
 ## 1.0.4
 
 ### Added
