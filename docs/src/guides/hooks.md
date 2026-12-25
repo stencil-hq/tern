@@ -128,10 +128,12 @@ end)
 inherits, not the inherited environment itself. In a daemon's pane that is
 `TERN_IDENTITY`, `TERN_PANE`, `TERN_PANE_SOCKET`, `TERN_WINDOW_KEY`,
 `TERN_WINDOW_SOCKET` (empty), `TERN_EXE`, `TERN_LENSES`,
-`TERN_LENSES_OFF`, `TERN_COMPLETE` and `TERN_BLOB_DIR`. So you can
-add variables and override these, but you can't remove an inherited
-variable: removing a key only stops Tern from setting it. Read inherited
-values with `tern.getenv`.
+`TERN_LENSES_OFF`, `TERN_COMPLETE` and `TERN_BLOB_DIR`. A shell starting in
+a Python workspace also has its workspace environment there (`VIRTUAL_ENV`
+or `CONDA_PREFIX`, and `PATH` with its `bin` first), which a handler can
+override or remove. You can add variables and override these, but you can't
+remove an inherited variable: removing a key only stops Tern from setting
+it. Read inherited values with `tern.getenv`.
 
 How a returned table is applied:
 

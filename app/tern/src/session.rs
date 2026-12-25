@@ -1834,6 +1834,9 @@ impl Session {
 			self.start_block_here(id, &plugin, cwd);
 			return;
 		}
+		let shell = self
+			.pane(id)
+			.is_some_and(|pane| pane.agent.command.is_none() && pane.plugin.is_none());
 		let surfaces = self.looks.surfaces;
 		let mut env = self.open_env(id);
 		env.push(profile::blob_dir_var());
@@ -1865,6 +1868,16 @@ impl Session {
 				return;
 			},
 		};
+		let start_args: Vec<&str> = args.iter().map(String::as_str).collect();
+		let start_env = stencil_login::env::pane(&program, &start_args);
+		if shell {
+			crate::python::apply_shell_environment(
+				&mut env,
+				start_env.as_deref(),
+				&cwd,
+				&self.settings.python,
+			);
+		}
 		self.filter_spawn_here(&mut program, &mut args, &mut cwd, &mut env);
 		let lenses = self.lenses_here(id);
 		let (program, cwd) = (program.as_str(), cwd.as_path());

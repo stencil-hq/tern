@@ -664,7 +664,7 @@ use instead, or `nil` to leave it unchanged.
 | `program` | The program to run |
 | `args` | Its arguments |
 | `cwd` | The working directory |
-| `env` | The variables Tern sets on top of the inherited environment |
+| `env` | The variables Tern sets on top of the inherited environment, including a Python workspace's environment |
 
 A returned table replaces the spec field by field:
 

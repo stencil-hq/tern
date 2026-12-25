@@ -147,7 +147,8 @@ impl LspClient {
 			cmd.env_clear()
 				.envs(vars.iter().map(|(key, value)| (key, value)));
 		}
-		cmd.args(&spec.args)
+		cmd.envs(spec.env.iter().map(|(key, value)| (key, value)))
+			.args(&spec.args)
 			.env("PATH", &spec.path)
 			.env_remove("OSC7577_TOKEN")
 			.current_dir(&spec.workspace_root)

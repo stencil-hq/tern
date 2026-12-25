@@ -4214,11 +4214,13 @@ impl Daemon {
 		extra_env: &[(String, String)],
 	) -> Result<Spawned, String> {
 		let settings = Settings::load();
+		let configured = settings.shell_program();
 		let (mut program, mut args) = if spawn.program.is_empty() {
 			login_shell(&settings, &spawn.args)
 		} else {
 			(spawn.program.clone(), spawn.args.clone())
 		};
+		let shell = profile::interactive_shell(&program, &args, &configured);
 		let sandbox = crate::limits::confine(spawn.limits.as_ref(), &self.socket.to_string_lossy())?;
 		// A window cannot know a remote home: a bare `~` (a window's
 		// "nothing to inherit" on another machine) is this machine's start
@@ -4265,6 +4267,16 @@ impl Daemon {
 			));
 		}
 		env.extend_from_slice(extra_env);
+		let start_args: Vec<&str> = args.iter().map(String::as_str).collect();
+		let start_env = stencil_login::env::pane(&program, &start_args);
+		if shell {
+			crate::python::apply_shell_environment(
+				&mut env,
+				start_env.as_deref(),
+				&cwd,
+				&settings.python,
+			);
+		}
 		self.filter_spawn(&mut program, &mut args, &mut cwd, &mut env);
 		// The pane keeps `args` as written: a restore reads them back.
 		let run = state::own_acp(&program, &args);

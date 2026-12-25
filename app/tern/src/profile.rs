@@ -133,6 +133,30 @@ pub fn command_flag(program: &str) -> &'static str {
 	}
 }
 
+/// Whether `program` is a shell Tern starts at its prompt, or the configured
+/// shell `configured` (which may be a custom path outside the catalog).
+pub fn is_shell_program(program: &str, configured: &str) -> bool {
+	let name = shell_name(program);
+	program.is_empty()
+		|| (!configured.is_empty() && program == configured)
+		|| name == "wsl"
+		|| crate::program::Program::named(&name) == crate::program::Program::Shell
+}
+
+/// Whether `args` leave shell `program` at its prompt rather than running a
+/// command ([`command_args`]); a remote window's host-independent `-c`
+/// counts as a command too.
+pub fn is_prompt_args(program: &str, args: &[String]) -> bool {
+	let flag = command_flag(program);
+	!args.iter().any(|arg| arg == flag || arg == "-c")
+}
+
+/// Whether `program` with `args` starts Tern's interactive shell pane at its
+/// prompt: a shell program (or configured shell) with only its login flags.
+pub fn interactive_shell(program: &str, args: &[String], configured: &str) -> bool {
+	is_shell_program(program, configured) && args == login_args(program)
+}
+
 /// The arguments after its [`login_args`] that make shell `program` run
 /// `command` instead of a prompt: its [`command_flag`], then the command.
 ///
@@ -565,6 +589,27 @@ mod tests {
 		for shell in ["pwsh.exe", "xonsh", "/bin/bash"] {
 			assert_eq!(command_flag(shell), "-c", "{shell}");
 		}
+	}
+
+	#[test]
+	fn commands_and_direct_programs_are_not_interactive_shells() {
+		for program in ["/bin/zsh", "CMD.EXE", "wsl", ""] {
+			assert!(interactive_shell(program, &login_args(program), "/bin/zsh"), "{program}");
+			let args = command_args(program, "omp");
+			assert!(!interactive_shell(program, &args, "/bin/zsh"), "{program}: {args:?}");
+		}
+		assert!(interactive_shell("/opt/custom-shell", &[], "/opt/custom-shell"));
+		assert!(!interactive_shell(
+			"/opt/tern/tern",
+			&[String::from("cloud"), String::from("pack")],
+			"/bin/zsh"
+		));
+		assert!(!interactive_shell(
+			"/bin/sh",
+			&[String::from("-c"), String::from("printf ok")],
+			"/bin/zsh"
+		));
+		assert!(!interactive_shell("/bin/zsh", &[String::from("-i")], "/bin/zsh"));
 	}
 
 	#[test]

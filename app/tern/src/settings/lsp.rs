@@ -42,12 +42,18 @@ pub struct LspSettings {
 	pub custom_commands: String,
 	/// Structured per-language / per-server overrides in `settings.json`.
 	pub servers:         BTreeMap<String, ServerOverride>,
+	/// Preferred built-in server name per language, set from the file's
+	/// language popup.
+	pub preferred:       BTreeMap<String, String>,
 }
 
 impl LspSettings {
 	/// Keeps the idle timeout at most [`MAX_IDLE_TIMEOUT_SECS`].
 	pub fn clamp(&mut self) {
 		self.idle_timeout_secs = self.idle_timeout_secs.min(MAX_IDLE_TIMEOUT_SECS);
+		self
+			.preferred
+			.retain(|lang, server| !lang.trim().is_empty() && !server.trim().is_empty());
 	}
 
 	/// Converts user preferences into the wire [`LspConfig`] sent to file hubs.
@@ -81,6 +87,7 @@ impl LspSettings {
 			signature_help: self.signature_help,
 			idle_timeout_secs: u64::from(self.idle_timeout_secs),
 			servers,
+			preferred: self.preferred.clone(),
 		}
 	}
 }
@@ -95,6 +102,30 @@ mod tests {
 		let off: LspSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
 		assert!(missing.to_lsp_config().enabled);
 		assert!(!off.to_lsp_config().enabled);
+	}
+
+	#[test]
+	fn preferred_language_server_is_sent_to_hosts() {
+		let mut settings = LspSettings::default();
+		settings
+			.preferred
+			.insert(String::from("python"), String::from("ty"));
+		assert_eq!(
+			settings
+				.to_lsp_config()
+				.preferred
+				.get("python")
+				.map(String::as_str),
+			Some("ty")
+		);
+		settings
+			.preferred
+			.insert(String::from(" "), String::from("ty"));
+		settings
+			.preferred
+			.insert(String::from("python"), String::new());
+		settings.clamp();
+		assert!(settings.preferred.is_empty());
 	}
 
 	#[test]

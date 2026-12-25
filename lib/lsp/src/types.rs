@@ -33,6 +33,8 @@ pub struct LspConfig {
 	/// Per-language or per-server command overrides keyed by language ID
 	/// (e.g. `"rust"`, `"typescript"`, `"python"`) or server name.
 	pub servers:           BTreeMap<String, ServerOverride>,
+	/// Preferred built-in server name per language (e.g. `{"python": "ty"}`).
+	pub preferred:         BTreeMap<String, String>,
 }
 
 impl Default for LspConfig {
@@ -46,6 +48,7 @@ impl Default for LspConfig {
 			signature_help:    true,
 			idle_timeout_secs: 60,
 			servers:           BTreeMap::new(),
+			preferred:         BTreeMap::new(),
 		}
 	}
 }
