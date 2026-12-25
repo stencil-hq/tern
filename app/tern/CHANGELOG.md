@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- The editor could crash on deeply nested TOML
+
 ## 1.0.4
 
 ### Added

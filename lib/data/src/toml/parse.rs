@@ -4,7 +4,9 @@
 
 use std::{mem, ops::Range};
 
-use crate::{Comment, Comments, Format, Key, Node, NodeId, SyntaxError, Tree, Value};
+use crate::{
+	Comment, Comments, Format, Key, Node, NodeId, SyntaxError, Tree, Value, binary::MAX_DEPTH,
+};
 
 /// How a node came to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +95,7 @@ impl Doc {
 			body:    None,
 			pending: Vec::new(),
 			content: 0,
+			depth:   0,
 		};
 		p.document();
 		p.tree.errors = p.errors;
@@ -184,6 +187,8 @@ struct Parser<'a> {
 	pending: Vec<Comment>,
 	/// The end of the open body's last line so far.
 	content: usize,
+	/// Open arrays and inline tables around `i`; at most [`MAX_DEPTH`].
+	depth:   usize,
 }
 
 impl Parser<'_> {
@@ -601,8 +606,19 @@ impl Parser<'_> {
 			Some(b'"') => Value::Str(self.basic()?),
 			Some(b'\'') if self.s[self.i..].starts_with("'''") => Value::Str(self.ml_literal()?),
 			Some(b'\'') => Value::Str(self.literal()?),
-			Some(b'[') => return self.array(),
-			Some(b'{') => return self.inline_table(),
+			Some(open @ (b'[' | b'{')) => {
+				if self.depth >= MAX_DEPTH {
+					return Err(error(start..start + 1, "values nest too deep"));
+				}
+				self.depth += 1;
+				let value = if open == b'[' {
+					self.array()
+				} else {
+					self.inline_table()
+				};
+				self.depth -= 1;
+				return value;
+			},
 			_ => {
 				let mut end = start;
 				while self.b.get(end).copied().is_some_and(token) {

@@ -910,3 +910,25 @@ fn move_tables_among_tables() {
 		"[b]\ny = 2\n[a]\nx = 1\n[a.c]\nz = 3\n"
 	);
 }
+
+#[test]
+fn values_nest_only_so_deep() {
+	use crate::binary::MAX_DEPTH;
+	let nested = |open: &str, close: &str, n: usize| {
+		format!("a = {}1{}\nb = 2\n", open.repeat(n), close.repeat(n))
+	};
+	for (open, close) in [("[", "]"), ("{ k = ", " }"), ("[{ k.l = ", " }]")] {
+		let per = open.matches(['[', '{']).count();
+		let fits = nested(open, close, MAX_DEPTH / per);
+		assert_eq!(parse(&fits).errors, [], "{open}");
+		for n in [MAX_DEPTH / per + 1, 20_000] {
+			let tree = parse(&nested(open, close, n));
+			assert_eq!(tree.errors.len(), 1, "{open} {n}");
+			assert_eq!(tree.errors[0].message, "values nest too deep");
+			assert_eq!(tree.to_json(NodeId::ROOT), json!({"b": 2}), "the next line is read");
+		}
+	}
+	// Side by side is not nested.
+	let wide = format!("a = [{}]\n", "[], {}, ".repeat(MAX_DEPTH));
+	assert_eq!(parse(&wide).errors, []);
+}
