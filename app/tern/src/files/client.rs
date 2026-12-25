@@ -1423,7 +1423,9 @@ impl Files {
 				{
 					self.by_handle.remove(&(host, old));
 				}
-				let dirty = d.dirty() || !d.sync.is_synced();
+				// A note is never shown dirty, but text the hub acknowledged
+				// and has not saved yet is still only in this window.
+				let dirty = d.clean != Some(d.sync.version()) || !d.sync.is_synced();
 				d.replica = replica;
 				d.path.clone_from(&meta.path);
 				d.sync = ot::Client::new(version);

@@ -1586,6 +1586,78 @@ fn saving_a_new_file_on_close_writes_it_before_the_block_closes() {
 	assert_eq!(std::fs::read_to_string(&path).expect("the new file"), "fresh\n");
 }
 
+/// The What's New note a window seeds keeps its text when the local
+/// daemon is replaced right after the seed reached its hub but before the
+/// hub saved the file: the new hub reopens the note empty.
+#[test]
+fn a_seeded_note_keeps_its_text_when_the_hub_is_replaced() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let old = Arc::new(crate::files::hub::Hub::start(None).expect("old hub"));
+	let (mut app, _) = window_on(&old, dir.path());
+	let text = String::from("# What's new\n\nFixed a thing.\n");
+	let note = seeded_note(&mut app, text.clone()).expect("a seeded note");
+	until(&mut app, "the seeded note to load", |app| {
+		app.files.doc_of_block(note).is_some_and(|d| {
+			d.load == Load::Ready
+				&& d
+					.text
+					.as_ref()
+					.is_some_and(|t| t.borrow().text.chunks().collect::<String>() == text)
+		})
+	});
+	let file = app
+		.session
+		.pane(note)
+		.and_then(Pane::file)
+		.map(|b| b.file.clone())
+		.expect("the note's file");
+	// Another window seeing the text means the hub applied the edit: drain
+	// the acknowledgement it sent this window before replacing the hub with
+	// one that never held the buffer (a daemon upgrade).
+	let mut other = client::Files::new();
+	other.in_process(LOCAL, &old);
+	other.open(&file, false);
+	let mut rope = Rope::new();
+	let mut loaded = false;
+	let deadline = Instant::now() + Duration::from_secs(10);
+	loop {
+		for event in other.poll() {
+			match event {
+				FileEvent::Chunk { offset, text, .. } => {
+					let _ = rope.split_off(offset);
+					rope.append(text);
+				},
+				FileEvent::Loaded { .. } => loaded = true,
+				FileEvent::Edited { changes, origin: Origin::Remote, .. } => {
+					changes.apply(&mut rope);
+				},
+				_ => {},
+			}
+		}
+		if loaded && rope.chunks().collect::<String>() == text {
+			break;
+		}
+		assert!(Instant::now() < deadline, "the hub never held the seeded text");
+		thread::sleep(Duration::from_millis(5));
+	}
+	poll(&mut app);
+	let before = app.files.doc_of_block(note).expect("bound").disk_seq;
+	app.files.client.in_process(LOCAL, &hub());
+	until(&mut app, "the note reopened by the new hub", |app| {
+		app.files
+			.doc_of_block(note)
+			.is_some_and(|d| d.disk_seq > before && d.mine.is_none() && d.load == Load::Ready)
+	});
+	assert_eq!(
+		app.files.doc_of_block(note).and_then(|d| {
+			d.text
+				.as_ref()
+				.map(|t| t.borrow().text.chunks().collect::<String>())
+		}),
+		Some(text)
+	);
+}
+
 /// A note's `note:` name has no extension to sniff: it stays Markdown,
 /// rendered, once its text loads.
 #[test]

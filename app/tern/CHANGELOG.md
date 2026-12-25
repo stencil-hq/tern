@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- After an update, the What's New note could open empty and stay blank
+
 ## 1.0.4
 
 ### Added
