@@ -66,6 +66,7 @@ pub mod bundled;
 pub mod canvas;
 mod card;
 pub mod carly;
+pub mod chat_select;
 pub mod chooser;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod clawdi;
@@ -1006,6 +1007,9 @@ impl Tern {
 		peek::mount(&mut app);
 		park::mount(&mut app);
 		tabswipe::mount(&mut app);
+		// Ahead of the keyboard's listeners: a tap that only drops a chat
+		// selection moves no keys.
+		chat_select::install(&mut app);
 		softkeys::mount(&mut app);
 		zoom::mount(&mut app);
 		pip::mount(&mut app);
@@ -1580,6 +1584,7 @@ fn input_grid(doc: &Document, node: NodeId) -> Option<GridHandle> {
 /// `stencil-termview`.
 pub(super) fn wire_grid_actions(doc: &mut Document, grid: GridHandle, id: u64) {
 	doc.set_state(grid.root(), GridOwner { id, grid });
+	chat_select::listen(doc, grid.root(), id);
 	doc.on_action::<TermAction>(grid.root(), move |doc, action| {
 		let action = action.clone();
 		// Typing and scrubbing restyle what they touch; the rest may

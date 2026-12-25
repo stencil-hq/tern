@@ -1559,6 +1559,38 @@ fn a_spaced_stored_item_copies_with_blank_lines_around_it() {
 	assert_eq!(selection_text(&d), "row 0\nrow 1\n\nrow 2\n\nrow 3");
 }
 
+/// Stored items copy between mounted ones that are not displayed, at the
+/// selection's ends too.
+#[test]
+fn stored_items_copy_between_undisplayed_ends() {
+	let (mut d, _s, c) = scroller(".r{height:40px}.gone{display:none}");
+	d.set_uniform_items(c, ItemSelection::Stored, 4, 40.0);
+	d.flush();
+	let [first, last] = ["row 0", "row 3"].map(|text| {
+		let row = d.create(Tag::Div);
+		d.add_class(row, "r");
+		let inner = d.create(Tag::Div);
+		d.append(row, inner);
+		d.append_text(inner, text);
+		d.insert_before(c, row, None);
+		row
+	});
+	d.set_mounted_items_held(c, 0, &[first], &[(3, last)]);
+	d.flush();
+	let [start, end] = [first, last].map(|row| d.children(d.children(row)[0])[0]);
+	let selection =
+		Some(Selection { anchor: TextPos::new(&d, start, 0), focus: TextPos::new(&d, end, 5) });
+	set_selection(&mut d, selection);
+	d.flush();
+	d.set_item_text(c, 1, Rc::from("row 1"), false);
+	d.set_item_text(c, 2, Rc::from("row 2"), false);
+	assert_eq!(selection_text(&d), "row 0\nrow 1\nrow 2\nrow 3");
+	d.add_class(first, "gone");
+	d.add_class(last, "gone");
+	d.flush();
+	assert_eq!(selection_text(&d), "row 1\nrow 2");
+}
+
 #[test]
 fn uniform_strides_reject_non_finite_values_and_clamp_negative_ones() {
 	let (mut d, _, c) = scroller("");

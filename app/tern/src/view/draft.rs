@@ -222,10 +222,10 @@ fn has_draft(app: &Tern, pane: u64) -> bool {
 			.is_some_and(|view| view.has_draft(&app.ui))
 }
 
-/// Pane `pane`'s composer draft, when its live or hibernated surface has one to
-/// edit.
-fn draft(app: &Tern, pane: u64) -> Option<tern_surface::Draft> {
-	let term = app.session.pane(pane)?.term.as_ref()?;
+/// Pane (or tmux pane mirror) `pane`'s composer draft, when its live or
+/// hibernated surface has one to edit.
+pub(super) fn draft(app: &Tern, pane: u64) -> Option<tern_surface::Draft> {
+	let term = app.session.term_or_mirror(pane)?;
 	let surface = term.screen().surfaces().active_inline()?;
 	app.stage
 		.surfaces(pane)?

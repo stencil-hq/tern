@@ -914,6 +914,36 @@ fn selected_split_diff_lines_copy_each_side_as_a_line() {
 	);
 }
 
+/// A drag from the paragraph before a diff to the one after it copies the
+/// layout drawn at that width alone. Side by side, a context line is drawn,
+/// and so copied, on each side.
+#[test]
+fn a_selection_across_a_diff_copies_only_the_layout_drawn() {
+	let src = "Before.\n\n```diff a.rs\n@@ -1,2 +1,2 @@\n a();\n-old();\n+new();\n```\n\nAfter.";
+	for (width, context) in [(400.0, 1), (1200.0, 2)] {
+		let (mut doc, md) = mount_driver(src);
+		let errors = doc.add_sheet("select.css", ".md{user-select:text}");
+		assert!(errors.is_empty(), "{errors:?}");
+		doc.set_viewport(width, 600.0, 1.0);
+		doc.update(0.0);
+		let paragraphs = doc.query_all_in(md, "p").expect("selector");
+		let (first, last) = (doc.rect(paragraphs[0]).raw(), doc.rect(paragraphs[1]).raw());
+		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+		let (x, y) = (first.x + 1.0, first.y + first.h / 2.0);
+		doc.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		let (x, y) = (last.x + last.w - 1.0, last.y + last.h / 2.0);
+		doc.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+		doc.handle_input(InputEvent::PointerUp { x, y, button, pointer, mods });
+		let copied = selection_text(&doc);
+		for (line, times) in
+			[("Before.", 1), ("a();", context), ("old();", 1), ("new();", 1), ("After.", 1)]
+		{
+			let count = copied.lines().filter(|l| *l == line).count();
+			assert_eq!(count, times, "{line} at {width}px in {copied:?}");
+		}
+	}
+}
+
 #[test]
 fn diff_layout_toggles_only_the_file_under_its_header() {
 	let src = "```diff a.rs\n-a\n+b\n```\n\n```diff b.rs\n-c\n+d\n```";

@@ -72,6 +72,8 @@
 		--glass-frost: 0.5;
 		--pop-filter: glass(var(--glass-frost), var(--glass-tint));
 		--modal-filter: glass(var(--glass-frost), var(--glass-tint));
+		/* a toolbar over prose (term-select.css): frosted whatever Glass frost says */
+		--pop-filter-dense: glass(frosted, var(--glass-tint));
 		/* the light dim is ink, not page: page over a page-colored window dimmed nothing */
 		--modal-dim: light-dark(rgb(from var(--t1) r g b/8%), rgb(0 0 0/30%));
 		--modal-dim-filter: none;
@@ -393,6 +395,7 @@
 			--pop-fill: var(--bg-6);
 			--modal-filter: none;
 			--pop-filter: none;
+			--pop-filter-dense: none;
 			--composer-face: var(--bg-6);
 			--composer-filter: none;
 			/* what floats takes the opaque fill and no glass (the tokens above) and an outline */

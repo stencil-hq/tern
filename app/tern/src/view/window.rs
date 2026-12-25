@@ -1911,6 +1911,7 @@ impl Doc for Tern {
 		// The find bar and tab fades follow measured geometry and scroll,
 		// including when only the document moved.
 		super::find::follow(self);
+		super::chat_select::follow(self);
 		// The phone marks links in the rows the grids now show.
 		super::termlinks::fit(self);
 		// A page that crashed drawing gets the phone's crash bar.

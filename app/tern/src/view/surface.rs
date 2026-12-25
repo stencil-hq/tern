@@ -2591,6 +2591,38 @@ impl Views {
 		self.request_fit();
 	}
 
+	/// The chat message shown that `at` is in, and its surface.
+	pub fn held(
+		&self,
+		ui: &Document,
+		term: &Terminal,
+		at: NodeId,
+	) -> Option<(SurfaceId, tern_surface::select::Held)> {
+		self.mounted.iter().filter(|m| !m.under).find_map(|m| {
+			let surface = term.screen().surfaces().get(m.key)?;
+			let main = m.view.main_region();
+			ui.ancestors(at)
+				.any(|n| n == main)
+				.then(|| m.view.held(ui, surface, at))
+				.flatten()
+				.map(|held| (m.key, held))
+		})
+	}
+
+	/// The view drawing surface `key`.
+	pub fn view(&self, key: SurfaceId) -> Option<&View> {
+		self.mounted.iter().find(|m| m.key == key).map(|m| &m.view)
+	}
+
+	/// [`Self::view`], mutably.
+	pub fn view_mut(&mut self, key: SurfaceId) -> Option<&mut View> {
+		self
+			.mounted
+			.iter_mut()
+			.find(|m| m.key == key)
+			.map(|m| &mut m.view)
+	}
+
 	/// Where the window's text selection lies in the pane's surfaces
 	/// ([`View::selection`]): the first surface shown whose view holds some
 	/// of it, with that part of it per node.

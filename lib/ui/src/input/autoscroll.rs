@@ -54,7 +54,10 @@ pub(super) fn tick(doc: &mut Document) -> bool {
 		},
 		_ => handles::dragging_text(doc).map(|(anchor, pos)| (Dragged::Handle, anchor, pos)),
 	};
-	let Some((dragged, anchor, pos)) = dragged.filter(|&(_, anchor, _)| doc.contains(anchor)) else {
+	let Some((dragged, anchor, pos)) = dragged.filter(|&(_, anchor, _)| {
+		// Cleared by a rewrite of its text, there is nothing to extend.
+		doc.contains(anchor) && doc.input.selection.is_some()
+	}) else {
 		doc.input.autoscroll_at = None;
 		if was {
 			tracing::debug!("autoscroll stopped");

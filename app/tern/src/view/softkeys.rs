@@ -422,8 +422,9 @@ fn scrolled(doc: &mut Document) {
 /// go of the field now, so the keyboard goes down once the tap landed on what
 /// the finger touched, and a field its click focuses keeps focus; one that
 /// engaged typing ([`engaging`]) shows it now, the composer opening, unless
-/// it was a long press that selected terminal text ([`selecting`]). The
-/// secondary button a long press's context menu lifts ends no press.
+/// it was a long press that selected text ([`selecting`], a chat's once its
+/// program exited). The secondary button a long press's context menu lifts
+/// ends no press.
 fn released(doc: &mut Document, ev: &mut Event) {
 	if ev.button != PointerButton::Primary {
 		return;
@@ -441,7 +442,7 @@ fn released(doc: &mut Document, ev: &mut Event) {
 		set_press(doc, st);
 		if engaged {
 			crate::view::defer(doc, |app| {
-				if selecting(app) {
+				if selecting(app) || super::chat_select::shown(app) {
 					let mut st = press_state(&app.ui);
 					st.engaged = false;
 					set_press(&mut app.ui, st);

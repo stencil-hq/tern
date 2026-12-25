@@ -1,5 +1,5 @@
-/* The phone's edit menu over a terminal's touch selection (view/term_select.rs):
-   a glass pill in iOS's edit-menu shape hung from the selected rows' band
+/* The phone's edit menu over a terminal's touch selection (view/term_select.rs) and
+   a chat message's selected text (view/chat_select.rs): a glass pill in iOS's edit-menu shape hung from the selected rows' band
    (termview's .tv-tsel-anchor: above it, .below under it, .inside at its
    top), paged with ▸ / ◂. Pops in over .2s (.96→1 + fade); pages slide in
    from their side. */
@@ -30,6 +30,7 @@
 		& .ts-page {
 			display: flex;
 			align-items: stretch;
+			min-width: 0;
 			&[hidden] {
 				display: none;
 			}
@@ -58,6 +59,18 @@
 			& + .ts-item {
 				box-shadow: inset 1px 0 0 var(--l2);
 			}
+			/* chat_select.rs: page one's copies share what a long translation or large text leaves */
+			&.ts-tight {
+				flex: 0 1 auto;
+				min-width: 0;
+				/* room for the marks the overflow would cut */
+				& > span {
+					min-width: 0;
+					line-height: 1.5;
+					overflow: hidden;
+					text-overflow: ellipsis;
+				}
+			}
 			& svg {
 				width: 16px;
 				height: 16px;
@@ -70,6 +83,11 @@
 		& .ts-arrow.prev svg {
 			transform: rotate(180deg);
 		}
+	}
+	/* over a chat's prose the labels need the composer's denser face, frosted */
+	:scope .tv-tsel.chat {
+		--pop-fill: var(--composer-face);
+		--pop-filter: var(--pop-filter-dense);
 	}
 	:scope .tv-tsel-anchor.below > .ts-menu {
 		bottom: auto;

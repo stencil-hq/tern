@@ -1,0 +1,40 @@
+# Selecting text in an omp chat on an iPhone: a hold selects the word under the finger, with drag
+# handles and the menu pill over it, the message staying as it is. In a
+# code block the pill has Copy, Copy Response, Copy Block, the more button and the next arrow
+# (`phone-chat-select-code`). On a link Open takes Copy Block's place (`phone-chat-select-link`)
+# and the next page starts with Copy Link (`phone-chat-select-link-2`). The user's own message has
+# Copy Message, then Quote (`phone-chat-select-own`).
+size 390 844 3
+phone handles
+phone
+home-indicator 34
+ready
+surface-play "goldens/fixtures/phone-chat-select.jsonl" until s:1#2
+wait 700
+touch down 1 130 441
+wait 650
+touch up 1 130 441
+wait 600
+shot phone-chat-select-code
+touch tap 2 200 720
+wait 600
+touch down 3 320 674
+wait 650
+touch up 3 320 674
+wait 600
+shot phone-chat-select-link
+touch tap 4 332 619
+wait 600
+shot phone-chat-select-link-2
+touch tap 5 200 720
+wait 600
+touch down 6 200 200
+touch move 6 200 760 steps 10
+wait 200
+touch up 6 200 760
+wait 700
+touch down 7 80 137
+wait 650
+touch up 7 80 137
+wait 600
+shot phone-chat-select-own

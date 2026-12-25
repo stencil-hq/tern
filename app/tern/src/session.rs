@@ -2761,9 +2761,14 @@ impl Session {
 
 	/// Pastes `text` into pane `id` (bracketed when its program asked), the
 	/// clipboard's other `flavors` offered beside it to a program that reads
-	/// pastes itself ([`stencil_term::Terminal::paste`]).
+	/// pastes itself ([`stencil_term::Terminal::paste`]). A tmux pane mirror
+	/// `id` ([`tmux::Mirror`]) takes it for its tmux pane.
 	pub fn paste_into(&mut self, id: u64, text: &str, flavors: Vec<(String, Vec<u8>)>) {
 		let Some(pane) = self.pane(id) else {
+			if let Some(term) = self.mirror_term_mut(id) {
+				term.paste(text, flavors);
+				self.touch();
+			}
 			return;
 		};
 		if pane.hibernated

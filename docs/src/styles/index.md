@@ -226,6 +226,7 @@ design to the UI font size. See [CSS Variables](variables.md).
 | `.sf-hidden` | The node's `hidden` prop is true. `display: none !important`. |
 | `.sf-void` | A `col` or `row` with nothing visible to show (every child hidden or void, and it doesn't grow). Takes no room and no gap. |
 | `.sf-clip` | The node has a `max.h` bound: `overflow: hidden`, so content past it is cut. |
+| `.sf-said` | A `text` that is a prompt or reply, or sits right in one without a `role` and outside its `head` and `end`: what the message says. On a phone, holding a word of it selects the word. |
 | `.sf-act` | The node has a `click` or `dblclick` action: the pointing-hand cursor, even over text. Everything else clickable in a view shows it too (buttons, selectable table rows, tabs, list items, foldable heads, links, `el` labels and controls); disabled and busy controls show the arrow. Don't set `cursor` yourself. |
 | `.sf-back` | A block scrolled back into a virtualized `main`: its arrival animations start finished. |
 | `.sf-hit` | The node holding Find's current match, when the match can't be boxed in text. |

@@ -1253,6 +1253,25 @@ pub(crate) fn reveal_hit(
 	Some(Ok((target, nth.saturating_sub(skipped))))
 }
 
+/// The viewport boxes of the text drawn from occurrence `nth` of `query` in
+/// drawn `md` node `m`'s Markdown source, for one crossing markup, which the
+/// drawn text does not hold; empty when it draws none (a link's URL).
+pub(crate) fn hit_rects(
+	ui: &Document,
+	m: &Mounted,
+	query: &crate::find::Query,
+	nth: usize,
+) -> Vec<gfx::Rect> {
+	let rects = || {
+		let hit = query.find_in(source(m)?).nth(nth)?;
+		let (from, to) = text_span(ui, m, hit.start, hit.end)?;
+		// Markup alone has its ends the wrong way round, on the texts beside it.
+		source_span(ui, m, from, to)?;
+		Some(ui.text_rects(from, to).into_vec())
+	};
+	rects().unwrap_or_default()
+}
+
 /// Opens the folded step of thought body `id`'s [`rail`] that holds
 /// occurrence `nth` of `query`, for find to show it; true when it opened one.
 pub(crate) fn open_hit(cx: &mut Cx<'_>, id: &str, query: &crate::find::Query, nth: usize) -> bool {

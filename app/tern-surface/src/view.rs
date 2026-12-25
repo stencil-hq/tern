@@ -1327,13 +1327,13 @@ pub struct CopiedTable {
 /// One rendered surface (see the module docs).
 pub struct View {
 	/// State shared with the DOM handlers.
-	st:     Rc<RefCell<State>>,
+	pub(crate) st: Rc<RefCell<State>>,
 	/// A failed view's Reload button requests a fresh mount at the next entry.
-	reload: Rc<Cell<bool>>,
+	reload:        Rc<Cell<bool>>,
 	/// The crashed page while the view is failed ([`View::fail`]).
-	crash:  Option<Crashed>,
+	crash:         Option<Crashed>,
 	/// The independently mutable document last synced or fitted.
-	read:   Option<InstanceUid>,
+	read:          Option<InstanceUid>,
 }
 
 /// A failed view's crashed page ([`View::fail`]).

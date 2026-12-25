@@ -6,7 +6,8 @@
 //! blurred chat with its actions under it, so the transcript itself shows no
 //! buttons at rest. The press arrives as the engine's secondary press
 //! ([`press`]); the menu is built from the document on the next sync
-//! ([`sync`]):
+//! ([`sync`]). A finger held on a word of a message selects it instead, under
+//! the host's own menu ([`crate::select`]), whose More opens this one:
 //!
 //! - a prompt: the turn's actions omp lists for a long press (`actions.hold`:
 //!   Copy message, Edit & resend, Retry turn, Rewind to here…, Fork from here),
@@ -50,17 +51,21 @@ use crate::{
 	kinds::{self, chips},
 	page::{self, Content},
 	props::Props,
+	select,
 	view::{self, Cx, Output, State},
 };
 
 /// Room kept between the menu's card and the pane's edges (px).
 const MARGIN: f32 = 12.0;
 
-/// A long press waiting for the document: the ids of the nodes under the
-/// finger, innermost first, and the element it landed on.
+/// A long press waiting for the document.
 pub struct Press {
-	ids: Vec<String>,
-	el:  NodeId,
+	/// The ids of the nodes under the finger, innermost first.
+	pub ids:     Vec<String>,
+	/// The element it landed on.
+	pub el:      NodeId,
+	/// Whether it asks for the message in `ids`, not a code block `el` is in.
+	pub message: bool,
 }
 
 /// The open menu.
@@ -132,7 +137,13 @@ fn press(st: &mut State, ui: &UiDocument, ev: &mut Event) {
 		return;
 	}
 	ev.stop();
-	st.chrome.press = Some(Press { ids, el: ev.target });
+	ask(st, Press { ids, el: ev.target, message: false });
+}
+
+/// Has the next [`sync`] open the menu for the innermost node of `press` that
+/// has one.
+pub fn ask(st: &mut State, press: Press) {
+	st.chrome.press = Some(press);
 	st.dirty = true;
 }
 
@@ -240,7 +251,8 @@ fn menu(cx: &Cx<'_>, doc: &Document, press: &Press) -> Option<Menu> {
 		let Some(node) = doc.get(id) else {
 			continue;
 		};
-		if node.kind() == Kind::Md
+		if !press.message
+			&& node.kind() == Kind::Md
 			&& let Some(m) = cx.st.nodes.get(id)
 			&& let Some(CodeAt { lang, code, run }) = code_at(cx.ui, press.el, m.el)
 		{
@@ -300,14 +312,24 @@ fn hold_rows(node: &Node) -> Vec<Row> {
 		.collect()
 }
 
+/// The id and copy action of `node`'s `actions.hold` list.
+pub fn copy_entry(node: &Node) -> Option<(String, String)> {
+	hold_rows(node)
+		.into_iter()
+		.find_map(|row| match row.choice {
+			Choice::Act { id, act } if act.starts_with("copy") => Some((id, act)),
+			_ => None,
+		})
+}
+
 /// A code block of a markdown text, as kit draws it.
-struct CodeAt {
+pub struct CodeAt {
 	/// Its language, or empty.
-	lang: String,
+	pub lang: String,
 	/// Its code.
-	code: String,
+	pub code: String,
 	/// Its Run, when the chat can run it ([`kinds::run`]).
-	run:  Option<NodeId>,
+	pub run:  Option<NodeId>,
 }
 
 /// The code block (`div.code > div.code-head + pre`) that `el` is in,
@@ -318,6 +340,11 @@ fn code_at(ui: &UiDocument, el: NodeId, md: NodeId) -> Option<CodeAt> {
 		.inclusive_ancestors(el)
 		.take_while(|&n| n != md)
 		.find(|&n| ui.has_class(n, "code"))?;
+	code_in(ui, card)
+}
+
+/// What code block `card` (`div.code`) holds.
+pub fn code_in(ui: &UiDocument, card: NodeId) -> Option<CodeAt> {
 	let kids = ui.children(card);
 	let head = kids
 		.iter()
@@ -464,8 +491,8 @@ fn held_block(ui: &UiDocument, el: NodeId) -> Option<NodeId> {
 	None
 }
 
-/// A prompt's or reply's menu. Its preview is the turn's markdown text, its
-/// thoughts left out.
+/// A prompt's or reply's menu. Its preview is the turn's markdown and plain
+/// text, its thoughts left out.
 fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 	let (n, of) = turn_number(doc, node);
 	// The turn's own list for a long press, else (an omp before it) its
@@ -474,7 +501,7 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 	let toolbar = rows.is_empty();
 	let mut time = None;
 	let mut usage = None;
-	let mut mds = Vec::new();
+	let mut texts = Vec::new();
 	walk(doc, node, &mut |n| {
 		if view::is_thought(n) {
 			return false;
@@ -516,8 +543,8 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 			}));
 			return false;
 		}
-		if n.kind() == Kind::Md {
-			mds.push(n);
+		if n.kind() == Kind::Md || select::says(node, n) {
+			texts.push(n);
 			return false;
 		}
 		// Into the toolbars too: their icons are the rows (above).
@@ -530,9 +557,16 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 		head.push_str(time.trim());
 	}
 	let mut blocks = Vec::new();
-	for md in mds {
-		let el = cx.st.nodes.get(md.id()).map(|m| m.el);
-		md_blocks(cx.ui, el, md, &mut blocks);
+	if node.kind() == Kind::Md || select::says(node, node) {
+		texts.push(node);
+	}
+	for n in texts {
+		if n.kind() == Kind::Md {
+			let el = cx.st.nodes.get(n.id()).map(|m| m.el);
+			md_blocks(cx.ui, el, n, &mut blocks);
+		} else {
+			blocks.push(Block { text: view::copy_text(doc, n), look: Look::Prose, src: None });
+		}
 	}
 	let lift = Lift { blocks, class: user.then_some("user") };
 	(node.id().to_owned(), lift, Some(head), rows, usage)
@@ -653,7 +687,7 @@ pub fn feel(node: &Node, act: &str) -> Option<Haptic> {
 
 /// Visits `node`'s descendants depth first; `f` returning false skips a
 /// node's own children.
-fn walk<'d>(doc: &'d Document, node: &'d Node, f: &mut impl FnMut(&'d Node) -> bool) {
+pub fn walk<'d>(doc: &'d Document, node: &'d Node, f: &mut impl FnMut(&'d Node) -> bool) {
 	for child in doc.children(node) {
 		if f(child) {
 			walk(doc, child, f);

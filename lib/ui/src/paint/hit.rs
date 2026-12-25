@@ -896,6 +896,23 @@ pub fn to_local(doc: &Document, node: NodeId, x: f32, y: f32) -> Option<Vec2> {
 	Some(p)
 }
 
+/// What box `node` clips its contents to, in its border-box px and unbounded
+/// along an axis that does not clip; `None` when neither does. The layers it
+/// presents (`layers`, [`Document::show_scoped_layer`]) it clips on both.
+pub fn overflow_clip(doc: &Document, node: NodeId, layers: bool) -> Option<gfx::Rect> {
+	let n = doc.node(node);
+	let axes = if layers {
+		[true; 2]
+	} else {
+		Look::of_node(n).clip()
+	};
+	(n.layout.has_box && axes != [false; 2]).then(|| {
+		geometry::BoxGeom::of(doc, node, Vec2::ZERO, Vec2::ZERO, doc.scale)
+			.overflow_clip(axes)
+			.0
+	})
+}
+
 impl Document {
 	/// Topmost element at viewport point `(x, y)` (`elementFromPoint`), for
 	/// hosts and widgets routing pointers themselves; reads the last layout.

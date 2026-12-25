@@ -13,6 +13,16 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- **Select text in chats**: hold a word in a message on a phone to select it, with Copy, Copy Response, Quote, Ask Aside and more; hold beside the text for the message menu
+
+### Fixed
+
+- Copying across a diff or a closed fold in a chat or Markdown also copied the lines that were not shown
+
 ## 1.0.4
 
 ### Added

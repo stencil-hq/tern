@@ -160,7 +160,7 @@ pub use input::{
 	Key, KeyEvent, KeyPress, Keymap, Modifiers, PaintedText, Pencil, PencilAction, PencilGesture,
 	Physical, Pointer, PointerButton, PointerEvent, PointerSample, PointerType, PressFocus,
 	ScrollBehavior, ScrollBlock, ScrollPhase, SelectionSerializer, Shortcut, ShortcutError,
-	SourceCopy, SwipeDirection, SwipeKind, TextPos, WheelEvent,
+	SourceCopy, SwipeDirection, SwipeKind, TextPos, TouchText, WheelEvent,
 	spelling::{Misspelling, SpellChecker, SpellRequest},
 };
 pub use items::{

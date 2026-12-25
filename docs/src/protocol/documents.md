@@ -82,8 +82,8 @@ A transcript in `main` may opt into Tern's chat behaviours the same way. Set
 
 | `chatPart` | On | Unlocks |
 | --- | --- | --- |
-| `"prompt"` | a block of `main` | A prompt the user sent. Each one is a mark on the block's scrollbar, and on a phone a long press offers the turn's menu. `cx.agents` reads it as the user's message. |
-| `"reply"` | a `col` (or `message`) of `main` | A reply; its children are what the program answered. On a phone a long press offers the turn's menu. `cx.agents` reads its text, without finished thoughts, as the assistant's message, with the `tool` nodes inside it as its tools. |
+| `"prompt"` | a block of `main` | A prompt the user sent. Each one is a mark on the block's scrollbar. On a phone, holding a word of its text (an `md` in it, or a `text` right in it without a `role`) selects it and shows the selection menu; holding beside the text offers the turn's menu. `cx.agents` reads it as the user's message. |
+| `"reply"` | a `col` (or `message`) of `main` | A reply; its children are what the program answered. On a phone, holding a word of its text (an `md` in it, or a `text` right in it without a `role`) selects it and shows the selection menu; holding beside the text offers the turn's menu. `cx.agents` reads its text, without finished thoughts, as the assistant's message, with the `tool` nodes inside it as its tools. |
 | `"thought"` | a `section` inside a reply | Reasoning. Consecutive finished thoughts chain into one disclosure: siblings in one reply, or one ending a reply and the next opening the reply after it. With the user's *Fold thinking* switch off (the default), Tern keeps them open and flush with the answer. Hovered, a thought shows a Copy button that copies its children but the `head` child (an `md` as its Markdown source). A reply holding only thoughts is work for the work fold. An `md` inside reads no math. |
 | `"note"` | a block of `main` | A note on the work block before it: it folds into that block's run without counting. |
 | `"working"` | a dock row | The row saying a turn runs. A `starburst` spinner directly in it draws the Spindle mark. |

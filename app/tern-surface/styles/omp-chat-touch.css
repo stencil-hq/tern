@@ -4,14 +4,35 @@
 
 @scope (html.tn-phone) {
 	html.tn-phone {
-		/* a long press on a chat's transcript (a chat-styled `main`, view.rs `Chat::class`) opens
-		   the hold menu, not a word selection: its Select text… shows the turn's text to select (the
-		   kinds' own `user-select: text`, a markdown text's or a code block's, gives way here). Other
-		   programs' views (plugin blocks, lenses) select as in the wider layout. */
+		/* a long press on a word of a message selects it, inside that message, under the host's edit
+		   menu (Tern's chat_select.rs); anywhere else in a chat's transcript (a chat-styled `main`,
+		   view.rs `Chat::class`: its thoughts, tool cards and command blocks, the room around the
+		   text) it opens the hold menu. A message's text is its Markdown and its `.sf-said` texts
+		   (select.rs `said`). Other programs' views (plugin blocks, lenses) select as in the wider
+		   layout. */
+		.sf-main:where(.sf-chat-reader, .sf-chat-spine, .sf-chat-console) .sf-said {
+			user-select: text;
+			-webkit-user-select: text;
+		}
 		.sf-main:where(.sf-chat-reader, .sf-chat-spine, .sf-chat-console),
-		.sf-main:where(.sf-chat-reader, .sf-chat-spine, .sf-chat-console) :where(*) {
+		.sf-main:where(.sf-chat-reader, .sf-chat-spine, .sf-chat-console)
+			:where(:not(:is([data-chat-part='prompt'], [data-chat-part='reply']) :is(.sf-md, .sf-md *), .sf-md:is([data-chat-part='prompt'], [data-chat-part='reply']), .sf-said, .sf-said *)),
+		.sf-main:where(.sf-chat-reader, .sf-chat-spine, .sf-chat-console)
+			:is([data-chat-part='thought'], .sf-tool, .sf-block)
+			:where(*),
+		.sf-main .sf-md .md :is(.code-head, .code-out-foot, .mfig-head) {
 			user-select: none;
 			-webkit-user-select: none;
+		}
+		.sf-main:where(.sf-chat-reader, .sf-chat-spine, .sf-chat-console)
+			:is([data-chat-part='prompt'], [data-chat-part='reply']) {
+			user-select: contain;
+			-webkit-user-select: contain;
+		}
+		/* the drag handles are the highlight's color made opaque: the accent, which stands out from
+		   it where the grid's own selection tint is a pale opaque one */
+		.sf-main:where(.sf-chat-reader, .sf-chat-spine, .sf-chat-console) ::selection {
+			background: var(--accent-tint-strong);
 		}
 
 		/* a status segment's spinner (omp's working segment in the folded dock) keeps its own room:
@@ -55,11 +76,19 @@
 			-stencil-hold: var(--tp-hold-wide, 0.97);
 		}
 		/* a prompt is its bubble, as in Messages: the row beside it takes no touch, and the bubble
-		   alone presses in */
+		   alone (each node right in it, without a card) presses in; its text takes touch at any
+		   depth */
 		.sf-main [data-chat-part='prompt'] {
 			-stencil-hold: auto;
 			pointer-events: none;
-			> .sf-card-body {
+			> :is(.sf-card-body, .sf-section-body, .sf-msg-body, .sf, .md) {
+				-stencil-hold: var(--tp-hold-wide, 0.97);
+				pointer-events: auto;
+			}
+			:is(.sf-md, .sf-said) {
+				pointer-events: auto;
+			}
+			&.sf-text {
 				-stencil-hold: var(--tp-hold-wide, 0.97);
 				pointer-events: auto;
 			}

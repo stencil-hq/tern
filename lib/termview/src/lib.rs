@@ -1824,10 +1824,11 @@ impl Grid {
 			}
 		});
 		// A contact the system took away (a pinch, an OS gesture) ends the
-		// finger's pan.
+		// finger's pan, and its press selected nothing.
 		doc.on_event(root, EventKind::PointerCancel, move |doc, _| {
 			run_bare(doc, root, |grid, doc| {
 				grid.fingers.touch = None;
+				grid.mouse.surface_press = false;
 				touchsel::cancel(doc, grid);
 			});
 		});

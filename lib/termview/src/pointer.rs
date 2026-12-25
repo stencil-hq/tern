@@ -221,9 +221,13 @@ pub fn pointerdown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 			};
 		} else if ui.direct(ev.pointer) && ev.button == PointerButton::Primary {
 			// Not prevented: a long press opens the menu, a pan past the
-			// slop comes back as moves that scroll ([`pointermove`]).
-			ui.clear_selection();
-			grid.focus(ui);
+			// slop comes back as moves that scroll ([`pointermove`]). The
+			// document's selection and the keys stay where a capture handler
+			// decides about them on the lift.
+			if focus != PressFocus::Preserve {
+				ui.clear_selection();
+				grid.focus(ui);
+			}
 			grid.fingers.touch = Some(Touch::new(ev));
 			// A touch selection stays while the finger pans; its lift
 			// decides ([`touchsel::lift`]).
@@ -480,6 +484,13 @@ pub fn pointermove(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	}
 	let plain = policy(doc, root).plain_links;
 	lend(doc, root, |grid, ui, term| {
+		// Also once the program exited: its surfaces stay, with no terminal.
+		if let Some(touch) = &mut grid.fingers.touch
+			&& !ui.input().selecting_text()
+		{
+			touch.panned |=
+				Vec2::new(ev.x, ev.y).distance(touch.start) > ui.host_config().tuning.touch_slop;
+		}
 		let Some(term) = term else {
 			return;
 		};
@@ -500,8 +511,6 @@ pub fn pointermove(doc: &mut Document, root: NodeId, ev: &mut Event) {
 				touch.speed = touch.speed.mul_add(0.4, dy / dt * 0.6);
 				touch.last = ev.time;
 			}
-			let start = touch.start;
-			touch.panned |= Vec2::new(ev.x, ev.y).distance(start) > ui.host_config().tuning.touch_slop;
 			if touch.panned {
 				scroll_by(ui, grid, term, ev, dy, true);
 			}
@@ -669,7 +678,10 @@ pub fn pointerup(doc: &mut Document, root: NodeId, ev: &Event) {
 			term.screen_mut().finish_selection();
 		}
 		grid.mouse.lens_press = None;
-		let surface = std::mem::take(&mut grid.mouse.surface_press);
+		let touch = grid.fingers.touch.take();
+		let panned = touch.is_some_and(|t| t.panned);
+		// A pan selects nothing: text selected now was before it.
+		let surface = std::mem::take(&mut grid.mouse.surface_press) && !panned;
 		let surface_deferred = surface && PagedCopy::defer_primary(ui, grid.root);
 		// Surface text the press selected (a drag, or a finger's long press:
 		// no tap).
@@ -677,8 +689,7 @@ pub fn pointerup(doc: &mut Document, root: NodeId, ev: &Event) {
 			.then(|| stencil_ui::input::selection_text(ui))
 			.filter(|t| !t.is_empty());
 		let surface_selected = surface_deferred || surface_text.is_some();
-		let touch = grid.fingers.touch.take();
-		let tap = touch.is_some_and(|t| !t.panned) && !surface_selected;
+		let tap = touch.is_some() && !panned && !surface_selected;
 		// A pan the finger flicked off coasts on.
 		if let Some(t) = touch.filter(|t| t.panned)
 			&& ev.time - t.last <= FLICK_REST_MS
