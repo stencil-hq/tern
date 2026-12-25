@@ -56,6 +56,74 @@ fn host_env(program: &str) -> HostEnvironment {
 		.map_or_else(HostEnvironment::default, HostEnvironment::Login)
 }
 
+/// The parent workspace's Python interpreter choice, read without waiting on a
+/// window's queued settings write (the window flushes before asking for a
+/// restart).
+fn host_python_settings() -> crate::settings::python::PythonSettings {
+	#[cfg(native)]
+	{
+		crate::settings::config_dir()
+			.map(|dir| crate::settings::Settings::load_from(&dir).python)
+			.unwrap_or_default()
+	}
+	#[cfg(not(native))]
+	{
+		Default::default()
+	}
+}
+
+/// The interpreter identifying a Python file's language server environment,
+/// resolved on the host: its workspace choice, else the nearest environment
+/// or login `PATH`. `None` lets the server use the host's login PATH.
+fn python_interpreter(path: &Path) -> Option<PathBuf> {
+	if !crate::python::is_python_file(path) {
+		return None;
+	}
+	let settings = host_python_settings();
+	let login = crate::python::login_env();
+	crate::python::resolve_for(path, &settings, login.as_deref())
+}
+
+/// The launch environment for an interpreter chosen on the host.
+fn python_environment(interpreter: Option<&Path>) -> stencil_lsp::WorkspaceEnvironment {
+	crate::python::lsp_environment(interpreter)
+}
+
+/// Built-in language servers for `language` installed on this host, searched
+/// in the same order as a launch: the workspace environment first, then the
+/// login `PATH`.
+fn installed_servers(language: &str, path: &Path) -> Value {
+	let login = crate::python::login_env();
+	let var = |name: &str| -> Option<String> {
+		login
+			.as_ref()
+			.and_then(|vars| {
+				vars
+					.iter()
+					.rev()
+					.find(|(key, _)| key.eq_ignore_ascii_case(name))
+					.map(|(_, value)| value.clone())
+			})
+			.or_else(|| std::env::var(name).ok())
+	};
+	let interpreter = python_interpreter(path);
+	let mut dirs = python_environment(interpreter.as_deref()).path_prepend;
+	dirs.extend(
+		std::env::split_paths(&var("PATH").unwrap_or_default()).filter(|dir| dir.is_absolute()),
+	);
+	let path_env = std::env::join_paths(dirs).unwrap_or_default();
+	let mut found = Vec::new();
+	for spec in stencil_lsp::registry::builtin_servers(language) {
+		if let Some(binary) = stencil_os::path::which(spec.binary, &path_env, None) {
+			found.push(json!({
+				"name": spec.name,
+				"path": binary.to_string_lossy(),
+			}));
+		}
+	}
+	Value::Array(found)
+}
+
 pub(super) fn status_reply(handle: u64, info: DocumentStatus) -> Reply {
 	Reply::LspStatus {
 		handle,
@@ -71,7 +139,12 @@ impl HubLsp {
 	/// Creates a new manager with LSP disabled by default (`enabled = false`).
 	pub(crate) fn new() -> Self {
 		Self {
-			manager:   LspManager::with_host_env(LspConfig::default(), host_env),
+			manager:   LspManager::with_environment(
+				LspConfig::default(),
+				host_env,
+				python_interpreter,
+				python_environment,
+			),
 			in_flight: Arc::new(Mutex::new(HashMap::default())),
 		}
 	}
@@ -157,6 +230,21 @@ impl HubLsp {
 		params_json: String,
 		sink: Sink,
 	) {
+		if method == "installed-servers" {
+			let parsed = serde_json::from_str::<Value>(&params_json).ok();
+			let request = parsed.as_ref().and_then(|value| {
+				Some((
+					value.get("language")?.as_str()?.to_owned(),
+					value.get("path")?.as_str()?.to_owned(),
+				))
+			});
+			let (ok, payload) = match request {
+				Some((language, path)) => (true, installed_servers(&language, Path::new(&path))),
+				None => (false, Value::String(String::from("expected language and path"))),
+			};
+			sink.send(Reply::LspResponse { id, ok, payload_json: payload.to_string() });
+			return;
+		}
 		if !self.manager.is_enabled() {
 			sink.send(Reply::LspResponse {
 				id,

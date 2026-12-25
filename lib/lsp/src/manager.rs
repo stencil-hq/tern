@@ -319,7 +319,9 @@ impl LspManager {
 		if inner.config == config {
 			return;
 		}
-		let rebind = inner.config.enabled != config.enabled || inner.config.servers != config.servers;
+		let rebind = inner.config.enabled != config.enabled
+			|| inner.config.servers != config.servers
+			|| inner.config.preferred != config.preferred;
 		let idle_changed = inner.config.idle_timeout_secs != config.idle_timeout_secs;
 		inner.config = config;
 		if !inner.config.diagnostics {

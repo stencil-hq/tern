@@ -222,11 +222,10 @@ pub(super) fn sync_config(app: &mut Tern) {
 		let signatures_off =
 			!desired.signature_help && previous.as_ref().is_some_and(|p| p.signature_help);
 		let config = desired.to_lsp_config();
-		let rebind = app
-			.files
-			.client
-			.lsp_config()
-			.is_some_and(|sent| sent.servers != config.servers);
+		let rebind =
+			app.files.client.lsp_config().is_some_and(|sent| {
+				sent.servers != config.servers || sent.preferred != config.preferred
+			});
 		app.files.client.set_lsp_config(config);
 		if turning_off || rebind {
 			clear_all(app);
