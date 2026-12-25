@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening a BSON file that was cut off could crash the viewer
+
 ## 1.0.4
 
 ### Added
