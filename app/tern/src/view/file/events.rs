@@ -89,6 +89,10 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			if clean && d.bar == Bar::Conflict {
 				d.bar = Bar::None;
 			}
+			// Its file is there after all: renamed with the buffer following.
+			if !first && meta.disk.is_some() && matches!(d.bar, Bar::Deleted { .. }) {
+				d.bar = Bar::None;
+			}
 			d.size = size;
 			d.new_file = meta.disk.is_none() && first;
 			d.disk = meta.disk;
@@ -128,6 +132,18 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				mark_dirty(app, doc, dirty);
 			}
 			true
+		},
+		FileEvent::Moved { doc, to } => {
+			let Some(file) = app
+				.files
+				.doc_mut(doc)
+				.map(|d| d.file.clone())
+				.filter(|f| !f.is_note() && f.path != Path::new(&to))
+			else {
+				return false;
+			};
+			let to = FileRef { host: file.host, path: to.into() };
+			follow(app, &file, &to)
 		},
 		FileEvent::Chunk { doc, offset, text, done, total } => {
 			let Some(d) = app.files.doc_mut(doc) else {

@@ -19,6 +19,12 @@
 //! other file is **written in place** (truncated and rewritten): hard links
 //! keep sharing it and ownership stays, at the price of atomicity. A missing
 //! file is **created** the atomic way (its directory must exist).
+//!
+//! [`save_over`] saves the same way but only over a file still there, up to
+//! the moment it is replaced: a file renamed meanwhile is not created anew
+//! under its old name. Linux and macOS swap the two files, which fails
+//! without a target, and `ReplaceFileW` needs one too. A filesystem that
+//! cannot swap has the target looked for right before the rename.
 
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -453,9 +459,30 @@ pub fn save<'a>(
 	path: &Path,
 	pieces: impl IntoIterator<Item = Cow<'a, [u8]>>,
 ) -> io::Result<Written> {
+	write(path, pieces, false)
+}
+
+/// [`save`], but fails with [`io::ErrorKind::NotFound`] when nothing is at
+/// `path` to write over.
+pub fn save_over<'a>(
+	path: &Path,
+	pieces: impl IntoIterator<Item = Cow<'a, [u8]>>,
+) -> io::Result<Written> {
+	write(path, pieces, true)
+}
+
+/// Writes `pieces` to `path`; `over`: only when a file is there.
+fn write<'a>(
+	path: &Path,
+	pieces: impl IntoIterator<Item = Cow<'a, [u8]>>,
+	over: bool,
+) -> io::Result<Written> {
 	let _span = tracing::debug_span!("disk_save", path = %path.display()).entered();
 	let target = target(path)?;
 	let how = how(&target)?;
+	if over && how == How::Created {
+		return Err(io::Error::from(io::ErrorKind::NotFound));
+	}
 	let dir = target.parent().ok_or_else(|| {
 		io::Error::other(stencil_i18n::tr!("cli.files_disk.no_directory").into_owned())
 	})?;
@@ -477,7 +504,13 @@ pub fn save<'a>(
 		let (_, hash) = write_blocks(&file, pieces)?;
 		file.sync_all()?;
 		drop(file);
-		replace(&temp, &target, how)?;
+		#[cfg(test)]
+		interleave::run(&target);
+		if over {
+			replace_existing(&temp, &target, how)?;
+		} else {
+			replace(&temp, &target, how)?;
+		}
 		Ok(hash)
 	})();
 	match written {
@@ -637,6 +670,72 @@ fn replace(temp: &Path, target: &Path, _: How) -> io::Result<()> {
 	fs::rename(temp, target)
 }
 
+/// Puts the finished temporary file `temp` at `target` when a file is
+/// there; fails with [`io::ErrorKind::NotFound`] otherwise.
+#[cfg(unix)]
+fn replace_existing(temp: &Path, target: &Path, how: How) -> io::Result<()> {
+	/// What a kernel, a sandbox or a filesystem without the swap answers.
+	const UNSUPPORTED: [i32; 4] = [libc::ENOSYS, libc::EINVAL, libc::ENOTSUP, libc::EPERM];
+	match swap(temp, target) {
+		Ok(()) => {
+			// The old file, under the temporary name now.
+			if let Err(error) = fs::remove_file(temp) {
+				tracing::warn!(path = %temp.display(), error = %error, "cannot remove replaced file");
+			}
+			Ok(())
+		},
+		Err(e) if e.raw_os_error().is_some_and(|e| UNSUPPORTED.contains(&e)) => {
+			fs::symlink_metadata(target)?;
+			replace(temp, target, how)
+		},
+		Err(e) => Err(e),
+	}
+}
+
+/// Exchanges the files `a` and `b` in one step; both must exist.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn swap(a: &Path, b: &Path) -> io::Result<()> {
+	use std::os::unix::ffi::OsStrExt as _;
+	let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+	let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+	// SAFETY: both strings are NUL-terminated and outlive the call. The
+	// system call is made by number: not every C library wraps it.
+	#[cfg(any(target_os = "linux", target_os = "android"))]
+	let failed = unsafe {
+		libc::syscall(
+			libc::SYS_renameat2,
+			libc::AT_FDCWD,
+			a.as_ptr(),
+			libc::AT_FDCWD,
+			b.as_ptr(),
+			libc::RENAME_EXCHANGE,
+		) != 0
+	};
+	// SAFETY: both strings are NUL-terminated and outlive the call.
+	#[cfg(target_vendor = "apple")]
+	let failed = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) != 0 };
+	if failed {
+		return Err(io::Error::last_os_error());
+	}
+	Ok(())
+}
+
+/// This system has no such call.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))))]
+fn swap(_: &Path, _: &Path) -> io::Result<()> {
+	Err(io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
+/// Puts the finished temporary file `temp` at `target` when a file is
+/// there; fails with [`io::ErrorKind::NotFound`] otherwise.
+#[cfg(windows)]
+fn replace_existing(temp: &Path, target: &Path, how: How) -> io::Result<()> {
+	// `ReplaceFileW` needs the file itself; the look is for the filesystems
+	// `replace` renames on, which would create it.
+	fs::symlink_metadata(target)?;
+	replace(temp, target, how)
+}
+
 /// Puts the finished temporary file `temp` at `target`: `ReplaceFileW` over
 /// an existing file (keeping its attributes, ACL and streams), a rename for
 /// a new one.
@@ -719,6 +818,36 @@ pub fn hash_pieces<'a>(pieces: impl IntoIterator<Item = Cow<'a, [u8]>>) -> (u64,
 	}
 	hash.block(&block);
 	(len + block.len() as u64, hash.finish())
+}
+
+/// Lets a test act at the last moment before a save replaces its file.
+#[cfg(test)]
+pub(super) mod interleave {
+	use std::{
+		path::{Path, PathBuf},
+		sync::LazyLock,
+	};
+
+	use parking_lot::Mutex;
+	use stencil_hash::HashMap;
+
+	type Act = Box<dyn FnOnce() + Send>;
+
+	/// What to do, by the file saved.
+	static ACTS: LazyLock<Mutex<HashMap<PathBuf, Act>>> = LazyLock::new(Mutex::default);
+
+	/// Runs `act` once, before the next save of `target` replaces it.
+	pub(in crate::files) fn before_replacing(target: &Path, act: impl FnOnce() + Send + 'static) {
+		ACTS.lock().insert(target.to_path_buf(), Box::new(act));
+	}
+
+	/// A save of `target` is about to replace it.
+	pub(super) fn run(target: &Path) {
+		let act = ACTS.lock().remove(target);
+		if let Some(act) = act {
+			act();
+		}
+	}
 }
 
 #[cfg(test)]
@@ -827,5 +956,27 @@ mod tests {
 		let root = stencil_os::user::is_root();
 		assert_eq!(written.unwrap().how, if root { How::Replaced } else { How::InPlace });
 		assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+	}
+
+	#[test]
+	fn saving_over_needs_the_file_until_it_is_replaced() {
+		let dir = tempfile::tempdir().unwrap();
+		let (old, new) = (dir.path().join("old.txt"), dir.path().join("new.txt"));
+		fs::write(&old, "old").unwrap();
+		assert_eq!(save_over(&old, pieces("saved")).unwrap().how, How::Replaced);
+		assert_eq!(fs::read_to_string(&old).unwrap(), "saved");
+		let target = target(&old).unwrap();
+		let (from, to) = (old.clone(), new.clone());
+		interleave::before_replacing(&target, move || fs::rename(from, to).unwrap());
+		let late = save_over(&old, pieces("late")).unwrap_err();
+		assert_eq!(late.kind(), io::ErrorKind::NotFound);
+		assert_eq!(save_over(&old, pieces("gone")).unwrap_err().kind(), io::ErrorKind::NotFound);
+		// Neither the old name nor a temporary file is left behind.
+		let left: Vec<_> = fs::read_dir(dir.path())
+			.unwrap()
+			.map(|e| e.unwrap().path())
+			.collect();
+		assert_eq!(left, std::slice::from_ref(&new));
+		assert_eq!(fs::read_to_string(&new).unwrap(), "saved");
 	}
 }

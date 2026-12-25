@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Renaming or moving a file that was open marked it as deleted, and saving it brought back the old name
+
 ## 1.0.4
 
 ### Added

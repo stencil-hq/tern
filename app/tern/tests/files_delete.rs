@@ -1,7 +1,11 @@
-//! Delete, ⇧Delete and New Folder's key in the Files pane, in a headless
+//! Delete, ⇧Delete, F2 and New Folder's key in the Files pane, in a headless
 //! window.
 
-use std::path::PathBuf;
+use std::{
+	path::{Path, PathBuf},
+	thread,
+	time::Duration,
+};
 
 use stencil_harness::{Session, Viewport};
 use stencil_platform::DialogResult;
@@ -77,6 +81,19 @@ impl Folder {
 			.unwrap_or_else(|e| panic!("{line}: {e}"))
 			.expect("an answer")
 			.to_string()
+	}
+
+	/// The open file, "text" with an `x` typed before it, has moved to
+	/// `path`: its block shows no deleted bar and Save writes there.
+	fn saves_at(&mut self, path: &Path) {
+		// Long enough for the watcher to have told of the old path.
+		thread::sleep(Duration::from_millis(1500));
+		self.run("wait 100");
+		let state = self.answer("state");
+		assert!(!state.contains(r#""bar":"deleted""#), "{state}");
+		self.run("file save");
+		self.run("file wait saved");
+		assert_eq!(std::fs::read_to_string(path).unwrap(), "xtext");
 	}
 
 	/// The one open system question, drawn by Tern instead (as without a
@@ -178,6 +195,52 @@ fn shift_delete_confirmed_deletes_the_file() {
 	folder.run("files wait");
 	assert!(!folder.doomed.exists());
 	assert!(folder.kept.exists());
+}
+
+/// Renaming a file open with unsaved text keeps its block on it: no deleted
+/// bar, and Save writes the new name.
+#[test]
+fn a_renamed_open_file_saves_under_its_new_name() {
+	let mut folder = Folder::open("files-rename-open");
+	let renamed = folder.doomed.with_file_name("renamed.txt");
+	let _ = std::fs::remove_file(&renamed);
+	// Out of the pane, so typing reaches the editor.
+	folder.run("files hide");
+	folder.run(&format!("file open {}", folder.doomed.display()));
+	folder.run("type x");
+	for line in ["files show", "files wait", "files cursor doomed.txt"] {
+		folder.run(line);
+	}
+	folder.press("F2");
+	folder.run("type renamed");
+	folder.press("Enter");
+	assert!(renamed.exists() && !folder.doomed.exists());
+	folder.saves_at(&renamed);
+	assert!(!folder.doomed.exists(), "the old name came back");
+}
+
+/// A file open from a folder that is renamed follows it the same.
+#[test]
+fn a_file_open_in_a_renamed_folder_saves_in_the_folders_new_place() {
+	let mut folder = Folder::open("files-rename-folder");
+	let tree = folder.kept.parent().expect("its folder").to_owned();
+	let (old, new) = (tree.join("before"), tree.join("after"));
+	let _ = std::fs::remove_dir_all(&new);
+	std::fs::create_dir_all(&old).unwrap();
+	std::fs::write(old.join("inner.txt"), "text").unwrap();
+	folder.run("files hide");
+	folder.run(&format!("file open {}", old.join("inner.txt").display()));
+	folder.run("type x");
+	for line in ["files show", &format!("files root {}", tree.display()), "files wait"] {
+		folder.run(line);
+	}
+	folder.run("files cursor before");
+	folder.press("F2");
+	folder.run("type after");
+	folder.press("Enter");
+	assert!(new.exists() && !old.exists());
+	folder.saves_at(&new.join("inner.txt"));
+	assert!(!old.exists(), "the old folder came back");
 }
 
 /// ⇧⌘N makes a folder while a row of Files has the focus, though it starts a

@@ -56,7 +56,7 @@ use super::wire::{
 	ReplaceTarget, Reply, Request, SaveFailure, Stat as WireStat,
 };
 use crate::{
-	daemon::client::Client,
+	daemon::{client::Client, wire::FILE_RENAME_LEVEL},
 	session::{file::FileRef, hosts::HostId},
 };
 
@@ -108,6 +108,13 @@ pub enum FileEvent {
 		size:    u64,
 		/// The answer to the open: the text follows as `Chunk`s.
 		first:   bool,
+	},
+	/// Someone else renamed or moved `doc`'s file, or saved it as another.
+	Moved {
+		/// The document.
+		doc: u64,
+		/// Its path now.
+		to:  String,
 	},
 	/// A piece of `doc`'s text: it replaces the text from `offset` on (a
 	/// load that restarted in another encoding sends offset 0 again).
@@ -404,6 +411,15 @@ impl Link {
 			Self::Hub { .. } => true,
 		}
 	}
+
+	/// Whether its hub follows a renamed file ([`Request::Rename`]).
+	fn renames(&self) -> bool {
+		match self {
+			Self::Daemon { client, .. } => client.level() >= FILE_RENAME_LEVEL,
+			#[cfg(native)]
+			Self::Hub { .. } => true,
+		}
+	}
 }
 
 /// A request waiting for its answer.
@@ -418,9 +434,15 @@ enum Ticket {
 	Thumbnail(HostId, u64),
 	/// A stat of a path on a host.
 	Stat(HostId),
-	/// A binary document's file followed on a host ([`Files::watch`]), by
-	/// the path the hub is asked.
-	Watch(HostId, String),
+	/// A binary document's file followed on a host ([`Files::watch`]).
+	Watch {
+		/// The document.
+		doc:  u64,
+		/// The host.
+		host: HostId,
+		/// The path the hub is asked.
+		path: String,
+	},
 	/// A project search on a host ([`Files::search`]).
 	Search(HostId),
 	/// An LSP code-intelligence request on a host ([`Files::lsp_request`]).
@@ -448,7 +470,7 @@ impl Ticket {
 			| Self::Replace(host)
 			| Self::Format(host)
 			| Self::WorkspaceSymbols(host) => Some(*host),
-			Self::Open | Self::Resume(_) | Self::Watch(..) => None,
+			Self::Open | Self::Resume(_) | Self::Watch { .. } => None,
 		}
 	}
 }
@@ -517,6 +539,23 @@ struct Doc {
 	resuming: Option<u64>,
 	/// The hub refused its changes.
 	refused:  bool,
+	/// Its file was renamed, and the hub has not said that it took that:
+	/// `path` stays the one the hub knows it by.
+	renaming: Option<Renaming>,
+	/// Saves sent and not answered.
+	saves:    usize,
+	/// A Save As is on its way: the window shows its path already.
+	naming:   bool,
+}
+
+/// A rename on its way to a document's hub.
+struct Renaming {
+	/// Its id ([`Request::Rename`]).
+	id:   u64,
+	/// The new path.
+	to:   String,
+	/// It was sent over the link that is up now.
+	sent: bool,
 }
 
 /// The window's file contents on every host (see the [module docs](self)).
@@ -686,6 +725,9 @@ impl Files {
 			held: Vec::new(),
 			resuming: None,
 			refused: false,
+			renaming: None,
+			saves: 0,
+			naming: false,
 		});
 		self.tickets.insert(doc, Ticket::Open);
 		self.ask(file.host, doc, Request::Open { id: doc, path, create });
@@ -792,7 +834,7 @@ impl Files {
 	/// [`FileEvent::Watched`] now and after every change, until `doc`
 	/// closes ([`Self::close`]).
 	pub fn watch(&mut self, doc: u64, file: &FileRef) {
-		if self.tickets.contains_key(&doc) {
+		if self.tickets.contains_key(&doc) || self.watch_of(doc).is_some() {
 			return;
 		}
 		let path = path_string(&file.path);
@@ -800,7 +842,18 @@ impl Files {
 		if let Some(link) = self.links.get(&file.host) {
 			link.send(Request::Watch { id: doc, path: path.clone() });
 		}
-		self.tickets.insert(doc, Ticket::Watch(file.host, path));
+		self
+			.tickets
+			.insert(doc, Ticket::Watch { doc, host: file.host, path });
+	}
+
+	/// The watch following binary document `doc`'s file.
+	fn watch_of(&self, doc: u64) -> Option<u64> {
+		self
+			.tickets
+			.iter()
+			.find(|(_, t)| matches!(t, Ticket::Watch { doc: d, .. } if *d == doc))
+			.map(|(&id, _)| id)
 	}
 
 	/// Finds `query` in the files of the project holding `dir` on `host`
@@ -1100,11 +1153,16 @@ impl Files {
 	/// as after a lost buffer ([`FileEvent::Reopened`]), and the text here
 	/// becomes the conflict's "mine". Applying the change anyway crashed.
 	pub fn resync(&mut self, doc: u64) {
+		tracing::warn!(id = doc, "file replica out of step with its host; reading it again");
+		self.open_again(doc);
+	}
+
+	/// Opens `doc`'s path afresh in place of the buffer it has.
+	fn open_again(&mut self, doc: u64) {
 		let ticket = self.ticket();
 		let Some(d) = self.docs.get_mut(&doc) else {
 			return;
 		};
-		tracing::warn!(id = doc, "file replica out of step with its host; reading it again");
 		let host = d.host;
 		let old = d.handle.take();
 		d.resuming = Some(ticket);
@@ -1119,6 +1177,57 @@ impl Files {
 		if let (Some(handle), Some(link)) = (old, self.links.get(&host)) {
 			link.send(Request::Close { handle });
 		}
+	}
+
+	/// `doc`'s file was renamed or moved to `to` on disk: its hub follows and
+	/// saves it there from now on, unsaved changes kept.
+	pub fn rename(&mut self, doc: u64, to: &Path) {
+		let to = path_string(to);
+		let id = self.ticket();
+		if let Some(old) = self.watch_of(doc) {
+			// An id of its own: what the old path's watch still says is not
+			// about this file any more.
+			let Some(Ticket::Watch { host, .. }) = self.tickets.remove(&old) else {
+				return;
+			};
+			if let Some(link) = self.links.get(&host) {
+				link.send(Request::Unwatch { id: old });
+				link.send(Request::Watch { id, path: to.clone() });
+			}
+			self
+				.tickets
+				.insert(id, Ticket::Watch { doc, host, path: to });
+			return;
+		}
+		let Some(d) = self.docs.get_mut(&doc) else {
+			return;
+		};
+		if *d.renaming.as_ref().map_or(&d.path, |r| &r.to) == to {
+			return;
+		}
+		d.renaming = Some(Renaming { id, to, sent: false });
+		self.pump(doc);
+	}
+
+	/// `doc`'s file was renamed, and its hub is too old to follow it
+	/// ([`FILE_RENAME_LEVEL`]): the document opens at the new path, where a
+	/// save looks for outside changes as any other. Its unsaved text goes
+	/// back on top ([`FileEvent::Reopened`]).
+	fn open_renamed(&mut self, doc: u64, to: String) {
+		let Some(d) = self.docs.get_mut(&doc) else {
+			return;
+		};
+		d.path = to;
+		// Saves on their way to the old path are answered here, or whoever
+		// waits for one (a closing block) would wait forever.
+		let held = d.held.len();
+		d.held.retain(|h| !matches!(h, Held::Save { .. }));
+		let lost = std::mem::take(&mut d.saves) + held - d.held.len();
+		for _ in 0..lost {
+			let failure = SaveFailure::Error(Error::NotFound);
+			self.events.push(FileEvent::SaveFailed { doc, failure });
+		}
+		self.open_again(doc);
 	}
 
 	/// Saves `doc` (to `to` for Save As) once the window's changes are
@@ -1149,11 +1258,12 @@ impl Files {
 	/// The window no longer shows `doc`: the last window closing a file
 	/// drops its buffer, saved or not (ask before closing a dirty one).
 	pub fn close(&mut self, doc: u64) {
-		if let Some(Ticket::Watch(host, _)) = self.tickets.get(&doc) {
-			if let Some(link) = self.links.get(host) {
-				link.send(Request::Unwatch { id: doc });
+		if let Some(id) = self.watch_of(doc) {
+			if let Some(Ticket::Watch { host, .. }) = self.tickets.remove(&id)
+				&& let Some(link) = self.links.get(&host)
+			{
+				link.send(Request::Unwatch { id });
 			}
-			self.tickets.remove(&doc);
 			return;
 		}
 		let Some(d) = self.docs.get(&doc) else {
@@ -1236,7 +1346,22 @@ impl Files {
 		let (Some(handle), Some(link)) = (d.handle, self.links.get(&d.host)) else {
 			return;
 		};
-		if !link.up() || d.resuming.is_some() || d.refused || d.sync.inflight_seq().is_some() {
+		if !link.up() || d.resuming.is_some() || d.refused {
+			return;
+		}
+		if d.renaming.as_ref().is_some_and(|r| !r.sent) {
+			if link.renames() {
+				if let Some(r) = &mut d.renaming {
+					r.sent = true;
+					link.send(Request::Rename { handle, id: r.id, to: r.to.clone() });
+				}
+			} else if let Some(r) = d.renaming.take()
+				&& !d.held.iter().any(|h| matches!(h, Held::Close))
+			{
+				return self.open_renamed(doc, r.to);
+			}
+		}
+		if d.sync.inflight_seq().is_some() {
 			return;
 		}
 		if let Some(out) = d.sync.send() {
@@ -1256,6 +1381,8 @@ impl Files {
 			closed |= matches!(held, Held::Close);
 			link.send(match held {
 				Held::Save { to, over, create_dirs } => {
+					d.saves += 1;
+					d.naming |= to.is_some();
 					Request::Save { handle, version: d.sync.version(), to, over, create_dirs }
 				},
 				Held::Revert => Request::Revert { handle },
@@ -1284,7 +1411,7 @@ impl Files {
 				!here
 			});
 			for (&id, ticket) in &self.tickets {
-				if let Ticket::Watch(h, path) = ticket
+				if let Ticket::Watch { host: h, path, .. } = ticket
 					&& *h == host
 				{
 					link.send(Request::Watch { id, path: path.clone() });
@@ -1373,6 +1500,7 @@ impl Files {
 				Reply::Failed { .. } => "failed",
 				Reply::Git { .. } => "git",
 				Reply::Resumed { .. } => "resumed",
+				Reply::Renamed { .. } => "renamed",
 				Reply::Found { .. } => "found",
 				Reply::LspResponse { .. } => "lsp_response",
 				Reply::LspDiagnostics { .. } => "lsp_diagnostics",
@@ -1389,7 +1517,16 @@ impl Files {
 					return;
 				};
 				let d = self.docs.get_mut(&doc).expect("handles name documents");
-				d.path.clone_from(&meta.path);
+				if d.path != meta.path {
+					d.path.clone_from(&meta.path);
+					// The window shows what it chose; [`Reply::Renamed`] says
+					// when the file is not there after all.
+					if d.renaming.is_none() && !d.naming {
+						self
+							.events
+							.push(FileEvent::Moved { doc, to: meta.path.clone() });
+					}
+				}
 				if meta.clean {
 					d.clean = Some(version);
 				}
@@ -1423,6 +1560,14 @@ impl Files {
 				{
 					self.by_handle.remove(&(host, old));
 				}
+				if resumed.is_some()
+					&& let Some(r) = d.renaming.take()
+				{
+					// The hub lost the buffer before it heard of the rename, and
+					// opened the old path: the file is at the new one.
+					d.path = r.to;
+					return self.open_again(doc);
+				}
 				let dirty = d.dirty() || !d.sync.is_synced();
 				d.replica = replica;
 				d.path.clone_from(&meta.path);
@@ -1431,6 +1576,8 @@ impl Files {
 				d.total = size;
 				d.resuming = None;
 				d.refused = false;
+				d.saves = 0;
+				d.naming = false;
 				self.by_handle.insert((host, handle), doc);
 				self.events.push(if resumed.is_none() {
 					FileEvent::Meta { doc, meta, version, size, first: true }
@@ -1439,6 +1586,7 @@ impl Files {
 					d.held.clear();
 					FileEvent::Reopened { doc, meta, version, size, dirty }
 				});
+				self.pump(doc);
 			},
 			Reply::Chunk { handle, offset, text, done, last } => {
 				let Some(doc) = self.doc_of(host, handle) else {
@@ -1509,7 +1657,9 @@ impl Files {
 					self.tickets.remove(&id);
 					self.events.push(FileEvent::Stat { ticket: id, path, stat });
 				},
-				Some(Ticket::Watch(..)) => self.events.push(FileEvent::Watched { doc: id, stat }),
+				Some(&Ticket::Watch { doc, .. }) => {
+					self.events.push(FileEvent::Watched { doc, stat });
+				},
 				_ => {},
 			},
 			Reply::Edited { handle, version, origin, seq, changes } => {
@@ -1552,10 +1702,17 @@ impl Files {
 				let d = self.docs.get_mut(&doc).expect("handles name documents");
 				d.clean = Some(version);
 				let clean = !d.dirty();
+				// A clean one wrote what every save asked so far would have.
+				d.saves = if clean { 0 } else { d.saves.saturating_sub(1) };
+				d.naming = false;
 				self.events.push(FileEvent::Saved { doc, disk, clean });
 			},
 			Reply::SaveFailed { handle, failure } => {
 				if let Some(doc) = self.doc_of(host, handle) {
+					if let Some(d) = self.docs.get_mut(&doc) {
+						d.saves = d.saves.saturating_sub(1);
+						d.naming = false;
+					}
 					self.events.push(FileEvent::SaveFailed { doc, failure });
 				}
 			},
@@ -1654,6 +1811,17 @@ impl Files {
 					.events
 					.push(FileEvent::WorkspaceSymbols { ticket: id, root, symbols, done });
 			},
+			Reply::Renamed { handle, id, here } => {
+				if let Some(doc) = self.doc_of(host, handle)
+					&& let Some(d) = self.docs.get_mut(&doc)
+					&& d.renaming.take_if(|r| r.id == id).is_some()
+					&& !here
+				{
+					self
+						.events
+						.push(FileEvent::Moved { doc, to: d.path.clone() });
+				}
+			},
 			Reply::Resumed { id, handle, version: _ } => {
 				let Some(Ticket::Resume(doc)) = self.tickets.remove(&id) else {
 					return;
@@ -1662,6 +1830,10 @@ impl Files {
 					return;
 				};
 				d.resuming = None;
+				// The hub may never have heard of a rename the old link took.
+				if let Some(r) = &mut d.renaming {
+					r.sent = false;
+				}
 				let Some(link) = self.links.get(&host) else {
 					return;
 				};

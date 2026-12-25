@@ -261,6 +261,15 @@ message Request {
   message Close {
     uint64 handle = 1;
   }
+  // A file was renamed on disk (level 99): its buffer goes on at `to`.
+  // `Reply.Renamed` says the hub took it.
+  message Rename {
+    uint64 handle = 1;
+    // The window's id for it, larger than its earlier ones for the file: one
+    // sent again after a reconnect counts once.
+    uint64 id = 2;
+    string to = 3;
+  }
   // What a path is: `Reply.Stat`.
   message Stat {
     uint64 id = 1;
@@ -376,6 +385,7 @@ message Request {
     WorkspaceSymbols workspace_symbols = 21;
     EndWorkspaceSymbols end_workspace_symbols = 22;
     Thumbnail thumbnail = 23;
+    Rename rename = 24;
   }
 }
 
@@ -585,6 +595,13 @@ message Reply {
     repeated WorkspaceSymbol symbols = 3;
     bool done = 4;
   }
+  // The hub took `Request.Rename` `id` (level 99).
+  message Renamed {
+    uint64 handle = 1;
+    uint64 id = 2;
+    // The file is where that rename put it; not when it moved on since.
+    bool here = 3;
+  }
 
   oneof kind {
     Meta meta = 1;
@@ -606,5 +623,6 @@ message Reply {
     Replaced replaced = 17;
     Formatted formatted = 18;
     WorkspaceSymbols workspace_symbols = 19;
+    Renamed renamed = 20;
   }
 }

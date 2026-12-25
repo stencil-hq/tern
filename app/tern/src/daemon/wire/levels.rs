@@ -215,13 +215,23 @@ use super::*;
 /// ([`Request::HistoryPage`]'s and [`Reply::History`]'s `request`).
 /// 98: why omp gave no usage report comes typed, for the window to word
 /// ([`super::super::omp::OmpFailure`], [`OMP_FAILURE_LEVEL`]).
+/// 99: windows tell the file hub that an open file was renamed
+/// ([`FileRequest::Rename`](crate::files::wire::Request::Rename),
+/// [`FILE_RENAME_LEVEL`]).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 98;
+pub const VERSION: u32 = 99;
+
+/// The first level whose file hubs follow an open file to its new path
+/// ([`FileRequest::Rename`](crate::files::wire::Request::Rename)).
+///
+/// An older one ignores the request and keeps saving to the old path, so a
+/// window opens the file at its new one instead.
+pub const FILE_RENAME_LEVEL: u32 = 99;
 
 /// The first level whose windows read
 /// [`OmpFailure::Failed`](super::super::omp::OmpFailure::Failed) and

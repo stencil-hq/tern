@@ -346,8 +346,10 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 					.pane(block)
 					.and_then(Pane::file)
 					.map(|b| b.file.clone());
-				if let Some(from) = from {
-					moved(app, &from, &file);
+				if let Some(from) = from
+					&& follow(app, &from, &file)
+				{
+					app.render();
 				}
 			}
 		},
