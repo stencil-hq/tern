@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- A Claude chat no longer shows as idle while Claude works on its own, such as after a background task or subagent reports back
+
 ## 1.0.4
 
 ### Added

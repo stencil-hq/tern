@@ -930,6 +930,68 @@ impl Chat {
 		);
 	}
 
+	/// Claude's adapter passes on the Claude Code `message` of `session`.
+	fn claude_message(&mut self, session: &str, message: Value) {
+		let params = json!({"sessionId": session, "message": message});
+		let method = ext::CLAUDE_SDK_MESSAGE.to_owned();
+		self
+			.app
+			.event(&mut self.ui, Event::Notification { method, params });
+	}
+
+	/// Claude Code starts a cycle.
+	fn claude_init(&mut self) {
+		self.claude_message("s1", json!({"type": "system", "subtype": "init"}));
+	}
+
+	/// Claude Code goes `running` or `idle`.
+	fn claude_state(&mut self, state: &str) {
+		self.claude_message(
+			"s1",
+			json!({"type": "system", "subtype": "session_state_changed", "state": state}),
+		);
+	}
+
+	/// Claude Code's cycle ends after `turns` model turns, the session having
+	/// cost `cost`; the adapter's usage follows.
+	fn claude_result(&mut self, turns: u64, cost: f64) {
+		self.claude_message(
+			"s1",
+			json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": turns,
+				"terminal_reason": "completed", "total_cost_usd": cost}),
+		);
+		self.usage(Some(cost));
+	}
+
+	/// The agent reports its context, and the session's cost if given.
+	fn usage(&mut self, cost: Option<f64>) {
+		let mut update = json!({"sessionUpdate": "usage_update", "used": 1_000, "size": 200_000});
+		if let Some(amount) = cost {
+			update["cost"] = json!({"amount": amount, "currency": "USD"});
+		}
+		self.update_in("s1", update);
+	}
+
+	/// The chat's turns: their source label and cost in cents.
+	fn turns(&self) -> Vec<(Option<&str>, Option<f64>)> {
+		let cents = |cost: &crate::transcript::Cost| (cost.amount * 100.0).round();
+		self
+			.app
+			.transcript
+			.items()
+			.iter()
+			.filter_map(|item| match &item.entry {
+				Entry::Turn(turn) => Some((turn.source.as_deref(), turn.cost.as_ref().map(cents))),
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// Whether a turn runs, and whether the agent started it.
+	fn running(&self) -> Option<bool> {
+		self.app.prompts.turn.as_ref().map(|turn| turn.agent)
+	}
+
 	/// The agent sends `update` on `session`.
 	fn update_in(&mut self, session: &str, update: Value) {
 		let update = serde_json::from_value(update).expect("a session update");
@@ -1053,6 +1115,134 @@ impl Chat {
 			.filter(|item| matches!(item.entry, Entry::User(_)))
 			.count()
 	}
+}
+
+#[test]
+fn claudes_own_turns_run_from_their_first_output_to_their_result() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+
+	// A prompt's turn has the same messages around it; its answer ends it.
+	chat.submit("A", Delivery::Interrupt);
+	chat.claude_state("running");
+	chat.claude_init();
+	chat.stream("waiting");
+	chat.claude_result(1, 0.10);
+	assert_eq!(chat.running(), Some(false));
+	chat.answer(Some("A"), Ok(json!({"stopReason": "end_turn"})));
+	chat.claude_state("idle");
+	assert_eq!(chat.running(), None);
+
+	// Three background tasks finished together: one cycle without work, then
+	// the ones that answer them.
+	chat.claude_state("running");
+	chat.claude_message("s2", json!({"type": "system", "subtype": "init"}));
+	chat.usage(None);
+	assert_eq!(chat.running(), None, "another session's cycle");
+	chat.claude_init();
+	chat.claude_result(0, 0.10);
+	assert_eq!(chat.running(), None);
+	chat.claude_init();
+	chat.usage(None);
+	assert_eq!(chat.running(), Some(true));
+	chat.stream("two of three passed");
+	chat.submit("B", Delivery::FollowUp);
+	assert_eq!(chat.prompted(1), ["A"], "queued behind Claude's turn");
+	chat.claude_result(1, 0.15);
+	assert_eq!(chat.prompted(2), ["A", "B"]);
+	assert_eq!(chat.running(), Some(false));
+
+	// The queued prompt pays for its own work only.
+	chat.claude_init();
+	chat.usage(None);
+	chat.stream("all passed");
+	chat.claude_result(1, 0.18);
+	chat.answer(Some("B"), Ok(json!({"stopReason": "end_turn"})));
+	assert_eq!(chat.turns(), [
+		(None, Some(10.0)),
+		(Some("Background"), Some(5.0)),
+		(None, Some(3.0)),
+	]);
+
+	// The last subagent's report was answered already: no work, no turn.
+	chat.claude_init();
+	chat.claude_result(0, 0.18);
+	assert_eq!(chat.running(), None);
+	chat.claude_state("idle");
+	assert_eq!(chat.running(), None);
+	assert_eq!(chat.turns().len(), 3);
+}
+
+#[test]
+fn a_placeholder_result_leaves_claudes_own_turn_and_the_queue_waiting() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+	chat.claude_init();
+	chat.stream("looking");
+	chat.submit("next", Delivery::FollowUp);
+	chat.claude_result(0, 0.10);
+	assert_eq!(chat.running(), Some(true));
+	chat.stream("done");
+	chat.claude_result(1, 0.15);
+	assert_eq!(chat.prompted(1), ["next"]);
+	assert_eq!(chat.running(), Some(false));
+}
+
+#[test]
+fn an_idle_ends_claudes_own_turn_only_when_no_result_explains_it() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+
+	// The idle after an earlier result comes late, past the next output.
+	chat.claude_state("running");
+	chat.claude_init();
+	chat.stream("first");
+	chat.claude_result(1, 0.10);
+	chat.claude_init();
+	chat.stream("second");
+	chat.claude_state("idle");
+	assert_eq!(chat.running(), Some(true));
+	chat.claude_result(1, 0.15);
+	assert_eq!(chat.running(), None);
+
+	// Claude Code goes idle without ever sending the result.
+	chat.claude_state("idle");
+	chat.claude_state("running");
+	chat.claude_init();
+	chat.stream("third");
+	chat.claude_state("idle");
+	assert_eq!(chat.running(), None);
+}
+
+#[test]
+fn stopping_claudes_own_turn_settles_it_before_its_result() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+	chat.claude_init();
+	chat.stream("Once upon");
+	chat.app.cancel_turn(&mut chat.ui);
+	assert_eq!(chat.sent(1), ["session/cancel"]);
+	chat.stream(" a time");
+	assert_eq!(chat.running(), None, "output still on its way opens no turn");
+
+	// The stopped turn's late result leaves the next prompt's turn alone.
+	chat.submit("next", Delivery::Interrupt);
+	chat.claude_message(
+		"s1",
+		json!({"type": "result", "is_error": true, "terminal_reason": "aborted_streaming"}),
+	);
+	assert_eq!(chat.running(), Some(false));
+}
+
+#[test]
+fn only_claude_is_asked_for_its_messages() {
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+	assert_eq!(chat.app.session_meta(), None);
+	chat.app.launch.agent.id = "claude".to_owned();
+	let without_thinking = chat.app.session_meta().expect("the messages");
+	assert_eq!(without_thinking, ext::claude_turns_meta());
+	chat.app.launch.show_thinking = true;
+	let meta = chat.app.session_meta().expect("the messages and thinking");
+	assert_eq!(
+		meta["claudeCode"]["emitRawSDKMessages"],
+		without_thinking["claudeCode"]["emitRawSDKMessages"]
+	);
 }
 
 #[test]

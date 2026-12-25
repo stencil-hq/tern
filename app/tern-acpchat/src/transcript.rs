@@ -812,6 +812,30 @@ impl Transcript {
 		}
 	}
 
+	/// What the session cost so far, as the live agent-initiated turn ends:
+	/// that turn takes its share and the next one counts from there.
+	pub fn agent_turn_cost(&mut self, cost: Cost) {
+		if !self.agent_live {
+			return;
+		}
+		self.charge(&cost);
+		if let Some(usage) = &mut self.session.usage {
+			usage.cost = Some(cost);
+		}
+	}
+
+	/// The live turn cost what the session's `cost` grew by since it started.
+	fn charge(&mut self, cost: &Cost) {
+		let spent = cost.amount - self.cost_at_start.unwrap_or(0.0);
+		if spent > 0.0
+			&& let Some(index) = self.live
+			&& let Some(Item { entry: Entry::Turn(turn), rev, .. }) = self.items.get_mut(index)
+		{
+			turn.cost = Some(Cost { amount: spent, currency: cost.currency.clone() });
+			*rev += 1;
+		}
+	}
+
 	/// A steer joined the live turn: a user card
 	/// at this point, later output after it. The live turn splits there: the
 	/// part before becomes a segment whose calls keep taking their updates,
@@ -1179,16 +1203,11 @@ impl Transcript {
 				for limit in RateLimit::from_meta(u.meta.as_ref()) {
 					self.session.limits.update(limit);
 				}
-				if let (Some(index), Some(cost)) = (self.live, cost.as_ref()) {
-					let spent = cost.amount - self.cost_at_start.unwrap_or(0.0);
-					if spent > 0.0
-						&& let Some(Item { entry: Entry::Turn(turn), rev, .. }) =
-							self.items.get_mut(index)
-					{
-						turn.cost = Some(Cost { amount: spent, currency: cost.currency.clone() });
-						*rev += 1;
-					}
+				if let Some(cost) = &cost {
+					self.charge(cost);
 				}
+				// Claude's updates within a turn leave the cost out; it stands.
+				let cost = cost.or_else(|| self.session.usage.take()?.cost);
 				self.session.usage = Some(Usage { used: u.used, size: u.size, cost });
 				return Effect::Usage;
 			},
