@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- Browser blocks running out of sight for scripts kept sending frames to the window
+- Visible browser blocks used more CPU than needed when pages played animations
+
 ## 1.0.4
 
 ### Added
