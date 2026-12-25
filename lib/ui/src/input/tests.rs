@@ -6077,6 +6077,29 @@ fn a_handle_held_near_a_scroller_edge_autoscrolls_it() {
 	assert!(selection_text(&app.ui).starts_with("line 0\n"), "the start stayed");
 }
 
+/// A composition still open when focus leaves its field is the text the user
+/// typed: it commits into that field instead of vanishing with the IME
+/// connection, and the input method is told to drop its own copy.
+#[test]
+fn a_composition_commits_when_focus_leaves_its_field() {
+	let (mut app, first) = field_app();
+	let body = app.ui.body();
+	let second = el(&mut app, body, Tag::Input);
+	send(&mut app, InputEvent::Preedit { text: "10.0.0.4".into(), cursor: None }, Some(first));
+	assert_eq!(app.ui.input_value(first), "", "shown as preedit before the commit");
+	app.ui.focus(second);
+	assert_eq!(app.ui.input_value(first), "10.0.0.4", "the field keeps what was composed");
+	assert!(app.ui.node(first).input().preedit().is_none());
+	app.ui.dispatch_pending();
+	assert_eq!(app.log, ["input"], "the commit is an edit");
+	let mut requests = Vec::new();
+	app.ui.drain_host_requests(&mut requests);
+	assert!(
+		requests.contains(&crate::HostRequest::EndComposition),
+		"the host drops its own composition: {requests:?}"
+	);
+}
+
 /// Where selections show handles (Android), a finger held in a text field
 /// focuses it and selects the word under it instead of opening its context
 /// menu; the lift offers the field's edit menu over the word.

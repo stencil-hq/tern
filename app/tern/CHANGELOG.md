@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- In Add host, typing an address or username could lose what you typed when the keyboard was still composing it
+
 ## 1.0.4
 
 ### Added

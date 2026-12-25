@@ -1039,18 +1039,15 @@ pub(super) fn focused(doc: &mut Document, node: NodeId) {
 	spelling::focused(doc, node);
 }
 
-/// Field `node` lost focus: composition ends, an input's text scrolls back to
-/// the start.
+/// Field `node` lost focus: an active composition commits into the field,
+/// then an input's text scrolls back to the start.
 pub(super) fn blurred(doc: &mut Document, node: NodeId) {
+	// The IME's marked text is what the user typed: commit it when focus
+	// leaves the field, before the host drops the input method's connection
+	// (on Android the connection cancels its composition on blur).
+	doc.commit_composition(node);
 	let input = &mut doc.node_mut(node).input;
-	let had_preedit = input
-		.field
-		.as_mut()
-		.is_some_and(|f| f.preedit.take().is_some());
 	input.scroll_x = 0.0;
-	if had_preedit {
-		doc.mark_layout(node);
-	}
 	doc.mark_paint(node);
 	relayout_cut(doc, node);
 	spelling::blurred(doc, node);
