@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Browser blocks
+
+- Forwarded localhost pages in remote browser blocks no longer reuse connections in a way that could expose the local gate cookie to the host server
+
 ## 1.0.4
 
 ### Added
