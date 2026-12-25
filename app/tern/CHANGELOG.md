@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Toggling block comments could crash the editor on an empty comment or with multiple cursors on the same line
+
 ## 1.0.4
 
 ### Added

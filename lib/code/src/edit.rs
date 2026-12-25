@@ -1002,13 +1002,18 @@ pub fn toggle_comment(cx: &Ctx<'_>) -> Outcome {
 			}
 		}
 	} else if let Some((open, close)) = cx.block {
-		for sel in cx.sels {
-			let r = if sel.is_empty() {
+		// Expanding carets to lines can make distinct selections overlap.
+		let mut targets = cx.sels.clone();
+		targets.transform(|sel| {
+			if sel.is_empty() {
 				let line = text.byte_to_line(sel.head);
-				leading(text, line).end..text.line_range(line).end
+				Selection::new(leading(text, line).end, text.line_range(line).end)
 			} else {
-				sel.range()
-			};
+				sel
+			}
+		});
+		for sel in &targets {
+			let r = sel.range();
 			let s = text.text(r.clone());
 			let inner = s.trim();
 			if inner.starts_with(open)
@@ -1021,7 +1026,7 @@ pub fn toggle_comment(cx: &Ctx<'_>) -> Outcome {
 				let o = open.len() + usize::from(text.text(start + open.len()..end).starts_with(' '));
 				let c = close.len() + usize::from(text.text(start..end - close.len()).ends_with(' '));
 				b.delete(start..start + o);
-				b.delete(end - c..end);
+				b.delete((end - c).max(start + o)..end);
 			} else {
 				b.insert(r.start, format!("{open} "));
 				b.insert(r.end, format!(" {close}"));
@@ -1530,6 +1535,14 @@ mod tests {
 		// Mixed lines comment all; blank lines stay blank.
 		assert_eq!(with("[// a\n\nb]"), "// [// a\n\n// b]");
 		assert_eq!(run("a|", toggle_comment), "a|");
+	}
+
+	#[test]
+	fn block_comments_toggle_each_range_and_space_once() {
+		let toggle = |cx: &Ctx<'_>| toggle_comment(&Ctx { block: Some(("/*", "*/")), ..*cx });
+		assert_eq!(run("|/* */", toggle), "|");
+		assert_eq!(run("|a |b", toggle), "/* |a |b */");
+		assert_eq!(run("/* |a |b */", toggle), "|a |b");
 	}
 
 	#[test]
