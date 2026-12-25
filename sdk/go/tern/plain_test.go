@@ -33,6 +33,9 @@ func TestPlain(t *testing.T) {
 			"[##########----------] 50% half\n"},
 		{"indeterminate progress", Main(Node{Kind: KindProgress}), "[--------------------]\n"},
 		{"ansi escapes stripped", Main(Node{Kind: KindAnsi, Props: map[string]any{"text": "\x1b[31mred\x1b[0m ok\x1b]8;;x\x1b\\"}}), "red ok\n"},
+		{"ansi escapes with intermediate and private final bytes stripped", Main(Node{Kind: KindAnsi, Props: map[string]any{
+			"text": "\x1b[1mok\x1b(B\x1b[m done\n\x1b[?1h\x1b=text\x1b[?1l\x1b>\n\x1b7saved\x1b8\n\x1b(0lqk\x1b(B\n\x1bcreset \x1b#8x"}}),
+			"ok done\ntext\nsaved\nlqk\nreset x\n"},
 		{"kv aligned", Main(Node{Kind: KindKV, Props: map[string]any{"items": []any{
 			map[string]any{"k": "service", "v": "api"}, map[string]any{"k": "region", "v": "eu"}}}}),
 			"service  api\nregion   eu\n"},

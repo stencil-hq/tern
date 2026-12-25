@@ -92,7 +92,7 @@ type plainer struct {
 }
 
 // ansiEscape matches terminal escape sequences, including their C1 forms.
-var ansiEscape = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{009d})[^\x07\x1b\x{009c}]*(?:\x07|\x1b\\|\x{009c})|(?:\x1b[PX^_]|\x{0090}|\x{0098}|\x{009e}|\x{009f})[^\x1b\x{009c}]*(?:\x1b\\|\x{009c})|\x1b[ -/]*[@-~]`)
+var ansiEscape = regexp.MustCompile(`(?:\x1b\[|\x{009b})[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x{009d})[^\x07\x1b\x{009c}]*(?:\x07|\x1b\\|\x{009c})|(?:\x1b[PX^_]|\x{0090}|\x{0098}|\x{009e}|\x{009f})[^\x1b\x{009c}]*(?:\x1b\\|\x{009c})|\x1b[ -/]*[0-~]`)
 
 // stripANSI removes escape sequences and stray control characters but tabs
 // and newlines.

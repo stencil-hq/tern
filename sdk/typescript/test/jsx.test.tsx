@@ -492,6 +492,14 @@ describe('plain', () => {
    test('ansi escapes are stripped', () => {
       expect(plain([ui.ansi('\x1b[31mred\x1b[0m\r\nnext')])).toBe('red\nnext');
    });
+   test('ansi loses escapes with intermediate and private final bytes', () => {
+      // `tput sgr0` (`ESC ( B`), the keypad modes `less` sets (`ESC =`, `ESC >`),
+      // cursor save and restore, line drawing and a reset.
+      const text =
+         '\x1b[1mok\x1b(B\x1b[m done\n\x1b[?1h\x1b=text\x1b[?1l\x1b>\n' +
+         '\x1b7saved\x1b8\n\x1b(0lqk\x1b(B\n\x1bcreset \x1b#8x';
+      expect(plain([ui.ansi(text)])).toBe('ok done\ntext\nsaved\nlqk\nreset x');
+   });
 });
 
 describe('panels, buttons and rich tables', () => {
