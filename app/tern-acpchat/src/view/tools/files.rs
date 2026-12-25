@@ -118,7 +118,7 @@ pub(super) fn read_group(reads: &[&Tool], cx: &Cx<'_>) -> Card {
 		if failed.is_some() {
 			card.tone = Some("error");
 		}
-		for (tool, file) in reads.iter().zip(&files) {
+		for (tool, file) in reads.iter().zip(files) {
 			if tool.status == ToolStatus::Done && !tool.images.is_empty() {
 				continue;
 			}
@@ -129,9 +129,10 @@ pub(super) fn read_group(reads: &[&Tool], cx: &Cx<'_>) -> Card {
 				ToolStatus::Cancelled => Some("warning"),
 				ToolStatus::Done => None,
 			};
+			let range = file.range.as_deref();
 			card.body.push(file_row(&file.path, FileRow {
-				range: file.range.as_deref(),
-				href: file.href.clone(),
+				range,
+				href: file.href.map(|href| read_row_href(href, range)),
 				icon: error.is_some().then_some("x-circle"),
 				tone,
 				detail: error
@@ -144,6 +145,21 @@ pub(super) fn read_group(reads: &[&Tool], cx: &Cx<'_>) -> Card {
 		card.open = true;
 	}
 	card
+}
+
+/// Unlike a card head, a file row needs the range in its link. Preserve
+/// links already positioned by an ACP location and links to whole files.
+fn read_row_href(href: String, range: Option<&str>) -> String {
+	let Some(lines) = range
+		.and_then(|range| range.strip_prefix(':'))
+		.filter(|&lines| lines != "1" && !href.contains('#'))
+	else {
+		return href;
+	};
+	match lines.split_once('-') {
+		Some((start, end)) => line_href(href, Some(format_args!("{start}-L{end}"))),
+		None => line_href(href, Some(lines)),
+	}
 }
 
 /// A grouped read's content once it settled well.
@@ -1483,6 +1499,7 @@ mod tests {
 					assert!(all(n, "code").is_empty());
 					let rows = all(n, "row");
 					let texts = all(rows[1], "text");
+					assert_eq!(p(texts[0], "spans")[1]["href"], "file:///work/app/src/b.rs#L10-L14");
 					assert_eq!(p(texts[0], "spans")[2]["t"], ":10-14");
 					assert_eq!(p(texts[1], "spans")[0]["t"], "— File does not exist.");
 					assert_eq!(
@@ -1644,6 +1661,45 @@ mod tests {
 			eprintln!("case: {}", case.name);
 			(case.check)(n);
 		}
+	}
+
+	#[test]
+	fn grouped_reads_link_to_their_ranges() {
+		let mut t = live();
+		let path = "/work/app/src/a.rs";
+		let read = |id, input, locations| {
+			json!({"sessionUpdate":"tool_call","toolCallId":id,"name":"read_file","kind":"read",
+				"status":"completed","title":"File src/a.rs","rawInput":input,"locations":locations})
+		};
+		let no_line = json!([{"path":path}]);
+		apply(&mut t, &[
+			read("r1", json!({"Path":path,"StartLine":10,"EndLine":14}), &no_line),
+			read("r2", json!({"Path":path,"StartLine":30,"EndLine":35}), &no_line),
+			read("r3", json!({"Path":path}), &no_line),
+			read("r4", json!({"Path":path,"StartLine":1}), &no_line),
+			read("r5", json!({"Path":path,"StartLine":50}), &no_line),
+			read("r6", json!({"Path":path}), &json!([{"path":path,"line":60}])),
+		]);
+		let nodes = render(&t);
+		let links: Vec<_> = all(tool(&nodes, "r1"), "row")
+			.into_iter()
+			.map(|row| {
+				p(all(row, "text")[0], "spans")
+					.as_array()
+					.unwrap()
+					.iter()
+					.find_map(|span| span["href"].as_str())
+					.expect("file row link")
+			})
+			.collect();
+		assert_eq!(links, [
+			"file:///work/app/src/a.rs#L10-L14",
+			"file:///work/app/src/a.rs#L30-L35",
+			"file:///work/app/src/a.rs",
+			"file:///work/app/src/a.rs",
+			"file:///work/app/src/a.rs#L50",
+			"file:///work/app/src/a.rs#L60",
+		]);
 	}
 
 	#[test]

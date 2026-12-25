@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Clicking a file in a group of agent reads didn't jump to the lines shown
+
 ## 1.0.4
 
 ### Added
