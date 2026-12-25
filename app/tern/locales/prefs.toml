@@ -29520,6 +29520,12 @@ vi = "Mở Carly sẽ bật micrô để bạn có thể nói ngay. Dù thế n�
 zh-Hans = "打开 Carly 时自动开启麦克风，方便你直接开口。无论是否启用此选项，都可以点击麦克风按钮，或在空白输入框中按 {shortcut} 来开关麦克风。"
 zh-Hant = "開啟 Carly 時自動開啟麥克風，方便你直接開口。無論是否啟用此選項，都可以點選麥克風按鈕，或在空白輸入欄位中按 {shortcut} 來開關麥克風。"
 
+[prefs.carly.show_voice_transcript_card]
+en = "Show voice transcript card"
+
+[prefs.carly.voice_transcript_card_hint]
+en = "Show spoken exchanges under the orb. The Carly block still shows the conversation when this is off."
+
 [prefs.carly.every]
 en = "Every"
 ar = "كل"

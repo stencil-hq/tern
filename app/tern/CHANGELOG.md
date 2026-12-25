@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Settings › Carly › Voice can hide the voice transcript card without hiding the orb or changing the conversation in the Carly block
+
 ## 1.0.4
 
 ### Added

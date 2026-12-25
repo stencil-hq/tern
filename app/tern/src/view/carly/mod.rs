@@ -529,20 +529,21 @@ struct PillTurnProps {
 /// Inputs for [`CarlyPill`].
 #[derive(Clone, Default)]
 struct PillProps {
-	open:            bool,
-	live:            bool,
-	phase:           String,
-	placeholder:     String,
-	orb_title:       Cow<'static, str>,
-	mic_hidden:      bool,
-	mic_pressed:     bool,
-	mic_title:       Cow<'static, str>,
-	dictation_phase: Option<String>,
-	notice:          Option<String>,
-	link:            Option<(String, bool)>,
-	turn:            Option<PillTurnProps>,
-	answers:         bool,
-	shows_card:      bool,
+	open:             bool,
+	live:             bool,
+	phase:            String,
+	placeholder:      String,
+	orb_title:        Cow<'static, str>,
+	mic_hidden:       bool,
+	mic_pressed:      bool,
+	mic_title:        Cow<'static, str>,
+	dictation_phase:  Option<String>,
+	notice:           Option<String>,
+	link:             Option<(String, bool)>,
+	turn:             Option<PillTurnProps>,
+	answers:          bool,
+	shows_card:       bool,
+	voice_transcript: bool,
 }
 
 /// Retained state of [`CarlyPill`].
@@ -722,6 +723,7 @@ pub fn mount(app: &mut Tern) {
 		phase: String::from("idle"),
 		orb_title: stencil_i18n::tr!("files_carly.carly_mod.carly"),
 		mic_title: stencil_i18n::tr!("files_carly.carly_mod.talk_to_carly"),
+		voice_transcript: app.session.settings.carly.show_voice_transcript,
 		..PillProps::default()
 	};
 	let root = ui.mount_component::<CarlyPill>(host, initial);
@@ -943,8 +945,7 @@ fn agent(app: &Tern) -> Option<tern_carly::Agent> {
 	}))
 }
 
-/// Applies Settings › Carly: the model, and the heartbeat where this
-/// window fires it.
+/// Applies Carly's model, heartbeat and voice transcript preferences.
 pub fn configure(app: &mut Tern) {
 	let heartbeat = tasks::heartbeat(app);
 	if let Some(brain) = &mut app.carly.brain {
@@ -955,6 +956,11 @@ pub fn configure(app: &mut Tern) {
 	}
 	tasks::configure(app);
 	schedule(app);
+	if app.carly.pill(&app.ui).props.voice_transcript
+		!= app.session.settings.carly.show_voice_transcript
+	{
+		sync_pill(app);
+	}
 }
 
 /// Whether Carly thinks on this machine (in this process, or headless):
@@ -2025,9 +2031,13 @@ fn link(app: &Tern) -> Option<&brain::Notice> {
 		.and_then(HostBrain::notice)
 }
 
-/// Draws what changed: the phase, the microphone, the last turn, the
-/// notices and a hosted Carly's link.
+/// Updates the corner pill and Carly blocks from the shared conversation.
 pub fn sync(app: &mut Tern) {
+	sync_pill(app);
+	block::sync(app);
+}
+
+fn sync_pill(app: &mut Tern) {
 	let phase = phase(app);
 	let link = link(app).cloned();
 	let busy = phase == "thinking";
@@ -2047,7 +2057,12 @@ pub fn sync(app: &mut Tern) {
 	let notice = app.carly.notice.clone();
 	let mic_hidden = !thinks_here(app);
 	let dictation_phase = app.carly.dictation.phase(input).map(str::to_owned);
-	let last_turn = app.carly.turns.last().filter(|t| !t.past);
+	let voice_transcript = app.session.settings.carly.show_voice_transcript;
+	let last_turn = app
+		.carly
+		.turns
+		.last()
+		.filter(|t| !t.past && (voice_transcript || t.kind != Kind::Spoken));
 	let answers = last_turn.is_some_and(Turn::shows);
 	let shows_card = answers || notice.is_some() || link.is_some();
 	let turn_props = last_turn.map(|t| PillTurnProps {
@@ -2081,10 +2096,9 @@ pub fn sync(app: &mut Tern) {
 		turn: turn_props,
 		answers,
 		shows_card,
+		voice_transcript,
 	};
 	app.ui.patch_component::<CarlyPill>(root, props);
-
-	block::sync(app);
 }
 
 /// The orb's phase: the voice's, else thinking while a turn runs, else
