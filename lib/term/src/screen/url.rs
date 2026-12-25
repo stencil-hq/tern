@@ -992,6 +992,35 @@ mod tests {
 	}
 
 	#[test]
+	fn hyperlinks_carry_file_targets_beyond_their_label() {
+		let mut screen = Screen::new(40, 3);
+		screen.feed(
+			b"\x1b[4m\x1b]8;;file:///tmp/terncheck/files/report.html\x1b\\Local report\x1b]8;;\x1b\\\x1b[0m (/tmp/terncheck/files/report.html)",
+		);
+		// Every cell of the underlined label carries the target, including
+		// the space between its words.
+		for col in [0, 5, 6, 11] {
+			assert_eq!(
+				screen.url_at(0, col),
+				Some(CellUrl {
+					url:       "file:///tmp/terncheck/files/report.html".to_owned(),
+					hyperlink: true,
+				}),
+				"column {col}"
+			);
+		}
+		// Underline alone, with no OSC 8 target, is not a URL: the emulator
+		// cannot recover a target from the label (Herdr suppresses the OSC 8
+		// sequence of hyperlinks it captures), and the literal path beside it
+		// is a path for the embedder, not a URL.
+		let mut screen = Screen::new(40, 3);
+		screen.feed(b"\x1b[4mLocal report\x1b[0m (/tmp/terncheck/files/report.html)");
+		for col in [2, 8, 16] {
+			assert_eq!(screen.url_at(0, col), None, "column {col}");
+		}
+	}
+
+	#[test]
 	fn urls_stay_clickable_when_detection_is_off() {
 		let config = Config { detect_urls: false, ..Config::default() };
 		let mut screen = Screen::with_config(30, 3, config);

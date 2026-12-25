@@ -2295,3 +2295,138 @@ fn command_blocks_keep_the_toolbar_of_a_command_whose_prompt_is_above_the_view()
 		assert!(!grid.has_command(CommandPart::Line), "off");
 	});
 }
+
+/// A mounted grid fed `output` with mouse tracking on (as Herdr sets it), the
+/// program's input recorder, and the [`TermAction`]s it emits. [`click`]
+/// presses and releases on one cell with the primary button; the link target
+/// printed in parentheses, a literal `file://` URL, and an OSC 8 target written as a
+/// bare path all link, while a label with no OSC 8 target is documented by the
+/// test below.
+///
+/// [`click`]: Self::click
+struct LinkGrid {
+	doc:     Document,
+	handle:  GridHandle,
+	root:    stencil_ui::NodeId,
+	sent:    Arc<Mutex<Vec<u8>>>,
+	actions: Rc<RefCell<Vec<TermAction>>>,
+	term:    Rc<RefCell<Terminal>>,
+}
+
+impl LinkGrid {
+	fn with(output: &[u8]) -> Self {
+		<stencil_effects::Effects as stencil_ui::Plugin>::register();
+		<stencil_kit::Kit as stencil_ui::Plugin>::register();
+		let mut doc = Document::new();
+		doc.add_compiled(&SHEET);
+		doc.set_viewport(800.0, 600.0, 1.0);
+		let body = doc.body();
+		let sent = Arc::new(Mutex::new(Vec::new()));
+		let mut screen = stencil_term::Screen::new(80, 24);
+		screen.feed(output);
+		let term = Rc::new(RefCell::new(Terminal::remote(
+			screen,
+			Recorder(sent.clone()),
+			&stencil_term::Inbox::new(),
+		)));
+		let handle = GridHandle::mount(&mut doc, body, term.clone());
+		let root = handle.root();
+		doc.set_style(root, "width:800px;height:600px");
+		handle.with_grid(&mut doc, |grid, doc| {
+			grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+			grid.draw(doc, &mut term.borrow_mut());
+		});
+		doc.update(0.0);
+		let actions = Rc::new(RefCell::new(Vec::new()));
+		let out = actions.clone();
+		doc.on_action::<TermAction>(root, move |_, action| {
+			out.borrow_mut().push(action.clone());
+			true
+		});
+		Self { doc, handle, root, sent, actions, term }
+	}
+
+	fn click(&mut self, row: u16, col: u16, primary: bool) {
+		let at = self
+			.handle
+			.with_grid(&mut self.doc, |grid, doc| grid.cell_rect(doc, row, col, 1).unwrap().center())
+			.unwrap();
+		let mut ev = Event::new(EventKind::PointerDown, self.root);
+		ev.button = PointerButton::Primary;
+		ev.clicks = 1;
+		ev.mods.primary = primary;
+		ev.x = at.x;
+		ev.y = at.y;
+		pointerdown(&mut self.doc, self.root, &mut ev);
+		pointerup(&mut self.doc, self.root, &ev);
+		self.doc.drain_work();
+	}
+
+	fn take_actions(&mut self) -> Vec<TermAction> {
+		std::mem::take(&mut *self.actions.borrow_mut())
+	}
+
+	fn take_sent(&mut self) -> Vec<u8> {
+		std::mem::take(&mut *self.sent.lock())
+	}
+}
+
+/// An OSC 8 label whose target omp prints (`[Local report](/tmp/.../report.html)`)
+/// opens its target on the terminal link gesture even while the program tracks
+/// the mouse, as Herdr does; a plain click stays the program's. The literal
+/// path printed in parentheses and a plain `file://` URL are links too.
+#[test]
+fn osc8_file_link_labels_open_with_the_link_modifier_under_mouse_reporting() {
+	let output = concat!(
+		"\x1b[?1000hExplicit ",
+		"\x1b]8;;file:///tmp/terncheck.kzg08d/files/report.html\x1b\\Local report\x1b]8;;\x1b\\",
+		"\r\n\x1b]8;;/tmp/terncheck.kzg08d/files/report.html\x1b\\Bare target\x1b]8;;\x1b\\",
+		"\r\nfile:///tmp/terncheck.kzg08d/files/report.html",
+	);
+	let mut grid = LinkGrid::with(output.as_bytes());
+	// A plain click under mouse tracking belongs to the program (Herdr).
+	grid.click(0, 10, false);
+	assert_eq!(grid.take_actions(), []);
+	assert!(!grid.take_sent().is_empty(), "the program tracks the mouse");
+	// The link modifier on either word of the underlined label opens file:///.
+	let target = "file:///tmp/terncheck.kzg08d/files/report.html";
+	for col in [9, 16] {
+		grid.click(0, col, true);
+		assert_eq!(grid.take_actions(), [TermAction::OpenHyperlink {
+			url:  target.to_owned(),
+			mods: Modifiers { primary: true, ..Modifiers::default() },
+		}]);
+		assert!(grid.take_sent().is_empty(), "the link is Tern's, not the program's");
+	}
+	// An OSC 8 target written as a bare path opens the same way.
+	grid.click(1, 1, true);
+	assert_eq!(grid.take_actions(), [TermAction::OpenHyperlink {
+		url:  "/tmp/terncheck.kzg08d/files/report.html".to_owned(),
+		mods: Modifiers { primary: true, ..Modifiers::default() },
+	}]);
+	// A literal file:// URL (no OSC 8 metadata) is a detected link.
+	grid.click(2, 5, true);
+	assert_eq!(grid.take_actions(), [TermAction::OpenUrl {
+		url:  target.to_owned(),
+		mods: Modifiers { primary: true, ..Modifiers::default() },
+	}]);
+}
+
+/// Without the OSC 8 target, an underlined label is only styled text: the
+/// terminal has no destination to open, and the link modifier click goes to
+/// the program tracking the mouse (Herdr's routing policy suppresses the
+/// target). Tern does not guess a target from a label; the literal path it
+/// prints beside the label still links through Tern's terminal path links.
+#[test]
+fn an_underlined_label_without_its_osc8_target_has_no_link_to_open() {
+	let mut grid = LinkGrid::with(
+		b"\x1b[?1000hExplicit \x1b[4mLocal report\x1b[0m (/tmp/terncheck.kzg08d/files/report.html)",
+	);
+	let screen = grid.term.borrow();
+	assert_eq!(screen.screen().url_at(0, 10), None);
+	assert_eq!(screen.screen().url_at(0, 16), None);
+	drop(screen);
+	grid.click(0, 10, true);
+	assert_eq!(grid.take_actions(), []);
+	assert!(!grid.take_sent().is_empty(), "the program gets the captured click");
+}
