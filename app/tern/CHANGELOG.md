@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Typing the character of a Vim block surround after the text changed elsewhere could crash the editor
+
 ## 1.0.4
 
 ### Added

@@ -20,7 +20,7 @@ mod tests;
 use std::ops::Range;
 
 use stencil_hash::HashMap;
-use stencil_textbuf::{ChangeSet, Rope, Selection, Selections};
+use stencil_textbuf::{Bias, ChangeSet, Rope, Selection, Selections};
 
 pub use self::{
 	ex::{ExCommand, VimOption},
@@ -357,10 +357,19 @@ impl VimState {
 		self.dot_capture = None;
 	}
 
-	/// Remaps marks and visual anchors through an external or local edit.
+	/// Remaps marks, visual anchors and the ranges of a pending block surround
+	/// through an external or local edit.
 	pub fn on_changes(&mut self, changes: &ChangeSet) {
 		self.marks.map_changes(changes);
 		self.visual.map_changes(changes);
+		// Text inserted at the edge of a range stays outside it; a range whose
+		// text is gone goes with it.
+		self.block_ranges.retain_mut(|r| {
+			let was_empty = r.start == r.end;
+			r.start = changes.map(r.start, Bias::After);
+			r.end = changes.map(r.end, Bias::Before).max(r.start);
+			was_empty || r.start < r.end
+		});
 	}
 
 	/// Records text inserted while in Insert or Replace mode for `.` and macros.
