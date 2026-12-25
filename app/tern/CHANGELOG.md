@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Plugins
+
+- In stylesheets, `var()` could skip its fallback when another variable on the same element was invalid
+
 ## 1.0.4
 
 ### Added

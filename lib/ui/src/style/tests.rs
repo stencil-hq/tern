@@ -967,6 +967,76 @@ fn var_substitution_and_dark_theme() {
 }
 
 #[test]
+fn an_invalid_custom_property_leaves_its_readers_their_fallbacks() {
+	let mut doc = doc_with(
+		".x{--late:var(--b,no);--a:var(--missing);--b:var(--a,rgb(0,128,0));color:var(--b);
+		    --off:initial;--c:var(--off,1px);--d:var(--d\\62,2px)}
+		 .y{--self:var(--self,1px);--p:var(--q,2px);--q:var(--p,3px);--r:var(--p,4px);
+		    --s:var(--ok,var(--s));--ok:5px;
+		    --t:var(--missing) var(--u);--u:var(--t,6px);
+		    --k:var(--l) var(--m);--l:var(--k,7px);--m:var(--l,8px)}",
+	);
+	let body = doc.body();
+	let x = el(&mut doc, body, Tag::Div, "x");
+	let s = style(&mut doc, x);
+	assert_eq!(rgba(s.color(Property::Color)), [0, 128, 0, 100]);
+	assert_eq!(s.var("--a"), None);
+	assert_eq!(s.var("--late"), Some("rgb(0,128,0)"));
+	assert_eq!(s.var("--c"), Some("1px"));
+	assert_eq!(s.var("--d"), Some("2px"), "another name, escaped");
+
+	let y = el(&mut doc, body, Tag::Div, "y");
+	let s = style(&mut doc, y);
+	// Every property of a cycle is invalid, whatever its own fallback.
+	for name in ["--self", "--p", "--q", "--s", "--t", "--u", "--k", "--l", "--m"] {
+		assert_eq!(s.var(name), None, "{name}");
+	}
+	assert_eq!(s.var("--r"), Some("4px"));
+}
+
+#[test]
+fn a_long_chain_of_custom_properties_resolves_in_any_order() {
+	const N: usize = 1000;
+	let mut steps: Vec<_> = (0..N)
+		.map(|k| format!("--v{k}:var(--v{});", k + 1))
+		.collect();
+	steps.push(format!("--v{N}:rgb(0,128,0);"));
+	let down = steps.concat();
+	steps.reverse();
+	let up = steps.concat();
+	// The last one reads the first: all of them are in the cycle.
+	let ring = down.replace("rgb(0,128,0)", "var(--v0,1px)");
+	let mut doc = doc_with(&format!(
+		".x{{{down}color:var(--v63,red)}}.y{{{up}color:var(--v0,red)}}.z{{{ring}}}"
+	));
+	let body = doc.body();
+	for class in ["x", "y"] {
+		let el = el(&mut doc, body, Tag::Div, class);
+		let s = style(&mut doc, el);
+		assert_eq!(rgba(s.color(Property::Color)), [0, 128, 0, 100], "{class}");
+		assert_eq!(s.var("--v0"), Some("rgb(0,128,0)"), "{class}");
+	}
+	let z = el(&mut doc, body, Tag::Div, "z");
+	let s = style(&mut doc, z);
+	assert_eq!([s.var("--v0"), s.var("--v500"), s.var("--v1000")], [None; 3]);
+}
+
+#[test]
+fn custom_properties_doubling_at_every_step_stop_at_a_limit() {
+	let steps: Vec<_> = (1..=22)
+		.rev()
+		.map(|k| format!("--v{k}:var(--v{0})var(--v{0});", k - 1))
+		.collect();
+	let mut doc = doc_with(&format!(".x{{{}--v0:x;--w:var(--v22,none)}}", steps.concat()));
+	let body = doc.body();
+	let x = el(&mut doc, body, Tag::Div, "x");
+	let s = style(&mut doc, x);
+	assert_eq!(s.var("--v4"), Some(&*"x".repeat(16)));
+	assert!(s.var("--v22").is_none());
+	assert_eq!(s.var("--w"), Some("none"));
+}
+
+#[test]
 fn light_dark_follows_the_inherited_color_scheme() {
 	let mut doc = doc_with(
 		":root{color-scheme:light;--paint:light-dark(#1b1c20,#ededed)}

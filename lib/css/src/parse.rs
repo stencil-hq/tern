@@ -30,6 +30,9 @@ pub use validation::{link_sheet, validate_sheet};
 const SNIPPET_CHARS: usize = 80;
 /// Maximum `var()` substitution nesting (guards against reference cycles).
 const MAX_VAR_DEPTH: u32 = 32;
+/// Maximum bytes one `var()` substitution reads, looked-up values included
+/// (values that each use another one twice double at every step).
+const MAX_VAR_BYTES: usize = 4 << 20;
 
 /// Error sink shared by the nested rule parsers.
 struct Ctx<'a> {
@@ -1432,21 +1435,23 @@ fn function_at(bytes: &[u8], i: usize, name: &[u8]) -> bool {
 /// Replaces every `var(--name[, fallback])` in `raw`.
 ///
 /// Nested references inside fallbacks and inside looked-up values are
-/// substituted too. Returns `None` when a variable is missing and has no
-/// fallback, or on reference cycles. `lookup` may lend its values
-/// (`Option<&str>`): they are copied into the one result string.
+/// substituted too. Returns `None` when a variable is missing or cannot be
+/// substituted itself and has no fallback, on reference cycles, or when the
+/// result grows out of all proportion ([`MAX_VAR_BYTES`]). `lookup` may lend
+/// its values (`Option<&str>`): they are copied into the one result string.
 #[must_use]
 pub fn substitute_vars<S: AsRef<str>>(
 	raw: &str,
 	lookup: &dyn Fn(&str) -> Option<S>,
 ) -> Option<String> {
 	let mut out = String::with_capacity(raw.len());
-	substitute_depth(raw, lookup, 0, &mut out)?;
+	substitute_depth(raw, lookup, 0, &mut { MAX_VAR_BYTES }, &mut out)?;
 	Some(out)
 }
 
 /// Calls `f` with the name (`--x`) of every `var()` reference in `raw`,
-/// references in fallbacks included; strings and comments are skipped.
+/// references in fallbacks included; strings and comments are skipped. Names
+/// are those [`substitute_vars`] looks up, escapes as written.
 pub fn for_each_var(raw: &str, mut f: impl FnMut(&str)) {
 	let bytes = raw.as_bytes();
 	let mut i = 0;
@@ -1460,10 +1465,13 @@ pub fn for_each_var(raw: &str, mut f: impl FnMut(&str)) {
 					j += 1;
 				}
 				let start = j;
-				while bytes.get(j).copied().is_some_and(is_ident_byte) {
+				while bytes
+					.get(j)
+					.is_some_and(|b| !matches!(b, b',' | b'(' | b')' | b'"' | b'\''))
+				{
 					j += 1;
 				}
-				f(&raw[start..j]);
+				f(raw[start..j].trim_end());
 				i = j;
 			},
 			_ => i += 1,
@@ -1557,16 +1565,22 @@ fn split_fallback(args: &str) -> (&str, Option<&str>) {
 }
 
 /// Recursive worker for [`substitute_vars`]: appends `raw` substituted to
-/// `out`.
+/// `out`, taking the bytes it reads from `budget`. Going past either limit
+/// uses the budget up, so no fallback is tried after it.
 fn substitute_depth<S: AsRef<str>>(
 	raw: &str,
 	lookup: &dyn Fn(&str) -> Option<S>,
 	depth: u32,
+	budget: &mut usize,
 	out: &mut String,
 ) -> Option<()> {
-	if depth > MAX_VAR_DEPTH {
+	// An empty value costs a byte too: reading it takes time all the same.
+	let cost = raw.len() + 1;
+	if depth > MAX_VAR_DEPTH || cost > *budget {
+		*budget = 0;
 		return None;
 	}
+	*budget -= cost;
 	let bytes = raw.as_bytes();
 	let mut copied = 0;
 	let mut i = 0;
@@ -1578,9 +1592,12 @@ fn substitute_depth<S: AsRef<str>>(
 				out.push_str(&raw[copied..i]);
 				let close = closing_paren(bytes, i + 4)?;
 				let (name, fallback) = split_fallback(&raw[i + 4..close]);
-				match lookup(name.trim()) {
-					Some(value) => substitute_depth(value.as_ref(), lookup, depth + 1, out)?,
-					None => substitute_depth(fallback?.trim(), lookup, depth + 1, out)?,
+				let len = out.len();
+				let value = lookup(name.trim())
+					.and_then(|value| substitute_depth(value.as_ref(), lookup, depth + 1, budget, out));
+				if value.is_none() {
+					out.truncate(len);
+					substitute_depth(fallback?.trim(), lookup, depth + 1, budget, out)?;
 				}
 				i = close + 1;
 				copied = i;
