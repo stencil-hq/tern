@@ -1229,6 +1229,7 @@ fn raw_value<'i>(input: &mut Parser<'i>) -> ResultAt<'i, (&'i str, bool)> {
 			Err(_) => return Ok((input.slice_from(start).trim(), false)),
 		};
 		if matches!(token, Token::Delim('!')) {
+			let text = input.slice_from(start);
 			let important = input
 				.try_parse(|i| -> Result<(), BasicParseError> {
 					i.expect_ident_matching("important")?;
@@ -1236,13 +1237,6 @@ fn raw_value<'i>(input: &mut Parser<'i>) -> ResultAt<'i, (&'i str, bool)> {
 				})
 				.is_ok();
 			if important {
-				// Nested blocks are consumed lazily, so slice the whole value and
-				// strip the `! important` suffix textually.
-				let text = input.slice_from(start).trim_end();
-				let text = text
-					.get(..text.len().saturating_sub("important".len()))
-					.unwrap_or(text)
-					.trim_end();
 				return Ok((text.strip_suffix('!').unwrap_or(text).trim(), true));
 			}
 			return reject!("error.unexpected_in_value");

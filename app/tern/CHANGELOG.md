@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Custom CSS could lose styles or change variable values when `!important` contained comments or escape sequences
+
 ## 1.0.4
 
 ### Added

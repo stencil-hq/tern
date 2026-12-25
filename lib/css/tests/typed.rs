@@ -29,6 +29,17 @@ fn single_value_bindings_preserve_priority_but_cannot_overwrite_siblings() {
 }
 
 #[test]
+fn important_accepts_comments_and_escapes_without_changing_the_value() {
+	let decls = parse_inline(r"width: 12px !/* c */important; --gap: var(--x)!\69 mportant", None);
+	assert_eq!(decls.len(), 2);
+	assert!(decls.iter().all(|d| d.important));
+	assert!(matches!(decls[0].value, DeclValue::Value(Value::Length(Length::Px(12.0)))));
+	assert!(
+		matches!(&decls[1].value, DeclValue::Custom { value, .. } if value.as_str() == "var(--x)")
+	);
+}
+
+#[test]
 fn a_bare_number_takes_the_unit_the_property_reads() {
 	assert_eq!(Property::Top.coerce(12.0.into()), Some(Value::Length(Length::Px(12.0))));
 	assert_eq!(Property::Width.coerce(3.into()), Some(Value::Length(Length::Px(3.0))));
