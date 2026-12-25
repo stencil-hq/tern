@@ -82,6 +82,26 @@ fold into dots. Claude Code and Codex stream the work over ACP; for
 Antigravity, Tern reads the child transcripts, and the pictures the children
 looked at, saved on the machine running the chat.
 
+### Custom emoji
+
+Chats draw your own emoji for Slack-style shortcodes. Put pictures in an
+`emoji` folder beside `settings.json` (on macOS
+`~/Library/Application Support/Tern/emoji/`): a file's name is its
+shortcode, so `froge.png` shows wherever text says `:froge:`. PNG, GIF,
+WebP, JPEG and SVG files are read, and an animated one shows its first
+frame. A picture you add shows in whatever is drawn after it; there is
+nothing to reload.
+
+A shortcode is lowercase letters, digits, `_`, `+` and `-` between colons,
+at the start of a word. Any other `:name:` stays as written, and so does one
+in code, in a link or in terminal output. Hover an emoji for its shortcode;
+copying it copies the shortcode.
+
+Emoji show in agent chats, Carly's answers, notebooks' Markdown cells and
+other rendered Markdown in the desktop app. Markdown files you edit keep
+the shortcode. The folder is read on the device you are looking at, so a
+session opened from a phone or the browser shows the shortcodes as text.
+
 ### Usage widgets
 
 Open a chat, then choose **Edit widgets…** in the palette and add its

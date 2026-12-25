@@ -1022,6 +1022,34 @@ fn chord_sub(chord: NotebookChord) -> MenuChild {
 /// that can finish loading with no notebook mounted.
 pub(in crate::view) fn install(app: &mut Tern) {
 	app.subscribe(app.stage.root(), &[Capability::Notebooks, Capability::Files], poll);
+	#[cfg(desktop)]
+	install_emoji(app);
+}
+
+/// Gives the window's Markdown the custom emoji of the user's folder
+/// ([`crate::emoji`]), drawn from the image cache as a local picture is.
+///
+/// A headless session reads none, so its shots never depend on the machine
+/// they are taken on, unless `$TERN_CONFIG_DIR` names the folder's place.
+#[cfg(desktop)]
+fn install_emoji(app: &mut Tern) {
+	use stencil_os::user::Env;
+
+	let named = Env::current()
+		.path(crate::settings::CONFIG_DIR_ENV)
+		.is_some();
+	if app.session.ephemeral() && !named {
+		return;
+	}
+	let images = app.notebooks.images.clone();
+	stencil_markdown_view::install_emoji(&mut app.ui, stencil_markdown_view::Emoji {
+		known:   crate::emoji::known,
+		picture: Rc::new(move |doc, name| {
+			let path = crate::emoji::picture(name)?;
+			let (_, picture, hold) = images.picture(doc, output::images::Src::Path(&path), None);
+			Some(stencil_markdown_view::Answer { picture, hold })
+		}),
+	});
 }
 
 /// Applies what landed since the last poll: kernel events, finished
@@ -1053,6 +1081,7 @@ pub fn poll(app: &mut Tern) {
 			}
 			view.phone.refresh_images(ui);
 		}
+		stencil_markdown_view::refresh_emoji(ui);
 		landed = true;
 	}
 	if landed {

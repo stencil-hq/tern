@@ -70,6 +70,10 @@
 //!   `.md-gh-light`). With [`Hooks::on_image_zoom`], a click on a drawn image
 //!   outside a link (`.md-img-zoom.framed`) reports it, for the host to show it
 //!   large.
+//! - Custom emoji: in a document a host gave some ([`install_emoji`]), the
+//!   `:name:` shortcode of one is `span.md-emoji[role=img] > img.md-emoji-img`,
+//!   as tall as a line's text, named and titled with the shortcode, which it
+//!   copies as; any other shortcode is its text.
 //! - README HTML draws as GitHub draws it ([`stencil_markdown::markup`]): an
 //!   HTML block it reads is a `div.md-markup` of Markdown's elements, boxes
 //!   (`div.md-div`) aligned by `.md-center` / `.md-right` / `.md-left`, and
@@ -156,6 +160,7 @@ use std::{
 
 mod drawing;
 mod embed;
+mod emoji;
 mod estimate;
 mod figure;
 mod thinking;
@@ -169,7 +174,7 @@ use stencil_kit::{Button, ButtonHandle, IconButton, Tabs, decorative_icon, lazy_
 use stencil_markdown::{
 	Align, Block, CalloutKind, Cell, Definitions, DiffFile, DiffLine, DiffLineKind,
 	Document as MarkdownDocument, ImageSize, Inline, LengthUnit, ListItem, Options, Pane, Pill,
-	RunKind, SourceMap, StepsPart, Tile, TreeNode,
+	RunKind, Shortcodes, SourceMap, StepsPart, Tile, TreeNode,
 	markup::{self, Element},
 	plain,
 };
@@ -187,6 +192,7 @@ use stencil_ui::{
 pub use self::{
 	drawing::Drawing,
 	embed::{Embed, EmbedFence, is_embed, register_embed},
+	emoji::{Emoji, OnEmoji, install_emoji, refresh_emoji},
 };
 
 /// Markdown views beyond the theme's `.md` prose skin: math, h5/h6, breaks,
@@ -1058,10 +1064,12 @@ fn show(doc: &mut Document, slot: &mut Slot, answer: Answer) {
 	});
 	match picture {
 		Picture::Ready { key, .. } => {
-			doc.set_painted(frame, FramePaint { art: Art::Raster(key), fit, hold: drawn });
+			let art = Art::Raster(key);
+			doc.set_painted(frame, FramePaint { art, fit, radius: IMAGE_RADIUS, hold: drawn });
 		},
 		Picture::Vector { svg } => {
-			doc.set_painted(frame, FramePaint { art: Art::Vector(svg), fit, hold: drawn });
+			let art = Art::Vector(svg);
+			doc.set_painted(frame, FramePaint { art, fit, radius: IMAGE_RADIUS, hold: drawn });
 		},
 		Picture::Loading { .. } | Picture::Missing => doc.clear_painted(frame),
 	}
@@ -1150,13 +1158,15 @@ const fn css_length(len: stencil_markdown::Length, height: bool) -> Length {
 /// corners (inside the border box, so the default ink holds).
 struct FramePaint {
 	/// What it draws.
-	art:  Art,
+	art:    Art,
 	/// The picture's natural size when it is fitted inside the frame
 	/// (`object-fit: contain`) instead of filling it.
-	fit:  Option<gfx::Size>,
+	fit:    Option<gfx::Size>,
+	/// Its corner radius, in px (none for an emoji).
+	radius: f32,
 	/// The host's claim on what it draws.
 	#[expect(dead_code, reason = "held for its reference count")]
-	hold: Option<Hold>,
+	hold:   Option<Hold>,
 }
 
 /// What an image slot frame draws.
@@ -1169,7 +1179,7 @@ enum Art {
 
 impl Painted for FramePaint {
 	fn paint(&mut self, cx: &mut PaintCx<'_>) {
-		let radii = gfx::Radii::all(IMAGE_RADIUS * cx.style.zoom());
+		let radii = gfx::Radii::all(self.radius * cx.style.zoom());
 		let rect = self
 			.fit
 			.map_or(cx.content, |natural| cx.object_rect(natural))
@@ -1950,7 +1960,7 @@ impl MarkdownHandle {
 		}
 		let mut defs = (*self.defs).clone();
 		defs.append(self.source_defs.clone());
-		let mut opts = self.opts;
+		let mut opts = self.parse_options(doc);
 		if start > 0 {
 			opts.skip_title = false;
 		}
@@ -2056,6 +2066,13 @@ impl MarkdownHandle {
 		self.register_blocks(doc, keep);
 	}
 
+	/// The options its source parses with: its own, reading the shortcodes
+	/// of `doc`'s custom emoji ([`install_emoji`]).
+	fn parse_options(&self, doc: &Document) -> Options {
+		let shortcodes = self.opts.shortcodes.or_else(|| emoji::shortcodes(doc));
+		Options { shortcodes, ..self.opts }
+	}
+
 	/// Builds the document's DOM anew.
 	fn render(&mut self, doc: &mut Document) {
 		self.dirty = false;
@@ -2076,7 +2093,8 @@ impl MarkdownHandle {
 			|_, _, _, _| unreachable!(),
 			|_, _, _, _| {},
 		);
-		let parsed = stencil_markdown::parse_with(&self.source, &self.opts, &self.defs);
+		let opts = self.parse_options(doc);
+		let parsed = stencil_markdown::parse_with(&self.source, &opts, &self.defs);
 		let mut states = Vec::new();
 		let mut builder = Builder::new(doc, &self.hooks, &mut self.highlights)
 			.streaming(self.streaming)
@@ -4135,6 +4153,19 @@ impl<'b> Builder<'b> {
 		(span, label)
 	}
 
+	/// Appends prose `text` as the host draws it ([`Hooks::on_prose`]), else
+	/// as a text node.
+	fn prose(&mut self, parent: NodeId, text: &str) {
+		match self.hooks.on_prose.clone() {
+			Some(f) if !text.is_empty() && self.sink.is_none() => {
+				let before = self.doc.children(parent).len();
+				f(self.doc, parent, text);
+				self.origin_since(parent, before, text);
+			},
+			_ => self.source_text(parent, text),
+		}
+	}
+
 	/// Inline nodes.
 	fn inlines(&mut self, parent: NodeId, nodes: &[Inline]) {
 		for node in nodes {
@@ -4143,18 +4174,20 @@ impl<'b> Builder<'b> {
 				| Inline::Html(t)
 				| Inline::Code { text: t, .. }
 				| Inline::Math { tex: t, .. } => self.visible_text(t),
-				Inline::Swatch { text, .. } => self.visible_text(text),
+				Inline::Swatch { text, .. } | Inline::Emoji { text, .. } => self.visible_text(text),
 				Inline::Pill { text, .. } | Inline::Note { tag: text, .. } => self.visible_text(text),
 				_ => {},
 			}
 			match node {
-				Inline::Text(t) => match self.hooks.on_prose.clone() {
-					Some(f) if !t.is_empty() && self.sink.is_none() => {
-						let before = self.doc.children(parent).len();
-						f(self.doc, parent, t);
-						self.origin_since(parent, before, t);
+				Inline::Text(t) => self.prose(parent, t),
+				// An emoji the document has no picture for is its shortcode.
+				Inline::Emoji { name, text } => match self.emoji(parent, name, text) {
+					Some(el) => {
+						self.unit(el);
+						let src = self.source_of(text);
+						self.origin(&[el], src, false);
 					},
-					_ => self.source_text(parent, t),
+					None => self.prose(parent, text),
 				},
 				Inline::Html(t) => {
 					if !t.is_empty() {

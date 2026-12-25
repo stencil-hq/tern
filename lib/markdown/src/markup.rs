@@ -1078,7 +1078,7 @@ fn plain(nodes: &[Inline<'_>], out: &mut String) {
 					out.push(']');
 				}
 			},
-			Inline::Swatch { text, .. } => out.push_str(text),
+			Inline::Swatch { text, .. } | Inline::Emoji { text, .. } => out.push_str(text),
 			Inline::Math { tex, .. } => out.push_str(tex),
 			Inline::SoftBreak | Inline::Break => out.push(' '),
 			Inline::Link { content, .. }

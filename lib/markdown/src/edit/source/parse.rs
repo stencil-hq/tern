@@ -31,6 +31,7 @@ pub const OPTIONS: Options = Options {
 	recover_svg:         false,
 	math:                Math::On,
 	schemes:             crate::Schemes::NONE,
+	shortcodes:          None,
 };
 
 /// A parsed document.
@@ -1042,7 +1043,9 @@ fn inlines(content: &[Inline<'_>], marks: &MarkSet, out: &mut Vec<Node>) {
 					out.push(Node::text_node(&**text, marks));
 				}
 			},
-			Inline::Swatch { text, .. } => out.push(Node::text_node(*text, marks.clone())),
+			Inline::Swatch { text, .. } | Inline::Emoji { text, .. } => {
+				out.push(Node::text_node(*text, marks.clone()));
+			},
 			// The tag as written: the editor shows its source.
 			Inline::Pill { text, .. } => out.push(Node::text_node(&**text, marks.clone())),
 			Inline::Note { tag, content, closed, .. } => {

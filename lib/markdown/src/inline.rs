@@ -5,7 +5,9 @@
 //! CommonMark "process emphasis" algorithm over a linked delimiter stack. The
 //! flat entry list is then folded into the node tree. A `[NAME]` of a pill
 //! tag ([`Pill`]) is an atom before it could open a bracket; the `[NAME:` of
-//! a `[NAME: note]` is a bracket that opens the note.
+//! a `[NAME: note]` is a bracket that opens the note. A `:name:` shortcode of
+//! one of the reader's custom emoji ([`Options::shortcodes`]) is an atom where
+//! a word starts, and text inside a link.
 //!
 //! A mapped parse ([`parse_mapped`]) also records, per entry, its range of
 //! the leaf text and how it renders ([`Hint`]); folding then emits the
@@ -83,7 +85,7 @@ fn each_plain(nodes: &[Inline<'_>], f: &mut impl FnMut(&str)) {
 		match node {
 			Inline::Text(text) | Inline::Code { text, .. } => f(text),
 			Inline::Math { tex, .. } => f(tex),
-			Inline::Swatch { text, .. } => f(text),
+			Inline::Swatch { text, .. } | Inline::Emoji { text, .. } => f(text),
 			Inline::Pill { pill, .. } => f(pill.label()),
 			Inline::Note { pill, content, .. } => {
 				f(pill.label());
@@ -602,6 +604,13 @@ enum Entry<'a> {
 		/// A file location: an in-app link.
 		internal: bool,
 	},
+	/// A custom emoji shortcode (a plain text inside a link).
+	Emoji {
+		/// The name between the colons.
+		name: &'a str,
+		/// The shortcode as written.
+		text: &'a str,
+	},
 	/// An emphasis delimiter run.
 	Run(Run),
 	/// A link, image or note opener.
@@ -715,11 +724,13 @@ struct Scanner<'s, 'a> {
 	noted:    bool,
 	/// Start of the text not yet emitted.
 	pending:  usize,
+	/// End of the last custom emoji shortcode: another may follow it at once.
+	emoji:    usize,
 	/// Backtick cache.
 	ticks:    Ticks,
 	/// Terminator cache.
 	last:     Last,
-	/// Trailing spaces, line breaks and math ([`Options`]).
+	/// Trailing spaces, line breaks, math and shortcodes ([`Options`]).
 	opts:     Options,
 }
 
@@ -763,6 +774,7 @@ impl<'s, 'a> Scanner<'s, 'a> {
 			brackets: Vec::new(),
 			noted: false,
 			pending: 0,
+			emoji: 0,
 			ticks: Ticks::default(),
 			last: Last::default(),
 			opts,
@@ -797,6 +809,7 @@ impl<'s, 'a> Scanner<'s, 'a> {
 				b'&' => self.entity(pos),
 				b'$' => self.dollar(pos),
 				b'#' => self.swatch(pos),
+				b':' => self.shortcode(pos),
 				c => self.word(pos, c),
 			};
 		}
@@ -1356,6 +1369,42 @@ impl<'s, 'a> Scanner<'s, 'a> {
 		}
 	}
 
+	/// `:`: the shortcode of a custom emoji the reader has
+	/// ([`Options::shortcodes`], [`Inline::Emoji`]) where a word starts
+	/// ([`opens_shortcode`]); otherwise a literal colon. Only the text up to
+	/// its closing colon decides, so one that has shown stays as more text
+	/// streams in after it.
+	fn shortcode(&mut self, pos: usize) -> usize {
+		let Some(emoji) = self.opts.shortcodes else {
+			return pos + 1;
+		};
+		let b = self.s.as_bytes();
+		let len = b[pos + 1..]
+			.iter()
+			.take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_+-".contains(c))
+			.count();
+		let end = pos + len + 2;
+		if len == 0 || b.get(end - 1) != Some(&b':') {
+			return pos + 1;
+		}
+		let starts_word = pos == self.emoji
+			|| self.s[..pos]
+				.chars()
+				.next_back()
+				.is_none_or(opens_shortcode);
+		if !starts_word {
+			return pos + 1;
+		}
+		match self.content.slice(pos..end) {
+			Some(text) if emoji.known(&text[1..=len]) => {
+				self.emoji = end;
+				let name = &text[1..=len];
+				self.emit(pos, end, Entry::Emoji { name, text }, Hint::Syntax)
+			},
+			_ => pos + 1,
+		}
+	}
+
 	/// Any other byte: a bare URL or email may start here.
 	fn word(&mut self, pos: usize, c: u8) -> usize {
 		if matches!(c, b'h' | b'H' | b'f' | b'F' | b'w' | b'W')
@@ -1636,6 +1685,10 @@ impl<'s, 'a> Scanner<'s, 'a> {
 					});
 				},
 				Entry::Bare { text, .. } => tree.push(Inline::Text(text)),
+				Entry::Emoji { name, text } if tree.links == 0 => {
+					tree.push(Inline::Emoji { name, text });
+				},
+				Entry::Emoji { text, .. } => tree.push(Inline::Text(Cow::Borrowed(text))),
 				Entry::Run(run) => {
 					for _ in &run.closes {
 						tree.close();
@@ -1817,6 +1870,14 @@ impl Emit<'_> {
 				};
 				self.put(range, RunKind::Text(inner));
 			},
+			(Entry::Emoji { .. }, Hint::Syntax) => {
+				let kind = if links == 0 {
+					RunKind::Atom(AtomKind::Emoji)
+				} else {
+					RunKind::Text(marks)
+				};
+				self.put(range, kind);
+			},
 			(Entry::Run(run), Hint::Syntax) => {
 				let mut at = run.start;
 				for &emph in &run.closes {
@@ -1865,6 +1926,36 @@ impl Emit<'_> {
 			(Entry::Node(_), Hint::Syntax) => unreachable!("nodes carry their own hint"),
 		}
 	}
+}
+
+/// Whether a custom emoji shortcode may follow `before`, as a word does:
+/// whitespace, a bracket, a quote, emphasis, `!`, `?`, `,`, `;` or a
+/// character outside ASCII (text written without spaces). Never a letter, a
+/// digit or what joins the parts of a path, a time or a URL (`:`, `/`, `.`,
+/// `-`, `=`, …).
+const fn opens_shortcode(before: char) -> bool {
+	!before.is_ascii()
+		|| before.is_ascii_whitespace()
+		|| matches!(
+			before,
+			'(' | ')'
+				| '['
+				| ']'
+				| '{'
+				| '}'
+				| '<'
+				| '>'
+				| '"'
+				| '\''
+				| '`'
+				| '*'
+				| '_'
+				| '~'
+				| '!'
+				| '?'
+				| ','
+				| ';'
+		)
 }
 
 /// What the `<img>` tag `raw` shows ([`tag::img`]).

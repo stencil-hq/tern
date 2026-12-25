@@ -82,6 +82,8 @@ pub mod device;
 #[cfg(desktop)]
 pub mod docs;
 #[cfg(desktop)]
+pub mod emoji;
+#[cfg(desktop)]
 mod exec;
 pub mod files;
 pub mod filetree;

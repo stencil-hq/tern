@@ -1,13 +1,13 @@
 //! Behavior of the parser's edge rules: emphasis flanking, strict
-//! strikethrough, math delimiters, autolinks, link policy, swatches, block
-//! structure, and borrowing from the source.
+//! strikethrough, math delimiters, autolinks, link policy, swatches, custom
+//! emoji shortcodes, block structure, and borrowing from the source.
 
 use std::{borrow::Cow, fmt::Write as _};
 
 use stencil_color::Rgba8;
 use stencil_markdown::{
 	Block, CalloutKind, Cell, Definitions, HtmlToken, Inline, Length, ListItem, Math, Options, Pane,
-	Pill, StepStatus, StepsPart, TreeNode, chunks, html_tokens, parse, parse_with,
+	Pill, Shortcodes, StepStatus, StepsPart, TreeNode, chunks, html_tokens, parse, parse_with,
 };
 
 /// The blocks of `src`.
@@ -64,6 +64,9 @@ fn flat(nodes: &[Inline<'_>]) -> String {
 			},
 			Inline::Pill { text, .. } => {
 				let _ = write!(out, "<pill>{text}</pill>");
+			},
+			Inline::Emoji { name, .. } => {
+				let _ = write!(out, "<emoji {name}>");
 			},
 			Inline::Note { tag, content, closed, .. } => {
 				let end = if *closed { "]" } else { "" };
@@ -1395,6 +1398,147 @@ fn file_locations_link_in_text_and_code() {
 	}
 	match &blocks("```\nsrc/a.rs:3\n```")[..] {
 		[Block::Code { .. }] => {},
+		other => panic!("{other:?}"),
+	}
+}
+
+/// Options of a reader with custom emoji: a froge set, and names that
+/// paths, times and ports hold between colons.
+fn emoji_options() -> Options {
+	let known: fn(&str) -> bool = |name| {
+		matches!(name, "froge" | "froge-rude" | "froge_rude" | "+1" | "fmt" | "30" | "b" | "8080")
+	};
+	Options { shortcodes: Some(Shortcodes::new(known)), ..Options::default() }
+}
+
+/// [`render`] for a reader with custom emoji ([`emoji_options`]).
+fn emoji(src: &str) -> String {
+	match parse(src, &emoji_options()).blocks.as_slice() {
+		[Block::Paragraph(content)] => flat(content),
+		other => panic!("expected one paragraph, got {other:?}"),
+	}
+}
+
+#[test]
+fn shortcodes_of_the_readers_emoji_are_emoji_and_others_text() {
+	assert_eq!(parse("so :froge: it is", &emoji_options()).blocks, [Block::Paragraph(vec![
+		text("so "),
+		Inline::Emoji { name: "froge", text: ":froge:" },
+		text(" it is"),
+	])]);
+	assert_eq!(
+		emoji(":froge-rude: :froge_rude: :+1:"),
+		"<emoji froge-rude> <emoji froge_rude> <emoji +1>"
+	);
+	// Names the reader has no emoji for, and what is no name.
+	for literal in [":nope: and :frog:", ":Froge: :FROGE:", ":fro ge:", "::", ": froge :", ":froge"]
+	{
+		assert_eq!(
+			parse(literal, &emoji_options()),
+			parse(literal, &Options::default()),
+			"{literal}"
+		);
+	}
+	// Without emoji, nothing reads a shortcode.
+	assert_eq!(inlines("so :froge: it is"), [text("so :froge: it is")]);
+}
+
+#[test]
+fn shortcodes_start_where_a_word_does() {
+	// Paths, times, ports and labels keep their colons, whatever the names.
+	for literal in [
+		"use std::fmt::Display and std::fmt::",
+		"at 12:30:45 or 12:30:",
+		"a:b:c",
+		"key:froge:",
+		"localhost:8080:",
+		"x/:froge:/y and .:froge:",
+		"\"https://x.dev/:froge:\"",
+		"a=:froge: b-:froge: c+:froge:",
+	] {
+		assert_eq!(
+			parse(literal, &emoji_options()),
+			parse(literal, &Options::default()),
+			"{literal}"
+		);
+	}
+	assert_eq!(
+		emoji("(:froge:) \":froge:\" yes,:froge:"),
+		"(<emoji froge>) \"<emoji froge>\" yes,<emoji froge>"
+	);
+	assert_eq!(
+		emoji("**:froge:** _:froge:_"),
+		"<strong><emoji froge></strong> <em><emoji froge></em>"
+	);
+	assert_eq!(emoji("開く:froge:"), "開く<emoji froge>");
+	// One follows another at once.
+	assert_eq!(emoji(":froge::froge-rude::+1:"), "<emoji froge><emoji froge-rude><emoji +1>");
+	assert_eq!(emoji("a\n:froge:"), "a\n<emoji froge>");
+}
+
+#[test]
+fn shortcodes_stay_text_in_code_links_urls_and_escapes() {
+	assert_eq!(
+		emoji("`:froge:` and ``a :froge: b``"),
+		"<code>:froge:</code> and <code>a :froge: b</code>"
+	);
+	assert_eq!(emoji("[:froge: here](/u)"), "<a /u>:froge: here</a>");
+	assert_eq!(emoji("[a](/u \":froge:\") [b](</:froge:>)"), "<a /u>a</a> <a /:froge:>b</a>");
+	let urls = "https://x.dev/:froge:/a <https://x.dev/:froge:> www.x.dev/:froge: at x.dev/:froge:";
+	assert_eq!(parse(urls, &emoji_options()), parse(urls, &Options::default()));
+	assert_eq!(
+		emoji("<https://x.dev/:froge:>"),
+		"<a https://x.dev/:froge:>https://x.dev/:froge:</a>"
+	);
+	assert_eq!(emoji("![:froge:](a.png)"), "<img a.png>:froge:</img>");
+	assert_eq!(emoji("$:froge:$"), "<math false>:froge:</math>");
+	assert_eq!(emoji("a <b title=\":froge:\">b"), "a <html><b title=\":froge:\"></html>b");
+	assert_eq!(emoji("\\:froge: and &#58;froge:"), ":froge: and :froge:");
+	for code in ["```\n:froge:\n```", "    :froge:", "~~~md\nso :froge:\n~~~"] {
+		match parse(code, &emoji_options()).blocks.as_slice() {
+			[Block::Code { text, .. }] => assert!(text.contains(":froge:"), "{code}"),
+			other => panic!("{other:?}"),
+		}
+	}
+}
+
+/// A shortcode arriving a byte at a time is text until its closing colon,
+/// and the emoji it then is whatever follows.
+#[test]
+fn a_streamed_shortcode_changes_once() {
+	let src = "so :froge-rude:s it :is";
+	let closed = src.find(":s").unwrap() + 1;
+	for end in 1..=src.len() {
+		// A paragraph drops the spaces it ends with.
+		let want = if end < closed {
+			src[..end].to_owned()
+		} else {
+			format!("so <emoji froge-rude>{}", &src[closed..end])
+		};
+		assert_eq!(emoji(&src[..end]), want.trim_end());
+	}
+}
+
+/// A heading's id and anchor and a table's copy read an emoji as its
+/// shortcode.
+#[test]
+fn emoji_read_as_their_shortcodes() {
+	let src = "# Hi :froge:\n\n| :froge: |\n|---|\n| b |\n";
+	let (doc, plain) = (parse(src, &emoji_options()), parse(src, &Options::default()));
+	match (&doc.blocks[..], &plain.blocks[..]) {
+		(
+			[Block::Heading { id, content, .. }, Block::Table { head, rows, .. }],
+			[Block::Heading { id: plain_id, content: plain_content, .. }, ..],
+		) => {
+			assert_eq!(id, plain_id);
+			assert_eq!(stencil_markdown::plain(content), "Hi :froge:");
+			assert_eq!(
+				stencil_markdown::anchor::heading_slug(content),
+				stencil_markdown::anchor::heading_slug(plain_content)
+			);
+			assert!(matches!(head[0][..], [Inline::Emoji { .. }]));
+			assert_eq!(stencil_markdown::tsv::table(head, rows), ":froge:\nb");
+		},
 		other => panic!("{other:?}"),
 	}
 }

@@ -27,7 +27,11 @@ use std::{
 use serde_json::Value;
 use stencil_color::Rgba;
 use stencil_diagram_view::figure::settle_figures;
-use stencil_markdown_view::{MarkdownAction, MarkdownHandle, MarkdownView};
+use stencil_markdown_view::{
+	Emoji, MarkdownAction, MarkdownHandle, MarkdownView, Picture, install_emoji, refresh_emoji,
+};
+use stencil_math::Size;
+use stencil_media::Svg;
 use stencil_ui::{
 	Document, InlineStyle, InputEvent, Key, Modifiers, NodeId, NodeKind, Pointer, PointerButton,
 	ScrollBlock, css,
@@ -471,6 +475,159 @@ fn math_typesets_to_an_em_sized_svg_or_shows_its_source() {
 		panic!("one display block: {display:?}")
 	};
 	assert!(matches!(elements(&doc, block)[..], [("svg", _)]));
+}
+
+/// Gives `doc` the custom emoji `froge`, drawn as `picture` says, and
+/// `ghost`, which is named but has no picture.
+fn give_emoji(doc: &mut Document, picture: &Rc<RefCell<Picture>>) {
+	let picture = Rc::clone(picture);
+	install_emoji(doc, Emoji {
+		known:   |name| matches!(name, "froge" | "ghost"),
+		picture: Rc::new(move |_, name| (name == "froge").then(|| picture.borrow().clone().into())),
+	});
+}
+
+/// A picture twice as wide as tall.
+fn wide_picture() -> Picture {
+	let svg = Svg::parse(
+		br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><path d="M0 0H20V10Z"/></svg>"#,
+		None,
+	)
+	.unwrap();
+	Picture::Vector { svg }
+}
+
+/// Mounts `src` in a laid-out document whose text is 20px and selectable,
+/// with custom emoji ([`give_emoji`]) when `picture` says what they draw.
+fn mount_sized(src: &str, picture: Option<&Rc<RefCell<Picture>>>) -> (Document, NodeId) {
+	let mut doc = Document::new();
+	setup(&mut doc);
+	<stencil_markdown_view::Markdown as stencil_ui::Plugin>::install(&mut doc);
+	let errors = doc.add_sheet("emoji.css", ".md{font-size:20px;user-select:text}");
+	assert!(errors.is_empty(), "{errors:?}");
+	if let Some(picture) = picture {
+		give_emoji(&mut doc, picture);
+	}
+	let body = doc.body();
+	let handle = MarkdownView::default().source(src).mount(&mut doc, body);
+	doc.update(0.0);
+	(doc, handle.root)
+}
+
+/// The shortcode of an emoji the document has draws its picture, as tall as
+/// the text and on its line; every other shortcode stays as written.
+#[test]
+fn custom_emoji_draw_in_place_of_their_shortcodes() {
+	let picture = Rc::new(RefCell::new(wide_picture()));
+	let src = "So :froge: it is, `:froge:` [:froge:](/u) :ghost: :nope:";
+	let (mut doc, md) = mount_sized(src, Some(&picture));
+	let [emoji] = with_class(&doc, md, "md-emoji")[..] else {
+		panic!("one emoji")
+	};
+	assert_eq!(attr(&doc, emoji, "role").as_deref(), Some("img"));
+	assert_eq!(attr(&doc, emoji, "aria-label").as_deref(), Some(":froge:"));
+	assert_eq!(attr(&doc, emoji, "title").as_deref(), Some(":froge:"));
+	assert_eq!(doc.text_content(md), "So  it is, :froge: :froge: :ghost: :nope:");
+	let [("img", frame)] = elements(&doc, emoji)[..] else {
+		panic!("a frame in span.md-emoji")
+	};
+	assert!(doc.node(frame).has_painted());
+	let rect = doc.rect(frame).raw();
+	assert!((rect.h - 24.0).abs() < 0.01 && (rect.w - 48.0).abs() < 0.01, "{rect:?}");
+	// The line is no taller for it.
+	let (mut plain, plain_md) = mount_sized("So it is, `:froge:` :ghost: :nope:", None);
+	let line = |doc: &mut Document, md: NodeId| {
+		let paragraph = elements(doc, md)[0].1;
+		doc.rect(paragraph).raw().h
+	};
+	assert!((line(&mut doc, md) - line(&mut plain, plain_md)).abs() < 0.01);
+}
+
+/// With no emoji of any name, a document draws exactly what one without
+/// custom emoji does.
+#[test]
+fn shortcodes_no_emoji_is_named_by_draw_as_they_always_did() {
+	let src = "So :froge: it is, **:+1:** and 12:30:45.\n\n- :froge::froge:\n";
+	let (plain, plain_md) = mount(src);
+	let mut doc = Document::new();
+	setup(&mut doc);
+	install_emoji(&mut doc, Emoji { known: |_| false, picture: Rc::new(|_, _| None) });
+	let body = doc.body();
+	let md = MarkdownView::default()
+		.source(src)
+		.mount(&mut doc, body)
+		.root;
+	doc.update(0.0);
+	assert_eq!(from_dom(&doc, md, false), from_dom(&plain, plain_md, false));
+}
+
+/// A selection over an emoji copies its shortcode.
+#[test]
+fn selected_emoji_copy_as_their_shortcodes() {
+	let picture = Rc::new(RefCell::new(wide_picture()));
+	let (mut doc, md) = mount_sized("So :froge: it is", Some(&picture));
+	let paragraph = elements(&doc, md)[0].1;
+	let line = doc.rect(paragraph).raw();
+	let (pointer, mods) = (Pointer::MOUSE, Modifiers::default());
+	let (x, y) = (line.x + 1.0, line.y + line.h / 2.0);
+	let button = PointerButton::Primary;
+	doc.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+	let x = line.x + line.w - 1.0;
+	doc.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+	doc.handle_input(InputEvent::PointerUp { x, y, button, pointer, mods });
+	assert_eq!(selection_text(&doc), "So :froge: it is");
+}
+
+/// An emoji still loading holds a square where it will show, and shows in
+/// place once its host says so; one that cannot be drawn after all is its
+/// shortcode again.
+#[test]
+fn emoji_wait_for_their_pictures_in_place() {
+	let picture = Rc::new(RefCell::new(Picture::Loading { size: None }));
+	let (mut doc, md) = mount_sized("So :froge: it is", Some(&picture));
+	let [emoji] = with_class(&doc, md, "md-emoji")[..] else {
+		panic!("one emoji")
+	};
+	let frame = elements(&doc, emoji)[0].1;
+	assert!(!doc.node(frame).has_painted());
+	let rect = doc.rect(frame).raw();
+	assert!((rect.h - 24.0).abs() < 0.01 && (rect.w - 24.0).abs() < 0.01, "{rect:?}");
+
+	*picture.borrow_mut() = wide_picture();
+	refresh_emoji(&mut doc);
+	assert_eq!(elements(&doc, emoji), [("img", frame)]);
+	assert!(doc.node(frame).has_painted());
+	assert_eq!(doc.node(frame).intrinsic, Some(Size::new(20.0, 10.0)));
+
+	let picture = Rc::new(RefCell::new(Picture::Loading { size: None }));
+	let (mut doc, md) = mount_sized("So :froge: it is", Some(&picture));
+	*picture.borrow_mut() = Picture::Missing;
+	refresh_emoji(&mut doc);
+	assert!(with_class(&doc, md, "md-emoji").is_empty());
+	assert_eq!(doc.text_content(md), "So :froge: it is");
+}
+
+/// A shortcode streaming in is text until its closing colon arrives, then
+/// its emoji for good.
+#[test]
+fn a_streamed_shortcode_shows_its_emoji_once_closed() {
+	let picture = Rc::new(RefCell::new(wide_picture()));
+	let mut doc = Document::new();
+	setup(&mut doc);
+	give_emoji(&mut doc, &picture);
+	let body = doc.body();
+	let mut handle = MarkdownView::default()
+		.streaming(true)
+		.source("hi :fro")
+		.mount(&mut doc, body);
+	assert!(with_class(&doc, handle.root, "md-emoji").is_empty());
+	assert_eq!(doc.text_content(handle.root), "hi :fro");
+	for (delta, text) in [("ge", "hi :froge"), (":", "hi "), ("s o", "hi s o"), ("k", "hi s ok")] {
+		handle.append(&mut doc, delta);
+		assert_eq!(doc.text_content(handle.root), text);
+		let emoji = with_class(&doc, handle.root, "md-emoji").len();
+		assert_eq!(emoji, usize::from(!text.contains(':')), "{text}");
+	}
 }
 
 /// A drag across rendered Markdown copies a table as tab-separated rows and

@@ -57,6 +57,10 @@
 //! stays text. `[INFERENCE]` in prose is an [`Inline::Pill`],
 //! `[INFERENCE: note]` an [`Inline::Note`].
 //!
+//! Custom emoji: with [`Options::shortcodes`], a `:name:` shortcode in prose
+//! that names one of the reader's emoji is an [`Inline::Emoji`]; any other
+//! `:name:` is the text it always was.
+//!
 //! Link fragments name headings by GitHub's anchors ([`anchor`]).
 //!
 //! Editing (feature `editor`): `edit` is the rich Markdown editor — an
@@ -134,6 +138,46 @@ pub struct Options {
 	/// Link schemes kept beyond the usual ones ([`Inline::Link`]), for the
 	/// reader to act on.
 	pub schemes:             Schemes,
+	/// The reader's custom emoji: with them, a `:name:` shortcode in prose
+	/// naming one is an [`Inline::Emoji`]; without (the default) no
+	/// shortcode is read.
+	pub shortcodes:          Option<Shortcodes>,
+}
+
+/// The custom emoji a reader has ([`Options::shortcodes`]): whether one is
+/// named so.
+///
+/// It is asked for each shortcode a word starts with, on the parsing
+/// thread. Two compare equal when they are one function; a function the
+/// compiler copied may compare unequal to itself, which re-parses and
+/// nothing more.
+#[derive(Clone, Copy, Debug)]
+pub struct Shortcodes(fn(&str) -> bool);
+
+impl Shortcodes {
+	/// The emoji `known` says there are.
+	pub const fn new(known: fn(&str) -> bool) -> Self {
+		Self(known)
+	}
+
+	/// Whether an emoji is named `name`.
+	pub fn known(self, name: &str) -> bool {
+		(self.0)(name)
+	}
+}
+
+impl PartialEq for Shortcodes {
+	fn eq(&self, other: &Self) -> bool {
+		std::ptr::fn_addr_eq(self.0, other.0)
+	}
+}
+
+impl Eq for Shortcodes {}
+
+impl std::hash::Hash for Shortcodes {
+	fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+		self.0.hash(state);
+	}
 }
 
 /// A parsed markdown document, borrowing from its source.
@@ -794,6 +838,21 @@ pub enum Inline<'a> {
 		/// Whether its `]` came; `false` when the text ends inside the note,
 		/// as a streamed one does.
 		closed:  bool,
+	},
+	/// A custom emoji shortcode (`:froge:`) the reader has an emoji for
+	/// ([`Options::shortcodes`]): a colon, a name of lowercase ASCII
+	/// letters, digits, `_`, `+` and `-`, and a colon. It starts a word: at
+	/// the start of the text, or after whitespace, a bracket, a quote,
+	/// emphasis, `!`, `?`, `,`, `;`, a character outside ASCII or another
+	/// emoji; so `12:30:45`, `a:b:c` and `std::fmt::` hold none. Code, raw
+	/// HTML, math, URLs and escaped colons (`\:`) never hold one, and one
+	/// inside a link is the link's text. What follows its closing colon
+	/// never matters, so a streamed one does not change once it has shown.
+	Emoji {
+		/// The name between the colons.
+		name: &'a str,
+		/// The shortcode as written, colons included.
+		text: &'a str,
 	},
 }
 

@@ -247,6 +247,8 @@ pub enum AtomKind {
 	Mermaid,
 	/// An inline tag drawn as a pill (`[INFERENCE]`).
 	Pill,
+	/// A custom emoji shortcode (`:froge:`).
+	Emoji,
 }
 
 /// Inline marks of a text run.

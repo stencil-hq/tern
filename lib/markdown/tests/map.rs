@@ -9,8 +9,8 @@ use std::{fs, path::PathBuf};
 use serde_json::Value;
 use stencil_markdown::{
 	Block, BlockKind, Cell, Definitions, Document, Inline, ListItem, Marks, Options, Pos, RunKind,
-	SourceMap, StepsPart, TreeNode, chunk_iter, chunks, definitions, parse, parse_mapped,
-	parse_with,
+	Shortcodes, SourceMap, StepsPart, TreeNode, chunk_iter, chunks, definitions, parse,
+	parse_mapped, parse_with,
 };
 
 /// Constructs worth mapping that the fixtures do not all cover.
@@ -67,6 +67,10 @@ const CORPUS: &[&str] = &[
 	 SRC=c.png />\n\n> <img src=d.png\n> alt=\"multi line\">\n",
 ];
 
+/// Custom emoji shortcodes: atoms in prose, text in a link, nothing in code.
+const EMOJI: &str = "A :froge: here, :froge::froge: *and :froge:*, [a :froge: link](/u), \
+                     `:froge:`, :nope: and 12:30:45.\n\n- :froge:\n\n| :froge: | b |\n|---|---|\n";
+
 /// Every fixture's source and options.
 fn fixtures() -> Vec<(String, String, Options)> {
 	let dir = PathBuf::from("tests/fixtures");
@@ -100,6 +104,9 @@ fn fixtures() -> Vec<(String, String, Options)> {
 		out.push((format!("spaces-{i}"), (*src).to_owned(), spaces));
 		out.push((format!("breaks-{i}"), (*src).to_owned(), breaks));
 	}
+	let emoji =
+		Options { shortcodes: Some(Shortcodes::new(|name| name == "froge")), ..Options::default() };
+	out.push((String::from("emoji"), EMOJI.to_owned(), emoji));
 	out
 }
 
@@ -128,6 +135,7 @@ fn drawn(doc: &Document<'_>) -> Vec<(&'static str, Option<String>)> {
 				| Inline::Image { .. }
 				| Inline::Swatch { .. }
 				| Inline::Pill { .. }
+				| Inline::Emoji { .. }
 				| Inline::Math { .. } => {},
 			}
 		}

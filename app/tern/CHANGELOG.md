@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Custom emoji**: pictures in an `emoji` folder beside `settings.json` draw for their shortcodes in chats and notebooks, like `froge.png` for `:froge:`
+
 ## 1.0.4
 
 ### Added

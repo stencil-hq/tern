@@ -126,6 +126,7 @@ Guide: [`docs/src/guide/agents.md`](docs/src/guide/agents.md).
 - **Program status.** Tools that speak OSC 7501 (omp, agent chats) show on their pane whether they are working, waiting, finished or failed, also over ssh.
 - **Ask from the prompt.** A shell line that starts with `?` asks omp, which reads Tern's own manual and can hand back a command for the next prompt ([`app/tern-ask/src/lib.rs`](app/tern-ask/src/lib.rs)).
 - **Carly.** Tern's assistant, opened by tapping ⌘ twice, runs on your omp. She switches tabs, opens files, starts agents, draws on canvas blocks, keeps Markdown memory, runs scheduled tasks and takes dictation ([`app/tern-carly/src/lib.rs`](app/tern-carly/src/lib.rs)).
+- **Custom emoji.** Pictures in the `emoji` folder beside `settings.json` draw in chats and other rendered Markdown for their Slack-style shortcodes: `froge.png` for `:froge:` ([`app/tern/src/emoji.rs`](app/tern/src/emoji.rs)).
 - **Send selection to agent** (⌥⌘L) puts selected file or diff lines into an agent's prompt with path and line numbers.
 - **Desktop pet.** Clawdi, a cat on the desktop, reacts to typing and tracks your Claude Code and omp sessions ([`app/tern-clawdi/src/lib.rs`](app/tern-clawdi/src/lib.rs)).
 - **In progress:** Workplane, a pannable plane with one agent per sheet, is in development builds only ([`docs/src/guide/agents.md`](docs/src/guide/agents.md#workplane)).

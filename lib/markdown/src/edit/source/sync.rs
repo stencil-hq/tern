@@ -1684,7 +1684,9 @@ fn run_segs<'r>(text: &str, runs: impl Iterator<Item = &'r Run>) -> Vec<Seg> {
 			let (w, unit) = match run.kind {
 				// Raw HTML is text in the tree (html-marked), its source.
 				RunKind::Text(_)
-				| RunKind::Atom(AtomKind::Swatch | AtomKind::Html | AtomKind::Pill) => (e - s, Unit::Text),
+				| RunKind::Atom(AtomKind::Swatch | AtomKind::Html | AtomKind::Pill | AtomKind::Emoji) => {
+					(e - s, Unit::Text)
+				},
 				RunKind::Escape | RunKind::Entity | RunKind::Pad(_) => {
 					(run.width(text) as usize, Unit::Atom)
 				},

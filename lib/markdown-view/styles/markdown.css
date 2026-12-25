@@ -122,6 +122,13 @@
 		border-radius: 6px;
 		box-shadow: 0 0 0 1px var(--l1);
 	}
+	/* a custom emoji (emoji.rs): as tall as a line's text, standing as an emoji glyph does, its
+	   descent under the baseline, so a line holding one keeps its height */
+	.md-emoji-img {
+		display: inline-block;
+		height: 1.2em;
+		vertical-align: -0.2em;
+	}
 	.md-img {
 		&.loading .md-img-frame {
 			background: var(--bg-1);
