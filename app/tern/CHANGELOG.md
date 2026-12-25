@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening a `Cargo.toml` with a very deeply nested `cfg(…)` target could crash Tern
+
 ## 1.0.4
 
 ### Added
