@@ -15,28 +15,31 @@ use crate::{
 	model::Tone,
 	osc,
 	overlay::{self, Feed},
-	overlays::{auth::SignOut, help::Help, picker::Picker, roster::Roster, traffic::Traffic},
+	overlays::{
+		auth::SignOut, completion::Command, help::Help, picker::Picker, roster::Roster,
+		traffic::Traffic,
+	},
 	view,
 };
 
-/// The chat's own slash commands: `(name, description)`.
-const COMMANDS: &[(&str, &str)] = &[
-	("agent", "commands.agent"),
-	("model", "commands.model"),
-	("mode", "commands.mode"),
-	("config", "commands.config"),
-	("sessions", "commands.sessions"),
-	("new", "commands.new"),
-	("fork", "commands.fork"),
-	("rewind", "commands.rewind"),
-	("agents", "commands.agents"),
-	("copy", "commands.copy"),
-	("log", "commands.log"),
-	("changelog", "commands.changelog"),
-	("logout", "commands.logout"),
-	("help", "commands.help"),
-	("quit", "commands.quit"),
-	("exit", "commands.quit"),
+/// The chat's own slash commands: `(name, description, icon)`.
+const COMMANDS: &[(&str, &str, &str)] = &[
+	("agent", "commands.agent", "agent"),
+	("model", "commands.model", "model"),
+	("mode", "commands.mode", "swap"),
+	("config", "commands.config", "settings"),
+	("sessions", "commands.sessions", "history"),
+	("new", "commands.new", "plus"),
+	("fork", "commands.fork", "branch"),
+	("rewind", "commands.rewind", "revert"),
+	("agents", "commands.agents", "users"),
+	("copy", "commands.copy", "copy"),
+	("log", "commands.log", "list"),
+	("changelog", "commands.changelog", "news"),
+	("logout", "commands.logout", "signOut"),
+	("help", "commands.help", "help"),
+	("quit", "commands.quit", "power"),
+	("exit", "commands.quit", "power"),
 ];
 
 /// The exported log's file name: `<agent>-<UTC yyyymmdd-hhmmss>.jsonl`.
@@ -201,21 +204,25 @@ impl App {
 	}
 
 	/// The local commands this agent supports.
-	fn local_commands(&self) -> Vec<(String, String)> {
+	fn local_commands(&self) -> Vec<Command> {
 		let list = self.agent.can_list() || self.session.index.is_some();
 		let fork = self.agent.can_fork() && self.launch.fork.is_some();
 		let logout = self.agent.can_logout();
 		let news = self.has_news();
 		COMMANDS
 			.iter()
-			.filter(|(name, _)| match *name {
+			.filter(|(name, ..)| match *name {
 				"sessions" => list,
 				"fork" => fork,
 				"logout" => logout,
 				"changelog" => news,
 				_ => true,
 			})
-			.map(|(n, d)| ((*n).to_owned(), stencil_i18n::tr!(d).into_owned()))
+			.map(|(name, about, icon)| Command {
+				name: (*name).to_owned(),
+				about: stencil_i18n::tr!(about).into_owned(),
+				icon,
+			})
 			.collect()
 	}
 
@@ -234,7 +241,7 @@ impl App {
 	/// The agent's commands a typed `/name` reaches: those named like one of
 	/// the chat's own run the chat's, except `/changelog`
 	/// ([`App::has_news`]).
-	fn agent_commands(&self) -> Vec<(String, String)> {
+	fn agent_commands(&self) -> Vec<Command> {
 		self
 			.transcript
 			.session
@@ -243,14 +250,14 @@ impl App {
 			.filter(|c| {
 				!COMMANDS
 					.iter()
-					.any(|(name, _)| *name == c.name && *name != "changelog")
+					.any(|(name, ..)| *name == c.name && *name != "changelog")
 			})
-			.map(|c| (c.name.clone(), c.description.clone()))
+			.map(|c| Command { name: c.name.clone(), about: c.description.clone(), icon: "action" })
 			.collect()
 	}
 
 	/// Local and agent commands, for completion.
-	pub(super) fn all_commands(&self) -> Vec<(String, String)> {
+	pub(super) fn all_commands(&self) -> Vec<Command> {
 		let mut commands = self.local_commands();
 		commands.extend(self.agent_commands());
 		commands

@@ -2077,3 +2077,33 @@ fn agy_quota_never_runs_the_command_for_old_clients_or_when_acp_can_answer() {
 	}
 	assert!(crate::agy::quota::supports("1.6.1"));
 }
+
+#[test]
+fn the_command_list_shows_each_commands_own_icon() {
+	let mut chat = Chat::opened(json!({"protocolVersion": 1}));
+	chat.update_in(
+		"s1",
+		json!({
+			"sessionUpdate": "available_commands_update",
+			"availableCommands": [{"name": "review", "description": "Review changes"}],
+		}),
+	);
+	/// The icon of the item reading `label` under `node`.
+	fn icon<'a>(node: &'a Value, label: &str) -> Option<&'a Value> {
+		if node["k"] == "item" && node["p"]["label"] == label {
+			return Some(&node["p"]["icon"]);
+		}
+		node["c"].as_array()?.iter().find_map(|c| icon(c, label))
+	}
+	let [new, rewind, review] = ["new", "rewind", "review"].map(|name| {
+		chat.app.draft.composer.set(format!("/{name}"), None);
+		chat.app.render(&mut chat.ui);
+		let list = chat.app.draft.completion.node("dock.composer.editor");
+		let list = list.expect("the open list").to_json();
+		icon(&list, name).expect("the command's row").clone()
+	});
+	assert_eq!(review, "action", "an agent's command");
+	assert_ne!(new, "slash");
+	assert_ne!(rewind, "slash");
+	assert_ne!(new, rewind);
+}

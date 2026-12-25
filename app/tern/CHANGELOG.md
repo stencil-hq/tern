@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- Commands in an agent chat's / list have their own icons
+
 ## 1.0.4
 
 ### Added
