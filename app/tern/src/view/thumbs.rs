@@ -1056,6 +1056,7 @@ pub fn fit(app: &mut Tern) {
 	let visible = app.session.tab().map_or_default(|t| t.visible());
 	let mut ready = true;
 	for &(id, _) in &job.mirrors {
+		let offers = surface::offers(&app.session, id);
 		let Tern { ui, stage, session, .. } = app;
 		let (Some(handle), Some(views), Some(pane)) =
 			(stage.grid_handle(id), stage.surfaces_only_mut(id), session.pane_mut(id))
@@ -1072,6 +1073,7 @@ pub fn fit(app: &mut Tern) {
 			place: None,
 			run_code: false,
 			attach: false,
+			offers,
 			profile: "",
 			pull: None,
 			git: None,

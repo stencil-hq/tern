@@ -295,7 +295,6 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		Kind::Status | Kind::Seg => chrome::fit(cx, node, m),
 		Kind::Overlay => overlay::fit(cx, node, m),
 		Kind::Picker => picker::fit(cx, node, m),
-		Kind::Effort => effort::fit(cx, node, m),
 		Kind::Prefs => prefs::fit(cx, node, m),
 		Kind::Tool => tool::fit(cx, node, m),
 		Kind::Checklist => work::fit(cx, node, m),

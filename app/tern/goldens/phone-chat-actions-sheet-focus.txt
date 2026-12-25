@@ -2,8 +2,8 @@
 # the sheet opened, whatever closed it. The chat rests with its composer folded; the pane switcher
 # (a tap on the title) closed by a pointer's click on Done (which engages typing by itself) leaves
 # it folded, the keyboard down (`phone-chat-actions-sheet-focus-folded`). Then typing in the
-# composer (a tap on the pill spreads it over the keyboard), the peek raised by a long press on the
-# title and closed by a tap on Done brings the spread composer and the keyboard back
+# composer (a tap on its row opens it over the keyboard), the peek raised by a long press on the
+# title and closed by a tap on Done brings the open composer and the keyboard back
 # (`phone-chat-actions-sheet-focus-typing`).
 size 390 844 3
 phone

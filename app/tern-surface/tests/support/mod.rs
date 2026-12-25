@@ -360,6 +360,11 @@ impl Pane {
 			images:            self.images.clone(),
 			images_version:    self.images_version,
 			attach:            self.attach,
+			offers:            tern_surface::view::Offers {
+				attach: self.attach,
+				place:  !self.place.0.is_empty(),
+				git:    self.git.is_some(),
+			},
 			draft_editor:      self.draft_editor,
 			web:               None,
 		};

@@ -68,7 +68,6 @@ Or `tern.ui.node("text", { text = "One style", wrap = "none" })`.
 | `truncate` | `"end"` \| `"start"` \| `"middle"` | `"end"` | Where an overflowing text is cut: `end` keeps the start (`abcd…`), `start` keeps the end (`…wxyz`), `middle` keeps both ends (`ab…yz`). Unknown values read as `end`. A `truncate` without `wrap` or `lines` keeps the text on one line |
 | `lines` | integer | none | Clamp to this many visual lines, the last one ending in `…`. `0` is no clamp. `1` keeps one line |
 | `measure` | `"prose"` | none | `prose` caps the line length at 80 cells for readable paragraphs; otherwise the text fills its width |
-| `spend` | `{ paid, subscription }` | none | What a cost text bills: dollars paid and subscription use. A phone shows one total from it in place of the text (the paid amount, starred when subscription use mixes in) |
 | `cite` | `"chip"` \| `"pill"` \| `"note"` | `"chip"` | How cited spans look (see [Citations](#citations)). Unknown values read as `chip` |
 | `sources` | boolean | `true` for `note`, else `false` | Draws the numbered sources list under the text. Not drawn when the text is fitted (`truncate`, `lines`, `wrap = "none"`) |
 

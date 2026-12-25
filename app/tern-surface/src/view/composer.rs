@@ -308,10 +308,12 @@ pub(super) fn glide_bar(cx: &mut Cx<'_>) {
 /// Whether the dock's composer folds to its one row: the pane lost the keys
 /// ([`unfocused_fold`]), or the program folds it itself
 /// (`folded`: its keys are elsewhere in its document, such as on omp's
-/// question above the composer).
+/// question above the composer). On a phone, only one that has a row to fold
+/// to ([`composer_phone::has_row`]).
 pub(super) fn composer_folds(env: &Env<'_>, st: &State, doc: &Document) -> bool {
-	unfocused_fold(env, st, doc)
-		|| composer_node(st, doc).is_some_and(|n| Props(n.props()).bool("folded").unwrap_or(false))
+	(unfocused_fold(env, st, doc)
+		|| composer_node(st, doc).is_some_and(|n| Props(n.props()).bool("folded").unwrap_or(false)))
+		&& (!env.phone || composer_phone::has_row(st, doc))
 }
 
 /// Whether the dock's composer folds for the pane having lost the keys
@@ -470,8 +472,7 @@ pub(super) fn draft(doc: &Document, col: &Node) -> String {
 /// ([`Env::caption`]) and, while the composer holds one, a preview of the
 /// unsent draft ([`draft`]), so a folded pane still shows what waits in it.
 /// A phone's top bar names the session: there the name says who a message
-/// goes to ([`crate::agents::addressee`]), and what omp says it is doing
-/// moves in ahead of it ([`sync_status`]). Nowhere when there is no bar, or
+/// goes to ([`crate::agents::addressee`]). Nowhere when there is no bar, or
 /// neither name nor draft. True when the DOM changed.
 pub(super) fn sync_caption(cx: &mut Cx<'_>) -> bool {
 	let name = if cx.env.phone {
@@ -509,10 +510,6 @@ pub(super) fn sync_caption(cx: &mut Cx<'_>) -> bool {
 		let Some(old) = old else {
 			return false;
 		};
-		// What it shows goes back where it was, not with it.
-		for id in [&old.status, &old.usage].into_iter().flatten() {
-			unport(cx, id);
-		}
 		cx.ui.remove(old.el);
 		cx.st.composer.bar.refit();
 		return true;
@@ -541,8 +538,6 @@ pub(super) fn sync_caption(cx: &mut Cx<'_>) -> bool {
 			turn: None,
 			draft: String::new(),
 			editor: None,
-			status: None,
-			usage: None,
 		}
 	};
 	cap.editor = editor;
@@ -574,124 +569,12 @@ pub(super) fn sync_caption(cx: &mut Cx<'_>) -> bool {
 		changed = true;
 	}
 	// Joining the bar or saying something else, the caption lies over the
-	// row and leaves its fit be while it holds; what it shows coming from
-	// the row or going back moves the row's items.
+	// row and leaves its fit be while it holds.
 	if changed {
 		cx.st.composer.bar.check();
 	}
-	if sync_status(cx, &mut cap) {
-		cx.st.composer.bar.refit();
-		changed = true;
-	}
 	cx.st.composer.caption = Some(cap);
-	fold_usage(cx);
 	changed
-}
-
-/// On a phone, writes the composer's usage as one total of what it bills
-/// ([`total`]) over the text omp drew, which its `title` keeps whole.
-fn fold_usage(cx: &mut Cx<'_>) {
-	if !cx.env.phone {
-		return;
-	}
-	let doc = cx.doc();
-	let Some(node) = composer_bar(cx.st, doc).and_then(|bar| {
-		doc.children(bar)
-			.find(|n| part::composer(n) == Some("usage"))
-	}) else {
-		return;
-	};
-	let Some(el) = cx.st.nodes.get(node.id()).map(|m| m.el) else {
-		return;
-	};
-	let Some(folded) = total(Props(node.props())) else {
-		return;
-	};
-	if cx.ui.text_content(el) != folded {
-		cx.ui.set_text(el, &folded);
-	}
-}
-
-/// One total of what a cost text bills (its `spend`: `paid` dollars and
-/// `subscription` use): the paid amount, starred when subscription use
-/// mixes in, else the subscription's (`S`). `None` without a `spend` or an
-/// amount: the text stays.
-fn total(p: Props<'_>) -> Option<String> {
-	let spend = p.obj("spend")?;
-	let paid = spend.num("paid").unwrap_or(0.0);
-	let sub = spend.num("subscription").unwrap_or(0.0);
-	match (paid > 0.0, sub > 0.0) {
-		(true, true) => Some(format!("${paid:.2}*")),
-		(true, false) => Some(format!("${paid:.2}")),
-		(false, true) => Some(format!("S{sub:.2}")),
-		(false, false) => None,
-	}
-}
-
-/// Shows the dock's status column ([`status_column`]: omp's working row,
-/// the Spindle, the turn's time and what it is doing, or its retry hint) in
-/// caption `cap` on a phone while the composer folds, in the place of the
-/// session's name, and puts it back over the composer otherwise ([`port`]).
-/// While it shows something the caption is `.sf-busy` and holds the
-/// composer's usage too, which the sheet sets under the turn's time. True
-/// when the DOM changed.
-fn sync_status(cx: &mut Cx<'_>, cap: &mut CaptionView) -> bool {
-	let doc = cx.doc();
-	let status = (cx.env.phone && composer_folds(cx.env, cx.st, doc))
-		.then(|| status_column(doc))
-		.flatten()
-		.and_then(|n| cx.st.nodes.get(n.id()).map(|m| (n.id(), m.el)));
-	let mut changed = hold(cx, &mut cap.status, status, cap.el);
-	let busy = status.is_some_and(|(_, el)| !cx.ui.has_class(el, "sf-void"));
-	cx.ui.toggle_class(cap.el, "sf-busy", busy);
-	let usage = busy
-		.then(|| composer_bar(cx.st, doc))
-		.flatten()
-		.and_then(|bar| {
-			doc.children(bar)
-				.find(|n| part::composer(n) == Some("usage"))
-		})
-		.and_then(|n| cx.st.nodes.get(n.id()).map(|m| (n.id(), m.el)));
-	changed |= hold(cx, &mut cap.usage, usage, cap.el);
-	changed
-}
-
-/// Keeps drawn node `want` (its id and element) shown in caption element
-/// `host` ([`port`]), the node `held` names until then going back where it
-/// was ([`unport`]); `held` names `want` after. True when the DOM changed.
-fn hold(
-	cx: &mut Cx<'_>,
-	held: &mut Option<String>,
-	want: Option<(&str, NodeId)>,
-	host: NodeId,
-) -> bool {
-	let old = held.take_if(|old| want.is_none_or(|(id, _)| id != old.as_str()));
-	if let Some(old) = &old {
-		unport(cx, old);
-	}
-	let Some((id, el)) = want else {
-		return old.is_some();
-	};
-	let moved = cx.ui.parent(el) != Some(host);
-	port(cx, id, host);
-	*held = Some(id.to_owned());
-	old.is_some() || moved
-}
-
-/// omp's status column in the dock (`omp.hud.status`): a child of its
-/// activity line (`omp.hud.activity`), or of the dock itself from an omp
-/// without one.
-fn status_column(doc: &Document) -> Option<&Node> {
-	let is = |n: &Node, role: &str| Props(n.props()).str("role") == Some(role);
-	doc.children(doc.get("dock")?).find_map(|c| {
-		if is(c, "omp.hud.status") {
-			Some(c)
-		} else if is(c, "omp.hud.activity") {
-			doc.children(c).find(|k| is(k, "omp.hud.status"))
-		} else {
-			None
-		}
-	})
 }
 
 /// Keeps the program's mark (its app icon: omp's, hermes's) as a
@@ -740,15 +623,6 @@ pub(super) fn sync_brand(cx: &mut Cx<'_>) -> bool {
 	moved
 }
 
-/// The composer's own buttons, whose press is never a paste: +, Send,
-/// Stop and Skip & send.
-const COMPOSER_BUTTONS: &str = concat!(
-	".sf-attach,",
-	"[data-role='omp.composer.send'],",
-	"[data-role='omp.composer.stop'],",
-	"[data-role='omp.composer.skip']",
-);
-
 /// A finger held on the dock's composer outside its focused field (the bar
 /// and its chips, the folded caption, the card around the text): the
 /// composer's, never the pane's context menu, which is no menu for a
@@ -781,10 +655,17 @@ pub(super) fn composer_hold(st: &mut State, ui: &stencil_ui::Document, ev: &mut 
 
 /// Keeps + as a `button.sf-deco.sf-attach` leading the dock's composer bar
 /// (after the program's mark) while the host can attach to the prompt
-/// ([`Env::attach`]): a tap asks the host what to attach
+/// ([`Env::attach`]), on a phone while it has anything to list ([`lists`]),
+/// the bar's other items among it: a tap asks the host what to attach
 /// ([`Output::Attach`]). Nowhere without a bar. True when the DOM changed.
 pub(super) fn sync_attach(cx: &mut Cx<'_>) -> bool {
-	let host = bar_el(cx).filter(|_| cx.env.attach);
+	let host = bar_el(cx).filter(|_| {
+		if cx.env.phone {
+			lists(cx)
+		} else {
+			cx.env.attach
+		}
+	});
 	let old = cx
 		.st
 		.composer
@@ -802,10 +683,6 @@ pub(super) fn sync_attach(cx: &mut Cx<'_>) -> bool {
 		let el = cx.ui.create(Tag::Button);
 		cx.ui.add_class(el, "sf-deco");
 		cx.ui.add_class(el, "sf-attach");
-		cx.ui
-			.set_attr(el, "aria-label", tr!("view_composer.attach"));
-		cx.ui.set_attr(el, "title", tr!("view_composer.attach"));
-		cx.ui.set_attr(el, "aria-haspopup", "menu");
 		chips::append_icon(cx.ui, el, Icon::Plus);
 		// The keys stay in the prompt: its keyboard, and the composer on
 		// it, stay put under the menu.
@@ -816,6 +693,14 @@ pub(super) fn sync_attach(cx: &mut Cx<'_>) -> bool {
 		});
 		el
 	});
+	let (label, popup) = if cx.env.phone {
+		(tr!("view_composer.more"), "dialog")
+	} else {
+		(tr!("view_composer.attach"), "menu")
+	};
+	cx.ui.set_attr(el, "aria-label", label.clone());
+	cx.ui.set_attr(el, "title", label);
+	cx.ui.set_attr(el, "aria-haspopup", popup);
 	// After the mark when it leads the bar, else first.
 	let brand = cx
 		.st
@@ -837,7 +722,8 @@ pub(super) fn sync_attach(cx: &mut Cx<'_>) -> bool {
 	!placed
 }
 
-/// Fits the composer's rim, context line and Spine's paper to the mode chip.
+/// Fits the composer's rim, context line and Spine's paper to the mode chip,
+/// `.sf-budded` on the composer while one is drawn.
 /// Read the drawn row so an exiting chip keeps its room until it disappears.
 /// A props pass can replace the column's inline style without moving the chip:
 /// let the style setter compare against the value actually on the column.
@@ -850,9 +736,10 @@ pub(super) fn fit_bud(cx: &mut Cx<'_>) {
 				.is_some_and(|r| r == role)
 		})
 	};
-	let bud = composer(cx).and_then(|col| {
-		let row = child(col, "omp.composer.line")?;
-		let chip = ui.node(child(row, "omp.composer.mode")?);
+	let col = composer(cx);
+	let chip = col.and_then(|col| child(child(col, "omp.composer.line")?, "omp.composer.mode"));
+	let bud = col.zip(chip).and_then(|(col, chip)| {
+		let chip = ui.node(chip);
 		let style = &chip.style().computed;
 		if !chip.layout().has_box || !style.is(Property::Position, Keyword::Absolute) {
 			return None;
@@ -868,6 +755,9 @@ pub(super) fn fit_bud(cx: &mut Cx<'_>) {
 	}
 	if let Some((el, width)) = bud {
 		cx.ui.style(el).var("--sf-bud-w", Length::Px(width));
+	}
+	if let Some(col) = col {
+		cx.ui.toggle_class(col, "sf-budded", chip.is_some());
 	}
 }
 
@@ -1049,8 +939,9 @@ pub(super) fn fit_slot(cx: &mut Cx<'_>) {
 /// ([`takes_chip`]). True when the DOM changed.
 pub(super) fn sync_place(cx: &mut Cx<'_>) -> bool {
 	let place = cx.env.place;
-	let col =
-		composer_node(cx.st, cx.doc()).filter(|_| !place.label.is_empty() && takes_chip(cx, "place"));
+	let col = composer_node(cx.st, cx.doc())
+		.filter(|_| !cx.env.phone && !place.label.is_empty())
+		.filter(|_| takes_chip(composer_bar(cx.st, cx.doc()), "place"));
 	let host = col.and_then(|_| bar_el(cx));
 	let extras = col
 		.and_then(|col| find(cx.doc(), col, |n| part::composer(n) == Some("extras")))
@@ -1167,13 +1058,15 @@ fn draw_place(ui: &mut stencil_ui::Document, el: NodeId, place: Place<'_>) {
 /// the DOM changed.
 pub(super) fn sync_tags(cx: &mut Cx<'_>) -> bool {
 	let mut tags = cx.env.tags;
-	if !takes_chip(cx, "git") {
+	let bar = composer_bar(cx.st, cx.doc());
+	if !takes_chip(bar, "git") {
 		tags.git = None;
 	}
-	if !takes_chip(cx, "pull") {
+	if !takes_chip(bar, "pull") {
 		tags.pull = None;
 	}
-	let shown = !tags.profile.is_empty() || tags.pull.is_some() || tags.git.is_some();
+	let shown =
+		!cx.env.phone && (!tags.profile.is_empty() || tags.pull.is_some() || tags.git.is_some());
 	let col = composer_node(cx.st, cx.doc()).filter(|_| shown);
 	let host = col.and_then(|_| bar_el(cx));
 	let extras = col
@@ -1481,11 +1374,11 @@ fn draw_notes(
 	ui.set_attr(el, "aria-label", tr!("view_composer.notices", count = notes.len()));
 }
 
-/// Whether the dock composer's bar shows the host's chip `chip` (`place`,
+/// Whether the dock composer's `bar` shows the host's chip `chip` (`place`,
 /// `git`, `pull`): one its `hostChips` names, or every one while it names
 /// none (a program from before them).
-fn takes_chip(cx: &Cx<'_>, chip: &str) -> bool {
-	composer_bar(cx.st, cx.doc()).is_none_or(|bar| {
+pub(super) fn takes_chip(bar: Option<&Node>, chip: &str) -> bool {
+	bar.is_none_or(|bar| {
 		let props = Props(bar.props());
 		props.get("hostChips").is_none()
 			|| props
@@ -1888,7 +1781,7 @@ fn outcome_icon(turn: Option<CaptionState>) -> Option<Icon> {
 	}
 }
 
-/// Fills the title and draft without moving a ported status column.
+/// Fills caption `el` with the title and draft.
 fn draw_caption(
 	ui: &mut stencil_ui::Document,
 	el: NodeId,
@@ -1949,26 +1842,4 @@ fn draw_caption(
 		}
 	};
 	ui.set_attr(el, "title", title.into_owned());
-}
-
-#[cfg(test)]
-mod tests {
-	use serde_json::{Value, json};
-
-	use super::total;
-	use crate::props::Props;
-
-	fn of(props: &Value) -> Option<String> {
-		total(Props(props.as_object().expect("an object")))
-	}
-
-	#[test]
-	fn a_phone_shows_one_total_and_stars_paid_spend_mixed_with_a_subscription() {
-		let spend = |paid: f64, subscription: f64| json!({"spend": {"paid": paid, "subscription": subscription}});
-		assert_eq!(of(&spend(5.62, 0.0)).as_deref(), Some("$5.62"));
-		assert_eq!(of(&spend(1.2, 0.3)).as_deref(), Some("$1.20*"));
-		assert_eq!(of(&spend(0.0, 1.5)).as_deref(), Some("S1.50"));
-		assert_eq!(of(&spend(0.0, 0.0)), None, "nothing billed: omp's text stays");
-		assert_eq!(of(&json!({"text": "$0.42"})), None, "an omp without amounts: its text stays");
-	}
 }

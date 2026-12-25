@@ -13,7 +13,9 @@
 //! flipping to the other side when that has more room and clamped inside
 //! the layer ([`stencil_ui::placement::place`]). A caret-anchored card hides
 //! while its pane or window is unfocused (`.sf-unfocused`, `.sf-blurred`; the
-//! phone's strip stays): it serves the editor being typed in. `size` is
+//! phone's strip stays): it serves the editor being typed in. A node a
+//! phone's composer keeps out of its row has the composer's box stand in for
+//! it ([`beside`]). `size` is
 //! `sm`/`md`/`lg` widths or `full`, a sheet covering the layer.
 //!
 //! `side` docks the card to an edge of the layer instead (it wins over
@@ -85,9 +87,9 @@ const LIGHT_DISMISS: [&str; 8] = [
 /// what is under it (a phone's is a sheet like any other).
 const CONSOLE: &str = "omp.overlay.console";
 
-/// The composer a caret-anchored strip docks above on a phone: the dock's
-/// composer column (`composerPart: "composer"`, omp's editor column), or
-/// omp's field.
+/// The composer a caret-anchored strip docks above on a phone, and the
+/// stand-in for its parts that left the row ([`beside`]): the dock's composer
+/// column (`composerPart: "composer"`, omp's editor column), or omp's field.
 const COMPOSER: &str = ".sf-col[data-composer-part='composer'], .sf-col[data-role='omp.field']";
 
 /// Gap between an anchored card and its anchor, in px.
@@ -563,6 +565,23 @@ fn sheet_icon(role: &str) -> Option<Icon> {
 	icons::named(name)
 }
 
+/// The element a card anchored to node `id` goes beside: the node's own or,
+/// for a part of a phone's composer its row has no room for (+ lists it, and
+/// its action may open the card), the composer's box. One the program hides
+/// itself has no stand-in.
+fn beside(st: &State, ui: &Document, id: &str) -> Option<NodeId> {
+	let el = st.nodes.get(id)?.el;
+	if !st.host.phone || !ui.contains(el) || ui.rendered(el) {
+		return Some(el);
+	}
+	let composer = ui.closest(el, COMPOSER).filter(|&composer| {
+		ui.inclusive_ancestors(el)
+			.take_while(|&at| at != composer)
+			.all(|at| !ui.has_class(at, "sf-hidden"))
+	});
+	Some(composer.unwrap_or(el))
+}
+
 /// Target box in window px relative to the layer, shared by placement and
 /// the host's room claim. The target usually belongs to a different region:
 /// `offset_in(target, layer)` would walk all the way to the document root.
@@ -573,7 +592,7 @@ fn target_box(
 	layer: NodeId,
 ) -> Option<(gfx::Rect, Side)> {
 	let (target, side) = match anchor {
-		Anchor::Node { id, side } => (st.nodes.get(id)?.el, *side),
+		Anchor::Node { id, side } => (beside(st, ui, id)?, *side),
 		Anchor::Caret(id) => (st.nodes.get(id)?.caret?, Side::Below),
 		_ => return None,
 	};
@@ -691,7 +710,7 @@ pub fn fit(cx: &mut Cx<'_>, _node: &Node, m: &mut Mounted) {
 		return;
 	}
 	let target = match anchor {
-		Anchor::Node { id, side } => cx.st.nodes.get(id).map(|m| (m.el, *side, false)),
+		Anchor::Node { id, side } => beside(cx.st, ui, id).map(|el| (el, *side, false)),
 		Anchor::Caret(id) => cx
 			.st
 			.nodes

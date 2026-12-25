@@ -146,6 +146,7 @@ use crate::{
 mod acts;
 mod blocks;
 mod composer;
+mod composer_phone;
 mod cx;
 mod editing;
 mod fit;
@@ -164,6 +165,7 @@ pub(crate) use self::{
 	acts::*,
 	blocks::*,
 	composer::*,
+	composer_phone::*,
 	cx::{on_action_doc, on_doc},
 	editing::*,
 	fit::*,
@@ -175,6 +177,9 @@ pub(crate) use self::{
 pub use self::{
 	acts::{click_selected, run_action, run_item_action},
 	composer::FOLD_MS,
+	composer_phone::{
+		COMPOSER_BUTTONS, ComposerAct, ComposerMenu, ComposerRow, EffortRow, Offers, Without,
+	},
 	editing::{Attachment, AttachmentKind, Draft, LocalDraft, commit_composition},
 	isolate::isolating,
 	queries::DoubleLeft,
@@ -539,6 +544,9 @@ pub struct Env<'a> {
 	/// that reads pastes, as omp does): the dock's composer bar leads with
 	/// a + button ([`sync_attach`], [`Output::Attach`]).
 	pub attach:            bool,
+	/// What the host's + sheet adds on a phone, for a + button only where the
+	/// sheet lists something.
+	pub offers:            Offers,
 	/// The host edits the composer's draft in an editor of its own
 	/// ([`View::draft`]; Tern's, ⌃G): once the draft runs past a line, the
 	/// composer's top right shows an expand button ([`sync_expand`],
@@ -672,6 +680,14 @@ impl Chat {
 			Self::Reader => Docking::Floating,
 			Self::Spine | Self::Console => Docking::Flush,
 		}
+	}
+
+	/// The style of the dock under this one's transcript: on a phone
+	/// ([`Env::phone`]) always the Reader's, whose composer is one floating
+	/// box.
+	#[must_use]
+	pub const fn dock(self, phone: bool) -> Self {
+		if phone { Self::Reader } else { self }
 	}
 
 	/// Whether this style frames the composer's prompt line alone (Console's
@@ -1539,6 +1555,11 @@ pub struct Mounted {
 	/// walk projects them onto whichever child comes first after each
 	/// placement ([`lead`]).
 	pub(crate) lead:        Vec<NodeId>,
+	/// A decoration its owner put ahead of the kind's own content in `el`: a
+	/// kind that fits that content to the element leaves the decoration its
+	/// room. Counts only while it is a child of `el`, so removing the element
+	/// is enough to let go of it.
+	pub(crate) decor:       Option<NodeId>,
 	/// Kind-specific state.
 	pub state:              Option<Box<dyn Any>>,
 }
@@ -1666,11 +1687,6 @@ struct CaptionView {
 	draft:  String,
 	/// The composer's editor, which a click on the caption focuses.
 	editor: Option<String>,
-	/// The dock's status column it shows on a phone while folded
-	/// ([`port`]).
-	status: Option<String>,
-	/// The composer's usage it shows under the turn's time meanwhile.
-	usage:  Option<String>,
 }
 
 /// Everything the view keeps between syncs, shared with its handlers: the
@@ -1861,8 +1877,10 @@ pub(crate) struct Look {
 /// on the regions, its stylesheets and the document versions.
 #[derive(Default)]
 struct Synced {
-	/// The flags, chat skin, width and intro classes on all three regions.
-	classes:        [Option<&'static str>; 15],
+	/// The flags, width and intro classes on all three regions.
+	classes:        [Option<&'static str>; 14],
+	/// The chat skin's class on each region.
+	skins:          [Option<&'static str>; 3],
 	/// The `o` role the regions carry as `data-surface`.
 	role:           Option<String>,
 	/// The program's `hello` name (`omp`, `hermes`) the regions carry as
@@ -1898,9 +1916,6 @@ struct Walk {
 	/// While [`drop_node`] lets go of a removed element's subtree: that
 	/// element, whose removal takes its descendants' elements with it.
 	removing: Option<NodeId>,
-	/// Drawn nodes shown outside their parent's slot ([`port`]), and the
-	/// element each shows in: their parent's reconcile leaves them there.
-	ported:   HashMap<String, NodeId>,
 }
 
 /// What comes to and leaves the dock: exits playing out, arrivals to
@@ -1938,6 +1953,8 @@ pub(crate) struct Composer {
 	brand:          Option<(NodeId, String)>,
 	/// The composer bar's + button ([`sync_attach`]), while drawn.
 	attach:         Option<NodeId>,
+	/// What the view adds to a phone's row ([`sync_phone`]).
+	phone:          PhoneRow,
 	/// The expand button at the composer's top right ([`sync_expand`]), while
 	/// drawn.
 	expand:         Option<NodeId>,
@@ -2339,6 +2356,8 @@ struct Drawn {
 	/// [`Env::draft_editor`], [`Env::settings_window`] and the viewer's
 	/// agents tray preference.
 	flags:   [bool; 11],
+	/// [`Env::offers`].
+	offers:  Offers,
 	/// [`Env::caption`]'s title, glyph and turn.
 	caption: String,
 	glyph:   String,
@@ -2372,6 +2391,7 @@ impl Drawn {
 		self.doc == surface.doc().epoch()
 			&& self.output == is_output(surface)
 			&& self.flags == Self::flags(env)
+			&& self.offers == env.offers
 			&& self.caption == env.caption.title
 			&& self.glyph == env.caption.glyph
 			&& self.turn == env.caption.state
@@ -2385,6 +2405,7 @@ impl Drawn {
 			doc:     surface.doc().epoch(),
 			output:  false,
 			flags:   [false; 11],
+			offers:  Offers::default(),
 			caption: String::new(),
 			glyph:   String::new(),
 			turn:    None,
@@ -2394,6 +2415,7 @@ impl Drawn {
 		d.doc = surface.doc().epoch();
 		d.output = is_output(surface);
 		d.flags = Self::flags(env);
+		d.offers = env.offers;
 		if d.caption != env.caption.title {
 			env.caption.title.clone_into(&mut d.caption);
 		}

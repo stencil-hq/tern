@@ -1,21 +1,13 @@
-# The composer's effort chip on an iPhone (omp-sheets-03): a tap opens the thinking levels as a
-# pull-down growing from the chip (xhigh … auto, the session's `high` checked) instead of cycling;
-# a pick, or a press dragged across and released over a level, sets it (`thinking.set`). Then low
-# picked: the pull-down closes, and once omp follows the chip reads low.
+# The session's thinking level on an iPhone: behind the composer's +, a row with the level pushes the
+# levels to pick from, the session's `high` checked; a pick sets it (`thinking.set`).
 size 390 844 3
 phone
 home-indicator 34
 ready
 surface-play "goldens/fixtures/omp-effort.jsonl" until 3
 wait 300
-click "[data-role='omp.composer.effort']"
-wait 500
-freeze-anims
+click .sf-attach
+wait 600
+click ".ps-row[data-key=effort]"
+wait 600
 shot phone-omp-sheets-effort
-thaw
-click ".sf-eff-opt[data-v='low']"
-wait 300
-surface-play "goldens/fixtures/omp-effort.jsonl" from 4 until 5
-wait 500
-freeze-anims
-shot phone-omp-sheets-effort-set

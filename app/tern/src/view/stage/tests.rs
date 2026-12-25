@@ -995,6 +995,28 @@ fn capture_terminal(
 	(term, rx)
 }
 
+/// A link that is lost while its flag is set.
+struct Lossy(flume::Sender<Vec<u8>>, std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl stencil_term::Link for Lossy {
+	fn write(&mut self, bytes: &[u8]) {
+		self.0.send(bytes.to_vec()).unwrap();
+	}
+
+	fn holds_input(&self) -> bool {
+		self.1.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
+
+	fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
+
+	fn exit_status(&mut self) -> Option<i32> {
+		None
+	}
+
+	fn clear(&mut self) {}
+}
+
 /// Send pressed while the link to a remote chat is lost reaches the agent
 /// once, when the link is back; a confirmation pressed meanwhile never does.
 #[test]
@@ -1003,28 +1025,6 @@ fn send_pressed_while_the_link_is_lost_goes_once_when_it_is_back() {
 		Arc,
 		atomic::{AtomicBool, Ordering},
 	};
-
-	/// A link that is lost while its flag is set.
-	struct Lossy(flume::Sender<Vec<u8>>, Arc<AtomicBool>);
-	impl stencil_term::Link for Lossy {
-		fn write(&mut self, bytes: &[u8]) {
-			self.0.send(bytes.to_vec()).unwrap();
-		}
-
-		fn holds_input(&self) -> bool {
-			self.1.load(Ordering::Relaxed)
-		}
-
-		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
-		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
-
-		fn exit_status(&mut self) -> Option<i32> {
-			None
-		}
-
-		fn clear(&mut self) {}
-	}
 
 	let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
 	app.ui.set_viewport(1280.0, 800.0, 1.0);
@@ -1080,6 +1080,70 @@ fn send_pressed_while_the_link_is_lost_goes_once_when_it_is_back() {
 		t += 100.0;
 	}
 	assert_eq!(actions(), ["send"]);
+}
+
+/// A `submit` of the composer pressed while the link is lost goes only if the
+/// composer still takes one when it is back.
+#[test]
+fn a_held_steer_goes_only_while_the_composer_takes_it() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	};
+
+	for (withdrawn, goes) in [
+		(None, true),
+		(Some(serde_json::json!(["set", "composer", {"steer": false}])), false),
+		(Some(serde_json::json!(["set", "ed", {"sendable": false}])), false),
+	] {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().unwrap();
+		let mut screen = chat_screen(1);
+		// A click on the container runs its `submit`, as a phone's Send does.
+		let frame = serde_json::json!({"sf": "s1", "s": 2, "ops": [
+			["set", "ed", {"text": "hello", "sendable": true}],
+			["set", "composer", {"steer": true, "role": "test.composer", "actions": {"click": "submit"}}],
+		]});
+		screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		let (tx, rx) = flume::unbounded();
+		let lost = Arc::new(AtomicBool::new(false));
+		app.session.pane_mut(pane).unwrap().term = Some(stencil_term::Terminal::remote(
+			screen,
+			Lossy(tx, Arc::clone(&lost)),
+			&stencil_term::Inbox::new(),
+		));
+		app.render();
+		frame_at(&mut app, 0.0);
+		deliver(&mut app);
+		rx.drain().for_each(drop);
+
+		lost.store(true, Ordering::Relaxed);
+		let node = app.ui.query_all("[data-role='test.composer']").unwrap()[0];
+		assert!(app.ui.click(node));
+		app.stage.reclaim_terms(&mut app.session);
+		deliver(&mut app);
+		app.render();
+		frame_at(&mut app, 100.0);
+		if let Some(op) = &withdrawn {
+			let frame = serde_json::json!({"sf": "s1", "s": 3, "ops": [op]});
+			let term = app.session.pane_mut(pane).unwrap().term.as_mut().unwrap();
+			term
+				.screen_mut()
+				.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		}
+		lost.store(false, Ordering::Relaxed);
+		for t in [200.0, 300.0] {
+			app.render();
+			frame_at(&mut app, t);
+		}
+		let bytes: Vec<u8> = rx.drain().flatten().collect();
+		let submits = captured_events(&bytes)
+			.into_iter()
+			.filter(|event| event["ev"] == "action" && event["act"] == "submit")
+			.count();
+		assert_eq!(submits, usize::from(goes), "{withdrawn:?}");
+	}
 }
 
 fn captured_events(bytes: &[u8]) -> Vec<serde_json::Value> {

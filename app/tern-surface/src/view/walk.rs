@@ -136,11 +136,7 @@ pub(super) fn place_mounted(
 	slot: NodeId,
 	kids: &[String],
 ) {
-	let ported = &st.walk.ported;
-	let els = kids
-		.iter()
-		.filter(|id| ported.is_empty() || !ported.contains_key(id.as_str()))
-		.map(|id| st.nodes[id].el);
+	let els = kids.iter().map(|id| st.nodes[id].el);
 	let current = ui.children(slot);
 	let in_place = if current.len() == kids.len() {
 		current.iter().copied().eq(els.clone())
@@ -220,6 +216,7 @@ impl Mounted {
 			drawn: 0,
 			folded_stub: false,
 			lead: Vec::new(),
+			decor: None,
 			state: None,
 		}
 	}
@@ -335,7 +332,7 @@ pub(super) fn sync_node(cx: &mut Cx<'_>, id: &str) -> Option<NodeId> {
 			// first.
 			lead(cx.ui, slot, &m.lead);
 			if matches!(kind, Kind::Col | Kind::Row) {
-				let void = shows_nothing(cx.ui, cx.st, node, m.el, &m.kids);
+				let void = shows_nothing(cx.ui, cx.st, node, &m.kids);
 				cx.ui.toggle_class(m.el, "sf-void", void);
 			}
 		},
@@ -381,88 +378,16 @@ pub(super) fn sync_node(cx: &mut Cx<'_>, id: &str) -> Option<NodeId> {
 
 /// Whether a col or row `node`, drawn as `el`, drawing `kids` shows
 /// nothing, so takes no room, gaps of its parent included (`.sf-void`):
-/// every child void, hidden or shown outside `el` ([`port`]). An empty one
+/// every child void or hidden. An empty one
 /// that grows is a spacer and shows.
-fn shows_nothing(
-	ui: &stencil_ui::Document,
-	st: &State,
-	node: &Node,
-	el: NodeId,
-	kids: &[String],
-) -> bool {
+fn shows_nothing(ui: &stencil_ui::Document, st: &State, node: &Node, kids: &[String]) -> bool {
 	let spacer = kids.is_empty() && Props(node.props()).num("grow").is_some_and(|g| g > 0.0);
 	!spacer
 		&& kids.iter().all(|kid| {
-			let gone = st
-				.walk
-				.ported
-				.get(kid.as_str())
-				.is_some_and(|&host| !ui.inclusive_ancestors(host).any(|a| a == el));
-			gone
-				|| st
-					.nodes
-					.get(kid)
-					.is_none_or(|k| ui.has_class(k.el, "sf-void") || ui.has_class(k.el, "sf-hidden"))
+			st.nodes
+				.get(kid)
+				.is_none_or(|k| ui.has_class(k.el, "sf-void") || ui.has_class(k.el, "sf-hidden"))
 		})
-}
-
-/// Shows drawn node `id`'s element in `host` (last, as it moves in), out of
-/// its parent's slot: the parent leaves it there ([`reconcile`]) and takes
-/// no room when it holds nothing else ([`shows_nothing`]), while the node
-/// draws on where it is. [`unport`] puts it back.
-pub(super) fn port(cx: &mut Cx<'_>, id: &str, host: NodeId) {
-	let Some(el) = cx.st.nodes.get(id).map(|m| m.el) else {
-		return;
-	};
-	if cx.st.walk.ported.contains_key(id) && cx.ui.parent(el) == Some(host) {
-		return;
-	}
-	cx.st.walk.ported.insert(id.to_owned(), host);
-	cx.ui.lift(el);
-	cx.ui.append(host, el);
-	revoid_parent(cx, id);
-}
-
-/// Puts node `id`, shown elsewhere ([`port`]), back in its parent's slot.
-/// One gone meanwhile took its element with it ([`drop_node`]).
-pub(super) fn unport(cx: &mut Cx<'_>, id: &str) {
-	if cx.st.walk.ported.remove(id).is_none() {
-		return;
-	}
-	let Some(parent) = cx.doc().get(id).and_then(Node::parent) else {
-		return;
-	};
-	let Some(m) = cx.st.nodes.get(parent) else {
-		return;
-	};
-	let slot = m.slot.unwrap_or(m.el);
-	let ported = &cx.st.walk.ported;
-	let els: Vec<NodeId> = m
-		.kids
-		.iter()
-		.filter(|k| !ported.contains_key(k.as_str()))
-		.filter_map(|k| cx.st.nodes.get(k).map(|k| k.el))
-		.collect();
-	place(cx.ui, slot, &els);
-	revoid_parent(cx, id);
-}
-
-/// Marks node `id`'s parent `.sf-void` again ([`shows_nothing`]) once `id`
-/// left its slot or came back: a col or row, never a region.
-fn revoid_parent(cx: &mut Cx<'_>, id: &str) {
-	let doc = cx.doc();
-	let Some(parent) = doc.get(id).and_then(Node::parent).and_then(|p| doc.get(p)) else {
-		return;
-	};
-	let Some(m) = cx.st.nodes.get(parent.id()) else {
-		return;
-	};
-	if !matches!(m.kind, Kind::Col | Kind::Row) || cx.st.regions.contains(&m.el) {
-		return;
-	}
-	let el = m.el;
-	let void = shows_nothing(cx.ui, cx.st, parent, el, &m.kids);
-	cx.ui.toggle_class(el, "sf-void", void);
 }
 
 /// Lets go of drawn node `id`, which its parent `from` no longer draws.
@@ -548,7 +473,6 @@ fn drop_mounted(
 		st.clocks.timers.remove(&kinds::work::sub_timer(id));
 	}
 	st.clocks.rates.remove(id);
-	st.walk.ported.remove(id);
 	st.fit.fitters.remove(id);
 	st.pointer.actions.remove(id);
 	st.pointer.outside.remove(id);
@@ -615,6 +539,7 @@ fn common(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		set_attr_opt(ui, el, "data-state", p.str("state"));
 	}
 	set_attr_opt(ui, el, "data-composer-part", part::composer(node));
+	set_attr_opt(ui, el, "data-ask", part::asks(node).then_some("true"));
 	// The floating composer: its controls' tooltips clear it (kit tooltip
 	// placement).
 	set_attr_opt(

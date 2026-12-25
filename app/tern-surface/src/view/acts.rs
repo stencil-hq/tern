@@ -48,6 +48,13 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 		{
 			continue;
 		}
+		// The program reads the draft shown before it sends it: what its
+		// editor still keeps goes ahead, as it does of a key.
+		if part::sends(cx.doc(), node, &act)
+			&& let Some(kept) = View::drain_kept(cx.st)
+		{
+			cx.st.out.push(Output::Typed(kept));
+		}
 		if cx.st.host.phone
 			&& let Some(h) = crate::hold::feel(node, &act)
 		{
@@ -285,6 +292,15 @@ fn menu_check(st: &State, id: &str, act: &str) -> Option<bool> {
 /// text for `code`/`ansi`/`text`, a list row's label over its detail, else
 /// the subtree's leaf text (an `el`'s own text first).
 pub fn copy_text(doc: &Document, node: &Node) -> String {
+	tree_text(doc, node, |_| true)
+}
+
+/// [`copy_text`] of the nodes under `node` that `keep` takes.
+pub(super) fn tree_text(
+	doc: &Document,
+	node: &Node,
+	keep: impl Fn(&Node) -> bool + Copy,
+) -> String {
 	match node.kind() {
 		Kind::Stacktrace => return kinds::stacktrace::text(node),
 		Kind::Item => {
@@ -307,8 +323,8 @@ pub fn copy_text(doc: &Document, node: &Node) -> String {
 	let p = Props(node.props());
 	let own = text::copy(&p.spans_or_text());
 	let mut out = own;
-	for child in doc.children(node) {
-		let t = copy_text(doc, child);
+	for child in doc.children(node).filter(|n| keep(n)) {
+		let t = tree_text(doc, child, keep);
 		if !t.is_empty() {
 			if !out.is_empty() {
 				out.push('\n');
@@ -394,6 +410,11 @@ pub(super) fn common_actions(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		else {
 			return;
 		};
+		// A phone's Send with nothing to send keeps the tap and does nothing.
+		if st.composer.phone.mutes(&click_id) {
+			ev.stop();
+			return;
+		}
 		// A link opens, and a claimed one (`md`'s `links`) is its own action on
 		// the same node.
 		if st.link_click(ui, ev).is_some()

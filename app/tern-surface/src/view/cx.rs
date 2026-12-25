@@ -112,7 +112,7 @@ impl<'a> Cx<'a> {
 
 	/// Draws children `ids` into `slot`, in order, and returns the ids drawn
 	/// (unknown ones are skipped). `slot` holds nothing else: whatever else is
-	/// in it is detached, and a child shown elsewhere ([`port`]) stays there.
+	/// in it is detached.
 	/// Kinds that own their children add the result to [`Mounted::kids`].
 	pub fn place_children<S: AsRef<str>>(&mut self, slot: NodeId, ids: &[S]) -> Vec<String> {
 		let mut placed = Vec::new();

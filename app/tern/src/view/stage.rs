@@ -2273,6 +2273,7 @@ fn fit_warm(app: &mut Tern, cx: &super::surface::Cx) {
 		.and_then(|p| composer_place(look.places, || app.session.place(p)));
 	let run_code = super::runs::here(&app.session, w.pane);
 	let tags = app.session.chat_tags(w.pane);
+	let offers = super::surface::offers(&app.session, w.pane);
 	let checkout = app.session.shows_checkout(w.pane);
 	let Tern { ui, session, stage, .. } = app;
 	let settled = match (
@@ -2291,6 +2292,7 @@ fn fit_warm(app: &mut Tern, cx: &super::surface::Cx) {
 				place: place.as_ref(),
 				run_code,
 				attach: super::surface::attaches(pane),
+				offers,
 				profile: &tags.profile,
 				pull: tags.pull.as_ref(),
 				git: tags.git.as_ref(),
@@ -2891,6 +2893,7 @@ fn sync(app: &mut Tern, change: Change) {
 				None
 			}
 		});
+		let offers = super::surface::offers(session, view.id);
 		let wait = wait_of(session, view.id);
 		let Some(pane) = session.pane_mut(view.id) else {
 			continue;
@@ -2910,6 +2913,7 @@ fn sync(app: &mut Tern, change: Change) {
 				place: composer_place(worn.places, || &place),
 				run_code,
 				attach: super::surface::attaches(pane),
+				offers,
 				profile: &tags.profile,
 				pull: tags.pull.as_ref(),
 				git: tags.git.as_ref(),
@@ -4832,6 +4836,7 @@ pub fn fit(app: &mut Tern) {
 					session.shows_checkout(view.id),
 				)
 			});
+		let offers = super::surface::offers(session, view.id);
 		let Some(pane) = session.pane_mut(view.id) else {
 			continue;
 		};
@@ -4850,6 +4855,7 @@ pub fn fit(app: &mut Tern) {
 					place: place.as_ref(),
 					run_code,
 					attach: super::surface::attaches(pane),
+					offers,
 					profile: &tags.profile,
 					pull: tags.pull.as_ref(),
 					git: tags.git.as_ref(),
@@ -5083,6 +5089,7 @@ pub fn tick(app: &mut Tern) -> bool {
 			let place = composer_place(places, || session.place(pane));
 			let run_code = super::runs::here(session, view.id);
 			let tags = session.chat_tags(view.id);
+			let offers = super::surface::offers(session, view.id);
 			let checkout = session.shows_checkout(view.id);
 			if let Some(pane) = session.pane_mut(view.id) {
 				let label = pane.label();
@@ -5095,6 +5102,7 @@ pub fn tick(app: &mut Tern) -> bool {
 					place: place.as_ref(),
 					run_code,
 					attach: super::surface::attaches(pane),
+					offers,
 					profile: &tags.profile,
 					pull: tags.pull.as_ref(),
 					git: tags.git.as_ref(),

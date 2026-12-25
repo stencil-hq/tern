@@ -53,6 +53,7 @@ use std::sync::{
 };
 use std::{
 	collections::HashMap,
+	fmt::Write as _,
 	path::{Path, PathBuf},
 	time::Duration,
 };
@@ -103,6 +104,26 @@ pub fn chip(summary: &Summary) -> tern_surface::Checkout {
 		untracked:  summary.untracked,
 		conflicted: summary.conflicted,
 	}
+}
+
+/// `summary`'s counts in the git marks, those at 0 left out: how a phone's
+/// surfaces say what changed in a checkout.
+pub fn marks(summary: &Summary) -> String {
+	let mut text = String::new();
+	for (mark, count) in [
+		('!', summary.conflicted),
+		('●', summary.modified),
+		('+', summary.staged),
+		('?', summary.untracked),
+		('↑', summary.ahead),
+		('↓', summary.behind),
+	] {
+		if count > 0 {
+			let gap = if text.is_empty() { "" } else { " " };
+			let _ = write!(text, "{gap}{mark}{count}");
+		}
+	}
+	text
 }
 
 /// How often the worker reads a watched checkout again, at most.

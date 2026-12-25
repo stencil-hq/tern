@@ -23,9 +23,9 @@
 //! client, whose browser lays the keyboard over the page, has none. While the
 //! focused pane is a chat, `#panel`
 //! carries `.ph-chat`, and while the user types into a pane `.ph-typing`
-//! ([`sync`]): the phone shell floats a chat's folded composer as a pill over
-//! the home indicator and spreads it to the window's edges over the keyboard
-//! (`phone.css`).
+//! ([`sync`]): the phone shell floats a chat's composer over the home
+//! indicator, one row until then, and grows it with the draft over the
+//! keyboard (`phone-layout.css`).
 //!
 //! A mouse or trackpad pointer (an iPad's) and every desktop keep the
 //! desktop's rules: a press focuses what it lands on, panes take focus back.
@@ -33,6 +33,7 @@
 use serde_json::{Value, json};
 use stencil_math::Vec2;
 use stencil_ui::{Document, Event, EventKind, NodeId, PointerButton, PointerType, PressFocus};
+use tern_surface::view::COMPOSER_BUTTONS;
 
 use super::{
 	Tern,
@@ -282,6 +283,11 @@ pub fn let_go(app: &mut Tern) {
 /// caps type into the pane. A plugin block's pane types only into its
 /// fields: a press on its region or in the margin around it does not.
 fn types(doc: &Document, target: NodeId) -> bool {
+	// The composer's buttons do what they say: they neither open a folded
+	// composer nor take the keys from an open one.
+	if doc.closest(target, COMPOSER_BUTTONS).is_some() {
+		return press_state(doc).engaged;
+	}
 	let field = doc.closest(target, TYPING);
 	if let Some(option) = doc.closest(target, "[role=option]") {
 		// The field must belong to this option, not the surrounding composer.

@@ -8,8 +8,7 @@
    tags and facts on the second line, the current row tinted with a green check. The footer is one
    solid primary and one quiet action or a bare ⋯; the model sheet's is the thinking level (seven
    stops on a joined track). A long press lifts a preview card over a menu
-   (`.pk-peek`); the roles scope pushes a role page (`.pk-page`) with an undo toast. Also the
-   composer effort chip's level pull-down (`.sf-eff-pull`, kinds/effort.rs). */
+   (`.pk-peek`); the roles scope pushes a role page (`.pk-page`) with an undo toast. */
 
 @scope (html.tn-touch) {
 	.sf-unfocused .sf-picker .pk-search .caret {
@@ -916,71 +915,6 @@
 					font: 600 16px/1 var(--sans);
 					color: var(--accent-ink);
 				}
-			}
-		}
-
-		/* the composer's effort chip opens the levels as a pull-down */
-		[data-role='omp.composer.effort'],
-		[data-role='omp.composer.model.effort'] {
-			touch-action: none;
-		}
-		.sf-eff-pull {
-			&.sf-hidden {
-				display: none;
-			}
-		}
-		.sf-eff-scrim {
-			position: fixed;
-			inset: 0;
-			z-index: 60;
-		}
-		.sf-eff-menu {
-			position: fixed;
-			left: max(8px, var(--eff-x, 8px));
-			bottom: var(--eff-b, 80px);
-			z-index: 61;
-			width: 180px;
-			padding: 6px;
-			border-radius: 22px;
-			background: var(--pop-fill);
-			backdrop-filter: var(--pop-filter);
-			box-shadow:
-				0 0 0 0.5px var(--pop-edge),
-				0 20px 50px -12px rgb(0 0 0 / 70%);
-			transform-origin: 20% 100%;
-			animation: pk-grow 0.5s spring(500ms, 0.15);
-		}
-		.sf-eff-opt {
-			display: flex;
-			align-items: center;
-			gap: 12px;
-			height: 44px;
-			padding: 0 14px;
-			border-radius: 16px;
-			font: 15px/1 var(--sans);
-			color: var(--t1);
-			> i {
-				flex: none;
-				width: 8px;
-				height: 8px;
-				border-radius: 50%;
-			}
-			.l {
-				flex: 1;
-			}
-			.ck {
-				display: none;
-				color: var(--accent-ink);
-				.ico {
-					width: 16px;
-					height: 16px;
-				}
-			}
-			&.on .ck {
-				display: inline-flex;
-			}
-			&.hover {
-				background-color: var(--fill-3);
 			}
 		}
 	}

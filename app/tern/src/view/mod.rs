@@ -147,6 +147,7 @@ pub mod permissions;
 pub mod phone;
 pub mod phone_actions;
 pub mod phone_agent;
+pub mod phone_composer;
 pub mod phone_hosts;
 pub mod phone_nav;
 pub mod phone_new;

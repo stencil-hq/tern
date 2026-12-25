@@ -1,9 +1,9 @@
 # Inside a subagent on an iPhone (omp shows CreditAudit, which Main spawned, its turn running): the top
 # bar's leading button is `‹ Main` and its title is the agent's warm pill (name and chevron, a live dot,
-# `running` and its model under it) over a warm wash; the folded composer carries the agent's turn (the
-# Spindle, its time, what it is doing). Tapping the composer opens it over the keyboard, the turn back
-# over it: the viewing header keeps the agent pill
-# and its way back is a Main chip, no keycap. Then ⋯: the sheet starts with the agent (what it was
+# `running` and its model under it) over a warm wash; the agent's working row (the Spindle, the turn's
+# time, what it is doing) stands over the composer, one row at rest. Tapping the composer opens it over
+# the keyboard: the viewing header keeps the agent pill and its way back is a Main chip, no keycap.
+# Then ⋯: the sheet starts with the agent (what it was
 # asked, status, model, who spawned it, cost, context with a meter; All agents, Find in transcript,
 # Stop turn and Kill CreditAudit…), and Kill… pushes its confirmation: what stops, what stays.
 size 390 844 3

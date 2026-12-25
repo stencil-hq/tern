@@ -524,6 +524,20 @@ pub struct PaneCx<'a> {
 	/// Pictures and files can be attached to its program's prompt
 	/// ([`tern_surface::Env::attach`], [`attaches`]).
 	pub attach:   bool,
+	/// What the + of its composer adds on a phone ([`offers`]).
+	pub offers:   tern_surface::view::Offers,
+}
+
+/// What the + of pane `id`'s composer adds on a phone to what the program puts
+/// in its bar ([`super::phone_composer`]).
+pub fn offers(session: &crate::session::Session, id: u64) -> tern_surface::view::Offers {
+	session
+		.pane(id)
+		.map_or_default(|p| tern_surface::view::Offers {
+			attach: attaches(p),
+			place:  !p.is_carly() && !p.dir.path.as_os_str().is_empty(),
+			git:    session.git_of(id).is_some(),
+		})
 }
 
 /// Whether pictures and files can be attached to `pane`'s program's prompt:
@@ -871,14 +885,20 @@ fn wakes(event: &Value) -> bool {
 	)
 }
 
-/// Whether `event` of surface `key` presses its prompt composer's Send.
+/// Whether `event` of surface `key` presses its prompt composer's Send, or
+/// submits the composer itself (a phone's Send while a turn runs), which has
+/// to take it still ([`stencil_term::surface::part::sends`]).
 fn sends(surfaces: &stencil_term::Surfaces, key: SurfaceId, event: &Value) -> bool {
 	event.get("ev").and_then(Value::as_str) == Some("action")
 		&& event
 			.get("id")
 			.and_then(Value::as_str)
-			.and_then(|id| surfaces.get(key)?.doc().get(id))
-			.is_some_and(|node| node.role() == Some("omp.composer.send"))
+			.and_then(|id| {
+				let doc = surfaces.get(key)?.doc();
+				let act = event.get("act")?.as_str()?;
+				Some(stencil_term::surface::part::sends(doc, doc.get(id)?, act))
+			})
+			.unwrap_or(false)
 }
 
 /// The ask of a media output of surface `key` of pane `pane`
@@ -1044,6 +1064,7 @@ fn env<'a>(
 		images: Some(window.images.resolver(pane.id, pane.dir.clone(), None)),
 		images_version: window.images.revision(),
 		attach: cx.touch_client && pane.attach,
+		offers: pane.offers,
 		// The draft editor stands over the tab as a glimpse does: the
 		// phone, which has no glimpses, keeps the composer's own.
 		draft_editor: !cx.phone,
@@ -1095,8 +1116,9 @@ impl Views {
 		let waiting = stand_in.filter(|s| !s.drawn).map(|s| s.screen);
 		let stand_in = stand_in.filter(|s| s.drawn);
 		let switching = stand_in != self.stand_in;
-		grid.set_underlap(cx.look.chat.underlap());
-		grid.set_docking(cx.look.chat.docking());
+		let dock = cx.look.chat.dock(cx.look.phone);
+		grid.set_underlap(dock.underlap());
+		grid.set_docking(dock.docking());
 		let mut changed = false;
 		// Keep handle order across removals, so an unchanged transcript is
 		// one ordered pass, not a search through all older blocks per view.
@@ -1994,6 +2016,30 @@ impl Views {
 		} else {
 			self.live(term)
 		}
+	}
+
+	/// What a phone's + lists of the composer the pane's keys edit
+	/// ([`View::composer_menu`]), asleep too.
+	pub fn composer_menu(&self, term: &Terminal) -> Option<tern_surface::view::ComposerMenu> {
+		let surfaces = term.screen().surfaces();
+		let surface = surfaces.get(editing_id(surfaces)?)?;
+		self.editing(term)?.composer_menu(surface)
+	}
+
+	/// Runs `act`, a row's of [`Views::composer_menu`]
+	/// ([`View::run_composer_row`]); false when its item no longer offers it.
+	pub fn run_composer_row(
+		&mut self,
+		term: &Terminal,
+		act: &tern_surface::view::ComposerAct,
+	) -> bool {
+		let surfaces = term.screen().surfaces();
+		let Some(surface) = editing_id(surfaces).and_then(|id| surfaces.get(id)) else {
+			return false;
+		};
+		self
+			.editing_mut(term)
+			.is_some_and(|view| view.run_composer_row(surface, act))
 	}
 
 	/// [`Views::editing`], to edit through.
@@ -3478,6 +3524,9 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 				};
 			},
 			Ask::FieldMenu { pane, x, y } => menus::field_menu(app, pane, x, y),
+			Ask::Attach { pane, .. } if super::phone::on(app) => {
+				super::phone_composer::open(app, pane);
+			},
 			Ask::Attach { pane, anchor } => super::attach::menu(app, pane, anchor),
 			Ask::EditDraft { pane } => {
 				super::draft::open(app, pane);

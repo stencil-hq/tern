@@ -344,7 +344,7 @@ impl View {
 		Self::drain_kept(&mut self.st.borrow_mut())
 	}
 
-	fn drain_kept(st: &mut State) -> Option<String> {
+	pub(super) fn drain_kept(st: &mut State) -> Option<String> {
 		let mut text = String::new();
 		for out in st.out.extract_if(.., |out| matches!(out, Output::Typed(_))) {
 			if let Output::Typed(sent) = out {
