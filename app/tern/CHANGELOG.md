@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Mermaid diagrams could become unreadable in floating panels
+
 ## 1.0.4
 
 ### Added
