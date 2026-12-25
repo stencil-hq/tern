@@ -2109,6 +2109,8 @@ pub(crate) struct Scrolling {
 	/// Last `reveal` serial handled, with the document instance it counts
 	/// in: serials of another instance have no order with it.
 	revealed:       Option<(InstanceUid, u64)>,
+	/// A sheet's explicit target until the fits reach `reveal_focus`.
+	target:         Option<NodeId>,
 	/// Last `scroll` serial handled and its instance; `None` until the first
 	/// sync, which takes a request made before this view existed as handled,
 	/// as a document read anew takes its own.

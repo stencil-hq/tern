@@ -121,8 +121,11 @@ impl View {
 		let m = st.nodes.get_mut(&id)?;
 		// The link to the program is lost, or what was typed meanwhile has
 		// yet to reach it: the draft edits here and goes as a whole once the
-		// link is back ([`View::set_offline`]).
-		let drafting = !st.host.hibernated && (st.host.offline || kinds::editor::unsent(m));
+		// link is back ([`View::set_offline`]). A secret keeps none
+		// ([`kinds::editor::go_offline`]).
+		let drafting = !st.host.hibernated
+			&& !kinds::editor::is_secret(m)
+			&& (st.host.offline || kinds::editor::unsent(m));
 		let mut edited = kinds::editor::edit(ui, m, &id, op, st.host.hibernated || drafting)?;
 		if drafting {
 			kinds::editor::drafted(m);
@@ -140,8 +143,8 @@ impl View {
 
 	/// Takes the state of the link to the program: `offline`, lost (what is
 	/// written to it waits until it is back), at `now`. Going offline, what
-	/// each editor expects the program to show (input that may never reach
-	/// it) becomes its unsent draft, edited here from then on
+	/// each non-secret editor expects the program to show becomes its
+	/// unsent draft, edited here from then on
 	/// ([`View::edit`]); once the link is back, the next sync sends each
 	/// draft as one `edit` replacing the program's text, again until the
 	/// program shows it, and a Return waits for that ([`View::unsent`]).

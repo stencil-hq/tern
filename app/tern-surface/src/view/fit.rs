@@ -173,6 +173,7 @@ pub(super) fn reveal(cx: &mut Cx<'_>) -> bool {
 	};
 	if !in_main {
 		if let Some(el) = cx.st.nodes.get(&r.id).map(|m| m.el) {
+			cx.st.scrolling.target = Some(el);
 			cx.ui.scroll_into_view(el, block);
 		}
 		return false;
@@ -194,6 +195,7 @@ pub(super) fn reveal(cx: &mut Cx<'_>) -> bool {
 /// view of `dock` or `layer`, so the composer and what sits beside it never
 /// move, and the pane stays put; a node in `main` is the host's to scroll.
 pub(super) fn reveal_focus(cx: &mut Cx<'_>) {
+	let target = cx.st.scrolling.target.take();
 	let doc = cx.doc();
 	let State { nodes, editing, regions, .. } = &mut *cx.st;
 	let moved = std::mem::take(&mut editing.focus_moved);
@@ -214,10 +216,13 @@ pub(super) fn reveal_focus(cx: &mut Cx<'_>) {
 	if let Some(sheet) = sheet
 		&& region.is_some_and(|region| region != regions[0])
 	{
-		if moved {
+		let explicit = target.is_some_and(|el| {
+			cx.ui.contains(el) && cx.ui.inclusive_ancestors(el).any(|at| at == sheet)
+		});
+		if moved && !explicit {
 			cx.ui.scroll_into_view(m.el, ScrollBlock::Nearest);
 		}
-		kinds::editor::follow(cx.ui, node, m, sheet, cx.env.focused, &mut editing.revealed);
+		kinds::editor::follow(cx.ui, node, m, sheet, cx.env.focused, explicit, &mut editing.revealed);
 	} else {
 		// Where nothing scrolls, nothing stays scrolled away.
 		editing.revealed = None;
