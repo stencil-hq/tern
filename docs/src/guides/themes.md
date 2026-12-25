@@ -55,7 +55,10 @@ A CSS theme builds on another theme and lays its rules over it.
   `:root` rules outside `@media`: `--tv-bg`, `--tv-fg`, `--tv-cur`,
   `--tv-cur-ink`, `--accent` and `--ansi0` … `--ansi15`, as colors,
   `light-dark()` or a `var()` of another variable. Tern uses them as
-  written, without the legibility changes it makes to omp's themes.
+  written for swatches, OSC queries, fills, borders, and explicit cell
+  backgrounds; only text in the background-family ANSI slots (`0`, `7`, and `15`)
+  drawn directly on the default grid surface, selection, or search mark is
+  lifted to remain legible when contrast falls below 4.5:1.
 - **Chains.** A CSS theme built on another gets both sheets, the base's
   first, and can use the base's `:root` variables.
 

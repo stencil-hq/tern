@@ -77,6 +77,124 @@ const WORD_STEPS: f32 = 20.0;
 const HIT_INK: Rgb8 = Rgb8([29, 29, 31]);
 /// The least WCAG contrast a past bar's block text keeps on its faded block.
 const PAST_CONTRAST: f64 = 4.5;
+/// The least WCAG contrast background-family ANSI text (`0`, `7`, `15`) keeps
+/// on default, selected, or marked grid surfaces.
+const ANSI_CONTRAST: f64 = 4.5;
+
+/// Composites `top` over an opaque `bg` surface.
+fn blend_over(top: Rgba, bg: Rgb8) -> Rgb8 {
+	if top.a() >= 1.0 {
+		top.to_rgba8().rgb()
+	} else {
+		shape::mix(Rgba::from(bg), top, top.a()).to_rgba8().rgb()
+	}
+}
+
+/// Computes the selection wash behind a row at `row_center_y` in `window_h`.
+fn selection_fill(inks: &Inks, row_center_y: f32, window_h: f32, grid_bg: Rgb8) -> Rgba {
+	match inks.sel_grad {
+		Some((a, b)) => {
+			let t = f64::from(row_center_y / window_h);
+			Rgba::from(selection_tint(a, b, t, grid_bg))
+		},
+		None => inks.back(Back::Selected),
+	}
+}
+
+/// Resolves `(text_fg, fill_fg)` for `look`, keeping background-family ANSI
+/// text (`0`, `7`, `15`) readable on default, selected, or marked grid
+/// surfaces while preserving the raw palette ink for fill elements and explicit
+/// cell backgrounds.
+fn resolve_run_fg(
+	look: Look,
+	inks: &Inks,
+	row_center_y: f32,
+	window_h: f32,
+	grid_bg: Rgb8,
+) -> (Rgba, Rgba) {
+	let base_fg = inks.tone(look.fg);
+	if !matches!(look.fg, Tone::Ansi(0 | 7 | 15)) {
+		return (base_fg, base_fg);
+	}
+	let surface_bg = match look.back {
+		None => Some(grid_bg),
+		Some(Back::Selected) => {
+			Some(blend_over(selection_fill(inks, row_center_y, window_h, grid_bg), grid_bg))
+		},
+		Some(Back::Mark(mark)) => Some(blend_over(inks.back(Back::Mark(mark)), grid_bg)),
+		Some(Back::Tone(_)) => None,
+	};
+	let Some(bg) = surface_bg else {
+		return (base_fg, base_fg);
+	};
+	let fixed = base_fg.to_rgba8().rgb().with_contrast(bg, ANSI_CONTRAST);
+	(Rgba::from(fixed).with_alpha(base_fg.a()), base_fg)
+}
+
+/// Computes the faded background of a past prompt-bar block at column `col`, if
+/// any.
+fn past_block_bg(look: Look, inks: &Inks, keep: f32, plates: &Plates, col: u16) -> Option<Rgb8> {
+	let Some(Back::Tone(tone)) = look.back else {
+		return None;
+	};
+	if keep >= 1.0 || !plates.strips.iter().any(|s| s.covers(col)) {
+		return None;
+	}
+	Some(
+		shape::mix(inks.tone(Tone::Bg), inks.tone(tone), keep)
+			.to_rgba8()
+			.rgb(),
+	)
+}
+
+/// Resolves `(fg, fill_fg, own)` for a run after contrast adjustment, past-bar
+/// clamping, `DIM` fade, and search-hit emphasis.
+#[expect(clippy::too_many_arguments, reason = "paint parameters for one cell run")]
+fn resolved_run_inks(
+	look: Look,
+	inks: &Inks,
+	row_center_y: f32,
+	window_h: f32,
+	grid_bg: Rgb8,
+	keep: f32,
+	plates: &Plates,
+	col: u16,
+	is_hit: bool,
+) -> (Rgba, Rgba, Rgba) {
+	let (mut fg, mut fill_fg) = resolve_run_fg(look, inks, row_center_y, window_h, grid_bg);
+	let past_block = past_block_bg(look, inks, keep, plates, col);
+	if let Some(block) = past_block {
+		let fixed = Rgba::from(fg.to_rgba8().rgb().with_contrast(block, PAST_CONTRAST));
+		fg = fixed;
+		fill_fg = fixed;
+	}
+	if look.attrs.contains(Attrs::DIM) && past_block.is_none() {
+		fg = fg.fade(DIM);
+		fill_fg = fill_fg.fade(DIM);
+	}
+	let own = fg;
+	if is_hit {
+		fg = Rgba::from(HIT_INK);
+		fill_fg = Rgba::from(HIT_INK);
+	}
+	(fg, fill_fg, own)
+}
+
+/// Whether `ch` lies in the Powerline separator and Extra symbol range
+/// (`U+E0B0–U+E0D7`), which acts as a filled join with neighboring cells and
+/// must keep its raw palette ink.
+const fn is_powerline_separator(ch: char) -> bool {
+	matches!(ch, '\u{e0b0}'..='\u{e0d7}')
+}
+
+/// Block, box-drawing, and Powerline sprites follow raw palette fill ink,
+/// while git-graph branch strokes follow readable text ink.
+const fn stroke_ink(sprite: Sprite, text_fg: Rgba, fill_fg: Rgba) -> Rgba {
+	match sprite {
+		Sprite::Block(_) | Sprite::Box(_) | Sprite::Powerline(_) => fill_fg,
+		Sprite::Branch(_) => text_fg,
+	}
+}
 
 /// The cell rows a grid, a mini terminal or a prompt sample shows, painted
 /// as the element's [`Painted`] content and updated by its owner through
@@ -423,6 +541,67 @@ impl Shaped {
 				}
 			}
 		}
+	}
+
+	/// Places a mixed run containing both readable text and Powerline Extra
+	/// separator glyphs (`U+E0B0–U+E0D7`), rasterizing each with its own mask
+	/// so separator joins keep raw `fill_fg` ink.
+	#[expect(clippy::too_many_arguments, reason = "mixed separator placement helper")]
+	fn place_with_separators(
+		&mut self,
+		run_text: &str,
+		fonts: &mut text::FontSystem,
+		(left, baseline): (f32, f32),
+		text_mask: GlyphMask,
+		sep_mask: GlyphMask,
+		snapping: text::TextSnap,
+		scale: f32,
+	) -> (Vec<gfx::GlyphInstance>, Vec<gfx::GlyphInstance>) {
+		self.keyed = None;
+		self.lifted = None;
+		self.glyphs.clear();
+		let mut text_out = Vec::new();
+		let mut sep_out = Vec::new();
+		let Some(line) = self.para.lines.first() else {
+			return (text_out, sep_out);
+		};
+		let mut shift = self.shifts.iter().copied();
+		let mut size = self.sizes.iter().copied();
+		for grun in &line.runs {
+			let text_run = self
+				.para
+				.run_glyphs(fonts, grun, text_mask, snapping, scale);
+			let sep_run = self.para.run_glyphs(fonts, grun, sep_mask, snapping, scale);
+			for g in &grun.glyphs {
+				let x = left + g.x + shift.next().unwrap_or(0.0);
+				let size = size.next().unwrap_or(1.0);
+				if !self.draws(g.cluster) {
+					continue;
+				}
+				let is_sep = (g.cluster as usize)
+					.checked_sub(self.own.start)
+					.and_then(|offset| run_text.get(offset..))
+					.is_some_and(|tail| tail.starts_with(is_powerline_separator));
+				let glyphs = if is_sep { &sep_run } else { &text_run };
+				let (key, pen) = if size < 1.0 {
+					glyphs.rescaled(fonts, size).key(g, x * scale)
+				} else {
+					glyphs.key(g, x * scale)
+				};
+				let placed = gfx::GlyphInstance {
+					key: gfx::GlyphKey(key.0),
+					x:   pen / scale,
+					y:   ((baseline + g.y * size) * scale).round() / scale,
+				};
+				self.glyphs.push(placed);
+				if is_sep {
+					sep_out.push(placed);
+				} else {
+					text_out.push(placed);
+				}
+			}
+		}
+		(text_out, sep_out)
 	}
 }
 
@@ -909,11 +1088,8 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 				Back::Mark(_) => gfx::Radii::all(MARK_RADIUS),
 				_ => gfx::Radii::ZERO,
 			};
-			let fill = match (back, inks.sel_grad) {
-				(Back::Selected, Some((a, b))) => {
-					let t = f64::from((window_y + below + m.h * 0.5) / window_h);
-					Rgba::from(selection_tint(a, b, t, grid_bg))
-				},
+			let fill = match back {
+				Back::Selected => selection_fill(inks, window_y + below + m.h * 0.5, window_h, grid_bg),
 				_ => inks.back(back),
 			};
 			cx.scene.fill(rect, radii, &gfx::Paint::Solid(fill));
@@ -923,6 +1099,11 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			cx.scene
 				.fill(rect, gfx::Radii::all(MARK_RADIUS), &gfx::Paint::Solid(inks.hit));
 		}
+	};
+	let is_hit_run = |r: usize, run: &Run| {
+		hit.is_some_and(|(hr, c, n)| {
+			usize::from(hr) == r && run.col >= c && run.col + run.cols <= c + n
+		})
 	};
 	let bold_bright = *bold_bright;
 	let look_up = |looks: &mut Vec<Look>, runs: &[Run]| {
@@ -950,7 +1131,9 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 		let Some(runs) = &row.runs else {
 			continue;
 		};
-		let top = oy + row_down(r);
+		let below = row_down(r);
+		let top = oy + below;
+		let row_center_y = window_y + below + m.h * 0.5;
 		let plates = &row.plates;
 		let keep = kept(plates);
 		look_up(looks, runs);
@@ -984,62 +1167,76 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 			let left = ox + f32::from(run.col) * m.w;
 			let from = shaped.left(ox, m);
 			let baseline = snap(top + line.baseline);
-			let mut fg = inks.tone(look.fg);
-			// A past bar's block text: its full ink, clamped to read on the
-			// faded block (never faded toward the background itself).
-			let past_block = match look.back {
-				Some(Back::Tone(tone))
-					if keep < 1.0 && plates.strips.iter().any(|s| s.covers(run.col)) =>
-				{
-					Some(
-						shape::mix(inks.tone(Tone::Bg), inks.tone(tone), keep)
-							.to_rgba8()
-							.rgb(),
-					)
-				},
-				_ => None,
-			};
-			if let Some(block) = past_block {
-				let fixed = fg.to_rgba8().rgb().with_contrast(block, PAST_CONTRAST);
-				fg = Rgba::from(fixed);
-			}
-			if look.attrs.contains(Attrs::DIM) && past_block.is_none() {
-				fg = fg.fade(DIM);
-			}
-			// The find's current match is a solid yellow plate: its text
-			// reads in dark ink in both themes, as Apple's find indicator.
-			// (Marks split runs at a match's edges, so a run is in or out.)
-			let own = fg;
-			if hit.is_some_and(|(hr, c, n)| {
-				usize::from(hr) == r && run.col >= c && run.col + run.cols <= c + n
-			}) {
-				fg = Rgba::from(HIT_INK);
-			}
+			let (fg, fill_fg, own) = resolved_run_inks(
+				*look,
+				inks,
+				row_center_y,
+				window_h,
+				grid_bg,
+				keep,
+				plates,
+				run.col,
+				is_hit_run(r, run),
+			);
 			let hidden =
 				look.attrs.contains(Attrs::HIDDEN) || (*blink_off && look.attrs.contains(Attrs::BLINK));
 			if !hidden {
 				let mask = GlyphMask::new(smoothing, fg.to_rgba8().rgb());
 				for stroke in &shaped.strokes {
 					let rect = gfx::Rect::new(from + stroke.x, top, stroke.w, m.h);
-					stroke.sprite.draw(cx, rect, scale, fg);
+					stroke
+						.sprite
+						.draw(cx, rect, scale, stroke_ink(stroke.sprite, fg, fill_fg));
 				}
-				shaped.place(cx.fonts, (from, baseline), mask, snapping, scale);
+				let has_sep = fg != fill_fg && run.text.chars().any(is_powerline_separator);
 				let found = hit.filter(|h| usize::from(h.0) == r && run.text.contains(joins));
-				if let Some((_, col, cols)) = found {
-					// Letters that join may lie across the match's edges: dark on
-					// its plate only.
-					let x = |col: u16| snap(ox + f32::from(col) * m.w);
-					let end = runs.last().map_or_default(|last| last.col + last.cols);
-					let edges = [ox - m.w, x(col), x(col + cols), x(end + 1)];
-					for (i, ink) in [own, Rgba::from(HIT_INK), own].into_iter().enumerate() {
-						let w = edges[i + 1] - edges[i];
-						let part = gfx::Rect::new(edges[i], top - m.h, w, m.h * 3.0);
-						cx.scene.push_clip(part, gfx::Radii::ZERO);
-						cx.scene.glyphs(&shaped.glyphs, &gfx::Paint::Solid(ink));
-						cx.scene.pop_clip();
+				let draw_text = |cx: &mut PaintCx<'_>, glyphs: &[gfx::GlyphInstance]| {
+					if let Some((_, col, cols)) = found {
+						// Letters that join may lie across the match's edges: dark on
+						// its plate only.
+						let x = |col: u16| snap(ox + f32::from(col) * m.w);
+						let end = runs.last().map_or_default(|last| last.col + last.cols);
+						let edges = [ox - m.w, x(col), x(col + cols), x(end + 1)];
+						for (i, ink) in [own, Rgba::from(HIT_INK), own].into_iter().enumerate() {
+							let w = edges[i + 1] - edges[i];
+							let part = gfx::Rect::new(edges[i], top - m.h, w, m.h * 3.0);
+							cx.scene.push_clip(part, gfx::Radii::ZERO);
+							cx.scene.glyphs(glyphs, &gfx::Paint::Solid(ink));
+							cx.scene.pop_clip();
+						}
+					} else {
+						cx.scene.glyphs(glyphs, &gfx::Paint::Solid(fg));
+					}
+				};
+				if has_sep
+					&& run
+						.text
+						.chars()
+						.all(|c| c == ' ' || is_powerline_separator(c))
+				{
+					let sep_mask = GlyphMask::new(smoothing, fill_fg.to_rgba8().rgb());
+					shaped.place(cx.fonts, (from, baseline), sep_mask, snapping, scale);
+					cx.scene.glyphs(&shaped.glyphs, &gfx::Paint::Solid(fill_fg));
+				} else if has_sep {
+					let sep_mask = GlyphMask::new(smoothing, fill_fg.to_rgba8().rgb());
+					let (text_glyphs, sep_glyphs) = shaped.place_with_separators(
+						&run.text,
+						cx.fonts,
+						(from, baseline),
+						mask,
+						sep_mask,
+						snapping,
+						scale,
+					);
+					if !text_glyphs.is_empty() {
+						draw_text(cx, &text_glyphs);
+					}
+					if !sep_glyphs.is_empty() {
+						cx.scene.glyphs(&sep_glyphs, &gfx::Paint::Solid(fill_fg));
 					}
 				} else {
-					cx.scene.glyphs(&shaped.glyphs, &gfx::Paint::Solid(fg));
+					shaped.place(cx.fonts, (from, baseline), mask, snapping, scale);
+					draw_text(cx, &shaped.glyphs);
 				}
 			}
 			let strike = look.attrs.contains(Attrs::STRIKE);
@@ -1117,12 +1314,24 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>, window_y: f32) {
 				.zip(&*looks)
 				.zip(shapes.iter())
 				.find(|((run, _), _)| run.col <= col && col < run.col + run.cols);
-			// Reverse video takes the cell's own colors.
+			// Reverse video takes the cell's own colors, including lifted ANSI
+			// text.
 			let (cell_fg, cell_bg) = under_cursor.map_or_else(
 				|| (inks.tone(Tone::Fg), inks.tone(Tone::Bg)),
-				|((_, look), _)| {
+				|((run, look), _)| {
+					let (fg, ..) = resolved_run_inks(
+						*look,
+						inks,
+						row_center_y,
+						window_h,
+						grid_bg,
+						keep,
+						plates,
+						run.col,
+						is_hit_run(r, run),
+					);
 					(
-						inks.tone(look.fg),
+						fg,
 						look
 							.back
 							.map_or_else(|| inks.tone(Tone::Bg), |b| inks.back(b)),
@@ -2119,5 +2328,206 @@ mod tests {
 		shape(&mut frame);
 		frame.sync_faces(&ui.node(rows).style().computed, 1);
 		assert_eq!(shaped(&frame), 0);
+	}
+
+	#[test]
+	fn resolve_run_fg_covers_default_selected_marked_and_explicit_surfaces() {
+		use stencil_ui::Document;
+
+		let light_bg = Rgb8::from_u32(0xfbfbfa);
+		let dark_bg = Rgb8::from_u32(0x141416);
+		let sel_solid = Rgba::from(Rgb8::from_u32(0x3a6df0)).with_alpha(0.18);
+		let mark_bg = Rgba::from(Rgb8::from_u32(0xf6b03c)).with_alpha(0.24);
+		let blue_bg = Rgba::from(Rgb8::from_u32(0x224488));
+		let white = Rgba::from(Rgb8::from_u32(0xffffff));
+		let near_white = Rgba::from(Rgb8::from_u32(0xececec));
+		let dark_zero = Rgba::from(Rgb8::from_u32(0x101012));
+
+		let mk_look = |fg, back| Look {
+			fg,
+			back,
+			attrs: Attrs::default(),
+			underline: Underline::None,
+			ul_color: None,
+		};
+		let mk_inks = |fg: &str, bg: &str, extra_css: &str| {
+			let mut ui = Document::new();
+			let el = ui.create(stencil_ui::Tag::Div);
+			let root = ui.body();
+			ui.append(root, el);
+			ui.set_style(el, format!("--tv-fg:{fg};--tv-bg:{bg};{extra_css}"));
+			ui.update(ui.now);
+			let mut inks = Inks::default();
+			inks.sync(&ui.node(el).style().computed);
+			inks
+		};
+
+		let light_inks = mk_inks(
+			"#111113",
+			"#fbfbfa",
+			"--ansi0:#111113;--ansi4:#224488;--ansi7:#ececec;--ansi8:#d0d0d4;--ansi3:#fef08a;\
+			 --ansi15:#ffffff;--tv-sel:rgba(58, 109, 240, 0.18);--tv-m1:rgba(246, 176, 60, 0.24);",
+		);
+		// Default grid background lifts ANSI 15 and ANSI 7, leaving fill_fg
+		// untouched.
+		for (tone, raw, expected_surface) in [
+			(Tone::Ansi(15), white, light_bg),
+			(Tone::Ansi(7), near_white, light_bg),
+			(Tone::Ansi(15), white, blend_over(sel_solid, light_bg)),
+			(Tone::Ansi(7), near_white, blend_over(mark_bg, light_bg)),
+		] {
+			let back = match expected_surface {
+				s if s == light_bg => None,
+				s if s == blend_over(sel_solid, light_bg) => Some(Back::Selected),
+				_ => Some(Back::Mark(1)),
+			};
+			let (fg, fill_fg) =
+				resolve_run_fg(mk_look(tone, back), &light_inks, 50.0, 200.0, light_bg);
+			assert_eq!(fill_fg, raw);
+			assert!(fg.to_rgba8().rgb().contrast(expected_surface) >= ANSI_CONTRAST);
+		}
+
+		// Selection gradient path computes against selection_fill at
+		// row_center_y.
+		let grad_inks =
+			mk_inks("#111113", "#fbfbfa", "--ansi15:#ffffff;--tv-sel-a:#cfe2ff;--tv-sel-b:#9fc2ff;");
+		let expected_sel = blend_over(selection_fill(&grad_inks, 50.0, 200.0, light_bg), light_bg);
+		let (fg, fill_fg) = resolve_run_fg(
+			mk_look(Tone::Ansi(15), Some(Back::Selected)),
+			&grad_inks,
+			50.0,
+			200.0,
+			light_bg,
+		);
+		assert_eq!(fill_fg, white);
+		assert!(fg.to_rgba8().rgb().contrast(expected_sel) >= ANSI_CONTRAST);
+
+		// Explicit cell background keeps raw ANSI 15 untouched.
+		assert_eq!(
+			resolve_run_fg(
+				mk_look(Tone::Ansi(15), Some(Back::Tone(Tone::Ansi(4)))),
+				&light_inks,
+				50.0,
+				200.0,
+				light_bg,
+			),
+			(white, white)
+		);
+		assert_eq!(light_inks.tone(Tone::Ansi(4)), blue_bg);
+
+		// Non-(0/7/15) ANSI and truecolor entries are never altered.
+		assert_eq!(
+			resolve_run_fg(mk_look(Tone::Ansi(8), None), &light_inks, 50.0, 200.0, light_bg),
+			(Rgba::from(Rgb8::from_u32(0xd0d0d4)), Rgba::from(Rgb8::from_u32(0xd0d0d4)))
+		);
+		assert_eq!(
+			resolve_run_fg(mk_look(Tone::Ansi(3), None), &light_inks, 50.0, 200.0, light_bg),
+			(Rgba::from(Rgb8::from_u32(0xfef08a)), Rgba::from(Rgb8::from_u32(0xfef08a)))
+		);
+		assert_eq!(
+			resolve_run_fg(
+				mk_look(Tone::Rgb(Rgb8::from_u32(0xffffff)), None),
+				&light_inks,
+				50.0,
+				200.0,
+				light_bg,
+			),
+			(white, white)
+		);
+
+		// Dark theme lifts near-black ANSI 0 over dark grid background, leaves
+		// ANSI 15 alone.
+		let dark_inks = mk_inks("#f5f5f7", "#141416", "--ansi0:#101012;--ansi15:#ffffff;");
+		let (dark_zero_fg, dark_zero_fill) =
+			resolve_run_fg(mk_look(Tone::Ansi(0), None), &dark_inks, 50.0, 200.0, dark_bg);
+		assert_eq!(dark_zero_fill, dark_zero);
+		assert!(dark_zero_fg.to_rgba8().rgb().contrast(dark_bg) >= ANSI_CONTRAST);
+		assert_eq!(
+			resolve_run_fg(mk_look(Tone::Ansi(15), None), &dark_inks, 50.0, 200.0, dark_bg),
+			(white, white)
+		);
+	}
+
+	#[test]
+	fn powerline_box_and_block_strokes_keep_fill_ink_while_extra_cursor_uses_resolved_ink() {
+		let text_fg = Rgba::from(Rgb8::from_u32(0x3a3a3d));
+		let fill_fg = Rgba::from(Rgb8::from_u32(0xffffff));
+		let powerline = Sprite::of('\u{e0b0}').expect("powerline sprite");
+		let block = Sprite::of('█').expect("block sprite");
+		let box_line = Sprite::of('─').expect("box sprite");
+		let branch = Sprite::of('\u{f5d0}').expect("branch sprite");
+
+		assert_eq!(stroke_ink(powerline, text_fg, fill_fg), fill_fg);
+		assert_eq!(stroke_ink(block, text_fg, fill_fg), fill_fg);
+		assert_eq!(stroke_ink(box_line, text_fg, fill_fg), fill_fg);
+		assert_eq!(stroke_ink(branch, text_fg, fill_fg), text_fg);
+
+		for ch in ['\u{e0b0}', '\u{e0bf}', '\u{e0c0}', '\u{e0c8}', '\u{e0d7}'] {
+			assert!(
+				is_powerline_separator(ch),
+				"expected separator exemption for U+{:04X}",
+				ch as u32
+			);
+		}
+		assert!(!is_powerline_separator('A'));
+		assert!(!is_powerline_separator('─'));
+
+		// ExtraCursorColor::Special (and DIM) use resolved_run_inks consistently.
+		let light_bg = Rgb8::from_u32(0xfbfbfa);
+		let mut ui = stencil_ui::Document::new();
+		let el = ui.create(stencil_ui::Tag::Div);
+		let root = ui.body();
+		ui.append(root, el);
+		ui.set_style(el, "--tv-fg:#111113;--tv-bg:#fbfbfa;--ansi15:#ffffff;--ansi4:#224488;");
+		ui.update(ui.now);
+		let mut inks = Inks::default();
+		inks.sync(&ui.node(el).style().computed);
+		let plates = Plates::default();
+		let normal = Look {
+			fg:        Tone::Ansi(15),
+			back:      None,
+			attrs:     Attrs::EMPTY,
+			underline: Underline::None,
+			ul_color:  None,
+		};
+		let (fg, fill_fg, _) =
+			resolved_run_inks(normal, &inks, 20.0, 200.0, light_bg, 1.0, &plates, 0, false);
+		assert!(fg.to_rgba8().rgb().contrast(light_bg) >= ANSI_CONTRAST);
+		assert_eq!(fill_fg, Rgba::from(Rgb8::from_u32(0xffffff)));
+
+		// Mixed Powerline Extra glyph + text splits masks cleanly without
+		// panicking.
+		let mut fonts = fonts();
+		let mut screen = stencil_term::Screen::new(10, 1);
+		screen.feed(b"\x1b[97mhi\xee\x83\x80");
+		let runs = screen.runs(0);
+		let style = TextStyle {
+			families: font_families("\"Ioskeley Mono Term\""),
+			size: 13.0,
+			..TextStyle::default()
+		};
+		let whole = Whole::new(&runs, 0);
+		let item = InlineItem::Text { text: whole.run.text.clone(), style, span: 0 };
+		let laid = text::layout(&mut fonts, &[item], None, &ParagraphStyle {
+			white_space: WhiteSpace::Pre,
+			..ParagraphStyle::default()
+		});
+		let m = Metrics { font: 13, w: 7.8, h: 16.0, advance: 7.8 };
+		let mut starts = Vec::new();
+		let mut shaped = Shaped::new(whole, laid, &mut fonts, m, 0.5, &mut starts);
+		let text_mask = GlyphMask::Antialiased;
+		let sep_mask = GlyphMask::Antialiased;
+		let (text_glyphs, sep_glyphs) = shaped.place_with_separators(
+			&runs[0].text,
+			&mut fonts,
+			(0.0, 12.0),
+			text_mask,
+			sep_mask,
+			text::TextSnap::default(),
+			1.0,
+		);
+		assert_eq!(text_glyphs.len(), 2, "expected 'h' and 'i' glyphs");
+		assert!(sep_glyphs.len() <= 1);
+		assert_eq!(shaped.glyphs.len(), text_glyphs.len() + sep_glyphs.len());
 	}
 }

@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Light-on-light and dark-on-dark ANSI text (colors 0, 7 and 15) on the default terminal background, selection or search highlight could become unreadable
+
 ## 1.0.4
 
 ### Added
