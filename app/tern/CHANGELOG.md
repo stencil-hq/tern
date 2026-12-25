@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A file transfer with a damaged signature could copy the wrong parts of a file
+
 ## 1.0.4
 
 ### Added
