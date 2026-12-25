@@ -159,7 +159,7 @@ a spec to use instead, or `nil` to keep it.
 | `program` | `string` | The program to run |
 | `args` | `{ string }` | Its arguments |
 | `cwd` | `string?` | The working directory |
-| `env` | `{ [string]: string }` | The variables Tern sets on top of the inherited environment |
+| `env` | `{ [string]: string }` | The variables Tern sets on top of the inherited environment, including a Python workspace's environment |
 
 A returned table is read field by field:
 

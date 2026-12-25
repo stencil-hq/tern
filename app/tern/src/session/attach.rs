@@ -3903,8 +3903,7 @@ fn rests(pane: &wire::PaneInfo, process: Option<&wire::ProcessInfo>) -> bool {
 	if front.pid == child.pid {
 		let name = profile::shell_name(&child.name);
 		let shell = Program::named(&name) == Program::Shell;
-		let command = profile::command_flag(&pane.program);
-		return shell && !pane.args.iter().any(|arg| arg == command);
+		return shell && profile::is_prompt_args(&pane.program, &pane.args);
 	}
 	let agent = Program::of_process(&profile::shell_name(&front.name), &front.argv) == Program::Omp;
 	agent && pane.omp_session_file.is_some() && pane.quiet_ms > 0 && !pane.working

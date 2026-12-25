@@ -8,8 +8,9 @@
 
 use std::{
 	borrow::Cow,
+	ffi::OsStr,
 	io::BufWriter,
-	path::Path,
+	path::{Path, PathBuf},
 	sync::Arc,
 	time::{Duration, Instant},
 };
@@ -17,7 +18,7 @@ use std::{
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use stencil_lsp::{
-	LspConfig, LspManager, ManagerEvent, ServerStatus,
+	LspClient, LspConfig, LspManager, ManagerEvent, ServerStatus, WorkspaceEnvironment,
 	manager::{DocumentStatus, HostEnvironment},
 	position::text_edits_to_changeset,
 	rpc::{IncomingMessage, OutgoingNotification, OutgoingResponse, read_frame, write_frame},
@@ -163,6 +164,17 @@ fn run_mock_server() {
 				}
 				let result: Value = match method.as_str() {
 					"fixture/initializationOptions" => initialization_options.clone(),
+					"fixture/environment" => {
+						let mut values = serde_json::Map::new();
+						for name in params["names"].as_array().into_iter().flatten() {
+							if let Some(name) = name.as_str()
+								&& let Ok(value) = std::env::var(name)
+							{
+								values.insert(name.to_owned(), Value::String(value));
+							}
+						}
+						Value::Object(values)
+					},
 					"initialize" => json!({
 						"capabilities": {
 							"textDocumentSync": 2,
@@ -844,7 +856,130 @@ fn run_tests() {
 	warm_servers(enabled_cfg.clone(), &file, &ts, initial);
 	transient_queries(LspConfig { idle_timeout_secs: 0, ..enabled_cfg }, &file, initial);
 	repeated_start_failures(&dir, &exe);
+	workspace_environments(&dir, &exe);
 	let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file's `// venv=<root>` marker selects its interpreter and venv.
+fn marker_interpreter(path: &Path) -> Option<PathBuf> {
+	let text = std::fs::read_to_string(path).ok()?;
+	let venv = text
+		.lines()
+		.find_map(|line| line.strip_prefix("// venv="))?;
+	Some(PathBuf::from(venv).join("bin").join("python"))
+}
+
+/// The venv's `bin` directory and `VIRTUAL_ENV` follow its interpreter.
+fn interpreter_environment(interpreter: Option<&Path>) -> WorkspaceEnvironment {
+	let Some(python) = interpreter else {
+		return WorkspaceEnvironment::default();
+	};
+	let venv = python
+		.parent()
+		.and_then(Path::parent)
+		.expect("interpreter under <venv>/bin");
+	WorkspaceEnvironment {
+		path_prepend: vec![venv.join("bin")],
+		vars:         vec![("VIRTUAL_ENV".to_owned(), venv.display().to_string())],
+	}
+}
+
+fn server_environment(client: &LspClient) -> (String, String) {
+	let (id, rx) = client
+		.send_request("fixture/environment", Some(json!({ "names": ["VIRTUAL_ENV", "PATH"] })))
+		.unwrap();
+	let value: Value = client
+		.wait_response(id, rx, Duration::from_secs(5), None)
+		.unwrap();
+	(
+		value["VIRTUAL_ENV"]
+			.as_str()
+			.expect("VIRTUAL_ENV")
+			.to_owned(),
+		value["PATH"].as_str().expect("PATH").to_owned(),
+	)
+}
+
+fn workspace_environments(dir: &Path, exe: &Path) {
+	let root = dir.join("envws");
+	std::fs::create_dir_all(&root).unwrap();
+	std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"env\"\n").unwrap();
+	let venv1 = dir.join("envs/venv1");
+	let venv2 = dir.join("envs/venv2");
+	for venv in [&venv1, &venv2] {
+		let bin = venv.join("bin");
+		std::fs::create_dir_all(&bin).unwrap();
+		std::fs::copy(exe, bin.join(format!("rust-analyzer{}", std::env::consts::EXE_SUFFIX)))
+			.unwrap();
+	}
+	let one = root.join("one.rs");
+	let two = root.join("two.rs");
+	let text = |venv: &Path| format!("// venv={}\nfn main() {{}}\n", venv.display());
+	let one_text = text(&venv1);
+	std::fs::write(&one, &one_text).unwrap();
+	std::fs::write(&two, text(&venv2)).unwrap();
+
+	let mut cfg = LspConfig { enabled: true, idle_timeout_secs: 0, ..LspConfig::default() };
+	cfg.servers.insert(
+		"rust".to_owned(),
+		serde_json::from_value(json!({
+			"command": "rust-analyzer",
+			"args": ["--mock-server"],
+		}))
+		.unwrap(),
+	);
+	let mgr = LspManager::with_environment(
+		cfg.clone(),
+		test_env,
+		marker_interpreter,
+		interpreter_environment,
+	);
+	mgr.did_open(one.clone(), 1, Rope::from(one_text.clone()));
+	await_status(&mgr, &one, |s| matches!(s, ServerStatus::Ready));
+	mgr.did_open(two.clone(), 1, Rope::from(text(&venv2)));
+	await_status(&mgr, &two, |s| matches!(s, ServerStatus::Ready));
+
+	let first = mgr.client_for(&one).unwrap();
+	let second = mgr.client_for(&two).unwrap();
+	assert!(
+		!Arc::ptr_eq(&first, &second),
+		"documents with different interpreters must not share a server"
+	);
+	for (client, venv) in [(&first, &venv1), (&second, &venv2)] {
+		let (virtual_env, path) = server_environment(client);
+		assert_eq!(Path::new(&virtual_env), venv.as_path());
+		let mut dirs = std::env::split_paths(OsStr::new(&path));
+		assert_eq!(dirs.next().unwrap(), venv.join("bin"));
+	}
+
+	// Changing the interpreter and restarting re-attaches under the new key,
+	// sharing the server already running for the second document.
+	let new_text = text(&venv2);
+	std::fs::write(&one, &new_text).unwrap();
+	assert!(mgr.restart(Some(&one)));
+	await_status(&mgr, &one, |s| matches!(s, ServerStatus::Ready));
+	let rebound_one = mgr.client_for(&one).unwrap();
+	assert!(!Arc::ptr_eq(&rebound_one, &first));
+	assert!(Arc::ptr_eq(&rebound_one, &second));
+	let (virtual_env, path) = server_environment(&rebound_one);
+	assert_eq!(Path::new(&virtual_env), venv2.as_path());
+	assert_eq!(std::env::split_paths(OsStr::new(&path)).next().unwrap(), venv2.join("bin"));
+
+	// A config change still rebinds every tracked document.
+	let mut changed = cfg;
+	changed.servers.get_mut("rust").unwrap().args =
+		Some(vec!["--mock-server".to_owned(), "--rebound".to_owned()]);
+	mgr.set_config(changed);
+	await_status(&mgr, &one, |s| matches!(s, ServerStatus::Ready));
+	assert!(matches!(mgr.status_for(&two).unwrap().status, ServerStatus::Ready));
+	let one_after = mgr.client_for(&one).unwrap();
+	let two_after = mgr.client_for(&two).unwrap();
+	assert!(!Arc::ptr_eq(&one_after, &rebound_one));
+	assert!(!Arc::ptr_eq(&two_after, &second));
+	assert!(Arc::ptr_eq(&one_after, &two_after));
+	let (virtual_env, _) = server_environment(&one_after);
+	assert_eq!(Path::new(&virtual_env), venv2.as_path());
+	mgr.shutdown_all();
 }
 
 /// Closing a server's last document forgets its failure, so every open looks

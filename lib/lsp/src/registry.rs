@@ -22,6 +22,17 @@ pub struct ServerSpec {
 	pub root_markers: &'static [&'static str],
 }
 
+/// Per-workspace launch environment supplied by the host for a server
+/// process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceEnvironment {
+	/// Absolute directories placed ahead of the host PATH for executable
+	/// discovery and for the child process.
+	pub path_prepend: Vec<PathBuf>,
+	/// Environment variables applied on top of the host environment.
+	pub vars:         Vec<(String, String)>,
+}
+
 /// Resolved launch command for a language server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedServer {
@@ -38,6 +49,8 @@ pub struct ResolvedServer {
 	pub workspace_root:         PathBuf,
 	/// Optional initialization options from user override.
 	pub initialization_options: Option<Value>,
+	/// Environment variables overriding the host environment.
+	pub env:                    Vec<(String, String)>,
 }
 
 /// Built-in server registry in preference order per language.
@@ -363,6 +376,7 @@ pub(crate) fn resolve_server(
 			args: ov.and_then(|o| o.args.clone()).unwrap_or_default(),
 			workspace_root: workspace_root.to_owned(),
 			initialization_options: ov.and_then(|o| o.initialization_options.clone()),
+			env: Vec::new(),
 		});
 	}
 
@@ -411,6 +425,7 @@ pub(crate) fn resolve_server(
 			initialization_options: server_ov
 				.and_then(|o| o.initialization_options.clone())
 				.or_else(|| ov.and_then(|o| o.initialization_options.clone())),
+			env: Vec::new(),
 		});
 	}
 	let programs: Vec<_> = specs().map(|s| s.binary).collect();

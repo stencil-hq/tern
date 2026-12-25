@@ -18,7 +18,7 @@ use stencil_thread::Qos;
 use crate::{
 	LspError,
 	client::{LspClient, ServerEvent},
-	registry::{language_id_for_text, resolve_server, server_group},
+	registry::{WorkspaceEnvironment, language_id_for_text, resolve_server, server_group},
 	types::{Diagnostic, LspConfig, ServerCapabilities, ServerStatus},
 	uri::uri_to_path,
 };
@@ -26,12 +26,20 @@ use crate::{
 const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 
+/// Maps a document path to its workspace interpreter, if one applies.
+pub type InterpreterResolver = fn(&Path) -> Option<PathBuf>;
+
+/// Builds the launch environment for a workspace, given its interpreter.
+pub type WorkspaceEnvironmentResolver = fn(Option<&Path>) -> WorkspaceEnvironment;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ServerKey {
 	group:             String,
 	workspace:         PathBuf,
 	/// One language's arguments/options cannot configure another's process.
 	override_language: Option<&'static str>,
+	/// Distinct interpreters may carry distinct toolchains and environments.
+	interpreter:       Option<PathBuf>,
 }
 
 struct TrackedDoc {
@@ -213,10 +221,12 @@ impl HostEnvironment {
 
 /// Manages server processes, workspace routing and open document snapshots.
 pub struct LspManager {
-	inner:    Mutex<Inner>,
-	out_tx:   Sender<ManagerEvent>,
-	out_rx:   Receiver<ManagerEvent>,
-	host_env: fn(&str) -> HostEnvironment,
+	inner:       Mutex<Inner>,
+	out_tx:      Sender<ManagerEvent>,
+	out_rx:      Receiver<ManagerEvent>,
+	host_env:    fn(&str) -> HostEnvironment,
+	interpreter: InterpreterResolver,
+	environment: WorkspaceEnvironmentResolver,
 }
 
 /// Keeps a document attached for a query without taking editor ownership.
@@ -253,6 +263,18 @@ impl LspManager {
 	/// worker.
 	#[must_use]
 	pub fn with_host_env(config: LspConfig, host_env: fn(&str) -> HostEnvironment) -> Arc<Self> {
+		Self::with_environment(config, host_env, |_| None, |_| WorkspaceEnvironment::default())
+	}
+
+	/// Supplies the host environment plus per-workspace interpreter and launch
+	/// environment resolvers, evaluated on attach and on a startup worker.
+	#[must_use]
+	pub fn with_environment(
+		config: LspConfig,
+		host_env: fn(&str) -> HostEnvironment,
+		interpreter: InterpreterResolver,
+		environment: WorkspaceEnvironmentResolver,
+	) -> Arc<Self> {
 		let (out_tx, out_rx) = flume::unbounded();
 		Arc::new(Self {
 			inner: Mutex::new(Inner {
@@ -267,6 +289,8 @@ impl LspManager {
 			out_tx,
 			out_rx,
 			host_env,
+			interpreter,
+			environment,
 		})
 	}
 
@@ -707,7 +731,8 @@ impl LspManager {
 			.get(doc.language)
 			.filter(|o| o.args.is_some() || o.initialization_options.is_some())
 			.map(|_| doc.language);
-		let key = ServerKey { group, workspace, override_language };
+		let interpreter = (self.interpreter)(path);
+		let key = ServerKey { group, workspace, override_language, interpreter };
 		doc.server = Some(key.clone());
 		let language = doc.language;
 		if let Some(slot) = inner.servers.get_mut(&key) {
@@ -744,6 +769,7 @@ impl LspManager {
 		let owner = Arc::downgrade(self);
 		let config = inner.config.clone();
 		let host_env = self.host_env;
+		let environment = self.environment;
 		let worker_key = key.clone();
 		let started = stencil_thread::Builder::new(format!("lsp-{}", key.group), Qos::Utility).spawn(
 			move || {
@@ -752,16 +778,22 @@ impl LspManager {
 				}
 				let (tx, rx) = flume::unbounded();
 				let env = host_env(&worker_key.group);
-				let zed = crate::registry::zed_languages(|name| env.var(name));
-				let launch =
-					match resolve_server(lang, &worker_key.workspace, &config, env.path(), &zed) {
-						Ok(spec) => {
-							let result = LspClient::start(&spec, env.vars(), tx, &stop)
-								.map_err(|err| err.to_string());
-							(spec.name, result)
-						},
-						Err(err) => (worker_key.group.clone(), Err(err)),
-					};
+				let workspace_env = environment(worker_key.interpreter.as_deref());
+				let launch = match prepend_path(env.path(), &workspace_env.path_prepend) {
+					Ok(path) => {
+						let zed = crate::registry::zed_languages(|name| env.var(name));
+						match resolve_server(lang, &worker_key.workspace, &config, &path, &zed) {
+							Ok(mut spec) => {
+								spec.env = workspace_env.vars;
+								let result = LspClient::start(&spec, env.vars(), tx, &stop)
+									.map_err(|err| err.to_string());
+								(spec.name, result)
+							},
+							Err(err) => (worker_key.group.clone(), Err(err)),
+						}
+					},
+					Err(err) => (worker_key.group.clone(), Err(err)),
+				};
 				Self::serve(&owner, &worker_key, instance, lang, launch, &rx);
 			},
 		);
@@ -895,5 +927,41 @@ impl LspManager {
 impl Drop for LspManager {
 	fn drop(&mut self) {
 		self.shutdown_all();
+	}
+}
+
+/// Prepends absolute workspace directories ahead of the host PATH, dropping
+/// relative entries as `resolve_server` does.
+fn prepend_path(host: &OsStr, prepend: &[PathBuf]) -> Result<OsString, String> {
+	let mut dirs = prepend
+		.iter()
+		.filter(|dir| dir.is_absolute())
+		.cloned()
+		.peekable();
+	if dirs.peek().is_none() {
+		return Ok(host.to_owned());
+	}
+	std::env::join_paths(dirs.chain(std::env::split_paths(host)))
+		.map_err(|err| format!("Invalid host PATH: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn prepend_path_filters_relative_entries_and_keeps_order() {
+		let base = tempfile::tempdir().unwrap();
+		let host_dir = base.path().join("host");
+		let venv_dir = base.path().join("venv");
+		let host = std::env::join_paths([host_dir.as_path()]).unwrap();
+		let prepend = vec![PathBuf::from("relative/bin"), venv_dir.clone()];
+
+		let joined = prepend_path(&host, &prepend).unwrap();
+		let dirs: Vec<_> = std::env::split_paths(&joined).collect();
+		assert_eq!(dirs, vec![venv_dir, host_dir]);
+
+		assert_eq!(prepend_path(&host, &[]).unwrap(), host);
+		assert_eq!(prepend_path(&host, &[PathBuf::from("relative")]).unwrap(), host);
 	}
 }

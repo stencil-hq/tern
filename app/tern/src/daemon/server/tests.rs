@@ -3634,6 +3634,49 @@ fn run_until(
 	panic!("timed out; heard {seen:?}");
 }
 
+/// A direct program in a Python workspace starts without the shell's
+/// workspace environment.
+#[cfg(unix)]
+#[test]
+fn a_direct_program_does_not_inherit_a_python_workspace_environment() {
+	let run = tempfile::tempdir().expect("run dir");
+	let project = run.path().join("project");
+	let venv = project.join(".venv");
+	std::fs::create_dir_all(venv.join("bin")).expect("venv");
+	std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").expect("cfg");
+	std::fs::write(venv.join("bin/python"), "").expect("python");
+	let (wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(&run.path().join("daemon.sock"), Store::new(None), notes);
+	let window = hello_at(&mut daemon, 1, wire::VERSION);
+	let pane = 7;
+	daemon.note(Note::Request(
+		1,
+		Request::Spawn(Spawn {
+			pane,
+			cwd: project.to_string_lossy().into_owned(),
+			program: String::from("/usr/bin/env"),
+			args: Vec::new(),
+			cols: 80,
+			rows: 24,
+			theme: None,
+			keep_open: false,
+			prompt: None,
+			plugin: None,
+			limits: None,
+			reopens: None,
+		}),
+	));
+	let text = |daemon: &Daemon| {
+		daemon.panes[&pane].term.screen().capture(
+			stencil_term::CaptureFormat::Text,
+			stencil_term::Capture { scrollback: true, surfaces: false },
+		)
+	};
+	run_until(&mut daemon, &wakeup, &[&window], |daemon, _| text(daemon).contains("PATH="));
+	let text = text(&daemon);
+	assert!(!text.contains("VIRTUAL_ENV="), "direct program got workspace env:\n{text}");
+}
+
 /// A spawn of a running pane's id (a window that took the running pane
 /// for one never started) fails and leaves its program running, still
 /// reading its input; once killed, the id starts a fresh program.
