@@ -1662,7 +1662,7 @@ fn with_inner<R>(app: &mut Tern, render: bool, f: impl FnOnce(&mut Window, &mut 
 	out
 }
 
-/// When the plugins' earliest timer or pause end is due, as a real instant:
+/// When the plugins' earliest timer or budget notice is due, as a real instant:
 /// a manual clock (headless) is virtual, so the wait is as many real
 /// milliseconds as it has left.
 fn timers_deadline(window: &Window, real: Instant) -> Option<Instant> {
@@ -1679,7 +1679,7 @@ fn timers_deadline(window: &Window, real: Instant) -> Option<Instant> {
 					at
 				}
 			});
-			timer.into_iter().chain(p.vm.pause_end())
+			timer.into_iter().chain(p.vm.notice_deadline())
 		})
 		.min()
 }

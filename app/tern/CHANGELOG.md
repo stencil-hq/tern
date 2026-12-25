@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Plugins
+
+- In an idle window, a `budget` pause could arrive together with the resume notice instead of when the command timed out
+
 ## 1.0.4
 
 ### Added
