@@ -630,7 +630,11 @@ type Table = Vec<Vec<Option<Range<usize>>>>;
 /// Entries of a column listing in listing order (`across` = row-major), or
 /// `None` when column starts aren't consistent over the rows or a cell
 /// looks like two names run together.
-fn grid<'l>(lines: &[&'l OutputLine], across: bool) -> Option<Vec<(&'l OutputLine, Range<usize>)>> {
+fn grid<'l>(
+	lines: &[&'l OutputLine],
+	across: bool,
+	dir: Option<&Path>,
+) -> Option<Vec<(&'l OutputLine, Range<usize>)>> {
 	// A printable ASCII row without whitespace occupies exactly one cell:
 	// there are no column boundaries to infer or glyph widths to measure.
 	if lines
@@ -650,7 +654,7 @@ fn grid<'l>(lines: &[&'l OutputLine], across: bool) -> Option<Vec<(&'l OutputLin
 	});
 	// BSD never quotes; a quoted listing is GNU's, with columns of their own
 	// widths.
-	if !quoted && let Some(table) = uniform(&rows, lines) {
+	if !quoted && let Some(table) = uniform(&rows, lines, dir) {
 		return Some(in_order(lines, &table, across));
 	}
 	let ended = |row: &[Glyph], c: usize| row.last().is_none_or(|x| x.col < c);
@@ -714,12 +718,41 @@ fn grid<'l>(lines: &[&'l OutputLine], across: bool) -> Option<Vec<(&'l OutputLin
 /// for a space in a name (`projects Research` read as one name). `None`
 /// unless some width puts every name of every row at a multiple of it, each
 /// narrower than it, and fits the longest name as one of those two paddings.
-fn uniform(rows: &[Vec<Glyph>], lines: &[&OutputLine]) -> Option<Table> {
+fn uniform(rows: &[Vec<Glyph>], lines: &[&OutputLine], dir: Option<&Path>) -> Option<Table> {
 	rows
 		.first()?
 		.iter()
 		.filter(|g| g.start && g.col > 0)
-		.find_map(|g| uniform_cells(rows, lines, g.col))
+		.find_map(|g| {
+			let table = uniform_cells(rows, lines, g.col)?;
+			(dir.is_none_or(|dir| table_on_disk(&table, lines, dir))).then_some(table)
+		})
+}
+
+/// Whether every cell of `table` names an entry in `dir`. A candidate width
+/// can split a single name containing spaces (`Waypoint Demo Vault/` at the
+/// column where `Vault` starts); on-disk names decide which reading matches,
+/// and a lone name stays whole unless the split's pieces all exist.
+fn table_on_disk(table: &Table, lines: &[&OutputLine], dir: &Path) -> bool {
+	table.iter().zip(lines).all(|(row, line)| {
+		row.iter()
+			.flatten()
+			.all(|range| listed_on_disk(dir, &line.text[range.clone()]))
+	})
+}
+
+/// Whether a listed name (with optional icons, quoting and `-F` indicator)
+/// exists under `dir`.
+fn listed_on_disk(dir: &Path, raw: &str) -> bool {
+	let name = unquote(strip_icon(raw));
+	let exists = |name: &str| !name.is_empty() && dir.join(name).symlink_metadata().is_ok();
+	if exists(&name) {
+		return true;
+	}
+	let Some((at, last)) = name.char_indices().next_back() else {
+		return false;
+	};
+	at > 0 && Kind::of_suffix(last).is_some() && exists(&name[..at])
 }
 
 /// [`uniform`]'s cells for column width `w`.
@@ -916,7 +949,8 @@ fn ls_view(lines: &[OutputLine], status: Option<i32>, ctx: &Ctx) -> Option<Node>
 	let mut body: Vec<Node> = Vec::new();
 	let titled = sections.len() > 1;
 	for (dir, rows) in &sections {
-		let mut entries = ls_entries(rows, ctx)?;
+		let root = listing_dir(ctx, *dir, single, args.first().copied());
+		let mut entries = ls_entries(rows, ctx, root.as_deref())?;
 		let base = match dir {
 			Some(d) => Some(*d),
 			None if single && !(entries.len() == 1 && entries[0].name == args[0]) => Some(args[0]),
@@ -1006,8 +1040,27 @@ fn stat_kinds(entries: &mut [Entry], dir: &Path) {
 	}
 }
 
+/// The local directory a listing section's names are relative to, when the
+/// shell's working directory is known and that directory exists.
+fn listing_dir(ctx: &Ctx, dir: Option<&str>, single: bool, arg: Option<&str>) -> Option<PathBuf> {
+	let cwd = ctx.cwd.as_deref()?;
+	let root = match dir {
+		Some(d) => cwd.join(d),
+		None if single && let Some(arg) = arg => {
+			let path = cwd.join(arg);
+			if path.is_dir() {
+				path
+			} else {
+				cwd.to_path_buf()
+			}
+		},
+		None => cwd.to_path_buf(),
+	};
+	root.is_dir().then_some(root)
+}
+
 /// The entries of one listing section, or `None` when a line can't be read.
-fn ls_entries(rows: &[&OutputLine], ctx: &Ctx) -> Option<Vec<Entry>> {
+fn ls_entries(rows: &[&OutputLine], ctx: &Ctx, dir: Option<&Path>) -> Option<Vec<Entry>> {
 	let a = &ctx.args;
 	let classify = has(a, "Fp", &["classify", "indicator-style", "file-type"]);
 	if let Some(layout) = long::Layout::of(ctx) {
@@ -1048,7 +1101,7 @@ fn ls_entries(rows: &[&OutputLine], ctx: &Ctx) -> Option<Vec<Entry>> {
 		} else if one {
 			rows.iter().map(|l| (*l, 0..l.text.len())).collect()
 		} else {
-			grid(&rows, across)?
+			grid(&rows, across, dir)?
 		};
 	Some(
 		cells
@@ -2862,6 +2915,12 @@ mod tests {
 		assert_eq!(names("ls", "ab cd  xyz\n"), ["ab cd", "xyz"]);
 	}
 
+	fn view_in(cwd: &Path, line: &str, output: &str) -> Option<Node> {
+		let run = Invocation { line, typed: line, cwd: Some(cwd) };
+		let lens = open(&Command::parse(&run).expect("simple command")).expect("recognized");
+		view(lens, output, 0)
+	}
+
 	#[test]
 	fn bsd_split_directories_read_as_directories() {
 		let dir = std::env::temp_dir().join(format!("stencil-lens-ls-{}", std::process::id()));
@@ -2877,6 +2936,55 @@ mod tests {
 			("projects".into(), "folder".into()),
 			("Research".into(), "folder".into())
 		]);
+	}
+
+	#[test]
+	fn bsd_spaced_names_on_disk_stay_whole() {
+		let dir =
+			std::env::temp_dir().join(format!("stencil-lens-ls775-spaced-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		for name in ["Waypoint Demo Vault", "Application Support", "hello world"] {
+			std::fs::create_dir_all(dir.join(name)).expect("mkdir");
+		}
+		let names = |line: &str, output: &str| texts(&view_in(&dir, line, output).expect("view"));
+		assert_eq!(names("ls", "Waypoint Demo Vault\n"), ["Waypoint Demo Vault"]);
+		assert_eq!(names("ls -F", "Waypoint Demo Vault/\n"), ["Waypoint Demo Vault"]);
+		assert_eq!(names("ls -G", "Application Support\n"), ["Application Support"]);
+		assert_eq!(names("ls -G", concat!("hello world", "          ", "Waypoint Demo Vault\n"),), [
+			"hello world",
+			"Waypoint Demo Vault"
+		]);
+		assert_eq!(names("ls", "Waypoint Demo Vault\nhello world\n"), [
+			"Waypoint Demo Vault",
+			"hello world"
+		]);
+		std::fs::remove_dir_all(&dir).expect("cleanup");
+	}
+
+	#[test]
+	fn bsd_listing_dir_from_args_and_headers_resolves_splits() {
+		let dir =
+			std::env::temp_dir().join(format!("stencil-lens-ls775-paths-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let sub = dir.join("Waypoint Demo Vault");
+		for name in ["projects", "Research"] {
+			std::fs::create_dir_all(sub.join(name)).expect("mkdir");
+		}
+		assert_eq!(
+			texts(&view_in(&dir, "ls \"Waypoint Demo Vault\"", "projects Research\n").expect("view"),),
+			["projects", "Research"]
+		);
+		assert_eq!(
+			texts(
+				&view_in(&dir, "ls -R", "Waypoint Demo Vault:\nprojects Research\n",).expect("view"),
+			),
+			["projects", "Research"]
+		);
+		assert_eq!(
+			texts(&view_in(&dir.join("missing"), "ls", "projects Research\n").expect("view")),
+			["projects", "Research"]
+		);
+		std::fs::remove_dir_all(&dir).expect("cleanup");
 	}
 
 	#[cfg(unix)]

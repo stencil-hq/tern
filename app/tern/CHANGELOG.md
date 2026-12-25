@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- `ls` no longer splits a directory or file name containing spaces into two entries in native command output
+
 ## 1.0.4
 
 ### Added
