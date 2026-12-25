@@ -3,7 +3,10 @@
 use super::*;
 use crate::{
 	AlphaInterpolation, Edges, FillRule, Gradient, GradientColorSpace, GradientGeometry, Path,
-	PreparedStroke, renderer::HARD_EDGE,
+	PreparedStroke,
+	atlas::PathLookup,
+	path::{path_atlas_key, path_shape_key, quantize_path_translation},
+	renderer::HARD_EDGE,
 };
 
 #[cfg(test)]
@@ -331,6 +334,7 @@ impl Canvas {
 			match kind {
 				kind::RRECT if paint == NONE => Pipe::Rect,
 				kind::SHADOW => Pipe::Shadow,
+				kind::PATH_ATLAS if paint == NONE && self.compact => Pipe::PathAtlas,
 				_ => Pipe::PrimPathless,
 			}
 		} else {
@@ -407,21 +411,34 @@ impl Canvas {
 		if !bare && !self.lone_rrect(comp) {
 			return None;
 		}
-		let (rounded, trimmed) = self.trim_to_clips(surf, clip, bounds)?;
-		// The pipeline evaluates one rounded rect.
-		if !bare && rounded != NONE {
+		let (rounded, rounded2, frac, trimmed) = self.trim_to_clips_ext(surf, clip, bounds, bare)?;
+		// The pipeline evaluates one rounded shape/clip when not bare.
+		if !bare && (rounded != NONE || rounded2 != NONE || frac.is_some()) {
 			return None;
 		}
 		if trimmed != bounds {
 			comp.quad =
 				Rect::new((trimmed.x - tx) / sx, (trimmed.y - ty) / sy, trimmed.w / sx, trimmed.h / sy);
 		}
-		comp.params[2] = row_bits(rounded);
-		Some(if bare && rounded == NONE {
-			Pipe::CompEdgeBlit
+		if bare && rounded == NONE && rounded2 == NONE {
+			comp.mask = if let Some(fr) = frac {
+				let hx = fr.w * 0.5 / sx;
+				let hy = fr.h * 0.5 / sy;
+				let cx = (fr.x - tx) / sx + hx;
+				let cy = (fr.y - ty) / sy + hy;
+				[cx, cy, hx, hy]
+			} else {
+				[0.0, 0.0, -1.0, -1.0]
+			};
+			comp.params[2] = row_bits(NONE);
+			Some(Pipe::CompEdgeBlit)
 		} else {
-			Pipe::CompRRect
-		})
+			comp.params[2] = row_bits(rounded);
+			if rounded != NONE {
+				comp.mask[0] = row_bits(rounded2);
+			}
+			Some(Pipe::CompRRect)
+		}
 	}
 
 	/// Whether [`Pipe::CompBackdrop`] and its punch draw the backdrop
@@ -546,8 +563,23 @@ impl Canvas {
 	/// the chain's one rounded clip, if any (`NONE`). `None` when a square
 	/// clip's edge partly covers pixels, a second clip is rounded, the chain
 	/// holds other shapes, or nothing is left.
-	fn trim_to_clips(&self, surf: &Surf, mut clip: u32, bounds: Rect) -> Option<(u32, Rect)> {
-		let mut rounded = NONE;
+	fn trim_to_clips(&self, surf: &Surf, clip: u32, bounds: Rect) -> Option<(u32, Rect)> {
+		let (r1, r2, frac, trimmed) = self.trim_to_clips_ext(surf, clip, bounds, false)?;
+		(r2 == NONE && frac.is_none()).then_some((r1, trimmed))
+	}
+
+	/// Extended clip trimmer allowing up to 2 rounded/fractional-square clips
+	/// (when `allow_extra` is true) or 1 fractional square clip.
+	fn trim_to_clips_ext(
+		&self,
+		surf: &Surf,
+		mut clip: u32,
+		bounds: Rect,
+		allow_extra: bool,
+	) -> Option<(u32, u32, Option<Rect>, Rect)> {
+		let mut first = NONE;
+		let mut second = NONE;
+		let mut frac: Option<(Rect, u32)> = None;
 		let mut trimmed = bounds;
 		let aligned = surf.near_pixel_aligned(bounds);
 		while clip != NONE {
@@ -562,12 +594,27 @@ impl Canvas {
 				} else {
 					// Its ramp must miss every pixel center drawn.
 					let reach = if aligned { 0.0 } else { self.clip_pad(surf) };
-					if !rect.outset(-reach).contains_rect(&trimmed) {
+					if rect.outset(-reach).contains_rect(&trimmed) {
+						// Completely inside the flat interior of this square clip.
+					} else if allow_extra && frac.is_none() && first == NONE {
+						frac = Some((rect, clip));
+					} else if allow_extra && frac.is_none() && second == NONE {
+						second = clip;
+					} else {
 						return None;
 					}
 				}
-			} else if rounded == NONE {
-				rounded = clip;
+			} else if first == NONE {
+				if let Some((_, frac_clip)) = frac.take() {
+					// Promote the previously seen fractional square clip into the
+					// second clip slot so both clip orders narrow cleanly.
+					first = clip;
+					second = frac_clip;
+				} else {
+					first = clip;
+				}
+			} else if allow_extra && second == NONE {
+				second = clip;
 			} else {
 				return None;
 			}
@@ -577,7 +624,7 @@ impl Canvas {
 			}
 			clip = parent;
 		}
-		(!trimmed.is_empty()).then_some((rounded, trimmed))
+		(!trimmed.is_empty()).then_some((first, second, frac.map(|(r, _)| r), trimmed))
 	}
 
 	/// Whether `c`'s mask steps: two neighboring stops share an offset, or it
@@ -657,7 +704,7 @@ impl Canvas {
 			} else if pipe == Pipe::Shadow {
 				if p.p0[0] * surf.scale < 0.1 {
 					Pipe::ShadowSharp
-				} else if p.clip == NONE && p.p0[1] <= 0.5 {
+				} else if p.p0[1] <= 0.5 {
 					Pipe::ShadowSimple
 				} else {
 					pipe
@@ -867,9 +914,82 @@ impl Canvas {
 		if paint == NONE && color.0[3] <= 0.0 {
 			return;
 		}
+		let atlas_candidate = if self.compact
+			&& coverage.1 == Edges::Smooth
+			&& surf.single_sample
+			&& transform.translation.is_finite()
+		{
+			quantize_path_translation(transform.translation, surf.origin, surf.scale).map(
+				|([ix, iy], phase)| {
+					let rule = if stroke.is_some() {
+						FillRule::NonZero
+					} else {
+						coverage.0
+					};
+					let shape = path_shape_key(path, rule, stroke, transform.matrix2, surf.scale);
+					let key = path_atlas_key(shape, phase);
+					(ix, iy, phase, rule, shape, key)
+				},
+			)
+		} else {
+			None
+		};
+		if let Some((ix, iy, _, _, shape, key)) = atlas_candidate {
+			match sh.atlas.lookup_path(key) {
+				PathLookup::Empty => return,
+				PathLookup::Placed(slot) => {
+					let cw = (slot.w - 2) as f32;
+					let ch = (slot.h - 2) as f32;
+					let inv_scale = 1.0 / surf.scale;
+					let quad = Rect::new(
+						(ix + slot.ox) as f32 * inv_scale + surf.origin.x,
+						(iy + slot.oy) as f32 * inv_scale + surf.origin.y,
+						cw * inv_scale,
+						ch * inv_scale,
+					);
+					if !quad.intersects(&surf.visible()) {
+						return;
+					}
+					self
+						.caches
+						.path_atlas
+						.note_hit(shape, slot.page_set(), sh.frame);
+					let uv = [slot.x as f32 + 1.0, slot.y as f32 + 1.0, cw, ch];
+					let mut p = prim(kind::PATH_ATLAS);
+					p.quad = quad;
+					p.paint = paint;
+					p.color = color;
+					p.r0 = uv;
+					p.r1 = [slot.page as f32, 0.0, 0.0, 0.0];
+					if paint != NONE {
+						let inverse = transform.inverse();
+						p.p0 = inverse.matrix2.to_cols_array();
+						p.p1 = [inverse.translation.x, inverse.translation.y, 0.0, 0.0];
+					}
+					self.push_prim(surf, p, Tex::Dummy);
+					return;
+				},
+				PathLookup::Absent => {},
+			}
+		}
 		let Some((bounds, base)) = self.push_path(surf, path, coverage, stroke, transform) else {
 			return;
 		};
+		if let Some((_, _, phase, rule, _, key)) = atlas_candidate
+			&& bounds.w * surf.scale <= 128.0
+			&& bounds.h * surf.scale <= 128.0
+		{
+			self.caches.path_atlas.note_visible_miss(
+				key,
+				path,
+				rule,
+				stroke,
+				transform.matrix2,
+				surf.scale,
+				phase,
+				sh.frame,
+			);
+		}
 		let inverse = transform.inverse();
 		let mut p = prim(kind::PATH);
 		p.quad = bounds;
@@ -1415,7 +1535,17 @@ impl Canvas {
 			if shape.is_empty() {
 				return;
 			}
-			(shape, box_radii.spread(s.spread), shape.outset(3.0 * sigma + 1.0 / scale))
+			let a = s.color.a() * surf.alpha;
+			let reach = if a <= 0.05 {
+				2.05
+			} else if a <= 0.15 {
+				2.35
+			} else if a <= 0.35 {
+				2.65
+			} else {
+				3.0
+			};
+			(shape, box_radii.spread(s.spread), shape.outset(reach * sigma + 1.0 / scale))
 		};
 		if !quad.intersects(&surf.visible()) {
 			return;

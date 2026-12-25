@@ -117,6 +117,7 @@ use crate::{
 	gpu::{self, Bind, BufferUses, Load, PassDesc, TextureCopy, TextureDesc, Uses},
 	gpu_types::{Comp, FParams, Globals, Prim, fmode},
 	memory::{CanvasMemory, FragmentMemory},
+	path::{PathAtlasQueue, PathMemo, TileCache, rasterize_path_mask},
 	renderer::{
 		BackdropAtlas, BackdropEntry, CacheEntry, Draw, Op, Pipe, Raster, SLOT, Shared, SharedRef,
 		TARGET_FORMAT, Target, Tex, create_sense_target, create_target, shared_mut,
@@ -788,9 +789,12 @@ pub struct TargetPool {
 pub struct LayerCaches {
 	/// Path tile bins of recent plans, reused by paths drawn again, and the
 	/// scratch preparing new ones.
-	pub(crate) path_tiles:       crate::path::TileCache,
+	pub(crate) path_tiles:       TileCache,
 	/// Two-row headers for the path placements prepared in the shared store.
-	pub(crate) path_memo:        crate::path::PathMemo,
+	pub(crate) path_memo:        PathMemo,
+	/// Two-frame visible admission queue for small smooth paths entering the
+	/// mono glyph atlas.
+	pub(crate) path_atlas:       PathAtlasQueue,
 	pub(crate) cache:            HashMap<u64, CacheEntry>,
 	/// Cached backdrop-filter results by input key.
 	pub(crate) backdrops:        HashMap<u64, BackdropEntry>,
@@ -1149,8 +1153,9 @@ impl Canvas {
 				sense:        None,
 			},
 			caches:   LayerCaches {
-				path_tiles:       crate::path::TileCache::default(),
-				path_memo:        crate::path::PathMemo::default(),
+				path_tiles:       TileCache::default(),
+				path_memo:        PathMemo::default(),
+				path_atlas:       PathAtlasQueue::default(),
 				cache:            HashMap::default(),
 				backdrops:        HashMap::default(),
 				backdrop_atlases: HashMap::default(),
@@ -1196,6 +1201,32 @@ impl Canvas {
 			scene,
 			scale,
 		);
+		if !self.compact {
+			return;
+		}
+		let frame = sh.frame;
+		let (used_pages, pending) = self.caches.path_atlas.begin_prepass(frame);
+		if used_pages != 0 {
+			sh.atlas.touch(used_pages, frame);
+		}
+		for req in pending {
+			sh.atlas.get_path(
+				gpu,
+				req.key,
+				|max| {
+					rasterize_path_mask(
+						&req.path,
+						req.rule,
+						req.stroke.as_ref(),
+						req.linear,
+						req.scale,
+						req.phase,
+						max,
+					)
+				},
+				frame,
+			);
+		}
 	}
 
 	/// Places the glyphs of `recording` in serial atlas order. When the same

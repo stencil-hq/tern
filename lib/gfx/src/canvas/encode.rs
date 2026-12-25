@@ -520,7 +520,7 @@ impl Canvas {
 						debug_assert!(false, "planned extract renders into unresolved target {target:?}");
 						continue;
 					}
-					let plain = slots.iter().all(|&(p, _)| {
+					let plain_1x = slots.iter().all(|&(p, _)| {
 						self
 							.bufs
 							.fparams
@@ -529,6 +529,16 @@ impl Canvas {
 								fp.mode == fmode::EXTRACT && fp.v[1][3] <= 1.0 && (fp.flags & 2) == 0
 							})
 					});
+					let plain_2x = !plain_1x
+						&& slots.iter().all(|&(p, _)| {
+							self
+								.bufs
+								.fparams
+								.get(p as usize / SLOT as usize)
+								.is_some_and(|fp| {
+									fp.mode == fmode::EXTRACT && fp.v[1][3] == 2.0 && (fp.flags & 2) == 0
+								})
+						});
 					let mut pass = if *target == Tex::Sense && std::mem::replace(&mut sensed, true) {
 						let mut pass = commands.pass(&PassDesc::new(
 							"stencil sense",
@@ -541,8 +551,10 @@ impl Canvas {
 						self.begin_cleared(env, commands, *target, Some(*extent))
 					};
 					backdrop_passes += 1;
-					pass.pipeline(if plain {
+					pass.pipeline(if plain_1x {
 						&env.sh.pipes.extract_1x
+					} else if plain_2x {
+						&env.sh.pipes.extract_2x
 					} else {
 						&base.filter
 					});

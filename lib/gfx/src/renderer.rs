@@ -176,8 +176,7 @@ pub enum Pipe {
 	/// A box shadow too sharp to blur (under a tenth of a device px of sigma),
 	/// its instance read once per vertex.
 	ShadowSharp,
-	/// An unclipped blurred outer box shadow, its instance read once per
-	/// vertex.
+	/// Outer rounded/superellipse box shadows fetched once per vertex.
 	ShadowSimple,
 	/// Layer/backdrop composite with a blend mode.
 	Comp(BlendMode),
@@ -192,6 +191,8 @@ pub enum Pipe {
 	SolidPath,
 	/// Painted retained path with only rounded clips.
 	PaintedPath,
+	/// Solid smooth path rasterized into the mono glyph atlas.
+	PathAtlas,
 	/// Normal-blend composite whose shape and clips are rounded rects (no
 	/// `ShapeSet` or retained path), reading its instance once per vertex.
 	CompPathless,
@@ -593,6 +594,9 @@ pub struct Pipelines {
 	pub(crate) base:          Raster,
 	/// [`Raster::filter`] of `base` narrowed to 1:1 backdrop extraction.
 	pub(crate) extract_1x:    gpu::Pipeline,
+	/// [`Raster::filter`] of `base` narrowed to 2:1 box-filtered backdrop
+	/// extraction.
+	pub(crate) extract_2x:    gpu::Pipeline,
 	/// Multisampled pipelines for [`Op::Pass`]es while MSAA is on.
 	msaa:                     Option<Raster>,
 	/// Pipelines drawing a window frame's root canvas straight into a
@@ -1389,6 +1393,21 @@ impl Pipelines {
 			}
 			.desc(),
 		);
+		let extract_2x = device.pipeline(
+			&Spec {
+				label:    "stencil extract 2x",
+				layout:   &filter_layout,
+				module:   &filter_module,
+				vs:       "vs_full",
+				fs:       "fs_extract_2x",
+				format:   TARGET_FORMAT,
+				blend:    None,
+				topology: Topology::Triangles,
+				samples:  1,
+				pathless: false,
+			}
+			.desc(),
+		);
 		#[cfg_attr(not(target_os = "ios"), expect(unused_mut, reason = "iOS adds its drawables"))]
 		let mut pipes = Self {
 			main_layout,
@@ -1397,6 +1416,7 @@ impl Pipelines {
 			filter_module,
 			base,
 			extract_1x,
+			extract_2x,
 			msaa: None,
 			drawables: Vec::new(),
 			blit: HashMap::default(),
@@ -2257,6 +2277,7 @@ struct CompactRaster {
 	shape:        gpu::Pipeline,
 	path:         gpu::Pipeline,
 	painted_path: gpu::Pipeline,
+	path_atlas:   gpu::Pipeline,
 	paints:       Vec<Option<gpu::Pipeline>>,
 	composites:   [(BlendMode, gpu::Pipeline); 7],
 }
@@ -2278,8 +2299,12 @@ impl CompactRaster {
 		let mut painted_path = painted.desc();
 		painted_path.label = "stencil painted path";
 		painted_path.fragment = "fs_painted_path";
-		let [fill, shape, path, painted_path] =
-			device.pipelines([painted.desc(), shape, path, painted_path]);
+		let mut path_atlas = painted.desc();
+		path_atlas.label = "stencil path atlas";
+		path_atlas.vertex = "vs_path_atlas";
+		path_atlas.fragment = "fs_path_atlas";
+		let [fill, shape, path, painted_path, path_atlas] =
+			device.pipelines([painted.desc(), shape, path, painted_path, path_atlas]);
 		let descs = blends.map(|(mode, spec)| {
 			let mut desc = flat.desc();
 			desc.label = spec.label;
@@ -2293,7 +2318,7 @@ impl CompactRaster {
 		let mut built = device.pipelines(descs).into_iter();
 		let composites =
 			blends.map(|(mode, _)| (mode, built.next().expect("one pipeline per blend")));
-		Self { fill, shape, path, painted_path, composites, paints: Vec::new() }
+		Self { fill, shape, path, painted_path, path_atlas, composites, paints: Vec::new() }
 	}
 
 	fn composite(&self, mode: BlendMode) -> &gpu::Pipeline {
@@ -2581,7 +2606,7 @@ impl Raster {
 			samples,
 			pathless: true,
 		};
-		let text = simple("stencil text", "vs_prim", "fs_text");
+		let text = simple("stencil text", "vs_text", "fs_text");
 		// Component alpha with one source a pass (no dual-source blending):
 		// the first pass multiplies each channel of the target by one minus
 		// its coverage, the second adds the ink, so each channel blends over
@@ -2610,10 +2635,7 @@ impl Raster {
 		let image = Spec { pathless: false, ..simple("stencil image", "vs_image", "fs_image") };
 		let shadow = simple("stencil shadow", "vs_prim", "fs_shadow");
 		let shadow_sharp = simple("stencil shadow sharp", "vs_shadow_sharp", "fs_shadow_sharp");
-		let shadow_simple = Spec {
-			pathless: false,
-			..simple("stencil shadow simple", "vs_shadow_simple", "fs_shadow_simple")
-		};
+		let shadow_simple = simple("stencil shadow simple", "vs_shadow_simple", "fs_shadow_simple");
 		let filter = Spec {
 			label: "stencil filter",
 			layout: filter_layout,
@@ -2859,6 +2881,7 @@ impl Raster {
 			Pipe::ShapeFill => &self.compact.as_ref().unwrap().shape,
 			Pipe::SolidPath => &self.compact.as_ref().unwrap().path,
 			Pipe::PaintedPath => &self.compact.as_ref().unwrap().painted_path,
+			Pipe::PathAtlas => &self.compact.as_ref().unwrap().path_atlas,
 			Pipe::PaintedFill(None) => &self.compact.as_ref().unwrap().fill,
 			Pipe::PaintedFill(Some(kind)) => self.compact.as_ref().unwrap().paints[kind.slot()]
 				.as_ref()

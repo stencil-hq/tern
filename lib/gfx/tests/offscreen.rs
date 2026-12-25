@@ -12,7 +12,7 @@ use stencil_gfx::{
 	Rect, RenderOptions, Renderer, Sampling, Scene, Shadow, Shape, ShapeSet, Stop, StrokeStyle,
 	Vibrancy, VibrancyLevel,
 };
-use stencil_math::{Mat4, Vec2, Vec3};
+use stencil_math::{Affine2, Mat4, Vec2, Vec3};
 
 use super::test_gpu;
 
@@ -474,6 +474,9 @@ test_gpu::batch!(shared_device_pixel_regressions:
 	glass_seeding_a_coarse_raster_fills_its_outer_texels,
 	a_vastly_minified_backdrop_keeps_its_antialiased_edge,
 	msaa_backdrops_read_alike_clipped_and_unclipped,
+	comp_two_clips_matches_direct_fill,
+	path_atlas_fractional_translation_stays_crisp,
+	rotating_and_offscreen_paths_do_not_grow_glyph_atlas,
 );
 
 const RED: Rgba = Rgba::new(1.0, 0.0, 0.0, 1.0);
@@ -3411,4 +3414,111 @@ fn msaa_backdrops_read_alike_clipped_and_unclipped() {
 		let (a, b) = (whole[at].0[0], clipped[at].0[0]);
 		assert!(a.abs_diff(b) <= 1, "column {x}: {a} against {b} clipped");
 	}
+}
+
+/// Narrowed two-clip composites (`CompRRect`) must take the minimum coverage
+/// of the two clips — matching a direct primitive fill — both for coincident
+/// rounded clips and for mixed rounded + fractional-square clips in either
+/// order.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn comp_two_clips_matches_direct_fill() {
+	let make = |clips: &[(Rect, Radii)], layered: bool| {
+		let mut scene = Scene::new(Rgba8::TRANSPARENT);
+		for &(rect, radii) in clips {
+			scene.push_clip(rect, radii);
+		}
+		if layered {
+			let mut layer = Layer::new(Rect::new(0.0, 0.0, 64.0, 64.0));
+			layer.filters.push(Filter::Blur(1.0));
+			scene.push_layer(layer);
+			scene.fill(Rect::new(0.0, 0.0, 64.0, 64.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+			scene.pop_layer();
+		} else {
+			scene.fill(Rect::new(0.0, 0.0, 64.0, 64.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+		}
+		for _ in clips {
+			scene.pop_clip();
+		}
+		scene
+	};
+	let rounded = (Rect::new(4.5, 4.5, 55.0, 55.0), Radii::all(10.0));
+	let frac_sq = (Rect::new(4.5, 8.5, 55.0, 47.0), Radii::ZERO);
+	let cases: [(&str, [(Rect, Radii); 2]); 3] = [
+		("coincident rounded", [rounded, rounded]),
+		("rounded outer + frac square inner", [rounded, frac_sq]),
+		("frac square outer + rounded inner", [frac_sq, rounded]),
+	];
+	for (label, clips) in cases {
+		let layered = render(&make(&clips, true), 64, 64, Rgba::TRANSPARENT);
+		let direct = render(&make(&clips, false), 64, 64, Rgba::TRANSPARENT);
+		for y in 0..64 {
+			for x in 0..64 {
+				let a = layered.pixel(x, y).0[3];
+				let b = direct.pixel(x, y).0[3];
+				assert!(
+					a.abs_diff(b) <= 1,
+					"{label} at ({x},{y}): layer alpha {a} != direct fill alpha {b}"
+				);
+			}
+		}
+	}
+}
+
+/// A small smooth path placed at a fractional translation that lands on the
+/// device pixel grid must stay crisp (not blurred by bilinear resampling) once
+/// promoted into the mono glyph atlas.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn path_atlas_fractional_translation_stays_crisp() {
+	let gpu = test_gpu::device().expect("GPU device");
+	let bar = PathBuilder::from_rect(Rect::new(4.5, 2.0, 2.0, 8.0)).unwrap();
+	let mut reference = Scene::new(Rgba8::TRANSPARENT);
+	reference.fill(Rect::new(5.0, 2.0, 2.0, 8.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+	let expected = render(&reference, 16, 12, Rgba::TRANSPARENT);
+
+	let mut renderer = Renderer::new(&gpu);
+	// Render 4 frames with varying unrelated pixels so damage forces replanning
+	// and frame 3+ draws the bar through `Pipe::PathAtlas`.
+	for frame in 0..4u32 {
+		let mut scene = Scene::new(Rgba8::TRANSPARENT);
+		scene.fill(
+			Rect::new(14.0, (frame % 4) as f32, 1.0, 1.0),
+			Radii::ZERO,
+			&Paint::Solid(Rgba::WHITE),
+		);
+		scene.fill_path(
+			&bar,
+			FillRule::NonZero,
+			Affine2::from_translation(Vec2::new(0.5, 0.0)),
+			&Paint::Solid(Rgba::WHITE),
+		);
+		let img = renderer.render_to_image(&gpu, &scene, &mut Blocks, 16, 12, 1.0, Rgba::TRANSPARENT);
+		let row: Vec<u8> = (3..9).map(|x| img.pixel(x, 6).0[3]).collect();
+		let exp: Vec<u8> = (3..9).map(|x| expected.pixel(x, 6).0[3]).collect();
+		assert_eq!(row, exp, "frame {frame}: fractional path blurred ({row:?} != {exp:?})");
+	}
+}
+
+/// Continuously rotating paths and offscreen paths must not be admitted to the
+/// mono glyph atlas or grow `Memory::glyphs`.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn rotating_and_offscreen_paths_do_not_grow_glyph_atlas() {
+	let gpu = test_gpu::device().expect("GPU device");
+	let shape = PathBuilder::from_rect(Rect::new(-25.0, -25.0, 50.0, 50.0)).unwrap();
+	let mut renderer = Renderer::new(&gpu);
+	for i in 0..60u32 {
+		let mut scene = Scene::new(Rgba8::TRANSPARENT);
+		let angle = i as f32 * 0.001;
+		let transform = Affine2::from_translation(Vec2::new(40.0, 40.0)) * Affine2::from_angle(angle);
+		scene.fill_path(&shape, FillRule::NonZero, transform, &Paint::Solid(Rgba::WHITE));
+		// Static path far offscreen.
+		scene.fill_path(
+			&shape,
+			FillRule::NonZero,
+			Affine2::from_translation(Vec2::new(5000.0, 5000.0)),
+			&Paint::Solid(Rgba::WHITE),
+		);
+		let _ = renderer.render_to_image(&gpu, &scene, &mut Blocks, 80, 80, 1.0, Rgba::TRANSPARENT);
+	}
+	let glyphs = renderer.memory(0).glyphs;
+	assert!(glyphs <= 512 * 1024, "rotating/offscreen paths grew glyph atlas to {glyphs} bytes");
 }
