@@ -65022,7 +65022,7 @@ tr = "omp’nin mesaj alanında {shift} ve ok tuşlarıyla ya da sürükleyerek 
 uk = "Виділяйте за допомогою {shift} і стрілок або перетягуванням у полі введення omp, потім друкуйте поверх, {cut}, {copy} або {select_all}; {undo} скасовує дію, а не призупиняє omp. Коли вимкнено або в режимі Vim, усі клавіші йдуть програмі."
 ur = "omp کے کمپوزر میں {shift} اور تیر والی کلیدوں سے یا گھسیٹ کر منتخب کریں، پھر اس پر ٹائپ کریں، {cut}، {copy} یا {select_all} دبائیں؛ {undo} omp کو معطل کرنے کے بجائے عمل واپس کرتا ہے۔ بند ہو، یا Vim موڈ میں، ہر کلید پروگرام کو جاتی ہے۔"
 vi = "Chọn bằng {shift} và các phím mũi tên hoặc bằng cách kéo trong trình soạn thảo của omp, rồi gõ đè lên, {cut}, {copy} hoặc {select_all}; {undo} sẽ hoàn tác thay vì tạm dừng omp. Khi tắt, hoặc ở chế độ Vim, mọi phím đều chuyển đến chương trình."
-zh-Hans = "在 omp 的输入区中使用 {shift} 加方向键或拖动选中内容，然后可直接键入替换，或执行{cut}、{copy}、{select_all}；{undo} 将执行撤销而非挂起 omp。关闭此项或处于 Vim 模式时，所有按键都会直接发送给程序。"
+zh-Hans = "在 omp 的输入区中使用 {shift} 加方向键或拖动选中内容，然后可直接键入替换，或按 {cut}、{copy}、{select_all}；按 {undo} 会撤销，而不会挂起 omp。关闭此项或处于 Vim 模式时，所有按键都会直接发送给程序。"
 zh-Hant = "在 omp 的編輯器中，用 {shift} 加方向鍵或拖曳來選取，然後直接輸入覆寫，或使用 {cut}、{copy}、{select_all}；{undo} 會復原而不是暫停 omp。關閉時或在 Vim 模式下，所有按鍵都會傳給程式。"
 
 [prefs.pages.copy_value]

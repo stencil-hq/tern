@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Simplified Chinese had misleading text for files that failed in a project replace, disassembler jump history, omp composer shortcuts and running commands
+
 ## 1.0.4
 
 ### Added
