@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use stencil_acp::{acp, traffic};
 use tern_sdk::wire;
 
-use super::{App, CLAUDE, LogView, Ui};
+use super::{App, CLAUDE, LogView, Ui, requests::SettingOrigin};
 use crate::{
 	Exit,
 	config::{choices, select_of},
@@ -106,7 +106,7 @@ impl App {
 			"model" if arg.is_empty() => self.open_model(),
 			"model" => self.apply_model(arg),
 			"mode" if arg.is_empty() => self.open_mode(),
-			"mode" => self.apply_mode(arg, true),
+			"mode" => self.apply_mode(arg, SettingOrigin::UserPick),
 			"config" => {
 				if self.transcript.session.config.is_empty() {
 					self.transcript.notice(
@@ -405,7 +405,7 @@ impl App {
 			.filter(|m| m.available_modes.len() > 1)
 		{
 			let id = next_mode(modes, self.transcript.session.mode.as_deref());
-			return self.set_mode(id, true);
+			return self.set_mode(id, SettingOrigin::UserPick);
 		}
 		self.cycle_option(&acp::SessionConfigOptionCategory::Mode);
 	}

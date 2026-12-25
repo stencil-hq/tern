@@ -11,6 +11,7 @@ use std::{
 use flume::{Receiver, Sender};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
+use stencil_acp::registry::write_atomic;
 use stencil_hash::HashMap;
 use stencil_thread::{Builder, Qos, Wake};
 
@@ -71,7 +72,7 @@ pub(crate) fn save_chat_settings(
 	let Some(path) = chat_file(state_dir, session) else {
 		return Ok(());
 	};
-	write_saved(&path, &serde_json::to_vec(settings)?)
+	write_atomic(&path, &serde_json::to_vec(settings)?)
 }
 
 /// `<state_dir>/agy/<session>.json`; none for an id the agent sent that could
@@ -93,7 +94,7 @@ pub(crate) fn picked_mode(state_dir: &Path) -> Option<String> {
 
 /// Saves `mode` for [`picked_mode`].
 pub(crate) fn save_picked_mode(state_dir: &Path, mode: &str) -> io::Result<()> {
-	write_saved(&state_dir.join("agy-mode"), mode.as_bytes())
+	write_atomic(&state_dir.join("agy-mode"), mode.as_bytes())
 }
 
 /// The text saved at `path`; `None` when there is none or it can't be read.
@@ -107,17 +108,6 @@ fn read_saved(path: &Path) -> Option<String> {
 			None
 		},
 	}
-}
-
-/// Replaces the file at `path` through a temporary one, so a crash leaves its
-/// old or its new content.
-fn write_saved(path: &Path, bytes: &[u8]) -> io::Result<()> {
-	if let Some(dir) = path.parent() {
-		std::fs::create_dir_all(dir)?;
-	}
-	let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-	std::fs::write(&temp, bytes)?;
-	std::fs::rename(&temp, path)
 }
 
 /// One batch of new records and the child's current state (`Pending` if

@@ -1288,6 +1288,16 @@ fn a_saved_antigravity_model_lands_before_the_launch_prompt() {
 	]);
 }
 
+/// Antigravity's `name` option over `values`, set to the first.
+fn select(name: &str, values: &[&str]) -> Value {
+	let options: Vec<Value> = values
+		.iter()
+		.map(|v| json!({"value": v, "name": v}))
+		.collect();
+	json!({"id": name, "name": name, "category": name, "type": "select",
+		"currentValue": values[0], "options": options})
+}
+
 /// An Antigravity chat seen from the agent, which opens every session, loaded
 /// ones included, on its defaults.
 struct Agy {
@@ -1343,14 +1353,6 @@ impl Agy {
 		let request = self.next();
 		let method = request["method"].as_str().expect("a method");
 		assert!(method.starts_with("session/"), "not a session request: {request}");
-		let select = |name: &str, values: &[&str]| {
-			let options: Vec<Value> = values
-				.iter()
-				.map(|v| json!({"value": v, "name": v}))
-				.collect();
-			json!({"id": name, "name": name, "category": name, "type": "select",
-				"currentValue": values[0], "options": options})
-		};
 		let modes = ["default", "auto", "plan"].map(|m| json!({"id": m, "name": m}));
 		let session = json!({
 			"sessionId": id,
@@ -1416,6 +1418,57 @@ impl Agy {
 	}
 }
 
+#[test]
+fn a_launch_effort_lands_once_the_saved_antigravity_model_offers_it() {
+	let state = tempfile::tempdir().expect("state");
+	customized_agy_chat(state.path());
+	let mut chat = Agy::launch(state.path(), "a", |launch| {
+		launch.start = crate::Start::Resume("a".to_owned());
+		launch.effort = Some("xhigh".to_owned());
+	});
+	let model = chat.next();
+	assert_eq!(model["params"]["value"], "m2");
+	assert_eq!(chat.settings(1), ["mode=plan"]);
+	let options = [select("model", &["m2"]), select("thought_level", &["high", "xhigh"])];
+	chat.respond(&model, Ok(json!({"configOptions": options})));
+	assert_eq!(chat.settings(1), ["thought_level=xhigh"]);
+}
+
+#[test]
+fn a_reply_for_the_antigravity_chat_left_behind_changes_nothing_in_the_open_one() {
+	let state = tempfile::tempdir().expect("state");
+	customized_agy_chat(state.path());
+	let mut chat = Agy::resume(state.path(), "a");
+	let model = chat.next();
+	let mode = chat.next();
+	chat.chat.app.reopen(acp::SessionId::new("b"));
+	chat.open("b");
+	let options = [select("model", &["m2"]), select("thought_level", &["high", "medium", "low"])];
+	chat.respond(&model, Ok(json!({"configOptions": options})));
+	chat.respond(&mode, Ok(json!({})));
+	// `a`'s thought level is not sent to `b`, whose own levels stay.
+	chat.prompt();
+	chat.chat.app.cycle_effort();
+	assert_eq!(chat.settings(1), ["thought_level=low"]);
+	// The reply's level never replaced the one `a` was still restoring.
+	let mut a = Agy::resume(state.path(), "a");
+	assert_eq!(a.settings(3), ["model=m2", "mode=plan", "thought_level=low"]);
+}
+
+#[test]
+fn an_antigravity_chat_gets_back_the_values_the_agent_answered_with() {
+	let state = tempfile::tempdir().expect("state");
+	let mut chat = Agy::new(state.path(), "a");
+	chat.chat.app.local(&mut chat.chat.ui, "model", "m2");
+	let model = chat.next();
+	// The new model comes on its own thought level, which only the answer
+	// tells.
+	let options = [select("model", &["m2"]), select("thought_level", &["low", "high"])];
+	chat.respond(&model, Ok(json!({"configOptions": options})));
+	let mut a = Agy::resume(state.path(), "a");
+	assert_eq!(a.settings(2), ["model=m2", "thought_level=low"]);
+}
+
 /// Session `a` set to model `m2`, mode `plan` and thought level `low`.
 fn customized_agy_chat(state: &Path) -> Agy {
 	let mut chat = Agy::new(state, "a");
@@ -1463,7 +1516,7 @@ fn a_model_given_at_launch_wins_over_the_resumed_chats() {
 		launch.start = crate::Start::Resume("a".to_owned());
 		launch.model = Some("m3".to_owned());
 	});
-	assert_eq!(chat.settings(3), ["model=m3", "thought_level=low", "mode=plan"]);
+	assert_eq!(chat.settings(3), ["model=m3", "mode=plan", "thought_level=low"]);
 }
 
 #[test]

@@ -10,11 +10,12 @@ use stencil_acp::{
 
 use super::{
 	App, Ui,
-	requests::{Cancel, Pending, Request},
+	requests::{Cancel, Pending, Request, SettingOrigin},
 	session::Opened,
 	sign_in::{AuthNeed, auth_need, merge_methods},
 };
 use crate::{
+	config::select_of,
 	model::{CardAction, Tone},
 	osc,
 	overlay::Feed,
@@ -220,24 +221,39 @@ impl App {
 				self.overlays.close(auth::KEY);
 				self.signed_in(ui);
 			},
-			Pending::SetMode { mode, picked } => {
+			Pending::SetMode { mode, origin } => {
 				let category = acp::SessionConfigOptionCategory::Mode;
-				self.setting_accepted(&request.params, category, &mode.0, picked);
-				if let Some(modes) = &mut self.session.modes {
+				self.setting_accepted(&request.params, category, &mode.0, origin);
+				if self.answers_open_session(&request.params)
+					&& let Some(modes) = &mut self.session.modes
+				{
 					modes.current_mode_id = mode;
 				}
 				self.drain_queue(ui);
 			},
 			// A prompt held for the model goes once its thinking level, sent
 			// now, is answered too.
-			Pending::SetConfig { setting, effort, picked } => {
-				if let Ok(r) = serde_json::from_value::<acp::SetSessionConfigOptionResponse>(result) {
-					self.transcript.session.config = r.config_options;
+			Pending::SetConfig { setting, effort, origin } => {
+				let open = self.answers_open_session(&request.params);
+				let reply = serde_json::from_value::<acp::SetSessionConfigOptionResponse>(result).ok();
+				if let Some((category, asked)) = setting {
+					// The agent's own value, which can differ from the one asked
+					// for.
+					let value = reply
+						.as_ref()
+						.and_then(|r| select_of(&r.config_options, &category))
+						.map_or(asked, |(_, select)| select.current_value.clone());
+					self.setting_accepted(&request.params, category, &value.0, origin);
 				}
-				if let Some((category, value)) = setting {
-					self.setting_accepted(&request.params, category, &value.0, picked);
+				if let Some(reply) = reply {
+					if let Some(session) = request.params["sessionId"].as_str() {
+						self.save_current_settings(session, &reply.config_options, effort.is_some());
+					}
+					if open {
+						self.transcript.session.config = reply.config_options;
+					}
 				}
-				if let Some(effort) = effort {
+				if open && let Some(effort) = effort {
 					self.apply_effort(&effort.0);
 				}
 				self.drain_queue(ui);
@@ -263,16 +279,29 @@ impl App {
 			},
 			Pending::SetLegacyModel { model, effort } => {
 				let category = acp::SessionConfigOptionCategory::Model;
-				self.setting_accepted(&request.params, category, &model, false);
-				if let Some(models) = &mut self.session.legacy {
-					models.current = model;
-				}
-				if let Some(effort) = effort {
-					self.apply_effort(&effort.0);
+				self.setting_accepted(&request.params, category, &model, SettingOrigin::Automatic);
+				if self.answers_open_session(&request.params) {
+					if let Some(models) = &mut self.session.legacy {
+						models.current = model;
+					}
+					if let Some(effort) = effort {
+						self.apply_effort(&effort.0);
+					}
 				}
 				self.drain_queue(ui);
 			},
 		}
+	}
+
+	/// Whether `params` name the session the chat is on. A reply can come after
+	/// the picker moved to another chat: it is saved for the chat that asked
+	/// and changes nothing in this one.
+	fn answers_open_session(&self, params: &Value) -> bool {
+		self
+			.session
+			.id
+			.as_ref()
+			.is_some_and(|id| params["sessionId"].as_str() == Some(&*id.0))
 	}
 
 	/// An answer that didn't parse.

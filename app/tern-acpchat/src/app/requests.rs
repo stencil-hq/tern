@@ -40,8 +40,8 @@ pub(super) enum Pending {
 	SetMode {
 		/// The mode.
 		mode:   acp::SessionModeId,
-		/// The user chose it, so new chats start in it once it is accepted.
-		picked: bool,
+		/// Who chose it.
+		origin: SettingOrigin,
 	},
 	/// `session/set_config_option`; once it is answered, thought level
 	/// `effort` (the model switcher's, after its model).
@@ -51,9 +51,8 @@ pub(super) enum Pending {
 		setting: Option<(acp::SessionConfigOptionCategory, acp::SessionConfigValueId)>,
 		/// The thought level's value to set next.
 		effort:  Option<acp::SessionConfigValueId>,
-		/// The user chose the value. A mode chosen this way is what new chats
-		/// start in once it is accepted.
-		picked:  bool,
+		/// Who chose the value.
+		origin:  SettingOrigin,
 	},
 	/// `_session/steering` of the steer out (`Prompts::steering`).
 	Steer,
@@ -73,6 +72,17 @@ pub(super) enum Pending {
 		/// The thought level's value to set next.
 		effort: Option<acp::SessionConfigValueId>,
 	},
+}
+
+/// Who chose the value a setting request carries.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SettingOrigin {
+	/// The user, just now. A mode chosen this way is what new Antigravity
+	/// chats start in once it is accepted.
+	UserPick,
+	/// Anything that new chats don't follow: a launch flag, a saved setting or
+	/// the model switcher.
+	Automatic,
 }
 
 impl Pending {
@@ -329,6 +339,19 @@ impl Requests {
 	pub(super) fn answered(&mut self, id: u64) -> Option<Request> {
 		self.abandoned.remove(&id);
 		self.pending.remove(&id)
+	}
+
+	/// Whether a request in flight for session `session` is still to set its
+	/// `category` setting.
+	pub(super) fn still_sets(
+		&self,
+		session: &str,
+		category: &acp::SessionConfigOptionCategory,
+	) -> bool {
+		self
+			.pending
+			.values()
+			.any(|r| r.params["sessionId"].as_str() == Some(session) && r.what.sets(category))
 	}
 
 	/// Whether one of our requests in flight is one `picks` chooses.
