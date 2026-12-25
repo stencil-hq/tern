@@ -2215,6 +2215,10 @@ export type GitChangedEvent = {
 	repo: string,
 }
 
+--- Window only: `settings_changed` payload, empty: something `cx.settings` reads changed in this window. Read the
+--- current values with `cx.settings:get`.
+export type SettingsChangedEvent = {}
+
 --- Window only: `float_moved` payload: a drag or throw let a floating block go. Keyboard moves and plugin calls
 --- don't fire it.
 export type FloatMovedEvent = {
@@ -3349,7 +3353,7 @@ declare tern: {
 	--- Window: `window_start(cx: WindowCx)` and `(ev, cx: WindowCx)`
 	--- for `focus`, `pane_created`, `pane_closed` (PaneLifecycleEvent), `tab_created`, `tab_closed` (TabEvent), `command_started`, `command_finished`, `cwd`,
 	--- `title`, `agent_finished`, `agent_state` (AgentStateEvent), `review_changed` (ReviewChangedEvent),
-	--- `git_changed` (GitChangedEvent),
+	--- `git_changed` (GitChangedEvent), `settings_changed` (SettingsChangedEvent),
 	--- `float_moved` (FloatMovedEvent), `split_resized` (SplitResizedEvent), `zoom_changed` (ZoomChangedEvent), `session_ended` (SessionEndedEvent), `budget`
 	--- (BudgetEvent), `canvas_action(ev: CanvasAction, cx) -> boolean?` (truthy consumes the owner's click),
 	--- `canvas_resized` (CanvasResized; every owner handler runs),

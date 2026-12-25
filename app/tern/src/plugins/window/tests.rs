@@ -1,5 +1,8 @@
 use super::*;
-use crate::{session::Session, settings::Settings};
+use crate::{
+	session::Session,
+	settings::{Settings, TabOrientation},
+};
 
 /// A Files pane button registered again under its id keeps its place
 /// with the new title and run; an unknown icon reads as `puzzle`; a
@@ -1647,6 +1650,94 @@ fn refresh(app: &mut Tern, root: &Place) {
 	until(app, |app| reads(app) > before);
 	app.poll();
 	app.poll();
+}
+
+/// A plugin noting where the tabs are at every `settings_changed`.
+const SETTINGS_PROBE: &str = r#"
+	heard = {}
+	tern.on("settings_changed", function(ev, cx)
+		assert(next(ev) == nil)
+		table.insert(heard, cx.settings:get("tabs"))
+	end)
+"#;
+
+/// Renders, then hands out what that queued.
+fn show(app: &mut Tern) {
+	app.render();
+	poll(app);
+}
+
+#[test]
+fn settings_tell_plugins_once_per_batch_of_changes() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut app = event_app(vec![start(dir.path(), "probe", SETTINGS_PROBE)]);
+	app.session.settings.tabs = TabOrientation::Horizontal;
+	show(&mut app);
+	show(&mut app);
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), [""; 0], "the start is no change");
+
+	app.session.set_tab_orientation(TabOrientation::Vertical);
+	app.session.toggle_copy_on_select();
+	show(&mut app);
+	show(&mut app);
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), ["Vertical"]);
+
+	app.session.save_settings();
+	show(&mut app);
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), ["Vertical"], "a save of the same");
+
+	app.session.set_tab_orientation(TabOrientation::Horizontal);
+	app.session.set_tab_orientation(TabOrientation::Vertical);
+	show(&mut app);
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), ["Vertical"], "changed and put back");
+}
+
+/// A handler that saves a preference hears of it once more, then rests.
+#[test]
+fn a_plugin_hears_the_settings_it_saves() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let entry = r#"
+		heard = {}
+		tern.on("settings_changed", function(_, cx)
+			table.insert(heard, cx.settings:get("tabs"))
+			cx.settings:set("tabs", "Horizontal")
+		end)
+	"#;
+	let mut app = event_app(vec![start(dir.path(), "probe", entry)]);
+	app.session.settings.tabs = TabOrientation::Horizontal;
+	show(&mut app);
+	app.session.set_tab_orientation(TabOrientation::Vertical);
+	for _ in 0..4 {
+		show(&mut app);
+	}
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), ["Vertical", "Horizontal"]);
+}
+
+/// Saving a preference renders without a session wake: the render itself
+/// has to bring the next poll.
+#[test]
+fn a_render_wakes_the_plugins_for_changed_settings_only() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut app = event_app(vec![start(dir.path(), "probe", SETTINGS_PROBE)]);
+	poll(&mut app);
+	app.render();
+	app.ui.drain_work();
+	app.drain_deferred();
+	let before = heard(&app.plugins.registry.plugins[0]).len();
+	app.render();
+	app.ui.drain_work();
+	app.drain_deferred();
+	assert_eq!(heard(&app.plugins.registry.plugins[0]).len(), before, "nothing changed");
+
+	let next = match app.session.settings.tabs {
+		TabOrientation::Horizontal => TabOrientation::Vertical,
+		TabOrientation::Vertical => TabOrientation::Horizontal,
+	};
+	app.session.settings.tabs = next;
+	app.render();
+	app.ui.drain_work();
+	app.drain_deferred();
+	assert_eq!(heard(&app.plugins.registry.plugins[0]).len(), before + 1);
 }
 
 /// A plugin noting the root of every `git_changed`.

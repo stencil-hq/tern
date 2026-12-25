@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Plugins
+
+- Window plugins can hear when a preference changes with `tern.on("settings_changed", …)`
+
 ## 1.0.4
 
 ### Added

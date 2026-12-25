@@ -310,6 +310,7 @@ ends that happened meanwhile (at most 64 per plugin). The payload:
 | `agent_state` | `(ev, cx)` | `{pane: number, old: string?, new: string}` |
 | `review_changed` | `(ev, cx)` | `{pane: number}` |
 | `git_changed` | `(ev, cx)` | `{repo: string}` |
+| `settings_changed` | `(ev, cx)` | `{}` |
 | `agent_finished` | `(ev, cx)` | `{pane: number, result: "done" \| "failed" \| "exited" \| "closed"}` |
 | `float_moved` | `(ev, cx)` | `{pane: number, tab: number, over: number, corner: string?, stashed: string?, docked: string?}` |
 | `split_resized` | `(ev, cx)` | `{tab: number, split: number, ratio: number}` |
@@ -439,6 +440,34 @@ it starts to is not a change.
 | Field | Meaning |
 | --- | --- |
 | `pane` | The review's pane |
+
+### `settings_changed`
+
+A preference `cx.settings` reads changed in this window: in Settings, by a
+command, by a plugin, in a reloaded `settings.json`, or in another window once
+this one takes it on. The payload is empty; read the current values:
+
+```lua
+local function sync(cx)
+	tern.log.info("tabs", cx.settings:get("tabs"))
+end
+
+tern.timer(0, function(cx)
+	if cx then
+		sync(cx)
+	end
+end)
+tern.on("settings_changed", function(_, cx)
+	sync(cx)
+end)
+```
+
+Changes made together are one event, and a save that changes nothing fires
+none. A value previewed before it is saved, such as a color being dragged, can
+fire it too. A handler that changes a preference hears of its own change, so
+set a value only when it differs. Loading or reloading a plugin fires nothing:
+read what you need once at the start. What a plugin keeps in its own storage
+is not covered.
 
 ### `git_changed`
 
