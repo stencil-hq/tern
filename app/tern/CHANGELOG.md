@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- The model pickers (`/model` and Switch model) show the OpenKodo logo beside its name and its models instead of initials
+
 ## 1.0.4
 
 ### Added

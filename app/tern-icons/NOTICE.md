@@ -102,6 +102,7 @@ SOFTWARE.
 ```
 
 `provider-neuralwatt.svg` is the Terracotta logomark from [Neuralwatt's brand assets](https://neuralwatt.com/brand).
+`provider-openkodo.svg` is the OpenKodo mark from OpenKodo's brand assets.
 
 Every `provider-*` logo, from LobeHub or drawn from the provider's own site or docs, is a
 trademark of its owner, shown only to name that provider.
