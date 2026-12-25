@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- **Reply with Selection** can now be run from the command palette and bound to a key in Settings › Keyboard
+
 ## 1.0.4
 
 ### Added
