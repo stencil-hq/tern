@@ -1177,6 +1177,13 @@ pub struct Settings {
 	/// instead of holding a word back until it is finished. On by default,
 	/// except on Android ([`TERMINAL_IME`]).
 	pub terminal_ime:            bool = TERMINAL_IME,
+	/// Android's keyboard suggests, corrects and swipes words where a coding
+	/// agent (Claude Code, Codex…) runs in a terminal pane, where some hold a
+	/// word back until it is finished, whatever [`Self::terminal_ime`] says.
+	/// Shells, editors, other programs and password prompts keep typing each
+	/// key at once ([`crate::program::Program::prompts_in_prose`]). Off by
+	/// default.
+	pub agent_suggestions:       bool,
 	/// The same for file blocks' editors (code, text and Markdown).
 	pub editor_ime:              bool = true,
 	/// Built-in keys above this device's software keyboard, left to right.

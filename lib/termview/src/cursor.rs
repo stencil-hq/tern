@@ -4,11 +4,38 @@
 use super::*;
 
 impl Grid {
-	/// Sets the field's `spellcheck`: on at a surface field's caret while
-	/// [`Options::autocorrect`] is, off where the cells take commands.
-	pub(super) fn spellcheck(&self, ui: &mut Document) {
-		let on = self.at_surface_field() && self.options.autocorrect;
-		ui.set_attr(self.typing.input, "spellcheck", if on { "true" } else { "false" });
+	/// Sets what the field takes. At a surface field's caret: prose
+	/// (`spellcheck` on) while [`Options::autocorrect`] is. At the cells:
+	/// commands, or prose while the program's prompt reads it
+	/// ([`Grid::set_prose`]), which needs the input method whatever
+	/// [`Options::ime`] says: corrections replace a composition.
+	pub(super) fn sync_field(&self, ui: &mut Document) {
+		let cells = self.cells_take_prose();
+		let prose = cells || (self.at_surface_field() && self.options.autocorrect);
+		ui.set_attr(self.typing.input, "spellcheck", if prose { "true" } else { "false" });
+		ui.set_ime(self.typing.input, self.options.ime || cells);
+	}
+
+	/// Whether the field sits at cells taking prose ([`Grid::set_prose`]):
+	/// never while the program reads a password.
+	pub(super) const fn cells_take_prose(&self) -> bool {
+		self.typing.prose && !self.cursor.password && !self.at_surface_field()
+	}
+
+	/// Whether the program's prompt in the cells reads whole sentences (a
+	/// coding agent's), so a phone keyboard may suggest, correct and swipe
+	/// words there, holding each back until it is finished; off (the
+	/// default), the cells take commands. A password prompt never does.
+	///
+	/// A change starts the input method afresh, dropping what it composes: off,
+	/// that is no text for the program now in front; turning on waits for the
+	/// word to end, so hosts set it again as the screen changes.
+	pub fn set_prose(&mut self, ui: &mut Document, on: bool) {
+		let composing = ui.node(self.typing.input).input().preedit().is_some();
+		if self.typing.prose != on && !(on && composing) {
+			self.typing.prose = on;
+			self.sync_field(ui);
+		}
 	}
 
 	/// The IME composition under way in the field (`None`: none). At a
@@ -104,7 +131,7 @@ impl Grid {
 			self.set_composer_classes(ui, next.vim);
 		}
 		if (old.composer.is_some() || old.field.is_some()) != self.at_surface_field() {
-			self.spellcheck(ui);
+			self.sync_field(ui);
 		}
 		if old.at != next.at {
 			// Only crossing between the cells and a surface moves the
@@ -326,6 +353,7 @@ impl Grid {
 		if self.cursor.password != on {
 			self.cursor.password = on;
 			self.cursor.restyled = true;
+			self.sync_field(ui);
 			let now = ui.now;
 			ui.wake_at(now);
 		}

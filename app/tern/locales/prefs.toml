@@ -46080,6 +46080,12 @@ vi = "Trong terminal"
 zh-Hans = "在终端中"
 zh-Hant = "在終端機中"
 
+[prefs.keyboard.your_keyboards_autocorrect_in_agent_prompts]
+en = "Your keyboard's autocorrect in agent prompts"
+
+[prefs.keyboard.the_keyboard_suggests_words_to_agents]
+en = "The keyboard you use on this phone corrects, suggests and swipes words while Claude Code, Codex or another coding agent runs in a terminal. Some keyboards then type a word only once it's finished. Shells, editors and password prompts still get each key as you tap it. · agent_suggestions"
+
 [prefs.keyboard.japanese_chinese_korean_and_other_input_methods]
 en = "Japanese, Chinese, Korean and other input methods compose what you type in terminals and programs' composers. Off, keys type the keyboard layout's characters there, and Android's keyboard types each key at once instead of holding a word back until it's finished. · terminal_ime"
 ar = "تتيح طرق الإدخال اليابانية والصينية والكورية وغيرها تركيب النص في الطرفيات وحقول الكتابة في البرامج. عند إيقاف هذا الخيار، يُدخل كل مفتاح محرفه بحسب تخطيط لوحة المفاتيح، وتُدخل لوحة مفاتيح Android كل ضغطة فورًا بدل انتظار اكتمال الكلمة. · terminal_ime"

@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### iOS & Android
+
+- Android: your keyboard can correct, suggest and swipe words in the prompts of Claude Code and other agents in terminals (Settings › Keyboard › Your keyboard's autocorrect in agent prompts)
+
+### Fixed
+
+#### iOS & Android
+
+- Android: a key tapped on the key row while the keyboard was composing a word was lost
+
 ## 1.0.4
 
 ### Added

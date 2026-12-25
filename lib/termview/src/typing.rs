@@ -412,6 +412,37 @@ pub fn release_held(doc: &mut Document, root: NodeId) {
 	sent_held(doc, root);
 }
 
+/// Ends the typing under way at grid `root`'s cells before a key the input
+/// method never sees (a phone's key row over the keyboard).
+///
+/// A composition goes to the program first: until it ends, plain keys are the
+/// input method's, so Escape or Return would be lost. Where the cells take
+/// prose ([`Grid::set_prose`]) the input method then starts afresh even
+/// without one, as the key may move the cursor and a correction of the word it
+/// remembers would replace other text. The host lends the grid its program.
+pub fn finish_composition(doc: &mut Document, root: NodeId) {
+	let Some((input, prose)) = doc
+		.state::<GridNode>(root)
+		.filter(|n| !n.grid.at_surface_field())
+		.map(|n| (n.grid.typing.input, n.grid.cells_take_prose()))
+	else {
+		return;
+	};
+	let word = doc
+		.node(input)
+		.input()
+		.preedit()
+		.map(|preedit| preedit.text.clone());
+	if word.is_some() || prose {
+		doc.restart_input_method();
+	}
+	if let Some(word) = word {
+		// As the input method's own commit, which reaches the program before
+		// this returns.
+		doc.handle_input(stencil_ui::InputEvent::Text(word));
+	}
+}
+
 /// The input's keydown: sends terminal keys (consuming them so the app's
 /// shortcuts don't fire), copies on ⌘C (Ctrl+Shift+C on PCs) and leaves text
 /// to the text input.

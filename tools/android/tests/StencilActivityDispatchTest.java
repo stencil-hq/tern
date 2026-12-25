@@ -16,21 +16,27 @@ public final class StencilActivityDispatchTest {
      * A terminal whose input takes no input method asks for raw keys: a visible
      * password (keyboards commit each key, suggest nothing), or key events alone where
      * a password opens Xiaomi's Secure Keyboard. Otherwise it keeps plain text, still
-     * without suggestions, on every system.
+     * without suggestions, on every system, unless its program reads prose.
      */
     private static void checkInputTypes() {
         int plain = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-        checkInputType("raw keys", true, false,
+        checkInputType("raw keys", true, false, false,
                 plain | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        checkInputType("raw keys beside the secure keyboard", true, true, InputType.TYPE_NULL);
-        checkInputType("composing", false, false, plain);
-        checkInputType("composing beside the secure keyboard", false, true, plain);
+        checkInputType("raw keys beside the secure keyboard", true, false, true, InputType.TYPE_NULL);
+        checkInputType("composing", false, false, false, plain);
+        checkInputType("composing beside the secure keyboard", false, false, true, plain);
+        int prose = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
+        checkInputType("prose", false, true, false, prose);
+        checkInputType("prose beside the secure keyboard", false, true, true, prose);
+        checkInputType("raw keys win over prose", true, true, false,
+                plain | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
     }
 
-    private static void checkInputType(String name, boolean raw, boolean secureKeyboard,
-            int expected) {
-        int type = StencilActivity.editorInputType(raw, secureKeyboard);
+    private static void checkInputType(String name, boolean raw, boolean prose,
+            boolean secureKeyboard, int expected) {
+        int type = StencilActivity.editorInputType(raw, prose, secureKeyboard);
         if (type != expected) {
             throw new AssertionError(name + ": input type " + type + ", expected " + expected);
         }

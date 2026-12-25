@@ -557,7 +557,8 @@ fn key_row(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 }
 
 /// Input method: whether input methods (IME) compose in terminals and in
-/// file blocks' editors.
+/// file blocks' editors, and on Android whether the keyboard suggests words
+/// to coding agents in terminals.
 fn input_method(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.keyboard.input_method"));
 	switch(
@@ -570,6 +571,18 @@ fn input_method(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 		|s| s.terminal_ime,
 		|s, v| s.terminal_ime = v,
 	);
+	if cfg!(target_os = "android") {
+		switch(
+			doc,
+			prefs,
+			model,
+			sec,
+			&stencil_i18n::tr!("prefs.keyboard.your_keyboards_autocorrect_in_agent_prompts"),
+			&stencil_i18n::tr!("prefs.keyboard.the_keyboard_suggests_words_to_agents"),
+			|s| s.agent_suggestions,
+			|s, v| s.agent_suggestions = v,
+		);
+	}
 	switch(
 		doc,
 		prefs,

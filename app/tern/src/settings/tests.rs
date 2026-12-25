@@ -541,6 +541,16 @@ fn chat_autocorrect_defaults_on_and_round_trips_off() {
 }
 
 #[test]
+fn agent_suggestions_are_opt_in() {
+	assert!(!Settings::default().agent_suggestions);
+	assert!(!Settings::parse(b"{}").agent_suggestions);
+	let settings = Settings { agent_suggestions: true, ..Settings::default() };
+	let changes = settings.changes().expect("json");
+	assert_eq!(changes, serde_json::json!({"agent_suggestions": true}));
+	assert_eq!(Settings::parse(br#"{"agent_suggestions": true}"#), settings);
+}
+
+#[test]
 fn cell_adjustments_round_trip_and_load_leniently() {
 	for (adjust, json) in [(CellAdjust::Px(-2), "-2"), (CellAdjust::Percent(12.5), r#""12.5%""#)] {
 		let settings =

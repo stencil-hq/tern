@@ -47,6 +47,7 @@ impl Session {
 			self.poll_attempts() | self.apply_daemon() | self.poll_plugins() | self.poll_prompts();
 		#[cfg(wasm)]
 		let daemon_changed = self.apply_daemon() | self.poll_prompts();
+		self.hear_fronts();
 		self.flush_canvas();
 		let heard = self.plugin.events.len();
 		// A window out of sight shows none of its panes: frames stop, so

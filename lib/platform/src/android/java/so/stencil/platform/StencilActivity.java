@@ -104,6 +104,9 @@ public final class StencilActivity extends NativeActivity {
     // The keyboard types each key at once where native code reports no field (a
     // terminal whose input takes no input method): see editorInputType.
     private boolean rawKeys;
+    // Where native code reports no field, the input takes prose all the same (a coding
+    // agent's prompt in a terminal): the keyboard may suggest and correct words.
+    private boolean prose;
     // The system swaps the keyboard for Xiaomi's Secure Keyboard in password inputs
     // (see secureKeyboardOn); read whenever the window gains focus, as the user turns
     // it off in the system's settings.
@@ -1187,12 +1190,19 @@ public final class StencilActivity extends NativeActivity {
     public void setTextField(long session, long ack, String text, int anchor, int focus,
             boolean autocorrect, boolean live) {
         try {
+            boolean nextProse = text == null && autocorrect;
+            boolean proseChanged = prose != nextProse;
+            prose = nextProse;
             if (session != generation) {
                 field = text == null ? null
                         : new FieldMirror(session, text, anchor, focus, autocorrect, live);
                 return;
             }
             if (field == null && text == null) {
+                if (proseChanged) {
+                    // The input method reads the new input type.
+                    replaceField(null);
+                }
                 return;
             }
             if (field == null || text == null || field.autocorrect != autocorrect) {
@@ -1490,10 +1500,10 @@ public final class StencilActivity extends NativeActivity {
             FieldMirror mirror = field != null && field.session == generation ? field : null;
             if (mirror == null) {
                 info.inputType = secretKeys ? SECRET_INPUT_TYPE
-                        : editorInputType(rawKeys, secureKeyboard);
+                        : editorInputType(rawKeys, prose, secureKeyboard);
                 info.initialSelStart = ORIGIN;
                 info.initialSelEnd = ORIGIN;
-                connection = new EditorConnection(this, generation);
+                connection = new EditorConnection(this, generation, prose && !rawKeys);
                 return connection;
             }
             // Prose takes suggestions and autocorrection; commands and code don't; a
@@ -1654,15 +1664,18 @@ public final class StencilActivity extends NativeActivity {
      * Keyboard instead of the user's ({@code secureKeyboard}), they ask for key events
      * alone, a type that keyboard leaves to the user's. Otherwise the keyboard may
      * compose (an input method's languages, gesture typing) but suggests nothing it
-     * could not replace: only the text being typed is mirrored.
+     * could not replace: only the text being typed is mirrored. Where a program reads
+     * sentences ({@code prose}) it suggests and corrects words too: a correction
+     * replaces the composition, or the last words committed (see EditorConnection).
      */
-    static int editorInputType(boolean raw, boolean secureKeyboard) {
+    static int editorInputType(boolean raw, boolean prose, boolean secureKeyboard) {
         if (raw && secureKeyboard) {
             return InputType.TYPE_NULL;
         }
         int variation = raw ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : 0;
         return InputType.TYPE_CLASS_TEXT | variation | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                | (prose && !raw ? InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+                        : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
     }
 
     /**
@@ -1771,9 +1784,15 @@ public final class StencilActivity extends NativeActivity {
         // Return the input method sent while it still composed (kind, key code,
         // meta state of each event), held until the composition ends.
         private final ArrayList<int[]> heldReturn = new ArrayList<>();
+        // Where a program reads prose, input methods tidy the text around a word: Gboard
+        // took the PADs before the first one for stray spaces and deleted all it had read
+        // with the word, as many Backspaces in the program's own text. One PAD stands for
+        // that text there, and a deletion of known text ends where that starts.
+        private final boolean sentences;
 
-        EditorConnection(EditorView view, long session) {
+        EditorConnection(EditorView view, long session, boolean sentences) {
             super(view, session);
+            this.sentences = sentences;
             Selection.setSelection(composing, 0);
         }
 
@@ -2031,12 +2050,13 @@ public final class StencilActivity extends NativeActivity {
         /**
          * Up to {@code n} UTF-16 units before the cursor: the editable's, then the
          * committed tail's, then PAD for native text the connection doesn't know,
-         * as far back as offset 0.
+         * as far back as offset 0 (one PAD among sentences).
          */
         private String textBefore(int n) {
             int cursor = Math.min(Selection.getSelectionStart(composing),
                     Selection.getSelectionEnd(composing));
-            int count = Math.max(0, Math.min(n, base + cursor));
+            int most = sentences ? Math.min(base, committed.length() + 1) : base;
+            int count = Math.max(0, Math.min(n, most + cursor));
             int fromEditable = Math.min(count, cursor);
             int fromCommitted = Math.min(count - fromEditable, committed.length());
             StringBuilder text = new StringBuilder(count);
@@ -2054,12 +2074,14 @@ public final class StencilActivity extends NativeActivity {
 
         /**
          * Up to {@code n} UTF-16 units after the cursor: the editable's, then PAD for
-         * native text the connection doesn't know (at most ORIGIN units).
+         * native text the connection doesn't know (at most ORIGIN units, one among
+         * sentences).
          */
         private String textAfter(int n) {
             int cursor = Math.max(Selection.getSelectionStart(composing),
                     Selection.getSelectionEnd(composing));
-            int count = Math.max(0, Math.min(n, ORIGIN));
+            int most = sentences ? composing.length() - cursor + 1 : ORIGIN;
+            int count = Math.max(0, Math.min(n, most));
             int fromEditable = Math.min(count, composing.length() - cursor);
             StringBuilder text = new StringBuilder(count);
             text.append(composing, cursor, cursor + fromEditable);
@@ -2098,6 +2120,30 @@ public final class StencilActivity extends NativeActivity {
             String text = before + composing.subSequence(a, b) + textAfter(afterLength);
             return new SurroundingText(text, before.length(), before.length() + b - a,
                     base + a - before.length());
+        }
+
+        // AnySoftKeyboard asks this for the cursor's offset when it takes up a word
+        // again. Told nothing it took 0, marked no text and composed the whole word
+        // after the letters already typed: "tto".
+        @Override
+        public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+            if (!isActive() || !sentences) {
+                return null;
+            }
+            int a = Math.min(Selection.getSelectionStart(composing),
+                    Selection.getSelectionEnd(composing));
+            int b = Math.max(Selection.getSelectionStart(composing),
+                    Selection.getSelectionEnd(composing));
+            int all = COMMITTED_TAIL + composing.length() + 1;
+            String before = textBefore(all);
+            ExtractedText extracted = new ExtractedText();
+            extracted.text = before + composing.subSequence(a, b) + textAfter(all);
+            extracted.startOffset = base + a - before.length();
+            extracted.partialStartOffset = -1;
+            extracted.partialEndOffset = -1;
+            extracted.selectionStart = before.length();
+            extracted.selectionEnd = before.length() + b - a;
+            return extracted;
         }
 
         @Override
@@ -2273,7 +2319,13 @@ public final class StencilActivity extends NativeActivity {
             if (composing.length() != length) {
                 reportPreedit();
             }
-            int outsideBefore = takeCommitted(Math.max(0, before - availableBefore), codePoints);
+            int beyond = Math.max(0, before - availableBefore);
+            if (sentences && committed.length() != 0) {
+                beyond = Math.min(beyond, codePoints
+                        ? Character.codePointCount(committed, 0, committed.length())
+                        : committed.length());
+            }
+            int outsideBefore = takeCommitted(beyond, codePoints);
             int outsideAfter = Math.max(0, after - availableAfter);
             if (outsideBefore != 0 || outsideAfter != 0) {
                 // The native document is not mirrored: these are counts of native

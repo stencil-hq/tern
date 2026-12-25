@@ -43,6 +43,29 @@ fn an_agent_guards_closing_only_mid_turn() {
 	assert!(!build.runs_program(), "a reporting command with its progress cleared");
 }
 
+/// What an agent reported stays while another program is in front of it.
+#[test]
+fn a_status_report_takes_prose_only_where_the_front_names_nothing() {
+	use crate::program::Program;
+
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.feed(b"\x1b]7501;state=working:app=claude\x07");
+	let mut pane = Pane::new(1, PathBuf::from("/tmp"), None);
+	pane.term = Some(Terminal::remote(screen, Played, &stencil_term::Inbox::new()));
+	assert!(Program::prompts_in_prose(&pane), "before the daemon answered");
+	for (front, prose) in [
+		(Program::Claude, true),
+		(Program::Ssh, true),
+		(Program::Tmux, true),
+		(Program::Other, true),
+		(Program::Vim, false),
+		(Program::Shell, false),
+	] {
+		pane.front.known = Some((pane.commands.generation, front));
+		assert_eq!(Program::prompts_in_prose(&pane), prose, "{front:?}");
+	}
+}
+
 #[test]
 fn a_starting_omp_holds_typing_until_it_shows_a_surface_or_draws_in_the_cells() {
 	let output = |bytes: &str| {

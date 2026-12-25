@@ -665,7 +665,14 @@ const fn chord(look: Look, i: usize) -> Option<Chord> {
 /// Cap `i` was tapped (`clicks`: its click count, 2 for a double tap).
 fn tap(app: &mut Tern, i: usize, clicks: u32) {
 	let look = app.phone_ui.softkeys.extra.look;
-	match does(look, i) {
+	let does = does(look, i);
+	// A paste goes after the word being typed, and a chord takes none of it.
+	if matches!(does, Does::Ctrl | Does::Alt | Does::Paste) {
+		app.stage.lend_terms(&mut app.session);
+		finish_word(app);
+		app.stage.reclaim_terms(&mut app.session);
+	}
+	match does {
 		Does::Ctrl => ctrl(app, clicks),
 		Does::Paste => {
 			let_go(app);
@@ -832,6 +839,8 @@ fn paint(app: &mut Tern) {
 		}
 		ui.set_attr(cap, "aria-label", label(look, i));
 	}
+	// A held ctrl or alt turns a terminal's suggestions off.
+	super::secure::sync(app);
 }
 
 /// Cap `i`'s accessible name in `look`: off ctrl's layer an arrow says what
@@ -907,6 +916,7 @@ fn stroke(app: &mut Tern, key: Key, mods: Modifiers) {
 	// and the grids have their programs to type into.
 	super::keys::publish(app);
 	app.stage.lend_terms(&mut app.session);
+	finish_word(app);
 	let taken = app.ui.handle_input(down);
 	if !taken && let Some(c) = typed {
 		app.ui.handle_input(InputEvent::Text(c.to_string()));
@@ -914,6 +924,21 @@ fn stroke(app: &mut Tern, key: Key, mods: Modifiers) {
 	app.ui
 		.handle_input(InputEvent::KeyUp { key, mods, physical });
 	app.stage.reclaim_terms(&mut app.session);
+}
+
+/// Ends the word the software keyboard is composing in the focused
+/// terminal's cells, which keeps the row's keys from the program until then
+/// ([`stencil_termview::finish_composition`]). The grids have their terms.
+fn finish_word(app: &mut Tern) {
+	let Some(root) = app
+		.ui
+		.focused()
+		.filter(|&input| app.ui.has_class(input, "tv-input"))
+		.and_then(|input| app.ui.ancestors(input).find(|&a| app.ui.has_class(a, "tv")))
+	else {
+		return;
+	};
+	stencil_termview::finish_composition(&mut app.ui, root);
 }
 
 /// The character `key` types with `mods` when no shortcut takes it: none

@@ -236,7 +236,7 @@ pub use self::{
 	rail::Scrub,
 	surfaces::Cover,
 	track::bar_down,
-	typing::{keydown, release_held, release_ready},
+	typing::{finish_composition, keydown, release_held, release_ready},
 };
 use self::{
 	compose::Composition,
@@ -1157,6 +1157,8 @@ struct Typing {
 	/// The grid never takes keyboard focus nor reports focus to its
 	/// program ([`Grid::set_keyless`]).
 	keyless:   bool,
+	/// The program's prompt in the cells takes prose ([`Grid::set_prose`]).
+	prose:     bool,
 	/// The IME composition as last drawn: inline at the terminal cursor
 	/// ([`compose`]); at a surface caret the host draws it in the editor
 	/// ([`Grid::composition`]).
@@ -1908,7 +1910,6 @@ impl Grid {
 		if sizing(&options) != sizing(&self.options) {
 			self.sizing.metrics = None;
 		}
-		ui.set_ime(self.typing.input, options.ime);
 		ui.toggle_class(self.root, "smooth-blink", options.cursor.smooth_blink);
 		ui.toggle_class(self.root, "arrow", options.pointer == Pointer::Arrow);
 		ui.toggle_class(self.track.bar, "always", options.scrollbar == Scrollbar::Always);
@@ -1923,11 +1924,8 @@ impl Grid {
 		let (old, new) = (self.options.cursor, options.cursor);
 		self.cursor.restyled |=
 			(old.shape, old.programs, old.blink) != (new.shape, new.programs, new.blink);
-		let respell = options.autocorrect != self.options.autocorrect;
 		self.options = options;
-		if respell {
-			self.spellcheck(ui);
-		}
+		self.sync_field(ui);
 		self.style_composer(ui);
 		self.font_style(ui);
 	}

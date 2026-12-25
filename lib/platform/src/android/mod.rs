@@ -180,6 +180,13 @@ pub fn large_screen() -> bool {
 	SCREEN_DP.lock()[0] >= 600
 }
 
+/// Whether the software keyboard is up, as the system shows it: also down
+/// once the user put it away from a field that keeps the focus. A change
+/// wakes the app ([`App::wake`]).
+pub fn keyboard_visible() -> bool {
+	ime::keyboard_visible()
+}
+
 /// The screen as the activity's configuration measures it, in dp, none of it
 /// changed by the software keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -533,6 +540,9 @@ struct Looper {
 	phase:    Option<AppPhase>,
 	/// The surface, content rectangle and scale last reported.
 	reported: Option<([u32; 2], [u32; 4], f64)>,
+	/// The software keyboard was up when the app last heard
+	/// ([`keyboard_visible`]).
+	typing:   bool,
 	/// The activity was not destroyed.
 	running:  bool,
 }
@@ -557,6 +567,7 @@ pub fn run(options: WindowOptions, app: Box<dyn App>) -> ! {
 		attached: false,
 		phase: None,
 		reported: None,
+		typing: false,
 		running: true,
 	};
 	while looper.running {
@@ -577,8 +588,12 @@ impl Looper {
 		// The looper may return for something else with a wake queued (the
 		// camera's callbacks run on this thread); while the flag stays set,
 		// no proxy wakes the looper again.
-		if self.attached && self.state.wake_queued.swap(false, Ordering::AcqRel) {
-			self.app.wake(&mut self.host);
+		if self.attached {
+			let typing = keyboard_visible();
+			let turned = std::mem::replace(&mut self.typing, typing) != typing;
+			if self.state.wake_queued.swap(false, Ordering::AcqRel) || turned {
+				self.app.wake(&mut self.host);
+			}
 		}
 		self.input(&activity);
 		self.release_edge();

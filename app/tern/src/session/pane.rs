@@ -258,6 +258,9 @@ pub struct Pane {
 	pub notes:                PaneNotes,
 	/// Notes and file badges plugins contribute to this git pane, never saved.
 	pub git_annotations:      git::annotations::Annotations,
+	/// The program in front of its terminal, asked of its daemon
+	/// ([`Session::follow_front`]).
+	pub(super) front:         super::front::Front,
 }
 
 /// The notes plugins set on a pane's text (`cx.session:annotate`), which
@@ -1194,6 +1197,7 @@ impl Pane {
 			cold_search: None,
 			notes: PaneNotes::default(),
 			git_annotations: git::annotations::Annotations::default(),
+			front: super::front::Front::default(),
 		}
 	}
 

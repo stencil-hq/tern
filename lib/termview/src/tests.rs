@@ -625,6 +625,87 @@ fn the_composer_spellchecks_unless_autocorrect_is_off() {
 	assert!(!grid.at_surface_field() && !doc.spellchecks(input));
 }
 
+/// Where the program's prompt reads sentences the cells take prose, with the
+/// input method on whatever its option says (corrections replace a
+/// composition); never at a password, and back to keys when it stops.
+#[test]
+fn cells_take_prose_only_while_the_program_reads_it() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	let body = doc.body();
+	let mut grid = Grid::mount(&mut doc, body);
+	let input = grid.input();
+	let takes = |doc: &Document| (doc.spellchecks(input), doc.ime(input));
+	let keys = Options { ime: false, ..Options::default() };
+	grid.set_options(&mut doc, keys);
+	assert_eq!(takes(&doc), (false, false), "raw keys");
+	grid.set_prose(&mut doc, true);
+	assert_eq!(takes(&doc), (true, true));
+	grid.set_options(&mut doc, Options { smooth_scroll: false, ..keys });
+	assert_eq!(takes(&doc), (true, true), "other options leave it");
+	grid.set_password_input(&mut doc, true);
+	assert_eq!(takes(&doc), (false, false), "a password is no prose");
+	grid.set_password_input(&mut doc, false);
+	assert_eq!(takes(&doc), (true, true));
+	grid.set_prose(&mut doc, false);
+	assert_eq!(takes(&doc), (false, false));
+	grid.set_options(&mut doc, Options::default());
+	assert_eq!(takes(&doc), (false, true), "the input method composes, suggesting nothing");
+}
+
+/// The phone's key row presses keys the input method never sees: the word it
+/// composes goes to the program first, else the key would be lost to it, and
+/// in prose it starts afresh even between words.
+#[test]
+fn a_key_row_key_goes_after_the_word_being_composed() {
+	use stencil_ui::{HostRequest, InputEvent, Physical};
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	let body = doc.body();
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let screen = stencil_term::Screen::new(80, 24);
+	let inbox = stencil_term::Inbox::new();
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Recorder(sent.clone()), &inbox)));
+	let handle = GridHandle::mount(&mut doc, body, term);
+	let (root, input) = handle
+		.with_grid(&mut doc, |grid, _| (grid.root(), grid.input()))
+		.expect("mounted");
+	doc.focus(input);
+	let escape = InputEvent::KeyDown {
+		key:      Key::Escape,
+		mods:     Modifiers::default(),
+		repeat:   false,
+		physical: Physical::default(),
+	};
+	let restarts = |doc: &mut Document| {
+		let mut requests = Vec::new();
+		doc.drain_host_requests(&mut requests);
+		requests.contains(&HostRequest::EndComposition)
+	};
+	let compose = |doc: &mut Document| {
+		doc.handle_input(InputEvent::Preedit { text: "hello".into(), cursor: None });
+	};
+
+	compose(&mut doc);
+	handle.with_grid(&mut doc, |grid, doc| grid.set_prose(doc, true));
+	assert!(!doc.spellchecks(input), "a new input type would drop the word");
+	doc.handle_input(escape.clone());
+	assert!(sent.lock().is_empty(), "the key alone is the input method's");
+	finish_composition(&mut doc, root);
+	doc.handle_input(escape);
+	assert_eq!(sent.lock().as_slice(), b"hello\x1b");
+	assert!(restarts(&mut doc), "the input method drops its copy");
+
+	finish_composition(&mut doc, root);
+	assert!(!restarts(&mut doc), "nothing under way");
+	handle.with_grid(&mut doc, |grid, doc| grid.set_prose(doc, true));
+	finish_composition(&mut doc, root);
+	assert!(restarts(&mut doc), "a later correction would replace other text");
+	assert_eq!(sent.lock().as_slice(), b"hello\x1b", "and types nothing");
+}
+
 #[test]
 fn the_input_field_follows_the_cursor() {
 	<stencil_effects::Effects as stencil_ui::Plugin>::register();
