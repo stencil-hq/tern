@@ -286,6 +286,8 @@ fn blur_interpolates_from_keyframes() {
 #[test]
 fn specificity_follows_selectors_4() {
 	let specificity = |src: &str| parse_selectors(src).expect(src)[0].specificity;
+	assert_eq!(specificity("#a#a"), pack_specificity((2, 0, 0)));
+	assert_eq!(specificity("#a#b"), pack_specificity((2, 0, 0)));
 	assert_eq!(specificity("#crumbs button.seg:hover"), pack_specificity((1, 2, 1)));
 	assert_eq!(specificity(":root:not([data-theme=dark]) .md"), pack_specificity((0, 3, 0)));
 	assert_eq!(specificity("*::before"), pack_specificity((0, 0, 1)));

@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Custom CSS selectors with multiple IDs could match the wrong element or lose priority when an ID was repeated
+
 ## 1.0.4
 
 ### Added

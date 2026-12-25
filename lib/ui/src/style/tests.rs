@@ -91,6 +91,19 @@ fn first_text(doc: &Document, node: NodeId) -> Option<String> {
 }
 
 #[test]
+fn compound_ids_must_all_match_and_each_adds_specificity() {
+	let mut doc = doc_with(
+		"#b#b { width: 12px } #b { width: 8px; height: 6px }
+		 #a#b, #b#a { height: 24px }",
+	);
+	let body = doc.body();
+	doc.set_attr(body, "id", "b");
+	let computed = style(&mut doc, body);
+	assert_eq!(px(&computed, Property::Height), 6.0);
+	assert_eq!(px(&computed, Property::Width), 12.0);
+}
+
+#[test]
 fn specificity_order_inline_and_important() {
 	let mut doc = doc_with(
 		"div.a{color:rgb(1,0,0)} .a{color:rgb(2,0,0)}

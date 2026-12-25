@@ -1278,7 +1278,20 @@ fn compound<'i>(
 			Token::Delim('&') => {
 				return reject!("error.nesting_selector_outside_nested_rule");
 			},
-			Token::IDHash(id) => out.id = Some(id.to_string().into()),
+			Token::IDHash(id) => {
+				let id = Some(id.to_string().into());
+				if out.id.is_none() {
+					out.id = id;
+				} else {
+					// #a#b is equivalent to #a:is(#b), including specificity.
+					let extra = Compound { id, ..Compound::default() };
+					out.pseudo.push(PseudoClass::Is(CssList::from([Selector {
+						parts:          CssList::from([(Combinator::Descendant, extra)]),
+						pseudo_element: None,
+						specificity:    pack_specificity((1, 0, 0)),
+					}])));
+				}
+			},
 			Token::Delim('.') => {
 				let class = input.next_including_whitespace()?.clone();
 				match class {
