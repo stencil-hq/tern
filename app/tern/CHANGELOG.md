@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Notebook HTML outputs with some non-English text or emoji could crash the notebook
+
 ## 1.0.4
 
 ### Added
