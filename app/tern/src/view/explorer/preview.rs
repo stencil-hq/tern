@@ -239,7 +239,7 @@ pub fn show_file(app: &mut Tern, pane_id: u64, target: &FileRef) {
 	let kind = file::shown_kind(&app.session.settings, Kind::guess(&target.path));
 	let rendered = app.session.settings.files.markdown_rendered;
 	let mode = kind.default_mode(rendered);
-	let headless = app.session.ephemeral();
+	let headless = app.session.headless();
 
 	let seq = {
 		let Tern { ui, stage, .. } = app;

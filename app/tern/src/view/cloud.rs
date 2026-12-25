@@ -117,6 +117,9 @@ pub(in crate::view) fn install(app: &mut Tern) {
 
 /// Loads saved machines and starts their keepers once the window can be woken.
 pub fn attach(app: &mut Tern, wake: stencil_thread::Wake) {
+	if app.session.ephemeral() {
+		return;
+	}
 	app.desktop.cloud.wake = wake;
 	match Store::load() {
 		Ok(store) => {
@@ -197,6 +200,9 @@ pub fn available(app: &Tern) -> bool {
 /// Why the active tab can't be sent now, as the tab menu's tooltip says
 /// it; `None` when it can.
 pub fn unavailable(app: &Tern) -> Option<String> {
+	if app.session.ephemeral() {
+		return Some(tr!("stage.cloud.sign_in_to_stencil_to_send_to").into_owned());
+	}
 	if app.desktop.cloud.job.is_some() || app.desktop.cloud.back.is_some() {
 		return Some(tr!("stage.cloud.a_send_to_cloud_is_under_way").into_owned());
 	}
@@ -459,6 +465,9 @@ pub fn send(app: &mut Tern, id: u64) {
 
 /// Why a discovery can't start now; `None` when it can.
 pub fn discover_unavailable(app: &Tern) -> Option<String> {
+	if app.session.ephemeral() {
+		return Some(tr!("stage.cloud.sign_in_to_stencil_to_use_stencil").into_owned());
+	}
 	if app.desktop.cloud.job.is_some() || app.desktop.cloud.back.is_some() {
 		return Some(tr!("stage.cloud.a_send_to_cloud_is_under_way").into_owned());
 	}
@@ -1081,6 +1090,9 @@ fn host_of_machine<'a>(session: &'a Session, machine: &Machine) -> Option<&'a ho
 /// Persists and connects a ready machine, opening the sent tab there, and
 /// closes local tab `sent` (the tab it came from).
 pub fn adopt(app: &mut Tern, ready: Ready, sent: Option<u64>) {
+	if app.session.ephemeral() {
+		return;
+	}
 	if ready.environment.is_some()
 		&& matches!(ready.machine.provider, ProviderId::SelfHosted { .. })
 		&& let Ok(provider) = provider_for(app, &ready.machine.provider)

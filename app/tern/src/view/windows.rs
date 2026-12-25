@@ -707,16 +707,26 @@ fn sync_global(app: &mut Tern) {
 /// Whether window `app`, which registers the global hotkeys for the process,
 /// may register `hotkeys` now: only while this Tern holds the [`lease`],
 /// asked for or given up here (`wake` wakes `app` once a Tern that held it
-/// quit). Headless runs register with no system, so they need none.
+/// quit). Headless runs register with no OS hotkey system, so they simulate
+/// registration without taking a lease; disposable `--ephemeral` desktop
+/// windows suppress OS global hotkeys altogether so they never compete with
+/// or take the lease from the user's running Tern.
 #[cfg(any(target_os = "macos", windows))]
 fn may_register(app: &Tern, hotkeys: Hotkeys, wake: &stencil_thread::Wake) -> bool {
-	app.session.ephemeral() || lease::leased(hotkeys != Hotkeys::default(), wake)
+	if app.session.headless() {
+		return true;
+	}
+	if app.session.ephemeral() {
+		return false;
+	}
+	lease::leased(hotkeys != Hotkeys::default(), wake)
 }
 
-/// Always elsewhere: no other Tern process competes for hotkeys there.
+/// Elsewhere: no other Tern process competes for hotkeys, except disposable
+/// `--ephemeral` desktop windows which still suppress global shortcuts.
 #[cfg(not(any(target_os = "macos", windows)))]
-const fn may_register(_: &Tern, _: Hotkeys, _: &stencil_thread::Wake) -> bool {
-	true
+const fn may_register(app: &Tern, _: Hotkeys, _: &stencil_thread::Wake) -> bool {
+	app.session.headless() || !app.session.ephemeral()
 }
 
 /// One process-wide setting in step ([`sync_global`]): this window's value
@@ -1250,7 +1260,8 @@ fn alone(app: &Tern) -> bool {
 /// hello), with the sign-in card closed.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn can_open(app: &Tern) -> bool {
-	app.session.attached()
+	!app.session.disposable_window()
+		&& app.session.attached()
 		&& !app.session.restarting_daemon()
 		&& !app.session.daemon_outdated()
 		&& !super::account::is_shown(app)
@@ -1752,6 +1763,35 @@ mod tests {
 		app.session.settings.global_hotkey = String::from("alt");
 		sync_global(&mut app);
 		assert_eq!(app.windows.held.show, None, "a modifier alone is no hotkey");
+	}
+
+	/// A disposable `--ephemeral` desktop window never registers global OS
+	/// shortcuts and never acquires or creates `hotkeys.lock`.
+	#[test]
+	fn ephemeral_desktop_window_suppresses_global_hotkeys_and_lease() {
+		let dir = tempfile::tempdir().expect("config dir");
+		// SAFETY: nextest runs each test in its own process; nothing else reads
+		// `TERN_CONFIG_DIR` concurrently here.
+		unsafe { std::env::set_var(crate::settings::CONFIG_DIR_ENV, dir.path()) };
+		let settings = crate::settings::Settings {
+			shell: String::from("/bin/sh"),
+			global_hotkey: String::from("alt+space"),
+			quick_hotkey: String::from("alt+k"),
+			..Default::default()
+		};
+		let mut app =
+			Tern::new(crate::session::Session::new_ephemeral(settings, std::env::temp_dir()));
+		sync_global(&mut app);
+		assert_eq!(
+			app.windows.held,
+			Hotkeys::default(),
+			"ephemeral desktop windows must not register global hotkeys"
+		);
+		assert!(
+			!dir.path().join("hotkeys.lock").exists(),
+			"ephemeral desktop windows must not touch hotkeys.lock"
+		);
+		assert!(!can_open(&app));
 	}
 
 	/// A window opening takes on the process's settings; one whose own

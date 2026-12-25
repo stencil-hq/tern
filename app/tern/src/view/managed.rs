@@ -578,7 +578,12 @@ pub(super) fn describe(app: &Tern, tool: &'static Tool) -> (&'static str, Icon, 
 	let view = seen(app, tool);
 	let Some(report) = &view.report else {
 		return if view.manager.is_none() {
-			("", Icon::Info, tr!("stage.managed.off_in_headless_runs").into_owned())
+			let label = if app.session.disposable_window() {
+				tr!("core.update_view.updates_are_off_in_this_window")
+			} else {
+				tr!("stage.managed.off_in_headless_runs")
+			};
+			("", Icon::Info, label.into_owned())
 		} else {
 			("", Icon::Clock, tr!("stage.managed.looking_for", name = AsRef::<str>::as_ref(&name)))
 		};

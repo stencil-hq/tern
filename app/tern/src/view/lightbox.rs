@@ -402,7 +402,7 @@ pub fn open_model(app: &mut Tern, lang: &str, source: String) {
 pub fn open_video(app: &mut Tern, from: Handoff, name: String, back: VideoHandle) {
 	close(app);
 	super::menus::close(app);
-	let headless = app.session.ephemeral();
+	let headless = app.session.headless();
 	let waker = file::editor_host::waker(app);
 	let ui = &mut app.ui;
 	let layer = layer(ui);

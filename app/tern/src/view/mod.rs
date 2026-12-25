@@ -812,8 +812,10 @@ impl Tern {
 	/// Boots the document over `session`: design system, stylesheets, the
 	/// shell and every view, then the first render.
 	pub fn new(mut session: Session) -> Self {
-		if session.ephemeral() {
+		if session.headless() {
 			crate::i18n::init();
+		} else if session.disposable_window() {
+			crate::i18n::init_locale_without_overlays(&session.settings.language);
 		} else {
 			crate::i18n::init_locale(&session.settings.language);
 		}
@@ -1123,7 +1125,7 @@ impl Tern {
 	fn apply_language(&mut self) {
 		self.language = self.session.settings.language.clone();
 		let locale = stencil_i18n::apply_preference(&self.language);
-		if self.session.ephemeral() || stencil_i18n::pinned().is_some() {
+		if self.session.headless() || stencil_i18n::pinned().is_some() {
 			stencil_i18n::set_harness_locale(Some(locale));
 		}
 	}
@@ -1314,7 +1316,7 @@ impl Tern {
 	/// Applies queued work synchronously for commands and headless callers.
 	/// Standalone sessions have no driver to signal worker completions.
 	pub fn poll(&mut self) {
-		if !self.wakes.connected || self.session.ephemeral() {
+		if !self.wakes.connected || self.session.headless() {
 			self.wakes.bus.notify_all();
 		} else {
 			self.wakes.bus.notify(services::Capability::Session);

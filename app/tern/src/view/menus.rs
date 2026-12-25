@@ -1536,7 +1536,7 @@ fn limit_rows(app: &Tern, id: u64) -> Vec<MenuItem> {
 		limit_row("vCPU", Icon::Cpu, cpu, why.as_deref()),
 		limit_row("RAM", Icon::Ram, ram, why.as_deref()),
 	];
-	if local && why.is_none() && crate::limits::helper_held_back() {
+	if local && why.is_none() && !app.session.ephemeral() && crate::limits::helper_held_back() {
 		rows.push(
 			MenuItem::new(stencil_i18n::tr!("core.menus.allow_the_limits_helper_in_login_items"))
 				.detail(stencil_i18n::tr!(

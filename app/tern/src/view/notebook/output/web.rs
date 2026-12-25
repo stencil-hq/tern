@@ -189,6 +189,10 @@ pub fn mount(doc: &mut Document, parent: NodeId, url: &str, isolated: bool) {
 	doc.append_text(note, &tr!("blocks.notebook.interactive_output"));
 	doc.append(page, note);
 	doc.append(root, page);
+	#[cfg(native)]
+	if crate::ephemeral_launch() {
+		doc.set_web_profile(page, &stencil_webview::WebProfile::Private);
+	}
 	doc.embed_web(page, url);
 	doc.set_web_isolated(page, isolated);
 	// The grip took over the height (the page's reports are ignored).

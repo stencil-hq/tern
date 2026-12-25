@@ -291,6 +291,9 @@ fn choose(app: &mut Tern) {
 /// Copies or unzips the extension at `path` into the folder on a thread;
 /// [`refresh`] reports it and loads it.
 fn add(app: &mut Tern, path: PathBuf) {
+	if app.session.ephemeral() {
+		return;
+	}
 	let root = app.stage.root();
 	let Some(state) = app.ui.state::<Extensions>(root) else {
 		// Extensions cannot run here: add it for later all the same.
@@ -333,6 +336,9 @@ fn report(app: &mut Tern, added: io::Result<Installed>) {
 
 /// Asks whether to remove extension `id` (`name`); Remove deletes its copy.
 fn ask_remove(app: &mut Tern, id: String, name: &str) {
+	if app.session.ephemeral() {
+		return;
+	}
 	let question = MessageBox {
 		kind:     MessageKind::Warning,
 		title:    Some(tr!("prefs.webext.remove_title").into_owned()),

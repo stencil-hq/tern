@@ -382,15 +382,19 @@ pub fn general(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 	);
 	browser(doc, prefs, model);
 	#[cfg(target_os = "macos")]
-	crate::view::webext::section(doc, prefs);
+	if !model.ephemeral || model.headless {
+		crate::view::webext::section(doc, prefs);
+	}
 
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	system(doc, prefs, model);
 	#[cfg(desktop)]
 	crate::view::update::section(doc, prefs, model);
 	#[cfg(desktop)]
-	for tool in crate::managed::TOOLS {
-		crate::view::managed::section(doc, prefs, tool);
+	if !model.ephemeral || model.headless {
+		for tool in crate::managed::TOOLS {
+			crate::view::managed::section(doc, prefs, tool);
+		}
 	}
 }
 
@@ -1057,8 +1061,14 @@ pub fn sessions(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.pages.daemon"));
 	let (tone, icon, line) = if model.attached {
 		("ok", Icon::Check, stencil_i18n::tr!("prefs.pages.running_sessions_outlive_this_window"))
-	} else if model.ephemeral {
+	} else if model.headless {
 		("", Icon::Info, stencil_i18n::tr!("prefs.pages.off_in_headless_runs_programs_run_in"))
+	} else if model.ephemeral {
+		(
+			"",
+			Icon::Info,
+			stencil_i18n::tr!("prefs.pages.unavailable_programs_here_end_with_this_window"),
+		)
 	} else {
 		(
 			"warn",

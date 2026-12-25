@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Disposable windows (`tern --ephemeral`)**: open a real desktop window without attaching to the session daemon, restoring sessions or remote hosts, or saving Tern preferences
+
 ## 1.0.4
 
 ### Added

@@ -1077,10 +1077,10 @@ impl Session {
 		}
 	}
 
-	/// Whether the session is headless (no saved state, nothing looked up
-	/// on the network).
+	/// Whether the session keeps Tern's state disposable in memory (headless
+	/// runs and `--ephemeral` desktop windows).
 	pub const fn is_ephemeral(&self) -> bool {
-		self.ephemeral
+		self.mode.ephemeral()
 	}
 
 	/// Whether sessions run on a host other than this machine.
@@ -1469,6 +1469,9 @@ impl Session {
 
 	/// [`Self::add_host`], called `name` unless the hosts file names it.
 	fn add_named(&mut self, address: &str, name: Option<String>) -> Result<HostId, String> {
+		if self.disposable_window() {
+			return Err(String::from("Remote hosts are unavailable in an ephemeral window"));
+		}
 		let spec = parse(address)?;
 		let address = spec.to_string();
 		if let Some(host) = self.hosts.iter().find(|h| h.address() == address) {
@@ -1477,7 +1480,11 @@ impl Session {
 			self.switch_host(id);
 			return Ok(id);
 		}
-		let name = remote::saved_name(&spec).or(name);
+		let name = if self.ephemeral() {
+			name
+		} else {
+			remote::saved_name(&spec).or(name)
+		};
 		let id = self.register_host(spec, name, Some(Show::Saved))?;
 		self.connect_host(id, ConnectReason::Explicit);
 		Ok(id)
@@ -1487,7 +1494,7 @@ impl Session {
 	/// share, but those saved here or in the window already: each once, by
 	/// the first host offering it, in their order.
 	pub fn shared_hosts(&self) -> Vec<Offered> {
-		let saved: Vec<String> = if self.ephemeral {
+		let saved: Vec<String> = if self.ephemeral() {
 			Vec::new()
 		} else {
 			remote::hosts().iter().map(|h| h.spec.to_string()).collect()
@@ -1545,7 +1552,10 @@ impl Session {
 			self.touch();
 			return Ok(id);
 		}
-		if self.ephemeral {
+		if self.disposable_window() {
+			return Err(String::from("Remote hosts are unavailable in an ephemeral window"));
+		}
+		if self.ephemeral() {
 			return match found {
 				Some(id) => Ok(id),
 				None => self.register_host(spec, Some(link.name.clone()), Some(Show::Saved)),
@@ -1721,7 +1731,7 @@ impl Session {
 	/// host name) and remembers it in the hosts file. Cosmetic: the
 	/// connection and the pinned key stay as they are.
 	pub fn rename_host(&mut self, id: HostId, name: &str) {
-		let ephemeral = self.ephemeral;
+		let ephemeral = self.ephemeral();
 		let Some(host) = self.host_mut(id) else {
 			return;
 		};
@@ -1961,7 +1971,7 @@ impl Session {
 	#[cfg(hosts)]
 	pub fn add_set_up_host(&mut self, spec: &HostSpec, name: &str) -> Result<HostId, String> {
 		let id = self.add_host(&spec.to_string())?;
-		if !self.ephemeral
+		if !self.ephemeral()
 			&& let Err(error) = remote::add_host(spec)
 		{
 			tracing::warn!(host = id, error = %error, "cannot remember remote host");
@@ -2013,9 +2023,12 @@ impl Session {
 
 	/// Starts connecting to remote host `id` on a worker thread.
 	fn connect_host(&mut self, id: HostId, reason: ConnectReason) {
+		if self.disposable_window() {
+			return;
+		}
 		tracing::debug!(host = id, "remote daemon connection requested");
 		let own = self.window_key.clone();
-		let ephemeral = self.ephemeral;
+		let ephemeral = self.ephemeral();
 		let Some(host) = self.host_mut(id) else {
 			return;
 		};
@@ -2119,7 +2132,7 @@ impl Session {
 	/// window never closes a picked window of the host.
 	pub fn show_host_window(&mut self, id: HostId, key: String) {
 		let own = self.window_key.clone();
-		let ephemeral = self.ephemeral;
+		let ephemeral = self.ephemeral();
 		let Some(host) = self.host_mut(id).filter(|h| !h.is_local()) else {
 			return;
 		};
@@ -2164,6 +2177,9 @@ impl Session {
 	/// taken.
 	#[cfg(hosts)]
 	pub fn attach_host_window(&mut self, address: &str, key: String) -> Result<HostId, String> {
+		if self.disposable_window() {
+			return Err(String::from("Remote hosts are unavailable in an ephemeral window"));
+		}
 		let spec = parse(address)?;
 		let address = spec.to_string();
 		if let Some(id) = self
@@ -2188,7 +2204,7 @@ impl Session {
 		let settled = self.attached();
 		let picked = (key != own || !settled).then_some(key);
 		if settled
-			&& !self.ephemeral
+			&& !self.ephemeral()
 			&& let Err(error) = remote::set_picked_window(&spec, &own, picked.as_deref())
 		{
 			tracing::warn!(error = %error, "cannot remember the host's window");
@@ -2206,7 +2222,7 @@ impl Session {
 	/// host's window it was given from now on, and forgets the pick.
 	pub(super) fn picked_gone(&mut self, id: HostId, given: &str) {
 		let own = self.window_key.clone();
-		let ephemeral = self.ephemeral;
+		let ephemeral = self.ephemeral();
 		let Some(host) = self.host_mut(id) else {
 			return;
 		};
@@ -2379,7 +2395,7 @@ impl Session {
 			return;
 		};
 		if let Some(spec) = &host.spec
-			&& !self.ephemeral
+			&& !self.ephemeral()
 			&& let Err(error) = remote::remove_host(spec)
 		{
 			tracing::warn!(host = id, error = %error, "cannot forget remote host");
@@ -2415,7 +2431,7 @@ impl Session {
 			return;
 		};
 		self.hosts.swap(at, to);
-		if self.ephemeral {
+		if self.ephemeral() {
 			return;
 		}
 		let (Some(spec), Some(other)) = (&self.hosts[to].spec, &self.hosts[at].spec) else {
@@ -2457,7 +2473,7 @@ impl Session {
 	/// they attach in the background; the one the window showed shows
 	/// again.
 	pub(super) fn restore_hosts(&mut self, restore: Restore) {
-		if self.ephemeral {
+		if self.ephemeral() {
 			return;
 		}
 		let saved = remote::hosts();
@@ -2564,7 +2580,7 @@ impl Session {
 						self.drop_host_state(LOCAL);
 					}
 					if first
-						&& !self.ephemeral
+						&& !self.ephemeral()
 						&& let Some(spec) = self.host(host).and_then(|h| h.spec.clone())
 						&& let Err(error) = remote::add_host(&spec).and_then(|()| {
 							named.map_or(Ok(()), |name| remote::rename_host(&spec, Some(&name)))

@@ -143,6 +143,37 @@ pub struct Launch {
 	pub block:   Option<PluginBlock>,
 }
 
+/// How a [`Session`] relates to persistent user state and the window runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionMode {
+	/// Ordinary window backed by persistent user state and the session daemon.
+	Window,
+	/// Disposable real desktop window (`tern --ephemeral`): real clocks, GPU,
+	/// native media and OS windowing, without daemon attachment, saved hosts,
+	/// or writes to Tern's user configuration or state.
+	EphemeralWindow,
+	/// Offscreen / deterministic automation run (`tern shot`, `tern serve`,
+	/// unit tests): pinned clocks, synthetic sources and no native media.
+	Headless,
+}
+
+impl SessionMode {
+	/// Whether this session keeps Tern's state disposable in memory.
+	pub const fn ephemeral(self) -> bool {
+		!matches!(self, Self::Window)
+	}
+
+	/// Whether this session is an offscreen deterministic headless run.
+	pub const fn headless(self) -> bool {
+		matches!(self, Self::Headless)
+	}
+
+	/// Whether this session is a real desktop window with disposable state.
+	pub const fn disposable_window(self) -> bool {
+		matches!(self, Self::EphemeralWindow)
+	}
+}
+
 /// Everything Tern shows.
 pub struct Session {
 	/// Named sessions, in the order the switcher lists them (never empty).
@@ -190,8 +221,8 @@ pub struct Session {
 	prompts:               prompt::Prompts,
 	/// Bumped on every change views render.
 	pub version:           u64,
-	/// Settings stay in memory (headless sessions).
-	ephemeral:             bool,
+	/// How this session relates to persistent state and the window runtime.
+	mode:                  SessionMode,
 	/// The window saves of this process ([`crate::settings::publish`]) its
 	/// settings include: those up to its own last save or the last it took
 	/// on ([`Self::follow_saved`]).
@@ -201,6 +232,11 @@ pub struct Session {
 	/// [`scratch_dir`]).
 	#[cfg(unix)]
 	private_home:          Option<Arc<stencil_login::home::Home>>,
+	/// Owned unique per-run scratch directory for disposable `--ephemeral`
+	/// desktop windows when no process-wide scratch root was initialized by
+	/// [`crate::mark_ephemeral_launch`] (for example in unit/integration tests).
+	#[cfg(desktop)]
+	scratch_root:          Option<Arc<tempfile::TempDir>>,
 	/// The window key this window attaches to its hosts' daemons as
 	/// (empty: the first window; [`Self::set_window_key`]).
 	window_key:            String,
@@ -619,19 +655,70 @@ impl Wakes {
 
 impl Session {
 	/// A session with one tab starting in `dir` (its shell starts with
-	/// [`Self::set_wake`]). `ephemeral`: never save settings.
-	pub fn new(settings: Settings, dir: PathBuf, ephemeral: bool) -> Self {
-		let _span = tracing::debug_span!("session_create", ephemeral).entered();
-		tracing::info!(ephemeral, "session started");
+	/// [`Self::set_wake`]). `headless`: offscreen deterministic session that
+	/// never saves settings.
+	pub fn new(settings: Settings, dir: PathBuf, headless: bool) -> Self {
+		Self::with_mode(
+			settings,
+			dir,
+			if headless {
+				SessionMode::Headless
+			} else {
+				SessionMode::Window
+			},
+		)
+	}
+
+	/// A disposable real desktop window session (`tern --ephemeral`): keeps
+	/// real clocks and native rendering while keeping Tern's own state
+	/// disposable and unattached to the session daemon.
+	///
+	/// # Panics
+	/// Panics if the private Unix home or per-session scratch root cannot be
+	/// created; production boot uses [`Self::try_new_ephemeral`].
+	pub fn new_ephemeral(settings: Settings, dir: PathBuf) -> Self {
+		Self::try_new_ephemeral(settings, dir).expect("cannot create disposable ephemeral session")
+	}
+
+	/// Like [`Self::new_ephemeral`], returning an error if the private Unix
+	/// home or per-run disposable scratch directory cannot be created instead
+	/// of falling back to the user's real directories.
+	///
+	/// # Errors
+	/// When the private home (Unix) or per-run scratch root cannot be created.
+	pub fn try_new_ephemeral(settings: Settings, dir: PathBuf) -> Result<Self, String> {
+		Self::try_with_mode(settings, dir, SessionMode::EphemeralWindow)
+	}
+
+	/// A session with one tab starting in `dir` in `mode`.
+	pub fn with_mode(settings: Settings, dir: PathBuf, mode: SessionMode) -> Self {
+		Self::try_with_mode(settings, dir, mode).expect("session creation does not fail")
+	}
+
+	fn try_with_mode(settings: Settings, dir: PathBuf, mode: SessionMode) -> Result<Self, String> {
+		let ephemeral = mode.ephemeral();
+		let headless = mode.headless();
+		let disposable = mode.disposable_window();
+		#[cfg(not(desktop))]
+		let _ = disposable;
+		let _span = tracing::debug_span!("session_create", ?mode, ephemeral, headless).entered();
+		tracing::info!(?mode, ephemeral, headless, "session started");
 		// Current before anything asks for the home or builds the
 		// environment programs start from.
 		#[cfg(unix)]
 		let home = if ephemeral {
 			match stencil_login::home::Home::new() {
 				Ok(home) => {
+					#[cfg(desktop)]
+					if disposable && crate::ephemeral_launch() {
+						crate::register_ephemeral_cleanup(home.path().to_path_buf());
+					}
 					let home = Arc::new(home);
 					stencil_login::home::enter(&home);
 					Some(home)
+				},
+				Err(error) if disposable => {
+					return Err(format!("cannot create private home for --ephemeral: {error}"));
 				},
 				Err(error) => {
 					tracing::warn!(%error, "cannot make the private home");
@@ -641,6 +728,32 @@ impl Session {
 		} else {
 			None
 		};
+		#[cfg(desktop)]
+		let scratch_root = if disposable && crate::ephemeral_scratch_dir().is_none() {
+			match crate::create_private_tempdir("tern-ephemeral-") {
+				Ok(dir) => Some(Arc::new(dir)),
+				Err(error) => {
+					return Err(format!("cannot create scratch directory for --ephemeral: {error}"));
+				},
+			}
+		} else {
+			None
+		};
+		#[cfg(desktop)]
+		let prompts = if disposable {
+			let root = if let Some(dir) = scratch_root.as_deref() {
+				Some(dir.path())
+			} else {
+				crate::ephemeral_scratch_dir()
+			};
+			root.map_or_else(prompt::Prompts::default, |dir| {
+				prompt::Prompts::in_dir(dir.join("prompts"))
+			})
+		} else {
+			prompt::Prompts::default()
+		};
+		#[cfg(not(desktop))]
+		let prompts = prompt::Prompts::default();
 		let native_surfaces = settings.native_surfaces;
 		let command_lenses = settings.command_lenses;
 		let native_completion = settings.native_completion;
@@ -651,7 +764,7 @@ impl Session {
 		let native_prompt = settings.native_prompt;
 		let lenses = tern_lens::Registry::new(&settings.lenses_disabled);
 		let prompt_config = settings.prompt_config();
-		let names = if ephemeral {
+		let names = if headless {
 			NAME_SEED
 		} else {
 			SystemTime::now()
@@ -753,7 +866,7 @@ impl Session {
 					reduce_motion: false,
 					// The system's clock, read once; headless runs keep 24-hour so
 					// they stay deterministic.
-					hour12: !ephemeral && stencil_platform::hour12().unwrap_or(false),
+					hour12: !headless && stencil_platform::hour12().unwrap_or(false),
 					lenses: command_lenses,
 					complete: native_completion,
 					fold_lines,
@@ -762,12 +875,14 @@ impl Session {
 				},
 			},
 			lenses: lenses.clone(),
-			prompts: prompt::Prompts::default(),
+			prompts,
 			version: 0,
-			ephemeral,
+			mode,
 			saves_seen: crate::settings::saves(),
 			#[cfg(unix)]
 			private_home: home,
+			#[cfg(desktop)]
+			scratch_root,
 			window_key: String::new(),
 			#[cfg(desktop)]
 			live: crate::live_audio::LiveAudio::default(),
@@ -784,10 +899,10 @@ impl Session {
 			launch: Vec::new(),
 			names,
 			attached: attach::Attached::default(),
-			inbox: crate::inbox::Inbox::new(!ephemeral),
+			inbox: crate::inbox::Inbox::new(!headless),
 			summoned: Vec::new(),
 			power_off: false,
-			clock_origin: (!ephemeral).then(Instant::now),
+			clock_origin: (!headless).then(Instant::now),
 			git: crate::gitinfo::GitInfo::default(),
 			#[cfg(native)]
 			gitwatch: crate::gitwatch::Watches::default(),
@@ -796,7 +911,7 @@ impl Session {
 			#[cfg(desktop)]
 			fast_forward: fastforward::FastForward::default(),
 			pulls: crate::pulls::Pulls::default(),
-			files: crate::filetree::Files::new(ephemeral),
+			files: crate::filetree::Files::new(ephemeral, headless),
 			reviews: crate::reviews::Reviews::new(if ephemeral {
 				None
 			} else {
@@ -821,7 +936,7 @@ impl Session {
 				#[cfg(desktop)]
 				local:                 None,
 				#[cfg(desktop)]
-				clock:                 if ephemeral {
+				clock:                 if headless {
 					Clock::manual()
 				} else {
 					Clock::default()
@@ -831,7 +946,7 @@ impl Session {
 		};
 		session.new_tab();
 		session.fresh = session.focus_id();
-		session
+		Ok(session)
 	}
 
 	/// An ephemeral session whose single program is driven by its embedder.
@@ -957,15 +1072,15 @@ impl Session {
 			// Headless sessions ask GitHub nothing, so their output does not
 			// depend on this machine's `gh`.
 			#[cfg(desktop)]
-			if !self.ephemeral {
+			if !self.ephemeral() {
 				self.pulls.start(git_wake);
 			}
 		}
 		self.themes.watch(self.wakes.wake.clone());
-		// Headless sessions list no agents, so their output does not depend
+		// Ephemeral sessions list no agents, so their output does not depend
 		// on this machine.
 		#[cfg(desktop)]
-		if !self.ephemeral {
+		if !self.ephemeral() {
 			self
 				.agents
 				.start(self.wakes.wake.clone(), &self.settings.agents);
@@ -1252,7 +1367,7 @@ impl Session {
 	/// on this machine, in a build and session that run the readers (a
 	/// headless one asks `gh` nothing).
 	pub fn shows_checkout(&self, id: u64) -> bool {
-		if !cfg!(desktop) || self.ephemeral {
+		if !cfg!(desktop) || self.ephemeral() {
 			return false;
 		}
 		self
@@ -1836,7 +1951,11 @@ impl Session {
 		}
 		let surfaces = self.looks.surfaces;
 		let mut env = self.open_env(id);
-		env.push(profile::blob_dir_var());
+		env.push(if self.ephemeral() {
+			(String::from(profile::BLOB_DIR_ENV), String::new())
+		} else {
+			profile::blob_dir_var()
+		});
 		env.extend(crate::settings::pane_vars(
 			self.settings.command_lenses,
 			&self.settings.lenses_disabled,
@@ -1882,6 +2001,10 @@ impl Session {
 		#[cfg(hosts)]
 		crate::managed::pane_path(&mut env, base_env.as_deref());
 		let launcher: Vec<&str> = sandbox.iter().map(String::as_str).collect();
+		let mut config = profile::config(self.looks.theme, self.looks.scrollback, lenses);
+		if self.ephemeral() {
+			config.blob_cache = None;
+		}
 		let options = SpawnOptions {
 			program,
 			args: &args,
@@ -1889,7 +2012,7 @@ impl Session {
 			cwd,
 			cols,
 			rows,
-			config: profile::config(self.looks.theme, self.looks.scrollback, lenses),
+			config,
 			shell_integration: native
 				.map_or(ShellIntegration::Enabled, ShellIntegration::NativePrompt),
 			base_env: base_env.as_deref(),
@@ -3604,7 +3727,7 @@ impl Session {
 			return;
 		}
 		tracing::debug!(id, ?limits, "tab limits changed");
-		if !limits.is_none() && !self.ephemeral && hosts::on_this_machine(hosts::host_of(id)) {
+		if !limits.is_none() && !self.mode.ephemeral() && hosts::on_this_machine(hosts::host_of(id)) {
 			crate::limits::register_helper();
 		}
 		tab.limits = limits;
@@ -3644,7 +3767,7 @@ impl Session {
 			},
 			// Headless sessions offer every machine the same, so their output
 			// does not depend on this one.
-			None if hosts::on_this_machine(host) && self.ephemeral => Ok(HEADLESS_ROOM),
+			None if hosts::on_this_machine(host) && self.headless() => Ok(HEADLESS_ROOM),
 			None if hosts::on_this_machine(host) => crate::limits::this_room().ok_or_else(|| {
 				stencil_i18n::tr!("cli.session.tern_runs_no_programs_here").into_owned()
 			}),
@@ -4314,7 +4437,7 @@ impl Session {
 
 	/// Re-reads the saved settings (a hand-edited `settings.json`).
 	pub fn reload_settings(&mut self) {
-		if !self.ephemeral {
+		if !self.ephemeral() {
 			self.settings = Settings::load();
 		}
 		self.apply_reloaded();
@@ -4346,11 +4469,11 @@ impl Session {
 	}
 
 	/// Lets the background profiler follow
-	/// [`crate::settings::Settings::background_profiling`] (a headless
+	/// [`crate::settings::Settings::background_profiling`] (an ephemeral
 	/// session's settings never reach it).
 	fn apply_background_profiling(&self) {
 		#[cfg(desktop)]
-		if !self.ephemeral {
+		if !self.ephemeral() {
 			crate::background_profile::apply(self.settings.background_profiling);
 		}
 	}
@@ -4359,7 +4482,7 @@ impl Session {
 	/// choice come from the folder it names now (ephemeral sessions keep
 	/// the built-in themes alone).
 	fn apply_omp_dir(&mut self) {
-		if self.ephemeral {
+		if self.ephemeral() {
 			return;
 		}
 		let source = crate::themes::Source::find(&self.settings.omp_dir);
@@ -4367,10 +4490,27 @@ impl Session {
 		self.themes.set_source(source, wake);
 	}
 
-	/// Whether the session leaves no files behind (headless ones): settings
-	/// and screenshots are never written.
+	/// This session's persistence and runtime mode.
+	pub const fn mode(&self) -> SessionMode {
+		self.mode
+	}
+
+	/// Whether this session is an offscreen deterministic headless run.
+	pub const fn headless(&self) -> bool {
+		self.mode.headless()
+	}
+
+	/// Whether the session leaves Tern's state disposable in memory (headless
+	/// runs and `--ephemeral` desktop windows): settings and screenshots are
+	/// never written.
 	pub const fn ephemeral(&self) -> bool {
-		self.ephemeral
+		self.mode.ephemeral()
+	}
+
+	/// Whether this session is a real desktop window with disposable state
+	/// (`tern --ephemeral`).
+	pub const fn disposable_window(&self) -> bool {
+		self.mode.disposable_window()
 	}
 
 	/// Clamps and applies a validated preference tree through the normal save
@@ -4398,7 +4538,7 @@ impl Session {
 		self.apply_omp_dir();
 		self.apply_background_profiling();
 		self.tell_viewer_settings();
-		if self.ephemeral {
+		if self.ephemeral() {
 			return;
 		}
 		if let Err(error) = self.settings.save(self.wakes.wake.clone()) {
@@ -4740,11 +4880,32 @@ pub fn home_dir() -> PathBuf {
 /// [`home_dir`] finds the home; in a window the system's temporary
 /// directory.
 pub fn scratch_dir() -> PathBuf {
+	#[cfg(desktop)]
+	if let Some(dir) = crate::ephemeral_scratch_dir() {
+		return dir.to_path_buf();
+	}
 	#[cfg(unix)]
 	if let Some(home) = stencil_login::home::current() {
 		return home.tmp();
 	}
 	std::env::temp_dir()
+}
+
+#[cfg(desktop)]
+impl Session {
+	/// The per-run scratch directory for a disposable `--ephemeral` window
+	/// (the authoritative process scratch root when launched via CLI
+	/// `--ephemeral`, or the session's own private tempdir in tests).
+	pub fn scratch_root(&self) -> Option<&Path> {
+		if !self.disposable_window() {
+			return None;
+		}
+		if let Some(dir) = self.scratch_root.as_deref() {
+			Some(dir.path())
+		} else {
+			crate::ephemeral_scratch_dir()
+		}
+	}
 }
 
 #[cfg(unix)]

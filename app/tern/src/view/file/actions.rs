@@ -475,12 +475,13 @@ pub fn toggle_vim_mode(app: &mut Tern) {
 	app.render();
 }
 
-/// Loads built-in snippets for `language` merged with user snippets from
-/// `<config_dir>/snippets/<lang>.json` and `<config_dir>/snippets/global.json`.
-pub fn load_snippets(language: Option<&str>) -> Vec<stencil_code::SnippetDef> {
+/// Loads built-in snippets for `language`, merged with user snippets from
+/// `<config_dir>/snippets/<lang>.json` and `<config_dir>/snippets/global.json`
+/// unless the session is `ephemeral`.
+pub fn load_snippets(language: Option<&str>, ephemeral: bool) -> Vec<stencil_code::SnippetDef> {
 	let mut defs = Vec::new();
 	#[cfg(native)]
-	if let Some(base) = crate::settings::config_dir() {
+	if !ephemeral && let Some(base) = crate::settings::config_dir() {
 		let dir = base.join("snippets");
 		let lang_key = stencil_code::snippet::language_key(language);
 		for name in [format!("{lang_key}.json"), String::from("global.json")] {
@@ -490,6 +491,8 @@ pub fn load_snippets(language: Option<&str>) -> Vec<stencil_code::SnippetDef> {
 			}
 		}
 	}
+	#[cfg(not(native))]
+	let _ = ephemeral;
 	defs.extend(stencil_code::snippet::builtin_snippets(language));
 	defs
 }
@@ -502,7 +505,7 @@ pub fn open_snippet_picker(app: &mut Tern, id: u64) {
 			.with_view(&mut app.ui, |_, view| view.facts(&doc).language)
 			.flatten()
 	});
-	let defs = load_snippets(language.as_deref());
+	let defs = load_snippets(language.as_deref(), app.session.ephemeral());
 	crate::view::picker::open_snippets(app, id, defs);
 }
 

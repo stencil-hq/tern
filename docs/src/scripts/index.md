@@ -24,7 +24,8 @@ shot split-status
 | --- | --- |
 | `tern shot [SCENARIO...] [--out DIR] [--size WxH[@S]] [--scale S] [--theme light\|dark\|both] [--flat] [--prelude FILE]` | Runs scenarios offscreen and writes a PNG plus its layout JSON for every `shot` command, into `DIR/<scenario>/` (default `target/shots/tern`). `SCENARIO` is a `.txt` file, a directory of them or the name of a Tern golden. `--prelude FILE` plays the scenario in `FILE` at the start of each one. |
 | `tern serve [--control EP] [--out DIR]` | A headless window on a control endpoint, until `quit`. |
-| `tern --control EP [ARGS]` | An ordinary window that also listens on a control endpoint. |
+| `tern --ephemeral [--control EP] [ARGS]` | A disposable desktop window without restoring sessions, attaching to the session daemon, reconnecting saved remote hosts, or saving preferences (programs end when the window closes; changes to opened files are real). |
+| `tern --control EP [ARGS]` | An ordinary window that attaches to your session daemon and also listens on a control endpoint. |
 | `tern ctl [--control EP] COMMAND...` | Sends one command to `serve` or a window and prints its JSON reply. In a Tern pane, without `--control`: to the window showing the pane. |
 | `tern ctl [--control EP] --file SCENARIO` | Sends a script's commands one by one, each after the last one's reply. |
 
@@ -38,6 +39,16 @@ Headless runs (`shot`, `serve`) are deterministic: default settings that are
 never saved, pinned clocks, no restored sessions, no plugins unless
 `plugins fixtures` loads Tern's test plugins, and a synthetic test pattern
 instead of the real screen.
+
+`--ephemeral` keeps real desktop rendering, real clocks, and native media/web
+views while keeping Tern's own settings, secrets, caches and sessions in memory
+or temporary storage and leaving your live daemon, saved hosts and global
+hotkeys untouched. On Unix, panes run with a temporary `$HOME` while explicit
+working directories and opened files remain real; login-shell environment
+capture may still evaluate your login profile. Browser blocks use private
+per-view web storage on WebKit (external media readers and Windows WebView2
+still use the runtime's default data folder; Linux GPU recovery markers remain
+runtime-managed). It is disposable Tern state, not an OS sandbox.
 
 ## Syntax
 

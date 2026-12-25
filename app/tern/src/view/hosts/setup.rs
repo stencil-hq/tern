@@ -111,6 +111,9 @@ pub(super) fn start_typed(app: &mut Tern) {
 
 /// Starts setting `destination` up and shows its steps.
 fn start(app: &mut Tern, destination: &str) {
+	if app.session.disposable_window() {
+		return;
+	}
 	cancel(app);
 	let wake = app.service_wake(crate::view::services::Capability::Hosts);
 	let started = crate::daemon::remote::known_hosts_path()

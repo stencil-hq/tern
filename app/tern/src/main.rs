@@ -127,7 +127,8 @@ static TAG_MIMALLOC_MEMORY: extern "C" fn() = {
 /// `tern sandbox` holds a pane to its tab's limits
 /// ([`tern::sandbox`]); everything else is the app's command line.
 fn main() -> ExitCode {
-	let command = std::env::args().nth(1);
+	let args: Vec<String> = std::env::args().skip(1).collect();
+	let command = args.first().cloned();
 	// An extension owns this process and its inherited pipes. Never detach
 	// it, hand its arguments to another Tern, or start a daemon or pane.
 	#[cfg(desktop)]
@@ -136,6 +137,47 @@ fn main() -> ExitCode {
 		.is_some_and(stencil_window::cli::child_flag)
 	{
 		return tern::view::app::main();
+	}
+	#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+	let ephemeral_launch = !command.as_deref().is_some_and(is_non_window_command)
+		&& tern::view::world::is_ephemeral_launch(&args);
+	#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+	let ephemeral_launch = false;
+	#[cfg(windows)]
+	if ephemeral_launch {
+		if let Some(root) = std::env::var_os(tern::EPHEMERAL_ROOT_ENV).filter(|v| !v.is_empty()) {
+			// SAFETY: no other thread runs yet. The marker is for this process
+			// alone, not shells or programs it starts.
+			unsafe { std::env::remove_var(tern::EPHEMERAL_ROOT_ENV) };
+			if let Err(error) = tern::adopt_ephemeral_launch(std::path::PathBuf::from(root)) {
+				stencil_trace::errln!("tern: cannot initialize --ephemeral scratch directory: {error}");
+				return ExitCode::FAILURE;
+			}
+		} else {
+			let Ok(exe) = std::env::current_exe() else {
+				stencil_trace::errln!("tern: cannot locate current executable for --ephemeral");
+				return ExitCode::FAILURE;
+			};
+			let mut cmd = std::process::Command::new(exe);
+			cmd.args(std::env::args_os().skip(1));
+			return match tern::run_ephemeral_supervisor(cmd) {
+				Ok(status) => {
+					let code = status.code().unwrap_or(1);
+					u8::try_from(code).map_or_else(|_| std::process::exit(code), ExitCode::from)
+				},
+				Err(error) => {
+					stencil_trace::errln!(
+						"tern: cannot initialize --ephemeral scratch directory: {error}"
+					);
+					ExitCode::FAILURE
+				},
+			};
+		}
+	}
+	#[cfg(not(windows))]
+	if ephemeral_launch && let Err(error) = tern::mark_ephemeral_launch() {
+		stencil_trace::errln!("tern: cannot initialize --ephemeral scratch directory: {error}");
+		return ExitCode::FAILURE;
 	}
 	// The launch timing starts here, not in the runtime's `main`: the
 	// window's startup timeline counts the waits below too
@@ -158,15 +200,17 @@ fn main() -> ExitCode {
 		unsafe { std::env::remove_var(DETACHED_ENV) };
 		if detached {
 			tern::view::world::mark_typed();
-		} else {
-			let args: Vec<String> = std::env::args().skip(1).collect();
-			if detaches(&args, std::io::IsTerminal::is_terminal(&std::io::stdin())) && detach() {
-				return ExitCode::SUCCESS;
-			}
+		} else if !ephemeral_launch
+			&& detaches(&args, std::io::IsTerminal::is_terminal(&std::io::stdin()))
+			&& detach()
+		{
+			return ExitCode::SUCCESS;
 		}
 	}
 	#[cfg(windows)]
-	tern::crashlog::install(!command.as_deref().is_some_and(is_command_line));
+	if !ephemeral_launch {
+		tern::crashlog::install(!command.as_deref().is_some_and(is_command_line));
+	}
 	// Mesa reads its software switch from the environment, which only a
 	// process without other threads may change: before diagnostics start
 	// their writer thread.
@@ -181,7 +225,7 @@ fn main() -> ExitCode {
 	#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 	if command
 		.as_deref()
-		.is_some_and(|cmd| !matches!(cmd, "shot" | "film") && (cmd == "ssh" || is_command_line(cmd)))
+		.is_some_and(|cmd| !matches!(cmd, "shot" | "film") && is_non_window_command(cmd))
 	{
 		tern::i18n::init_locale(&tern::settings::Settings::saved_language());
 	}
@@ -196,7 +240,11 @@ fn main() -> ExitCode {
 	// holds a link to another. The login shell asked for its environment can
 	// tell it is not a prompt (`TERN_ENV_CAPTURE`).
 	stencil_login::env::configure(stencil_login::env::App {
-		kept:    &[tern::settings::CONFIG_DIR_ENV, tern::daemon::SOCKET_ENV],
+		kept:    if ephemeral_launch {
+			&[]
+		} else {
+			&[tern::settings::CONFIG_DIR_ENV, tern::daemon::SOCKET_ENV]
+		},
 		own_bin: true,
 		capture: Some(tern::settings::ENV_CAPTURE_ENV),
 	});
@@ -223,7 +271,7 @@ fn main() -> ExitCode {
 		if command.as_deref().is_some_and(is_command_line) {
 			stencil_os::console::attach_parent();
 		} else if let Some(launcher) = launcher {
-			if launcher != DETACHED && hand_off() {
+			if !ephemeral_launch && launcher != DETACHED && hand_off() {
 				return ExitCode::SUCCESS;
 			}
 			tern::view::world::mark_typed();
@@ -300,9 +348,11 @@ fn main() -> ExitCode {
 		_ => {
 			// A restart's duplicate (the window that quit started Tern more
 			// than once) leaves the window to the first, which opens once
-			// the Tern that quit is gone.
+			// the Tern that quit is gone. Disposable `--ephemeral` launches
+			// never take part in restart coordination or single-instance
+			// handover.
 			#[cfg(hosts)]
-			{
+			if !ephemeral_launch {
 				if tern::update::superseded() {
 					return ExitCode::SUCCESS;
 				}
@@ -328,7 +378,8 @@ fn main() -> ExitCode {
 			// in the launch timing.
 			stencil_window::perf::launch_mark("instance");
 			#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-			if command.as_deref().is_none_or(|cmd| !is_command_line(cmd))
+			if !ephemeral_launch
+				&& command.as_deref().is_none_or(|cmd| !is_command_line(cmd))
 				&& !std::env::args_os()
 					.skip(1)
 					.any(|arg| arg == "--exit-after-first-frame")
@@ -352,14 +403,16 @@ fn main() -> ExitCode {
 			// The window's plugins and Carly start programs on the login
 			// shell's `PATH` (above): have it asked while the window opens, so
 			// the first of them need not wait for it on the UI thread.
+			// Ephemeral windows defer until their private home is active.
 			#[cfg(any(target_os = "macos", target_os = "linux"))]
-			if command.as_deref().is_none_or(|cmd| !is_command_line(cmd)) {
+			if !ephemeral_launch && command.as_deref().is_none_or(|cmd| !is_command_line(cmd)) {
 				stencil_login::env::warm();
 			}
 			tern::view::app::main()
 		},
 	};
 	stencil_trace::flush();
+	tern::cleanup_ephemeral_resources();
 	outcome
 }
 
@@ -468,6 +521,7 @@ fn detaches(args: &[String], typed: bool) -> bool {
 		&& !args
 			.first()
 			.is_some_and(|command| command == "ssh" || is_command_line(command))
+		&& !tern::view::world::is_ephemeral_launch(args)
 		&& !args.iter().any(|arg| {
 			arg == "-e"
 				|| ["--control", "--out", "--exit-after-first-frame"]
@@ -549,6 +603,17 @@ fn is_command_line(command: &str) -> bool {
 		|| tern::daemon::cli::handles(command)
 }
 
+/// Whether `command` is dispatched as a non-window subcommand before window
+/// boot (`is_command_line`, plus `ssh` on Unix where `tern ssh` is built).
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn is_non_window_command(command: &str) -> bool {
+	#[cfg(unix)]
+	if command == "ssh" {
+		return true;
+	}
+	is_command_line(command)
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
 	use super::detaches;
@@ -559,7 +624,9 @@ mod tests {
 
 	#[test]
 	fn typed_window_launches_detach() {
-		for launch in [&[][..], &["~/src"], &["notes.md"], &["--new-window"]] {
+		for launch in
+			[&[][..], &["~/src"], &["notes.md"], &["--new-window"], &["--dir", "--ephemeral"]]
+		{
 			assert!(detaches(&args(launch), true), "{launch:?}");
 			assert!(
 				!detaches(&args(launch), false),
@@ -574,7 +641,11 @@ mod tests {
 			&["film"],
 			&["ssh", "host"],
 			&["-e", "htop"],
+			&["-e", "htop", "--ephemeral"],
 			&["~/src", "-e", "ls"],
+			&["--ephemeral"],
+			&["--ephemeral", "~/src"],
+			&["--ephemeral", "--control", "/tmp/s"],
 			&["--control", "/tmp/s"],
 			&["--control=/tmp/s"],
 			&["--out=/tmp/o"],

@@ -460,6 +460,10 @@ impl Listener {
 				stencil_i18n::tr!("daemon.open.window_s_socket_taken",).into_owned(),
 			)
 		})?;
+		#[cfg(desktop)]
+		if crate::ephemeral_launch() {
+			crate::register_ephemeral_cleanup(dir.clone());
+		}
 		let mut listener = listener.into_async()?;
 		let (tx, incoming) = flume::unbounded();
 		stencil_os::io(stencil_thread::Qos::User).spawn(async move {

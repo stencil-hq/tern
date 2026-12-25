@@ -28,7 +28,20 @@ stencil_i18n::catalog! {
 /// Initializes localization for a live window or CLI, then applies its language
 /// preference.
 pub fn init_locale(language: &LanguagePref) {
+	init_locale_with_overlays(language, true);
+}
+
+/// Initializes localization for an ephemeral desktop window: uses the system's
+/// preferred languages and number formatting without reading user locale
+/// overlays from Tern's configuration directory.
+pub fn init_locale_without_overlays(language: &LanguagePref) {
+	init_locale_with_overlays(language, false);
+}
+
+fn init_locale_with_overlays(language: &LanguagePref, overlays: bool) {
 	init();
+	#[cfg(not(native))]
+	let _ = overlays;
 	#[cfg(native)]
 	{
 		static INIT: std::sync::Once = std::sync::Once::new();
@@ -43,7 +56,8 @@ pub fn init_locale(language: &LanguagePref) {
 					}));
 				}
 			}
-			if let Some(path) = crate::settings::config_dir().map(|dir| dir.join("locales"))
+			if overlays
+				&& let Some(path) = crate::settings::config_dir().map(|dir| dir.join("locales"))
 				&& let Err(error) = stencil_i18n::load_overlay_dir(&path)
 				&& error.kind() != std::io::ErrorKind::NotFound
 			{

@@ -635,7 +635,7 @@ fn segment(
 /// The editor's id seed for block `id`: random in a window, the block's
 /// id in headless runs (which repeat).
 pub const fn seed(app: &Tern, id: u64) -> u64 {
-	if app.session.ephemeral() {
+	if app.session.headless() {
 		id
 	} else {
 		app.canvases.salt ^ id.wrapping_mul(0x9e37_79b9_7f4a_7c15)

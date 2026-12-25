@@ -790,7 +790,7 @@ impl Session {
 	/// user's), once the wake exists.
 	#[cfg(desktop)]
 	fn start_local_plugins(&mut self) {
-		if self.ephemeral && !crate::plugins::overridden() {
+		if self.ephemeral() && !crate::plugins::overridden() {
 			return;
 		}
 		let Some(paths) = crate::plugins::paths() else {

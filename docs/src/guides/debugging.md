@@ -223,8 +223,9 @@ endpoint and send it commands, including four for plugins:
 | `plugins fixtures` | Replaces the plugins folder with Tern's test plugins and loads them, host halves included, under the `plugins` and `plugins_disabled` that `settings.json` saves. |
 | `plugins load <dir>` | Replaces the plugins folder with the package in a directory (or every package in a plugins folder) and loads it, host half included, with every plugin on and its data kept apart from yours. |
 
-A window started with `--control` runs your plugins as usual, so `plugins
-run` and `plugins expect` test a real package:
+A window started with `--control` attaches to your live session daemon and runs
+your saved settings, hosts and plugins as usual, so `plugins run` and `plugins
+expect` test a real package:
 
 ```sh
 tern --control /tmp/tern-ctl.sock ~/src/my-plugin &
@@ -234,10 +235,22 @@ tern ctl --control /tmp/tern-ctl.sock css
 tern ctl --control /tmp/tern-ctl.sock tree "[data-surface='plugin.counter.counter']"
 ```
 
+For a disposable desktop window that never restores sessions, attaches to the
+session daemon, reconnects saved remote hosts, registers global hotkeys, or
+saves preferences, pass `--ephemeral` (programs end when the window closes;
+changes to opened files are still real):
+
+```sh
+tern --ephemeral --control /tmp/tern-inspect.sock --dir "$PWD" &
+tern ctl --control /tmp/tern-inspect.sock state
+tern ctl --control /tmp/tern-inspect.sock quit
+```
+
 In a Tern pane, `tern ctl` without `--control` drives the window you type it
 in, with no endpoint to set up: `tern ctl css` there lists that window's
-sheets. It refuses `quit` there, so stopping a `tern serve` started from a
-pane never closes the window around it: pass the serve's `--control`.
+sheets. It refuses `quit` there, so stopping a `tern serve` or `--ephemeral`
+window started from a pane never closes the window around it: always pass that
+window's `--control`.
 
 [Scripts](../scripts/index.md) documents every command a script or `ctl` can
 send.
@@ -249,10 +262,11 @@ styling: `css` lists the installed style sheets in cascade order (look for
 visible elements a selector matches, and `state` prints the app's state as
 JSON.
 
-`plugins load` tests a package of your own without a window. Headless runs
-(`tern shot`, `tern serve`) run their panes themselves and load no plugins
-otherwise. `plugins load DIR` loads the package in `DIR`, or every package
-when `DIR` is a plugins folder; a relative path starts at the working
+`plugins load` tests a package of your own in a headless run (`tern shot`,
+`tern serve`) or an `--ephemeral` desktop window, both of which run their panes
+themselves and load no user plugins otherwise. `plugins load DIR` loads the
+package in `DIR`, or every package when `DIR` is a plugins folder; a relative
+path starts at the working
 directory. Every plugin it finds runs, whatever `settings.json` turns off,
 and `TERN_PLUGIN_DATA` is a directory of the run's own, so a test never reads
 or writes the data your installed plugin keeps. It fails when a package does

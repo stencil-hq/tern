@@ -191,7 +191,7 @@ impl Reaction for FilePane {
 		let text_borrow = doc.text.as_ref().map(|t| t.borrow());
 		let mut want_hex = false;
 		let Some((code_h, model_h)) = handle.with_view(ui, |ui, view| {
-			view.set_headless(ui, session.ephemeral());
+			view.set_headless(ui, session.headless());
 			if view.kind() != block.kind {
 				view.set_kind(ui, block.kind, block.mode);
 			} else if view.mode() != block.mode {

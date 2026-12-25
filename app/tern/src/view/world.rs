@@ -1093,12 +1093,20 @@ impl scenario::World for World {
 				let fixtures = stencil_harness::fixture_root!()
 					.map_err(|e| CommandError::Failed(e.to_string()))?
 					.join("../tern-plugins/fixtures");
-				crate::plugins::use_dir(fixtures);
-				// Both halves read their switches from the session's settings,
-				// which a headless session starts at the defaults.
-				let saved = crate::settings::Settings::load();
-				app.session.settings.plugins = saved.plugins;
-				app.session.settings.plugins_disabled = saved.plugins_disabled;
+				if app.session.disposable_window() {
+					let data = crate::session::scratch_dir().join("plugin-fixtures-data");
+					let _ = std::fs::create_dir_all(&data);
+					crate::plugins::use_paths(tern_plugins::manifest::Paths { plugins: fixtures, data });
+					app.session.settings.plugins = true;
+					app.session.settings.plugins_disabled.clear();
+				} else {
+					crate::plugins::use_dir(fixtures);
+					// Both halves read their switches from the session's settings,
+					// which a headless session starts at the defaults.
+					let saved = crate::settings::Settings::load();
+					app.session.settings.plugins = saved.plugins;
+					app.session.settings.plugins_disabled = saved.plugins_disabled;
+				}
 				app.session.reload_plugins();
 				crate::plugins::reload(app);
 				return Ok(Settle::Until { done: plugins_loaded, then: SETTLED_MS });
@@ -1633,6 +1641,11 @@ pub(super) const HELP: stencil_harness::Help = stencil_harness::Help {
 			"tern [DIR]",
 			"core.help.directory",
 		),
+		(
+			"tern --ephemeral [DIR]",
+			"open a disposable window without restoring sessions, attaching to the session daemon, \
+			 or saving preferences",
+		),
 		("tern FILE[:LINE[:COL]]", "core.help.file"),
 		(
 			"tern -e COMMAND [ARGS...]",
@@ -1828,8 +1841,10 @@ pub const WEB_VIEWS: stencil_window::WebViewPolicy = stencil_window::WebViewPoli
 /// `--dir` lacks its value, the directory does not resolve, or the file to
 /// open does not open.
 pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
-	stencil_secrets::boot(mode);
+	let launch = Launch::parse(args, Path::new(""))?;
 	let headless = mode == Mode::Headless;
+	let ephemeral = headless || launch.ephemeral;
+	stencil_secrets::boot(if ephemeral { Mode::Headless } else { mode });
 	// Listing the installed font families is a round trip to the font
 	// server: beside the boot, before the first text layout needs it.
 	#[cfg(target_os = "macos")]
@@ -1842,10 +1857,9 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 	if !headless {
 		register_fonts();
 	}
-	let launch = Launch::parse(args, Path::new(""))?;
-	let settings = if headless {
-		// Goldens are written against the default layout (tiles) and pick
-		// others with `layout`.
+	let settings = if ephemeral {
+		// Goldens and disposable windows start from default settings and
+		// keep language servers off until explicitly opted in.
 		Settings {
 			// A scenario opts in explicitly when it needs a host's installed
 			// server.
@@ -1856,10 +1870,10 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 		Settings::load()
 	};
 	stencil_window::perf::launch_mark("settings");
-	// Headless runs (shots, goldens) highlight with the built-in grammars
-	// only, whatever the machine has in its syntax folder and plugins.
+	// Headless and ephemeral runs highlight with the built-in grammars only,
+	// whatever the machine has in its syntax folder and plugins.
 	#[cfg(native)]
-	if !headless {
+	if !ephemeral {
 		crate::syntaxes::install(&settings);
 	}
 	// Grammar regexes compile off the UI thread while the window comes up,
@@ -1870,24 +1884,25 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 	}
 	let (dir, asked) = launch
 		.named_dir()
-		.unwrap_or_else(|| launch_dir(headless, &settings));
+		.unwrap_or_else(|| launch_dir(ephemeral, &settings));
 	let Launch { file, command, .. } = launch;
 	let dir = dunce::canonicalize(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
 	// Where this Tern is installed, before an update could rename it.
 	#[cfg(hosts)]
-	if !headless {
+	if !ephemeral {
 		crate::update::locate();
 	}
 	// A bundle on a disk image, translocated or in Downloads offers to move
 	// to Applications first ([`super::relocate`]).
 	#[cfg(target_os = "macos")]
-	let relocation = (!headless && settings.ask_to_move)
+	let relocation = (!ephemeral && settings.ask_to_move)
 		.then(crate::firstrun::Relocation::current)
 		.flatten();
 	// Screen blocks in shots and `serve` share the synthetic test pattern,
 	// and process monitors the synthetic process table, in this process or
 	// through an in-process daemon: never the screen or the processes of the
-	// machine these runs happen on.
+	// machine these runs happen on. Real `--ephemeral` windows keep the real
+	// sources unless the caller explicitly sets `STENCIL_*_SOURCE=synthetic`.
 	#[cfg(hosts)]
 	if headless {
 		stencil_screen::source::force_synthetic();
@@ -1896,37 +1911,43 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 	// Windows integrates only when asked: a registration in place is kept
 	// current whatever the setting (Settings shows the registration).
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	let integrate = !headless && (cfg!(windows) || settings.desktop_integration);
+	let integrate = !ephemeral && (cfg!(windows) || settings.desktop_integration);
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	let recovery = !headless && crate::launch_guard::recovering();
+	let recovery = !ephemeral && crate::launch_guard::recovering();
 	#[cfg(target_os = "macos")]
 	let relocation = relocation.filter(|_| !recovery);
-	let mut session = Session::new(settings, dir.clone(), headless);
+	let mut session = if headless {
+		Session::with_mode(settings, dir.clone(), crate::session::SessionMode::Headless)
+	} else if ephemeral {
+		Session::try_new_ephemeral(settings, dir.clone())?
+	} else {
+		Session::with_mode(settings, dir.clone(), crate::session::SessionMode::Window)
+	};
 	// A restart's replacement shows the windows that quit, as they were.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	if recovery {
 		// In particular, never attach under a saved key with a blank layout.
 		// The daemon keeps every saved structure and program untouched.
 		session.defer_daemon();
-	} else if !headless {
+	} else if !ephemeral {
 		session.restore_windows(crate::update::restored_windows().unwrap_or_default());
 	}
 	// Before the daemon's kept sessions replace the fresh tab.
 	if asked || command.is_some() {
 		session.launch_in(dir, command);
 	}
-	// Windows keep their programs in the session daemon; headless runs
-	// never touch it. iOS and Android run none: their panes are remote
-	// hosts'. While the move is offered it waits for the answer (no daemon
-	// from the copy that is leaving).
+	// Windows keep their programs in the session daemon; headless and
+	// ephemeral runs never touch it. iOS and Android run none: their panes
+	// are remote hosts'. While the move is offered it waits for the answer
+	// (no daemon from the copy that is leaving).
 	#[cfg(target_os = "macos")]
 	if relocation.is_some() {
 		session.defer_daemon();
-	} else if !headless && !recovery {
+	} else if !ephemeral && !recovery {
 		session.attach_daemon();
 	}
 	#[cfg(any(target_os = "linux", windows))]
-	if !headless && !recovery {
+	if !ephemeral && !recovery {
 		session.attach_daemon();
 	}
 	// A macOS Tern bundle links itself onto the shell's PATH; a packaged
@@ -1937,7 +1958,7 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 		crate::firstrun::integrate(crate::firstrun::Integration::Refresh);
 	}
 	#[cfg(not(hosts))]
-	if !headless {
+	if !ephemeral {
 		session.remote_only();
 	}
 	let mut app = Tern::new(session);
@@ -1965,7 +1986,7 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 	// either way, so turning it on again opens only later notes.
 	// Development builds carry the crate's version, not a release's: they
 	// never record.
-	if !headless && crate::commit().is_some() {
+	if !ephemeral && crate::commit().is_some() {
 		let seen = crate::changelog::launched(crate::VERSION);
 		if app.session.settings.whats_new {
 			app.whats_new = seen.and_then(|seen| {
@@ -1973,10 +1994,10 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 			});
 		}
 	}
-	// A desktop window may sign in to a Stencil account (shots, goldens and
-	// `serve` never do).
+	// A desktop window may sign in to a Stencil account (shots, goldens,
+	// `serve` and `--ephemeral` never do).
 	#[cfg(hosts)]
-	if !headless {
+	if !ephemeral {
 		super::account::launch(&mut app);
 		// A desktop window manages omp once the user asks.
 		super::managed::launch(&mut app);
@@ -1993,13 +2014,15 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 #[derive(Debug, Default)]
 struct Launch {
 	/// `--dir DIR`, which a path argument overrides.
-	dir:     Option<PathBuf>,
+	dir:       Option<PathBuf>,
 	/// `tern DIR`, or `tern FILE`'s directory.
-	target:  Option<PathBuf>,
+	target:    Option<PathBuf>,
 	/// `tern FILE[:LINE[:COL]]`: its directory, then the file in a tab.
-	file:    Option<(PathBuf, Option<u32>, Option<u32>)>,
+	file:      Option<(PathBuf, Option<u32>, Option<u32>)>,
 	/// `tern -e COMMAND…` ([`exec_argv`]): the launch's tab runs it.
-	command: Option<String>,
+	command:   Option<String>,
+	/// `--ephemeral`: disposable desktop window without daemon or saved state.
+	ephemeral: bool,
 }
 
 impl Launch {
@@ -2012,6 +2035,9 @@ impl Launch {
 			match arg.as_str() {
 				"--dir" => {
 					launch.dir = Some(base.join(it.next().ok_or("--dir needs a value")?));
+				},
+				"--ephemeral" => {
+					launch.ephemeral = true;
 				},
 				flag if let Some(line) = flag.strip_prefix(EXEC_FLAG) => {
 					launch.command = Some(line.to_owned());
@@ -2127,12 +2153,51 @@ pub fn take_over() {
 	}
 }
 
+/// Whether window launch `args` (without the executable) passes `--ephemeral`,
+/// evaluated through the exact same `exec_argv` -> `split_launch` ->
+/// `stencil_window::cli::split` pipeline that [`boot`] receives.
+///
+/// Malformed launches that pass `--ephemeral` as a standalone flag alongside a
+/// missing flag value (e.g. `tern --ephemeral --dir`) also return `true` so
+/// early startup fails closed (no detach, handoff, restart coordination, or
+/// launch guard) before the runtime reports the usage error.
+///
+/// Ordinary launches without `--ephemeral` anywhere in `args` return `false`
+/// without allocating.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+pub fn is_ephemeral_launch(args: &[String]) -> bool {
+	if !args.iter().any(|arg| arg == "--ephemeral") {
+		return false;
+	}
+	let launch = stencil_platform::split_launch(exec_argv(args.to_vec()));
+	// Mirror `stencil_window::cli::split::<Tern>` directly so a trailing
+	// missing-value error after a standalone `--ephemeral` flag still returns
+	// `true` instead of failing open into ordinary startup.
+	let mut it = launch.args.iter();
+	while let Some(arg) = it.next() {
+		match arg.as_str() {
+			"--control" | "--out" | "--dir" => {
+				if it.next().is_none() {
+					return false;
+				}
+			},
+			"--exit-after-first-frame" => {},
+			"--ephemeral" => return true,
+			_ => {},
+		}
+	}
+	false
+}
+
 /// The single-instance lock window launch `args` takes part in
 /// ([`hand_over`]): none for launches for automation and measurement
-/// (`--control`, `--out`, `--exit-after-first-frame`) or without a daemon
-/// socket.
-#[cfg(any(windows, target_os = "linux"))]
+/// (`--ephemeral`, `--control`, `--out`, `--exit-after-first-frame`) or
+/// without a daemon socket.
+#[cfg(any(windows, target_os = "linux", test))]
 fn instance_lock(args: &[String]) -> Option<String> {
+	if is_ephemeral_launch(args) {
+		return None;
+	}
 	let own = exec_argv(args.to_vec())
 		.iter()
 		.any(|arg| matches!(arg.as_str(), "--control" | "--out" | "--exit-after-first-frame"));
@@ -2144,7 +2209,7 @@ fn instance_lock(args: &[String]) -> Option<String> {
 
 /// The single-instance lock of the Terns using the daemon on `socket`
 /// ([`hand_over`]).
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn instance_id(socket: &Path) -> String {
 	let hash = stencil_hash::stable_hash(socket.as_os_str().as_encoded_bytes());
 	format!("so.stencil.tern-{hash:016x}")
@@ -2662,10 +2727,58 @@ mod tests {
 		let launch = parse(&["-e", "htop", "-d", "5"]).expect("-e");
 		assert_eq!(launch.command.as_deref(), Some("htop -d 5"));
 		assert_eq!(launch.named_dir(), None);
+		assert!(!launch.ephemeral);
+		let launch = parse(&["--ephemeral", "project"]).expect("--ephemeral");
+		assert!(launch.ephemeral);
+		assert_eq!(launch.named_dir(), Some((project.clone(), true)));
 		assert!(parse(&["--dir"]).is_err());
 		// A typed `tern` without a directory asks for a tab where it ran.
 		assert_eq!(here_or_home(Some(project.clone()), true), (project, true));
 		assert_eq!(here_or_home(None, true), (crate::session::home_dir(), false));
+	}
+
+	#[test]
+	fn ephemeral_launch_classifier_matches_runtime_split_and_e_boundary() {
+		for ephemeral in [
+			&["--ephemeral"][..],
+			&["--ephemeral", "project"],
+			&["--ephemeral", "--control", "/tmp/s"],
+			&["--control", "/tmp/s", "--ephemeral"],
+			&["--out", "/tmp/o", "--ephemeral"],
+			&["--exit-after-first-frame", "--ephemeral"],
+			&["--open-file=foo.txt", "--ephemeral"],
+			&["--open-url", "https://example.com", "--ephemeral"],
+			// After split_launch strips `--open-file name`, `--control` becomes
+			// `--dir`'s value and `--ephemeral` remains a flag.
+			&["--dir", "--open-file", "name", "--control", "--ephemeral"],
+			// Malformed ephemeral launches (trailing missing flag value) fail
+			// closed as ephemeral so early startup never detaches, hands off,
+			// or starts launch_guard before the runtime reports the usage error.
+			&["--ephemeral", "--dir"],
+			&["--ephemeral", "--control"],
+			&["--ephemeral", "--out"],
+		] {
+			assert!(is_ephemeral_launch(&strings(ephemeral)), "{ephemeral:?}");
+			assert!(
+				instance_lock(&strings(ephemeral)).is_none(),
+				"ephemeral launch must not claim single-instance lock: {ephemeral:?}"
+			);
+		}
+		for ordinary in [
+			&[][..],
+			&["project"],
+			&["--control", "/tmp/s"],
+			&["-e", "htop", "--ephemeral"],
+			&["-e", "echo --ephemeral"],
+			&["--dir", "--ephemeral"],
+			&["--control", "--ephemeral"],
+			&["--out", "--ephemeral"],
+			// After split_launch strips `--open-url https://example.com`,
+			// `--ephemeral` becomes `--dir`'s value, not a flag.
+			&["--dir", "--open-url", "https://example.com", "--ephemeral"],
+		] {
+			assert!(!is_ephemeral_launch(&strings(ordinary)), "{ordinary:?}");
+		}
 	}
 
 	#[test]

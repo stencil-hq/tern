@@ -27,6 +27,22 @@ pub fn dir() -> Option<PathBuf> {
 pub fn options() -> GpuOptions {
 	#[cfg(windows)]
 	crate::view::app::register_shaders();
+	if crate::ephemeral_launch() {
+		let choice = choice_in(Renderer::default(), None);
+		tracing::info!(?choice, "renderer (ephemeral)");
+		#[cfg(desktop)]
+		if let Some(root) = crate::ephemeral_scratch_dir() {
+			stencil_ui::gfx::set_shader_cache(root.join(SHADERS));
+		}
+		#[cfg(target_os = "linux")]
+		{
+			let set = stencil_platform::software_gl::added();
+			if !set.is_empty() {
+				tracing::info!(?set, "mesa rasterizes gl in software for the cpu renderer");
+			}
+		}
+		return GpuOptions { choice, prefer: None, ..GpuOptions::default() };
+	}
 	let saved = Settings::saved_gpu();
 	let dir = dir();
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -105,7 +121,9 @@ fn shader_cache(root: &Path, version: &str) -> PathBuf {
 pub unsafe fn prepare_environment(window: bool, headless: bool) {
 	let cpu = match stencil_window::gpu_preference() {
 		Ok(Some(choice)) => (window || headless) && choice == GpuChoice::Cpu,
-		Ok(None) => window && Settings::saved_gpu().renderer == Renderer::Cpu,
+		Ok(None) => {
+			window && !crate::ephemeral_launch() && Settings::saved_gpu().renderer == Renderer::Cpu
+		},
 		// The device fails to open over it, saying why.
 		Err(_) => false,
 	};

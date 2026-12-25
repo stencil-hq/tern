@@ -361,7 +361,7 @@ impl Look {
 				.session
 				.settings
 				.welcome_intro
-				.fixed(app.session.files.headless),
+				.fixed(app.session.headless()),
 			settings_window: app.session.settings.program_settings
 				== crate::settings::ProgramSettings::Window,
 			font: f32::from(app.session.settings.font_size),

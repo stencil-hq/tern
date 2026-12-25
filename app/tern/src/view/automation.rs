@@ -1042,6 +1042,11 @@ fn open(app: &mut Tern, to: &To, op: &Json) -> Result<(), Fail> {
 		Some(Json::String(name)) if !name.is_empty() => WebProfile::Named(name.clone()),
 		Some(_) => return Err(Fail::invalid(tr!("stage.automation.open_profile_must_be_a_name"))),
 	};
+	let profile = if app.session.disposable_window() {
+		WebProfile::Private
+	} else {
+		profile
+	};
 	let show = match op.get("show") {
 		None | Some(Json::Null) => true,
 		Some(Json::Bool(show)) => *show,

@@ -641,7 +641,7 @@ pub fn show_tab(app: &mut Tern, tab: FilesTab) {
 	set_open(app, true);
 	if app.session.files.tab != tab {
 		filetree::set_tab(&mut app.session, tab);
-		if !app.session.files.headless {
+		if !app.session.files.ephemeral {
 			schedule_flush(app);
 		}
 	}
@@ -988,7 +988,7 @@ pub fn sync(app: &mut Tern) {
 	let now = app.ui.now;
 	if generation != app.tree.saved.0
 		&& now - app.tree.saved.1 > 2000.0
-		&& !app.session.files.headless
+		&& !app.session.files.ephemeral
 	{
 		let body = body(app);
 		let scroll = app.ui.node(body).scroll[1] / zoom::factor(app);

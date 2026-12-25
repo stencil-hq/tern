@@ -389,8 +389,11 @@ pub struct Files {
 	shown:              bool,
 	/// Saved expansion per root.
 	pub store:          persist::Store,
-	/// Headless: trash into a sandbox, no `files.json`.
-	pub headless:       bool,
+	/// Whether file-tree state (`files.json`) is kept in memory only
+	/// (headless runs and `--ephemeral` windows).
+	pub ephemeral:      bool,
+	/// Headless runs trash into a disposable sandbox rather than the OS trash.
+	pub sandbox_trash:  bool,
 	/// Events applied and folders re-listed (for `state`).
 	pub counts:         (u64, u64),
 	/// Changes arrive live on the shown root.
@@ -413,15 +416,22 @@ pub struct Files {
 
 impl Files {
 	/// Nothing shown yet (no thread, no file read until the pane first
-	/// shows); `headless` sessions keep no `files.json` and trash into a
-	/// sandbox.
-	pub fn new(headless: bool) -> Self {
-		let dir = if headless {
+	/// shows); `ephemeral` sessions keep no `files.json`, and `sandbox_trash`
+	/// (headless runs only) trashes into a disposable sandbox instead of the
+	/// system trash.
+	pub fn new(ephemeral: bool, sandbox_trash: bool) -> Self {
+		let dir = if ephemeral {
 			None
 		} else {
 			crate::settings::config_dir()
 		};
-		Self { headless, live: true, store: persist::Store::new(dir), ..Self::default() }
+		Self {
+			ephemeral,
+			sandbox_trash,
+			live: true,
+			store: persist::Store::new(dir),
+			..Self::default()
+		}
 	}
 
 	/// The shown root.
@@ -553,7 +563,7 @@ fn ensure_backend(session: &mut Session, host: HostId) -> bool {
 				return false;
 			}
 			let wake = session.waker_for(crate::view::services::Capability::FileTree);
-			let trash = if session.files.headless {
+			let trash = if session.files.sandbox_trash {
 				let sandbox = session.files.store.sandbox();
 				stencil_files::ops::Trash::Sandbox(sandbox)
 			} else {
@@ -919,7 +929,7 @@ impl Files {
 
 	/// Writes the store when it is due.
 	fn persist_tick(&mut self) {
-		if !self.headless {
+		if !self.ephemeral {
 			self.store.flush_due(false);
 		}
 	}

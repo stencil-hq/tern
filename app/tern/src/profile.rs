@@ -399,6 +399,9 @@ pub const BLOB_CACHE_BYTES: u64 = 1 << 30;
 /// A window restarted over its daemon, or a pane
 /// restored after a crash, shows them again; `None` without a cache folder.
 pub fn blob_cache() -> Option<PathBuf> {
+	if crate::ephemeral_launch() {
+		return None;
+	}
 	static DIR: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
 		// Unit tests' panes keep their images out of the user's cache.
 		if cfg!(test) {
@@ -425,6 +428,9 @@ pub const BLOB_DIR_ENV: &str = "TERN_BLOB_DIR";
 /// none or it cannot be made, so a value inherited from another Tern does
 /// not leak in.
 pub fn blob_dir_var() -> (String, String) {
+	if crate::ephemeral_launch() {
+		return (String::from(BLOB_DIR_ENV), String::new());
+	}
 	static DIR: LazyLock<Option<String>> = LazyLock::new(|| {
 		let dir = blob_cache()?;
 		if let Err(error) = std::fs::create_dir_all(&dir) {

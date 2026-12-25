@@ -217,7 +217,7 @@ fn folder(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, sec: No
 	#[cfg(wasm)]
 	let _ = btns;
 	#[cfg(native)]
-	{
+	if !model.ephemeral || model.headless {
 		let open_btn = doc.create(Tag::Button);
 		doc.append(btns, open_btn);
 		ui!(patch doc, open_btn =>
@@ -241,7 +241,9 @@ fn folder(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, sec: No
 		);
 	}
 	#[cfg(desktop)]
-	install_row(doc, prefs, model, sec);
+	if !model.ephemeral || model.headless {
+		install_row(doc, prefs, model, sec);
+	}
 	#[cfg(not(desktop))]
 	let _ = model;
 }
@@ -249,6 +251,9 @@ fn folder(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, sec: No
 /// Opens the plugins folder, creating it first.
 #[cfg(native)]
 fn open_folder(app: &mut Tern) {
+	if app.session.ephemeral() {
+		return;
+	}
 	match crate::plugins::dir() {
 		Some(dir) => match std::fs::create_dir_all(&dir) {
 			Ok(()) => app.system.open_path(dir),
@@ -303,6 +308,9 @@ fn install_row(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, se
 /// Installs the typed source on a thread; [`poll`] reports the outcome.
 #[cfg(desktop)]
 fn install(app: &mut Tern) {
+	if app.session.ephemeral() {
+		return;
+	}
 	let source = app.prefs.model.borrow().install_source.trim().to_owned();
 	if source.is_empty() || app.prefs.install.running.is_some() {
 		return;

@@ -116,7 +116,7 @@ const fn kind(store: &Store) -> &'static str {
 
 /// Opens browser block `id`'s profile menu under its chip `chip`.
 pub fn menu(app: &mut Tern, id: u64, chip: NodeId) {
-	if !STORES {
+	if !STORES || app.session.disposable_window() {
 		return;
 	}
 	let Some(current) = app.session.page_store(id) else {
@@ -174,7 +174,7 @@ pub fn switch(app: &mut Tern, id: u64, profile: WebProfile) {
 /// and moves browser block `id` there; a blank name does nothing, one
 /// holding `:` says it cannot be a name in a toast.
 pub fn new_profile(app: &mut Tern, id: u64, input: &str) {
-	if input.trim().is_empty() {
+	if app.session.disposable_window() || input.trim().is_empty() {
 		return;
 	}
 	let Some(name) = profile_name(input) else {
@@ -199,6 +199,9 @@ pub fn new_profile(app: &mut Tern, id: u64, input: &str) {
 /// keep the name. New blocks that started there start in the shared store
 /// again, agents' pages in their own.
 pub fn delete_profile(app: &mut Tern, name: &str) {
+	if app.session.disposable_window() {
+		return;
+	}
 	app.ui.clear_web_data(&WebProfile::Named(name.to_owned()));
 	let settings = &mut app.session.settings;
 	settings.browser_profiles.retain(|n| n != name);

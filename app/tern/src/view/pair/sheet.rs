@@ -211,11 +211,14 @@ pub const fn is_open(app: &Tern) -> bool {
 /// Opens the sheet: a code for this machine, or first the offer to turn
 /// remote access on.
 pub fn open(app: &mut Tern) {
+	if app.session.disposable_window() {
+		return;
+	}
 	palette::close(app);
 	if !is_open(app) {
 		mount_dialog(app);
 	}
-	if app.session.is_ephemeral() {
+	if app.session.headless() {
 		show(app, headless_code());
 	} else {
 		app.desktop.pair.phase = Phase::Preparing;
@@ -264,7 +267,7 @@ fn withdraw(code: &Code) {
 /// Allow connections from your devices: sharing on, the service installed
 /// and started, then a code.
 fn allow(app: &mut Tern) {
-	if !matches!(app.desktop.pair.phase, Phase::Off(_)) {
+	if app.session.disposable_window() || !matches!(app.desktop.pair.phase, Phase::Off(_)) {
 		return;
 	}
 	if !app.session.settings.share_sessions {
@@ -278,13 +281,15 @@ fn allow(app: &mut Tern) {
 
 /// New code: the shown one is withdrawn, a fresh one replaces it.
 fn renew(app: &mut Tern) {
-	if !matches!(app.desktop.pair.phase, Phase::Showing | Phase::Expired | Phase::Failed(_)) {
+	if app.session.disposable_window()
+		|| !matches!(app.desktop.pair.phase, Phase::Showing | Phase::Expired | Phase::Failed(_))
+	{
 		return;
 	}
 	if let Some(code) = app.desktop.pair.code.take() {
 		withdraw(&code);
 	}
-	if app.session.is_ephemeral() {
+	if app.session.headless() {
 		show(app, headless_code());
 	} else {
 		app.desktop.pair.phase = Phase::Preparing;
@@ -487,7 +492,7 @@ fn paired(app: &mut Tern) {
 /// The time the countdown counts from: the clock, or in a headless window
 /// the fixed start and the ticks since.
 fn now(app: &Tern) -> i64 {
-	if app.session.is_ephemeral() {
+	if app.session.headless() {
 		HEADLESS_NOW + app.desktop.pair.ticks
 	} else {
 		jiff::Timestamp::now().as_second()

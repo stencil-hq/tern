@@ -218,6 +218,9 @@ impl Session {
 	///
 	/// [`Settings::browser_data`]: crate::settings::Settings::browser_data
 	pub fn new_page_profile(&self, cwd: &Path, host: HostId) -> WebProfile {
+		if self.disposable_window() {
+			return WebProfile::Private;
+		}
 		self.data_profile(&self.settings.browser_data, cwd, host, &self.current_space().key)
 	}
 
@@ -228,6 +231,9 @@ impl Session {
 	///
 	/// [`Settings::browser_agent_data`]: crate::settings::Settings::browser_agent_data
 	pub fn agent_page_profile(&self, owner: u64) -> WebProfile {
+		if self.disposable_window() {
+			return WebProfile::Private;
+		}
 		let agent = || WebProfile::Named(AGENT.to_owned());
 		let Some(data) = &self.settings.browser_agent_data else {
 			return agent();
@@ -291,6 +297,9 @@ impl Session {
 	/// Moves browser block `id`'s tabs to `profile`'s store (each page loads
 	/// again there in every window); whether it changed.
 	pub fn set_page_profile(&mut self, id: u64, profile: WebProfile) -> bool {
+		if self.disposable_window() && profile != WebProfile::Private {
+			return false;
+		}
 		let moved = self
 			.pane_mut(id)
 			.and_then(super::Pane::tabs_mut)

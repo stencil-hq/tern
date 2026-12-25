@@ -553,6 +553,9 @@ fn skipping(skipped: &Release) -> String {
 /// running in the session daemon) and starts Tern again, which reattaches
 /// to them.
 pub fn relaunch(app: &mut Tern) {
+	if app.session.ephemeral() {
+		return;
+	}
 	app.desktop.update.relaunch = Some(Relaunch::Restart);
 	app.quit = true;
 	app.render();
@@ -742,7 +745,12 @@ pub fn describe(app: &Tern) -> (&'static str, Icon, String) {
 	}
 	match &app.desktop.update.status {
 		None if app.desktop.update.updater.is_none() => {
-			("", Icon::Info, stencil_i18n::tr!("core.update_view.off_in_headless_runs").into_owned())
+			let key = if app.session.disposable_window() {
+				stencil_i18n::tr!("core.update_view.updates_are_off_in_this_window")
+			} else {
+				stencil_i18n::tr!("core.update_view.off_in_headless_runs")
+			};
+			("", Icon::Info, key.into_owned())
 		},
 		Some(Status::Idle { .. }) if let Some(skipped) = &app.desktop.update.back.skipped => {
 			("", Icon::Undo, skipping(skipped))

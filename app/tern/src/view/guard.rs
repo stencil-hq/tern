@@ -138,6 +138,9 @@ pub fn window_requested(app: &mut Tern) -> bool {
 	}
 	let running = running(app, Target::Window);
 	if !asks(app.session.settings.confirm_close, running.len()) {
+		if app.session.disposable_window() && super::file::guard_close(app, Target::Window) {
+			return true;
+		}
 		super::windows::close(app);
 		return false;
 	}
@@ -179,21 +182,43 @@ pub fn close_tabs(app: &mut Tern, ids: &[u64]) -> Closing {
 	}
 }
 
+/// Refuses quitting when this process owns local programs in-process (e.g.
+/// an `--ephemeral` or unattached window) and a local session is locked.
+///
+/// Ordinary daemon-attached multi-window quits preserve every window's
+/// sessions in the daemon, so locks never block application-wide Quit there.
+pub fn refuse_locked_quit(app: &mut Tern) -> bool {
+	if let Some(space) = locked_local_programs(app) {
+		refuse_locked(app, space);
+		return true;
+	}
+	false
+}
+
 /// Whether a message box asks before quitting.
 ///
 /// Quitting (⌘Q, Quit Tern in the menus and the palette) was asked, its
-/// unsaved databases and notebooks settled; the box asks first, as closing
-/// the last window does ([`window_requested`]), per
+/// locked-session check and unsaved databases/notebooks settled; the box asks
+/// first, as closing the last window does ([`window_requested`]), per
 /// [`Settings::confirm_close`](crate::settings::Settings::confirm_close)
 /// and the window's busy programs. Its answer quits
 /// ([`super::ask::quit_tern`]).
 pub fn quit(app: &mut Tern) -> bool {
 	let running = running(app, Target::Window);
-	if !asks(app.session.settings.confirm_close, running.len()) {
-		return false;
+	if asks(app.session.settings.confirm_close, running.len()) {
+		super::ask::quit_tern(app, &running);
+		return true;
 	}
-	super::ask::quit_tern(app, &running);
-	true
+	app.session.disposable_window() && super::file::guard_quit(app)
+}
+
+/// Completes a confirmed Quit after any running-program confirmation, settling
+/// dirty files first in disposable windows (which keep no hot-exit journals).
+pub(super) fn finish_quit(app: &mut Tern) {
+	if app.session.disposable_window() && super::file::guard_quit(app) {
+		return;
+	}
+	app.quit = true;
 }
 
 /// Gives tab `tab` resource limits `limits`, which restarts its programs
@@ -239,6 +264,11 @@ pub fn perform(app: &mut Tern, target: Target) -> bool {
 			}
 		},
 		Target::Space(id) => app.session.close_space(id),
+		Target::Window
+			if app.session.disposable_window() && super::file::guard_close(app, target) =>
+		{
+			return false;
+		},
 		Target::Window => {
 			super::windows::close(app);
 			app.close_window = true;
@@ -266,9 +296,24 @@ const fn asks(policy: ConfirmClose, running: usize) -> bool {
 	}
 }
 
+/// A locked local session that would be destroyed when this process ends
+/// (only when this process owns its local programs in-process).
+fn locked_local_programs(app: &Tern) -> Option<u64> {
+	let s = &app.session;
+	if !s.local_programs_in_process() {
+		return None;
+	}
+	s.spaces
+		.iter()
+		.filter(|sp| crate::session::hosts::on_this_machine(crate::session::hosts::host_of(sp.id)))
+		.map(|sp| sp.id)
+		.find(|&id| s.is_locked(id))
+}
+
 /// The locked session `target` belongs to, if it does: for the window, a
 /// locked session of its own when closing it ends its sessions
-/// ([`super::windows::close_ends_sessions`]).
+/// ([`super::windows::close_ends_sessions`]) or when this process owns its
+/// local programs in-process.
 fn locked(app: &Tern, target: Target) -> Option<u64> {
 	let s = &app.session;
 	let space = match target {
@@ -287,7 +332,7 @@ fn locked(app: &Tern, target: Target) -> Option<u64> {
 		Target::Window if super::windows::close_ends_sessions(app) => {
 			return s.spaces.iter().map(|sp| sp.id).find(|&id| s.is_locked(id));
 		},
-		Target::Window => return None,
+		Target::Window => return locked_local_programs(app),
 	};
 	s.is_locked(space).then_some(space)
 }
@@ -397,5 +442,199 @@ mod tests {
 			shut(&mut app);
 			assert!(!super::super::file::note_undo_pending(&app), "the note went with the window");
 		}
+	}
+
+	/// A disposable `--ephemeral` window keeps no hot-exit journals, so
+	/// closing the window or quitting while a file block has unsaved edits
+	/// must ask Save / Don't Save / Cancel instead of discarding them.
+	#[test]
+	fn disposable_window_close_and_quit_guard_dirty_files() {
+		use stencil_window::system::DialogResult;
+
+		let open_dirty = || {
+			let dir = tempfile::tempdir().expect("tmp");
+			let file = dir.path().join("notes.txt");
+			std::fs::write(&file, "original\n").expect("write");
+			let settings = Settings {
+				shell: String::from("/bin/sh"),
+				confirm_close: ConfirmClose::Never,
+				..Default::default()
+			};
+			let mut app = Tern::new(Session::new_ephemeral(settings, dir.path().to_path_buf()));
+			let opened = app
+				.session
+				.open_file(&crate::session::file::Open::new(
+					crate::session::file::FileRef::local(file),
+					crate::session::file::Where::Tab,
+				))
+				.expect("file block opens");
+			app.session
+				.pane_mut(opened.id)
+				.and_then(Pane::file_mut)
+				.expect("file block")
+				.dirty = true;
+			(app, dir)
+		};
+
+		// Window close button: asks first, Cancel keeps open, Don't Save closes.
+		let (mut app, _dir) = open_dirty();
+		assert!(window_requested(&mut app), "dirty file holds the window open");
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected Save / Don't Save / Cancel dialog on window close");
+		};
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Message {
+			button:  2,
+			checked: false,
+		});
+		assert!(!app.close_window, "Cancel keeps the disposable window open");
+
+		assert!(window_requested(&mut app));
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected second dialog on window close");
+		};
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		assert!(app.close_window, "Don't Save proceeds with closing the window");
+
+		// Command::Quit: asks first, Cancel keeps open, Don't Save quits.
+		let (mut app, _dir) = open_dirty();
+		Command::Quit.run(&mut app);
+		assert!(!app.quit, "dirty file holds Quit");
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected Save / Don't Save / Cancel dialog on Quit");
+		};
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Message {
+			button:  2,
+			checked: false,
+		});
+		assert!(!app.quit, "Cancel stops Quit");
+
+		Command::Quit.run(&mut app);
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected second dialog on Quit");
+		};
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		assert!(app.quit, "Don't Save proceeds with Quit");
+
+		// Busy program + dirty file: running-program confirmation runs BEFORE
+		// settling dirty files, so cancelling Quit leaves edits untouched and
+		// confirming Quit then asks Save / Don't Save / Cancel.
+		let (mut app, _dir) = open_dirty();
+		app.session.settings.confirm_close = ConfirmClose::RunningPrograms;
+		let shell = app
+			.session
+			.panes
+			.iter()
+			.find(|p| p.file().is_none())
+			.expect("shell pane")
+			.id;
+		app.session
+			.pane_mut(shell)
+			.expect("shell pane")
+			.commands
+			.running = Some(crate::session::Running {
+			line:    String::from("sleep 300"),
+			started: web_time::Instant::now(),
+		});
+		Command::Quit.run(&mut app);
+		assert!(!app.quit);
+		let [quit_dialog] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected running-program Quit confirmation first");
+		};
+		// Cancel quitting -> file guard never ran and file stays dirty.
+		stencil_window::system::answer_dialog(&mut app, quit_dialog, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		assert!(!app.quit);
+		assert!(
+			app.session
+				.panes
+				.iter()
+				.any(|p| p.file().is_some_and(|f| f.dirty)),
+			"cancelling Quit must not revert dirty files"
+		);
+
+		// Confirm quitting -> file guard opens next, and Don't Save finishes
+		// Quit.
+		Command::Quit.run(&mut app);
+		let [quit_dialog] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected running-program Quit confirmation");
+		};
+		stencil_window::system::answer_dialog(&mut app, quit_dialog, DialogResult::Message {
+			button:  0,
+			checked: false,
+		});
+		assert!(!app.quit, "file guard must hold Quit after program confirmation");
+		let [file_dialog] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("expected Save / Don't Save / Cancel dialog after Quit confirmation");
+		};
+		stencil_window::system::answer_dialog(&mut app, file_dialog, DialogResult::Message {
+			button:  1,
+			checked: false,
+		});
+		assert!(app.quit, "Don't Save finishes confirmed Quit");
+
+		// Locked local session refuses Quit on a disposable window.
+		let (mut locked, _dir) = open_dirty();
+		let space = locked.session.space;
+		locked.session.set_locked(space, true);
+		Command::Quit.run(&mut locked);
+		assert!(!locked.quit, "locked local session must refuse Quit in disposable window");
+		assert_eq!(locked.system.dialogs().count(), 0);
+	}
+
+	/// In an ordinary daemon-attached multi-window Tern, Quit preserves every
+	/// window's sessions in the daemon, so a locked session in window A must
+	/// NOT block ⌘Q even while window B is also open.
+	#[cfg(desktop)]
+	#[test]
+	fn ordinary_multi_window_quit_is_not_blocked_by_a_locked_session() {
+		use stencil_thread::Wake;
+
+		use crate::daemon::{
+			client::{self, Welcome},
+			identity::Identity,
+			wire,
+		};
+
+		let mut first = app();
+		let (client, _sent) = client::recording(wire::VERSION, None);
+		first.session.attach(client, Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		let space = first.session.space;
+		first.session.set_locked(space, true);
+
+		let mut beside = app();
+		crate::view::windows::attach(&mut first, Wake::Noop);
+		crate::view::windows::attach(&mut beside, Wake::Noop);
+		assert!(
+			super::super::windows::close_ends_sessions(&first),
+			"closing window A alone would end its sessions while B is open"
+		);
+		assert_eq!(
+			close(&mut first, Target::Window),
+			Closing::Refused,
+			"closing window A alone is still refused because its session is locked"
+		);
+
+		Command::Quit.run(&mut first);
+		assert!(
+			first.quit,
+			"application-wide Quit keeps daemon sessions alive and must not be refused"
+		);
 	}
 }

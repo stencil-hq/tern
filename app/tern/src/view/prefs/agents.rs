@@ -618,7 +618,8 @@ fn acp_chats(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 	// A pane may have answered the first-run question when an agent CLI was
 	// typed; show what it saved (the answer is the host's) while this window
 	// has not answered itself.
-	if model.remote_host.is_none()
+	if !model.ephemeral
+		&& model.remote_host.is_none()
 		&& host_agents(model).auto_acp.is_none()
 		&& let Some(saved) = crate::settings::Settings::load().agents.auto_acp
 	{

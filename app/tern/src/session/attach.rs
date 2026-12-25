@@ -1123,6 +1123,19 @@ impl Session {
 			&& self.host(LOCAL).is_none_or(|h| !h.link.attached())
 	}
 
+	/// Whether this machine's local programs run inside this process rather
+	/// than in a session daemon (and therefore end when this process closes).
+	#[cfg(native)]
+	pub fn local_programs_in_process(&self) -> bool {
+		self.files_in_process() || (self.ephemeral() && !self.attached())
+	}
+
+	/// Whether this machine's local programs run inside this process.
+	#[cfg(not(native))]
+	pub const fn local_programs_in_process(&self) -> bool {
+		false
+	}
+
 	/// Holds back the local daemon and its session restore until the user
 	/// leaves recovery mode or answers the offer to move Tern to Applications.
 	/// This machine's panes wait meanwhile.
@@ -1495,7 +1508,7 @@ impl Session {
 		// What its machine saved and shares, for this window to offer
 		// (automation's in-process daemons would share this machine's own).
 		#[cfg(native)]
-		if host != LOCAL && !self.ephemeral {
+		if host != LOCAL && !self.ephemeral() {
 			client.shared_hosts();
 		}
 		#[cfg(native)]
@@ -1659,7 +1672,7 @@ impl Session {
 			// here while that host reconnects.
 			#[cfg(native)]
 			let waits = host == LOCAL && {
-				let reconnects = !self.ephemeral && self.settings.reconnect_hosts;
+				let reconnects = !self.ephemeral() && self.settings.reconnect_hosts;
 				self.wait_for_remote(shown_remote, |address| {
 					reconnects
 						&& crate::daemon::remote::hosts()
@@ -2203,7 +2216,7 @@ impl Session {
 	/// launch shows it again ([`Session::restore_hosts`]).
 	#[cfg(not(hosts))]
 	fn remember_shown_host(&mut self) {
-		if self.ephemeral {
+		if self.ephemeral() {
 			return;
 		}
 		let Some(address) = self

@@ -507,7 +507,7 @@ fn start_engine(session: &Session, host: HostId, wake: stencil_thread::Wake) -> 
 	if hosts::on_this_machine(host) {
 		#[cfg(native)]
 		{
-			let trash = if session.ephemeral() {
+			let trash = if session.headless() {
 				stencil_files::ops::Trash::Sandbox(std::env::temp_dir().join("tern-explorer-trash"))
 			} else {
 				stencil_files::ops::Trash::System

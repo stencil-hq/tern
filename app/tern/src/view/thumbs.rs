@@ -1125,7 +1125,7 @@ pub fn fit(app: &mut Tern) {
 			.record_fragment_then(job.scene, move |doc, recorded| {
 				super::defer(doc, move |app| complete(app, token, recorded));
 			});
-	} else if !copies_ready && app.session.files.headless {
+	} else if !copies_ready && app.session.headless() {
 		// Virtual windows prefetch after their first paint. Untimed headless
 		// sessions paint only requested recordings, so merely waking another
 		// fit would wait forever. This discarded recording advances that

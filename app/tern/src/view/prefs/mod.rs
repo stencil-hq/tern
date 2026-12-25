@@ -438,8 +438,10 @@ pub struct TernPrefsModel {
 	/// Optional override for pinned `known_hosts` (automation fixture).
 	#[cfg(native)]
 	pub(super) known: Option<PathBuf>,
-	/// Whether this session is ephemeral (headless).
+	/// Whether this session is ephemeral (headless or `--ephemeral` window).
 	pub(super) ephemeral: bool,
+	/// Whether this session is headless (offscreen automation).
+	pub(super) headless: bool,
 	/// Whether this window is attached to the session daemon.
 	pub(super) attached: bool,
 	/// Window `(sessions, tabs, blocks)` counts.
@@ -1185,6 +1187,7 @@ fn sync_from_app(app: &mut Tern, force_git: bool) {
 		m.known = known;
 	}
 	m.ephemeral = app.session.ephemeral();
+	m.headless = app.session.headless();
 	m.attached = app.session.attached();
 	m.session_counts = (app.session.spaces.len(), app.session.tabs.len(), app.session.panes.len());
 	m.phone = stacked;

@@ -1890,7 +1890,7 @@ fn a_save_in_one_window_keeps_what_another_saved() {
 	unsafe { std::env::set_var(crate::settings::CONFIG_DIR_ENV, dir.path()) };
 	let window = || {
 		let mut s = Session::new(Settings::default(), PathBuf::from("/tmp"), true);
-		s.ephemeral = false;
+		s.mode = SessionMode::Window;
 		s
 	};
 	let (mut a, mut b) = (window(), window());

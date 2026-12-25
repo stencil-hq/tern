@@ -121,13 +121,24 @@ pub(super) fn losing_text(app: &Tern, closing: &[u64]) -> Vec<u64> {
 	losing
 }
 
-/// Asks Save / Don't Save / Cancel before closing tab or session `target`
-/// loses unsaved text of its file blocks; whether it asked.
+/// Asks Save / Don't Save / Cancel before closing tab, session or disposable
+/// window `target` loses unsaved text of its file blocks; whether it asked.
 ///
 /// A block alone asks in [`close_pane`]. A fresh close starts over; one
 /// going on after an answer keeps what was settled. The answer goes on with
 /// the close ([`guard::perform`]).
 pub fn guard_close(app: &mut Tern, target: guard::Target) -> bool {
+	guard_blocks(app, target, AfterClose::Target(target))
+}
+
+/// Asks Save / Don't Save / Cancel before quitting a disposable window
+/// (whose in-memory file hub keeps no hot-exit journals) loses unsaved text
+/// of its file blocks; whether it asked.
+pub fn guard_quit(app: &mut Tern) -> bool {
+	guard_blocks(app, guard::Target::Window, AfterClose::Quit)
+}
+
+fn guard_blocks(app: &mut Tern, target: guard::Target, after: AfterClose) -> bool {
 	let settling = &mut app.files.settling;
 	if !std::mem::take(&mut settling.continuing) {
 		*settling = Settling::default();
@@ -171,7 +182,7 @@ pub fn guard_close(app: &mut Tern, target: guard::Target) -> bool {
 		cancel: Some(2),
 		checkbox: None,
 	};
-	ask_message(app, message, Ask::CloseAll { blocks: unsaved, target });
+	ask_message(app, message, Ask::CloseAll { blocks: unsaved, after });
 	true
 }
 
@@ -248,10 +259,10 @@ pub(super) fn save_then(app: &mut Tern, block: u64, leave: Leave) {
 	}
 }
 
-/// The question about closing `target` answered `button` for `blocks`:
+/// The question about closing `after` answered `button` for `blocks`:
 /// Save writes them and the close goes on once they are written
 /// ([`poll_close`]); Don't Save drops their text and the close goes on.
-pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target, button: usize) {
+pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], after: AfterClose, button: usize) {
 	match button {
 		0 => {
 			let saving: Vec<u64> = blocks
@@ -260,9 +271,9 @@ pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target
 				.filter(|&id| save_block(app, id).is_some())
 				.collect();
 			if saving.is_empty() {
-				go_on(app, target);
+				go_on(app, after);
 			} else {
-				app.files.settling.after_saves = Some((target, saving));
+				app.files.settling.after_saves = Some((after, saving));
 			}
 		},
 		1 => {
@@ -272,16 +283,23 @@ pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target
 				}
 			}
 			app.files.settling.discarded.extend_from_slice(blocks);
-			go_on(app, target);
+			go_on(app, after);
 		},
 		_ => {},
 	}
 }
 
-/// Goes on with closing `target` once its question was settled.
-pub(super) fn go_on(app: &mut Tern, target: guard::Target) {
+/// Goes on with closing `after` once its question was settled.
+pub(super) fn go_on(app: &mut Tern, after: AfterClose) {
 	app.files.settling.continuing = true;
-	guard::perform(app, target);
+	match after {
+		AfterClose::Target(target) => {
+			guard::perform(app, target);
+		},
+		AfterClose::Quit => {
+			guard::finish_quit(app);
+		},
+	}
 	app.files.settling.continuing = false;
 }
 
@@ -298,10 +316,10 @@ pub(super) fn poll_close(app: &mut Tern) -> bool {
 				.iter()
 				.all(|&id| files.doc_of_block(id).is_none_or(|d| d.saving.is_none()))
 		});
-	let Some((target, _)) = app.files.settling.after_saves.take_if(|_| written) else {
+	let Some((after, _)) = app.files.settling.after_saves.take_if(|_| written) else {
 		return false;
 	};
-	go_on(app, target);
+	go_on(app, after);
 	true
 }
 
@@ -384,8 +402,8 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		(Ask::Overwrite(block, _), DialogResult::Message { button: 1, .. }) => {
 			action(app, block, FileAction::Compare);
 		},
-		(Ask::CloseAll { blocks, target }, DialogResult::Message { button, .. }) => {
-			answer_close(app, &blocks, target, *button);
+		(Ask::CloseAll { blocks, after }, DialogResult::Message { button, .. }) => {
+			answer_close(app, &blocks, after, *button);
 		},
 		_ => {},
 	}

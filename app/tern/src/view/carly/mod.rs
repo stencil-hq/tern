@@ -1203,8 +1203,8 @@ fn send(app: &mut Tern, text: String, attached: Vec<(u32, Attachment)>, target: 
 	match &mut app.carly.brain {
 		Some(brain) => brain.ask(&text, attached, &context),
 		// Headless windows play her side with `carly …`; a desktop window
-		// without one had no folder to keep her state in.
-		None if !app.session.ephemeral() => {
+		// without one had no folder to keep her state in (or is ephemeral).
+		None if !app.session.headless() => {
 			let why = stencil_i18n::tr!(
 				"files_carly.carly_mod.carly_needs_tern_s_configuration_and_cache_folders"
 			)
@@ -1256,7 +1256,7 @@ pub fn act(app: &mut Tern, pane: u64, payload: &str) {
 	push(app, turn);
 	match &mut app.carly.brain {
 		Some(brain) => brain.act(payload, &context),
-		None if app.session.ephemeral() => {
+		None if app.session.headless() => {
 			app.carly.last = Some(Answer::ok(tern_carly::prompt::action(&context, payload)));
 		},
 		None => apply(

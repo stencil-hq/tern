@@ -633,7 +633,7 @@ fn short_key(fingerprint: &str) -> String {
 /// The time a code's countdown counts from: the clock, or in a headless
 /// window a fixed start and the seconds counted since.
 fn now(app: &Tern) -> i64 {
-	if app.session.is_ephemeral() {
+	if app.session.headless() {
 		HEADLESS_NOW + app.scan.ticks
 	} else {
 		jiff::Timestamp::now().as_second()

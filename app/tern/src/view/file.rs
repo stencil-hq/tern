@@ -208,7 +208,7 @@ pub(crate) use bind::shown_kind;
 pub(super) use bind::{sync_preview, text_prefs};
 pub(super) use close::loses_text;
 use close::*;
-pub use close::{close_now, close_pane, guard_close, quit, show_table};
+pub use close::{close_now, close_pane, guard_close, guard_quit, quit, show_table};
 #[cfg(native)]
 pub(super) use code_host::{peek, selection_changed, stage};
 pub(super) use content::open_text;
@@ -423,15 +423,23 @@ pub struct Files {
 	editorconfigs:        HashMap<u64, Option<crate::settings::EditorConfigOverrides>>,
 }
 
-/// Where closing a tab or session stands with the unsaved text of its file
-/// blocks ([`guard_close`]).
+/// What resumes once unsaved files asked about by [`guard_close`] or
+/// [`guard_quit`] are saved or discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterClose {
+	Target(guard::Target),
+	Quit,
+}
+
+/// Where closing a tab, session or window stands with the unsaved text of its
+/// file blocks ([`guard_close`], [`guard_quit`]).
 #[derive(Default)]
 struct Settling {
 	/// Blocks whose unsaved text the user chose not to save: the close
 	/// loses it without asking again.
 	discarded:   Vec<u64>,
 	/// The close waiting on saves, and the blocks whose saves it waits on.
-	after_saves: Option<(guard::Target, Vec<u64>)>,
+	after_saves: Option<(AfterClose, Vec<u64>)>,
 	/// The close goes on after an answer ([`go_on`]): what was settled
 	/// stays settled.
 	continuing:  bool,
@@ -827,9 +835,10 @@ enum Ask {
 	SaveAs(u64),
 	/// Save, don't save or cancel closing dirty block `id`.
 	Close(u64),
-	/// Save, don't save or cancel closing tab or session `target`, whose
-	/// `blocks` hold unsaved text the close would lose ([`guard_close`]).
-	CloseAll { blocks: Vec<u64>, target: guard::Target },
+	/// Save, don't save or cancel closing a tab, session, window or quitting
+	/// when `blocks` hold unsaved text the close would lose ([`guard_close`],
+	/// [`guard_quit`]).
+	CloseAll { blocks: Vec<u64>, after: AfterClose },
 	/// Save, don't save or cancel showing dirty block `id`'s file as a
 	/// table ([`show_table`]).
 	Table(u64),

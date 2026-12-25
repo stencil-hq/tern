@@ -191,6 +191,7 @@ const KEYS: &[(&str, &str)] = &[
 static ROOT: Cmd = Cmd {
 	flags: &[
 		valued("--dir", "the directory a fresh session starts in", Arg::Dir),
+		flag("--ephemeral", "open a disposable window without the session daemon or saved state"),
 		valued("-e", "open a tab running this command", Arg::Line),
 		valued("--control", "also serve the automation endpoint (a socket or port)", Arg::Text),
 		flag("--version", "this build's version and commit"),

@@ -1220,12 +1220,23 @@ impl Session {
 				})
 				.ok();
 		}
-		self.daemon.opens.as_ref().map_or_default(|opens| {
-			vec![
+		if let Some(opens) = self.daemon.opens.as_ref() {
+			return vec![
 				(String::from(WINDOW_SOCKET_ENV), opens.socket().to_string_lossy().into_owned()),
 				(String::from(WINDOW_PANE_ENV), pane.to_string()),
-			]
-		})
+			];
+		}
+		// In a disposable `--ephemeral` window, fail closed rather than
+		// letting `tern open` fall back to dialing/starting the live user
+		// session daemon when the private listener could not start.
+		if self.disposable_window() {
+			let unavailable = super::scratch_dir().join("ephemeral-open-unavailable.sock");
+			return vec![
+				(String::from(WINDOW_SOCKET_ENV), unavailable.to_string_lossy().into_owned()),
+				(String::from(WINDOW_PANE_ENV), pane.to_string()),
+			];
+		}
+		Vec::new()
 	}
 
 	/// The `tern open` requests this window's panes made since the last
@@ -1502,11 +1513,11 @@ impl Session {
 	}
 
 	/// A fresh note (or canvas) id: 128 random bits in hex (a fixed
-	/// sequence in ephemeral sessions, so headless runs repeat).
+	/// sequence in headless sessions, so headless runs repeat).
 	pub(super) fn new_note_id(&mut self) -> String {
 		let mut bytes = [0u8; 16];
 		#[cfg(native)]
-		let random = !self.ephemeral
+		let random = !self.headless()
 			&& getrandom::fill(&mut bytes)
 				.inspect_err(|error| {
 					tracing::warn!(error = %error, "cannot randomize note identity; using session sequence");

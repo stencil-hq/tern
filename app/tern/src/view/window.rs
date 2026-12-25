@@ -585,8 +585,10 @@ pub(super) fn quit(app: &mut Tern, last: bool) {
 		super::clawdi::quit();
 	}
 	#[cfg(native)]
-	crate::settings::flush();
-	if !app.session.files.headless {
+	if !app.session.ephemeral() {
+		crate::settings::flush();
+	}
+	if !app.session.ephemeral() {
 		app.session.files.store.flush_due(true);
 		crate::reviews::finish();
 		#[cfg(desktop)]
@@ -1535,8 +1537,12 @@ impl Doc for Tern {
 		}
 		self.session.enable_relaunch();
 		#[cfg(target_os = "macos")]
-		crate::limits::refresh_helper();
-		crate::background_profile::start(self.session.settings.background_profiling);
+		if !self.session.ephemeral() {
+			crate::limits::refresh_helper();
+		}
+		if !self.session.ephemeral() {
+			crate::background_profile::start(self.session.settings.background_profiling);
+		}
 	}
 
 	fn waker(&mut self, wake: Wake) {
@@ -1554,7 +1560,9 @@ impl Doc for Tern {
 		#[cfg(desktop)]
 		{
 			super::windows::carry(self);
-			super::cloud::attach(self, bus.waker(Capability::Cloud));
+			if !self.session.ephemeral() {
+				super::cloud::attach(self, bus.waker(Capability::Cloud));
+			}
 		}
 		super::carly::set_wake(self, bus.waker(Capability::Carly));
 		let windows = bus.clone();
@@ -1718,7 +1726,9 @@ impl Doc for Tern {
 			super::git::window_focus(self, true);
 			#[cfg(target_os = "macos")]
 			{
-				crate::limits::refresh_helper();
+				if !self.session.ephemeral() {
+					crate::limits::refresh_helper();
+				}
 				super::permissions::window_focus(self);
 			}
 			self.render();

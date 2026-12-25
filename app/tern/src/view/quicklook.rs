@@ -559,7 +559,7 @@ pub fn open(app: &mut Tern, owner: u64, target: &OpenTarget, at: Rect) -> bool {
 /// Mounts the peek's file view, for a file of `kind`, into `body`.
 fn mount_view(app: &mut Tern, body: NodeId, kind: Kind) -> Preview {
 	let rendered = app.session.settings.files.markdown_rendered;
-	let headless = app.session.ephemeral();
+	let headless = app.session.headless();
 	let waker = file::editor_host::waker(app);
 	let ui = &mut app.ui;
 	ui.provide(body, EditorPolicy {
@@ -771,7 +771,7 @@ fn show_row(
 	let preview = if let Some(preview) = old_view {
 		show_counts(&mut app.ui, stat, None);
 		preview.doc.borrow_mut().take();
-		let headless = app.session.ephemeral();
+		let headless = app.session.headless();
 		preview.handle.with_view(&mut app.ui, |ui, view| {
 			view.restart(ui, kind, mode, rendered);
 			view.set_headless(ui, headless);

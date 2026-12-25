@@ -407,13 +407,39 @@ pub fn quit(app: &mut Tern, host: HostId, targets: super::procs::Targets, force:
 }
 
 /// What closing `target` does to the window's programs, host by host:
-/// nothing to say of anything but a window that closes for good.
+/// What closing `target` does to each host's programs, for the question's
+/// wording and its recheck when the answer comes: permanent window closes ask
+/// the daemons ([`Session::close_fate`]); closing the last window ends this
+/// machine's programs when this process owns them (ephemeral windows, or a
+/// window running without a daemon) while leaving attached remote hosts
+/// running.
 fn fate_of(app: &Tern, target: guard::Target) -> CloseFate {
-	if target == guard::Target::Window && super::windows::close_ends_sessions(app) {
-		app.session.close_fate()
-	} else {
-		CloseFate::default()
+	if target != guard::Target::Window {
+		return CloseFate::default();
 	}
+	if super::windows::close_ends_sessions(app) {
+		return app.session.close_fate();
+	}
+	if !app.session.local_programs_in_process() {
+		return CloseFate::default();
+	}
+	let mut fate = CloseFate::default();
+	for host in app.session.hosts() {
+		if !app
+			.session
+			.panes
+			.iter()
+			.any(|p| hosts::host_of(p.id) == host.id)
+		{
+			continue;
+		}
+		if host.is_local() {
+			fate.ends.push(host.id);
+		} else {
+			fate.stays.push(host.id);
+		}
+	}
+	fate
 }
 
 /// `names` of other viewers ([`CloseFate`]) in a row, a window without one
@@ -458,10 +484,14 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		[one] => Some(tr!("stage.ask.is_running", one = AsRef::<str>::as_ref(&one))),
 		many => Some(tr!("stage.ask.programs_running", many_len = many.len())),
 	};
-	// Closing the last window quits the app, which keeps its programs; any
-	// other window ends those nobody else holds ([`super::windows::close`]).
+	// Closing the last window quits the app, which keeps its programs in the
+	// daemon when attached; an ephemeral or unattached window owns its local
+	// programs in-process, so closing it ends them immediately. Any non-last
+	// window ends those nobody else holds ([`super::windows::close`]).
 	let window = target == guard::Target::Window;
-	let keeps = window && !super::windows::close_ends_sessions(app);
+	let keeps = window
+		&& !super::windows::close_ends_sessions(app)
+		&& !app.session.local_programs_in_process();
 	let fate = fate_of(app, target);
 	let ends = if window {
 		guard::blocks(app, target)
@@ -756,6 +786,9 @@ pub fn discard_discovery(app: &mut Tern, sandbox: String, name: &str) {
 /// data store `profile` names (`label`, as the profile chip calls it):
 /// Clear or Cancel.
 pub fn clear_web_data(app: &mut Tern, profile: WebProfile, label: &str) {
+	if app.session.disposable_window() {
+		return;
+	}
 	let question = MessageBox {
 		kind:     MessageKind::Warning,
 		title:    Some(tr!("stage.ask.clear_website_data").into_owned()),
@@ -1037,7 +1070,7 @@ fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			super::procs::confirmed(app, host, targets, signal);
 		},
 		Ask::Limit { tab, limits } if button == 0 => app.session.limit_tab(tab, limits),
-		Ask::QuitTern if button == 0 => app.quit = true,
+		Ask::QuitTern if button == 0 => super::guard::finish_quit(app),
 		Ask::ClearWebData(profile) if button == 0 => app.ui.clear_web_data(&profile),
 		Ask::DeleteProfile(name) if button == 0 => super::webdata::delete_profile(app, &name),
 		#[cfg(desktop)]
@@ -1327,5 +1360,68 @@ mod tests {
 			let open = idle.system.dialogs().count();
 			assert_eq!((idle.quit, open), (!asks, usize::from(asks)), "{policy:?}");
 		}
+	}
+
+	/// Closing an `--ephemeral` window (whose local programs run in-process
+	/// without a daemon) must warn that programs/shells end immediately, never
+	/// claim they keep running in the background, and respect session locks.
+	#[test]
+	fn closing_an_ephemeral_window_warns_that_programs_end_never_keeps_programs() {
+		let open_ephemeral = |policy, busy: bool| {
+			let settings = Settings {
+				shell: String::from("/bin/sh"),
+				confirm_close: policy,
+				..Default::default()
+			};
+			let mut app = Tern::new(Session::new_ephemeral(settings, std::env::temp_dir()));
+			if busy {
+				let pane = app.session.focus_id().expect("a pane");
+				app.session
+					.pane_mut(pane)
+					.expect("the pane")
+					.commands
+					.running = Some(Running {
+					line:    String::from("sleep 300"),
+					started: web_time::Instant::now(),
+				});
+			}
+			app.ui.set_viewport(1280.0, 800.0, 1.0);
+			app.render();
+			app
+		};
+		let dialog_text = |app: &Tern| {
+			app.ui
+				.query_all(".mdl-layer")
+				.expect("selector")
+				.into_iter()
+				.filter(|&l| !app.ui.is_exiting(l))
+				.map(|l| app.ui.text_content(l))
+				.next()
+		};
+
+		let keeps = tr!("stage.ask.keeps_programs");
+		let programs_end = tr!("stage.ask.programs_end");
+		let shells_end = tr!("stage.ask.shells_end");
+
+		let mut busy = open_ephemeral(ConfirmClose::RunningPrograms, true);
+		assert_eq!(guard::close(&mut busy, guard::Target::Window), guard::Closing::Asking);
+		let text = dialog_text(&busy).expect("close dialog for busy ephemeral window");
+		assert!(text.contains(&programs_end[..]), "expected programs_end in: {text}");
+		assert!(!text.contains(&keeps[..]), "must not claim keeps_programs in: {text}");
+
+		let mut idle = open_ephemeral(ConfirmClose::Always, false);
+		assert_eq!(guard::close(&mut idle, guard::Target::Window), guard::Closing::Asking);
+		let text = dialog_text(&idle).expect("close dialog for idle ephemeral window");
+		assert!(text.contains(&shells_end[..]), "expected shells_end in: {text}");
+		assert!(!text.contains(&keeps[..]), "must not claim keeps_programs in: {text}");
+
+		let mut locked = open_ephemeral(ConfirmClose::Never, false);
+		let space = locked.session.space;
+		locked.session.set_locked(space, true);
+		assert_eq!(
+			guard::close(&mut locked, guard::Target::Window),
+			guard::Closing::Refused,
+			"closing an ephemeral window with a locked local session must be refused"
+		);
 	}
 }

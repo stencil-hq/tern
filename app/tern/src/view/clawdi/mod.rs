@@ -248,6 +248,9 @@ fn report(app: &mut Tern) {
 
 /// Opens the pet's window over its data in Tern's configuration directory.
 fn bring_out(app: &Tern, host: &mut Host) -> Result<(), String> {
+	if app.session.ephemeral() {
+		return Err(tr!("widgets.clawdi.tern_has_no_configuration_directory").into_owned());
+	}
 	let dir = crate::settings::config_dir()
 		.ok_or_else(|| tr!("widgets.clawdi.tern_has_no_configuration_directory").into_owned())?;
 	let shared = tern_clawdi::open_data(&dir.join("clawdi")).map_err(|err| err.to_string())?;

@@ -449,7 +449,7 @@ fn toolbar(
 
 /// Mounts a new viewer for `asked` into slot `el`; its index.
 fn add(app: &mut Tern, pane: u64, key: SurfaceId, node: String, el: NodeId, asked: Asked) -> usize {
-	let headless = app.session.ephemeral();
+	let headless = app.session.headless();
 	let waker = app.service_wake(Capability::Files);
 	let Tern { ui, surface_media, .. } = app;
 	let id = surface_media.next_id();

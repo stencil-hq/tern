@@ -1712,7 +1712,8 @@ impl Command {
 			Self::MacosPermissions => cfg!(target_os = "macos"),
 			// The book is built into desktop windows.
 			Self::OpenManual | Self::SearchManual => cfg!(desktop),
-			Self::OpenSyntaxesFolder => cfg!(native),
+			Self::OpenSyntaxesFolder => cfg!(native) && !app.session.ephemeral(),
+			Self::OpenConfig | Self::OpenLogs | Self::OpenAppData => !app.session.ephemeral(),
 			Self::BrowseFolder => file.is_some_and(|b| !b.is_note()),
 			// These act on a focused picture in picture.
 			Self::PipDock(_) | Self::PipCorner(_) => super::pip::focused(app),
@@ -1805,6 +1806,8 @@ impl Command {
 			Self::RestartToUpdate => super::update::pending(app).is_some(),
 			#[cfg(desktop)]
 			Self::GoBackToPreviousVersion => super::update::way_back(app).is_some(),
+			#[cfg(desktop)]
+			Self::RestartTern => !app.session.ephemeral(),
 			// The web client and iOS don't update or restart themselves.
 			#[cfg(not(desktop))]
 			Self::CheckForUpdates
@@ -1848,10 +1851,9 @@ impl Command {
 			Self::UpdateRemoteHost => false,
 			// A window that saves the hosts it adds (a browser tab has none).
 			Self::ForgetHost => cfg!(native) && !app.session.is_ephemeral(),
-			// A machine that serves its sessions: macOS, Linux and Windows.
-			Self::ConnectMobile => {
-				cfg!(desktop)
-			},
+			// A machine that serves its sessions: macOS, Linux and Windows
+			// (unavailable in disposable `--ephemeral` windows).
+			Self::ConnectMobile => cfg!(desktop) && !app.session.disposable_window(),
 			// A local tab with a pane in a git checkout, while no send runs
 			// (signed in for Stencil Cloud).
 			#[cfg(desktop)]
@@ -2029,6 +2031,11 @@ impl Command {
 			tracing::debug!(kind = self.id(), "view operation requested");
 		}
 		menus::close(app);
+		// Locked local sessions in disposable/unattached windows refuse Quit
+		// before opening SQLite/notebook save prompts.
+		if self == Self::Quit && super::guard::refuse_locked_quit(app) {
+			return;
+		}
 		// Unwritten database changes ask first; the answer quits.
 		if self == Self::Quit && super::sqlite::guard_quit(app) {
 			return;
@@ -2037,8 +2044,8 @@ impl Command {
 		if self == Self::Quit && super::notebook::guard_quit(app) {
 			return;
 		}
-		// Busy programs ask as closing the last window does
-		// (`confirm_close`); the answer quits.
+		// Locked local sessions, busy programs (`confirm_close`), and dirty
+		// files in disposable windows ask before quitting; the answer quits.
 		if self == Self::Quit && super::guard::quit(app) {
 			return;
 		}
@@ -3313,6 +3320,9 @@ fn open_scrollback(app: &mut Tern) {
 
 /// Opens `settings.json` (saving the current settings first so it exists).
 fn open_config(app: &mut Tern) {
+	if app.session.ephemeral() {
+		return;
+	}
 	app.session.save_settings();
 	if let Some(dir) = settings::config_dir() {
 		app.system.open_path(dir.join("settings.json"));
@@ -3331,6 +3341,9 @@ const STATE_SNAPSHOT: &str = "tern-state.json";
 /// selection: it is written only when asked for.
 #[cfg(native)]
 fn open_logs(app: &mut Tern) {
+	if app.session.ephemeral() {
+		return;
+	}
 	use stencil_os::user::Env;
 
 	use super::file::{FileRef, Open, Where};
@@ -3395,6 +3408,9 @@ fn open_logs(app: &mut Tern) {
 /// macOS).
 #[cfg(native)]
 fn open_app_data(app: &mut Tern) {
+	if app.session.ephemeral() {
+		return;
+	}
 	match crate::daemon::state_dir() {
 		Some(dir) => super::files::open_dir(app, &super::file::FileRef::local(dir)),
 		None => stencil_kit::toast_level(
@@ -3410,6 +3426,9 @@ fn open_app_data(app: &mut Tern) {
 /// (grammars dropped into it apply as they are saved).
 #[cfg(native)]
 fn open_syntaxes_folder(app: &mut Tern) {
+	if app.session.ephemeral() {
+		return;
+	}
 	let Some(dir) = crate::syntaxes::folder() else {
 		stencil_kit::toast_level(
 			&mut app.ui,

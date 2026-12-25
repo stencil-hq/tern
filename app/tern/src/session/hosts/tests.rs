@@ -54,7 +54,7 @@ fn shared_hosts_leave_out_those_saved_or_shown_here() {
 	std::fs::write(dir.path().join("hosts"), "me@alpha\n").expect("a hosts file");
 	let mut s =
 		Session::new(crate::settings::Settings::default(), std::path::PathBuf::from("/tmp"), true);
-	s.ephemeral = false;
+	s.mode = crate::session::SessionMode::Window;
 	let desk = s.stage_host("me@desk").expect("a host");
 	let laptop = s.stage_host("me@laptop").expect("a host");
 	let host = |address: &str, name: Option<&str>| SharedHost {
@@ -155,7 +155,7 @@ fn moving_a_host_reorders_hosts_and_the_saved_list() {
 	std::fs::write(dir.path().join("hosts"), "me@alpha\nme@beta\n").expect("a hosts file");
 	let mut s =
 		Session::new(crate::settings::Settings::default(), std::path::PathBuf::from("/tmp"), true);
-	s.ephemeral = false;
+	s.mode = crate::session::SessionMode::Window;
 	let alpha = s.stage_host("me@alpha").expect("a host");
 	let beta = s.stage_host("me@beta").expect("a host");
 	let order = |s: &Session| s.hosts().iter().map(|h| h.id).collect::<Vec<_>>();

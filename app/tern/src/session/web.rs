@@ -178,6 +178,11 @@ impl Session {
 	/// `profile`'s store: a page's new window, which stays in its opener's
 	/// store and loads from where it does. It takes focus. Returns its id.
 	pub fn new_browser_beside(&mut self, beside: u64, url: &str, profile: WebProfile) -> u64 {
+		let profile = if self.disposable_window() {
+			WebProfile::Private
+		} else {
+			profile
+		};
 		let host = super::hosts::host_of(beside);
 		let beside = self.pip(beside).map_or(beside, |p| p.owner);
 		self.focus(beside);
@@ -187,7 +192,10 @@ impl Session {
 	/// Opens a browser block showing `page` docked by block `by` (its owner
 	/// when `by` floats) as `dock` says, in that block's directory; it takes
 	/// focus. Its id, or `None` when `by` is in no tab.
-	pub fn open_browser_by(&mut self, by: u64, page: Page, dock: Dock) -> Option<u64> {
+	pub fn open_browser_by(&mut self, by: u64, mut page: Page, dock: Dock) -> Option<u64> {
+		if self.disposable_window() {
+			page.profile = WebProfile::Private;
+		}
 		let by = self.pip(by).map_or(by, |p| p.owner);
 		self.tab_of(by)?;
 		let cwd = self
@@ -207,7 +215,10 @@ impl Session {
 	/// Opens a browser block on host `host` showing `page` where `how`
 	/// places a new block, in the focused pane's directory; it takes focus.
 	/// Returns its id.
-	fn open_browser(&mut self, page: Page, how: Where, host: HostId) -> u64 {
+	fn open_browser(&mut self, mut page: Page, how: Where, host: HostId) -> u64 {
+		if self.disposable_window() {
+			page.profile = WebProfile::Private;
+		}
 		tracing::debug!(kind = "browser", "browser block requested");
 		let cwd = self.start_dir();
 		let focus = self.focus_id();
@@ -254,10 +265,13 @@ impl Session {
 	pub fn open_browser_pip(
 		&mut self,
 		over: u64,
-		page: Page,
+		mut page: Page,
 		corner: Corner,
 		natural: Size,
 	) -> Option<u64> {
+		if self.disposable_window() {
+			page.profile = WebProfile::Private;
+		}
 		let owner = self.pip(over).map_or(over, |p| p.owner);
 		let cwd = self
 			.pane(owner)
@@ -363,10 +377,15 @@ impl Session {
 	/// `after`, keeping its data in the block's store, and shows it: a page's
 	/// new window in a block with tabs. Whether the block is there.
 	pub fn open_web_tab(&mut self, id: u64, url: &str, after: u64) -> bool {
+		let disposable = self.disposable_window();
 		let Some(tabs) = self.pane_mut(id).and_then(Pane::tabs_mut) else {
 			return false;
 		};
-		let profile = tabs.shown().profile.clone();
+		let profile = if disposable {
+			WebProfile::Private
+		} else {
+			tabs.shown().profile.clone()
+		};
 		tabs.open(Page { profile, ..Page::new(url.to_owned()) }, Some(after));
 		self.touch();
 		true

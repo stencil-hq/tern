@@ -1097,7 +1097,7 @@ fn fire(app: &mut Tern, id: TaskId, event: Json) {
 	// text after it ([`tern_carly::Agent::run_task`]).
 	let prompt = if id != TaskId(0) {
 		task.prompt.clone().unwrap_or_else(|| task.title.clone())
-	} else if app.session.ephemeral() {
+	} else if app.session.headless() {
 		stencil_i18n::tr!("files_carly.carly_tasks.run_the_heartbeat_checklist").into_owned()
 	} else if app.carly.brain.is_none() {
 		// No agent, so no checklist to run.
@@ -1135,7 +1135,7 @@ fn fire(app: &mut Tern, id: TaskId, event: Json) {
 	let context = tools::context(app, target);
 	let accepted = match &mut app.carly.brain {
 		Some(brain) => brain.run_task(id, &task.title, &text, &context),
-		None => app.session.ephemeral(),
+		None => app.session.headless(),
 	};
 	if accepted {
 		app.carly.tasks.running.insert(id);
