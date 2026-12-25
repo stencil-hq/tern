@@ -301,6 +301,7 @@ ends that happened meanwhile (at most 64 per plugin). The payload:
 | `focus` | `(ev, cx)` | `{pane: number, tab: number}` |
 | `pane_created` | `(ev, cx)` | `{pane: number}` |
 | `pane_closed` | `(ev, cx)` | `{pane: number}` |
+| `pane_alert_changed` | `(ev, cx)` | `{pane: number, alert: boolean}` |
 | `tab_created` | `(ev, cx)` | `{tab: number}` |
 | `tab_closed` | `(ev, cx)` | `{tab: number}` |
 | `command_started` | `(ev, cx)` | `{pane: number, line: string}` |
@@ -368,6 +369,16 @@ don't fire `pane_created` or `tab_created`.
 | Field | Meaning |
 | --- | --- |
 | `pane` | The pane |
+
+### `pane_alert_changed`
+
+A pane's unread mark changed. `pane` is its id and `alert` is `true` when
+the first unread alert arrived or `false` when the last one was cleared.
+Another bell or a different alert while the pane is already marked sends
+nothing. Closing the pane doesn't send a final `false`.
+
+Read `cx.session:pane(id).alert` for the current value. Loading or reloading
+a plugin doesn't replay existing marks.
 
 ### `tab_created`, `tab_closed`
 

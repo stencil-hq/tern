@@ -458,6 +458,13 @@ pub enum Event {
 		/// The pane.
 		pane: u64,
 	},
+	/// A pane gained or lost its unread mark (`pane_alert_changed`).
+	PaneAlertChanged {
+		/// The pane.
+		pane:  u64,
+		/// Whether it has an unread alert.
+		alert: bool,
+	},
 	/// A tab was opened (`tab_created`).
 	TabCreated {
 		/// The tab.
@@ -605,6 +612,7 @@ impl Event {
 			Self::Focus { .. } => "focus",
 			Self::PaneCreated { .. } => "pane_created",
 			Self::PaneClosed { .. } => "pane_closed",
+			Self::PaneAlertChanged { .. } => "pane_alert_changed",
 			Self::TabCreated { .. } => "tab_created",
 			Self::TabClosed { .. } => "tab_closed",
 			Self::CommandStarted { .. } => "command_started",

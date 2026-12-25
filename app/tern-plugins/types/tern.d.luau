@@ -2274,6 +2274,14 @@ export type BudgetEvent = {
 	paused_ms: number?,
 }
 
+--- Window only: `pane_alert_changed` payload: a pane gained or lost its unread mark.
+export type PaneAlertChangedEvent = {
+	--- Pane id.
+	pane: number,
+	--- Whether the pane has an unread alert.
+	alert: boolean,
+}
+
 --- Window only: `pane_created` / `pane_closed` payload; both fire for every pane kind.
 export type PaneLifecycleEvent = {
 	--- Pane id.
@@ -3347,7 +3355,8 @@ declare tern: {
 	--- `message(ev: HostMessage, cx: EffectCx) -> any` (a window half's `cx.hosts:send`; a non-nil return answers it).
 	--- Both deliver `locale(ev: LocaleEvent)` when their locale changes; window handlers also receive `cx`.
 	--- Window: `window_start(cx: WindowCx)` and `(ev, cx: WindowCx)`
-	--- for `focus`, `pane_created`, `pane_closed` (PaneLifecycleEvent), `tab_created`, `tab_closed` (TabEvent), `command_started`, `command_finished`, `cwd`,
+	--- for `focus`, `pane_created`, `pane_closed` (PaneLifecycleEvent), `pane_alert_changed` (PaneAlertChangedEvent),
+	--- `tab_created`, `tab_closed` (TabEvent), `command_started`, `command_finished`, `cwd`,
 	--- `title`, `agent_finished`, `agent_state` (AgentStateEvent), `review_changed` (ReviewChangedEvent),
 	--- `git_changed` (GitChangedEvent),
 	--- `float_moved` (FloatMovedEvent), `split_resized` (SplitResizedEvent), `zoom_changed` (ZoomChangedEvent), `session_ended` (SessionEndedEvent), `budget`

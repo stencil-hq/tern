@@ -2832,6 +2832,30 @@ impl Session {
 		self.touch();
 	}
 
+	/// Sets a pane's unread mark, returning the pane if it still exists.
+	pub(crate) fn set_alert(&mut self, id: u64, alert: Option<Alert>) -> Option<&mut Pane> {
+		let at = self.panes.iter().position(|p| p.id == id)?;
+		Some(self.set_alert_at(at, alert))
+	}
+
+	/// Also used by Clear all, which already knows each pane's position.
+	pub(crate) fn set_alert_at(&mut self, at: usize, alert: Option<Alert>) -> &mut Pane {
+		let pane = &mut self.panes[at];
+		let marked = pane.signals.alert.is_some();
+		pane.signals.alert = alert;
+		if marked != alert.is_some() {
+			self
+				.plugin
+				.events
+				.push(crate::plugins::Event::PaneAlertChanged {
+					pane:  pane.id,
+					alert: alert.is_some(),
+				});
+			self.wakes.wake.wake();
+		}
+		pane
+	}
+
 	/// Clears the focused pane's alert and inbox entries: it has been in
 	/// sight long enough to count as read (the view's dwell,
 	/// [`crate::view::inbox`]), so hopping through tabs on the way elsewhere
@@ -2845,9 +2869,8 @@ impl Session {
 	/// Acknowledges pane `id`'s failure and clears its alert and inbox entries:
 	/// it stayed in sight ([`Self::seen`]) or was answered where summoned.
 	pub fn mark_read(&mut self, id: u64) {
-		if let Some(pane) = self.pane_mut(id) {
+		if let Some(pane) = self.set_alert(id, None) {
 			pane.signals.failure_seen = true;
-			pane.signals.alert = None;
 			self.inbox.clear_pane(id);
 		}
 	}

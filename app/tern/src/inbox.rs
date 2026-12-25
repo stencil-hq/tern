@@ -460,10 +460,9 @@ impl Session {
 			return;
 		}
 		let tab = self.pane_tab(pane).map(|t| t.id);
-		let Some(p) = self.pane_mut(pane) else {
+		let Some(p) = self.set_alert(pane, Some(alert)) else {
 			return;
 		};
-		p.signals.alert = Some(alert);
 		let detail = detail.unwrap_or_else(|| p.label());
 		if let (Alert::Bell, Some(tab)) = (alert, tab) {
 			self.inbox.ring(tab);
@@ -485,11 +484,7 @@ impl Session {
 			return;
 		};
 		self.inbox.dismiss(seq);
-		let latest = self.inbox.latest(pane);
-		if let Some(p) = self.pane_mut(pane) {
-			p.signals.alert = latest;
-		}
-		self.version += 1;
+		self.remark(std::iter::once(pane));
 	}
 
 	/// Takes the entries numbered in `seqs` out of the inbox, their panes'
@@ -543,10 +538,7 @@ impl Session {
 	/// Marks `panes` with their newest entry left.
 	fn remark(&mut self, panes: impl Iterator<Item = u64>) {
 		for pane in panes {
-			let latest = self.inbox.latest(pane);
-			if let Some(p) = self.pane_mut(pane) {
-				p.signals.alert = latest;
-			}
+			self.set_alert(pane, self.inbox.latest(pane));
 		}
 		self.version += 1;
 	}
@@ -554,8 +546,8 @@ impl Session {
 	/// Clears the inbox and every pane's unseen mark (Clear all).
 	pub fn clear_inbox(&mut self) {
 		self.inbox.clear();
-		for pane in &mut self.panes {
-			pane.signals.alert = None;
+		for at in 0..self.panes.len() {
+			self.set_alert_at(at, None);
 		}
 		self.version += 1;
 	}

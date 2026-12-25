@@ -1328,7 +1328,8 @@ fn deliver(app: &mut Tern, events: &[Event]) {
 				json!({"pane":lua_id(*pane),"old":old,"new":new})
 			},
 			// Not an event task watches can name (`tern_carly::schedule`).
-			Event::ReviewChanged { .. }
+			Event::PaneAlertChanged { .. }
+			| Event::ReviewChanged { .. }
 			| Event::GitChanged { .. }
 			| Event::FloatMoved { .. }
 			| Event::SplitResized { .. }

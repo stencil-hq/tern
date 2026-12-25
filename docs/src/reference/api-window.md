@@ -1036,6 +1036,7 @@ a fresh `cx`, except `window_start`, which receives only `cx`.
 | `window_start` | `(cx)` |
 | `focus` | `({pane, tab}, cx)` |
 | `pane_created`, `pane_closed` | `({pane}, cx)` |
+| `pane_alert_changed` | `({pane, alert}, cx)`: a pane's unread alert turned on or off |
 | `tab_created`, `tab_closed` | `({tab}, cx)` |
 | `command_started` | `({pane, line}, cx)` |
 | `command_finished` | `({pane, line, status, took_ms}, cx)` |

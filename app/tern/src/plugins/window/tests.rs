@@ -1206,6 +1206,69 @@ fn ui_entry_styles_install_with_the_package_sheet() {
 	assert!(sheet.rules > 0, "the scoped rule parses");
 }
 
+#[test]
+fn pane_alert_changed_tells_an_idle_window_only_when_the_mark_changes() {
+	use crate::session::Alert;
+
+	let dir = tempfile::tempdir().unwrap();
+	let probe = start(
+		dir.path(),
+		"probe",
+		r#"
+		local tern = require("tern")
+		heard = {}
+		tern.on("pane_alert_changed", function(ev, cx)
+			local pane = cx.session:pane(ev.pane)
+			table.insert(heard, string.format("%d %s %s", ev.pane, tostring(ev.alert), tostring(pane.alert)))
+		end)
+	"#,
+	);
+	let mut app = event_app(vec![probe]);
+	let id = app.session.focus_id().unwrap();
+	app.session.new_tab();
+	let mut t = 0.0;
+	let mut frame = |app: &mut Tern| {
+		t += 16.0;
+		let _ = stencil_window::Doc::tick(app, t);
+		stencil_window::update(app, t);
+		let plugin = &app.plugins.registry.plugins[0];
+		let events = heard(plugin);
+		plugin
+			.vm
+			.lua()
+			.globals()
+			.get::<Table>("heard")
+			.unwrap()
+			.clear()
+			.unwrap();
+		events
+	};
+	let on = format!("{id} true true");
+	let off = format!("{id} false false");
+	assert!(frame(&mut app).is_empty());
+	app.session.record(id, Alert::Bell, String::new());
+	assert_eq!(frame(&mut app), [on.as_str()]);
+	app.session.record(id, Alert::Bell, String::new());
+	app.session.record(id, Alert::Done(0), String::new());
+	let done = app.session.inbox.entries()[0].seq;
+	app.session.dismiss_entry(done);
+	assert!(frame(&mut app).is_empty(), "the bell is still unread");
+
+	let bell = app.session.inbox.entries()[0].seq;
+	let taken = app.session.take_entries(&[bell]);
+	assert_eq!(frame(&mut app), [off.as_str()]);
+	app.session.restore_entries(taken);
+	assert_eq!(frame(&mut app), [on.as_str()]);
+	app.session.clear_inbox();
+	app.session.clear_inbox();
+	assert_eq!(frame(&mut app), [off.as_str()]);
+
+	app.session.record(id, Alert::Bell, String::new());
+	assert_eq!(frame(&mut app), [on]);
+	assert!(app.session.clear_alert(id));
+	assert_eq!(frame(&mut app), [off]);
+}
+
 /// Zoom on, then off, tells `zoom_changed` each time with the tab; a
 /// toggle that leaves the zoom as it was (a tab of one block) tells
 /// nothing.
