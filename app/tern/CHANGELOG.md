@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Pressing Escape while a statusbar widget card was open sent Escape to the focused terminal instead of closing the card
+
 ## 1.0.4
 
 ### Added

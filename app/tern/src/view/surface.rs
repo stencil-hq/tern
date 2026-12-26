@@ -3286,6 +3286,9 @@ pub(super) fn tray_key(doc: &mut Document, ev: &mut stencil_ui::Event) -> bool {
 	let (Some(press), Some(tray)) = (ev.key_press(), doc.focused()) else {
 		return false;
 	};
+	if press.key == Key::Escape && press.mods == Modifiers::default() && doc.layer_owns_back() {
+		return false;
+	}
 	// An agent can open and the user can start typing before the next
 	// keymap publication. Route the first character from the live widget.
 	let Some(grid) = super::owning_grid(doc, tray) else {

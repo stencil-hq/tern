@@ -2129,6 +2129,9 @@ fn keydown(st: &mut State, ui: &mut UiDocument, id: &str, ev: &mut Event) -> Vec
 	let main = (t.backable() || t.on_main) && t.tier != Tier::Dots;
 	let on_main = main && t.on_main;
 	let key = press.key;
+	if key == Key::Escape && m == Modifiers::default() && ui.layer_owns_back() {
+		return Vec::new();
+	}
 	let (asks, then) = match key {
 		Key::Escape => {
 			t.esc_at = Some(ev.time);
