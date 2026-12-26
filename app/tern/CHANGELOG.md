@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A damaged saved session could make Tern use up all memory while restoring it
+
 ## 1.0.4
 
 ### Added
