@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Compare with disk: Take disk could join two lines, or do nothing, at the end of a file without a final newline
+
 ## 1.0.4
 
 ### Added
