@@ -10,9 +10,11 @@
 //! [`MAX_OFFERS`] live. The window shows the secret in a
 //! [`Link`] as a QR code; the phone's camera opens it in Tern, which pins
 //! the host key the link names (no trust-on-first-use question) for its
-//! endpoint id and for the host's address on each private network it is on
-//! ([`network_addrs`]), saves the host by its endpoint id and connects with
-//! the secret in its hello, by whichever of those ways answers first. The
+//! endpoint id and for the host's direct addresses — either its address on
+//! each private network it is on ([`network_addrs`]) or explicit addresses
+//! given with `--addr` in the order given — saves the host by its endpoint
+//! id and connects with the secret in its hello, by whichever of those ways
+//! answers first. The
 //! user's own service ([`admit`]) takes the offer off the file — once, and
 //! only before it expires — and appends the first offered key, which must
 //! be an Ed25519 one, to the user's `authorized_keys` ([`authorize`]); the
@@ -89,9 +91,10 @@ pub struct Link {
 	/// When the code stops working (Unix seconds), when the link says; an
 	/// unreadable `exp` reads as absent (it only informs the phone).
 	pub expires:     Option<i64>,
-	/// Where else the host is reached: its address and service port on each
-	/// private network it is on, best first (the first in `addr`, the rest
-	/// in [`ALT`]).
+	/// Where else the host is reached: either its address and service port on
+	/// each private network it is on, best first ([`network_addrs`]), or
+	/// explicit addresses given with `--addr`, kept in the order given (the
+	/// first in `addr`, the rest in [`ALT`]).
 	pub addrs:       Vec<SocketAddr>,
 }
 
@@ -687,14 +690,17 @@ pub fn restart_replaced_service() {
 }
 
 /// A fresh offer in `dir`, minted at `now` (Unix seconds), and the link
-/// that carries it: the code "Connect from mobile" and `tern remote pair`
-/// show. Blocks.
+/// that carries it. Blocks.
+///
+/// The link advertises `addrs` as direct addresses in order (for example
+/// [`network_addrs`] or explicit `--addr` values), keeping relay fallback
+/// via the host's endpoint id unchanged.
 ///
 /// # Errors
 /// The host key or the offers file cannot be read or written, or this
 /// user has no name; for people.
 #[cfg(desktop)]
-pub fn code(dir: &Path, now: i64) -> Result<(Link, Offer), String> {
+pub fn code(dir: &Path, now: i64, addrs: Vec<SocketAddr>) -> Result<(Link, Offer), String> {
 	let (id, fingerprint) = host_key(dir).map_err(|e| {
 		stencil_i18n::tr!("files_carly.pair_sheet.the_host_key_e", e = stencil_i18n::Arg::display(&e))
 	})?;
@@ -719,25 +725,104 @@ pub fn code(dir: &Path, now: i64) -> Result<(Link, Offer), String> {
 		user,
 		secret: offer.secret.clone(),
 		expires: Some(offer.expires),
-		addrs: network_addrs(),
+		addrs,
 	};
 	Ok((link, offer))
 }
 
-/// `tern remote pair`: "Connect from mobile" for a computer without a
-/// window (a server reached over SSH, a host serving `tern web serve`).
-/// Prints a fresh code's link, after its QR code when standard output is a
-/// terminal, for the phone's camera or **Scan the code**. This user's own
-/// service admits the phone, so it must run and share sessions.
+/// Parsed arguments of `tern remote pair`.
+#[cfg(desktop)]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Args {
+	/// Explicit direct addresses from `--addr IP:PORT`, in order (`None`
+	/// keeps automatic [`network_addrs`] discovery).
+	addrs: Option<Vec<SocketAddr>>,
+}
+
+/// Parses one explicit `--addr` value: must be a dialable `IP:PORT`
+/// (`192.0.2.10:8376` or `[2001:db8::10]:8376`, with a non-zero port, a
+/// specified canonical IP, and no IPv6 scope id).
+#[cfg(desktop)]
+fn parse_addr(raw: &str) -> Result<SocketAddr, String> {
+	let bad = || stencil_i18n::tr!("daemon.remote_pair.bad_addr", addr = format!("{raw:?}"));
+	let addr: SocketAddr = raw.parse().map_err(|_| bad())?;
+	if matches!(addr, SocketAddr::V6(v6) if v6.scope_id() != 0) {
+		return Err(bad());
+	}
+	let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
+	if addr.port() == 0 || addr.ip().is_unspecified() {
+		return Err(bad());
+	}
+	Ok(addr)
+}
+
+/// Parses `tern remote pair [--addr IP:PORT]...`.
+#[cfg(desktop)]
+fn parse(args: &[String]) -> Result<Args, String> {
+	let mut count = 0usize;
+	let mut addrs = Vec::new();
+	let mut it = args.iter();
+	while let Some(arg) = it.next() {
+		let value = if arg == "--addr" {
+			it.next().map(String::as_str).ok_or_else(|| {
+				stencil_i18n::tr!(
+					"daemon.remote_pair.needs_value",
+					arg = stencil_i18n::Arg::display(&arg),
+				)
+			})?
+		} else if let Some(value) = arg.strip_prefix("--addr=") {
+			value
+		} else {
+			return Err(stencil_i18n::tr!(
+				"daemon.remote_pair.unknown_argument",
+				other = stencil_i18n::Arg::display(&arg),
+			));
+		};
+		let addr = parse_addr(value)?;
+		count += 1;
+		if count > MAX_ADDRS {
+			return Err(stencil_i18n::tr!(
+				"daemon.remote_pair.too_many_addrs",
+				max = stencil_i18n::Arg::display(&MAX_ADDRS),
+			));
+		}
+		if !addrs.contains(&addr) {
+			addrs.push(addr);
+		}
+	}
+	if addrs.is_empty() {
+		return Ok(Args { addrs: None });
+	}
+	Ok(Args { addrs: Some(addrs) })
+}
+
+/// `tern remote pair [--addr IP:PORT]...`: "Connect from mobile" for a
+/// computer without a window (a server reached over SSH, a host serving
+/// `tern web serve`). Prints a fresh code's link, after its QR code when
+/// standard output is a terminal, for the phone's camera or **Scan the
+/// code**. When `--addr` is passed, up to four explicit `IP:PORT` addresses
+/// replace automatic private-network discovery in order while keeping relay
+/// fallback. This user's own service admits the phone, so it must run and
+/// share sessions.
 #[cfg(desktop)]
 pub(super) fn main(args: &[String]) -> std::process::ExitCode {
 	use std::process::ExitCode;
 
 	use stencil_trace::{errln, outln};
-	if !args.is_empty() {
-		errln!("{}", stencil_i18n::tr!("daemon.remote_pair.usage"));
-		return ExitCode::from(2);
-	}
+	let args = match parse(args) {
+		Ok(args) => args,
+		Err(error) => {
+			errln!(
+				"{}",
+				stencil_i18n::tr!(
+					"daemon.remote_pair.pair_usage",
+					error = stencil_i18n::Arg::display(&error),
+					usage = stencil_i18n::tr!("daemon.remote_pair.usage"),
+				)
+			);
+			return ExitCode::from(2);
+		},
+	};
 	if !crate::settings::Settings::load().share_sessions {
 		errln!("{}", stencil_i18n::tr!("daemon.remote_pair.sharing_off"));
 		return ExitCode::FAILURE;
@@ -754,7 +839,8 @@ pub(super) fn main(args: &[String]) -> std::process::ExitCode {
 		);
 		return ExitCode::FAILURE;
 	};
-	let (link, _) = match code(&dir, jiff::Timestamp::now().as_second()) {
+	let addrs = args.addrs.unwrap_or_else(network_addrs);
+	let (link, _) = match code(&dir, jiff::Timestamp::now().as_second(), addrs) {
 		Ok(code) => code,
 		Err(why) => {
 			errln!("{why}");
@@ -1019,5 +1105,132 @@ mod tests {
 			admit(&offers, &offer.secret, Some(&line), &path, 102, "2026-10-12"),
 			Err(PairError::NoOffer)
 		));
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn parse_accepts_up_to_four_explicit_addrs_in_order_and_rejects_invalid_forms() {
+		let argv = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+		// Omitted --addr keeps automatic discovery (`None`).
+		assert_eq!(parse(&[]), Ok(Args { addrs: None }));
+
+		// Both `--addr VALUE` and `--addr=VALUE`, IPv4 and bracketed IPv6, up
+		// to MAX_ADDRS, preserving supplied order.
+		let a1: SocketAddr = "192.0.2.10:8376".parse().unwrap();
+		let a2: SocketAddr = "[2001:db8::10]:8376".parse().unwrap();
+		let a3: SocketAddr = "10.20.30.40:9443".parse().unwrap();
+		let a4: SocketAddr = "[fd00::1]:12345".parse().unwrap();
+		assert_eq!(
+			parse(&argv(&[
+				"--addr",
+				"192.0.2.10:8376",
+				"--addr=[2001:db8::10]:8376",
+				"--addr",
+				"10.20.30.40:9443",
+				"--addr=[fd00::1]:12345",
+			])),
+			Ok(Args { addrs: Some(vec![a1, a2, a3, a4]) })
+		);
+
+		// Duplicate addresses (including IPv4-mapped IPv6 equivalents) are
+		// canonicalized and deduplicated in order.
+		assert_eq!(
+			parse(&argv(&[
+				"--addr",
+				"[::ffff:192.0.2.10]:8376",
+				"--addr",
+				"[2001:db8::10]:8376",
+				"--addr",
+				"192.0.2.10:8376",
+			])),
+			Ok(Args { addrs: Some(vec![a1, a2]) })
+		);
+
+		// More than MAX_ADDRS flags are rejected (distinct or repeated).
+		assert!(
+			parse(&argv(&[
+				"--addr",
+				"192.0.2.1:8376",
+				"--addr",
+				"192.0.2.2:8376",
+				"--addr",
+				"192.0.2.3:8376",
+				"--addr",
+				"192.0.2.4:8376",
+				"--addr",
+				"192.0.2.5:8376",
+			]))
+			.is_err()
+		);
+		assert!(
+			parse(&argv(&[
+				"--addr",
+				"192.0.2.1:8376",
+				"--addr",
+				"192.0.2.1:8376",
+				"--addr",
+				"192.0.2.1:8376",
+				"--addr",
+				"192.0.2.1:8376",
+				"--addr",
+				"192.0.2.1:8376",
+			]))
+			.is_err()
+		);
+
+		// Reject bare IPs, hostnames, port 0, unspecified IPs (including
+		// IPv4-mapped), scoped IPv6 addresses, missing values, and unknown
+		// flags or positional arguments.
+		for bad in [
+			&["--addr"][..],
+			&["--addr="][..],
+			&["--addr", "192.0.2.10"][..],
+			&["--addr", "2001:db8::10"][..],
+			&["--addr", "[2001:db8::10]"][..],
+			&["--addr", "example.com:8376"][..],
+			&["--addr", "192.0.2.10:"][..],
+			&["--addr", "192.0.2.10:0"][..],
+			&["--addr", "[2001:db8::10]:0"][..],
+			&["--addr", "0.0.0.0:8376"][..],
+			&["--addr", "[::]:8376"][..],
+			&["--addr", "[::ffff:0.0.0.0]:8376"][..],
+			&["--addr", "[fe80::1%3]:8376"][..],
+			&["--addr", "192.0.2.10:70000"][..],
+			&["--bogus"][..],
+			&["192.0.2.10:8376"][..],
+		] {
+			assert!(parse(&argv(bad)).is_err(), "{bad:?} should be rejected");
+		}
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn code_uses_supplied_addrs_in_order_keeps_relay_and_encodes_qr() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let explicit: Vec<SocketAddr> = vec![
+			"[2001:db8::10]:9443".parse().unwrap(),
+			"192.0.2.10:8376".parse().unwrap(),
+			"[2001:0db8:85a3::8a2e:0370:7334]:8376".parse().unwrap(),
+			"[fd00::42]:65535".parse().unwrap(),
+		];
+		let (link, offer) = code(dir.path(), 1_800_000_000, explicit.clone()).expect("code");
+		assert_eq!(link.addrs, explicit);
+		assert!(pending(dir.path(), &offer.id, 1_800_000_000));
+
+		let url = link.to_url();
+		assert!(url.contains("&addr=%5B2001%3Adb8%3A%3A10%5D%3A9443"), "{url}");
+		assert!(url.contains("&alt=192.0.2.10%3A8376"), "{url}");
+		assert_eq!(url.matches("addr=").count(), 1, "{url}");
+		assert_eq!(url.matches("alt=").count(), 3, "{url}");
+		assert_eq!(Link::parse(&url), Ok(link.clone()));
+		assert!(link.spec().endpoint_id().is_some(), "relay endpoint id stays available");
+		qrcodegen::QrCode::encode_text(&url, qrcodegen::QrCodeEcc::Medium)
+			.expect("four IPv6/IPv4 addresses fit in a Medium QR code");
+
+		// Passing `network_addrs()` keeps automatic discovery unchanged.
+		let (auto, _) = code(dir.path(), 1_800_000_000, network_addrs()).expect("auto");
+		assert_eq!(auto.addrs, network_addrs());
+		assert_eq!(Link::parse(&auto.to_url()), Ok(auto));
 	}
 }

@@ -708,7 +708,13 @@ const REMOTE: &[Cmd] = &[
 	Cmd { args: &[Arg::Host], ..cmd("update", "update this machine's service, or a host's") },
 	Cmd { args: &[Arg::Host, Arg::Text], ..cmd("trust", "pin a host's fingerprint") },
 	Cmd { args: &[Arg::Host], ..cmd("setup", "set a host up over ssh") },
-	cmd("pair", "a code that pairs a phone with this computer"),
+	Cmd {
+		flags: &[Flag {
+			many: true,
+			..valued("--addr", "advertise this IP:PORT in the pairing code", Arg::Text)
+		}],
+		..cmd("pair", "a code that pairs a phone with this computer")
+	},
 	Cmd {
 		flags: &[
 			flag("--host", "check this machine's service instead"),
@@ -1222,6 +1228,11 @@ mod tests {
 			panic!("not flags")
 		};
 		assert!(flags.iter().any(|f| f.name == "--sql"), "--sql may repeat");
+		assert_eq!(at("remote pair --addr "), Want::Value(Arg::Text));
+		let Want::Flag(flags) = at("remote pair --addr 192.0.2.10:8376 --") else {
+			panic!("not flags")
+		};
+		assert!(flags.iter().any(|f| f.name == "--addr"), "--addr may repeat");
 		let Want::Flag(flags) = at("-") else {
 			panic!("not flags")
 		};

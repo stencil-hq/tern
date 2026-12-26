@@ -129,8 +129,11 @@ From a shell:
   (NAT-PMP, PCP, UPnP). `--no-stun` and `--no-portmap` turn those off, for
   a host that clients reach on its LAN or VPN address or through the relay.
 - `tern remote host-key --user` prints the host key again.
-- `tern remote pair` prints a code that pairs a phone with this computer,
-  as **Connect from mobile…** shows it, for a computer without a window.
+- `tern remote pair [--addr IP:PORT]...` prints a code that pairs a phone with
+  this computer, as **Connect from mobile…** shows it, for a computer without a
+  window. Pass `--addr IP:PORT` (up to four times) to advertise explicit direct
+  addresses in order instead of automatic Tailscale/Mesh discovery; relay
+  fallback still applies.
 - `tern remote trust HOST[:PORT] SHA256:…`, on the connecting device, pins
   a host's key as `host-key` printed it.
 - `tern remote hosts`, `tern remote discover` and `tern remote forget

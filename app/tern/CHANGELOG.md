@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- `tern remote pair --addr IP:PORT` advertises up to four explicit direct addresses in the pairing link and QR code
+
 ## 1.0.4
 
 ### Added

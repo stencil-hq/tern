@@ -34,8 +34,11 @@ Pairing needs Tern on the computer and the app on the phone, nothing else.
 
 On a computer without a window (a server you reach over SSH), run
 `tern remote pair` in its shell instead: it prints the code in the terminal,
-with its link below, under the same rules. Your own remote service must be
-running there (`tern remote serve --user`, or `tern remote install --user`).
+with its link below, under the same rules. Pass `--addr IP:PORT` (repeatable,
+up to four addresses) to replace automatic private-network discovery with
+explicit addresses in order while keeping relay fallback. Your own remote
+service must be running there (`tern remote serve --user`, or
+`tern remote install --user`).
 
 The code carries the computer's host key, so the phone trusts that computer
 without asking, and its addresses on each private network it is on; the

@@ -2178,3 +2178,101 @@ fn phone_renames_connected_and_saved_hosts_sharing_an_ip_without_reconnecting() 
 fn app_row_name(app: &Tern, node: stencil_ui::NodeId) -> String {
 	app.ui.text_content(node)
 }
+
+#[test]
+fn remote_pair_addr_flag_advertises_explicit_addresses_and_pairs_directly() {
+	use tern::daemon::remote::pair;
+
+	let (_tmp, dir) = scratch();
+	let config_dir = dir.join("server");
+	std::fs::create_dir_all(&config_dir).expect("config dir");
+
+	// `--help` documents the repeatable `--addr IP:PORT` option.
+	let help = Command::new(checkout::tern())
+		.args(["remote", "pair", "--help"])
+		.env("TERN_CONFIG_DIR", &config_dir)
+		.output()
+		.expect("run help");
+	assert!(help.status.success(), "{}", String::from_utf8_lossy(&help.stderr));
+	let help_out = String::from_utf8_lossy(&help.stdout);
+	assert!(help_out.contains("tern remote pair [--addr IP:PORT]..."), "{help_out}");
+
+	// Invalid `--addr` invocations exit with code 2 before touching the service
+	// or minting any offer.
+	for bad in [
+		&["--addr"][..],
+		&["--addr="][..],
+		&["--addr", "192.0.2.10"][..],
+		&["--addr", "[2001:db8::10]"][..],
+		&["--addr", "192.0.2.10:0"][..],
+		&["--addr", "0.0.0.0:8376"][..],
+		&["--addr", "[::ffff:0.0.0.0]:8376"][..],
+		&["--addr", "[fe80::1%3]:8376"][..],
+		&[
+			"--addr",
+			"192.0.2.1:8376",
+			"--addr",
+			"192.0.2.2:8376",
+			"--addr",
+			"192.0.2.3:8376",
+			"--addr",
+			"192.0.2.4:8376",
+			"--addr",
+			"192.0.2.5:8376",
+		][..],
+		&["--bogus"][..],
+	] {
+		let out = Command::new(checkout::tern())
+			.args(["remote", "pair"])
+			.args(bad)
+			.env("TERN_CONFIG_DIR", &config_dir)
+			.output()
+			.expect("run invalid pair");
+		assert_eq!(out.status.code(), Some(2), "{bad:?}: {:?}", out.status);
+		let stderr = String::from_utf8_lossy(&out.stderr);
+		assert!(
+			stderr.contains("tern remote pair [--addr IP:PORT]..."),
+			"{bad:?} missing usage: {stderr}"
+		);
+		assert!(!config_dir.join(pair::OFFERS).exists(), "{bad:?} minted an offer");
+	}
+
+	// End-to-end against an isolated `tern remote serve --user`: mint through
+	// `pair::code` with explicit addresses (avoiding host service discovery),
+	// verify the emitted link keeps the supplied order and endpoint id, and
+	// pair directly via `link.addrs[0]` with the one-time secret.
+	let phone_key = dir.join("id_phone");
+	let _phone = key(&phone_key);
+	authorize(&dir, &[]);
+	let server = serve(&dir, 0);
+	let primary = std::net::SocketAddr::from(([127, 0, 0, 1], server.port));
+	let secondary: std::net::SocketAddr = "[2001:db8::10]:9000".parse().unwrap();
+
+	let (minted, _) =
+		pair::code(&config_dir, jiff::Timestamp::now().as_second(), vec![primary, secondary])
+			.expect("mint pairing code with explicit addrs");
+	let url = minted.to_url();
+	assert!(
+		url.contains(&format!(
+			"&addr=127.0.0.1%3A{}&alt=%5B2001%3Adb8%3A%3A10%5D%3A9000",
+			server.port
+		)),
+		"{url}"
+	);
+	let link = pair::Link::parse(&url).expect("valid pairing link");
+	assert_eq!(link.addrs, vec![primary, secondary]);
+	assert_eq!(link.id.to_string(), server.endpoint_id);
+	assert_eq!(link.fingerprint, server.fingerprint);
+
+	// Pin the fingerprint from the link and pair directly via `link.addrs[0]`
+	// using the one-time secret (the phone key was not pre-authorized).
+	let direct = link.addr_specs().next().expect("primary direct spec");
+	KnownHosts::at(dir.join("known_hosts"))
+		.trust(&direct.authority(), &link.fingerprint)
+		.expect("pin host key");
+	let mut opts = options(&dir, &phone_key);
+	opts.pair = Some(link.secret);
+	let (client, _welcome) =
+		connect_with(&direct, &opts).expect("pair directly over advertised --addr");
+	client.detach();
+}
