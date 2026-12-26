@@ -260,6 +260,10 @@ pub mod android;
 #[allow(dead_code, reason = "only its tests run off Android")]
 #[path = "android/field.rs"]
 mod android_field;
+// The refresh rate the Android host asks for, tested everywhere.
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android/refresh.rs"]
+mod android_refresh;
 mod associations;
 #[cfg(feature = "audio")]
 pub mod audio;

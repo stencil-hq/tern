@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Scrolling and animations could stay at 60 Hz on Samsung phones with a 120 Hz display
+
 ## 1.0.4
 
 ### Added
