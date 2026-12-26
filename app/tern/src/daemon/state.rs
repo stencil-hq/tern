@@ -1247,7 +1247,16 @@ pub(super) fn hold(marker: &Path) -> io::Result<()> {
 
 /// Whether the held marker `marker` is there.
 pub(super) fn is_held(marker: &Path) -> bool {
-	marker.exists()
+	check_held(marker).unwrap_or(false)
+}
+
+/// A remote login must distinguish a missing marker from a failed lookup.
+pub(super) fn check_held(marker: &Path) -> io::Result<bool> {
+	match std::fs::symlink_metadata(marker) {
+		Ok(_) => Ok(true),
+		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+		Err(error) => Err(error),
+	}
 }
 
 /// Removes the held marker `marker`, if it is there.

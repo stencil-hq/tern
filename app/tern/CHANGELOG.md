@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- After Stop Sessions… on a machine running Tern's system service, a device that reconnected could start its sessions again
+
 ## 1.0.4
 
 ### Added

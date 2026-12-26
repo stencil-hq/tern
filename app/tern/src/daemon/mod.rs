@@ -929,9 +929,13 @@ pub fn release() {
 /// it; `None` when they are not, and one may start.
 #[cfg(desktop)]
 pub(crate) fn held_refusal(socket: &std::path::Path, host: &str) -> Option<String> {
-	held_on(socket).then(|| {
-		format!("Sessions on {host} were stopped there. Open Tern on it to start them again.")
-	})
+	held_on(socket).then(|| held_message(host))
+}
+
+/// The same refusal whether the service or the account's child found the hold.
+#[cfg(desktop)]
+fn held_message(host: &str) -> String {
+	format!("Sessions on {host} were stopped there. Open Tern on it to start them again.")
 }
 
 /// A browser automation error answer ([module docs](self#browser-automation)):
@@ -965,6 +969,10 @@ pub fn private_socket(dir: &std::path::Path) -> PathBuf {
 	dir.join("daemon.sock")
 }
 
+/// `daemon --remote-login` found the account's sessions held.
+#[cfg(native)]
+const HELD_EXIT: u8 = 3;
+
 /// `tern daemon [--socket PATH] [--handoff PATH] [--login]`: serves until
 /// nothing needs it. `tern daemon stop [--socket PATH]` stops the one
 /// serving there for its user instead ([`cli::stop`]).
@@ -982,12 +990,14 @@ pub fn main() -> ExitCode {
 	let mut socket = None;
 	let mut handoff = None;
 	let mut login = false;
+	let mut remote_login = false;
 	let mut stop = false;
 	while let Some(arg) = args.next() {
 		match arg.as_str() {
 			"--socket" => socket = args.next().map(PathBuf::from),
 			"--handoff" => handoff = args.next().map(PathBuf::from),
 			"--login" => login = true,
+			"--remote-login" => remote_login = true,
 			"stop" => stop = true,
 			other => {
 				stencil_trace::errln!(
@@ -1015,6 +1025,18 @@ pub fn main() -> ExitCode {
 	// daemon's helpers inherit the home directory.
 	if let Err(error) = std::env::set_current_dir(crate::session::home_dir()) {
 		tracing::warn!(error = %error, "cannot work from the home directory");
+	}
+	// Only the child has the account's credentials, environment and final
+	// working directory. Check before serving would clear the marker.
+	if remote_login && let Some(marker) = held_marker(&socket) {
+		match state::check_held(&marker) {
+			Ok(true) => return ExitCode::from(HELD_EXIT),
+			Ok(false) => {},
+			Err(error) => {
+				tracing::error!(error = %error, "cannot check for stopped sessions");
+				return ExitCode::FAILURE;
+			},
+		}
 	}
 	// Typed keys and the output they bring wait on the daemon's threads:
 	// they run in the class they ask for even when a window, not launchd,

@@ -308,6 +308,67 @@ fn eventually<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
 	}
 }
 
+/// Run the login child as this user, with the test process outside its home.
+fn remote_login(home: &Path, runtime: &Path, socket: PathBuf, config: Option<&Path>) -> Daemon {
+	let mut login = Command::new(checkout::tern());
+	login
+		.args(["daemon", "--remote-login", "--socket"])
+		.arg(&socket)
+		.current_dir(runtime)
+		.env("HOME", home)
+		.env("XDG_RUNTIME_DIR", runtime)
+		.env_remove("XDG_STATE_HOME")
+		.env_remove("TERN_CONFIG_DIR");
+	if let Some(config) = config {
+		login.env("TERN_CONFIG_DIR", config);
+	}
+	Daemon { child: login.spawn().expect("login"), socket }
+}
+
+fn refused(mut daemon: Daemon, marker: &Path) {
+	let status = eventually("refusal", || daemon.child.try_wait().expect("status"));
+	assert_eq!(status.code(), Some(3));
+	assert!(marker.exists());
+	assert!(!daemon.socket.exists());
+}
+
+#[test]
+fn a_relative_config_holds_the_absolute_runtime_socket() {
+	let home = tempfile::tempdir().expect("home");
+	let runtime = tempfile::tempdir().expect("runtime");
+	let socket = runtime.path().join("tern/daemon.sock");
+	let config = Path::new("relative-config");
+	let marker = home.path().join(config).join("held");
+	std::fs::create_dir(home.path().join(config)).expect("config");
+	std::fs::write(&marker, "1").expect("hold");
+	refused(remote_login(home.path(), runtime.path(), socket, Some(config)), &marker);
+}
+
+#[test]
+fn a_remote_login_honors_only_its_own_sockets_hold() {
+	let home = tempfile::tempdir().expect("home");
+	let runtime = tempfile::tempdir().expect("runtime");
+	let socket = runtime.path().join("tern/daemon.sock");
+	let login = |path| remote_login(home.path(), runtime.path(), path, None);
+	let lookup = |key: &str| (key == "HOME").then(|| home.path().as_os_str().to_owned());
+	let state = stencil_os::user::Env::new(&lookup)
+		.state_dir("Tern")
+		.expect("state");
+	std::fs::create_dir_all(&state).expect("state");
+	let marker = state.join("held");
+	std::fs::write(&marker, "1").expect("hold");
+	refused(login(socket), &marker);
+
+	let side = runtime.path().join("side.sock");
+	let daemon = login(side.clone());
+	connect_cli(&side).0.detach();
+	assert!(marker.exists());
+	drop(daemon);
+	let own = side.with_added_extension("held");
+	std::fs::write(&own, "1").expect("hold side");
+	refused(login(side), &own);
+}
+
 #[test]
 fn a_read_only_client_gets_bounded_thumbnail_pngs_not_source_media() {
 	use stencil_av::thumbnail::MAX_SIDE;
