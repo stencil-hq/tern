@@ -796,7 +796,7 @@ fn row_menu(app: &mut Tern, seq: u64, x: f32, y: f32) {
 	items.extend([
 		MenuItem::separator(),
 		MenuItem::new(tr!("phone.attention.mute_tab"))
-			.lead(Icon::Bell)
+			.lead(Icon::BellOff)
 			.on_click(move |doc| crate::view::defer(doc, move |app| mute(app, pane))),
 		MenuItem::new(tr!("phone.attention.dismiss"))
 			.lead(Icon::X)
@@ -813,25 +813,33 @@ fn dismiss(app: &mut Tern, seq: u64) {
 	app.render();
 }
 
-/// Mutes pane `pane`'s tab: its entries go, and nothing it does is recorded
-/// until Undo lets it through again.
-fn mute(app: &mut Tern, pane: u64) {
-	let Some((tab, name)) = app
-		.session
-		.pane_tab(pane)
-		.map(|t| (t.id, app.session.tab_title(t)))
-	else {
+/// Mutes pane `pane`'s tab ([`set_alerts`]).
+pub(super) fn mute(app: &mut Tern, pane: u64) {
+	let Some(tab) = app.session.pane_tab(pane).map(|t| t.id) else {
 		return;
 	};
-	let taken = app.session.mute_tab(tab, true);
 	touch::haptic(app, Haptic::Rigid);
+	set_alerts(app, tab, false);
+}
+
+/// Lets tab `tab`'s alerts through (`on`), or mutes it: its entries go, with
+/// Undo, and nothing it does is recorded.
+pub(super) fn set_alerts(app: &mut Tern, tab: u64, on: bool) {
+	let Some(name) = app.session.tab_by_id(tab).map(|t| app.session.tab_title(t)) else {
+		return;
+	};
+	let taken = app.session.mute_tab(tab, !on);
 	app.render();
+	if on {
+		return;
+	}
 	let taken = Rc::new(RefCell::new(Some(taken)));
 	phone_sheet::undo_toast(app, &tr!("phone.attention.muted_alerts", name = &name), move |app| {
 		app.session.mute_tab(tab, false);
 		if let Some(taken) = taken.borrow_mut().take() {
 			app.session.restore_entries(taken);
 		}
+		super::phone_actions::sync_alerts(app);
 		app.render();
 	});
 }
@@ -1150,7 +1158,7 @@ fn more_menu(app: &mut Tern, more: NodeId) {
 	}
 	items.push(
 		MenuItem::new(tr!("phone.attention.mute_alerts", tab = &tab))
-			.lead(Icon::Bell)
+			.lead(Icon::BellOff)
 			.on_click(move |doc| {
 				crate::view::defer(doc, move |app| {
 					phone_sheet::pop(app);

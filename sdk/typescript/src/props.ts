@@ -130,6 +130,7 @@ export type IconName =
    | 'info'
    | 'help'
    | 'bell'
+   | 'bell-off'
    | 'shield'
    | 'shield-alert'
    | 'slash'

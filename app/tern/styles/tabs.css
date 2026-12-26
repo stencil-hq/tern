@@ -548,8 +548,9 @@
 	}
 
 	/* a tab with resource limits: a quiet gauge after its title (tabbar.rs,
-   vtabs.rs), titled with them */
-	.tn-lim {
+   vtabs.rs), titled with them; a muted one: a crossed bell */
+	.tn-lim,
+	.tn-muted {
 		display: grid;
 		place-items: center;
 		flex: none;

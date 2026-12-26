@@ -58,6 +58,9 @@ pub struct Slider<A: 'static = ()> {
 	/// Sets the tooltip (`title`).
 	#[prop(into)]
 	title:    Option<String>,
+	/// Lists every step's text on `.sld-v` (`data-steps`, a line each), for a
+	/// host's sheet to hold the widest one's room as the step changes.
+	measured: bool,
 	/// Disables the slider (`.dis`, `aria-disabled`): dimmed, out of the Tab
 	/// order, ignoring the pointer and the keys.
 	disabled: bool,
@@ -237,6 +240,10 @@ impl<A: 'static> Slider<A> {
 		ui.patch_attr(root, "title", self.title.as_deref());
 	}
 
+	fn sync_steps(&self, ui: &mut Document, text: NodeId) {
+		ui.patch_attr(text, "data-steps", self.measured.then(|| self.steps.join("\n")));
+	}
+
 	/// The slider's canonical Document mount: the track, bar, fill, thumb and
 	/// step text, wired to the pointer and keys and bubbling [`SliderAction`]s
 	/// with no application effects.
@@ -257,6 +264,7 @@ impl<A: 'static> Slider<A> {
 		ui.add_class(text, "sld-v");
 		// The track speaks the step (`aria-valuetext`).
 		ui.set_attr(text, "aria-hidden", "true");
+		self.sync_steps(ui, text);
 		ui.append(bar, fill);
 		ui.append(bar, thumb);
 		ui.append(track, bar);
@@ -368,6 +376,8 @@ impl<A: 'static> RetainedComponent for Slider<A> {
 
 	fn patch(doc: &mut Document, root: NodeId, state: &mut SliderState, props: Self) {
 		props.sync_track(doc, root, state.handle.track);
+		let text = doc.state::<SliderNode>(root).expect("mounted slider").text;
+		props.sync_steps(doc, text);
 		let node = doc.state_mut::<SliderNode>(root).expect("mounted slider");
 		let changed = node.steps != props.steps || node.values != props.values;
 		if changed {

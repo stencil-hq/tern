@@ -977,6 +977,17 @@
 		.dw-big .tn-dk {
 			--dk: 40px;
 		}
+		/* a muted tab's crossed bell, after its title */
+		.dw-mute {
+			flex: none;
+			display: grid;
+			place-items: center;
+			color: var(--t3);
+			.ico {
+				width: 16px;
+				height: 16px;
+			}
+		}
 		/* a split tab's pane count, at the caption's end */
 		.dw-np {
 			flex: none;

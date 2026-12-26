@@ -470,6 +470,33 @@ fn signal(doc: &mut Document, top: &MenuTop, action: PopupAction) {
 	doc.emit(top.root, action);
 }
 
+/// Appends to `row` the column a menu with checks keeps in every labeled row,
+/// so labels share one edge: its check while `on`, else blank.
+fn check_slot(doc: &mut Document, row: NodeId, on: bool) {
+	let mark = doc.create(Tag::Span);
+	doc.add_class(mark, "mi-ck");
+	doc.set_attr(mark, "aria-hidden", "true");
+	doc.set_attr(mark, "part", "mark");
+	doc.append(row, mark);
+	if on {
+		let glyph = super::Glyphs::of(doc).check;
+		super::decorative_icon(doc, glyph, mark);
+	}
+}
+
+/// Appends to `row` the column a menu with leading visuals keeps in every
+/// labeled row, so labels share one edge: `lead`'s content, else blank.
+fn lead_slot(doc: &mut Document, row: NodeId, lead: Option<NodeId>) {
+	let slot = doc.create(Tag::Span);
+	doc.add_class(slot, "mi-lead");
+	doc.set_attr(slot, "aria-hidden", "true");
+	doc.set_attr(slot, "part", "lead");
+	doc.append(row, slot);
+	if let Some(lead) = lead {
+		adopt(doc, lead, slot);
+	}
+}
+
 /// Builds one menu level under `root`, wiring its rows.
 fn build(
 	doc: &mut Document,
@@ -550,15 +577,13 @@ fn build(
 				doc.set_attr(node, "title", reason);
 			}
 			doc.append(root, node);
-			if let Some(lead) = lead {
-				let before = doc.children(node).len();
-				adopt(doc, lead, node);
-				let added: Vec<NodeId> = doc.children(node)[before..].to_vec();
-				for n in added {
-					if !doc.node(n).is_text() {
-						doc.set_attr(n, "aria-hidden", "true");
-					}
-				}
+			// The item rows' columns. Where those have only checks, its own
+			// visual takes the check's place.
+			if checks && labeled && (leads || lead.is_none()) {
+				check_slot(doc, node, false);
+			}
+			if lead.is_some() || (leads && labeled) {
+				lead_slot(doc, node, lead);
 			}
 			if let Some(detail) = detail {
 				doc.add_class(node, "rich");
@@ -590,7 +615,6 @@ fn build(
 			rows.push(node);
 			continue;
 		}
-		let item_row = true;
 		let node = doc.create(Tag::Button);
 		doc.add_class(node, "mi");
 		doc.set_attr(node, "part", "row");
@@ -614,35 +638,11 @@ fn build(
 		if let Some(reason) = title.filter(|t| !t.is_empty()) {
 			doc.set_attr(node, "title", reason);
 		}
-		if item_row && checks {
-			let mark = doc.create(Tag::Span);
-			doc.add_class(mark, "mi-ck");
-			doc.set_attr(mark, "aria-hidden", "true");
-			doc.set_attr(mark, "part", "mark");
-			doc.append(node, mark);
-			if matches!(checked, Some(true)) {
-				let glyph = super::Glyphs::of(doc).check;
-				super::decorative_icon(doc, glyph, mark);
-			}
+		if checks {
+			check_slot(doc, node, checked == Some(true));
 		}
-		if item_row && (lead.is_some() || leads) {
-			let slot = doc.create(Tag::Span);
-			doc.add_class(slot, "mi-lead");
-			doc.set_attr(slot, "aria-hidden", "true");
-			doc.set_attr(slot, "part", "lead");
-			doc.append(node, slot);
-			if let Some(lead) = lead {
-				adopt(doc, lead, slot);
-			}
-		} else if let Some(lead) = lead {
-			let before = doc.children(node).len();
-			adopt(doc, lead, node);
-			let added: Vec<NodeId> = doc.children(node)[before..].to_vec();
-			for n in added {
-				if !doc.node(n).is_text() {
-					doc.set_attr(n, "aria-hidden", "true");
-				}
-			}
+		if lead.is_some() || leads {
+			lead_slot(doc, node, lead);
 		}
 		if let Some(detail) = detail {
 			doc.add_class(node, "rich");

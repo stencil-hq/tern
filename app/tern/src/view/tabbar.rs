@@ -5,9 +5,9 @@
 //! block before the title instead, the focused leaf's last), each icon
 //! wearing its own pane's state ([`deck::Mark`]), title, the focused leaf's
 //! directory, pane count, a gauge while the tab has resource limits
-//! ([`limits_text`]), then the tab's shortcut where a layout shows it
-//! and its color label ([`meta`], [`color`]); once ⌥ alone has stayed down
-//! a moment, its number instead, the digit ⌥N
+//! ([`limits_text`]), a crossed bell while it is muted, then the tab's
+//! shortcut where a layout shows it and its color label ([`meta`], [`color`]);
+//! once ⌥ alone has stayed down a moment, its number instead, the digit ⌥N
 //! picks it by ([`number`], [`hold_numbers`]); the pointer resting on it
 //! shows its card ([`super::tabcard`]), and its `title` says the same in
 //! words ([`tooltip`]). While the pane its title names works, a glint
@@ -190,6 +190,8 @@ pub struct TabRow {
 	pub color:    Option<TabColor>,
 	/// Its resource limits (a gauge shows while it has any).
 	pub limits:   Limits,
+	/// Its alerts are muted (a crossed bell shows).
+	pub muted:    bool,
 	/// The focused leaf's directory, and the pane count when split; in Rail
 	/// with [`Settings::tab_activity`](crate::settings::Settings), its
 	/// agent's activity instead while it reports one ([`Self::activity`]).
@@ -407,6 +409,7 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 				title: deck.beside(title),
 				color: t.color,
 				limits: t.limits,
+				muted: s.inbox.muted(t.id),
 				// Where the tab lists show a second line (rail, side lists), it
 				// leads with what the tab's icons say in words: the state a
 				// glyph's tint and badge alone would leave to guess. With
@@ -1332,6 +1335,7 @@ fn patch_tab(doc: &mut Document, node: NodeId, rows: &[TabRow], i: usize) {
 		labels:  &row.labels,
 		color:   row.color,
 		limits:  &row.limits,
+		muted:   row.muted,
 		deck:    &row.deck,
 		on:      row.on,
 		picked:  row.picked,

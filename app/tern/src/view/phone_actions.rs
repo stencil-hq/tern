@@ -8,11 +8,11 @@
 //! Find, and the pane's Note. Then **This pane**: Watch in corner (picture in
 //! picture), Park pane (with an Undo toast), Move to… (a page: another tab or
 //! another session), Restart shell, a Text size stepper, and Close pane in a
-//! split tab. Then **This tab**: Rename…, its color as a line of dots, Send
-//! to cloud (or Bring back), Limits (a page of vCPU and RAM steppers that
-//! applies as you leave it) and Close tab, last and red. Each row runs the
-//! command that does it from the palette and the desktop's menus; a row that
-//! opens more UI closes the sheet first.
+//! split tab. Then **This tab**: Rename…, its color as a line of dots, Alerts
+//! (a switch: off mutes the tab), Send to cloud (or Bring back), Limits (a page
+//! of vCPU and RAM steppers that applies as you leave it) and Close tab, last
+//! and red. Each row runs the command that does it from the palette and the
+//! desktop's menus; a row that opens more UI closes the sheet first.
 
 use std::{
 	cell::Cell,
@@ -209,8 +209,8 @@ fn this_pane(app: &mut Tern, page: NodeId) {
 	}
 }
 
-/// This tab: Rename…, Color, Send to cloud, Limits, Close tab. Its heading
-/// names the tab only when the header (`tab_named`) doesn't already.
+/// This tab: Rename…, Color, Alerts, Send to cloud, Limits, Close tab. Its
+/// heading names the tab only when the header (`tab_named`) doesn't already.
 fn this_tab(app: &mut Tern, page: NodeId, tab_named: bool) {
 	let s = &app.session;
 	let Some((id, color, limits)) = s.tab().map(|t| (t.id, t.color, t.limits)) else {
@@ -222,6 +222,7 @@ fn this_tab(app: &mut Tern, page: NodeId, tab_named: bool) {
 		let title = s.tab().map_or_default(|t| s.tab_title(t));
 		tr!("phone.actions.this_tab_title", title = &title)
 	};
+	let alerts = !s.inbox.muted(id);
 	// Bring back stands in for Send where the tab is in the cloud.
 	let cloud = [Command::BringBackFromCloud, Command::SendToCloud]
 		.into_iter()
@@ -235,6 +236,13 @@ fn this_tab(app: &mut Tern, page: NodeId, tab_named: bool) {
 		.on_click(|doc| crate::view::defer(doc, |app| run(app, Command::Rename)))
 		.mount(ui, group);
 	colors(ui, group, id, color);
+	Row::new(tr!("core.menus.alerts"))
+		.icon(Icon::Bell)
+		.key("alerts")
+		.switch(alerts, move |doc, on| {
+			crate::view::defer(doc, move |app| super::attention::set_alerts(app, id, on));
+		})
+		.mount(ui, group);
 	if let Some(command) = cloud {
 		command_row(command).key("cloud").mount(ui, group);
 	}
@@ -256,6 +264,22 @@ fn this_tab(app: &mut Tern, page: NodeId, tab_named: bool) {
 		.destructive()
 		.key("close-tab")
 		.mount(&mut app.ui, group);
+}
+
+/// Sets the open sheet's Alerts switch to how its tab stands (Undo turned
+/// its alerts back on).
+pub(super) fn sync_alerts(app: &mut Tern) {
+	let Some(on) = app.session.tab().map(|t| !app.session.inbox.muted(t.id)) else {
+		return;
+	};
+	for row in app
+		.ui
+		.query_all(".ps-row[data-key=alerts]")
+		.unwrap_or_default()
+	{
+		app.ui
+			.set_attr(row, "aria-checked", if on { "true" } else { "false" });
+	}
 }
 
 /// A row running `command`, labeled and iconed as the palette shows it.

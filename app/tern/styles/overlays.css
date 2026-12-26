@@ -1753,6 +1753,28 @@
 			padding-right: 6px;
 			border-radius: 0;
 		}
+		/* controls that don't fit beside their label take a line of their own under it, at full size */
+		.mi-row:not(.bare) {
+			flex-wrap: wrap;
+			height: auto;
+			min-height: 32px;
+		}
+		/* a slider's text holds the room of its widest step (`data-steps`, drawn unseen in a line of no
+	   height), so a drag never wraps its row or moves its track under the finger */
+		.sld-v[data-steps]::before {
+			content: attr(data-steps);
+			display: block;
+			height: 0;
+			overflow: hidden;
+			visibility: hidden;
+			white-space: pre;
+		}
+		/* shorter sliders, so most still fit beside their label */
+		@media (max-width: 340px) {
+			.mi-row {
+				--sld-w: 96px;
+			}
+		}
 		.tn-mi-btn {
 			width: 44px;
 			height: 32px;

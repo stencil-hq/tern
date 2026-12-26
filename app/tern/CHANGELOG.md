@@ -13,6 +13,24 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Tabs
+
+- Alerts in a tab's menu, or in ⋯ on a phone, mutes the tab or lets its notifications through again, and a crossed bell marks a muted tab
+
+#### Plugins
+
+- Plugins can draw a crossed bell with the `bell-off` icon
+
+### Fixed
+
+#### iOS & Android
+
+- Muting a tab from a notification banner had no Undo
+- Color, vCPU and RAM were out of line with the other rows of a tab's menu
+- On phones, sliders in a menu slid sideways under the finger as their value changed
+
 ## 1.0.4
 
 ### Added

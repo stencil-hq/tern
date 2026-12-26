@@ -1537,6 +1537,10 @@ fn draw_row(ui: &mut Document, wrap: NodeId, tab: &TabItem, pane: Option<&PaneIt
 	if let Some(m) = &tab.mark {
 		label = tr!("phone.shell.tab_status", label = &label, status = &m.words);
 	}
+	if row.muted {
+		label =
+			tr!("phone.shell.tab_status", label = &label, status = &tr!("core.tabbar.alerts_off"));
+	}
 	ui!(retain ui, wrap =>
 		<button class="dw-tab tp-press ph-sw-row" role="listitem" class:on={row.on}
 			class:need={tone.is_some()} data-tone={tone} data-tc={row.color.map(|c| c.key())}
@@ -1548,6 +1552,7 @@ fn draw_row(ui: &mut Document, wrap: NodeId, tab: &TabItem, pane: Option<&PaneIt
 				<span class="dw-tt">{row.title.as_str()}</span>
 				<span class="dw-sub" class:run={tab.runs}>{sub}</span>
 			</span>
+			if row.muted { <span class="dw-mute" aria-hidden="true"><i:bell-off/></span> }
 			<span class="tn-tc" aria-hidden="true"/>
 			if let Some(m) = &tab.chip {
 				<span class="dw-mark" data-tone={m.tone}>{m.words.as_str()}</span>
@@ -1604,14 +1609,26 @@ fn draw_card(ui: &mut Document, root: NodeId, tab: &TabItem) {
 	let tab_id = row.id;
 	let sub = tab.sub.as_str();
 	let tone = tab.mark.as_ref().filter(|m| m.needs).map(|m| m.tone);
+	let mut label = if let Some(m) = &tab.mark {
+		tr!(
+			"phone.shell.tab_description_with_status",
+			title = &row.title,
+			sub = sub,
+			status = &m.words
+		)
+	} else {
+		tr!("phone.shell.tab_description", title = &row.title, sub = sub)
+	};
+	if row.muted {
+		label =
+			tr!("phone.shell.tab_status", label = &label, status = &tr!("core.tabbar.alerts_off"));
+	}
 	let mut shot = NodeId::default();
 	ui!(patch ui, root =>
 		<button class="dw-tcard tp-press" class:on={row.on} data-tab={tab_id.to_string()}
 			class:need={tone.is_some()} data-tone={tone} data-tc={row.color.map(|c| c.key())}
 			aria-current={if row.on { "true" } else { "false" }}
-			aria-label={if let Some(m) = &tab.mark {
-				tr!("phone.shell.tab_description_with_status", title = &row.title, sub = sub, status = &m.words)
-			} else { tr!("phone.shell.tab_description", title = &row.title, sub = sub) }}
+			aria-label={label}
 			on:click={PhoneAction::ShowTab(tab_id)}
 			on:pointerdown={move |doc, ev| tab_hold(doc, ev, tab_id)}>
 			<span ref={&mut shot} class="dw-shot" class:blank={tab.shot.is_none()}>
@@ -1627,6 +1644,7 @@ fn draw_card(ui: &mut Document, root: NodeId, tab: &TabItem) {
 				<span class="dw-tx">
 					<span class="dw-tt">{row.title.as_str()}</span><span class="dw-sub">{sub}</span>
 				</span>
+				if row.muted { <span class="dw-mute" aria-hidden="true"><i:bell-off/></span> }
 				if row.panes > 1 {
 					<span class="dw-np" title={tr!("phone.shell.pane_count", count = row.panes)}>{row.panes}</span>
 				}

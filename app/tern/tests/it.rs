@@ -40,6 +40,7 @@ mod sound_in_front;
 mod stale_notifications;
 mod structures;
 mod surface_wait;
+mod tab_alerts;
 mod tab_faces;
 mod theme_marks;
 mod touch_select;

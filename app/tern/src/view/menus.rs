@@ -1335,10 +1335,9 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 	if super::session_link::tab_shows(app, id) {
 		items.push(item(Command::CopySessionLink));
 	}
-	items.extend([
-		MenuItem::row(stencil_i18n::tr!("core.menus.color"), swatches).lead(Icon::Palette),
-		MenuItem::separator(),
-	]);
+	items.push(MenuItem::row(stencil_i18n::tr!("core.menus.color"), swatches).lead(Icon::Palette));
+	let alerts_at = items.len();
+	items.push(MenuItem::separator());
 	items.extend(limit_rows(app, id));
 	#[cfg(cloud)]
 	let send = send_row(app, limits);
@@ -1376,6 +1375,8 @@ pub fn tab_menu(app: &mut Tern, invoker: Option<NodeId>, tab: Option<u64>, x: f3
 	// The horizontal strip has no session heading to right-click. Target
 	// this tab's session without switching tabs to change its lock.
 	items.insert(lock_at, session_lock(app, space));
+	// Nor does turning this tab's alerts on or off open it.
+	items.insert(alerts_at, alerts(app, id));
 	let menu = open(app, x, y, invoker, items);
 	at_pointer(app, menu, invoker);
 	draft(app, menu, id);
@@ -1449,6 +1450,17 @@ fn session_lock(app: &Tern, space: u64) -> MenuItem {
 				app.session.set_locked(space, !locked);
 				app.render();
 			});
+		})
+}
+
+/// The tab menus' Alerts row for tab `id`, checked unless it is muted.
+fn alerts(app: &Tern, id: u64) -> MenuItem {
+	let on = !app.session.inbox.muted(id);
+	MenuItem::new(stencil_i18n::tr!("core.menus.alerts"))
+		.lead(if on { Icon::Bell } else { Icon::BellOff })
+		.checked(on)
+		.on_click(move |doc: &mut Document| {
+			super::defer(doc, move |app| super::attention::set_alerts(app, id, !on));
 		})
 }
 
@@ -1679,6 +1691,7 @@ fn limit_slider<T: Copy + Ord + 'static>(
 		.collect();
 	let slider = Slider::new(label, texts)
 		.value(value)
+		.measured(true)
 		.disabled(why.is_some());
 	MenuChild::new(move |doc: &mut Document, slot: NodeId| {
 		let root = doc.mount_component::<Slider>(slot, slider);
@@ -1757,6 +1770,7 @@ pub fn overview_tab(app: &mut Tern, id: u64, anchor: NodeId, x: f32, y: f32) {
 			.on_click(move |doc: &mut Document| {
 				super::defer(doc, move |app| rename_tab(app, id, anchor));
 			}),
+		alerts(app, id),
 	];
 	if !sessions.is_empty() {
 		let mut moves = vec![MenuItem::section(stencil_i18n::tr!("core.menus.sessions"))];

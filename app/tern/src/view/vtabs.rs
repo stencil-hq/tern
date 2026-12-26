@@ -138,6 +138,8 @@ struct Row {
 	color:    Option<TabColor>,
 	/// Its resource limits (a gauge shows while it has any).
 	limits:   Limits,
+	/// Its alerts are muted (a crossed bell shows).
+	muted:    bool,
 	/// Filter hits in the title.
 	hits:     Vec<usize>,
 	/// The active tab of the current session.
@@ -461,6 +463,7 @@ fn groups(
 						title: option.label,
 						color: tab.color,
 						limits: tab.limits,
+						muted: s.inbox.muted(tab.id),
 						hits,
 						on: current && i == s.nav.active,
 						picked: picked.contains(&tab.id),
@@ -759,6 +762,7 @@ fn patch_row(doc: &mut Document, root: NodeId, row: &Row) {
 		labels:  &row.labels,
 		color:   row.color,
 		limits:  &row.limits,
+		muted:   row.muted,
 		deck:    &row.deck,
 		on:      row.on,
 		picked:  row.picked,

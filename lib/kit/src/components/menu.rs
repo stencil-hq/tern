@@ -1464,6 +1464,37 @@ mod tests {
 		(0..n).fold(Menu::default(), |m, _| m.item(item(label, log)))
 	}
 
+	/// Where each row of `menu` that has a label of its own starts it.
+	fn label_edges(menu: Menu) -> Vec<(String, f32)> {
+		let (doc, _, root) = open_under(menu, Vec2::new(800.0, 600.0), 20.0, 20.0);
+		doc.children(root)
+			.iter()
+			.filter_map(|&row| {
+				let text = *doc.children(row).iter().find(|&&n| doc.node(n).is_text())?;
+				Some((doc.text_content(row), doc.rect_now(text).raw().x))
+			})
+			.collect()
+	}
+
+	#[test]
+	fn control_rows_in_a_menu_with_checks_share_the_items_label_edge() {
+		let plain = Menu::default()
+			.item(MenuItem::new("Auto").radio(true))
+			.item(MenuItem::new("High").radio(false))
+			.item(MenuItem::row("Bitrate", "8").lead(Icon::Gauge))
+			.item(MenuItem::row("Scale", "1"));
+		let iconed = Menu::default()
+			.item(MenuItem::new("Alerts").lead(Icon::Bell).checked(true))
+			.item(MenuItem::new("Rename"))
+			.item(MenuItem::row("Color", "red").lead(Icon::Palette))
+			.item(MenuItem::row("Scale", "1"));
+		for menu in [plain, iconed] {
+			let edges = label_edges(menu);
+			assert_eq!(edges.len(), 4);
+			assert!(edges.iter().all(|(_, x)| (x - edges[0].1).abs() < 0.5), "{edges:?}");
+		}
+	}
+
 	#[test]
 	fn a_menu_that_fits_opens_below_unchanged() {
 		let log = Rc::default();

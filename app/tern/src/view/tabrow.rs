@@ -24,6 +24,7 @@ struct Props {
 	named:  bool,
 	color:  Option<TabColor>,
 	limits: Limits,
+	muted:  bool,
 	on:     bool,
 	picked: bool,
 	bar:    bool,
@@ -181,6 +182,7 @@ pub(super) struct Row<'a> {
 	pub labels:  &'a [String],
 	pub color:   Option<TabColor>,
 	pub limits:  &'a Limits,
+	pub muted:   bool,
 	pub deck:    &'a Deck,
 	pub on:      bool,
 	pub picked:  bool,
@@ -205,6 +207,7 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 		named: row.named,
 		color: row.color,
 		limits: *row.limits,
+		muted: row.muted,
 		on: row.on,
 		picked: row.picked,
 		bar,
@@ -244,6 +247,10 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 	};
 	let mut spoken =
 		format!("{}{}{}", row.title, deck::spoken(cards), tabbar::spoken_limits(limited.as_deref()));
+	if row.muted {
+		spoken.push_str(", ");
+		spoken.push_str(&stencil_i18n::tr!("core.tabbar.alerts_off"));
+	}
 	// The label replaces the row's text for a screen reader, so it carries the
 	// activity line.
 	if speaks {
@@ -283,6 +290,9 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 			if bar || limited.is_some() {
 				<span class="tn-lim" aria-hidden="true" hidden={limited.is_none().then_some(true)}
 					title={limited.as_deref().map(tabbar::gauge_title)}><i:gauge/></span>
+			}
+			if row.muted {
+				<span class="tn-muted" aria-hidden="true" title={stencil_i18n::tr!("core.tabbar.alerts_off")}><i:bell-off/></span>
 			}
 			if let Some(n) = nth.filter(|&n| n < 9) {
 				<Kbd ref={&mut cap} props={Kbd::default().key((n + 1).to_string())} class="tn-num"/>
@@ -369,6 +379,7 @@ mod tests {
 				labels: &[],
 				color: None,
 				limits: &Limits::NONE,
+				muted: false,
 				deck,
 				on: true,
 				picked: false,
