@@ -199,8 +199,18 @@ impl Grid {
 		{
 			self.view.pos = Pos { lead: 0, px: 0.0, follow: offset == 0 };
 			self.view.spot = None;
-			self.scrolling.glide = None;
 			self.scrolling.motion.clear();
+			// Long output leaving the scrollback or folding moves the view by
+			// other than the lines it pushed, too: a glide to a prompt goes on
+			// from there. One whose prompt went ends at its next step.
+			match &mut self.scrolling.glide {
+				Some(Glide { from, aim: Aim::Prompt { generation, .. }, .. })
+					if *generation != screen.history_generation() =>
+				{
+					*from = self.view.layout.y(-back);
+				},
+				glide => *glide = None,
+			}
 		}
 		let mut top = self.view.pos.lead - back;
 		if !self.view.pos.follow

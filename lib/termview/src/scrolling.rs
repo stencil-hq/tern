@@ -259,6 +259,58 @@ impl Grid {
 		Some(self.view.layout.snap(top.clamp(0.0, self.tail())).0)
 	}
 
+	/// Where a glide to `aim` lands in the content as last laid out (content
+	/// y, snapped and clamped); `None` once `aim` is gone or not laid out.
+	fn aim_scroll(&self, screen: &stencil_term::Screen, aim: Aim) -> Option<f64> {
+		let layout = &self.view.layout;
+		match aim {
+			Aim::Mark { key, index, reply } => layout
+				.segmented()
+				.then(|| self.mark_scroll(key, index, reply))
+				.flatten(),
+			Aim::Prompt { line, cols, .. } => {
+				let row = line.wrapping_sub(screen.lines_pushed()).cast_signed();
+				let there = cols == screen.cols()
+					&& row >= layout.first
+					&& screen.prompt_rows(row..row + 1).next().is_some();
+				there.then(|| layout.snap(layout.y(row).clamp(0.0, self.tail())).0)
+			},
+		}
+	}
+
+	/// Draws unless no line went into the scrollback since the view was last
+	/// settled: the layout has every row where it was before them.
+	fn catch_up(&mut self, ui: &mut Document, term: &mut Terminal) {
+		let pushed = term.screen().lines_pushed();
+		if self.view.scrolled.is_none_or(|(_, drawn)| drawn != pushed) {
+			self.draw(ui, term);
+		}
+	}
+
+	/// Glides the view to the prompt on absolute line `line`, or jumps there
+	/// where the view scrolls by whole rows. It heads for the line, not over
+	/// a distance: output arriving before or during the glide, also at the
+	/// live end, which the view follows until it leaves, doesn't move where
+	/// it lands.
+	pub(super) fn glide_to_prompt(&mut self, ui: &mut Document, term: &mut Terminal, line: u64) {
+		self.scrolling.glide = None;
+		self.scrolling.motion.clear();
+		// A flick still coasting would scroll on and drop the glide.
+		self.fingers.coast = None;
+		self.catch_up(ui, term);
+		let screen = term.screen();
+		let aim = Aim::Prompt { line, generation: screen.history_generation(), cols: screen.cols() };
+		let Some(to) = self.aim_scroll(term.screen(), aim) else {
+			return;
+		};
+		if !self.view.pixels || (to - self.view.scroll).abs() < 1.0 {
+			self.scroll_to(ui, term, to);
+			return;
+		}
+		self.scrolling.glide = Some(Glide { from: self.view.scroll, aim, start: ui.now });
+		self.show_bar(ui);
+	}
+
 	/// Glides the view to mark `index` of surface `key`'s block (a tick
 	/// pressed), or with `reply` to the reply after it.
 	pub(super) fn glide_to(
@@ -277,8 +329,8 @@ impl Grid {
 			self.scroll_to(ui, term, to);
 			return;
 		}
-		self.scrolling.glide =
-			Some(Glide { from: self.view.scroll, key, index, reply, start: ui.now });
+		let aim = Aim::Mark { key, index, reply };
+		self.scrolling.glide = Some(Glide { from: self.view.scroll, aim, start: ui.now });
 		self.show_bar(ui);
 	}
 
@@ -292,7 +344,7 @@ impl Grid {
 		let from = self
 			.scrolling
 			.glide
-			.and_then(|g| self.mark_scroll(g.key, g.index, g.reply))
+			.and_then(|g| self.aim_scroll(term.screen(), g.aim))
 			.unwrap_or(self.view.scroll);
 		let mut found: Option<(f64, SurfaceId, usize)> = None;
 		for block in &self.surfaces.blocks {
@@ -312,23 +364,23 @@ impl Grid {
 		true
 	}
 
-	/// One frame of the glide: eases toward its mark (found again, so it
+	/// One frame of the glide: eases toward its aim (found again, so it
 	/// follows the content settling on the way) and lands on it at the
-	/// end. A mark or layout gone ends it where it is.
+	/// end. An aim or layout gone ends it where it is.
 	pub(super) fn step_glide(&mut self, ui: &mut Document, term: &mut Terminal) {
+		if matches!(self.scrolling.glide, Some(Glide { aim: Aim::Prompt { .. }, .. })) {
+			self.catch_up(ui, term);
+		}
 		let Some(glide) = self.scrolling.glide else {
 			return;
 		};
-		let to = self
-			.view
-			.layout
-			.segmented()
-			.then(|| self.mark_scroll(glide.key, glide.index, glide.reply))
-			.flatten();
-		let Some(to) = to else {
+		let Some(to) = self.aim_scroll(term.screen(), glide.aim) else {
 			self.scrolling.glide = None;
 			return;
 		};
+		if let Some(Glide { aim: Aim::Prompt { generation, .. }, .. }) = &mut self.scrolling.glide {
+			*generation = term.screen().history_generation();
+		}
 		let t = ((ui.now - glide.start) / GLIDE_MS).clamp(0.0, 1.0);
 		if t >= 1.0 {
 			self.scroll_to(ui, term, to);
@@ -336,10 +388,11 @@ impl Grid {
 		}
 		#[expect(clippy::cast_possible_truncation, reason = "a progress in 0..1")]
 		let eased = f64::from(stencil_kit::motion::OUT.evaluate(t as f32));
-		let (s, _) = self
-			.view
-			.layout
-			.snap((to - glide.from).mul_add(eased, glide.from));
+		let s = (to - glide.from).mul_add(eased, glide.from);
+		let s = match glide.aim {
+			Aim::Prompt { .. } if self.view.pixels => s,
+			_ => self.view.layout.snap(s).0,
+		};
 		self.place(ui, term, s);
 		self.show_bar(ui);
 	}

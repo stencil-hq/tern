@@ -13,6 +13,16 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- With Command blocks on, the toolbar that stays at the top while you scroll through a long output names the command it belongs to; click it to go back to the command
+
+### Fixed
+
+#### iOS & Android
+
+- With Command blocks on, a tap in a terminal on a tablet could press a copy or fold button that wasn't showing
+
 ## 1.0.4
 
 ### Added

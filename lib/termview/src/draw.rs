@@ -828,6 +828,7 @@ impl Grid {
 			}
 		} else {
 			self.scrolling.motion.clear();
+			self.scrolling.glide = None;
 			self.fingers.coast = None;
 			if recomposed {
 				self.typing.preedit = ui.node(self.typing.input).input().preedit().cloned();

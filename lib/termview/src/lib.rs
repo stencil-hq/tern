@@ -272,7 +272,7 @@ const WHEEL_MAX: i32 = 24;
 /// How long the pointer rests on a URL before the host hears of it
 /// ([`TermAction::LinkRested`], ms): passing over a link is no rest.
 const LINK_REST_MS: f64 = 80.0;
-/// How long a glide to a mark takes (ms).
+/// How long a glide to a mark or a prompt takes (ms).
 const GLIDE_MS: f64 = 420.0;
 /// How long the scroll edge takes to follow rows coming or going over the
 /// dock's floor (ms, [`Rise`]).
@@ -1287,7 +1287,7 @@ struct Scrolling {
 	/// [`Self::motion`] heads for the content's end: output arriving while
 	/// it glides moves its destination along, so it lands tail-locked.
 	wheel_end: bool,
-	/// A glide to a mark under way.
+	/// A glide to a mark or a prompt under way.
 	glide:     Option<Glide>,
 }
 
@@ -1538,21 +1538,42 @@ struct Tick {
 	label: Rc<str>,
 }
 
-/// A glide to a mark: the view eases from where it was to the mark, which
-/// is found again every frame so it follows the content settling under it
-/// (blocks measured on the way).
+/// A glide to a mark or a prompt: the view eases from where it was to its
+/// aim, which is found again every frame so it follows the content settling
+/// under it (blocks measured, output arriving on the way).
 #[derive(Clone, Copy, Debug)]
 struct Glide {
 	/// The scroll position it started from (content y).
 	from:  f64,
-	/// The mark's block.
-	key:   SurfaceId,
-	/// The mark's index in the block's marks.
-	index: usize,
-	/// It heads for the reply after the mark ([`Grid::scroll_to_reply`]).
-	reply: bool,
+	/// Where it heads.
+	aim:   Aim,
 	/// Document time it started.
 	start: f64,
+}
+
+/// What a [`Glide`] heads for.
+#[derive(Clone, Copy, Debug)]
+enum Aim {
+	/// A mark of a surface block.
+	Mark {
+		/// The mark's block.
+		key:   SurfaceId,
+		/// The mark's index in the block's marks.
+		index: usize,
+		/// The reply after the mark instead ([`Grid::scroll_to_reply`]).
+		reply: bool,
+	},
+	/// A shell prompt.
+	Prompt {
+		/// The absolute line it starts on.
+		line:       u64,
+		/// [`stencil_term::Screen::history_generation`] at the glide's last
+		/// step.
+		generation: u64,
+		/// The screen's width when it started: rewrapped to another, the
+		/// line is no longer the prompt's.
+		cols:       u16,
+	},
 }
 
 /// One surface block: the host element of a surface's `main` region, drawn

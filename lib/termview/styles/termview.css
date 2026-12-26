@@ -826,6 +826,9 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
 .tv-cmd-bar {
 	position: absolute;
 	right: var(--tv-px, 0px);
+	/* in a narrow pane the command gives way, never what follows it */
+	max-width: calc(100% - 2 * var(--tv-px, 0px));
+	justify-content: flex-end;
 	--tv-cmd-h: min(18px, var(--tv-lh, 17px));
 	top: calc(var(--tv-cmd-row, 0px) + (var(--tv-lh, 17px) - var(--tv-cmd-h)) / 2);
 	display: flex;
@@ -854,6 +857,9 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
 	--l1: var(--glass-l1);
 	--l2: var(--glass-l2);
 	opacity: 0;
+	/* a finger finds no hover: its tap goes to the output, not to a button
+	   that doesn't show */
+	pointer-events: none;
 	transition:
 		opacity 0.09s var(--ease),
 		backdrop-filter 0.09s var(--ease);
@@ -866,6 +872,7 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
 	.tv-cmd:hover > &,
 	&:focus-within {
 		opacity: 1;
+		pointer-events: auto;
 		backdrop-filter: var(--pop-filter);
 		transition:
 			opacity 0.18s var(--out),
@@ -876,7 +883,49 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
 		display: none;
 	}
 }
+/* the command, while its prompt is above the view: one line, its middle cut
+   out when the room is short. Its inset is the text's, so it can give way
+   entirely. */
+.tv-cmd-line {
+	display: flex;
+	align-items: center;
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 420px;
+	height: calc(var(--tv-cmd-h) - 2px);
+	overflow: hidden;
+	border-radius: 5px;
+	font: 400 12px/1 var(--tv-font);
+	color: var(--t1);
+	transition: background 0.15s var(--ease);
+	span {
+		min-width: 0;
+		margin: 0 0 0 6px;
+		line-height: normal;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		-stencil-ellipsis-at: middle;
+		white-space: nowrap;
+	}
+	&.gone {
+		display: none;
+	}
+	&:hover {
+		background: var(--fill-2);
+		transition: background 0s;
+	}
+	&:active {
+		background: var(--fill-3);
+	}
+	&:focus-visible {
+		outline: none;
+		box-shadow:
+			0 0 0 1px var(--accent),
+			0 0 0 3px var(--accent-border);
+	}
+}
 .tv-cmd-meta {
+	flex: none;
 	padding: 0 4px 0 6px;
 	&.failed {
 		color: var(--bad-ink);
@@ -887,6 +936,7 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
 }
 /* answers on the press: in at once, out over .15s */
 .tv-cmd-btn {
+	flex: none;
 	display: grid;
 	place-items: center;
 	width: 16px;

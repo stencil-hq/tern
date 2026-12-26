@@ -10,17 +10,31 @@
 //! Copy output and, for output longer than the screen, Fold. What the shell
 //! didn't report ([`stencil_term::CommandBlock`]) has no control there. While
 //! the prompt is above the view, the toolbar stays at the view's top until
-//! the next prompt pushes it out. Hosts reach the same actions without the
+//! the next prompt pushes it out, led by the command itself once none of its
+//! rows show: one line of it, cut in the middle, whole in its accessible
+//! name, with a tooltip while the line leaves some of it out, a press
+//! scrolling back to its prompt. Hosts reach the same actions without the
 //! pointer ([`Grid::copy_command`], [`Grid::toggle_fold`]).
 //!
 //! DOM: `.tv-grid > div.tv-cmds > div.tv-cmd(.first)(.bare)(.gone) >
-//! div.tv-cmd-bar > span.tv-cmd-meta(.failed) + button.tv-cmd-btn × 3`.
+//! div.tv-cmd-bar`, holding `button.tv-cmd-line(.gone) > span`,
+//! `span.tv-cmd-meta(.failed)` and `button.tv-cmd-btn × 3`.
+
+use std::borrow::Cow;
 
 use stencil_icons::{Icon, IconHandle};
 use stencil_term::{CommandBlock, OutputFold, Screen};
-use stencil_ui::{Document, EventKind, NodeId, Tag, css::Property as P};
+use stencil_ui::{AttrValue, Document, EventKind, NodeId, Tag, css::Property as P};
 
 use crate::{Grid, Length, Terminal, gfx, inline::duration, lend, px};
+
+/// Most characters of a command its toolbar draws: more than the widest one
+/// has room for.
+const LINE_MAX: usize = 256;
+
+/// Most characters and lines of a command its tooltip shows, so a pasted
+/// script doesn't cover the window.
+const TIP_MAX: (usize, usize) = (1200, 24);
 
 /// What [`Grid::copy_command`] copies of a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +54,8 @@ enum Action {
 	CopyOutput,
 	/// Folds the output, or unfolds it.
 	Fold,
+	/// Scrolls back to the command's prompt.
+	Jump,
 }
 
 /// Where a block is drawn (px, viewport).
@@ -106,6 +122,12 @@ impl Bar {
 struct Block {
 	/// `.tv-cmd`.
 	el:     NodeId,
+	/// `.tv-cmd-line`, the command itself.
+	title:  NodeId,
+	/// Its text.
+	text:   NodeId,
+	/// The command as last shown there; `None` while it doesn't show.
+	shown:  Option<Box<str>>,
 	/// `.tv-cmd-meta`.
 	meta:   NodeId,
 	/// The Copy command button.
@@ -150,6 +172,20 @@ impl Block {
 			ev.stop();
 			ev.keep_focus();
 		});
+		let title = ui.create(Tag::Button);
+		ui.add_class(title, "tv-cmd-line");
+		ui.add_class(title, "gone");
+		ui.set_attr(title, "aria-description", stencil_i18n::tr!("command.jump"));
+		ui.append(bar, title);
+		ui.on_event(title, EventKind::Click, move |doc, ev| {
+			ev.stop();
+			act(doc, root, el, Action::Jump);
+		});
+		let text = ui.create(Tag::Span);
+		ui.append(title, text);
+		// Only a pointer's move brings up a tooltip, and by then the line is
+		// laid out: whether it is cut is read here.
+		ui.on_event(title, EventKind::PointerMove, move |doc, _| retip(doc, title, text));
 		let meta = ui.create(Tag::Span);
 		ui.add_class(meta, "tv-cmd-meta");
 		ui.add_class(meta, "gone");
@@ -172,6 +208,9 @@ impl Block {
 		let (fold, icon) = button(ui, Icon::ValignMiddle, Action::Fold);
 		Self {
 			el,
+			title,
+			text,
+			shown: None,
 			meta,
 			line,
 			output,
@@ -229,6 +268,21 @@ impl Block {
 		self.bar = bar;
 	}
 
+	/// Leads the toolbar with `command`, or with nothing. Kept as it is while
+	/// the command stays the same, as it does scrolling through its output.
+	fn lead(&mut self, ui: &mut Document, command: Option<&str>) {
+		if self.shown.as_deref() == command {
+			return;
+		}
+		ui.toggle_class(self.title, "gone", command.is_none());
+		if let Some(command) = command {
+			ui.set_text(self.text, &one_line(command));
+			ui.set_attr(self.title, "title", "");
+			ui.set_attr(self.title, "aria-label", command.to_owned());
+		}
+		self.shown = command.map(Into::into);
+	}
+
 	/// Hides the block, its elements free for another.
 	fn hide(&mut self, ui: &mut Document) {
 		self.prompt = None;
@@ -244,14 +298,72 @@ fn name(ui: &mut Document, el: NodeId, label: &str) {
 	ui.set_attr(el, "aria-label", label.to_owned());
 }
 
+/// Titles command button `button` with its command while its line `text`
+/// leaves some of it out. With all of it there the title is empty rather
+/// than gone, or the grid's own (a link under the toolbar) would show.
+fn retip(ui: &mut Document, button: NodeId, text: NodeId) {
+	let room = ui.content_size(text).w + 0.5;
+	let cut = ui
+		.node(text)
+		.layout()
+		.inline
+		.as_deref()
+		.is_some_and(|inline| inline.paragraph.max_content > room);
+	let title = ui
+		.attr(button, "aria-label")
+		.and_then(AttrValue::text)
+		.filter(|command| cut || ui.text_content(text) != command.trim())
+		.map_or_default(|command| tip(&command));
+	ui.set_attr(button, "title", title);
+}
+
+/// `command` on one line, each run of blanks and line ends a space: both its
+/// ends when it is longer than [`LINE_MAX`], no character split.
+fn one_line(command: &str) -> String {
+	let mut line = String::with_capacity(command.len());
+	for word in command.split_whitespace() {
+		if !line.is_empty() {
+			line.push(' ');
+		}
+		line.push_str(word);
+	}
+	let mut starts = xutf::grapheme_indices_str(&line).map(|(at, _)| at);
+	if starts.clone().nth(LINE_MAX).is_none() {
+		return line;
+	}
+	let half = LINE_MAX / 2;
+	if let (Some(head), Some(tail)) = (starts.clone().nth(half), starts.nth_back(half - 1)) {
+		line.replace_range(head..tail, "…");
+	}
+	line
+}
+
+/// `command` as a tooltip's text, cut at [`TIP_MAX`], no character split. Two
+/// spaces there set off a shortcut: runs of them keep their width without
+/// reading as one.
+fn tip(command: &str) -> String {
+	let (chars, lines) = TIP_MAX;
+	let end = xutf::grapheme_indices_str(command)
+		.nth(chars)
+		.map(|(at, _)| at)
+		.into_iter()
+		.chain(command.match_indices('\n').nth(lines - 1).map(|(at, _)| at))
+		.min();
+	let shown =
+		end.map_or(Cow::Borrowed(command), |end| Cow::Owned(format!("{}…", &command[..end])));
+	shown.replace("  ", " \u{a0}")
+}
+
 /// A block a draw wants.
-struct Want {
+struct Want<'a> {
 	/// The absolute line of its prompt.
 	prompt: u64,
 	/// Where it goes.
 	place:  Place,
 	/// What its toolbar shows.
 	bar:    Bar,
+	/// The command to lead the toolbar with, all its rows above the view.
+	lead:   Option<&'a str>,
 	/// No divider shows above it.
 	first:  bool,
 }
@@ -343,7 +455,7 @@ impl Commands {
 	}
 
 	/// Shows `wants`, each in the elements it had, else in free ones.
-	fn place(&mut self, ui: &mut Document, root: NodeId, wants: Vec<Want>) {
+	fn place(&mut self, ui: &mut Document, root: NodeId, wants: Vec<Want<'_>>) {
 		for block in &mut self.blocks {
 			if !wants.iter().any(|want| Some(want.prompt) == block.prompt) {
 				block.hide(ui);
@@ -362,6 +474,7 @@ impl Commands {
 			let block = &mut self.blocks[i];
 			block.prompt = Some(want.prompt);
 			block.show(ui, want.place, want.bar, want.first);
+			block.lead(ui, want.lead);
 		}
 	}
 }
@@ -377,7 +490,7 @@ pub fn sync(grid: &mut Grid, ui: &mut Document, screen: &Screen) {
 		commands.clip = Some(clip);
 		ui.style(commands.host).set(P::Height, clip);
 	}
-	let mut wants: Vec<Want> = Vec::new();
+	let mut wants: Vec<Want<'_>> = Vec::new();
 	// A surface owning the pane shows no shell rows.
 	if screen.owning_anchor().is_none() {
 		let (top, _) = layout.at(scroll);
@@ -405,15 +518,25 @@ pub fn sync(grid: &mut Grid, ui: &mut Document, screen: &Screen) {
 			if let Some(above) = wants.last_mut() {
 				above.place.height = px(from) - above.place.top;
 			}
+			let command = screen.command_at(row);
+			// Only once its output's first row is at the view's top or above
+			// it: until then rows of the command show below the toolbar.
+			let lead = command.and_then(|command| {
+				let output = command.output?;
+				command
+					.line
+					.filter(|line| layout.y(output) - scroll < 0.5 && !line.trim().is_empty())
+			});
 			wants.push(Want {
 				prompt: screen.abs_row_at_range(row),
-				place:  Place {
+				place: Place {
 					top:    px(from),
 					height: px(layout.total() - scroll).min(clip) - px(from),
 					row:    px((layout.y(row) - scroll - from).max(0.0)),
 				},
-				bar:    Bar::of(screen.command_at(row)),
-				first:  at < 0.0 || row == layout.first || (screen.cleared() && row == 0),
+				bar: Bar::of(command),
+				lead,
+				first: at < 0.0 || row == layout.first || (screen.cleared() && row == 0),
 			});
 		}
 		// The next prompt coming up takes the toolbar out of the view.
@@ -515,6 +638,10 @@ impl Grid {
 		};
 		let output = command.output.unwrap_or(row + 1);
 		let text = match action {
+			Action::Jump => {
+				self.glide_to_prompt(ui, term, prompt);
+				return true;
+			},
 			Action::CopyCommand => command.line.map(str::to_owned),
 			Action::CopyOutput => screen.command_text(row),
 			Action::Fold => {
@@ -565,5 +692,56 @@ impl Grid {
 		let (host, zoom) = (ui.rect(commands.host).raw(), self.zoom(ui));
 		let rect = gfx::Rect::new(host.x, host.y + from * zoom, host.w, (to - from) * zoom);
 		self.flash_copied_at(ui, rect);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{LINE_MAX, TIP_MAX, one_line, tip};
+
+	/// Characters of one code point and of several.
+	const UNITS: [&str; 5] = ["x", "語", "e\u{301}", "👩\u{200d}💻", "🇳🇱"];
+
+	/// Up to [`LINE_MAX`] characters a command shows whole; past it, as many
+	/// from each end, a character of several code points never split.
+	#[test]
+	fn a_long_command_keeps_whole_characters_from_both_ends() {
+		let half = LINE_MAX / 2;
+		for unit in UNITS {
+			let whole = unit.repeat(LINE_MAX);
+			assert_eq!(one_line(&whole), whole, "{unit} at the limit");
+			let cut = format!("{}…{}", unit.repeat(half), unit.repeat(half));
+			assert_eq!(one_line(&unit.repeat(LINE_MAX + 1)), cut, "{unit} one over");
+			assert_eq!(one_line(&unit.repeat(5000)), cut, "one very long word of {unit}");
+		}
+		let ends = format!("first{}last", "x".repeat(LINE_MAX));
+		let line = one_line(&ends);
+		assert!(line.starts_with("first") && line.ends_with("last"), "{line}");
+	}
+
+	/// A tooltip cut short ends on a whole character, too.
+	#[test]
+	fn a_long_tooltip_ends_on_a_whole_character() {
+		let (max, _) = TIP_MAX;
+		for unit in UNITS {
+			let whole = format!("{}{unit}", "x".repeat(max - 1));
+			assert_eq!(tip(&whole), whole, "{unit} at the limit");
+			assert_eq!(tip(&format!("{whole} --last")), format!("{whole}…"), "{unit} before the cut");
+		}
+	}
+
+	/// Blanks count as the one space they show as.
+	#[test]
+	fn blanks_and_line_ends_show_as_one_space() {
+		let gap = " \t\r\n".repeat(LINE_MAX);
+		assert_eq!(one_line(&format!("{gap}make{gap}all{gap}")), "make all");
+		assert_eq!(one_line(&gap), "");
+		// 128 letters and the 127 spaces between them, then one more pair.
+		let words = vec!["a"; LINE_MAX / 2].join(&gap);
+		assert_eq!(one_line(&words), vec!["a"; LINE_MAX / 2].join(" "));
+		let over = format!("{words}{gap}b");
+		let line = one_line(&over);
+		assert_eq!(line.chars().count(), LINE_MAX + 1);
+		assert!(line.contains('…') && line.ends_with(" a b"), "{line}");
 	}
 }
