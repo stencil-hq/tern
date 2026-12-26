@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- A notification stayed on the phone after its agent stopped waiting, until you opened Tern again
+
 ## 1.0.4
 
 ### Added
