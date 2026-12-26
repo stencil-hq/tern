@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Plugins
+
+- Annotation badges could be cut off or stay beside the text after resizing a pane or changing the zoom
+
 ## 1.0.4
 
 ### Added
