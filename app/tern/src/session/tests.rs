@@ -1325,6 +1325,40 @@ fn a_streamed_surface_frame_changes_the_pane_screen_not_the_session() {
 	assert_eq!(play(&mut s, &rang), Polled::State);
 }
 
+/// A frame that changes the step on omp's working row is state while the
+/// tabs show it, and the pane's screen alone while they do not.
+#[test]
+fn a_new_step_on_the_working_row_is_state_only_while_tabs_show_it() {
+	let mut s = session();
+	let id = s.focus_id().expect("a pane");
+	let (inbox, _written) = heard_pane(&mut s, id);
+	let play = |s: &mut Session, output: &str| {
+		inbox.push(output.as_bytes());
+		s.poll()
+	};
+	let frame = |seq: u64, ops: serde_json::Value| {
+		tsp("f", serde_json::json!({"sf": "s:1", "s": seq, "ops": ops}))
+	};
+	let set = |id: &str, text: &str| serde_json::json!([["set", id, {"text": text}]]);
+	play(&mut s, "\x1b]133;C;cmdline=omp\x07\x1b]7501;state=working:app=omp\x07");
+	play(
+		&mut s,
+		&tsp("o", serde_json::json!({"id": "s:1", "mode": "inline", "role": "omp.session"})),
+	);
+	let add = serde_json::json!([
+		["add", "main", "s:1", null, {"id": "main", "k": "text", "p": {"text": "a"}}],
+		["add", "dock", "s:1", null, {"id": "dock", "k": "col", "c": [
+			{"id": "label", "k": "shimmer", "p": {"role": "omp.working.label", "text": "Reading"}},
+		]}],
+	]);
+	play(&mut s, &frame(1, add));
+	assert_eq!(play(&mut s, &frame(2, set("label", "Editing"))), Polled::Screens, "not shown");
+	s.settings.tab_activity = true;
+	assert_eq!(play(&mut s, &frame(3, set("label", "Testing"))), Polled::State);
+	assert_eq!(play(&mut s, &frame(4, set("main", "b"))), Polled::Screens, "the same step");
+	assert_eq!(play(&mut s, &frame(5, set("label", "Linting"))), Polled::State);
+}
+
 #[test]
 fn tab_navigation_stays_inside_the_current_space() {
 	let mut s = session();
