@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Files on the right**: keep the Files pane at the window's right edge, opposite side tabs (Settings › Files & Editor › Files pane › Side of the window)
+
 ## 1.0.4
 
 ### Added

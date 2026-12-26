@@ -2884,7 +2884,7 @@ impl Session {
 	}
 
 	/// Focuses the active tab's block along its `side` edge, coming into the
-	/// tab from there (the Files pane is left of every tab): the focused
+	/// tab from there (the Files pane is beside every tab): the focused
 	/// block when it is along that edge or zoomed, else the one along it
 	/// focused last. False when no tab shows.
 	pub fn focus_edge(&mut self, side: Dir) -> bool {

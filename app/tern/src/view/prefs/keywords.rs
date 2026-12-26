@@ -30,6 +30,10 @@ pub(super) fn tag(doc: &mut Document, prefs: prefs::Prefs) {
 			stencil_i18n::tr!("prefs.appearance.show_agent_activity_in_tabs"),
 			"status working task current step omp claude osc 7501",
 		),
+		(
+			stencil_i18n::tr!("prefs.files.side"),
+			"explorer file tree sidebar position placement dock left right",
+		),
 		(stencil_i18n::tr!("prefs.files.wrap_code"), "word wrap soft wrap long lines"),
 		(stencil_i18n::tr!("prefs.files.wrap_prose"), "word wrap soft wrap long lines"),
 		(stencil_i18n::tr!("prefs.files.line_numbers"), "gutter"),

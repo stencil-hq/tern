@@ -3464,20 +3464,21 @@ pub fn select_all(app: &mut Tern) -> bool {
 
 /// Moves focus to the pane in direction `dir`.
 ///
-/// The Files pane, left of the stage, is the left edge's neighbor while
-/// [`settings::Settings::focus_enters_files`] is on: ← from a block along
-/// that edge goes into it while it shows. → from it goes back to the block
-/// along that edge focused last, either way. With nothing further that
-/// way, [`settings::Settings::focus_edge`] decides: a move along the tab
-/// list (←/→ under tabs along the top, ↑/↓ beside side tabs) selects the
-/// previous or next tab
+/// The Files pane is the neighbor of the stage's edge on its side while
+/// [`settings::Settings::focus_enters_files`] is on: a move that way from a
+/// block along that edge goes into it while it shows. The opposite move from
+/// it goes back to the block along that edge focused last, either way. With
+/// nothing further that way, [`settings::Settings::focus_edge`] decides: a
+/// move along the tab list (←/→ under tabs along the top, ↑/↓ beside side
+/// tabs) selects the previous or next tab
 /// ([`Session::cross_tab`](crate::session::Session::cross_tab)), or focus
 /// wraps to the opposite edge of the tab
 /// ([`Session::focus_wrap`](crate::session::Session::focus_wrap)).
 pub fn focus_dir(app: &mut Tern, dir: Dir) {
+	let files = app.session.settings.file_tree.side.dir();
 	if super::files::has_focus(app) {
-		let moved = if dir == Dir::Right {
-			app.session.focus_edge(Dir::Left)
+		let moved = if dir == files.opposite() {
+			app.session.focus_edge(files)
 		} else {
 			app.session.settings.focus_edge == FocusEdge::Tab
 				&& along_tabs(app, dir)
@@ -3492,8 +3493,7 @@ pub fn focus_dir(app: &mut Tern, dir: Dir) {
 	}
 	if app.session.focus_dir(dir) {
 		app.render();
-	} else if dir == Dir::Left && app.session.settings.focus_enters_files && super::files::shows(app)
-	{
+	} else if dir == files && app.session.settings.focus_enters_files && super::files::shows(app) {
 		super::files::enter(app);
 	} else {
 		let moved = match app.session.settings.focus_edge {

@@ -22,12 +22,12 @@
 //! under [`BLOCK`].
 //!
 //! The same card flies out of a file row of the Files pane while the
-//! pointer rests on it ([`hover_row`], timed by `files::flyout`): right of
-//! the pane, its top at the row's and a notch pointing at it, clamped
-//! inside the stage. It holds no focus and has no Open button (a click on
-//! the row glimpses the file); its header names the file, its `+adds
-//! −dels` against git once known and a Peek chip. Its text comes from the
-//! document the window holds open for it ([`file::hold_peek`]), with its
+//! pointer rests on it ([`hover_row`], timed by `files::flyout`): beside
+//! the pane over the stage, its top at the row's and a notch pointing at
+//! it, clamped inside the stage. It holds no focus and has no Open button
+//! (a click on the row glimpses the file); its header names the file, its
+//! `+adds −dels` against git once known and a Peek chip. Its text comes from
+//! the document the window holds open for it ([`file::hold_peek`]), with its
 //! stored git versions, so the card marks the changes and, like a block
 //! opened afresh, centers the first one ([`file::FirstChange`]).
 //!
@@ -66,6 +66,7 @@ use super::{
 	Tern,
 	file::{self, FileRef, Open, TEXT_BYTES, Where},
 };
+use crate::settings::FilesSide;
 
 /// The id the peek's file view and web page are hosted under (no block
 /// has it).
@@ -615,7 +616,7 @@ fn mount_view(app: &mut Tern, body: NodeId, kind: Kind) -> Preview {
 /// is the caller's to restyle ([`row_card`]): it is mounted for this call
 /// and removed when it closes, and its file is read at once.
 pub fn open_row(app: &mut Tern, file: &FileRef, row: Rect, side: Rect, warm: bool) -> bool {
-	show_row(app, file, row, side, warm, Lease::Lent)
+	show_row(app, file, row, (side, FilesSide::Left), warm, Lease::Lent)
 }
 
 /// [`open_row`] for the Files pane's own hover card.
@@ -624,9 +625,11 @@ pub fn open_row(app: &mut Tern, file: &FileRef, row: Rect, side: Rect, warm: boo
 /// kept shell ([`hide_row`]) comes back, and only the first is mounted.
 /// `warm` (the pointer came from another row's card) also holds the file's
 /// read back until the pointer rested [`ROW_REST_MS`] on the row: rows it
-/// only crosses name their file in the card and read nothing.
-pub fn hover_row(app: &mut Tern, file: &FileRef, row: Rect, side: Rect, warm: bool) -> bool {
-	show_row(app, file, row, side, warm, Lease::Kept)
+/// only crosses name their file in the card and read nothing. The card opens
+/// over the stage: left of a pane on the right.
+pub fn hover_row(app: &mut Tern, file: &FileRef, row: Rect, pane: Rect, warm: bool) -> bool {
+	let side = app.session.settings.file_tree.side;
+	show_row(app, file, row, (pane, side), warm, Lease::Kept)
 }
 
 /// Fills a row's card's header: the path as the pane names it (`full`,
@@ -681,14 +684,21 @@ fn show_row(
 	app: &mut Tern,
 	file: &FileRef,
 	row: Rect,
-	side: Rect,
+	(pane, side): (Rect, FilesSide),
 	warm: bool,
 	lease: Lease,
 ) -> bool {
 	let stage = app.ui.rect(app.stage.root()).raw();
 	let zoom = super::zoom::factor(app);
-	let left = side.max().x + ROW_GAP;
-	let w = (ROW_WIDTH * zoom).min(stage.max().x - EDGE - left);
+	let room = match side {
+		FilesSide::Left => stage.max().x - pane.max().x,
+		FilesSide::Right => pane.x - stage.x,
+	};
+	let w = (ROW_WIDTH * zoom).min(room - ROW_GAP - EDGE);
+	let left = match side {
+		FilesSide::Left => pane.max().x + ROW_GAP,
+		FilesSide::Right => pane.x - ROW_GAP - w,
+	};
 	let h = (ROW_HEIGHT * zoom).min(stage.h - 2.0 * EDGE);
 	if w < ROW_MIN_WIDTH * zoom || h < ROW_MIN_WIDTH * zoom * 0.5 {
 		return false;
@@ -757,6 +767,8 @@ fn show_row(
 	.x;
 	let notch = (row.center().y - top).clamp(NOTCH_INSET * zoom, h - NOTCH_INSET * zoom);
 	app.ui.toggle_class(root, "up", top < row.y);
+	app.ui
+		.toggle_class(root, "leftward", side == FilesSide::Right);
 	app.ui.set_style(
 		root,
 		InlineStyle::new()

@@ -1964,8 +1964,9 @@
 		display: flex;
 		background: var(--bg-3);
 	}
-	/* a Files pane row's hover card (quicklook.rs open_row, files/flyout.rs): right of the pane, its top at
-   the row's, a notch pointing at the row (its top set inline at the row's middle); it holds no focus */
+	/* a Files pane row's hover card (quicklook.rs open_row, files/flyout.rs): over the stage beside the pane
+   (.leftward: a pane on the right), its top at the row's, a notch pointing at the row (its top set inline at the
+   row's middle); it holds no focus */
 	:scope.row {
 		overflow: visible;
 		border-radius: 12px;
@@ -1975,6 +1976,19 @@
 		}
 		&.up {
 			transform-origin: 0 100%;
+		}
+		&.leftward {
+			--ql-from: 6px;
+			transform-origin: 100% 0;
+			&.up {
+				transform-origin: 100% 100%;
+			}
+			.tn-ql-notch {
+				left: 100%;
+				&::before {
+					left: -5.65px;
+				}
+			}
 		}
 		&.warm:not(.closing) {
 			animation: none;
@@ -2043,7 +2057,7 @@
 		from {
 			background-color: transparent;
 			backdrop-filter: none;
-			transform: scale(0.98) translateX(-6px);
+			transform: scale(0.98) translateX(var(--ql-from, -6px));
 		}
 	}
 	:scope .ed-bar,

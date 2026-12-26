@@ -13,10 +13,10 @@
    `zoom:var(--tn-zoom)`; the body never does (its grid, surfaces and
    editors size themselves from the font). */
 
-/* the Files pane's width is an inline margin-left (view/files/mod.rs), so it adds to each layout's left and
-   changing it restyles the stage alone. bottom: the window's foot, but for what a terminal's rows need, past
-   their padding (--tn-pad-y, the Padding setting's, view/stage.rs), to clear the home indicator
-   (--tn-home-clear, layouts.css) */
+/* the Files pane's and the Agent Inspector's widths are inline margins (view/stage.rs make_room), so they add to each
+   layout's left and right and changing them restyles the stage alone. bottom: the window's foot, but for what a
+   terminal's rows need, past their padding (--tn-pad-y, the Padding setting's, view/stage.rs), to clear the home
+   indicator (--tn-home-clear, layouts.css) */
 @layer defaults;
 
 @scope (.tn-stage, .pe-frame) {

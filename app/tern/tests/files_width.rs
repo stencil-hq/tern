@@ -3,7 +3,8 @@
 use stencil_harness::{Session, Viewport};
 use tern::{
 	filetree::FilesTab,
-	view::{Tern, quicklook},
+	settings::FilesSide,
+	view::{Tern, commands::focus_dir, files as pane, quicklook},
 };
 
 /// Runs control line `line`; panics on an error.
@@ -140,6 +141,72 @@ fn the_side_tabs_switcher_stands_beside_hide_and_leaves_the_name_room() {
 		}
 	}
 	assert!(at.iter().all(|x| (x - at[0]).abs() < 0.5), "the views moved: {at:?}");
+}
+
+#[test]
+fn the_focus_keys_enter_and_leave_the_pane_on_its_side() {
+	for (word, side) in [("left", FilesSide::Left), ("right", FilesSide::Right)] {
+		let mut session = files(&format!("files-focus-{word}"), 1280.0);
+		run(&mut session, &format!("files side {word}"));
+		run(&mut session, "wait 600");
+		let app = session.app();
+		focus_dir(app, side.dir().opposite());
+		assert!(!pane::has_focus(app), "{word}: nothing to enter on the other side");
+		focus_dir(app, side.dir());
+		assert!(pane::has_focus(app), "{word}: into Files");
+		focus_dir(app, side.dir().opposite());
+		assert!(!pane::has_focus(app), "{word}: back to the block");
+	}
+}
+
+#[test]
+fn the_widget_bar_spans_the_blocks_beside_the_pane() {
+	let mut session = files("files-widget-bar", 1280.0);
+	run(&mut session, "layout tiles");
+	run(&mut session, "widgets fixture");
+	run(&mut session, "widgets set cwd spacer clock");
+	for side in ["left", "right"] {
+		run(&mut session, &format!("files side {side}"));
+		run(&mut session, "wait 900");
+		let ui = &session.app().ui;
+		let rect = |selector: &str| ui.rect_now(ui.query_all(selector).unwrap()[0]).raw();
+		let (stage, bar) = (rect(".tn-stage"), rect("#widgetbar"));
+		assert!((bar.x - stage.x).abs() < 8.0, "{side}: {bar:?}, {stage:?}");
+		assert!((bar.max().x - stage.max().x).abs() < 8.0, "{side}: {bar:?}, {stage:?}");
+	}
+}
+
+#[test]
+fn on_the_right_the_views_stand_in_the_panes_header() {
+	let mut session = window("files-right-views", 1280.0);
+	for line in [
+		"ready",
+		"layout tiles",
+		"files side right",
+		"git open fixture",
+		"files show",
+		"files width 320",
+		"click \".ft-fv:not(.out) .fv-b:nth-child(2)\"",
+	] {
+		run(&mut session, line);
+	}
+	assert_eq!(session.app().session.files.tab, FilesTab::Changes);
+	let ui = &session.app().ui;
+	assert!(ui.query_all(".tb-fv:not(.out)").unwrap().is_empty(), "not in the title bar too");
+}
+
+#[test]
+fn on_the_right_a_rows_preview_opens_over_the_stage() {
+	let mut session = files("files-right-preview", 1280.0);
+	run(&mut session, "files side right");
+	run(&mut session, "wait 600");
+	run(&mut session, "hover \".ft-row[data-name='readme.md']\"");
+	run(&mut session, "wait 500");
+	let (card, _) = quicklook::row_card(session.app()).expect("resting opens the preview");
+	let ui = &session.app().ui;
+	let rect = |selector: &str| ui.rect_now(ui.query_all(selector).unwrap()[0]).raw();
+	let (stage, pane, card) = (rect(".tn-stage"), rect(".ft"), ui.rect_now(card).raw());
+	assert!(stage.x <= card.x && card.max().x <= pane.x, "{stage:?}, {card:?}, {pane:?}");
 }
 
 #[test]

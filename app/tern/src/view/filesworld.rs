@@ -13,7 +13,10 @@ use stencil_harness::{CommandError, Settle};
 use stencil_window::grammar::{self, Arg, Grammar};
 
 use super::{Tern, files};
-use crate::filetree::{self, RootKey};
+use crate::{
+	filetree::{self, RootKey},
+	settings::FilesSide,
+};
 
 /// Settle after a command (ms).
 const SETTLED_MS: f64 = 350.0;
@@ -96,6 +99,9 @@ pub enum Files {
 	/// Sets the pane's width in px.
 	#[op("files width {px}")]
 	Width(u16),
+	/// Sets the side of the panes it stands on.
+	#[op("files side {side}")]
+	Side(FilesSide),
 	/// Reveals a path relative to the shown root and focuses its row.
 	#[op("files reveal {path}")]
 	Reveal(String),
@@ -299,6 +305,7 @@ impl Files {
 			Self::Width(px) => {
 				app.session.settings.file_tree.width = *px;
 			},
+			Self::Side(side) => app.session.settings.file_tree.side = *side,
 			Self::Reveal(rel) => {
 				files::set_open(app, true);
 				app.render();

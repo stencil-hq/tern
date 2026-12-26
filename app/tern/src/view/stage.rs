@@ -2542,7 +2542,8 @@ fn sync(app: &mut Tern, change: Change) {
 					.map(|x| (x, 0.0))
 					.or(carried)
 					.unwrap_or((0.0, 0.0));
-				let to = -sign * (w + super::files::room(app) + super::inspector_dock::room(app));
+				let (left, right) = columns(app);
+				let to = -sign * (w + left + right);
 				let slide = Slide { start: app.ui.now, from, to, v };
 				let cards = app
 					.session
@@ -3503,11 +3504,12 @@ fn start_slide(app: &mut Tern) {
 	for node in coming_cards {
 		anims.push(go_card(&mut app.ui, node, 0.0));
 	}
+	let (left, right) = columns(app);
 	let clip = InsetRect {
 		top:    Length::ZERO,
-		right:  Length::Px(-super::inspector_dock::room(app)),
+		right:  Length::Px(-right),
 		bottom: Length::ZERO,
-		left:   Length::Px(-super::files::room(app)),
+		left:   Length::Px(-left),
 		radii:  InsetRect::SQUARE,
 	};
 	app.ui.style(app.stage.root).set(Property::ClipPath, clip);
@@ -3523,6 +3525,28 @@ fn start_slide(app: &mut Tern) {
 		motion.anims = anims;
 		motion.timer = Some(timer);
 	}
+}
+
+/// The room (px) the columns beside the stage take at its left and right:
+/// the Files pane on its side, the Agent Inspector at the right.
+fn columns(app: &Tern) -> (f32, f32) {
+	let (left, right) = super::files::room(app);
+	(left, right + super::inspector_dock::room(app))
+}
+
+/// Gives the columns beside the stage their room as its margins, one beyond
+/// the other; each column calls it as its own room changes.
+///
+/// Margins, not custom properties: a custom property changing on the stage
+/// restyles every element under it (the columns and the terminals included),
+/// a margin restyles the stage alone.
+pub fn make_room(app: &mut Tern) {
+	let (left, right) = columns(app);
+	app.ui
+		.style(app.stage.root)
+		.set(Property::MarginLeft, left)
+		.set(Property::MarginRight, right);
+	super::files::stand_past(app, super::inspector_dock::room(app));
 }
 
 /// Moves the panes on screen out of the stage's old box `was` (viewport
