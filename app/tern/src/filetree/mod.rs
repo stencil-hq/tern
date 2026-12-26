@@ -2,11 +2,10 @@
 //!
 //! Covers which of its tabs shows ([`FilesTab`]); the roots shown recently,
 //! each an arena tree with its visible rows, selection and filter; which root
-//! the active tab shows (it follows the focused block's project unless the tab
-//! pins one); the engines that list, watch and change files (in-process for
-//! this machine, the host's daemon for a remote one); undo history; and
-//! what survives restarts
-//! ([`persist`]).
+//! the active tab shows (pinned, already containing the focused file, or
+//! following the focused block's project); the engines that list, watch and
+//! change files (in-process for this machine, the host's daemon for a remote
+//! one); undo history; and what survives restarts ([`persist`]).
 //!
 //! Nothing here blocks: requests go to an engine
 //! ([`stencil_files::worker::Worker`] or a daemon session), answers arrive
@@ -675,14 +674,21 @@ pub fn wanted(session: &Session) -> Option<(HostId, PathBuf, bool)> {
 	Some((host, crate::pathlink::tree_dir(host, &pane.dir.path), false))
 }
 
-/// Follows the active tab: resolves the focused block's project (cached,
-/// off the UI thread) or its pin, and shows that root.
+/// Follows the active tab's pin or keeps the shown tree for a file it
+/// contains; otherwise resolves the focused block's project off the UI thread.
 pub fn follow(session: &mut Session) {
 	let Some((host, dir, pinned)) = wanted(session) else {
 		return;
 	};
 	if pinned {
 		show_root(session, RootKey { host, path: dir });
+		return;
+	}
+	if session.focused().is_some_and(|pane| pane.file().is_some())
+		&& session.files.root().is_some_and(|root| {
+			root.key.host == host && crate::pathlink::below(&dir, &root.key.path).is_some()
+		}) {
+		session.files.following = None;
 		return;
 	}
 	if let Some(root) = session.files.projects.get(&(host, dir.clone())).cloned() {
@@ -1892,6 +1898,30 @@ mod tests {
 			session.pane_mut(id).unwrap().dir.path = PathBuf::from(dir);
 			assert_eq!(wanted(&session), Some((LOCAL, PathBuf::from(r"D:\work\project"), false)));
 		}
+	}
+
+	#[cfg(native)]
+	#[test]
+	fn files_follow_the_focused_file_to_its_host() {
+		use crate::session::file::{FileRef, Open, Where};
+
+		let temp = tempfile::tempdir().unwrap();
+		let dir = temp.path();
+		let mut session = Session::new(crate::settings::Settings::default(), dir.to_path_buf(), true);
+		// The same directory spelling on another host does not contain this file.
+		session
+			.files
+			.roots
+			.push(Root::new(RootKey { host: LOCAL + 1, path: dir.to_path_buf() }));
+		session
+			.files
+			.projects
+			.insert((LOCAL, dir.to_path_buf()), dir.to_path_buf());
+		let open = Open::new(FileRef::local(dir.join("note.txt")), Where::Tab);
+		session.open_file(&open).unwrap();
+		session.set_wake(stencil_thread::Wake::Noop);
+		follow(&mut session);
+		assert_eq!(session.files.root().unwrap().key.host, LOCAL);
 	}
 
 	#[test]

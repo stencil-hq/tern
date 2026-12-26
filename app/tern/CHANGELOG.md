@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Opening a file already in the Files pane no longer switches roots or loses your place in the tree
+
 ## 1.0.4
 
 ### Added

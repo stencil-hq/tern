@@ -4,9 +4,10 @@
 
 **Show/hide files** ⌃⌘E (Ctrl+Shift+E) shows a tree of the focused block's
 directory beside your blocks; **Focus Files** ⇧⌘E (Ctrl+0) moves the
-keyboard there. It follows the block you work in; **Files: Pin folder /
-Follow block** keeps it on one folder, and **Files: Open folder…** picks one.
-**Files: Filter…** narrows the tree by name.
+keyboard there. It follows the block you work in, but keeps the current
+tree if it already contains the focused file on the same host.
+**Files: Pin folder / Follow block** keeps it on one folder, and
+**Files: Open folder…** picks one. **Files: Filter…** narrows the tree by name.
 
 Rows show git's state: modified, staged, untracked and conflicted files,
 and folders holding them. A folder that is a checkout of its own (a clone
