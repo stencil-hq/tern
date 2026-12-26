@@ -752,6 +752,17 @@ pub struct Command {
 	pub group:              String,
 }
 
+impl Window {
+	/// Sheet menus take unconditional commands only. Check again when
+	/// opening the menu since the plugin can be unloaded or reloaded.
+	pub(crate) fn sheet_command(&self, action: &str) -> Option<&Command> {
+		self
+			.commands()
+			.iter()
+			.find(|c| c.action == action && c.block.is_none() && !c.conditional)
+	}
+}
+
 /// A segment a plugin's `tern.chrome.status` formatter added; the `status`
 /// widget shows them.
 #[derive(Clone, Debug, PartialEq, Eq)]

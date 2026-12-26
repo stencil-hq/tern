@@ -54,6 +54,15 @@ const RINGS: i16 = 60;
 /// A block lying on its tab's Workplane, with the blocks hanging off it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
+	/// The sheet this one branches from on the same plane.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub parent: Option<u64>,
+	/// Optional heading kept with the sheet, independent of its program's title.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub title:  Option<String>,
+	/// The plugin action offered in this sheet's context menu.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub action: Option<String>,
 	/// The pane.
 	pub pane:   u64,
 	/// Its center on the plane.
@@ -141,7 +150,16 @@ impl Tile {
 impl Sheet {
 	/// Pane `pane` as a sheet centered on `at`, nothing hanging off it.
 	pub const fn new(pane: u64, at: Vec2, raised: u64) -> Self {
-		Self { pane, at, raised, size: SIZE, tiles: Vec::new() }
+		Self {
+			pane,
+			at,
+			raised,
+			parent: None,
+			action: None,
+			title: None,
+			size: SIZE,
+			tiles: Vec::new(),
+		}
 	}
 
 	/// Its box on the plane.
@@ -278,6 +296,28 @@ pub fn spot(sheets: &[Sheet], near: Vec2) -> Vec2 {
 /// right, past what hangs off it.
 pub fn beside(sheet: &Sheet) -> Vec2 {
 	Vec2::new(sheet.footprint().right() + MARGIN + SIZE.w / 2.0, sheet.at.y)
+}
+
+/// Stack children to the right of their parent. Keep the whole footprint,
+/// including tiles and room for subagents, clear of the other sheets.
+pub fn branch_spot(sheets: &[Sheet], parent: &Sheet, child: &Sheet) -> Vec2 {
+	let bounds = child.footprint();
+	let x = parent.footprint().right() + 2.0 * MARGIN;
+	let mut y = parent.at.y + bounds.y - child.at.y;
+	let mut occupied: Vec<_> = sheets
+		.iter()
+		.filter(|s| s.pane != child.pane)
+		.map(Sheet::footprint)
+		.filter(|r| x + bounds.w + MARGIN > r.x && x - MARGIN < r.right())
+		.collect();
+	occupied.sort_by(|a, b| a.y.total_cmp(&b.y));
+	for r in occupied {
+		if y + bounds.h + MARGIN <= r.y {
+			break;
+		}
+		y = y.max(r.bottom() + MARGIN);
+	}
+	Vec2::new(x + (child.at.x - bounds.x), y + (child.at.y - bounds.y))
 }
 
 /// The box holding every one of `sheets` and what hangs off them; `None`

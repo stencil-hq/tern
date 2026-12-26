@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Workplane branches**: plugins can name sheets, connect them to a parent and add a command to their context menu
+
 ## 1.0.4
 
 ### Added

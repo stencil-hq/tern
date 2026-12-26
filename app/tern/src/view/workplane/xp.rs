@@ -421,8 +421,24 @@ pub(super) fn open(app: &mut Tern, id: u64, target: Target) {
 	);
 	let spec = ui!(retain ui, shell => <div class="wp-xp-spec"/>);
 	let head = header(ui, shell);
+	let is_sheet = matches!(target, Target::Sheet(_));
 	ui!(patch ui, head =>
-		<header>
+		<header on:pointerdown={move |doc, ev| {
+			if is_sheet && (ev.button == stencil_ui::PointerButton::Secondary
+				|| (cfg!(target_os = "macos") && ev.mods.secondary))
+			{
+				let (x, y) = (ev.x, ev.y);
+				ev.stop();
+				super::super::defer(doc, move |app| {
+					let menu = stencil_termview::GridMenu { x, y, ..Default::default() };
+					if let Some(sheet) = tab_of(app, id).and_then(|t| t.sheet(pane))
+						&& sheet.action.as_deref().and_then(|a| app.plugins.sheet_command(a)).is_some()
+					{
+						super::super::menus::pane_menu(app, pane, menu);
+					}
+				});
+			}
+		}}>
 			<i class="dot"/>
 			<span class="kind">{kind}</span>
 			<span class="title">{title}</span>
@@ -528,7 +544,15 @@ pub(super) fn open(app: &mut Tern, id: u64, target: Target) {
 fn heading(app: &Tern, target: &Target) -> (String, String) {
 	let label = |pane: u64| app.session.pane(pane).map_or_default(|p| p.label());
 	match target {
-		Target::Sheet(pane) => (tr!("stage.workplane.kind_agent").into_owned(), label(*pane)),
+		Target::Sheet(pane) => {
+			let name = app
+				.session
+				.tab()
+				.and_then(|tab| tab.sheet(*pane))
+				.and_then(|s| s.title.clone())
+				.unwrap_or_else(|| label(*pane));
+			(tr!("stage.workplane.kind_agent").into_owned(), name)
+		},
 		Target::Subagent { agent, .. } => {
 			(tr!("stage.workplane.xp_subagent").into_owned(), agent.clone())
 		},
@@ -812,6 +836,25 @@ pub(super) fn sync(app: &mut Tern, id: u64) {
 	};
 	let live = app.session.pane(pane).is_some_and(|p| p.working());
 	app.ui.toggle_class(shell, "live", live);
+	if matches!(o.target, Target::Sheet(_)) {
+		let (_, title) = heading(app, &o.target);
+		if app
+			.ui
+			.attr(shell, "aria-label")
+			.and_then(|v| v.text())
+			.as_deref()
+			!= Some(&title)
+			&& let Some(&label) = app
+				.ui
+				.query_all_in(shell, ".wp-xp-head .title")
+				.ok()
+				.as_deref()
+				.and_then(|nodes| nodes.first())
+		{
+			app.ui.set_text(label, &title);
+			app.ui.set_attr(shell, "aria-label", title);
+		}
+	}
 	let free = !matches!(phase, Phase::Closing { .. }) && escape_free(app, pane);
 	app.ui.add_class(root, "xp");
 	app.ui.provide(root, Expanded { id, pane, free });

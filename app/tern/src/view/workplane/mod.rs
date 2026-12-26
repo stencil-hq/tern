@@ -1503,7 +1503,7 @@ pub fn read(app: &Tern, id: u64) -> Value {
 			.iter()
 			.map(|s| {
 				let tiles: Vec<u64> = s.tiles.iter().map(|t| t.pane).collect();
-				json!({ "pane": s.pane, "x": s.at.x, "y": s.at.y, "tiles": tiles })
+				json!({ "pane": s.pane, "parent": s.parent, "title": s.title, "x": s.at.x, "y": s.at.y, "tiles": tiles })
 			})
 			.collect()
 	});
@@ -1784,6 +1784,74 @@ impl Script {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	#[cfg(native)]
+	use crate::{settings::Settings, view::menus};
+
+	#[test]
+	#[cfg(native)]
+	fn branch_menu_runs_on_the_pressed_sheet_only() {
+		let cwd = std::env::temp_dir();
+		let mut app = Tern::new(Session::new(Settings::default(), cwd.clone(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let plane = app.session.new_workplane();
+		let source = app
+			.session
+			.dispatch(plane, None, cwd.clone(), None)
+			.unwrap();
+		let other = app.session.dispatch(plane, None, cwd, None).unwrap();
+		assert!(
+			app.session
+				.tab()
+				.unwrap()
+				.sheet(source)
+				.unwrap()
+				.action
+				.is_none()
+		);
+		let dir = tempfile::tempdir().expect("tmp");
+		crate::plugins::load_entry(
+			&mut app,
+			dir.path(),
+			"example",
+			r#"
+			tern.command({id = "setup", title = "Setup", run = function(cx)
+				local pane = cx.session:focused()
+				assert(not cx.layout:label_sheet(pane, "Rejected", nil, "unknown"))
+				assert(cx.layout:label_sheet(pane, "Main", nil, "branch"))
+			end})
+			heard = {}
+			tern.command({id = "branch", title = "Pick a turn", run = function(cx)
+				table.insert(heard, tostring(cx.session:focused()))
+			end})
+			"#,
+		);
+		app.session.focus(source);
+		assert!(crate::plugins::run_action(&mut app, "plugin.example.setup"));
+		app.session.focus(other);
+		assert!(
+			app.session
+				.tab()
+				.unwrap()
+				.sheet(other)
+				.unwrap()
+				.action
+				.is_none()
+		);
+		assert_eq!(app.session.focus_id(), Some(other));
+		menus::pane_menu(&mut app, source, stencil_termview::GridMenu::default());
+		app.drain_deferred();
+		let row = app
+			.ui
+			.query_all(".mi")
+			.unwrap()
+			.into_iter()
+			.find(|&n| app.ui.text_content(n).starts_with("Pick a turn"))
+			.expect("the plugin command");
+		assert!(app.ui.click(row));
+		app.drain_deferred();
+		assert_eq!(crate::plugins::plugin_strings(&app, "heard"), [source.to_string()]);
+	}
 
 	/// A lens over a 1000×600 surface at (3, 5) on the stage, its corners
 	/// rounded by 12px, looking from (`x`, `y`) at zoom `k`.

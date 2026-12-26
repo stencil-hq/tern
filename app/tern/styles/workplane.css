@@ -82,6 +82,15 @@
 			stroke-width: 1.2;
 			animation: tn-wp-flow 0.9s linear infinite;
 		}
+		&.branch path {
+			stroke: var(--t3);
+			stroke-width: 2.5;
+			stroke-dasharray: none;
+		}
+		&.branch.hot path {
+			stroke: var(--accent-ring);
+			animation: none;
+		}
 	}
 	@keyframes tn-wp-flow {
 		from {
