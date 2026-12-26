@@ -164,7 +164,7 @@
 //!
 //! The daemon shows itself in the menu bar or system tray through a helper
 //! process, `tern tray`, which it starts itself (never a window): this
-//! executable with [`SOCKET_ENV`] naming the daemon's socket, while
+//! executable with [`SOCKET_ENV`] unset, as the daemon's own is, while
 //! Settings › Sessions › Show in the menu bar (`tray_icon`) is on, the
 //! daemon is its user's own (`tern daemon` on [`socket_path`] with
 //! [`SOCKET_ENV`] unset; an in-process stand-in, a daemon beside it on
@@ -805,6 +805,8 @@ pub use state::{handoff_token, own_acp, read_state, state_dir, window_journals};
 use state::{held_marker, is_held};
 use stencil_os::user::Env;
 use stencil_platform::Agent;
+#[cfg(windows)]
+use transport::sid::elevated;
 #[cfg(native)]
 pub use whoami::main as whoami;
 
@@ -856,23 +858,47 @@ pub const LOGIN: Agent = Agent::login("login", &["daemon", "--login"]);
 /// its state apart (`tern-%USERNAME%-admin.state`); the two never attach to
 /// each other's daemon.
 pub fn socket_path() -> Option<PathBuf> {
-	let env = Env::current();
-	let path = socket_path_in(env)?;
-	#[cfg(windows)]
-	if env.path(SOCKET_ENV).is_none() && transport::sid::elevated() {
-		let mut name = path.into_os_string();
-		name.push("-admin");
-		return Some(PathBuf::from(name));
+	Env::current().path(SOCKET_ENV).or_else(own_socket_path)
+}
+
+/// Where the user's own daemon listens: [`socket_path`] unmoved by
+/// [`SOCKET_ENV`].
+fn own_socket_path() -> Option<PathBuf> {
+	own_socket_path_in(Env::current(), elevated())
+}
+
+/// [`own_socket_path`] for a process in `env`, `elevated` or not.
+fn own_socket_path_in(env: Env<'_>, elevated: bool) -> Option<PathBuf> {
+	let path = default_socket_path_in(env)?;
+	if !elevated {
+		return Some(path);
 	}
-	Some(path)
+	let mut name = path.into_os_string();
+	name.push("-admin");
+	Some(PathBuf::from(name))
+}
+
+/// Whether this process runs elevated, which only Windows tells apart.
+#[cfg(not(windows))]
+const fn elevated() -> bool {
+	false
+}
+
+/// Whether a `tern daemon` on `socket`, started in `env`, is its user's own:
+/// the one that shows a tray ([module docs](self#tray)).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn is_own_daemon(socket: &std::path::Path, env: Env<'_>, elevated: bool) -> bool {
+	env.path(SOCKET_ENV).is_none() && own_socket_path_in(env, elevated).as_deref() == Some(socket)
 }
 
 /// [`socket_path`] for `env`: the network service finds a user's daemon
 /// from that user's login environment.
 pub fn socket_path_in(env: Env<'_>) -> Option<PathBuf> {
-	if let Some(path) = env.path(SOCKET_ENV) {
-		return Some(path);
-	}
+	env.path(SOCKET_ENV).or_else(|| default_socket_path_in(env))
+}
+
+/// [`socket_path_in`] unmoved by [`SOCKET_ENV`].
+pub(crate) fn default_socket_path_in(env: Env<'_>) -> Option<PathBuf> {
 	if cfg!(windows) {
 		let user = env.var("USERNAME")?;
 		return Some(PathBuf::from(format!(r"\\.\pipe\tern-{}", user.display())));

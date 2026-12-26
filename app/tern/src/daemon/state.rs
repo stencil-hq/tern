@@ -1159,12 +1159,7 @@ pub(super) fn restartable(line: &str) -> bool {
 /// where a pipe has no directory, `<pipe name>.state` in the state
 /// directory).
 pub(super) fn path(socket: &Path) -> Option<PathBuf> {
-	let unset = |key: &str| {
-		(key != super::SOCKET_ENV)
-			.then(|| std::env::var_os(key))
-			.flatten()
-	};
-	let own = super::socket_path_in(Env::new(&unset));
+	let own = super::default_socket_path_in(Env::current());
 	if own.as_deref() == Some(socket) {
 		return state_dir().map(|dir| dir.join(FILE));
 	}
