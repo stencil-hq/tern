@@ -275,6 +275,12 @@ message Request {
     // every window key's panes, and its edits go back into each key's
     // structure. An older daemon skips it and shows the window `window`.
     bool every = 6;
+    // True only for a direct native local client (a desktop window or local
+    // CLI, never a browser tab through `tern web serve` or a remote host;
+    // level 99). Older web relays (`< 99`) re-encode `Hello` without this
+    // field so it reads as false on a level-99 daemon and cannot present
+    // native provenance for `SessionEnv` or pane env reuse.
+    bool native = 7;
   }
   // Input for a pane's program.
   message Input {
@@ -347,6 +353,14 @@ message Request {
   // 96; said once on each connection): another window of its key closing
   // for good ends nothing.
   message Viewed {}
+  // Allowlisted graphical-session variables of a local Linux client (level
+  // 99): applied only to panes started or restarted for that local client
+  // when the daemon predates the compositor. Ignored for remote clients and
+  // browser tabs, and never merged into the daemon's own environment.
+  message SessionEnv {
+    // Each allowlisted variable set (and not empty), by name.
+    map<string, string> vars = 1;
+  }
   // How much of a directory a listing wants.
   enum Depth {
     DEPTH_UNSPECIFIED = 0;
@@ -1134,6 +1148,8 @@ message Request {
     // Level 96.
     FollowViewers follow_viewers = 94;
     Viewed viewed = 95;
+    // Level 99.
+    SessionEnv session_env = 96;
   }
   // 71: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 23, 29, 71;

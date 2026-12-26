@@ -420,6 +420,22 @@ pub(super) struct Frozen {
 	pub(super) loaded_chunks: Vec<u32>,
 }
 
+/// What graphical-session environment a wake request supplies when it spawns a
+/// fresh process (reusing a kept shell leaves the running shell's environment
+/// untouched).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum WakeEnv {
+	/// Internal wake or verified native caller without a new snapshot: reuse
+	/// the pane's saved `session_env`.
+	#[default]
+	Keep,
+	/// Non-native caller (such as a browser tab or remote peer): do not inherit
+	/// the pane's saved desktop session environment.
+	Strip,
+	/// Verified native caller's authoritative desktop-session snapshot.
+	Use(Vec<(String, String)>),
+}
+
 /// A pane on its way to sleep: its snapshot is written, its program asked
 /// to stop; its output reaches nobody.
 pub(super) struct HibernatingPane {
@@ -457,6 +473,8 @@ pub(super) struct HibernatingPane {
 	manual:              bool,
 	/// A wake was requested while the job was stopping.
 	wake:                bool,
+	/// Session environment carried by the pending wake request.
+	wake_env:            WakeEnv,
 }
 
 /// A sleeping pane.
@@ -553,6 +571,10 @@ pub(super) struct WakingPane {
 	pub(super) typed:       Option<String>,
 	/// The one-time `TERN_RESUME_FILE` it started with.
 	pub(super) resume_file: Option<PathBuf>,
+	/// Graphical-session snapshot used when `begin_wake` spawned a fresh
+	/// process (`None` when a retained shell was reused so `finish_wake` leaves
+	/// `Pane::session_env` unchanged).
+	session_env:            Option<Option<Vec<(String, String)>>>,
 }
 
 /// Whether and how a pane sleeps.
@@ -1592,6 +1614,7 @@ impl Daemon {
 			cooperative,
 			manual,
 			wake: false,
+			wake_env: WakeEnv::Keep,
 		}));
 		self.saves.dirty = true;
 		self.saves.resume_dirty = true;
@@ -1870,7 +1893,7 @@ impl Daemon {
 		let Sleep::Hibernating(h) = std::mem::replace(&mut p.sleep, Sleep::Awake) else {
 			return;
 		};
-		let HibernatingPane { mut cold, wake, shell_started, .. } = *h;
+		let HibernatingPane { mut cold, wake, wake_env, shell_started, .. } = *h;
 		let term = std::mem::replace(&mut p.term, asleep_term());
 		let kept_shell = match fresh {
 			Some(fresh) if !term.output_closed() => {
@@ -1909,7 +1932,8 @@ impl Daemon {
 		self.sync_panes();
 		self.update_sleep_state(pane);
 		if wake || self.legacy_viewer() {
-			let _ = self.wake(pane);
+			let env = if wake { wake_env } else { WakeEnv::Keep };
+			let _ = self.wake_with(pane, env);
 		}
 	}
 
@@ -1994,7 +2018,7 @@ impl Daemon {
 				return;
 			},
 		};
-		if let Err(error) = self.wake(pane) {
+		if let Err(error) = self.wake_for(from, pane) {
 			self.send(from, &Reply::SleepAnswer { id: 0, pane, error: Some(error), input: true });
 			return;
 		}
@@ -2010,11 +2034,39 @@ impl Daemon {
 			.push(QueuedInput { from, is_cli, request });
 	}
 
+	/// Like [`Self::wake`], supplying a verified native local client `from`'s
+	/// graphical-session snapshot (or stripping saved desktop env for a
+	/// non-native caller) if waking spawns a fresh process.
+	pub(super) fn wake_for(&mut self, from: u64, pane: u64) -> Result<(), String> {
+		let wake_env = if !self.is_native_local(from) {
+			WakeEnv::Strip
+		} else if let Some(env) = self
+			.clients
+			.get(&from)
+			.and_then(|c| c.conn.session_env.as_ref())
+		{
+			WakeEnv::Use(env.clone())
+		} else {
+			WakeEnv::Keep
+		};
+		self.wake_with(pane, wake_env)
+	}
+
 	/// Wakes a pane, or schedules the wake immediately after shutdown.
 	pub(super) fn wake(&mut self, pane: u64) -> Result<(), String> {
+		self.wake_with(pane, WakeEnv::Keep)
+	}
+
+	/// [`Self::wake`], using `wake_env` if a fresh process is spawned.
+	fn wake_with(&mut self, pane: u64, wake_env: WakeEnv) -> Result<(), String> {
 		let p = self.panes.get_mut(&pane).ok_or("no such pane")?;
 		match &mut p.sleep {
-			Sleep::Hibernating(h) => h.wake = true,
+			Sleep::Hibernating(h) => {
+				if !h.wake {
+					h.wake = true;
+					h.wake_env = wake_env;
+				}
+			},
 			Sleep::Hibernated(h)
 				if h.kept_shell.as_ref().is_some_and(|shell| {
 					kept_shell_replaced(shell, h.kept_shell_started, &h.meta.program)
@@ -2024,7 +2076,7 @@ impl Daemon {
 				return Err(JOB_CHANGED.into());
 			},
 			Sleep::Hibernated(_) => {
-				if let Err(error) = self.begin_wake(pane) {
+				if let Err(error) = self.begin_wake(pane, wake_env) {
 					tracing::warn!(pane, %error, "sleeping pane cannot wake");
 					self.wake_error(pane, error.clone());
 					return Err(error);
@@ -2058,7 +2110,7 @@ impl Daemon {
 
 	/// Runs the saved program on a staging terminal, not yet visible to
 	/// windows or eligible to receive input.
-	fn begin_wake(&mut self, pane: u64) -> Result<(), String> {
+	fn begin_wake(&mut self, pane: u64, wake_env: WakeEnv) -> Result<(), String> {
 		let p = self.panes.get(&pane).ok_or("no such pane")?;
 		let h = p.frozen().ok_or("the pane is not asleep")?;
 		if h
@@ -2108,8 +2160,8 @@ impl Daemon {
 			}
 		});
 		let (cols, rows, pixels, keep_open) = (meta.cols, meta.rows, meta.pixels, meta.keep_open);
-		let (identity, window, prompt, limits) =
-			(p.identity.clone(), p.window.clone(), p.prompt, p.limits);
+		let (identity, window, prompt, limits, saved_session_env) =
+			(p.identity.clone(), p.window.clone(), p.prompt, p.limits, p.session_env.clone());
 		let kept_shell_started = h.kept_shell_started;
 		if let Some(shell) = h.kept_shell.as_ref()
 			&& kept_shell_replaced(shell, kept_shell_started, &program)
@@ -2128,9 +2180,9 @@ impl Daemon {
 					.then_some((shell, started))
 			});
 		let interactive = kept.is_some() || launch.resume_argv.is_some() || launch.typed.is_some();
-		let (mut staging, typed_now, kept_started, mut typed, resume_file) =
+		let (mut staging, typed_now, kept_started, mut typed, resume_file, waking_session_env) =
 			if let Some((shell, started)) = kept {
-				(shell, line, started, None, None)
+				(shell, line, started, None, None, None)
 			} else {
 				let resume_file = launch
 					.resume_argv
@@ -2167,8 +2219,26 @@ impl Daemon {
 				} else {
 					vec![(String::from(RESUME_ENV), String::from("1"))]
 				};
-				match self.spawn_term(&spawn, &identity, &window, resume_file.as_deref(), &env) {
-					Ok(spawned) => (spawned.term, None, None, scoped.or(launch.typed), resume_file),
+				let launch_env = if identity.acting().method == crate::daemon::identity::Method::Local {
+					match wake_env {
+						WakeEnv::Keep => saved_session_env,
+						WakeEnv::Strip => None,
+						WakeEnv::Use(vars) => Some(vars),
+					}
+				} else {
+					None
+				};
+				match self.spawn_term(
+					&spawn,
+					&identity,
+					&window,
+					resume_file.as_deref(),
+					&env,
+					launch_env.as_deref(),
+				) {
+					Ok(spawned) => {
+						(spawned.term, None, None, scoped.or(launch.typed), resume_file, Some(launch_env))
+					},
 					Err(error) => {
 						if let Some(path) = resume_file {
 							let _ = std::fs::remove_file(path);
@@ -2237,6 +2307,7 @@ impl Daemon {
 			interactive,
 			typed,
 			resume_file,
+			session_env: waking_session_env,
 		}));
 		tracing::info!(pane, "pane waking");
 		self.tell_pane_at(pane, &Reply::Waking { pane, instance }, |level| {
@@ -2357,8 +2428,11 @@ impl Daemon {
 		let Sleep::Waking(w) = std::mem::replace(&mut p.sleep, Sleep::Awake) else {
 			return;
 		};
-		let WakingPane { hibernated, staging, resume_file, .. } = *w;
+		let WakingPane { hibernated, staging, resume_file, session_env, .. } = *w;
 		drop(std::mem::replace(&mut p.term, staging));
+		if let Some(session_env) = session_env {
+			p.session_env = session_env;
+		}
 		if let Some(theme) = theme {
 			p.term.respond(|s| s.rebase_theme(theme));
 		}
@@ -2782,6 +2856,7 @@ impl Daemon {
 			keep_awake:    saved.keep_awake,
 			instance:      1,
 			last_cpu:      None,
+			session_env:   None,
 		});
 		self.sync_panes();
 	}

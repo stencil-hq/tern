@@ -679,6 +679,7 @@ async fn closing_panes_finish_remote_streams_while_connection_stays_open() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}
 	.encode();
 	write_frame(&mut req_tx, &hello).await.expect("hello");
@@ -795,6 +796,7 @@ fn remote_clients_must_say_hello_before_anything_else() {
 			window:   String::from("2"),
 			fresh:    false,
 			every:    false,
+			native:   true,
 		}
 		.encode(),
 	);
@@ -808,6 +810,7 @@ fn remote_clients_must_say_hello_before_anything_else() {
 			window:   String::from("2"),
 			fresh:    false,
 			every:    false,
+			native:   false,
 		})
 	);
 	assert_eq!(stamp(&whoami).expect("after the hello"), whoami);
@@ -1616,6 +1619,7 @@ fn a_bound_hello_whose_first_key_is_not_let_in_has_the_next_challenged() {
 		window:   String::from("1"),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}
 	.encode();
 	let runtime = tokio::runtime::Builder::new_current_thread()

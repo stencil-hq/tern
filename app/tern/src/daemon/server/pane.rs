@@ -129,6 +129,11 @@ pub(super) struct Pane {
 	/// Per-process `(pid, started, cpu_ns)` samples at the last idle scan and
 	/// when they were read, to tell a quiet program from a busy one.
 	pub(super) last_cpu:      Option<(Vec<(u32, u64, u64)>, Instant)>,
+	/// Authoritative allowlisted graphical-session snapshot this local pane
+	/// was started with ([`Request::SessionEnv`]), preserved on native wake,
+	/// restart, and fork; `None` when started without a report, for remote
+	/// panes, and for daemon-restored panes.
+	pub(super) session_env:   Option<Vec<(String, String)>>,
 }
 
 /// What the daemon knows of a tmux client in front of a pane's shell,

@@ -516,6 +516,10 @@ pub struct Script {
 	/// The daemon's revision of the structure as loaded or published last
 	/// ([`Inspect::revision`]): edits go in only over it.
 	revision:         u64,
+	/// True only when opened from an actual local CLI entry point (never the
+	/// web `/api` relay): opts into native provenance and Linux
+	/// graphical-session env forwarding.
+	native:           bool,
 }
 
 impl Script {
@@ -532,6 +536,21 @@ impl Script {
 			)
 		})?;
 		Self::connect_in(&socket, window)
+	}
+
+	/// Like [`Self::connect`], opting into native local CLI provenance (for
+	/// actual local CLI commands, never browser relays).
+	///
+	/// # Errors
+	/// When no daemon answers there.
+	pub(crate) fn connect_cli(window: &str) -> io::Result<Self> {
+		let socket = socket().ok_or_else(|| {
+			io::Error::new(
+				io::ErrorKind::NotFound,
+				stencil_i18n::tr!("daemon.script.no_directory_s_socket",).into_owned(),
+			)
+		})?;
+		Self::connect_cli_in(&socket, window)
 	}
 
 	/// Connects to the daemon on `socket` for the window of the pane this
@@ -558,6 +577,21 @@ impl Script {
 		Self::connect_here_in(&socket)
 	}
 
+	/// Like [`Self::connect_here`], opting into native local CLI provenance
+	/// (for actual local CLI commands, never browser relays).
+	///
+	/// # Errors
+	/// When no daemon answers there.
+	pub(crate) fn connect_cli_here() -> io::Result<Self> {
+		let socket = socket().ok_or_else(|| {
+			io::Error::new(
+				io::ErrorKind::NotFound,
+				stencil_i18n::tr!("daemon.script.no_directory_s_socket",).into_owned(),
+			)
+		})?;
+		Self::connect_cli_here_in(&socket)
+	}
+
 	/// Connects to the daemon on `socket` for the window of the pane this
 	/// runs in and loads what runs there: the [`window`] key the pane
 	/// started under, unless that daemon holds the pane ([`pane_here`])
@@ -569,8 +603,22 @@ impl Script {
 	/// # Errors
 	/// When no daemon answers there.
 	pub fn connect_here_in(socket: &Path) -> io::Result<Self> {
+		Self::connect_here_with(socket, false)
+	}
+
+	/// Like [`Self::connect_here_in`], opting into native local CLI provenance.
+	///
+	/// # Errors
+	/// When no daemon answers there.
+	pub(crate) fn connect_cli_here_in(socket: &Path) -> io::Result<Self> {
+		Self::connect_here_with(socket, true)
+	}
+
+	/// Shared implementation of [`Self::connect_here_in`] and
+	/// [`Self::connect_cli_here_in`].
+	fn connect_here_with(socket: &Path, native: bool) -> io::Result<Self> {
 		let key = window();
-		let script = Self::connect_in(socket, &key)?;
+		let script = Self::connect_with(socket, &key, native)?;
 		let Some(pane) = pane_here(socket).filter(|&pane| !script.runs(pane)) else {
 			return Ok(script);
 		};
@@ -583,7 +631,7 @@ impl Script {
 		keys.sort_unstable();
 		keys.dedup();
 		for other in keys {
-			if let Ok(found) = Self::connect_in(socket, other)
+			if let Ok(found) = Self::connect_with(socket, other, native)
 				&& found.runs(pane)
 			{
 				tracing::debug!(pane, from = %key, to = %other, "script follows its pane's window");
@@ -605,7 +653,26 @@ impl Script {
 	/// # Errors
 	/// When no daemon answers there.
 	pub fn connect_in(socket: &Path, window: &str) -> io::Result<Self> {
-		let (client, welcome) = Client::connect_as(socket, ClientKind::Cli, window).map_err(|e| {
+		Self::connect_with(socket, window, false)
+	}
+
+	/// Like [`Self::connect_in`], opting into native local CLI provenance.
+	///
+	/// # Errors
+	/// When no daemon answers there.
+	pub(crate) fn connect_cli_in(socket: &Path, window: &str) -> io::Result<Self> {
+		Self::connect_with(socket, window, true)
+	}
+
+	/// Shared implementation of [`Self::connect_in`] and
+	/// [`Self::connect_cli_in`].
+	fn connect_with(socket: &Path, window: &str, native: bool) -> io::Result<Self> {
+		let connected = if native {
+			Client::connect_native(socket, ClientKind::Cli, window)
+		} else {
+			Client::connect_as(socket, ClientKind::Cli, window)
+		};
+		let (client, welcome) = connected.map_err(|e| {
 			let socket = socket.display();
 			let why = format!(
 				"no Tern is running (no session daemon on {socket}: {e}); start Tern, or run this \
@@ -625,6 +692,7 @@ impl Script {
 			plugins: welcome.plugins,
 			published_layout: None,
 			revision: 0,
+			native,
 		};
 		script.reload()?;
 		Ok(script)
@@ -635,7 +703,7 @@ impl Script {
 	/// # Errors
 	/// When the daemon no longer answers.
 	pub fn in_window(&self, window: &str) -> io::Result<Self> {
-		Self::connect_in(&self.socket, window)
+		Self::connect_with(&self.socket, window, self.native)
 	}
 
 	/// The window key this script connected for.
@@ -1440,7 +1508,7 @@ impl Script {
 					.into_owned(),
 			));
 		}
-		let mut to = Self::connect_in(&self.socket, key)?;
+		let mut to = Self::connect_with(&self.socket, key, self.native)?;
 		to.check_window(key)?;
 		let new_tab = to.id();
 		let new_space = to.id();

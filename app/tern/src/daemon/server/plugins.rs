@@ -351,6 +351,7 @@ impl Daemon {
 				keep_awake: false,
 				instance,
 				last_cpu: None,
+				session_env: None,
 			});
 			self.sync_panes();
 			Ok(())

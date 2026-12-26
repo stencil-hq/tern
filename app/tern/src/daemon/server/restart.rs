@@ -625,6 +625,7 @@ mod tests {
 			window: String::new(),
 			fresh: false,
 			every: false,
+			native: false,
 		};
 		daemon.note(Note::Request(conn, hello));
 		if relaunches {
@@ -786,6 +787,7 @@ mod tests {
 			window: String::new(),
 			fresh: false,
 			every: false,
+			native: false,
 		};
 		daemon.note(Note::Request(conn, hello));
 		rx
@@ -879,6 +881,7 @@ mod tests {
 			window: String::new(),
 			fresh: false,
 			every: false,
+			native: false,
 		};
 		daemon.note(Note::Request(3, hello(ClientKind::Tray)));
 		assert_eq!(heard(&tray).last(), Some(&Reply::Quit));

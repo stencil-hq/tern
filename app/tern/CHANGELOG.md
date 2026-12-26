@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Linux
+
+- Local panes could miss the desktop's Wayland, X11 and D-Bus session environment when Tern started at login before the desktop session
+
 ## 1.0.4
 
 ### Added

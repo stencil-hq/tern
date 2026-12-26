@@ -91,6 +91,7 @@ fn only_windows_that_own_host_looks_change_the_plugin_locale() {
 			window: id.to_string(),
 			fresh: false,
 			every: false,
+			native: false,
 		});
 		frames
 	};
@@ -124,6 +125,7 @@ fn a_cap_call_is_answered_only_to_a_current_window_that_sees_the_pane_and_never_
 			window: id.to_string(),
 			fresh: false,
 			every: false,
+			native: false,
 		});
 		frames
 	};
@@ -171,6 +173,7 @@ fn viewer_settings_keep_only_a_windows_allowed_keys_until_it_leaves() {
 			window: id.to_string(),
 			fresh: false,
 			every: false,
+			native: false,
 		});
 	}
 	daemon.request(1, Request::ViewerSettings(String::from("{\"font_size\":30}")));
@@ -570,6 +573,7 @@ async fn a_stalled_window_disconnects_mid_frame_while_its_peer_keeps_receiving_o
 			window: String::new(),
 			fresh: false,
 			every: false,
+			native: false,
 		};
 		wire::write_frame_async(&mut stalled, &hello.frame().expect("hello"))
 			.await
@@ -749,6 +753,7 @@ fn omp_posts_answer_by_ticket_out_of_order_and_cancels_closes_and_caps_hold() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	let request = |daemon: &mut Daemon, from, id, request: &OmpRequest| {
 		let json = serde_json::to_string(request).unwrap();
@@ -842,6 +847,7 @@ esac
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	let mut ask_from = |from, ticket, fresh| {
 		let json = serde_json::to_string(&OmpRequest::Usage { ticket, fresh }).unwrap();
@@ -910,6 +916,7 @@ fn hosted_carly_parks_per_actor_and_key_and_a_swept_park_starts_over() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	let open = |take, seen| {
 		OmpRequest::Agent(CarlyRequest::Open(Open {
@@ -991,6 +998,7 @@ pub(super) fn welcomed(daemon: &mut Daemon, id: u64) -> Frames {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&rx);
 	rx
@@ -1150,6 +1158,7 @@ fn every_protocol_level_is_welcomed_and_only_the_network_service_names_a_remote_
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	// Another protocol level, newer or older, is served; the welcome
 	// says the daemon's own.
@@ -1198,6 +1207,7 @@ fn a_script_that_used_no_ids_hands_its_block_back() {
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let ids = |replies: &[Reply]| match replies {
 		[Reply::Welcome { ids, .. }, ..] => *ids,
@@ -1241,6 +1251,7 @@ fn a_launch_mirrors_the_first_window_of_another_machine_and_not_of_its_own() {
 		window: String::new(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -1279,6 +1290,7 @@ fn each_window_key_keeps_and_relays_its_own_structure() {
 		window:   window.to_owned(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	let layout_of = |replies: &[Reply]| match replies {
 		[Reply::Welcome { layout, .. }, ..] => layout.clone(),
@@ -1330,6 +1342,7 @@ fn sessions_kept_without_blocks_survive_an_idle_stop_and_a_cold_restore() {
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let (_wakeup, notes) = channel().expect("channel");
 	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
@@ -1514,6 +1527,7 @@ fn a_script_edit_goes_in_only_over_the_structure_it_was_made_from() {
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let inspect = |daemon: &mut Daemon, id: u64, rx: &Frames| {
 		daemon.note(Note::Request(id, Request::Inspect { id: 1 }));
@@ -1584,6 +1598,7 @@ fn a_window_edit_goes_in_over_its_own_last_and_not_over_one_it_has_not_heard() {
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let swap = |id, base, json: &str| Request::SwapLayout { id, base, json: json.to_owned() };
 	let window = join(&mut daemon, 1);
@@ -1632,6 +1647,7 @@ fn a_window_whose_last_block_a_script_closed_keeps_what_it_opens_next() {
 		window: String::from("2"),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let swap = |id, base, json: &str| Request::SwapLayout { id, base, json: json.to_owned() };
 	let script = join(&mut daemon, 1);
@@ -1678,6 +1694,7 @@ fn an_emptied_window_keys_revision_goes_with_its_last_client() {
 		window: window.to_owned(),
 		fresh: false,
 		every,
+		native: false,
 	};
 	let one = r#"{"spaces":[{"id":1,"name":"s"}],"space":1,"tabs":[{"id":11,"space":1,"name":null,"root":{"Leaf":7},"focus":7,"zoomed":false}],"active":11,"panes":[{"id":7,"cwd":"/","command":null}],"recent":[]}"#;
 	let emptied = r#"{"spaces":[],"space":0,"tabs":[],"active":null,"panes":[],"recent":[]}"#;
@@ -1726,6 +1743,7 @@ fn another_machines_window_takes_the_sessions_no_window_shows() {
 		window: window.to_owned(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -1783,6 +1801,7 @@ fn a_remote_window_lists_and_shows_any_window_and_a_closed_key_comes_back() {
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -1852,6 +1871,7 @@ fn a_window_closes_for_good_past_a_mirror_and_a_mirror_closing_ends_nothing_show
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -1937,6 +1957,7 @@ fn a_viewed_mirror_keeps_a_closed_windows_programs_and_the_window_hears_who_view
 		window: String::new(),
 		fresh: false,
 		every,
+		native: false,
 	};
 	let viewers = |rx: &Frames| {
 		heard(rx)
@@ -1996,6 +2017,7 @@ fn a_mirror_of_a_forgotten_first_window_edits_on() {
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	fed_pane(&mut daemon, 8, "2");
 	for (id, key, structure) in
@@ -2063,6 +2085,7 @@ fn a_phone_shows_every_window_and_its_edits_go_back_to_each() {
 		window: window.to_owned(),
 		fresh: false,
 		every,
+		native: false,
 	};
 	let structure = |space: u64, tab: u64, pane: u64| {
 		format!(
@@ -2167,6 +2190,7 @@ fn a_relaunched_phone_opens_on_the_tab_it_showed_last() {
 		window:   String::new(),
 		fresh:    false,
 		every:    phone.is_some(),
+		native:   false,
 	};
 	let welcomed = |rx: &Frames| {
 		heard(rx)
@@ -2246,6 +2270,7 @@ fn a_relaunched_phone_opens_on_the_tab_it_showed_last() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	let focused = desktop(&every_tab[..2]).replacen(
 		r#""space":1,"active":11,"#,
@@ -2270,6 +2295,7 @@ fn a_browser_op_of_a_closed_first_window_goes_to_another_browsing_window() {
 		window:   window.to_owned(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	let second = join(&mut daemon, 1);
 	daemon.note(Note::Request(1, hello("2")));
@@ -2304,6 +2330,7 @@ fn remote_hello(version: u32, window: &str) -> Request {
 		window: window.to_owned(),
 		fresh: false,
 		every: false,
+		native: false,
 	}
 }
 
@@ -2369,6 +2396,7 @@ fn with_no_local_window_a_browser_op_goes_to_a_remote_client_showing_its_session
 		window:   String::from("5"),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	daemon.note(Note::Request(5, Request::Browsers));
 	heard(&local);
@@ -2387,6 +2415,7 @@ fn a_remote_clients_browser_answer_reaches_the_hosts_script_and_an_older_client_
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&cli);
 	let ask = |daemon: &mut Daemon, id, op: serde_json::Value| {
@@ -2461,6 +2490,7 @@ fn a_launch_whose_first_window_closed_for_good_takes_a_kept_window() {
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -2520,6 +2550,7 @@ fn a_launch_whose_first_window_holds_nothing_takes_a_kept_window() {
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -2587,6 +2618,7 @@ fn a_launch_taking_a_kept_window_tells_the_windows_showing_every_window() {
 		window: window.to_owned(),
 		fresh,
 		every,
+		native: false,
 	};
 	let first = join(&mut daemon, 1);
 	daemon.note(Note::Request(1, hello("", true, false)));
@@ -2641,6 +2673,7 @@ fn the_quick_terminal_keeps_its_sessions_and_no_launch_reopens_it() {
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -2703,6 +2736,7 @@ fn a_launch_beside_a_window_takes_the_sessions_a_killed_window_left() {
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -2781,6 +2815,7 @@ fn a_restart_reopens_every_kept_window_whichever_key_it_showed() {
 		window: window.to_owned(),
 		fresh,
 		every: false,
+		native: false,
 	};
 	let welcome = |replies: &[Reply]| match replies {
 		[Reply::Welcome { window, layout, .. }, ..] => (window.clone(), layout.clone()),
@@ -2873,6 +2908,7 @@ fn a_daemon_idles_out_with_only_its_tray_attached_unless_a_program_runs() {
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let start = Instant::now();
 	let at = |secs| start + Duration::from_secs(secs);
@@ -2909,6 +2945,7 @@ fn a_client_keeps_at_most_eight_file_trees_until_it_closes_them_or_leaves() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	daemon.note(Note::Request(1, hello));
 	heard(&rx);
@@ -3050,6 +3087,7 @@ fn a_git_session_finds_and_opens_a_repository_on_the_daemons_machine() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	daemon.note(Note::Request(1, hello));
 	heard(&rx);
@@ -3208,6 +3246,7 @@ fn git_daemon() -> (Daemon, Wakeup, Frames) {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	daemon.note(Note::Request(1, hello));
 	heard(&rx);
@@ -3406,6 +3445,7 @@ fn a_client_keeps_at_most_four_screens_until_it_closes_them_or_leaves() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	daemon.note(Note::Request(1, hello));
 	heard(&rx);
@@ -3530,6 +3570,7 @@ fn a_screen_shares_the_graphical_session_a_window_on_this_machine_names() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&rx);
 	daemon.note(Note::Request(1, Request::Screen { id: 1, request: named() }));
@@ -3596,6 +3637,7 @@ fn the_socket_is_private_and_requests_wait_for_the_hello() {
 			window:   String::new(),
 			fresh:    false,
 			every:    false,
+			native:   false,
 		}
 		.frame()
 		.expect("frame"),
@@ -3651,6 +3693,7 @@ fn a_spawn_never_replaces_a_running_pane() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&window);
 	let pane = 5;
@@ -3718,6 +3761,7 @@ fn a_reopened_agent_block_resumes_its_chat_and_else_starts_afresh() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&window);
 	let agent = |pane: u64, reopens: Option<u64>| Spawn {
@@ -3796,6 +3840,7 @@ fn windows_get_the_images_they_take_apart_and_older_ones_the_raw_output() {
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let (new, old) = (join(&mut daemon, 1), join(&mut daemon, 2));
 	let blobbed = join(&mut daemon, 3);
@@ -3958,6 +4003,7 @@ fn a_password_prompt_at_the_end_of_a_long_burst_reaches_the_windows() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&window);
 	// Two queues' worth of output, then a password prompt.
@@ -4002,6 +4048,7 @@ fn a_window_attaching_gets_a_quiet_programs_timers_as_they_are_now() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	let first = join(&mut daemon, 1);
 	daemon.note(Note::Request(1, hello()));
@@ -4093,6 +4140,7 @@ fn an_older_network_window_gets_a_large_screen_bare_first_then_whole() {
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let first = join(&mut daemon, 1);
 	daemon.note(Note::Request(1, hello(wire::VERSION)));
@@ -4224,6 +4272,7 @@ fn a_preset_panes_bar_is_computed_by_the_daemon_and_reaches_every_window_and_new
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	let (spawner, mirror) = (join(&mut daemon, 1), join(&mut daemon, 2));
 	daemon.note(Note::Request(1, hello.clone()));
@@ -4374,6 +4423,7 @@ fn a_network_window_leaves_the_looks_to_this_machines_window() {
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	};
 	let (_local, _phone) = (join(&mut daemon, 1), join(&mut daemon, 2));
 	daemon.note(Note::Request(1, hello(None)));
@@ -4519,6 +4569,7 @@ fn a_pane_two_windows_show_takes_one_windows_size_and_its_surface_hears_only_tha
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	let (_one, _two) = (join(&mut daemon, 1), join(&mut daemon, 2));
 	daemon.note(Note::Request(1, hello.clone()));
@@ -4662,6 +4713,7 @@ pub(super) fn fed_pane(daemon: &mut Daemon, pane: u64, window: &str) {
 		keep_awake: false,
 		instance: 1,
 		last_cpu: None,
+		session_env: None,
 	});
 }
 
@@ -4770,6 +4822,7 @@ fn a_window_too_old_for_the_agents_tray_takes_it_from_programs_while_attached() 
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&phone);
 	assert!(!tray(&daemon), "an old window is attached");
@@ -4856,6 +4909,7 @@ fn a_window_too_old_for_a_feature_takes_it_from_programs_while_attached() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&phone);
 	assert!(!features(&daemon).contains(&"jobs"), "an old window is attached");
@@ -4884,6 +4938,7 @@ fn a_window_too_old_for_a_feature_takes_it_from_programs_while_attached() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&phone);
 	let told = features_told(&typed);
@@ -4907,6 +4962,7 @@ fn a_window_too_old_for_a_feature_takes_it_from_programs_while_attached() {
 		window:   String::new(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	}));
 	heard(&phone);
 	let told = features_told(&typed);
@@ -5181,6 +5237,7 @@ fn hello_at(daemon: &mut Daemon, id: u64, version: u32) -> Frames {
 		window: String::new(),
 		fresh: false,
 		every: false,
+		native: false,
 	}));
 	rx
 }
@@ -5689,6 +5746,7 @@ fn a_structure_naming_another_keys_pane_takes_it_with_its_screen() {
 		window:   window.to_owned(),
 		fresh:    false,
 		every:    false,
+		native:   false,
 	};
 	let listed = |replies: Vec<Reply>| -> Vec<Vec<u64>> {
 		replies
@@ -7335,6 +7393,7 @@ mod hibernation {
 			window:   String::new(),
 			fresh:    false,
 			every:    false,
+			native:   false,
 		});
 		heard(&frames);
 		frames
@@ -8075,6 +8134,173 @@ mod hibernation {
 			"generation mismatch should resync cold pane: {resync:?}"
 		);
 	}
+
+	#[test]
+	fn retained_shell_wake_keeps_original_session_env() {
+		use std::collections::BTreeMap;
+
+		let dir = tempfile::tempdir().unwrap();
+		let (wakeup, notes) = channel().unwrap();
+		let store = Store::new(Some(dir.path().join("daemon.state")));
+		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let _w1 = join(&mut daemon, 1);
+		daemon.note(Note::Request(1, Request::Hello {
+			version:  wire::VERSION,
+			identity: None,
+			kind:     ClientKind::Window,
+			window:   String::new(),
+			fresh:    false,
+			every:    false,
+			native:   true,
+		}));
+		let original = BTreeMap::from([
+			(String::from("DISPLAY"), String::from(":10")),
+			(String::from("WAYLAND_DISPLAY"), String::from("wayland-10")),
+		]);
+		daemon.note(Note::Request(1, Request::SessionEnv(original)));
+		let _w2 = join(&mut daemon, 2);
+		daemon.note(Note::Request(2, Request::Hello {
+			version:  wire::VERSION,
+			identity: None,
+			kind:     ClientKind::Window,
+			window:   String::from("2"),
+			fresh:    false,
+			every:    false,
+			native:   true,
+		}));
+		daemon.note(Note::Request(
+			2,
+			Request::SessionEnv(BTreeMap::from([
+				(String::from("DISPLAY"), String::from(":20")),
+				(String::from("WAYLAND_DISPLAY"), String::from("wayland-20")),
+			])),
+		));
+
+		let mut spawn = shell(dir.path(), &[]);
+		spawn.program = "/bin/bash".into();
+		daemon.request(1, Request::Spawn(spawn));
+		let expected_original = Some(vec![
+			(String::from("DISPLAY"), String::from(":10")),
+			(String::from("WAYLAND_DISPLAY"), String::from("wayland-10")),
+		]);
+		assert_eq!(daemon.panes[&7].session_env, expected_original);
+		assert!(daemon.panes[&7].term.integrated());
+		run_until(&mut daemon, &wakeup, &[], |daemon, _| {
+			state::at_prompt(daemon.panes[&7].term.screen())
+		});
+		let shell_pid = daemon.panes[&7].term.child_pid().unwrap();
+		daemon.request(1, Request::Input { pane: 7, bytes: Bytes::from("/bin/cat\r") });
+		run_until(&mut daemon, &wakeup, &[], |daemon, _| {
+			daemon.panes[&7].term.foreground_pgid().is_some_and(|pgid| {
+				let pgid = pgid as u32;
+				pgid != shell_pid
+					&& process::argv(pgid)
+						.is_some_and(|argv| argv.first().map(String::as_str) == Some("/bin/cat"))
+			})
+		});
+		let pid = daemon.panes[&7].term.foreground_pgid().unwrap() as u32;
+		let owner = process::validate_resume_owner(pid, Some(shell_pid)).unwrap();
+		daemon.panes.get_mut(&7).unwrap().resume.push(ResumeRecord {
+			pid,
+			argv: vec!["/bin/cat".into()],
+			cwd: None,
+			process_cwd: owner.cwd,
+			first_process: owner.first_process,
+			ancestors: owner.ancestors,
+			user: stencil_os::user::current_id().unwrap(),
+			started: owner.started,
+			exited_at_ms: None,
+		});
+		daemon.begin_hibernate(7).unwrap();
+		settle_sleep(&mut daemon, &wakeup);
+		assert!(daemon.panes[&7].frozen().unwrap().kept_shell.is_some());
+
+		// Waking from window 2 reuses the retained shell (still running with
+		// window 1's environment), so `Pane::session_env` must stay unchanged.
+		daemon.wake_for(2, 7).unwrap();
+		settle_sleep(&mut daemon, &wakeup);
+		assert!(daemon.panes[&7].sleep.is_awake());
+		assert_eq!(daemon.panes[&7].term.child_pid(), Some(shell_pid));
+		assert_eq!(
+			daemon.panes[&7].session_env, expected_original,
+			"retained-shell wake must not overwrite Pane::session_env"
+		);
+	}
+
+	#[test]
+	fn in_flight_and_failed_wakes_do_not_overwrite_session_env_while_fresh_wake_commits_it() {
+		use std::collections::BTreeMap;
+
+		let dir = tempfile::tempdir().unwrap();
+		let command = format!("exec {CHAT_PROGRAM}");
+		let (wakeup, mut daemon, _window, _) = sleepy_daemon(dir.path(), &command);
+
+		let native_hello = |window: &str| Request::Hello {
+			version:  wire::VERSION,
+			identity: None,
+			kind:     ClientKind::Window,
+			window:   window.to_owned(),
+			fresh:    false,
+			every:    false,
+			native:   true,
+		};
+		let _n1 = join(&mut daemon, 10);
+		daemon.note(Note::Request(10, native_hello("n1")));
+		daemon.note(Note::Request(
+			10,
+			Request::SessionEnv(BTreeMap::from([(String::from("DISPLAY"), String::from(":10"))])),
+		));
+		let _n2 = join(&mut daemon, 11);
+		daemon.note(Note::Request(11, native_hello("n2")));
+		daemon.note(Note::Request(
+			11,
+			Request::SessionEnv(BTreeMap::from([(String::from("DISPLAY"), String::from(":20"))])),
+		));
+		let env_10 = Some(vec![(String::from("DISPLAY"), String::from(":10"))]);
+		let env_20 = Some(vec![(String::from("DISPLAY"), String::from(":20"))]);
+		daemon.panes.get_mut(&7).unwrap().session_env = env_10.clone();
+
+		// 1. In-flight wake: window 10 starts waking, then window 11 calls
+		//    `wake_for` while already in `Sleep::Waking`. Neither the staging env
+		//    nor the committed `Pane::session_env` may switch to `:20`.
+		daemon.begin_hibernate(7).unwrap();
+		settle_sleep(&mut daemon, &wakeup);
+		daemon.wake_for(10, 7).unwrap();
+		assert!(daemon.panes[&7].is_waking());
+		daemon.wake_for(11, 7).unwrap();
+		assert_eq!(daemon.panes[&7].session_env, env_10);
+		settle_sleep(&mut daemon, &wakeup);
+		assert!(daemon.panes[&7].sleep.is_awake());
+		assert_eq!(
+			daemon.panes[&7].session_env, env_10,
+			"in-flight wake_for must not overwrite committed session_env"
+		);
+
+		// 2. Fresh wake from window 11 does not mutate `Pane::session_env` until
+		//    `finish_wake` commits the launched process.
+		daemon.begin_hibernate(7).unwrap();
+		settle_sleep(&mut daemon, &wakeup);
+		daemon.wake_for(11, 7).unwrap();
+		assert!(daemon.panes[&7].is_waking());
+		assert_eq!(
+			daemon.panes[&7].session_env, env_10,
+			"session_env must not be committed before finish_wake"
+		);
+		settle_sleep(&mut daemon, &wakeup);
+		assert!(daemon.panes[&7].sleep.is_awake());
+		assert_eq!(daemon.panes[&7].session_env, env_20);
+
+		// 3. Failed wake leaves `Pane::session_env` untouched.
+		daemon.begin_hibernate(7).unwrap();
+		settle_sleep(&mut daemon, &wakeup);
+		let snap = daemon.panes[&7].sleep.snapshot_path().unwrap().to_owned();
+		std::fs::remove_file(&snap).unwrap();
+		assert!(daemon.wake_for(10, 7).is_err());
+		assert_eq!(
+			daemon.panes[&7].session_env, env_20,
+			"failed wake must not overwrite Pane::session_env"
+		);
+	}
 }
 
 /// A window from before the larger UI entry limit hears a plugin with a
@@ -8111,4 +8337,276 @@ fn an_older_window_hears_a_large_ui_entry_failed() {
 		assert_eq!(old.plugins[1].status, Status::Ready);
 		assert_eq!(old.plugins[1].ui.len(), 1);
 	}
+}
+
+#[test]
+fn session_env_requires_native_provenance_and_distinguishes_empty_snapshot_from_none() {
+	use std::collections::BTreeMap;
+
+	let (_, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let hello = |kind, identity, window: &str, native| Request::Hello {
+		version: wire::VERSION,
+		identity,
+		kind,
+		window: window.to_owned(),
+		fresh: false,
+		every: false,
+		native,
+	};
+	let remote_id = Identity::chain(
+		vec![],
+		Hop::new("alice@github", Method::Tailscale, "100.64.0.2", "box", "alice"),
+	);
+	let _w = join(&mut daemon, 1);
+	daemon.note(Note::Request(1, hello(ClientKind::Window, None, "", true)));
+	let _c = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, hello(ClientKind::Cli, None, "", true)));
+	let _r = join(&mut daemon, 3);
+	daemon.note(Note::Request(3, hello(ClientKind::Window, Some(remote_id), "", true)));
+	let _t = join(&mut daemon, 4);
+	daemon.note(Note::Request(4, hello(ClientKind::Tray, None, "", true)));
+	// Simulates a legacy level-98 `/wire` relay (strips `Hello.native`) or a
+	// current browser `/wire` tab (`native: false`, local token identity).
+	let _web = join(&mut daemon, 5);
+	daemon.note(Note::Request(5, hello(ClientKind::Window, None, "", false)));
+	// A native CLI that never sends `SessionEnv` (for example run outside any
+	// desktop session).
+	let _native_cli_no_report = join(&mut daemon, 6);
+	daemon.note(Note::Request(6, hello(ClientKind::Cli, None, "", true)));
+
+	let payload = BTreeMap::from([
+		(String::from("DISPLAY"), String::from(":0")),
+		(String::from("WAYLAND_DISPLAY"), String::from("wayland-0")),
+		(String::from("XAUTHORITY"), String::from("/run/user/1000/.mutter-Xwaylandauth.1")),
+		(String::from("XDG_SESSION_TYPE"), String::from("wayland")),
+		(String::from("DBUS_SESSION_BUS_ADDRESS"), String::from("unix:path=/run/user/1000/bus")),
+		(String::from("HYPRLAND_INSTANCE_SIGNATURE"), String::from("sig-1")),
+		(String::from("SWAYSOCK"), String::new()),
+		(String::from("NO_COLOR"), String::from("1")),
+		(String::from("LD_PRELOAD"), String::from("/tmp/evil.so")),
+		(String::from("PATH"), String::from("/tmp/evil")),
+	]);
+	for id in [1, 2, 3, 4, 5] {
+		daemon.note(Note::Request(id, Request::SessionEnv(payload.clone())));
+	}
+
+	let expected = vec![
+		(String::from("DBUS_SESSION_BUS_ADDRESS"), String::from("unix:path=/run/user/1000/bus")),
+		(String::from("DISPLAY"), String::from(":0")),
+		(String::from("HYPRLAND_INSTANCE_SIGNATURE"), String::from("sig-1")),
+		(String::from("WAYLAND_DISPLAY"), String::from("wayland-0")),
+		(String::from("XAUTHORITY"), String::from("/run/user/1000/.mutter-Xwaylandauth.1")),
+		(String::from("XDG_SESSION_TYPE"), String::from("wayland")),
+	];
+	assert_eq!(daemon.clients[&1].conn.session_env.as_ref(), Some(&expected));
+	assert_eq!(daemon.clients[&2].conn.session_env.as_ref(), Some(&expected));
+	assert_eq!(daemon.clients[&3].conn.session_env, None, "remote client must be ignored");
+	assert_eq!(daemon.clients[&4].conn.session_env, None, "tray client must be ignored");
+	assert_eq!(daemon.clients[&5].conn.session_env, None, "non-native window must be ignored");
+
+	// A second Hello cannot escalate a non-native connection to `native: true`.
+	daemon.note(Note::Request(5, hello(ClientKind::Window, None, "", true)));
+	daemon.note(Note::Request(5, Request::SessionEnv(payload)));
+	assert!(!daemon.clients[&5].conn.native);
+	assert_eq!(daemon.clients[&5].conn.session_env, None);
+
+	// Saved pane session_env is reused ONLY by verified native callers that
+	// reported no snapshot, never by remote or non-native `/wire` clients.
+	fed_pane(&mut daemon, 10, "");
+	daemon.panes.get_mut(&10).unwrap().session_env = Some(expected.clone());
+	assert_eq!(daemon.client_session_env(3, Some(10)), None);
+	assert_eq!(daemon.client_session_env(5, Some(10)), None);
+	assert_eq!(daemon.client_session_env(6, Some(10)), Some(expected));
+
+	// An explicit empty `SessionEnv` is an authoritative empty snapshot
+	// (`Some([])`), distinct from no report (`None`).
+	daemon.note(Note::Request(2, Request::SessionEnv(BTreeMap::new())));
+	assert_eq!(daemon.client_session_env(2, Some(10)), Some(Vec::new()));
+	let updated = BTreeMap::from([(String::from("WAYLAND_DISPLAY"), String::from("wayland-1"))]);
+	daemon.note(Note::Request(1, Request::SessionEnv(updated)));
+	assert_eq!(
+		daemon.client_session_env(1, Some(10)),
+		Some(vec![(String::from("WAYLAND_DISPLAY"), String::from("wayland-1"))])
+	);
+}
+
+#[cfg(unix)]
+#[test]
+fn local_pane_gets_clients_session_env_without_mutating_daemon_or_leaking_to_remote_or_web() {
+	use std::collections::BTreeMap;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let (wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), Store::new(None), notes);
+	let hello = |kind, identity, window: &str, native| Request::Hello {
+		version: wire::VERSION,
+		identity,
+		kind,
+		window: window.to_owned(),
+		fresh: false,
+		every: false,
+		native,
+	};
+	let remote_id = Identity::chain(
+		vec![],
+		Hop::new("alice@github", Method::Tailscale, "100.64.0.2", "box", "alice"),
+	);
+
+	let _w1 = join(&mut daemon, 1);
+	daemon.note(Note::Request(1, hello(ClientKind::Window, None, "", true)));
+	daemon.note(Note::Request(
+		1,
+		Request::SessionEnv(BTreeMap::from([
+			(String::from("DISPLAY"), String::from(":1010")),
+			(String::from("WAYLAND_DISPLAY"), String::from("wayland-10")),
+			(String::from("XAUTHORITY"), String::from("/tmp/xauth-10")),
+			(String::from("XDG_SESSION_TYPE"), String::from("wayland")),
+			(String::from("DBUS_SESSION_BUS_ADDRESS"), String::from("unix:path=/tmp/bus-10")),
+			(String::from("HYPRLAND_INSTANCE_SIGNATURE"), String::from("sig-10")),
+			(String::from("TERN_DISALLOWED_GUI_TEST"), String::from("nope")),
+		])),
+	));
+
+	let _w2 = join(&mut daemon, 2);
+	daemon.note(Note::Request(2, hello(ClientKind::Window, None, "2", true)));
+	daemon.note(Note::Request(
+		2,
+		Request::SessionEnv(BTreeMap::from([
+			(String::from("DISPLAY"), String::from(":2020")),
+			(String::from("WAYLAND_DISPLAY"), String::from("wayland-20")),
+		])),
+	));
+
+	let _remote = join(&mut daemon, 3);
+	daemon.note(Note::Request(3, hello(ClientKind::Window, Some(remote_id), "3", false)));
+	daemon.note(Note::Request(
+		3,
+		Request::SessionEnv(BTreeMap::from([
+			(String::from("DISPLAY"), String::from(":9998")),
+			(String::from("WAYLAND_DISPLAY"), String::from("wayland-99")),
+		])),
+	));
+
+	// Non-native local window (e.g. token-authenticated browser tab on a
+	// level-98 or level-99 `/wire` relay): shares window "" with pane 11.
+	let _web = join(&mut daemon, 4);
+	daemon.note(Note::Request(4, hello(ClientKind::Window, None, "", false)));
+	daemon.note(Note::Request(
+		4,
+		Request::SessionEnv(BTreeMap::from([
+			(String::from("DISPLAY"), String::from(":7777")),
+			(String::from("WAYLAND_DISPLAY"), String::from("wayland-77")),
+		])),
+	));
+
+	let dump = |name: &str| {
+		let out = dir.path().join(name);
+		let script = format!(
+			concat!(
+				"printf 'DISPLAY=%s\\nWAYLAND_DISPLAY=%s\\nXAUTHORITY=%s\\n",
+				"XDG_SESSION_TYPE=%s\\nDBUS=%s\\nHYPR=%s\\nBAD=%s\\nDONE\\n' ",
+				"\"${{DISPLAY:-}}\" \"${{WAYLAND_DISPLAY:-}}\" \"${{XAUTHORITY:-}}\" ",
+				"\"${{XDG_SESSION_TYPE:-}}\" \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" ",
+				"\"${{HYPRLAND_INSTANCE_SIGNATURE:-}}\" \"${{TERN_DISALLOWED_GUI_TEST:-}}\" > '{}'"
+			),
+			out.display()
+		);
+		(out, script)
+	};
+	let spawn = |pane, script: String| Spawn {
+		pane,
+		cwd: dir.path().to_string_lossy().into_owned(),
+		program: String::from("/bin/sh"),
+		args: vec![String::from("-c"), script],
+		cols: 80,
+		rows: 24,
+		theme: None,
+		keep_open: true,
+		prompt: None,
+		plugin: None,
+		limits: None,
+		reopens: None,
+	};
+
+	let (out1, s1) = dump("pane1.env");
+	let (out2, s2) = dump("pane2.env");
+	let (out3, s3) = dump("pane3.env");
+	daemon.note(Note::Request(1, Request::Spawn(spawn(11, s1))));
+	daemon.note(Note::Request(2, Request::Spawn(spawn(12, s2))));
+	daemon.note(Note::Request(3, Request::Spawn(spawn(13, s3))));
+
+	let read_done = |path: &Path, daemon: &mut Daemon| -> String {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		loop {
+			if let Ok(note) = wakeup.rx.recv_timeout(Duration::from_millis(20)) {
+				daemon.note(note);
+			}
+			if let Ok(text) = std::fs::read_to_string(path)
+				&& text.contains("DONE\n")
+			{
+				return text;
+			}
+			assert!(Instant::now() < deadline, "{} never finished", path.display());
+		}
+	};
+
+	let env1 = read_done(&out1, &mut daemon);
+	assert!(env1.contains("DISPLAY=:1010\n"), "{env1}");
+	assert!(env1.contains("WAYLAND_DISPLAY=wayland-10\n"), "{env1}");
+	assert!(env1.contains("XAUTHORITY=/tmp/xauth-10\n"), "{env1}");
+	assert!(env1.contains("XDG_SESSION_TYPE=wayland\n"), "{env1}");
+	assert!(env1.contains("DBUS=unix:path=/tmp/bus-10\n"), "{env1}");
+	assert!(env1.contains("HYPR=sig-10\n"), "{env1}");
+	assert!(env1.contains("BAD=\n"), "non-allowlisted var leaked: {env1}");
+
+	let env2 = read_done(&out2, &mut daemon);
+	assert!(env2.contains("DISPLAY=:2020\n"), "{env2}");
+	assert!(env2.contains("WAYLAND_DISPLAY=wayland-20\n"), "{env2}");
+	assert!(!env2.contains("sig-10"), "window 1's env leaked into window 2: {env2}");
+	assert!(!env2.contains("/tmp/xauth-10"), "window 1's XAUTHORITY leaked into window 2: {env2}");
+
+	let env3 = read_done(&out3, &mut daemon);
+	assert!(!env3.contains(":1010"), "window 1's DISPLAY leaked into remote pane: {env3}");
+	assert!(!env3.contains(":2020"), "window 2's DISPLAY leaked into remote pane: {env3}");
+	assert!(!env3.contains(":9998"), "remote client forged DISPLAY: {env3}");
+	assert!(!env3.contains("wayland-10"), "window 1's WAYLAND_DISPLAY leaked into remote: {env3}");
+	assert!(!env3.contains("wayland-99"), "remote client forged WAYLAND_DISPLAY: {env3}");
+	assert_eq!(daemon.panes[&13].session_env, None);
+
+	// Non-native `/wire` client restarting native pane 11 must neither inject
+	// its own SessionEnv nor inherit pane 11's saved desktop variables.
+	let (out_web_restart, s_web_restart) = dump("pane1-web-restarted.env");
+	daemon
+		.note(Note::Request(4, Request::RestartPane { id: 2, spawn: spawn(11, s_web_restart) }));
+	let env_web_restart = read_done(&out_web_restart, &mut daemon);
+	assert!(!env_web_restart.contains(":1010"), "browser inherited DISPLAY: {env_web_restart}");
+	assert!(!env_web_restart.contains(":7777"), "browser forged DISPLAY: {env_web_restart}");
+	assert!(
+		!env_web_restart.contains("wayland-10"),
+		"browser inherited WAYLAND_DISPLAY: {env_web_restart}"
+	);
+	assert!(
+		!env_web_restart.contains("wayland-77"),
+		"browser forged WAYLAND_DISPLAY: {env_web_restart}"
+	);
+	assert_eq!(daemon.panes[&11].session_env, None);
+
+	// Restarting pane 11 after local native window 1 updates its SessionEnv to
+	// a Wayland-only snapshot replaces all desktop-session keys (no stale
+	// DISPLAY/XAUTHORITY/HYPR).
+	let (out1_restarted, s1_restarted) = dump("pane1-restarted.env");
+	daemon.note(Note::Request(
+		1,
+		Request::SessionEnv(BTreeMap::from([(
+			String::from("WAYLAND_DISPLAY"),
+			String::from("wayland-11"),
+		)])),
+	));
+	daemon.note(Note::Request(1, Request::RestartPane { id: 1, spawn: spawn(11, s1_restarted) }));
+	let env1_restarted = read_done(&out1_restarted, &mut daemon);
+	assert!(env1_restarted.contains("WAYLAND_DISPLAY=wayland-11\n"), "{env1_restarted}");
+	assert!(env1_restarted.contains("DISPLAY=\n"), "stale DISPLAY survived: {env1_restarted}");
+	assert!(env1_restarted.contains("XAUTHORITY=\n"), "stale XAUTHORITY survived: {env1_restarted}");
+	assert!(env1_restarted.contains("HYPR=\n"), "stale HYPR survived: {env1_restarted}");
 }

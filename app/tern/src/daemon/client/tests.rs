@@ -2527,3 +2527,101 @@ fn history_updates_carry_the_latest_screen_instance() {
 			.any(|update| matches!(update, Update::History { pane: 7, instance: 5, .. }))
 	);
 }
+
+#[cfg(unix)]
+#[test]
+fn handshake_marks_native_only_when_opted_in_and_gates_session_env_on_level() {
+	use super::super::identity::{Hop, Identity, Method};
+
+	let run = |kind: ClientKind, native: bool, server_version: u32, server_identity: Identity| {
+		let (ours, mut peer) = std::os::unix::net::UnixStream::pair().expect("pair");
+		let handle = stencil_thread::Builder::new("test-handshake-peer", stencil_thread::Qos::User)
+			.spawn(move || {
+				let first = wire::read_frame(&mut peer).expect("hello frame");
+				let hello = Request::decode(Bytes::from(first)).expect("hello");
+				let welcome = Reply::Welcome {
+					ids:      1,
+					layout:   None,
+					panes:    0,
+					identity: server_identity,
+					conn:     7,
+					build:    None,
+					version:  server_version,
+					plugins:  None,
+					window:   Some(String::new()),
+					room:     None,
+				};
+				wire::write_frame(&mut peer, &welcome.frame().expect("welcome frame"))
+					.expect("send welcome");
+				let mut follow_ups = Vec::new();
+				while let Ok(frame) = wire::read_frame(&mut peer) {
+					follow_ups.push(Request::decode(Bytes::from(frame)).expect("follow-up"));
+				}
+				(hello, follow_ups)
+			})
+			.expect("spawn peer");
+		let (client, _welcome) =
+			Client::handshake(ours, kind, "", Attach::Restore, HANDSHAKE, native).expect("handshake");
+		client.detach();
+		handle.join().expect("peer thread")
+	};
+
+	let local = Identity::chain(vec![], Hop::new("me", Method::Local, "", "box", "me"));
+	let remote = Identity::chain(
+		vec![],
+		Hop::new("alice@github", Method::Tailscale, "100.64.0.2", "box", "alice"),
+	);
+
+	// Level 98 daemon: real handshake marks `native: true` on Hello (which
+	// level-98 daemons ignore) and never sends `Request::SessionEnv`.
+	let (hello_old, follow_old) =
+		run(ClientKind::Window, true, wire::SESSION_ENV_LEVEL - 1, local.clone());
+	assert!(matches!(hello_old, Request::Hello { native: true, .. }), "{hello_old:?}");
+	assert!(
+		!follow_old
+			.iter()
+			.any(|req| matches!(req, Request::SessionEnv(_))),
+		"level 98 peer must not receive SessionEnv: {follow_old:?}"
+	);
+
+	// Shared non-opted-in handshake (`native: false`, e.g. `/api` Script):
+	// Hello carries `native: false` and never sends `Request::SessionEnv`.
+	let (hello_non_native, follow_non_native) =
+		run(ClientKind::Cli, false, wire::SESSION_ENV_LEVEL, local.clone());
+	assert!(
+		matches!(hello_non_native, Request::Hello { native: false, .. }),
+		"{hello_non_native:?}"
+	);
+	assert!(
+		!follow_non_native
+			.iter()
+			.any(|req| matches!(req, Request::SessionEnv(_))),
+		"non-native handshake must not send SessionEnv: {follow_non_native:?}"
+	);
+
+	// Remote Welcome identity: even an opted-in handshake never sends
+	// `Request::SessionEnv`.
+	let (_hello_remote, follow_remote) =
+		run(ClientKind::Window, true, wire::SESSION_ENV_LEVEL, remote);
+	assert!(
+		!follow_remote
+			.iter()
+			.any(|req| matches!(req, Request::SessionEnv(_))),
+		"remote Welcome identity must not receive SessionEnv: {follow_remote:?}"
+	);
+
+	// Level 99 local native window: Hello carries `native: true`, and on Linux
+	// the real handshake sends `Request::SessionEnv` matching the process's
+	// allowlisted desktop session snapshot.
+	let (hello_new, follow_new) = run(ClientKind::Window, true, wire::SESSION_ENV_LEVEL, local);
+	assert!(matches!(hello_new, Request::Hello { native: true, .. }), "{hello_new:?}");
+	#[cfg(target_os = "linux")]
+	assert_eq!(follow_new, [Request::SessionEnv(stencil_login::env::desktop_session())]);
+	#[cfg(not(target_os = "linux"))]
+	assert!(
+		!follow_new
+			.iter()
+			.any(|req| matches!(req, Request::SessionEnv(_))),
+		"{follow_new:?}"
+	);
+}

@@ -1240,6 +1240,7 @@ async fn forward(
 					window,
 					fresh,
 					every,
+					native: false,
 				};
 				wire::write_frame_async(daemon, &hello.frame()?).await?;
 			},
@@ -1248,7 +1249,8 @@ async fn forward(
 			// A browser tab drives no pages (scripts' browser ops never go to
 			// it), runs no control lines, never stops or restarts the daemon
 			// its host runs, has none of that host's windows show anything,
-			// changes no host plugin locale, and gives it no gateway to
+			// changes no host plugin locale, carries no host graphical session
+			// environment, and gives it no gateway to
 			// push to (the daemon would refuse one from a window anyway).
 			Ok(
 				Request::Browsers
@@ -1259,6 +1261,7 @@ async fn forward(
 				| Request::Shutdown { .. }
 				| Request::Show { .. }
 				| Request::PluginLocale(_)
+				| Request::SessionEnv(_)
 				| Request::PushGrant { .. }
 				| Request::PushRevoke { .. },
 			) => {},
