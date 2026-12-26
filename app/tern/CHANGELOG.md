@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Spreadsheets with certain custom number formats (for example a CJK date format) could fail to open
+
 ## 1.0.4
 
 ### Added
