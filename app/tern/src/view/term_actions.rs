@@ -158,42 +158,49 @@ fn build(app: &mut Tern, page: NodeId, id: u64) {
 		.disabled(!facts.live)
 		.on_click(|doc| super::defer(doc, |app| run(app, Command::Clear)))
 		.mount(ui, shell);
-	let running = facts.running.clone();
-	let name = facts.shell.clone();
 	Row::new(tr!("phone.term_actions.restart_shell"))
 		.icon(Icon::Refresh)
 		.value(facts.shell)
 		.destructive()
 		.key("restart")
-		.on_click(move |doc| {
-			let name = name.clone();
-			let running = running.clone();
-			super::defer(doc, move |app| restart(app, &name, running.as_deref()));
-		})
+		.on_click(move |doc| super::defer(doc, move |app| restart(app, id)))
 		.mount(ui, shell);
 }
 
-/// Restarts pane `id`'s shell (`name`): at once at a prompt; while a
-/// program runs (`running`, its command line) only after a confirmation
-/// naming it, as restarting ends it.
-fn restart(app: &mut Tern, name: &str, running: Option<&str>) {
+/// Restarts the focused pane `id`'s shell, from here and the pane & tab
+/// sheet: at once at a prompt; while a program runs only after a confirmation
+/// naming it, as restarting ends it. Does nothing once `id` lost focus: its
+/// program can exit and close it while the sheet or the question is up, and
+/// the pane focused next was never asked about.
+pub(super) fn restart(app: &mut Tern, id: u64) {
 	phone_sheet::close(app);
+	if app.session.focus_id() != Some(id) {
+		return;
+	}
+	let Facts { shell: name, running, asleep, .. } = Facts::of(app, id);
 	let Some(line) = running else {
 		Command::Restart.run(app);
 		return;
 	};
 	let ask = term_run::Confirm::new(
 		tr!("phone.term_actions.restart_shell_question"),
-		tr!("phone.term_actions.restart", name = name),
-		|app: &mut Tern| {
-			Command::Restart.run(app);
+		tr!("phone.term_actions.restart", name = &name),
+		move |app: &mut Tern| {
+			if app.session.focus_id() == Some(id) {
+				Command::Restart.run(app);
+			}
 		},
-	)
-	.prose(tr!("phone.term_actions.ends"))
-	.machine(line.to_owned())
-	.prose(tr!("phone.term_actions.which_is_still_running_and_starts_a_fresh"))
-	.machine(name.to_owned())
-	.prose(tr!("phone.term_actions.scrollback_stays"));
+	);
+	let ask = if asleep {
+		ask.machine(line)
+			.prose(tr!("phone.term_actions.is_asleep_and_restarting_starts_fresh"))
+	} else {
+		ask.prose(tr!("phone.term_actions.ends"))
+			.machine(line)
+			.prose(tr!("phone.term_actions.which_is_still_running_and_starts_a_fresh"))
+			.machine(name)
+			.prose(tr!("phone.term_actions.scrollback_is_cleared"))
+	};
 	term_run::confirm(app, ask);
 }
 
@@ -212,8 +219,11 @@ struct Facts {
 	blocks:   bool,
 	/// The shell's name: `zsh`.
 	shell:    String,
-	/// The command line running in it, if any.
+	/// The command line running in it (an agent block's own, or the shell's
+	/// name where neither is known), if any.
 	running:  Option<String>,
+	/// The pane sleeps: `running` is what waking it would go on with.
+	asleep:   bool,
 }
 
 impl Facts {
@@ -227,21 +237,32 @@ impl Facts {
 		});
 		let blocks = pane.is_some_and(|p| p.commands.running.is_some() || p.commands.last.is_some());
 		let shell = pane
-			.and_then(|p| p.agent.command.as_deref())
-			.and_then(|c| c.split_whitespace().next())
-			.map(|c| c.rsplit('/').next().unwrap_or(c).to_owned())
+			.and_then(|p| p.block_word())
+			.map(str::to_owned)
 			.or_else(|| {
 				std::env::var("SHELL")
 					.ok()
 					.and_then(|s| s.rsplit('/').next().map(str::to_owned))
 			})
 			.unwrap_or_else(|| tr!("phone.term_actions.shell_fallback").into_owned());
+		// An agent block's program runs without the shell reporting it, and a
+		// sleeping pane always holds one to wake.
+		let asleep = pane.is_some_and(|p| p.hibernated);
 		let running = pane
-			.and_then(|p| p.commands.running.as_ref())
-			.map(|r| r.line.clone())
-			.filter(|l| !l.is_empty());
+			.filter(|p| p.alive())
+			.filter(|p| asleep || p.commands.running.is_some() || p.agent.command.is_some())
+			.map(|p| {
+				p.commands
+					.running
+					.as_ref()
+					.map(|r| r.line.clone())
+					.filter(|line| !line.is_empty())
+					.or_else(|| p.agent.command.clone())
+					.unwrap_or_else(|| p.program_name())
+			});
 		Self {
 			running,
+			asleep,
 			commands: term_history::count(app),
 			folder: term_history::folder_label(app, id),
 			lines,
@@ -285,7 +306,88 @@ pub fn state(app: &Tern) -> Value {
 
 #[cfg(test)]
 mod tests {
-	use super::grouped;
+	use super::{super::stage::tests, *};
+	use crate::view::{phone, phone_actions};
+
+	/// A sleeping `FOO=1 claude` block on a phone, Restart shell just tapped
+	/// in the sheet `open` shows.
+	fn restart_tapped_asleep(open: fn(&mut Tern, u64)) -> tests::Asleep {
+		let mut asleep = tests::asleep();
+		let tests::Asleep { app, pane, .. } = &mut asleep;
+		app.ui.set_viewport(393.0, 852.0, 1.0);
+		phone::Script::Phone(None)
+			.run(app)
+			.expect("the phone client");
+		app.session.pane_mut(*pane).expect("the pane").agent.command =
+			Some(String::from("FOO=1 claude"));
+		app.render();
+		assert_eq!(app.session.focus_id(), Some(*pane));
+		open(app, *pane);
+		click(app, "[data-key=restart]");
+		asleep
+	}
+
+	fn click(app: &mut Tern, selector: &str) {
+		let found = app.ui.query_all(selector).expect("parses");
+		assert_eq!(found.len(), 1, "{selector}");
+		app.ui.click(found[0]);
+		app.drain_deferred();
+	}
+
+	fn text(app: &Tern, selector: &str) -> Option<String> {
+		let found = app.ui.query_all(selector).expect("parses");
+		found.first().map(|&node| app.ui.text_content(node))
+	}
+
+	/// The command lines and program names the open question sets in mono.
+	fn named(app: &Tern) -> Vec<String> {
+		let found = app.ui.query_all(".ta-cf-mono").expect("parses");
+		found.iter().map(|&n| app.ui.text_content(n)).collect()
+	}
+
+	/// The terminal's sheet and the pane & tab sheet.
+	const SHEETS: [fn(&mut Tern, u64); 2] = [open, |app, _| phone_actions::open(app)];
+
+	#[test]
+	fn restart_shell_on_a_sleeping_pane_restarts_only_once_confirmed() {
+		for sheet in SHEETS {
+			let tests::Asleep { mut app, pane, client, .. } = restart_tapped_asleep(sheet);
+			// The question for a running program names the fresh one as well.
+			assert_eq!(named(&app), ["FOO=1 claude"], "it asks first, as of a sleeping pane");
+			let action = text(&app, ".ta-cf-act").expect("an action");
+			assert!(
+				action.contains("claude") && !action.contains("FOO"),
+				"it names the program: {action}"
+			);
+			let p = app.session.pane(pane).expect("the pane");
+			assert!(p.hibernated && p.restart_id.is_none(), "nothing happens before the answer");
+
+			click(&mut app, ".ta-cf-act");
+			assert!(
+				app.session
+					.pane(pane)
+					.expect("the pane")
+					.restart_id
+					.is_some()
+			);
+			tests::confirm_restart(&mut app, &client, pane);
+			let p = app.session.pane(pane).expect("the pane");
+			assert!(!p.hibernated && p.hibernate_meta.is_none(), "a fresh program runs");
+		}
+	}
+
+	#[test]
+	fn cancelling_restart_shell_leaves_a_sleeping_pane_asleep() {
+		for sheet in SHEETS {
+			let tests::Asleep { mut app, pane, .. } = restart_tapped_asleep(sheet);
+			click(&mut app, ".ta-cf-cancel");
+			let p = app.session.pane(pane).expect("the pane");
+			assert!(p.hibernated && !p.waking && p.restart_id.is_none(), "it sleeps on");
+			assert!(p.hibernate_meta.is_some(), "with what its daemon saved of it");
+			let screen = p.term.as_ref().expect("its frozen screen").screen();
+			assert!(screen.surfaces().hibernated().is_some(), "and its transcript");
+		}
+	}
 
 	#[test]
 	fn counts_group_thousands() {

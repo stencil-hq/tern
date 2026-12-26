@@ -1757,6 +1757,17 @@ impl Pane {
 			.filter(|word| !word.is_empty())
 	}
 
+	/// The name of the program the block's own command runs (`claude` of
+	/// `FOO=1 claude`); `None` in a login shell's pane.
+	pub(crate) fn block_word(&self) -> Option<&str> {
+		self
+			.agent
+			.command
+			.as_deref()
+			.and_then(command_word_of)
+			.map(word_base)
+	}
+
 	/// The running command's name, else the block's command's.
 	pub(super) fn front_word(&self) -> Option<&str> {
 		self

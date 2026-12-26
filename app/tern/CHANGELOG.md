@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Restart shell in the top bar's ⋯ sheet ended a running program without asking, and so did the terminal's sheet in an agent block
+- Restart shell in the terminal's sheet said the scrollback stays, though restarting clears it
+
 ## 1.0.4
 
 ### Added
