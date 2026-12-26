@@ -133,7 +133,7 @@ impl RetainedComponent for Card {
 			// For sheets with a menu action, use the grid's own
 			// Shift-right-click path so links and selected text still work.
 			if ev.button == PointerButton::Secondary
-				&& let Some(Some(card)) = doc.component_state::<Card>(ev.current)
+				&& let Some(Some(card)) = doc.component_state::<Self>(ev.current)
 				&& card.has_action
 				&& doc.closest(ev.target, ".tv-grid").is_some()
 			{
