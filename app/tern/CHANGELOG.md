@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A misbehaving host sharing its screen could make Tern use gigabytes of memory
+
 ## 1.0.4
 
 ### Added
