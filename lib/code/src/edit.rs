@@ -1118,9 +1118,10 @@ pub fn cut(cx: &Ctx<'_>) -> Outcome {
 			continue;
 		}
 		let r = text.line_range(line);
-		let end = r.end + text.line_end_len(line);
+		let eol = text.line_end_len(line);
+		let end = r.end + eol;
 		// The last line takes the break before it unless that line was also cut.
-		let start = if text.line_end_len(line) == 0 && line > 0 && last != Some(line - 1) {
+		let start = if eol == 0 && line > 0 && last != Some(line - 1) {
 			text.line_range(line - 1).end
 		} else {
 			r.start
