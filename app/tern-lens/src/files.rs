@@ -3125,6 +3125,15 @@ mod tests {
 	}
 
 	#[test]
+	fn a_long_listing_whose_names_cannot_line_up_prints_raw() {
+		let output = concat!(
+			".rw-r--r-- 1 a 1 Jan 00:00 x\n",
+			".rw-r--r-- 100000000000000 verylongusername unk foo\n"
+		);
+		assert_eq!(run("eza -l", output), None);
+	}
+
+	#[test]
 	fn eza_short_option_values_are_not_read_as_flags() {
 		let output =
 			".rw-r--r--  940 sam 22 Dec 19:41 notes.md\ndrwxr-xr-x    - sam 19 Dec 15:33 docs\n";
