@@ -432,6 +432,18 @@ fn viewers(names: &[String]) -> String {
 	names.join(", ")
 }
 
+/// The node [`pair`] and [`drawn`] open their alert over: the panel, or on
+/// the phone the whole window. The phone's open drawer slides the panel
+/// aside, and they can ask with it still open: an alert in the panel would
+/// be cut off at the screen's edge, its buttons out of reach.
+fn dialog_scope(app: &Tern) -> NodeId {
+	if super::phone::on(app) {
+		app.ui.body()
+	} else {
+		app.regions.panel
+	}
+}
+
 /// Asks whether to close `targets` (one, or the tabs picked together),
 /// whose `running` programs (labels) would end, in an alert over the
 /// panel: Close (⏎) closes them all, Cancel (Esc) none. A question still
@@ -846,7 +858,7 @@ pub fn pair(app: &mut Tern, link: crate::daemon::remote::pair::Link) {
 	if let Some(open) = app.asks.pairing.take() {
 		open.close(&mut app.ui);
 	}
-	let panel = app.regions.panel;
+	let scope = dialog_scope(app);
 	let handle = Dialog::new(tr!("stage.ask.pair_with", name = AsRef::<str>::as_ref(&name)))
 		.alert()
 		.icon(Icon::Smartphone)
@@ -868,7 +880,7 @@ pub fn pair(app: &mut Tern, link: crate::daemon::remote::pair::Link) {
 				</div>
 			);
 		})
-		.open(&mut app.ui, panel);
+		.open(&mut app.ui, scope);
 	app.asks.pairing = Some(handle);
 }
 
@@ -1004,7 +1016,8 @@ fn drawn(
 			});
 		}
 	});
-	let handle = dialog.open(&mut app.ui, app.regions.panel);
+	let scope = dialog_scope(app);
+	let handle = dialog.open(&mut app.ui, scope);
 	state.handle.set(Some(handle));
 }
 
@@ -1291,6 +1304,141 @@ mod tests {
 		press(&mut app, stencil_ui::Key::Enter);
 		assert_eq!(drawn(&app), 0);
 		assert!(opened.get(), "⏎ opens the link");
+	}
+
+	/// Lets the slides and fades under way finish.
+	#[cfg(native)]
+	fn settle(app: &mut Tern) {
+		app.render();
+		let now = app.ui.now + 1000.0;
+		app.ui.update(now);
+		app.ui.run_callbacks();
+		app.drain_deferred();
+	}
+
+	/// [`sleeping`] on a phone's screen, its drawer open and the panel slid
+	/// aside.
+	#[cfg(native)]
+	fn sleeping_behind_the_drawer() -> Tern {
+		use crate::view::phone;
+
+		let mut app = sleeping(ConfirmClose::RunningPrograms);
+		app.ui.set_viewport(390.0, 844.0, 1.0);
+		phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone client");
+		assert!(phone::on(&app), "the phone shell");
+		phone::open(&mut app);
+		settle(&mut app);
+		let panel = app.ui.rect(app.regions.panel).raw();
+		assert!(panel.x > 195.0, "the drawer slid the panel aside: {panel:?}");
+		app
+	}
+
+	/// The alerts on screen, those drawn for their exit left out.
+	#[cfg(native)]
+	fn alerts(app: &Tern) -> Vec<NodeId> {
+		let mut layers = app.ui.query_all(".mdl-layer.alert").expect("selector");
+		layers.retain(|&l| !app.ui.is_exiting(l));
+		layers
+	}
+
+	/// Asserts that the one alert's card and its buttons, labeled `labels`,
+	/// lie on the screen where a finger reaches them; returns the buttons.
+	#[cfg(native)]
+	fn reachable<const N: usize>(app: &mut Tern, labels: [&str; N]) -> [NodeId; N] {
+		let [layer] = alerts(app)[..] else {
+			panic!("one alert is open");
+		};
+		let on_screen = |app: &mut Tern, node, what: &str| {
+			let r = app.ui.rect(node).raw();
+			let inside = r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 390.0 && r.y + r.h <= 844.0;
+			assert!(r.w > 0.0 && r.h > 0.0 && inside, "{what} is off the screen: {r:?}");
+			let at = r.center();
+			let hit = app.ui.hit_test(at.x, at.y).expect("something there");
+			assert!(
+				hit == node || app.ui.ancestors(hit).any(|a| a == node),
+				"{what} is covered or clipped"
+			);
+		};
+		let card = app.ui.query_all_in(layer, ".mdl").expect("selector")[0];
+		on_screen(app, card, "the card");
+		let buttons = app.ui.query_all_in(layer, "button").expect("selector");
+		labels.map(|label| {
+			let button = buttons
+				.iter()
+				.copied()
+				.find(|&b| app.ui.text_content(b) == label)
+				.unwrap_or_else(|| panic!("a {label} button"));
+			on_screen(app, button, label);
+			button
+		})
+	}
+
+	/// Presses `node` at its center.
+	#[cfg(native)]
+	fn press_center(app: &mut Tern, node: NodeId) {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+		let at = app.ui.rect(node).raw().center();
+		let (button, pointer) = (PointerButton::Primary, Pointer::MOUSE);
+		let mods = Modifiers::default();
+		app.ui.handle_input(InputEvent::PointerDown {
+			x: at.x,
+			y: at.y,
+			button,
+			clicks: 1,
+			pointer,
+			mods,
+		});
+		app.ui
+			.handle_input(InputEvent::PointerUp { x: at.x, y: at.y, button, pointer, mods });
+		app.ui.run_callbacks();
+		app.drain_deferred();
+	}
+
+	/// A pairing question asked while the phone's drawer is open is on the
+	/// screen, not in the panel the drawer slid aside: Pair and Cancel are in
+	/// reach, and Cancel dismisses it without adding the host.
+	#[cfg(native)]
+	#[test]
+	fn a_pairing_question_behind_the_phone_drawer_is_on_screen() {
+		use crate::daemon::remote::pair::{Link, sample_host};
+
+		let mut app = sleeping_behind_the_drawer();
+		let hosts = app.session.hosts().len();
+		let (id, fingerprint) = sample_host();
+		pair(&mut app, Link {
+			id,
+			fingerprint,
+			name: String::from("Paired workstation"),
+			user: String::from("you"),
+			secret: String::new(),
+			expires: None,
+			addrs: Vec::new(),
+		});
+		settle(&mut app);
+		let [_, cancel] = reachable(&mut app, ["Pair", "Cancel"]);
+
+		press_center(&mut app, cancel);
+		assert!(alerts(&app).is_empty(), "Cancel dismisses it");
+		assert_eq!(app.session.hosts().len(), hosts, "nothing is paired");
+	}
+
+	/// A question the system couldn't show is drawn on the phone's screen
+	/// while the drawer is open, not in the panel it slid aside.
+	#[cfg(native)]
+	#[test]
+	fn a_drawn_question_behind_the_phone_drawer_is_on_screen() {
+		let mut app = sleeping_behind_the_drawer();
+		app.session.settings.hyperlinks = Permission::Ask;
+		hyperlink(&mut app, "https://example.com", |_| {});
+		let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("one link question is open");
+		};
+		stencil_window::system::answer_dialog(&mut app, id, DialogResult::Unshown);
+		settle(&mut app);
+		reachable(&mut app, ["Open", "Copy Link", "Cancel"]);
 	}
 
 	/// ⌘Q (Quit Tern) asks as closing the last window does: with a command
