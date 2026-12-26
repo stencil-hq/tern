@@ -790,13 +790,20 @@ impl Screen {
 	#[must_use]
 	pub fn with_config(cols: u16, rows: u16, config: Config) -> Self {
 		let (cols, rows) = (usize::from(cols.max(1)), usize::from(rows.max(1)));
+		Self::with_grid(blank_grid(cols, rows), cols, config)
+	}
+
+	/// A screen showing `grid` (at least one line, each `cols` wide) using
+	/// `config`.
+	fn with_grid(grid: VecDeque<Line>, cols: usize, config: Config) -> Self {
+		let rows = grid.len();
 		let clipboard = Clipboard::new(config.clipboard);
 		let surfaces = Surfaces::new(config.surfaces, config.surface_budget);
 		Self {
 			parser: Parser::new(),
 			cols,
 			rows,
-			grid: blank_grid(cols, rows),
+			grid,
 			cursor: Cursor::default(),
 			modes: Modes::default(),
 			selection: SelectionState::None,
