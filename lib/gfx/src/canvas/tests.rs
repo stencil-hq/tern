@@ -1414,6 +1414,87 @@ fn check_blur_band(gpu: &Gpu, height: f32, read_height: u32) {
 	}
 }
 
+/// An angled fade over a filtered, clipped fragment leaves the opaque
+/// interior to a plain copy, with no seam where the masked draw takes over,
+/// also where most of the fragment's canvas is overscan the clip hides.
+#[cfg_attr(not(target_os = "macos"), test)]
+fn a_fragment_fade_only_masks_the_edge() {
+	use crate::{Mask, plan::WHOLE_RASTERS};
+
+	let gpu = test_gpu::device().unwrap();
+	let view = Rect::new(7.0, 9.0, 320.0, 320.0);
+	// The fragment's height and how far it is scrolled under the view.
+	for (height, scroll, repeating) in
+		[(320.0, 0.0, false), (320.0, 0.0, true), (1280.0, 400.0, false)]
+	{
+		let size = Size::new(view.w, height);
+		let rect = Rect::from_origin_size(Vec2::new(view.x, view.y - scroll), size);
+		let mut ink = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		fill(&mut ink, Rect::from_origin_size(Vec2::ZERO, size), Rgba::new(0.1, 0.2, 0.4, 0.8));
+		for row in 0..height as u16 / 10 {
+			fill(
+				&mut ink,
+				Rect::new(f32::from(row % 32) * 4.5, f32::from(row) * 10.0, 150.25, 4.5),
+				Rgba::new(0.8, 0.5, 0.2, 0.6),
+			);
+		}
+		let id = FragmentId::next();
+		let fragment = Arc::new(Fragment { id, version: 1, size, origin: Vec2::ZERO, scene: ink });
+		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		scene.push_clip(view, Radii::all(14.0));
+		let mut layer = Layer::new(rect);
+		layer.mask = Some(Mask::Linear {
+			start: Vec2::new(145.0, scroll),
+			end: Vec2::new(175.0, scroll + view.h),
+			stops: [(0.75, 1.0), (0.95, 0.0), (0.95, 0.0)].into(),
+			repeating,
+		});
+		let top = scroll + 266.0;
+		let area = [rect.x, rect.y + top, view.w, 24.0];
+		layer.filters.push(crate::Filter::Custom {
+			kind:   band_blur(),
+			params: SmallVec::from_slice(&[[0.0, top, view.w, 24.0], [0.0; 4], area]),
+			aux:    None,
+			shape:  None,
+		});
+		scene.push_layer(layer);
+		scene.fragment(rect, &fragment);
+		scene.pop_layer();
+		scene.pop_clip();
+		let draw = |whole| {
+			WHOLE_RASTERS.set(whole);
+			let mut renderer = Renderer::new(&gpu);
+			renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 510, 510, 1.5, Rgba::BLACK);
+			WHOLE_RASTERS.set(false);
+			let copied: f32 = renderer
+				.root
+				.bufs
+				.ops
+				.iter()
+				.filter_map(|op| match op {
+					Op::Pass { draws, .. } => Some(draws),
+					_ => None,
+				})
+				.flatten()
+				.filter(|d| d.tex == Tex::Fragment(id) && d.pipe == Pipe::CompBlit)
+				.map(|d| d.bounds.w * d.bounds.h)
+				.sum();
+			(copied, renderer.offscreen_texels(&gpu))
+		};
+		let (copied, split) = draw(false);
+		let (_, whole) = draw(true);
+		if repeating {
+			assert_eq!(copied, 0.0, "a repeating ramp has no constant head");
+		} else {
+			let most = view.w * view.h / 2.0;
+			assert!(copied > most, "scrolled {scroll}: only {copied} px of the view are a plain copy");
+		}
+		assert_eq!(split.len(), 510 * 510 * 4);
+		assert_eq!(split.len(), whole.len());
+		assert!(split.iter().zip(&whole).all(|(a, b)| a.abs_diff(*b) <= 2));
+	}
+}
+
 #[test]
 fn unchanged_fragments_replan_nothing() {
 	let gpu = Gpu::new().unwrap();

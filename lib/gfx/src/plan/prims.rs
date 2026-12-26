@@ -580,15 +580,17 @@ impl Canvas {
 		(!trimmed.is_empty()).then_some((rounded, trimmed))
 	}
 
-	/// Whether `c`'s mask steps: two neighboring stops share an offset, or it
-	/// repeats and starts over.
+	/// Whether `c`'s mask steps: two neighboring stops share an offset but not
+	/// an alpha, or it repeats and starts over.
 	fn mask_has_hard_stop(&self, c: &Comp) -> bool {
 		let start = c.extra[2] as usize;
 		let stops = &self.bufs.data[start..start + c.extra[3] as usize];
 		stops
 			.first()
 			.is_some_and(|[_, _, repeating, _]| *repeating > 0.5)
-			|| stops.windows(2).any(|pair| pair[1][0] <= pair[0][0])
+			|| stops
+				.array_windows()
+				.any(|&[a, b]| a[0] == b[0] && a[1] != b[1])
 	}
 
 	/// Antialiasing reach of a clip edge on `surf`, in logical px: a pixel
@@ -693,11 +695,8 @@ impl Canvas {
 		surf.add_draw(pipe, tex, idx..idx + 1, bounds);
 	}
 
-	/// [`Self::push_comp`] for a raster under rounded clips: the pixels no
-	/// clip edge or corner reaches are copied by [`Pipe::CompBlit`], and only
-	/// the strips around them shade the clip chain. A pane's composite covers
-	/// most of the window; walking its rounded clip in every pixel took half
-	/// a frame's GPU time on a Mali-G52.
+	/// Copies the fully covered core of a raster with [`Pipe::CompBlit`].
+	/// Only the strips around it evaluate the clip chain and mask.
 	pub(super) fn push_raster(&mut self, surf: &mut Surf, comp: Comp, tex: Tex) {
 		let Some(core) = self.blit_core(surf, &comp) else {
 			self.push_comp(surf, comp, Pipe::Comp(BlendMode::Normal), tex);
@@ -724,31 +723,38 @@ impl Canvas {
 		surf.add_draw(Pipe::CompBlit, tex, idx..idx + 1, bounds);
 	}
 
-	/// The part of `c`'s source (its local px, on `surf`'s pixel grid) that
-	/// every clip and source edge covers fully, for an unmasked, untransformed
-	/// raster [`Self::narrow_comp`] cannot copy whole. `None` where splitting it
-	/// off would not pay.
+	/// The whole pixels fully covered by the raster, its clips and its mask.
+	/// `None` where the raster is transformed or the split would not pay.
 	fn blit_core(&self, surf: &Surf, c: &Comp) -> Option<Rect> {
 		#[cfg(test)]
 		if WHOLE_RASTERS.get() {
 			return None;
 		}
-		if c.params[1] != 0.0
-			|| c.params[3] != 0.0
-			|| c.shape != Rect::ZERO
-			|| !self.whole_pixels(surf)
-		{
+		if c.params[1] != 0.0 || c.shape != Rect::ZERO || !self.whole_pixels(surf) {
 			return None;
 		}
 		let shift = c.m.w_axis.truncate().truncate();
-		if c.m != Mat4::from_translation(shift.extend(0.0)) || !c.quad.contains_rect(&c.src) {
+		if c.m != Mat4::from_translation(shift.extend(0.0)) {
 			return None;
 		}
-		if self.aligned_quad(surf, c).is_some() {
-			return None;
-		}
-		let bounds = c.src + shift;
+		let source = c.quad.intersect(&c.src);
+		let bounds = source + shift;
 		let (mut lo, mut hi) = (bounds.origin(), bounds.max());
+		// What the clips show of the source. A fragment's canvas also holds
+		// overscan around it, which costs no shading.
+		let (mut shown_lo, mut shown_hi) = (lo, hi);
+		match c.params[3] {
+			0.0 if self.aligned_quad(surf, c).is_none() => {},
+			1.0 => {
+				let (axis, cut, increasing) = self.opaque_mask_head(surf, c, source)?;
+				if increasing {
+					hi[axis] = hi[axis].min(cut + shift[axis]);
+				} else {
+					lo[axis] = lo[axis].max(cut + shift[axis]);
+				}
+			},
+			_ => return None,
+		}
 		let mut clip = c.params[2].to_bits();
 		while clip != NONE {
 			let at = clip as usize;
@@ -758,6 +764,8 @@ impl Canvas {
 			}
 			// Between its corners' rows a rounded rect is its box.
 			let rect = Rect::from(self.bufs.data[at]);
+			shown_lo = shown_lo.max(rect.origin());
+			shown_hi = shown_hi.min(rect.max());
 			let ([_, tl, _, tr], [_, br, _, bl]) = (self.bufs.data[at + 1], self.bufs.data[at + 2]);
 			lo = lo.max(rect.origin() + Vec2::new(0.0, tl.max(tr)));
 			hi = hi.min(rect.max() - Vec2::new(0.0, br.max(bl)));
@@ -773,15 +781,52 @@ impl Canvas {
 		let lo = ((lo - surf.origin) * surf.scale - slack).ceil();
 		let hi = ((hi - surf.origin) * surf.scale + slack).floor();
 		let size = hi - lo;
-		let whole = Vec2::from(c.src.size()) * surf.scale;
+		let shown = (shown_hi - shown_lo) * surf.scale;
 		if !(size.x >= 1.0 && size.y >= 1.0)
-			|| size.x * size.y < MIN_BLIT_CORE.max(0.5 * whole.x * whole.y)
+			|| size.x * size.y < MIN_BLIT_CORE.max(0.5 * shown.x * shown.y)
 		{
 			return None;
 		}
 		let lo = lo / surf.scale + surf.origin - shift;
 		let hi = hi / surf.scale + surf.origin - shift;
 		Some(Rect::new(lo.x, lo.y, hi.x - lo.x, hi.y - lo.y))
+	}
+
+	/// The axis and inside edge of a linear mask's constant opaque start.
+	/// Leave a pixel (and floating-point slack) at the cut for the mask shader.
+	fn opaque_mask_head(&self, surf: &Surf, c: &Comp, source: Rect) -> Option<(usize, f32, bool)> {
+		let [offset, alpha, _, _] = self.bufs.data[c.extra[2] as usize];
+		if alpha != 1.0 || self.mask_has_hard_stop(c) {
+			return None;
+		}
+		let [x0, y0, x1, y1] = c.mask;
+		let start = Vec2::new(x0, y0);
+		let end = Vec2::new(x1, y1);
+		let delta = end - start;
+		let len_sq = delta.length_squared();
+		if !len_sq.is_normal() {
+			return None;
+		}
+		let axis = usize::from(delta.y.abs() > delta.x.abs());
+		let cross = 1 - axis;
+		// Solve mask t <= offset at the corner with the largest cross-axis
+		// contribution. That bounds t for the entire strip, even at an angle.
+		let side = if delta[cross] > 0.0 {
+			source.max()
+		} else {
+			source.origin()
+		};
+		let across = (side[cross] - start[cross]) * delta[cross];
+		let edge = (offset.mul_add(len_sq, -across) / delta[axis]) + start[axis];
+		let magnitude = start
+			.abs()
+			.max(end.abs())
+			.max(side.abs())
+			.max_element()
+			.max(edge.abs());
+		let slack = surf.scale.recip() + 8.0 * f32::EPSILON * magnitude;
+		let cut = edge - slack.copysign(delta[axis]);
+		cut.is_finite().then_some((axis, cut, delta[axis] > 0.0))
 	}
 
 	/// Pushes `rect`/`radii` intersected with the current clip. A nested clip
