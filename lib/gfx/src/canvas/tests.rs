@@ -1423,10 +1423,20 @@ fn a_fragment_fade_only_masks_the_edge() {
 
 	let gpu = test_gpu::device().unwrap();
 	let view = Rect::new(7.0, 9.0, 320.0, 320.0);
-	// The fragment's height and how far it is scrolled under the view.
-	for (height, scroll, repeating) in
-		[(320.0, 0.0, false), (320.0, 0.0, true), (1280.0, 400.0, false)]
-	{
+	let ramp = [(0.75, 1.0), (0.95, 0.0), (0.95, 0.0)];
+	// An alpha step that crosses less than a device pixel.
+	let step = [(0.75, 1.0), (0.7501, 0.0), (1.0, 0.0)];
+	// The fragment's height, how far it is scrolled under the view, and
+	// whether its opaque head can be split off.
+	for (height, scroll, stops, repeating, antialias, splits) in [
+		(320.0, 0.0, ramp, false, true, true),
+		(1280.0, 400.0, ramp, false, true, true),
+		(320.0, 0.0, ramp, true, true, false),
+		(320.0, 0.0, step, false, true, false),
+		// The view's edges run through pixel centers, where a hard clip edge
+		// may round differently in each strip.
+		(320.0, 0.0, ramp, false, false, false),
+	] {
 		let size = Size::new(view.w, height);
 		let rect = Rect::from_origin_size(Vec2::new(view.x, view.y - scroll), size);
 		let mut ink = Scene::new(stencil_color::Rgba8::TRANSPARENT);
@@ -1446,7 +1456,7 @@ fn a_fragment_fade_only_masks_the_edge() {
 		layer.mask = Some(Mask::Linear {
 			start: Vec2::new(145.0, scroll),
 			end: Vec2::new(175.0, scroll + view.h),
-			stops: [(0.75, 1.0), (0.95, 0.0), (0.95, 0.0)].into(),
+			stops: stops.into(),
 			repeating,
 		});
 		let top = scroll + 266.0;
@@ -1464,6 +1474,7 @@ fn a_fragment_fade_only_masks_the_edge() {
 		let draw = |whole| {
 			WHOLE_RASTERS.set(whole);
 			let mut renderer = Renderer::new(&gpu);
+			renderer.set_options(&gpu, &RenderOptions { antialias, msaa: 1, ..Default::default() });
 			renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 510, 510, 1.5, Rgba::BLACK);
 			WHOLE_RASTERS.set(false);
 			let copied: f32 = renderer
@@ -1483,11 +1494,13 @@ fn a_fragment_fade_only_masks_the_edge() {
 		};
 		let (copied, split) = draw(false);
 		let (_, whole) = draw(true);
-		if repeating {
-			assert_eq!(copied, 0.0, "a repeating ramp has no constant head");
-		} else {
+		let case =
+			format!("{stops:?}, scroll {scroll}, repeating {repeating}, antialias {antialias}");
+		if splits {
 			let most = view.w * view.h / 2.0;
-			assert!(copied > most, "scrolled {scroll}: only {copied} px of the view are a plain copy");
+			assert!(copied > most, "only {copied} px of the view are a plain copy: {case}");
+		} else {
+			assert_eq!(copied, 0.0, "split a raster it should not: {case}");
 		}
 		assert_eq!(split.len(), 510 * 510 * 4);
 		assert_eq!(split.len(), whole.len());

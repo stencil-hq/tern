@@ -380,7 +380,7 @@ impl Canvas {
 			&& let Some(quad) = self.aligned_quad(surf, comp)
 			// Trimming vertices changes interpolation rounding, which a hard
 			// stop turns into a visible step.
-			&& (mask != 1.0 || quad == comp.quad || !self.mask_has_hard_stop(comp))
+			&& (mask != 1.0 || quad == comp.quad || !self.mask_has_hard_stop(surf, comp))
 		{
 			comp.quad = quad;
 			comp.params[2] = row_bits(NONE);
@@ -580,17 +580,19 @@ impl Canvas {
 		(!trimmed.is_empty()).then_some((rounded, trimmed))
 	}
 
-	/// Whether `c`'s mask steps: two neighboring stops share an offset but not
-	/// an alpha, or it repeats and starts over.
-	fn mask_has_hard_stop(&self, c: &Comp) -> bool {
+	/// Whether `c`'s mask steps: its alpha changes between two stops less than
+	/// a pixel of `surf` apart, or it repeats and starts over.
+	fn mask_has_hard_stop(&self, surf: &Surf, c: &Comp) -> bool {
 		let start = c.extra[2] as usize;
 		let stops = &self.bufs.data[start..start + c.extra[3] as usize];
+		let [x0, y0, x1, y1] = c.mask;
+		let length = Vec2::new(x1 - x0, y1 - y0).length() * surf.scale;
 		stops
 			.first()
 			.is_some_and(|[_, _, repeating, _]| *repeating > 0.5)
 			|| stops
 				.array_windows()
-				.any(|&[a, b]| a[0] == b[0] && a[1] != b[1])
+				.any(|&[a, b]| a[1] != b[1] && (b[0] - a[0]) * length < 1.0)
 	}
 
 	/// Antialiasing reach of a clip edge on `surf`, in logical px: a pixel
@@ -764,6 +766,14 @@ impl Canvas {
 			}
 			// Between its corners' rows a rounded rect is its box.
 			let rect = Rect::from(self.bufs.data[at]);
+			// A hard clip edge through pixel centers may round differently in
+			// each strip.
+			if c.params[3] == 1.0
+				&& self.bufs.globals[surf.globals as usize / SLOT as usize].edge == HARD_EDGE
+				&& !surf.near_pixel_aligned(rect)
+			{
+				return None;
+			}
 			shown_lo = shown_lo.max(rect.origin());
 			shown_hi = shown_hi.min(rect.max());
 			let ([_, tl, _, tr], [_, br, _, bl]) = (self.bufs.data[at + 1], self.bufs.data[at + 2]);
@@ -796,7 +806,7 @@ impl Canvas {
 	/// Leave a pixel (and floating-point slack) at the cut for the mask shader.
 	fn opaque_mask_head(&self, surf: &Surf, c: &Comp, source: Rect) -> Option<(usize, f32, bool)> {
 		let [offset, alpha, _, _] = self.bufs.data[c.extra[2] as usize];
-		if alpha != 1.0 || self.mask_has_hard_stop(c) {
+		if alpha != 1.0 || self.mask_has_hard_stop(surf, c) {
 			return None;
 		}
 		let [x0, y0, x1, y1] = c.mask;
