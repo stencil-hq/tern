@@ -18,6 +18,28 @@ use crate::{
 
 /// Registers pane and tab mutations on each scoped context.
 pub(super) fn methods<'a, M: UserDataMethods<LayoutCx<'a>>>(methods: &mut M) {
+	methods.add_method(
+		"label_sheet",
+		|_, cx, (pane, title, parent, command): (i64, String, Option<i64>, Option<String>)| {
+			let mut app = borrow(&cx.app)?;
+			let action = if let Some(command) = command {
+				let Caller::Plugin(id) = cx.caller.as_ref() else {
+					return Ok(false);
+				};
+				let action = format!("plugin.{id}.{command}");
+				if app.plugins.sheet_command(&action).is_none() {
+					return Ok(false);
+				}
+				Some(action)
+			} else {
+				None
+			};
+			begin(&mut app, &cx.caller);
+			Ok(app
+				.session
+				.label_sheet(app_id(pane), &title, parent.map(app_id), action))
+		},
+	);
 	methods.add_method("new_tab", |_, cx, (spec, opts): (Option<Table>, Option<Table>)| {
 		let reveal = layout_ext::reveal(opts.as_ref())?;
 		let mut launch = launch(spec.as_ref())?;

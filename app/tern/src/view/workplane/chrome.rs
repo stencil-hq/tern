@@ -71,12 +71,13 @@ pub(super) struct Chrome {
 
 /// Inputs borrowed only while presenting a pane on a plane.
 struct CardProps<'a> {
-	plane:   u64,
-	session: &'a Session,
-	block:   &'a Pane,
-	sheet:   Option<&'a Sheet>,
-	badge:   Option<Badge>,
-	now:     jiff::Timestamp,
+	has_action: bool,
+	plane:      u64,
+	session:    &'a Session,
+	block:      &'a Pane,
+	sheet:      Option<&'a Sheet>,
+	badge:      Option<Badge>,
+	now:        jiff::Timestamp,
 }
 
 enum Face {
@@ -106,9 +107,10 @@ enum TileKind {
 }
 
 struct Card {
-	plane: u64,
-	pane:  u64,
-	face:  Face,
+	has_action: bool,
+	plane:      u64,
+	pane:       u64,
+	face:       Face,
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +129,17 @@ impl RetainedComponent for Card {
 		// The stage owns the pane. Its card owns only the slots it patches
 		// here, never the block's body, its composer or its resize grips.
 		doc.on_event(root, EventKind::Click, enter);
+		doc.on_capture_event(root, EventKind::PointerDown, |doc, ev| {
+			// For sheets with a menu action, use the grid's own
+			// Shift-right-click path so links and selected text still work.
+			if ev.button == PointerButton::Secondary
+				&& let Some(Some(card)) = doc.component_state::<Card>(ev.current)
+				&& card.has_action
+				&& doc.closest(ev.target, ".tv-grid").is_some()
+			{
+				ev.mods.shift = true;
+			}
+		});
 		let mut state = None;
 		Self::patch(doc, root, &mut state, props);
 		(root, state)
@@ -155,7 +168,8 @@ impl RetainedComponent for Card {
 			};
 			Face::Tile { kind, name: block.label(), badge: props.badge }
 		};
-		*state = Some(Self { plane: props.plane, pane: block.id, face });
+		*state =
+			Some(Self { has_action: props.has_action, plane: props.plane, pane: block.id, face });
 	}
 
 	fn render(doc: &mut UiDoc, root: NodeId, state: &mut Self::State) {
@@ -321,6 +335,12 @@ pub(super) fn sync(app: &mut Tern, id: u64) {
 			};
 			chrome.panes.insert(pane);
 			let props = Some(CardProps {
+				has_action: sheet.pane == pane
+					&& sheet
+						.action
+						.as_deref()
+						.and_then(|a| app.plugins.sheet_command(a))
+						.is_some(),
 				plane: id,
 				session,
 				block,
@@ -482,7 +502,12 @@ impl SheetFace {
 			.iter()
 			.filter(|t| session.pane(t.pane).is_some_and(|p| p.file().is_some()))
 			.count();
-		if let Some(prompt) = facts.prompt.as_ref().or(block.agent.prompt.as_ref()) {
+		if let Some(prompt) = sheet
+			.title
+			.as_ref()
+			.or(facts.prompt.as_ref())
+			.or(block.agent.prompt.as_ref())
+		{
 			self.title.clone_from(prompt);
 		} else {
 			self.title = block.label();

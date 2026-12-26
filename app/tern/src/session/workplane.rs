@@ -365,6 +365,9 @@ impl Session {
 		let tab = &mut self.tabs[at];
 		if let Some(i) = tab.sheets.iter().position(|s| s.pane == pane) {
 			let sheet = tab.sheets.remove(i);
+			for child in tab.sheets.iter_mut().filter(|s| s.parent == Some(pane)) {
+				child.parent = None;
+			}
 			if sheet.holds(tab.focus) {
 				tab.focus = tab.root.leaves()[0];
 			}
@@ -447,6 +450,36 @@ impl Session {
 			sub:   String::from(why),
 			pane:  Some(front),
 		});
+	}
+
+	/// Connect only to older sheets on this plane so links cannot form cycles.
+	/// Renaming keeps the sheet where the user put it.
+	pub fn label_sheet(
+		&mut self,
+		pane: u64,
+		title: &str,
+		parent: Option<u64>,
+		action: Option<String>,
+	) -> bool {
+		let Some((tab, i)) = self.tabs.iter_mut().find_map(|tab| {
+			let i = tab.sheets.iter().position(|s| s.pane == pane)?;
+			Some((tab, i))
+		}) else {
+			return false;
+		};
+		if let Some(id) = parent {
+			let Some(source) = tab.sheets[..i].iter().find(|s| s.pane == id) else {
+				return false;
+			};
+			tab.sheets[i].at = layout::sheet::branch_spot(&tab.sheets, source, &tab.sheets[i]);
+			tab.sheets[i].parent = Some(id);
+		}
+		let sheet = &mut tab.sheets[i];
+		let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+		sheet.title = (!title.is_empty()).then(|| title.chars().take(120).collect());
+		sheet.action = action;
+		self.touch();
+		true
 	}
 
 	/// Moves sheet `pane` so its center lies at `at` on its plane (what
@@ -661,6 +694,26 @@ mod tests {
 			.iter()
 			.find_map(|t| t.sheet(pane))
 			.map_or_default(|sheet| sheet.tiles.iter().map(|t| t.pane).collect())
+	}
+
+	#[test]
+	fn branches_stack_beside_their_parent_and_keep_their_link_when_renamed() {
+		let (mut s, _, plane) = session();
+		let root = agent(&mut s, plane);
+		let first = agent(&mut s, plane);
+		assert!(s.label_sheet(first, "A", Some(root), None));
+		let next = agent(&mut s, plane);
+		assert!(s.label_sheet(next, "B", Some(root), None));
+		assert!(s.label_sheet(next, "Revised", None, None));
+		assert!(!s.label_sheet(root, "cycle", Some(next), None));
+		let sheets = &tab(&s, plane).sheets;
+		assert_eq!(sheets[2].parent, Some(root));
+		assert_eq!(sheets[2].title.as_deref(), Some("Revised"));
+		assert!(sheets[1].frame().x > sheets[0].frame().right());
+		assert!(sheets[2].frame().y > sheets[1].frame().bottom());
+		assert!((sheets[1].at.x - sheets[2].at.x).abs() < 0.01);
+		s.close_pane(root);
+		assert!(tab(&s, plane).sheets.iter().all(|s| s.parent.is_none()));
 	}
 
 	#[test]
