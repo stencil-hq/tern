@@ -1538,6 +1538,11 @@ struct Press {
 	target:   NodeId,
 	/// The field or accessory identified before capture handlers run.
 	focus:    PressFocus,
+	/// The host's text interaction handles a finger here
+	/// ([`touch::host_owned`]), judged before the press moves focus: the
+	/// interaction starts with a field's focus, so it never sees the touch
+	/// that focuses the field.
+	hosted:   bool,
 	/// Element receiving moves and the release.
 	capture:  NodeId,
 	/// Capture was set with [`Document::set_pointer_capture`].

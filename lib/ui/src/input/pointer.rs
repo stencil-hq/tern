@@ -148,6 +148,7 @@ pub(super) fn down(doc: &mut Document, hit: Option<NodeId>, mut p: PointerInput)
 		} else {
 			PressFocus::Normal
 		},
+		hosted: touch::host_owned(doc, target, p.pos),
 		capture: target,
 		explicit: false,
 		lost: false,
@@ -277,7 +278,7 @@ fn press_focus(doc: &Document, target: NodeId) -> PressFocus {
 /// ancestor (or blur) unless a handler kept focus ([`Event::keep_focus`]),
 /// then place the caret in a focused field or start a document selection (or
 /// clear it). A finger's caret stays where it is in a field the host's text
-/// interaction edits ([`Document::host_interacts`]); its double tap on
+/// interaction edited before the press ([`Press::hosted`]); its double tap on
 /// selectable text selects the word there where selections show handles.
 fn default_down(doc: &mut Document, down: &Event, p: &PointerInput) -> bool {
 	let target = down.target;
@@ -311,7 +312,7 @@ fn default_down(doc: &mut Document, down: &Event, p: &PointerInput) -> bool {
 		None
 	} else if field::is_field(doc, target) && doc.focused() == Some(target) {
 		select::set_selection(doc, None);
-		if finger && touch::host_owned(doc, target, p.pos) {
+		if finger && doc.input.press.is_some_and(|press| press.hosted) {
 			None
 		} else {
 			field::pointer_down(doc, target, p.pos, p.clicks, p.mods.shift)

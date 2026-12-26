@@ -43,7 +43,8 @@
 //! - Where the host's text interaction edits the focused field or host text
 //!   ([`crate::Document::host_interacts`]), a press there (on the field, or
 //!   inside the host text's frame) neither moves its caret nor long-presses:
-//!   the host handles those touches. It still pans and taps.
+//!   the host handles those touches. It still pans and taps. The press that
+//!   focuses a field places its caret: the host has not seen that touch.
 //! - Contacts on distinct controls arbitrate separately. A declared
 //!   `data-gesture-drag` wins after slop on its axis (`x`, `y`, `both`) or
 //!   direction (`left`, `right`, `up`, `down`), canceling its losing

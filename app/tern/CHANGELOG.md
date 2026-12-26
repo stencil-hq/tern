@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- iPhone and iPad: the first tap in a text field left the cursor where it was instead of moving it to where you tapped
+
 ## 1.0.4
 
 ### Added

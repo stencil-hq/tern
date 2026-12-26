@@ -6130,6 +6130,43 @@ fn under_text_interaction_a_finger_leaves_the_fields_caret_to_the_host() {
 	assert_eq!(caret(&app, input), (0, 0), "the mouse places the caret");
 }
 
+/// The host's text interaction exists only once a field is focused, so it
+/// never sees the touch that focuses one: that press places the caret, and
+/// the next one on the field is the host's.
+#[test]
+fn under_text_interaction_the_tap_that_focuses_a_field_places_its_caret() {
+	let (mut app, input) = field_app();
+	app.ui.set_input_value(input, "hello");
+	app.ui.blur();
+	app.ui.update(0.0);
+	app.ui.host.caps.text_interaction = true;
+	send(&mut app, touch_down(1, 1.0, 5.0), Some(input));
+	send(&mut app, touch_up(1, 1.0, 5.0), Some(input));
+	assert_eq!(app.ui.focused(), Some(input));
+	assert_eq!(caret(&app, input), (0, 0), "where the finger went down");
+	send(&mut app, touch_down(2, 500.0, 5.0), Some(input));
+	send(&mut app, touch_up(2, 500.0, 5.0), Some(input));
+	assert_eq!(caret(&app, input), (0, 0), "the second tap is the host's");
+}
+
+/// A `PointerDown` handler focusing the field itself is still the touch
+/// that focuses it: the host has not seen it either.
+#[test]
+fn under_text_interaction_a_handler_focusing_the_field_leaves_the_caret_to_the_press() {
+	let (mut app, input) = field_app();
+	app.ui.set_input_value(input, "hello");
+	app.ui.blur();
+	app.ui.update(0.0);
+	app.ui.host.caps.text_interaction = true;
+	app.ui
+		.on(input, EventKind::PointerDown, move |doc: &mut Document, _: &mut Event| {
+			doc.focus(input);
+		});
+	send(&mut app, touch_down(1, 1.0, 5.0), Some(input));
+	send(&mut app, touch_up(1, 1.0, 5.0), Some(input));
+	assert_eq!(caret(&app, input), (0, 0), "where the finger went down");
+}
+
 /// Dragging a handle of the focused input's host text tells the app the
 /// new selection as `BeforeInput::Select`, keeping the other end.
 #[test]
