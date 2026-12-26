@@ -963,6 +963,10 @@ message Request {
     uint64 pane = 1;
     RecordAction action = 2;
     string title = 3;
+    // The recording meant (`Reply.Recording`'s `recording`, level 99): an
+    // action on one that is over leaves the one after it alone. 0: the one
+    // that runs.
+    uint64 recording = 4;
   }
   // This client hosts the live audio of the panes it shows for their
   // programs (level 82, right after its hello): a desktop Tern on another
@@ -1957,6 +1961,12 @@ message Reply {
     uint64 pane = 1;
     Phase phase = 2;
     uint64 elapsed_ms = 3;
+    // Which recording: no other of any daemon run has its number (level 99;
+    // 0 from an older daemon, and with PHASE_NONE).
+    uint64 recording = 4;
+    // With PHASE_NONE: the recording that ended, when its clip went to
+    // another window than this one (level 99; else 0).
+    uint64 elsewhere = 5;
   }
   // A recording of pane `pane` ended (`Request.Record`, level 65): its
   // clip (gzipped `.ompcast` v2 JSON lines), or why there is none
@@ -1965,6 +1975,9 @@ message Reply {
     uint64 pane = 1;
     bytes cast = 2;
     optional string error = 3;
+    // Which recording it is of (level 99; 0 from an older daemon, and when
+    // there was none).
+    uint64 recording = 4;
   }
 
   // The answer to `Request.SharedHosts` (level 54): the machine's saved

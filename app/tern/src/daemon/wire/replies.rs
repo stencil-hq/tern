@@ -684,19 +684,26 @@ pub enum Reply {
 	/// window joining while it runs.
 	Recording {
 		/// The pane.
-		pane:  u64,
+		pane:      u64,
 		/// The recording; `None`: the pane is not recorded (any more).
-		state: Option<RecordState>,
+		state:     Option<RecordState>,
+		/// The recording that ended, when its clip went to another window
+		/// than the one told; else 0, as from a daemon below
+		/// [`RECORD_ID_LEVEL`].
+		elsewhere: u64,
 	},
 	/// A recording of pane `pane` ended ([`Request::Record`]): to the window
 	/// that stopped it, or the one that started it when the pane ended it.
 	Recorded {
 		/// The pane.
-		pane:  u64,
+		pane:      u64,
+		/// Which recording ([`RecordState::recording`]): 0 when there was
+		/// none, or from a daemon below [`RECORD_ID_LEVEL`].
+		recording: u64,
 		/// The clip: gzipped `.ompcast` v2 JSON lines (empty with `error`).
-		cast:  Bytes,
+		cast:      Bytes,
 		/// Why there is no clip.
-		error: Option<String>,
+		error:     Option<String>,
 	},
 	/// Who else views the window's sessions, for one that said
 	/// [`Request::FollowViewers`] ([`VIEWERS_LEVEL`]): once someone does,

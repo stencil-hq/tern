@@ -57,7 +57,7 @@ use crate::daemon::{
 	remote::{self, ConnectError, HostSpec},
 };
 use crate::daemon::{
-	client::{Client, GitLink, LinkState},
+	client::{Client, GitLink, Interrupted, LinkState},
 	identity::Identity,
 	remote::{Service, Upgrade},
 	wire::{SharedHost, Viewers},
@@ -427,6 +427,8 @@ pub struct HostLink {
 	/// Its daemon; `None` while connecting, after a failure or (local)
 	/// without a daemon.
 	pub(super) client:      Option<Client>,
+	/// The recordings that ran as its last client went, for the next one.
+	interrupted:            Interrupted,
 }
 
 /// A host's id block and the structure the window last published there.
@@ -466,8 +468,17 @@ pub struct HostPlugins {
 impl HostLink {
 	/// A link in `state` with no daemon attached yet; `identity`: who acts
 	/// there, when known before its daemon says.
-	const fn new(state: HostState, identity: Option<Identity>) -> Self {
-		Self { state, incarnation: 0, retry_at: None, identity, rtt: None, held: None, client: None }
+	fn new(state: HostState, identity: Option<Identity>) -> Self {
+		Self {
+			state,
+			incarnation: 0,
+			retry_at: None,
+			identity,
+			rtt: None,
+			held: None,
+			client: None,
+			interrupted: Interrupted::default(),
+		}
 	}
 
 	/// Its daemon's client while attached.
@@ -514,8 +525,22 @@ impl HostLink {
 		self.incarnation += 1;
 		self.identity = Some(identity);
 		self.state = HostState::Connected;
-		if let Some(old) = self.client.replace(client) {
-			old.detach();
+		self.detach();
+		client.resume_recordings(std::mem::take(&mut self.interrupted));
+		self.client = Some(client);
+	}
+
+	/// Takes its client out, keeping the recordings that ran for the next.
+	fn take_client(&mut self) -> Option<Client> {
+		let client = self.client.take()?;
+		self.interrupted = client.interrupted_recordings();
+		Some(client)
+	}
+
+	/// Detaches its client, if any; another may take its place.
+	fn detach(&mut self) {
+		if let Some(client) = self.take_client() {
+			client.detach();
 		}
 	}
 
@@ -523,7 +548,7 @@ impl HostLink {
 	/// not failed already failed as closed (a retry reattaches it).
 	pub(super) fn lose(&mut self, remote: bool) {
 		self.incarnation += 1;
-		self.client = None;
+		self.take_client();
 		if remote && !self.failed() {
 			self.state = HostState::Failed(
 				stencil_i18n::tr!("cli.session_hosts.the_connection_closed").into_owned(),
@@ -2139,9 +2164,7 @@ impl Session {
 		host.show = Some(Show::Saved);
 		host.ids.published.clear();
 		let (spec, picked) = (host.spec.clone(), host.picked.clone());
-		if let Some(client) = host.link.client.take() {
-			client.detach();
-		}
+		host.link.detach();
 		self.drop_host_state(id);
 		if !ephemeral
 			&& let Some(spec) = &spec

@@ -275,9 +275,16 @@ pub enum RecordPhase {
 	Full,
 }
 
+/// Why a request to end a recording that is over gets no clip
+/// ([`Reply::Recorded`]'s `error`), in the words of every daemon so far.
+pub const NOT_RECORDED: &str = "the pane is not recorded";
+
 /// A pane's recording as windows hear it ([`Reply::Recording`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordState {
+	/// Which recording: no other of any daemon run has its number (0: a
+	/// daemon below [`RECORD_ID_LEVEL`], which does not say).
+	pub recording:  u64,
 	/// Where it is.
 	pub phase:      RecordPhase,
 	/// Its length as the reply was sent, paused time left out: while

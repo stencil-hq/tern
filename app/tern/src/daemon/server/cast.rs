@@ -19,6 +19,7 @@
 //! it, or its pane ends (the window that started it gets the clip).
 
 use std::{
+	collections::VecDeque,
 	io::{self, Write as _},
 	sync::Arc,
 	time::{Duration, Instant},
@@ -418,18 +419,32 @@ struct Cast {
 	size:    (u16, u16),
 }
 
+/// How many recordings that gave a clip a daemon remembers, for a discard
+/// that comes late ([`Casts::given`]).
+const GIVEN: usize = 64;
+
 /// The daemon's pane recordings, by pane, and the thread encoding them.
-#[derive(Default)]
 pub(super) struct Casts {
 	/// The recordings.
 	panes: HashMap<u64, Cast>,
 	/// The last recording's id.
 	last:  u64,
+	/// The latest recordings that gave a clip, oldest first, each with the
+	/// client that got it.
+	given: VecDeque<(u64, u64)>,
 	/// The thread's queue (`None` until the first recording).
 	jobs:  Option<Sender<Job>>,
 }
 
 impl Casts {
+	/// No recordings yet, numbered after `last`: random, so that a window
+	/// takes none for one of the daemon that ran before.
+	pub(super) fn after(last: u64) -> Self {
+		// Room to count up from there.
+		let last = last >> 1;
+		Self { panes: HashMap::default(), last, given: VecDeque::new(), jobs: None }
+	}
+
 	/// Whether pane `pane` is recorded.
 	pub(super) fn records(&self, pane: u64) -> bool {
 		self.panes.contains_key(&pane)
@@ -572,10 +587,12 @@ fn encode(jobs: &Receiver<Job>, notes: &Notes) {
 				};
 				if let Some(to) = to {
 					queue(&to, &match encoder.finish() {
-						Ok(cast) => Reply::Recorded { pane, cast: Bytes::from(cast), error: None },
+						Ok(cast) => {
+							Reply::Recorded { pane, recording: id, cast: Bytes::from(cast), error: None }
+						},
 						Err(error) => {
 							tracing::warn!(%error, pane, "cannot finish a recording");
-							failed(pane, &error.to_string())
+							failed(pane, id, &error.to_string())
 						},
 					});
 				}
@@ -616,9 +633,10 @@ fn encode(jobs: &Receiver<Job>, notes: &Notes) {
 	}
 }
 
-/// A [`Reply::Recorded`] for pane `pane` without a clip, saying `why`.
-fn failed(pane: u64, why: &str) -> Reply {
-	Reply::Recorded { pane, cast: Bytes::new(), error: Some(why.to_owned()) }
+/// A [`Reply::Recorded`] for recording `recording` (0: none) of pane `pane`
+/// without a clip, saying `why`.
+fn failed(pane: u64, recording: u64, why: &str) -> Reply {
+	Reply::Recorded { pane, recording, cast: Bytes::new(), error: Some(why.to_owned()) }
 }
 
 /// Whether `client` hears where the recordings of key `window`'s panes are.
@@ -641,36 +659,51 @@ pub(super) fn states(
 		.panes
 		.iter()
 		.filter(|&(pane, _)| panes.get(pane).is_some_and(|p| key.sees(&p.window)))
-		.map(|(&pane, cast)| Reply::Recording { pane, state: Some(cast.state(now)) })
+		.map(|(&pane, cast)| Reply::Recording { pane, state: Some(cast.state(now)), elsewhere: 0 })
 		.collect()
 }
 
 impl Cast {
 	/// Where it is at `now`, as windows hear it.
 	fn state(&self, now: Instant) -> RecordState {
-		RecordState { phase: self.phase, elapsed_ms: self.clock.ms(now) }
+		RecordState { recording: self.id, phase: self.phase, elapsed_ms: self.clock.ms(now) }
 	}
 }
 
 impl Daemon {
-	/// Applies client `from`'s [`wire::Request::Record`] for pane `pane`.
-	pub(super) fn record(&mut self, from: u64, pane: u64, action: RecordAction) {
+	/// Applies client `from`'s [`wire::Request::Record`] for pane `pane`, whose
+	/// recording `recording` it means (0: the one that runs).
+	pub(super) fn record(&mut self, from: u64, pane: u64, recording: u64, action: RecordAction) {
 		let to = self.clients.get(&from).map(|client| client.conn.tx.clone());
+		let running = self.casts.panes.get(&pane).map(|cast| cast.id);
+		let meant = recording == 0 || running == Some(recording);
 		match action {
 			RecordAction::Start { title } => {
 				if let Err(why) = self.cast_start(from, pane, title)
 					&& let Some(to) = &to
 				{
-					queue(to, &failed(pane, why));
+					queue(to, &failed(pane, 0, why));
 				}
 			},
+			// The one meant is over, and this connection may not have been
+			// there to hear that its clip went to another.
+			RecordAction::Discard if !meant => {
+				let mut given = self.casts.given.iter();
+				if given.any(|&(id, client)| id == recording && client != from)
+					&& let Some(to) = &to
+				{
+					queue(to, &failed(pane, recording, wire::NOT_RECORDED));
+				}
+			},
+			// Another that runs is left alone.
+			RecordAction::Pause | RecordAction::Resume if !meant => {},
 			RecordAction::Pause => self.cast_pause(pane),
 			RecordAction::Resume => self.cast_resume(pane),
 			RecordAction::Stop => {
-				if !self.cast_end(pane, to.clone())
+				if !(meant && self.cast_end(pane, Some(from)))
 					&& let Some(to) = &to
 				{
-					queue(to, &failed(pane, "the pane is not recorded"));
+					queue(to, &failed(pane, recording, wire::NOT_RECORDED));
 				}
 			},
 			RecordAction::Discard => {
@@ -710,7 +743,7 @@ impl Daemon {
 			.panes
 			.insert(pane, Cast { id, starter: from, clock, phase, size });
 		tracing::info!(pane, id, "pane recording started");
-		self.tell_cast(pane);
+		self.tell_cast(pane, None);
 		self.update_sleep_state(pane);
 		Ok(())
 	}
@@ -725,7 +758,7 @@ impl Daemon {
 		}
 		cast.clock.pause(Instant::now());
 		cast.phase = RecordPhase::Paused;
-		self.tell_cast(pane);
+		self.tell_cast(pane, None);
 	}
 
 	/// Resumes pane `pane`'s paused recording from a keyframe of its screen,
@@ -744,22 +777,32 @@ impl Daemon {
 		cast.size = (screen.cols(), screen.rows());
 		let job = Job::Keyframe { id: cast.id, ms: cast.clock.ms(now), key: Keyframe::of(screen) };
 		self.casts.send(job);
-		self.tell_cast(pane);
+		self.tell_cast(pane, None);
 	}
 
 	/// Ends pane `pane`'s recording, its clip going to `to`; false when it
 	/// was not recorded.
-	fn cast_end(&mut self, pane: u64, to: Option<Outbox>) -> bool {
+	fn cast_end(&mut self, pane: u64, to: Option<u64>) -> bool {
 		let Some(cast) = self.casts.panes.remove(&pane) else {
 			return false;
 		};
+		let to = to.and_then(|id| Some((id, self.clients.get(&id)?.conn.tx.clone())));
 		tracing::info!(pane, id = cast.id, kept = to.is_some(), "pane recording ended");
+		let given = to.as_ref().map(|&(client, _)| (cast.id, client));
+		if let Some(given) = given {
+			if self.casts.given.len() == GIVEN {
+				self.casts.given.pop_front();
+			}
+			self.casts.given.push_back(given);
+		}
+		// Before its clip can come from the recorder thread.
+		self.tell_cast(pane, given);
+		let to = to.map(|(_, tx)| tx);
 		if !self.casts.send(Job::End { id: cast.id, to: to.clone() })
 			&& let Some(to) = &to
 		{
-			queue(to, &failed(pane, "the daemon's recorder stopped"));
+			queue(to, &failed(pane, cast.id, "the daemon's recorder stopped"));
 		}
-		self.tell_cast(pane);
 		self.update_sleep_state(pane);
 		true
 	}
@@ -771,11 +814,7 @@ impl Daemon {
 		let Some(starter) = self.casts.panes.get(&pane).map(|cast| cast.starter) else {
 			return;
 		};
-		let to = self
-			.clients
-			.get(&starter)
-			.map(|client| client.conn.tx.clone());
-		self.cast_end(pane, to);
+		self.cast_end(pane, Some(starter));
 	}
 
 	/// Pane `pane`'s recording `id` filled at `ms` recorded
@@ -787,7 +826,7 @@ impl Daemon {
 		tracing::info!(pane, id, ms, "pane recording full");
 		cast.clock.stop_at(ms);
 		cast.phase = RecordPhase::Full;
-		self.tell_cast(pane);
+		self.tell_cast(pane, None);
 	}
 
 	/// Whether pane `pane`'s output goes into a recording now: the tee's
@@ -828,8 +867,9 @@ impl Daemon {
 		self.casts.send(job);
 	}
 
-	/// Tells pane `pane`'s windows where its recording is.
-	fn tell_cast(&self, pane: u64) {
+	/// Tells pane `pane`'s windows where its recording is; as it ends,
+	/// `given` is the recording and the client its clip goes to, if any.
+	fn tell_cast(&self, pane: u64, given: Option<(u64, u64)>) {
 		let Some(p) = self.panes.get(&pane) else {
 			return;
 		};
@@ -838,10 +878,12 @@ impl Daemon {
 			.panes
 			.get(&pane)
 			.map(|cast| cast.state(Instant::now()));
-		let reply = Reply::Recording { pane, state };
-		for client in self.clients.values() {
+		for (&id, client) in &self.clients {
 			if hears_casts(client, &p.window) {
-				client.send(&reply);
+				let elsewhere = given
+					.filter(|&(_, to)| to != id)
+					.map_or(0, |(recording, _)| recording);
+				client.send(&Reply::Recording { pane, state, elsewhere });
 			}
 		}
 	}

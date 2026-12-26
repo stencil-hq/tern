@@ -808,8 +808,9 @@ fn open_pane_menu(
 			tools.extend([Command::Find, Command::OpenScrollback, Command::Clear].map(item));
 		}
 		if super::record::offered(app, id) {
-			let (label, icon) = if super::record::recording(&app.session, id).is_some() {
-				(stencil_i18n::tr!("core.menus.stop_recording"), Icon::Stop)
+			let recorded = super::record::recording(&app.session, id).is_some();
+			let (label, icon) = if recorded {
+				(super::record::stop_label_in(app), Icon::Stop)
 			} else {
 				(stencil_i18n::tr!("core.menus.record"), Command::RecordPane.icon())
 			};
@@ -824,6 +825,20 @@ fn open_pane_menu(
 						});
 					}),
 			);
+			if recorded {
+				tools.push(
+					MenuItem::new(Command::DiscardRecording.label())
+						.lead(Command::DiscardRecording.icon())
+						.sub(keycaps(Command::DiscardRecording))
+						.danger()
+						.on_click(move |doc: &mut Document| {
+							super::defer(doc, move |app| {
+								close(app);
+								super::record::discard(app, id);
+							});
+						}),
+				);
+			}
 		}
 		tools.extend(hibernate_items(app, id));
 		if !chat {

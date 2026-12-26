@@ -407,11 +407,15 @@ fn every_message_round_trips_through_a_frame() {
 		},
 		Request::PaneSave { id: 4, pane: u64::MAX },
 		Request::PaneCredit { pane: 4, bytes: 1 << 20 },
-		Request::Record { pane: 4, action: RecordAction::Start { title: String::from("cargo ü") } },
-		Request::Record { pane: 4, action: RecordAction::Pause },
-		Request::Record { pane: 4, action: RecordAction::Resume },
-		Request::Record { pane: 4, action: RecordAction::Stop },
-		Request::Record { pane: 4, action: RecordAction::Discard },
+		Request::Record {
+			pane:      4,
+			recording: 9,
+			action:    RecordAction::Start { title: String::from("cargo ü") },
+		},
+		Request::Record { pane: 4, recording: 9, action: RecordAction::Pause },
+		Request::Record { pane: 4, recording: 9, action: RecordAction::Resume },
+		Request::Record { pane: 4, recording: 9, action: RecordAction::Stop },
+		Request::Record { pane: 4, recording: 9, action: RecordAction::Discard },
 		Request::LiveAudio,
 		Request::LiveReply {
 			pane:  4,
@@ -551,21 +555,47 @@ fn every_message_round_trips_through_a_frame() {
 			screen:    Bytes::from_static(b"\x0a\x00"),
 			history:   Bytes::new(),
 		},
-		Reply::Recording { pane: 4, state: None },
+		Reply::Recording { pane: 4, state: None, elsewhere: 0 },
+		Reply::Recording { pane: 4, state: None, elsewhere: 9 },
 		Reply::Recording {
-			pane:  4,
-			state: Some(RecordState { phase: RecordPhase::Recording, elapsed_ms: 1_500 }),
+			pane:      4,
+			state:     Some(RecordState {
+				recording:  9,
+				phase:      RecordPhase::Recording,
+				elapsed_ms: 1_500,
+			}),
+			elsewhere: 0,
 		},
 		Reply::Recording {
-			pane:  4,
-			state: Some(RecordState { phase: RecordPhase::Paused, elapsed_ms: 9 }),
+			pane:      4,
+			state:     Some(RecordState {
+				recording:  9,
+				phase:      RecordPhase::Paused,
+				elapsed_ms: 9,
+			}),
+			elsewhere: 0,
 		},
 		Reply::Recording {
-			pane:  4,
-			state: Some(RecordState { phase: RecordPhase::Full, elapsed_ms: 0 }),
+			pane:      4,
+			state:     Some(RecordState {
+				recording:  9,
+				phase:      RecordPhase::Full,
+				elapsed_ms: 0,
+			}),
+			elsewhere: 0,
 		},
-		Reply::Recorded { pane: 4, cast: Bytes::from_static(b"\x1f\x8b"), error: None },
-		Reply::Recorded { pane: 4, cast: Bytes::new(), error: Some(String::from("no such pane")) },
+		Reply::Recorded {
+			pane:      4,
+			recording: 9,
+			cast:      Bytes::from_static(b"\x1f\x8b"),
+			error:     None,
+		},
+		Reply::Recorded {
+			pane:      4,
+			recording: 9,
+			cast:      Bytes::new(),
+			error:     Some(String::from("no such pane")),
+		},
 		Reply::Viewers(Viewers {
 			keeping: vec![String::new(), String::from("can@laptop")],
 			losing:  vec![String::from("phone")],
@@ -2031,4 +2061,86 @@ fn inspect_json_embeds_the_structure_as_json() {
 	assert_eq!(json["layout"]["spaces"][0], 1);
 	let event = serde_json::to_value(Event::PaneExited { pane: 4, status: 2 }).expect("serializes");
 	assert_eq!(event, serde_json::json!({"event": "pane_exited", "pane": 4, "status": 2}));
+}
+
+/// Windows and daemons from before recordings had numbers and the daemon said
+/// where a clip went read what a daemon and a window of today send, and the
+/// other way round.
+#[test]
+fn recordings_are_read_by_and_from_peers_that_do_not_number_them() {
+	use prost::Message as _;
+
+	#[derive(Clone, PartialEq, Eq, prost::Message)]
+	struct Recording {
+		#[prost(uint64, tag = "1")]
+		pane:       u64,
+		#[prost(int32, tag = "2")]
+		phase:      i32,
+		#[prost(uint64, tag = "3")]
+		elapsed_ms: u64,
+	}
+	#[derive(Clone, PartialEq, Eq, prost::Message)]
+	struct Recorded {
+		#[prost(uint64, tag = "1")]
+		pane:  u64,
+		#[prost(bytes = "vec", tag = "2")]
+		cast:  Vec<u8>,
+		#[prost(string, optional, tag = "3")]
+		error: Option<String>,
+	}
+	#[derive(Clone, PartialEq, Eq, prost::Message)]
+	struct OldReply {
+		#[prost(message, optional, tag = "62")]
+		recording: Option<Recording>,
+		#[prost(message, optional, tag = "63")]
+		recorded:  Option<Recorded>,
+	}
+	#[derive(Clone, PartialEq, Eq, prost::Message)]
+	struct Record {
+		#[prost(uint64, tag = "1")]
+		pane:   u64,
+		#[prost(int32, tag = "2")]
+		action: i32,
+		#[prost(string, tag = "3")]
+		title:  String,
+	}
+	#[derive(Clone, PartialEq, Eq, prost::Message)]
+	struct OldRequest {
+		#[prost(message, optional, tag = "76")]
+		record: Option<Record>,
+	}
+
+	let running = |recording| {
+		let phase = RecordPhase::Paused;
+		Some(RecordState { recording, phase, elapsed_ms: 5 })
+	};
+	let clip = |recording| Reply::Recorded {
+		pane: 4,
+		recording,
+		cast: Bytes::from_static(b"clip"),
+		error: None,
+	};
+	for (new, old) in [
+		(Reply::Recording { pane: 4, state: running(9), elsewhere: 0 }, Reply::Recording {
+			pane:      4,
+			state:     running(0),
+			elsewhere: 0,
+		}),
+		(Reply::Recording { pane: 4, state: None, elsewhere: 9 }, Reply::Recording {
+			pane:      4,
+			state:     None,
+			elsewhere: 0,
+		}),
+		(clip(9), clip(0)),
+	] {
+		let read = OldReply::decode(new.encode().as_slice()).expect("an old window reads it");
+		let sent = Bytes::from(read.encode_to_vec());
+		assert_eq!(Reply::decode(sent).expect("from an old daemon"), old);
+	}
+
+	let discard = |recording| Request::Record { pane: 4, recording, action: RecordAction::Discard };
+	let new = Bytes::from(discard(9).encode());
+	let read = OldRequest::decode(new).expect("an old daemon reads it");
+	let sent = Bytes::from(read.encode_to_vec());
+	assert_eq!(Request::decode(sent).expect("from an old window"), discard(0));
 }

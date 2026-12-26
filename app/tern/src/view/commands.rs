@@ -858,6 +858,10 @@ pub enum Command {
 		keywords = "core.command_keywords.record_pane",
 	)]
 	RecordPane,
+	/// Throw the focused pane's recording away, once asked: nothing is
+	/// uploaded or saved (`record`).
+	#[key(label = "stage.record.discard_recording", icon = Icon::Trash)]
+	DiscardRecording,
 	/// Put the focused pane's program to sleep: its daemon freezes the
 	/// screen and stops the process until something wakes it (`hibernate`).
 	#[key(
@@ -1541,7 +1545,7 @@ impl Command {
 				stencil_i18n::tr!("core.commands.move_tab_down")
 			},
 			Self::RecordPane if super::record::focused_recording(app) => {
-				stencil_i18n::tr!("core.commands.stop_recording")
+				super::record::stop_label_in(app)
 			},
 			#[cfg(desktop)]
 			Self::ReportPerformance if super::report::profiling(app) => {
@@ -1783,9 +1787,10 @@ impl Command {
 			},
 			// A desktop window, signed out or in.
 			Self::SignIn => super::account::signed_out(app),
-			// A terminal whose daemon records panes (Stop recording on one
-			// recorded).
+			// A terminal whose daemon records panes (stopping the recording on
+			// one recorded).
 			Self::RecordPane => super::record::available(app),
+			Self::DiscardRecording => super::record::focused_recording(app),
 			// A live program to put to sleep.
 			Self::HibernatePane | Self::WakePane | Self::ToggleKeepAwake => {
 				app.session.focused().is_some_and(|p| {
@@ -2002,7 +2007,14 @@ impl Command {
 
 	/// Whether the command is destructive (the palette tints it).
 	pub const fn danger(self) -> bool {
-		matches!(self, Self::ClosePane | Self::CloseTab | Self::CloseSession | Self::Quit)
+		matches!(
+			self,
+			Self::ClosePane
+				| Self::CloseTab
+				| Self::CloseSession
+				| Self::Quit
+				| Self::DiscardRecording
+		)
 	}
 
 	/// Runs the command and re-renders.
@@ -2621,6 +2633,11 @@ impl Command {
 			Self::RecordPane => {
 				palette::close(app);
 				super::record::toggle_focused(app);
+				return;
+			},
+			Self::DiscardRecording => {
+				palette::close(app);
+				super::record::discard_focused(app);
 				return;
 			},
 			Self::HibernatePane => {

@@ -864,7 +864,7 @@
 
 	/* a recorded pane's control (view/record.rs `Pill`): a pill of frosted glass in the body's top-right corner, as the
    lock chip (left of it while that shows): a red dot that breathes, the length in tabular figures, then Pause or
-   Resume and Stop as bare round buttons. Paused, full ("Limit reached") or uploading, the dot stands (gray, --warn) or
+   Resume, Discard and Stop as bare round buttons. Paused, full ("Limit reached") or uploading, the dot stands (gray, --warn) or
    turns --accent and the note says so. It pops in on --out; only the pill takes the pointer. */
 	.tn-rec-host {
 		position: absolute;

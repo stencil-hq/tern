@@ -1175,6 +1175,7 @@ fn hint(action: &Action) -> String {
 		Action::Run(
 			Command::SelectAll
 			| Command::RecordPane
+			| Command::DiscardRecording
 			| Command::HibernatePane
 			| Command::WakePane
 			| Command::ToggleKeepAwake,
@@ -1316,6 +1317,7 @@ const fn topic(command: Command) -> usize {
 		| Command::MovePaneToTab
 		| Command::MovePaneToSession
 		| Command::RecordPane
+		| Command::DiscardRecording
 		| Command::HibernatePane
 		| Command::WakePane
 		| Command::ToggleKeepAwake

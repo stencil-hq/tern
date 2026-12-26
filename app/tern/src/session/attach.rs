@@ -1430,6 +1430,17 @@ impl Session {
 		self.attach_host(LOCAL, client, welcome);
 	}
 
+	/// Has this machine's daemon, its connection gone, reached again through
+	/// `client`, as a redial does.
+	#[cfg(all(test, desktop))]
+	pub(crate) fn rejoin(&mut self, client: Client, mut welcome: Welcome) {
+		welcome.layout = serde_json::to_string(&self.structure(LOCAL)).ok();
+		if let Some(host) = self.host_mut(LOCAL) {
+			host.link.lose(false);
+		}
+		self.join_host(LOCAL, client, welcome, true, None);
+	}
+
 	/// Adopts host `host`'s attached daemon: ids from its block, the
 	/// identity it reported, and its saved structure (else a fresh default
 	/// session there).

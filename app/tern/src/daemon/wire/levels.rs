@@ -215,13 +215,16 @@ use super::*;
 /// ([`Request::HistoryPage`]'s and [`Reply::History`]'s `request`).
 /// 98: why omp gave no usage report comes typed, for the window to word
 /// ([`super::super::omp::OmpFailure`], [`OMP_FAILURE_LEVEL`]).
+/// 99: recordings are numbered ([`RecordState::recording`],
+/// [`RECORD_ID_LEVEL`]), and a window hears that a clip went to another
+/// ([`Reply::Recording`]'s `elsewhere`).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 98;
+pub const VERSION: u32 = 99;
 
 /// The first level whose windows read
 /// [`OmpFailure::Failed`](super::super::omp::OmpFailure::Failed) and
@@ -378,6 +381,14 @@ pub const LOAD_LEVEL: u32 = 66;
 /// daemons from here on; it tells only windows from here on, which an older
 /// one would not understand.
 pub const RECORD_LEVEL: u32 = 65;
+
+/// The first level whose daemons say which recording they speak of
+/// ([`RecordState::recording`], [`Reply::Recorded`]).
+///
+/// An older daemon's clips name only their pane: a window works out which
+/// recordings one may be of, and has a recording it throws away sent back
+/// rather than discarded, so that the clip after it is known for its own.
+pub const RECORD_ID_LEVEL: u32 = 99;
 
 /// First window level that consumes a receipt on its live output frame.
 pub const OUTPUT_CREDIT_LEVEL: u32 = 64;

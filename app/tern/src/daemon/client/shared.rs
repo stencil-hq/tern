@@ -292,6 +292,208 @@ pub(super) struct PaneState {
 	pub(super) record:          Option<(wire::RecordState, Instant)>,
 }
 
+/// A pane's recordings as this connection heard of them.
+///
+/// A clip is written on a thread of the daemon's own: it may come after the
+/// news of recordings that followed or, from daemons up to 1.0.4, before that
+/// of its own end. The daemon says which recording it is of from
+/// [`wire::RECORD_ID_LEVEL`]. Before it, clips come in the order of their
+/// recordings, but not every recording gives this window one.
+#[derive(Default)]
+pub(super) struct Takes {
+	/// The latest heard of ([`Recording::take`]).
+	pub(super) last: u64,
+	/// The first heard of; 0 before it.
+	first:           u64,
+	/// The daemon's number of the first.
+	first_number:    u64,
+	/// The daemon's number of the latest; 0 when it does not say.
+	number:          u64,
+	/// Those from before the link dropped, this client's or that of the one
+	/// before it ([`Interrupted`]), that `first` may be, or is where the
+	/// daemon numbers them: requests about them still queued here then reach
+	/// the next connection, and so may a clip they asked for.
+	before:          Vec<u64>,
+	/// The last one this window asked to end: asked again, the daemon would
+	/// say that there is none.
+	asked:           u64,
+	/// The daemon's number of the last one asked to end, and the recording,
+	/// when the user threw it away.
+	thrown:          Option<(u64, u64)>,
+	/// The latest runs.
+	running:         bool,
+	/// Those a clip may still come of, oldest first, each with the daemon's
+	/// number.
+	owed:            VecDeque<(u64, u64)>,
+}
+
+impl Takes {
+	/// The daemon's number of recording `take` (0: it does not say) while that
+	/// is the latest; `None` once another followed.
+	pub(super) fn number(&self, take: u64) -> Option<u64> {
+		(take != 0 && take == self.last).then_some(self.number)
+	}
+
+	/// What recording `take` goes by now: one from before the link dropped is
+	/// `first` when the daemon's number says that it is the same.
+	pub(super) fn now(&self, take: u64) -> u64 {
+		if self.first != 0 && self.number != 0 && self.before.contains(&take) {
+			self.first
+		} else {
+			take
+		}
+	}
+
+	/// The user stops recording `take`, the latest, or `discards` it: whether
+	/// the daemon is still to be asked. That decides over what was asked of it
+	/// before the link dropped, but for the recordings that `undecided` picks.
+	pub(super) fn ends(
+		&mut self,
+		take: u64,
+		discards: bool,
+		undecided: impl Fn(u64) -> bool,
+	) -> bool {
+		if take == self.first {
+			self.before.retain(|&take| undecided(take));
+		}
+		let first = std::mem::replace(&mut self.asked, take) != take;
+		if first || discards {
+			self.thrown = discards.then_some((self.number, take));
+		}
+		first
+	}
+
+	/// The recording thrown away that a daemon's word that it does not record
+	/// `number` (0: it does not say) answers, if any.
+	fn undiscarded(&mut self, number: u64) -> Option<u64> {
+		self
+			.thrown
+			.take_if(|&mut (n, _)| n == number)
+			.map(|(_, take)| take)
+	}
+
+	/// The link dropped: clips on their way are lost, and a recording that
+	/// ran may come back on the next connection.
+	fn lost(&mut self) {
+		if self.first != 0 {
+			if self.last != self.first || !self.running {
+				self.before.clear();
+			}
+			if self.running {
+				self.before.push(self.last);
+			}
+		}
+		self.first = 0;
+		self.first_number = self.number;
+		self.last = 0;
+		self.running = false;
+		self.owed.clear();
+	}
+
+	/// Goes on from a client whose link was lost while the recording that the
+	/// daemon numbers `number` ran, which the window knows as `before`:
+	/// whether `first`, when heard of already, may be that one.
+	fn resume(&mut self, number: u64, before: &[u64]) -> bool {
+		let same = self.first_number == number;
+		if same {
+			self.before.splice(0..0, before.iter().copied());
+		}
+		same
+	}
+
+	/// Whether recording `take` is known to be over. One from before the
+	/// link dropped is not: it may run on.
+	pub(super) const fn is_over(&self, take: u64) -> bool {
+		self.first != 0 && take >= self.first && !(self.running && take == self.last)
+	}
+
+	/// The daemon says that recording `number` runs: a new one unless the
+	/// latest does.
+	fn runs(&mut self, number: u64) {
+		static TAKES: AtomicU64 = AtomicU64::new(1);
+		if std::mem::replace(&mut self.running, true) && self.number == number {
+			return;
+		}
+		self.last = TAKES.fetch_add(1, Ordering::Relaxed);
+		if self.first == 0 {
+			self.first = self.last;
+			self.first_number = number;
+			if self.number != number {
+				self.before.clear();
+			}
+		}
+		self.number = number;
+		self.owed.push_back((number, self.last));
+	}
+
+	/// The recordings that a clip which came may be of, oldest first: the one
+	/// numbered `number`, or without a number any still owed.
+	fn clip(&mut self, number: u64) -> Vec<u64> {
+		let mut may: Vec<u64> = if number != 0 {
+			let at = self.owed.iter().position(|&(n, _)| n == number);
+			at.and_then(|at| self.owed.remove(at))
+				.map(|(_, take)| take)
+				.into_iter()
+				.collect()
+		} else {
+			let may = self.owed.iter().map(|&(_, take)| take).collect();
+			// Clips come in order: the oldest gave this one, or gives none.
+			self.owed.pop_front();
+			if self.owed.is_empty() {
+				// The latest's, before the news that it ended.
+				self.running = false;
+			}
+			may
+		};
+		if may.first() == Some(&self.first) {
+			may.splice(0..0, self.before.iter().copied());
+		}
+		may
+	}
+}
+
+/// The recordings that ran as a client's link was lost, by pane: the daemon's
+/// number of each, and all that the window knows it as ([`Recording::take`]).
+#[derive(Debug, Default)]
+pub struct Interrupted(HashMap<u64, (u64, Vec<u64>)>);
+
+impl SessionState {
+	/// Takes out the recordings that ran, the link being lost.
+	pub(super) fn interrupted(&mut self) -> Interrupted {
+		let known = std::mem::take(&mut self.takes).into_iter();
+		Interrupted(
+			known
+				.filter_map(|(pane, mut takes)| {
+					takes.lost();
+					(!takes.before.is_empty()).then_some((pane, (takes.number, takes.before)))
+				})
+				.collect(),
+		)
+	}
+
+	/// Goes on from the client before it, whose link was lost with
+	/// `interrupted` running: the daemon may have said already which of them
+	/// run on, or that one ended.
+	pub(super) fn resume(&mut self, interrupted: Interrupted) {
+		for (pane, (number, before)) in interrupted.0 {
+			let Some(takes) = self.takes.get_mut(&pane) else {
+				self
+					.takes
+					.insert(pane, Takes { number, before, ..Takes::default() });
+				continue;
+			};
+			if !takes.resume(number, &before) {
+				continue;
+			}
+			for ended in &mut self.recorded {
+				if ended.pane == pane && ended.takes.first() == Some(&takes.first) {
+					ended.takes.splice(0..0, before.iter().copied());
+				}
+			}
+		}
+	}
+}
+
 impl PaneState {
 	/// Notes that the mirror is `cols`×`rows`, which the daemon hears now
 	/// when `sent`. True when the mirror strayed and is back at the size the
@@ -413,6 +615,8 @@ pub(super) struct SessionState {
 	pub(super) files:     Option<crate::files::client::LinkSink>,
 	/// Where canvas hub replies and link news go (`crate::canvas::client`).
 	pub(super) canvases:  Option<crate::canvas::client::LinkSink>,
+	/// Each pane's recordings ([`Takes`]).
+	pub(super) takes:     HashMap<u64, Takes>,
 	/// The recordings that ended for the window ([`Client::take_recorded`]).
 	pub(super) recorded:  Vec<Recorded>,
 	/// The remote host as its new key names it, when connecting moved it
@@ -1067,7 +1271,22 @@ impl Shared {
 				self.set_flag(pane, on, |state| &mut state.password);
 				self.notify(Capability::Session);
 			},
-			Reply::Recording { pane, state } => {
+			Reply::Recording { pane, state, elsewhere } => {
+				{
+					let mut session = self.session.lock();
+					if let Some(state) = state {
+						session.takes.entry(pane).or_default().runs(state.recording);
+					} else if let Some(known) = session.takes.get_mut(&pane) {
+						known.running = false;
+						if elsewhere != 0 {
+							let takes = known.clip(elsewhere);
+							let cast = Err(NoClip::Elsewhere);
+							session
+								.recorded
+								.push(Recorded { pane, takes, same: true, over: true, cast });
+						}
+					}
+				}
 				let mut panes = self.panes.lock();
 				match state {
 					Some(state) => {
@@ -1082,12 +1301,34 @@ impl Shared {
 				drop(panes);
 				self.notify(Capability::Session);
 			},
-			Reply::Recorded { pane, cast, error } => {
-				let cast = match error {
-					Some(error) => Err(error),
-					None => Ok(cast),
+			Reply::Recorded { pane, recording, cast, error } => {
+				let mut session = self.session.lock();
+				let known = session.takes.get_mut(&pane);
+				let mut cast = error.map_or(Ok(cast), |error| Err(NoClip::Failed(error)));
+				let (takes, over, idle) = match (&cast, known) {
+					(Err(NoClip::Failed(error)), Some(known)) if error == wire::NOT_RECORDED => {
+						let thrown = known.undiscarded(recording);
+						if thrown.is_some() {
+							cast = Err(NoClip::Undiscarded);
+						}
+						(thrown.into_iter().collect(), true, false)
+					},
+					(Ok(_), Some(known)) => {
+						let takes = known.clip(recording);
+						let idle = !known.running;
+						let over = idle || takes.last() != Some(&known.last);
+						(takes, over, idle)
+					},
+					_ => (Vec::new(), false, false),
 				};
-				self.session.lock().recorded.push(Recorded { pane, cast });
+				let same = recording != 0;
+				session
+					.recorded
+					.push(Recorded { pane, takes, same, over, cast });
+				drop(session);
+				if idle && let Some(known) = self.panes.lock().map.get_mut(&pane) {
+					known.record = None;
+				}
 				self.notify(Capability::Session);
 			},
 			Reply::Tmux { pane, view } => self.push(Update::Tmux { pane, view }),
@@ -1447,6 +1688,9 @@ impl Shared {
 	/// waited for a password or were recorded: that comes again with the
 	/// next welcome.
 	pub(in crate::daemon) fn end_pending(&self, error: &str) {
+		for takes in self.session.lock().takes.values_mut() {
+			takes.lost();
+		}
 		let failed_restarts: Vec<(u64, u64)> = {
 			let mut panes = self.panes.lock();
 			panes.checkpoint = None;

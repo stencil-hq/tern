@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Discard recording**: throw a pane recording away instead of uploading it, from the pane menu, the palette or the recording's own control
+
+### Fixed
+
+- Stop recording in the pane menu and the palette did not say that it uploads the clip
+
+#### iOS & Android
+
+- Stopping a recording on a phone promised an upload
+
 ## 1.0.4
 
 ### Added

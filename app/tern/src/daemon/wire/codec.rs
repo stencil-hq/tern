@@ -309,7 +309,7 @@ impl From<&Request> for pb::Request {
 			&Request::PaneCredit { pane, bytes } => {
 				Kind::PaneCredit(request::PaneCredit { pane, bytes })
 			},
-			Request::Record { pane, action } => {
+			Request::Record { pane, recording, action } => {
 				let (action, title) = match action {
 					RecordAction::Start { title } => (request::RecordAction::Start, title.clone()),
 					RecordAction::Pause => (request::RecordAction::Pause, String::new()),
@@ -317,7 +317,12 @@ impl From<&Request> for pb::Request {
 					RecordAction::Stop => (request::RecordAction::Stop, String::new()),
 					RecordAction::Discard => (request::RecordAction::Discard, String::new()),
 				};
-				Kind::Record(request::Record { pane: *pane, action: action as i32, title })
+				Kind::Record(request::Record {
+					pane: *pane,
+					action: action as i32,
+					title,
+					recording: *recording,
+				})
 			},
 			Request::LiveAudio => Kind::LiveAudio(request::LiveAudio {}),
 			Request::LiveReply { pane, call, op, sdp, error } => Kind::LiveReply(request::LiveReply {
@@ -590,8 +595,9 @@ impl TryFrom<pb::Request> for Request {
 			Kind::PaneSave(m) => Self::PaneSave { id: m.id, pane: m.pane },
 			Kind::PaneCredit(m) => Self::PaneCredit { pane: m.pane, bytes: m.bytes },
 			Kind::Record(m) => Self::Record {
-				pane:   m.pane,
-				action: match enum_of(m.action, request::RecordAction::Unspecified)? {
+				pane:      m.pane,
+				recording: m.recording,
+				action:    match enum_of(m.action, request::RecordAction::Unspecified)? {
 					request::RecordAction::Start => RecordAction::Start { title: m.title },
 					request::RecordAction::Pause => RecordAction::Pause,
 					request::RecordAction::Resume => RecordAction::Resume,
@@ -979,22 +985,29 @@ impl From<&Reply> for pb::Reply {
 					history:   history.clone(),
 				})
 			},
-			&Reply::Recording { pane, state } => {
+			&Reply::Recording { pane, state, elsewhere } => {
 				use reply::recording::Phase;
-				let (phase, elapsed_ms) = state.map_or((Phase::None, 0), |state| {
+				let (phase, elapsed_ms, recording) = state.map_or((Phase::None, 0, 0), |state| {
 					let phase = match state.phase {
 						RecordPhase::Recording => Phase::Recording,
 						RecordPhase::Paused => Phase::Paused,
 						RecordPhase::Full => Phase::Full,
 					};
-					(phase, state.elapsed_ms)
+					(phase, state.elapsed_ms, state.recording)
 				});
-				Kind::Recording(reply::Recording { pane, phase: phase as i32, elapsed_ms })
+				Kind::Recording(reply::Recording {
+					pane,
+					phase: phase as i32,
+					elapsed_ms,
+					recording,
+					elsewhere,
+				})
 			},
-			Reply::Recorded { pane, cast, error } => Kind::Recorded(reply::Recorded {
-				pane:  *pane,
-				cast:  cast.clone(),
-				error: error.clone(),
+			Reply::Recorded { pane, recording, cast, error } => Kind::Recorded(reply::Recorded {
+				pane:      *pane,
+				cast:      cast.clone(),
+				error:     error.clone(),
+				recording: *recording,
 			}),
 			Reply::LiveCall { pane, call, ask } => {
 				let (sdp, muted) = match ask {
@@ -1244,11 +1257,21 @@ impl TryFrom<pb::Reply> for Reply {
 					Phase::Full => Some(RecordPhase::Full),
 				};
 				Self::Recording {
-					pane:  m.pane,
-					state: phase.map(|phase| RecordState { phase, elapsed_ms: m.elapsed_ms }),
+					pane:      m.pane,
+					state:     phase.map(|phase| RecordState {
+						recording: m.recording,
+						phase,
+						elapsed_ms: m.elapsed_ms,
+					}),
+					elsewhere: m.elsewhere,
 				}
 			},
-			Kind::Recorded(m) => Self::Recorded { pane: m.pane, cast: m.cast, error: m.error },
+			Kind::Recorded(m) => Self::Recorded {
+				pane:      m.pane,
+				recording: m.recording,
+				cast:      m.cast,
+				error:     m.error,
+			},
 			Kind::LiveCall(m) => Self::LiveCall {
 				pane: m.pane,
 				call: m.call,

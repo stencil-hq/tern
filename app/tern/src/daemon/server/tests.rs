@@ -6397,7 +6397,7 @@ fn a_recorded_pane_gives_a_v2_clip_without_what_it_wrote_while_paused() {
 	let rx = hello_at(&mut daemon, 1, wire::VERSION);
 	heard(&rx);
 	let record = |daemon: &mut Daemon, action| {
-		daemon.note(Note::Request(1, Request::Record { pane: 7, action }));
+		daemon.note(Note::Request(1, Request::Record { pane: 7, recording: 0, action }));
 	};
 	record(&mut daemon, RecordAction::Start { title: String::from("demo") });
 	written(&mut daemon, 7, b"before \xc3");
@@ -6410,7 +6410,7 @@ fn a_recorded_pane_gives_a_v2_clip_without_what_it_wrote_while_paused() {
 	let phases: Vec<_> = heard(&rx)
 		.into_iter()
 		.filter_map(|reply| match reply {
-			Reply::Recording { pane: 7, state } => Some(state.map(|state| state.phase)),
+			Reply::Recording { pane: 7, state, .. } => Some(state.map(|state| state.phase)),
 			_ => None,
 		})
 		.collect();
@@ -6430,8 +6430,8 @@ fn a_recorded_pane_gives_a_v2_clip_without_what_it_wrote_while_paused() {
 		let mut stream = bytes.as_ref();
 		let payload = wire::read_frame(&mut stream).expect("one whole frame");
 		match Reply::decode(Bytes::from(payload)).expect("decodes") {
-			Reply::Recording { pane: 7, state: None } => ended = true,
-			Reply::Recorded { pane: 7, cast, error: None } => break cast,
+			Reply::Recording { pane: 7, state: None, .. } => ended = true,
+			Reply::Recorded { pane: 7, cast, error: None, .. } => break cast,
 			other => assert!(!matches!(other, Reply::Recorded { .. }), "{other:?}"),
 		}
 	};
@@ -6481,6 +6481,57 @@ fn a_recorded_pane_gives_a_v2_clip_without_what_it_wrote_while_paused() {
 		surfaces:   false,
 	});
 	assert!(shown.contains("before éunseen"), "{shown:?}");
+}
+
+/// A discarded recording gives no clip to any window: the first one to come
+/// is that of the recording after it.
+#[test]
+fn a_discarded_recording_gives_no_clip() {
+	use std::io::Read as _;
+
+	use wire::RecordAction;
+
+	let (_, notes) = channel().unwrap();
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let rx = hello_at(&mut daemon, 1, wire::VERSION);
+	heard(&rx);
+	let record = |daemon: &mut Daemon, action| {
+		daemon.note(Note::Request(1, Request::Record { pane: 7, recording: 0, action }));
+	};
+	record(&mut daemon, RecordAction::Start { title: String::from("discarded") });
+	written(&mut daemon, 7, b"secret");
+	record(&mut daemon, RecordAction::Discard);
+	let replies = heard(&rx);
+	assert!(
+		replies
+			.iter()
+			.any(|r| matches!(r, Reply::Recording { pane: 7, state: None, .. })),
+		"the windows heard it ended: {replies:?}"
+	);
+
+	record(&mut daemon, RecordAction::Start { title: String::from("kept") });
+	record(&mut daemon, RecordAction::Stop);
+	let cast = loop {
+		let frame = rx
+			.recv_timeout(Duration::from_secs(10))
+			.expect("the clip in time");
+		let bytes = frame.into_bytes();
+		let mut stream = bytes.as_ref();
+		let payload = wire::read_frame(&mut stream).expect("one whole frame");
+		if let Reply::Recorded { cast, error, .. } =
+			Reply::decode(Bytes::from(payload)).expect("decodes")
+		{
+			assert_eq!(error, None);
+			break cast;
+		}
+	};
+	let mut text = String::new();
+	flate2::read::GzDecoder::new(cast.as_ref())
+		.read_to_string(&mut text)
+		.expect("a gzipped clip");
+	let header = text.lines().next().expect("a header");
+	assert!(header.contains("kept") && !header.contains("discarded"), "{header}");
 }
 
 /// A screen that takes TSP surfaces.
@@ -8111,4 +8162,158 @@ fn an_older_window_hears_a_large_ui_entry_failed() {
 		assert_eq!(old.plugins[1].status, Status::Ready);
 		assert_eq!(old.plugins[1].ui.len(), 1);
 	}
+}
+
+/// A discard names the recording it is of: one that arrives once another
+/// recording runs leaves that alone, whose clip carries its number.
+#[test]
+fn a_discard_of_an_earlier_recording_leaves_the_running_one() {
+	use wire::RecordAction;
+
+	let (_, notes) = channel().unwrap();
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let rx = hello_at(&mut daemon, 1, wire::VERSION);
+	let record = |daemon: &mut Daemon, recording, action| {
+		daemon.note(Note::Request(1, Request::Record { pane: 7, recording, action }));
+	};
+	let start = |daemon: &mut Daemon| {
+		heard(&rx);
+		record(daemon, 0, RecordAction::Start { title: String::new() });
+		heard(&rx)
+			.into_iter()
+			.find_map(|reply| match reply {
+				Reply::Recording { pane: 7, state: Some(state), .. } => Some(state.recording),
+				_ => None,
+			})
+			.expect("a recording")
+	};
+	let first = start(&mut daemon);
+	record(&mut daemon, first, RecordAction::Discard);
+	let second = start(&mut daemon);
+	assert_ne!(first, second);
+	record(&mut daemon, first, RecordAction::Discard);
+	assert_eq!(heard(&rx), [], "the second runs on");
+
+	record(&mut daemon, second, RecordAction::Stop);
+	let recorded = loop {
+		let frame = rx
+			.recv_timeout(Duration::from_secs(10))
+			.expect("the clip in time");
+		let bytes = frame.into_bytes();
+		let mut stream = bytes.as_ref();
+		let payload = wire::read_frame(&mut stream).expect("one whole frame");
+		if let Reply::Recorded { recording, error, .. } =
+			Reply::decode(Bytes::from(payload)).expect("decodes")
+		{
+			break (recording, error);
+		}
+	};
+	assert_eq!(recorded, (second, None));
+}
+
+/// A recording ends with its clip going to one window: the others hear so,
+/// which may have a discard of it on its way, and one that asks late, even
+/// over a connection that was not there then, hears that it was over.
+#[test]
+fn the_other_windows_hear_that_a_clip_went_elsewhere() {
+	use wire::RecordAction;
+
+	// Client 1 starts it; the one that stops it, else the program exits.
+	for stopped_by in [Some(1), Some(2), None] {
+		let (_, notes) = channel().unwrap();
+		let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+		fed_pane(&mut daemon, 7, "");
+		let windows = [1, 2].map(|id| (id, hello_at(&mut daemon, id, wire::VERSION)));
+		let old = hello_at(&mut daemon, 3, wire::RECORD_ID_LEVEL - 1);
+		let record = |daemon: &mut Daemon, from, recording, action| {
+			daemon.note(Note::Request(from, Request::Record { pane: 7, recording, action }));
+		};
+		record(&mut daemon, 1, 0, RecordAction::Start { title: String::new() });
+		let number = windows
+			.iter()
+			.flat_map(|(_, rx)| heard(rx))
+			.find_map(|reply| match reply {
+				Reply::Recording { pane: 7, state: Some(state), .. } => Some(state.recording),
+				_ => None,
+			})
+			.expect("a recording");
+		match stopped_by {
+			Some(id) => record(&mut daemon, id, number, RecordAction::Stop),
+			None => daemon.cast_ended(7),
+		}
+		let gets = stopped_by.unwrap_or(1);
+		for (id, rx) in &windows {
+			let ended = heard(rx).into_iter().find_map(|reply| match reply {
+				Reply::Recording { pane: 7, state: None, elsewhere } => Some(elsewhere),
+				_ => None,
+			});
+			let elsewhere = if *id == gets { 0 } else { number };
+			assert_eq!(ended, Some(elsewhere), "window {id}, stopped by {stopped_by:?}");
+		}
+
+		let late = (4, hello_at(&mut daemon, 4, wire::VERSION));
+		heard(&late.1);
+		heard(&old);
+		for (from, rx) in windows.iter().chain([&late]) {
+			let (from, told) = (*from, *from != gets);
+			record(&mut daemon, from, number, RecordAction::Discard);
+			let said = heard(rx).into_iter().find_map(|reply| match reply {
+				Reply::Recorded { recording, error: Some(error), .. } => Some((recording, error)),
+				_ => None,
+			});
+			let over = told.then(|| (number, wire::NOT_RECORDED.to_owned()));
+			assert_eq!(said, over, "window {from}, stopped by {stopped_by:?}");
+		}
+		// One that does not number them never heard an answer to it.
+		record(&mut daemon, 3, 0, RecordAction::Discard);
+		assert_eq!(heard(&old), []);
+	}
+}
+
+/// A daemon is replaced while the link is down, with a discard still on its
+/// way: the clip of the first recording of the new one is that one's alone,
+/// though each daemon records its first.
+#[cfg(desktop)]
+#[test]
+fn a_recording_of_a_replaced_daemon_is_not_taken_for_a_discarded_one() {
+	use wire::RecordAction;
+
+	let (client, _sent) = crate::daemon::client::recording(wire::VERSION, None);
+	let run = || {
+		let (_, notes) = channel().unwrap();
+		let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+		fed_pane(&mut daemon, 7, "");
+		let rx = hello_at(&mut daemon, 1, wire::VERSION);
+		let action = RecordAction::Start { title: String::new() };
+		daemon.note(Note::Request(1, Request::Record { pane: 7, recording: 0, action }));
+		for reply in heard(&rx) {
+			if matches!(reply, Reply::Recording { .. }) {
+				client.hear(reply);
+			}
+		}
+		let take = client.recording(7).expect("a recording").take;
+		(daemon, rx, take)
+	};
+	let (_replaced, _, discarded) = run();
+	client
+		.record(7, discarded, RecordAction::Discard, |_| false)
+		.expect("sent");
+	client.drop_link();
+	let (mut daemon, rx, next) = run();
+	daemon.cast_ended(7);
+	let clip = loop {
+		let frame = rx
+			.recv_timeout(Duration::from_secs(10))
+			.expect("the clip in time");
+		let bytes = frame.into_bytes();
+		let mut stream = bytes.as_ref();
+		let payload = wire::read_frame(&mut stream).expect("one whole frame");
+		client.hear(Reply::decode(Bytes::from(payload)).expect("decodes"));
+		if let Some(clip) = client.take_recorded().pop() {
+			break clip;
+		}
+	};
+	assert!(clip.cast.is_ok(), "{clip:?}");
+	assert_eq!(clip.takes, [next]);
 }

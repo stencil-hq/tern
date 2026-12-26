@@ -34,6 +34,7 @@ mod plugin_resize;
 mod plugins;
 mod quick_chat;
 mod read_dwell;
+mod record_pane;
 mod remote;
 mod retro;
 mod sound_in_front;

@@ -805,9 +805,12 @@ pub enum Request {
 	/// the pane ends it, gets the clip ([`Reply::Recorded`]).
 	Record {
 		/// The pane.
-		pane:   u64,
+		pane:      u64,
+		/// The recording meant ([`RecordState::recording`]): nothing is done
+		/// to another. 0: the one that runs.
+		recording: u64,
 		/// What to do.
-		action: RecordAction,
+		action:    RecordAction,
 	},
 	/// This client hosts the live audio of the panes it shows for their
 	/// programs (right after its hello; [`LIVE_AUDIO_LEVEL`]): a desktop

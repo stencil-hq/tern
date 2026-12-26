@@ -104,6 +104,7 @@ use profile_session::Followed;
 pub use profile_session::ProfileSession;
 pub use screen_session::ScreenSession;
 use screen_session::Shown;
+pub use shared::Interrupted;
 pub(super) use shared::Shared;
 use shared::{Delivery, Offer, PaneLink, Pending};
 pub(super) use socket::*;
@@ -170,6 +171,8 @@ pub struct SavedPane {
 /// ([`Client::recording`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Recording {
+	/// Which one: no other recording this process heard of has its number.
+	pub take:    u64,
 	/// Where it is.
 	pub phase:   wire::RecordPhase,
 	/// Its length now, paused time left out: it grows while
@@ -182,10 +185,32 @@ pub struct Recording {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recorded {
 	/// The pane.
-	pub pane: u64,
+	pub pane:  u64,
+	/// The recordings the clip may be of ([`Recording::take`]), oldest first:
+	/// one from a daemon that says which ([`wire::RECORD_ID_LEVEL`]). None
+	/// without a clip.
+	pub takes: Vec<u64>,
+	/// Whether those are one recording, heard of anew each time the link
+	/// came back; else the clip is of one of them.
+	pub same:  bool,
+	/// Whether those are all over. The newest may still run where the daemon
+	/// does not say which the clip is of.
+	pub over:  bool,
 	/// The clip (gzipped `.ompcast` v2 JSON lines, as live.omp.sh takes
 	/// it), or why there is none.
-	pub cast: Result<Bytes, String>,
+	pub cast:  Result<Bytes, NoClip>,
+}
+
+/// Why a recording that ended gives this window no clip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoClip {
+	/// It went to another window.
+	Elsewhere,
+	/// The recording was over before the daemon heard that the user threw it
+	/// away: its clip may be anywhere.
+	Undiscarded,
+	/// What went wrong.
+	Failed(String),
 }
 
 /// How long a restarting daemon gets to see the windows it told leave
@@ -1470,21 +1495,59 @@ impl Client {
 		}
 	}
 
-	/// Starts, pauses, resumes, stops or discards pane `pane`'s recording
+	/// Starts recording pane `pane`, or pauses, resumes, stops or discards its
+	/// recording `take` ([`Recording::take`]; starting, any)
 	/// ([`Request::Record`], fire-and-forget): [`Client::recording`] follows
 	/// where it is, and a stopped one's clip comes to
 	/// [`Client::take_recorded`] (as does why a start failed).
 	///
+	/// `undecided` picks the recordings the user is still asked about: one from
+	/// before the link dropped stays among those the clip of a stopped one may
+	/// be of ([`Recorded::takes`]).
+	///
 	/// # Errors
 	/// When the daemon is older than [`wire::RECORD_LEVEL`].
-	pub fn record(&self, pane: u64, action: wire::RecordAction) -> io::Result<()> {
+	pub fn record(
+		&self,
+		pane: u64,
+		take: u64,
+		action: wire::RecordAction,
+		undecided: impl Fn(u64) -> bool,
+	) -> io::Result<()> {
 		if self.shared.level() < wire::RECORD_LEVEL {
 			return Err(io::Error::new(
 				io::ErrorKind::Unsupported,
 				stencil_i18n::tr!("daemon.client.session_too_old_record_panes_restart",).into_owned(),
 			));
 		}
-		self.shared.send(&Request::Record { pane, action });
+		let stops = matches!(action, wire::RecordAction::Stop);
+		let discards = matches!(action, wire::RecordAction::Discard);
+		// A daemon that does not number its clips sends back one to discard,
+		// for the window to drop: known to come, it is not taken for the clip
+		// of the next recording.
+		let action = match action {
+			wire::RecordAction::Discard if self.shared.level() < wire::RECORD_ID_LEVEL => {
+				wire::RecordAction::Stop
+			},
+			action => action,
+		};
+		let recording = if matches!(action, wire::RecordAction::Start { .. }) {
+			0
+		} else {
+			let mut session = self.shared.session.lock();
+			let known = session.takes.get_mut(&pane);
+			// Over, and another may run: that one is not meant.
+			let Some((takes, number)) = known.and_then(|t| t.number(take).map(|n| (t, n))) else {
+				return Ok(());
+			};
+			if (stops || discards) && !takes.ends(take, discards, |take| stops && undecided(take)) {
+				return Ok(());
+			}
+			number
+		};
+		self
+			.shared
+			.send(&Request::Record { pane, recording, action });
 		Ok(())
 	}
 
@@ -1505,7 +1568,38 @@ impl Client {
 		if state.phase == wire::RecordPhase::Recording {
 			elapsed += heard.elapsed();
 		}
-		Some(Recording { phase: state.phase, elapsed })
+		let take = self.shared.session.lock().takes.get(&pane)?.last;
+		Some(Recording { take, phase: state.phase, elapsed })
+	}
+
+	/// What pane `pane`'s recording `take` ([`Recording::take`]) goes by now:
+	/// one that ran on as the link dropped comes back under another number.
+	/// `take` itself while the link is down, or when the daemon does not say
+	/// that it is the same one ([`wire::RECORD_ID_LEVEL`]).
+	pub fn recording_now(&self, pane: u64, take: u64) -> u64 {
+		let session = self.shared.session.lock();
+		session.takes.get(&pane).map_or(take, |t| t.now(take))
+	}
+
+	/// Whether pane `pane`'s recording `take` ([`Recording::take`]) is known
+	/// to be over. Not once the link dropped while it ran: the daemon may
+	/// still record it, under another number ([`Client::recording_now`]).
+	pub fn recording_over(&self, pane: u64, take: u64) -> bool {
+		let session = self.shared.session.lock();
+		session.takes.get(&pane).is_some_and(|t| t.is_over(take))
+	}
+
+	/// Takes the recordings that ran out of this client, whose link is lost,
+	/// for the one that takes its place ([`Client::resume_recordings`]).
+	pub(crate) fn interrupted_recordings(&self) -> Interrupted {
+		self.shared.session.lock().interrupted()
+	}
+
+	/// Goes on from the client this one takes the place of: a recording it
+	/// knew that the daemon numbers the same is that one
+	/// ([`Client::recording_now`]).
+	pub(crate) fn resume_recordings(&self, interrupted: Interrupted) {
+		self.shared.session.lock().resume(interrupted);
 	}
 
 	/// The recordings that ended for this window since the last call, oldest
@@ -1804,6 +1898,13 @@ impl Client {
 	#[cfg(all(test, desktop))]
 	pub(crate) fn hear(&self, reply: Reply) {
 		self.shared.apply(reply);
+	}
+
+	/// Its link drops, as a network link's does before it reconnects (window
+	/// tests).
+	#[cfg(all(test, desktop))]
+	pub(crate) fn drop_link(&self) {
+		self.shared.end_pending("the connection dropped");
 	}
 
 	/// Closes this window for good, not as the app quits: unless another

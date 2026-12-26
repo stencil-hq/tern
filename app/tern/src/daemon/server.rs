@@ -1182,7 +1182,7 @@ impl Daemon {
 			kernels: notebooks::Kernels::default(),
 			sqlites: sqlite::Feeds::default(),
 			recordings: recordings::Recordings::default(),
-			casts: cast::Casts::default(),
+			casts: cast::Casts::after(epoch()),
 			watch: watch::Watch::default(),
 			epoch: epoch(),
 			feed: Feed::default(),
@@ -2856,7 +2856,7 @@ impl Daemon {
 			Request::PushRevoke { .. } | Request::Presence { .. } => {},
 			Request::Sync { pane, epoch, have } => self.sync(from, pane, epoch, have),
 			Request::PaneCredit { pane, bytes } => self.pane_credit(from, pane, bytes),
-			Request::Record { pane, action } => self.record(from, pane, action),
+			Request::Record { pane, recording, action } => self.record(from, pane, recording, action),
 			Request::HistoryPage { pane, before, max, generation, request } => {
 				self.history_page(from, pane, before, max, generation, request);
 			},
