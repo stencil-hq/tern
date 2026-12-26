@@ -2325,7 +2325,7 @@ pub fn mark_typed() {
 /// Whether a person typed the `tern` launching this window, in a shell (its
 /// standard input a terminal) or, on Windows, anywhere `tern.com` runs
 /// ([`mark_typed`]).
-fn typed() -> bool {
+pub(crate) fn typed() -> bool {
 	#[cfg(any(windows, unix))]
 	if TYPED.load(Ordering::Relaxed) {
 		return true;
