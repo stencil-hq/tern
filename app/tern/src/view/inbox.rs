@@ -2804,11 +2804,8 @@ mod tests {
 		let mut app = app(Layout::Studio, TabOrientation::Vertical);
 		let foot = foot_button(&app).expect("a foot badge");
 		let bar = badge_button(&app).expect("a bar badge");
-		assert!(
-			app.ui
-				.inclusive_ancestors(foot)
-				.any(|n| n == app.regions.sidebar)
-		);
+		let row = child(&app.ui, super::super::vtabs::foot(&app), "tn-vt-find");
+		assert_eq!(app.ui.parent(foot), Some(row));
 		assert_eq!(bell(&app), app.ui.children(foot).first().copied());
 		assert_ne!(foot, bar);
 
