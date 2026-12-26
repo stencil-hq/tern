@@ -1960,3 +1960,30 @@ fn code_blocks_highlight_in_the_background() {
 		"an unknown language stays plain"
 	);
 }
+
+/// How far right of the document's left edge its leftmost glyph starts.
+fn leftmost_glyph(src: &str) -> f32 {
+	let (mut doc, md) = mount(src);
+	doc.glyph_info(md)
+		.iter()
+		.map(|glyph| glyph.position.x)
+		.reduce(f32::min)
+		.expect("a drawn glyph")
+}
+
+/// Numbers of several digits start no further left than a single digit does,
+/// so they stay inside whatever box holds the list.
+#[test]
+fn wide_list_numbers_stay_inside_the_list() {
+	let list = |first: usize, last: usize| {
+		(first..=last).fold(String::new(), |mut src, n| {
+			let _ = writeln!(src, "{n}. item");
+			src
+		})
+	};
+	let single = leftmost_glyph(&list(1, 9));
+	for (first, last) in [(1, 10), (98, 100), (9999, 10000)] {
+		let wide = leftmost_glyph(&list(first, last));
+		assert!(wide >= single - 0.5, "{last} starts at {wide}, a single digit at {single}");
+	}
+}

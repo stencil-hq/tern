@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Numbers in long Markdown lists ran into or past the edge of their message from 10 up
+
 ## 1.0.4
 
 ### Added
