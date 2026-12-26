@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Plugins: `luau-lsp` rejected correctly typed `tern.on` handlers for events such as `window_start` and `focus`
+
 ## 1.0.4
 
 ### Added
