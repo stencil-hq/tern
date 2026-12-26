@@ -336,14 +336,34 @@ export function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
    return out;
 }
 
+/** Whether `key` and `value` form a parameter. */
+function isParam(key: Uint8Array, value: Uint8Array): boolean {
+   return key.length > 0 && key.every(keyByte) && value.every(valueByte);
+}
+
 /** One APC string: `ESC _ tsp;<verb>;<params>;<body> ESC \`. */
 function apc(verb: string, params: readonly Param[], body: Uint8Array): Uint8Array {
+   if (verb === '' || !encoder.encode(verb).every(valueByte)) {
+      throw new RangeError(`invalid TSP verb ${JSON.stringify(verb)}`);
+   }
    let head = `${verb};`;
-   for (const [key, value] of params) head += `${key}=${value};`;
+   for (const [key, value] of params) {
+      if (!isParam(encoder.encode(key), encoder.encode(value))) {
+         throw new RangeError(
+            `invalid TSP parameter ${JSON.stringify(key)}=${JSON.stringify(value)}`
+         );
+      }
+      head += `${key}=${value};`;
+   }
    return concatBytes([APC_START, encoder.encode(head), body, ST]);
 }
 
-/** Frames `body` as one message of `verb`, chunked when it is over the limit. */
+/**
+ * Frames `body` as one message of `verb`, chunked when it is over the limit.
+ * Throws a `RangeError` for a verb, parameter or used chunk id that would
+ * break the framing: keys are `[A-Za-z0-9_-]+`, verbs and values printable
+ * ASCII without spaces or `;`.
+ */
 export function encodeMessage(
    verb: string,
    body: string | Uint8Array,
@@ -387,7 +407,10 @@ export function blobId(bytes: Uint8Array): string {
    return createHash('sha256').update(bytes).digest('hex');
 }
 
-/** Encodes a blob (`b`); throws a `RangeError` for more than 16 MiB. */
+/**
+ * Encodes a blob (`b`); throws a `RangeError` for more than 16 MiB or a
+ * `mime` with spaces, `;` or anything but printable ASCII.
+ */
 export function encodeBlob(
    bytes: Uint8Array,
    mime?: string,
@@ -1022,7 +1045,7 @@ export function splitMessage(inner: Uint8Array): SplitMessage | null {
       if (eq <= 0) break;
       const key = segment.subarray(0, eq);
       const value = segment.subarray(eq + 1);
-      if (!key.every(keyByte) || !value.every(valueByte)) break;
+      if (!isParam(key, value)) break;
       params.push([decoder.decode(key), decoder.decode(value)]);
       pos += len + 1;
    }

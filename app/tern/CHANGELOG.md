@@ -13,6 +13,18 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Breaking Changes
+
+#### Plugins
+
+- Go SDK: `tern.Encode` also returns an error, `tern.ErrInvalidHeader` for a verb or parameter that can't be framed
+
+### Fixed
+
+#### Plugins
+
+- Go, Python and TypeScript SDKs: a blob's MIME type could inject terminal escapes or garble the blob; types with spaces, `;` or control characters are now refused
+
 ## 1.0.4
 
 ### Added

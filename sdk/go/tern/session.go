@@ -637,7 +637,10 @@ func (s *Session) sendLocked(verb string, params []Param, body []byte, trailer s
 	if len(body) > s.caps.APC {
 		s.chunks++
 	}
-	out := Encode(verb, params, body, s.caps.APC, chunkID(s.chunks))
+	out, err := Encode(verb, params, body, s.caps.APC, chunkID(s.chunks))
+	if err != nil {
+		return err
+	}
 	out = append(out, trailer...)
 	if verb == VerbBlob {
 		s.rec.recordString("out", verb, params, string(body))
@@ -668,7 +671,10 @@ func (s *Session) sendJSON(verb string, v any) error {
 	return s.sendLocked(verb, nil, body, "")
 }
 
-// Blob sends data once per session and returns its id for image nodes.
+// Blob sends data once per session and returns its id for image nodes. It
+// returns ErrInvalidHeader, sending nothing, for a mime with spaces, ';' or
+// anything but printable ASCII: pass "text/plain", not
+// "text/plain; charset=utf-8".
 func (s *Session) Blob(data []byte, mime string) (string, error) {
 	if len(data) > MaxBlob {
 		return "", ErrBlobTooLarge

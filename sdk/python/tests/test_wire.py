@@ -55,6 +55,30 @@ def test_oversized_blob_is_refused() -> None:
     assert wire.blob_id(b"") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
+UNFRAMABLE = ["image/png\x1b\\\x1b]52;c;eA==\x07", "text/plain; charset=utf-8", "a;b", "a b", "a\x7f", "é", "\ud800"]
+
+
+@pytest.mark.parametrize("text", UNFRAMABLE)
+def test_headers_that_break_framing_are_refused(text: str) -> None:
+    with pytest.raises(ValueError):
+        wire.blob(b"hi", text).encode()
+    with pytest.raises(ValueError):
+        wire.encode(text, b"{}")
+    with pytest.raises(ValueError):
+        wire.encode("f", b"{}", [(text, "v")])
+    with pytest.raises(ValueError):
+        wire.encode("f", b"0123456789ab", limit=10, chunk=text)
+
+
+def test_header_bounds() -> None:
+    for verb, key in (("", "k"), ("f", ""), ("f", "a=b")):
+        with pytest.raises(ValueError):
+            wire.encode(verb, b"{}", [(key, "v")])
+    params = (("A-z_9", "!~=:<"), ("empty", ""))
+    message = wire.split(wire.encode("b", b"aGk=", params)[len(b"\x1b_tsp;") : -len(wire.ST)])
+    assert message == wire.Message("b", params, b"aGk=")
+
+
 def test_events_are_typed_and_tolerate_bad_fields() -> None:
     e = wire.decode_event(
         {"ev": "action", "sf": "s1", "id": "go", "act": "sort", "value": "name", "mods": ["shift", 3]}

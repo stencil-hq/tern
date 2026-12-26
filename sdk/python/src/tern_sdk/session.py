@@ -715,9 +715,10 @@ class Session:
     # -- output
 
     def _send(self, message: Outgoing, *, extra: bytes = b"") -> None:
+        data = message.encode(limit=self.caps.apc, chunk=self._chunk_ids) + extra
         if self._recorder is not None:
             self._recorder.record("out", message.verb, message.params, message.payload)
-        self._writer.write(message.encode(limit=self.caps.apc, chunk=self._chunk_ids) + extra)
+        self._writer.write(data)
 
     def write(self, data: bytes) -> None:
         """Writes raw bytes to the terminal, in order with TSP messages."""
@@ -780,7 +781,12 @@ class Session:
         return surface
 
     def blob(self, data: bytes, mime: str | None = None) -> str:
-        """Sends a blob once per session and returns its id (SHA-256 hex)."""
+        """Sends a blob once per session and returns its id (SHA-256 hex).
+
+        Raises `ValueError`, sending nothing, for more than 16 MiB or a `mime`
+        with spaces, `;` or anything but printable ASCII: pass `text/plain`,
+        not `text/plain; charset=utf-8`.
+        """
         id = wire.blob_id(data)
         if id not in self._blobs_sent:
             self._send(wire.blob(data, mime))

@@ -76,6 +76,10 @@ def _value_byte(b: int) -> bool:
     return 0x21 <= b <= 0x7E and b != 0x3B
 
 
+def _is_value(text: str) -> bool:
+    return all(_value_byte(ord(c)) for c in text)
+
+
 def _parameter(segment: bytes) -> tuple[str, str] | None:
     eq = segment.find(b"=")
     if eq <= 0:
@@ -169,12 +173,23 @@ def encode(
 
     `chunk` is the chunk id, or a function giving one; it is used only when
     the body has to be chunked.
+    Raises `ValueError` for a verb, parameter or used chunk id that would break
+    the framing: keys are `[A-Za-z0-9_-]+`, verbs and values printable ASCII
+    without spaces or `;`.
     """
+    if not verb or not _is_value(verb):
+        raise ValueError(f"invalid TSP verb {verb!r}")
+    for k, v in params:
+        if not k or not all(_key_byte(ord(c)) for c in k) or not _is_value(v):
+            raise ValueError(f"invalid TSP parameter {k!r}={v!r}")
     head = "".join(f"{k}={v};" for k, v in params).encode("ascii")
     prefix = b"\x1b_tsp;" + verb.encode("ascii") + b";"
     if len(body) <= limit:
         return prefix + head + body + ST
-    cid = (chunk() if callable(chunk) else chunk).encode("ascii")
+    chunk_id = chunk() if callable(chunk) else chunk
+    if not _is_value(chunk_id):
+        raise ValueError(f"invalid TSP chunk id {chunk_id!r}")
+    cid = chunk_id.encode("ascii")
     pieces = list(chunks(body, limit))
     out = bytearray()
     for i, piece in enumerate(pieces):
@@ -294,7 +309,8 @@ def blob(data: bytes, mime: str | None = None) -> Outgoing:
     """A blob (`b`): body standard base64, `mime` the only parameter.
 
     The id is not sent (Tern hashes the bytes); see `blob_id`.
-    Raises `ValueError` for more than 16 MiB.
+    Raises `ValueError` for more than 16 MiB; encoding it raises one for a
+    `mime` with spaces, `;` or anything but printable ASCII.
     """
     if len(data) > MAX_BLOB:
         raise ValueError(f"blob of {len(data)} bytes is over {MAX_BLOB}")

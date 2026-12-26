@@ -292,7 +292,12 @@ export class Session implements AsyncIterable<SessionInput>, AsyncDisposable {
       return this.#surfaces.get(id);
    }
 
-   /** Sends a blob once per session (`b`) and returns its id for `image` nodes. */
+   /**
+    * Sends a blob once per session (`b`) and returns its id for `image` nodes.
+    * Throws a `RangeError`, sending nothing, for more than 16 MiB or a `mime`
+    * with spaces, `;` or anything but printable ASCII: pass `text/plain`, not
+    * `text/plain; charset=utf-8`.
+    */
    blob(bytes: Uint8Array, mime?: string): string {
       const id = blobId(bytes);
       if (this.#blobsSent.has(id) || this.#closed) return id;

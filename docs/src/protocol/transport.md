@@ -121,7 +121,9 @@ ESC _ tsp;b;mime=image/png;<base64> ESC \
   It isn't sent: Tern hashes what arrives, and you hash the bytes yourself to
   name the blob in an `image` node or the `blobs` query. Tern ignores an `id`
   parameter.
-- `mime` is optional.
+- `mime` is optional. Like any parameter value it has no spaces or `;`, so
+  send `text/plain`, not `text/plain; charset=utf-8`. The Go, Python and
+  TypeScript SDKs refuse a value that would break the framing.
 - A blob is at most 16 MiB decoded, and chunks like any message (`mime` on
   the first chunk).
 - Blobs are content-addressed, shared by the pane's surfaces, and kept on

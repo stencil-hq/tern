@@ -429,6 +429,15 @@ def test_blobs_are_sent_once_and_queried(connected: Session, term: Term) -> None
     assert term.messages()[0].body == {"q": "blobs", "ids": [first, "00"]}
 
 
+def test_a_blob_refused_for_its_mime_sends_nothing_and_can_be_retried(connected: Session, term: Term) -> None:
+    term.read()
+    with pytest.raises(ValueError):
+        connected.blob(b"hello", "text/plain; charset=utf-8")
+    assert term.read() == b""
+    connected.blob(b"hello", "text/plain")
+    assert [m.params for m in term.messages()] == [{"mime": "text/plain"}]
+
+
 def test_late_blob_replies_cannot_answer_the_next_query(connected: Session, term: Term) -> None:
     assert connected.blobs(["a"], timeout=0) == []
     term.send(b'x\x1b_tsp;r;{"r":"blobs","have":["a"]}\x1b\\')

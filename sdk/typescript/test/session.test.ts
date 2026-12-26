@@ -14,6 +14,7 @@ import {
    type SessionInput,
 } from '../src/index.js';
 import { InputParser, MAX_INPUT_MESSAGE, type InputItem } from '../src/input.js';
+import { encodeBlob, encodeMessage, splitMessage, type Param } from '../src/wire.js';
 import { HELLO, Terminal, tsp, type Script } from './terminal.js';
 
 /** Connects over a scripted terminal. */
@@ -943,7 +944,53 @@ describe('close', () => {
    });
 });
 
+describe('message headers', () => {
+   test('a verb, parameter or chunk id that breaks framing is refused', () => {
+      const bad = [
+         'image/png\x1b\\\x1b]52;c;eA==\x07',
+         'text/plain; charset=utf-8',
+         'a;b',
+         'a b',
+         'a\x7f',
+         'é',
+         '\ud800',
+      ];
+      for (const text of bad) {
+         expect(() => encodeBlob(new Uint8Array(2), text)).toThrow(RangeError);
+         expect(() => encodeMessage(text, '{}')).toThrow(RangeError);
+         expect(() => encodeMessage('f', '{}', { params: [[text, 'v']] })).toThrow(RangeError);
+         expect(() => encodeMessage('f', '0123456789ab', { limit: 10, chunk: () => text })).toThrow(
+            RangeError
+         );
+      }
+      expect(() => encodeMessage('', '{}')).toThrow(RangeError);
+      expect(() => encodeMessage('f', '{}', { params: [['', 'v']] })).toThrow(RangeError);
+      expect(() => encodeMessage('f', '{}', { params: [['a=b', 'v']] })).toThrow(RangeError);
+   });
+
+   test('every allowed byte reads back', () => {
+      const params: Param[] = [
+         ['A-z_9', '!~=:<'],
+         ['empty', ''],
+      ];
+      const framed = encodeMessage('b', 'aGk=', { params });
+      const message = splitMessage(framed.subarray('\x1b_tsp;'.length, -2));
+      expect(message?.params).toEqual(params);
+      expect(new TextDecoder().decode(message?.body)).toBe('aGk=');
+   });
+});
+
 describe('blobs and recording', () => {
+   test('a blob refused for its mime sends nothing and can be retried', async () => {
+      const { term, session } = await connected();
+      const bytes = new TextEncoder().encode('hello');
+      expect(() => session.blob(bytes, 'text/plain; charset=utf-8')).toThrow(RangeError);
+      session.blob(bytes, 'text/plain');
+      const blobs = term.output.messages().filter(m => m.verb === 'b');
+      expect(blobs.map(m => m.params)).toEqual([[['mime', 'text/plain']]]);
+      await session.close();
+   });
+
    test('a failed blob query leaves earlier and later replies in order', async () => {
       const { term, session } = await connected();
       const first = session.blobs(['aa']);

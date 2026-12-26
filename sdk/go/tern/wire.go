@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 )
 
@@ -379,9 +380,23 @@ func Chunks(body []byte, limit int) [][]byte {
 	return out
 }
 
+// ErrInvalidHeader is returned for a verb, parameter or chunk id that would
+// break a message's framing. Parameter keys are [A-Za-z0-9_-]+; verbs and
+// parameter values are printable ASCII without spaces or ';'.
+var ErrInvalidHeader = errors.New("tern: invalid TSP message header")
+
 // Encode frames body as one TSP message of verb with params, chunked with
-// chunk id chunk when body is over limit.
-func Encode(verb string, params []Param, body []byte, limit int, chunk string) []byte {
+// chunk id chunk when body is over limit. It returns ErrInvalidHeader when
+// verb, params or a used chunk id can't be framed.
+func Encode(verb string, params []Param, body []byte, limit int, chunk string) ([]byte, error) {
+	if verb == "" || !every(verb, valueByte) {
+		return nil, fmt.Errorf("%w: verb %q", ErrInvalidHeader, verb)
+	}
+	for _, p := range params {
+		if !validParam(p.Key, p.Value) {
+			return nil, fmt.Errorf("%w: parameter %q=%q", ErrInvalidHeader, p.Key, p.Value)
+		}
+	}
 	var out bytes.Buffer
 	head := func(params []Param) {
 		out.WriteString("\x1b_tsp;")
@@ -398,7 +413,10 @@ func Encode(verb string, params []Param, body []byte, limit int, chunk string) [
 		head(params)
 		out.Write(body)
 		out.WriteString("\x1b\\")
-		return out.Bytes()
+		return out.Bytes(), nil
+	}
+	if !every(chunk, valueByte) {
+		return nil, fmt.Errorf("%w: chunk id %q", ErrInvalidHeader, chunk)
 	}
 	pieces := Chunks(body, limit)
 	for i, piece := range pieces {
@@ -414,7 +432,7 @@ func Encode(verb string, params []Param, body []byte, limit int, chunk string) [
 		out.Write(piece)
 		out.WriteString("\x1b\\")
 	}
-	return out.Bytes()
+	return out.Bytes(), nil
 }
 
 // ErrBlobTooLarge is returned for a blob over MaxBlob bytes.
@@ -427,7 +445,9 @@ func BlobID(data []byte) string {
 }
 
 // EncodeBlob frames data as a b message with its optional mime and returns
-// the blob's id. The id is not sent: Tern hashes the bytes itself.
+// the blob's id. The id is not sent: Tern hashes the bytes itself. It returns
+// ErrBlobTooLarge for data over MaxBlob and ErrInvalidHeader for a mime with
+// spaces, ';' or anything but printable ASCII.
 func EncodeBlob(data []byte, mime string, limit int, chunk string) ([]byte, string, error) {
 	if len(data) > MaxBlob {
 		return nil, "", ErrBlobTooLarge
@@ -438,7 +458,11 @@ func EncodeBlob(data []byte, mime string, limit int, chunk string) ([]byte, stri
 		params = append(params, Param{"mime", mime})
 	}
 	body := []byte(encodeBase64(data))
-	return Encode(VerbBlob, params, body, limit, chunk), id, nil
+	out, err := Encode(VerbBlob, params, body, limit, chunk)
+	if err != nil {
+		return nil, "", err
+	}
+	return out, id, nil
 }
 
 // encodeBase64 is data in standard base64.
@@ -481,14 +505,14 @@ func SplitMessage(inner []byte) (Message, bool) {
 }
 
 // validParam reports whether key and value form a parameter.
-func validParam(key, value []byte) bool {
-	for _, b := range key {
-		if !keyByte(b) {
-			return false
-		}
-	}
-	for _, b := range value {
-		if !valueByte(b) {
+func validParam[T string | []byte](key, value T) bool {
+	return len(key) > 0 && every(key, keyByte) && every(value, valueByte)
+}
+
+// every reports whether ok holds for each byte of s.
+func every[T string | []byte](s T, ok func(byte) bool) bool {
+	for i := range len(s) {
+		if !ok(s[i]) {
 			return false
 		}
 	}
