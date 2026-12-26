@@ -116,6 +116,16 @@ Settings › General › Saving › Auto-save saves file blocks after a delay or
 when focus moves. Unsaved text survives quitting either way, and a file
 changed on disk is never saved over.
 
+### Vim mode
+
+Settings › Files & Editor › Vim mode enables modal editing in code files. Tern
+reads `~/.vimrc` (or `%USERPROFILE%\.vimrc` on Windows) once per run for
+`set clipboard=unnamed` and `set clipboard=unnamedplus`. When Vim mode is on,
+unnamed yanks, deletes, changes and puts use the system clipboard. Simple
+`if has('win32')`-style platform conditions are honored. Tern reads only these
+clipboard options; it doesn't evaluate Vimscript or run clipboard-provider
+commands such as `let g:clipboard`. Changes to `.vimrc` take effect next run.
+
 **New note** ⌥⌘N (Ctrl+Alt+Shift+N) opens a Markdown note, kept with the
 session, beside the focused block. **Session note** shows the session's own
 note, which every tab of the session reaches.

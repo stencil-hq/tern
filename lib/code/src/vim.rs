@@ -44,6 +44,12 @@ impl Default for VimController {
 }
 
 impl CodeView {
+	/// Makes the unnamed Vim register read from and write to the system
+	/// clipboard.
+	pub fn set_vim_clipboard_unnamed(&mut self, on: bool) {
+		self.vim.state.set_clipboard_unnamed(on);
+	}
+
 	/// Enables or disables Vim modal editing on this view.
 	pub fn set_vim_mode(&mut self, ui: &mut stencil_ui::Document, on: bool) {
 		if self.vim.enabled == on {
@@ -382,7 +388,8 @@ pub(crate) fn handle_keydown(
 				ExCommand::SetOption(VimOption::Number(on)) => {
 					view.set_line_numbers(ui, on);
 				},
-				ExCommand::SetOption(VimOption::RelativeNumber(_)) => {},
+				ExCommand::SetOption(VimOption::RelativeNumber(_))
+				| ExCommand::SetOption(VimOption::Clipboard(_)) => {},
 				ExCommand::NoHlSearch => {
 					ui.mark_paint(view.nodes.text);
 				},

@@ -10,6 +10,8 @@
 //! setting. A missing, unreadable or unparsable file yields the defaults;
 //! headless sessions never read or write it.
 
+#[cfg(all(native, not(test)))]
+use std::sync::OnceLock;
 use std::{
 	cell::RefCell,
 	collections::BTreeMap,
@@ -2224,6 +2226,29 @@ pub fn config_dir() -> Option<PathBuf> {
 /// network service looks for their daemon).
 pub fn config_dir_in(env: Env<'_>) -> Option<PathBuf> {
 	env.path(CONFIG_DIR_ENV).or_else(|| env.config_dir("Tern"))
+}
+
+/// Whether the user's `.vimrc` asks Vim mode to use the system clipboard as
+/// its unnamed register. Tern reads only this supported option; it never runs
+/// Vimscript or shell commands from the file.
+#[cfg(all(native, not(test)))]
+pub fn vim_clipboard_unnamed() -> bool {
+	static VIM_CLIPBOARD_UNNAMED: OnceLock<bool> = OnceLock::new();
+	*VIM_CLIPBOARD_UNNAMED.get_or_init(|| {
+		let Some(path) = Env::current().home().map(|home| home.join(".vimrc")) else {
+			return false;
+		};
+		let Ok(contents) = std::fs::read_to_string(path) else {
+			return false;
+		};
+		stencil_vim::parse_vimrc_clipboard(&contents, cfg!(windows)).unwrap_or(false)
+	})
+}
+
+/// Browser builds have no local `.vimrc`; tests use deterministic defaults.
+#[cfg(any(not(native), test))]
+pub const fn vim_clipboard_unnamed() -> bool {
+	false
 }
 
 #[cfg(test)]

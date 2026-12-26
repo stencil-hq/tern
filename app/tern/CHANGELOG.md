@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Vim mode routes unnamed yanks and deletes through the system clipboard when `.vimrc` sets `clipboard=unnamed` or `unnamedplus`
+
 ## 1.0.4
 
 ### Added

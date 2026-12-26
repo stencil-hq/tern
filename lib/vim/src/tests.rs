@@ -460,6 +460,30 @@ fn registers_named_append_yank_clipboard_and_blackhole() {
 }
 
 #[test]
+fn unnamed_clipboard_option_copies_default_yanks_and_pastes() {
+	let mut yank = Harness::new("alpha beta");
+	yank.vim.set_clipboard_unnamed(true);
+	yank.keys("yw");
+	assert_eq!(yank.ctx.clipboard.as_deref(), Some("alpha "));
+
+	let mut delete = Harness::new("alpha beta");
+	delete.vim.set_clipboard_unnamed(true);
+	delete.keys("dw");
+	assert_eq!(delete.ctx.clipboard.as_deref(), Some("alpha "));
+
+	let mut ex = Harness::new("alpha beta");
+	ex.keys(":set clipboard=unnamedplus<CR>");
+	ex.keys("yw");
+	assert_eq!(ex.ctx.clipboard.as_deref(), Some("alpha "));
+
+	let mut paste = Harness::new("a");
+	paste.vim.set_clipboard_unnamed(true);
+	paste.ctx.clipboard = Some(String::from("external"));
+	paste.keys("p");
+	assert_eq!(paste.text(), "aexternal");
+}
+
+#[test]
 fn marks_jump_exact_linewise_and_remap_through_edits() {
 	let mut h = Harness::new("first\n  second\nthird");
 	h.keys("jllma"); // mark 'a' on 's' of "  second" (offset 8)
@@ -551,4 +575,7 @@ fn ex_commands_substitute_sort_goto_and_host_cmds() {
 	assert!(s.vim.relative_numbers());
 	s.keys(":set nowrap<CR>");
 	assert_eq!(s.last.ex, Some(ExCommand::SetOption(VimOption::Wrap(false))));
+	s.keys(":set clipboard=unnamedplus<CR>");
+	assert_eq!(s.last.ex, Some(ExCommand::SetOption(VimOption::Clipboard(true))));
+	assert!(s.vim.clipboard_unnamed());
 }

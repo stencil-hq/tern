@@ -16,6 +16,9 @@ pub enum VimOption {
 	Number(bool),
 	/// `:set relativenumber` / `:set norelativenumber`.
 	RelativeNumber(bool),
+	/// Whether the unnamed register aliases the system clipboard
+	/// (`clipboard=unnamed`).
+	Clipboard(bool),
 }
 
 /// Host-side Ex command emitted by the Vim state machine.
@@ -169,6 +172,16 @@ pub fn execute(
 }
 
 fn parse_set(arg: &str) -> ExOutcome {
+	if let Some(value) = arg.strip_prefix("clipboard=") {
+		let unnamed = value
+			.split(',')
+			.any(|flag| matches!(flag, "unnamed" | "unnamedplus"));
+		return ExOutcome {
+			command: Some(ExCommand::SetOption(VimOption::Clipboard(unnamed))),
+			..ExOutcome::default()
+		};
+	}
+
 	let opt = match arg {
 		"wrap" => VimOption::Wrap(true),
 		"nowrap" => VimOption::Wrap(false),

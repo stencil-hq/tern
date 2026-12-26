@@ -12,6 +12,7 @@ pub mod motion;
 pub mod operator;
 pub mod registers;
 pub mod textobj;
+pub mod vimrc;
 pub mod visual;
 
 #[cfg(test)]
@@ -21,6 +22,7 @@ use std::ops::Range;
 
 use stencil_hash::HashMap;
 use stencil_textbuf::{ChangeSet, Rope, Selection, Selections};
+pub use vimrc::parse_vimrc_clipboard;
 
 pub use self::{
 	ex::{ExCommand, VimOption},
@@ -262,6 +264,8 @@ pub struct VimState {
 	/// Current replay recursion depth (disables dot/macro recording while
 	/// replaying).
 	replaying:        usize,
+	/// Whether the unnamed register aliases the system clipboard.
+	clip_unnamed:     bool,
 	/// Whether the view is currently showing relative line numbers.
 	relative_numbers: bool,
 }
@@ -300,6 +304,7 @@ impl VimState {
 			macros:           HashMap::default(),
 			last_macro:       None,
 			replaying:        0,
+			clip_unnamed:     false,
 			relative_numbers: false,
 		}
 	}
@@ -314,6 +319,17 @@ impl VimState {
 	#[must_use]
 	pub const fn caret_kind(&self) -> CaretKind {
 		self.mode.caret_kind()
+	}
+
+	/// Whether the unnamed register aliases the system clipboard.
+	#[must_use]
+	pub const fn clipboard_unnamed(&self) -> bool {
+		self.clip_unnamed
+	}
+
+	/// Sets whether the unnamed register aliases the system clipboard.
+	pub const fn set_clipboard_unnamed(&mut self, on: bool) {
+		self.clip_unnamed = on;
 	}
 
 	/// Whether relative line numbers were enabled via `:set relativenumber`.
@@ -665,6 +681,9 @@ impl VimState {
 		}
 		if let Some(ExCommand::SetOption(VimOption::RelativeNumber(on))) = res.command {
 			self.relative_numbers = on;
+		}
+		if let Some(ExCommand::SetOption(VimOption::Clipboard(on))) = &res.command {
+			self.clip_unnamed = *on;
 		}
 		if let Some(cs) = &res.changes {
 			self.on_changes(cs);
@@ -1119,7 +1138,8 @@ impl VimState {
 			},
 			'p' | 'P' => {
 				let count = self.take_total_count();
-				let reg = self.register.take();
+				let selected_register = self.register.take();
+				let reg = self.clipboard_register(selected_register);
 				let after = ch == 'p';
 				if let Some(entry) = self.registers.read(reg, ctx.clipboard.as_deref())
 					&& let Some(op_res) = operator::put(rope, cur, &entry, after, count, &ctx.eol)
@@ -1876,7 +1896,8 @@ impl VimState {
 			// Visual paste: replace selected range with register text, yanking
 			// replaced text.
 			let mode = self.mode;
-			let reg = self.register.take();
+			let selected_register = self.register.take();
+			let reg = self.clipboard_register(selected_register);
 			self.last_visual = Some(self.visual.line_bounds(rope));
 			self.mode = VimMode::Normal;
 			let Some(entry) = self.registers.read(reg, ctx.clipboard.as_deref()) else {
@@ -1888,7 +1909,7 @@ impl VimState {
 				let replaced = rope.text(r.clone()).into_owned();
 				let mut clip = None;
 				self.registers.write(
-					None,
+					self.clipboard_register(None),
 					RegisterEntry::new(
 						replaced,
 						if mode == VimMode::VisualLine {
@@ -1914,6 +1935,7 @@ impl VimState {
 					handled: true,
 					changes: Some(changes),
 					sels: Some(Selections::caret(caret)),
+					clipboard: clip,
 					needs_edit: true,
 					..VimOutcome::default()
 				};
@@ -1947,7 +1969,7 @@ impl VimState {
 				rope,
 				op,
 				&ranges,
-				reg,
+				self.clipboard_register(reg),
 				&mut self.registers,
 				&ctx.indent_unit,
 				&ctx.comments,
@@ -2239,6 +2261,14 @@ impl VimState {
 		}
 	}
 
+	fn clipboard_register(&self, reg: Option<char>) -> Option<char> {
+		if self.clip_unnamed && matches!(reg, None | Some('"')) {
+			Some('+')
+		} else {
+			reg
+		}
+	}
+
 	#[allow(clippy::too_many_arguments, reason = "operator completion parameters")]
 	fn finish_operator_range(
 		&mut self,
@@ -2256,7 +2286,7 @@ impl VimState {
 			op,
 			range,
 			kind,
-			reg,
+			self.clipboard_register(reg),
 			&mut self.registers,
 			&ctx.indent_unit,
 			&ctx.eol,
