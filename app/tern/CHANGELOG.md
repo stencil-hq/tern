@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Point clouds whose lines had five values could crash instead of opening
+
 ## 1.0.4
 
 ### Added

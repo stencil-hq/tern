@@ -333,8 +333,9 @@ pub fn parse_xyz(bytes: &[u8], input: Input) -> Result<Mesh, Error> {
 			},
 			// `x y z intensity r g b nx ny nz ...`
 			_ => {
-				if let (Ok(r), Ok(g), Ok(b)) =
-					(rest[1].parse::<f32>(), rest[2].parse::<f32>(), rest[3].parse::<f32>())
+				if rest.len() >= 4
+					&& let (Ok(r), Ok(g), Ok(b)) =
+						(rest[1].parse::<f32>(), rest[2].parse::<f32>(), rest[3].parse::<f32>())
 					&& r.is_finite()
 					&& g.is_finite()
 					&& b.is_finite()
@@ -1669,6 +1670,18 @@ mod tests {
 		assert_eq!(mesh.stats.points, 2);
 		assert_eq!(mesh.colors.as_ref().unwrap()[0], Rgba8([200, 100, 50, 255]));
 		assert_eq!(mesh.colors.as_ref().unwrap()[1], Rgba8([10, 20, 30, 255]));
+	}
+
+	#[test]
+	fn xyz_five_column_rows_keep_their_position_without_colors() {
+		// `x y z intensity classification` has no RGB triplet: the point is
+		// kept as-is and the trailing columns are ignored.
+		let mesh =
+			parse_any(Format::Xyz, b"1 2 3 4 5\n", Input::Complete, &Files::default()).unwrap();
+		assert_eq!(mesh.stats.points, 1);
+		assert_eq!(mesh.stats.skipped, 0);
+		assert_eq!(mesh.positions[0], Vec3::new(1.0, 2.0, 3.0));
+		assert!(mesh.colors.is_none());
 	}
 
 	#[test]
