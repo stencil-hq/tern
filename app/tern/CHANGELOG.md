@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Ghidra setup could panic instead of falling back to disassembly when a failed build printed long diagnostics with non-ASCII text
+
 ## 1.0.4
 
 ### Added
