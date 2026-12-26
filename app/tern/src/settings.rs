@@ -718,7 +718,8 @@ pub struct Settings {
 	pub global_tab_numbers:      bool,
 	/// A tab says, under its name, what its agent is doing: the focused
 	/// pane's program status message (OSC 7501 `msg`) while it works or
-	/// waits on you (Settings › Appearance › Show agent activity in tabs).
+	/// waits on you, or the step over its chat's composer while it works
+	/// without one (Settings › Appearance › Show agent activity in tabs).
 	/// Side tabs and the Rail layout's tabs show it: `view::vtabs`,
 	/// `view::tabbar`.
 	pub tab_activity:            bool,

@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Tabs didn't show what a working omp is doing with Settings › Appearance › Show agent activity in tabs on
+
 ## 1.0.4
 
 ### Added

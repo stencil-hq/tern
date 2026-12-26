@@ -77,6 +77,7 @@ impl Session {
 		let held = self.held_hosts();
 		let clipboard_policy = self.settings.clipboard_policy();
 		let hyperlinks = self.settings.hyperlinks != Permission::Deny;
+		let tab_activity = self.settings.tab_activity;
 		#[cfg(native)]
 		let parsed = self.parse_wake();
 		for pane in &mut self.panes {
@@ -422,10 +423,14 @@ impl Session {
 				}
 			}
 			if streamed {
-				if pane.surface_facts.as_ref().is_some_and(|f| f.holds(term)) {
+				if pane
+					.surface_facts
+					.as_ref()
+					.is_some_and(|f| f.holds(term, tab_activity))
+				{
 					screens = true;
 				} else {
-					pane.surface_facts = Some(SurfaceFacts::of(term));
+					pane.surface_facts = Some(SurfaceFacts::of(term, tab_activity));
 					changed = true;
 				}
 			}

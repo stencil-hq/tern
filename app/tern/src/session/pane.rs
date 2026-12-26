@@ -1,7 +1,7 @@
 //! One block of a tab ([`Pane`]): its program or other body, what its
 //! shell reported, and the commands it ran.
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use parking_lot::RwLock;
 
@@ -1051,8 +1051,9 @@ pub struct PaneSignals {
 
 /// What views other than a pane's surface views read of its program's
 /// surfaces: the live surface, its title (the pane's label), the program's
-/// name, whether it listens and whether it speaks omp. A surface frame
-/// changing none of them changes only the pane's screen ([`Session::poll`]).
+/// name, whether it listens, whether it speaks omp and, while the tabs show
+/// it, its step. A surface frame changing none of them changes only the
+/// pane's screen ([`Session::poll`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SurfaceFacts {
 	/// Surface handles belong to this terminal, even across a pane reconnect.
@@ -1067,11 +1068,14 @@ pub(super) struct SurfaceFacts {
 	pub(super) listening: bool,
 	/// The live surface speaks omp.
 	pub(super) omp:       bool,
+	/// Its [`silent_step`], while
+	/// [`Settings::tab_activity`](crate::settings::Settings) shows it.
+	pub(super) step:      Option<String>,
 }
 
 impl SurfaceFacts {
-	/// What `term`'s surfaces show now.
-	pub(super) fn of(term: &Terminal) -> Self {
+	/// What `term`'s surfaces show now; `tab_activity`: the setting.
+	pub(super) fn of(term: &Terminal, tab_activity: bool) -> Self {
 		let surfaces = term.screen().surfaces();
 		let live = surfaces.live();
 		Self {
@@ -1083,11 +1087,12 @@ impl SurfaceFacts {
 			app:       surfaces.app().map(str::to_owned),
 			listening: surfaces.listening(),
 			omp:       live.is_some_and(stencil_term::Surface::speaks_omp),
+			step:      tab_activity.then(|| silent_step(term.screen())).flatten(),
 		}
 	}
 
-	/// Whether `term` still shows these, without allocating.
-	pub(super) fn holds(&self, term: &Terminal) -> bool {
+	/// Whether `term` still shows these; allocates only to read a step.
+	pub(super) fn holds(&self, term: &Terminal, tab_activity: bool) -> bool {
 		let surfaces = term.screen().surfaces();
 		let live = surfaces.live();
 		self.screen == term.screen_id()
@@ -1096,7 +1101,20 @@ impl SurfaceFacts {
 			&& self.app.as_deref() == surfaces.app()
 			&& self.listening == surfaces.listening()
 			&& self.omp == live.is_some_and(stencil_term::Surface::speaks_omp)
+			&& self.step == tab_activity.then(|| silent_step(term.screen())).flatten()
 	}
+}
+
+/// The step on the open chat's working row
+/// ([`crate::agent_snapshot::working_step`]) while its program reports that
+/// it works but not at what, as omp does.
+fn silent_step(screen: &stencil_term::Screen) -> Option<String> {
+	let record = screen.status().current()?;
+	if record.state != State::Working || crate::attention::record_text(record).is_some() {
+		return None;
+	}
+	let chat = crate::agent_snapshot::chat_surface(screen).filter(|chat| chat.is_open())?;
+	crate::agent_snapshot::working_step(chat.doc())
 }
 
 /// A chat agent's `hello` name. Protocol names are usually lowercase:
@@ -1269,12 +1287,15 @@ impl Pane {
 	}
 
 	/// What its program says it is doing while [mid-work](Self::working):
-	/// its current status record's text ([`crate::attention::record_text`]).
-	pub fn activity(&self) -> Option<&str> {
+	/// its current status record's text ([`crate::attention::record_text`]),
+	/// else the [step](silent_step) its chat shows.
+	pub fn activity(&self) -> Option<Cow<'_, str>> {
 		if !self.working() {
 			return None;
 		}
 		crate::attention::record_text(self.status()?)
+			.map(Cow::Borrowed)
+			.or_else(|| silent_step(self.term.as_ref()?.screen()).map(Cow::Owned))
 	}
 
 	/// Whether it works: while the running command reports its status (omp
