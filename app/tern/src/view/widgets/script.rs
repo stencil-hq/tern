@@ -27,6 +27,10 @@ pub enum Script {
 	/// Opens or closes the editor (bare: opens it).
 	#[op("widgets edit [{on}]")]
 	Edit(Option<OnOff>),
+	/// Stops the meters', usage and clock feeds and lays out fixed data
+	/// held against a silent omp report.
+	#[op("widgets fixture held")]
+	FixtureHeld,
 	/// Stops the meters', usage and clock feeds and lays out fixed data.
 	#[op("widgets fixture")]
 	Fixture,
@@ -55,6 +59,9 @@ impl Script {
 				} else {
 					done(app);
 				}
+			},
+			Self::FixtureHeld => {
+				app.widgets.feeds.fixture_held(stencil_time::clock::now());
 			},
 			Self::Fixture => {
 				app.widgets.feeds.fixture(stencil_time::clock::now());

@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Held usage cards now show "Last read …", mark signed-out and org-policy accounts in place, and prefer this machine over an unfocused host on ties
+
 ## 1.0.4
 
 ### Added

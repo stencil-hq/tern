@@ -413,7 +413,13 @@ pub(super) fn usage(cx: &Cx<'_>, id: &str, style: Style) -> Face {
 		icon,
 		value: Some(peak),
 		text: usage_text(p, cx.now),
-		title: usage_title(p, cx.now, feeds.failure(Some(source)).as_deref(), source),
+		title: usage_title(
+			p,
+			cx.now,
+			feeds.failure(Some(source)).as_deref(),
+			source,
+			feeds.is_silent(source, id),
+		),
 		level: level(peak, (0.75, 1.0)),
 		tone: p.held.map(|_| String::from("muted")),
 		..Meter::default()
@@ -450,8 +456,15 @@ pub fn usage_text(p: &Provider, now: Timestamp) -> String {
 
 /// A usage widget's tooltip: the provider, then every window (meters too)
 /// with its share, accounts and reset; `failed`: why the last refresh
-/// brought nothing new.
-fn usage_title(p: &Provider, now: Timestamp, failed: Option<&str>, source: Source<'_>) -> String {
+/// brought nothing new; `silent`: whether omp currently reports accounts for
+/// the provider with no usage.
+fn usage_title(
+	p: &Provider,
+	now: Timestamp,
+	failed: Option<&str>,
+	source: Source<'_>,
+	silent: bool,
+) -> String {
 	let mut out = if matches!(source, Source::Chat) {
 		tr!("widgets.mod.usage", value = stencil_i18n::Arg::display(&p.name))
 	} else {
@@ -476,7 +489,7 @@ fn usage_title(p: &Provider, now: Timestamp, failed: Option<&str>, source: Sourc
 	}
 	if let Some(read) = p.held {
 		let _ = write!(out, "\nRead {} ago", crate::usage::left(now, read));
-		if matches!(source, Source::Here) && failed.is_none() {
+		if silent && failed.is_none() {
 			out.push_str("; omp reports no usage for it now");
 		}
 	}
@@ -578,8 +591,10 @@ mod tests {
 			quiet:    Vec::new(),
 			held:     Some(read),
 		};
-		let title = usage_title(&p, now, None, Source::Here);
+		let title = usage_title(&p, now, None, Source::Here, true);
 		assert!(title.ends_with("\nRead 1h35m ago; omp reports no usage for it now"), "{title}");
+		let title = usage_title(&p, now, None, Source::Here, false);
+		assert!(title.ends_with("\nRead 1h35m ago"), "{title}");
 	}
 
 	#[test]

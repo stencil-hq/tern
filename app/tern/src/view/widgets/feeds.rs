@@ -156,13 +156,15 @@ impl Feeds {
 	}
 
 	/// Every reading, with its precedence: its rank, when it was read (only
-	/// where the newest wins) and a tie break. A failed run alone changes
-	/// none of it: the widget would show another account until the next one.
+	/// where the newest wins), its source rank on a held tie, and a tie break.
+	/// A failed run alone changes none of it: the widget would show another
+	/// account until the next one.
 	fn readings(
 		&self,
-	) -> impl Iterator<Item = (&crate::usage::Provider, Source<'_>, (u8, Timestamp, u64))> {
+	) -> impl Iterator<Item = (&crate::usage::Provider, Source<'_>, (u8, Timestamp, u8, u64))> {
 		let key = |p: &crate::usage::Provider, rank: u8, read: Timestamp, tie: u64| {
-			p.held.map_or((rank, read, tie), |read| (0, read, tie))
+			p.held
+				.map_or((rank, read, rank, tie), |read| (0, read, rank, tie))
 		};
 		let here = self
 			.usage
@@ -186,6 +188,18 @@ impl Feeds {
 		#[cfg(desktop)]
 		let readings = readings.chain(chats);
 		readings
+	}
+
+	/// Whether `source`'s latest completed report is still current and knew
+	/// accounts of provider `id` without usage to tell.
+	pub(super) fn is_silent(&self, source: Source<'_>, id: &str) -> bool {
+		match source {
+			Source::Here => {
+				self.failed.is_none() && self.usage.as_ref().is_some_and(|r| r.is_silent(id))
+			},
+			Source::Host(usage) => usage.silent_now(id),
+			Source::Chat => false,
+		}
 	}
 
 	/// Why the last run behind `source` brought no report. Without a reading
@@ -366,6 +380,13 @@ impl Feeds {
 			.collect();
 		self.usage = Some(crate::usage::fixture(now));
 		self.failed = None;
+	}
+
+	/// Same as [`Self::fixture`], with held usage readings carrying disabled
+	/// and org-policy-rejected account diagnostics.
+	pub fn fixture_held(&mut self, now: Timestamp) {
+		self.fixture(now);
+		self.usage = Some(crate::usage::fixture_held(now));
 	}
 }
 

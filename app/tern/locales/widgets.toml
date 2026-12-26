@@ -18135,6 +18135,24 @@ vi = "Cập nhật {value} phút trước"
 zh-Hans = "更新于 {value} 分钟前"
 zh-Hant = "更新於 {value} 分鐘前"
 
+[widgets.cards_usage.held_d_ago]
+en = "Last read {value}d ago"
+
+[widgets.cards_usage.held_h_ago]
+en = "Last read {value}h ago"
+
+[widgets.cards_usage.held_just_now]
+en = "Last read just now"
+
+[widgets.cards_usage.held_m_ago]
+en = "Last read {value}m ago"
+
+[widgets.cards_usage.omp_rejected_by_org_policy]
+en = "{name}: {why}"
+
+[widgets.cards_usage.org_policy]
+en = "Org policy"
+
 [widgets.cards_usage.updating]
 en = "Updating…"
 ar = "جارٍ التحديث…"

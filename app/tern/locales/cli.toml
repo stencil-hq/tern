@@ -26009,6 +26009,9 @@ vi = "omp đã vô hiệu hóa thông tin xác thực của nó"
 zh-Hans = "omp 已禁用其凭据"
 zh-Hant = "omp 已禁用其憑據"
 
+[cli.usage.omp_rejected_by_org_policy]
+en = "rejected by org policy"
+
 [cli.usage.omp_isn_t_installed]
 en = "omp isn't installed"
 ar = "omp غير مثبّت"

@@ -158,6 +158,8 @@ fn provider(snapshot: Snapshot, host: Option<&str>, read: Timestamp) -> Option<P
 			plan: snapshot.plan,
 			fetched: Some(read),
 			cells,
+			disabled: None,
+			rejected: None,
 		}],
 		quiet: Vec::new(),
 		held: None,

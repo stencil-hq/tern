@@ -1,0 +1,25 @@
+# Held usage cards (`widgets fixture held`): a multi-account provider (Claude:
+# `Last read 6h ago` in warning tone, `ada` marked `Signed out` and `grace`
+# marked `Org policy` in place on their existing rows, `margaret` once in Other
+# accounts) and a single-account provider (Stencil: `ada@example.com · omp pass
+# Pro` once in the head with `Signed out` on the Limits heading and `grace`
+# marked `Org policy` in Other accounts), at desktop width and a compact width
+# where the widget bar stays available (`640×800`).
+size 1280 800
+ready
+widgets fixture held
+widgets set cwd git spacer cpu memory usage:anthropic usage:stencil clock
+widgets card usage:anthropic
+wait 400
+shot widgets-card-usage-held
+widgets card usage:stencil
+wait 400
+shot widgets-card-usage-held-single
+size 640 800
+widgets set spacer usage:anthropic usage:stencil clock
+widgets card usage:anthropic
+wait 400
+shot widgets-card-usage-held-compact
+widgets card usage:stencil
+wait 400
+shot widgets-card-usage-held-single-compact

@@ -163,6 +163,14 @@ impl HostUsage {
 		news
 	}
 
+	/// Whether this host's last completed reply is still live (neither
+	/// disconnected nor lost since) and reported `id` silent.
+	pub(super) fn silent_now(&self, id: &str) -> bool {
+		self.fetched.is_some()
+			&& self.failed.is_none()
+			&& self.report.as_ref().is_some_and(|r| r.is_silent(id))
+	}
+
 	/// The host is out of reach: its reading is held at once, and asked for
 	/// again once it is back.
 	fn hold(&mut self, now: Timestamp) {
@@ -433,5 +441,172 @@ mod tests {
 		assert!(feeds.provider("anthropic").is_none());
 		feeds.ask_hosts(&[], false, late);
 		assert!(feeds.hosts.is_empty());
+	}
+
+	#[test]
+	fn held_readings_with_equal_fetch_times_keep_this_machine_over_an_unfocused_host() {
+		let fetched_ms = 10_000;
+		let live = |generated_ms: i64, used: f64| {
+			json!({
+				"generatedAt": generated_ms,
+				"reports": [{
+					"provider": "anthropic",
+					"fetchedAt": fetched_ms,
+					"metadata": {"email": "ada@example.com"},
+					"limits": [{
+						"id": "anthropic:7d",
+						"scope": {"provider": "anthropic", "windowId": "7d"},
+						"window": {"id": "7d", "label": "7 Day", "durationMs": 604_800_000},
+						"amount": {"usedFraction": used, "unit": "percent"},
+					}],
+				}],
+			})
+		};
+		let silent = |generated_ms: i64| {
+			json!({
+				"generatedAt": generated_ms,
+				"reports": [],
+				"accountsWithoutUsage": [{"provider": "anthropic", "type": "oauth", "email": "grace@example.com"}],
+				"disabledCredentials": [{"provider": "anthropic", "type": "oauth", "email": "ada@example.com", "cause": "Refresh token expired"}],
+				"capacity": {},
+			})
+		};
+		let (client, sent) = recording(OMP_USAGE_LEVEL, None);
+		let hosts = [(1, Some(&client))];
+		let mut feeds = Feeds::default();
+		let here_live = crate::usage::read(&live(20_000, 0.75)).unwrap();
+		feeds.usage = Some(here_live);
+
+		// Remote host polls 47s later against the same broker-cached `fetchedAt`.
+		let poll_remote = NOW + jiff::SignedDuration::from_secs(67);
+		feeds.ask_hosts(&hosts, false, poll_remote);
+		let &(id, ticket, _) = asked(&sent).last().unwrap();
+		answer(&client, id, ticket, Ok(live(67_000, 0.25)));
+		take_at(&mut feeds, poll_remote);
+
+		// Both hosts go silent and hold their previous reading.
+		let later = NOW + jiff::SignedDuration::from_mins(10);
+		let mut here_silent = crate::usage::read(&silent(600_000)).unwrap();
+		here_silent.hold(feeds.usage.as_ref().unwrap(), later);
+		feeds.usage = Some(here_silent);
+
+		feeds.ask_hosts(&hosts, true, later);
+		let &(id, ticket, _) = asked(&sent).last().unwrap();
+		answer(&client, id, ticket, Ok(silent(600_000)));
+		take_at(&mut feeds, later);
+
+		// Local focus: this machine beats the unfocused remote host on the tie.
+		let (p, source) = feeds.provider("anthropic").unwrap();
+		assert!(matches!(source, Source::Here), "expected local source, got {}", p.name);
+		assert_eq!(p.peak(), 0.75);
+
+		// Focusing the remote host picks that host's held reading instead.
+		feeds.host = 1;
+		let (p, source) = feeds.provider("anthropic").unwrap();
+		assert!(matches!(source, Source::Host(_)));
+		assert_eq!(p.peak(), 0.25);
+	}
+
+	#[test]
+	fn a_disconnected_host_does_not_claim_omp_reports_no_usage_now() {
+		let live = json!({
+			"generatedAt": 0,
+			"reports": [{
+				"provider": "anthropic",
+				"fetchedAt": 0,
+				"metadata": {"email": "ada@example.com"},
+				"limits": [{
+					"id": "anthropic:5h",
+					"scope": {"provider": "anthropic", "windowId": "5h"},
+					"window": {"id": "5h", "label": "5 Hour", "durationMs": 18_000_000},
+					"amount": {"usedFraction": 0.4, "unit": "percent"},
+				}],
+			}],
+		});
+		let silent = |generated_ms: i64| {
+			json!({
+				"generatedAt": generated_ms,
+				"reports": [],
+				"disabledCredentials": [{
+					"provider": "anthropic",
+					"type": "oauth",
+					"email": "ada@example.com",
+					"cause": "Refresh token expired",
+				}],
+				"capacity": {},
+			})
+		};
+		let (client, sent) = recording(OMP_USAGE_LEVEL, None);
+		let mut feeds = Feeds::default();
+		feeds.ask_hosts(&[(1, Some(&client))], false, NOW);
+		let &(id, ticket, _) = asked(&sent).last().unwrap();
+		answer(&client, id, ticket, Ok(live));
+		take_at(&mut feeds, NOW);
+
+		// Reachable silent reply: tooltip says omp reports no usage for it now.
+		let ten = NOW + jiff::SignedDuration::from_mins(10);
+		feeds.ask_hosts(&[(1, Some(&client))], true, ten);
+		let &(id, ticket, _) = asked(&sent).last().unwrap();
+		answer(&client, id, ticket, Ok(silent(600_000)));
+		take_at(&mut feeds, ten);
+		let (_, source) = feeds.provider("anthropic").unwrap();
+		assert!(feeds.is_silent(source, "anthropic"));
+
+		let mut app = Tern::new(Session::new(
+			Settings { widgets: vec![Placed::new("usage:anthropic")], ..Settings::default() },
+			PathBuf::from("/tmp"),
+			true,
+		));
+		let face_title = |app: &mut Tern, feeds: Feeds, now: Timestamp| -> (Feeds, String) {
+			app.widgets.feeds = feeds;
+			let cx = crate::view::widgets::face::Cx { app, facts: None, decls: &[], pane: None, now };
+			let face =
+				crate::view::widgets::face::usage(&cx, "anthropic", crate::widgets::Style::Text);
+			let title = match face {
+				crate::view::widgets::draw::Face::Meter(meter, _) => meter.title,
+				other => panic!("expected meter face, got {other:?}"),
+			};
+			(std::mem::take(&mut app.widgets.feeds), title)
+		};
+
+		let (mut feeds, title) = face_title(&mut app, feeds, ten);
+		assert!(title.ends_with("\nRead 10m ago; omp reports no usage for it now"), "{title}");
+
+		// Host disconnects: reading stays held, but must not claim omp reports no
+		// usage now.
+		let fifteen = NOW + jiff::SignedDuration::from_mins(15);
+		feeds.ask_hosts(&[(1, None)], false, fifteen);
+		let (p, source) = feeds.provider("anthropic").unwrap();
+		assert_eq!(p.held, Some(NOW));
+		assert!(!feeds.is_silent(source, "anthropic"));
+		let (mut feeds, title) = face_title(&mut app, feeds, fifteen);
+		assert!(title.ends_with("\nRead 15m ago"), "{title}");
+		assert!(!title.contains("omp reports no usage for it now"), "{title}");
+
+		// Reconnect: still not silent until the reconnected host replies.
+		let (back, back_sent) = recording(OMP_USAGE_LEVEL, None);
+		let twenty = NOW + jiff::SignedDuration::from_mins(20);
+		feeds.ask_hosts(&[(1, Some(&back))], false, twenty);
+		let (_, source) = feeds.provider("anthropic").unwrap();
+		assert!(!feeds.is_silent(source, "anthropic"));
+
+		// A fresh silent reply restores the claim, and an in-flight `Lost` drops
+		// it again.
+		let &(id, ticket, _) = asked(&back_sent).last().unwrap();
+		answer(&back, id, ticket, Ok(silent(1_200_000)));
+		take_at(&mut feeds, twenty);
+		let (_, source) = feeds.provider("anthropic").unwrap();
+		assert!(feeds.is_silent(source, "anthropic"));
+
+		let twenty_five = NOW + jiff::SignedDuration::from_mins(25);
+		feeds.ask_hosts(&[(1, Some(&back))], true, twenty_five);
+		let &(id, ticket, _) = asked(&back_sent).last().unwrap();
+		answer(&back, id, ticket, Err(OmpFailure::Lost));
+		take_at(&mut feeds, twenty_five);
+		let (_, source) = feeds.provider("anthropic").unwrap();
+		assert!(!feeds.is_silent(source, "anthropic"));
+		let (_, title) = face_title(&mut app, feeds, twenty_five);
+		assert!(title.ends_with("\nRead 25m ago"), "{title}");
+		assert!(!title.contains("omp reports no usage for it now"), "{title}");
 	}
 }
