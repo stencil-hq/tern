@@ -293,9 +293,12 @@ fn video_opens_natively_and_renders_frame_without_webview() {
 	tap(&mut session, ".ed.touch .ed-video-stage");
 	run(&mut session, "wait 200");
 	assert_eq!(count(&mut session, ".ed-video.hud:not(.playing)"), 1);
+	// Looping, so the short clip cannot end before a slow host looks.
+	tap(&mut session, ".ed-video .ed-av-btn[title=Loop]");
 	tap(&mut session, ".ed-video .ed-av-play");
 	run(&mut session, "wait 100");
-	assert_eq!(count(&mut session, ".ed-video.playing"), 1);
+	// The player starts on its own thread, in real time.
+	run(&mut session, "expect-node .ed-video.playing");
 	tap(&mut session, ".ed-info-btn:not(.ed-off)");
 	assert_eq!(count(&mut session, ".ed-facts-info"), 1);
 }

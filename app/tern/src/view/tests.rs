@@ -47,7 +47,10 @@ fn overdue_plugin_wakes_do_not_multiply_a_self_rearming_timer() {
 	app.poll();
 	app.ui.update(0.0);
 	app.ui.run_callbacks();
-	app.drain_deferred();
+	// A worker's result polls the plugins too, whenever it comes: only the
+	// scheduled wakes count here.
+	app.wakes.bus.disconnect();
+	app.deliver_services();
 	plugins::load_entry(
 		&mut app,
 		dir.path(),

@@ -186,24 +186,6 @@ fn disk_changes(window: &Window, kind: DiskChange) -> usize {
 }
 
 #[test]
-fn a_dirty_buffer_hears_of_a_file_written_in_steps_once() {
-	let (_dir, path) = fixture("steps.txt", "x\n");
-	let hub = hub();
-	let mut a = Window::open(&hub, &path);
-	a.type_at(0, "mine ");
-	a.until(|w| w.heard(|e| matches!(e, FileEvent::Edited { ack: true, .. })));
-	for step in 1..=5 {
-		std::fs::write(&path, format!("theirs {step}\n")).unwrap();
-		thread::sleep(Duration::from_millis(100));
-	}
-	a.until(|w| disk_changes(w, DiskChange::Modified) == 1);
-	thread::sleep(WATCH_SETTLE + Duration::from_millis(300));
-	a.drive();
-	assert_eq!(disk_changes(&a, DiskChange::Modified), 1, "{:?}", a.heard);
-	assert_eq!(a.text(), "mine x\n");
-}
-
-#[test]
 fn a_dirty_buffer_reports_the_outside_change_instead_of_following_it() {
 	let (_dir, path) = fixture("c.txt", "x\n");
 	let hub = hub();

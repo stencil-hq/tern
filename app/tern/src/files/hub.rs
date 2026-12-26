@@ -1412,12 +1412,12 @@ impl State {
 				.wait_deadline(deadline);
 			match woke {
 				Ok(Wake::Msg(Ok(Msg::Stop) | Err(_))) => break,
-				Ok(Wake::Msg(Ok(msg))) => self.handle(msg),
+				Ok(Wake::Msg(Ok(msg))) => self.handle(msg, Instant::now()),
 				Ok(Wake::Lsp(Ok(ev))) => self.handle_lsp_event(ev),
 				Ok(Wake::Lsp(Err(_))) => {},
 				Err(flume::select::SelectError::Timeout) => {},
 			}
-			self.timers();
+			self.timers(Instant::now());
 		}
 		self.stop(rx);
 	}
@@ -1463,10 +1463,9 @@ impl State {
 			.min()
 	}
 
-	/// Compares the buffers whose changed file has rested, writes due
-	/// journals and notes, and drops expired buffers.
-	fn timers(&mut self) {
-		let now = Instant::now();
+	/// At `now`, compares the buffers whose changed file has rested, writes
+	/// due journals and notes, and drops expired buffers.
+	fn timers(&mut self, now: Instant) {
 		let settled: Vec<u64> = self
 			.files
 			.iter()
@@ -1514,8 +1513,8 @@ impl State {
 		}
 	}
 
-	/// Applies one message.
-	fn handle(&mut self, msg: Msg) {
+	/// Applies one message that came at `now`.
+	fn handle(&mut self, msg: Msg, now: Instant) {
 		let _span = tracing::trace_span!("file_hub_message").entered();
 		match msg {
 			Msg::Join(conn, access, sink) => {
@@ -1542,7 +1541,6 @@ impl State {
 			Msg::Watch(paths) => {
 				tracing::debug!(count = paths.len(), "file watcher batch received");
 				let mut git = false;
-				let now = Instant::now();
 				for path in &paths {
 					if let Some(handle) = self.paths.get(path)
 						&& let Some(entry) = self.files.get_mut(handle)
@@ -3128,7 +3126,9 @@ impl State {
 		self.pool.finish();
 		while let Ok(msg) = rx.try_recv() {
 			match msg {
-				Msg::Saved { .. } | Msg::Journaled { .. } | Msg::Loaded { .. } => self.handle(msg),
+				Msg::Saved { .. } | Msg::Journaled { .. } | Msg::Loaded { .. } => {
+					self.handle(msg, Instant::now());
+				},
 				_ => {},
 			}
 		}
@@ -3560,11 +3560,14 @@ mod tests {
 		let mut state =
 			State::new(flume::unbounded().0, Pool::start(1).unwrap(), None, None, Notes::new(None));
 		let (tx, replies) = flume::unbounded();
-		state.handle(Msg::Join(
-			1,
-			Access::Edit,
-			Sink::Values(std::sync::Arc::new(move |r| tx.send(r).unwrap())),
-		));
+		state.handle(
+			Msg::Join(
+				1,
+				Access::Edit,
+				Sink::Values(std::sync::Arc::new(move |r| tx.send(r).unwrap())),
+			),
+			std::time::Instant::now(),
+		);
 		let mut entry = Entry::new(path.clone(), Rope::new(), TextMeta::default());
 		entry.loading = Some(Vec::new());
 		state.files.insert(42, entry);
@@ -3584,6 +3587,80 @@ mod tests {
 			panic!("{reply:?}")
 		};
 		assert_eq!(serde_json::from_str::<serde_json::Value>(&payload_json).unwrap()[0]["col"], 3);
+	}
+
+	/// The times are the test's own, so a busy host cannot stretch a pause.
+	#[test]
+	fn a_dirty_buffer_hears_of_a_file_written_in_steps_once() {
+		use std::time::{Duration, Instant};
+
+		use super::{
+			Access, Disk, DiskChange, Entry, Msg, Notes, Pool, Replica, Reply, Rope, Sink, State,
+			TextMeta, WATCH_SETTLE, disk,
+		};
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("steps.txt");
+		let write = |text: &str| -> Disk {
+			std::fs::write(&path, text).unwrap();
+			let (stat, hash) = disk::hash(&path).unwrap();
+			stat.disk(hash)
+		};
+		let (tx, rx) = flume::unbounded();
+		let mut state = State::new(tx, Pool::start(1).unwrap(), None, None, Notes::new(None));
+		let (tx, replies) = flume::unbounded();
+		let mut now = Instant::now();
+		state.handle(
+			Msg::Join(
+				1,
+				Access::Edit,
+				Sink::Values(std::sync::Arc::new(move |r| tx.send(r).unwrap())),
+			),
+			now,
+		);
+		let mut entry = Entry::new(path.clone(), Rope::from("mine x\n"), TextMeta::default());
+		entry.disk = Some(write("x\n"));
+		entry.clean = None;
+		entry
+			.replicas
+			.push(Replica { id: 1, conn: Some(1), seq: 0 });
+		state.files.insert(42, entry);
+		state.paths.insert(path.clone(), 42);
+		// The disk states the window hears of when the hub looks at `now`.
+		let heard = |state: &mut State, now: Instant| -> Vec<Disk> {
+			state.timers(now);
+			while state.files[&42].checking {
+				state.handle(rx.recv_timeout(Duration::from_secs(10)).unwrap(), now);
+			}
+			replies
+				.try_iter()
+				.map(|reply| match reply {
+					Reply::Changed { disk: Some(disk), kind: DiskChange::Modified, .. } => disk,
+					reply => panic!("{reply:?}"),
+				})
+				.collect()
+		};
+		let nearly = WATCH_SETTLE * 99 / 100;
+
+		let batch = || Msg::Watch(vec![path.clone()]);
+		let mut last = write("theirs 1\n");
+		state.handle(batch(), now);
+		for step in 2..=5 {
+			now += WATCH_SETTLE * 3 / 4;
+			assert_eq!(heard(&mut state, now), [], "before step {step}");
+			last = write(&format!("theirs {step}\n"));
+			state.handle(batch(), now);
+		}
+		assert_eq!(heard(&mut state, now + nearly), []);
+		now += WATCH_SETTLE;
+		assert_eq!(heard(&mut state, now), [last]);
+		assert_eq!(heard(&mut state, now + WATCH_SETTLE * 10), [], "once");
+
+		// Written again after it rested: heard of again.
+		now += WATCH_SETTLE;
+		let again = write("theirs again\n");
+		state.handle(batch(), now);
+		assert_eq!(heard(&mut state, now + nearly), []);
+		assert_eq!(heard(&mut state, now + WATCH_SETTLE), [again]);
 	}
 
 	#[test]

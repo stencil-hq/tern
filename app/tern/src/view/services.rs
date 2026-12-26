@@ -152,6 +152,13 @@ impl CapabilityBus {
 		self.register(services, Arc::default())
 	}
 
+	/// Drops every subscriber, so what workers publish reaches nobody. A
+	/// result already in a mailbox is still delivered once.
+	#[cfg(test)]
+	pub(crate) fn disconnect(&self) {
+		self.0.lock().listeners.clear();
+	}
+
 	fn register(&self, services: &[Capability], pending: Arc<AtomicBool>) -> flume::Receiver<()> {
 		let (tx, rx) = flume::bounded(1);
 		let subscriber = Subscriber { tx, pending };
