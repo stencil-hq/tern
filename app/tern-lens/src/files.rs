@@ -4,6 +4,8 @@
 use std::{
 	collections::{BTreeMap, BTreeSet, HashMap},
 	ffi::OsStr,
+	fs::{Metadata, symlink_metadata},
+	io::{self, ErrorKind},
 	ops::Range,
 	path::{Path, PathBuf},
 };
@@ -627,10 +629,50 @@ fn cell_start(row: &[Glyph], c: usize, quoted: bool) -> Option<(usize, usize)> {
 /// `None` where a row has no name in that column.
 type Table = Vec<Vec<Option<Range<usize>>>>;
 
+/// Local names that can distinguish single-space column padding from a name.
+struct GridPaths<'a> {
+	dir:      &'a Path,
+	classify: bool,
+}
+
+impl GridPaths<'_> {
+	fn metadata(&self, raw: &str) -> io::Result<Metadata> {
+		symlink_metadata(self.dir.join(entry(raw, None, self.classify).name))
+	}
+
+	fn missing_split(&self, lines: &[&OutputLine], table: &Table) -> bool {
+		lines.iter().zip(table).any(|(line, row)| {
+			row.array_windows().any(|pair| {
+				let [Some(left), Some(right)] = pair else {
+					return false;
+				};
+				&line.text[left.end..right.start] == " "
+					&& [left, right].into_iter().any(|r| {
+						self
+							.metadata(&line.text[r.clone()])
+							.is_err_and(|e| e.kind() == ErrorKind::NotFound)
+					})
+			})
+		})
+	}
+
+	fn matches(&self, lines: &[&OutputLine], table: &Table) -> bool {
+		lines.iter().zip(table).all(|(line, row)| {
+			row.iter()
+				.flatten()
+				.all(|r| self.metadata(&line.text[r.clone()]).is_ok())
+		})
+	}
+}
+
 /// Entries of a column listing in listing order (`across` = row-major), or
 /// `None` when column starts aren't consistent over the rows or a cell
 /// looks like two names run together.
-fn grid<'l>(lines: &[&'l OutputLine], across: bool) -> Option<Vec<(&'l OutputLine, Range<usize>)>> {
+fn grid<'l>(
+	lines: &[&'l OutputLine],
+	across: bool,
+	paths: Option<GridPaths<'_>>,
+) -> Option<Vec<(&'l OutputLine, Range<usize>)>> {
 	// A printable ASCII row without whitespace occupies exactly one cell:
 	// there are no column boundaries to infer or glyph widths to measure.
 	if lines
@@ -648,11 +690,31 @@ fn grid<'l>(lines: &[&'l OutputLine], across: bool) -> Option<Vec<(&'l OutputLin
 					.any(|q| l.text[x.byte..].starts_with(q))
 		})
 	});
-	// BSD never quotes; a quoted listing is GNU's, with columns of their own
-	// widths.
-	if !quoted && let Some(table) = uniform(&rows, lines) {
-		return Some(in_order(lines, &table, across));
-	}
+	let uneven = || uneven_cells(&rows, lines, quoted);
+	// A quoted listing doesn't use BSD's uniform widths. When a BSD fit
+	// would split across one space and invent a missing path, prefer another
+	// fit only if all of its names exist.
+	let table = if quoted {
+		uneven()?
+	} else {
+		let mut fits = uniform(&rows, lines);
+		match fits.next() {
+			Some(first) => paths
+				.filter(|p| p.missing_split(lines, &first))
+				.and_then(|p| {
+					fits
+						.find(|t| p.matches(lines, t))
+						.or_else(|| uneven().filter(|t| p.matches(lines, t)))
+				})
+				.unwrap_or(first),
+			None => uneven()?,
+		}
+	};
+	Some(in_order(lines, &table, across))
+}
+
+/// Cells with independently sized columns separated by at least two blanks.
+fn uneven_cells(rows: &[Vec<Glyph>], lines: &[&OutputLine], quoted: bool) -> Option<Table> {
 	let ended = |row: &[Glyph], c: usize| row.last().is_none_or(|x| x.col < c);
 	// Every accepted column must start on the first row (possibly with
 	// GNU's one-cell quoting pad). Other rows can only rule it out.
@@ -674,7 +736,7 @@ fn grid<'l>(lines: &[&'l OutputLine], across: bool) -> Option<Vec<(&'l OutputLin
 	if starts.first() != Some(&0) {
 		return None;
 	}
-	let mut table: Vec<Vec<Option<Range<usize>>>> = Vec::with_capacity(rows.len());
+	let mut table = Vec::with_capacity(rows.len());
 	for (row, line) in rows.iter().zip(lines) {
 		let at: Vec<Option<usize>> = starts
 			.iter()
@@ -703,23 +765,25 @@ fn grid<'l>(lines: &[&'l OutputLine], across: bool) -> Option<Vec<(&'l OutputLin
 		}
 		table.push(cells);
 	}
-	Some(in_order(lines, &table, across))
+	Some(table)
 }
 
-/// The cells of a BSD `ls` column listing, whose columns all share one width
+/// Fits for a BSD `ls` column listing, whose columns all share one width
 /// `w`: without colors names are padded with tabs (`w` is the longest name
 /// plus one, rounded up to a tab stop), with colors (`-G`, `CLICOLOR`) with
 /// spaces to exactly the longest name plus one. Either way the longest names
-/// may be followed by a single blank, which [`grid`]'s two-blank rule takes
-/// for a space in a name (`projects Research` read as one name). `None`
-/// unless some width puts every name of every row at a multiple of it, each
-/// narrower than it, and fits the longest name as one of those two paddings.
-fn uniform(rows: &[Vec<Glyph>], lines: &[&OutputLine]) -> Option<Table> {
-	rows
-		.first()?
+/// may be followed by a single blank, which [`uneven_cells`] takes
+/// for a space in a name (`projects Research` read as one name). Each fit
+/// puts every name at a multiple of its width, with the longest name
+/// justifying one of those two paddings.
+fn uniform<'a>(
+	rows: &'a [Vec<Glyph>],
+	lines: &'a [&OutputLine],
+) -> impl Iterator<Item = Table> + 'a {
+	rows[0]
 		.iter()
 		.filter(|g| g.start && g.col > 0)
-		.find_map(|g| uniform_cells(rows, lines, g.col))
+		.filter_map(|g| uniform_cells(rows, lines, g.col))
 }
 
 /// [`uniform`]'s cells for column width `w`.
@@ -912,16 +976,17 @@ fn ls_view(lines: &[OutputLine], status: Option<i32>, ctx: &Ctx) -> Option<Node>
 			])
 		},
 	};
-	let single = sections.len() == 1 && args.len() == 1;
+	let operand =
+		(sections.len() == 1 && args.len() == 1 && !has(a, "d", &["directory"])).then(|| args[0]);
+	let cwd = ctx.cwd.as_deref();
+	let classify = has(a, "Fp", &["classify", "indicator-style", "file-type"]);
 	let mut body: Vec<Node> = Vec::new();
 	let titled = sections.len() > 1;
 	for (dir, rows) in &sections {
-		let mut entries = ls_entries(rows, ctx)?;
-		let base = match dir {
-			Some(d) => Some(*d),
-			None if single && !(entries.len() == 1 && entries[0].name == args[0]) => Some(args[0]),
-			None => None,
-		};
+		let section = dir.or(operand);
+		let section_path = cwd.zip(section).map(|(cwd, dir)| cwd.join(dir));
+		let mut entries = ls_entries(rows, ctx, section_path.as_deref().or(cwd), classify)?;
+		let base = dir.or(operand.filter(|arg| !(entries.len() == 1 && entries[0].name == *arg)));
 		let hidden = entries.len().saturating_sub(MAX_ROWS);
 		let dirs_first = !has(a, "tSUfvXc", &["sort", "time", "reverse"]);
 		if !dirs_first {
@@ -929,16 +994,20 @@ fn ls_view(lines: &[OutputLine], status: Option<i32>, ctx: &Ctx) -> Option<Node>
 		}
 		// `-F` indicators already name the kind; else what exists locally beats
 		// the color.
-		if let Some(cwd) = ctx.cwd.as_deref()
-			&& !has(a, "Fp", &["classify", "indicator-style", "file-type"])
+		let local = if base.is_some() {
+			section_path.as_deref()
+		} else {
+			cwd
+		};
+		if let Some(local) = local
+			&& !classify
 		{
-			stat_kinds(&mut entries, &cwd.join(base.unwrap_or(".")));
+			stat_kinds(&mut entries, local);
 		}
 		if dirs_first {
 			entries.sort_by_key(|e| e.kind != Kind::Dir);
 			entries.truncate(MAX_ROWS);
 		}
-		let cwd = ctx.cwd.as_deref();
 		let mut c = vec![if entries.len() > MAX_CHIPS || entries.iter().any(|e| e.meta.is_some()) {
 			listing_table(&entries, base, cwd)
 		} else {
@@ -997,7 +1066,7 @@ fn stat_kinds(entries: &mut [Entry], dir: &Path) {
 	}
 	for e in entries.iter_mut().filter(|e| unmoded(e)) {
 		let ty = types.get(OsStr::new(&e.name)).copied().or_else(|| {
-			std::fs::symlink_metadata(dir.join(&e.name))
+			symlink_metadata(dir.join(&e.name))
 				.ok()
 				.map(|m| m.file_type())
 		});
@@ -1007,9 +1076,13 @@ fn stat_kinds(entries: &mut [Entry], dir: &Path) {
 }
 
 /// The entries of one listing section, or `None` when a line can't be read.
-fn ls_entries(rows: &[&OutputLine], ctx: &Ctx) -> Option<Vec<Entry>> {
+fn ls_entries(
+	rows: &[&OutputLine],
+	ctx: &Ctx,
+	dir: Option<&Path>,
+	classify: bool,
+) -> Option<Vec<Entry>> {
 	let a = &ctx.args;
-	let classify = has(a, "Fp", &["classify", "indicator-style", "file-type"]);
 	if let Some(layout) = long::Layout::of(ctx) {
 		if let Some(rows) = long::rows(rows, &layout) {
 			return Some(rows.into_iter().map(|r| long_entry(r, classify)).collect());
@@ -1048,7 +1121,7 @@ fn ls_entries(rows: &[&OutputLine], ctx: &Ctx) -> Option<Vec<Entry>> {
 		} else if one {
 			rows.iter().map(|l| (*l, 0..l.text.len())).collect()
 		} else {
-			grid(&rows, across)?
+			grid(&rows, across, dir.filter(|_| ls).map(|dir| GridPaths { dir, classify }))?
 		};
 	Some(
 		cells
@@ -2863,9 +2936,69 @@ mod tests {
 	}
 
 	#[test]
+	fn bsd_spaced_names_are_not_phantom_columns() {
+		let dir = std::env::temp_dir().join(format!("stencil-lens-ls-spaced-{}", std::process::id()));
+		for name in [
+			"Waypoint Demo Vault",
+			"Application Support",
+			"hello world",
+			"New Folder",
+			"my notes.txt",
+			"other",
+			"nested/aaaa bbbb",
+			"nested/cccc dddd",
+			"nested/eeee f",
+			"nested/gggg h",
+		] {
+			std::fs::create_dir_all(dir.join(name)).unwrap();
+		}
+		let render = |line, output| {
+			let invocation = Invocation { line, typed: line, cwd: Some(&dir) };
+			let lens = open(&Command::parse(&invocation).unwrap()).unwrap();
+			view(lens, output, 0).unwrap()
+		};
+		let names = |line, output| texts(&render(line, output));
+		let lone = render("ls -F", "Waypoint Demo Vault/\n");
+		let multiline = names("ls -F", "Waypoint Demo Vault/\nother/\n");
+		let application = names("ls", "Application Support\n");
+		let hello = names("ls", "hello world\n");
+		let new = names("ls", "New Folder\n");
+		let notes = names("ls", "my notes.txt\n");
+		let nested = names("ls nested", "aaaa bbbb eeee f\ncccc dddd gggg h\n");
+		let across = names("ls -x nested", "aaaa bbbb eeee f\ncccc dddd gggg h\n");
+		let section = names("ls -R nested", "nested:\naaaa bbbb eeee f\ncccc dddd gggg h\n");
+		let one = names("ls -1", "Waypoint Demo Vault\nother\n");
+		let long = render(
+			"ls -al",
+			"total 0\ndrwxr-xr-x  2 can  wheel  64 Sep 30 00:53 Waypoint Demo Vault\n",
+		);
+		let operand = names("ls -d 'Waypoint Demo Vault'", "Waypoint Demo Vault\n");
+		std::fs::remove_dir_all(&dir).unwrap();
+		assert_eq!(chip_icons(&lone), [("Waypoint Demo Vault".into(), "folder".into())]);
+		let span = &find(&lone, "text")[0]["p"]["spans"][0];
+		assert!(
+			span["href"]
+				.as_str()
+				.unwrap()
+				.ends_with("/Waypoint%20Demo%20Vault")
+		);
+		assert_eq!(multiline, ["Waypoint Demo Vault", "other"]);
+		assert_eq!(application, ["Application Support"]);
+		assert_eq!(hello, ["hello world"]);
+		assert_eq!(new, ["New Folder"]);
+		assert_eq!(notes, ["my notes.txt"]);
+		assert_eq!(nested, ["aaaa bbbb", "cccc dddd", "eeee f", "gggg h"]);
+		assert_eq!(across, ["aaaa bbbb", "eeee f", "cccc dddd", "gggg h"]);
+		assert_eq!(section, nested);
+		assert_eq!(one, ["Waypoint Demo Vault", "other"]);
+		assert_eq!(column(&long, "name"), ["Waypoint Demo Vault"]);
+		assert_eq!(operand, ["Waypoint Demo Vault"]);
+	}
+
+	#[test]
 	fn bsd_split_directories_read_as_directories() {
 		let dir = std::env::temp_dir().join(format!("stencil-lens-ls-{}", std::process::id()));
-		for d in ["projects", "Research"] {
+		for d in ["projects", "Research", "projects Research"] {
 			std::fs::create_dir_all(dir.join(d)).expect("mkdir");
 		}
 		let line = "ls";

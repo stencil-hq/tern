@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- Native `ls` output could split a file or folder name containing spaces into separate entries
+
 ## 1.0.4
 
 ### Added
