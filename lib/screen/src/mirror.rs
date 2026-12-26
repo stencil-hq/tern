@@ -54,9 +54,17 @@ struct Inner {
 /// their bounding box: the regions a drain hands over stay few.
 const MAX_REGIONS: usize = 64;
 
-/// The longest side a frame may have (a 16K display): a host claiming more
-/// gets an empty mirror rather than the viewer's memory.
+/// The longest side a frame may have: a host claiming more gets an empty
+/// mirror rather than the viewer's memory.
 const MAX_SIDE: u32 = 16_384;
+
+/// The most pixels a frame may have (256 MiB; two 8K displays side by side
+/// fit), for the same reason.
+const MAX_PIXELS: u64 = 1 << 26;
+
+/// The most bytes one byte of an LZ4 block decodes to: a match length grows
+/// by at most 255 with each byte that extends it.
+const LZ4_EXPANSION: usize = 255;
 
 impl Mirror {
 	/// An empty mirror (no frame until [`Event::Started`]).
@@ -67,8 +75,8 @@ impl Mirror {
 	/// Takes one event from the host: [`Event::Started`] sizes the frame and
 	/// [`Event::Frame`] decodes into it (`None` back for frames); every event
 	/// but frames comes back for the front end, `Started` included. A start
-	/// with a side over 16384 px leaves the mirror empty ([`Mirror::size`]
-	/// `None`).
+	/// with a side over 16384 px or more than 2²⁶ px in all leaves the mirror
+	/// empty ([`Mirror::size`] `None`).
 	pub fn apply(&self, event: Event) -> Option<Event> {
 		match event {
 			Event::Started { width, height, .. } => {
@@ -130,13 +138,14 @@ impl fmt::Debug for Mirror {
 
 impl Inner {
 	/// A new frame of `width × height`, black until tiles arrive, all of it
-	/// damaged; empty when a side exceeds [`MAX_SIDE`].
+	/// damaged; empty when it exceeds [`MAX_SIDE`] or [`MAX_PIXELS`].
 	fn start(&mut self, width: u32, height: u32) {
-		let (width, height) = if width > MAX_SIDE || height > MAX_SIDE {
-			(0, 0)
-		} else {
-			(width, height)
-		};
+		let (width, height) =
+			if width.max(height) > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
+				(0, 0)
+			} else {
+				(width, height)
+			};
 		self.width = width;
 		self.height = height;
 		self.pixels.clear();
@@ -194,9 +203,14 @@ impl Inner {
 				}
 			},
 			TileData::Lz4(bytes) => {
-				self.scratch.resize(w * h * 4, 0);
+				let size = w * h * 4;
+				// Too short to fill the tile: skipped before `scratch` grows to it.
+				if size > bytes.len().saturating_mul(LZ4_EXPANSION) {
+					return false;
+				}
+				self.scratch.resize(size, 0);
 				let decoded = lz4_flex::block::decompress_into(bytes, &mut self.scratch);
-				if !matches!(decoded, Ok(n) if n == w * h * 4) {
+				if !matches!(decoded, Ok(n) if n == size) {
 					return false;
 				}
 				for (row, bgrx) in rows.zip(self.scratch.chunks_exact(w * 4)) {
@@ -402,6 +416,40 @@ mod tests {
 			],
 		});
 		assert_eq!(mirror.drain(|_, _| panic!("nothing decoded")), None);
+	}
+
+	#[test]
+	fn oversized_starts_leave_the_mirror_empty() {
+		let mirror = Mirror::new();
+		for (width, height) in
+			[(MAX_SIDE, MAX_SIDE), (8192, 8193), (MAX_SIDE + 1, 1), (u32::MAX, u32::MAX)]
+		{
+			mirror.apply(started(64, 64));
+			mirror.apply(started(width, height));
+			assert_eq!(mirror.size(), None, "{width} × {height}");
+			assert_eq!(mirror.drain(|_, _| panic!("nothing to upload")), None);
+		}
+		mirror.apply(started(MAX_SIDE, 1));
+		assert_eq!(mirror.size(), Some([MAX_SIDE, 1]), "a long side alone is fine");
+	}
+
+	#[test]
+	fn lz4_tiles_too_short_for_their_size_allocate_nothing() {
+		let mirror = Mirror::new();
+		mirror.apply(started(1024, 1024));
+		mirror.drain(|_, _| {});
+		let rect = Rect { x: 0, y: 0, width: 1024, height: 1024 };
+		let lz4 =
+			|bytes| Event::Frame { seq: 1, tiles: vec![Tile { rect, data: TileData::Lz4(bytes) }] };
+		mirror.apply(lz4(vec![]));
+		mirror.apply(lz4(vec![0xff; 1024]));
+		assert_eq!(mirror.drain(|_, _| panic!("nothing decoded")), None);
+		assert_eq!(mirror.inner.lock().scratch.capacity(), 0);
+		// The best LZ4 can do, one color, is not too short.
+		mirror.apply(lz4(lz4_flex::block::compress(&vec![9; 1024 * 1024 * 4])));
+		let mut regions = vec![];
+		mirror.drain(|_, region| regions.push(region.rect));
+		assert_eq!(regions, [rect]);
 	}
 
 	#[test]
