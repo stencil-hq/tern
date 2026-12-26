@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Settings › Hosts: screen readers announced a private host as shared, and a quieted one as showing notices
+
 ## 1.0.4
 
 ### Added

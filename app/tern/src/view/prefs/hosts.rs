@@ -252,27 +252,21 @@ fn toggles(
 	name: &str,
 ) {
 	let quiet = model.host_quiet(address);
-	let (label, title) = if quiet {
-		(
-			stencil_i18n::tr!(
-				"prefs.hosts.show_notices_for_name",
-				name = stencil_i18n::Arg::display(&(name))
-			),
-			stencil_i18n::tr!(
-				"prefs.hosts.name_s_notices_are_quiet_its_status",
-				name = stencil_i18n::Arg::display(&(name))
-			),
+	// The names stay the same in both positions: `aria-pressed` tells them
+	// apart.
+	let label = stencil_i18n::tr!(
+		"prefs.hosts.quiet_notices_for_name",
+		name = stencil_i18n::Arg::display(&(name))
+	);
+	let title = if quiet {
+		stencil_i18n::tr!(
+			"prefs.hosts.name_s_notices_are_quiet_its_status",
+			name = stencil_i18n::Arg::display(&(name))
 		)
 	} else {
-		(
-			stencil_i18n::tr!(
-				"prefs.hosts.quiet_notices_for_name",
-				name = stencil_i18n::Arg::display(&(name))
-			),
-			stencil_i18n::tr!(
-				"prefs.hosts.quiet_name_s_notices_no_notice_when",
-				name = stencil_i18n::Arg::display(&(name))
-			),
+		stencil_i18n::tr!(
+			"prefs.hosts.quiet_name_s_notices_no_notice_when",
+			name = stencil_i18n::Arg::display(&(name))
 		)
 	};
 	let target = address.to_owned();
@@ -296,29 +290,21 @@ fn toggles(
 	#[cfg(hosts)]
 	{
 		let private = model.host_private(address);
-		let (label, title) = if private {
-			(
-				stencil_i18n::tr!(
-					"prefs.hosts.share_name_with_devices_that_connect_here",
-					name = stencil_i18n::Arg::display(&(name))
-				),
-				stencil_i18n::tr!(
-					"prefs.hosts.local_name_hint",
-					name = name,
-					machine = &crate::session::hosts::this_machine()
-				),
+		let label = stencil_i18n::tr!(
+			"prefs.hosts.keep_name_local",
+			name = name,
+			machine = &crate::session::hosts::this_machine()
+		);
+		let title = if private {
+			stencil_i18n::tr!(
+				"prefs.hosts.local_name_hint",
+				name = name,
+				machine = &crate::session::hosts::this_machine()
 			)
 		} else {
-			(
-				stencil_i18n::tr!(
-					"prefs.hosts.keep_name_local",
-					name = name,
-					machine = &crate::session::hosts::this_machine()
-				),
-				stencil_i18n::tr!(
-					"prefs.hosts.phones_and_computers_that_connect_here_are",
-					name = stencil_i18n::Arg::display(&name)
-				),
+			stencil_i18n::tr!(
+				"prefs.hosts.phones_and_computers_that_connect_here_are",
+				name = stencil_i18n::Arg::display(&name)
 			)
 		};
 		let target = address.to_owned();
