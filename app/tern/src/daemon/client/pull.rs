@@ -39,40 +39,44 @@ enum Phase {
 #[derive(Debug)]
 struct Mirror {
 	/// Where it stands.
-	phase:  Phase,
+	phase:   Phase,
 	/// Sync cursor `(epoch, seq, numbering)` of this mirror; `None` until
 	/// synced or spawned in the current daemon run.
-	cursor: Option<SyncCursor>,
+	cursor:  Option<SyncCursor>,
 	/// The absolute line its next older scrollback page ends before.
-	before: u64,
+	before:  u64,
 	/// Older scrollback remains at the daemon.
-	more:   bool,
+	more:    bool,
 	/// Its first page is still to come without the view asking.
-	first:  bool,
+	first:   bool,
 	/// The view scrolled to the top of its scrollback: the next older page
 	/// is wanted.
-	wanted: bool,
+	wanted:  bool,
 	/// The window holds a terminal for it (it started the pane, or the pane
 	/// was in sync once): after a reconnect it syncs again whether or not
 	/// the window ever said its order.
-	held:   bool,
+	held:    bool,
 	/// Its pane sleeps ([`wire::Reply::Hibernated`]) and no live screen came
 	/// since: syncing it again waits until the window shows it.
-	asleep: bool,
+	asleep:  bool,
+	/// A fresh screen was requested while a sync was already in flight: if
+	/// that sync completes as a replay, immediately queue a snapshot sync.
+	refresh: bool,
 }
 
 impl Mirror {
 	/// A mirror with nothing in it yet.
 	const fn due() -> Self {
 		Self {
-			phase:  Phase::Due,
-			cursor: None,
-			before: 0,
-			more:   false,
-			first:  false,
-			wanted: false,
-			held:   false,
-			asleep: false,
+			phase:   Phase::Due,
+			cursor:  None,
+			before:  0,
+			more:    false,
+			first:   false,
+			wanted:  false,
+			held:    false,
+			asleep:  false,
+			refresh: false,
 		}
 	}
 }
@@ -99,6 +103,8 @@ pub(super) struct Pull {
 	order:      Vec<u64>,
 	/// How many of `order` are on screen.
 	shown:      usize,
+	/// Whether the window has supplied a pane order ([`Self::prioritize`]).
+	ordered:    bool,
 	/// An explicit request for all screens in the daemon's order. A window
 	/// with a layout instead names every pane it can actually consume.
 	all:        bool,
@@ -151,6 +157,9 @@ impl Pull {
 			mirror.first = true;
 		}
 		for mirror in self.mirrors.values_mut() {
+			if std::mem::take(&mut mirror.refresh) {
+				mirror.cursor = None;
+			}
 			mirror.phase = Phase::Due;
 			mirror.wanted = false;
 		}
@@ -220,6 +229,7 @@ impl Pull {
 		if let Some(mirror) = self.mirrors.get_mut(&pane) {
 			// A live screen: the pane is awake again.
 			mirror.asleep = false;
+			mirror.refresh = false;
 		}
 	}
 
@@ -261,8 +271,9 @@ impl Pull {
 
 	/// The mirrors of `panes` lost cells the daemon still has: each is synced
 	/// again from a fresh screen, not from the output it missed. A sleeping
-	/// pane's comes as it wakes, and one whose sync is in flight is left to
-	/// it.
+	/// pane's comes as it wakes, and one whose sync is already in flight
+	/// records the refresh so a replay completion immediately requests a fresh
+	/// screen.
 	pub(super) fn refresh(&mut self, panes: &[u64], out: &mut Vec<Request>) {
 		if !self.on {
 			return;
@@ -270,10 +281,14 @@ impl Pull {
 		for pane in panes {
 			if let Some(mirror) = self.mirrors.get_mut(pane)
 				&& !mirror.asleep
-				&& mirror.phase != Phase::Asked
 			{
-				mirror.cursor = None;
-				mirror.phase = Phase::Due;
+				if mirror.phase == Phase::Asked {
+					mirror.refresh = true;
+				} else {
+					mirror.cursor = None;
+					mirror.refresh = false;
+					mirror.phase = Phase::Due;
+				}
 			}
 		}
 		self.pump(out);
@@ -331,21 +346,27 @@ impl Pull {
 				self.pump(out);
 				return;
 			}
-			mirror.phase = Phase::Synced;
-			mirror.held = true;
-			if replayed {
-				let prev_numbering = mirror.cursor.map_or(0, |c| c.numbering);
-				mirror.cursor = Some(SyncCursor::new(epoch, seq, prev_numbering));
+			let needs_refresh = std::mem::take(&mut mirror.refresh);
+			if replayed && needs_refresh {
+				mirror.cursor = None;
+				mirror.phase = Phase::Due;
 			} else {
-				// A fresh screen: its scrollback starts over, and a page in
-				// flight is not coming (the daemon renumbered the scrollback
-				// under it and sent this screen instead) or is of the last one.
-				mirror.cursor = Some(SyncCursor::new(epoch, seq, numbering));
-				mirror.before = lines;
-				mirror.more = lines > 0;
-				mirror.first = mirror.more;
-				mirror.wanted = false;
-				self.drop_page(pane);
+				mirror.phase = Phase::Synced;
+				mirror.held = true;
+				if replayed {
+					let prev_numbering = mirror.cursor.map_or(0, |c| c.numbering);
+					mirror.cursor = Some(SyncCursor::new(epoch, seq, prev_numbering));
+				} else {
+					// A fresh screen: its scrollback starts over, and a page in
+					// flight is not coming (the daemon renumbered the scrollback
+					// under it and sent this screen instead) or is of the last one.
+					mirror.cursor = Some(SyncCursor::new(epoch, seq, numbering));
+					mirror.before = lines;
+					mirror.more = lines > 0;
+					mirror.first = mirror.more;
+					mirror.wanted = false;
+					self.drop_page(pane);
+				}
 			}
 		}
 		self.pump(out);
@@ -416,15 +437,23 @@ impl Pull {
 		out: &mut Vec<Request>,
 	) {
 		let shown = shown.min(order.len());
-		if self.all == all && self.order == order && self.shown == shown {
+		if self.ordered && self.all == all && self.order == order && self.shown == shown {
 			return;
 		}
+		self.ordered = true;
 		self.all = all;
 		self.order.clear();
 		self.order.extend_from_slice(order);
 		self.shown = shown;
 		self.tell_shown(out);
 		self.pump(out);
+	}
+
+	/// Whether `pane` is currently shown in this window (for a daemon that
+	/// does not pull, or a window that never sent an order, every pane counts
+	/// as shown).
+	pub(super) fn is_shown(&self, pane: u64) -> bool {
+		!self.on || !self.ordered || self.order[..self.shown].contains(&pane)
 	}
 
 	/// The view scrolled to the top of pane `pane`'s scrollback.

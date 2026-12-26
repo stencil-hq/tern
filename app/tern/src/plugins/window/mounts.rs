@@ -733,8 +733,6 @@ mod tests {
 				let _ = self.0.send(bytes.to_vec());
 			}
 
-			fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 			fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
 				self.write(text.as_bytes());
 			}
@@ -950,8 +948,6 @@ mod tests {
 		struct Quiet;
 		impl stencil_term::Link for Quiet {
 			fn write(&mut self, _: &[u8]) {}
-
-			fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
 
 			fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 

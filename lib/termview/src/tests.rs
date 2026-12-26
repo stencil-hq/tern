@@ -108,8 +108,6 @@ struct Silent;
 impl stencil_term::Link for Silent {
 	fn write(&mut self, _bytes: &[u8]) {}
 
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
-
 	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
 
 	fn exit_status(&mut self) -> Option<i32> {
@@ -828,8 +826,6 @@ impl stencil_term::Link for Recorder {
 	fn write(&mut self, bytes: &[u8]) {
 		self.0.lock().extend_from_slice(bytes);
 	}
-
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
 
 	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
 
@@ -2294,4 +2290,148 @@ fn command_blocks_keep_the_toolbar_of_a_command_whose_prompt_is_above_the_view()
 		grid.set_options(doc, Options::default());
 		assert!(!grid.has_command(CommandPart::Line), "off");
 	});
+}
+
+fn grid_viewport(h: f32, scale: f32) -> (Document, Grid) {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, h, scale);
+	let body = doc.body();
+	let grid = Grid::mount(&mut doc, body);
+	doc.set_style(grid.root(), format!("width:800px;height:{h}px"));
+	doc.update(0.0);
+	(doc, grid)
+}
+
+#[test]
+fn passive_shell_keeps_the_prompt_in_view() {
+	let (mut doc, mut grid) = grid_viewport(340.0, 1.0);
+	let m = Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 };
+	let screen = stencil_term::Screen::new(130, 51);
+	let mut term = Terminal::remote(screen, Silent, &stencil_term::Inbox::new());
+	term.screen_mut().feed(b"$ ");
+	for smooth_scroll in [true, false] {
+		grid.set_options(&mut doc, Options {
+			padding: Vec2::ZERO,
+			smooth_scroll,
+			..Options::default()
+		});
+		grid.lay_out(&mut doc, &mut term, m);
+		assert_eq!(grid.view.scroll, 0.0);
+		assert_eq!(grid.view.layout.end, 1);
+	}
+}
+
+#[test]
+fn fractional_scale_fitted_grid_shows_every_row() {
+	let padding = Vec2::new(8.0, 8.0);
+	let visible = [(1.5, 26.0, 328.0), (1.25, 22.0, 280.0)].map(|(scale, pixels, h)| {
+		let (mut doc, mut grid) = grid_viewport(h, scale);
+		grid.set_options(&mut doc, Options { padding, ..Options::default() });
+		let m = Metrics { font: 13, w: 8.0, h: pixels / scale, advance: 8.0 };
+		let (cols, rows) = grid_size(800.0, h, m, padding).unwrap();
+		let mut screen = stencil_term::Screen::new(cols, rows);
+		screen.feed(b"\x1b[?1049h\x1b[999;1H");
+		let mut term = Terminal::remote(screen, Silent, &stencil_term::Inbox::new());
+		grid.lay_out(&mut doc, &mut term, m);
+		(rows, grid.view.view_h / f64::from(m.h), grid.view.scroll)
+	});
+	assert_eq!(visible, [(18, 18.0, 0.0), (15, 15.0, 0.0)]);
+}
+
+/// A passive alternate-screen mirror taller than its viewport scrolls its
+/// bottom rows into view through `view.scroll`; pointer hit-testing must
+/// resolve those displayed rows rather than ignoring the scroll offset.
+#[test]
+fn scrolled_alt_screen_pointer_hits_displayed_rows() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	// 46 rows at 17 px each = 782 px viewport height; screen has 51 rows.
+	let view_h = 46.0 * 17.0;
+	doc.set_viewport(1200.0, view_h, 1.0);
+	let body = doc.body();
+	let mut screen = stencil_term::Screen::new(130, 51);
+	screen.feed(b"\x1b[?1049h\x1b[1;1Htop-row\x1b[51;1Hbottom-status");
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &stencil_term::Inbox::new())));
+	let handle = GridHandle::mount(&mut doc, body, term);
+	doc.set_style(handle.root(), format!("width:1200px;height:{view_h}px"));
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.set_options(doc, Options { padding: Vec2::ZERO, ..Options::default() });
+		grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+	});
+	for _ in 0..2 {
+		handle.with(&mut doc, |grid, doc, term| grid.draw(doc, term.expect("a terminal")));
+		doc.update(0.0);
+	}
+	handle.with(&mut doc, |grid, doc, term| {
+		let term = term.expect("a terminal");
+		let origin = doc.rect_now(grid.drawn.rows_el).raw();
+		for (cursor, first) in [("\x1b[51H", 5), ("\x1b[1H", 0), ("\x1b[3H", 2)] {
+			term.screen_mut().feed(cursor.as_bytes());
+			grid.draw(doc, term);
+			let hit = |y| {
+				let ((row, _), _) = grid
+					.cell_at(doc, term, origin.x + 4.0, origin.y + y)
+					.expect("displayed row");
+				row
+			};
+			assert_eq!((hit(8.0), hit(45.0 * 17.0 + 8.0)), (first, first + 45));
+		}
+	});
+}
+
+/// Passive fitting measures desired columns/rows and requests a redraw when
+/// the box height changes (even with no surface blocks or scrollbar), without
+/// scheduling a terminal resize.
+#[test]
+fn fit_passive_measures_desired_size_and_redraws_on_box_change() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(1200.0, 900.0, 1.0);
+	let body = doc.body();
+	let screen = stencil_term::Screen::new(130, 51);
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &stencil_term::Inbox::new())));
+	let handle = GridHandle::mount(&mut doc, body, term.clone());
+	doc.set_style(handle.root(), "--tv-px:0px;--tv-py:0px;width:800px;height:680px");
+	doc.update(0.0);
+	let (fit1, desired1) = handle
+		.with_grid(&mut doc, |grid, doc| {
+			grid.set_options(doc, Options { padding: Vec2::ZERO, ..Options::default() });
+			let font = grid.sizing.font;
+			grid.adopt_cell(doc, Cell(Metrics { font, w: 8.0, h: 17.0, advance: 8.0 }));
+			grid.sizing.face = Some(Face::of(&doc.node(grid.drawn.rows_el).style().computed));
+			grid.sizing.font_cascade = doc.fonts.cascade_generation();
+			grid.sizing.size = Some(gfx::Size { w: 800.0, h: 680.0 });
+			grid.fit_passive(doc)
+		})
+		.expect("mounted");
+	assert!(fit1.resize.is_none());
+	assert!(fit1.draw, "initial box height change forces a draw");
+	assert_eq!(desired1, Some((100, 40, 800, 680)));
+	assert_eq!((term.borrow().screen().cols(), term.borrow().screen().rows()), (130, 51));
+
+	// Second call at the same box height draws nothing; shrinking box height
+	// forces a redraw so passive clipping/tail-scroll updates.
+	let (fit2, desired2) = handle
+		.with_grid(&mut doc, |grid, doc| grid.fit_passive(doc))
+		.expect("mounted");
+	assert!(!fit2.draw);
+	assert_eq!(desired2, Some((100, 40, 800, 680)));
+
+	let (fit3, desired3) = handle
+		.with_grid(&mut doc, |grid, doc| {
+			grid.sizing.size = Some(gfx::Size { w: 800.0, h: 510.0 });
+			grid.fit_passive(doc)
+		})
+		.expect("mounted");
+	assert!(fit3.resize.is_none());
+	assert!(fit3.draw, "height shrink without blocks/scrollbar still triggers redraw");
+	assert_eq!(desired3, Some((100, 30, 800, 510)));
+	assert_eq!((term.borrow().screen().cols(), term.borrow().screen().rows()), (130, 51));
 }

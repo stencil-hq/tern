@@ -2151,6 +2151,7 @@ impl Tern {
 		let _span = tracing::trace_span!("view_sync").entered();
 		self.stage.reclaim_terms(&mut self.session);
 		self.drain_deferred();
+		self.session.flush_focus();
 		// What the next input's handlers claim for the keymap, as the app
 		// now stands.
 		super::keys::refresh(self);

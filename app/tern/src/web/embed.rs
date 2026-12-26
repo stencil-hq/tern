@@ -250,7 +250,7 @@ impl Link for BridgeLink {
 		self.write_bytes(|| bytes.to_vec());
 	}
 
-	fn resize(&mut self, cols: u16, rows: u16, _width: u16, _height: u16) {
+	fn resize(&mut self, cols: u16, rows: u16, _: u16, _: stencil_term::MirrorFit) {
 		let wake = {
 			let mut output = self.output.lock();
 			output.size = Some((cols, rows));

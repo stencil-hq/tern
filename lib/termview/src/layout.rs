@@ -77,6 +77,16 @@ impl Grid {
 		};
 		let row_h = f64::from(m.h);
 		let has_box = ui.node(self.root).layout().has_box;
+		let box_h = if has_box {
+			ui.box_size(self.root).h - self.cut(ui)
+		} else {
+			0.0
+		};
+		let visible = if box_h > 0.0 {
+			rows.min(i64::from(fit::visible_rows(box_h, m, self.options.padding)))
+		} else {
+			rows
+		};
 		self.view.stale = !self.surfaces.blocks.is_empty() && (ui.needs_flush() || !has_box);
 		let next = &mut self.view.spans.next;
 		next.clear();
@@ -107,15 +117,17 @@ impl Grid {
 			first,
 			cleared,
 		);
-		// A block or a bar on the screen ends the content at the rows in use,
-		// so the transcript isn't followed by a screenful of blank rows (which
+		// A clipped main screen, block or bar ends the content at the rows
+		// in use, so the transcript isn't followed by blank rows (which
 		// would push its top out of view). A cleared screen keeps all of them
 		// below its top row, which the tail pins to the view's top: the blank
 		// rows, not that row, go out of view under what blocks and bars add.
 		let end = if let Some((row, _)) = owner {
 			row + 1
 		} else if !cleared
-			&& (self.view.spans.next.iter().any(|s| s.row + s.rows > 0) || self.view.spans.grid_bar)
+			&& ((!screen.alt_screen() && visible < rows)
+				|| self.view.spans.next.iter().any(|s| s.row + s.rows > 0)
+				|| self.view.spans.grid_bar)
 		{
 			used()
 		} else {
@@ -158,6 +170,12 @@ impl Grid {
 			},
 			|(row, _)| i64::from(row) - i64::try_from(offset).unwrap_or(0),
 		);
+		// A shorter mirror can scroll past the cursor even on the alternate
+		// screen. Pin its top as well as keeping its bottom in view.
+		if visible < rows && owner.is_none() {
+			let cursor = self.view.cursor_at;
+			self.view.pin = Some(self.view.pin.map_or(cursor, |pin| pin.min(cursor)));
+		}
 		let spans = &mut self.view.spans;
 		if regapped
 			|| spans.blocks != spans.next
@@ -172,9 +190,9 @@ impl Grid {
 		// grows with the pane's height and snaps shut a row at a time, the
 		// tail-locked content lurching against a dock gliding with the edge.
 		let floor = if dock > 0.0 {
-			f64::from(ui.box_size(self.root).h - self.cut(ui) - 2.0 * self.options.padding.y)
+			f64::from(box_h - 2.0 * self.options.padding.y)
 		} else {
-			segments::rows(rows) * row_h
+			segments::rows(visible) * row_h
 		};
 		// Seated over a slot, the dock reserves no room at the bottom.
 		let seated = if has_box {
@@ -187,7 +205,11 @@ impl Grid {
 		let back = i64::try_from(offset).unwrap_or(0);
 		if !self.view.layout.segmented() && !self.view.pixels {
 			self.view.pos = Pos { lead: 0, px: 0.0, follow: offset == 0 };
-			self.view.scroll = self.view.layout.y(-back);
+			self.view.scroll = if offset == 0 {
+				self.tail()
+			} else {
+				self.view.layout.y(-back)
+			};
 			self.view.spot = None;
 			self.layout_blocks(ui, term.screen());
 			return;

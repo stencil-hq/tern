@@ -15,8 +15,6 @@ impl stencil_term::Link for Program {
 		let _ = self.0.send(bytes.to_vec());
 	}
 
-	fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 	fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
 	fn exit_status(&mut self) -> Option<i32> {

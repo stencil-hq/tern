@@ -4776,6 +4776,8 @@ pub fn fit(app: &mut Tern) {
 			Sizing::Fixed
 		} else if pane.hibernated {
 			Sizing::Local
+		} else if !session.holds_sizing(view.id) {
+			Sizing::Passive
 		} else {
 			Sizing::Live
 		};
@@ -4940,6 +4942,11 @@ fn resize(session: &mut Session, plans: &[(u64, super::surface::Planned, bool)])
 		let (cols, rows) = (screen.cols(), screen.rows());
 		let px = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
 		session.resize_hibernated(id, cols, rows, px(w), px(h));
+	}
+	for &(id, planned, _) in plans {
+		if let Some((cols, rows, width, height)) = planned.desired {
+			session.report_size(id, cols, rows, width, height);
+		}
 	}
 }
 

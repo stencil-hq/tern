@@ -1097,7 +1097,7 @@ impl Daemon {
 				dropped:    stencil_hash::HashSet::default(),
 				next_block: 1,
 				focused:    None,
-				sizing:     HashMap::new(),
+				sizing:     stencil_hash::HashMap::default(),
 				unseen:     stencil_hash::HashMap::default(),
 				checkouts:  stencil_hash::HashMap::default(),
 				every:      0,
@@ -1296,6 +1296,7 @@ impl Daemon {
 		let metered_stream = matches!(
 			reply,
 			Reply::Output { .. }
+				| Reply::PaneResized { .. }
 				| Reply::Blob { .. }
 				| Reply::Image { .. }
 				| Reply::PasswordInput { .. }
@@ -1354,32 +1355,88 @@ impl Daemon {
 		}
 	}
 
+	/// The connection whose sizes currently apply to `pane`, if any.
+	pub(super) fn sizing_holder(&self, pane: u64) -> Option<u64> {
+		self.windows.sizing.get(&pane).copied()
+	}
+
+	/// Tells [`wire::RESIZE_SYNC_LEVEL`] viewers of `pane` its current grid
+	/// size and sizing holder on the pane's ordered stream.
+	pub(super) fn tell_pane_resized(&mut self, pane: u64) {
+		let Some(p) = self.panes.get(&pane) else {
+			return;
+		};
+		if !p.sleep.is_awake() {
+			return;
+		}
+		let screen = p.term.screen();
+		let (cols, rows) = (screen.cols(), screen.rows());
+		let holder = self.sizing_holder(pane).unwrap_or(0);
+		self.tell_pane_at(pane, &Reply::PaneResized { pane, cols, rows, holder }, |level| {
+			level >= wire::RESIZE_SYNC_LEVEL
+		});
+	}
+
 	/// Resizes pane `pane` to `(cols, rows, width, height)` as the window
 	/// whose sizes apply asked (a tmux mirror takes only the pixels: tmux
 	/// sizes its panes). Its program hears it (`SIGWINCH`), and so does its
 	/// live surface (TSP `resize`, which windows of
 	/// [`wire::SURFACE_SIZE_LEVEL`] leave to the daemon) when its columns or
 	/// cell size changed, so it hears one width however many windows show it.
-	fn resize_pane(&mut self, pane: u64, (cols, rows, width, height): (u16, u16, u16, u16)) {
+	/// Returns whether the pane's columns or rows changed.
+	pub(super) fn resize_pane(
+		&mut self,
+		pane: u64,
+		(cols, rows, width, height): (u16, u16, u16, u16),
+	) -> bool {
 		let Some(p) = self.panes.get_mut(&pane) else {
-			return;
+			return false;
 		};
 		// A sleeping pane keeps the size for its wake.
 		if p.resize_asleep(cols, rows, width, height) {
 			self.saves.dirty = true;
-			return;
+			return false;
 		}
 		let (cols, rows) = if p.shadow.is_some() {
 			(p.term.screen().cols(), p.term.screen().rows())
 		} else {
 			(cols, rows)
 		};
+		if (p.term.screen().cols(), p.term.screen().rows(), p.pixels) == (cols, rows, (width, height))
+		{
+			return false;
+		}
+		// Flush output the program already wrote at the old dimensions before
+		// resizing the authoritative screen and PTY.
+		self.output(pane);
+		let Some(p) = self.panes.get_mut(&pane) else {
+			return false;
+		};
+		if !p.sleep.is_awake() {
+			return false;
+		}
+		let (cols, rows) = if p.shadow.is_some() {
+			(p.term.screen().cols(), p.term.screen().rows())
+		} else {
+			(cols, rows)
+		};
+		if (p.term.screen().cols(), p.term.screen().rows(), p.pixels) == (cols, rows, (width, height))
+		{
+			return false;
+		}
 		self.saves.dirty = true;
 		p.state_dirty = true;
 		let before = (p.term.screen().cols(), p.term.screen().cell_size());
 		let resized = p.resize(cols, rows, width, height);
-		// A rewrap renumbers the scrollback: no replay spans it.
-		p.sent.numbered(p.seq, p.term.screen().history_generation());
+		// Any dimension change invalidates replay across the resize boundary
+		// (even alt-screen or height-only resizes that leave scrollback
+		// numbering unchanged), so resuming mirrors take a fresh snapshot.
+		let generation = p.term.screen().history_generation();
+		if resized {
+			p.sent.resized(p.seq, generation);
+		} else {
+			p.sent.numbered(p.seq, generation);
+		}
 		let screen = p.term.screen();
 		let (cols, rows, cell) = (screen.cols(), screen.rows(), screen.cell_size());
 		let live = screen.surfaces().live().map(|s| s.id().to_owned());
@@ -1396,9 +1453,11 @@ impl Daemon {
 			p.term.respond(|s| s.surface_event(&event));
 		}
 		if resized {
+			self.tell_pane_resized(pane);
 			self.cast_resized(pane);
 			self.emit(&Event::PaneResized { pane, cols, rows });
 		}
+		resized
 	}
 
 	/// Pane `pane`'s pane-scoped `reply` to its window key's windows.
@@ -2575,29 +2634,36 @@ impl Daemon {
 				let Some(client) = self.clients.get_mut(&from) else {
 					return;
 				};
+				if client.key.closed {
+					return;
+				}
+				let script = !client.conn.kind.is_window();
 				// Kept for when its sizes come to apply.
 				client.view.ask(pane, size);
-				// Whose sizes apply goes by the pane's key: a window showing
-				// every window sizes the panes of many.
-				let window = match self.panes.get(&pane) {
-					Some(p) if client.key.every => p.window.clone(),
-					_ => client.key.window.clone(),
+				let Some(p) = self.panes.get(&pane) else {
+					return;
 				};
-				let script = !client.conn.kind.is_window();
-				// The first window to size its key's panes holds the sizes
-				// until another takes them (focus, typing, it leaving), so
-				// two windows' sizes never mix.
-				let holder = match self.windows.sizing.get(&window).copied() {
-					Some(holder) => holder,
-					None if !script => {
-						self.windows.sizing.insert(window.clone(), from);
-						self.tell_checkouts(&window);
-						from
+				if !script && !client.key.sees(&p.window) {
+					return;
+				}
+				let shows = client.view.shows_pane(pane);
+				let away = client.is_away();
+				// The first visible window to size a pane holds it until
+				// another takes it (focus, typing, it leaving), so two windows'
+				// sizes never mix.
+				let (holder, claimed) = match self.windows.sizing.get(&pane).copied() {
+					Some(holder) => (holder, false),
+					None if !script && shows && !away => {
+						self.windows.sizing.insert(pane, from);
+						self.tell_checkout(pane);
+						(from, true)
 					},
-					None => from,
+					None if script => (from, false),
+					None => return,
 				};
-				if holder == from {
-					self.resize_pane(pane, size);
+				let resized = holder == from && self.resize_pane(pane, size);
+				if claimed && !resized {
+					self.tell_pane_resized(pane);
 				}
 			},
 			Request::Clear { pane } => {
@@ -2733,16 +2799,15 @@ impl Daemon {
 				self.tell_viewers();
 			},
 			Request::Focus => {
-				let changed = self.windows.focused.replace(from) != Some(from);
 				let Some(client) = self.clients.get(&from) else {
 					return;
 				};
-				let window = client.conn.kind.is_window();
-				// One showing every window may not hold every key it sized.
-				if client.key.every || self.windows.sizing.get(&client.key.window) != Some(&from) {
-					self.take_sizes(from);
+				if !client.conn.ready || !client.conn.kind.is_window() || client.key.closed {
+					return;
 				}
-				if changed && window {
+				let changed = self.windows.focused.replace(from) != Some(from);
+				self.take_sizes(from);
+				if changed {
 					self.refresh_terminal_themes();
 				}
 			},
@@ -2799,19 +2864,42 @@ impl Daemon {
 			Request::Shown { panes } => {
 				let mut wake = Vec::new();
 				let mut every = false;
+				let mut newly_shown = Vec::new();
 				if let Some(client) = self.clients.get_mut(&from) {
 					every = client.key.every;
-					client.view.shown = panes;
+					let prev = std::mem::replace(&mut client.view.shown, panes);
 					client.view.said = true;
+					let eligible = client.conn.ready
+						&& client.conn.kind.is_window()
+						&& !client.key.closed
+						&& !client.is_away();
+					let focused = self.windows.focused == Some(from);
 					for &pane in &client.view.shown {
 						if let Some(p) = self.panes.get_mut(&pane)
 							&& client.key.sees(&p.window)
-							&& let Sleep::Hibernated(h) = &mut p.sleep
-							&& h.wake_on_show
 						{
-							h.wake_on_show = false;
-							wake.push(pane);
+							if eligible
+								&& !prev.contains(&pane)
+								&& (focused
+									|| (!self.windows.sizing.contains_key(&pane)
+										&& client.view.size(pane).is_some()))
+							{
+								newly_shown.push(pane);
+							}
+							if let Sleep::Hibernated(h) = &mut p.sleep
+								&& h.wake_on_show
+							{
+								h.wake_on_show = false;
+								wake.push(pane);
+							}
 						}
+					}
+				}
+				newly_shown.sort_unstable();
+				newly_shown.dedup();
+				for pane in newly_shown {
+					if self.windows.sizing.get(&pane) != Some(&from) {
+						self.claim_pane_size(from, pane);
 					}
 				}
 				self.refresh_terminal_themes();
@@ -3741,9 +3829,9 @@ impl Daemon {
 		let seq = p.seq;
 		let lines = scrollback_end(screen);
 		let generation = screen.history_generation();
+		let holder_id = self.sizing_holder(pane).unwrap_or(0);
 		self.broadcast_at(&blank, skip, &window, &level);
-		let with_pid = OnceCell::new();
-		let without_pid = OnceCell::new();
+		let cached: [OnceCell<Option<SharedFrame>>; 4] = std::array::from_fn(|_| OnceCell::new());
 		for (&id, client) in &self.clients {
 			if !(client.conn.ready
 				&& client.pulls()
@@ -3758,17 +3846,15 @@ impl Daemon {
 			} else {
 				None
 			};
-			// The spawner already drew its blank mirror, but could not know its
-			// PID.
-			if Some(id) == skip && pid.is_none() {
+			let holder = (client.conn.version >= wire::RESIZE_SYNC_LEVEL).then_some(holder_id);
+			let other_holder = holder.is_some_and(|h| h != 0 && h != id);
+			// The spawner already drew its blank mirror, unless it needs its
+			// local PID or another window already holds sizing for the pane.
+			if Some(id) == skip && pid.is_none() && !other_holder {
 				continue;
 			}
-			let cached = if pid.is_some() {
-				&with_pid
-			} else {
-				&without_pid
-			};
-			if let Some(frame) = cached.get_or_init(|| {
+			let slot = usize::from(pid.is_some()) * 2 + usize::from(holder.is_some());
+			if let Some(frame) = cached[slot].get_or_init(|| {
 				shared_frame(
 					&Reply::Synced {
 						pane,
@@ -3778,6 +3864,7 @@ impl Daemon {
 						gone: false,
 						generation,
 						child_pid: pid,
+						holder,
 					},
 					usize::MAX,
 				)
@@ -3829,6 +3916,7 @@ impl Daemon {
 				gone: true,
 				generation: 0,
 				child_pid: None,
+				holder: None,
 			};
 			self.send(from, &gone);
 			return;
@@ -3955,6 +4043,8 @@ impl Daemon {
 				framed(&Reply::SleepState { pane, can_sleep, keep_awake }).map(SharedFrame::from),
 			);
 		}
+		let holder = (client.conn.version >= wire::RESIZE_SYNC_LEVEL)
+			.then(|| self.windows.sizing.get(&pane).copied().unwrap_or(0));
 		let synced = Reply::Synced {
 			pane,
 			seq: p.seq,
@@ -3967,6 +4057,7 @@ impl Daemon {
 			} else {
 				None
 			},
+			holder,
 		};
 		let Some(done) = framed(&synced) else {
 			return;

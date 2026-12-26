@@ -2526,10 +2526,13 @@ pub fn fit(
 #[derive(Clone, Copy, Debug)]
 pub struct Planned {
 	/// The terminal's columns and rows before the fit.
-	size:    (u16, u16),
+	size:        (u16, u16),
 	/// The size the terminal takes before [`finish`], and whether the grid
 	/// draws again.
-	pub fit: Fit,
+	pub fit:     Fit,
+	/// The grid dimensions this passive viewer would take if it held sizing
+	/// ([`Sizing::Passive`]): columns, rows, and device-pixel width/height.
+	pub desired: Option<(u16, u16, u16, u16)>,
 }
 
 /// Which parts of a pane follow its current layout box.
@@ -2539,6 +2542,9 @@ pub(super) enum Sizing {
 	Live,
 	/// A hibernated terminal reflows without notifying its program.
 	Local,
+	/// Another viewer holds sizing: measure desired geometry for the daemon
+	/// and update the viewport without mutating the mirror screen.
+	Passive,
 	/// Only the viewport moves during a shrink or after the program exits.
 	Fixed,
 }
@@ -2556,11 +2562,12 @@ pub(super) fn plan(
 	let _span = tracing::trace_span!("pane_plan").entered();
 	views.reserve(ui, grid, term, cx);
 	let size = (term.screen().cols(), term.screen().rows());
-	let fit = match sizing {
-		Sizing::Live | Sizing::Local => grid.fit(ui, term),
-		Sizing::Fixed => grid.fit_viewport(ui),
+	let (fit, desired) = match sizing {
+		Sizing::Live | Sizing::Local => (grid.fit(ui, term), None),
+		Sizing::Passive => grid.fit_passive(ui),
+		Sizing::Fixed => (grid.fit_viewport(ui), None),
 	};
-	Planned { size, fit }
+	Planned { size, fit, desired }
 }
 
 impl Views {

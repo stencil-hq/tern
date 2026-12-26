@@ -1422,8 +1422,6 @@ fn mirrors_ask_their_host_for_blobs_they_lack_and_store_what_comes() {
 	impl Link for Asked {
 		fn write(&mut self, _: &[u8]) {}
 
-		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
 		fn exit_status(&mut self) -> Option<i32> {

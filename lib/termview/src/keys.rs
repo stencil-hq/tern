@@ -732,8 +732,6 @@ mod tests {
 				self.0.write().expect("sink").extend_from_slice(bytes);
 			}
 
-			fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 			fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
 			fn exit_status(&mut self) -> Option<i32> {

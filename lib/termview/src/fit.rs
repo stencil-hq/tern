@@ -116,6 +116,84 @@ impl Grid {
 	}
 
 	/// Measures the cell when the requested size, display scale, computed
+	/// font and features, or font registry change, and returns the columns,
+	/// rows and device-pixel cell size that fit the element, plus whether the
+	/// font/scale metrics were refreshed.
+	fn measure_grid(&mut self, ui: &mut Document) -> Option<(u16, u16, CellSize, bool)> {
+		let font = self.sizing.font;
+		let cells = &ui.node(self.drawn.rows_el).style().computed;
+		let refaced = !self.sizing.face.as_ref().is_some_and(|face| face.is(cells));
+		let resized =
+			self.sizing.metrics.is_none_or(|m| m.font != font) || self.sizing.scale != ui.scale;
+		let cascade = ui.fonts.cascade_generation();
+		let refit = refaced || resized || self.sizing.font_cascade != cascade;
+		if refit {
+			// Match the painter's horizontal `0`, including fallback and tnum.
+			let advance = if ui.node(self.drawn.rows_el).layout().has_box {
+				ui.terminal_cell_advance(self.drawn.rows_el, f32::from(font))
+					.unwrap_or_default()
+			} else {
+				0.0
+			};
+			if advance <= 0.0 {
+				return None;
+			}
+			let (h, scale) = (self.row_height(ui, font), ui.scale);
+			let w = self.options.cell_width.apply(advance, scale);
+			// The rows published before layout were the last face's.
+			self.publish_row_height(ui, h);
+			self.sizing.face = Some(Face::of(&ui.node(self.drawn.rows_el).style().computed));
+			self.sizing.scale = scale;
+			self.sizing.font_cascade = cascade;
+			let m = Metrics { font, w, h, advance };
+			self.sizing.metrics = Some(m);
+			ui.update_painted::<Cells, _>(self.drawn.rows_el, |cells| {
+				cells.frame.metrics = Some(m);
+				cells.frame.invalidate();
+			});
+			self.cursor.caret = None;
+			self.cursor.seen = None;
+		}
+		let m = self.sizing.metrics?;
+		let gfx::Size { w, h } = self.sizing.size?;
+		self.fit_aside(ui, w);
+		let (cols, rows) = grid_size(w - self.sizing.aside, h, m, self.options.padding)?;
+		// In device pixels, as kitty reports them: programs size images
+		// from them, and a Retina display's would be drawn from half
+		// as many pixels as it has. The pictures scale back by the cell
+		// ([`images`]).
+		let scale = ui.scale;
+		#[expect(
+			clippy::cast_possible_truncation,
+			clippy::cast_sign_loss,
+			reason = "cell sizes are small positive pixel counts"
+		)]
+		let cell = CellSize::new((m.w * scale).round() as u32, (m.h * scale).round() as u32);
+		Some((cols, rows, cell, refit))
+	}
+
+	/// Fits the viewport and measures the grid dimensions this element would
+	/// take, without scheduling a resize on its terminal. Used when another
+	/// viewer owns the program's geometry so the mirror stays at the holder's
+	/// grid while still reporting its desired size and redrawing when the
+	/// viewport height changes.
+	pub fn fit_passive(&mut self, ui: &mut Document) -> (Fit, Option<(u16, u16, u16, u16)>) {
+		let _span = tracing::trace_span!("grid_fit_passive", root = ?self.root).entered();
+		let Some((cols, rows, cell, refit)) = self.measure_grid(ui) else {
+			return (Fit::default(), None);
+		};
+		let box_h_changed = self
+			.sizing
+			.size
+			.is_some_and(|s| (s.h - self.sizing.box_h).abs() >= 0.01);
+		let moved = self.fit_viewport(ui).draw || refit || box_h_changed;
+		let px = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+		let width = px(cell.width.saturating_mul(u32::from(cols)));
+		let height = px(cell.height.saturating_mul(u32::from(rows)));
+		(Fit { resize: None, draw: moved }, Some((cols, rows, width, height)))
+	}
+
+	/// Measures the cell when the requested size, display scale, computed
 	/// font and features, or font registry change, and finds the columns and
 	/// rows that fit the element: the [`Resize`] the host gives `term` (telling
 	/// the program the cell's pixel size) before drawing, and whether the grid
@@ -139,63 +217,11 @@ impl Grid {
 	/// grid's box. Later changes are picked up by the next fit round.
 	pub fn fit(&mut self, ui: &mut Document, term: &Terminal) -> Fit {
 		let _span = tracing::trace_span!("grid_fit", root = ?self.root).entered();
-		let font = self.sizing.font;
-		let cells = &ui.node(self.drawn.rows_el).style().computed;
-		let refaced = !self.sizing.face.as_ref().is_some_and(|face| face.is(cells));
-		let resized =
-			self.sizing.metrics.is_none_or(|m| m.font != font) || self.sizing.scale != ui.scale;
-		let cascade = ui.fonts.cascade_generation();
-		let refit = refaced || resized || self.sizing.font_cascade != cascade;
-		if refit {
-			// Match the painter's horizontal `0`, including fallback and tnum.
-			let advance = if ui.node(self.drawn.rows_el).layout().has_box {
-				ui.terminal_cell_advance(self.drawn.rows_el, f32::from(font))
-					.unwrap_or_default()
-			} else {
-				0.0
-			};
-			if advance <= 0.0 {
-				return Fit::default();
-			}
-			let (h, scale) = (self.row_height(ui, font), ui.scale);
-			let w = self.options.cell_width.apply(advance, scale);
-			// The rows published before layout were the last face's.
-			self.publish_row_height(ui, h);
-			self.sizing.face = Some(Face::of(&ui.node(self.drawn.rows_el).style().computed));
-			self.sizing.scale = scale;
-			self.sizing.font_cascade = cascade;
-			let m = Metrics { font, w, h, advance };
-			self.sizing.metrics = Some(m);
-			ui.update_painted::<Cells, _>(self.drawn.rows_el, |cells| {
-				cells.frame.metrics = Some(m);
-				cells.frame.invalidate();
-			});
-			self.cursor.caret = None;
-			self.cursor.seen = None;
-		}
-		let Some(m) = self.sizing.metrics else {
-			return Fit::default();
-		};
-		let Some(gfx::Size { w, h }) = self.sizing.size else {
-			return Fit::default();
-		};
-		self.fit_aside(ui, w);
-		let Some((cols, rows)) = grid_size(w - self.sizing.aside, h, m, self.options.padding) else {
+		let Some((cols, rows, cell, refit)) = self.measure_grid(ui) else {
 			return Fit::default();
 		};
 		let moved = self.fit_viewport(ui).draw || refit;
 		let screen = term.screen();
-		// In device pixels, as kitty reports them: programs size images
-		// from them, and a Retina display's would be drawn from half
-		// as many pixels as it has. The pictures scale back by the cell
-		// ([`images`]).
-		let scale = ui.scale;
-		#[expect(
-			clippy::cast_possible_truncation,
-			clippy::cast_sign_loss,
-			reason = "cell sizes are small positive pixel counts"
-		)]
-		let cell = CellSize::new((m.w * scale).round() as u32, (m.h * scale).round() as u32);
 		let local_nav = screen.local_navigation();
 		if !local_nav {
 			self.sizing.last_local = None;
@@ -255,13 +281,18 @@ pub fn grid_size(w: f32, h: f32, m: Metrics, pad: Vec2) -> Option<(u16, u16)> {
 	if w <= 0.0 || h <= 0.0 {
 		return None;
 	}
-	#[expect(
-		clippy::cast_possible_truncation,
-		clippy::cast_sign_loss,
-		reason = "clamped to 2..=u16::MAX before the cast"
-	)]
-	let fit = |space: f32, cell: f32, min: f32| {
-		(space / cell).floor().clamp(min, f32::from(u16::MAX)) as u16
-	};
-	Some((fit(w - 2.0 * pad.x, m.w, 2.0), fit(h - 2.0 * pad.y, m.h, 1.0)))
+	Some((whole_cells(w - 2.0 * pad.x, m.w, 2.0), visible_rows(h, m, pad)))
+}
+
+pub(super) fn visible_rows(h: f32, m: Metrics, pad: Vec2) -> u16 {
+	whole_cells(h - 2.0 * pad.y, m.h, 1.0)
+}
+
+#[expect(
+	clippy::cast_possible_truncation,
+	clippy::cast_sign_loss,
+	reason = "clamped to the grid limits before the cast"
+)]
+fn whole_cells(space: f32, cell: f32, min: f32) -> u16 {
+	(space / cell).floor().clamp(min, f32::from(u16::MAX)) as u16
 }

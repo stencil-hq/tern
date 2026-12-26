@@ -1729,8 +1729,6 @@ mod tests {
 				self.0.lock().extend_from_slice(bytes);
 			}
 
-			fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 			fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
 				self.write(text.as_bytes());
 			}

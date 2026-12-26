@@ -975,8 +975,6 @@ fn capture_terminal(
 			self.0.send(bytes.to_vec()).unwrap();
 		}
 
-		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 		fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
 			self.write(text.as_bytes());
 		}
@@ -1014,8 +1012,6 @@ fn send_pressed_while_the_link_is_lost_goes_once_when_it_is_back() {
 		fn holds_input(&self) -> bool {
 			self.1.load(Ordering::Relaxed)
 		}
-
-		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
 
 		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 

@@ -494,7 +494,7 @@ impl stencil_term::Link for LuaLink {
 		}
 	}
 
-	fn resize(&mut self, cols: u16, rows: u16, _width: u16, _height: u16) {
+	fn resize(&mut self, cols: u16, rows: u16, _: u16, _: u16, _: stencil_term::MirrorFit) {
 		self.router.block_resized(self.pane, cols, rows);
 		self.send(In::BlockResize { pane: self.pane, cols, rows });
 	}

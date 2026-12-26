@@ -1447,6 +1447,12 @@ message Reply {
     // Level 64 live output: return this reservation only after parsing bytes.
     // Replayed output has no embedded credit; its batch receipt follows it.
     uint64 credit = 6;
+    // Level 99: a pane's active grid size and sizing holder (`conn` id; 0 =
+    // none), riding Output's pane lane so even older remote proxies preserve
+    // FIFO ordering against `Output` and `Snapshot` (`Reply.PaneResized`).
+    uint32 cols = 7;
+    uint32 rows = 8;
+    optional uint64 holder = 9;
   }
   // The panes of the window's key it may sync (level 42), right after the
   // `Welcome` (whose `panes` is then 0), and `epoch`, this daemon's run: a
@@ -1513,6 +1519,9 @@ message Reply {
     uint64 generation = 6;
     // Live PTY child on this machine, sent only to local windows (level 92).
     optional uint32 child_pid = 7;
+    // Connection id whose sizes currently apply to this pane (0 = none; unset
+    // from daemons before level 99).
+    optional uint64 holder = 8;
   }
   // A pane's program exited.
   message Exited {

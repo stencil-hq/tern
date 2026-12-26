@@ -285,6 +285,7 @@ mod tests {
 			gone:       true,
 			generation: 0,
 			child_pid:  None,
+			holder:     None,
 		};
 		gate.pass(gone.clone(), |r| applied.push(r));
 		assert!(!gate.is_shown(2));
@@ -299,6 +300,7 @@ mod tests {
 			gone:       false,
 			generation: 1,
 			child_pid:  None,
+			holder:     None,
 		};
 		gate.pass(synced.clone(), |r| applied.push(r));
 		assert!(gate.is_shown(2));

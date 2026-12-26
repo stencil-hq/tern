@@ -151,6 +151,7 @@ pub fn start(app: &mut Tern, dir: &Path) -> Result<(), String> {
 				gone:       false,
 				generation: 0,
 				child_pid:  None,
+				holder:     Some(0),
 			};
 			client.replay(synced);
 		}

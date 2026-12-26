@@ -880,6 +880,8 @@ enum Outgoing {
 		frame:      Vec<u8>,
 		/// Its connection.
 		generation: u64,
+		/// A focus claim waits for a successful write on a live link.
+		focus:      bool,
 	},
 	/// Disconnect for good.
 	Close,
@@ -906,7 +908,7 @@ impl Outgoing {
 				.upgrade()
 				.is_some_and(|state| state.git_current(epoch))
 				.then_some(frame),
-			Self::Pull { frame, generation } => shared
+			Self::Pull { frame, generation, .. } => shared
 				.upgrade()
 				.is_some_and(|state| state.pull_current(generation))
 				.then_some(frame),
@@ -973,7 +975,8 @@ impl Transport for Remote {
 
 	fn send_pull(&self, request: &Request, generation: u64) {
 		let frame = request.encode();
-		self.enqueue(frame.len(), Outgoing::Pull { frame, generation });
+		let focus = matches!(request, Request::Focus);
+		self.enqueue(frame.len(), Outgoing::Pull { frame, generation, focus });
 	}
 
 	fn close(&self) {
@@ -1736,8 +1739,19 @@ impl Link {
 		let mut woke = false;
 		// A frame is with the writer: the next request waits in the queue.
 		let mut writing = false;
+		let mut writing_focus = false;
+		let mut written_focus = 0;
+		let mut received_at_focus = 0;
 		let gone = || String::from("the control stream closed");
 		loop {
+			// QUIC can accept writes on a dead path. Wait for traffic from
+			// the peer before retiring those claims.
+			if written_focus != 0 && session.conn.received() != received_at_focus {
+				if let Some(state) = shared.upgrade() {
+					state.focus_sent(written_focus);
+				}
+				written_focus = 0;
+			}
 			tokio::select! {
 				reply = session.replies.recv() => {
 					let Some(reply) = reply else {
@@ -1757,7 +1771,11 @@ impl Link {
 					Some(Outgoing::Close) | None => return Pumped::Done,
 					Some(outgoing) => {
 						self.queued.took(outgoing.len());
+						writing_focus = matches!(outgoing, Outgoing::Pull { focus: true, .. });
 						if let Some(frame) = outgoing.current(shared) {
+							if writing_focus {
+								received_at_focus = session.conn.received();
+							}
 							if session.frames.send(frame).is_err() {
 								return Pumped::Lost(gone());
 							}
@@ -1766,7 +1784,10 @@ impl Link {
 					},
 				},
 				written = session.written.recv(), if writing => match written {
-					Some(Ok(())) => writing = false,
+					Some(Ok(())) => {
+						writing = false;
+						written_focus += usize::from(writing_focus);
+					},
 					Some(Err(error)) => return Pumped::Lost(error.to_string()),
 					None => return Pumped::Lost(gone()),
 				},
@@ -1901,9 +1922,7 @@ impl Link {
 					// none, not over a revision this daemon no longer has.
 					let layout = welcome.layout.unwrap_or_else(|| String::from("{}"));
 					state.push(Update::Layout { json: layout, revision: 0 });
-					if state.focused() {
-						state.claim_sizes();
-					}
+					state.resend_sizes();
 					state.reconnected();
 					timing.log("remote client reconnected");
 					state.push(Update::Link(LinkState::Connected));
@@ -2810,6 +2829,52 @@ mod tests {
 		sent
 	}
 
+	#[test]
+	fn reconnect_retries_interrupted_focus_after_shown() {
+		let (tx, mut rx) = mpsc::unbounded_channel();
+		let shared = Arc::new(Shared::new(Remote {
+			tx,
+			queued: Arc::new(BoundedQueue::new(SEND_BUDGET)),
+			rtt: Arc::default(),
+			retry: mpsc::unbounded_channel().0,
+			tunnels: Arc::default(),
+		}));
+		let client = Client::from_shared(Arc::clone(&shared));
+		let mut drain = || {
+			std::iter::from_fn(|| rx.try_recv().ok())
+				.filter_map(|out| out.current(&Arc::downgrade(&shared)))
+				.map(|frame| Request::decode(Bytes::from(frame)).unwrap())
+				.collect::<Vec<_>>()
+		};
+		shared.welcomed(1, wire::VERSION, None);
+		client.prioritize_layout(&[7], 1);
+		client.focus(false);
+		drain();
+		client.focus(true);
+		assert_eq!(drain(), [Request::Focus]);
+		// The writer took the frame but the connection died before completing it.
+		shared.end_pending("lost");
+		shared.welcomed(2, wire::VERSION, None);
+		shared.resend_sizes();
+		assert_eq!(drain(), [Request::Shown { panes: vec![7] }, Request::Focus]);
+		shared.focus_sent(1);
+		shared.end_pending("silent reconnect");
+		shared.welcomed(3, wire::VERSION, None);
+		shared.resend_sizes();
+		assert_eq!(drain(), [Request::Shown { panes: vec![7] }]);
+
+		shared.end_pending("offline");
+		client.focus(false);
+		client.focus(true);
+		shared.welcomed(4, wire::VERSION, None);
+		shared.resend_sizes();
+		assert_eq!(drain(), [Request::Shown { panes: vec![7] }, Request::Focus]);
+		shared.end_pending("lost focus");
+		client.focus(false);
+		shared.welcomed(5, wire::VERSION, None);
+		assert_eq!(drain(), [Request::Shown { panes: vec![7] }]);
+	}
+
 	/// Git requests still queued on the link when it drops never reach the
 	/// next connection: the mutation reported failed does not run there,
 	/// and the reopen's open comes before any job of its engine.
@@ -2911,6 +2976,7 @@ mod tests {
 			gone,
 			generation: 0,
 			child_pid: None,
+			holder: None,
 		};
 		let page = |pane| Reply::History {
 			pane,

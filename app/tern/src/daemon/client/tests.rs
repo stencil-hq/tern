@@ -1774,7 +1774,16 @@ const fn sync(pane: u64, epoch: u64, have: Option<u64>) -> Request {
 }
 
 const fn synced(pane: u64, seq: u64, lines: u64) -> Reply {
-	Reply::Synced { pane, seq, lines, replayed: false, gone: false, generation: 0, child_pid: None }
+	Reply::Synced {
+		pane,
+		seq,
+		lines,
+		replayed: false,
+		gone: false,
+		generation: 0,
+		child_pid: None,
+		holder: None,
+	}
 }
 
 const fn page(pane: u64, before: u64, request: u64) -> Request {
@@ -1825,6 +1834,7 @@ fn panes_sync_in_the_windows_order_two_at_a_time() {
 		gone:       true,
 		generation: 0,
 		child_pid:  None,
+		holder:     None,
 	});
 	client.shared.apply(synced(4, 0, 0));
 	assert_eq!(drain(&sent), none());
@@ -2028,6 +2038,7 @@ fn a_reconnect_resumes_mirrors_within_the_same_daemon_run() {
 		gone:       false,
 		generation: 0,
 		child_pid:  None,
+		holder:     None,
 	});
 	assert!(client.in_sync(1));
 	assert_eq!(drain(&sent), [sync(3, 7, Some(0))]);
@@ -2285,6 +2296,7 @@ fn a_metered_reconnect_resumes_mirrors_and_returns_the_replays_credit() {
 		gone:       false,
 		generation: 0,
 		child_pid:  None,
+		holder:     None,
 	});
 	assert!(client.in_sync(1));
 	term.pump();
@@ -2526,4 +2538,292 @@ fn history_updates_carry_the_latest_screen_instance() {
 			.iter()
 			.any(|update| matches!(update, Update::History { pane: 7, instance: 5, .. }))
 	);
+}
+
+#[test]
+fn claim_sizes_and_reconnect_only_send_shown_panes_and_reconnect_omits_focus() {
+	let (client, sent) = recording(wire::PULL_LEVEL, None);
+	client.prioritize_layout(&[1, 2], 1);
+	drain(&sent);
+
+	// Unfocused resizes (including direct/hibernated `Client::resize`) are
+	// cached instead of sent on the wire.
+	client.focus(false);
+	client.resize(1, 100, 30, 800, 480);
+	client.resize(2, 100, 30, 800, 480);
+	assert_eq!(drain(&sent), none(), "unfocused resizes wait");
+
+	// Focusing sends `Request::Focus` and `Request::Resize` only for shown
+	// pane 1, leaving hidden pane 2 untouched.
+	client.focus(true);
+	assert_eq!(drain(&sent), [Request::Focus, Request::Resize {
+		pane:   1,
+		cols:   100,
+		rows:   30,
+		width:  800,
+		height: 480,
+	},]);
+
+	// Silent remote reconnect resends shown pane 1 without sending `Focus`.
+	#[cfg(native)]
+	{
+		client.shared.resend_sizes();
+		assert_eq!(drain(&sent), [Request::Resize {
+			pane:   1,
+			cols:   100,
+			rows:   30,
+			width:  800,
+			height: 480,
+		}]);
+	}
+
+	// Switching the shown tab to pane 2 while focused sends `Shown` strictly
+	// before pane 2's deferred resize.
+	client.prioritize_layout(&[2, 1], 1);
+	assert_eq!(drain(&sent), [Request::Shown { panes: vec![2] }, Request::Resize {
+		pane:   2,
+		cols:   100,
+		rows:   30,
+		width:  800,
+		height: 480,
+	},]);
+}
+
+#[test]
+fn pull_refresh_during_in_flight_sync_and_acted_recover_strayed_mirrors() {
+	let (client, sent, mut terms) = full_screen_panes(1);
+
+	// Put pane 1 into `Phase::Asked` with a resume cursor (simulating
+	// reconnect).
+	client.shared.end_pending("dropped");
+	client.shared.welcomed(2, wire::PULL_LEVEL, None);
+	client
+		.shared
+		.apply(Reply::Panes { epoch: 7, panes: vec![1] });
+	assert!(
+		syncs(drain(&sent)).contains(&sync(1, 7, Some(4))),
+		"reconnect starts an in-flight resume sync"
+	);
+
+	// While that sync is in flight, the mirror strays and returns to the
+	// daemon's size: refresh is queued, and completing as a replay immediately
+	// requests a fresh snapshot (`have: None`).
+	client.focus(false);
+	terms[0].resize(20, 3);
+	terms[0].resize(20, 8);
+	assert_eq!(syncs(drain(&sent)), none(), "queued behind in-flight sync");
+	client.shared.apply(Reply::Synced {
+		pane:       1,
+		seq:        4,
+		lines:      0,
+		replayed:   true,
+		gone:       false,
+		generation: 0,
+		child_pid:  None,
+		holder:     None,
+	});
+	assert_eq!(syncs(drain(&sent)), [sync(1, 7, None)], "replay triggers fresh snapshot");
+	client.shared.apply(full_screen(1));
+	client.shared.apply(synced(1, 5, 0));
+	drain(&sent);
+
+	// Acting in an already-focused window recovers a strayed shown mirror.
+	client
+		.shared
+		.panes
+		.lock()
+		.map
+		.get_mut(&1)
+		.expect("pane")
+		.strayed = true;
+	client.set_focused(true);
+	client.acted();
+	let requests = drain(&sent);
+	assert!(requests.contains(&Request::Focus));
+	assert_eq!(syncs(requests), [sync(1, 7, None)]);
+}
+
+#[test]
+fn passive_mirror_tracks_holders_geometry_at_output_boundary_and_returns_credit() {
+	let (client, sent) = recording(wire::VERSION, None);
+	client.prioritize(&[1], 1);
+	client
+		.shared
+		.apply(Reply::Panes { epoch: 7, panes: vec![1] });
+	client.shared.apply(full_screen(1));
+	client.shared.apply(Reply::Synced {
+		pane:       1,
+		seq:        4,
+		lines:      0,
+		replayed:   false,
+		gone:       false,
+		generation: 0,
+		child_pid:  None,
+		holder:     Some(2),
+	});
+	let mut term = client
+		.take_terminal(1, Config::default())
+		.expect("pane 1's screen");
+	drain(&sent);
+
+	assert!(!client.holds_sizing(1), "another connection holds sizing");
+	client.report_size(1, 30, 10, 240, 170);
+	client.report_size(1, 30, 10, 240, 170);
+	assert_eq!(
+		drain(&sent),
+		[Request::Resize { pane: 1, cols: 30, rows: 10, width: 240, height: 170 }],
+		"passive desired size forwards once without resizing local mirror"
+	);
+	assert_eq!((term.screen().cols(), term.screen().rows()), (20, 8));
+
+	// Output before resize, resize barrier + credit receipt, then output at new
+	// size.
+	client.shared.apply(Reply::Output {
+		pane:   1,
+		bytes:  Bytes::from_static(b"\x1b[1;1Hbefore"),
+		seq:    5,
+		credit: 100,
+	});
+	client
+		.shared
+		.apply(Reply::PaneResized { pane: 1, cols: 25, rows: 12, holder: 2 });
+	client
+		.shared
+		.apply(Reply::PaneReceipt { pane: 1, bytes: 220 });
+	client.shared.apply(Reply::Output {
+		pane:   1,
+		bytes:  Bytes::from_static(b"\x1b[12;1Hrow12"),
+		seq:    6,
+		credit: 80,
+	});
+	term.pump();
+	while term.backlogged() {
+		term.pump();
+	}
+	assert_eq!((term.screen().cols(), term.screen().rows()), (25, 12));
+	let bottom: String = term
+		.screen()
+		.shown()
+		.runs(11)
+		.into_iter()
+		.map(|run| run.text)
+		.collect();
+	assert!(bottom.starts_with("row12"), "post-resize frame landed on row 12: {bottom:?}");
+	assert!(
+		drain(&sent).contains(&Request::PaneCredit { pane: 1, bytes: 400 }),
+		"output and PaneResized receipt credits all return cleanly"
+	);
+
+	// Reconnect assigns a fresh conn_id and clears stale holder ownership.
+	client.shared.end_pending("dropped");
+	client.shared.welcomed(9, wire::VERSION, None);
+	drain(&sent);
+	assert!(!client.holds_sizing(1), "holder cleared across reconnect");
+
+	// A focused viewer whose passive fit cached a size while `holder == None`
+	// flushes that size as soon as `Synced { holder: Some(0) }` arrives, even
+	// when its box already matches the snapshot's dimensions.
+	client.set_focused(true);
+	client.report_size(1, 20, 8, 160, 136);
+	assert_eq!(drain(&sent), none(), "waits while holder is unknown");
+	client.shared.apply(Reply::Synced {
+		pane:       1,
+		seq:        7,
+		lines:      0,
+		replayed:   false,
+		gone:       false,
+		generation: 0,
+		child_pid:  None,
+		holder:     Some(0),
+	});
+	assert_eq!(
+		drain(&sent),
+		[Request::Resize { pane: 1, cols: 20, rows: 8, width: 160, height: 136 }],
+		"vacant holder flushes cached size from focused shown pane"
+	);
+}
+
+fn sizing_holder() -> (Client, Arc<Mutex<Vec<Request>>>, Terminal) {
+	let (client, sent) = recording(wire::VERSION, None);
+	client.shared.welcomed(1, wire::VERSION, None);
+	client.focus(true);
+	client.prioritize(&[1], 1);
+	client
+		.shared
+		.apply(Reply::Panes { epoch: 7, panes: vec![1] });
+	client.shared.apply(full_screen(1));
+	client.shared.apply(Reply::Synced {
+		pane:       1,
+		seq:        4,
+		lines:      0,
+		replayed:   false,
+		gone:       false,
+		generation: 0,
+		child_pid:  None,
+		holder:     Some(1),
+	});
+	let term = client
+		.take_terminal(1, Config::default())
+		.expect("pane 1's screen");
+	drain(&sent);
+	(client, sent, term)
+}
+
+#[test]
+fn unfocused_holder_follows_its_box_without_claiming_focus() {
+	let (client, sent, mut term) = sizing_holder();
+	client.focus(false);
+	assert!(!client.holds_sizing(1));
+	client.report_size(1, 18, 6, 144, 102);
+	assert_eq!(drain(&sent), [Request::Resize {
+		pane:   1,
+		cols:   18,
+		rows:   6,
+		width:  144,
+		height: 102,
+	}]);
+	assert!(shows_bottom(&term));
+	client
+		.shared
+		.apply(Reply::PaneResized { pane: 1, cols: 18, rows: 6, holder: 1 });
+	term.pump();
+	assert_eq!((term.screen().cols(), term.screen().rows()), (18, 6));
+}
+
+#[test]
+fn live_drag_ignores_stale_self_echo_but_follows_other_holder() {
+	let (client, sent, mut term) = sizing_holder();
+
+	assert!(client.holds_sizing(1));
+	term.resize(25, 8);
+	term.resize(30, 8);
+	drain(&sent);
+
+	// Stale self-echo from frame 1 (25x8) must not yank the 30x8 screen back,
+	// while its metered receipt must still return credit.
+	client
+		.shared
+		.apply(Reply::PaneResized { pane: 1, cols: 25, rows: 8, holder: 1 });
+	client
+		.shared
+		.apply(Reply::PaneReceipt { pane: 1, bytes: 128 });
+	term.pump();
+	assert_eq!((term.screen().cols(), term.screen().rows()), (30, 8));
+	assert!(drain(&sent).contains(&Request::PaneCredit { pane: 1, bytes: 128 }));
+
+	// Another viewer taking sizing transitions this window to passive and
+	// resizes its mirror.
+	client
+		.shared
+		.apply(Reply::PaneResized { pane: 1, cols: 22, rows: 6, holder: 2 });
+	term.pump();
+	assert!(!client.holds_sizing(1));
+	assert_eq!((term.screen().cols(), term.screen().rows()), (22, 6));
+}
+
+#[test]
+fn pre_resize_sync_daemon_keeps_legacy_live_sizing() {
+	let (client, _sent) = recording(wire::RESIZE_SYNC_LEVEL - 1, None);
+	client.focus(false);
+	assert!(client.holds_sizing(1), "older daemons fall back to legacy live sizing");
 }

@@ -658,8 +658,6 @@ struct Asleep;
 impl stencil_term::Link for Asleep {
 	fn write(&mut self, _bytes: &[u8]) {}
 
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
-
 	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
 
 	fn exit_status(&mut self) -> Option<i32> {
@@ -2439,6 +2437,8 @@ impl Daemon {
 				frames.extend(shared_frame(&Reply::Waking { pane, instance: p.instance }, limit));
 			}
 		}
+		let holder = (client.conn.version >= wire::RESIZE_SYNC_LEVEL)
+			.then(|| self.windows.sizing.get(&pane).copied().unwrap_or(0));
 		let synced = Reply::Synced {
 			pane,
 			seq: p.seq,
@@ -2447,6 +2447,7 @@ impl Daemon {
 			gone: false,
 			generation: h.meta.snapshot,
 			child_pid: None,
+			holder,
 		};
 		frames.extend(shared_frame(&synced, limit));
 		let client = self.clients.get_mut(&from).expect("syncing viewer");

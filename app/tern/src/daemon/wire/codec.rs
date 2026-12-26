@@ -743,6 +743,13 @@ impl From<&Reply> for pb::Reply {
 			&Reply::PaneReceipt { pane, bytes } => {
 				Kind::Output(reply::Output { pane, receipt: bytes, ..Default::default() })
 			},
+			&Reply::PaneResized { pane, cols, rows, holder } => Kind::Output(reply::Output {
+				pane,
+				cols: u32::from(cols),
+				rows: u32::from(rows),
+				holder: Some(holder),
+				..Default::default()
+			}),
 			Reply::CheckpointPart { pane, bytes } => Kind::Output(reply::Output {
 				pane: *pane,
 				bytes: bytes.clone(),
@@ -965,8 +972,17 @@ impl From<&Reply> for pb::Reply {
 					})
 					.collect(),
 			}),
-			&Reply::Synced { pane, seq, lines, replayed, gone, generation, child_pid } => {
-				Kind::Synced(reply::Synced { pane, seq, lines, replayed, gone, generation, child_pid })
+			&Reply::Synced { pane, seq, lines, replayed, gone, generation, child_pid, holder } => {
+				Kind::Synced(reply::Synced {
+					pane,
+					seq,
+					lines,
+					replayed,
+					gone,
+					generation,
+					child_pid,
+					holder,
+				})
 			},
 			Reply::PaneSaved { id, cols, rows, exited, keep_open, screen, history } => {
 				Kind::PaneSaved(reply::PaneSaved {
@@ -1059,6 +1075,12 @@ impl TryFrom<pb::Reply> for Reply {
 				Self::CheckpointPart { pane: m.pane, bytes: m.bytes }
 			},
 			Kind::Output(m) if m.receipt != 0 => Self::PaneReceipt { pane: m.pane, bytes: m.receipt },
+			Kind::Output(m) if m.cols != 0 && m.rows != 0 => Self::PaneResized {
+				pane:   m.pane,
+				cols:   u16_of(m.cols)?,
+				rows:   u16_of(m.rows)?,
+				holder: m.holder.unwrap_or(0),
+			},
 			Kind::Output(m) => {
 				Self::Output { pane: m.pane, bytes: m.bytes, seq: m.seq, credit: m.credit }
 			},
@@ -1225,6 +1247,7 @@ impl TryFrom<pb::Reply> for Reply {
 				gone:       m.gone,
 				generation: m.generation,
 				child_pid:  m.child_pid,
+				holder:     m.holder,
 			},
 			Kind::PaneSaved(m) => Self::PaneSaved {
 				id:        m.id,
@@ -1355,6 +1378,7 @@ impl Reply {
 			| Self::Image { pane, .. }
 			| Self::Output { pane, .. }
 			| Self::PaneReceipt { pane, .. }
+			| Self::PaneResized { pane, .. }
 			| Self::CheckpointPart { pane, .. }
 			| Self::Exited { pane, .. }
 			| Self::Failed { pane, .. }

@@ -361,9 +361,19 @@ pub fn status() -> Option<Status> {
 pub fn reply(client: u64, reply: &Reply) {
 	if ON.load(Ordering::Acquire) && !matches!(reply, Reply::PaneSaved { .. }) {
 		let encoded = match *reply {
-			Reply::Synced { pane, seq, lines, replayed, gone, generation, child_pid: Some(_) } => {
+			Reply::Synced {
+				pane,
+				seq,
+				lines,
+				replayed,
+				gone,
+				generation,
+				child_pid: Some(_),
+				holder,
+			} => {
 				// Replaying a recording does not bring its processes back.
-				Reply::Synced { pane, seq, lines, replayed, gone, generation, child_pid: None }.encode()
+				Reply::Synced { pane, seq, lines, replayed, gone, generation, child_pid: None, holder }
+					.encode()
 			},
 			_ => reply.encode(),
 		};

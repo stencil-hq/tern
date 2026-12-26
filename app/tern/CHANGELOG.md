@@ -13,6 +13,13 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- Viewing the same session from multiple devices could flip-flop a pane's size between them or garble full-screen layouts on reconnect
+- A window showing a pane that another window or device was sizing could garble full-screen programs, with text drifting down a row at a time or the prompt stuck near the top
+
 ## 1.0.4
 
 ### Added

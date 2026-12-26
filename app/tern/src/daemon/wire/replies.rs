@@ -149,6 +149,18 @@ pub enum Reply {
 		/// Bytes the daemon reserved for the batch.
 		bytes: u64,
 	},
+	/// Pane `pane`'s active grid size and sizing holder on its ordered stream
+	/// ([`RESIZE_SYNC_LEVEL`]).
+	PaneResized {
+		/// The pane.
+		pane:   u64,
+		/// The active column count at the daemon.
+		cols:   u16,
+		/// The active row count at the daemon.
+		rows:   u16,
+		/// Connection id whose sizes currently apply (`0` when unheld).
+		holder: u64,
+	},
 	/// Pane `pane`'s program exited.
 	Exited {
 		/// The pane.
@@ -678,6 +690,9 @@ pub enum Reply {
 		generation: u64,
 		/// The live PTY child, on the window's own machine, if known.
 		child_pid:  Option<u32>,
+		/// Connection id whose sizes currently apply (`Some(0)` when unheld;
+		/// `None` from daemons before [`RESIZE_SYNC_LEVEL`]).
+		holder:     Option<u64>,
 	},
 	/// Where pane `pane`'s recording is ([`RECORD_LEVEL`]): sent to its
 	/// key's windows as it starts, pauses, resumes, fills or ends, and to a

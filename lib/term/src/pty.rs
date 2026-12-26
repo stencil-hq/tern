@@ -245,18 +245,24 @@ pub trait DeferredInput: Send {
 	fn paste(&mut self, text: &str, flavors: Vec<(String, Vec<u8>)>);
 }
 
+/// What fitting a mirror to the new grid did to its screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorFit {
+	/// No alternate-screen cells were at risk.
+	Intact,
+	/// The alternate screen was refitted. Only a repaint or a fresh
+	/// screen from the far end can restore cells it cut.
+	Refitted,
+}
+
 /// The far end of a [`Terminal::remote`] terminal: a program running
 /// elsewhere (a session daemon owning the pseudoterminal).
 pub trait Link: Send {
 	/// Sends input to the program.
 	fn write(&mut self, bytes: &[u8]);
 	/// Resizes the program's pseudoterminal to `cols`×`rows` cells covering
-	/// `width`×`height` pixels.
-	fn resize(&mut self, cols: u16, rows: u16, width: u16, height: u16);
-	/// Says, right before [`Self::resize`], that this mirror fitted the
-	/// alternate screen to the new size: cells it cut come back only as the
-	/// program repaints or the far end sends its screen again.
-	fn refitted(&mut self) {}
+	/// `width`×`height` pixels. Links without a size-dependent view ignore it.
+	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16, _fit: MirrorFit) {}
 	/// Pastes `text` and the clipboard's other `flavors` into the program
 	/// ([`Terminal::paste`] there): the far end's screen answers a paste
 	/// event's follow-up read, so it must hold the data.
@@ -316,13 +322,16 @@ pub trait Link: Send {
 	}
 }
 
-/// Whether resizing `screen` to `cols`×`rows` fits a full-screen program's
-/// cells without rewrapping them ([`Link::refitted`]). A live surface draws
-/// from its document, which no size cuts.
-fn refits(screen: &Screen, cols: u16, rows: u16) -> bool {
-	(cols, rows) != (screen.cols(), screen.rows())
+fn mirror_fit(screen: &Screen, cols: u16, rows: u16) -> MirrorFit {
+	// A live surface draws from its document, which no size cuts.
+	if (cols, rows) != (screen.cols(), screen.rows())
 		&& screen.alt_screen()
 		&& screen.surfaces().live().is_none()
+	{
+		MirrorFit::Refitted
+	} else {
+		MirrorFit::Intact
+	}
 }
 
 /// Who tells a program's live surface whether anyone sees its pane (TSP
@@ -349,8 +358,6 @@ pub(crate) struct Silent;
 #[cfg(test)]
 impl Link for Silent {
 	fn write(&mut self, _bytes: &[u8]) {}
-
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
 
 	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
 
@@ -404,6 +411,13 @@ enum Output {
 	Blob(RelayedBlob),
 	Image(RelayedImage),
 	SurfaceFrame(crate::surface::Frame),
+	/// An ordered geometry change from the far end's sizing holder, applied at
+	/// this exact point in the byte stream so old- and new-size output never
+	/// mixes on the mirror screen.
+	Resize {
+		cols: u16,
+		rows: u16,
+	},
 }
 
 impl Inbox {
@@ -522,6 +536,13 @@ impl Inbox {
 	/// reference is parsed.
 	pub fn push_image(&self, image: RelayedImage) {
 		self.enqueue(Output::Image(image));
+	}
+
+	/// Queues an ordered resize from the far end at this point in the output
+	/// stream: earlier bytes parse at the previous grid size, and bytes after
+	/// it parse at `cols`×`rows`.
+	pub fn push_resize(&self, cols: u16, rows: u16) {
+		self.enqueue(Output::Resize { cols, rows });
 	}
 
 	/// Whether [`Terminal::parse_in_background`] owns delivery wakes for
@@ -1653,7 +1674,7 @@ impl Terminal {
 		{
 			return;
 		}
-		let refits = refits(screen, cols, rows);
+		let fit = mirror_fit(screen, cols, rows);
 		screen.resize_interactive(cols, rows);
 		if tell {
 			self.untold = false;
@@ -1663,12 +1684,7 @@ impl Terminal {
 			match &mut self.backend {
 				#[cfg(native)]
 				Backend::Pty(local) => local.resize(cols, rows, pixels.0, pixels.1),
-				Backend::Remote { link, .. } => {
-					if refits {
-						link.refitted();
-					}
-					link.resize(cols, rows, pixels.0, pixels.1);
-				},
+				Backend::Remote { link, .. } => link.resize(cols, rows, pixels.0, pixels.1, fit),
 			}
 			self.respond(Screen::send_inband_resize);
 		} else {
@@ -1857,7 +1873,7 @@ impl Terminal {
 		tracing::trace!(cols, rows, "resizing pty");
 		self.untold = false;
 		let screen = self.state.screen_mut();
-		let refits = refits(screen, cols, rows);
+		let fit = mirror_fit(screen, cols, rows);
 		screen.resize(cols, rows);
 		let (width, height) = screen.text_area_px();
 		let pixels =
@@ -1867,12 +1883,7 @@ impl Terminal {
 		match &mut self.backend {
 			#[cfg(native)]
 			Backend::Pty(local) => local.resize(cols, rows, pixels.0, pixels.1),
-			Backend::Remote { link, .. } => {
-				if refits {
-					link.refitted();
-				}
-				link.resize(cols, rows, pixels.0, pixels.1);
-			},
+			Backend::Remote { link, .. } => link.resize(cols, rows, pixels.0, pixels.1, fit),
 		}
 		self.respond(Screen::send_inband_resize);
 	}

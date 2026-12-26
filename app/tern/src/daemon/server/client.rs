@@ -226,6 +226,17 @@ impl View {
 		self.panes.entry(pane).or_default().size = Some(size);
 	}
 
+	/// The size this window last asked for `pane`.
+	pub(super) fn size(&self, pane: u64) -> Option<(u16, u16, u16, u16)> {
+		self.panes.get(&pane)?.size
+	}
+
+	/// Whether this window shows `pane` (one that never said what it shows
+	/// counts as showing every pane it sees).
+	pub(super) fn shows_pane(&self, pane: u64) -> bool {
+		!self.said || self.shown.contains(&pane)
+	}
+
 	/// The sizes it asked for its panes.
 	pub(super) fn sizes(&self) -> impl Iterator<Item = (u64, (u16, u16, u16, u16))> + '_ {
 		self
@@ -262,11 +273,6 @@ impl View {
 			.iter()
 			.filter(|(_, viewed)| !viewed.blobs.is_empty())
 			.map(|(&pane, _)| pane)
-	}
-
-	/// Whether it asked a size for any pane.
-	pub(super) fn sized(&self) -> bool {
-		self.panes.values().any(|viewed| viewed.size.is_some())
 	}
 
 	/// Whether it brought `pane`'s mirror into sync.
@@ -472,6 +478,18 @@ pub(super) struct PaneFlow {
 }
 
 impl Client {
+	/// Whether this client's app left the front ([`Request::Presence`]).
+	pub(super) const fn is_away(&self) -> bool {
+		#[cfg(hosts)]
+		{
+			self.away
+		}
+		#[cfg(not(hosts))]
+		{
+			false
+		}
+	}
+
 	/// A fresh connection that has not said hello: a window of the daemon's
 	/// own user until its hello says otherwise.
 	pub(super) fn new(tx: Outbox, pid: Option<u32>, identity: Identity) -> Self {

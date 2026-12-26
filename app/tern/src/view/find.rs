@@ -1488,8 +1488,6 @@ mod tests {
 	impl stencil_term::Link for Quiet {
 		fn write(&mut self, _: &[u8]) {}
 
-		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
 		fn exit_status(&mut self) -> Option<i32> {

@@ -163,7 +163,7 @@ impl Link for CcLink {
 		self.ask(Ask::Keys(bytes.to_vec()));
 	}
 
-	fn resize(&mut self, cols: u16, rows: u16, _: u16, _: u16) {
+	fn resize(&mut self, cols: u16, rows: u16, _: u16, _: u16, _: stencil_term::MirrorFit) {
 		self.ask(Ask::Size(cols, rows));
 	}
 

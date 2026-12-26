@@ -684,6 +684,7 @@ fn every_message_round_trips_through_a_frame() {
 			gone:       false,
 			generation: 1 << 45,
 			child_pid:  Some(12345),
+			holder:     Some(42),
 		},
 		Reply::Synced {
 			pane:       9,
@@ -693,7 +694,10 @@ fn every_message_round_trips_through_a_frame() {
 			gone:       true,
 			generation: 0,
 			child_pid:  None,
+			holder:     None,
 		},
+		Reply::PaneResized { pane: 2, cols: 130, rows: 51, holder: 42 },
+		Reply::PaneResized { pane: 9, cols: 80, rows: 24, holder: 0 },
 		Reply::Blob {
 			pane:  2,
 			id:    String::from("ab").repeat(32),
@@ -940,6 +944,7 @@ fn every_message_round_trips_through_a_frame() {
 			| Reply::Blob { pane, .. }
 			| Reply::Image { pane, .. }
 			| Reply::Output { pane, .. }
+			| Reply::PaneResized { pane, .. }
 			| Reply::Exited { pane, .. }
 			| Reply::Failed { pane, .. }
 			| Reply::KeepOpen { pane, .. }
@@ -2031,4 +2036,49 @@ fn inspect_json_embeds_the_structure_as_json() {
 	assert_eq!(json["layout"]["spaces"][0], 1);
 	let event = serde_json::to_value(Event::PaneExited { pane: 4, status: 2 }).expect("serializes");
 	assert_eq!(event, serde_json::json!({"event": "pane_exited", "pane": 4, "status": 2}));
+}
+
+#[test]
+fn pane_resized_piggybacks_on_output_for_pre_99_proxy_routing() {
+	use prost::Message as _;
+
+	let wire = Reply::PaneResized { pane: 7, cols: 130, rows: 51, holder: 42 }.encode();
+	let pb = pb::Reply::decode(wire.as_slice()).expect("decodes raw protobuf");
+	let Some(pb::reply::Kind::Output(out)) = pb.kind else {
+		panic!("expected PaneResized to piggyback on pb::reply::Kind::Output: {pb:?}");
+	};
+	assert_eq!(out.pane, 7);
+	assert!(out.bytes.is_empty());
+	assert_eq!(out.seq, 0);
+	assert_eq!(out.cols, 130);
+	assert_eq!(out.rows, 51);
+	assert_eq!(out.holder, Some(42));
+
+	// A pre-99 daemon omits `Synced.holder`; clients decode it as `None`.
+	let legacy = pb::Reply {
+		kind: Some(pb::reply::Kind::Synced(pb::reply::Synced {
+			pane:       7,
+			seq:        3,
+			lines:      12,
+			replayed:   false,
+			gone:       false,
+			generation: 1,
+			child_pid:  None,
+			holder:     None,
+		})),
+	}
+	.encode_to_vec();
+	assert_eq!(
+		Reply::decode(Bytes::from(legacy)),
+		Ok(Reply::Synced {
+			pane:       7,
+			seq:        3,
+			lines:      12,
+			replayed:   false,
+			gone:       false,
+			generation: 1,
+			child_pid:  None,
+			holder:     None,
+		})
+	);
 }

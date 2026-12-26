@@ -26,8 +26,8 @@ pub(super) struct Windows {
 	pub(super) next_block: u64,
 	/// The window focused last (browser ops go to it).
 	pub(super) focused:    Option<u64>,
-	/// The window whose sizes apply, by window key.
-	pub(super) sizing:     HashMap<String, u64>,
+	/// The window whose sizes apply, by pane id.
+	pub(super) sizing:     stencil_hash::HashMap<u64, u64>,
 	/// The panes no window shows, and the live surface last told it is
 	/// hidden (TSP `visible`, [`Daemon::tell_sight`]).
 	pub(super) unseen:     stencil_hash::HashMap<u64, Option<SurfaceId>>,
@@ -100,26 +100,25 @@ impl Windows {
 		self.every = revision;
 	}
 
-	/// Forgets window key `window`'s structure and whose sizes apply there:
-	/// its window closed for good. Returns the revision the key has without
-	/// one ([`Windows::revise`]).
+	/// Forgets window key `window`'s structure: its window closed for good.
+	/// Returns the revision the key has without one ([`Windows::revise`]).
 	pub(super) fn forget(&mut self, window: &str) -> u64 {
 		self.layouts.remove(window);
-		self.sizing.remove(window);
 		self.revise(window)
 	}
 
-	/// The window keys whose sizes client `id` held, which now apply
-	/// nowhere: it left.
-	pub(super) fn release_sizes(&mut self, id: u64) -> Vec<String> {
-		let held: Vec<String> = self
+	/// The panes whose sizes client `id` held, sorted ascending, which now
+	/// apply nowhere: it left, closed, or went away.
+	pub(super) fn release_sizes(&mut self, id: u64) -> Vec<u64> {
+		let mut held: Vec<u64> = self
 			.sizing
 			.iter()
 			.filter(|&(_, &holder)| holder == id)
-			.map(|(window, _)| window.clone())
+			.map(|(&pane, _)| pane)
 			.collect();
-		for window in &held {
-			self.sizing.remove(window);
+		held.sort_unstable();
+		for &pane in &held {
+			self.sizing.remove(&pane);
 		}
 		held
 	}
@@ -237,8 +236,8 @@ pub(super) fn browser_window(
 		.or_else(|| pick_window(clients, focused, remote))
 }
 
-/// Prefer windows showing the pane, then the focused window and the sizing
-/// owner of its key. A remote mirror does not restyle a local user's terminals.
+/// Prefer windows showing the pane, then the focused window and the pane's
+/// sizing owner. A remote mirror does not restyle a local user's terminals.
 fn viewer_theme<'a>(
 	clients: &'a HashMap<u64, Client>,
 	windows: &Windows,
@@ -246,14 +245,14 @@ fn viewer_theme<'a>(
 	pane: u64,
 	window: &str,
 ) -> Option<&'a stencil_term::Theme> {
-	let sizing = windows.sizing.get(window).copied();
+	let sizing = windows.sizing.get(&pane).copied();
 	clients
 		.iter()
 		.filter_map(|(&id, c)| {
 			let theme = c.theme.as_deref()?;
 			(!c.key.closed && c.key.sees(window) && (!local || c.conn.kind == ClientKind::Window))
 				.then(|| {
-					let shown = !c.view.said || c.view.shown.contains(&pane);
+					let shown = c.view.shows_pane(pane);
 					((shown, windows.focused == Some(id), sizing == Some(id), c.conn.since, id), theme)
 				})
 		})
@@ -705,9 +704,16 @@ impl Daemon {
 		client.key.closed = true;
 		let every = client.key.every;
 		let window = client.key.window.clone();
+		if self.windows.focused == Some(from) {
+			self.windows.focused = None;
+		}
+		let survives = every || self.clients.values().any(|c| c.holds(&window));
+		if survives {
+			self.sizes_left(from);
+		}
 		self.refresh_terminal_themes();
 		self.tell_viewers();
-		if every || self.clients.values().any(|c| c.holds(&window)) {
+		if survives {
 			return;
 		}
 		let ended: Vec<u64> = self
@@ -722,6 +728,7 @@ impl Daemon {
 			self.drop_pane(pane);
 			self.emit(&Event::PaneClosed { pane, by: from });
 		}
+		self.sizes_left(from);
 		self.saves.dirty = true;
 		self.sync_panes();
 		self.forget_window(&window, from);
@@ -913,60 +920,71 @@ impl Daemon {
 		}
 	}
 
-	/// Client `from`'s sizes apply to its window key's panes from now on (for
-	/// one showing every window, to those of each key it sized panes of), as
-	/// [`Daemon::take_key_sizes`] says.
+	/// Client `from` takes sizing ownership of `pane`, applying its last cached
+	/// size if any and updating the pane's live surface checkout word.
+	pub(super) fn claim_pane_size(&mut self, from: u64, pane: u64) {
+		let size = self.clients.get(&from).and_then(|c| c.view.size(pane));
+		let prev = self.windows.sizing.insert(pane, from);
+		let resized = size.is_some_and(|size| self.resize_pane(pane, size));
+		if !resized && prev != Some(from) {
+			self.tell_pane_resized(pane);
+		}
+		self.tell_checkout(pane);
+	}
+
+	/// Client `from`'s sizes apply to the panes it currently shows (or, for a
+	/// client that never sent [`Request::Shown`], its window key's panes or
+	/// every pane it sized when `every` is set) that it does not already hold.
 	pub(super) fn take_sizes(&mut self, from: u64) {
 		let Some(client) = self.clients.get(&from) else {
 			return;
 		};
-		let keys = if client.key.every {
-			let mut keys: Vec<String> = client
+		if !client.conn.ready
+			|| !client.conn.kind.is_window()
+			|| client.key.closed
+			|| client.is_away()
+		{
+			return;
+		}
+		let mut panes: Vec<u64> = if client.view.said {
+			client
+				.view
+				.shown
+				.iter()
+				.copied()
+				.filter(|pane| {
+					self
+						.panes
+						.get(pane)
+						.is_some_and(|p| client.key.sees(&p.window))
+				})
+				.collect()
+		} else if client.key.every {
+			client
 				.view
 				.sizes()
-				.filter_map(|(pane, _)| self.panes.get(&pane).map(|p| p.window.clone()))
-				.collect();
-			keys.sort_unstable();
-			keys.dedup();
-			keys
+				.map(|(pane, _)| pane)
+				.filter(|pane| {
+					self
+						.panes
+						.get(pane)
+						.is_some_and(|p| client.key.sees(&p.window))
+				})
+				.collect()
 		} else {
-			vec![client.key.window.clone()]
+			self
+				.panes
+				.iter()
+				.filter(|(_, p)| p.window == client.key.window)
+				.map(|(&pane, _)| pane)
+				.collect()
 		};
-		for key in keys {
-			self.take_key_sizes(from, &key);
-		}
-	}
-
-	/// Client `from`'s sizes apply to window key `window`'s panes from now
-	/// on: each of them takes the size the client last asked for, which went
-	/// unapplied while another window's applied.
-	fn take_key_sizes(&mut self, from: u64, window: &str) {
-		let Some(client) = self.clients.get(&from) else {
-			return;
-		};
-		let sizes: Vec<(u64, (u16, u16, u16, u16))> = client
-			.view
-			.sizes()
-			.filter(|(pane, _)| self.panes.get(pane).is_some_and(|p| p.window == window))
-			.collect();
-		self.windows.sizing.insert(window.to_owned(), from);
-		for (pane, size) in sizes {
-			self.resize_pane(pane, size);
-		}
-		self.tell_checkouts(window);
-	}
-
-	/// [`Daemon::tell_checkout`] for each pane of window key `window`: a
-	/// window took its sizes.
-	pub(super) fn tell_checkouts(&mut self, window: &str) {
-		let panes: Vec<u64> = self
-			.panes
-			.iter()
-			.filter(|(_, p)| p.window == window)
-			.map(|(&id, _)| id)
-			.collect();
+		panes.sort_unstable();
+		panes.dedup();
 		for pane in panes {
-			self.tell_checkout(pane);
+			if self.windows.sizing.get(&pane) != Some(&from) {
+				self.claim_pane_size(from, pane);
+			}
 		}
 	}
 
@@ -1001,7 +1019,7 @@ impl Daemon {
 	/// checkout; `None` while no window holds them, or the holder has no say
 	/// ([`Daemon::tell_checkout`]).
 	fn checkout_of(&self, pane: u64) -> Option<bool> {
-		let holder = self.windows.sizing.get(&self.panes.get(&pane)?.window)?;
+		let holder = self.windows.sizing.get(&pane)?;
 		let client = self
 			.clients
 			.get(holder)
@@ -1009,26 +1027,46 @@ impl Daemon {
 		client.view.checkout(pane)
 	}
 
-	/// Client `id` left: another window of each key whose sizes it held
-	/// takes them (this machine's own first), so its programs don't keep
-	/// the size of a phone that went away.
+	/// Client `id` left, closed, or went away: another window that sized each
+	/// pane it held takes over (preferring one showing the pane, then focused,
+	/// then local), so programs do not keep the size of a viewer that went
+	/// away.
 	pub(super) fn sizes_left(&mut self, id: u64) {
-		for window in self.windows.release_sizes(id) {
-			let next = self
-				.clients
-				.iter()
-				.filter(|(_, c)| {
-					c.conn.ready
-						&& c.conn.kind.is_window()
-						&& !c.key.closed
-						&& c.key.sees(&window)
-						&& c.view.sized()
-				})
-				.max_by_key(|&(&conn, c)| (c.conn.kind == ClientKind::Window, conn))
-				.map(|(&conn, _)| conn);
-			if let Some(next) = next {
-				self.take_key_sizes(next, &window);
-			}
+		for pane in self.windows.release_sizes(id) {
+			self.handover_size(pane);
+		}
+	}
+
+	/// Applies the best remaining viewer's size after the holder left or
+	/// the pane moved out of its window.
+	fn handover_size(&mut self, pane: u64) {
+		let Some(p) = self.panes.get(&pane) else {
+			return;
+		};
+		let next = self
+			.clients
+			.iter()
+			.filter(|(_, c)| {
+				c.conn.ready
+					&& c.conn.kind.is_window()
+					&& !c.key.closed
+					&& !c.is_away()
+					&& c.key.sees(&p.window)
+					&& c.view.size(pane).is_some()
+			})
+			.max_by_key(|&(&conn, c)| {
+				(
+					c.view.shows_pane(pane),
+					self.windows.focused == Some(conn),
+					c.conn.kind == ClientKind::Window,
+					conn,
+				)
+			})
+			.map(|(&conn, _)| conn);
+		if let Some(next) = next {
+			self.claim_pane_size(next, pane);
+		} else {
+			self.tell_pane_resized(pane);
 		}
 	}
 
@@ -1094,6 +1132,17 @@ impl Daemon {
 			}
 		}
 		if !moved.is_empty() {
+			for &pane in &moved {
+				if let Some(holder) = self.windows.sizing.get(&pane)
+					&& !self
+						.clients
+						.get(holder)
+						.is_some_and(|c| c.key.sees(&window))
+				{
+					self.windows.sizing.remove(&pane);
+					self.handover_size(pane);
+				}
+			}
 			keys.push(window.clone());
 			self.refresh_terminal_themes();
 			self.tell_viewers();

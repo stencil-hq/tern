@@ -61,7 +61,7 @@ impl Grid {
 		#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped at 0")]
 		let px = ((dx.max(0.0) * scale) as u32, (dy.max(0.0) * scale) as u32);
 		let col = clamp(dx, m.w, screen.cols());
-		if !self.view.layout.segmented() && !self.view.pixels {
+		if !self.view.layout.segmented() && !self.view.pixels && self.view.scroll == 0.0 {
 			let vis = i64::from(clamp(dy, m.h, screen.rows()));
 			let range = vis - i64::try_from(screen.display_offset()).unwrap_or(0);
 			return Some(((range, col), px));

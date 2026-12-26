@@ -112,6 +112,15 @@ impl Replay {
 		}
 	}
 
+	/// Marks a pane dimension change at output count `seq` (with current
+	/// scrollback `generation`): no replay may span a geometry change, even
+	/// on the alternate screen or height-only resizes that leave `generation`
+	/// unchanged.
+	pub(super) const fn resized(&mut self, seq: u64, generation: u64) {
+		self.numbering = generation;
+		self.renumbered = Some(seq);
+	}
+
 	/// The frames sent after output `have`, oldest first; `None` when some
 	/// were dropped, or the scrollback was renumbered since. The caller
 	/// checks `have` is no later than the pane's count.

@@ -160,6 +160,13 @@ impl Parsed {
 					}
 				},
 				_ => match self.backlog.pop_front() {
+					// Geometry, unlike a native frame, can change inside a token.
+					Some(Output::Resize { cols, rows }) => {
+						if (cols, rows) != (self.screen.cols(), self.screen.rows()) {
+							self.screen.resize(cols, rows);
+							changed = true;
+						}
+					},
 					Some(item) if !self.after_token.is_empty() => self.after_token.push(item),
 					Some(Output::SurfaceFrame(frame)) => {
 						if self.screen.mid_sequence() {
@@ -1432,5 +1439,63 @@ mod tests {
 		assert!(term.pump());
 		assert!(matches!(term.events()[..], [Event::Bell]));
 		assert!(!term.backlogged());
+	}
+
+	#[test]
+	fn split_csi_resize_matches_the_daemon() {
+		let before = b"\x1b[?1049h\x1b[51;";
+		let after = b"1Hstatus";
+		let mut daemon = Terminal::remote(Screen::new(80, 46), Silent, &Inbox::new());
+		daemon.screen_mut().feed(before);
+		daemon.resize_pixels(80, 51, crate::CellSize::new(8, 17));
+		daemon.screen_mut().feed(after);
+		assert_eq!(daemon.screen().cursor_cell(), Some((50, 6)));
+
+		let inbox = Inbox::new();
+		let mut mirror = Terminal::remote(Screen::new(80, 46), Silent, &inbox);
+		inbox.push(before);
+		inbox.push_resize(80, 51);
+		inbox.push(after);
+		mirror.pump();
+		while mirror.backlogged() {
+			mirror.pump();
+		}
+		assert_eq!(mirror.screen().cursor_cell(), daemon.screen().cursor_cell());
+		for row in 0..51 {
+			assert_eq!(mirror.screen().shown().runs(row), daemon.screen().shown().runs(row), "{row}");
+		}
+	}
+
+	/// `Inbox::push_resize` acts as an exact byte-stream barrier: output
+	/// queued before it parses at the old geometry, and output queued after
+	/// it parses at the new geometry without coalescing across the resize.
+	#[test]
+	fn inbox_resize_applies_at_exact_byte_boundary() {
+		let inbox = Inbox::new();
+		let mut term = Terminal::remote(Screen::new(10, 4), Silent, &inbox);
+		inbox.push(b"\x1b[?1049h\x1b[4;1Hold-row4");
+		inbox.push_resize(12, 6);
+		inbox.push(b"\x1b[6;1Hnew-row6");
+		assert!(term.pump());
+		while term.backlogged() {
+			term.pump();
+		}
+		assert_eq!((term.screen().cols(), term.screen().rows()), (12, 6));
+		let row3: String = term
+			.screen()
+			.shown()
+			.runs(3)
+			.into_iter()
+			.map(|r| r.text)
+			.collect();
+		let row5: String = term
+			.screen()
+			.shown()
+			.runs(5)
+			.into_iter()
+			.map(|r| r.text)
+			.collect();
+		assert!(row3.starts_with("old-row4"), "pre-resize row preserved: {row3:?}");
+		assert!(row5.starts_with("new-row6"), "post-resize row landed at new height: {row5:?}");
 	}
 }
