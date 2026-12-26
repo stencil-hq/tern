@@ -265,6 +265,9 @@ pub fn absolute(x: f32, y: f32, output: Area, screen: Area) -> (i32, i32) {
 const NOTCH: f32 = 120.0;
 /// Pixels of a scroll a notch stands for (what browsers scroll per notch).
 const NOTCH_PIXELS: f32 = 100.0;
+/// Most wheel units one scroll adds, and one send takes: the same limit for
+/// both, so that a huge scroll leaves nothing whole behind for later ones.
+const MAX_WHEEL_UNITS: f32 = 1e6;
 
 /// Turns a viewer's scrolls into wheel deltas, carrying what is too small
 /// to send to the next scroll.
@@ -286,11 +289,11 @@ impl Wheel {
 			// Bounded before it is added: a huge scroll would overflow the
 			// carry to infinity, and every later scroll would stay there.
 			*acc += if amount.is_finite() {
-				(amount * unit).clamp(-1e6, 1e6)
+				(amount * unit).clamp(-MAX_WHEEL_UNITS, MAX_WHEEL_UNITS)
 			} else {
 				0.0
 			};
-			let whole = acc.trunc().clamp(-1e6, 1e6);
+			let whole = acc.trunc().clamp(-MAX_WHEEL_UNITS, MAX_WHEEL_UNITS);
 			*acc -= whole;
 			whole as i32
 		};
