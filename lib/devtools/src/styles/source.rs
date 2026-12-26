@@ -233,7 +233,8 @@ pub fn run(source: &str, at: usize) -> Option<Run> {
 		}
 		if source[i..].starts_with("/*") {
 			let close = comment_end(source, i);
-			let inner = source[i + 2..close.saturating_sub(2).max(i + 2)].trim();
+			let body = &source[i + 2..close];
+			let inner = body.strip_suffix("*/").unwrap_or(body).trim();
 			if let Some(d) = disabled(inner, i..close) {
 				decls.push(d);
 			}
@@ -533,6 +534,41 @@ mod tests {
 		assert_eq!((r.decls[0].name.as_str(), r.decls[0].value.as_str()), ("color", "red"));
 		let on = r.toggle(&off, 0, true).unwrap().apply(&off);
 		assert_eq!(on, src);
+	}
+
+	#[test]
+	fn unterminated_comments_are_consumed_to_eof() {
+		for src in ["/*", "/*/", "/*€", "/*中🙂"] {
+			let r = run(src, 0).unwrap();
+			assert_eq!(r.start, 0, "{src}");
+			assert_eq!(r.end, src.len(), "{src}");
+			assert!(r.decls.is_empty(), "{src}");
+		}
+	}
+
+	#[test]
+	fn disabled_declarations_keep_multibyte_values_in_comments() {
+		for (src, comment, expected) in [
+			(
+				".a { color: red; /* content: \"€\"",
+				"/* content: \"€\"",
+				".a { color: red; content: \"€\";",
+			),
+			(
+				".a { color: red; /* content: \"€\" */ }",
+				"/* content: \"€\" */",
+				".a { color: red; content: \"€\"; }",
+			),
+		] {
+			let r = run(src, 0).unwrap();
+			assert_eq!(r.decls.len(), 2);
+			assert!(r.decls[0].enabled);
+			let d = &r.decls[1];
+			assert!(!d.enabled);
+			assert_eq!((d.name.as_str(), d.value.as_str()), ("content", "\"€\""));
+			assert_eq!(&src[d.span.clone()], comment);
+			assert_eq!(r.toggle(src, 1, true).unwrap().apply(src), expected);
+		}
 	}
 
 	#[test]

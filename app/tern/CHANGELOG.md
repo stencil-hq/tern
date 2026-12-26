@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- DevTools could crash when a stylesheet ended with an unclosed comment containing non-ASCII characters
+
 ## 1.0.4
 
 ### Added
