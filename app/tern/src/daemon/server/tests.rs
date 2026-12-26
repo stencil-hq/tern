@@ -4609,8 +4609,6 @@ struct Quiet;
 impl stencil_term::Link for Quiet {
 	fn write(&mut self, _: &[u8]) {}
 
-	fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 	fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
 	fn exit_status(&mut self) -> Option<i32> {
@@ -4680,8 +4678,6 @@ impl stencil_term::Link for Typed {
 	fn write(&mut self, bytes: &[u8]) {
 		let _ = self.0.send(bytes.to_vec());
 	}
-
-	fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
 
 	fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
@@ -5715,8 +5711,16 @@ fn a_structure_naming_another_keys_pane_takes_it_with_its_screen() {
 	daemon.note(Note::Request(1, Request::Layout(String::from(r#"{"panes":[]}"#))));
 	assert!(heard(&taker).is_empty());
 	assert!(listed(heard(&giver)).is_empty());
+	// The receiving window can show and size the pane before its layout arrives.
+	let resize = |cols| Request::Resize { pane: 7, cols, rows: 4, width: 0, height: 0 };
+	daemon.request(1, resize(40));
+	daemon.request(2, Request::Shown { panes: vec![7, 8] });
+	daemon.request(2, Request::Focus);
+	daemon.request(2, resize(80));
+	assert_eq!(daemon.panes[&7].term.screen().cols(), 40);
 	let taking = String::from(r#"{"panes":[{"id":8},{"id":7}]}"#);
 	daemon.note(Note::Request(2, Request::Layout(taking)));
+	assert_eq!(daemon.panes[&7].term.screen().cols(), 80);
 	assert_eq!(listed(heard(&taker)), [vec![7, 8]]);
 	assert_eq!(listed(heard(&giver)), [Vec::<u64>::new()]);
 	let replies = synced(&mut daemon, &taker, 2, 7, epoch, None);
@@ -8111,4 +8115,271 @@ fn an_older_window_hears_a_large_ui_entry_failed() {
 		assert_eq!(old.plugins[1].status, Status::Ready);
 		assert_eq!(old.plugins[1].ui.len(), 1);
 	}
+}
+
+#[test]
+fn focus_and_shown_claim_only_visible_panes_and_keep_hidden_panes_sticky() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	fed_pane(&mut daemon, 8, "");
+	fed_pane(&mut daemon, 9, "2");
+	let _win1 = welcomed(&mut daemon, 1);
+	let _win2 = welcomed(&mut daemon, 2);
+	let _phone = join(&mut daemon, 3);
+	daemon.request(3, Request::Hello {
+		version:  wire::VERSION,
+		identity: Some(Identity::local()),
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    true,
+	});
+	let _cli = join(&mut daemon, 4);
+	daemon.request(4, Request::Hello {
+		version:  wire::VERSION,
+		identity: None,
+		kind:     ClientKind::Cli,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+	});
+	let dims = |daemon: &Daemon, pane: u64| {
+		let s = daemon.panes[&pane].term.screen();
+		(s.cols(), s.rows())
+	};
+	let resize = |daemon: &mut Daemon, from: u64, pane: u64, cols: u16, rows: u16| {
+		daemon.request(from, Request::Resize {
+			pane,
+			cols,
+			rows,
+			width: cols * 8,
+			height: rows * 16,
+		});
+	};
+
+	// Window 1 shows only pane 7: resizing hidden pane 8 caches it without
+	// claiming ownership.
+	daemon.request(1, Request::Shown { panes: vec![7] });
+	resize(&mut daemon, 1, 7, 135, 46);
+	resize(&mut daemon, 1, 8, 135, 46);
+	assert_eq!(dims(&daemon, 7), (135, 46));
+	assert_eq!(dims(&daemon, 8), (20, 4), "hidden pane not claimed");
+
+	// Window 2 shows pane 8 and caches a size for pane 7: focusing Window 2
+	// claims only pane 8 and never steals pane 7 from Window 1.
+	daemon.request(2, Request::Shown { panes: vec![8] });
+	resize(&mut daemon, 2, 7, 130, 51);
+	resize(&mut daemon, 2, 8, 130, 51);
+	daemon.request(2, Request::Focus);
+	assert_eq!(dims(&daemon, 7), (135, 46), "other tab stays at Window 1's size");
+	assert_eq!(dims(&daemon, 8), (130, 51));
+
+	// Legacy Focus-before-Shown ordering: switching the focused window to
+	// pane 7 claims pane 7 while keeping hidden pane 8 sticky.
+	daemon.request(2, Request::Shown { panes: vec![7] });
+	assert_eq!(dims(&daemon, 7), (130, 51));
+	assert_eq!(dims(&daemon, 8), (130, 51), "hiding pane 8 does not yield its sizing");
+	assert_eq!(daemon.windows.sizing.get(&8), Some(&2));
+
+	// An `every` phone showing only pane 9 claims pane 9 without disturbing
+	// panes 7 or 8, and repeated Focus is an idempotent no-op.
+	daemon.request(3, Request::Shown { panes: vec![9] });
+	resize(&mut daemon, 3, 7, 60, 30);
+	resize(&mut daemon, 3, 9, 60, 30);
+	daemon.request(3, Request::Focus);
+	assert_eq!(dims(&daemon, 9), (60, 30));
+	assert_eq!(dims(&daemon, 7), (130, 51), "phone does not steal unshown pane 7");
+	assert_eq!(dims(&daemon, 8), (130, 51));
+	daemon.saves.dirty = false;
+	daemon.request(3, Request::Focus);
+	assert!(!daemon.saves.dirty, "repeated Focus on already-held pane is a no-op");
+
+	// Non-window clients cannot clobber `windows.focused`.
+	daemon.request(4, Request::Focus);
+	assert_eq!(daemon.windows.focused, Some(3));
+}
+
+#[cfg(hosts)]
+#[test]
+fn close_window_and_phone_away_release_sizing_to_best_remaining_viewer() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let _local_shown = welcomed(&mut daemon, 1);
+	let _remote_shown = join(&mut daemon, 2);
+	daemon.request(2, Request::Hello {
+		version:  wire::VERSION,
+		identity: Some(Identity::local()),
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+	});
+	let _local_hidden = welcomed(&mut daemon, 3);
+	let _phone = join(&mut daemon, 4);
+	daemon.request(4, Request::Hello {
+		version:  wire::VERSION,
+		identity: Some(Identity::local()),
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    true,
+	});
+	let resize = |daemon: &mut Daemon, from: u64, cols: u16, rows: u16| {
+		daemon.request(from, Request::Resize {
+			pane: 7,
+			cols,
+			rows,
+			width: cols * 8,
+			height: rows * 16,
+		});
+	};
+	let cols = |daemon: &Daemon| daemon.panes[&7].term.screen().cols();
+
+	daemon.request(1, Request::Shown { panes: vec![7] });
+	daemon.request(2, Request::Shown { panes: vec![7] });
+	daemon.request(3, Request::Shown { panes: Vec::new() });
+	daemon.request(4, Request::Shown { panes: vec![7] });
+	resize(&mut daemon, 1, 135, 46);
+	resize(&mut daemon, 2, 120, 40);
+	resize(&mut daemon, 3, 100, 30);
+	resize(&mut daemon, 4, 60, 30);
+
+	// Phone claims pane 7, then goes to the background: sizing hands back to
+	// the local visible window (beating both remote-visible and local-hidden).
+	daemon.request(4, Request::Focus);
+	assert_eq!(cols(&daemon), 60);
+	daemon.request(4, Request::Presence { active: false });
+	assert_eq!(cols(&daemon), 135);
+	assert_eq!(daemon.windows.sizing.get(&7), Some(&1));
+
+	// iOS restores window focus before it reports the active app phase.
+	daemon.request(4, Request::Focus);
+	resize(&mut daemon, 4, 64, 32);
+	assert_eq!(cols(&daemon), 135);
+	daemon.request(4, Request::Presence { active: true });
+	assert_eq!(cols(&daemon), 64);
+	daemon.request(4, Request::Presence { active: false });
+
+	// Remote claims pane 7, then closes its window while the socket is still
+	// open: focus clears and sizing immediately returns to the local window.
+	daemon.request(2, Request::Focus);
+	assert_eq!(cols(&daemon), 120);
+	daemon.request(2, Request::CloseWindow);
+	assert_eq!(daemon.windows.focused, None);
+	assert_eq!(cols(&daemon), 135);
+	assert_eq!(daemon.windows.sizing.get(&7), Some(&1));
+
+	// Subsequent Focus or Resize from the closed window is ignored.
+	daemon.request(2, Request::Focus);
+	resize(&mut daemon, 2, 90, 25);
+	assert_eq!(daemon.windows.focused, None);
+	assert_eq!(cols(&daemon), 135);
+}
+
+#[cfg(desktop)]
+#[test]
+fn showing_a_hidden_pane_after_reconnect_replaces_another_windows_size() {
+	use crate::daemon::client::{Client, Recorder, Shared};
+
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let sent = Arc::new(parking_lot::Mutex::new(Vec::new()));
+	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
+	let desktop = Client::from_shared(Arc::clone(&shared));
+	let deliver = |daemon: &mut Daemon, id| {
+		for request in sent.lock().drain(..) {
+			daemon.request(id, request);
+		}
+	};
+	let _old = welcomed(&mut daemon, 1);
+	shared.welcomed(1, wire::VERSION, None);
+	desktop.prioritize_layout(&[7], 1);
+	desktop.resize(7, 120, 40, 0, 0);
+	desktop.prioritize_layout(&[7], 0);
+	deliver(&mut daemon, 1);
+	daemon.note(Note::Gone(1));
+	shared.end_pending("lost");
+	let _new = welcomed(&mut daemon, 2);
+	shared.welcomed(2, wire::VERSION, None);
+	shared.resend_sizes();
+	deliver(&mut daemon, 2);
+
+	let _phone = welcomed(&mut daemon, 3);
+	daemon.request(3, Request::Focus);
+	daemon.request(3, Request::Resize { pane: 7, cols: 60, rows: 24, width: 0, height: 0 });
+	assert_eq!(daemon.panes[&7].term.screen().cols(), 60);
+	desktop.prioritize_layout(&[7], 1);
+	desktop.acted();
+	deliver(&mut daemon, 2);
+	assert_eq!(daemon.panes[&7].term.screen().cols(), 120);
+}
+
+#[test]
+fn resize_pane_drains_pre_resize_output_and_invalidates_alt_screen_replay() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let rx = welcomed(&mut daemon, 1);
+	let epoch = daemon.epoch;
+	heard(&rx);
+	synced(&mut daemon, &rx, 1, 7, epoch, None);
+	written(&mut daemon, 7, b"\x1b[?1049h\x1b[1;1Hinit");
+	heard(&rx);
+	let seq_before = daemon.panes[&7].seq;
+	assert_eq!(daemon.panes[&7].term.screen().history_generation(), 0);
+
+	// Queue PTY output without pumping `daemon.output(7)` yet, then apply a
+	// height-only resize on the alternate screen (history_generation stays 0).
+	daemon.panes[&7]
+		.inbox
+		.as_ref()
+		.expect("inbox")
+		.push(b"pre-resize");
+	daemon.request(1, Request::Resize {
+		pane:   7,
+		cols:   20,
+		rows:   10,
+		width:  160,
+		height: 160,
+	});
+
+	let replies = heard(&rx);
+	assert!(
+		replies.iter().any(|r| matches!(
+			r,
+			Reply::Output { pane: 7, bytes, .. } if bytes.as_ref() == b"pre-resize"
+		)),
+		"pre-resize output must drain before resize: {replies:?}"
+	);
+	let seq_after = daemon.panes[&7].seq;
+	assert!(seq_after > seq_before);
+	assert_eq!(daemon.panes[&7].term.screen().history_generation(), 0);
+	assert!(
+		daemon.panes[&7]
+			.sent
+			.since_for(epoch, seq_after, epoch, Some(seq_before))
+			.is_none(),
+		"mirrors before an alt-screen/height-only resize must take a fresh snapshot"
+	);
+	assert!(
+		daemon.panes[&7]
+			.sent
+			.since_for(epoch, seq_after, epoch, Some(seq_after))
+			.is_none(),
+		"mirrors at the pre-resize seq must also take a fresh snapshot"
+	);
+
+	// Identical geometry resize is a no-op and does not dirty autosave state.
+	daemon.saves.dirty = false;
+	daemon.request(1, Request::Resize {
+		pane:   7,
+		cols:   20,
+		rows:   10,
+		width:  160,
+		height: 160,
+	});
+	assert!(!daemon.saves.dirty);
 }

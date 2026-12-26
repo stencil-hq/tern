@@ -108,8 +108,6 @@ struct Silent;
 impl stencil_term::Link for Silent {
 	fn write(&mut self, _bytes: &[u8]) {}
 
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
-
 	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
 
 	fn exit_status(&mut self) -> Option<i32> {
@@ -828,8 +826,6 @@ impl stencil_term::Link for Recorder {
 	fn write(&mut self, bytes: &[u8]) {
 		self.0.lock().extend_from_slice(bytes);
 	}
-
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
 
 	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
 

@@ -1115,8 +1115,6 @@ pub struct Played;
 impl stencil_term::Link for Played {
 	fn write(&mut self, _: &[u8]) {}
 
-	fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 	fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
 	fn exit_status(&mut self) -> Option<i32> {
@@ -1133,8 +1131,6 @@ impl stencil_term::Link for Heard {
 	fn write(&mut self, bytes: &[u8]) {
 		self.0.lock().extend_from_slice(bytes);
 	}
-
-	fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
 
 	fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
@@ -1913,4 +1909,147 @@ fn command_words_skip_assignments_and_env() {
 	assert_eq!(command_word_of("env A=b _x=1 /usr/bin/omp"), Some("/usr/bin/omp"));
 	assert_eq!(command_word_of("nvim a=b"), Some("nvim"));
 	assert_eq!(command_word_of("A=1"), None);
+}
+
+#[cfg(desktop)]
+#[test]
+fn focus_and_acted_are_scoped_to_the_active_hosts_shown_panes() {
+	use crate::daemon::{
+		client::{self, Welcome},
+		identity::Identity,
+		wire::{Request, VERSION},
+	};
+
+	let welcome = |conn| Welcome {
+		ids: 1 << 20,
+		layout: None,
+		identity: Identity::local(),
+		conn,
+		build: None,
+		version: VERSION,
+		plugins: None,
+		window: Some(String::new()),
+	};
+	let (local_client, local_sent) = client::recording(VERSION, None);
+	let (remote_client, remote_sent) = client::recording(VERSION, None);
+	let mut s = session();
+	s.attach(local_client, welcome(1));
+	let local_pane = s.focus_id().expect("local pane");
+	let local_tab = s.tab_of(local_pane).expect("local tab");
+	let _remote_host = s
+		.attach_client("example.test", remote_client, welcome(2))
+		.expect("remote host");
+	let remote_pane = s.focus_id().expect("remote pane");
+	let remote_tab = s.tab_of(remote_pane).expect("remote tab");
+	assert_ne!(hosts::host_of(local_pane), hosts::host_of(remote_pane));
+
+	// Start focused on the local tab and clear initial attach traffic.
+	s.select_tab(local_tab);
+	s.flush_focus();
+	local_sent.lock().clear();
+	remote_sent.lock().clear();
+	s.flush_focus();
+	assert!(local_sent.lock().is_empty() && remote_sent.lock().is_empty());
+
+	// Same host, tab and focused pane, but a second pane is now shown.
+	s.split(Axis::Row);
+	let second = s.focus_id().expect("split pane");
+	s.focus(local_pane);
+	s.flush_focus();
+	assert!(
+		local_sent.lock().contains(&Request::Shown {
+			panes: vec![hosts::native(local_pane), hosts::native(second)],
+		})
+	);
+	local_sent.lock().clear();
+
+	// Acting or regaining window focus on the local tab targets only LOCAL.
+	s.acted();
+	s.flush_focus();
+	assert_eq!(
+		local_sent
+			.lock()
+			.iter()
+			.filter(|r| matches!(r, Request::Focus))
+			.count(),
+		1
+	);
+	assert!(
+		!remote_sent
+			.lock()
+			.iter()
+			.any(|r| matches!(r, Request::Focus)),
+		"remote host must not receive Focus while local tab is active"
+	);
+	local_sent.lock().clear();
+	remote_sent.lock().clear();
+
+	s.set_window_focused(false);
+	s.set_window_focused(true);
+	assert!(
+		local_sent
+			.lock()
+			.iter()
+			.any(|r| matches!(r, Request::Focus))
+	);
+	assert!(
+		!remote_sent
+			.lock()
+			.iter()
+			.any(|r| matches!(r, Request::Focus))
+	);
+	local_sent.lock().clear();
+	remote_sent.lock().clear();
+
+	// Clicking a tab on the remote host latches `acted`, switches tabs, and
+	// flushes `Request::Shown` strictly before a single `Request::Focus`.
+	s.acted();
+	s.select_tab(remote_tab);
+	s.flush_focus();
+	let remote_reqs = std::mem::take(&mut *remote_sent.lock());
+	let shown_at = remote_reqs
+		.iter()
+		.position(|r| matches!(r, Request::Shown { panes } if panes == &[hosts::native(remote_pane)]))
+		.expect("Shown sent for remote pane");
+	let focus_positions: Vec<usize> = remote_reqs
+		.iter()
+		.enumerate()
+		.filter_map(|(i, r)| matches!(r, Request::Focus).then_some(i))
+		.collect();
+	assert_eq!(focus_positions.len(), 1, "no duplicate Focus on host switch");
+	assert!(shown_at < focus_positions[0], "Shown must precede Focus: {remote_reqs:?}");
+	assert!(
+		!local_sent
+			.lock()
+			.iter()
+			.any(|r| matches!(r, Request::Focus)),
+		"local host must not receive Focus when switching to remote"
+	);
+	local_sent.lock().clear();
+
+	// Hiding the window clears shown panes and suppresses `acted`; showing it
+	// again sends `Shown` before `Focus` to the active remote host only.
+	s.set_window_shown(false);
+	remote_sent.lock().clear();
+	s.acted();
+	s.flush_focus();
+	assert!(remote_sent.lock().is_empty(), "occluded window sends no Focus");
+
+	s.set_window_shown(true);
+	let remote_reqs = std::mem::take(&mut *remote_sent.lock());
+	let shown_at = remote_reqs
+		.iter()
+		.position(|r| matches!(r, Request::Shown { panes } if panes == &[hosts::native(remote_pane)]))
+		.expect("Shown resent on unhide");
+	let focus_at = remote_reqs
+		.iter()
+		.position(|r| matches!(r, Request::Focus))
+		.expect("Focus resent on unhide");
+	assert!(shown_at < focus_at, "Shown must precede Focus on unhide: {remote_reqs:?}");
+	assert!(
+		!local_sent
+			.lock()
+			.iter()
+			.any(|r| matches!(r, Request::Focus))
+	);
 }

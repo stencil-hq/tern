@@ -1252,8 +1252,6 @@ mod tests {
 	impl Link for Quiet {
 		fn write(&mut self, _: &[u8]) {}
 
-		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 		fn paste(&mut self, _: &str, _: Vec<(String, Vec<u8>)>) {}
 
 		fn exit_status(&mut self) -> Option<i32> {
@@ -1479,8 +1477,6 @@ mod tests {
 			fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
 				self.write(text.as_bytes());
 			}
-
-			fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
 
 			fn exit_status(&mut self) -> Option<i32> {
 				None

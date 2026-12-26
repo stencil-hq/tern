@@ -658,8 +658,6 @@ struct Asleep;
 impl stencil_term::Link for Asleep {
 	fn write(&mut self, _bytes: &[u8]) {}
 
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
-
 	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}
 
 	fn exit_status(&mut self) -> Option<i32> {

@@ -92,7 +92,8 @@ pub use self::{
 		model::{Layout, PromptConfig, ShellState, Values},
 	},
 	pty::{
-		DeferredInput, Inbox, Link, SYNC_TIMEOUT, ScreenSummary, Sight, SurfaceClock, Tee, Terminal,
+		DeferredInput, Inbox, Link, MirrorFit, SYNC_TIMEOUT, ScreenSummary, Sight, SurfaceClock, Tee,
+		Terminal,
 	},
 	screen::{
 		Capture, CaptureFormat, CellUrl, CommandBlock, CommandOutput, Corrupt, CursorShape,

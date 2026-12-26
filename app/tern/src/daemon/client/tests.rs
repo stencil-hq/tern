@@ -2527,3 +2527,105 @@ fn history_updates_carry_the_latest_screen_instance() {
 			.any(|update| matches!(update, Update::History { pane: 7, instance: 5, .. }))
 	);
 }
+
+#[test]
+fn claim_sizes_and_reconnect_only_send_shown_panes_and_reconnect_omits_focus() {
+	let (client, sent) = recording(wire::PULL_LEVEL, None);
+	client.prioritize_layout(&[1, 2], 1);
+	drain(&sent);
+
+	// Unfocused resizes (including direct/hibernated `Client::resize`) are
+	// cached instead of sent on the wire.
+	client.focus(false);
+	client.resize(1, 100, 30, 800, 480);
+	client.resize(2, 100, 30, 800, 480);
+	assert_eq!(drain(&sent), none(), "unfocused resizes wait");
+
+	// Focusing sends `Request::Focus` and `Request::Resize` only for shown
+	// pane 1, leaving hidden pane 2 untouched.
+	client.focus(true);
+	assert_eq!(drain(&sent), [Request::Focus, Request::Resize {
+		pane:   1,
+		cols:   100,
+		rows:   30,
+		width:  800,
+		height: 480,
+	},]);
+
+	// Silent remote reconnect resends shown pane 1 without sending `Focus`.
+	#[cfg(native)]
+	{
+		client.shared.resend_sizes();
+		assert_eq!(drain(&sent), [Request::Resize {
+			pane:   1,
+			cols:   100,
+			rows:   30,
+			width:  800,
+			height: 480,
+		}]);
+	}
+
+	// Switching the shown tab to pane 2 while focused sends `Shown` strictly
+	// before pane 2's deferred resize.
+	client.prioritize_layout(&[2, 1], 1);
+	assert_eq!(drain(&sent), [Request::Shown { panes: vec![2] }, Request::Resize {
+		pane:   2,
+		cols:   100,
+		rows:   30,
+		width:  800,
+		height: 480,
+	},]);
+}
+
+#[test]
+fn pull_refresh_during_in_flight_sync_and_acted_recover_strayed_mirrors() {
+	let (client, sent, mut terms) = full_screen_panes(1);
+
+	// Put pane 1 into `Phase::Asked` with a resume cursor (simulating
+	// reconnect).
+	client.shared.end_pending("dropped");
+	client.shared.welcomed(2, wire::PULL_LEVEL, None);
+	client
+		.shared
+		.apply(Reply::Panes { epoch: 7, panes: vec![1] });
+	assert!(
+		syncs(drain(&sent)).contains(&sync(1, 7, Some(4))),
+		"reconnect starts an in-flight resume sync"
+	);
+
+	// While that sync is in flight, the mirror strays and returns to the
+	// daemon's size: refresh is queued, and completing as a replay immediately
+	// requests a fresh snapshot (`have: None`).
+	client.focus(false);
+	terms[0].resize(20, 3);
+	terms[0].resize(20, 8);
+	assert_eq!(syncs(drain(&sent)), none(), "queued behind in-flight sync");
+	client.shared.apply(Reply::Synced {
+		pane:       1,
+		seq:        4,
+		lines:      0,
+		replayed:   true,
+		gone:       false,
+		generation: 0,
+		child_pid:  None,
+	});
+	assert_eq!(syncs(drain(&sent)), [sync(1, 7, None)], "replay triggers fresh snapshot");
+	client.shared.apply(full_screen(1));
+	client.shared.apply(synced(1, 5, 0));
+	drain(&sent);
+
+	// Acting in an already-focused window recovers a strayed shown mirror.
+	client
+		.shared
+		.panes
+		.lock()
+		.map
+		.get_mut(&1)
+		.expect("pane")
+		.strayed = true;
+	client.set_focused(true);
+	client.acted();
+	let requests = drain(&sent);
+	assert!(requests.contains(&Request::Focus));
+	assert_eq!(syncs(requests), [sync(1, 7, None)]);
+}

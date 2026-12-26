@@ -620,10 +620,6 @@ impl stencil_term::Link for CanvasLink {
 		}
 	}
 
-	// Surface layout adapts in each replica; there is no host-side
-	// size-dependent view.
-	fn resize(&mut self, _cols: u16, _rows: u16, _width: u16, _height: u16) {}
-
 	// Paste is a distinct transport operation and must never impersonate an
 	// envelope.
 	fn paste(&mut self, _text: &str, _flavors: Vec<(String, Vec<u8>)>) {}

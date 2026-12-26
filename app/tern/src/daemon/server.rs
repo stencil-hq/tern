@@ -1097,7 +1097,7 @@ impl Daemon {
 				dropped:    stencil_hash::HashSet::default(),
 				next_block: 1,
 				focused:    None,
-				sizing:     HashMap::new(),
+				sizing:     stencil_hash::HashMap::default(),
 				unseen:     stencil_hash::HashMap::default(),
 				checkouts:  stencil_hash::HashMap::default(),
 				every:      0,
@@ -1374,12 +1374,41 @@ impl Daemon {
 		} else {
 			(cols, rows)
 		};
+		if (p.term.screen().cols(), p.term.screen().rows(), p.pixels) == (cols, rows, (width, height))
+		{
+			return;
+		}
+		// Flush output the program already wrote at the old dimensions before
+		// resizing the authoritative screen and PTY.
+		self.output(pane);
+		let Some(p) = self.panes.get_mut(&pane) else {
+			return;
+		};
+		if !p.sleep.is_awake() {
+			return;
+		}
+		let (cols, rows) = if p.shadow.is_some() {
+			(p.term.screen().cols(), p.term.screen().rows())
+		} else {
+			(cols, rows)
+		};
+		if (p.term.screen().cols(), p.term.screen().rows(), p.pixels) == (cols, rows, (width, height))
+		{
+			return;
+		}
 		self.saves.dirty = true;
 		p.state_dirty = true;
 		let before = (p.term.screen().cols(), p.term.screen().cell_size());
 		let resized = p.resize(cols, rows, width, height);
-		// A rewrap renumbers the scrollback: no replay spans it.
-		p.sent.numbered(p.seq, p.term.screen().history_generation());
+		// Any dimension change invalidates replay across the resize boundary
+		// (even alt-screen or height-only resizes that leave scrollback
+		// numbering unchanged), so resuming mirrors take a fresh snapshot.
+		let generation = p.term.screen().history_generation();
+		if resized {
+			p.sent.resized(p.seq, generation);
+		} else {
+			p.sent.numbered(p.seq, generation);
+		}
 		let screen = p.term.screen();
 		let (cols, rows, cell) = (screen.cols(), screen.rows(), screen.cell_size());
 		let live = screen.surfaces().live().map(|s| s.id().to_owned());
@@ -2575,26 +2604,32 @@ impl Daemon {
 				let Some(client) = self.clients.get_mut(&from) else {
 					return;
 				};
+				if client.key.closed {
+					return;
+				}
+				let script = !client.conn.kind.is_window();
 				// Kept for when its sizes come to apply.
 				client.view.ask(pane, size);
-				// Whose sizes apply goes by the pane's key: a window showing
-				// every window sizes the panes of many.
-				let window = match self.panes.get(&pane) {
-					Some(p) if client.key.every => p.window.clone(),
-					_ => client.key.window.clone(),
+				let Some(p) = self.panes.get(&pane) else {
+					return;
 				};
-				let script = !client.conn.kind.is_window();
-				// The first window to size its key's panes holds the sizes
-				// until another takes them (focus, typing, it leaving), so
-				// two windows' sizes never mix.
-				let holder = match self.windows.sizing.get(&window).copied() {
+				if !script && !client.key.sees(&p.window) {
+					return;
+				}
+				let shows = client.view.shows_pane(pane);
+				let away = client.is_away();
+				// The first visible window to size a pane holds it until
+				// another takes it (focus, typing, it leaving), so two windows'
+				// sizes never mix.
+				let holder = match self.windows.sizing.get(&pane).copied() {
 					Some(holder) => holder,
-					None if !script => {
-						self.windows.sizing.insert(window.clone(), from);
-						self.tell_checkouts(&window);
+					None if !script && shows && !away => {
+						self.windows.sizing.insert(pane, from);
+						self.tell_checkout(pane);
 						from
 					},
-					None => from,
+					None if script => from,
+					None => return,
 				};
 				if holder == from {
 					self.resize_pane(pane, size);
@@ -2733,16 +2768,15 @@ impl Daemon {
 				self.tell_viewers();
 			},
 			Request::Focus => {
-				let changed = self.windows.focused.replace(from) != Some(from);
 				let Some(client) = self.clients.get(&from) else {
 					return;
 				};
-				let window = client.conn.kind.is_window();
-				// One showing every window may not hold every key it sized.
-				if client.key.every || self.windows.sizing.get(&client.key.window) != Some(&from) {
-					self.take_sizes(from);
+				if !client.conn.ready || !client.conn.kind.is_window() || client.key.closed {
+					return;
 				}
-				if changed && window {
+				let changed = self.windows.focused.replace(from) != Some(from);
+				self.take_sizes(from);
+				if changed {
 					self.refresh_terminal_themes();
 				}
 			},
@@ -2799,19 +2833,42 @@ impl Daemon {
 			Request::Shown { panes } => {
 				let mut wake = Vec::new();
 				let mut every = false;
+				let mut newly_shown = Vec::new();
 				if let Some(client) = self.clients.get_mut(&from) {
 					every = client.key.every;
-					client.view.shown = panes;
+					let prev = std::mem::replace(&mut client.view.shown, panes);
 					client.view.said = true;
+					let eligible = client.conn.ready
+						&& client.conn.kind.is_window()
+						&& !client.key.closed
+						&& !client.is_away();
+					let focused = self.windows.focused == Some(from);
 					for &pane in &client.view.shown {
 						if let Some(p) = self.panes.get_mut(&pane)
 							&& client.key.sees(&p.window)
-							&& let Sleep::Hibernated(h) = &mut p.sleep
-							&& h.wake_on_show
 						{
-							h.wake_on_show = false;
-							wake.push(pane);
+							if eligible
+								&& !prev.contains(&pane)
+								&& (focused
+									|| (!self.windows.sizing.contains_key(&pane)
+										&& client.view.size(pane).is_some()))
+							{
+								newly_shown.push(pane);
+							}
+							if let Sleep::Hibernated(h) = &mut p.sleep
+								&& h.wake_on_show
+							{
+								h.wake_on_show = false;
+								wake.push(pane);
+							}
 						}
+					}
+				}
+				newly_shown.sort_unstable();
+				newly_shown.dedup();
+				for pane in newly_shown {
+					if self.windows.sizing.get(&pane) != Some(&from) {
+						self.claim_pane_size(from, pane);
 					}
 				}
 				self.refresh_terminal_themes();

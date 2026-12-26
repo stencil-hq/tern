@@ -1520,10 +1520,12 @@ impl Session {
 			self.window_key = key;
 		}
 		let reattach = rejoin || self.host(host).is_some_and(|h| h.link.attached());
+		let focused_host = self.is_host_focused(host);
 		let Some(h) = self.host_mut(host) else {
 			client.detach();
 			return;
 		};
+		client.set_focused(focused_host);
 		h.ids.continue_at(welcome.ids);
 		h.link.attach(client, welcome.identity);
 		self.out.reattached.push(host);
@@ -1674,6 +1676,8 @@ impl Session {
 			}
 		}
 		self.watch(host);
+		self.sync_shown();
+		let _ = self.sync_host_focus();
 	}
 
 	/// Whether this machine's default session ([`Session::fresh_host`])
@@ -2164,8 +2168,7 @@ impl Session {
 			}
 		}
 		// A tab or focus change re-orders the screens to come at once.
-		let (order, shown) = self.sync_order();
-		self.prioritize(&order, shown);
+		self.sync_shown();
 		#[cfg(not(hosts))]
 		self.remember_shown_host();
 	}
@@ -2643,6 +2646,12 @@ impl Session {
 			}
 		}
 		(order, shown, ranks)
+	}
+
+	/// Sends each attached host its current pane priority and shown set.
+	pub(super) fn sync_shown(&self) {
+		let (order, shown) = self.sync_order();
+		self.prioritize(&order, shown);
 	}
 
 	/// Tells each host's daemon the order of its panes `order` (tagged ids,
@@ -4357,7 +4366,7 @@ impl stencil_term::Link for Asleep {
 		}
 	}
 
-	fn resize(&mut self, cols: u16, rows: u16, width: u16, height: u16) {
+	fn resize(&mut self, cols: u16, rows: u16, width: u16, height: u16, _: stencil_term::MirrorFit) {
 		self.client.resize(self.pane, cols, rows, width, height);
 	}
 

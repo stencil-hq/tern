@@ -136,8 +136,6 @@ impl Link for TmuxLink {
 		self.writer.send_keys(self.pane, bytes);
 	}
 
-	fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
-
 	fn paste(&mut self, text: &str, _: Vec<(String, Vec<u8>)>) {
 		// Bracketed, so the program takes it as one paste; an end marker
 		// inside cannot cut it short.

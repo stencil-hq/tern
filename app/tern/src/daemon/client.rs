@@ -42,8 +42,8 @@ use stencil_os::user::Env;
 use stencil_platform::AgentError;
 use stencil_screen::{Mirror, proto as screen};
 use stencil_term::{
-	CaptureFormat, Config, Inbox, Link, Mods, MouseAction, MouseButton, PromptConfig, RelayedBlob,
-	RelayedImage, Screen, Sight, Terminal,
+	CaptureFormat, Config, Inbox, Link, MirrorFit, Mods, MouseAction, MouseButton, PromptConfig,
+	RelayedBlob, RelayedImage, Screen, Sight, Terminal,
 };
 
 #[cfg(unix)]
@@ -105,7 +105,7 @@ pub use profile_session::ProfileSession;
 pub use screen_session::ScreenSession;
 use screen_session::Shown;
 pub(super) use shared::Shared;
-use shared::{Delivery, Offer, PaneLink, Pending};
+use shared::{Delivery, FlushShown, Offer, PaneLink, Pending};
 pub(super) use socket::*;
 pub use sqlite_session::SqliteSession;
 use sqlite_session::SqliteTrack;
@@ -1742,6 +1742,9 @@ impl Client {
 		self.shared.schedule(|panes, out| {
 			panes.pull.prioritize(order, shown, false, out);
 		});
+		if self.shared.focused() {
+			self.shared.flush_shown(FlushShown::Unsent);
+		}
 	}
 
 	/// The view scrolled to the top of pane `pane`'s scrollback: its next
@@ -1906,12 +1909,12 @@ impl Client {
 	}
 
 	/// Resizes pane `pane` to `cols`×`rows` over a `width`×`height` pixel
-	/// grid (0: unknown); the daemon ignores it while another client's
-	/// sizes apply (it has focus).
+	/// grid (0: unknown); while unfocused the size is cached for the next
+	/// focus claim instead of sent immediately.
 	pub fn resize(&self, pane: u64, cols: u16, rows: u16, width: u16, height: u16) {
 		self
 			.shared
-			.send(&Request::Resize { pane, cols, rows, width, height });
+			.resize_pane(pane, cols, rows, width, height, MirrorFit::Intact);
 	}
 
 	/// Keeps pane `pane` after its program exits (its screen and status stay
@@ -3007,22 +3010,38 @@ impl Client {
 		self.shared.send(&Request::Scrollback { lines });
 	}
 
-	/// The window gained or lost focus; gaining it makes its sizes apply.
+	/// The window gained or lost focus; gaining it makes its shown panes'
+	/// sizes apply.
 	pub fn focus(&self, focused: bool) {
+		let _ = self.focus_host(focused);
+	}
+
+	/// Updates focus and returns whether gaining focus sent [`Request::Focus`]
+	/// and claimed shown pane sizes.
+	pub(crate) fn focus_host(&self, focused: bool) -> bool {
 		let was = self.shared.meta.focused.swap(focused, Ordering::Relaxed);
 		if focused && !was {
-			self.shared.claim_sizes();
+			self.shared.flush_shown(FlushShown::Claim);
+			true
+		} else {
+			false
 		}
 	}
 
-	/// The user typed or pressed in this focused window: its sizes apply
-	/// again, which the daemon gives the programs from the sizes it last
-	/// sent (another window, or a phone, may have taken them while this
-	/// one kept its focus). Nothing for a window without focus, whose next
-	/// [`Self::focus`] claims them.
+	/// Updates this connection's local focus state without sending
+	/// [`Request::Focus`].
+	pub(crate) fn set_focused(&self, focused: bool) {
+		self.shared.set_focused(focused);
+	}
+
+	/// The user typed or pressed in this focused window: its shown panes'
+	/// sizes apply again, which the daemon gives the programs from the sizes
+	/// it last sent (another window, or a phone, may have taken them while
+	/// this one kept its focus). Nothing for a window without focus, whose
+	/// next [`Self::focus`] claims them.
 	pub fn acted(&self) {
 		if self.shared.focused() {
-			self.shared.send(&Request::Focus);
+			self.shared.flush_shown(FlushShown::Acted);
 		}
 	}
 
@@ -3453,7 +3472,7 @@ fn client_nonce() -> u128 {
 
 /// Keeps what a client would send (tests).
 #[cfg(all(test, desktop))]
-struct Recorder(Arc<Mutex<Vec<Request>>>);
+pub(super) struct Recorder(pub(super) Arc<Mutex<Vec<Request>>>);
 
 #[cfg(all(test, desktop))]
 impl Transport for Recorder {

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Remote
+
+- Viewing the same session from multiple devices could flip-flop a pane's size between them or garble full-screen layouts on reconnect
+
 ## 1.0.4
 
 ### Added
