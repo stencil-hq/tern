@@ -723,18 +723,18 @@ fn link_count(meta: &Metadata) -> u64 {
 	}
 }
 
-/// The device and inode that identify a file, used to spot hard links.
+/// The device and inode that identify a file, when available.
 #[cfg_attr(not(unix), expect(clippy::missing_const_for_fn, reason = "only Unix reports inodes"))]
-fn inode_key(meta: &Metadata) -> (u64, u64) {
+fn inode_key(meta: &Metadata) -> Option<(u64, u64)> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::MetadataExt as _;
-		(meta.dev(), meta.ino())
+		Some((meta.dev(), meta.ino()))
 	}
 	#[cfg(not(unix))]
 	{
 		let _ = meta;
-		(0, 0)
+		None
 	}
 }
 
@@ -2368,8 +2368,8 @@ fn sha256_hex(data: &[u8]) -> String {
 /// The file listing an outgoing session answers a `receive` with.
 ///
 /// Every path the remote asked for is resolved and, for directories, walked
-/// recursively; then symlinks that point at another listed file and hard links
-/// are turned into links between the listed files.
+/// recursively. Where inode information is available, hard links and symlinks
+/// to listed files are turned into links between listing entries.
 fn list_files(specs: &[(String, String)], home: &Path) -> Vec<Result<Ftc, TransferError>> {
 	let mut errors = Vec::new();
 	let mut listing = Listing::default();
@@ -2418,8 +2418,8 @@ struct Listing {
 	items:          Vec<Ftc>,
 	/// The index of the first entry of each group of files sharing an inode.
 	first_of_group: Vec<usize>,
-	/// The group index of every entry.
-	group_of_entry: Vec<usize>,
+	/// The group index of each entry, absent when its inode is unknown.
+	group_of_entry: Vec<Option<usize>>,
 	/// Index of a group by device and inode.
 	groups:         HashMap<(u64, u64), usize>,
 }
@@ -2470,12 +2470,14 @@ impl Listing {
 		};
 		let index = self.items.len();
 		self.items.push(ftc);
-		let key = inode_key(meta);
-		let next_group = self.first_of_group.len();
-		let group = *self.groups.entry(key).or_insert(next_group);
-		if group == next_group {
-			self.first_of_group.push(index);
-		}
+		let group = inode_key(meta).map(|key| {
+			let next_group = self.first_of_group.len();
+			let group = *self.groups.entry(key).or_insert(next_group);
+			if group == next_group {
+				self.first_of_group.push(index);
+			}
+			group
+		});
 		self.group_of_entry.push(group);
 		if ftype == FileType::Directory {
 			self.add_directory(file_id, path, &status);
@@ -2515,7 +2517,7 @@ impl Listing {
 			let base_status = self.items[base].status.clone();
 			let duplicates: Vec<usize> = (0..self.items.len())
 				.filter(|index| {
-					self.group_of_entry.get(*index) == Some(&group)
+					self.group_of_entry[*index] == Some(group)
 						&& *index != base
 						&& self.items[*index].ftype == FileType::Regular
 				})
@@ -2531,7 +2533,8 @@ impl Listing {
 	fn symlink_target_index(&self, name: &str) -> Option<usize> {
 		let real = std::fs::canonicalize(name).ok()?;
 		let meta = std::fs::symlink_metadata(&real).ok()?;
-		let group = *self.groups.get(&inode_key(&meta))?;
+		let key = inode_key(&meta)?;
+		let group = *self.groups.get(&key)?;
 		let index = self.first_of_group[group];
 		(self.items[index].ftype != FileType::Symlink).then_some(index)
 	}
@@ -3113,6 +3116,27 @@ mod tests {
 		);
 	}
 
+	#[test]
+	fn outgoing_session_sends_distinct_files_independently() {
+		let dir = TempDir::new("outgoing-distinct");
+		let first = dir.join("first");
+		let second = dir.join("second");
+		let files = [("c1", &first, b"one"), ("c2", &second, b"two")];
+		let mut t = machine(&dir);
+		step(&mut t, &[("ac", "receive"), ("id", "r1"), ("sz", "2")]);
+		for (file_id, path, data) in files {
+			std::fs::write(path, data).unwrap();
+			request(&mut t, "r1", file_id, &path_to_string(path));
+		}
+		let listing = answer(&mut t, "r1", true);
+		for (file_id, path, data) in files {
+			assert_eq!(listed(&listing, path).ftype, FileType::Regular, "listed {file_id}");
+			let actions = request(&mut t, "r1", file_id, &path_to_string(path));
+			assert_eq!(payloads(&actions), data);
+		}
+	}
+
+	#[cfg(unix)]
 	#[test]
 	fn outgoing_session_lists_and_sends_files() {
 		let dir = TempDir::new("outgoing");

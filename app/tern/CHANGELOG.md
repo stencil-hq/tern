@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Sending several files through a terminal could replace later files with copies of the first
+
 ## 1.0.4
 
 ### Added
