@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Tapping the padding inside a rename field could close it without opening the keyboard.
+
 ## 1.0.4
 
 ### Added
