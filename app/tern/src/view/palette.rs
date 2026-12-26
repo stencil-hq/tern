@@ -1004,6 +1004,9 @@ pub fn mount(app: &mut Tern) {
 	handle_slot.set(Some(handle));
 	ui.add_class(handle.root, "tn-pal");
 	ui.add_class(handle.card, "tn-cmdk");
+	// Pressing a result or scope must not clear the pane's selection before
+	// the command runs. The search field still handles its own presses.
+	ui.set_attr(handle.card, "data-preserve-focus", true);
 	let list = handle.list(ui).expect("palette list").root;
 	ui.add_class(list, "tn-pl-list");
 	ui.on_action::<PaletteAct>(handle.root, |doc, request| {

@@ -191,11 +191,21 @@ pub fn selection(app: &Tern, id: u64) -> Option<String> {
 	if cells.is_some() {
 		return cells;
 	}
-	let anchor = app.ui.input().selection()?.anchor.node;
+	document_selection(app, id)?;
+	let text = stencil_ui::input::selection_text(&app.ui);
+	(!text.is_empty()).then_some(text)
+}
+
+/// A live, non-collapsed document selection starting in this pane, without
+/// copying the selected text.
+pub(super) fn document_selection(app: &Tern, id: u64) -> Option<stencil_ui::input::Selection> {
+	let s = app.ui.input().selection()?;
 	let root = app.stage.pane_root(id)?;
-	(anchor == root || app.ui.ancestors(anchor).any(|a| a == root))
-		.then(|| stencil_ui::input::selection_text(&app.ui))
-		.filter(|text| !text.is_empty())
+	(s.anchor != s.focus
+		&& s.anchor.is_current(&app.ui)
+		&& s.focus.is_current(&app.ui)
+		&& app.ui.inclusive_ancestors(s.anchor.node).any(|a| a == root))
+	.then_some(s)
 }
 
 /// The pane holding the user's selection ([`selection`]) and its text: the
