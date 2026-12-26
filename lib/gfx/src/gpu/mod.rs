@@ -602,12 +602,19 @@ impl<B: Backend> Device<B> {
 	/// where building at once would only make them wait for each other.
 	#[must_use]
 	pub fn pipelines<const N: usize>(&self, descs: [PipelineDesc<'_, B>; N]) -> [Pipeline<B>; N] {
+		let mut built = self.batch(&descs).into_iter();
+		std::array::from_fn(|_| built.next().expect("one pipeline per description"))
+	}
+
+	/// [`Self::pipelines`] of a number known only at run time.
+	#[must_use]
+	pub fn batch(&self, descs: &[PipelineDesc<'_, B>]) -> Vec<Pipeline<B>> {
 		#[cfg(native)]
 		{
 			use stencil_thread::Qos;
 
-			let parallel = self.0.caps.parallel_pipelines && N > 1;
-			if <B::Device as backend::Device<B>>::PREFETCHES && N > 1 {
+			let parallel = self.0.caps.parallel_pipelines && descs.len() > 1;
+			if <B::Device as backend::Device<B>>::PREFETCHES && descs.len() > 1 {
 				let prefetch = |desc: &PipelineDesc<'_, B>| {
 					if desc.buffers.len() <= MAX_VERTEX_BUFFERS
 						&& let Some(raw) = Self::raw_pipeline(desc)
@@ -616,24 +623,27 @@ impl<B: Backend> Device<B> {
 					}
 				};
 				if parallel {
-					stencil_thread::fan_out(Qos::Interactive, &descs, prefetch);
+					stencil_thread::fan_out(Qos::Interactive, descs, prefetch);
 				} else {
 					descs.iter().for_each(prefetch);
 				}
 			}
 			if parallel {
-				let mut built: [Option<Pipeline<B>>; N] = [const { None }; N];
+				let mut built: Vec<Option<Pipeline<B>>> = descs.iter().map(|_| None).collect();
 				stencil_thread::fan_out(
 					Qos::Interactive,
-					built.iter_mut().zip(&descs),
+					built.iter_mut().zip(descs),
 					|(slot, desc)| {
 						*slot = Some(self.pipeline(desc));
 					},
 				);
-				return built.map(|built| built.expect("fan_out builds every pipeline"));
+				let built = built.into_iter();
+				return built
+					.map(|built| built.expect("fan_out builds every pipeline"))
+					.collect();
 			}
 		}
-		descs.map(|desc| self.pipeline(&desc))
+		descs.iter().map(|desc| self.pipeline(desc)).collect()
 	}
 
 	/// The resources of `layout`'s group `group`: one of `binds` per entry,

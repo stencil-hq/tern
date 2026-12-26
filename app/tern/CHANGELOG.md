@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- On Android, the first start after an update is faster: about 2 seconds instead of 5 on a Pixel 10 Pro
+
 ## 1.0.4
 
 ### Added

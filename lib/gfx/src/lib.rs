@@ -1519,7 +1519,9 @@ impl Gpu {
 	/// after an update do not keep the window hidden. Metal leaves liquid
 	/// glass, filter graphs, turbulence and the filters' builds to it too:
 	/// compiled cold (after an update) they take seconds on Intel Macs, which
-	/// the frame first drawing them spent on the UI thread. Until
+	/// the frame first drawing them spent on the UI thread. So does Vulkan,
+	/// with the custom paints and the blend modes frames seldom draw, which
+	/// kept windows hidden for seconds on phones. Until
 	/// [`Self::warm_background`] finishes, frames skip those effects and
 	/// redraw as each lands, so a caller of this calls it next.
 	pub fn warm(&self) {
@@ -1541,8 +1543,9 @@ impl Gpu {
 			pipes.warm_gl(&self.device);
 		} else {
 			pipes.warm(&self.device, &[gpu::Format::Bgra8, gpu::Format::Rgba8], false);
-			// Glass, filter graphs, noise and the filters' builds: phase 2.
-			if self.api() == gpu::Api::Metal {
+			// Glass, filter graphs, noise, the filters' builds and what
+			// Vulkan defers: phase 2.
+			if matches!(self.api(), gpu::Api::Metal | gpu::Api::Vulkan) {
 				pipes.begin_warming();
 			}
 		}
@@ -1563,8 +1566,9 @@ impl Gpu {
 	/// has been published and the window can show its first frame, where
 	/// [`Self::warm`] left it effects: on Direct3D 11 custom paints, custom
 	/// filters, glass, SVG filter graphs, turbulence, registered render-node
-	/// (3D model) pipelines and MSAA rasters, on Metal glass, filter graphs,
-	/// turbulence and custom filters. Builds them without holding the
+	/// (3D model) pipelines and MSAA rasters, on Metal and Vulkan glass,
+	/// filter graphs, turbulence and custom filters, on Vulkan also custom
+	/// paints and seldom drawn blend modes. Builds them without holding the
 	/// `self.pipelines` lock, notifying windows as each effect lands. No-op
 	/// on other backends.
 	#[cfg(native)]
