@@ -3126,8 +3126,8 @@ impl Daemon {
 						mods,
 						col,
 						row,
-						x: u32::from(col) * cell.width,
-						y: u32::from(row) * cell.height,
+						x: i32::try_from(u32::from(col) * cell.width).unwrap_or(i32::MAX),
+						y: i32::try_from(u32::from(row) * cell.height).unwrap_or(i32::MAX),
 					});
 				}
 			},

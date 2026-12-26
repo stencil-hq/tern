@@ -1561,6 +1561,7 @@ impl StencilView {
 			dx: -moved.x,
 			dy: -moved.y,
 			precise: true,
+			notches: 0.0,
 			phase,
 			momentum: ScrollPhase::None,
 			mods: keys::held(flags).modifiers(Keymap::Apple),

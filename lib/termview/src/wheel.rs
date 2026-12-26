@@ -103,6 +103,28 @@ pub fn wheel(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	});
 }
 
+impl Grid {
+	/// The whole lines `dy` px of wheel travel make for a program (positive:
+	/// down), what is left kept for the next.
+	pub(super) fn wheel_lines(&mut self, dy: f32) -> i32 {
+		self
+			.sizing
+			.metrics
+			.map_or(0, |m| self.whole_wheel(dy / m.h))
+	}
+
+	/// The whole part of the wheel's travel with `by` more, what is left kept
+	/// for the next.
+	pub(super) fn whole_wheel(&mut self, by: f32) -> i32 {
+		self.scrolling.wheel += by;
+		let whole = self.scrolling.wheel.trunc();
+		self.scrolling.wheel -= whole;
+		#[expect(clippy::cast_possible_truncation, reason = "a wheel event's line count")]
+		let lines = whole as i32;
+		lines.clamp(-WHEEL_MAX, WHEEL_MAX)
+	}
+}
+
 /// Whether `target` sits in a vertically scrollable box inside the dock; the
 /// rest of the dock (the composer, status chips) scrolls the scrollback.
 pub fn in_dock_scroller(ui: &Document, target: NodeId) -> bool {
@@ -130,18 +152,11 @@ pub fn scroll_by(
 	if term.screen().local_navigation() {
 		return;
 	}
-	let Some(m) = grid.sizing.metrics else {
-		return;
-	};
-	grid.scrolling.wheel += dy / m.h;
-	let whole = grid.scrolling.wheel.trunc();
-	if whole == 0.0 {
+	let lines = grid.wheel_lines(dy);
+	if lines == 0 {
 		return;
 	}
-	grid.scrolling.wheel -= whole;
-	#[expect(clippy::cast_possible_truncation, reason = "a wheel event's line count")]
-	let lines = whole as i32;
-	let count = lines.abs().min(WHEEL_MAX);
+	let count = lines.abs();
 	if term.screen().mouse_reporting() && !ev.mods.shift {
 		if let Some((at, px)) = grid.cell_at(ui, term, ev.x, ev.y) {
 			let button = if lines > 0 {

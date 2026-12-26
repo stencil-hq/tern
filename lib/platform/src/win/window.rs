@@ -2154,17 +2154,25 @@ impl Shared {
 		}
 		if on {
 			let (_, at, screen) = self.client_middle();
-			// SAFETY: plain calls with a valid rect and point.
-			unsafe {
-				ClipCursor(&screen);
-				SetCursorPos(at.x, at.y);
+			// SAFETY: a plain call with a valid rect.
+			if unsafe { ClipCursor(&screen) } == 0 {
+				tracing::warn!("the system takes no pointer lock");
+				self.pointer_locked.set(false);
+				return false;
 			}
+			// SAFETY: a plain call.
+			unsafe { SetCursorPos(at.x, at.y) };
 		} else {
 			// SAFETY: a null rect frees the cursor.
 			unsafe { ClipCursor(ptr::null()) };
 		}
 		self.apply_cursor();
 		true
+	}
+
+	/// Whether the pointer is locked ([`Self::set_pointer_lock`]).
+	pub const fn pointer_locked(&self) -> bool {
+		self.pointer_locked.get()
 	}
 
 	/// A move of the locked pointer: how far it went from the middle, which
@@ -2376,7 +2384,8 @@ impl Shared {
 		let pos: crate::Vec2 = self.point((client.x, client.y)).as_vec2();
 		let notches = input::wheel_notches(wparam);
 		let held = input::held();
-		if held.ctrl && !horizontal && !held.shift {
+		// Not while locked: what the pointer drives takes Ctrl for itself.
+		if held.ctrl && !horizontal && !held.shift && !self.pointer_locked.get() {
 			self.dispatch(Event::Magnify {
 				pos,
 				delta: conventions::notch_magnification(notches),
@@ -2398,6 +2407,7 @@ impl Shared {
 			dx,
 			dy,
 			precise: false,
+			notches: if horizontal { 0.0 } else { -notches },
 			phase: ScrollPhase::None,
 			momentum: ScrollPhase::None,
 			mods: held.modifiers(Keymap::Pc),

@@ -96,6 +96,8 @@ const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 /// Time the log writer gets for the stall's error line before the kill.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const LOG_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+/// Points a `wheel … lines` scrolls for one notch.
+const WHEEL_LINE: f64 = 40.0;
 /// How often a pending wait is re-checked (s).
 const POLL_S: f64 = 0.05;
 
@@ -1106,6 +1108,11 @@ fn op(window: &mut dyn ChannelWindow, host: &mut Host, op: &Op) -> Done {
 				dx: f64::from(*dx),
 				dy: f64::from(*dy),
 				precise: !opts.lines,
+				notches: if opts.lines {
+					f64::from(*dy) / WHEEL_LINE
+				} else {
+					0.0
+				},
 				phase: opts.phase,
 				momentum: opts.momentum,
 				mods,

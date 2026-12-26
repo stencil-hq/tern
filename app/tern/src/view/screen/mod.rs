@@ -893,6 +893,16 @@ pub fn focused(app: &Tern) -> bool {
 	app.session.focused().is_some_and(|p| p.screen().is_some())
 }
 
+/// Whether the release chord has something to let go of: the focused screen
+/// block's control, or the pointer a program captured.
+pub fn releasable(app: &Tern) -> bool {
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	if super::capture::held(app) {
+		return true;
+	}
+	controlled(app)
+}
+
 /// Whether the focused pane is a screen block with control on.
 pub fn controlled(app: &Tern) -> bool {
 	app.session
@@ -905,6 +915,8 @@ pub fn controlled(app: &Tern) -> bool {
 /// lets go of everything it holds on its host. The chord pressed again
 /// right away goes to the host instead ([`input::key_down`]).
 pub fn release_control(app: &mut Tern) {
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	super::capture::release(app);
 	let Some(id) = app.session.focus_id().filter(|_| controlled(app)) else {
 		return;
 	};
@@ -2254,13 +2266,14 @@ pub fn locked_event(app: &mut Tern, event: &stencil_platform::Event) -> bool {
 		if let Some(id) = grabbed_id(app) {
 			grab(app, id, false);
 		}
+		super::capture::release(app);
 		return true;
 	}
 	if !app.screen_hold.locked {
 		return false;
 	}
 	let Some(id) = grabbed_id(app) else {
-		return false;
+		return super::capture::event(app, event);
 	};
 	match event {
 		E::PointerDelta { dx, dy, mods } => {
@@ -2277,16 +2290,38 @@ pub fn locked_event(app: &mut Tern, event: &stencil_platform::Event) -> bool {
 	true
 }
 
+/// Has the pointer locked while a screen block grabs it or a program captures
+/// it ([`super::capture`]). `lock` locks it or frees it, and says whether it
+/// is locked then.
+///
+/// Refused (a Wayland compositor without the protocols, an X server that
+/// grants no grab), the pointer still moves over the window, so nobody gets
+/// what it does: the grab or the click that asked is over.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(super) fn sync_lock(app: &mut Tern, lock: impl FnOnce(bool) -> bool) {
+	let program = super::capture::wanted(app);
+	let on = program.is_some() || grabbing(app) && app.session.window_focused;
+	if app.screen_hold.locked != on {
+		app.screen_hold.locked = lock(on);
+	}
+	let locked = app.screen_hold.locked;
+	super::capture::give(app, program.filter(|_| locked));
+	if on && !locked {
+		if let Some(id) = grabbed_id(app) {
+			grab(app, id, false);
+		}
+		if let Some(id) = program {
+			super::capture::refuse(app, id);
+		}
+	}
+}
+
 /// Brings the window to what its screen blocks want: the pointer locked
-/// while one grabs it, full screen while one covers the window (left
-/// again with it, unless the window was full screen before).
+/// ([`sync_lock`]), full screen while one covers the window (left again with
+/// it, unless the window was full screen before).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn host_sync(app: &mut Tern, host: &mut stencil_platform::Host) {
-	let lock = grabbing(app) && app.session.window_focused;
-	if app.screen_hold.locked != lock {
-		app.screen_hold.locked = lock;
-		host.set_pointer_lock(lock);
-	}
+	sync_lock(app, |on| host.set_pointer_lock(on));
 	let full = app
 		.stage
 		.registered_views::<crate::view::screen::ScreenView>()

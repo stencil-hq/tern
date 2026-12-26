@@ -661,6 +661,7 @@ define_class!(
 				dx,
 				dy,
 				precise,
+				notches: input::wheel_notches(event),
 				phase: scroll_phase(event.phase()),
 				momentum: scroll_phase(event.momentumPhase()),
 				mods: modifiers(event.modifierFlags()),
@@ -1812,17 +1813,26 @@ impl StencilView {
 		if self.ivars().pointer_locked.replace(on) == on {
 			return false;
 		}
+		let error = objc2_core_graphics::CGAssociateMouseAndMouseCursorPosition(!on);
+		if error != objc2_core_graphics::CGError::Success {
+			tracing::warn!(?error, on, "the pointer did not follow the lock");
+			if on {
+				self.ivars().pointer_locked.set(false);
+				return false;
+			}
+		}
 		// The two calls balance: AppKit counts hides.
 		if on {
 			NSCursor::hide();
 		} else {
 			NSCursor::unhide();
 		}
-		let error = objc2_core_graphics::CGAssociateMouseAndMouseCursorPosition(!on);
-		if error != objc2_core_graphics::CGError::Success {
-			tracing::warn!(?error, on, "the pointer did not follow the lock");
-		}
 		true
+	}
+
+	/// Whether the pointer is locked ([`Self::set_pointer_lock`]).
+	pub(crate) fn pointer_locked(&self) -> bool {
+		self.ivars().pointer_locked.get()
 	}
 
 	/// The window stopped being key: a locked pointer goes free

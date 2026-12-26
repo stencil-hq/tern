@@ -147,6 +147,42 @@ Every other read (no password or name, a password already used, one of
 another paste) is refused with `status=EPERM`: programs never read the
 clipboard beyond what the user pasted.
 
+## Capturing the pointer (mode 7502)
+
+A program that reads how the mouse travels rather than where it is (a game's
+mouse-look, a remote desktop) turns on mode 7502 (`CSI ? 7502 h`) along with
+modes 1003, 1006 and 1016. Once the user clicks in the pane, Tern hides the
+pointer and holds it in place, and motion comes as the same SGR pixel reports,
+but counted from `0;0` and past every edge, below zero too:
+
+```text
+CSI < 288 ; 0 ; 0 M        captured
+CSI < 35 ; 0 ; 0 M         where the count starts (32: a button is down)
+CSI < 35 ; -300 ; 12 M     300 px left, 12 px down
+CSI < 288 ; -300 ; 12 M    free again: positions are the pane's own
+```
+
+Subtract each position from the last for the movement. Buttons carry the
+position of the last motion, and each notch of the wheel is one report. A
+leave report at `0;0` followed by motion there marks the start; `288` is the
+leave report mode 1016 already has.
+
+That first motion, like any other, carries the button held: a click that
+starts the capture usually starts it at `CSI < 32 ; 0 ; 0 M`, its press
+reported before and its release after, at the captured position. The same
+report is `35` when the mode is turned on with no button down.
+
+`CSI ? 7502 l` frees the pointer, for a menu say; turning the mode on again
+captures it without another click. Ctrl+Alt+Esc, which Tern tells the user of,
+and the pane or window losing the focus free it until the user clicks in the
+pane again. So does turning mouse reporting off. The mode and the user's click
+both end with the command they were for. Ask for the mode with DECRQM
+(`CSI ? 7502 $ p`).
+
+Where the system lets no program hold the pointer (a Wayland compositor without
+pointer constraints), nothing is captured: no leave report comes, and positions
+stay the pane's own.
+
 ## Typeahead
 
 A program that cannot read input yet (it is still starting, its event loop

@@ -59,7 +59,7 @@ impl Report {
 	/// `event` at host time `time`, when it is a precise scroll.
 	pub const fn of(event: &Event, time: f64) -> Option<Self> {
 		match *event {
-			Event::Scroll { pos, dx, dy, precise: true, phase, momentum, mods } => {
+			Event::Scroll { pos, dx, dy, precise: true, phase, momentum, mods, .. } => {
 				Some(Self { time, pos, delta: DVec2::new(dx, dy), phase, momentum, mods })
 			},
 			_ => None,
@@ -73,6 +73,7 @@ impl Report {
 			dx:       self.delta.x,
 			dy:       self.delta.y,
 			precise:  true,
+			notches:  0.0,
 			phase:    self.phase,
 			momentum: self.momentum,
 			mods:     self.mods,

@@ -1409,6 +1409,11 @@ impl Win {
 		true
 	}
 
+	/// Whether the pointer is locked ([`Self::set_pointer_lock`]).
+	pub const fn pointer_locked(&self) -> bool {
+		self.pointer_locked.get()
+	}
+
 	/// The locked pointer moved `dx`, `dy` points.
 	pub fn pointer_delta(&self, dx: f64, dy: f64) {
 		if dx == 0.0 && dy == 0.0 {
@@ -1554,9 +1559,10 @@ impl Win {
 		let held = seat.held.get();
 		let mods = held.modifiers(Keymap::Pc);
 		if axes.wheel {
-			let (mut dx, mut dy) =
-				(notches(axes.steps.0, axes.dx) * NOTCH, notches(axes.steps.1, axes.dy) * NOTCH);
-			if held.ctrl && !held.alt && dx == 0.0 && dy != 0.0 {
+			let turned = notches(axes.steps.1, axes.dy);
+			let (mut dx, mut dy) = (notches(axes.steps.0, axes.dx) * NOTCH, turned * NOTCH);
+			// Not while locked: what the pointer drives takes Ctrl for itself.
+			if held.ctrl && !held.alt && dx == 0.0 && dy != 0.0 && !self.pointer_locked.get() {
 				self.dispatch(Event::Magnify {
 					pos:   pos.as_vec2(),
 					delta: conventions::wheel_magnification(dy),
@@ -1572,6 +1578,7 @@ impl Win {
 				dx,
 				dy,
 				precise: false,
+				notches: turned,
 				phase: ScrollPhase::None,
 				momentum: ScrollPhase::None,
 				mods,
@@ -1593,6 +1600,7 @@ impl Win {
 			dx: axes.dx,
 			dy: axes.dy,
 			precise: true,
+			notches: 0.0,
 			phase,
 			momentum: ScrollPhase::None,
 			mods,

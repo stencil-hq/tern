@@ -75,6 +75,7 @@ pub fn swipe(pos: Vec2, direction: SwipeDirection, width: f64) -> Script {
 		dx,
 		dy: 0.0,
 		precise: true,
+		notches: 0.0,
 		phase,
 		momentum: ScrollPhase::None,
 		mods: Modifiers::default(),

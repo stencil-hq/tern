@@ -78,7 +78,7 @@ impl Grid {
 			ui.update_painted::<Effects, _>(fx, |fx| fx.0.clear());
 		}
 		self.mouse.pointer = None;
-		self.mouse.held = None;
+		self.mouse.held.clear();
 		self.scrolling.wheel = 0.0;
 		self.scrolling.motion.clear();
 		self.scrolling.glide = None;
@@ -824,7 +824,7 @@ impl Grid {
 			self.step_wheel(ui, term);
 			coast(ui, self, term);
 			if !self.typing.keyless {
-				let _ = term.focus(window && self.focused(ui));
+				self.tell_focus(term, window && self.focused(ui));
 			}
 		} else {
 			self.scrolling.motion.clear();

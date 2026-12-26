@@ -203,9 +203,11 @@ impl Host {
 	/// `false` frees it. The window losing focus frees it too
 	/// ([`Event::PointerUnlocked`](crate::Event::PointerUnlocked)); a
 	/// Wayland compositor without `zwp_pointer_constraints_v1` and
-	/// `zwp_relative_pointer_manager_v1` takes no lock.
-	pub fn set_pointer_lock(&mut self, on: bool) {
+	/// `zwp_relative_pointer_manager_v1` takes no lock, nor does an X server
+	/// that refuses the grab. Whether the pointer is locked now.
+	pub fn set_pointer_lock(&mut self, on: bool) -> bool {
 		self.win.set_pointer_lock(on);
+		self.win.pointer_locked()
 	}
 
 	/// Moves the window with the pointer, like dragging a title bar

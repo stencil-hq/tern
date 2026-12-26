@@ -270,9 +270,11 @@ impl Host {
 	/// [`Event::PointerMove`](crate::Event::PointerMove), for an app that
 	/// drives something with relative motion (a remote screen, a game).
 	/// `false` frees it. The window losing focus frees it too
-	/// ([`Event::PointerUnlocked`](crate::Event::PointerUnlocked)).
-	pub fn set_pointer_lock(&mut self, on: bool) {
+	/// ([`Event::PointerUnlocked`](crate::Event::PointerUnlocked)). Whether
+	/// the pointer is locked now.
+	pub fn set_pointer_lock(&mut self, on: bool) -> bool {
 		self.shared.set_pointer_lock(on);
+		self.shared.pointer_locked()
 	}
 
 	/// Moves the window with the pointer, like dragging its title bar. Only

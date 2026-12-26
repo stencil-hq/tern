@@ -65,6 +65,41 @@ impl Screen {
 		self.modes.paste_events
 	}
 
+	/// Whether the program wants the pointer captured (?7502): its travel
+	/// reported past the edges of the screen, as games read a mouse. Only
+	/// with every motion reported in pixels (?1003 and ?1016), which is what
+	/// carries it.
+	#[must_use]
+	pub fn pointer_capture(&self) -> bool {
+		self.modes.pointer_capture
+			&& !self.modes.local_navigation
+			&& self.mouse_tracking() == MouseTracking::Any
+			&& self.mouse_encoding() == MouseEncoding::SgrPixel
+	}
+
+	/// Whether the pointer is to be captured for the program: it asks
+	/// ([`Self::pointer_capture`]) and the user let it.
+	#[must_use]
+	pub fn wants_pointer(&self) -> bool {
+		self.modes.pointer_allowed && self.pointer_capture()
+	}
+
+	/// Lets the program capture the pointer, the user having clicked in it
+	/// (`on`), or takes that back.
+	///
+	/// It ends by itself with what was clicked: the command, or the program's
+	/// mouse reporting.
+	pub const fn allow_pointer(&mut self, on: bool) {
+		self.modes.pointer_allowed = on;
+	}
+
+	/// Whether the program may capture the pointer
+	/// ([`Self::allow_pointer`]).
+	#[must_use]
+	pub const fn pointer_allowed(&self) -> bool {
+		self.modes.pointer_allowed
+	}
+
 	/// Whether size changes are reported in band (?2048).
 	#[must_use]
 	pub const fn inband_resize(&self) -> bool {
@@ -242,25 +277,25 @@ impl Screen {
 				}
 			},
 			1000 => {
-				self.modes.mouse_tracking = if on {
+				self.modes.track_mouse(if on {
 					MouseTracking::Normal
 				} else {
 					MouseTracking::Off
-				};
+				});
 			},
 			1002 => {
-				self.modes.mouse_tracking = if on {
+				self.modes.track_mouse(if on {
 					MouseTracking::Button
 				} else {
 					MouseTracking::Off
-				};
+				});
 			},
 			1003 => {
-				self.modes.mouse_tracking = if on {
+				self.modes.track_mouse(if on {
 					MouseTracking::Any
 				} else {
 					MouseTracking::Off
-				};
+				});
 			},
 			1004 => self.modes.focus_events = on,
 			1005 => {
@@ -307,6 +342,7 @@ impl Screen {
 				}
 			},
 			5522 => self.modes.paste_events = on,
+			7502 => self.modes.pointer_capture = on,
 			// Keys still go as VT, which a `ConPTY` takes too.
 			9001 => self.modes.win32_input = on,
 			19997 => self.modes.termios_signals = on,

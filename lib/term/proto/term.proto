@@ -159,6 +159,8 @@ message Modes {
   // ?9001, win32-input-mode: a Windows `ConPTY` runs between the program
   // and the screen.
   bool win32_input = 23;
+  // ?7502: the program wants the pointer captured.
+  bool pointer_capture = 24;
 }
 
 // A screen without its scrollback (`Screen::save`).

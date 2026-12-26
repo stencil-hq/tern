@@ -193,6 +193,13 @@ struct Modes {
 	/// screen of its own between the program and this one
 	/// ([`Screen::behind_conpty`]). A reset keeps it: the `ConPTY` stays.
 	win32_input:       bool,
+	/// ?7502: the program wants the pointer captured
+	/// ([`Screen::pointer_capture`]).
+	pointer_capture:   bool,
+	/// The user clicked in the program, which may have the pointer from then
+	/// on ([`Screen::allow_pointer`]). Not the program's to set, so no save or
+	/// snapshot carries it.
+	pointer_allowed:   bool,
 	/// Local-navigation mode for frozen/hibernated mirrors: suppresses host
 	/// reports and mouse reporting so the view scrolls locally.
 	local_navigation:  bool,
@@ -224,6 +231,8 @@ impl Default for Modes {
 			decsace:           false,
 			modify_other_keys: 0,
 			win32_input:       false,
+			pointer_capture:   false,
+			pointer_allowed:   false,
 			local_navigation:  false,
 		}
 	}
@@ -251,6 +260,15 @@ impl Modes {
 		}
 	}
 
+	/// Sets which mouse events the program wants. One that wants none is done
+	/// with the pointer: another needs a click of its own to capture it.
+	const fn track_mouse(&mut self, tracking: MouseTracking) {
+		self.mouse_tracking = tracking;
+		if matches!(tracking, MouseTracking::Off) {
+			self.pointer_allowed = false;
+		}
+	}
+
 	/// Restores the modes [`Modes::saved`] saved (XTRESTORE without
 	/// parameters); no side effects are applied, as in kitty.
 	const fn apply_saved(&mut self, saved: &SavedModes) {
@@ -267,7 +285,7 @@ impl Modes {
 		self.show_cursor = saved.show_cursor;
 		self.autowrap = saved.autowrap;
 		self.reverse_video = saved.reverse_video;
-		self.mouse_tracking = saved.mouse_tracking;
+		self.track_mouse(saved.mouse_tracking);
 		self.mouse_encoding = saved.mouse_encoding;
 	}
 }

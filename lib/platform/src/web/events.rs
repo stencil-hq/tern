@@ -374,6 +374,7 @@ fn wheel(shared: &Shared, event: &web_sys::Event) {
 			dx,
 			dy,
 			precise: event.delta_mode() == WheelEvent::DOM_DELTA_PIXEL,
+			notches: 0.0,
 			phase: ScrollPhase::None,
 			momentum: ScrollPhase::None,
 			mods: held.modifiers(shared.keymap),

@@ -64,6 +64,8 @@ mod broadcast;
 pub mod browser;
 pub mod bundled;
 pub mod canvas;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub mod capture;
 mod card;
 pub mod carly;
 pub mod chooser;
@@ -561,6 +563,9 @@ pub struct Tern {
 	/// The pointer lock and full screen the window holds for its screen
 	/// blocks.
 	pub screen_hold:          screen::WindowHold,
+	/// The pointer captured for the focused pane's program.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	pub capture:              capture::Capture,
 	/// The profile blocks' recordings and file reads.
 	pub profiles:             profiler::Profiles,
 	/// The disassembler blocks' worker sessions and probes.
@@ -927,6 +932,8 @@ impl Tern {
 			boards: board::Boards::default(),
 			canvases: canvas::Canvases::default(),
 			screen_hold: screen::WindowHold::default(),
+			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+			capture: capture::Capture::default(),
 			profiles: profiler::Profiles::default(),
 			disasm: disasm::DisasmManager::default(),
 			explorer: explorer::ExplorerManager::default(),

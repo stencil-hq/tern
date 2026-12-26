@@ -183,6 +183,22 @@ pub fn scroll_delta(event: &NSEvent) -> (f64, f64, bool) {
 	(-event.scrollingDeltaX() * factor, -event.scrollingDeltaY() * factor, precise)
 }
 
+/// The vertical wheel notches of a scroll ([`Event::Scroll`]'s `notches`).
+///
+/// One per event whose deltas are not precise: AppKit accelerates those, so a
+/// slow notch is a fraction of a line and a fast one several. It also turns
+/// them horizontal while Shift is held.
+pub fn wheel_notches(event: &NSEvent) -> f64 {
+	if event.hasPreciseScrollingDeltas() {
+		return 0.0;
+	}
+	let mut delta = event.scrollingDeltaY();
+	if delta == 0.0 && event.modifierFlags().contains(NSEventModifierFlags::Shift) {
+		delta = event.scrollingDeltaX();
+	}
+	if delta == 0.0 { 0.0 } else { -delta.signum() }
+}
+
 /// Logical key for a key event: named keys by key code, printable keys by
 /// `charactersIgnoringModifiers`, everything else by its [`Code`].
 fn key_for(event: &NSEvent, code: Code) -> Key {

@@ -859,9 +859,9 @@ fn applies_at(app: &Tern, here: &Here<'_>, action: &Action) -> bool {
 		Action::Run(Command::FocusGlance) => super::surface::has_glance(app),
 		Action::Run(Command::FocusAddress) => browser || file.is_some(),
 		Action::Run(Command::InspectPage) => browser,
-		// Only while a screen block drives its host; elsewhere the program
-		// gets the keys.
-		Action::Run(Command::ReleaseScreen) => super::screen::controlled(app),
+		// Only while a screen block drives its host or a program has the
+		// pointer; elsewhere the program gets the keys.
+		Action::Run(Command::ReleaseScreen) => super::screen::releasable(app),
 		// Only on a screen block; elsewhere the program gets the keys.
 		Action::Run(Command::ScreenFullScreen) => super::screen::focused(app),
 		Action::Run(Command::ScreenGrab) => super::screen::drives(app),

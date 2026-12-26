@@ -182,6 +182,7 @@ When the shell reports a command (OSC 133;C), a lens may divert its output into 
 | OSC 1337 `SetUserVar`, OSC 22 | User variables, pointer shape | [`screen/osc.rs`](lib/term/src/screen/osc.rs) |
 | OSC 7501, 7577 | Tern's program status and program resume | same |
 | Mode 2026 | Synchronized output | [`screen/modes.rs`](lib/term/src/screen/modes.rs) |
+| Mode 7502 | Holds the pointer for a program after a click and reports its travel past the pane's edges, for games | [`docs/src/protocol/input.md`](docs/src/protocol/input.md#capturing-the-pointer-mode-7502) |
 | tmux control mode | `tmux -CC` opens each tmux window as a Tern tab, also over ssh | [`docs/src/guides/tmux.md`](docs/src/guides/tmux.md) |
 
 - **terminfo.** `TERM=xterm-kitty`, with the entry compiled in-process rather than by `tic`, and `XTGETTCAP` answered ([`terminfo.rs`](lib/term/src/terminfo.rs)). `tern ssh` carries the entry to the host.

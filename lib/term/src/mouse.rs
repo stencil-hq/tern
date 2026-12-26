@@ -114,10 +114,12 @@ pub struct MouseEvent {
 	pub col:    u16,
 	/// 0-based row of the cell under the pointer.
 	pub row:    u16,
-	/// Horizontal pixel offset from the text area's left edge.
-	pub x:      u32,
-	/// Vertical pixel offset from the text area's top edge.
-	pub y:      u32,
+	/// Horizontal pixel offset from the text area's left edge; a captured
+	/// pointer ([`Screen::pointer_capture`](crate::Screen::pointer_capture))
+	/// goes past either edge.
+	pub x:      i32,
+	/// Vertical pixel offset from the text area's top edge, as `x`.
+	pub y:      i32,
 }
 
 /// Which pointer events the child asked for (DECSET 1000/1002/1003).
@@ -245,8 +247,8 @@ pub(crate) fn encode_mouse(
 			push_utf8(&mut out, u32::from(event.row) + 33);
 		},
 		MouseEncoding::Sgr => {
-			let x = u32::from(event.col) + 1;
-			let y = u32::from(event.row) + 1;
+			let x = i32::from(event.col) + 1;
+			let y = i32::from(event.row) + 1;
 			push_sgr(&mut out, cb, x, y, event.action);
 		},
 		MouseEncoding::SgrPixel => push_sgr(&mut out, cb, event.x, event.y, event.action),
@@ -266,8 +268,8 @@ pub(crate) fn encode_mouse(
 #[must_use]
 pub(crate) fn encode_mouse_leave(
 	mods: Mods,
-	x: u32,
-	y: u32,
+	x: i32,
+	y: i32,
 	encoding: MouseEncoding,
 ) -> Option<Vec<u8>> {
 	if encoding != MouseEncoding::SgrPixel {
@@ -291,10 +293,10 @@ pub(crate) fn encode_mouse_leave(
 
 /// Appends the SGR and SGR-pixel body: `< Cb ; x ; y M`, with `m` instead of
 /// `M` for a release.
-fn push_sgr(out: &mut Vec<u8>, cb: u32, x: u32, y: u32, action: MouseAction) {
-	let mut buf = std::fmt::NumBuffer::new();
+fn push_sgr(out: &mut Vec<u8>, cb: u32, x: i32, y: i32, action: MouseAction) {
 	out.push(b'<');
-	out.extend_from_slice(cb.format_into(&mut buf).as_bytes());
+	out.extend_from_slice(cb.format_into(&mut std::fmt::NumBuffer::new()).as_bytes());
+	let mut buf = std::fmt::NumBuffer::new();
 	out.push(b';');
 	out.extend_from_slice(x.format_into(&mut buf).as_bytes());
 	out.push(b';');

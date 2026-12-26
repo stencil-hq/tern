@@ -683,11 +683,14 @@ impl Screen {
 
 	/// Input modes a killed program changed and never reset go back to the
 	/// shell's: keyboard frames it pushed on the main screen (the shell's own,
-	/// at or below the depth, stay) and paste events.
+	/// at or below the depth, stay) and paste events. No shell captures the
+	/// pointer, so that always ends.
 	fn restore_command_input(&mut self) {
 		if let Some(input) = self.shell.command_input.take() {
 			self.vt.key_flags[0].truncate(input.key_depth);
 			self.modes.paste_events = input.paste_events;
+			self.modes.pointer_capture = false;
+			self.modes.pointer_allowed = false;
 		}
 	}
 
@@ -1965,6 +1968,23 @@ mod tests {
 		feed(&mut screen, b"\x1b]133;A\x07\x1b[?5522h\x1b]133;B\x07\x1b]133;C\x07");
 		osc(&mut screen, "\x1b]133;D;0\x07");
 		assert!(screen.paste_events());
+	}
+
+	#[test]
+	fn command_end_takes_the_pointer_from_the_command() {
+		let capture = b"\x1b[?1003h\x1b[?1016h\x1b[?7502h";
+		let mut screen = Screen::new(10, 2);
+		osc(&mut screen, "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07");
+		feed(&mut screen, capture);
+		assert!(!screen.wants_pointer(), "a program only asks");
+		screen.allow_pointer(true);
+		assert!(screen.wants_pointer());
+		// The game is killed with every mode on.
+		osc(&mut screen, "\x1b]133;D;137\x07");
+		assert!(!screen.pointer_capture());
+		osc(&mut screen, "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07");
+		feed(&mut screen, capture);
+		assert!(!screen.wants_pointer(), "the click was in another program");
 	}
 
 	#[test]

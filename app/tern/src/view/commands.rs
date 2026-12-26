@@ -1881,8 +1881,8 @@ impl Command {
 			},
 			// One process selected in a focused task-manager block.
 			Self::ProfileProcess => super::procs::profile_target(app).is_some(),
-			// A focused screen block driving its host.
-			Self::ReleaseScreen => super::screen::controlled(app),
+			// A focused screen block driving its host, a captured pointer.
+			Self::ReleaseScreen => super::screen::releasable(app),
 			// A focused screen block.
 			Self::ScreenFullScreen => super::screen::focused(app),
 			// A focused screen block whose pointer and keys go to its host.

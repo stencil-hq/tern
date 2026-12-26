@@ -405,6 +405,9 @@ pub struct Event {
 	pub key:            Option<Key>,
 	/// The physical key of a `KeyDown` or `KeyUp`.
 	pub physical:       Physical,
+	/// Whether a `KeyDown` is an auto-repeat of a key held down (DOM
+	/// `KeyboardEvent.repeat`).
+	pub repeat:         bool,
 	/// What the drag carries (drag events).
 	pub kinds:          DragKinds,
 	/// Operations the drag source allows (drag events).
@@ -481,6 +484,7 @@ impl Event {
 			},
 			key: None,
 			physical: Physical { code: Code::Unidentified, unshifted: None },
+			repeat: false,
 			kinds: DragKinds { files: 0, text: false, urls: false },
 			allowed: DragOps::NONE,
 			data: None,
@@ -2162,8 +2166,8 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 			kinetic::track(doc, &wheel);
 			ran
 		},
-		InputEvent::KeyDown { key, mods, physical, .. } => {
-			let handled = keys::down(doc, key, mods, physical);
+		InputEvent::KeyDown { key, mods, repeat, physical } => {
+			let handled = keys::down(doc, key, mods, physical, repeat);
 			doc.input.menus_next = false;
 			handled
 		},
