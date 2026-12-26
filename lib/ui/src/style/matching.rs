@@ -690,7 +690,9 @@ impl RelaxedSet {
 /// that match it may match the selector differently when those change.
 /// The first combinator is the link to the ancestor compound: a `>` link
 /// requires the first compound's element to be a child of the element whose
-/// feature changed (the root of the active subject).
+/// feature changed (the root of the active subject). It names no `:scope` or
+/// `:host` ([`CompiledCompound::unscoped`]): the walk tests it before any
+/// rule's scope is resolved.
 pub(super) type Subject = Rc<[(Combinator, CompiledCompound)]>;
 
 /// Necessary class bits for a single subject compound: either its first direct
@@ -967,8 +969,10 @@ struct DescendantEntry {
 	/// For a `:has()` entry, the compound holding the `:has()`, when it is
 	/// tested on the element that anchors it: its descendants match
 	/// differently only when that compound does
-	/// ([`AncestorDeps::has_results`]). `None` for the other features, and
-	/// for a `:has()` in an `of S` filter, which siblings are tested with.
+	/// ([`AncestorDeps::has_results`]). `None` for the other features, for a
+	/// `:has()` in an `of S` filter, which siblings are tested with, and for
+	/// a compound testing `:scope` or `:host`, which the element alone does
+	/// not decide.
 	test:    Option<CompiledCompound>,
 }
 
@@ -1854,6 +1858,16 @@ impl AncestorDeps {
 	/// descendant step (`.on .list *`) would search each element's
 	/// ancestors, so the whole subtree re-matches instead.
 	fn intern(&mut self, parts: &[(Combinator, CompiledCompound)]) -> Option<Subject> {
+		let unscoped: Box<[_]>;
+		let parts = if parts.iter().any(|(_, c)| c.tests_scope()) {
+			unscoped = parts
+				.iter()
+				.map(|(link, c)| (*link, c.unscoped()))
+				.collect();
+			&*unscoped
+		} else {
+			parts
+		};
 		// Every link after the last keyed compound must be `>`. When there
 		// is no key, this includes the first link to the ancestor compound.
 		for (link, compound) in parts.iter().rev() {
@@ -1951,7 +1965,7 @@ impl AncestorDeps {
 		filter: Relaxed,
 		subject: Option<&Subject>,
 	) {
-		let test = own.then_some(compound);
+		let test = (own && !compound.tests_scope()).then_some(compound);
 		let same = |e: &DescendantEntry| {
 			e.filter == filter
 				&& e.test.as_ref() == test
@@ -2714,6 +2728,46 @@ impl CompiledCompound {
 		Self { state: ElementState::default(), pseudo, ..self }
 	}
 
+	/// Whether it tests `:scope` or `:host`, in its pseudo-classes' arguments
+	/// too.
+	fn tests_scope(&self) -> bool {
+		self.pseudo.iter().any(CompiledPseudo::tests_scope)
+	}
+
+	/// The compound without its `:scope` and `:host` tests, matching every
+	/// element it matches under any scope: a positive test goes, and so does
+	/// an excluded alternative holding one.
+	fn unscoped(&self) -> Self {
+		let pseudo = self
+			.pseudo
+			.iter()
+			.filter_map(|p| match p {
+				CompiledPseudo::Is(list) => Some(CompiledPseudo::Is(
+					list
+						.iter()
+						.map(|alt| {
+							Alternative(
+								alt.0
+									.iter()
+									.map(|(link, c)| (*link, c.unscoped()))
+									.collect(),
+							)
+						})
+						.collect(),
+				)),
+				CompiledPseudo::Not(list) => Some(CompiledPseudo::Not(
+					list
+						.iter()
+						.filter(|alt| !alt.compounds().any(Self::tests_scope))
+						.cloned()
+						.collect(),
+				)),
+				p => (!p.tests_scope()).then(|| p.clone()),
+			})
+			.collect();
+		Self { pseudo, ..self.clone() }
+	}
+
 	/// Whether one of this compound's `:is()` / `:not()` alternatives (nested
 	/// ones included) has a `+` or `~` step.
 	fn links_siblings(&self) -> bool {
@@ -3391,6 +3445,23 @@ impl CompiledPseudo {
 }
 
 impl CompiledPseudo {
+	/// Whether it is `:scope` or `:host`, or an argument of it tests one.
+	fn tests_scope(&self) -> bool {
+		match self {
+			Self::Scope | Self::Host => true,
+			Self::Not(list) | Self::Is(list) => list
+				.iter()
+				.flat_map(Alternative::compounds)
+				.any(CompiledCompound::tests_scope),
+			Self::Has(list) => list
+				.iter()
+				.flat_map(Relative::compounds)
+				.any(CompiledCompound::tests_scope),
+			Self::NthChild { of: Some(list), .. } => list.iter().any(CompiledCompound::tests_scope),
+			_ => false,
+		}
+	}
+
 	/// Tracked through the first/last element child.
 	const fn is_edge(&self) -> bool {
 		matches!(self, Self::FirstChild | Self::LastChild | Self::OnlyChild)

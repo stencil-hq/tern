@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Switching the widget bar style, such as from Outline to Divided, could leave the bar in the old style
+
 ## 1.0.4
 
 ### Added

@@ -496,6 +496,104 @@ fn a_compound_left_of_scope_matches_the_roots_ancestors() {
 	assert_eq!(rgba(style(&mut doc, outside).color(Property::Color))[0], 0, "out of scope");
 }
 
+/// A feature changing outside a scope re-matches what its rules name through
+/// `:scope`: the scope root itself, elements below it, and either side of a
+/// `:not()` or `:is()` testing it.
+#[test]
+fn a_change_outside_a_scope_re_matches_rules_naming_scope() {
+	let mut doc = doc_with(
+		"@scope (.bar) {
+			html.on :scope.bar {margin-left:1px}
+			html.on :scope .row {margin-left:2px}
+			html.on :scope > .kid {margin-left:3px}
+			html.on :is(:scope, .none) .is {margin-left:4px}
+			html.on .bar > .not:not(:scope) {margin-left:5px}
+			html.on .bar > .out:not(:scope > .out) {margin-left:6px}
+		}",
+	);
+	let (root, body) = (doc.root(), doc.body());
+	let bar = el(&mut doc, body, Tag::Div, "bar");
+	let named = ["row", "kid", "is", "not", "out"].map(|class| el(&mut doc, bar, Tag::Div, class));
+	let nodes = [bar, named[0], named[1], named[2], named[3], named[4]];
+	let margins = |doc: &mut Document| {
+		restyle(doc);
+		nodes.map(|n| px(&doc.node(n).style.computed, Property::MarginLeft))
+	};
+	assert_eq!(margins(&mut doc), [0.0; 6]);
+	doc.add_class(root, "on");
+	assert_eq!(margins(&mut doc), [1.0, 2.0, 3.0, 4.0, 5.0, 0.0]);
+	doc.remove_class(root, "on");
+	assert_eq!(margins(&mut doc), [0.0; 6]);
+}
+
+/// Two classes swapped at once above a scope, each with rules of its own
+/// below `:scope`: the old one's go and the new one's come.
+#[test]
+fn swapping_classes_above_a_scope_swaps_the_rules_below_it() {
+	let mut doc = doc_with(
+		"@scope (.bar) {
+			html.outline :scope.bar .item {padding-left:9px}
+			html.divided :scope.bar { .row {margin-left:21px} .item.next::before {content:''} }
+		}",
+	);
+	let (root, body) = (doc.root(), doc.body());
+	let bar = el(&mut doc, body, Tag::Div, "bar");
+	let row = el(&mut doc, bar, Tag::Div, "row");
+	let item = el(&mut doc, row, Tag::Div, "item next");
+	let look = |doc: &mut Document, on: &str, off: &str| {
+		doc.remove_class(root, off);
+		doc.add_class(root, on);
+		restyle(doc);
+		(
+			px(&doc.node(item).style.computed, Property::PaddingLeft),
+			px(&doc.node(row).style.computed, Property::MarginLeft),
+			generated(doc, item, PseudoElement::Before).is_some(),
+		)
+	};
+	for _ in 0..2 {
+		assert_eq!(look(&mut doc, "outline", "divided"), (9.0, 0.0, false));
+		assert_eq!(look(&mut doc, "divided", "outline"), (0.0, 21.0, true));
+	}
+}
+
+/// A component sheet's `:host` below a changed ancestor, and a `:has()` on
+/// `:host` or `:scope` deciding for elements below it.
+#[test]
+fn host_and_scope_subjects_follow_ancestor_and_has_changes() {
+	const SHEET: crate::Sheet = crate::css! { "host.css" =>
+		html.on :host.box { margin-left: 1px }
+		html.on :host.box > .label { margin-left: 2px }
+		:host:has(> .act) .label { padding-left: 3px }
+		@scope (.box) { :scope:has(> .act) .label { padding-right: 4px } }
+	};
+	let mut doc = Document::new();
+	let (root, body) = (doc.root(), doc.body());
+	let host = el(&mut doc, body, Tag::Div, "box");
+	let label = el(&mut doc, host, Tag::Div, "label");
+	doc.attach_component_sheets(host, "Box", &[SHEET]);
+	let read = |doc: &mut Document| {
+		restyle(doc);
+		let (host, label) = (&doc.node(host).style.computed, &doc.node(label).style.computed);
+		[
+			px(host, Property::MarginLeft),
+			px(label, Property::MarginLeft),
+			px(label, Property::PaddingLeft),
+			px(label, Property::PaddingRight),
+		]
+	};
+	assert_eq!(read(&mut doc), [0.0; 4]);
+	doc.add_class(root, "on");
+	assert_eq!(read(&mut doc), [1.0, 2.0, 0.0, 0.0]);
+	for _ in 0..2 {
+		let act = el(&mut doc, host, Tag::Div, "act");
+		assert_eq!(read(&mut doc), [1.0, 2.0, 3.0, 4.0]);
+		doc.remove(act);
+		assert_eq!(read(&mut doc), [1.0, 2.0, 0.0, 0.0]);
+	}
+	doc.remove_class(root, "on");
+	assert_eq!(read(&mut doc), [0.0; 4]);
+}
+
 /// The transcript, a later region sheet and a chat skin scope the same
 /// region element: at equal specificity and proximity the later sheet wins,
 /// as it did unscoped; an unscoped rule of equal specificity loses to them
