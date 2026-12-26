@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- `.xyz` and `.pts` point clouds with five columns (intensity and classification) crashed Tern
+
 ## 1.0.4
 
 ### Added
