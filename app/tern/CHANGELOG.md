@@ -31,6 +31,7 @@ versions (`src/changelog.rs`).
 
 - **Lighter on your machine**: scrolling uses less GPU, fast terminal output less CPU, and text and blurred panels less video memory
 - **Easier-to-read chat tables**: cells are padded, and wide tables scroll sideways instead of squeezing long text
+- With side tabs in Rail and Studio, Restart to update and Send to cloud progress sit above the tab filter, and Studio's bell next to the Settings gear
 
 ### Fixed
 
@@ -76,6 +77,7 @@ versions (`src/changelog.rs`).
 #### Tabs
 
 - Long tab titles spilled over the terminal while you dragged a side tab
+- With side tabs in the Float layout, Restart to update and Send to cloud progress ran over the terminal
 
 #### Browser blocks
 

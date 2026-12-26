@@ -10,8 +10,8 @@
 //! a pen-orange pip and toggles the column. Rail's column draws it as a
 //! row like New tab and Files above it: the bell, Inbox, the count and the
 //! shortcut. Studio with vertical tabs, whose bar is the column's head row,
-//! keeps a second badge at the column's foot ([`foot_badge`]) and shows that
-//! one.
+//! keeps a second badge beside the filter at the column's foot
+//! ([`foot_badge`]) and shows that one.
 //!
 //! The column has four sections, top to bottom, each shown only while it
 //! has something:
@@ -670,11 +670,13 @@ pub fn badge(app: &mut Tern, parent: NodeId, before: Option<NodeId>) {
 	}
 }
 
-/// Mounts the count badge at the foot of the vertical tab column
-/// (`#sidebar`), which Studio shows in place of the tab bar's while its
-/// tabs are vertical (`studio.css`).
-pub fn foot_badge(app: &mut Tern, sidebar: NodeId) {
-	let button = build(app, sidebar);
+/// Mounts a second count badge in the sidebar's filter row, before `field`.
+/// Studio with vertical tabs shows it instead of the tab bar's badge
+/// (`studio.css`).
+pub fn foot_badge(app: &mut Tern, field: NodeId) {
+	let row = app.ui.parent(field).expect("the filter's row");
+	let button = build(app, row);
+	app.ui.insert_before(row, button, Some(field));
 	app.ui.set_attr(button, "id", "tn-ib-badge-foot");
 	app.ui.add_class(button, "tn-ib-foot");
 	app.ui.attach_component_sheets(button, BADGE_HOST, &[
@@ -2802,7 +2804,8 @@ mod tests {
 		let mut app = app(Layout::Studio, TabOrientation::Vertical);
 		let foot = foot_button(&app).expect("a foot badge");
 		let bar = badge_button(&app).expect("a bar badge");
-		assert_eq!(app.ui.parent(foot), Some(app.regions.sidebar));
+		let row = child(&app.ui, super::super::vtabs::foot(&app), "tn-vt-find");
+		assert_eq!(app.ui.parent(foot), Some(row));
 		assert_eq!(bell(&app), app.ui.children(foot).first().copied());
 		assert_ne!(foot, bar);
 

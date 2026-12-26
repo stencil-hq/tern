@@ -193,6 +193,9 @@ struct Group {
 pub struct Vtabs {
 	/// The list owns keyboard navigation, drag and row reconciliation.
 	list:  NodeId,
+	/// Holds the filter row and, above it, the Restart to update and Send to
+	/// cloud buttons.
+	foot:  NodeId,
 	/// The field's kit handle supplies value, focus and clear.
 	field: Option<FieldHandle>,
 }
@@ -212,18 +215,27 @@ pub fn mount_list(app: &mut Tern, side: NodeId) {
 	app.vtabs.list = list;
 }
 
+/// The sidebar's foot. Restart to update and Send to cloud go above its
+/// filter row, so the filter doesn't move when they appear.
+pub const fn foot(app: &Tern) -> NodeId {
+	app.vtabs.foot
+}
+
 /// Mounts the filter row into the sidebar: the field, and a Preferences
-/// gear before it that only the studio layout shows.
-pub fn mount_filter(app: &mut Tern, side: NodeId) {
+/// gear before it that only the studio layout shows. Returns the field's
+/// place in the row.
+pub fn mount_filter(app: &mut Tern, side: NodeId) -> NodeId {
 	let ui = &mut app.ui;
 	let mut field_slot = None;
-	let root = ui!(retain ui, side =>
+	let foot = ui!(retain ui, side => <div class="tn-vt-foot"/>);
+	let root = ui!(retain ui, foot =>
 		<div class="tn-vt-find">
 			<button class="icon-btn tn-vt-gear" title={super::commands::Command::Preferences.title()} aria-label={stencil_i18n::tr!("core.vtabs.preferences")}
 				on:click={|doc, _| super::defer(doc, |app| super::prefs::open(app, None))}><i:gear/></button>
 			<span ref={&mut field_slot} class="tn-vt-q"/>
 		</div>
 	);
+	ui.attach_component_sheets(foot, "tn-vt-foot", &[tabbar::TABS]);
 	ui.attach_component_sheets(root, "tn-vt-find", &[tabbar::TABS]);
 	let field_host = field_slot.expect("mounted filter field slot");
 	let search = SearchField::default()
@@ -251,6 +263,8 @@ pub fn mount_filter(app: &mut Tern, side: NodeId) {
 		}
 	});
 	app.vtabs.field = Some(field);
+	app.vtabs.foot = foot;
+	field_host
 }
 
 /// With [`Settings::wheel_tabs`](crate::settings::Settings) on, a wheel
