@@ -2076,7 +2076,7 @@ fn accept_completion(app: &mut Tern) {
 	drop(doc);
 	if let Some(tx) = tx {
 		super::code_host::edited(app, site.block, &tx);
-		super::code_host::selection_changed(app, site.block);
+		super::code_host::selection_synced(app, site.block);
 	} else {
 		toast_level(
 			&mut app.ui,

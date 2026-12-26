@@ -343,6 +343,11 @@ impl CodeView {
 		self.ghost.active.is_some()
 	}
 
+	/// Whether an IME composition (preedit) is active.
+	pub const fn has_preedit(&self) -> bool {
+		self.input.preedit.is_some()
+	}
+
 	/// Dismisses active ghost text; returns `true` when there was one.
 	pub fn clear_ghost_text(&mut self, ui: &mut stencil_ui::Document, doc: &Document) -> bool {
 		let Some(old) = self.ghost.active.take() else {

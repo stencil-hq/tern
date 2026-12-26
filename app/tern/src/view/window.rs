@@ -1723,6 +1723,7 @@ impl Doc for Tern {
 			}
 			self.render();
 		} else {
+			super::file::predict::on_window_blur(self);
 			super::git::window_focus(self, false);
 			// Keys and buttons held on screens' hosts let go.
 			super::screen::window_blurred(self);

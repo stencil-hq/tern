@@ -6,6 +6,8 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use stencil_code::{CodeAction, CodeView};
+
 use super::{
 	paths::{file_url_text, fold_posix, linked_path},
 	*,
@@ -1767,6 +1769,7 @@ fn typing_pause_shows_ghost_text_until_the_caret_moves() {
 	let code = super::views::code_handle(&app, id).expect("code view");
 	code
 		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
 			view.set_caret(ui, doc, doc.text.len());
 		})
 		.expect("mounted code view");
@@ -1904,4 +1907,695 @@ fn ghost_preserving_edits_keep_the_suggestion_past_the_pause() {
 	app.ui.update(typed_at + DEBOUNCE_MS + 1.0);
 	crate::view::stage::tick(&mut app);
 	assert_eq!(code.view(&app.ui).and_then(|view| view.ghost_text()), Some("beta"));
+}
+
+/// Losing focus cancels a pending prediction, and a window that lost focus does
+/// not dispatch one when its pause elapses.
+#[test]
+fn focus_loss_cancels_pending_prediction() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, AtomicUsize, Ordering},
+	};
+
+	use super::predict::{DEBOUNCE_MS, PredictError, PredictProvider, PredictRequest};
+
+	struct Reply {
+		calls: Arc<AtomicUsize>,
+	}
+
+	impl PredictProvider for Reply {
+		fn name(&self) -> &str {
+			"reply"
+		}
+
+		fn predict(
+			&self,
+			_req: &PredictRequest,
+			cancel: &AtomicBool,
+		) -> Result<Vec<String>, PredictError> {
+			self.calls.fetch_add(1, Ordering::SeqCst);
+			if cancel.load(Ordering::Relaxed) {
+				return Err(PredictError::Cancelled);
+			}
+			Ok(vec![String::from(" + 1")])
+		}
+	}
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.files.edit_predictions = true;
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	let calls = Arc::new(AtomicUsize::new(0));
+	app.files
+		.predict
+		.set_provider(Some(Arc::new(Reply { calls: Arc::clone(&calls) })));
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	// Blurring the view cancels its pending debounce.
+	code.type_text(&mut app.ui, "1");
+	deliver(&mut app);
+	assert!(app.files.predict.has_pending());
+	code
+		.with_view(&mut app.ui, |ui, _| ui.emit(code.root(), CodeAction::LspBlur))
+		.expect("mounted code view");
+	deliver(&mut app);
+	assert!(!app.files.predict.has_pending());
+	assert_eq!(calls.load(Ordering::SeqCst), 0, "blur never dispatched a request");
+
+	// An inactive window does not dispatch the pending request.
+	code.type_text(&mut app.ui, "2");
+	deliver(&mut app);
+	assert!(app.files.predict.has_pending());
+	let typed_at = app.ui.now;
+	app.session.set_window_focused(false);
+	app.ui.update(typed_at + DEBOUNCE_MS + 1.0);
+	crate::view::stage::tick(&mut app);
+	assert!(!app.files.predict.has_pending());
+	thread::sleep(Duration::from_millis(50));
+	crate::view::stage::tick(&mut app);
+	assert_eq!(calls.load(Ordering::SeqCst), 0, "inactive window dispatched no request");
+	assert!(code.view(&app.ui).is_some_and(|view| !view.has_ghost()));
+}
+
+/// Synced selection echoes (edit echo / deferred reveal) keep the pending
+/// prediction; a real selection change cancels it.
+#[test]
+fn synced_selection_keeps_prediction_but_selection_change_cancels() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, other) = window_on(&hub, dir.path());
+	app.session.settings.files.edit_predictions = true;
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	code.type_text(&mut app.ui, "1");
+	deliver(&mut app);
+	assert!(app.files.predict.has_pending(), "the edit's own echo kept the debounce");
+	super::predict::on_selection_changed(&mut app, other);
+	super::predict::on_blur(&mut app, other);
+	assert!(app.files.predict.has_pending(), "another block's selection or blur does not cancel it");
+	code
+		.with_view(&mut app.ui, |ui, _| ui.emit(code.root(), CodeAction::SelectionSynced))
+		.expect("mounted code view");
+	deliver(&mut app);
+	assert!(app.files.predict.has_pending(), "a synced echo keeps the prediction");
+	code
+		.with_view(&mut app.ui, |ui, _| ui.emit(code.root(), CodeAction::SelectionChanged))
+		.expect("mounted code view");
+	deliver(&mut app);
+	assert!(!app.files.predict.has_pending(), "a real selection change cancels it");
+}
+
+/// Inserting a snippet starts an active tabstop session; predictions are not
+/// scheduled or applied inside it.
+#[test]
+fn snippet_sessions_do_not_schedule_predictions() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	};
+
+	use stencil_ui::{InputEvent, Key, Modifiers};
+
+	use super::predict::{DEBOUNCE_MS, PredictError, PredictProvider, PredictRequest};
+
+	struct Reply;
+
+	impl PredictProvider for Reply {
+		fn name(&self) -> &str {
+			"reply"
+		}
+
+		fn predict(
+			&self,
+			_req: &PredictRequest,
+			cancel: &AtomicBool,
+		) -> Result<Vec<String>, PredictError> {
+			if cancel.load(Ordering::Relaxed) {
+				return Err(PredictError::Cancelled);
+			}
+			Ok(vec![String::from(" + 1")])
+		}
+	}
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.files.edit_predictions = true;
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	app.files.predict.set_provider(Some(Arc::new(Reply)));
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	super::actions::insert_snippet(&mut app, id, "let x = $1; let y = $2;");
+	deliver(&mut app);
+	assert!(code.view(&app.ui).is_some_and(CodeView::snippet_active));
+	assert!(!app.files.predict.has_pending());
+
+	// Even if ghost text is present, Tab steps the snippet instead of
+	// accepting it.
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.set_ghost_candidates(ui, &doc, vec![String::from("GHOST")]);
+		})
+		.expect("mounted code view");
+	assert!(code.view(&app.ui).is_some_and(CodeView::has_ghost));
+	let before = code
+		.view(&app.ui)
+		.expect("code view")
+		.selections()
+		.primary()
+		.head;
+	app.ui.handle_input(InputEvent::KeyDown {
+		key:      Key::Tab,
+		mods:     Modifiers::default(),
+		repeat:   false,
+		physical: Default::default(),
+	});
+	deliver(&mut app);
+	assert!(!text(&app, id).is_some_and(|text| text.contains("GHOST")));
+	assert!(code.view(&app.ui).is_some_and(CodeView::snippet_active));
+	let after = code
+		.view(&app.ui)
+		.expect("code view")
+		.selections()
+		.primary()
+		.head;
+	assert_ne!(before, after, "Tab advanced the snippet tabstop");
+
+	let typed_at = app.ui.now;
+	app.ui.update(typed_at + DEBOUNCE_MS + 1.0);
+	crate::view::stage::tick(&mut app);
+	assert!(code.view(&app.ui).is_some_and(|view| !view.has_ghost()));
+}
+
+/// IME composition cancels a pending prediction and keeps predictions out
+/// while it is active.
+#[test]
+fn preedit_cancels_and_blocks_predictions() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	};
+
+	use stencil_ui::InputEvent;
+
+	use super::predict::{DEBOUNCE_MS, PredictError, PredictProvider, PredictRequest};
+
+	struct Reply;
+
+	impl PredictProvider for Reply {
+		fn name(&self) -> &str {
+			"reply"
+		}
+
+		fn predict(
+			&self,
+			_req: &PredictRequest,
+			cancel: &AtomicBool,
+		) -> Result<Vec<String>, PredictError> {
+			if cancel.load(Ordering::Relaxed) {
+				return Err(PredictError::Cancelled);
+			}
+			Ok(vec![String::from(" + 1")])
+		}
+	}
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.files.edit_predictions = true;
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	app.files.predict.set_provider(Some(Arc::new(Reply)));
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	code.type_text(&mut app.ui, "1");
+	deliver(&mut app);
+	assert!(app.files.predict.has_pending());
+
+	app.ui
+		.handle_input(InputEvent::Preedit { text: "ni".into(), cursor: None });
+	deliver(&mut app);
+	assert!(code.view(&app.ui).is_some_and(CodeView::has_preedit));
+	assert!(!app.files.predict.has_pending());
+
+	let typed_at = app.ui.now;
+	app.ui.update(typed_at + DEBOUNCE_MS + 1.0);
+	crate::view::stage::tick(&mut app);
+	assert!(code.view(&app.ui).is_some_and(|view| !view.has_ghost()));
+
+	// An edit while composing does not schedule a new request either.
+	super::predict::on_edited(&mut app, id);
+	deliver(&mut app);
+	assert!(!app.files.predict.has_pending());
+
+	// Clearing the composition repaints and lets predictions resume.
+	app.ui
+		.handle_input(InputEvent::Preedit { text: String::new(), cursor: None });
+	deliver(&mut app);
+	assert!(code.view(&app.ui).is_some_and(|view| !view.has_preedit()));
+
+	// Losing focus clears the composition so predictions can resume later.
+	app.ui
+		.handle_input(InputEvent::Preedit { text: "ni".into(), cursor: None });
+	deliver(&mut app);
+	assert!(code.view(&app.ui).is_some_and(CodeView::has_preedit));
+	app.ui.blur();
+	app.ui.dispatch_pending();
+	deliver(&mut app);
+	assert!(code.view(&app.ui).is_some_and(|view| !view.has_preedit()));
+}
+
+/// Losing window focus clears an active composition and ghost text.
+#[test]
+fn window_blur_clears_preedit_and_ghost() {
+	use stencil_ui::InputEvent;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	app.ui
+		.handle_input(InputEvent::Preedit { text: "ni".into(), cursor: None });
+	deliver(&mut app);
+	assert!(code.view(&app.ui).is_some_and(CodeView::has_preedit));
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.set_ghost_candidates(ui, &doc, vec![String::from("GHOST")]);
+		})
+		.expect("mounted code view");
+	assert!(code.view(&app.ui).is_some_and(CodeView::has_ghost));
+
+	app.session.set_window_focused(false);
+	super::predict::on_window_blur(&mut app);
+	assert!(code.view(&app.ui).is_some_and(|view| !view.has_preedit()));
+	assert!(code.view(&app.ui).is_some_and(|view| !view.has_ghost()));
+}
+
+/// The Command Palette command triggers a prediction even after closing the
+/// palette cleared widget focus.
+#[test]
+fn trigger_now_works_without_widget_focus() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	};
+
+	use super::predict::{PredictError, PredictProvider, PredictRequest};
+
+	struct Reply;
+
+	impl PredictProvider for Reply {
+		fn name(&self) -> &str {
+			"reply"
+		}
+
+		fn predict(
+			&self,
+			_req: &PredictRequest,
+			cancel: &AtomicBool,
+		) -> Result<Vec<String>, PredictError> {
+			if cancel.load(Ordering::Relaxed) {
+				return Err(PredictError::Cancelled);
+			}
+			Ok(vec![String::from(" + 1")])
+		}
+	}
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.files.edit_predictions = true;
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	app.files.predict.set_provider(Some(Arc::new(Reply)));
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	app.ui.blur();
+	assert!(
+		code
+			.view(&app.ui)
+			.is_some_and(|view| !view.focused(&app.ui))
+	);
+	super::predict::trigger_now(&mut app);
+	let deadline = Instant::now() + Duration::from_secs(5);
+	loop {
+		crate::view::stage::tick(&mut app);
+		if code
+			.view(&app.ui)
+			.is_some_and(|view| view.ghost_text() == Some(" + 1"))
+		{
+			break;
+		}
+		assert!(Instant::now() < deadline, "the command's ghost text did not land");
+		thread::sleep(Duration::from_millis(5));
+	}
+}
+
+/// Ghost keys run before host `keeps`, so PC Alt+→ accepts a word instead of
+/// being swallowed by Tern's NavigateForward binding.
+#[test]
+fn ghost_keys_win_over_host_keeps() {
+	use std::{
+		rc::Rc,
+		sync::{
+			Arc,
+			atomic::{AtomicBool, Ordering},
+		},
+	};
+
+	use stencil_code::CodePolicy;
+	use stencil_ui::{InputEvent, Key, Modifiers};
+
+	use super::predict::{DEBOUNCE_MS, PredictError, PredictProvider, PredictRequest};
+
+	struct Reply;
+
+	impl PredictProvider for Reply {
+		fn name(&self) -> &str {
+			"reply"
+		}
+
+		fn predict(
+			&self,
+			_req: &PredictRequest,
+			cancel: &AtomicBool,
+		) -> Result<Vec<String>, PredictError> {
+			if cancel.load(Ordering::Relaxed) {
+				return Err(PredictError::Cancelled);
+			}
+			Ok(vec![String::from("alpha beta")])
+		}
+	}
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.files.edit_predictions = true;
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	app.files.predict.set_provider(Some(Arc::new(Reply)));
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	code.type_text(&mut app.ui, "1");
+	deliver(&mut app);
+	let typed_at = app.ui.now;
+	app.ui.update(typed_at + DEBOUNCE_MS + 1.0);
+	crate::view::stage::tick(&mut app);
+	let deadline = Instant::now() + Duration::from_secs(5);
+	loop {
+		if code
+			.view(&app.ui)
+			.is_some_and(|view| view.ghost_text() == Some("alpha beta"))
+		{
+			break;
+		}
+		assert!(Instant::now() < deadline, "no ghost text after the typing pause");
+		crate::view::stage::tick(&mut app);
+		thread::sleep(Duration::from_millis(5));
+	}
+
+	app.ui.provide(code.root(), CodePolicy {
+		keeps: Some(Rc::new(|_, _, _| true)),
+		..CodePolicy::default()
+	});
+	app.ui.handle_input(InputEvent::KeyDown {
+		key:      Key::Right,
+		mods:     Modifiers { alt: true, ..Modifiers::default() },
+		repeat:   false,
+		physical: Default::default(),
+	});
+	deliver(&mut app);
+	assert_eq!(text(&app, id).as_deref(), Some("let total = 1alpha"));
+	assert_eq!(code.view(&app.ui).and_then(|view| view.ghost_text()), Some(" beta"));
+}
+
+/// IME composition cancels an in-flight prediction as well as a pending one.
+#[test]
+fn preedit_cancels_in_flight_prediction() {
+	use std::sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+		mpsc::{self, Receiver, Sender},
+	};
+
+	use stencil_ui::InputEvent;
+
+	use super::predict::{DEBOUNCE_MS, PredictError, PredictProvider, PredictRequest};
+
+	struct Blocking {
+		started: Mutex<Sender<()>>,
+		release: Mutex<Receiver<()>>,
+	}
+
+	impl PredictProvider for Blocking {
+		fn name(&self) -> &str {
+			"blocking"
+		}
+
+		fn predict(
+			&self,
+			_req: &PredictRequest,
+			cancel: &AtomicBool,
+		) -> Result<Vec<String>, PredictError> {
+			let _ = self.started.lock().unwrap().send(());
+			if self
+				.release
+				.lock()
+				.unwrap()
+				.recv_timeout(Duration::from_secs(5))
+				.is_err()
+			{
+				return Err(PredictError::Http(String::from("release timed out")));
+			}
+			if cancel.load(Ordering::Relaxed) {
+				return Err(PredictError::Cancelled);
+			}
+			Ok(vec![String::from(" + 1")])
+		}
+	}
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.files.edit_predictions = true;
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	let (started_tx, started_rx) = mpsc::channel();
+	let (release_tx, release_rx) = mpsc::channel();
+	app.files.predict.set_provider(Some(Arc::new(Blocking {
+		started: Mutex::new(started_tx),
+		release: Mutex::new(release_rx),
+	})));
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	code.type_text(&mut app.ui, "1");
+	deliver(&mut app);
+	let typed_at = app.ui.now;
+	app.ui.update(typed_at + DEBOUNCE_MS + 1.0);
+	crate::view::stage::tick(&mut app);
+	started_rx
+		.recv_timeout(Duration::from_secs(5))
+		.expect("worker started");
+	assert!(app.files.predict.has_active());
+
+	app.ui
+		.handle_input(InputEvent::Preedit { text: "ni".into(), cursor: None });
+	deliver(&mut app);
+	assert!(!app.files.predict.has_active());
+	assert!(!app.files.predict.has_pending());
+
+	release_tx.send(()).expect("release worker");
+	let deadline = Instant::now() + Duration::from_secs(5);
+	while !app.files.predict.has_queued() {
+		assert!(Instant::now() < deadline, "worker outcome did not arrive");
+		thread::sleep(Duration::from_millis(2));
+	}
+	crate::view::stage::tick(&mut app);
+	assert!(!app.files.predict.has_queued());
+	assert!(code.view(&app.ui).is_some_and(|view| !view.has_ghost()));
+}
+
+/// The phone key strip (`type_text`) preserves a ghost suggestion across
+/// matching prefix typing just like keyboard input does.
+#[test]
+fn phone_typing_through_ghost_keeps_the_suggestion() {
+	use std::sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	};
+
+	use super::predict::{DEBOUNCE_MS, PredictError, PredictProvider, PredictRequest};
+
+	struct Reply;
+
+	impl PredictProvider for Reply {
+		fn name(&self) -> &str {
+			"reply"
+		}
+
+		fn predict(
+			&self,
+			_req: &PredictRequest,
+			cancel: &AtomicBool,
+		) -> Result<Vec<String>, PredictError> {
+			if cancel.load(Ordering::Relaxed) {
+				return Err(PredictError::Cancelled);
+			}
+			Ok(vec![String::from("alpha beta")])
+		}
+	}
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.files.edit_predictions = true;
+	let file = file_in(dir.path(), "sum.rs", "let total = ");
+	let id = open(&mut app, Open::new(file, Where::Beside)).expect("the block");
+	until(&mut app, "loaded text", |app| text(app, id).as_deref() == Some("let total = "));
+	until(&mut app, "code view", |app| {
+		super::views::code_handle(app, id)
+			.and_then(|code| code.view(&app.ui))
+			.is_some()
+	});
+	app.files.predict.set_provider(Some(Arc::new(Reply)));
+	let code = super::views::code_handle(&app, id).expect("code view");
+	code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.focus(ui);
+			view.set_caret(ui, doc, doc.text.len());
+		})
+		.expect("mounted code view");
+
+	code.type_text(&mut app.ui, "1");
+	deliver(&mut app);
+	let typed_at = app.ui.now;
+	app.ui.update(typed_at + DEBOUNCE_MS + 1.0);
+	crate::view::stage::tick(&mut app);
+	let deadline = Instant::now() + Duration::from_secs(5);
+	loop {
+		if code
+			.view(&app.ui)
+			.is_some_and(|view| view.ghost_text() == Some("alpha beta"))
+		{
+			break;
+		}
+		assert!(Instant::now() < deadline, "no ghost text after the typing pause");
+		crate::view::stage::tick(&mut app);
+		thread::sleep(Duration::from_millis(5));
+	}
+
+	code.type_text(&mut app.ui, "alpha");
+	deliver(&mut app);
+	assert_eq!(text(&app, id).as_deref(), Some("let total = 1alpha"));
+	assert_eq!(code.view(&app.ui).and_then(|view| view.ghost_text()), Some(" beta"));
+	assert!(!app.files.predict.has_pending());
+	let typed_at = app.ui.now;
+	app.ui.update(typed_at + DEBOUNCE_MS + 1.0);
+	crate::view::stage::tick(&mut app);
+	assert_eq!(code.view(&app.ui).and_then(|view| view.ghost_text()), Some(" beta"));
 }

@@ -1340,7 +1340,7 @@ fn bar_accept_all(ui: &mut stencil_ui::Document, root: NodeId) {
 	host::run(ui, root, |ui, view, doc, out| {
 		if let Some(tx) = view.accept_all_inline_ai(ui, doc) {
 			out.push(CodeAction::Edited(tx));
-			out.push(CodeAction::SelectionChanged);
+			out.push(CodeAction::SelectionSynced);
 		}
 	});
 }
@@ -1350,7 +1350,7 @@ fn hunk_accept(ui: &mut stencil_ui::Document, root: NodeId, hunk_id: usize) {
 	host::run(ui, root, |ui, view, doc, out| {
 		if let Some(tx) = view.accept_inline_ai_hunk(ui, doc, hunk_id) {
 			out.push(CodeAction::Edited(tx));
-			out.push(CodeAction::SelectionChanged);
+			out.push(CodeAction::SelectionSynced);
 		}
 	});
 }
@@ -1360,7 +1360,7 @@ fn hunk_reject(ui: &mut stencil_ui::Document, root: NodeId, hunk_id: usize) {
 	host::run(ui, root, |ui, view, doc, out| {
 		if let Some(tx) = view.reject_inline_ai_hunk(ui, doc, hunk_id) {
 			out.push(CodeAction::Edited(tx));
-			out.push(CodeAction::SelectionChanged);
+			out.push(CodeAction::SelectionSynced);
 		}
 	});
 }

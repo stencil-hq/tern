@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Edit predictions could linger or fail to appear after changing focus, composing with an IME, using a snippet, or triggering them from the Command Palette
+- Ghost text could intercept snippet keys or stay on screen while typing over it on a phone
+
 ## 1.0.4
 
 ### Added

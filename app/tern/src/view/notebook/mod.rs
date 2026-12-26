@@ -851,7 +851,7 @@ pub(super) fn wire_code_editor(doc: &mut Document, code: CodeHandle, block: u64,
 		let action = action.clone();
 		crate::view::defer(doc, move |app| match action {
 			CodeAction::Edited(tx) => edited(app, id, &tx),
-			CodeAction::SelectionChanged => selection_changed(app, id),
+			CodeAction::SelectionChanged | CodeAction::SelectionSynced => selection_changed(app, id),
 			CodeAction::Menu { x, y, at } => {
 				editor_menu_at(app, code, block, !properties::owns(key), x, y, &at);
 			},
@@ -868,6 +868,7 @@ pub(super) fn wire_code_editor(doc: &mut Document, code: CodeHandle, block: u64,
 			| CodeAction::LspHover(_)
 			| CodeAction::LspTyped(_)
 			| CodeAction::LspBlur
+			| CodeAction::Preedit
 			| CodeAction::InlineAiSubmit(_)
 			| CodeAction::InlineAiCancel
 			| CodeAction::VimEx(_)
