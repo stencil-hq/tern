@@ -1556,8 +1556,11 @@ struct Press {
 	/// Where it went down (viewport CSS px).
 	origin:   gfx::Vec2,
 	/// A handler prevented the `PointerDown` or a `PointerMove`: the document
-	/// handles the drag (a touch does not pan).
+	/// handles the drag (a touch does not pan, unless `pans`).
 	claimed:  bool,
+	/// A finger's drag pans although the `PointerDown` was prevented, up to
+	/// this scroll container ([`Document::let_press_pan`]).
+	pans:     Option<NodeId>,
 	/// The release clicks nothing (a prevented force click, a touch that
 	/// moved past the slop or long-pressed).
 	no_click: bool,

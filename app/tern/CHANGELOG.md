@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- A finger could not scroll the language lists, other pickers or long menus, so choices past the first few were out of reach
+
 ## 1.0.4
 
 ### Added
