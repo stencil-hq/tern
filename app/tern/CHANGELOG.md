@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- After coming back to Tern, sessions could take several seconds to continue although the network was fine
+
 ## 1.0.4
 
 ### Added

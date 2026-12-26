@@ -1345,6 +1345,34 @@ fn a_host_whose_udp_never_answers_is_unreachable_naming_the_way_tried_and_the_wa
 	drop(silent);
 }
 
+/// What a reconnect attempt sent while the app was away went nowhere: the
+/// app coming back to the front starts a fresh one instead of waiting for it.
+#[test]
+fn the_app_back_in_front_replaces_an_attempt_in_flight() {
+	let (_tmp, dir) = scratch();
+	let me = key(&dir.join("id_me"));
+	authorize(&dir, &[&me]);
+	let server = serve(&dir, 0);
+	let spec = pinned(&dir, &server, None);
+	let (client, _) = connect_with(&spec, &options(&dir, &dir.join("id_me"))).expect("logs in");
+	let first_attempt =
+		|u: &Update| matches!(u, Update::Link(LinkState::Reconnecting { attempt: 1, .. }));
+	let port = server.port;
+	drop(server);
+	// A socket in the host's place that swallows every packet, like the
+	// network of an app that left the front.
+	let silent = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("bind");
+	client.check_link();
+	wait_update(&client, "the link noticing", first_attempt);
+	let back = Instant::now();
+	client.check_link();
+	wait_update(&client, "a fresh attempt", first_attempt);
+	// Left alone, the first attempt waits four seconds for an answer.
+	assert!(back.elapsed() < Duration::from_secs(2), "it came after {:?}", back.elapsed());
+	client.detach();
+	drop(silent);
+}
+
 #[test]
 fn a_host_saved_where_nothing_answers_logs_in_by_another_way_pinned_to_its_key() {
 	let (_tmp, dir) = scratch();

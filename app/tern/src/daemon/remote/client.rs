@@ -1844,6 +1844,9 @@ impl Link {
 	/// client is gone. The user asking (`retry`) ends the wait between
 	/// attempts and starts the count over; an attempt in flight goes on (a
 	/// quiet host ends it soon enough), and the next one follows at once.
+	/// The app coming back to the front replaces it: phones cut the network
+	/// of an app that left, so its packets went nowhere, and by now it sends
+	/// them again only seconds apart.
 	/// Direct ways' attempts start from the round trip the lost connection
 	/// measured ([`tls::client_transport`]), so a lost handshake packet is
 	/// sent again within a few round trips rather than after a second.
@@ -1890,7 +1893,11 @@ impl Link {
 				.options
 				.timeout
 				.min(live::reconnect_deadline(attempt, measured));
-			match self.establish(dialer, shared, deadline, measured).await {
+			let outcome = tokio::select! {
+				outcome = self.establish(dialer, shared, deadline, measured) => outcome,
+				() = came_back(retry, &mut retries) => continue,
+			};
+			match outcome {
 				Ok((session, welcome, timing)) => {
 					if !self.drain_overflow(requests) {
 						session.conn.close(0, b"bye");
@@ -2523,6 +2530,18 @@ async fn beside(
 		failures.insert(failures.len().min(1), error);
 	}
 	Err(failed(failures))
+}
+
+/// Returns once the app came back to the front ([`Ask::Check`]). Any ask
+/// starts `retries` over.
+async fn came_back(retry: &mut mpsc::UnboundedReceiver<Ask>, retries: &mut Retries) {
+	while let Some(ask) = retry.recv().await {
+		retries.restart();
+		if ask == Ask::Check {
+			return;
+		}
+	}
+	std::future::pending::<()>().await;
 }
 
 /// Waits out `backoff` before a reconnect attempt; true when the window
