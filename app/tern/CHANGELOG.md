@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Tabs
+
+- Rename tab… and Tidy tab title offered an agent chat's name cut short, often to its first two words
+
 ## 1.0.4
 
 ### Added

@@ -1305,14 +1305,16 @@ impl Pane {
 		if self.body.is_program() && self.plugin.is_none() && self.agent.command.is_some() {
 			return true;
 		}
-		if self
+		self.omp_asleep() || self.with_agent_summary(|_| ()).is_some()
+	}
+
+	/// Whether an omp chat sleeps in it, whether or not the window holds its
+	/// terminal.
+	pub fn omp_asleep(&self) -> bool {
+		self
 			.hibernate_meta
 			.as_ref()
 			.is_some_and(|m| m.omp_session_file.is_some())
-		{
-			return true;
-		}
-		self.with_agent_summary(|_| ()).is_some()
 	}
 
 	/// Classifies the pane and observes the very same parse. Only a live
@@ -1526,12 +1528,7 @@ impl Pane {
 		let title = self.title.trim();
 		// Asleep, an omp's title (the one its daemon showed it with) names
 		// its session, as its surface did awake, though no surface listens.
-		if !title.is_empty()
-			&& self
-				.hibernate_meta
-				.as_ref()
-				.is_some_and(|m| m.omp_session_file.is_some())
-		{
+		if !title.is_empty() && self.omp_asleep() {
 			return Some(title);
 		}
 		let surfaces = self
