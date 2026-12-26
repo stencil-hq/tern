@@ -154,6 +154,16 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 	cloud(doc, prefs, model);
 }
 
+/// Marks host row `ph` `below` while its buttons `acts` do not fit beside
+/// `who`, its name and status: the stylesheet shows the icon buttons there
+/// without a hover, which would leave their line blank.
+fn mark_below(doc: &mut Document, ph: NodeId, who: NodeId, acts: NodeId) {
+	doc.observe_size(ph, move |doc, ph, _| {
+		let below = doc.rect_now(acts).raw().y >= doc.rect_now(who).raw().bottom();
+		doc.toggle_class(ph, "below", below);
+	});
+}
+
 /// One connected (or connecting) host's row.
 fn host(
 	doc: &mut Document,
@@ -169,6 +179,7 @@ fn host(
 		address.clone()
 	};
 	let mut dot = NodeId::default();
+	let mut who = NodeId::default();
 	let mut sub = NodeId::default();
 	let mut acts = NodeId::default();
 	let ph = doc.create(Tag::Div);
@@ -176,13 +187,14 @@ fn host(
 	ui!(patch doc, ph =>
 		<div class="tn-ph">
 			<span ref={&mut dot}/>
-			<div class="tn-ph-who">
+			<div ref={&mut who} class="tn-ph-who">
 				<div class="t"><span class="nm">{name.clone()}</span><span class="dim">{where_}</span></div>
 				<div ref={&mut sub} class="s"/>
 			</div>
 			<div ref={&mut acts} class="tn-ph-acts"/>
 		</div>
 	);
+	mark_below(doc, ph, who, acts);
 	set_dot(doc, dot, state);
 	let line = match (state, identity) {
 		(HostState::Connected, Some(chain)) => chain.clone(),
@@ -223,6 +235,7 @@ fn host(
 				name = name.as_str(),
 			),
 		};
+		doc.add_class(ph, "labeled");
 		let btn = doc.create(Tag::Button);
 		doc.append(acts, btn);
 		ui!(patch doc, btn =>
@@ -233,8 +246,10 @@ fn host(
 	// A browser tab has no remote hosts: its one host is the page's.
 	#[cfg(native)]
 	if !local {
-		toggles(doc, prefs, model, acts, address, name);
-		remote_actions(doc, acts, row.id, name, state);
+		attention(doc, ph, acts, row.id, state);
+		let icons = icon_group(doc, acts);
+		toggles(doc, prefs, model, icons, address, name);
+		remote_actions(doc, icons, row.id, name);
 	}
 }
 
@@ -247,7 +262,7 @@ fn toggles(
 	doc: &mut Document,
 	prefs: kit::Prefs,
 	model: &TernPrefsModel,
-	acts: NodeId,
+	icons: NodeId,
 	address: &str,
 	name: &str,
 ) {
@@ -277,7 +292,7 @@ fn toggles(
 	};
 	let target = address.to_owned();
 	let r = doc.create(Tag::Button);
-	doc.append(acts, r);
+	doc.append(icons, r);
 	ui!(patch doc, r =>
 		<button class="icon-btn" aria-pressed={quiet.to_string()} aria-label={label} title={title}
 			on:click={move |doc, _| {
@@ -323,7 +338,7 @@ fn toggles(
 		};
 		let target = address.to_owned();
 		let r = doc.create(Tag::Button);
-		doc.append(acts, r);
+		doc.append(icons, r);
 		ui!(patch doc, r =>
 			<button class="icon-btn" aria-pressed={private.to_string()} aria-label={label} title={title}
 				on:click={move |doc, _| {
@@ -363,7 +378,7 @@ fn shared(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel) {
 		let ph = doc.create(Tag::Div);
 		doc.append(list, ph);
 		ui!(patch doc, ph =>
-			<div class="tn-ph off">
+			<div class="tn-ph off labeled">
 				<span class="tn-hdot" aria-hidden="true"/>
 				<div class="tn-ph-who">
 					<div class="t"><span class="nm">{offer.name.clone()}</span><span class="dim">{offer.address.clone()}</span></div>
@@ -390,18 +405,13 @@ fn shared(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel) {
 	}
 }
 
-/// A remote host's Trust key / Retry and Disconnect buttons.
+/// A remote host's Trust key or Retry button in `acts`, its row `ph` marked
+/// `labeled` for it.
 #[cfg(native)]
-fn remote_actions(doc: &mut Document, acts: NodeId, id: HostId, name: &str, state: &HostState) {
-	let (label, icon_title) = (
-		stencil_i18n::tr!("prefs.hosts.disconnect_name", name = stencil_i18n::Arg::display(&(name))),
-		stencil_i18n::tr!(
-			"prefs.hosts.disconnect_name_and_forget_it",
-			name = stencil_i18n::Arg::display(&(name))
-		),
-	);
+fn attention(doc: &mut Document, ph: NodeId, acts: NodeId, id: HostId, state: &HostState) {
 	match state {
 		HostState::Verify(_) => {
+			doc.add_class(ph, "labeled");
 			let btn = doc.create(Tag::Button);
 			doc.append(acts, btn);
 			ui!(patch doc, btn =>
@@ -409,6 +419,7 @@ fn remote_actions(doc: &mut Document, acts: NodeId, id: HostId, name: &str, stat
 			);
 		},
 		HostState::Failed(_) => {
+			doc.add_class(ph, "labeled");
 			let btn = doc.create(Tag::Button);
 			doc.append(acts, btn);
 			ui!(patch doc, btn =>
@@ -417,9 +428,31 @@ fn remote_actions(doc: &mut Document, acts: NodeId, id: HostId, name: &str, stat
 		},
 		_ => {},
 	}
+}
+
+/// The icon buttons' group in a host row's `acts`, after its labeled button:
+/// they share a line, beside it or below it, in the order Tab goes.
+#[cfg(native)]
+fn icon_group(doc: &mut Document, acts: NodeId) -> NodeId {
+	let icons = doc.create(Tag::Div);
+	doc.append(acts, icons);
+	ui!(patch doc, icons => <div class="tn-ph-icons"/>);
+	icons
+}
+
+/// A remote host's Rename and Disconnect buttons, in `icons`.
+#[cfg(native)]
+fn remote_actions(doc: &mut Document, icons: NodeId, id: HostId, name: &str) {
+	let (label, icon_title) = (
+		stencil_i18n::tr!("prefs.hosts.disconnect_name", name = stencil_i18n::Arg::display(&(name))),
+		stencil_i18n::tr!(
+			"prefs.hosts.disconnect_name_and_forget_it",
+			name = stencil_i18n::Arg::display(&(name))
+		),
+	);
 	let current = name.to_owned();
 	let rename_btn = doc.create(Tag::Button);
-	doc.append(acts, rename_btn);
+	doc.append(icons, rename_btn);
 	ui!(patch doc, rename_btn =>
 		<button class="icon-btn" aria-label={stencil_i18n::tr!("prefs.hosts.rename_name", name = stencil_i18n::Arg::display(&(name)))} title={RENAME_TITLE}
 			on:click={move |doc: &mut Document, ev| {
@@ -429,7 +462,7 @@ fn remote_actions(doc: &mut Document, acts: NodeId, id: HostId, name: &str, stat
 			}}><i:pen/></button>
 	);
 	let disc_btn = doc.create(Tag::Button);
-	doc.append(acts, disc_btn);
+	doc.append(icons, disc_btn);
 	ui!(patch doc, disc_btn =>
 		<button class="icon-btn" aria-label={label} title={icon_title}
 			on:click={move |doc: &mut Document, _| crate::view::defer(doc, move |app| crate::view::hosts::disconnect(app, id))}><i:x/></button>
@@ -455,19 +488,21 @@ fn saved(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, list: No
 		if shown.contains(&address.as_str()) {
 			continue;
 		}
+		let mut who = NodeId::default();
 		let mut acts = NodeId::default();
 		let ph = doc.create(Tag::Div);
 		doc.append(list, ph);
 		ui!(patch doc, ph =>
-			<div class="tn-ph off">
+			<div class="tn-ph off labeled">
 				<span class="tn-hdot" aria-hidden="true"/>
-				<div class="tn-ph-who">
+				<div ref={&mut who} class="tn-ph-who">
 					<div class="t"><span class="nm">{name.clone()}</span><span class="dim">{address.clone()}</span></div>
 					<div class="s">{stencil_i18n::tr!("prefs.hosts.saved_not_connected")}</div>
 				</div>
 				<div ref={&mut acts} class="tn-ph-acts"/>
 			</div>
 		);
+		mark_below(doc, ph, who, acts);
 		let current = name.clone();
 		let label =
 			stencil_i18n::tr!("prefs.hosts.rename_name", name = stencil_i18n::Arg::display(&(name)));
@@ -479,9 +514,19 @@ fn saved(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, list: No
 		);
 		let (gone, gone_name) = (spec.clone(), name.clone());
 		let target = spec;
-		toggles(doc, prefs, model, acts, &address, &name);
+		let to = address.clone();
+		let conn_btn = doc.create(Tag::Button);
+		doc.append(acts, conn_btn);
+		ui!(patch doc, conn_btn =>
+			<button class="btn sm" on:click={move |doc: &mut Document, _| {
+				let address = to.clone();
+				crate::view::defer(doc, move |app| crate::view::hosts::connect_saved(app, &address));
+			}}><i:server/>{stencil_i18n::tr!("prefs.hosts.connect")}</button>
+		);
+		let icons = icon_group(doc, acts);
+		toggles(doc, prefs, model, icons, &address, &name);
 		let rename_btn = doc.create(Tag::Button);
-		doc.append(acts, rename_btn);
+		doc.append(icons, rename_btn);
 		ui!(patch doc, rename_btn =>
 			<button class="icon-btn" aria-label={label} title={RENAME_TITLE}
 				on:click={move |doc: &mut Document, ev| {
@@ -491,16 +536,8 @@ fn saved(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, list: No
 					crate::view::defer(doc, move |app| crate::view::menus::rename_saved_host(app, anchor, target, &current));
 				}}><i:pen/></button>
 		);
-		let conn_btn = doc.create(Tag::Button);
-		doc.append(acts, conn_btn);
-		ui!(patch doc, conn_btn =>
-			<button class="btn sm" on:click={move |doc: &mut Document, _| {
-				let address = address.clone();
-				crate::view::defer(doc, move |app| crate::view::hosts::connect_saved(app, &address));
-			}}><i:server/>{stencil_i18n::tr!("prefs.hosts.connect")}</button>
-		);
 		let forget_btn = doc.create(Tag::Button);
-		doc.append(acts, forget_btn);
+		doc.append(icons, forget_btn);
 		ui!(patch doc, forget_btn =>
 			<button class="icon-btn" aria-label={forget} title={forget_title}
 				on:click={move |doc: &mut Document, _| {

@@ -13,6 +13,14 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Settings choices and buttons were cut off in narrow windows, on small phones and with a large interface font
+
+#### iOS & Android
+
+- A Settings page's name could cover the Back button on small phones
+
 ## 1.0.4
 
 ### Added

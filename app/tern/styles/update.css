@@ -162,6 +162,7 @@
 @scope (.tn-up-line, .pf-ctl) {
 	:scope.tn-up-line .tn-up-say {
 		min-width: 0;
+		overflow-wrap: anywhere;
 		user-select: text;
 	}
 
@@ -170,6 +171,22 @@
 		flex: 0 1 120px;
 		min-width: 60px;
 		margin-left: auto;
+	}
+	/* on its settings row a button wider than the whole row wraps its label, as the sheet's other buttons do
+	   (prefs.css, which cannot reach into this component) */
+	.pf-row:not(.stack) > :scope.pf-ctl .btn {
+		max-width: 100%;
+		height: auto;
+		padding-block: 4px;
+		text-align: start;
+		white-space: normal;
+		overflow-wrap: anywhere;
+		> .ico {
+			flex: none;
+		}
+	}
+	:where(.pf:not(.stack) .pf-row:not(.stack) > :scope.pf-ctl .btn) {
+		min-height: var(--ctl-h);
 	}
 	:scope.pf-ctl .btn.busy {
 		opacity: 1;

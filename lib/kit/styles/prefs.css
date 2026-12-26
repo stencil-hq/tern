@@ -1853,8 +1853,11 @@
    46px with its value tappable to type, a text row shows its value and pushes its editor. A hint's
    first sentence is the subtitle, the rest a footnote under the group. */
 	.pf.sheet.stack {
+		/* the page's name in the middle; Back has the room before it, the glyph's at least */
 		.pf-brand {
-			position: relative;
+			display: grid;
+			grid-template-columns: minmax(36px, 1fr) minmax(0, auto) minmax(36px, 1fr);
+			column-gap: 0;
 			height: 52px;
 			padding: 0 6px;
 		}
@@ -1864,8 +1867,11 @@
 			display: flex;
 			flex-wrap: wrap;
 			align-items: center;
+			justify-self: start;
 			width: auto;
-			max-width: 46%;
+			/* the end padding is only the pressed plate's: it may lie under the name, so the label has its room too */
+			max-width: calc(100% + 10px);
+			margin-right: -10px;
 			height: 44px;
 			overflow: hidden;
 			gap: 0;
@@ -1891,25 +1897,19 @@
 			letter-spacing: -0.01em;
 		}
 		.pf-name {
-			position: absolute;
-			left: 50%;
-			max-width: 44%;
-			transform: translateX(-50%);
 			text-align: center;
 			pointer-events: none;
 		}
 		&.listing,
 		&.searching {
 			.pf-brand {
+				display: flex;
 				flex-wrap: wrap;
 				height: auto;
 				padding-top: 4px;
 			}
 			.pf-name {
-				position: static;
 				flex: 1 1 100%;
-				max-width: none;
-				transform: none;
 				padding: 4px 14px 12px;
 				text-align: left;
 				font-size: 32px;
