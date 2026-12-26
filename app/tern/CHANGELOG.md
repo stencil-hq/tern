@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A single unusually large scroll could break scrolling for the rest of a Windows screen-sharing session
+
 ## 1.0.4
 
 ### Added
