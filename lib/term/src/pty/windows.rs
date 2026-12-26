@@ -117,6 +117,13 @@ impl Local {
 		&mut self.output
 	}
 
+	/// Takes at most `max` bytes of queued output and returns whether more
+	/// unread bytes remain in the queue.
+	pub(super) fn take_output_up_to(&mut self, max: usize) -> (&mut Vec<u8>, bool) {
+		let more = self.reader.shared().take_up_to(&mut self.output, max);
+		(&mut self.output, more)
+	}
+
 	/// Writes `bytes` to the program through its writer thread.
 	pub(super) fn send(&self, bytes: &[u8]) {
 		let _ = self.input.send(bytes.to_vec());

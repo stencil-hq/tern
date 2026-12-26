@@ -215,6 +215,18 @@ const CHEAP_REPLAY: usize = 64 << 10;
 
 /// Largest request decoded inline without monopolizing the shared IO driver.
 const INLINE_DECODE: usize = 64 << 10;
+/// Non-output notes handled per [`Daemon::wait`] drain before yielding.
+const MAX_NOTES_PER_TURN: usize = 256;
+/// Raw channel entries inspected per drain while coalescing [`Note::Pane`].
+const MAX_DRAIN_NOTES: usize = 4096;
+/// Time budget for non-output notes per [`Daemon::wait`] drain.
+const NOTE_BUDGET: Duration = Duration::from_millis(16);
+/// Total time budget for bounded PTY output parsing per [`Daemon::run`] turn.
+const PANE_OUTPUT_BUDGET: Duration = Duration::from_millis(8);
+/// Per-pane time slice when multiple panes have pending output.
+const PANE_SLICE: Duration = Duration::from_millis(4);
+/// Quiet period after a resize before deferred cold scrollback settles.
+const REFLOW_SETTLE_DELAY: Duration = Duration::from_millis(100);
 /// What the other threads tell the loop.
 enum Note {
 	/// The machine keeper asks whether current omp panes wrote recently.
@@ -461,10 +473,24 @@ struct Waiter {
 	since:  Instant,
 }
 
+/// Pane work the loop spreads across turns so no pane holds it past a
+/// budget while requests wait.
+#[derive(Default)]
+struct Backlog {
+	/// Panes with output left to parse, oldest first ([`Daemon::wait`]
+	/// queues their wakes behind the other notes).
+	panes:  VecDeque<u64>,
+	/// Panes whose older scrollback waits to be rewrapped at their width,
+	/// and from when ([`Daemon::settle_reflows`]).
+	reflow: BTreeMap<u64, Instant>,
+}
+
 /// The daemon's state.
 struct Daemon {
 	/// Panes by id.
 	panes:        BTreeMap<u64, Pane>,
+	/// Pane work the loop spreads across turns ([`Backlog`]).
+	backlog:      Backlog,
 	/// Panes windows closed while their programs ran, oldest first, for a
 	/// [`Spawn::reopens`] to start again ([`Daemon::keep_closed`]).
 	closed:       VecDeque<PaneState>,
@@ -1086,6 +1112,7 @@ impl Daemon {
 		let push = push::Pushes::new(store.push_grants(), &notes);
 		Self {
 			panes: BTreeMap::new(),
+			backlog: Backlog::default(),
 			closed: VecDeque::new(),
 			sleep_states: HashMap::new(),
 			clients: HashMap::new(),
@@ -1377,9 +1404,10 @@ impl Daemon {
 		self.saves.dirty = true;
 		p.state_dirty = true;
 		let before = (p.term.screen().cols(), p.term.screen().cell_size());
-		let resized = p.resize(cols, rows, width, height);
+		let resized = p.resize_interactive(cols, rows, width, height);
 		// A rewrap renumbers the scrollback: no replay spans it.
 		p.sent.numbered(p.seq, p.term.screen().history_generation());
+		let deferred = p.term.has_deferred_reflow();
 		let screen = p.term.screen();
 		let (cols, rows, cell) = (screen.cols(), screen.rows(), screen.cell_size());
 		let live = screen.surfaces().live().map(|s| s.id().to_owned());
@@ -1395,9 +1423,80 @@ impl Daemon {
 			});
 			p.term.respond(|s| s.surface_event(&event));
 		}
+		if deferred {
+			self
+				.backlog
+				.reflow
+				.insert(pane, Instant::now() + REFLOW_SETTLE_DELAY);
+		} else {
+			self.backlog.reflow.remove(&pane);
+		}
 		if resized {
 			self.cast_resized(pane);
 			self.emit(&Event::PaneResized { pane, cols, rows });
+		}
+	}
+
+	/// Apply earlier output wakes before reading a pane's screen. Only
+	/// reads that include history need to rewrap cold pages.
+	fn flush_pane_for_read(&mut self, pane: u64, scrollback: bool) {
+		if self.panes.get(&pane).is_none_or(|p| p.frozen().is_some()) {
+			return;
+		}
+		if let Some(index) = self.backlog.panes.iter().position(|&id| id == pane) {
+			self.backlog.panes.remove(index);
+			self.pane_wrote(pane);
+		}
+		if scrollback {
+			self.settle_pane_reflow(pane);
+		}
+	}
+
+	/// Synchronously settles any deferred cold-scrollback reflow on `pane`,
+	/// keeping its replay numbering generation aligned with the screen.
+	pub(super) fn settle_pane_reflow(&mut self, pane: u64) {
+		self.backlog.reflow.remove(&pane);
+		if let Some(p) = self.panes.get_mut(&pane) {
+			p.settle_reflow();
+		}
+	}
+
+	/// Synchronously settles every pane currently holding deferred cold
+	/// scrollback pages (shutdown, handoff, or urgent resume persistence).
+	pub(super) fn settle_all_reflows(&mut self) {
+		let panes: Vec<u64> = self.backlog.reflow.keys().copied().collect();
+		for pane in panes {
+			self.settle_pane_reflow(pane);
+		}
+	}
+
+	/// Milliseconds until the earliest deferred scrollback reflow may settle;
+	/// `0` when one is due now, `None` when none is pending.
+	fn reflow_wait(&self, now: Instant) -> Option<i32> {
+		let first = self.backlog.reflow.values().copied().min()?;
+		let left = first.saturating_duration_since(now).as_millis();
+		Some(i32::try_from(left).unwrap_or(i32::MAX))
+	}
+
+	/// Settles one due deferred scrollback reflow per turn so resizes on
+	/// multiple panes cannot block incoming handshakes together.
+	fn settle_reflows(&mut self, wakeup: &Wakeup) {
+		let now = Instant::now();
+		let Some(pane) = self
+			.backlog
+			.reflow
+			.iter()
+			.find_map(|(&pane, &at)| (at <= now).then_some(pane))
+		else {
+			return;
+		};
+		if !wakeup.rx.is_empty() {
+			return;
+		}
+		self.settle_pane_reflow(pane);
+		if let Some(p) = self.panes.get_mut(&pane) {
+			p.state_dirty = true;
+			self.saves.dirty = true;
 		}
 	}
 
@@ -1521,6 +1620,14 @@ impl Daemon {
 			} else {
 				timeout
 			};
+			let timeout = self
+				.reflow_wait(Instant::now())
+				.map_or(timeout, |ms| timeout.min(ms));
+			let timeout = if self.backlog.panes.is_empty() && wakeup.rx.is_empty() {
+				timeout
+			} else {
+				0
+			};
 			if !self.wait(&wakeup, timeout) {
 				return End::Failed;
 			}
@@ -1533,6 +1640,8 @@ impl Daemon {
 			if self.life.stopping {
 				return End::Stopped(None);
 			}
+			self.pump_pending_panes(&wakeup);
+			self.settle_reflows(&wakeup);
 			if !self.sleep_changing()
 				&& let Some(Upgrading { from, id, exe, handover }) = self.life.upgrade.take()
 			{
@@ -1647,9 +1756,64 @@ impl Daemon {
 		}
 	}
 
+	/// Queues pane `id` for a bounded output-parse slice, once.
+	fn enqueue_pane(&mut self, id: u64) {
+		if !self.backlog.panes.contains(&id) {
+			self.backlog.panes.push_back(id);
+		}
+	}
+
+	/// Drains waiting notes from `wakeup.rx` within [`NOTE_BUDGET`] and
+	/// [`MAX_NOTES_PER_TURN`], coalescing [`Note::Pane`] wakes into
+	/// [`Backlog::panes`] so control notes (`Hello`, `Inspect`, input)
+	/// are never queued behind a flooding PTY.
+	fn drain_notes(&mut self, wakeup: &Wakeup) {
+		let started = Instant::now();
+		let mut handled = 0usize;
+		let mut seen = 0usize;
+		while seen < MAX_DRAIN_NOTES {
+			let Ok(note) = wakeup.rx.try_recv() else {
+				break;
+			};
+			seen += 1;
+			match note {
+				Note::Pane(id) => self.enqueue_pane(id),
+				other => {
+					self.note(other);
+					handled += 1;
+					if handled >= MAX_NOTES_PER_TURN || started.elapsed() >= NOTE_BUDGET {
+						break;
+					}
+				},
+			}
+		}
+	}
+
+	/// Pumps queued pane output round-robin within [`PANE_OUTPUT_BUDGET`],
+	/// always parsing at least one chunk per turn, then yielding at chunk
+	/// boundaries once new notes arrive on `wakeup.rx`.
+	fn pump_pending_panes(&mut self, wakeup: &Wakeup) {
+		let turn_deadline = Instant::now() + PANE_OUTPUT_BUDGET;
+		while let Some(id) = self.backlog.panes.pop_front() {
+			let now = Instant::now();
+			let slice_deadline = if self.backlog.panes.is_empty() {
+				turn_deadline
+			} else {
+				(now + PANE_SLICE).min(turn_deadline)
+			};
+			let mut keep = || Instant::now() < slice_deadline && wakeup.rx.is_empty();
+			if self.pane_wrote_inner(id, Some(&mut keep)) {
+				self.enqueue_pane(id);
+			}
+			if Instant::now() >= turn_deadline || !wakeup.rx.is_empty() {
+				break;
+			}
+		}
+	}
+
 	/// Sleeps until the wake socket is poked (at most `timeout`
-	/// milliseconds), then applies every note waiting; false when polling
-	/// fails.
+	/// milliseconds), then drains waiting control notes and coalesces pane
+	/// output wakes; false when polling fails.
 	#[cfg(unix)]
 	fn wait(&mut self, wakeup: &Wakeup, timeout: i32) -> bool {
 		// The stop signals' socket too ([`STOP_SIGNALS`]; -1, skipped, in a
@@ -1667,27 +1831,26 @@ impl Daemon {
 		}
 		if fds[0].revents != 0 {
 			drain(&wakeup.poke);
-			while let Ok(note) = wakeup.rx.try_recv() {
-				self.note(note);
-			}
 		}
+		self.drain_notes(wakeup);
 		true
 	}
 
 	/// Sleeps until a note arrives (at most `timeout` milliseconds), then
-	/// applies it and every other waiting. False when no thread can send
-	/// any more.
+	/// drains waiting control notes and coalesces pane output wakes. False
+	/// when no thread can send any more.
 	#[cfg(windows)]
 	fn wait(&mut self, wakeup: &Wakeup, timeout: i32) -> bool {
-		let timeout = Duration::from_millis(u64::try_from(timeout).unwrap_or(0));
-		match wakeup.rx.recv_timeout(timeout) {
-			Ok(note) => self.note(note),
-			Err(RecvTimeoutError::Timeout) => return true,
-			Err(_) => return false,
+		if timeout > 0 {
+			let timeout = Duration::from_millis(u64::try_from(timeout).unwrap_or(0));
+			match wakeup.rx.recv_timeout(timeout) {
+				Ok(Note::Pane(id)) => self.enqueue_pane(id),
+				Ok(note) => self.note(note),
+				Err(RecvTimeoutError::Timeout) => return true,
+				Err(_) => return false,
+			}
 		}
-		while let Ok(note) = wakeup.rx.try_recv() {
-			self.note(note);
-		}
+		self.drain_notes(wakeup);
 		true
 	}
 
@@ -1744,14 +1907,21 @@ impl Daemon {
 	/// what it queued ([`Daemon::output`]) and notes a closed
 	/// pseudoterminal, whose program the loop then reaps.
 	fn pane_wrote(&mut self, id: u64) {
-		self.output(id);
-		if let Some(pane) = self.panes.get_mut(&id)
+		let _ = self.pane_wrote_inner(id, None);
+	}
+
+	/// Shared full/bounded implementation of [`Daemon::pane_wrote`].
+	fn pane_wrote_inner(&mut self, id: u64, keep_going: Option<&mut dyn FnMut() -> bool>) -> bool {
+		let more = self.output_inner(id, keep_going);
+		if !more
+			&& let Some(pane) = self.panes.get_mut(&id)
 			&& pane.open
 			&& pane.term.output_closed()
 		{
 			tracing::debug!(id, "pane pty output ended");
 			pane.open = false;
 		}
+		more
 	}
 
 	/// The surface clock sample (ms since [`Self::started`], with the
@@ -1773,16 +1943,22 @@ impl Daemon {
 	/// decode those either; older windows get the output raw. Only the forms
 	/// some window takes are made.
 	fn output(&mut self, id: u64) {
+		let _ = self.output_inner(id, None);
+	}
+
+	/// Shared full/bounded implementation of [`Daemon::output`]; returns `true`
+	/// when bounded parsing left more queued output for a later turn.
+	fn output_inner(&mut self, id: u64, keep_going: Option<&mut dyn FnMut() -> bool>) -> bool {
 		let _span = tracing::trace_span!("daemon_output", id).entered();
 		// A pane asleep, going to sleep or waking tees nothing.
 		if self.panes.get(&id).is_some_and(|p| !p.sleep.is_awake()) {
 			self.sleeper_output(id);
-			return;
+			return false;
 		}
 		let clock = self.clock();
 		let recorded = self.cast_takes(id);
 		let Some(pane) = self.panes.get_mut(&id) else {
-			return;
+			return false;
 		};
 		// A tmux pane's mirror reaches only the windows that know them.
 		let shadow = pane.shadow.is_some();
@@ -1797,13 +1973,18 @@ impl Daemon {
 		// resuming takes what it missed from it ([`Pane::sent`]).
 		tee.imageless.get_or_insert_default();
 		pane.term.set_surface_clock(clock);
-		pane.term.pump_tee(&mut tee);
+		let more = if let Some(keep_going) = keep_going {
+			pane.term.pump_tee_bounded(&mut tee, keep_going)
+		} else {
+			pane.term.pump_tee(&mut tee);
+			false
+		};
 		let blobs = pane.term.screen_mut().take_relayed_blobs();
 		let images = pane.term.screen_mut().take_relayed_images();
 		// A `tmux -CC` client's control mode ([`cc`]).
 		let control = pane.term.screen_mut().take_tmux_control();
 		if tee.parsed == 0 && blobs.is_empty() && images.is_empty() {
-			return;
+			return more;
 		}
 		self.saves.dirty = true;
 		pane.state_dirty = true;
@@ -1822,7 +2003,7 @@ impl Daemon {
 			self.prompt_observe(id, state, new_prompt);
 		}
 		let Some(pane) = self.panes.get_mut(&id) else {
-			return;
+			return false;
 		};
 		if pane.typed.as_ref().is_some_and(|t| t.line.is_some())
 			&& state::at_prompt(pane.term.screen())
@@ -1939,6 +2120,7 @@ impl Daemon {
 		{
 			self.check_password(id);
 		}
+		more
 	}
 
 	/// Deliver a pump's extracted assets before their output marker. A
@@ -2263,10 +2445,6 @@ impl Daemon {
 					status,
 					"pane process exited"
 				);
-				pane.exited = Some(status);
-				pane.state_dirty = true;
-				pane.open = false;
-				pane.attention.ended();
 				exits.push((id, status));
 			}
 		}
@@ -2276,19 +2454,24 @@ impl Daemon {
 		if exits.is_empty() {
 			return;
 		}
-		// A `tmux -CC` client that ended left control mode with it.
-		for &(pane, _) in &exits {
-			self.cc_end(pane);
+		for &(id, status) in &exits {
+			// Windows and a tty held open by another process can report
+			// exit with output still queued. Take that queue, not future writes.
+			self.backlog.panes.retain(|&pane| pane != id);
+			self.output(id);
+			let pane = self.panes.get_mut(&id).expect("exiting pane");
+			pane.exited = Some(status);
+			pane.state_dirty = true;
+			pane.open = false;
+			pane.attention.ended();
+			// A `tmux -CC` client that ended left control mode with it.
+			self.cc_end(id);
 		}
 		self.check_resumes();
 		self.saves.dirty = true;
 		for (pane, status) in exits {
 			self.prompts.close(pane);
-			// A recording ends with its program, what that wrote last in it.
-			if self.casts.records(pane) {
-				self.output(pane);
-				self.cast_ended(pane);
-			}
+			self.cast_ended(pane);
 			self.tell_pane(pane, &Reply::Exited { pane, status });
 			self.emit(&Event::PaneExited { pane, status });
 			self.hook(pane, Hook::Exited(status));
@@ -2916,6 +3099,7 @@ impl Daemon {
 				self.put(from, id, &path, put::Chunk { offset, bytes, done, mode });
 			},
 			Request::Capture { id, pane, format, scrollback, surfaces } => {
+				self.flush_pane_for_read(pane, scrollback);
 				let what = stencil_term::Capture { scrollback, surfaces };
 				let reply = match self.panes.get(&pane) {
 					// A sleeping pane is read from its snapshot, asleep still.
@@ -2931,6 +3115,7 @@ impl Daemon {
 				self.send(from, &reply);
 			},
 			Request::PaneSave { id, pane } => {
+				self.flush_pane_for_read(pane, true);
 				let reply = match self.panes.get(&pane) {
 					Some(p) if p.frozen().is_some() => match self.cold_screen(pane, true, true) {
 						Ok(screen) => Reply::PaneSaved {
@@ -3450,12 +3635,15 @@ impl Daemon {
 		// Ages go out as they are now, not as of a quiet program's last
 		// output, so its timers go on where they are.
 		if screens && !pulls {
-			for p in self
+			for (&pane, p) in self
 				.panes
-				.values_mut()
-				.filter(|p| client.key.sees(&p.window))
+				.iter_mut()
+				.filter(|(_, p)| client.key.sees(&p.window))
 			{
 				p.term.set_surface_clock(clock);
+				if p.settle_reflow() {
+					self.backlog.reflow.remove(&pane);
+				}
 			}
 		}
 		let shown: Vec<(u64, &Pane)> = self
@@ -3869,28 +4057,35 @@ impl Daemon {
 			}
 		};
 		let mut saved = None;
-		let replay = p
-			.sent
-			.since_for(current, p.seq, epoch, have)
-			.filter(|frames| {
-				let size: usize = frames.clone().map(SharedFrame::len).sum();
-				size <= CHEAP_REPLAY || {
-					if live_checkpoint && !p.term.screen().can_save_live() {
-						return true;
-					}
-					let screen = save_screen(p.term.screen());
-					let cheaper = size < screen.len();
-					saved = Some(screen);
-					cheaper
-				}
-			});
 		let mut frames = Vec::new();
-		let replayed = replay.is_some();
-		let screen = p.term.screen();
-		let (lines, generation) = if let Some(replay) = replay {
+		let replayed = if let Some(replay) =
+			p.sent
+				.since_for(current, p.seq, epoch, have)
+				.filter(|frames| {
+					let size: usize = frames.clone().map(SharedFrame::len).sum();
+					size <= CHEAP_REPLAY || {
+						if live_checkpoint && !p.term.screen().can_save_live() {
+							return true;
+						}
+						let screen = save_screen(p.term.screen());
+						let cheaper = size < screen.len();
+						saved = Some(screen);
+						cheaper
+					}
+				}) {
 			frames.extend(replay.cloned());
+			true
+		} else {
+			false
+		};
+		let (lines, generation) = if replayed {
 			(0, 0)
 		} else {
+			if p.settle_reflow() {
+				self.backlog.reflow.remove(&pane);
+				saved = None;
+			}
+			let screen = p.term.screen();
 			if live_checkpoint && !screen.can_save_live() {
 				if let Some(client) = self.clients.get_mut(&from) {
 					client.view.pause(pane, u64::MAX);
@@ -3933,7 +4128,7 @@ impl Daemon {
 			let password = Reply::PasswordInput { pane, on: p.password_input() };
 			frames.extend(framed(&password).map(SharedFrame::from));
 			frames.extend(view.as_ref().and_then(framed).map(SharedFrame::from));
-			(scrollback_end(screen), numbering)
+			(scrollback_end(screen), screen.history_generation())
 		};
 		#[cfg(hosts)]
 		if client.conn.version >= wire::PLUGIN_UI_LEVEL
@@ -4020,6 +4215,15 @@ impl Daemon {
 		generation: u64,
 		request: u64,
 	) {
+		let needs_settle = self.clients.get(&from).is_some_and(|client| {
+			self
+				.panes
+				.get(&pane)
+				.is_some_and(|p| client.key.sees(&p.window) && p.frozen().is_none())
+		});
+		if needs_settle {
+			self.settle_pane_reflow(pane);
+		}
 		let Some(client) = self.clients.get(&from) else {
 			return;
 		};

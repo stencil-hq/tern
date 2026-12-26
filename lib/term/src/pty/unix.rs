@@ -106,6 +106,13 @@ impl Local {
 		&mut self.output
 	}
 
+	/// Takes at most `max` bytes of queued output and returns whether more
+	/// unread bytes remain in the queue.
+	pub(super) fn take_output_up_to(&mut self, max: usize) -> (&mut Vec<u8>, bool) {
+		let more = self.port.out().take_up_to(&mut self.output, max);
+		(&mut self.output, more)
+	}
+
 	/// Stops reading, with everything read queued (see [`Port::stop`]).
 	pub(super) fn stop_reading(&self) {
 		self.port.stop();

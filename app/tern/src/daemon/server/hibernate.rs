@@ -1506,6 +1506,7 @@ impl Daemon {
 		if let Some(p) = self.panes.get_mut(&pane) {
 			p.term.set_surface_clock(clock);
 		}
+		self.flush_pane_for_read(pane, true);
 		let p = self.panes.get(&pane).ok_or("no such pane")?;
 		let freezing = freeze(p.term.screen()).ok_or("its surface cannot be archived")?;
 		let meta = Self::cold_meta(p, recipe, &freezing);

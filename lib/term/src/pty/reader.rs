@@ -184,14 +184,24 @@ impl Shared {
 	/// Takes the queue into the consumer's empty `buf`, leaving its previous
 	/// allocation for the next read. A thread waiting for room goes on.
 	pub(super) fn take(&self, buf: &mut Vec<u8>) {
+		let _ = self.take_up_to(buf, usize::MAX);
+	}
+
+	/// [`Shared::take`] of at most `max` bytes, the rest left queued in order;
+	/// true while bytes remain.
+	pub(super) fn take_up_to(&self, buf: &mut Vec<u8>, max: usize) -> bool {
 		debug_assert!(buf.is_empty());
 		let mut queue = self.queue.lock();
-		if !queue.is_empty() {
+		let full = queue.len() >= QUEUE_CAP;
+		if queue.len() <= max {
 			std::mem::swap(&mut *queue, buf);
-			if buf.len() >= QUEUE_CAP {
-				self.taken.notify_one();
-			}
+		} else {
+			buf.extend(queue.drain(..max));
 		}
+		if full && queue.len() < QUEUE_CAP {
+			self.taken.notify_one();
+		}
+		!queue.is_empty()
 	}
 
 	/// Whether the queue or the reader's current batch holds more output.
@@ -461,5 +471,23 @@ mod tests {
 		assert!(consumer[..BATCH / 2].iter().all(|&b| b == b'b'));
 		assert_eq!(&consumer[BATCH / 2..], b"!end");
 		assert_eq!(wakes.try_iter().count(), 1);
+	}
+
+	#[test]
+	fn a_bounded_take_leaves_the_rest_queued_in_order_without_another_wake() {
+		let (wake, wakes) = flume::unbounded();
+		let shared = Shared::new(Wake::Channel(wake));
+		shared.inject(b"abcdefghij");
+		let mut out = Vec::new();
+		assert!(shared.take_up_to(&mut out, 4));
+		assert_eq!(out, b"abcd");
+		out.clear();
+		shared.inject(b"kl");
+		assert!(shared.take_up_to(&mut out, 4));
+		assert_eq!(out, b"efgh");
+		out.clear();
+		assert!(!shared.take_up_to(&mut out, 8));
+		assert_eq!(out, b"ijkl");
+		assert_eq!(wakes.try_iter().count(), 1, "appending behind unread bytes wakes nobody");
 	}
 }

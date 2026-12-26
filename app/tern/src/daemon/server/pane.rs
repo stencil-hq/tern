@@ -227,6 +227,40 @@ impl Pane {
 		before != (self.term.screen().cols(), self.term.screen().rows())
 	}
 
+	/// Like [`Pane::resize`], deferring cold scrollback reflow off the resize
+	/// path so resizing a pane with long history stays responsive.
+	pub(super) fn resize_interactive(
+		&mut self,
+		cols: u16,
+		rows: u16,
+		width: u16,
+		height: u16,
+	) -> bool {
+		let before = (self.term.screen().cols(), self.term.screen().rows());
+		let cell = if width > 0 && height > 0 {
+			CellSize::new(
+				u32::from(width) / u32::from(cols.max(1)),
+				u32::from(height) / u32::from(rows.max(1)),
+			)
+		} else {
+			self.term.screen().cell_size()
+		};
+		self.term.resize_interactive(cols, rows, cell, true);
+		self.pixels = (width, height);
+		before != (self.term.screen().cols(), self.term.screen().rows())
+	}
+
+	/// Rewraps deferred history, invalidating replay across a renumbering.
+	pub(super) fn settle_reflow(&mut self) -> bool {
+		if !self.term.has_deferred_reflow() {
+			return false;
+		}
+		self.term.settle_reflow();
+		let generation = self.term.screen().history_generation();
+		self.sent.numbered(self.seq, generation);
+		true
+	}
+
 	/// Whether it sleeps.
 	pub(super) const fn is_hibernated(&self) -> bool {
 		matches!(self.sleep, Sleep::Hibernated(_))
@@ -347,6 +381,8 @@ impl Daemon {
 		// Its calls' media stops.
 		self.live_dropped(pane);
 		let mut dropped = self.panes.remove(&pane);
+		self.backlog.panes.retain(|&p| p != pane);
+		self.backlog.reflow.remove(&pane);
 		self.sleep_states.remove(&pane);
 		// A start in its place (a restart, a pane waiting for its folder
 		// starting its program) or a close ends its wait.

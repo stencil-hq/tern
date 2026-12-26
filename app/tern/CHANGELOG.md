@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Busy terminals with heavy output or long scrollback could stall the session daemon and cause CLI commands or new windows to time out connecting
+
 ## 1.0.4
 
 ### Added

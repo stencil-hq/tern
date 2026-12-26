@@ -8112,3 +8112,295 @@ fn an_older_window_hears_a_large_ui_entry_failed() {
 		assert_eq!(old.plugins[1].ui.len(), 1);
 	}
 }
+
+#[cfg(unix)]
+#[test]
+fn queued_output_precedes_exit_even_when_the_status_is_already_known() {
+	let (wakeup, mut daemon) = profile_daemon();
+	fed_pane(&mut daemon, 7, "");
+	// An adopted status is available independently of the reader, as on
+	// Windows or when another process holds the tty open.
+	let (read, mut write) = io::pipe().unwrap();
+	let (wake, wakes) = flume::unbounded();
+	let screen = stencil_term::Screen::new(80, 24);
+	let wake = stencil_thread::Wake::Channel(wake);
+	let term = Terminal::adopt(read.into(), NO_PID, Some(23), screen, wake).unwrap();
+	let mut burst = vec![b'x'; 192 << 10];
+	burst.extend_from_slice(b"\r\nlast words");
+	io::Write::write_all(&mut write, &burst).unwrap();
+	drop(write);
+	let deadline = Instant::now() + Duration::from_secs(5);
+	while !term.output_closed() {
+		wakes.recv_deadline(deadline).expect("reader finished");
+	}
+	daemon.panes.get_mut(&7).unwrap().term = term;
+	let window = welcomed(&mut daemon, 1);
+	let epoch = daemon.epoch;
+	synced(&mut daemon, &window, 1, 7, epoch, None);
+	daemon.enqueue_pane(7);
+	assert!(daemon.notes.send(Note::Gone(2)));
+	daemon.pump_pending_panes(&wakeup);
+	assert_eq!(daemon.backlog.panes.front(), Some(&7));
+	daemon.reap();
+	let replies = heard(&window);
+	let exit = replies
+		.iter()
+		.position(|r| matches!(r, Reply::Exited { pane: 7, status: 23 }))
+		.expect("exit without another turn");
+	let output = outputs(&replies[..exit]);
+	assert!(output.iter().flat_map(|(_, bytes)| bytes).eq(&burst));
+	let text = daemon.panes[&7].term.screen().scrollback_text();
+	assert!(text.contains("last words"));
+}
+
+#[test]
+fn queued_output_is_visible_to_capture_and_pane_save() {
+	let (wakeup, mut daemon) = profile_daemon();
+	fed_pane(&mut daemon, 7, "");
+	let window = welcomed(&mut daemon, 1);
+	let mut read = |bytes: &[u8], request| {
+		daemon.panes[&7].inbox.as_ref().unwrap().push(bytes);
+		assert!(daemon.notes.send(Note::Pane(7)));
+		assert!(daemon.notes.send(Note::Request(1, request)));
+		daemon.drain_notes(&wakeup);
+		heard(&window)
+	};
+	let captured = read(b"first", Request::Capture {
+		id:         1,
+		pane:       7,
+		format:     stencil_term::CaptureFormat::Text,
+		scrollback: false,
+		surfaces:   false,
+	});
+	assert!(matches!(&captured[..], [Reply::Capture { text, .. }] if text == "first\n"));
+	let saved = read(b" last", Request::PaneSave { id: 2, pane: 7 });
+	let [Reply::PaneSaved { screen, .. }] = &saved[..] else {
+		panic!("expected a saved pane");
+	};
+	let screen = stencil_term::Screen::restore(screen, Default::default()).unwrap();
+	assert_eq!(screen.scrollback_text().trim(), "first last");
+}
+
+fn saved_text(daemon: &mut Daemon) -> String {
+	daemon.saves.store.close();
+	let saved = daemon.saves.store.load().unwrap().unwrap();
+	let pane = &saved.panes[0];
+	let mut screen = stencil_term::Screen::restore(&pane.screen, Default::default()).unwrap();
+	screen.restore_history(&pane.history).unwrap();
+	screen.scrollback_text()
+}
+
+#[test]
+fn queued_output_survives_a_stop_before_the_next_parse_turn() {
+	let dir = tempfile::tempdir().unwrap();
+	let socket = dir.path().join("daemon.sock");
+	let (claim, _listener) = transport::bind(&socket).unwrap().unwrap();
+	let (wakeup, notes) = channel().unwrap();
+	let store = Store::new(Some(dir.path().join("daemon.state")));
+	let mut daemon = Daemon::new(&socket, store, notes);
+	let _window = welcomed(&mut daemon, 1);
+	fed_pane(&mut daemon, 7, "");
+	daemon.request(1, Request::Layout(r#"{"panes":[{"id":7}]}"#.into()));
+	let inbox = daemon.panes[&7].inbox.as_ref().unwrap();
+	inbox.push(b"before stop");
+	assert!(daemon.notes.send(Note::Pane(7)));
+	assert!(daemon.notes.send(Note::Request(1, Request::Stop)));
+	assert!(matches!(daemon.run(wakeup, &claim), End::Stopped(None)));
+	let update = StateUpdate::full(daemon.state().unwrap(), Vec::new());
+	daemon.saves.store.save(update);
+	assert_eq!(saved_text(&mut daemon).trim(), "before stop");
+}
+
+fn deferred_pane(daemon: &mut Daemon, pane: u64) {
+	fed_pane(daemon, pane, "");
+	// The long line wraps at 12 columns; all 1,900 rows still fit.
+	written(daemon, pane, &b"cold scrollback\r\nmiddle\r\nend\r\n".repeat(475));
+	daemon.resize_pane(pane, (12, 4, 0, 0));
+	assert!(daemon.panes[&pane].term.has_deferred_reflow());
+}
+
+#[test]
+fn deferred_reflow_autosave_retries_or_settles_for_resume() {
+	for urgent in [false, true] {
+		let dir = tempfile::tempdir().unwrap();
+		let (_wakeup, mut daemon) = profile_daemon();
+		daemon.saves.store = Store::new(Some(dir.path().join("daemon.state")));
+		let layout = String::from(r#"{"panes":[{"id":7}]}"#);
+		daemon.windows.layouts.insert(String::new(), layout);
+		deferred_pane(&mut daemon, 7);
+		if urgent {
+			daemon.saves.saved_at = Some(Instant::now());
+			daemon.saves.resume_dirty = true;
+		} else {
+			daemon.autosave();
+			assert!(daemon.panes[&7].term.has_deferred_reflow());
+			assert!(daemon.panes[&7].state_dirty && daemon.saves.dirty);
+			assert!(!daemon.panes[&7].persisted);
+			daemon.settle_pane_reflow(7);
+			daemon.saves.saved_at = None;
+		}
+		daemon.autosave();
+		assert!(!daemon.panes[&7].term.has_deferred_reflow());
+		assert!(!daemon.panes[&7].state_dirty);
+		let expected = "cold scrollback\nmiddle\nend\n".repeat(475);
+		assert_eq!(saved_text(&mut daemon).trim_end(), expected.trim_end());
+	}
+}
+
+#[test]
+fn deferred_reflows_yield_to_notes_then_settle_one_per_turn() {
+	let (wakeup, mut daemon) = profile_daemon();
+	for id in [7, 8] {
+		deferred_pane(&mut daemon, id);
+		daemon.backlog.reflow.insert(id, Instant::now());
+	}
+	let pending = |d: &Daemon| [7, 8].map(|id| d.panes[&id].term.has_deferred_reflow());
+	assert!(daemon.notes.send(Note::Gone(1)));
+	daemon.settle_reflows(&wakeup);
+	assert_eq!(pending(&daemon), [true, true]);
+	daemon.drain_notes(&wakeup);
+	daemon.settle_reflows(&wakeup);
+	let [a, b] = pending(&daemon);
+	assert_ne!(a, b, "only one pane settled");
+	daemon.settle_reflows(&wakeup);
+	assert_eq!(pending(&daemon), [false, false]);
+}
+
+#[test]
+fn a_resize_defers_cold_scrollback_reflow_and_preserves_capture_and_paging() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let epoch = daemon.epoch;
+	fed_pane(&mut daemon, 7, "");
+	let text = (0..1500).fold(String::new(), |mut s, n| {
+		let _ =
+			std::fmt::Write::write_fmt(&mut s, format_args!("line {n:04} {}\r\n", "x".repeat(40)));
+		s
+	});
+	written(&mut daemon, 7, text.as_bytes());
+	while daemon.panes[&7].term.backlogged() {
+		daemon.output(7);
+	}
+	let expected = {
+		let mut eager = stencil_term::Screen::new(20, 4);
+		eager.feed(text.as_bytes());
+		eager.resize(12, 4);
+		eager.capture(stencil_term::CaptureFormat::Text, stencil_term::Capture {
+			scrollback: true,
+			surfaces:   false,
+		})
+	};
+	daemon.resize_pane(7, (12, 4, 0, 0));
+	assert!(
+		daemon.panes[&7].term.has_deferred_reflow(),
+		"cold scrollback reflow must be deferred off the synchronous resize path"
+	);
+	let window = welcomed(&mut daemon, 1);
+	daemon.note(Note::Request(1, Request::Capture {
+		id:         1,
+		pane:       7,
+		format:     stencil_term::CaptureFormat::Text,
+		scrollback: true,
+		surfaces:   false,
+	}));
+	let captured = heard(&window)
+		.into_iter()
+		.find_map(|r| match r {
+			Reply::Capture { id: 1, text } => Some(text),
+			_ => None,
+		})
+		.expect("capture reply");
+	assert_eq!(
+		captured, expected,
+		"scrollback capture settles deferred reflow without losing lines"
+	);
+	assert!(!daemon.panes[&7].term.has_deferred_reflow());
+
+	// A fresh Sync on a deferred-reflow pane settles before sending Synced so
+	// its anchor (`lines`, `generation`) matches subsequent HistoryPage calls.
+	daemon.resize_pane(7, (16, 4, 0, 0));
+	assert!(daemon.panes[&7].term.has_deferred_reflow());
+	let anchor = synced_afresh(&synced(&mut daemon, &window, 1, 7, epoch, None));
+	assert!(!daemon.panes[&7].term.has_deferred_reflow());
+	assert_eq!(anchor.0, daemon.panes[&7].term.screen().lines_pushed());
+	assert_eq!(anchor.1, daemon.panes[&7].term.screen().history_generation());
+	let page = paged(&mut daemon, &window, 1, 7, anchor);
+	assert!(matches!(&page[..], [Reply::History { cols: 16, .. }]), "{page:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_pane_output_never_starves_hello_in_daemon_wait() {
+	let run = tempfile::tempdir().expect("run dir");
+	let (wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(&run.path().join("daemon.sock"), Store::new(None), notes);
+	let first = welcomed(&mut daemon, 1);
+	let script = "stty raw -echo; head -c 524288 /dev/zero | tr '\\0' x; exec cat";
+	let spawn = Spawn {
+		pane:      7,
+		cwd:       run.path().to_string_lossy().into_owned(),
+		program:   String::from("/bin/sh"),
+		args:      ["-c", script].map(String::from).to_vec(),
+		cols:      80,
+		rows:      24,
+		theme:     None,
+		keep_open: false,
+		prompt:    None,
+		plugin:    None,
+		limits:    None,
+		reopens:   None,
+	};
+	daemon.note(Note::Request(1, Request::Spawn(spawn)));
+	heard(&first);
+	let deadline = Instant::now() + Duration::from_secs(10);
+	while Instant::now() < deadline {
+		let _ = wakeup.rx.recv_timeout(Duration::from_millis(20));
+		if daemon.panes[&7].term.output_pending() {
+			thread::sleep(Duration::from_millis(100));
+			break;
+		}
+	}
+	assert!(daemon.panes[&7].term.output_pending(), "pane should have queued output");
+	while wakeup.rx.try_recv().is_ok() {}
+	drain(&wakeup.poke);
+
+	let (tx, rx) = Budget::default().channel();
+	assert!(daemon.notes.send(Note::Pane(7)));
+	assert!(daemon.notes.send(Note::Joined(2, tx, None)));
+	assert!(daemon.notes.send(Note::Request(2, Request::Hello {
+		version:  wire::VERSION,
+		identity: None,
+		kind:     ClientKind::Cli,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+	})));
+	assert!(daemon.wait(&wakeup, 50));
+
+	assert!(
+		heard(&rx)
+			.iter()
+			.any(|r| matches!(r, Reply::Welcome { .. })),
+		"incoming Hello must be answered promptly"
+	);
+	assert_eq!(
+		daemon.panes[&7].seq, 0,
+		"wait() must defer queued Note::Pane parsing rather than blocking control notes inline"
+	);
+	// With a control note waiting, a turn still parses one bounded chunk
+	// (progress), then yields to the note before taking more.
+	let (tx3, rx3) = Budget::default().channel();
+	assert!(daemon.notes.send(Note::Joined(3, tx3, None)));
+	daemon.pump_pending_panes(&wakeup);
+	assert_eq!(daemon.panes[&7].seq, 1, "one bounded slice before yielding");
+	assert!(daemon.wait(&wakeup, 0));
+	assert!(daemon.clients.contains_key(&3));
+	drop(rx3);
+	for _ in 0..64 {
+		if daemon.backlog.panes.is_empty() {
+			break;
+		}
+		daemon.pump_pending_panes(&wakeup);
+	}
+	assert!(daemon.backlog.panes.is_empty(), "the queued burst drains over later turns");
+}

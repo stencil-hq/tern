@@ -162,6 +162,7 @@ impl Daemon {
 		for id in ids {
 			self.output(id);
 		}
+		self.settle_all_reflows();
 		let panes: Vec<HandoffPane> = self
 			.panes
 			.iter()

@@ -1128,7 +1128,15 @@ impl Terminal {
 	/// direct kitty graphics uploads whose images they receive on the side
 	/// ([`Screen::take_relayed_images`]).
 	pub fn pump_tee(&mut self, tee: &mut Tee) -> bool {
-		self.pump_inner(Some(tee))
+		self.pump_inner(Some(tee), None).0
+	}
+
+	/// Like [`Terminal::pump_tee`], parsing local PTY output in bounded
+	/// chunks while `keep_going()` holds (always parsing at least one chunk
+	/// when queued) so a flooding program cannot monopolize the caller's loop.
+	/// Returns `true` when more queued output remains for a later turn.
+	pub fn pump_tee_bounded(&mut self, tee: &mut Tee, mut keep_going: impl FnMut() -> bool) -> bool {
+		self.pump_inner(Some(tee), Some(&mut keep_going)).1
 	}
 
 	/// Parses queued output into the screen and writes the screen's answers
@@ -1142,7 +1150,7 @@ impl Terminal {
 	/// true is returned. Call it on every wake; the timeout is checked on each
 	/// call.
 	pub fn pump(&mut self) -> bool {
-		self.pump_inner(None)
+		self.pump_inner(None, None).0
 	}
 
 	/// Whether output a [`Terminal::pump`] left past its parse budget is
@@ -1229,30 +1237,54 @@ impl Terminal {
 	}
 
 	/// [`Terminal::pump`], copying the parsed output to `tee` when given.
+	/// When `keep_going` is `Some`, local PTY output is parsed in bounded
+	/// chunks until the queue empties or `keep_going()` returns `false`.
+	/// Returns `(changed, more_queued)`.
 	///
 	/// Every update is timed on its own: one that ends and the next that
 	/// begins in the same batch leave the frame between them frozen to draw,
 	/// so back-to-back updates still show the frames they complete.
-	fn pump_inner(&mut self, tee: Option<&mut Tee>) -> bool {
-		let mut changed = match &mut self.backend {
+	fn pump_inner(
+		&mut self,
+		#[cfg_attr(wasm, allow(unused_mut, reason = "no local PTY chunk loop on wasm"))]
+		mut tee: Option<&mut Tee>,
+		#[cfg_attr(wasm, allow(unused_variables, unused_mut, reason = "no local PTY on wasm"))]
+		mut keep_going: Option<&mut dyn FnMut() -> bool>,
+	) -> (bool, bool) {
+		let (mut changed, more) = match &mut self.backend {
 			#[cfg(native)]
 			Backend::Pty(local) => {
-				let bytes = local.take_output();
-				let n = bytes.len();
-				if n != 0 {
-					let _span = tracing::trace_span!("pty_parse", bytes = n).entered();
-					parse::feed(self.state.screen_mut(), crate::parser::Feed::Owned(bytes), tee);
-					bytes.clear();
-					// An owned parser/tee buffer can be much larger than the
-					// queue's normal high-water mark. Don't circulate it forever.
-					if bytes.capacity() > 2 * reader::QUEUE_CAP {
+				let mut any = false;
+				let more = loop {
+					let (bytes, rem) = match keep_going {
+						Some(_) => local.take_output_up_to(reader::BATCH),
+						None => (local.take_output(), false),
+					};
+					let n = bytes.len();
+					if n != 0 {
+						any = true;
+						let _span = tracing::trace_span!("pty_parse", bytes = n).entered();
+						parse::feed(
+							self.state.screen_mut(),
+							crate::parser::Feed::Owned(bytes),
+							tee.as_deref_mut(),
+						);
 						bytes.clear();
-						bytes.shrink_to_fit();
+						if bytes.capacity() > 2 * reader::QUEUE_CAP {
+							bytes.clear();
+							bytes.shrink_to_fit();
+						}
 					}
-				}
-				n != 0
+					if n == 0 || !rem || !keep_going.as_deref_mut().is_some_and(|f| f()) {
+						break rem;
+					}
+				};
+				(any, more)
 			},
-			Backend::Remote { inbox, .. } => self.state.pump(inbox, tee),
+			Backend::Remote { inbox, .. } => {
+				let changed = self.state.pump(inbox, tee);
+				(changed, self.state.backlogged())
+			},
 		};
 		let missing = self.state.screen_mut().take_missing_blobs();
 		if !missing.is_empty()
@@ -1293,7 +1325,7 @@ impl Terminal {
 				match self.held_update {
 					Some((seen, start)) if seen == frame => {
 						if now.duration_since(start) < SYNC_TIMEOUT {
-							return false;
+							return (false, more);
 						}
 						self.state.screen_mut().clear_synchronized();
 						self.held_update = None;
@@ -1305,7 +1337,7 @@ impl Terminal {
 			},
 			None => self.held_update = None,
 		}
-		changed
+		(changed, more)
 	}
 
 	/// Whether user actions currently belong to a handover queue.
