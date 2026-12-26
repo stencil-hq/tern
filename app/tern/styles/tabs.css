@@ -491,12 +491,13 @@
 	}
 
 	/* tab color labels (session.rs TabColor, picked in the tab menu,
-   menus.rs): data-tc on a tab (tabbar.rs color) or a swatch sets --tc; a
-   labeled tab ends its row with a dot (Mission Control's tabs lead their
-   caption with it), and where the active tab is a floating fill (float,
-   tiles, studio) the fill takes the color, as does the fill gliding between
-   tabs (layouts.css .tb-fill), without the ring. Rail's active tab is joined
-   to the terminal, so it keeps its fill. */
+   menus.rs): data-tc on a tab (tabbar.rs color) or a swatch sets --tc;
+   where a tab carries a surface wash (inactive desktop tabs and floating
+   active tabs in float, tiles, studio and dock) the wash is the sole color
+   marker (hiding .tn-tc so there is one carrier per fact). Rail's active
+   tab (joined to the terminal), the vertical list's neutral selected row,
+   lifted dragged tabs, Mission Control cards and the phone drawer keep the
+   dot. */
 	/* the colors are the theme's data hues (themes.css: its ANSI colors and hues between them) */
 	[data-tc='red'] {
 		--tc: var(--data-5);
@@ -533,12 +534,36 @@
 			display: block;
 		}
 	}
-	/* the open tab of a color: its fill takes the color (its dot names it); its edge stays the
-   layout's, never the color's (an edge's color is state) */
-	html.lay-float .tt.on[data-tc],
-	html.lay-tiles .tt.on[data-tc],
-	html.lay-studio .tt.on[data-tc] {
+	/* inactive colored tabs: soft surface wash across every desktop layout and
+   vertical list; exclude .lifted so dragged tabs keep their opaque --bg-6
+   card, exclude .picked and .drop so selection and drop-target tints survive,
+   and hide the duplicate .tn-tc dot where the wash carries the color */
+	#tabbar .tt[data-tc]:not(.on, .lifted, .picked, .drop),
+	.tn-vt .nav-row[data-tc]:not(.on, .lifted, .picked, .drop) {
+		background: rgb(from var(--tc) r g b / var(--tc-wash-a, 9%));
+		&:hover {
+			background: rgb(from var(--tc) r g b / var(--tc-wash-hover-a, 15%));
+		}
+		&:active {
+			background: rgb(from var(--tc) r g b / var(--tc-wash-active-a, 18%));
+		}
+		.tn-tc {
+			display: none;
+		}
+	}
+	/* the open tab of a color: floating fills (float, tiles, studio, dock) take
+   the color wash as their sole marker; Rail and the vertical list keep their
+   neutral selected fill and show .tn-tc as the color cue */
+	html.lay-float .tt.on[data-tc]:not(.lifted),
+	html.lay-tiles .tt.on[data-tc]:not(.lifted),
+	html.lay-studio .tt.on[data-tc]:not(.lifted) {
 		background: rgb(from var(--tc) r g b/18%);
+		.tn-tc {
+			display: none;
+		}
+	}
+	html.lay-dock .tt.on[data-tc]:not(.lifted) .tn-tc {
+		display: none;
 	}
 	#tabbar .tb-fill[data-tc] {
 		background: rgb(from var(--tc) r g b/18%);

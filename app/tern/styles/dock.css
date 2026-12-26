@@ -241,6 +241,9 @@
 			align-self: stretch;
 			--tt-on: var(--accent-fill);
 			--tt-ink-on: #fff;
+			--tc-wash-a: 14%;
+			--tc-wash-hover-a: 22%;
+			--tc-wash-active-a: 26%;
 		}
 		.tt {
 			flex: none;

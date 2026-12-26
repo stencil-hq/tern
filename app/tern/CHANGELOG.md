@@ -32,6 +32,10 @@ versions (`src/changelog.rs`).
 - **Lighter on your machine**: scrolling uses less GPU, fast terminal output less CPU, and text and blurred panels less video memory
 - **Easier-to-read chat tables**: cells are padded, and wide tables scroll sideways instead of squeezing long text
 
+#### Tabs
+
+- Inactive colored tabs show a tint instead of a dot on desktop; selected tabs in Rail and the vertical list keep their dot, as does the phone drawer
+
 ### Fixed
 
 - Long output could flash, go blank or fade back in while you resized its pane
