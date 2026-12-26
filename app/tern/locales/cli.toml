@@ -12734,6 +12734,9 @@ vi = "lời nhắc tác nhân không được để trống"
 zh-Hans = "智能体提示词不能为空"
 zh-Hant = "智慧代理提示詞不能為空"
 
+[cli.plugins_ops_agents.queued_prompt_chat_gone]
+en = "The queued prompt was not sent because its recipient is no longer available."
+
 [cli.plugins_ops_agents.agent_has_exited]
 en = "agent has exited"
 ar = "أنهى الوكيل عمله"

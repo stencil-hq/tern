@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Prompts queued by plugins could be sent to a different chat or run at the shell after the intended chat closed.
+
 ## 1.0.4
 
 ### Added

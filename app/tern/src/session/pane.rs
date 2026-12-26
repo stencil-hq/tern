@@ -543,6 +543,11 @@ impl WakeQueue {
 }
 
 impl Pane {
+	/// The daemon generation that scopes a live surface handle to this terminal.
+	pub(crate) const fn terminal_instance(&self) -> u64 {
+		self.instance
+	}
+
 	/// The chat identity associated with this pane's hibernated or live program.
 	pub(crate) fn wake_target(&self) -> Option<shell_events::SessionHandle> {
 		self.reported_chat().or_else(|| {
@@ -674,9 +679,12 @@ impl Pane {
 		self.cold_search = None;
 		self.pending_chunks.clear();
 		self.can_sleep = false;
-		self.agent.prompt = None;
+		self.agent.error = self
+			.agent
+			.prompt
+			.take()
+			.map(|prompt| prompt.recipient_gone());
 		self.agent.pending = false;
-		self.agent.error = None;
 		self.agent.carly_turn = false;
 		self.exited = None;
 		self.error = None;
@@ -1010,7 +1018,7 @@ pub struct AgentTurn {
 	/// it up (working or blocked).
 	pub pending:            bool,
 	/// A window-owned agent prompt, handed to its program once input is ready.
-	pub prompt:             Option<String>,
+	pub(crate) prompt:      Option<crate::plugins::ops::agents::QueuedPrompt>,
 	/// Why a queued prompt cannot be delivered; reported by agent list/wait.
 	pub error:              Option<String>,
 	/// Carly prompted the agent's turn, queued or under way. A user prompt or

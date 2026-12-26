@@ -1960,7 +1960,7 @@ mod tests {
 		let id = reply["block"].as_u64().expect("block id");
 		let pane = app.session.pane(id).expect("agent block");
 		assert_eq!(super::super::super::read::kind(pane), "agent");
-		assert_eq!(pane.agent.prompt.as_deref(), Some("fix the build"));
+		assert_eq!(pane.agent.prompt.as_ref().map(|p| p.text()), Some("fix the build"));
 		assert!(pane.agent.pending && pane.agent.carly_turn);
 		assert_eq!(app.session.focus_id(), Some(id));
 
