@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- With Vulkan, changing MSAA in Settings › Advanced › Rendering could freeze the window for several seconds, above all on Android
+
 ## 1.0.4
 
 ### Added

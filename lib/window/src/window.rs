@@ -1825,8 +1825,12 @@ impl<D: Doc> DocWindow<D> {
 		} else {
 			surface.set_options(&self.gpu, &options);
 			self.renderer.set_options(&self.gpu, &options);
+			// Compare the sample count we can draw, not one still compiling.
 			// The frame cap changes when we draw, not the pixels we show.
-			let look = Some((RenderOptions { max_fps: None, ..options }, clear));
+			let look = Some((
+				RenderOptions { msaa: self.renderer.samples(), max_fps: None, ..options },
+				clear,
+			));
 			let forced = std::mem::take(&mut self.stale) || self.look != look;
 			self.look = look;
 			let stale = forced || ui.needs_paint();

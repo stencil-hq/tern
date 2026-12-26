@@ -1110,6 +1110,60 @@ pub struct Renderer {
 	/// [`Self::pipelines_landed`] to report once a background shader lands.
 	#[cfg(native)]
 	pending_pipeline_epoch:   Option<u64>,
+	/// Only windows that can wake on completion defer changes to MSAA.
+	#[cfg(native)]
+	window_msaa:              OnceLock<WindowMsaa>,
+}
+
+/// A window keeps using the old raster, including its edge ramps, until
+/// every pipeline its new sample count needs is ready.
+#[cfg(native)]
+#[derive(Debug, Default)]
+struct WindowMsaa {
+	format:   Option<Format>,
+	building: Option<flume::Receiver<(Format, Raster)>>,
+}
+
+#[cfg(native)]
+impl WindowMsaa {
+	fn landed(&self) -> bool {
+		self.building.as_ref().is_some_and(|rx| !rx.is_empty())
+	}
+
+	fn request(&mut self, gpu: &Gpu, format: Format, samples: u32) -> Option<Raster> {
+		// One build at a time. Coalesce changes while it runs and never
+		// install an obsolete result, even for a single frame.
+		if let Some(rx) = &self.building {
+			let (built_for, raster) = rx.try_recv().ok()?;
+			self.building = None;
+			if built_for == format && raster.samples == samples {
+				return Some(raster);
+			}
+		}
+		let (tx, rx) = flume::bounded(1);
+		self.building = Some(rx);
+		let gpu = gpu.clone();
+		stencil_thread::pool(stencil_thread::Qos::Utility).spawn(move || {
+			if tx.is_disconnected() || gpu.lost() {
+				return;
+			}
+			let mut pipes = gpu.pipelines();
+			let device = &gpu.device;
+			let raster = pipes.multisampled(device, samples);
+			// A direct pass can also need the drawable's own format and a
+			// copy over it. Fill the slots the frame would otherwise wait on.
+			if !cfg!(target_os = "macos") && !tx.is_disconnected() && !gpu.lost() {
+				if format != TARGET_FORMAT {
+					pipes.prepare_drawable(device, format, samples);
+				}
+				pipes.blit_over(device, format, samples);
+			}
+			if tx.send((format, raster)).is_ok() {
+				pipes.warm.notify_ready();
+			}
+		});
+		None
+	}
 }
 
 /// Lands the frame with the courier before the shared state drops: its
@@ -3429,6 +3483,8 @@ impl Renderer {
 			frames_before: 0,
 			#[cfg(native)]
 			pending_pipeline_epoch: None,
+			#[cfg(native)]
+			window_msaa: OnceLock::new(),
 		}
 	}
 
@@ -3460,18 +3516,44 @@ impl Renderer {
 			.chain(self.fragments.canvases_mut())
 	}
 
+	/// The sample count this frame can use and, when switching MSAA on
+	/// or changing levels, the replacement raster.
+	fn frame_msaa(&mut self, gpu: &Gpu, wanted: u32) -> (u32, Option<Raster>) {
+		let current = self.samples();
+		if wanted == 1 || wanted == current {
+			#[cfg(native)]
+			if let Some(window) = self.window_msaa.get_mut() {
+				window.building = None;
+			}
+			return (wanted, None);
+		}
+		// OpenGL links on the thread it draws with, so its frames would wait
+		// for the new pipelines either way.
+		#[cfg(native)]
+		if !gpu.device.info().api.is_gl()
+			&& let Some(window) = self.window_msaa.get_mut()
+			&& let Some(format) = window.format
+		{
+			let raster = window.request(gpu, format, wanted);
+			return (if raster.is_some() { wanted } else { current }, raster);
+		}
+		// Startup and offscreen renders need the requested edges right away.
+		(wanted, Some(self.sh.pipes.multisampled(&gpu.device, wanted)))
+	}
+
 	/// Applies `options`' rasterization settings: anti-aliased or hard edges
 	/// and the MSAA sample count ([`RenderOptions::msaa`], lowered to what
-	/// the GPU supports: [`Self::samples`]). A change rebuilds the pipelines
-	/// when the sample count changed and redraws everything the next frame
-	/// (cached layer rasters hold the old edges); an unchanged call is free,
-	/// so drivers call it every frame. It also takes the fragment canvas
+	/// the GPU supports: [`Self::samples`]). A change redraws everything the
+	/// next frame (cached layer rasters hold the old edges); an unchanged call
+	/// is free, so drivers call it every frame. A window drawing already keeps
+	/// its sample count until the pipelines of a new one are built, except to
+	/// switch MSAA off, or on OpenGL. It also takes the fragment canvas
 	/// cache policy ([`RenderOptions::fragment_retain_bytes`],
 	/// [`RenderOptions::fragment_retain_age`],
 	/// [`RenderOptions::planner_lanes`]).
 	pub fn set_options(&mut self, gpu: &Gpu, options: &RenderOptions) {
 		self.fragments.set_options(options);
-		let samples = supported_samples(gpu, options.msaa);
+		let (samples, msaa) = self.frame_msaa(gpu, supported_samples(gpu, options.msaa));
 		let (edge, pixel_edge) = if options.antialias {
 			// Per-sample ramps as wide as the sample spacing.
 			((samples as f32).sqrt(), 1.0)
@@ -3494,8 +3576,7 @@ impl Renderer {
 			let sh = shared_mut(&mut self.sh);
 			sh.pipes.drawables.retain(|r| r.samples == 1);
 			sh.pipes.blit_over.retain(|&(_, n), _| n == 1);
-			let p = &sh.pipes;
-			sh.pipes.msaa = (samples > 1).then(|| p.multisampled(&gpu.device, samples));
+			sh.pipes.msaa = msaa;
 			for canvas in self.canvases_mut() {
 				canvas.drop_shadows();
 			}
@@ -3638,21 +3719,21 @@ impl Renderer {
 		self.fragments.settling()
 	}
 
-	/// Whether the last frame skipped an effect whose shader was still
-	/// compiling in phase-2 background warming, and at least one deferred
-	/// shader has finished compiling since (or background warming
-	/// completed) so a redraw now will draw it.
+	/// Whether a new MSAA raster is ready, or a deferred shader has landed
+	/// since the last frame skipped an effect during background warming.
 	#[cfg(native)]
 	pub fn pipelines_landed(&self) -> bool {
-		self
-			.pending_pipeline_epoch
-			.is_some_and(|seen| self.sh.pipes.ready_epoch() != seen || !self.sh.pipes.warming())
+		self.window_msaa.get().is_some_and(WindowMsaa::landed)
+			|| self
+				.pending_pipeline_epoch
+				.is_some_and(|seen| self.sh.pipes.ready_epoch() != seen || !self.sh.pipes.warming())
 	}
 
 	/// Registers `wake` to fire when background-compiled pipelines finish so
-	/// a window that skipped an effect redraws promptly.
+	/// a window that skipped an effect or put off an MSAA change redraws.
 	#[cfg(native)]
 	pub fn on_pipeline_ready(&self, wake: impl Fn() + Send + Sync + 'static) {
+		self.window_msaa.get_or_init(WindowMsaa::default);
 		self.sh.pipes.on_pipeline_ready(wake);
 	}
 
@@ -4431,6 +4512,12 @@ impl Renderer {
 		encoding: Encoding,
 	) {
 		let Placement { size: [w, h], origin, format, .. } = placement;
+		#[cfg(native)]
+		if placement.opaque.is_some()
+			&& let Some(window) = self.window_msaa.get_mut()
+		{
+			window.format = Some(format);
+		}
 		let ms = ms_since;
 		let start = web_time::Instant::now();
 		let span = tracing::trace_span!("plan").entered();
@@ -5401,6 +5488,62 @@ mod tests {
 		scope
 			.end()
 			.expect("a disabled effect must not refuse window setup");
+	}
+
+	#[cfg(native)]
+	#[test]
+	fn a_window_keeps_its_sample_count_until_the_new_pipelines_land() {
+		let gpu = Gpu::new().unwrap();
+		let samples = supported_samples(&gpu, 4);
+		if samples == 1 || gpu.device.info().api.is_gl() {
+			return;
+		}
+		let mut renderer = Renderer::new(&gpu);
+		let (wake, ready) = flume::unbounded();
+		renderer.on_pipeline_ready(move || {
+			let _ = wake.send(());
+		});
+		let mut scene = Scene::new(Rgba8::TRANSPARENT);
+		scene.fill(Rect::new(0.0, 0.0, 8.0, 8.0), Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+		let draw = |renderer: &mut Renderer| {
+			let target = renderer.offscreen_target(&gpu.device, [8, 8], TARGET_FORMAT);
+			renderer.draw_frame(
+				&gpu,
+				Placement { size: [8, 8], origin: None, format: TARGET_FORMAT, opaque: Some(true) },
+				&scene,
+				&mut NoGlyphs,
+				1.0,
+				Rgba::TRANSPARENT,
+				Compose::Present,
+				Encoding::Here,
+			);
+			let drawn = renderer.drawn.take().expect("the frame drew");
+			renderer.submit_frame(&gpu, &target, drawn, None, None);
+			renderer.end_window_frame();
+			assert_eq!(gpu.device.read_texture(&target, [3, 3, 1, 1]), [255; 4]);
+		};
+		let on = RenderOptions { msaa: samples, ..RenderOptions::default() };
+		let off = RenderOptions::default();
+		draw(&mut renderer);
+		renderer.set_options(&gpu, &on);
+		assert_eq!(renderer.samples(), 1, "the frame waited for MSAA");
+		draw(&mut renderer);
+		ready
+			.recv_timeout(std::time::Duration::from_secs(30))
+			.unwrap();
+		assert!(renderer.pipelines_landed());
+		renderer.set_options(&gpu, &on);
+		assert_eq!(renderer.samples(), samples);
+		assert!(!renderer.pipelines_landed());
+		draw(&mut renderer);
+		let lower = supported_samples(&gpu, samples - 1);
+		if lower > 1 {
+			renderer.set_options(&gpu, &RenderOptions { msaa: lower, ..on });
+			assert_eq!(renderer.samples(), samples, "the old level should keep drawing");
+		}
+		renderer.set_options(&gpu, &off);
+		assert_eq!(renderer.samples(), 1);
+		assert!(!renderer.pipelines_landed());
 	}
 
 	#[cfg(windows)]
