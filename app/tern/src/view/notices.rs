@@ -86,7 +86,7 @@ use crate::{
 		Alert, Session,
 		hosts::{Host, HostId, HostState, host_of},
 	},
-	settings::agents::AgentSettings,
+	settings::agents::{AgentSettings, TurnAlerts},
 };
 
 /// What a pane's host pushes to this phone by itself, through the push
@@ -98,8 +98,8 @@ use crate::{
 pub struct Pushes {
 	/// A pane that starts waiting.
 	pub needs: bool,
-	/// Finished and failed turns.
-	pub turns: bool,
+	/// Which ended turns.
+	pub turns: TurnAlerts,
 }
 
 impl Pushes {
@@ -107,7 +107,8 @@ impl Pushes {
 	pub const fn covers(self, alert: Alert) -> bool {
 		match alert {
 			Alert::Waiting => self.needs,
-			Alert::Finished | Alert::Failed => self.turns,
+			Alert::Finished => self.turns.finished(),
+			Alert::Failed => self.turns.failed(),
 			Alert::Bell | Alert::Done(_) | Alert::Exited(_) => false,
 		}
 	}
@@ -368,7 +369,7 @@ fn in_sight(s: &Session, pane: u64) -> bool {
 	expect(dead_code, reason = "a browser tab neither asks ahead nor registers for push")
 )]
 pub(super) fn asks_ahead(agents: &AgentSettings, hosts: &[Host]) -> bool {
-	(agents.notify_needs_attention || agents.notify_turn_finished)
+	(agents.notify_needs_attention || agents.notify_turn_finished.failed())
 		&& hosts
 			.iter()
 			.any(|h| !h.is_local() && h.link.state == HostState::Connected)
@@ -467,12 +468,13 @@ pub const fn posts(alert: Alert, active: bool, agents: &AgentSettings) -> bool {
 
 /// Whether the settings have `alert` call for the user: a program waiting
 /// on you when Needs attention is on, one saying its turn finished or failed
-/// when Turn finished is on. A bell, a long command finishing and a program
+/// as Turn finished has it. A bell, a long command finishing and a program
 /// exiting never do.
 const fn calls(alert: Alert, agents: &AgentSettings) -> bool {
 	match alert {
 		Alert::Waiting => agents.notify_needs_attention,
-		Alert::Finished | Alert::Failed => agents.notify_turn_finished,
+		Alert::Finished => agents.notify_turn_finished.finished(),
+		Alert::Failed => agents.notify_turn_finished.failed(),
 		Alert::Bell | Alert::Done(_) | Alert::Exited(_) => false,
 	}
 }
@@ -650,18 +652,18 @@ mod tests {
 
 	use super::*;
 
-	fn agents(needs_attention: bool, turn_finished: bool) -> AgentSettings {
+	fn agents(needs_attention: bool, turns: TurnAlerts) -> AgentSettings {
 		AgentSettings {
 			notify_needs_attention: needs_attention,
-			notify_turn_finished: turn_finished,
+			notify_turn_finished: turns,
 			..AgentSettings::default()
 		}
 	}
 
 	#[test]
 	fn waiting_posts_only_in_the_background_with_needs_attention_on() {
-		let on = agents(true, false);
-		let off = agents(false, true);
+		let on = agents(true, TurnAlerts::Off);
+		let off = agents(false, TurnAlerts::All);
 		assert!(posts(Alert::Waiting, false, &on));
 		assert!(!posts(Alert::Waiting, true, &on), "never while Tern is active");
 		assert!(!posts(Alert::Waiting, false, &off));
@@ -670,12 +672,16 @@ mod tests {
 
 	#[test]
 	fn a_finished_turn_posts_only_in_the_background_with_turn_finished_on() {
-		let on = agents(false, true);
-		let off = agents(true, false);
+		let on = agents(false, TurnAlerts::All);
+		let off = agents(true, TurnAlerts::Off);
 		for alert in [Alert::Finished, Alert::Failed] {
 			assert!(posts(alert, false, &on), "{alert:?}");
 			assert!(!posts(alert, true, &on), "{alert:?} never while Tern is active");
 			assert!(!posts(alert, false, &off), "{alert:?}");
+			let failures = agents(false, TurnAlerts::Failures);
+			assert_eq!(posts(alert, false, &failures), alert == Alert::Failed, "{alert:?}");
+			let pushed = Pushes { needs: false, turns: TurnAlerts::Failures };
+			assert_eq!(pushed.covers(alert), alert == Alert::Failed, "{alert:?}");
 			assert!(!posts(alert, true, &off), "{alert:?}");
 		}
 	}
@@ -690,7 +696,7 @@ mod tests {
 
 	#[test]
 	fn bells_commands_and_exits_never_post() {
-		let all = agents(true, true);
+		let all = agents(true, TurnAlerts::All);
 		for alert in [Alert::Bell, Alert::Done(0), Alert::Done(1), Alert::Exited(130)] {
 			assert!(!posts(alert, false, &all), "{alert:?}");
 		}
@@ -741,7 +747,7 @@ mod tests {
 
 	#[test]
 	fn a_session_icon_the_system_cannot_draw_is_left_out() {
-		let mut s = session(agents(true, true));
+		let mut s = session(agents(true, TurnAlerts::All));
 		let pane = s.focus_id().expect("a pane");
 		let p = s.pane_mut(pane).expect("the pane");
 		p.title = String::from("\u{f0e7} BUN: Fix CPU");
@@ -821,7 +827,7 @@ mod tests {
 		assert!(asks_ahead(&s.settings.agents, s.hosts()));
 		s.settings.agents.notify_needs_attention = false;
 		assert!(!asks_ahead(&s.settings.agents, s.hosts()));
-		s.settings.agents.notify_turn_finished = true;
+		s.settings.agents.notify_turn_finished = TurnAlerts::All;
 		assert!(asks_ahead(&s.settings.agents, s.hosts()), "a finished turn calls for the user too");
 	}
 
@@ -864,7 +870,7 @@ mod tests {
 		let from = s.inbox.next();
 		s.record(pane, Alert::Finished, String::from("Refactored the parser"));
 		assert!(due(&s, from, false, &[], &mut HashMap::new()).is_empty(), "off by default");
-		s.settings.agents.notify_turn_finished = true;
+		s.settings.agents.notify_turn_finished = TurnAlerts::All;
 		let posted = due(&s, from, false, &[], &mut HashMap::new());
 		assert_eq!(posted.len(), 1);
 		assert_eq!(posted[0].body, "Finished: Refactored the parser");
@@ -873,10 +879,10 @@ mod tests {
 
 	#[test]
 	fn what_a_host_pushes_is_not_posted_again() {
-		let all = agents(true, true);
+		let all = agents(true, TurnAlerts::All);
 		let none = Pushes::default();
-		let needs = Pushes { needs: true, turns: false };
-		let both = Pushes { needs: true, turns: true };
+		let needs = Pushes { needs: true, turns: TurnAlerts::Off };
+		let both = Pushes { needs: true, turns: TurnAlerts::All };
 		assert!(posts_here(Alert::Waiting, false, &all, none), "a desktop, or no grant");
 		assert!(!posts_here(Alert::Waiting, false, &all, needs), "the host pushes its waits");
 		for alert in [Alert::Finished, Alert::Failed] {
@@ -884,13 +890,16 @@ mod tests {
 			assert!(!posts_here(alert, false, &all, both), "{alert:?}");
 			assert!(!posts_here(alert, true, &all, none), "{alert:?} never while Tern is active");
 		}
-		assert!(!posts_here(Alert::Waiting, false, &agents(false, true), none), "the setting is off");
+		assert!(
+			!posts_here(Alert::Waiting, false, &agents(false, TurnAlerts::All), none),
+			"the setting is off"
+		);
 	}
 
 	#[cfg(native)]
 	#[test]
 	fn a_pane_posts_here_only_for_what_its_host_does_not_push() {
-		let mut s = session(agents(true, true));
+		let mut s = session(agents(true, TurnAlerts::All));
 		let home = s.space;
 		let local = s.focus_id().expect("a pane");
 		let host = s.stage_host("me@devbox").expect("a host");
@@ -915,7 +924,7 @@ mod tests {
 			[there.clone(), here.clone()],
 			"no grant"
 		);
-		let needs = [(host, Pushes { needs: true, turns: false })];
+		let needs = [(host, Pushes { needs: true, turns: TurnAlerts::Off })];
 		assert_eq!(
 			ids(due(&s, from, false, &needs, &mut HashMap::new())),
 			[here],
@@ -929,7 +938,7 @@ mod tests {
 			[there],
 			"its grant leaves turns out"
 		);
-		let both = [(host, Pushes { needs: true, turns: true })];
+		let both = [(host, Pushes { needs: true, turns: TurnAlerts::All })];
 		assert!(
 			due(&s, from, false, &both, &mut HashMap::new()).is_empty(),
 			"the host pushes its turns too"

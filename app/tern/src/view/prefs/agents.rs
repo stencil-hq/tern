@@ -40,7 +40,7 @@ use crate::{
 	settings::{
 		AgentPlacement, DEFAULT_AGENT, HibernateSettings, MAX_HIBERNATE_IDLE_MINUTES,
 		MAX_HIBERNATE_RSS_MB, THOUGHT_LINES_RANGE,
-		agents::{AgentSettings, McpTransport},
+		agents::{AgentSettings, McpTransport, TurnAlerts},
 	},
 	view::{commands::Command, keymap::command_label as key, menus},
 };
@@ -544,13 +544,18 @@ fn notifications(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMod
 			|s, v| s.agents.summon_needs_attention = v,
 		);
 	}
-	switch(
+	segmented(
 		doc,
 		prefs,
 		model,
 		sec,
 		&stencil_i18n::tr!("prefs.agents.turn_finished"),
 		&stencil_i18n::tr!("prefs.agents.while_tern_is_in_the_background_an_2"),
+		&[
+			(TurnAlerts::Off, &stencil_i18n::tr!("prefs.pages.off")),
+			(TurnAlerts::Failures, &stencil_i18n::tr!("prefs.agents.failures_only")),
+			(TurnAlerts::All, &stencil_i18n::tr!("prefs.agents.all_turns")),
+		],
 		|s| s.agents.notify_turn_finished,
 		|s, v| s.agents.notify_turn_finished = v,
 	);

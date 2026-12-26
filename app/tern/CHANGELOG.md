@@ -13,6 +13,17 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Failed turns only**: Settings › Agents › Notifications › Turn finished now offers Off, Failures only and All turns
+
+### Fixed
+
+#### iOS & Android
+
+- The Live Activity alerted each time an agent finished its turn, and again for an approval you had just answered
+- A failed turn could go untold when its agent quit, asked you something or started many jobs right after it
+
 ## 1.0.4
 
 ### Added

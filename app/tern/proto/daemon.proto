@@ -1149,7 +1149,10 @@ message Request {
 // phone's live surface (a Live Activity, a Live Update) through the same
 // gateway and takes the answers given there. A phone before level 51 never
 // sets it and a daemon before level 51 ignores it, so a phone sets it only
-// for daemons at level 51 or later.
+// for daemons at level 51 or later. `failures` (level 99): push failed
+// turns, with `turns` or without. A phone before level 99 never sets it, and
+// its `turns` stands for both kinds; a daemon before level 99 ignores it, and
+// pushes no turn of a grant without `turns`.
 message PushGrant {
   string gateway = 1;
   string grant = 2;
@@ -1159,6 +1162,7 @@ message PushGrant {
   bool needs = 6;
   bool turns = 7;
   bool activity = 8;
+  bool failures = 9;
 }
 
 // A structured approval a pane's program waits on (an omp tool asking):

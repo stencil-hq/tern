@@ -6,6 +6,9 @@ use crate::{
 	daemon::identity::{Hop, Method},
 };
 
+#[cfg(hosts)]
+pub(super) mod push;
+
 /// Connects to the daemon on `socket`, waiting for it to listen.
 fn connect(socket: &Path) -> transport::Stream {
 	let deadline = Instant::now() + Duration::from_secs(10);

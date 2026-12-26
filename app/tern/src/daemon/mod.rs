@@ -484,7 +484,8 @@
 //! - A pushed pane stops waiting or closes: `clear` takes its notification
 //!   back, unless a newer push about the pane replaces it.
 //! - A pane's program finishes or fails its turn while nobody watches: grants
-//!   with `turns` are pushed `finished` or `failed`.
+//!   with [`wire::PushGrant::turns`] are pushed `failed`, and `finished` when
+//!   they ask for all turns. A failure is told though the program went on.
 //!
 //! A notification's id is `<grant>.pane-<pane>`, so a newer push about a
 //! pane replaces the older notification on that phone. Its title is the
@@ -502,7 +503,8 @@
 //! `Retry-After`) and `5xx` are tried again, after a second doubling to a
 //! minute, until the message is no longer worth delivering (an hour for a
 //! wait and its `clear`, ten minutes for a turn's end); a newer message
-//! about the same notification replaces one still waiting. `401`, `404`
+//! about the same notification replaces one still waiting, but for a
+//! `failed` one, which goes before it. `401`, `404`
 //! and `410` mean the grant or its phone is gone: the daemon forgets the
 //! grant. Anything else drops the message.
 //!
@@ -554,12 +556,18 @@
 //!
 //! One alert per event: while a grant's surface is posted to, a pane that
 //! starts waiting (held back while somebody watches, as its notification
-//! is) or, for grants with `turns`, a turn that finished or
-//! failed alerts with the surface's next state, and no notification is
-//! pushed for it. A wait is delivered at high priority, as an `end` is;
-//! every other state is silent and may wait. When that state does not reach
-//! the phone (no surface, refused, the gateway out of reach for half a
-//! minute), the notification the grant asks for goes after all.
+//! is) or a turn that ended as the grant asks for is told with the surface's
+//! next state, and no notification is pushed for it. That state alerts for a
+//! wait while the pane still waits unanswered, and for a turn that failed,
+//! whatever its program does since; a finished turn updates the surface in
+//! silence. A state posted before the gateway took an earlier one tells its
+//! calls too, and alerts only if the gateway took none of those before it. A
+//! `start` always alerts. A wait goes at high priority, as an `end` does;
+//! every other state may wait. When the gateway does not take a state that
+//! tells of a wait or a turn's end within half a minute (no surface, refused,
+//! out of reach, no room), the notification the grant asks for goes after
+//! all. That is all the host knows: neither the gateway nor the push services
+//! tell it what reached the phone.
 //!
 //! A structured approval a pane waits on travels in the sealed text as an
 //! `ask`: an unguessable id the daemon mints for every new question, good

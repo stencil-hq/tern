@@ -178,7 +178,8 @@ to thousandths, and reduced motion uses a fade instead of the power-off.
 
 While the window lacks focus (`window-focus off`), an `alert waiting` entry
 also posts a system notification with id `pane:<id>`, and so do
-`alert finished` and `alert failed` once `agents.notify_turn_finished` is on
+`alert failed` once `agents.notify_turn_finished` is `failures` or `all`, and
+`alert finished` once it is `all`
 (Settings › Agents › Notifications); `system` lists it under
 `notifications`. `notification-click pane:<id>` brings Tern forward on that
 pane: `system`'s log shows `activate-app` and `focused` is the pane.

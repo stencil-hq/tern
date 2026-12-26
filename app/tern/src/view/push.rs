@@ -73,7 +73,7 @@ use crate::{
 		Pane, Session,
 		hosts::{Host, HostId, HostState, host_of, native, tagged},
 	},
-	settings::agents::AgentSettings,
+	settings::agents::{AgentSettings, TurnAlerts},
 };
 
 pub(in crate::view) fn install(app: &mut Tern) {
@@ -116,7 +116,7 @@ struct Seen {
 	/// Needs attention.
 	needs:    bool,
 	/// Turn finished.
-	turns:    bool,
+	turns:    TurnAlerts,
 	/// Live activities were asked for ([`live_asked`]).
 	activity: bool,
 	/// The window's remote hosts.
@@ -214,7 +214,7 @@ pub struct View {
 /// Whether notifications reach the phone while Tern is closed.
 pub fn status(app: &Tern) -> Status {
 	let settings = &app.session.settings;
-	if !settings.agents.notify_needs_attention && !settings.agents.notify_turn_finished {
+	if !settings.agents.notify_needs_attention && !settings.agents.notify_turn_finished.failed() {
 		return Status::Off;
 	}
 	if let Err(error) = gateway::origin(settings.push_gateway.as_deref()) {
@@ -968,7 +968,7 @@ mod tests {
 		assert!(matches!(status(&app), Status::Unavailable(_)), "a gateway that cannot be used");
 		app.session.settings.agents.notify_needs_attention = false;
 		assert_eq!(status(&app), Status::Off, "both settings off");
-		app.session.settings.agents.notify_turn_finished = true;
+		app.session.settings.agents.notify_turn_finished = TurnAlerts::Failures;
 		app.session.settings.push_gateway = None;
 		assert_eq!(status(&app), Status::On, "either setting keeps it on");
 	}
@@ -1002,7 +1002,7 @@ mod tests {
 			address:  String::from("me@devbox"),
 			conn:     2,
 			needs:    true,
-			turns:    false,
+			turns:    TurnAlerts::Off,
 			activity: true,
 		}];
 		assert_eq!(acknowledged(&seen(Some(2)), &acked, "me@devbox"), Some(&acked[0]));
@@ -1073,7 +1073,7 @@ mod tests {
 		run(&mut s, remote, true);
 		assert!(asks(&s), "an agent under way may start waiting once the app left the screen");
 		s.settings.agents.notify_needs_attention = false;
-		s.settings.agents.notify_turn_finished = true;
+		s.settings.agents.notify_turn_finished = TurnAlerts::Failures;
 		assert!(asks(&s), "either setting notifies");
 		s.set_host_state(host, HostState::Failed(String::from("unreachable")));
 		assert!(!asks(&s), "a host that is not connected says nothing");
@@ -1247,12 +1247,12 @@ mod tests {
 		app.push.seen = Some(Seen {
 			gateway:  None,
 			needs:    true,
-			turns:    false,
+			turns:    TurnAlerts::Off,
 			activity: true,
 			hosts:    vec![seen],
 		});
 		app.push.pushing =
-			vec![Pushing { address, conn: 1, needs: true, turns: false, activity: true }];
+			vec![Pushing { address, conn: 1, needs: true, turns: TurnAlerts::Off, activity: true }];
 
 		report(&mut app.session, pane, "state=working:app=omp");
 		app.push.active = Some(true);

@@ -1,4 +1,4 @@
-use super::*;
+use super::{agents::TurnAlerts, *};
 
 #[test]
 fn key_row_preserves_order_and_ignores_unknown_and_duplicate_keys() {
@@ -464,6 +464,23 @@ fn dimming_turned_off_stays_off_until_changed() {
 	let _ = std::fs::remove_dir_all(&dir);
 	assert_eq!(off, 0);
 	assert_eq!(reset.unfocused_dim, DEFAULT_DIM);
+}
+
+#[test]
+fn a_turn_finished_switch_keeps_what_it_did_as_a_choice() {
+	let turns = |json: &str| Settings::parse(json.as_bytes()).agents.notify_turn_finished;
+	assert_eq!(turns(r#"{"agents": {"notify_turn_finished": true}}"#), TurnAlerts::All);
+	assert_eq!(turns(r#"{"agents": {"notify_turn_finished": false}}"#), TurnAlerts::Off);
+	assert_eq!(turns("{}"), TurnAlerts::Off, "never touched");
+	assert_eq!(turns(r#"{"agents": {"notify_turn_finished": "failures"}}"#), TurnAlerts::Failures);
+	let odd =
+		Settings::parse(br#"{"agents": {"notify_turn_finished": "x", "dock_badge": true}}"#).agents;
+	assert!(odd.notify_turn_finished == TurnAlerts::default() && odd.dock_badge);
+	let on = Settings::parse(br#"{"agents": {"notify_turn_finished": true}}"#);
+	let saved = on.changes().expect("json");
+	assert_eq!(saved["agents"]["notify_turn_finished"], serde_json::json!("all"));
+	let shape = schema::shape("agents.notify_turn_finished");
+	assert_eq!((shape.kind, shape.variants), ("enum", &["off", "failures", "all"][..]));
 }
 
 #[test]

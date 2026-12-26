@@ -2428,7 +2428,7 @@ fn a_daemon_before_pushes_is_asked_nothing_and_a_reconnected_link_says_again_it_
 		key:      [7; 32],
 		device:   String::from("phone"),
 		needs:    true,
-		turns:    false,
+		turns:    crate::settings::agents::TurnAlerts::Off,
 		activity: true,
 	};
 	let (old, sent) = recording(wire::PUSH_LEVEL - 1, None);

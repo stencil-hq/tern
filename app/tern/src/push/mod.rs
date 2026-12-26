@@ -60,6 +60,7 @@ use crate::{
 	attention::Answer,
 	daemon::{client::Client, wire::PushGrant},
 	sealed::SealError,
+	settings::agents::TurnAlerts,
 };
 
 /// The secure-store account holding the push state.
@@ -131,6 +132,11 @@ pub trait Link {
 	/// does not is not asked to.
 	fn activities(&self) -> bool;
 
+	/// Whether its daemon pushes failed turns without the finished ones (it
+	/// is at [`TURN_ALERTS_LEVEL`](crate::daemon::wire::TURN_ALERTS_LEVEL)):
+	/// one that does not would push both, and is asked for neither.
+	fn turn_alerts(&self) -> bool;
+
 	/// Hands it `grant`, replacing one of the same id; waits for its answer.
 	///
 	/// # Errors
@@ -148,6 +154,10 @@ impl Link for Client {
 
 	fn activities(&self) -> bool {
 		Self::activities(self)
+	}
+
+	fn turn_alerts(&self) -> bool {
+		Self::turn_alerts(self)
 	}
 
 	fn grant(&self, grant: PushGrant) -> Result<(), String> {
@@ -214,8 +224,8 @@ pub struct Want<L> {
 	pub token:       Option<PushToken>,
 	/// Push a pane that starts waiting (Needs attention).
 	pub needs:       bool,
-	/// Push finished and failed turns (Turn finished).
-	pub turns:       bool,
+	/// Which ended turns to push (Turn finished).
+	pub turns:       TurnAlerts,
 	/// This phone's name, for the hosts' logs and listings.
 	pub device:      String,
 	/// Every remote host the phone knows, connected or not; a host missing
@@ -236,7 +246,7 @@ pub struct Want<L> {
 impl<L> Want<L> {
 	/// Whether anything is to be pushed at all.
 	const fn enabled(&self) -> bool {
-		self.needs || self.turns
+		self.needs || self.turns.failed()
 	}
 
 	/// The host at `address`.
@@ -344,8 +354,8 @@ struct Handed {
 	grant:    String,
 	/// Whether waiting panes are pushed.
 	needs:    bool,
-	/// Whether finished turns are pushed.
-	turns:    bool,
+	/// Which ended turns are pushed.
+	turns:    TurnAlerts,
 	/// Whether it was asked for live activities.
 	activity: bool,
 	/// [`HostWant::nudge`] when it was handed.
@@ -364,8 +374,8 @@ pub struct Pushing {
 	pub conn:     u64,
 	/// It pushes a pane that starts waiting.
 	pub needs:    bool,
-	/// It pushes finished and failed turns.
-	pub turns:    bool,
+	/// Which ended turns it pushes.
+	pub turns:    TurnAlerts,
 	/// It posts live activities.
 	pub activity: bool,
 }
@@ -927,12 +937,16 @@ impl<S: Store> Machine<S> {
 				continue;
 			};
 			let activity = want.activity && link.activities();
+			let turns = match want.turns {
+				TurnAlerts::Failures if !link.turn_alerts() => TurnAlerts::Off,
+				turns => turns,
+			};
 			let handed = Handed {
 				host: host.address.clone(),
 				conn: *conn,
 				grant: grant.grant.clone(),
 				needs: want.needs,
-				turns: want.turns,
+				turns,
 				activity,
 				nudge: host.nudge,
 			};
@@ -946,7 +960,7 @@ impl<S: Store> Machine<S> {
 				key: grant.key,
 				device: want.device.clone(),
 				needs: want.needs,
-				turns: want.turns,
+				turns,
 				activity,
 			});
 			match said {

@@ -1658,7 +1658,7 @@ mod tests {
 		attach(&mut app, stencil_thread::Wake::default());
 		let s = &mut app.session;
 		s.settings.agents.notify_needs_attention = false;
-		s.settings.agents.notify_turn_finished = false;
+		s.settings.agents.notify_turn_finished = crate::settings::agents::TurnAlerts::Off;
 		let first = s.focus_id().unwrap();
 		s.new_space(None);
 		let second = s.focus_id().unwrap();

@@ -1,6 +1,7 @@
 use stencil_term::Layout;
 
 use super::*;
+use crate::settings::agents::TurnAlerts;
 /// The daemon's frames and remoting's (`stencil_net::frame`) are two
 /// copies by design (this one also serves wasm); their bytes agree.
 #[cfg(native)]
@@ -371,7 +372,7 @@ fn every_message_round_trips_through_a_frame() {
 				key:      std::array::from_fn(|i| u8::try_from(255 - i).expect("a byte")),
 				device:   String::from("Zoë’s iPhone"),
 				needs:    true,
-				turns:    false,
+				turns:    TurnAlerts::Failures,
 				activity: true,
 			},
 		},
@@ -1401,6 +1402,24 @@ fn a_push_grant_without_its_grant_or_with_a_key_of_another_size_is_malformed() {
 	assert!(
 		matches!(said(Some(keyed(32))), Ok(Request::PushGrant { grant, .. }) if grant.key == [7; 32])
 	);
+}
+
+#[test]
+fn turns_read_the_same_across_the_level_that_tells_failures_apart() {
+	let read = |turns, failures| {
+		let key = Bytes::from(vec![7; 32]);
+		let grant = pb::PushGrant { key, turns, failures, ..pb::PushGrant::default() };
+		PushGrant::try_from(grant).expect("well-formed")
+	};
+	// An older phone knows `turns` alone.
+	assert_eq!(read(true, false).turns, TurnAlerts::All);
+	assert_eq!(read(false, false).turns, TurnAlerts::Off);
+	// An older daemon reads `turns` alone.
+	for turns in [TurnAlerts::Off, TurnAlerts::Failures, TurnAlerts::All] {
+		let sent = pb::PushGrant::from(&PushGrant { turns, ..read(false, false) });
+		assert_eq!(sent.turns, turns == TurnAlerts::All);
+		assert_eq!(read(sent.turns, sent.failures).turns, turns);
+	}
 }
 
 #[test]

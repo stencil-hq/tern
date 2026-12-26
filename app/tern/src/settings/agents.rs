@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use stencil_settings::settings;
 
 /// The built-in agent ids a custom agent can't take: `stencil_acp`'s built-in
@@ -69,9 +69,11 @@ pub struct AgentSettings {
 	/// leaves it in the needs-attention inbox for later, and several stack
 	/// (`view::summon`).
 	pub summon_needs_attention: bool,
-	/// While Tern is not the active app, a program in a pane saying its
-	/// turn ended (OSC 7501 `done` or `error`) posts a system notification.
-	pub notify_turn_finished:   bool,
+	/// While Tern is not the active app, which programs in a pane saying
+	/// their turn ended (OSC 7501 `done` or `error`) post a system
+	/// notification.
+	#[serde(deserialize_with = "turn_alerts")]
+	pub notify_turn_finished:   TurnAlerts,
 	/// On macOS, badge the Dock icon with the number of panes with unread
 	/// agent activity, whether or not system notifications are enabled.
 	pub dock_badge:             bool,
@@ -85,6 +87,44 @@ pub struct AgentSettings {
 	/// with Allow and Deny when one asks for approval. It rides on the
 	/// notifications above: with both off, no computer reaches the phone.
 	pub live_activity:          bool = true,
+}
+
+/// Which ended turns call for the user
+/// ([`AgentSettings::notify_turn_finished`]); stored as `"off"`, `"failures"`
+/// or `"all"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnAlerts {
+	/// None.
+	#[default]
+	Off,
+	/// Those that failed.
+	Failures,
+	/// Those that failed and those that finished.
+	All,
+}
+
+impl TurnAlerts {
+	/// Whether a failed turn calls for the user.
+	pub const fn failed(self) -> bool {
+		!matches!(self, Self::Off)
+	}
+
+	/// Whether a finished turn calls for the user.
+	pub const fn finished(self) -> bool {
+		matches!(self, Self::All)
+	}
+}
+
+/// [`AgentSettings::notify_turn_finished`], which was a switch for both kinds
+/// of turns up to 1.0.4: on reads as [`TurnAlerts::All`], off as
+/// [`TurnAlerts::Off`].
+fn turn_alerts<'de, D: Deserializer<'de>>(d: D) -> Result<TurnAlerts, D::Error> {
+	match serde_json::Value::deserialize(d)? {
+		serde_json::Value::Bool(true) => Ok(TurnAlerts::All),
+		serde_json::Value::Bool(false) => Ok(TurnAlerts::Off),
+		value => TurnAlerts::deserialize(value).map_err(de::Error::custom),
+	}
 }
 
 /// An ACP agent the user adds.
@@ -584,7 +624,7 @@ mod tests {
 		assert!(empty.whats_new);
 		assert!(empty.own_tools.is_empty());
 		assert!(empty.notify_needs_attention);
-		assert!(!empty.notify_turn_finished);
+		assert_eq!(empty.notify_turn_finished, TurnAlerts::Off);
 		assert!(!empty.sound_in_front);
 		assert!(empty.live_activity);
 		assert_eq!(empty, AgentSettings::default());

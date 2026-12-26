@@ -2766,6 +2766,12 @@ impl Client {
 		self.shared.level() >= wire::ACTIVITY_LEVEL
 	}
 
+	/// Whether the daemon (as its last welcome said) pushes failed turns
+	/// without the finished ones ([`wire::PushGrant::turns`]).
+	pub fn turn_alerts(&self) -> bool {
+		self.shared.level() >= wire::TURN_ALERTS_LEVEL
+	}
+
 	/// Whether the daemon (as its last welcome said) lists a pane to the
 	/// windows of the key whose structure takes it from another key, and
 	/// no more to the other's ([`wire::HANDOFF_LEVEL`]): only then may a

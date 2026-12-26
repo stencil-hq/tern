@@ -32,7 +32,7 @@ mod store;
 
 use self::send::What;
 pub(super) use self::{
-	live::{Asks, Event, Post, Seen, Step, Surface, mint},
+	live::{ALERT_LIFE, Asks, Call, Event, Post, Seen, Step, Surface, mint},
 	policy::{Desk, Fact, Looker, Push, Watch, Watched, decide, falls_back, watch},
 	poll::{Heard, Polled, Poller},
 	send::{End, Message, Outcome, Sender, Told},
@@ -40,6 +40,7 @@ pub(super) use self::{
 };
 use crate::{
 	activity,
+	attention::AttentionState,
 	sealed::{self, SealError},
 };
 
@@ -65,6 +66,17 @@ impl Kind {
 			Self::Finished => "finished",
 			Self::Failed => "failed",
 			Self::Clear => "clear",
+		}
+	}
+
+	/// Whether a live surface alerts for it, its pane being in `state` now: a
+	/// wait only while it lasts, a turn that failed whatever its program does
+	/// since, one that finished never.
+	pub(super) const fn alerts(self, state: AttentionState) -> bool {
+		match self {
+			Self::NeedsYou => matches!(state, AttentionState::Waiting),
+			Self::Failed => true,
+			Self::Finished | Self::Clear => false,
 		}
 	}
 
@@ -180,11 +192,11 @@ pub(super) fn surface_message(
 			event: post.event,
 			seq,
 			state,
-			alert: post.alert,
+			call: post.call,
 			urgent: post.urgent(),
 			stale_s: live::STALE_S,
 			dismiss_s: post.dismiss_s,
 		},
-		expires: now + post.life(),
+		expires: post.expires(now),
 	})
 }

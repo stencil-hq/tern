@@ -1,6 +1,7 @@
 //! Protobuf conversions for the shared value types.
 
 use super::*;
+use crate::settings::agents::TurnAlerts;
 
 /// Mouse buttons by their value on the wire ([`request::MouseButton`],
 /// `MOUSE_BUTTON_NONE` left out).
@@ -719,8 +720,9 @@ impl From<&PushGrant> for pb::PushGrant {
 			key:      Bytes::copy_from_slice(&grant.key),
 			device:   grant.device.clone(),
 			needs:    grant.needs,
-			turns:    grant.turns,
+			turns:    grant.turns.finished(),
 			activity: grant.activity,
+			failures: grant.turns.failed(),
 		}
 	}
 }
@@ -736,7 +738,11 @@ impl TryFrom<pb::PushGrant> for PushGrant {
 			key:      <[u8; 32]>::try_from(&pb.key[..]).map_err(|_| DecodeError::Malformed)?,
 			device:   pb.device,
 			needs:    pb.needs,
-			turns:    pb.turns,
+			turns:    match (pb.turns, pb.failures) {
+				(true, _) => TurnAlerts::All,
+				(false, true) => TurnAlerts::Failures,
+				(false, false) => TurnAlerts::Off,
+			},
 			activity: pb.activity,
 		})
 	}

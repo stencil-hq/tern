@@ -109,11 +109,16 @@ pub(super) struct Attention {
 	/// When its user last acted in it ([`acted_in`]); `None` since it asked
 	/// something else.
 	acted:    Option<Instant>,
+	/// What it waits for was answered on a phone's live surface: its program
+	/// may not have said so yet.
+	#[cfg(hosts)]
+	resolved: bool,
 	/// The question and permission overlays its chat showed.
 	overlays: Vec<Arc<str>>,
-	/// The states it entered since the push policy last looked, oldest
-	/// first, each with what it said of it ([`Attention::take_entered`]):
-	/// every change exactly once, however many one stretch of output made.
+	/// The states it entered since the push policy last looked, each once,
+	/// where it last entered it, oldest first, with what it said of it
+	/// ([`Attention::take_entered`]): however many changes one stretch of
+	/// output made, no turn that ended is lost to the work after it.
 	#[cfg(hosts)]
 	entered:  Vec<(AttentionState, String)>,
 	/// Which of its questions `approval` is: it counts every change of
@@ -129,11 +134,6 @@ pub(super) struct Attention {
 	began:    SystemTime,
 }
 
-/// The most state changes of a pane kept for the push policy's next look
-/// (the loop looks every turn); the oldest of more are dropped.
-#[cfg(hosts)]
-const MAX_ENTERED: usize = 8;
-
 impl Attention {
 	/// A pane whose program said nothing yet.
 	pub(super) fn new() -> Self {
@@ -145,6 +145,8 @@ impl Attention {
 			prompt:                 None,
 			noticed:                false,
 			acted:                  None,
+			#[cfg(hosts)]
+			resolved:               false,
 			overlays:               Vec::new(),
 			#[cfg(hosts)]
 			entered:                Vec::new(),
@@ -179,6 +181,24 @@ impl Attention {
 		self.state
 	}
 
+	/// What it is doing as far as it calls for its user: a wait they answered
+	/// ([`Attention::resolve`]) counts as work until its program says more.
+	#[cfg(hosts)]
+	pub(super) const fn calling(&self) -> AttentionState {
+		if self.resolved {
+			AttentionState::Working
+		} else {
+			self.state
+		}
+	}
+
+	/// What it waits for was answered on a phone's live surface. What it asks
+	/// next is a new wait, whether its status says so or not.
+	#[cfg(hosts)]
+	pub(super) const fn resolve(&mut self) {
+		self.resolved = matches!(self.state, AttentionState::Waiting);
+	}
+
 	/// What its status reports alone say it is doing.
 	pub(super) const fn status(&self) -> AttentionState {
 		self.status
@@ -196,8 +216,8 @@ impl Attention {
 		!self.entered.is_empty()
 	}
 
-	/// The states it entered since the last call, oldest first, each with
-	/// what it said of it.
+	/// The states it entered since the last call, each once, where it last
+	/// entered it, oldest first, with what it said of it.
 	#[cfg(hosts)]
 	pub(super) fn take_entered(&mut self) -> Vec<(AttentionState, String)> {
 		std::mem::take(&mut self.entered)
@@ -226,7 +246,7 @@ impl Attention {
 		if state == AttentionState::Waiting && (update.entered || message != self.message) {
 			self.acted = None;
 		}
-		if update.entered && self.state == state {
+		if self.state == state && (update.entered || self.asks_next(&message)) {
 			self.transition(state, &message);
 		}
 		self.enter(state, message, false);
@@ -309,6 +329,25 @@ impl Attention {
 			self.question += 1;
 		}
 		self.prompt = prompt;
+		#[cfg(hosts)]
+		if asks_anew && self.resolved {
+			let message = std::mem::take(&mut self.message);
+			self.transition(self.state, &message);
+			self.message = message;
+		}
+	}
+
+	/// Whether `message`, reported while it waits, asks something else than
+	/// what was answered ([`Attention::resolve`]).
+	#[cfg(hosts)]
+	fn asks_next(&self, message: &str) -> bool {
+		self.resolved && !message.is_empty() && message != self.message
+	}
+
+	/// Nothing answers its waits where no phone's grant is kept.
+	#[cfg(not(hosts))]
+	const fn asks_next(&self, _: &str) -> bool {
+		false
 	}
 
 	/// It is in `state` from now on (since before, when it already was),
@@ -328,10 +367,9 @@ impl Attention {
 		self.since = Instant::now();
 		#[cfg(hosts)]
 		{
-			if self.entered.len() == MAX_ENTERED {
-				self.entered.remove(0);
-			}
+			self.entered.retain(|(earlier, _)| *earlier != state);
 			self.entered.push((state, message.to_owned()));
+			self.resolved = false;
 			self.question += 1;
 			self.began = SystemTime::now();
 		}
