@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- On Android 13 and later, the screen jumped to its new height before the keyboard had slid in or out instead of moving with it
+
 ## 1.0.4
 
 ### Added

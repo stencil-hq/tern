@@ -393,6 +393,30 @@ impl Screen {
 		self.ahead_resized();
 	}
 
+	/// How many rows, from the top of the screen, a resize to another height
+	/// keeps together: the content and the cursor's row. A shorter screen
+	/// scrolls what it has no room for off its top, so a view shrinking frame
+	/// by frame can slide its rows up by as much before the resize. 0 on the
+	/// alternate screen, which is cut at its foot instead.
+	#[must_use]
+	pub fn resize_foot(&self) -> usize {
+		if self.alt_screen() {
+			return 0;
+		}
+		let cursor = self.cursor.row;
+		if self.current_prompt().is_some() {
+			return cursor + 1;
+		}
+		let track = [
+			self.vt.saved[0].map_or_default(|saved| (saved.cursor.row, saved.cursor.col)),
+			(cursor, self.cursor.col),
+		];
+		let content = reflow::content_rows(self.grid.iter());
+		let end = reflow::content_end(content, &track, |row| self.grid.get(row));
+		// A cursor below the content waits on the row after it.
+		end + usize::from(cursor >= end)
+	}
+
 	/// Takes the rows of the prompt the cursor is on out of the grid, blanking
 	/// them, and reports how many of them were above the cursor; nothing
 	/// without a

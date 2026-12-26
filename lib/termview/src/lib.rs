@@ -1195,6 +1195,10 @@ struct Sizing {
 	/// The element's height as last fitted (px): the dock rides its bottom
 	/// edge, so the content above it moves with every px, not whole rows.
 	box_h:        f32,
+	/// Height the element is about to gain (px, [`Grid::set_growth`]).
+	growth:       f32,
+	/// How far the cells are slid up in it (px, [`Grid::ride`]).
+	ride:         f32,
 	/// Requested width before clamping to the latest pane size.
 	aside_want:   Option<f32>,
 	/// Width reserved at the right edge for a sheet in the layer (px,

@@ -23,8 +23,7 @@ fn overscroll(ui: &mut Document, grid: &mut Grid, ev: &Event, delta: f32, past: 
 		Pull::Coast => grid.scrolling.settle.is_none(),
 	};
 	ui.remove_class(grid.body, "settle");
-	ui.style(grid.body)
-		.set(P::Transform, Transform::translate_y(grid.scrolling.band.over));
+	grid.shift(ui);
 	if !restart {
 		return;
 	}
@@ -44,8 +43,7 @@ fn overscroll(ui: &mut Document, grid: &mut Grid, ev: &Event, delta: f32, past: 
 /// Eases the cells back to rest (the band was just released).
 fn spring_back(ui: &mut Document, grid: &Grid) {
 	ui.add_class(grid.body, "settle");
-	ui.style(grid.body)
-		.set(P::Transform, Transform::translate_y(0.0));
+	grid.shift(ui);
 }
 
 /// A frame's step of a flick's [`Coast`]: the travel its decaying speed

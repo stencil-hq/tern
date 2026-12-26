@@ -16,6 +16,48 @@ impl Grid {
 		self.fit_aside(ui, pane);
 	}
 
+	/// Has [`Grid::fit`] size the terminal as if the pane were `px` taller
+	/// already: one that grows frame by frame takes its final rows at once,
+	/// those past its foot out of sight until it gets there. 0 for a pane at
+	/// rest.
+	pub const fn set_growth(&mut self, px: f32) {
+		self.sizing.growth = px;
+	}
+
+	/// Slides the cells of a pane whose foot rises over them frame by frame,
+	/// its height `travel` px (negative) from where it rests, while `term`
+	/// keeps its rows: the last ones stay on the foot, and by the end as many
+	/// are out at the top as the shorter screen scrolls off. A pane turning
+	/// round (`travel` positive) lets them back down; `None` is one at rest.
+	pub fn ride(&mut self, ui: &mut Document, term: Option<&Terminal>, travel: Option<f32>) {
+		let px = self.ride_at(term, travel).unwrap_or_default();
+		if px.to_bits() != self.sizing.ride.to_bits() {
+			self.sizing.ride = px;
+			ui.remove_class(self.body, "settle");
+			self.shift(ui);
+		}
+	}
+
+	/// How far up the cells ride `travel` px from rest ([`Grid::ride`]).
+	fn ride_at(&self, term: Option<&Terminal>, travel: Option<f32>) -> Option<f32> {
+		let (foot, travel) = (term?.screen().resize_foot(), travel?);
+		let (m, size) = (self.sizing.metrics?, self.sizing.size?);
+		let (_, rows) = grid_size(size.w, size.h + travel, m, self.options.padding)?;
+		let px = ridden(foot, rows, m.h, travel);
+		Some(if travel > 0.0 {
+			px.min(self.sizing.ride)
+		} else {
+			px
+		})
+	}
+
+	/// Puts the cells where the rubber band and [`Grid::ride`] have them.
+	pub(crate) fn shift(&self, ui: &mut Document) {
+		let y = self.scrolling.band.over - self.sizing.ride;
+		ui.style(self.body)
+			.set(P::Transform, Transform::translate_y(y));
+	}
+
 	/// Apply the same cap on the first layout and whenever the pane resizes.
 	fn fit_aside(&mut self, ui: &mut Document, pane: f32) {
 		let w = self
@@ -180,7 +222,8 @@ impl Grid {
 			return Fit::default();
 		};
 		self.fit_aside(ui, w);
-		let Some((cols, rows)) = grid_size(w - self.sizing.aside, h, m, self.options.padding) else {
+		let (w, h) = (w - self.sizing.aside, h + self.sizing.growth);
+		let Some((cols, rows)) = grid_size(w, h, m, self.options.padding) else {
 			return Fit::default();
 		};
 		let moved = self.fit_viewport(ui).draw || refit;
@@ -247,6 +290,14 @@ impl Resize {
 			term.resize_interactive(self.cols, self.rows, self.cell, false);
 		}
 	}
+}
+
+/// How far up (px) `foot` rows of `row_h` px ride ([`Grid::ride`]) in a pane
+/// `travel` px from the height that holds `rows`.
+pub fn ridden(foot: usize, rows: u16, row_h: f32, travel: f32) -> f32 {
+	#[expect(clippy::cast_precision_loss, reason = "rows of a screen")]
+	let past = foot as f32 - f32::from(rows);
+	past.mul_add(row_h, travel).max(0.0)
 }
 
 /// The columns × rows of `m`-sized cells that fit a `w`×`h` element minus

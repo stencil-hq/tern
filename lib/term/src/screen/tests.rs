@@ -596,6 +596,29 @@ fn row_stamp_stays_stable_for_untouched_rows_while_another_row_updates() {
 }
 
 #[test]
+fn resize_foot_foretells_the_rows_a_shorter_screen_scrolls_off() {
+	let cases = [
+		("full", "a\r\nb\r\nc\r\nd\r\ne\r\nf"),
+		("blank below", "a\r\nb"),
+		("a line just begun", "a\r\nb\r\nc\r\nd\r\n"),
+		("the cursor below the content", "a\r\nb\x1b[6;3H"),
+		("the cursor above the last row", "a\r\nb\r\nc\r\nd\r\ne\x1b[2;1H"),
+		("a prompt its shell redraws", "a\r\nb\r\nc\r\n\x1b]133;A\x07$ \r\n\r\nmenu\x1b[4;3H"),
+		("scrolled", "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh"),
+		("alternate", "\x1b[?1049ha\r\nb\r\nc\r\nd\r\ne\r\nf"),
+	];
+	for (name, input) in cases {
+		for rows in 1..=6 {
+			let mut s = screen(6, 6, input);
+			let (foot, before) = (s.resize_foot(), s.history_len());
+			s.resize(6, rows);
+			let off = foot.saturating_sub(usize::from(rows));
+			assert_eq!(s.history_len() - before, off, "{name}, 6 rows to {rows}");
+		}
+	}
+}
+
+#[test]
 fn resize_interactive_defers_cold_pages_and_settles_identical_to_eager() {
 	let mut a = Screen::with_config(40, 10, Config { scrollback_lines: 2000, ..Config::default() });
 	let mut b = Screen::with_config(40, 10, Config { scrollback_lines: 2000, ..Config::default() });

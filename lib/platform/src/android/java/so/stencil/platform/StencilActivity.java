@@ -39,7 +39,10 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.view.WindowManager;
+import android.view.animation.AnimationUtils;
+import android.view.animation.Interpolator;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CorrectionInfo;
 import android.view.inputmethod.EditorInfo;
@@ -60,6 +63,7 @@ import java.io.InputStream;
 import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 
 /**
  * NativeActivity's surface and input queue, with an editor only for IME input, the
@@ -169,6 +173,13 @@ public final class StencilActivity extends NativeActivity {
     private static native void nativeInsets(
             boolean keyboardVisible, int backGestureLeft, int backGestureRight);
 
+    /**
+     * What the window's foot keeps clear of while the keyboard slides, in pixels; -1 once
+     * it has landed. `rest` is what it will keep clear of then; -1 where the system has
+     * already laid the window out for that.
+     */
+    private static native void nativeKeyboardSlide(int foot, int rest);
+
     private static native void nativeOpenUrl(String url);
 
     private static native void nativeReceived(String[] paths);
@@ -271,6 +282,12 @@ public final class StencilActivity extends NativeActivity {
             backGestureRight = right;
             nativeInsets(keyboard, left, right);
         });
+        // Android 12 never shows the keyboard of a window that follows it but draws
+        // without the system's renderer, as this one does: it queues the keyboard's
+        // moves for a frame that does not come.
+        if (Build.VERSION.SDK_INT >= 33) {
+            decor.setWindowInsetsAnimationCallback(new KeyboardSlide(decor));
+        }
         applyTextInput(true);
         // A recreated activity or a launch from Recents carries the link it
         // already opened.
@@ -278,6 +295,140 @@ public final class StencilActivity extends NativeActivity {
             forwardUrl(getIntent());
             forwardReceived(getIntent());
             forwardClick(getIntent());
+        }
+    }
+
+    /**
+     * Follows the software keyboard as it slides (Android 13 and later). The system lays
+     * the window out for the keyboard's resting place before it moves; native code keeps
+     * the window's foot on the moving keyboard instead, until it lands.
+     */
+    private static final class KeyboardSlide extends WindowInsetsAnimation.Callback {
+        // How far the window goes ahead of the keyboard on its way down, in ms. The window's
+        // frames show a little later than the keyboard's own: on its way up the keyboard
+        // hides that, on its way down a gap would open between them.
+        private static final int LEAD = 30;
+        // Display frames to wait for the inset a slide up left out.
+        private static final int PATIENCE = 30;
+
+        private final View decor;
+        // The slide under way, once prepared.
+        private WindowInsetsAnimation slide;
+        // The keyboard's inset at rest, hidden and shown; the slide goes up.
+        private int low;
+        private int high;
+        private boolean rising;
+        // The keyboard's inset a frame ago, and that frame's time in ms.
+        private int before;
+        private long time;
+        // The keyboard's inset when it last rested, and the window's height then.
+        private boolean resting = true;
+        private int rest;
+        private int room;
+        // What the slide up under way leaves out of that inset. Gboard on Android 17,
+        // reopened, slides in with a fraction of its inset (145 of 1044 px on a Pixel 10
+        // Pro) and has all of it only once it has landed. A floating keyboard has none,
+        // and nothing is missing.
+        private int missing;
+        private int patience;
+
+        KeyboardSlide(View decor) {
+            super(DISPATCH_MODE_CONTINUE_ON_SUBTREE);
+            this.decor = decor;
+        }
+
+        @Override
+        public void onPrepare(WindowInsetsAnimation animation) {
+            WindowInsets insets = decor.getRootWindowInsets();
+            if ((animation.getTypeMask() & WindowInsets.Type.ime()) == 0 || insets == null) {
+                return;
+            }
+            slide = animation;
+            int keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            if (resting && keyboard > 0) {
+                rest = keyboard;
+                room = decor.getHeight();
+            }
+            resting = false;
+            missing = 0;
+            follow(insets, keyboard);
+        }
+
+        @Override
+        public WindowInsetsAnimation.Bounds onStart(
+                WindowInsetsAnimation animation, WindowInsetsAnimation.Bounds bounds) {
+            WindowInsets insets = decor.getRootWindowInsets();
+            if (animation == slide && insets != null) {
+                low = bounds.getLowerBound().bottom;
+                high = bounds.getUpperBound().bottom;
+                rising = insets.isVisible(WindowInsets.Type.ime());
+                if (Build.VERSION.SDK_INT >= 37 && rising && high > 0 && high < rest / 2
+                        && room == decor.getHeight()) {
+                    missing = rest - high;
+                }
+                time = 0;
+            }
+            return bounds;
+        }
+
+        @Override
+        public WindowInsets onProgress(
+                WindowInsets insets, List<WindowInsetsAnimation> running) {
+            if (slide == null || !running.contains(slide)) {
+                return insets;
+            }
+            int keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
+            follow(insets, rising ? keyboard : ahead(keyboard));
+            return insets;
+        }
+
+        // Where the keyboard on its way down will be in LEAD ms.
+        private int ahead(int keyboard) {
+            Interpolator curve = slide.getInterpolator();
+            long ms = slide.getDurationMillis();
+            if (curve != null && ms > 0) {
+                float gone = curve.getInterpolation(
+                        Math.min(slide.getFraction() + LEAD / (float) ms, 1));
+                return Math.round(high + (low - high) * gone);
+            }
+            // A back swipe's slide tells neither: the keyboard goes on as fast as it went
+            // since the last frame.
+            long now = AnimationUtils.currentAnimationTimeMillis();
+            float speed = (keyboard - before) / (float) Math.max(now - time, 1);
+            before = keyboard;
+            time = now;
+            return Math.max(low, keyboard + Math.round(Math.min(speed, 0) * LEAD));
+        }
+
+        @Override
+        public void onEnd(WindowInsetsAnimation animation) {
+            if (animation != slide) {
+                return;
+            }
+            slide = null;
+            patience = missing > 0 ? PATIENCE : 0;
+            decor.post(this::land);
+        }
+
+        private void land() {
+            // A slide that turns around ends the one before just before it prepares.
+            if (slide != null || resting) {
+                return;
+            }
+            WindowInsets insets = decor.getRootWindowInsets();
+            if (patience-- > 0 && insets != null
+                    && insets.getInsets(WindowInsets.Type.ime()).bottom == high) {
+                decor.postOnAnimation(this::land);
+                return;
+            }
+            resting = true;
+            nativeKeyboardSlide(-1, -1);
+        }
+
+        private void follow(WindowInsets insets, int keyboard) {
+            int bars = insets.getInsets(WindowInsets.Type.systemBars()).bottom;
+            nativeKeyboardSlide(Math.max(keyboard + missing, bars),
+                    missing > 0 ? Math.max(rest, bars) : -1);
         }
     }
 

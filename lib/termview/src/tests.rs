@@ -8,7 +8,11 @@ use stencil_ui::{
 };
 
 use super::{
-	fit::grid_size, pointer::grab_hover, typing::commits_as_paste, wheel::in_dock_scroller, *,
+	fit::{grid_size, ridden},
+	pointer::grab_hover,
+	typing::commits_as_paste,
+	wheel::in_dock_scroller,
+	*,
 };
 
 fn empty_source() -> TermSource {
@@ -807,6 +811,23 @@ fn grid_size_fits_whole_cells_inside_the_padding() {
 	assert_eq!(grid_size(10.0, 10.0, m, pad), Some((2, 1)));
 	// Less padding fits more.
 	assert_eq!(grid_size(w, h, m, Vec2::new(10.0, 4.0)), Some((81, 24)));
+}
+
+#[test]
+fn cells_ride_a_rising_foot_to_where_the_shorter_screen_has_them() {
+	let ride = |foot, rows, travel| ridden(foot, rows, 17.0, travel);
+	// A full screen's last row keeps to the foot from the first px to the
+	// last, where the 19 rows it has no room for are out at the top.
+	assert_eq!(ride(46, 27, -19.0 * 17.0), 0.0);
+	assert_eq!(ride(46, 27, -100.0), 223.0);
+	assert_eq!(ride(46, 27, 0.0), 19.0 * 17.0);
+	// Rows that end higher up wait until the foot reaches them.
+	assert_eq!(ride(30, 27, -100.0), 0.0);
+	assert_eq!(ride(30, 27, -1.0), 50.0);
+	// Rows that fit stay where they are.
+	assert_eq!(ride(20, 27, 0.0), 0.0);
+	// Turned round on the way, they follow the foot back down.
+	assert_eq!(ride(46, 46, 100.0), 100.0);
 }
 
 #[test]

@@ -1835,6 +1835,44 @@ fn shrinking_grid_resizes_once_when_the_split_lands() {
 	assert_eq!(widths, [initial, cols(&app)]);
 }
 
+/// A terminal the software keyboard covers keeps its rows until the keyboard
+/// has landed; one it uncovers takes its final rows as the keyboard sets off.
+#[test]
+fn a_sliding_keyboard_resizes_a_terminal_once_each_way() {
+	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	app.session.set_wake(stencil_thread::Wake::Noop);
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	app.render();
+	frame_at(&mut app, 0.0);
+	frame_at(&mut app, 1000.0);
+	let id = app.session.focus_id().unwrap();
+	let mut now = 1000.0;
+	// The terminal's rows at each height of a slide, then at rest.
+	let mut slide = |heights: [f32; 4]| {
+		app.stage.landing = Some(heights[3]);
+		let mut rows = Vec::new();
+		for height in heights.map(Some).into_iter().chain([None]) {
+			match height {
+				Some(height) => app.ui.set_viewport(1280.0, height, 1.0),
+				None => app.stage.landing = None,
+			}
+			app.render();
+			now += 8.0;
+			frame_at(&mut app, now);
+			let term = app.session.pane(id).unwrap().term.as_ref().unwrap();
+			rows.push(term.screen().rows());
+		}
+		rows
+	};
+	let covered = slide([800.0, 700.0, 600.0, 500.0]);
+	let uncovered = slide([500.0, 600.0, 700.0, 800.0]);
+	let (tall, short) = (covered[0], covered[4]);
+	assert!(short < tall);
+	assert_eq!(covered, [tall, tall, tall, tall, short]);
+	assert_eq!(uncovered, [tall; 5]);
+}
+
 /// Moving the keys from one chat to another opens the new one's composer at
 /// once and folds the old one's in the next frame: no frame restyles both. Back
 /// before that frame, the first never folds.

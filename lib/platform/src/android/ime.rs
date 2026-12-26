@@ -100,10 +100,39 @@ static MEMORY_SHORT: AtomicBool = AtomicBool::new(false);
 /// activity last pushed them (zero with button navigation).
 static BACK_INSETS: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 
+/// What the window's foot keeps clear of while the software keyboard slides,
+/// in device pixels, as the activity last pushed it; −1 while it rests.
+static KEYBOARD_SLIDE: AtomicI32 = AtomicI32::new(-1);
+
+/// What it will keep clear of once the keyboard has landed, where the system
+/// has not laid the window out for that; −1 where it has.
+static KEYBOARD_REST: AtomicI32 = AtomicI32::new(-1);
+
+/// [`KEYBOARD_SLIDE`] changed since the native loop last looked
+/// ([`keyboard_slid`]).
+static KEYBOARD_SLID: AtomicBool = AtomicBool::new(false);
+
 /// Actual software keyboard visibility, not a stale show request after the
 /// system hid it.
 pub(super) fn keyboard_visible() -> bool {
 	KEYBOARD_VISIBLE.load(Ordering::Relaxed)
+}
+
+/// What the window's foot keeps clear of while the software keyboard slides
+/// in or out, in device pixels; `None` while it rests.
+pub(super) fn keyboard_slide() -> Option<i32> {
+	Some(KEYBOARD_SLIDE.load(Ordering::Acquire)).filter(|foot| *foot >= 0)
+}
+
+/// What it will keep clear of once the keyboard sliding in has landed, where
+/// the content rectangle does not tell yet.
+pub(super) fn keyboard_rest() -> Option<i32> {
+	Some(KEYBOARD_REST.load(Ordering::Acquire)).filter(|foot| *foot >= 0)
+}
+
+/// Whether the keyboard moved or landed since the last call.
+pub(super) fn keyboard_slid() -> bool {
+	KEYBOARD_SLID.swap(false, Ordering::AcqRel)
 }
 
 /// The system Back gesture's `[left, right]` insets in device pixels.
@@ -175,11 +204,12 @@ impl Ime {
 			// borrow neither deletes it nor escapes the attachment.
 			let object = unsafe { JObject::from_raw(env, activity.activity_as_ptr().cast()) };
 			let class = env.get_object_class(&object)?;
-			// SAFETY: nativeEdit, nativeInsets, nativeOpenUrl,
-			// nativeReceived and nativeMemoryShort are static and their Java
-			// signatures exactly match native_edit's, native_insets',
-			// native_open_url's, native_received's and native_memory_short's
-			// JNI arguments and void returns.
+			// SAFETY: nativeEdit, nativeInsets, nativeKeyboardSlide,
+			// nativeOpenUrl, nativeReceived and nativeMemoryShort are static
+			// and their Java signatures exactly match native_edit's,
+			// native_insets', native_keyboard_slide's, native_open_url's,
+			// native_received's and native_memory_short's JNI arguments and
+			// void returns.
 			unsafe {
 				env.register_native_methods(class, &[
 					NativeMethod::from_raw_parts(
@@ -191,6 +221,11 @@ impl Ime {
 						jni_str!("nativeInsets"),
 						jni_str!("(ZII)V"),
 						native_insets as *mut c_void,
+					),
+					NativeMethod::from_raw_parts(
+						jni_str!("nativeKeyboardSlide"),
+						jni_str!("(II)V"),
+						native_keyboard_slide as *mut c_void,
 					),
 					NativeMethod::from_raw_parts(
 						jni_str!("nativeOpenUrl"),
@@ -521,4 +556,22 @@ extern "system" fn native_insets<'local>(
 	KEYBOARD_VISIBLE.store(keyboard, Ordering::Relaxed);
 	BACK_INSETS[0].store(left, Ordering::Relaxed);
 	BACK_INSETS[1].store(right, Ordering::Relaxed);
+}
+
+/// Called only by StencilActivity.nativeKeyboardSlide on its UI thread, once
+/// per display frame while the software keyboard slides and once it lands.
+extern "system" fn native_keyboard_slide<'local>(
+	_env: EnvUnowned<'local>,
+	_class: JClass<'local>,
+	foot: jint,
+	rest: jint,
+) {
+	let turned = KEYBOARD_REST.swap(rest, Ordering::AcqRel) != rest;
+	let moved = KEYBOARD_SLIDE.swap(foot, Ordering::AcqRel) != foot;
+	if (turned || moved)
+		&& let Some(bridge) = BRIDGE.get()
+	{
+		KEYBOARD_SLID.store(true, Ordering::Release);
+		bridge.wake.wake();
+	}
 }

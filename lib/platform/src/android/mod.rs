@@ -13,7 +13,9 @@
 //! screen, under a permission dialog or in picture-in-picture still
 //! animates. `NativeActivity`'s surface includes the system
 //! bars; its content rectangle defines the visible view inside that surface
-//! and above the software keyboard (`adjustResize`).
+//! and above the software keyboard (`adjustResize`), whose slide in and out
+//! the view follows frame by frame from Android 13 on
+//! (`WindowInsetsAnimation`).
 //!
 //! Input: fingers and styluses are touch and pen pointers through the iOS
 //! host's gesture recognizer (a second finger pinches or swipes unless the
@@ -477,7 +479,12 @@ impl State {
 		} else if previous != [0, 0] && previous != surface {
 			self.content_valid.set(false);
 		}
-		let rect = self.activity.content_rect();
+		let mut rect = self.activity.content_rect();
+		// While the keyboard slides, the rectangle already is the one for its
+		// resting place.
+		if let Some(foot) = ime::keyboard_slide() {
+			rect.bottom = surface[1] as i32 - foot;
+		}
 		let valid = self.content_valid.get()
 			&& rect.left >= 0
 			&& rect.top >= 0
@@ -533,6 +540,11 @@ struct Looper {
 	phase:    Option<AppPhase>,
 	/// The surface, content rectangle and scale last reported.
 	reported: Option<([u32; 2], [u32; 4], f64)>,
+	/// When the sliding software keyboard last moved; `None` while it rests.
+	slide:    Option<f64>,
+	/// Where it comes to rest, when the content rectangle does not tell yet
+	/// ([`ime::keyboard_rest`]).
+	rest:     Option<i32>,
 	/// The activity was not destroyed.
 	running:  bool,
 }
@@ -557,6 +569,8 @@ pub fn run(options: WindowOptions, app: Box<dyn App>) -> ! {
 		attached: false,
 		phase: None,
 		reported: None,
+		slide: None,
+		rest: None,
 		running: true,
 	};
 	while looper.running {
@@ -574,6 +588,9 @@ impl Looper {
 	fn turn(&mut self) {
 		let activity = self.state.activity.clone();
 		activity.poll_events(self.timeout(), |event| self.poll_event(event));
+		if ime::keyboard_slid() {
+			self.keyboard_slid();
+		}
 		// The looper may return for something else with a wake queued (the
 		// camera's callbacks run on this thread); while the flag stays set,
 		// no proxy wakes the looper again.
@@ -605,6 +622,7 @@ impl Looper {
 		}
 		if let Some(time) = self.state.frames.take()
 			&& self.state.frame.get()
+			&& !self.sliding()
 			&& self
 				.state
 				.frame_gate
@@ -619,6 +637,30 @@ impl Looper {
 		if self.state.frame.get() {
 			self.state.frames.request();
 		}
+	}
+
+	/// The software keyboard set off, moved on or landed: the content's foot
+	/// follows it, drawn at once. The app hears of the first and the last
+	/// ([`Host::landing_height`]) on a turn of their own, as neither need move
+	/// anything.
+	fn keyboard_slid(&mut self) {
+		let slide = ime::keyboard_slide().map(|_| now());
+		let rest = ime::keyboard_rest();
+		let turned = slide.is_some() != self.slide.is_some() || rest != self.rest;
+		self.slide = slide;
+		self.rest = rest;
+		if turned && self.attached {
+			self.app.wake(&mut self.host);
+		}
+		self.measure(false);
+	}
+
+	/// The keyboard slides, and its steps draw the frames
+	/// ([`Self::keyboard_slid`]): a display callback would draw each of them
+	/// twice. False once it rests or stands still under the user's finger.
+	fn sliding(&self) -> bool {
+		let frame = self.state.frames.period() as f64 / 1e9;
+		self.slide.is_some_and(|at| now() - at < frame * 2.5)
 	}
 
 	/// No zero-timeout loop while a display callback is pending: the looper
