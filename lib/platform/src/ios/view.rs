@@ -7,7 +7,7 @@
 //! [`Document`]), the row of keys above the keyboard, and it dispatches
 //! everything to the [`App`].
 //!
-//! The view stays first responder so hardware keys always arrive; the
+//! The view normally stays first responder for hardware keys. Its
 //! software keyboard shows only while a field is focused and the user
 //! tapped since with a finger, or with Apple Pencil while the system expects
 //! no handwriting (an empty `inputView` hides it otherwise): a pan or a long
@@ -1297,10 +1297,10 @@ impl StencilView {
 		self.ivars().text_fields.borrow().clone()
 	}
 
-	/// `inputView`: none (the system keyboard) while the keyboard is
-	/// wanted, else an empty view that hides it.
+	/// `inputView`: an empty view only to hide our own keyboard. UIKit
+	/// also walks the responder chain when a web view's field returns nil.
 	fn keyboard_input_view(&self) -> Option<Retained<UIView>> {
-		if self.ivars().keyboard.get() {
+		if !self.withholds_keyboard() {
 			return None;
 		}
 		let empty = self.ivars().no_keyboard.get_or_init(|| {
@@ -1311,10 +1311,10 @@ impl StencilView {
 		Some(empty.clone())
 	}
 
-	/// `inputAccessoryView`: the key row while the keyboard shows.
+	/// `inputAccessoryView`: the key row for our keyboard, never a subview's.
 	fn keyboard_accessory_view(&self) -> Option<Retained<UIView>> {
 		let iv = self.ivars();
-		if !iv.keyboard.get() {
+		if !should_show_key_row(self.is_first_responder(), iv.keyboard.get()) {
 			return None;
 		}
 		iv.key_row
@@ -2386,20 +2386,25 @@ impl StencilView {
 		}
 	}
 
-	/// Whether the view, first responder, holds the software keyboard back
-	/// (its empty `inputView`): no keyboard of the app's is up then, whatever
-	/// frame UIKit last reported for one. A web view's keyboard (it is first
-	/// responder instead) and the system's own hiding stay UIKit's to report.
-	pub(crate) fn withholds_keyboard(&self) -> bool {
+	/// Whether this view itself is first responder, not a view inside it.
+	fn is_first_responder(&self) -> bool {
 		// SAFETY: `isFirstResponder` takes nothing and returns a BOOL.
-		let first: bool = unsafe { msg_send![self, isFirstResponder] };
-		first && !self.ivars().keyboard.get()
+		unsafe { msg_send![self, isFirstResponder] }
 	}
 
-	/// Has UIKit fetch `inputView` and `inputAccessoryView` again.
+	/// Whether the view hides the keyboard with its empty `inputView`.
+	/// Only then can layout ignore the keyboard frame UIKit last reported.
+	pub(crate) fn withholds_keyboard(&self) -> bool {
+		should_withhold_keyboard(self.is_first_responder(), self.ivars().keyboard.get())
+	}
+
+	/// Has UIKit fetch this view's input views again only while it is
+	/// first responder, leaving a subview's keyboard alone.
 	fn reload_input_views(&self) {
-		// SAFETY: `reloadInputViews` takes nothing.
-		let _: () = unsafe { msg_send![self, reloadInputViews] };
+		if self.is_first_responder() {
+			// SAFETY: `reloadInputViews` takes nothing.
+			let _: () = unsafe { msg_send![self, reloadInputViews] };
+		}
 	}
 
 	/// Touches began, ended or were canceled: one by one through the finger
@@ -2987,6 +2992,16 @@ impl StencilView {
 	}
 }
 
+/// Whether the view should supply its empty `inputView`.
+const fn should_withhold_keyboard(first_responder: bool, keyboard: bool) -> bool {
+	first_responder && !keyboard
+}
+
+/// Whether the view should offer its key row above the keyboard.
+const fn should_show_key_row(first_responder: bool, keyboard: bool) -> bool {
+	first_responder && keyboard
+}
+
 /// Whether a tap of `kind` brings the software keyboard up over a focused
 /// field: a finger's does, Apple Pencil's only while the system expects no
 /// handwriting (with Scribble on, a pencil tap on a field waits for
@@ -3084,4 +3099,26 @@ fn edit_action(action: Sel) -> Option<EditCommand> {
 		a if a == sel!(selectAll:) => EditCommand::SelectAll,
 		_ => return None,
 	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{should_show_key_row, should_withhold_keyboard};
+
+	#[test]
+	fn web_view_focus_leaves_keyboard_and_key_row_alone() {
+		for keyboard in [false, true] {
+			assert!(!should_withhold_keyboard(false, keyboard));
+			assert!(!should_show_key_row(false, keyboard));
+		}
+	}
+
+	#[test]
+	fn stencil_view_focus_uses_keyboard_flag() {
+		assert!(should_withhold_keyboard(true, false));
+		assert!(!should_show_key_row(true, false));
+
+		assert!(!should_withhold_keyboard(true, true));
+		assert!(should_show_key_row(true, true));
+	}
 }
