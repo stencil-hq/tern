@@ -1830,6 +1830,101 @@ fn ime_preedit_then_commit() {
 	assert_eq!(app.log, ["input"]);
 }
 
+/// Logs `node`'s composition events with the marked text their handlers read.
+fn log_composition(app: &mut App, node: NodeId) {
+	for kind in
+		[EventKind::CompositionStart, EventKind::CompositionUpdate, EventKind::CompositionEnd]
+	{
+		app.ui
+			.on(node, kind, move |doc: &mut Document, event: &mut Event| {
+				let marked = doc.node(event.target).input().preedit();
+				let marked = marked.map_or("-", |p| p.text.as_str());
+				push_log(doc, format!("{} {marked}", kind.dom_name()));
+			});
+	}
+}
+
+fn compose(app: &mut App, text: &str) {
+	send(app, InputEvent::Preedit { text: text.into(), cursor: None }, None);
+}
+
+#[test]
+fn a_fields_composition_fires_start_updates_and_end() {
+	for tag in [Tag::Input, Tag::Textarea] {
+		let mut app = app();
+		let body = app.ui.body();
+		let field = el(&mut app, body, tag);
+		app.ui.set_input_value(field, "old");
+		app.ui.focus(field);
+		app.ui.dispatch_pending();
+		// Listening on an ancestor: the events bubble.
+		log_composition(&mut app, body);
+		log(&mut app, field, EventKind::Input, "input");
+		// An editor around the field must not take the composition as its own.
+		log(&mut app, body, EventKind::BeforeInput, "beforeinput");
+
+		compose(&mut app, "");
+		assert!(app.log.is_empty(), "nothing was composing");
+
+		app.ui.select_input(field);
+		compose(&mut app, "n");
+		assert_eq!(
+			app.log,
+			["compositionstart n", "input", "compositionupdate n"],
+			"the first marked text replaces the selection"
+		);
+		app.log.clear();
+		compose(&mut app, "ni");
+		compose(&mut app, "");
+		assert_eq!(app.log, ["compositionupdate ni", "compositionend -"], "canceled");
+		app.log.clear();
+
+		compose(&mut app, "ni");
+		send(&mut app, InputEvent::Text("你".into()), None);
+		assert_eq!(app.log, [
+			"compositionstart ni",
+			"compositionupdate ni",
+			"compositionend -",
+			"input"
+		]);
+		assert_eq!(app.ui.input_value(field), "你");
+		app.log.clear();
+
+		app.ui.set_attr(field, "readonly", "");
+		compose(&mut app, "ni");
+		assert!(app.log.is_empty(), "a read-only field composes nothing");
+	}
+}
+
+#[test]
+fn a_composition_the_app_or_a_blur_drops_fires_one_end() {
+	let ends: [(&str, fn(&mut Document, NodeId)); 6] = [
+		("blur", |doc, _| doc.blur()),
+		("set_input_value", |doc, field| doc.set_input_value(field, "ab")),
+		("sync_input_value", |doc, field| doc.sync_input_value(field, "other draft", "ab")),
+		("replace_field_span", |doc, field| {
+			let span = doc.field_span(field, 0..1).expect("a span of the value");
+			assert!(doc.replace_field_span(field, span, "x"));
+		}),
+		("insert_input_text", |doc, field| doc.insert_input_text(field, "x")),
+		("commit_composition", |doc, field| assert!(doc.commit_composition(field))),
+	];
+	for (name, end) in ends {
+		let mut app = app();
+		let body = app.ui.body();
+		let field = el(&mut app, body, Tag::Input);
+		app.ui.sync_input_value(field, "draft", "ab");
+		app.ui.focus(field);
+		compose(&mut app, "ni");
+		log_composition(&mut app, field);
+		end(&mut app.ui, field);
+		app.ui.dispatch_pending();
+		assert_eq!(app.log, ["compositionend -"], "{name}");
+		compose(&mut app, "");
+		assert_eq!(app.log, ["compositionend -"], "{name}: the host's own end adds none");
+	}
+}
+
 #[test]
 fn keys_go_to_the_focused_field_and_are_left_to_the_host_unless_prevented() {
 	let (mut app, input) = field_app();

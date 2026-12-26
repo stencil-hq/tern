@@ -107,6 +107,20 @@ event_kinds! {
 	/// an assistive selection (`Event::before_input`). The handler applies
 	/// it and calls `Event::prevent`; bubbles.
 	BeforeInput = "beforeinput",
+	/// An input method began composing in a text field (DOM
+	/// `compositionstart`). The marked text is no part of the field's value
+	/// yet: handlers read it with `NodeInput::preedit`. Elements with an
+	/// `EditContext` get their composition as `BeforeInput` instead.
+	/// Bubbles.
+	CompositionStart = "compositionstart",
+	/// A text field's marked text or the input method's selection in it was
+	/// set (DOM `compositionupdate`), the first time right after
+	/// `CompositionStart`. Bubbles.
+	CompositionUpdate = "compositionupdate",
+	/// A text field's composition ended (DOM `compositionend`): committed
+	/// (the `Input` of the committed text follows), canceled, or dropped
+	/// because the field lost focus or the app replaced its text. Bubbles.
+	CompositionEnd = "compositionend",
 	/// Element gained focus (does not bubble).
 	Focus = "focus",
 	/// Element lost focus (does not bubble).

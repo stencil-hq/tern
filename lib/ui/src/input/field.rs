@@ -427,18 +427,28 @@ pub(super) fn replace(doc: &mut Document, node: NodeId, from: usize, to: usize, 
 /// line breaks) and ends any composition.
 pub(super) fn insert(doc: &mut Document, node: NodeId, text: &str, group: Group) {
 	let text = clean(is_textarea(doc, node), text);
-	let had_preedit = doc
-		.node_mut(node)
-		.input
-		.field_mut()
-		.preedit
-		.take()
-		.is_some();
+	let composed = end_composition(doc, node);
 	let (from, to) = range(doc.node(node).input.field());
-	if !splice(doc, node, from, to, &text, group) && had_preedit {
-		doc.mark_layout(node);
+	if !splice(doc, node, from, to, &text, group) && composed {
 		touched(doc, node, false);
 	}
+}
+
+/// Drops field `node`'s composition, if one is open, and queues its
+/// `CompositionEnd`. Returns whether one was. Everything that ends a
+/// composition goes through here, so each `CompositionStart` gets its end.
+fn end_composition(doc: &mut Document, node: NodeId) -> bool {
+	let ended = doc
+		.node_mut(node)
+		.input
+		.held_mut()
+		.and_then(|i| i.field.as_deref_mut())
+		.is_some_and(|f| f.preedit.take().is_some());
+	if ended {
+		doc.mark_layout(node);
+		queue(doc, EventKind::CompositionEnd, node);
+	}
+	ended
 }
 
 /// Typed text in overwrite mode ([`FieldBehavior::overwrite`]): at a
@@ -473,15 +483,7 @@ pub(super) fn compose(
 	cursor: Option<(usize, usize)>,
 ) {
 	if text.is_empty() {
-		if doc
-			.node_mut(node)
-			.input
-			.field_mut()
-			.preedit
-			.take()
-			.is_some()
-		{
-			doc.mark_layout(node);
+		if end_composition(doc, node) {
 			touched(doc, node, false);
 		}
 		return;
@@ -489,12 +491,16 @@ pub(super) fn compose(
 	if !writable(doc, node) {
 		return;
 	}
+	if doc.node(node).input.field().preedit.is_none() {
+		queue(doc, EventKind::CompositionStart, node);
+	}
 	let (from, to) = range(doc.node(node).input.field());
 	if from != to {
 		splice(doc, node, from, to, "", Group::None);
 	}
 	let cursor = cursor.map(|(a, b)| (segment::floor_char(&text, a), segment::floor_char(&text, b)));
 	doc.node_mut(node).input.field_mut().preedit = Some(Preedit { text, cursor });
+	queue(doc, EventKind::CompositionUpdate, node);
 	doc.mark_layout(node);
 	touched(doc, node, false);
 }
@@ -576,7 +582,7 @@ fn undo(doc: &mut Document, node: NodeId, redo: bool) {
 	}
 	history.group = Group::None;
 	input.set_selection(snapshot.caret, snapshot.anchor);
-	input.preedit = None;
+	end_composition(doc, node);
 	spelling::replaced(doc, node);
 	touched(doc, node, true);
 }
@@ -1042,15 +1048,8 @@ pub(super) fn focused(doc: &mut Document, node: NodeId) {
 /// Field `node` lost focus: composition ends, an input's text scrolls back to
 /// the start.
 pub(super) fn blurred(doc: &mut Document, node: NodeId) {
-	let input = &mut doc.node_mut(node).input;
-	let had_preedit = input
-		.field
-		.as_mut()
-		.is_some_and(|f| f.preedit.take().is_some());
-	input.scroll_x = 0.0;
-	if had_preedit {
-		doc.mark_layout(node);
-	}
+	end_composition(doc, node);
+	doc.node_mut(node).input.scroll_x = 0.0;
 	doc.mark_paint(node);
 	relayout_cut(doc, node);
 	spelling::blurred(doc, node);
@@ -1214,7 +1213,7 @@ impl Document {
 		if !writable(self, node) {
 			return false;
 		}
-		self.node_mut(node).input.field_mut().preedit = None;
+		end_composition(self, node);
 		replace(self, node, range.start, range.end, value);
 		true
 	}
@@ -1243,6 +1242,9 @@ impl Document {
 		{
 			return;
 		}
+		if rekey {
+			end_composition(self, node);
+		}
 		let limit = self.host.tuning.undo_limit;
 		let now = self.now;
 		let field = self.node_mut(node).input.field_mut();
@@ -1259,7 +1261,6 @@ impl Document {
 		}
 		if rekey {
 			field.history = None;
-			field.preedit = None;
 			if let Some(b) = field.behavior.as_deref_mut() {
 				b.edited(0, field.value.len(), value.len());
 			}
@@ -1342,6 +1343,7 @@ impl Document {
 			// Unchanged: a field never edited keeps no state.
 			return;
 		}
+		end_composition(self, node);
 		let input = self.node_mut(node).input.field_mut();
 		if let Some(behavior) = input.behavior.as_deref_mut() {
 			behavior.edited(0, input.value.len(), value.len());
@@ -1349,7 +1351,6 @@ impl Document {
 		before_local_edit(input);
 		(*value).clone_into(&mut input.value);
 		input.set_selection(value.len(), value.len());
-		input.preedit = None;
 		input.history = None;
 		input.goal_x = None;
 		input.caret_epoch = now;

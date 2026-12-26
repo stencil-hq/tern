@@ -808,7 +808,9 @@ impl NodeInput {
 	}
 
 	/// The text field's IME composition in progress, shown at the caret;
-	/// read by views that mirror a field's composition (terminals).
+	/// read by views that mirror a field's composition (terminals) and by
+	/// handlers of [`EventKind::CompositionStart`] and
+	/// [`EventKind::CompositionUpdate`].
 	pub fn preedit(&self) -> Option<&Preedit> {
 		self.field().preedit.as_ref()
 	}
