@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Listing files with `eza -l` could crash Tern when one row had a much longer size or user name
+
 ## 1.0.4
 
 ### Added
