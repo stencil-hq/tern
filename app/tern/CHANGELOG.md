@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### macOS
+
+- On a Mac whose graphics driver can't run Tern, it stayed in the Dock with no window instead of saying why in a dialog
+
 ## 1.0.4
 
 ### Added

@@ -1413,6 +1413,23 @@ impl Pipelines {
 		pipes
 	}
 
+	/// Whether the driver built the pipelines every window draws its boxes
+	/// and text with. Without them no frame can present.
+	///
+	/// # Errors
+	/// The driver refused one: `device`'s first fault nobody took.
+	pub(crate) fn usable(&self, device: &gpu::Device) -> Result<(), gpu::Error> {
+		let Raster { rect, fill, text, .. } = &self.base;
+		if ![rect, fill, text].into_iter().any(gpu::Pipeline::is_void) {
+			return Ok(());
+		}
+		Err(device.faults().take_since(0).unwrap_or_else(|| {
+			gpu::Error::Gpu(
+				stencil_i18n::tr!("error.a_pass_draws_with_a_pipeline_the_gpu").into_owned(),
+			)
+		}))
+	}
+
 	/// The bindings that sample `texture`, for a draw of the primitive and
 	/// composite pipelines and for a filter pass's source or auxiliary
 	/// texture ([`TEXTURE_GROUP`]).
@@ -5222,6 +5239,42 @@ mod tests {
 		}
 	}
 
+	/// Pipelines of `gpu` whose text pipeline its driver refused.
+	#[cfg(native)]
+	fn without_text(gpu: &Gpu) -> Pipelines {
+		let device = &gpu.device;
+		let mut pipes = Pipelines::new(device);
+		let broken = device.shader("broken text", "not a shader");
+		pipes.base.text = device.pipeline(
+			&Spec {
+				label:    "stencil text",
+				layout:   &pipes.main_layout,
+				module:   &broken,
+				vs:       "vs_prim",
+				fs:       "fs_text",
+				format:   TARGET_FORMAT,
+				blend:    Some(Blend::OVER),
+				topology: Topology::TriangleStrip,
+				samples:  1,
+				pathless: true,
+			}
+			.desc(),
+		);
+		pipes
+	}
+
+	#[cfg(native)]
+	#[test]
+	fn a_warm_reports_that_the_driver_refused_what_every_window_draws_with() {
+		let gpu = Gpu::new().unwrap();
+		let pipes = without_text(&gpu);
+		*gpu.pipelines.lock() = Some(pipes);
+		let error = gpu.warm().unwrap_err().to_string();
+		assert!(error.contains("broken text"), "not the compiler's own error: {error}");
+		// Still refused once something else took that error.
+		assert!(gpu.warm().is_err());
+	}
+
 	#[cfg(native)]
 	#[test]
 	fn every_renderer_pipeline_builds_on_the_active_backend() {
@@ -5253,7 +5306,7 @@ mod tests {
 			spatial: Some(crate::Spatial::default()),
 		});
 		let scope = gpu.error_scope();
-		gpu.warm();
+		gpu.warm().unwrap();
 		gpu.warm_background();
 		let device = &gpu.device;
 		let mut pipes = gpu.pipelines();
@@ -5423,7 +5476,7 @@ mod tests {
 			passes:  1,
 			spatial: None,
 		});
-		gpu.warm();
+		gpu.warm().unwrap();
 		gpu.warm_background();
 		let first_frame = gpu::PIPELINE_SERIAL.load(std::sync::atomic::Ordering::Relaxed);
 		let warmed = |p: &gpu::Pipeline| {
@@ -5488,7 +5541,7 @@ mod tests {
 		std::thread::scope(|scope| {
 			let _caller = stencil_thread::Builder::new("warm-caller", stencil_thread::Qos::User)
 				.spawn_scoped(scope, || {
-					gpu.warm();
+					gpu.warm().unwrap();
 					gpu.warm_background();
 					let _ = done.send(());
 				})
@@ -5522,7 +5575,7 @@ mod tests {
 				})
 			})
 			.collect();
-		gpu.warm();
+		gpu.warm().unwrap();
 		gpu.warm_background();
 		let first_frame = gpu::PIPELINE_SERIAL.load(std::sync::atomic::Ordering::Relaxed);
 		let renderer = Renderer::new(&gpu);
@@ -5558,7 +5611,7 @@ mod tests {
 		});
 		// Phase 1 warms core raster + swapchain copies, leaving custom paints,
 		// custom filters, glass, graph, and turbulence for phase 2.
-		gpu.warm();
+		gpu.warm().unwrap();
 		let mut renderer = Renderer::new(&gpu);
 		assert!(renderer.sh.pipes.warming());
 		assert_eq!(renderer.sh.pipes.glass_state(&gpu.device), EffectState::Pending);
@@ -5662,7 +5715,7 @@ mod tests {
 	#[test]
 	fn metal_frames_skip_glass_until_phase_2_builds_it_and_then_redraw() {
 		let gpu = Gpu::new().unwrap();
-		gpu.warm();
+		gpu.warm().unwrap();
 		let mut renderer = Renderer::new(&gpu);
 		assert!(renderer.sh.pipes.warming());
 		assert_eq!(renderer.sh.pipes.glass_state(&gpu.device), EffectState::Pending);
