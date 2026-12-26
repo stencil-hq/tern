@@ -32,6 +32,7 @@ mod plan_doc;
 mod plugin_load;
 mod plugin_resize;
 mod plugins;
+mod push_in_front;
 mod quick_chat;
 mod read_dwell;
 mod remote;

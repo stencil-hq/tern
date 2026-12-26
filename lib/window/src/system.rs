@@ -511,6 +511,8 @@ struct State {
 	input_monitor:    bool,
 	/// A phone app keeps running for a while after it leaves the screen.
 	background_grace: bool,
+	/// The push grants whose hosts the phone app in front shows itself.
+	watched_grants:   Vec<String>,
 }
 
 /// A document's system integration beyond its window.
@@ -1164,6 +1166,13 @@ impl System {
 		self.set(|s| &mut s.background_grace, on);
 	}
 
+	/// The grants of the hosts whose panes the phone app in front shows by
+	/// itself: what they push meanwhile is listed in Notification Center
+	/// without a banner or a sound (iOS). No-op on every other platform.
+	pub fn set_watched_grants(&mut self, grants: Vec<String>) {
+		self.set(|s| &mut s.watched_grants, grants);
+	}
+
 	/// Whether the app holds `permission` (cached; see [`System`] for when
 	/// windows re-read it); `None` where the platform has no such gate, and
 	/// headless until the `permission` command answers.
@@ -1518,6 +1527,11 @@ impl System {
 			#[cfg(target_os = "ios")]
 			host.set_background_grace(want.background_grace);
 		}
+		if want.watched_grants != pushed.watched_grants {
+			tracing::debug!(count = want.watched_grants.len(), "system state: watched grants");
+			#[cfg(target_os = "ios")]
+			host.set_watched_grants(&want.watched_grants);
+		}
 		for &gone in &pushed.shortcuts {
 			if !want.shortcuts.contains(&gone) {
 				host.unregister_global_shortcut(gone);
@@ -1780,6 +1794,7 @@ impl System {
 			"secure_input": want.secure_input,
 			"inputMonitor": want.input_monitor,
 			"backgroundGrace": want.background_grace,
+			"watchedGrants": want.watched_grants,
 			"permissions": Permission::ALL
 				.into_iter()
 				.map(|p| (p.name().to_owned(), json!(self.permission(p))))

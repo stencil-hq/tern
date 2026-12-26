@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- iOS: a second banner with a sound repeated what Tern was already showing in front
+
 ## 1.0.4
 
 ### Added

@@ -453,6 +453,7 @@ pub fn sync(app: &mut Tern) {
 		app.push.asked = true;
 		app.system.register_push();
 	}
+	watch(app);
 	// Before the worker hears: an ended surface's token goes with this
 	// pass.
 	live::sync(app);
@@ -519,6 +520,26 @@ fn link<'a>(session: &'a Session, host: &Host) -> Option<&'a crate::daemon::clie
 	let attached =
 		!host.is_local() && matches!(host.link.state, HostState::Connected | HostState::Stalled);
 	attached.then(|| session.screen_client(host.id)).flatten()
+}
+
+/// Tells the system whose pushes the app in front shows by itself: those of
+/// the hosts that answer it now. One it lost, or never reached, says nothing
+/// here, so its push shows as ever.
+fn watch(app: &mut Tern) {
+	let mut grants = Vec::new();
+	if app.push.active == Some(true) {
+		for (grant, address) in app.push.held.iter().flatten() {
+			let answers = app
+				.session
+				.hosts()
+				.iter()
+				.any(|h| h.address() == address && matches!(h.link.state, HostState::Connected));
+			if answers {
+				grants.push(grant.clone());
+			}
+		}
+	}
+	app.system.set_watched_grants(grants);
 }
 
 /// Whether what the last [`Want`] was made from changed.
