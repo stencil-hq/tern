@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- The `jj status` command view could repeat part of an indented filename in the conflict details or crash on non-ASCII names
+
 ## 1.0.4
 
 ### Added
