@@ -1726,6 +1726,7 @@ impl Doc for Tern {
 			super::git::window_focus(self, false);
 			// Keys and buttons held on screens' hosts let go.
 			super::screen::window_blurred(self);
+			super::stage::window_blurred(self);
 			// ⌥'s release goes to whichever window has focus now, as does
 			// a tap's.
 			tabbar::hold_numbers(self, false);

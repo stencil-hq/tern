@@ -1748,6 +1748,27 @@ fn drop_views(app: &mut Tern, panes: &[u64]) {
 	}
 }
 
+/// Tells the program of a pane that lost the keyboard, if it has not heard:
+/// its keys held come up now, not when the pane next draws a frame.
+fn blur(ui: &mut stencil_ui::Document, session: &mut Session, view: &PaneView) {
+	let Some(handle) = view.body.grid_handle() else {
+		return;
+	};
+	let term = session.pane_mut(view.id).and_then(|p| p.term.as_mut());
+	if let Some(term) = term.filter(|t| t.focused()) {
+		handle.with_grid(ui, |grid, _| grid.tell_focus(term, false));
+	}
+}
+
+/// The window lost the keyboard, and may draw no more frames: whichever
+/// program had it hears so.
+pub fn window_blurred(app: &mut Tern) {
+	let Tern { ui, session, stage, .. } = app;
+	for view in &stage.panes {
+		blur(ui, session, view);
+	}
+}
+
 /// Drops the views of the sleeping panes out of sight for [`LINGER_MS`]
 /// ([`drop_views`]).
 fn let_go(app: &mut Tern) {
@@ -5010,6 +5031,10 @@ pub fn tick(app: &mut Tern) -> bool {
 		// The stage can still show a pane outside the tab's live set (for
 		// example, on its way out). Catch up a deferred draw without
 		// starting its grid and surface clocks.
+		if !active {
+			// Hidden with the keyboard: its program hears so now.
+			blur(ui, session, view);
+		}
 		if !active && !view.pace.deferred {
 			continue;
 		}

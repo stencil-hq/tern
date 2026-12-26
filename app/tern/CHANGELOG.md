@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Terminal programs that listen for keys being let go, such as games, never heard it, nor repeats, bare Shift, Ctrl and Alt, or the keypad's own keys
+- Letting go of one of two mouse buttons held in a terminal program could leave the other one down
+
 ## 1.0.4
 
 ### Added

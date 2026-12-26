@@ -2295,3 +2295,310 @@ fn command_blocks_keep_the_toolbar_of_a_command_whose_prompt_is_above_the_view()
 		assert!(!grid.has_command(CommandPart::Line), "off");
 	});
 }
+
+/// A focused grid on a Linux keyboard whose program printed `output`, and
+/// what the program was sent.
+fn keyboard_grid(doc: &mut Document, output: &[u8]) -> (GridHandle, Arc<Mutex<Vec<u8>>>) {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let body = doc.body();
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.feed(output);
+	let inbox = stencil_term::Inbox::new();
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Recorder(sent.clone()), &inbox)));
+	let handle = GridHandle::mount(doc, body, term);
+	handle.with_grid(doc, |grid, doc| {
+		grid.set_options(doc, Options { keyboard: Keyboard::Linux, ..Options::default() });
+	});
+	let input = handle.get(doc).unwrap().input();
+	doc.focus(input);
+	(handle, sent)
+}
+
+/// What `sent` holds, emptied.
+fn taken(sent: &Mutex<Vec<u8>>) -> String {
+	String::from_utf8(std::mem::take(&mut *sent.lock())).unwrap()
+}
+
+/// The key at `code`, typing `alone` without modifiers and `key` with `mods`.
+fn key_input(
+	down: bool,
+	repeat: bool,
+	key: Key,
+	mods: Modifiers,
+	code: stencil_ui::Code,
+	alone: Option<char>,
+) -> stencil_ui::InputEvent {
+	use stencil_ui::{InputEvent, Physical};
+	let physical = Physical { code, unshifted: alone };
+	if down {
+		InputEvent::KeyDown { key, mods, repeat, physical }
+	} else {
+		InputEvent::KeyUp { key, mods, physical }
+	}
+}
+
+/// A program that asked for event types hears a held key as one press, its
+/// repeats and one release; one that asked for every key as an escape code
+/// hears typed letters and bare modifiers that way too.
+#[test]
+fn held_keys_are_released_to_the_program() {
+	use stencil_ui::{Code, InputEvent};
+	let none = Modifiers::default();
+	let shift = Modifiers { shift: true, ..none };
+	let mut doc = Document::new();
+	let (_grid, sent) = keyboard_grid(&mut doc, b"\x1b[>31u");
+	let w = |down, repeat| key_input(down, repeat, Key::Char('w'), none, Code::KeyW, Some('w'));
+
+	doc.handle_input(w(true, false));
+	doc.handle_input(InputEvent::Text("w".into()));
+	assert_eq!(taken(&sent), "\x1b[119;;119u");
+	doc.handle_input(w(true, true));
+	doc.handle_input(InputEvent::Text("w".into()));
+	assert_eq!(taken(&sent), "\x1b[119;1:2;119u");
+	doc.handle_input(w(false, false));
+	assert_eq!(taken(&sent), "\x1b[119;1:3u");
+	doc.handle_input(w(false, false));
+	assert_eq!(taken(&sent), "", "released once");
+
+	// Shift alone, then ⇧2 held past Shift: the release names the same key.
+	doc.handle_input(key_input(
+		true,
+		false,
+		Key::Other(Code::ShiftLeft),
+		none,
+		Code::ShiftLeft,
+		None,
+	));
+	assert_eq!(taken(&sent), "\x1b[57441;2u");
+	let two = |down, key, mods| key_input(down, false, key, mods, Code::Digit2, Some('2'));
+	doc.handle_input(two(true, Key::Char('@'), shift));
+	doc.handle_input(InputEvent::Text("@".into()));
+	assert_eq!(taken(&sent), "\x1b[50:64;2;64u");
+	doc.handle_input(key_input(
+		false,
+		false,
+		Key::Other(Code::ShiftLeft),
+		shift,
+		Code::ShiftLeft,
+		None,
+	));
+	assert_eq!(taken(&sent), "\x1b[57441;1:3u");
+	doc.handle_input(two(false, Key::Char('2'), none));
+	assert_eq!(taken(&sent), "\x1b[50;1:3u");
+
+	// Ctrl is the shortcut key, which reports ⌘'s code on a PC.
+	let ctrl = Modifiers { primary: true, ..none };
+	doc.handle_input(key_input(true, false, Key::Other(Code::MetaLeft), ctrl, Code::MetaLeft, None));
+	assert_eq!(taken(&sent), "\x1b[57442;5u");
+}
+
+/// A program that only wants its keys told apart gets what it always did, and
+/// one without the protocol nothing for a release.
+#[test]
+fn releases_go_only_to_programs_that_ask() {
+	use stencil_ui::{Code, InputEvent};
+	let none = Modifiers::default();
+	for (output, press, release) in [
+		(&b""[..], "\x1b[A", ""),
+		(b"\x1b[>1u", "\x1b[A", ""),
+		(b"\x1b[>3u", "\x1b[A", "\x1b[1;1:3A"),
+	] {
+		let mut doc = Document::new();
+		let (_grid, sent) = keyboard_grid(&mut doc, output);
+		doc.handle_input(key_input(true, false, Key::Up, none, Code::ArrowUp, None));
+		assert_eq!(taken(&sent), press);
+		doc.handle_input(key_input(false, false, Key::Up, none, Code::ArrowUp, None));
+		assert_eq!(taken(&sent), release);
+		doc.handle_input(key_input(true, false, Key::Char('a'), none, Code::KeyA, Some('a')));
+		doc.handle_input(InputEvent::Text("a".into()));
+		assert_eq!(taken(&sent), "a");
+		doc.handle_input(key_input(
+			true,
+			false,
+			Key::Other(Code::ShiftLeft),
+			none,
+			Code::ShiftLeft,
+			None,
+		));
+		assert_eq!(taken(&sent), "", "a bare modifier");
+	}
+}
+
+/// Every key as an escape code, but not its text: a character the key alone
+/// does not name (`AltGr`, Caps Lock, an input method's) goes as it is.
+#[test]
+fn characters_a_key_does_not_name_go_as_text() {
+	use stencil_ui::{Code, InputEvent};
+	let none = Modifiers::default();
+	let mut doc = Document::new();
+	let (_grid, sent) = keyboard_grid(&mut doc, b"\x1b[>11u");
+	doc.handle_input(key_input(true, false, Key::Char('@'), none, Code::KeyQ, Some('q')));
+	doc.handle_input(InputEvent::Text("@".into()));
+	assert_eq!(taken(&sent), "@");
+	doc.handle_input(key_input(false, false, Key::Char('@'), none, Code::KeyQ, Some('q')));
+	assert_eq!(taken(&sent), "", "its press was never told");
+	doc.handle_input(InputEvent::Text("你好".into()));
+	assert_eq!(taken(&sent), "你好");
+	doc.handle_input(key_input(true, false, Key::Char('a'), none, Code::KeyA, Some('a')));
+	doc.handle_input(InputEvent::Text("a".into()));
+	assert_eq!(taken(&sent), "\x1b[97u");
+}
+
+/// Hosts name a letter in lowercase with Shift held too. A program that asked
+/// for every key but not its text still hears it as one key held.
+#[test]
+fn shifted_letters_are_held_and_released() {
+	use stencil_ui::{Code, InputEvent};
+	let shift = Modifiers { shift: true, ..Modifiers::default() };
+	for (flags, held) in [
+		("3", ["W", "W", "\x1b[119;2:3u"]),
+		("11", ["\x1b[119;2u", "\x1b[119;2:2u", "\x1b[119;2:3u"]),
+		("15", ["\x1b[119:87;2u", "\x1b[119:87;2:2u", "\x1b[119:87;2:3u"]),
+	] {
+		let mut doc = Document::new();
+		let (_grid, sent) = keyboard_grid(&mut doc, format!("\x1b[>{flags}u").as_bytes());
+		let w = |down, repeat| key_input(down, repeat, Key::Char('w'), shift, Code::KeyW, Some('w'));
+		for (repeat, told) in [(false, held[0]), (true, held[1])] {
+			doc.handle_input(w(true, repeat));
+			doc.handle_input(InputEvent::Text("W".into()));
+			assert_eq!(taken(&sent), told, "flags {flags}");
+		}
+		doc.handle_input(w(false, false));
+		assert_eq!(taken(&sent), held[2], "flags {flags}");
+	}
+}
+
+/// With Shift held, what Caps Lock or `AltGr` made of a letter is not what
+/// the key and Shift say: it goes as it is.
+#[test]
+fn shifted_characters_a_key_does_not_name_go_as_text() {
+	use stencil_ui::{Code, InputEvent};
+	let shift = Modifiers { shift: true, ..Modifiers::default() };
+	let mut doc = Document::new();
+	let (_grid, sent) = keyboard_grid(&mut doc, b"\x1b[>11u");
+	for (key, code, alone, text) in
+		[('w', Code::KeyW, 'w', "w"), ('ω', Code::KeyQ, 'q', "Ω"), ('¡', Code::KeyR, 'r', "¡")]
+	{
+		doc.handle_input(key_input(true, false, Key::Char(key), shift, code, Some(alone)));
+		doc.handle_input(InputEvent::Text(text.into()));
+		doc.handle_input(key_input(false, false, Key::Char(key), shift, code, Some(alone)));
+		assert_eq!(taken(&sent), text);
+	}
+}
+
+/// A chord with Shift names the key and what Shift makes of it, for letters
+/// and symbols alike.
+#[test]
+fn shifted_chords_keep_their_shifted_key() {
+	use stencil_ui::Code;
+	let ctrl_shift = Modifiers { shift: true, primary: true, ..Modifiers::default() };
+	let alt_shift = Modifiers { shift: true, alt: true, ..Modifiers::default() };
+	for (flags, key, mods, code, alone, told) in [
+		("5", 'y', ctrl_shift, Code::KeyY, 'y', "\x1b[121:89;6u"),
+		("5", '@', ctrl_shift, Code::Digit2, '2', "\x1b[50:64;6u"),
+		("2", 'b', alt_shift, Code::KeyB, 'b', "\x1bB"),
+	] {
+		let mut doc = Document::new();
+		let (_grid, sent) = keyboard_grid(&mut doc, format!("\x1b[>{flags}u").as_bytes());
+		doc.handle_input(key_input(true, false, Key::Char(key), mods, code, Some(alone)));
+		assert_eq!(taken(&sent), told, "flags {flags}, {key}");
+	}
+
+	// Released as it was pressed.
+	let mut doc = Document::new();
+	let (_grid, sent) = keyboard_grid(&mut doc, b"\x1b[>7u");
+	let two = |down| key_input(down, false, Key::Char('@'), ctrl_shift, Code::Digit2, Some('2'));
+	doc.handle_input(two(true));
+	doc.handle_input(two(false));
+	assert_eq!(taken(&sent), "\x1b[50:64;6u\x1b[50:64;6:3u");
+}
+
+/// The window or the pane losing the keyboard releases every key held, so
+/// none stays down in the program for good.
+#[test]
+fn losing_the_keyboard_releases_held_keys() {
+	use stencil_ui::Code;
+	let none = Modifiers::default();
+	let shift = Modifiers { shift: true, ..none };
+	let mut doc = Document::new();
+	let (grid, sent) = keyboard_grid(&mut doc, b"\x1b[>31u");
+	doc.handle_input(key_input(
+		true,
+		false,
+		Key::Other(Code::ShiftLeft),
+		none,
+		Code::ShiftLeft,
+		None,
+	));
+	doc.handle_input(key_input(true, false, Key::Up, shift, Code::ArrowUp, None));
+	taken(&sent);
+	grid.with(&mut doc, |grid, doc, term| grid.tick(doc, term, false));
+	assert_eq!(taken(&sent), "\x1b[1;1:3A\x1b[57441;1:3u");
+	doc.handle_input(key_input(false, false, Key::Up, none, Code::ArrowUp, None));
+	assert_eq!(taken(&sent), "", "already released");
+}
+
+/// Caps Lock types nothing: the view stays where the user scrolled it.
+#[test]
+fn a_lock_leaves_the_view_where_it_was_scrolled() {
+	use stencil_ui::Code;
+	let mut doc = Document::new();
+	let mut output = b"\x1b[>31u".to_vec();
+	output.extend("line\r\n".repeat(60).bytes());
+	let (grid, sent) = keyboard_grid(&mut doc, &output);
+	grid.with(&mut doc, |_, _, term| term.unwrap().scroll(10));
+	let caps = |down| {
+		let none = Modifiers::default();
+		key_input(down, false, Key::Other(Code::CapsLock), none, Code::CapsLock, None)
+	};
+	doc.handle_input(caps(true));
+	doc.handle_input(caps(false));
+	assert_eq!(taken(&sent), "\x1b[57358u\x1b[57358;1:3u");
+	let offset = grid.with(&mut doc, |_, _, term| term.unwrap().screen().display_offset());
+	assert_eq!(offset, Some(10));
+}
+
+/// [`keyboard_grid`] laid out, for a pointer to press its cells.
+fn pointer_grid(doc: &mut Document, output: &[u8]) -> (GridHandle, Arc<Mutex<Vec<u8>>>) {
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let (handle, sent) = keyboard_grid(doc, output);
+	doc.set_style(handle.root(), "width:800px;height:600px");
+	handle.with(doc, |grid, doc, term| {
+		grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+		grid.draw(doc, term.unwrap());
+	});
+	doc.update(0.0);
+	(handle, sent)
+}
+
+/// `button` going `down` or up in the grid's top left corner.
+fn button_input(doc: &mut Document, button: PointerButton, down: bool) {
+	use stencil_ui::{InputEvent, Pointer};
+	let (x, y, pointer, mods) = (12.0, 12.0, Pointer::MOUSE, Modifiers::default());
+	doc.handle_input(if down {
+		InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods }
+	} else {
+		InputEvent::PointerUp { x, y, button, pointer, mods }
+	});
+}
+
+/// Each of two mouse buttons held together is released to the program by its
+/// own release, in either order.
+#[test]
+fn two_held_buttons_are_released_one_by_one() {
+	let (left, right) = ((PointerButton::Primary, 0), (PointerButton::Secondary, 2));
+	for (first, second) in [(left, right), (right, left)] {
+		let mut doc = Document::new();
+		let (_grid, sent) = pointer_grid(&mut doc, b"\x1b[?1000h\x1b[?1006h");
+		button_input(&mut doc, left.0, true);
+		button_input(&mut doc, right.0, true);
+		assert_eq!(taken(&sent), "\x1b[<0;1;1M\x1b[<2;1;1M");
+		button_input(&mut doc, first.0, false);
+		assert_eq!(taken(&sent), format!("\x1b[<{};1;1m", first.1));
+		button_input(&mut doc, second.0, false);
+		assert_eq!(taken(&sent), format!("\x1b[<{};1;1m", second.1));
+	}
+}

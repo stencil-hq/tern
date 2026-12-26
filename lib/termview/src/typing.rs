@@ -13,7 +13,13 @@
 
 use std::mem;
 
-use super::*;
+use stencil_term::{KeyAction, KeyEvent};
+use stencil_ui::{Code, Key};
+
+use super::{
+	keys::{REPORT_ALL, REPORT_TEXT, all_mods, key_event, keypad_key, own_mod, silent_key},
+	*,
+};
 
 /// Keep the moving end separately from the shell cursor: several repeats
 /// can arrive before a remote line editor echoes the first arrow.
@@ -23,7 +29,159 @@ pub(super) struct InputSelection {
 	head:   (u16, u16),
 }
 
+/// A key the program was told went down, until its release.
+pub struct Down {
+	/// The press as the host reported it, which its release is matched to.
+	pressed: KeyPress,
+	/// The key the program knows it as.
+	key:     TermKey,
+}
+
+impl Down {
+	/// Whether `other` is this key's: a repeat or its release.
+	fn is(&self, other: &KeyPress) -> bool {
+		match self.pressed.physical.code {
+			Code::Unidentified => self.pressed.key == other.key,
+			code => other.physical.code == code,
+		}
+	}
+}
+
+/// A key press left to the text input, whose text comes back through
+/// [`input`]: what the text is told to have been typed with.
+pub struct Struck {
+	pressed: KeyPress,
+	repeat:  bool,
+	/// The key by what it types alone, or the keypad's own.
+	key:     TermKey,
+	mods:    Mods,
+}
+
+impl Struck {
+	/// Press `pressed` typing text; `None` for a key an input method takes
+	/// for itself.
+	fn of(pressed: &KeyPress, repeat: bool, mods: Mods) -> Option<Self> {
+		let key = match pressed.key {
+			_ if let Some(key) = keypad_key(pressed) => key,
+			Key::Char(c) => TermKey::Char(pressed.physical.unshifted.unwrap_or(c)),
+			Key::Space => TermKey::Char(' '),
+			_ => return None,
+		};
+		Some(Self { pressed: pressed.clone(), repeat, key, mods })
+	}
+
+	/// Whether the key and Shift say what `text` is. Not for `AltGr`'s
+	/// characters, Caps Lock's capitals and what a dead key accents.
+	fn names(&self, text: &str) -> bool {
+		let typed = match self.pressed.key {
+			Key::Char(c) => c,
+			Key::Space => ' ',
+			_ => return false,
+		};
+		let alone = self.pressed.physical.unshifted;
+		if !self.mods.contains(Mods::SHIFT) {
+			return text.chars().eq([typed]) && alone.is_none_or(|c| c == typed);
+		}
+		// Hosts name a letter in lowercase whatever Shift makes of it. One key
+		// types one letter, so another than its own is `AltGr`'s.
+		text.chars().eq(typed.to_uppercase())
+			&& alone.is_none_or(|c| c == typed || !c.is_alphabetic())
+	}
+}
+
 impl Typing {
+	/// Notes that `pressed` goes to the program as `key`, until it comes up;
+	/// what the program is told of it. A repeat of a press that went
+	/// elsewhere is the first the program hears of the key: a press.
+	fn press(&mut self, pressed: &KeyPress, repeat: bool, key: TermKey) -> KeyAction {
+		let down = Down { pressed: pressed.clone(), key };
+		if let Some(was) = self.down.iter_mut().find(|d| d.is(pressed)) {
+			*was = down;
+			if repeat {
+				return KeyAction::Repeat;
+			}
+		} else {
+			self.down.push(down);
+		}
+		KeyAction::Press
+	}
+
+	/// Tells the program of a key that types nothing (a bare modifier, a
+	/// lock): not typing, so nothing else about the grid changes.
+	fn silent(
+		&mut self,
+		term: &mut Terminal,
+		pressed: &KeyPress,
+		repeat: bool,
+		key: TermKey,
+		mut mods: Mods,
+	) {
+		let action = self.press(pressed, repeat, key);
+		// The protocol counts a modifier's own press in, which hosts report
+		// before or after it changes them.
+		mods.insert(own_mod(key));
+		let _ = term.key(&KeyEvent { action, ..key_event(key, mods, None) });
+	}
+
+	/// Tells the program `down` came up, `mods` still held.
+	fn lift(&self, term: &mut Terminal, down: &Down, mut mods: Mods) {
+		let own = own_mod(down.key);
+		if own != Mods::EMPTY && !self.down.iter().any(|d| own_mod(d.key) == own) {
+			mods.remove(own);
+		}
+		let mut event = key_event(down.key, mods, down.pressed.us_char());
+		event.action = KeyAction::Release;
+		if mods.contains(Mods::SHIFT)
+			&& let (TermKey::Char(alone), Key::Char(typed)) = (down.key, down.pressed.key)
+			&& alone != typed
+		{
+			event.shifted_key = Some(typed);
+		}
+		let _ = term.key(&event);
+	}
+
+	/// Lets go of every key the program was told is down: the grid lost the
+	/// keyboard, and with it their releases.
+	pub(super) fn lift_all(&mut self, term: &mut Terminal) {
+		self.struck = None;
+		while let Some(down) = self.down.pop() {
+			self.lift(term, &down, Mods::EMPTY);
+		}
+	}
+
+	/// Sends `text` the text input committed, typed by `struck` when a key
+	/// did: as it is, or as that key's escape code to a program that hears
+	/// every key as one.
+	fn text(&mut self, term: &mut Terminal, text: &str, struck: Option<Struck>) {
+		let Some(struck) = struck else {
+			term.write(text.as_bytes());
+			return;
+		};
+		let flags = term.screen().key_flags();
+		if flags & REPORT_TEXT == 0 && !struck.names(text) {
+			// The key alone would tell the program the wrong character.
+			term.write(text.as_bytes());
+			return;
+		}
+		let action = self.press(&struck.pressed, struck.repeat, struck.key);
+		if flags & REPORT_ALL == 0 {
+			term.write(text.as_bytes());
+			return;
+		}
+		let mut chars = text.chars();
+		let typed = chars.next().filter(|_| chars.next().is_none());
+		let shifted_key =
+			typed.filter(|&c| struck.mods.contains(Mods::SHIFT) && struck.key != TermKey::Char(c));
+		let _ = term.key(&KeyEvent {
+			key: struck.key,
+			mods: struck.mods,
+			action,
+			shifted_key,
+			base_layout_key: struck.pressed.us_char(),
+			text,
+		});
+	}
+
 	/// The shell moves by a plain arrow. The grid owns the highlight, so
 	/// shells without bindings for CSI 1;2D/C never insert their suffixes.
 	fn shift_arrow(&mut self, term: &mut Terminal, key: TermKey) -> bool {
@@ -63,6 +221,16 @@ impl Grid {
 	/// Whether the grid's input has keyboard focus.
 	pub fn focused(&self, ui: &Document) -> bool {
 		ui.focused() == Some(self.typing.input)
+	}
+
+	/// Tells the program whether it has the keyboard, which ends its keys
+	/// when it does not. [`Grid::tick`] does; hosts do for a grid that ticks no
+	/// more, hidden with the keyboard gone.
+	pub fn tell_focus(&mut self, term: &mut Terminal, focused: bool) {
+		if !focused {
+			self.typing.lift_all(term);
+		}
+		let _ = term.focus(focused);
 	}
 
 	/// Makes the grid one that never takes keyboard focus (a press leaves
@@ -125,16 +293,28 @@ impl Grid {
 		sending: bool,
 		send: impl FnOnce(&mut Terminal),
 	) {
+		self.follow_typed(ui, term, sending, |_, term| send(term));
+	}
+
+	/// [`Grid::send_typed`] with `send` noting what it sent in the typing
+	/// state.
+	fn follow_typed(
+		&mut self,
+		ui: &mut Document,
+		term: &mut Terminal,
+		sending: bool,
+		send: impl FnOnce(&mut Typing, &mut Terminal),
+	) {
 		if self.typing.selection.take().is_some() {
 			term.screen_mut().clear_selection();
 		}
 		if self.follows_typing(sending) {
 			self.follow();
-			send(term);
+			send(&mut self.typing, term);
 			return;
 		}
 		let was = i64::try_from(term.screen().display_offset()).unwrap_or(0);
-		send(term);
+		send(&mut self.typing, term);
 		let offset = i64::try_from(term.screen().display_offset()).unwrap_or(0);
 		if was != offset {
 			term.scroll(i32::try_from(was - offset).unwrap_or(0));
@@ -433,11 +613,27 @@ pub fn keydown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 		return;
 	}
 	let pages = p.pages.as_ref().is_some_and(|f| f(doc, root));
+	let repeat = ev.repeat;
 	let mut computed_press = None;
 	lend(doc, root, |grid, ui, term| {
+		grid.typing.struck = None;
 		let Some(term) = term else {
 			return;
 		};
+		let keyboard = grid.options.keyboard;
+		let flags = term.screen().key_flags();
+		// The keypad's keys that do nothing in a grid (Insert, the middle one)
+		// are `Key::Other` too.
+		if flags & REPORT_ALL != 0
+			&& matches!(pressed.key, Key::Other(_))
+			&& let Some(key) =
+				silent_key(keyboard, pressed.physical.code).or_else(|| keypad_key(&pressed))
+		{
+			let mods = all_mods(keyboard, ev.mods);
+			// The app hears it too: its own chords and taps start with one.
+			grid.typing.silent(term, &pressed, repeat, key, mods);
+			return;
+		}
 		let composing = ui.node(grid.typing.input).input().preedit().is_some();
 		let option = grid.options.option_as_alt.unwrap_or_else(|| {
 			if ev.mods.alt {
@@ -452,8 +648,7 @@ pub fn keydown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 				OptionAsAlt::Off
 			}
 		});
-		let kitty = term.screen().key_flags() != 0;
-		let p = press(grid.options.keyboard, &pressed, composing, option, kitty);
+		let p = press(keyboard, &pressed, composing, option, flags);
 		let p = if pages || term.screen().at_prompt() {
 			page_scrollback(p)
 		} else {
@@ -470,8 +665,17 @@ pub fn keydown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 				};
 				Press::Send(key, Mods::SHIFT)
 			},
+			Press::Send(_, mods)
+				if flags & REPORT_ALL != 0
+					&& let Some(key) = keypad_key(&pressed) =>
+			{
+				Press::Send(key, mods)
+			},
 			_ => p,
 		});
+		if computed_press == Some(Press::Text) && !composing {
+			grid.typing.struck = Struck::of(&pressed, repeat, all_mods(keyboard, ev.mods));
+		}
 	});
 	match computed_press {
 		None | Some(Press::App) => {},
@@ -480,14 +684,14 @@ pub fn keydown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 			if doc.after_menus({
 				let pressed = pressed.clone();
 				move |doc| {
-					perform(doc, root, &pressed, press);
+					perform(doc, root, &pressed, repeat, press);
 				}
 			}) =>
 		{
 			ev.stop();
 		},
 		Some(press) => {
-			if perform(doc, root, &pressed, press) {
+			if perform(doc, root, &pressed, repeat, press) {
 				ev.prevent();
 				ev.stop();
 			}
@@ -498,7 +702,13 @@ pub fn keydown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 /// Does what key press `pressed` means to grid `root` ([`press`]): sends or
 /// holds it for the program, copies, or pages the scrollback. Whether that
 /// used the key up ([`Press::App`] and [`Press::Text`] never do).
-fn perform(doc: &mut Document, root: NodeId, pressed: &KeyPress, press: Press) -> bool {
+fn perform(
+	doc: &mut Document,
+	root: NodeId,
+	pressed: &KeyPress,
+	repeat: bool,
+	press: Press,
+) -> bool {
 	if let Press::Send(key, mods) = press {
 		let sending = Sending::Key(key, mods, pressed.us_char());
 		if hold(doc, root, sending) {
@@ -531,8 +741,22 @@ fn perform(doc: &mut Document, root: NodeId, pressed: &KeyPress, press: Press) -
 							.key(stroke(key, mods), term.screen(), ui.now);
 						// A plain Return follows the live end even from the composer.
 						let sending = key == TermKey::Enter && mods == Mods::EMPTY;
-						let base = pressed.us_char();
-						grid.send_typed(ui, term, sending, |term| send_key(term, key, mods, base));
+						let mut event = key_event(key, mods, pressed.us_char());
+						if term.screen().key_flags() != 0
+							&& mods.contains(Mods::SHIFT)
+							&& let TermKey::Char(typed) = key
+							&& let Some(alone) = pressed.physical.unshifted
+							&& alone != typed
+						{
+							// The protocol names a key by what it types alone. A
+							// letter already is, its capital the shifted key.
+							event.key = TermKey::Char(alone);
+							event.shifted_key = Some(typed);
+						}
+						event.action = grid.typing.press(pressed, repeat, event.key);
+						grid.send_typed(ui, term, sending, |term| {
+							let _ = term.key(&event);
+						});
 					}
 				}
 			},
@@ -556,6 +780,29 @@ fn perform(doc: &mut Document, root: NodeId, pressed: &KeyPress, press: Press) -
 	handled
 }
 
+/// The input's keyup: tells the program a key it heard go down came up.
+///
+/// The event goes on to the app either way, whose own chords and taps end
+/// with a modifier's release.
+pub fn keyup(doc: &mut Document, root: NodeId, ev: &Event) {
+	let Some(pressed) = ev.key_press() else {
+		return;
+	};
+	lend(doc, root, |grid, _, term| {
+		let typing = &mut grid.typing;
+		typing
+			.struck
+			.take_if(|s| s.pressed.physical == pressed.physical);
+		let Some(at) = typing.down.iter().position(|d| d.is(&pressed)) else {
+			return;
+		};
+		let down = typing.down.swap_remove(at);
+		if let Some(term) = term {
+			typing.lift(term, &down, all_mods(grid.options.keyboard, pressed.mods));
+		}
+	});
+}
+
 /// Whether text the input committed goes to the program as a paste
 /// ([`TermPolicy::custom_paste`] / [`TermAction::Paste`]) rather than as
 /// typed: several characters holding a line break or another control
@@ -573,9 +820,10 @@ pub fn commits_as_paste(text: &str) -> bool {
 /// as is, several characters with a line break or control character as a
 /// paste, [`commits_as_paste`]) and empties it.
 pub fn input(doc: &mut Document, root: NodeId, ev: &Event) {
-	if doc.state::<GridNode>(root).is_none() {
+	let Some(node) = doc.state_mut::<GridNode>(root) else {
 		return;
-	}
+	};
+	let struck = node.grid.typing.struck.take();
 	let text = doc.input_value(ev.target).to_owned();
 	if text.is_empty() {
 		return;
@@ -619,7 +867,7 @@ pub fn input(doc: &mut Document, root: NodeId, ev: &Event) {
 					grid.draw(ui, term);
 				}
 			} else {
-				grid.send_typed(ui, term, false, |term| term.write(text.as_bytes()));
+				grid.follow_typed(ui, term, false, |typing, term| typing.text(term, &text, struck));
 				grid.draw(ui, term);
 			}
 		}

@@ -399,7 +399,9 @@ fn grid_press(
 			y:      px.1,
 		};
 		if term.mouse(&event) {
-			grid.mouse.held = Some(button);
+			if !grid.mouse.held.contains(&button) {
+				grid.mouse.held.push(button);
+			}
 			return Pressed::Done;
 		}
 	}
@@ -551,7 +553,7 @@ pub fn pointermove(doc: &mut Document, root: NodeId, ev: &mut Event) {
 		if let Some((cell, px)) = grid.cell_at(ui, term, ev.x, ev.y) {
 			let _ = term.mouse(&MouseEvent {
 				action: MouseAction::Motion,
-				button: grid.mouse.held,
+				button: grid.mouse.held.first().copied(),
 				mods:   term_mods(grid.options.keyboard, ev.mods),
 				col:    cell.1,
 				row:    cell.0,
@@ -754,9 +756,12 @@ pub fn pointerup(doc: &mut Document, root: NodeId, ev: &Event) {
 				None => {},
 			}
 		}
-		if let (Some(button), Some(term)) = (grid.mouse.held.take(), term)
+		let button = mouse_button(ev.button);
+		if let Some(held) = grid.mouse.held.iter().position(|&b| b == button)
+			&& let Some(term) = term
 			&& let Some((at, px)) = grid.cell_at(ui, term, ev.x, ev.y)
 		{
+			grid.mouse.held.remove(held);
 			let _ = term.mouse(&MouseEvent {
 				action: MouseAction::Release,
 				button: Some(button),

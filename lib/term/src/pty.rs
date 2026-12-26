@@ -1446,6 +1446,20 @@ impl Terminal {
 		{
 			return true;
 		}
+		// A key coming up, a bare modifier or a lock types nothing: the view
+		// stays where it was scrolled to, and a question on the screen, or
+		// input held for a program to start, never hears of them.
+		if event.action == crate::KeyAction::Release || event.key.is_silent() {
+			if let Some(input) = &mut self.deferred {
+				input.write(&bytes);
+				return true;
+			}
+			if asking || self.held.is_some() {
+				return false;
+			}
+			self.send(&bytes);
+			return true;
+		}
 		self.write(&bytes);
 		true
 	}
@@ -1554,6 +1568,13 @@ impl Terminal {
 		}
 		self.send(crate::mouse::encode_focus(focused));
 		true
+	}
+
+	/// Whether the program last heard, or would have, that it has the focus
+	/// ([`Self::focus`]).
+	#[must_use]
+	pub const fn focused(&self) -> bool {
+		matches!(self.focus, Some(true))
 	}
 
 	/// Reports the window's visibility to the program when it asked for
