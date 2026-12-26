@@ -482,7 +482,12 @@ impl SheetFace {
 			.iter()
 			.filter(|t| session.pane(t.pane).is_some_and(|p| p.file().is_some()))
 			.count();
-		if let Some(prompt) = facts.prompt.as_ref().or(block.agent.prompt.as_ref()) {
+		if let Some(prompt) = sheet
+			.title
+			.as_ref()
+			.or(facts.prompt.as_ref())
+			.or(block.agent.prompt.as_ref())
+		{
 			self.title.clone_from(prompt);
 		} else {
 			self.title = block.label();

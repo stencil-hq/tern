@@ -691,6 +691,7 @@ impl Session {
 			let root = prune(&tab.root, &kept);
 			tab.pips.retain(|p| kept(p.pane));
 			tab.sheets.retain(|s| kept(s.pane));
+			crate::layout::sheet::prune_parents(&mut tab.sheets);
 			for sheet in &mut tab.sheets {
 				sheet.tiles.retain(|t| kept(t.pane));
 			}

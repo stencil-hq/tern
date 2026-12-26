@@ -2719,6 +2719,8 @@ end
 
 --- Window only: `cx.layout`, pane and tab arrangement.
 declare extern type LayoutCx with
+	--- Updates a Workplane sheet in development builds. Omit fields to keep them, use an empty title or false parent or command to clear them.
+	function label_sheet(self, pane: number, opts: { title: string?, parent: (number | false)?, command: (string | false)? }): boolean
 	--- Opens a tab running launch and reveals it by default.
 	function new_tab(self, launch: Launch?, reveal: Reveal?): number?
 	--- Splits target; the default gives its tab's focus to the new pane without switching tabs.

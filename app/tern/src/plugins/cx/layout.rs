@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mlua::{Table, UserDataMethods};
+use mlua::{Table, UserDataMethods, Value};
 
 use super::{
 	Caller, LayoutCx, app_id, borrow,
@@ -18,6 +18,37 @@ use crate::{
 
 /// Registers pane and tab mutations on each scoped context.
 pub(super) fn methods<'a, M: UserDataMethods<LayoutCx<'a>>>(methods: &mut M) {
+	methods.add_method("label_sheet", |_, cx, (pane, opts): (i64, Table)| {
+		let title = opts.get::<Option<String>>("title")?;
+		let parent = match opts.get::<Value>("parent")? {
+			Value::Nil => None,
+			Value::Boolean(false) => Some(None),
+			Value::Integer(id) => Some(Some(app_id(id))),
+			Value::Number(id) if id.fract() == 0.0 => Some(Some(app_id(id as i64))),
+			_ => return Ok(false),
+		};
+		let command = opts.get::<Value>("command")?;
+		let mut app = borrow(&cx.app)?;
+		let action = match command {
+			Value::Nil => None,
+			Value::Boolean(false) => Some(None),
+			Value::String(command) => {
+				let Caller::Plugin(id) = cx.caller.as_ref() else {
+					return Ok(false);
+				};
+				let action = format!("plugin.{id}.{}", command.to_str()?);
+				if app.plugins.sheet_command(&action).is_none() {
+					return Ok(false);
+				}
+				Some(Some(action))
+			},
+			_ => return Ok(false),
+		};
+		begin(&mut app, &cx.caller);
+		Ok(app
+			.session
+			.label_sheet(app_id(pane), title.as_deref(), parent, action))
+	});
 	methods.add_method("new_tab", |_, cx, (spec, opts): (Option<Table>, Option<Table>)| {
 		let reveal = layout_ext::reveal(opts.as_ref())?;
 		let mut launch = launch(spec.as_ref())?;

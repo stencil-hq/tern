@@ -2483,6 +2483,7 @@ impl SavedTab {
 	fn lift(&mut self, pane: u64) -> Option<Vec<Pip>> {
 		if let Some(i) = self.sheets.iter().position(|s| s.pane == pane) {
 			let sheet = self.sheets.remove(i);
+			crate::layout::sheet::prune_parents(&mut self.sheets);
 			if sheet.holds(self.focus) {
 				self.focus = self.root.leaves()[0];
 			}

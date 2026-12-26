@@ -680,6 +680,28 @@ fn open_pane_menu(
 	let mut items = press
 		.as_ref()
 		.map_or_default(|p| spelling_items(app, id, p.x, p.y, false));
+	// Let the sheet and its block contribute actions before the standard rows.
+	if let Some(sheet) = app.session.tab().and_then(|t| t.sheet(id))
+		&& let Some(row) = sheet
+			.action
+			.as_deref()
+			.and_then(|a| app.plugins.sheet_command(a))
+	{
+		let cmd = super::keymap::Action::Plugin(row.action.as_str().into());
+		let icon = tern_surface::icons::named(&row.icon).unwrap_or(Icon::Puzzle);
+		let item = MenuItem::new(row.title.clone())
+			.lead(icon)
+			.sub(action(&cmd));
+		items.push(item.on_click(move |doc: &mut Document| {
+			let cmd = cmd.clone();
+			super::defer(doc, move |app| {
+				if app.session.focus_id() == Some(id) {
+					keys::run(app, cmd);
+				}
+			});
+		}));
+		items.push(MenuItem::separator());
+	}
 	// A SQLite block: write, revert and undo while they apply, then its
 	// Database submenu.
 	items.extend(super::sqlite::pane_items(app, id));

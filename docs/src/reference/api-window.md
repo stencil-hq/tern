@@ -1823,7 +1823,7 @@ and one-based file `from` (default follows the view).
 | `profile` | `process`, `pid`, `take` (a recording has `hosted = true` while the host's session daemon samples it), `show`, `samples`, `functions` with name/self/total, `focus`, `thread`, `query` |
 | `screen` | `host`, `display`, `phase`, `failure`, `control`, `frame = {w, h}`; pixels are not text |
 | `chooser` | `title`, `choices` (the block types the filter keeps, in order), `selected`, `query` (a new tab or split asking which block to open) |
-| `workplane` | `title`, `sheets` (each `pane`, its place `x`, `y` on the plane and the `tiles` hanging off it), `camera = {x, y, zoom}` once its view is mounted |
+| `workplane` | `title`, `sheets` (each `pane`, its place `x`, `y` on the plane, optional `parent` pane and `title`, and the `tiles` hanging off it), `camera = {x, y, zoom}` once its view is mounted |
 
 Row-shaped lists carry `more` (or `<list>_more`) when capped; where supported,
 `first`/`total` describe the selected window. `as = "text"` names the limit in
@@ -2540,6 +2540,7 @@ return page.ok
 
 ```lua
 declare extern type LayoutCx with
+	function label_sheet(self, pane: number, opts: { title: string?, parent: (number | false)?, command: (string | false)? }): boolean
 	function new_tab(self, launch: Launch?, reveal: Reveal?): number?
 	function split(self, target: number, dir: Dir, launch: Launch?, reveal: Reveal?): number?
 	function focus(self, pane: number): ()
@@ -2575,6 +2576,7 @@ type FloatOpts = { focus: boolean?, size: { number }? }
 | --- | --- | --- |
 | `new_tab(launch?)` | Opens a tab in the current session running `launch`, makes it active | The new pane, or `nil` when `launch.block` names a type the host lacks |
 | `split(target, dir, launch?)` | Splits pane `target` with a new pane on its `dir` side, on `target`'s host, in `target`'s directory unless `launch.cwd` is set; the new pane takes its tab's focus | The new pane, or `nil` when `target` is in no tab or the block type is missing |
+| `label_sheet(pane, opts)` | Workplanes are available in development builds only. Omitted fields stay unchanged. Set `title` to a heading (up to 120 characters) or `""` to restore the default. Set `parent` to an earlier sheet on this plane to connect them. The child moves beside it only when the parent changes. Set `command` to the local ID of an unconditional plugin command without a block restriction to add it to the sheet menu. Use `parent = false` to disconnect in place or `command = false` to remove the menu entry. | `false` for an invalid sheet, parent or command |
 | `focus(pane)` | Focuses the pane (in this window) and clears its alert at once, as the user seeing it does; focusing back in the same callback leaves it cleared | nothing |
 | `close(pane)` | Raw session close for plugins and Carly | nothing |
 | `move(pane, target, dir, reveal?)` | Moves pane to target's edge, or swaps for `"swap"`; reveals by default for plugins and Carly | `true` when it moved, `false` when it was refused |

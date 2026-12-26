@@ -337,6 +337,7 @@ fn keep_blocks(tab: &mut SavedTab, mut keep: impl FnMut(u64) -> bool) -> bool {
 		sheet.tiles.retain(|tile| kept && keep(tile.pane));
 		kept
 	});
+	crate::layout::sheet::prune_parents(&mut tab.sheets);
 	if gone.len() == leaves.len() {
 		if tab.pips.is_empty() {
 			return false;
@@ -409,6 +410,20 @@ mod tests {
 			})
 			.collect();
 		s
+	}
+
+	#[test]
+	fn filtering_workplane_sheets_disconnects_only_children_of_removed_sheets() {
+		let mut s = structure(vec![(10, leaf(1))]);
+		let tab = &mut s.tabs[0];
+		tab.sheets = (2..=4)
+			.map(|id| Sheet::new(id, stencil_math::Vec2::ZERO, id))
+			.collect();
+		tab.sheets[1].parent = Some(2);
+		tab.sheets[2].parent = Some(3);
+		assert!(keep_blocks(tab, |id| id != 2));
+		assert_eq!(tab.sheets[0].parent, None);
+		assert_eq!(tab.sheets[1].parent, Some(3));
 	}
 
 	/// Each tab's blocks in reading order.

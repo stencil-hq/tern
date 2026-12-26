@@ -498,6 +498,7 @@ impl Session {
 			}
 			tab.sheets
 				.retain(|s| known.contains(&s.pane) && placed.insert(s.pane));
+			crate::layout::sheet::prune_parents(&mut tab.sheets);
 			for sheet in &mut tab.sheets {
 				sheet
 					.tiles

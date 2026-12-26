@@ -127,9 +127,13 @@ impl Tab {
 		};
 		if sheet.pane == old {
 			sheet.pane = new;
-		}
-		for tile in sheet.tiles.iter_mut().filter(|t| t.pane == old) {
-			tile.pane = new;
+			for child in self.sheets.iter_mut().filter(|s| s.parent == Some(old)) {
+				child.parent = Some(new);
+			}
+		} else {
+			for tile in sheet.tiles.iter_mut().filter(|t| t.pane == old) {
+				tile.pane = new;
+			}
 		}
 		true
 	}
@@ -365,6 +369,7 @@ impl Session {
 		let tab = &mut self.tabs[at];
 		if let Some(i) = tab.sheets.iter().position(|s| s.pane == pane) {
 			let sheet = tab.sheets.remove(i);
+			layout::sheet::prune_parents(&mut tab.sheets);
 			if sheet.holds(tab.focus) {
 				tab.focus = tab.root.leaves()[0];
 			}
@@ -447,6 +452,45 @@ impl Session {
 			sub:   String::from(why),
 			pane:  Some(front),
 		});
+	}
+
+	/// Connect only to older sheets on this plane so links cannot form cycles.
+	/// Omitted fields stay unchanged. An empty title or an explicit
+	/// `Some(None)` clears the corresponding field.
+	pub fn label_sheet(
+		&mut self,
+		pane: u64,
+		title: Option<&str>,
+		parent: Option<Option<u64>>,
+		action: Option<Option<String>>,
+	) -> bool {
+		let Some((tab, i)) = self.tabs.iter_mut().find_map(|tab| {
+			let i = tab.sheets.iter().position(|s| s.pane == pane)?;
+			Some((tab, i))
+		}) else {
+			return false;
+		};
+		if let Some(Some(id)) = parent
+			&& tab.sheets[i].parent != Some(id)
+		{
+			let Some(source) = tab.sheets[..i].iter().find(|s| s.pane == id) else {
+				return false;
+			};
+			tab.sheets[i].at = layout::sheet::branch_spot(&tab.sheets, source, &tab.sheets[i]);
+		}
+		let sheet = &mut tab.sheets[i];
+		if let Some(parent) = parent {
+			sheet.parent = parent;
+		}
+		if let Some(title) = title {
+			let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+			sheet.title = (!title.is_empty()).then(|| title.chars().take(120).collect());
+		}
+		if let Some(action) = action {
+			sheet.action = action;
+		}
+		self.touch();
+		true
 	}
 
 	/// Moves sheet `pane` so its center lies at `at` on its plane (what
@@ -661,6 +705,58 @@ mod tests {
 			.iter()
 			.find_map(|t| t.sheet(pane))
 			.map_or_default(|sheet| sheet.tiles.iter().map(|t| t.pane).collect())
+	}
+
+	#[test]
+	fn swapping_a_workplane_sheet_moves_its_children_to_the_replacement() {
+		let (mut s, _, plane) = session();
+		let root = agent(&mut s, plane);
+		let child = agent(&mut s, plane);
+		assert!(s.label_sheet(child, None, Some(Some(root)), None));
+		let replacement = s.id();
+		let tab = s.tab_mut().unwrap();
+		assert!(tab.swap_on_plane(root, replacement));
+		assert_eq!(tab.sheet(child).unwrap().parent, Some(replacement));
+	}
+
+	#[test]
+	fn reopening_a_workplane_reconnects_children_to_the_new_root() {
+		let (mut s, _, plane) = session();
+		let root = agent(&mut s, plane);
+		let child = agent(&mut s, plane);
+		assert!(s.label_sheet(child, None, Some(Some(root)), None));
+		s.close_tab(s.tab_of(plane).unwrap());
+		assert!(s.reopen_closed_tab(None));
+		let sheets = &s.tab().unwrap().sheets;
+		assert_ne!(sheets[0].pane, root);
+		assert_eq!(sheets[1].parent, Some(sheets[0].pane));
+	}
+
+	#[test]
+	fn branches_stack_beside_their_parent_and_keep_their_link_when_renamed() {
+		let (mut s, _, plane) = session();
+		let root = agent(&mut s, plane);
+		let first = agent(&mut s, plane);
+		assert!(s.label_sheet(first, Some("A"), Some(Some(root)), None));
+		let next = agent(&mut s, plane);
+		assert!(s.label_sheet(next, Some("B"), Some(Some(root)), None));
+		assert!(s.label_sheet(next, Some("Revised"), None, None));
+		assert!(!s.label_sheet(root, Some("cycle"), Some(Some(next)), None));
+		let sheets = &tab(&s, plane).sheets;
+		assert_eq!(sheets[2].parent, Some(root));
+		assert_eq!(sheets[2].title.as_deref(), Some("Revised"));
+		assert!(sheets[1].frame().x > sheets[0].frame().right());
+		assert!(sheets[2].frame().y > sheets[1].frame().bottom());
+		assert!((sheets[1].at.x - sheets[2].at.x).abs() < 0.01);
+		let moved = Vec2::new(17.0, 24.0);
+		assert!(s.move_sheet(next, moved));
+		assert!(s.label_sheet(next, None, Some(Some(root)), None));
+		assert_eq!(tab(&s, plane).sheets[2].at, moved);
+		assert!(s.label_sheet(next, None, Some(None), None));
+		assert_eq!(tab(&s, plane).sheets[2].parent, None);
+		assert_eq!(tab(&s, plane).sheets[2].at, moved);
+		s.close_pane(root);
+		assert!(tab(&s, plane).sheets.iter().all(|s| s.parent.is_none()));
 	}
 
 	#[test]
