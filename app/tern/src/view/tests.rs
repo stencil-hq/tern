@@ -76,6 +76,356 @@ fn overdue_plugin_wakes_do_not_multiply_a_self_rearming_timer() {
 	}
 }
 
+/// A phone with a pane of a remote host out of sight, the notification its
+/// host pushes about that pane, and the grant it is pushed with, read from
+/// the secret store as at a launch.
+#[cfg(native)]
+struct PushedPhone {
+	app:  super::Tern,
+	host: crate::session::hosts::HostId,
+	pane: u64,
+	id:   String,
+	_dir: tempfile::TempDir,
+}
+
+#[cfg(native)]
+impl PushedPhone {
+	fn new() -> Self {
+		use std::time::Duration;
+
+		use crate::{
+			push,
+			session::{
+				Session,
+				hosts::{host_of, native},
+			},
+			settings::{CONFIG_DIR_ENV, Settings},
+		};
+
+		stencil_platform::set_app_identity(<super::Tern as stencil_window::App>::identity());
+		let dir = tempfile::tempdir().expect("a config directory");
+		// SAFETY: nextest runs each test in a process of its own; nothing
+		// else reads the environment here.
+		unsafe { std::env::set_var(CONFIG_DIR_ENV, dir.path()) };
+		let session = Session::new(Settings::default(), dir.path().to_path_buf(), false);
+		let mut app = super::Tern::new(session);
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		let home = app.session.space;
+		let host = app.session.stage_host("me@devbox").expect("a host");
+		app.session.new_space_on(host, None);
+		let pane = app
+			.session
+			.panes
+			.iter()
+			.find(|p| host_of(p.id) == host)
+			.map(|p| p.id)
+			.expect("a pane on the host");
+		app.session.switch_space(home);
+
+		let address = app.session.host(host).expect("staged").address();
+		// Without a device or a push token the worker calls no gateway.
+		let stored = serde_json::json!({ "grants": [{
+			"host": address, "label": "devbox", "grant": "g2", "secret": "s", "key": "A".repeat(43),
+		}] });
+		stencil_secrets::secrets()
+			.set(push::ACCOUNT, stored.to_string().as_bytes())
+			.expect("an in-memory store");
+		app.ui.set_viewport(390.0, 844.0, 3.0);
+		super::phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone shell");
+		super::push::sync(&mut app);
+		let since = super::Instant::now();
+		while app.system.json()["push"]["keys"]
+			.as_array()
+			.is_none_or(Vec::is_empty)
+		{
+			assert!(since.elapsed() < Duration::from_secs(20), "the worker reads the grant");
+			std::thread::sleep(Duration::from_millis(2));
+			super::push::poll(&mut app);
+		}
+		let id = push::id("g2", native(pane));
+		Self { app, host, pane, id, _dir: dir }
+	}
+
+	/// The app comes to the front or leaves it.
+	fn front(&mut self, active: bool) {
+		super::push::presence(&mut self.app, active);
+	}
+
+	/// The host pushes about the pane. What it pushes is not the window's:
+	/// one posted here under its id stands in for it.
+	fn push(&mut self) {
+		let id = self.id.clone();
+		self
+			.app
+			.system
+			.notify(stencil_window::system::Notification { id, ..Default::default() });
+	}
+
+	/// The pane's program does `alert` out of sight.
+	fn record(&mut self, alert: crate::session::Alert) {
+		self.app.session.record(self.pane, alert, String::new());
+	}
+
+	/// Sets Needs attention and Turn finished, as Settings does.
+	fn notify(&mut self, needs: bool, turns: bool) {
+		let agents = &mut self.app.session.settings.agents;
+		agents.notify_needs_attention = needs;
+		agents.notify_turn_finished = turns;
+		super::push::sync(&mut self.app);
+	}
+
+	/// Dismisses the pane's entry for `alert`.
+	fn dismiss(&mut self, alert: crate::session::Alert) {
+		let entries = self.app.session.inbox.entries();
+		let seq = entries
+			.iter()
+			.find(|e| e.alert == alert)
+			.expect("listed")
+			.seq;
+		self.app.session.dismiss_entry(seq);
+	}
+
+	/// Whether the pushed notification shows after a render.
+	fn shown(&mut self) -> bool {
+		super::push::sync(&mut self.app);
+		self.app.system.json()["notifications"]
+			.as_array()
+			.is_some_and(|all| all.iter().any(|n| n["id"] == self.id.as_str()))
+	}
+}
+
+#[cfg(native)]
+#[test]
+fn dismissing_an_entry_takes_its_pushed_notification_along() {
+	use crate::session::{Alert, hosts::HostState};
+
+	let mut phone = PushedPhone::new();
+	phone.notify(true, true);
+	phone.front(false);
+	phone.record(Alert::Finished);
+	phone.record(Alert::Waiting);
+	phone.push();
+	phone.front(true);
+	assert!(phone.shown(), "out of sight and still listed");
+	phone.dismiss(Alert::Waiting);
+	assert!(phone.shown(), "the pane's other entry is listed");
+	phone.dismiss(Alert::Finished);
+	assert!(!phone.shown(), "nothing is listed about it any more");
+
+	// The agent asks and is answered after its finished turn was pushed: the
+	// host takes only a pushed wait back.
+	phone
+		.app
+		.session
+		.set_host_state(phone.host, HostState::Connected);
+	phone.record(Alert::Finished);
+	phone.push();
+	phone.app.session.record_status_wait(phone.pane, None);
+	phone.dismiss(Alert::Finished);
+	assert!(phone.shown(), "the wait is listed");
+	phone.app.session.resolve_status_wait(phone.pane);
+	assert!(!phone.shown());
+
+	phone.record(Alert::Finished);
+	phone.push();
+	assert!(phone.shown());
+	phone.app.session.close_pane(phone.pane);
+	assert!(!phone.shown(), "closed with its entries");
+}
+
+#[cfg(native)]
+#[test]
+fn an_entry_that_ended_while_the_phone_was_away_leaves_a_newer_push() {
+	use crate::session::{Alert, hosts::HostState};
+
+	let mut phone = PushedPhone::new();
+	phone.notify(true, true);
+	phone
+		.app
+		.session
+		.set_host_state(phone.host, HostState::Connected);
+	for dismissed in [false, true] {
+		phone.front(true);
+		if dismissed {
+			phone.record(Alert::Finished);
+		}
+		phone.app.session.record_status_wait(phone.pane, None);
+		phone.front(false);
+		// Answered elsewhere, the program waits again: the host pushes that,
+		// and the suspended window still lists the first wait.
+		phone.push();
+		phone.front(true);
+		if dismissed {
+			phone.dismiss(Alert::Finished);
+		}
+		assert!(phone.shown());
+		// Catching up, it hears of the first wait's end before the second.
+		phone.app.session.resolve_status_wait(phone.pane);
+		assert!(phone.shown(), "dismissed the finished turn: {dismissed}");
+		phone.app.session.record_status_wait(phone.pane, None);
+		assert!(phone.shown());
+		phone.app.session.clear_alert(phone.pane);
+		assert!(!phone.shown(), "the user dealt with the newer wait");
+	}
+
+	// Dealt with while away: the host may have pushed since.
+	phone.record(Alert::Waiting);
+	phone.front(false);
+	phone.app.session.clear_alert(phone.pane);
+	phone.push();
+	phone.front(true);
+	assert!(phone.shown());
+}
+
+/// Only what the hosts are asked to push speaks for a pane's notification.
+#[cfg(native)]
+#[test]
+fn an_entry_no_host_pushes_neither_keeps_nor_takes_a_pushed_notification() {
+	use crate::session::Alert::{Finished, Waiting};
+
+	// Needs attention, Turn finished, what was pushed, what else is listed.
+	for (needs, turns, pushed, other) in
+		[(true, false, Waiting, Finished), (false, true, Finished, Waiting)]
+	{
+		let mut phone = PushedPhone::new();
+		if (needs, turns) != (true, false) {
+			phone.notify(needs, turns);
+		}
+		phone.front(false);
+		phone.record(other);
+		phone.record(pushed);
+		phone.push();
+		phone.front(true);
+		assert!(phone.shown());
+		phone.dismiss(pushed);
+		assert!(!phone.shown(), "{other:?} was never pushed");
+
+		// Dismissing that one says nothing of a push the window has yet to
+		// hear of.
+		phone.push();
+		phone.dismiss(other);
+		assert!(phone.shown(), "{other:?} was never pushed");
+	}
+}
+
+#[cfg(native)]
+#[test]
+fn a_notification_setting_changed_while_a_push_shows_counts_from_then_on() {
+	use crate::session::Alert::{Finished, Waiting};
+
+	// On: a turn that ended before was never pushed.
+	let mut phone = PushedPhone::new();
+	phone.record(Finished);
+	phone.front(true);
+	phone.record(Waiting);
+	phone.push();
+	phone.notify(true, true);
+	phone.dismiss(Waiting);
+	assert!(!phone.shown());
+
+	// Off: one pushed before still takes its notification along.
+	phone.record(Finished);
+	phone.push();
+	phone.notify(true, false);
+	assert!(phone.shown(), "still listed");
+	phone.dismiss(Finished);
+	assert!(!phone.shown());
+
+	// So does one that ended once more since, and one pushed before the
+	// setting went off and on again.
+	for on in [false, true] {
+		phone.notify(true, true);
+		phone.record(Finished);
+		phone.push();
+		phone.notify(true, false);
+		phone.record(if on { Waiting } else { Finished });
+		phone.notify(true, on);
+		if on {
+			phone.dismiss(Waiting);
+			assert!(phone.shown(), "the pushed turn is listed");
+		}
+		phone.dismiss(Finished);
+		assert!(!phone.shown(), "on again: {on}");
+	}
+
+	// And keeps the wait's no longer.
+	phone.notify(true, true);
+	phone.record(Finished);
+	phone.record(Waiting);
+	phone.push();
+	phone.notify(true, false);
+	phone.dismiss(Waiting);
+	assert!(!phone.shown());
+}
+
+/// A host holds a wait's push back while somebody may be watching, whatever
+/// the grants ask, and looks at them only when it pushes.
+#[cfg(native)]
+#[test]
+fn a_wait_held_back_until_needs_attention_came_on_counts_as_pushed() {
+	use crate::session::Alert::{Finished, Waiting};
+
+	for off_again in [false, true] {
+		let mut phone = PushedPhone::new();
+		phone.notify(false, true);
+		phone.front(true);
+		phone.record(Waiting);
+		phone.notify(true, true);
+		phone.front(false);
+		phone.push();
+		phone.front(true);
+		phone.notify(!off_again, true);
+		assert!(phone.shown(), "still listed");
+		phone.dismiss(Waiting);
+		assert!(!phone.shown(), "off again: {off_again}");
+	}
+
+	let mut phone = PushedPhone::new();
+	phone.notify(false, true);
+	phone.front(true);
+	phone.record(Waiting);
+	phone.record(Finished);
+	phone.notify(true, true);
+	phone.push();
+	phone.dismiss(Finished);
+	assert!(phone.shown(), "the wait it may be about is listed");
+	phone.dismiss(Waiting);
+	assert!(!phone.shown());
+
+	// Undo brings one back that was out while the setting came on.
+	phone.notify(false, true);
+	phone.record(Waiting);
+	let seq = phone.app.session.inbox.entries()[0].seq;
+	let taken = phone.app.session.take_entries(&[seq]);
+	phone.notify(true, true);
+	phone.app.session.restore_entries(taken);
+	phone.push();
+	assert!(phone.shown(), "listed again");
+	phone.dismiss(Waiting);
+	assert!(!phone.shown());
+}
+
+#[cfg(native)]
+#[test]
+fn a_repeat_pushed_between_two_that_were_not_takes_its_notification_along() {
+	use crate::session::Alert::Finished;
+
+	let mut phone = PushedPhone::new();
+	phone.record(Finished);
+	phone.notify(true, true);
+	phone.front(false);
+	phone.record(Finished);
+	phone.push();
+	phone.front(true);
+	phone.notify(true, false);
+	phone.record(Finished);
+	assert!(phone.shown(), "still listed");
+	phone.dismiss(Finished);
+	assert!(!phone.shown());
+}
+
 /// A headless window with a package `probe` whose `window.luau` is `entry`,
 /// loaded the way world command `plugins fixtures` loads packages.
 #[cfg(desktop)]

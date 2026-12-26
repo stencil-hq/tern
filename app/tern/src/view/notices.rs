@@ -465,11 +465,12 @@ pub const fn posts(alert: Alert, active: bool, agents: &AgentSettings) -> bool {
 	!active && calls(alert, agents)
 }
 
-/// Whether the settings have `alert` call for the user: a program waiting
-/// on you when Needs attention is on, one saying its turn finished or failed
-/// when Turn finished is on. A bell, a long command finishing and a program
-/// exiting never do.
-const fn calls(alert: Alert, agents: &AgentSettings) -> bool {
+/// Whether the settings have `alert` call for the user.
+///
+/// A program waiting on you does when Needs attention is on, one saying its
+/// turn finished or failed when Turn finished is on. A bell, a long command
+/// finishing and a program exiting never do.
+pub const fn calls(alert: Alert, agents: &AgentSettings) -> bool {
 	match alert {
 		Alert::Waiting => agents.notify_needs_attention,
 		Alert::Finished | Alert::Failed => agents.notify_turn_finished,

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Dismissing an item in Tern left its notification on the phone
+
 ## 1.0.4
 
 ### Added

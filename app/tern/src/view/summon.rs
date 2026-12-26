@@ -194,7 +194,7 @@ fn update(app: &mut Tern, stack: NodeId) {
 	for id in done {
 		// Answered at the front, in sight: what it asked is read.
 		if app.session.summoned().first() == Some(&id) && app.session.window_focused {
-			app.session.mark_read(id);
+			app.session.mark_answered(id);
 		}
 		app.session.send_back(id);
 	}

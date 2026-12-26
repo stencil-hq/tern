@@ -29,8 +29,9 @@
 //! ([`pushing`]), whose push arrives whatever state the app is in. Until
 //! then, and for a host that takes no grant, [`super::notices`] posts as on
 //! a desktop. Back in front, the pushed notification of the pane in sight
-//! is removed, as a local one is; a host clears a waiting pane's itself
-//! once the pane is answered.
+//! is removed, as a local one is, and that of a pane whose entries the user
+//! dismisses; a host clears a waiting pane's itself once the pane is
+//! answered.
 //!
 //! While a program on a connected host is under way and something would
 //! notify, the app also asks the system to keep it running a while after it
@@ -190,6 +191,12 @@ pub struct View {
 	/// The pane whose pushed notification was removed since the app last
 	/// came to the front or the focus last moved.
 	cleared: Option<u64>,
+	/// The number of the first inbox entry since the app last came to the
+	/// front.
+	front:   u64,
+	/// The panes the user dealt with whose pushed notification goes once
+	/// the inbox lists nothing a host pushes about them ([`clear_dealt`]).
+	dealt:   Vec<u64>,
 	/// A pushed notification's click still to follow.
 	click:   Option<Click>,
 	/// The held grants' keys, as the worker last said: what a surface the
@@ -297,6 +304,10 @@ pub fn presence(app: &mut Tern, active: bool) {
 	}
 	if active {
 		app.push.cleared = None;
+		// What went while the app was away may predate a newer push.
+		app.session.inbox.take_dealt();
+		app.push.dealt.clear();
+		app.push.front = app.session.inbox.next();
 		clear_seen(app);
 	}
 	// The hosts' live surfaces show as the app leaves and end as it comes
@@ -360,6 +371,61 @@ fn clear_seen(app: &mut Tern) {
 	if let Some(id) = pushed_id(&app.session, held, pane) {
 		app.system.remove_notification(&id);
 	}
+}
+
+/// Removes the pushed notification about each pane the user dealt with
+/// while the app is in front (`dealt`, as [`Inbox::take_dealt`] gives it),
+/// once the inbox lists nothing else a host pushes about it.
+///
+/// An entry that goes by itself removes nothing for a pane the user left
+/// alone: its host takes the push back, and what the window hears late,
+/// catching up after the app was suspended or the link dropped, may be
+/// older than what the host pushed since. For the same reason a pane still
+/// listed is only waited for while its host is attached and what lists it
+/// came since the app is in front; dismissing the rest removes it as well.
+///
+/// What no host was asked to push ([`Entry::asked`]) counts for neither: the
+/// notification says nothing of it. An entry pushed before its setting went
+/// off still takes its notification along, but keeps no other's.
+///
+/// [`Inbox::take_dealt`]: crate::inbox::Inbox::take_dealt
+/// [`Entry::asked`]: crate::inbox::Entry::asked
+fn clear_dealt(app: &mut Tern, dealt: Vec<u64>) {
+	if app.push.active != Some(true) {
+		return;
+	}
+	for pane in dealt {
+		if !app.push.dealt.contains(&pane) {
+			app.push.dealt.push(pane);
+		}
+	}
+	let mut dealt = std::mem::take(&mut app.push.dealt);
+	let Some(held) = &app.push.held else {
+		app.push.dealt = dealt;
+		return;
+	};
+	let (session, front) = (&app.session, app.push.front);
+	let agents = &session.settings.agents;
+	dealt.retain(|&pane| {
+		let oldest = session
+			.inbox
+			.entries()
+			.iter()
+			.filter(|e| e.pane == pane && e.asked && super::notices::calls(e.alert, agents))
+			.map(|e| e.first)
+			.min();
+		if let Some(oldest) = oldest {
+			return oldest >= front
+				&& session
+					.remote_host_of(pane)
+					.is_some_and(|h| matches!(h.link.state, HostState::Connected | HostState::Stalled));
+		}
+		if let Some(id) = pushed_id(session, held, pane) {
+			app.system.remove_notification(&id);
+		}
+		false
+	});
+	app.push.dealt = dealt;
 }
 
 /// A click on notification `id`, on the notification or any of its
@@ -443,6 +509,7 @@ pub const fn live_offered(app: &Tern) -> bool {
 /// changed, shows, updates and ends the hosts' live surfaces, and has a
 /// waiting click followed when its host arrived.
 pub fn sync(app: &mut Tern) {
+	let dealt = app.session.inbox.take_dealt();
 	if !super::phone::client(app) {
 		return;
 	}
@@ -462,6 +529,7 @@ pub fn sync(app: &mut Tern) {
 		want(app);
 	}
 	clear_seen(app);
+	clear_dealt(app, dealt);
 	// Followed from `poll`: a click switches sessions, which this render
 	// already drew.
 	if due(app) {
@@ -614,6 +682,9 @@ fn want(app: &mut Tern) {
 		hosts,
 	});
 	app.push.fresh = false;
+	if wanted.needs {
+		app.session.inbox.ask_waits();
+	}
 	if let Some(worker) = worker(app) {
 		worker.want(wanted);
 	}

@@ -23,7 +23,13 @@ use stencil_term::status::State;
 use tern_surface::text::is_icon;
 use web_time::Instant;
 
-use crate::session::{Alert, Session, Tab, duration};
+use crate::{
+	session::{
+		Alert, Session, Tab, duration,
+		hosts::{LOCAL, host_of},
+	},
+	view::notices::calls,
+};
 
 /// Bells a tab rings out of sight before the Notification Center asks
 /// whether to mute it ([`Inbox::chatty`]).
@@ -228,6 +234,10 @@ pub struct Entry {
 	pub count:  u32,
 	/// When it last happened; `None` in headless sessions (no clocks).
 	pub at:     Option<Instant>,
+	/// A remote host may have pushed it or one of its repeats to this phone:
+	/// the settings asked for that as it arrived, or while it waited
+	/// ([`Inbox::ask_waits`]). Stays set whatever they say later.
+	pub asked:  bool,
 }
 
 impl Entry {
@@ -253,6 +263,9 @@ pub struct Inbox {
 	bells:   Vec<(u64, u32)>,
 	/// Tabs whose chatty prompt was answered Keep: never asked again.
 	kept:    Vec<u64>,
+	/// The panes whose pushed entries the user dealt with here, each once
+	/// ([`Self::take_dealt`]).
+	dealt:   Vec<u64>,
 }
 
 impl Inbox {
@@ -265,6 +278,7 @@ impl Inbox {
 			muted: Vec::new(),
 			bells: Vec::new(),
 			kept: Vec::new(),
+			dealt: Vec::new(),
 		}
 	}
 
@@ -295,17 +309,27 @@ impl Inbox {
 		let at = self.clock.then(Instant::now);
 		let seq = self.next;
 		self.next += 1;
-		let (first, count) = self
+		let (first, count, asked) = self
 			.entries
 			.iter()
 			.position(|e| e.pane == pane && e.kind == kind)
-			.map_or((seq, 1), |i| {
+			.map_or((seq, 1, false), |i| {
 				let e = self.entries.remove(i);
-				(e.first, e.count.saturating_add(1))
+				(e.first, e.count.saturating_add(1), e.asked)
 			});
 		self
 			.entries
-			.insert(0, Entry { seq, first, pane, alert, kind, detail, count, at });
+			.insert(0, Entry { seq, first, pane, alert, kind, detail, count, at, asked });
+	}
+
+	/// Counts every wait listed as one a host may push ([`Entry::asked`]):
+	/// the hosts are asked for waits from now on, and one that held a wait's
+	/// push back while somebody may be watching pushes it then, though it
+	/// began before.
+	pub fn ask_waits(&mut self) {
+		for entry in &mut self.entries {
+			entry.asked |= entry.alert == Alert::Waiting;
+		}
 	}
 
 	/// Refreshes a program status message without counting it as another
@@ -327,29 +351,50 @@ impl Inbox {
 
 	/// Drops pane `pane`'s entries; true when there were any.
 	pub fn clear_pane(&mut self, pane: u64) -> bool {
-		let before = self.entries.len();
-		self.entries.retain(|e| e.pane != pane);
-		self.entries.len() != before
+		self.drop_dealt(|e| e.pane == pane)
 	}
 
 	/// Drops the entry numbered `seq`; true when it was there.
 	pub fn dismiss(&mut self, seq: u64) -> bool {
-		let before = self.entries.len();
-		self.entries.retain(|e| e.seq != seq);
-		self.entries.len() != before
+		self.drop_dealt(|e| e.seq == seq)
 	}
 
 	/// Drops every entry.
 	pub fn clear(&mut self) {
-		self.entries.clear();
+		self.drop_dealt(|_| true);
+	}
+
+	/// Drops the entries `of` accepts, which the user dealt with; true when
+	/// there were any.
+	fn drop_dealt(&mut self, of: impl Fn(&Entry) -> bool) -> bool {
+		let before = self.entries.len();
+		self.entries.retain(|e| {
+			let gone = of(e);
+			if gone {
+				note(&mut self.dealt, e);
+			}
+			!gone
+		});
+		self.entries.len() != before
+	}
+
+	/// The panes on remote hosts where the user dealt with an entry the host
+	/// may have pushed ([`Entry::asked`]) since the last call: dismissed,
+	/// read, cleared or muted here, or closed with its pane. Never for one
+	/// that went by itself (a status wait that ended, a program that exited).
+	pub fn take_dealt(&mut self) -> Vec<u64> {
+		std::mem::take(&mut self.dealt)
 	}
 
 	/// Takes out the entries numbered in `seqs`, newest first.
 	pub fn take(&mut self, seqs: &[u64]) -> Vec<Entry> {
-		let (taken, kept) = std::mem::take(&mut self.entries)
+		let (taken, kept): (Vec<_>, _) = std::mem::take(&mut self.entries)
 			.into_iter()
 			.partition(|e| seqs.contains(&e.seq));
 		self.entries = kept;
+		for e in &taken {
+			note(&mut self.dealt, e);
+		}
 		taken
 	}
 
@@ -426,6 +471,15 @@ impl Inbox {
 	}
 }
 
+/// Notes in `dealt` the pane of `entry`, which the user dealt with, when a
+/// remote host may have pushed it: only then is there a notification to take
+/// along.
+fn note(dealt: &mut Vec<u64>, entry: &Entry) {
+	if entry.asked && host_of(entry.pane) != LOCAL && !dealt.contains(&entry.pane) {
+		dealt.push(entry.pane);
+	}
+}
+
 impl Session {
 	/// Records `alert` in pane `pane` (its inbox entry and the unseen mark
 	/// its tab shows), with one line of `detail`. A parked pane that alert
@@ -469,6 +523,11 @@ impl Session {
 			self.inbox.ring(tab);
 		}
 		self.inbox.push(pane, alert, kind, detail);
+		if calls(alert, &self.settings.agents)
+			&& let Some(entry) = self.inbox.entries.first_mut()
+		{
+			entry.asked = true;
+		}
 		self.call_parked(pane, alert);
 		self.version += 1;
 	}
@@ -518,6 +577,10 @@ impl Session {
 		)]
 		let panes: Vec<u64> = alive.iter().map(|e| e.pane).collect();
 		self.inbox.restore(alive);
+		// The hosts may have been asked for waits while these were out.
+		if self.settings.agents.notify_needs_attention {
+			self.inbox.ask_waits();
+		}
 		self.remark(panes.into_iter());
 	}
 

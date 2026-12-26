@@ -2590,6 +2590,15 @@ impl Session {
 			if self.pane(id).is_some_and(|p| p.body.is_program()) {
 				self.kill(id);
 			}
+			// Closed here, its entries are dealt with. A pane that closes as
+			// its program exits (`exited` is not set then) was not: `touch`
+			// drops its entries.
+			if self
+				.pane(id)
+				.is_some_and(|p| p.ended.is_none() || p.exited.is_some())
+			{
+				self.inbox.clear_pane(id);
+			}
 			self
 				.plugin
 				.events
@@ -2843,12 +2852,23 @@ impl Session {
 	}
 
 	/// Acknowledges pane `id`'s failure and clears its alert and inbox entries:
-	/// it stayed in sight ([`Self::seen`]) or was answered where summoned.
+	/// it stayed in sight ([`Self::seen`]) or was dealt with here.
 	pub fn mark_read(&mut self, id: u64) {
 		if let Some(pane) = self.pane_mut(id) {
 			pane.signals.failure_seen = true;
 			pane.signals.alert = None;
 			self.inbox.clear_pane(id);
+		}
+	}
+
+	/// [`Self::mark_read`] for a summoned pane whose program no longer waits.
+	/// It may have been answered elsewhere, so its entries do not count as
+	/// dealt with here ([`crate::inbox::Inbox::take_dealt`]).
+	pub fn mark_answered(&mut self, id: u64) {
+		if let Some(pane) = self.pane_mut(id) {
+			pane.signals.failure_seen = true;
+			pane.signals.alert = None;
+			self.inbox.retain_panes(|pane| pane != id);
 		}
 	}
 
