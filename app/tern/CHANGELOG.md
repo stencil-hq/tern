@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- A MediaWiki page with a stray slash inside a tag never finished rendering and kept a CPU core busy
+
 ## 1.0.4
 
 ### Added
