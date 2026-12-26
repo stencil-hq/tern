@@ -506,7 +506,13 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 	if let Some(open) = app.asks.closing.take() {
 		open.close(&mut app.ui);
 	}
-	let panel = app.regions.panel;
+	// The phone drawer moves the entire stage aside. Its close actions can
+	// keep it open, so the alert must stay over the viewport, not the stage.
+	let scope = if super::phone::on(app) {
+		app.ui.body()
+	} else {
+		app.regions.panel
+	};
 	let handle = Dialog::new(tr!("stage.ask.close", what = AsRef::<str>::as_ref(&what)))
 		.alert()
 		.icon(if ends { Icon::Warn } else { Icon::Info })
@@ -538,7 +544,7 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 				</div>
 			);
 		})
-		.open(&mut app.ui, panel);
+		.open(&mut app.ui, scope);
 	app.asks.closing = Some(handle);
 }
 
@@ -1105,6 +1111,49 @@ mod tests {
 			Some(Running { line: String::from("sleep 300"), started: web_time::Instant::now() });
 		assert!(pane.runs_program());
 		app
+	}
+
+	#[test]
+	#[cfg(native)]
+	fn closing_another_tab_with_the_phone_drawer_open_keeps_the_alert_on_screen() {
+		let mut app = sleeping(ConfirmClose::RunningPrograms);
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		let target = app.session.tab().expect("busy tab").id;
+		let other = app.session.new_space(Some(String::from("Other")));
+		app.ui.set_viewport(390.0, 844.0, 3.0);
+		super::super::phone::Script::Phone(None)
+			.run(&mut app)
+			.expect("the phone client");
+		super::super::phone::open(&mut app);
+		for now in [0.0, 1000.0] {
+			stencil_window::update(&mut app, now);
+		}
+		assert!(app.ui.rect_now(app.regions.panel).raw().x > 0.0, "the drawer shifted the panel");
+		assert_eq!(guard::close(&mut app, guard::Target::Tab(target)), guard::Closing::Asking);
+		for now in [1100.0, 2000.0] {
+			stencil_window::update(&mut app, now);
+		}
+
+		let alert = app.asks.closing.expect("close confirmation");
+		let viewport = app.ui.viewport;
+		for node in [alert.card, alert.primary.expect("Close button")] {
+			let rect = app.ui.rect_now(node).raw();
+			assert!(
+				rect.w > 0.0
+					&& rect.h > 0.0
+					&& rect.x >= 0.0
+					&& rect.y >= 0.0
+					&& rect.x + rect.w <= viewport.w
+					&& rect.y + rect.h <= viewport.h,
+				"close confirmation must fit in the phone viewport: {rect:?}"
+			);
+		}
+		let cancel = app.ui.query_all(".mdl-cancel").expect("Cancel selector")[0];
+		assert!(app.ui.click(cancel));
+		app.drain_deferred();
+		assert!(app.asks.closing.is_none());
+		assert!(app.session.tab_by_id(target).is_some(), "Cancel keeps the busy tab");
+		assert_eq!(app.session.space, other, "Cancel stays in the current session");
 	}
 
 	/// Closing a busy block asks in a dialog Tern draws, never the system's

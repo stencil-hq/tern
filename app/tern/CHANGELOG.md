@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- A close confirmation could move offscreen when closing a tab from the open sidebar.
+
 ## 1.0.4
 
 ### Added
