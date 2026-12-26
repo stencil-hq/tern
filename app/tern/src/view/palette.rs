@@ -106,9 +106,10 @@ const FILE_ROWS: usize = 80;
 /// Most rows (matching lines) the Search scope lists.
 const SEARCH_ROWS: usize = 200;
 
-/// What a command found by a keyword gives up against the same match in a
-/// label: a word-start hit's bonus (`stencil_textbuf::fuzzy`), so an exact
-/// keyword still beats a scattered label match.
+/// What a command found by a keyword, or a pane by its tab's name or its
+/// place, gives up against the same match in a label: a word-start hit's
+/// bonus (`stencil_textbuf::fuzzy`), so an exact keyword still beats a
+/// scattered label match.
 const KEYWORD_COST: f64 = 4.0;
 
 /// The selected session row's rename key.
@@ -2239,10 +2240,21 @@ fn ranked(app: &Tern, query: &str) -> Vec<(Item, Vec<usize>, f64, usize)> {
 				return Some((item, marks, score, i));
 			}
 			// Pane titles run long (an agent's task, a command line): a
-			// scattered subsequence of one is noise.
-			if let Action::Pane(_) = item.action {
-				let m = long_match(query, &item.label)?;
-				return Some((item, m.hits, m.score, i));
+			// scattered subsequence of one is noise. A pane found by its
+			// tab's name or its place, each on its own, is unmarked.
+			if let Action::Pane(id) = item.action {
+				if let Some(m) = long_match(query, &item.label) {
+					return Some((item, m.hits, m.score, i));
+				}
+				let s = &app.session;
+				let name = s.tab_of(id).and_then(|i| s.tabs[i].name.as_deref());
+				let place = s.pane(id).map(|p| s.place(p).label);
+				let score = name
+					.into_iter()
+					.chain(place.as_deref())
+					.filter_map(|text| long_match(query, text).map(|m| m.score))
+					.reduce(f64::max)?;
+				return Some((item, Vec::new(), score - KEYWORD_COST, i));
 			}
 			if let Some(m) = fuzzy(query, &item.label) {
 				return Some((item, m.hits, m.score, i));
@@ -3685,6 +3697,39 @@ mod tests {
 		super::run_found(&mut app, pick, "publish");
 		assert_eq!(app.session.space, away, "switched to the pane's session");
 		assert_eq!(app.session.focus_id(), Some(there), "focused the pane");
+	}
+
+	/// A pane is found by its tab's name and its place too, after the panes
+	/// whose titles hold the query, but not by a query running across both.
+	#[test]
+	fn panes_are_found_by_their_tabs_name_and_place() {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		let set = |app: &mut Tern, title: &str, dir: &str| {
+			let id = app.session.focus_id().expect("a pane");
+			let pane = app.session.pane_mut(id).expect("the pane");
+			pane.title = title.to_owned();
+			pane.dir.path = dir.into();
+			Action::Pane(id)
+		};
+		let placed = set(&mut app, "fix flaky test", "/srv/atlas");
+		app.session.rename_tab(Some("deploys"));
+		app.session.new_tab();
+		let titled = set(&mut app, "watch atlas deploys", "/srv/ingest");
+		super::open(&mut app);
+
+		for scope in [Scope::All, Scope::Panes] {
+			let mut panes = |query| -> Vec<(Action, bool)> {
+				super::find(&mut app, scope, query)
+					.into_iter()
+					.filter(|f| matches!(f.action, Action::Pane(_)))
+					.map(|f| (f.action, f.marks.is_empty()))
+					.collect()
+			};
+			assert_eq!(panes("deploys"), [(titled, false), (placed, true)], "the tab's name");
+			assert_eq!(panes("atlas"), [(titled, false), (placed, true)], "its directory");
+			assert_eq!(panes("ingest"), [(titled, true)]);
+			assert_eq!(panes("deploysatlas"), []);
+		}
 	}
 
 	/// The Running scope lists the panes of every session where a command
