@@ -233,11 +233,12 @@ do --env {
 	# With `TERN_LENSES=1`, the variables that keep command line `line` from
 	# paging or redrawing its progress, as name/value records, so Tern can
 	# show its output natively. Lines with pipes, lists or redirections get
-	# none.
+	# none, and lenses listed in `TERN_LENSES_OFF` keep their pager.
 	let hints = {|line|
 		if ($env.TERN_LENSES? | default "") != "1" or ($line =~ '[|;&<>]') {
 			return []
 		}
+		let off = ($env.TERN_LENSES_OFF? | default "" | str replace -a "\t" " " | split row " " | where $it != "")
 		mut w = ($line | split row " " | where $it != "")
 		let wrappers = [sudo env time command nice nohup]
 		while ($w | is-not-empty) and (($w.0 in $wrappers) or ($w.0 =~ '^[A-Za-z_][A-Za-z0-9_]*=')) {
@@ -260,6 +261,7 @@ do --env {
 				}
 				let verb = ($w | get 0? | default "")
 				if $verb == "diff" {
+					if "git.diff" in $off { return [] }
 					# An external diff tool (`GIT_EXTERNAL_DIFF` or
 					# `diff.external`, as difftastic is set up) prints what no
 					# lens reads: git's pager stays.
@@ -269,10 +271,18 @@ do --env {
 						if ($external | str trim | is-not-empty) { return [] }
 					}
 					[{name: GIT_PAGER, value: cat}]
-				} else if $verb in [log show branch tag stash reflog blame shortlog grep ls-files ls-tree] {
-					[{name: GIT_PAGER, value: cat}]
 				} else {
-					[]
+					let lens = match $verb {
+						"log" | "show" | "branch" | "tag" | "stash" | "reflog" | "blame" | "shortlog" => $"git.($verb)"
+						"grep" => "search.grep"
+						"ls-files" | "ls-tree" => "git.files"
+						_ => ""
+					}
+					if ($lens | is-not-empty) and ($lens not-in $off) {
+						[{name: GIT_PAGER, value: cat}]
+					} else {
+						[]
+					}
 				}
 			}
 			"jj" => {
@@ -286,24 +296,53 @@ do --env {
 					$w = ($w | skip 1)
 				}
 				let verb = ($w | get 0? | default "")
-				if $verb in [st status log diff] { [{name: JJ_PAGER, value: cat}] } else { [] }
+				let lens = match $verb {
+					"st" | "status" => "jj.status"
+					"log" | "diff" => $"jj.($verb)"
+					_ => ""
+				}
+				if ($lens | is-not-empty) and ($lens not-in $off) { [{name: JJ_PAGER, value: cat}] } else { [] }
 			}
 			"docker" => {
 				let first = ($w | get 0? | default "")
 				let second = ($w | get 1? | default "")
-				if $first == "build" or ($first in [compose buildx] and $second == "build") {
+				if ("docker.build" not-in $off) and ($first == "build" or ($first in [compose buildx] and $second == "build")) {
 					[{name: BUILDKIT_PROGRESS, value: plain}]
 				} else {
 					[]
 				}
 			}
-			"gh" => [{name: GH_PAGER, value: cat}]
-			"man" => [{name: MANPAGER, value: cat}]
-			"systemctl" | "journalctl" => [{name: SYSTEMD_PAGER, value: cat}]
-			"aws" => [{name: AWS_PAGER, value: ""}]
-			"bat" => [{name: BAT_PAGING, value: never}]
-			"psql" => [{name: PSQL_PAGER, value: cat}]
-			"ls" => [{name: CLICOLOR, value: "1"}]
+			"gh" => {
+				let valued = [-R --repo --hostname]
+				while ($w | is-not-empty) and ($w.0 starts-with "-") {
+					if ($w.0 in $valued) { $w = ($w | skip 1) }
+					$w = ($w | skip 1)
+				}
+				let group = ($w | get 0? | default "")
+				$w = ($w | skip 1)
+				while ($w | is-not-empty) and ($w.0 starts-with "-") {
+					if ($w.0 in $valued) { $w = ($w | skip 1) }
+					$w = ($w | skip 1)
+				}
+				let action = ($w | get 0? | default "")
+				let lens = match $"($group):($action)" {
+					"pr:list" | "issue:list" | "run:list" | "repo:list" | "release:list" => "gh.list"
+					"pr:checks" | "run:view" | "pr:view" | "issue:view" => "gh.view"
+					_ => ""
+				}
+				let on = if ($lens | is-not-empty) {
+					$lens not-in $off
+				} else {
+					("gh.list" not-in $off) or ("gh.view" not-in $off)
+				}
+				if $on { [{name: GH_PAGER, value: cat}] } else { [] }
+			}
+			"man" => if "docs.man" not-in $off { [{name: MANPAGER, value: cat}] } else { [] }
+			"systemctl" | "journalctl" => if "docs.systemd" not-in $off { [{name: SYSTEMD_PAGER, value: cat}] } else { [] }
+			"aws" => if "cloud.json" not-in $off { [{name: AWS_PAGER, value: ""}] } else { [] }
+			"bat" => if "view.file" not-in $off { [{name: BAT_PAGING, value: never}] } else { [] }
+			"psql" => if "view.sql" not-in $off { [{name: PSQL_PAGER, value: cat}] } else { [] }
+			"ls" => if "files.ls" not-in $off { [{name: CLICOLOR, value: "1"}] } else { [] }
 			_ => []
 		}
 	}

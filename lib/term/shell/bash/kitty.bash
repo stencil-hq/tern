@@ -271,9 +271,15 @@ _ksi_report_cwd() {
 # unset, then the old value.
 _ksi_hinted=()
 
+# Whether lens `$1` is not listed in `TERN_LENSES_OFF`.
+_ksi_lens_on() {
+	[[ " ${TERN_LENSES_OFF-} " != *[[:space:]]"$1"[[:space:]]* ]]
+}
+
 # With `TERN_LENSES=1`, the variables that keep command line `$1` from paging
 # or redrawing its progress, as name/value pairs in `_ksi_reply`, so Tern can
-# show its output natively. Lines with pipes, lists or redirections get none.
+# show its output natively. Lines with pipes, lists or redirections get none,
+# and lenses listed in `TERN_LENSES_OFF` keep their pager.
 _ksi_hints() {
 	_ksi_reply=()
 	[[ ${TERN_LENSES-} == 1 && $1 != *[\|\;\&\<\>]* ]] || return 0
@@ -292,6 +298,7 @@ _ksi_hints() {
 	builtin local prog=${w[0]-}
 	prog=${prog##*/}
 	w=("${w[@]:1}")
+	builtin local lens=
 	case $prog in
 		git)
 			if [[ -n ${_ksi_git_line-} ]]; then
@@ -306,10 +313,17 @@ _ksi_hints() {
 			done
 			case ${w[0]-} in
 				diff)
-					_ksi_ext_diff "${w[@]:1}" || _ksi_reply=(GIT_PAGER cat) ;;
-				log|show|branch|tag|stash|reflog|blame|shortlog|grep|ls-files|ls-tree)
-					_ksi_reply=(GIT_PAGER cat) ;;
+					if _ksi_lens_on git.diff && ! _ksi_ext_diff "${w[@]:1}"; then
+						_ksi_reply=(GIT_PAGER cat)
+					fi
+					;;
+				log|show|branch|tag|stash|reflog|blame|shortlog) lens="git.${w[0]}" ;;
+				grep) lens=search.grep ;;
+				ls-files|ls-tree) lens=git.files ;;
 			esac
+			if [[ -n $lens ]] && _ksi_lens_on "$lens"; then
+				_ksi_reply=(GIT_PAGER cat)
+			fi
 			;;
 		jj)
 			while (( ${#w[@]} )) && [[ ${w[0]} == -* ]]; do
@@ -321,18 +335,50 @@ _ksi_hints() {
 				w=("${w[@]:1}")
 			done
 			case ${w[0]-} in
-				st|status|log|diff) _ksi_reply=(JJ_PAGER cat) ;;
+				st|status) lens=jj.status ;;
+				log|diff) lens="jj.${w[0]}" ;;
 			esac
+			if [[ -n $lens ]] && _ksi_lens_on "$lens"; then
+				_ksi_reply=(JJ_PAGER cat)
+			fi
 			;;
-		gh) _ksi_reply=(GH_PAGER cat) ;;
-		man) _ksi_reply=(MANPAGER cat) ;;
-		systemctl|journalctl) _ksi_reply=(SYSTEMD_PAGER cat) ;;
-		aws) _ksi_reply=(AWS_PAGER '') ;;
-		bat) _ksi_reply=(BAT_PAGING never) ;;
-		psql) _ksi_reply=(PSQL_PAGER cat) ;;
-		ls) _ksi_reply=(CLICOLOR 1) ;;
+		gh)
+			builtin local group= action=
+			while (( ${#w[@]} )) && [[ ${w[0]} == -* ]]; do
+				case ${w[0]} in
+					-R|--repo|--hostname) (( ${#w[@]} > 1 )) && w=("${w[@]:1}") ;;
+				esac
+				w=("${w[@]:1}")
+			done
+			if (( ${#w[@]} )); then
+				group=${w[0]}
+				w=("${w[@]:1}")
+				while (( ${#w[@]} )) && [[ ${w[0]} == -* ]]; do
+					case ${w[0]} in
+						-R|--repo|--hostname) (( ${#w[@]} > 1 )) && w=("${w[@]:1}") ;;
+					esac
+					w=("${w[@]:1}")
+				done
+				(( ${#w[@]} )) && action=${w[0]}
+			fi
+			case $group:$action in
+				pr:list|issue:list|run:list|repo:list|release:list) lens=gh.list ;;
+				pr:checks|run:view|pr:view|issue:view) lens=gh.view ;;
+			esac
+			if [[ -n $lens ]]; then
+				if _ksi_lens_on "$lens"; then _ksi_reply=(GH_PAGER cat); fi
+			elif _ksi_lens_on gh.list || _ksi_lens_on gh.view; then
+				_ksi_reply=(GH_PAGER cat)
+			fi
+			;;
+		man) if _ksi_lens_on docs.man; then _ksi_reply=(MANPAGER cat); fi ;;
+		systemctl|journalctl) if _ksi_lens_on docs.systemd; then _ksi_reply=(SYSTEMD_PAGER cat); fi ;;
+		aws) if _ksi_lens_on cloud.json; then _ksi_reply=(AWS_PAGER ''); fi ;;
+		bat) if _ksi_lens_on view.file; then _ksi_reply=(BAT_PAGING never); fi ;;
+		psql) if _ksi_lens_on view.sql; then _ksi_reply=(PSQL_PAGER cat); fi ;;
+		ls) if _ksi_lens_on files.ls; then _ksi_reply=(CLICOLOR 1); fi ;;
 		docker)
-			if [[ ${w[0]-} == build || ( ( ${w[0]-} == compose || ${w[0]-} == buildx ) && ${w[1]-} == build ) ]]; then
+			if _ksi_lens_on docker.build && [[ ${w[0]-} == build || ( ( ${w[0]-} == compose || ${w[0]-} == buildx ) && ${w[1]-} == build ) ]]; then
 				_ksi_reply=(BUILDKIT_PROGRESS plain)
 			fi
 			;;

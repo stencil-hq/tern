@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Turning off a command lens in Settings › Lenses still kept its command from using its pager
+
 ## 1.0.4
 
 ### Added

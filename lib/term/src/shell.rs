@@ -3030,6 +3030,235 @@ exit
 	}
 
 	#[test]
+	fn disabled_lenses_keep_their_pager() {
+		// Turning off individual lenses in `TERN_LENSES_OFF` leaves those
+		// commands their normal pager while keeping hints active for lenses
+		// that remain enabled (and ignoring partial-name mismatches like
+		// `git.log2`).
+		let off = "git.diff git.branch git.files docs.man jj.log gh.list cloud.json files.ls \
+		           docker.build git.log2";
+		let cmds = [
+			"git diff",
+			"git -C . diff",
+			"git branch",
+			"git log",
+			"git grep foo",
+			"git ls-files",
+			"jj log",
+			"jj diff",
+			"gh pr list",
+			"gh -R o/r pr list",
+			"gh pr view 1",
+			"man ls",
+			"systemctl status",
+			"aws s3 ls",
+			"bat README.md",
+			"psql postgres",
+			"ls",
+			"docker build .",
+		];
+		let expected = [
+			"HINT:git:diff=[unset]",
+			"HINT:git:-C=[unset]",
+			"HINT:git:branch=[unset]",
+			"HINT:git:log=[cat]",
+			"HINT:git:grep=[cat]",
+			"HINT:git:ls-files=[unset]",
+			"HINT:jj:log=[unset]",
+			"HINT:jj:diff=[cat]",
+			"HINT:gh:pr:list=[unset]",
+			"HINT:gh:-R:o/r=[unset]",
+			"HINT:gh:pr:view=[cat]",
+			"HINT:man=[unset]",
+			"HINT:systemctl=[cat]",
+			"HINT:aws=[unset]",
+			"HINT:bat=[never]",
+			"HINT:psql=[cat]",
+			"HINT:ls=[unset]",
+			"HINT:docker=[unset]",
+		];
+		let mut runs = Vec::new();
+		let integration = scratch("lenses-off");
+		install(&integration).expect("install");
+		let home = scratch("lenses-off-home");
+		fs::create_dir_all(&home).expect("create home");
+		let line_input = format!("{}\nexit\n", cmds.join("\n"));
+		for (shell, rc) in [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bashrc")] {
+			if !Path::new(shell).exists() {
+				continue;
+			}
+			let script = format!(
+				concat!(
+					"TERN_LENSES=1\n",
+					"TERN_LENSES_OFF='{off}'\n",
+					"trap 'echo ERR_FIRED' ERR\n",
+					"git() {{ echo \"HINT:git:$1=[${{GIT_PAGER-unset}}]\"; }}\n",
+					"jj() {{ echo \"HINT:jj:$1=[${{JJ_PAGER-unset}}]\"; }}\n",
+					"gh() {{ echo \"HINT:gh:$1:$2=[${{GH_PAGER-unset}}]\"; }}\n",
+					"man() {{ echo \"HINT:man=[${{MANPAGER-unset}}]\"; }}\n",
+					"systemctl() {{ echo \"HINT:systemctl=[${{SYSTEMD_PAGER-unset}}]\"; }}\n",
+					"aws() {{ echo \"HINT:aws=[${{AWS_PAGER-unset}}]\"; }}\n",
+					"bat() {{ echo \"HINT:bat=[${{BAT_PAGING-unset}}]\"; }}\n",
+					"psql() {{ echo \"HINT:psql=[${{PSQL_PAGER-unset}}]\"; }}\n",
+					"ls() {{ echo \"HINT:ls=[${{CLICOLOR-unset}}]\"; }}\n",
+					"docker() {{ echo \"HINT:docker=[${{BUILDKIT_PROGRESS-unset}}]\"; }}\n",
+				),
+				off = off,
+			);
+			fs::write(home.join(rc), script).expect("write rc");
+			runs.push((
+				shell,
+				run_shell(shell, &[], &home, &home, &integration, &line_input, "enabled"),
+			));
+		}
+		if let Some(fish) = which_fish() {
+			fs::create_dir_all(home.join(".config/fish")).expect("create");
+			let script = format!(
+				concat!(
+					"set -gx TERN_LENSES 1\n",
+					"set -gx TERN_LENSES_OFF '{off}'\n",
+					"function fish_vcs_prompt; end\n",
+					"function __show; if set -q $argv[2]; echo \"HINT:$argv[1]=[$$argv[2]]\"; else; \
+					 echo \"HINT:$argv[1]=[unset]\"; end; end\n",
+					"function git; __show \"git:$argv[1]\" GIT_PAGER; end\n",
+					"function jj; __show \"jj:$argv[1]\" JJ_PAGER; end\n",
+					"function gh; __show \"gh:$argv[1]:$argv[2]\" GH_PAGER; end\n",
+					"function man; __show man MANPAGER; end\n",
+					"function systemctl; __show systemctl SYSTEMD_PAGER; end\n",
+					"function aws; __show aws AWS_PAGER; end\n",
+					"function bat; __show bat BAT_PAGING; end\n",
+					"function psql; __show psql PSQL_PAGER; end\n",
+					"function ls; __show ls CLICOLOR; end\n",
+					"function docker; __show docker BUILDKIT_PROGRESS; end\n",
+				),
+				off = off,
+			);
+			fs::write(home.join(".config/fish/config.fish"), script).expect("write fish");
+			runs.push((
+				"fish",
+				run_shell(&fish, &[], &home, &home, &integration, &line_input, "enabled"),
+			));
+		}
+		if let Some(nu) = which("nu") {
+			for config in [".config/nushell", "Library/Application Support/nushell"] {
+				let dir = home.join(config);
+				fs::create_dir_all(&dir).expect("create nu");
+				fs::write(dir.join("env.nu"), "").expect("write env.nu");
+				fs::write(
+					dir.join("config.nu"),
+					format!(
+						concat!(
+							"$env.config.show_banner = false\n",
+							"$env.TERN_LENSES = \"1\"\n",
+							"$env.TERN_LENSES_OFF = \"{off}\"\n",
+							"def git [...args] {{ print $\"HINT:git:($args.0)=[($env.GIT_PAGER? | \
+							 default 'unset')]\" }}\n",
+							"def jj [...args] {{ print $\"HINT:jj:($args.0)=[($env.JJ_PAGER? | default \
+							 'unset')]\" }}\n",
+							"def gh [...args] {{ print $\"HINT:gh:($args.0):($args.1)=[($env.GH_PAGER? | \
+							 default 'unset')]\" }}\n",
+							"def man [...args] {{ print $\"HINT:man=[($env.MANPAGER? | default \
+							 'unset')]\" }}\n",
+							"def systemctl [...args] {{ print $\"HINT:systemctl=[($env.SYSTEMD_PAGER? | \
+							 default 'unset')]\" }}\n",
+							"def aws [...args] {{ print $\"HINT:aws=[($env.AWS_PAGER? | default \
+							 'unset')]\" }}\n",
+							"def bat [...args] {{ print $\"HINT:bat=[($env.BAT_PAGING? | default \
+							 'unset')]\" }}\n",
+							"def psql [...args] {{ print $\"HINT:psql=[($env.PSQL_PAGER? | default \
+							 'unset')]\" }}\n",
+							"def ls [...args] {{ print $\"HINT:ls=[($env.CLICOLOR? | default 'unset')]\" \
+							 }}\n",
+							"def docker [...args] {{ print $\"HINT:docker=[($env.BUILDKIT_PROGRESS? | \
+							 default 'unset')]\" }}\n",
+						),
+						off = off,
+					),
+				)
+				.expect("write config.nu");
+			}
+			let mut lines: Vec<&str> = cmds.to_vec();
+			lines.push("exit");
+			runs.push((
+				"nu",
+				run_prompted_at(&nu, &["-l"], &home, &home, &integration, &lines, "\x1b[?2004h"),
+			));
+		}
+		if let Some(pwsh) = which("pwsh") {
+			let profile = home.join(".config/powershell");
+			fs::create_dir_all(&profile).expect("create pwsh");
+			fs::write(
+				profile.join("Microsoft.PowerShell_profile.ps1"),
+				format!(
+					concat!(
+						"$env:TERN_LENSES = '1'\n",
+						"$env:TERN_LENSES_OFF = '{off}'\n",
+						"function __show([string]$tag, [string]$var) {{ $v = \
+						 [System.Environment]::GetEnvironmentVariable($var); if ($null -eq $v) {{ $v = \
+						 'unset' }}; Write-Output \"HINT:$tag=[$v]\" }}\n",
+						"function git {{ __show \"git:$($args[0])\" 'GIT_PAGER' }}\n",
+						"function jj {{ __show \"jj:$($args[0])\" 'JJ_PAGER' }}\n",
+						"function gh {{ __show \"gh:$($args[0]):$($args[1])\" 'GH_PAGER' }}\n",
+						"function man {{ __show 'man' 'MANPAGER' }}\n",
+						"function systemctl {{ __show 'systemctl' 'SYSTEMD_PAGER' }}\n",
+						"function aws {{ __show 'aws' 'AWS_PAGER' }}\n",
+						"function bat {{ __show 'bat' 'BAT_PAGING' }}\n",
+						"function psql {{ __show 'psql' 'PSQL_PAGER' }}\n",
+						"function ls {{ __show 'ls' 'CLICOLOR' }}\n",
+						"function docker {{ __show 'docker' 'BUILDKIT_PROGRESS' }}\n",
+					),
+					off = off,
+				),
+			)
+			.expect("write pwsh");
+			let mut lines: Vec<&str> = cmds.to_vec();
+			lines.push("exit");
+			runs.push(("pwsh", run_prompted(&pwsh, &["-NoLogo"], &home, &home, &integration, &lines)));
+		}
+		if let Some(xonsh) = which("xonsh") {
+			fs::write(
+				home.join(".xonshrc"),
+				format!(
+					concat!(
+						"$TERN_LENSES = '1'\n",
+						"$TERN_LENSES_OFF = '{off}'\n",
+						"def __show(tag, var): print(f'HINT:{{tag}}=[{{__xonsh__.env.get(var, \
+						 \"unset\")}}]')\n",
+						"aliases['git'] = lambda a: __show(f'git:{{a[0]}}', 'GIT_PAGER')\n",
+						"aliases['jj'] = lambda a: __show(f'jj:{{a[0]}}', 'JJ_PAGER')\n",
+						"aliases['gh'] = lambda a: __show(f'gh:{{a[0]}}:{{a[1]}}', 'GH_PAGER')\n",
+						"aliases['man'] = lambda a: __show('man', 'MANPAGER')\n",
+						"aliases['systemctl'] = lambda a: __show('systemctl', 'SYSTEMD_PAGER')\n",
+						"aliases['aws'] = lambda a: __show('aws', 'AWS_PAGER')\n",
+						"aliases['bat'] = lambda a: __show('bat', 'BAT_PAGING')\n",
+						"aliases['psql'] = lambda a: __show('psql', 'PSQL_PAGER')\n",
+						"aliases['ls'] = lambda a: __show('ls', 'CLICOLOR')\n",
+						"aliases['docker'] = lambda a: __show('docker', 'BUILDKIT_PROGRESS')\n",
+					),
+					off = off,
+				),
+			)
+			.expect("write xonsh");
+			let mut lines: Vec<&str> = cmds.to_vec();
+			lines.push("exit");
+			runs.push(("xonsh", run_prompted(&xonsh, &["-l"], &home, &home, &integration, &lines)));
+		}
+		assert!(!runs.is_empty(), "expected at least one shell for TERN_LENSES_OFF tests");
+		for (shell, output) in runs {
+			assert!(
+				!output.contains("ERR_FIRED\r\n\x1b]133;C;"),
+				"{shell} fired ERR trap:\n{output:?}"
+			);
+			assert!(!output.contains("shift count"), "{shell}: {output:?}");
+			for line in expected {
+				assert!(output.contains(line), "{shell} missing {line:?}:\n{output:?}");
+			}
+		}
+		let _ = fs::remove_dir_all(&home);
+		let _ = fs::remove_dir_all(&integration);
+	}
+
+	#[test]
 	fn bash_reports_no_expansion_with_its_aliases_off() {
 		// With `expand_aliases` off, `gst` runs no alias even though one is
 		// defined, and the terminal must not be told it does.

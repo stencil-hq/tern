@@ -139,9 +139,15 @@ function __ksi_wrap_prompt --on-event fish_prompt --description "Wraps the promp
 	end
 end
 
+# Whether lens `$argv[1]` is not listed in `TERN_LENSES_OFF`.
+function __ksi_lens_on --description "Whether a lens is enabled"
+	not set -q TERN_LENSES_OFF; or not contains -- $argv[1] (string match -ra '\S+' -- $TERN_LENSES_OFF)
+end
+
 # With `TERN_LENSES=1`, the variables that keep command line `$argv[1]` from
 # paging or redrawing its progress, as name/value pairs, so Tern can show its
-# output natively. Lines with pipes, lists or redirections get none.
+# output natively. Lines with pipes, lists or redirections get none, and lenses
+# listed in `TERN_LENSES_OFF` keep their pager.
 function __ksi_hints --description "Pager hints for a command line"
 	test "$TERN_LENSES" = 1; or return
 	string match -qr '[|;&<>]' -- $argv[1]; and return
@@ -150,7 +156,7 @@ function __ksi_hints --description "Pager hints for a command line"
 		switch $w[1]
 			case sudo env time command nice nohup
 				set -e w[1]
-				while string match -q -- '-*' $w[1]
+				while set -q w[1]; and string match -q -- '-*' $w[1]
 					set -e w[1]
 				end
 			case '*=*'
@@ -163,15 +169,18 @@ function __ksi_hints --description "Pager hints for a command line"
 	set -q w[1]; or return
 	set --local prog (string replace -r '.*/' '' -- $w[1])
 	set -e w[1]
+	set --local lens
 	switch $prog
 		case git
-			while string match -q -- '-*' $w[1]
+			while set -q w[1]; and string match -q -- '-*' $w[1]
 				# `git -p log` asks for the pager: leave it be.
 				contains -- $w[1] -p --paginate; and return
-				contains -- $w[1] -C -c; and set -e w[1]
+				contains -- $w[1] -C -c; and set -q w[2]; and set -e w[1]
 				set -e w[1]
 			end
+			set -q w[1]; or return
 			if test "$w[1]" = diff
+				__ksi_lens_on git.diff; or return
 				# An external diff tool (`GIT_EXTERNAL_DIFF` or `diff.external`, as
 				# difftastic is set up) prints what no lens reads: git's pager stays.
 				if not contains -- --no-ext-diff $w
@@ -180,8 +189,18 @@ function __ksi_hints --description "Pager hints for a command line"
 					test -n "$external"; and return
 				end
 				echo GIT_PAGER cat
-			else if contains -- "$w[1]" log show branch tag stash reflog blame shortlog grep ls-files ls-tree
-				echo GIT_PAGER cat
+			else
+				switch $w[1]
+					case log show branch tag stash reflog blame shortlog
+						set lens "git.$w[1]"
+					case grep
+						set lens search.grep
+					case ls-files ls-tree
+						set lens git.files
+				end
+				if test -n "$lens"; and __ksi_lens_on $lens
+					echo GIT_PAGER cat
+				end
 			end
 		case jj
 			while set -q w[1]; and string match -q -- '-*' $w[1]
@@ -194,25 +213,58 @@ function __ksi_hints --description "Pager hints for a command line"
 				end
 				set -e w[1]
 			end
-			if set -q w[1]; and contains -- "$w[1]" st status log diff
-				echo JJ_PAGER cat
+			if set -q w[1]
+				switch $w[1]
+					case st status
+						set lens jj.status
+					case log diff
+						set lens "jj.$w[1]"
+				end
+				if test -n "$lens"; and __ksi_lens_on $lens
+					echo JJ_PAGER cat
+				end
 			end
 		case gh
-			echo GH_PAGER cat
+			while set -q w[1]; and string match -q -- '-*' $w[1]
+				contains -- $w[1] -R --repo --hostname; and set -q w[2]; and set -e w[1]
+				set -e w[1]
+			end
+			set --local group ''
+			set --local action ''
+			if set -q w[1]
+				set group $w[1]
+				set -e w[1]
+				while set -q w[1]; and string match -q -- '-*' $w[1]
+					contains -- $w[1] -R --repo --hostname; and set -q w[2]; and set -e w[1]
+					set -e w[1]
+				end
+				set -q w[1]; and set action $w[1]
+			end
+			switch "$group:$action"
+				case pr:list issue:list run:list repo:list release:list
+					set lens gh.list
+				case pr:checks run:view pr:view issue:view
+					set lens gh.view
+			end
+			if test -n "$lens"
+				__ksi_lens_on $lens; and echo GH_PAGER cat
+			else if __ksi_lens_on gh.list; or __ksi_lens_on gh.view
+				echo GH_PAGER cat
+			end
 		case man
-			echo MANPAGER cat
+			__ksi_lens_on docs.man; and echo MANPAGER cat
 		case systemctl journalctl
-			echo SYSTEMD_PAGER cat
+			__ksi_lens_on docs.systemd; and echo SYSTEMD_PAGER cat
 		case aws
-			echo AWS_PAGER ''
+			__ksi_lens_on cloud.json; and echo AWS_PAGER ''
 		case bat
-			echo BAT_PAGING never
+			__ksi_lens_on view.file; and echo BAT_PAGING never
 		case psql
-			echo PSQL_PAGER cat
+			__ksi_lens_on view.sql; and echo PSQL_PAGER cat
 		case ls
-			echo CLICOLOR 1
+			__ksi_lens_on files.ls; and echo CLICOLOR 1
 		case docker
-			if test "$w[1]" = build; or begin; contains -- "$w[1]" compose buildx; and test "$w[2]" = build; end
+			if __ksi_lens_on docker.build; and begin; test "$w[1]" = build; or begin; contains -- "$w[1]" compose buildx; and test "$w[2]" = build; end; end
 				echo BUILDKIT_PROGRESS plain
 			end
 	end
