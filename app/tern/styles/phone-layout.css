@@ -147,7 +147,8 @@
 		}
 		#panel.ph-typing .sf-chat-reader .sf-col[data-role^='omp.editor'] {
 			margin: 0 4px 4px;
-			padding: 14px 14px 8px 18px;
+			/* the question sheet keeps its head strip for Later (surface omp-phone.css) */
+			padding: var(--ph-type-top, 14px) 14px 8px 18px;
 		}
 		.sf-chat-reader.sf-folded .sf-col[data-role^='omp.editor'] {
 			min-height: 48px;

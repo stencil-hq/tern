@@ -13,6 +13,21 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- omp's question sheet no longer shows the model and effort, so its buttons fit on fewer lines
+
+### Fixed
+
+#### iOS & Android
+
+- omp's question sheet cut long questions to one line, left little room for the answers and clipped its buttons on small phones or with a large interface font
+- The field you type in could sit under the keyboard in omp's questions and plugin views
+- Answer pills and the buttons under omp's questions were too small to tap reliably
+- Later could cover omp's question once you tapped into its sheet
+
 ## 1.0.4
 
 ### Added

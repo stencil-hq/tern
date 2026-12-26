@@ -1780,6 +1780,9 @@ pub struct Host {
 	pub(crate) features:   ProgramFeatures,
 	/// [`Env::plain_links`] at the last sync.
 	plain_links:           bool,
+	/// The surface covered the pane as a page at the last fit on a phone
+	/// ([`Surfaces::covers`]): its `main` scrolls itself, not the pane.
+	page:                  bool,
 	/// A copy of a view shown elsewhere ([`View::mount_copy`]): it shows no
 	/// toasts, which the view it copies shows once.
 	pub(crate) copy:       bool,
@@ -2136,6 +2139,81 @@ impl Scrolling {
 	}
 }
 
+/// How much of something shows, and how much does not (px).
+#[derive(Clone, Copy, Debug)]
+struct InSight {
+	part:   f32,
+	hidden: f32,
+}
+
+/// A line of a field: its caret's, or the one a finger tapped, whose caret
+/// may be elsewhere until the program moves it.
+#[derive(Clone, Copy, Debug)]
+struct FieldLine {
+	/// Its top down the field's box, and its height.
+	top:    f32,
+	h:      f32,
+	/// The field's width: another one breaks its lines elsewhere.
+	w:      f32,
+	tapped: bool,
+}
+
+/// How the focused node shows in what scrolls around it.
+#[derive(Clone, Copy, Debug)]
+struct FocusSight {
+	/// Its element.
+	el:      NodeId,
+	/// The `version` it was drawn at.
+	version: Option<EpochId>,
+	/// A hash of its text and caret: another one is typing.
+	entry:   u64,
+	/// The size of the room it shows in: the pane for a node in `main`, else
+	/// the shortest scroll view around it.
+	room:    Size,
+	/// How much of the room's foot the dock covers.
+	covered: f32,
+	/// Its top in the scrolled content, and its height.
+	place:   (f32, f32),
+	/// How far what is around it is scrolled, and how far that can go.
+	scroll:  f32,
+	limit:   f32,
+	/// Its top, down from the top of what shows around it.
+	head:    f32,
+	/// The foot of what shows around it, down from there too.
+	foot:    f32,
+	/// How far the transcript runs on under that foot: nothing at its end,
+	/// which the host then keeps there. Infinite for what the host does not
+	/// scroll.
+	under:   f32,
+	/// The room got shorter at the transcript's end, which the host has yet to
+	/// lift over it.
+	lifts:   bool,
+	/// How the whole of it shows.
+	whole:   InSight,
+	/// The line of a field to keep in sight, and how it shows.
+	line:    Option<(FieldLine, InSight)>,
+	/// It is taller than its room, which then shows the line.
+	tall:    bool,
+	/// The view scrolled to that line for want of room, and the user nowhere
+	/// since: with the room, the whole of it is to show.
+	cut:     bool,
+	/// The host was asked to show it and has not yet.
+	asked:   bool,
+}
+
+/// A field of `main` the user tapped on a phone, which asked the program for
+/// the focus ([`tap_field`]).
+#[derive(Debug)]
+struct Tapped {
+	id:    String,
+	/// When (document ms).
+	at:    f64,
+	/// How it showed at the tap.
+	first: FocusSight,
+	/// How it showed at the last fit.
+	sight: FocusSight,
+}
+
 /// Keyboard focus and the editors the host's text input draws into.
 #[derive(Default)]
 pub struct Editing {
@@ -2146,6 +2224,11 @@ pub struct Editing {
 	/// The focus moved to a node since the last fit, which brings it into
 	/// view ([`reveal_focus`]).
 	focus_moved: bool,
+	/// How the focused node showed at the last fit, on a phone
+	/// ([`reveal_focus`]).
+	focus_sight: Option<FocusSight>,
+	/// The field tapped that the program has yet to focus.
+	tapped: Option<Tapped>,
 	/// The editor drawing the host's IME composition ([`View::compose`]).
 	composing: Option<String>,
 	/// The editor whose caret and selection the host's text interaction

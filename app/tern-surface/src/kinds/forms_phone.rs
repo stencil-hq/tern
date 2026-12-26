@@ -35,7 +35,7 @@ use stencil_ui::{
 };
 use tern_icons::Icon;
 
-use super::{chips::append_icon, editing::Op, editor, phone_sheet};
+use super::{ask_phone::ASK, chips::append_icon, editing::Op, editor, phone_sheet};
 use crate::{
 	Haptic,
 	props::Props,
@@ -60,21 +60,33 @@ fn hook_role(ui: &UiDoc, el: NodeId) -> Option<&'static str> {
 	[HOOK_INPUT, HOOK_EDITOR].into_iter().find(|r| *role == **r)
 }
 
-/// Marks the dock `.ph-hook` while it holds a hook sheet on a phone: the
-/// status strip under it hides, the sheet sits on the keyboard (after the
-/// dock's sync).
+/// Marks what the dock holds on a phone, after the dock's sync: `.ph-hook` a
+/// hook sheet (the status strip under it hides, the sheet sits on the
+/// keyboard), `.ph-ask` omp's question sheet.
 pub fn sync(cx: &mut Cx<'_>) {
 	let dock = cx.st.regions[1];
 	let ui = &*cx.ui;
-	let on = cx.env.phone
-		&& cx.st.nodes.values().any(|m| {
-			m.kind == Kind::Col
-				&& ui.contains(m.el)
-				&& hook_role(ui, m.el).is_some()
-				&& ui.ancestors(m.el).any(|a| a == dock)
-		});
-	if cx.ui.has_class(dock, "ph-hook") != on {
-		cx.ui.toggle_class(dock, "ph-hook", on);
+	let (mut hook, mut ask) = (false, false);
+	if cx.env.phone {
+		for m in cx.st.nodes.values().filter(|m| m.kind == Kind::Col) {
+			let role = ui.attr(m.el, "data-role").and_then(|v| v.text());
+			let held = match role.as_deref() {
+				Some(HOOK_INPUT | HOOK_EDITOR) => &mut hook,
+				Some(ASK) => &mut ask,
+				_ => continue,
+			};
+			*held |= ui.contains(m.el) && ui.ancestors(m.el).any(|a| a == dock);
+		}
+	}
+	// The question sheet may have drawn the dock smaller (ask_phone.rs).
+	if !ask && cx.ui.has_class(dock, "ph-ask") {
+		let style = cx.st.region_style(cx.env, cx.st.zoom);
+		cx.ui.set_style(dock, style);
+	}
+	for (class, on) in [("ph-hook", hook), ("ph-ask", ask)] {
+		if cx.ui.has_class(dock, class) != on {
+			cx.ui.toggle_class(dock, class, on);
+		}
 	}
 }
 

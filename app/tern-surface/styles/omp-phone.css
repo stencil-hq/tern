@@ -361,12 +361,20 @@
 				}
 			}
 		}
-		/* when omp asks (omp.editor.ask, in place of the composer; kinds/ask_phone.rs): a sheet at the
-		   medium detent with a grabber that parks it, the question as its title, Later (omp's Hide) at
+		/* a finger's 44px on the screen: a small interface font shrinks the text of a question, not
+		   what a finger has to hit */
+		.sf-region {
+			--ph-finger: max(44px, calc(44px / var(--sf-zoom, 1)));
+		}
+		/* when omp asks (omp.editor.ask, in place of the composer; kinds/ask_phone.rs): a sheet as
+		   tall as its question needs with a grabber that parks it, the question as its title, Later (omp's Hide) at
 		   the head's end, answers as whole-row targets of at least 60px whose description wraps in
 		   full, and Note · Skip · Submit (the solid primary) in the footer */
 		/* a medium sheet: it floats in from the screen's sides and foot on glass, the phone's one
 		   sheet shape (tern phone.css --ph-sheet-*), also over a folded dock */
+		.sf-region.sf-dock.ph-ask > .sf-col:not([data-role]) {
+			transition: none;
+		}
 		.sf-region.sf-dock.sf-chat-reader .sf-col[data-role='omp.editor.ask'] {
 			margin: 0 var(--ph-sheet-inset) var(--ph-sheet-inset);
 		}
@@ -376,7 +384,12 @@
 			margin: 0 var(--ph-sheet-inset) var(--ph-sheet-inset);
 			padding: 24px 12px max(10px, calc(var(--tn-home) * 0.4 + 10px - var(--ph-sheet-inset)));
 			border-radius: var(--ph-sheet-r);
+			/* as tall as it needs under the top bar: the question and the answers both stay readable */
+			max-height: min(85vh, calc(100vh - var(--ph-top, 52px) / var(--sf-zoom, 1) - 8px));
 			animation: ph-rise 0.8s var(--ph-spring);
+			/* its spacing is measured to fit the window (ask_phone.rs): it never glides as the
+			   composer's does */
+			transition: box-shadow 0.3s var(--ease);
 			.ph-ask-grab {
 				position: absolute;
 				top: 0;
@@ -399,20 +412,45 @@
 			/* the question keeps the whole width (its md lays its lines out at its own width); Later
 			   sits in the head strip above it (ask_phone.rs: `.ph-ask-later`) */
 			&.ph-ask-later {
-				padding-top: 64px;
+				--ph-type-top: calc(var(--ph-finger) + 20px);
+				padding-top: var(--ph-type-top);
 			}
-			/* the question takes taps (its links, code): at least a finger's 32px, one line or more */
+			/* the question takes taps (its links, code): at least a finger's 32px, one line or more. It
+			   reads whole while the sheet has room. In a full one it gives way first and scrolls, its
+			   paragraphs whole, but keeps a fifth of the window, or all of a shorter text; then the
+			   answers give way. Both keep only what the tabs and the footer leave them (ask_phone.rs:
+			   `--ph-ask-text`, `--ph-ask-room`), down to a line of the question, then to less of an answer */
+			--ph-ask-line: 32px;
 			> .sf-md[data-role='omp.ask.question'] {
+				flex-shrink: 1000000;
+				min-height: max(
+					min(var(--ph-ask-line), var(--ph-ask-room, 100vh)),
+					min(
+						var(--ph-ask-text, 100vh),
+						max(20vh, 64px),
+						calc(var(--ph-ask-room, 100vh) - 2 * var(--ph-finger))
+					)
+				);
 				padding: 0 8px;
 				> .md {
+					flex-shrink: 0;
 					min-height: 32px;
 				}
+			}
+			> :is(.sf-list[data-role='omp.ask.options'], .sf-kv[data-role='omp.ask.answers']) {
+				min-height: clamp(
+					0px,
+					calc(var(--ph-ask-room, 100vh) - var(--ph-ask-line)),
+					var(--ph-finger)
+				);
 			}
 			/* several questions' step chips: finger-sized */
 			> .sf-row[data-role='omp.ask.head'] > .sf-tabs {
 				--ask-tab-x: 14px;
 				.sf-tab {
-					min-height: 40px;
+					justify-content: center;
+					min-width: var(--ph-finger);
+					min-height: var(--ph-finger);
 					font-size: 14px;
 				}
 			}
@@ -422,7 +460,7 @@
 				.sf-item {
 					flex-wrap: wrap;
 					align-items: flex-start;
-					min-height: 60px;
+					min-height: max(60px, var(--ph-finger));
 					height: auto;
 					padding: 12px 14px 12px var(--ask-label-inset);
 					border-radius: 18px;
@@ -441,6 +479,9 @@
 					font: 500 16px/1.35 var(--sans);
 					white-space: normal;
 				}
+				.sf-item-value {
+					max-width: 100%;
+				}
 				.sf-item-detail {
 					flex: 1 1 100%;
 					font: 14px/1.4 var(--sans);
@@ -449,27 +490,33 @@
 					color: var(--t3);
 				}
 			}
-			/* one line: the timer, Later, Skip and Submit fit the sheet's width */
+			/* the timer, Later, Note, Skip and Submit: one line where they fit, else two, never cut */
 			> .sf-row[data-role='omp.actions'] {
-				flex-wrap: nowrap;
-				min-height: 56px;
-				padding: 6px 10px 0;
-				box-shadow: none;
-			}
-			/* Keep Note available for the highlighted answer; wrap rather than overflow. */
-			> .sf-row[data-role='omp.actions']:has(> [data-id$='actions/note']) {
 				flex-wrap: wrap;
 				justify-content: flex-end;
-				row-gap: 8px;
+				gap: 6px;
+				min-height: 50px;
+				padding: 6px 2px 0;
+				box-shadow: none;
+				/* the composer's model and effort (composer.rs sync_ask_bar) would break it into two */
+				> .sf-ask-bar {
+					display: none;
+				}
 			}
 			[data-role='omp.btn'] {
-				min-height: 32px;
-				padding: 0 14px;
+				justify-content: center;
+				min-width: var(--ph-finger);
+				min-height: var(--ph-finger);
+				padding: 0 10px;
 				border: 0;
 				border-radius: var(--ctl-r-touch);
 				background-color: var(--fill-2);
 				box-shadow: none;
 				font: 500 14px/1 var(--sans);
+			}
+			/* Console shows its buttons' keys, which a phone has not */
+			[data-role='omp.btn'] > .sf-kbd.sf-phone-hint.sf-phone-hint {
+				display: none;
 			}
 			/* Hide is Later, at the head's end. */
 			[data-role='omp.btn'].ph-later {
@@ -480,7 +527,6 @@
 			/* the primary: solid accent, flat (`background` whole, over the themed primary's face) */
 			[data-role='omp.btn'][data-id$='actions/submit'] {
 				flex: none;
-				padding: 0 16px;
 				background: var(--accent-fill);
 				box-shadow: none;
 				font-weight: 600;
@@ -505,8 +551,10 @@
 				font: 500 15px/1.3 var(--sans);
 			}
 			[data-role='omp.btn'] {
-				min-height: 32px;
-				padding: 0 14px;
+				justify-content: center;
+				min-width: var(--ph-finger);
+				min-height: var(--ph-finger);
+				padding: 0 12px;
 				border: 0;
 				border-radius: var(--ctl-r-touch);
 				background-color: var(--fill-2);
@@ -774,19 +822,101 @@
 			padding: 7px 0;
 			margin: -7px 0;
 		}
-		/* the inline ask's option pills: 36px to a finger, 8px apart, drawn a size up */
+		/* the inline ask's option pills: 44px to a finger, 8px apart, drawn a size up */
 		.sf-row[data-role='omp.ask.pills']
 			> .sf-button:is([data-role='omp.ask.pill'], [data-role='omp.ask.pill.more']) {
-			height: 36px;
+			min-width: var(--ph-finger);
+			height: var(--ph-finger);
 			padding: 0 14px;
 			font-size: 14px;
 		}
 		.sf-row[data-role='omp.ask.pills'] {
 			gap: 8px;
 		}
+		/* its footer's buttons, and the card deck's small round ones, take a finger too */
+		.sf-col[data-role='omp.ask.card'] {
+			/* more buttons than one line holds take two, never cut */
+			> .sf-row[data-role='omp.actions'] {
+				flex-wrap: wrap;
+				justify-content: flex-end;
+			}
+			> .sf-row[data-role='omp.actions'] > [data-role='omp.btn'] {
+				justify-content: center;
+				min-width: var(--ph-finger);
+				min-height: var(--ph-finger);
+				padding: 0 14px;
+				border-radius: var(--ctl-r-touch);
+			}
+			.sf-row[data-role='omp.swipe.buttons'] > [data-role='omp.btn'] {
+				min-width: var(--ph-finger);
+				min-height: var(--ph-finger);
+			}
+		}
 		/* an answer's link keeps its underline: a finger has no hover to show it */
 		.sf-region.sf-main.sf-chat-reader [data-role^='omp.assistant'] > .sf-md .md a {
 			text-decoration-color: var(--accent-border);
+		}
+	}
+}
+
+/* a window this short is a phone on its side or with the keyboard up: the question shares its line
+   with Later and the sheet spends its height on the answers */
+@media (max-height: 420px) {
+	@scope (html.tn-phone) {
+		/* the clear band over the sheet is room it needs (forms_phone.rs: `.ph-ask`) */
+		html.tn-phone .sf-region.sf-dock.ph-ask {
+			padding-top: 0;
+		}
+		html.tn-phone .sf-region.sf-dock .sf-col[data-role='omp.editor.ask'] {
+			gap: 4px;
+			padding-top: 20px;
+			padding-bottom: max(6px, calc(var(--tn-home) * 0.4));
+			&.ph-ask-later {
+				--ph-type-top: 14px;
+				/* Later is beside the question */
+				--ph-ask-line: var(--ph-finger);
+				padding-top: 20px;
+				> .sf-md[data-role='omp.ask.question'] {
+					/* Console gives the sheet's parts a width, which the margin would not narrow */
+					width: auto;
+					margin-right: max(76px, calc(var(--ph-finger) + 20px));
+				}
+			}
+			/* a form of one question has no question line to share (ask_phone.rs: `.ph-ask-bare`): Later
+			   stays in the footer */
+			&.ph-ask-bare [data-role='omp.btn'].ph-later {
+				position: static;
+			}
+			> .sf-row[data-role='omp.actions'] {
+				min-height: 44px;
+				margin-top: 0;
+				padding-top: 0;
+			}
+			/* no room to keep a field's label in sight too: the whole field comes first */
+			> .sf-list[data-role='omp.ask.options'] {
+				flex-shrink: 100;
+				scroll-padding: 4px 0;
+			}
+			.sf-list[data-role='omp.ask.options'] .sf-item {
+				min-height: var(--ph-finger);
+				padding-top: 8px;
+				padding-bottom: 8px;
+			}
+		}
+	}
+}
+
+/* upright over its keyboard, five actions share the one line there is room for */
+@media (max-height: 420px) and (max-width: 480px) {
+	@scope (html.tn-phone) {
+		html.tn-phone
+			.sf-region.sf-dock
+			.sf-col[data-role='omp.editor.ask']
+			> .sf-row[data-role='omp.actions'] {
+			gap: 4px;
+			> [data-role='omp.btn'] {
+				padding: 0 6px;
+			}
 		}
 	}
 }

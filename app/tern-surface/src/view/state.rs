@@ -137,6 +137,30 @@ impl State {
 		px / self.zoom
 	}
 
+	/// A region's own style, drawn at `zoom`: the grid metrics in its own
+	/// (zoomed) px, so they come out exact; `--sf-zoom` unzooms the host's px
+	/// (`--tv-aside`). `--sf-lh` is the regions' text line, `--sf-grid-lh` the
+	/// terminal's, which mono kinds keep in sans regions; `--sf-ls` spaces the
+	/// terminal's face out (or in) to its cell width.
+	pub(crate) fn region_style(&self, env: &Env<'_>, zoom: f32) -> InlineStyle {
+		let css = |px: f32| Length::Px(px / zoom);
+		let line = if self.sans {
+			Length::Px(SANS_LINE)
+		} else {
+			css(self.line)
+		};
+		InlineStyle::new()
+			.with(Property::Zoom, zoom)
+			.with_var("--sf-zoom", zoom)
+			.with_var("--sf-fs", css(env.font))
+			.with_var("--sf-lh", line)
+			.with_var("--sf-grid-lh", css(self.line))
+			.with_var("--sf-cw", css(env.cell.w))
+			.with_var("--sf-ls", css(env.cell.w - env.advance))
+			.with_var("--sf-tab", f32::from(env.tab_width))
+			.with_var("--sf-step-lines", f32::from(env.thought_lines.max(1)))
+	}
+
 	/// The regions' text line height in their CSS px (`--sf-lh`):
 	/// [`SANS_LINE`] in sans regions, else the terminal's line. Rows,
 	/// strides and `{"lines":N}` extents of region text count in it; mono

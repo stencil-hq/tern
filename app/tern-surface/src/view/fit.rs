@@ -1,6 +1,8 @@
 //! The fit pass and what follows layout: reveals, scroll requests, focus,
 //! clip fades and the fits of measured kinds (see the module docs).
 
+use std::hash::{Hash, Hasher};
+
 use super::*;
 
 /// Limit list viewports, not their data. Measure the pane before Summon's clip:
@@ -192,30 +194,575 @@ pub(super) fn reveal(cx: &mut Cx<'_>) -> bool {
 /// a scroll view of `dock` or `layer`, so the composer and what sits beside
 /// it never move, and the pane stays put; a node in `main` is the host's to
 /// scroll.
+///
+/// On a phone the field typed in then stays in view: the keyboard opening,
+/// the phone turning, or the field, what is over it or the dock growing brings
+/// it back when that hid it ([`lost_sight`]); a field the user scrolled away
+/// comes back only as they type. Of a field taller than its room it is
+/// the line of the caret that stays, or the one tapped, until the room grows
+/// to hold it whole ([`FocusSight::regained`]). A field tapped is followed
+/// from the tap on ([`follow_tapped`]).
 pub(super) fn reveal_focus(cx: &mut Cx<'_>) {
-	if !std::mem::take(&mut cx.st.editing.focus_moved) {
+	let moved = std::mem::take(&mut cx.st.editing.focus_moved);
+	if !moved && !cx.env.phone {
 		return;
 	}
+	let page = cx.env.surfaces.covers(cx.surface);
+	cx.st.host.page = page;
+	// The program's answer, the field tapped or another, ends the wait.
+	let editing = &mut cx.st.editing;
+	let tapped = editing
+		.tapped
+		.take_if(|_| moved)
+		.filter(|tap| editing.focus.as_ref() == Some(&tap.id));
+	let waiting = follow_tapped(cx);
 	let focused = cx
 		.st
 		.editing
 		.focus
 		.as_ref()
 		.and_then(|id| cx.st.nodes.get(id));
-	let Some(el) = focused.map(|m| m.el) else {
+	let Some(m) = focused else {
+		cx.st.editing.focus_sight = None;
 		return;
 	};
+	let (el, version) = (m.el, m.version);
+	let field = matches!(m.kind, Kind::Editor | Kind::Input);
+	let caret = m.caret.filter(|_| field);
 	let regions = cx.st.regions;
-	let mut scrolls = false;
-	let region = cx.ui.inclusive_ancestors(el).skip(1).find(|&at| {
+	let (views, in_main) = scroll_views(cx.ui, el, regions, page);
+	if !cx.env.phone {
+		if !in_main && views.iter().any(|&at| cx.ui.user_scrollable(at)[1]) {
+			cx.ui.scroll_into_view(el, ScrollBlock::Nearest);
+		}
+		return;
+	}
+	let before = cx.st.editing.focus_sight.take();
+	let line = tapped
+		.iter()
+		.map(|tap| &tap.sight)
+		.chain(&before)
+		.find_map(|was| was.tapped_line(cx.ui, el, version))
+		.or_else(|| caret_line(cx.ui, el, caret?));
+	let sight = |ui: &stencil_ui::Document| sight_of(ui, el, version, line, regions, page);
+	let Some(mut now) = sight(cx.ui) else { return };
+	// Any prop moves the version, a placeholder or a ghost too; only text and
+	// caret are typing.
+	now.entry = match before {
+		Some(was) if was.el == el && was.version == version => was.entry,
+		_ => entry(cx),
+	};
+	let typed = before.is_some_and(|was| was.el == el && was.entry != now.entry);
+	let regained = before.is_some_and(|was| now.regained(&was));
+	if in_main {
+		// Also the next field, from one in view; not one the user tapped and
+		// then scrolled away before the program's answer.
+		let next = before.is_some_and(|was| moved && was.el != el && was.showed(was.tall))
+			&& tapped.as_ref().is_none_or(|tap| {
+				now.shown(now.tall).hidden <= tap.first.shown(now.tall).hidden + SLACK
+			});
+		// While a tapped field waits, it is the one to keep in sight, not the
+		// one it leaves.
+		let mut lost = false;
+		if !waiting {
+			for was in before.iter().chain(tapped.as_ref().map(|tap| &tap.sight)) {
+				lost |= now.follow(was);
+			}
+		}
+		// The host shows the caret of a block's field as keys go to the program,
+		// but not as text goes over a selection here; a page has only its own
+		// scrolling.
+		let typed = typed
+			&& (page
+				|| now
+					.line
+					.map_or(now.whole.part <= 0.0, |(_, line)| line.hidden > SLACK));
+		if field
+			&& (next || lost || typed || regained)
+			&& let Some(id) = cx.st.editing.focus.clone()
+		{
+			now = show_in_main(cx, id, now);
+		}
+		cx.st.editing.focus_sight = Some(now);
+		return;
+	}
+	if moved || typed || regained || before.is_some_and(|was| was.el != el || lost_sight(&was, &now))
+	{
+		show_field(cx.ui, el, line, &views);
+		cx.st.editing.focus_sight =
+			sight(cx.ui).map(|at| FocusSight { entry: now.entry, cut: at.tall, ..at });
+	} else {
+		cx.st.editing.focus_sight = Some(now);
+	}
+}
+
+/// What can scroll around `el` that is the view's to scroll, innermost first,
+/// overflowing yet or not, a `page`'s `main` included; and whether `el` is in
+/// `main`.
+fn scroll_views(
+	ui: &stencil_ui::Document,
+	el: NodeId,
+	regions: [NodeId; 3],
+	page: bool,
+) -> (Vec<NodeId>, bool) {
+	let mut views = Vec::new();
+	let region = ui.inclusive_ancestors(el).skip(1).find(|&at| {
 		if regions.contains(&at) {
 			return true;
 		}
-		scrolls |= cx.ui.user_scrollable(at)[1];
+		if matches!(
+			ui.node(at).style().computed.keyword(Property::OverflowY),
+			Some(Keyword::Auto | Keyword::Scroll)
+		) {
+			views.push(at);
+		}
 		false
 	});
-	if scrolls && region.is_some_and(|region| region != regions[0]) {
-		cx.ui.scroll_into_view(el, ScrollBlock::Nearest);
+	if page && region == Some(regions[0]) {
+		views.push(regions[0]);
+	}
+	(views, region.is_none_or(|region| region == regions[0]))
+}
+
+/// How node `el`, and its `line`, show in what scrolls them: the pane for a
+/// node in the `main` of a surface that is no `page`.
+fn sight_of(
+	ui: &stencil_ui::Document,
+	el: NodeId,
+	version: Option<EpochId>,
+	line: Option<FieldLine>,
+	regions: [NodeId; 3],
+	page: bool,
+) -> Option<FocusSight> {
+	let (views, in_main) = scroll_views(ui, el, regions, page);
+	if in_main && !page {
+		sight_in_pane(ui, el, version, line, regions)
+	} else {
+		sight_in_views(ui, el, version, line, &views)
+	}
+}
+
+/// Shows field `id` of `main`, which shows as `now` has it, or its line when
+/// it is taller than its room: a page scrolls its own `main`, the host the
+/// pane for the others. Returns how it shows then.
+fn show_in_main(cx: &mut Cx<'_>, id: String, mut now: FocusSight) -> FocusSight {
+	let line = now.line.map(|(line, _)| line);
+	if !cx.st.host.page {
+		now.asked = true;
+		let span = line.filter(|_| now.tall).map(|line| (line.top, line.h));
+		cx.st
+			.out
+			.push(Output::Reveal { id, span, at: RevealAt::Nearest });
+		return now;
+	}
+	let regions = cx.st.regions;
+	let (views, _) = scroll_views(cx.ui, now.el, regions, true);
+	show_field(cx.ui, now.el, line, &views);
+	sight_of(cx.ui, now.el, now.version, line, regions, true).map_or(now, |at| FocusSight {
+		entry: now.entry,
+		cut: at.tall,
+		..at
+	})
+}
+
+/// A hash of the focused field's text and caret.
+fn entry(cx: &Cx<'_>) -> u64 {
+	let mut hash = stencil_hash::hasher();
+	if let Some(node) = cx.st.editing.focus.as_ref().and_then(|id| cx.doc().get(id)) {
+		node.prop("text").and_then(Value::as_str).hash(&mut hash);
+		node.prop("cursor").and_then(Value::as_u64).hash(&mut hash);
+	}
+	hash.finish()
+}
+
+/// Notes field `id`, which the user tapped at window `at` and the program is
+/// asked to focus: on a phone its keyboard may open before the answer is here
+/// ([`follow_tapped`]). Only in `main`: a field elsewhere is shown once
+/// focused ([`reveal_focus`]).
+pub fn tap_field(st: &mut State, ui: &stencil_ui::Document, id: &str, at: Vec2) {
+	let (regions, page) = (st.regions, st.host.page);
+	st.editing.tapped = st
+		.nodes
+		.get(id)
+		.filter(|m| st.host.phone && ui.ancestors(m.el).any(|at| at == regions[0]))
+		.and_then(|m| {
+			let line = line_at(ui, m.el, m.caret?, at);
+			sight_of(ui, m.el, m.version, line, regions, page)
+		})
+		.map(|sight| Tapped { id: id.to_owned(), at: ui.now, first: sight, sight });
+}
+
+/// Keeps the field tapped in sight as the focused one is ([`reveal_focus`])
+/// until the program focuses it, for as long as the keyboard may take to
+/// open. True while it waits.
+fn follow_tapped(cx: &mut Cx<'_>) -> bool {
+	const WAIT_MS: f64 = 5_000.0;
+	let Some(mut tap) = cx.st.editing.tapped.take() else {
+		return false;
+	};
+	if cx.ui.now - tap.at > WAIT_MS {
+		return false;
+	}
+	let (regions, page) = (cx.st.regions, cx.st.host.page);
+	let now = cx.st.nodes.get(&tap.id).and_then(|m| {
+		let line = tap
+			.sight
+			.tapped_line(cx.ui, m.el, m.version)
+			.or_else(|| caret_line(cx.ui, m.el, m.caret?));
+		sight_of(cx.ui, m.el, m.version, line, regions, page)
+	});
+	let Some(mut now) = now else { return false };
+	if now.follow(&tap.sight) {
+		now = show_in_main(cx, tap.id.clone(), now);
+	}
+	tap.sight = now;
+	cx.st.editing.tapped = Some(tap);
+	true
+}
+
+/// Less than this (px) is no change in how a node shows.
+const SLACK: f32 = 0.5;
+
+impl InSight {
+	/// How `top..top + h` shows in `view` (its top and foot).
+	fn within(top: f32, h: f32, view: (f32, f32)) -> Self {
+		let part = ((top + h).min(view.1) - top.max(view.0)).clamp(0.0, h);
+		Self { part, hidden: h - part }
+	}
+}
+
+impl FocusSight {
+	/// How the line to keep in sight shows (`line`), or the whole node.
+	fn shown(&self, line: bool) -> InSight {
+		self
+			.line
+			.filter(|_| line)
+			.map_or(self.whole, |(_, shown)| shown)
+	}
+
+	/// Whether that showed, or is about to.
+	fn showed(&self, line: bool) -> bool {
+		self.shown(line).part > 0.0 || self.asked
+	}
+
+	/// The line tapped in field `el`, until the program draws it anew (its
+	/// caret then tells the line) or its lines break elsewhere.
+	fn tapped_line(
+		&self,
+		ui: &stencil_ui::Document,
+		el: NodeId,
+		version: Option<EpochId>,
+	) -> Option<FieldLine> {
+		let (line, _) = self.line?;
+		(line.tapped && self.el == el && self.version == version && line.w == ui.box_size(el).w)
+			.then_some(line)
+	}
+
+	/// Whether the host is to show the node again, which showed as `was`
+	/// ([`lost_sight`]). The host scrolls after the frame's last fit, and the
+	/// window may shrink again before the next one: until it shows, or is
+	/// scrolled elsewhere, it stays asked for.
+	fn follow(&mut self, was: &Self) -> bool {
+		let lost = lost_sight(was, self);
+		self.asked |= lost
+			|| (self.shown(self.tall).part <= 0.0
+				&& was.asked
+				&& was.el == self.el
+				&& !self.scrolled(was));
+		// The host lifts the end in a layout after the one that took the room.
+		let pending = was.lifts || (was.under <= SLACK && self.room_lost(was) > SLACK);
+		self.lifts |= was.el == self.el
+			&& self.under > SLACK
+			&& pending
+			&& (!differs(self.scroll, was.scroll) || self.lifted(was));
+		lost
+	}
+
+	/// Whether the user's scrolling moved the node since `was`: not the content
+	/// around it alone, nor the host ([`Self::lifted`]).
+	fn scrolled(&self, was: &Self) -> bool {
+		differs(self.scroll, was.scroll) && differs(self.head, was.head) && !self.lifted(was)
+	}
+
+	/// Whether the room, which was too short for the node, now holds the whole
+	/// of it; else notes whether it still waits for that (`cut`). Not once the
+	/// user scrolled: only a scroll back to where the grown room ends is not
+	/// theirs.
+	fn regained(&mut self, was: &Self) -> bool {
+		let clamped = self.scroll < was.scroll && self.limit - self.scroll <= SLACK;
+		let waits = was.cut && was.el == self.el && (clamped || !self.scrolled(was));
+		self.cut = waits && self.tall;
+		waits && !self.tall
+	}
+
+	/// Whether the host lifted the transcript's end over the keyboard or the
+	/// dock since `was`, and the node with it. The end may still lack the room
+	/// lost since.
+	fn lifted(&self, was: &Self) -> bool {
+		let lost = self.room_lost(was);
+		(was.lifts || (was.under <= SLACK && lost > SLACK))
+			&& differs(self.scroll, was.scroll)
+			&& self.under - lost.max(0.0) <= SLACK
+	}
+
+	/// How much height it lost to the keyboard and the dock since `was`.
+	fn room_lost(&self, was: &Self) -> f32 {
+		(was.room.h - was.covered) - (self.room.h - self.covered)
+	}
+
+	/// How it would show where it is now, as tall as it `was` and with the
+	/// room it had then.
+	fn in_room_of(&self, was: &Self) -> InSight {
+		let (top, h) = self
+			.line
+			.filter(|_| self.tall)
+			.map_or((0.0, was.place.1), |(line, _)| (line.top, line.h));
+		InSight::within(self.head + top, h, (0.0, self.foot + self.room_lost(was)))
+	}
+}
+
+/// Whether `a` and `b` (px) are apart by more than [`SLACK`].
+fn differs(a: f32, b: f32) -> bool {
+	(a - b).abs() > SLACK
+}
+
+/// Whether what changed since `was`, other than the user's scrolling, took
+/// the focused node out of view, or of one taller than its room the line to
+/// keep in sight: it showed then, and its room got shorter or turned, or the
+/// dock over it grew, so that less of it shows, or nothing, there or once the
+/// host lifted the transcript's end over them. Lifted with the end, or moved or
+/// grown in the content, it is lost only when all of it showed.
+///
+/// Scrolled in the same frame, only what the rest hid where it is now counts:
+/// the user may be scrolling away from it while the dock grows or a reply
+/// streams in over it. A phone that turned laid everything out anew, which
+/// tells nothing of their scrolling.
+fn lost_sight(was: &FocusSight, now: &FocusSight) -> bool {
+	let turned = differs(now.room.w, was.room.w);
+	let scrolled = !turned && now.scrolled(was);
+	let before = if scrolled {
+		now.in_room_of(was)
+	} else {
+		was.shown(now.tall)
+	};
+	let shown = now.shown(now.tall);
+	let whole = before.hidden <= SLACK || (was.asked && !scrolled);
+	// The lift moves the end by all the room lost: a field cut before it was
+	// the user's to cut.
+	let covered = now.room_lost(was) > SLACK && !now.lifted(was);
+	was.el == now.el
+		&& was.showed(now.tall)
+		&& (shown.hidden > before.hidden + SLACK || (!scrolled && shown.part <= 0.0))
+		&& (turned
+			|| covered
+			|| (whole
+				&& (now.lifted(was)
+					|| differs(now.place.0, was.place.0)
+					|| differs(now.place.1, was.place.1))))
+}
+
+/// The line of `caret` in field `el`; `None` while the field does not draw
+/// it.
+fn caret_line(ui: &stencil_ui::Document, el: NodeId, caret: NodeId) -> Option<FieldLine> {
+	if !ui.ancestors(caret).any(|at| at == el) {
+		return None;
+	}
+	let at = ui.rect_now(caret).raw();
+	line_in(ui, el, at.y, at.h, false)
+}
+
+/// The line of field `el` under a finger at window `at`: its text's, else one
+/// as tall as its `caret` there.
+fn line_at(ui: &stencil_ui::Document, el: NodeId, caret: NodeId, at: Vec2) -> Option<FieldLine> {
+	let text = ui
+		.text_position_at(at)
+		.and_then(|pos| ui.caret_rect(pos))
+		.filter(|line| line.h > 0.0 && line.y <= at.y && at.y <= line.bottom());
+	let (y, h) = text.map_or_else(
+		|| {
+			let h = ui.box_size(caret).h;
+			(at.y - h / 2.0, h)
+		},
+		|line| (line.y, line.h),
+	);
+	line_in(ui, el, y, h, true)
+}
+
+/// The line of field `el` at window `y`, `h` tall there, in the field's own
+/// px.
+fn line_in(
+	ui: &stencil_ui::Document,
+	el: NodeId,
+	y: f32,
+	h: f32,
+	tapped: bool,
+) -> Option<FieldLine> {
+	let (drawn, size) = (ui.rect_now(el).raw(), ui.box_size(el));
+	let scale = drawn.h / size.h;
+	scale.is_normal().then_some(FieldLine {
+		top: (y - drawn.y) / scale,
+		h: h / scale,
+		w: size.w,
+		tapped,
+	})
+}
+
+/// How node `el` of `main`, and its `line`, show in the pane, over the dock.
+/// The pane is what clips them both: on a phone it starts under the top bar
+/// and ends over the key row, which rises before the keyboard shrinks the
+/// window.
+///
+/// All in the pane's own px: the phone's drawer slides the pane aside and
+/// scales it down, which takes no room from it. `None` while the pane has no
+/// box.
+fn sight_in_pane(
+	ui: &stencil_ui::Document,
+	el: NodeId,
+	version: Option<EpochId>,
+	line: Option<FieldLine>,
+	[main, dock, _]: [NodeId; 3],
+) -> Option<FocusSight> {
+	let pane = ui.ancestors(dock).find(|&at| {
+		!ui.node(at)
+			.style()
+			.computed
+			.is(Property::OverflowY, Keyword::Visible)
+			&& ui.ancestors(el).any(|a| a == at)
+	});
+	let (top, room, scale) = match pane {
+		Some(pane) => {
+			let (drawn, room) = (ui.rect_now(pane).raw(), ui.box_size(pane));
+			(drawn.y, room, drawn.h / room.h)
+		},
+		None => (0.0, ui.viewport, 1.0),
+	};
+	if !scale.is_normal() {
+		return None;
+	}
+	let span = |node: NodeId| {
+		let r = ui.rect_now(node).raw();
+		((r.y - top) / scale, (r.bottom() - top) / scale)
+	};
+	let ((head, foot), (dock, dock_foot), (start, end)) = (span(el), span(dock), span(main));
+	let covered = if dock_foot > dock {
+		(room.h - dock).max(0.0)
+	} else {
+		0.0
+	};
+	let h = foot - head;
+	let view = (0.0, room.h - covered);
+	Some(FocusSight {
+		el,
+		version,
+		entry: 0,
+		room,
+		covered,
+		// Where it is in the transcript is the host's to follow.
+		place: (0.0, h),
+		scroll: -start,
+		limit: f32::INFINITY,
+		head,
+		foot: view.1,
+		under: end - view.1,
+		lifts: false,
+		whole: InSight::within(head, h, view),
+		line: line.map(|line| (line, InSight::within(head + line.top, line.h, view))),
+		tall: h > view.1,
+		cut: false,
+		asked: false,
+	})
+}
+
+/// How node `el`, and its `line`, show in the scroll `views` around it
+/// (innermost first). `None` with nothing to scroll it in.
+fn sight_in_views(
+	ui: &stencil_ui::Document,
+	el: NodeId,
+	version: Option<EpochId>,
+	line: Option<FieldLine>,
+	views: &[NodeId],
+) -> Option<FocusSight> {
+	let &outer = views.last()?;
+	let (drawn, h) = (ui.rect_now(el).raw(), ui.box_size(el).h);
+	let mut view = (f32::NEG_INFINITY, f32::INFINITY);
+	let mut room = Size::new(f32::INFINITY, f32::INFINITY);
+	for &at in views {
+		let (r, client) = (ui.rect_now(at).raw(), ui.client_size(at));
+		view = (view.0.max(r.y), view.1.min(r.bottom()));
+		room = Size::new(room.w.min(client.w), room.h.min(client.h));
+	}
+	let scale = Some(drawn.h / h).filter(|scale| scale.is_normal());
+	let line = line.filter(|_| scale.is_some());
+	let scale = scale.unwrap_or(1.0);
+	// In the node's own px, down from the top of what shows.
+	let (head, foot) = ((drawn.y - view.0) / scale, (view.1 - view.0) / scale);
+	let view = (0.0, foot);
+	Some(FocusSight {
+		el,
+		version,
+		entry: 0,
+		room,
+		covered: 0.0,
+		place: (ui.offset_in(el, outer)[1], h),
+		scroll: views.iter().map(|&at| ui.node(at).scroll.y).sum(),
+		limit: views.iter().map(|&at| ui.max_scroll(at)[1]).sum(),
+		head,
+		foot,
+		under: f32::INFINITY,
+		lifts: false,
+		whole: InSight::within(head, h, view),
+		line: line.map(|line| (line, InSight::within(head + line.top, line.h, view))),
+		tall: !fits(ui, el, views, false),
+		cut: false,
+		asked: false,
+	})
+}
+
+/// Whether `el` fits each of `views` whole, `clear` of their scroll padding
+/// too.
+fn fits(ui: &stencil_ui::Document, el: NodeId, views: &[NodeId], clear: bool) -> bool {
+	let h = ui.box_size(el).h;
+	views.iter().all(|&at| {
+		let (style, room) = (&ui.node(at).style().computed, ui.client_size(at).h);
+		let pad = if clear {
+			style.px(Property::ScrollPaddingTop, room) + style.px(Property::ScrollPaddingBottom, room)
+		} else {
+			0.0
+		};
+		h <= room - pad
+	})
+}
+
+/// Scrolls `views` (innermost first) by as little as shows `el`: clear of
+/// their scroll padding where there is room for it, and of a field too tall
+/// for them its `line`.
+fn show_field(
+	ui: &mut stencil_ui::Document,
+	el: NodeId,
+	line: Option<FieldLine>,
+	views: &[NodeId],
+) {
+	if !views.iter().any(|&at| ui.user_scrollable(at)[1]) {
+		return;
+	}
+	if line.is_none() || fits(ui, el, views, true) {
+		ui.scroll_into_view(el, ScrollBlock::Nearest);
+		return;
+	}
+	let line = line.filter(|_| !fits(ui, el, views, false));
+	for &at in views {
+		if !ui.user_scrollable(at)[1] {
+			continue;
+		}
+		// Where the views inside this one left it.
+		let (field, view) = (ui.rect(el).raw(), ui.rect(at).raw());
+		let (y, h) = line.map_or((field.y, field.h), |line| (field.y + line.top, line.h));
+		let current = ui.node(at).scroll;
+		let (top, room) = (y - view.y + current.y, ui.client_size(at).h);
+		let to = kinds::list::reveal_offset(top, h, current.y, room, RevealAt::Nearest);
+		if (to - current.y).abs() > 0.5 {
+			ui.scroll_to(at, current.x, to, ScrollBehavior::Instant);
+		}
 	}
 }
 

@@ -311,21 +311,7 @@ impl View {
 			st.look.thought_lines = env.thought_lines;
 			st.line = env.cell.h.max(1.0);
 			st.zoom = env.zoom();
-			// The grid metrics in the regions' own (zoomed) px, so they come
-			// out exact; `--sf-zoom` unzooms the host's px (`--tv-aside`).
-			// `--sf-lh` is the regions' text line, `--sf-grid-lh` the
-			// terminal's, which mono kinds keep in sans regions; `--sf-ls`
-			// spaces the terminal's face out (or in) to its cell width.
-			let style = InlineStyle::new()
-				.with(Property::Zoom, st.zoom)
-				.with_var("--sf-zoom", st.zoom)
-				.with_var("--sf-fs", Length::Px(st.css(env.font)))
-				.with_var("--sf-lh", Length::Px(st.line_css()))
-				.with_var("--sf-grid-lh", Length::Px(st.css(st.line)))
-				.with_var("--sf-cw", Length::Px(st.css(env.cell.w)))
-				.with_var("--sf-ls", Length::Px(st.css(env.cell.w - env.advance)))
-				.with_var("--sf-tab", f32::from(env.tab_width))
-				.with_var("--sf-step-lines", f32::from(env.thought_lines.max(1)));
+			let style = st.region_style(env, st.zoom);
 			for &el in &st.regions {
 				ui.set_style(el, style.clone());
 			}

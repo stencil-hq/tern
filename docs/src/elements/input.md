@@ -128,6 +128,22 @@ end
 A render that drops the focused field clears the focus without ending
 typing, and so does a `modal` overlay. Send the op.
 
+### Keeping the field in sight on a phone
+
+On a phone Tern keeps the focused field over the keyboard for you, in `main`
+as in `dock` and `layer`. It scrolls the pane (a screen surface's own `main`)
+by as little as shows the field:
+
+- when the keyboard opens, the phone turns, or the field or the dock grows,
+  and that would hide a field that was in sight;
+- when a field the user tapped gets covered before your `focus` op arrives;
+- when you move the focus on from a field in sight to the next one.
+
+Of a field taller than the room left, the line of the caret stays in sight,
+or the line just tapped. A field the user scrolled away from stays where they
+left it until they type. To show a field in `main` that is out of sight, send
+`reveal` beside `focus`.
+
 ## Native editing, `edit` and `undo`
 
 TSP lets the terminal keep a selection of its own over the drawn text (⇧ with

@@ -1,0 +1,9 @@
+# omp's questions on the smallest phone (320pt wide): several questions in the sheet, the open one
+# whole with every tab and button 44pt.
+size 320 568 3
+phone
+home-indicator 0
+ready
+surface-play "goldens/fixtures/omp-panel-ask-multi.jsonl" until 2
+wait 900
+shot phone-omp-ask-small
