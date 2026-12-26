@@ -17,7 +17,7 @@ versions (`src/changelog.rs`).
 
 #### Windows
 
-- The tray icon stayed gone after Restart Session Daemon from its menu, until the next start of Tern
+- The tray icon stayed gone after Restart Session Daemon from its menu, or after an update restarted a window opened from it, until the next start of Tern
 
 ## 1.0.4
 

@@ -991,7 +991,7 @@ impl Client {
 		let Some(path) = super::socket_path() else {
 			return Err(RestartError::Failed(String::from("no directory for the daemon's socket")));
 		};
-		let how = self.restart_with(version, programs, start_daemon)?;
+		let how = self.restart_unattached(version, programs)?;
 		let within = match how {
 			Restart::HandedOver => UPGRADE,
 			Restart::Restored => STARTUP,
@@ -1019,18 +1019,6 @@ impl Client {
 		&self,
 		version: u32,
 		programs: Programs,
-	) -> Result<Restart, RestartError> {
-		self.restart_with(version, programs, start_daemon_from_tray)
-	}
-
-	/// [`Client::restart_unattached`], whose daemon `start` starts on the
-	/// socket the old one left.
-	#[cfg(native)]
-	fn restart_with(
-		&self,
-		version: u32,
-		programs: Programs,
-		start: fn(&Path, &Path) -> io::Result<()>,
 	) -> Result<Restart, RestartError> {
 		let stopped = || RestartError::Failed(String::from("the sessions were stopped"));
 		if self.quit_requested() {
@@ -1060,7 +1048,7 @@ impl Client {
 		if !gone_within(&path, STOP) {
 			return Err(RestartError::Failed(String::from("the session daemon did not stop")));
 		}
-		start(&exe, &path).map_err(|e| {
+		start_daemon(&exe, &path).map_err(|e| {
 			RestartError::Failed(stencil_i18n::tr!(
 				"daemon.client.start",
 				e = stencil_i18n::Arg::display(&e),
