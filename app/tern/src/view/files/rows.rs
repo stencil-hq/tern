@@ -49,7 +49,7 @@ use stencil_ui::{
 	ui,
 };
 
-use super::Tern;
+use super::{Tern, ops::Naming};
 
 /// Rows' `aria-posinset` / `aria-setsize`: each shown node's 1-based place
 /// among its shown siblings and their count.
@@ -256,6 +256,10 @@ struct Marks {
 	here:    bool,
 	here_in: bool,
 	hit:     bool,
+	/// The rename field stands in for its label.
+	renamed: bool,
+	/// A new entry's field above it pushes it down.
+	pushed:  bool,
 }
 
 /// What rows are filled from, borrowed from the session per sync.
@@ -296,6 +300,8 @@ pub struct Fill<'a> {
 	sets:      &'a mut Sets,
 	/// How the rows moved, played by this sync's fills.
 	motion:    Option<Motion>,
+	/// The open name field.
+	naming:    Option<Naming>,
 }
 
 impl Fill<'_> {
@@ -330,6 +336,8 @@ impl Fill<'_> {
 				.filter
 				.as_ref()
 				.is_some_and(|(matched, _)| matched.contains(&tail)),
+			renamed: self.naming == Some(Naming::Rename(row)),
+			pushed: matches!(self.naming, Some(Naming::New(at)) if row >= at),
 		};
 		// The node key already includes the root, query generation and path.
 		// A scroll moves retained entries without changing their contents.
@@ -338,7 +346,8 @@ impl Fill<'_> {
 	}
 
 	fn patch(&mut self, doc: &mut Document, node: NodeId, r: Row, marks: Marks) {
-		let Marks { on, up, down, cursor, opened, cur, cut, here, here_in, hit } = marks;
+		let Marks { on, up, down, cursor, opened, cur, cut, here, here_in, hit, renamed, pushed } =
+			marks;
 		let tree = self.tree;
 		let tail = r.tail;
 		let kind = tree.kind(tail);
@@ -434,6 +443,7 @@ impl Fill<'_> {
 				class:here={here} class:here-in={here_in}
 				class:opened={opened.is_some()} class:dirty={opened == Some(true)} class:cur={cur}
 				class:hit={hit} class:dim={self.filter.is_some() && !hit}
+				class:renamed={renamed} class:pushed={pushed}
 				class:s-new={status == Status::Untracked} class:s-stg={status == Status::Staged}
 				class:s-mod={status == Status::Modified} class:s-bad={status == Status::Conflicted}
 				tabindex={if cursor { "0" } else { "-1" }}
@@ -766,6 +776,7 @@ fn run(app: &mut Tern, motion: Option<Motion>) {
 		return;
 	};
 	super::set_rows_len(app);
+	super::ops::follow(app);
 	let here = super::here(app);
 	let focused = super::has_focus(app);
 	let nav = app.tree.root;
@@ -861,6 +872,7 @@ fn run(app: &mut Tern, motion: Option<Motion>) {
 		locale: stencil_i18n::revision(),
 		sets: &mut view.sets,
 		motion,
+		naming: view.ops.naming(),
 	};
 	let pin = sel.cursor().copied().filter(|_| focused);
 	ui.memo::<Selection<NodeIx>, _>(items, (flat.generation(), pin), |ui, items| {

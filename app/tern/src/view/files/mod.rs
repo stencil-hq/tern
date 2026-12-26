@@ -1616,11 +1616,12 @@ pub(super) fn scroll_to_focus(app: &mut Tern, i: usize, center: bool, focus: boo
 	});
 }
 
-/// Finishes a layout-deferred scroll: clears the pinned path line, updates it,
-/// and optionally moves focus to the revealed row.
+/// Finishes a layout-deferred scroll: clears the pinned path line, updates it
+/// and the name field, and optionally moves focus to the revealed row.
 fn reveal_done(app: &mut Tern, i: usize, focus: bool) {
 	clear_path(app, i);
 	rows::scrolled(app);
+	ops::place(app);
 	if focus {
 		app.ui.settle_items();
 		if let Some(node) = items(app).and_then(|items| app.ui.item_element(items, i)) {

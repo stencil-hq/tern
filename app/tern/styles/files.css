@@ -685,6 +685,10 @@
 		outline: none;
 		padding-bottom: 6px;
 	}
+	/* a new entry's field is a row more (--tree-row-h is the rows' own) */
+	.ft-body.naming {
+		padding-bottom: calc(6px + 24px);
+	}
 	/* the selection's label color changes at once (macOS source lists), only the background fades: a color transition
    would restyle the label on every frame of it; the indent is the chevron's margin (rows.rs), not kit's `--d` padding.
    The hover tint is there at once and leaves over .15s; a press tints deeper (a row never scales) */
@@ -1342,6 +1346,13 @@
 			background-color: var(--bg-3);
 			background-image: none;
 		}
+	}
+	/* the rows give way to it: its fill is see-through in a glass window */
+	.ft-row.pushed {
+		translate: 0 var(--tree-row-h);
+	}
+	.ft-row.renamed > :not(.tw, .ft-ic) {
+		visibility: hidden;
 	}
 	.ft-rename-msg {
 		position: absolute;

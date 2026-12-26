@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Naming a file in Files showed another name through the field in see-through windows, and a new file's field covered the row below
+- A new file named at the end of a long list in Files had its name field out of sight
+- The name field in Files moved onto another file when files appeared or went away above it
+
 ## 1.0.4
 
 ### Added
