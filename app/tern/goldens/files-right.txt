@@ -1,0 +1,34 @@
+# Right-docked Files in desktop chrome, beside the Agent Inspector and over a narrow stage.
+size 1440 900 1
+decorations buttons
+ready
+prefs files
+wait 300
+click ".pf-seg[aria-label='Side'] button:nth-child(2)"
+wait 300
+shot files-right-setting
+prefs close
+git open fixture
+git wait
+files show
+files width 320
+wait 600
+shot files-right-top
+layout studio
+tabs vertical
+tab new
+surface-play "goldens/fixtures/omp-tray.jsonl" until 1
+wait 700
+palette "Show Agent Inspector"
+key Enter
+move 560 590
+wait 600
+shot files-right-inspector
+size 700 700 1
+wait 600
+shot files-right-narrow
+size 390 844 1
+phone
+home-indicator 34
+files page
+shot files-right-phone

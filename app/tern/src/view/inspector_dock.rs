@@ -4,8 +4,8 @@
 //!
 //! The column (`.tn-inspector`) hangs just outside the stage (`left:100%`,
 //! the Files pane's mirror, `stage.css`) and the stage gives up its width
-//! as an inline `margin-right`, so it keeps the stage's top and bottom
-//! under every layout's bars and the panes' percentages lay out beside it.
+//! as part of its right margin. The inspector stays against the stage
+//! under every layout's bars, inside Files when it docks on the right.
 //! The host stays empty for [`super::inspector::sync`] to fill; its resize
 //! edge is a sibling (`.tn-insp-grip`): dragged to change the width,
 //! double-clicked back to the default, ← and → while it has the keys.
@@ -258,9 +258,7 @@ fn sync(app: &mut Tern) {
 	}
 }
 
-/// Gives the column its room beside the stage (`None`: folds it). A margin,
-/// not a custom property: a custom property changing on the stage restyles
-/// every element under it, a margin restyles the stage alone.
+/// Gives the column its room beside the stage (`None`: folds it).
 fn place(app: &mut Tern, want: Option<(u64, u16)>) {
 	let Dock { host, grip, .. } = app.insp_dock;
 	let was_room = app.insp_dock.shown.map(|(_, w)| w);
@@ -280,10 +278,7 @@ fn place(app: &mut Tern, want: Option<(u64, u16)>) {
 	}
 	app.insp_dock.shown = want;
 	if room != was_room {
-		let stage = app.stage.root();
-		app.ui
-			.style(stage)
-			.set(P::MarginRight, room.map_or(0.0, f32::from));
+		super::stage::sync_column_margins(app);
 		if let Some(w) = room {
 			app.ui.style(host).set(P::Width, f32::from(w));
 			app.ui.set_attr(grip, "aria-valuenow", u32::from(w));

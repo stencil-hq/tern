@@ -160,9 +160,9 @@
 			background: transparent;
 		}
 		.tn-stage {
+			--tn-stage-right: calc(var(--tn-inset) - var(--tn-card-in));
 			top: calc(var(--tn-inset) - var(--tn-card-in));
 			left: calc(var(--tn-inset) - var(--tn-card-in));
-			right: calc(var(--tn-inset) - var(--tn-card-in));
 			bottom: calc(
 				max(var(--tn-inset), var(--tn-home-clear) - var(--tn-pad-y)) - var(--tn-card-in)
 			);

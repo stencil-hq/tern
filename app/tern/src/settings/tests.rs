@@ -207,6 +207,16 @@ fn an_interface_size_set_apart_survives_a_reload() {
 	assert_eq!(Settings::parse(saved.as_bytes()).ui_size(), DEFAULT_FONT);
 }
 
+#[test]
+fn files_side_survives_saving_without_resetting_sibling_settings() {
+	let settings = Settings::parse(br#"{"file_tree":{"side":"right","width":320,"hidden":false}}"#);
+	let saved = settings.changes().expect("settings serialize").to_string();
+	let restored = Settings::parse(saved.as_bytes());
+	assert_eq!(restored.file_tree.side, super::FilesSide::Right);
+	assert_eq!(restored.file_tree.width, 320);
+	assert!(!restored.file_tree.hidden);
+}
+
 /// [`Settings::changes`] leaves out a section's fields at their defaults,
 /// so every section must read a left-out field as [`Settings::default`]'s.
 #[test]

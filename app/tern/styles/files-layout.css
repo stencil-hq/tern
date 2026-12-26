@@ -2,8 +2,11 @@
    glide on the panes' spring while the pane slides (files::make_room). */
 :root.tn-widgets:is(.dense-islands, .lay-tiles):not(.lay-dock, .ft-over) #widgetbar {
 	margin-left: calc(var(--ft-room, 0px) / var(--tn-zoom, 1));
+	margin-right: calc(var(--ft-right-room, 0px) / var(--tn-zoom, 1));
 	&.ft-glide {
-		transition: margin-left 0.5s spring(0.32884s, 0);
+		transition:
+			margin-left 0.5s spring(0.32884s, 0),
+			margin-right 0.5s spring(0.32884s, 0);
 	}
 }
 /* The lead keeps its place; the session hairline ends the space its buttons

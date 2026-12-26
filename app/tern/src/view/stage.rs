@@ -1364,6 +1364,26 @@ fn resized(app: &mut Tern, size: stencil_ui::gfx::Size) {
 	super::inspector_dock::stage_resized(app, size);
 }
 
+/// Room reserved on each edge outside the stage, in window px.
+fn column_room(app: &Tern) -> (f32, f32) {
+	let (left, right) = super::files::room(app);
+	(left, right + super::inspector_dock::room(app))
+}
+
+/// Applies the combined column margins. Inline margins restyle only the
+/// stage, not every descendant (as inherited custom properties would).
+pub(super) fn sync_column_margins(app: &mut Tern) {
+	let (left, right) = super::files::room(app);
+	let inspector = super::inspector_dock::room(app);
+	let stage = app.stage.root();
+	app.ui.toggle_class(stage, "files-right", right > 0.0);
+	app.ui
+		.style(stage)
+		.set(Property::MarginLeft, left)
+		.set(Property::MarginRight, right + inspector);
+	super::files::offset_from_inspector(app, inspector);
+}
+
 /// The share of the stage's width (0–1) pane `id` is laid out at in the tab
 /// shown; `None` while it is not laid out there.
 pub(super) fn width_share(app: &Tern, id: u64) -> Option<f32> {
@@ -2542,7 +2562,8 @@ fn sync(app: &mut Tern, change: Change) {
 					.map(|x| (x, 0.0))
 					.or(carried)
 					.unwrap_or((0.0, 0.0));
-				let to = -sign * (w + super::files::room(app) + super::inspector_dock::room(app));
+				let (left, right) = column_room(app);
+				let to = -sign * (w + left + right);
 				let slide = Slide { start: app.ui.now, from, to, v };
 				let cards = app
 					.session
@@ -3503,11 +3524,12 @@ fn start_slide(app: &mut Tern) {
 	for node in coming_cards {
 		anims.push(go_card(&mut app.ui, node, 0.0));
 	}
+	let (left, right) = column_room(app);
 	let clip = InsetRect {
 		top:    Length::ZERO,
-		right:  Length::Px(-super::inspector_dock::room(app)),
+		right:  Length::Px(-right),
 		bottom: Length::ZERO,
-		left:   Length::Px(-super::files::room(app)),
+		left:   Length::Px(-left),
 		radii:  InsetRect::SQUARE,
 	};
 	app.ui.style(app.stage.root).set(Property::ClipPath, clip);

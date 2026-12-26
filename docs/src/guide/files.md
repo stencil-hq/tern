@@ -16,11 +16,15 @@ outside any repository.
 A click on a file glimpses it: Tern shows it in a card over your blocks
 until you click elsewhere. ↑ and ↓ step through files and Esc closes the
 card. Double-click a file, or drag it onto a pane or tab, to keep it open
-as a file block. Settings › General › Files › Open on click turns the
+as a file block. Settings › Files & Editor › Files pane › Open on click turns the
 glimpse off, so a click only selects (double-click or Space opens).
 
-Settings › General › Files also sets:
+Settings › Files & Editor › Files pane also sets:
 
+- **Side**: Files docks on the left by default. Choose **Right** to put it at
+  the window's right edge, outside the Agent Inspector. In a narrow window
+  it floats in from the chosen side. Focus shortcuts toward Files enter it
+  from an adjacent block; the opposite shortcut goes back.
 - **Show hidden files**: dotfiles show. `.git` and `.DS_Store` never do.
 - **Show ignored files**: what git ignores shows dimmed.
 - **Search ignored files**: the filter looks inside ignored folders such as

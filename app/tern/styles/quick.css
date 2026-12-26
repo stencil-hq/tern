@@ -28,9 +28,9 @@
 	   panes keep theirs, the window's edge their gutter */
 	:scope.tn-quick {
 		&.dense-islands .tn-stage {
+			--tn-stage-right: 0px;
 			top: 0;
 			left: 0;
-			right: 0;
 			bottom: 0;
 		}
 		.tn-stage .tn-pane.lone:not(.pip, .glimpse) {

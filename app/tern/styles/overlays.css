@@ -1964,17 +1964,30 @@
 		display: flex;
 		background: var(--bg-3);
 	}
-	/* a Files pane row's hover card (quicklook.rs open_row, files/flyout.rs): right of the pane, its top at
-   the row's, a notch pointing at the row (its top set inline at the row's middle); it holds no focus */
+	/* A Files row's hover card opens towards the stage, with a notch pointing back at the row. */
 	:scope.row {
+		--ql-origin-x: 0%;
+		--ql-entry-x: -6px;
 		overflow: visible;
 		border-radius: 12px;
-		transform-origin: 0 0;
+		transform-origin: var(--ql-origin-x) 0;
+		&.opens-left {
+			--ql-origin-x: 100%;
+			--ql-entry-x: 6px;
+			.tn-ql-notch {
+				left: auto;
+				right: -7px;
+				&::before {
+					left: auto;
+					right: 1.35px;
+				}
+			}
+		}
 		&:not(.closing) {
 			animation: tnQlSide 0.16s var(--out);
 		}
 		&.up {
-			transform-origin: 0 100%;
+			transform-origin: var(--ql-origin-x) 100%;
 		}
 		&.warm:not(.closing) {
 			animation: none;
@@ -2043,7 +2056,7 @@
 		from {
 			background-color: transparent;
 			backdrop-filter: none;
-			transform: scale(0.98) translateX(-6px);
+			transform: scale(0.98) translateX(var(--ql-entry-x));
 		}
 	}
 	:scope .ed-bar,

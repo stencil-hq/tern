@@ -1,9 +1,11 @@
 //! Files pane layout and scrolling in a headless window.
 
 use stencil_harness::{Session, Viewport};
+use stencil_ui::gfx::Rect;
 use tern::{
 	filetree::FilesTab,
-	view::{Tern, quicklook},
+	layout::Dir,
+	view::{Tern, commands, files as pane, quicklook},
 };
 
 /// Runs control line `line`; panics on an error.
@@ -49,6 +51,171 @@ fn window(name: &str, width: f32) -> Session<Tern> {
 fn floats(session: &mut Session<Tern>) -> bool {
 	let ui = &session.app().ui;
 	ui.has_class(ui.root(), "ft-over")
+}
+
+fn bounds(session: &mut Session<Tern>, selector: &str) -> Rect {
+	let ui = &session.app().ui;
+	let nodes = ui.query_all(selector).unwrap();
+	let node = nodes
+		.into_iter()
+		.find(|&node| ui.rendered(node))
+		.unwrap_or_else(|| panic!("no visible {selector}"));
+	ui.rect_now(node).raw()
+}
+
+fn right(session: &mut Session<Tern>) {
+	for line in [
+		"prefs files",
+		"wait 300",
+		"click \".pf-seg[aria-label='Side'] button:nth-child(2)\"",
+		"prefs close",
+		"wait 300",
+	] {
+		run(session, line);
+	}
+}
+
+fn near(a: f32, b: f32) {
+	assert!((a - b).abs() < 1.0, "{a} ≠ {b}");
+}
+
+#[test]
+fn right_files_preserves_stage_origin_in_all_layouts() {
+	let mut session = files("files-right-layouts", 1440.0);
+	let stage = ".tn-stage";
+	near(bounds(&mut session, ".ft.on").right(), bounds(&mut session, stage).x);
+	right(&mut session);
+	for layout in ["tiles", "rail", "float", "studio", "dock"] {
+		run(&mut session, &format!("layout {layout}"));
+		for tabs in ["horizontal", "vertical"] {
+			run(&mut session, &format!("tabs {tabs}"));
+			run(&mut session, "files hide");
+			run(&mut session, "wait 500");
+			let closed = bounds(&mut session, stage);
+			run(&mut session, "files show");
+			run(&mut session, "wait 500");
+			let opened = bounds(&mut session, stage);
+			let files = bounds(&mut session, ".ft.on");
+			near(files.right(), 1440.0);
+			near(opened.x, closed.x);
+			near(opened.right(), files.x);
+		}
+	}
+}
+
+#[test]
+fn right_files_never_moves_with_the_inspector() {
+	let mut session = files("files-right-inspector", 1440.0);
+	right(&mut session);
+	let anchored = bounds(&mut session, ".ft.on");
+	let tray = concat!(env!("CARGO_MANIFEST_DIR"), "/goldens/fixtures/omp-tray.jsonl");
+	for line in [
+		&format!("surface-play {tray:?} until 1"),
+		"wait 700",
+		"palette \"Show Agent Inspector\"",
+		"key Enter",
+		"wait 300",
+	] {
+		run(&mut session, line);
+	}
+	let inspector = bounds(&mut session, ".tn-inspector.on");
+	let stage = bounds(&mut session, ".tn-stage");
+	near(stage.right(), inspector.x);
+	near(inspector.right(), anchored.x);
+	near(bounds(&mut session, ".ft.on").x, anchored.x);
+	run(&mut session, "click .ai-close");
+	run(&mut session, "wait 300");
+	near(bounds(&mut session, ".tn-stage").right(), anchored.x);
+	near(bounds(&mut session, ".ft.on").x, anchored.x);
+}
+
+#[test]
+fn right_files_mirrors_resize_focus_and_hover() {
+	let mut session = files("files-right-input", 1440.0);
+	right(&mut session);
+	let files = bounds(&mut session, ".ft.on");
+	let grip = bounds(&mut session, ".ft-grip").center();
+	near(grip.x, files.x);
+	run(&mut session, &format!("down {} {}", grip.x, grip.y));
+	run(&mut session, &format!("move {} {}", grip.x - 64.0, grip.y));
+	run(&mut session, "up");
+	let wider = bounds(&mut session, ".ft.on");
+	near(wider.w, files.w + 64.0);
+	near(wider.right(), files.right());
+	run(&mut session, "dblclick .ft-grip");
+	near(bounds(&mut session, ".ft.on").w, files.w);
+
+	run(&mut session, "split right");
+	run(&mut session, "focus left");
+	let left = session.app().session.focus_id();
+	let app = session.app();
+	commands::focus_dir(app, Dir::Right);
+	let adjacent = app.session.focus_id();
+	assert_ne!(adjacent, left);
+	assert!(!pane::has_focus(app), "normal pane navigation wins before the edge");
+	commands::focus_dir(app, Dir::Right);
+	assert!(pane::has_focus(app));
+	commands::focus_dir(app, Dir::Left);
+	assert!(!pane::has_focus(app));
+	assert_eq!(app.session.focus_id(), adjacent);
+	app.session.settings.focus_enters_files = false;
+	commands::focus_dir(app, Dir::Right);
+	assert!(!pane::has_focus(app));
+
+	run(&mut session, "hover \".ft-row[data-name='readme.md']\"");
+	run(&mut session, "wait 600");
+	let card = bounds(&mut session, ".tn-ql.row");
+	let notch = bounds(&mut session, ".tn-ql-notch");
+	assert!((0.0..=16.0).contains(&(files.x - card.right())));
+	near(notch.x, card.right());
+}
+
+#[test]
+fn right_files_floats_at_the_edge_without_shrinking_the_stage() {
+	let mut session = files("files-right-overlay", 1280.0);
+	right(&mut session);
+	run(&mut session, "size 700 700");
+	run(&mut session, "wait 400");
+	let open = bounds(&mut session, ".tn-stage");
+	let overlay = bounds(&mut session, ".ft.on");
+	near(overlay.right(), 700.0);
+	let grip = bounds(&mut session, ".ft-grip").center();
+	run(&mut session, &format!("down {} {}", grip.x, grip.y));
+	run(&mut session, &format!("move {} {}", grip.x - 32.0, grip.y));
+	run(&mut session, "up");
+	let wider = bounds(&mut session, ".ft.on");
+	near(wider.w, overlay.w + 32.0);
+	near(wider.right(), overlay.right());
+	run(&mut session, "files hide");
+	run(&mut session, "wait 600");
+	let closed = bounds(&mut session, ".tn-stage");
+	near(open.x, closed.x);
+	near(open.w, closed.w);
+	pane::set_open(session.app(), true);
+	session.app().render();
+	run(&mut session, "wait 45");
+	let app = session.app();
+	let shown = stencil_kit::motion::presented(&app.ui, app.tree.root).expect("a sliding pane");
+	assert!(shown.rect.x > wider.x && shown.rect.x < wider.right(), "{:?}", shown.rect);
+	run(&mut session, "wait 600");
+	near(bounds(&mut session, ".ft.on").x, wider.x);
+}
+
+#[test]
+fn right_files_uses_the_header_switcher_with_top_tabs() {
+	let mut session = window("files-right-views", 1440.0);
+	for line in ["ready", "layout tiles", "tabs horizontal", "git open fixture", "files show"] {
+		run(&mut session, line);
+	}
+	right(&mut session);
+	run(&mut session, "files width 320");
+	run(&mut session, "click \".ft-fv:not(.out) .fv-b:nth-child(2)\"");
+	assert_eq!(session.app().session.files.tab, FilesTab::Changes);
+	run(&mut session, "files width 180");
+	run(&mut session, "click .ft-title");
+	run(&mut session, "wait 400");
+	run(&mut session, "click \".ft-views .ft-view:nth-child(3)\"");
+	assert_eq!(session.app().session.files.tab, FilesTab::Refs);
 }
 
 #[test]

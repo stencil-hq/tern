@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Settings › Files & Editor › Files pane › Side can put Files on the right, across from side tabs.
+
 ## 1.0.4
 
 ### Added

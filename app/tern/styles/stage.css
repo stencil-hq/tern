@@ -13,8 +13,8 @@
    `zoom:var(--tn-zoom)`; the body never does (its grid, surfaces and
    editors size themselves from the font). */
 
-/* the Files pane's width is an inline margin-left (view/files/mod.rs), so it adds to each layout's left and
-   changing it restyles the stage alone. bottom: the window's foot, but for what a terminal's rows need, past
+/* Files and the Agent Inspector reserve room as inline stage margins (view/stage.rs), additive to each layout's insets.
+   bottom: the window's foot, but for what a terminal's rows need, past
    their padding (--tn-pad-y, the Padding setting's, view/stage.rs), to clear the home indicator
    (--tn-home-clear, layouts.css) */
 @layer defaults;
@@ -27,7 +27,11 @@
 		top: 0;
 		left: 0;
 		bottom: max(0px, calc(var(--tn-home-clear) - var(--tn-pad-y)));
-		right: 0;
+		right: var(--tn-stage-right, 0px);
+		/* A docked column ends at the window, not at the virtual card frame. */
+		&.files-right {
+			right: 0;
+		}
 	}
 
 	/* ---------- panes */
@@ -1906,7 +1910,7 @@
 }
 
 /* ---------- the Agent Inspector's column (view/inspector_dock.rs): it hangs just outside the stage's right edge
-   (left:100%, the Files pane's mirror) and the stage gives up its width as an inline margin-right (0 while folded), so
+   (left:100%) and contributes its width to the stage's right margin (0 while folded), so
    it keeps the stage's top and bottom under every layout's bars. Its width is inline window px; what fills it is
    view/inspector.rs's, the content zooming itself. The resize edge is its sibling, over the seam. Folded (.on off) it
    is display:none, keeping what it holds */

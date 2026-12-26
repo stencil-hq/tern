@@ -728,11 +728,9 @@ pub struct Settings {
 	/// the first and last tab stop it), or wrap to the opposite edge
 	/// (`view::commands::focus_dir`).
 	pub focus_edge:              FocusEdge,
-	/// The Files pane is the left edge's neighbor for the focus keys: moving
-	/// focus left from a block along the stage's left edge focuses it while
-	/// it shows (Settings › General › Move focus left into Files). Off, the
-	/// focus keys stay on the blocks; → still leaves a focused Files pane
-	/// (`view::commands::focus_dir`).
+	/// The Files pane takes focus from a block at its edge when moving
+	/// towards it. Off, focus stays on the blocks; moving back still leaves
+	/// a focused Files pane (`view::commands::focus_dir`).
 	pub focus_enters_files:      bool = true,
 	/// Moving the mouse over a pane focuses the pane, without a click
 	/// (Settings › General › Focus follows mouse). Implemented in
@@ -1271,6 +1269,17 @@ impl FilesSort {
 	}
 }
 
+/// The window edge where the Files pane docks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilesSide {
+	/// The left edge, beside Side tabs.
+	#[default]
+	Left,
+	/// The right edge, outside the Agent Inspector.
+	Right,
+}
+
 /// The Files pane (`view::files`): whether it shows and what it lists.
 #[settings]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1278,6 +1287,8 @@ impl FilesSort {
 pub struct FileTreeSettings {
 	/// The pane shows.
 	pub open:           bool,
+	/// Where the pane docks in a window with desktop chrome.
+	pub side:           FilesSide,
 	/// Its width (px, [`MIN_TREE_WIDTH`]–[`MAX_TREE_WIDTH`]).
 	pub width:          u16 = DEFAULT_TREE_WIDTH,
 	/// Dotfiles show (⇧⌘.).
@@ -1298,8 +1309,8 @@ pub struct FileTreeSettings {
 	/// selects it, and a double click or Space glimpses it.
 	pub preview_click:  bool = true,
 	/// In a git checkout the views (Files, Changes, Branches & tags) show as
-	/// one-click tabs in the title bar over the pane, or with Side tabs in
-	/// the pane's header, where there is room (`view::files::band`); without
+	/// one-click tabs in the title bar over the pane, or in the pane's header
+	/// with Side tabs or right-docked Files, where there is room; without
 	/// room, or off, they drop out of the header's title.
 	pub view_tabs:      bool = true,
 }

@@ -8,7 +8,9 @@ use stencil_ui::Document;
 
 use super::TernPrefsModel;
 use crate::{
-	settings::{self, AutoSave, LineNumberSetting, WhitespaceSetting, format_rulers, parse_rulers},
+	settings::{
+		self, AutoSave, FilesSide, LineNumberSetting, WhitespaceSetting, format_rulers, parse_rulers,
+	},
 	view::{
 		commands::Command,
 		keymap::{chord_label, command_label as key},
@@ -136,9 +138,25 @@ fn language_servers(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefs
 	}
 }
 
-/// Files pane: what it lists and what a click does.
+/// Files pane: where it docks, what it lists and what a click does.
 fn opening(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.files.files_pane"));
+	if !model.phone {
+		segmented(
+			doc,
+			prefs,
+			model,
+			sec,
+			&stencil_i18n::tr!("prefs.files.side"),
+			"",
+			&[
+				(FilesSide::Left, &stencil_i18n::tr!("prefs.segments.left")),
+				(FilesSide::Right, &stencil_i18n::tr!("prefs.segments.right")),
+			],
+			|s| s.file_tree.side,
+			|s, v| s.file_tree.side = v,
+		);
+	}
 	switch(
 		doc,
 		prefs,
@@ -220,8 +238,8 @@ fn opening(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		prefs,
 		model,
 		sec,
-		&stencil_i18n::tr!("prefs.pages.move_focus_left_into_files"),
-		&stencil_i18n::tr!("prefs.pages.from_a_block_on_the_left_edge"),
+		&stencil_i18n::tr!("prefs.files.move_focus_into_files"),
+		&stencil_i18n::tr!("prefs.files.focus_into_files_hint"),
 		|s| s.focus_enters_files,
 		|s, v| s.focus_enters_files = v,
 	);

@@ -22,9 +22,9 @@
 //! under [`BLOCK`].
 //!
 //! The same card flies out of a file row of the Files pane while the
-//! pointer rests on it ([`hover_row`], timed by `files::flyout`): right of
-//! the pane, its top at the row's and a notch pointing at it, clamped
-//! inside the stage. It holds no focus and has no Open button (a click on
+//! pointer rests on it ([`hover_row`], timed by `files::flyout`): toward
+//! the stage, its top at the row's when there is room and a notch pointing
+//! at it. It holds no focus and has no Open button (a click on
 //! the row glimpses the file); its header names the file, its `+adds
 //! −dels` against git once known and a Peek chip. Its text comes from the
 //! document the window holds open for it ([`file::hold_peek`]), with its
@@ -66,6 +66,7 @@ use super::{
 	Tern,
 	file::{self, FileRef, Open, TEXT_BYTES, Where},
 };
+use crate::settings::FilesSide;
 
 /// The id the peek's file view and web page are hosted under (no block
 /// has it).
@@ -687,8 +688,16 @@ fn show_row(
 ) -> bool {
 	let stage = app.ui.rect(app.stage.root()).raw();
 	let zoom = super::zoom::factor(app);
-	let left = side.max().x + ROW_GAP;
-	let w = (ROW_WIDTH * zoom).min(stage.max().x - EDGE - left);
+	let opens_left = lease == Lease::Kept && app.session.settings.file_tree.side == FilesSide::Right;
+	let target = ROW_WIDTH * zoom;
+	let (left, w) = if opens_left {
+		let right = side.x - ROW_GAP;
+		let w = target.min(right - stage.x - EDGE);
+		(right - w, w)
+	} else {
+		let left = side.right() + ROW_GAP;
+		(left, target.min(stage.right() - EDGE - left))
+	};
 	let h = (ROW_HEIGHT * zoom).min(stage.h - 2.0 * EDGE);
 	if w < ROW_MIN_WIDTH * zoom || h < ROW_MIN_WIDTH * zoom * 0.5 {
 		return false;
@@ -743,6 +752,7 @@ fn show_row(
 	let head = child(ui, root, "tn-ql-head");
 	let stat = fill_head(ui, head, full, dir, name, kind);
 	ui.toggle_class(root, "warm", warm);
+	ui.toggle_class(root, "opens-left", opens_left);
 	// Transpose the stage to clamp the vertical position of this side-opening
 	// card with the same fixed-box placement used by the anchored card.
 	let top = stencil_ui::placement::place_fixed(
