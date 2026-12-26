@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Run again and Carly's Run in could type the command into a program that had started in the pane since
+
 ## 1.0.4
 
 ### Added
