@@ -1914,17 +1914,36 @@ fn math_fn_with_dpi<'i>(name: String, input: &mut Parser<'i>, dpi: f32) -> Resul
 	}
 }
 
+/// Maximum number of terms in a flat `<calc-sum>` or `<calc-product>` chain,
+/// preventing stack overflow in recursive `Calc::simplify` / `Drop`.
+const MAX_CALC_TERMS: usize = 512;
+
 /// `<calc-sum>`.
 fn calc_sum<'i>(input: &mut Parser<'i>, dpi: f32) -> ResultAt<'i, Calc> {
 	let mut acc = calc_product(input, dpi)?;
+	let mut terms = 1usize;
 	loop {
 		let state = input.state();
 		let token = input.next().ok().cloned();
 		match token {
 			Some(Token::Delim('+')) => {
+				terms += 1;
+				if terms > MAX_CALC_TERMS {
+					return Err(CssError::custom(Cause::MathFunction(
+						"calc",
+						"too many terms".into(),
+					)));
+				}
 				acc = Calc::Sum(CssBox::new(acc), CssBox::new(calc_product(input, dpi)?));
 			},
 			Some(Token::Delim('-')) => {
+				terms += 1;
+				if terms > MAX_CALC_TERMS {
+					return Err(CssError::custom(Cause::MathFunction(
+						"calc",
+						"too many terms".into(),
+					)));
+				}
 				acc = Calc::Difference(CssBox::new(acc), CssBox::new(calc_product(input, dpi)?));
 			},
 			_ => {
@@ -1938,14 +1957,29 @@ fn calc_sum<'i>(input: &mut Parser<'i>, dpi: f32) -> ResultAt<'i, Calc> {
 /// `<calc-product>`.
 fn calc_product<'i>(input: &mut Parser<'i>, dpi: f32) -> ResultAt<'i, Calc> {
 	let mut acc = calc_value(input, dpi)?;
+	let mut terms = 1usize;
 	loop {
 		let state = input.state();
 		let token = input.next().ok().cloned();
 		match token {
 			Some(Token::Delim('*')) => {
+				terms += 1;
+				if terms > MAX_CALC_TERMS {
+					return Err(CssError::custom(Cause::MathFunction(
+						"calc",
+						"too many terms".into(),
+					)));
+				}
 				acc = Calc::Product(CssBox::new(acc), CssBox::new(calc_value(input, dpi)?));
 			},
 			Some(Token::Delim('/')) => {
+				terms += 1;
+				if terms > MAX_CALC_TERMS {
+					return Err(CssError::custom(Cause::MathFunction(
+						"calc",
+						"too many terms".into(),
+					)));
+				}
 				acc = Calc::Quotient(CssBox::new(acc), CssBox::new(calc_value(input, dpi)?));
 			},
 			_ => {
