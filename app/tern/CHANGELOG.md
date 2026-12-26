@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### iOS & Android
+
+- On Android, scrolling and dragging follow your finger more closely
+
 ## 1.0.4
 
 ### Added

@@ -260,6 +260,10 @@ pub mod android;
 #[allow(dead_code, reason = "only its tests run off Android")]
 #[path = "android/field.rs"]
 mod android_field;
+// How long the Android host's frames wait for a finger, tested everywhere.
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android/moves.rs"]
+mod android_moves;
 mod associations;
 #[cfg(feature = "audio")]
 pub mod audio;

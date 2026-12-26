@@ -68,6 +68,7 @@ mod ime;
 mod input;
 #[cfg(feature = "notifications")]
 mod live;
+mod moves;
 #[cfg(feature = "notifications")]
 mod notify;
 mod picker;
@@ -345,6 +346,8 @@ pub(crate) struct State {
 	event_time:    Cell<Option<f64>>,
 	/// Touch contacts and their gestures.
 	fingers:       RefCell<gesture::Fingers>,
+	/// What a frame waits for while a finger moves.
+	moves:         moves::Moves,
 	/// The last mouse, touch or pen press (multi-click counting).
 	last_press:    Cell<Option<Press>>,
 	/// Where the mouse is, while over the view.
@@ -392,6 +395,7 @@ impl State {
 			posted: RefCell::new(Vec::new()),
 			event_time: Cell::new(None),
 			fingers: RefCell::new(gesture::Fingers::default()),
+			moves: moves::Moves::default(),
 			last_press: Cell::new(None),
 			mouse: Cell::new(None),
 			buttons: Cell::new(0),
@@ -533,6 +537,8 @@ struct Looper {
 	phase:    Option<AppPhase>,
 	/// The surface, content rectangle and scale last reported.
 	reported: Option<([u32; 2], [u32; 4], f64)>,
+	/// The vsync whose frame waits for a finger's moves ([`moves`]).
+	held:     Option<crate::FrameTime>,
 	/// The activity was not destroyed.
 	running:  bool,
 }
@@ -557,6 +563,7 @@ pub fn run(options: WindowOptions, app: Box<dyn App>) -> ! {
 		attached: false,
 		phase: None,
 		reported: None,
+		held: None,
 		running: true,
 	};
 	while looper.running {
@@ -597,13 +604,20 @@ impl Looper {
 		self.deliver_posted();
 		if !self.drawable() {
 			self.state.frames.take();
+			self.held = None;
 			return;
 		}
 		if self.state.due.get().is_some_and(|due| due <= now()) {
 			self.state.due.set(None);
 			self.state.frame.set(true);
 		}
-		if let Some(time) = self.state.frames.take()
+		// A new vsync replaces the one held.
+		let held = self.held.take();
+		let vsync = self.state.frames.take().or(held);
+		if vsync.is_some_and(|time| self.awaited(time).is_some()) {
+			self.state.frames.request();
+			self.held = vsync;
+		} else if let Some(time) = vsync
 			&& self.state.frame.get()
 			&& self
 				.state
@@ -621,9 +635,18 @@ impl Looper {
 		}
 	}
 
+	/// How long the frame of the vsync `time` still waits for a finger's moves
+	/// ([`moves::Moves::wait`]).
+	fn awaited(&self, time: crate::FrameTime) -> Option<f64> {
+		let period = self.state.frames.period() as f64 / 1e9;
+		let asked = self.state.frame.get();
+		self.state.moves.wait(time.now, period, asked, now())
+	}
+
 	/// No zero-timeout loop while a display callback is pending: the looper
 	/// wakes for that callback or input. Timers only arm another display frame;
-	/// a resting edge touch is released on time, frame pending or not.
+	/// a resting edge touch is released on time, frame pending or not, and so
+	/// is a frame held for a finger's moves.
 	fn timeout(&self) -> Option<Duration> {
 		if !self.state.posted.borrow().is_empty() {
 			return Some(Duration::ZERO);
@@ -633,10 +656,14 @@ impl Looper {
 			.due
 			.get()
 			.filter(|_| self.drawable() && !self.state.frame.get());
-		let wake = match (due, input::edge_due(&self.state)) {
-			(Some(due), Some(edge)) => Some(due.min(edge)),
-			(due, edge) => due.or(edge),
-		};
+		let held = self
+			.held
+			.and_then(|time| self.awaited(time))
+			.map(|left| now() + left);
+		let wake = [due, input::edge_due(&self.state), held]
+			.into_iter()
+			.flatten()
+			.reduce(f64::min);
 		// The looper waits whole milliseconds and android-activity truncates:
 		// a wait under one would poll without blocking, spinning a core until
 		// it is due. Round up instead.
@@ -993,8 +1020,11 @@ impl Looper {
 		self.text_input();
 		let taken = match event {
 			InputEvent::MotionEvent(motion) => {
-				if motion.action() == MotionAction::Down {
-					self.state.hide_edit_menu();
+				match motion.action() {
+					MotionAction::Down => self.state.hide_edit_menu(),
+					MotionAction::Move => self.state.moves.moved(now()),
+					MotionAction::Up | MotionAction::Cancel => self.state.moves.ended(),
+					_ => {},
 				}
 				for (event, time) in input::motion(&self.state, motion) {
 					self.state.event_time.set(Some(time));
