@@ -250,12 +250,12 @@ pub(crate) use lsp::request_format;
 pub(in crate::view) use lsp::supports as supports_lsp;
 use notes::*;
 pub use notes::{new_note, note_undo_pending, reopen_last_note, seeded_note};
-pub(in crate::view) use opening::open_link;
 pub(super) use opening::open_source;
 use opening::*;
 #[cfg(native)]
 pub use opening::{Held, open_held};
 pub use opening::{associations, goto, moved, open, open_files, open_from, removed};
+pub(in crate::view) use opening::{how_name, open_link};
 use paste::*;
 pub use paste::{paste_markdown_image, pasted_markdown, takes_markdown};
 #[cfg(desktop)]

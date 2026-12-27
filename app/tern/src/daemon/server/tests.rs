@@ -8112,3 +8112,105 @@ fn an_older_window_hears_a_large_ui_entry_failed() {
 		assert_eq!(old.plugins[1].ui.len(), 1);
 	}
 }
+
+/// Mixed-version `tern open` relay: file-only requests still reach older
+/// windows (`< OPEN_URL_LEVEL`), while requests carrying `http(s)` URLs only
+/// relay to windows at `OPEN_URL_LEVEL` or newer (so older windows never open
+/// a URL as a filesystem path).
+#[test]
+fn open_relay_gates_url_targets_on_window_protocol_level() {
+	use crate::daemon::open;
+
+	let (_, notes) = channel().unwrap();
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let connect =
+		|daemon: &mut Daemon, id: u64, kind: ClientKind, version: u32, offers_opens: bool| {
+			let frames = join(daemon, id);
+			daemon.request(id, Request::Hello {
+				version,
+				identity: None,
+				kind,
+				window: String::new(),
+				fresh: false,
+				every: false,
+			});
+			if offers_opens {
+				daemon.request(id, Request::Opens);
+			}
+			let _ = heard(&frames);
+			frames
+		};
+
+	let cli = connect(&mut daemon, 1, ClientKind::Cli, wire::VERSION, false);
+	let old_win = connect(&mut daemon, 2, ClientKind::Window, wire::OPEN_URL_LEVEL - 1, true);
+
+	let file_req = serde_json::to_string(&open::Request {
+		files:            vec![open::Target {
+			path: String::from("/tmp/readme.md"),
+			line: None,
+			col:  None,
+		}],
+		place:            open::Place::Default,
+		pane:             None,
+		wait:             false,
+		database:         None,
+		crash:            None,
+		transfer:         None,
+		activation_token: None,
+	})
+	.expect("file request json");
+	daemon.request(1, Request::Open { id: 10, request: file_req });
+	assert!(
+		heard(&old_win)
+			.iter()
+			.any(|r| matches!(r, Reply::OpenCall { .. })),
+		"file-only request must still relay to an older window"
+	);
+
+	let url_req = serde_json::to_string(&open::Request {
+		files:            vec![open::Target {
+			path: String::from("https://example.com/"),
+			line: None,
+			col:  None,
+		}],
+		place:            open::Place::Default,
+		pane:             None,
+		wait:             false,
+		database:         None,
+		crash:            None,
+		transfer:         None,
+		activation_token: None,
+	})
+	.expect("url request json");
+	daemon.request(1, Request::Open { id: 11, request: url_req.clone() });
+	assert!(
+		!heard(&old_win)
+			.iter()
+			.any(|r| matches!(r, Reply::OpenCall { .. })),
+		"URL request must never relay to an older window that lacks OPEN_URL_LEVEL"
+	);
+	assert!(
+		heard(&cli)
+			.iter()
+			.any(|r| matches!(r, Reply::Open { id: 11, reply } if reply == r#"{"unrouted":true}"#)),
+		"CLI receives immediate unrouted fallback when no window supports URL opens"
+	);
+
+	// Once a window at OPEN_URL_LEVEL connects, URL opens relay to it even if
+	// the older window is focused.
+	let new_win = connect(&mut daemon, 3, ClientKind::Window, wire::OPEN_URL_LEVEL, true);
+	daemon.windows.focused = Some(2);
+	daemon.request(1, Request::Open { id: 12, request: url_req });
+	assert!(
+		!heard(&old_win)
+			.iter()
+			.any(|r| matches!(r, Reply::OpenCall { .. })),
+		"focused older window must still be skipped for URL opens"
+	);
+	assert!(
+		heard(&new_win)
+			.iter()
+			.any(|r| matches!(r, Reply::OpenCall { .. })),
+		"newer window at OPEN_URL_LEVEL receives relayed URL open"
+	);
+}

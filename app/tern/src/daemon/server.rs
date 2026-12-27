@@ -2784,7 +2784,9 @@ impl Daemon {
 			},
 			Request::Open { id, request } => {
 				let window = self.open_key(from, &request);
-				let to = open_window(&self.clients, &window, self.windows.focused);
+				let requires_urls =
+					serde_json::from_str::<super::open::Request>(&request).is_ok_and(|r| r.has_urls());
+				let to = open_window(&self.clients, &window, self.windows.focused, requires_urls);
 				let (to, reply) = self.hubs.relay.open(from, id, request, to);
 				self.send(to, &reply);
 			},

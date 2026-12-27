@@ -752,6 +752,51 @@ pub fn open(app: &mut Tern, url: &str) {
 	}
 }
 
+/// Opens web address `url` in an undriven browser block on `host` placed per
+/// `how`, reusing an existing undriven browser block matching `(host, profile,
+/// normalized url)` when `reuse` is true.
+///
+/// Unlike [`open_link`], this is an explicit request to open a page in Tern,
+/// so [`LinkTarget::Browser`] does not divert it to the default browser.
+/// Returns the focused or newly created block id, or `None` when `host` is
+/// not attached or `url` is not a valid `http(s)` URL.
+pub fn open_for_host(
+	app: &mut Tern,
+	host: crate::session::hosts::HostId,
+	url: &str,
+	profile_anchor: Option<u64>,
+	beside: Option<u64>,
+	how: Where,
+	reuse: bool,
+) -> Option<u64> {
+	let normalized = crate::session::normalize_http_url(url).ok()?;
+	let profile = app.session.page_profile_for(host, profile_anchor);
+	if reuse
+		&& let Some(existing) = app
+			.session
+			.browser_matching(host, &profile, &normalized, |id| !app.automation.drives(id))
+	{
+		if how != Where::Preview {
+			app.session.focus(existing);
+		}
+		app.render();
+		return Some(existing);
+	}
+	if let Some(pane) =
+		beside.filter(|&p| crate::session::hosts::host_of(p) == host && app.session.pane(p).is_some())
+	{
+		app.session.focus(pane);
+	}
+	let _span = tracing::debug_span!("browser_open").entered();
+	tracing::debug!("browser block opening");
+	navigating(0, &normalized);
+	let id = app
+		.session
+		.open_browser_on(host, &normalized, profile, how)?;
+	app.render();
+	Some(id)
+}
+
 /// Where browser block `id`'s pages load from and through what, for its
 /// toolbar to name and its web view to use ([`Session::page_route`]):
 /// `None` where they load from this machine, and wherever this window's
