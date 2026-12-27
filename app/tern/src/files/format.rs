@@ -468,6 +468,7 @@ mod native {
 		{
 			cmd.current_dir(dir);
 		}
+		stencil_os::console::windowless(&mut cmd);
 		let mut child = cmd.spawn().map_err(|err| {
 			if err.kind() == std::io::ErrorKind::NotFound {
 				FormatError::NotFound(spec.program.clone())

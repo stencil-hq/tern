@@ -107,6 +107,7 @@ versions (`src/changelog.rs`).
 #### Windows
 
 - omp chats in WSL panes came back empty or as a bare shell after an update or restart
+- External formatters could briefly open a console window when formatting a file
 
 #### omp & agent chats
 
