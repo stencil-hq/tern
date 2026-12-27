@@ -78,10 +78,10 @@ pub struct Forwarded {
 pub struct Pending {
 	/// The launch.
 	#[cfg_attr(
-		target_os = "android",
+		all(not(test), any(target_os = "android", target_env = "ohos")),
 		expect(
 			dead_code,
-			reason = "Android's host never takes forwarded launches: the system runs one activity"
+			reason = "the system owns the app lifecycle and does not forward process launches"
 		)
 	)]
 	launch:   Forwarded,
@@ -95,10 +95,10 @@ impl Pending {
 	/// which exits then. `None` when the launcher stopped waiting and runs
 	/// on its own: shown here too, the launch would show twice.
 	#[cfg_attr(
-		target_os = "android",
+		all(not(test), any(target_os = "android", target_env = "ohos")),
 		expect(
 			dead_code,
-			reason = "Android's host never takes forwarded launches: the system runs one activity"
+			reason = "the system owns the app lifecycle and does not forward process launches"
 		)
 	)]
 	pub fn accept(mut self) -> Option<Forwarded> {
@@ -168,10 +168,10 @@ pub fn claim_instance(id: &str) -> bool {
 /// starts.
 #[cfg(native)]
 #[cfg_attr(
-	target_os = "android",
+	any(target_os = "android", target_env = "ohos"),
 	expect(
 		dead_code,
-		reason = "Android's host never takes forwarded launches: the system runs one activity"
+		reason = "the system owns the app lifecycle and does not forward process launches"
 	)
 )]
 pub fn set_waker(wake: impl Fn() + Send + Sync + 'static) {
@@ -187,10 +187,10 @@ pub fn set_waker(wake: impl Fn() + Send + Sync + 'static) {
 /// whose launcher then opens its own.
 #[cfg(native)]
 #[cfg_attr(
-	target_os = "android",
+	all(not(test), any(target_os = "android", target_env = "ohos")),
 	expect(
 		dead_code,
-		reason = "Android's host never takes forwarded launches: the system runs one activity"
+		reason = "the system owns the app lifecycle and does not forward process launches"
 	)
 )]
 pub fn take() -> Vec<Pending> {

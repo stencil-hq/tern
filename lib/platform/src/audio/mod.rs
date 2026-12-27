@@ -19,7 +19,7 @@ mod android;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
 mod capture;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 mod linux;
 mod live;
 #[cfg(target_arch = "wasm32")]
@@ -90,7 +90,7 @@ pub fn open_sink(sample_rate: u32, channels: u16, silent: bool) -> Box<dyn Audio
 	#[cfg(any(
 		target_os = "android",
 		target_os = "ios",
-		target_os = "linux",
+		linux_desktop,
 		target_os = "macos",
 		target_os = "windows",
 	))]
@@ -99,7 +99,7 @@ pub fn open_sink(sample_rate: u32, channels: u16, silent: bool) -> Box<dyn Audio
 		let sink = apple::CoreAudioSink::try_open(sample_rate, channels);
 		#[cfg(target_os = "windows")]
 		let sink = win::WaveOutSink::try_open(sample_rate, channels);
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		let sink = linux::PulseSink::try_open(sample_rate, channels);
 		#[cfg(target_os = "android")]
 		let sink = android::AAudioSink::try_open(sample_rate, channels);

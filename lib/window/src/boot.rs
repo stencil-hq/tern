@@ -46,7 +46,7 @@ pub struct GpuOpening {
 	/// Whether the device's pipelines are warm.
 	warming:    Arc<Warming>,
 	/// The app's GPU settings if the first API cannot present to the window.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	options:    fn() -> GpuOptions,
 }
 
@@ -221,16 +221,16 @@ fn publish<T, W>(
 /// # Errors
 /// The thread could not be spawned.
 pub fn open_gpu(name: &'static str, app: fn() -> GpuOptions) -> std::io::Result<GpuOpening> {
-	#[cfg(not(target_os = "linux"))]
+	#[cfg(not(linux_desktop))]
 	let _ = name;
 	stencil_os::memory::keep_heap_trimmed();
 	open_selected_gpu(app, move |options| {
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		{
 			keep_shaders(name);
 			crate::gpu_recovery::prepare(name, options)
 		}
-		#[cfg(not(target_os = "linux"))]
+		#[cfg(not(linux_desktop))]
 		options
 	})
 }
@@ -248,7 +248,7 @@ fn open_selected_gpu(
 			let options = crate::gpu_options(app())
 				.map(select)
 				.map_err(|err| err.to_string());
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			let _ = finished.display.set(());
 			let gpu = options.and_then(|options| open(options).map_err(|err| err.to_string()));
 			crate::perf::launch_mark("gpu");
@@ -262,15 +262,15 @@ fn open_selected_gpu(
 				finished.finish(true);
 				return (gpu, None);
 			};
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			warmed.defer_drawables();
-			#[cfg(not(target_os = "linux"))]
+			#[cfg(not(linux_desktop))]
 			{
 				warm(&warmed);
 				finished.finish(true);
 			}
 			let then = move || {
-				#[cfg(target_os = "linux")]
+				#[cfg(linux_desktop)]
 				{
 					// Finished as it returns or unwinds: either way the
 					// pipelines' lock is free.
@@ -287,7 +287,7 @@ fn open_selected_gpu(
 	Ok(GpuOpening {
 		completion,
 		warming,
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		options: app,
 	})
 }
@@ -301,7 +301,7 @@ fn open_selected_gpu(
 struct Warming {
 	/// The worker chose a display (or exited before it could). Both the
 	/// device and the event loop must attach to that same server.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	display: std::sync::OnceLock<()>,
 	state:   Mutex<WarmingState>,
 }
@@ -320,7 +320,7 @@ impl Warming {
 	/// it (`false`); the first answer stands. Wakes a waiting window outside
 	/// the lock.
 	fn finish(&self, warm: bool) {
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		if !warm {
 			// Even a raw worker exit (no unwinding) releases the host.
 			let _ = self.display.set(());
@@ -356,10 +356,10 @@ impl Warming {
 }
 
 /// Finishes a [`Warming`] as it drops.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 struct Finished(Arc<Warming>);
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 impl Drop for Finished {
 	fn drop(&mut self) {
 		self.0.finish(true);
@@ -376,7 +376,7 @@ fn warm(gpu: &Gpu) {
 /// its display name: `~/.cache/<app>/shaders`) unless the app named a folder
 /// of its own as it chose its device ([`App::gpu_options`]), so later
 /// launches find them compiled.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 fn keep_shaders(app: &str) {
 	if let Some(dir) = stencil_os::user::Env::current().cache_dir(app) {
 		stencil_ui::gfx::set_shader_cache(dir.join("shaders"));
@@ -386,7 +386,7 @@ fn keep_shaders(app: &str) {
 /// Opens the device `options` pick, on the display server connection the
 /// windows present to (GL binds its EGL display to it; Vulkan alone would
 /// not need it).
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 fn open(options: GpuOptions) -> Result<Gpu, stencil_ui::gfx::Error> {
 	match stencil_platform::gpu_display() {
 		// SAFETY: the platform's connection lives for the process.
@@ -402,7 +402,7 @@ fn open(options: GpuOptions) -> Result<Gpu, stencil_ui::gfx::Error> {
 }
 
 /// Opens the device `options` pick.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(linux_desktop))]
 fn open(options: GpuOptions) -> Result<Gpu, stencil_ui::gfx::Error> {
 	Gpu::with_options(options)
 }
@@ -460,11 +460,11 @@ fn run_window<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D> + 'stat
 	let platform = options.clone();
 	// The app may boot before the GPU worker has read the crash record.
 	// Wait for its display choice only, not device opening or shader warmup.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	gpu.warming.display.wait();
 	// The driver's exit handlers must not run while a background thread still
 	// uses, or destroys, the closed windows' device.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	stencil_platform::before_exit(stencil_ui::gfx::finish_device_uses);
 	stencil_platform::run(platform, Launch {
 		name,
@@ -472,7 +472,7 @@ fn run_window<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D> + 'stat
 		pending: Some((build, gpu, options)),
 		#[cfg(any(target_os = "macos", windows))]
 		show_when_ready,
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		first_device: None,
 		warming: None,
 		waited: Vec::new(),
@@ -486,7 +486,7 @@ struct Warm<F> {
 	build:   F,
 	gpu:     Gpu,
 	/// The surface the launch checked (Linux).
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	surface: Option<stencil_ui::gfx::Surface>,
 	options: WindowOptions,
 	warming: Arc<Warming>,
@@ -520,7 +520,7 @@ struct Launch<D: Doc, F> {
 	show_when_ready: bool,
 	/// A device that opened but could not present; retained until its
 	/// alternative opens, so failure takes the original window refusal path.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	first_device:    Option<(Gpu, Arc<Warming>)>,
 	/// The window waiting for its device's pipelines, its event loop running.
 	warming:         Option<Warm<F>>,
@@ -548,10 +548,10 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D>> Launch<D, F> {
 		let Some((build, gpu, options)) = self.pending.take() else {
 			return;
 		};
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		let gpu_options = gpu.options;
 		let (gpu, warming) = opened(gpu);
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		let ((gpu, warming), surface) = match (self.first_device.take(), gpu) {
 			(Some(first), Ok(other)) => {
 				match crate::window::checked_surface(&other, host, options.translucent()) {
@@ -595,17 +595,25 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D>> Launch<D, F> {
 				}
 			},
 		};
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		if surface.is_none() {
 			// Neither API could present. Setup tries the first device again.
 			crate::gpu_recovery::opening(gpu.device.info());
 		}
-		#[cfg(not(target_os = "linux"))]
+		#[cfg(target_env = "ohos")]
+		let gpu = match gpu {
+			Ok(gpu) => gpu,
+			Err(err) => {
+				tracing::error!(app = self.name, display = self.display, error = %err, "no GPU");
+				return stencil_platform::ohos::startup_failed();
+			},
+		};
+		#[cfg(not(any(linux_desktop, target_env = "ohos")))]
 		let gpu = self.device_or_exit(gpu);
 		self.open_when_warm(host, Warm {
 			build,
 			gpu,
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			surface,
 			options,
 			warming,
@@ -624,8 +632,11 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D>> Launch<D, F> {
 				return;
 			},
 			Some(false) => {
-				#[cfg(target_os = "linux")]
+				#[cfg(linux_desktop)]
 				crate::gpu_recovery::failed();
+				#[cfg(target_env = "ohos")]
+				return stencil_platform::ohos::startup_failed();
+				#[cfg(not(target_env = "ohos"))]
 				self.exit_without_gpu("the GPU worker ended while it built the pipelines".into());
 			},
 			Some(true) => {},
@@ -634,7 +645,7 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D>> Launch<D, F> {
 		tracing::info!(app = self.name, "window opening");
 		let _span = tracing::debug_span!("window_attach").entered();
 		let window = build(Rc::new(gpu), &options);
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		let window = match warm.surface {
 			Some(surface) => window.presenting(surface),
 			None => window,
@@ -647,11 +658,13 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D>> Launch<D, F> {
 		}
 	}
 
+	#[cfg(not(target_env = "ohos"))]
 	fn device_or_exit(&self, result: Result<Gpu, String>) -> Gpu {
 		result.unwrap_or_else(|err| self.exit_without_gpu(err))
 	}
 
 	/// Tells the person no GPU draws (`err` says why) and ends the process.
+	#[cfg(not(target_env = "ohos"))]
 	fn exit_without_gpu(&self, err: String) -> ! {
 		tracing::error!(app = self.name, error = %err, "no GPU");
 		let message = stencil_i18n::tr!("gpu.unavailable", error = err,);
@@ -688,7 +701,7 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D> + 'static> stenc
 	fn frame(&mut self, host: &mut Host, time: stencil_platform::FrameTime) {
 		// The initial configure can run a frame before there's a device.
 		// Wayland cannot pace the first real frame against a missing buffer.
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		if self.window.is_none() {
 			host.frame_held();
 		}
@@ -748,14 +761,14 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D> + 'static> stenc
 		host.request_frame();
 	}
 
-	#[cfg(target_os = "android")]
+	#[cfg(any(target_os = "android", target_env = "ohos"))]
 	fn surface_destroyed(&mut self, host: &mut Host) {
 		if let Some(window) = &mut self.window {
 			window.surface_destroyed(host);
 		}
 	}
 
-	#[cfg(target_os = "android")]
+	#[cfg(any(target_os = "android", target_env = "ohos"))]
 	fn surface_created(&mut self, host: &mut Host) {
 		if let Some(window) = &mut self.window {
 			window.surface_created(host);
@@ -851,7 +864,7 @@ mod tests {
 
 	/// A graphics driver may end the worker in place, so its publisher never
 	/// drops.
-	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	#[cfg(any(linux_desktop, target_os = "macos"))]
 	#[test]
 	fn gpu_opening_worker_ended_in_place_wakes_with_an_error() {
 		let (start, started) = flume::bounded::<()>(1);
@@ -871,7 +884,7 @@ mod tests {
 	/// A worker that published its device and then ended in place while it
 	/// warmed the pipelines (holding their lock) answers that the warm never
 	/// finished, instead of leaving the window to wait on that lock forever.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	#[test]
 	fn a_worker_ended_in_place_while_warming_answers_unwarmed() {
 		let warming = Arc::new(Warming::default());
@@ -899,7 +912,7 @@ mod tests {
 	}
 
 	/// A warm that returns, or unwinds, answers warm.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	#[test]
 	fn a_finished_or_unwound_warm_answers_warm() {
 		let warming = Arc::new(Warming::default());
@@ -919,7 +932,7 @@ mod tests {
 	}
 
 	/// Ends the calling thread without unwinding it: its frames' values leak.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	fn end_thread_in_place() -> ! {
 		// SAFETY: the raw exit ends only this thread and skips glibc's
 		// unwinding and cleanup; nothing touches its frames again.

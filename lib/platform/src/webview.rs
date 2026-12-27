@@ -209,7 +209,7 @@ pub fn webview_proxies() -> bool {
 			crate::mac::web_proxies()
 		}
 	}
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	{
 		true
 	}
@@ -217,7 +217,7 @@ pub fn webview_proxies() -> bool {
 	{
 		crate::win::wpe::enabled() && crate::win::wpe::proxies()
 	}
-	#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+	#[cfg(not(desktop))]
 	{
 		false
 	}
@@ -761,7 +761,7 @@ pub(crate) const fn media_tag(kind: stencil_filetype::FileType) -> Option<&'stat
 
 /// The isolated script world the `WebKit` hosts (Apple's, Linux's) and the
 /// `WebView2` host run their page scripts in.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "ios", linux_desktop, windows))]
 pub const SCRIPT_WORLD: &str = "stencil";
 
 /// An area a web view does not cover ([`WebViewLook::holes`]).

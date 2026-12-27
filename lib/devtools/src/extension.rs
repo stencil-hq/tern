@@ -83,7 +83,7 @@ impl Devtools {
 	/// Opens the devtools on `driver`'s document as the window or companion
 	/// [`NAME`], or brings them to the front.
 	fn open(&mut self, driver: &mut dyn Driver, quiet: bool) -> Result<(), String> {
-		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+		#[cfg(any(target_os = "macos", linux_desktop, windows))]
 		if let Some(remote) = self
 			.inspector
 			.as_ref()
@@ -98,14 +98,14 @@ impl Devtools {
 		}
 		let title = driver.title();
 		let mut inspector = {
-			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+			#[cfg(any(target_os = "macos", linux_desktop, windows))]
 			if driver.synced().host.is_some() {
 				Inspector::desktop(&title, driver.waker())
 					.map_err(|why| tr!("command.open_failed", why = why.to_string()))?
 			} else {
 				Self::companion(driver, &title)?
 			}
-			#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+			#[cfg(not(any(target_os = "macos", linux_desktop, windows)))]
 			Self::companion(driver, &title)?
 		};
 		if quiet {
@@ -182,7 +182,7 @@ fn take_toggle(doc: &Document) -> bool {
 }
 
 impl<D: Doc> Extension<D> for Devtools {
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(any(target_os = "macos", linux_desktop, windows))]
 	fn child(&self, flag: &str) -> Option<stencil_window::cli::Child> {
 		(flag == crate::remote::FLAG).then_some(crate::desktop::run)
 	}
@@ -254,7 +254,7 @@ impl<D: Doc> Extension<D> for Devtools {
 		let Some(inspector) = &mut self.inspector else {
 			return metered;
 		};
-		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+		#[cfg(any(target_os = "macos", linux_desktop, windows))]
 		inspector.receive();
 		if inspector.closed() {
 			self.close(driver);
@@ -366,7 +366,7 @@ impl Doc for Front {
 	}
 
 	fn sync(&mut self, host: &mut Host) {
-		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+		#[cfg(any(target_os = "macos", linux_desktop, windows))]
 		if self
 			.link
 			.borrow()

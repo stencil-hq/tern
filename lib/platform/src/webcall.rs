@@ -344,7 +344,7 @@ impl std::fmt::Debug for WebAnswer {
 /// Engines exposing WebKit's native find only through the DOM (the remote
 /// web engine protocol). Run in the isolated world so page scripts cannot
 /// replace `find`. Reset the selection on a new query, not on a step.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(desktop)]
 pub(crate) const FIND_SCRIPT: &str = "(text, backwards) => {
 	if (backwards == null || !text) window.getSelection()?.removeAllRanges();
 	return !text || window.find(text, false, !!backwards, true, false, true);
@@ -493,7 +493,7 @@ pub enum DownloadState {
 }
 
 /// The answer of hosts that cannot drive web pages.
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+#[cfg(not(desktop))]
 pub fn unsupported() -> Result<WebAnswer, String> {
 	tracing::debug!("a web page call is not supported on this platform");
 	Err(stencil_i18n::tr!("web_error.drive_unsupported").into_owned())

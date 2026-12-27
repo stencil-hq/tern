@@ -461,9 +461,9 @@ fn live_dialog(
 			DialogResponse::Button { index: *index, checked: *checked }
 		},
 	};
-	#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+	#[cfg(desktop)]
 	let answered = host.answer_dialog(shown, response);
-	#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+	#[cfg(not(desktop))]
 	let answered = {
 		let _ = (shown, response, &host);
 		Err(stencil_platform::HostError::Unsupported)

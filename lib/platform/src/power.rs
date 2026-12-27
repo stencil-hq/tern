@@ -126,7 +126,7 @@ pub fn saving_power() -> bool {
 }
 
 /// One entry of `/sys/class/power_supply`, as read.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(linux_desktop, test))]
 #[derive(Clone, Copy, Debug, Default)]
 struct Supply<'a> {
 	/// `type`: `Mains`, `USB`, `Battery`, `UPS`, `Wireless`.
@@ -144,7 +144,7 @@ struct Supply<'a> {
 /// Whether the machine runs on battery by its power supplies: none of its
 /// adapters (`Mains`, `USB`, `Wireless`) is online and one of its own
 /// batteries discharges.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(linux_desktop, test))]
 fn on_battery<'a>(supplies: impl IntoIterator<Item = Supply<'a>>) -> bool {
 	let mut discharging = false;
 	for supply in supplies {
@@ -254,7 +254,7 @@ mod imp {
 	}
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 mod imp {
 	use std::{fs, path::Path};
 
@@ -308,9 +308,9 @@ mod imp {
 	}
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 mod imp {
-	/// No query on Android: never saving.
+	/// No system query: never saving.
 	pub(super) const fn saving_power() -> bool {
 		false
 	}

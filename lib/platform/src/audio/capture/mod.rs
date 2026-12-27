@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::AudioError;
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -21,7 +21,7 @@ pub enum Captured<'a> {
 	Failed(AudioError),
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(desktop)]
 type Deliver = Box<dyn FnMut(Captured<'_>) + Send>;
 
 /// Records system sound until dropped. Supported on macOS 13+, Windows and
@@ -31,9 +31,9 @@ pub struct SystemCapture {
 	_backend: mac::AudioCapture,
 	#[cfg(windows)]
 	_backend: win::Recording,
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	_backend: linux::Monitor,
-	#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+	#[cfg(not(desktop))]
 	_backend: std::convert::Infallible,
 }
 
@@ -45,7 +45,7 @@ impl SystemCapture {
 
 	/// Whether this machine can record what it plays.
 	#[cfg_attr(
-		not(any(target_os = "macos", target_os = "linux")),
+		not(any(target_os = "macos", linux_desktop)),
 		expect(clippy::missing_const_for_fn, reason = "macOS and Linux probe for a capture backend")
 	)]
 	pub fn available() -> bool {
@@ -57,11 +57,11 @@ impl SystemCapture {
 		{
 			win::available()
 		}
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		{
 			linux::available()
 		}
-		#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+		#[cfg(not(desktop))]
 		{
 			false
 		}
@@ -77,7 +77,7 @@ impl SystemCapture {
 		runtime_dir: Option<&Path>,
 		deliver: Box<dyn FnMut(Captured<'_>) + Send>,
 	) -> Result<Self, AudioError> {
-		#[cfg(not(target_os = "linux"))]
+		#[cfg(not(linux_desktop))]
 		let _ = runtime_dir;
 		#[cfg(target_os = "macos")]
 		{
@@ -87,11 +87,11 @@ impl SystemCapture {
 		{
 			win::open(deliver).map(|backend| Self { _backend: backend })
 		}
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		{
 			linux::open(runtime_dir, deliver).map(|backend| Self { _backend: backend })
 		}
-		#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+		#[cfg(not(desktop))]
 		{
 			drop(deliver);
 			Err(AudioError::Unsupported(String::new()))
@@ -99,12 +99,12 @@ impl SystemCapture {
 	}
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(desktop)]
 fn start_failure(error: &(impl std::fmt::Display + ?Sized)) -> AudioError {
 	AudioError::Failed(stencil_i18n::tr!("audio.start", error = stencil_i18n::Arg::display(&error)))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(desktop)]
 fn capture_stopped(error: &(impl std::fmt::Display + ?Sized)) -> AudioError {
 	AudioError::Failed(stencil_i18n::tr!(
 		"audio.stopped",
@@ -112,7 +112,7 @@ fn capture_stopped(error: &(impl std::fmt::Display + ?Sized)) -> AudioError {
 	))
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(linux_desktop, windows))]
 fn no_device() -> AudioError {
 	AudioError::NoDevice(stencil_i18n::tr!("audio.no_device").into_owned())
 }

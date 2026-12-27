@@ -227,7 +227,7 @@ pub fn function_key_characters(n: u32) -> Option<char> {
 /// (px): the inverse of Chrome's pinch-to-wheel mapping (browsers and
 /// Windows precision touchpads report pinches as Ctrl+wheel, which Chrome
 /// zooms by `exp(-dy / 100)`). iOS has no wheel pinches.
-#[cfg(any(target_os = "linux", wasm))]
+#[cfg(any(linux_desktop, wasm))]
 pub fn wheel_magnification(dy: f64) -> f64 {
 	(-dy / 100.0).exp() - 1.0
 }

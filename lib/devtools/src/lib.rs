@@ -110,7 +110,7 @@ pub mod overlay;
 pub mod perf;
 #[cfg(native)]
 pub mod recorder;
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", linux_desktop, windows))]
 mod remote;
 #[cfg(native)]
 pub mod rendering;

@@ -20,7 +20,7 @@ pub type Shared = Rc<RefCell<Link>>;
 /// The channel between [`crate::Inspector`] and [`crate::Front`].
 #[derive(Default)]
 pub struct Link {
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(any(target_os = "macos", linux_desktop, windows))]
 	pub(crate) peer: Option<crate::remote::Peer>,
 	/// Requests the front-end queued, applied at the inspected driver's
 	/// next [`crate::Inspector::serve`].
@@ -47,7 +47,7 @@ impl Link {
 
 	/// Wakes the inspected driver (the front-end changed [`Link::view`]).
 	pub fn wake_target(&mut self) {
-		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+		#[cfg(any(target_os = "macos", linux_desktop, windows))]
 		if let Some(peer) = &self.peer {
 			peer.input(self.view, std::mem::take(&mut self.requests));
 			return;

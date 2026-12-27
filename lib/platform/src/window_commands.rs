@@ -7,7 +7,7 @@ use std::{
 	collections::VecDeque,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use crate::linux::QueuedCommand;
 #[cfg(target_os = "macos")]
 use crate::mac::QueuedCommand;
@@ -16,7 +16,7 @@ use crate::win::QueuedCommand;
 
 /// Concrete native commands live inline in the reusable queue.
 enum Job {
-	#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+	#[cfg(any(windows, target_os = "macos", linux_desktop))]
 	Native(QueuedCommand),
 	#[cfg(test)]
 	Test(Box<dyn FnOnce()>),
@@ -25,7 +25,7 @@ enum Job {
 impl Job {
 	fn run(self) {
 		match self {
-			#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+			#[cfg(any(windows, target_os = "macos", linux_desktop))]
 			Self::Native(command) => command.apply(),
 			#[cfg(test)]
 			Self::Test(run) => run(),
@@ -115,7 +115,7 @@ pub(crate) fn native_loop<R>(run: impl FnOnce() -> R) -> R {
 	run()
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos", linux_desktop))]
 pub(crate) fn submit(command: QueuedCommand) {
 	schedule(Job::Native(command));
 }

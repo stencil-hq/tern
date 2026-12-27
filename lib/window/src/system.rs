@@ -1380,9 +1380,9 @@ impl System {
 				},
 				Request::ActivateWithToken(token) => {
 					tracing::debug!("system request: activate app with a launcher's token");
-					#[cfg(target_os = "linux")]
+					#[cfg(linux_desktop)]
 					host.activate_app_with_token(token);
-					#[cfg(not(target_os = "linux"))]
+					#[cfg(not(linux_desktop))]
 					{
 						drop(token);
 						host.activate_app();

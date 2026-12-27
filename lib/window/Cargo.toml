@@ -79,7 +79,7 @@ stencil-theme-geist.workspace = true
 tempfile.workspace = true
 
 # Linux's crash marker is shared with the next process without signal handlers.
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 libc.workspace = true
 
 # The GPU opening tests end a worker thread in place.

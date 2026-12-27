@@ -785,11 +785,10 @@ mod tests {
 			})
 			.collect();
 		TextInput {
-			caret:       DRect { x: 1.0, y: 2.0, w: 0.5, h: 18.0 }.as_rect(),
-			element:     7,
+			caret: DRect { x: 1.0, y: 2.0, w: 0.5, h: 18.0 }.as_rect(),
+			element: 7,
 			autocorrect: true,
-			secret:      false,
-			field:       Some(TextField {
+			field: Some(TextField {
 				id: 7,
 				live: false,
 				frame: DRect { x: 90.0, y: 40.0, w: 300.0, h: 60.0 }.as_rect(),
@@ -797,6 +796,7 @@ mod tests {
 				selection,
 				lines,
 			}),
+			..TextInput::default()
 		}
 	}
 

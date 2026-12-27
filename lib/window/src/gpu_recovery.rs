@@ -19,7 +19,7 @@ use std::{
 };
 
 use stencil_ui::gfx::{CrashedDriver, gpu::Api};
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use stencil_ui::gfx::{GpuChoice, GpuOptions, gpu};
 
 const CLOSED: u32 = 0;
@@ -197,11 +197,11 @@ impl Recovery {
 	}
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 static ACTIVE: std::sync::OnceLock<Recovery> = std::sync::OnceLock::new();
 
 /// Applies the previous launch's evidence only to automatic window launches.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn prepare(app: &str, mut options: GpuOptions) -> GpuOptions {
 	if !matches!(options.choice, GpuChoice::Auto { .. })
 		|| options.prefer.is_some()
@@ -248,7 +248,7 @@ pub fn prepare(app: &str, mut options: GpuOptions) -> GpuOptions {
 }
 
 /// Tracks each actual adapter attempt, including the fallback API.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn opening(info: &gpu::AdapterInfo) {
 	if let Some(active) = ACTIVE.get()
 		&& let Err(error) = active.opening(&CrashedDriver::from(info))
@@ -258,7 +258,7 @@ pub fn opening(info: &gpu::AdapterInfo) {
 }
 
 /// The first window is taking input after presenting its first frame.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn interactive() {
 	if let Some(active) = ACTIVE.get() {
 		active.status.finish_setup(INTERACTIVE);
@@ -266,7 +266,7 @@ pub fn interactive() {
 }
 
 /// Initial window setup failed before any window became interactive.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn failed_setup() {
 	if let Some(active) = ACTIVE.get() {
 		active.status.finish_setup(FAILED);
@@ -274,14 +274,14 @@ pub fn failed_setup() {
 }
 
 /// The GPU worker or the compositor explicitly reported a fatal failure.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn failed() {
 	if let Some(active) = ACTIVE.get() {
 		active.status.failed();
 	}
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 extern "C" fn close() {
 	if let Some(active) = ACTIVE.get() {
 		active.status.close();

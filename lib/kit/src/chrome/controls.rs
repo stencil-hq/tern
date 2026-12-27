@@ -20,7 +20,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use stencil_icons::Icon;
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", linux_desktop, windows))]
 use stencil_platform::{Decorations, Host};
 use stencil_ui::{Document, EventKind, NodeId, ui};
 use stencil_window::grammar::Grammar;
@@ -90,7 +90,7 @@ pub struct WindowControls {
 	edited:   bool,
 	/// A control was clicked.
 	#[cfg_attr(
-		not(any(target_os = "macos", target_os = "linux", windows)),
+		not(any(target_os = "macos", linux_desktop, windows)),
 		allow(dead_code, reason = "carried out by `apply` on desktop hosts only")
 	)]
 	action:   Rc<Cell<Option<Action>>>,
@@ -216,7 +216,7 @@ impl WindowControls {
 
 	/// Asks `host` for the system's decorations (`system`) or none, so the
 	/// app draws its own; the host ignores a repeated request.
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(any(target_os = "macos", linux_desktop, windows))]
 	pub fn request(host: &mut Host, system: bool) {
 		host.request_decorations(if system {
 			Decorations::Server
@@ -230,7 +230,7 @@ impl WindowControls {
 	/// the maximize button is (Snap Layouts), and carries out a clicked
 	/// control. Returns whether close was clicked: closing is the app's
 	/// call ([`Host::close`]).
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(any(target_os = "macos", linux_desktop, windows))]
 	pub fn apply(&mut self, doc: &mut Document, host: &mut Host, system: bool) -> bool {
 		Self::request(host, system);
 		let own = host.decorations() == Decorations::Client;

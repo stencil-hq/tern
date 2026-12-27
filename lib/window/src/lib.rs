@@ -240,14 +240,14 @@ mod channel;
 pub mod cli;
 mod clipboard;
 mod convert;
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 mod cursors;
 #[cfg(native)]
 mod driver;
 mod extension;
 #[cfg(native)]
 mod gpu_env;
-#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+#[cfg(any(linux_desktop, all(test, target_os = "macos")))]
 mod gpu_recovery;
 pub mod grammar;
 #[cfg(native)]
@@ -316,7 +316,7 @@ pub use stencil_ui::Plugin;
 pub use stencil_ui::gfx::{GpuChoice, GpuOptions, RenderOptions};
 use stencil_ui::{Document, HostRequest, Preferences, color::Rgba};
 pub use window::{DocClock, DocWindow, INPUT_HOLD_MS, Refusal, SystemMedia};
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 pub use window::{open, open_app};
 
 /// The first document's name for the control protocol's `target` command.
@@ -922,13 +922,13 @@ pub struct HostSync {
 	/// Whether the window's input region as last pushed is the document's
 	/// rects (`Some(false)`: the whole window; `None`: never pushed, the
 	/// window keeps its own).
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	region_on:     Option<bool>,
 	/// The input region's rects as last pushed.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	region:        Vec<platform::Rect>,
 	/// The input region's rects this turn (reused).
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	region_now:    Vec<platform::Rect>,
 	/// Whether clicks pass through the window, as last pushed (`None`:
 	/// never pushed, the window keeps its own).
@@ -954,11 +954,11 @@ impl HostSync {
 	/// document that never set a region leaves the window as its options
 	/// made it.
 	#[cfg_attr(
-		not(any(target_os = "linux", target_os = "macos", windows)),
+		not(desktop),
 		expect(clippy::missing_const_for_fn, reason = "desktop hosts push the region at run time")
 	)]
 	pub fn push_input_region(&mut self, host: &mut Host, doc: &Document) {
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		{
 			self.region_now.clear();
 			let on = doc.input_region_rects(&mut self.region_now);
@@ -987,7 +987,7 @@ impl HostSync {
 				host.set_click_through(through);
 			}
 		}
-		#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+		#[cfg(not(desktop))]
 		let _ = (host, doc);
 	}
 
@@ -1094,9 +1094,9 @@ impl HostSync {
 					host.set_clipboard(&clipboard_data(text, html, markdown));
 				},
 				HostRequest::PrimarySelection(text) => {
-					#[cfg(target_os = "linux")]
+					#[cfg(linux_desktop)]
 					host.set_primary(text);
-					#[cfg(not(target_os = "linux"))]
+					#[cfg(not(linux_desktop))]
 					drop(text);
 				},
 				HostRequest::HidePointer => host.hide_pointer(),

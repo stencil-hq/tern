@@ -34,7 +34,7 @@ pub enum GlobalInput {
 	},
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+#[cfg(not(desktop))]
 impl crate::Host {
 	/// No-op: this host has no global input monitor, so
 	/// [`Event::GlobalInput`](crate::Event::GlobalInput) never arrives here.

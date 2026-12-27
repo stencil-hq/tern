@@ -8,10 +8,10 @@ use std::collections::VecDeque;
 
 #[cfg(native)]
 use stencil_platform::WebAnswer;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(linux_desktop, target_os = "macos", windows))]
 use stencil_platform::menu::Command;
 use stencil_platform::{Event, Host, WebViewEvent, WebViewId};
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(linux_desktop, target_os = "macos", windows))]
 use stencil_ui::gfx::Vec2;
 use stencil_ui::{
 	Document, NodeId,
@@ -27,7 +27,7 @@ use {
 	},
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(linux_desktop, target_os = "macos", windows))]
 use crate::page_menu::{PageAction, PageMenu};
 use crate::{
 	HasWebViews, WebDocument, WebEvent, WebReport, WebService,
@@ -60,10 +60,10 @@ pub struct WebViews {
 	reports:  VecDeque<(NodeId, Json)>,
 	/// The context menu a page asked for, until the window takes it
 	/// ([`Extension::menu`]).
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(any(linux_desktop, target_os = "macos", windows))]
 	asked:    Option<PageMenu>,
 	/// The page's context menu the window shows: its row goes to the page.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(any(linux_desktop, target_os = "macos", windows))]
 	shown:    Option<PageMenu>,
 }
 
@@ -83,9 +83,9 @@ impl Default for WebViews {
 			answer: None,
 			#[cfg(native)]
 			reports: VecDeque::new(),
-			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+			#[cfg(any(linux_desktop, target_os = "macos", windows))]
 			asked: None,
-			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+			#[cfg(any(linux_desktop, target_os = "macos", windows))]
 			shown: None,
 		}
 	}
@@ -139,7 +139,7 @@ impl<D: Doc> Extension<D> for WebViews {
 		self.views.committed(shown && host.webviews_in_step());
 	}
 
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(any(linux_desktop, target_os = "macos", windows))]
 	fn menu(&mut self) -> Option<(stencil_platform::Menu, Vec2)> {
 		let page = self.asked.take()?;
 		let menu = page.menu();
@@ -148,7 +148,7 @@ impl<D: Doc> Extension<D> for WebViews {
 		Some((menu, at))
 	}
 
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(any(linux_desktop, target_os = "macos", windows))]
 	fn menu_ended(&mut self, host: &mut Host, mut doc: Lent<'_>, chosen: Option<&Command>) {
 		if let Some(page) = self.shown.take()
 			&& let Some(chosen) = chosen
@@ -291,13 +291,13 @@ impl WebViews {
 				return true;
 			},
 			// Shown when the window next syncs its menus.
-			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+			#[cfg(any(linux_desktop, target_os = "macos", windows))]
 			WebIn::Menu(what) => {
 				self.asked = Some(PageMenu { view: id, what });
 				return true;
 			},
 			// No page asks elsewhere: the other hosts' engines show their own.
-			#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+			#[cfg(not(any(linux_desktop, target_os = "macos", windows)))]
 			WebIn::Menu(_) => return false,
 			WebIn::Frame(frame) => {
 				if let Some(pixels) = frame.take() {
@@ -364,7 +364,7 @@ impl WebViews {
 	/// page: an Edit command as its key would, history, loading the link,
 	/// opening it as the page's new window would (to the element, like a
 	/// `target="_blank"` link), the clipboard or the Web Inspector.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(any(linux_desktop, target_os = "macos", windows))]
 	fn run_page_menu(&self, host: &mut Host, doc: &mut Lent<'_>, page: &PageMenu, chosen: &Command) {
 		let Some(action) = page.action(chosen) else {
 			return;

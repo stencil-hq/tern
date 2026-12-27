@@ -117,7 +117,9 @@ pub fn start<A: App>() -> Vec<String> {
 	stencil_platform::set_app_identity(A::identity());
 	#[cfg(target_os = "android")]
 	let args = stencil_platform::android::args();
-	#[cfg(not(target_os = "android"))]
+	#[cfg(target_env = "ohos")]
+	let args = Vec::<String>::new();
+	#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 	let args: Vec<String> = std::env::args().skip(1).collect();
 	#[cfg(desktop)]
 	if let Some(flag) = args.first().filter(|arg| child_flag(arg)) {

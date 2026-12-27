@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
 	Code, Event, Key, Keymap, Modifiers, Pointer, PointerButton, PointerType, ScrollPhase, Vec2,
-	conventions::{self, Binding, MultiClick, Press, TextInput},
+	conventions::{self, MultiClick, Press},
 	keycodes, menu,
 };
 
@@ -436,57 +436,8 @@ fn stroke(state: &State, stroke: Stroke, mut dispatch: impl FnMut(Event) -> bool
 	}
 	let chord = crate::input::latin_key(key, physical);
 	let command = menu::find_accelerator(&state.menu.borrow(), chord, mods, Keymap::Pc).cloned();
-	if let Some(command) = command {
-		match command {
-			menu::Command::Id(id) => dispatch(Event::Menu(id)),
-			menu::Command::Role(role) => {
-				edit_role(role).is_some_and(|edit| dispatch(Event::Command(edit)))
-			},
-		};
-		return true;
-	}
-	if let Some(command) = conventions::clipboard_command(chord, held) {
-		return dispatch(Event::Command(command));
-	}
-	let text_input = if state.text_input.get().is_some() {
-		TextInput::On
-	} else {
-		TextInput::Off
-	};
-	match conventions::binding(chord, held, Keymap::Pc, text_input) {
-		Some(Binding::Menu(command)) => return dispatch(Event::Command(command)),
-		Some(Binding::Text(command)) => {
-			if let Some(command) = command {
-				dispatch(Event::Command(command));
-			}
-			return true;
-		},
-		None => {},
-	}
-	if text_input == TextInput::On
-		&& !held.ctrl
-		&& !held.alt
-		&& !held.meta
-		&& let Some(ch) = typed.filter(|ch| !ch.is_control())
-	{
-		dispatch(Event::Text(ch.to_string()));
-		return true;
-	}
-	code != Keycode::Back
-}
-
-/// The Edit command of an Edit menu role.
-pub const fn edit_role(role: crate::Role) -> Option<crate::EditCommand> {
-	use crate::{EditCommand, Role};
-	Some(match role {
-		Role::Undo => EditCommand::Undo,
-		Role::Redo => EditCommand::Redo,
-		Role::Cut => EditCommand::Cut,
-		Role::Copy => EditCommand::Copy,
-		Role::Paste => EditCommand::Paste,
-		Role::SelectAll => EditCommand::SelectAll,
-		_ => return None,
-	})
+	crate::mobile::fallback(chord, held, typed, state.text_input.get().is_some(), command, dispatch)
+		.unwrap_or(code != Keycode::Back)
 }
 
 /// The Edit command of a dedicated clipboard key.
