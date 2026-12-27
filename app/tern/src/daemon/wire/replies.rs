@@ -420,6 +420,12 @@ pub enum Reply {
 		/// Its answer (JSON), or why there is none.
 		value:  String,
 	},
+	/// The daemon took every [`Request::PluginUiInput`] of this client's
+	/// link with a [`Stamp::seq`] up to `seq` ([`UI_INPUT_ACK_LEVEL`]).
+	PluginUiInputAck {
+		/// The last one taken.
+		seq: u64,
+	},
 	/// Pane `pane` went to sleep: what a window needs to show it without its
 	/// program ([`HIBERNATE_LEVEL`]).
 	Hibernated {

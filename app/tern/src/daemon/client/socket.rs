@@ -26,6 +26,12 @@ pub(in crate::daemon) trait Transport: Send + Sync {
 	fn send_pull(&self, request: &Request, _generation: u64) {
 		self.send(request);
 	}
+	/// Sends plugin UI event `request` ([`Request::PluginUiInput`]). A network
+	/// link names it ([`wire::Stamp`]), keeps it until the daemon acknowledges
+	/// it and otherwise sends it again on its next connection.
+	fn send_ui_input(&self, request: Request) {
+		self.send(&request);
+	}
 	/// Ends the connection; the daemon keeps every program running.
 	fn close(&self);
 	/// Whether a daemon answers what it sends: not a replayed recording's

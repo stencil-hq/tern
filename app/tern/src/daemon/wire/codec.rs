@@ -201,14 +201,17 @@ impl From<&Request> for pb::Request {
 			Request::PluginLocale(locale) => {
 				Kind::PluginLocale(request::PluginLocale { tag: locale.tag().to_owned() })
 			},
-			Request::PluginUiInput { pane, input } => Kind::PluginUiInput(request::PluginUiInput {
-				pane:     *pane,
-				epoch:    input.epoch,
-				headless: input.headless,
-				// A bound or sent event is valid by construction; an empty
-				// packet is dropped as malformed by the daemon.
-				event:    input.event.encode().unwrap_or_default().into(),
-			}),
+			Request::PluginUiInput { pane, input, stamp } => {
+				Kind::PluginUiInput(request::PluginUiInput {
+					pane:     *pane,
+					epoch:    input.epoch,
+					headless: input.headless,
+					// A bound or sent event is valid by construction; an empty
+					// packet is dropped as malformed by the daemon.
+					event:    input.event.encode().unwrap_or_default().into(),
+					stamp:    stamp.map(|s| pb::Stamp { writer: s.writer, seq: s.seq }),
+				})
+			},
 			Request::PluginUiSync { pane, headless } => {
 				Kind::PluginUiSync(request::PluginUiSync { pane: *pane, headless: *headless })
 			},
@@ -529,6 +532,7 @@ impl TryFrom<pb::Request> for Request {
 					event:    tern_plugins::replica::UiEvent::decode(&m.event)
 						.map_err(|_| DecodeError::Malformed)?,
 				},
+				stamp: m.stamp.map(|s| Stamp { writer: s.writer, seq: s.seq }),
 			},
 			Kind::PluginUiSync(m) => Self::PluginUiSync { pane: m.pane, headless: m.headless },
 			Kind::BundledView(m) => Self::BundledView { view: m.view, packet: m.packet },
@@ -915,6 +919,9 @@ impl From<&Reply> for pb::Reply {
 				ok:     *ok,
 				value:  value.clone(),
 			}),
+			Reply::PluginUiInputAck { seq } => {
+				Kind::PluginUiInputAck(reply::PluginUiInputAck { seq: *seq })
+			},
 			Reply::TmuxCc { pane, view } => {
 				Kind::TmuxCc(reply::TmuxCc { pane: *pane, view: view.clone() })
 			},
@@ -1148,6 +1155,7 @@ impl TryFrom<pb::Reply> for Reply {
 			Kind::PluginAnswer(m) => {
 				Self::PluginAnswer { ticket: m.ticket, ok: m.ok, value: m.value }
 			},
+			Kind::PluginUiInputAck(m) => Self::PluginUiInputAck { seq: m.seq },
 			Kind::TmuxCc(m) => Self::TmuxCc { pane: m.pane, view: m.view },
 			Kind::Hibernated(m) => Self::Hibernated {
 				pane:             m.pane,

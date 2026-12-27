@@ -5169,6 +5169,7 @@ pub(super) fn fed_pane(daemon: &mut Daemon, pane: u64, window: &str) {
 		keep_awake: false,
 		instance: 1,
 		last_cpu: None,
+		delivered: Default::default(),
 		session_env: None,
 	});
 }

@@ -9,6 +9,7 @@
 //! link's own first ([`Link::race`]).
 
 use std::{
+	collections::VecDeque,
 	fmt, io,
 	net::SocketAddr,
 	path::PathBuf,
@@ -62,7 +63,7 @@ use crate::{
 		},
 		identity::Identity,
 		sync::HistoryGate,
-		wire::{self, ClientKind, DecodeError, Reply, Request},
+		wire::{self, ClientKind, DecodeError, Reply, Request, Stamp},
 	},
 	settings::RemoteLocalhost,
 };
@@ -554,6 +555,7 @@ pub fn connect_with(spec: &HostSpec, options: &Options) -> Result<(Client, Welco
 		rtt: Arc::clone(&link.rtt),
 		retry,
 		tunnels: Arc::clone(&link.tunnels),
+		stamps: Stamps::new(),
 	});
 	shared.every = options.every;
 	let shared = Arc::new(shared);
@@ -882,6 +884,15 @@ enum Outgoing {
 		/// Its connection.
 		generation: u64,
 	},
+	/// An encoded plugin UI event the daemon acknowledges
+	/// ([`Request::PluginUiInput`] with a [`Stamp`]): kept once written
+	/// ([`Unacked`]) for the next connection.
+	Acked {
+		/// The request.
+		frame: Vec<u8>,
+		/// Its [`Stamp::seq`].
+		seq:   u64,
+	},
 	/// Disconnect for good.
 	Close,
 }
@@ -890,7 +901,10 @@ impl Outgoing {
 	/// Encoded byte length accounted against [`BoundedQueue`].
 	const fn len(&self) -> usize {
 		match self {
-			Self::Frame(frame) | Self::Git { frame, .. } | Self::Pull { frame, .. } => frame.len(),
+			Self::Frame(frame)
+			| Self::Git { frame, .. }
+			| Self::Pull { frame, .. }
+			| Self::Acked { frame, .. } => frame.len(),
 			Self::Close => 0,
 		}
 	}
@@ -902,7 +916,7 @@ impl Outgoing {
 	/// reported) or a sync request from before then.
 	fn current(self, shared: &Weak<Shared>) -> Option<Vec<u8>> {
 		match self {
-			Self::Frame(frame) => Some(frame),
+			Self::Frame(frame) | Self::Acked { frame, .. } => Some(frame),
 			Self::Git { frame, epoch } => shared
 				.upgrade()
 				.is_some_and(|state| state.git_current(epoch))
@@ -913,6 +927,54 @@ impl Outgoing {
 				.then_some(frame),
 			Self::Close => None,
 		}
+	}
+}
+
+/// The requests written to the link's connections that the daemon has not
+/// acknowledged, oldest first, with their [`Stamp::seq`]: a connection that
+/// dies may take them with it, so the next one gets them again, ahead of
+/// what still waits in the queue. They count against the [`BoundedQueue`]
+/// until they are acknowledged.
+#[derive(Default)]
+struct Unacked(VecDeque<(u64, Bytes)>);
+
+impl Unacked {
+	/// Forgets the requests `reply` acknowledges.
+	fn heard(&mut self, reply: &Reply, queued: &BoundedQueue) {
+		if let Reply::PluginUiInputAck { seq: last } = reply {
+			while let Some((_, frame)) = self.0.pop_front_if(|(seq, _)| *seq <= *last) {
+				queued.took(frame.len());
+			}
+		}
+	}
+
+	/// Forgets them all: the daemon never acknowledges.
+	fn forget(&mut self, queued: &BoundedQueue) {
+		for (_, frame) in self.0.drain(..) {
+			queued.took(frame.len());
+		}
+	}
+}
+
+/// Names the requests of one link that the daemon acknowledges.
+struct Stamps {
+	/// [`Stamp::writer`]; `None` without randomness, when requests go
+	/// unnamed rather than pass for another link's.
+	writer: Option<u64>,
+	/// The last [`Stamp::seq`] given; held until the request it names is in
+	/// the queue, which keeps the queue in their order.
+	last:   Mutex<u64>,
+}
+
+impl Stamps {
+	/// A new link's.
+	fn new() -> Self {
+		let mut bytes = [0; 8];
+		let writer = getrandom::fill(&mut bytes)
+			.inspect_err(|error| tracing::warn!(%error, "no randomness to name requests with"))
+			.ok()
+			.map(|()| u64::from_le_bytes(bytes));
+		Self { writer, last: Mutex::new(0) }
 	}
 }
 
@@ -940,6 +1002,8 @@ struct Remote {
 	retry:   mpsc::UnboundedSender<Ask>,
 	/// What the link shares with its page proxy.
 	tunnels: Arc<Tunnels>,
+	/// Names the requests it keeps until they are acknowledged.
+	stamps:  Stamps,
 }
 
 impl Remote {
@@ -975,6 +1039,19 @@ impl Transport for Remote {
 	fn send_pull(&self, request: &Request, generation: u64) {
 		let frame = request.encode();
 		self.enqueue(frame.len(), Outgoing::Pull { frame, generation });
+	}
+
+	fn send_ui_input(&self, mut request: Request) {
+		let (Some(writer), Request::PluginUiInput { stamp, .. }) = (self.stamps.writer, &mut request)
+		else {
+			return self.send(&request);
+		};
+		let mut last = self.stamps.last.lock();
+		*last += 1;
+		let seq = *last;
+		*stamp = Some(Stamp { writer, seq });
+		let frame = request.encode();
+		self.enqueue(frame.len(), Outgoing::Acked { frame, seq });
 	}
 
 	fn close(&self) {
@@ -1023,7 +1100,7 @@ struct Session {
 	/// The QUIC connection.
 	conn:      Conn,
 	/// Frames for the control stream's writer ([`write_control`]).
-	frames:    mpsc::UnboundedSender<Vec<u8>>,
+	frames:    mpsc::UnboundedSender<Bytes>,
 	/// How each frame handed to the writer went, in order.
 	written:   mpsc::UnboundedReceiver<io::Result<()>>,
 	/// Replies from the control and pane streams, in stream order.
@@ -1051,12 +1128,12 @@ impl Session {
 /// in order, and answers each with the outcome. A write waiting on the
 /// peer (for flow-control credit a dead path never grants) then never
 /// holds up the pump's stall watch; the pump hands over one frame at a
-/// time, so what it has not handed over stays in its queue, which outlives
-/// the connection.
+/// time (but for the [`Unacked`] ones, which it keeps), so what it has not
+/// handed over stays in its queue, which outlives the connection.
 fn write_control(
 	mut control: SendStream,
-) -> (mpsc::UnboundedSender<Vec<u8>>, mpsc::UnboundedReceiver<io::Result<()>>) {
-	let (frames, mut queue) = mpsc::unbounded_channel::<Vec<u8>>();
+) -> (mpsc::UnboundedSender<Bytes>, mpsc::UnboundedReceiver<io::Result<()>>) {
+	let (frames, mut queue) = mpsc::unbounded_channel::<Bytes>();
 	let (done, written) = mpsc::unbounded_channel();
 	tokio::spawn(tracing::Instrument::instrument(
 		async move {
@@ -1508,9 +1585,10 @@ impl Link {
 				return;
 			},
 		};
+		let mut unacked = Unacked::default();
 		loop {
 			let lost = match self
-				.pump(&dialer, &mut session, &shared, &mut requests, &mut retry)
+				.pump(&dialer, &mut session, &shared, &mut requests, &mut unacked, &mut retry)
 				.await
 			{
 				Pumped::Lost(why) => {
@@ -1532,11 +1610,11 @@ impl Link {
 			};
 			state.end_pending("the connection dropped");
 			drop(state);
-			if !self.drain_overflow(&mut requests) {
+			if !self.drain_overflow(&mut requests, &mut unacked) {
 				return;
 			}
 			match self
-				.reconnect(&mut dialer, &shared, &mut requests, &mut retry, lost)
+				.reconnect(&mut dialer, &shared, &mut requests, &mut unacked, &mut retry, lost)
 				.await
 			{
 				Some(next) => session = next,
@@ -1702,7 +1780,11 @@ impl Link {
 	/// If the send queue overflowed, drains stale queued frames and reopens
 	/// the budget for the next connection; returns `false` if
 	/// [`Outgoing::Close`] was queued so the link exits cleanly.
-	fn drain_overflow(&self, requests: &mut mpsc::UnboundedReceiver<Outgoing>) -> bool {
+	fn drain_overflow(
+		&self,
+		requests: &mut mpsc::UnboundedReceiver<Outgoing>,
+		unacked: &mut Unacked,
+	) -> bool {
 		if !self.queued.is_closed() {
 			return true;
 		}
@@ -1715,6 +1797,7 @@ impl Link {
 		if closed {
 			return false;
 		}
+		unacked.forget(&self.queued);
 		self.queued.reopen();
 		true
 	}
@@ -1725,6 +1808,7 @@ impl Link {
 		session: &mut Session,
 		shared: &Weak<Shared>,
 		requests: &mut mpsc::UnboundedReceiver<Outgoing>,
+		unacked: &mut Unacked,
 		retry: &mut mpsc::UnboundedReceiver<Ask>,
 	) -> Pumped {
 		// The first look is immediate; each look schedules the next
@@ -1735,9 +1819,23 @@ impl Link {
 		let mut watch = Watchdog::new(session.conn.received(), Instant::now());
 		// The app came back to the front and nothing was heard since.
 		let mut woke = false;
-		// A frame is with the writer: the next request waits in the queue.
-		let mut writing = false;
 		let gone = || String::from("the control stream closed");
+		// An older daemon never acknowledges and would take them twice.
+		let acks = shared
+			.upgrade()
+			.is_some_and(|state| state.level() >= wire::UI_INPUT_ACK_LEVEL);
+		if !acks {
+			unacked.forget(&self.queued);
+		}
+		// How many frames are with the writer: the next request waits in the
+		// queue until they are written. What the last connection may have
+		// lost goes first.
+		let mut writing = unacked.0.len();
+		for (_, frame) in &unacked.0 {
+			if session.frames.send(frame.clone()).is_err() {
+				return Pumped::Lost(gone());
+			}
+		}
 		loop {
 			tokio::select! {
 				reply = session.replies.recv() => {
@@ -1748,26 +1846,39 @@ impl Link {
 					let Some(state) = shared.upgrade() else {
 						return Pumped::Done;
 					};
+					unacked.heard(&reply, &self.queued);
 					session.histories.pass(reply, |r| state.apply(r));
 					while let Ok(more) = session.replies.try_recv() {
+						unacked.heard(&more, &self.queued);
 						session.histories.pass(more, |r| state.apply(r));
 					}
 					state.wake();
 				},
-				outgoing = requests.recv(), if !writing => match outgoing {
+				outgoing = requests.recv(), if writing == 0 => match outgoing {
 					Some(Outgoing::Close) | None => return Pumped::Done,
 					Some(outgoing) => {
-						self.queued.took(outgoing.len());
+						let len = outgoing.len();
+						let seq = match &outgoing {
+							Outgoing::Acked { seq, .. } if acks => Some(*seq),
+							_ => None,
+						};
+						if seq.is_none() {
+							self.queued.took(len);
+						}
 						if let Some(frame) = outgoing.current(shared) {
+							let frame = Bytes::from(frame);
+							if let Some(seq) = seq {
+								unacked.0.push_back((seq, frame.clone()));
+							}
 							if session.frames.send(frame).is_err() {
 								return Pumped::Lost(gone());
 							}
-							writing = true;
+							writing = 1;
 						}
 					},
 				},
-				written = session.written.recv(), if writing => match written {
-					Some(Ok(())) => writing = false,
+				written = session.written.recv(), if writing > 0 => match written {
+					Some(Ok(())) => writing -= 1,
 					Some(Err(error)) => return Pumped::Lost(error.to_string()),
 					None => return Pumped::Lost(gone()),
 				},
@@ -1857,6 +1968,7 @@ impl Link {
 		dialer: &mut Dialer,
 		shared: &Weak<Shared>,
 		requests: &mut mpsc::UnboundedReceiver<Outgoing>,
+		unacked: &mut Unacked,
 		retry: &mut mpsc::UnboundedReceiver<Ask>,
 		mut error: String,
 	) -> Option<Session> {
@@ -1885,7 +1997,7 @@ impl Link {
 			if requests.is_closed() || shared.strong_count() == 0 {
 				return None;
 			}
-			if !self.drain_overflow(requests) {
+			if !self.drain_overflow(requests, unacked) {
 				return None;
 			}
 			dialer.endpoints.rebind();
@@ -1902,7 +2014,7 @@ impl Link {
 			};
 			match outcome {
 				Ok((session, welcome, timing)) => {
-					if !self.drain_overflow(requests) {
+					if !self.drain_overflow(requests, unacked) {
 						session.conn.close(0, b"bye");
 						return None;
 					}
@@ -2862,6 +2974,7 @@ mod tests {
 			rtt,
 			retry,
 			tunnels: Arc::default(),
+			stamps: Stamps::new(),
 		}));
 		shared.welcomed(0, wire::GIT_LEVEL, None);
 		let client = Client::from_shared(Arc::clone(&shared));
@@ -2978,6 +3091,7 @@ mod tests {
 			rtt: Arc::new(AtomicU64::new(0)),
 			retry,
 			tunnels: Arc::default(),
+			stamps: Stamps::new(),
 		};
 		let req = |len| Request::Input { pane: 1, bytes: Bytes::from(vec![b'a'; len]) };
 		remote.send(&req(600));
@@ -2993,6 +3107,23 @@ mod tests {
 		// Subsequent sends drop quietly without signaling duplicate retries.
 		remote.send(&req(600));
 		assert!(asked.try_recv().is_err());
+	}
+
+	/// What the daemon has not acknowledged counts against the send budget:
+	/// a host that never answers cannot have the link keep without bound.
+	#[test]
+	fn unacknowledged_requests_hold_the_budget_until_the_daemon_names_them() {
+		let queued = BoundedQueue::new(1024);
+		let mut unacked = Unacked::default();
+		for seq in 1..=3 {
+			assert!(matches!(queued.push(300, || true), PushOutcome::Queued));
+			unacked.0.push_back((seq, Bytes::from(vec![0; 300])));
+		}
+		unacked.heard(&Reply::PluginUiInputAck { seq: 2 }, &queued);
+		assert_eq!(unacked.0.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(), [3]);
+		// 300 of 1024 bytes are left waiting: 724 fit, one more does not.
+		assert!(matches!(queued.push(724, || true), PushOutcome::Queued));
+		assert!(matches!(queued.push(1, || true), PushOutcome::Overflow { waiting: 1024 }));
 	}
 
 	/// A welcome trickling in over a slow link goes on long past the
@@ -3088,6 +3219,7 @@ mod tests {
 			rtt,
 			retry,
 			tunnels: Arc::default(),
+			stamps: Stamps::new(),
 		}));
 		let client = Client::from_shared(shared);
 		let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3119,6 +3251,7 @@ mod tests {
 			rtt,
 			retry,
 			tunnels: Arc::default(),
+			stamps: Stamps::new(),
 		}));
 		let client = Client::from_shared(shared);
 		let runtime = tokio::runtime::Builder::new_current_thread()

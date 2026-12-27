@@ -1,4 +1,5 @@
 use stencil_term::Layout;
+use tern_plugins::replica::{UiEvent, UiInput};
 
 use super::*;
 /// The daemon's frames and remoting's (`stencil_net::frame`) are two
@@ -335,6 +336,16 @@ fn every_message_round_trips_through_a_frame() {
 		Request::PluginReload { id: 5, plugin: String::new() },
 		Request::PluginReload { id: 6, plugin: String::from("hello") },
 		Request::PluginLocale(stencil_i18n::Locale::AR_XB),
+		Request::PluginUiInput {
+			pane:  7,
+			input: UiInput::new(3, false, UiEvent::named("field", "input", "ü")),
+			stamp: Some(Stamp { writer: u64::MAX, seq: 1 }),
+		},
+		Request::PluginUiInput {
+			pane:  7,
+			input: UiInput::new(3, true, UiEvent::named("plus", "click", "")),
+			stamp: None,
+		},
 		Request::BlockEvent { pane: 7, block: u32::MAX, event: String::from("{\"click\":\"ü\"}") },
 		Request::Open { id: 6, request: String::from("{\"target\":\"https://x\"}") },
 		Request::OpenAnswer { call: 2, reply: String::from("{\"opened\":true}") },
@@ -544,6 +555,7 @@ fn every_message_round_trips_through_a_frame() {
 			ok:     false,
 			value:  String::from("files is not approved on this host"),
 		},
+		Reply::PluginUiInputAck { seq: 9 },
 		Reply::PluginAnswer { ticket: 5, ok: true, value: String::from("{\"status\":0}") },
 		Reply::PluginAnswer {
 			ticket: 6,

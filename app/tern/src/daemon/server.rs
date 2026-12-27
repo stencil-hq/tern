@@ -2817,7 +2817,9 @@ impl Daemon {
 			},
 			Request::PluginReload { id, plugin } => self.reload_plugins(from, id, &plugin),
 			Request::PluginLocale(locale) => self.set_plugin_locale(from, locale),
-			Request::PluginUiInput { pane, input } => self.ui_input(from, pane, input),
+			Request::PluginUiInput { pane, input, stamp } => {
+				self.ui_input(from, pane, input, stamp);
+			},
 			Request::PluginUiSync { pane, headless } => self.ui_sync(from, pane, headless),
 			Request::BundledView { view, packet } => self.bundled_view(from, view, &packet),
 			Request::CapCall { ticket, plugin, entry, pane, query } => {
@@ -4306,6 +4308,7 @@ impl Daemon {
 			keep_awake: false,
 			instance,
 			last_cpu: None,
+			delivered: Default::default(),
 			session_env: local_session_env.map(<[_]>::to_vec),
 		});
 		self.prompt_open(spawn.pane);

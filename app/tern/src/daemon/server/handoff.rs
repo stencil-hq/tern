@@ -436,6 +436,7 @@ impl Daemon {
 				keep_awake: saved.keep_awake,
 				instance: 1,
 				last_cpu: None,
+				delivered: Default::default(),
 				session_env: None,
 			});
 			// The engine starts over; the shell's state comes with its

@@ -690,6 +690,17 @@ pub struct TmuxOverlay {
 	pub active: bool,
 }
 
+/// Names a request a network link keeps until the daemon acknowledges it,
+/// so that the daemon applies it once though the link sends it again on
+/// its next connection ([`UI_INPUT_ACK_LEVEL`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+	/// The link, random.
+	pub writer: u64,
+	/// Counts up over the link's connections.
+	pub seq:    u64,
+}
+
 /// Who else views a window's sessions ([`Reply::Viewers`]), each named as
 /// its daemon knows the person behind it; an empty name is a window of the
 /// daemon's own user, or a person it has no name for.

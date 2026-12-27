@@ -2629,9 +2629,13 @@ impl Client {
 		Ok(())
 	}
 
-	/// Send a keyed event to the pane's host service.
+	/// Send a keyed event to the pane's host service. It survives a network
+	/// link's reconnect: a daemon from [`wire::UI_INPUT_ACK_LEVEL`] on gets
+	/// it once, whenever the connection dropped.
 	pub fn plugin_ui_input(&self, pane: u64, input: tern_plugins::replica::UiInput) {
-		self.shared.send(&Request::PluginUiInput { pane, input });
+		self
+			.shared
+			.send_ui_input(Request::PluginUiInput { pane, input, stamp: None });
 	}
 
 	/// Tells the daemon this window's own settings a plugin UI may read

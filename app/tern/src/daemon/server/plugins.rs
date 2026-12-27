@@ -351,6 +351,7 @@ impl Daemon {
 				keep_awake: false,
 				instance,
 				last_cpu: None,
+				delivered: Default::default(),
 				session_env: None,
 			});
 			self.sync_panes();
@@ -756,15 +757,34 @@ impl Daemon {
 			})
 	}
 
-	pub(super) fn ui_input(&self, from: u64, pane: u64, input: tern_plugins::replica::UiInput) {
+	/// Window `from` sent pane `pane`'s plugin UI event `input`: to the
+	/// plugin's service, once when `stamp` says the window may send it
+	/// again. It is acknowledged whatever becomes of it: one for a pane or an
+	/// instance that is gone reaches nobody the next time either.
+	pub(super) fn ui_input(
+		&mut self,
+		from: u64,
+		pane: u64,
+		input: tern_plugins::replica::UiInput,
+		stamp: Option<super::wire::Stamp>,
+	) {
 		#[cfg(hosts)]
 		if self.may_use_ui(from, pane)
+			&& stamp.is_none_or(|stamp| {
+				self
+					.panes
+					.get_mut(&pane)
+					.is_some_and(|p| p.delivered.first(stamp))
+			})
 			&& let Some(rt) = &self.hubs.plugins
 		{
 			rt.ui_event(pane, input, self.origin(from));
 		}
 		#[cfg(not(hosts))]
-		let _ = (from, pane, input);
+		let _ = (pane, input);
+		if let Some(super::wire::Stamp { seq, .. }) = stamp {
+			self.send(from, &Reply::PluginUiInputAck { seq });
+		}
 	}
 
 	pub(super) fn ui_sync(&mut self, from: u64, pane: u64, headless: bool) {

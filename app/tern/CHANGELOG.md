@@ -116,6 +116,7 @@ versions (`src/changelog.rs`).
 
 #### Plugins
 
+- Text typed into a plugin's block as the connection to a remote host dropped could be lost after reconnecting (update the host too)
 - Overlapping `tern.secrets.set` calls for one name could fail or store a mix of both values when the system keychain was unavailable
 
 #### Remote

@@ -494,7 +494,7 @@ impl Shared {
 	}
 
 	/// The daemon's protocol level as its last welcome said.
-	pub(super) fn level(&self) -> u32 {
+	pub(in crate::daemon) fn level(&self) -> u32 {
 		self.meta.level.load(Ordering::Relaxed)
 	}
 
@@ -579,6 +579,13 @@ impl Shared {
 	pub(super) fn send_gen(&self, request: &Request, generation: u64) {
 		crate::record::request(self.recording, request);
 		self.transport.send_pull(request, generation);
+	}
+
+	/// Sends a plugin UI event, which a network link sends again on its next
+	/// connection unless the daemon acknowledged it.
+	pub(super) fn send_ui_input(&self, request: Request) {
+		crate::record::request(self.recording, &request);
+		self.transport.send_ui_input(request);
 	}
 
 	/// Forwards the text and all clipboard representations to the daemon.
@@ -1449,7 +1456,8 @@ impl Shared {
 			Reply::Effects { effects } => self.push(Update::Effects(effects)),
 			Reply::Widgets { widgets } => self.push(Update::Widgets(widgets)),
 			Reply::OpenCall { call, request } => self.push(Update::OpenCall { call, request }),
-			Reply::Welcome { .. } | Reply::Identity(_) => {},
+			// The link keeps what is not acknowledged, and heard this first.
+			Reply::Welcome { .. } | Reply::Identity(_) | Reply::PluginUiInputAck { .. } => {},
 		}
 	}
 

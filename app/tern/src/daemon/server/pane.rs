@@ -135,6 +135,26 @@ pub(super) struct Pane {
 	/// restart, and fork; `None` when started without a report, for remote
 	/// panes, and for daemon-restored panes.
 	pub(super) session_env:   Option<Vec<(String, String)>>,
+	/// The plugin UI events it took from links that may send them again.
+	pub(super) delivered:     Delivered,
+}
+
+/// The last event a pane took from each link ([`wire::Stamp::writer`]).
+///
+/// A link sends its events in order and, on a new connection, those not
+/// acknowledged first, so one at or below its last came before, on that
+/// connection or an older one the daemon still reads.
+#[derive(Debug, Default)]
+pub(super) struct Delivered(std::collections::HashMap<u64, u64>);
+
+impl Delivered {
+	/// Whether `stamp` comes for the first time, which it notes.
+	pub(super) fn first(&mut self, stamp: wire::Stamp) -> bool {
+		let last = self.0.entry(stamp.writer).or_default();
+		let first = stamp.seq > *last;
+		*last = stamp.seq.max(*last);
+		first
+	}
 }
 
 /// What the daemon knows of a tmux client in front of a pane's shell,

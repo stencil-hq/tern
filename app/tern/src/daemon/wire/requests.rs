@@ -482,6 +482,9 @@ pub enum Request {
 		pane:  u64,
 		/// Key, event and the instance epoch it came from.
 		input: tern_plugins::replica::UiInput,
+		/// Set when the window sends it again unless the daemon answers
+		/// [`Reply::PluginUiInputAck`] ([`UI_INPUT_ACK_LEVEL`]).
+		stamp: Option<Stamp>,
 	},
 	/// One step of a connection-private view of a built-in bundle
 	/// (`tern_plugins::replica::ViewOp`, postcard) for a window without a

@@ -649,6 +649,10 @@ message Request {
     // `tern_plugins::replica::UiEvent` (postcard): key, name, value,
     // target, modifiers, button, clicks, coordinates, field selection.
     bytes event = 4;
+    // Set when the window keeps the event until `Reply.PluginUiInputAck`
+    // (level 104) and sends it again on its next connection: the daemon
+    // hands it to the pane once. An older daemon ignores it.
+    Stamp stamp = 5;
   }
   message PluginUiSync {
     uint64 pane = 1;
@@ -1184,6 +1188,14 @@ message PushGrant {
   bool activity = 8;
 }
 
+// Names a request a window may send again after a reconnect.
+message Stamp {
+  // The window's link, random.
+  fixed64 writer = 1;
+  // Counts up over the link's connections.
+  uint64 seq = 2;
+}
+
 // A structured approval a pane's program waits on (an omp tool asking):
 // node `node` of its surface `surface`, which answers to an `action` event;
 // `scopes` when it offers scopes (once, this session, always).
@@ -1716,6 +1728,11 @@ message Reply {
     bool ok = 2;
     string value = 3;
   }
+  // The daemon took every `Request.PluginUiInput` of this connection's
+  // window with a `Stamp.seq` up to `seq` (level 104).
+  message PluginUiInputAck {
+    uint64 seq = 1;
+  }
   // A lens block's native view after a block event (unset: none).
   message LensView {
     uint64 pane = 1;
@@ -2181,6 +2198,8 @@ message Reply {
     PluginAnswer plugin_answer = 75;
     // Level 96.
     Viewers viewers = 76;
+    // Level 104.
+    PluginUiInputAck plugin_ui_input_ack = 77;
   }
   // 59: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 17, 21, 59;

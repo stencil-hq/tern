@@ -643,6 +643,7 @@ impl Daemon {
 			keep_awake: false,
 			instance: 1,
 			last_cpu: None,
+			delivered: Default::default(),
 			session_env: None,
 		});
 		self.announce(pane, None, takes_tmux);
