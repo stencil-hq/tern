@@ -1,0 +1,9 @@
+.hvigor/
+.cxx/
+.idea/
+build/
+oh_modules/
+local.properties
+entry/libs/
+AppScope/resources/base/media/stencil.png
+*.hap

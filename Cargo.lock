@@ -8720,6 +8720,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "stencil-ohos"
+version = "0.1.0"
+dependencies = [
+ "stencil-os",
+ "stencil-platform",
+ "stencil-ui",
+ "stencil-window",
+]
+
+[[package]]
 name = "stencil-os"
 version = "0.1.0"
 dependencies = [

@@ -1,5 +1,5 @@
 [workspace]
-members = ["lib/*", "app/*", "sdk/rust"]
+members = ["lib/*", "app/*", "sdk/rust", "tools/harmonyos/smoke"]
 # Patched third-party sources (see `[patch.crates-io]`) are not members.
 exclude = ["vendor/*"]
 resolver = "3"
