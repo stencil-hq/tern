@@ -220,6 +220,44 @@ fn a_json_script_greets_and_gets_each_answer_under_its_own_id() {
 	assert_eq!((&broken["id"], &broken["browser"]["error"]["kind"]), (&json!(9), &json!("failed")));
 }
 
+#[test]
+fn waiting_for_events_does_not_hold_up_state_on_the_same_pinned_block() {
+	let d = daemon("wait");
+	let (mut script, _) = JsonScript::connect(&d.socket);
+	let (window, _) = connect(&d.socket, ClientKind::Window);
+	offer(&window);
+	script.send(&json!({ "id": 1, "browser": { "op": "open", "owner": 3 } }));
+	let (open, _) = next_call(&window);
+	window.answer_browser(open, String::from(r#"{"ok":{"block":42}}"#));
+	assert_eq!(script.next()["browser"]["ok"]["block"], 42);
+	let (other, _) = connect(&d.socket, ClientKind::Window);
+	offer(&other);
+	take_focus(&other);
+
+	let events = json!({ "op": "events", "block": 42, "after": 6, "waitMs": 50, "wakeOn": "load" });
+	script.send(&json!({ "id": 2, "browser": events }));
+	let (waiting, op) = next_call(&window);
+	assert_eq!(op, events);
+	let state = json!({ "op": "state", "block": 42, "eventsAfter": 6 });
+	script.send(&json!({ "id": 3, "browser": state }));
+	let (snapshot, op) = next_call(&window);
+	assert_eq!(op, state);
+	let reports = json!({
+		"events": [{ "seq": 7, "type": "title", "title": "Page" }],
+		"next": 7,
+		"dropped": 0,
+	});
+	let answer = json!({ "ok": { "title": "Page", "reports": reports } });
+	window.answer_browser(snapshot, answer.to_string());
+	assert_eq!(script.next(), json!({ "id": 3, "browser": answer }));
+
+	let mut expired = reports;
+	expired["canWait"] = json!(true);
+	expired["expired"] = json!(true);
+	window.answer_browser(waiting, json!({ "ok": expired }).to_string());
+	assert_eq!(script.next(), json!({ "id": 2, "browser": { "ok": expired } }));
+}
+
 /// Window `window` runs browser ops, and the daemon has heard it.
 fn offer(window: &Client) {
 	window.offer_browsers();
