@@ -66,7 +66,8 @@ const MAX_MINOR_MARKS: usize = 400;
 const MAX_RULER_STEPS: usize = 1_000;
 
 /// Picks the smallest round step in [`STEPS`] that is at least `least`,
-/// scaling the largest day step by powers of 10 when `least` exceeds it.
+/// scaling the largest day step by 1-2-5 decade multiples when `least` exceeds
+/// it.
 fn tick_step(least: f64) -> (f64, u32) {
 	if let Some(found) = STEPS.into_iter().find(|&(s, _)| s >= least) {
 		return found;
@@ -75,12 +76,13 @@ fn tick_step(least: f64) -> (f64, u32) {
 	if !least.is_finite() || least <= base {
 		return (base, minors);
 	}
-	let scaled = base * 10.0_f64.powf((least / base).log10().ceil());
-	let step = if scaled.is_finite() && scaled >= least {
-		scaled
-	} else {
-		least
-	};
+	let need = least / base;
+	let decade = 10.0_f64.powf(need.log10().floor());
+	let step = [1.0, 2.0, 5.0, 10.0]
+		.into_iter()
+		.map(|m| base * decade * m)
+		.find(|s| s.is_finite() && *s >= least)
+		.unwrap_or(least);
 	(step, minors)
 }
 /// An axis label's character (px, its 11px tabular figures) and the least
@@ -238,11 +240,12 @@ impl Axis {
 	/// The ruler for window `(a, b)` of the virtual axis drawn `w` px wide:
 	/// its labels, each kept only clear of those placed before it (the live
 	/// edge's, each fold's skipped time, the start's, then round steps over
-	/// the unfolded time, the first of [`STEPS`] leaving [`TICK_PX`] between
-	/// them) and wholly or partly in the window, clear of the playhead at
-	/// `cursor` (its place on the virtual axis while it is off the live
-	/// edge), and the minor marks splitting those steps. Places are on the
-	/// virtual axis, so a label keeps its place as the window moves.
+	/// the unfolded time, the first of [`STEPS`] — or a 1-2-5 multiple of
+	/// the largest day step — leaving [`TICK_PX`] between them) and wholly or
+	/// partly in the window, clear of the playhead at `cursor` (its place on the
+	/// virtual axis while it is off the live edge), and the minor marks
+	/// splitting those steps. Places are on the virtual axis, so a label keeps
+	/// its place as the window moves.
 	pub fn ruler(&self, w: f32, (a, b): (f64, f64), cursor: Option<f64>) -> Ruler {
 		let mut out = Ruler::default();
 		let (len, span) = (self.len(), b - a);
@@ -747,9 +750,19 @@ mod tests {
 
 	#[test]
 	fn ruler_bounds_extreme_and_non_finite_spans() {
+		let week = 7.0 * 86_400e3;
+		let week_axis = Axis::new(0.0, week, &[]);
+		let week_r = week_axis.ruler(640.0, (0.0, week), None);
+		assert!(week_r.grid.len() >= 2, "7d ruler at 640px should keep >=2 gridlines");
+		for pair in week_r.grid.windows(2) {
+			let gap_px = (pair[1] - pair[0]) / week * 640.0;
+			assert!(gap_px + 1e-6 >= f64::from(TICK_PX), "grid gap {gap_px}px < TICK_PX");
+		}
+
 		for now in [1e18, 1e30] {
 			let axis = Axis::new(0.0, now, &[]);
 			let r = axis.ruler(800.0, (0.0, now), None);
+			assert!(r.grid.len() >= 2, "expected >=2 gridlines for span {now:e}");
 			assert!(r.grid.len() <= MAX_GRID_LINES);
 			assert!(r.minor.len() <= MAX_MINOR_MARKS);
 			assert!(r.ticks.len() <= MAX_GRID_LINES + 2);
@@ -765,6 +778,7 @@ mod tests {
 		assert_eq!(tick_step(1_000.0), STEPS[0]);
 		let (big_step, big_minors) = tick_step(1.5e17);
 		assert!(big_step >= 1.5e17);
+		assert!(big_step <= 1.5e17 * 2.5);
 		assert_eq!(big_minors, STEPS[STEPS.len() - 1].1);
 	}
 }
