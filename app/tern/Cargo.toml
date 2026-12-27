@@ -164,8 +164,8 @@ ureq.workspace = true
 # ureq agents whose name lookups start their threads there (`stencil_thread::ureq`).
 stencil-thread = { workspace = true, features = ["ureq"] }
 
-# Desktop windows only.
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
+# Desktop and iOS viewers.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 # The live audio a viewer hosts for an omp on another machine (`live_audio`).
 omp-voice.workspace = true
 # omp-voice's libopus, built without SIMD: its NEON paths fail under clang-cl
@@ -173,6 +173,9 @@ omp-voice.workspace = true
 # its AVX2 paths under the Linux builds' GCC 8 (no `_mm_loadu_si64`). Plain C
 # is ample for one voice call.
 opusic-sys = { workspace = true, features = ["no-simd"] }
+
+# Desktop windows only.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
 # The serving side of the transport: host key files, policies, publishing.
 stencil-net = { workspace = true, features = ["server"] }
 toml.workspace = true

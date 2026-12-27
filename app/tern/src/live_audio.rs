@@ -8,9 +8,9 @@
 //! The pane's daemon routes the program's `live-*` queries to this window
 //! as [`Update::LiveCall`](crate::daemon::client::Update::LiveCall)s, and
 //! only then does a call start: a `live-offer` starts omp-voice's
-//! [`LivePeerCore`], which opens the microphone and speaker Settings ›
-//! Agents › Live voice names and cleans the microphone with the processing
-//! it turns on (echo cancellation, noise suppression, auto gain: [`Media`]),
+//! [`LivePeerCore`], which opens the microphone and speaker from Settings ›
+//! Agents › Live voice (the system route on iOS) and applies those settings'
+//! echo cancellation, noise suppression and auto gain ([`Media`]),
 //! and answers with the peer's SDP offer; `live-answer` applies the remote
 //! answer, `live-mute` mutes, `live-close` closes the peer. While a call
 //! runs its microphone's and speaker's levels go to the program 20 times a
@@ -68,7 +68,9 @@ impl Media {
 	/// What `settings` says.
 	#[must_use]
 	pub fn of(settings: &Settings) -> Self {
-		let id = |id: &str| (!id.is_empty()).then(|| id.to_owned());
+		// iOS routes both ends together, even if settings were copied from a
+		// desktop.
+		let id = |id: &str| (cfg!(desktop) && !id.is_empty()).then(|| id.to_owned());
 		Self {
 			input:      id(&settings.live_input),
 			output:     id(&settings.live_output),
@@ -238,6 +240,20 @@ impl LiveAudio {
 			}
 			answer(&client, key, LiveOp::Offer, offered.map(Some));
 		});
+	}
+
+	/// Hosts a call for host `host` that opens no device; its peer.
+	#[cfg(all(test, desktop))]
+	pub(crate) fn host_silent(&self, host: HostId, client: &Client) -> Arc<LivePeerCore> {
+		let key = (host, client.conn_id(), 7, String::from("call"));
+		let levels = Arc::new(Levels::default());
+		let peer = Arc::new(LivePeerCore::new(
+			callbacks(Arc::downgrade(&self.calls), key.clone(), client, &levels),
+			LiveOptions::default(),
+		));
+		let hosted = Hosted { peer: Arc::clone(&peer), levels };
+		self.calls.lock().insert(key, Arc::new(hosted));
+		peer
 	}
 
 	/// Host `host`'s connection is now `conn` (`None`: it is gone): the

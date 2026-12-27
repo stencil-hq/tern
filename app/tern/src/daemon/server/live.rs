@@ -90,8 +90,8 @@ pub(super) fn typed(bytes: &[u8]) -> bool {
 		|| bytes == b"\x1b[O")
 }
 
-/// Whether `client` hosts live audio: a desktop Tern on another machine
-/// that said so ([`Request::LiveAudio`]).
+/// Whether `client` hosts live audio: a Tern on another machine that
+/// said so ([`Request::LiveAudio`]).
 fn hosts_audio(client: &Client) -> bool {
 	client.conn.ready
 		&& client.conn.kind == ClientKind::Remote

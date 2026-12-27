@@ -6,9 +6,10 @@ looks through (`tern remote`), that Tern can host the call's media: the
 WebRTC peer, the microphone and the speaker run there, while your program
 keeps the signaling and the conversation. omp's `/live` works this way.
 
-The microphone and speaker always move together. Tern opens the devices its
-user picked in Settings › Agents › Live voice (the system's defaults until
-then). The peer's offer carries one Opus audio track and an `oai-events` data
+The microphone and speaker always move together. On desktop, Tern opens the
+devices its user picked in Settings › Agents › Live voice (the system's defaults
+until then). On iPhone and iPad, it follows the system audio route.
+The peer's offer carries one Opus audio track and an `oai-events` data
 channel. Tern ignores what arrives on that channel, since your program reads
 the conversation's events another way.
 
@@ -34,8 +35,8 @@ of yours is open: the `hello` asked for them.
 ```
 
 `endpoints` lists the Terns on other machines that show your pane and can host
-audio: a desktop Tern recent enough to. A Tern on the machine your program
-runs on is never listed, as it shares your program's devices.
+audio: a recent Tern on desktop, iPhone or iPad. A Tern on the machine your
+program runs on is never listed, as it shares your program's devices.
 
 | Field | Meaning |
 | --- | --- |

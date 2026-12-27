@@ -67,13 +67,14 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Tern reads the code Connect from mobile shows on your computer to connect to it, and takes the photos you attach to a chat.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Web pages you open in Tern's browser can ask to use the microphone.</string>
+	<string>Tern uses the microphone for voice calls with omp. Web pages you open in Tern's browser can also ask to use it.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Tern saves the pictures you choose to save, such as an image on a web page, to your photo library.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Tern connects to machines on your network that run tern remote serve.</string>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>audio</string>
 		<string>remote-notification</string>
 	</array>
 	<key>NSSupportsLiveActivities</key>

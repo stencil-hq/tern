@@ -182,6 +182,36 @@ fn moving_a_host_reorders_hosts_and_the_saved_list() {
 	assert_eq!(saved(), ["me@alpha", "me@beta"], "a disconnected host stays saved");
 }
 
+/// A host taken from the window, by Disconnect or removed for good, ends the
+/// calls the window hosts for it, and no other host's.
+#[test]
+#[cfg(desktop)]
+fn a_host_taken_away_ends_its_calls() {
+	use crate::daemon::{client, wire};
+
+	type Leave = fn(&mut Session, HostId);
+	let leaves: [(&str, Leave); 2] =
+		[("detached", Session::detach_host), ("removed", Session::disconnect_host)];
+	for (why, leave) in leaves {
+		let mut s =
+			Session::new(crate::settings::Settings::default(), std::path::PathBuf::from("/tmp"), true);
+		let call = |s: &mut Session, address: &str| {
+			let host = s.stage_host(address).expect("a host");
+			let (client, _) = client::recording(wire::VERSION, None);
+			(host, s.live.host_silent(host, &client))
+		};
+		let (alpha, ended) = call(&mut s, "me@alpha");
+		let (_, kept) = call(&mut s, "me@beta");
+		leave(&mut s, alpha);
+		let since = Instant::now();
+		while !ended.is_closing() && since.elapsed() < Duration::from_secs(2) {
+			std::thread::sleep(Duration::from_millis(5));
+		}
+		assert!(ended.is_closing(), "{why}: its call's microphone closes");
+		assert!(!kept.is_closing(), "{why}: another host's call goes on");
+	}
+}
+
 #[test]
 fn a_reconnecting_link_tries_again_after_its_backoff() {
 	let now = Instant::now();
