@@ -47,6 +47,15 @@ const MAX_OCTET_CONCAT: usize = 4 * 1024 * 1024;
 /// Maximum number of SAN entries formatted inline before summarizing the rest.
 const MAX_INLINE_SANS: usize = 16;
 /// Maximum number of entitlement keys listed inline before summarizing.
+/// Maximum number of plist stream events materialized while decoding a binary
+/// plist (bounds DAG object-sharing bombs).
+const MAX_PLIST_EVENTS: usize = 100_000;
+/// Maximum container nesting depth allowed while decoding a binary plist.
+const MAX_PLIST_DEPTH: usize = 64;
+/// Maximum cumulative string and data bytes materialized while decoding a
+/// binary plist (bounds repeated references to large leaf objects).
+const MAX_PLIST_BYTES: usize = 16 << 20;
+
 const MAX_INLINE_ENTITLEMENTS: usize = 12;
 
 /// Sniffs binary Apple plists (`bplist00`..`bplist17`), DER/BER PKCS#7
@@ -298,8 +307,154 @@ fn format_entitlement_keys(dict: &plist::Dictionary) -> Option<String> {
 
 /// Decodes a binary Apple plist (or binary `.entitlements` file) into summary
 /// facts plus XML `text_preview`.
+///
+/// Validates a binary plist object graph against node-count, container-depth,
+/// and cumulative leaf-byte caps before delegating to `plist` to prevent DAG
+/// expansion bombs.
+fn validate_bplist_limits(bytes: &[u8]) -> Option<()> {
+	const HEADER_LEN: usize = 8;
+	const TRAILER_LEN: usize = 32;
+
+	fn read_be_u64(slice: &[u8]) -> Option<u64> {
+		if slice.is_empty() || slice.len() > 8 {
+			return None;
+		}
+		let mut buf = [0u8; 8];
+		buf[8 - slice.len()..].copy_from_slice(slice);
+		Some(u64::from_be_bytes(buf))
+	}
+
+	fn read_obj_len(bytes: &[u8], limit: usize, off: usize, info: u8) -> Option<(usize, usize)> {
+		if info != 0x0f {
+			return Some((usize::from(info), off.checked_add(1)?));
+		}
+		let int_pos = off.checked_add(1)?;
+		if int_pos >= limit {
+			return None;
+		}
+		let int_marker = bytes[int_pos];
+		if (int_marker >> 4) != 0x01 {
+			return None;
+		}
+		let pow = int_marker & 0x0f;
+		if pow > 3 {
+			return None;
+		}
+		let byte_len = 1usize << pow;
+		let val_start = int_pos.checked_add(1)?;
+		let val_end = val_start.checked_add(byte_len)?;
+		if val_end > limit {
+			return None;
+		}
+		let val = read_be_u64(&bytes[val_start..val_end])?;
+		Some((usize::try_from(val).ok()?, val_end))
+	}
+
+	if bytes.len() < HEADER_LEN + TRAILER_LEN || &bytes[..6] != b"bplist" {
+		return None;
+	}
+	let trailer_start = bytes.len() - TRAILER_LEN;
+	let trailer = &bytes[trailer_start..];
+	let offset_size = usize::from(trailer[6]);
+	let ref_size = usize::from(trailer[7]);
+	if !(1..=8).contains(&offset_size) || !(1..=8).contains(&ref_size) {
+		return None;
+	}
+	let num_objects = usize::try_from(u64::from_be_bytes(trailer[8..16].try_into().ok()?)).ok()?;
+	let top_object = usize::try_from(u64::from_be_bytes(trailer[16..24].try_into().ok()?)).ok()?;
+	let offset_table_offset =
+		usize::try_from(u64::from_be_bytes(trailer[24..32].try_into().ok()?)).ok()?;
+	if num_objects == 0 || top_object >= num_objects || offset_table_offset < HEADER_LEN {
+		return None;
+	}
+	let offset_table_len = num_objects.checked_mul(offset_size)?;
+	if offset_table_offset.checked_add(offset_table_len)? > trailer_start {
+		return None;
+	}
+
+	let object_offset = |id: usize| -> Option<usize> {
+		if id >= num_objects {
+			return None;
+		}
+		let pos = offset_table_offset.checked_add(id.checked_mul(offset_size)?)?;
+		let raw = read_be_u64(&bytes[pos..pos + offset_size])?;
+		let off = usize::try_from(raw).ok()?;
+		if off < HEADER_LEN || off >= offset_table_offset {
+			return None;
+		}
+		Some(off)
+	};
+
+	let mut stack = vec![(top_object, 1usize)];
+	let mut scheduled = 1usize;
+	let mut total_bytes = 0usize;
+
+	while let Some((obj_id, depth)) = stack.pop() {
+		if depth > MAX_PLIST_DEPTH {
+			return None;
+		}
+		let off = object_offset(obj_id)?;
+		let marker = bytes[off];
+		let kind = marker >> 4;
+		let info = marker & 0x0f;
+
+		match kind {
+			0x04 | 0x05 | 0x07 => {
+				let (len, body_off) = read_obj_len(bytes, offset_table_offset, off, info)?;
+				if body_off.checked_add(len)? > offset_table_offset {
+					return None;
+				}
+				total_bytes = total_bytes.checked_add(len)?;
+				if total_bytes > MAX_PLIST_BYTES {
+					return None;
+				}
+			},
+			0x06 => {
+				let (units, body_off) = read_obj_len(bytes, offset_table_offset, off, info)?;
+				let len = units.checked_mul(2)?;
+				if body_off.checked_add(len)? > offset_table_offset {
+					return None;
+				}
+				total_bytes = total_bytes.checked_add(len)?;
+				if total_bytes > MAX_PLIST_BYTES {
+					return None;
+				}
+			},
+			0x0a..=0x0d => {
+				let (count, body_off) = read_obj_len(bytes, offset_table_offset, off, info)?;
+				let ref_count = if kind == 0x0d {
+					count.checked_mul(2)?
+				} else {
+					count
+				};
+				scheduled = scheduled.checked_add(ref_count)?;
+				if scheduled > MAX_PLIST_EVENTS {
+					return None;
+				}
+				let refs_bytes = ref_count.checked_mul(ref_size)?;
+				if body_off.checked_add(refs_bytes)? > offset_table_offset {
+					return None;
+				}
+				let next_depth = depth.checked_add(1)?;
+				for i in 0..ref_count {
+					let pos = body_off + i * ref_size;
+					let child_id = usize::try_from(read_be_u64(&bytes[pos..pos + ref_size])?).ok()?;
+					stack.push((child_id, next_depth));
+				}
+			},
+			_ => {},
+		}
+	}
+	Some(())
+}
+
+fn read_plist_bounded(bytes: &[u8]) -> Option<PlistValue> {
+	validate_bplist_limits(bytes)?;
+	PlistValue::from_reader(Cursor::new(bytes)).ok()
+}
+
 fn extract_binary_plist(bytes: &[u8], is_entitlements: bool) -> Option<FactSheet> {
-	let value = PlistValue::from_reader(Cursor::new(bytes)).ok()?;
+	let value = read_plist_bounded(bytes)?;
 	let version = std::str::from_utf8(&bytes[..8]).unwrap_or("bplist");
 	let mut rows = Vec::new();
 	push_row(&mut rows, "Format", version);
@@ -2896,5 +3051,72 @@ mod tests {
 		let text = split.into_string();
 		assert!(text.starts_with("abc\n"));
 		assert!(text.ends_with("… (truncated)"));
+	}
+
+	#[test]
+	fn binary_plist_dag_bomb_is_rejected_and_valid_bplist_still_extracts() {
+		// Build a 16-level 4-way shared array DAG bplist00:
+		// obj[i] = [obj[i+1], obj[i+1], obj[i+1], obj[i+1]], obj[16] = true.
+		// Without event caps this attempts to materialize 4^16 (>4 billion)
+		// nodes.
+		let levels = 16usize;
+		let num_objects = levels + 1;
+		let mut buf = Vec::from(&b"bplist00"[..]);
+		let mut offsets = Vec::with_capacity(num_objects);
+		for i in 0..levels {
+			offsets.push(buf.len() as u16);
+			buf.push(0xa4); // array of length 4
+			let child = (i + 1) as u8;
+			buf.extend_from_slice(&[child, child, child, child]);
+		}
+		offsets.push(buf.len() as u16);
+		buf.push(0x09); // boolean true
+		let offset_table_offset = buf.len() as u64;
+		for off in offsets {
+			buf.extend_from_slice(&off.to_be_bytes());
+		}
+		// 32-byte trailer: 6 unused, offset_size=2, object_ref_size=1,
+		// num_objects, top_object=0, offset_table_offset.
+		buf.extend_from_slice(&[0u8; 6]);
+		buf.push(2);
+		buf.push(1);
+		buf.extend_from_slice(&(num_objects as u64).to_be_bytes());
+		buf.extend_from_slice(&0u64.to_be_bytes());
+		buf.extend_from_slice(&offset_table_offset.to_be_bytes());
+		assert!(extract(Path::new("bomb.plist"), &buf).is_none());
+
+		// Valid binary plist continues to extract metadata and XML preview.
+		let mut dict = plist::Dictionary::new();
+		dict.insert(
+			String::from("CFBundleIdentifier"),
+			PlistValue::String(String::from("com.example.app")),
+		);
+		dict.insert(
+			String::from("CFBundleShortVersionString"),
+			PlistValue::String(String::from("1.2.3")),
+		);
+		let mut valid = Vec::new();
+		PlistValue::Dictionary(dict)
+			.to_writer_binary(&mut valid)
+			.expect("encode bplist");
+		let sheet = extract(Path::new("Info.plist"), &valid).expect("valid bplist extracts");
+		assert!(
+			sheet
+				.rows
+				.iter()
+				.any(|r| r.label == "Bundle ID" && r.value == "com.example.app")
+		);
+		assert!(
+			sheet
+				.rows
+				.iter()
+				.any(|r| r.label == "Version" && r.value == "1.2.3")
+		);
+		assert!(
+			sheet
+				.text_preview
+				.as_deref()
+				.is_some_and(|t| t.contains("com.example.app"))
+		);
 	}
 }
