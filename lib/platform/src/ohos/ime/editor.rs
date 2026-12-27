@@ -4,6 +4,44 @@ use crate::{Event, Key, TextInput, conventions};
 
 pub(super) const MAX_TEXT_LENGTH: usize = 8 * 1024;
 
+// The host's draft excludes the IME's own preview. Moving the field on
+// screen must not report that preview back as an edit.
+#[derive(Default)]
+pub(super) struct SelectionSync {
+	host:  Option<(String, (usize, usize))>,
+	dirty: bool,
+}
+
+impl SelectionSync {
+	pub(super) fn sync(&mut self, input: &TextInput, editor: &mut Editor) {
+		editor.sync(input);
+		let field = input.field.as_ref().filter(|_| !input.secret);
+		let (text, selection) = field.map_or(("", (0, 0)), |f| (f.text.as_str(), f.selection));
+		if self
+			.host
+			.as_ref()
+			.is_some_and(|(s, r)| s == text && *r == selection)
+		{
+			return;
+		}
+		self.host = (editor.text.len() <= MAX_TEXT_LENGTH).then(|| (text.to_owned(), selection));
+		self.dirty = true;
+	}
+
+	pub(super) fn restart(&mut self) {
+		self.dirty = true;
+	}
+
+	pub(super) fn pending(&self, editor: &Editor) -> Option<(Vec<u16>, Range<usize>)> {
+		(self.dirty && editor.text.len() <= MAX_TEXT_LENGTH)
+			.then(|| (editor.text.clone(), editor.selection.clone()))
+	}
+
+	pub(super) fn sent(&mut self) {
+		self.dirty = false;
+	}
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Target {
 	Terminal,

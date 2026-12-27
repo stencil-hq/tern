@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use super::editor::{Delete, Editor, Target};
+use super::editor::{Delete, Editor, MAX_TEXT_LENGTH, SelectionSync, Target};
 use crate::{Event, Key, TextField, TextInput};
 
 fn utf16(text: &str) -> Vec<u16> {
@@ -317,4 +317,72 @@ fn resync_during_pinyin_and_focus_loss_keep_unsent_field_text() {
 	assert_eq!(events.take(), [marked("zhong", 5), marked("", 0)]);
 	assert_eq!(e.surrounding(true, 20), utf16("草稿"));
 	assert_eq!(e.surrounding(false, 20), utf16("😀"));
+}
+
+#[test]
+fn moving_the_composer_does_not_echo_the_imes_preview_back_as_an_edit() {
+	let mut e = Editor::default();
+	let mut sync = SelectionSync::default();
+	let mut draft = field("继续", (6, 6));
+	sync.sync(&draft, &mut e);
+	assert_eq!(sync.pending(&e), Some((utf16("继续"), 2..2)));
+	sync.sent();
+	let events = RefCell::new(Vec::new());
+	let send = |ev| events.borrow_mut().push(ev);
+	for words in ["听", "听写😀"] {
+		assert!(e.preview(&utf16(words), -1, -1, send));
+		draft.caret.y -= 24.0;
+		let field = draft.field.as_mut().unwrap();
+		field.frame.h += 24.0;
+		field.live = !field.live;
+		sync.sync(&draft, &mut e);
+		assert!(sync.pending(&e).is_none());
+		assert!(e.composing());
+	}
+	e.finish(Target::Field, send);
+	assert_eq!(events.take(), [
+		marked("听", 3),
+		marked("听写😀", 10),
+		marked("", 0),
+		Event::Text("听写😀".into())
+	]);
+	sync.sync(&field("继续听写😀", (16, 16)), &mut e);
+	assert_eq!(sync.pending(&e), Some((utf16("继续听写😀"), 6..6)));
+}
+
+#[test]
+fn notify_real_changes_and_retry_unsent_or_reconnected_selections() {
+	let mut e = Editor::default();
+	let mut sync = SelectionSync::default();
+	sync.sync(&field("中a", (3, 3)), &mut e);
+	sync.sent();
+	e.select(0, 1, |_| {});
+	sync.sync(&field("中a", (0, 3)), &mut e);
+	assert_eq!(sync.pending(&e), Some((utf16("中a"), 0..1)));
+	sync.sent();
+	sync.sync(&field("文a", (0, 3)), &mut e);
+	assert_eq!(sync.pending(&e), Some((utf16("文a"), 0..1)));
+	sync.sync(&field("文a", (0, 3)), &mut e);
+	assert_eq!(sync.pending(&e), Some((utf16("文a"), 0..1)));
+	sync.sent();
+	sync.sync(&field("", (0, 0)), &mut e);
+	assert_eq!(sync.pending(&e), Some((vec![], 0..0)));
+	sync.sent();
+	sync.restart();
+	assert_eq!(sync.pending(&e), Some((vec![], 0..0)));
+}
+
+#[test]
+fn resynchronizes_when_the_utf16_document_fits_again() {
+	let mut e = Editor::default();
+	let mut sync = SelectionSync::default();
+	let text = "😀".repeat(MAX_TEXT_LENGTH / 2);
+	let limit = field(&text, (0, 0));
+	sync.sync(&limit, &mut e);
+	assert_eq!(sync.pending(&e).unwrap().0.len(), MAX_TEXT_LENGTH);
+	sync.sent();
+	sync.sync(&field(&format!("{text}a"), (0, 0)), &mut e);
+	assert!(sync.pending(&e).is_none());
+	sync.sync(&limit, &mut e);
+	assert_eq!(sync.pending(&e), Some((utf16(&text), 0..0)));
 }

@@ -10,7 +10,7 @@ use std::{
 use parking_lot::Mutex;
 
 use self::{
-	editor::{Delete, Editor, MAX_TEXT_LENGTH, Target},
+	editor::{Delete, Editor, SelectionSync, Target},
 	ffi::*,
 };
 use crate::{EditCommand, Event, PointerType, TextInput};
@@ -30,13 +30,14 @@ struct Connection {
 }
 
 struct Session {
-	id:      u64,
-	proxy:   usize,
-	target:  Target,
-	editor:  Editor,
-	preview: bool,
-	shown:   bool,
-	caret:   [f64; 4],
+	id:        u64,
+	proxy:     usize,
+	target:    Target,
+	editor:    Editor,
+	selection: SelectionSync,
+	preview:   bool,
+	shown:     bool,
+	caret:     [f64; 4],
 }
 
 // The controller has one current editor. Attach can call config synchronously.
@@ -107,13 +108,14 @@ impl Ime {
 				proxy: 0,
 				target,
 				editor: Editor::new(input.multiline),
+				selection: SelectionSync::default(),
 				preview: target == Target::Field || (target == Target::Terminal && !self.raw),
 				shown,
 				caret: [0.0; 4],
 			});
 		}
 		if let Some(s) = SESSION.lock().as_mut() {
-			s.editor.sync(input);
+			s.selection.sync(input, &mut s.editor);
 			let r = input.caret;
 			s.caret = [r.x, r.y, r.w, r.h].map(|v| f64::from(v) * scale);
 			s.caret[0] += f64::from(inset[0]);
@@ -221,6 +223,7 @@ impl Connection {
 			}
 			if let Some(s) = SESSION.lock().as_mut() {
 				s.id = id;
+				s.selection.restart();
 				s.editor.cancel(events(id));
 				s.proxy = proxy.addr();
 				s.shown = show;
@@ -237,12 +240,9 @@ impl Connection {
 	}
 
 	fn update(&self) {
-		let Some(([x, y, w, h], selection)) = with_session(self.proxy, |s| {
-			let e = &s.editor;
-			let selection =
-				(e.text.len() <= MAX_TEXT_LENGTH).then(|| (e.text.clone(), e.selection.clone()));
-			(s.caret, selection)
-		}) else {
+		let Some(([x, y, w, h], selection)) =
+			with_session(self.proxy, |s| (s.caret, s.selection.pending(&s.editor)))
+		else {
 			return;
 		};
 		// SAFETY: these calls borrow the current connection and synchronous
@@ -258,13 +258,18 @@ impl Connection {
 				if text.is_empty() {
 					text.push(0);
 				}
-				check(OH_InputMethodProxy_NotifySelectionChange(
+				let code = OH_InputMethodProxy_NotifySelectionChange(
 					self.keyboard,
 					text.as_mut_ptr(),
 					len,
 					range.start as i32,
 					range.end as i32,
-				));
+				);
+				if code == 0 {
+					with_session(self.proxy, |s| s.selection.sent());
+				} else {
+					check(code);
+				}
 			}
 		}
 	}
