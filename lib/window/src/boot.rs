@@ -723,6 +723,11 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D> + 'static> stenc
 		if matches!(event, Event::QuitRequested) {
 			return false;
 		}
+		// ArkUI needs the Back decision before onBackPress returns.
+		#[cfg(target_env = "ohos")]
+		if matches!(event, Event::Back) {
+			return false;
+		}
 		self.waited.push(event);
 		true
 	}
