@@ -1499,6 +1499,10 @@ impl LocalState {
 
 /// The view's record of one drawn node.
 pub struct Mounted {
+	/// When the node drawn was added ([`Document::birth_epoch`]): a move or
+	/// new content keeps it, and an id deleted and given to another node
+	/// takes a new one.
+	born:                   EpochId,
 	/// Its kind when drawn.
 	pub kind:               Kind,
 	/// Its element's tag ([`kinds::tag`]): another one remounts the node.

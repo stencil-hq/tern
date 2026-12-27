@@ -4244,6 +4244,69 @@ fn folded_work_blocks_mount_as_stubs_or_not_at_all_and_do_not_delay_the_bottom_a
 	);
 }
 
+/// A frame that deletes user cards and gives their ids to calls of a folded
+/// run leaves nothing of the cards behind, also when the calls are cards too.
+#[test]
+fn folded_calls_reusing_the_ids_of_deleted_messages_show_no_old_message() {
+	let user = |id: &str| {
+		json!({"id": id, "k": "card", "p": {"role": "omp.user"}, "c": [
+			{"id": format!("{id}.md"), "k": "md", "p": {"text": format!("Message {id}")}},
+		]})
+	};
+	for kind in ["tool", "card"] {
+		let mut pane = Pane::new();
+		pane.work = true;
+		// The run folds at once, with no closing animation to draw it first.
+		pane.app.ui.set_reduced_motion(true);
+		pane.main(&[user("x"), user("y"), answer("a")]);
+		let shown = |pane: &Pane| pane.app.ui.text_content(pane.region());
+		assert!(shown(&pane).contains("Message x"));
+		let call = |id: &str, intent: &str| {
+			let mut call = bash(id, intent, "done");
+			call["k"] = json!(kind);
+			call
+		};
+		pane.frame(json!([
+			["del", "x"],
+			["del", "y"],
+			["add", "x", "main", "a", call("x", "Build it")],
+			["add", "y", "main", "a", call("y", "Test it")],
+		]));
+		pane.sync();
+		assert_eq!(with_class(&pane, "sf-work-head").len(), 1, "the {kind}s are one folded run");
+		for id in ["x", "y"] {
+			assert!(folds(&pane, id), "{kind} {id} folds with its run");
+			assert_ne!(
+				pane.attr(id, "data-role").as_deref(),
+				Some("omp.user"),
+				"{kind} {id} is no user card"
+			);
+			assert!(pane.el(&format!("{id}.md")).is_none(), "{kind} {id} lets its message go");
+		}
+		assert!(!shown(&pane).contains("Message"), "{kind}");
+	}
+}
+
+/// Moving a folded run keeps the element that stands in for it, also after
+/// its content changed.
+#[test]
+fn a_moved_folded_call_keeps_its_element() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	pane.app.ui.set_reduced_motion(true);
+	pane.main(&[bash("x", "Build it", "done"), bash("y", "Test it", "done"), answer("a")]);
+	assert!(folds(&pane, "x"));
+	let el = pane.el("x").expect("the run's first call stands in for it");
+	pane.frame(json!([
+		["set", "x", {"intent": "Build all"}],
+		["move", "x", "main", null],
+		["move", "y", "main", null],
+	]));
+	pane.sync();
+	assert!(folds(&pane, "x"));
+	assert_eq!(pane.el("x"), Some(el), "a move is no new node");
+}
+
 /// A run holding far more steps under its "+N" than the engine mounts live
 /// rows: the steps it holds take no room and are no items of their own, so
 /// the window reaches the blocks after the run on the same screen.

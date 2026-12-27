@@ -197,8 +197,9 @@ const LINEAR_LOOKUP: usize = 16;
 
 impl Mounted {
 	/// A fresh record for `node`'s element `el`.
-	pub(super) fn new(node: &Node, el: NodeId) -> Self {
+	pub(super) fn new(doc: &Document, node: &Node, el: NodeId) -> Self {
 		Self {
+			born: doc.birth_epoch(node),
 			kind: node.kind(),
 			tag: kinds::tag(node),
 			children: kinds::children(node),
@@ -315,9 +316,10 @@ pub(super) fn sync_node(cx: &mut Cx<'_>, id: &str) -> Option<NodeId> {
 					arm_flip(cx.ui, cx.st, None);
 				}
 			}
-			(Mounted::new(node, el), true)
+			(Mounted::new(cx.doc(), node, el), true)
 		},
 	};
+	m.born = cx.doc().birth_epoch(node);
 	let epoch = cx.doc().node_epoch(node);
 	let props = first || m.version != Some(epoch) || cx.st.look.force;
 	if props {
