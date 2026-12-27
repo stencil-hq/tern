@@ -1301,6 +1301,7 @@ const fn topic(command: Command) -> usize {
 		| Command::OpenUrlInSplit
 		| Command::FocusAddress
 		| Command::InspectPage
+		| Command::AppMode
 		| Command::SplitRight
 		| Command::SplitDown
 		| Command::ClosePane

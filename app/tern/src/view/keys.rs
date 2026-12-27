@@ -334,6 +334,7 @@ fn advance(app: &Tern, press: &KeyPress) -> (Option<Resolved>, Sequence) {
 		|mods| option_types(app, mods),
 		app.session.settings.keyboard(),
 		media,
+		here.app_mode,
 	)
 }
 
@@ -341,6 +342,7 @@ fn advance(app: &Tern, press: &KeyPress) -> (Option<Resolved>, Sequence) {
 /// (`here`), whether Option types characters (`option_types`), the
 /// `keyboard`'s conventions and whether a media view has focus (`media`):
 /// the app's own or as it published them for dispatch ([`KeyContext`]).
+#[expect(clippy::too_many_arguments, reason = "internal key-resolution helper")]
 fn advance_in(
 	doc: &Document,
 	keymap: &Keymap,
@@ -349,6 +351,7 @@ fn advance_in(
 	option_types: impl Fn(Modifiers) -> bool,
 	keyboard: Keyboard,
 	media: bool,
+	app_mode: bool,
 ) -> (Option<Resolved>, Sequence) {
 	if matches!(press.key, Key::Other(code) if code.is_modifier()) {
 		return (None, Sequence::current(doc).cloned().unwrap_or_default());
@@ -389,7 +392,40 @@ fn advance_in(
 			.focused()
 			.and_then(|n| doc.edit_context(n))
 			.is_some_and(|context| !context.read_only);
-	first(keymap, press, |action| here(action) && !(typing && keymap.native_action(action)))
+	first(keymap, press, |action| {
+		here(action)
+			&& !(app_mode && app_mode_passes(press, action))
+			&& !(typing && keymap.native_action(action))
+	})
+}
+
+/// Whether `press` is one of the advertised conflicting web-app chords (`⌘D`,
+/// `⌘F`, `⌘+`/`⌘-`/`⌘0`, `⌘[`/`⌘]`) that App Mode passes to the page instead
+/// of letting Tern claim `action`. Non-colliding defaults (such as PC
+/// `Ctrl+Shift+Enter`, `Ctrl+Shift+[`, `Ctrl+Shift+]`) and user-remapped
+/// bindings for those same commands stay owned by Tern.
+fn app_mode_passes(press: &KeyPress, action: &Action) -> bool {
+	let m = press.mods;
+	let primary_only = m.primary && !m.secondary && !m.alt && !m.shift;
+	let primary_opt_shift = m.primary && !m.secondary && !m.alt;
+	match action {
+		Action::Run(Command::SplitRight) => {
+			primary_only && matches!(press.latin_key(), Key::Char('d' | 'D'))
+		},
+		Action::Run(Command::PrevPane) => primary_only && press.latin_key() == Key::Char('['),
+		Action::Run(Command::NextPane) => primary_only && press.latin_key() == Key::Char(']'),
+		Action::Run(Command::Find) => {
+			primary_only && matches!(press.latin_key(), Key::Char('f' | 'F'))
+		},
+		Action::Run(Command::FontUp) => {
+			primary_opt_shift && matches!(press.latin_key(), Key::Char('=' | '+'))
+		},
+		Action::Run(Command::FontDown) => {
+			primary_only && matches!(press.latin_key(), Key::Char('-' | '_'))
+		},
+		Action::Run(Command::FontReset) => primary_only && press.latin_key() == Key::Char('0'),
+		_ => false,
+	}
 }
 
 /// Whether `press` types or edits text where text is edited: a character,
@@ -646,6 +682,7 @@ fn editor_claim(mode: Mode, action: &Action) -> Option<bool> {
 		| Action::FindStep(_)
 		| Action::Run(
 			Command::InspectPage
+			| Command::AppMode
 			| Command::KeepQuick
 			| Command::FocusGlance
 			| Command::ReleaseScreen
@@ -696,6 +733,7 @@ struct Here<'a> {
 	embed:        bool,
 	over_stage:   bool,
 	browser:      bool,
+	app_mode:     bool,
 	file:         Option<Mode>,
 	procs:        bool,
 	git:          bool,
@@ -725,6 +763,7 @@ impl<'a> Here<'a> {
 			embed: app.is_embed(),
 			over_stage: over_stage(app),
 			browser: super::browser::focused(app),
+			app_mode: super::browser::focused_app_mode(app),
 			file,
 			// Task-manager and profile blocks have no terminal content.
 			procs: super::procs::focused(app) || super::profiler::focused(app),
@@ -807,6 +846,7 @@ fn applies_at(app: &Tern, here: &Here<'_>, action: &Action) -> bool {
 	}
 	let Here {
 		browser,
+		app_mode,
 		file,
 		procs,
 		git,
@@ -857,8 +897,9 @@ fn applies_at(app: &Tern, here: &Here<'_>, action: &Action) -> bool {
 		// In a chat with a glance; elsewhere ⌘. stays the view's or the
 		// program's.
 		Action::Run(Command::FocusGlance) => super::surface::has_glance(app),
-		Action::Run(Command::FocusAddress) => browser || file.is_some(),
+		Action::Run(Command::FocusAddress) => (browser && !app_mode) || file.is_some(),
 		Action::Run(Command::InspectPage) => browser,
+		Action::Run(Command::AppMode) => super::browser::can_focused_app_mode(app),
 		// Only while a screen block drives its host; elsewhere the program
 		// gets the keys.
 		Action::Run(Command::ReleaseScreen) => super::screen::controlled(app),
@@ -944,7 +985,8 @@ fn applies_at(app: &Tern, here: &Here<'_>, action: &Action) -> bool {
 			file.is_none_or(Mode::is_text) && draft.is_none() && !browser && !git && !screen
 		},
 		// Images and PDFs zoom with the font size keys; a screen's host gets
-		// them.
+		// them directly (App Mode passes only the colliding chords in
+		// [`app_mode_passes`]).
 		Action::Run(Command::FontUp | Command::FontDown | Command::FontReset) => {
 			!matches!(file, Some(Mode::Image | Mode::Pdf)) && !sql_editor && !cell_editor && !screen
 		},
@@ -1009,12 +1051,15 @@ fn applies_at(app: &Tern, here: &Here<'_>, action: &Action) -> bool {
 		// `git` ([`in_git`]) already read.
 		Action::Git(key) => git && git::applies(app, *key),
 		// In the browser block itself, not the Files pane beside it; its
-		// tab keys only once it has tabs.
+		// tab keys only once it has tabs. In App Mode, pass back/forward/find
+		// and tab keys through so the web app owns ⌘[, ⌘], Ctrl+F and Tern
+		// keeps ⌘W / ⌘T.
 		Action::Browser(key) => {
 			browser
 				&& !git
 				&& !super::files::has_focus(app)
-				&& (!key.on_tabs() || super::browser::tabbed(app))
+				&& (!app_mode || matches!(key, super::keymap::BrowserKey::Reload))
+				&& (!key.on_tabs() || (!app_mode && super::browser::tabbed(app)))
 		},
 		Action::FindStep(_) => file.is_none() && find::is_open(app),
 		Action::Send(_) => grid,
@@ -1084,6 +1129,28 @@ fn in_git(app: &Tern) -> bool {
 	block || super::git::changes::has_focus(app) || super::git::refs::has_focus(app)
 }
 
+/// Whether `press` is the app's under an explicit `keymap` and `keyboard`
+/// (lets tests exercise PC defaults and remapped chords without mutating the
+/// process-global keymap).
+#[cfg(test)]
+pub fn kept_with(app: &Tern, keymap: &Keymap, keyboard: Keyboard, press: &KeyPress) -> bool {
+	let here = Here::new(app);
+	let media = media_focused(app);
+	is_kept(
+		advance_in(
+			&app.ui,
+			keymap,
+			press,
+			|action| applies_at(app, &here, action),
+			|mods| option_types(app, mods),
+			keyboard,
+			media,
+			here.app_mode,
+		)
+		.0,
+	)
+}
+
 /// Whether `press` is the app's rather than the focused grid's or view's:
 /// Tern's actions and every key of a sequence.
 #[cfg(test)]
@@ -1119,6 +1186,9 @@ pub(super) struct KeyContext {
 	keyboard:       Keyboard,
 	/// An audio or video view has focus ([`media_focused`]).
 	media:          bool,
+	/// The focused browser block is in App Mode
+	/// ([`super::browser::focused_app_mode`]).
+	app_mode:       bool,
 	/// What the focused composer takes.
 	composer:       super::composer::Keys,
 	/// Ctrl+C copies text selected in the focused pane's grid
@@ -1187,7 +1257,7 @@ impl KeyContext {
 		let layout = doc.host_config().caps.keyboard_layout.map(Atom::text);
 		let here = |action: &Action| self.applies.contains(&address(action));
 		let option = |mods| option_types_by(self.option, layout.as_deref(), self.keyboard, mods);
-		advance_in(doc, &self.keymap, press, here, option, self.keyboard, self.media).0
+		advance_in(doc, &self.keymap, press, here, option, self.keyboard, self.media, self.app_mode).0
 	}
 
 	/// Whether `press`, which resolved to `resolved`, runs a plugin command of
@@ -1249,6 +1319,7 @@ pub(super) fn refresh(app: &mut Tern) {
 pub(super) fn publish(app: &mut Tern) {
 	let keymap = keymap::current();
 	let here = Here::new(app);
+	let app_mode = here.app_mode;
 	// Sized as last time: the set grows without rehashing as it fills.
 	let before = KeyContext::current(&app.ui).map_or(0, |ctx| ctx.applies.len());
 	let mut applies = stencil_hash::HashSet::with_capacity_and_hasher(before, Default::default());
@@ -1292,6 +1363,7 @@ pub(super) fn publish(app: &mut Tern) {
 		option: settings.option_as_alt.alt(),
 		keyboard: settings.keyboard(),
 		media: media_focused(app),
+		app_mode,
 		composer: super::composer::Keys::of(app),
 		copies: super::transcript::takes(app, &ctrl_c),
 		closes_popover: closes_popover(app, &escape),
@@ -2525,7 +2597,7 @@ mod tests {
 		let ctrl = Held { ctrl: true, ..Held::default() }.modifiers(keyboard.keymap());
 		let select_all = letter('a', ctrl);
 		let resolve_with = |app: &Tern| {
-			advance_in(&app.ui, &keymap, &select_all, |_| true, |_| false, keyboard, false).0
+			advance_in(&app.ui, &keymap, &select_all, |_| true, |_| false, keyboard, false, false).0
 		};
 		assert!(resolve_with(&app).is_some(), "the keybind runs outside fields");
 		let field = app.ui.create(Tag::Input);

@@ -219,6 +219,11 @@ impl Session {
 		});
 		tab.focus = owner;
 		tab.zoomed = false;
+		// PiP geometry assumes the full 40px browser bar: App Mode exits on
+		// pop-out.
+		if let Some(block) = self.pane_mut(pane).and_then(Pane::browser_block_mut) {
+			block.app_origin = None;
+		}
 		self.warn_many(at, owner);
 		self.touch();
 		true
@@ -231,7 +236,7 @@ impl Session {
 	/// ([`Self::new_tile`]). Its id, or `None` (the pane dropped) when
 	/// `owner` is neither, or a leaf that has its tab to itself
 	/// ([`Self::indivisible`]).
-	pub fn new_pip(&mut self, pane: Pane, owner: u64, corner: Option<Corner>) -> Option<u64> {
+	pub fn new_pip(&mut self, mut pane: Pane, owner: u64, corner: Option<Corner>) -> Option<u64> {
 		tracing::debug!(id = pane.id, owner, "floating pane requested");
 		if self.on_plane(owner) {
 			return self.new_tile(pane, owner);
@@ -239,6 +244,9 @@ impl Session {
 		let at = self
 			.tab_of(owner)
 			.filter(|&at| self.tabs[at].root.contains(owner) && !self.indivisible(owner))?;
+		if let Some(block) = pane.browser_block_mut() {
+			block.app_origin = None;
+		}
 		let id = pane.id;
 		let size = default_size(&pane);
 		self.panes.push(pane);

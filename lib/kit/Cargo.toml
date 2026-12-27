@@ -26,6 +26,7 @@ stencil-ui.workspace = true
 stencil-webview.workspace = true
 stencil-window.workspace = true
 tracing.workspace = true
+url.workspace = true
 
 [build-dependencies]
 stencil-cfg.workspace = true

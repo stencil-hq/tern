@@ -132,7 +132,8 @@ pub fn read(app: &Tern, id: u64, caps: &Caps) -> Option<Value> {
 				json!({ "lines": lines, "more": more, "surface": live.is_some() })
 			}
 		},
-		Body::Browser(tabs) => {
+		Body::Browser(block) => {
+			let tabs = &block.tabs;
 			let page = tabs.shown();
 			let all: Vec<_> = tabs
 				.iter()

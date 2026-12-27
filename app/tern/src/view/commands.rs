@@ -318,6 +318,14 @@ pub enum Command {
 	/// Windows).
 	#[key(label = "core.commands.inspect_page", icon = Icon::Code)]
 	InspectPage,
+	/// Hide the focused browser block's toolbar and tab strip while locked to
+	/// its current origin, or restore the full browser chrome.
+	#[key(
+		label = "core.commands.app_mode",
+		icon = Icon::FullScreen,
+		keywords = "core.command_keywords.app_mode",
+	)]
+	AppMode,
 	/// Split the focused pane side by side.
 	#[key(label = "core.commands.split_right", icon = Icon::Split)]
 	SplitRight,
@@ -1940,6 +1948,8 @@ impl Command {
 			Self::FocusGlance => super::surface::has_glance(app),
 			// A browser block to inspect.
 			Self::InspectPage => super::browser::focused(app),
+			// A local, non-PiP, desktop browser block with a strict origin.
+			Self::AppMode => super::browser::can_focused_app_mode(app),
 			// Only hosts that open the pet's window.
 			Self::Clawdi => cfg!(any(target_os = "macos", target_os = "linux", windows)),
 			// Only hosts that open the devtools' window, in builds with them.
@@ -1996,6 +2006,7 @@ impl Command {
 			Self::SurfaceHeadings(headings) => s.settings.surface_headings == headings,
 			Self::SurfaceMdColors(colors) => s.settings.surface_md_colors == colors,
 			Self::LockSession => s.is_locked(s.space),
+			Self::AppMode => super::browser::focused_app_mode(app),
 			_ => false,
 		}
 	}
@@ -2233,6 +2244,10 @@ impl Command {
 			},
 			Self::InspectPage => {
 				super::browser::inspect(app);
+				return;
+			},
+			Self::AppMode => {
+				super::browser::toggle_app_mode(app);
 				return;
 			},
 			Self::SplitRight => s.split(Axis::Row),

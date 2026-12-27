@@ -346,7 +346,10 @@ fn bind_target(app: &mut Tern, id: u64, file: FileRef, route: Route, head: Optio
 		let profile = app
 			.session
 			.new_page_profile(path.parent().unwrap_or(&path), file.host);
-		Body::Browser(Tabs::new(Page { profile, ..Page::new(url) }))
+		Body::Browser(crate::session::BrowserBlock::new(Tabs::new(Page {
+			profile,
+			..Page::new(url)
+		})))
 	} else if !route.at_line
 		&& route.how != Where::Glimpse
 		&& file.host == crate::session::hosts::LOCAL

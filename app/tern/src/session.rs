@@ -4620,7 +4620,7 @@ pub use procs::ProcsBlock;
 pub use profiler::ProfileBlock;
 pub use screen::{ScreenBlock, ScreenCodec, ScreenKeys, ScreenQuality};
 pub use sqlite::SqliteBlock;
-pub use web::{BrowserCall, Caller, DRIVES_PAGES, Dock};
+pub use web::{BrowserBlock, BrowserCall, Caller, DRIVES_PAGES, Dock};
 pub use workplane::WorkplaneBlock;
 
 /// What the first space is called.

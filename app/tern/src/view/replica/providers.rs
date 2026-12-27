@@ -145,9 +145,10 @@ pub(super) fn link_incarnation(session: &Session, host: HostId) -> Option<u64> {
 	matches!(link.state, HostState::Connected | HostState::Stalled).then_some(link.incarnation)
 }
 fn page(pane: &Pane) -> Option<(u64, u64, &str)> {
-	let Body::Browser(tabs) = &pane.body else {
+	let Body::Browser(block) = &pane.body else {
 		return None;
 	};
+	let tabs = &block.tabs;
 	let page = tabs.shown();
 	Some((tabs.shown_key(), page.sent, &page.url))
 }

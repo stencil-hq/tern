@@ -703,6 +703,17 @@
 			top: calc(var(--kit-web-strip-h) + var(--kit-web-bar-h) - 2px);
 		}
 	}
+	/* App Mode: collapse the browser chrome cleanly with display: none and keep the loading bar flush at the top */
+	.kit-web.app-mode {
+		.kit-web-tabs,
+		.kit-web-bar {
+			display: none;
+		}
+		> .kit-web-prog,
+		&.tabbed > .kit-web-prog {
+			top: 0;
+		}
+	}
 }
 @keyframes kitWebSpin {
 	to {

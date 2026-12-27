@@ -2745,6 +2745,9 @@ vi = "Tập trung vào ô địa chỉ"
 zh-Hans = "将焦点移至地址栏"
 zh-Hant = "將焦點移至位址列"
 
+[core.commands.app_mode]
+en = "App Mode"
+
 [core.commands.inspect_page]
 en = "Inspect page"
 ar = "فحص الصفحة"
@@ -14713,6 +14716,9 @@ ur = "resume|unhibernate|restore|بحال|دوبارہ شروع"
 vi = "tiếp tục|thức dậy|khôi phục"
 zh-Hans = "恢复|唤醒|还原|取消休眠"
 zh-Hant = "resume|unhibernate|restore|恢復|喚醒|還原"
+
+[core.command_keywords.app_mode]
+en = "frameless|minimal|chrome|toolbar|kiosk|web app|browser"
 
 [core.command_keywords.toggle_keep_awake]
 en = "pin|hibernate|sleep|prevent"

@@ -1031,7 +1031,11 @@ impl Keymap {
 	}
 
 	/// [`Keymap::new`] for the modifiers `keyboard` reports.
-	fn on(keyboard: Keyboard, settings: &Settings, plugin: &PluginKeys) -> (Self, Vec<String>) {
+	pub(super) fn on(
+		keyboard: Keyboard,
+		settings: &Settings,
+		plugin: &PluginKeys,
+	) -> (Self, Vec<String>) {
 		Self::layered(keyboard, settings, plugin, &settings.keybinds)
 	}
 
@@ -3157,7 +3161,7 @@ mod tests {
 			// Only in a chat with a glance.
 			Action::Run(Command::FocusGlance) => return (&[Place::Terminal], true),
 			Action::Run(Command::FocusAddress) => &[Place::Code, Place::Markdown, Place::Browser],
-			Action::Run(Command::InspectPage) => &[Place::Browser],
+			Action::Run(Command::InspectPage | Command::AppMode) => &[Place::Browser],
 			Action::Run(Command::InsertPath) => &[Place::Terminal, Place::Code, Place::Markdown],
 			Action::Run(
 				Command::Save
