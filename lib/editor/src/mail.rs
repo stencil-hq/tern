@@ -2237,8 +2237,9 @@ mod tests {
 		assert_eq!(attrs.get("href").map(String::as_str), Some("https://example.com"));
 		assert_eq!(attrs.get("title").map(String::as_str), Some("hi"));
 
-		let eml = b"From: a@b\r\nContent-Type: text/html\r\n\r\n<a/href=https://example.com>click</a><img/src=https://example.com/a.png/alt=pic>";
+		let eml = b"From: a@b\r\nContent-Type: text/html\r\n\r\n<a/href=https://example.com>click</a><img/src=\"https://example.com/a.png\"/alt=pic>";
 		let doc = parse_eml(eml).expect("slash-separated tag attributes parse cleanly");
 		assert!(doc.markdown.contains("[click](https://example.com)"));
+		assert!(doc.markdown.contains("![pic](https://example.com/a.png)"));
 	}
 }
