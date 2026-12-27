@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- On iPhone and iPad, connecting to a computer with many long chats open could use up memory and make Tern quit
+
 ## 1.0.5
 
 ### Changed

@@ -303,6 +303,9 @@ pub(super) struct Attached {
 	/// for that no window shows, for the view to open (the first window,
 	/// as it attaches at launch).
 	reopen:                  StartupWindows,
+	/// Panes whose live documents the phone uses outside the active tab
+	/// (Watch, a preview, a draft or a waiting question).
+	kept_screens:            Vec<u64>,
 	/// Scrollback pages that came, by pane (tagged id), oldest first: a poll
 	/// puts one on its pane's screen once that has a terminal
 	/// ([`Session::restore_history`]).
@@ -2709,8 +2712,6 @@ impl Session {
 	/// Tells each host's daemon the order of its panes `order` (tagged ids,
 	/// the first `shown` on screen) ([`Client::prioritize`]).
 	fn prioritize(&self, order: &[u64], shown: usize) {
-		// A window out of sight shows none of them.
-		let shown = if self.window_shown { shown } else { 0 };
 		for host in &self.hosts {
 			let Some(client) = host.link.client() else {
 				continue;
@@ -2721,10 +2722,94 @@ impl Session {
 					.map(|&id| native(id))
 					.collect()
 			};
-			let shown = of_host(&order[..shown]).len();
-			client.prioritize_layout(&of_host(order), shown);
+			let active = &order[..shown];
+			let shown = if self.window_shown {
+				active.iter().filter(|&&id| host_of(id) == host.id).count()
+			} else {
+				0
+			};
+			let full = client.shows_every().then(|| {
+				// The active tab includes split siblings the phone can Peek at.
+				// Occlusion changes Shown, not what the window wants to keep.
+				let mut full = Vec::new();
+				for pane in self.panes.iter().filter(|p| host_of(p.id) == host.id) {
+					if active.contains(&pane.id) || self.keeps_screen(pane) {
+						full.push(native(pane.id));
+						if let Some(tmux) = &pane.tmux {
+							full.extend(tmux.mirrors.iter().map(|m| native(m.id)));
+						}
+					}
+				}
+				full
+			});
+			client.prioritize_layout(&of_host(order), shown, full.as_deref());
 			if shown > 0 {
 				client.viewed();
+			}
+		}
+	}
+
+	/// Additional screens in use by the stage, even outside the current tab.
+	pub(crate) fn keep_screens(&mut self, ids: impl Iterator<Item = u64>) {
+		self.attached.kept_screens.clear();
+		self.attached.kept_screens.extend(ids);
+	}
+
+	/// Handovers and queued prompts need their surfaces. A blocked program
+	/// may have buttons the inbox can answer directly. A plugin block's
+	/// surface can be the only evidence that it's an agent.
+	fn keeps_screen(&self, pane: &Pane) -> bool {
+		self.attached.kept_screens.contains(&pane.id)
+			|| pane.waking
+			|| pane.restarting
+			|| pane.handing_over()
+			|| pane.agent.prompt.is_some()
+			|| pane.plugin.is_some()
+			|| pane.state() == Some(stencil_term::status::State::Blocked)
+	}
+
+	/// Whether an unplaced live pane still has documents to let go of.
+	pub(crate) fn can_compact_mirror(&self, id: u64) -> bool {
+		let Some(client) = self.client_of(id).filter(|c| c.shows_every()) else {
+			return false;
+		};
+		self.pane(id).is_some_and(|p| {
+			!p.hibernated
+				&& !self.keeps_screen(p)
+				&& ((p.term.is_some() && client.has_full_mirror(native(id)))
+					|| p.tmux.as_ref().is_some_and(|tmux| {
+						tmux
+							.mirrors
+							.iter()
+							.any(|m| m.term.is_some() && client.has_full_mirror(native(m.id)))
+					}))
+		})
+	}
+
+	/// After unmounting the views keep a live grid, but no scrollback,
+	/// pictures or surface documents. The daemon still has the originals.
+	pub(crate) fn compact_mirror(&mut self, id: u64) {
+		if !self.can_compact_mirror(id) {
+			return;
+		}
+		let Some(client) = self.client_of(id).cloned() else {
+			return;
+		};
+		let mut compact = |id, term: &mut stencil_term::Terminal| {
+			if client.compact_mirror(native(id), term) {
+				self.attached.histories.retain(|(pid, ..)| *pid != id);
+			}
+		};
+		if let Some(pane) = self.panes.iter_mut().find(|p| p.id == id) {
+			if let Some(term) = &mut pane.term {
+				compact(id, term);
+			}
+			if let Some(tmux) = &mut pane.tmux {
+				for mirror in &mut tmux.mirrors {
+					if let Some(term) = &mut mirror.term {
+						compact(mirror.id, term);
+					}
+				}
 			}
 		}
 	}

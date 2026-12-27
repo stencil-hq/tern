@@ -1682,9 +1682,10 @@ impl Client {
 					pending.restoring = Some(rx);
 					let snapshot = std::mem::take(&mut pending.screen);
 					let size = pending.size;
+					let compact = pending.compact;
 					panes.restoring += 1;
 					drop(panes);
-					self.restore_later(pane, snapshot, size, config, tx);
+					self.restore_later(pane, snapshot, size, config, compact, tx);
 					return None;
 				}
 			}
@@ -1692,6 +1693,7 @@ impl Client {
 		};
 		let Pending {
 			screen,
+			compact,
 			size,
 			inbox,
 			instance,
@@ -1713,8 +1715,7 @@ impl Client {
 				screen.set_scrollback_lines(config.scrollback_lines);
 				screen
 			},
-			None => Screen::restore(&screen, config.clone())
-				.unwrap_or_else(|_| Screen::with_config(size.0, size.1, config)),
+			None => Self::decode_screen(pane, &screen, size, config, compact),
 		};
 		let surfaces = self.shared.session.lock().looks.surfaces;
 		screen.set_surface_env(surfaces);
@@ -1724,6 +1725,27 @@ impl Client {
 		let term =
 			Terminal::remote(screen, PaneLink { pane, shared: Arc::clone(&self.shared) }, &inbox);
 		Some(TakenTerminal { term, instance, restart_id })
+	}
+
+	/// Decode in the same mode on a worker or on the window thread.
+	fn decode_screen(
+		pane: u64,
+		bytes: &[u8],
+		size: (u16, u16),
+		config: Config,
+		compact: bool,
+	) -> Screen {
+		let mut screen = crate::unwind::isolate(
+			"snapshot",
+			pane,
+			std::panic::AssertUnwindSafe(|| Screen::restore(bytes, config.clone()).ok()),
+		)
+		.flatten()
+		.unwrap_or_else(|| Screen::with_config(size.0, size.1, config));
+		if compact {
+			screen.compact_mirror();
+		}
+		screen
 	}
 
 	/// Replaying a checkpoint can rebuild a large surface tree and read
@@ -1736,18 +1758,13 @@ impl Client {
 		bytes: Bytes,
 		size: (u16, u16),
 		config: Config,
+		compact: bool,
 		tx: Sender<Box<Screen>>,
 	) {
 		let shared = Arc::downgrade(&self.shared);
 		stencil_thread::pool(stencil_thread::Qos::User).spawn(move || {
 			if !tx.is_disconnected() {
-				let screen = crate::unwind::isolate(
-					"snapshot",
-					pane,
-					std::panic::AssertUnwindSafe(|| Screen::restore(&bytes, config.clone()).ok()),
-				)
-				.flatten()
-				.unwrap_or_else(|| Screen::with_config(size.0, size.1, config));
+				let screen = Self::decode_screen(pane, &bytes, size, config, compact);
 				let _ = tx.send(Box::new(screen));
 			}
 			if let Some(shared) = shared.upgrade() {
@@ -1768,17 +1785,40 @@ impl Client {
 	/// sync again after reconnecting even without a call here.
 	pub fn prioritize(&self, order: &[u64], shown: usize) {
 		self.shared.schedule(|panes, out| {
-			panes.pull.prioritize(order, shown, order.is_empty(), out);
+			panes
+				.pull
+				.prioritize(order, shown, order.is_empty(), None, out);
 		});
 	}
 
 	/// [`Self::prioritize`] for a window's layout: only the panes it names
 	/// (every pane it can show) are pulled, so an empty layout pulls none,
 	/// not every pane in the daemon's order.
-	pub(crate) fn prioritize_layout(&self, order: &[u64], shown: usize) {
+	/// On a phone `full` names the panes that need more than the live grid.
+	pub(crate) fn prioritize_layout(&self, order: &[u64], shown: usize, full: Option<&[u64]>) {
 		self.shared.schedule(|panes, out| {
-			panes.pull.prioritize(order, shown, false, out);
+			panes.pull.prioritize(order, shown, false, full, out);
 		});
+	}
+
+	/// Ask the scheduler rather than reclaiming an offscreen terminal from
+	/// its background parser just to see whether it has documents to shed.
+	pub(crate) fn has_full_mirror(&self, pane: u64) -> bool {
+		let panes = self.shared.panes.lock();
+		!panes.waits(pane) && panes.pull.has_full_mirror(pane)
+	}
+
+	/// Release a hidden live terminal's heavy state only if the scheduler
+	/// can get it back. Never retire the cursor of an incoming replacement.
+	pub(crate) fn compact_mirror(&self, pane: u64, term: &mut Terminal) -> bool {
+		let mut compact = false;
+		self.shared.schedule(|panes, out| {
+			compact = !panes.waits(pane) && panes.pull.compact(pane, out);
+		});
+		if compact {
+			term.screen_mut().compact_mirror();
+		}
+		compact
 	}
 
 	/// The view scrolled to the top of pane `pane`'s scrollback: its next

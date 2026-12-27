@@ -1850,6 +1850,118 @@ const fn answer(pane: u64, top: u64, more: bool, request: u64) -> Reply {
 	Reply::History { pane, cols: 80, bytes: Bytes::new(), top, more, generation: 0, request }
 }
 
+/// An initial sync can outrun the window's decoder workers. Before taking
+/// any terminal, only the visible pane may still pin its original frame.
+#[test]
+fn phone_mirror_releases_hidden_frames_before_decoding_a_backlog() {
+	let (client, sent) = recording(wire::VERSION, None);
+	let config = Config { surfaces: true, ..Config::default() };
+	let mut host = Screen::with_config(80, 4, config.clone());
+	host.feed(b"\x1b_tsp;o;{\"id\":\"s:1\",\"mode\":\"inline\",\"role\":\"omp.session\"}\x1b\\");
+	let frame = serde_json::json!({"sf": "s:1", "s": 1, "ops": [
+		["add", "msg", "s:1", null, {"id": "msg", "k": "text", "p": {"text": "chat ".repeat(8192)}}],
+	]});
+	host.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+	let panes: Vec<u64> = (1..=48).collect();
+	client.prioritize_layout(&panes, 1, Some(&[1]));
+	client.hear(Reply::Panes { epoch: 7, panes: panes.clone() });
+	let checkpoint = host.save_live();
+	for &pane in &panes {
+		let bytes = Bytes::copy_from_slice(&checkpoint);
+		client.hear(Reply::Snapshot {
+			pane,
+			cols: 80,
+			rows: 4,
+			exited: None,
+			keep_open: false,
+			screen: bytes.clone(),
+			instance: 1,
+			restart_id: 0,
+		});
+		client.hear(synced(pane, 1, 0));
+		if pane != 1 {
+			assert!(bytes.is_unique(), "still holding the original frame of hidden pane {pane}");
+		}
+	}
+	assert_eq!(
+		drain(&sent)
+			.into_iter()
+			.filter(|r| matches!(r, Request::Sync { .. }))
+			.count(),
+		panes.len()
+	);
+	for pane in panes {
+		let term = client.take_terminal(pane, config.clone()).unwrap();
+		assert_eq!(term.screen().surfaces().is_empty(), pane != 1);
+	}
+}
+
+/// A chat never shown still delivers its output. A fresh screen and the
+/// page with its anchor make it whole again, even after a second visit.
+#[test]
+fn phone_mirror_reopens_a_hidden_chat_and_follows_its_output() {
+	let (client, sent) = recording(wire::VERSION, None);
+	let config = Config { surfaces: true, ..Config::default() };
+	let mut host = Screen::with_config(80, 4, config.clone());
+	host.feed(
+		b"prompt\r\n\x1b_tsp;o;{\"id\":\"s:1\",\"mode\":\"inline\",\"role\":\"omp.session\"}\x1b\\",
+	);
+	host.feed(
+		b"\x1b_tsp;f;{\"sf\":\"s:1\",\"s\":1,\"ops\":[\
+		  [\"add\",\"main\",\"s:1\",null,{\"id\":\"main\",\"k\":\"col\",\"c\":[\
+		  {\"id\":\"m1\",\"k\":\"text\",\"p\":{\"text\":\"hello\"}}]}]]}\x1b\\",
+	);
+	host.feed(b"\r\n\r\n\r\n\r\n\r\n");
+	let snapshot = || Reply::Snapshot {
+		pane:       1,
+		cols:       80,
+		rows:       4,
+		exited:     None,
+		keep_open:  false,
+		screen:     Bytes::from(host.save_live()),
+		instance:   1,
+		restart_id: 0,
+	};
+	client.prioritize_layout(&[1], 0, Some(&[]));
+	client.hear(Reply::Panes { epoch: 7, panes: vec![1] });
+	assert_eq!(drain(&sent), [sync(1, 7, None)]);
+	client.hear(snapshot());
+	client.hear(synced(1, 4, 8));
+	let mut term = client.take_terminal(1, config.clone()).unwrap();
+	assert!(term.screen().surfaces().is_empty());
+	assert!(drain(&sent).is_empty());
+	client.hear(Reply::Output {
+		pane:   1,
+		seq:    5,
+		bytes:  Bytes::from_static(b"\x1b]2;new topic\x07"),
+		credit: 0,
+	});
+	assert!(term.pump());
+	assert_eq!(term.title(), "new topic");
+	for request in 1..=2 {
+		client.prioritize_layout(&[1], 1, Some(&[1]));
+		assert!(drain(&sent).contains(&sync(1, 7, None)));
+		client.hear(snapshot());
+		client.hear(synced(1, 5, 8));
+		assert!(drain(&sent).contains(&page(1, 8, request)));
+		term = client.take_terminal(1, config.clone()).unwrap();
+		term
+			.screen_mut()
+			.restore_history(&host.save_history())
+			.unwrap();
+		assert!(
+			term
+				.screen()
+				.owning_anchor()
+				.is_some_and(|(row, _)| row < 0)
+		);
+		client.prioritize_layout(&[1], 0, Some(&[]));
+		assert!(client.compact_mirror(1, &mut term));
+		assert!(term.screen().surfaces().is_empty());
+		assert_eq!(term.screen().history_len(), 0);
+	}
+}
+
 /// The window's screens come in its order, two in flight: nothing
 /// before it said its order, then each `Synced` lets the next one go.
 #[test]

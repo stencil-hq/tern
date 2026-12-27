@@ -226,6 +226,9 @@ impl Screen {
 	/// keeping it in the blob cache too (and for this screen's own mirrors,
 	/// which its blobless output doesn't carry it to either).
 	pub(crate) fn store_relayed_blob(&mut self, blob: RelayedBlob) {
+		if self.compact {
+			return;
+		}
 		if let Some(dir) = &self.config.blob_cache {
 			blob_cache::save(dir, &blob.id, Arc::clone(&blob.bytes));
 		}
@@ -915,11 +918,17 @@ impl Screen {
 		std::mem::take(&mut self.tsp.input)
 	}
 
+	const fn accepts_surfaces(&self) -> bool {
+		!self.compact
+			&& (self.tsp.surfaces.env.enabled
+				|| self.tsp.block_surfaces
+				|| self.tsp.surfaces_restoring)
+	}
+
 	/// An `APC tsp;…` string: `inner` is what follows `tsp;`.
 	pub(super) fn surface_apc(&mut self, inner: &[u8]) {
 		let _span = tracing::trace_span!("surface_protocol", bytes = inner.len()).entered();
-		if !self.tsp.surfaces.env.enabled && !self.tsp.block_surfaces && !self.tsp.surfaces_restoring
-		{
+		if !self.accepts_surfaces() {
 			return;
 		}
 		let Some(message) = wire::split(inner) else {
@@ -1283,8 +1292,7 @@ impl Screen {
 	/// Applies a native frame without disturbing the byte parser. Returns
 	/// false for a body that cannot be sent to a mirror (oversize/too deep).
 	pub fn apply_surface_frame(&mut self, frame: &crate::surface::Frame) -> bool {
-		let enabled =
-			self.tsp.surfaces.env.enabled || self.tsp.block_surfaces || self.tsp.surfaces_restoring;
+		let enabled = self.accepts_surfaces();
 		if enabled && let Some(msg) = self.tsp.surfaces.chunks.interrupt() {
 			self.surface_error(None, None, msg);
 		}

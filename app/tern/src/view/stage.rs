@@ -227,7 +227,7 @@ const LAG_MS: f64 = 16.0;
 /// [`Warming`]): the window takes input and draws between them.
 const WARM_GAP_MS: f64 = 100.0;
 
-/// How long (ms) a sleeping pane keeps its terminal and views after it left
+/// How long (ms) a sleeping pane or phone keeps its full screen after it left
 /// sight ([`let_go`]): coming back to its tab sooner shows them as they were,
 /// where rebuilding a long transcript holds up a frame.
 const LINGER_MS: f64 = 30_000.0;
@@ -735,7 +735,7 @@ struct PaneView {
 	/// ([`shed`]).
 	placed:    bool,
 	/// When (document ms) it lets go of its terminal and views, for a
-	/// sleeping pane out of sight that holds any ([`LINGER_MS`]).
+	/// sleeping pane or a phone mirror out of sight ([`LINGER_MS`]).
 	lets_go:   Option<f64>,
 	/// Coalesces writes to the grid and the program's surface views.
 	pace:      PanePace,
@@ -1736,9 +1736,8 @@ fn mount_pane(app: &mut Tern, id: u64) {
 /// open over one commits first, then their surface views, DOM and pictures
 /// go and their teardown asks are answered. A sleeping pane also lets its
 /// mirror go ([`crate::session::Session::evict_hibernated_pane`]); its
-/// draft rides its wake ([`super::composer::keep_draft`]). An awake one
-/// keeps its terminal, its program's screen, from which its views mount
-/// again as it shows.
+/// draft rides its wake ([`super::composer::keep_draft`]). An awake pane
+/// on a phone keeps its live grid, fetching its documents again on demand.
 fn drop_views(app: &mut Tern, panes: &[u64]) {
 	let mut asks = Vec::new();
 	for &me in panes {
@@ -1753,23 +1752,35 @@ fn drop_views(app: &mut Tern, panes: &[u64]) {
 			view.surfaces.take_parted(&mut asks);
 		}
 		app.session.evict_hibernated_pane(me);
+		app.session.compact_mirror(me);
 	}
 	if !asks.is_empty() {
 		super::surface::answer(app, asks);
 	}
 }
 
-/// Drops the views of the sleeping panes out of sight for [`LINGER_MS`]
-/// ([`drop_views`]).
+/// Drops the views of sleeping panes and phone mirrors out of sight for
+/// [`LINGER_MS`] ([`drop_views`]).
 fn let_go(app: &mut Tern) {
 	let now = app.ui.now;
-	let Tern { session, stage, .. } = app;
+	let watch = super::phone_watch::watching(app);
+	let draft = super::draft::owner(app);
+	let Tern { session, stage, ui, .. } = app;
 	let due: Vec<u64> = stage
 		.panes
 		.iter_mut()
-		.filter_map(|view| view.lets_go.take_if(|at| now >= *at).map(|_| view.id))
-		// It may have woken since the last sync.
-		.filter(|&id| session.pane(id).is_some_and(|p| p.hibernated))
+		.filter_map(|view| {
+			view.lets_go.take_if(|at| now >= *at)?;
+			let id = view.id;
+			// It may have woken or acquired a draft since the last sync.
+			let asleep = session.pane(id).is_some_and(|p| p.hibernated);
+			(asleep
+				|| (watch != Some(id)
+					&& draft != Some(id)
+					&& session.can_compact_mirror(id)
+					&& !view.surfaces.has_draft(ui)))
+			.then_some(id)
+		})
 		.collect();
 	if !due.is_empty() {
 		drop_views(app, &due);
@@ -1808,16 +1819,18 @@ fn sheddable(panes: impl IntoIterator<Item = Held>) -> Vec<u64> {
 /// in sight of the pictures scrolled out of them; all come back as they
 /// show. The window then lets go of what it no longer draws.
 pub(super) fn shed(app: &mut Tern) {
+	let watch = super::phone_watch::watching(app);
+	let draft = super::draft::owner(app);
 	let held: Vec<Held> = app
 		.stage
 		.panes
 		.iter()
 		.map(|view| Held {
 			id:      view.id,
-			placed:  view.placed,
-			mounted: !view.surfaces.is_empty(),
+			placed:  view.placed || watch == Some(view.id),
+			mounted: !view.surfaces.is_empty() || app.session.can_compact_mirror(view.id),
 			asleep:  app.session.pane(view.id).is_some_and(|p| p.hibernated),
-			draft:   view.surfaces.has_draft(&app.ui),
+			draft:   draft == Some(view.id) || view.surfaces.has_draft(&app.ui),
 		})
 		.collect();
 	let dropped = sheddable(held);
@@ -2697,7 +2710,23 @@ fn sync(app: &mut Tern, change: Change) {
 		.collect();
 	// The panes typing in the focused terminal reaches, which wear the mark.
 	let broadcasting = super::broadcast::members(app);
-	let Tern { ui, session, stage, pip, recorder, .. } = app;
+	let phone = super::phone::client(app);
+	let watch = super::phone_watch::watching(app);
+	let draft = super::draft::owner(app);
+	let Tern { ui, session, stage, pip, recorder, needs, .. } = app;
+	if phone {
+		session.keep_screens(stage.panes.iter().filter_map(|view| {
+			(watch == Some(view.id)
+				|| peeked == Some(view.id)
+				|| glimpse == Some(view.id)
+				|| pip.shows(view.id)
+				|| plane.of(view.id).is_some()
+				|| draft == Some(view.id)
+				|| view.surfaces.has_draft(ui)
+				|| needs.model.waits(view.id))
+			.then_some(view.id)
+		}));
+	}
 	// The rows' room off the stage's foot, for what clears the home
 	// indicator, and the unfocused panes' wash (stage.css).
 	ui.style(stage.root)
@@ -2785,9 +2814,9 @@ fn sync(app: &mut Tern, change: Change) {
 			} else {
 				false
 			};
-			// A sleeping pane out of sight soon keeps nothing alive: its
-			// views, their DOM and its mirror go, its tail comes back with
-			// sight.
+			// Keep the last visit briefly for a quick switch back. A phone
+			// need not hold every chat it has ever displayed.
+			let evict = evict || (phone && session.can_compact_mirror(me));
 			if !evict {
 				view.lets_go = None;
 			} else if view.lets_go.is_none() {
@@ -4495,7 +4524,10 @@ fn wait_of(session: &Session, id: u64) -> Option<Wait> {
 	let pane = session
 		.pane(id)
 		.filter(|p| p.body.is_program() && p.alive())?;
-	let screen = pane.term.is_none();
+	let screen = pane
+		.term
+		.as_ref()
+		.is_none_or(|term| term.screen().is_compact_mirror());
 	let link = matches!(host.link.state, HostState::Stalled | HostState::Reconnecting { .. });
 	(screen || link).then(|| Wait { host: host.name.clone(), screen, link })
 }

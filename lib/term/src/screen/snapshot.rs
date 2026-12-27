@@ -48,6 +48,7 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
+use bytes::Bytes;
 use prost::{
 	Message,
 	encoding::{WireType, decode_key, decode_varint, encoded_len_varint},
@@ -137,6 +138,37 @@ impl Screen {
 	#[must_use]
 	pub fn save_bare_public(&self) -> Vec<u8> {
 		public(message(self, false, false)).encode_to_vec()
+	}
+
+	/// Strip a live checkpoint's documents and pictures before queuing it
+	/// for an offscreen mirror. Restore it with [`Self::restore`] and call
+	/// [`Self::compact_mirror`] before feeding output. Leave a legacy or
+	/// malformed snapshot to the ordinary decoder.
+	#[must_use]
+	pub fn compact_snapshot(bytes: Bytes) -> Bytes {
+		// Screen.surfaces, graphics_main, graphics_alt (proto/term.proto).
+		// Copy only the spans between them, never the whole checkpoint.
+		if bytes.starts_with(snapshot_legacy::SCREEN_MAGIC) {
+			return bytes;
+		}
+		let mut retained = Vec::new();
+		let mut start = 0;
+		let mut buf = bytes.as_ref();
+		while !buf.is_empty() {
+			let at = bytes.len() - buf.len();
+			let Some((tag, wire)) = skip_field(&mut buf) else {
+				return bytes;
+			};
+			if matches!(tag, 27 | 46 | 47) && wire == WireType::LengthDelimited {
+				retained.extend_from_slice(&bytes[start..at]);
+				start = bytes.len() - buf.len();
+			}
+		}
+		if start == 0 {
+			return bytes;
+		}
+		retained.extend_from_slice(&bytes[start..]);
+		retained.into()
 	}
 
 	/// A screen from [`Screen::save`] bytes, with `config` (the scrollback
@@ -679,11 +711,11 @@ pub fn split_history(history: &[u8]) -> HistoryParts<'_> {
 	let mut buf = history;
 	while !buf.is_empty() {
 		let field = buf;
-		let Some(page) = skip_field(&mut buf) else {
+		let Some((tag, wire)) = skip_field(&mut buf) else {
 			return HistoryParts { pages: Vec::new(), rest: history.to_vec() };
 		};
 		let field = &field[..field.len() - buf.len()];
-		if page {
+		if tag == PAGES && wire == WireType::LengthDelimited {
 			parts.pages.push(field);
 		} else {
 			parts.rest.extend_from_slice(field);
@@ -704,9 +736,8 @@ pub fn join_history<'a>(rest: &[u8], pages: impl IntoIterator<Item = &'a [u8]>) 
 	out
 }
 
-/// Moves `buf` past its first field; whether that is a cold page. `None`
-/// when it is not a protobuf field.
-fn skip_field(buf: &mut &[u8]) -> Option<bool> {
+/// Moves `buf` past its first protobuf field, returning its tag and type.
+fn skip_field(buf: &mut &[u8]) -> Option<(u32, WireType)> {
 	let (tag, wire) = decode_key(buf).ok()?;
 	let len = match wire {
 		WireType::Varint => {
@@ -719,7 +750,7 @@ fn skip_field(buf: &mut &[u8]) -> Option<bool> {
 		WireType::StartGroup | WireType::EndGroup => return None,
 	};
 	*buf = buf.get(len..)?;
-	Some(tag == PAGES && wire == WireType::LengthDelimited)
+	Some((tag, wire))
 }
 
 /// A `usize` on the wire.
@@ -1088,6 +1119,52 @@ mod tests {
 		let mut s = Screen::new(80, 24);
 		s.feed(b"\x1b]133;C\x07\x1b[?2026hframe\x1b[?2026l");
 		assert!(round_trip(&s).command_drew());
+	}
+
+	#[test]
+	fn phone_mirror_follows_output_without_retaining_the_chat_or_pictures() {
+		let config = Config { surfaces: true, ..Config::default() };
+		let mut host = Screen::with_config(80, 4, config.clone());
+		host.set_cell_size(crate::CellSize::new(10, 20));
+		let image = b"\x1b_Ga=T,f=24,i=7,s=1,v=1,q=2;QUJD\x1b\\";
+		host.feed(image);
+		host.feed(
+			b"\r\n\x1b_tsp;o;{\"id\":\"s:1\",\"mode\":\"inline\",\"role\":\"omp.session\"}\x1b\\",
+		);
+		let text = "transcript ".repeat(8192);
+		let frame = serde_json::json!({"sf": "s:1", "s": 1, "ops": [
+			["add", "msg", "s:1", null, {"id": "msg", "k": "text", "p": {"text": text}}],
+		]});
+		host.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		host.feed(b"\x1b]2;wor");
+		let bytes = host.save_live();
+		assert!(bytes.len() > text.len());
+		let compact = Screen::compact_snapshot(Bytes::copy_from_slice(&bytes));
+		assert!(compact.len() < text.len() / 10);
+		let mut away = Screen::restore(&compact, config.clone()).unwrap();
+		assert!(away.surfaces().is_empty());
+		assert!(away.layers().is_empty());
+		away.compact_mirror();
+		away.feed(b"king\x07");
+		assert_eq!(away.title(), "working");
+		away.feed(b"\x1b]7501;state=blocked:kind=question:app=omp:msg=T2s/\x07");
+		assert_eq!(away.status().current().and_then(|r| r.msg.as_deref()), Some("Ok?"));
+		away.feed(b"\x1b_tsp;o;{\"id\":\"s:2\",\"mode\":\"inline\"}\x1b\\");
+		away.feed(image);
+		assert!(away.surfaces().is_empty());
+		assert!(away.layers().is_empty());
+		away.set_scrollback_lines(10_000);
+		away.feed(&b"output\r\n".repeat(100));
+		assert!(away.history_len() <= 4);
+		let mut shown = Screen::restore(&bytes, config).unwrap();
+		assert!(!shown.surfaces().is_empty());
+		assert_eq!(shown.layers().len(), 1);
+		assert!(shown.save_live().len() > text.len());
+		shown.compact_mirror();
+		assert!(shown.surfaces().is_empty());
+		assert!(shown.layers().is_empty());
+		shown.feed(b"king\x07");
+		assert_eq!(shown.title(), "working");
 	}
 
 	#[test]

@@ -270,6 +270,7 @@ impl Screen {
 	/// screen's height): a lower cap drops the oldest lines at once,
 	/// with the surfaces they anchored, and gives back their storage.
 	pub fn set_scrollback_lines(&mut self, lines: usize) {
+		let lines = if self.compact { 0 } else { lines };
 		self.config.scrollback_lines = lines;
 		self.scroll.history_cap = lines.max(self.rows);
 		if self.history_len() + self.shell.elided.folded() <= self.scroll.history_cap {

@@ -14,6 +14,8 @@ use super::*;
 pub(super) struct Pending {
 	/// [`Screen::save`] bytes.
 	pub(super) screen:     Bytes,
+	/// Frozen with this snapshot: its document and images are not needed.
+	pub(super) compact:    bool,
 	/// The screen's size.
 	pub(super) size:       (u16, u16),
 	/// Where its output queues meanwhile.
@@ -867,7 +869,7 @@ impl Shared {
 				state.pending_restart = None;
 			}
 			let inbox = self.pane_inbox(&mut panes, pane);
-			panes.pull.snapshot(pane);
+			let compact = panes.pull.snapshot(pane);
 			let state = panes.map.entry(pane).or_default();
 			let known = state.inbox.replace(inbox.clone()).is_some() || state.resync;
 			state.cold_inbox = None;
@@ -880,8 +882,16 @@ impl Shared {
 			// One without a status runs: its last program's is no more.
 			state.exit = exited;
 			state.kept = keep_open;
+			// A queue of unopened chats must not pin their original frames
+			// while the window and its decoder workers catch up.
+			let screen = if compact {
+				Screen::compact_snapshot(screen)
+			} else {
+				screen
+			};
 			let pending = Pending {
 				screen,
+				compact,
 				size: (cols, rows),
 				inbox,
 				instance,

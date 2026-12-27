@@ -459,6 +459,9 @@ pub struct Screen {
 	answers:   Vec<Vec<u8>>,
 	/// Settings from the embedder.
 	config:    Config,
+	/// A live mirror following grid and status output without documents,
+	/// pictures or older history ([`Screen::compact_mirror`]).
+	compact:   bool,
 	/// Live colors: the theme plus program overrides.
 	palette:   Palette,
 	/// Cell size in pixels (size reports, graphics); zero until the embedder
@@ -801,6 +804,7 @@ impl Screen {
 		let surfaces = Surfaces::new(config.surfaces, config.surface_budget);
 		Self {
 			parser: Parser::new(),
+			compact: false,
 			cols,
 			rows,
 			grid,
@@ -917,6 +921,35 @@ impl Screen {
 			used_rows: AtomicU16::new(0),
 			config,
 		}
+	}
+
+	/// Keep only the grid and enough parser and program state to continue
+	/// following a remote program's output, including status and bells.
+	/// Irreversible: the mirror needs a fresh snapshot to show it again.
+	pub fn compact_mirror(&mut self) {
+		self.surfaces_reset();
+		self.tsp.inline_undo = None;
+		self.tsp.relayed_blobs = Vec::new();
+		self.tsp.missing_blobs = Vec::new();
+		self.gfx.main = Graphics::new();
+		self.gfx.alt = Graphics::new();
+		self.gfx.image_relay = graphics::ImageRelay::default();
+		self.gfx.rows.clear();
+		self.clear_history();
+		self.compact = true;
+		// Keep at most one grid height of recent output, not a second
+		// copy of command output in a lens, a fold or the pager.
+		self.config.lenses = None;
+		self.config.fold_long_output = false;
+		self.config.scrollback_pager_history_size = 0;
+		self.set_scrollback_lines(0);
+		self.touch();
+	}
+
+	/// Whether this mirror needs a new snapshot before showing documents.
+	#[must_use]
+	pub const fn is_compact_mirror(&self) -> bool {
+		self.compact
 	}
 
 	/// Identifies what [`Screen::runs`] reads at each line: the cells of the
