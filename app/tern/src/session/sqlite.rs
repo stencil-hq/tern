@@ -74,6 +74,9 @@ pub enum Area {
 	#[default]
 	#[op("structure")]
 	Structure,
+	/// Diagram: tables and their declared relationships.
+	#[op("diagram")]
+	Diagram,
 	/// Browse Data: one table's rows.
 	#[op("browse")]
 	Browse,
@@ -87,12 +90,16 @@ pub enum Area {
 
 impl Area {
 	/// Every area, in the switch's order.
-	pub const ALL: [Self; 4] = [Self::Structure, Self::Browse, Self::Execute, Self::Pragmas];
+	pub const ALL: [Self; 5] =
+		[Self::Structure, Self::Diagram, Self::Browse, Self::Execute, Self::Pragmas];
+	/// The main tabs understood by DB Browser for SQLite project files.
+	pub const DB4S: [Self; 4] = [Self::Structure, Self::Browse, Self::Execute, Self::Pragmas];
 
 	/// Its label in the switch.
 	pub const fn label(self) -> &'static str {
 		match self {
 			Self::Structure => "Structure",
+			Self::Diagram => "Diagram",
 			Self::Browse => "Browse",
 			Self::Execute => "Execute",
 			Self::Pragmas => "Pragmas",
@@ -104,6 +111,7 @@ impl Area {
 	pub const fn code(self) -> &'static str {
 		match self {
 			Self::Structure => "structure",
+			Self::Diagram => "diagram",
 			Self::Browse => "browse",
 			Self::Execute => "execute",
 			Self::Pragmas => "pragmas",
@@ -119,7 +127,7 @@ impl Area {
 	/// (`main_tabs`, `current_tab`).
 	pub const fn db4s(self) -> &'static str {
 		match self {
-			Self::Structure => "structure",
+			Self::Structure | Self::Diagram => "structure",
 			Self::Browse => "browser",
 			Self::Execute => "query",
 			Self::Pragmas => "pragmas",
@@ -128,7 +136,7 @@ impl Area {
 
 	/// The area DB4S main tab `name` is ([`Area::db4s`]).
 	pub fn from_db4s(name: &str) -> Option<Self> {
-		Self::ALL.into_iter().find(|a| a.db4s() == name)
+		Self::DB4S.into_iter().find(|a| a.db4s() == name)
 	}
 }
 
@@ -464,7 +472,7 @@ mod tests {
 		let back: SqliteBlock =
 			serde_json::from_str(&serde_json::to_string(&block).expect("save")).expect("load");
 		assert_eq!(back.startup, block.startup, "the daemon's request survives the structure");
-		for area in Area::ALL {
+		for area in Area::DB4S {
 			assert_eq!(Area::from_db4s(area.db4s()), Some(area));
 		}
 		assert_eq!(Area::from_db4s("query"), Some(Area::Execute));

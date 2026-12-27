@@ -18495,6 +18495,30 @@ vi = "Có. Không hỏi lại"
 zh-Hans = "是，不再询问"
 zh-Hant = "是，不再詢問"
 
+[sqlite.diagram.arrange]
+en = "Arrange tables"
+fr = "Réorganiser les tables"
+
+[sqlite.diagram.empty]
+en = "No tables to diagram"
+fr = "Aucune table à afficher"
+
+[sqlite.diagram.fit]
+en = "Fit diagram"
+fr = "Afficher tout le diagramme"
+
+[sqlite.diagram.title]
+en = "Diagram"
+fr = "Diagramme"
+
+[sqlite.diagram.zoom_in]
+en = "Zoom in"
+fr = "Zoom avant"
+
+[sqlite.diagram.zoom_out]
+en = "Zoom out"
+fr = "Zoom arrière"
+
 [sqlite.dialogs.a_table_from_csv_files]
 en = "A table from CSV files"
 ar = "جدول من ملفات CSV"

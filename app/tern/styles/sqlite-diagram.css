@@ -1,0 +1,218 @@
+/* SQLite blocks: the Schema Diagram area — a full-panel graph of tables and
+   their foreign-key links (view/sqlite/diagram.rs). Loaded after sqlite.css,
+   whose toolbar and area frame it builds on. */
+
+@layer defaults;
+
+@scope (.tn-sql) {
+	.sq-diagram {
+		flex-direction: column;
+		flex: 1;
+		min-height: 0;
+		position: relative;
+	}
+
+	/* toolbar: fit · zoom out · zoom in │ arrange */
+	.sq-dg-bar {
+		flex: none;
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		height: 38px;
+		padding: 0 8px;
+		box-shadow: inset 0 -1px 0 var(--l1);
+	}
+
+	/* the pan/zoom viewport */
+	.sq-dg-canvas {
+		flex: 1;
+		min-height: 0;
+		position: relative;
+		overflow: hidden;
+		touch-action: none;
+		outline: none;
+		cursor: grab;
+		&:active {
+			cursor: grabbing;
+		}
+		&:focus-visible {
+			box-shadow:
+				inset 0 0 0 1px var(--accent),
+				inset 0 0 0 4px var(--accent-border);
+		}
+	}
+
+	/* the transformed world: tables and edges live here */
+	.sq-dg-world {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+		transform-origin: 0 0;
+	}
+
+	/* edges: one path per foreign key, drawn under the cards */
+	.sq-dg-edges {
+		position: absolute;
+		left: 0;
+		top: 0;
+		overflow: visible;
+		pointer-events: none;
+		width: 100%;
+		height: 100%;
+	}
+	.sq-dg-edge {
+		fill: none;
+		stroke: var(--t3);
+		stroke-width: 1.5;
+	}
+
+	/* a table card */
+	.sq-dg-table {
+		position: absolute;
+		left: calc(var(--tx, 0) * 1px);
+		top: calc(var(--ty, 0) * 1px);
+		width: calc(var(--tw) * 1px);
+		height: calc(var(--th, 0) * 1px);
+		display: flex;
+		flex-direction: column;
+		background: var(--bg-4);
+		border-radius: var(--r-card);
+		box-shadow:
+			inset 0 0 0 1px var(--l2),
+			var(--card-shadow);
+		cursor: pointer;
+		user-select: none;
+		transition: box-shadow 0.15s var(--ease);
+		&:hover {
+			box-shadow:
+				inset 0 0 0 1px var(--l3),
+				var(--card-shadow);
+		}
+		&:focus-visible {
+			box-shadow:
+				inset 0 0 0 1px var(--accent),
+				0 0 0 4px var(--accent-border),
+				var(--card-shadow);
+		}
+	}
+
+	/* the table name header */
+	.sq-dg-t-head {
+		flex: none;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		height: calc(var(--hh) * 1px);
+		border: 0;
+		text-align: left;
+		padding: 0 10px;
+		box-shadow: inset 0 -1px 0 var(--l1);
+		border-radius: var(--r-card) var(--r-card) 0 0;
+		background: var(--bg-5);
+		.ico {
+			width: 13px;
+			height: 13px;
+			color: var(--t3);
+			flex: none;
+		}
+	}
+	.sq-dg-t-name {
+		font: 550 12.5px var(--sans);
+		letter-spacing: -0.003em;
+		color: var(--t1);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		text-box: trim-both cap alphabetic;
+	}
+
+	/* the column rows */
+	.sq-dg-t-body {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.sq-dg-t-row {
+		flex: none;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		height: calc(var(--rh) * 1px);
+		padding: 0 10px;
+		font: 400 12px var(--sans);
+		letter-spacing: -0.003em;
+		color: var(--t2);
+		white-space: nowrap;
+	}
+	.sq-dg-t-marks {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		width: 26px;
+		.ico {
+			width: 11px;
+			height: 11px;
+		}
+		.sq-dg-pk {
+			color: var(--warn-ink);
+		}
+		.sq-dg-fk {
+			color: var(--t3);
+		}
+	}
+	.sq-dg-t-col {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--t1);
+		text-box: trim-both cap alphabetic;
+	}
+	.sq-dg-t-ty {
+		flex: none;
+		max-width: 40%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--t3);
+		font-size: 11px;
+		text-box: trim-both cap alphabetic;
+	}
+
+	/* empty state: calm, centered, one glyph above the message */
+	.sq-dg-empty {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 12px;
+		pointer-events: none;
+	}
+	.sq-dg-empty-icon {
+		width: 32px;
+		height: 32px;
+		color: var(--t3);
+	}
+	.sq-dg-empty-t {
+		font: 400 13px var(--sans);
+		color: var(--t3);
+		max-width: 40ch;
+		text-align: center;
+		text-wrap: balance;
+	}
+}
+
+@scope (html.tn-phone .tn-sql) {
+	.sq-dg-bar {
+		height: 48px;
+		.sq-hb {
+			width: 44px;
+			height: 44px;
+		}
+	}
+}

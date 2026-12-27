@@ -160,7 +160,7 @@ pub fn crumbs(app: &Tern, id: u64) -> Option<Vec<Crumb>> {
 		return Some(vec![crumb(db), crumb(over)]);
 	}
 	match block.area {
-		Area::Execute => Some(vec![crumb(db)]),
+		Area::Diagram | Area::Execute => Some(vec![crumb(db)]),
 		Area::Pragmas => {
 			let mut levels = vec![crumb(db)];
 			if super::pragmas::phone_picking(app, id) {
@@ -212,7 +212,7 @@ fn pop_one(app: &mut Tern, id: u64) -> bool {
 	}
 	match area {
 		Area::Pragmas if super::pragmas::phone_pop(app, id) => true,
-		Area::Execute | Area::Pragmas => {
+		Area::Diagram | Area::Execute | Area::Pragmas => {
 			super::show_area(app, id, Area::Structure);
 			true
 		},
@@ -285,6 +285,7 @@ pub fn open_db_sheet(app: &mut Tern, id: u64) {
 	};
 	let writable = view.writable();
 	let open = view.is_open();
+	let diagram = open && !view.status.data_file;
 	let pending = view.status.dirty;
 	let pragmas = super::pragmas::phone_pending(view);
 	let logged = view.db.as_ref().map_or(0, |db| {
@@ -304,6 +305,19 @@ pub fn open_db_sheet(app: &mut Tern, id: u64) {
 		move |app, parts| {
 			let ui = &mut app.ui;
 			let g = phone_sheet::group(ui, parts.page, &tr!("sqlite.phone_query.database"));
+			if diagram {
+				Row::new(tr!("sqlite.diagram.title"))
+					.icon(Icon::Workflow)
+					.chevron()
+					.key("diagram")
+					.on_click(move |doc| {
+						crate::view::defer(doc, move |app| {
+							phone_sheet::close(app);
+							super::show_area(app, id, Area::Diagram);
+						});
+					})
+					.mount(ui, g);
+			}
 			let changed = match pragmas {
 				0 => String::new(),
 				n => tr!("sqlite.phone_query.n_changed", n = stencil_i18n::Arg::display(&n)),

@@ -1,5 +1,5 @@
 //! SQLite blocks: a pane holding a SQLite database — its structure, its
-//! data, SQL against it and its pragmas — among the terminals.
+//! diagram, data, SQL against it and its pragmas — among the terminals.
 //!
 //! The session keeps what each block holds and how it is arranged
 //! ([`SqliteBlock`]); every window mounting one owns its connection: an
@@ -15,11 +15,11 @@
 //!
 //! ```text
 //! .tn-pane.sqlite
-//!   .tn-head  [db] dir/name ● read-only  [Structure|Browse|Execute|Pragmas]  ⟲ ↶ Write ⌘S │ ✎ ▦ ⧉ ≡ [▦|<>] ⋯
+//!   .tn-head  [db] dir/name ● read-only  [Structure|Diagram|Browse|Execute|Pragmas]  ⟲ ↶ Write ⌘S │ ✎ ▦ ⧉ ≡ [▦|<>] ⋯
 //!   .tn-body
 //!     .tn-sql
 //!       .sq-main
-//!         .sq-areas      one area shown (structure, browse, execute, pragmas)
+//!         .sq-areas      one area shown (structure, diagram, browse, execute, pragmas)
 //!         .sq-sheet      Edit Cell | Plot | Schema, resizable (its width persists)
 //!       .sq-drawer       the SQL Log
 //!       .sq-state        opening, closed and error cards over the rest
@@ -56,6 +56,7 @@
 
 pub mod browse;
 pub mod cell;
+mod diagram;
 pub mod dialogs;
 pub mod execute;
 pub mod grid;
@@ -419,6 +420,8 @@ pub struct SqliteView {
 	log_path:         Option<String>,
 	/// The Database Structure area.
 	pub structure:    structure::StructureView,
+	/// The database diagram.
+	diagram:          diagram::DiagramView,
 	/// The Browse Data area.
 	pub browse:       browse::BrowseView,
 	/// The Execute SQL area.
@@ -687,6 +690,7 @@ pub(super) const SHEET: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/
 const BROWSE: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/sqlite-browse.css");
 const CELL: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/sqlite-cell.css");
 const COLUMNS: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/sqlite-columns.css");
+const DIAGRAM: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/sqlite-diagram.css");
 const DIALOGS: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/sqlite-dialogs.css");
 const EXECUTE: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/sqlite-execute.css");
 const PHONE: stencil_ui::Sheet = stencil_ui::sheet!("../../../styles/sqlite-phone.css");
@@ -697,6 +701,7 @@ pub(super) const SKINS: &[stencil_ui::Sheet] = &[
 	CELL,
 	stencil_ui::sheet!("../../../styles/sqlite-plot.css"),
 	COLUMNS,
+	DIAGRAM,
 	DIALOGS,
 	EXECUTE,
 	stencil_ui::sheet!("../../../styles/sqlite-structure.css"),
@@ -860,7 +865,14 @@ impl RetainedComponent for SqlitePane {
 			.options(
 				p.offered_areas
 					.iter()
-					.map(|a| (a.code().to_owned(), a.label().to_owned()))
+					.map(|a| {
+						let label = if *a == Area::Diagram {
+							tr!("sqlite.diagram.title").into_owned()
+						} else {
+							a.label().to_owned()
+						};
+						(a.code().to_owned(), label)
+					})
 					.collect(),
 			)
 			.value(p.area.code())
@@ -1253,6 +1265,8 @@ fn mount(
 	let (areas, sheet_body, drawer_body) = (slots.areas, slots.sheet_body, slots.drawer_body);
 	let structure = structure::mount(ui, areas, id);
 	follow_page(ui, structure.root, Area::Structure);
+	let diagram = diagram::mount(ui, areas, id);
+	follow_page(ui, diagram.root, Area::Diagram);
 	let browse = browse::mount(ui, areas, id);
 	follow_page(ui, browse.root, Area::Browse);
 	let execute = execute::mount(ui, areas, id, waker.clone());
@@ -1301,6 +1315,7 @@ fn mount(
 		file_changed: Arc::default(),
 		log_path: None,
 		structure,
+		diagram,
 		browse,
 		execute,
 		pragmas,
@@ -2421,7 +2436,7 @@ fn sync(app: &mut Tern, id: u64) {
 			run_keys = shortcut_caps(app, id, SqliteChord::Execute(Execute::Execute));
 			stop_title = execute::stop_title(app, id);
 		},
-		Area::Structure | Area::Pragmas => {},
+		Area::Structure | Area::Diagram | Area::Pragmas => {},
 	}
 	let log_keys = block.log_open.then(|| {
 		app.stage
@@ -2440,6 +2455,7 @@ fn sync(app: &mut Tern, id: u64) {
 		view.cell.apply_keys = apply_keys;
 		match block.area {
 			Area::Structure => structure::sync(ui, view, block, settings),
+			Area::Diagram => diagram::sync(ui, &mut view.diagram, &view.schema, view.schema_seq),
 			Area::Browse => {
 				view
 					.browse
@@ -2581,8 +2597,10 @@ pub fn show_area(app: &mut Tern, id: u64, area: Area) {
 		.map(|v| v.pane(&app.ui).areas);
 	let was_in = areas.is_some_and(|a| app.ui.focused_within(a).is_some());
 	app.session.set_sqlite_area(id, area);
-	app.session
-		.update_sqlite_project(id, |p| set_main_tab(p, area));
+	if area != Area::Diagram {
+		app.session
+			.update_sqlite_project(id, |p| set_main_tab(p, area));
+	}
 	app.render();
 	let Some(areas) = areas.filter(|_| was_in) else {
 		return;
@@ -2599,7 +2617,15 @@ pub fn show_area(app: &mut Tern, id: u64, area: Area) {
 				stencil_kit::focus::focus(&mut app.ui, list);
 			}
 		},
-		Area::Pragmas => focus_first(&mut app.ui, areas),
+		Area::Diagram | Area::Pragmas => focus_first(&mut app.ui, areas),
+	}
+}
+
+fn open_diagram_table(app: &mut Tern, id: u64, table: &ObjectId) {
+	if super::phone::on(app) {
+		phone::open_table(app, id, table);
+	} else {
+		browse::show_table(app, id, table);
 	}
 }
 
@@ -2607,7 +2633,7 @@ pub fn show_area(app: &mut Tern, id: u64, area: Area) {
 /// DB4S's main tabs are when the project has none listed.
 pub fn set_main_tab(project: &mut Project, area: Area) {
 	if project.main_tabs.is_empty() {
-		project.main_tabs = Area::ALL.iter().map(|a| a.db4s().to_owned()).collect();
+		project.main_tabs = Area::DB4S.iter().map(|a| a.db4s().to_owned()).collect();
 	}
 	let name = area.db4s();
 	let at = if let Some(at) = project.main_tabs.iter().position(|t| t == name) {
@@ -4224,7 +4250,7 @@ pub fn copy(app: &mut Tern, id: u64) -> bool {
 		Area::Structure => structure::copy(app, id),
 		Area::Browse => browse::copy(app, id),
 		Area::Execute => execute::copy(app, id),
-		Area::Pragmas => false,
+		Area::Diagram | Area::Pragmas => false,
 	}
 }
 
@@ -5094,6 +5120,35 @@ mod host_tests {
 		app.render();
 		until(&mut app, "the database to open", super::settled);
 		(dir, app, id)
+	}
+
+	#[test]
+	fn diagram_open_table_switches_to_that_tables_data() {
+		let (_dir, mut app, id) = shortcut_app([]);
+		super::world::Script::Exec(
+			"CREATE TABLE teams(id INTEGER PRIMARY KEY); CREATE TABLE members(id INTEGER PRIMARY \
+			 KEY, team_id INTEGER REFERENCES teams(id));"
+				.into(),
+		)
+		.run(&mut app)
+		.unwrap();
+		until(&mut app, "schema refresh", super::settled);
+		super::show_area(&mut app, id, Area::Diagram);
+		let members = app
+			.ui
+			.query_all(".sq-diagram.on .sq-dg-t-head")
+			.unwrap()
+			.into_iter()
+			.find(|&node| app.ui.text_content(node) == "members")
+			.expect("members table in the diagram");
+		assert!(app.ui.click(members));
+		app.drain_deferred();
+		let block = super::block_of(&app.session, id).unwrap();
+		assert_eq!(block.area, Area::Browse);
+		assert_eq!(
+			block.project.browse_tabs[block.project.current_browse_tab].table,
+			stencil_db::sqlite::ObjectId::main("members"),
+		);
 	}
 
 	#[test]

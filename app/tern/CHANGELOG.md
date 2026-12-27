@@ -15,6 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- **SQLite Diagram**: Explore tables and their foreign-key relationships on a zoomable canvas, then open a table to browse its data
 - **Copy working directory**: copy the focused pane's full path from the palette, its menu or a shortcut you set, or click the directory in the Native prompt
 - Relayout on close setting (Settings › General › Tabs and splits): re-arrange remaining blocks into an even layout when closing one leaves fewer than the set count (off by default)
 - **Markdown Contents**: jump between nested headings in Rendered or Source view and see which section you're editing
