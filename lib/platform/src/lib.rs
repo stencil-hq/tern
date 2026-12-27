@@ -249,12 +249,35 @@
 	target_os = "linux",
 	wasm
 )))]
-compile_error!("stencil-platform supports macOS, iOS, Android, Windows, Linux and wasm32 only");
+compile_error!(
+	"stencil-platform supports macOS, iOS, Android, HarmonyOS, Windows, Linux and wasm32 only"
+);
 
 mod accelerator;
 mod agent;
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+mod mobile;
+#[cfg(target_env = "ohos")]
+pub mod ohos;
+#[cfg(target_env = "ohos")]
+pub use ohos::{Host, Proxy, run};
+#[cfg(all(test, not(target_env = "ohos")))]
+#[path = "ohos/geometry.rs"]
+mod ohos_geometry;
+#[cfg(all(test, not(target_env = "ohos")))]
+#[path = "ohos/ime_test.rs"]
+mod ohos_ime;
+#[cfg(all(test, not(target_env = "ohos")))]
+#[path = "ohos/geometry_keyboard.rs"]
+mod ohos_keyboard;
+#[cfg(all(test, not(target_env = "ohos")))]
+#[path = "ohos/keys_layout.rs"]
+mod ohos_keys;
+#[cfg(all(test, not(target_env = "ohos")))]
+#[path = "ohos/refresh.rs"]
+mod ohos_refresh;
 // The Android host's field sync with its input connection, tested everywhere.
 #[cfg(all(test, not(target_os = "android")))]
 #[allow(dead_code, reason = "only its tests run off Android")]
@@ -269,7 +292,7 @@ mod associations;
 pub mod audio;
 #[cfg(feature = "camera")]
 pub mod camera;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 mod clipboard_png;
 #[cfg_attr(
 	target_os = "macos",
@@ -279,7 +302,7 @@ mod clipboard_png;
 	)
 )]
 mod conventions;
-#[cfg(any(target_os = "macos", target_os = "linux", windows, wasm))]
+#[cfg(any(target_os = "macos", linux_desktop, windows, wasm))]
 mod custom_cursor;
 mod dialog;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -289,7 +312,7 @@ mod webkit_encoding;
 // Shared libraries loaded at run time: the web engines, PulseAudio on Linux,
 // AAudio on Android.
 #[cfg(any(
-	all(target_os = "linux", any(feature = "webview", feature = "audio")),
+	all(linux_desktop, any(feature = "webview", feature = "audio")),
 	all(target_os = "android", feature = "audio"),
 	all(any(target_os = "macos", windows), feature = "webview")
 ))]
@@ -299,7 +322,7 @@ mod drawables;
 #[cfg(feature = "global-input")]
 mod global_input;
 mod helper;
-#[cfg(native)]
+#[cfg(all(native, not(target_env = "ohos")))]
 mod host_trash;
 mod identity;
 mod input;
@@ -325,7 +348,7 @@ mod ios_gesture;
 #[path = "ios/keys.rs"]
 mod ios_keys;
 // The iOS host's checks on pushed payloads, tested where its cipher is built.
-#[cfg(all(test, feature = "notifications", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(test, feature = "notifications", any(target_os = "macos", linux_desktop)))]
 #[allow(dead_code, reason = "only its tests run off iOS")]
 #[path = "ios/clear.rs"]
 mod ios_clear;
@@ -341,11 +364,11 @@ mod i18n;
 #[allow(dead_code, reason = "only its tests run off iOS")]
 #[path = "ios/reasons.rs"]
 mod ios_reasons;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 mod linux;
 // The Linux host's tray item (its dbusmenu layout and icon pixmaps), tested
 // everywhere.
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(all(test, not(linux_desktop)))]
 #[allow(dead_code, reason = "only its tests run off Linux")]
 #[path = "linux/tray/model.rs"]
 mod linux_tray_model;
@@ -361,11 +384,11 @@ mod power;
 pub mod secrets;
 #[cfg(feature = "share")]
 mod share;
-#[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, windows, target_os = "macos", linux_desktop))]
 mod window_commands;
 // The Linux host's CPU renderer setup; its discovery is tested everywhere.
-#[cfg(any(target_os = "linux", test))]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only its tests run off Linux"))]
+#[cfg(any(linux_desktop, test))]
+#[cfg_attr(not(linux_desktop), allow(dead_code, reason = "only its tests run off Linux"))]
 pub mod software_gl;
 #[cfg(feature = "sound")]
 mod sound;
@@ -382,9 +405,9 @@ mod wav;
 mod web;
 #[cfg(feature = "webview-drive")]
 mod webcall;
-#[cfg(all(feature = "webview", any(target_os = "macos", target_os = "linux", windows)))]
+#[cfg(all(feature = "webview", desktop))]
 mod webdrive;
-#[cfg(all(feature = "webview", any(target_os = "macos", target_os = "linux", windows)))]
+#[cfg(all(feature = "webview", desktop))]
 mod webengine;
 #[cfg(feature = "webview")]
 mod webview;
@@ -406,7 +429,7 @@ pub use accelerator::{AccelMods, Accelerator, AcceleratorError};
 /// The accessibility tree vocabulary of [`Host::update_accessibility`] and
 /// [`Event::AccessibilityAction`].
 pub use accesskit;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub use agent::repair_login_agent;
 pub use agent::{
 	Agent, AgentError, Daemon, agent_process, daemon_registered, login_agent_registered,
@@ -416,7 +439,7 @@ pub use agent::{
 pub use agent::{login_command, register_login_command, unregister_login_command};
 #[cfg(target_os = "android")]
 pub use android::{Host, Proxy};
-#[cfg(all(feature = "associations", target_os = "linux"))]
+#[cfg(all(feature = "associations", linux_desktop))]
 pub use associations::is_current as associations_current;
 #[cfg(all(feature = "associations", windows))]
 pub use associations::is_registered as associations_registered;
@@ -429,7 +452,7 @@ pub use associations::{
 	is_default_for_scheme, register as register_associations, unregister as unregister_associations,
 };
 pub use conventions::edits_text;
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 pub use custom_cursor::{image as cursor_image, set_cursor_rasterizer};
 pub use dialog::{
 	Contents, DialogId, DialogResponse, DialogResult, FileFilter, MessageBox, MessageKind,
@@ -447,7 +470,7 @@ pub use instance::claim_instance;
 pub use instance::single_instance;
 #[cfg(target_os = "ios")]
 pub use ios::{Host, Proxy, RowKey};
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub use linux::{
 	GpuDisplay, GpuSurface, Host, Proxy, Window, gpu_display, on_presentation_error, select_display,
 };
@@ -473,9 +496,11 @@ pub use stencil_input::{
 	DragOps, DropOp, EditCommand, Image, Key, Keymap, Modifiers, PencilAction, PencilGesture,
 	Pointer, PointerButton, PointerType, ScrollPhase, SwipeDirection, register_cursor,
 };
-#[cfg(not(target_os = "android"))]
+#[cfg(any(test, not(any(target_os = "android", target_env = "ohos"))))]
 pub(crate) use stencil_math::DRect;
-pub(crate) use stencil_math::{DSize, DVec2};
+#[cfg(not(target_env = "ohos"))]
+pub(crate) use stencil_math::DSize;
+pub(crate) use stencil_math::DVec2;
 pub use stencil_math::{Rect, Size, Vec2};
 #[cfg(any(target_os = "macos", windows))]
 pub use system::OpenTarget;
@@ -896,7 +921,7 @@ pub(crate) fn refreshes_per_frame(display_hz: f64, hz: Option<f64>) -> u32 {
 /// period). Counting the next frame from there instead of from `start` keeps
 /// timer wake-up latency from adding up frame after frame (half a
 /// millisecond a frame turns 60 Hz into 58 fps).
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+#[cfg(any(test, linux_desktop, target_os = "macos"))]
 pub(crate) fn refresh_slot(last: f64, start: f64, period: f64) -> f64 {
 	if !last.is_finite() || !period.is_finite() || period <= 0.0 || start < last {
 		return start;
@@ -906,20 +931,41 @@ pub(crate) fn refresh_slot(last: f64, start: f64, period: f64) -> f64 {
 
 /// Main-thread frame spacing on hosts whose display callback may run even
 /// when the next frame is not due. All times are seconds on the host clock.
-#[cfg(any(test, target_os = "macos", target_os = "ios", target_os = "android", wasm))]
+#[cfg(any(
+	test,
+	target_os = "macos",
+	target_os = "ios",
+	target_os = "android",
+	target_env = "ohos",
+	wasm
+))]
 pub(crate) struct FrameGate {
 	limit: std::cell::Cell<Option<f64>>,
 	last:  std::cell::Cell<f64>,
 }
 
-#[cfg(any(test, target_os = "macos", target_os = "ios", target_os = "android", wasm))]
+#[cfg(any(
+	test,
+	target_os = "macos",
+	target_os = "ios",
+	target_os = "android",
+	target_env = "ohos",
+	wasm
+))]
 impl Default for FrameGate {
 	fn default() -> Self {
 		Self { limit: None.into(), last: f64::NEG_INFINITY.into() }
 	}
 }
 
-#[cfg(any(test, target_os = "macos", target_os = "ios", target_os = "android", wasm))]
+#[cfg(any(
+	test,
+	target_os = "macos",
+	target_os = "ios",
+	target_os = "android",
+	target_env = "ohos",
+	wasm
+))]
 impl FrameGate {
 	const fn limit(&self) -> Option<f64> {
 		self.limit.get()
@@ -950,7 +996,7 @@ impl FrameGate {
 /// the one before it returned, or under a frame cap `1 / cap` seconds after
 /// the one before it started, counted on the cap's grid
 /// ([`refresh_slot`]). Host clock seconds.
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+#[cfg(any(test, linux_desktop, target_os = "macos"))]
 pub(crate) struct Unpaced {
 	/// The cap's grid point the last frame started on.
 	last:     std::cell::Cell<f64>,
@@ -959,14 +1005,14 @@ pub(crate) struct Unpaced {
 	previous: std::cell::Cell<Option<f64>>,
 }
 
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+#[cfg(any(test, linux_desktop, target_os = "macos"))]
 impl Default for Unpaced {
 	fn default() -> Self {
 		Self { last: f64::NEG_INFINITY.into(), previous: None.into() }
 	}
 }
 
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+#[cfg(any(test, linux_desktop, target_os = "macos"))]
 impl Unpaced {
 	/// Seconds between frames under the cap `limit` (0: uncapped).
 	fn period(limit: Option<f64>) -> f64 {
@@ -1047,15 +1093,15 @@ pub trait App: 'static {
 	/// the last one started, so drain all pending work, not one item.
 	fn wake(&mut self, _host: &mut Host) {}
 
-	/// Android: the system is destroying the window (the app left the
-	/// screen); drop the GPU surface. No frame is drawn until
+	/// On Android and `HarmonyOS`, drop the GPU surface when the system
+	/// destroys the window. No frame is drawn until
 	/// [`surface_created`](Self::surface_created).
-	#[cfg(target_os = "android")]
+	#[cfg(any(target_os = "android", target_env = "ohos"))]
 	fn surface_destroyed(&mut self, _host: &mut Host) {}
 
-	/// Android: a new window replaced the one destroyed; create the GPU
-	/// surface again. [`resized`](Self::resized) and a frame follow.
-	#[cfg(target_os = "android")]
+	/// On Android and `HarmonyOS`, a new window replaced the old one. Create
+	/// the GPU surface again. [`resized`](Self::resized) and a frame follow.
+	#[cfg(any(target_os = "android", target_env = "ohos"))]
 	fn surface_created(&mut self, _host: &mut Host) {}
 }
 
@@ -1083,7 +1129,7 @@ pub fn launch_mark(name: &'static str) {
 	}
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 thread_local! {
 	/// What [`before_exit`] queued, in order.
 	static EXIT_WORK: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> =
@@ -1099,13 +1145,13 @@ thread_local! {
 /// runs meanwhile, so the freeze watchdog times none. Queued work runs in
 /// order, once; work queued where [`run`] never ends (a headless run, a
 /// test) never runs.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 pub fn before_exit(work: impl FnOnce() + 'static) {
 	EXIT_WORK.with_borrow_mut(|queued| queued.push(Box::new(work)));
 }
 
 /// Runs what [`before_exit`] queued on this thread, taking it.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 pub(crate) fn finish_exit_work() {
 	let queued = EXIT_WORK.with_borrow_mut(std::mem::take);
 	for work in queued {
@@ -1154,7 +1200,7 @@ pub fn run(options: WindowOptions, app: impl App) -> ! {
 /// the X server at `$DISPLAY` (see [`gpu_display`]). `Host::open_window`
 /// opens further windows. Must be called on the main thread; never returns
 /// (exits with status 1 when no display server is reachable).
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn run(options: WindowOptions, app: impl App) -> ! {
 	linux::run(&options, Box::new(app))
 }

@@ -64,9 +64,13 @@ pub fn double_click_time() -> Duration {
 	{
 		crate::win::double_click_time()
 	}
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	{
 		Duration::from_secs_f64(crate::linux::MULTI_CLICK.interval)
+	}
+	#[cfg(target_env = "ohos")]
+	{
+		Duration::from_secs_f64(crate::ohos::MULTI_CLICK.interval)
 	}
 	#[cfg(target_os = "android")]
 	{
@@ -277,7 +281,7 @@ pub enum HapticOutcome {
 
 /// macOS (AppKit's three trackpad patterns) and the hosts without haptics;
 /// the iOS and Android hosts define their own.
-#[cfg(hosts)]
+#[cfg(any(hosts, target_env = "ohos"))]
 impl crate::Host {
 	/// Reports backend capability without triggering haptics. AppKit cannot
 	/// detect unavailable hardware through its public feedback API; other
@@ -626,7 +630,7 @@ impl Clipboard for Host {
 		self.clipboard_flavors(types)
 	}
 
-	#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+	#[cfg(desktop)]
 	fn detach(&self) -> Option<Box<dyn Clipboard + Send>> {
 		Some(self.clipboard_reader())
 	}

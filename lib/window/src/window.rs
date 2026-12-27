@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use stencil_platform::ClipboardData;
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", windows))]
 use stencil_platform::menu;
@@ -15,7 +15,7 @@ use stencil_platform::{
 	WindowOptions,
 };
 use stencil_thread::Wake;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use stencil_ui::WindowCorners;
 use stencil_ui::{
 	Document, InputEvent, PointerButton, PointerSample, Preferences, a11y,
@@ -46,14 +46,14 @@ const LATE_RETRY_SECS: f64 = 1.0 / 60.0;
 
 /// How long after an unpaced frame that could not draw (no drawable free,
 /// or the GPU behind) the next one looks again ([`RenderOptions::paced`] off).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", linux_desktop))]
 const UNPACED_RETRY_SECS: f64 = 0.000_3;
 
 /// How long unpaced frames hold their tick while they cannot draw
 /// ([`unpaced_hold`]): a frame later than that ticks anyway, so the app's
 /// timers and animations run as often as on a 60 Hz display; it looks
 /// again every [`UNPACED_RETRY_SECS`].
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos", linux_desktop))]
 const UNPACED_HOLD_SECS: f64 = 1.0 / 60.0;
 
 /// Whether an unpaced frame at `now` holds its tick: not when `ready` (a
@@ -61,7 +61,7 @@ const UNPACED_HOLD_SECS: f64 = 1.0 / 60.0;
 /// counting from the first frame that could not draw (`since`), until it
 /// held [`UNPACED_HOLD_SECS`]: that frame ticks anyway (and draws or defers
 /// as a paced one would), and the next hold counts from it.
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos", linux_desktop))]
 fn unpaced_hold(since: &mut Option<f64>, now: f64, ready: bool) -> bool {
 	if ready {
 		*since = None;
@@ -154,6 +154,8 @@ pub struct DocWindow<D: Doc> {
 	/// Swapchain on the window (from [`PlatformApp::attached`] on, or before
 	/// it on Linux: `presenting`).
 	surface:                Option<Surface>,
+	#[cfg(target_env = "ohos")]
+	restore_attempts:       u8,
 	/// The surface may not show the document's last frame: before the first
 	/// frame, after a resize, and after a frame that did not present. While
 	/// it does and nothing changed, frames neither paint nor render.
@@ -237,11 +239,11 @@ pub struct DocWindow<D: Doc> {
 	integrated:             bool,
 	/// The host's window corner radius (pt) last seen (Linux client-side
 	/// frames).
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	corners:                f64,
 	/// The corner radius the document is clipped to: the host's, when the
 	/// swapchain could turn translucent for the transparent corners, else 0.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	rounded:                f32,
 	/// Host clock (s) at attach; app time is ms since then.
 	start:                  f64,
@@ -261,7 +263,7 @@ pub struct DocWindow<D: Doc> {
 	pub(crate) emulated:    crate::Emulation,
 	/// The windows the extensions opened beside this one
 	/// ([`Driver::open`](crate::Driver::open)), by name: they close with it.
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(desktop)]
 	pub(crate) opened:      Vec<(&'static str, stencil_platform::Window)>,
 	/// Host state last pushed.
 	synced:                 HostSync,
@@ -304,15 +306,15 @@ pub struct DocWindow<D: Doc> {
 	/// The user's cap as last set on the host.
 	frame_limit:            Option<u32>,
 	/// [`RenderOptions::paced`] as last asked of the host.
-	#[cfg(any(target_os = "macos", target_os = "linux"))]
+	#[cfg(any(target_os = "macos", linux_desktop))]
 	paced_asked:            bool,
 	/// Whether frames wait for the display, as the host answered (Wayland
 	/// keeps them paced either way).
-	#[cfg(any(target_os = "macos", target_os = "linux"))]
+	#[cfg(any(target_os = "macos", linux_desktop))]
 	paced:                  bool,
 	/// Since when (host seconds) unpaced frames hold their tick for a
 	/// drawable or the GPU ([`unpaced_hold`]).
-	#[cfg(any(target_os = "macos", target_os = "linux"))]
+	#[cfg(any(target_os = "macos", linux_desktop))]
 	unpaced_hold:           Option<f64>,
 	/// The display link's cap as last set ([`Host::set_frame_rate`]).
 	#[cfg(target_os = "macos")]
@@ -337,7 +339,7 @@ pub struct DocWindow<D: Doc> {
 	/// document's ([`Extension::menu`](crate::Extension::menu)): drawn by
 	/// the extensions on Linux, the host's on macOS and Windows. Its row
 	/// goes to it.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(desktop)]
 	extension_menu:         Option<usize>,
 }
 
@@ -444,7 +446,7 @@ impl Drop for Told {
 /// named `name` for the control protocol's `target`, on the GPU device of the
 /// process's windows; call from a [`Doc`] hook that has the [`Host`] (macOS,
 /// Linux, Windows).
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 pub fn open<D: Doc>(
 	host: &mut Host,
 	doc: D,
@@ -460,7 +462,7 @@ pub fn open<D: Doc>(
 /// [`open`] for another window of the app itself (a New Window command): its
 /// world commands and `state` run on it, as on the main window, when its
 /// document hands it a control line ([`Doc::control`]).
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 pub fn open_app<A: crate::App>(
 	host: &mut Host,
 	app: A,
@@ -490,7 +492,7 @@ pub fn shown(options: &WindowOptions) -> WindowOptions {
 }
 
 /// The GPU device of the process's windows, for another one.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(desktop)]
 fn shared_gpu() -> Rc<Gpu> {
 	GPU.with_borrow(std::rc::Weak::upgrade)
 		.expect("a window exists")
@@ -911,7 +913,7 @@ impl<D: Doc> DocWindow<D> {
 	/// ([`App::extensions`](crate::App::extensions)): another window
 	/// ([`open`]) or the web build's canvas (`web::mount`). An app's main
 	/// window boots through its `App` only.
-	#[cfg(any(target_os = "macos", target_os = "linux", windows, wasm))]
+	#[cfg(any(target_os = "macos", linux_desktop, windows, wasm))]
 	pub(crate) fn new(
 		gpu: Rc<Gpu>,
 		doc: Box<D>,
@@ -935,7 +937,7 @@ impl<D: Doc> DocWindow<D> {
 		GPU.with_borrow_mut(|shared| {
 			if shared.strong_count() == 0 {
 				*shared = Rc::downgrade(&gpu);
-				#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+				#[cfg(desktop)]
 				crate::cursors::install(&gpu);
 			}
 		});
@@ -958,7 +960,7 @@ impl<D: Doc> DocWindow<D> {
 		let setup = scope.end().map_or_else(Setup::Failed, |()| Setup::Pending);
 		// macOS, Linux and Windows make a bare window translucent; elsewhere
 		// it is a frameless opaque one.
-		let translucent = if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
+		let translucent = if cfg!(desktop) {
 			options.translucent()
 		} else {
 			options.material.is_some()
@@ -967,6 +969,8 @@ impl<D: Doc> DocWindow<D> {
 			gpu,
 			renderer,
 			surface: None,
+			#[cfg(target_env = "ohos")]
+			restore_attempts: 0,
 			stale: true,
 			#[cfg(target_os = "macos")]
 			sync_backing: false,
@@ -994,9 +998,9 @@ impl<D: Doc> DocWindow<D> {
 			transparent: translucent,
 			backdrop: Backdrop::Material,
 			integrated: options.chrome.is_switchable(),
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			corners: 0.0,
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			rounded: 0.0,
 			start: 0.0,
 			now: 0.0,
@@ -1005,7 +1009,7 @@ impl<D: Doc> DocWindow<D> {
 			applied: None,
 			#[cfg(native)]
 			emulated: crate::Emulation::default(),
-			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+			#[cfg(desktop)]
 			opened: Vec::new(),
 			synced: HostSync::default(),
 			extensions,
@@ -1024,11 +1028,11 @@ impl<D: Doc> DocWindow<D> {
 			input_at: f64::NEG_INFINITY,
 			drawn_at: None,
 			frame_limit: None,
-			#[cfg(any(target_os = "macos", target_os = "linux"))]
+			#[cfg(any(target_os = "macos", linux_desktop))]
 			paced_asked: true,
-			#[cfg(any(target_os = "macos", target_os = "linux"))]
+			#[cfg(any(target_os = "macos", linux_desktop))]
 			paced: true,
-			#[cfg(any(target_os = "macos", target_os = "linux"))]
+			#[cfg(any(target_os = "macos", linux_desktop))]
 			unpaced_hold: None,
 			#[cfg(target_os = "macos")]
 			display_hz: None,
@@ -1039,7 +1043,7 @@ impl<D: Doc> DocWindow<D> {
 			#[cfg(native)]
 			state: None,
 			opens: Vec::new(),
-			#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+			#[cfg(desktop)]
 			extension_menu: None,
 		}
 	}
@@ -1056,7 +1060,7 @@ impl<D: Doc> DocWindow<D> {
 	/// Presents with `surface`, made on the window this attaches to with
 	/// the window's device ([`checked_surface`]), instead of making its own
 	/// as it attaches.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	#[must_use]
 	pub(crate) fn presenting(mut self, surface: Surface) -> Self {
 		self.surface = Some(surface);
@@ -1100,7 +1104,7 @@ impl<D: Doc> DocWindow<D> {
 	/// are told ([`GpuPolicy::refused`](crate::GpuPolicy::refused)). A window
 	/// that can't close (iOS, Android, the web) stays, drawing nothing.
 	#[cfg_attr(
-		not(any(target_os = "macos", target_os = "linux", windows)),
+		not(desktop),
 		expect(clippy::needless_pass_by_ref_mut, reason = "only a desktop window closes")
 	)]
 	fn refuse(&mut self, host: &mut Host, error: &stencil_ui::gfx::Error) {
@@ -1115,7 +1119,7 @@ impl<D: Doc> DocWindow<D> {
 		self.held = None;
 		self.told = None;
 		let refusal = Refusal::of(error);
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		if refusal == Refusal::Failed {
 			crate::gpu_recovery::failed_setup();
 		}
@@ -1126,9 +1130,11 @@ impl<D: Doc> DocWindow<D> {
 		for wake in wakes {
 			wake.wake();
 		}
-		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+		#[cfg(target_env = "ohos")]
+		stencil_platform::ohos::startup_failed();
+		#[cfg(desktop)]
 		host.close();
-		#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+		#[cfg(not(desktop))]
 		let _ = host;
 	}
 
@@ -1217,7 +1223,7 @@ impl<D: Doc> DocWindow<D> {
 	/// with alpha, so it turns translucent while they are (and opaque again
 	/// after, unless the window has a material). Without a translucent
 	/// swapchain the corners stay square.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	fn sync_corners(&mut self, host: &Host) {
 		let radius = host.window_radius();
 		if self.corners == radius {
@@ -1239,7 +1245,7 @@ impl<D: Doc> DocWindow<D> {
 	/// The frame's clear color for `clear`, the window's background: with
 	/// rounded corners the document fills and clips to the rounded viewport
 	/// with it and the corners outside clear transparent.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	fn round_corners(&mut self, host: &Host, clear: Rgba) -> Rgba {
 		self.sync_corners(host);
 		let corners =
@@ -1287,7 +1293,7 @@ impl<D: Doc> DocWindow<D> {
 		self.sync_locale();
 		// Elsewhere there is no primary selection to paste: `push` drops the
 		// request.
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		self.paste_primary(host);
 		// App sync drains actions deferred by document handlers. Collect the
 		// resulting focus, IME and drag requests while this input is still
@@ -1347,9 +1353,9 @@ impl<D: Doc> DocWindow<D> {
 			return;
 		}
 		self.transparent = transparent;
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		let alpha = transparent || self.corners > 0.0;
-		#[cfg(not(target_os = "linux"))]
+		#[cfg(not(linux_desktop))]
 		let alpha = transparent;
 		if let Some(surface) = &mut self.surface {
 			surface.set_opaque(&self.gpu, !alpha);
@@ -1368,7 +1374,7 @@ impl<D: Doc> DocWindow<D> {
 	/// without one, the desktop did ([`Host::middle_paste`]). The selection is
 	/// read off the UI thread (another client's answers when it will): its
 	/// text is pasted by the sync after it was read.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	fn paste_primary(&mut self, host: &mut Host) {
 		for text in crate::clipboard::take_primary(self.doc.ui()) {
 			let primary = ClipboardData { text: Some(text), ..ClipboardData::default() };
@@ -1400,12 +1406,12 @@ impl<D: Doc> DocWindow<D> {
 	#[cfg(any(target_os = "linux", target_os = "android"))]
 	fn sync_drawn_menu(&mut self, host: &mut Host) {
 		if let Some(ended) = self.extensions.popup_ended(self.doc.ui()) {
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			self.drawn_menu_ended(host, ended.chosen);
-			#[cfg(target_os = "android")]
+			#[cfg(any(target_os = "android", target_env = "ohos"))]
 			host.end_drawn_menu(ended.chosen);
 		}
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		if let Some((owner, asked, at)) = self.extensions.menu() {
 			let rows = menu::resolve(&asked, Target::Linux, &self.title);
 			self.end_drawn_menu(host);
@@ -1421,7 +1427,7 @@ impl<D: Doc> DocWindow<D> {
 		let open = match menus.take_request() {
 			None => return,
 			// The document's menu is not the one showing.
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			Some(Request::Close) if self.extension_menu.is_some() => return,
 			Some(Request::Close) => None,
 			Some(Request::Open(popup)) => {
@@ -1431,7 +1437,7 @@ impl<D: Doc> DocWindow<D> {
 		self.end_drawn_menu(host);
 		if let Some((rows, at)) = open {
 			if self.extensions.popup(self.doc.ui(), rows, at) {
-				#[cfg(target_os = "linux")]
+				#[cfg(linux_desktop)]
 				host.set_drawn_menu(true);
 			} else {
 				host.end_drawn_menu(None);
@@ -1446,9 +1452,9 @@ impl<D: Doc> DocWindow<D> {
 	#[cfg(any(target_os = "linux", target_os = "android"))]
 	fn end_drawn_menu(&mut self, host: &mut Host) {
 		if self.extensions.close_popup(self.doc.ui()) {
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			self.drawn_menu_ended(host, None);
-			#[cfg(target_os = "android")]
+			#[cfg(any(target_os = "android", target_env = "ohos"))]
 			host.end_drawn_menu(None);
 		}
 	}
@@ -1458,7 +1464,7 @@ impl<D: Doc> DocWindow<D> {
 	/// ([`Extension::menu_ended`](crate::Extension::menu_ended)); the
 	/// document's menu ends through the host, whose `MenuClosed` (and the
 	/// row's action) follows.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	fn drawn_menu_ended(&mut self, host: &mut Host, chosen: Option<menu::Command>) {
 		host.set_drawn_menu(false);
 		if let Some(owner) = self.extension_menu.take() {
@@ -1612,7 +1618,7 @@ impl<D: Doc> DocWindow<D> {
 		}
 		if let Event::PointerDown { pos, button, mods, clicks, pointer } = event
 			&& (button == PointerButton::Primary
-				|| cfg!(target_os = "linux") && button == PointerButton::Secondary)
+				|| cfg!(linux_desktop) && button == PointerButton::Secondary)
 			&& self.doc.ui().drag_region_at(pos.x, pos.y)
 		{
 			let (x, y) = (pos.x, pos.y);
@@ -1629,7 +1635,7 @@ impl<D: Doc> DocWindow<D> {
 			}
 			// Linux title bars drawn by the app: a right-click opens the
 			// compositor's window menu.
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			if button == PointerButton::Secondary {
 				host.show_window_menu(pos);
 				return true;
@@ -1727,7 +1733,7 @@ impl<D: Doc> DocWindow<D> {
 		}
 		let presented = match source {
 			FrameSource::Drawn => self.renderer.present_with(&self.gpu, surface, || {
-				#[cfg(target_os = "linux")]
+				#[cfg(linux_desktop)]
 				if web {
 					host.flush_webviews();
 				}
@@ -1742,6 +1748,10 @@ impl<D: Doc> DocWindow<D> {
 		};
 		// Not on screen: the next frame renders again, changed or not.
 		self.stale = presented != Presented::Shown;
+		#[cfg(target_env = "ohos")]
+		if !self.stale {
+			self.restore_attempts = 0;
+		}
 		#[cfg(target_os = "macos")]
 		if self.sync_backing && !self.stale {
 			self.sync_backing = false;
@@ -1754,7 +1764,7 @@ impl<D: Doc> DocWindow<D> {
 			#[cfg(native)]
 			host.proxy().wake();
 		}
-		#[cfg(target_os = "android")]
+		#[cfg(any(target_os = "android", target_env = "ohos"))]
 		host.startup_frame(presented == Presented::Shown);
 		if presented == Presented::Late {
 			self.perf.deferred();
@@ -1794,7 +1804,7 @@ impl<D: Doc> DocWindow<D> {
 	fn device_lost(&mut self) -> bool {
 		if !self.lost && self.gpu.lost() {
 			self.lost = true;
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			crate::gpu_recovery::failed_setup();
 			let reason = self.gpu.lost_reason();
 			tracing::error!(
@@ -1883,7 +1893,12 @@ impl<D: Doc> DocWindow<D> {
 		// afterward would join the just-scheduled courier submission here.
 		trim(&mut self.renderer, &self.gpu, &mut self.short_of_memory, host);
 		if let Some(Prepared { scale, clear, web, now: painted_at }) = scene {
-			let source = if cfg!(any(target_os = "android", target_os = "ios", target_os = "macos")) {
+			let source = if cfg!(any(
+				target_os = "android",
+				target_env = "ohos",
+				target_os = "ios",
+				target_os = "macos"
+			)) {
 				FrameSource::Scene { scale, clear }
 			} else {
 				let (scene, glyphs) = ui.last_frame();
@@ -1980,11 +1995,11 @@ impl<D: Doc> DocWindow<D> {
 	)]
 	fn turn(&mut self, host: &mut Host) {
 		if matches!(self.setup, Setup::Done) && self.perf.turn() {
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			crate::gpu_recovery::interactive();
 			#[cfg(desktop)]
 			stencil_trace::freeze::watch();
-			#[cfg(all(target_os = "linux", target_env = "gnu"))]
+			#[cfg(all(linux_desktop, target_env = "gnu"))]
 			{
 				// Once per process: the heap is the process's, not the window's.
 				static TRIMMED: std::sync::Once = std::sync::Once::new();
@@ -2062,10 +2077,12 @@ impl<D: Doc> DocWindow<D> {
 	/// do it ([`PlatformApp::wake`], which needs no frame).
 	fn trim_unseen(&mut self, host: &mut Host) {
 		self.trim_waits = false;
-		// Android also runs none without a surface or with empty content.
+		// These hosts also run no frames without a surface or with empty content.
 		#[cfg(target_os = "android")]
 		let frames = host.drawable();
-		#[cfg(not(target_os = "android"))]
+		#[cfg(target_env = "ohos")]
+		let frames = host.can_present();
+		#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 		let frames = on_screen(host);
 		if frames || self.device_lost() {
 			self.left_screen = false;
@@ -2266,9 +2283,20 @@ impl<D: Doc> DocWindow<D> {
 	}
 }
 
+#[cfg(any(target_os = "android", target_env = "ohos"))]
+fn mobile_surface(gpu: &Gpu, host: &Host) -> Result<Surface, stencil_ui::gfx::Error> {
+	#[cfg(target_os = "android")]
+	let create = Surface::from_android_window;
+	#[cfg(target_env = "ohos")]
+	let create = Surface::from_ohos_window;
+	// SAFETY: surface_destroyed drops the surface before the host releases the
+	// window.
+	unsafe { create(gpu, host.native_window()) }
+}
+
 /// A surface of `gpu` on the window `host` shows: its Wayland surface or X
 /// window, unconfigured.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 fn linux_surface(gpu: &Gpu, host: &Host) -> Result<Surface, stencil_ui::gfx::Error> {
 	match host.gpu_surface() {
 		// SAFETY: the connection lives for the process. The host's gate
@@ -2294,7 +2322,7 @@ fn linux_surface(gpu: &Gpu, host: &Host) -> Result<Surface, stencil_ui::gfx::Err
 ///
 /// # Errors
 /// The device's, when it cannot make the surface or its swapchain.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn checked_surface(
 	gpu: &Gpu,
 	host: &Host,
@@ -2339,15 +2367,13 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		let surface = unsafe { Surface::from_hwnd(&self.gpu, host.hwnd()) };
 		// The app's main window comes with the surface its launch checked
 		// (`crate::boot`).
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		let surface = match self.surface.take() {
 			Some(surface) => Ok(surface),
 			None => linux_surface(&self.gpu, host),
 		};
-		#[cfg(target_os = "android")]
-		// SAFETY: the activity's window lives until `surface_destroyed`, which
-		// drops the surface first.
-		let surface = unsafe { Surface::from_android_window(&self.gpu, host.native_window()) };
+		#[cfg(any(target_os = "android", target_env = "ohos"))]
+		let surface = mobile_surface(&self.gpu, host);
 		#[cfg(wasm)]
 		let surface = Surface::from_canvas(&self.gpu, host.canvas());
 		let surface = surface.map(|mut surface| {
@@ -2384,7 +2410,7 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 			// Wayland ends touchpad scrolls at `axis_stop` without momentum,
 			// and UIKit an iPad trackpad's when the fingers lift: the document
 			// coasts them on.
-			kinetic_wheel:     cfg!(any(target_os = "linux", target_os = "ios")),
+			kinetic_wheel:     cfg!(any(linux_desktop, target_os = "ios")),
 			// Apple Pencil and Android styluses draw right on the screen: they
 			// scroll and tap as fingers do.
 			direct_pens:       cfg!(not(hosts)),
@@ -2402,7 +2428,7 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 			// platform's look.
 			selection_handles: if cfg!(target_os = "ios") {
 				stencil_ui::SelectionHandles::Lollipop
-			} else if cfg!(target_os = "android") {
+			} else if cfg!(any(target_os = "android", target_env = "ohos")) {
 				stencil_ui::SelectionHandles::Teardrop
 			} else {
 				stencil_ui::SelectionHandles::None
@@ -2449,23 +2475,30 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		host.request_frame();
 	}
 
-	#[cfg(target_os = "android")]
+	#[cfg(any(target_os = "android", target_env = "ohos"))]
 	fn surface_destroyed(&mut self, _host: &mut Host) {
 		self.surface = None;
+		#[cfg(target_env = "ohos")]
+		{
+			self.restore_attempts = 0;
+		}
 	}
 
-	#[cfg(target_os = "android")]
+	#[cfg(any(target_os = "android", target_env = "ohos"))]
 	fn surface_created(&mut self, host: &mut Host) {
 		if matches!(self.setup, Setup::Refused) {
 			return;
 		}
-		// SAFETY: as in `attached`.
-		match unsafe { Surface::from_android_window(&self.gpu, host.native_window()) } {
+		match mobile_surface(&self.gpu, host) {
 			Ok(surface) => {
 				self.surface = Some(surface);
 				self.stale = true;
 			},
-			Err(err) => tracing::error!(%err, "cannot create the window surface again"),
+			Err(err) => {
+				tracing::error!(%err, "cannot create the window surface again");
+				#[cfg(target_env = "ohos")]
+				host.request_frame_after(LATE_RETRY_SECS);
+			},
 		}
 	}
 
@@ -2483,13 +2516,15 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		self.frame_state.invalidate();
 		self.doc.ui().set_viewport(size.w, size.h, scale as f32);
 		let scope = self.setup_scope();
+		#[cfg(target_env = "ohos")]
+		let mut configure_error = None;
 		if let Some(surface) = &mut self.surface {
 			#[cfg(target_os = "macos")]
 			if host.take_backing_change() {
 				self.sync_backing = true;
 				surface.reset_backing();
 			}
-			#[cfg(not(target_os = "android"))]
+			#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 			{
 				let px = |v: f64| (v * scale).round() as u32;
 				// The surface runs on under the right safe-area inset; the
@@ -2503,23 +2538,42 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 				// On Linux the same size would only make the swapchain anew:
 				// the window's state changed, or its launch configured it
 				// ([`checked_surface`]).
-				if !cfg!(target_os = "linux") || surface.size() != (width, height) {
+				if !cfg!(linux_desktop) || surface.size() != (width, height) {
 					surface.configure(&self.gpu, width, height);
 				}
 			}
-			#[cfg(target_os = "android")]
+			#[cfg(any(target_os = "android", target_env = "ohos"))]
 			{
 				let [width, height] = host.surface_size();
 				surface.set_content_rect(host.content_rect());
+				#[cfg(target_os = "android")]
 				if surface.size() != (width, height) {
 					surface.configure(&self.gpu, width, height);
+				}
+				#[cfg(target_env = "ohos")]
+				if surface.size() != (width, height) && !surface.lost() {
+					if scope.is_some() {
+						// Keep surface loss separate from concurrent setup faults.
+						configure_error = surface.try_configure(&self.gpu, width, height).err();
+					} else {
+						surface.configure(&self.gpu, width, height);
+					}
 				}
 			}
 		}
 		if !self.setup_ok(host, scope) {
 			return;
 		}
-		#[cfg(target_os = "linux")]
+		#[cfg(target_env = "ohos")]
+		if self.surface.as_ref().is_some_and(Surface::lost) && !self.gpu.lost() {
+			self.surface = None;
+			host.request_frame_after(LATE_RETRY_SECS);
+			return;
+		} else if let Some(error) = configure_error {
+			self.refuse(host, &error);
+			return;
+		}
+		#[cfg(linux_desktop)]
 		self.sync_corners(host);
 		self.sync_inset(host);
 	}
@@ -2529,6 +2583,24 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		let _turn = stencil_trace::freeze::turn();
 		if matches!(self.setup, Setup::Refused) {
 			return;
+		}
+		#[cfg(target_env = "ohos")]
+		if host.can_present() && !self.gpu.lost() && self.surface.as_ref().is_none_or(Surface::lost) {
+			self.surface = None;
+			if self.restore_attempts >= 3 {
+				self.setup = Setup::Refused;
+				tracing::error!("cannot restore the native surface");
+				return stencil_platform::ohos::startup_failed();
+			}
+			self.restore_attempts += 1;
+			self.surface_created(host);
+			if self.surface.is_some() {
+				let (size, scale) = (host.size(), host.scale());
+				self.resized(host, size, scale);
+			}
+			if self.surface.is_none() {
+				return;
+			}
 		}
 		#[cfg(target_os = "macos")]
 		if let Some(surface) = &self.surface {
@@ -2545,9 +2617,14 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 			|| host.display_monitor(),
 			self.channel.is_some(),
 		);
-		#[cfg(target_os = "android")]
+		#[cfg(any(target_os = "android", target_env = "ohos"))]
 		self.perf.set_refresh_ms(1000.0 / host.refresh_hz());
-		#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+		#[cfg(not(any(
+			target_os = "macos",
+			target_os = "ios",
+			target_os = "android",
+			target_env = "ohos"
+		)))]
 		self.perf.set_refresh_ms((time.target - time.now) * 1000.0);
 		self.sync_locale();
 		let visible = on_screen(host);
@@ -2583,7 +2660,7 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		// after `UNPACED_RETRY_SECS` (a surface the window server lets go
 		// wakes nothing), and a frame that comes [`UNPACED_HOLD_SECS`] or
 		// more after the hold began ticks anyway.
-		#[cfg(any(target_os = "macos", target_os = "linux"))]
+		#[cfg(any(target_os = "macos", linux_desktop))]
 		if !self.paced && visible && !self.lost && !self.gpu.lost() {
 			let ready =
 				!behind && drawable_ready(host, self.surface.as_ref()) && !self.renderer.submitting();
@@ -2634,7 +2711,7 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		}
 		// Unpaced, the host runs the next wanted frame as soon as this one
 		// returns, not at the next refresh.
-		#[cfg(any(target_os = "macos", target_os = "linux"))]
+		#[cfg(any(target_os = "macos", linux_desktop))]
 		if self.paced_asked != options.paced {
 			self.paced_asked = options.paced;
 			self.paced = host.set_paced(options.paced);
@@ -2648,7 +2725,7 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		}
 		// The server lost what the window showed (X11 expose, shown again):
 		// the last frame draws again even when nothing changed.
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		if host.take_exposed() {
 			self.stale = true;
 		}
@@ -2687,7 +2764,7 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 		drop(span);
 		sample.update = ms(start);
 		let clear = clear_color(self.doc.background(), self.transparent);
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		let clear = self.round_corners(host, clear);
 		// Around the view (status bar, home indicator) shows the page's
 		// color; on macOS, behind it while the window is opaque.

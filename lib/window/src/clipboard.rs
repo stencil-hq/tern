@@ -3,7 +3,7 @@
 //! promised or delayed flavor rendered on request, another X11 or Wayland
 //! client's selection), and a slow or hung one held the window for seconds.
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use std::collections::VecDeque;
 #[cfg(native)]
 use std::sync::LazyLock;
@@ -113,13 +113,13 @@ pub(crate) fn paste_text(ui: &mut Document, clipboard: &dyn Clipboard) -> bool {
 /// Middle-click pastes whose primary selection was read, oldest first,
 /// waiting for the window to paste them ([`take_primary`]): the node focused
 /// when the click asked, and the text.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 #[derive(Default)]
 struct PrimaryPastes(VecDeque<(Option<NodeId>, String)>);
 
 /// Reads the primary selection's text off the UI thread for a middle
 /// click's paste ([`read_clipboard`]); [`take_primary`] hands it over.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub(crate) fn read_primary(ui: &mut Document, reader: Box<dyn Clipboard + Send>) {
 	let (root, focused) = (ui.root(), ui.focused());
 	read_clipboard(
@@ -142,7 +142,7 @@ pub(crate) fn read_primary(ui: &mut Document, reader: Box<dyn Clipboard + Send>)
 /// The texts of the middle-click pastes read since the last call
 /// ([`read_primary`]), oldest first; one whose click's focus moved on is
 /// dropped (logged).
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub(crate) fn take_primary(ui: &mut Document) -> VecDeque<String> {
 	let Some(PrimaryPastes(pastes)) = ui.take_state::<PrimaryPastes>(ui.root()) else {
 		return VecDeque::new();

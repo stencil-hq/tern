@@ -1,6 +1,6 @@
-//! The Vulkan backend (Linux, Android, and Windows where Direct3D 11 lists no
-//! adapter or `STENCIL_GPU_API` names it), on the system's loader through
-//! `ash`, shaped for tile-based GPUs first.
+//! The Vulkan backend (Linux, Android, `HarmonyOS`, and Windows where Direct3D
+//! 11 lists no adapter or `STENCIL_GPU_API` names it), on the system's loader
+//! through `ash`, shaped for tile-based GPUs first.
 //!
 //! - **Recording is the encoding.** A [`Commands`] owns a command pool and its
 //!   command buffer and records into it on whichever thread holds it.
@@ -52,6 +52,8 @@ mod conv;
 mod device;
 mod instance;
 mod memory;
+#[cfg(target_env = "ohos")]
+mod ohos;
 mod pass;
 mod resources;
 mod stopwatch;

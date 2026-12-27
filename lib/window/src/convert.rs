@@ -40,6 +40,8 @@ pub fn text_input(doc: &Document, fields: bool) -> Option<platform::TextInput> {
 		),
 	};
 	Some(platform::TextInput {
+		#[cfg(target_env = "ohos")]
+		multiline: focused.is_some_and(|n| doc.node(n).tag() == Some(stencil_ui::Tag::Textarea)),
 		caret,
 		element: focused.map_or_default(|node| a11y::node_id(node).0),
 		autocorrect: focused.is_some_and(|node| doc.spellchecks(node)),

@@ -40,7 +40,7 @@ const HISTORY: usize = 5;
 pub struct Inspector {
 	/// The published model, shared directly only in a headless session.
 	link:              Shared,
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(any(target_os = "macos", linux_desktop, windows))]
 	pub(crate) remote: Option<crate::remote::Session>,
 	/// State every domain shares.
 	core:              Core,
@@ -64,7 +64,7 @@ impl Inspector {
 		};
 		Self {
 			link: Rc::new(RefCell::new(link)),
-			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+			#[cfg(any(target_os = "macos", linux_desktop, windows))]
 			remote: None,
 			core: Core::default(),
 			agent: Agent::default(),
@@ -73,7 +73,7 @@ impl Inspector {
 
 	/// Starts a front-end without constructing its document on the inspected
 	/// thread.
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(any(target_os = "macos", linux_desktop, windows))]
 	pub(crate) fn desktop(title: &str, wake: Wake) -> std::io::Result<Self> {
 		let mut inspector = Self::new(title);
 		let mut remote = crate::remote::Session::spawn(wake)?;
@@ -84,7 +84,7 @@ impl Inspector {
 
 	/// Applies remote input before checking for a closed inspector or serving
 	/// the target.
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(any(target_os = "macos", linux_desktop, windows))]
 	pub(crate) fn receive(&self) {
 		if let Some(remote) = &self.remote {
 			remote.receive(&mut self.link.borrow_mut());
@@ -159,7 +159,7 @@ impl Inspector {
 		// serve.
 		let mut link = self.link.borrow_mut();
 		link.model = model;
-		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+		#[cfg(any(target_os = "macos", linux_desktop, windows))]
 		if let Some(remote) = &mut self.remote {
 			if published || remote.locale_changed() {
 				remote.publish(&link.model);

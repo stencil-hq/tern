@@ -17,19 +17,16 @@ use jni::{jni_sig, jni_str, objects::JValue};
 use super::{State, haptics, ime::on_ui_thread, now};
 #[cfg(feature = "share")]
 use crate::ShareData;
-#[cfg(feature = "tray")]
-use crate::Tray;
+#[cfg(feature = "webview")]
+use crate::WebViewId;
 use crate::{
-	Accelerator, Backdrop, ClipboardData, Contents, Cursor, DVec2, DialogId, DialogResult, Display,
-	DropOp, Event, HapticCapability, HapticFeedback, HapticOutcome, HostError, KeepAwake, Menu,
-	MessageBox, OpenDialog, Pick, PickSource, Progress, Rect, SaveDialog, Size, TextFieldFrame,
-	TextInput, Vec2,
+	ClipboardData, Contents, DVec2, DialogId, DialogResult, Display, Event, HapticCapability,
+	HapticFeedback, HapticOutcome, HostError, KeepAwake, Menu, MessageBox, OpenDialog, Pick,
+	PickSource, Rect, SaveDialog, Size, TextInput, Vec2,
 	menu::{self, Target},
 };
 #[cfg(feature = "notifications")]
 use crate::{LiveActivity, LiveActivityEnd, LiveActivityError, Notification, PushKey};
-#[cfg(feature = "webview")]
-use crate::{WebNav, WebViewId};
 
 /// Handle passed to every [`App`](crate::App) callback: the activity's
 /// window and host services (frame scheduling, text input and the software
@@ -179,42 +176,6 @@ impl Host {
 		}
 	}
 
-	/// No-op: the system sizes the activity's window.
-	pub const fn set_content_size(&mut self, _size: Size) {}
-
-	/// No-op: the window has no material to trade for a blur.
-	pub const fn set_backdrop(&mut self, _backdrop: Backdrop) {}
-
-	/// Always `false`: the window is not resized live by a pointer.
-	pub const fn live_resizing(&self) -> bool {
-		false
-	}
-
-	/// Always `false`: the window has no full-screen mode of its own.
-	pub const fn is_fullscreen(&self) -> bool {
-		false
-	}
-
-	/// Always 0: there are no traffic lights.
-	pub const fn traffic_lights_inset(&self) -> f64 {
-		0.0
-	}
-
-	/// No-op: there is no titlebar.
-	pub const fn set_titlebar_height(&mut self, _height: f64) {}
-
-	/// No-op: the system draws the mouse pointer.
-	pub const fn set_cursor(&mut self, _cursor: Cursor) {}
-
-	/// No-op: see [`Self::set_cursor`].
-	pub const fn hide_pointer(&mut self) {}
-
-	/// No-op: the system places the window.
-	pub const fn begin_window_drag(&mut self) {}
-
-	/// No-op: there is no titlebar.
-	pub const fn titlebar_double_click(&mut self) {}
-
 	/// Focuses (`Some`) or blurs (`None`) the Android input connection.
 	/// Keyboard commits arrive as [`Event::Text`](crate::Event::Text), and
 	/// compositions as [`Event::Preedit`](crate::Event::Preedit). A finger
@@ -315,10 +276,6 @@ impl Host {
 		});
 	}
 
-	/// No-op: nothing asks for handwriting targets
-	/// ([`Event::FindTextFields`](crate::Event::FindTextFields)).
-	pub const fn set_text_fields(&mut self, _fields: &[TextFieldFrame]) {}
-
 	/// Whether the keyboard composes in the focused input (`on`), or types
 	/// each key at once (raw keys: no word held back until it is finished,
 	/// no suggestions), as terminals that read keys want. Only an input
@@ -375,22 +332,6 @@ impl Host {
 		});
 	}
 
-	/// No-op: the window stops above the navigation bar.
-	pub const fn set_under_home_indicator(&mut self, _under: bool) {}
-
-	/// Always 0: see [`Self::set_under_home_indicator`].
-	pub const fn home_indicator(&self) -> f64 {
-		0.0
-	}
-
-	/// No-op: the window starts below the status bar.
-	pub const fn set_under_status_bar(&mut self, _under: bool) {}
-
-	/// Always 0: see [`Self::set_under_status_bar`].
-	pub const fn status_bar(&self) -> f64 {
-		0.0
-	}
-
 	/// The first Android clipboard item's coerced text. An empty string is
 	/// distinct from an absent clip; unavailable or denied reads return
 	/// `None`, as does an item that is only a copied picture.
@@ -441,44 +382,10 @@ impl Host {
 		super::clipboard::write(&self.state.activity, data);
 	}
 
-	/// Always `false`: the system's animation scale is not read yet.
-	pub const fn reduce_motion(&self) -> bool {
-		false
-	}
-
-	/// Always `true`: surfaces draw opaque, without backdrop blur. A blurred
-	/// surface blurs what scrolls under it again every frame, which costs a
-	/// phone's GPU more than a refresh leaves it once the phone is warm.
-	/// Requires `reduce-transparency`.
-	#[cfg(feature = "reduce-transparency")]
-	pub const fn reduce_transparency(&self) -> bool {
-		true
-	}
-
-	/// Always `false`: the system's high-contrast text is not read yet.
-	pub const fn increase_contrast(&self) -> bool {
-		false
-	}
-
-	/// Always `false`.
-	pub const fn differentiate_without_color(&self) -> bool {
-		false
-	}
-
 	/// Whether the night theme is in effect; changes arrive as
 	/// [`Event::Appearance`](crate::Event::Appearance).
 	pub fn dark_appearance(&self) -> bool {
 		self.state.dark.get()
-	}
-
-	/// Always `false`: the host has no accessibility adapter on Android.
-	pub const fn accessibility_active(&self) -> bool {
-		false
-	}
-
-	/// Ignored: see [`accessibility_active`](Self::accessibility_active).
-	pub fn update_accessibility(&mut self, update: accesskit::TreeUpdate) {
-		drop(update);
 	}
 
 	/// The window menu (`None` removes it): no menu shows, but its
@@ -510,7 +417,7 @@ impl Host {
 		match chosen {
 			Some(menu::Command::Id(id)) => self.state.post(Event::Menu(id)),
 			Some(menu::Command::Role(role)) => {
-				if let Some(edit) = super::input::edit_role(role) {
+				if let Some(edit) = crate::mobile::edit_role(role) {
 					self.state.post(Event::Command(edit));
 				}
 			},
@@ -518,20 +425,6 @@ impl Host {
 		}
 		self.state.post(Event::MenuClosed);
 	}
-
-	/// No-op: Android has no Dock.
-	#[cfg(feature = "tray")]
-	pub const fn set_dock_menu(&mut self, _menu: Option<&Menu>) {}
-
-	/// No-op: the window always takes touches.
-	pub const fn set_click_through(&mut self, _on: bool) {}
-
-	/// No-op: Android has no status items.
-	#[cfg(feature = "tray")]
-	pub const fn set_tray(&mut self, _tray: Option<&Tray>) {}
-
-	/// No-op: the window takes no system drops.
-	pub const fn set_drop_operation(&mut self, _op: Option<DropOp>) {}
 
 	/// Opens the system picker of the dialog's [`source`](OpenDialog::source)
 	/// (`picker`), answering with what was chosen as blobs, never paths: the
@@ -650,9 +543,6 @@ impl Host {
 		Ok(())
 	}
 
-	/// No-op: phones have no system beep.
-	pub const fn beep(&mut self) {}
-
 	/// Whether the device has a vibrator (`Vibrator.hasVibrator`, asked at
 	/// launch), without playing anything: [`HapticCapability::Available`] or
 	/// [`HapticCapability::Unsupported`], or
@@ -678,12 +568,6 @@ impl Host {
 		haptics::perform(&self.state.activity, feedback);
 		Ok(HapticOutcome::Submitted)
 	}
-
-	/// No-op: the app is in front whenever it can take input.
-	pub const fn activate_app(&mut self) {}
-
-	/// No-op: Home sends the app to the background.
-	pub const fn hide_app(&mut self) {}
 
 	/// Posts `notification` to the system's shade (`NotificationManager`),
 	/// replacing one with the same id, whether or not the activity is on
@@ -846,61 +730,6 @@ impl Host {
 		super::live::end(id, state, end);
 	}
 
-	/// No-op: the system ends the activity.
-	pub const fn quit(&mut self) {}
-
-	/// No-op: the activity's one window is the system's to close.
-	pub const fn close(&mut self) {}
-
-	/// No-op: launchers badge apps from their notifications.
-	pub const fn set_badge(&mut self, _text: Option<&str>) {}
-
-	/// No-op: Android has no attention request.
-	pub const fn request_attention(&mut self, _critical: bool) {}
-
-	/// No-op: the app icon shows no progress.
-	pub const fn set_progress(&mut self, _progress: Progress) {}
-
-	/// No-op: the task's label is the manifest's.
-	pub const fn set_title(&mut self, _title: &str) {}
-
-	/// No-op: Android has no proxy icon.
-	pub const fn set_represented_path(&mut self, _path: Option<&Path>) {}
-
-	/// No-op: Android has no edited dot.
-	pub const fn set_edited(&mut self, _edited: bool) {}
-
-	/// No-op: Android keeps no recent documents per app.
-	pub const fn add_recent_document(&mut self, _path: &Path) {}
-
-	/// No-op: see [`add_recent_document`](Self::add_recent_document).
-	pub const fn clear_recent_documents(&mut self) {}
-
-	/// Global shortcuts do not exist on Android.
-	///
-	/// # Errors
-	/// Always [`HostError::Unsupported`].
-	pub const fn register_global_shortcut(
-		&mut self,
-		_accelerator: Accelerator,
-	) -> Result<(), HostError> {
-		Err(HostError::Unsupported)
-	}
-
-	/// No-op: see [`register_global_shortcut`](Self::register_global_shortcut).
-	pub const fn unregister_global_shortcut(&mut self, _accelerator: Accelerator) {}
-
-	/// Always `None`: Android does not tell apps how long the user has been
-	/// idle.
-	pub const fn idle_seconds(&self) -> Option<f64> {
-		None
-	}
-
-	/// Always `None`: the theme's accent is not read yet.
-	pub const fn accent_color(&self) -> Option<stencil_color::Rgba> {
-		None
-	}
-
 	/// The window's display: the window's bounds as its frame and work area,
 	/// and its scale.
 	pub fn displays(&self) -> Vec<Display> {
@@ -932,83 +761,6 @@ impl Host {
 		}
 	}
 
-	/// No-op: Android has no system-wide keyboard monitoring to guard
-	/// against.
-	pub const fn set_secure_input(&mut self, _on: bool) {}
-
-	/// An id for a web view that never shows: web views are not embedded
-	/// yet.
-	#[cfg(feature = "webview")]
-	pub fn create_webview(
-		&mut self,
-		_url: &str,
-		_rect: Rect,
-		_store: crate::WebStore<'_>,
-		_proxy: Option<crate::WebProxy<'_>>,
-		_needs: crate::WebNeeds,
-	) -> WebViewId {
-		WebViewId::next()
-	}
-
-	/// Nothing: Android's `WebView` offers apps no connecting to a server
-	/// ahead of a page.
-	#[cfg(feature = "webview")]
-	pub const fn warm_web(&mut self, _store: crate::WebStore<'_>, _url: &str) {}
-
-	/// No-op: no page keeps website data here ([`Self::create_webview`]).
-	#[cfg(feature = "webview")]
-	pub const fn clear_web_data(&mut self, _store: crate::WebStore<'_>) {}
-
-	/// Answers at once that Android cannot drive pages
-	/// ([`WebCall`](crate::WebCall)).
-	#[cfg(feature = "webview-drive")]
-	pub fn webview_call(
-		&mut self,
-		_id: WebViewId,
-		_call: u64,
-		_op: crate::WebCall,
-	) -> Option<Result<crate::WebAnswer, String>> {
-		Some(crate::webcall::unsupported())
-	}
-
-	/// No-op: see [`Self::create_webview`].
-	#[cfg(feature = "webview")]
-	pub const fn set_webview_visible(&mut self, _id: WebViewId, _visible: bool) {}
-
-	/// No-op: see [`Self::create_webview`].
-	#[cfg(feature = "webview")]
-	pub const fn webview_navigate(&mut self, _id: WebViewId, _url: &str) {}
-
-	/// No-op: see [`Self::create_webview`].
-	#[cfg(feature = "webview")]
-	pub const fn webview_go(&mut self, _id: WebViewId, _nav: WebNav) {}
-
-	/// No-op: see [`Self::create_webview`].
-	#[cfg(feature = "webview")]
-	pub const fn focus_webview(&mut self, _id: WebViewId, _on: bool) {}
-
-	/// No-op: see [`Self::create_webview`].
-	#[cfg(feature = "webview")]
-	pub const fn destroy_webview(&mut self, _id: WebViewId) {}
-
-	/// No-op: see [`Self::create_webview`].
-	#[cfg(feature = "webview")]
-	pub const fn place_webview(
-		&mut self,
-		_id: WebViewId,
-		_rect: Rect,
-		_look: Option<&crate::WebViewLook>,
-	) {
-	}
-
-	/// No-op: see [`Self::create_webview`].
-	#[cfg(feature = "webview")]
-	pub const fn order_webviews(&mut self, _order: &[WebViewId]) {}
-
-	/// No-op: see [`Self::create_webview`].
-	#[cfg(feature = "webview")]
-	pub const fn webview_snapshot(&mut self, _id: WebViewId) {}
-
 	/// Says the page has no Web Inspector: see [`Self::create_webview`].
 	#[cfg(feature = "webview")]
 	pub fn inspect_webview(&mut self, _id: WebViewId) -> Option<crate::WebInspector> {
@@ -1017,55 +769,11 @@ impl Host {
 		))
 	}
 
-	/// No-op: there is no compositor transaction to open.
-	pub const fn begin_geometry(&mut self) {}
-
-	/// No-op: see [`Self::begin_geometry`].
-	pub const fn commit_geometry(&mut self) {}
-
-	/// Always `false`: no web view shows.
-	#[cfg(feature = "webview")]
-	pub const fn webviews_in_step(&self) -> bool {
-		false
-	}
-
-	/// Always `false`: no web view shows.
-	#[cfg(feature = "webview")]
-	pub const fn webview_transforms(&self) -> bool {
-		false
-	}
-
-	/// Always `false`: no web view shows.
-	#[cfg(feature = "webview")]
-	pub const fn webview_alpha(&self) -> bool {
-		false
-	}
-
-	/// Always `false`: no web view shows.
-	#[cfg(feature = "webview")]
-	pub const fn webview_stills(&self) -> bool {
-		false
-	}
-
-	/// Whether web view `id`'s page shows in the app's own scene (its frames
-	/// come as [`WebViewEvent::Frame`](crate::WebViewEvent::Frame), its view
-	/// only takes input): no, every page here shows in a view of its own
-	/// above the app's.
-	#[cfg(feature = "webview")]
-	pub const fn webview_in_scene(&self, _id: crate::WebViewId) -> bool {
-		false
-	}
-
 	/// When the event being delivered happened (seconds on
 	/// [`now`](Self::now)'s clock): its motion or key event's time; `None`
 	/// outside them.
 	pub fn event_time(&self) -> Option<f64> {
 		self.state.event_time.get()
-	}
-
-	/// Always empty: Android predicts no samples.
-	pub const fn predicted(&self) -> Vec<crate::PointerSample> {
-		Vec::new()
 	}
 
 	/// Raw touches for the touch sequence in progress: while `raw`, every

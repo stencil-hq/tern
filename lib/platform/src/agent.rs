@@ -220,7 +220,7 @@ pub fn agent_process(agent: &Agent) -> Result<Option<u32>, AgentError> {
 /// [`AgentError::Disabled`] when the user turned the app's background items
 /// off (macOS), [`AgentError::Failed`] when the system refuses.
 #[cfg_attr(
-	not(any(target_os = "macos", target_os = "linux", windows)),
+	not(desktop),
 	expect(clippy::missing_const_for_fn, reason = "the desktop bodies ask the system")
 )]
 pub fn register_login_agent(agent: &Agent) -> Result<(), AgentError> {
@@ -228,7 +228,7 @@ pub fn register_login_agent(agent: &Agent) -> Result<(), AgentError> {
 	{
 		crate::mac::agent::register(agent)
 	}
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	{
 		crate::linux::agent::register(agent)
 	}
@@ -236,7 +236,7 @@ pub fn register_login_agent(agent: &Agent) -> Result<(), AgentError> {
 	{
 		crate::win::agent::register(agent)
 	}
-	#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+	#[cfg(not(desktop))]
 	{
 		let _ = agent;
 		Err(AgentError::Unavailable)
@@ -248,7 +248,7 @@ pub fn register_login_agent(agent: &Agent) -> Result<(), AgentError> {
 /// # Errors
 /// As [`register_login_agent`], without [`AgentError::Disabled`].
 #[cfg_attr(
-	not(any(target_os = "macos", target_os = "linux", windows)),
+	not(desktop),
 	expect(clippy::missing_const_for_fn, reason = "the desktop bodies ask the system")
 )]
 pub fn unregister_login_agent(agent: &Agent) -> Result<(), AgentError> {
@@ -256,7 +256,7 @@ pub fn unregister_login_agent(agent: &Agent) -> Result<(), AgentError> {
 	{
 		crate::mac::agent::unregister(agent)
 	}
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	{
 		crate::linux::agent::unregister(agent)
 	}
@@ -264,7 +264,7 @@ pub fn unregister_login_agent(agent: &Agent) -> Result<(), AgentError> {
 	{
 		crate::win::agent::unregister(agent)
 	}
-	#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+	#[cfg(not(desktop))]
 	{
 		let _ = agent;
 		Err(AgentError::Unavailable)
@@ -339,7 +339,7 @@ pub fn open_login_items() {
 /// # Errors
 /// [`AgentError::Unavailable`] without a config directory,
 /// [`AgentError::Failed`] when the entry cannot be read or written.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn repair_login_agent(agent: &Agent) -> Result<bool, AgentError> {
 	crate::linux::agent::repair(agent)
 }
@@ -396,7 +396,7 @@ pub fn unregister_login_command(label: &str) -> Result<(), AgentError> {
 /// As [`register_login_agent`]; on macOS [`AgentError::Disabled`] when the
 /// user turned the app's background items off.
 #[cfg_attr(
-	not(any(target_os = "macos", target_os = "linux", windows)),
+	not(desktop),
 	expect(clippy::missing_const_for_fn, reason = "the desktop bodies ask the system")
 )]
 pub fn login_agent_registered(agent: &Agent) -> Result<bool, AgentError> {
@@ -404,7 +404,7 @@ pub fn login_agent_registered(agent: &Agent) -> Result<bool, AgentError> {
 	{
 		crate::mac::agent::registered(agent)
 	}
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	{
 		crate::linux::agent::registered(agent)
 	}
@@ -412,7 +412,7 @@ pub fn login_agent_registered(agent: &Agent) -> Result<bool, AgentError> {
 	{
 		crate::win::agent::registered(agent)
 	}
-	#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+	#[cfg(not(desktop))]
 	{
 		let _ = agent;
 		Err(AgentError::Unavailable)

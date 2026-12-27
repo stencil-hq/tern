@@ -25,8 +25,10 @@
 //! instead ([`Task`]: its state, wait channel and system call), and its
 //! stack scanned from where the kernel says user space stopped.
 
+#[cfg(linux_desktop)]
+use std::ffi::c_long;
 use std::{
-	ffi::{c_int, c_long, c_void},
+	ffi::{c_int, c_void},
 	fs, io,
 	mem::MaybeUninit,
 	ops::Range,
@@ -36,7 +38,7 @@ use std::{
 
 use libc::pid_t;
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use super::Capture;
 use super::{MAX_DEPTH, Samples, Symbol};
 
@@ -54,6 +56,7 @@ const ANSWER: Duration = Duration::from_millis(2);
 /// How long [`Target::capture`] waits instead: it takes the one stack a
 /// report needs, such as a frozen thread's, so it rides out a busy CPU's
 /// scheduling delay rather than skip the thread.
+#[cfg(linux_desktop)]
 const CAPTURE_ANSWER: Duration = Duration::from_millis(250);
 
 /// How long a parked thread waits for the sampler at most (in futex waits
@@ -81,7 +84,7 @@ const SCAN: usize = 256 << 10;
 const MAX_FRAME: usize = 1 << 20;
 
 /// [`Capture::note`] when the frames past the first come from [`scan`].
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 const SCANNED: &str = "frames past the first by stack scan: the frame-pointer walk ended early";
 
 /// Return addresses saved by arm64 code built with pointer authentication
@@ -218,7 +221,7 @@ fn errno() -> *mut c_int {
 /// Async-signal-safe.
 fn futex_wait(word: &AtomicU32, expected: u32, timeout: Duration) {
 	let timeout = libc::timespec {
-		tv_sec:  timeout.as_secs() as libc::time_t,
+		tv_sec:  timeout.as_secs() as _,
 		tv_nsec: timeout.subsec_nanos() as libc::c_long,
 	};
 	// SAFETY: `word` is a live, aligned futex word of this process and
@@ -304,7 +307,7 @@ fn blocks_signal(tid: pid_t) -> bool {
 /// released the thread, SIGPROF stays masked until the handler returns
 /// through `rt_sigreturn`. Give it time to do so, without ever sending a
 /// signal to a known masked thread. The caller holds [`SIGNAL_STATE`].
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 fn stays_masked(tid: pid_t) -> bool {
 	let deadline = Instant::now() + CAPTURE_ANSWER;
 	let mut pause = Duration::from_micros(100);
@@ -342,7 +345,7 @@ struct Window {
 }
 
 /// What the kernel says a thread is doing (`/proc/self/task/<tid>`).
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Task {
 	/// Its scheduler state (`stat`'s third field: `R`, `S`, `D`, …).
@@ -354,7 +357,7 @@ struct Task {
 }
 
 /// A thread's system call as `/proc/<pid>/task/<tid>/syscall` tells it.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Syscall {
 	/// On a CPU: the kernel says nothing more.
@@ -366,7 +369,7 @@ enum Syscall {
 	Waiting { number: c_long, arg1: usize, sp: usize, pc: usize },
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 impl Syscall {
 	/// `text` of a `syscall` file: `running`, `-1 sp pc`, or the number, six
 	/// arguments, the stack pointer and the instruction, all but the number
@@ -396,19 +399,19 @@ impl Syscall {
 
 /// The state letter of a `stat` file: the field after the name, which is in
 /// parentheses and may itself hold spaces and parentheses.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 fn stat_state(stat: &str) -> Option<char> {
 	stat.rsplit_once(')')?.1.trim_start().chars().next()
 }
 
 /// A `wchan` file's function; none for `0` (running, or not waiting).
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 fn wait_channel(wchan: &str) -> Option<String> {
 	let wchan = wchan.trim();
 	(!wchan.is_empty() && wchan != "0").then(|| wchan.to_owned())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 impl Task {
 	/// What the kernel says thread `tid` of this process is doing.
 	fn read(tid: pid_t) -> Self {
@@ -478,7 +481,7 @@ impl Task {
 /// `inside` (an address of its code), from `/proc/self/maps`. Only the
 /// metadata is ASCII. Paths need not be UTF-8, and a replaced (`(deleted)`)
 /// executable still counts by device and inode.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 fn executable_text(maps: &[u8], inside: usize) -> Vec<Range<usize>> {
 	let mappings = || {
 		maps.split(|&byte| byte == b'\n').filter_map(|line| {
@@ -507,10 +510,10 @@ fn executable_text(maps: &[u8], inside: usize) -> Vec<Range<usize>> {
 }
 
 /// A single thread to sample on demand, even when it has not run.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub(crate) struct Target(pid_t);
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 impl Target {
 	/// Records the calling thread's Linux thread id.
 	pub(crate) fn current() -> Self {
@@ -746,9 +749,9 @@ struct Walked {
 
 /// Why the sampler could not stop a thread.
 enum NotStopped {
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	Blocked,
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	NoHandler,
 	SendFailed,
 	TimedOut,

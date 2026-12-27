@@ -232,7 +232,7 @@ impl Opening {
 /// A document of any type that a driver opens ([`Opening`]).
 pub trait Open {
 	/// Opens it in a window of its own named `name`.
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(desktop)]
 	fn window(
 		self: Box<Self>,
 		host: &mut stencil_platform::Host,
@@ -251,14 +251,14 @@ struct Opened<D: Doc> {
 	doc:        D,
 	/// Its extensions.
 	#[cfg_attr(
-		not(any(target_os = "macos", target_os = "linux", windows)),
+		not(desktop),
 		expect(dead_code, reason = "only desktop hosts open documents in windows, which take them")
 	)]
 	extensions: Extensions<D>,
 }
 
 impl<D: Doc> Open for Opened<D> {
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[cfg(desktop)]
 	fn window(
 		self: Box<Self>,
 		host: &mut stencil_platform::Host,

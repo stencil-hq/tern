@@ -83,14 +83,17 @@ pub struct Instance {
 	pub debug:   bool,
 	/// What reports the validation layers' messages.
 	messenger:   Option<(ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>,
+	/// `VK_OHOS_surface`.
+	#[cfg(target_env = "ohos")]
+	pub ohos:    Option<super::ohos::Create>,
 	/// `VK_KHR_android_surface`.
 	#[cfg(target_os = "android")]
 	pub android: Option<khr::android_surface::Instance>,
 	/// `VK_KHR_wayland_surface`.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	pub wayland: Option<khr::wayland_surface::Instance>,
 	/// `VK_KHR_xcb_surface`.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	pub xcb:     Option<khr::xcb_surface::Instance>,
 	/// `VK_KHR_win32_surface`.
 	#[cfg(windows)]
@@ -145,7 +148,17 @@ impl Instance {
 	fn new(desc: InstanceDesc) -> Option<Self> {
 		// SAFETY: loading the loader runs its initializers, which is what
 		// opening Vulkan means; nothing here relies on another loader.
-		let entry = match unsafe { ash::Entry::load() } {
+		let loaded = unsafe {
+			#[cfg(target_env = "ohos")]
+			{
+				ash::Entry::load_from("libvulkan.so")
+			}
+			#[cfg(not(target_env = "ohos"))]
+			{
+				ash::Entry::load()
+			}
+		};
+		let entry = match loaded {
 			Ok(entry) => entry,
 			Err(error) => {
 				tracing::debug!(%error, "no vulkan loader");
@@ -173,7 +186,9 @@ impl Instance {
 		let mut wanted: Vec<&CStr> = vec![khr::surface::NAME];
 		#[cfg(target_os = "android")]
 		wanted.push(khr::android_surface::NAME);
-		#[cfg(target_os = "linux")]
+		#[cfg(target_env = "ohos")]
+		wanted.push(super::ohos::EXTENSION);
+		#[cfg(linux_desktop)]
 		wanted.extend([khr::wayland_surface::NAME, khr::xcb_surface::NAME]);
 		#[cfg(windows)]
 		wanted.push(khr::win32_surface::NAME);
@@ -241,6 +256,14 @@ impl Instance {
 		// `VK_KHR_surface` take.
 		let platform =
 			|name: &CStr, commands: &[&CStr]| surfaces && enabled_has(name) && resolves(commands);
+		#[cfg(target_env = "ohos")]
+		let ohos = if platform(super::ohos::EXTENSION, &[]) {
+			// SAFETY: this entry created the live instance with the extension
+			// enabled.
+			unsafe { super::ohos::load(&entry, handle) }
+		} else {
+			None
+		};
 		let messenger = debug.then(|| {
 			let utils = ext::debug_utils::Instance::new(&entry, &raw);
 			let info = vk::DebugUtilsMessengerCreateInfoEXT::default()
@@ -262,17 +285,19 @@ impl Instance {
 			tracing::info!("vulkan validation layers on");
 		}
 		Some(Self {
+			#[cfg(target_env = "ohos")]
+			ohos,
 			surface: surfaces.then(|| khr::surface::Instance::new(&entry, &raw)),
 			#[cfg(target_os = "android")]
 			android: platform(khr::android_surface::NAME, &[c"vkCreateAndroidSurfaceKHR"])
 				.then(|| khr::android_surface::Instance::new(&entry, &raw)),
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			wayland: platform(khr::wayland_surface::NAME, &[
 				c"vkCreateWaylandSurfaceKHR",
 				c"vkGetPhysicalDeviceWaylandPresentationSupportKHR",
 			])
 			.then(|| khr::wayland_surface::Instance::new(&entry, &raw)),
-			#[cfg(target_os = "linux")]
+			#[cfg(linux_desktop)]
 			xcb: platform(khr::xcb_surface::NAME, &[
 				c"vkCreateXcbSurfaceKHR",
 				c"vkGetPhysicalDeviceXcbPresentationSupportKHR",
@@ -469,7 +494,7 @@ impl Adapter {
 
 /// Whether queue family `family` of `physical` presents to the display
 /// `desc` names; true without one (windows then ask their surface).
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 fn present_support(
 	instance: &Instance,
 	physical: vk::PhysicalDevice,
@@ -508,9 +533,8 @@ fn present_support(
 	}
 }
 
-/// Whether queue family `family` of `physical` presents: Android asks each
-/// window's surface.
-#[cfg(target_os = "android")]
+/// Mobile drivers report presentation support only after surface creation.
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 const fn present_support(_: &Instance, _: vk::PhysicalDevice, _: u32, _: InstanceDesc) -> bool {
 	true
 }
@@ -537,7 +561,7 @@ fn present_support(
 ///
 /// # Safety
 /// `connection` is a live `xcb_connection_t`.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 unsafe fn xcb_root_visual(connection: *mut c_void, screen: i32) -> Option<u32> {
 	/// `xcb_screen_t` up to its root visual.
 	#[repr(C)]

@@ -19,7 +19,7 @@ pub enum WebIn {
 	/// pages on macOS and Windows).
 	Menu(
 		#[cfg_attr(
-			not(any(target_os = "linux", target_os = "macos", windows)),
+			not(any(linux_desktop, target_os = "macos", windows)),
 			expect(dead_code, reason = "no page asks the app for its menu there")
 		)]
 		platform::WebContextMenu,

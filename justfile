@@ -739,6 +739,20 @@ tern-ios-sim *args:
     tools/ios/run-sim.sh {{ args }}
 
 # ---------------------------------------------------------------------------
+# HarmonyOS
+# ---------------------------------------------------------------------------
+
+# Build the unsigned ARM64 smoke app and keep its DevEco project in target/harmonyos/.
+[group('harmonyos')]
+stencil-ohos:
+    tools/harmonyos/build.sh
+
+# Typecheck the HarmonyOS smoke app.
+[group('harmonyos')]
+check-stencil-ohos:
+    source tools/harmonyos/env.sh && cargo check --locked --target "$ohos_target" -p stencil-ohos
+
+# ---------------------------------------------------------------------------
 # Android
 # ---------------------------------------------------------------------------
 

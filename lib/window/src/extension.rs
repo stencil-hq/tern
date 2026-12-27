@@ -278,14 +278,14 @@ pub trait Extension<A: 'static>: 'static {
 	/// engine shows none: Linux's engines, ABKit's), with its top-left
 	/// corner at viewport `[x, y]`; taken once. Linux draws it, macOS and
 	/// Windows show it as the host's own.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(desktop)]
 	fn menu(&mut self) -> Option<(stencil_platform::Menu, Vec2)> {
 		None
 	}
 
 	/// Its context menu ([`Extension::menu`]) ended with row `chosen`, or
 	/// none when dismissed.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(desktop)]
 	fn menu_ended(&mut self, _host: &mut Host, _doc: Lent<'_>, _chosen: Option<&Command>) {}
 
 	/// The command words it runs ([`Extension::command`]; the devtools'
@@ -543,7 +543,7 @@ impl<A: 'static> Extensions<A> {
 
 	/// The first context menu an extension asks to show
 	/// ([`Extension::menu`]): the extension's index, the menu and where.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(desktop)]
 	pub(crate) fn menu(&mut self) -> Option<(usize, stencil_platform::Menu, Vec2)> {
 		self
 			.list
@@ -553,7 +553,7 @@ impl<A: 'static> Extensions<A> {
 	}
 
 	/// [`Extension::menu_ended`] of extension `i`.
-	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	#[cfg(desktop)]
 	pub(crate) fn menu_ended(
 		&mut self,
 		i: usize,

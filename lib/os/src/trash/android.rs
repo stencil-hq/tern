@@ -1,5 +1,4 @@
-//! Android has no trash: apps own their files, and the system offers no
-//! place to move them to and restore them from. Every trash fails.
+//! Trash is unsupported for app files on Android and `HarmonyOS`.
 
 use std::{
 	ffi::CString,
@@ -18,7 +17,10 @@ pub fn trash(paths: &[PathBuf]) -> Vec<io::Result<Trashed>> {
 			.map(|_| {
 				Err(io::Error::new(
 					io::ErrorKind::Unsupported,
+					#[cfg(target_os = "android")]
 					stencil_i18n::tr!("trash.android_unsupported").into_owned(),
+					#[cfg(target_env = "ohos")]
+					io::ErrorKind::Unsupported.to_string(),
 				))
 			})
 			.collect()

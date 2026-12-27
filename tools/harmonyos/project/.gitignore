@@ -1,0 +1,14 @@
+.hvigor/
+.cxx/
+.idea/
+build/
+oh_modules/
+local.properties
+entry/libs/
+AppScope/resources/base/media/stencil.png
+*.hap
+*.cer
+*.p12
+*.p7b
+*.jks
+*.csr

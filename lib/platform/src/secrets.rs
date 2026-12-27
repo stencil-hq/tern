@@ -27,7 +27,10 @@ use crate::HostError;
 use crate::android::secrets as imp;
 #[cfg(target_os = "ios")]
 use crate::ios::secrets as imp;
-#[cfg(target_os = "linux")]
+#[cfg(target_env = "ohos")]
+#[path = "web/secrets.rs"]
+mod imp;
+#[cfg(linux_desktop)]
 use crate::linux::secrets as imp;
 #[cfg(target_os = "macos")]
 use crate::mac::secrets as imp;

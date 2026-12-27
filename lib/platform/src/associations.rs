@@ -38,9 +38,12 @@ use crate::AppIdentity;
 use crate::HostError;
 #[cfg(all(feature = "associations", target_os = "android"))]
 use crate::android::associations as imp;
+#[cfg(all(feature = "associations", target_env = "ohos"))]
+#[path = "android/associations.rs"]
+mod imp;
 #[cfg(all(feature = "associations", target_os = "ios"))]
 use crate::ios::associations as imp;
-#[cfg(all(feature = "associations", target_os = "linux"))]
+#[cfg(all(feature = "associations", linux_desktop))]
 use crate::linux::associations as imp;
 #[cfg(all(feature = "associations", target_os = "macos"))]
 use crate::mac::associations as imp;
@@ -165,7 +168,7 @@ pub fn is_default_for_scheme(app: &AppIdentity, scheme: &str) -> bool {
 /// They are in place and the same as it would write now (this executable,
 /// these types, the desktop's folder defaults): a launch need not register
 /// again.
-#[cfg(all(feature = "associations", target_os = "linux"))]
+#[cfg(all(feature = "associations", linux_desktop))]
 pub fn is_current(app: &AppIdentity, associations: &Associations) -> bool {
 	imp::is_current(app, associations)
 }

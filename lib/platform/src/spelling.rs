@@ -15,7 +15,7 @@
 //! guesses or learn or ignore one (a context menu does). Ranges are UTF-8
 //! byte ranges into the text passed, on character boundaries.
 #![cfg_attr(
-	target_os = "linux",
+	linux_desktop,
 	expect(
 		clippy::missing_const_for_fn,
 		reason = "the Linux backend is const stubs; the API stays non-const for the real backends"
@@ -28,12 +28,15 @@ use std::ops::Range;
 use crate::android::spelling as imp;
 #[cfg(target_os = "ios")]
 use crate::ios::spelling as imp;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use crate::linux::spelling as imp;
 #[cfg(target_os = "macos")]
 use crate::mac::spelling as imp;
 #[cfg(wasm)]
 use crate::web::spelling as imp;
+#[cfg(target_env = "ohos")]
+#[path = "web/spelling.rs"]
+mod imp;
 #[cfg(windows)]
 use crate::win::spelling as imp;
 

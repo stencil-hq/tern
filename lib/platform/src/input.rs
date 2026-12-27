@@ -286,6 +286,9 @@ pub enum Event {
 	/// The window became (`true`) or stopped being (`false`) key; on the web,
 	/// the canvas gained or lost keyboard focus.
 	WindowFocus(bool),
+	/// A software keyboard started or stopped moving the viewport.
+	#[cfg(target_env = "ohos")]
+	KeyboardAnimation(bool),
 	/// The window will enter (`true`) or exit (`false`) full screen; on the
 	/// web, the canvas became or stopped being the fullscreen element.
 	Fullscreen(bool),

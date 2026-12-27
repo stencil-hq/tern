@@ -19,6 +19,9 @@ use crate::Rect;
 /// focused text field.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextInput {
+	/// Whether Enter inserts a line break in the focused editor.
+	#[cfg(target_env = "ohos")]
+	pub multiline:   bool,
 	/// The caret, view points: where input methods anchor their candidates.
 	pub caret:       Rect,
 	/// The focused input's id (0 without one): it changes whenever focus

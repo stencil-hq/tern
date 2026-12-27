@@ -9,17 +9,17 @@ use std::path::PathBuf;
 #[cfg(native)]
 use std::{fs, io, path::Path};
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 mod android;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 use android as imp;
 #[cfg(target_vendor = "apple")]
 mod apple;
 #[cfg(target_vendor = "apple")]
 use apple as imp;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use linux as imp;
 #[cfg(windows)]
 mod win;
@@ -110,10 +110,10 @@ pub fn untrash(trashed: &Trashed) -> io::Result<()> {
 	if fs::symlink_metadata(&trashed.from).is_ok() {
 		return Err(occupied(&trashed.from));
 	}
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	let moved = linux::relocate::move_new(&trashed.to, &trashed.from)
 		.map_err(linux::relocate::MoveError::into_error);
-	#[cfg(not(target_os = "linux"))]
+	#[cfg(not(linux_desktop))]
 	let moved = imp::rename_new(&trashed.to, &trashed.from);
 	if let Err(error) = moved {
 		tracing::warn!(path = %trashed.from.display(), error = %error, "cannot put back");
@@ -135,7 +135,7 @@ fn occupied(path: &Path) -> io::Error {
 
 /// `path` made absolute and checked to exist (without following a final
 /// symbolic link, which is trashed itself).
-#[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
+#[cfg(any(target_vendor = "apple", linux_desktop, windows))]
 fn existing(path: &Path) -> io::Result<PathBuf> {
 	let path = std::path::absolute(path)?;
 	fs::symlink_metadata(&path)

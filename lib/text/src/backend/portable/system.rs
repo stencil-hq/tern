@@ -808,9 +808,17 @@ fn platform_dirs() -> Vec<PathBuf> {
 			dirs.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
 		}
 	}
-	#[cfg(target_os = "android")]
+	#[cfg(any(target_os = "android", target_env = "ohos"))]
 	dirs.extend(["/system/fonts", "/product/fonts", "/system_ext/fonts"].map(PathBuf::from));
-	#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+	#[cfg(all(
+		unix,
+		not(any(
+			target_os = "macos",
+			target_os = "ios",
+			target_os = "android",
+			target_env = "ohos"
+		))
+	))]
 	{
 		let home = env::var_os("HOME")
 			.filter(|home| !home.is_empty())
@@ -838,7 +846,10 @@ fn platform_dirs() -> Vec<PathBuf> {
 /// The `<dir>`s of fontconfig's configuration (`$FONTCONFIG_FILE` or
 /// `/etc/fonts/fonts.conf` with its includes, the user's `fonts.conf`
 /// among them), `~` expanded against `home`.
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
+#[cfg(all(
+	unix,
+	not(any(target_os = "macos", target_os = "ios", target_os = "android", target_env = "ohos"))
+))]
 fn fontconfig_dirs(home: Option<&Path>) -> Vec<PathBuf> {
 	let mut config = fontconfig_parser::FontConfig::default();
 	let file = env::var_os("FONTCONFIG_FILE")

@@ -22,7 +22,7 @@ pub struct NumberFormat {
 impl NumberFormat {
 	/// The format of separator texts (their first characters).
 	#[cfg_attr(
-		not(any(target_vendor = "apple", windows, target_os = "linux", test)),
+		not(any(target_vendor = "apple", windows, linux_desktop, test)),
 		expect(dead_code, reason = "no system query on this target")
 	)]
 	fn of(decimal: &str, group: &str) -> Option<Self> {
@@ -65,7 +65,7 @@ fn pattern_hour12(pattern: &str) -> Option<bool> {
 /// clock: its first hour conversion is `%I`, `%l` or `%r` (or an `%p`
 /// comes first) rather than `%H`, `%k`, `%T` or `%R`. `None` without one.
 #[cfg_attr(
-	not(any(target_os = "linux", test)),
+	not(any(linux_desktop, test)),
 	expect(dead_code, reason = "no strftime formats on this target")
 )]
 fn strftime_hour12(format: &str) -> Option<bool> {
@@ -93,7 +93,7 @@ fn strftime_hour12(format: &str) -> Option<bool> {
 /// 12-hour clock: GNOME's `'12h'`/`'24h'`, Cinnamon's `clock-use-24h`
 /// `true`/`false`. `None` for anything else.
 #[cfg_attr(
-	not(any(target_os = "linux", test)),
+	not(any(linux_desktop, test)),
 	expect(dead_code, reason = "no desktop clock settings on this target")
 )]
 fn gsettings_hour12(value: &str) -> Option<bool> {
@@ -120,7 +120,7 @@ pub fn preferred_languages() -> Vec<String> {
 	preferred::languages()
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(any(linux_desktop, target_os = "android", test))]
 fn parse_posix_locales(values: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
 	let mut languages: Vec<String> = Vec::new();
 	for value in values {
@@ -143,7 +143,7 @@ fn parse_posix_locales(values: impl IntoIterator<Item = impl AsRef<str>>) -> Vec
 	languages
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(linux_desktop, target_os = "android"))]
 fn environment_languages() -> Vec<String> {
 	parse_posix_locales(
 		["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
@@ -480,7 +480,44 @@ mod imp {
 	}
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_env = "ohos")]
+mod imp {
+	use std::{
+		ffi::{CStr, c_char},
+		sync::OnceLock,
+	};
+
+	use super::NumberFormat;
+
+	static LOCALE: OnceLock<(String, bool)> = OnceLock::new();
+
+	#[unsafe(no_mangle)]
+	unsafe extern "C" fn stencil_ohos_locale(language: *const c_char, clock24: bool) {
+		if language.is_null() {
+			return;
+		}
+		// SAFETY: the ability supplies a terminated language tag valid through
+		// this call.
+		let language = unsafe { CStr::from_ptr(language) }
+			.to_string_lossy()
+			.into_owned();
+		let _ = LOCALE.set((language, !clock24));
+	}
+
+	pub(super) fn languages() -> Vec<String> {
+		LOCALE.get().map_or_default(|(lang, _)| vec![lang.clone()])
+	}
+
+	pub(super) fn hour12() -> Option<bool> {
+		LOCALE.get().map(|(_, hour12)| *hour12)
+	}
+
+	pub(super) const fn number_format() -> Option<NumberFormat> {
+		None
+	}
+}
+
+#[cfg(linux_desktop)]
 mod imp {
 	use std::ffi::CStr;
 

@@ -306,7 +306,7 @@ impl Front {
 	/// Sets how the agent wakes this window.
 	pub fn set_waker(&mut self, wake: Wake) {
 		let mut link = self.link.borrow_mut();
-		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+		#[cfg(any(target_os = "macos", linux_desktop, windows))]
 		if let Some(peer) = &link.peer {
 			peer.waker(wake.clone());
 		}
@@ -441,7 +441,7 @@ impl FrontState {
 	/// Renders what the agent published since the last refresh (on every
 	/// wake).
 	pub fn refresh(&mut self, ui: &mut Document) {
-		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+		#[cfg(any(target_os = "macos", linux_desktop, windows))]
 		crate::remote::receive(&mut self.link.borrow_mut());
 		let revision = stencil_i18n::revision();
 		if self.locale != revision {

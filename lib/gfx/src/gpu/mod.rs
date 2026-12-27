@@ -5,10 +5,11 @@
 //! passes and copies for it; [`Surface`] hands out the [`Drawable`]s frames
 //! are presented in. Each target draws through one API, [`Native`]: Metal
 //! on Apple systems, Direct3D 11, Vulkan or OpenGL on Windows, Vulkan or
-//! OpenGL on Linux and Android (picked per adapter, [`Either`]) and WebGPU
-//! in the browser. Each implements [`backend::Backend`], whose module
-//! states the conventions all of them share. Shaders are WGSL everywhere,
-//! translated by naga off the web ([`shader`]).
+//! OpenGL on Linux and Android (picked per adapter, [`Either`]), Vulkan
+//! on `HarmonyOS` and WebGPU in the browser. Each implements
+//! [`backend::Backend`], whose module states the conventions all of them
+//! share. Shaders are WGSL everywhere, translated by naga off the web
+//! ([`shader`]).
 //!
 //! A backend lists the adapters with what every pipeline of the renderer
 //! needs: among it, three read-only storage arrays in the vertex and in
@@ -68,14 +69,14 @@ pub mod backend;
 	target_os = "ios"
 ))]
 pub mod cache;
-#[cfg(any(target_os = "linux", target_os = "android", windows, test))]
+#[cfg(any(linux_desktop, target_os = "android", windows, test))]
 mod either;
 mod faults;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(linux_desktop, test))]
 mod present_watch;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub(crate) use present_watch::presenting;
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub use present_watch::watch_presents;
 #[cfg(native)]
 pub mod shader;
@@ -85,7 +86,7 @@ mod types;
 
 #[cfg(windows)]
 pub mod d3d11;
-#[cfg(any(target_os = "linux", target_os = "android", windows))]
+#[cfg(any(linux_desktop, target_os = "android", windows))]
 pub mod gl;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod metal;
@@ -112,9 +113,9 @@ use parking_lot::Mutex;
 use stencil_hash::HashMap;
 use stencil_math::Rect;
 
-#[cfg(any(target_os = "linux", target_os = "android", windows, test))]
+#[cfg(any(linux_desktop, target_os = "android", windows, test))]
 pub use self::either::{Draws, Either, Pairable};
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub use self::types::NativeDisplay;
 pub use self::{
 	backend::{Sendable, Threaded},
@@ -138,8 +139,11 @@ pub type Native = metal::Metal;
 pub type Native = Either<d3d11::Direct3D11, Either<vulkan::Vulkan, gl::Gl>>;
 /// The backends of this target: Vulkan, and OpenGL where an adapter draws
 /// better with it or has no Vulkan driver.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(linux_desktop, target_os = "android"))]
 pub type Native = Either<vulkan::Vulkan, gl::Gl>;
+/// `HarmonyOS` presents Vulkan swapchains on an `OHNativeWindow`.
+#[cfg(target_env = "ohos")]
+pub type Native = vulkan::Vulkan;
 /// The backend of this target: the browser's WebGPU.
 #[cfg(wasm)]
 pub type Native = webgpu::WebGpu;
@@ -213,7 +217,7 @@ impl<B: Backend> Adapter<B> {
 	}
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 impl Adapter {
 	/// The Vulkan adapters [`Self::list`] lists first.
 	pub(crate) async fn list_vulkan(desc: InstanceDesc) -> Vec<Self> {
