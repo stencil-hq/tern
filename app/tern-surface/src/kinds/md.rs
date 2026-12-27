@@ -70,10 +70,11 @@
 //! [`stencil_termview::pathlink`] reads) are drawn as linked `path` spans
 //! ([`with_files`], [`code_file`]): the same file badge a `path` span with an
 //! `href` is (`span.sf-t-path.sf-link[data-href]`, directory dim, position
-//! quiet), opening the file at its line as any surface link does
-//! ([`Output::Open`]; the host resolves a relative path against the pane's
-//! directory). Without the disk to ask, only what reads as a file is linked
-//! ([`stencil_termview::pathlink::names_file`]); text inside a markdown link
+//! quiet), opening the file at its line (a directory as a Files block) as
+//! any surface link does ([`Output::Open`]; the host resolves a relative
+//! path against the pane's directory). Without the disk to ask, only what
+//! reads as a file or a directory is linked
+//! ([`stencil_termview::pathlink::names_path`]); text inside a markdown link
 //! keeps to that link. A code span that is a web address as a whole
 //! (`http://localhost:3000/a`, [`stencil_term::web_url`]) links to it the same
 //! way ([`code_link`]).
@@ -308,7 +309,7 @@ pub(crate) fn mount_view(
 				if let Some(spans) = marked(run, &marks.borrow()) {
 					let linked = ui.closest(el, "a,.ilink").is_some();
 					marked_spans(ui, el, spans, linked, &mark_hosts);
-				} else if may_name_file(run) || run.chars().any(text::is_icon) {
+				} else if may_name_path(run) || run.chars().any(text::is_icon) {
 					let linked = ui.closest(el, "a,.ilink").is_some();
 					prose_spans(ui, el, vec![Span::plain(run)], linked);
 				} else {
@@ -1586,26 +1587,23 @@ fn footnote_ref(ui: &mut Document, parent: NodeId, n: &str) {
 	ui.append(parent, el);
 }
 
-/// Whether `text` may hold a path [`pathlink::names_file`] takes. Avoid
-/// reading its characters when it cannot contain a file reference.
-fn may_name_file(text: &str) -> bool {
-	if text.contains('.') {
-		text.contains(['/', '\\', ':', '#', '(', '"'])
-	} else {
-		text.contains(['/', '\\']) && text.contains([':', '#', '(', '"'])
-	}
+/// Whether `text` may hold a path [`pathlink::names_path`] takes. Avoid
+/// reading its characters when it cannot contain a file or directory
+/// reference.
+fn may_name_path(text: &str) -> bool {
+	text.contains(['/', '\\']) || (text.contains('.') && text.contains([':', '#', '(', '"']))
 }
 
-/// `spans` (prose) with the file paths in their plain runs
+/// `spans` (prose) with the file and directory paths in their plain runs
 /// ([`pathlink::files`]) drawn as `path` spans linked to them.
 fn with_files(spans: Vec<Span>) -> Vec<Span> {
 	let plain = |s: &Span| s.s.is_empty() && s.fx.is_empty() && s.href.is_none();
-	if !spans.iter().any(|s| plain(s) && may_name_file(&s.t)) {
+	if !spans.iter().any(|s| plain(s) && may_name_path(&s.t)) {
 		return spans;
 	}
 	let mut out = Vec::with_capacity(spans.len() + 2);
 	for span in spans {
-		if !plain(&span) || !may_name_file(&span.t) {
+		if !plain(&span) || !may_name_path(&span.t) {
 			out.push(span);
 			continue;
 		}
@@ -1631,7 +1629,7 @@ fn with_files(spans: Vec<Span>) -> Vec<Span> {
 }
 
 /// The spans a code span is when it is a link as a whole: a web address, or
-/// a file path ([`code_file`]).
+/// a file or directory path ([`code_file`]).
 fn code_link(code: &str) -> Option<Vec<Span>> {
 	match stencil_term::web_url(code) {
 		Some(url) => {
@@ -1641,14 +1639,14 @@ fn code_link(code: &str) -> Option<Vec<Span>> {
 	}
 }
 
-/// The spans a code span is when it is a file path as a whole: the `path`
-/// span, after a mention's `@` as written (`@src/a.rs`).
+/// The spans a code span is when it is a file or directory path as a
+/// whole: the `path` span, after a mention's `@` as written (`@src/a.rs`).
 fn code_file(code: &str) -> Option<Vec<Span>> {
-	if !may_name_file(code) {
+	if !may_name_path(code) {
 		return None;
 	}
 	let chars: Vec<char> = code.chars().collect();
-	let found = pathlink::whole(&chars).filter(|found| pathlink::names_file(&chars, found))?;
+	let found = pathlink::whole(&chars).filter(|found| pathlink::names_path(&chars, found))?;
 	let mut spans = Vec::with_capacity(2);
 	if found.span.start > 0 {
 		spans.push(Span::plain(&chars[..found.span.start].iter().collect::<String>()));
@@ -1728,7 +1726,19 @@ mod tests {
 	}
 
 	#[test]
-	fn a_code_span_links_only_when_it_is_a_file_path() {
+	fn prose_links_directories_as_well_as_files() {
+		assert_eq!(
+			drawn("Work in app/tern/src/view, ~/Documents and /usr/local/bin."),
+			"Work in [app/tern/src/view → app/tern/src/view], [~/Documents → ~/Documents] and \
+			 [/usr/local/bin → /usr/local/bin]."
+		);
+		for not in ["12/25/2026", "read/write", "crates/app"] {
+			assert_eq!(drawn(not), not, "{not:?}");
+		}
+	}
+
+	#[test]
+	fn a_code_span_links_when_it_is_a_file_or_directory_path() {
 		let href = |code: &str| code_file(code).and_then(|s| s.last()?.href.clone());
 		assert_eq!(href("src/lib.rs:30-34").as_deref(), Some("src/lib.rs#L30-L34"));
 		// A mention's `@` stays as written, out of the link.
@@ -1737,7 +1747,15 @@ mod tests {
 		assert_eq!(mention[1].href.as_deref(), Some("crates/edit/a.lark"));
 		assert_eq!(href("app/(auth)/page.tsx:4").as_deref(), Some("app/(auth)/page.tsx#L4"));
 		assert_eq!(href("a#b/c.rs").as_deref(), Some("a%23b/c.rs"));
-		for not in ["cargo test", "ui.now", "Vec::new", "src/*.rs", "crates/app"] {
+		// Directories: explicit start, two separators, or a trailing one.
+		assert_eq!(href("app/tern/src/view").as_deref(), Some("app/tern/src/view"));
+		assert_eq!(href("~/Documents").as_deref(), Some("~/Documents"));
+		assert_eq!(href("src/out/").as_deref(), Some("src/out/"));
+		assert_eq!(
+			href("~/Library/CloudStorage/GoogleDrive-x/My Drive/CleanShot").as_deref(),
+			Some("~/Library/CloudStorage/GoogleDrive-x/My Drive/CleanShot")
+		);
+		for not in ["cargo test", "ui.now", "Vec::new", "src/*.rs", "crates/app", "12/25/2026"] {
 			assert_eq!(href(not), None, "{not:?}");
 		}
 	}
