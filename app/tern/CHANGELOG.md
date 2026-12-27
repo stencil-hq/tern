@@ -13,6 +13,11 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Right-clicking a file path offers **Go to Directory**: open its folder in a Files block in this pane or a new pane, and **Open Terminal Here**: split the link's pane with a new terminal in the file's folder
+- Directory paths written in agent output (`app/src/view`, `~/Documents`, `/usr/local/bin`) are clickable too, opening a Files block at the folder
+
 ## 1.0.6
 
 ### Added

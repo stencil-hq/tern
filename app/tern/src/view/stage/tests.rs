@@ -3297,3 +3297,27 @@ fn grid_style_wires_windows_right_click_setting() {
 		Settings { right_click: crate::settings::RightClick::ContextMenu, ..Settings::default() };
 	assert_eq!(GridStyle::of(&menu, false).options.right_click, stencil_termview::RightClick::Menu);
 }
+
+/// A parked block's view stays alive out of sight: when a right-click menu
+/// closes and focus returns to its pane's grid, the claim must not pull the
+/// parked block back into the tab (which would split the block opened over
+/// it instead of replacing it).
+#[test]
+fn a_parked_blocks_view_does_not_claim_focus_back() {
+	use crate::session::{file::Where, hosts};
+
+	let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	let pane = app.session.focus_id().expect("a pane");
+	let dir = tempfile::tempdir().expect("tmp");
+	let explorer =
+		app.session
+			.new_explorer(hosts::LOCAL, dir.path().to_path_buf(), Where::Over(pane));
+	app.render();
+	app.drain_deferred();
+	assert_eq!(app.session.covered(explorer), Some(pane), "the old block waits parked");
+	assert_eq!(app.session.tabs[0].root.leaves(), [explorer], "one pane in its place");
+	super::claim(&mut app, pane);
+	assert_eq!(app.session.focus_id(), Some(explorer), "a parked view takes no focus");
+	assert_eq!(app.session.tabs[0].root.leaves(), [explorer], "nor splits the tab");
+}
