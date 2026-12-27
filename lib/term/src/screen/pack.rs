@@ -1114,14 +1114,15 @@ pub(crate) fn decode_packed(codec: Codec, packed: &[u8]) -> Result<Vec<Line>, Co
 /// Transcodes [`Codec::Live`] (or [`Codec::Wire`]) bytes directly into standard
 /// snapshot wire bytes ([`encode_lines`]) without materializing [`Line`] or
 /// `Vec<Cell>` allocations. When `strip_links` is `true`, clears `SEG_LINK` and
-/// drops link id varints on the fly. When `allow_live` is `false`, rejects
+/// drops link id varints on the fly. When `codec.is_wire()` is `true`, rejects
 /// live-only (`SEG_BLANK`, `SEG_WIDE_UTF8`) and unknown segment flag bits.
 pub(crate) fn live_to_wire_ex(
 	live: &[u8],
 	out: &mut Vec<u8>,
+	codec: Codec,
 	strip_links: bool,
-	allow_live: bool,
 ) -> Result<(), Corrupt> {
+	let allow_live = !codec.is_wire();
 	let mut r = Reader::new(live);
 	let mut copied_up_to = 0usize;
 
@@ -1317,7 +1318,7 @@ pub(crate) fn live_to_wire_ex(
 
 #[cfg(test)]
 pub(crate) fn live_to_wire(live: &[u8], out: &mut Vec<u8>) -> Result<(), Corrupt> {
-	live_to_wire_ex(live, out, false, true)
+	live_to_wire_ex(live, out, Codec::Live, false)
 }
 
 /// Packs `lines` into `w` in the standard snapshot wire format (uncompressed).
@@ -1595,7 +1596,7 @@ mod tests {
 				w.size(2);
 				w.str("cd");
 				assert_eq!(decode_live(&w.0), Err(Corrupt), "segment {seg:#x} of {len}");
-				assert_eq!(live_to_wire_ex(&w.0, &mut Vec::new(), false, true), Err(Corrupt));
+				assert_eq!(live_to_wire_ex(&w.0, &mut Vec::new(), Codec::Live, false), Err(Corrupt));
 				assert!(remap_live_links(&w.0, &mut |id| id).is_err());
 				if seg == SEG_PLAIN {
 					assert_eq!(decode_lines(&w.0), Err(Corrupt));
@@ -1693,7 +1694,7 @@ mod tests {
 		encode_live(&mut live, &lines);
 
 		let mut stripped = Vec::new();
-		live_to_wire_ex(&live.0, &mut stripped, true, true).expect("transcodes");
+		live_to_wire_ex(&live.0, &mut stripped, Codec::Live, true).expect("transcodes");
 		let decoded = decode_lines(&stripped).expect("decodes");
 		assert!(
 			decoded
@@ -1874,33 +1875,56 @@ mod tests {
 		w.u8(SEG_WIDE_UTF8);
 		w.size(wrapping_len);
 		w.str(&"漢字".repeat(64));
-		assert_eq!(live_to_wire_ex(&w.0, &mut Vec::new(), false, true), Err(Corrupt));
-		assert_eq!(live_to_wire_ex(&w.0, &mut Vec::new(), true, true), Err(Corrupt));
+		assert_eq!(live_to_wire_ex(&w.0, &mut Vec::new(), Codec::Live, false), Err(Corrupt));
+		assert_eq!(live_to_wire_ex(&w.0, &mut Vec::new(), Codec::Live, true), Err(Corrupt));
+
+		// Baseline: a 2-cell raw segment body `[0, b'a', 0, b'b']` is valid as
+		// raw wire cells when no forbidden flag bits are set.
+		let make_raw = |seg: u8| {
+			let mut w = Writer::default();
+			w.u8(0);
+			w.size(2);
+			w.u8(seg);
+			if seg & SEG_LINK != 0 {
+				w.uint(1);
+			}
+			w.size(2);
+			w.0.extend_from_slice(&[0, b'a', 0, b'b']);
+			w.0
+		};
+		assert!(decode_lines(&make_raw(0)).is_ok());
 
 		// Wire format must reject live-only (`SEG_BLANK`, `SEG_WIDE_UTF8`) and
 		// unknown segment flag bits in both `decode_lines` and `live_to_wire_ex`.
 		for bad_seg in [SEG_BLANK, SEG_WIDE_UTF8, SEG_WIDE_UTF8 | SEG_LINK, 1 << 6] {
-			let mut wire = Writer::default();
-			wire.u8(0);
-			wire.size(2);
-			wire.u8(bad_seg);
-			if bad_seg & SEG_LINK != 0 {
-				wire.uint(1);
-			}
-			wire.size(2);
-			if bad_seg != SEG_BLANK {
-				wire.str("漢");
-			}
-			assert_eq!(decode_lines(&wire.0), Err(Corrupt), "seg {bad_seg:#x}");
+			let raw = make_raw(bad_seg);
+			assert_eq!(decode_lines(&raw), Err(Corrupt), "decode_lines seg {bad_seg:#x}");
+
+			let wire = if bad_seg == (1 << 6) {
+				raw
+			} else {
+				let mut w = Writer::default();
+				w.u8(0);
+				w.size(2);
+				w.u8(bad_seg);
+				if bad_seg & SEG_LINK != 0 {
+					w.uint(1);
+				}
+				w.size(2);
+				if bad_seg != SEG_BLANK {
+					w.str("漢");
+				}
+				w.0
+			};
 			assert_eq!(
-				live_to_wire_ex(&wire.0, &mut Vec::new(), false, false),
+				live_to_wire_ex(&wire, &mut Vec::new(), Codec::Deflate, false),
 				Err(Corrupt),
-				"seg {bad_seg:#x}"
+				"live_to_wire_ex seg {bad_seg:#x}"
 			);
 			assert_eq!(
-				live_to_wire_ex(&wire.0, &mut Vec::new(), true, false),
+				live_to_wire_ex(&wire, &mut Vec::new(), Codec::Deflate, true),
 				Err(Corrupt),
-				"seg {bad_seg:#x}"
+				"live_to_wire_ex strip seg {bad_seg:#x}"
 			);
 		}
 
@@ -1912,7 +1936,7 @@ mod tests {
 		both.size(2);
 		both.str("ab");
 		assert_eq!(decode_live(&both.0), Err(Corrupt));
-		assert_eq!(live_to_wire_ex(&both.0, &mut Vec::new(), false, true), Err(Corrupt));
+		assert_eq!(live_to_wire_ex(&both.0, &mut Vec::new(), Codec::Live, false), Err(Corrupt));
 	}
 
 	#[test]

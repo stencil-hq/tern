@@ -448,7 +448,6 @@ fn compress_to_smallest(raw: &[u8], base: Codec) -> (Arc<[u8]>, Codec) {
 /// snapshot wire bytes without materializing `Line`/`Vec<Cell>`, optionally
 /// stripping stale OSC 8 hyperlink ids.
 fn deflate_live(bytes: &[u8], codec: Codec, strip_links: bool) -> Result<Box<[u8]>, Corrupt> {
-	let allow_live = !codec.is_wire();
 	#[cfg(native)]
 	{
 		SCRATCH.with_borrow_mut(|s| {
@@ -466,7 +465,7 @@ fn deflate_live(bytes: &[u8], codec: Codec, strip_links: bool) -> Result<Box<[u8
 				return Ok(Codec::Deflate.compress(raw));
 			}
 			s.wire.clear();
-			pack::live_to_wire_ex(raw, &mut s.wire, strip_links, allow_live)?;
+			pack::live_to_wire_ex(raw, &mut s.wire, codec, strip_links)?;
 			Ok(Codec::Deflate.compress(&s.wire))
 		})
 	}
@@ -483,7 +482,7 @@ fn deflate_live(bytes: &[u8], codec: Codec, strip_links: bool) -> Result<Box<[u8
 			return Ok(Codec::Deflate.compress(raw));
 		}
 		let mut wire = Vec::new();
-		pack::live_to_wire_ex(raw, &mut wire, strip_links, allow_live)?;
+		pack::live_to_wire_ex(raw, &mut wire, codec, strip_links)?;
 		Ok(Codec::Deflate.compress(&wire))
 	}
 }
