@@ -90,9 +90,13 @@ workspace = true
 workspace = true
 features = ["Win32_System_RemoteDesktop"]
 
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.naga]
+[target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "android"))'.dependencies.naga]
 workspace = true
 features = ["glsl-out", "spv-out"]
+
+[target.'cfg(target_env = "ohos")'.dependencies.naga]
+workspace = true
+features = ["spv-out"]
 
 # The Vulkan backend (`gpu::vulkan`): Vulkan itself, its loader
 # (`libvulkan`, `vulkan-1.dll`) opened at run time.
@@ -102,16 +106,16 @@ workspace = true
 # The Vulkan backend: libxcb opened at run time for an X screen's root visual,
 # which Vulkan's presentation-support query of an XCB connection names. The
 # OpenGL backend: libwayland-egl and libxcb (a window's visual) the same way.
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.libloading]
+[target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "android"))'.dependencies.libloading]
 workspace = true
 
 # The OpenGL backend (`gpu::gl`): GL entry points, loaded through EGL (WGL on
 # Windows).
-[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies.glow]
+[target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "android", windows))'.dependencies.glow]
 workspace = true
 
 # The OpenGL backend: EGL, libEGL opened at run time.
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.khronos-egl]
+[target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "android"))'.dependencies.khronos-egl]
 workspace = true
 
 # The OpenGL backend: the channel its device's thread takes work from.
@@ -119,7 +123,7 @@ workspace = true
 workspace = true
 
 # The OpenGL backend: `free` for libxcb's replies.
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.libc]
+[target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "android"))'.dependencies.libc]
 workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

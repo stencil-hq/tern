@@ -2,22 +2,22 @@
 //! runtime shares the count with the next launch; no signal handler, allocation
 //! or file operation on either render thread.
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 static CALLS: OnceLock<&'static AtomicU32> = OnceLock::new();
 
 /// Counts outstanding window-system calls in the launch monitor's shared word.
 /// Install once, before opening the first window's device.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn watch_presents(calls: &'static AtomicU32) {
 	let _ = CALLS.set(calls);
 }
 
 /// Keeps the call visible until the driver has returned, including on unwind.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 pub fn presenting() -> impl Drop {
 	Present::enter(CALLS.get().copied())
 }

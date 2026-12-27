@@ -706,7 +706,7 @@ pub enum SurfaceTarget {
 	#[cfg(windows)]
 	Hwnd(std::num::NonZeroIsize),
 	/// A `wl_surface` of a `wl_display`.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	Wayland {
 		/// The `wl_display` the device was opened on.
 		display: NonNull<c_void>,
@@ -716,7 +716,7 @@ pub enum SurfaceTarget {
 		commits: std::sync::Arc<stencil_thread::CommitGate>,
 	},
 	/// An X window of an `xcb_connection_t`.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	Xcb {
 		/// The `xcb_connection_t` the device was opened on.
 		connection: NonNull<c_void>,
@@ -725,8 +725,8 @@ pub enum SurfaceTarget {
 		/// The window.
 		window:     std::num::NonZeroU32,
 	},
-	/// An `ANativeWindow`.
-	#[cfg(target_os = "android")]
+	/// An Android `ANativeWindow` or `HarmonyOS` `OHNativeWindow`.
+	#[cfg(any(target_os = "android", target_env = "ohos"))]
 	Window(NonNull<c_void>),
 	/// An HTML canvas.
 	#[cfg(wasm)]
@@ -735,7 +735,7 @@ pub enum SurfaceTarget {
 
 /// A display server connection a device opens on, which its surfaces then
 /// present to.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 #[derive(Clone, Copy, Debug)]
 pub enum NativeDisplay {
 	/// A `wl_display`.
@@ -747,10 +747,10 @@ pub enum NativeDisplay {
 // SAFETY: a `wl_display` and an `xcb_connection_t` are thread-safe
 // (libwayland and libxcb lock them), and whoever passes one keeps it alive
 // for the device.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 unsafe impl Send for NativeDisplay {}
 // SAFETY: as for `Send`.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 unsafe impl Sync for NativeDisplay {}
 
 /// How a backend looks for adapters.
@@ -763,7 +763,7 @@ pub struct InstanceDesc {
 	pub validate: bool,
 	/// The display server connection windows will present to. OpenGL binds
 	/// to it as it starts; `None` renders offscreen only.
-	#[cfg(target_os = "linux")]
+	#[cfg(linux_desktop)]
 	pub display:  Option<NativeDisplay>,
 }
 

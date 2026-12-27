@@ -54,14 +54,14 @@ impl Draws for super::d3d11::Direct3D11 {
 	}
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", windows))]
+#[cfg(any(linux_desktop, target_os = "android", windows))]
 impl Draws for super::vulkan::Vulkan {
 	fn draws(api: Api) -> bool {
 		api == Api::Vulkan
 	}
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", windows))]
+#[cfg(any(linux_desktop, target_os = "android", windows))]
 impl Draws for super::gl::Gl {
 	fn draws(api: Api) -> bool {
 		api.is_gl()

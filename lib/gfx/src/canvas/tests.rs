@@ -1204,13 +1204,13 @@ fn a_frame_shown_ahead_ends_before_the_next_render() {
 /// draws nothing rather than wait. Whatever plans next lands it, ends its
 /// canvases' frame and draws the pixels a capture submitted on the caller's
 /// thread holds.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, linux_desktop))]
 #[test]
 fn a_capture_goes_to_the_courier_and_holds_nobody_up() {
 	use crate::renderer::Held;
 
 	let gpu = Gpu::new().unwrap();
-	if cfg!(target_os = "linux") && gpu.api() != crate::gpu::Api::Vulkan {
+	if cfg!(linux_desktop) && gpu.api() != crate::gpu::Api::Vulkan {
 		// OpenGL submits on its own worker thread already.
 		return;
 	}

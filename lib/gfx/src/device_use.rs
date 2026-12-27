@@ -7,7 +7,7 @@
 //!
 //! [`gpu::Device`]: crate::gpu::Device
 
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ impl DeviceUse {
 	pub fn begin() -> Self {
 		// Exit handlers run last registered first: with the device open, its
 		// driver has registered its own, and this one runs before them.
-		#[cfg(target_os = "linux")]
+		#[cfg(linux_desktop)]
 		{
 			static AT_EXIT: Once = Once::new();
 			AT_EXIT.call_once(|| {
@@ -78,7 +78,7 @@ fn settle() -> bool {
 
 /// [`settle`] for a process that exits any other way: a headless run, a test.
 /// Logs nothing: the main thread's thread-locals are gone by now.
-#[cfg(target_os = "linux")]
+#[cfg(linux_desktop)]
 extern "C" fn settle_at_exit() {
 	settle();
 }
