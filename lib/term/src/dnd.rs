@@ -1169,7 +1169,7 @@ impl Dnd {
 			let remaining = (2 * PRESENT_DATA_CAP).saturating_sub(total);
 			let image = match image_data(slot, raw, remaining) {
 				Ok(image) => image,
-				Err(e) => return self.abort(e, "invalid drag thumbnail"),
+				Err((e, msg)) => return self.abort(e, msg),
 			};
 			let len = match &image {
 				DragImage::Rgb { pixels, .. } => size_of_val(pixels.as_slice()),
@@ -1655,10 +1655,14 @@ fn parse_errno_name(data: &[u8]) -> Errno {
 }
 
 /// Validates the data of one image slot and converts it for the embedder.
-fn image_data(slot: &ImageSlot, raw: Vec<u8>, remaining_bytes: usize) -> Result<DragImage, Errno> {
+fn image_data(
+	slot: &ImageSlot,
+	raw: Vec<u8>,
+	remaining_bytes: usize,
+) -> Result<DragImage, (Errno, &'static str)> {
+	const INVALID: (Errno, &str) = (Errno::Einval, "invalid drag thumbnail");
 	let squared = |w: u32, h: u32, mul: u64| u64::from(w) * u64::from(h) * mul;
 	match slot.fmt {
-		// Text is rendered by the embedder, which owns the fonts.
 		0 => Ok(DragImage::Text {
 			text:    raw,
 			width:   slot.width.cast_signed(),
@@ -1667,7 +1671,7 @@ fn image_data(slot: &ImageSlot, raw: Vec<u8>, remaining_bytes: usize) -> Result<
 		}),
 		24 => {
 			if squared(slot.width, slot.height, 3) != raw.len() as u64 {
-				return Err(Errno::Einval);
+				return Err(INVALID);
 			}
 			let pixels = raw
 				.as_chunks::<3>()
@@ -1679,27 +1683,35 @@ fn image_data(slot: &ImageSlot, raw: Vec<u8>, remaining_bytes: usize) -> Result<
 		},
 		32 => {
 			if squared(slot.width, slot.height, 4) != raw.len() as u64 {
-				return Err(Errno::Einval);
+				return Err(INVALID);
 			}
 			let pixels = Rgba8::vec_from_bytes(raw);
 			Ok(DragImage::Rgb { width: slot.width, height: slot.height, pixels })
 		},
 		100 => {
-			let remaining_pixels = (remaining_bytes / size_of::<Rgba8>()) as u64;
-			let limits = stencil_image::Limits {
-				side:   stencil_image::Limits::EMBEDDED.side,
-				pixels: stencil_image::Limits::EMBEDDED.pixels.min(remaining_pixels),
-			};
+			let info = stencil_image::info(&raw).map_err(|_| INVALID)?;
+			if info.format != stencil_image::Format::Png {
+				return Err(INVALID);
+			}
+			let limits = stencil_image::Limits::EMBEDDED;
+			if !limits.allow(info.width, info.height) {
+				return Err((Errno::Enomem, "invalid drag thumbnail"));
+			}
+			let decoded_bytes =
+				u64::from(info.width) * u64::from(info.height) * (size_of::<Rgba8>() as u64);
+			if decoded_bytes > remaining_bytes as u64 {
+				return Err((Errno::Efbig, "too large a drag thumbnail"));
+			}
 			let stencil_image::Bitmap { width, height, pixels } =
 				stencil_image::decode(stencil_image::Format::Png, &raw, limits).map_err(
 					|e| match e {
-						stencil_image::Error::TooLarge => Errno::Enomem,
-						stencil_image::Error::Malformed(_) => Errno::Einval,
+						stencil_image::Error::TooLarge => (Errno::Enomem, "invalid drag thumbnail"),
+						stencil_image::Error::Malformed(_) => INVALID,
 					},
 				)?;
 			Ok(DragImage::Rgb { width, height, pixels })
 		},
-		_ => Err(Errno::Einval),
+		_ => Err(INVALID),
 	}
 }
 
@@ -2190,23 +2202,35 @@ mod tests {
 			}],
 		})]);
 
-		// Crafted PNG whose IHDR declares 15_000_000 x 15_000_000 RGBA is
-		// rejected before allocating the pixel buffer.
-		const HUGE_PNG: &[u8] = &[
+		// Valid PNG whose width (4097) is 1px over `Limits::EMBEDDED.side` (4096)
+		// is rejected before decoding; keeping total pixels small (4097x1)
+		// ensures a regression fails this assertion instead of aborting the test
+		// binary.
+		const WIDE_PNG: &[u8] = &[
 			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-			0x52, 0x00, 0xe4, 0xe1, 0xc0, 0x00, 0xe4, 0xe1, 0xc0, 0x08, 0x06, 0x00, 0x00, 0x00, 0x5d,
-			0xb9, 0xae, 0xcf, 0x00, 0x00, 0x00, 0x08, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x03, 0x00,
-			0x00, 0x00, 0x00, 0x01, 0x48, 0x06, 0x89, 0xd2, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
-			0x44, 0xae, 0x42, 0x60, 0x82,
+			0x52, 0x00, 0x00, 0x10, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0xb1,
+			0xe3, 0x00, 0x42, 0x00, 0x00, 0x00, 0x29, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0xed, 0xc3,
+			0x41, 0x0d, 0x00, 0x00, 0x0c, 0x03, 0xa1, 0xf3, 0x6f, 0x7a, 0x93, 0xd1, 0x0f, 0x24, 0x54,
+			0x9d, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
+			0xaa, 0xba, 0xff, 0xf7, 0x87, 0xf1, 0xe1, 0x25, 0x83, 0xbd, 0x8d, 0x00, 0x00, 0x00, 0x00,
+			0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 		];
 		let mut d = Dnd::default();
 		d.osc72(b"t=o:x=1");
 		d.osc72(b"t=o:o=1;text/plain");
-		let msg = format!("t=p:x=-1:y=100:X=1:Y=1;{}", STANDARD_NO_PAD.encode(HUGE_PNG));
+		let msg = format!("t=p:x=-1:y=100:X=1:Y=1;{}", STANDARD_NO_PAD.encode(WIDE_PNG));
 		assert!(d.osc72(msg.as_bytes()).is_empty());
 		let actions = d.osc72(b"t=P:x=-1");
 		assert!(!actions.iter().any(|a| matches!(a, DndAction::StartDrag(_))));
 		assert_eq!(reply(&actions), b"\x1b]72;t=E:m=0;ENOMEM:invalid drag thumbnail\x1b\\");
+
+		// Valid PNG that fits `Limits::EMBEDDED` but exceeds the remaining
+		// cumulative offer budget is rejected before decoding with `EFBIG`.
+		let slot = ImageSlot { fmt: 100, started: true, ..ImageSlot::default() };
+		assert_eq!(
+			image_data(&slot, TINY_PNG.to_vec(), 3),
+			Err((Errno::Efbig, "too large a drag thumbnail"))
+		);
 	}
 
 	#[test]
