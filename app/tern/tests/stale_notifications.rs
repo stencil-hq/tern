@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use stencil_harness::{Session, Viewport};
-use tern::view::Tern;
+use tern::{settings::agents::TurnAlerts, view::Tern};
 
 /// A program waiting on the user, working and done.
 const BLOCKED: &str = r"\e]7501;state=blocked:kind=question:msg=QWxsb3cgZWRpdD8=\a";
@@ -22,7 +22,7 @@ impl Background {
 		session
 			.open(name, dir.to_path_buf(), viewport, false, "")
 			.expect("tern boots");
-		session.app().session.settings.agents.notify_turn_finished = true;
+		session.app().session.settings.agents.notify_turn_finished = TurnAlerts::All;
 		let mut window = Self(session);
 		window.run("ready");
 		window.run("window-focus off");

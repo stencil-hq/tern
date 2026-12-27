@@ -9,7 +9,7 @@ use serde::{
 use serde_json::{Value, json};
 use stencil_term::prompt_bar::design::Parts;
 
-use super::Settings;
+use super::{Settings, agents::TurnAlerts};
 
 /// The shape serde requests for one preference, without constructing settings.
 #[derive(Default)]
@@ -42,6 +42,10 @@ pub fn shape(key: &str) -> Shape {
 		["prompt_parts"] => shape.kind = "object",
 		["prompt_parts", rest @ ..] => {
 			let _ = Parts::deserialize(Probe { path: rest, shape: &mut shape });
+		},
+		// It also reads the switch it was, through any value.
+		["agents", "notify_turn_finished"] => {
+			let _ = TurnAlerts::deserialize(Probe { path: &[], shape: &mut shape });
 		},
 		_ => {
 			let _ = Settings::deserialize(Probe { path: &path, shape: &mut shape });

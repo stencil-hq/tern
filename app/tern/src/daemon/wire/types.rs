@@ -2,6 +2,7 @@
 //! spawns.
 
 use super::*;
+use crate::settings::agents::TurnAlerts;
 
 /// A host a machine saved and shares ([`Reply::SharedHosts`]): where it is
 /// and what the machine calls it. No key or secret goes with it: a device
@@ -87,8 +88,9 @@ pub struct PushGrant {
 	pub device:   String,
 	/// Push a pane that starts waiting on its user.
 	pub needs:    bool,
-	/// Push finished and failed turns.
-	pub turns:    bool,
+	/// Push turns that ended: a daemon before [`TURN_ALERTS_LEVEL`] pushes
+	/// none for [`TurnAlerts::Failures`].
+	pub turns:    TurnAlerts,
 	/// Post what the host's agents do to the phone's live surface (an iOS
 	/// Live Activity, an Android Live Update) and take its answers
 	/// ([`ACTIVITY_LEVEL`]); false from a phone that knows none.

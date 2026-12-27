@@ -227,13 +227,19 @@ use super::*;
 /// (`crate::files::wire::Request::Moved`, [`MOVED_LEVEL`]).
 /// 103: a live screen carries the chunked message its program is in the
 /// middle of ([`SURFACE_CHUNKS_LEVEL`]).
+/// 104: a phone asks for failed turns alone ([`PushGrant::turns`],
+/// [`TURN_ALERTS_LEVEL`]).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 103;
+pub const VERSION: u32 = 104;
+
+/// The first level whose daemons push failed turns without the finished ones
+/// ([`PushGrant::turns`]); an older one pushes both or neither.
+pub const TURN_ALERTS_LEVEL: u32 = 104;
 
 /// The first level whose daemons send a live screen with the chunked surface
 /// message it half received.

@@ -16,11 +16,16 @@
 //! - A pane that was pushed stops waiting: its notification is taken back
 //!   ([`Kind::Clear`]), unless a newer push about the pane replaces it.
 //! - A pane's program finishes or fails its turn with nobody watching: grants
-//!   that take turns are pushed ([`Kind::Finished`], [`Kind::Failed`]).
+//!   that take such turns are pushed ([`Kind::Finished`], [`Kind::Failed`]). A
+//!   failure is told whatever the program did since: before the wait or the
+//!   finished turn that came after it, however many looks they took. The phone
+//!   shows one notification per pane, so the later one takes its place there.
+//!   Any other turn gives way to what the pane did next within the same look.
 //! - One alert per event: a grant whose live surface tells its phone what the
 //!   agents do hears of a wait or a turn's end there, with the surface's next
-//!   state, and is pushed no notification for it ([`Decision::announced`]). The
-//!   notification goes after all when that state cannot be posted
+//!   state, and is pushed no notification for it ([`Decision::announced`]); a
+//!   finished turn shows there without an alert ([`Kind::alerts`]). The
+//!   notification goes after all when the gateway does not take that state
 //!   ([`falls_back`]).
 //!
 //! Every pushed notification says what the window's system notification
@@ -138,12 +143,13 @@ pub(in crate::daemon) struct Fact {
 	pub(in crate::daemon) pane:    u64,
 	/// What to call it.
 	pub(in crate::daemon) label:   String,
-	/// What its program is doing now.
+	/// What its program is doing now, a wait its user answered being none.
 	pub(in crate::daemon) state:   AttentionState,
 	/// What its program said of that.
 	pub(in crate::daemon) message: String,
-	/// The states it entered since the last look, oldest first, each with
-	/// what its program said of it; empty when its state did not change.
+	/// The states it entered since the last look, each at least where it
+	/// last entered it, oldest first, with what its program said of it;
+	/// empty when its state did not change.
 	pub(in crate::daemon) entered: Vec<(AttentionState, String)>,
 }
 
@@ -185,9 +191,10 @@ pub(in crate::daemon) struct Decision {
 	/// nothing any more: the pane moved on, so its next turn is told anew.
 	pub(in crate::daemon) forgotten: Vec<(String, u64)>,
 	/// What the grants' live surfaces announce instead of a notification,
-	/// in order and not numbered: each grant's surface alerts with its next
-	/// state, and the caller makes the push after all ([`falls_back`]) when
-	/// that state does not reach the phone.
+	/// in order and not numbered: each grant's surface tells it with its
+	/// next state, which alerts for some of them ([`Kind::alerts`]), and the
+	/// caller makes the push after all ([`falls_back`]) when the gateway does
+	/// not take that state.
 	pub(in crate::daemon) announced: Vec<Push>,
 	/// When to look again though no pane changed: the earliest held-back
 	/// push, or when the host's user who holds them back may be gone
@@ -226,14 +233,14 @@ fn push(grant: &Grant, fact: &Fact, kind: Kind, seq: u64, message: &str) -> Push
 	Push { grant: grant.grant.clone(), pane: fact.pane, kind, seq, title, body }
 }
 
-/// Whether a push of `kind` its live surface announced for `grant` goes as
-/// a notification once the surface's state did not reach the phone: a
-/// surface alerts for every wait, a notification only tells what the grant
-/// asks to be pushed.
+/// Whether `grant` asks for pushes of `kind`. One its live surface announced
+/// goes as a notification only then once the gateway did not take the
+/// surface's state: a surface alerts for every wait, asked for or not.
 pub(in crate::daemon) const fn falls_back(grant: &Grant, kind: Kind) -> bool {
 	match kind {
 		Kind::NeedsYou => grant.needs,
-		Kind::Finished | Kind::Failed => grant.turns,
+		Kind::Finished => grant.turns,
+		Kind::Failed => grant.turns || grant.failures,
 		Kind::Clear => false,
 	}
 }
@@ -287,45 +294,52 @@ pub(in crate::daemon) fn decide(
 			due = None;
 			waits = true;
 		}
-		// The last turn that ended among the states it went through.
-		let turn = fact
-			.entered
-			.iter()
-			.rev()
-			.find_map(|(state, message)| Some((turn_of(*state)?, message.as_str())))
-			.filter(|_| !active);
+		// The last turn that ended so among the states it went through.
+		let ended = |kind: Kind| {
+			fact
+				.entered
+				.iter()
+				.rposition(|(state, _)| !active && turn_of(*state) == Some(kind))
+		};
+		let failed = ended(Kind::Failed);
+		let finished = ended(Kind::Finished).filter(|&at| failed.is_none_or(|failed| failed < at));
 		for (grant, seq) in grants.iter().zip(&mut seqs) {
 			let shown = grant.pushed.get(&fact.pane).copied();
 			let waited = shown == Some(Kind::NeedsYou);
 			let live = surfaces.contains(&grant.grant.as_str());
 			// A surface alerts for every wait, asked for as a push or not.
-			let calls = if waits && (grant.needs || live) {
-				Some((Kind::NeedsYou, fact.message.as_str()))
-			} else {
-				turn.filter(|_| grant.turns)
-			};
-			// The wait its phone shows ended, or gave way to a new one
-			// that is held back or that its surface announces.
-			let clear = (waited && (changed || fact.state != AttentionState::Waiting))
-				.then_some((Kind::Clear, ""));
-			let told = match calls {
-				Some((kind, message)) if live => {
+			let waits = waits && (grant.needs || live);
+			let turns = [(Kind::Failed, failed), (Kind::Finished, finished.filter(|_| !waits))];
+			let calls = turns
+				.into_iter()
+				.filter(|&(kind, _)| falls_back(grant, kind))
+				.filter_map(|(kind, at)| Some((kind, fact.entered[at?].1.as_str())))
+				.chain(waits.then_some((Kind::NeedsYou, fact.message.as_str())));
+			let mut pushed = false;
+			for (kind, message) in calls {
+				if live {
 					decision.announced.push(push(grant, fact, kind, 0, message));
-					clear
-				},
-				Some(call) => Some(call),
-				None => clear,
-			};
-			let Some((kind, message)) = told else {
-				let moved_on = shown
-					.is_some_and(|kind| kind != Kind::NeedsYou && turn_of(fact.state) != Some(kind));
-				if moved_on {
-					decision.forgotten.push((grant.grant.clone(), fact.pane));
+				} else {
+					*seq += 1;
+					decision.pushes.push(push(grant, fact, kind, *seq, message));
+					pushed = true;
 				}
+			}
+			if pushed {
 				continue;
-			};
-			*seq += 1;
-			decision.pushes.push(push(grant, fact, kind, *seq, message));
+			}
+			if waited && (changed || fact.state != AttentionState::Waiting) {
+				// The wait its phone shows ended, or gave way to a new one
+				// that is held back or that its surface announces.
+				*seq += 1;
+				decision
+					.pushes
+					.push(push(grant, fact, Kind::Clear, *seq, ""));
+			} else if shown
+				.is_some_and(|kind| kind != Kind::NeedsYou && turn_of(fact.state) != Some(kind))
+			{
+				decision.forgotten.push((grant.grant.clone(), fact.pane));
+			}
 		}
 		if let Some(at) = due {
 			// Nothing goes while the host's user stays: the next look is
@@ -373,6 +387,7 @@ mod tests {
 	use crate::{
 		attention::AttentionState::{Failed, Finished, Idle, Waiting, Working},
 		daemon::{identity::Identity, push::Store, wire::PushGrant},
+		settings::agents::TurnAlerts,
 	};
 
 	/// The pane the tests watch.
@@ -403,6 +418,22 @@ mod tests {
 		/// A host with one grant per `(needs, turns)`, the first with id
 		/// [`id`] 1.
 		fn with(grants: &[(bool, bool)]) -> Self {
+			let turns = |all| {
+				if all {
+					TurnAlerts::All
+				} else {
+					TurnAlerts::Off
+				}
+			};
+			let grants: Vec<_> = grants
+				.iter()
+				.map(|&(needs, all)| (needs, turns(all)))
+				.collect();
+			Self::taking(&grants)
+		}
+
+		/// [`Host::with`] for grants that may take failed turns alone.
+		fn taking(grants: &[(bool, TurnAlerts)]) -> Self {
 			let mut store = Store::open(None);
 			for (n, &(needs, turns)) in (1..).zip(grants) {
 				let grant = PushGrant {
@@ -599,6 +630,87 @@ mod tests {
 		assert_eq!(back(1), [false, false, false, false]);
 		assert_eq!(back(2), [true, false, false, false]);
 		assert_eq!(back(3), [false, true, true, false]);
+	}
+
+	#[test]
+	fn failures_alone_are_told_with_a_surface_and_without_and_though_the_program_went_on() {
+		let now = Instant::now();
+		let mut host = Host::taking(&[(true, TurnAlerts::Failures), (true, TurnAlerts::Failures)]);
+		host.live = vec![id(1)];
+		assert_eq!(host.look(&[entered(Finished, "")], &[], now), NONE);
+		assert_eq!(host.announced, []);
+		// It fails and starts over within one look.
+		let resumed = Fact {
+			entered: vec![(Failed, String::from("no network")), (Working, String::new())],
+			..still(Working, "")
+		};
+		assert_eq!(host.look(slice::from_ref(&resumed), &[], now), [(id(2), PANE, Kind::Failed, 1)]);
+		assert_eq!(host.announced, [(id(1), Kind::Failed)]);
+		assert_eq!(host.look(&[still(Working, "")], &[], now), NONE, "told once");
+		// It fails, starts over and finishes: the failure is what is left.
+		let done = Fact {
+			entered: vec![
+				(Failed, String::new()),
+				(Working, String::new()),
+				(Finished, String::new()),
+			],
+			..still(Finished, "")
+		};
+		assert_eq!(host.look(slice::from_ref(&done), &[], now), [(id(2), PANE, Kind::Failed, 2)]);
+		// Taking all turns, both are told, as they are over two looks.
+		let mut all = Host::with(&[(true, true), (true, true)]);
+		all.live = vec![id(1)];
+		let both = [(id(2), PANE, Kind::Failed, 1), (id(2), PANE, Kind::Finished, 2)];
+		assert_eq!(all.look(&[done], &[], now), both);
+		assert_eq!(all.announced, [(id(1), Kind::Failed), (id(1), Kind::Finished)]);
+		// One that finished before the failure gives way to it.
+		let failed = Fact {
+			entered: vec![(Finished, String::new()), (Failed, String::new())],
+			..still(Failed, "")
+		};
+		assert_eq!(all.look(&[failed], &[], now), [(id(2), PANE, Kind::Failed, 3)]);
+		let grant = host.store.get(&id(1)).expect("a grant");
+		assert!(falls_back(grant, Kind::Failed) && !falls_back(grant, Kind::Finished));
+		// Off: nothing of it.
+		let mut off = Host::with(&[(true, false), (true, false)]);
+		off.live = vec![id(1)];
+		assert_eq!(off.look(&[resumed], &[], now), NONE);
+		assert_eq!(off.announced, []);
+	}
+
+	#[test]
+	fn each_choice_of_turns_alerts_the_same_with_a_surface_and_without_but_for_a_finished_turn() {
+		let resumed = Fact {
+			entered: vec![(Failed, String::new()), (Working, String::new())],
+			..still(Working, "")
+		};
+		let facts = [entered(Waiting, ""), resumed, entered(Finished, "")];
+		// What one of them alerts a phone of, whose surface runs or not.
+		let told = |turns: TurnAlerts, live: bool| {
+			facts.each_ref().map(|fact| {
+				let mut host = Host::taking(&[(true, turns)]);
+				host.live.extend(live.then(|| id(1)));
+				let pushed = host.look(slice::from_ref(fact), &[], Instant::now());
+				if live {
+					assert_eq!(pushed, NONE, "one or the other");
+				}
+				let shown = host.announced.iter().map(|&(_, kind)| kind);
+				pushed
+					.iter()
+					.map(|&(_, _, kind, _)| kind)
+					.chain(shown.filter(|kind| kind.alerts(fact.state)))
+					.collect::<Vec<_>>()
+			})
+		};
+		let (waits, fails) = (vec![Kind::NeedsYou], vec![Kind::Failed]);
+		for (turns, failed, finished) in [
+			(TurnAlerts::Off, vec![], vec![]),
+			(TurnAlerts::Failures, fails.clone(), vec![]),
+			(TurnAlerts::All, fails, vec![Kind::Finished]),
+		] {
+			assert_eq!(told(turns, false), [waits.clone(), failed.clone(), finished], "{turns:?}");
+			assert_eq!(told(turns, true), [waits.clone(), failed, vec![]], "{turns:?}, a surface");
+		}
 	}
 
 	#[test]

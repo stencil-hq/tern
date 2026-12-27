@@ -97,8 +97,12 @@ pub(in crate::daemon) struct Grant {
 	owner: Actor,
 	/// It hears of a pane that starts waiting.
 	pub(super) needs: bool,
-	/// It hears of finished and failed turns.
+	/// It hears of finished turns, and of failed ones.
 	pub(super) turns: bool,
+	/// It hears of failed turns. A file from before it could hear of these
+	/// alone says `turns` for both.
+	#[serde(default)]
+	pub(super) failures: bool,
 	/// The number of its last push (0: none yet).
 	pub(in crate::daemon) seq: u64,
 	/// When it was last pushed to, or given while it never was (Unix
@@ -126,6 +130,7 @@ impl std::fmt::Debug for Grant {
 			.field("owner", &self.owner)
 			.field("needs", &self.needs)
 			.field("turns", &self.turns)
+			.field("failures", &self.failures)
 			.field("seq", &self.seq)
 			.field("pushed", &self.pushed)
 			.field("activity", &self.activity)
@@ -315,7 +320,8 @@ impl Store {
 			device: sanitize(&grant.device),
 			owner: owner.clone(),
 			needs: grant.needs,
-			turns: grant.turns,
+			turns: grant.turns.finished(),
+			failures: grant.turns.failed(),
 			seq,
 			used: now,
 			pushed,
@@ -453,7 +459,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::daemon::identity::Method;
+	use crate::{daemon::identity::Method, settings::agents::TurnAlerts};
 
 	/// No grant went.
 	const NONE: Vec<String> = Vec::new();
@@ -476,7 +482,7 @@ mod tests {
 			key:      [n; 32],
 			device:   format!("phone {n}"),
 			needs:    true,
-			turns:    false,
+			turns:    TurnAlerts::Off,
 			activity: false,
 		}
 	}
@@ -489,6 +495,19 @@ mod tests {
 	/// A push numbered `seq` of `kind` about pane `pane` for grant `n`.
 	fn push(n: u8, pane: u64, kind: Kind, seq: u64) -> Push {
 		Push { grant: id(n), pane, kind, seq, title: String::new(), body: String::new() }
+	}
+
+	#[test]
+	fn a_grant_kept_before_failures_were_told_apart_still_takes_both() {
+		let mut store = Store::open(None);
+		let turns = PushGrant { turns: TurnAlerts::All, ..grant(1) };
+		assert_eq!(store.grant(turns, &owner(1), 1), Ok(NONE));
+		let mut kept = serde_json::to_value(&store.grants()[0]).expect("JSON");
+		kept.as_object_mut().expect("an object").remove("failures");
+		let read: Grant = serde_json::from_value(kept).expect("an older file's grant");
+		for kind in [Kind::Failed, Kind::Finished] {
+			assert!(crate::daemon::push::falls_back(&read, kind), "{kind:?}");
+		}
 	}
 
 	#[test]
@@ -629,7 +648,7 @@ mod tests {
 		assert_eq!((kept.seq, kept.key), (4, [1; 32]));
 		assert_eq!(kept.pushed, BTreeMap::from([(8, Kind::Finished)]));
 		// The phone giving it again (new settings, a new key) keeps its count.
-		let renewed = PushGrant { key: [9; 32], turns: true, ..grant(1) };
+		let renewed = PushGrant { key: [9; 32], turns: TurnAlerts::All, ..grant(1) };
 		assert_eq!(again.grant(renewed.clone(), &owner(1), 30), Err(GrantError::Owner));
 		assert_eq!(again.grant(renewed, &owner(0), 30), Ok(vec![id(1)]));
 		let kept = Store::open(Some(path)).get(&id(1)).cloned().expect("kept");

@@ -612,6 +612,21 @@ fn a_reconnect_attaches_after_the_last_event_and_sends_the_unseen_requests() {
 	assert_eq!(notebook_sent(&moved).last().map(|(_, r)| r.clone()), Some(NotebookRequest::Close));
 }
 
+/// A daemon one level below [`wire::TURN_ALERTS_LEVEL`] pushes both kinds of
+/// ended turns or neither, though it knows all that came before.
+#[test]
+fn failed_turns_alone_are_asked_of_no_daemon_below_their_level() {
+	for (level, asked) in [
+		(wire::MOVED_LEVEL, false),
+		(wire::TURN_ALERTS_LEVEL - 1, false),
+		(wire::TURN_ALERTS_LEVEL, true),
+	] {
+		let shared = Arc::new(Shared::new(Recorder(Arc::default())));
+		shared.meta.level.store(level, Ordering::Relaxed);
+		assert_eq!(Client::from_shared(shared).turn_alerts(), asked, "{level}");
+	}
+}
+
 /// Below [`wire::NOTEBOOK_LEVEL`] a daemon runs no kernels and hears
 /// nothing of a notebook session.
 #[test]
@@ -2487,7 +2502,7 @@ fn a_daemon_before_pushes_is_asked_nothing_and_a_reconnected_link_says_again_it_
 		key:      [7; 32],
 		device:   String::from("phone"),
 		needs:    true,
-		turns:    false,
+		turns:    crate::settings::agents::TurnAlerts::Off,
 		activity: true,
 	};
 	let (old, sent) = recording(wire::PUSH_LEVEL - 1, None);

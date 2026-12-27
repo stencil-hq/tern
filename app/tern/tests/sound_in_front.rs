@@ -5,7 +5,11 @@ use std::path::Path;
 
 use serde_json::Value;
 use stencil_harness::{Session, Viewport};
-use tern::{session::Alert, settings::agents::AgentSettings, view::Tern};
+use tern::{
+	session::Alert,
+	settings::agents::{AgentSettings, TurnAlerts},
+	view::Tern,
+};
 
 /// A window in front, with a pane in another tab.
 struct Front {
@@ -65,7 +69,7 @@ impl Front {
 fn all() -> AgentSettings {
 	AgentSettings {
 		notify_needs_attention: true,
-		notify_turn_finished: true,
+		notify_turn_finished: TurnAlerts::All,
 		sound_in_front: true,
 		..AgentSettings::default()
 	}
@@ -113,7 +117,7 @@ fn the_sound_follows_its_switch_and_the_notifications_switches() {
 	assert_eq!(window.alert(&[(Alert::Finished, "Edited")]), (1, 0));
 	let agents = &mut window.session.app().session.settings.agents;
 	agents.notify_needs_attention = true;
-	agents.notify_turn_finished = false;
+	agents.notify_turn_finished = TurnAlerts::Off;
 	assert_eq!(window.alert(&[(Alert::Finished, "Tested")]), (0, 0));
 	assert_eq!(window.alert(&[(Alert::Waiting, "Allow deploy?")]), (1, 0));
 }

@@ -20,6 +20,7 @@ versions (`src/changelog.rs`).
 - **Markdown Contents**: jump between nested headings in Rendered or Source view and see which section you're editing
 - **Find uses from a definition**: ⌘/Ctrl-click or F12 on a symbol's definition lists its uses without the declaration
 - **Turn off bold and italics**: switches beside the Bold, Italic and Bold italic fonts draw that terminal text in the regular font (Settings › Appearance › Text)
+- **Failed turns only**: Settings › Agents › Notifications › Turn finished now offers Off, Failures only and All turns
 - Settings › Appearance › Text › Synthetic italics: turn off to keep italic terminal text upright when its font has no italic
 
 #### iOS & Android
@@ -96,6 +97,8 @@ versions (`src/changelog.rs`).
 #### iOS & Android
 
 - Tern could run out of memory and close on a phone when the computer had many tabs open
+- The Live Activity alerted each time an agent finished its turn, and again for an approval you had just answered
+- A failed turn could go untold when its agent quit, asked you something or started many jobs right after it
 
 #### macOS
 

@@ -106,12 +106,13 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
+	use crate::settings::agents::TurnAlerts;
 
 	#[test]
 	fn host_part_carries_host_leaves_only_and_applies_back() {
 		let mut there = Settings { shell: String::from("/bin/zsh"), ..Settings::default() };
 		there.agents.auto_acp = Some(true);
-		there.agents.notify_turn_finished = true;
+		there.agents.notify_turn_finished = TurnAlerts::All;
 		there.font_size = 20;
 		let part = host_part(&there);
 		assert_eq!(part["shell"], json!("/bin/zsh"));
@@ -124,7 +125,7 @@ mod tests {
 		apply_host(&mut here, &part).expect("host keys");
 		assert_eq!(here.shell, "/bin/zsh");
 		assert_eq!(here.agents.auto_acp, Some(true));
-		assert!(!here.agents.notify_turn_finished, "viewer leaves stay");
+		assert_eq!(here.agents.notify_turn_finished, TurnAlerts::Off, "viewer leaves stay");
 		assert_eq!(here.font_size, Settings::default().font_size);
 	}
 

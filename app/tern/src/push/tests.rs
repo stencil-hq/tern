@@ -181,6 +181,8 @@ struct Host {
 	old:    bool,
 	/// Its daemon predates live activities.
 	plain:  bool,
+	/// Its daemon predates failed turns alone.
+	both:   bool,
 	/// It answers no grant.
 	silent: Rc<Cell<bool>>,
 	/// What it heard.
@@ -206,6 +208,10 @@ impl Link for Host {
 
 	fn activities(&self) -> bool {
 		!self.old && !self.plain
+	}
+
+	fn turn_alerts(&self) -> bool {
+		self.activities() && !self.both
 	}
 
 	fn grant(&self, grant: PushGrant) -> Result<(), String> {
@@ -268,7 +274,7 @@ fn want(token: Option<&str>, hosts: Vec<HostWant<Host>>) -> Want<Host> {
 			token:   token.to_owned(),
 		}),
 		needs: true,
-		turns: false,
+		turns: TurnAlerts::Off,
 		device: String::from("phone"),
 		hosts,
 		activity: false,
@@ -323,7 +329,7 @@ fn a_token_registers_the_device_and_every_connection_is_handed_its_hosts_grant()
 		address:  String::from("me@devbox"),
 		conn:     1,
 		needs:    true,
-		turns:    false,
+		turns:    TurnAlerts::Off,
 		activity: false,
 	};
 	assert_eq!(step.pushing, Some(vec![acknowledged]), "the host took its grant");
@@ -349,7 +355,7 @@ fn a_token_registers_the_device_and_every_connection_is_handed_its_hosts_grant()
 		key:      keys[0].key.key,
 		device:   String::from("phone"),
 		needs:    true,
-		turns:    false,
+		turns:    TurnAlerts::Off,
 		activity: false,
 	});
 	assert_ne!(first.key, [0; 32], "a random key");
@@ -370,11 +376,33 @@ fn a_token_registers_the_device_and_every_connection_is_handed_its_hosts_grant()
 	assert_eq!(devbox.grants().len(), 3);
 	assert_eq!(gateway.heard.len(), 2, "registered and minted once");
 
-	let both = Want { turns: true, ..wanted };
+	let both = Want { turns: TurnAlerts::All, ..wanted };
 	relaunched.run(&both, &mut gateway);
 	let last = devbox.grants().pop().expect("handed over");
-	assert_eq!(last, PushGrant { turns: true, ..first }, "the host follows the settings");
+	assert_eq!(last, PushGrant { turns: TurnAlerts::All, ..first }, "the host follows the settings");
 	assert_eq!(gateway.heard.len(), 2);
+}
+
+#[test]
+fn failures_alone_are_asked_only_of_a_host_that_tells_them_apart() {
+	let (mut gateway, store) = (Gateway::default(), Memory::default());
+	let (new, old) = (Host::default(), Host { both: true, ..Host::default() });
+	let hosts = vec![at("me@new", Some((1, &new))), at("me@old", Some((1, &old)))];
+	let mut machine = Machine::new(store);
+	let failures = Want { turns: TurnAlerts::Failures, ..want(Some("aa"), hosts) };
+	let step = machine.run(&failures, &mut gateway);
+	let asked = |host: &Host| host.grants().pop().map(|g| g.turns);
+	assert_eq!(asked(&new), Some(TurnAlerts::Failures));
+	assert_eq!(asked(&old), Some(TurnAlerts::Off), "it would push finished turns too");
+	let pushing: Vec<_> = step
+		.pushing
+		.expect("acknowledged")
+		.iter()
+		.map(|p| p.turns)
+		.collect();
+	assert_eq!(pushing, [TurnAlerts::Failures, TurnAlerts::Off], "the window posts the rest");
+	machine.run(&Want { turns: TurnAlerts::All, ..failures }, &mut gateway);
+	assert_eq!((asked(&new), asked(&old)), (Some(TurnAlerts::All), Some(TurnAlerts::All)));
 }
 
 #[test]
@@ -452,7 +480,7 @@ fn both_settings_off_or_a_forgotten_host_ends_the_grant_at_the_host_and_the_gate
 	assert_eq!(keys[0].address, "me@devbox");
 	assert!(devbox.revoked().is_empty());
 
-	let off = Want { needs: false, turns: false, ..one.clone() };
+	let off = Want { needs: false, turns: TurnAlerts::Off, ..one.clone() };
 	let step = machine.run(&off, &mut gateway);
 	assert_eq!(devbox.revoked(), ["g2"]);
 	assert_eq!(since(&gateway, 4), [(Method::Delete, "/v1/devices/d1/grants/g2")]);
