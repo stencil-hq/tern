@@ -212,16 +212,30 @@ const fn apple_command(key: Key, m: Modifiers) -> Option<EditCommand> {
 	})
 }
 
-/// The pane whose grid has keyboard focus, when it is the focused pane and
-/// no IME composition is open (its keys are the input method's).
-pub(super) fn focused_grid(app: &Tern) -> Option<u64> {
-	app.ui
-		.focused()
-		.is_some_and(|n| {
-			app.ui.has_class(n, "tv-input") && app.ui.node(n).input().preedit().is_none()
+/// A focused grid can receive committed text even while the IME owns its keys.
+struct GridFocus {
+	pane:      u64,
+	composing: bool,
+}
+
+impl GridFocus {
+	fn of(app: &Tern) -> Option<Self> {
+		let input = app
+			.ui
+			.focused()
+			.filter(|&n| app.ui.has_class(n, "tv-input"))?;
+		Some(Self {
+			pane:      app.session.focus_id()?,
+			composing: app.ui.node(input).input().preedit().is_some(),
 		})
-		.then(|| app.session.focus_id())
-		.flatten()
+	}
+}
+
+/// The pane whose grid has keyboard focus, when no IME composition is open
+/// (its keys are the input method's).
+pub(super) fn focused_grid(app: &Tern) -> Option<u64> {
+	let grid = GridFocus::of(app)?;
+	(!grid.composing).then_some(grid.pane)
 }
 
 /// The text-field command `press` is on `keyboard`, its letter read as its
@@ -279,12 +293,21 @@ pub(super) struct Keys {
 }
 
 impl Keys {
-	/// The focused composer's keys now.
+	/// The focused composer's input routes now.
 	pub(super) fn of(app: &Tern) -> Self {
 		use EditCommand as E;
-		let keyboard = app.session.settings.keyboard();
-		let Some(id) = focused_grid(app) else {
-			return Self { keyboard, takes: Vec::new(), pastes: false, inserts: false, sleeps: false };
+		let focus = GridFocus::of(app);
+		let view = focus.as_ref().and_then(|grid| editing_view(app, grid.pane));
+		let mut keys = Self {
+			keyboard: app.session.settings.keyboard(),
+			takes:    Vec::new(),
+			pastes:   false,
+			// A commit uses the policy published during preedit.
+			inserts:  view.is_some_and(|v| v.accepts(&app.ui, EditOp::Insert(""))),
+			sleeps:   false,
+		};
+		let Some(GridFocus { pane, composing: false }) = focus else {
+			return keys;
 		};
 		// Paste follows typing ([`applies`]), below.
 		let edits = [
@@ -299,10 +322,8 @@ impl Keys {
 			E::Cut,
 			E::Undo,
 		];
-		let view = focused_view(app);
-		let inserts = view.is_some_and(|v| v.accepts(&app.ui, EditOp::Insert("")));
-		let pastes = reads_pastes(app);
-		let mut takes = view.map_or_default(|v| {
+		keys.pastes = reads_pastes(app);
+		keys.takes = view.map_or_default(|v| {
 			v.accepted(
 				&app.ui,
 				commands(false)
@@ -311,10 +332,11 @@ impl Keys {
 					.chain(edits),
 			)
 		});
-		if inserts || pastes {
-			takes.push(E::Paste);
+		if keys.inserts || keys.pastes {
+			keys.takes.push(E::Paste);
 		}
-		Self { keyboard, takes, pastes, inserts, sleeps: inserts && sleeping(app, id) }
+		keys.sleeps = keys.inserts && sleeping(app, pane);
+		keys
 	}
 
 	/// Whether the focused composer takes `press` from the program, as it
@@ -364,15 +386,15 @@ fn reads_pastes(app: &Tern) -> bool {
 
 /// Whether native editing applies `op` to the focused pane's composer.
 pub fn accepts(app: &Tern, op: EditOp<'_>) -> bool {
-	focused_view(app).is_some_and(|v| v.accepts(&app.ui, op))
+	focused_grid(app)
+		.and_then(|id| editing_view(app, id))
+		.is_some_and(|v| v.accepts(&app.ui, op))
 }
 
-/// The surface view the focused grid's keys edit ([`focused_grid`]):
-/// its live surface's, or a sleeping pane's session surface's
-/// ([`super::surface::Views::editing`]); none once a key went to the
-/// program ([`local_editing`]).
-fn focused_view(app: &Tern) -> Option<&tern_surface::View> {
-	let id = focused_grid(app)?;
+/// The pane's live or sleeping surface view
+/// ([`super::surface::Views::editing`]); none once a key went to the program
+/// ([`local_editing`]).
+fn editing_view(app: &Tern, id: u64) -> Option<&tern_surface::View> {
 	let term = app
 		.session
 		.pane(id)

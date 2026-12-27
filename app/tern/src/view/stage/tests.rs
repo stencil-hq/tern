@@ -1759,6 +1759,78 @@ fn capture_terminal(
 	(term, rx)
 }
 
+#[test]
+fn committing_ime_text_replaces_the_selected_chat_draft() {
+	const DRAFT: &str = "alpha beta gamma";
+	let whole = 0..DRAFT.len();
+	for (marked, committed, clear, selection, expected) in [
+		("", "Z", false, whole.clone(), "Z"),
+		("ㅎ", "한", false, whole.clone(), "한"),
+		("にほん", "日本", false, whole.clone(), "日本"),
+		("ni", "你", false, whole.clone(), "你"),
+		("ㄓㄨㄥ", "中", false, whole.clone(), "中"),
+		("e", "é", false, whole.clone(), "é"),
+		("ㅎ", "한", true, whole, "한"),
+		("ㅎ", "한", false, 6..10, "alpha 한 gamma"),
+	] {
+		let mut app = touch_client(390.0);
+		let pane = app.session.focus_id().unwrap();
+		let mut screen = editing_chat(1);
+		let frame = serde_json::json!({"sf": "s1", "s": 2, "ops": [
+			["set", "ed", {"text": DRAFT}],
+		]});
+		screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		let (term, rx) = capture_terminal(screen);
+		app.session.pane_mut(pane).unwrap().term = Some(term);
+		app.render();
+		frame_at(&mut app, 0.0);
+		super::super::softkeys::resume(&mut app, true);
+		focus_grid(&mut app);
+		deliver(&mut app);
+		super::super::composer::publish(&mut app);
+		let input = app.stage.grid(&app.ui, pane).unwrap().input();
+		assert_eq!(app.ui.host_text(input).unwrap().text, DRAFT);
+
+		app.ui
+			.handle_input(InputEvent::Select { anchor: selection.start, focus: selection.end });
+		deliver(&mut app);
+		frame_at(&mut app, 8.33);
+		rx.drain().for_each(drop);
+
+		if !marked.is_empty() {
+			let end = marked.len();
+			app.ui
+				.handle_input(InputEvent::Preedit { text: marked.into(), cursor: Some((end, end)) });
+			frame_at(&mut app, 16.66);
+		}
+		if clear {
+			app.ui
+				.handle_input(InputEvent::Preedit { text: String::new(), cursor: None });
+		}
+		app.stage.lend_terms(&mut app.session);
+		app.ui.handle_input(InputEvent::Text(committed.into()));
+		app.stage.reclaim_terms(&mut app.session);
+		deliver(&mut app);
+		frame_at(&mut app, 25.0);
+		assert_eq!(
+			app.ui.host_text(input).unwrap().text,
+			expected,
+			"{marked:?} -> {committed:?}, selection={selection:?}, clear={clear}"
+		);
+		let bytes: Vec<_> = rx.drain().flatten().collect();
+		let edits: Vec<_> = captured_events(&bytes)
+			.into_iter()
+			.filter(|event| event["ev"] == "edit")
+			.collect();
+		let [edit] = edits.as_slice() else {
+			panic!("expected one replacement edit, got {edits:?}");
+		};
+		assert_eq!(edit["from"], selection.start);
+		assert_eq!(edit["to"], selection.end);
+		assert_eq!(edit["text"], committed);
+	}
+}
+
 /// A chat that hands its pane to a sign-in closes its surface, then adopts
 /// it over a new connection, counting its frames from 1 again. The window
 /// acknowledges those it draws although it drew as many before: left

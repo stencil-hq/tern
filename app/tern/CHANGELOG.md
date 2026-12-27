@@ -111,6 +111,7 @@ versions (`src/changelog.rs`).
 - Antigravity's model picker offered thinking levels the highlighted model doesn't have, and picking it could warn about a missing effort level
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
+- Confirming an input method candidate could add it after selected text in a chat draft instead of replacing that text
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
 - The light around an agent working on Carly's prompt ran through green, the color for done, in some themes
 
