@@ -2235,7 +2235,9 @@ impl Session {
 		};
 		let tag = |id: u64| tagged(host, id);
 		let shown = self.tab().map(|t| t.id);
-		let config = profile::config(self.looks.theme, self.looks.scrollback, self.host_lenses(host));
+		let mut config =
+			profile::config(self.looks.theme, self.looks.scrollback, self.host_lenses(host));
+		config.url_prefixes.clone_from(&self.url_prefixes);
 		// This machine's daemon started its shells in the Shell setting's;
 		// a remote host's daemon picks its own.
 		let shell = if hosts::on_this_machine(host) {
@@ -2861,7 +2863,8 @@ impl Session {
 		let tag = |id: u64| tagged(host, id);
 		let updates = daemon.updates();
 		let mut changed = !updates.is_empty();
-		let config = machine.mirror_config(&self.looks.theme, self.looks.scrollback);
+		let config =
+			machine.mirror_config(&self.looks.theme, self.looks.scrollback, &self.url_prefixes);
 		// tmux pane mirrors whose screen arrived after the view named them.
 		for mirror in self
 			.panes
@@ -4266,7 +4269,7 @@ impl Session {
 			.hosts
 			.iter_mut()
 			.find(|h| h.id == host_of(id))
-			.map(|h| h.mirror_config(&self.looks.theme, self.looks.scrollback))
+			.map(|h| h.mirror_config(&self.looks.theme, self.looks.scrollback, &self.url_prefixes))
 		else {
 			return;
 		};

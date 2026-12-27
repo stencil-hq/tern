@@ -1069,16 +1069,25 @@ impl Stage {
 	/// Returns any `Terminal` lent into a [`TermSlot`] (a pane's or a tmux
 	/// pane mirror's) back to `session`.
 	pub(super) fn reclaim_terms(&self, session: &mut Session) {
+		let prefixes = session.url_prefixes().to_vec();
 		for view in &self.panes {
 			let Some(pane) = session.pane_mut(view.id) else {
 				continue;
 			};
 			if let Some(slot) = view.body.term_slot()
-				&& let Some(term) = slot.borrow_mut().take()
+				&& let Some(mut term) = slot.borrow_mut().take()
 			{
+				term.screen_mut().set_url_prefixes(&prefixes);
 				pane.term = Some(term);
 			}
 			view.tmux.reclaim_terms(pane);
+			if let Some(tmux) = pane.tmux.as_mut() {
+				for mirror in &mut tmux.mirrors {
+					if let Some(term) = mirror.term.as_mut() {
+						term.screen_mut().set_url_prefixes(&prefixes);
+					}
+				}
+			}
 		}
 	}
 

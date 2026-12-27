@@ -709,17 +709,24 @@ impl Host {
 
 	/// The settings for restoring this host's terminals with the window's
 	/// current look.
-	pub(super) fn mirror_config(&mut self, theme: &Theme, scrollback: usize) -> Arc<Config> {
+	pub(super) fn mirror_config(
+		&mut self,
+		theme: &Theme,
+		scrollback: usize,
+		url_prefixes: &[String],
+	) -> Arc<Config> {
 		if let Some(config) = &self.mirror_config
 			&& config.scrollback_lines == scrollback
 			&& &config.theme == theme
+			&& config.url_prefixes == url_prefixes
 			&& config.lenses.as_ref().is_some_and(|lenses| {
 				std::ptr::addr_eq(Arc::as_ptr(lenses), Arc::as_ptr(&self.plugins.lenses))
 			}) {
 			return Arc::clone(config);
 		}
-		let config =
-			Arc::new(super::profile::config(*theme, scrollback, self.plugins.lenses.clone()));
+		let mut config = super::profile::config(*theme, scrollback, self.plugins.lenses.clone());
+		config.url_prefixes = url_prefixes.to_vec();
+		let config = Arc::new(config);
 		self.mirror_config = Some(Arc::clone(&config));
 		config
 	}

@@ -897,6 +897,7 @@ impl Session {
 				Some(Local { runtime, paths: None, inboxes: HashMap::new(), states: HashMap::new() });
 			self.hear_local_catalog(catalog);
 		}
+		let url_prefixes = self.url_prefixes.clone();
 		let started = match self.local_plugins() {
 			None => Err(stencil_i18n::tr!(
 				"cli.session_plugin.no_block_type_on_this_host",
@@ -911,8 +912,9 @@ impl Session {
 				};
 				local.runtime.set_panes(panes);
 				local.runtime.start_block(id, &launch, 80, 24).map(|link| {
-					let config =
+					let mut config =
 						profile::config(colors, scrollback, local.runtime.lenses_for(id, builtin));
+					config.url_prefixes = url_prefixes;
 					let mut screen = Screen::with_config(80, 24, config);
 					screen.set_surface_env(surfaces);
 					screen.set_block_surfaces(true);

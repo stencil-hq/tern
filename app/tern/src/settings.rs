@@ -552,6 +552,9 @@ pub struct Settings {
 	/// Whether github.com pull requests, issues and Actions runs open in a
 	/// GitHub block rather than as web pages (Settings › General › Links).
 	pub github_links:            bool = true,
+	/// Extra URL schemes detected in terminal output beyond the built-in
+	/// defaults (`settings.json`), e.g. `["obsidian", "linear", "figma"]`.
+	pub extra_url_schemes:       Vec<String>,
 	/// Which website data store new browser blocks start in (macOS and
 	/// Linux; other builds keep every page in the shared one).
 	pub browser_data:            BrowserData,
@@ -1496,6 +1499,12 @@ impl Settings {
 			.unwrap_or_else(|| MarkdownColors::of(self.surface_chat))
 	}
 
+	/// The URL schemes terminal screens detect in plain-text output: the
+	/// built-in schemes plus validated [`Settings::extra_url_schemes`].
+	pub fn url_prefixes(&self) -> Vec<String> {
+		stencil_term::merge_url_prefixes(&self.extra_url_schemes)
+	}
+
 	/// How the window draws and presents (the Rendering settings).
 	pub fn render_options(&self) -> RenderOptions {
 		RenderOptions {
@@ -1824,6 +1833,8 @@ impl Settings {
 		settings.hibernate.clamp();
 		settings.agents.clamp();
 		settings.lsp.clamp();
+		settings.extra_url_schemes =
+			stencil_term::sanitize_extra_url_schemes(&settings.extra_url_schemes);
 		settings.push_gateway = settings
 			.push_gateway
 			.take()

@@ -144,6 +144,38 @@ impl Session {
 		}
 	}
 
+	/// The active URL scheme prefixes configured for terminal link detection.
+	#[must_use]
+	pub fn url_prefixes(&self) -> &[String] {
+		&self.url_prefixes
+	}
+
+	/// Applies a changed [`Settings::extra_url_schemes`]: every screen here
+	/// (running panes, ended panes and tmux mirrors) detects the updated URL
+	/// schemes from now on.
+	pub(super) fn apply_url_prefixes(&mut self) {
+		let prefixes = self.settings.url_prefixes();
+		if prefixes == self.url_prefixes {
+			return;
+		}
+		self.url_prefixes = prefixes;
+		for pane in &mut self.panes {
+			if let Some(term) = pane.term.as_mut() {
+				term.screen_mut().set_url_prefixes(&self.url_prefixes);
+			}
+			if let Some(term) = pane.ended.as_mut() {
+				term.screen_mut().set_url_prefixes(&self.url_prefixes);
+			}
+			if let Some(tmux) = pane.tmux.as_mut() {
+				for mirror in &mut tmux.mirrors {
+					if let Some(term) = mirror.term.as_mut() {
+						term.screen_mut().set_url_prefixes(&self.url_prefixes);
+					}
+				}
+			}
+		}
+	}
+
 	/// Applies a changed [`Settings::native_prompt`]: every daemon forks
 	/// shells with or without their native prompt from now on.
 	pub(super) fn apply_native_prompt(&mut self) {
