@@ -14,6 +14,10 @@ use crate::{
 const BLOCK_SIZE: usize = 512;
 /// Maximum byte length accepted for a GNU long name/link or PAX header block.
 const MAX_META_BLOCK: u64 = 1 << 20;
+/// Maximum cumulative byte length of normalized paths (counted for both
+/// `records` and `entries`) and link targets retained in memory while
+/// indexing a tar archive.
+const MAX_META_TOTAL: usize = 16 << 20;
 
 /// Metadata for a single parsed tar entry.
 #[derive(Clone, Debug)]
@@ -72,6 +76,7 @@ impl<'a> TarArchive<'a> {
 		let mut entries = Vec::new();
 		let mut records: Vec<TarRecord> = Vec::new();
 		let mut total_size = 0u64;
+		let mut total_meta = 0usize;
 		let mut gnu_long_name: Option<String> = None;
 		let mut gnu_long_link: Option<String> = None;
 		let mut global_pax = PaxAttrs::default();
@@ -132,7 +137,7 @@ impl<'a> TarArchive<'a> {
 					if typeflag == b'g' {
 						parse_pax_records(payload, &mut global_pax)?;
 					} else {
-						let mut attrs = global_pax.clone();
+						let mut attrs = PaxAttrs::default();
 						parse_pax_records(payload, &mut attrs)?;
 						next_pax = Some(attrs);
 					}
@@ -142,35 +147,48 @@ impl<'a> TarArchive<'a> {
 				_ => {},
 			}
 
-			let pax = next_pax.take().unwrap_or_else(|| global_pax.clone());
-			let size = pax.size.unwrap_or(header_size);
-			let modified = pax.mtime.or(header_mtime).filter(|&t| t != 0);
+			let mut pax = next_pax.take();
+			let size = pax
+				.as_ref()
+				.and_then(|p| p.size)
+				.or(global_pax.size)
+				.unwrap_or(header_size);
+			let modified = pax
+				.as_ref()
+				.and_then(|p| p.mtime)
+				.or(global_pax.mtime)
+				.or(header_mtime)
+				.filter(|&t| t != 0);
 
-			let raw_name = if let Some(long) = gnu_long_name.take() {
-				long
-			} else if let Some(pax_path) = pax.path {
-				pax_path
+			let raw_name: Cow<'_, str> = if let Some(long) = gnu_long_name.take() {
+				Cow::Owned(long)
+			} else if let Some(pax_path) = pax.as_mut().and_then(|p| p.path.take()) {
+				Cow::Owned(pax_path)
+			} else if let Some(pax_path) = global_pax.path.as_deref() {
+				Cow::Borrowed(pax_path)
 			} else {
-				ustar_name(header)
+				Cow::Owned(ustar_name(header))
 			};
 
-			let raw_link = if let Some(long_link) = gnu_long_link.take() {
-				Some(long_link)
-			} else if let Some(pax_link) = pax.linkpath {
-				Some(pax_link)
+			let raw_link: Option<Cow<'_, str>> = if let Some(long_link) = gnu_long_link.take() {
+				Some(Cow::Owned(long_link))
+			} else if let Some(pax_link) = pax.as_mut().and_then(|p| p.linkpath.take()) {
+				Some(Cow::Owned(pax_link))
+			} else if let Some(pax_link) = global_pax.linkpath.as_deref() {
+				Some(Cow::Borrowed(pax_link))
 			} else {
 				let link_bytes = strip_trailing_nul(&header[157..257]);
 				if link_bytes.is_empty() {
 					None
 				} else {
-					Some(String::from_utf8_lossy(link_bytes).into_owned())
+					Some(Cow::Owned(String::from_utf8_lossy(link_bytes).into_owned()))
 				}
 			};
 
 			let payload_len = usize::try_from(size).map_err(|_| {
 				Error::TooLarge(stencil_i18n::tr!(
 					"error.entry_exceeds_size_limit",
-					name = raw_name.as_str()
+					name = raw_name.as_ref()
 				))
 			})?;
 			let data_offset = offset;
@@ -192,7 +210,7 @@ impl<'a> TarArchive<'a> {
 
 			let (kind, entry_offset, entry_size, link_target) = match typeflag {
 				b'5' => (EntryKind::Directory, data_offset, 0u64, None),
-				b'2' => (EntryKind::Symlink, data_offset, 0u64, raw_link),
+				b'2' => (EntryKind::Symlink, data_offset, 0u64, raw_link.map(Cow::into_owned)),
 				b'1' => {
 					// Hard link: resolve to target's data slice if already indexed.
 					let target_norm = raw_link.as_deref().map(normalize_path);
@@ -205,7 +223,7 @@ impl<'a> TarArchive<'a> {
 					}) {
 						(EntryKind::File, target_rec.offset, target_rec.size, None)
 					} else {
-						(EntryKind::Symlink, data_offset, 0u64, raw_link)
+						(EntryKind::Symlink, data_offset, 0u64, raw_link.map(Cow::into_owned))
 					}
 				},
 				0 | b'0' => {
@@ -221,6 +239,16 @@ impl<'a> TarArchive<'a> {
 			check_entry_count(entries.len() + 1, limits)?;
 			total_size = total_size.saturating_add(entry_size);
 			check_total_size(total_size, limits)?;
+			let meta_bytes = path
+				.len()
+				.saturating_mul(2)
+				.saturating_add(link_target.as_deref().map_or(0, str::len));
+			total_meta = total_meta.saturating_add(meta_bytes);
+			if total_meta > MAX_META_TOTAL {
+				return Err(Error::TooLarge(
+					stencil_i18n::tr!("error.total_size_exceeds_limit").into_owned(),
+				));
+			}
 
 			let index = records.len();
 			records.push(TarRecord { path: path.clone(), offset: entry_offset, size: entry_size });
@@ -433,4 +461,111 @@ fn parse_pax_records(mut data: &[u8], attrs: &mut PaxAttrs) -> Result<(), Error>
 /// Returns a malformed truncation error for tar archives.
 fn truncated() -> Error {
 	Error::Malformed("truncated tar archive".into())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{Archive, Format};
+
+	fn tar_header(name: &str, typeflag: u8, size: usize) -> [u8; BLOCK_SIZE] {
+		let mut h = [0u8; BLOCK_SIZE];
+		let n = name.len().min(100);
+		h[..n].copy_from_slice(&name.as_bytes()[..n]);
+		h[100..108].copy_from_slice(b"0000644\0");
+		h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+		h[148..156].copy_from_slice(b"        ");
+		h[156] = typeflag;
+		h[257..263].copy_from_slice(b"ustar\0");
+		h[263..265].copy_from_slice(b"00");
+		let sum: u64 = h.iter().map(|&b| u64::from(b)).sum();
+		h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+		h
+	}
+
+	fn push_block(out: &mut Vec<u8>, header: &[u8; BLOCK_SIZE], payload: &[u8]) {
+		out.extend_from_slice(header);
+		out.extend_from_slice(payload);
+		let rem = payload.len() % BLOCK_SIZE;
+		if rem != 0 {
+			out.resize(out.len() + (BLOCK_SIZE - rem), 0);
+		}
+	}
+
+	fn pax_record(key: &str, value: &str) -> Vec<u8> {
+		let body = format!(" {key}={value}\n");
+		let mut len = body.len() + 1;
+		loop {
+			let s = format!("{len}{body}");
+			if s.len() == len {
+				return s.into_bytes();
+			}
+			len = s.len();
+		}
+	}
+
+	#[test]
+	fn global_pax_path_and_linkpath_amplification_is_capped() {
+		let big = "a".repeat(250_000);
+
+		// Global PAX path cloned across zero-byte regular files.
+		let mut tar_paths = Vec::new();
+		let rec = pax_record("path", &big);
+		push_block(&mut tar_paths, &tar_header("pax", b'g', rec.len()), &rec);
+		for i in 0..40 {
+			push_block(&mut tar_paths, &tar_header(&format!("f{i}"), b'0', 0), &[]);
+		}
+		tar_paths.resize(tar_paths.len() + BLOCK_SIZE * 2, 0);
+		assert!(matches!(
+			Archive::open(&tar_paths, Format::Tar, Limits::DEFAULT),
+			Err(Error::TooLarge(_))
+		));
+
+		// Global PAX linkpath cloned across zero-byte symlinks.
+		let mut tar_links = Vec::new();
+		let rec = pax_record("linkpath", &big);
+		push_block(&mut tar_links, &tar_header("pax", b'g', rec.len()), &rec);
+		for i in 0..80 {
+			push_block(&mut tar_links, &tar_header(&format!("l{i}"), b'2', 0), &[]);
+		}
+		tar_links.resize(tar_links.len() + BLOCK_SIZE * 2, 0);
+		assert!(matches!(
+			Archive::open(&tar_links, Format::Tar, Limits::DEFAULT),
+			Err(Error::TooLarge(_))
+		));
+
+		// Repeated per-entry PAX path across zero-byte files.
+		let mut tar_per_entry = Vec::new();
+		let rec = pax_record("path", &big);
+		for i in 0..40 {
+			push_block(&mut tar_per_entry, &tar_header("pax", b'x', rec.len()), &rec);
+			push_block(&mut tar_per_entry, &tar_header(&format!("e{i}"), b'0', 0), &[]);
+		}
+		tar_per_entry.resize(tar_per_entry.len() + BLOCK_SIZE * 2, 0);
+		assert!(matches!(
+			Archive::open(&tar_per_entry, Format::Tar, Limits::DEFAULT),
+			Err(Error::TooLarge(_))
+		));
+	}
+
+	#[test]
+	fn global_pax_mtime_and_per_entry_override_still_work() {
+		let mut tar = Vec::new();
+		let global = [pax_record("mtime", "1700000000"), pax_record("path", "global.txt")].concat();
+		push_block(&mut tar, &tar_header("pax", b'g', global.len()), &global);
+		push_block(&mut tar, &tar_header("ignored1", b'0', 2), b"hi");
+
+		let local = pax_record("path", "local.txt");
+		push_block(&mut tar, &tar_header("pax", b'x', local.len()), &local);
+		push_block(&mut tar, &tar_header("ignored2", b'0', 3), b"bye");
+		tar.resize(tar.len() + BLOCK_SIZE * 2, 0);
+
+		let archive = Archive::open(&tar, Format::Tar, Limits::DEFAULT).expect("valid PAX tar");
+		let entries = archive.entries();
+		assert_eq!(entries.len(), 2);
+		assert_eq!(entries[0].path, "global.txt");
+		assert_eq!(entries[0].modified, Some(1_700_000_000));
+		assert_eq!(entries[1].path, "local.txt");
+		assert_eq!(entries[1].modified, Some(1_700_000_000));
+	}
 }
