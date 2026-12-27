@@ -29,6 +29,7 @@ use crate::{
 		plan::PlanSheet,
 	},
 	paste::PasteStep,
+	skills,
 	transcript::now_ms,
 	view::{
 		self,
@@ -174,6 +175,7 @@ impl App {
 						PasteStep::Text(text) => {
 							let at = self.draft.composer.cursor;
 							self.draft.composer.splice(at, at, &text);
+							self.draft.composer.restore(&self.transcript.session.skills);
 						},
 					}
 				}
@@ -237,8 +239,11 @@ impl App {
 		{
 			return;
 		}
-		if self.draft.composer.key(key) == KeyResult::Submit {
+		let skills = &self.transcript.session.skills;
+		if self.draft.composer.key_among(key, skills) == KeyResult::Submit {
 			self.submit_draft(ui, Delivery::Interrupt);
+		} else if key.name == "paste" {
+			self.draft.composer.restore(skills);
 		}
 	}
 
@@ -415,9 +420,16 @@ impl App {
 			dock::Action::Back => self.screen.child = None,
 			dock::Action::Move(cwd) => self.move_session(ui, cwd),
 			_ if self.screen.child.is_some() => {},
-			dock::Action::Edit(edit) => self.draft.composer.edit_draft(&edit),
+			dock::Action::Edit(mut edit) => {
+				self
+					.draft
+					.composer
+					.undraw(&mut edit, &self.transcript.session.skills);
+				self.draft.composer.edit_draft(&edit);
+			},
 			dock::Action::Undo => self.draft.composer.undo(),
 			dock::Action::Send(text) => {
+				let text = skills::restored(&text, &self.transcript.session.skills);
 				if text == self.draft.composer.text {
 					self.submit_draft(ui, Delivery::Interrupt);
 				} else {

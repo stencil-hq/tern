@@ -26,6 +26,10 @@ versions (`src/changelog.rs`).
 
 - Pull a hidden picture-in-picture block inward from either screen edge and release to bring it back, or tap its edge tab as before
 
+#### omp & agent chats
+
+- **Skill chips**: skills you name in a Claude Code message show as chips, as in omp, and all of them load; the chat says when one didn't
+
 #### Plugins
 
 - Columns can sit side by side on a computer and stack on a phone showing the same block, with a `basis` such as `"60ch"` in a wrapping row
@@ -46,6 +50,7 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Code blocks in the Reader and Spine chat styles show their language as an icon in its GitHub color, and Copy and Run as icons that slide out on hover in Spine
+- Typing `/` later in an agent chat's message, or on a new line, suggests the agent's commands and skills; `@` suggests files on new lines too
 
 #### Tabs
 

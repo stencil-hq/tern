@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod news;
+mod skills;
 
 /// `name` with modifiers (`"ctrl+r"`, `"shift+tab"`, a typed `"?"`).
 fn chord(chord: &str) -> tern_sdk::Key {

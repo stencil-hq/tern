@@ -1,0 +1,6 @@
+# The skills a draft names in the Claude Code chat: `/release-check` and `/release-notes` amid its
+# words, each a lightbulb chip as in omp's composer.
+ready
+surface-play "goldens/fixtures/acp-skill-chips.jsonl" until 7
+wait 300
+shot acp-skill-chips

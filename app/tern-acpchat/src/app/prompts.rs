@@ -2,7 +2,7 @@
 //! queue, or the queue after interrupting the turn), the turn it starts,
 //! cancelling it, and the program status the turns report.
 
-use std::time::Instant;
+use std::{borrow::Cow, time::Instant};
 
 use serde_json::Value;
 use stencil_acp::{
@@ -11,7 +11,7 @@ use stencil_acp::{
 };
 
 use super::{
-	App, Status, Turn, Ui,
+	App, CLAUDE, Status, Turn, Ui,
 	requests::{Cancel, Pending},
 	sign_in::auth_need,
 };
@@ -19,7 +19,7 @@ use crate::{
 	agy,
 	composer::Attachment,
 	model::{self, Entry, Tone, User},
-	osc, prompt,
+	osc, prompt, skills,
 	transcript::{End, now_ms},
 	view::dock::{Delivery, Queued},
 };
@@ -320,8 +320,8 @@ impl App {
 				enqueue(&mut self.prompts.queue, prompt);
 				self.preempt_turn(ui);
 			},
-			Lane::Queue => enqueue(&mut self.prompts.queue, prompt),
-			Lane::Prompt => self.prompt(ui, prompt),
+			Lane::Prompt if !self.awaits_skills(&prompt.text) => self.prompt(ui, prompt),
+			Lane::Prompt | Lane::Queue => enqueue(&mut self.prompts.queue, prompt),
 		}
 	}
 
@@ -406,8 +406,35 @@ impl App {
 		self.requests.in_flight(|p| matches!(p, Pending::Prompt(_)))
 	}
 
+	/// Whether a prompt of `text` waits for Claude Code to list its commands,
+	/// right after its session opens: until then no `/name` in it is known to
+	/// be a skill.
+	fn awaits_skills(&self, text: &str) -> bool {
+		self.launch.agent.id == CLAUDE
+			&& self.transcript.session.commands.is_empty()
+			&& skills::may_name(text)
+	}
+
+	/// Has what Tern handed back before the skills were known, the draft and
+	/// the prompts waiting for them, read as typed ([`skills::restored`]).
+	pub(super) fn restore_drawn(&mut self) {
+		let skills = &self.transcript.session.skills;
+		self.draft.composer.restore(skills);
+		for prompt in &mut self.prompts.queue {
+			if let Cow::Owned(text) = skills::restored(&prompt.text, skills) {
+				prompt.text = text;
+			}
+		}
+	}
+
+	/// The skills a prompt of `text` has to ask for ([`skills::asked`]).
+	fn asked_skills(&self, text: &str) -> Vec<String> {
+		skills::asked(text, &self.transcript.session.skills)
+	}
+
 	/// `text` and `attachments` as prompt blocks for this agent, with a
-	/// notice when images had to stay behind.
+	/// notice when images had to stay behind, and last the note that has the
+	/// skills it names loaded.
 	fn build(&mut self, text: &str, attachments: Vec<Attachment>) -> prompt::Prompt {
 		let none = acp::PromptCapabilities::default();
 		let caps = self.agent.caps().map_or(&none, |c| &c.prompt_capabilities);
@@ -429,7 +456,41 @@ impl App {
 				),
 			);
 		}
+		let asked = self.asked_skills(text);
+		if !asked.is_empty() {
+			built.blocks.push(skills::note(&asked));
+		}
 		built
+	}
+
+	/// Has the running turn answer for the skills a prompt of `text` sent into
+	/// it asked for.
+	fn expect_skills(&mut self, text: &str) {
+		let asked = self.asked_skills(text);
+		if let Some(turn) = &mut self.prompts.turn {
+			turn.skills.extend(asked);
+		}
+	}
+
+	/// Says which of the `asked` skills the finished turn left unloaded.
+	pub(super) fn report_unloaded(&mut self, asked: Vec<String>) {
+		let mut missing: Vec<String> = Vec::new();
+		for skill in asked {
+			let name = format!("/{skill}");
+			if !missing.contains(&name) && !self.transcript.loaded_skill(&skill) {
+				missing.push(name);
+			}
+		}
+		if !missing.is_empty() {
+			self.transcript.notice(
+				Tone::Warning,
+				stencil_i18n::tr!(
+					"app_prompts.didn_t_load",
+					agent = self.name(),
+					skills = missing.join(", ")
+				),
+			);
+		}
 	}
 
 	/// Sends `prompt` into the running turn: as `_session/steering`, which
@@ -464,6 +525,7 @@ impl App {
 		if built.blocks.is_empty() {
 			return;
 		}
+		self.expect_skills(&prompt.text);
 		self.transcript.steer_user(User {
 			attachments: built.media,
 			..User::live(prompt.text, built.images, now_ms())
@@ -481,6 +543,7 @@ impl App {
 			return;
 		};
 		if taken(outcome) {
+			self.expect_skills(&steer.prompt.text);
 			self.transcript.steer_user(User {
 				attachments: steer.media,
 				..User::live(steer.prompt.text, steer.images, now_ms())
@@ -520,6 +583,7 @@ impl App {
 			..User::live(prompt.text.clone(), built.images, now_ms())
 		});
 		let request = acp::PromptRequest::new(session, built.blocks);
+		let skills = self.asked_skills(&prompt.text);
 		self.request(
 			acp::AGENT_METHOD_NAMES.session_prompt,
 			&request,
@@ -527,11 +591,12 @@ impl App {
 		);
 		self.index_session(None);
 		self.prompts.turn = Some(Turn {
-			started:   Instant::now(),
-			age:       None,
-			stopping:  false,
+			started: Instant::now(),
+			age: None,
+			stopping: false,
 			preempted: false,
-			agent:     false,
+			agent: false,
+			skills,
 		});
 		ui.raw(osc::BUSY);
 	}
@@ -539,11 +604,24 @@ impl App {
 	/// The turn ended: the transcript closes it, then the queue drains,
 	/// unless a refused steer asked for a sign-in: that is asked for first.
 	pub(super) fn end_turn(&mut self, ui: &mut Ui, end: End) {
-		let preempted = self.prompts.turn.take().is_some_and(|t| t.preempted);
+		let (preempted, skills) = self
+			.prompts
+			.turn
+			.take()
+			.map_or((false, Vec::new()), |t| (t.preempted, t.skills));
 		let end = if preempted { preempted_end(end) } else { end };
 		let answered = matches!(end, End::Response(_));
+		// A turn cut short may not have come to them.
+		let finished = matches!(
+			&end,
+			End::Response(result)
+				if result.get("stopReason").and_then(Value::as_str) == Some("end_turn")
+		);
 		self.status.settled = Some(settled_of(&end));
 		self.transcript.end_turn(end, now_ms());
+		if finished {
+			self.report_unloaded(skills);
+		}
 		ui.raw(osc::IDLE);
 		if answered {
 			self.refresh_agy(false);
@@ -560,10 +638,14 @@ impl App {
 	}
 
 	/// Sends the oldest queued prompt once a session exists, no turn runs
-	/// and no steer is out ([`Gate::drains`]); a queued local command (the
+	/// and no steer is out ([`Gate::drains`]), unless it
+	/// [awaits the skills](Self::awaits_skills); a queued local command (the
 	/// launch's `--prompt`) runs and the next one goes.
 	pub(super) fn drain_queue(&mut self, ui: &mut Ui) {
-		while self.gate().drains() && !self.prompts.queue.is_empty() {
+		while self.gate().drains()
+			&& let Some(next) = self.prompts.queue.first()
+			&& !self.awaits_skills(&next.text)
+		{
 			let next = self.prompts.queue.remove(0);
 			if !self.command(ui, &next.text) {
 				self.prompt(ui, next);

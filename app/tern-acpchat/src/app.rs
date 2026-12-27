@@ -471,6 +471,8 @@ struct Turn {
 	/// The agent started it on its own (`_qwencode/start_turn`, or Claude's
 	/// [`ClaudeCycle`]): no prompt answer ends it.
 	agent:     bool,
+	/// The skills its prompts asked for ([`skills::asked`]).
+	skills:    Vec<String>,
 }
 
 /// Which launch-option notices were shown (each once per chat).

@@ -1,0 +1,12 @@
+# The Claude Code chat's skill chips (`acp-skill-chips`) in an iPhone's composer: the pill tapped
+# open over the keyboard, the chips wrapped with the draft's words.
+size 390 844 3
+phone
+home-indicator 34
+ready
+surface-play "goldens/fixtures/acp-skill-chips.jsonl" until 7
+wait 300
+touch down 1 195 782
+touch up 1 195 782
+wait 600
+shot phone-acp-skill-chips
