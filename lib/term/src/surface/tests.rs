@@ -7,8 +7,9 @@ use std::{collections::HashMap, path::Path};
 use serde_json::{Value, json};
 
 use crate::{
-	Config, DecodedChunk, FrozenSurfaceArchive, FrozenSurfaceHeader, LiveQuery, ProgramFeatures,
-	Screen, ScrollBy, StandIn, Surface, SurfaceBlind, SurfaceEnv, SurfaceId, SurfaceState,
+	Config, DecodedChunk, FrozenSurfaceArchive, FrozenSurfaceHeader, LiveQuery, MIC_RATE,
+	ProgramFeatures, Screen, ScrollBy, StandIn, Surface, SurfaceBlind, SurfaceEnv, SurfaceId,
+	SurfaceState,
 	surface::{Document, EpochId, Kind, Node},
 };
 
@@ -981,6 +982,7 @@ fn the_hello_names_the_program_and_its_features_while_it_listens_and_across_a_sn
 		undo:       true,
 		send:       true,
 		live_audio: false,
+		mic_stream: false,
 		hibernate:  false,
 	};
 	assert_eq!(s.surfaces().features(), both, "unknown features are ignored");
@@ -1059,6 +1061,74 @@ fn live_audio_is_offered_to_programs_asking_where_the_host_routes_it_and_its_que
 	s.feed(b"\x1b]133;A\x07$ ");
 	s.take_replies();
 	s.live_event(&json!({"ev": "live-ended", "call": "c1"}));
+	assert!(s.take_replies().is_empty());
+}
+
+#[test]
+fn a_microphone_stream_is_offered_to_programs_asking_and_its_queries_go_to_the_host() {
+	let hello = |features: &[&str]| msg("q", &json!({"q": "hello", "v": [1], "features": features}));
+	let lists = |s: &mut Screen, feature: &str| {
+		let replies = messages(&s.take_replies());
+		let [(verb, reply)] = replies.as_slice() else {
+			panic!("one reply: {replies:?}");
+		};
+		assert_eq!(verb, "r");
+		reply["features"]
+			.as_array()
+			.expect("features")
+			.iter()
+			.any(|f| f == feature)
+	};
+	let open = msg("q", &json!({"q": "mic-open", "stream": "m1", "endpoint": "7"}));
+	// A program asking for live audio alone gets no microphone stream.
+	let mut s = screen(80, 24, 100, 1 << 20);
+	s.set_live_audio(true);
+	s.feed(&hello(&["live-audio"]));
+	assert!(!lists(&mut s, "mic-stream"));
+	s.take_live_queries();
+	s.feed(&open);
+	assert!(s.take_live_queries().is_empty());
+	// One asking for the stream alone gets it without live audio, and the
+	// host hears of the hello and each query.
+	s.feed(&hello(&["mic-stream"]));
+	assert!(lists(&mut s, "mic-stream"));
+	s.feed(&hello(&["mic-stream"]));
+	assert!(!lists(&mut s, "live-audio"));
+	s.feed(&open);
+	s.feed(&msg("q", &json!({"q": "mic-open", "stream": "m2", "endpoint": "7", "rate": 48000})));
+	s.feed(&msg("q", &json!({"q": "live-offer", "call": "c1", "endpoint": "7"})));
+	s.feed(&msg("q", &json!({"q": "mic-close", "stream": "m1"})));
+	assert_eq!(s.take_live_queries(), [
+		LiveQuery::Hello,
+		LiveQuery::Hello,
+		LiveQuery::MicOpen {
+			stream:   String::from("m1"),
+			endpoint: String::from("7"),
+			rate:     MIC_RATE,
+		},
+		LiveQuery::MicOpen {
+			stream:   String::from("m2"),
+			endpoint: String::from("7"),
+			rate:     48_000,
+		},
+		LiveQuery::MicClose { stream: String::from("m1") },
+	]);
+	assert!(s.take_replies().is_empty(), "no answer before the host's");
+	// A query without its stream is an error, not a query.
+	s.feed(&msg("q", &json!({"q": "mic-close"})));
+	assert!(s.take_live_queries().is_empty());
+	assert_eq!(messages(&s.take_replies())[0].1["ev"], "error");
+	// The host's answers and audio reach it while it is there.
+	s.live_reply(&json!({"r": "mic-open", "stream": "m1", "rate": 16000}));
+	s.live_event(&json!({"ev": "mic-audio", "stream": "m1", "pcm": "AAA=", "level": 0}));
+	let told = messages(&s.take_replies());
+	assert_eq!(
+		(told[0].1["r"].as_str(), told[1].1["ev"].as_str()),
+		(Some("mic-open"), Some("mic-audio"))
+	);
+	s.feed(b"\x1b]133;A\x07$ ");
+	s.take_replies();
+	s.live_event(&json!({"ev": "mic-ended", "stream": "m1"}));
 	assert!(s.take_replies().is_empty());
 }
 

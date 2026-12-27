@@ -78,6 +78,7 @@
   - [Stylesheets and Icons](protocol/theme.md)
   - [Flow Control, Persistence and Security](protocol/operations.md)
   - [Live Audio](protocol/live-audio.md)
+  - [Microphone Streams](protocol/microphone.md)
   - [SDKs](protocol/sdks.md)
 
 # Examples

@@ -19,6 +19,9 @@
 //! ends its calls (the program hears `live-ended`, and what they still
 //! waited on is answered with an error), as does the program or pane
 //! going away.
+//!
+//! A viewer at the microphone stream level can also send its microphone
+//! directly to the program ([`mic`]), without starting a call.
 
 use std::collections::HashMap;
 
@@ -28,6 +31,7 @@ use stencil_term::LiveQuery;
 use super::*;
 use crate::daemon::wire::{LiveAsk, LiveEvent, LiveOp};
 
+mod mic;
 #[cfg(test)]
 mod tests;
 
@@ -53,22 +57,29 @@ pub(super) struct Lives {
 #[derive(Default)]
 struct PaneLive {
 	/// The client whose user typed into it last.
-	typist: Option<u64>,
+	typist:        Option<u64>,
 	/// What its program was last told in `audio-endpoints`; `None` before
 	/// it was (or since its `hello`).
-	told:   Option<Told>,
+	told:          Option<Told>,
 	/// Its calls by the program's token (std's map: the program names
 	/// them).
-	calls:  HashMap<String, Call>,
+	calls:         HashMap<String, Call>,
+	/// At most one microphone recording, bound to the active viewer.
+	mic:           Option<mic::Recording>,
+	/// The stream its user ended last, with the gesture that did, until the
+	/// program closes it too.
+	mic_unsettled: Option<(String, Bytes)>,
 }
 
 /// An `audio-endpoints` event's content.
 #[derive(PartialEq, Eq)]
 struct Told {
-	/// The endpoints' connections and labels, by connection.
-	endpoints: Vec<(u64, String)>,
+	/// Connection, label and microphone streaming support, by connection.
+	endpoints: Vec<(u64, String, bool)>,
 	/// The one whose user typed into the pane last.
 	active:    Option<u64>,
+	/// The typist is remote, even if that viewer cannot record here.
+	remote:    bool,
 }
 
 /// One call: who hosts its media and what the program waits on.
@@ -88,6 +99,10 @@ pub(super) fn typed(bytes: &[u8]) -> bool {
 		|| bytes.starts_with(b"\x1b[M")
 		|| bytes == b"\x1b[I"
 		|| bytes == b"\x1b[O")
+		|| matches!(
+			stencil_term::mic_gesture(bytes),
+			Some(stencil_term::MicGesture::Press | stencil_term::MicGesture::Toggle)
+		)
 }
 
 /// Whether `client` hosts live audio: a desktop Tern on another machine
@@ -126,6 +141,7 @@ impl Daemon {
 		let live = self.live.panes.entry(pane).or_default();
 		if live.typist != Some(from) {
 			live.typist = Some(from);
+			self.mic_check(pane);
 			self.live_endpoints(pane);
 		}
 	}
@@ -139,22 +155,32 @@ impl Daemon {
 		};
 		let queries = p.term.screen_mut().take_live_queries();
 		let speaks = p.term.screen().live_audio();
+		let records = p.term.screen().mic_stream();
 		for query in queries {
 			self.live_query(pane, query);
 		}
-		if !speaks
-			&& let Some(live) = self.live.panes.get_mut(&pane)
-			&& (live.told.is_some() || !live.calls.is_empty())
-		{
+		let Some(live) = self.live.panes.get_mut(&pane) else {
+			return;
+		};
+		if !speaks && !records {
 			live.told = None;
+		}
+		let stop = !records && live.mic.is_some();
+		if !speaks && !live.calls.is_empty() {
 			self.live_close_all(pane, None);
 		}
+		if stop {
+			self.mic_drop(pane);
+		}
+		self.mic_settle(pane);
 	}
 
 	/// One of pane `pane`'s program's queries.
 	fn live_query(&mut self, pane: u64, query: LiveQuery) {
 		match query {
 			LiveQuery::Hello => {
+				// A restarted program must never inherit the prior one's audio.
+				self.mic_drop(pane);
 				if let Some(live) = self.live.panes.get_mut(&pane) {
 					live.told = None;
 				}
@@ -186,6 +212,10 @@ impl Daemon {
 			LiveQuery::Answer { call, sdp } => self.live_ask(pane, call, LiveAsk::Answer { sdp }),
 			LiveQuery::Mute { call, muted } => self.live_ask(pane, call, LiveAsk::Mute { muted }),
 			LiveQuery::Close { call } => self.live_ask(pane, call, LiveAsk::Close),
+			LiveQuery::MicOpen { stream, endpoint, rate } => {
+				self.mic_open(pane, stream, &endpoint, rate);
+			},
+			LiveQuery::MicClose { stream } => self.mic_close(pane, stream),
 		}
 	}
 
@@ -296,6 +326,7 @@ impl Daemon {
 
 	/// Pane `pane` is gone: its calls' owners stop their media.
 	pub(super) fn live_dropped(&mut self, pane: u64) {
+		self.mic_drop(pane);
 		self.live_close_all(pane, None);
 		self.live.panes.remove(&pane);
 	}
@@ -377,10 +408,11 @@ impl Daemon {
 		let panes: Vec<u64> = self
 			.panes
 			.iter()
-			.filter(|(_, p)| p.term.screen().live_audio())
+			.filter(|(_, p)| p.term.screen().audio_routed())
 			.map(|(&pane, _)| pane)
 			.collect();
 		for pane in panes {
+			self.mic_check(pane);
 			self.live_endpoints(pane);
 		}
 	}
@@ -389,34 +421,54 @@ impl Daemon {
 	/// that can host its audio (`audio-endpoints`), unless it was told just
 	/// that last.
 	fn live_endpoints(&mut self, pane: u64) {
-		if !self
-			.panes
-			.get(&pane)
-			.is_some_and(|p| p.term.screen().live_audio())
-		{
+		let Some(p) = self.panes.get(&pane) else {
+			return;
+		};
+		let calls = p.term.screen().live_audio();
+		let records = p.term.screen().mic_stream();
+		if !calls && !records {
 			return;
 		}
-		let mut endpoints: Vec<(u64, String)> = self
+		let mut endpoints: Vec<_> = self
 			.clients
 			.iter()
 			.filter(|(_, c)| hosts_audio(c) && c.view.shown.contains(&pane))
-			.map(|(&id, c)| (id, c.conn.identity.label()))
+			.filter_map(|(&id, c)| {
+				let mic = records && c.conn.version >= wire::MIC_STREAM_LEVEL;
+				(calls || mic).then(|| (id, c.conn.identity.label(), mic))
+			})
 			.collect();
 		endpoints.sort_unstable();
 		let live = self.live.panes.entry(pane).or_default();
 		let active = live
 			.typist
-			.filter(|typist| endpoints.iter().any(|(id, _)| id == typist));
-		let told = Told { endpoints, active };
+			.filter(|typist| endpoints.iter().any(|(id, ..)| id == typist));
+		let remote = records
+			&& live.typist.is_some_and(|id| {
+				self
+					.clients
+					.get(&id)
+					.is_some_and(|c| c.conn.kind == ClientKind::Remote)
+			});
+		let told = Told { endpoints, active, remote };
 		if live.told.as_ref() == Some(&told) {
 			return;
 		}
 		let list: Vec<Value> = told
 			.endpoints
 			.iter()
-			.map(|(id, label)| json!({"id": id.to_string(), "label": label}))
+			.map(|(id, label, mic)| {
+				let mut entry = json!({"id": id.to_string(), "label": label});
+				if *mic {
+					entry["mic"] = Value::Bool(true);
+				}
+				entry
+			})
 			.collect();
 		let mut event = json!({"ev": "audio-endpoints", "endpoints": list});
+		if told.remote {
+			event["remote"] = Value::Bool(true);
+		}
 		if let Some(active) = told.active {
 			event["active"] = json!(active.to_string());
 		}

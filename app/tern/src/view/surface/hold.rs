@@ -22,7 +22,7 @@ use stencil_term::{Terminal, surface::Kind};
 use stencil_termview::GridHandle;
 use stencil_ui::{Code, Document, Event, EventKind, Key, KeyPress, NodeId, Shortcut, TimerId};
 
-use crate::view::Tern;
+use crate::view::{GridOwner, Tern};
 
 /// How long a key stays down before its press is a hold (ms): past a
 /// typing tap's release.
@@ -33,6 +33,8 @@ pub(crate) const HOLD: f64 = 300.0;
 struct Down {
 	/// The pane's grid, through which the program hears.
 	grid:  GridHandle,
+	/// The pane, whose program hears when no grid holds its terminal.
+	pane:  u64,
 	/// The grid's input, which has the keys.
 	input: NodeId,
 	/// The key, known by its physical key when the host names it.
@@ -120,9 +122,13 @@ fn arm(doc: &mut Document, input: NodeId, press: &KeyPress) {
 	else {
 		return;
 	};
+	let Some(pane) = doc.state::<GridOwner>(grid.root()).map(|owner| owner.id) else {
+		return;
+	};
 	let timer = doc.after_for(input, HOLD, held);
 	let down = Down {
 		grid,
+		pane,
 		input,
 		key: press.key.lowercase(),
 		code: press.physical.code,
@@ -167,8 +173,8 @@ fn held(doc: &mut Document) {
 	if down.timer.take().is_none() {
 		return;
 	}
-	let (grid, event) = (down.grid, down.event(true));
-	tell(doc, grid, event);
+	let (grid, pane, event) = (down.grid, down.pane, down.event(true));
+	tell(doc, grid, pane, move |term| term.respond(|s| s.surface_event(&event)));
 }
 
 /// Ends the press: a tap only stops its timer, a hold tells the program.
@@ -176,27 +182,29 @@ fn release(doc: &mut Document) {
 	let Some(down) = doc.take_state::<Down>(doc.body()) else {
 		return;
 	};
-	match down.timer {
-		Some(timer) => doc.cancel_timer_for(down.input, timer),
-		None => tell(doc, down.grid, down.event(false)),
+	if let Some(timer) = down.timer {
+		doc.cancel_timer_for(down.input, timer);
+		return;
 	}
+	let event = down.event(false);
+	tell(doc, down.grid, down.pane, move |term| term.release_hold(&event));
 }
 
-/// Writes `event` to `grid`'s program now when the document holds its
-/// terminal (input being dispatched), else as soon as the app runs.
-fn tell(doc: &mut Document, grid: GridHandle, event: Value) {
-	let send = |term: &mut Terminal, event: &Value| term.respond(|s| s.surface_event(event));
+/// Has `send` tell pane `pane`'s program now when `grid` holds its terminal
+/// (input being dispatched), else as soon as the app runs, by when the pane
+/// may show another grid.
+fn tell(doc: &mut Document, grid: GridHandle, pane: u64, send: impl Fn(&mut Terminal) + 'static) {
 	let told = grid
-		.with(doc, |_, _, term| term.map(|term| send(term, &event)))
+		.with(doc, |_, _, term| term.map(&send))
 		.flatten()
 		.is_some();
 	if told {
 		return;
 	}
 	crate::view::defer_tracked(doc, move |app| {
-		app.stage.lend_terms(&mut app.session);
-		grid.with(&mut app.ui, |_, _, term| term.map(|term| send(term, &event)));
-		app.stage.reclaim_terms(&mut app.session);
+		if let Some(term) = app.session.pane_mut(pane).and_then(|p| p.term.as_mut()) {
+			send(term);
+		}
 	});
 }
 
@@ -216,6 +224,10 @@ mod tests {
 	impl stencil_term::Link for Written {
 		fn write(&mut self, bytes: &[u8]) {
 			self.0.lock().extend_from_slice(bytes);
+		}
+
+		fn unheard_release(&mut self, bytes: &[u8]) {
+			self.write(bytes);
 		}
 
 		fn resize(&mut self, _: u16, _: u16, _: u16, _: u16) {}
@@ -351,6 +363,64 @@ mod tests {
 		up(&mut app, Key::Space);
 		wait(&mut app, 400.0);
 		assert_eq!(heard(&written), [" ", "b"]);
+	}
+
+	/// Whatever the program did to the field while its key was down, the
+	/// pane's link hears that it came up: a recording ends by it.
+	#[test]
+	fn a_release_reaches_the_link_whatever_became_of_the_field() {
+		type Change = fn(&mut Tern, u64, &str);
+		fn feed(app: &mut Tern, pane: u64, verb: &str, body: &Value) {
+			let term = app.session.pane_mut(pane).expect("the pane").term.as_mut();
+			term
+				.expect("its terminal")
+				.screen_mut()
+				.feed(format!("\x1b_tsp;{verb};{body}\x1b\\").as_bytes());
+		}
+		let changes: [(&str, Change); 5] = [
+			("closed", |app, pane, sf| feed(app, pane, "x", &json!({"id": sf, "keep": false}))),
+			("kept in scrollback", |app, pane, sf| {
+				feed(app, pane, "x", &json!({"id": sf, "keep": true}));
+			}),
+			("replaced", |app, pane, sf| {
+				feed(app, pane, "x", &json!({"id": sf, "keep": false}));
+				feed(app, pane, "o", &json!({"id": "next"}));
+			}),
+			("covered", |app, pane, _| {
+				feed(app, pane, "o", &json!({"id": "cover", "mode": "screen"}));
+			}),
+			("back at the shell", |app, pane, _| {
+				let term = app.session.pane_mut(pane).expect("the pane").term.as_mut();
+				term
+					.expect("its terminal")
+					.screen_mut()
+					.feed(b"\x1b]133;A\x07$ ");
+			}),
+		];
+		for (why, change) in changes {
+			for blurred in [false, true] {
+				let (mut app, written) = chat();
+				let pane = app.session.focus_id().expect("the pane");
+				let term = app.session.pane_mut(pane).expect("the pane").term.as_ref();
+				let sf = term.expect("its terminal").screen().surfaces().live();
+				let sf = sf.expect("the chat").id().to_owned();
+				down(&mut app, Key::Space, " ", false);
+				wait(&mut app, 400.0);
+				assert_eq!(heard(&written), [" ", "hold space true"], "{why}");
+				change(&mut app, pane, &sf);
+				app.render();
+				app.ui.dispatch_pending();
+				app.drain_deferred();
+				if blurred {
+					app.ui.blur();
+					app.ui.dispatch_pending();
+					app.drain_deferred();
+				} else {
+					up(&mut app, Key::Space);
+				}
+				assert_eq!(heard(&written), ["hold space false"], "{why}, blurred {blurred}");
+			}
+		}
 	}
 
 	#[test]

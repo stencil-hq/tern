@@ -413,7 +413,7 @@ frame changes the node mid-drag, it springs back and nothing is sent.
 Every terminal → program message is an `e` event, `ESC _ tsp;e;{…} ESC \`
 (OSC 877 through a Windows ConPTY, see [Transport](transport.md#windows)). An
 event about one surface carries its id as `sf`: every event below but
-`theme`, `motion`, `features`, and a `gone` answering an `adopt`; an `error` has it when
+`theme`, `motion`, `features`, audio events and a `gone` answering an `adopt`; an `error` has it when
 the rejected message named a surface.
 
 | Event | Payload | When |
@@ -432,6 +432,8 @@ the rejected message named a surface.
 | `undo` | `id` | Undo the last change to field `id` through your own history; nothing when there is none. Written in order with the keys around it. Only with the `undo` feature. |
 | `send` | `id`, `text` | Submit `text` through composer `id`'s normal submission path, keeping multi-line text, commands and attachments. Only to a live, editable field reporting `sendable:true` of a program with the `send` feature; anything else is dropped. |
 | `hold` | `id`, `key`, `on` | Key `key`, which field `id` lists in `hold`, is held (`on:true`), or that hold ended (`on:false`) ([Holding a key](#holding-a-key)). Only with the `hold` terminal feature. |
+| `audio-endpoints` | `endpoints`, `active?`, `remote?` | Which viewers can host [Live Audio](live-audio.md) or [Microphone Streams](microphone.md), and which is active. |
+| `mic-audio`, `mic-ended` | `stream`, `pcm`, `level`; or `stream`, `error` | The next microphone samples and their level, or why recording stopped ([Microphone Streams](microphone.md)). |
 | `error` | `s`, `op`, `msg`; or `msg` (with `s` when known); or `sheet`, `msg`; or `id`, `msg` | A rejected op in frame `s` (`op` its index); a rejected message or a dropped chunk; from the view, a stylesheet's parse errors (`sheet`, the messages joined with `; `) or an `el` with an unknown tag (`id`). `msg` is English whatever language Tern shows: a frame or stylesheet for a surface Tern doesn't know reads `unknown surface <sf>`. |
 | `gone` | `ids` | Tern dropped these nodes under its retention budget; dropped a surface whose anchor line left (scrolled out of the scrollback, the scrollback cleared, the alternate screen left), `ids` its own id; or an `adopt` found nothing. Stop referencing them. |
 
@@ -459,6 +461,8 @@ sends only what a program reads:
 - Events Tern originates (`ack`, `resize`, `visible`, `checkout`, `theme`, `motion`,
   `features`, pointer and view events) go out only while some surface of the pane is open,
   and an event that names a surface only while that surface is open.
+- The audio events requested in `hello` need no open surface. They stop
+  with the program or when it drops the feature.
 - A surface opened with `listen:false` never hears anything: no acks, events
   or errors about it, and after its `o` no answers at all until your next `q`
   or listening `o`.

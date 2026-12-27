@@ -714,4 +714,16 @@ pub enum Reply {
 		/// What it asks.
 		ask:  LiveAsk,
 	},
+	/// Pane `pane`'s program asks this viewer, which records its microphone
+	/// stream `stream`, to start or stop it ([`MIC_STREAM_LEVEL`]; only to
+	/// a client at that level that said [`Request::LiveAudio`]): answer
+	/// with [`Request::MicReply`].
+	MicCall {
+		/// The pane.
+		pane:   u64,
+		/// The program's token for the stream.
+		stream: String,
+		/// What it asks.
+		ask:    MicAsk,
+	},
 }

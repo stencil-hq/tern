@@ -37,6 +37,7 @@ Program features:
 | `undo` | You apply `undo` events, so Tern may take the undo key in them. |
 | `send` | You submit text supplied in a `send` event through a composer's normal submission path. This is a capability, not readiness: the target field must also report `sendable:true`. |
 | `live-audio` | You can have a Tern on another machine host your voice call's microphone, speaker and WebRTC peer ([Live Audio](live-audio.md)). |
+| `mic-stream` | You can receive speech recorded at the viewer for dictation ([Microphone Streams](microphone.md)). |
 
 A snapshot replays the hello first, so the `app` name and features survive a
 window restart.
@@ -105,6 +106,7 @@ Terminal features:
 | `picker-tap` | On a phone, a [picker](../elements/lists.md#picker) honors `tap = "select"`. A daemon leaves this out while a window that doesn't support it is attached. |
 | `tray` | A `col` with `role:"omp.tray"` in the `dock` is a row of live cards over the composer that Tern lays out, scrolls, selects and moves through by keyboard itself, telling you what the user asked for with `tray.*` actions ([Tray](surfaces.md#tray)). Without the feature, describe your running work another way. Tern leaves it out while its Agents tray setting is off, or while a Tern too old to draw the tray shows your session (a phone not yet updated), and a `features` event tells you when that changes. |
 | `live-audio` | Listed only when your `hello` listed it: Tern routes the `live-*` queries to a Tern on another machine that hosts the call's media, and tells you which can (`audio-endpoints`; [Live Audio](live-audio.md)). |
+| `mic-stream` | Listed only when your `hello` listed it: Tern routes `mic-open` and `mic-close`, and marks capable viewers in `audio-endpoints` ([Microphone Streams](microphone.md)). |
 | `hold` | An `editor` or `input` hears of a key it lists in `hold` being held, and of that hold ending, as `hold` events, and the key never auto-repeats in it ([Holding a key](input.md#holding-a-key)). Tern leaves it out while a Tern too old to report holds shows the pane. |
 | `jobs` | A `col` with `role:"omp.hud.jobs"` in the `dock`, right under the activity line, is the tree of a program's running background jobs: `omp.hud.job` rows (an empty `omp.hud.job.hook` Tern draws the branch in, an empty `omp.hud.job.dot` or `omp.hud.job.dot.queued` it draws the state in, then `omp.hud.job.name`, `omp.hud.job.tail` and an `elapsed` `omp.hud.job.time`) and an `omp.hud.job.more` count. Without the feature, send none: a Tern without it draws them as plain rows. Tern leaves it out while a Tern too old to draw them shows the pane. |
 | `links` | An `md` takes `links`, the link schemes you handle yourself: its Markdown links of those schemes stay links, and a click on one sends you `action` `link` with the target as `value` instead of opening it ([Markdown](../elements/text.md#md)). Without the feature, don't rely on such links: an older Tern draws them as their text. Tern leaves it out while a Tern too old to route them shows the pane, and a `features` event tells you when that changes. |
@@ -128,6 +130,8 @@ asked about go last.
 
 With the `live-audio` feature, the `live-offer`, `live-answer`, `live-mute`
 and `live-close` queries drive a call's media ([Live Audio](live-audio.md)).
+With `mic-stream`, `mic-open` and `mic-close` request audio without a call
+([Microphone Streams](microphone.md)).
 
 Tern answers no other query: an unknown `q` gets no reply. A `q` (or any
 message) whose body isn't valid JSON gets an `error` event, like

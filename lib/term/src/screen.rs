@@ -760,10 +760,11 @@ struct SurfaceState {
 	/// Blob ids `image` nodes named that neither the store nor the blob
 	/// cache holds, until [`Screen::take_missing_blobs`].
 	missing_blobs:      Vec<String>,
-	/// The host routes live audio ([`Screen::set_live_audio`]).
+	/// The host routes live audio and microphone streams
+	/// ([`Screen::set_live_audio`]).
 	live_audio:         bool,
-	/// The program's live audio queries, for the host to route, until
-	/// [`Screen::take_live_queries`].
+	/// The program's live audio and microphone queries, for the host to
+	/// route, until [`Screen::take_live_queries`].
 	live:               Vec<crate::surface::LiveQuery>,
 	/// Set during [`Screen::feed_yielding`] so a completed large TSP `f`
 	/// message is stashed in `deferred_frame` instead of parsed under the

@@ -190,6 +190,22 @@ pub(super) fn live_op_of(v: i32) -> Result<LiveOp, DecodeError> {
 	})
 }
 
+/// `op` on the wire.
+pub(super) const fn mic_op_code(op: MicOp) -> i32 {
+	match op {
+		MicOp::Open => pb::MicOp::Open as i32,
+		MicOp::Close => pb::MicOp::Close as i32,
+	}
+}
+
+/// The microphone stream query of wire value `v`.
+pub(super) fn mic_op_of(v: i32) -> Result<MicOp, DecodeError> {
+	Ok(match enum_of(v, pb::MicOp::Unspecified)? {
+		pb::MicOp::Open => MicOp::Open,
+		pb::MicOp::Close | pb::MicOp::Unspecified => MicOp::Close,
+	})
+}
+
 impl From<&Show> for pb::Show {
 	fn from(show: &Show) -> Self {
 		use pb::show::What;

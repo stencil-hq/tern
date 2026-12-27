@@ -130,6 +130,8 @@ tern-sdk = { path = "sdk/rust" }
 # oh-my-pi's crates/voice: a Tern viewing a pane on another machine hosts its
 # omp's `/live` audio (app/tern/src/live_audio.rs).
 omp-voice = { git = "https://github.com/can1357/oh-my-pi" }
+# The same noise suppression and gain control for microphone-only streams.
+sonora = "0.3"
 # omp-voice's libopus; Tern builds it without SIMD (app/tern/Cargo.toml).
 opusic-sys = "0.7.9"
 

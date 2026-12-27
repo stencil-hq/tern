@@ -225,13 +225,16 @@ use super::*;
 /// (`crate::files::wire::Request::Recover`, [`RECOVER_LEVEL`]).
 /// 102: windows tell the file hub what they renamed, and its buffers follow
 /// (`crate::files::wire::Request::Moved`, [`MOVED_LEVEL`]).
+/// 103: a client on another machine records its microphone for the programs
+/// of the panes it shows and streams the audio to them ([`Reply::MicCall`],
+/// [`Request::MicReply`], [`Request::MicEvent`], [`MIC_STREAM_LEVEL`]).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 102;
+pub const VERSION: u32 = 103;
 
 /// The first level whose daemons have open files follow a rename
 /// (`crate::files::wire::Request::Moved`). An older one is told nothing.
@@ -306,6 +309,16 @@ pub const HOLD_LEVEL: u32 = 83;
 /// the daemon then lists it among the pane's `audio-endpoints` and routes
 /// the program's `live-*` queries to it ([`Reply::LiveCall`]).
 pub const LIVE_AUDIO_LEVEL: u32 = 82;
+
+/// First level whose clients on another machine record their microphone
+/// for a pane's program and stream the audio to it (TSP feature
+/// `mic-stream`).
+///
+/// A client that hosts live audio ([`Request::LiveAudio`]) from this level
+/// on also streams its microphone: the daemon marks it `mic` among the
+/// pane's `audio-endpoints` and routes the program's `mic-*` queries to it
+/// ([`Reply::MicCall`]).
+pub const MIC_STREAM_LEVEL: u32 = 103;
 
 /// First level whose windows show the session a `tmux -CC` client in one
 /// of their panes controls ([`Reply::TmuxCc`]): its windows as tabs, their

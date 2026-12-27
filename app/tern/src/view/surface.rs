@@ -1540,7 +1540,8 @@ impl Views {
 					Output::Event(event) if waits && sends(term.screen().surfaces(), m.key, &event) => {
 						m.send = Some(event);
 					},
-					Output::Event(_) if stale => {},
+					// Only the microphone, which is here, still hears its button.
+					Output::Event(event) if stale => term.stop_dictation(&event),
 					// Clicks, and splits let go of (`change`), go to the
 					// canvas's owner.
 					Output::Event(event) if canvas => {
@@ -3525,10 +3526,10 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 			},
 			Ask::NeedSurfaceChunk { pane, chunk } => app.session.request_surface_chunk(pane, chunk),
 			Ask::WakeWithAction { pane, event } => {
-				if app
-					.session
-					.wake_with(pane, crate::session::WakeInput::Action(event))
-				{
+				if app.session.wake_with(
+					pane,
+					crate::session::WakeInput::Action(event, stencil_time::clock::instant()),
+				) {
 					app.render();
 				}
 			},

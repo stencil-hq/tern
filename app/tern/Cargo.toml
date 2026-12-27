@@ -173,6 +173,8 @@ omp-voice.workspace = true
 # its AVX2 paths under the Linux builds' GCC 8 (no `_mm_loadu_si64`). Plain C
 # is ample for one voice call.
 opusic-sys = { workspace = true, features = ["no-simd"] }
+# Microphone-only streams (`live_audio::mic`): noise suppression and gain.
+sonora.workspace = true
 # The serving side of the transport: host key files, policies, publishing.
 stencil-net = { workspace = true, features = ["server"] }
 toml.workspace = true

@@ -42,6 +42,8 @@ runs on is never listed, as it shares your program's devices.
 | `id` | The endpoint, for `live-offer`. It names that Tern's connection: it is good until it disconnects, and a Tern that reconnects is a new endpoint. |
 | `label` | Who it is, to show in a picker: the user and machine the connecting Tern runs as (`can@macbook`) when it started in a Tern pane, else the login or SSH key that connected. |
 | `active` | The endpoint whose user typed into your pane last, when that user is on another machine; absent otherwise. Default to it: it is likely who asked for the call. |
+| `mic` | With `mic-stream`, `true` on an endpoint that can record for [dictation](microphone.md). |
+| `remote` | With `mic-stream`, `true` when the last typist is remote, even when that viewer lacks microphone support. |
 
 Tern sends `audio-endpoints` right after the reply to your `hello`, and again
 whenever the list or `active` changes.
