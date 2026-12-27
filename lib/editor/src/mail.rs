@@ -1679,7 +1679,7 @@ fn parse_html_attrs(s: &str) -> HashMap<String, String> {
 	let bytes = s.as_bytes();
 	let mut i = 0;
 	while i < bytes.len() {
-		while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+		while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
 			i += 1;
 		}
 		if i >= bytes.len() {
@@ -2229,5 +2229,16 @@ mod tests {
 		msg.push_str("Content-Type: text/plain\r\n\r\nToo deep\r\n");
 		// Must terminate cleanly without stack overflow.
 		let _ = parse_eml(msg.as_bytes()).expect("deep nesting terminates safely");
+	}
+
+	#[test]
+	fn parse_html_attrs_skips_slashes_without_looping() {
+		let attrs = parse_html_attrs("/href=https://example.com /title='hi' //");
+		assert_eq!(attrs.get("href").map(String::as_str), Some("https://example.com"));
+		assert_eq!(attrs.get("title").map(String::as_str), Some("hi"));
+
+		let eml = b"From: a@b\r\nContent-Type: text/html\r\n\r\n<a/href=https://example.com>click</a><img/src=https://example.com/a.png/alt=pic>";
+		let doc = parse_eml(eml).expect("slash-separated tag attributes parse cleanly");
+		assert!(doc.markdown.contains("[click](https://example.com)"));
 	}
 }
