@@ -197,6 +197,7 @@ fn every_message_round_trips_through_a_frame() {
 			(String::from("XDG_SESSION_TYPE"), String::from("wayland")),
 		])),
 		Request::SessionEnv(BTreeMap::new()),
+		Request::Held { panes: vec![3, 9] },
 		Request::Stop,
 		Request::Upgrade {
 			id:       4,

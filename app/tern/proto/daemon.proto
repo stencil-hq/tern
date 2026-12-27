@@ -609,6 +609,12 @@ message Request {
   message Shown {
     repeated uint64 panes = 1;
   }
+  // The panes out of this window's sight whose scrollback its user is at:
+  // scrolled back, with text selected or searched (level 103; each time it
+  // changes): idle panes the daemon trims leave them out.
+  message Held {
+    repeated uint64 panes = 1;
+  }
   // Whether this window reads pane `pane`'s checkout and shows it itself
   // (level 74): the daemon tells the pane's live surface (TSP `checkout`)
   // what the window whose sizes apply said last, and windows send no
@@ -1157,6 +1163,8 @@ message Request {
     ActFor act_for = 96;
     // Level 100.
     SessionEnv session_env = 97;
+    // The level of `Held`.
+    Held held = 98;
   }
   // 71: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 23, 29, 71;

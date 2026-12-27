@@ -1471,13 +1471,14 @@ impl Daemon {
 		}
 	}
 
-	/// Rereads the user's hibernation settings. Turning hibernation on or
+	/// Rereads the user's settings for idle panes. Turning hibernation on or
 	/// off changes every pane's sleep capability, which windows hear at once
 	/// ([`Self::refresh_sleep_states`]).
-	pub(super) fn reload_hibernate(&mut self) {
-		let settings = Settings::load().hibernate;
-		let toggled = settings.enabled != self.defaults.hibernate.enabled;
-		self.defaults.hibernate = settings;
+	pub(super) fn reload_idle(&mut self) {
+		let settings = Settings::load();
+		self.limit_idle((&settings).into());
+		let toggled = settings.hibernate.enabled != self.defaults.hibernate.enabled;
+		self.defaults.hibernate = settings.hibernate;
 		if toggled {
 			self.refresh_sleep_states();
 		}
@@ -1489,7 +1490,6 @@ impl Daemon {
 		if !Self::supports_sleep() {
 			return;
 		}
-		self.reload_hibernate();
 		self.scan_idle_with(self.defaults.hibernate.clone());
 	}
 
@@ -2894,6 +2894,7 @@ impl Daemon {
 			prompt:        saved.prompt,
 			wrote_at:      now,
 			last_input_at: now,
+			viewed_at:     now,
 			window:        window.to_owned(),
 			handles:       HandleTracker::new(),
 			resume:        Vec::new(),

@@ -397,6 +397,72 @@ fn changing_the_scrollback_cap_applies_to_the_kept_lines() {
 	assert_eq!(s.history_len(), 500, "a higher cap lets it grow again");
 }
 
+/// A screen of 20 columns and 4 rows holding `line 0` to `line {lines - 1}`.
+fn history_of(lines: usize) -> Screen {
+	let config = Config { scrollback_lines: 5000, surfaces: true, ..Config::default() };
+	let mut s = Screen::with_config(20, 4, config);
+	for i in 0..lines {
+		s.feed(format!("line {i}\r\n").as_bytes());
+	}
+	s
+}
+
+#[test]
+fn trimming_the_scrollback_keeps_the_newest_lines_their_numbers_and_the_cap() {
+	let mut s = history_of(2000);
+	let (pushed, generation) = (s.lines_pushed(), s.history_generation());
+	assert_eq!(s.trim_scrollback(3000), 0, "a limit above what is kept changes nothing");
+	assert_eq!(s.trim_scrollback(300), 1997 - 300);
+	assert_eq!(s.history_len(), 300);
+	assert_eq!((s.lines_pushed(), s.history_generation()), (pushed, generation));
+	assert!(s.scrollback_text().starts_with("line 1697\n"));
+	assert_eq!(s.trim_scrollback(300), 0, "once is enough");
+
+	// The rest saves, pages and restores as before.
+	let (page, top, more) = s.save_history_page(pushed, usize::MAX);
+	assert_eq!((top, more), (pushed - 300, false));
+	let mut back = Screen::restore(&s.save(), Config::default()).expect("restores");
+	back.restore_history(&page).expect("restores");
+	assert_eq!(back.scrollback_text(), s.scrollback_text());
+
+	// The cap is as it was: output grows the scrollback again.
+	for i in 2000..4000 {
+		s.feed(format!("line {i}\r\n").as_bytes());
+	}
+	assert_eq!(s.history_len(), 2300);
+	assert!(s.scrollback_text().starts_with("line 1697\n"));
+}
+
+#[test]
+fn trimming_the_scrollback_never_drops_an_open_surface() {
+	let mut s = history_of(500);
+	s.feed(b"\x1b_tsp;o;{\"id\":\"s:1\",\"mode\":\"inline\"}\x1b\\");
+	for i in 0..500 {
+		s.feed(format!("after {i}\r\n").as_bytes());
+	}
+	let before = s.history_len();
+	let dropped = s.trim_scrollback(100);
+	assert!(dropped > 0 && s.history_len() > 100, "{dropped} of {before} lines went");
+	assert!(s.owning_anchor().is_some() || s.surfaces().live().is_some(), "it lives on");
+	assert!(!s.scrollback_text().contains("line 0\n"), "the lines above it went");
+}
+
+#[test]
+fn a_scrolled_selected_or_searched_scrollback_is_in_use() {
+	let mut s = history_of(100);
+	assert!(!s.history_in_use());
+	s.scroll_display(5);
+	assert!(s.history_in_use());
+	s.scroll_display(i32::MIN);
+	s.select((0, 0), (0, 3));
+	assert!(s.history_in_use());
+	s.clear_selection();
+	s.set_marker(Some(crate::Marker::itext("line", 1).unwrap()));
+	assert!(s.history_in_use());
+	s.set_marker(None);
+	assert!(!s.history_in_use());
+}
+
 #[test]
 fn scrollback_keeps_at_least_the_screen_height() {
 	// kitty sizes its history buffer as MAX(scrollback_lines, lines).

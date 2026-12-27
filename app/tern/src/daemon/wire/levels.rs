@@ -225,13 +225,20 @@ use super::*;
 /// (`crate::files::wire::Request::Recover`, [`RECOVER_LEVEL`]).
 /// 102: windows tell the file hub what they renamed, and its buffers follow
 /// (`crate::files::wire::Request::Moved`, [`MOVED_LEVEL`]).
+/// 103: the daemon can trim the scrollback of idle panes, and windows say
+/// which panes out of sight their user is at ([`Request::Held`],
+/// [`IDLE_SCROLLBACK_LEVEL`]).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 102;
+pub const VERSION: u32 = 103;
+
+/// The first level whose windows say which panes out of sight the daemon
+/// must not trim ([`Request::Held`]): it trims none an older window sees.
+pub const IDLE_SCROLLBACK_LEVEL: u32 = 103;
 
 /// The first level whose daemons have open files follow a rename
 /// (`crate::files::wire::Request::Moved`). An older one is told nothing.

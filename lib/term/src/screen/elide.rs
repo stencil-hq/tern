@@ -1089,6 +1089,16 @@ impl Screen {
 		self.touch();
 	}
 
+	/// Whether a marker is on absolute line `start` or after it.
+	pub(super) fn elides_from(&self, start: u64) -> bool {
+		self
+			.shell
+			.elided
+			.markers
+			.back()
+			.is_some_and(|m| m.abs >= start)
+	}
+
 	/// Lines left either end of the scrollback: the markers on them go,
 	/// with what they hold.
 	pub(super) fn elide_trim(&mut self) {
@@ -1391,6 +1401,39 @@ mod tests {
 		assert_eq!(s.click_marker(row), Some(MarkerClick::Folded));
 		assert_eq!(s.history_len(), folded_len);
 		assert!(s.scrollback_text().contains("early 5\n$ seq 1 30000\n1\n"));
+	}
+
+	/// A trim takes folds whole, and nothing while one would stay: a copy of
+	/// the trimmed screen could not unfold it.
+	#[test]
+	fn trimming_the_scrollback_waits_until_every_fold_can_go_whole() {
+		let mut s = screen(20_000);
+		run(&mut s, "echo early", (1..=50).map(|n| format!("early {n}")));
+		run(&mut s, "seq 1 1000", (1..=1000).map(|n| n.to_string()));
+		run(&mut s, "echo late", (1..=50).map(|n| format!("late {n}")));
+		let fold = s.shell.elided.markers.back().expect("the fold").abs;
+		let whole = s.history_len();
+		assert_eq!(s.trim_scrollback(500), 0, "the limit falls inside the fold");
+		assert_eq!(s.trim_scrollback(1050), 0, "the fold is within the limit");
+		assert_eq!(s.history_len(), whole);
+
+		let mut past = screen(20_000);
+		run(&mut past, "seq 1 1000", (1..=1000).map(|n| n.to_string()));
+		run(&mut past, "seq 1 90", (1..=90).map(|n| n.to_string()));
+		assert!(past.trim_scrollback(50) > 0);
+		assert_eq!(past.history_len(), 50);
+		assert!(past.shell.elided.markers.is_empty());
+		assert_eq!(past.shell.elided.folded(), 0);
+
+		let row = show(&mut s, fold);
+		assert_eq!(s.click_marker(row), Some(MarkerClick::Unfolded));
+		assert!(s.scrollback_text().contains("\n500\n501\n"));
+		// Unfolded, its lines are lines like any other.
+		s.scroll_display(i32::MIN);
+		s.trim_scrollback(500);
+		assert_eq!(s.history_len(), 500);
+		assert!(s.shell.elided.markers.is_empty());
+		assert_eq!(s.shell.elided.folded(), 0);
 	}
 
 	#[test]

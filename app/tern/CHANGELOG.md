@@ -16,13 +16,11 @@ versions (`src/changelog.rs`).
 ### Added
 
 - Relayout on close setting (Settings › General › Tabs and splits): re-arrange remaining blocks into an even layout when closing one leaves fewer than the set count (off by default)
+- **Idle scrollback limit** (off by default): Settings › Terminal › Scrolling can permanently trim the oldest lines of long-idle terminals to save memory
 
 ### Changed
 
 - Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
-
-### Changed
-
 - A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
 
 #### omp & agent chats
@@ -32,9 +30,6 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open
-
-### Fixed
-
 - Scrolling a long pane off and back to the bottom, or loading a surface stylesheet, could stutter for a frame
 - A malformed TIFF image could crash Tern by running it out of memory
 

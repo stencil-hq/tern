@@ -327,6 +327,7 @@ impl Daemon {
 				prompt: None,
 				wrote_at: Instant::now(),
 				last_input_at: Instant::now(),
+				viewed_at: Instant::now(),
 				window,
 				handles: HandleTracker::new(),
 				resume: Vec::new(),

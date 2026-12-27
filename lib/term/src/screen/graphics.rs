@@ -278,6 +278,17 @@ impl Screen {
 			.scroll(&Scroll { amount, limit, margins }, cell);
 	}
 
+	/// Drops the main screen's placements that end above the oldest line the
+	/// scrollback still holds, for a trim that leaves its capacity, which
+	/// [`Screen::graphics_scroll`] goes by, as it was.
+	pub(super) fn graphics_trim(&mut self) {
+		let limit = -(self.history_len() as i32);
+		self
+			.gfx
+			.main
+			.scroll(&Scroll { amount: 0, limit, margins: None }, self.cell_px);
+	}
+
 	/// The cell size in pixels changed: drop every cell image and relay out the
 	/// placements.
 	pub(super) fn graphics_rescale(&mut self, size: CellSize) {
@@ -664,6 +675,25 @@ mod tests {
 		screen.feed(&[b'\n'; 5]);
 		let layer = screen.layers().pop().expect("the cell image scrolled");
 		assert_eq!((layer.row, layer.is_cell_image), (-1, true));
+	}
+
+	#[test]
+	fn trimming_the_scrollback_drops_an_image_with_the_line_it_is_on() {
+		let mut screen = screen_with_scrollback(1000);
+		screen.feed(&[b'\n'; 50]);
+		// Without an id, only its placement keeps the image.
+		screen.feed(&apc("a=T,f=24,s=10,v=20", &rgb(200, 7)));
+		screen.feed(&[b'\n'; 100]);
+		assert_eq!(screen.history_len(), 146);
+
+		assert_eq!(screen.trim_scrollback(96), 50);
+		let layer = screen.layers().pop().expect("its line is the oldest kept");
+		assert_eq!(layer.row, -96);
+
+		assert_eq!(screen.trim_scrollback(95), 1);
+		assert!(screen.graphics_images().is_empty(), "it went with its line");
+		let mirror = Screen::restore(&screen.save_live(), Config::default()).expect("restores");
+		assert!(mirror.graphics_images().is_empty(), "mirrors do not get it either");
 	}
 
 	#[test]

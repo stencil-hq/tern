@@ -5060,6 +5060,7 @@ pub(super) fn fed_pane(daemon: &mut Daemon, pane: u64, window: &str) {
 		prompt: None,
 		wrote_at: Instant::now(),
 		last_input_at: Instant::now(),
+		viewed_at: Instant::now(),
 		window: window.to_owned(),
 		handles: HandleTracker::new(),
 		resume: Vec::new(),
@@ -5615,7 +5616,7 @@ fn hello_at(daemon: &mut Daemon, id: u64, version: u32) -> Frames {
 
 /// Client `id` asks to sync pane `pane` from output `have` of run
 /// `epoch`; what it hears.
-fn synced(
+pub(super) fn synced(
 	daemon: &mut Daemon,
 	rx: &Frames,
 	id: u64,
@@ -5628,7 +5629,7 @@ fn synced(
 }
 
 /// Reads replies as a viewer that immediately applies its pane frames.
-fn applied(daemon: &mut Daemon, rx: &Frames, id: u64) -> Vec<Reply> {
+pub(super) fn applied(daemon: &mut Daemon, rx: &Frames, id: u64) -> Vec<Reply> {
 	let mut replies = Vec::new();
 	for reply in received(rx) {
 		match reply {
