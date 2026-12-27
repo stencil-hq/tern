@@ -809,9 +809,13 @@ impl Transcript {
 		let mut chain = Vec::new();
 		let mut at = self.tool(id);
 		while let Some(tool) = at
-			&& chain.len() < 16
+			&& chain.len() <= crate::transcript::tools::MAX_TOOL_DEPTH
 		{
+			let stop = self.is_top_level(&tool.id);
 			chain.push(tool);
+			if stop {
+				break;
+			}
 			at = tool.parent.as_deref().and_then(|parent| self.tool(parent));
 		}
 		let mut keys = Vec::with_capacity(chain.len() * 2);

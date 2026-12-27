@@ -43,15 +43,25 @@ impl Transcript {
 	/// a block of the turn updates land in.
 	pub(crate) fn place(&mut self, mut tool: Tool, parent: Option<String>, now: u64) {
 		let id = tool.id.clone();
-		if let Some(parent) = self.known_parent(parent)
-			&& self.tool_depth(&parent).is_some_and(|d| d < MAX_TOOL_DEPTH)
-		{
-			let entry = self.tools[&parent].entry;
-			if let Some(Item { entry: Entry::Turn(turn), .. }) = self.items.get_mut(entry) {
-				tool.parent = Some(parent.clone());
-				turn.nested.push(tool);
-				let slot = Slot::Nested(turn.nested.len() - 1);
-				self.tools.insert(id.clone(), Loc { entry, slot });
+		if let Some(parent) = self.known_parent(parent) {
+			// Preserve logical ownership so `scope_call` updates and native
+			// subagent streams keep matching even when display depth promotes
+			// this call to a top-level block.
+			tool.parent = Some(parent.clone());
+			let nest = self.tool_depth(&parent).is_some_and(|d| d < MAX_TOOL_DEPTH);
+			let at = if nest {
+				let entry = self.tools[&parent].entry;
+				if let Some(Item { entry: Entry::Turn(turn), .. }) = self.items.get_mut(entry) {
+					turn.nested.push(tool);
+					Some(Loc { entry, slot: Slot::Nested(turn.nested.len() - 1) })
+				} else {
+					self.with_turn_block(tool, now)
+				}
+			} else {
+				self.with_turn_block(tool, now)
+			};
+			if let Some(loc) = at {
+				self.tools.insert(id.clone(), loc);
 				let index = self.with_tool(&parent, |p| {
 					let index = p.children.len();
 					p.children.push(id);
@@ -64,6 +74,7 @@ impl Transcript {
 				}
 				return;
 			}
+			return;
 		}
 		let at = self.with_turn(now, |turn, index| {
 			end_thinking(turn, now);
@@ -71,6 +82,14 @@ impl Transcript {
 			Loc { entry: index, slot: Slot::Block(turn.blocks.len() - 1) }
 		});
 		self.tools.insert(id, at);
+	}
+
+	fn with_turn_block(&mut self, tool: Tool, now: u64) -> Option<Loc> {
+		Some(self.with_turn(now, |turn, index| {
+			end_thinking(turn, now);
+			turn.blocks.push(Block::Tool(Box::new(tool)));
+			Loc { entry: index, slot: Slot::Block(turn.blocks.len() - 1) }
+		}))
 	}
 
 	pub(super) fn tool_call(
@@ -388,49 +407,121 @@ impl Transcript {
 		}
 		Some(depth)
 	}
+
+	/// Whether `id` is stored as a top-level turn block rather than nested
+	/// inside its parent's card.
+	pub(crate) fn is_top_level(&self, id: &str) -> bool {
+		matches!(self.tools.get(id).map(|loc| loc.slot), Some(Slot::Block(_)))
+	}
 }
 
 #[cfg(test)]
 mod depth_tests {
 	use super::*;
+	use crate::view::{Context, Main};
+
+	fn make_tool(id: &str, name: &str) -> Tool {
+		Tool {
+			id:         id.to_owned(),
+			name:       name.to_owned(),
+			given:      None,
+			meta:       acp::Meta::default(),
+			parent:     None,
+			children:   Vec::new(),
+			said:       String::new(),
+			thought:    String::new(),
+			title:      id.to_owned(),
+			kind:       acp::ToolKind::Other,
+			status:     ToolStatus::Done,
+			content:    Vec::new(),
+			locations:  Vec::new(),
+			raw_input:  None,
+			raw_output: None,
+			started:    0,
+			took:       None,
+			term:       None,
+			images:     Vec::new(),
+			note:       None,
+		}
+	}
+
+	fn render_main(t: &Transcript) -> Vec<tern_sdk::Node<crate::msg::Msg>> {
+		let lookup = |_: &str| None;
+		let cx = Context {
+			cwd:      std::path::Path::new("/work/app"),
+			now:      6_000,
+			terminal: &lookup,
+			name:     "Agent",
+			version:  "",
+			logo:     None,
+		};
+		Main::new().nodes(t, &cx).child_nodes().to_vec()
+	}
+
+	fn find_node<'a>(
+		nodes: &'a [tern_sdk::Node<crate::msg::Msg>],
+		id: &str,
+	) -> Option<&'a tern_sdk::Node<crate::msg::Msg>> {
+		let key = |n: &tern_sdk::Node<crate::msg::Msg>| {
+			n.props()
+				.get("key")
+				.and_then(Value::as_str)
+				.map(str::to_owned)
+		};
+		let mut keys = id.strip_prefix("main.")?.split('.');
+		let first = keys.next()?;
+		let mut node = nodes.iter().find(|n| key(n).as_deref() == Some(first))?;
+		for k in keys {
+			node = node
+				.child_nodes()
+				.iter()
+				.find(|n| key(n).as_deref() == Some(k))?;
+		}
+		Some(node)
+	}
 
 	#[test]
-	fn deeply_nested_tool_calls_flatten_and_render_without_overflow() {
+	fn deeply_nested_tool_calls_promote_cleanly_and_keep_ownership() {
 		let mut transcript = Transcript::default();
 		let mut prev: Option<String> = None;
-		for i in 0..2_000 {
+		for i in 0..200 {
 			let id = format!("c{i}");
-			let tool = Tool {
-				id:         id.clone(),
-				name:       String::from("bash"),
-				given:      None,
-				meta:       acp::Meta::default(),
-				parent:     None,
-				children:   Vec::new(),
-				said:       String::new(),
-				thought:    String::new(),
-				title:      id.clone(),
-				kind:       acp::ToolKind::Other,
-				status:     ToolStatus::Done,
-				content:    Vec::new(),
-				locations:  Vec::new(),
-				raw_input:  None,
-				raw_output: None,
-				started:    0,
-				took:       None,
-				term:       None,
-				images:     Vec::new(),
-				note:       None,
-			};
-			transcript.place(tool, prev.clone(), 0);
+			let name = if i == 0 { "task" } else { "bash" };
+			transcript.place(make_tool(&id, name), prev.clone(), 0);
 			prev = Some(id);
 		}
-		let max_seen = (0..2_000)
-			.filter_map(|i| transcript.tool_depth(&format!("c{i}")))
-			.max()
-			.unwrap_or(0);
-		assert_eq!(max_seen, MAX_TOOL_DEPTH);
-		assert!(crate::view::transcript::tool_node(&transcript, "c0").is_some());
-		assert!(crate::view::transcript::tool_node(&transcript, "c1999").is_some());
+
+		// c16 is the deepest nested child (16 edges under c0); c17 is promoted to
+		// a top-level block while preserving logical ownership (`parent ==
+		// Some("c16")`).
+		assert!(!transcript.is_top_level("c16"));
+		assert!(transcript.is_top_level("c17"));
+		assert_eq!(transcript.tool("c17").and_then(|t| t.parent.as_deref()), Some("c16"));
+
+		// scope_call matches c17 under its logical parent c16 (no duplicate id).
+		let mut same_id = acp::ToolCallId::new("c17");
+		transcript.scope_call("c16", &mut same_id);
+		assert_eq!(same_id.0.as_ref(), "c17");
+
+		// reveal_folds on c16 includes root c0 (17 cards / 16 edges).
+		let folds = transcript.reveal_folds("c16");
+		assert!(folds.iter().any(|k| k == "c0"), "reveal_folds missing root c0: {folds:?}");
+
+		// Both c16 (nested under task c0) and c17 (promoted root) render at the
+		// paths reported by tool_node.
+		let c16_path = crate::view::transcript::tool_node(&transcript, "c16").expect("c16 path");
+		let c17_path = crate::view::transcript::tool_node(&transcript, "c17").expect("c17 path");
+		assert_eq!(c17_path, "main.tool:c17");
+		let nodes = render_main(&transcript);
+		assert!(find_node(&nodes, &c16_path).is_some(), "c16 card missing at {c16_path}");
+		assert!(find_node(&nodes, &c17_path).is_some(), "c17 card missing at {c17_path}");
+
+		// A read call that acquires children is excluded from read grouping.
+		let mut rt = Transcript::default();
+		rt.place(make_tool("r1", "read"), None, 0);
+		rt.place(make_tool("r2", "read"), None, 0);
+		rt.place(make_tool("child", "bash"), Some(String::from("r1")), 0);
+		assert!(!rt.tool("r1").expect("r1").groups_as_read());
+		assert!(rt.tool("r2").expect("r2").groups_as_read());
 	}
 }

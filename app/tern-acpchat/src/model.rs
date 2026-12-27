@@ -637,6 +637,7 @@ impl Tool {
 	/// `ReadToolGroupComponent`): a `read` of a file, not of a URL.
 	pub fn groups_as_read(&self) -> bool {
 		self.name == "read"
+			&& self.children.is_empty()
 			&& self
 				.raw_input
 				.as_ref()

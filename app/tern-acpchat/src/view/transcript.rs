@@ -35,6 +35,9 @@ pub fn tool_node(transcript: &Transcript, id: &str) -> Option<String> {
 	let mut cur = id;
 	loop {
 		let tool = transcript.tool(cur)?;
+		if transcript.is_top_level(cur) {
+			break;
+		}
 		let Some(parent) = tool.parent.as_deref() else {
 			break;
 		};
