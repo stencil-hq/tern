@@ -59,6 +59,30 @@ const STEPS: [(f64, u32); 19] = [
 const TICK_PX: f32 = 120.0;
 /// The least px between two minor marks.
 const MINOR_PX: f32 = 8.0;
+/// Hard caps on ruler step iteration and emitted marks so extreme spans
+/// cannot hang the UI thread or grow unboundedly.
+const MAX_GRID_LINES: usize = 200;
+const MAX_MINOR_MARKS: usize = 400;
+const MAX_RULER_STEPS: usize = 1_000;
+
+/// Picks the smallest round step in [`STEPS`] that is at least `least`,
+/// scaling the largest day step by powers of 10 when `least` exceeds it.
+fn tick_step(least: f64) -> (f64, u32) {
+	if let Some(found) = STEPS.into_iter().find(|&(s, _)| s >= least) {
+		return found;
+	}
+	let (base, minors) = STEPS[STEPS.len() - 1];
+	if !least.is_finite() || least <= base {
+		return (base, minors);
+	}
+	let scaled = base * 10.0_f64.powf((least / base).log10().ceil());
+	let step = if scaled.is_finite() && scaled >= least {
+		scaled
+	} else {
+		least
+	};
+	(step, minors)
+}
 /// An axis label's character (px, its 11px tabular figures) and the least
 /// room between two labels.
 const LABEL_CH: f32 = 6.5;
@@ -222,7 +246,7 @@ impl Axis {
 	pub fn ruler(&self, w: f32, (a, b): (f64, f64), cursor: Option<f64>) -> Ruler {
 		let mut out = Ruler::default();
 		let (len, span) = (self.len(), b - a);
-		if span <= 0.0 || w <= 0.0 {
+		if !span.is_finite() || span <= 0.0 || !w.is_finite() || w <= 0.0 {
 			return out;
 		}
 		#[expect(clippy::cast_possible_truncation, reason = "px along the window")]
@@ -269,39 +293,46 @@ impl Axis {
 			put(0.0, clock(0.0, len), TickKind::Start);
 		}
 		let least = f64::from(TICK_PX) * span / f64::from(w);
-		let (step, minors) = STEPS
-			.into_iter()
-			.find(|&(s, _)| s >= least)
-			.unwrap_or(STEPS[STEPS.len() - 1]);
+		let (step, minors) = tick_step(least);
 		let minor = step / f64::from(minors);
+		if !minor.is_finite() || minor <= 0.0 {
+			return out;
+		}
 		let minor_ok = minor * f64::from(w) / span >= f64::from(MINOR_PX);
 		let (lo, hi) = (self.t_of(a), self.t_of(b));
-		for p in self.pieces.iter().filter(|p| !p.fold) {
+		let mut steps_left = MAX_RULER_STEPS;
+		'pieces: for p in self.pieces.iter().filter(|p| !p.fold) {
 			let (t0, t1) = (p.t0.max(lo), p.t1.min(hi));
 			if t0 >= t1 {
 				continue;
 			}
 			// The minor steps `k` with `start + k·minor` in `t0..=t1`; every
 			// `minors`-th is a round label's.
+			let raw_first = ((t0 - self.start) / minor).ceil().max(0.0);
+			let raw_last = ((t1 - self.start) / minor).floor();
+			if !raw_first.is_finite() || !raw_last.is_finite() || raw_last < raw_first {
+				continue;
+			}
 			#[expect(
 				clippy::cast_possible_truncation,
 				clippy::cast_sign_loss,
-				reason = "non-negative step counts along the axis"
+				reason = "non-negative finite step counts along the axis"
 			)]
-			let (first, last) = (
-				((t0 - self.start) / minor).ceil().max(0.0) as u64,
-				((t1 - self.start) / minor).floor() as u64,
-			);
+			let (first, last) = (raw_first as u64, raw_last as u64);
 			for k in first..=last {
+				if steps_left == 0 {
+					break 'pieces;
+				}
+				steps_left -= 1;
 				#[expect(clippy::cast_precision_loss, reason = "a step count")]
 				let o = k as f64 * minor;
 				let at = self.u(self.start + o);
 				if k.is_multiple_of(u64::from(minors)) {
-					if k > 0 {
+					if k > 0 && out.grid.len() < MAX_GRID_LINES {
 						put(at, clock(o, len), TickKind::Round);
 						out.grid.push(at);
 					}
-				} else if minor_ok && out.minor.len() < 400 {
+				} else if minor_ok && out.minor.len() < MAX_MINOR_MARKS {
 					out.minor.push(at);
 				}
 			}
@@ -712,5 +743,28 @@ mod tests {
 		assert_eq!(folds, ["2h 02m"]);
 		assert_eq!(ticks.first().map(|t| t.text.as_str()), Some("0:00:00"));
 		assert_eq!(ticks.last().map(|t| t.text.as_str()), Some("17:10:00 now"));
+	}
+
+	#[test]
+	fn ruler_bounds_extreme_and_non_finite_spans() {
+		for now in [1e18, 1e30] {
+			let axis = Axis::new(0.0, now, &[]);
+			let r = axis.ruler(800.0, (0.0, now), None);
+			assert!(r.grid.len() <= MAX_GRID_LINES);
+			assert!(r.minor.len() <= MAX_MINOR_MARKS);
+			assert!(r.ticks.len() <= MAX_GRID_LINES + 2);
+		}
+		let axis = Axis::new(0.0, 1e18, &[]);
+		assert!(
+			axis
+				.ruler(800.0, (0.0, f64::INFINITY), None)
+				.ticks
+				.is_empty()
+		);
+		assert!(axis.ruler(800.0, (0.0, f64::NAN), None).ticks.is_empty());
+		assert_eq!(tick_step(1_000.0), STEPS[0]);
+		let (big_step, big_minors) = tick_step(1.5e17);
+		assert!(big_step >= 1.5e17);
+		assert_eq!(big_minors, STEPS[STEPS.len() - 1].1);
 	}
 }
