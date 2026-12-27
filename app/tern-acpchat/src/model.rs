@@ -638,6 +638,7 @@ impl Tool {
 	pub fn groups_as_read(&self) -> bool {
 		self.name == "read"
 			&& self.children.is_empty()
+			&& self.children.is_empty()
 			&& self
 				.raw_input
 				.as_ref()
