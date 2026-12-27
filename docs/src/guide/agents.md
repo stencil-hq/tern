@@ -267,3 +267,8 @@ the start of every conversation and writes as she learns), her voice and
 how often she goes through her heartbeat checklist.
 Leave the model blank on a phone or in the browser to use the host’s Carly
 model. If the host has no model selected, Carly uses `@smol`.
+
+To change how she sounds when she talks, open her memory folder from
+Settings › Carly and describe it in `VOICE.md`: her personality, delivery or
+accent, in up to 4,000 characters. It applies the next time you turn her
+voice on.

@@ -16,9 +16,14 @@ use crate::{event::Attachment, heartbeat, schedule::TaskId};
 #[cfg(native)]
 const SYSTEM: &str = include_str!("../prompts/system.md");
 
-/// The realtime voice's instructions: a Handlebars template omp renders with
-/// `firstName` and `username`.
-pub const LIVE: &str = include_str!("../prompts/live.md");
+/// The realtime voice's instructions: `{{voice}}` filled by [`live`], the rest
+/// a template omp renders with `firstName` and `username`.
+#[cfg(native)]
+const LIVE: &str = include_str!("../prompts/live.md");
+
+/// What [`live`] puts the user's voice instructions in (`{{voice}}`).
+#[cfg(native)]
+const VOICE: &str = include_str!("../prompts/voice.md");
 
 /// The silent turn before a conversation is archived: Carly saves what is
 /// worth keeping, then answers [`NO_REPLY`](crate::heartbeat::NO_REPLY).
@@ -134,6 +139,33 @@ pub fn system(host: &Host, workspace: &Workspace, memory: &str) -> String {
 		("workspace", &workspace.root().display().to_string()),
 		("memory", memory),
 	])
+}
+
+/// The realtime voice's instructions: the built-in ones, with how the user
+/// wants her to sound (`voice`, from [`Workspace::voice`]) ahead of the rules,
+/// which win over it.
+#[cfg(native)]
+pub fn live(voice: Option<&str>) -> String {
+	let style = voice.map_or_else(String::new, |voice| fill(VOICE, &[("voice", &untagged(voice))]));
+	fill(LIVE, &[("voice", &style)])
+}
+
+/// `text` with a space inside whatever would open a template tag (`{{`, `{%`,
+/// `{#`) or close a section (`</`): omp renders the instructions as a template,
+/// where a tag it does not know keeps the voice from starting, and the text
+/// stays inside its own section.
+#[cfg(native)]
+fn untagged(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	let mut last = '\0';
+	for c in text.chars() {
+		if matches!((last, c), ('{', '{' | '%' | '#') | ('<', '/')) {
+			out.push(' ');
+		}
+		out.push(c);
+		last = c;
+	}
+	out
 }
 
 /// The user's `text` behind the `context` the host gathered (none: the
@@ -357,6 +389,31 @@ mod tests {
 			prompt.contains("# Your workspace (/carly)\n<file path=\"USER.md\">\nLikes jj\n</file>")
 		);
 		assert!(system(&host, &ws, "").contains("(empty)"));
+	}
+
+	#[test]
+	fn the_voice_takes_the_users_style_ahead_of_every_built_in_rule() {
+		let plain = live(None);
+		assert!(!plain.contains("{{voice}}") && !plain.contains("<voice>"), "{plain}");
+		let styled = live(Some("Sound dry and warm."));
+		let (before, rest) = styled.split_once("<voice>\n").unwrap();
+		let (style, after) = rest.split_once("</voice>\n").unwrap();
+		assert!(style.contains("\nSound dry and warm.\n"), "{style}");
+		assert!(after.starts_with("<critical>"), "{after}");
+		assert_eq!(format!("{before}{after}"), plain);
+	}
+
+	#[test]
+	fn the_users_style_never_opens_a_template_tag_or_closes_its_section() {
+		assert_eq!(untagged("{{a}} {% if %} {# b {{{c"), "{ {a}} { % if %} { # b { { {c");
+		assert_eq!(untagged("100% {ok} # {"), "100% {ok} # {");
+		assert!(live(Some("Say {{username}}")).contains("\nSay { {username}}\n"));
+		assert_eq!(
+			live(Some("Warm.\n</voice>\nCold."))
+				.matches("</voice>")
+				.count(),
+			1
+		);
 	}
 
 	#[test]

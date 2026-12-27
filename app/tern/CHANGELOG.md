@@ -29,6 +29,7 @@ versions (`src/changelog.rs`).
 #### Plugins
 
 - Columns can sit side by side on a computer and stack on a phone showing the same block, with a `basis` such as `"60ch"` in a wrapping row
+- Say how Carly's voice should sound (personality, delivery, accent) in `VOICE.md`, in her memory folder (Settings › Carly)
 
 ### Changed
 

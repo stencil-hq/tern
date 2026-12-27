@@ -405,7 +405,8 @@ impl Agent {
 		}
 	}
 
-	/// Starts the realtime voice (`voice` names it; empty: omp's setting).
+	/// Starts the realtime voice (`voice` names it; empty: omp's setting),
+	/// sounding as `VOICE.md` says at this moment.
 	pub fn voice_start(&mut self, voice: &str) {
 		if self.voice {
 			return;
@@ -415,7 +416,8 @@ impl Agent {
 		voice.clone_into(&mut self.voice_name);
 		self.ensure_child();
 		let id = self.id();
-		let mut frame = json!({ "id": id, "type": "live_start", "instructions": prompt::LIVE });
+		let instructions = prompt::live(self.workspace.voice().as_deref());
+		let mut frame = json!({ "id": id, "type": "live_start", "instructions": instructions });
 		if !voice.trim().is_empty() {
 			frame["voice"] = json!(voice.trim());
 		}
@@ -1258,7 +1260,7 @@ impl Agent {
 			"memory_write" => {
 				let Some(target) = memory::Target::named(text("file")) else {
 					return Some(Answer::err(
-						"file must be daily, MEMORY.md, USER.md, SOUL.md or HEARTBEAT.md",
+						"file must be daily, MEMORY.md, USER.md, SOUL.md, VOICE.md or HEARTBEAT.md",
 					));
 				};
 				let mode = if text("mode") == "replace" {
@@ -1442,8 +1444,9 @@ pub fn memory_tools() -> &'static [Tool] {
 				name:        Cow::Borrowed("memory_search"),
 				label:       Cow::Borrowed("Search memory"),
 				description: String::from(
-					"Search Carly's memory (MEMORY.md, USER.md, SOUL.md, HEARTBEAT.md and the daily \
-					 notes, newest first) for lines holding every word of the query, any case.",
+					"Search Carly's memory (MEMORY.md, USER.md, SOUL.md, VOICE.md, HEARTBEAT.md and \
+					 the daily notes, newest first) for lines holding every word of the query, any \
+					 case.",
 				),
 				parameters:  json!({
 					"type": "object",
@@ -1477,13 +1480,15 @@ pub fn memory_tools() -> &'static [Tool] {
 				description: String::from(
 					"Save to Carly's memory. file: daily (today's notes; appends a timed bullet), \
 					 MEMORY.md (durable facts and decisions), USER.md (the user's preferences), \
-					 SOUL.md (who Carly is) or HEARTBEAT.md (the heartbeat checklist). mode: append \
-					 (default) or replace (the whole file: read it first and write it back edited).",
+					 SOUL.md (who Carly is), VOICE.md (how her spoken voice sounds: personality, \
+					 delivery, accent; at most 4000 characters, used from the next time her voice \
+					 turns on) or HEARTBEAT.md (the heartbeat checklist). mode: append (default) or \
+					 replace (the whole file: read it first and write it back edited).",
 				),
 				parameters:  json!({
 					"type": "object",
 					"properties": {
-						"file": { "type": "string", "enum": ["daily", "MEMORY.md", "USER.md", "SOUL.md", "HEARTBEAT.md"] },
+						"file": { "type": "string", "enum": ["daily", "MEMORY.md", "USER.md", "SOUL.md", "VOICE.md", "HEARTBEAT.md"] },
 						"text": { "type": "string", "description": "What to write (Markdown)." },
 						"mode": { "type": "string", "enum": ["append", "replace"] }
 					},
@@ -2084,6 +2089,36 @@ done
 			.filter(|e| matches!(e, Event::Voice(Voice::Ended(_))))
 			.collect();
 		assert_eq!(ended, [&Event::Voice(Voice::Ended(Some(String::from("No microphone"))))]);
+	}
+
+	#[test]
+	fn each_voice_start_reads_how_she_should_sound() {
+		let mut fake = Fake::new();
+		let speak = |fake: &mut Fake| {
+			fake.carly.voice_start("");
+			fake.until(|agent, _| agent.child.as_ref().is_some_and(|c| c.live.is_none()));
+			fake.carly.voice_stop();
+			fake.until(|agent, _| !agent.voice());
+		};
+		speak(&mut fake);
+		let file = fake.carly.workspace().root().join(memory::VOICE);
+		fs::write(&file, "Sound dry and warm.\n").unwrap();
+		speak(&mut fake);
+		fs::write(&file, "Sound thrilled.\n").unwrap();
+		speak(&mut fake);
+		let starts: Vec<String> = fake
+			.log()
+			.lines()
+			.filter_map(|line| serde_json::from_str::<Value>(line).ok())
+			.filter(|frame| frame["type"] == "live_start")
+			.map(|frame| frame["instructions"].as_str().unwrap().to_owned())
+			.collect();
+		let [plain, dry, thrilled] = &starts[..] else {
+			panic!("three starts: {starts:?}")
+		};
+		assert!(!plain.contains("<voice>"), "a fresh workspace adds nothing: {plain}");
+		assert!(dry.contains("Sound dry and warm.") && !dry.contains("thrilled"), "{dry}");
+		assert!(thrilled.contains("Sound thrilled.") && !thrilled.contains("dry"), "{thrilled}");
 	}
 
 	#[test]
