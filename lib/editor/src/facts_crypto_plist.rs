@@ -47,6 +47,7 @@ const MAX_OCTET_CONCAT: usize = 4 * 1024 * 1024;
 /// Maximum number of SAN entries formatted inline before summarizing the rest.
 const MAX_INLINE_SANS: usize = 16;
 /// Maximum number of entitlement keys listed inline before summarizing.
+const MAX_INLINE_ENTITLEMENTS: usize = 12;
 /// Maximum number of plist stream events materialized while decoding a binary
 /// plist (bounds DAG object-sharing bombs).
 const MAX_PLIST_EVENTS: usize = 100_000;
@@ -55,8 +56,6 @@ const MAX_PLIST_DEPTH: usize = 64;
 /// Maximum cumulative string and data bytes materialized while decoding a
 /// binary plist (bounds repeated references to large leaf objects).
 const MAX_PLIST_BYTES: usize = 16 << 20;
-
-const MAX_INLINE_ENTITLEMENTS: usize = 12;
 
 /// Sniffs binary Apple plists (`bplist00`..`bplist17`), DER/BER PKCS#7
 /// `SignedData` containers (e.g. `.p7b`, `.p7s`, JAR `META-INF/*.RSA`/`.DSA`/
@@ -305,9 +304,6 @@ fn format_entitlement_keys(dict: &plist::Dictionary) -> Option<String> {
 	Some(summary)
 }
 
-/// Decodes a binary Apple plist (or binary `.entitlements` file) into summary
-/// facts plus XML `text_preview`.
-///
 /// Validates a binary plist object graph against node-count, container-depth,
 /// and cumulative leaf-byte caps before delegating to `plist` to prevent DAG
 /// expansion bombs.
@@ -350,7 +346,7 @@ fn validate_bplist_limits(bytes: &[u8]) -> Option<()> {
 		Some((usize::try_from(val).ok()?, val_end))
 	}
 
-	if bytes.len() < HEADER_LEN + TRAILER_LEN || &bytes[..6] != b"bplist" {
+	if bytes.len() < HEADER_LEN + TRAILER_LEN || &bytes[..8] != b"bplist00" {
 		return None;
 	}
 	let trailer_start = bytes.len() - TRAILER_LEN;
@@ -385,14 +381,11 @@ fn validate_bplist_limits(bytes: &[u8]) -> Option<()> {
 		Some(off)
 	};
 
-	let mut stack = vec![(top_object, 1usize)];
+	let mut stack = vec![(top_object, 0usize)];
 	let mut scheduled = 1usize;
 	let mut total_bytes = 0usize;
 
 	while let Some((obj_id, depth)) = stack.pop() {
-		if depth > MAX_PLIST_DEPTH {
-			return None;
-		}
 		let off = object_offset(obj_id)?;
 		let marker = bytes[off];
 		let kind = marker >> 4;
@@ -411,16 +404,22 @@ fn validate_bplist_limits(bytes: &[u8]) -> Option<()> {
 			},
 			0x06 => {
 				let (units, body_off) = read_obj_len(bytes, offset_table_offset, off, info)?;
-				let len = units.checked_mul(2)?;
-				if body_off.checked_add(len)? > offset_table_offset {
+				let raw_len = units.checked_mul(2)?;
+				if body_off.checked_add(raw_len)? > offset_table_offset {
 					return None;
 				}
-				total_bytes = total_bytes.checked_add(len)?;
+				// UTF-16 code units can expand to up to 3 UTF-8 bytes in
+				// `plist::Value::String`.
+				let utf8_charge = units.checked_mul(3)?;
+				total_bytes = total_bytes.checked_add(utf8_charge)?;
 				if total_bytes > MAX_PLIST_BYTES {
 					return None;
 				}
 			},
 			0x0a..=0x0d => {
+				if depth >= MAX_PLIST_DEPTH {
+					return None;
+				}
 				let (count, body_off) = read_obj_len(bytes, offset_table_offset, off, info)?;
 				let ref_count = if kind == 0x0d {
 					count.checked_mul(2)?
@@ -453,6 +452,8 @@ fn read_plist_bounded(bytes: &[u8]) -> Option<PlistValue> {
 	PlistValue::from_reader(Cursor::new(bytes)).ok()
 }
 
+/// Decodes a binary Apple plist (or binary `.entitlements` file) into summary
+/// facts plus XML `text_preview`.
 fn extract_binary_plist(bytes: &[u8], is_entitlements: bool) -> Option<FactSheet> {
 	let value = read_plist_bounded(bytes)?;
 	let version = std::str::from_utf8(&bytes[..8]).unwrap_or("bplist");
@@ -3055,35 +3056,69 @@ mod tests {
 
 	#[test]
 	fn binary_plist_dag_bomb_is_rejected_and_valid_bplist_still_extracts() {
-		// Build a 16-level 4-way shared array DAG bplist00:
-		// obj[i] = [obj[i+1], obj[i+1], obj[i+1], obj[i+1]], obj[16] = true.
-		// Without event caps this attempts to materialize 4^16 (>4 billion)
-		// nodes.
-		let levels = 16usize;
-		let num_objects = levels + 1;
-		let mut buf = Vec::from(&b"bplist00"[..]);
-		let mut offsets = Vec::with_capacity(num_objects);
+		let encode_bplist = |magic: &[u8; 8], objects: Vec<Vec<u8>>| -> Vec<u8> {
+			let num_objects = objects.len();
+			let mut buf = Vec::from(&magic[..]);
+			let mut offsets = Vec::with_capacity(num_objects);
+			for obj in objects {
+				offsets.push(buf.len() as u32);
+				buf.extend_from_slice(&obj);
+			}
+			let offset_table_offset = buf.len() as u64;
+			for off in offsets {
+				buf.extend_from_slice(&off.to_be_bytes());
+			}
+			buf.extend_from_slice(&[0u8; 6]);
+			buf.push(4);
+			buf.push(1);
+			buf.extend_from_slice(&(num_objects as u64).to_be_bytes());
+			buf.extend_from_slice(&0u64.to_be_bytes());
+			buf.extend_from_slice(&offset_table_offset.to_be_bytes());
+			buf
+		};
+
+		// 9-level 4-way shared array DAG: 4^9 = 262_144 > MAX_PLIST_EVENTS
+		// (100_000), yet small enough to avoid OOM if the guard were ever
+		// removed.
+		let levels = 9usize;
+		let mut dag = Vec::with_capacity(levels + 1);
 		for i in 0..levels {
-			offsets.push(buf.len() as u16);
-			buf.push(0xa4); // array of length 4
 			let child = (i + 1) as u8;
-			buf.extend_from_slice(&[child, child, child, child]);
+			dag.push(vec![0xa4, child, child, child, child]);
 		}
-		offsets.push(buf.len() as u16);
-		buf.push(0x09); // boolean true
-		let offset_table_offset = buf.len() as u64;
-		for off in offsets {
-			buf.extend_from_slice(&off.to_be_bytes());
-		}
-		// 32-byte trailer: 6 unused, offset_size=2, object_ref_size=1,
-		// num_objects, top_object=0, offset_table_offset.
-		buf.extend_from_slice(&[0u8; 6]);
-		buf.push(2);
-		buf.push(1);
-		buf.extend_from_slice(&(num_objects as u64).to_be_bytes());
-		buf.extend_from_slice(&0u64.to_be_bytes());
-		buf.extend_from_slice(&offset_table_offset.to_be_bytes());
-		assert!(extract(Path::new("bomb.plist"), &buf).is_none());
+		dag.push(vec![0x09]);
+		assert!(validate_bplist_limits(&encode_bplist(b"bplist00", dag.clone())).is_none());
+		assert!(extract(Path::new("bomb.plist"), &encode_bplist(b"bplist00", dag)).is_none());
+
+		// Unsupported binary version is rejected by the preflight (only bplist00
+		// is handled by plist 1.10.3's binary decoder).
+		assert!(validate_bplist_limits(&encode_bplist(b"bplist01", vec![vec![0x09]])).is_none());
+
+		// Container nesting depth counts containers only: 64 nested arrays
+		// holding a boolean leaf are accepted; 65 nested arrays are rejected.
+		let make_nested = |depth: usize| {
+			let mut objs = Vec::with_capacity(depth + 1);
+			for i in 0..depth {
+				objs.push(vec![0xa1, (i + 1) as u8]);
+			}
+			objs.push(vec![0x09]);
+			encode_bplist(b"bplist00", objs)
+		};
+		assert!(validate_bplist_limits(&make_nested(MAX_PLIST_DEPTH)).is_some());
+		assert!(validate_bplist_limits(&make_nested(MAX_PLIST_DEPTH + 1)).is_none());
+
+		// UTF-16BE decoded byte budget (units * 3): 100 refs to a 60_000-unit
+		// string charges 18_000_000 bytes (> 16 MiB) even though raw UTF-16BE is
+		// 12_000_000 bytes and object count is well under MAX_PLIST_EVENTS.
+		let units: u32 = 60_000;
+		let mut utf16 = Vec::with_capacity(6 + (units as usize) * 2);
+		utf16.extend_from_slice(&[0x6f, 0x12]);
+		utf16.extend_from_slice(&units.to_be_bytes());
+		utf16.extend(std::iter::repeat_n([0x20, 0xac], units as usize).flatten());
+		let mut arr = Vec::with_capacity(2 + 100);
+		arr.extend_from_slice(&[0xaf, 0x10, 100]);
+		arr.extend(std::iter::repeat_n(1u8, 100));
+		assert!(validate_bplist_limits(&encode_bplist(b"bplist00", vec![arr, utf16])).is_none());
 
 		// Valid binary plist continues to extract metadata and XML preview.
 		let mut dict = plist::Dictionary::new();
