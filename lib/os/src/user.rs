@@ -65,6 +65,16 @@ const STATE: Base = Base {
 	xdg_default: ".local/state",
 };
 
+#[cfg(target_env = "ohos")]
+static SANDBOX: std::sync::OnceLock<(OsString, OsString)> = std::sync::OnceLock::new();
+
+/// The ability's private folders. The Ark runtime already has other threads,
+/// so changing the process environment here would not be safe.
+#[cfg(target_env = "ohos")]
+pub fn set_sandbox(files: OsString, cache: OsString) {
+	let _ = SANDBOX.set((files, cache));
+}
+
 impl<'a> Env<'a> {
 	/// The environment `var` reads (another user's login environment, a
 	/// test's).
@@ -74,7 +84,17 @@ impl<'a> Env<'a> {
 
 	/// This process's environment.
 	pub fn current() -> Env<'static> {
-		static VAR: fn(&str) -> Option<OsString> = |key| std::env::var_os(key);
+		static VAR: fn(&str) -> Option<OsString> = |key| {
+			#[cfg(target_env = "ohos")]
+			if let Some((files, cache)) = SANDBOX.get() {
+				match key {
+					"HOME" => return Some(files.clone()),
+					"XDG_CACHE_HOME" | "TMPDIR" => return Some(cache.clone()),
+					_ => {},
+				}
+			}
+			std::env::var_os(key)
+		};
 		Env { var: &VAR }
 	}
 
