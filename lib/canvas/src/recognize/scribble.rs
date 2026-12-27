@@ -108,12 +108,16 @@ pub fn covers(scribble: &[DVec2], line: &[DVec2], margin: f64) -> bool {
 	let Some(print) = Footprint::of(scribble, margin) else {
 		return false;
 	};
-	if line.is_empty() {
+	if line.is_empty() || !line.iter().all(|p| p.is_finite()) {
+		return false;
+	}
+	let total = cloud::length(line);
+	if !total.is_finite() {
 		return false;
 	}
 	// Even samples along the line, so its length counts, not where its
 	// points happen to bunch up.
-	let step = (cloud::length(line) / COVERAGE_SAMPLES).max(0.25);
+	let step = (total / COVERAGE_SAMPLES).max(0.25);
 	let samples = resample(line, step);
 	let under = samples.iter().filter(|&&p| print.contains(p)).count();
 	under as f64 >= COVERED_SHARE * samples.len() as f64
@@ -219,25 +223,54 @@ fn opposed_turns(points: &[DVec2], diag: f64) -> usize {
 		.count()
 }
 
+/// Hard cap on resampled points emitted by [`resample`].
+const MAX_RESAMPLE_POINTS: usize = 10_000;
+
 /// The polyline resampled every `step` along its length (ends kept).
 fn resample(points: &[DVec2], step: f64) -> Vec<DVec2> {
+	if !step.is_finite() || step <= 0.0 {
+		return Vec::new();
+	}
 	let Some(&first) = points.first() else {
 		return Vec::new();
 	};
 	let mut out = vec![first];
 	let mut carried = 0.0;
 	for &[a, b] in points.array_windows() {
+		if out.len() >= MAX_RESAMPLE_POINTS {
+			break;
+		}
+		if !a.is_finite() || !b.is_finite() {
+			continue;
+		}
 		let length = a.distance(b);
+		if !length.is_finite() || length <= 0.0 {
+			continue;
+		}
 		let first = step - carried;
 		if first > length {
 			carried += length;
 			continue;
 		}
-		let count = ((length - first) / step) as usize + 1;
+		let raw_count = ((length - first) / step).floor() + 1.0;
+		if !raw_count.is_finite() || raw_count <= 0.0 {
+			break;
+		}
+		let remaining = MAX_RESAMPLE_POINTS - out.len();
+		let count = if raw_count >= remaining as f64 {
+			remaining
+		} else {
+			raw_count as usize
+		};
+		if count == 0 {
+			break;
+		}
 		out.extend((0..count).map(|i| a.lerp(b, (i as f64).mul_add(step, first) / length)));
 		carried = length - ((count - 1) as f64).mul_add(step, first);
 	}
 	if let Some(&last) = points.last()
+		&& last.is_finite()
+		&& out.len() < MAX_RESAMPLE_POINTS
 		&& out.last().is_some_and(|p| p.distance(last) > 1e-9)
 	{
 		out.push(last);
@@ -342,5 +375,17 @@ mod tests {
 		assert!(is_scratch_out(&hatch, length / 2.0, 1.0), "2 px/ms scratches out");
 		assert!(!is_scratch_out(&hatch, length / 0.4, 1.0), "0.4 px/ms is shading");
 		assert!(is_scratch_out(&hatch, length / 0.4, 4.0), "speed is measured on screen");
+	}
+}
+
+#[cfg(test)]
+mod nan_tests {
+	use super::*;
+
+	#[test]
+	fn covers_rejects_non_finite_polylines() {
+		assert!(!covers(&[DVec2::ZERO], &[DVec2::ZERO, DVec2::new(1e18, 0.0), DVec2::NAN], 1.0,));
+		assert!(!covers(&[DVec2::ZERO], &[DVec2::ZERO, DVec2::new(1e9, 0.0), DVec2::NAN], 1.0,));
+		assert!(!covers(&[DVec2::ZERO], &[DVec2::ZERO, DVec2::new(f64::INFINITY, 0.0)], 1.0,));
 	}
 }
