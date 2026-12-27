@@ -293,15 +293,18 @@ impl Packed {
 	/// When `strip_links` is `true`, drops stale OSC 8 hyperlink ids while
 	/// transcoding without materializing `Line`/`Vec<Cell>`.
 	///
+	/// # Errors
+	/// When the packed bytes fail to decompress or transcode (e.g. a corrupt
+	/// restored snapshot page).
+	///
 	/// # Panics
-	/// If an unresolved job disconnects, or a live page fails to
-	/// transcode (memory the job wrote).
-	pub(super) fn deflated(&self, strip_links: bool) -> Box<[u8]> {
+	/// If an unresolved job disconnects.
+	pub(super) fn deflated(&self, strip_links: bool) -> Result<Box<[u8]>, Corrupt> {
 		let (bytes, codec) = self.resolved();
 		if !strip_links {
 			return match codec {
-				Codec::Deflate => bytes.as_ref().into(),
-				Codec::Wire => Codec::Deflate.compress(bytes),
+				Codec::Deflate => Ok(bytes.as_ref().into()),
+				Codec::Wire => Ok(Codec::Deflate.compress(bytes)),
 				Codec::WireLz4 | Codec::Live | Codec::LiveLz4 => deflate_live(bytes, *codec, false),
 			};
 		}
@@ -444,43 +447,44 @@ fn compress_to_smallest(raw: &[u8], base: Codec) -> (Arc<[u8]>, Codec) {
 /// Transcodes live, wire, or deflated page bytes directly into deflated
 /// snapshot wire bytes without materializing `Line`/`Vec<Cell>`, optionally
 /// stripping stale OSC 8 hyperlink ids.
-fn deflate_live(bytes: &[u8], codec: Codec, strip_links: bool) -> Box<[u8]> {
+fn deflate_live(bytes: &[u8], codec: Codec, strip_links: bool) -> Result<Box<[u8]>, Corrupt> {
+	let allow_live = !codec.is_wire();
 	#[cfg(native)]
 	{
 		SCRATCH.with_borrow_mut(|s| {
 			let decoded_deflate;
 			let raw: &[u8] = if codec.is_lz4() {
-				pack::decompress_live_lz4_into(bytes, &mut s.decode).expect("live pages decompress");
+				pack::decompress_live_lz4_into(bytes, &mut s.decode)?;
 				&s.decode
 			} else if codec == Codec::Deflate {
-				decoded_deflate = codec.decompress(bytes).expect("deflated pages decompress");
+				decoded_deflate = codec.decompress(bytes)?;
 				&decoded_deflate
 			} else {
 				bytes
 			};
 			if !strip_links && codec.is_wire() {
-				return Codec::Deflate.compress(raw);
+				return Ok(Codec::Deflate.compress(raw));
 			}
 			s.wire.clear();
-			pack::live_to_wire_ex(raw, &mut s.wire, strip_links).expect("live pages transcode");
-			Codec::Deflate.compress(&s.wire)
+			pack::live_to_wire_ex(raw, &mut s.wire, strip_links, allow_live)?;
+			Ok(Codec::Deflate.compress(&s.wire))
 		})
 	}
 	#[cfg(wasm)]
 	{
 		let decoded;
 		let raw = if codec.is_lz4() || codec == Codec::Deflate {
-			decoded = codec.decompress(bytes).expect("live pages decompress");
+			decoded = codec.decompress(bytes)?;
 			decoded.as_slice()
 		} else {
 			bytes
 		};
 		if !strip_links && codec.is_wire() {
-			return Codec::Deflate.compress(raw);
+			return Ok(Codec::Deflate.compress(raw));
 		}
 		let mut wire = Vec::new();
-		pack::live_to_wire_ex(raw, &mut wire, strip_links).expect("live pages transcode");
-		Codec::Deflate.compress(&wire)
+		pack::live_to_wire_ex(raw, &mut wire, strip_links, allow_live)?;
+		Ok(Codec::Deflate.compress(&wire))
 	}
 }
 
@@ -809,7 +813,10 @@ mod tests {
 		assert_eq!(packed.bytes(), &*bytes);
 		assert_eq!(packed.poll(), Some(Vec::new()));
 		assert_eq!(packed.decode_lines().expect("valid"), lines);
-		assert_eq!(pack::unpack_lines(&packed.deflated(false)).expect("valid"), lines);
+		assert_eq!(
+			pack::unpack_lines(&packed.deflated(false).expect("deflates")).expect("valid"),
+			lines
+		);
 
 		for read_bytes in [true, false] {
 			let (slot, mut packed) = taken();

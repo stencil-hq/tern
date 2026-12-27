@@ -302,15 +302,24 @@ impl Page {
 	/// ones on the way, and their landmarks, unpacking the page only when
 	/// those are unknown.
 	fn save(&self) -> (Box<[u8]>, pb::Landmarks) {
+		let mut transcode_failed = false;
 		let bytes = match (&self.packed, self.lines.get()) {
-			(Some(packed), _) => packed.deflated(self.links_cleared),
+			(Some(packed), _) => packed.deflated(self.links_cleared).unwrap_or_else(|e| {
+				tracing::warn!(error = %e, "cannot transcode scrollback page");
+				transcode_failed = true;
+				pack::pack_lines(&vec![Line::default(); PAGE])
+			}),
 			(None, Some(lines)) => pack::pack_lines(lines),
 			(None, None) => pack::pack_lines(&[]),
 		};
-		let landmarks = match (self.lines.get(), &self.landmarks) {
-			(Some(lines), _) => (&Landmarks::of(lines)).into(),
-			(None, Some(known)) => known.into(),
-			(None, None) => (&Landmarks::of(&self.unpack())).into(),
+		let landmarks = if transcode_failed {
+			pb::Landmarks::default()
+		} else {
+			match (self.lines.get(), &self.landmarks) {
+				(Some(lines), _) => (&Landmarks::of(lines)).into(),
+				(None, Some(known)) => known.into(),
+				(None, None) => (&Landmarks::of(&self.unpack())).into(),
+			}
 		};
 		(bytes, landmarks)
 	}
