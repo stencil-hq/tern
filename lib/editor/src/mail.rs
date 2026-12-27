@@ -317,21 +317,18 @@ struct ParsedMessage {
 /// Parses one RFC 5322 message into headers, Markdown body, media, and
 /// attachments.
 fn parse_message(bytes: &[u8], media_prefix: Option<&str>) -> Result<ParsedMessage, String> {
-	let mut parts_seen = 0;
-	parse_message_at(bytes, media_prefix, 0, &mut parts_seen)
+	parse_message_at(bytes, media_prefix, 0)
 }
 
 /// Parses one RFC 5322 message while preserving the caller's MIME nesting
-/// `depth` and shared `parts_seen` counter across embedded `message/rfc822`
-/// parts.
+/// `depth` across embedded `message/rfc822` parts.
 fn parse_message_at(
 	bytes: &[u8],
 	media_prefix: Option<&str>,
 	depth: usize,
-	parts_seen: &mut usize,
 ) -> Result<ParsedMessage, String> {
-	if depth >= MAX_MIME_DEPTH || *parts_seen >= MAX_PARTS_PER_MESSAGE {
-		return Err(String::from("MIME nesting or part limit exceeded"));
+	if depth >= MAX_MIME_DEPTH {
+		return Err(String::from("MIME nesting limit exceeded"));
 	}
 	let (head_end, body_start) = split_header_body_offsets(bytes);
 	let headers = parse_headers(&bytes[..head_end]);
@@ -352,7 +349,7 @@ fn parse_message_at(
 	let subject = header_decoded(&headers, "subject");
 
 	let mut state = ParseState {
-		parts_seen:   *parts_seen,
+		parts_seen:   0,
 		inline_seq:   0,
 		att_seq:      0,
 		media_prefix: media_prefix.unwrap_or(""),
@@ -366,7 +363,6 @@ fn parse_message_at(
 	let body_bytes = &bytes[body_start..];
 	let collected =
 		parse_entity(&headers, body_bytes, stencil_filetype::mime::TEXT_PLAIN, depth, &mut state);
-	*parts_seen = state.parts_seen;
 
 	// Resolve HTML vs plain text at the message root.
 	let mut body = finalize_body(collected, &mut state);
@@ -563,8 +559,7 @@ fn parse_entity(
 	// Embedded forwarded RFC 822 message.
 	if mime == stencil_filetype::mime::MESSAGE_RFC822
 		&& disp_type != "attachment"
-		&& let Ok(inner) =
-			parse_message_at(&decoded, Some(state.media_prefix), depth + 1, &mut state.parts_seen)
+		&& let Ok(inner) = parse_message_at(&decoded, Some(state.media_prefix), depth + 1)
 	{
 		let mut md = String::new();
 		md.push_str("### Forwarded Message\n\n");
@@ -2250,9 +2245,9 @@ mod tests {
 	}
 
 	#[test]
-	fn mail_caps_nested_message_rfc822_depth_and_parts() {
-		// Deeply nested message/rfc822 chain (previously reset depth and
-		// parts_seen on every level, causing stack overflow).
+	fn mail_caps_nested_message_rfc822_depth() {
+		// Deeply nested message/rfc822 chain (previously reset depth on every
+		// level, causing stack overflow).
 		let mut eml = Vec::new();
 		for _ in 0..4000 {
 			eml.extend_from_slice(b"Content-Type: message/rfc822\n\n");
@@ -2275,5 +2270,19 @@ mod tests {
 		let doc = parse_eml(valid.as_bytes()).expect("valid forwarded message parses");
 		assert!(doc.markdown.contains("### Forwarded Message"));
 		assert!(doc.markdown.contains("Hello from inner message"));
+	}
+
+	#[test]
+	fn eml_digest_renders_every_message_with_its_own_part_budget() {
+		use std::fmt::Write;
+
+		let mut raw = String::from("Subject: Digest\nContent-Type: multipart/digest; boundary=d\n\n");
+		for i in 0..200 {
+			let _ = write!(raw, "--d\n\nSubject: Post {i}\n\nBody {i}.\n");
+		}
+		raw.push_str("--d--\n");
+		let doc = parse_eml(raw.as_bytes()).expect("digest parses");
+		assert_eq!(doc.markdown.matches("### Forwarded Message").count(), 200);
+		assert!(doc.markdown.contains("Body 199."));
 	}
 }
