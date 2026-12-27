@@ -33,6 +33,7 @@ use super::{
 	*,
 };
 use crate::{
+	config::{current, select_of},
 	model::{Block, Tone},
 	transcript::End,
 	view::dock::{self, Delivery, Dock},
@@ -1269,6 +1270,16 @@ impl Chat {
 
 	/// The dock's limit facts: each fact's text and tooltip.
 	fn limit_facts(&self) -> Vec<(String, Option<String>)> {
+		let mut facts = Vec::new();
+		for node in self.dock() {
+			collect_facts(&node, &mut facts);
+		}
+		facts
+	}
+
+	/// The dock, with the session's thought level.
+	fn dock(&self) -> Vec<Node<Msg>> {
+		let config = &self.app.transcript.session.config;
 		let cx = Dock {
 			composer:    &self.app.draft.composer,
 			placeholder: "".into(),
@@ -1284,18 +1295,15 @@ impl Chat {
 			child:       None,
 			now:         10_000,
 			model:       "Model",
-			effort:      None,
+			effort:      select_of(config, &acp::SessionConfigOptionCategory::ThoughtLevel)
+				.and_then(|(_, select)| current(select)),
 			mode:        None,
 			context:     None,
 			cost:        None,
 			ghost:       "",
 			folded:      false,
 		};
-		let mut facts = Vec::new();
-		for node in dock::nodes(&cx, None) {
-			collect_facts(&node, &mut facts);
-		}
-		facts
+		dock::nodes(&cx, None)
 	}
 
 	/// The texts of the prompts sent to the agent, once `count` went out.
@@ -1877,6 +1885,25 @@ fn agy_levels(current: &str, levels: &[&str]) -> Value {
 		.collect();
 	json!({"id": "thought_level", "name": "Thinking Level", "category": "thought_level",
 		"type": "select", "currentValue": current, "options": levels})
+}
+
+/// The first node in `nodes` or below them with role `role`.
+fn by_role<'a>(nodes: &'a [Node<Msg>], role: &str) -> Option<&'a Node<Msg>> {
+	nodes.iter().find_map(|node| {
+		if node.props().get("role").and_then(Value::as_str) == Some(role) {
+			return Some(node);
+		}
+		by_role(node.child_nodes(), role)
+	})
+}
+
+#[test]
+fn the_model_chips_ring_shows_a_level_the_agent_names_its_own_way() {
+	let mut level = agy_levels("xhigh", &["high", "xhigh"]);
+	level["options"][1]["name"] = json!("Extra");
+	let dock = agy_choosing(&[agy_models("gemini-4-neon"), level]).dock();
+	let ring = by_role(&dock, "omp.composer.model.effort").expect("the ring");
+	assert_eq!(ring.props()["level"], "xhigh");
 }
 
 /// A model option at `current`, listing Neon, Carbon and an orchestrator.
