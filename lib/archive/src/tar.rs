@@ -244,7 +244,7 @@ impl<'a> TarArchive<'a> {
 				.saturating_mul(2)
 				.saturating_add(link_target.as_deref().map_or(0, str::len));
 			total_meta = total_meta.saturating_add(meta_bytes);
-			if total_meta > MAX_META_TOTAL {
+			if limits.max_total_size != u64::MAX && total_meta > MAX_META_TOTAL {
 				return Err(Error::TooLarge(
 					stencil_i18n::tr!("error.total_size_exceeds_limit").into_owned(),
 				));
@@ -468,23 +468,33 @@ mod tests {
 	use super::*;
 	use crate::{Archive, Format};
 
-	fn tar_header(name: &str, typeflag: u8, size: usize) -> [u8; BLOCK_SIZE] {
-		let mut h = [0u8; BLOCK_SIZE];
-		let n = name.len().min(100);
-		h[..n].copy_from_slice(&name.as_bytes()[..n]);
-		h[100..108].copy_from_slice(b"0000644\0");
-		h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
-		h[148..156].copy_from_slice(b"        ");
-		h[156] = typeflag;
-		h[257..263].copy_from_slice(b"ustar\0");
-		h[263..265].copy_from_slice(b"00");
-		let sum: u64 = h.iter().map(|&b| u64::from(b)).sum();
-		h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-		h
+	fn append_entry(
+		builder: &mut ::tar::Builder<Vec<u8>>,
+		name: &str,
+		entry_type: ::tar::EntryType,
+		payload: &[u8],
+	) {
+		let mut header = ::tar::Header::new_ustar();
+		header.set_entry_type(entry_type);
+		header.set_mode(0o644);
+		header.set_size(payload.len() as u64);
+		header.set_cksum();
+		builder
+			.append_data(&mut header, name, payload)
+			.expect("append tar entry");
 	}
 
-	fn push_block(out: &mut Vec<u8>, header: &[u8; BLOCK_SIZE], payload: &[u8]) {
-		out.extend_from_slice(header);
+	fn append_with_pax_size(builder: &mut ::tar::Builder<Vec<u8>>, name: &str, payload: &[u8]) {
+		let mut header = ::tar::Header::new_ustar();
+		header.set_path(name).expect("set path");
+		header.set_entry_type(::tar::EntryType::Regular);
+		header.set_mode(0o644);
+		// Ordinary header size stays 0 so TarArchive::open must take size from
+		// PAX.
+		header.set_size(0);
+		header.set_cksum();
+		let out = builder.get_mut();
+		out.extend_from_slice(header.as_bytes());
 		out.extend_from_slice(payload);
 		let rem = payload.len() % BLOCK_SIZE;
 		if rem != 0 {
@@ -509,39 +519,41 @@ mod tests {
 		let big = "a".repeat(250_000);
 
 		// Global PAX path cloned across zero-byte regular files.
-		let mut tar_paths = Vec::new();
+		let mut builder = ::tar::Builder::new(Vec::new());
 		let rec = pax_record("path", &big);
-		push_block(&mut tar_paths, &tar_header("pax", b'g', rec.len()), &rec);
+		append_entry(&mut builder, "pax", ::tar::EntryType::XGlobalHeader, &rec);
 		for i in 0..40 {
-			push_block(&mut tar_paths, &tar_header(&format!("f{i}"), b'0', 0), &[]);
+			append_entry(&mut builder, &format!("f{i}"), ::tar::EntryType::Regular, &[]);
 		}
-		tar_paths.resize(tar_paths.len() + BLOCK_SIZE * 2, 0);
+		let tar_paths = builder.into_inner().expect("finish tar");
 		assert!(matches!(
 			Archive::open(&tar_paths, Format::Tar, Limits::DEFAULT),
 			Err(Error::TooLarge(_))
 		));
+		// Limits::NONE remains unrestricted for trusted inputs.
+		assert!(Archive::open(&tar_paths, Format::Tar, Limits::NONE).is_ok());
 
 		// Global PAX linkpath cloned across zero-byte symlinks.
-		let mut tar_links = Vec::new();
+		let mut builder = ::tar::Builder::new(Vec::new());
 		let rec = pax_record("linkpath", &big);
-		push_block(&mut tar_links, &tar_header("pax", b'g', rec.len()), &rec);
+		append_entry(&mut builder, "pax", ::tar::EntryType::XGlobalHeader, &rec);
 		for i in 0..80 {
-			push_block(&mut tar_links, &tar_header(&format!("l{i}"), b'2', 0), &[]);
+			append_entry(&mut builder, &format!("l{i}"), ::tar::EntryType::Symlink, &[]);
 		}
-		tar_links.resize(tar_links.len() + BLOCK_SIZE * 2, 0);
+		let tar_links = builder.into_inner().expect("finish tar");
 		assert!(matches!(
 			Archive::open(&tar_links, Format::Tar, Limits::DEFAULT),
 			Err(Error::TooLarge(_))
 		));
 
 		// Repeated per-entry PAX path across zero-byte files.
-		let mut tar_per_entry = Vec::new();
+		let mut builder = ::tar::Builder::new(Vec::new());
 		let rec = pax_record("path", &big);
 		for i in 0..40 {
-			push_block(&mut tar_per_entry, &tar_header("pax", b'x', rec.len()), &rec);
-			push_block(&mut tar_per_entry, &tar_header(&format!("e{i}"), b'0', 0), &[]);
+			append_entry(&mut builder, "pax", ::tar::EntryType::XHeader, &rec);
+			append_entry(&mut builder, &format!("e{i}"), ::tar::EntryType::Regular, &[]);
 		}
-		tar_per_entry.resize(tar_per_entry.len() + BLOCK_SIZE * 2, 0);
+		let tar_per_entry = builder.into_inner().expect("finish tar");
 		assert!(matches!(
 			Archive::open(&tar_per_entry, Format::Tar, Limits::DEFAULT),
 			Err(Error::TooLarge(_))
@@ -550,22 +562,43 @@ mod tests {
 
 	#[test]
 	fn global_pax_mtime_and_per_entry_override_still_work() {
-		let mut tar = Vec::new();
-		let global = [pax_record("mtime", "1700000000"), pax_record("path", "global.txt")].concat();
-		push_block(&mut tar, &tar_header("pax", b'g', global.len()), &global);
-		push_block(&mut tar, &tar_header("ignored1", b'0', 2), b"hi");
+		let mut builder = ::tar::Builder::new(Vec::new());
+		let global = [
+			pax_record("mtime", "1700000000"),
+			pax_record("path", "global.txt"),
+			pax_record("size", "2"),
+		]
+		.concat();
+		append_entry(&mut builder, "pax", ::tar::EntryType::XGlobalHeader, &global);
+		append_with_pax_size(&mut builder, "ignored1", b"hi");
 
-		let local = pax_record("path", "local.txt");
-		push_block(&mut tar, &tar_header("pax", b'x', local.len()), &local);
-		push_block(&mut tar, &tar_header("ignored2", b'0', 3), b"bye");
-		tar.resize(tar.len() + BLOCK_SIZE * 2, 0);
+		let local = [pax_record("path", "local.txt"), pax_record("size", "3")].concat();
+		append_entry(&mut builder, "pax", ::tar::EntryType::XHeader, &local);
+		append_with_pax_size(&mut builder, "ignored2", b"bye");
+		let tar = builder.into_inner().expect("finish tar");
 
 		let archive = Archive::open(&tar, Format::Tar, Limits::DEFAULT).expect("valid PAX tar");
 		let entries = archive.entries();
 		assert_eq!(entries.len(), 2);
 		assert_eq!(entries[0].path, "global.txt");
+		assert_eq!(entries[0].size, 2);
 		assert_eq!(entries[0].modified, Some(1_700_000_000));
+		assert_eq!(
+			archive
+				.read_entry(&entries[0], Limits::DEFAULT)
+				.expect("read global")
+				.as_ref(),
+			b"hi"
+		);
 		assert_eq!(entries[1].path, "local.txt");
+		assert_eq!(entries[1].size, 3);
 		assert_eq!(entries[1].modified, Some(1_700_000_000));
+		assert_eq!(
+			archive
+				.read_entry(&entries[1], Limits::DEFAULT)
+				.expect("read local")
+				.as_ref(),
+			b"bye"
+		);
 	}
 }

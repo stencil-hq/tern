@@ -47,7 +47,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
-- Opening tar archives with repeated or global extended header paths and link targets no longer risks exhausting memory
+- Opening some tar archives with long file names or link targets could exhaust memory
 - Deleting or discarding files in a git block could remove files outside the repository through a folder that had become a symlink
 - Git branch names and revisions that start with a dash could be read as command options, and Git Undo accepted malformed branch records
 - Encrypted PDFs that declare a longer key than their encryption uses failed to open
