@@ -1166,7 +1166,8 @@ impl Dnd {
 			let Ok(raw) = decode_forgiving(&slot.b64) else {
 				return self.abort(Errno::Einval, "could not base64 decode drag thumbnail data");
 			};
-			let image = match image_data(slot, raw) {
+			let remaining = (2 * PRESENT_DATA_CAP).saturating_sub(total);
+			let image = match image_data(slot, raw, remaining) {
 				Ok(image) => image,
 				Err(e) => return self.abort(e, "invalid drag thumbnail"),
 			};
@@ -1174,7 +1175,7 @@ impl Dnd {
 				DragImage::Rgb { pixels, .. } => size_of_val(pixels.as_slice()),
 				DragImage::Text { text, .. } => text.len(),
 			};
-			total += len;
+			total = total.saturating_add(len);
 			if total > 2 * PRESENT_DATA_CAP {
 				return self.abort(Errno::Efbig, "too large a drag thumbnail");
 			}
@@ -1654,7 +1655,7 @@ fn parse_errno_name(data: &[u8]) -> Errno {
 }
 
 /// Validates the data of one image slot and converts it for the embedder.
-fn image_data(slot: &ImageSlot, raw: Vec<u8>) -> Result<DragImage, Errno> {
+fn image_data(slot: &ImageSlot, raw: Vec<u8>, remaining_bytes: usize) -> Result<DragImage, Errno> {
 	let squared = |w: u32, h: u32, mul: u64| u64::from(w) * u64::from(h) * mul;
 	match slot.fmt {
 		// Text is rendered by the embedder, which owns the fonts.
@@ -1684,12 +1685,18 @@ fn image_data(slot: &ImageSlot, raw: Vec<u8>) -> Result<DragImage, Errno> {
 			Ok(DragImage::Rgb { width: slot.width, height: slot.height, pixels })
 		},
 		100 => {
+			let remaining_pixels = (remaining_bytes / size_of::<Rgba8>()) as u64;
+			let limits = stencil_image::Limits {
+				side:   stencil_image::Limits::EMBEDDED.side,
+				pixels: stencil_image::Limits::EMBEDDED.pixels.min(remaining_pixels),
+			};
 			let stencil_image::Bitmap { width, height, pixels } =
-				stencil_image::decode(stencil_image::Format::Png, &raw, stencil_image::Limits::NONE)
-					.map_err(|e| match e {
+				stencil_image::decode(stencil_image::Format::Png, &raw, limits).map_err(
+					|e| match e {
 						stencil_image::Error::TooLarge => Errno::Enomem,
 						stencil_image::Error::Malformed(_) => Errno::Einval,
-					})?;
+					},
+				)?;
 			Ok(DragImage::Rgb { width, height, pixels })
 		},
 		_ => Err(Errno::Einval),
@@ -2155,6 +2162,51 @@ mod tests {
 				opacity: 512,
 			}],
 		})]);
+	}
+
+	#[test]
+	fn drag_source_png_enforces_decode_limits() {
+		// Valid 1x1 RGBA PNG (#11223344) decodes and starts the drag.
+		const TINY_PNG: &[u8] = &[
+			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+			0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+			0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10,
+			0x54, 0x32, 0x76, 0x01, 0x00, 0x01, 0x59, 0x00, 0xab, 0x13, 0x2a, 0x25, 0xab, 0x00, 0x00,
+			0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+		];
+		let mut d = Dnd::default();
+		d.osc72(b"t=o:x=1");
+		d.osc72(b"t=o:o=1;text/plain");
+		let msg = format!("t=p:x=-1:y=100:X=1:Y=1;{}", STANDARD_NO_PAD.encode(TINY_PNG));
+		assert!(d.osc72(msg.as_bytes()).is_empty());
+		assert_eq!(d.osc72(b"t=P:x=-1"), vec![DndAction::StartDrag(DragRequest {
+			mimes:    vec!["text/plain".to_owned()],
+			ops:      DropOps::Copy,
+			pre_sent: Vec::new(),
+			images:   vec![DragImage::Rgb {
+				width:  1,
+				height: 1,
+				pixels: vec![Rgba8([0x11, 0x22, 0x33, 0x44])],
+			}],
+		})]);
+
+		// Crafted PNG whose IHDR declares 15_000_000 x 15_000_000 RGBA is
+		// rejected before allocating the pixel buffer.
+		const HUGE_PNG: &[u8] = &[
+			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+			0x52, 0x00, 0xe4, 0xe1, 0xc0, 0x00, 0xe4, 0xe1, 0xc0, 0x08, 0x06, 0x00, 0x00, 0x00, 0x5d,
+			0xb9, 0xae, 0xcf, 0x00, 0x00, 0x00, 0x08, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x03, 0x00,
+			0x00, 0x00, 0x00, 0x01, 0x48, 0x06, 0x89, 0xd2, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+			0x44, 0xae, 0x42, 0x60, 0x82,
+		];
+		let mut d = Dnd::default();
+		d.osc72(b"t=o:x=1");
+		d.osc72(b"t=o:o=1;text/plain");
+		let msg = format!("t=p:x=-1:y=100:X=1:Y=1;{}", STANDARD_NO_PAD.encode(HUGE_PNG));
+		assert!(d.osc72(msg.as_bytes()).is_empty());
+		let actions = d.osc72(b"t=P:x=-1");
+		assert!(!actions.iter().any(|a| matches!(a, DndAction::StartDrag(_))));
+		assert_eq!(reply(&actions), b"\x1b]72;t=E:m=0;ENOMEM:invalid drag thumbnail\x1b\\");
 	}
 
 	#[test]
