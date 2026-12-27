@@ -65,6 +65,7 @@ stencil-tex.workspace = true
 stencil-text.workspace = true
 stencil-textbuf.workspace = true
 stencil-thread.workspace = true
+stencil-time.workspace = true
 stencil-ui.workspace = true
 stencil-webview.workspace = true
 thiserror.workspace = true

@@ -102,8 +102,10 @@ fn seek(handle: &Handle, clip: &Clip, t: u64) -> Result<(), String> {
 	let from = shown
 		.iter()
 		.rposition(|(_, e)| matches!(e, Event::Keyframe(_)));
-	match from.map(|at| &shown[at].1) {
-		Some(Event::Keyframe(snapshot)) => handle.keyframe(snapshot).map_err(|e| e.to_string())?,
+	match from.map(|at| &shown[at]) {
+		Some((ms, Event::Keyframe(snapshot))) => handle
+			.keyframe(snapshot, Some(*ms as f64))
+			.map_err(|e| e.to_string())?,
 		_ => handle.clear(clip.size.0, clip.size.1),
 	}
 	for (ms, event) in &shown[from.map_or(0, |at| at + 1)..] {
@@ -113,6 +115,8 @@ fn seek(handle: &Handle, clip: &Clip, t: u64) -> Result<(), String> {
 			Event::Resize(cols, rows) => handle.resize(*cols, *rows),
 		}
 	}
+	// The quiet since the last of them ages what is shown too.
+	handle.feed(b"", t as f64);
 	Ok(())
 }
 

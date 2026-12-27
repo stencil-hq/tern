@@ -79,11 +79,11 @@ const WORKER_IDLE: Duration = Duration::from_secs(5);
 pub(super) struct Parsed {
 	/// The screen model.
 	pub(super) screen:  Screen,
-	/// The host's latest surface-clock sample and when it was taken. The
+	/// The host's latest real-time surface-clock sample. The
 	/// background parser advances it before stamping incoming node ages;
 	/// an idle owner's last poll is not the time new output arrived.
 	#[cfg(native)]
-	surface_clock:      Option<(u64, Instant)>,
+	surface_clock:      Option<SurfaceClock>,
 	/// The summary last published by the holder of this screen.
 	#[cfg(native)]
 	published:          PublishedSummary,
@@ -104,9 +104,8 @@ impl Parsed {
 	/// when its owner must do the parsing. A virtual sample is untouched.
 	#[cfg(native)]
 	fn advance_surface_clock(&mut self) {
-		if let Some((clock, at)) = self.surface_clock {
-			let elapsed = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
-			self.screen.set_surface_clock(clock.saturating_add(elapsed));
+		if let Some(clock) = self.surface_clock {
+			self.set_screen_clock(clock, clock.now_ms());
 		}
 	}
 
@@ -120,6 +119,12 @@ impl Parsed {
 		{
 			!self.backlog.is_empty()
 		}
+	}
+
+	/// Sets the screen's clocks to `clock` as it reads `now` ms.
+	fn set_screen_clock(&mut self, clock: SurfaceClock, now: u64) {
+		self.screen.set_surface_clock(now);
+		self.screen.set_surface_wall(clock.wall_at(now));
 	}
 
 	/// Takes the next batch without copying or holding the inbox lock while
@@ -147,27 +152,33 @@ impl Parsed {
 		let mut consumed = 0u64;
 		while let Some(next) = self.backlog.front_mut() {
 			match next {
-				Output::Bytes { bytes, credit } if self.after_token.is_empty() || !bytes.is_empty() => {
+				Output::Bytes { bytes, credit, at }
+					if self.after_token.is_empty() || !bytes.is_empty() =>
+				{
 					let continuing = !self.after_token.is_empty();
 					let mut len = chunk.min(bytes.len());
 					if continuing {
 						len = self.screen.continuation_len(&bytes[..len]);
 					}
 					if len != 0 {
+						self.screen.set_sent_at(*at);
 						if defer_frames && tee.is_none() {
 							len = self.screen.feed_yielding(&bytes[..len]);
 						} else {
 							feed(&mut self.screen, Feed::Borrowed(&bytes[..len]), tee.as_deref_mut());
 						}
+						self.screen.set_sent_at(None);
 						changed = true;
 					}
 					if len < bytes.len() {
 						bytes.advance(len);
 					} else {
 						if continuing && *credit != 0 {
-							self
-								.after_token
-								.push(Output::Bytes { bytes: Bytes::new(), credit: *credit });
+							self.after_token.push(Output::Bytes {
+								bytes:  Bytes::new(),
+								credit: *credit,
+								at:     None,
+							});
 						} else {
 							consumed = consumed.saturating_add(*credit);
 						}
@@ -350,13 +361,10 @@ impl Lease {
 	/// Like [`Self::set_surface_clock`], using a pre-resolved `now_ms`.
 	pub(super) fn set_surface_clock_ms(&mut self, clock: SurfaceClock, now: u64) {
 		let state = self.get_mut();
-		state.screen.set_surface_clock(now);
+		state.set_screen_clock(clock, now);
 		#[cfg(native)]
 		{
-			state.surface_clock = match clock {
-				SurfaceClock::Realtime { ms, at } => Some((ms, at)),
-				SurfaceClock::Fixed(_) => None,
-			};
+			state.surface_clock = Some(clock).filter(|c| matches!(c, SurfaceClock::Realtime { .. }));
 		}
 	}
 
@@ -853,7 +861,7 @@ impl Job {
 		let deadline = Instant::now() + JOB_SLICE;
 		let stop = || self.waits.load(Ordering::Relaxed) || Instant::now() >= deadline;
 		let (parsed, consumed) = state.parse(JOB_CHUNK, stop, None, true);
-		if let Some(deferred) = state.screen.take_deferred_frame() {
+		if let Some((deferred, arrival)) = state.screen.take_deferred_frame() {
 			state.deferred_in_flight = true;
 			let generation = state.screen.surface_generation();
 			if parsed {
@@ -862,7 +870,7 @@ impl Job {
 			}
 			drop(state);
 			self.let_go();
-			let frame = crate::screen::PreparedSurfaceFrame::prepare(deferred);
+			let frame = crate::screen::PreparedSurfaceFrame::prepare(deferred, arrival);
 			let ready = PendingPrepared { frame, credit: consumed, generation };
 			let state = if self.waits.load(Ordering::Acquire) {
 				None
@@ -1343,7 +1351,7 @@ mod tests {
 		let inbox = Inbox::new();
 		let mut term = Terminal::remote(screen, Silent, &inbox);
 		let started = Instant::now();
-		term.set_surface_clock(SurfaceClock::Realtime { ms: 1000, at: started });
+		term.set_surface_clock(SurfaceClock::Realtime { ms: 1000, wall: 0, at: started });
 		term.parse_in_background(Wake::Noop);
 		let job = term
 			.state
@@ -1373,7 +1381,7 @@ mod tests {
 		// The window's next poll samples its own clock before drawing.
 		let at = Instant::now();
 		let ms = 1000 + u64::try_from(at.duration_since(started).as_millis()).expect("short test");
-		term.set_surface_clock(SurfaceClock::Realtime { ms, at });
+		term.set_surface_clock(SurfaceClock::Realtime { ms, wall: 0, at });
 		assert!(term.pump());
 		let clock = term.screen().surfaces().clock();
 		let surface = term.screen().surfaces().live().expect("surface opened");
@@ -1401,7 +1409,7 @@ mod tests {
 		let at = Instant::now()
 			.checked_sub(Duration::from_millis(500))
 			.expect("a past instant");
-		let sample = SurfaceClock::Realtime { ms: 1000, at };
+		let sample = SurfaceClock::Realtime { ms: 1000, wall: 0, at };
 		term.set_surface_clock(sample);
 		let applied = term.screen().surfaces().clock();
 		assert!(applied >= 1500, "delayed sample applied as {applied}");
@@ -1427,9 +1435,9 @@ mod tests {
 		for background in [false, true] {
 			let clock = |ms| {
 				if background {
-					SurfaceClock::Fixed(ms)
+					SurfaceClock::Fixed { ms, wall: 0 }
 				} else {
-					SurfaceClock::Realtime { ms, at: Instant::now() }
+					SurfaceClock::Realtime { ms, wall: 0, at: Instant::now() }
 				}
 			};
 			let inbox = Inbox::new();
@@ -1649,5 +1657,52 @@ mod tests {
 			assert_eq!(s.editing_id, expected_inline);
 			assert!(s.paste_events);
 		});
+	}
+	/// A past moment counts from when its output was sent, and its age from
+	/// when that arrived, also in a frame applied later than it was parsed.
+	#[test]
+	fn a_frame_keeps_the_time_of_its_output_on_and_off_the_lock() {
+		let moment = serde_json::json!({"age": 500, "format": "ago"});
+		let body = serde_json::json!({"sf": "chat", "s": 1, "ops": [["add", "main", "chat", null, {
+			"id": "main",
+			"k": "col",
+			"p": {"hovercard": {"k": "col", "c": [{"k": "elapsed", "p": moment}]}},
+			"c": [
+				{"id": "pad", "k": "text", "p": {"text": "x".repeat(8192)}},
+				{"id": "m", "k": "elapsed", "p": moment},
+			],
+		}]]})
+		.to_string();
+		let mut frame = Vec::new();
+		crate::surface::wire::chunked(&mut frame, "f", "c=big", body.as_bytes(), 2048);
+		for (defer, sent, since) in
+			[(false, Some(20_000), 19_500), (true, Some(20_000), 19_500), (true, None, 49_500)]
+		{
+			let inbox = Inbox::new();
+			let screen = Screen::with_config(80, 24, Config { surfaces: true, ..Config::default() });
+			let mut lease = Lease::new(screen);
+			let state = lease.get_mut();
+			state.screen.set_surface_clock(1000);
+			state.screen.set_surface_wall(50_000);
+			inbox.push(b"\x1b_tsp;o;{\"id\":\"chat\",\"mode\":\"inline\"}\x1b\\");
+			inbox.push_output_sent(Bytes::from(frame.clone()), 0, sent);
+			state.take(&inbox);
+			state.parse(64 * 1024, || false, None, defer);
+			let deferred = state.screen.take_deferred_frame();
+			assert_eq!(deferred.is_some(), defer);
+			// The clocks run on while the frame is prepared.
+			state.screen.set_surface_clock(9000);
+			state.screen.set_surface_wall(58_000);
+			if let Some((message, arrival)) = deferred {
+				let ready = crate::screen::PreparedSurfaceFrame::prepare(message, arrival);
+				state.screen.apply_prepared_frame(ready);
+			}
+			let doc = state.screen.surfaces().live().expect("the chat").doc();
+			for id in ["m", "main::hovercard/0"] {
+				let node = doc.get(id).expect("the moment");
+				assert_eq!(node.since(), Some(since), "{id}, deferred: {defer}, sent: {sent:?}");
+				assert_eq!(node.age_at(9000), Some(8500), "{id}, deferred: {defer}");
+			}
+		}
 	}
 }

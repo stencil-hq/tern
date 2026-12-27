@@ -479,6 +479,7 @@ fn every_message_round_trips_through_a_frame() {
 			plugins:  Some(String::from("{\"blocks\":[]}")),
 			window:   Some(String::from("2")),
 			room:     Some(Room { cpus: 16, memory_mib: 131_072 }),
+			now_ms:   Some(1_790_000_000_000),
 		},
 		Reply::Welcome {
 			ids:      1,
@@ -491,6 +492,7 @@ fn every_message_round_trips_through_a_frame() {
 			plugins:  None,
 			window:   None,
 			room:     None,
+			now_ms:   None,
 		},
 		Reply::Snapshot {
 			pane:       2,
@@ -526,6 +528,7 @@ fn every_message_round_trips_through_a_frame() {
 			bytes:  Bytes::from(vec![0, 255, 27]),
 			seq:    u64::MAX,
 			credit: 1024,
+			at_ms:  Some(1_790_000_000_000),
 		},
 		Reply::Panes { epoch: 1 << 50, panes: vec![2, 9] },
 		Reply::HostSettings {
@@ -1355,8 +1358,13 @@ fn shared_image_frames_match_prost_and_their_limit_includes_both_prefixes() {
 #[test]
 fn a_built_frame_is_its_length_then_the_payload_and_reads_back_whole() {
 	// Larger than one socket read, as an image upload's output batch is.
-	let reply =
-		Reply::Output { pane: 3, bytes: Bytes::from(vec![0x5a; 3 << 20]), seq: 1, credit: 0 };
+	let reply = Reply::Output {
+		pane:   3,
+		bytes:  Bytes::from(vec![0x5a; 3 << 20]),
+		seq:    1,
+		credit: 0,
+		at_ms:  None,
+	};
 	let frame = reply.frame().expect("frame");
 	let payload = reply.encode();
 	assert_eq!(frame.len(), payload.len() + 4, "one exactly sized allocation");
@@ -1394,6 +1402,7 @@ fn empty_missing_or_oversized_identity_chains_are_malformed() {
 			window:     None,
 			cpus:       None,
 			memory_mib: None,
+			now_ms:     None,
 		})),
 	};
 	assert_eq!(Reply::decode(missing.encode_to_vec().into()), Err(DecodeError::Malformed));

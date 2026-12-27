@@ -37,8 +37,9 @@ const DRIFT: f32 = 0.03;
 
 /// What the page asked for, in order.
 enum Command {
-	/// Show this screen (a keyframe or a blank one).
-	Screen(Box<Screen>),
+	/// Show this screen (a keyframe or a blank one), as it was at this ms
+	/// when the page says so.
+	Screen(Box<Screen>, Option<u64>),
 	/// Feed output written at this ms.
 	Feed(Vec<u8>, u64),
 	/// The pane resized.
@@ -65,22 +66,27 @@ struct Shared {
 pub struct Handle(Rc<RefCell<Shared>>);
 
 impl Handle {
-	/// Replaces the screen with `snapshot` (`Screen::save`).
+	/// Replaces the screen with `snapshot` (`Screen::save`), taken `at` ms into
+	/// the recording. Without `at` it counts as taken at the first output fed
+	/// after it, and its past moments miss the quiet between the two.
 	///
 	/// # Errors
 	/// The snapshot does not decode.
-	pub fn keyframe(&self, snapshot: &[u8]) -> Result<(), Corrupt> {
+	pub fn keyframe(&self, snapshot: &[u8], at: Option<f64>) -> Result<(), Corrupt> {
 		let screen = Screen::restore(snapshot, pane::config())?;
-		self.show(screen);
+		self.show(screen, at.map(|at| at.max(0.0) as u64));
 		Ok(())
 	}
 
 	/// Replaces the screen with a blank `cols`×`rows` one.
 	pub fn clear(&self, cols: u16, rows: u16) {
-		self.show(Screen::with_config(cols.max(1), rows.max(1), pane::config()));
+		self.show(Screen::with_config(cols.max(1), rows.max(1), pane::config()), None);
 	}
 
-	/// Feeds output the program wrote `at` ms into the recording.
+	/// Feeds output the program wrote `at` ms into the recording. Empty
+	/// `bytes` only say that the recording reached `at`, as after a seek into
+	/// a quiet stretch or while one plays: past moments stand still between
+	/// feeds.
 	pub fn feed(&self, bytes: &[u8], at: f64) {
 		let at = at.max(0.0) as u64;
 		self.push(Command::Feed(bytes.to_vec(), at));
@@ -108,13 +114,13 @@ impl Handle {
 		}
 	}
 
-	/// Shows `screen` next: what was queued before it would only be
-	/// replaced.
-	fn show(&self, screen: Screen) {
+	/// Shows `screen`, of `at` ms into the recording, next: what was queued
+	/// before it would only be replaced.
+	fn show(&self, screen: Screen, at: Option<u64>) {
 		let mut shared = self.0.borrow_mut();
 		shared.size = (screen.cols(), screen.rows());
 		shared.queue.clear();
-		shared.queue.push(Command::Screen(Box::new(screen)));
+		shared.queue.push(Command::Screen(Box::new(screen), at));
 		wake(&shared);
 	}
 
@@ -182,7 +188,7 @@ impl Player {
 		ui.append(body, stage);
 		let (cols, rows) = (cols.max(1), rows.max(1));
 		let screen = Screen::with_config(cols, rows, pane::config());
-		let pane = Pane::mount(&mut ui, stage, screen, dark);
+		let pane = Pane::mount(&mut ui, stage, screen, dark, viewer_hour12());
 		let shared = Rc::new(RefCell::new(Shared {
 			queue: Vec::new(),
 			size: (cols, rows),
@@ -216,10 +222,21 @@ impl Player {
 		};
 		let changed = !queue.is_empty() || dark != self.dark;
 		self.set_dark(dark);
+		let time = |command: &Command| match command {
+			Command::Screen(_, at) => *at,
+			Command::Feed(_, at) => Some(*at),
+			Command::Resize(..) => None,
+		};
+		// A screen is always the first command ([`Handle::show`]).
+		let first = queue.iter().find_map(time);
+		let reached = queue.iter().rev().find_map(time).unwrap_or(0);
 		for command in queue {
 			match command {
-				Command::Screen(screen) => self.pane.replace(&mut self.ui, *screen),
-				Command::Feed(bytes, at) => self.pane.feed(&bytes, at),
+				Command::Screen(screen, _) => {
+					let times = first.map(|at| (at, reached));
+					self.pane.replace(&mut self.ui, *screen, times);
+				},
+				Command::Feed(bytes, at) => self.pane.feed(&bytes, at, reached),
 				Command::Resize(cols, rows) => self.pane.resize(&mut self.ui, cols, rows),
 			}
 		}
@@ -329,6 +346,13 @@ impl Doc for Player {
 		self.pane.locale_changed(&mut self.ui);
 	}
 
+	#[cfg(wasm)]
+	fn browser_languages_changed(&mut self) {
+		stencil_i18n::apply_preference(&stencil_i18n::LanguagePref::Auto);
+		self.pane.set_hour12(viewer_hour12());
+		self.dirty = true;
+	}
+
 	fn waker(&mut self, wake: Wake) {
 		self.shared.borrow_mut().wake = Some(wake);
 	}
@@ -374,5 +398,173 @@ impl Doc for Player {
 
 	fn preferences(&mut self, system: Preferences) -> Preferences {
 		Preferences { dark: self.dark, ..system }
+	}
+}
+
+/// Whether the viewer reads a 12-hour clock.
+fn viewer_hour12() -> bool {
+	stencil_platform::hour12().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+	use stencil_window::FrameState;
+
+	use super::*;
+
+	const MINUTE: f64 = 60_000.0;
+
+	/// A screen with an empty surface for [`moment`]s.
+	fn surface() -> Screen {
+		let mut screen = Screen::with_config(80, 24, pane::config());
+		screen.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
+		screen.feed(b"\x1b_tsp;f;{\"sf\":\"s1\",\"s\":1,\"ops\":[[\"add\",\"main\",\"s1\",null,{\"id\":\"main\",\"k\":\"col\"}]]}\x1b\\");
+		screen
+	}
+
+	/// A frame adding past moment `id`, new when sent, as number `seq`.
+	fn moment(seq: u64, id: &str) -> Vec<u8> {
+		let node = json!({"id": id, "k": "elapsed", "p": {"age": 0, "format": "ago"}});
+		let frame = json!({"sf": "s1", "s": seq, "ops": [["add", id, "main", null, node]]});
+		format!("\x1b_tsp;f;{frame}\x1b\\").into_bytes()
+	}
+
+	/// What moment `id` reads once `player` drew what it was fed.
+	fn reads(player: &mut Player, id: &str) -> String {
+		let mut state = FrameState::default();
+		let from = player.ui.now;
+		for frame in 1..=20 {
+			let now = f64::from(frame).mul_add(16.0, from);
+			let tick = state.begin(player, now, now);
+			state.finish(player, tick);
+		}
+		let found = player
+			.ui
+			.query_all(&format!("[data-id='{id}']"))
+			.expect("a selector");
+		player.ui.text_content(*found.first().expect("drawn"))
+	}
+
+	#[test]
+	fn a_seek_shows_past_moments_as_old_as_the_recording_has_them_there() {
+		let (mut player, handle) = Player::new(80, 24, true, 1.0);
+		let mut screen = surface();
+		screen.set_surface_wall(0);
+		screen.feed(&moment(2, "key"));
+		handle
+			.keyframe(&screen.save(), Some(0.0))
+			.expect("a snapshot");
+		handle.feed(&moment(3, "a"), MINUTE);
+		handle.feed(&moment(4, "b"), 29.0 * MINUTE);
+		handle.feed(b".", 30.0 * MINUTE);
+		assert_eq!(reads(&mut player, "key"), "30m ago");
+		assert_eq!(reads(&mut player, "a"), "29m ago");
+		assert_eq!(reads(&mut player, "b"), "1m ago");
+		// On from there without a keyframe, as a skip or a faster play.
+		handle.feed(&moment(5, "c"), 40.0 * MINUTE);
+		assert_eq!(reads(&mut player, "a"), "39m ago");
+		assert_eq!(reads(&mut player, "c"), "just now");
+	}
+
+	#[test]
+	fn a_quiet_stretch_after_a_keyframe_ages_its_past_moments() {
+		let (mut player, handle) = Player::new(80, 24, true, 1.0);
+		let mut screen = surface();
+		screen.set_surface_wall(0);
+		screen.feed(&moment(2, "key"));
+		screen.set_surface_wall(5 * MINUTE as i64);
+		let saved = screen.save();
+		let show = || {
+			handle
+				.keyframe(&saved, Some(60.0 * MINUTE))
+				.expect("a snapshot");
+		};
+		// A seek: the keyframe and the first output, ten minutes on, at once.
+		show();
+		handle.feed(b".", 70.0 * MINUTE);
+		assert_eq!(reads(&mut player, "key"), "15m ago");
+		// Played faster: the keyframe shows before that output comes.
+		show();
+		assert_eq!(reads(&mut player, "key"), "5m ago");
+		handle.feed(b".", 70.0 * MINUTE);
+		assert_eq!(reads(&mut player, "key"), "15m ago");
+		// A seek into the quiet itself.
+		show();
+		handle.feed(b"", 67.0 * MINUTE);
+		assert_eq!(reads(&mut player, "key"), "12m ago");
+	}
+
+	/// Lets the viewer's clock run on past what is left of the minute at
+	/// [`ALMOST`].
+	fn wait() {
+		std::thread::sleep(std::time::Duration::from_millis(200));
+	}
+
+	/// Just short of a minute into the recording.
+	const ALMOST: f64 = MINUTE - 100.0;
+
+	#[test]
+	fn past_moments_stand_still_in_a_paused_or_finished_clip() {
+		let (mut player, handle) = Player::new(80, 24, true, 1.0);
+		handle
+			.keyframe(&surface().save(), Some(0.0))
+			.expect("a snapshot");
+		handle.feed(&moment(2, "a"), 0.0);
+		handle.feed(b".", ALMOST);
+		assert_eq!(reads(&mut player, "a"), "just now");
+		wait();
+		assert_eq!(reads(&mut player, "a"), "just now", "paused, or at its end");
+		// Played on: the time it stood still does not count.
+		handle.feed(b".", 2.0 * MINUTE - 100.0);
+		assert_eq!(reads(&mut player, "a"), "1m ago");
+		handle.feed(b"", 2.0 * MINUTE);
+		assert_eq!(reads(&mut player, "a"), "2m ago");
+	}
+
+	#[test]
+	fn past_moments_stand_still_after_a_seek_in_a_paused_clip() {
+		let (mut player, handle) = Player::new(80, 24, true, 1.0);
+		let mut screen = surface();
+		screen.set_surface_wall(0);
+		screen.feed(&moment(2, "key"));
+		screen.set_surface_wall(ALMOST as i64);
+		let saved = screen.save();
+		// To a keyframe, with its time and without.
+		for at in [Some(ALMOST), None] {
+			handle.keyframe(&saved, at).expect("a snapshot");
+			assert_eq!(reads(&mut player, "key"), "just now");
+			wait();
+			assert_eq!(reads(&mut player, "key"), "just now", "{at:?}");
+			handle.feed(b".", ALMOST);
+			assert_eq!(reads(&mut player, "key"), "just now", "{at:?}, played on");
+			handle.feed(b".", 3.0 * MINUTE);
+			assert_eq!(reads(&mut player, "key"), "3m ago", "{at:?}, played on");
+		}
+		// Into the quiet after it.
+		handle.keyframe(&saved, Some(ALMOST)).expect("a snapshot");
+		handle.feed(b"", 5.0 * MINUTE + ALMOST);
+		assert_eq!(reads(&mut player, "key"), "5m ago");
+		wait();
+		assert_eq!(reads(&mut player, "key"), "5m ago");
+	}
+
+	#[test]
+	fn past_moments_read_on_the_viewers_clock_in_every_screen_shown() {
+		let (mut player, handle) = Player::new(80, 24, true, 1.0);
+		let saved = surface().save();
+		let half_day = |player: &mut Player| {
+			handle.keyframe(&saved, None).expect("a snapshot");
+			handle.feed(&moment(2, "a"), 0.0);
+			handle.feed(b".", 120.0 * MINUTE);
+			let text = reads(player, "a");
+			assert!(text.contains(':'), "a clock time: {text}");
+			text.ends_with(" AM") || text.ends_with(" PM")
+		};
+		assert_eq!(half_day(&mut player), viewer_hour12(), "the system's clock");
+		for hour12 in [true, false] {
+			player.pane.set_hour12(hour12);
+			assert_eq!(half_day(&mut player), hour12);
+		}
 	}
 }

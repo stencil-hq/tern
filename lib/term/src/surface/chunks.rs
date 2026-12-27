@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use super::{
 	Buffer, Node, ProgramSheet, Surface, SurfaceFont, SurfaceId, SurfaceMode,
-	doc::{Document, InstanceUid},
+	doc::{Document, InstanceUid, SurfaceNow},
 	part::{self, Chat},
 	search::searchable_text,
 };
@@ -249,10 +249,10 @@ impl FrozenSurfaceArchive {
 		block_heights: &HashMap<String, f32, S>,
 		target_blocks_per_chunk: usize,
 	) -> Option<Self> {
-		Self::from_surface_at(surface, block_heights, target_blocks_per_chunk, 0)
+		Self::from_surface_at(surface, block_heights, target_blocks_per_chunk, SurfaceNow::default())
 	}
 
-	/// Freezes `surface`'s `main` into chunks at surface clock `now`, freezing
+	/// Freezes `surface`'s `main` into chunks at `now`, freezing
 	/// clocked ages as snapshots do. Returns `None` without a `main` region or
 	/// if any serialized chunk or region exceeds [`MAX_UNPACKED`].
 	#[must_use]
@@ -260,7 +260,7 @@ impl FrozenSurfaceArchive {
 		surface: &Surface,
 		block_heights: &HashMap<String, f32, S>,
 		target_blocks_per_chunk: usize,
-		now: u64,
+		now: SurfaceNow,
 	) -> Option<Self> {
 		let doc = surface.doc();
 		let root = doc.root();
@@ -347,8 +347,9 @@ impl FrozenSurfaceArchive {
 			chunk_data.extend_from_slice(&search);
 			start_block = start_block.checked_add(block_count)?;
 		}
-		let mut regions =
-			vec![json!({"id": main.id(), "k": main.kind().as_str(), "p": main.props()})];
+		let mut regions = vec![
+			json!({"id": main.id(), "k": main.kind().as_str(), "p": doc.props_wire_at(main, now)?}),
+		];
 		let mut settled = Vec::new();
 		let mut remember = |node: &Node| {
 			if node.settled() {
@@ -583,15 +584,15 @@ impl Surface {
 		header: &FrozenSurfaceHeader,
 		initial_chunks: &[DecodedChunk],
 	) -> Self {
-		Self::from_frozen_tail_at(key, header, initial_chunks, 0)
+		Self::from_frozen_tail_at(key, header, initial_chunks, SurfaceNow::default())
 	}
 
-	/// [`Surface::from_frozen_tail`] at surface clock `now`.
+	/// [`Surface::from_frozen_tail`] at `now`.
 	pub(crate) fn from_frozen_tail_at(
 		key: SurfaceId,
 		header: &FrozenSurfaceHeader,
 		initial_chunks: &[DecodedChunk],
-		now: u64,
+		now: SurfaceNow,
 	) -> Self {
 		let root = header.surface_id.as_str();
 		let mut surface = Self::new(key, root, SurfaceMode::Inline, Buffer::Main);
@@ -647,11 +648,11 @@ impl Surface {
 	/// out. Clocked ages count from surface clock 0
 	/// ([`crate::Screen::splice_surface_chunk`] counts from the screen's).
 	pub fn splice_chunk(&mut self, chunk: DecodedChunk) -> bool {
-		self.splice_chunk_at(chunk, 0)
+		self.splice_chunk_at(chunk, SurfaceNow::default())
 	}
 
-	/// [`Surface::splice_chunk`] at surface clock `now`.
-	pub(crate) fn splice_chunk_at(&mut self, chunk: DecodedChunk, now: u64) -> bool {
+	/// [`Surface::splice_chunk`] at `now`.
+	pub(crate) fn splice_chunk_at(&mut self, chunk: DecodedChunk, now: SurfaceNow) -> bool {
 		let Some(paged) = self.paged.as_mut() else {
 			return false;
 		};
@@ -713,7 +714,7 @@ impl Surface {
 			.filter(|id| self.doc.get(id).is_some_and(|n| n.parent() == Some("main")))
 			.map(|id| json!(["del", id]))
 			.collect();
-		self.doc.apply_frame(&ops, 0);
+		self.doc.apply_frame(&ops, SurfaceNow::default());
 		self.doc.bump_doc();
 		true
 	}

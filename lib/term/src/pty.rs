@@ -397,9 +397,11 @@ impl std::fmt::Debug for Inbox {
 enum Output {
 	/// Credit is due when the last byte is parsed. An empty chunk can seal
 	/// preceding assets or carry a standalone receipt from an older daemon.
+	/// `at` is when it was sent, for [`Screen::set_sent_at`].
 	Bytes {
 		bytes:  Bytes,
 		credit: u64,
+		at:     Option<i64>,
 	},
 	Blob(RelayedBlob),
 	Image(RelayedImage),
@@ -468,13 +470,23 @@ impl Inbox {
 	/// Queues a live mirror frame and its end-of-frame receipt as one item.
 	/// Coalesced tiny frames return their combined credit at the last byte.
 	pub fn push_output(&self, bytes: Bytes, credit: u64) {
+		self.push_output_sent(bytes, credit, None);
+	}
+
+	/// [`Self::push_output`] of output sent at `at` (Unix ms on this machine's
+	/// clock, not ahead of it; `None`: just now), however late it comes or is
+	/// parsed: past moments in it count from then. Frames coalesce only within a
+	/// second, under the first one's time.
+	pub fn push_output_sent(&self, bytes: Bytes, credit: u64, at: Option<i64>) {
 		const SMALL: usize = 256;
 		if bytes.is_empty() && credit == 0 {
 			return;
 		}
 		let mut queue = self.queue.lock();
-		if let Some(Output::Bytes { bytes: last, credit: owed }) = queue.back_mut()
-			&& (bytes.is_empty() || bytes.len() <= SMALL && last.len() < 4096)
+		let second = |at: Option<i64>| at.map(|ms| ms.div_euclid(1000));
+		if let Some(Output::Bytes { bytes: last, credit: owed, at: sent }) = queue.back_mut()
+			&& (bytes.is_empty()
+				|| bytes.len() <= SMALL && last.len() < 4096 && second(*sent) == second(at))
 		{
 			if !bytes.is_empty() {
 				// Preserve the coalesced buffer's spare capacity across frames.
@@ -487,7 +499,7 @@ impl Inbox {
 			}
 			*owed = owed.saturating_add(credit);
 		} else {
-			queue.push_back(Output::Bytes { bytes, credit });
+			queue.push_back(Output::Bytes { bytes, credit, at });
 		}
 		drop(queue);
 		#[cfg(native)]
@@ -603,7 +615,8 @@ pub(crate) struct Spawn<'a> {
 	pub(crate) rows:    u16,
 }
 
-/// A host's surface-clock sample, in monotonic milliseconds.
+/// A host's surface-clock sample, in monotonic milliseconds, and its wall
+/// clock (Unix ms) then.
 ///
 /// [`Terminal::set_surface_clock`] uses its timebase when output is parsed
 /// between the host's turns.
@@ -613,31 +626,47 @@ pub enum SurfaceClock {
 	/// when applying it waits behind another pane or the parser's lock.
 	Realtime {
 		/// Host-clock milliseconds measured at `at`.
-		ms: u64,
+		ms:   u64,
+		/// The wall clock at `at`.
+		wall: i64,
 		/// The instant used to measure `ms`, not when a terminal receives it.
-		at: Instant,
+		at:   Instant,
 	},
 	/// Advances only when the host sets it, including during headless replay.
-	Fixed(u64),
+	Fixed {
+		/// Host-clock milliseconds.
+		ms:   u64,
+		/// The wall clock.
+		wall: i64,
+	},
 }
 
 impl SurfaceClock {
 	/// Samples milliseconds since `origin` together with the exact instant
-	/// used to measure them, preserving the timebase through delayed use.
-	pub fn realtime_since(origin: Instant) -> Self {
+	/// used to measure them, preserving the timebase through delayed use;
+	/// `wall` is the wall clock now.
+	pub fn realtime_since(origin: Instant, wall: i64) -> Self {
 		let at = Instant::now();
 		let ms = u64::try_from(at.saturating_duration_since(origin).as_millis()).unwrap_or(u64::MAX);
-		Self::Realtime { ms, at }
+		Self::Realtime { ms, wall, at }
 	}
 
 	/// Resolves the host-clock milliseconds at the current instant.
 	pub fn now_ms(self) -> u64 {
 		match self {
-			Self::Realtime { ms, at } => {
+			Self::Realtime { ms, at, .. } => {
 				let elapsed = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
 				ms.saturating_add(elapsed)
 			},
-			Self::Fixed(ms) => ms,
+			Self::Fixed { ms, .. } => ms,
+		}
+	}
+
+	/// The wall clock (Unix ms) when the host clock reads `now_ms`.
+	pub(crate) const fn wall_at(self, now_ms: u64) -> i64 {
+		match self {
+			Self::Realtime { ms, wall, .. } => wall.saturating_add_unsigned(now_ms.saturating_sub(ms)),
+			Self::Fixed { wall, .. } => wall,
 		}
 	}
 }

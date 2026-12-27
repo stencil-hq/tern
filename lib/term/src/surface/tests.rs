@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::{
 	Config, DecodedChunk, FrozenSurfaceArchive, FrozenSurfaceHeader, LiveQuery, ProgramFeatures,
 	Screen, ScrollBy, StandIn, Surface, SurfaceBlind, SurfaceEnv, SurfaceId, SurfaceState,
-	surface::{Document, EpochId, Kind, Node},
+	surface::{Document, EpochId, Kind, Node, SurfaceNow},
 };
 
 /// `ESC _ tsp;<verb>[;<params>];<body> ESC \`.
@@ -383,7 +383,10 @@ fn random_op_streams_never_panic_and_keep_the_tree_consistent() {
 fn blocking_overlays_follow_roles_visibility_and_subtree_removal() {
 	let mut doc = Document::new("s1");
 	let apply = |doc: &mut Document, ops: Value, shown: bool| {
-		assert!(doc.apply_frame(ops.as_array().expect("ops"), 0).is_empty());
+		assert!(
+			doc.apply_frame(ops.as_array().expect("ops"), SurfaceNow::default())
+				.is_empty()
+		);
 		doc.check();
 		assert_eq!(doc.has_blocking_overlay(), shown, "{ops}");
 	};
@@ -428,7 +431,7 @@ fn blocking_overlays_follow_roles_visibility_and_subtree_removal() {
 		"id": "new", "k": "text", "p": {"role": "omp.overlay.ask"},
 		"c": [{"id": "turn", "k": "col"}]
 	}])];
-	assert_eq!(doc.apply_frame(&rejected, 0).len(), 1);
+	assert_eq!(doc.apply_frame(&rejected, SurfaceNow::default()).len(), 1);
 	doc.check();
 	assert!(!doc.has_blocking_overlay(), "rejected subtrees never enter the index");
 	apply(
@@ -476,7 +479,11 @@ fn agents_moved(doc: &Document, seen: &mut EpochId) -> bool {
 #[test]
 fn the_agents_epoch_follows_agent_rows_and_not_the_text_around_them() {
 	fn apply(doc: &mut Document, seen: &mut EpochId, ops: Value, moves: bool) {
-		assert!(doc.apply_frame(ops.as_array().expect("ops"), 0).is_empty(), "{ops}");
+		assert!(
+			doc.apply_frame(ops.as_array().expect("ops"), SurfaceNow::default())
+				.is_empty(),
+			"{ops}"
+		);
 		assert_eq!(agents_moved(doc, seen), moves, "{ops}");
 	}
 	let mut doc = Document::new("s1");
@@ -593,7 +600,7 @@ fn an_unmoved_agents_epoch_means_unchanged_agent_rows() {
 		let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
 		let mut doc = Document::new("s1");
 		let main = json!(["add", "main", "s1", null, {"id": "main", "k": "col"}]);
-		assert!(doc.apply_frame(&[main], 0).is_empty());
+		assert!(doc.apply_frame(&[main], SurfaceNow::default()).is_empty());
 		let mut seen = doc.agents_epoch();
 		let mut rows = agent_rows(&doc);
 		for _ in 0..80 {
@@ -622,7 +629,7 @@ fn an_unmoved_agents_epoch_means_unchanged_agent_rows() {
 					6 => json!(["settle", "main"]),
 					_ => json!(["settle", id]),
 				};
-				drop(doc.apply_frame(&[op], 0));
+				drop(doc.apply_frame(&[op], SurfaceNow::default()));
 			}
 			if rng.below(6) == 0 {
 				drop(doc.evict_settled());
@@ -1115,7 +1122,8 @@ fn hello_is_answered_only_when_enabled_and_for_version_one() {
 			"hold",
 			"hibernate",
 			"links",
-			"picker-tap"
+			"picker-tap",
+			"ago"
 		])
 	);
 	let kinds = reply["kinds"].as_array().expect("the kinds");
@@ -3621,12 +3629,12 @@ fn from_surface_at_freezes_clocked_ages() {
 		]}),
 	));
 	s.set_surface_clock(4000);
-	assert_eq!(s.surface_clock(), 4000);
+	assert_eq!(s.surfaces().clock(), 4000);
 	let archive = FrozenSurfaceArchive::from_surface_at(
 		surface_s1(&s),
 		&HashMap::<String, f32>::new(),
 		4,
-		s.surface_clock(),
+		s.surface_now(),
 	)
 	.unwrap();
 	let chunk = archive.decode_chunk(0).unwrap();
@@ -3670,6 +3678,229 @@ fn local_navigation_suppresses_mouse_and_host_reports() {
 	assert!(s.mouse_reporting());
 }
 
+/// Surface clock `clock`, the wall clock not known.
+const fn at(clock: u64) -> SurfaceNow {
+	SurfaceNow { clock, wall: None }
+}
+
+/// How long ago node `n` of `s` says it was, to the minute.
+fn minutes_ago(s: &Screen) -> i64 {
+	let node = surface_s1(s).doc().get("n").expect("the node");
+	(NOW - node.since().expect("the host said the time") + 30_000).div_euclid(60_000)
+}
+
+fn ago_screen(props: &Value) -> Screen {
+	let mut s = screen(40, 8, 100, crate::SURFACE_BUDGET);
+	s.set_surface_clock(1000);
+	s.set_surface_wall(NOW);
+	s.feed(&msg("o", &json!({"id": "s1"})));
+	s.feed(&msg(
+		"f",
+		&json!({"sf": "s1", "s": 1, "ops": [["add", "main", "s1", null,
+		{"id": "main", "k": "col", "c": [{"id": "n", "k": "elapsed", "p": props}]}]]}),
+	));
+	s
+}
+
+/// The present the tests tell, Unix ms.
+const NOW: i64 = 1_790_000_000_000;
+const MIN: i64 = 60_000;
+const DAY: i64 = 24 * 60 * MIN;
+
+#[test]
+fn a_past_moment_survives_replay_and_ignores_a_host_clock_ahead() {
+	let s = ago_screen(&json!({"age": 5 * MIN, "format": "ago"}));
+	assert_eq!(minutes_ago(&s), 5);
+	let mut copy = Screen::restore(&s.save(), Config::default()).expect("restores");
+	copy.set_surface_clock(9_000_000);
+	copy.set_surface_wall(NOW);
+	assert_eq!(minutes_ago(&copy), 5, "a reconnected window sees the same moment");
+	// The snapshot waited 3 minutes to be read.
+	let mut waited = Screen::restore(&s.save(), Config::default()).expect("restores");
+	waited.set_surface_wall(NOW - 3 * MIN);
+	waited.set_surface_wall(NOW);
+	assert_eq!(minutes_ago(&waited), 8);
+	assert_eq!(minutes_ago(&ago_screen(&json!({"age": -7 * MIN, "format": "ago"}))), 0);
+}
+
+#[test]
+fn a_moment_that_came_before_the_host_said_the_time_counts_from_when_it_did() {
+	let mut s = screen(40, 8, 100, crate::SURFACE_BUDGET);
+	s.feed(&msg("o", &json!({"id": "s1"})));
+	s.feed(&msg(
+		"f",
+		&json!({"sf": "s1", "s": 1, "ops": [["add", "main", "s1", null,
+		{"id": "main", "k": "col", "c": [
+			{"id": "n", "k": "elapsed", "p": {"age": 5 * MIN, "format": "ago"}}]}]]}),
+	));
+	assert_eq!(doc_of(&s).get("n").expect("the node").since(), None);
+	// A copy made meanwhile has the age, and no made-up time.
+	let mut copy = Screen::restore(&s.save(), Config::default()).expect("restores");
+	for s in [&mut s, &mut copy] {
+		s.set_surface_wall(NOW);
+		assert_eq!(minutes_ago(s), 5);
+		s.set_surface_wall(NOW + DAY);
+		assert_eq!(minutes_ago(s), 5, "later calls move nothing");
+	}
+}
+
+#[test]
+fn a_moment_read_from_disk_counts_the_time_the_snapshot_lay_there() {
+	// Saved right after it was sent, read 3 days later.
+	let saved = |since: i64| ago_screen(&json!({"age": 0, "format": "ago", "since": since}));
+	let mut s = saved(NOW - 3 * DAY);
+	s.thaw_ages(NOW, NOW);
+	assert_eq!(minutes_ago(&s), 3 * DAY / MIN);
+	s.thaw_ages(NOW, NOW + DAY);
+	assert_eq!(minutes_ago(&s), 3 * DAY / MIN, "thawed once");
+	// The host runs 2 h ahead: read by its clock the age is right, by ours
+	// (no word of its clock) off by its error, and never negative.
+	let ahead = 120 * MIN;
+	let mut told = saved(NOW + ahead - 3 * DAY);
+	told.thaw_ages(NOW, NOW + ahead);
+	assert_eq!(minutes_ago(&told), 3 * DAY / MIN);
+	let mut untold = saved(NOW + ahead - 3 * DAY);
+	untold.thaw_ages(NOW, NOW);
+	assert_eq!(minutes_ago(&untold), 3 * DAY / MIN - 120);
+	let mut future = saved(NOW + ahead);
+	future.thaw_ages(NOW, NOW);
+	assert_eq!(minutes_ago(&future), 0);
+}
+
+#[test]
+fn a_saved_moment_keeps_its_time_through_copies_and_one_without_a_time_loses_its_age() {
+	let s = ago_screen(&json!({"age": 0, "format": "ago", "since": NOW - 2 * DAY}));
+	let mut copy = Screen::restore(&s.save(), Config::default()).expect("restores");
+	copy.thaw_ages(NOW, NOW);
+	assert_eq!(minutes_ago(&copy), 2 * DAY / MIN, "a copy not thawed passes the time on");
+	let mut old = ago_screen(&json!({"age": 0, "format": "ago"}));
+	old.thaw_ages(NOW, NOW);
+	assert!(
+		surface_s1(&old)
+			.doc()
+			.get("n")
+			.expect("kept")
+			.prop("age")
+			.is_none()
+	);
+	// Running timers are not touched.
+	let mut timer = ago_screen(&json!({"age": 5000}));
+	timer.thaw_ages(NOW, NOW + DAY);
+	assert_eq!(
+		surface_s1(&timer)
+			.doc()
+			.get("n")
+			.expect("kept")
+			.age_at(1000),
+		Some(5000)
+	);
+	assert!(!String::from_utf8_lossy(&timer.save()).contains("since"));
+}
+
+/// How long ago node `id` of `s` (a card's too) says it was, to the minute.
+fn node_minutes_ago(s: &Screen, id: &str) -> i64 {
+	let node = surface_s1(s).doc().get(id).expect("the node");
+	assert!(node.prop("age").is_some(), "{id} has a time");
+	(NOW - node.since().expect("the host said the time") + 30_000).div_euclid(60_000)
+}
+
+/// The moments of [`carded_screen`]: in cards of the root, `main`, a text and
+/// a fold.
+const CARDED: [&str; 4] =
+	["s1::hovercard/0", "main::hovercard/0", "host::hovercard/0", "src::folds.1::hovercard/0"];
+
+/// A screen with the past moment `props` in the cards [`CARDED`] names.
+fn carded_screen(props: &Value) -> Screen {
+	let mut s = screen(40, 8, 100, crate::SURFACE_BUDGET);
+	s.set_surface_clock(1000);
+	s.set_surface_wall(NOW);
+	s.feed(&msg("o", &json!({"id": "s1"})));
+	let card = json!({"k": "col", "c": [{"k": "elapsed", "p": props}, {"k": "nope"}]});
+	s.feed(&msg(
+		"f",
+		&json!({"sf": "s1", "s": 1, "ops": [
+			["set", "s1", {"hovercard": card}],
+			["add", "main", "s1", null, {"id": "main", "k": "col", "p": {"hovercard": card}, "c": [
+				{"id": "host", "k": "text", "p": {"text": "hover", "hovercard": card}},
+				{"id": "src", "k": "code", "p": {"text": "a\nb\nc\nd", "folds": [
+					{"from": 1, "to": 2}, {"from": 3, "to": 4, "hovercard": card},
+				]}},
+			]}],
+		]}),
+	));
+	assert!(s.take_replies().is_empty());
+	s
+}
+
+#[test]
+fn a_moment_in_a_card_ages_through_copies_like_one_in_the_tree() {
+	let s = carded_screen(&json!({"age": 0, "format": "ago"}));
+	let mut copy = Screen::restore(&s.save(), Config::default()).expect("restores");
+	copy.set_surface_wall(NOW - 40 * MIN);
+	copy.set_surface_wall(NOW);
+	let mut again = Screen::restore(&copy.save(), Config::default()).expect("restores");
+	again.set_surface_wall(NOW);
+	doc_of(&again).check();
+	for id in CARDED {
+		assert_eq!(node_minutes_ago(&copy, id), 40, "{id}");
+		assert_eq!(node_minutes_ago(&again, id), 40, "{id} in a window attached later");
+	}
+	// A pane going to sleep keeps `main`'s own card too.
+	let heights = HashMap::<String, f32>::new();
+	let archive =
+		FrozenSurfaceArchive::from_surface_at(surface_s1(&copy), &heights, 1, copy.surface_now())
+			.expect("freezes");
+	let chunks = [archive.decode_chunk(0).expect("chunk 0")];
+	let mut screen = screen(40, 8, 100, crate::SURFACE_BUDGET);
+	screen.set_surface_wall(NOW);
+	let key = screen.load_hibernated_surface(&archive.header, &chunks);
+	let woken = screen.surfaces().get(key).expect("the frozen surface");
+	for id in &CARDED[1..] {
+		let since = woken
+			.doc()
+			.get(id)
+			.expect("the node")
+			.since()
+			.expect("a known time");
+		assert_eq!((NOW - since + 30_000).div_euclid(MIN), 40, "{id} asleep");
+	}
+}
+
+#[test]
+fn a_moment_in_a_card_read_from_disk_counts_the_time_it_lay_there_or_shows_none() {
+	let mut s = carded_screen(&json!({"age": 0, "format": "ago", "since": NOW - 3 * DAY}));
+	s.thaw_ages(NOW, NOW);
+	let mut copy = Screen::restore(&s.save(), Config::default()).expect("restores");
+	copy.thaw_ages(NOW, NOW);
+	let mut old = carded_screen(&json!({"age": 0, "format": "ago"}));
+	old.thaw_ages(NOW, NOW);
+	let old_copy = Screen::restore(&old.save(), Config::default()).expect("restores");
+	for id in CARDED {
+		assert_eq!(node_minutes_ago(&s, id), 3 * DAY / MIN, "{id}");
+		assert_eq!(node_minutes_ago(&copy, id), 3 * DAY / MIN, "{id} saved again");
+		for s in [&old, &old_copy] {
+			assert!(doc_of(s).get(id).expect("kept").prop("age").is_none(), "{id} has no time");
+		}
+	}
+}
+
+#[test]
+fn a_moment_that_also_has_a_stopped_time_ages_through_copies() {
+	let s = ago_screen(&json!({"age": 0, "format": "ago", "stopped": 1000}));
+	let mut copy = Screen::restore(&s.save(), Config::default()).expect("restores");
+	copy.set_surface_wall(NOW - 40 * MIN);
+	copy.set_surface_wall(NOW);
+	let mut again = Screen::restore(&copy.save(), Config::default()).expect("restores");
+	again.set_surface_wall(NOW);
+	assert_eq!(minutes_ago(&again), 40);
+	// And one saved 3 days after it was, copied before it is read by its time.
+	let saved = json!({"age": 0, "format": "ago", "stopped": 1000, "since": NOW - 3 * DAY});
+	let mut thawed =
+		Screen::restore(&ago_screen(&saved).save(), Config::default()).expect("restores");
+	thawed.thaw_ages(NOW, NOW);
+	assert_eq!(node_minutes_ago(&thawed, "n"), 3 * DAY / MIN);
+}
+
 #[test]
 fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 	let mut doc = Document::new("s1");
@@ -3705,7 +3936,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 				{"id": "empty_txt", "k": "text"}
 			]}
 		]}])],
-		10,
+		at(10),
 	);
 	assert!(errs.is_empty(), "{errs:?}");
 	assert!(tools_moved(&doc, &mut seen_tools), "adding an omp tool advances tools_epoch");
@@ -3749,7 +3980,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 				json!(["text", "empty_txt", "append", "hello"]),
 				json!(["splice", "empty_txt", 0, 1, "H"]),
 			],
-			20,
+			at(20),
 		)
 		.is_empty()
 	);
@@ -3766,7 +3997,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 				json!(["set", "code1", {"lines": null}]),
 				json!(["set", "b1", {"hidden": false, "meta": null}]),
 			],
-			30,
+			at(30),
 		)
 		.is_empty()
 	);
@@ -3777,7 +4008,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 
 	// Removing `hunks` too drops `code1`'s content contribution.
 	assert!(
-		doc.apply_frame(&[json!(["set", "code1", {"hunks": null}])], 35)
+		doc.apply_frame(&[json!(["set", "code1", {"hunks": null}])], at(35))
 			.is_empty()
 	);
 	assert_eq!(doc.get("b1").unwrap().subtree_content(), 1);
@@ -3785,7 +4016,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 
 	// Touching a descendant of an omp tool advances tools_epoch.
 	assert!(
-		doc.apply_frame(&[json!(["text", "omp_body", "append", "!"])], 40)
+		doc.apply_frame(&[json!(["text", "omp_body", "append", "!"])], at(40))
 			.is_empty()
 	);
 	assert!(tools_moved(&doc, &mut seen_tools));
@@ -3793,7 +4024,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 	// Moving an ancestor holding an omp tool advances tools_epoch and transfers
 	// counts.
 	assert!(
-		doc.apply_frame(&[json!(["move", "omp_card", "b2", null])], 50)
+		doc.apply_frame(&[json!(["move", "omp_card", "b2", null])], at(50))
 			.is_empty()
 	);
 	assert!(tools_moved(&doc, &mut seen_tools));
@@ -3806,7 +4037,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 
 	// Flipping `omp_tool` off via `set` advances tools_epoch and updates counts.
 	assert!(
-		doc.apply_frame(&[json!(["set", "omp_card", {"role": null}])], 60)
+		doc.apply_frame(&[json!(["set", "omp_card", {"role": null}])], at(60))
 			.is_empty()
 	);
 	assert!(tools_moved(&doc, &mut seen_tools));
@@ -3816,7 +4047,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 	// Flipping `omp_tool` on a `Kind::Tool` updates `subtree_omp_tools` without
 	// double-counting `subtree_tools`.
 	assert!(
-		doc.apply_frame(&[json!(["set", "plain_tool", {"role": "omp.tool.bash"}])], 70)
+		doc.apply_frame(&[json!(["set", "plain_tool", {"role": "omp.tool.bash"}])], at(70))
 			.is_empty()
 	);
 	assert!(tools_moved(&doc, &mut seen_tools));
@@ -3825,7 +4056,7 @@ fn node_prop_flags_subtree_counts_and_tools_epoch_stay_exact_across_all_ops() {
 
 	// Deleting a subtree holding an omp tool advances tools_epoch and clears
 	// counts.
-	assert!(doc.apply_frame(&[json!(["del", "b1"])], 80).is_empty());
+	assert!(doc.apply_frame(&[json!(["del", "b1"])], at(80)).is_empty());
 	assert!(tools_moved(&doc, &mut seen_tools));
 	assert_eq!(doc.root().subtree_tools(), 0);
 	assert_eq!(doc.root().subtree_omp_tools(), 0);
@@ -3845,7 +4076,7 @@ fn settle_does_not_bump_node_or_subtree_epochs_and_preserves_eviction() {
 					{"id": "ag1", "k": "agent", "p": {"name": "Search"}}
 				]}
 			]}])],
-			1,
+			at(1),
 		)
 		.is_empty()
 	);
@@ -3859,7 +4090,10 @@ fn settle_does_not_bump_node_or_subtree_epochs_and_preserves_eviction() {
 
 	// Settling `turn1` flips settled false -> true, bumps doc.epoch(), but
 	// leaves node_epoch, subtree_epoch, agents_epoch, and tools_epoch untouched.
-	assert!(doc.apply_frame(&[json!(["settle", "turn1"])], 2).is_empty());
+	assert!(
+		doc.apply_frame(&[json!(["settle", "turn1"])], at(2))
+			.is_empty()
+	);
 	assert!(doc.get("turn1").unwrap().settled());
 	assert_eq!(settled(&doc), vec!["turn1"]);
 	assert!(doc.epoch().newer_than(Some(doc_before)));
@@ -3873,7 +4107,10 @@ fn settle_does_not_bump_node_or_subtree_epochs_and_preserves_eviction() {
 	// Re-settling an already-settled node is a complete no-op (even
 	// doc.epoch()).
 	let after_first = doc.epoch();
-	assert!(doc.apply_frame(&[json!(["settle", "turn1"])], 3).is_empty());
+	assert!(
+		doc.apply_frame(&[json!(["settle", "turn1"])], at(3))
+			.is_empty()
+	);
 	assert_eq!(doc.epoch(), after_first);
 
 	// Snapshot provenance (`from_snapshot`) and `evict_settled` still work.
@@ -3948,7 +4185,7 @@ fn wire_split_ref_handles_json_semicolons_param_edge_cases_and_chunked_reassembl
 
 #[test]
 fn off_lock_prepared_frame_matches_synchronous_surface_message() {
-	use crate::screen::PreparedSurfaceFrame;
+	use crate::screen::{Arrival, PreparedSurfaceFrame};
 
 	let blob_a = "a".repeat(64);
 	let blob_b = "b".repeat(64);
@@ -4013,7 +4250,7 @@ fn off_lock_prepared_frame_matches_synchronous_surface_message() {
 	for body in frames {
 		sync_s.feed(&apc("f", "", &body));
 		let message = super::wire::Message { verb: "f".into(), params: Vec::new(), body };
-		let prepared = PreparedSurfaceFrame::prepare(message);
+		let prepared = PreparedSurfaceFrame::prepare(message, Arrival::default());
 		prep_s.apply_prepared_frame(prepared);
 	}
 

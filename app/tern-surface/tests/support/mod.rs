@@ -267,6 +267,9 @@ impl Pane {
 		self.seq += 1;
 		self
 			.screen
+			.set_surface_wall(stencil_time::clock::now().as_millisecond());
+		self
+			.screen
 			.feed(&apc("f", &json!({"sf": "s1", "s": self.seq, "ops": ops})));
 	}
 

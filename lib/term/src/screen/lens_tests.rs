@@ -305,12 +305,12 @@ fn a_prompt_waiting_for_input_shows_once_the_tick_allows() {
 	assert_eq!(native(term.screen()), ["==> Upgrading"], "the live tail shows");
 	assert_eq!(term.sync_deadline(), None, "nothing held back");
 	// The prompt comes within the tick, with no newline, and output stops.
-	term.set_surface_clock(SurfaceClock::Fixed(1100));
+	term.set_surface_clock(SurfaceClock::Fixed { ms: 1100, wall: 0 });
 	inbox.push(b"Proceed? [y/N] ");
 	term.pump();
 	assert_eq!(native(term.screen()), ["==> Upgrading"]);
 	assert!(term.sync_deadline().is_some(), "the host wakes for it");
-	term.set_surface_clock(SurfaceClock::Fixed(1350));
+	term.set_surface_clock(SurfaceClock::Fixed { ms: 1350, wall: 0 });
 	assert!(term.pump(), "the block changed with no output");
 	assert_eq!(native(term.screen()), ["==> Upgrading", "Proceed? [y/N]"]);
 	assert_eq!(term.sync_deadline(), None);

@@ -1055,7 +1055,7 @@ mod tests {
 		};
 		let host = app
 			.session
-			.attach_client("me@devbox", client::Client::replaying(version), welcome)
+			.attach_client("me@devbox", client::Client::replaying(version, None), welcome)
 			.expect("a host");
 		let address = app
 			.session

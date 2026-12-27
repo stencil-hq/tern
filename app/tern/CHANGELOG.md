@@ -46,6 +46,7 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - Code blocks in the Reader and Spine chat styles show their language as an icon in its GitHub color, and Copy and Run as icons that slide out on hover in Spine
+- Message times show in your device's time zone, clock and language: `5m ago`, then the clock time, with the exact time on hover (needs an omp with support)
 
 #### Tabs
 

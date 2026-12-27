@@ -24,6 +24,8 @@ pub(super) struct Pending {
 	pub(super) instance:   u64,
 	/// Correlation id for an atomic [`Request::RestartPane`].
 	pub(super) restart_id: u64,
+	/// When it arrived (Unix ms): its ages are of then.
+	pub(super) at:         i64,
 	/// Owned by this snapshot, not by the pane id. A newer snapshot or a
 	/// forgotten pane disconnects the old decoder, including on id reuse.
 	#[cfg(native)]
@@ -162,6 +164,9 @@ pub(super) struct ConnMeta {
 	pub(super) conn:     AtomicU64,
 	/// The daemon's protocol level as its last welcome said.
 	pub(super) level:    AtomicU32,
+	/// How far (ms) the daemon's wall clock ran ahead of this machine's at the
+	/// last welcome ([`Client::host_now_ms`]).
+	pub(super) ahead:    AtomicI64,
 	/// The window has focus (its sizes apply).
 	pub(super) focused:  AtomicBool,
 	/// The daemon said [`Reply::Quit`], or a local connection to it ended
@@ -472,6 +477,7 @@ impl Shared {
 			meta: ConnMeta {
 				conn: AtomicU64::new(0),
 				level: AtomicU32::new(0),
+				ahead: AtomicI64::new(0),
 				focused: AtomicBool::new(true),
 				quit: AtomicBool::new(false),
 				stalled: AtomicBool::new(false),
@@ -517,7 +523,16 @@ impl Shared {
 	/// machine's room a welcome gave (a reconnected link gets a new id, and
 	/// may reach another build), and says again what the window said of its
 	/// panes' checkouts.
-	pub(in crate::daemon) fn welcomed(&self, conn: u64, version: u32, room: Option<Room>) {
+	pub(in crate::daemon) fn welcomed(
+		&self,
+		conn: u64,
+		version: u32,
+		room: Option<Room>,
+		now_ms: Option<i64>,
+	) {
+		let ahead =
+			now_ms.map_or(0, |ms| ms.saturating_sub(stencil_time::clock::now().as_millisecond()));
+		self.meta.ahead.store(ahead, Ordering::Relaxed);
 		self.meta.conn.store(conn, Ordering::Relaxed);
 		self.meta.level.store(version, Ordering::Relaxed);
 		{
@@ -889,6 +904,7 @@ impl Shared {
 				inbox,
 				instance,
 				restart_id,
+				at: stencil_time::clock::now().as_millisecond(),
 				#[cfg(native)]
 				restoring: None,
 			};
@@ -912,7 +928,7 @@ impl Shared {
 		)
 		.entered();
 		match reply {
-			Reply::Output { pane, bytes, seq, credit } => {
+			Reply::Output { pane, bytes, seq, credit, at_ms } => {
 				let inbox = {
 					let mut panes = self.panes.lock();
 					// A daemon before the pull level counts nothing.
@@ -922,7 +938,12 @@ impl Shared {
 					self.credited_inbox(&mut panes, pane, credit)
 				};
 				if let Some(inbox) = inbox {
-					inbox.push_output(bytes, credit);
+					let ahead = self.meta.ahead.load(Ordering::Relaxed);
+					let now = stencil_time::clock::now().as_millisecond();
+					// An older daemon does not say when: as it arrives, not as of
+					// the window's last poll, perhaps before the machine slept.
+					let at = at_ms.map_or(now, |ms| ms.saturating_sub(ahead).min(now));
+					inbox.push_output_sent(bytes, credit, Some(at));
 					// Its terminal's job wakes the window once it parsed it.
 					if inbox.parses_in_background() {
 						return;

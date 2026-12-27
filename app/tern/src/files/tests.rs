@@ -898,7 +898,7 @@ fn a_read_larger_than_a_window_comes_whole_and_ends_once() {
 fn thumbnail_reads_reject_oversized_or_overlapping_replies() {
 	use crate::daemon::{client::Client, wire as daemon};
 
-	let client = Client::replaying(daemon::THUMBNAIL_LEVEL);
+	let client = Client::replaying(daemon::THUMBNAIL_LEVEL, None);
 	let mut files = Files::new();
 	files.connect(LOCAL, &client);
 	let file = FileRef::local("movie.mp4");
@@ -926,7 +926,7 @@ fn an_older_daemon_fails_a_thumbnail_without_waiting_for_a_reply() {
 	use crate::daemon::{client::Client, wire as daemon};
 
 	let mut files = Files::new();
-	files.connect(LOCAL, &Client::replaying(daemon::THUMBNAIL_LEVEL - 1));
+	files.connect(LOCAL, &Client::replaying(daemon::THUMBNAIL_LEVEL - 1, None));
 	let ticket = files.thumbnail(&FileRef::local("picture.png"));
 	assert!(
 		files

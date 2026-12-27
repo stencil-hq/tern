@@ -707,6 +707,7 @@ mod tests {
 					plugins:  None,
 					window:   Some(UPGRADE_KEY.to_owned()),
 					room:     None,
+					now_ms:   None,
 				};
 				wire::write_frame(&mut stream, &welcome.frame().expect("encodes")).expect("welcomes");
 			})

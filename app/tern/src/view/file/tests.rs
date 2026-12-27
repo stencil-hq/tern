@@ -977,7 +977,7 @@ fn a_disconnected_thumbnail_wakes_files_and_completes_without_a_pane() {
 		if connected {
 			app.files
 				.client
-				.connect(file.host, &Client::replaying(crate::daemon::wire::VERSION));
+				.connect(file.host, &Client::replaying(crate::daemon::wire::VERSION, None));
 		}
 		let (reply, result) = flume::bounded(1);
 		fetch_thumbnail(&mut app, &file, move |_, png| reply.send(png).unwrap());

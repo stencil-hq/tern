@@ -313,6 +313,8 @@ string_enum!(
 		Short = "short",
 		/// `1:05`.
 		Clock = "clock",
+		/// `5m ago`, then the clock time, in the viewer's time zone.
+		Ago = "ago",
 	}
 );
 

@@ -25,6 +25,7 @@ impl Session {
 				address:   h.address().to_owned(),
 				client:    h.link.client.as_ref().map(Client::recording_number),
 				level:     h.link.client.as_ref().map(Client::level),
+				now_ms:    h.link.client.as_ref().map(Client::host_now_ms),
 				next:      h.ids.next,
 				structure: h.ids.published.clone(),
 			})

@@ -304,12 +304,12 @@ fn selection(v: &Value, range: bool) -> Option<Sel> {
 }
 
 /// `"Oct 30"`.
-fn short(d: Date) -> String {
+pub(crate) fn short(d: Date) -> String {
 	tr!("calendar.short_date", month = date::month_short(d), day = d.day())
 }
 
 /// `"Oct 30, 2026"`.
-fn long(d: Date) -> String {
+pub(crate) fn long(d: Date) -> String {
 	tr!(
 		"calendar.long_date",
 		month = date::month_short(d),

@@ -61,11 +61,13 @@ func (s Shimmer) Node() tern.Node { return Build(tern.KindShimmer, s, nil) }
 // Elapsed is a live timer (kind elapsed).
 type Elapsed struct {
 	Common
-	// Age is the milliseconds already elapsed; negative counts down.
-	Age float64 `json:"age,omitzero"`
+	// Age is the milliseconds already elapsed; negative counts down. Zero is
+	// sent too: ElapsedAgo shows nothing without an age.
+	Age float64 `json:"age"`
 	// Stopped freezes the display at this many ms.
 	Stopped *float64 `json:"stopped,omitzero"`
-	// Format is short (default) or clock.
+	// Format is short (default), clock or ago, which needs
+	// tern.TermFeatureAgo.
 	Format ElapsedFormat `json:"format,omitzero"`
 }
 
@@ -76,6 +78,7 @@ type ElapsedFormat string
 const (
 	ElapsedShort ElapsedFormat = "short"
 	ElapsedClock ElapsedFormat = "clock"
+	ElapsedAgo   ElapsedFormat = "ago"
 )
 
 // Node builds the elapsed.

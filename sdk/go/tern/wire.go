@@ -167,6 +167,8 @@ const (
 	TermFeatureWindow = "window"
 	// TermFeaturePickerTap says phone pickers honor tap: "select".
 	TermFeaturePickerTap = "picker-tap"
+	// TermFeatureAgo says elapsed takes format:"ago".
+	TermFeatureAgo = "ago"
 	// TermFeatureInline says a screen surface opened with inline:true draws
 	// in place of the live inline surface, kept unseen until it closes.
 	TermFeatureInline = "inline"

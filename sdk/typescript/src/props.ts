@@ -1118,7 +1118,7 @@ export interface ElapsedProps {
    readonly age?: number;
    /** Freezes the display at this many ms. */
    readonly stopped?: number;
-   readonly format?: 'short' | 'clock' | (string & {});
+   readonly format?: 'short' | 'clock' | 'ago' | (string & {});
 }
 
 /** Props of `rate`. */

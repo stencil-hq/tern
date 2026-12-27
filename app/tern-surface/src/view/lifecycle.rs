@@ -160,6 +160,14 @@ impl View {
 		self.st.borrow_mut().host.notices_through = (!watched).then(|| doc.epoch());
 	}
 
+	/// Has the view tell its past moments (`elapsed` `format:"ago"`) as of
+	/// `at` (Unix ms), which stands still until the next call, for a host that
+	/// shows another time than now, as a recording's. `None` follows the wall
+	/// clock.
+	pub fn set_wall_at(&mut self, at: Option<i64>) {
+		self.st.borrow_mut().clocks.agos.set_wall_at(at);
+	}
+
 	/// The pane is switching to this chat. Present its existing messages
 	/// and dock together on the first frame, even on a fresh mount.
 	pub fn switch_chat(&mut self, ui: &mut stencil_ui::Document, surface: &Surface) {
@@ -269,6 +277,7 @@ impl View {
 		st.look.force |= st.host.phone != env.phone;
 		st.host.phone = env.phone;
 		st.host.visible = env.visible;
+		st.clocks.agos.set_hour12(env.surfaces.env().hour12);
 		let returned = returned || st.host.follow(env, surface.doc().epoch());
 		// A hibernated surface's controls stay live: what they send is the
 		// host's to catch, wake the program with and replay.
@@ -966,6 +975,14 @@ impl View {
 		if !hibernated && let Some(t) = st.clocks.timers.tick(ui, now) {
 			due(t);
 		}
+		// A past moment ages while its program sleeps too, and is current in
+		// the frame that shows the view again.
+		if st.host.visible
+			&& !st.host.away
+			&& let Some(t) = st.clocks.agos.tick(ui, now)
+		{
+			due(t);
+		}
 		for (el, rate, unit, settled) in st.clocks.rates.values_mut().filter(|_| !hibernated) {
 			// A settled rate's text is its target's, written once.
 			let moving = rate.moving(now);
@@ -1092,11 +1109,12 @@ impl View {
 	}
 
 	/// Remounts without keeping half-written drawing state. Only the host's
-	/// wire id, copy flag and outstanding media releases survive.
+	/// wire id, copy flag, time and outstanding media releases survive.
 	fn remount(&mut self, ui: &mut stencil_ui::Document) -> bool {
-		let (regions, sf, copy, paced) = {
+		let (regions, sf, copy, paced, wall_at) = {
 			let st = self.st.borrow();
-			(st.regions, st.sf.clone(), st.host.copy, st.transcript.pacing)
+			let wall_at = st.clocks.agos.wall_at();
+			(st.regions, st.sf.clone(), st.host.copy, st.transcript.pacing, wall_at)
 		};
 		let [Some(main), Some(dock), Some(layer)] = regions.map(|el| ui.parent(el)) else {
 			return false;
@@ -1114,6 +1132,7 @@ impl View {
 		st.sf = sf;
 		st.host.copy = copy;
 		st.transcript.pacing = paced;
+		st.clocks.agos.set_wall_at(wall_at);
 		st.out = out;
 		true
 	}

@@ -125,6 +125,17 @@ struct Drawn {
 /// a kind asked for it ([`reformat`]), else the one it was sent with.
 fn elapsed(cx: &mut Cx<'_>, node: &Node, el: NodeId) {
 	let p = Props(node.props());
+	if p.str("format") == Some("ago") {
+		// It may have been a running timer until now.
+		cx.st.clocks.timers.remove(node.id());
+		cx.ui.remove_attr(el, "role");
+		cx.ui.toggle_class(el, "sf-fast", false);
+		cx.ui.set_retention(el, Retention::NONE);
+		let then = p.num("age").and_then(|_| node.since());
+		cx.st.clocks.agos.show(cx.ui, node.id(), el, then);
+		return;
+	}
+	cx.st.clocks.agos.remove(node.id());
 	let sent = p.num("age").unwrap_or(0.0);
 	// The age advanced by the screen clock since it arrived, so a redraw
 	// for another prop keeps the count (and a countdown its end).

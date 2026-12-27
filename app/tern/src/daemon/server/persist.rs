@@ -526,6 +526,8 @@ impl Daemon {
 			if let Some(seed) = seed {
 				let screen = p.term.screen_mut();
 				screen.seed_surfaces(seed.surfaces.0, &seed.surfaces.1);
+				let now = stencil_time::clock::now().as_millisecond();
+				screen.thaw_ages(now, now);
 				if let Err(error) = screen.restore_history(&seed.history) {
 					tracing::warn!(id = pane.pane, error = %error, "cannot restore pane history");
 				}

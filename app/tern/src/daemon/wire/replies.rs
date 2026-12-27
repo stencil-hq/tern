@@ -39,6 +39,8 @@ pub enum Reply {
 		/// The daemon's machine, the most a tab's resource ceilings can be
 		/// there; `None` from a daemon before level 35.
 		room:     Option<Room>,
+		/// The daemon's wall clock (Unix ms); `None` from an older daemon.
+		now_ms:   Option<i64>,
 	},
 	/// Pane `pane`'s screen for a fresh `cols`×`rows` screen
 	/// (`stencil_term::Screen::save`).
@@ -99,6 +101,9 @@ pub enum Reply {
 		/// Parsed-byte credit to return after this output and the assets
 		/// preceding it. Zero on replay and before [`OUTPUT_CREDIT_LEVEL`].
 		credit: u64,
+		/// When the program wrote it (Unix ms on the daemon's clock), which a
+		/// replay keeps; `None` from an older daemon.
+		at_ms:  Option<i64>,
 	},
 	/// A surface image pane `pane`'s screen took in, ahead of the
 	/// [`Reply::Output`] it was left out of (level 23), or one a

@@ -55,6 +55,7 @@ fn main() {
 	std::fs::create_dir_all(&out).expect("target directory");
 	let mut screen = Screen::with_config(120, 40, Config { surfaces: true, ..Config::default() });
 	screen.set_surface_clock(1_000);
+	screen.set_surface_wall(stencil_time::clock::now().as_millisecond());
 	feed(&mut screen);
 	<stencil_effects::Effects as stencil_ui::Plugin>::register();
 	let mut app = App { ui: Document::new() };

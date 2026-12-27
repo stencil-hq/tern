@@ -276,6 +276,7 @@ fn render(input: &Path, opts: &Options, gfx: &mut Gfx) -> Result<bool, String> {
 	let cols = (width as f32 / CELL.w) as u16;
 	let mut screen = Screen::with_config(cols, 50, Config { surfaces: true, ..Config::default() });
 	screen.set_surface_clock(1_000);
+	screen.set_surface_wall(stencil_time::clock::now().as_millisecond());
 	for message in &figure.messages {
 		screen.feed(format!("\x1b_tsp;{message}\x1b\\").as_bytes());
 	}

@@ -2345,7 +2345,7 @@ mod tests {
 	/// or is asked for by the new path, where another window's may be.
 	#[test]
 	fn a_hub_too_old_to_follow_a_rename_is_asked_nothing_anew() {
-		let old_hub = Client::replaying(MOVED_LEVEL - 1);
+		let old_hub = Client::replaying(MOVED_LEVEL - 1, None);
 		let (from, to) = (FileRef::local("/d/old.txt"), FileRef::local("/d/new.txt"));
 		let meta = Meta {
 			path:      String::from("/d/old.txt"),

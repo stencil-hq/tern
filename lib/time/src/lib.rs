@@ -88,6 +88,11 @@ pub fn ago_for(locale: &Locale, now: i64, then: i64, format: Format) -> String {
 	}
 }
 
+/// `minutes` ago in short prose such as `5m ago`.
+pub fn minutes_ago(minutes: i64) -> String {
+	stencil_i18n::tr!("ago.short.minute", count = minutes)
+}
+
 fn age_message(now: i64, then: i64, format: Format) -> (&'static str, Option<i64>) {
 	let secs = now.saturating_sub(then).max(0);
 	if secs < 60 {

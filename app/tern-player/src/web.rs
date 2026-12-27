@@ -86,14 +86,16 @@ pub struct TernPlayer {
 
 #[wasm_bindgen]
 impl TernPlayer {
-	/// Replace the screen with a `k` snapshot (base64-decoded bytes).
+	/// Replace the screen with a `k` snapshot (base64-decoded bytes); `at` is
+	/// the event's ms, which its past moments ("5m ago") count from. Without
+	/// it they count from the first output fed after it.
 	///
 	/// # Errors
 	/// A corrupt snapshot.
-	pub fn keyframe(&self, snapshot: &[u8]) -> Result<(), JsError> {
+	pub fn keyframe(&self, snapshot: &[u8], at: Option<f64>) -> Result<(), JsError> {
 		self
 			.handle
-			.keyframe(snapshot)
+			.keyframe(snapshot, at)
 			.map_err(|err| JsError::new(&crate::i18n::corrupt_keyframe(err)))
 	}
 
@@ -102,7 +104,10 @@ impl TernPlayer {
 		self.handle.clear(cols, rows);
 	}
 
-	/// Feed output bytes; `at` is the event's ms (TSP surface clock).
+	/// Feed output bytes; `at` is the event's ms (TSP surface clock). Empty
+	/// bytes only say that playback reached `at`: feed them after a seek into a
+	/// quiet stretch, and now and then while one plays. Past moments ("5m
+	/// ago") stand still between feeds, as in a paused or finished clip.
 	pub fn feed(&self, bytes: &[u8], at: f64) {
 		self.handle.feed(bytes, at);
 	}

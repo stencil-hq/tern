@@ -21,10 +21,13 @@ stencil-i18n.workspace = true
 stencil-kit.workspace = true
 stencil-markdown-view.workspace = true
 stencil-math.workspace = true
+# The viewer's 12 or 24 hour clock.
+stencil-platform = { workspace = true, features = ["locale"] }
 tern-surface.workspace = true
 stencil-term.workspace = true
 stencil-termview.workspace = true
 stencil-theme-geist.workspace = true
+stencil-time.workspace = true
 stencil-ui.workspace = true
 stencil-window.workspace = true
 

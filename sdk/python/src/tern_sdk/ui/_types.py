@@ -49,7 +49,7 @@ SpinnerStyle: TypeAlias = Literal["braille", "dots", "starburst", "orbit", "mark
 """A spinner's indicator."""
 ShimmerMode: TypeAlias = Literal["classic", "kitt"]
 """A shimmer's sweep."""
-ElapsedFormat: TypeAlias = Literal["short", "clock"]
+ElapsedFormat: TypeAlias = Literal["short", "clock", "ago"]
 """How an `elapsed` timer reads."""
 MeterStyle: TypeAlias = Literal["bar", "ring", "blocks", "wave"]
 """A meter's shape."""

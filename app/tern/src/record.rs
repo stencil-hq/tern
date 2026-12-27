@@ -15,9 +15,9 @@
 //!   stopped, with what each file holds), the window's viewport, scale and
 //!   appearance, its focused pane and active tab, and its settings.
 //! - `hosts.json`: each host the window shows: slot, name, address, the client
-//!   number its messages carry in `frames.bin`, its daemon's protocol level,
-//!   the id its next block takes and the structure it last published to that
-//!   daemon.
+//!   number its messages carry in `frames.bin`, its daemon's protocol level and
+//!   clock, the id its next block takes and the structure it last published to
+//!   that daemon.
 //! - `start/panes.json`, `start/<pane>.screen`, `start/<pane>.history`: each
 //!   pane as recording started ([`stencil_term::Screen::save`],
 //!   [`stencil_term::Screen::save_history`]), its whole scrollback as its
@@ -121,6 +121,9 @@ pub struct StartHost {
 	pub client:    Option<u64>,
 	/// Its daemon's protocol level, while connected.
 	pub level:     Option<u32>,
+	/// What its daemon's clock read (Unix ms), while connected: the times in
+	/// its messages are on it.
+	pub now_ms:    Option<i64>,
 	/// The id its next block takes (daemon numbering): a replay's window
 	/// numbers the blocks it opens as the recorded one did, so the
 	/// daemon's replies about them find them.

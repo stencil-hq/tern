@@ -681,9 +681,11 @@ impl Daemon {
 
 	/// Starts recording pane `pane` for client `from`; why it cannot.
 	fn cast_start(&mut self, from: u64, pane: u64, title: String) -> Result<(), &'static str> {
-		let Some(p) = self.panes.get(&pane) else {
+		let clock = self.clock();
+		let Some(p) = self.panes.get_mut(&pane) else {
 			return Err("there is no such pane");
 		};
+		p.term.set_surface_clock(clock);
 		if self.casts.records(pane) {
 			return Err("the pane is recorded already");
 		}
@@ -731,7 +733,9 @@ impl Daemon {
 	/// Resumes pane `pane`'s paused recording from a keyframe of its screen,
 	/// so what it missed meanwhile does not matter.
 	fn cast_resume(&mut self, pane: u64) {
-		let (Some(cast), Some(p)) = (self.casts.panes.get_mut(&pane), self.panes.get(&pane)) else {
+		let clock = self.clock();
+		let (Some(cast), Some(p)) = (self.casts.panes.get_mut(&pane), self.panes.get_mut(&pane))
+		else {
 			return;
 		};
 		if cast.phase != RecordPhase::Paused {
@@ -740,6 +744,7 @@ impl Daemon {
 		let now = Instant::now();
 		cast.clock.resume(now);
 		cast.phase = RecordPhase::Recording;
+		p.term.set_surface_clock(clock);
 		let screen = p.term.screen();
 		cast.size = (screen.cols(), screen.rows());
 		let job = Job::Keyframe { id: cast.id, ms: cast.clock.ms(now), key: Keyframe::of(screen) };

@@ -391,8 +391,14 @@ async fn control_and_pane_backlogs_share_one_remote_attachment_limit() {
 		let (send, _request) = conn.accept_bi().await.expect("control");
 		(send, recv)
 	};
-	let pane =
-		Reply::Output { pane: 7, bytes: Bytes::from(vec![7; 320]), seq: 0, credit: 0 }.encode();
+	let pane = Reply::Output {
+		pane:   7,
+		bytes:  Bytes::from(vec![7; 320]),
+		seq:    0,
+		credit: 0,
+		at_ms:  None,
+	}
+	.encode();
 	let control = Reply::Error { id: 3, error: "x".repeat(320) }.encode();
 	let writers = || Writers::new(Budget::new(512), Codec::None, Arc::default());
 
@@ -562,8 +568,13 @@ async fn closing_panes_finish_remote_streams_while_connection_stays_open() {
 		Reply::decode(Bytes::from(frame)).expect("decode reply")
 	}
 
-	let output =
-		|pane| Reply::Output { pane, bytes: Bytes::from_static(b"hello"), seq: 1, credit: 0 };
+	let output = |pane| Reply::Output {
+		pane,
+		bytes: Bytes::from_static(b"hello"),
+		seq: 1,
+		credit: 0,
+		at_ms: None,
+	};
 	write_reply(&mut daemon_tx, &output(7)).await;
 	write_reply(&mut daemon_tx, &output(8)).await;
 	write_reply(&mut daemon_tx, &Reply::Synced {
@@ -585,6 +596,7 @@ async fn closing_panes_finish_remote_streams_while_connection_stays_open() {
 		bytes:  Bytes::from_static(b"respawned"),
 		seq:    1,
 		credit: 0,
+		at_ms:  None,
 	})
 	.await;
 	write_reply(&mut daemon_tx, &output(9)).await;
@@ -734,6 +746,7 @@ async fn closing_panes_finish_remote_streams_while_connection_stays_open() {
 		bytes:  Bytes::from_static(b"first"),
 		seq:    1,
 		credit: 0,
+		at_ms:  None,
 	})
 	.await;
 	let (id20, mut r20) = accept_pane_stream(&peer).await;
@@ -758,6 +771,7 @@ async fn closing_panes_finish_remote_streams_while_connection_stays_open() {
 		bytes:  Bytes::from_static(b"second"),
 		seq:    2,
 		credit: 0,
+		at_ms:  None,
 	})
 	.await;
 	assert!(matches!(
@@ -788,9 +802,11 @@ fn remote_clients_must_say_hello_before_anything_else() {
 	let whoami = Bytes::from(Request::Whoami { pane: 1 }.encode());
 	assert!(stamp(&whoami).is_err(), "no requests before the hello");
 	let cli = wire::ClientKind::Cli;
+	// The daemon hears the client's own level, not this build's.
+	let older = wire::AGO_LEVEL - 1;
 	let claimed = Bytes::from(
 		Request::Hello {
-			version:  wire::VERSION,
+			version:  older,
 			identity: Some(Identity::local()),
 			kind:     cli,
 			window:   String::from("2"),
@@ -804,7 +820,7 @@ fn remote_clients_must_say_hello_before_anything_else() {
 	assert_eq!(
 		Request::decode(heard),
 		Ok(Request::Hello {
-			version:  wire::VERSION,
+			version:  older,
 			identity: Some(identity.clone()),
 			kind:     cli,
 			window:   String::from("2"),

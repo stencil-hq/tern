@@ -21684,3 +21684,123 @@ fn offscreen_work_runs_materialize_head_dom_lazily_on_scroll() {
 		"clicking a lazily materialized head toggles disclosure"
 	);
 }
+
+#[test]
+fn a_past_moment_shows_its_age_with_the_exact_time_on_hover_and_nothing_without_one() {
+	let mut pane = Pane::new();
+	pane.frame(json!([["add", "main", "s1", null, {"id": "main", "k": "col", "c": [
+		{"id": "a", "k": "elapsed", "p": {"age": 301_000, "format": "ago"}},
+		{"id": "ahead", "k": "elapsed", "p": {"age": -900_000, "format": "ago"}},
+		{"id": "none", "k": "elapsed", "p": {"format": "ago"}},
+	]}]]));
+	pane.sync();
+	let shown = |pane: &Pane, id: &str| {
+		let el = pane.el(id).expect("drawn");
+		(pane.app.ui.text_content(el), pane.app.ui.attr(el, "title").is_some())
+	};
+	assert_eq!(shown(&pane, "a"), ("5m ago".to_owned(), true));
+	assert_eq!(shown(&pane, "ahead"), ("just now".to_owned(), true));
+	assert_eq!(shown(&pane, "none"), (String::new(), false));
+	// Sent again after a reconnect with its age then, it is no newer.
+	pane.frame(json!([["set", "a", {"age": 361_000}]]));
+	pane.sync();
+	assert_eq!(shown(&pane, "a").0, "6m ago");
+	pane.frame(json!([["set", "a", {"age": 4000, "format": "short"}]]));
+	pane.sync();
+	assert_eq!(shown(&pane, "a").0, "4.0s", "a timer again");
+}
+
+#[test]
+fn a_past_moment_is_current_and_wakes_again_in_the_frame_that_shows_its_pane_again() {
+	let mut pane = Pane::new();
+	let start = stencil_time::clock::now().as_millisecond();
+	pane.view.set_wall_at(Some(start - 60_000));
+	pane.main(&[json!({"id": "a", "k": "elapsed", "p": {"age": 60_000, "format": "ago"}})]);
+	let text = |pane: &Pane| pane.app.ui.text_content(pane.el("a").expect("drawn"));
+	assert_eq!(text(&pane), "just now");
+	assert_eq!(pane.view.tick(&mut pane.app.ui, pane.now), None, "a time that stands still");
+	pane.away(true);
+	assert_eq!(pane.view.tick(&mut pane.app.ui, pane.now), None, "nothing to wake for unseen");
+	// The clock runs on, a minute later.
+	pane.view.set_wall_at(None);
+	pane.now += 60_000.0;
+	pane.away(false);
+	pane.sync();
+	let due = pane.view.tick(&mut pane.app.ui, pane.now);
+	assert_eq!(text(&pane), "1m ago");
+	let wait = due.expect("a wakeup for the next minute") - pane.now;
+	assert!((1.0..=60_000.0).contains(&wait), "{wait}");
+}
+
+#[test]
+fn a_past_moment_follows_a_change_of_the_viewers_clock_convention() {
+	let mut pane = Pane::new();
+	pane.main(&[json!({"id": "a", "k": "elapsed", "p": {"age": 7_200_000, "format": "ago"}})]);
+	let shown = |pane: &Pane| {
+		let el = pane.el("a").expect("drawn");
+		let title = pane.app.ui.attr(el, "title").expect("the exact time");
+		let title = title.text().expect("text").into_owned();
+		[pane.app.ui.text_content(el), title]
+	};
+	let half_day = |text: &String| text.ends_with(" AM") || text.ends_with(" PM");
+	pane.view.tick(&mut pane.app.ui, pane.now);
+	assert!(!shown(&pane).iter().any(half_day), "{:?}", shown(&pane));
+	for hour12 in [true, false] {
+		let env = pane.screen.surfaces().env();
+		pane
+			.screen
+			.set_surface_env(stencil_term::SurfaceEnv { hour12, ..env });
+		pane.sync();
+		pane.view.tick(&mut pane.app.ui, pane.now);
+		let now = shown(&pane);
+		assert!(now.iter().all(|text| half_day(text) == hour12), "{now:?}");
+	}
+}
+
+#[test]
+fn a_timer_that_becomes_a_past_moment_is_no_timer_any_more() {
+	let mut pane = Pane::new();
+	pane.main(&[json!({"id": "a", "k": "elapsed", "p": {"age": 1000}})]);
+	let el = pane.el("a").expect("drawn");
+	let records = |pane: &Pane| {
+		let roots = pane.app.ui.fragment_roots();
+		roots.iter().any(|&(node, ..)| node == el)
+	};
+	let timer = |pane: &Pane| {
+		let ui = &pane.app.ui;
+		(ui.attr(el, "role").is_some(), ui.has_class(el, "sf-fast"), records(pane))
+	};
+	assert_eq!(timer(&pane), (true, true, true));
+	pane.frame(json!([["set", "a", {"age": 301_000, "format": "ago"}]]));
+	pane.sync();
+	assert_eq!(pane.el("a"), Some(el), "the same element");
+	assert_eq!(pane.app.ui.text_content(el), "5m ago");
+	assert_eq!(timer(&pane), (false, false, false));
+	pane.frame(json!([["set", "a", {"age": 1000, "format": "short"}]]));
+	pane.sync();
+	assert_eq!(timer(&pane), (true, true, true), "and a timer again");
+	assert!(pane.app.ui.attr(el, "title").is_none(), "without the moment's date");
+}
+
+#[test]
+fn a_held_prompts_menu_tells_its_time_and_none_when_its_row_shows_none() {
+	let head = |time: Value| {
+		let mut pane = Pane::new();
+		pane.phone = true;
+		let root = pane.app.ui.root();
+		pane.app.ui.add_class(root, "tn-phone");
+		pane.main(&[json!({"id": "p", "k": "card", "p": {"role": "omp.user"}, "c": [
+			{"id": "p.md", "k": "md", "p": {"text": "Go on"}},
+			{"id": "p.time", "k": "elapsed", "p": time},
+		]})]);
+		let at = pane.app.ui.rect(pane.el("p.md").unwrap()).raw().center();
+		pane.hold_at(at);
+		pane.lift(at);
+		pane.sync();
+		only_text(&pane, ".sf-hold-head")
+	};
+	let role = "omp.user.time";
+	let told = head(json!({"role": role, "format": "ago", "age": 301_000}));
+	let turn = told.strip_suffix(" · 5m ago").expect(&told);
+	assert_eq!(head(json!({"role": role, "format": "ago"})), turn);
+}

@@ -10,6 +10,9 @@
 //! same: the frames after output `have` are exactly those tagged `have` or
 //! later, but outputs up to `have`.
 //!
+//! An output says when the program wrote it (`at_ms`), so the ages in one
+//! replayed much later count from then.
+//!
 //! A mirror keeps where its scrollback paging stands (absolute line numbers,
 //! `stencil_term::Screen::save_history_page`), which a renumbering of the
 //! pane's scrollback (a rewrap, a fold) makes wrong: a replay leaves that

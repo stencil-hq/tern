@@ -4158,9 +4158,12 @@ impl Session {
 	/// since the window started with its measurement instant, fixed at 0
 	/// in ephemeral sessions.
 	pub fn surface_clock(&self) -> SurfaceClock {
+		let wall = stencil_time::clock::now().as_millisecond();
 		self
 			.clock_origin
-			.map_or(SurfaceClock::Fixed(0), SurfaceClock::realtime_since)
+			.map_or(SurfaceClock::Fixed { ms: 0, wall }, |origin| {
+				SurfaceClock::realtime_since(origin, wall)
+			})
 	}
 
 	/// Turns native program surfaces on or off and saves it; off, programs

@@ -72,6 +72,13 @@ func TestPointersSayZero(t *testing.T) {
 	}
 }
 
+func TestElapsedSaysAgeZero(t *testing.T) {
+	got := props(t, ui.Elapsed{Format: ui.ElapsedAgo})
+	if want := `{"age":0,"format":"ago"}`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 func TestRichAndValueTypes(t *testing.T) {
 	card := ui.Card{
 		Head:    ui.Spans(ui.Span{T: "Deploy", S: "strong"}, ui.Span{T: " api", Fx: ui.FxShimmer}),

@@ -368,7 +368,7 @@ fn asleep_with_surface(id: &str) -> Asleep {
 		plugins:  None,
 		window:   Some(String::new()),
 	};
-	let client = Client::replaying(wire::VERSION);
+	let client = Client::replaying(wire::VERSION, None);
 	app.session.attach(client.clone(), welcome);
 	while app.session.tabs.len() < 2 {
 		app.session.new_tab();
@@ -644,6 +644,7 @@ impl PhoneHost {
 			seq:    self.seq,
 			bytes:  bytes::Bytes::from_static(bytes),
 			credit: 0,
+			at_ms:  None,
 		});
 		self.app.stage.reclaim_terms(&mut self.app.session);
 		self.app.session.poll();

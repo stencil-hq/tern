@@ -47,7 +47,7 @@ use std::{
 
 use stencil_color::Rgb8;
 
-pub(crate) use self::surface::PreparedSurfaceFrame;
+pub(crate) use self::surface::{Arrival, PreparedSurfaceFrame};
 pub use self::{
 	commands::CommandBlock,
 	dcs::TmuxControl,
@@ -773,8 +773,8 @@ struct SurfaceState {
 	/// screen lock.
 	defer_large_frame:  bool,
 	/// A completed large TSP `f` message waiting for off-lock JSON decode and
-	/// pre-building.
-	deferred_frame:     Option<crate::surface::wire::Message>,
+	/// pre-building, and when its output arrived.
+	deferred_frame:     Option<(crate::surface::wire::Message, Arrival)>,
 	/// Bumped on RIS (`surfaces_reset`) so a stale off-lock prepared frame is
 	/// discarded if a reset intervened.
 	generation:         u64,

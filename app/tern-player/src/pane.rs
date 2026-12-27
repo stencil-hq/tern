@@ -15,8 +15,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use stencil_math::{Size, Vec2};
 use stencil_term::{
-	CellSize, Config, Inbox, Link, RevealAt, Screen, SurfaceClock, SurfaceId, SurfaceMode, Terminal,
-	surface::EpochId,
+	CellSize, Config, Inbox, Link, RevealAt, Screen, SurfaceClock, SurfaceEnv, SurfaceId,
+	SurfaceMode, Terminal, surface::EpochId,
 };
 use stencil_termview::{Align, Cover, Grid, GridHandle, Options, Target, TermSource};
 use stencil_ui::{Document, ItemsRevision, NodeId, Tag, css::Length, text::LineHeight};
@@ -94,17 +94,54 @@ pub struct Pane {
 	/// The cell and device scale the grid last measured at: a new
 	/// measure drops the rows it painted.
 	measured: Option<(Size, f32)>,
+	/// When (Unix ms) the recording started, had it reached just then what this
+	/// screen was first shown with: its past moments count on this timeline.
+	/// `None` until a keyframe or output says its time.
+	start:    Option<i64>,
+	/// The viewer reads a 12-hour clock.
+	hour12:   bool,
+}
+
+/// Has `screen` tell times on a 12-hour clock or a 24-hour one.
+const fn set_hour12(screen: &mut Screen, hour12: bool) {
+	let env = screen.surface_env();
+	screen.set_surface_env(SurfaceEnv { hour12, ..env });
+}
+
+/// Now in Unix ms.
+fn wall_ms() -> i64 {
+	stencil_time::clock::now().as_millisecond()
 }
 
 impl Pane {
-	/// Mounts a pane showing `screen` into `stage`.
-	pub fn mount(doc: &mut Document, stage: NodeId, screen: Screen, dark: bool) -> Self {
+	/// Mounts a pane showing `screen` into `stage`, its times on a 12-hour
+	/// clock when `hour12`.
+	pub fn mount(
+		doc: &mut Document,
+		stage: NodeId,
+		mut screen: Screen,
+		dark: bool,
+		hour12: bool,
+	) -> Self {
+		let now = wall_ms();
+		screen.set_surface_wall(now);
+		set_hour12(&mut screen, hour12);
 		let inbox = Inbox::new();
 		let term = Rc::new(RefCell::new(Terminal::remote(screen, Silent, &inbox)));
 		let source = Rc::clone(&term);
 		let (el, grid) = mount_grid(doc, stage, source);
-		let mut pane =
-			Self { term, inbox, el, grid, views: Views::default(), dark, sized: None, measured: None };
+		let mut pane = Self {
+			term,
+			inbox,
+			el,
+			grid,
+			views: Views { present: now, ..Views::default() },
+			dark,
+			sized: None,
+			measured: None,
+			start: None,
+			hour12,
+		};
 		pane.size(doc);
 		pane
 	}
@@ -112,8 +149,16 @@ impl Pane {
 	/// Shows `screen` instead: a keyframe, or a blank screen. The views and
 	/// what the grid drew start over (nothing of the last screen's scroll
 	/// position or surface blocks carries over); the grid keeps its element
-	/// and measured cell, so the next frame draws at once.
-	pub fn replace(&mut self, doc: &mut Document, screen: Screen) {
+	/// and measured cell, so the next frame draws at once. `times` are the
+	/// recording's (ms) when the screen was so, which its past moments count
+	/// from, and that reached with the output fed along with it; `None` when
+	/// neither the keyframe nor output says one.
+	pub fn replace(&mut self, doc: &mut Document, mut screen: Screen, times: Option<(u64, u64)>) {
+		let now = wall_ms();
+		self.start = times.map(|(_, reached)| now.saturating_sub_unsigned(reached));
+		let behind = times.map_or(0, |(at, reached)| reached.saturating_sub(at));
+		screen.set_surface_wall(now.saturating_sub_unsigned(behind));
+		set_hour12(&mut screen, self.hour12);
 		for m in std::mem::take(&mut self.views.mounted) {
 			drop(m.view.unmount(doc));
 			if !m.cover {
@@ -122,17 +167,34 @@ impl Pane {
 					.with_grid(doc, |grid, doc| grid.drop_block(doc, m.key));
 			}
 		}
-		self.views = Views::default();
+		self.views = Views { present: now, ..Views::default() };
 		self.grid.with_grid(doc, Grid::reset);
 		*self.term.borrow_mut() = Terminal::remote(screen, Silent, &self.inbox);
 		self.size(doc);
 	}
 
+	/// Follows the viewer's clock convention; the next [`Self::sync`] shows it.
+	#[cfg(any(wasm, test))]
+	pub fn set_hour12(&mut self, hour12: bool) {
+		self.hour12 = hour12;
+		set_hour12(self.term.borrow_mut().screen_mut(), hour12);
+	}
+
 	/// Feeds `bytes` the program wrote at `at` (ms into the recording: the
-	/// TSP surface clock).
-	pub fn feed(&mut self, bytes: &[u8], at: u64) {
+	/// TSP surface clock), the recording having reached `reached` with what is
+	/// fed along with it: that is the present its past moments are told at
+	/// until more is fed, so they stand still in a paused or finished clip.
+	pub fn feed(&mut self, bytes: &[u8], at: u64, reached: u64) {
+		let present = self.views.present;
+		let start = *self
+			.start
+			.get_or_insert_with(|| present.saturating_sub_unsigned(reached));
+		self.views.present = start.saturating_add_unsigned(reached);
 		let mut term = self.term.borrow_mut();
-		term.set_surface_clock(SurfaceClock::Fixed(at));
+		term.set_surface_clock(SurfaceClock::Fixed {
+			ms:   at,
+			wall: start.saturating_add_unsigned(at),
+		});
 		self.inbox.push(bytes);
 		term.pump();
 		while term.backlogged() {
@@ -421,6 +483,9 @@ struct Views {
 	/// surface, its document version and the UI document's structure
 	/// generation they were read at.
 	docked:   Option<Docked>,
+	/// The recording's present (Unix ms on [`Pane::start`]'s timeline)
+	/// ([`Pane::feed`]).
+	present:  i64,
 }
 
 /// The live inline view's floor and slot, with what they were read at:
@@ -490,6 +555,7 @@ impl Views {
 				continue;
 			};
 			let env = env(surfaces, dark, cell, ui.now);
+			m.view.set_wall_at(Some(self.present));
 			m.remark |= m.view.sync(ui, surface, &env);
 			// The live inline surface's composer floors the pane's dock.
 			if tail == Some(key) {

@@ -1760,9 +1760,9 @@ impl Daemon {
 	}
 
 	/// The surface clock sample (ms since [`Self::started`], with the
-	/// instant used to measure them).
+	/// instant used to measure them) and of the wall clock.
 	fn clock(&self) -> SurfaceClock {
-		SurfaceClock::realtime_since(self.started)
+		SurfaceClock::realtime_since(self.started, stencil_time::clock::now().as_millisecond())
 	}
 
 	/// Parses what pane `id`'s program wrote (queued in its terminal), tees
@@ -1802,6 +1802,7 @@ impl Daemon {
 		// resuming takes what it missed from it ([`Pane::sent`]).
 		tee.imageless.get_or_insert_default();
 		pane.term.set_surface_clock(clock);
+		let at_ms = Some(stencil_time::clock::now().as_millisecond());
 		pane.term.pump_tee(&mut tee);
 		let blobs = pane.term.screen_mut().take_relayed_blobs();
 		let images = pane.term.screen_mut().take_relayed_images();
@@ -1845,19 +1846,19 @@ impl Daemon {
 		pane.sent.numbered(seq, numbering);
 		let output = |bytes: Option<Vec<u8>>| {
 			let bytes = Bytes::from(bytes.filter(|bytes| !bytes.is_empty())?);
-			Some(Reply::Output { pane: id, bytes, seq, credit: 0 })
+			Some(Reply::Output { pane: id, bytes, seq, credit: 0, at_ms })
 		};
 		// Each output reaches a window that pulls, if only as its count, so
 		// the last one it applied says exactly where it is.
 		let bytes = Bytes::from(tee.imageless.unwrap_or_default());
 		if blobs.is_empty() && images.is_empty() {
 			let empty = bytes.is_empty();
-			let imageless = Reply::Output { pane: id, bytes, seq, credit: 0 };
+			let imageless = Reply::Output { pane: id, bytes, seq, credit: 0, at_ms };
 			self.tell_pane_at(id, &imageless, |level| {
 				imaged(level) && (level >= wire::PULL_LEVEL || !empty)
 			});
 		} else {
-			self.tell_asset_output(id, floor, blobs, images, bytes);
+			self.tell_asset_output(id, floor, blobs, images, bytes, at_ms);
 		}
 		if let Some(blobless) = output(tee.blobless) {
 			self.tell_pane_at(id, &blobless, |level| blobbed(level) && !imaged(level));
@@ -1956,6 +1957,7 @@ impl Daemon {
 		blobs: Vec<RelayedBlob>,
 		images: Vec<RelayedImage>,
 		bytes: Bytes,
+		at_ms: Option<i64>,
 	) {
 		let pane = self.panes.get_mut(&id).expect("output's pane");
 		let seq = pane.seq;
@@ -2001,7 +2003,7 @@ impl Daemon {
 			.map(|reply| shared_frame(&reply, limit))
 			.collect();
 		let empty = bytes.is_empty();
-		let output = Reply::Output { pane: id, bytes, seq, credit: 0 };
+		let output = Reply::Output { pane: id, bytes, seq, credit: 0, at_ms };
 		let plain = shared_frame(&output, limit);
 		// A live group may use one oversized delivery, not a frame-sized
 		// bulk allowance per image. Larger groups recover via a checkpoint.
@@ -2983,6 +2985,10 @@ impl Daemon {
 				self.send(from, &reply);
 			},
 			Request::PaneSave { id, pane } => {
+				let clock = self.clock();
+				if let Some(p) = self.panes.get_mut(&pane) {
+					p.term.set_surface_clock(clock);
+				}
 				let reply = match self.panes.get(&pane) {
 					Some(p) if p.frozen().is_some() => match self.cold_screen(pane, true, true) {
 						Ok(screen) => Reply::PaneSaved {
@@ -3342,7 +3348,8 @@ impl Daemon {
 	/// place of the inline one (as a page over the pane); below
 	/// [`wire::HOLD_LEVEL`], a held key (as its auto-repeat); below
 	/// [`wire::LINKS_LEVEL`], an `md`'s claimed links (as their text);
-	/// below [`wire::PICKER_TAP_LEVEL`], a select-only phone tap.
+	/// below [`wire::PICKER_TAP_LEVEL`], a select-only phone tap;
+	/// below [`wire::AGO_LEVEL`], past moments (as running timers).
 	fn blind(&self) -> SurfaceBlind {
 		self
 			.clients
@@ -3356,6 +3363,7 @@ impl Daemon {
 				hold:       level < wire::HOLD_LEVEL,
 				links:      level < wire::LINKS_LEVEL,
 				picker_tap: level < wire::PICKER_TAP_LEVEL,
+				ago:        level < wire::AGO_LEVEL,
 			})
 	}
 
@@ -3547,6 +3555,7 @@ impl Daemon {
 			plugins: catalog,
 			window: Some(client.key.window.clone()),
 			room: crate::limits::this_room(),
+			now_ms: Some(stencil_time::clock::now().as_millisecond()),
 		}) {
 			return;
 		}
@@ -3789,9 +3798,11 @@ impl Daemon {
 		level: impl Fn(u32) -> bool,
 		restart_id: u64,
 	) {
-		let Some(p) = self.panes.get(&pane) else {
+		let clock = self.clock();
+		let Some(p) = self.panes.get_mut(&pane) else {
 			return;
 		};
+		p.term.set_surface_clock(clock);
 		let window = p.window.clone();
 		for client in self.clients.values_mut() {
 			if client.conn.ready

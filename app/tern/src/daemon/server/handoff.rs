@@ -465,7 +465,7 @@ impl Daemon {
 
 	/// Pane `saved`'s screen and scrollback as they were, its commands read
 	/// by `lenses` (the pane's: the same rules as before the handoff).
-	fn screen_of(&self, saved: &PaneState, lenses: Arc<dyn Lenses>) -> Screen {
+	pub(super) fn screen_of(&self, saved: &PaneState, lenses: Arc<dyn Lenses>) -> Screen {
 		let config =
 			profile::daemon_config(self.defaults.looks.theme, self.defaults.looks.scrollback, lenses);
 		let mut screen = Screen::restore(&saved.screen, config.clone()).unwrap_or_else(|_| {
@@ -477,6 +477,9 @@ impl Daemon {
 		{
 			tracing::warn!(id = saved.pane, error = %error, "cannot read a handed-over scrollback");
 		}
+		// Saved as of its last output, perhaps long ago.
+		let now = stencil_time::clock::now().as_millisecond();
+		screen.thaw_ages(now, now);
 		self.dress(&mut screen);
 		screen.set_tmux_control(true);
 		screen

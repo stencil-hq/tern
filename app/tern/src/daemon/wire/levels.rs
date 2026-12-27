@@ -227,13 +227,25 @@ use super::*;
 /// (`crate::files::wire::Request::Moved`, [`MOVED_LEVEL`]).
 /// 103: a live screen carries the chunked message its program is in the
 /// middle of ([`SURFACE_CHUNKS_LEVEL`]).
+/// 104: windows draw past moments (the surface feature `ago`), which
+/// daemons leave out while a window below [`AGO_LEVEL`] is attached, and
+/// daemons say what their clock reads ([`Reply::Welcome`]'s `now_ms`) and
+/// when output was written ([`Reply::Output`]'s `at_ms`).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 103;
+pub const VERSION: u32 = 104;
+
+/// The first level whose windows draw past moments (the surface feature
+/// `ago`).
+///
+/// An older one draws them as running timers, so while one is attached
+/// daemons leave `ago` out of what they tell programs, which then send the
+/// time as text.
+pub const AGO_LEVEL: u32 = 104;
 
 /// The first level whose daemons send a live screen with the chunked surface
 /// message it half received.

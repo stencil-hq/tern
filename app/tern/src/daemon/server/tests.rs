@@ -5718,9 +5718,9 @@ fn applied(daemon: &mut Daemon, rx: &Frames, id: u64) -> Vec<Reply> {
 	for reply in received(rx) {
 		match reply {
 			Reply::PaneReceipt { pane, bytes } => daemon.pane_credit(id, pane, bytes),
-			Reply::Output { pane, bytes, seq, credit } if credit != 0 => {
+			Reply::Output { pane, bytes, seq, credit, at_ms } if credit != 0 => {
 				daemon.pane_credit(id, pane, credit);
-				replies.push(Reply::Output { pane, bytes, seq, credit: 0 });
+				replies.push(Reply::Output { pane, bytes, seq, credit: 0, at_ms });
 			},
 			reply => replies.push(reply),
 		}
@@ -6122,6 +6122,7 @@ async fn an_unencodable_image_disconnects_pre_credit_viewers_before_its_referenc
 			seq:    3,
 			bytes:  Bytes::from_static(b"\x1b_tern;img;2\x1b\\"),
 			credit: 0,
+			at_ms:  None,
 		},
 		256,
 	);
@@ -8722,6 +8723,38 @@ mod hibernation {
 	}
 
 	#[test]
+	fn a_sleeping_pane_is_saved_with_its_moments_as_old_as_they_are_now() {
+		const HOUR: i64 = 3_600_000;
+		let dir = tempfile::tempdir().unwrap();
+		let (wakeup, mut daemon, window, _) = sleepy_daemon(dir.path(), "exit 0");
+		let now = stencil_time::clock::now().as_millisecond();
+		// New as the pane falls asleep, an hour ago.
+		let moment = serde_json::json!({"sf": "s1", "s": 2, "ops": [["add", "at", "main", null, {
+			"id": "at", "k": "elapsed", "p": {"age": 0, "format": "ago", "since": now - HOUR},
+		}]]});
+		let screen = daemon.panes.get_mut(&7).unwrap().term.screen_mut();
+		screen.feed(format!("\x1b_tsp;f;{moment}\x1b\\").as_bytes());
+		daemon.begin_hibernate(7).unwrap();
+		settle_sleep(&mut daemon, &wakeup);
+		heard(&window);
+		daemon.request(1, Request::PaneSave { id: 5, pane: 7 });
+		let saved = heard(&window)
+			.into_iter()
+			.find_map(|reply| match reply {
+				Reply::PaneSaved { id: 5, screen, .. } => Some(screen),
+				_ => None,
+			})
+			.expect("the saved pane");
+		// Read as of now, as a recording's start is.
+		let mut played = stencil_term::Screen::restore(&saved, surface_config()).unwrap();
+		played.set_surface_wall(now);
+		let surface = played.surfaces().iter().next().expect("its surface");
+		let since = surface.doc().get("at").expect("the moment").since();
+		let age = now - since.expect("a known time");
+		assert!((age - HOUR).abs() < 60_000, "{age} ms");
+	}
+
+	#[test]
 	fn cold_handoff_retains_a_pane_without_a_descriptor_and_its_snapshot_identity() {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, mut daemon, _window, _) = sleepy_daemon(dir.path(), "exit 0");
@@ -9110,6 +9143,171 @@ fn an_older_window_hears_a_large_ui_entry_failed() {
 		assert_eq!(old.plugins[1].status, Status::Ready);
 		assert_eq!(old.plugins[1].ui.len(), 1);
 	}
+}
+
+/// A window below [`wire::AGO_LEVEL`] takes the feature `ago` from programs
+/// while it is attached; the rows sent before stay as they are and reach it in
+/// its snapshot.
+#[test]
+fn a_window_that_draws_no_past_moments_takes_ago_from_programs_and_keeps_their_rows() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let _new = hello_at(&mut daemon, 1, wire::VERSION);
+	daemon.note(Note::Request(1, Request::Surfaces {
+		enabled:       true,
+		dark:          false,
+		reduce_motion: false,
+		lenses:        false,
+		complete:      false,
+		hour12:        false,
+		fold_lines:    None,
+		no_tray:       false,
+		keep_commands: false,
+	}));
+	written(&mut daemon, 7, b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
+	written(
+		&mut daemon,
+		7,
+		b"\x1b_tsp;f;{\"sf\":\"s1\",\"s\":1,\"ops\":[[\"add\",\"main\",\"s1\",null,{\"id\":\"main\",\"k\":\"col\",\"c\":[{\"id\":\"n\",\"k\":\"elapsed\",\"p\":{\"age\":300000,\"format\":\"ago\"}}]}]]}\x1b\\",
+	);
+	let tells = |daemon: &Daemon| {
+		daemon.panes[&7]
+			.term
+			.screen()
+			.surface_features()
+			.contains(&"ago")
+	};
+	assert!(tells(&daemon));
+	let first = hello_at(&mut daemon, 3, wire::AGO_LEVEL);
+	assert!(tells(&daemon), "a window from the level on draws them");
+	drop(first);
+	// Windows of level 103 draw past moments as running timers.
+	let old = hello_at(&mut daemon, 2, 103);
+	assert!(!tells(&daemon), "an older window is attached");
+	heard(&old);
+	let epoch = daemon.epoch;
+	let sent = synced(&mut daemon, &old, 2, 7, epoch, None);
+	let screen = sent
+		.iter()
+		.find_map(|reply| match reply {
+			Reply::Snapshot { pane: 7, screen, .. } => Some(screen),
+			_ => None,
+		})
+		.expect("its snapshot");
+	let config = stencil_term::Config { surfaces: true, ..stencil_term::Config::default() };
+	let mirror = stencil_term::Screen::restore(screen, config).expect("restores");
+	let surface = mirror.surfaces().live().expect("the surface");
+	assert!(surface.doc().get("n").is_some(), "the row is there");
+	assert!(daemon.clients.contains_key(&2), "and it stays connected");
+	daemon.note(Note::Gone(2));
+	assert!(tells(&daemon), "it left");
+}
+
+/// A pane quiet since long before its daemon starts again or a window attaches
+/// has its moments as old as they are, not as of its last output.
+#[test]
+fn a_quiet_panes_moments_stay_as_old_as_they_are_through_a_handoff_and_a_late_window() {
+	const HOUR: i64 = 3_600_000;
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let config = stencil_term::Config { surfaces: true, ..stencil_term::Config::default() };
+	let now = stencil_time::clock::now().as_millisecond();
+	let mut quiet = stencil_term::Screen::with_config(20, 4, config.clone());
+	quiet.set_surface_wall(now - HOUR);
+	quiet.feed(
+		b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\\x1b_tsp;f;{\"sf\":\"s1\",\"s\":1,\"ops\":[[\"add\",\"main\",\"s1\",null,{\"id\":\"main\",\"k\":\"col\",\"c\":[{\"id\":\"n\",\"k\":\"elapsed\",\"p\":{\"age\":0,\"format\":\"ago\"}}]}]]}\x1b\\",
+	);
+	fed_pane(&mut daemon, 7, "");
+	let inbox = Inbox::new();
+	daemon.panes.get_mut(&7).expect("the pane").term = Terminal::remote(quiet, Quiet, &inbox);
+	let age = |screen: &stencil_term::Screen| {
+		let surface = screen.surfaces().iter().next().expect("the surface");
+		let node = surface.doc().get("n").expect("the moment");
+		now - node.since().expect("a known time")
+	};
+	let saved = Daemon::snapshot_pane(7, &daemon.panes[&7], 0);
+	let handed = daemon.screen_of(&saved, daemon.lenses_for(7));
+	assert!((age(&handed) - HOUR).abs() < 5000, "handed over: {}", age(&handed));
+
+	let window = hello_at(&mut daemon, 1, wire::VERSION);
+	heard(&window);
+	let epoch = daemon.epoch;
+	let sent = synced(&mut daemon, &window, 1, 7, epoch, None);
+	let screen = sent
+		.iter()
+		.find_map(|reply| match reply {
+			Reply::Snapshot { pane: 7, screen, .. } => Some(screen),
+			_ => None,
+		})
+		.expect("its snapshot");
+	let mut mirror = stencil_term::Screen::restore(screen, config).expect("restores");
+	mirror.set_surface_wall(now);
+	assert!((age(&mirror) - HOUR).abs() < 5000, "in a window: {}", age(&mirror));
+}
+
+/// A window coming back takes the output it missed as it was sent, with the
+/// ages of then: a moment in it is as old as when the daemon heard it.
+#[test]
+fn a_moment_sent_while_a_window_was_away_is_no_newer_once_it_resumes() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let epoch = daemon.epoch;
+	fed_pane(&mut daemon, 7, "");
+	let first = welcomed(&mut daemon, 1);
+	daemon.note(Note::Request(1, Request::Surfaces {
+		enabled:       true,
+		dark:          false,
+		reduce_motion: false,
+		lenses:        false,
+		complete:      false,
+		hour12:        false,
+		fold_lines:    None,
+		no_tray:       false,
+		keep_commands: false,
+	}));
+	written(
+		&mut daemon,
+		7,
+		b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\\x1b_tsp;f;{\"sf\":\"s1\",\"s\":1,\"ops\":[[\"add\",\"main\",\"s1\",null,{\"id\":\"main\",\"k\":\"col\"}]]}\x1b\\",
+	);
+	let (window, _sent) = crate::daemon::client::recording(wire::VERSION, None);
+	window
+		.surfaces(stencil_term::SurfaceEnv { enabled: true, ..stencil_term::SurfaceEnv::default() });
+	for reply in synced(&mut daemon, &first, 1, 7, epoch, None) {
+		window.replay(reply);
+	}
+	let mut mirror = window
+		.take_terminal(7, stencil_term::Config::default())
+		.expect("the pane's screen");
+	let have = daemon.panes[&7].seq;
+	daemon.note(Note::Gone(1));
+	written(
+		&mut daemon,
+		7,
+		b"\x1b_tsp;f;{\"sf\":\"s1\",\"s\":2,\"ops\":[[\"add\",\"n\",\"main\",null,{\"id\":\"n\",\"k\":\"elapsed\",\"p\":{\"age\":0,\"format\":\"ago\"}}]]}\x1b\\",
+	);
+	let sent = stencil_time::clock::now().as_millisecond();
+	thread::sleep(Duration::from_millis(50));
+
+	let again = welcomed(&mut daemon, 2);
+	let replies = synced(&mut daemon, &again, 2, 7, epoch, Some(have));
+	assert!(
+		matches!(replies.last(), Some(Reply::Synced { replayed: true, .. })),
+		"the output missed, not a fresh screen: {replies:?}"
+	);
+	for reply in replies {
+		window.replay(reply);
+	}
+	mirror.pump();
+	let surface = mirror.screen().surfaces().live().expect("the surface");
+	let since = surface
+		.doc()
+		.get("n")
+		.expect("the moment")
+		.since()
+		.expect("a known time");
+	assert!(since <= sent, "{} ms newer than it is", since - sent);
 }
 
 #[test]

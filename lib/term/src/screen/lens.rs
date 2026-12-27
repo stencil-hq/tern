@@ -485,7 +485,7 @@ impl Screen {
 		surface.role = Some(format!("lens.{}", lens.id()));
 		surface
 			.doc
-			.apply_frame(&[json!(["add", "main", id, null, main])], self.tsp.surfaces.clock);
+			.apply_frame(&[json!(["add", "main", id, null, main])], self.tsp.surfaces.now());
 		self.tsp.surfaces.insert(surface);
 		self.surface_changed(key);
 		let cols = self.cols();
@@ -848,11 +848,11 @@ impl Screen {
 		if ops.is_empty() {
 			return;
 		}
-		let clock = self.tsp.surfaces.clock;
+		let now = self.tsp.surfaces.now();
 		let Some(surface) = self.tsp.surfaces.get_mut(key) else {
 			return;
 		};
-		surface.doc.apply_frame(ops, clock);
+		surface.doc.apply_frame(ops, now);
 		self.surface_changed(key);
 	}
 

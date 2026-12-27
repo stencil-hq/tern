@@ -25,7 +25,7 @@ use std::{
 	path::Path,
 	sync::{
 		Arc, Weak,
-		atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+		atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering},
 	},
 	time::Duration,
 };
@@ -1393,6 +1393,7 @@ impl Client {
 			plugins,
 			window,
 			room,
+			now_ms,
 		} = first
 		else {
 			return Err(io::Error::new(
@@ -1401,7 +1402,7 @@ impl Client {
 			));
 		};
 		let shared = Arc::new(Shared::new(Socket::open(stream.try_clone()?, SEND_BUDGET)?));
-		shared.welcomed(conn, version, room);
+		shared.welcomed(conn, version, room, now_ms);
 		#[cfg(target_os = "macos")]
 		if let Some(pid) = peer {
 			let _ = shared.daemon_pid.set(pid);
@@ -1479,10 +1480,12 @@ impl Client {
 
 	/// A client of no daemon, of protocol level `level`, whose replies are
 	/// what [`Client::replay`] gives it: a `tern record` recording played
-	/// back (`session-replay`). What it sends goes nowhere.
-	pub fn replaying(level: u32) -> Self {
+	/// back (`session-replay`). What it sends goes nowhere. `now_ms`: what the
+	/// recorded daemon's clock read (Unix ms) as the recording started, which
+	/// moves its times to the playback's.
+	pub fn replaying(level: u32, now_ms: Option<i64>) -> Self {
 		let shared = Arc::new(Shared::new(Silent));
-		shared.welcomed(1, level, None);
+		shared.welcomed(1, level, None, now_ms);
 		Self { shared }
 	}
 
@@ -1681,10 +1684,10 @@ impl Client {
 					let (tx, rx) = flume::bounded(1);
 					pending.restoring = Some(rx);
 					let snapshot = std::mem::take(&mut pending.screen);
-					let (size, outline) = (pending.size, pending.outline);
+					let (size, outline, at) = (pending.size, pending.outline, pending.at);
 					panes.restoring += 1;
 					drop(panes);
-					self.restore_later(pane, snapshot, size, config, outline, tx);
+					self.restore_later(pane, snapshot, size, at, config, outline, tx);
 					return None;
 				}
 			}
@@ -1697,6 +1700,7 @@ impl Client {
 			inbox,
 			instance,
 			restart_id,
+			at,
 			#[cfg(native)]
 			restoring,
 		} = pending;
@@ -1714,7 +1718,7 @@ impl Client {
 				screen.set_scrollback_lines(config.scrollback_lines);
 				screen
 			},
-			None => decode(&screen, config.clone(), outline)
+			None => decode(&screen, config.clone(), outline, at)
 				.unwrap_or_else(|| Screen::with_config(size.0, size.1, config)),
 		};
 		let surfaces = self.shared.session.lock().looks.surfaces;
@@ -1736,6 +1740,7 @@ impl Client {
 		pane: u64,
 		bytes: Bytes,
 		size: (u16, u16),
+		at: i64,
 		config: Config,
 		outline: bool,
 		tx: Sender<Box<Screen>>,
@@ -1746,7 +1751,7 @@ impl Client {
 				let screen = crate::unwind::isolate(
 					"snapshot",
 					pane,
-					std::panic::AssertUnwindSafe(|| decode(&bytes, config.clone(), outline)),
+					std::panic::AssertUnwindSafe(|| decode(&bytes, config.clone(), outline, at)),
 				)
 				.flatten()
 				.unwrap_or_else(|| Screen::with_config(size.0, size.1, config));
@@ -3051,6 +3056,15 @@ impl Client {
 		});
 	}
 
+	/// Now (Unix ms) on the daemon's wall clock, as its last welcome told it;
+	/// this machine's own when an older daemon did not.
+	pub fn host_now_ms(&self) -> i64 {
+		let ahead = self.shared.meta.ahead.load(Ordering::Relaxed);
+		stencil_time::clock::now()
+			.as_millisecond()
+			.saturating_add(ahead)
+	}
+
 	/// Has every pane of the daemon leave the built-in lenses `off` names
 	/// off, its running ones included.
 	pub fn lenses(&self, off: Vec<String>) {
@@ -3557,14 +3571,17 @@ impl Transport for Recorder {
 	}
 }
 
-/// The screen, or its `outline`, a daemon's snapshot `bytes` hold; `None`
-/// when they do not read.
-fn decode(bytes: &[u8], config: Config, outline: bool) -> Option<Screen> {
-	if outline {
-		Screen::restore_outline(bytes, config).ok()
+/// The screen, or its `outline`, a daemon's snapshot `bytes` hold, its ages
+/// those of when it arrived `at` (Unix ms); `None` when they do not read.
+fn decode(bytes: &[u8], config: Config, outline: bool, at: i64) -> Option<Screen> {
+	let mut screen = if outline {
+		Screen::restore_outline(bytes, config)
 	} else {
-		Screen::restore(bytes, config).ok()
+		Screen::restore(bytes, config)
 	}
+	.ok()?;
+	screen.set_surface_wall(at);
+	Some(screen)
 }
 
 /// A client of a daemon at protocol `level` on a machine with `room`, which
@@ -3573,7 +3590,7 @@ fn decode(bytes: &[u8], config: Config, outline: bool) -> Option<Screen> {
 pub(crate) fn recording(level: u32, room: Option<Room>) -> (Client, Arc<Mutex<Vec<Request>>>) {
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, level, room);
+	shared.welcomed(0, level, room, None);
 	(Client::from_shared(shared), sent)
 }
 
@@ -3584,7 +3601,7 @@ pub(crate) fn recording_every(level: u32) -> (Client, Arc<Mutex<Vec<Request>>>) 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let mut shared = Shared::new(Recorder(Arc::clone(&sent)));
 	shared.every = true;
-	shared.welcomed(0, level, None);
+	shared.welcomed(0, level, None, None);
 	(Client::from_shared(Arc::new(shared)), sent)
 }
 

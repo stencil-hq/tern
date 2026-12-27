@@ -277,6 +277,7 @@ fn a_window_attaches_through_a_daemon_handing_itself_over() {
 				plugins:  None,
 				window:   Some(String::new()),
 				room:     None,
+				now_ms:   None,
 			};
 			wire::write_frame(&mut new, &welcome.frame().expect("encodes")).expect("welcomes");
 			new
@@ -370,7 +371,7 @@ fn a_restart_keeping_programs_never_stops_a_daemon_that_cannot_hand_over() {
 	let shared = Arc::new_cyclic(|this| {
 		Shared::new(Refusing { sent: Arc::clone(&sent), shared: this.clone() })
 	});
-	shared.welcomed(0, wire::VERSION, None);
+	shared.welcomed(0, wire::VERSION, None, None);
 	let client = Client::from_shared(shared);
 
 	let refused = client.restart_unattached(wire::HANDOFF, Programs::Keep);
@@ -393,7 +394,7 @@ fn a_control_line_is_not_sent_to_a_daemon_below_control_level() {
 	let shared = Arc::new_cyclic(|this| {
 		Shared::new(Refusing { sent: Arc::clone(&sent), shared: this.clone() })
 	});
-	shared.welcomed(0, wire::CONTROL_LEVEL - 1, None);
+	shared.welcomed(0, wire::CONTROL_LEVEL - 1, None, None);
 	let client = Client::from_shared(shared);
 
 	let error = client
@@ -413,7 +414,7 @@ fn a_macos_restart_hands_the_programs_to_a_new_process_first() {
 	let shared = Arc::new_cyclic(|this| {
 		Shared::new(Refusing { sent: Arc::clone(&sent), shared: this.clone() })
 	});
-	shared.welcomed(0, wire::VERSION, None);
+	shared.welcomed(0, wire::VERSION, None, None);
 	let client = Client::from_shared(shared);
 	let handovers = |sent: &Mutex<Vec<Request>>| -> Vec<Handover> {
 		std::mem::take(&mut *sent.lock())
@@ -1294,7 +1295,7 @@ fn remote_git_summaries_ignore_late_answers_and_resume_after_reconnect() {
 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, wire::GIT_SUMMARY_LEVEL, None);
+	shared.welcomed(0, wire::GIT_SUMMARY_LEVEL, None, None);
 	let mut link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	let watch = |link: &mut GitLink, dir: &str| {
 		link.watch(vec![dir.into()]);
@@ -1331,7 +1332,7 @@ fn remote_git_summaries_ignore_late_answers_and_resume_after_reconnect() {
 fn remote_git_summaries_do_not_ask_an_older_daemon() {
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, wire::GIT_SUMMARY_LEVEL - 1, None);
+	shared.welcomed(0, wire::GIT_SUMMARY_LEVEL - 1, None, None);
 	let mut link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	link.watch(vec!["/project".into()]);
 	shared.end_pending("gone");
@@ -1351,7 +1352,7 @@ fn a_reconnect_reopens_git_engines_before_their_reads_and_finds() {
 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, super::super::wire::GIT_LEVEL, None);
+	shared.welcomed(0, super::super::wire::GIT_LEVEL, None, None);
 	let link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	let found = Arc::new(Mutex::new(None));
 	let into = Arc::clone(&found);
@@ -1430,7 +1431,7 @@ fn a_reconnect_keeps_the_paged_history_and_reads_one_snapshot() {
 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, super::super::wire::GIT_LEVEL, None);
+	shared.welcomed(0, super::super::wire::GIT_LEVEL, None, None);
 	let link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	let engine = link.open(Path::new("/srv/x"), GitConfig::default());
 	let open = engine.submit(Job::Open);
@@ -1476,13 +1477,13 @@ fn a_reconnect_keeps_the_paged_history_and_reads_one_snapshot() {
 fn a_reconnect_to_a_daemon_without_git_sends_it_none() {
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, super::super::wire::GIT_LEVEL, None);
+	shared.welcomed(0, super::super::wire::GIT_LEVEL, None, None);
 	let link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	let engine = link.open(Path::new("/srv/x"), GitConfig::default());
 	engine.submit(Job::Open);
 	shared.end_pending("gone");
 	sent.lock().clear();
-	shared.welcomed(0, super::super::wire::GIT_LEVEL - 1, None);
+	shared.welcomed(0, super::super::wire::GIT_LEVEL - 1, None, None);
 	shared.reconnected();
 	assert!(!shared.runs_git());
 	assert!(git_sent(&sent).is_empty());
@@ -1497,7 +1498,7 @@ fn a_daemon_too_old_to_host_git_gets_no_create_staging_or_avatar_asks() {
 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, super::super::wire::GIT_HOST_LEVEL - 1, None);
+	shared.welcomed(0, super::super::wire::GIT_HOST_LEVEL - 1, None, None);
 	let link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	let created = Arc::new(Mutex::new(None));
 	let into = Arc::clone(&created);
@@ -1537,7 +1538,7 @@ fn a_daemon_too_old_to_read_blobs_gets_no_blob_reads() {
 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, super::super::wire::GIT_BLOB_LEVEL - 1, None);
+	shared.welcomed(0, super::super::wire::GIT_BLOB_LEVEL - 1, None, None);
 	let link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	let engine = link.open(Path::new("/srv/x"), GitConfig::default());
 	engine.submit(Job::Open);
@@ -1552,7 +1553,7 @@ fn a_daemon_too_old_to_read_blobs_gets_no_blob_reads() {
 	);
 	assert!(git_sent(&sent).is_empty(), "nothing goes out");
 
-	shared.welcomed(0, super::super::wire::GIT_BLOB_LEVEL, None);
+	shared.welcomed(0, super::super::wire::GIT_BLOB_LEVEL, None, None);
 	let read = engine.submit(Job::Blob { spec: spec.clone() });
 	assert!(
 		git_sent(&sent).iter().any(|r| matches!(
@@ -1578,7 +1579,7 @@ fn a_daemon_too_old_to_read_previews_gets_none_and_the_preview_falls_back() {
 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, super::super::wire::GIT_PEEK_LEVEL - 1, None);
+	shared.welcomed(0, super::super::wire::GIT_PEEK_LEVEL - 1, None, None);
 	let link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	let engine = link.open(Path::new("/srv/x"), GitConfig::default());
 	engine.submit(Job::Open);
@@ -1597,7 +1598,7 @@ fn a_daemon_too_old_to_read_previews_gets_none_and_the_preview_falls_back() {
 	);
 	assert!(git_sent(&sent).is_empty(), "nothing goes out");
 
-	shared.welcomed(0, super::super::wire::GIT_PEEK_LEVEL, None);
+	shared.welcomed(0, super::super::wire::GIT_PEEK_LEVEL, None, None);
 	let peek = engine.submit(Job::Peek(request.clone()));
 	assert!(
 		git_sent(&sent).iter().any(|r| matches!(
@@ -1621,7 +1622,7 @@ fn a_reconnect_asks_again_for_avatars_not_received_and_fails_creates() {
 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let shared = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	shared.welcomed(0, super::super::wire::GIT_HOST_LEVEL, None);
+	shared.welcomed(0, super::super::wire::GIT_HOST_LEVEL, None, None);
 	let link = Client::from_shared(Arc::clone(&shared)).git_link("box");
 	link.avatar("a@example.com", None);
 	link.avatar("a@example.com", None);
@@ -1681,7 +1682,7 @@ fn a_reattached_git_link_reopens_its_sessions_on_the_new_connection() {
 
 	let old_sent = Arc::new(Mutex::new(Vec::new()));
 	let old = Arc::new(Shared::new(Recorder(Arc::clone(&old_sent))));
-	old.welcomed(0, super::super::wire::GIT_HOST_LEVEL, None);
+	old.welcomed(0, super::super::wire::GIT_HOST_LEVEL, None, None);
 	let link = Client::from_shared(Arc::clone(&old)).git_link("box");
 	let engine = link.open(Path::new("/srv/x"), GitConfig::default());
 	let open = engine.submit(Job::Open);
@@ -1693,7 +1694,7 @@ fn a_reattached_git_link_reopens_its_sessions_on_the_new_connection() {
 
 	let sent = Arc::new(Mutex::new(Vec::new()));
 	let new = Arc::new(Shared::new(Recorder(Arc::clone(&sent))));
-	new.welcomed(0, super::super::wire::GIT_HOST_LEVEL, None);
+	new.welcomed(0, super::super::wire::GIT_HOST_LEVEL, None, None);
 	assert!(link.reattach(&Client::from_shared(Arc::clone(&new))));
 	let again = git_sent(&sent);
 	assert!(matches!(again[0], GitRequest::Open { ticket, .. } if ticket == open), "{again:?}");
@@ -1811,7 +1812,7 @@ fn a_viewed_window_says_so_once_on_each_connection() {
 	let viewers = wire::Viewers { keeping: vec![String::from("can@laptop")], losing: Vec::new() };
 	client.hear(Reply::Viewers(viewers.clone()));
 	assert_eq!(client.viewers(), viewers);
-	client.shared.welcomed(1, wire::VERSION, None);
+	client.shared.welcomed(1, wire::VERSION, None, None);
 	assert_eq!(client.viewers(), wire::Viewers::default());
 	drain(&sent);
 	client.shared.reconnected();
@@ -1903,7 +1904,7 @@ fn shown_goes_on_change_and_only_to_daemons_that_pull() {
 	client.prioritize(&[2, 1, 4, 3], 2);
 	assert_eq!(drain(&sent), [Request::Shown { panes: vec![2, 1] }], "focus moved");
 	client.shared.end_pending("the connection dropped");
-	client.shared.welcomed(2, wire::PULL_LEVEL, None);
+	client.shared.welcomed(2, wire::PULL_LEVEL, None, None);
 	assert_eq!(drain(&sent), [Request::Shown { panes: vec![2, 1] }]);
 
 	let (client, sent) = recording(wire::PULL_LEVEL - 1, None);
@@ -1929,7 +1930,7 @@ fn shown_goes_on_change_and_only_to_daemons_that_pull() {
 	// A reconnect to a daemon that pulls asks it.
 	client.shared.end_pending("the connection dropped");
 	assert!(!client.in_sync(1));
-	client.shared.welcomed(2, wire::PULL_LEVEL, None);
+	client.shared.welcomed(2, wire::PULL_LEVEL, None, None);
 	assert_eq!(drain(&sent), [Request::Shown { panes: vec![1] }]);
 }
 
@@ -1976,6 +1977,7 @@ fn restoring_a_window_snapshot_keeps_its_own_output_prompt_and_exit() {
 		seq:    1,
 		bytes:  Bytes::from_static(b"\x1b]2;last\x07"),
 		credit: 23,
+		at_ms:  None,
 	});
 	client.shared.apply(Reply::Exited { pane: 1, status: 7 });
 
@@ -2013,7 +2015,13 @@ fn discarding_a_mirror_returns_its_credit_and_fences_the_old_parser() {
 	};
 	client.shared.apply(snapshot());
 	let mut old = client.take_terminal(1, Config::default()).unwrap();
-	let output = |credit| Reply::Output { pane: 1, seq: 1, bytes: Bytes::from_static(b"x"), credit };
+	let output = |credit| Reply::Output {
+		pane: 1,
+		seq: 1,
+		bytes: Bytes::from_static(b"x"),
+		credit,
+		at_ms: None,
+	};
 	client.shared.apply(output(512));
 	client
 		.shared
@@ -2053,7 +2061,8 @@ fn a_reconnect_resumes_mirrors_within_the_same_daemon_run() {
 		restart_id: 0,
 	});
 	client.shared.apply(synced(1, 4, 0));
-	let output = |seq| Reply::Output { pane: 1, bytes: Bytes::from_static(b"x"), seq, credit: 0 };
+	let output =
+		|seq| Reply::Output { pane: 1, bytes: Bytes::from_static(b"x"), seq, credit: 0, at_ms: None };
 	client.shared.apply(output(5));
 	client.shared.apply(output(6));
 	client.shared.panes.lock().pull.spawned(3);
@@ -2068,7 +2077,7 @@ fn a_reconnect_resumes_mirrors_within_the_same_daemon_run() {
 	assert!(!client.in_sync(1) && !client.in_sync(3));
 	client.prioritize(&[2, 1], 1);
 	assert_eq!(drain(&sent), none(), "nothing goes before the next welcome");
-	client.shared.welcomed(2, wire::PULL_LEVEL, None);
+	client.shared.welcomed(2, wire::PULL_LEVEL, None, None);
 	client
 		.shared
 		.apply(Reply::Panes { epoch: 7, panes: vec![1, 2, 3] });
@@ -2100,7 +2109,7 @@ fn a_reconnect_resumes_mirrors_within_the_same_daemon_run() {
 
 	// Another daemon run: nothing to resume from.
 	client.shared.end_pending("the connection dropped");
-	client.shared.welcomed(3, wire::PULL_LEVEL, None);
+	client.shared.welcomed(3, wire::PULL_LEVEL, None, None);
 	drain(&sent);
 	client
 		.shared
@@ -2229,6 +2238,7 @@ fn a_main_screen_resized_there_and_back_without_focus_keeps_its_mirror() {
 		bytes:  Bytes::from_static(b"\x1b[?1049l"),
 		seq:    5,
 		credit: 0,
+		at_ms:  None,
 	});
 	terms[0].pump();
 	assert!(!terms[0].screen().alt_screen());
@@ -2278,6 +2288,7 @@ fn a_strayed_mirror_waiting_its_turn_still_takes_a_fresh_screen() {
 		bytes:  Bytes::from_static(b"x"),
 		seq:    5,
 		credit: 0,
+		at_ms:  None,
 	});
 	client.shared.apply(full_screen(1));
 	client.shared.apply(synced(1, 4, 0));
@@ -2310,8 +2321,13 @@ fn a_metered_reconnect_resumes_mirrors_and_returns_the_replays_credit() {
 	let mut term = client
 		.take_terminal(1, Config::default())
 		.expect("pane 1's screen");
-	let output =
-		|seq, credit| Reply::Output { pane: 1, bytes: Bytes::from_static(b"x"), seq, credit };
+	let output = |seq, credit| Reply::Output {
+		pane: 1,
+		bytes: Bytes::from_static(b"x"),
+		seq,
+		credit,
+		at_ms: None,
+	};
 	client.shared.apply(output(5, 300));
 	client.shared.apply(output(6, 300));
 	term.pump();
@@ -2322,7 +2338,7 @@ fn a_metered_reconnect_resumes_mirrors_and_returns_the_replays_credit() {
 	let _ = client.updates();
 
 	client.shared.end_pending("the connection dropped");
-	client.shared.welcomed(2, level, None);
+	client.shared.welcomed(2, level, None, None);
 	client
 		.shared
 		.apply(Reply::Panes { epoch: 7, panes: vec![1] });
@@ -2465,7 +2481,7 @@ fn a_reconnected_daemon_hears_each_checkout_word_again_and_an_old_one_none() {
 	assert!(link.tell_checkout(true));
 	assert_eq!(checkouts(&sent), [said(true)], "once per change");
 	assert!(link.tell_checkout(false));
-	client.shared.welcomed(2, wire::CHECKOUT_LEVEL, None);
+	client.shared.welcomed(2, wire::CHECKOUT_LEVEL, None, None);
 	assert_eq!(checkouts(&sent), [said(false), said(false)], "again after a reconnect");
 
 	// An old daemon hears none: the window tells the program itself, until
@@ -2474,7 +2490,7 @@ fn a_reconnected_daemon_hears_each_checkout_word_again_and_an_old_one_none() {
 	let mut link = PaneLink { pane: 7, shared: Arc::clone(&old.shared) };
 	assert!(!link.tell_checkout(true));
 	assert_eq!(checkouts(&sent), none());
-	old.shared.welcomed(2, wire::CHECKOUT_LEVEL, None);
+	old.shared.welcomed(2, wire::CHECKOUT_LEVEL, None, None);
 	assert_eq!(checkouts(&sent), [said(true)]);
 }
 
@@ -2587,6 +2603,89 @@ fn history_updates_carry_the_latest_screen_instance() {
 	);
 }
 
+/// A window reads saved times by the daemon's clock when its welcome tells
+/// it, by its own when an older daemon's does not.
+#[cfg(unix)]
+#[test]
+fn a_welcome_tells_the_daemons_clock_and_an_older_one_leaves_the_windows_own() {
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let shared = Arc::new_cyclic(|this| {
+		Shared::new(Refusing { sent: Arc::clone(&sent), shared: this.clone() })
+	});
+	let client = Client::from_shared(Arc::clone(&shared));
+	let ahead = || client.host_now_ms() - stencil_time::clock::now().as_millisecond();
+	let now = stencil_time::clock::now().as_millisecond();
+	shared.welcomed(1, wire::VERSION, None, Some(now + 7_200_000));
+	assert!((ahead() - 7_200_000).abs() < 5000, "{}", ahead());
+	shared.welcomed(2, wire::VERSION, None, None);
+	assert!(ahead().abs() < 5000, "{}", ahead());
+}
+
+/// Replayed output counts its moments from when the program wrote it, by the
+/// daemon's clock, whatever that one's error; an older daemon's, which does not
+/// say, from when it arrives.
+#[test]
+fn a_replayed_moment_is_as_old_as_its_output_though_the_hosts_clock_is_ahead() {
+	let (client, _sent) = recording(wire::VERSION, None);
+	let ahead = 7_200_000;
+	let now = stencil_time::clock::now().as_millisecond();
+	client
+		.shared
+		.welcomed(1, wire::VERSION, None, Some(now + ahead));
+	client
+		.surfaces(stencil_term::SurfaceEnv { enabled: true, ..stencil_term::SurfaceEnv::default() });
+	client.shared.apply(Reply::Snapshot {
+		pane:       1,
+		cols:       20,
+		rows:       4,
+		exited:     None,
+		keep_open:  false,
+		screen:     Bytes::new(),
+		instance:   0,
+		restart_id: 0,
+	});
+	let mut term = client
+		.take_terminal(1, Config::default())
+		.expect("pane 1's screen");
+	client.shared.apply(Reply::Output {
+		pane:   1,
+		bytes:  Bytes::from_static(b"\x1b_tsp;o;{\"id\":\"s1\"}\x1b\\"),
+		seq:    1,
+		credit: 0,
+		at_ms:  None,
+	});
+	let minute = 60_000;
+	// `id`, `age` minutes old when written `ago` minutes ago.
+	let output = |seq: u64, id: &str, age: i64, ago: Option<i64>| {
+		let node = serde_json::json!({"id": id, "k": "elapsed", "p": {
+			"age": age * minute, "format": "ago",
+		}});
+		let frame = serde_json::json!({"sf": "s1", "s": seq, "ops": [["add", id, "s1", null, node]]});
+		Reply::Output {
+			pane: 1,
+			bytes: Bytes::from(format!("\x1b_tsp;f;{frame}\x1b\\")),
+			seq,
+			credit: 0,
+			at_ms: ago.map(|ago| now + ahead - ago * minute),
+		}
+	};
+	client.shared.apply(output(2, "a", 0, Some(40)));
+	client.shared.apply(output(3, "b", 1, Some(5)));
+	client.shared.apply(output(4, "c", 2, None));
+	term.pump();
+	let doc = term.screen().surfaces().live().expect("the surface").doc();
+	let age = |id| {
+		now - doc
+			.get(id)
+			.expect("the moment")
+			.since()
+			.expect("a known time")
+	};
+	assert!((age("a") - 40 * minute).abs() < 5000, "{}", age("a"));
+	assert!((age("b") - 6 * minute).abs() < 5000, "{}", age("b"));
+	assert!((age("c") - 2 * minute).abs() < 5000, "{}", age("c"));
+}
+
 #[cfg(unix)]
 #[test]
 fn handshake_marks_native_only_when_opted_in_and_gates_session_env_on_level() {
@@ -2609,6 +2708,7 @@ fn handshake_marks_native_only_when_opted_in_and_gates_session_env_on_level() {
 					plugins:  None,
 					window:   Some(String::new()),
 					room:     None,
+					now_ms:   None,
 				};
 				wire::write_frame(&mut peer, &welcome.frame().expect("welcome frame"))
 					.expect("send welcome");

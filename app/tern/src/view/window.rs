@@ -1428,6 +1428,8 @@ impl Doc for Tern {
 		// A fixed interface language still keeps the browser's regional
 		// conventions.
 		stencil_i18n::apply_preference(&self.session.settings.language);
+		// The screens the stage holds take the new clock too.
+		self.stage.reclaim_terms(&mut self.session);
 		self
 			.session
 			.set_surface_hour12(stencil_platform::hour12().unwrap_or(false));

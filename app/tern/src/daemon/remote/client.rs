@@ -2793,13 +2793,14 @@ async fn welcome(session: &mut Session, shared: &Weak<Shared>) -> Result<Welcome
 				plugins,
 				window,
 				room,
+				now_ms,
 				panes: _,
 			} => {
 				let state = shared.upgrade().ok_or_else(closed)?;
 				// Each welcome (a reconnect may reach another build) says
 				// what runs there: git sessions and resource ceilings among
 				// the rest.
-				state.welcomed(conn, version, room);
+				state.welcomed(conn, version, room, now_ms);
 				return Ok(Welcome { ids, layout, identity, conn, build, version, plugins, window });
 			},
 			other => {
@@ -2856,7 +2857,7 @@ mod tests {
 			retry,
 			tunnels: Arc::default(),
 		}));
-		shared.welcomed(0, wire::GIT_LEVEL, None);
+		shared.welcomed(0, wire::GIT_LEVEL, None, None);
 		let client = Client::from_shared(Arc::clone(&shared));
 		let engine = client
 			.git_link("box")

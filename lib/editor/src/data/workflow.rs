@@ -449,7 +449,7 @@ fn ago(then: i64) -> String {
 	let s = (now_secs() - then).max(0);
 	match s {
 		0..60 => tr!("data_workflow.just_now").into_owned(),
-		60..3600 => tr!("data_workflow.mins_ago", n = s / 60),
+		60..3600 => stencil_time::minutes_ago(s / 60),
 		3600..86_400 => tr!("data_workflow.hours_ago", n = s / 3600),
 		_ => tr!("data_workflow.days_ago", n = s / 86_400),
 	}

@@ -800,6 +800,7 @@
 		white-space: pre;
 		color: inherit;
 	}
+	:is([data-role='omp.user.tools'], [data-role='omp.usage.turn']) .sf-elapsed,
 	[data-role='omp.usage.turn'] .sf-rate {
 		color: inherit;
 	}

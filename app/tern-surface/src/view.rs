@@ -2258,6 +2258,8 @@ pub(crate) struct Resources {
 pub struct Clocks {
 	/// Mounted running `elapsed` timers: element and clock.
 	pub timers:         Timers,
+	/// Mounted past moments ([`crate::ago`]).
+	pub(crate) agos:    crate::ago::Agos,
 	/// `elapsed` nodes a kind shows in another format than the one sent
 	/// (`kinds::motion::reformat`), by node id.
 	pub(crate) formats: HashMap<String, Format>,

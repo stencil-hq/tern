@@ -543,6 +543,7 @@ fn drop_mounted(
 	st.walk.removing = removing;
 	kinds::unmount(ui, st, doc.get(id).map(|_| id), &mut m);
 	st.clocks.timers.remove(id);
+	st.clocks.agos.remove(id);
 	st.clocks.formats.remove(id);
 	if m.kind == Kind::Agent {
 		st.clocks.timers.remove(&kinds::work::sub_timer(id));

@@ -65,6 +65,8 @@ struct HostEntry {
 	#[serde(default)]
 	level:     Option<u32>,
 	#[serde(default)]
+	now_ms:    Option<i64>,
+	#[serde(default)]
 	next:      Option<u64>,
 	structure: String,
 }
@@ -107,7 +109,7 @@ pub fn start(app: &mut Tern, dir: &Path) -> Result<(), String> {
 			continue;
 		};
 		let level = host.level.unwrap_or(wire::VERSION);
-		let client = Client::replaying(level);
+		let client = Client::replaying(level, host.now_ms);
 		let mut ids = 0;
 		for pane in &panes {
 			let id: u64 = pane
@@ -276,5 +278,92 @@ fn pump(app: &mut Tern) {
 	}
 	if given {
 		app.poll_and_render_screens();
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+	use stencil_term::{Config, Screen};
+
+	use super::*;
+	use crate::{session::Session, settings::Settings};
+
+	/// A recording's moments keep their distance on a later day, whether they
+	/// came with the screens it started from or in the output after.
+	#[test]
+	fn a_recording_played_later_shows_its_moments_as_old_as_it_had_them() {
+		const MINUTE: i64 = 60_000;
+		let clock = || stencil_time::clock::now().as_millisecond();
+		let recorded = clock() - 7 * 24 * 60 * MINUTE;
+		let moment = |seq: u64, id: &str, age: i64| {
+			let node = json!({"id": id, "k": "elapsed", "p": {"age": age, "format": "ago"}});
+			let frame = json!({"sf": "s1", "s": seq, "ops": [["add", id, "s1", null, node]]});
+			format!("\x1b_tsp;f;{frame}\x1b\\").into_bytes()
+		};
+		let config = Config { surfaces: true, ..Config::default() };
+		let mut screen = Screen::with_config(80, 24, config);
+		screen.set_surface_wall(recorded);
+		screen.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
+		screen.feed(&moment(1, "main", 5 * MINUTE));
+
+		let dir = tempfile::tempdir().expect("a directory");
+		let start_dir = dir.path().join("start");
+		std::fs::create_dir(&start_dir).expect("start/");
+		let structure = json!({
+			"spaces": [{"id": 1, "name": "work"}],
+			"space": 1,
+			"tabs": [{
+				"id": 10, "space": 1, "name": null, "root": {"Leaf": 2}, "focus": 2, "zoomed": false,
+			}],
+			"panes": [{"id": 2, "cwd": "/", "command": null}],
+		});
+		let hosts = json!([{
+			"host": 0, "name": "box", "address": "box", "client": 1, "level": wire::VERSION,
+			"now_ms": recorded, "next": 20, "structure": structure.to_string(),
+		}]);
+		let panes = json!([{"id": "2", "cols": 80, "rows": 24}]);
+		let output = Reply::Output {
+			pane:   2,
+			bytes:  Bytes::from(moment(2, "dock", 0)),
+			seq:    1,
+			credit: 0,
+			at_ms:  Some(recorded),
+		}
+		.encode();
+		let mut frames = b"TRF1".to_vec();
+		frames.extend_from_slice(&0_u64.to_le_bytes());
+		frames.extend_from_slice(&1_u64.to_le_bytes());
+		frames.push(0);
+		frames.extend_from_slice(&u32::try_from(output.len()).expect("short").to_le_bytes());
+		frames.extend_from_slice(&output);
+		for (path, bytes) in [
+			(dir.path().join("hosts.json"), hosts.to_string().into_bytes()),
+			(dir.path().join("frames.bin"), frames),
+			(start_dir.join("panes.json"), panes.to_string().into_bytes()),
+			(start_dir.join("2.screen"), screen.save()),
+			(start_dir.join("2.history"), screen.save_history()),
+		] {
+			std::fs::write(path, bytes).expect("written");
+		}
+
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		start(&mut app, dir.path()).expect("it plays");
+		app.session.poll();
+		app.stage.reclaim_terms(&mut app.session);
+		let host = app.session.hosts().last().expect("the recorded host").id;
+		let pane = app.session.pane_mut(tagged(host, 2)).expect("its pane");
+		let term = pane.term.as_mut().expect("its screen");
+		term.pump();
+		let doc = term.screen().surfaces().live().expect("the surface").doc();
+		let age = |id: &str| {
+			let since = doc.get(id).expect("the moment").since();
+			clock() - since.expect("a known time")
+		};
+		let (first, later) = (age("main"), age("dock"));
+		assert!((5 * MINUTE..6 * MINUTE).contains(&first), "{first} ms");
+		assert!((0..MINUTE).contains(&later), "{later} ms");
 	}
 }

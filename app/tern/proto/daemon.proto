@@ -1415,6 +1415,9 @@ message Reply {
     // level 35).
     optional uint32 cpus = 10;
     optional uint32 memory_mib = 11;
+    // The daemon's wall clock, Unix ms: a window reads the times a sleeping
+    // pane was saved with, and `Output.at_ms`, by it. Unset from an older daemon: the window's own.
+    optional int64 now_ms = 12;
   }
   // A pane's screen for a fresh `cols`×`rows` screen.
   message Snapshot {
@@ -1470,6 +1473,9 @@ message Reply {
     // Level 64 live output: return this reservation only after parsing bytes.
     // Replayed output has no embedded credit; its batch receipt follows it.
     uint64 credit = 6;
+    // When the program wrote it, Unix ms on the daemon's clock, replayed or
+    // not: past moments in it count from then. Unset from an older daemon.
+    optional int64 at_ms = 7;
   }
   // The panes of the window's key it may sync (level 42), right after the
   // `Welcome` (whose `panes` is then 0), and `epoch`, this daemon's run: a
