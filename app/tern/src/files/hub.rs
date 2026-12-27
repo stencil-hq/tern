@@ -1294,6 +1294,9 @@ struct State {
 	searches:       HashMap<u64, (u64, Arc<AtomicBool>)>,
 	/// Each connection's running workspace symbol query.
 	symbol_queries: HashMap<u64, (u64, Arc<AtomicBool>)>,
+	/// Each connection's running look for a missing file
+	/// ([`Request::Locate`]).
+	locates:        HashMap<u64, (u64, Arc<AtomicBool>)>,
 	/// Daemon-side language server manager (default disabled).
 	lsp:            super::lsp::HubLsp,
 }
@@ -1360,6 +1363,7 @@ impl State {
 			watched: HashMap::new(),
 			searches: HashMap::new(),
 			symbol_queries: HashMap::new(),
+			locates: HashMap::new(),
 			lsp: super::lsp::HubLsp::new(),
 		}
 	}
@@ -1606,6 +1610,9 @@ impl State {
 		if let Some((_, stop)) = self.symbol_queries.remove(&conn) {
 			stop.store(true, Ordering::Relaxed);
 		}
+		if let Some((_, stop)) = self.locates.remove(&conn) {
+			stop.store(true, Ordering::Relaxed);
+		}
 		let gone: Vec<PathBuf> = self
 			.watched
 			.extract_if(|&(c, _), _| c == conn)
@@ -1649,7 +1656,7 @@ impl State {
 		};
 		let path = path.to_owned();
 		self.pool.run(move || {
-			let stat = disk::stat(&path).map(|s| s.wire()).map_err(Error::from);
+			let stat = disk::stat(&path).map(|s| s.wire()).map_err(Error::of_stat);
 			sink.send(Reply::Stat { id, path: path.to_string_lossy().into_owned(), stat });
 		});
 	}
@@ -1756,10 +1763,10 @@ impl State {
 						Ok(canonical) => {
 							let stat = disk::stat(&canonical)
 								.map(|s| s.wire())
-								.map_err(Error::from);
+								.map_err(Error::of_stat);
 							(canonical.to_string_lossy().into_owned(), stat)
 						},
-						Err(error) => (full.to_string_lossy().into_owned(), Err(error.into())),
+						Err(error) => (full.to_string_lossy().into_owned(), Err(Error::of_stat(error))),
 					};
 					sink.send(Reply::Stat { id, path, stat });
 				});
@@ -2060,6 +2067,35 @@ impl State {
 					.get(&conn)
 					.is_some_and(|(running, _)| *running == id)
 					&& let Some((_, stop)) = self.symbol_queries.remove(&conn)
+				{
+					stop.store(true, Ordering::Relaxed);
+				}
+			},
+			Request::Locate { id, dir, path, written } => {
+				let stop = Arc::new(AtomicBool::new(false));
+				if let Some((_, before)) = self.locates.insert(conn, (id, Arc::clone(&stop))) {
+					before.store(true, Ordering::Relaxed);
+				}
+				let to = sink.clone();
+				let worker = stencil_thread::Builder::new("files-locate", stencil_thread::Qos::User)
+					.spawn(move || {
+						let (dir, path) = (expand_home(&dir), expand_home(&path));
+						let found = super::locate::find(&dir, &path, &written, &stop);
+						if !stop.load(Ordering::Relaxed) {
+							to.send(Reply::Located { id, found });
+						}
+					});
+				if let Err(error) = worker {
+					tracing::error!(error = %error, "cannot start looking for a file");
+					sink.send(Reply::Failed { id, error: error.into() });
+				}
+			},
+			Request::EndLocate { id } => {
+				if self
+					.locates
+					.get(&conn)
+					.is_some_and(|(running, _)| *running == id)
+					&& let Some((_, stop)) = self.locates.remove(&conn)
 				{
 					stop.store(true, Ordering::Relaxed);
 				}

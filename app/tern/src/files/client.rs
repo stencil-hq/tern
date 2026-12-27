@@ -52,7 +52,7 @@ use stencil_thread::Wake;
 #[cfg(native)]
 use super::hub::{Access, Hub, Sink};
 use super::wire::{
-	DISK, Disk, DiskChange, Error, GitBases, LspDiagnostic, Meta, REPLACE, ReplaceError,
+	DISK, Disk, DiskChange, Error, GitBases, Located, LspDiagnostic, Meta, REPLACE, ReplaceError,
 	ReplaceTarget, Reply, Request, SaveFailure, Stat as WireStat,
 };
 use crate::{
@@ -165,6 +165,13 @@ pub enum FileEvent {
 		path:   String,
 		/// Its metadata.
 		stat:   Result<WireStat, Error>,
+	},
+	/// What [`Files::locate`] asked.
+	Located {
+		/// The request.
+		ticket: u64,
+		/// What was found.
+		found:  Located,
 	},
 	/// What the file of `doc`, a document [`Files::watch`] follows, is on
 	/// disk now: when the watch starts (again, after a dropped link) and
@@ -432,6 +439,8 @@ enum Ticket {
 	Format(HostId),
 	/// A workspace symbol query on a host ([`Files::workspace_symbols`]).
 	WorkspaceSymbols(HostId),
+	/// A look for a missing file on a host ([`Files::locate`]).
+	Locate(HostId),
 }
 
 impl Ticket {
@@ -447,7 +456,8 @@ impl Ticket {
 			| Self::LspQuery(host)
 			| Self::Replace(host)
 			| Self::Format(host)
-			| Self::WorkspaceSymbols(host) => Some(*host),
+			| Self::WorkspaceSymbols(host)
+			| Self::Locate(host) => Some(*host),
 			Self::Open | Self::Resume(_) | Self::Watch(..) => None,
 		}
 	}
@@ -801,6 +811,41 @@ impl Files {
 			link.send(Request::Watch { id: doc, path: path.clone() });
 		}
 		self.tickets.insert(doc, Ticket::Watch(file.host, path));
+	}
+
+	/// Follows `file` on disk for someone who is no document:
+	/// [`FileEvent::Watched`] under the ticket now and after every change,
+	/// until [`Self::close`] ends it. An old daemon never answers.
+	pub fn follow(&mut self, file: &FileRef) -> u64 {
+		let ticket = self.ticket();
+		self.watch(ticket, file);
+		ticket
+	}
+
+	/// Looks for the file at `path` on `host`, which is not there and which a
+	/// link followed from folder `dir` writes as `written`:
+	/// [`FileEvent::Located`]. `None` when the host's daemon is too old to.
+	pub fn locate(&mut self, host: HostId, dir: &Path, path: &Path, written: String) -> Option<u64> {
+		if let Some(Link::Daemon { client, .. }) = self.links.get(&host)
+			&& !client.runs_locate()
+		{
+			return None;
+		}
+		let ticket = self.ticket();
+		self.tickets.insert(ticket, Ticket::Locate(host));
+		let (dir, path) = (path_string(dir), path_string(path));
+		self.ask(host, ticket, Request::Locate { id: ticket, dir, path, written });
+		Some(ticket)
+	}
+
+	/// Stops [`Self::locate`] `ticket`; nothing more is heard of it.
+	pub fn end_locate(&mut self, ticket: u64) {
+		if let Some(Ticket::Locate(host)) = self.tickets.get(&ticket) {
+			if let Some(link) = self.links.get(host) {
+				link.send(Request::EndLocate { id: ticket });
+			}
+			self.tickets.remove(&ticket);
+		}
 	}
 
 	/// Finds `query` in the files of the project holding `dir` on `host`
@@ -1380,6 +1425,7 @@ impl Files {
 				Reply::Replaced { .. } => "replaced",
 				Reply::Formatted { .. } => "formatted",
 				Reply::WorkspaceSymbols { .. } => "workspace_symbols",
+				Reply::Located { .. } => "located",
 			},
 			"file message received"
 		);
@@ -1653,6 +1699,12 @@ impl Files {
 				self
 					.events
 					.push(FileEvent::WorkspaceSymbols { ticket: id, root, symbols, done });
+			},
+			Reply::Located { id, found } => {
+				if matches!(self.tickets.get(&id), Some(Ticket::Locate(_))) {
+					self.tickets.remove(&id);
+					self.events.push(FileEvent::Located { ticket: id, found });
+				}
 			},
 			Reply::Resumed { id, handle, version: _ } => {
 				let Some(Ticket::Resume(doc)) = self.tickets.remove(&id) else {

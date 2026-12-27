@@ -142,6 +142,9 @@ pub enum Scope {
 	Hosts,
 	/// Files under the focused pane's directory, recent ones first.
 	Files,
+	/// What was found for a link's missing file ([`super::lost`]); the Files
+	/// tab stands for it.
+	Missing,
 	/// Lines of the focused pane's project holding the query.
 	Search,
 	/// Symbols (functions, structs, headings, keys) of the focused file.
@@ -178,6 +181,7 @@ impl Scope {
 			Self::Hosts => Self::Sessions,
 			Self::Running => Self::Panes,
 			Self::Manual => Self::Search,
+			Self::Missing => Self::Files,
 			scope => scope,
 		}
 	}
@@ -192,6 +196,7 @@ impl Scope {
 			Self::Running => "Running",
 			Self::Hosts => "Hosts",
 			Self::Files => "Files",
+			Self::Missing => "Missing",
 			Self::Search => "Search",
 			Self::Symbols => "Symbols",
 			Self::WorkspaceSymbols => "Workspace Symbols",
@@ -207,7 +212,7 @@ impl Scope {
 			Self::Commands => stencil_i18n::tr!("core.palette.commands"),
 			Self::Sessions | Self::Hosts => stencil_i18n::tr!("core.palette.sessions"),
 			Self::Panes | Self::Running => stencil_i18n::tr!("core.palette_group.panes"),
-			Self::Files => stencil_i18n::tr!("core.palette.files"),
+			Self::Files | Self::Missing => stencil_i18n::tr!("core.palette.files"),
 			Self::Search | Self::Manual => stencil_i18n::tr!("core.palette.search"),
 			Self::Symbols => stencil_i18n::tr!("core.palette.symbols"),
 			Self::WorkspaceSymbols => stencil_i18n::tr!("core.palette.workspace"),
@@ -222,7 +227,7 @@ impl Scope {
 			Self::Commands => Icon::Bolt,
 			Self::Sessions | Self::Hosts => Icon::Layers,
 			Self::Panes | Self::Running => Icon::Columns,
-			Self::Files => Icon::File,
+			Self::Files | Self::Missing => Icon::File,
 			Self::Search | Self::Manual => Icon::Search,
 			Self::Symbols => Icon::Hash,
 			Self::WorkspaceSymbols => Icon::FileCode,
@@ -240,6 +245,7 @@ impl Scope {
 			Self::Running => stencil_i18n::tr!("core.palette.find_a_running_pane"),
 			Self::Hosts => stencil_i18n::tr!("core.palette.find_a_host"),
 			Self::Files => stencil_i18n::tr!("core.palette.open_a_file_path_line_for_commands"),
+			Self::Missing => stencil_i18n::tr!("core.view.file_not_found"),
 			Self::Search => stencil_i18n::tr!("core.palette.search_in_project_for_commands"),
 			Self::Symbols => stencil_i18n::tr!("core.palette.go_to_symbol"),
 			Self::WorkspaceSymbols => stencil_i18n::tr!("core.palette.go_to_workspace_symbol"),
@@ -332,6 +338,9 @@ enum Action {
 	/// Open file target `n` of [`Palette::targets`], split beside the
 	/// focused pane when `true` (else where ↵'s modifiers say).
 	OpenFile(usize, bool),
+	/// Show the last version of the deleted file a link led to
+	/// ([`super::lost::open_last_version`]).
+	LastVersion,
 	/// Open file target `n` of [`Palette::targets`] at the line a search
 	/// found (where ↵'s modifiers say).
 	Hit(usize),
@@ -721,6 +730,8 @@ fn display_group(group: &str) -> Cow<'_, str> {
 		"Commits" => Group::Commits.title(),
 		"Recent" => stencil_i18n::tr!("core.palette_group.recent"),
 		"Files" => stencil_i18n::tr!("core.palette.files"),
+		"Deleted" => stencil_i18n::tr!("git.diff_media.deleted"),
+		"Same name" => stencil_i18n::tr!("core.palette.files_with_this_name"),
 		_ => Cow::Borrowed(group),
 	}
 }
@@ -987,6 +998,7 @@ pub fn mount(app: &mut Tern) {
 			crate::view::defer(doc, |app| {
 				stop_search(app);
 				stop_workspace_symbols(app);
+				super::lost::stop(app);
 			});
 		})
 		.on_dismiss(|doc| {
@@ -1156,7 +1168,13 @@ fn take_scope(app: &mut Tern, scope: Scope) {
 		app.palette.empty_note.replace(None);
 	}
 	let input = app.palette.controller().input;
-	app.ui.set_attr(input, "placeholder", scope.placeholder());
+	let placeholder = match &app.lost.link {
+		Some(link) if scope == Scope::Missing => {
+			Cow::Owned(format!("{}: {}", scope.placeholder(), link.written))
+		},
+		_ => scope.placeholder(),
+	};
+	app.ui.set_attr(input, "placeholder", placeholder);
 	let offers = Offers::of(app);
 	let tabs = &app.palette.scope_tabs;
 	if let Some(on) = Scope::TABS.iter().position(|&s| s == scope.tab()) {
@@ -1184,6 +1202,10 @@ fn set_hint(app: &mut Tern, scope: Scope) {
 	}
 	if scope == Scope::Symbols {
 		symbols_status(app);
+		return;
+	}
+	if scope == Scope::Missing {
+		missing_status(app);
 		return;
 	}
 	let (keys, words) = match scope {
@@ -1652,6 +1674,7 @@ fn items(app: &Tern, query: &str) -> Vec<Item> {
 		Scope::Running => return every_pane_item(app, true),
 		Scope::Hosts => return host_items(app),
 		Scope::Files => return file_items(app, query),
+		Scope::Missing => return missing_items(app, query),
 		Scope::Search => return search_items(app),
 		Scope::Symbols => return document_symbol_items(app),
 		Scope::WorkspaceSymbols => return workspace_symbol_items(app),
@@ -2189,7 +2212,7 @@ fn ranked(app: &Tern, query: &str) -> Vec<(Item, Vec<usize>, f64, usize)> {
 		.filter_map(|(i, item)| {
 			// The create and open rows stand for the query itself: always
 			// listed, never highlighted.
-			if matches!(item.action, Action::CreateSpace | Action::OpenUrl(_)) {
+			if matches!(item.action, Action::CreateSpace | Action::OpenUrl(_) | Action::LastVersion) {
 				return Some((item, Vec::new(), 0.0, i));
 			}
 			// File rows were matched on their paths already (the label is
@@ -2269,7 +2292,7 @@ fn ranked(app: &Tern, query: &str) -> Vec<(Item, Vec<usize>, f64, usize)> {
 	let named = !matches!(app.palette.scope, Scope::Panes | Scope::Running);
 	let pinned = |g: &str| match g {
 		_ if !named => 2,
-		"Recent" => 0,
+		"Recent" | "Deleted" => 0,
 		"Open" => 1,
 		_ => 2,
 	};
@@ -2771,9 +2794,18 @@ fn choose_action(app: &mut Tern, action: Action, how: Option<Where>) {
 		};
 		let how = how.unwrap_or(if split { Where::Beside } else { Where::Default });
 		let open = Open { file: file.clone(), line, col, how };
-		super::file::open_from(app, open, crate::plugins::Origin::Palette);
+		if app.palette.scope == Scope::Missing {
+			// It may have gone since it was listed.
+			super::file::open_link(app, open, true, true);
+		} else {
+			super::file::open_from(app, open, crate::plugins::Origin::Palette);
+		}
 		app.files.note_recent(&file);
 		super::stage::focus_grid(app);
+		return;
+	}
+	if action == Action::LastVersion {
+		super::lost::open_last_version(app);
 		return;
 	}
 	if let Action::DocSymbol(line, col) = action {
@@ -2891,7 +2923,11 @@ fn choose_action(app: &mut Tern, action: Action, how: Option<Where>) {
 			#[cfg(not(desktop))]
 			let _ = (page, line);
 		},
-		Action::OpenFile(..) | Action::Hit(_) | Action::DocSymbol(..) | Action::WorkspaceSym(_) => {},
+		Action::OpenFile(..)
+		| Action::LastVersion
+		| Action::Hit(_)
+		| Action::DocSymbol(..)
+		| Action::WorkspaceSym(_) => {},
 		Action::Git(_) => {},
 	}
 	// Rows that opened another overlay already focused it.
@@ -3014,6 +3050,101 @@ fn file_items(app: &Tern, query: &str) -> Vec<Item> {
 		.collect();
 	set_targets(app, targets);
 	out
+}
+
+/// The Missing scope's rows: the deleted file's last version, then the files
+/// with its name, best first. A file in another worktree leads its folders
+/// with that worktree's.
+fn missing_items(app: &Tern, query: &str) -> Vec<Item> {
+	let Some(link) = &app.lost.link else {
+		return Vec::new();
+	};
+	let found = &app.lost.found;
+	let mut out = Vec::new();
+	if let Some(last) = &found.deleted
+		&& (query.is_empty() || file_score(query, &last.path) > 0.0)
+	{
+		let (dir, name) = last.path.rsplit_once('/').unwrap_or(("", &last.path));
+		let slash = if dir.is_empty() { "" } else { "/ · " };
+		out.push(Item {
+			action: Action::LastVersion,
+			group:  "Deleted".into(),
+			icon:   stencil_code::Kind::guess(Path::new(&last.path))
+				.icon()
+				.any(),
+			label:  name.to_owned(),
+			sub:    format!("{dir}{slash}{}", stencil_i18n::tr!("core.palette.last_version")),
+			keys:   Vec::new(),
+			danger: false,
+		});
+	}
+	let mut targets = Vec::with_capacity(found.near.len());
+	for near in &found.near {
+		let path = Path::new(&near.path);
+		let dir = path.parent().unwrap_or(path);
+		let root = Path::new(&near.root);
+		let base = if near.root == found.root {
+			root
+		} else {
+			root.parent().unwrap_or(root)
+		};
+		let dir = crate::pathlink::below(dir, base).map_or_else(|| dir.display(), Path::display);
+		let dir = match dir.to_string() {
+			dir if dir.is_empty() => dir,
+			dir => format!("{dir}/"),
+		};
+		let file = FileRef { host: link.file.host, path: path.to_path_buf() };
+		if !query.is_empty() && file_score(query, &format!("{dir}{}", file.name())) <= 0.0 {
+			continue;
+		}
+		out.push(Item {
+			action: Action::OpenFile(targets.len(), false),
+			group:  "Same name".into(),
+			icon:   stencil_code::Kind::guess(path).icon().any(),
+			label:  file.name().to_owned(),
+			sub:    dir,
+			keys:   Vec::new(),
+			danger: false,
+		});
+		targets.push((file, link.line, link.col));
+	}
+	set_targets(app, targets);
+	out
+}
+
+/// Shows the Missing scope's state: the empty list names the file, or says
+/// that it is still looked for; the footer says when only part was searched.
+fn missing_status(app: &mut Tern) {
+	let lost = &app.lost;
+	let body = if lost.searching() {
+		stencil_i18n::tr!("core.palette.searching").into_owned()
+	} else {
+		let path = lost
+			.link
+			.as_ref()
+			.map_or_default(|link| link.file.path.display().to_string());
+		match &lost.error {
+			Some(error) => format!("{path}\n{error}"),
+			None => path,
+		}
+	};
+	let part = if lost.found.capped {
+		stencil_i18n::tr!("core.palette.searched_in_part")
+	} else {
+		Cow::Borrowed("")
+	};
+	let note = (stencil_i18n::tr!("core.view.file_not_found").into_owned(), body);
+	app.palette.empty_note.replace(Some(note));
+	let foot = app.palette.controller().foot;
+	footer(&mut app.ui, foot, &[], &part, None);
+}
+
+/// Lists what the look for a missing file brought.
+pub(super) fn missing_changed(app: &mut Tern) {
+	if is_open(app) && app.palette.scope == Scope::Missing {
+		missing_status(app);
+		refresh(app);
+	}
 }
 
 /// "Open …" rows for a query naming a file: `/…`, `~/…`, `./…`, or a path

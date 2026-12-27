@@ -17,27 +17,40 @@
 //! found for another link ([`alias`]). The link then opens, previews and
 //! wears the icon of that file, as if written in full.
 //!
+//! A link to nothing is dimmed (`.sf-dead`; only its ink changes) and still
+//! opens: the host then looks for the file. It is dimmed only on the host's
+//! word that nothing is there, never while the answer is out or the host
+//! could not tell. While the chat works on a turn no link is newly dimmed (the
+//! file may be about to be written), and once the turn ends the paths not
+//! found are asked about again first. The host tells of a file that goes or
+//! comes back for as long as a link to it is drawn ([`Output::Unstat`] ends
+//! that), so a view asks only about the links near what shows.
+//!
 //! Links reach the view that holds them as they are drawn: the `href` spans
 //! [`crate::text`] draws and the links of `md` chunks are noted in their
 //! document ([`note`], [`note_links`]), and each view takes its own after
-//! its sync and fit ([`sweep`]). A view asks about each path once and keeps
-//! the texts of its last [`KEEP`] previews.
+//! its sync and fit ([`sweep`]). A view asks about each path once while links
+//! to it are drawn and keeps the texts of its last [`KEEP`] previews.
 //!
 //! [`Output::StatFile`]: crate::Output::StatFile
+//! [`Output::Unstat`]: crate::Output::Unstat
 //! [`Output::ReadFile`]: crate::Output::ReadFile
 
 use std::{borrow::Cow, rc::Rc};
 
 use serde_json::Value;
-use stencil_hash::HashMap;
+use stencil_hash::{HashMap, HashSet};
 use stencil_icons::Entry;
-use stencil_term::Document;
+use stencil_term::{
+	Document,
+	surface::{EpochId, part},
+};
 use stencil_ui::{Document as UiDocument, NodeId, Tag};
 use tern_icons::Icon;
 
 use crate::{
 	kinds::chips,
-	view::{Cx, FileKind, ReadId, State},
+	view::{Cx, FileKind, Output, ReadId, State},
 };
 
 /// Most bytes a preview reads of a file.
@@ -202,7 +215,7 @@ pub(crate) fn icon(path: &str, kind: FileKind) -> Option<Icon> {
 	let entry = match kind {
 		FileKind::File => Entry::File { exec: false },
 		FileKind::Dir => Entry::Folder { open: false },
-		FileKind::Missing => return None,
+		FileKind::Missing | FileKind::Unknown => return None,
 	};
 	let path = readable(path);
 	let path = path.trim_end_matches(['/', '\\']);
@@ -221,19 +234,36 @@ pub(crate) fn mark_entry(ui: &mut UiDocument, el: NodeId, icon: Option<Icon>) {
 /// What a view knows of the paths its links name (see the module docs).
 #[derive(Default)]
 pub(crate) struct Files {
-	/// Each path asked about: what it is, `None` until the host answers.
-	kinds:    HashMap<String, Option<FileKind>>,
-	/// Stats under way: the path each asks about.
-	stats:    HashMap<ReadId, String>,
-	/// Links waiting for their path's answer.
-	waiting:  Vec<(NodeId, String)>,
-	/// Answers came since the waiting links were looked at.
-	answered: bool,
+	/// What each path the host told of is.
+	kinds: HashMap<String, FileKind>,
+	/// The stats the host keeps current, by the path each asks about.
+	stats: HashMap<String, ReadId>,
+	/// The links drawn.
+	links: Vec<FileLink>,
+	/// Answers came, or the turn ended, since the links were looked at.
+	stale: bool,
+	/// The chat worked on a turn when last looked at, and the surface
+	/// document's epoch then.
+	turn:  Option<(EpochId, bool)>,
 	/// The texts read for previews, by path, the newest last.
-	heads:    Vec<(String, Head)>,
+	heads: Vec<(String, Head)>,
 	/// The paths the document's links name, in its order, and the node
 	/// count they were read at ([`alias`]).
-	known:    Option<(usize, Vec<String>)>,
+	known: Option<(usize, Vec<String>)>,
+}
+
+/// A drawn link that names a path.
+struct FileLink {
+	/// Its element.
+	el:     NodeId,
+	/// The path it was written with.
+	path:   String,
+	/// The paths from the history it was led through since ([`alias`]), the
+	/// one it leads to last.
+	longer: Vec<String>,
+	/// It was drawn without an icon once nothing was found: it gets none
+	/// later, which would push the text after it.
+	missed: bool,
 }
 
 /// A preview's text ([`head`]).
@@ -248,79 +278,174 @@ pub(crate) enum Head {
 }
 
 impl Files {
-	/// Takes stat `id`'s answer ([`crate::View::file_stat`]).
-	pub(crate) fn answer(&mut self, id: ReadId, kind: FileKind) {
-		if let Some(path) = self.stats.remove(&id) {
-			self.kinds.insert(path, Some(kind));
-			self.answered = true;
-		}
+	/// Takes stat `id`'s answer ([`crate::View::file_stat`]); whether it says
+	/// something new.
+	pub(crate) fn answer(&mut self, id: ReadId, kind: FileKind) -> bool {
+		let Some((path, _)) = self.stats.iter().find(|(_, stat)| **stat == id) else {
+			return false;
+		};
+		let changed = self.kinds.insert(path.clone(), kind) != Some(kind);
+		self.stale |= changed;
+		changed
+	}
+
+	/// Ends every stat the host keeps current: the view goes.
+	pub(crate) fn end_stats(&mut self) -> impl Iterator<Item = Output> {
+		self.stats.drain().map(|(_, id)| Output::Unstat { id })
 	}
 }
 
 /// Asks about the links noted in this view since the last sweep and gives
-/// those whose answers came their icon; true when the DOM changed.
+/// those whose answers came their icon, or dims them; true when the DOM
+/// changed.
 pub(crate) fn sweep(cx: &mut Cx<'_>) -> bool {
 	let doc = cx.doc();
 	let mut changed = false;
 	// Looked at before it is taken: taking it marks the document changed.
-	if cx.ui.ext_ref::<Noted>().is_some_and(|n| !n.0.is_empty()) {
-		let noted = std::mem::take(&mut cx.ui.ext::<Noted>().0);
-		let mut others = Vec::new();
-		for el in noted {
-			if !cx.ui.contains(el) {
-				continue;
-			}
-			if cx
-				.ui
-				.inclusive_ancestors(el)
-				.any(|a| cx.st.regions.contains(&a))
-			{
-				if let Some((path, _)) = href(cx.ui, el).and_then(|href| target(&href)) {
-					changed |= resolve(cx.ui, cx.st, doc, el, path);
-				}
-			} else if cx.ui.is_attached(el) {
-				// Another view's: its own sweep takes it.
-				others.push(el);
-			}
+	let noted = if cx.ui.ext_ref::<Noted>().is_some_and(|n| !n.0.is_empty()) {
+		std::mem::take(&mut cx.ui.ext::<Noted>().0)
+	} else {
+		Vec::new()
+	};
+	let files = &cx.st.resources.files;
+	if noted.is_empty() && files.links.is_empty() && files.kinds.is_empty() {
+		return false;
+	}
+	// Before the new links: one drawn as a turn starts or ends is not dimmed
+	// on what was known until then.
+	follow_turn(cx.st, doc);
+	let mut others = Vec::new();
+	for el in noted {
+		if !cx.ui.contains(el) {
+			continue;
 		}
-		if !others.is_empty() {
-			cx.ui.ext::<Noted>().0.extend(others);
+		if cx
+			.ui
+			.inclusive_ancestors(el)
+			.any(|a| cx.st.regions.contains(&a))
+		{
+			if let Some((path, _)) = href(cx.ui, el).and_then(|href| target(&href)) {
+				let mut link = FileLink { el, path, longer: Vec::new(), missed: false };
+				changed |= resolve(cx.ui, cx.st, doc, &mut link);
+				cx.st.resources.files.links.push(link);
+			}
+		} else if cx.ui.is_attached(el) {
+			// Another view's: its own sweep takes it.
+			others.push(el);
 		}
 	}
-	if std::mem::take(&mut cx.st.resources.files.answered) {
-		for (el, path) in std::mem::take(&mut cx.st.resources.files.waiting) {
-			if cx.ui.contains(el) {
-				changed |= resolve(cx.ui, cx.st, doc, el, path);
-			}
+	if !others.is_empty() {
+		cx.ui.ext::<Noted>().0.extend(others);
+	}
+	// After the new links: a path a redrawn link still names stays asked.
+	drop_undrawn(cx.ui, cx.st);
+	if std::mem::take(&mut cx.st.resources.files.stale) {
+		let mut links = std::mem::take(&mut cx.st.resources.files.links);
+		for link in &mut links {
+			changed |= resolve(cx.ui, cx.st, doc, link);
 		}
+		cx.st.resources.files.links = links;
 	}
 	changed
 }
 
-/// Gives link `el` the icon of what `path` is: at once when the host
-/// answered, else once it does (asked the first time). A partial path the
-/// host does not find is looked up in the history ([`alias`]), and the link
-/// leads to the path found there. True when it drew an icon.
-fn resolve(ui: &mut UiDocument, st: &mut State, doc: &Document, el: NodeId, path: String) -> bool {
-	let kind = if let Some(kind) = st.resources.files.kinds.get(&path) {
-		*kind
-	} else {
-		let id = st.stat_file(&path);
-		let files = &mut st.resources.files;
-		files.stats.insert(id, path.clone());
-		files.kinds.insert(path.clone(), None);
-		None
-	};
-	match kind {
-		None => {
-			st.resources.files.waiting.push((el, path));
-			false
-		},
-		// A longer path each time: the lookup ends.
-		Some(FileKind::Missing) => alias(&mut st.resources.files, doc, &path)
-			.is_some_and(|found| resolve(ui, st, doc, el, found)),
-		Some(kind) => decorate(ui, el, &path, kind),
+/// Forgets the links no longer drawn, and has the host stop telling of the
+/// paths only they named or led to. What a path was stays known, for the next
+/// link to it to draw at once; it is asked about afresh.
+fn drop_undrawn(ui: &UiDocument, st: &mut State) {
+	let files = &mut st.resources.files;
+	let drawn = files.links.len();
+	files.links.retain(|link| ui.contains(link.el));
+	if files.links.len() == drawn {
+		return;
 	}
+	let named: HashSet<&str> = files
+		.links
+		.iter()
+		.flat_map(|link| std::iter::once(&link.path).chain(&link.longer))
+		.map(String::as_str)
+		.collect();
+	st.out.extend(
+		files
+			.stats
+			.extract_if(|path, _| !named.contains(path.as_str()))
+			.map(|(_, id)| Output::Unstat { id }),
+	);
+}
+
+/// Notes whether the chat works on a turn. Once one ended, forgets the paths
+/// not found, so the links to them ask again: the turn may have written them.
+fn follow_turn(st: &mut State, doc: &Document) {
+	let files = &mut st.resources.files;
+	let epoch = doc.epoch();
+	if files.turn.is_some_and(|(at, _)| at == epoch) {
+		return;
+	}
+	let working = part::working(doc);
+	let worked = files.turn.replace((epoch, working));
+	if working || !worked.is_some_and(|(_, worked)| worked) {
+		return;
+	}
+	let Files { kinds, stats, stale, .. } = files;
+	st.out.extend(
+		kinds
+			.extract_if(|_, kind| *kind == FileKind::Missing)
+			.filter_map(|(path, _)| stats.remove(&path))
+			.map(|id| Output::Unstat { id }),
+	);
+	*stale = true;
+}
+
+/// Has the host tell what `path` is, unless it does already.
+fn ask(st: &mut State, path: &str) {
+	if !st.resources.files.stats.contains_key(path) {
+		let id = st.stat_file(path);
+		st.resources.files.stats.insert(path.to_owned(), id);
+	}
+}
+
+/// Gives `link` the icon of what its path is, or dims it when nothing is
+/// there: at once when the host answered, else once it does (asked the first
+/// time). A partial path the host does not find is looked up in the history
+/// ([`alias`]), and the link leads to the path found there. True when the DOM
+/// changed.
+fn resolve(ui: &mut UiDocument, st: &mut State, doc: &Document, link: &mut FileLink) -> bool {
+	link.longer.clear();
+	loop {
+		let path = link.longer.last().unwrap_or(&link.path);
+		ask(st, path);
+		let files = &mut st.resources.files;
+		match files.kinds.get(path).copied() {
+			None | Some(FileKind::Unknown) => return false,
+			// A longer path each time: the lookup ends.
+			Some(FileKind::Missing) => {
+				let Some(found) = alias(files, doc, path) else {
+					link.missed = true;
+					let working = files.turn.is_some_and(|(_, working)| working);
+					return !working && set_gone(ui, link.el, true);
+				};
+				link.longer.push(found);
+			},
+			Some(kind) => {
+				return set_gone(ui, link.el, false) | decorate(ui, link, path, kind);
+			},
+		}
+	}
+}
+
+/// Dims link `el` as one to nothing, or draws it as usual again; whether that
+/// changed it.
+fn set_gone(ui: &mut UiDocument, el: NodeId, gone: bool) -> bool {
+	if ui.has_class(el, "sf-dead") == gone {
+		return false;
+	}
+	ui.toggle_class(el, "sf-dead", gone);
+	if gone {
+		// Nothing to preview.
+		ui.toggle_class(el, "sf-file", false);
+		ui.toggle_class(el, "sf-dir", false);
+	}
+	true
 }
 
 /// Whether `path` (a [`target`]) may be the end of a longer one: relative,
@@ -368,7 +493,7 @@ fn alias(files: &mut Files, doc: &Document, path: &str) -> Option<String> {
 		files
 			.kinds
 			.iter()
-			.filter(|(_, kind)| matches!(kind, Some(FileKind::File | FileKind::Dir)))
+			.filter(|(_, kind)| matches!(kind, FileKind::File | FileKind::Dir))
 			.map(|(candidate, _)| candidate)
 			.find(ends)
 			.cloned()
@@ -429,25 +554,25 @@ fn retarget(ui: &mut UiDocument, el: NodeId, path: &str) {
 	}
 }
 
-/// Puts the icon of what `path` is ([`icon`]) first in link `el`, once;
-/// true when it drew one.
-fn decorate(ui: &mut UiDocument, el: NodeId, path: &str, kind: FileKind) -> bool {
+/// Puts the icon of what `path` is ([`icon`]) first in `link`, once, unless
+/// the link was drawn without one; true when it changed the link.
+fn decorate(ui: &mut UiDocument, link: &FileLink, path: &str, kind: FileKind) -> bool {
+	let el = link.el;
 	let Some(glyph) = icon(path, kind) else {
 		return false;
 	};
 	retarget(ui, el, path);
+	let class = if kind == FileKind::Dir {
+		"sf-dir"
+	} else {
+		"sf-file"
+	};
+	let fresh = !ui.has_class(el, class);
+	ui.add_class(el, class);
 	let first = ui.children(el).first().copied();
-	if first.is_some_and(|c| ui.has_class(c, "sf-file-ic")) {
-		return false;
+	if link.missed || first.is_some_and(|c| ui.has_class(c, "sf-file-ic")) {
+		return fresh;
 	}
-	ui.add_class(
-		el,
-		if kind == FileKind::Dir {
-			"sf-dir"
-		} else {
-			"sf-file"
-		},
-	);
 	let ic = ui.create(Tag::I);
 	ui.add_class(ic, "sf-file-ic");
 	ui.insert_before(el, ic, first);
@@ -504,7 +629,178 @@ pub(crate) fn excerpt(text: &str, line: Option<u32>) -> Option<(u32, Vec<String>
 mod tests {
 	use std::fmt::Write as _;
 
+	use serde_json::json;
+	use stencil_term::{Config, Screen};
+
 	use super::*;
+	use crate::view::{Hosts, View, tests::env};
+
+	/// A chat whose view asks a host about its links.
+	struct Chat {
+		ui:     UiDocument,
+		view:   View,
+		screen: Screen,
+		seq:    u64,
+		/// The paths the host is asked to tell of, by their stats.
+		asked:  Vec<(ReadId, String)>,
+	}
+
+	impl Chat {
+		/// A chat with `nodes` in its transcript, its dock empty.
+		fn new(nodes: &[Value]) -> Self {
+			<stencil_effects::Effects as stencil_ui::Plugin>::register();
+			let mut ui = UiDocument::new();
+			<stencil_effects::Effects as stencil_ui::Plugin>::install(&mut ui);
+			stencil_kit::install(&mut ui, &[
+				&stencil_theme_geist::GEIST,
+				&stencil_theme_geist::PRODUCT,
+			]);
+			stencil_kit::add_sheets(&mut ui, crate::SHEETS);
+			ui.set_viewport(800.0, 600.0, 1.0);
+			ui.set_lazy(false);
+			let body = ui.body();
+			let [main, dock, layer] = std::array::from_fn(|_| {
+				let host = ui.create(Tag::Div);
+				ui.append(body, host);
+				host
+			});
+			let view = View::mount(&mut ui, Hosts { main, dock, layer });
+			let mut screen =
+				Screen::with_config(80, 24, Config { surfaces: true, ..Config::default() });
+			screen.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
+			let mut chat = Self { ui, view, screen, seq: 0, asked: Vec::new() };
+			chat.frame(&json!([
+				["add", "main", "s1", null, {"id": "main", "k": "col", "c": nodes}],
+				["add", "dock", "s1", null, {"id": "dock", "k": "col"}],
+			]));
+			chat
+		}
+
+		fn frame(&mut self, ops: &Value) {
+			self.seq += 1;
+			let frame = json!({"sf": "s1", "s": self.seq, "ops": ops});
+			self
+				.screen
+				.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+			self.sync();
+		}
+
+		fn sync(&mut self) {
+			let Self { ui, view, screen, asked, .. } = self;
+			let surfaces = screen.surfaces();
+			let surface = surfaces.active_inline().expect("a surface");
+			let env = env(surfaces, ui.now);
+			ui.begin_layout_batch();
+			view.sync(ui, surface, &env);
+			ui.update(ui.now);
+			stencil_ui::finish_layout_with(
+				ui,
+				|ui| ui,
+				|ui| {
+					view.fit(ui, surface, &env);
+				},
+			);
+			for out in view.take() {
+				match out {
+					Output::StatFile { id, path } => asked.push((id, path)),
+					Output::Unstat { id } => asked.retain(|(stat, _)| *stat != id),
+					_ => {},
+				}
+			}
+		}
+
+		/// The host tells what `path` is, if it still follows it.
+		fn tell(&mut self, path: &str, kind: FileKind) {
+			if let Some((id, _)) = self.asked.iter().find(|(_, asked)| asked == path) {
+				self.view.file_stat(*id, kind);
+			}
+			self.sync();
+		}
+
+		/// The paths the host follows, sorted.
+		fn followed(&self) -> Vec<&str> {
+			let mut paths: Vec<&str> = self.asked.iter().map(|(_, path)| path.as_str()).collect();
+			paths.sort_unstable();
+			paths
+		}
+
+		/// Whether the link reading `text` is dimmed.
+		fn dimmed(&self, text: &str) -> bool {
+			let links = self.ui.query_all(".sf-link").expect("a selector");
+			let link = links
+				.into_iter()
+				.find(|&el| self.ui.text_content(el) == text)
+				.expect("the link is drawn");
+			self.ui.has_class(link, "sf-dead")
+		}
+	}
+
+	/// Node `id`, a link to `path` that reads as the node's id.
+	fn link(id: &str, path: &str) -> Value {
+		json!({"id": id, "k": "text", "p": {"spans": [{"t": id, "href": path}]}})
+	}
+
+	#[test]
+	fn a_link_nobody_could_look_at_is_not_dimmed() {
+		let mut chat = Chat::new(&[link("away", "src/away.rs")]);
+		chat.tell("src/away.rs", FileKind::Unknown);
+		assert!(!chat.dimmed("away"));
+	}
+
+	#[test]
+	fn a_link_led_to_a_longer_path_follows_that_file_while_drawn() {
+		let full = "/work/src/view/peek.rs";
+		let mut chat = Chat::new(&[
+			json!({"id": "read", "k": "text", "p": {"text": "Read", "path": full}}),
+			link("short", "view/peek.rs"),
+			link("other", "src/other.rs"),
+		]);
+		chat.tell("view/peek.rs", FileKind::Missing);
+		chat.tell(full, FileKind::File);
+		assert!(!chat.dimmed("short"));
+		chat.frame(&json!([["del", "other"], [
+			"add",
+			"new",
+			"main",
+			null,
+			link("new", "src/new.rs")
+		]]));
+		assert_eq!(chat.followed(), [full, "src/new.rs", "view/peek.rs"]);
+		chat.tell(full, FileKind::Missing);
+		assert!(chat.dimmed("short"), "the file it leads to went");
+	}
+
+	#[test]
+	fn a_path_is_followed_until_its_last_link_goes() {
+		let mut chat =
+			Chat::new(&[link("one", "src/a.rs"), link("two", "src/a.rs"), link("three", "src/b.rs")]);
+		chat.frame(&json!([["del", "one"], ["del", "three"]]));
+		assert_eq!(chat.followed(), ["src/a.rs"]);
+		chat.frame(&json!([["del", "two"]]));
+		assert!(chat.followed().is_empty());
+	}
+
+	#[test]
+	fn a_link_drawn_as_a_turn_starts_or_ends_waits_for_a_look_after_it() {
+		let path = "src/x.rs";
+		let plain = |id: &str| json!({"id": id, "k": "text", "p": {"text": "…"}});
+		let mut chat = Chat::new(&[link("before", path), plain("during"), plain("after")]);
+		chat.tell(path, FileKind::Missing);
+		assert!(chat.dimmed("before"));
+		// Blocks already on screen are drawn again in the sync that brings the
+		// turn.
+		let named = |id: &str| json!(["set", id, link(id, path)["p"]]);
+		chat.frame(&json!([
+			["add", "work", "dock", null, {"id": "work", "k": "text", "p": {"role": "omp.working"}}],
+			named("during"),
+		]));
+		assert!(!chat.dimmed("during"), "the turn may be about to write it");
+		chat.frame(&json!([["del", "work"], named("after")]));
+		assert!(!chat.dimmed("during") && !chat.dimmed("after"), "the turn may have written it");
+		assert_eq!(chat.followed(), [path], "asked about again");
+		chat.tell(path, FileKind::Missing);
+		assert!(chat.dimmed("during") && chat.dimmed("after"));
+	}
 
 	#[test]
 	fn targets_are_paths_and_file_urls_with_their_line() {

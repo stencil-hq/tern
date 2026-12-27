@@ -297,7 +297,14 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			true
 		},
 		FileEvent::Watched { doc, stat } => {
+			if let Some(changed) = crate::view::surface_read::followed(app, doc, &stat) {
+				return changed;
+			}
 			watched(app, doc, stat);
+			false
+		},
+		FileEvent::Located { ticket, found } => {
+			crate::view::lost::answer(app, ticket, Ok(found));
 			false
 		},
 		FileEvent::Found { ticket, root, mut files, done, capped } => {
@@ -604,6 +611,9 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			}
 			if format::format_failed(app, ticket, &error) {
 				return true;
+			}
+			if crate::view::lost::answer(app, ticket, Err(&error)) {
+				return false;
 			}
 			if crate::view::palette::workspace_symbols_failed(app, ticket, &error) {
 				return false;

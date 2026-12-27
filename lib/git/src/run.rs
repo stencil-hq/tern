@@ -3,10 +3,11 @@
 //! built on them. Native only ([`crate::IN_PROCESS`]).
 
 use std::{
-	io::Write as _,
+	io::{Read as _, Write as _},
 	path::{Path, PathBuf},
 	process::{Command, Stdio},
-	time::Instant,
+	sync::atomic::{AtomicBool, Ordering},
+	time::{Duration, Instant},
 };
 
 use stencil_i18n::tr;
@@ -56,6 +57,52 @@ impl Repo {
 		let mut command = base_command(&self.config)?;
 		command.arg("-C").arg(&self.root).args(args);
 		Ok(command)
+	}
+
+	/// The output of `git args`, for a short answer; `None` when git failed,
+	/// `cancel` was raised or `until` passed, which end it.
+	pub(crate) fn git_until(
+		&self,
+		args: &[&str],
+		cancel: &AtomicBool,
+		until: Instant,
+	) -> Option<Vec<u8>> {
+		let started = Instant::now();
+		let mut child = self
+			.command(args)
+			.ok()?
+			.stdout(Stdio::piped())
+			.stderr(Stdio::null())
+			.spawn()
+			.ok()?;
+		let mut stdout = child.stdout.take()?;
+		// Read on its own thread: output past the pipe's buffer would keep git
+		// from ending.
+		let (tx, rx) = flume::bounded(1);
+		let reader =
+			stencil_thread::Builder::new("git-stdout", stencil_thread::Qos::User).spawn(move || {
+				let mut out = Vec::new();
+				let read = stdout.read_to_end(&mut out);
+				tx.send(read.map(|_| out)).ok();
+			});
+		let out = reader.ok().and_then(|_| {
+			loop {
+				if cancel.load(Ordering::Relaxed) || Instant::now() >= until {
+					return None;
+				}
+				match rx.recv_timeout(Duration::from_millis(20)) {
+					Ok(read) => return read.ok(),
+					Err(flume::RecvTimeoutError::Timeout) => {},
+					Err(flume::RecvTimeoutError::Disconnected) => return None,
+				}
+			}
+		});
+		if out.is_none() {
+			let _ = child.kill();
+		}
+		let status = child.wait().ok()?;
+		log_exit(args, status.code(), out.as_ref().map_or(0, Vec::len), started);
+		out.filter(|_| status.success())
 	}
 
 	/// Whether a Jujutsu workspace shares this worktree's root.

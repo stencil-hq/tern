@@ -3296,6 +3296,12 @@ impl Client {
 		self.shared.level() >= wire::SEARCH_LEVEL
 	}
 
+	/// Whether the daemon (as its last welcome said) looks for a file a link
+	/// names that is not there ([`wire::LOCATE_LEVEL`]).
+	pub fn runs_locate(&self) -> bool {
+		self.shared.level() >= wire::LOCATE_LEVEL
+	}
+
 	/// Whether the daemon (as its last welcome said) keeps canvases
 	/// ([`Client::canvas`]).
 	pub fn runs_canvases(&self) -> bool {

@@ -231,8 +231,8 @@ pub(crate) use fetch::{
 	cancel_fetches, fetch_asset, inspect, read_through, stream_copy, worker_io,
 };
 pub(super) use fetch::{
-	end_search, end_workspace_symbols, read_profile, replace, search, search_with_options,
-	workspace_symbols,
+	end_locate, end_search, end_workspace_symbols, follow_path, locate, read_profile, replace,
+	search, search_with_options, unfollow_path, workspace_symbols,
 };
 pub use fetch::{
 	fetch_bytes, fetch_range, fetch_thumbnail, fetched_bytes, fetched_bytes_under, stat,
@@ -1044,6 +1044,20 @@ impl From<Option<u64>> for Opened {
 }
 
 impl Files {
+	/// Serves this machine's files from `hub`, in this process.
+	#[cfg(test)]
+	pub(super) fn serve_local(&mut self, hub: &std::sync::Arc<crate::files::hub::Hub>) {
+		self.client.in_process(crate::session::hosts::LOCAL, hub);
+		self.linked.push((crate::session::hosts::LOCAL, None));
+		self.local = true;
+	}
+
+	/// How far the document block `id` shows has loaded.
+	#[cfg(test)]
+	pub(super) fn load_of(&self, id: u64) -> Option<&Load> {
+		self.doc_of_block(id).map(|doc| &doc.load)
+	}
+
 	/// Issues a local read-only query without creating a document in the window.
 	#[cfg(desktop)]
 	pub fn lsp_query(&mut self, path: String, method: &str, params: serde_json::Value) -> LspQuery {

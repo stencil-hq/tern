@@ -16060,6 +16060,45 @@ fn generic_icons_of_list_tree_and_table_rows_give_way_to_found_file_icons() {
 }
 
 #[test]
+fn a_link_to_nothing_is_dimmed_until_its_file_is_there() {
+	let mut pane = Pane::new();
+	pane.main(&[
+		json!({"id": "a", "k": "md", "p": {"text": "See [gone](src/gone.rs), [here](src/here.rs)."}}),
+	]);
+	let asked = stats(&mut pane);
+	let id = |path: &str| {
+		asked
+			.iter()
+			.find(|(_, p)| p == path)
+			.map(|(id, _)| *id)
+			.expect("asked about")
+	};
+	let dimmed = |pane: &Pane, text: &str| {
+		let link = link_text(pane, text);
+		pane.app.ui.has_class(link, "sf-dead")
+	};
+	pane
+		.view
+		.file_stat(id("src/gone.rs"), tern_surface::FileKind::Missing);
+	pane
+		.view
+		.file_stat(id("src/here.rs"), tern_surface::FileKind::File);
+	pane.sync();
+	assert!(dimmed(&pane, "gone"), "nothing is there");
+	assert!(!dimmed(&pane, "here"));
+	pane
+		.view
+		.file_stat(id("src/gone.rs"), tern_surface::FileKind::File);
+	pane.sync();
+	assert!(!dimmed(&pane, "gone"), "its file came back");
+	pane
+		.view
+		.file_stat(id("src/gone.rs"), tern_surface::FileKind::Missing);
+	pane.sync();
+	assert!(dimmed(&pane, "gone"), "and went again");
+}
+
+#[test]
 fn a_partial_path_leads_to_the_file_the_history_names() {
 	let full = "file:///work/x/crates/x/src/view/peek.rs";
 	let mut pane = Pane::new();

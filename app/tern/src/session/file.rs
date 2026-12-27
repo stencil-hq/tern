@@ -326,6 +326,9 @@ pub struct FileBlock {
 	pub epoch:      u64,
 	/// A note's title ([`note_title`]; `None`: no words yet).
 	pub title:      Option<String>,
+	/// A link whose host could not say whether the file exists opened it: a
+	/// missing one is an error, not a new, empty file.
+	pub must_exist: bool,
 }
 
 /// Where a file block's view starts once its text is in
@@ -347,45 +350,48 @@ pub enum Start {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedFile {
 	/// The file's path on the block's host.
-	pub path:    String,
+	pub path:       String,
 	/// The mode's name ([`Mode::name`]).
-	pub mode:    String,
+	pub mode:       String,
 	/// Caret line (0-based).
 	#[serde(default)]
-	pub line:    u32,
+	pub line:       u32,
 	/// Caret column (0-based).
 	#[serde(default)]
-	pub col:     u32,
+	pub col:        u32,
 	/// The scroll anchor's line.
 	#[serde(default)]
-	pub top:     u32,
+	pub top:        u32,
 	/// The scroll anchor's column.
 	#[serde(default, skip_serializing_if = "is_zero")]
-	pub top_col: u32,
+	pub top_col:    u32,
 	/// The scroll anchor's distance below the viewport's top, px.
 	#[serde(default, skip_serializing_if = "is_origin")]
-	pub dy:      f32,
+	pub dy:         f32,
 	/// The selection's other end (line, column) when it is not a caret.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub sel:     Option<[u32; 2]>,
+	pub sel:        Option<[u32; 2]>,
 	/// Image zoom (`None`: fit).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub zoom:    Option<f32>,
+	pub zoom:       Option<f32>,
 	/// It is its tab's preview block.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub preview: bool,
+	pub preview:    bool,
 	/// A note's title, so every window names it before its text loads.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub title:   Option<String>,
+	pub title:      Option<String>,
 	/// Its text differs from the file (what `tern open --wait` tells a
 	/// discard from a save by).
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub dirty:   bool,
+	pub dirty:      bool,
 	/// A caret target (line and column, 0-based) every window adopting the
 	/// structure moves to once (`tern open FILE:LINE:COL`); windows never
 	/// publish one.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub goto:    Option<(u32, u32)>,
+	pub goto:       Option<(u32, u32)>,
+	/// A missing file is an error, not a new one ([`FileBlock::must_exist`]).
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub must_exist: bool,
 }
 
 impl FileBlock {
@@ -410,6 +416,7 @@ impl FileBlock {
 			focused_at: 0,
 			epoch: 0,
 			title: None,
+			must_exist: false,
 		}
 	}
 
@@ -431,19 +438,20 @@ impl FileBlock {
 	/// What the published structure keeps of it.
 	pub fn saved(&self) -> SavedFile {
 		SavedFile {
-			path:    self.file.path.to_string_lossy().into_owned(),
-			mode:    self.mode.name().to_owned(),
-			line:    self.view.line,
-			col:     self.view.col,
-			top:     self.view.top,
-			top_col: self.view.top_col,
-			dy:      self.view.dy,
-			sel:     self.view.sel.map(|(l, c)| [l, c]),
-			zoom:    self.view.zoom,
-			preview: self.preview,
-			title:   self.title.clone().filter(|_| self.is_note()),
-			dirty:   self.dirty,
-			goto:    None,
+			path:       self.file.path.to_string_lossy().into_owned(),
+			mode:       self.mode.name().to_owned(),
+			line:       self.view.line,
+			col:        self.view.col,
+			top:        self.view.top,
+			top_col:    self.view.top_col,
+			dy:         self.view.dy,
+			sel:        self.view.sel.map(|(l, c)| [l, c]),
+			zoom:       self.view.zoom,
+			preview:    self.preview,
+			title:      self.title.clone().filter(|_| self.is_note()),
+			dirty:      self.dirty,
+			goto:       None,
+			must_exist: self.must_exist,
 		}
 	}
 
@@ -500,6 +508,7 @@ impl FileBlock {
 		};
 		self.saved_view = true;
 		self.preview = saved.preview;
+		self.must_exist = saved.must_exist;
 	}
 
 	/// Where its view starts once the text is in: a caret target wins, then
@@ -547,6 +556,7 @@ impl FileBlock {
 		self.goto = None;
 		self.viewpoint = None;
 		self.heading = None;
+		self.must_exist = false;
 		self.epoch += 1;
 	}
 
@@ -1815,12 +1825,14 @@ mod tests {
 			zoom:    None,
 		};
 		block.preview = true;
+		block.must_exist = true;
 		let json = serde_json::to_string(&block.saved()).expect("serializes");
 		let back: SavedFile = serde_json::from_str(&json).expect("parses");
 		let restored = FileBlock::restore(hosts::LOCAL, &back);
 		assert_eq!(restored.mode, Mode::Source);
 		assert_eq!(restored.view, block.view);
 		assert!(restored.preview);
+		assert!(restored.must_exist, "another window makes no new file of it either");
 		assert_eq!(restored.kind, Kind::Markdown);
 	}
 

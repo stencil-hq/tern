@@ -1,0 +1,4 @@
+{"t": 1, "dir": "out", "verb": "q", "body": {"q": "hello", "v": [1], "app": "omp", "features": ["send"]}}
+{"t": 1, "dir": "out", "verb": "o", "body": {"id": "s:1", "mode": "inline", "title": "omp", "role": "omp.session"}}
+{"t": 2, "dir": "out", "verb": "f", "body": {"sf": "s:1", "s": 1, "ops": [["add", "main", "s:1", null, {"id": "main", "k": "col"}], ["add", "dock", "s:1", null, {"id": "dock", "k": "col"}], ["add", "layer", "s:1", null, {"id": "layer", "k": "col"}]]}}
+{"t": 3, "dir": "out", "verb": "f", "body": {"sf": "s:1", "s": 2, "ops": [["add", "a0", "main", null, {"id": "a0", "k": "col", "p": {"role": "omp.assistant"}, "c": [{"id": "a0.t", "k": "md", "p": {"text": "I checked the project:\n\n- goldens/missing-links.txt:3 is there\n- old/missing-links.txt:4 moved\n- src/no-such-file.rs:7 is gone"}}]}]]}}

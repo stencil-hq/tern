@@ -156,7 +156,7 @@ mod motion;
 mod queries;
 mod state;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod unfold;
 mod walk;
 
@@ -1055,13 +1055,20 @@ pub enum Output {
 		limit: Option<u64>,
 	},
 	/// Tell what `path` (as [`Output::ReadFile`] names files) is, under `id`
-	/// ([`View::file_stat`]): a link to it wears its icon
-	/// ([`crate::files`]).
+	/// ([`View::file_stat`]), and again whenever that changes, until
+	/// [`Output::Unstat`]: a link to it wears its icon, or is dimmed when
+	/// nothing is there ([`crate::files`]).
 	StatFile {
 		/// The request.
 		id:   ReadId,
 		/// The path.
 		path: String,
+	},
+	/// No link to stat `id`'s path is drawn any more: nothing further about it
+	/// needs telling.
+	Unstat {
+		/// The stat ([`Output::StatFile`]).
+		id: ReadId,
 	},
 	/// Look up commit `hash` (as [`Output::OpenCommit`] names commits) and
 	/// hand what it is back under `id` ([`View::commit_read`]): the hover
@@ -1126,8 +1133,10 @@ pub enum FileKind {
 	File,
 	/// A folder.
 	Dir,
-	/// Nothing there, or nothing the host can tell.
+	/// Nothing there.
 	Missing,
+	/// The host could not tell.
+	Unknown,
 }
 
 /// One image of an [`Output::Zoom`].

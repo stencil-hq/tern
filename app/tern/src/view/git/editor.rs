@@ -274,6 +274,10 @@ pub fn show_file(app: &mut Tern, id: u64, file: &Rc<FileDoc>) {
 			});
 		}
 	}
+	// Once the rows have their height: the line shows whole.
+	if fresh && let Some((line, col)) = crate::view::lost::landing(app, id, &file.path) {
+		goto(app, id, line, col);
+	}
 	status(app, id);
 	marks(app, id);
 }
@@ -330,6 +334,21 @@ fn position(app: &mut Tern, id: u64) -> Option<Position> {
 	let (ui, editor) = split(app, id)?;
 	let view = editor.view.filter(|_| editor.shows)?;
 	view.with(ui, |ui, v, doc| v.position(ui, doc?)).flatten()
+}
+
+/// Puts block `id`'s shown view at a line and column (both 0-based).
+fn goto(app: &mut Tern, id: u64, line: u32, col: u32) {
+	let Some((ui, editor)) = split(app, id) else {
+		return;
+	};
+	let Some(view) = editor.view.filter(|_| editor.shows) else {
+		return;
+	};
+	view.with(ui, |ui, v, doc| {
+		if let Some(doc) = doc {
+			v.goto(ui, doc, line, col);
+		}
+	});
 }
 
 /// Puts block `id`'s shown view back at `position`.

@@ -900,6 +900,17 @@ pub(crate) fn checked_out(repo: &Repo) -> Result<Vec<String>, GitError> {
 		.collect())
 }
 
+/// The folders `repo` is checked out in, the main worktree first: those still
+/// there, a bare repository left out.
+pub fn checkouts(repo: &Repo) -> Result<Vec<PathBuf>, GitError> {
+	let out = repo.git(&["worktree", "list", "--porcelain"])?;
+	Ok(parse_worktrees(&out)
+		.into_iter()
+		.filter(|w| !w.bare && !w.prunable && w.worktree.path.is_dir())
+		.map(|w| w.worktree.path)
+		.collect())
+}
+
 /// `path` with symlinks resolved (`/tmp` → `/private/tmp`), else as given.
 fn canonical(path: &Path) -> PathBuf {
 	fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())

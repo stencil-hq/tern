@@ -429,7 +429,7 @@ pub(super) fn bind_blocks(app: &mut Tern) {
 		let doc = if let Some(d) = files.doc_of(file) {
 			d.id
 		} else {
-			let doc = files.client.open(file, true);
+			let doc = files.client.open(file, !block.must_exist);
 			files.push_doc(Doc::new(doc, file.clone(), block.kind));
 			doc
 		};

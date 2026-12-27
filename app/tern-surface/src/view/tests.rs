@@ -54,7 +54,7 @@ impl Keyboard {
 }
 
 /// The host state of the tests' views.
-fn env(surfaces: &Surfaces, now: f64) -> Env<'_> {
+pub fn env(surfaces: &Surfaces, now: f64) -> Env<'_> {
 	Env {
 		surfaces,
 		dark: false,

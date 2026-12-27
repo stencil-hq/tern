@@ -280,6 +280,20 @@ impl ChatProps {
 	}
 }
 
+/// Whether the chat works on a turn: its dock holds the working row
+/// ([`Chat::Working`]).
+#[must_use]
+pub fn working(doc: &Document) -> bool {
+	let mut stack: Vec<_> = doc.get("dock").into_iter().collect();
+	while let Some(node) = stack.pop() {
+		if chat(node) == Some(Chat::Working) {
+			return true;
+		}
+		stack.extend(doc.children(node));
+	}
+	false
+}
+
 /// `node`'s chat part: its `chatPart`, else what its omp role means.
 ///
 /// A string `chatPart` decides alone: one naming no part makes the node no

@@ -191,6 +191,14 @@
 			height: 100%;
 		}
 	}
+	/* a link to a file that is not there (files.rs): its ink alone steps back; hovering brings it up, as
+	   it still opens */
+	.sf-region .sf-dead.sf-dead.sf-dead:not(:hover) {
+		&,
+		& * {
+			color: var(--t4);
+		}
+	}
 	/* a generic file or folder icon (files.rs mark_entry) before a link in a row, list item, tree row
 	   or table cell, or a location chip's file glyph (`src/foo.ts:42`), until the link wears its
 	   file's own; status icons stay */

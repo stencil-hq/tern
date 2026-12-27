@@ -8,7 +8,9 @@
 //! ([`surface_media::place`]; a `file://` URL as ⌘-click reads it), and goes
 //! back to the view that asked as UTF-8 text, or why not
 //! ([`View::file_read`]). A stat asks the hub what a link's path is, for the
-//! icon the link wears ([`View::file_stat`]).
+//! icon the link wears and to dim one that leads nowhere
+//! ([`View::file_stat`]). The hub then follows the path, so the view hears of
+//! a file that goes or comes back, until it drops the stat ([`unstat`]).
 //!
 //! [`Output::ReadFile`]: tern_surface::Output::ReadFile
 //! [`Output::StatFile`]: tern_surface::Output::StatFile
@@ -20,7 +22,10 @@ use stencil_term::SurfaceId;
 use tern_surface::{FileKind, ReadId};
 
 use super::{Tern, file, surface_media};
-use crate::{files::wire::EntryKind, session::file::FileRef};
+use crate::{
+	files::wire::{self, EntryKind},
+	session::file::FileRef,
+};
 
 /// What a read's fetch key starts with. A read goes under the pane that
 /// asked ([`file::fetch_bytes`] keeps answers only for blocks that are
@@ -35,6 +40,33 @@ pub struct SurfaceReads {
 	asked: Vec<Asked>,
 	/// The last fetch key given.
 	last:  u64,
+	/// The stats whose paths the views still draw links to.
+	stats: Vec<Stated>,
+}
+
+/// The most paths followed for one surface; more are only looked at once.
+const MAX_FOLLOWED: usize = 256;
+
+/// A stat a view wants to stay current.
+struct Stated {
+	pane:    u64,
+	surface: SurfaceId,
+	id:      ReadId,
+	/// The hub follows the path under this ticket, once it was looked at.
+	follow:  Option<u64>,
+	/// What the view was told last.
+	told:    Option<FileKind>,
+}
+
+/// What a hub's answer to a stat says: only a path it looked for and did not
+/// find is missing.
+const fn kind_of(stat: &Result<wire::Stat, wire::Error>) -> FileKind {
+	match stat {
+		Ok(wire::Stat { kind: EntryKind::Dir, .. }) => FileKind::Dir,
+		Ok(_) => FileKind::File,
+		Err(wire::Error::NotFound) => FileKind::Missing,
+		Err(_) => FileKind::Unknown,
+	}
 }
 
 /// A read under way: the fetch's key, surface `surface` of pane `pane` that
@@ -120,22 +152,82 @@ pub fn ask(
 /// Asks what `path` is for stat `id` of surface `surface` of pane `pane`.
 pub fn stat(app: &mut Tern, pane: u64, surface: SurfaceId, id: ReadId, path: &str) {
 	let Ok(file) = file_of(app, pane, path) else {
-		give_stat(app, pane, surface, id, FileKind::Missing, true);
+		give_stat(app, pane, surface, id, FileKind::Unknown, true);
 		return;
 	};
+	app.surface_reads
+		.stats
+		.push(Stated { pane, surface, id, follow: None, told: None });
 	// `file::poll` already runs one coalesced `app.render()` after draining all
 	// stat replies in the batch; avoid triggering a full `view_render` per
 	// reply.
 	submit(app, pane, surface, id, file, move |app, file| {
+		let asked = file.clone();
 		file::stat(app, file, move |app, stat| {
-			let kind = match stat.map(|s| s.kind) {
-				Ok(EntryKind::Dir) => FileKind::Dir,
-				Ok(EntryKind::File | EntryKind::Other) => FileKind::File,
-				Err(_) => FileKind::Missing,
+			let kind = kind_of(&stat);
+			let stats = &mut app.surface_reads.stats;
+			let of = |s: &&Stated| s.pane == pane && s.surface == surface;
+			let room = stats
+				.iter()
+				.filter(of)
+				.filter(|s| s.follow.is_some())
+				.count()
+				< MAX_FOLLOWED;
+			let Some(stated) = stats.iter_mut().find(|s| s.id == id) else {
+				return;
 			};
+			stated.told = Some(kind);
+			if room {
+				let ticket = file::follow_path(app, &asked);
+				if let Some(stated) = app.surface_reads.stats.iter_mut().find(|s| s.id == id) {
+					stated.follow = Some(ticket);
+				}
+			}
 			give_stat(app, pane, surface, id, kind, false);
 		});
 	});
+}
+
+/// The view draws no link to stat `id`'s path any more.
+pub fn unstat(app: &mut Tern, id: ReadId) {
+	drop_stats(app, |s| s.id == id);
+}
+
+/// Surface `surface` of pane `pane` is gone, and its links with it.
+pub fn forget(app: &mut Tern, pane: u64, surface: SurfaceId) {
+	drop_stats(app, |s| s.pane == pane && s.surface == surface);
+}
+
+fn drop_stats(app: &mut Tern, gone: impl Fn(&Stated) -> bool) {
+	let dropped: Vec<Stated> = app
+		.surface_reads
+		.stats
+		.extract_if(.., |s| gone(s))
+		.collect();
+	for ticket in dropped.into_iter().filter_map(|s| s.follow) {
+		file::unfollow_path(app, ticket);
+	}
+}
+
+/// Takes what the path followed under `ticket` is now: whether a view heard
+/// something new; `None` when nothing of a surface follows it.
+pub fn followed(
+	app: &mut Tern,
+	ticket: u64,
+	stat: &Result<wire::Stat, wire::Error>,
+) -> Option<bool> {
+	let stated = app
+		.surface_reads
+		.stats
+		.iter_mut()
+		.find(|s| s.follow == Some(ticket))?;
+	let kind = kind_of(stat);
+	if stated.told.replace(kind) == Some(kind) {
+		return Some(false);
+	}
+	let (pane, surface, id) = (stated.pane, stated.surface, stated.id);
+	give_stat(app, pane, surface, id, kind, false);
+	Some(true)
 }
 
 /// Hands stat `id`'s answer to surface `surface` of pane `pane`, when its
@@ -164,6 +256,16 @@ pub const fn settled(app: &Tern) -> bool {
 
 /// Gives the views the reads that ended.
 pub fn poll(app: &mut Tern) {
+	let shut: Vec<u64> = app
+		.surface_reads
+		.stats
+		.iter()
+		.map(|s| s.pane)
+		.filter(|&pane| app.session.pane(pane).is_none())
+		.collect();
+	if !shut.is_empty() {
+		drop_stats(app, |s| shut.contains(&s.pane));
+	}
 	// A closed pane's reads end unanswered: their views went with it.
 	let Tern { session, surface_reads, .. } = &mut *app;
 	surface_reads
@@ -240,6 +342,64 @@ mod tests {
 			assert_eq!(file.host, 3);
 			assert_eq!(file.path, Path::new(expected));
 		}
+	}
+
+	/// The chat standing in for the session's becomes a page of its own when
+	/// that one ends: another view draws it, and what the first one's links
+	/// asked about ends with it.
+	#[test]
+	fn a_view_mounted_anew_takes_over_what_its_links_ask_about() {
+		use serde_json::{Value, json};
+		use stencil_window::Doc as _;
+
+		use crate::{
+			session::{Session, tests::heard_pane},
+			settings::Settings,
+			view::Tern,
+		};
+
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().unwrap();
+		let (_inbox, _written) = heard_pane(&mut app.session, pane);
+		let mut show = |messages: &[(&str, Value)]| {
+			let term = app.session.pane_mut(pane).unwrap().term.as_mut().unwrap();
+			for (verb, body) in messages {
+				term
+					.screen_mut()
+					.feed(format!("\x1b_tsp;{verb};{body}\x1b\\").as_bytes());
+			}
+			for _ in 0..4 {
+				app.render();
+				let now = app.ui.now + 16.0;
+				app.tick(now);
+				stencil_window::update(&mut app, now);
+				app.drain_deferred();
+			}
+			let mut ids: Vec<_> = app.surface_reads.stats.iter().map(|s| s.id).collect();
+			ids.sort_unstable_by_key(|id| format!("{id:?}"));
+			ids
+		};
+		let frame = |sf: &str| {
+			let link = |id: &str| json!({"id": id, "k": "text", "p": {"spans": [{"t": id, "href": format!("src/{id}.rs")}]}});
+			let dock =
+				json!({"id": "dock", "k": "col", "c": [{"id": "d", "k": "text", "p": {"text": "d"}}]});
+			json!({"sf": sf, "s": 1, "ops": [
+				["add", "main", sf, null, {"id": "main", "k": "col", "c": [link("a"), link("b")]}],
+				["add", "dock", sf, null, dock],
+			]})
+		};
+		let first = show(&[
+			("o", json!({"id": "s:1", "mode": "inline", "role": "omp.session"})),
+			("o", json!({"id": "s:2", "mode": "screen", "inline": true, "role": "omp.session"})),
+			("f", frame("s:2")),
+		]);
+		assert_eq!(first.len(), 2, "a path each");
+		let then = show(&[("x", json!({"id": "s:1"}))]);
+		assert_eq!(then.len(), 2, "only the new view's");
+		assert!(then.iter().all(|id| !first.contains(id)), "another view asks");
 	}
 
 	#[cfg(unix)]

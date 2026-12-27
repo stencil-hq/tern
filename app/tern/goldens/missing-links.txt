@@ -1,0 +1,9 @@
+# Links to files that are not there are dimmed in a chat; one whose file is
+# there wears its icon.
+size 1100 700
+ready
+surface-play "goldens/fixtures/missing-links.jsonl"
+wait 900
+move 900 600
+wait 200
+shot missing-links

@@ -603,6 +603,35 @@ fn a_watched_binary_hears_every_rewrite_until_it_closes() {
 	assert!(after.is_empty(), "{after:?}");
 }
 
+#[test]
+fn a_path_below_a_file_is_not_there() {
+	let dir = tempfile::tempdir().unwrap();
+	std::fs::write(dir.path().join("tools"), "a file now").unwrap();
+	let hub = Arc::new(Hub::start(None).unwrap());
+	let mut files = Files::new();
+	files.in_process(LOCAL, &hub);
+	let file = FileRef::local(dir.path().join("tools/run.sh"));
+	let mut heard = Vec::new();
+	let asked = files.stat(&file);
+	wait(
+		&mut files,
+		&mut heard,
+		|e| matches!(e, FileEvent::Stat { ticket, .. } if *ticket == asked),
+	);
+	let followed = files.follow(&file);
+	wait(
+		&mut files,
+		&mut heard,
+		|e| matches!(e, FileEvent::Watched { doc, .. } if *doc == followed),
+	);
+	for event in &heard {
+		let (FileEvent::Stat { stat, .. } | FileEvent::Watched { stat, .. }) = event else {
+			panic!("only what was asked is heard: {event:?}");
+		};
+		assert_eq!(stat.as_ref().err(), Some(&Error::NotFound));
+	}
+}
+
 /// Polls `files` into `heard` until an event `done` accepts arrives.
 fn wait(files: &mut Files, heard: &mut Vec<FileEvent>, done: impl Fn(&FileEvent) -> bool) {
 	let start = Instant::now();

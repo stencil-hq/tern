@@ -29,6 +29,8 @@ mod i18n;
 pub mod index;
 pub mod kind;
 pub mod listing;
+#[cfg(native)]
+pub mod locate;
 pub mod matcher;
 pub mod model;
 pub mod ops;

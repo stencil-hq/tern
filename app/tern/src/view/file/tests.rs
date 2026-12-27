@@ -1586,6 +1586,22 @@ fn saving_a_new_file_on_close_writes_it_before_the_block_closes() {
 	assert_eq!(std::fs::read_to_string(&path).expect("the new file"), "fresh\n");
 }
 
+/// A click on a link never makes a file: only opening one on purpose does.
+#[test]
+fn a_file_link_to_nothing_opens_no_empty_file() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, block) = window_on(&hub(), dir.path());
+	let file = FileRef::local(
+		dir.path()
+			.canonicalize()
+			.expect("canonical")
+			.join("gone.rs"),
+	);
+	let url = stencil_os::path::file_url(&file.path).expect("url");
+	crate::view::follow_link(&mut app, block, &url, stencil_ui::Modifiers::default(), true);
+	assert!(app.session.blocks_showing(&file).is_empty());
+}
+
 /// A note's `note:` name has no extension to sniff: it stays Markdown,
 /// rendered, once its text loads.
 #[test]

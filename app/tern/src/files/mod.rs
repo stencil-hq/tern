@@ -27,6 +27,8 @@ pub mod hub;
 #[cfg(native)]
 mod journal;
 #[cfg(native)]
+mod locate;
+#[cfg(native)]
 pub(crate) mod lsp;
 #[cfg(all(test, native))]
 pub(crate) mod tests;

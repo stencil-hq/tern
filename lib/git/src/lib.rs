@@ -37,6 +37,8 @@ pub mod diff;
 #[cfg(desktop)]
 pub mod fastforward;
 #[cfg(desktop)]
+pub mod fate;
+#[cfg(desktop)]
 pub mod fixture;
 pub mod forge;
 pub mod formatting;

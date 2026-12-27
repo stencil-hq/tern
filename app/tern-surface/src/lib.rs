@@ -61,7 +61,7 @@
 //!         | Output::Model { .. } => { /* host UI */ },
 //!     }
 //! }
-//! for out in view.unmount(ui) { /* the `Output::Unmedia` of the slots still shown */ }
+//! for out in view.unmount(ui) { /* the `Output::Unmedia` and `Output::Unstat` still due */ }
 //! ```
 //!
 //! Module map: [`view`] (sync, events, virtualization of `main`), [`kinds`]

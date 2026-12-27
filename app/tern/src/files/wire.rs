@@ -239,6 +239,17 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+	/// Why a look at what a path is failed: below something that is no folder
+	/// there is nothing either.
+	pub fn of_stat(error: std::io::Error) -> Self {
+		match error.kind() {
+			std::io::ErrorKind::NotADirectory => Self::NotFound,
+			_ => error.into(),
+		}
+	}
+}
+
 impl From<std::io::Error> for Error {
 	fn from(error: std::io::Error) -> Self {
 		match error.kind() {
@@ -530,6 +541,58 @@ pub enum Request {
 		/// The query id.
 		id: u64,
 	},
+	/// Look for the file a link names that is not at `path`
+	/// ([`Reply::Located`]); a newer one of the connection ends the one
+	/// before.
+	Locate {
+		/// The window's id for the answer.
+		id:      u64,
+		/// The folder the link was followed from, absolute or `~`/`~/…`.
+		dir:     String,
+		/// Where the link leads, absolute or `~`/`~/…`.
+		path:    String,
+		/// The path as the link writes it, which may start at the project's
+		/// root.
+		written: String,
+	},
+	/// Stop [`Request::Locate`] `id`.
+	EndLocate {
+		/// The request's id.
+		id: u64,
+	},
+}
+
+/// A file with the name [`Request::Locate`] looks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Near {
+	/// Its absolute path.
+	pub path: String,
+	/// The checkout it is in.
+	pub root: String,
+}
+
+/// The last version of a deleted file, in its repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastVersion {
+	/// The repository's checkout.
+	pub root: String,
+	/// The file's path below it, `/`-separated.
+	pub path: String,
+	/// The commit that holds it.
+	pub rev:  String,
+}
+
+/// Where a file a link names may be instead ([`Reply::Located`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Located {
+	/// The project looked in first.
+	pub root:    String,
+	/// The files found, best first.
+	pub near:    Vec<Near>,
+	/// The search ended at a bound before it saw every file.
+	pub capped:  bool,
+	/// Its last version, when git shows it was deleted.
+	pub deleted: Option<LastVersion>,
 }
 
 /// What a file hub tells a window.
@@ -751,6 +814,13 @@ pub enum Reply {
 		/// Whether indexing finished.
 		done:    bool,
 	},
+	/// Answer to [`Request::Locate`] `id`.
+	Located {
+		/// The request id.
+		id:    u64,
+		/// What was found.
+		found: Located,
+	},
 }
 
 impl From<&Request> for pb::Request {
@@ -851,6 +921,13 @@ impl From<&Request> for pb::Request {
 			Request::EndWorkspaceSymbols { id } => {
 				Kind::EndWorkspaceSymbols(w::EndWorkspaceSymbols { id: *id })
 			},
+			Request::Locate { id, dir, path, written } => Kind::Locate(w::Locate {
+				id:      *id,
+				dir:     dir.clone(),
+				path:    path.clone(),
+				written: written.clone(),
+			}),
+			Request::EndLocate { id } => Kind::EndLocate(w::EndLocate { id: *id }),
 		};
 		Self { kind: Some(kind) }
 	}
@@ -937,6 +1014,10 @@ impl TryFrom<pb::Request> for Request {
 				Self::WorkspaceSymbols { id: m.id, dir: m.dir, query: m.query, limit: m.limit }
 			},
 			Kind::EndWorkspaceSymbols(m) => Self::EndWorkspaceSymbols { id: m.id },
+			Kind::Locate(m) => {
+				Self::Locate { id: m.id, dir: m.dir, path: m.path, written: m.written }
+			},
+			Kind::EndLocate(m) => Self::EndLocate { id: m.id },
 		})
 	}
 }
@@ -1084,6 +1165,21 @@ impl From<&Reply> for pb::Reply {
 					done:    *done,
 				})
 			},
+			Reply::Located { id, found } => Kind::Located(w::Located {
+				id:      *id,
+				root:    found.root.clone(),
+				near:    found
+					.near
+					.iter()
+					.map(|n| pb::Near { path: n.path.clone(), root: n.root.clone() })
+					.collect(),
+				capped:  found.capped,
+				deleted: found.deleted.as_ref().map(|d| pb::LastVersion {
+					root: d.root.clone(),
+					path: d.path.clone(),
+					rev:  d.rev.clone(),
+				}),
+			}),
 		};
 		Self { kind: Some(kind) }
 	}
@@ -1228,6 +1324,21 @@ impl TryFrom<pb::Reply> for Reply {
 					.map(symbols::WorkspaceSymbol::from)
 					.collect(),
 				done:    m.done,
+			},
+			Kind::Located(m) => Self::Located {
+				id:    m.id,
+				found: Located {
+					root:    m.root,
+					near:    m
+						.near
+						.into_iter()
+						.map(|n| Near { path: n.path, root: n.root })
+						.collect(),
+					capped:  m.capped,
+					deleted: m
+						.deleted
+						.map(|d| LastVersion { root: d.root, path: d.path, rev: d.rev }),
+				},
 			},
 		})
 	}
@@ -1698,6 +1809,13 @@ mod tests {
 			},
 			Request::Bytes { id: 6, path: String::from("/b"), offset: 7, len: 8 },
 			Request::Thumbnail { id: 25, path: String::from("~/movie.mp4") },
+			Request::Locate {
+				id:      26,
+				dir:     String::from("~/proj/docs"),
+				path:    String::from("~/proj/docs/src/a.rs"),
+				written: String::from("src/a.rs"),
+			},
+			Request::EndLocate { id: 26 },
 			Request::Edit { handle: 9, base: 10, seq: 11, changes: change(20, 3..7, "✓ new") },
 			Request::Save {
 				handle:      12,
@@ -1959,6 +2077,22 @@ mod tests {
 					score:  142,
 				}],
 				done:    true,
+			},
+			Reply::Located {
+				id:    36,
+				found: Located {
+					root:    String::from("/w/proj"),
+					near:    vec![Near {
+						path: String::from("/w/proj-b/src/a.rs"),
+						root: String::from("/w/proj-b"),
+					}],
+					capped:  true,
+					deleted: Some(LastVersion {
+						root: String::from("/w/proj"),
+						path: String::from("src/a.rs"),
+						rev:  String::from("0a1b2c"),
+					}),
+				},
 			},
 		];
 		for reply in replies {

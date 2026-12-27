@@ -59,7 +59,7 @@ use stencil_ui::{
 
 use super::{
 	Tern,
-	file::{self, FileRef, Open, Where},
+	file::{FileRef, Where},
 	phone,
 	services::Capability,
 };
@@ -125,9 +125,11 @@ struct PendingOpen {
 }
 
 struct Destination {
-	file: FileRef,
-	line: Option<u32>,
-	col:  Option<u32>,
+	file:    FileRef,
+	/// The path as the output wrote it.
+	written: String,
+	line:    Option<u32>,
+	col:     Option<u32>,
 }
 
 /// A link the phone marks: a path that exists or a URL ([`held`]).
@@ -417,8 +419,7 @@ fn answered(app: &mut Tern) {
 		&& app.session.pane(open.pane).is_some()
 	{
 		if let Some(kind) = open.resolve(&app.links.exists) {
-			let Destination { file, line, col } = open.path;
-			open_path(app, open.pane, file, (line, col), kind, open.beside);
+			open_path(app, open.pane, open.path, kind, open.beside);
 		} else {
 			app.links.armed = Some(open);
 		}
@@ -448,11 +449,16 @@ fn press(app: &mut Tern, over: Over, button: PointerButton, mods: Modifiers, cli
 	if t.pane != Some(over.pane) {
 		return;
 	}
-	let file = FileRef { host: t.host, path: t.path.clone() };
-	let (line, col) = (t.line, t.col);
+	let path = Destination {
+		file:    FileRef { host: t.host, path: t.path.clone() },
+		// [`find`] read the target's last.
+		written: links.written.clone(),
+		line:    t.line,
+		col:     t.col,
+	};
 	app.links.armed = None;
-	if let Some(kind) = app.links.exists.get(file.host, &file.path) {
-		open_path(app, over.pane, file, (line, col), kind, mods.alt);
+	if let Some(kind) = kind(app, &path.file) {
+		open_path(app, over.pane, path, kind, mods.alt);
 		return;
 	}
 	// Both requests share the click deadline. Ask in parallel, but
@@ -460,8 +466,8 @@ fn press(app: &mut Tern, over: Over, button: PointerButton, mods: Modifiers, cli
 	let fallback = app.links.target.token.and_then(|i| {
 		let row = app.ui.state::<Row>(over.body)?;
 		let cwd = &app.session.pane(over.pane)?.dir.path;
-		let home = host_home(file.host, &mut app.links.home);
-		row.destination(i, file.host, cwd, home, &mut app.links.written)
+		let home = host_home(path.file.host, &mut app.links.home);
+		row.destination(i, path.file.host, cwd, home, &mut app.links.written)
 	});
 	if let Some(token) = &fallback {
 		let file = &token.file;
@@ -472,39 +478,27 @@ fn press(app: &mut Tern, over: Over, button: PointerButton, mods: Modifiers, cli
 	app.links.armed = Some(PendingOpen {
 		until: app.ui.now + ARM_MS,
 		pane: over.pane,
-		path: Destination { file, line, col },
+		path,
 		fallback,
 		beside: mods.alt,
 	});
 }
 
-/// Opens `file`, linked in pane `pane`, as ⌘-click does: a file in a file
-/// block at the line and column given (`beside`: a split beside the pane),
-/// a directory in the Files pane.
-pub(super) fn open_path(
-	app: &mut Tern,
-	pane: u64,
-	file: FileRef,
-	(line, col): (Option<u32>, Option<u32>),
-	kind: Kind,
-	beside: bool,
-) {
-	match kind {
-		Kind::File => {
-			app.session.focus(pane);
-			// A plugin may handle the open without rendering the focus change.
-			app.edited();
-			let how = if beside {
-				Where::Beside
-			} else {
-				Where::Default
-			};
-			let open = Open { file, line, col, how };
-			file::open_from(app, open, crate::plugins::Origin::Link);
-		},
-		Kind::Dir => super::files::open_dir(app, &file),
-		Kind::Missing => {},
+/// Follows path `to`, ⌘-clicked in pane `pane` (`beside`: a file opens in a
+/// split beside the pane), unless it was no link: `kind` says it names
+/// nothing. That may be old news, so the file is looked at again
+/// ([`super::lost::follow`]).
+fn open_path(app: &mut Tern, pane: u64, to: Destination, kind: Kind, beside: bool) {
+	if kind == Kind::Missing {
+		return;
 	}
+	let how = if beside {
+		Where::Beside
+	} else {
+		Where::Default
+	};
+	let Destination { file, written, line, col } = to;
+	super::lost::follow(app, pane, super::lost::Link { file, written, line, col }, how, true);
 }
 
 fn underline(ui: &mut Document, body: NodeId, active: bool) {
@@ -665,7 +659,12 @@ impl Row {
 		written.clear();
 		written.extend(&self.chars[token.path]);
 		pathlink::resolve_in(&mut path, host, written, cwd, home);
-		Some(Destination { file: FileRef { host, path }, line: token.line, col: token.col })
+		Some(Destination {
+			file:    FileRef { host, path },
+			written: written.clone(),
+			line:    token.line,
+			col:     token.col,
+		})
 	}
 }
 
@@ -1316,13 +1315,19 @@ fn tap(app: &mut Tern, pane: u64, x: f32, y: f32) {
 	open_link(app, pane, &link);
 }
 
-/// Opens `link`, marked in pane `pane`: a path as ⌘-click does, a URL as
-/// the grid does (an OSC 8 one after [`super::ask::hyperlink`]).
+/// Opens `link`, marked in pane `pane`: a path as ⌘-click does (looked at
+/// first, as it may have gone since it was marked), a URL as the grid does
+/// (an OSC 8 one after [`super::ask::hyperlink`]).
 pub(super) fn open_link(app: &mut Tern, pane: u64, link: &Link) {
 	match link {
-		Link::Path { file, line, col, .. } => {
-			let kind = kind(app, file).unwrap_or(Kind::File);
-			open_path(app, pane, file.clone(), (*line, *col), kind, false);
+		Link::Path { file, written, line, col } => {
+			let link = super::lost::Link {
+				file:    file.clone(),
+				written: written.clone(),
+				line:    *line,
+				col:     *col,
+			};
+			super::lost::follow(app, pane, link, Where::Default, true);
 		},
 		Link::Url { url, hyperlink: true } => {
 			super::open_hyperlink(app, pane, url, Modifiers::default())
@@ -1403,6 +1408,42 @@ mod tests {
 		out
 	}
 
+	#[cfg(unix)]
+	#[test]
+	fn a_marked_file_that_went_since_is_looked_for() {
+		use std::time::{Duration, Instant};
+
+		type Follow = fn(&mut Tern, u64, Destination);
+		let tapped: Follow = |app, pane, to| {
+			let Destination { file, written, line, col } = to;
+			open_link(app, pane, &Link::Path { file, written, line, col });
+		};
+		let clicked: Follow = |app, pane, to| {
+			let kind = kind(app, &to.file).expect("known");
+			open_path(app, pane, to, kind, false);
+		};
+		for follow in [tapped, clicked] {
+			let (dir, mut app) = super::super::lost::tests::tern();
+			let path = dir.path().join("src/a.rs");
+			app.links.exists.start(stencil_thread::Wake::Noop);
+			app.links.exists.ask(hosts::LOCAL, &path, |_| 0);
+			let deadline = Instant::now() + Duration::from_secs(10);
+			while !app.links.exists.poll() {
+				assert!(Instant::now() < deadline, "no answer");
+				std::thread::sleep(Duration::from_millis(1));
+			}
+			let file = FileRef { host: hosts::LOCAL, path };
+			assert_eq!(kind(&app, &file), Some(Kind::File));
+			std::fs::remove_file(&file.path).expect("the file");
+			let pane = app.session.focused().expect("a pane").id;
+			let written = String::from("src/a.rs");
+			follow(&mut app, pane, Destination { file: file.clone(), written, line: None, col: None });
+			assert!(app.session.blocks_showing(&file).is_empty(), "no new file in its place");
+			let looked = app.lost.link.as_ref().map(|link| link.written.as_str());
+			assert_eq!(looked, Some("src/a.rs"));
+		}
+	}
+
 	#[test]
 	fn quoted_diagnostic_falls_back_on_desktop_and_phone() {
 		let message = r#"error: "cannot open ./src/main.rs""#;
@@ -1428,9 +1469,10 @@ mod tests {
 			pane:     1,
 			beside:   false,
 			path:     Destination {
-				file: FileRef { host, path: target.path.clone() },
-				line: wide.line,
-				col:  wide.col,
+				file:    FileRef { host, path: target.path.clone() },
+				written: String::new(),
+				line:    wide.line,
+				col:     wide.col,
 			},
 			fallback: row.destination(target.token.unwrap(), host, cwd, cwd, &mut written),
 		};

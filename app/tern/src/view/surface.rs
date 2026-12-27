@@ -34,7 +34,8 @@
 //! view's [`Output::Media`] and [`Output::Unmedia`] go there as
 //! [`Ask::Media`] and [`Ask::Unmedia`], those of a view unmounted when its
 //! surface goes or changes mode included, and a surface that goes is
-//! [`Ask::Gone`]. Thumbnail copies show the slots empty.
+//! [`Ask::Gone`]. A view unmounted also has the host stop following the paths
+//! its links name ([`Ask::Unstat`]). Thumbnail copies show the slots empty.
 //!
 //! Command blocks (`SurfaceMode::Block`) are closed, program-less surfaces:
 //! they mount in their anchor row's place like a closed inline surface, are
@@ -136,7 +137,7 @@ struct Mounted {
 	/// Views in thumbnails: the mirror and its view.
 	copies:    Vec<(NodeId, View)>,
 	/// Primary outputs queued before a hidden capture started, and the
-	/// media outputs of the capture ([`refresh_hidden`]). Capture-only
+	/// media and stat outputs of the capture ([`refresh_hidden`]). Capture-only
 	/// layout events are discarded, but earlier user actions are not.
 	held:      Vec<Output>,
 	/// A press on the prompt composer's Send ([`sends`]) made while the link
@@ -174,7 +175,7 @@ pub struct Views {
 	/// Continuous motion or pending fits from the last [`Views::tick`].
 	/// Frames drawn meanwhile run the app ([`Views::frame_pending`]).
 	stepping:      bool,
-	/// The media asks of views unmounted in [`Views::sync`] (their
+	/// The last asks of views unmounted in [`Views::sync`] (their
 	/// [`View::unmount`]), which the next [`Views::after_draw`] passes on
 	/// before the mounted views' own.
 	parted:        Vec<Ask>,
@@ -634,6 +635,9 @@ pub enum Ask {
 		/// The path, as a link names it.
 		path: String,
 	},
+	/// Stat `id`'s path is drawn by no link any more
+	/// ([`super::surface_read::unstat`]).
+	Unstat(tern_surface::ReadId),
 	/// Look up commit `hash` for lookup `id` of surface `key` of pane `pane`
 	/// ([`super::surface_commit::read`]).
 	ReadCommit {
@@ -881,14 +885,16 @@ fn sends(surfaces: &stencil_term::Surfaces, key: SurfaceId, event: &Value) -> bo
 			.is_some_and(|node| node.role() == Some("omp.composer.send"))
 }
 
-/// The ask of a media output of surface `key` of pane `pane`
-/// ([`Output::Media`], [`Output::Unmedia`]); `None` for any other output.
-fn media_ask(pane: u64, key: SurfaceId, out: Output) -> Option<Ask> {
+/// The ask of an output of surface `key` of pane `pane` that outlives its
+/// view ([`Output::Media`], [`Output::Unmedia`], [`Output::Unstat`]); `None`
+/// for any other output.
+fn lasting_ask(pane: u64, key: SurfaceId, out: Output) -> Option<Ask> {
 	match out {
 		Output::Media { node, el, path, rev, link } => {
 			Some(Ask::Media { pane, key, node, el, path, rev, link })
 		},
 		Output::Unmedia { node } => Some(Ask::Unmedia { pane, key, node }),
+		Output::Unstat { id } => Some(Ask::Unstat(id)),
 		_ => None,
 	}
 }
@@ -1106,13 +1112,13 @@ impl Views {
 				.is_none_or(|s| surfaces.covers(s) != m.cover)
 		}) {
 			let key = gone.key;
-			let unmedia = gone.view.unmount(ui);
+			let last = gone.view.unmount(ui);
 			self.parted.extend(
 				gone
 					.held
 					.into_iter()
-					.chain(unmedia)
-					.filter_map(|out| media_ask(pane.id, key, out)),
+					.chain(last)
+					.filter_map(|out| lasting_ask(pane.id, key, out)),
 			);
 			for (_, copy) in gone.copies {
 				// A copy's media slots stay empty: it tells the host nothing.
@@ -1281,7 +1287,7 @@ impl Views {
 			Some(doc.subtree_epoch(doc.get("dock")?))
 		});
 		ui.memo::<part::Chat, _>(grid.dock(), work, |ui, _| {
-			grid.set_live(ui, inline.is_some_and(|s| !s.is_hibernated() && working(s)));
+			grid.set_live(ui, inline.is_some_and(|s| !s.is_hibernated() && part::working(s.doc())));
 		});
 		// The IME composition in the grid's field draws in the edited view's
 		// focused editor, at the caret the field sits at ([`Self::place_caret`]).
@@ -1642,8 +1648,8 @@ impl Views {
 					},
 					Output::Stop(id) => asks.push(Ask::Stop { pane, key: m.key, id }),
 					Output::Forget(id) => asks.push(Ask::Forget { pane, key: m.key, id }),
-					out @ (Output::Media { .. } | Output::Unmedia { .. }) => {
-						asks.extend(media_ask(pane, m.key, out));
+					out @ (Output::Media { .. } | Output::Unmedia { .. } | Output::Unstat { .. }) => {
+						asks.extend(lasting_ask(pane, m.key, out));
 					},
 					Output::Menu { node, item, x, y, items, from } => {
 						asks.push(Ask::Menu { pane, key: m.key, node, item, x, y, items, from });
@@ -2066,20 +2072,20 @@ impl Views {
 
 	/// Unmounts every view of pane `pane` (a hibernated pane out of sight
 	/// lets its mirror go, [`crate::session::Session::evict_hibernated_pane`]):
-	/// their DOM, thumbnail copies and grid blocks go, their media asks and
+	/// their DOM, thumbnail copies and grid blocks go, their last asks and
 	/// [`Ask::Gone`] wait in [`Views::after_draw`]'s queue, and the grid
 	/// forgets the dock, cover and caret they placed. What the program was
 	/// told starts over with the views mounted next.
 	pub fn unmount_all(&mut self, ui: &mut Document, grid: &mut Grid, pane: u64) {
 		for gone in self.mounted.drain(..) {
 			let key = gone.key;
-			let unmedia = gone.view.unmount(ui);
+			let last = gone.view.unmount(ui);
 			self.parted.extend(
 				gone
 					.held
 					.into_iter()
-					.chain(unmedia)
-					.filter_map(|out| media_ask(pane, key, out)),
+					.chain(last)
+					.filter_map(|out| lasting_ask(pane, key, out)),
 			);
 			for (_, copy) in gone.copies {
 				drop(copy.unmount(ui));
@@ -2817,13 +2823,18 @@ pub fn refresh_hidden(
 	let ready = settled_hidden(ui, grid, views) && !changed;
 	for m in &mut views.mounted {
 		// This pass isn't the program's visible viewport or an input event,
-		// but the media viewers its slots need (or let go of) are real.
-		let media = m
-			.view
-			.take()
-			.into_iter()
-			.filter(|out| matches!(out, Output::Media { .. } | Output::Unmedia { .. }));
-		m.held.extend(media);
+		// but the media viewers its slots need (or let go of) are real, and
+		// so are the paths its links ask about, once each.
+		let real = m.view.take().into_iter().filter(|out| {
+			matches!(
+				out,
+				Output::Media { .. }
+					| Output::Unmedia { .. }
+					| Output::StatFile { .. }
+					| Output::Unstat { .. }
+			)
+		});
+		m.held.extend(real);
 	}
 	ready
 }
@@ -3418,6 +3429,7 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 			Ask::StatFile { pane, key, id, path } => {
 				super::surface_read::stat(app, pane, key, id, &path);
 			},
+			Ask::Unstat(id) => super::surface_read::unstat(app, id),
 			Ask::ReadCommit { pane, key, id, hash } => {
 				super::surface_commit::read(app, pane, key, id, hash);
 			},
@@ -3449,7 +3461,10 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 				surface_media::mount(app, pane, key, node, el, path, rev, link);
 			},
 			Ask::Unmedia { pane, key, node } => surface_media::unmount(app, pane, key, node),
-			Ask::Gone { pane, key } => surface_media::forget(app, pane, key),
+			Ask::Gone { pane, key } => {
+				surface_media::forget(app, pane, key);
+				super::surface_read::forget(app, pane, key);
+			},
 			Ask::Crashed { pane } => {
 				if app.session.focus_id() == Some(pane) {
 					super::stage::focus_grid(app);
@@ -3730,21 +3745,6 @@ fn editing_id(surfaces: &stencil_term::Surfaces) -> Option<SurfaceId> {
 	} else {
 		surfaces.live_id()
 	}
-}
-
-/// Whether the chat works on a turn: its dock holds the working row
-/// ([`part::Chat::Working`]), which the phone's back pill names the turn of
-/// ([`Grid::set_live`]).
-fn working(surface: &stencil_term::Surface) -> bool {
-	let doc = surface.doc();
-	let mut stack: Vec<_> = doc.get("dock").into_iter().collect();
-	while let Some(node) = stack.pop() {
-		if part::chat(node) == Some(part::Chat::Working) {
-			return true;
-		}
-		stack.extend(doc.children(node));
-	}
-	false
 }
 
 /// Every occurrence of `query` in the nodes of `term`'s inline surfaces

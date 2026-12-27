@@ -44,6 +44,8 @@ versions (`src/changelog.rs`).
 
 - Prompts queued by plugins could be sent to a different chat, or run at the shell, after the intended chat closed
 - An approval's Needs you card could offer a text reply instead of Allow and Deny until you switched panes
+- Links to missing files could open an empty new file, most often on remote hosts. They are now dimmed, and clicking one lists files with the same name or a deleted file's last version
+- Folder links on remote hosts showed an error instead of opening the folder
 
 #### Linux
 

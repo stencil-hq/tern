@@ -350,6 +350,23 @@ message Request {
   message EndWorkspaceSymbols {
     uint64 id = 1;
   }
+  // Look for the file a link names that is not at `path`: files with its
+  // name in the project's checkouts, and what git says became of it.
+  // Answered by `Reply.Located`. A newer one of the connection ends the one
+  // before.
+  message Locate {
+    uint64 id = 1;
+    // The folder the link was followed from: absolute, or `~`/`~/…`.
+    string dir = 2;
+    // Where the link leads: absolute, or `~`/`~/…`.
+    string path = 3;
+    // The path as the link writes it, which may start at the project's root.
+    string written = 4;
+  }
+  // Stop `Locate` `id`; nothing more is heard of it.
+  message EndLocate {
+    uint64 id = 1;
+  }
 
 
   oneof kind {
@@ -376,6 +393,8 @@ message Request {
     WorkspaceSymbols workspace_symbols = 21;
     EndWorkspaceSymbols end_workspace_symbols = 22;
     Thumbnail thumbnail = 23;
+    Locate locate = 24;
+    EndLocate end_locate = 25;
   }
 }
 
@@ -394,6 +413,24 @@ message Stat {
   sint64 mtime = 3;
   // This user may not write it.
   bool read_only = 4;
+}
+
+// A file with the name `Request.Locate` looks for.
+message Near {
+  // Its absolute path.
+  string path = 1;
+  // The checkout it is in.
+  string root = 2;
+}
+
+// The last version of a deleted file, in its repository.
+message LastVersion {
+  // The repository's checkout.
+  string root = 1;
+  // The file's path below it, `/`-separated.
+  string path = 2;
+  // The commit that holds it.
+  string rev = 3;
 }
 
 // What a file hub tells a window.
@@ -585,6 +622,18 @@ message Reply {
     repeated WorkspaceSymbol symbols = 3;
     bool done = 4;
   }
+  // Answer to `Request.Locate`.
+  message Located {
+    uint64 id = 1;
+    // The project looked in first.
+    string root = 2;
+    // The files found, best first.
+    repeated Near near = 3;
+    // The search ended at a bound before it saw every file.
+    bool capped = 4;
+    // Set when git shows the file was deleted.
+    LastVersion deleted = 5;
+  }
 
   oneof kind {
     Meta meta = 1;
@@ -606,5 +655,6 @@ message Reply {
     Replaced replaced = 17;
     Formatted formatted = 18;
     WorkspaceSymbols workspace_symbols = 19;
+    Located located = 20;
   }
 }

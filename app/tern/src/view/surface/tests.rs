@@ -259,6 +259,79 @@ fn a_chat_standing_in_takes_the_keys_from_the_cards_it_hides() {
 	}
 }
 
+/// What a chat's links ask about while it is drawn out of sight waits for the
+/// pane to show: its view asks once.
+#[test]
+fn a_hidden_chat_keeps_what_its_links_ask_about() {
+	use crate::{
+		session::{Session, tests::heard_pane},
+		settings::Settings,
+	};
+
+	fn refresh(app: &mut Tern, pane: u64) {
+		let cx = Cx::of(app, false);
+		let Tern { ui, stage, session, .. } = app;
+		let handle = stage.grid_handle(pane).expect("a grid");
+		let views = stage.surfaces_only_mut(pane).expect("views");
+		let p = session.pane_mut(pane).expect("the pane");
+		let label = p.label();
+		let me = PaneCx {
+			id:       pane,
+			dir:      p.dir.path.clone(),
+			focused:  false,
+			caption:  caption(p, &label),
+			place:    None,
+			run_code: false,
+			attach:   false,
+			profile:  "",
+			pull:     None,
+			git:      None,
+			checkout: false,
+		};
+		let term = p.term.as_mut().expect("a terminal");
+		handle.with_grid(ui, |grid, doc| refresh_hidden(doc, grid, views, term, &me, &cx));
+	}
+
+	/// A frame that draws `pane` out of sight, as the stage's warm-up does.
+	fn draw_hidden(app: &mut Tern, pane: u64) {
+		app.ui.begin_layout_batch();
+		app.ui.update(app.ui.now + 16.0);
+		stencil_ui::finish_layout_with(app, |app| &mut app.ui, |app| refresh(app, pane));
+	}
+
+	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	app.session.set_wake(stencil_thread::Wake::Noop);
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	let pane = app.session.focus_id().unwrap();
+	let (_inbox, _written) = heard_pane(&mut app.session, pane);
+	draw_frame(&mut app);
+	let feed = |app: &mut Tern, recording: &str| {
+		let bytes = replay(recording, None, None).unwrap();
+		let term = app.session.pane_mut(pane).unwrap().term.as_mut().unwrap();
+		term.screen_mut().feed(&bytes);
+	};
+	feed(&mut app, include_str!("../../../goldens/fixtures/missing-links.jsonl"));
+	draw_hidden(&mut app, pane);
+	let held = |app: &mut Tern| -> (usize, usize) {
+		let views = app.stage.surfaces_only_mut(pane).unwrap();
+		let outs = || views.mounted.iter().flat_map(|m| &m.held);
+		(
+			outs()
+				.filter(|o| matches!(o, Output::StatFile { .. }))
+				.count(),
+			outs()
+				.filter(|o| matches!(o, Output::Unstat { .. }))
+				.count(),
+		)
+	};
+	assert_eq!(held(&mut app), (3, 0), "a path each");
+	let gone = r#"{"t":4,"dir":"out","verb":"f","body":{"sf":"s:1","s":3,"ops":[["del","a0"]]}}"#;
+	feed(&mut app, gone);
+	draw_hidden(&mut app, pane);
+	assert_eq!(held(&mut app), (3, 3));
+}
+
 fn verbs(bytes: &[u8]) -> Vec<String> {
 	String::from_utf8_lossy(bytes)
 		.split("\x1b_tsp;")

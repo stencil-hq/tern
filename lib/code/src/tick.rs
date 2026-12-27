@@ -80,7 +80,7 @@ impl CodeView {
 		if let Some((at, y)) = place {
 			self.place(ui, doc, at, y);
 		}
-		let reveal = self.scroll.reveal_due.filter(|_| measured);
+		let reveal = self.scroll.reveal_due.filter(|_| measured && self.boxed());
 		if let Some(center) = reveal {
 			let head = self.sels.primary().head;
 			self.reveal(ui, doc, head, center);

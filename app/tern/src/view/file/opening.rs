@@ -11,7 +11,17 @@ use super::*;
 /// drop, a link, the system, `tern open`, a menu): the plugins'
 /// `tern.route.open` handlers decide first (a plugin block, a URL, another
 /// path, or nothing more), else [`open`].
-pub fn open_from(app: &mut Tern, mut open: Open, origin: plugins::Origin) -> Opened {
+pub fn open_from(app: &mut Tern, open: Open, origin: plugins::Origin) -> Opened {
+	open_routed(app, open, origin, false)
+}
+
+/// [`open_from`]; `must_exist` as for [`open_link`].
+fn open_routed(
+	app: &mut Tern,
+	mut open: Open,
+	origin: plugins::Origin,
+	must_exist: bool,
+) -> Opened {
 	open.file.path = resolve(app, &open.file);
 	// A file association asks to see the file, not for another copy of
 	// its tab. A different file still gets a tab of its own.
@@ -64,12 +74,41 @@ pub fn open_from(app: &mut Tern, mut open: Open, origin: plugins::Origin) -> Ope
 	// A glimpse from the Files pane, the palette or the like keeps showing
 	// the source; a link's shows the page as it always did.
 	let pages = origin == plugins::Origin::Link || open.how != Where::Glimpse;
-	open_resolved(app, open, pages).into()
+	open_resolved(app, open, pages, must_exist).into()
 }
 
-/// A link whose plugin route was already tried.
-pub(in crate::view) fn open_link(app: &mut Tern, open: Open) -> Option<u64> {
-	open_with_policy(app, open, true)
+/// Opens the file a followed link leads to (`routes`: the plugins'
+/// `tern.route.open` handlers decide first, [`open_from`]).
+///
+/// `must_exist`: its host could not say whether it exists, so a missing one
+/// shows an error rather than a new, empty file.
+pub(in crate::view) fn open_link(app: &mut Tern, open: Open, routes: bool, must_exist: bool) {
+	if routes {
+		open_routed(app, open, plugins::Origin::Link, must_exist);
+	} else {
+		open_with_policy(app, open, true, must_exist);
+	}
+}
+
+/// Lets the blocks links opened on `file` start it as a new one
+/// ([`FileBlock::must_exist`]): it is opened on purpose now.
+///
+/// [`FileBlock::must_exist`]: crate::session::file::FileBlock::must_exist
+fn allow_new(app: &mut Tern, file: &FileRef) {
+	let mut any = false;
+	for block in app.session.panes.iter_mut().filter_map(Pane::file_mut) {
+		if block.file == *file {
+			any |= std::mem::take(&mut block.must_exist);
+		}
+	}
+	let unread = app
+		.files
+		.doc_of(file)
+		.filter(|doc| any && doc.load != Load::Ready)
+		.map(|doc| doc.id);
+	if let Some(doc) = unread {
+		app.files.reopen(doc);
+	}
 }
 
 /// The `how` name (`req.how` of `tern.route.open`) of `how`.
@@ -92,16 +131,18 @@ pub(super) const fn how_name(how: Where) -> &'static str {
 /// when its host is not attached, or it is a directory, which the file
 /// tree shows instead).
 pub fn open(app: &mut Tern, open: Open) -> Option<u64> {
-	open_with_policy(app, open, false)
+	open_with_policy(app, open, false, false)
 }
 
 /// An open of this machine's file asked for while its daemon could still
 /// replace the launch's tabs ([`open_held`]).
 #[cfg(native)]
 pub struct Held {
-	open:  Open,
+	open:       Open,
 	/// An HTML file opens as a page ([`open_resolved`]).
-	pages: bool,
+	pages:      bool,
+	/// A missing file is an error ([`open_link`]).
+	must_exist: bool,
 }
 
 /// Opens what [`open_resolved`] held back, once this machine's daemon
@@ -112,22 +153,22 @@ pub fn open_held(app: &mut Tern) {
 	if app.daemon_ux.files.is_empty() || !app.session.local_settled() {
 		return;
 	}
-	for Held { open, pages } in std::mem::take(&mut app.daemon_ux.files) {
-		open_resolved(app, open, pages);
+	for Held { open, pages, must_exist } in std::mem::take(&mut app.daemon_ux.files) {
+		open_resolved(app, open, pages, must_exist);
 	}
 }
 
-fn open_with_policy(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
+fn open_with_policy(app: &mut Tern, mut open: Open, pages: bool, must_exist: bool) -> Option<u64> {
 	open.file.path = resolve(app, &open.file);
-	open_resolved(app, open, pages)
+	open_resolved(app, open, pages, must_exist)
 }
 
-fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
+fn open_resolved(app: &mut Tern, mut open: Open, pages: bool, must_exist: bool) -> Option<u64> {
 	// Every way of opening ends here: the system's (`--open-file`, Finder)
 	// come before the first frame.
 	#[cfg(native)]
 	if open.file.host == crate::session::hosts::LOCAL && app.session.opening_daemon() {
-		app.daemon_ux.files.push(Held { open, pages });
+		app.daemon_ux.files.push(Held { open, pages, must_exist });
 		return None;
 	}
 	let _span = tracing::debug_span!("file_open", path = %open.file.path.display()).entered();
@@ -174,7 +215,16 @@ fn open_resolved(app: &mut Tern, mut open: Open, pages: bool) -> Option<u64> {
 	// files.
 	nav::record_current(app);
 	let origin = crate::view::profiler::origin(app);
+	if !must_exist {
+		allow_new(app, &open.file);
+	}
 	let opened = app.session.open_file(&open)?;
+	if must_exist
+		&& opened.fresh
+		&& let Some(block) = app.session.pane_mut(opened.id).and_then(Pane::file_mut)
+	{
+		block.must_exist = true;
+	}
 	if !open.file.is_note() && (opened.fresh || app.files.routes.contains_key(&opened.id)) {
 		let epoch = app.session.pane(opened.id)?.file()?.epoch;
 		let reading = app
@@ -317,7 +367,7 @@ pub(super) fn inspect_routes(app: &mut Tern) {
 				let file = block.file.clone();
 				let head = match read.as_ref() {
 					Ok((bytes, _)) => Some(bytes.as_slice()),
-					Err(wire::Error::NotFound) => None,
+					Err(wire::Error::NotFound) if !block.must_exist => None,
 					Err(_) => return, // the normal file load will show the host's error
 				};
 				bind_target(app, id, file, r, head);

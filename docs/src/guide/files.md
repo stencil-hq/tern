@@ -60,7 +60,11 @@ A file block is an editor. Open one with:
   current folder…** in the palette, opens the same bar over that one folder
   rather than its whole project. A chip before the query names the folder;
   its × searches the whole project again.
-- A file link in terminal output, or the Files pane.
+- A file link in terminal output or an agent chat, or the Files pane. When the
+  file is not there, Tern lists files with the same name in the project and its
+  other worktrees; choose one to open it at the link's line. For a file deleted
+  in git, the list also offers its last version, read-only. Links to missing
+  files are dimmed in chats.
 - `tern open PATH[:LINE[:COL]]` from a shell in Tern; `--split right`,
   `--split down`, `--tab` and `--preview` choose where it opens.
 

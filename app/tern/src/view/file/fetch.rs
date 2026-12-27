@@ -371,6 +371,40 @@ pub fn stat(
 	let ticket = app.files.client.stat(file);
 	let reply: StatReply = Box::new(reply);
 	app.files.stats.push((ticket, reply));
+	// One that fails at once (the host's link is down) is heard on the next
+	// poll.
+	app.files.waker.wake();
+}
+
+/// Follows what `file` is on disk; its hub's answers reach
+/// [`crate::view::surface_read::followed`] under the ticket.
+pub(in crate::view) fn follow_path(app: &mut Tern, file: &FileRef) -> u64 {
+	app.files.client.follow(file)
+}
+
+/// Ends [`follow_path`] `ticket`.
+pub(in crate::view) fn unfollow_path(app: &mut Tern, ticket: u64) {
+	app.files.client.close(ticket);
+}
+
+/// Has `host`'s hub look for the missing file at `path`
+/// ([`client::Files::locate`]); [`crate::view::lost::answer`] gets the answer.
+pub(in crate::view) fn locate(
+	app: &mut Tern,
+	host: HostId,
+	dir: &Path,
+	path: &Path,
+	written: String,
+) -> Option<u64> {
+	let ticket = app.files.client.locate(host, dir, path, written);
+	// A look that fails at once is heard on the next poll.
+	app.files.waker.wake();
+	ticket
+}
+
+/// Stops [`locate`] `ticket`.
+pub(in crate::view) fn end_locate(app: &mut Tern, ticket: u64) {
+	app.files.client.end_locate(ticket);
 }
 
 /// Finds `query` in the project holding `dir` on `host` through its hub

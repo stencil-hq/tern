@@ -119,6 +119,7 @@ pub(crate) mod keymap;
 pub(crate) mod keys;
 pub mod lightbox;
 pub mod link;
+pub mod lost;
 #[cfg(desktop)]
 pub mod managed;
 #[cfg(desktop)]
@@ -579,6 +580,8 @@ pub struct Tern {
 	pub surface_media:        surface_media::SurfaceMedia,
 	/// The file reads surface views asked for.
 	pub surface_reads:        surface_read::SurfaceReads,
+	/// The missing file a link led to and what was found for it ([`lost`]).
+	pub lost:                 lost::Lost,
 	/// Commit lookups surface views asked for ([`surface_commit`]).
 	pub surface_commits:      surface_commit::SurfaceCommits,
 	/// Recordings playing at their recorded pace (`surface-play … paced`).
@@ -936,6 +939,7 @@ impl Tern {
 			annotator: annotate::Annotator::default(),
 			surface_media: surface_media::SurfaceMedia::default(),
 			surface_reads: surface_read::SurfaceReads::default(),
+			lost: lost::Lost::default(),
 			surface_commits: surface_commit::SurfaceCommits::default(),
 			#[cfg(native)]
 			plays: surface::Plays::default(),
@@ -1765,9 +1769,9 @@ fn grid_typed(app: &mut Tern, id: u64) {
 /// A `file://` link, or a target that is a path (`./README.md`,
 /// `docs/a.md:12`, `~/x`: relative to the pane's directory), opens the
 /// file in a file block (⌥: beside, else the default place; a host that
-/// is not this machine resolves to the pane's host), a folder on this
-/// machine in the Files pane; a path that is not there on this machine
-/// is a toast naming it. A web link opens
+/// is not this machine resolves to the pane's host), a folder in the
+/// Files pane; a path that is not there is looked for on its host
+/// ([`lost`]). A web link opens
 /// where [`crate::settings::Settings::link_target`] says (⌥: the other
 /// place), anything else through the window's system integration (a
 /// failure becomes a toast). Surface links (`surface::Ask::Open`) open
@@ -1886,9 +1890,10 @@ pub(crate) fn routed_link(app: &mut Tern, id: u64, url: &str, mods: stencil_ui::
 /// The built-in handling of link `url` in pane `id` with `mods` held
 /// ([`open_url`]): an in-page `#fragment` the pane's Markdown
 /// heading it names ([`reveal_heading`]), a file in a file block
-/// (`routes`: through the plugins' `tern.route.open` handlers first), a
-/// folder in the Files pane, a web link in a browser block or the browser,
-/// anything else but a [`plugin_scheme`] through the system.
+/// (`routes`: through the plugins' `tern.route.open` handlers first; one that
+/// is not there is looked for, [`lost`]), a folder in the Files pane, a web
+/// link in a browser block or the browser, anything else but a
+/// [`plugin_scheme`] through the system.
 pub(crate) fn follow_link(
 	app: &mut Tern,
 	id: u64,
@@ -1908,38 +1913,20 @@ pub(crate) fn follow_link(
 		return;
 	}
 	let host = crate::session::hosts::host_of(id);
-	let (target, written) = match file::file_url(url, host, file::pane_dir(app, id)) {
-		Some(target) => (Some(target), false),
-		None => (file::link_path(app, id, url), true),
+	let target = match file::file_url(url, host, file::pane_dir(app, id)) {
+		Some((path, line, col)) => Some((path.display().to_string(), path, line, col)),
+		None => crate::pathlink::linked(url)
+			.zip(file::link_path(app, id, url))
+			.map(|((written, ..), (path, line, col))| (written, path, line, col)),
 	};
-	if let Some((path, line, col)) = target {
-		if written && crate::session::hosts::on_this_machine(host) && !path.exists() {
-			app.session.out.toast(crate::session::Toast {
-				level: stencil_kit::ToastLevel::Error,
-				text:  stencil_i18n::tr!("core.view.file_not_found").into_owned(),
-				sub:   path.display().to_string(),
-				pane:  Some(id),
-			});
-			app.render();
-			return;
-		}
-		app.session.focus(id);
-		#[cfg(native)]
-		if host == crate::session::hosts::LOCAL && path.is_dir() {
-			files::open_dir(app, &file::FileRef { host, path });
-			return;
-		}
+	if let Some((written, path, line, col)) = target {
 		let how = if mods.alt {
 			file::Where::Beside
 		} else {
 			file::Where::Default
 		};
-		let open = file::Open { file: file::FileRef { host, path }, line, col, how };
-		if routes {
-			file::open_from(app, open, crate::plugins::Origin::Link);
-		} else {
-			file::open_link(app, open);
-		}
+		let file = file::FileRef { host, path };
+		lost::follow(app, id, lost::Link { file, written, line, col }, how, routes);
 		return;
 	}
 	// A GitHub page opens in a GitHub block; ⌥ opens it as a web page,

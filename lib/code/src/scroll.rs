@@ -211,6 +211,12 @@ impl CodeView {
 		Some((origin.y + y as f32, origin.y + y as f32 + m.h))
 	}
 
+	/// Whether the viewport's height is known, or none is needed: the font can
+	/// be measured before the box is.
+	pub(crate) fn boxed(&self) -> bool {
+		self.layout != Layout::Block || self.text.size[1] > 0.0
+	}
+
 	/// Scrolls so byte `at` is visible with a margin of rows and columns;
 	/// `center`: put its row mid-viewport. An inline view never scrolls
 	/// vertically (its host's page does) but keeps the column in view.
@@ -231,7 +237,7 @@ impl CodeView {
 		if self.unfold_hiding(doc.text.byte_to_line(at.min(doc.text.len()))) {
 			self.sync_marks(ui, doc);
 		}
-		let Some(m) = self.font.metrics else {
+		let Some(m) = self.font.metrics.filter(|_| self.boxed()) else {
 			self.scroll.reveal_due = Some(center);
 			return;
 		};

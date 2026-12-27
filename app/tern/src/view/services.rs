@@ -496,6 +496,7 @@ pub(super) fn session(app: &mut Tern) {
 	after_views(app, stage, &[Session, Files], super::surface_read::poll);
 	#[cfg(desktop)]
 	after_views(app, stage, &[Session, Files, Git], super::surface_commit::poll);
+	after_views(app, stage, &[Session, Files, Git], super::lost::poll);
 	#[cfg(native)]
 	after_views(app, stage, &[Session, Files], super::file::served::poll);
 	after_views(app, window, &[Session], super::plugins::effects);

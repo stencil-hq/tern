@@ -589,6 +589,8 @@ fn split_brace_alternatives(s: &str) -> Vec<&str> {
 }
 
 #[cfg(native)]
+pub(crate) use native::ignoring;
+#[cfg(native)]
 pub use native::{project_root, run, run_with_options};
 
 #[cfg(native)]
@@ -713,27 +715,8 @@ mod native {
 			}
 		};
 
-		let repo = if options.include_ignored {
-			None
-		} else {
-			repo_of(root)
-		};
-		let excluding = move || -> Ignore {
-			let Some((mut excludes, prefix)) = repo
-				.as_ref()
-				.and_then(|(git, prefix)| Some((git.excludes().ok()?, prefix.clone())))
-			else {
-				return Box::new(|_: &[u8], _: bool| false);
-			};
-			let mut path = Vec::new();
-			Box::new(move |rel: &[u8], is_dir: bool| {
-				path.clear();
-				path.extend_from_slice(&prefix);
-				path.extend_from_slice(rel);
-				excludes.is_ignored(&path, is_dir)
-			})
-		};
-		let ignore: &IgnoreFactory = &excluding;
+		let excluding = (!options.include_ignored).then(|| ignoring(root));
+		let ignore = excluding.as_ref().map(|f| f as &IgnoreFactory);
 		let stop = AtomicBool::new(false);
 		let read = Reads {
 			root,
@@ -754,7 +737,7 @@ mod native {
 			search_ignored: options.include_ignored,
 			cap:            MAX_PATHS,
 		};
-		let built = index::build(root, opts, Some(ignore), &stop, &mut |index: &PathIndex| {
+		let built = index::build(root, opts, ignore, &stop, &mut |index: &PathIndex| {
 			if cancel.load(Relaxed) {
 				stop.store(true, Relaxed);
 				return;
@@ -792,6 +775,27 @@ mod native {
 		} else {
 			End::Done
 		})
+	}
+
+	/// What a walk of `root` leaves out: what the repository holding it
+	/// ignores, nothing outside one.
+	pub fn ignoring(root: &Path) -> impl Fn() -> Ignore + Sync + use<> {
+		let repo = repo_of(root);
+		move || -> Ignore {
+			let Some((mut excludes, prefix)) = repo
+				.as_ref()
+				.and_then(|(git, prefix)| Some((git.excludes().ok()?, prefix.clone())))
+			else {
+				return Box::new(|_: &[u8], _: bool| false);
+			};
+			let mut path = Vec::new();
+			Box::new(move |rel: &[u8], is_dir: bool| {
+				path.clear();
+				path.extend_from_slice(&prefix);
+				path.extend_from_slice(rel);
+				excludes.is_ignored(&path, is_dir)
+			})
+		}
 	}
 
 	enum Matcher {

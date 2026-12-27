@@ -986,12 +986,14 @@ impl View {
 		st.dirty = true;
 	}
 
-	/// Hands the view what stat `id` found ([`Output::StatFile`]): the next
-	/// sync gives the links waiting for it their icon ([`crate::files`]).
+	/// Hands the view what stat `id` found ([`Output::StatFile`]), the first
+	/// time or since: the next sync gives the links to it their icon or dims
+	/// them ([`crate::files`]).
 	pub fn file_stat(&mut self, id: ReadId, kind: FileKind) {
 		let mut st = self.st.borrow_mut();
-		st.resources.files.answer(id, kind);
-		st.dirty = true;
+		if st.resources.files.answer(id, kind) {
+			st.dirty = true;
+		}
 	}
 
 	/// Hands the view what the host found of the commit read `id` asked
@@ -1057,7 +1059,7 @@ impl View {
 	}
 
 	/// Remounts without keeping half-written drawing state. Only the host's
-	/// wire id, copy flag and outstanding media releases survive.
+	/// wire id, copy flag and outstanding releases ([`View::unmount`]) survive.
 	fn remount(&mut self, ui: &mut stencil_ui::Document) -> bool {
 		let (regions, sf, copy, paced) = {
 			let st = self.st.borrow();
@@ -1112,19 +1114,23 @@ impl View {
 	}
 
 	/// Removes the regions, their handlers and the program's stylesheets.
-	/// Returns what the host must still do about its media viewers, as it
-	/// would on [`View::take`]'s outputs: the [`Output::Media`] and
-	/// [`Output::Unmedia`] not taken yet, then an [`Output::Unmedia`] for
-	/// every `media` slot still mounted. The other untaken outputs are
-	/// dropped with the view.
+	/// Returns what the host must still do about its media viewers and the
+	/// paths it follows, as it would on [`View::take`]'s outputs: the
+	/// [`Output::Media`], [`Output::Unmedia`] and [`Output::Unstat`] not taken
+	/// yet, then an [`Output::Unmedia`] for every `media` slot still mounted
+	/// and an [`Output::Unstat`] for every path still asked about. The other
+	/// untaken outputs are dropped with the view.
 	#[must_use]
 	pub fn unmount(self, ui: &mut stencil_ui::Document) -> Vec<Output> {
 		let mut st = self.st.borrow_mut();
 		let st = &mut *st;
 		let mut out: Vec<Output> = std::mem::take(&mut st.out)
 			.into_iter()
-			.filter(|o| matches!(o, Output::Media { .. } | Output::Unmedia { .. }))
+			.filter(|o| {
+				matches!(o, Output::Media { .. } | Output::Unmedia { .. } | Output::Unstat { .. })
+			})
 			.collect();
+		out.extend(st.resources.files.end_stats());
 		for m in st.nodes.values().chain(st.walk.orphans.values()) {
 			kinds::viewer::unmount(&mut out, m);
 		}
