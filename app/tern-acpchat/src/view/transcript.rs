@@ -31,17 +31,51 @@ use crate::{
 /// `parentToolCallId`) directly in its parent's card. `None` for an unknown
 /// call.
 pub fn tool_node(transcript: &Transcript, id: &str) -> Option<String> {
-	let tool = transcript.tool(id)?;
-	if let Some(parent) = &tool.parent {
-		let card = tool_node(transcript, parent)?;
-		let parent = transcript.tool(parent)?;
+	let mut chain: Vec<(&str, &str)> = Vec::new();
+	let mut cur = id;
+	loop {
+		let tool = transcript.tool(cur)?;
+		let Some(parent) = tool.parent.as_deref() else {
+			break;
+		};
+		if chain.len() >= crate::transcript::tools::MAX_TOOL_DEPTH {
+			return None;
+		}
+		chain.push((cur, parent));
+		cur = parent;
+	}
+	let mut card = transcript.items().iter().find_map(|item| {
+		let Entry::Turn(turn) = &item.entry else {
+			return None;
+		};
+		let mut i = 0;
+		while i < turn.blocks.len() {
+			let run = read_run(&turn.blocks[i..]);
+			if run.len() > 1 {
+				if run.iter().any(|t| t.id == cur) {
+					return Some(format!("main.{}", tools::key(&run[0].id)));
+				}
+				i += run.len();
+				continue;
+			}
+			if matches!(&turn.blocks[i], Block::Tool(t) if t.id == cur) {
+				return Some(format!("main.{}", tools::key(cur)));
+			}
+			i += 1;
+		}
+		None
+	})?;
+	for (child_id, parent_id) in chain.into_iter().rev() {
+		let parent = transcript.tool(parent_id)?;
 		if parent.name != "task" {
 			// Other calls draw their children after their own body.
-			return Some(format!("{card}.{}", tools::key(id)));
+			card = format!("{card}.{}", tools::key(child_id));
+			continue;
 		}
 		let input = |key: &str| parent.raw_input.as_ref().and_then(|i| i.get(key));
 		if input("receiverThreadIds").is_none() && input("agentThreadId").is_none() {
-			return Some(format!("{card}.{}/agent.{}", parent.id, tools::key(id)));
+			card = format!("{card}.{}/agent.{}", parent.id, tools::key(child_id));
+			continue;
 		}
 		let legacy = input("agentThreadId")
 			.and_then(serde_json::Value::as_str)
@@ -52,32 +86,12 @@ pub fn tool_node(transcript: &Transcript, id: &str) -> Option<String> {
 				.and_then(serde_json::Value::as_array)
 				.map_or_default(|ids| ids.iter().filter_map(serde_json::Value::as_str).collect()),
 		};
-		return Some(match threads[..] {
-			[thread] => format!("{card}.{}/{thread}.{}", parent.id, tools::key(id)),
-			_ => format!("{card}.{}", tools::key(id)),
-		});
-	}
-	transcript.items().iter().find_map(|item| {
-		let Entry::Turn(turn) = &item.entry else {
-			return None;
+		card = match threads[..] {
+			[thread] => format!("{card}.{}/{thread}.{}", parent.id, tools::key(child_id)),
+			_ => format!("{card}.{}", tools::key(child_id)),
 		};
-		let mut i = 0;
-		while i < turn.blocks.len() {
-			let run = read_run(&turn.blocks[i..]);
-			if run.len() > 1 {
-				if run.iter().any(|t| t.id == id) {
-					return Some(format!("main.{}", tools::key(&run[0].id)));
-				}
-				i += run.len();
-				continue;
-			}
-			if matches!(&turn.blocks[i], Block::Tool(t) if t.id == id) {
-				return Some(format!("main.{}", tools::key(id)));
-			}
-			i += 1;
-		}
-		None
-	})
+	}
+	Some(card)
 }
 
 /// The file reads `blocks` starts with (omp's read group draws a run of two

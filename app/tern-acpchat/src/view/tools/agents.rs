@@ -31,7 +31,7 @@ use crate::{
 /// agent's tool/token/duration stats, and one `agent` node per subagent
 /// holding its assignment, the calls it made (full tool nodes), its
 /// thoughts while it runs and its report. No preview once it started.
-pub(super) fn task<'a>(tool: &'a Tool, cx: &Cx<'a>) -> Card {
+pub(super) fn task<'a>(tool: &'a Tool, cx: &Cx<'a>, depth: usize) -> Card {
 	let mut card = Card::new(stencil_i18n::tr!("view_tools_agents.task").into_owned(), "text");
 	if tool.status != ToolStatus::Pending {
 		card.preview = Some(Clamp::None);
@@ -44,9 +44,9 @@ pub(super) fn task<'a>(tool: &'a Tool, cx: &Cx<'a>) -> Card {
 	if input_value(tool, "receiverThreadIds").is_some()
 		|| input_value(tool, "agentThreadId").is_some()
 	{
-		collab(tool, cx, &mut card);
+		collab(tool, cx, &mut card, depth);
 	} else {
-		subagent(tool, cx, &mut card);
+		subagent(tool, cx, &mut card, depth);
 	}
 	card
 }
@@ -57,7 +57,7 @@ pub(super) fn task<'a>(tool: &'a Tool, cx: &Cx<'a>) -> Card {
 /// run_in_background, isolation}`, the `PostToolUse`
 /// `AgentOutput` (`content[]`, `totalToolUseCount`, `totalTokens`,
 /// `totalDurationMs`, `status`), children by `parentToolUseId`.
-fn subagent<'a>(tool: &'a Tool, cx: &Cx<'a>, card: &mut Card) {
+fn subagent<'a>(tool: &'a Tool, cx: &Cx<'a>, card: &mut Card, depth: usize) {
 	let response = tool_response(tool);
 	let field = |key: &str| response.and_then(|r| r.get(key));
 	let kind = input(tool, "subagent_type")
@@ -117,7 +117,12 @@ fn subagent<'a>(tool: &'a Tool, cx: &Cx<'a>, card: &mut Card) {
 			body.push(output(&tool.said, false));
 		}
 	} else {
-		body.extend(cx.children(tool).map(|child| super::node(child, cx)));
+		if depth < crate::transcript::tools::MAX_TOOL_DEPTH {
+			body.extend(
+				cx.children(tool)
+					.map(|child| super::node_at(child, cx, depth + 1)),
+			);
+		}
 		match tool.status {
 			ToolStatus::Done => {
 				if let Some(report) = report(tool, prompt) {
@@ -184,7 +189,7 @@ fn subagent<'a>(tool: &'a Tool, cx: &Cx<'a>, card: &mut Card) {
 /// (`{agentThreadId, agentPath, activityKind}`): one agent per receiver
 /// thread; the thread's calls and messages go under the agent when there
 /// is one, else after the agents.
-fn collab<'a>(tool: &'a Tool, cx: &Cx<'a>, card: &mut Card) {
+fn collab<'a>(tool: &'a Tool, cx: &Cx<'a>, card: &mut Card, depth: usize) {
 	let legacy = input(tool, "agentThreadId");
 	let threads: Vec<&str> = match legacy {
 		Some(thread) => vec![thread],
@@ -211,7 +216,12 @@ fn collab<'a>(tool: &'a Tool, cx: &Cx<'a>, card: &mut Card) {
 		card.meta.push(op.into());
 	}
 	let mut nested = Vec::new();
-	nested.extend(cx.children(tool).map(|child| super::node(child, cx)));
+	if depth < crate::transcript::tools::MAX_TOOL_DEPTH {
+		nested.extend(
+			cx.children(tool)
+				.map(|child| super::node_at(child, cx, depth + 1)),
+		);
+	}
 	if !tool.thought.trim().is_empty() && tool.said.trim().is_empty() && !tool.status.settled() {
 		nested.push(thought(&tool.thought));
 	}

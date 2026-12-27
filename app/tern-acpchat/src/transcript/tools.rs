@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// Maximum nesting depth for parent/child tool call chains across storage and
+/// rendering.
+pub(crate) const MAX_TOOL_DEPTH: usize = 16;
+
 impl Transcript {
 	/// Runs `f` on call `id`, bumping its entry's revision (and its
 	/// ancestors' entries').
@@ -18,7 +22,7 @@ impl Transcript {
 		let mut parent = tool.parent.clone();
 		let mut hops = 0;
 		while let Some(id) = parent.take()
-			&& hops < 16
+			&& hops < MAX_TOOL_DEPTH
 		{
 			hops += 1;
 			let Some(&loc) = self.tools.get(&id) else {
@@ -39,7 +43,9 @@ impl Transcript {
 	/// a block of the turn updates land in.
 	pub(crate) fn place(&mut self, mut tool: Tool, parent: Option<String>, now: u64) {
 		let id = tool.id.clone();
-		if let Some(parent) = self.known_parent(parent) {
+		if let Some(parent) = self.known_parent(parent)
+			&& self.tool_depth(&parent).is_some_and(|d| d < MAX_TOOL_DEPTH)
+		{
 			let entry = self.tools[&parent].entry;
 			if let Some(Item { entry: Entry::Turn(turn), .. }) = self.items.get_mut(entry) {
 				tool.parent = Some(parent.clone());
@@ -366,5 +372,65 @@ impl Transcript {
 			}
 			self.threads.insert(thread, id.to_owned());
 		}
+	}
+
+	/// Walks parent links for `id` up to [`MAX_TOOL_DEPTH`], returning `None`
+	/// if the chain exceeds the cap or cycles.
+	fn tool_depth(&self, id: &str) -> Option<usize> {
+		let mut cur = id;
+		let mut depth = 0;
+		while let Some(parent) = self.tool(cur).and_then(|t| t.parent.as_deref()) {
+			depth += 1;
+			if depth > MAX_TOOL_DEPTH {
+				return None;
+			}
+			cur = parent;
+		}
+		Some(depth)
+	}
+}
+
+#[cfg(test)]
+mod depth_tests {
+	use super::*;
+
+	#[test]
+	fn deeply_nested_tool_calls_flatten_and_render_without_overflow() {
+		let mut transcript = Transcript::default();
+		let mut prev: Option<String> = None;
+		for i in 0..2_000 {
+			let id = format!("c{i}");
+			let tool = Tool {
+				id:         id.clone(),
+				name:       String::from("bash"),
+				given:      None,
+				meta:       acp::Meta::default(),
+				parent:     None,
+				children:   Vec::new(),
+				said:       String::new(),
+				thought:    String::new(),
+				title:      id.clone(),
+				kind:       acp::ToolKind::Other,
+				status:     ToolStatus::Done,
+				content:    Vec::new(),
+				locations:  Vec::new(),
+				raw_input:  None,
+				raw_output: None,
+				started:    0,
+				took:       None,
+				term:       None,
+				images:     Vec::new(),
+				note:       None,
+			};
+			transcript.place(tool, prev.clone(), 0);
+			prev = Some(id);
+		}
+		let max_seen = (0..2_000)
+			.filter_map(|i| transcript.tool_depth(&format!("c{i}")))
+			.max()
+			.unwrap_or(0);
+		assert_eq!(max_seen, MAX_TOOL_DEPTH);
+		assert!(crate::view::transcript::tool_node(&transcript, "c0").is_some());
+		assert!(crate::view::transcript::tool_node(&transcript, "c1999").is_some());
 	}
 }

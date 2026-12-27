@@ -113,7 +113,7 @@ mod subagents;
 pub use subagents::{ChildPart, Log, Observed};
 #[cfg(test)]
 mod tests;
-mod tools;
+pub(crate) mod tools;
 
 /// Where a tool call lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

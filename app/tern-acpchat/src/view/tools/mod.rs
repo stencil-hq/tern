@@ -191,6 +191,10 @@ pub fn key(id: &str) -> String {
 
 /// The `tool` node of one call.
 pub fn node(tool: &Tool, cx: &Cx<'_>) -> Node<Msg> {
+	node_at(tool, cx, 0)
+}
+
+pub(super) fn node_at(tool: &Tool, cx: &Cx<'_>, depth: usize) -> Node<Msg> {
 	let mut card = match tool.name.as_str() {
 		"bash" => shell::bash(tool, cx),
 		"proc" => shell::proc(tool, cx),
@@ -202,7 +206,7 @@ pub fn node(tool: &Tool, cx: &Cx<'_>) -> Node<Msg> {
 		"write" => files::write(tool, cx),
 		"notebook" => files::notebook(tool, cx),
 		"web_search" => web::web_search(tool, cx),
-		"task" => agents::task(tool, cx),
+		"task" => agents::task(tool, cx, depth),
 		"ask" => agents::ask(tool, cx),
 		"plan_mode" => agents::plan_mode(tool, cx),
 		"skill" => agents::skill(tool, cx),
@@ -220,9 +224,14 @@ pub fn node(tool: &Tool, cx: &Cx<'_>) -> Node<Msg> {
 	}
 	// Calls nested under a call that isn't an agent card (fast-agent's
 	// agents-as-tools) follow its body; `task` draws its own.
-	if tool.name != "task" && !tool.children.is_empty() {
+	if tool.name != "task"
+		&& !tool.children.is_empty()
+		&& depth < crate::transcript::tools::MAX_TOOL_DEPTH
+	{
 		let children = tool.children.iter().filter_map(|id| cx.transcript.tool(id));
-		card.body.extend(children.map(|child| node(child, cx)));
+		card
+			.body
+			.extend(children.map(|child| node_at(child, cx, depth + 1)));
 	}
 	let streams = matches!(tool.name.as_str(), "edit" | "write") && !tool.status.settled();
 	card.open |= streams;
