@@ -9,12 +9,9 @@
 //! drop caret of dragged text — and the gutter (line numbers at a fixed x,
 //! the git lane, fold chevrons).
 //!
-//! Glyphs never go through per-row shaping.
-//!
-//! Each distinct grapheme cluster
-//! is laid out once at the current font ([`Clusters`]'s arena, ASCII by
-//! table) and a row's glyphs are those clusters placed at their cells, so
-//! code needs no ligatures and a row costs a table lookup per cluster. A
+//! Ordinary text uses cached graphemes placed on the cell grid. Operator
+//! ligatures and right-to-left words shape together; bidi moves their cells
+//! without changing the source columns used for wrapping and editing. A
 //! row keeps its placed glyphs (atlas key, device-pixel pen, ink) until its
 //! text, the device scale, the sub-pixel phase of its origin, the pen
 //! snapping (`-stencil-text-snap`) or the theme changes; scrolling
@@ -46,8 +43,9 @@ use stencil_ui::{
 
 use super::{
 	LineNumberMode, WhitespaceMode,
+	bidi::CellOrder,
 	cells::{
-		Clusters, advance, control_picture, has_ligature_candidate, is_blank, is_ligature_byte, width,
+		Clusters, advance, control_picture, has_ligature_candidate, is_blank, is_ligature_byte,
 	},
 };
 
@@ -494,6 +492,8 @@ pub struct Row {
 	pub inlay_prefix: u32,
 	/// Right edge in cells of a hinted row, including any off-window text.
 	pub hinted_end:   u32,
+	/// Visual order of source cells, resolved when a row is filled.
+	pub(crate) order: CellOrder,
 	/// Atom pills: display-column ranges and the kind code
 	/// ([`super::AtomKind::code`]).
 	pub atoms:        SmallVec<[(u32, u32, u8); 1]>,
@@ -578,6 +578,10 @@ impl Row {
 	/// the glyph right).
 	#[must_use]
 	pub fn visual_col_glyph(&self, logical: u32) -> u32 {
+		self.visual_cell(logical, 1)
+	}
+
+	fn visual_cell(&self, logical: u32, width: u32) -> u32 {
 		let mut shift = self.inlay_prefix;
 		for h in &self.inlays {
 			if h.col <= logical {
@@ -586,7 +590,7 @@ impl Row {
 				break;
 			}
 		}
-		logical + shift
+		self.order.cell(logical, width) + shift
 	}
 
 	/// Maps a logical display column to its visual display column for carets
@@ -602,7 +606,18 @@ impl Row {
 				break;
 			}
 		}
-		logical + shift
+		self.order.caret(logical, self.x0) + shift
+	}
+
+	/// The caret within the IME's text, which starts after hints at its anchor.
+	pub(crate) fn composition_caret(&self, start: u32, offset: u32) -> u32 {
+		let shift = self
+			.inlays
+			.iter()
+			.take_while(|h| h.col <= start)
+			.map(|h| h.width)
+			.sum::<u32>();
+		self.order.caret(start + offset, start) + self.inlay_prefix + shift
 	}
 
 	/// Maps a visual fractional column (from pointer hit-testing) back to the
@@ -621,29 +636,43 @@ impl Row {
 			}
 			shift += h.width;
 		}
-		(visual - f64::from(shift)).max(0.0)
+		self.order.hit((visual - f64::from(shift)).max(0.0))
+	}
+
+	/// The bounding columns of a source range (for anchoring an overlay).
+	pub(crate) fn visual_bounds(&self, a: u32, b: u32) -> (u32, u32) {
+		source_cells(&self.order, &self.inlays, self.inlay_prefix, a, b)
+			.fold(None, |bounds, (a, b)| {
+				Some(bounds.map_or((a, b), |(lo, hi): (u32, u32)| (lo.min(a), hi.max(b))))
+			})
+			.unwrap_or_else(|| {
+				let col = self.visual_col_caret(a);
+				(col, col)
+			})
 	}
 }
 
 /// Visual spans of the source cells in `a..b`, excluding every hint.
 /// Taking the hint slice separately lets marks append directly to the row.
-pub(crate) fn source_cells(
-	hints: &[RowInlay],
+pub(crate) fn source_cells<'a>(
+	order: &'a CellOrder,
+	hints: &'a [RowInlay],
 	mut shift: u32,
 	mut a: u32,
 	b: u32,
-) -> impl Iterator<Item = (u32, u32)> {
+) -> impl Iterator<Item = (u32, u32)> + 'a {
 	hints
 		.iter()
 		.take_while(move |h| h.col < b)
 		.map(|h| (h.col, h.width))
 		.chain(std::iter::once((b, 0)))
 		.filter_map(move |(col, width)| {
-			let span = (a < col).then_some((a + shift, col + shift));
+			let span = (a < col).then_some((a, col, shift));
 			a = a.max(col);
 			shift += width;
 			span
 		})
+		.flat_map(move |(a, b, shift)| order.pieces(a, b).map(move |(a, b)| (a + shift, b + shift)))
 }
 
 /// The ink of byte `at` of a text with token spans `spans` (in order),
@@ -908,6 +937,8 @@ struct Cache {
 	baseline: f32,
 	/// A paragraph to call `glyph_key` on.
 	para:     Paragraph,
+	/// Bidi scratch for labels that do not have a source row.
+	order:    CellOrder,
 	/// Glyphs to emit, by ink slot.
 	buckets:  [Vec<gfx::GlyphInstance>; ink::COUNT],
 	/// Glyphs of [`Row::fade`] rows, by ink slot.
@@ -1297,7 +1328,9 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 			}
 			// Subtle color bar beneath the token so colors without a preceding
 			// space still display their swatch clearly.
-			for (a, b) in source_cells(&row.inlays, row.inlay_prefix, sw.start_col, sw.end_col) {
+			for (a, b) in
+				source_cells(&row.order, &row.inlays, row.inlay_prefix, sw.start_col, sw.end_col)
+			{
 				let x0 = snap(x_of(a));
 				let x1 = snap(x_of(b));
 				cx.scene.fill(
@@ -1379,7 +1412,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 			for (at, cluster) in Clusters::from(&row.text, 0) {
 				let w = advance(cluster, col, tab);
 				if is_blank(cluster) {
-					let dcol = row.visual_col_glyph(col - row.col0 + row.x0);
+					let dcol = row.visual_cell(col - row.col0 + row.x0, w);
 					let in_sel =
 						!row.sel.is_empty() && row.sel.iter().any(|&(a, b, _)| dcol >= a && dcol < b);
 					let prev_ws = at > 0 && matches!(bytes[at - 1], b' ' | b'\t');
@@ -1403,37 +1436,36 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 		}
 		// Inline inlay hint text glyphs in muted `--ed-inlay-fg`.
 		if !row.inlays.is_empty() {
-			for (mut vcol, hint) in row.inlay_positions() {
-				for (_, cluster) in Clusters::from(&hint.text, 0) {
-					let w = width(cluster).max(1);
-					if !is_blank(cluster) {
-						stamp(
-							&pen,
-							&mut cache.clusters,
-							&mut cache.buckets,
-							cx.fonts,
-							cluster,
-							ink::INLAY,
-							vcol,
-						);
-					}
-					vcol += w;
-				}
+			for (vcol, hint) in row.inlay_positions() {
+				stamp_line(
+					&pen,
+					&mut cache.order,
+					&mut cache.clusters,
+					&mut cache.buckets,
+					cx.fonts,
+					&hint.text,
+					&[],
+					ink::INLAY,
+					vcol,
+					tab,
+				);
 			}
 		}
 		// A bracket fold's closer after its chip, in its tokens' inks.
 		if let Some(end) = row.chip {
 			let end = row.visual_col_glyph(end);
-			let (mut col, mut span) = (0, 0);
-			for (at, cluster) in Clusters::from(&row.closer, 0) {
-				let w = advance(cluster, col, tab);
-				if !is_blank(cluster) {
-					let ink = ink_in(&row.closer_spans, at as u32, &mut span);
-					let dcol = end + CLOSER_COL + col;
-					stamp(&pen, &mut cache.clusters, &mut cache.buckets, cx.fonts, cluster, ink, dcol);
-				}
-				col += w;
-			}
+			stamp_line(
+				&pen,
+				&mut cache.order,
+				&mut cache.clusters,
+				&mut cache.buckets,
+				cx.fonts,
+				&row.closer,
+				&row.closer_spans,
+				ink::FG,
+				end + CLOSER_COL,
+				tab,
+			);
 		}
 	}
 	// Inline git blame annotation at the end of the primary caret's line.
@@ -1451,22 +1483,18 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 			cell: m.w,
 			base,
 		};
-		let mut col = *start_col;
-		for (_, cluster) in Clusters::from(text, 0) {
-			let w = advance(cluster, col, tab);
-			if !is_blank(cluster) {
-				stamp(
-					&pen,
-					&mut cache.clusters,
-					&mut cache.buckets,
-					cx.fonts,
-					cluster,
-					ink::BLAME,
-					col,
-				);
-			}
-			col += w;
-		}
+		stamp_line(
+			&pen,
+			&mut cache.order,
+			&mut cache.clusters,
+			&mut cache.buckets,
+			cx.fonts,
+			text,
+			&[],
+			ink::BLAME,
+			*start_col,
+			tab,
+		);
 	}
 	for (i, bucket) in cache.buckets.iter().enumerate() {
 		if !bucket.is_empty() {
@@ -1496,7 +1524,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 					.is_some_and(|(a, b)| at as u32 >= a && (at as u32) < b);
 				let bad = row.lossy && cluster == "\u{fffd}";
 				if in_pre || bad {
-					let dcol = row.visual_col_glyph(col - row.col0 + row.x0);
+					let dcol = row.visual_cell(col - row.col0 + row.x0, w);
 					let color = if bad {
 						inks.ink[ink::BAD as usize]
 					} else {
@@ -1751,37 +1779,36 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 				}
 			}
 			if !row.blame_label.is_empty() {
-				let base = snap(y + baseline);
-				let mut col = 1u32; // 1 cell padding after the heat bar
-				for (_, cluster) in Clusters::from(&row.blame_label, 0) {
-					let w = width(cluster).max(1);
-					if col + w > blame_cols {
-						break;
-					}
-					if !is_blank(cluster) {
-						let idx = cache.clusters.get(cx.fonts, style, cluster);
-						let cell_x = content.x + col as f32 * m.w;
-						for run in &cache.clusters.arena[idx] {
-							let run_glyphs = cache.para.run_glyphs(
-								cx.fonts,
-								run,
-								cache.inks.masks[ink::BLAME_GUTTER as usize],
-								snapping,
-								scale,
-							);
-							for g in &run.glyphs {
-								let dev = (cell_x + g.x) * scale;
-								let (key, pen) = run_glyphs.key(g, dev);
-								cache.buckets[ink::BLAME_GUTTER as usize].push(gfx::GlyphInstance {
-									key: gfx::GlyphKey(key.0),
-									x:   pen / scale,
-									y:   snap(base + g.y),
-								});
-							}
-						}
-					}
-					col += w;
-				}
+				let start = content.x * scale;
+				let pen = Pen {
+					style,
+					para: &cache.para,
+					masks: &cache.inks.masks,
+					snap: snapping,
+					scale,
+					origin: (start.floor(), start.fract()),
+					cell: m.w,
+					base: snap(y + baseline),
+				};
+				let mut col = 1; // One cell after the heat bar.
+				let end = Clusters::from(&row.blame_label, 0)
+					.find_map(|(at, c)| {
+						col += advance(c, col, tab);
+						(col > blame_cols).then_some(at)
+					})
+					.unwrap_or(row.blame_label.len());
+				stamp_line(
+					&pen,
+					&mut cache.order,
+					&mut cache.clusters,
+					&mut cache.buckets,
+					cx.fonts,
+					&row.blame_label[..end],
+					&[],
+					ink::BLAME_GUTTER,
+					1,
+					tab,
+				);
 			}
 		}
 		let bucket = &cache.buckets[ink::BLAME_GUTTER as usize];
@@ -1981,15 +2008,18 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 				cell: m.w,
 				base,
 			};
-			let (mut col, mut span) = (0u32, 0usize);
-			for (at, cluster) in Clusters::from(&srow.text, 0) {
-				let w = advance(cluster, col, tab);
-				if !is_blank(cluster) {
-					let ink = ink_in(&srow.spans, at as u32, &mut span);
-					stamp(&pen, &mut cache.clusters, &mut cache.buckets, cx.fonts, cluster, ink, col);
-				}
-				col += w;
-			}
+			stamp_line(
+				&pen,
+				&mut cache.order,
+				&mut cache.clusters,
+				&mut cache.buckets,
+				cx.fonts,
+				&srow.text,
+				&srow.spans,
+				ink::FG,
+				0,
+				tab,
+			);
 			for (bi, bucket) in cache.buckets.iter().enumerate() {
 				if !bucket.is_empty() {
 					cx.scene
@@ -2057,6 +2087,78 @@ fn stamp(
 	}
 }
 
+/// Paint a label or sticky header with the same placement as an editable row.
+#[expect(clippy::too_many_arguments, reason = "a label uses the caller's pen and scratch storage")]
+fn stamp_line(
+	pen: &Pen<'_>,
+	order: &mut CellOrder,
+	clusters: &mut ClusterCache,
+	buckets: &mut [Vec<gfx::GlyphInstance>; ink::COUNT],
+	fonts: &mut text::FontSystem,
+	content: &str,
+	spans: &[(u8, u32, u32)],
+	ink: u8,
+	col: u32,
+	tab: u32,
+) {
+	order.update(content, col, col, tab, std::iter::empty());
+	place_line(
+		CellLine { content, spans, ink, col0: col, x0: col, ..CellLine::new(order) },
+		pen,
+		clusters,
+		fonts,
+		tab,
+		false,
+		|g| {
+			buckets[g.ink as usize].push(gfx::GlyphInstance {
+				key: gfx::GlyphKey(g.key),
+				x:   (pen.origin.0 + g.pen) / pen.scale,
+				y:   ((pen.base + g.y) * pen.scale).round() / pen.scale,
+			});
+		},
+	);
+}
+
+struct CellLine<'a> {
+	content: &'a str,
+	spans:   &'a [(u8, u32, u32)],
+	order:   &'a CellOrder,
+	hints:   &'a [RowInlay],
+	prefix:  u32,
+	col0:    u32,
+	x0:      u32,
+	ink:     u8,
+	splice:  Option<(u32, u32)>,
+	ghost:   Option<(u32, u32)>,
+}
+
+impl<'a> CellLine<'a> {
+	const fn new(order: &'a CellOrder) -> Self {
+		Self {
+			content: "",
+			spans: &[],
+			order,
+			hints: &[],
+			prefix: 0,
+			col0: 0,
+			x0: 0,
+			ink: ink::FG,
+			splice: None,
+			ghost: None,
+		}
+	}
+
+	fn ink_at(&self, at: u32, span: &mut usize) -> u8 {
+		if self.ghost.is_some_and(|(a, b)| (a..b).contains(&at)) {
+			ink::GHOST
+		} else if self.spans.is_empty() {
+			self.ink
+		} else {
+			ink_in(self.spans, at, span)
+		}
+	}
+}
+
 /// Places `row`'s glyphs on its cells (see the module docs).
 ///
 /// When `ligatures` is enabled and the row contains a candidate operator run
@@ -2084,76 +2186,152 @@ fn place(
 	para: &Paragraph,
 	fonts: &mut text::FontSystem,
 ) {
-	let mut glyphs = std::mem::take(&mut row.glyphs);
-	glyphs.clear();
-	let mut col = row.col0;
+	row.glyphs.clear();
+	let ghost = row.ghost.is_some();
+	let line = CellLine {
+		content: &row.text,
+		spans:   if ghost { &[] } else { &row.spans },
+		order:   &row.order,
+		hints:   &row.inlays,
+		prefix:  row.inlay_prefix,
+		col0:    row.col0,
+		x0:      row.x0,
+		ink:     if ghost && row.phantom_kind != PHANTOM_AI_ADD {
+			ink::GHOST
+		} else {
+			ink::FG
+		},
+		splice:  row.preedit.or(row.ghost_inline),
+		ghost:   row.ghost_inline,
+	};
+	let pen = Pen { style, para, masks, snap, scale, origin: (0.0, frac), cell: m.w, base: 0.0 };
+	place_line(line, &pen, clusters, fonts, tab, ligatures && !ghost, |g| row.glyphs.push(g));
+}
+
+fn place_line(
+	line: CellLine<'_>,
+	pen: &Pen<'_>,
+	clusters: &mut ClusterCache,
+	fonts: &mut text::FontSystem,
+	tab: u32,
+	ligatures: bool,
+	mut emit: impl FnMut(Placed),
+) {
+	let mut col = line.col0;
 	let mut span = 0;
 	let mut picture = [0u8; char::MAX_LEN_UTF8];
-	let use_ligatures = ligatures && row.ghost.is_none() && has_ligature_candidate(&row.text);
-	let mut hints = row.inlays.iter().peekable();
-	let mut shift = row.inlay_prefix;
-	let mut source = Clusters::from(&row.text, 0).peekable();
+	let use_ligatures = ligatures && has_ligature_candidate(line.content);
+	let mut hints = line.hints.iter().peekable();
+	let mut shift = line.prefix;
+	let mut source = Clusters::from(line.content, 0).peekable();
 	while let Some((at, cluster)) = source.next() {
-		let logical = col - row.col0 + row.x0;
+		let logical = col - line.col0 + line.x0;
 		while let Some(hint) = hints.next_if(|h| h.col <= logical) {
 			shift += hint.width;
 		}
-		let dcol = logical + shift;
+		let first_col = col;
 		col += advance(cluster, col, tab);
 		if is_blank(cluster) {
 			continue;
 		}
-		let first = cluster.chars().next().unwrap_or(' ');
-		let (mut draw, ink) = match control_picture(first) {
-			Some(p) => (&*p.encode_utf8(&mut picture), ink::DIM),
-			None if row.ghost.is_some() => {
-				let slot = if row.phantom_kind == PHANTOM_AI_ADD {
-					ink::FG
-				} else {
-					ink::GHOST
-				};
-				(cluster, slot)
-			},
-			None
-				if row
-					.ghost_inline
-					.is_some_and(|(a, b)| (at as u32) >= a && (at as u32) < b) =>
+		let control = cluster.chars().next().and_then(control_picture);
+		if let Some(end_col) = line.order.rtl_end(logical)
+			&& control.is_none()
+		{
+			let mut end = at + cluster.len();
+			while col - line.col0 + line.x0 < end_col
+				&& let Some(&(next, c)) = source.peek()
+				&& !is_blank(c)
+				&& c.chars().next().and_then(control_picture).is_none()
 			{
-				(cluster, ink::GHOST)
-			},
-			None => (cluster, ink_in(&row.spans, at as u32, &mut span)),
+				source.next();
+				col += advance(c, col, tab);
+				end = next + c.len();
+			}
+			let cells = col - first_col;
+			if cells > 0 {
+				let item = InlineItem::Text {
+					text:  line.content[at..end].to_owned(),
+					style: pen.style.clone(),
+					span:  0,
+				};
+				let style = ParagraphStyle {
+					white_space: WhiteSpace::Pre,
+					direction: text::Direction::Rtl,
+					align: text::Align::Center,
+					fit: Some(text::Fit {
+						mode:  text::FitMode::Shrink,
+						lines: text::FitLines::PerLineAll,
+						limit: None,
+					}),
+					..ParagraphStyle::default()
+				};
+				let shaped = text::layout(fonts, &[item], Some(cells as f32 * pen.cell), &style);
+				let dcol = line.order.cell(logical, cells) + shift;
+				for run in shaped.lines.iter().flat_map(|line| &line.runs) {
+					for g in &run.glyphs {
+						let byte = at as u32 + g.cluster;
+						let mut token = line.spans.partition_point(|&(_, _, end)| end <= byte);
+						let ink = line.ink_at(byte, &mut token);
+						let keys =
+							pen.para
+								.run_glyphs(fonts, run, pen.masks[ink as usize], pen.snap, pen.scale);
+						emit(at_cell(pen, dcol, ink, g, &keys));
+					}
+				}
+			}
+			continue;
+		}
+		let (mut draw, ink) = match control {
+			Some(p) => (&*p.encode_utf8(&mut picture), ink::DIM),
+			None => (cluster, line.ink_at(at as u32, &mut span)),
 		};
+		let dcol = line.order.cell(logical, col - first_col);
 		if use_ligatures && cluster.len() == 1 && is_ligature_byte(cluster.as_bytes()[0]) {
-			// A hint is a hard shaping boundary. Keep tab stops in source
-			// columns while both single clusters and runs use the shifted pen.
 			let room = hints.peek().map_or(6, |h| (h.col - logical).min(6)) as usize;
-			let splice = row.preedit.or(row.ghost_inline);
-			let inside = |i: usize| splice.is_some_and(|(a, b)| (a..b).contains(&(i as u32)));
+			let inside = |i: usize| {
+				line
+					.splice
+					.is_some_and(|(a, b)| (a..b).contains(&(i as u32)))
+			};
 			let mut end = at + 1;
 			while end - at < room
 				&& let Some(&(next, c)) = source.peek()
 				&& c.len() == 1
 				&& is_ligature_byte(c.as_bytes()[0])
+				&& line.order.cell(logical + (end - at) as u32, 1) == dcol + (end - at) as u32
+				&& line.order.rtl_end(logical + (end - at) as u32).is_none()
 				&& inside(next) == inside(at)
-				&& (ink == ink::GHOST || ink_in(&row.spans, next as u32, &mut span) == ink)
+				&& line.ink_at(next as u32, &mut span) == ink
 			{
 				let _ = source.next();
 				end += 1;
 			}
-			draw = &row.text[at..end];
+			draw = &line.content[at..end];
 			col += (end - at - 1) as u32;
 		}
-		let idx = clusters.get(fonts, style, draw);
+		let idx = clusters.get(fonts, pen.style, draw);
 		for run in &clusters.arena[idx] {
-			let run_glyphs = para.run_glyphs(fonts, run, masks[ink as usize], snap, scale);
+			let keys = pen
+				.para
+				.run_glyphs(fonts, run, pen.masks[ink as usize], pen.snap, pen.scale);
 			for g in &run.glyphs {
-				let dev = frac + (dcol as f32).mul_add(m.w, g.x) * scale;
-				let (key, pen) = run_glyphs.key(g, dev);
-				glyphs.push(Placed { key: key.0, pen, y: g.y, ink });
+				emit(at_cell(pen, dcol + shift, ink, g, &keys));
 			}
 		}
 	}
-	row.glyphs = glyphs;
+}
+
+fn at_cell(
+	pen: &Pen<'_>,
+	col: u32,
+	ink: u8,
+	g: &text::PlacedGlyph,
+	keys: &text::RunGlyphs,
+) -> Placed {
+	let dev = pen.origin.1 + (col as f32).mul_add(pen.cell, g.x) * pen.scale;
+	let (key, pen) = keys.key(g, dev);
+	Placed { key: key.0, pen, y: g.y, ink }
 }
 
 #[cfg(test)]

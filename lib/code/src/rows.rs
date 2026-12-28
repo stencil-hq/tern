@@ -326,6 +326,13 @@ impl CodeView {
 					Slot::Text(line, sub) => self.fill_row(doc, &mut r, line, sub, frame.metrics),
 					Slot::Phantom(line, k) => self.fill_ghost(&mut r, line, k),
 				}
+				r.order.update(
+					&r.text,
+					r.col0,
+					r.x0,
+					self.text.map.tab(),
+					r.inlays.iter().map(|h| h.col),
+				);
 			}
 			frame.rows.push(r);
 		}

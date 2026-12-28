@@ -302,6 +302,7 @@ httparse = "1.10.1"
 # SIXEL resamples into an exact terminal cell rectangle with Lanczos3.
 # All codec work belongs to stencil-image.
 image = { version = "0.25", default-features = false }
+icu_properties = "2.4.0"
 # stencil-image: WebP decoding.
 image-webp = "0.2.4"
 # One build: runtime enables `serde`; prost-build (petgraph) and

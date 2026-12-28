@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Right-to-left text such as Arabic in the terminal, code editor, SVG previews and rendered Markdown now joins and reads in the correct order
+
 ## 1.0.6
 
 ### Added

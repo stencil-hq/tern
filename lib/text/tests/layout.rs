@@ -2018,6 +2018,22 @@ fn auto_direction_lays_arabic_out_right_to_left_around_latin() {
 	assert_eq!(paragraph.hit(x(10) + 0.1, y), (7, 10), "inside the Latin run");
 }
 
+#[test]
+fn tracking_leaves_cursive_arabic_glyphs_in_place() {
+	let mut fonts = fonts();
+	let style = sans(32.0);
+	let spaced = TextStyle { letter_spacing: 4.0, ..style.clone() };
+	let para = pre(Direction::Auto);
+	for word in ["السلام", "سـلام", "س\u{200d}لام", "س\u{200c}لام"] {
+		let regular = layout(&mut fonts, &text(word, &style), None, &para);
+		let tracked = layout(&mut fonts, &text(word, &spaced), None, &para);
+		assert_eq!(regular.lines, tracked.lines, "{word}");
+	}
+	let regular = layout(&mut fonts, &text("abc", &style), None, &para);
+	let tracked = layout(&mut fonts, &text("abc", &spaced), None, &para);
+	assert!((widest(&tracked) - widest(&regular) - 12.0).abs() < 0.01);
+}
+
 /// `text-fit` of `mode` over `lines`, up to `limit`.
 fn fit(mode: FitMode, lines: FitLines, limit: Option<f32>) -> ParagraphStyle {
 	ParagraphStyle { fit: Some(Fit { mode, lines, limit }), ..ParagraphStyle::default() }

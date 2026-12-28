@@ -90,6 +90,7 @@
 mod i18n;
 
 mod atom;
+mod bidi;
 pub mod blame;
 mod carets;
 pub mod cells;

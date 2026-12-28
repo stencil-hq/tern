@@ -265,28 +265,53 @@ pub fn cell_starts(run: &Run, out: &mut Vec<usize>) {
 	}
 }
 
+/// How letters of a joining word are sized: dense South Asian conjuncts draw
+/// smaller than their cells, while cursive scripts such as Arabic keep the
+/// grid's size unless their word overflows its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinKind {
+	/// Brahmic scripts of South Asia.
+	Dense,
+	/// Cursive scripts (Arabic, Syriac, N'Ko, Mandaic, Mongolian).
+	Cursive,
+}
+
 /// Whether `c` is a letter that joins its neighbors into a word: one of the
 /// Brahmic scripts of South Asia, whose letters differ in width, connect and
-/// reach over each other, so a word reads only with its letters at the size
-/// and places its font gives them, not each on a cell of its own. Their
-/// digits stand alone, on their cells as any digits.
+/// reach over each other, or one of the cursive scripts of the Arabic family,
+/// whose letters take contextual forms from their neighbors. A word reads only
+/// with its letters at the size and places its font gives them, not each on a
+/// cell of its own. Digits stand alone, on their cells as any digits.
 pub fn joins(c: char) -> bool {
+	join_kind(c).is_some()
+}
+
+/// How `c` joins its neighbors into a word, or `None` when it stands alone.
+pub fn join_kind(c: char) -> Option<JoinKind> {
 	use xutf::Script as S;
-	let script = matches!(
-		xutf::script(u32::from(c)),
-		S::Bengali
-			| S::Devanagari
-			| S::Gujarati
-			| S::Gurmukhi
-			| S::Kannada
-			| S::Malayalam
-			| S::Oriya
-			| S::Sinhala
-			| S::Tamil
-			| S::Telugu
-	);
+	if matches!(c, '\u{640}' | '\u{200c}' | '\u{200d}') {
+		return Some(JoinKind::Cursive);
+	}
 	// The dandas, which end sentences in several of them, are of no script.
-	script && !c.is_numeric() || matches!(c, '\u{964}' | '\u{965}')
+	if matches!(c, '\u{964}' | '\u{965}') {
+		return Some(JoinKind::Dense);
+	}
+	match xutf::script(u32::from(c)) {
+		S::Bengali
+		| S::Devanagari
+		| S::Gujarati
+		| S::Gurmukhi
+		| S::Kannada
+		| S::Malayalam
+		| S::Oriya
+		| S::Sinhala
+		| S::Tamil
+		| S::Telugu => (!c.is_numeric()).then_some(JoinKind::Dense),
+		S::Arabic | S::Mandaic | S::Mongolian | S::Nko | S::Syriac => {
+			c.is_alphabetic().then_some(JoinKind::Cursive)
+		},
+		_ => None,
+	}
 }
 
 /// The run of a row's `runs` (in column order) that covers column `col`.

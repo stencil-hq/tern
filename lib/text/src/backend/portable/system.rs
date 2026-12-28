@@ -721,6 +721,9 @@ const EMOJI: &[&str] = &[
 	"Noto Emoji",
 	"Symbola",
 ];
+/// Families with Arabic shaping, ahead of the generic coverage cascade.
+const ARABIC: &[&str] =
+	&["Noto Sans Arabic", "Noto Naskh Arabic", "Geeza Pro", "Segoe UI", "Tahoma", "DejaVu Sans"];
 /// Every other script and symbols: Windows' UI and script families, then
 /// the common Linux pan-Unicode families and Android's UI family.
 const OTHER: &[&str] = &[
@@ -784,6 +787,9 @@ fn preferred(ch: char, presentation: Presentation) -> &'static [&'static [&'stat
 		0x1100..=0x11ff | 0x3130..=0x318f | 0xa960..=0xa97f | 0xac00..=0xd7ff => &[KO, SC, TC, JA],
 		0x3040..=0x30ff | 0x31f0..=0x31ff | 0xff66..=0xff9f => &[JA, SC, TC, KO],
 		_ if cjk_shared(ch) => &*HAN,
+		_ if ch == '\u{640}' || xutf::script(u32::from(ch)) == xutf::Script::Arabic => {
+			&[ARABIC, OTHER]
+		},
 		0x1_f000..=0x1_faff => &[OTHER, EMOJI],
 		_ if emoji_presentation(ch) => &[OTHER, EMOJI],
 		_ => &[OTHER],
@@ -915,6 +921,21 @@ mod tests {
 		}
 		font.extend(name);
 		font
+	}
+
+	#[test]
+	fn arabic_prefers_families_that_shape_it() {
+		for ch in ['س', '\u{640}'] {
+			let lists = preferred(ch, Presentation::Text);
+			assert!(
+				lists
+					.first()
+					.is_some_and(|list| list.contains(&"Noto Sans Arabic")),
+				"{ch:?}"
+			);
+			assert_eq!(lists.get(1), Some(&OTHER), "{ch:?}");
+		}
+		assert_eq!(preferred('a', Presentation::Text), &[OTHER]);
 	}
 
 	#[test]

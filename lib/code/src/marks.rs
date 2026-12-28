@@ -83,7 +83,7 @@ impl CodeView {
 				let ca = Self::col_in_row(row, line_start, line_start + a, tab).unwrap_or(row.x0);
 				let cb = Self::col_in_row(row, line_start, line_start + b, tab).unwrap_or(ca);
 				row.words
-					.extend(source_cells(&row.inlays, row.inlay_prefix, ca, cb));
+					.extend(source_cells(&row.order, &row.inlays, row.inlay_prefix, ca, cb));
 			}
 		};
 		for (i, row) in rows.iter_mut().enumerate() {
@@ -211,7 +211,8 @@ impl CodeView {
 			};
 			let hints = &row.inlays;
 			let prefix = row.inlay_prefix;
-			let spans = |a, b| source_cells(hints, prefix, a, b);
+			let order = &row.order;
+			let spans = |a, b| source_cells(order, hints, prefix, a, b);
 			for (k, sel) in self.sels.iter().enumerate() {
 				let r = sel.range();
 				if !sel.is_empty() && r.start <= row_end && r.end > row_start {
@@ -234,7 +235,7 @@ impl CodeView {
 					&& (head < row_end || (head == row_end && at_end));
 				if on_row && let Some(col) = Self::col_in_row(row, line_start, head, tab) {
 					let col = if k == primary && row.preedit.is_some() {
-						row.visual_col_glyph(col) + self.preedit_caret(row, col)
+						row.composition_caret(col, self.preedit_caret(row, col))
 					} else {
 						row.visual_col_caret(col)
 					};

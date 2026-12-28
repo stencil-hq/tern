@@ -12,11 +12,12 @@ use harfrust::{
 use smallvec::SmallVec;
 use stencil_css::values::Ligatures;
 use stencil_hash::HashMap;
-use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
+use unicode_bidi::{BidiClass, bidi_class};
 use unicode_vo::{Orientation, char_orientation};
 
 use crate::{
 	backend::Advances,
+	bidi::{self, Direction as ParagraphDirection},
 	fonts::{FontSystem, Kerning, SizeCache, TextStyle},
 };
 
@@ -484,16 +485,21 @@ impl FontSystem {
 				}
 			}
 		};
-		if text.is_ascii() && (!rtl || text.bytes().all(|b| b.is_ascii_alphanumeric())) {
+		if rtl && text.bytes().all(|b| b.is_ascii_alphanumeric()) {
+			shape_visual_run(0..text.len(), false);
+			return;
+		}
+		let direction = if rtl {
+			ParagraphDirection::Rtl
+		} else {
+			ParagraphDirection::Ltr
+		};
+		let runs = bidi::bidi_runs(text, direction);
+		if runs.is_empty() {
 			shape_visual_run(0..text.len(), false);
 		} else {
-			let bidi = BidiInfo::new(text, Some(if rtl { Level::rtl() } else { Level::ltr() }));
-			for para in &bidi.paragraphs {
-				let (levels, runs) = bidi.visual_runs(para, para.range.clone());
-				for range in runs {
-					let rtl = levels[range.start].is_rtl();
-					shape_visual_run(range, rtl);
-				}
+			for (range, rtl) in runs {
+				shape_visual_run(range, rtl);
 			}
 		}
 	}

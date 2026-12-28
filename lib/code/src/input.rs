@@ -307,8 +307,11 @@ impl CodeView {
 			.checked_sub(frame.first)
 			.and_then(|i| frame.rows.get(i as usize))
 		{
-			start = r.visual_col_glyph(start);
-			end = r.visual_col_caret(end);
+			if row == end_row {
+				(start, end) = r.visual_bounds(start, end);
+			} else {
+				start = r.visual_col_glyph(start);
+			}
 		}
 		let cells = if end_row == row {
 			end.saturating_sub(start).max(1)
@@ -428,6 +431,7 @@ impl CodeView {
 		let logical = |i| cells::col_from(&row.text, from, i, tab) - row.col0 + row.x0;
 		// A hint can split a token; its cells have their own hover target.
 		super::paint::source_cells(
+			&row.order,
 			&row.inlays,
 			row.inlay_prefix,
 			logical(word.start),
