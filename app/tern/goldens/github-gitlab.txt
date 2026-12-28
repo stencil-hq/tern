@@ -1,0 +1,29 @@
+# A self-hosted GitLab's merge requests, in a nested group: the open ones,
+# then one (!12) with its description, commits, label and state changes,
+# review thread, comment and approval beside the rail, and no composer; its
+# end; its jobs as checks; its diff with the thread under its line; narrow.
+ready
+github fixtures "goldens/fixtures/github"
+github wait
+github open "https://gitlab.example.com/apps/web/shop/-/merge_requests"
+github wait
+shot github-gitlab-list
+github go "https://gitlab.example.com/apps/web/shop/-/merge_requests/12"
+github wait
+wait 300
+shot github-gitlab-merge-request
+move 600 500
+wheel 0 6000
+wait 300
+shot github-gitlab-merge-request-end
+github go "https://gitlab.example.com/apps/web/shop/-/merge_requests/12/pipelines"
+github wait
+shot github-gitlab-pipeline
+github go "https://gitlab.example.com/apps/web/shop/-/merge_requests/12/diffs"
+github wait
+shot github-gitlab-diff
+github go "https://gitlab.example.com/apps/web/shop/-/merge_requests/12"
+github wait
+size 390 844 1
+wait 300
+shot github-gitlab-narrow

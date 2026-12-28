@@ -1,0 +1,6 @@
+hosts:
+    gitlab.com:
+        api_protocol: https
+    gitlab.example.com:
+        api_protocol: https
+        user: ada

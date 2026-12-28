@@ -1,0 +1,199 @@
+{
+	"data": {
+		"project": {
+			"mergeRequest": {
+				"title": "Keep the cart when a session expires",
+				"state": "opened",
+				"draft": false,
+				"description": "Signing in again after a session expired started with an empty cart.\n\nThe cart now moves to the new session. Follows !8, closes #31.\n\n- [x] Keep items\n- [ ] Keep vouchers (apps/web/api#7)",
+				"webUrl": "https://gitlab.example.com/apps/web/shop/-/merge_requests/12",
+				"createdAt": "2026-09-20T09:00:00Z",
+				"updatedAt": "2026-09-22T10:20:00Z",
+				"closedAt": null,
+				"mergedAt": null,
+				"sourceBranch": "keep-cart",
+				"targetBranch": "main",
+				"diffHeadSha": "a41c0de9f8e7d6c5b4a392817060504030201000",
+				"detailedMergeStatus": "MERGEABLE",
+				"conflicts": false,
+				"autoMergeEnabled": false,
+				"author": {
+					"username": "ada"
+				},
+				"mergeUser": null,
+				"sourceProject": {
+					"fullPath": "apps/web/shop"
+				},
+				"milestone": {
+					"title": "Autumn release",
+					"dueDate": "2026-10-15"
+				},
+				"labels": {
+					"nodes": [
+						{
+							"title": "bug",
+							"color": "#d9534f",
+							"description": "Something is broken"
+						},
+						{
+							"title": "cart",
+							"color": "#5cb85c",
+							"description": ""
+						}
+					]
+				},
+				"assignees": {
+					"nodes": [
+						{
+							"username": "ada"
+						}
+					]
+				},
+				"reviewers": {
+					"nodes": [
+						{
+							"username": "bo",
+							"mergeRequestInteraction": {
+								"reviewState": "APPROVED"
+							}
+						},
+						{
+							"username": "cy.lee",
+							"mergeRequestInteraction": {
+								"reviewState": "UNREVIEWED"
+							}
+						}
+					]
+				},
+				"approvedBy": {
+					"nodes": [
+						{
+							"username": "bo"
+						}
+					]
+				},
+				"diffStatsSummary": {
+					"additions": 10,
+					"deletions": 2,
+					"fileCount": 2
+				},
+				"diffStats": [
+					{
+						"path": "src/cart.rs",
+						"additions": 4,
+						"deletions": 2
+					},
+					{
+						"path": "tests/cart.rs",
+						"additions": 6,
+						"deletions": 0
+					}
+				],
+				"commits": {
+					"pageInfo": {
+						"hasNextPage": true,
+						"endCursor": "MQ"
+					},
+					"nodes": [
+						{
+							"sha": "a41c0de9f8e7d6c5b4a392817060504030201000",
+							"title": "Test that the cart moves",
+							"description": "",
+							"authoredDate": "2026-09-21T10:00:00Z",
+							"authorName": "Ada",
+							"authorEmail": "ada@example.com",
+							"author": {
+								"username": "ada"
+							}
+						}
+					]
+				},
+				"notes": {
+					"pageInfo": {
+						"hasNextPage": false,
+						"endCursor": "Mg"
+					},
+					"nodes": [
+						{
+							"id": "gid://gitlab/Note/105",
+							"system": true,
+							"body": "approved this merge request",
+							"createdAt": "2026-09-22T10:20:00Z",
+							"url": "https://gitlab.example.com/apps/web/shop/-/merge_requests/12#note_105",
+							"author": {
+								"username": "bo"
+							},
+							"position": null
+						},
+						{
+							"id": "gid://gitlab/Note/103",
+							"system": false,
+							"body": "Does this cover guests too?",
+							"createdAt": "2026-09-21T09:15:00Z",
+							"url": "https://gitlab.example.com/apps/web/shop/-/merge_requests/12#note_103",
+							"author": {
+								"username": "cy.lee"
+							},
+							"position": null
+						}
+					]
+				},
+				"headPipeline": {
+					"status": "SUCCESS",
+					"jobs": {
+						"pageInfo": {
+							"hasNextPage": false,
+							"endCursor": "NQ"
+						},
+						"nodes": [
+							{
+								"name": "build",
+								"status": "SUCCESS",
+								"allowFailure": false,
+								"startedAt": "2026-09-21T10:01:00Z",
+								"finishedAt": "2026-09-21T10:03:10Z",
+								"webPath": "/apps/web/shop/-/jobs/901",
+								"stage": {
+									"name": "build"
+								}
+							},
+							{
+								"name": "unit",
+								"status": "SUCCESS",
+								"allowFailure": false,
+								"startedAt": "2026-09-21T10:03:20Z",
+								"finishedAt": "2026-09-21T10:05:00Z",
+								"webPath": "/apps/web/shop/-/jobs/902",
+								"stage": {
+									"name": "test"
+								}
+							},
+							{
+								"name": "browser",
+								"status": "FAILED",
+								"allowFailure": true,
+								"startedAt": "2026-09-21T10:03:20Z",
+								"finishedAt": "2026-09-21T10:09:00Z",
+								"webPath": "/apps/web/shop/-/jobs/903",
+								"stage": {
+									"name": "test"
+								}
+							},
+							{
+								"name": "deploy",
+								"status": "MANUAL",
+								"allowFailure": false,
+								"startedAt": null,
+								"finishedAt": null,
+								"webPath": "/apps/web/shop/-/jobs/904",
+								"stage": {
+									"name": "deploy"
+								}
+							}
+						]
+					}
+				}
+			}
+		}
+	}
+}

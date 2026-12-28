@@ -1,0 +1,109 @@
+[
+	{
+		"id": "d1",
+		"notes": [
+			{
+				"id": 100,
+				"type": null,
+				"body": "requested review from @bo and @cy.lee",
+				"author": {
+					"username": "ada"
+				},
+				"created_at": "2026-09-20T09:01:00.000Z",
+				"system": true
+			}
+		]
+	},
+	{
+		"id": "d2",
+		"notes": [
+			{
+				"id": 101,
+				"type": null,
+				"body": "<p>changed title from <code class=\"idiff\"><span class=\"idiff left right deletion\">Save</span> the cart when a session expires</code> to <code class=\"idiff\"><span class=\"idiff left right addition\">Keep</span> the cart when a session expires</code></p>",
+				"author": {
+					"username": "ada"
+				},
+				"created_at": "2026-09-20T09:05:00.000Z",
+				"system": true
+			}
+		]
+	},
+	{
+		"id": "d3",
+		"notes": [
+			{
+				"id": 102,
+				"type": "DiffNote",
+				"body": "What if the new session has items already?",
+				"author": {
+					"username": "bo"
+				},
+				"created_at": "2026-09-20T14:00:00.000Z",
+				"system": false,
+				"position": {
+					"base_sha": "0000000000000000000000000000000000000000",
+					"start_sha": "0000000000000000000000000000000000000000",
+					"head_sha": "a41c0de9f8e7d6c5b4a392817060504030201000",
+					"old_path": "src/cart.rs",
+					"new_path": "src/cart.rs",
+					"position_type": "text",
+					"old_line": null,
+					"new_line": 14,
+					"line_range": null
+				}
+			},
+			{
+				"id": 104,
+				"type": "DiffNote",
+				"body": "They stay: `merge` keeps both.",
+				"author": {
+					"username": "ada"
+				},
+				"created_at": "2026-09-21T10:02:00.000Z",
+				"system": false,
+				"position": {
+					"base_sha": "0000000000000000000000000000000000000000",
+					"start_sha": "0000000000000000000000000000000000000000",
+					"head_sha": "a41c0de9f8e7d6c5b4a392817060504030201000",
+					"old_path": "src/cart.rs",
+					"new_path": "src/cart.rs",
+					"position_type": "text",
+					"old_line": null,
+					"new_line": 14,
+					"line_range": null
+				}
+			}
+		]
+	},
+	{
+		"id": "d4",
+		"notes": [
+			{
+				"id": 103,
+				"type": null,
+				"body": "Does this cover guests too? See !8.",
+				"author": {
+					"username": "cy.lee"
+				},
+				"created_at": "2026-09-21T09:15:00.000Z",
+				"system": false
+			}
+		]
+	},
+	{
+		"id": "d5",
+		"notes": [
+			{
+				"id": 105,
+				"type": null,
+				"body": "approved this merge request",
+				"author": {
+					"username": "bo"
+				},
+				"created_at": "2026-09-22T10:20:00.000Z",
+				"system": true
+			}
+		]
+	}
+]

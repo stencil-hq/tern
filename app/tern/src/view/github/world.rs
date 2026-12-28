@@ -18,14 +18,15 @@ const SETTLED_MS: f64 = 300.0;
 #[derive(Clone, Debug, PartialEq, Eq, Grammar)]
 pub enum Script {
 	/// Answers GitHub queries from the fixture files under `dir`
-	/// (`<dir>/<owner>/<name>/<file>`, each what `gh` printed for one call).
+	/// (`<dir>/<owner>/<name>/<file>`, each what `gh` or `glab` printed for
+	/// one call; `<dir>/glab.yml` names the GitLab hosts).
 	#[op("github fixtures {dir}")]
 	Fixtures(Fixture),
-	/// Opens github.com page `url` in a GitHub block in a new tab.
+	/// Opens github.com or GitLab page `url` in a GitHub block in a new tab.
 	#[op("github open {url}")]
 	Open(String),
-	/// Shows github.com page `url` in the focused GitHub block, as a click
-	/// on its link would.
+	/// Shows github.com or GitLab page `url` in the focused GitHub block, as
+	/// a click on its link would.
 	#[op("github go {url}")]
 	Go(String),
 	/// Waits until every GitHub answer asked for landed.
@@ -46,7 +47,7 @@ impl Script {
 				Ok(settle)
 			},
 			Self::Open(url) => {
-				let target = parse(url)?;
+				let target = parse(app, url)?;
 				app.session.open_github(target, Where::Tab);
 				app.render();
 				Ok(settle)
@@ -58,7 +59,8 @@ impl Script {
 					.filter(|p| p.is_github())
 					.map(|p| p.id)
 					.ok_or_else(|| CommandError::Failed(String::from("no focused GitHub block")))?;
-				super::navigate(app, id, parse(url)?);
+				let target = parse(app, url)?;
+				super::navigate(app, id, target);
 				Ok(settle)
 			},
 			Self::Wait => Ok(settle),
@@ -67,8 +69,10 @@ impl Script {
 }
 
 /// The page `url` names.
-fn parse(url: &str) -> Result<Target, CommandError> {
-	Target::parse(url).ok_or_else(|| CommandError::Failed(format!("`{url}` is no GitHub page")))
+fn parse(app: &Tern, url: &str) -> Result<Target, CommandError> {
+	app.github
+		.target(url)
+		.ok_or_else(|| CommandError::Failed(format!("`{url}` is no GitHub or GitLab page")))
 }
 
 /// Whether every GitHub answer asked for landed.

@@ -2,6 +2,9 @@
 //! ([`Target`]), as its address names it ([`Target::parse`]) and as the
 //! block's history keeps it.
 //!
+//! A GitLab project's merge requests ([`Target::parse_gitlab`]) are pull
+//! requests here.
+//!
 //! Six pages: a repository's pull requests, issues and Actions runs (each a
 //! list with its filter), one pull request (on one of its tabs), one issue
 //! and one run (on one of its jobs). Every other github.com address (a
@@ -20,23 +23,90 @@
 //! assert_eq!(target.url(), "https://github.com/stencil-hq/tern/pull/91/files");
 //! ```
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use serde::{Deserialize, Serialize};
 
-/// A repository on github.com.
+/// The host of a repository that names none.
+const GITHUB: &str = "github.com";
+
+/// A repository on a code host.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Repo {
-	/// Its owner: a user's or an organization's login.
+	/// The host it lives on, in lower case; saved only when not github.com.
+	#[serde(default = "default_host", skip_serializing_if = "is_default_host")]
+	pub host:  Cow<'static, str>,
+	/// Its owner: a user's or an organization's login, or the full path of a
+	/// nested group.
 	pub owner: String,
 	/// Its name.
 	pub name:  String,
 }
 
+/// [`Repo::host`] when a saved repository has none.
+const fn default_host() -> Cow<'static, str> {
+	Cow::Borrowed(GITHUB)
+}
+
+/// Whether `host` goes unsaved.
+fn is_default_host(host: &str) -> bool {
+	host == GITHUB
+}
+
 impl Repo {
-	/// `owner/name`.
+	/// `owner/name` on github.com.
 	pub fn new(owner: impl Into<String>, name: impl Into<String>) -> Self {
-		Self { owner: owner.into(), name: name.into() }
+		Self { host: default_host(), owner: owner.into(), name: name.into() }
+	}
+
+	/// The project at `path` (`group/subgroup/name`) on GitLab host `host`.
+	fn on_gitlab(host: &str, path: &str) -> Option<Self> {
+		let (owner, name) = path.rsplit_once('/')?;
+		// `groups/x/-/…` is a group's own page.
+		(!owner.starts_with("groups/") && owner != "groups" && path.split('/').all(valid_name)).then(
+			|| Self {
+				host:  Cow::Owned(host.to_owned()),
+				owner: owner.to_owned(),
+				name:  name.to_owned(),
+			},
+		)
+	}
+
+	/// The repository remote URL `url` names, on github.com or one of the
+	/// GitLab `hosts`.
+	pub fn from_remote(url: &str, hosts: &[String]) -> Option<Self> {
+		if let Some((owner, name)) = stencil_git::forge::github_repo(url) {
+			return Some(Self::new(owner, name));
+		}
+		let (host, path) = stencil_git::forge::remote(url)?;
+		hosts
+			.contains(&host)
+			.then(|| Self::on_gitlab(&host, path))?
+	}
+
+	/// The repository `slug` (`owner/name`, `group/subgroup/name`) names on
+	/// this one's host.
+	pub fn sibling(&self, slug: &str) -> Option<Self> {
+		if self.is_github() {
+			Self::parse(slug).filter(|repo| repo.to_string() == slug)
+		} else {
+			Self::on_gitlab(&self.host, slug)
+		}
+	}
+
+	/// Whether it lives on github.com, else on a GitLab host.
+	pub fn is_github(&self) -> bool {
+		self.host == GITHUB
+	}
+
+	/// What its host runs, by name.
+	pub fn forge(&self) -> &'static str {
+		if self.is_github() { "GitHub" } else { "GitLab" }
+	}
+
+	/// The command-line tool that answers for its host.
+	pub fn cli(&self) -> &'static str {
+		if self.is_github() { "gh" } else { "glab" }
 	}
 
 	/// The repository `text` names: `owner/name`, or a github.com remote URL
@@ -44,7 +114,7 @@ impl Repo {
 	pub fn parse(text: &str) -> Option<Self> {
 		let text = text.trim();
 		if let Some((owner, name)) = stencil_git::forge::github_repo(text) {
-			return Some(Self { owner, name });
+			return Some(Self::new(owner, name));
 		}
 		let (owner, name) = text.split_once('/')?;
 		let name = name.strip_suffix(".git").unwrap_or(name);
@@ -53,7 +123,25 @@ impl Repo {
 
 	/// Its page: `https://github.com/owner/name`.
 	pub fn url(&self) -> String {
-		format!("https://github.com/{}/{}", self.owner, self.name)
+		self.host_url(self)
+	}
+
+	/// Its page at `path` (`commit/<sha>`, `issues/7`), below GitLab's `/-/`
+	/// on a GitLab host.
+	pub fn page(&self, path: impl fmt::Display) -> String {
+		let separator = if self.is_github() { "" } else { "-/" };
+		self.host_url(format_args!("{self}/{separator}{path}"))
+	}
+
+	/// How its host writes pull request `number`: `#7`, on GitLab `!7`.
+	pub fn pull_ref(&self, number: u64) -> String {
+		let sigil = if self.is_github() { '#' } else { '!' };
+		format!("{sigil}{number}")
+	}
+
+	/// The page at `path` on its host: `https://github.com/path`.
+	pub fn host_url(&self, path: impl fmt::Display) -> String {
+		format!("https://{}/{path}", self.host)
 	}
 }
 
@@ -88,6 +176,82 @@ impl State {
 			Self::All => None,
 		}
 	}
+
+	/// GitLab's word for it, in addresses and its API.
+	pub const fn gitlab(self) -> &'static str {
+		match self {
+			Self::Open => "opened",
+			Self::Closed => "closed",
+			Self::Merged => "merged",
+			Self::All => "all",
+		}
+	}
+}
+
+/// What a merge request list's search terms ask of GitLab, which filters by
+/// field where GitHub searches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergeRequestFilter {
+	/// Labels it must all have (`label:bug`, `label:"good first issue"`).
+	pub labels:   Vec<String>,
+	/// Who opened it (`author:ada`, `author:@me`).
+	pub author:   Option<String>,
+	/// Who it is assigned to (`assignee:ada`).
+	pub assignee: Option<String>,
+	/// Who was asked to review it (`reviewer:ada`).
+	pub reviewer: Option<String>,
+	/// Words in its title or description: every other term.
+	pub search:   String,
+}
+
+impl MergeRequestFilter {
+	/// The filter search terms `query` name.
+	pub fn parse(query: &str) -> Self {
+		let mut filter = Self::default();
+		let mut quoted = false;
+		let terms = query.split(|c: char| {
+			quoted ^= c == '"';
+			c.is_whitespace() && !quoted
+		});
+		for term in terms.filter(|term| !term.is_empty()) {
+			let (key, value) = term.split_once(':').unwrap_or_default();
+			let value = value.trim_matches('"').to_owned();
+			match key {
+				"label" => filter.labels.push(value),
+				"author" => filter.author = Some(value),
+				"assignee" => filter.assignee = Some(value),
+				"reviewer" | "review-requested" => filter.reviewer = Some(value),
+				_ => {
+					if !filter.search.is_empty() {
+						filter.search.push(' ');
+					}
+					filter.search.push_str(term);
+				},
+			}
+		}
+		filter
+	}
+
+	/// The search terms that name it.
+	fn query(&self) -> String {
+		let mut terms: Vec<String> = Vec::new();
+		for label in &self.labels {
+			terms.push(if label.contains(char::is_whitespace) {
+				format!("label:\"{label}\"")
+			} else {
+				format!("label:{label}")
+			});
+		}
+		for (key, value) in
+			[("author", &self.author), ("assignee", &self.assignee), ("reviewer", &self.reviewer)]
+		{
+			terms.extend(value.as_ref().map(|value| format!("{key}:{value}")));
+		}
+		if !self.search.is_empty() {
+			terms.push(self.search.clone());
+		}
+		terms.join(" ")
+	}
 }
 
 /// A pull request page's tab.
@@ -117,6 +281,16 @@ impl PullTab {
 			Self::Commits => "/commits",
 			Self::Checks => "/checks",
 			Self::Files => "/files",
+		}
+	}
+
+	/// The address segment after GitLab's `merge_requests/N`.
+	const fn gitlab_segment(self) -> &'static str {
+		match self {
+			Self::Conversation => "",
+			Self::Commits => "/commits",
+			Self::Checks => "/pipelines",
+			Self::Files => "/diffs",
 		}
 	}
 }
@@ -366,6 +540,60 @@ impl Target {
 		})
 	}
 
+	/// The merge request page address `url` shows on one of the GitLab
+	/// `hosts`; `None` for any other address, and for a page narrowed in a
+	/// way no block shows (one commit's diff, an unknown list filter).
+	pub fn parse_gitlab(url: &str, hosts: &[String]) -> Option<Self> {
+		let url = url::Url::parse(url.trim()).ok()?;
+		let host = url.host_str()?;
+		if url.scheme() != "https" || url.port().is_some() || !hosts.iter().any(|h| h == host) {
+			return None;
+		}
+		let (project, page) = url.path().trim_matches('/').split_once("/-/")?;
+		let repo = Repo::on_gitlab(host, project)?;
+		let page: Vec<&str> = page.split('/').collect();
+		match page.as_slice() {
+			["merge_requests"] => {
+				let mut state = State::Open;
+				let mut filter = MergeRequestFilter::default();
+				for (key, value) in url.query_pairs() {
+					let value = value.into_owned();
+					match &*key {
+						"state" => {
+							state = [State::Open, State::Closed, State::Merged, State::All]
+								.into_iter()
+								.find(|state| state.gitlab() == value)?;
+						},
+						"label_name[]" => filter.labels.push(value),
+						"author_username" => filter.author = Some(value),
+						"assignee_username" => filter.assignee = Some(value),
+						"reviewer_username" => filter.reviewer = Some(value),
+						"search" => filter.search = value,
+						"scope" if value == "all" => {},
+						"sort" | "page" | "first_page_size" => {},
+						_ => return None,
+					}
+				}
+				Some(Self::Pulls { repo, state, query: filter.query() })
+			},
+			["merge_requests", number, tab @ ..] => {
+				let number = number.parse().ok().filter(|&n| n > 0)?;
+				let tab = match tab {
+					[] => PullTab::Conversation,
+					["commits"] => PullTab::Commits,
+					["pipelines"] => PullTab::Checks,
+					["diffs"] => PullTab::Files,
+					_ => return None,
+				};
+				let narrowed = url
+					.query_pairs()
+					.any(|(key, _)| matches!(&*key, "commit_id" | "diff_id" | "start_sha"));
+				(!narrowed).then_some(Self::Pull { repo, number, tab })
+			},
+			_ => None,
+		}
+	}
+
 	/// Its repository.
 	pub const fn repo(&self) -> &Repo {
 		match self {
@@ -390,9 +618,18 @@ impl Target {
 		}
 	}
 
-	/// The same page as GitHub's web page shows it: what the block's ↗
-	/// opens in the browser.
+	/// Whether a GitHub block draws it: of a GitLab host's pages, only merge
+	/// requests and their list.
+	pub fn is_drawn(&self) -> bool {
+		self.repo().is_github() || matches!(self, Self::Pulls { .. } | Self::Pull { .. })
+	}
+
+	/// The same page on its host's website: what the block's ↗ opens in the
+	/// browser.
 	pub fn url(&self) -> String {
+		if !self.repo().is_github() {
+			return self.gitlab_url();
+		}
 		let base = self.repo().url();
 		match self {
 			Self::Pulls { state, query, .. } => list_url(&base, "pulls", "is:pr", *state, query),
@@ -414,6 +651,42 @@ impl Target {
 			Self::Issue { number, .. } => format!("{base}/issues/{number}"),
 			Self::Run { id, job: Some(job), .. } => format!("{base}/actions/runs/{id}/job/{job}"),
 			Self::Run { id, job: None, .. } => format!("{base}/actions/runs/{id}"),
+		}
+	}
+
+	/// [`Self::url`] on a GitLab host.
+	fn gitlab_url(&self) -> String {
+		let repo = self.repo();
+		match self {
+			Self::Pulls { state, query, .. } => {
+				let filter = MergeRequestFilter::parse(query);
+				let mut pairs = url::form_urlencoded::Serializer::new(String::new());
+				pairs.append_pair("state", state.gitlab());
+				for label in &filter.labels {
+					pairs.append_pair("label_name[]", label);
+				}
+				for (key, value) in [
+					("author_username", &filter.author),
+					("assignee_username", &filter.assignee),
+					("reviewer_username", &filter.reviewer),
+				] {
+					if let Some(value) = value {
+						pairs.append_pair(key, value);
+					}
+				}
+				if !filter.search.is_empty() {
+					pairs.append_pair("search", &filter.search);
+				}
+				repo.page(format_args!("merge_requests?{}", pairs.finish()))
+			},
+			Self::Issues { .. } => repo.page("issues"),
+			Self::Runs { .. } => repo.page("pipelines"),
+			Self::Pull { number, tab, .. } => {
+				repo.page(format_args!("merge_requests/{number}{}", tab.gitlab_segment()))
+			},
+			Self::Issue { number, .. } => repo.page(format_args!("issues/{number}")),
+			Self::Run { job: Some(job), .. } => repo.page(format_args!("jobs/{job}")),
+			Self::Run { id, job: None, .. } => repo.page(format_args!("pipelines/{id}")),
 		}
 	}
 
@@ -502,6 +775,19 @@ mod tests {
 
 	fn tern() -> Repo {
 		Repo::new("stencil-hq", "tern")
+	}
+
+	#[test]
+	fn a_saved_repository_names_its_host_unless_it_is_github() {
+		let saved = serde_json::json!({ "owner": "stencil-hq", "name": "tern" });
+		assert_eq!(serde_json::to_value(tern()).unwrap(), saved);
+		assert_eq!(serde_json::from_value::<Repo>(saved).unwrap(), tern());
+
+		let elsewhere =
+			Repo { host: "git.example.com".into(), ..Repo::new("group/subgroup", "tern") };
+		let saved = serde_json::to_string(&elsewhere).unwrap();
+		assert_eq!(serde_json::from_str::<Repo>(&saved).unwrap(), elsewhere);
+		assert_eq!(elsewhere.url(), "https://git.example.com/group/subgroup/tern");
 	}
 
 	#[test]
@@ -635,5 +921,61 @@ mod tests {
 		assert_eq!(Repo::parse("stencil-hq"), None);
 		assert_eq!(Repo::parse("-bad/tern"), None);
 		assert_eq!(Repo::parse("stencil-hq/.."), None);
+	}
+
+	/// The hosts signed in to: gitlab.com and a self-hosted server.
+	fn hosts() -> [String; 2] {
+		["gitlab.com", "git.example.com"].map(String::from)
+	}
+
+	#[test]
+	fn merge_request_pages_round_trip_through_their_addresses() {
+		let shop = Repo::on_gitlab("git.example.com", "apps/web/shop").expect("a project");
+		let tern = Repo::on_gitlab("gitlab.com", "ada/tern").expect("a project");
+		let filter = "label:\"good first\" label:ui author:ada reviewer:bo crash on start";
+		let pages = [
+			Target::Pulls { repo: tern.clone(), state: State::Open, query: String::new() },
+			Target::Pulls { repo: shop.clone(), state: State::Merged, query: filter.to_owned() },
+			Target::Pull { repo: tern, number: 7, tab: PullTab::Conversation },
+			Target::Pull { repo: shop.clone(), number: 7, tab: PullTab::Commits },
+			Target::Pull { repo: shop.clone(), number: 7, tab: PullTab::Checks },
+			Target::Pull { repo: shop, number: 7, tab: PullTab::Files },
+		];
+		for page in pages {
+			let url = page.url();
+			assert_eq!(Target::parse_gitlab(&url, &hosts()).as_ref(), Some(&page), "{url}");
+		}
+	}
+
+	#[test]
+	fn other_gitlab_addresses_are_no_page() {
+		for url in [
+			"https://gitlab.example.org/ada/tern/-/merge_requests/7",
+			"http://git.example.com/ada/tern/-/merge_requests/7",
+			"https://git.example.com:8443/ada/tern/-/merge_requests/7",
+			"https://git.example.com/ada/tern",
+			"https://git.example.com/ada/tern/-/issues/7",
+			"https://git.example.com/ada/tern/-/merge_requests/0",
+			"https://git.example.com/ada/tern/-/merge_requests/new",
+			"https://git.example.com/ada/tern/-/merge_requests/7/diffs?commit_id=abc123",
+			"https://git.example.com/ada/tern/-/merge_requests?milestone_title=1.0",
+			"https://git.example.com/ada/tern/-/merge_requests?scope=assigned_to_me",
+			"https://git.example.com/groups/ada/-/merge_requests",
+		] {
+			assert_eq!(Target::parse_gitlab(url, &hosts()), None, "{url}");
+		}
+	}
+
+	#[test]
+	fn remotes_name_projects_on_the_hosts_signed_in_to() {
+		let shop = Repo::on_gitlab("git.example.com", "apps/web/shop");
+		for url in [
+			"https://git.example.com/apps/web/shop.git",
+			"git@git.example.com:apps/web/shop.git",
+			"ssh://git@git.example.com:2222/apps/web/shop.git",
+		] {
+			assert_eq!(Repo::from_remote(url, &hosts()), shop, "{url}");
+			assert_eq!(Repo::from_remote(url, &[]), None, "{url}");
+		}
 	}
 }

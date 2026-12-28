@@ -1969,8 +1969,7 @@ pub(crate) fn follow_link(
 	}
 	// A GitHub page opens in a GitHub block; ⌥ opens it as a web page,
 	// where web links open.
-	let github_page =
-		app.session.settings.github_links && crate::github::Target::parse(url).is_some();
+	let github_page = app.session.settings.github_links && app.github.target(url).is_some();
 	if !mods.alt && github::route(app, id, url) {
 		return;
 	}
