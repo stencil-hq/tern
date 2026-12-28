@@ -1406,9 +1406,10 @@ impl Canvas {
 		}
 		if let Some((src, dst, extent)) = kept {
 			self.frame.shift = Some(Shift { from: self.targets.retired.len(), src, dst, extent });
-			// A multisampled shadow still holds the old window's pixels.
-			self.forget(Tex::Frame);
 		}
+		// A replacement target holds none of the old target's pixels, so its
+		// multisampled shadow must not claim to hold them either.
+		self.forget(Tex::Frame);
 		self
 			.targets
 			.retired

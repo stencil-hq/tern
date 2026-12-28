@@ -6082,6 +6082,46 @@ mod tests {
 		assert!(!renderer.pipelines_landed(), "the redraw skipped glass again");
 	}
 
+	/// A fragment whose first plan skipped a shader still compiling must
+	/// redraw whole when its next plan sees the effect ready, or the pixels
+	/// that shader would have drawn outside later damage would stay missing.
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_fragment_that_skipped_glass_redraws_whole_once_it_lands() {
+		let gpu = Gpu::new().unwrap();
+		gpu.warm();
+		let mut renderer = Renderer::new(&gpu);
+		let rect = Rect::new(0.0, 0.0, 16.0, 16.0);
+		let mut frag_scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		frag_scene.fill(rect, Radii::ZERO, &Paint::Solid(Rgba::WHITE));
+		let glass_rect = Rect::new(4.0, 4.0, 8.0, 8.0);
+		let mut layer = crate::Layer::new(glass_rect);
+		layer.shape = Some(crate::ShapeSet::new(
+			vec![crate::Shape { rect: glass_rect, radii: Radii::all(4.0), exponent: 2.0 }],
+			0.0,
+		));
+		layer.backdrop = vec![crate::Filter::Glass(crate::Glass::new(0.5, false))];
+		frag_scene.push_layer(layer);
+		frag_scene.pop_layer();
+		let id = FragmentId::next();
+		let frag = Arc::new(Fragment {
+			id,
+			version: 1,
+			size: crate::Size::new(16.0, 16.0),
+			origin: crate::Vec2::ZERO,
+			scene: frag_scene,
+		});
+		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		scene.fragment(rect, &frag);
+		renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 16, 16, 1.0, Rgba::TRANSPARENT);
+		let canvas = renderer.fragments.get(id).expect("the fragment planned");
+		assert!(canvas.canvas.bufs.missing > 0, "glass was pending");
+		assert!(
+			canvas.canvas.damage.full_redraw,
+			"the next plan must redraw the whole fragment with the effect"
+		);
+	}
+
 	#[cfg(target_os = "macos")]
 	#[test]
 	fn a_failed_frame_upload_skips_the_frame_and_retries_the_same_scene() {

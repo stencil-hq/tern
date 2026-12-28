@@ -180,6 +180,14 @@ impl Canvas {
 		if r.ok {
 			r.record_slots(scene.own_slots(), &sh.slots);
 		}
+		if self.bufs.missing > 0 {
+			// A shader or glyph the plan skipped left the target without
+			// pixels its scene names. The frame may have produced only the
+			// changed tiles, so when what was skipped lands the next plan must
+			// draw the whole target rather than damage against hashes that
+			// already assumed those pixels were there.
+			self.damage.full_redraw = true;
+		}
 	}
 
 	/// Replays the last plan for `view` instead of planning `scene` again

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### Windows
+
+- Moving a tab to a new window no longer leaves the new window showing only part of the moved pane
+
 ## 1.0.6
 
 ### Added
