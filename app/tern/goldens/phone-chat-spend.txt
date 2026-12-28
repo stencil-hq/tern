@@ -1,0 +1,12 @@
+# A long task and a session total share the folded composer on a small phone.
+# The task gets its own line; time and spend stay together until work ends.
+size 320 694 3
+phone
+home-indicator 34
+ready
+surface-play "goldens/fixtures/omp-activity.jsonl" until 1
+wait 700
+shot phone-chat-spend
+surface-play "goldens/fixtures/omp-activity.jsonl" from 1 until 2
+wait 700
+shot phone-chat-spend-idle

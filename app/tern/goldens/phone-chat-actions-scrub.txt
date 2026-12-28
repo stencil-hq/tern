@@ -6,8 +6,16 @@ ready
 surface-play "goldens/fixtures/omp-scrollback.jsonl" until s:1#141
 scroll 30
 wait 300
+# An ordinary tap neither jumps to a hidden turn nor opens the keyboard.
+touch down 2 384 560
+touch up 2 384 560
+wait 480
+shot phone-chat-actions-rail-tap
 touch down 1 384 560
 wait 500
 touch move 1 384 300 steps 8
 wait 700
 shot phone-chat-actions-scrub
+touch up 1 384 300
+wait 500
+shot phone-chat-actions-rail-release

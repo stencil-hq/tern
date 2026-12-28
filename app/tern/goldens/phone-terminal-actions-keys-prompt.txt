@@ -1,8 +1,5 @@
-# The key row at a prompt (terminal-actions-04 A). A tap on the grid raises the keyboard (the
-# window short of its height, the home indicator out of it, stands in for it) and the row rides
-# it: one scrollable row of caps in a 48pt bar, starting with `esc tab ctrl alt ← ↓ ↑ →` in
-# Geist keycaps, all four arrows to edit the command line. A dim History clock in ↑'s corner
-# says holding it opens History. The pane stops above the row; the command line stays in sight.
+# The default toolbar keeps Ctrl, Paste, the arrow toggle and Hide in place. The middle
+# scrolls to punctuation and switches to four arrows without covering the prompt.
 size 390 844 3
 phone
 home-indicator 34
@@ -16,12 +13,16 @@ wait 500
 type "git log -16"
 expect "git log -16"
 shot phone-terminal-actions-keys-prompt
-# The last three keys are Paste, Enter and Hide keyboard.
-touch down 3 348 484
+touch down 3 274 484
 touch move 3 100 484 steps 12
 touch up 3 100 484
 wait 600
 shot phone-terminal-actions-keys-end
+click ".ek-symbols > :nth-child(3)"
+expect "git log -16/"
+click ".ek-nav"
+wait 300
+shot phone-terminal-actions-keys-arrows
 click ".ek-main [aria-label='Hide keyboard']"
 wait 300
 shot phone-terminal-actions-keys-hidden

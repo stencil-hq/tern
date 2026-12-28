@@ -1,6 +1,4 @@
-# The key row in a full-screen program (terminal-actions-04 A): with `less` on the alternate
-# screen the row keeps the prompt's caps, `esc tab ctrl alt ← ↓ ↑ →`, and ↑'s History clock fades
-# out (no History there); it fades back in when the program leaves it.
+# In a full-screen program, the navigation toggle exposes all four arrows.
 size 390 844 3
 phone
 home-indicator 34
@@ -16,4 +14,6 @@ size 390 508 3
 expect "(END)"
 expect "localhost"
 wait 600
+click ".ek-nav"
+wait 300
 shot phone-terminal-actions-keys-full

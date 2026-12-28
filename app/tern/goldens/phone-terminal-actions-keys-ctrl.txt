@@ -1,8 +1,4 @@
-# ctrl latched (terminal-actions-04 A): a tap fills ctrl with the accent and underlines it, with a
-# selection tick (`haptic-reply` answers the request it made), and the seven shortcut caps
-# cross-fade to the chords they make, each named under it:
-# `^C stop · ^D eof · ^R search · ^L clear · ^Z suspend · ^A start · ^E end`. A tap on one sends
-# it and lets go of ctrl; a letter typed on the keyboard goes with Control too.
+# Ctrl latched: show the shortcuts, then switch to the remaining chords on the arrow keys.
 size 390 844 3
 phone
 home-indicator 34
@@ -15,9 +11,11 @@ size 390 508 3
 wait 500
 type "git log -16"
 expect "git log -16"
-touch down 2 123 484
-touch up 2 123 484
+click ".ek-ctl"
 system
 haptic-reply submitted
 wait 400
 shot phone-terminal-actions-keys-ctrl
+click ".ek-nav"
+wait 300
+shot phone-terminal-actions-arrows-ctrl

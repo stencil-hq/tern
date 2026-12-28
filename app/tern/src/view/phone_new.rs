@@ -113,9 +113,9 @@ fn scope_bar(app: &mut Tern) {
 				on:click={NewAction::PickFolder}>
 				<i:folder/><span class="pn-dl">{dir}</span><i:chev class="pn-chev"/>
 			</button>
-			<button class="pn-place tp-press tp-btn" type="button" title={place.as_str()}
+			<button class="pn-place tp-press tp-btn" type="button"
 				aria-label={place.as_str()}
-				on:click={NewAction::Place(!in_tab)}><i:{place_icon}/></button>
+				on:click={NewAction::Place(!in_tab)}><i:{place_icon}/><span>{AsRef::<str>::as_ref(now)}</span></button>
 		</div>
 	);
 }

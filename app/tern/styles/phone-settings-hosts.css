@@ -166,33 +166,66 @@
 		}
 
 		/* ---------- a host's page */
-		.pf-sec-t {
-			/* the actions' heading is the host's name: one long word wraps */
-			overflow-wrap: anywhere;
-			&:empty {
+		.pf-sec-t:empty {
+			display: none;
+		}
+		.tn-hp-head {
+			display: flex;
+			align-items: center;
+			gap: 12px;
+			width: 100%;
+			padding: 16px;
+			text-align: left;
+			border-radius: var(--r-card);
+			&[aria-expanded]:active {
+				background: var(--fill-2);
+			}
+			&[aria-expanded='true'] .tn-hp-chevron {
+				transform: rotate(90deg);
+			}
+			&[aria-expanded='false'] + .tn-hp-details {
 				display: none;
 			}
 		}
-		.tn-hp-card {
-			flex-direction: column;
-			align-items: stretch;
-			gap: 8px;
-			padding: 14px 16px;
+		.tn-hp-summary {
+			flex: 1;
+			min-width: 0;
+			white-space: normal;
+			overflow-wrap: anywhere;
 		}
-		.tn-hp-st {
-			display: flex;
-			align-items: center;
-			gap: 10px;
-			.tn-hdot {
-				width: 10px;
-				height: 10px;
-			}
-		}
-		.tn-hp-stt {
-			font: 600 20px/26px var(--sans);
+		.tn-hp-name {
+			font: 600 18px/24px var(--sans);
 			color: var(--t1);
 		}
+		.tn-hp-st {
+			margin-top: 6px;
+			font: var(--tp-sub, 15px) / 20px var(--sans);
+			color: var(--t2);
+		}
+		.tn-hp-chevron {
+			display: flex;
+			flex: none;
+			color: var(--t3);
+			transition: transform 0.18s var(--ease);
+		}
+		.tn-hp-field {
+			margin: 0 16px;
+			padding: 12px 0;
+			box-shadow: inset 0 1px 0 var(--l1);
+		}
+		.tn-hp-key {
+			margin-bottom: 4px;
+			font: 500 var(--tp-meta, 13px) / 18px var(--sans);
+			color: var(--t3);
+		}
+		.tn-hp-value {
+			font: 14px/20px var(--sans);
+			color: var(--t1);
+			overflow-wrap: anywhere;
+			user-select: text;
+		}
 		.tn-hp-err {
+			padding: 0 16px 12px;
 			font: var(--tp-meta, 13px) / 19px var(--sans);
 			color: var(--t2);
 			white-space: pre-wrap;
@@ -200,18 +233,10 @@
 			user-select: text;
 		}
 		.tn-hp-meta {
-			display: flex;
-			align-items: center;
-			gap: 8px;
+			padding: 0 16px 14px;
 			font: var(--tp-meta, 13px) / 18px var(--sans);
 			color: var(--t3);
-			/* an address (an endpoint id's 64 digits) may have no place to break */
 			overflow-wrap: anywhere;
-			.ico {
-				flex: none;
-				width: 14px;
-				height: 14px;
-			}
 		}
 		.tn-hp-copy {
 			gap: 12px;
@@ -222,12 +247,6 @@
 				width: 18px;
 				height: 18px;
 			}
-		}
-		.tn-hp-who {
-			font: var(--tp-meta, 13px) / 20px var(--sans);
-			color: var(--t1);
-			overflow-wrap: anywhere;
-			user-select: text;
 		}
 		.tn-hp-peer {
 			gap: 12px;
@@ -248,8 +267,22 @@
 			font: var(--tp-meta, 13px) / 18px var(--sans);
 			color: var(--t3);
 		}
-		.pf-rows > .ps-row.lg {
-			min-height: var(--tp-row-lg, 56px);
+		/* The settings group already supplies the sheet inset and row dividers. */
+		.tn-hp-actions > .ps-row {
+			--ps-card-in: 0px;
+			min-height: max(48px, var(--tp-row, 44px));
+			padding-block: 10px;
+			.ps-lbl {
+				white-space: normal;
+				overflow-wrap: anywhere;
+			}
+			&.bad,
+			&.bad > .ico {
+				color: var(--bad-ink);
+			}
+			& + .ps-row::before {
+				display: none;
+			}
 		}
 
 		/* ---------- the Add host sheet */
@@ -503,17 +536,10 @@
 			.ps-cancel {
 				font-weight: 600;
 			}
-			.ps-head {
-				padding-bottom: 16px;
-			}
-			/* the question on its own row under Cancel, across the whole head */
 			.ps-titles {
-				grid-row: 2;
-				grid-column: 1 / -1;
-				align-items: center;
 				gap: 6px;
-				padding: 0 12px;
-				text-align: center;
+				padding: 0 calc(var(--ps-card-in) + 12px) 16px;
+				overflow-wrap: anywhere;
 			}
 			.ps-title {
 				white-space: normal;
@@ -524,10 +550,15 @@
 				color: var(--t2);
 				white-space: normal;
 			}
+			.ps-row {
+				padding-block: 12px;
+			}
 			.ps-row .ps-lbl {
 				font-size: 17px;
 				font-weight: 550;
 				text-align: center;
+				white-space: normal;
+				overflow-wrap: anywhere;
 			}
 		}
 	}

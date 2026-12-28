@@ -13,10 +13,10 @@ size 390 508 3
 wait 500
 type "git log -16"
 expect "git log -16"
-touch tap 2 123 484 taps 2
+touch tap 2 28 484 taps 2
+click ".ek-nav"
 wait 300
-touch down 4 315 484
-touch up 4 315 484
+click ".ek-arrow:nth-child(6)"
 expect-cursor "git log -16"
 wait 400
 shot phone-terminal-actions-keys-locked

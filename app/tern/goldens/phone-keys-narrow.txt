@@ -1,0 +1,20 @@
+# Keep the entire arrow group reachable on a narrow phone. Navigate within
+# the line and type without re-focusing the terminal.
+size 320 694 3
+phone
+ready
+touch down 1 120 400
+touch up 1 120 400
+size 320 404 3
+wait 500
+type "ab"
+expect "ab"
+click ".ek-nav"
+wait 300
+shot phone-keys-narrow
+click ".ek-arrow"
+type "x"
+expect "axb"
+click ".ek-nav"
+wait 300
+shot phone-keys-narrow-return
