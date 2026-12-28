@@ -9,18 +9,32 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier, MainThreadBound};
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchTime, GlobalQueueIdentifier, MainThreadBound};
 use objc2::MainThreadMarker;
 use serde_json::{Value as Json, json};
 use stencil_encoding::base64::{Engine as _, STANDARD};
 use stencil_image::{Format, Limits};
 
-use super::{Answer, Inner, Page, SCALES};
+use super::{super::Incoming, Answer, Inner, Page, SCALES};
 use crate::{WebViewEvent, WebViewSnapshot, dispatch::Post as _};
 
 /// The host waits up to four seconds for a viewport capture. Bound the
 /// whole request too, including queueing, decoding and any retake.
 const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Commits and frames travel separately. A static page's only frame can
+/// beat its commit. Give up before the overview's fallback, without
+/// inventing a Painted event or blocking later requests.
+const PAINT_WAIT: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Preview {
+	#[default]
+	Ready,
+	Blank,
+	Waiting,
+	Requested(Instant),
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
@@ -49,6 +63,7 @@ pub(super) struct Offstage {
 	/// answers from a prior request after the page moved on.
 	asked:    Cell<Option<Instant>>,
 	revision: Cell<u64>,
+	preview:  Cell<Preview>,
 	/// A visible page must not answer with the frame before its commit.
 	on_paint: Cell<Option<Box<dyn FnOnce() -> Option<WebViewSnapshot>>>>,
 }
@@ -195,15 +210,19 @@ impl Page {
 		if self.snapshot_offstage() {
 			return;
 		}
-		if self.inner.frames.awaiting_paint() {
-			if self.inner.seen.borrow().failed {
-				self.inner.report(WebViewEvent::SnapshotFailed);
-			} else {
-				self.inner.offstage.on_paint.set(Some(Box::new(read)));
-			}
-			return;
+		let inner = &self.inner;
+		let state = &inner.offstage;
+		match state.preview.get() {
+			Preview::Ready => inner.report_snapshot(read()),
+			Preview::Blank => inner.report_snapshot(None),
+			Preview::Waiting | Preview::Requested(_) => {
+				if !inner.shown.get() || inner.seen.borrow().failed {
+					inner.report_snapshot(None);
+				} else if state.on_paint.replace(Some(Box::new(read))).is_none() {
+					inner.arm_still_timeout();
+				}
+			},
 		}
-		self.inner.report_snapshot(read());
 	}
 
 	/// Handles a request for a native still, or leaves it to the presenter
@@ -226,7 +245,62 @@ impl Inner {
 		self.report(still.map_or(WebViewEvent::SnapshotFailed, WebViewEvent::Snapshot));
 	}
 
-	pub(super) fn snapshot_after_paint(&self) {
+	pub(super) fn wait_for_paint(&self, blank: bool) {
+		self.drop_visible_still();
+		self.offstage.preview.set(if blank {
+			// A blank document need not send any frame to replace the old one.
+			Preview::Blank
+		} else {
+			self.frames.committed(Instant::now());
+			Preview::Waiting
+		});
+	}
+
+	/// Start the clock only when a visible page is asked for a still. Time
+	/// spent hidden says nothing about which document the presenter holds.
+	fn arm_still_timeout(&self) {
+		let Some(block) = self.block() else {
+			self.drop_visible_still();
+			return;
+		};
+		let (heard, wake) = self.host.waker();
+		let asked = Instant::now();
+		self.offstage.preview.set(Preview::Requested(asked));
+		let when = DispatchTime::try_from(PAINT_WAIT).unwrap_or(DispatchTime::NOW);
+		let queued = DispatchQueue::main().post_after(when, move || {
+			if heard.send(Incoming::StillDue { block, asked }).is_ok() {
+				wake.wake();
+			}
+		});
+		if queued.is_err() {
+			self.expire_still(asked);
+		}
+	}
+
+	pub(in super::super) fn expire_still(&self, through: Instant) {
+		if self.shown.get()
+			&& matches!(self.offstage.preview.get(), Preview::Requested(asked) if asked <= through)
+			&& self.offstage.on_paint.take().is_some()
+		{
+			self.offstage.preview.set(Preview::Ready);
+			self.report_snapshot(None);
+		}
+	}
+
+	pub(super) fn drop_visible_still(&self) {
+		if self.offstage.on_paint.take().is_some() {
+			self.report_snapshot(None);
+		}
+	}
+
+	/// A script can draw into about:blank without another navigation. A
+	/// real frame makes it readable, but is not a navigation notification.
+	pub(super) fn frame_shown(&self, block: u32, at: Instant) {
+		let first = self.frames.painted(block, at);
+		let preview = self.offstage.preview.replace(Preview::Ready);
+		if first && preview != Preview::Blank {
+			self.report(WebViewEvent::Painted);
+		}
 		if let Some(read) = self.offstage.on_paint.take() {
 			self.report_snapshot(read());
 		}

@@ -279,7 +279,7 @@ impl Page {
 		// one the view waits for (Windows: no frame says, see
 		// [`Inner::committed`]).
 		#[cfg(target_os = "macos")]
-		inner.frames.committed(Instant::now());
+		inner.wait_for_paint(false);
 		#[cfg(target_os = "linux")]
 		inner.painting.set(true);
 		let page = Self::take_up(inner, view);
@@ -393,6 +393,10 @@ impl Page {
 		#[cfg(target_os = "macos")]
 		if self.inner.offstage.defer_visibility(visible) {
 			return;
+		}
+		#[cfg(target_os = "macos")]
+		if !visible {
+			self.inner.drop_visible_still();
 		}
 		self.inner.show(visible);
 	}
@@ -1028,10 +1032,12 @@ impl Inner {
 	/// hears it at the commit. The initial `about:blank` paints nothing.
 	fn committed(&self, url: String) {
 		#[cfg(target_os = "macos")]
-		self.offstage.invalidate();
+		{
+			self.offstage.invalidate();
+			self.wait_for_paint(url == "about:blank");
+		}
+		#[cfg(not(target_os = "macos"))]
 		if url != "about:blank" {
-			#[cfg(target_os = "macos")]
-			self.frames.committed(Instant::now());
 			#[cfg(target_os = "linux")]
 			self.painting.set(true);
 			#[cfg(windows)]
@@ -1175,7 +1181,7 @@ impl Inner {
 			#[cfg(target_os = "linux")]
 			let flags = shm::FLAG_FRAMEBUFFER | shm::FLAG_INPUT | shm::FLAG_AUDIO;
 
-			let (heard, wake) = self.host.shm_waker();
+			let (heard, wake) = self.host.waker();
 			match shm::ShmArena::create(block, flags, self.host.target_fps(), heard, wake) {
 				Ok(arena) => {
 					to["shm"] = arena.spec();
@@ -1276,11 +1282,8 @@ impl Inner {
 						},
 					}
 					#[cfg(target_os = "macos")]
-					if shows
-						&& let Some(block) = self.block()
-						&& self.frames.painted(block as u32, Instant::now())
-					{
-						self.painted();
+					if shows && let Some(block) = self.block() {
+						self.frame_shown(block as u32, Instant::now());
 					}
 					#[cfg(target_os = "linux")]
 					if self.painting.replace(false) {
@@ -1330,17 +1333,9 @@ impl Inner {
 			height,
 			surface: CFRetained::as_ptr(&surface.0).as_ptr().cast(),
 		}));
-		if shows && self.frames.painted(block as u32, at) {
-			self.painted();
+		if shows {
+			self.frame_shown(block as u32, at);
 		}
-	}
-
-	/// The first frame of the page's last committed navigation is on
-	/// screen.
-	#[cfg(target_os = "macos")]
-	pub(super) fn painted(&self) {
-		self.report(WebViewEvent::Painted);
-		self.snapshot_after_paint();
 	}
 
 	/// The page's presentation ended: its buffers are gone.

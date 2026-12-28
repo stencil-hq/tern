@@ -255,11 +255,6 @@ impl Frames {
 		*self.painting.lock() = Some(at);
 	}
 
-	/// The presenter still holds the previous document's frame.
-	pub(super) fn awaiting_paint(&self) -> bool {
-		self.painting.lock().is_some()
-	}
-
 	/// A frame of block `block` that arrived at `at` went to the app:
 	/// whether it is the first since a navigation committed.
 	pub(super) fn painted(&self, block: u32, at: Instant) -> bool {
