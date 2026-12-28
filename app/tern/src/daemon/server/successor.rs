@@ -747,8 +747,11 @@ fn admits(stream: &UnixStream, exe: &Path) -> bool {
 /// name places among those passed from here on.
 fn offer(stream: &UnixStream, packed: &mut Packed) -> io::Result<()> {
 	let fds: Vec<RawFd> = packed.handoff.descriptors().collect();
-	for (at, field) in packed.handoff.descriptors_mut().enumerate() {
-		*field = at as i32;
+	if fds.len() > MOST_FDS as usize {
+		return Err(io::Error::new(io::ErrorKind::InvalidInput, "too many handoff descriptors"));
+	}
+	for (at, field) in (0..).zip(packed.handoff.descriptors_mut()) {
+		*field = at;
 	}
 	let payload = packed.handoff.encode();
 	let mut head = Vec::with_capacity(16);
@@ -841,8 +844,12 @@ fn take(stream: &UnixStream) -> io::Result<Handoff> {
 		}
 		fds.extend(batch.into_iter().map(Some));
 	}
-	let mut payload = vec![0; len];
-	(&*stream).read_exact(&mut payload)?;
+	// Grows with what arrives: the length is only the peer's claim.
+	let mut payload = Vec::new();
+	(&*stream).take(len as u64).read_to_end(&mut payload)?;
+	if payload.len() != len {
+		return Err(io::ErrorKind::UnexpectedEof.into());
+	}
 	let mut handoff = Handoff::decode(&payload)
 		.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 	let mut taken = Vec::with_capacity(fds.len());
@@ -1009,6 +1016,20 @@ mod tests {
 		assert_eq!(taken, expected, "the rest of the handoff as sent");
 	}
 
+	/// A length the peer only claims allocates nothing: the handoff fails
+	/// when the stream ends short of it.
+	#[test]
+	fn a_claimed_length_without_its_bytes_is_an_error() {
+		let (old, new) = UnixStream::pair().expect("socket pair");
+		let mut head = HELLO.to_vec();
+		head.extend_from_slice(&0u32.to_le_bytes());
+		head.extend_from_slice(&(u64::MAX >> 1).to_le_bytes());
+		(&old).write_all(&head).expect("writes");
+		drop(old);
+		let error = take(&new).expect_err("no payload");
+		assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+	}
+
 	/// The reaper closes what it holds but not a descriptor a system
 	/// library guards: closing that would kill it (`EXC_GUARD`) before it
 	/// reaped anything, and the programs it started would lose Tern's
@@ -1042,6 +1063,34 @@ mod tests {
 		assert!(!open(plain), "the other closes");
 		// SAFETY: closes the guarded descriptor with its guard.
 		assert_eq!(unsafe { guarded_close_np(guarded, &raw const guard) }, 0);
+	}
+
+	/// One descriptor field past [`MOST_FDS`] is refused before the peer
+	/// hears anything.
+	#[test]
+	fn too_many_descriptors_are_refused_before_the_header() {
+		let (old, new) = UnixStream::pair().expect("socket pair");
+		// Nothing reads while `offer` runs: a send that gets past the guard
+		// must fail rather than block.
+		old.set_write_timeout(Some(STEP)).expect("timeout");
+		let (_reader, writer) = std::io::pipe().expect("pipe");
+		let fd = writer.as_raw_fd();
+		let mut packed = Packed { handoff: handoff(fd, fd, fd, fd), children: Vec::new() };
+		let extra = MOST_FDS as usize + 1 - packed.handoff.descriptors().count();
+		let pane = packed.handoff.panes[0].clone();
+		packed
+			.handoff
+			.panes
+			.extend(std::iter::repeat_n(pane, extra));
+		assert_eq!(packed.handoff.descriptors().count(), MOST_FDS as usize + 1);
+
+		let error = offer(&old, &mut packed).expect_err("too many");
+
+		assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+		drop(old);
+		let mut got = Vec::new();
+		(&new).read_to_end(&mut got).expect("reads");
+		assert!(got.is_empty(), "the peer received {} bytes", got.len());
 	}
 
 	/// An old daemon that never says go (it failed, or left) leaves the

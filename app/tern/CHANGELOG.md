@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Tern could crash at startup when the running daemon passed on a malformed handoff.
+
 ## 1.0.6
 
 ### Added
