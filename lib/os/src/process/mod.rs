@@ -790,26 +790,6 @@ mod tests {
 	}
 
 	#[test]
-	fn an_unrepresentable_wait_is_no_deadline() {
-		let mut child = Command::new("sleep")
-			.arg("30")
-			.stdin(Stdio::null())
-			.spawn()
-			.unwrap();
-		let pid = child.id();
-		let reaper = stencil_thread::Builder::new("exit-within", stencil_thread::Qos::Utility)
-			.spawn(move || {
-				std::thread::sleep(Duration::from_millis(20));
-				child.kill().unwrap();
-				child.wait().unwrap();
-			})
-			.unwrap();
-		let gone = exited_within(pid, Duration::MAX);
-		reaper.join().unwrap();
-		assert!(gone);
-	}
-
-	#[test]
 	fn reaped_pid_is_not_found() {
 		let mut child = Command::new("true").stdin(Stdio::null()).spawn().unwrap();
 		let pid = child.id();
@@ -825,9 +805,14 @@ mod tests {
 			.stdin(Stdio::null())
 			.spawn()
 			.unwrap();
-		signal(child.id(), Signal::Stop).unwrap();
-		signal(child.id(), Signal::Kill).unwrap();
-		let status = child.wait().unwrap();
+		let pid = child.id();
+		signal(pid, Signal::Stop).unwrap();
+		signal(pid, Signal::Kill).unwrap();
+		let reaper = stencil_thread::Builder::new("stop-reap", stencil_thread::Qos::Utility)
+			.spawn(move || child.wait().unwrap())
+			.unwrap();
+		assert!(exited_within(pid, Duration::MAX));
+		let status = reaper.join().unwrap();
 		assert!(!status.success());
 	}
 }

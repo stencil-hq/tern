@@ -169,33 +169,45 @@ mod imp {
 
 	#[cfg(test)]
 	mod tests {
+		use std::sync::Arc;
+
 		use stencil_thread::{Builder, Qos};
 
 		use super::*;
 
 		#[test]
 		fn a_hold_beyond_an_instant_waits_for_finished() {
-			let done = Mutex::new(false);
-			let ended = Condvar::new();
+			let state = Arc::new((Mutex::new(false), Condvar::new()));
 			let (sent, received) = flume::unbounded();
-			std::thread::scope(|scope| {
-				let (done, ended) = (&done, &ended);
+			let worker = {
+				let state = Arc::clone(&state);
 				Builder::new("hangup-test", Qos::Utility)
-					.spawn_scoped(scope, move || {
+					.spawn(move || {
+						let (done, ended) = &*state;
 						hold_until(done, ended, Duration::MAX);
 						let _ = sent.send(());
 					})
-					.unwrap();
-				assert!(
-					received.recv_timeout(Duration::from_millis(20)).is_err(),
-					"returned before finished"
-				);
-				*done.lock() = true;
-				ended.notify_all();
-				received
-					.recv_timeout(Duration::from_secs(5))
-					.expect("returns once finished");
-			});
+					.unwrap()
+			};
+			assert!(
+				received.recv_timeout(Duration::from_millis(20)).is_err(),
+				"returned before finished"
+			);
+			let (done, ended) = &*state;
+			*done.lock() = true;
+			ended.notify_all();
+			received
+				.recv_timeout(Duration::from_secs(5))
+				.expect("returns once finished");
+			worker.join().unwrap();
+		}
+
+		#[test]
+		fn on_event_accepts_an_unrepresentable_hold() {
+			arm(Duration::MAX);
+			finished();
+			// SAFETY: the console control handler has no caller-owned inputs.
+			assert_eq!(unsafe { on_event(CTRL_CLOSE_EVENT) }, 1);
 		}
 
 		#[test]
