@@ -33,7 +33,7 @@ enum Preview {
 	Blank,
 	Waiting,
 	Requested(Instant),
-	/// The waiter heard SnapshotFailed. Keep the reader for a late frame.
+	/// The waiter heard `SnapshotFailed`. Keep the reader for a late frame.
 	Late,
 }
 
