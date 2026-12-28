@@ -66295,4 +66295,4 @@ en = "Arrange remaining blocks into an even layout when closing one leaves fewer
 en = "Titles on split tabs"
 
 [prefs.appearance.split_tab_titles_detail]
-en = "Keep the open tab's title while its panes show their headers."
+en = "Keep the open tab's title while its panes show their headers. Applies to tabs along the top; side tabs always show theirs."

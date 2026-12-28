@@ -212,7 +212,9 @@ pub struct TabRow {
 	pub labels: Vec<String>,
 	/// The open, unnamed tab of a split whose panes wear their headers
 	/// (Preferences › Panes): the headers name its panes, so the strip
-	/// keeps its icons and drops the title rather than say one twice.
+	/// keeps its icons and drops the title rather than say one twice,
+	/// unless [`Settings::split_tab_titles`](crate::settings::Settings)
+	/// keeps it.
 	pub headed: bool,
 	/// Where tabs are text alone ([`Layout::tab_icons`]): its blocks
 	/// (leaves and `PiPs`) whose icons lead the title, the others in
