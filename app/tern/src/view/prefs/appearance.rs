@@ -322,6 +322,16 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 		|s| s.pane_headers,
 		|s, v| s.pane_headers = v,
 	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.appearance.split_tab_titles"),
+		&stencil_i18n::tr!("prefs.appearance.split_tab_titles_detail"),
+		|s| s.split_tab_titles,
+		|s, v| s.split_tab_titles = v,
+	);
 	stepper(
 		doc,
 		prefs,

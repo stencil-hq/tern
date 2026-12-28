@@ -56,6 +56,9 @@ pub enum Nav {
 	/// Shows what each tab's agent is doing under its name, or not.
 	#[op("tabs activity {on}")]
 	TabsActivity(OnOff),
+	/// Keeps the open split tab's title while its panes wear headers, or not.
+	#[op("tabs split-titles {on}")]
+	TabsSplitTitles(OnOff),
 	/// Types into the vertical tab list's filter (none: clears it).
 	#[op("filter {query...}")]
 	Filter(String),
@@ -193,6 +196,10 @@ impl Nav {
 			Self::TabsWidth(px) => super::sidebar::set_width(app, Some(*px)),
 			Self::TabsGlobalNumbers(on) => {
 				app.session.settings.global_tab_numbers = on.on();
+				app.session.save_settings();
+			},
+			Self::TabsSplitTitles(on) => {
+				app.session.settings.split_tab_titles = on.on();
 				app.session.save_settings();
 			},
 			Self::TabsActivity(on) => {

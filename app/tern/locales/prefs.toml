@@ -66290,3 +66290,9 @@ en = "Relayout on close"
 
 [prefs.pages.relayout_on_close_hint]
 en = "Arrange remaining blocks into an even layout when closing one leaves fewer than this many."
+
+[prefs.appearance.split_tab_titles]
+en = "Titles on split tabs"
+
+[prefs.appearance.split_tab_titles_detail]
+en = "Keep the open tab's title while its panes show their headers."

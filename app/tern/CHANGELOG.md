@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Tabs
+
+- **Titles on split tabs**: optionally keep the open tab's title while its panes show headers (Settings › Appearance › Titles on split tabs)
+
 ## 1.0.6
 
 ### Added
