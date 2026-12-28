@@ -2246,16 +2246,16 @@ mod tests {
 
 	#[test]
 	fn mail_caps_nested_message_rfc822_depth() {
-		// Deeply nested message/rfc822 chain (previously reset depth on every
-		// level, causing stack overflow).
+		// Nested message/rfc822 chain just past MAX_MIME_DEPTH so a regression
+		// fails on rendered output rather than aborting the test binary.
 		let mut eml = Vec::new();
-		for _ in 0..4000 {
+		for _ in 0..(MAX_MIME_DEPTH + 10) {
 			eml.extend_from_slice(b"Content-Type: message/rfc822\n\n");
 		}
 		eml.extend_from_slice(b"Subject: Bottom\n\nReached bottom\n");
 		let doc = parse_eml(&eml).expect("nested message/rfc822 terminates safely");
 		assert!(doc.markdown.matches("### Forwarded Message").count() < MAX_MIME_DEPTH);
-
+		assert!(!doc.markdown.contains("Reached bottom"));
 		// Shallow valid forwarded message still renders normally.
 		let valid = concat!(
 			"From: outer@example.com\r\n",
