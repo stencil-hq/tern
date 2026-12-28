@@ -240,7 +240,7 @@ pub use self::{
 };
 use self::{
 	compose::Composition,
-	keys::{Press, page_scrollback, press, send_key, term_mods},
+	keys::{Press, end_scrollback, page_scrollback, press, send_key, term_mods},
 	look::{cell_text, in_word},
 	paint::{Face, Frame, Row, Source},
 	pointer::{pointerdown, pointermove, pointerup},

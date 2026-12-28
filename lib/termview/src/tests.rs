@@ -2360,3 +2360,45 @@ fn command_blocks_keep_the_toolbar_of_a_command_whose_prompt_is_above_the_view()
 		assert!(!grid.has_command(CommandPart::Line), "off");
 	});
 }
+
+#[test]
+fn end_returns_a_scrolled_back_terminal_to_the_live_end_and_reaches_the_program_at_the_end() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	let body = doc.body();
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let mut screen = stencil_term::Screen::new(80, 24);
+	for i in 0..100 {
+		screen.feed(format!("line {i}\r\n").as_bytes());
+	}
+	let inbox = stencil_term::Inbox::new();
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Recorder(sent.clone()), &inbox)));
+	let handle = GridHandle::mount(&mut doc, body, term.clone());
+	let root = handle.root();
+	doc.set_style(root, "width:800px;height:600px");
+	doc.update(0.0);
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.adopt_cell(doc, Cell(Metrics { font: 13, w: 8.0, h: 17.0, advance: 8.0 }));
+		grid.draw(doc, &mut term.borrow_mut());
+	});
+	doc.update(0.0);
+	let input = handle.get(&doc).unwrap().input();
+	doc.focus(input);
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.scroll_by(doc, &mut term.borrow_mut(), i32::MAX);
+		assert!(!grid.follows(), "scrolled back into the history");
+	});
+	let end = |doc: &mut Document| {
+		let mut ev = Event::new(EventKind::KeyDown, input);
+		ev.key = Some(Key::End);
+		keydown(doc, root, &mut ev);
+	};
+	end(&mut doc);
+	handle.with_grid(&mut doc, |grid, _| assert!(grid.follows(), "End returns to the live end"));
+	assert!(sent.lock().is_empty(), "End scrolled the pane instead of reaching the program");
+	end(&mut doc);
+	assert_eq!(sent.lock().as_slice(), b"\x1b[F", "at the live end End is the program's");
+}

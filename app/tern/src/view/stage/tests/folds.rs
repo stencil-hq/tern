@@ -436,3 +436,18 @@ fn a_long_code_block_expands_in_place() {
 	chat.stays("[data-id='c']", y, SETTLED_MS);
 	chat.released();
 }
+
+#[test]
+fn end_scrolls_a_scrolled_back_chat_composer_to_the_live_end() {
+	let mut chat = Chat::new(80, Vec::new());
+	chat.scroll_by(10_000);
+	assert!(!chat.follows(), "scrolled back from the chat's end");
+	chat.input(InputEvent::KeyDown {
+		key:      Key::End,
+		mods:     Modifiers::default(),
+		repeat:   false,
+		physical: Default::default(),
+	});
+	chat.play(300.0);
+	assert!(chat.follows() && chat.at_end(), "End returns the chat to its live end");
+}

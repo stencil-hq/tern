@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- Pressing End while scrolled back in a terminal or agent chat returns to the bottom, as in other terminals
+
 ## 1.0.6
 
 ### Added
