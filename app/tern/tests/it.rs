@@ -22,6 +22,8 @@ mod files_width;
 mod git_review_cursor;
 mod host_toggles;
 mod language_list;
+#[cfg(desktop)]
+mod language_picker;
 mod lightbox_phone;
 mod markdown_contents;
 mod math_input;

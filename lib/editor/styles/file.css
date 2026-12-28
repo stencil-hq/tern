@@ -414,6 +414,54 @@
 			transition: background 0s;
 		}
 	}
+	/* the Python interpreter selector: icon, label and chevron opening its menu */
+	button.ed-lang {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		max-width: 132px;
+		height: 24px;
+		padding: 0 4px 0 5px;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--t3);
+		flex: none;
+		cursor: default;
+		transition:
+			background 0.15s var(--ease),
+			color 0.15s var(--ease);
+		.ico {
+			width: 14px;
+			height: 14px;
+			flex: none;
+		}
+		&:hover {
+			background: var(--fill-2);
+			color: var(--t1);
+			.ed-lang-chev {
+				color: var(--t2);
+			}
+			transition:
+				background 0s,
+				color 0s;
+		}
+		&:active {
+			background: var(--fill-3);
+		}
+	}
+	.ed-lang-label {
+		overflow: hidden;
+		font: 500 11px/1.2 var(--sans);
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.ed-lang-chev {
+		width: 9px;
+		height: 9px;
+		flex: none;
+		color: var(--t4);
+	}
 	/* the git baseline: how many changes, against what (click: next change) */
 	.ed-chip.git {
 		display: none;

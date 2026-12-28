@@ -96,6 +96,8 @@ impl Reaction for FilePane {
 			return;
 		}
 		let phone_on = crate::view::phone::on(app);
+		super::python_menu::refresh(app);
+		let python = super::python::file_status(app, id);
 		let Tern { ui, files, session, crumbs, plugins, .. } = app;
 		let now = ui.now;
 		let Some(block) = session.pane(id).and_then(Pane::file) else {
@@ -177,6 +179,7 @@ impl Reaction for FilePane {
 		};
 		let mut status = status(doc, block, trail, now);
 		status.auto_save = matches!(settings.files.auto_save, AutoSave::AfterDelay(_));
+		status.python = python;
 		let caps = files.lsp.capabilities(doc.id);
 		let lang_pointer = stencil_code::LanguagePointer {
 			definition:      settings.lsp.enabled && caps.is_some_and(|c| c.definition),

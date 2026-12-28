@@ -187,6 +187,8 @@ mod paths;
 pub mod phone;
 pub mod predict;
 mod preview;
+mod python;
+mod python_menu;
 mod quick;
 mod record;
 mod saves;
@@ -423,6 +425,10 @@ pub struct Files {
 	blame:                blame::BlameManager,
 	/// Per-document `.editorconfig` overrides (cached on first lookup).
 	editorconfigs:        HashMap<u64, Option<crate::settings::EditorConfigOverrides>>,
+	/// Local Python interpreter discovery cache.
+	python:               python::ViewState,
+	/// The file blocks' Python interpreter menu.
+	py_menu:              python_menu::ViewState,
 }
 
 /// Where closing a tab or session stands with the unsaved text of its file

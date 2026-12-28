@@ -52,27 +52,29 @@ impl Step {
 /// The toolbar's parts [`measure`] reads.
 pub struct Parts {
 	/// `.ed-bar`.
-	pub bar:    NodeId,
+	pub bar:      NodeId,
 	/// The back button (forward follows it).
-	pub back:   NodeId,
+	pub back:     NodeId,
 	/// `.ed-loc`.
-	pub loc:    NodeId,
+	pub loc:      NodeId,
 	/// `.ed-step`s: each folder crumb with the chevron after it, outermost
 	/// first.
-	pub steps:  Vec<NodeId>,
+	pub steps:    Vec<NodeId>,
 	/// `.ed-gap`: `…` and its chevron, standing in for the folders left out.
-	pub gap:    NodeId,
+	pub gap:      NodeId,
 	/// `.ed-facts`.
-	pub facts:  NodeId,
+	pub facts:    NodeId,
 	/// `.ed-modes`, the mode control's slot.
-	pub modes:  NodeId,
+	pub modes:    NodeId,
 	/// `.ed-mode-t`, the folded mode control.
-	pub toggle: NodeId,
+	pub toggle:   NodeId,
+	/// The Python selector slot before `⋯`.
+	pub language: NodeId,
 	/// `⋯`, the bar's last part but for `close`.
-	pub more:   NodeId,
+	pub more:     NodeId,
 	/// A block's close button after `⋯`
 	/// ([`FileView::add_close`](crate::FileView::add_close)).
-	pub close:  Option<NodeId>,
+	pub close:    Option<NodeId>,
 }
 
 /// The toolbar's natural widths in the bar's CSS px (unzoomed), each part
@@ -247,9 +249,9 @@ fn read(ui: &Document, p: &Parts) -> Option<Widths> {
 	} else {
 		0.0
 	};
-	let facts = span(p.facts, &[p.modes, p.toggle, p.more]);
-	let modes = span(p.modes, &[p.toggle, p.more]);
-	let compact = span(p.toggle, &[p.more]);
+	let facts = span(p.facts, &[p.modes, p.toggle, p.language, p.more]);
+	let modes = span(p.modes, &[p.toggle, p.language, p.more]);
+	let compact = span(p.toggle, &[p.language, p.more]);
 	let steps: Vec<f32> = p.steps.iter().map(|&s| w(s)).collect();
 	let gap = w(p.gap);
 	let close = p.close.filter(|&n| has(n));

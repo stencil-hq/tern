@@ -321,7 +321,8 @@ pub(in crate::view) fn run_target(app: &mut Tern, id: u64, runnable: &stencil_co
 			dir = parent;
 		}
 	}
-	super::data::run_script(app, id, &runnable.symbol, &runnable.command, &cwd);
+	let command = super::python::command_for(app, id, &runnable.command);
+	super::data::run_script(app, id, &runnable.symbol, &command, &cwd);
 }
 
 /// Flashes the read-only lock and shows the read-only toast once for block
