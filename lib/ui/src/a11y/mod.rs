@@ -254,6 +254,12 @@ pub fn field_selection(
 	text::char_selection(doc, field, anchor, focus)
 }
 
+/// Whether element `node`'s own `aria-hidden` attribute is true, without
+/// considering its ancestors or style.
+pub fn aria_hidden(doc: &Document, node: NodeId) -> bool {
+	build::is_true(doc.attr(node, "aria-hidden"))
+}
+
 /// Whether element `node` has an explicit role that `Increment` /
 /// `Decrement` adjust (`slider`, `spinbutton`, `scrollbar`).
 pub(crate) fn adjustable(doc: &Document, node: NodeId) -> bool {
