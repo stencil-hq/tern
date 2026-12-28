@@ -49,6 +49,8 @@ pub(super) struct Offstage {
 	/// answers from a prior request after the page moved on.
 	asked:    Cell<Option<Instant>>,
 	revision: Cell<u64>,
+	/// A visible page must not answer with the frame before its commit.
+	on_paint: Cell<Option<Box<dyn FnOnce() -> Option<WebViewSnapshot>>>>,
 }
 
 impl Offstage {
@@ -98,7 +100,8 @@ impl Offstage {
 	/// Drops the still asked for: whether one was, whose waiter is to hear
 	/// that it will not come.
 	pub(super) fn cancel(&self) -> bool {
-		self.asked.take().is_some()
+		let pending = self.on_paint.take();
+		self.asked.take().is_some() || pending.is_some()
 	}
 
 	fn request(&self, now: Instant) -> bool {
@@ -155,6 +158,10 @@ impl Page {
 			} else {
 				state.stage.set(Stage::Draining { restore: None });
 			}
+			// No frame will arrive now. Hand the demand to the host instead.
+			if state.on_paint.take().is_some() {
+				self.snapshot_offstage();
+			}
 			false
 		} else {
 			let unanswered = state.restore(visible);
@@ -182,6 +189,23 @@ impl Page {
 		}
 	}
 
+	/// Read the presenter only after it shows the committed document.
+	/// Multiple requests before its first paint share the same still.
+	pub(crate) fn snapshot(&self, read: impl FnOnce() -> Option<WebViewSnapshot> + 'static) {
+		if self.snapshot_offstage() {
+			return;
+		}
+		if self.inner.frames.awaiting_paint() {
+			if self.inner.seen.borrow().failed {
+				self.inner.report(WebViewEvent::SnapshotFailed);
+			} else {
+				self.inner.offstage.on_paint.set(Some(Box::new(read)));
+			}
+			return;
+		}
+		self.inner.report_snapshot(read());
+	}
+
 	/// Handles a request for a native still, or leaves it to the presenter
 	/// if the page has a screen.
 	pub(crate) fn snapshot_offstage(&self) -> bool {
@@ -198,7 +222,17 @@ impl Page {
 }
 
 impl Inner {
-	/// The page is gone or failed: a still asked for offstage never comes.
+	fn report_snapshot(&self, still: Option<WebViewSnapshot>) {
+		self.report(still.map_or(WebViewEvent::SnapshotFailed, WebViewEvent::Snapshot));
+	}
+
+	pub(super) fn snapshot_after_paint(&self) {
+		if let Some(read) = self.offstage.on_paint.take() {
+			self.report_snapshot(read());
+		}
+	}
+
+	/// The page is gone or failed: a still asked for never comes.
 	pub(super) fn drop_still(&self) {
 		if self.offstage.cancel() {
 			self.report(WebViewEvent::SnapshotFailed);

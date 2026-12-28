@@ -1340,6 +1340,7 @@ impl Inner {
 	#[cfg(target_os = "macos")]
 	pub(super) fn painted(&self) {
 		self.report(WebViewEvent::Painted);
+		self.snapshot_after_paint();
 	}
 
 	/// The page's presentation ended: its buffers are gone.
