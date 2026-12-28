@@ -180,19 +180,23 @@ fn command_refresh_follows_aliases_and_selects_the_innermost_checkout() {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitBlock {
 	/// The repository's worktree root.
-	pub root:   PathBuf,
+	pub root:      PathBuf,
 	/// Roots shown before, newest last.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub back:   Vec<PathBuf>,
+	pub back:      Vec<PathBuf>,
 	/// A review (`view::git::review`): the working tree's changes or what
 	/// [`Self::source`] holds, diffs and files, no graph, toolbar or
 	/// composer.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
-	pub review: bool,
+	pub review:    bool,
 	/// What a review reads instead of the working tree: a branch against
 	/// its base, a pull request's, a commit or a range of them.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub source: Option<ReviewSource>,
+	pub source:    Option<ReviewSource>,
+	/// A review that picks its own source once the repository is read
+	/// ([`Session::review_checkout`](super::Session::review_checkout)).
+	#[serde(skip)]
+	pub undecided: bool,
 }
 
 impl GitBlock {
@@ -290,15 +294,32 @@ impl super::Session {
 		let focus = self.focus_id();
 		let id = self.id_on(root.host);
 		tracing::debug!(id, host = root.host, path = %root.root.display(), "git block opened");
-		let block = GitBlock { root: root.root, back: Vec::new(), review: false, source: None };
+		let block = GitBlock {
+			root:      root.root,
+			back:      Vec::new(),
+			review:    false,
+			source:    None,
+			undecided: false,
+		};
 		self.push_pane(Pane::git_block(id, block));
 		self.put(focus, id, how);
 		id
 	}
 
-	/// Opens a review of the repository at `root` (the Branch widget's
-	/// click, palette › Review changes: its working tree; a commit menu's
-	/// Review: `source`) as the active tab's glimpse, over the focused
+	/// Opens a review of the checkout at `root` (the Branch widget's click,
+	/// palette › Review changes). It reads the working tree, or the
+	/// checked-out branch when the working tree is clean
+	/// (`view::git::review`). Returns its id.
+	pub fn review_checkout(&mut self, root: Place) -> u64 {
+		let id = self.review_git(root, None);
+		if let Some(block) = self.pane_mut(id).and_then(Pane::git_mut) {
+			block.undecided = true;
+		}
+		id
+	}
+
+	/// Opens a review of `source` (`None`: the working tree) in the
+	/// repository at `root` as the active tab's glimpse, over the focused
 	/// pane, and focuses it. Returns its id.
 	pub fn review_git(&mut self, root: Place, source: Option<ReviewSource>) -> u64 {
 		use super::file::Where;
@@ -309,7 +330,8 @@ impl super::Session {
 		let focus = self.focus_id();
 		let id = self.id_on(root.host);
 		tracing::debug!(id, host = root.host, path = %root.root.display(), "git review opened");
-		let block = GitBlock { root: root.root, back: Vec::new(), review: true, source };
+		let block =
+			GitBlock { root: root.root, back: Vec::new(), review: true, source, undecided: false };
 		self.push_pane(Pane::git_block(id, block));
 		self.put(focus, id, Where::Glimpse);
 		self.focus(id);
@@ -321,6 +343,7 @@ impl super::Session {
 		let Some(block) = self.pane_mut(id).and_then(Pane::git_mut) else {
 			return;
 		};
+		block.undecided = false;
 		if block.source == source {
 			return;
 		}

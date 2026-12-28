@@ -9,7 +9,9 @@
 //! A click on the Branch widget (palette › Review changes, [`toggle`])
 //! opens one on the focused pane's checkout as the tab's glimpse
 //! (`view::glimpse`): over the blocks, which dim under it, closing on Esc or
-//! a press outside it. A commit's or branch's menu in a git block opens
+//! a press outside it. It opens on the working tree, or on the checked-out
+//! branch when the working tree is clean and the branch changed files since
+//! its base ([`decide`]). A commit's or branch's menu in a git block opens
 //! one on that commit (the commits selected with it) or branch ([`open`]).
 //! The diff surface ([`super::diff`]) fills its left; its right is a sheet
 //! with the source switcher at its top (the working tree; the checked-out
@@ -395,7 +397,12 @@ pub fn toggle(app: &mut Tern) {
 	}
 	match git::checkout(app) {
 		Some(Ok(root)) => {
-			app.session.review_git(root, None);
+			app.session.review_checkout(root.clone());
+			// What it opens on follows the status, which may be seconds old
+			// (a repository just being opened is read anyway).
+			app.session
+				.repos
+				.with(&root, |repo, _| repo.refresh_awaited());
 		},
 		Some(Err(error)) => git::refuse(app, error),
 		None => return,
@@ -476,20 +483,30 @@ pub fn sync(app: &mut Tern, id: u64) {
 	let Some(root) = git::root(app, id) else {
 		return;
 	};
-	let source = source_of(app, id);
 	let Some(repo) = app.session.repos.get(&root).filter(|r| r.ready) else {
 		return;
 	};
-	let unread = git::view(app, id).is_some_and(|v| v.review.before.is_none());
-	let before = unread.then(|| {
-		repo.open.as_ref().map_or(Before::Closed, |o| {
+	if git::view(app, id).is_some_and(|v| v.review.before.is_none()) {
+		let before = repo.open.as_ref().map_or(Before::Closed, |o| {
 			let mut request = o.request.clone();
 			if o.mode != OpenMode::History {
 				request.scope = o.home.clone();
 			}
 			Before::Open(request, o.mode)
-		})
-	});
+		});
+		if let Some(view) = git::view_mut(app, id) {
+			view.review.before = Some(before);
+		}
+		let host = crate::filetree::host_identity(&app.session, root.host);
+		app.session.reviews.open(&root, &host);
+	}
+	if !decide(app, id, &root) {
+		return;
+	}
+	let source = source_of(app, id);
+	let Some(repo) = app.session.repos.get(&root) else {
+		return;
+	};
 	let working = &repo.snap.working;
 	let counts = (working.unstaged().count(), working.staged().count());
 	let status = wip::fingerprint(working);
@@ -510,9 +527,6 @@ pub fn sync(app: &mut Tern, id: u64) {
 	let Some(view) = git::view_mut(app, id) else {
 		return;
 	};
-	if before.is_some() {
-		view.review.before = before;
-	}
 	let side = *view
 		.review
 		.side
@@ -535,10 +549,6 @@ pub fn sync(app: &mut Tern, id: u64) {
 	if let Some(s) = ask {
 		app.session.repos.with(&root, |repo, _| repo.read_review(s));
 	}
-	if unread {
-		let host = crate::filetree::host_identity(&app.session, root.host);
-		app.session.reviews.open(&root, &host);
-	}
 	prune(app, id);
 	if focused {
 		follow(app, id);
@@ -559,6 +569,70 @@ pub fn sync(app: &mut Tern, id: u64) {
 		}
 	}
 	files::refill(app, Sheet::Block(id));
+}
+
+/// Whether review `id` has yet to pick what it reads ([`decide`]).
+pub fn undecided(app: &Tern, id: u64) -> bool {
+	app.session
+		.pane(id)
+		.and_then(Pane::git)
+		.is_some_and(|g| g.undecided)
+}
+
+/// Picks what the review the Branch widget opened reads: the checked-out
+/// branch when the working tree is clean and the branch changed files since
+/// its base, else the working tree. False while it still waits for git: the
+/// fresh status [`toggle`] asked for, then the branch's files.
+fn decide(app: &mut Tern, id: u64, root: &Place) -> bool {
+	if !undecided(app, id) {
+		return true;
+	}
+	let Some(repo) = app.session.repos.get(root).filter(|r| !r.refresh_pending()) else {
+		return false;
+	};
+	let refs = repo.snap.refs_sig;
+	let branch = repo
+		.snap
+		.head
+		.branch()
+		.filter(|_| repo.snap.working.files.is_empty())
+		.map(|tip| ReviewSource::Branch { tip: tip.to_owned(), base: None })
+		// A repository reads one source at a time: another review keeps its.
+		.filter(|branch| {
+			git::mounted(app).into_iter().all(|other| {
+				other == id
+					|| git::root(app, other).as_ref() != Some(root)
+					|| source_of(app, other).is_none_or(|s| s == *branch)
+			})
+		});
+	let mut source = None;
+	if let Some(branch) = branch {
+		let ask = (branch, refs);
+		let current = git::view(app, id).is_some_and(|v| v.review.asked.as_ref() == Some(&ask));
+		let Some(read) = repo
+			.review
+			.as_ref()
+			.filter(|r| current && r.source == ask.0)
+		else {
+			let branch = ask.0.clone();
+			if let Some(view) = git::view_mut(app, id) {
+				view.review.asked = Some(ask);
+			}
+			app.session
+				.repos
+				.with(root, |repo, _| repo.read_review(branch));
+			return false;
+		};
+		if read.pending {
+			return false;
+		}
+		let changed = read.detail.as_ref().is_some_and(|d| !d.files.is_empty());
+		if changed && read.error.is_none() && !repo.status_read().failed {
+			source = Some(ask.0);
+		}
+	}
+	app.session.set_review_source(id, source);
+	true
 }
 
 /// What review `id` reads instead of the working tree.
@@ -1060,7 +1134,7 @@ fn set_side(app: &mut Tern, id: u64, side: Side) {
 /// Has review `id` read `source` (`None`: the working tree; the source
 /// switcher): its first file once read, the diff taking the keys.
 fn set_source(app: &mut Tern, id: u64, source: Option<ReviewSource>) {
-	if source_of(app, id) == source {
+	if source_of(app, id) == source && !undecided(app, id) {
 		return;
 	}
 	app.session.set_review_source(id, source);
@@ -2125,6 +2199,120 @@ mod tests {
 		assert_eq!(files, ["a.txt", "b.txt", "c.txt"]);
 		step_file(&mut app, id, 1);
 		assert_eq!(shown(&app, id).map(|(path, _)| path).as_deref(), Some("b.txt"));
+	}
+
+	/// A window on a clean [`checkout`] in `dir`: a branch `feature` with one
+	/// commit since `main`.
+	fn clean_branch_app(dir: &Path) -> Tern {
+		let app = reviewing_app(dir);
+		git(dir, &["checkout", "-q", "-b", "feature"]);
+		git(dir, &["commit", "-q", "-am", "edit"]);
+		app
+	}
+
+	/// Opens the review as the Branch widget does and waits for its pick.
+	fn decided(app: &mut Tern) -> (u64, Option<ReviewSource>) {
+		let id = open_review(app);
+		settle(app, |app| {
+			git::view(app, id).is_some_and(|v| v.review.shown.is_some()) && !undecided(app, id)
+		});
+		(id, source_of(app, id))
+	}
+
+	fn feature() -> ReviewSource {
+		ReviewSource::Branch { tip: String::from("feature"), base: None }
+	}
+
+	#[test]
+	fn a_clean_checkout_opens_on_its_branch() {
+		let dir = tempfile::tempdir().expect("a directory");
+		let mut app = clean_branch_app(dir.path());
+		let (id, source) = decided(&mut app);
+		assert_eq!(source, Some(feature()));
+		settle(&mut app, |app| shown(app, id).is_some());
+		let (path, scope) = shown(&app, id).expect("a file");
+		assert_eq!(path, "a.txt");
+		assert!(matches!(scope, Scope::Compare { .. }));
+
+		// The user's own pick stands, whatever the repository does next.
+		let root = git::root(&app, id).expect("a repository");
+		set_source(&mut app, id, None);
+		app.session.repos.refresh(&root);
+		settle(&mut app, |app| git::repo(app, id).is_some_and(|r| !r.refresh_pending()));
+		app.render();
+		assert_eq!(source_of(&app, id), None);
+	}
+
+	#[test]
+	fn changes_open_on_the_working_tree() {
+		let dir = tempfile::tempdir().expect("a directory");
+		let mut app = clean_branch_app(dir.path());
+		std::fs::write(dir.path().join("b.txt"), "three\n").expect("write");
+		let (id, source) = decided(&mut app);
+		assert_eq!(source, None);
+		settle(&mut app, |app| shown(app, id).is_some());
+		assert_eq!(shown(&app, id), Some((String::from("b.txt"), Scope::Unstaged)));
+	}
+
+	#[test]
+	fn a_clean_branch_without_changes_opens_on_the_working_tree() {
+		// Level with its base, and with no branch to compare with.
+		for branch in ["level", "main"] {
+			let dir = tempfile::tempdir().expect("a directory");
+			let mut app = reviewing_app(dir.path());
+			git(dir.path(), &["checkout", "-q", "--", "."]);
+			if branch != "main" {
+				git(dir.path(), &["checkout", "-q", "-b", branch]);
+			}
+			let (_, source) = decided(&mut app);
+			assert_eq!(source, None, "{branch}");
+		}
+	}
+
+	#[test]
+	fn an_edit_since_the_last_status_opens_on_the_working_tree() {
+		let dir = tempfile::tempdir().expect("a directory");
+		let mut app = clean_branch_app(dir.path());
+		let (_, source) = decided(&mut app);
+		assert_eq!(source, Some(feature()));
+		toggle(&mut app);
+		assert!(app.session.glimpse().is_none(), "the review closed");
+		std::fs::write(dir.path().join("b.txt"), "three\n").expect("write");
+		let (_, source) = decided(&mut app);
+		assert_eq!(source, None);
+	}
+
+	#[test]
+	fn a_commit_since_the_last_status_opens_on_the_branch() {
+		let dir = tempfile::tempdir().expect("a directory");
+		let mut app = reviewing_app(dir.path());
+		git(dir.path(), &["checkout", "-q", "-b", "feature"]);
+		let (_, source) = decided(&mut app);
+		assert_eq!(source, None);
+		toggle(&mut app);
+		git(dir.path(), &["commit", "-q", "-am", "edit"]);
+		let (_, source) = decided(&mut app);
+		assert_eq!(source, Some(feature()));
+	}
+
+	#[test]
+	fn another_review_keeps_what_it_reads() {
+		let dir = tempfile::tempdir().expect("a directory");
+		let mut app = clean_branch_app(dir.path());
+		let (kept, _) = decided(&mut app);
+		let commit = git::repo(&app, kept).expect("a repository").snap.commits[0]
+			.id
+			.clone();
+		let commit = ReviewSource::Commit(commit);
+		set_source(&mut app, kept, Some(commit.clone()));
+		settle(&mut app, |app| shown(app, kept).is_some());
+		app.session
+			.keep_glimpse(crate::session::file::Where::Beside);
+		let (id, source) = decided(&mut app);
+		assert_ne!(id, kept);
+		assert_eq!(source, None);
+		let read = git::repo(&app, kept).and_then(|r| r.review.as_ref());
+		assert_eq!(read.map(|r| &r.source), Some(&commit));
 	}
 
 	/// Marking a file reviewed rebuilds the sheet; its list stays where it

@@ -866,6 +866,9 @@ fn settled(app: &Tern) -> bool {
 	let Some(repo) = git::repo(app, id) else {
 		return false;
 	};
+	if git::review::undecided(app, id) {
+		return false;
+	}
 	let detail = match &repo.sel {
 		Selection::Commits { ids, .. } if ids.len() > 1 => repo.range.is_some(),
 		Selection::Commits { .. } => repo.detail.is_some(),

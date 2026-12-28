@@ -542,11 +542,13 @@ impl PendingKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewRead {
 	/// What was asked for.
-	pub source: ReviewSource,
+	pub source:  ReviewSource,
 	/// What it holds, once read (the last read's while it is read again).
-	pub detail: Option<Rc<ReviewDetail>>,
+	pub detail:  Option<Rc<ReviewDetail>>,
 	/// Why it could not be read.
-	pub error:  Option<String>,
+	pub error:   Option<String>,
+	/// The latest read has not answered yet.
+	pub pending: bool,
 }
 
 /// Latest ticket per request kind.
@@ -660,6 +662,8 @@ pub struct RepoSession {
 	/// The newest [`Self::refresh`] not answered yet: its ticket and when it
 	/// was asked.
 	refreshing:          Option<(u64, Instant)>,
+	/// A view waits for the refresh ([`Self::refresh_awaited`]).
+	awaited:             bool,
 	/// Polls leave the repository be until then ([`POLL_REST`]).
 	rest_until:          Option<Instant>,
 	/// The status reads applied ([`Self::status_read`]).
@@ -775,6 +779,7 @@ impl RepoSession {
 			tickets: Tickets { snapshot, ..Tickets::default() },
 			blobs: HashMap::new(),
 			refreshing: None,
+			awaited: false,
 			rest_until: None,
 			read: StatusRead::default(),
 		}
@@ -941,6 +946,7 @@ impl RepoSession {
 				let review = self.review.as_mut().filter(|r| r.source == detail.source)?;
 				review.detail = Some(Rc::from(detail));
 				review.error = None;
+				review.pending = false;
 			},
 			Event::DiffStream(update) => {
 				let open = self.open.as_mut().filter(|_| ticket == self.tickets.diff)?;
@@ -1091,6 +1097,7 @@ impl RepoSession {
 			&& let Some(review) = &mut self.review
 		{
 			review.error = Some(error.to_owned());
+			review.pending = false;
 			return;
 		}
 		if ticket == t.patch
@@ -1347,6 +1354,18 @@ impl RepoSession {
 		self.refreshing = Some((ticket, Instant::now()));
 	}
 
+	/// [`Self::refresh`] for a view that waits for the answer: it draws again
+	/// once [`Self::refresh_pending`] ends, even when nothing changed.
+	pub fn refresh_awaited(&mut self) {
+		self.refresh();
+		self.awaited = true;
+	}
+
+	/// A refresh is unanswered.
+	pub const fn refresh_pending(&self) -> bool {
+		self.refreshing.is_some()
+	}
+
 	/// Whether a periodic poll may refresh it at `now`: no refresh is
 	/// unanswered, and it rested [`POLL_REST`] times the last one's duration
 	/// since that one was answered.
@@ -1364,6 +1383,9 @@ impl RepoSession {
 		let took = now.saturating_duration_since(at);
 		tracing::trace!(ticket = asked, took_ms = took.as_millis(), "refresh answered");
 		self.refreshing = None;
+		if std::mem::take(&mut self.awaited) {
+			self.touch();
+		}
 		self.rest_until = Some(now + took * POLL_REST);
 		self.read.took = took;
 	}
@@ -1591,7 +1613,7 @@ impl RepoSession {
 			.filter(|r| r.source == source)
 			.and_then(|r| r.detail);
 		self.tickets.review = self.worker.submit(Job::Review(source.clone()));
-		self.review = Some(ReviewRead { source, detail, error: None });
+		self.review = Some(ReviewRead { source, detail, error: None, pending: true });
 		self.touch();
 	}
 

@@ -102,7 +102,9 @@ once when it diverged from the remote.
 **Review changes** reads your changes file after file: the working tree's,
 unstaged or staged, or, picked at the top of its sheet, the checked-out
 branch since it left the default branch (as a pull request shows it), the
-branch's pull request when `gh` knows one, or a recent commit. **Review**
+branch's pull request when `gh` knows one, or a recent commit. It opens on
+the working tree, or on the branch when the working tree is clean and the
+branch has changes. **Review**
 in a commit's menu in a git block reviews that commit (**Review selected
 commits** with several selected reviews them as one change); **Review** in
 a branch's menu reviews that branch.

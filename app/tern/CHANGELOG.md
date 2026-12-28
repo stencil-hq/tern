@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- **Review changes** opens on your branch's changes when there is nothing to commit
+
 ## 1.0.6
 
 ### Added
