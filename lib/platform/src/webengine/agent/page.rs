@@ -356,7 +356,7 @@ impl Page {
 	/// Loads `url`.
 	pub fn load(&self, url: &str) {
 		#[cfg(target_os = "macos")]
-		self.inner.offstage.invalidate();
+		self.inner.start_load();
 		{
 			let mut seen = self.inner.seen.borrow_mut();
 			url.clone_into(&mut seen.asked);
@@ -369,7 +369,7 @@ impl Page {
 	pub fn go(&self, nav: WebNav) {
 		if nav != WebNav::Stop {
 			#[cfg(target_os = "macos")]
-			self.inner.offstage.invalidate();
+			self.inner.start_load();
 			self.inner.seen.borrow_mut().failed = false;
 		}
 		let go = match nav {
@@ -865,6 +865,7 @@ impl Inner {
 		#[cfg(target_os = "macos")]
 		match event {
 			WebViewEvent::Url(_) => self.offstage.invalidate(),
+			WebViewEvent::Progress(progress) => self.load_progress(*progress),
 			WebViewEvent::Gone(_) | WebViewEvent::Failed(_) => self.drop_still(),
 			_ => {},
 		}
@@ -1058,7 +1059,12 @@ impl Inner {
 		}
 		self.host.showing(shown);
 		#[cfg(target_os = "macos")]
-		self.frames.set_shown(shown);
+		{
+			self.frames.set_shown(shown);
+			if !shown {
+				self.offstage.forget_early_frame();
+			}
+		}
 		if shown {
 			self.present();
 		} else {

@@ -1088,6 +1088,14 @@ mod tests {
 			(page, *events)
 		}
 
+		fn snapshot(&self, page: &Page) {
+			let drawn = Rc::clone(&self.drawn);
+			page.snapshot(move || {
+				let width = *drawn.borrow().last().unwrap();
+				Some(crate::WebViewSnapshot { width, height: 1, rgba: vec![0; width as usize * 4] })
+			});
+		}
+
 		/// The arena of the page of block [`Self::BLOCK`], while it has one.
 		fn arena(&self) -> Option<u64> {
 			self.host.page_of(Self::BLOCK).and_then(|page| page.arena())
@@ -1247,7 +1255,7 @@ mod tests {
 	#[cfg(target_os = "macos")]
 	#[test]
 	fn a_visible_still_waits_for_the_first_frame_of_the_committed_page() {
-		use crate::{WebViewEvent, WebViewSnapshot};
+		use crate::WebViewEvent;
 
 		let fake = Fake::new(0);
 		fake.host.shm.set(true);
@@ -1256,11 +1264,7 @@ mod tests {
 		fake.shm(arena, whole(8));
 		fake
 			.answer(events, json!({ "events": [{"type":"committed", "url":"https://example.org/"}] }));
-		let drawn = Rc::clone(&fake.drawn);
-		page.snapshot(move || {
-			let width = *drawn.borrow().last().unwrap();
-			Some(WebViewSnapshot { width, height: 1, rgba: vec![0; width as usize * 4] })
-		});
+		fake.snapshot(&page);
 		assert!(fake.reported.borrow().is_empty(), "the old frame is still showing");
 		fake.shm(arena, whole(4));
 		assert!(matches!(&fake.reported.borrow()[..], [
@@ -1273,28 +1277,139 @@ mod tests {
 
 	#[cfg(target_os = "macos")]
 	#[test]
-	fn a_static_frame_before_commit_does_not_block_every_later_still() {
-		use crate::{WebViewEvent, WebViewSnapshot};
+	fn a_static_frame_before_commit_serves_the_one_shot_capture_after_load() {
+		use crate::WebViewEvent;
 
 		let fake = Fake::new(0);
 		fake.host.shm.set(true);
 		let (page, events) = fake.page_with_events(Fake::BLOCK);
+		page.load("https://example.org/");
 		fake.shm(fake.arena().unwrap(), whole(8));
-		fake
-			.answer(events, json!({ "events": [{"type":"committed", "url":"https://example.org/"}] }));
-		page.snapshot(|| panic!("the pending still must time out"));
-		// Advance the deadline without sleeping or pumping a system run loop.
-		let page_inner = fake.host.page_of(Fake::BLOCK).unwrap();
-		page_inner.expire_still(std::time::Instant::now() + std::time::Duration::from_secs(1));
-		let drawn = Rc::clone(&fake.drawn);
-		page.snapshot(move || {
-			let width = *drawn.borrow().last().unwrap();
-			Some(WebViewSnapshot { width, height: 1, rgba: vec![0; width as usize * 4] })
-		});
+		fake.answer(
+			events,
+			json!({ "events": [
+			{"type":"committed", "url":"https://example.org/"},
+			{"type":"progress", "value":1.0}
+		] }),
+		);
+		fake.snapshot(&page);
 		assert!(matches!(&fake.reported.borrow()[..], [
-			WebViewEvent::SnapshotFailed,
+			WebViewEvent::Progress(1.0),
 			WebViewEvent::Snapshot(still)
 		] if still.width == 8));
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_hidden_interval_disqualifies_a_frame_from_before_commit() {
+		let fake = Fake::new(0);
+		fake.host.shm.set(true);
+		let (page, events) = fake.page_with_events(Fake::BLOCK);
+		page.load("https://example.org/");
+		fake.shm(fake.arena().unwrap(), whole(8));
+		page.set_visible(false);
+		page.set_visible(true);
+		fake.answer(
+			events,
+			json!({ "events": [
+			{"type":"committed", "url":"https://example.org/"},
+			{"type":"progress", "value":1.0}
+		] }),
+		);
+		page.snapshot(|| panic!("the frame predates hiding the page"));
+		fake
+			.host
+			.page_of(Fake::BLOCK)
+			.unwrap()
+			.expire_still(std::time::Instant::now());
+		assert_eq!(*fake.reported.borrow(), [
+			crate::WebViewEvent::Progress(1.0),
+			crate::WebViewEvent::SnapshotFailed,
+		]);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_late_frame_refreshes_the_preview_even_after_the_waiter_gave_up() {
+		use crate::WebViewEvent;
+
+		for reopen in [false, true] {
+			let fake = Fake::new(0);
+			fake.host.shm.set(true);
+			let (page, events) = fake.page_with_events(Fake::BLOCK);
+			let arena = fake.arena().unwrap();
+			fake.shm(arena, whole(8));
+			page.load("https://example.org/");
+			fake.answer(
+				events,
+				json!({ "events": [
+				{"type":"committed", "url":"https://example.org/"},
+				{"type":"progress", "value":1.0}
+			] }),
+			);
+			fake.snapshot(&page);
+			fake
+				.host
+				.page_of(Fake::BLOCK)
+				.unwrap()
+				.expire_still(std::time::Instant::now());
+			if reopen {
+				fake.snapshot(&page);
+			}
+			assert_eq!(*fake.reported.borrow(), [
+				WebViewEvent::Progress(1.0),
+				WebViewEvent::SnapshotFailed,
+			]);
+			fake.shm(arena, whole(4));
+			fake.shm(arena, whole(2));
+			assert!(matches!(&fake.reported.borrow()[..], [
+				WebViewEvent::Progress(1.0),
+				WebViewEvent::SnapshotFailed,
+				WebViewEvent::Painted,
+				WebViewEvent::Snapshot(still)
+			] if still.width == 4));
+		}
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn an_expired_reader_is_dropped_silently_when_the_page_moves_on() {
+		for action in ["hide", "navigate", "park", "fail"] {
+			let fake = Fake::new(0);
+			let (page, events) = fake.page_with_events(Fake::BLOCK);
+			fake.answer(
+				events,
+				json!({ "events": [{"type":"committed", "url":"https://example.org/a"}] }),
+			);
+			page.snapshot(|| panic!("the page has moved on"));
+			let inner = fake.host.page_of(Fake::BLOCK).unwrap();
+			inner.expire_still(std::time::Instant::now());
+			match action {
+				"hide" => page.set_visible(false),
+				"navigate" => {
+					let (next, _) = fake.asked("events").remove(0);
+					fake.answer(
+						next,
+						json!({ "events": [{"type":"committed", "url":"https://example.org/b"}] }),
+					);
+				},
+				"park" => {
+					page.offstage(true, true, true);
+					assert!(fake.asked("capture").is_empty());
+				},
+				_ => fake.host.lost("it crashed"),
+			}
+			assert_eq!(
+				fake
+					.reported
+					.borrow()
+					.iter()
+					.filter(|e| matches!(e, crate::WebViewEvent::SnapshotFailed))
+					.count(),
+				1,
+				"{action}"
+			);
+		}
 	}
 
 	#[cfg(target_os = "macos")]
@@ -1355,11 +1470,7 @@ mod tests {
 		fake.answer(next, json!({ "events": [{"type":"committed", "url":"about:blank"}] }));
 		page.snapshot(|| panic!("the old page is still in the presenter"));
 		fake.shm(fake.arena().unwrap(), whole(2));
-		let drawn = Rc::clone(&fake.drawn);
-		page.snapshot(move || {
-			let width = *drawn.borrow().last().unwrap();
-			Some(crate::WebViewSnapshot { width, height: 1, rgba: vec![0; width as usize * 4] })
-		});
+		fake.snapshot(&page);
 		assert!(matches!(&fake.reported.borrow()[..], [
 			crate::WebViewEvent::Painted,
 			crate::WebViewEvent::SnapshotFailed,

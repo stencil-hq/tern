@@ -22,9 +22,8 @@ use crate::{WebViewEvent, WebViewSnapshot, dispatch::Post as _};
 /// whole request too, including queueing, decoding and any retake.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// Commits and frames travel separately. A static page's only frame can
-/// beat its commit. Give up before the overview's fallback, without
-/// inventing a Painted event or blocking later requests.
+/// Release the waiter before the overview's fallback. The first frame
+/// can still refresh the open overview after this deadline.
 const PAINT_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -34,7 +33,24 @@ enum Preview {
 	Blank,
 	Waiting,
 	Requested(Instant),
+	/// The waiter heard SnapshotFailed. Keep the reader for a late frame.
+	Late,
 }
+
+/// Frames and navigation events travel separately. Only reuse a frame
+/// from before the commit if we saw it during this load, the page stayed
+/// presented and the host then reported the load complete.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum EarlyFrame {
+	#[default]
+	None,
+	Loading,
+	Drawn,
+	Committed,
+	Loaded,
+}
+
+type ReadStill = Box<dyn FnOnce() -> Option<WebViewSnapshot>>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
@@ -64,8 +80,8 @@ pub(super) struct Offstage {
 	asked:    Cell<Option<Instant>>,
 	revision: Cell<u64>,
 	preview:  Cell<Preview>,
-	/// A visible page must not answer with the frame before its commit.
-	on_paint: Cell<Option<Box<dyn FnOnce() -> Option<WebViewSnapshot>>>>,
+	early:    Cell<EarlyFrame>,
+	on_paint: Cell<Option<ReadStill>>,
 }
 
 impl Offstage {
@@ -115,8 +131,19 @@ impl Offstage {
 	/// Drops the still asked for: whether one was, whose waiter is to hear
 	/// that it will not come.
 	pub(super) fn cancel(&self) -> bool {
-		let pending = self.on_paint.take();
-		self.asked.take().is_some() || pending.is_some()
+		let pending = self.cancel_visible();
+		self.asked.take().is_some() || pending
+	}
+
+	fn cancel_visible(&self) -> bool {
+		if self.on_paint.take().is_none() {
+			return false;
+		}
+		self.preview.replace(Preview::Waiting) != Preview::Late
+	}
+
+	pub(super) fn forget_early_frame(&self) {
+		self.early.set(EarlyFrame::None);
 	}
 
 	fn request(&self, now: Instant) -> bool {
@@ -166,6 +193,7 @@ impl Page {
 	pub(crate) fn offstage(&self, active: bool, visible: bool, drained: bool) -> bool {
 		let state = &self.inner.offstage;
 		if active {
+			state.forget_early_frame();
 			self.inner.frames.set_shown(false);
 			if drained {
 				state.stage.set(Stage::Stopped);
@@ -174,7 +202,7 @@ impl Page {
 				state.stage.set(Stage::Draining { restore: None });
 			}
 			// No frame will arrive now. Hand the demand to the host instead.
-			if state.on_paint.take().is_some() {
+			if state.cancel_visible() {
 				self.snapshot_offstage();
 			}
 			false
@@ -215,11 +243,18 @@ impl Page {
 		match state.preview.get() {
 			Preview::Ready => inner.report_snapshot(read()),
 			Preview::Blank => inner.report_snapshot(None),
-			Preview::Waiting | Preview::Requested(_) => {
+			Preview::Waiting | Preview::Requested(_) | Preview::Late => {
 				if !inner.shown.get() || inner.seen.borrow().failed {
 					inner.report_snapshot(None);
-				} else if state.on_paint.replace(Some(Box::new(read))).is_none() {
-					inner.arm_still_timeout();
+				} else if state.early.get() == EarlyFrame::Loaded {
+					state.on_paint.take();
+					state.preview.set(Preview::Ready);
+					inner.report_snapshot(read());
+				} else {
+					state.on_paint.set(Some(Box::new(read)));
+					if !matches!(state.preview.get(), Preview::Requested(_)) {
+						inner.arm_still_timeout();
+					}
 				}
 			},
 		}
@@ -245,8 +280,42 @@ impl Inner {
 		self.report(still.map_or(WebViewEvent::SnapshotFailed, WebViewEvent::Snapshot));
 	}
 
+	pub(super) fn start_load(&self) {
+		self.offstage.invalidate();
+		self
+			.offstage
+			.early
+			.set(if self.shown.get() && !self.offstage.active() {
+				EarlyFrame::Loading
+			} else {
+				EarlyFrame::None
+			});
+	}
+
+	pub(super) fn load_progress(&self, progress: f64) {
+		let early = &self.offstage.early;
+		if progress >= 1.0 {
+			early.set(match early.get() {
+				EarlyFrame::Committed | EarlyFrame::Loaded => EarlyFrame::Loaded,
+				_ => EarlyFrame::None,
+			});
+		} else if matches!(early.get(), EarlyFrame::None | EarlyFrame::Loaded)
+			&& self.shown.get()
+			&& !self.offstage.active()
+		{
+			// The host also reports loads started by the page itself.
+			early.set(EarlyFrame::Loading);
+		}
+	}
+
 	pub(super) fn wait_for_paint(&self, blank: bool) {
 		self.drop_visible_still();
+		let early = &self.offstage.early;
+		early.set(if !blank && early.get() == EarlyFrame::Drawn {
+			EarlyFrame::Committed
+		} else {
+			EarlyFrame::None
+		});
 		self.offstage.preview.set(if blank {
 			// A blank document need not send any frame to replace the old one.
 			Preview::Blank
@@ -280,15 +349,21 @@ impl Inner {
 	pub(in super::super) fn expire_still(&self, through: Instant) {
 		if self.shown.get()
 			&& matches!(self.offstage.preview.get(), Preview::Requested(asked) if asked <= through)
-			&& self.offstage.on_paint.take().is_some()
 		{
-			self.offstage.preview.set(Preview::Ready);
-			self.report_snapshot(None);
+			if self.offstage.early.get() == EarlyFrame::Loaded {
+				self.offstage.preview.set(Preview::Ready);
+				if let Some(read) = self.offstage.on_paint.take() {
+					self.report_snapshot(read());
+				}
+			} else {
+				self.offstage.preview.set(Preview::Late);
+				self.report_snapshot(None);
+			}
 		}
 	}
 
 	pub(super) fn drop_visible_still(&self) {
-		if self.offstage.on_paint.take().is_some() {
+		if self.offstage.cancel_visible() {
 			self.report_snapshot(None);
 		}
 	}
@@ -296,13 +371,21 @@ impl Inner {
 	/// A script can draw into about:blank without another navigation. A
 	/// real frame makes it readable, but is not a navigation notification.
 	pub(super) fn frame_shown(&self, block: u32, at: Instant) {
+		match self.offstage.early.get() {
+			EarlyFrame::Loading => self.offstage.early.set(EarlyFrame::Drawn),
+			EarlyFrame::Committed | EarlyFrame::Loaded => self.offstage.forget_early_frame(),
+			EarlyFrame::None | EarlyFrame::Drawn => {},
+		}
 		let first = self.frames.painted(block, at);
 		let preview = self.offstage.preview.replace(Preview::Ready);
 		if first && preview != Preview::Blank {
 			self.report(WebViewEvent::Painted);
 		}
 		if let Some(read) = self.offstage.on_paint.take() {
-			self.report_snapshot(read());
+			let still = read();
+			if preview != Preview::Late || still.is_some() {
+				self.report_snapshot(still);
+			}
 		}
 	}
 
