@@ -1268,7 +1268,7 @@ impl StencilView {
 				.ivars()
 				.document
 				.borrow_mut()
-				.retype(span.start, span.end, &text)
+				.retype_at(span.start, span.end, &text, span.revision)
 		});
 		self.edit(|| {
 			if let Some((anchor, focus)) = replaced {

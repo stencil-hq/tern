@@ -49,6 +49,11 @@ pub struct Document {
 	/// Without a field, in an input taking prose: what the input system
 	/// typed, the document before the marked text (see the module docs).
 	typed:            String,
+	/// Without a field, in an input taking prose: the typed text before a
+	/// tap or long press lifted it ([`Self::forget_typed`]). Ranges the input
+	/// system still held there (the spelling correction the tap opened) may
+	/// still replace in it until the next edit.
+	forgotten:        String,
 	/// How many times the document's text changed ([`Self::revision`]).
 	revision:         u64,
 	/// The contacts on the view since the first of them landed.
@@ -190,11 +195,22 @@ impl Document {
 	pub fn set_input(&mut self, mut input: Option<TextInput>) {
 		let forgets = self.forgets(input.as_ref());
 		let ended = input.is_none() && self.is_composing();
+		let changed_input = input.as_ref().is_none_or(|new| {
+			!new.autocorrect
+				|| new.field.is_some()
+				|| self
+					.input
+					.as_ref()
+					.is_none_or(|old| old.element != new.element)
+		});
 		if forgets || ended || self.changes_value(input.as_ref()) {
 			self.revision += 1;
 		}
 		if forgets {
 			self.typed.clear();
+		}
+		if forgets || changed_input {
+			self.forgotten.clear();
 		}
 		if input.is_none() {
 			self.marked.clear();
@@ -236,6 +252,7 @@ impl Document {
 	/// terminal's commands or a password), the document keeps it.
 	pub fn typed(&mut self, text: &str) {
 		if self.autocorrects() && self.field().is_none() && !text.is_empty() {
+			self.forgotten.clear();
 			self.typed.push_str(text);
 			self.revision += 1;
 		}
@@ -244,8 +261,11 @@ impl Document {
 	/// The input system deleted the character before the caret: without a
 	/// field, the typed text's last.
 	pub fn delete_typed(&mut self) {
-		if self.field().is_none() && self.typed.pop().is_some() {
-			self.revision += 1;
+		if self.field().is_none() {
+			self.forgotten.clear();
+			if self.typed.pop().is_some() {
+				self.revision += 1;
+			}
 		}
 	}
 
@@ -258,7 +278,7 @@ impl Document {
 	/// system: the typed text no longer tells what is before the caret.
 	pub fn forget_typed(&mut self) {
 		if !self.typed.is_empty() {
-			self.typed.clear();
+			self.forgotten = std::mem::take(&mut self.typed);
 			self.revision += 1;
 		}
 	}
@@ -323,18 +343,53 @@ impl Document {
 	/// together put `text` and the typed text that followed the range there
 	/// (what already reads so stays). `None` while composing, with a field,
 	/// in an input not taking prose, or for a range outside the typed text.
+	///
+	/// After a tap or long press lifted the typed text ([`Self::forget_typed`])
+	/// the input system may still replace a range of it (the spelling
+	/// correction the tap opened): the range replaces in the lifted text
+	/// while no new edit has taken over.
 	pub fn retype(&mut self, start: usize, end: usize, text: &str) -> Option<(usize, String)> {
+		self.retype_at_or_lifted(start, end, text, None)
+	}
+
+	/// [`Self::retype`] for a range handed out at text revision `revision`:
+	/// a range from before the current text replaces in the text it was
+	/// handed out in ([`Self::forget_typed`] keeps the lifted one).
+	pub fn retype_at(
+		&mut self,
+		start: usize,
+		end: usize,
+		text: &str,
+		revision: u64,
+	) -> Option<(usize, String)> {
+		self.retype_at_or_lifted(start, end, text, Some(revision))
+	}
+
+	fn retype_at_or_lifted(
+		&mut self,
+		start: usize,
+		end: usize,
+		text: &str,
+		revision: Option<u64>,
+	) -> Option<(usize, String)> {
 		if !self.autocorrects() || self.is_composing() || self.field().is_some() {
 			return None;
 		}
 		let app = utf16_len(APP_TEXT);
 		let (start, end) = (start.min(end).checked_sub(app)?, start.max(end).checked_sub(app)?);
-		if end > utf16_len(&self.typed) {
-			return None;
-		}
-		let (from, to) = (utf16_to_byte(&self.typed, start), utf16_to_byte(&self.typed, end));
-		let after = [text, &self.typed[to..]].concat();
-		let old = &self.typed[from..];
+		let lifted = (!self.forgotten.is_empty()).then_some(self.forgotten.as_str());
+		let candidates = match revision {
+			Some(revision) if revision != self.revision => [lifted, Some(self.typed.as_str())],
+			Some(_) => [Some(self.typed.as_str()), None],
+			None => [Some(self.typed.as_str()), lifted],
+		};
+		let source = candidates
+			.into_iter()
+			.flatten()
+			.find(|source| end <= utf16_len(source))?;
+		let (from, to) = (utf16_to_byte(source, start), utf16_to_byte(source, end));
+		let after = [text, &source[to..]].concat();
+		let old = &source[from..];
 		let same: usize = old
 			.chars()
 			.zip(after.chars())
@@ -343,8 +398,8 @@ impl Document {
 			.sum();
 		let gone = old[same..].chars().count();
 		let typed = after[same..].to_owned();
-		self.typed.truncate(from);
-		self.typed.push_str(&after);
+		self.typed = [&source[..from], &after].concat();
+		self.forgotten.clear();
 		self.revision += 1;
 		Some((gone, typed))
 	}
@@ -357,6 +412,9 @@ impl Document {
 	/// Replaces the marked text; `location` and `length` select inside it
 	/// (UTF-16). Returns the selection as byte offsets into `text`.
 	pub fn set_marked(&mut self, text: String, location: usize, length: usize) -> (usize, usize) {
+		if !text.is_empty() {
+			self.forgotten.clear();
+		}
 		let len = utf16_len(&text);
 		let start = location.min(len);
 		let end = location.saturating_add(length).min(len);
@@ -944,6 +1002,55 @@ mod tests {
 		// A report of the same text changes no revision.
 		composer.set_input(Some(field("/sw", (1, 1), &[])));
 		assert_eq!(composer.revision(), now, "a caret move is no text change");
+	}
+
+	#[test]
+	fn a_lifted_typed_text_still_takes_a_spelling_correction() {
+		let mut composer = doc(fieldless(3, true));
+		composer.typed("I saw teh");
+		let held = composer.revision();
+		composer.forget_typed();
+		assert_eq!(composer.end(), 1, "the typed text was lifted");
+		assert_eq!(composer.retype_at(7, 10, "the", held), Some((2, "he".into())));
+		assert_eq!(composer.text_in(1, composer.end()), "I saw the");
+		assert_eq!(composer.selection(), (10, 10), "the caret after the correction");
+		assert_eq!(
+			composer.retype(7, 10, "the"),
+			Some((0, String::new())),
+			"the restored text is current now"
+		);
+		let mut direct = doc(fieldless(3, true));
+		direct.typed("I saw teh");
+		direct.forget_typed();
+		assert_eq!(direct.retype(7, 10, "the"), Some((2, "he".into())));
+		assert_eq!(direct.text_in(1, direct.end()), "I saw the");
+	}
+
+	#[test]
+	fn a_lifted_typed_text_keeps_utf16_replacements_in_bounds() {
+		let mut composer = doc(fieldless(3, true));
+		composer.typed("a😀 teh");
+		let held = composer.revision();
+		composer.forget_typed();
+		let emoji = "a😀 ".chars().map(char::len_utf16).sum::<usize>();
+		let (start, end) = (1 + emoji, 1 + emoji + 3);
+		assert_eq!(composer.retype_at(start, end, "the", held), Some((2, "he".into())));
+		assert_eq!(composer.text_in(1, composer.end()), "a😀 the");
+		assert_eq!(composer.retype(0, 2, "x"), None, "a range into the app's own text");
+		assert_eq!(composer.retype(1, 99, "x"), None, "a range past the text");
+		assert_eq!(composer.text_in(1, composer.end()), "a😀 the", "invalid edits touched nothing");
+	}
+
+	#[test]
+	fn a_lifted_typed_text_ends_with_the_next_edit() {
+		let mut composer = doc(fieldless(3, true));
+		composer.typed("teh");
+		let held = composer.revision();
+		composer.forget_typed();
+		composer.typed("ok");
+		assert_eq!(composer.text_in(1, composer.end()), "ok");
+		assert_eq!(composer.retype_at(1, 4, "the", held), None);
+		assert_eq!(composer.text_in(1, composer.end()), "ok", "the stale range changed nothing");
 	}
 
 	#[test]

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- Picking a spelling correction on a phone now replaces the misspelled word in chat messages
+
 ## 1.0.6
 
 ### Added
