@@ -1361,13 +1361,19 @@ mod tests {
 		assert_eq!(exposed(&named, page).unwrap().label(), Some("Documentation"));
 		assert!(exposed(&named, screen).is_none());
 
-		doc.remove_attr(screen, "aria-hidden");
-		doc.update(96.0);
-		let shown = doc.accessibility_update(None, false).unwrap();
-		assert_eq!(exposed(&shown, screen).unwrap().label(), Some("Preview"));
-		assert!(!doc.accessibility_dirty(None));
-		show_frame(&mut doc, page, 112);
-		assert!(doc.accessibility_dirty(None), "an exposed screen keeps normal invalidation");
+		for (red, hidden) in [(96, Some("false")), (112, None)] {
+			if let Some(value) = hidden {
+				doc.set_attr(screen, "aria-hidden", value);
+			} else {
+				doc.remove_attr(screen, "aria-hidden");
+			}
+			doc.update(f64::from(red));
+			let shown = doc.accessibility_update(None, true).unwrap();
+			assert_eq!(exposed(&shown, screen).unwrap().label(), Some("Preview"));
+			assert!(!doc.accessibility_dirty(None));
+			show_frame(&mut doc, page, red);
+			assert!(doc.accessibility_dirty(None), "an exposed screen keeps normal invalidation");
+		}
 	}
 
 	#[cfg(native)]
