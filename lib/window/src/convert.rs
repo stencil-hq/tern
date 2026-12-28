@@ -261,6 +261,7 @@ pub fn translate(event: Event) -> Option<InputEvent> {
 		| Event::ReduceMotion(_)
 		| Event::IncreaseContrast(_)
 		| Event::DifferentiateWithoutColor(_)
+		| Event::TabletPosture(_)
 		| Event::WindowMoved
 		| Event::CloseRequested
 		| Event::QuitRequested

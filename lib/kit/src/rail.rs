@@ -646,6 +646,7 @@ pub fn install(doc: &mut Document, el: NodeId, title: Option<&str>) {
 		None => doc.remove_attr(el, "title"),
 	}
 	doc.set_painted(el, Rail { title, ..Rail::default() });
+	doc.widen_touch_target(el);
 }
 
 /// Shows a viewport `view` long at `offset` into content `total` long

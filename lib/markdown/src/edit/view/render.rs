@@ -199,6 +199,7 @@ pub(super) fn node_dom(ui: &mut Document, node: &Node) -> (NodeId, Option<NodeId
 			if let Some(done) = checked {
 				let cb = child(ui, dom, Tag::Span, if done { &["cb", "on"] } else { &["cb"] });
 				ui.set_attr(cb, "role", "checkbox");
+				ui.widen_touch_target(cb);
 				ui.set_attr(cb, "aria-checked", if done { "true" } else { "false" });
 			}
 			let t = child(ui, dom, Tag::Span, &["li-t"]);

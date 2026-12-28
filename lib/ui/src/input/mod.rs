@@ -2019,7 +2019,22 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 		// previously accepted travel.
 		wheel_smooth::tick(doc);
 	}
-	let hit = |doc: &mut Document, x: f32, y: f32| pointer::target(doc, hit_test(doc, x, y).pointer);
+	let pointer_hit =
+		|doc: &mut Document, x: f32, y: f32| pointer::target(doc, hit_test(doc, x, y).pointer);
+	let wide = doc.host.caps.wide_touch_targets
+		&& matches!(
+			event,
+			InputEvent::PointerDown { pointer, button: PointerButton::Primary, .. }
+				| InputEvent::PointerUp { pointer, button: PointerButton::Primary, .. }
+				if pointer.kind == PointerType::Touch
+		);
+	let hit = |doc: &mut Document, x: f32, y: f32| {
+		if wide {
+			pointer::target(doc, crate::paint::wide_touch_hit(doc, x, y))
+		} else {
+			pointer_hit(doc, x, y)
+		}
+	};
 	// Input starting at a point first dismisses the popups it falls outside
 	// of; their closing changed the DOM, so it hits again.
 	let hit_dismissing = |doc: &mut Document, x: f32, y: f32| {
@@ -2104,7 +2119,7 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 				wheel_smooth::cancel_path(doc, target);
 			}
 			if touch::takes(doc, &p, true) {
-				touch::arena::down(doc, target, p, &hit)
+				touch::arena::down(doc, target, p, &pointer_hit)
 			} else {
 				touch::arena::pointer_down(doc, p, target)
 			}

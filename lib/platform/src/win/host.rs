@@ -363,6 +363,11 @@ impl Host {
 		self.shared.increase_contrast.get()
 	}
 
+	/// Whether Windows reports tablet posture on a device with integrated touch.
+	pub fn tablet_posture(&self) -> bool {
+		self.shared.tablet_posture.get()
+	}
+
 	/// Windows exposes no separate Differentiate Without Color preference here.
 	pub const fn differentiate_without_color(&self) -> bool {
 		false

@@ -70,28 +70,28 @@ use windows_sys::{
 				GetWindowLongPtrW, GetWindowPlacement, HMENU, HTCAPTION, HTCLIENT, HTMAXBUTTON,
 				HWND_TOP, IDC_ARROW, IsIconic, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW,
 				MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, MessageBoxW,
-				PEEK_MESSAGE_REMOVE_TYPE, PM_QS_INPUT, PM_QS_POSTMESSAGE, PM_REMOVE, PeekMessageW,
-				PostMessageW, PostQuitMessage, RegisterClassExW, SIZE_MINIMIZED, SM_CXDOUBLECLK,
-				SM_CYDOUBLECLK, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SW_MAXIMIZE,
-				SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-				SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-				SWP_NOZORDER, SendMessageW, SetCursor, SetCursorPos, SetForegroundWindow, SetMenu,
-				SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow,
-				SystemParametersInfoW, TPM_LEFTALIGN, TPM_TOPALIGN, TranslateMessage, WINDOWPLACEMENT,
-				WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
-				WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
-				WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_GETOBJECT,
-				WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_KEYLAST,
-				WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYFIRST, WM_KEYUP,
-				WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-				WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE,
-				WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-				WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT,
-				WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP,
-				WM_POINTERUPDATE, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-				WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN,
-				WM_SYSKEYUP, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
-				WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
+				NID_INTEGRATED_TOUCH, PEEK_MESSAGE_REMOVE_TYPE, PM_QS_INPUT, PM_QS_POSTMESSAGE,
+				PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+				SIZE_MINIMIZED, SM_CONVERTIBLESLATEMODE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SM_DIGITIZER,
+				SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+				SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+				SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor,
+				SetCursorPos, SetForegroundWindow, SetMenu, SetTimer, SetWindowLongPtrW,
+				SetWindowPlacement, SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_LEFTALIGN,
+				TPM_TOPALIGN, TranslateMessage, WINDOWPLACEMENT, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+				WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+				WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+				WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY,
+				WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_KEYLAST, WM_IME_SETCONTEXT,
+				WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYFIRST, WM_KEYUP, WM_KILLFOCUS,
+				WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+				WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE,
+				WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+				WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
+				WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_POWERBROADCAST, WM_QUIT,
+				WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+				WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONDOWN,
+				WM_XBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 			},
 		},
 	},
@@ -431,6 +431,8 @@ pub struct Shared {
 	pub reduce_transparency: Cell<bool>,
 	/// Last reported high-contrast setting.
 	pub increase_contrast:   Cell<bool>,
+	/// Last reported tablet posture.
+	pub tablet_posture:      Cell<bool>,
 	/// The app's name (the window title) for role labels and the About box.
 	title:                   String,
 	/// The message the taskbar broadcasts when it is (re)created.
@@ -851,6 +853,7 @@ impl Shared {
 			reduce_motion: Cell::new(false),
 			reduce_transparency: Cell::new(reduce_transparency()),
 			increase_contrast: Cell::new(false),
+			tablet_posture: Cell::new(false),
 			title: options.title.clone(),
 			#[cfg(feature = "tray")]
 			taskbar_created,
@@ -1407,6 +1410,7 @@ impl Shared {
 		self.dark.set(dark_theme());
 		self.reduce_motion.set(reduce_motion());
 		self.increase_contrast.set(increase_contrast());
+		self.tablet_posture.set(tablet_posture());
 		set_dark_title_bar(hwnd, self.dark.get());
 		self.icons.update(hwnd);
 		let _ = self.pacer.set(Pacer::start(hwnd, WM_TICK));
@@ -2995,8 +2999,12 @@ impl Shared {
 		self.show_popups();
 	}
 
-	/// `WM_SETTINGCHANGE`: reports theme and animation-setting changes.
+	/// `WM_SETTINGCHANGE`: refreshes appearance and device settings.
 	fn settings_changed(&self) {
+		let tablet = tablet_posture();
+		if self.tablet_posture.replace(tablet) != tablet {
+			self.dispatch(Event::TabletPosture(tablet));
+		}
 		let dark = dark_theme();
 		if self.dark.replace(dark) != dark {
 			set_dark_title_bar(self.hwnd(), dark);
@@ -3113,6 +3121,15 @@ fn increase_contrast() -> bool {
 		)
 	};
 	read != 0 && setting.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
+/// Slate mode is not defined for desktops, so require integrated touch.
+fn tablet_posture() -> bool {
+	// SAFETY: reads device settings without pointers.
+	unsafe {
+		GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0
+			&& GetSystemMetrics(SM_DIGITIZER) as u32 & NID_INTEGRATED_TOUCH != 0
+	}
 }
 
 /// Draws the title bar dark or light (Windows 10 20H1 and later; ignored

@@ -777,6 +777,125 @@ fn search_decoration_and_scope_taps_keep_the_query_editable() {
 }
 
 #[test]
+fn tablet_touch_targets_scroll_and_toggle_markdown_without_overlapping_text() {
+	let dir = tempfile::tempdir().expect("fixtures and shots");
+	let path = dir.path().join("tasks.md");
+	let source =
+		format!("- [ ] First task\n- [ ] Second task\n\n{}", "A line to scroll.\n\n".repeat(90));
+	std::fs::write(&path, &source).expect("write Markdown");
+	let mut session =
+		Session::<Tern>::new(vec![String::from("--dir"), dir.path().display().to_string()])
+			.expect("headless Tern");
+	session
+		.open(
+			"tablet-touch",
+			dir.path().join("shots"),
+			Viewport { width: 1100.0, height: 800.0, scale: 1.0 },
+			false,
+			"",
+		)
+		.expect("tern boots");
+	for command in [
+		"ready",
+		&format!("file open {:?} tab", path.to_str().unwrap()),
+		"file wait",
+		"file autosave off",
+	] {
+		run(&mut session, command);
+	}
+
+	let first = ".mde .task:first-child .cb";
+	let second = ".mde .task:nth-child(2) .cb";
+	let checked = |session: &mut Session<Tern>, selector, on| {
+		run(session, &format!("expect-node \"{selector}[aria-checked='{on}']\""));
+	};
+	let rect = |session: &mut Session<Tern>, selector| {
+		let ui = &session.app().ui;
+		ui.rect_now(ui.query_all(selector).expect("selector")[0])
+			.raw()
+	};
+	let box_rect = rect(&mut session, first);
+	let miss = Vec2::new(box_rect.x - 12.0, box_rect.center().y);
+	let text = rect(&mut session, ".mde .task:first-child .li-t");
+	tap_at(&mut session, miss.x, miss.y);
+	checked(&mut session, first, false);
+
+	run(&mut session, "tablet-posture on");
+	assert_eq!(rect(&mut session, first), box_rect, "the ink stays put");
+	tap_at(&mut session, text.x + 5.0, box_rect.center().y);
+	checked(&mut session, first, false);
+
+	// A mouse click in the same gutter has no enlarged hit area.
+	for event in [
+		InputEvent::PointerDown {
+			x:       miss.x,
+			y:       miss.y,
+			pointer: Pointer::MOUSE,
+			button:  PointerButton::Primary,
+			mods:    Modifiers::default(),
+			clicks:  1,
+		},
+		InputEvent::PointerUp {
+			x:       miss.x,
+			y:       miss.y,
+			pointer: Pointer::MOUSE,
+			button:  PointerButton::Primary,
+			mods:    Modifiers::default(),
+		},
+	] {
+		session.app().ui.handle_input(event);
+	}
+	checked(&mut session, first, false);
+
+	tap_at(&mut session, miss.x, miss.y);
+	checked(&mut session, first, true);
+	checked(&mut session, second, false);
+	run(&mut session, "tablet-posture off");
+	tap_at(&mut session, miss.x, miss.y);
+	checked(&mut session, first, true);
+	run(&mut session, "file save");
+	run(&mut session, "file wait saved");
+	assert_eq!(std::fs::read_to_string(path).unwrap(), source.replacen("- [ ]", "- [x]", 1));
+
+	let (scroller, bar) = {
+		let ui = &session.app().ui;
+		let scroller = ui.query_all(".mde").unwrap()[0];
+		let frame = ui.parent(scroller).expect("editor frame");
+		let bar = ui
+			.children(frame)
+			.iter()
+			.copied()
+			.find(|&el| ui.has_class(el, "kit-bar") && ui.has_class(el, "has"))
+			.expect("overflowing editor scrollbar");
+		(scroller, bar)
+	};
+	for (on, expected) in [("on", 1.0), ("off", -1.0)] {
+		run(&mut session, &format!("tablet-posture {on}"));
+		session
+			.app()
+			.ui
+			.scroll_to(scroller, 0.0, 340.0, stencil_ui::ScrollBehavior::Instant);
+		run(&mut session, "wait 16");
+		let ui = &session.app().ui;
+		let start = ui.node(scroller).scroll.y;
+		let x = ui.rect_now(bar).raw().x - 16.0;
+		let (top, length) = stencil_kit::rail::geometry(ui, bar)
+			.and_then(|g| g.thumb)
+			.expect("editor thumb");
+		let y = top + length * 0.5;
+		for command in [
+			format!("touch down 1 {x} {y}"),
+			format!("touch move 1 {x} {}", y + 48.0),
+			format!("touch up 1 {x} {}", y + 48.0),
+		] {
+			run(&mut session, &command);
+		}
+		let end = session.app().ui.node(scroller).scroll.y;
+		assert!((end - start) * expected > 0.0, "tablet {on}: scroll offset {start} → {end}");
+	}
+}
+
+#[test]
 fn a_phone_editor_key_is_not_a_parked_terminal() {
 	let dir = tempfile::tempdir().unwrap();
 	let mut session = phone(&dir);

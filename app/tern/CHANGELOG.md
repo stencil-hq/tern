@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### Windows
+
+- Scrollbars and Markdown to-do boxes are easier to grab or tap with a finger in tablet posture, without changing how they look.
+
 ## 1.0.6
 
 ### Added

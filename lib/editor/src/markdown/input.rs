@@ -450,9 +450,11 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 		if touch && button == PointerButton::Secondary {
 			ed.editor.select_word_at(ui, x, y, views);
 		}
-		let took = ed
-			.editor
-			.pointer_down(ui, x, y, button, clicks, mods, views);
+		let took =
+			(touch && button == PointerButton::Primary && ed.editor.press_task_box(ui, target, views))
+				|| ed
+					.editor
+					.pointer_down(ui, x, y, button, clicks, mods, views);
 		ed.drain(ui, doc, &mut out);
 		if ed.editor.dragging() {
 			// A tap's press is over: no drag follows it.

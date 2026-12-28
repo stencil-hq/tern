@@ -3206,6 +3206,41 @@ fn touch_and_scrollbar_grabs_cancel_pending_wheel_travel() {
 }
 
 #[test]
+fn tablet_touch_drag_moves_native_scrollbar_thumb_instead_of_panning() {
+	let (mut app, s, _) = scroller_app(".s{overflow-x:auto}.i{width:2000px}");
+	for axis in 0..2 {
+		let mut start = gfx::Vec2::ZERO;
+		start[axis] = 170.0;
+		let across = 1 - axis;
+		for tablet in [true, false] {
+			app.ui.set_wide_touch_targets(tablet);
+			app.ui.set_scroll(s, start.x, start.y);
+			app.ui.flush();
+			let bar = crate::paint::scrollbar::bars_local(&app.ui, s)[axis].expect("scrollbar");
+			let mut touch = bar.thumb.center();
+			touch[across] = if axis == 0 {
+				bar.grab.bottom()
+			} else {
+				bar.grab.right()
+			} - 26.0;
+			let mut moved = touch;
+			moved[axis] += 18.0;
+			app.ui.handle_input(touch_down(1, touch.x, touch.y));
+			assert!((app.ui.node(s).scroll[axis] - start[axis]).abs() < 0.1);
+			app.ui.handle_input(touch_move(1, moved.x, moved.y));
+			app.ui.handle_input(touch_up(1, moved.x, moved.y));
+			let end = app.ui.node(s).scroll[axis];
+			if tablet {
+				assert!(end > start[axis], "axis {axis}: thumb follows the finger");
+			} else {
+				assert!(end < start[axis], "axis {axis}: the finger pans the page");
+			}
+			assert_eq!(app.ui.node(s).scroll[across], 0.0);
+		}
+	}
+}
+
+#[test]
 fn removing_or_detaching_a_scroller_cancels_its_wheel_motion() {
 	let (mut app, s, items) = scroller_app("");
 	send(&mut app, wheel(120.0, ScrollPhase::None, ScrollPhase::None), Some(items[0]));

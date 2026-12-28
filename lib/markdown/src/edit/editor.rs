@@ -765,6 +765,30 @@ impl Editor {
 		true
 	}
 
+	/// Takes a task-box press on `hit` inside this editor. Touch hosts may
+	/// already have resolved it to a box whose finger target exceeds its ink.
+	pub fn press_task_box(
+		&mut self,
+		ui: &mut Document,
+		hit: NodeId,
+		views: &mut dyn NodeViews,
+	) -> bool {
+		let Some(cb) = ui
+			.inclusive_ancestors(hit)
+			.take_while(|&n| n != self.view.root())
+			.find(|&n| ui.has_class(n, "cb"))
+		else {
+			return false;
+		};
+		let Some(item) = self.view.node_from_dom(ui, cb) else {
+			return false;
+		};
+		if self.run(ui, list::toggle_task(item), views).is_some() {
+			self.events.push(EditorEvent::ToggleTask(item));
+		}
+		true
+	}
+
 	/// A button press at viewport point (`x`, `y`) with the platform's
 	/// click count; whether the editor took it.
 	///
@@ -812,18 +836,13 @@ impl Editor {
 			.hit_test(x, y)
 			.filter(|&h| h == root || ui.ancestors(h).any(|a| a == root));
 		if let Some(hit) = hit {
+			if self.press_task_box(ui, hit, views) {
+				return true;
+			}
 			let chain: Vec<NodeId> = std::iter::once(hit)
 				.chain(ui.ancestors(hit))
 				.take_while(|&n| n != root)
 				.collect();
-			if let Some(&cb) = chain.iter().find(|&&n| ui.has_class(n, "cb")) {
-				if let Some(item) = self.view.node_from_dom(ui, cb)
-					&& self.run(ui, list::toggle_task(item), views).is_some()
-				{
-					self.events.push(EditorEvent::ToggleTask(item));
-				}
-				return true;
-			}
 			// ⌘-click, or Ctrl-click on a PC: hosts report both as `primary`.
 			if mods.primary
 				&& let Some(&a) = chain.iter().find(|&&n| ui.node(n).tag() == Some(Tag::A))

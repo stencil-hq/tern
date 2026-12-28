@@ -8,9 +8,10 @@
 //!
 //! [`ScrollbarPolicy::grab`]: crate::ScrollbarPolicy::grab
 
-use super::{Drag, scroll};
+use super::{Drag, PointerType, scroll};
 use crate::{
 	Document, NodeId, gfx,
+	host::TOUCH_TARGET_WIDTH,
 	paint::{
 		scrollbar::{Bar, bars_local},
 		to_local,
@@ -25,19 +26,40 @@ pub(super) fn at(
 	doc: &Document,
 	hit: Option<NodeId>,
 	pos: gfx::Vec2,
+	pointer: PointerType,
 ) -> Option<(NodeId, usize, Bar, gfx::Vec2)> {
 	let _span = tracing::trace_span!("scrollbar_hit").entered();
+	let wide = pointer == PointerType::Touch && doc.host.caps.wide_touch_targets;
 	doc.inclusive_ancestors(hit?).find_map(|node| {
 		let bars = bars_local(doc, node);
 		if bars == [None; 2] {
 			return None;
 		}
 		let local = to_local(doc, node, pos.x, pos.y)?;
-		(0..2).find_map(|axis| {
-			bars[axis]
-				.filter(|bar| bar.grab.contains(local))
-				.map(|bar| (node, axis, bar, local))
-		})
+		let exact = bars
+			.iter()
+			.position(|bar| bar.is_some_and(|bar| bar.grab.contains(local)));
+		let axis = exact.or_else(|| {
+			if !wide {
+				return None;
+			}
+			let [horizontal, vertical] = bars.map(|bar| bar.map(|bar| bar.grab));
+			let x = vertical
+				.filter(|r| (r.y..r.bottom()).contains(&local.y))
+				.map_or(f32::INFINITY, |r| r.right() - local.x);
+			let y = horizontal
+				.filter(|r| (r.x..r.right()).contains(&local.x))
+				.map_or(f32::INFINITY, |r| r.bottom() - local.y);
+			// At an intersection of widened bands, take the nearer edge.
+			let reach = 0.0..TOUCH_TARGET_WIDTH;
+			match (reach.contains(&y), reach.contains(&x)) {
+				(true, true) => Some(usize::from(x < y)),
+				(true, false) => Some(0),
+				(false, true) => Some(1),
+				(false, false) => None,
+			}
+		})?;
+		Some((node, axis, bars[axis]?, local))
 	})
 }
 

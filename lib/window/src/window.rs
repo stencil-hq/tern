@@ -2190,6 +2190,11 @@ impl<D: Doc> DocWindow<D> {
 				self.sync_media();
 				true
 			},
+			Event::TabletPosture(on) => {
+				self.doc.ui().set_wide_touch_targets(on);
+				self.doc.host_event(host, &event);
+				true
+			},
 			Event::Appearance { dark } => {
 				self.settings.dark = dark;
 				self.sync_media();
@@ -2400,23 +2405,24 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 			// Wayland ends touchpad scrolls at `axis_stop` without momentum,
 			// and UIKit an iPad trackpad's when the fingers lift: the document
 			// coasts them on.
-			kinetic_wheel:     cfg!(any(target_os = "linux", target_os = "ios")),
+			kinetic_wheel:      cfg!(any(target_os = "linux", target_os = "ios")),
 			// Apple Pencil and Android styluses draw right on the screen: they
 			// scroll and tap as fingers do.
-			direct_pens:       cfg!(not(hosts)),
+			direct_pens:        cfg!(not(hosts)),
 			// UIKit and Android's floating toolbar show the edit menu a long
 			// press on text offers Copy in.
-			edit_menus:        cfg!(not(hosts)),
+			edit_menus:         cfg!(not(hosts)),
 			// iOS asks the user about a read of what another app copied,
 			// unless its own Paste was chosen.
-			guarded_clipboard: cfg!(target_os = "ios"),
+			guarded_clipboard:  cfg!(target_os = "ios"),
 			// UITextInteraction draws and drives the focused field's caret,
 			// selection, handles and loupe.
-			text_interaction:  cfg!(target_os = "ios"),
-			keyboard_layout:   keyboard_layout(),
+			text_interaction:   cfg!(target_os = "ios"),
+			keyboard_layout:    keyboard_layout(),
+			wide_touch_targets: false,
 			// Touch selections elsewhere get the document's handles, in the
 			// platform's look.
-			selection_handles: if cfg!(target_os = "ios") {
+			selection_handles:  if cfg!(target_os = "ios") {
 				stencil_ui::SelectionHandles::Lollipop
 			} else if cfg!(target_os = "android") {
 				stencil_ui::SelectionHandles::Teardrop
@@ -2425,6 +2431,8 @@ impl<D: Doc> PlatformApp for DocWindow<D> {
 			},
 		};
 		ui.set_host_config(stencil_ui::HostConfig { caps, ..*ui.host_config() });
+		#[cfg(windows)]
+		ui.set_wide_touch_targets(host.tablet_posture());
 		self.sync_inset(host);
 		if let Some(gpu) = self.doc.gpu() {
 			gpu.opened(&self.gpu.info);

@@ -574,60 +574,63 @@ fn patch_pending(
 /// One node of the document.
 pub struct Node {
 	/// Element or text.
-	pub kind:                 NodeKind,
+	pub kind:                     NodeKind,
 	/// Parent node (`None` for the root and detached subtrees).
-	pub parent:               Option<NodeId>,
+	pub parent:                   Option<NodeId>,
 	/// Children in document order, including generated pseudo-element nodes
 	/// (`::before` first, `::marker` before it, `::after` last).
-	pub children:             Vec<NodeId>,
+	pub children:                 Vec<NodeId>,
 	/// Set on nodes the style stage generates for `::before`, `::after` and
 	/// `::marker`. They are styled from the pseudo-element rules, laid out and
 	/// painted like elements, skipped by DOM text/child APIs, and
 	/// created/removed only by [`crate::style`].
-	pub pseudo:               Option<css::PseudoElement>,
+	pub pseudo:                   Option<css::PseudoElement>,
 	/// Class list in insertion order, without duplicates.
-	pub classes:              SmallVec<[Atom; 4]>,
+	pub classes:                  SmallVec<[Atom; 4]>,
 	/// Attributes in insertion order.
-	pub attrs:                SmallVec<[(Atom, AttrValue); 2]>,
+	pub attrs:                    SmallVec<[(Atom, AttrValue); 2]>,
 	/// Inline style (highest-priority normal declarations); `None` when empty.
-	pub inline:               Option<Box<InlineStyle>>,
+	pub inline:                   Option<Box<InlineStyle>>,
 	/// Interaction state for pseudo-classes.
-	pub element_state:        ElementState,
+	pub element_state:            ElementState,
 	/// Pending pipeline work.
-	pub(crate) dirty:         Dirty,
+	pub(crate) dirty:             Dirty,
 	/// SVG `<style>` elements in this subtree, including a detached subtree.
-	svg_styles:               u32,
+	svg_styles:                   u32,
 	/// This is an SVG `<style>` or a descendant whose text belongs to it.
-	in_svg_style:             bool,
+	in_svg_style:                 bool,
 	/// Scroll offset in CSS px (scroll containers only).
-	pub scroll:               gfx::Vec2,
+	pub scroll:                   gfx::Vec2,
 	/// Natural size of replaced content (`svg`, `img`, painted content), used
 	/// when CSS leaves the size `auto`.
-	pub intrinsic:            Option<gfx::Size>,
+	pub intrinsic:                Option<gfx::Size>,
 	/// App-drawn content (icons, diagrams, a terminal grid), drawn in the
 	/// content box above the background and borders and below children
 	/// ([`Document::set_painted`]).
-	pub(crate) painted:       Option<Rc<crate::painted::Slot>>,
+	pub(crate) painted:           Option<Rc<crate::painted::Slot>>,
 	/// Membership in the paint-root and anchored-box lists. Hot paint and
 	/// layout walks test these bits rather than searching the open layers.
-	pub(crate) layer_flags:   u8,
+	pub(crate) layer_flags:       u8,
+	/// Finger presses extend left of this box when the host enables wide
+	/// targets.
+	pub(crate) wide_touch_target: bool,
 	/// Cascade output.
-	pub(crate) style:         style::NodeStyle,
+	pub(crate) style:             style::NodeStyle,
 	/// Running transitions and animations.
-	pub(crate) anim:          anim::NodeAnim,
+	pub(crate) anim:              anim::NodeAnim,
 	/// Box geometry.
-	pub(crate) layout:        layout::NodeLayout,
+	pub(crate) layout:            layout::NodeLayout,
 	/// Paint caches and layer bookkeeping.
-	pub(crate) paint:         paint::NodePaint,
+	pub(crate) paint:             paint::NodePaint,
 	/// Text-field and pointer bookkeeping.
-	pub(crate) input:         crate::lazy::Lazy<input::NodeInput>,
+	pub(crate) input:             crate::lazy::Lazy<input::NodeInput>,
 	/// The text revision captured by UTF-8 boundary points.
-	pub(crate) text_revision: u64,
+	pub(crate) text_revision:     u64,
 	/// `content-visibility: auto` relevance ([`crate::visibility`]).
-	pub(crate) visibility:    crate::visibility::Visibility,
+	pub(crate) visibility:        crate::visibility::Visibility,
 	/// The element extensions tracking it, by
 	/// [`crate::extension::ExtensionId::bit`] ([`crate::extension::Interest`]).
-	pub(crate) tracked:       u64,
+	pub(crate) tracked:           u64,
 }
 
 impl Node {
@@ -655,6 +658,7 @@ impl Node {
 			intrinsic: None,
 			painted: None,
 			layer_flags: 0,
+			wide_touch_target: false,
 			style: style::NodeStyle::default(),
 			anim: anim::NodeAnim::default(),
 			layout: layout::NodeLayout::default(),

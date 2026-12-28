@@ -10,6 +10,9 @@ use crate::{
 	layout, paint, style,
 };
 
+/// Minimum cross-axis size of a control that opts into wider finger targets.
+pub(crate) const TOUCH_TARGET_WIDTH: f32 = 44.0;
+
 /// What a document takes from its host.
 ///
 /// That is the platform's capabilities (the driver sets them), the user's
@@ -39,25 +42,25 @@ pub struct HostCaps {
 	/// without momentum, where kinetic scrolling is the client's job
 	/// (Wayland's `axis_stop`, an iPad trackpad's pan). Off by default:
 	/// AppKit, Windows and browsers supply the momentum themselves.
-	pub kinetic_wheel:     bool,
+	pub kinetic_wheel:      bool,
 	/// Whether pens touch the screen they point at (iOS, Android): a pen
 	/// pressed while no finger is down then pans, taps and long-presses as a
 	/// finger does and starts no text selection, though it still hovers
 	/// ([`crate::input`]'s touch rules). Off by default: a desktop tablet's
 	/// pen is a precise pointer, like a mouse.
-	pub direct_pens:       bool,
+	pub direct_pens:        bool,
 	/// Whether the host shows the system edit menu
 	/// ([`Document::show_edit_menu`], iOS and Android): a long press that
 	/// selects text offers Copy there when the finger lifts; without one it
 	/// opens the context menu instead. Off by default.
-	pub edit_menus:        bool,
+	pub edit_menus:         bool,
 	/// Whether the clipboard is the host's to hand over (iOS): its own
 	/// Paste (the system edit menu's, [`Document::show_edit_menu`]) reads
 	/// it freely, while any other read of what another app copied asks the
 	/// user first, and is refused once the copy is no longer fresh. An
 	/// app's own paste commands then show that menu rather than read. Off
 	/// by default.
-	pub guarded_clipboard: bool,
+	pub guarded_clipboard:  bool,
 	/// Whether the host's own text interaction edits the focused text field
 	/// (iOS `UITextInteraction`): it draws the field's caret, selection,
 	/// handles and loupe, and touches on the field place its caret, select
@@ -66,18 +69,22 @@ pub struct HostCaps {
 	/// host; an app drawing the text it keeps for an input
 	/// ([`Document::set_host_text`]) hides its own caret and selection
 	/// there. Off by default.
-	pub text_interaction:  bool,
+	pub text_interaction:   bool,
 	/// The drag handles a selection made by touch shows at its ends
 	/// (Android, and iOS outside the field its text interaction edits):
 	/// dragging one moves that end while the host's loupe
 	/// ([`HostRequest::Loupe`]) magnifies it. None by default.
-	pub selection_handles: SelectionHandles,
+	pub selection_handles:  SelectionHandles,
 	/// The host's current keyboard layout by its platform id (macOS's input
 	/// source id, `com.apple.keylayout.US`), refreshed by the window runtime
 	/// before each key press; key handling that depends on the layout reads
 	/// it (terminal grids pick which Option keys act as Alt by it). `None`
 	/// where the platform reports none, and by default.
-	pub keyboard_layout:   Option<Atom>,
+	pub keyboard_layout:    Option<Atom>,
+	/// Fingers get wider hit areas on scrollbars and other controls that
+	/// opt in ([`Document::widen_touch_target`]), e.g. in Windows tablet
+	/// posture.
+	pub wide_touch_targets: bool,
 }
 
 /// The user's preferences a document's input follows
@@ -354,6 +361,12 @@ impl Document {
 	/// app's user preferences and tuning, read by the next input and paint.
 	pub const fn set_host_config(&mut self, config: HostConfig) {
 		self.host = config;
+	}
+
+	/// Enables or disables wider finger hit areas without changing layout,
+	/// hover, or mouse input.
+	pub const fn set_wide_touch_targets(&mut self, on: bool) {
+		self.host.caps.wide_touch_targets = on;
 	}
 
 	/// How far in from a scroll container's edge its overlay scrollbar takes

@@ -168,10 +168,11 @@ pub(super) fn down(doc: &mut Document, hit: Option<NodeId>, mut p: PointerInput)
 	let primary = p.button == PointerButton::Primary;
 	// A press on a resizer or an overlay scrollbar moves it and reaches no
 	// element.
-	if primary && !touch {
-		let drag = if let Some((node, grip, local)) = resizer::at(doc, hit, p.pos) {
+	if primary && (!touch || doc.host.caps.wide_touch_targets) {
+		let drag = if !touch && let Some((node, grip, local)) = resizer::at(doc, hit, p.pos) {
 			Some(resizer::press(doc, node, grip, local))
-		} else if let Some((node, axis, bar, local)) = scrollbar::at(doc, hit, p.pos) {
+		} else if let Some((node, axis, bar, local)) = scrollbar::at(doc, hit, p.pos, p.pointer.kind)
+		{
 			Some(scrollbar::press(doc, node, axis, bar, local))
 		} else {
 			None
@@ -179,9 +180,12 @@ pub(super) fn down(doc: &mut Document, hit: Option<NodeId>, mut p: PointerInput)
 		if let Some(drag) = drag {
 			if let Some(press) = &mut doc.input.press {
 				press.no_click = true;
+				press.claimed = true;
 			}
 			doc.input.drag = Some(drag);
-			update_cursor(doc, p.pos);
+			if !touch {
+				update_cursor(doc, p.pos);
+			}
 			return true;
 		}
 	}
@@ -387,25 +391,28 @@ pub(super) fn moved(doc: &mut Document, mut hit: Option<NodeId>, mut p: PointerI
 			.filter(|_| doc.input.press.is_none());
 		hit = aim::steer(doc, hit, from, p.pos);
 		ran = hover(doc, hit, &p);
-		match doc.input.drag {
-			Some(Drag::Thumb { node, axis, grab }) => {
-				scrollbar::moved(doc, node, axis, grab, p.pos);
+	}
+	match doc.input.drag {
+		Some(Drag::Thumb { node, axis, grab }) => {
+			scrollbar::moved(doc, node, axis, grab, p.pos);
+			if !touch {
 				update_cursor(doc, p.pos);
-				return true;
-			},
-			Some(Drag::Resize { node, axes, grab }) => {
-				resizer::moved(doc, node, axes, grab, p.pos);
-				update_cursor(doc, p.pos);
-				return true;
-			},
-			_ => {},
-		}
-		if doc.input.press.is_none() {
-			let bar = scrollbar::at(doc, hit, p.pos).map(|(node, axis, ..)| (node, axis));
-			scrollbar::hold(doc, bar);
-		}
+			}
+			return true;
+		},
+		Some(Drag::Resize { node, axes, grab }) => {
+			resizer::moved(doc, node, axes, grab, p.pos);
+			update_cursor(doc, p.pos);
+			return true;
+		},
+		_ => {},
 	}
 	if !touch {
+		if doc.input.press.is_none() {
+			let bar =
+				scrollbar::at(doc, hit, p.pos, p.pointer.kind).map(|(node, axis, ..)| (node, axis));
+			scrollbar::hold(doc, bar);
+		}
 		arbitrate(doc, &p);
 	}
 	let (capture, lost) = captured(doc, &p);
@@ -473,13 +480,19 @@ pub(super) fn up(doc: &mut Document, hit: Option<NodeId>, mut p: PointerInput) -
 		&& doc
 			.input
 			.press
-			.is_some_and(|press| press.button == p.button)
+			.is_some_and(|press| press.button == p.button && press.pointer.id == p.pointer.id)
 	{
 		doc.input.press = None;
 		doc.input.drag = None;
-		let bar = scrollbar::at(doc, hit, p.pos).map(|(node, axis, ..)| (node, axis));
+		let bar = if touch {
+			None
+		} else {
+			scrollbar::at(doc, hit, p.pos, p.pointer.kind).map(|(node, axis, ..)| (node, axis))
+		};
 		scrollbar::hold(doc, bar);
-		update_cursor(doc, p.pos);
+		if !touch {
+			update_cursor(doc, p.pos);
+		}
 		return true;
 	}
 	let (capture, lost) = captured(doc, &p);

@@ -318,6 +318,9 @@ pub enum Event {
 	IncreaseContrast(bool),
 	/// The Differentiate Without Color accessibility setting changed.
 	DifferentiateWithoutColor(bool),
+	/// A Windows device with an integrated touchscreen entered or left tablet
+	/// posture.
+	TabletPosture(bool),
 	/// The window's frame origin changed (macOS `windowDidMove:`).
 	WindowMoved,
 	/// The user asked to close the window: the compositor's close button or
