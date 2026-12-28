@@ -459,6 +459,13 @@ pub fn keydown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 		} else {
 			p
 		};
+		// Scrolled back in the scrollback, a plain End returns to the live end
+		// rather than going to the program; a full-screen program keeps it.
+		let p = if !grid.follows() && !term.screen().alt_screen() {
+			end_scrollback(p)
+		} else {
+			p
+		};
 		// On the alternate screen this goes to the program too, through
 		// the same host policy as any other key.
 		computed_press = Some(match p {
@@ -540,6 +547,11 @@ fn perform(doc: &mut Document, root: NodeId, pressed: &KeyPress, press: Press) -
 				if let Some(term) = term.as_deref_mut() {
 					let page = i32::from(term.screen().rows().saturating_sub(1).max(1));
 					grid.scroll_by(ui, term, dir * page);
+				}
+			},
+			Press::Bottom => {
+				if let Some(term) = term.as_deref_mut() {
+					grid.scroll_to_end(ui, term);
 				}
 			},
 		}

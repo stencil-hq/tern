@@ -26,7 +26,8 @@ How chats read is under Settings › Agents › Chat, and in the palette:
 **Fold work** (tool calls and thoughts under one "Worked for …" head, one
 line per step, instead of each call on its own), **Fold thinking** (a thought
 as a "Thought for 5s" row that opens into its steps, instead of in full) and **Edits: inline or split**. Settings also has **Fold finished work**: a finished run reads as its "Worked for …" head and tool icons alone, its steps listed when you click the head; and **Thought lines**: how many lines (1 to 5, 1 by default) a folded thinking step shows before it is cut off. **Jump to start of reply** ⌘↑ (Ctrl+Shift+Z) goes back to the
-start of the answer.
+start of the answer. Pressing End while scrolled back returns to the bottom
+of the chat.
 
 Hover the **+ / −** count beside **Working** or **Worked** for a tree of
 affected files and their line counts. Click it to review all the edits that

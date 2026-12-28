@@ -37,6 +37,9 @@ pub enum Press {
 	/// ⇧`PageUp` / ⇧`PageDown`, and plain where nothing reads them
 	/// ([`page_scrollback`]): a page of scrollback (positive: back in history).
 	Page(i32),
+	/// Plain `End` while scrolled back ([`end_scrollback`]): back to the live
+	/// end of the scrollback.
+	Bottom,
 }
 
 /// Whose keyboard conventions a key event follows: which physical keys its
@@ -262,6 +265,16 @@ pub fn page_scrollback(press: Press) -> Press {
 	match press {
 		Press::Send(TermKey::PageUp, mods) if mods == Mods::EMPTY => Press::Page(1),
 		Press::Send(TermKey::PageDown, mods) if mods == Mods::EMPTY => Press::Page(-1),
+		press => press,
+	}
+}
+
+/// What `press` does while the view is scrolled back in the scrollback: a
+/// plain `End` returns to the live end rather than going to the program, as in
+/// Terminal.app; at the live end, and with modifiers, the program keeps it.
+pub fn end_scrollback(press: Press) -> Press {
+	match press {
+		Press::Send(TermKey::End, mods) if mods == Mods::EMPTY => Press::Bottom,
 		press => press,
 	}
 }
@@ -552,6 +565,15 @@ mod tests {
 		assert_eq!(prompt(Key::PageUp, SHIFT), Press::Page(1));
 		assert_eq!(prompt(Key::PageUp, CTRL), Press::Send(TermKey::PageUp, Mods::CTRL));
 		assert_eq!(prompt(Key::Up, NONE), Press::Send(TermKey::Up, Mods::EMPTY));
+	}
+
+	#[test]
+	fn end_scrolls_back_to_the_live_end_and_keeps_its_modifiers() {
+		let end = |key: Key, mods| end_scrollback(typing(key, mods, false));
+		assert_eq!(end(Key::End, NONE), Press::Bottom);
+		assert_eq!(end(Key::End, SHIFT), Press::Send(TermKey::End, Mods::SHIFT));
+		assert_eq!(end(Key::End, CTRL), Press::Send(TermKey::End, Mods::CTRL));
+		assert_eq!(end(Key::Home, NONE), Press::Send(TermKey::Home, Mods::EMPTY));
 	}
 
 	#[test]

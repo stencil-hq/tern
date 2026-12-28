@@ -391,11 +391,36 @@ pub fn key(app: &mut Tern, press: &KeyPress) -> bool {
 	if let Some(taken) = sleeping_return(app, press) {
 		return taken;
 	}
+	if end_scrolls_back(app, press) {
+		super::commands::Command::ScrollBottom.run(app);
+		return true;
+	}
 	let keyboard = app.session.settings.keyboard();
 	match press_command(keyboard, press) {
 		Some(command) => run(app, command),
 		None => apple_paste(keyboard, press) && reads_pastes(app) && run(app, EditCommand::Paste),
 	}
+}
+
+/// Whether plain `End` returns the focused chat to its live end: its grid is
+/// scrolled back and its composer pages the transcript (`KeyContext::panes`),
+/// with no list open at the caret that would read the key.
+fn end_scrolls_back(app: &Tern, press: &KeyPress) -> bool {
+	if press.key != Key::End || press.mods != Modifiers::default() {
+		return false;
+	}
+	let Some(id) = focused_grid(app) else {
+		return false;
+	};
+	let Some(term) = app.session.pane(id).and_then(|p| p.term.as_ref()) else {
+		return false;
+	};
+	!term.screen().alt_screen()
+		&& app
+			.stage
+			.grid(&app.ui, id)
+			.is_some_and(|grid| !grid.follows())
+		&& super::keys::KeyContext::current(&app.ui).is_some_and(|ctx| ctx.pane(id).pages)
 }
 
 /// Runs text-editing command `command` in the focused composer (a key or

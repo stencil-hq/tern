@@ -54,6 +54,7 @@ In the same section:
 | **Jump to previous prompt**, **Jump to next prompt** | ⌘↑ ⌘↓ (Ctrl+Shift+Z Ctrl+Shift+X) |
 | **Scroll up a page**, **Scroll down a page** | ⌘PgUp ⌘PgDn (Ctrl+Shift+PgUp Ctrl+Shift+PgDn) |
 | **Scroll to top**, **Scroll to bottom** | ⌘Home ⌘End (Ctrl+Shift+Home Ctrl+Shift+End) |
+| **Return to the bottom** (scrolled back) | End |
 | **Clear screen and scrollback** | ⇧⌘K (Ctrl+Shift+K) |
 | **Open scrollback in editor** | none on a Mac (Ctrl+Shift+H) |
 
