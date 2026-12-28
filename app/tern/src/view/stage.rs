@@ -2112,6 +2112,13 @@ fn head_double_click(app: &mut Tern, id: u64) {
 /// Pane `id` becomes the focused pane: something happened in its body
 /// ([`mount_pane`]'s listeners).
 fn claim(app: &mut Tern, id: u64) {
+	// A parked block's view stays alive out of sight: a menu's focus
+	// returning to its grid (or a press on it) must not pull it back
+	// into a tab — the block opened over it (`Where::Over`) would be
+	// split beside it instead.
+	if app.session.tab_of(id).is_none() {
+		return;
+	}
 	if app.session.focus_id() != Some(id) && super::phone_peek::peeked(app) != Some(id) {
 		app.session.focus(id);
 		app.render();

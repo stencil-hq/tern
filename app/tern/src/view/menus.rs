@@ -13,6 +13,7 @@
 use std::{
 	borrow::Cow,
 	num::{NonZeroU16, NonZeroU32},
+	path::PathBuf,
 	rc::Rc,
 };
 
@@ -36,12 +37,13 @@ use super::{Tern, ask, browser, commands::Command, file, guard, keys, tabbar};
 #[cfg(cloud)]
 use crate::settings::cloud::MachineSize;
 use crate::{
+	layout::Dir,
 	limits::{Limits, Room},
 	session::{
 		Pane, TabColor,
 		hosts::{LOCAL, host_of},
 	},
-	settings::LinkTarget,
+	settings::{LinkTarget, SplitDir},
 };
 
 /// Most spelling guesses the pane menu offers (as text fields do).
@@ -1199,6 +1201,16 @@ pub(super) fn link_items(
 			.map(|((written, ..), (path, ..))| (written, path)),
 	};
 	let copy = if let Some((written, path)) = path {
+		let local = crate::session::hosts::on_this_machine(host);
+		// The directory the path names: itself when a directory, else the
+		// file's parent.
+		let dir = if local && path.is_dir() {
+			path.clone()
+		} else {
+			path
+				.parent()
+				.map_or_else(|| path.clone(), std::path::Path::to_path_buf)
+		};
 		items.push(open_item(
 			stencil_i18n::tr!("core.menus.open_file"),
 			Icon::File,
@@ -1208,7 +1220,7 @@ pub(super) fn link_items(
 				super::open_url(app, id, &url, Modifiers::default());
 			},
 		));
-		if crate::session::hosts::on_this_machine(host) {
+		if local {
 			let shown = path.clone();
 			items.push(open_item(
 				stencil_i18n::tr!("core.menus.open_in_default_app"),
@@ -1227,6 +1239,12 @@ pub(super) fn link_items(
 						super::defer(doc, move |app| app.system.reveal_path(shown));
 					}),
 			);
+		}
+		let terminal = local && dir.is_dir();
+		let term_dir = dir.clone();
+		items.push(go_to_directory_menu(id, host, dir));
+		if terminal {
+			items.push(open_terminal_menu(id, term_dir));
 		}
 		copy_item(&stencil_i18n::tr!("core.menus.copy_path"), written)
 	} else if browser::is_web(&url) {
@@ -1270,6 +1288,88 @@ pub(super) fn link_items(
 	items.push(copy);
 	items.push(MenuItem::separator());
 	items
+}
+
+/// The "Go to Directory" submenu for a path link in pane `pane` on `host`:
+/// its directory in a Files (Explorer) block — in this pane's place, or in
+/// a new pane split off it.
+fn go_to_directory_menu(pane: u64, host: crate::session::hosts::HostId, dir: PathBuf) -> MenuItem {
+	let here = dir.clone();
+	let beside = dir;
+	let item = |label: &str, icon: Icon, new_pane: bool, dir: PathBuf| {
+		MenuItem::new(stencil_i18n::tr!(label))
+			.lead(icon)
+			.on_click(move |doc: &mut Document| {
+				let dir = dir.clone();
+				super::defer(doc, move |app| go_to_directory(app, pane, host, dir, new_pane));
+			})
+	};
+	MenuItem::submenu(stencil_i18n::tr!("core.menus.go_to_directory"), vec![
+		item("core.menus.go_to_directory_here", Icon::FolderOpen, false, here),
+		item("core.menus.go_to_directory_new_pane", Icon::Split, true, beside),
+	])
+	.lead(Icon::FolderGo)
+}
+
+/// The "Open Terminal Here" item for a path link in pane `pane`: a new
+/// block in `dir`, split off `pane` on [`split_dir`]'s side, focused.
+fn open_terminal_menu(pane: u64, dir: PathBuf) -> MenuItem {
+	MenuItem::new(stencil_i18n::tr!("core.menus.open_terminal_here"))
+		.lead(Icon::Terminal)
+		.on_click(move |doc: &mut Document| {
+			let dir = dir.clone();
+			super::defer(doc, move |app| open_terminal(app, pane, dir));
+		})
+}
+
+/// Splits `pane` with a new block starting in `dir` (the link's directory)
+/// and focuses it — beside the link's pane, not whichever pane has focus.
+fn open_terminal(app: &mut Tern, pane: u64, dir: PathBuf) {
+	app.session.focus(pane);
+	app.session.split_in(split_dir(app).axis(), dir);
+	app.render();
+}
+
+/// Opens a Files (Explorer) block at `dir` on `host`: in `pane`'s place —
+/// navigating `pane` when it is a Files block already, else opening over
+/// it (the block it covers waits parked until the Files block closes) —
+/// or, with `new_pane`, in a new pane split off it.
+fn go_to_directory(
+	app: &mut Tern,
+	pane: u64,
+	host: crate::session::hosts::HostId,
+	dir: PathBuf,
+	new_pane: bool,
+) {
+	if !new_pane && app.session.pane(pane).is_some_and(Pane::is_explorer) {
+		app.session.navigate_explorer(pane, dir);
+		app.session.focus(pane);
+	} else {
+		let how = if new_pane {
+			// Split the pane the link is in, not whichever pane has focus
+			// (`Session::focus_id`, a summoned block included).
+			file::Where::Split(pane, split_dir(app))
+		} else {
+			file::Where::Over(pane)
+		};
+		let id = app.session.new_explorer(host, dir, how);
+		app.render();
+		super::explorer::focus_content(app, id);
+		return;
+	}
+	app.render();
+}
+
+/// Which side of a pane [`Where::Split`] opens a new one on:
+/// [`Settings::new_splits`], automatic placement's side by side for `Auto`.
+///
+/// [`Settings::new_splits`]: crate::settings::Settings::new_splits
+/// [`Where::Split`]: crate::session::file::Where::Split
+fn split_dir(app: &Tern) -> Dir {
+	match app.session.settings.new_splits {
+		SplitDir::Below => Dir::Down,
+		SplitDir::Right | SplitDir::Auto => Dir::Right,
+	}
 }
 
 /// A menu item labeled `label` opening `url` with `open`; a `hyperlink`
@@ -2223,6 +2323,130 @@ mod tests {
 		click(&mut app, PointerButton::Secondary, 1);
 		assert!(super::is_open(&app));
 		assert!(!app.ui.has_class(root, "copy-target"));
+	}
+
+	/// A path link's menu offers Go to Directory: the file's directory in a
+	/// Files block in this pane's place (the block it covers parked until
+	/// the Files block closes) or in a new pane beside it.
+	#[test]
+	fn a_path_link_goes_to_its_directory_in_this_pane_or_a_new_pane() {
+		use crate::{session::hosts, settings::LinkTarget};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let file = dir.path().join("note.txt");
+		std::fs::write(&file, "hello").expect("write");
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().expect("a pane");
+		app.render();
+
+		let items =
+			super::link_items(&app, pane, file.display().to_string(), false, LinkTarget::Tern);
+		let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+		assert!(labels.contains(&"Go to Directory"), "{labels:?}");
+		super::open_at(&mut app, 100.0, 100.0, items);
+		app.ui.update(2000.0);
+		let rows: Vec<_> = app
+			.ui
+			.query_all(".pop .mi")
+			.expect("menu rows")
+			.into_iter()
+			.map(|n| app.ui.text_content(n))
+			.collect();
+		assert!(rows.iter().any(|r| r.contains("Go to Directory")), "{rows:?}");
+		super::close(&mut app);
+
+		// This Pane: a Files block in the pane's slot, the old block parked under
+		// it.
+		super::go_to_directory(&mut app, pane, hosts::LOCAL, dir.path().to_path_buf(), false);
+		let explorer = app.session.focus_id().expect("the Files block");
+		let block = app.session.pane(explorer).expect("the Files block");
+		assert!(block.is_explorer());
+		assert_eq!(block.dir.path, dir.path());
+		assert_eq!(app.session.covered(explorer), Some(pane));
+
+		// New Pane: another Files block beside it, in the same directory.
+		super::go_to_directory(&mut app, explorer, hosts::LOCAL, dir.path().to_path_buf(), true);
+		let beside = app.session.focus_id().expect("the new Files block");
+		let block = app.session.pane(beside).expect("the new Files block");
+		assert!(block.is_explorer());
+		assert_eq!(block.dir.path, dir.path());
+		assert_ne!(beside, explorer);
+	}
+
+	/// A path link's menu also opens a terminal in the link's directory (the
+	/// file's parent), split beside the pane the link is in.
+	#[test]
+	fn a_path_link_opens_a_terminal_in_its_directory() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let file = dir.path().join("note.txt");
+		std::fs::write(&file, "hello").expect("write");
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().expect("a pane");
+		app.render();
+
+		let items = super::link_items(
+			&app,
+			pane,
+			file.display().to_string(),
+			false,
+			crate::settings::LinkTarget::Tern,
+		);
+		let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
+		assert!(labels.contains(&"Open Terminal Here"), "{labels:?}");
+
+		super::open_terminal(&mut app, pane, dir.path().to_path_buf());
+		let opened = app.session.focus_id().expect("the terminal");
+		let block = app.session.pane(opened).expect("the terminal");
+		assert_ne!(opened, pane);
+		assert!(!block.is_explorer());
+		assert_eq!(block.dir.path, dir.path());
+	}
+
+	/// Go to Directory's New Pane splits the pane the link is in, whichever
+	/// pane has focus when the menu item is picked.
+	#[test]
+	fn a_new_files_pane_splits_the_panes_link_not_the_one_with_focus() {
+		use crate::{
+			layout,
+			session::{file::Where, hosts},
+		};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let left = app.session.focus_id().expect("a pane");
+		let right = app.session.new_explorer(
+			hosts::LOCAL,
+			dir.path().to_path_buf(),
+			Where::Split(left, crate::layout::Dir::Right),
+		);
+		assert_ne!(left, right);
+		app.session.focus(left);
+		app.render();
+
+		super::go_to_directory(&mut app, right, hosts::LOCAL, dir.path().to_path_buf(), true);
+		let open = app.session.focus_id().expect("the new Files block");
+		assert_ne!(open, left);
+		assert_ne!(open, right);
+		let rects: Vec<(u64, layout::Rect)> = app
+			.session
+			.tab()
+			.expect("a tab")
+			.root
+			.layout(layout::FULL)
+			.0;
+		let of = |id: u64| {
+			rects
+				.iter()
+				.find(|(pane, _)| *pane == id)
+				.expect("a rect")
+				.1
+		};
+		// The pane with focus keeps its half: the split came off `right`.
+		assert_eq!(of(left), layout::Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 });
+		assert!(of(open).x >= 0.5, "{:?}", of(open));
 	}
 
 	/// The phone client with its pane's field holding the keys, typing

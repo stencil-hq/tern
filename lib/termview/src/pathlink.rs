@@ -16,10 +16,12 @@
 //! prefix extends across spaces to a file name only in a terminal.
 //!
 //! What a path names is the caller's to check: a terminal asks the disk;
-//! text drawn without asking it ([`files`], [`whole`] with [`names_file`])
-//! keeps to paths that look like files, with at least two of a separator,
-//! a position and an extension. There a mention's `@` (`@src/a.rs`, as
-//! prompts name files to an agent) is not part of the path.
+//! text drawn without asking it ([`files`], [`whole`] with [`names_path`])
+//! keeps to paths that look like files (at least two of a separator, a
+//! position and an extension) or directories (an explicit start, a
+//! trailing separator, or two separators), see [`names_file`] and
+//! [`names_path`]. There a mention's `@` (`@src/a.rs`, as prompts name
+//! files to an agent) is not part of the path.
 
 use std::ops::Range;
 
@@ -151,7 +153,7 @@ fn scan(text: &[char], context: Context) -> impl Iterator<Item = Found> + '_ {
 			if let Some(q) = quotes.next_if(|q| q.span.start <= i)
 				&& q.span.start == i
 				&& (context == Context::Terminal
-					|| (names_file(text, &q) && bounded_path(&text[q.path.clone()])))
+					|| (names_path(text, &q) && bounded_path(&text[q.path.clone()])))
 			{
 				i = q.span.end;
 				return Some(q);
@@ -169,7 +171,7 @@ fn scan(text: &[char], context: Context) -> impl Iterator<Item = Found> + '_ {
 			};
 			let found = match context {
 				Context::Terminal => spaced(text, range),
-				Context::Prose => link(text, range).filter(|f| names_file(text, f)),
+				Context::Prose => link(text, range).filter(|f| names_path(text, f)),
 			};
 			if let Some(found) = found {
 				i = i.max(found.span.end);
@@ -308,7 +310,7 @@ fn mentioned(text: &[char], t: Range<usize>) -> Range<usize> {
 	}
 }
 
-/// The paths in `text` (prose) that [`names_file`], in order.
+/// The paths in `text` (prose) that [`names_path`], in order.
 pub fn files(text: &[char]) -> Vec<Found> {
 	scan(text, Context::Prose).collect()
 }
@@ -325,6 +327,42 @@ pub fn names_file(text: &[char], found: &Found) -> bool {
 	let dir = path.iter().any(separator);
 	let position = found.line.is_some_and(|line| line > 0);
 	(dir && position) || ((dir || position) && has_extension(path))
+}
+
+/// Whether `found` (in `text`) reads as a file or a directory without
+/// asking the disk: [`names_file`], or a directory path — one that starts
+/// explicitly (`/x`, `~/x`, `./x`, `C:\x`), ends with a separator, or has
+/// two separators whose segments each hold a letter (`app/src/view`). A
+/// relative `dir/sub` with one separator stays prose, as words like
+/// `and/or` do; so do dates and versions (`12/25/2026`, `v1.2/3.4/5`).
+pub fn names_path(text: &[char], found: &Found) -> bool {
+	if names_file(text, found) {
+		return true;
+	}
+	let path = &text[found.path.clone()];
+	if found.line.is_some() || path.iter().any(shell_char) {
+		return false;
+	}
+	if !path.iter().any(separator) {
+		return false;
+	}
+	if explicit_start(path) || path.last().is_some_and(separator) {
+		return true;
+	}
+	path.iter().filter(|c| separator(c)).count() >= 2 && dir_segments(path)
+}
+
+/// Whether every separator-delimited segment of a path holds a letter: a
+/// date, a version or a ratio (`12/25/2026`, `v1.2/3.4/5`) is no directory.
+fn dir_segments(path: &[char]) -> bool {
+	let trimmed = match path.split_last() {
+		Some((&last, head)) if separator(&last) => head,
+		_ => path,
+	};
+	!trimmed.is_empty()
+		&& trimmed
+			.split(|&c| separator(&c))
+			.all(|seg| seg.iter().any(|c| c.is_ascii_alphabetic()))
 }
 
 fn has_extension(path: &[char]) -> bool {
@@ -677,11 +715,15 @@ mod tests {
 
 	#[test]
 	fn prose_does_not_join_a_folder_and_a_later_file() {
-		assert_eq!(prose("In ~/project run src/main.rs"), ["src/main.rs | src/main.rs | -:-"]);
+		assert_eq!(prose("In ~/project run src/main.rs"), [
+			"~/project | ~/project | -:-",
+			"src/main.rs | src/main.rs | -:-",
+		]);
 		assert_eq!(prose("moved from /tmp/build to src/out/app.js"), [
+			"/tmp/build | /tmp/build | -:-",
 			"src/out/app.js | src/out/app.js | -:-"
 		]);
-		assert!(prose("Look in /etc and edit nginx.conf").is_empty());
+		assert_eq!(prose("Look in /etc and edit nginx.conf"), ["/etc | /etc | -:-"]);
 		assert_eq!(prose(r#"try "bun run src/main.rs""#), ["src/main.rs | src/main.rs | -:-"]);
 		assert_eq!(code("bun run src/main.rs"), "none");
 		assert_eq!(prose("see /tmp/a.rs /tmp/b.rs"), [
@@ -828,6 +870,23 @@ mod tests {
 			"https://example.com/a.html",
 			"$HOME/x.rs",
 		] {
+			assert_eq!(prose(not), Vec::<String>::new(), "{not:?}");
+		}
+	}
+
+	#[test]
+	fn prose_links_directories_too() {
+		assert_eq!(prose("Work in app/tern/src/view now"), [
+			"app/tern/src/view | app/tern/src/view | -:-"
+		]);
+		assert_eq!(prose("see ~/Documents and /usr/local/bin and ./out/"), [
+			"~/Documents | ~/Documents | -:-",
+			"/usr/local/bin | /usr/local/bin | -:-",
+			"./out/ | ./out/ | -:-",
+		]);
+		assert_eq!(prose(r#"cd C:\dev\proj"#), [r"C:\dev\proj | C:\dev\proj | -:-"]);
+		// Dates, ratios and versions are not directories.
+		for not in ["12/25/2026", "16/9/16", "v1.2/3.4/5"] {
 			assert_eq!(prose(not), Vec::<String>::new(), "{not:?}");
 		}
 	}

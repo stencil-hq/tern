@@ -20350,6 +20350,18 @@ vi = "Mở bằng ứng dụng mặc định"
 zh-Hans = "用默认应用打开"
 zh-Hant = "用預設應用開啟"
 
+[core.menus.go_to_directory]
+en = "Go to Directory"
+
+[core.menus.go_to_directory_here]
+en = "This Pane"
+
+[core.menus.go_to_directory_new_pane]
+en = "New Pane"
+
+[core.menus.open_terminal_here]
+en = "Open Terminal Here"
+
 [core.menus.copy_path]
 en = "Copy path"
 ar = "نسخ المسار"
