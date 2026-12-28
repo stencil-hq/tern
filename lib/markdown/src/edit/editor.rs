@@ -896,23 +896,39 @@ impl Editor {
 		true
 	}
 
-	/// Selects the word at viewport point (`x`, `y`) (an inline leaf there is
-	/// node-selected); a point inside a range selection keeps it. A finger's
-	/// long press does this before its context menu, as iOS selects on a
-	/// hold.
-	pub fn select_word_at(&mut self, ui: &mut Document, x: f32, y: f32, views: &mut dyn NodeViews) {
+	/// Picks the word or leaf under a hold, keeping a range already there.
+	/// Returns whether a text range started a drag; leaves keep their menu.
+	pub fn hold_word(
+		&mut self,
+		ui: &mut Document,
+		x: f32,
+		y: f32,
+		views: &mut dyn NodeViews,
+	) -> bool {
 		let Some(at) = self.view.pos_at_coords(ui, x, y) else {
-			return;
+			return false;
 		};
 		let sel = self.state.selection;
-		if !sel.empty() && (sel.from()..=sel.to()).contains(&at.pos) {
-			return;
-		}
-		let doc = self.state.doc.clone();
-		let word =
-			input::word_selection(&doc, at.pos).or_else(|| input::clicked_leaf(&doc, at.inside));
-		if let Some(word) = word {
-			self.select(ui, word, Motion::default(), true, views);
+		let picked = if !sel.empty() && (sel.from()..=sel.to()).contains(&at.pos) {
+			sel
+		} else {
+			let doc = &self.state.doc;
+			let Some(picked) =
+				input::word_selection(doc, at.pos).or_else(|| input::clicked_leaf(doc, at.inside))
+			else {
+				return false;
+			};
+			self.select(ui, picked, Motion::default(), true, views);
+			picked
+		};
+		if let Selection::Text { anchor, head } = picked
+			&& anchor != head
+		{
+			let from = anchor.min(head);
+			self.drag = Some(Drag { anchor: from, word: Some((from, anchor.max(head))) });
+			true
+		} else {
+			false
 		}
 	}
 

@@ -46,7 +46,7 @@ impl PointerInput {
 }
 
 /// A pointer event of `kind` at `target` with `p`'s details.
-const fn event(kind: EventKind, target: NodeId, p: &PointerInput) -> Event {
+pub(super) const fn event(kind: EventKind, target: NodeId, p: &PointerInput) -> Event {
 	let mut event = Event::new(kind, target);
 	event.x = p.pos.x;
 	event.y = p.pos.y;

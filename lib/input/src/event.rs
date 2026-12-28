@@ -166,6 +166,9 @@ event_kinds! {
 	AnimationCancel = "animationcancel",
 	/// A top-layer owner may prevent this request and choose how to close.
 	Dismiss = "dismiss",
+	/// A direct pointer held still. Editors prevent this to start a word drag
+	/// instead of the default text selection or secondary context-menu press.
+	LongPress = "longpress",
 }
 
 #[cfg(test)]

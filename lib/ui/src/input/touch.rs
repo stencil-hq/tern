@@ -40,7 +40,8 @@
 //!   ([`crate::HostText::frame`]) selects the word there the same way, its lift
 //!   offering the field's edit menu (Copy, Cut, Paste, Select All); a double
 //!   tap selects the word under it in either, or on selectable text, and its
-//!   lift offers the menu too.
+//!   lift offers the menu too. Editors that manage their own selection take
+//!   [`EventKind::LongPress`] to start a drag and offer their menu on release.
 //! - Where the host's text interaction edits the focused field or host text
 //!   ([`crate::Document::host_interacts`]), a press there (on the field, or
 //!   inside the host text's frame) neither moves its caret nor long-presses:
@@ -967,10 +968,21 @@ pub(super) fn long_press(doc: &mut Document) -> bool {
 			}
 		}
 	}
-	// Over selectable text the press selects the word there, as a double
-	// click does, and goes on extending it by words; editors (edit
-	// contexts, and text boxes a view edits itself, `role=textbox`) keep
-	// the context menu's press, which offers Paste.
+	let p = PointerInput {
+		pos:     press.pos,
+		button:  press.button,
+		clicks:  press.clicks,
+		pointer: press.pointer,
+		mods:    Modifiers::default(),
+	};
+	let mut hold = pointer::event(EventKind::LongPress, press.target, &p);
+	dispatch(doc, &mut hold);
+	if hold.is_prevented() {
+		super::hold::fired(doc, true);
+		return true;
+	}
+	// Unclaimed holds select document text by words. Textboxes with their
+	// own editing get the context menu's secondary press instead of Copy only.
 	if select::over_text(doc, press.target, press.pos)
 		&& !doc
 			.inclusive_ancestors(press.target)

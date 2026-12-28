@@ -8,7 +8,7 @@
 use serde_json::json;
 use stencil_harness::{Session, Viewport};
 use stencil_math::{Rect, Vec2};
-use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton, PointerType};
+use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton, PointerType, TextPos};
 use stencil_window::{Doc, Json};
 use tern::{session, settings::Settings, view::Tern};
 
@@ -1027,6 +1027,111 @@ fn find_stays_on_screen_beside_the_editor_keys_at_every_phone_width() {
 		}
 		tap(&mut session, ".ed-key.find");
 		assert_tappable(&mut session, ".find-bar.dock.on .find-done");
+	}
+}
+
+#[test]
+fn holding_editor_text_extends_the_selection_before_opening_the_edit_menu() {
+	use stencil_code::CodeHandle;
+	use stencil_editor::MarkdownHandle;
+
+	let dir = tempfile::tempdir().unwrap();
+	for (name, prefix) in [("notes.md", ""), ("sample.rs", "// ")] {
+		let mut session = touch_layout(&dir, "size 1024 768 1", false);
+		let path = dir.path().join(name);
+		let line = format!("{prefix}keep alpha beta gamma end\n");
+		std::fs::write(&path, &line).unwrap();
+		open_page(&mut session, &path);
+		let offsets = ["alpha", "beta", "gamma"].map(|word| line.find(word).unwrap() + 1);
+		let ui = &mut session.app().ui;
+		let markdown = ui
+			.query_all(".mde")
+			.unwrap()
+			.first()
+			.copied()
+			.map(MarkdownHandle::from_root);
+		let code = ui
+			.query_all(".ed-code")
+			.unwrap()
+			.first()
+			.copied()
+			.map(CodeHandle::from_root);
+		let [alpha, beta, gamma] = if markdown.is_some() {
+			let paragraph = ui.query_all(".mde-col p").unwrap()[0];
+			let text = ui.children(paragraph)[0];
+			let rects =
+				ui.char_rects(TextPos::new(ui, text, 0), TextPos::new(ui, text, line.len() - 1));
+			offsets.map(|i| rects[i].2.center())
+		} else {
+			code
+				.unwrap()
+				.with(ui, |ui, view, doc| {
+					offsets.map(|i| {
+						let rect = view.byte_rect(ui, doc, i).unwrap();
+						Vec2::new(rect.x + rect.w * 0.25, rect.center().y)
+					})
+				})
+				.unwrap()
+		};
+		let selected = |session: &mut Session<Tern>| {
+			let ui = &mut session.app().ui;
+			if let Some(markdown) = markdown {
+				markdown.view(ui).unwrap().selection().range().len()
+			} else {
+				code
+					.unwrap()
+					.with(ui, |_, view, doc| view.facts(doc).selected)
+					.unwrap()
+			}
+		};
+		let finger = |session: &mut Session<Tern>, phase: &str, at: Vec2| {
+			run(session, &format!("touch {phase} 1 {} {}", at.x, at.y));
+		};
+		let menu_open = |session: &mut Session<Tern>| run(session, "state").unwrap()["menu"] == true;
+		finger(&mut session, "down", beta);
+		run(&mut session, "wait 650");
+		assert_eq!(selected(&mut session), "beta".len(), "{name}: hold selects a word");
+		assert!(!menu_open(&mut session), "{name}: menu interrupts the hold");
+		run(&mut session, "touch cancel 1");
+		assert!(!menu_open(&mut session), "{name}: cancel opens a menu");
+
+		finger(&mut session, "down", beta);
+		run(&mut session, "wait 650");
+		finger(&mut session, "up", beta);
+		assert!(menu_open(&mut session), "{name}: a stationary lift has edit actions");
+		run(&mut session, "key Escape");
+		run(&mut session, "wait 300");
+
+		finger(&mut session, "down", beta);
+		run(&mut session, "wait 650");
+		finger(&mut session, "move", gamma);
+		assert_eq!(selected(&mut session), "beta gamma".len(), "{name}: forward drag");
+		finger(&mut session, "move", alpha);
+		assert_eq!(selected(&mut session), "alpha beta".len(), "{name}: reverse drag");
+		assert!(!menu_open(&mut session), "{name}: menu interrupts the drag");
+		finger(&mut session, "up", alpha);
+
+		let ui = &session.app().ui;
+		let items = ui.query_all(".pop .mi").unwrap();
+		assert!(
+			items
+				.iter()
+				.any(|&n| ui.text_content(n).starts_with("Paste")),
+			"{name}: the edit menu still offers Paste",
+		);
+		let cut = items
+			.into_iter()
+			.find(|&n| ui.text_content(n).starts_with("Cut"))
+			.expect("the edit menu can cut the selection");
+		let at = ui.rect_now(cut).raw().center();
+		tap_at(&mut session, at.x, at.y);
+		run(&mut session, "file save");
+		run(&mut session, "file wait saved");
+		assert_eq!(
+			std::fs::read_to_string(path).unwrap(),
+			format!("{prefix}keep  gamma end\n"),
+			"{name}: Cut removes exactly the extended selection",
+		);
 	}
 }
 

@@ -133,8 +133,16 @@ pub fn wire(ui: &mut stencil_ui::Document, root: NodeId, view: NodeId) {
 	ui.on_event(root, EventKind::BeforeInput, move |ui, ev| before_input(ui, root, ev));
 	ui.on_event(root, EventKind::KeyDown, move |ui, ev| keydown(ui, root, ev));
 	ui.on_event(root, EventKind::PointerDown, move |ui, ev| pointerdown(ui, root, ev));
+	ui.on_event(root, EventKind::LongPress, move |ui, ev| {
+		if press(ui, root, ev) {
+			ev.prevent();
+			ev.stop();
+		}
+	});
 	ui.on_event(root, EventKind::PointerMove, move |ui, ev| pointermove(ui, root, ev));
-	ui.on_event(root, EventKind::PointerUp, move |ui, _ev| pointerup(ui, root));
+	for kind in [EventKind::PointerUp, EventKind::PointerCancel] {
+		ui.on_event(root, kind, move |ui, ev| pointerup(ui, root, ev));
+	}
 	ui.on_event(root, EventKind::Click, move |ui, ev| tap(ui, root, ev));
 	ui.on_event(root, EventKind::PointerLeave, move |ui, _ev| {
 		let _ = with(ui, root, |ed, ui, _| chrome::leave(ed, ui));
@@ -387,8 +395,8 @@ pub fn run_chord(ui: &mut stencil_ui::Document, root: NodeId, chord: Chord) -> b
 }
 
 /// A press ([`press`]), taken unless a finger's: its primary press waits
-/// for the tap ([`tap`]), so a pan from it scrolls the document and a long
-/// press opens the context menu instead of selecting as it goes.
+/// for the tap ([`tap`]), so a pan from it scrolls the document and a hold
+/// can start a word drag.
 fn pointerdown(ui: &mut stencil_ui::Document, root: NodeId, ev: &mut Event) {
 	if ui.direct(ev.pointer) && ev.button == PointerButton::Primary {
 		// Focus stays where it is: scrolling brings up no keyboard.
@@ -409,8 +417,8 @@ fn tap(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) {
 
 /// Primary press: the editor's (caret, words, blocks, atoms, task boxes,
 /// ⌘-click links, the margin); a link opens on any click while read-only;
-/// secondary: the context menu, after a finger's long press selected the
-/// word under it. Whether the editor took the press.
+/// secondary opens a context menu; a hold starts a word drag. Whether
+/// the editor took the press.
 fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 	let (x, y, button, clicks, mods, target) =
 		(ev.x, ev.y, ev.button, ev.clicks, ev.mods, ev.target);
@@ -418,6 +426,7 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 		return false;
 	}
 	let touch = ui.direct(ev.pointer);
+	let hold = ev.kind == EventKind::LongPress;
 	let adds_languages = ui
 		.context::<EditorPolicy>(root)
 		.is_some_and(|p| p.adds_languages);
@@ -430,7 +439,7 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 		{
 			return false;
 		}
-		if button == PointerButton::Primary && !ed.editor.editable() {
+		if !hold && button == PointerButton::Primary && !ed.editor.editable() {
 			if let Some(t) = link_target(ui, target) {
 				out.push(Did::Open(t, mods.alt));
 				return true;
@@ -447,16 +456,16 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 		let y = y.clamp(r.y + 1.0, (r.y + r.h - 1.0).max(r.y + 1.0));
 		let hooks = hooks(ui, root);
 		let views = &mut ed.kit.views(&hooks);
-		if touch && button == PointerButton::Secondary {
-			ed.editor.select_word_at(ui, x, y, views);
-		}
-		let took = ed
-			.editor
-			.pointer_down(ui, x, y, button, clicks, mods, views);
+		let took = if hold {
+			ed.editor.hold_word(ui, x, y, views)
+		} else {
+			ed.editor
+				.pointer_down(ui, x, y, button, clicks, mods, views)
+		};
 		ed.drain(ui, doc, &mut out);
 		if ed.editor.dragging() {
 			// A tap's press is over: no drag follows it.
-			if touch {
+			if touch && !hold {
 				ed.editor.pointer_up();
 			} else {
 				ed.drag_at = Some(Vec2::new(x, y));
@@ -469,16 +478,7 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 	});
 	for did in &mut out {
 		if let Did::Menu(pos) = *did {
-			let at = MarkdownHandle::from_root(root).with_view(ui, |ui, ed| MenuContext::Text {
-				selection: !ed.editor.state().selection.empty(),
-				target:    link_target(ui, target),
-				read_only: !ed.editor.editable(),
-				block:     ed.chrome.clipboard.menu.block.is_some(),
-				diagram:   ed.chrome.clipboard.menu.diagram.is_some(),
-			});
-			if let Some(at) = at {
-				ui.emit(root, EditorAction::Menu { x: pos.x, y: pos.y, at });
-			}
+			show_menu(ui, root, pos, Some(target));
 			*did = Did::Nothing;
 		}
 	}
@@ -505,14 +505,49 @@ fn pointermove(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) {
 	report(ui, root, out);
 }
 
-/// Release: ends a drag.
-fn pointerup(ui: &mut stencil_ui::Document, root: NodeId) {
-	let _ = with(ui, root, |ed, ui, _| {
-		if ed.editor.pointer_up() {
-			ui.release_pointer_capture();
+/// Ends a drag; an uncanceled hold offers edit actions at the lift.
+fn pointerup(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) {
+	if ev.button != PointerButton::Primary {
+		return;
+	}
+	let pos = Vec2::new(ev.x, ev.y);
+	let lifted = ev.kind == EventKind::PointerUp && ui.direct(ev.pointer);
+	let mut out = Vec::new();
+	let menu = with(ui, root, |ed, ui, doc| {
+		let last = ed.drag_at.take();
+		if lifted && last.is_some_and(|last| last != pos) {
+			let hooks = hooks(ui, root);
+			ed.editor
+				.pointer_move(ui, pos.x, pos.y, &mut ed.kit.views(&hooks));
+			ed.drain(ui, doc, &mut out);
 		}
-		ed.drag_at = None;
+		if !ed.editor.pointer_up() || !lifted {
+			return false;
+		}
+		let head = ed.editor.state().selection.head();
+		ed.chrome.clipboard.menu = chrome::clipboard::menu_at(ed, ui, pos.x, pos.y, head);
+		true
 	});
+	report(ui, root, out);
+	if menu == Some(true) {
+		let hit = ui.hit_test(pos.x, pos.y);
+		let target = hit.filter(|&n| ui.inclusive_ancestors(n).any(|n| n == root));
+		show_menu(ui, root, pos, target);
+	}
+}
+
+/// Opens the existing edit menu without moving the editor selection.
+fn show_menu(ui: &mut stencil_ui::Document, root: NodeId, pos: Vec2, target: Option<NodeId>) {
+	let at = MarkdownHandle::from_root(root).with_view(ui, |ui, ed| MenuContext::Text {
+		selection: !ed.editor.state().selection.empty(),
+		target:    target.and_then(|target| link_target(ui, target)),
+		read_only: !ed.editor.editable(),
+		block:     ed.chrome.clipboard.menu.block.is_some(),
+		diagram:   ed.chrome.clipboard.menu.diagram.is_some(),
+	});
+	if let Some(at) = at {
+		ui.emit(root, EditorAction::Menu { x: pos.x, y: pos.y, at });
+	}
 }
 
 /// The link target under `node`, if any.

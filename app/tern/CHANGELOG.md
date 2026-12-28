@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Hold and drag to select words in notes and code; lift your finger to open the editing menu.
+
 ## 1.0.6
 
 ### Added

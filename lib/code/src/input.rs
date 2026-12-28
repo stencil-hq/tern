@@ -58,10 +58,19 @@ pub fn wire(
 	});
 	doc.on_event(root, EventKind::KeyUp, move |ui, ev| modifiers(ui, root, ev.mods));
 	doc.on_event(text, EventKind::PointerDown, move |ui, ev| pointerdown(ui, root, ev));
+	doc.on_event(text, EventKind::LongPress, move |ui, ev| {
+		if press(ui, root, ev) {
+			ev.prevent();
+			ev.stop();
+		}
+	});
 	doc.on_event(text, EventKind::Click, move |ui, ev| tap(ui, root, ev));
-	doc.on_event(root, EventKind::PointerCancel, move |ui, _| {
-		if let Some(n) = ui.state_mut::<host::CodeNode>(root) {
-			n.view.input.pan = None;
+	doc.on_event(root, EventKind::PointerCancel, move |ui, ev| {
+		if ui.direct(ev.pointer) {
+			host::lend(ui, root, |ui, view, doc| {
+				view.input.pan = None;
+				view.end_drag(ui, doc);
+			});
 		}
 	});
 	doc.on_event(root, EventKind::PointerMove, move |ui, ev| pointermove(ui, root, ev));
@@ -1911,8 +1920,8 @@ pub(crate) fn run_chord(ui: &mut stencil_ui::Document, root: NodeId, c: Chord) {
 
 /// A press ([`press`]), taken unless a finger's: its primary press waits
 /// for the tap ([`tap`]), so a pan from it scrolls the view
-/// ([`pointermove`]) and a long press opens the menu instead of selecting
-/// as it goes. A finger touching down stops a flick.
+/// ([`pointermove`]) and a hold can start a word drag. A finger touching
+/// down stops a flick.
 fn pointerdown(ui: &mut stencil_ui::Document, root: NodeId, ev: &mut Event) {
 	if ui.direct(ev.pointer) && ev.button == PointerButton::Primary {
 		// Focus stays where it is: panning brings up no keyboard.
@@ -1944,9 +1953,9 @@ fn tap(ui: &mut stencil_ui::Document, root: NodeId, ev: &mut Event) {
 	}
 }
 
-/// Press: focus; the secondary button opens the menu (after a finger's long
-/// press selected the word under it); ⌘-click opens a link or path; the
-/// middle button makes a column box (a click pastes the primary selection);
+/// Press: focus; the secondary button opens the menu; a hold starts a word
+/// drag; ⌘-click opens a link or path; the middle button makes a column box
+/// (a click pastes the primary selection);
 /// a primary press on a git marker shows its change, inside the primary
 /// selection holds it for a drag-and-drop, else picks ([`CodeView::press`]).
 /// A finger's tap is released at once: no drag follows it. Whether the view
@@ -1956,20 +1965,22 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 		NotHit,
 		Handled,
 		Nothing,
-		Menu(MenuContext),
-		Peek(OpenTarget, stencil_ui::gfx::Rect, MenuContext),
+		Menu(MenuContext, Option<gfx::Rect>),
 		LspClick(usize, Option<OpenTarget>),
 		Run(stencil_ast::Runnable),
 		Moved,
 	}
 	let touch = ui.direct(ev.pointer);
+	let hold = ev.kind == EventKind::LongPress;
+	let point = Vec2::new(ev.x, ev.y);
 	let mut then = Then::NotHit;
 	host::lend(ui, root, |ui, view, doc| {
 		view.clear_wheel();
 		view.focus(ui);
 		// Primary click on a pinned Sticky Scroll scope header jumps directly
 		// to that scope's header line.
-		then = if ev.button == PointerButton::Primary
+		then = if !hold
+			&& ev.button == PointerButton::Primary
 			&& let Some((_, sticky_line)) = view.sticky_hit(ui, ev.y)
 		{
 			view.goto(ui, doc, sticky_line + 1, None);
@@ -1979,6 +1990,38 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 				return;
 			};
 			let in_gutter = ev.x < view.text_left(ui, doc);
+			if hold {
+				if in_gutter || view.sticky_hit(ui, ev.y).is_some() {
+					return;
+				}
+				let cell = view.text.map.hit(&doc.text, row, col.floor());
+				let kept = view
+					.sels
+					.iter()
+					.find(|sel| sel.range().contains(&cell))
+					.copied();
+				let word = kept.unwrap_or_else(|| {
+					let r = select::unit_at(&doc.text, Unit::Word, cell);
+					Selection::new(r.start, r.end)
+				});
+				if word.is_empty() {
+					return;
+				}
+				view.input.pan = None;
+				view.input.drag = Some(Drag::new(
+					DragMode::Pick(Unit::Word),
+					word,
+					point,
+					Modifiers::default(),
+					PointerButton::Primary,
+				));
+				if kept.is_none() {
+					view.set_selections(ui, doc, Selections::single(word));
+				}
+				ui.set_pointer_capture(root);
+				then = Then::Moved;
+				return;
+			}
 			let secondary = ev.button == PointerButton::Secondary
 				|| (Keymap::HOST.ctrl_click_is_secondary()
 					&& ev.mods.secondary
@@ -1991,13 +2034,7 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 			};
 			if let Some((target, rect)) = peek {
 				view.input.pan = None;
-				Then::Peek(target.clone(), rect, MenuContext::Text {
-					selection: view.sels.iter().any(|s| !s.is_empty()),
-					target:    Some(target),
-					read_only: doc.read_only(),
-					block:     false,
-					diagram:   false,
-				})
+				Then::Menu(text_menu(view, doc, Some(target)), Some(rect))
 			} else if secondary {
 				let inside = view.sels.iter().any(|s| s.range().contains(&at));
 				if touch {
@@ -2013,13 +2050,8 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 				} else if !inside {
 					view.set_caret(ui, doc, at);
 				}
-				Then::Menu(MenuContext::Text {
-					selection: view.sels.iter().any(|s| !s.is_empty()),
-					target:    link_at(&doc.text, LinkPosition::Caret(at)).map(|(_, t)| t),
-					read_only: doc.read_only(),
-					block:     false,
-					diagram:   false,
-				})
+				let target = link_at(&doc.text, LinkPosition::Caret(at)).map(|(_, t)| t);
+				Then::Menu(text_menu(view, doc, target), None)
 			} else if ev.button == PointerButton::Primary && ev.mods.primary && !in_gutter {
 				let link_target = view.link_under(ui, doc, ev.x, ev.y).map(|(_, t)| t);
 				Then::LspClick(at, link_target)
@@ -2127,13 +2159,9 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 	let action = match then {
 		Then::NotHit => return false,
 		Then::Handled | Then::Nothing => return true,
-		Then::Menu(at) => CodeAction::Menu { x: ev.x, y: ev.y, at },
-		Then::Peek(target, rect, at) => {
-			let peek = ui.context::<CodePolicy>(root).and_then(|p| p.peek.clone());
-			if peek.is_some_and(|f| f(ui, root, &target, rect)) {
-				return true;
-			}
-			CodeAction::Menu { x: ev.x, y: ev.y, at }
+		Then::Menu(at, peek) => {
+			show_menu(ui, root, point, at, peek);
+			return true;
 		},
 		Then::Run(runnable) => CodeAction::RunTarget(runnable),
 		Then::LspClick(at, fallback) => {
@@ -2164,6 +2192,36 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 	};
 	ui.emit(root, action);
 	true
+}
+
+/// The edit actions for the current text selection and optional link.
+fn text_menu(view: &CodeView, doc: &crate::Document, target: Option<OpenTarget>) -> MenuContext {
+	MenuContext::Text {
+		selection: view.sels.iter().any(|s| !s.is_empty()),
+		target,
+		read_only: doc.read_only(),
+		block: false,
+		diagram: false,
+	}
+}
+
+/// Asks for Quick Look when a stationary press lands on a link, or opens the
+/// edit menu.
+fn show_menu(
+	ui: &mut stencil_ui::Document,
+	root: NodeId,
+	pos: Vec2,
+	at: MenuContext,
+	peek: Option<gfx::Rect>,
+) {
+	if let Some(rect) = peek
+		&& let MenuContext::Text { target: Some(target), .. } = &at
+		&& let Some(f) = ui.context::<CodePolicy>(root).and_then(|p| p.peek.clone())
+		&& f(ui, root, target, rect)
+	{
+		return;
+	}
+	ui.emit(root, CodeAction::Menu { x: pos.x, y: pos.y, at });
 }
 
 /// Force click (Force Touch) on a link or path: the host's peek of it
@@ -2412,8 +2470,12 @@ fn autoscroll(ui: &mut stencil_ui::Document, root: NodeId) {
 /// pastes the primary selection at its caret (the host reads it); a word,
 /// line or everything pick is kept for ⇧-click.
 fn pointerup(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) {
+	let touch = ui.direct(ev.pointer);
+	let point = Vec2::new(ev.x, ev.y);
+	let mut menu = None;
 	host::run(ui, root, |ui, view, doc, out| {
-		if ui.direct(ev.pointer)
+		if touch
+			&& ev.button == PointerButton::Primary
 			&& let Some(finger) = view.input.pan.take()
 		{
 			// A stretched band springs back; else a flick coasts on.
@@ -2434,6 +2496,9 @@ fn pointerup(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) {
 			.is_none_or(|d| d.button != ev.button)
 		{
 			return;
+		}
+		if touch && view.input.drag.as_ref().is_some_and(|d| d.at != point) {
+			view.drag_over(ui, doc, ev.x, ev.y);
 		}
 		let Some(drag) = view.end_drag(ui, doc) else {
 			return;
@@ -2463,12 +2528,29 @@ fn pointerup(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) {
 			},
 			DragMode::Pick(_) => {
 				view.keep_pick(&drag);
+				if touch && let Some((at, ..)) = view.hit_at(ui, doc, ev.x, ev.y) {
+					let stationary = !drag.far && point.distance(drag.from) <= SLOP;
+					let peek = stationary
+						.then(|| view.link_box_at(ui, doc, LinkPosition::Caret(at)))
+						.flatten();
+					let (target, rect) = if let Some((target, rect)) = peek {
+						(Some(target), Some(rect))
+					} else {
+						(link_at(&doc.text, LinkPosition::Caret(at)).map(|(_, t)| t), None)
+					};
+					menu = Some((text_menu(view, doc, target), rect));
+				} else if touch {
+					menu = Some((text_menu(view, doc, None), None));
+				}
 				Did::Moved
 			},
 			DragMode::Box(..) => Did::Moved,
 		};
 		report_into(out, did);
 	});
+	if let Some((at, peek)) = menu {
+		show_menu(ui, root, point, at, peek);
+	}
 }
 
 /// A modifier went down or up (or a key went down with them held): a
