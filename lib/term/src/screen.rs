@@ -60,7 +60,7 @@ pub use self::{
 	selection::SelectionMode,
 	snapshot::{HistoryParts, join_history, split_history},
 	sync::Shown,
-	url::CellUrl,
+	url::{CellUrl, web_url},
 };
 use self::{
 	history::LastVisitedPrompt,
@@ -460,6 +460,9 @@ pub struct Screen {
 	answers:   Vec<Vec<u8>>,
 	/// Settings from the embedder.
 	config:    Config,
+	/// It follows a remote program without what only drawing it needs
+	/// ([`Screen::outline`]).
+	outlined:  bool,
 	/// Live colors: the theme plus program overrides.
 	palette:   Palette,
 	/// Cell size in pixels (size reports, graphics); zero until the embedder
@@ -820,6 +823,7 @@ impl Screen {
 			selection: SelectionState::None,
 			replies: Vec::new(),
 			answers: Vec::new(),
+			outlined: false,
 			palette: Palette::new(config.theme),
 			cell_px: CellSize::default(),
 			events: Vec::new(),
@@ -931,6 +935,41 @@ impl Screen {
 			used_rows: AtomicU16::new(0),
 			config,
 		}
+	}
+
+	/// Cuts a mirror out of sight down to what following its program takes:
+	/// the grid, the program's state (title, directory, command, status) and
+	/// which surfaces it has open. Their documents, stylesheets and blobs,
+	/// the images and the scrollback go, and what output brings of them from
+	/// now on is passed over. Nothing brings them back: to be drawn again,
+	/// the mirror needs a fresh snapshot of the program's screen.
+	pub fn outline(&mut self) {
+		if !self.outlined {
+			self.outlined = true;
+			self.shed_drawing();
+		}
+	}
+
+	/// Whether it is only an outline ([`Screen::outline`]), which must not be
+	/// drawn as the program's screen.
+	#[must_use]
+	pub const fn is_outline(&self) -> bool {
+		self.outlined
+	}
+
+	/// Drops what an outline goes without ([`Screen::outline`]).
+	fn shed_drawing(&mut self) {
+		self.outline_surfaces();
+		self.gfx.main = Graphics::new();
+		self.gfx.alt = Graphics::new();
+		self.gfx.image_relay = graphics::ImageRelay::default();
+		self.gfx.rows.fill(false);
+		self.config.lenses = None;
+		self.config.fold_long_output = false;
+		self.config.scrollback_pager_history_size = 0;
+		self.clear_history();
+		self.set_scrollback_lines(0);
+		self.touch();
 	}
 
 	/// Identifies what [`Screen::runs`] reads at each line: the cells of the

@@ -486,6 +486,26 @@ impl Lease {
 		changed
 	}
 
+	/// Collects the scrollback pages packed since they were sealed
+	/// ([`Screen::poll_history`]). Those still packing wake the owner of a
+	/// background job; any other owner finds them at its next pump.
+	pub(super) fn poll_history(&mut self) {
+		#[cfg(native)]
+		{
+			self.get();
+			let nobody = Wake::Noop;
+			let wake = self.job.as_ref().map_or(&nobody, |job| &job.wake);
+			self
+				.held
+				.get_mut()
+				.expect("the lease was just taken")
+				.screen
+				.poll_history(wake);
+		}
+		#[cfg(wasm)]
+		self.screen_mut().poll_history();
+	}
+
 	/// Ends the owner's turn: a job that parked while the owner held the
 	/// state parses on. Nothing without a job, whose owner keeps the lock.
 	#[cfg_attr(

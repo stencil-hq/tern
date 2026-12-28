@@ -52,7 +52,7 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 		.st
 		.nodes
 		.remove_entry(id)
-		.unwrap_or_else(|| (id.to_owned().into(), Mounted::new(node, el)));
+		.unwrap_or_else(|| (id.to_owned().into(), Mounted::new(node, el, doc.birth_epoch(node))));
 	let force = cx.st.look.force;
 	let epoch = doc.node_epoch(node);
 	let subtree = doc.subtree_epoch(node);
@@ -1452,20 +1452,26 @@ fn mount_block(cx: &mut Cx<'_>, id: &Arc<str>) -> Option<(NodeId, bool)> {
 	// anyway) or keeps the stub it has; `sync_node` hydrates it in place
 	// when the fold opens.
 	if cx.st.transcript.blocks.folded.contains(&**id) {
+		let node = cx.doc().get(id)?;
+		let born = cx.doc().birth_epoch(node);
 		if let Some(m) = cx.st.nodes.get_mut(&**id) {
-			m.drawn = cx.st.walk.pass;
-			return Some((m.el, false));
+			if m.born == born {
+				m.drawn = cx.st.walk.pass;
+				return Some((m.el, false));
+			}
+			// A delete and add can reuse the wire id between draws. Its
+			// previous element and children are not this block's stub.
+			drop_node(cx.ui, cx.st, cx.surface.doc(), id);
 		}
 		if cx.st.walk.orphans.contains_key(&**id) {
 			return sync_node(cx, id).map(|el| (el, false));
 		}
-		let node = cx.doc().get(id)?;
 		let el = cx.ui.create(kinds::tag(node));
 		cx.ui.add_class(el, "sf");
 		cx.ui.add_class(el, "sf-work");
 		cx.ui.add_class(el, "sf-folded");
 		cx.ui.set_attr(el, "data-id", id.to_string());
-		let mut m = Mounted::new(node, el);
+		let mut m = Mounted::new(node, el, born);
 		m.folded_stub = true;
 		m.drawn = cx.st.walk.pass;
 		cx.st.nodes.insert(id.to_string(), m);

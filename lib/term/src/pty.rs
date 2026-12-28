@@ -667,6 +667,8 @@ pub struct ScreenSummary<S> {
 	pub editing_id:   Option<crate::SurfaceId>,
 	/// Whether the program requested paste events (`Screen::paste_events`).
 	pub paste_events: bool,
+	/// Only an outline of its program's screen ([`Screen::outline`]).
+	pub outline:      bool,
 	/// The running command draws its frames in the cells
 	/// ([`Screen::command_drew`]).
 	pub drew:         bool,
@@ -700,6 +702,7 @@ impl<'a> ScreenSummary<&'a str> {
 			live_flows,
 			editing_id,
 			paste_events: screen.paste_events(),
+			outline: screen.is_outline(),
 			drew: screen.command_drew(),
 			chat_doc: surfaces
 				.iter()
@@ -723,6 +726,7 @@ impl<S> ScreenSummary<S> {
 			live_flows: self.live_flows,
 			editing_id: self.editing_id,
 			paste_events: self.paste_events,
+			outline: self.outline,
 			drew: self.drew,
 			chat_doc: self.chat_doc,
 			status: self.status,
@@ -801,7 +805,9 @@ impl Terminal {
 	/// (`$SHELL -l`, else `/bin/zsh` or `/bin/sh`; `%COMSPEC%` or `cmd.exe` on
 	/// Windows), like kitty's default child. `wake` runs on the reader thread
 	/// when output arrives (once until a [`Terminal::pump`] takes it) and
-	/// when the program's output ends (on Windows when the program exits).
+	/// when the program's output ends (on Windows when the program exits),
+	/// and on the scrollback packer's when it is through with pages a pump or
+	/// resize left packing, which the next pump collects.
 	///
 	/// # Errors
 	/// When the pseudoterminal, the shell or the reader thread cannot start.
@@ -1302,6 +1308,7 @@ impl Terminal {
 		if changed {
 			self.release_held();
 		}
+		self.poll_history();
 		// A lens view the tick held back shows though no more output comes.
 		changed |= self.state.screen_mut().lens_fed();
 		self.lens_at = self
@@ -1343,6 +1350,27 @@ impl Terminal {
 			None => self.held_update = None,
 		}
 		changed
+	}
+
+	/// Collects what packing the scrollback left behind, unless more output
+	/// is on its way and with it another pump: after a program's last output,
+	/// or a resize it ignores, nothing else would. Jobs still running by then
+	/// wake the host for one more pump.
+	fn poll_history(&mut self) {
+		match &self.backend {
+			#[cfg(native)]
+			Backend::Pty(local) => {
+				let out = local.out();
+				if !out.pending() {
+					self.state.screen_mut().poll_history(out.waker());
+				}
+			},
+			Backend::Remote { .. } => {
+				if !self.state.backlogged() {
+					self.state.poll_history();
+				}
+			},
+		}
 	}
 
 	/// Whether user actions currently belong to a handover queue.
@@ -1723,6 +1751,7 @@ impl Terminal {
 	/// Rewraps any deferred cold scrollback pages at the current width.
 	pub fn settle_reflow(&mut self) {
 		self.state.screen_mut().settle_reflow();
+		self.poll_history();
 	}
 
 	/// Whether the screen has a size the program has not been told
@@ -1757,6 +1786,14 @@ impl Terminal {
 	/// The screen model, for selection changes.
 	pub fn screen_mut(&mut self) -> &mut Screen {
 		self.state.screen_mut()
+	}
+
+	/// Frees the screen and its history, leaving an empty one, and keeps the
+	/// program running: for a process that handed the terminal on and only
+	/// waits for the program to end.
+	#[cfg(target_os = "macos")]
+	pub fn discard_screen(&mut self) {
+		self.state = parse::Lease::new(Screen::new(1, 1));
 	}
 
 	/// Sets the host's surface clock, as [`Screen::set_surface_clock`].
@@ -1912,6 +1949,7 @@ impl Terminal {
 			},
 		}
 		self.respond(Screen::send_inband_resize);
+		self.poll_history();
 	}
 
 	/// Updates the held button from a press or release.

@@ -2369,7 +2369,7 @@ fn has_leaf_invalidation_keeps_unkeyed_alternatives_and_stateful_descendants() {
 
 #[test]
 fn has_anchors_in_tern_sheets_are_keyed() {
-	let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+	let root = stencil_checkout::crate_dir!().join("../..");
 	let mut doc = doc_with("");
 	for package in ["app/tern", "app/tern-surface", "lib/kit", "lib/theme-geist"] {
 		let mut dirs = vec![root.join(package).join("styles")];

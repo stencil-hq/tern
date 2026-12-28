@@ -59,7 +59,7 @@
 //! | ⇧⌘N (PCs: Ctrl+Shift+F9) | new session (focused Files keep ⇧⌘N for a new folder) |
 //! | ⌃⌘H / ⌃⌘N | switch host (the palette's Hosts scope) / add a remote host |
 //! | ⌘D / ⇧⌘D | split right / split down |
-//! | ⌘W / ⌥⌘W | close pane / close tab |
+//! | ⌘W / ⌥⌘W | close pane (and the window with its final tab) / close tab |
 //! | ⇧⌘↵ | zoom the focused pane, or restore it |
 //! | ⌘] ⌘[ | next / previous pane |
 //! | ⌥⌘←↑→↓ | focus the pane in that direction |
@@ -891,6 +891,7 @@ fn applies_at(
 		Action::Run(command @ (Command::Save | Command::SaveAs | Command::Revert)) => {
 			command.available(app)
 		},
+		Action::Run(Command::CopyWorkingDirectory) => Command::CopyWorkingDirectory.available(app),
 		Action::Run(Command::LspGoToDefinition)
 			if draft.is_none()
 				&& !super::files::has_focus(app)
@@ -1274,11 +1275,15 @@ pub(super) fn publish(app: &mut Tern) {
 	let ctrl_c = KeyPress::new(Key::Char('c'), Modifiers { primary: true, ..Modifiers::default() });
 	// Only visible panes (not hidden tabs with `.off`) can receive keyboard
 	// dispatch, so skip hidden panes to avoid locking background parsers or
-	// walking surface trees for off-screen tabs on every turn.
+	// walking surface trees for off-screen tabs on every turn. One whose grid
+	// still holds typing asks when to let it go.
 	let ids: Vec<u64> = app
 		.stage
 		.grid_handles()
-		.filter(|&(_, root, _)| !app.ui.has_class(root, "off"))
+		.filter(|&(_, root, grid)| {
+			!app.ui.has_class(root, "off")
+				|| grid.get(&app.ui).is_some_and(stencil_termview::Grid::holds)
+		})
 		.map(|(id, ..)| id)
 		.collect();
 	let mut panes = stencil_hash::HashMap::with_capacity_and_hasher(ids.len(), Default::default());
@@ -2656,6 +2661,66 @@ mod tests {
 			assert!(!apple.keyboard().is_pc());
 			assert_eq!(titles(apple), ["Rendered  ⌘E", "Source  ⌘E"]);
 		}
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn close_block_key_leaves_siblings_and_closes_the_window_with_the_last_tab() {
+		use crate::{
+			session::file::Where,
+			settings::{ConfirmClose, Settings},
+		};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let settings = Settings {
+			shell: String::from("/bin/sh"),
+			confirm_close: ConfirmClose::Never,
+			..Default::default()
+		};
+		let keyboard = settings.keyboard();
+		let mut app =
+			Tern::new(crate::session::Session::new(settings, dir.path().to_path_buf(), true));
+		apply(&mut app);
+		let first = app.session.focus_id().expect("first pane");
+		app.session.new_tab();
+		let shell = app.session.focus_id().expect("second tab's shell");
+		let tab = app.session.tab().expect("second tab").id;
+		let browser = app
+			.session
+			.new_browser("https://example.com/", Where::Beside);
+		app.render();
+		let mods = if keyboard.is_pc() {
+			Held { shift: true, ctrl: true, ..Held::default() }.modifiers(keyboard.keymap())
+		} else {
+			META
+		};
+		let close = letter('w', mods);
+
+		assert_eq!(app.session.focus_id(), Some(browser));
+		type_key(&mut app, &close);
+		assert!(app.session.pane(browser).is_none());
+		assert_eq!(app.session.focus_id(), Some(shell));
+		assert_eq!(app.session.tab().map(|t| t.id), Some(tab));
+		assert!(!app.close_window);
+
+		type_key(&mut app, &close);
+		assert!(app.session.tab_by_id(tab).is_none());
+		assert_eq!(app.session.focus_id(), Some(first));
+		assert!(!app.close_window);
+
+		let cover = app
+			.session
+			.new_browser("https://example.com/", Where::Over(first));
+		app.render();
+		type_key(&mut app, &close);
+		assert!(app.session.pane(cover).is_none());
+		assert_eq!(app.session.focus_id(), Some(first), "the covered pane comes back");
+		assert!(!app.close_window);
+
+		type_key(&mut app, &close);
+		assert!(app.session.pane(first).is_none());
+		assert!(app.session.tabs.is_empty());
+		assert!(app.close_window);
 	}
 
 	/// With Settings open and focus outside it, Close block's key closes

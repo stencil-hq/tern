@@ -1039,22 +1039,30 @@ pub struct AgentTurn {
 /// progress.
 pub struct PaneSignals {
 	/// The newest unseen [`Alert`] (the inbox keeps the rest).
-	pub alert:        Option<Alert>,
+	pub alert:          Option<Alert>,
 	/// Bells rung so far (the view flashes when it grows).
-	pub bells:        u32,
+	pub bells:          u32,
 	/// Pieces of work its program said it finished so far (OSC 7501
 	/// `done`; the view closes the edge ring when it grows).
-	pub turns:        u32,
+	pub turns:          u32,
 	/// The composer should not highlight a failure from the current status
 	/// after it has been seen. A new status resets this.
-	pub failure_seen: bool,
+	pub failure_seen:   bool,
 	/// When its program's status ([`Pane::state`]) last changed
 	/// ([`stencil_time::clock::now`]: pinned in headless runs); `None` before
 	/// it said any or once it cleared it. The Agents widget's card tells how
 	/// long each agent has been working or waiting.
-	pub since:        Option<jiff::Timestamp>,
+	pub since:          Option<jiff::Timestamp>,
 	/// Progress the program reported (OSC 9;4): state and percent.
-	pub progress:     Option<(ProgressState, u8)>,
+	pub progress:       Option<(ProgressState, u8)>,
+	/// Its program said so itself (OSC 7501) when it last failed out of
+	/// sight, not its progress alone (OSC 9;4): what lets its tab say it.
+	pub said_failed:    bool,
+	/// The status records the poll last read for the tab's line
+	/// ([`Records::revision`]), while [`Settings::tab_activity`] shows it.
+	pub(super) records: u64,
+	/// What the line could read of them ([`crate::attention::line_hash`]).
+	pub(super) line:    u64,
 }
 
 /// What views other than a pane's surface views read of its program's
@@ -1135,8 +1143,7 @@ impl SurfaceFacts {
 /// the tabs can start showing the step between frames, when the setting
 /// changes or a status message clears.
 fn silent_step(screen: &stencil_term::Screen) -> Option<String> {
-	let record = screen.status().current()?;
-	if record.state != State::Working || crate::attention::record_text(record).is_some() {
+	if !attention::works_silently(screen.status()) {
 		return None;
 	}
 	let chat = crate::agent_snapshot::chat_surface(screen).filter(|chat| chat.is_open())?;
@@ -1210,6 +1217,9 @@ impl Pane {
 				failure_seen: false,
 				since:        None,
 				progress:     None,
+				said_failed:  false,
+				records:      0,
+				line:         0,
 			},
 			ended: None,
 			body: Body::Program,
@@ -1312,20 +1322,10 @@ impl Pane {
 		!self.hibernated && self.state().is_some_and(State::under_way)
 	}
 
-	/// What its program says it is doing while [mid-work](Self::working):
-	/// its current status record's text ([`crate::attention::record_text`]),
-	/// else the [step](crate::agent_snapshot::working_step) its chat shows.
-	pub fn activity(&self) -> Option<Cow<'_, str>> {
-		if !self.working() {
-			return None;
-		}
-		crate::attention::record_text(self.status()?)
-			.map(Cow::Borrowed)
-			.or_else(|| {
-				silent_step(self.term.as_ref()?.screen())
-					.filter(|step| !step.is_empty())
-					.map(Cow::Owned)
-			})
+	/// The step its chat shows while it works without saying at what
+	/// ([`crate::agent_snapshot::working_step`]).
+	pub fn step(&self) -> Option<String> {
+		silent_step(self.term.as_ref()?.screen()).filter(|step| !step.is_empty())
 	}
 
 	/// Whether it works: while the running command reports its status (omp
@@ -1434,9 +1434,18 @@ impl Pane {
 			&& program::Program::launches_chat(line)
 	}
 
+	/// Whether its terminal is only an outline of its program's screen
+	/// ([`Session::outline_pane`]).
+	pub fn outlined(&self) -> bool {
+		self
+			.term
+			.as_ref()
+			.is_some_and(|term| term.with_screen_summary(|s| s.outline))
+	}
+
 	/// Whether its live surface is a chat session
 	/// ([`stencil_term::Surface::chat`]).
-	pub(super) fn chat_surface(&self) -> bool {
+	pub(crate) fn chat_surface(&self) -> bool {
 		self
 			.term
 			.as_ref()
@@ -1671,7 +1680,7 @@ impl Pane {
 			return None;
 		}
 		Some(
-			Path::new(self.omp_session()?)
+			shell_events::host_omp_session(self.omp_session()?)?
 				.with_extension("")
 				.join("local"),
 		)

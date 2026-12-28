@@ -1300,6 +1300,7 @@ impl Session {
 		self.spaces.push(Space {
 			id,
 			name,
+			shared_tab: None,
 			key: super::webdata::space_key(),
 			locked: false,
 			protected: Vec::new(),
@@ -1314,6 +1315,7 @@ impl Session {
 			remote_home()
 		};
 		self.open_tab(id, cwd);
+		self.share_first_tab_name(id);
 		id
 	}
 
@@ -1345,17 +1347,19 @@ impl Session {
 		if self.spaces.is_empty() {
 			let space = self.id_on(LOCAL);
 			self.spaces.push(Space {
-				id:        space,
-				name:      String::from(DEFAULT_SPACE),
-				key:       super::webdata::space_key(),
-				locked:    false,
-				protected: Vec::new(),
-				folded:    false,
-				note:      None,
-				park:      Park::default(),
+				id:         space,
+				name:       String::from(DEFAULT_SPACE),
+				shared_tab: None,
+				key:        super::webdata::space_key(),
+				locked:     false,
+				protected:  Vec::new(),
+				folded:     false,
+				note:       None,
+				park:       Park::default(),
 			});
 			self.space = space;
 			self.open_tab(space, self.local_home());
+			self.share_first_tab_name(space);
 		}
 		if current {
 			let local = self
@@ -1495,6 +1499,17 @@ impl Session {
 	/// When the address does not parse, or every host slot is taken.
 	pub fn add_shared_host(&mut self, offered: &Offered) -> Result<HostId, String> {
 		self.add_named(&offered.address, Some(offered.name.clone()))
+	}
+
+	/// Shows the demo computer ([`HostSpec::demo`]), adding it the first
+	/// time.
+	///
+	/// # Errors
+	/// When every host slot is taken.
+	#[cfg(unix)]
+	pub fn open_demo(&mut self) -> Result<HostId, String> {
+		let name = stencil_i18n::tr!("cli.session_hosts.demo_computer").into_owned();
+		self.add_named(&HostSpec::demo().to_string(), Some(name))
 	}
 
 	/// [`Self::add_host`], called `name` unless the hosts file names it.

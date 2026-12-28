@@ -1854,6 +1854,13 @@ pub fn unsent(m: &Mounted) -> bool {
 	m.get::<Ed>().is_some_and(|ed| ed.unsent.is_some())
 }
 
+/// Whether editor `m` holds input its program does not have: a draft it has
+/// not shown yet ([`unsent`]) or typing kept until it reads ([`Ahead`]).
+pub fn holds_input(m: &Mounted) -> bool {
+	m.get::<Ed>()
+		.is_some_and(|ed| ed.unsent.is_some() || !ed.ahead.kept.is_empty())
+}
+
 /// The `edit` event bringing editor `m`'s program (node `id`, its text
 /// `program`) to the draft edited while its link was lost, the link being
 /// back at `now`: all of the program's text replaced, measured against it.

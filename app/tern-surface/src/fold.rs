@@ -519,7 +519,8 @@ impl Head {
 /// The pictures a run's tools showed, in boxes
 /// shaped like them right under its head: `div.sf-deco.sf-work-shots >
 /// div.sf-work-shot×n`, each a thumbnail ([`media::thumb`]) a click zooms and
-/// a rest previews larger (the hover card) as its `image` node would.
+/// a rest previews larger (the hover card) as its `image` node would. One that
+/// can't be drawn reads its name instead (`div.sf-work-shot-ph`).
 struct Shots {
 	el:    NodeId,
 	/// The pictures drawn, a box each.
@@ -635,6 +636,11 @@ fn sync_shots_dom(cx: &mut Cx<'_>, key: &str) {
 			ev.stop();
 			view::run_zoom(st, ui, &id, gallery.clone(), ev.mods);
 		});
+		let ph = el_in(cx.ui, b, Tag::Div, "sf-work-shot-ph");
+		let icon = el_in(cx.ui, ph, Tag::Span, "sf-img-ic");
+		chips::append_icon(cx.ui, icon, Icon::Image);
+		let name = el_in(cx.ui, ph, Tag::Span, "sf-img-alt");
+		cx.ui.append_text(name, &shot.name);
 		media::thumb(cx, &shot.key(), b, Some(&shot.blob), 8.0);
 		drawn.push(b);
 	}
@@ -2601,41 +2607,6 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 		// A thought shown in part: its rails' first steps stay out of sight,
 		// and a block whose every rail they cover folds with them.
 		let held = if show == Show::Inline { held } else { 0 };
-		if model {
-			let mut seated: Vec<Seat> = Vec::with_capacity(step.bodies.len());
-			let mut left = held;
-			// The last finished rail shown so far, which the next one joins.
-			let mut above: Option<usize> = None;
-			for body in &step.bodies {
-				let skip = left.min(body.steps);
-				left -= skip;
-				let mut seat = Seat { skip, ..Seat::default() };
-				if rail && skip < body.steps {
-					if body.live {
-						above = None;
-					} else {
-						if let Some(i) = above {
-							seated[i].below = true;
-							seat.above = true;
-						}
-						above = Some(seated.len());
-					}
-				}
-				seated.push(seat);
-			}
-			for (body, seat) in step.bodies.iter().zip(seated) {
-				if st
-					.transcript
-					.rail_seats
-					.get(&body.md)
-					.copied()
-					.unwrap_or_default()
-					!= seat
-				{
-					seats.push((body.md.clone(), seat));
-				}
-			}
-		}
 		let mut closing = false;
 		for (j, id) in step.ids.iter().enumerate() {
 			let el = st.nodes.get(id).map(|m| m.el);
@@ -2675,6 +2646,43 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 				ui.toggle_class(el, "sf-work-now", show == Show::Now);
 				ui.toggle_class(el, "sf-work-open", show == Show::Open);
 				ui.toggle_class(el, "sf-work-inline", inline);
+			}
+		}
+		// Keep a closing thought's rail seated as it showed until the closing
+		// finishes: resetting `skip` mid-close puts held steps back on screen.
+		if model && !closing {
+			let mut seated: Vec<Seat> = Vec::with_capacity(step.bodies.len());
+			let mut left = held;
+			// The last finished rail shown so far, which the next one joins.
+			let mut above: Option<usize> = None;
+			for body in &step.bodies {
+				let skip = left.min(body.steps);
+				left -= skip;
+				let mut seat = Seat { skip, ..Seat::default() };
+				if rail && skip < body.steps {
+					if body.live {
+						above = None;
+					} else {
+						if let Some(i) = above {
+							seated[i].below = true;
+							seat.above = true;
+						}
+						above = Some(seated.len());
+					}
+				}
+				seated.push(seat);
+			}
+			for (body, seat) in step.bodies.iter().zip(seated) {
+				if st
+					.transcript
+					.rail_seats
+					.get(&body.md)
+					.copied()
+					.unwrap_or_default()
+					!= seat
+				{
+					seats.push((body.md.clone(), seat));
+				}
 			}
 		}
 		// A reply whose opening thoughts show (opened under their line, read

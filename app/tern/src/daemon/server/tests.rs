@@ -4180,6 +4180,91 @@ fn a_reopened_agent_block_resumes_its_chat_and_else_starts_afresh() {
 	assert_eq!(args(&daemon, 9), ["-c", "sleep 30"]);
 }
 
+/// An omp in a WSL pane comes back by the POSIX path it reported, typed at
+/// the prompt or in the pane's own command, and forks into a pane beside it.
+/// A stand-in `wsl.exe` logs its arguments and each line typed into it.
+#[cfg(unix)]
+#[test]
+fn an_omp_in_wsl_resumes_after_a_restart_and_forks() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	let run = tempfile::tempdir().expect("run dir");
+	let wsl = run.path().join("wsl.exe");
+	std::fs::write(
+		&wsl,
+		"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.log\"\nprintf '\\033]133;A\\a$ \
+		 \\033]133;B\\a'\nwhile read -r line; do printf '%s\\n' \"$line\" >> \"$0.log\"; done\n",
+	)
+	.expect("a stand-in");
+	std::fs::set_permissions(&wsl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+	let log = run.path().join("wsl.exe.log");
+	let logged = |line: &str| {
+		std::fs::read_to_string(&log).is_ok_and(|log| log.lines().any(|logged| logged == line))
+	};
+	let wsl = wsl.to_string_lossy().into_owned();
+	let file = "/home/me/s.jsonl";
+
+	let (wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(&run.path().join("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let shell = PaneState {
+		program: wsl.clone(),
+		cwd: run.path().to_string_lossy().into_owned(),
+		omp_session_file: Some(file.to_owned()),
+		command: Some(String::from("omp")),
+		cut_off: true,
+		cols: 80,
+		rows: 24,
+		..Daemon::snapshot_pane(7, &daemon.panes[&7], 0)
+	};
+	daemon.drop_pane(7);
+	let block = PaneState {
+		pane: 8,
+		args: profile::command_args(&wsl, "omp --session-id x"),
+		command: None,
+		cut_off: false,
+		..shell.clone()
+	};
+	daemon.restore_pane(shell, String::new());
+	daemon.restore_pane(block, String::new());
+	run_until(&mut daemon, &wakeup, &[], |_, _| {
+		logged(&format!("omp --resume '{file}'"))
+			&& logged(&format!("--shell-type login -- omp --session-id x --resume '{file}'"))
+	});
+
+	let window = join(&mut daemon, 1);
+	daemon.note(Note::Request(1, Request::Hello {
+		version:  wire::VERSION,
+		identity: None,
+		kind:     ClientKind::Window,
+		window:   String::new(),
+		fresh:    false,
+		every:    false,
+		native:   false,
+	}));
+	daemon.note(Note::Request(
+		1,
+		Request::Layout(String::from(
+			r#"{"spaces":[{"id":1,"name":"s"}],"space":1,"active":11,
+			"tabs":[{"id":11,"space":1,"name":null,"root":{"Leaf":7},"focus":7,"zoomed":false}],
+			"panes":[{"id":7,"cwd":"/","command":null}]}"#,
+		)),
+	));
+	heard(&window);
+	daemon.panes.get_mut(&7).expect("it runs").handles.handle = Some(Handle::Omp(file.to_owned()));
+	daemon.fork(
+		1,
+		1,
+		Ok(json::Fork {
+			block:   7,
+			dir:     json::Beside::default(),
+			tab:     false,
+			handoff: None,
+		}),
+	);
+	run_until(&mut daemon, &wakeup, &[], |_, _| logged(&format!("omp --fork '{file}'")));
+}
+
 /// The values window replies carry for `pane`, oldest first.
 #[cfg(unix)]
 fn values_of(replies: &[Reply], pane: u64) -> Vec<Arc<stencil_term::Values>> {
@@ -7064,20 +7149,13 @@ fn install_chat(dir: &Path) -> PathBuf {
 	session
 }
 
-/// A daemon with hibernation turned on, which is off by default.
-fn hibernating(socket: &Path, store: Store, notes: Notes) -> Daemon {
-	let mut daemon = Daemon::new(socket, store, notes);
-	daemon.defaults.hibernate.enabled = true;
-	daemon
-}
-
 /// A real terminal program displays a saved conversation, then waits
 /// for input. On resume it runs `command` instead.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn sleepy_daemon(dir: &Path, command: &str) -> (Wakeup, Daemon, Frames, PathBuf) {
 	let (wakeup, notes) = channel().expect("channel");
 	let store = Store::new(Some(dir.join("daemon.state")));
-	let mut daemon = hibernating(&dir.join("daemon.sock"), store, notes);
+	let mut daemon = Daemon::new(&dir.join("daemon.sock"), store, notes);
 	let session = install_chat(dir);
 	std::fs::write(
 		dir.join("chat.sh"),
@@ -7498,7 +7576,7 @@ fn a_pane_nothing_resumes_stays_awake_and_a_pinned_one_never_idles_to_sleep() {
 	let dir = tempfile::tempdir().expect("tmp");
 	let (_wakeup, notes) = channel().expect("channel");
 	let store = Store::new(Some(dir.path().join("daemon.state")));
-	let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+	let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 	fed_pane(&mut daemon, 7, "");
 	let _window = hello_at(&mut daemon, 1, wire::VERSION);
 	daemon.note(Note::Request(1, Request::Hibernate { id: 1, pane: 7 }));
@@ -7622,7 +7700,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		let _window = hello_at(&mut daemon, 1, wire::VERSION);
 		daemon.request(1, Request::Spawn(shell(dir.path(), &["-c", "exec /bin/cat"])));
 		let pid = daemon.panes[&7].term.child_pid().unwrap();
@@ -7640,7 +7718,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		let _window = hello_at(&mut daemon, 1, wire::VERSION);
 		daemon.request(1, Request::Spawn(shell(dir.path(), &["-c", "exec /bin/cat"])));
 		let pid = daemon.panes[&7].term.child_pid().unwrap();
@@ -7665,7 +7743,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		fed_pane(&mut daemon, 7, "");
 		let mut saved = Daemon::snapshot_pane(7, &daemon.panes[&7], 0);
 		daemon.drop_pane(7);
@@ -7706,7 +7784,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (_wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		fed_pane(&mut daemon, 7, QUICK_WINDOW);
 		for manual in [false, true] {
 			assert_eq!(
@@ -7792,8 +7870,8 @@ mod hibernation {
 		}
 	}
 
-	/// Off, its default, hibernation leaves every pane awake: windows hear
-	/// none can sleep and a request is refused saying why; on, it can again.
+	/// Off, hibernation leaves every pane awake: windows hear none can sleep
+	/// and a request is refused saying why; on, it can again.
 	#[test]
 	fn hibernation_off_refuses_sleep_and_windows_hear_it() {
 		let dir = tempfile::tempdir().unwrap();
@@ -7973,7 +8051,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		let window = hello_at(&mut daemon, 1, wire::VERSION);
 		daemon.request(1, Request::Spawn(shell(dir.path(), &["-c", "sleep 60 & sleep 60; wait"])));
 		let root = daemon.panes[&7].term.child_pid().unwrap();
@@ -8079,7 +8157,7 @@ mod hibernation {
 	fn failed_plugin_restart_retires_the_block_in_every_viewer() {
 		let dir = tempfile::tempdir().unwrap();
 		let (_wakeup, notes) = channel().unwrap();
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), Store::new(None), notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), Store::new(None), notes);
 		fed_pane(&mut daemon, 7, "");
 		let launch = PluginLaunch { kind: "removed.block".into(), ..PluginLaunch::default() };
 		daemon.panes.get_mut(&7).unwrap().plugin = Some(launch.clone());
@@ -8111,7 +8189,7 @@ mod hibernation {
 	fn a_program_started_again_after_a_failed_block_restart_is_numbered_on() {
 		let dir = tempfile::tempdir().unwrap();
 		let (_wakeup, notes) = channel().unwrap();
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), Store::new(None), notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), Store::new(None), notes);
 		fed_pane(&mut daemon, 7, "");
 		let launch = PluginLaunch { kind: "removed.block".into(), ..PluginLaunch::default() };
 		daemon.panes.get_mut(&7).unwrap().plugin = Some(launch.clone());
@@ -8140,7 +8218,7 @@ mod hibernation {
 	fn a_window_away_during_a_restart_takes_the_new_programs_screen() {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), Store::new(None), notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), Store::new(None), notes);
 		let epoch = daemon.epoch;
 		fed_pane(&mut daemon, 7, "");
 		let away = hello_at(&mut daemon, 1, wire::VERSION);
@@ -8175,7 +8253,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		let window = hello_at(&mut daemon, 1, wire::VERSION);
 		install_chat(dir.path());
 		daemon.request(1, Request::Spawn(shell(dir.path(), &["-i"])));
@@ -8294,7 +8372,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		let _window = hello_at(&mut daemon, 1, wire::VERSION);
 		// bash takes the integration whatever the home holds; zsh only when
 		// the home has startup files to keep (a CI runner's has none).
@@ -8342,7 +8420,7 @@ mod hibernation {
 			let dir = tempfile::tempdir().unwrap();
 			let (wakeup, notes) = channel().unwrap();
 			let store = Store::new(Some(dir.path().join("daemon.state")));
-			let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+			let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 			let _window = hello_at(&mut daemon, 1, wire::VERSION);
 			let mut spawn = shell(dir.path(), &[]);
 			spawn.program = "/bin/bash".into();
@@ -8403,7 +8481,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		let _window = hello_at(&mut daemon, 1, wire::VERSION);
 		daemon.request(1, Request::Spawn(shell(dir.path(), &["-i"])));
 		assert!(!daemon.panes[&7].term.integrated());
@@ -8653,7 +8731,7 @@ mod hibernation {
 		let packed = daemon.pack(-1, -1).unwrap();
 		let (_, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut next = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut next = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		next.take_over(packed.handoff);
 		assert_eq!(next.panes[&7].frozen().unwrap().meta.snapshot, snapshot);
 		let screen = next.cold_screen(7, true, true).unwrap();
@@ -8682,7 +8760,7 @@ mod hibernation {
 		drop(wakeup);
 		let (_, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut next = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut next = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		next.restore(state);
 		assert!(next.panes[&7].keep_awake && next.panes[&7].sleep.is_awake());
 		assert!(next.sleep_blocker(7, false).is_some());
@@ -8837,7 +8915,7 @@ mod hibernation {
 		let dir = tempfile::tempdir().unwrap();
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
-		let mut daemon = hibernating(&dir.path().join("daemon.sock"), store, notes);
+		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
 		let _w1 = join(&mut daemon, 1);
 		daemon.note(Note::Request(1, Request::Hello {
 			version:  wire::VERSION,

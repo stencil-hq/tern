@@ -18,7 +18,7 @@ use std::{borrow::Cow, io};
 
 use serde_json::Value;
 
-use crate::graphics::MAX_DATA_SZ;
+use crate::{graphics::MAX_DATA_SZ, pb::term as pb};
 
 /// The APC prefix of every TSP message (after `ESC _`).
 pub(crate) const PREFIX: &[u8] = b"tsp;";
@@ -495,6 +495,44 @@ impl Reassembler {
 	/// away).
 	pub(crate) fn reset(&mut self) {
 		self.pending = None;
+	}
+
+	/// Drops a sequence of what a screen's outline passes over; one that opens
+	/// or closes a surface, or asks, goes on.
+	pub(crate) fn outline(&mut self) {
+		self
+			.pending
+			.take_if(|pending| !matches!(pending.verb.as_str(), "q" | "o" | "x"));
+	}
+
+	/// The sequence in progress, for a mirror that gets the rest of it
+	/// ([`Self::restore`]).
+	pub(crate) fn save(&self) -> Option<pb::SurfaceChunks> {
+		self.pending.as_ref().map(|pending| pb::SurfaceChunks {
+			verb:   pending.verb.clone(),
+			chunk:  pending.chunk.clone(),
+			params: pending
+				.params
+				.iter()
+				.map(|(name, value)| pb::SurfaceParam { name: name.clone(), value: value.clone() })
+				.collect(),
+			body:   pending.body.clone(),
+		})
+	}
+
+	/// Goes on with the sequence another reassembler had in progress
+	/// ([`Self::save`]).
+	pub(crate) fn restore(&mut self, saved: pb::SurfaceChunks) {
+		self.pending = Some(Pending {
+			verb:   saved.verb,
+			chunk:  saved.chunk,
+			params: saved
+				.params
+				.into_iter()
+				.map(|p| (p.name, p.value))
+				.collect(),
+			body:   saved.body,
+		});
 	}
 }
 

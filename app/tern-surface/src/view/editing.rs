@@ -186,6 +186,18 @@ impl View {
 			.any(|kind| st.nodes.of_kind(kind).any(kinds::editor::unsent))
 	}
 
+	/// Whether dropping the view would lose input: an editor holds some its
+	/// program does not have, or some for the program waits to be taken
+	/// ([`View::take`]). What the program has comes back with its document,
+	/// so an empty composer, or text the program shows, holds nothing.
+	pub fn holds_input(&self) -> bool {
+		let st = self.st.borrow();
+		[Kind::Editor, Kind::Input]
+			.into_iter()
+			.any(|kind| st.nodes.of_kind(kind).any(kinds::editor::holds_input))
+			|| st.out.iter().any(Output::is_input)
+	}
+
 	/// The host wrote `sent` to the program at the focused editor's caret
 	/// ([`kinds::editor::sent`]): the typing draws at the caret at once, and
 	/// native editing and [`View::host_text`] work on what its text and caret

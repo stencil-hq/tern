@@ -738,6 +738,10 @@ pub(super) fn hold(app: &mut Tern, id: u64) -> Hold {
 	if pane.starting_chat() {
 		return Hold::All;
 	}
+	// The chat's composer comes with its screen ([`Session::keep_whole`]).
+	if pane.outlined() && pane.chat_surface() {
+		return Hold::All;
+	}
 	// Only a launching agent asks its composer: `unsendable` reads the
 	// surface document, which no other pane need pay for every publish.
 	if !pane.agent.launching {

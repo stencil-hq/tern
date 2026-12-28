@@ -1109,6 +1109,10 @@ impl Views {
 		cx: &Cx,
 		pane: &PaneCx<'_>,
 	) -> bool {
+		// Its documents are on their way ([`Session::outline_pane`]).
+		if term.screen().is_outline() {
+			return false;
+		}
 		// The link to a remote program is lost: its fields keep what is typed
 		// as drafts until it is back ([`View::set_offline`]).
 		let offline = term.input_held();
@@ -2105,9 +2109,14 @@ impl Views {
 		self.mounted.is_empty()
 	}
 
-	/// Whether a view's composer holds text ([`tern_surface::View::has_draft`]).
-	pub fn has_draft(&self, ui: &Document) -> bool {
-		self.mounted.iter().any(|m| m.view.has_draft(ui))
+	/// Whether a view holds input its program does not have
+	/// ([`tern_surface::View::holds_input`]), or some it gave waits here: a
+	/// Send for the link to be back, or what a hidden capture set aside.
+	pub fn holds_input(&self) -> bool {
+		self
+			.mounted
+			.iter()
+			.any(|m| m.send.is_some() || m.view.holds_input() || m.held.iter().any(Output::is_input))
 	}
 
 	/// Lets go of the pictures the views keep after they scrolled out of
@@ -2968,11 +2977,17 @@ pub fn tick(
 /// The pane went out of sight (another tab): its views catch up on what
 /// arrives meanwhile in the frame that shows them again, settled
 /// ([`View::away`]); its live surface's program hears it once
-/// (`visible:false`); the next draw reports it shown.
-pub fn hide(views: &mut Views, term: &mut Terminal) {
+/// (`visible:false`); the next draw reports it shown. Edits on their way as
+/// the link to the program is lost, at `now`, stay as drafts
+/// ([`View::set_offline`]), also when that comes after.
+pub fn hide(views: &mut Views, term: &mut Terminal, now: f64) {
 	views.request_fit();
+	let lost = term.input_held();
 	for m in &mut views.mounted {
 		m.view.away();
+		if lost {
+			m.view.set_offline(true, now);
+		}
 	}
 	// A pane this window owns visibility for draws no frames while hidden:
 	// mark its screen hidden immediately so any unacked frames already applied
