@@ -212,7 +212,9 @@ pub struct TabRow {
 	pub labels: Vec<String>,
 	/// The open, unnamed tab of a split whose panes wear their headers
 	/// (Preferences › Panes): the headers name its panes, so the strip
-	/// keeps its icons and drops the title rather than say one twice.
+	/// keeps its icons and drops the title rather than say one twice,
+	/// unless [`Settings::split_tab_titles`](crate::settings::Settings)
+	/// keeps it.
 	pub headed: bool,
 	/// Where tabs are text alone ([`Layout::tab_icons`]): its blocks
 	/// (leaves and `PiPs`) whose icons lead the title, the others in
@@ -362,6 +364,7 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64], painted: &[(u64, NodeId)]) ->
 			let on = i == s.nav.active;
 			let headed = on
 				&& !named
+				&& !s.settings.split_tab_titles
 				&& t.root.leaves().len() > 1
 				&& s.settings.pane_headers.shows(t.laid().len() > 1);
 			let title = name.unwrap_or_else(|| {
@@ -2557,6 +2560,29 @@ mod tests {
 			"the Tab stop moves with the selection"
 		);
 		assert_eq!(stop(&app, roots[left]).as_deref(), Some("-1"));
+	}
+
+	/// The headers of a split's panes name them, so its open tab drops its
+	/// title unless the setting keeps it.
+	#[test]
+	fn an_open_split_tab_shows_its_title_beside_pane_headers_when_asked() {
+		use crate::settings::PaneHeaders;
+
+		let shown = |split_tab_titles: bool| {
+			let settings =
+				Settings { pane_headers: PaneHeaders::Always, split_tab_titles, ..Settings::default() };
+			let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+			app.ui.set_viewport(1200.0, 700.0, 1.0);
+			app.session.new_tab();
+			app.session.split(crate::layout::Axis::Row);
+			app.render();
+			app.ui.update(1000.0);
+			let titles = app.ui.query_all("#tabbar .tt.on .nm").expect("a selector");
+			assert_eq!(titles.len(), 1, "one tab is open");
+			app.ui.rect(titles[0]).raw().w > 0.0
+		};
+		assert!(!shown(false), "the headers alone name the panes");
+		assert!(shown(true), "the tab keeps its title");
 	}
 
 	/// Selecting a tab the strip shows only part of scrolls the strip to it

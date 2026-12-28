@@ -775,6 +775,10 @@ pub struct Settings {
 	pub system_traffic_lights:   bool = true,
 	/// When panes wear their headers.
 	pub pane_headers:            PaneHeaders,
+	/// The open tab of a split keeps its title while its panes wear their
+	/// headers; off, the default, the headers alone name the panes
+	/// (`view::tabbar`).
+	pub split_tab_titles:        bool,
 	/// How far panes without focus recede under a wash (`.tn-pane.dim`,
 	/// `stage.css`) while a split or a focused picture-in-picture shares the
 	/// window, 0–[`MAX_DIM`] %: the share of contrast their text gives up;

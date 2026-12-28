@@ -110,9 +110,10 @@ impl<'de> Deserialize<'de> for Layout {
 /// ([`Settings::widgets`](super::Settings::widgets)), which is then their one
 /// home; nothing is said twice. So with the title: the open tab of a split
 /// whose panes wear headers keeps its icons and drops its title (the
-/// strip's `TabRow::headed`), and a lone pane's header drops its title
-/// for its tab's. Automation names it by its word
-/// (`pane-headers never|split|always`).
+/// strip's `TabRow::headed`) unless
+/// [`Settings::split_tab_titles`](super::Settings::split_tab_titles) keeps
+/// it, and a lone pane's header drops its title for its tab's. Automation names
+/// it by its word (`pane-headers never|split|always`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Grammar)]
 pub enum PaneHeaders {
 	/// Never, the default: the tab names what runs, the veil marks the
