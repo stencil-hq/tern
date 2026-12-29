@@ -279,7 +279,7 @@ impl Page {
 		// one the view waits for (Windows: no frame says, see
 		// [`Inner::committed`]).
 		#[cfg(target_os = "macos")]
-		inner.frames.committed(Instant::now());
+		inner.wait_for_paint(false);
 		#[cfg(target_os = "linux")]
 		inner.painting.set(true);
 		let page = Self::take_up(inner, view);
@@ -356,7 +356,7 @@ impl Page {
 	/// Loads `url`.
 	pub fn load(&self, url: &str) {
 		#[cfg(target_os = "macos")]
-		self.inner.offstage.invalidate();
+		self.inner.start_load();
 		{
 			let mut seen = self.inner.seen.borrow_mut();
 			url.clone_into(&mut seen.asked);
@@ -369,7 +369,7 @@ impl Page {
 	pub fn go(&self, nav: WebNav) {
 		if nav != WebNav::Stop {
 			#[cfg(target_os = "macos")]
-			self.inner.offstage.invalidate();
+			self.inner.start_load();
 			self.inner.seen.borrow_mut().failed = false;
 		}
 		let go = match nav {
@@ -393,6 +393,10 @@ impl Page {
 		#[cfg(target_os = "macos")]
 		if self.inner.offstage.defer_visibility(visible) {
 			return;
+		}
+		#[cfg(target_os = "macos")]
+		if !visible {
+			self.inner.drop_visible_still();
 		}
 		self.inner.show(visible);
 	}
@@ -861,6 +865,7 @@ impl Inner {
 		#[cfg(target_os = "macos")]
 		match event {
 			WebViewEvent::Url(_) => self.offstage.invalidate(),
+			WebViewEvent::Progress(progress) => self.load_progress(*progress),
 			WebViewEvent::Gone(_) | WebViewEvent::Failed(_) => self.drop_still(),
 			_ => {},
 		}
@@ -1028,10 +1033,12 @@ impl Inner {
 	/// hears it at the commit. The initial `about:blank` paints nothing.
 	fn committed(&self, url: String) {
 		#[cfg(target_os = "macos")]
-		self.offstage.invalidate();
+		{
+			self.offstage.invalidate();
+			self.wait_for_paint(url == "about:blank");
+		}
+		#[cfg(not(target_os = "macos"))]
 		if url != "about:blank" {
-			#[cfg(target_os = "macos")]
-			self.frames.committed(Instant::now());
 			#[cfg(target_os = "linux")]
 			self.painting.set(true);
 			#[cfg(windows)]
@@ -1052,7 +1059,12 @@ impl Inner {
 		}
 		self.host.showing(shown);
 		#[cfg(target_os = "macos")]
-		self.frames.set_shown(shown);
+		{
+			self.frames.set_shown(shown);
+			if !shown {
+				self.offstage.forget_early_frame();
+			}
+		}
 		if shown {
 			self.present();
 		} else {
@@ -1175,7 +1187,7 @@ impl Inner {
 			#[cfg(target_os = "linux")]
 			let flags = shm::FLAG_FRAMEBUFFER | shm::FLAG_INPUT | shm::FLAG_AUDIO;
 
-			let (heard, wake) = self.host.shm_waker();
+			let (heard, wake) = self.host.waker();
 			match shm::ShmArena::create(block, flags, self.host.target_fps(), heard, wake) {
 				Ok(arena) => {
 					to["shm"] = arena.spec();
@@ -1276,11 +1288,8 @@ impl Inner {
 						},
 					}
 					#[cfg(target_os = "macos")]
-					if shows
-						&& let Some(block) = self.block()
-						&& self.frames.painted(block as u32, Instant::now())
-					{
-						self.painted();
+					if shows && let Some(block) = self.block() {
+						self.frame_shown(block as u32, Instant::now());
 					}
 					#[cfg(target_os = "linux")]
 					if self.painting.replace(false) {
@@ -1330,16 +1339,9 @@ impl Inner {
 			height,
 			surface: CFRetained::as_ptr(&surface.0).as_ptr().cast(),
 		}));
-		if shows && self.frames.painted(block as u32, at) {
-			self.painted();
+		if shows {
+			self.frame_shown(block as u32, at);
 		}
-	}
-
-	/// The first frame of the page's last committed navigation is on
-	/// screen.
-	#[cfg(target_os = "macos")]
-	pub(super) fn painted(&self) {
-		self.report(WebViewEvent::Painted);
 	}
 
 	/// The page's presentation ended: its buffers are gone.

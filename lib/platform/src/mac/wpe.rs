@@ -2470,14 +2470,15 @@ impl Views {
 	/// Reports a still of web view `id`'s frame ([`WebViewEvent::Snapshot`]),
 	/// or that there is none ([`WebViewEvent::SnapshotFailed`]): before the
 	/// first frame, and until the next one after a hosted page was offstage.
-	/// Offstage a hosted page draws a fresh frame on demand instead.
+	/// A hosted page waits for the first frame of a navigation or, offstage,
+	/// draws a fresh frame on demand.
 	pub fn snapshot(&self, id: WebViewId) {
 		let Some(entry) = self.entry(id) else {
 			return;
 		};
-		if let Some(Page::Agent(page)) = entry.web.page.borrow().as_ref()
-			&& page.snapshot_offstage()
-		{
+		if let Some(Page::Agent(page)) = entry.web.page.borrow().as_ref() {
+			let web = Rc::downgrade(&entry.web);
+			page.snapshot(move || web.upgrade()?.present.borrow().snapshot());
 			return;
 		}
 		let still = entry.web.present.borrow().snapshot();

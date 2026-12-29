@@ -176,10 +176,14 @@ impl Externals {
 			return true;
 		}
 		let device = self.device.clone();
-		stencil_thread::pool(stencil_thread::Qos::Utility).spawn(move || {
+		if let Err(error) = stencil_thread::blocking::run(stencil_thread::Qos::Utility, move || {
 			device.finish_background();
 			wake();
-		});
+		}) {
+			self.waiting = None;
+			tracing::debug!(%error, "cannot start the GPU image retirement wait");
+			return false;
+		}
 		true
 	}
 

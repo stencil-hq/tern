@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- On macOS, the tab overview could show the previous page after a browser script navigated
+
 ## 1.0.6
 
 ### Added
