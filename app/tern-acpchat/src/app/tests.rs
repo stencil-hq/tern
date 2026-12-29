@@ -2848,3 +2848,137 @@ fn agy_quota_never_runs_the_command_for_old_clients_or_when_acp_can_answer() {
 	}
 	assert!(crate::agy::quota::supports("1.6.1"));
 }
+
+#[cfg(unix)]
+#[test]
+fn restart_card_reinstalls_missing_adapter_starts_replacement_and_reopens_session() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	let mut chat = Chat::opening();
+	chat.app.session.id = Some(acp::SessionId::new("s1"));
+	chat.app.agent.client = None;
+	chat.app.launch.agent.id = "codex".to_owned();
+	chat.app.launch.agent.launch = Via::Npm {
+		package: "@scope/agent-acp".to_owned(),
+		version: "2.13.0".to_owned(),
+		cli_env: "AGENT_PATH",
+	};
+
+	let bin_dir = chat.app.launch.cwd.join("bin");
+	std::fs::create_dir_all(&bin_dir).unwrap();
+	let exe = std::env::current_exe().expect("this test binary");
+	let write_exec = |name: &str, body: &str| {
+		let path = bin_dir.join(name);
+		std::fs::write(&path, body).unwrap();
+		std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+	};
+	// Fake `node` asserts the adapter script exists on disk, then execs the
+	// scripted test agent so the chat can initialize and reopen session `s1`.
+	write_exec(
+		"node",
+		&format!(
+			"#!/bin/sh\n[ -f \"$1\" ] || exit 1\n{SILENT_AGENT}=1 exec '{}' --exact \
+			 app::tests::silent_agent_main --nocapture\n",
+			exe.display()
+		),
+	);
+	write_exec(
+		"npm",
+		concat!(
+			"#!/bin/sh\n",
+			"set -eu\n",
+			"prefix=\"\"\n",
+			"while [ $# -gt 0 ]; do\n",
+			"  case \"$1\" in\n",
+			"    --prefix) prefix=\"$2\"; shift 2 ;;\n",
+			"    *) shift ;;\n",
+			"  esac\n",
+			"done\n",
+			"pkg=\"$prefix/node_modules/@scope/agent-acp\"\n",
+			"mkdir -p \"$pkg/dist\"\n",
+			"printf '{\"name\":\"@scope/agent-acp\",\"bin\":\"./dist/index.js\"}' > \
+			 \"$pkg/package.json\"\n",
+			"printf '// ok\\n' > \"$pkg/dist/index.js\"\n",
+		),
+	);
+	chat.app.launch.path =
+		std::env::join_paths([bin_dir.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+
+	let agent_dir = chat.app.launch.dirs.agents.join("codex");
+	std::fs::create_dir_all(&agent_dir).unwrap();
+	std::fs::write(
+		agent_dir.join("installed.json"),
+		r#"{"version":"2.13.0","runner":"node","bin":"node_modules/@scope/agent-acp/dist/index.js"}"#,
+	)
+	.unwrap();
+
+	// Simulate the adapter exiting with a missing entry point, rendering the
+	// real Restart card, then drive the Restart button through TSP.
+	chat.app.event(&mut chat.ui, Event::Closed {
+		status: Some(std::os::unix::process::ExitStatusExt::from_raw(1 << 8)),
+		stderr: vec!["MODULE_NOT_FOUND".to_owned()],
+	});
+	assert!(chat.app.agent.client.is_none());
+
+	let error_id = chat
+		.app
+		.transcript
+		.items()
+		.iter()
+		.rev()
+		.find_map(|item| matches!(item.entry, crate::model::Entry::Error { .. }).then_some(item.id))
+		.expect("exit card should be pushed");
+	let restart_id = format!("main.e{error_id}.actions.restart");
+	chat.act(&restart_id, "restart", Value::Null);
+	assert!(chat.app.agent.install.is_some());
+	let setup = chat.app.agent.setup;
+	// A duplicate Restart click while the install is running must be ignored.
+	chat.act(&restart_id, "restart", Value::Null);
+	assert_eq!(chat.app.agent.setup, setup);
+
+	// Drain until the installer finishes and spawns the replacement adapter.
+	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+	while chat.app.agent.install.is_some() {
+		assert!(std::time::Instant::now() < deadline, "timed out waiting for adapter reinstall");
+		chat.app.drain_install();
+		if chat.app.agent.install.is_some() {
+			std::thread::sleep(std::time::Duration::from_millis(20));
+		}
+	}
+
+	let wait_sent = |chat: &Chat, count: usize| -> Vec<Value> {
+		let client = chat
+			.app
+			.agent
+			.client
+			.as_ref()
+			.expect("replacement adapter should spawn after reinstall");
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+		loop {
+			let sent: Vec<Value> = client
+				.traffic_since(0)
+				.0
+				.into_iter()
+				.filter(|m| m.direction == traffic::Direction::Out)
+				.map(|m| serde_json::from_str(&m.json).expect("a JSON message"))
+				.collect();
+			if sent.len() >= count {
+				return sent;
+			}
+			assert!(std::time::Instant::now() < deadline, "only {sent:?} went out");
+			std::thread::sleep(std::time::Duration::from_millis(10));
+		}
+	};
+
+	let init_sent = wait_sent(&chat, 1);
+	assert_eq!(init_sent[0]["method"], "initialize");
+
+	// Answering initialize reopens the prior session `s1`.
+	chat.reply(
+		|p| matches!(p, Pending::Initialize),
+		Ok(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}})),
+	);
+	let reopened = wait_sent(&chat, 2);
+	assert_eq!(reopened[1]["method"], "session/load");
+	assert_eq!(reopened[1]["params"]["sessionId"], "s1");
+}

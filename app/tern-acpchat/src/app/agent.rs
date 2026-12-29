@@ -190,6 +190,9 @@ impl App {
 	/// Installs the adapter on a thread when it's missing or outdated, else
 	/// spawns the agent.
 	pub(super) fn install_or_spawn(&mut self) {
+		if self.agent.install.is_some() {
+			return;
+		}
 		let agent = &self.launch.agent;
 		let Some(target) = self.install_target() else {
 			return self.spawn();
@@ -218,6 +221,7 @@ impl App {
 				err.to_string(),
 				vec![CardAction::RetryInstall],
 			);
+			self.screen.dirty = true;
 			return;
 		}
 		self.agent.install = Some(rx);
@@ -227,6 +231,7 @@ impl App {
 			output: Vec::new(),
 			state:  SetupState::Running,
 		}));
+		self.screen.dirty = true;
 	}
 
 	/// Folds the install thread's reports in.
@@ -381,7 +386,8 @@ impl App {
 		self.requests.issue(client, request);
 	}
 
-	/// Respawns the agent and reopens the session it had.
+	/// Respawns the agent (reinstalling its adapter first if missing) and
+	/// reopens the session it had.
 	pub(super) fn restart(&mut self) {
 		self.launch.start = self
 			.session
@@ -389,7 +395,7 @@ impl App {
 			.take()
 			.map_or(Start::New, |id| Start::Resume(id.0.to_string()));
 		self.agent.init = None;
-		self.spawn();
+		self.install_or_spawn();
 	}
 
 	/// Leaves: the progress ring, the program status and paste reports off,

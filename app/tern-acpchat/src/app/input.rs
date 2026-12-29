@@ -358,7 +358,9 @@ impl App {
 		match action {
 			CardAction::RetryInstall => self.install_or_spawn(),
 			CardAction::Passthrough => self.leave.exit = Some(Exit::Passthrough),
-			CardAction::Restart if self.agent.client.is_none() => self.restart(),
+			CardAction::Restart if self.agent.client.is_none() && self.agent.install.is_none() => {
+				self.restart();
+			},
 			CardAction::Restart => {},
 			CardAction::SignIn => self.open_auth(),
 		}
