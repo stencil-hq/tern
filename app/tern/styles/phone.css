@@ -630,8 +630,10 @@
 			/* Keep the session heading in view when revealing its first tab. */
 			--dw-heading: 44px;
 			scroll-padding-top: var(--dw-heading);
-			/* the list runs under the home indicator, its end scrolling clear */
+			/* the list runs under the home indicator, its end and a revealed tab
+			   scrolling clear */
 			padding: 8px 0 calc(var(--tn-home) + 12px);
+			scroll-padding-bottom: calc(var(--tn-home) + 12px);
 			overflow-y: auto;
 			scrollbar-width: none;
 			&[hidden] {
@@ -639,8 +641,8 @@
 			}
 		}
 
-		/* every session on the host, the current one first: its head, then its
-	   tabs */
+		/* every session on the host, the current one first or by name: its head,
+	   then its tabs */
 		.dw-spaces {
 			display: flex;
 			flex-direction: column;

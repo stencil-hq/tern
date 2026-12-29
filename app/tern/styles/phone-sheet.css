@@ -248,7 +248,8 @@
 		--ps-foot-height: calc(var(--ps-foot-pad) + 62px);
 		--ps-body-pad: calc(var(--ps-foot-height) + 12px);
 	}
-	.ps-page[hidden] {
+	.ps-page[hidden],
+	.ps-row[hidden] {
 		display: none;
 	}
 

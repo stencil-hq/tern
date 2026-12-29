@@ -1090,6 +1090,9 @@ pub struct Settings {
 	/// Initial size multiplier of the parked panes' pile in new windows
 	/// ([`PARK_PILE_SIZE_RANGE`]), relative to the stage's default pile size.
 	pub park_pile_size:          f32 = 1.0,
+	/// The phone drawer lists sessions by name instead of the current one
+	/// first (Sort by name in a session's actions there, `view::phone`).
+	pub phone_sessions_by_name:  bool,
 	/// Shape edges are anti-aliased; off draws them hard (MSAA still
 	/// smooths them).
 	pub antialias:               bool = true,

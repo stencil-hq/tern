@@ -825,6 +825,75 @@ fn a_phone_filter_owns_its_whole_row_and_stays_above_the_sheet_footer() {
 	assert_eq!(value(&mut session, ".sqp-vin"), "12");
 }
 
+/// The names of the drawer's sessions, top to bottom.
+fn drawer_sessions(session: &mut Session<Tern>) -> Vec<String> {
+	let ui = &session.app().ui;
+	let names = ui.query_all(".dw-space .dw-sn .lbl").unwrap();
+	names.iter().map(|&n| ui.text_content(n)).collect()
+}
+
+#[test]
+fn the_drawer_sorted_by_name_keeps_its_order_and_reveals_the_current_session() {
+	let dir = tempfile::tempdir().expect("shots");
+	let mut session = phone(&dir);
+	run(&mut session, "size 390 550 2");
+	run(&mut session, "home-indicator 34");
+	run(&mut session, "session rename Gamma");
+	for name in ["나무", "beta", "가방", "Alpha"] {
+		run(&mut session, &format!("session new {name}"));
+		run(&mut session, "ready");
+	}
+	let toggle = |session: &mut Session<Tern>| {
+		run(session, "click .ph-menu");
+		run(session, "wait 600");
+		tap(session, ".dw-space.on .dw-smore");
+		run(session, "wait 600");
+		tap(session, ".pw-space .ps-group:nth-child(2) .ps-row[role=switch]");
+		run(session, "wait 600");
+		let ui = &session.app().ui;
+		let moves = ui
+			.query_all(".pw-space .ps-group:nth-child(2) .ps-row:not([role=switch])")
+			.unwrap();
+		let shown = moves
+			.iter()
+			.filter(|&&n| ui.rect_now(n).raw().h > 0.0)
+			.count();
+		tap(session, ".pw-space .ps-done");
+		run(session, "wait 600");
+		shown
+	};
+	assert_eq!(toggle(&mut session), 0, "names order the list, not Move up and Move down");
+	assert!(session.app().session.settings.phone_sessions_by_name);
+
+	let sorted = ["Alpha", "beta", "Gamma", "가방", "나무"];
+	for name in ["나무", "Alpha", "Gamma"] {
+		run(&mut session, &format!("session switch {name}"));
+		run(&mut session, "tab new");
+		run(&mut session, "ready");
+		run(&mut session, "click .ph-menu");
+		run(&mut session, "wait 600");
+		assert_eq!(drawer_sessions(&mut session), sorted, "{name} is current");
+		let ui = &session.app().ui;
+		let list = ui
+			.rect_now(ui.get_element_by_id("tn-dw-nav").unwrap())
+			.raw();
+		for selector in [".dw-space.on .dw-sh", ".dw-tab.on"] {
+			let row = ui.rect_now(ui.query_all(selector).unwrap()[0]).raw();
+			assert!(
+				row.y >= list.y && row.bottom() <= list.bottom() - 34.0,
+				"{name}: {selector} off screen: {row:?} in {list:?}"
+			);
+		}
+		run(&mut session, "key Escape");
+		run(&mut session, "wait 600");
+	}
+
+	assert_eq!(toggle(&mut session), 2, "Move up and Move down are back");
+	run(&mut session, "click .ph-menu");
+	run(&mut session, "wait 600");
+	assert_eq!(drawer_sessions(&mut session)[0], "Gamma", "the current session leads again");
+}
+
 #[test]
 fn the_drawer_reveals_a_session_that_moved_to_the_top() {
 	let dir = tempfile::tempdir().expect("shots");

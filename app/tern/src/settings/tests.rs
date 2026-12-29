@@ -679,6 +679,7 @@ fn local_state_migrates_without_moving_preferences_or_unknown_fields() {
 	let before = std::fs::read(&config).unwrap();
 	settings.tabs_width = None;
 	settings.file_tree.width = 352;
+	settings.phone_sessions_by_name = true;
 	write(dir.path(), settings.changes().unwrap()).unwrap();
 	assert_eq!(std::fs::read(&config).unwrap(), before);
 	assert_eq!(json(&state)["future"], 42);

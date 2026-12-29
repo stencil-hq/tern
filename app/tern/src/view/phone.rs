@@ -34,7 +34,8 @@
 //!   search ([`super::phone_search`], which takes the line over as a field) and
 //!   the cards toggle. Under it, the tabs that need you ([`mark`]: a failure, a
 //!   question, a bell, a finish) lead the list, tinted, out of their sessions
-//!   until seen; then the host's sessions, each heading its tabs (a press on
+//!   until seen; then the host's sessions, the current one first or all by name
+//!   (`Settings::phone_sessions_by_name`), each heading its tabs (a press on
 //!   its name folds it, `⋯` its actions, `+` a tab there): each tab its Deck
 //!   icon, title, what it runs or its directory and a status chip when
 //!   something in it needs you ([`mark`]), else, while it runs, how long (its
@@ -77,6 +78,7 @@
 //! still rides it.
 
 use serde_json::{Value, json};
+use stencil_files::sort::natural_cmp;
 #[cfg(native)]
 use stencil_harness::{CommandError, Settle};
 use stencil_i18n::tr;
@@ -322,10 +324,11 @@ struct Sheet {
 	/// Whether it offers Retry: a remote host whose link is stalled,
 	/// reconnecting or failed.
 	retry:  bool,
-	/// The tabs that need you ([`Mark::needs`]), the current session's first,
-	/// out of their sessions.
+	/// The tabs that need you ([`Mark::needs`]), out of their sessions, in
+	/// `spaces`' order.
 	top:    Vec<TabItem>,
-	/// The host's sessions, the current one first.
+	/// The host's sessions, the current one first, or by name
+	/// (`Settings::phone_sessions_by_name`).
 	spaces: Vec<Space>,
 	/// The current session's parked panes.
 	parked: usize,
@@ -1225,8 +1228,12 @@ fn sheet(app: &Tern) -> Sheet {
 				.collect(),
 		})
 		.collect();
-	// The current session first, the rest in switcher order.
-	spaces.sort_by_key(|sp| !sp.on);
+	if s.settings.phone_sessions_by_name {
+		spaces.sort_by(|a, b| natural_cmp(a.name.as_bytes(), b.name.as_bytes()));
+	} else {
+		// The current session first, the rest in switcher order.
+		spaces.sort_by_key(|sp| !sp.on);
+	}
 	let mut top = Vec::new();
 	for sp in &mut spaces {
 		for mut tab in sp
@@ -1824,15 +1831,18 @@ pub fn close(app: &mut Tern) {
 	stage::return_focus(app, prev);
 }
 
-/// Switching sessions reorders the list while the drawer is closed. Reveal
-/// the selected tab before the drawer slides in, never on a live refresh.
+/// The current session can be anywhere in the list, or move in it, while the
+/// drawer is closed. Reveal its head, then the selected tab, before the drawer
+/// slides in, never on a live refresh.
 fn reveal_tab(ui: &mut Document, root: NodeId) {
-	if let Some(&row) = ui
-		.query_all_in(root, ".dw-tab.on, .dw-tcard.on, .dw-space.on.folded .dw-sn")
-		.expect("drawer selection")
-		.first()
-	{
-		ui.scroll_into_view_within(row, root, stencil_ui::ScrollBlock::Nearest);
+	for selector in [".dw-space.on .dw-sh", ".dw-tab.on, .dw-tcard.on"] {
+		if let Some(&row) = ui
+			.query_all_in(root, selector)
+			.expect("drawer selection")
+			.first()
+		{
+			ui.scroll_into_view_within(row, root, stencil_ui::ScrollBlock::Nearest);
+		}
 	}
 }
 

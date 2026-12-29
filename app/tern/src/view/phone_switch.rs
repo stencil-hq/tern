@@ -8,6 +8,8 @@
 //! later alone ([`open_parked`]); a session head's `⋯` opens its actions
 //! ([`session_actions`]).
 
+use std::{cell::Cell, rc::Rc};
+
 use stencil_i18n::tr;
 use stencil_ui::{Document, EventKind, NodeId, Tag, ui};
 use tern_icons::Icon;
@@ -276,8 +278,8 @@ pub(super) fn patch_item(
 	);
 }
 
-/// Session `id`'s actions (its drawer head's `⋯`): rename, note, lock, move,
-/// close.
+/// Session `id`'s actions (its drawer head's `⋯`): rename, note, lock, the
+/// drawer's order (by name, else moved by hand), close.
 pub fn session_actions(app: &mut Tern, id: u64) {
 	let Some(space) = app.session.space_of(id) else {
 		return;
@@ -291,6 +293,7 @@ pub fn session_actions(app: &mut Tern, id: u64) {
 		.collect();
 	let at = ids.iter().position(|&s| s == id).unwrap_or(0);
 	let (first, last) = (at == 0, at + 1 == ids.len());
+	let by_name = app.session.settings.phone_sessions_by_name;
 	phone_sheet::open(
 		app,
 		Spec::new(name)
@@ -331,7 +334,23 @@ pub fn session_actions(app: &mut Tern, id: u64) {
 				})
 				.mount(ui, group);
 			let group = phone_sheet::group(ui, parts.page, &tr!("phone.switch.order"));
-			Row::new(tr!("phone.switch.move_up"))
+			// Moving a session shows nothing while names order the list.
+			let moves = Rc::new(Cell::new([NodeId::default(); 2]));
+			let rows = moves.clone();
+			Row::new(tr!("phone.switch.sort_by_name"))
+				.icon(Icon::Type)
+				.switch(by_name, move |doc, on| {
+					for row in rows.get() {
+						doc.set_attr(row, "hidden", on);
+					}
+					crate::view::defer(doc, move |app| {
+						app.session.settings.phone_sessions_by_name = on;
+						app.session.save_settings();
+						app.render();
+					});
+				})
+				.mount(ui, group);
+			let up = Row::new(tr!("phone.switch.move_up"))
 				.icon(Icon::ArrowUp)
 				.disabled(first)
 				.on_click(move |doc| {
@@ -342,7 +361,7 @@ pub fn session_actions(app: &mut Tern, id: u64) {
 					});
 				})
 				.mount(ui, group);
-			Row::new(tr!("phone.switch.move_down"))
+			let down = Row::new(tr!("phone.switch.move_down"))
 				.icon(Icon::ArrowDown)
 				.disabled(last)
 				.on_click(move |doc| {
@@ -353,6 +372,10 @@ pub fn session_actions(app: &mut Tern, id: u64) {
 					});
 				})
 				.mount(ui, group);
+			for row in [up, down] {
+				ui.set_attr(row, "hidden", by_name);
+			}
+			moves.set([up, down]);
 			let group = phone_sheet::group(ui, parts.page, &tr!("phone.switch.close"));
 			Row::new(tr!("phone.switch.close_session"))
 				.icon(Icon::X)

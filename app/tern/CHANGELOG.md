@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### iOS & Android
+
+- **Sort by name**: keep the phone drawer's sessions in alphabetical order, from any session's ⋯ menu
+
 ## 1.0.6
 
 ### Added

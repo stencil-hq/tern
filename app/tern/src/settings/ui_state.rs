@@ -33,6 +33,7 @@ const ROOT: &[&str] = &[
 	"inspector_width",
 	"park_pile",
 	"park_pile_size",
+	"phone_sessions_by_name",
 ];
 
 /// Fields of settings sections that are state.
