@@ -229,13 +229,15 @@ use super::*;
 /// middle of ([`SURFACE_CHUNKS_LEVEL`]).
 /// 104: git sessions name the github.com repository of a directory's
 /// checkout (`daemon::git::GitRequest::GitHub`, [`GITHUB_REPO_LEVEL`]).
+/// 105: a window tells a hosted Carly what its user calls her
+/// (`tern_carly::remote::Open::name`, `tern_carly::remote::Request::SetName`).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 104;
+pub const VERSION: u32 = 105;
 
 /// The first level whose daemons name the github.com repository of a
 /// directory's checkout (`daemon::git::GitRequest::GitHub`).

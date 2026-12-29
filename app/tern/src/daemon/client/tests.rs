@@ -864,12 +864,14 @@ fn a_reattach_opens_the_hosted_carly_again_after_what_was_seen() {
 		take:      true,
 		seen:      None,
 		model:     String::from("@smol"),
+		name:      String::new(),
 		host:      tern_carly::prompt::Host::default(),
 		tools:     Vec::new(),
 		heartbeat: None,
 	};
 	session.agent(CarlyRequest::Open(open.clone()));
 	session.agent(CarlyRequest::SetModel(String::from("@Carly")));
+	session.agent(CarlyRequest::SetName(String::from("Ada")));
 	shared.apply(reply(events(1)));
 	shared.apply(reply(events(2)));
 	shared.apply(reply(events(2)));
@@ -881,7 +883,13 @@ fn a_reattach_opens_the_hosted_carly_again_after_what_was_seen() {
 	let Some(Request::Omp { json, .. }) = moved.lock().first().cloned() else {
 		panic!("no open sent again");
 	};
-	let again = Open { take: false, seen: Some(2), model: String::from("@Carly"), ..open };
+	let again = Open {
+		take: false,
+		seen: Some(2),
+		model: String::from("@Carly"),
+		name: String::from("Ada"),
+		..open
+	};
 	assert_eq!(
 		serde_json::from_str::<OmpRequest>(&json).unwrap(),
 		OmpRequest::Agent(CarlyRequest::Open(again))

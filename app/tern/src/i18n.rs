@@ -1,29 +1,49 @@
 //! Tern's compiled translations and startup language selection.
+//!
+//! Messages name the assistant "Carly"; [`t`] and [`tf`] hand them out under
+//! the name the user gave her ([`tern_carly::name`]).
 
-use stencil_i18n::LanguagePref;
+use std::borrow::Cow;
 
-stencil_i18n::catalog! {
-	domain: "stencil-tern",
-	files: [
-		"locales/core.toml",
-		"locales/prefs.toml",
-		"locales/stage.toml",
-		"locales/phone.toml",
-		"locales/widgets.toml",
-		"locales/sqlite.toml",
-		"locales/disasm.toml",
-		"locales/git.toml",
-		"locales/github.toml",
-		"locales/github_list.toml",
-		"locales/github_pull.toml",
-		"locales/github_run.toml",
-		"locales/github_tabs.toml",
-		"locales/blocks.toml",
-		"locales/files_carly.toml",
-		"locales/daemon.toml",
-		"locales/cli.toml",
-		"locales/tour.toml",
-	],
+use stencil_i18n::{Arg, LanguagePref};
+
+#[allow(dead_code, reason = "catalog macro defines every lookup helper")]
+mod messages {
+	stencil_i18n::catalog! {
+		domain: "stencil-tern",
+		files: [
+			"locales/core.toml",
+			"locales/prefs.toml",
+			"locales/stage.toml",
+			"locales/phone.toml",
+			"locales/widgets.toml",
+			"locales/sqlite.toml",
+			"locales/disasm.toml",
+			"locales/git.toml",
+			"locales/github.toml",
+			"locales/github_list.toml",
+			"locales/github_pull.toml",
+			"locales/github_run.toml",
+			"locales/github_tabs.toml",
+			"locales/blocks.toml",
+			"locales/files_carly.toml",
+			"locales/daemon.toml",
+			"locales/cli.toml",
+			"locales/tour.toml",
+		],
+	}
+}
+
+pub use messages::{CATALOG, init, t_for};
+
+/// Looks up a message for the active locale.
+pub fn t(key: &str) -> Cow<'static, str> {
+	tern_carly::name::t(&CATALOG, key)
+}
+
+/// Formats a message with named arguments for the active locale.
+pub fn tf(key: &str, args: &[(&str, Arg<'_>)]) -> String {
+	tern_carly::name::tf(&CATALOG, key, args)
 }
 
 /// Initializes localization for a live window or CLI, then applies its language
@@ -58,6 +78,26 @@ pub fn init_locale(language: &LanguagePref) {
 #[cfg(test)]
 mod tests {
 	use stencil_i18n::{Locale, with_locale};
+
+	/// A file called `Carly.md` is not the assistant: only the message's own
+	/// words follow her name.
+	#[test]
+	fn a_renamed_assistant_leaves_what_a_message_is_about_as_given() {
+		with_locale(Locale::EN, || {
+			let exists = || {
+				super::tf("files_carly.files_ops.name_already_exists", &[(
+					"name",
+					stencil_i18n::Arg::Str("Carly.md"),
+				)])
+			};
+			tern_carly::name::show("Ada");
+			assert_eq!(exists(), "Carly.md already exists");
+			assert_eq!(super::t("files_carly.carly_mod.ask_carly"), "Ask Ada");
+			tern_carly::name::show(tern_carly::NAME);
+			assert_eq!(exists(), "Carly.md already exists");
+			assert_eq!(super::t("files_carly.carly_mod.ask_carly"), "Ask Carly");
+		});
+	}
 
 	#[test]
 	fn catalog_validates() {

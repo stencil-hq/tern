@@ -158,6 +158,11 @@ impl OmpSession {
 					open.model.clone_from(model);
 				}
 			},
+			Request::SetName(name) => {
+				if let Some(open) = &mut self.inbox.state.lock().open {
+					open.name.clone_from(name);
+				}
+			},
 			Request::SetHeartbeat(every) => {
 				if let Some(open) = &mut self.inbox.state.lock().open {
 					open.heartbeat = *every;

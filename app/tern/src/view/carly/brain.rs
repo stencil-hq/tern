@@ -17,6 +17,7 @@
 
 use tern_carly::{
 	Answer, Attachment, Event, Origin,
+	name::named,
 	remote::{Open, Reply, Request, State},
 	schedule::{Op, Snapshot, TaskId},
 };
@@ -209,6 +210,16 @@ impl Brain {
 		}
 	}
 
+	/// Calls her `name` (empty: the default) in her prompt, from her next
+	/// request on.
+	pub fn set_name(&mut self, name: &str) {
+		match self {
+			#[cfg(desktop)]
+			Self::Local(agent) => agent.set_name(name),
+			Self::Host(host) => host.set_name(name),
+		}
+	}
+
 	/// Only the machine that runs omp resolves a missing selector.
 	pub fn set_model(&mut self, settings: &crate::settings::carly::CarlySettings) {
 		match self {
@@ -365,7 +376,8 @@ impl HostBrain {
 			Some(_) => {
 				self.session = None;
 				self.held = false;
-				self.notice = Some(Notice::TooOld(too_old(&self.name, "use Carly here")));
+				self.notice =
+					Some(Notice::TooOld(too_old(&self.name, &named("use Carly here".into()))));
 			},
 			// A session waits for the link to come back.
 			None if self.session.is_none() => {
@@ -449,6 +461,14 @@ impl HostBrain {
 		}
 	}
 
+	/// Goes by `name` from the next request on.
+	fn set_name(&mut self, name: &str) {
+		if self.open.name != name {
+			name.clone_into(&mut self.open.name);
+			self.send(Request::SetName(name.to_owned()));
+		}
+	}
+
 	/// Uses `model` from the next request on.
 	fn set_model(&mut self, model: &str) {
 		if self.open.model != model {
@@ -499,7 +519,7 @@ impl HostBrain {
 		let why = self
 			.notice
 			.as_ref()
-			.map_or_else(|| String::from("Carly isn't connected yet"), Notice::text);
+			.map_or_else(|| named("Carly isn't connected yet".into()).into_owned(), Notice::text);
 		self.events.push(Event::Dropped(origin, why));
 		true
 	}
@@ -530,7 +550,7 @@ impl HostBrain {
 					if self.state.busy {
 						self
 							.events
-							.push(Event::Failed(String::from("Carly's host restarted her")));
+							.push(Event::Failed(named("Carly's host restarted her".into()).into_owned()));
 					}
 					self.seen = None;
 				}

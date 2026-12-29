@@ -58,6 +58,17 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 		prefs,
 		model,
 		sec,
+		&stencil_i18n::tr!("prefs.carly.name"),
+		&stencil_i18n::tr!("prefs.carly.what_the_assistant_is_called"),
+		tern_carly::NAME,
+		|s| s.carly.name.clone(),
+		|s, v| v.trim().clone_into(&mut s.carly.name),
+	);
+	text(
+		doc,
+		prefs,
+		model,
+		sec,
 		&stencil_i18n::tr!("prefs.carly.model"),
 		&stencil_i18n::tr!("prefs.carly.the_omp_model_carly_thinks_with_a"),
 		DEFAULT_MODEL,
@@ -631,7 +642,8 @@ fn open_local_memory(app: &mut Tern) {
 	let Some(dir) = super::super::carly::workspace() else {
 		return;
 	};
-	let seeded = tern_carly::memory::Workspace::new(dir.clone()).ensure();
+	let seeded =
+		tern_carly::memory::Workspace::new(dir.clone()).ensure(app.session.settings.carly.name());
 	match seeded {
 		Ok(()) => app.system.open_path(&dir),
 		Err(e) => stencil_kit::toast_level(

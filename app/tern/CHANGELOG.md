@@ -18,6 +18,10 @@ versions (`src/changelog.rs`).
 - **Post-quantum encryption**: once both devices are updated, recorded remote sessions stay unreadable to future quantum computers; `tern remote doctor` shows if a host has it
 - With Background profiling on, Settings › Advanced › Digest endpoint sends a summary of where Tern spends its time to a URL of yours every 12 hours
 
+#### Carly
+
+- **Rename the assistant**: Settings › Carly › Name calls her what you like in her block's title, the palette, alerts and Settings, and she answers to it
+
 ### Changed
 
 - Each tab remembers its own Files pane width

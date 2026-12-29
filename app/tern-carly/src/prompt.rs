@@ -16,8 +16,9 @@ use crate::{event::Attachment, heartbeat, schedule::TaskId};
 #[cfg(native)]
 const SYSTEM: &str = include_str!("../prompts/system.md");
 
-/// The realtime voice's instructions: `{{preferences}}` filled by [`live`],
-/// the rest a template omp renders with `firstName` and `username`.
+/// The realtime voice's instructions: `{{name}}` and `{{preferences}}` filled
+/// by [`live`], the rest a template omp renders with `firstName` and
+/// `username`.
 #[cfg(native)]
 const LIVE: &str = include_str!("../prompts/live.md");
 
@@ -123,13 +124,23 @@ pub struct Host {
 	pub guide: String,
 }
 
-/// The system prompt: Carly's identity and rules, the host's guide, and the
-/// workspace's files as they stand (`memory`, from
-/// [`Workspace::bootstrap`]).
+/// The name the assistant goes by: `name` trimmed, [`NAME`](crate::NAME) for
+/// an empty one.
+pub fn name(name: &str) -> &str {
+	match name.trim() {
+		"" => crate::NAME,
+		name => name,
+	}
+}
+
+/// The system prompt: the identity of the assistant called `name` and her
+/// rules, the host's guide, and the workspace's files as they stand
+/// (`memory`, from [`Workspace::bootstrap`]).
 #[cfg(native)]
-pub fn system(host: &Host, workspace: &Workspace, memory: &str) -> String {
+pub fn system(name: &str, host: &Host, workspace: &Workspace, memory: &str) -> String {
 	let memory = if memory.is_empty() { "(empty)" } else { memory };
 	fill(SYSTEM, &[
+		("name", name),
 		("host_name", &host.name),
 		("host", host.guide.trim()),
 		("workspace", &workspace.root().display().to_string()),
@@ -137,12 +148,12 @@ pub fn system(host: &Host, workspace: &Workspace, memory: &str) -> String {
 	])
 }
 
-/// The realtime voice's instructions, with what the user prefers
-/// (`preferences`, from [`Workspace::preferences`]).
+/// The realtime voice's instructions for the assistant called `name`, with
+/// what the user prefers (`preferences`, from [`Workspace::preferences`]).
 #[cfg(native)]
-pub fn live(preferences: Option<&str>) -> String {
+pub fn live(name: &str, preferences: Option<&str>) -> String {
 	let preferences = preferences.map_or_else(|| String::from("(empty)"), untagged);
-	fill(LIVE, &[("preferences", &preferences)])
+	fill(LIVE, &[("name", &untagged(name)), ("preferences", &preferences)])
 }
 
 /// `text` with a space inside whatever opens a template tag (`{{`, `{%`,
@@ -338,7 +349,7 @@ fn blocks(mut blocks: &str) -> Option<Vec<Mention>> {
 /// `template` with each `{{key}}` replaced by its value; values are not
 /// scanned again, so a file quoting `{{memory}}` stays as written.
 #[cfg(native)]
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
+pub(crate) fn fill(template: &str, values: &[(&str, &str)]) -> String {
 	let mut out =
 		String::with_capacity(template.len() + values.iter().map(|(_, v)| v.len()).sum::<usize>());
 	let mut rest = template;
@@ -376,13 +387,20 @@ mod tests {
 	fn the_system_prompt_carries_the_host_and_the_memory() {
 		let host = Host { name: String::from("Tern"), guide: String::from("Blocks live in tabs.") };
 		let ws = Workspace::new(PathBuf::from("/carly"));
-		let prompt = system(&host, &ws, "<file path=\"USER.md\">\nLikes jj\n</file>");
+		let prompt = system(name(" "), &host, &ws, "<file path=\"USER.md\">\nLikes jj\n</file>");
 		assert!(prompt.starts_with("You are Carly, the personal assistant built into Tern."));
+		assert!(
+			system(name(" Ada "), &host, &ws, "")
+				.starts_with("You are Ada, the personal assistant built into Tern.")
+		);
+		let voice = live("Ada", None);
+		assert!(voice.starts_with("You: Ada, the voice of {{firstName}}'s"), "{voice}");
+		assert!(!voice.contains("Carly"), "{voice}");
 		assert!(prompt.contains("# Where you are\nBlocks live in tabs.\n"));
 		assert!(
 			prompt.contains("# Your workspace (/carly)\n<file path=\"USER.md\">\nLikes jj\n</file>")
 		);
-		assert!(system(&host, &ws, "").contains("(empty)"));
+		assert!(system(crate::NAME, &host, &ws, "").contains("(empty)"));
 	}
 
 	#[test]
@@ -394,14 +412,15 @@ mod tests {
 				.map(|tag| tag.split_once("}}").unwrap().0.to_owned())
 				.collect()
 		};
-		let plain = live(None);
+		let plain = live(crate::NAME, None);
 		assert!(
 			tags(&plain)
 				.iter()
 				.all(|t| t == "firstName" || t == "username"),
 			"{plain}"
 		);
-		let quoting = live(Some("Say {{name}}, {{{x}}}, {% if %} and {# this #}, not {ok}."));
+		let quoting =
+			live("{{Ada}}", Some("Say {{name}}, {{{x}}}, {% if %} and {# this #}, not {ok}."));
 		assert_eq!(tags(&quoting), tags(&plain));
 		assert!(
 			quoting.contains("\nSay { {name}}, { { {x}}}, { % if %} and { # this #}, not {ok}.\n"),

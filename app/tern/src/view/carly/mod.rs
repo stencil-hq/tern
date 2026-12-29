@@ -905,6 +905,7 @@ fn opening(app: &Tern) -> tern_carly::remote::Open {
 		take:      false,
 		seen:      None,
 		model:     app.session.settings.carly.model.trim().to_owned(),
+		name:      app.session.settings.carly.name.trim().to_owned(),
 		host:      host(),
 		tools:     tools::definitions(),
 		heartbeat: tasks::heartbeat(app),
@@ -935,6 +936,7 @@ fn agent(app: &Tern) -> Option<tern_carly::Agent> {
 	Some(tern_carly::Agent::new(tern_carly::Config {
 		launcher: std::sync::Arc::new(crate::omp::carly_command),
 		model: app.session.settings.carly.model().to_owned(),
+		name: app.session.settings.carly.name.trim().to_owned(),
 		workspace,
 		state,
 		host: host(),
@@ -943,12 +945,13 @@ fn agent(app: &Tern) -> Option<tern_carly::Agent> {
 	}))
 }
 
-/// Applies Settings › Carly: the model, and the heartbeat where this
-/// window fires it.
+/// Applies Settings › Carly: the model, her name, and the heartbeat where
+/// this window fires it.
 pub fn configure(app: &mut Tern) {
 	let heartbeat = tasks::heartbeat(app);
 	if let Some(brain) = &mut app.carly.brain {
 		brain.set_model(&app.session.settings.carly);
+		brain.set_name(app.session.settings.carly.name.trim());
 		if let Some(host) = brain.host_mut() {
 			host.set_heartbeat(heartbeat);
 		}
@@ -1089,7 +1092,7 @@ fn show(app: &mut Tern) {
 		.filter(|p| !p.is_carly())
 		.map_or_else(
 			|| stencil_i18n::tr!("files_carly.carly_mod.ask_carly").into_owned(),
-			|p| format!("Ask Carly about “{}”", clip(&p.label(), 32)),
+			|p| format!("Ask {} about “{}”", app.session.settings.carly.name(), clip(&p.label(), 32)),
 		);
 	let root = c.root;
 	c.placeholder = placeholder;
@@ -2397,6 +2400,26 @@ mod tests {
 	use super::*;
 	use crate::{session::Session, settings::Settings};
 
+	/// Settings › Carly › Name renames her in commands and her block's title;
+	/// cleared, she is Carly again.
+	#[test]
+	fn a_renamed_assistant_is_shown_under_her_name_until_the_name_is_cleared() {
+		use crate::view::commands::Command;
+
+		let mut settings = Settings::default();
+		settings.carly.name = String::from(" Ada ");
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		assert_eq!(Command::Carly.label(), "Ask Ada…");
+		assert_eq!(Command::NewCarlyBlock.label(), "New Ada block");
+		let block = app.session.new_carly();
+		assert_eq!(app.session.pane(block).expect("her block").label(), "Ada");
+
+		app.session.settings.carly.name.clear();
+		app.render();
+		assert_eq!(Command::CarlyNewConversation.label(), "Carly: New conversation");
+		assert_eq!(app.session.pane(block).expect("her block").label(), "Carly");
+	}
+
 	#[test]
 	fn history_leaves_selections_alone_and_recalls_before_dispatch_finishes() {
 		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
@@ -2716,6 +2739,7 @@ done
 				Ok(command)
 			}),
 			model:     String::from("@smol"),
+			name:      String::new(),
 			workspace: dir.join("workspace"),
 			state:     dir.join("state"),
 			host:      tern_carly::prompt::Host { name: String::from("Tern"), guide: String::new() },

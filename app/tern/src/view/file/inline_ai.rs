@@ -98,7 +98,7 @@ pub fn provider_label(settings: &Settings) -> String {
 		}
 		#[cfg(desktop)]
 		if crate::omp::command().is_some() {
-			return format!("Carly ({})", settings.carly.model());
+			return format!("{} ({})", settings.carly.name(), settings.carly.model());
 		}
 		if std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
 			return String::from("Anthropic");

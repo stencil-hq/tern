@@ -135,6 +135,7 @@ impl Worker {
 			let mut agent = Agent::new(Config {
 				launcher:  hosted.launcher,
 				model:     open.model,
+				name:      open.name,
 				workspace: hosted.workspace,
 				state:     hosted.state,
 				host:      open.host,
@@ -263,6 +264,7 @@ impl Runner {
 		match request {
 			Request::Open(open) => {
 				self.agent.set_model(&open.model);
+				self.agent.set_name(&open.name);
 				self.agent.configure(open.host, open.tools);
 				self.schedule.reload();
 				self.schedule.set_heartbeat(open.heartbeat);
@@ -284,6 +286,7 @@ impl Runner {
 				self.agent.answer(&id, answer);
 			},
 			Request::SetModel(model) => self.agent.set_model(&model),
+			Request::SetName(name) => self.agent.set_name(&name),
 			Request::SetHeartbeat(every) => self.schedule.set_heartbeat(every),
 			Request::Schedule { seq, ops } => {
 				if seq <= self.applied {
@@ -386,6 +389,7 @@ mod tests {
 			take:      true,
 			seen:      None,
 			model:     String::from("@Carly"),
+			name:      String::new(),
 			host:      prompt::Host { name: String::from("Tern"), guide: String::from("Tabs.") },
 			tools:     vec![Tool {
 				name:        Cow::Borrowed("read_block"),

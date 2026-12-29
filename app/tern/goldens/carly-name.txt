@@ -1,0 +1,21 @@
+# The assistant renamed (Settings › Carly › Name): the palette's actions, her
+# block's title and her Settings page say the new name; the setting's key and
+# the action ids keep theirs. Cleared, she is Carly again.
+size 1100 780
+ready
+carly lua "cx.settings:set_many({['carly.name'] = 'Ada'}); assert(cx.settings:get('carly.name') == 'Ada'); return 'Renamed'"
+carly ok
+palette "New Ada block"
+shot carly-name-palette
+key Enter
+wait 300
+carly ask "who are you?"
+carly reply "Ada, at your service."
+shot carly-name-block
+prefs carly
+shot carly-name-settings
+key Escape
+carly lua "cx.settings:set_many({['carly.name'] = ''}); assert(cx.settings:get('carly.name') == ''); return 'Restored'"
+carly ok
+palette "New Carly block"
+shot carly-name-cleared

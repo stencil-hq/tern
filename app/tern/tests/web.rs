@@ -1379,6 +1379,7 @@ fn open_carly_once(
 			take,
 			seen,
 			model: String::from("@smol"),
+			name: String::new(),
 			host: tern_carly::prompt::Host::default(),
 			tools: vec![Tool {
 				name:        Cow::Borrowed("read_block"),

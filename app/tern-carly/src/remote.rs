@@ -62,6 +62,8 @@ pub enum Request {
 	},
 	/// Use this model selector from the next request on (empty: host's choice).
 	SetModel(String),
+	/// Go by this name from the next request on (empty: the default).
+	SetName(String),
 	/// The heartbeat's interval (`None`: off).
 	SetHeartbeat(Option<SignedDuration>),
 	/// Mutations the window's schedule mirror journaled, numbered by `seq`.
@@ -84,6 +86,10 @@ pub struct Open {
 	pub seen:      Option<u64>,
 	/// The omp model selector, empty to use the host's own setting.
 	pub model:     String,
+	/// What the user calls her, empty for the default (as from a window that
+	/// sends none).
+	#[serde(default)]
+	pub name:      String,
 	/// What the window says about itself (its build's guide).
 	pub host:      prompt::Host,
 	/// The window build's host tools.
@@ -157,6 +163,7 @@ mod tests {
 			take:      true,
 			seen:      Some(4),
 			model:     String::from("@smol"),
+			name:      String::new(),
 			host:      prompt::Host { name: String::from("Tern"), guide: String::from("Tabs.") },
 			tools:     vec![Tool {
 				name:        Cow::Borrowed("read_block"),
@@ -180,6 +187,7 @@ mod tests {
 				context: String::new(),
 			},
 			Request::Answer { id: String::from("h-1"), answer: Answer::ok("done") },
+			Request::SetName(String::from("Ada")),
 			Request::SetHeartbeat(None),
 			Request::Schedule { seq: 2, ops: vec![schedule::Op::Remove(TaskId(3))] },
 		];

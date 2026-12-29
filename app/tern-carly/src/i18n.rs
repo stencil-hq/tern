@@ -1,6 +1,28 @@
-stencil_i18n::catalog! {
-	domain: "stencil-carly",
-	files: ["locales/messages.toml"],
+//! The engine's messages, under the name the assistant is shown by
+//! ([`crate::name`]).
+
+use std::borrow::Cow;
+
+use stencil_i18n::Arg;
+
+#[allow(dead_code, reason = "catalog macro defines every lookup helper")]
+mod messages {
+	stencil_i18n::catalog! {
+		domain: "stencil-carly",
+		files: ["locales/messages.toml"],
+	}
+}
+
+pub use messages::CATALOG;
+
+/// Looks up a message for the active locale.
+pub fn t(key: &str) -> Cow<'static, str> {
+	crate::name::t(&CATALOG, key)
+}
+
+/// Formats a message with named arguments for the active locale.
+pub fn tf(key: &str, args: &[(&str, Arg<'_>)]) -> String {
+	crate::name::tf(&CATALOG, key, args)
 }
 
 #[cfg(test)]
