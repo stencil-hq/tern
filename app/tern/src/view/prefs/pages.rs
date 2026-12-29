@@ -1,6 +1,8 @@
 //! The General, Terminal, Sessions and Advanced pages.
 
 use stencil_i18n::tr;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use stencil_kit::SelectOption;
 use stencil_kit::{
 	Select, SelectAction,
 	prefs::{Steps, actions, choice, row, section, segmented, stack, stepper, switch, text},
@@ -149,7 +151,8 @@ fn browser(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		&stencil_i18n::tr!("prefs.pages.no_profiles_yet"),
 	);
 	doc.set_attr(list.root, "aria-label", stencil_i18n::tr!("prefs.pages.profiles"));
-	for name in profiles {
+	for name in &profiles {
+		let name = name.clone();
 		let (del, tip) = (name.clone(), name.clone());
 		let title =
 			stencil_i18n::tr!("prefs.pages.delete_name", name = stencil_i18n::Arg::display(&(name)));
@@ -172,6 +175,67 @@ fn browser(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 			},
 		);
 	}
+	#[cfg(any(target_os = "macos", target_os = "linux"))]
+	import_chrome_row(doc, prefs, sec, model, &profiles, &shared, &agents);
+}
+
+/// Settings › General › Browser's Chrome cookie import: picks the website
+/// data store and asks to import into it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn import_chrome_row(
+	doc: &mut Document,
+	prefs: kit::Prefs,
+	sec: NodeId,
+	model: &mut TernPrefsModel,
+	profiles: &[String],
+	shared: &str,
+	agents: &str,
+) {
+	use stencil_webview::WebProfile;
+
+	let agent = crate::session::webdata::AGENT;
+	if let WebProfile::Named(name) = &model.browser_import_store
+		&& name != agent
+		&& !profiles.iter().any(|profile| profile == name)
+	{
+		model.browser_import_store = WebProfile::Default;
+	}
+	let mut targets = vec![SelectOption::new(WebProfile::Default, shared)];
+	if !profiles.iter().any(|profile| profile == agent) {
+		targets.push(SelectOption::new(WebProfile::Named(String::from(agent)), agents));
+	}
+	for name in profiles {
+		targets.push(SelectOption::new(WebProfile::Named(name.clone()), name.clone()));
+	}
+	let ctl = actions(
+		doc,
+		prefs,
+		sec,
+		&stencil_i18n::tr!("prefs.pages.import_cookies_from_chrome"),
+		&stencil_i18n::tr!("prefs.pages.import_cookies_from_chrome_hint"),
+	);
+	let btns = doc.create(Tag::Div);
+	doc.append(ctl, btns);
+	doc.add_class(btns, "pf-btns");
+	let sel = Select::default()
+		.label(stencil_i18n::tr!("prefs.pages.import_cookies_into").into_owned())
+		.options(targets)
+		.value(model.browser_import_store.clone())
+		.mount_in(doc, btns);
+	doc.on_action::<SelectAction>(sel.root(), move |doc, SelectAction::Change(_)| {
+		if let Some(profile) = sel.value(doc) {
+			super::with_model(doc, prefs, |m| m.browser_import_store = profile);
+		}
+		true
+	});
+	let btn = doc.create(Tag::Button);
+	doc.append(btns, btn);
+	ui!(patch doc, btn =>
+		<button class="btn sm" on:click={move |doc: &mut Document, _| {
+			let profile = super::with_model(doc, prefs, |m| m.browser_import_store.clone());
+			crate::view::defer(doc, move |app| crate::view::ask::import_chrome(app, profile));
+		}}><i:download/>{stencil_i18n::tr!("prefs.pages.import_cookies_button")}</button>
+	);
 }
 
 /// The interface language: follow the system, or choose an available locale.

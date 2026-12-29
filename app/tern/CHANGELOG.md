@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Chrome cookies**: Settings › General › Browser imports cookies from Chrome's active profile into a website data store
+
 ## 1.0.7
 
 ### Changed

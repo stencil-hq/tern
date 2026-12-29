@@ -21,7 +21,11 @@ On macOS and Linux, a block's profile chip, in the address bar, picks where
 it keeps cookies, logins and caches. Settings › General › Browser › Website
 data for new browser blocks sets the default: one store for all, one per
 repository, one per session, or a profile you made with New profile… in
-the chip.
+the chip. Settings › General › Browser › Import cookies from Chrome picks
+a website data store and copies into it the cookies of the Chrome or
+Chromium profile used last, so sites you signed in to in Chrome open signed
+in there too. It carries cookies only, not saved passwords, history, or
+storage beyond cookies.
 
 On macOS 15.4 and later, browser blocks run WebExtensions: Settings ›
 General › Browser extensions › Add… takes an unpacked extension's folder or

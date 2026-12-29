@@ -47,6 +47,23 @@ pub fn get(service: &str, account: &str) -> Result<Option<Vec<u8>>, HostError> {
 	imp::get(service, account)
 }
 
+/// The first Secret Service item on Linux whose attributes include every
+/// attribute in `attributes`, its secret as stored; `None` when there is
+/// none.
+///
+/// Unlike [`get`], this reads other applications' items by their attributes
+/// (for example Chrome's `application=chrome` item holding its cookie key).
+/// Only Linux's Secret Service has attribute queries; other platforms have
+/// no such lookup.
+///
+/// # Errors
+/// A locked item the user did not unlock, or the store cannot be reached.
+#[cfg(target_os = "linux")]
+pub fn lookup(attributes: &[(&str, &str)]) -> Result<Option<Vec<u8>>, HostError> {
+	let _span = tracing::debug_span!("secret_lookup").entered();
+	imp::lookup(attributes)
+}
+
 /// Stores `secret` for `service` + `account`, replacing any.
 ///
 /// # Errors

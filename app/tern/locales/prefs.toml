@@ -2655,6 +2655,22 @@ vi = "Để trống sẽ chạy shell đăng nhập của bạn."
 zh-Hans = "留空则运行你的登录 Shell。"
 zh-Hant = "留空則執行你的登入 Shell。"
 
+[prefs.pages.import_cookies_from_chrome]
+en = "Import cookies from Chrome"
+ru = "Импортировать cookie из Chrome"
+
+[prefs.pages.import_cookies_from_chrome_hint]
+en = "Copy the cookies of the Chrome or Chromium profile used last into a website data store. Cookies only, not passwords or history."
+ru = "Скопировать cookie из последнего использованного профиля Chrome или Chromium в хранилище данных сайтов. Только cookie, без паролей и истории."
+
+[prefs.pages.import_cookies_into]
+en = "Website data store"
+ru = "Хранилище данных сайтов"
+
+[prefs.pages.import_cookies_button]
+en = "Import…"
+ru = "Импортировать…"
+
 [prefs.pages.browser]
 en = "Browser"
 ar = "المتصفح"

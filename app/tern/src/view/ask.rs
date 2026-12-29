@@ -167,6 +167,10 @@ enum Ask {
 	QuitTern,
 	/// Erasing the website data `profile` names: button 0 erases it.
 	ClearWebData(WebProfile),
+	/// Importing Chrome's cookies into the website data store this names:
+	/// button 0 imports them.
+	#[cfg(any(target_os = "macos", target_os = "linux"))]
+	ImportChrome(WebProfile),
 	/// Deleting the website data profile the user made named this, with
 	/// its data: button 0 deletes it.
 	DeleteProfile(String),
@@ -780,6 +784,27 @@ pub fn discard_discovery(app: &mut Tern, sandbox: String, name: &str) {
 	ask(app, question, Ask::DiscardDiscovery { sandbox });
 }
 
+/// Asks whether to copy Chrome's cookies into the website data store
+/// `profile` names, labeled `label`: Import or Cancel.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn import_chrome(app: &mut Tern, profile: WebProfile) {
+	let label = app.session.store_label(&crate::session::webdata::Store::of(
+		&profile,
+		&app.session.settings.browser_profiles,
+	));
+	let question = MessageBox {
+		kind:     MessageKind::Warning,
+		title:    Some(tr!("stage.ask.import_cookies").into_owned()),
+		message:  tr!("stage.ask.import_chrome_cookies_into", label = AsRef::<str>::as_ref(&label)),
+		detail:   Some(tr!("stage.ask.import_chrome_detail").into_owned()),
+		buttons:  vec![tr!("stage.ask.import").into_owned(), tr!("stage.ask.cancel").into_owned()],
+		default:  0,
+		cancel:   Some(1),
+		checkbox: None,
+	};
+	ask(app, question, Ask::ImportChrome(profile));
+}
+
 /// Asks whether to erase the cookies, storage and caches of the website
 /// data store `profile` names (`label`, as the profile chip calls it):
 /// Clear or Cancel.
@@ -1152,6 +1177,8 @@ fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 		Ask::Limit { tab, limits } if button == 0 => app.session.limit_tab(tab, limits),
 		Ask::QuitTern if button == 0 => super::windows::quit::confirmed(app),
 		Ask::ClearWebData(profile) if button == 0 => app.ui.clear_web_data(&profile),
+		#[cfg(any(target_os = "macos", target_os = "linux"))]
+		Ask::ImportChrome(profile) if button == 0 => super::webdata::import_chrome(app, profile),
 		Ask::DeleteProfile(name) if button == 0 => super::webdata::delete_profile(app, &name),
 		#[cfg(desktop)]
 		Ask::Discard { host, machine } if button == 0 => {

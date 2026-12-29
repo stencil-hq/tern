@@ -452,6 +452,10 @@ pub struct TernPrefsModel {
 	pub(super) scope: Option<NodeId>,
 	/// Whether the active slot is in dark appearance.
 	pub(super) dark_slot: bool,
+	/// Website data store Settings › General › Browser imports Chrome's
+	/// cookies into (macOS and Linux).
+	#[cfg(any(target_os = "macos", target_os = "linux"))]
+	pub(super) browser_import_store: stencil_webview::WebProfile,
 	/// Whether the window has a widget bar.
 	pub(super) has_widget_bar: bool,
 	/// Active GPU adapter info, once reported.

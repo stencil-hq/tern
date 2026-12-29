@@ -68,6 +68,8 @@ pub mod canvas;
 #[cfg(native)]
 pub mod caps;
 pub mod changelog;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod chrome_cookies;
 #[cfg(desktop)]
 pub mod cloud;
 #[cfg(desktop)]
