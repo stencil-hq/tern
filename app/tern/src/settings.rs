@@ -349,6 +349,17 @@ pub enum LinkTarget {
 	Browser,
 }
 
+/// Where the Open scrollback in editor command opens its text snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollbackEditor {
+	/// The configured external editor, or the system's default application.
+	#[default]
+	External,
+	/// An editor block in Tern.
+	Tern,
+}
+
 /// Which website data store (cookies, storage, caches) a new browser block
 /// starts in ([`Settings::browser_data`], and for scripts' pages
 /// [`Settings::browser_agent_data`]); its profile chip switches it after
@@ -957,6 +968,8 @@ pub struct Settings {
 	/// restore after a crash. Clear (⇧⌘K) and a program's `ESC [3J` drop the
 	/// scrollback and its pages in the daemon and every window.
 	pub scrollback_lines:        usize = crate::profile::SCROLLBACK_LINES,
+	/// Where Open scrollback in editor opens its snapshot (Settings › Terminal).
+	pub scrollback_editor:       ScrollbackEditor,
 	/// Shells draw their prompt as a native bar in [`Self::prompt_style`]
 	/// (zsh, bash, fish, nushell and PowerShell; `Imported` only where zsh runs
 	/// powerlevel10k); applies to shells started afterwards.

@@ -141,6 +141,8 @@ mlua.workspace = true
 # The `db` capability: read-only, bounded reads of a pane's SQLite files
 # (`caps::io`), the same build stencil-db links.
 rusqlite.workspace = true
+# Scrollback exports, launch records, and the macOS crontab editor.
+tempfile.workspace = true
 # World commands, shots, `tern ctl` and the control endpoint (`view::world`).
 stencil-harness.workspace = true
 # The file hub: hot-exit journals (deflate).
@@ -198,15 +200,12 @@ sha1.workspace = true
 tern-demo.workspace = true
 
 # The desktop pet (Clawdi) the palette turns on (`view::clawdi`): its window,
-# agent hooks and usage limits, on the hosts that open its window. tempfile:
-# the launch record's atomic rewrite (`launch_guard`), and on macOS a private,
-# short-lived editor for `crontab -e` when the user opts into a boot-time host.
+# agent hooks and usage limits, on the hosts that open its window.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 # The remote login helper's bounded connect to a user's socket.
 socket2.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies]
-tempfile.workspace = true
 tern-clawdi = { workspace = true, default-features = false }
 
 # mimalloc's options: its heap tagged as app memory, not IOAccelerator (`main.rs`).

@@ -813,6 +813,21 @@ pub fn terminal(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 		|s, v| s.scrollback_lines = usize::try_from(v).unwrap_or(profile::SCROLLBACK_LINES),
 		Steps::new(1_000, 10_000_000, 10_000).unit(stencil_i18n::tr!("prefs.units.lines")),
 	);
+	#[cfg(native)]
+	segmented(
+		doc,
+		prefs,
+		model,
+		sec,
+		&tr!("prefs.pages.open_scrollback_in"),
+		"",
+		&[
+			(settings::ScrollbackEditor::Tern, &tr!("prefs.pages.tern")),
+			(settings::ScrollbackEditor::External, &tr!("prefs.git.external_editor")),
+		],
+		|s| s.scrollback_editor,
+		|s, v| s.scrollback_editor = v,
+	);
 
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.pages.programs"));
 	switch(

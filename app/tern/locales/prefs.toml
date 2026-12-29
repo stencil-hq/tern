@@ -6705,6 +6705,9 @@ vi = "Lịch sử cuộn"
 zh-Hans = "滚动历史"
 zh-Hant = "捲動記錄"
 
+[prefs.pages.open_scrollback_in]
+en = "Open scrollback in"
+
 [prefs.pages.lines_each_terminal_keeps_compressed_in_memory]
 en = "Lines each terminal keeps, compressed in memory in the session daemon and in this window; lowering it frees the oldest at once, Clear frees them all. Crash recovery saves each terminal's newest 2 MiB."
 ar = "عدد الأسطر التي تحتفظ بها كل طرفية مضغوطةً في ذاكرة الخدمة الخلفية للجلسة وفي هذه النافذة. تقليل العدد يحذف أقدم الأسطر فورًا، وخيار «مسح» يحذفها كلها. للاستعادة بعد التعطل، تُحفَظ أحدث 2 MiB من سجل كل طرفية."

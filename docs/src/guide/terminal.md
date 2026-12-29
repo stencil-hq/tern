@@ -59,7 +59,10 @@ In the same section:
 
 Settings › Terminal › Scrolling › Scrollback sets how many lines each
 terminal keeps. The same section sets smooth scrolling, the scrollbar and
-scroll speed. **Restart shell** starts the block's shell again.
+scroll speed. **Open scrollback in** chooses where the editor command opens
+a plain-text snapshot: a Tern editor block or your external editor (the
+default). If no external editor is set in Settings › Files & Editor, Tern
+uses the system default. **Restart shell** starts the block's shell again.
 
 ## Links
 

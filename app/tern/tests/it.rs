@@ -44,6 +44,7 @@ mod read_dwell;
 mod remote;
 mod retro;
 mod run_again;
+mod scrollback_editor;
 mod settings_width;
 mod sound_in_front;
 mod stale_notifications;

@@ -3276,8 +3276,7 @@ fn fold_output(app: &mut Tern) {
 
 /// Writes command output a pane's scrollback keeps only in part (the
 /// whole of it, [`stencil_termview::TermAction::Output`]) to a
-/// temporary file and opens it in the external editor, as
-/// [`open_scrollback`] does the scrollback.
+/// temporary file and opens it in the external editor.
 #[cfg(native)]
 pub(crate) fn open_output(app: &mut Tern, pane: u64, text: String) {
 	let path = std::env::temp_dir().join(format!(
@@ -3312,32 +3311,103 @@ pub(crate) fn open_output(app: &mut Tern, _pane: u64, _text: String) {
 	);
 }
 
-/// Writes the focused pane's scrollback to a temporary file and opens it in
-/// the external editor (Settings › Files), else the default application.
+/// Opens an independent snapshot of the focused terminal's scrollback.
 #[cfg(native)]
 fn open_scrollback(app: &mut Tern) {
+	use std::io::Write as _;
+
+	use stencil_thread::{Qos, blocking};
+
 	let Some(pane) = app.session.focused() else {
 		return;
 	};
 	let Some(text) = pane.term.as_ref().map(|t| t.screen().scrollback_text()) else {
 		return;
 	};
-	let path =
-		std::env::temp_dir().join(format!("tern-scrollback-{}-{}.txt", std::process::id(), pane.id));
-	match std::fs::write(&path, text) {
-		#[cfg(desktop)]
-		Ok(()) if !app.session.settings.git.external_editor.trim().is_empty() => {
-			let line = app.session.settings.git.external_editor.clone();
-			super::git::menus::spawn_line(app, &line, &path, &stencil_i18n::tr!("git.menus.editor"));
-		},
-		Ok(()) => app.system.open_path(path),
-		Err(error) => stencil_kit::toast_level(
-			&mut app.ui,
-			stencil_kit::ToastLevel::Error,
-			&stencil_i18n::tr!("core.command_feedback.could_not_write_the_scrollback"),
-			&error.to_string(),
-		),
+	let origin = pane.id;
+	let editor = app.session.settings.scrollback_editor;
+	let root = crate::session::scratch_dir();
+	let (tx, rx) = flume::bounded(1);
+	let wake = app.ui.receive(app.stage.root(), rx, move |doc, result| {
+		super::defer_tracked(doc, move |app| match result {
+			Ok((dir, path)) => show_scrollback(app, origin, editor, dir, path),
+			Err(error) => scrollback_write_failed(app, &error),
+		});
+	});
+	if let Err(error) = blocking::run(Qos::User, move || {
+		let write = || {
+			let dir = tempfile::Builder::new()
+				.prefix("tern-scrollback-")
+				.tempdir_in(root)?;
+			let path = dir.path().join("scrollback.txt");
+			stencil_os::fs::private_files()
+				.write(true)
+				.create_new(true)
+				.open(&path)?
+				.write_all(text.as_bytes())?;
+			Ok((dir, path))
+		};
+		if tx.send(write()).is_ok() {
+			wake.wake();
+		}
+	}) {
+		scrollback_write_failed(app, &error);
 	}
+}
+
+/// Hands the snapshot to the requested editor; a late result cannot steal
+/// focus.
+#[cfg(native)]
+fn show_scrollback(
+	app: &mut Tern,
+	origin: u64,
+	editor: settings::ScrollbackEditor,
+	dir: tempfile::TempDir,
+	path: std::path::PathBuf,
+) {
+	use super::file::{self, FileRef, Open, Where};
+	use crate::{session::hosts, settings::ScrollbackEditor};
+
+	if editor == ScrollbackEditor::Tern && app.session.focus_id() != Some(origin) {
+		return;
+	}
+	// The editor may reopen the file after this window closes.
+	let _ = dir.keep();
+	match editor {
+		ScrollbackEditor::Tern => {
+			// A snapshot is on the viewer's machine, even for a remote shell.
+			let how = if hosts::host_of(origin) == hosts::LOCAL {
+				Where::Beside
+			} else {
+				Where::Tab
+			};
+			file::open(app, Open::new(FileRef::local(path), how));
+		},
+		ScrollbackEditor::External => {
+			#[cfg(desktop)]
+			if !app.session.settings.git.external_editor.trim().is_empty() {
+				let line = app.session.settings.git.external_editor.clone();
+				super::git::menus::spawn_line(
+					app,
+					&line,
+					&path,
+					&stencil_i18n::tr!("git.menus.editor"),
+				);
+				return;
+			}
+			app.system.open_path(path);
+		},
+	}
+}
+
+#[cfg(native)]
+fn scrollback_write_failed(app: &mut Tern, error: &std::io::Error) {
+	stencil_kit::toast_level(
+		&mut app.ui,
+		stencil_kit::ToastLevel::Error,
+		&stencil_i18n::tr!("core.command_feedback.could_not_write_the_scrollback"),
+		&error.to_string(),
+	);
 }
 
 /// A browser tab has no files or editors: says so.
