@@ -41,6 +41,16 @@ fn state(session: &mut Session<Tern>) -> Json {
 	run(session, "state").expect("state replies")
 }
 
+/// The chat composer's draft as drawn.
+fn drawn(session: &mut Session<Tern>) -> String {
+	let ui = &session.app().ui;
+	let text = ui.query_all(".sf-editor .sf-ed-text").expect("selector");
+	let [text] = text[..] else {
+		panic!("one composer: {text:?}");
+	};
+	ui.text_content(text)
+}
+
 /// Boots Tern headless as `name` and plays omp's draft fixture
 /// (`omp-composer-draft-edit.jsonl`) until its composer settles.
 fn open_draft(name: &str) -> Session<Tern> {
@@ -145,6 +155,31 @@ fn typing_right_after_select_all_replaces_the_whole_draft() {
 	assert_eq!(edit["to"], DRAFT.len(), "{edit}");
 	assert_eq!(edit["len"], DRAFT.len(), "no key reached the program ahead of it: {edit}");
 	assert_eq!(edit["text"], "k", "the first key replaces the selection: {edit}");
+}
+
+/// The stand-in program never answers, as one a slow link away has not yet:
+/// the composer draws what the keys do to its draft all the same.
+#[test]
+fn keys_edit_the_draft_on_screen_before_the_program_answers() {
+	let mut session = open_draft("draft-ahead");
+	let lines = [
+		"key Backspace",
+		"key Backspace",
+		"type \"s!\"",
+		"key ArrowLeft",
+		"key ArrowLeft",
+		"key Delete",
+		"type \"S\"",
+		"key ArrowRight",
+		"key Shift+Enter",
+		"type \"One each.\"",
+		"wait 50",
+	];
+	for line in lines {
+		run(&mut session, line);
+	}
+	let edited = DRAFT.replace("surface.\n", "surfacS!\nOne each.\n");
+	assert_eq!(drawn(&mut session), edited);
 }
 
 #[test]

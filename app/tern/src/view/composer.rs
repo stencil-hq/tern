@@ -79,18 +79,19 @@
 //! autocorrection, `UIKit`'s caret, handles and edit menu) reads the
 //! composer as the text of the grid's input field ([`publish`]): the text
 //! and caret the program will show once it reads the input sent to it,
-//! predicted from the typing and ⌫ written to it ([`sending`]) and the
-//! `edit` events, the selection and the lines drawn. Its selection
+//! predicted from the typing, deletes and moves written to it ([`sending`])
+//! and the `edit` events, the selection and the lines drawn. Its selection
 //! requests move the caret or select ([`select`]); its text and keys then
 //! arrive as typing does, and its edit menu's Copy, Cut and Select All
 //! run here.
 //!
-//! The typing predicted draws at the composer's caret at once, so a
-//! program still starting or busy shows it before reading it, however long
-//! that takes; the keys still reach the program as they are typed, in order
-//! (a Return after the text it sends). An arrow, a paste or another key
-//! only the program knows the effect of leaves it drawn until the program
-//! answers; Return, which sends it, does not.
+//! What is predicted draws at once, so typing, ⌫ and ⌦, ⇧Return, ←/→ and
+//! every `edit` event show before a program still starting, busy or a slow
+//! link away reads them, however long that takes; the keys still reach the
+//! program as they are typed, in order (a Return after the text it sends).
+//! A paste, a word move or another key only the program knows the effect of
+//! leaves it drawn until the program answers; Return, which sends it, does
+//! not.
 //!
 //! A hibernated pane's composer ([`Pane::hibernated`]) edits here with no
 //! program at all: typing, pastes, deletes, moves and undo apply to its
@@ -110,7 +111,10 @@ use stencil_term::{
 };
 use stencil_termview::{Keyboard, Sending};
 use stencil_ui::{EditCommand, Key, KeyPress, Modifiers};
-use tern_surface::{EditOp, EditSent, kinds::editing::byte_to_utf16};
+use tern_surface::{
+	EditOp, EditSent,
+	kinds::editing::{Motion, byte_to_utf16},
+};
 
 use super::Tern;
 use crate::session::{Pane, WakeInput};
@@ -573,7 +577,8 @@ pub fn published(app: &Tern, id: u64) -> bool {
 /// Input is about to go to pane `id`'s program
 /// (`TermPolicy::sending`): while its composer is published, what it
 /// does to the text is expected until the program shows it ([`sent`]):
-/// typing and a plain ⌫ are foreseen, other keys and pastes are not.
+/// typing, a plain ⌫, ⌦, ← or → and ⇧Return are foreseen, other keys and
+/// pastes are not.
 /// A manual prompt takes over from Carly without waiting for a status change.
 pub fn sending(app: &mut Tern, id: u64, input: Sending<'_>) {
 	// The sleeping link sends the input or queues it behind the last local
@@ -593,6 +598,10 @@ pub fn sending(app: &mut Tern, id: u64, input: Sending<'_>) {
 	let sent = match input {
 		Sending::Text(text) => EditSent::Text(text),
 		Sending::Key(TermKey::Backspace, Mods::EMPTY, _) => EditSent::Backspace,
+		Sending::Key(TermKey::Delete, Mods::EMPTY, _) => EditSent::Delete,
+		Sending::Key(TermKey::Left, Mods::EMPTY, _) => EditSent::Move(Motion::Left),
+		Sending::Key(TermKey::Right, Mods::EMPTY, _) => EditSent::Move(Motion::Right),
+		Sending::Key(TermKey::Enter, Mods::SHIFT, _) => EditSent::Newline,
 		Sending::Key(TermKey::Enter, Mods::EMPTY, _) => EditSent::Submit,
 		Sending::Key(key, mods, _)
 			if app

@@ -33,6 +33,7 @@ versions (`src/changelog.rs`).
 
 - omp's questions rise out of the composer like approvals and secret prompts, instead of a tinted card at the end of the chat (needs the latest omp)
 - Opening, expanding, scrolling and moving the pointer over a long Bash command, such as an inline script, no longer stutters
+- Deleting, moving the caret with ←/→ and editing in the middle of a message no longer lag a round trip behind in a chat on a distant host
 
 ## 1.0.7
 

@@ -426,11 +426,20 @@ impl Echo {
 	/// text's start).
 	#[must_use]
 	pub fn backspace(&self) -> Self {
-		let at = utf16_to_byte(&self.text, self.cursor);
-		let from = segment::prev_grapheme(&self.text, at);
-		let mut text = self.text.clone();
-		text.replace_range(from..at, "");
-		Self { text, cursor: byte_to_utf16(&self.text, from) }
+		self.replaced(step(&self.text, self.cursor, Motion::Left), self.cursor, "")
+	}
+
+	/// This after ⌦: the grapheme after the caret deleted (nothing at the
+	/// text's end).
+	#[must_use]
+	pub fn delete(&self) -> Self {
+		self.replaced(self.cursor, step(&self.text, self.cursor, Motion::Right), "")
+	}
+
+	/// This with the caret moved by `m` ([`step`]).
+	#[must_use]
+	pub fn moved(&self, m: Motion) -> Self {
+		Self { text: self.text.clone(), cursor: step(&self.text, self.cursor, m) }
 	}
 
 	/// This after an `edit` event replacing `from..to` (UTF-16) with `with`,
@@ -452,6 +461,12 @@ pub enum Sent<'a> {
 	Text(&'a str),
 	/// ⌫, unmodified.
 	Backspace,
+	/// ⌦, unmodified.
+	Delete,
+	/// A caret move of one grapheme (a plain ← or →).
+	Move(Motion),
+	/// The key that breaks the line in a prompt composer (⇧Return).
+	Newline,
 	/// Return, or another key that sends what the field holds: its text goes.
 	Submit,
 	/// Any other key, or a paste: what it does to the text is unknown.
@@ -467,27 +482,27 @@ pub(super) struct Splice {
 }
 
 impl Splice {
-	/// The same transform from the expected text back to the old text.
-	pub const fn inverse(self) -> Self {
-		Self {
-			from:     self.from,
-			to:       self.from + self.inserted,
-			inserted: self.to - self.from,
-		}
+	/// The replacement that turns `old` into `new`, in bytes: what is left
+	/// between the start and the end they share.
+	pub fn between(old: &str, new: &str) -> Self {
+		let from = old
+			.char_indices()
+			.zip(new.chars())
+			.find(|&((_, a), b)| a != b)
+			.map_or_else(|| old.len().min(new.len()), |((i, _), _)| i);
+		let shared: usize = old[from..]
+			.chars()
+			.rev()
+			.zip(new[from..].chars().rev())
+			.take_while(|(a, b)| a == b)
+			.map(|(c, _)| c.len_utf8())
+			.sum();
+		Self { from, to: old.len() - shared, inserted: new.len() - shared - from }
 	}
 
-	/// Maps a point through the replacement. `after` associates a point on
-	/// the replaced range with the material after it, rather than before it.
-	pub const fn point(self, at: usize, after: bool) -> usize {
-		if at < self.from || (at == self.from && !after) {
-			at
-		} else if at > self.to || (at == self.to && after) {
-			at - self.to + self.from + self.inserted
-		} else if after {
-			self.from + self.inserted
-		} else {
-			self.from
-		}
+	/// An offset at or after the replaced range, in the new text.
+	const fn shift(self, at: usize) -> usize {
+		at - self.to + self.from + self.inserted
 	}
 
 	/// Moves a decoration if untouched, otherwise drops it.
@@ -495,27 +510,31 @@ impl Splice {
 		if to <= self.from {
 			Some((from, to))
 		} else if from >= self.to {
-			Some((self.point(from, true), self.point(to, true)))
+			Some((self.shift(from), self.shift(to)))
 		} else {
 			None
 		}
 	}
-}
 
-/// Maps the endpoints of a selection; insertions exactly at its edges don't
-/// belong to it, and if all the selected text is replaced, it collapses.
-pub(super) fn project_selection(mut sel: Sel, splices: impl Iterator<Item = Splice>) -> Sel {
-	for splice in splices {
-		let (from, to) = sel.range();
-		let left = splice.point(from, true);
-		let right = splice.point(to, false).max(left);
-		sel = if sel.anchor <= sel.head {
-			Sel { anchor: left, head: right }
+	/// Moves the look of a range, which stays on what is left of it and on
+	/// what is typed inside it, not at its edges; `None` once nothing is.
+	pub fn stretch(self, from: usize, to: usize) -> Option<(usize, usize)> {
+		let start = if from < self.from {
+			from
+		} else if from >= self.to {
+			self.shift(from)
 		} else {
-			Sel { anchor: right, head: left }
+			self.from + self.inserted
 		};
+		let end = if to <= self.from {
+			to
+		} else if to >= self.to {
+			self.shift(to)
+		} else {
+			self.from
+		};
+		(start < end).then_some((start, end))
 	}
-	sel
 }
 
 #[derive(Clone, Debug)]
@@ -527,12 +546,16 @@ struct Pending {
 /// The program's text and caret as expected after input it has not echoed
 /// yet: one expectation per input, oldest first.
 ///
-/// When the program reports its state ([`Predict::reconcile`]): the newest
-/// expectation clears them all; an older one drops those through it; the
-/// state the program had when the oldest went out (the base) keeps them
-/// waiting; anything else drops them (its state wins). They wait as long as
-/// the program draws nothing after the latest input or match: it has not
-/// read that input yet. Once it draws ([`Predict::heard`]), they go after
+/// When the program reports its state ([`Predict::reconcile`]): the state it
+/// had when the oldest went out (the base) keeps them waiting; the oldest
+/// one it matches drops those through it; anything else drops them all (its
+/// state wins). Oldest first, as a letter typed and erased leaves the same
+/// state twice: taken for the later one, the letter would show again once
+/// the program got to it.
+///
+/// They wait as long as the program draws nothing after the latest input or
+/// match: it has not read that input yet. Once it draws
+/// ([`Predict::heard`]), they go after
 /// [`EXPECT_MS`] without a match ([`Predict::expire`]), so typing on while
 /// the program is slow never drops them, and input it took without showing
 /// never leaves them standing.
@@ -562,12 +585,8 @@ impl Predict {
 		self.queue.back().map(|pending| &pending.next)
 	}
 
-	pub(super) fn has_splices(&self) -> bool {
-		self.queue.iter().any(|pending| pending.splice.is_some())
-	}
-
 	/// Edits from the last acknowledged text to the newest prediction.
-	pub(super) fn splices(&self, now: f64) -> impl DoubleEndedIterator<Item = Splice> + Clone + '_ {
+	pub(super) fn splices(&self, now: f64) -> impl Iterator<Item = Splice> + Clone + '_ {
 		let current = !self.expired(now);
 		self
 			.queue
@@ -578,22 +597,23 @@ impl Predict {
 
 	/// Expects the program to show `next` after input sent just now, while
 	/// its last report is `shown` (the base when nothing was pending); the
-	/// wait starts over at its next frame. Nothing while held: where that
-	/// input lands is unknown.
+	/// wait starts over at its next frame. Whether it does: not while held,
+	/// as where that input lands is unknown.
 	pub(super) fn expect(
 		&mut self,
 		shown: impl FnOnce() -> Echo,
 		next: Echo,
 		splice: Option<Splice>,
-	) {
+	) -> bool {
 		if self.held {
-			return;
+			return false;
 		}
 		if self.queue.is_empty() {
 			self.base = shown();
 		}
 		self.drew = None;
 		self.queue.push_back(Pending { next, splice });
+		true
 	}
 
 	/// Input of unknown effect went out: what is expected so far still shows
@@ -647,23 +667,25 @@ impl Predict {
 	/// `now`; see [`Predict`] for what that does to the expectations.
 	pub fn reconcile(&mut self, text: &str, cursor: usize, now: f64) {
 		self.expire(now);
-		let Some(newest) = self.queue.back() else {
+		if self.queue.is_empty() || self.base.is(text, cursor) {
+			return;
+		}
+		let Some(i) = self.queue.iter().position(|e| e.next.is(text, cursor)) else {
+			self.clear();
 			return;
 		};
-		if newest.next.is(text, cursor) {
+		if i + 1 == self.queue.len() {
 			self.clear();
-		} else if let Some(i) = self.queue.iter().position(|e| e.next.is(text, cursor)) {
-			self.base = self
-				.queue
-				.drain(..=i)
-				.next_back()
-				.expect("matched expectation")
-				.next;
-			// It read part of the input: the wait for the rest starts over.
-			self.drew = None;
-		} else if !self.base.is(text, cursor) {
-			self.clear();
+			return;
 		}
+		self.base = self
+			.queue
+			.drain(..=i)
+			.next_back()
+			.expect("matched expectation")
+			.next;
+		// It read part of the input: the wait for the rest starts over.
+		self.drew = None;
 	}
 }
 
@@ -909,6 +931,39 @@ mod tests {
 	}
 
 	#[test]
+	fn a_state_met_twice_is_the_earlier_one() {
+		// `a` typed, erased and typed again.
+		let mut p = Predict::default();
+		let (empty, a) = (echo("", 0), echo("a", 1));
+		for next in [&a, &empty, &a] {
+			p.expect(|| empty.clone(), next.clone(), None);
+		}
+		// Redrawing before it reads any of it, then a key at a time.
+		for (text, cursor) in [("", 0), ("a", 1), ("", 0)] {
+			p.reconcile(text, cursor, 10.0);
+			assert_eq!(p.newest(), Some(&a), "after {text:?}");
+		}
+		p.reconcile("a", 1, 20.0);
+		assert_eq!(p.newest(), None);
+	}
+
+	#[test]
+	fn looks_follow_the_text_they_are_on() {
+		let splice = |old: &str, new: &str| Splice::between(old, new);
+		// Typed inside a range, at its start, at its end.
+		assert_eq!(splice("a bold b", "a boold b").stretch(2, 6), Some((2, 7)));
+		assert_eq!(splice("a (b) c", "a x(b) c").stretch(2, 5), Some((3, 6)));
+		assert_eq!(splice("a (b) c", "a (b)x c").stretch(2, 5), Some((2, 5)));
+		// Erased across its end, across its start, whole.
+		assert_eq!(splice("one two", "one").stretch(2, 6), Some((2, 3)));
+		assert_eq!(splice("one two", "two").stretch(2, 6), Some((0, 2)));
+		assert_eq!(splice("one two", "one ").stretch(4, 7), None);
+		// Characters stay whole where only their bytes agree.
+		let s = splice("né", "nè");
+		assert_eq!((s.from, s.to, s.inserted), (1, 3, 2));
+	}
+
+	#[test]
 	fn an_older_expectation_drops_those_through_it() {
 		let mut p = typed_abc();
 		assert_eq!(p.heard(10.0), Some(EXPECT_MS));
@@ -987,6 +1042,9 @@ mod tests {
 		assert_eq!(e.typed("!"), echo("héllo 👋!", 9));
 		assert_eq!(e.backspace(), echo("héllo ", 6), "the emoji goes whole");
 		assert_eq!(echo("", 0).backspace(), echo("", 0));
+		assert_eq!(e.moved(Motion::Left), echo("héllo 👋", 6));
+		assert_eq!(e.moved(Motion::Left).delete(), echo("héllo ", 6));
+		assert_eq!(e.delete(), e, "nothing after the caret");
 		assert_eq!(e.replaced(1, 5, "ola"), echo("hola 👋", 4));
 	}
 

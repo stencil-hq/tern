@@ -77,13 +77,15 @@ reach it as an event it drops.
   selection handles and edit menu select as the keys above do. Tern
   measures each `edit` against the text you will hold once you read the
   input queued before it, so keep applying input in the order it arrives.
-- Text typed at your `cursor` draws there at once, before you read it, and
-  stays while you draw nothing (you are still starting, or your event loop
-  is busy), however long. It goes when a frame shows it, or five seconds
-  after your first frame since the last key when none does. The keys still
-  reach you as typed and in order, so a Return typed after the text sends
-  it. On iPhone and iPad the system's caret sits after it while the input
-  travels to you.
+- What the user types draws at once, before you read it: text at your
+  `cursor`, ⌫ and ⌦, each `edit` event, and in a prompt composer ←, → and
+  ⇧Return (a line break). It stays while you draw nothing (you are still
+  starting, your event loop is busy, or you are a slow link away), however
+  long, and while your frames show the text one key at a time. Your own text
+  and `cursor` take over when a frame shows the last of it or anything else
+  than those keys lead to, or five seconds after your first frame since the
+  last key. The keys still reach you as typed and in order, so a Return
+  typed after the text sends it.
 - While the link to a program on another machine is lost, a field keeps
   what is typed into it (and what was on its way when the link went) as a
   draft, drawn in place of your text; nothing goes to you. Once the link is

@@ -130,11 +130,14 @@ impl View {
 		if drafting {
 			kinds::editor::drafted(m);
 			edited.event = None;
-			st.editing.redraw.push(id.clone());
 			st.editing.waiting = true;
 		}
+		let redraw = drafting || kinds::editor::stale_code(m);
 		if let Some(Value::Object(ev)) = &mut edited.event {
 			ev.insert("sf".into(), Value::String(st.sf.clone()));
+		}
+		if redraw {
+			st.editing.redraw.push(id.clone());
 		}
 		st.refit.push(id);
 		st.dirty = true;
@@ -216,6 +219,9 @@ impl View {
 			return;
 		};
 		if kinds::editor::sent(ui, m, sent) {
+			if kinds::editor::stale_code(m) {
+				st.editing.redraw.push(id.clone());
+			}
 			st.refit.push(id.clone());
 			st.dirty = true;
 		}
@@ -556,6 +562,9 @@ impl View {
 			.filter(|m| m.kind == Kind::Editor && ui.contains(m.el))?;
 		let cursor = byte_to_utf16(text, cursor.min(text.len()));
 		let mut event = kinds::editor::rewrite(ui, m, node, text, cursor)?;
+		if kinds::editor::stale_code(m) {
+			st.editing.redraw.push(node.to_owned());
+		}
 		if let Value::Object(ev) = &mut event {
 			ev.insert("sf".into(), Value::String(st.sf.clone()));
 		}
@@ -1150,11 +1159,12 @@ pub(super) fn program_drew(cx: &mut Cx<'_>) {
 			return;
 		};
 		let st = &mut *st;
-		if st
-			.nodes
-			.get_mut(&id)
-			.is_some_and(|m| kinds::editor::lapse(ui, m))
+		if let Some(m) = st.nodes.get_mut(&id)
+			&& kinds::editor::lapse(ui, m)
 		{
+			if kinds::editor::stale_code(m) {
+				st.editing.redraw.push(id.clone());
+			}
 			st.refit.push(id);
 			st.dirty = true;
 		}
