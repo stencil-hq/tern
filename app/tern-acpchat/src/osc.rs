@@ -208,13 +208,15 @@ pub fn session(agent: &str, session: &str) -> Vec<u8> {
 
 /// OSC 7577: reports how to resume `tern acp` on `agent`'s `session` in `cwd`
 /// with Tern's console program `exe` ([`crate::Launch::exe`]; `tern` when it
-/// is `None`, relative or holds control characters), authenticated with
-/// `token`. Returns `None` if the sequence cannot fit within the protocol
-/// limit or contains control characters.
+/// is `None`, relative or holds control characters), handing its agent
+/// `agent_args` again ([`crate::Forward::args`], after a `--`),
+/// authenticated with `token`. Returns `None` if the sequence cannot fit
+/// within the protocol limit or contains control characters.
 pub fn resume(
 	exe: Option<&str>,
 	agent: &str,
 	session: &str,
+	agent_args: &[String],
 	cwd: &Path,
 	token: &str,
 ) -> Option<Vec<u8>> {
@@ -227,7 +229,11 @@ pub fn resume(
 		.filter(|p| Path::new(p).is_absolute() && !p.chars().any(char::is_control))
 		.unwrap_or("tern");
 	let target = format!("{agent}:{session}");
-	if target.chars().any(char::is_control) {
+	if target.chars().any(char::is_control)
+		|| agent_args
+			.iter()
+			.any(|arg| arg.chars().any(char::is_control))
+	{
 		return None;
 	}
 	let mut body = format!(
@@ -237,6 +243,14 @@ pub fn resume(
 		STANDARD.encode("--resume"),
 		STANDARD.encode(&target),
 	);
+	if !agent_args.is_empty() {
+		body.push(',');
+		body.push_str(&STANDARD.encode("--"));
+		for arg in agent_args {
+			body.push(',');
+			body.push_str(&STANDARD.encode(arg));
+		}
+	}
 	if let Some(dir) = cwd.to_str()
 		&& cwd.is_absolute()
 		&& !dir.chars().any(char::is_control)
@@ -351,6 +365,33 @@ mod tests {
 		assert_eq!(status_line("one\r\ntwo"), Some("one two".to_owned()));
 		let app = status(State::Idle, None, "my:app;x", None, StatusMeta::default());
 		assert_eq!(app, b"\x1b]7501;state=idle:app=myappx\x1b\\");
+	}
+
+	#[test]
+	fn a_resume_command_hands_the_agent_its_arguments_again() {
+		let argv = |args: &[&str]| {
+			let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+			let report = resume(None, "agy", "s-1", &args, Path::new("/work"), "token")?;
+			let text = String::from_utf8(report).expect("utf-8");
+			let words = text.split(':').find_map(|f| f.strip_prefix("argv="))?;
+			Some(
+				words
+					.split(',')
+					.map(|word| {
+						String::from_utf8(STANDARD.decode(word).expect("base64")).expect("utf-8")
+					})
+					.collect::<Vec<_>>(),
+			)
+		};
+		let plain = ["tern", "acp", "--resume", "agy:s-1"];
+		assert_eq!(argv(&[]).expect("fits"), plain);
+		assert_eq!(
+			argv(&["--sandbox", "--agent=my, reviewer:é", ""]).expect("fits"),
+			[&plain[..], &["--", "--sandbox", "--agent=my, reviewer:é", ""]].concat()
+		);
+		// Never a command that leaves some of them out.
+		assert_eq!(argv(&["--sandbox", "--agent=a\nb"]), None);
+		assert_eq!(argv(&["--sandbox", &"a".repeat(RESUME_MAX_BYTES)]), None);
 	}
 
 	#[test]

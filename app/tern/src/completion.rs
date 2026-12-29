@@ -530,6 +530,7 @@ const COMMANDS: &[Cmd] = &[
 			Flag { many: true, ..valued("--add-dir", "let it use this directory too", Arg::Dir) },
 		],
 		args: &[Arg::Agent],
+		dashes: Some(Arg::Text),
 		..cmd("acp", "an agent's chat in this pane")
 	},
 	Cmd {

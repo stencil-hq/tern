@@ -617,16 +617,32 @@ impl App {
 		}
 		self.launch.cwd = place.cwd;
 		self.launch.add_dirs = place.add_dirs;
-		if let Some(id) = &self.session.id
-			&& let Some(token) = &self.resume_token
-			&& let Some(seq) = osc::resume(
-				self.launch.exe.as_deref(),
-				&self.launch.agent.id,
-				&id.0,
-				&self.launch.cwd,
-				token,
-			) {
-			ui.raw(&seq);
+		if let Some(id) = &self.session.id {
+			self.report_resume(ui, id);
+		}
+	}
+
+	/// Reports how to resume session `id` with the arguments its agent was
+	/// launched with (OSC 7577). A command the report can't carry takes the
+	/// last one back: Tern then reopens the session by its user variable.
+	fn report_resume(&self, ui: &mut Ui, id: &acp::SessionId) {
+		let Some(token) = &self.resume_token else {
+			return;
+		};
+		let report = osc::resume(
+			self.launch.exe.as_deref(),
+			&self.launch.agent.id,
+			&id.0,
+			&self.launch.forward.args,
+			&self.launch.cwd,
+			token,
+		)
+		.or_else(|| {
+			tracing::warn!("the resume command doesn't fit its report");
+			osc::resume_clear(token)
+		});
+		if let Some(report) = report {
+			ui.raw(&report);
 		}
 	}
 
@@ -674,19 +690,7 @@ impl App {
 		if let Some(config) = config {
 			self.transcript.session.config = config;
 		}
-		if let Some(token) = &self.resume_token {
-			if let Some(seq) = osc::resume(
-				self.launch.exe.as_deref(),
-				&self.launch.agent.id,
-				&id.0,
-				&self.launch.cwd,
-				token,
-			) {
-				ui.raw(&seq);
-			} else if let Some(clear) = osc::resume_clear(token) {
-				ui.raw(&clear);
-			}
-		}
+		self.report_resume(ui, &id);
 		self.session.id = Some(id);
 		self.sign_in.signed_out = false;
 		self.index_session(None);

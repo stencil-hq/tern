@@ -20,7 +20,8 @@ pub(super) enum Invocation {
 		args: Vec<String>,
 	},
 	/// `<id> [FLAGS…]`, or `--resume`/`--fork <id>:<session>` alone (a
-	/// fork's with `--handoff <token>`): agent `id`'s chat.
+	/// fork's with `--handoff <token>`), then `-- ARGS…` for the agent's own
+	/// command: agent `id`'s chat.
 	Direct {
 		/// The agent's id.
 		agent: String,
@@ -46,6 +47,10 @@ pub(super) fn parse(args: Vec<String>) -> Result<Invocation, String> {
 	let mut agent = None;
 	let mut chat = Chat::default();
 	while let Some(arg) = rest.next() {
+		if arg == "--" {
+			chat.forward.args.extend(rest);
+			break;
+		}
 		let (flag, inline) = match arg.split_once('=') {
 			Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
 			_ => (arg.as_str(), None),
@@ -124,6 +129,8 @@ fn set_start(chat: &mut Chat, start: Start) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+	use tern_acpchat::Forward;
+
 	use super::*;
 
 	#[test]
@@ -132,7 +139,7 @@ mod tests {
 			agent: agent.into(),
 			chat:  Chat { start, ..Chat::default() },
 		};
-		let cases: [(&[&str], Option<Invocation>); 17] = [
+		let cases: [(&[&str], Option<Invocation>); 19] = [
 			(
 				&["--typed=claude", "-p", "hi"],
 				Some(Invocation::Typed { cli: "claude".into(), args: vec!["-p".into(), "hi".into()] }),
@@ -185,6 +192,25 @@ mod tests {
 					},
 				}),
 			),
+			// The agent's own arguments: verbatim, even ones named like the
+			// chat's.
+			(
+				&["--resume", "agy:s-1", "--", "--sandbox", "--agent=a b", "--mode", "", "--"],
+				Some(Invocation::Direct {
+					agent: "agy".into(),
+					chat:  Chat {
+						start: Start::Resume("s-1".into()),
+						forward: Forward {
+							args: ["--sandbox", "--agent=a b", "--mode", "", "--"]
+								.map(String::from)
+								.into(),
+							..Forward::default()
+						},
+						..Chat::default()
+					},
+				}),
+			),
+			(&["--", "--sandbox"], None),
 			(&["--fork=codex:s", "--handoff=../x"], None),
 			(&["claude", "--handoff", "1-2-3"], None),
 			(&["--fork", "codex:s", "--handoff"], None),

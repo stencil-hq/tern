@@ -4,7 +4,8 @@
 //!
 //! - `tern acp <id> [--resume <session> | --fork <session> | --continue |
 //!   --sessions] [--model <model>] [--effort <level>] [--mode <mode>] [--prompt
-//!   <text>] [--add-dir <path>]…` opens agent `id`'s chat; `tern acp --resume
+//!   <text>] [--add-dir <path>]… [-- <agent-arg>…]` opens agent `id`'s chat,
+//!   its own command run with what follows `--`; `tern acp --resume
 //!   <id>:<session>` (or `--fork`, with `--handoff <token>` naming what the
 //!   fork handed over) is how the daemon reopens one.
 //! - Sessions get Settings › Agents' MCP servers for the agent

@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### omp & agent chats
+
+- Antigravity and Copilot chats keep the flags you launched them with, such as `--dangerously-skip-permissions` or `--sandbox`, when Tern restores them
+
 ## 1.0.6
 
 ### Added

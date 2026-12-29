@@ -117,7 +117,8 @@ pub struct Launch {
 /// flags, Claude Code's CLI flags, Codex's config overrides.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Forward {
-	/// Arguments after the agent's own (`agy acp --sandbox`).
+	/// Arguments after the agent's own (`agy acp --sandbox`), which the
+	/// chat's resume reports (OSC 7577) carry too.
 	pub args: Vec<String>,
 	/// Environment on top of the process's (Codex's `CODEX_CONFIG`).
 	pub env:  Vec<(String, String)>,
