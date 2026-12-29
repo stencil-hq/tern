@@ -208,7 +208,7 @@ pub(super) struct Store {
 	pub docs:       Vec<Json>,
 	pub refs:       Vec<Slot>,
 	/// Compiled patterns by source (`None`: the regex crate refuses it).
-	patterns:       HashMap<String, Option<Regex>>,
+	pub patterns:   HashMap<String, Option<Regex>>,
 }
 
 /// Where a subschema being compiled sits: the resources around it and its

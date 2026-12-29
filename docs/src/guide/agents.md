@@ -59,7 +59,8 @@ itself (`claude --append-system-prompt` or `--allowedTools`, `codex -c`,
 commands, such as `claude -p` or `codex exec`, run the agent's own
 interface. Settings › Agents › Custom agents adds any command that
 speaks ACP over stdio, and Settings › Agents › MCP servers gives agents in
-Tern's chat more tools.
+Tern's chat more tools. For tools supplied by an installed plugin, see
+[connecting ACP chats or omp to a plugin](../reference/cli.md#tern-plugin-mcp-id).
 
 After one of these agents was updated, the next new chat with it opens with
 a **What's New** card: the release notes since the version you last used,

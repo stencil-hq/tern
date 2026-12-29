@@ -73,7 +73,7 @@ pub(crate) const COMMANDS: [&str; 35] = [
 /// Every command's syntax, a line each (some take two), as `tern <command>
 /// --help` and a wrong call show them (`crate::completion` completes every
 /// flag they name).
-pub(crate) const SYNTAX: [(&str, &str); 53] = [
+pub(crate) const SYNTAX: [(&str, &str); 54] = [
 	("ls", "tern ls [--json]                          "),
 	("inspect", "tern inspect [--json]                     "),
 	("new", "tern new session NAME [LAUNCH]            "),
@@ -120,6 +120,7 @@ pub(crate) const SYNTAX: [(&str, &str); 53] = [
 	("plugin", "tern plugin remove ID"),
 	("plugin", "tern plugin link DIR | unlink ID          "),
 	("plugin", "tern plugin types DIR                     "),
+	("plugin", "tern plugin mcp ID                        "),
 	("plugin", "tern plugin test DIR [SCENARIO...] [--out DIR]"),
 	("plugin", "                                          "),
 	("plugin", "      "),
@@ -177,6 +178,7 @@ const SYNTAX_DESCRIPTIONS: [Option<&str>; SYNTAX.len()] = [
 	None,
 	Some("daemon.cli.plugin_summary_5"),
 	Some("daemon.cli.plugin_summary_6"),
+	Some("daemon.cli.plugin_mcp_summary"),
 	None,
 	Some("daemon.cli.plugin_test_summary"),
 	Some("daemon.cli.plugin_summary_7"),
@@ -1266,6 +1268,12 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 			args.allow(&[])?;
 			let text = (!args.words.is_empty() || !args.command.is_empty()).then(|| args.text(0));
 			super::copy::copy(text.as_deref())?;
+			Ok(ExitCode::SUCCESS)
+		},
+		#[cfg(desktop)]
+		("plugin", ["mcp", id]) if args.command.is_empty() => {
+			args.allow(&[])?;
+			super::mcp::serve(id)?;
 			Ok(ExitCode::SUCCESS)
 		},
 		("plugin", ["list"]) => {

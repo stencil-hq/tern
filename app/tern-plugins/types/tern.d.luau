@@ -1933,6 +1933,26 @@ export type HostMessage = {
 	reply: (self: HostMessage, value: any) -> (),
 }
 
+--- Host only. One agent request to a tool registered with `tern.mcp.register`.
+declare extern type McpCall with
+	--- Local id of the calling pane, for routing within this host.
+	pane: number
+	--- The pane's current window key when the request arrived.
+	window: string
+	--- True after a reply, cancellation, disconnection, timeout or reload.
+	cancelled: boolean
+	--- Send a JSON value once. Returns false if the call has ended.
+	function reply(self, value: any): boolean
+	--- Send a tool error the agent can read. Returns false if the call has ended.
+	function fail(self, message: string): boolean
+end
+
+--- Host only. The JSON Schema must describe an object and resolve all references locally.
+export type McpToolSpec = {
+	description: string,
+	input_schema: { [string]: any },
+}
+
 --- A zero-based position as language servers count it: `character` counts UTF-16 code units.
 export type EditorPosition = { line: number, character: number }
 
@@ -3347,6 +3367,12 @@ declare tern: {
 	lens: {
 		--- Host only: implements manifest lens `id` (matched by its `match` globs); annotate `def` as `LensDef<MyState>` to type its state.
 		define: (id: string, def: LensDef<any>) -> (),
+	},
+
+	--- Host only. Register tools while the service loads. Agents use `tern plugin mcp ID` over stdio.
+	mcp: {
+		--- Return a JSON value, or return nothing and use call:reply or call:fail within 30 seconds.
+		register: (name: string, spec: McpToolSpec, handler: ReplyHandler<any, { [string]: any }, McpCall>) -> (),
 	},
 
 	--- Host only: the host's panes.

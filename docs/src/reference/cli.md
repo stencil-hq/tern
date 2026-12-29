@@ -1,10 +1,9 @@
 # Command Line
 
-`tern plugin` manages the packages in this machine's plugins folder and asks
-the session daemon to reload them. It works on files and on the running
-daemon only; `tern plugin test` alone runs plugin Lua, in a headless Tern of
-its own. iOS has no command line: copy packages into the Files app's
-Tern › Plugins folder instead.
+`tern plugin` manages packages on this machine and asks the session daemon
+to reload them or serve their MCP tools. `tern plugin test` runs plugin Lua
+in a headless Tern of its own. On iOS, copy packages into the Files app's
+Tern › Plugins folder.
 
 `tern docs` prints this book from the command line, without a network or a
 browser: see [`tern docs`](#tern-docs) below.
@@ -20,6 +19,7 @@ tern plugin remove ID [--json]
 tern plugin link DIR [--json]
 tern plugin unlink ID [--json]
 tern plugin types DIR [--json]
+tern plugin mcp ID
 tern plugin test DIR [SCENARIO...] [--out DIR]
 tern plugin --help
 tern report issue|feature|performance [--message TEXT] [--screenshot PATH] [--no-log] [--json]
@@ -300,6 +300,65 @@ directory). It overwrites an existing file. Output: `wrote FILE`; `--json`
 prints `{"file": "<path>"}`. It doesn't touch the plugins folder or the
 daemon. See [API Reference](api.md#types-for-luau-lsp) for the luau-lsp
 settings.
+
+## `tern plugin mcp ID`
+
+Run this as the stdio command in an agent's MCP settings. Tern serves the
+[tools registered by plugin `ID`](api-host.md#ternmcpregister) in the
+running daemon on the agent's machine. The agent starts one copy of Tern
+for the stdio connection. The plugin keeps its state in its existing service
+and needs no additional executable or listening port.
+
+For **ACP chats**, add a stdio server in Settings › Agents › MCP servers.
+Use `tern` for the command and `plugin mcp notes` for its arguments, replacing
+`notes` with the plugin id. Tern passes the path to its own executable and
+the current pane's environment to the adapter. If the pane id, socket or
+executable path is unavailable, Tern skips the server and logs its name and
+the reason. To give just Codex access, include this entry in `agents.mcp`
+in `settings.json`.
+
+```json
+{
+  "name": "notes",
+  "command": "tern",
+  "args": ["plugin", "mcp", "notes"],
+  "agents": ["codex"]
+}
+```
+
+**Native omp** reads its own MCP settings. Merge this entry into
+`~/.omp/agent/mcp.json` on the host running omp. Use the absolute path to
+Tern if the command is not on the agent's `PATH`. Keep both variables in
+`env` so clients that share stdio processes distinguish panes even when
+they work in the same directory.
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "tern",
+      "args": ["plugin", "mcp", "notes"],
+      "env": {
+        "TERN_PANE": "${TERN_PANE}",
+        "TERN_PANE_SOCKET": "${TERN_PANE_SOCKET}"
+      }
+    }
+  }
+}
+```
+
+Open a new chat after changing settings. The server needs a live Tern pane
+and a daemon with plugin MCP support. It uses `TERN_PANE_SOCKET` and
+`TERN_PANE` even if `--window` or `TERN_DAEMON_SOCKET` points elsewhere.
+Standard output carries newline-delimited JSON-RPC only, including with
+`--json`. The server supports `initialize` and per-request version negotiation
+with `server/discover`, plus `ping`, `tools/list` and `tools/call`.
+Clients that negotiate `2025-03-26` can also send [batches](limits.md#host-workers).
+
+During a daemon upgrade, the stdio session stays open. Outstanding calls
+that lose their connection fail with `-32000`. Tern reconnects for the next
+tool request and never replays a call. Check whether a change took effect
+before retrying it.
 
 ## `tern plugin test`
 

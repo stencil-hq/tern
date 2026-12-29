@@ -19,6 +19,7 @@ fn suite(cases: &[Case<'_>]) {
 	for (name, schema, tests) in cases {
 		let compiled = Schema::new(schema.clone(), "https://example.com/root.json").unwrap();
 		for (instance, expected) in *tests {
+			assert_eq!(compiled.is_valid(instance), *expected, "{name}: {instance}");
 			assert_eq!(
 				valid(&compiled, instance),
 				*expected,
@@ -31,6 +32,23 @@ fn suite(cases: &[Case<'_>]) {
 
 fn key(k: &str) -> Seg {
 	Seg::key(k)
+}
+
+#[test]
+fn unsupported_patterns_are_reported_without_discarding_other_constraints() {
+	let schema = Schema::new(
+		json!({
+			"properties": {"path": {"pattern": "^(?!x)"}},
+			"patternProperties": {"[": false, "^name$": {"pattern": "^a"}}
+		}),
+		"https://example.com/root.json",
+	)
+	.unwrap();
+	let mut unsupported: Vec<_> = schema.unsupported_patterns().collect();
+	unsupported.sort_unstable();
+	assert_eq!(unsupported, ["[", "^(?!x)"]);
+	assert!(schema.is_valid(&json!({"path": "x", "name": "abc"})));
+	assert!(!schema.is_valid(&json!({"path": "x", "name": "xyz"})));
 }
 
 #[test]
@@ -521,6 +539,7 @@ fn schema_references_across_documents() {
 		}
 	});
 	let mut schema = Schema::new(root, "https://example.com/schemas/app.json").unwrap();
+	assert!(!schema.is_resolved());
 	assert_eq!(schema.missing(), [
 		"https://example.com/schemas/defs.json",
 		"https://other.org/host.json"
@@ -548,6 +567,10 @@ fn schema_references_across_documents() {
 		)
 		.unwrap();
 	assert!(schema.missing().is_empty());
+	assert!(schema.is_resolved());
+	let dangling = Schema::new(json!({"$ref": "#absent"}), "/defs.json").unwrap();
+	assert!(dangling.missing().is_empty());
+	assert!(!dangling.is_resolved());
 	assert_eq!(schema.validate(&json!({"host": 1}))[0].message, "Must be a string");
 
 	// File paths resolve as paths.

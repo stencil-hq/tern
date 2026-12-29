@@ -75,6 +75,20 @@ named after the plugin (`plugin.<id>.<name>`), so one plugin's
 `tern.secrets` never returns another's. See
 [Files, Processes, and Storage](../guides/io.md).
 
+## Agent tools
+
+[`tern plugin mcp ID`](../reference/cli.md#tern-plugin-mcp-id) serves only
+tools explicitly registered by that plugin's service. Configure it for
+agents you trust with those operations. Each handler runs with the service's
+normal access to files, processes and panes. Validate paths and permissions
+inside the handler and keep private data out of replies and error messages.
+
+The daemon accepts these requests through its local script socket. Other
+programs running as the same user can also reach it and supply a pane id.
+Use the caller's pane and window to route messages. They cannot prove who
+sent a request or authorize a sensitive action. An agent filter in Settings
+controls which chats receive a server configuration.
+
 ## Remote hosts
 
 When your window attaches to another machine, two sets of plugins are in

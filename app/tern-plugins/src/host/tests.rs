@@ -1802,3 +1802,243 @@ end)
 		"{got:?}"
 	);
 }
+
+/// A tool sees its caller separately from its arguments. Invalid input
+/// never enters the handler, and only an explicit failure reaches the agent.
+#[test]
+fn mcp_validates_before_calling_and_keeps_handlers_private() {
+	use mcp::{Reply, Request};
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	plugin(
+		&plugins,
+		"notes",
+		"",
+		r##"
+local spec = { description = "Add a note", input_schema = {
+    type = "object", required = { "text" }, additionalProperties = false,
+    properties = { text = { ["$ref"] = "#/$defs/text" } },
+    ["$defs"] = { text = { type = "string", minLength = 1, pattern = "^[a-z]+$" } },
+} }
+local count = 0
+tern.mcp.register("add", spec, function(args, call)
+    count += 1
+    if args.text == "fail" then call:fail("no access") return "ignored" end
+    if args.text == "throw" then error("private detail") end
+    if args.text == "cycle" then local v = {} v.v = v return v end
+    if args.text == "late" then tern.mcp.register("late", spec, function() end) end
+    return { n = count, text = args.text, pane = call.pane, window = call.window }
+end)
+spec.input_schema.required = nil
+"##,
+	);
+	plugin(&plugins, "other", "", "tern.on('message', function() return 'not a tool' end)");
+	let rt = runtime(&plugins, &tmp.path().join("data"));
+	ready(&rt, "notes");
+	let ask = |id, req| {
+		rt.mcp(id, 17, "2".into(), req)
+			.unwrap()
+			.recv_timeout(Duration::from_secs(5))
+			.unwrap()
+	};
+	let call = |arguments| ask("notes", Request::Call { name: "add".into(), arguments });
+	let Reply::Tools(tools) = ask("notes", Request::List) else {
+		panic!("missing tools")
+	};
+	assert_eq!(tools.len(), 1);
+	assert_eq!(tools[0]["inputSchema"]["required"], json!(["text"]));
+	assert_eq!(ask("other", Request::List), Reply::Tools(vec![]));
+	assert_eq!(
+		ask("other", Request::Call { name: "add".into(), arguments: json!({}) }),
+		Reply::UnknownTool
+	);
+	for bad in [
+		json!({}),
+		json!({"text": ""}),
+		json!({"text": "123"}),
+		json!({"text": 3}),
+		json!({"text": "a", "pane": 42}),
+	] {
+		assert!(matches!(call(bad), Reply::Failed(_)));
+	}
+	assert_eq!(
+		call(json!({"text":"hello"})),
+		Reply::Value(json!({"n":1,"text":"hello","pane":17,"window":"2"}))
+	);
+	assert_eq!(call(json!({"text":"fail"})), Reply::Failed("no access".into()));
+	for text in ["throw", "cycle", "late"] {
+		let Reply::Failed(error) = call(json!({"text":text})) else {
+			panic!("handler should fail")
+		};
+		assert!(!error.contains("private detail"));
+	}
+	assert_eq!(ask("notes", Request::List), Reply::Tools(tools));
+}
+
+#[test]
+fn mcp_rejects_invalid_or_duplicate_registrations() {
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	let invalid = [
+		("bad-type", "{type='array'}"),
+		("bad-properties", "{type='object', properties={'name'}}"),
+		("bad-required", "{type='object', required='name'}"),
+		("oversize", "{type='object', title=string.rep('x', 262144)}"),
+		("remote", "{type='object', ['$ref']='https://example.org/schema'}"),
+		("missing", "{type='object', ['$ref']='#undefined'}"),
+		("lookahead", "{type='object', properties={path={pattern='^(?!.*[.][.])'}}}"),
+		("bad-key", "{type='object', patternProperties={['[']={type='string'}}}"),
+	];
+	for (id, input) in invalid {
+		plugin(
+			&plugins,
+			id,
+			"",
+			&format!(
+				"tern.mcp.register('note', {{ description = 'write', input_schema = {input} }}, \
+				 function() end)"
+			),
+		);
+	}
+	let register = "tern.mcp.register('note', {description='write', input_schema={type='object'}}, \
+	                function() end)";
+	plugin(&plugins, "twice", "", &format!("{register}\n{register}"));
+	plugin(&plugins, "spaces", "", &register.replace("note", "two words"));
+	let rt = runtime(&plugins, &tmp.path().join("data"));
+	assert_eq!(rt.catalog().plugins.len(), invalid.len() + 2);
+	for entry in &rt.catalog().plugins {
+		assert!(matches!(entry.status, Status::Failed(_)), "{entry:?}");
+		assert!(
+			rt.mcp(&entry.id, 1, String::new(), mcp::Request::List)
+				.is_none()
+		);
+	}
+}
+
+#[test]
+fn mcp_overrunning_a_tool_pauses_only_that_panes_calls() {
+	use mcp::{Reply, Request};
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	plugin(
+		&plugins,
+		"spin",
+		"",
+		r#"
+tern.mcp.register("run", {description="Run", input_schema={type="object"}}, function(args, call)
+    if args.spin then while true do end end
+    return call.pane
+end)
+"#,
+	);
+	let rt = runtime(&plugins, &tmp.path().join("data"));
+	let run = |pane, spin: bool| {
+		let request = Request::Call { name: "run".into(), arguments: json!({"spin":spin}) };
+		rt.mcp("spin", pane, String::new(), request)
+			.unwrap()
+			.recv_timeout(Duration::from_secs(10))
+			.unwrap()
+	};
+	let Reply::Failed(timeout) = run(7, true) else {
+		panic!("spin should time out")
+	};
+	let Reply::Failed(paused) = run(7, false) else {
+		panic!("same pane should be paused")
+	};
+	assert_ne!(timeout, paused);
+	assert_eq!(run(8, false), Reply::Value(json!(8)));
+}
+
+/// Null and absent have different meanings to JSON Schema. A reply may
+/// reuse Lua values, but its limit applies to the fully expanded JSON.
+#[test]
+fn mcp_preserves_json_arguments_and_bounds_expanded_replies() {
+	use mcp::{Reply, Request};
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	plugin(
+		&plugins,
+		"echo",
+		"",
+		r#"
+tern.mcp.register("echo", {
+    description = "Echo JSON",
+    input_schema = { type = "object", required = { "value" } },
+}, function(args, call)
+    if args.value == "repeat" then
+        local data = string.rep("x", 4096)
+        return table.create(256, data)
+    end
+    if args.value == "deep" then
+        local item = {}
+        for _ = 1, 64 do item = {item} end
+        return item
+    end
+    if args.value == "large" then return string.rep("x", 1048574) end
+    if args.value == "escaped" then return string.rep('"', 524288) end
+    if args.value == "error" then call:fail(string.rep("字", 4097)) return end
+    return args
+end)
+"#,
+	);
+	let rt = runtime(&plugins, &tmp.path().join("data"));
+	let call = |arguments| {
+		rt.mcp("echo", 1, String::new(), Request::Call { name: "echo".into(), arguments })
+			.unwrap()
+			.recv_timeout(Duration::from_secs(5))
+			.unwrap()
+	};
+	let value = json!({"value":null, "items":[[], {}, null, false, {"text":null}]});
+	assert_eq!(call(value.clone()), Reply::Value(value));
+	assert!(matches!(call(json!({})), Reply::Failed(_)));
+	for case in ["repeat", "deep", "escaped"] {
+		assert!(matches!(call(json!({"value":case})), Reply::Failed(_)), "{case}");
+	}
+	assert_eq!(call(json!({"value":"error"})), Reply::Failed("字".repeat(4096)));
+	let Reply::Value(serde_json::Value::String(s)) = call(json!({"value":"large"})) else {
+		panic!("a JSON string just within the limit should fit")
+	};
+	assert_eq!(s.len(), 1_048_574);
+}
+
+/// Pending callbacks belong to one request and one VM. Replies cannot be
+/// overwritten or delivered after the caller disconnects or a service reloads.
+#[test]
+fn mcp_callback_lifetime_follows_the_call_and_the_plugin() {
+	use mcp::{Reply, Request};
+	let tmp = tempfile::tempdir().unwrap();
+	let plugins = tmp.path().join("plugins");
+	let code = r#"
+local held = {}
+tern.mcp.register("job", { description = "hold or finish", input_schema = {type = "object"} }, function(args, call)
+    if args.hold then held[args.hold] = call return end
+    local other = held[args.finish]
+    return { cancelled = other.cancelled, first = other:reply(call.pane), second = other:fail("late") }
+end)
+"#;
+	plugin(&plugins, "jobs", "", code);
+	let mut rt = runtime(&plugins, &tmp.path().join("data"));
+	let send = |rt: &Runtime, pane, arguments| {
+		rt.mcp("jobs", pane, String::new(), Request::Call { name: "job".into(), arguments })
+			.unwrap()
+	};
+	let wait = Duration::from_secs(5);
+	let a = send(&rt, 1, json!({"hold":"a"}));
+	let b = send(&rt, 2, json!({"hold":"b"}));
+	let end = |key: &str| {
+		send(&rt, 3, json!({"finish":key}))
+			.recv_timeout(wait)
+			.unwrap()
+	};
+	assert_eq!(end("b"), Reply::Value(json!({"cancelled":false,"first":true,"second":false})));
+	assert_eq!(b.recv_timeout(wait).unwrap(), Reply::Value(json!(3)));
+	drop(a);
+	assert_eq!(end("a"), Reply::Value(json!({"cancelled":true,"first":false,"second":false})));
+	let pending = send(&rt, 4, json!({"hold":"c"}));
+	plugin(&plugins, "jobs", "", &code.replace("job", "new"));
+	rt.reload_one("jobs", Switches::default());
+	assert_eq!(pending.recv_timeout(wait), Err(RecvTimeoutError::Disconnected));
+	assert_eq!(send(&rt, 4, json!({})).recv_timeout(wait), Ok(Reply::UnknownTool));
+	rt.reload_one("jobs", Switches { enabled: false, ..Switches::default() });
+	assert!(rt.mcp("jobs", 4, String::new(), Request::List).is_none());
+}

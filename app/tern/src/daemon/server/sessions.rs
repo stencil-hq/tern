@@ -9,6 +9,9 @@ use super::*;
 /// A connection's sessions on this machine, by session id.
 #[derive(Default)]
 pub(super) struct Sessions {
+	/// Dropping a sender cancels that local script's outstanding tool call.
+	#[cfg(desktop)]
+	pub(super) mcp:       HashMap<u64, Sender<()>>,
 	/// Its Files tree sessions by session id.
 	pub(super) fs:        HashMap<u64, Tree>,
 	/// Its screen sharing sessions by session id.
@@ -52,6 +55,8 @@ impl Sessions {
 	/// Ends what the leaving connection's sessions run on this machine:
 	/// engines retire, errands and omp posts answer nobody, listings stop.
 	pub(super) fn end(&mut self) {
+		#[cfg(desktop)]
+		self.mcp.clear();
 		retire(self.fs.drain().map(|(_, tree)| tree.worker).collect());
 		retire(self.screens.drain().map(|(_, screen)| screen).collect());
 		retire(self.gits.drain().map(|(_, worker)| worker).collect());

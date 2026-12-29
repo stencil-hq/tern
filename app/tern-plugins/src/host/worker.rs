@@ -37,7 +37,7 @@ use tern_sdk::reconcile::Doc;
 
 use super::{
 	Filter, Filters, HostEvent, In, LensRun, LensSeed, Msg, Origin, Out, PaneInfo, Reopening,
-	Shared, SpawnSpec, Target,
+	Shared, SpawnSpec, Target, mcp,
 };
 use crate::{
 	api::json::{from_json, to_json},
@@ -881,6 +881,8 @@ struct Worker {
 	shared:  Shared,
 	/// The host API's state.
 	host:    Rc<HostState>,
+	/// The tools this entry registered, scoped to this VM.
+	mcp:     mcp::Tools,
 	/// Running blocks.
 	blocks:  HashMap<u64, Block>,
 	/// Lens captures by (pane, block).
@@ -960,8 +962,9 @@ impl Worker {
 			rendering: Cell::new(false),
 		});
 		let serial = shared.generation();
-		let worker = Self {
+		let mut worker = Self {
 			plugin: package.id().to_owned(),
+			mcp: mcp::Tools::default(),
 			claims: Catalog { plugins: vec![entry], ..Catalog::default() },
 			shared,
 			host,
@@ -978,7 +981,7 @@ impl Worker {
 		};
 		install(worker.vm.lua(), &worker.vm.api(), &worker.host).map_err(|e| e.to_string())?;
 		if let Some(entry) = manifest.host.as_deref() {
-			worker.vm.run(&package.path(entry))?;
+			worker.mcp = mcp::Tools::load(&worker.vm, &package.path(entry))?;
 		} else {
 			// A service-less pane receives its declared kind and launch arguments.
 			// No service code runs.
@@ -1067,6 +1070,7 @@ impl Worker {
 		match msg {
 			Ok(Msg::Retire(ack)) => {
 				self.retired = true;
+				self.mcp.clear();
 				for pane in self.blocks.keys().copied().collect::<Vec<_>>() {
 					self.take_block(pane);
 				}
@@ -1076,6 +1080,7 @@ impl Worker {
 				let _ = ack.send(());
 			},
 			Ok(Msg::In(input)) => self.handle(input),
+			Ok(Msg::Mcp(job)) => self.mcp.handle(&self.vm, job),
 			Ok(Msg::SetLocale(locale)) => self.set_locale(locale),
 			Ok(Msg::Sync(ack)) => synced = Some(ack),
 			_ => {},

@@ -49,6 +49,7 @@ use crate::{
 	widget::{HostWidget, WidgetAction},
 };
 
+pub mod mcp;
 mod worker;
 
 /// Longest the daemon waits for one plugin's `spawn` or `reopen` filter.
@@ -598,6 +599,8 @@ pub enum Out {
 pub(crate) enum Msg {
 	/// A request.
 	In(In),
+	/// A local MCP client's request for this worker's tools.
+	Mcp(mcp::Job),
 	/// The host's active locale changed.
 	SetLocale(Locale),
 	/// A timer, process or fetch callback may be due.

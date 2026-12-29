@@ -1,7 +1,8 @@
 //! The JSON script protocol: how a program that does not link Tern (omp)
-//! drives browser blocks, forks itself into a block of its own and gets the
-//! Stencil account's access tokens over the daemon's socket (see the
-//! [module docs](super#browser-automation)), without Tern's protobuf schema.
+//! drives browser blocks, forks itself into a block of its own, calls plugin
+//! tools and gets the Stencil account's access tokens over the daemon's
+//! socket (see the [module docs](super#browser-automation)), without Tern's
+//! protobuf schema.
 //!
 //! Frames are delimited as on the wire ([`read_frame`]: a
 //! little-endian `u32` length), each payload one UTF-8 JSON object. The
@@ -25,6 +26,9 @@
 //!   account the windows of this machine signed in to (`server/stencil.rs`);
 //!   answered by `{"id":N,"stencil":{"ok":{"token":T,"expires":E}}}`
 //!   ([`Bearer`]), or an error of a [`NoToken`] kind.
+//! - On desktop, `{"id":N,"mcp":{"op":"request","plugin":P,"block":B,
+//!   "request":R}}` lists or calls a tool in service `P` for live block `B`.
+//!   `{"id":N,"mcp":{"op":"cancel"}}` drops a pending request without a reply.
 //!
 //! Members and message kinds a side does not know are skipped; a frame
 //! that is no such object ends the connection. A JSON script is a
@@ -40,7 +44,7 @@
 //! # Example
 //! ```text
 //! → {"hello":{}}
-//! ← {"welcome":{"ops":["browser","fork","stencil"]}}
+//! ← {"welcome":{"ops":["browser","fork","stencil","mcp"]}}
 //! → {"id":1,"browser":{"op":"open","owner":3,"url":"https://example.com"}}
 //! ← {"id":1,"browser":{"ok":{"block":12,"url":"https://example.com/"}}}
 //! → {"id":2,"fork":{"block":3}}
@@ -49,6 +53,8 @@
 //! ← {"id":3,"fork":{"ok":{"block":15,"tab":16}}}
 //! → {"id":4,"stencil":{}}
 //! ← {"id":4,"stencil":{"ok":{"token":"eyJ…","expires":1764770400}}}
+//! → {"id":5,"mcp":{"op":"request","plugin":"notes","block":3,"request":{"method":"tools/list"}}}
+//! ← {"id":5,"mcp":{"ok":{"tools":[]}}}
 //! ```
 //!
 //! [`ClientKind::Cli`]: super::wire::ClientKind::Cli
@@ -90,6 +96,9 @@ pub(super) enum Message {
 		/// The script's id for the answer.
 		id: u64,
 	},
+	/// A local plugin tool operation, or an invalid request under its id.
+	#[cfg(desktop)]
+	Mcp { id: u64, op: Option<super::mcp::Op> },
 }
 
 /// A fork op: block `block`'s chat goes on in a block of its own beside it,
@@ -239,6 +248,10 @@ struct Frame<'a> {
 	/// A stencil op.
 	#[serde(borrow)]
 	stencil: Option<&'a RawValue>,
+	/// A plugin MCP op.
+	#[cfg(desktop)]
+	#[serde(borrow)]
+	mcp:     Option<&'a RawValue>,
 }
 
 /// A JSON script's frame `payload`.
@@ -262,6 +275,11 @@ pub(super) fn decode(payload: &[u8]) -> Result<Message, DecodeError> {
 			op: serde_json::from_str(op.get()).map_err(|error| error.to_string()),
 		}),
 		Frame { stencil: Some(_), id: Some(id), .. } => Ok(Message::Stencil { id }),
+		#[cfg(desktop)]
+		Frame { mcp: Some(raw), id, .. } => Ok(Message::Mcp {
+			id: id.ok_or(DecodeError::Malformed)?,
+			op: super::mcp::Op::decode(raw.get()),
+		}),
 		Frame { browser: Some(_), id: None, .. }
 		| Frame { fork: Some(_), id: None, .. }
 		| Frame { stencil: Some(_), id: None, .. } => Err(DecodeError::Malformed),
@@ -274,9 +292,12 @@ pub(super) fn decode(payload: &[u8]) -> Result<Message, DecodeError> {
 /// [`fork_answer`]s).
 pub(super) fn encode(reply: &Reply) -> Option<Vec<u8>> {
 	match reply {
+		#[cfg(desktop)]
 		Reply::Welcome { .. } => {
-			Some(br#"{"welcome":{"ops":["browser","fork","stencil"]}}"#.to_vec())
+			Some(br#"{"welcome":{"ops":["browser","fork","stencil","mcp"]}}"#.to_vec())
 		},
+		#[cfg(not(desktop))]
+		Reply::Welcome { .. } => Some(br#"{"welcome":{"ops":["browser","fork","stencil"]}}"#.to_vec()),
 		// Every answer the relay hands on is JSON (`Relay::answer`).
 		Reply::Browser { id, json } => {
 			Some(format!(r#"{{"id":{id},"browser":{json}}}"#).into_bytes())

@@ -58,6 +58,8 @@ ureq.workspace = true
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
 flume.workspace = true
+# Host MCP tools validate arguments against the schema they advertise.
+stencil-data.workspace = true
 
 # Watching the children of `tern.process.run` a daemon handover passed on:
 # reaping and killing them by pid.

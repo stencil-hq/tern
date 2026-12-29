@@ -746,6 +746,8 @@ mod json;
 mod keepalive;
 pub(crate) mod legacy;
 pub mod looks;
+#[cfg(desktop)]
+mod mcp;
 pub mod notebook;
 pub mod omp;
 #[cfg(native)]

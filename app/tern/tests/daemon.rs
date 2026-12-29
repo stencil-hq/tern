@@ -1245,7 +1245,7 @@ fn an_omp_forks_into_a_focused_block_beside_it_or_in_a_tab_that_runs_its_command
 	capture_until(&cli, omp_block, "omp up", |t| t.contains("omp-up"));
 
 	let (mut json, welcome) = JsonScript::connect(&d.socket);
-	assert_eq!(welcome["welcome"]["ops"], json!(["browser", "fork", "stencil"]), "{welcome}");
+	assert_eq!(welcome["welcome"]["ops"], json!(["browser", "fork", "stencil", "mcp"]), "{welcome}");
 	// A block running no omp has no session to fork.
 	json.send(&json!({ "id": 1, "fork": { "block": shell } }));
 	let refused = json.next();
@@ -2417,4 +2417,240 @@ fn wayland_only_native_window_replaces_stale_x11_daemon_session_env() {
 	assert!(env.contains("DISPLAY=\n"), "stale X11 DISPLAY leaked: {env}");
 	assert!(env.contains("XAUTHORITY=\n"), "stale X11 XAUTHORITY leaked: {env}");
 	assert!(env.contains("I3=\n"), "stale X11 I3SOCK leaked: {env}");
+}
+
+fn mcp_daemon(name: &str, code: &str) -> (tempfile::TempDir, Daemon) {
+	let config = tempfile::tempdir().unwrap();
+	let dir = config.path().join("plugins/notes");
+	std::fs::create_dir_all(&dir).unwrap();
+	std::fs::write(
+		dir.join("plugin.toml"),
+		r#"schema = 1
+id = "notes"
+name = "Notes"
+version = "1"
+service = "service.luau"
+"#,
+	)
+	.unwrap();
+	std::fs::write(dir.join("service.luau"), code).unwrap();
+	let d = daemon_with(name, &[
+		("SHELL", "/bin/sh"),
+		("TERN_CONFIG_DIR", config.path().to_str().unwrap()),
+	]);
+	(config, d)
+}
+
+fn mcp_command(config: &Path, socket: &Path, block: u64) -> Command {
+	let mut command = Command::new(checkout::tern());
+	command
+		.args(["plugin", "mcp", "notes"])
+		.env("TERN_CONFIG_DIR", config)
+		.env("TERN_PANE_SOCKET", socket)
+		.env("TERN_PANE", block.to_string())
+		.env("TERN_DAEMON_SOCKET", config.join("wrong.sock"))
+		.stdin(std::process::Stdio::piped());
+	command
+}
+
+/// Exercise the real pipes, daemon socket and plugin worker. A third-party
+/// MCP client never needs Tern's daemon protocol or a second plugin VM.
+#[test]
+fn plugin_mcp_serves_a_live_panes_tools_and_revokes_them_on_reload() {
+	use std::{io::Write as _, process::Stdio};
+
+	use serde_json::Value;
+	let code = r#"
+local notes = {}
+tern.mcp.register("note", {
+    description = "Remember or read this pane's note",
+    input_schema = { type = "object", properties = { text = { type = "string" } } },
+}, function(args, call)
+    if args.text then notes[call.pane] = args.text end
+    tern.timer(1, function()
+        call:reply({ pane = call.pane, window = call.window, note = notes[call.pane] or "" })
+    end)
+end)
+"#;
+	let (config, d) = mcp_daemon("plugin-mcp", code);
+	let (_window, _) = connect(&d.socket);
+	let mut script = Script::connect_in(&d.socket, "").unwrap();
+	let a = script.new_session("a", &Launch::default()).unwrap().block;
+	let b = script.new_session("b", &Launch::default()).unwrap().block;
+	let ask = |block: u64, args: Value| {
+		let mut child = mcp_command(config.path(), &d.socket, block)
+			.stdout(Stdio::piped())
+			.spawn()
+			.unwrap();
+		let mut input = child.stdin.take().unwrap();
+		for request in [
+			json!({"id":1,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+			json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+			json!({"id":"list","jsonrpc":"2.0","method":"tools/list"}),
+			json!({"id":"call","jsonrpc":"2.0","method":"tools/call","params":{"name":"note","arguments":args}}),
+		] {
+			writeln!(input, "{request}").unwrap();
+		}
+		drop(input);
+		let output = child.wait_with_output().unwrap();
+		assert!(output.status.success(), "{:?}", output.status);
+		let replies: Vec<Value> = std::str::from_utf8(&output.stdout)
+			.unwrap()
+			.lines()
+			.map(|line| serde_json::from_str(line).unwrap())
+			.collect();
+		assert_eq!(replies.len(), 3, "{replies:?}");
+		assert_eq!(replies[0]["result"]["protocolVersion"], "2025-11-25");
+		let reply = |id: &str| replies.iter().find(|v| v["id"] == id).unwrap().clone();
+		(reply("list"), reply("call"))
+	};
+	let (list, first) = ask(a, json!({"text":"hello", "pane":b, "window":"invented"}));
+	assert_eq!(list["result"]["tools"][0]["name"], "note", "{list}");
+	let result = &first["result"];
+	assert_eq!(
+		result["structuredContent"],
+		json!({"pane":a, "window":"", "note":"hello"}),
+		"{first}"
+	);
+	assert_eq!(
+		serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+		result["structuredContent"]
+	);
+	assert_eq!(ask(b, json!({})).1["result"]["structuredContent"]["note"], "");
+	assert_eq!(ask(a, json!({})).1["result"]["structuredContent"]["note"], "hello");
+	assert_eq!(ask(a, json!({"text":3})).1["result"]["isError"], true);
+	std::fs::write(config.path().join("plugins/notes/service.luau"), "local notes = {}").unwrap();
+	script.reload_plugins("notes").unwrap();
+	let (list, call) = ask(a, json!({}));
+	assert_eq!(list["result"]["tools"], json!([]));
+	assert_eq!(call["error"]["code"], -32602);
+	script.close(a).unwrap();
+	assert_eq!(ask(a, json!({})).0["error"]["code"], -32000);
+}
+
+/// Held calls stay alive until the caller cancels or its connection closes.
+/// A later call can inspect them even after the daemon drops their receivers.
+const MCP_JOBS: &str = r#"
+local held = {}
+tern.mcp.register("job", { description = "Hold or inspect jobs", input_schema = {type = "object"} }, function(args, call)
+    if args.hold then held[args.hold] = call return end
+    if args.check then
+        local old = held[args.check]
+        return { count = #held, cancelled = old.cancelled, late = old.cancelled and old:reply("late") }
+    end
+    return #held
+end)
+"#;
+
+/// Go straight to the script socket, bypassing the stdio client's own limit.
+#[test]
+fn plugin_mcp_limits_each_connection_and_releases_daemon_slots_on_cancel_and_disconnect() {
+	let (_config, d) = mcp_daemon("mcp-slots", MCP_JOBS);
+	let (_window, _) = connect(&d.socket);
+	let mut script = Script::connect_in(&d.socket, "").unwrap();
+	let block = script
+		.new_session("jobs", &Launch::default())
+		.unwrap()
+		.block;
+	let job = |id: u64, args: serde_json::Value| {
+		json!({
+			"id":id, "mcp":{"op":"request", "plugin":"notes", "block":block,
+				"request":{"method":"tools/call", "name":"job", "arguments":args}}
+		})
+	};
+	let full = |client: &mut JsonScript| {
+		client.send(&job(17, json!({})));
+		let reply = client.next();
+		assert_eq!(reply["id"], 17, "{reply}");
+		assert_eq!(reply["mcp"]["error"]["kind"], "unavailable", "{reply}");
+	};
+	let mut clients = Vec::new();
+	for connection in 0..4 {
+		let (mut client, _) = JsonScript::connect(&d.socket);
+		for id in 1..=16 {
+			client.send(&job(id, json!({"hold":connection * 16 + id})));
+		}
+		full(&mut client);
+		clients.push(client);
+	}
+	let (mut fifth, _) = JsonScript::connect(&d.socket);
+	full(&mut fifth);
+	let released = |client: &mut JsonScript, key| {
+		let mut id = 17;
+		eventually("the cancelled call and its slot", || {
+			id += 1;
+			client.send(&job(id, json!({"check":key})));
+			let reply = client.next();
+			assert_eq!(reply["id"], id, "{reply}");
+			let value = &reply["mcp"]["ok"]["value"];
+			(value["cancelled"] == true).then(|| {
+				assert_eq!(value, &json!({"count":64, "cancelled":true, "late":false}));
+			})
+		});
+	};
+	clients[0].send(&json!({"id":1, "mcp":{"op":"cancel"}}));
+	released(&mut clients[0], 1);
+	drop(clients.pop());
+	released(&mut fifth, 64);
+}
+
+/// The same stdio process must survive an exec, retaining the negotiated
+/// version but never executing a pending operation against the new worker.
+#[test]
+fn plugin_mcp_survives_an_in_place_upgrade_without_replaying_calls() {
+	use std::{
+		io::{BufRead as _, BufReader, Write as _},
+		os::{fd::OwnedFd, unix::net::UnixStream},
+	};
+
+	use serde_json::Value;
+	let (config, d) = mcp_daemon("mcp-upgrade", MCP_JOBS);
+	let (window, _) = connect(&d.socket);
+	let mut script = Script::connect_in(&d.socket, "").unwrap();
+	let block = script
+		.new_session("jobs", &Launch::default())
+		.unwrap()
+		.block;
+	let (reader, writer) = UnixStream::pair().unwrap();
+	reader
+		.set_read_timeout(Some(Duration::from_secs(15)))
+		.unwrap();
+	let mut child = mcp_command(config.path(), &d.socket, block)
+		.stdout(OwnedFd::from(writer))
+		.spawn()
+		.unwrap();
+	let mut stdin = child.stdin.take().unwrap();
+	let mut lines = BufReader::new(reader).lines();
+	let mut read =
+		|| serde_json::from_str::<Value>(&lines.next().expect("MCP stdout closed").unwrap()).unwrap();
+	let init = json!({"jsonrpc":"2.0", "id":0, "method":"initialize", "params":{"protocolVersion":"2025-03-26"}});
+	writeln!(stdin, "{init}").unwrap();
+	assert_eq!(read()["result"]["protocolVersion"], "2025-03-26");
+	let job = |id, args: Value| json!({"jsonrpc":"2.0", "id":id, "method":"tools/call", "params":{"name":"job", "arguments":args}});
+	let pending = json!([job(1, json!({"hold":1})), job(2, json!({"hold":2}))]);
+	writeln!(stdin, "{pending}").unwrap();
+	writeln!(stdin, "{}", job(3, json!({}))).unwrap();
+	let before = read();
+	assert_eq!(before["result"]["content"][0]["text"], "2", "{before}");
+	window
+		.upgrade(&checkout::tern(), Handover::InPlace)
+		.unwrap();
+	let failed = read();
+	let errors = failed.as_array().expect("one batch of failures");
+	assert_eq!(errors.len(), 2, "{failed}");
+	for id in [1, 2] {
+		assert!(
+			errors
+				.iter()
+				.any(|r| r["id"] == id && r["error"]["code"] == -32000),
+			"{failed}"
+		);
+	}
+	writeln!(stdin, "{}", job(4, json!({}))).unwrap();
+	drop(stdin);
+	let after = read();
+	assert_eq!(after["id"], 4, "{after}");
+	assert_eq!(after["result"]["content"][0]["text"], "0", "{after}");
+	assert!(lines.next().is_none());
+	assert!(child.wait().unwrap().success());
 }

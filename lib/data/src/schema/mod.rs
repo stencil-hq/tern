@@ -152,6 +152,24 @@ impl Schema {
 		self.store.missing()
 	}
 
+	/// Whether every reference has a target, including fragments within
+	/// documents already present. An unknown local anchor is unresolved
+	/// even though there is no document left to fetch.
+	pub fn is_resolved(&self) -> bool {
+		self.store.refs.iter().all(|slot| slot.target.is_some())
+	}
+
+	/// Expressions in `pattern` and `patternProperties` the regex engine
+	/// could not compile. Validation skips these, so callers requiring every
+	/// constraint to apply can reject the schema before using it.
+	pub fn unsupported_patterns(&self) -> impl Iterator<Item = &str> {
+		self
+			.store
+			.patterns
+			.iter()
+			.filter_map(|(source, re)| re.is_none().then_some(source.as_str()))
+	}
+
 	/// Adds document `doc`, retrieved from `uri`, for references to reach.
 	///
 	/// # Errors
@@ -159,6 +177,13 @@ impl Schema {
 	/// [`SchemaError::Invalid`] when `doc` is not a schema.
 	pub fn add(&mut self, uri: &str, doc: Json) -> Result<(), SchemaError> {
 		self.store.add_doc(uri, doc).map(drop)
+	}
+
+	/// Whether `instance` passes validation, stopping at the first error
+	/// without collecting diagnostics. As with [`Self::validate`], unresolved
+	/// references accept anything.
+	pub fn is_valid(&self, instance: &Json) -> bool {
+		self.store.is_valid(self.root, instance)
 	}
 
 	/// Every problem of `instance`, in document order. References it cannot

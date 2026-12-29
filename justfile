@@ -231,6 +231,9 @@ test-plugin-types:
     tern.on("canvas_action", function(_ev: CanvasAction, _cx: WindowCx) return true end)
     tern.on("spawn", function(spec: SpawnSpec) return spec end)
     tern.on("spawn", function(_spec: SpawnSpec): SpawnResult? return { program = "fish" } end)
+    local spec = { description = "Echo a note", input_schema = { type = "object" } }
+    tern.mcp.register("echo", spec, function(args, call: McpCall) return { note = args.note, pane = call.pane } end)
+    tern.mcp.register("later", spec, function(_, call: McpCall) call:reply(call.window) end)
     LUA
     analyze "$dir/valid.luau"
     reject() {
@@ -249,6 +252,10 @@ test-plugin-types:
     reject unguarded_cwd <<'LUA'
     --!strict
     tern.on("spawn", function(spec: SpawnSpec) local _cwd: string = spec.cwd end)
+    LUA
+    reject wrong_mcp_call <<'LUA'
+    --!strict
+    tern.mcp.register("echo", { description = "Echo", input_schema = { type = "object" } }, function(_, call: string) return call end)
     LUA
 
 # Fuzz Rust patch decoding or generation with ASan (apply, roundtrip).

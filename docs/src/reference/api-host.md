@@ -759,6 +759,83 @@ tern.on("reopen", function(ev: ReopenEvent): string?
 end)
 ```
 
+## `tern.mcp.register`
+
+Expose a tool from the plugin's service to agents running in Tern panes.
+Register it when the service loads. A client configured to run
+[`tern plugin mcp ID`](cli.md#tern-plugin-mcp-id) sees just that plugin's
+tools. Registration leaves agent settings alone.
+
+For example, a plugin with `id = "notes"` and `service = "service.luau"`
+can keep a separate note for each pane in the same service VM.
+
+```lua
+local tern = require("tern")
+local notes = {}
+
+tern.mcp.register("note", {
+	description = "Read this pane's note or replace it by passing text.",
+	input_schema = {
+		type = "object",
+		properties = { text = { type = "string", maxLength = 4096 } },
+		additionalProperties = false,
+	},
+}, function(args, call)
+	if args.text then notes[call.pane] = args.text end
+	return { note = notes[call.pane] or "" }
+end)
+
+tern.on("pane_exited", function(ev) notes[ev.pane] = nil end)
+```
+
+`register(name, spec, handler)` requires a unique name of 1–128 ASCII
+letters, digits, underscores, dots or hyphens, a nonblank `description` and
+an `input_schema` with `type = "object"`. Use self-contained JSON Schema.
+Tern resolves local references and never fetches other documents. Registration
+fails if a `pattern` or `patternProperties` expression cannot compile with
+Rust's `regex` crate. Avoid lookaround and backreferences. A client receives
+the schema as `inputSchema`. Arguments that fail validation return a tool
+error before the handler runs.
+
+The handler receives the arguments as a Luau table and an `McpCall`.
+An explicit JSON `null` is `tern.json.null`, including in object fields.
+An omitted field reads as `nil`.
+`call.pane` is the local pane id and `call.window` is its current window key
+(`""` for the first window). Use them for routing. They come from the pane
+environment and the daemon, independently of any fields the model supplies.
+Read [Trust and Security](../concepts/security.md#agent-tools) before
+exposing a tool with side effects.
+
+Return a JSON-compatible value. Strings become plain text and other values
+become JSON text. Clients that support `structuredContent` also receive
+the object there. With the 2026-07-28 protocol this includes any JSON value.
+Use `call:fail(message)` for a tool error that the agent can act on. Tern
+keeps unexpected Lua errors in the host log and sends a generic tool error.
+If a handler exceeds the [host call budget](limits.md#vms-and-budgets), the agent
+gets a timeout error. Further calls to that tool from the same pane report a
+temporary pause. Other panes can keep using the tool.
+
+For asynchronous work, return nothing and keep `call` for a callback.
+Only the first answer counts. Both `call:reply(value)` and
+`call:fail(message)` return false once the call has ended. Check
+`call.cancelled` before doing more work. A reply, cancellation, disconnect,
+reload or the 30-second timeout ends the call. Side effects already started
+can still finish.
+
+```lua
+tern.mcp.register("later", {
+	description = "Read this pane's note after a short delay.",
+	input_schema = { type = "object", properties = {}, additionalProperties = false },
+}, function(_, call)
+	tern.timer(100, function()
+		if not call.cancelled then call:reply(notes[call.pane] or "") end
+	end)
+end)
+```
+
+The next `tools/list` reads the reloaded service's definitions. Reconnect
+clients that cache their tool list. See [Limits](limits.md#host-workers).
+
 ## `tern.pane`
 
 ### `tern.pane.write`

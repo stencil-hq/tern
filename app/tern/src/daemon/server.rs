@@ -147,6 +147,8 @@ mod handoff;
 mod hibernate;
 mod host_settings;
 mod live;
+#[cfg(desktop)]
+mod mcp;
 mod notebooks;
 mod pane;
 #[cfg_attr(not(hosts), allow(dead_code, reason = "hosted sessions park only where they run"))]
@@ -257,6 +259,9 @@ enum Note {
 	},
 	/// A JSON script ([`json`]) said hello.
 	JsonHello(u64),
+	/// A local stdio client's plugin tool operation.
+	#[cfg(desktop)]
+	Mcp { client: u64, id: u64, op: Option<super::mcp::Op> },
 	/// The push sender says what became of a message
 	/// ([`Daemon::push_outcome`]).
 	#[cfg(hosts)]
@@ -483,6 +488,9 @@ struct Daemon {
 	sleep_states: HashMap<u64, (bool, bool)>,
 	/// Connections by id.
 	clients:      HashMap<u64, Client>,
+	/// Outstanding plugin requests across this daemon's connections.
+	#[cfg(desktop)]
+	mcp_slots:    Arc<tokio::sync::Semaphore>,
 	/// Waits not answered yet, oldest first.
 	waits:        Vec<Waiter>,
 	/// Window keys, their structures and whose sizes apply.
@@ -1141,6 +1149,8 @@ fn decode_request(id: u64, payload: Vec<u8>, is_json: bool) -> Result<Note, Deco
 			},
 			json::Message::Fork { id: op_id, op } => Note::Fork { client: id, id: op_id, op },
 			json::Message::Stencil { id: op_id } => Note::Stencil { client: id, id: op_id },
+			#[cfg(desktop)]
+			json::Message::Mcp { id: op_id, op } => Note::Mcp { client: id, id: op_id, op },
 		})
 	} else {
 		Request::decode(Bytes::from(payload)).map(|request| Note::Request(id, request))
@@ -1183,6 +1193,8 @@ impl Daemon {
 			retired: HashMap::new(),
 			sleep_states: HashMap::new(),
 			clients: HashMap::new(),
+			#[cfg(desktop)]
+			mcp_slots: Arc::new(tokio::sync::Semaphore::new(64)),
 			waits: Vec::new(),
 			windows: Windows {
 				layouts:    BTreeMap::new(),
@@ -2509,6 +2521,8 @@ impl Daemon {
 			},
 			Note::Fork { client, id, op } => self.fork(client, id, op),
 			Note::Stencil { client, id } => self.stencil(client, id),
+			#[cfg(desktop)]
+			Note::Mcp { client, id, op } => self.mcp(client, id, op),
 			#[cfg(hosts)]
 			Note::Push(outcome) => self.push_outcome(&outcome),
 			#[cfg(hosts)]

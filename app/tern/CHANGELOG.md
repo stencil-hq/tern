@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Plugins
+
+- **MCP tools**: `tern plugin mcp ID` lets agent chats use a plugin's tools without an extra runtime and keeps the session open across Tern updates.
+
 ## 1.0.6
 
 ### Added
