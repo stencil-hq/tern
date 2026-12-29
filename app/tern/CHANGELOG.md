@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Windows
+
+- **Reveal in File Explorer** selects remote files or opens folders without downloading when you set a saved host’s WSL distribution in Settings › Hosts.
+
 ## 1.0.6
 
 ### Added

@@ -17065,6 +17065,9 @@ vi = "Kiểm tra cập nhật…"
 zh-Hans = "检查更新…"
 zh-Hant = "檢查更新…"
 
+[core.window.could_not_reveal_in_explorer]
+en = "Could not reveal in File Explorer"
+
 [core.window.could_not_open_the_file]
 en = "Could not open the file"
 ar = "تعذّر فتح الملف"

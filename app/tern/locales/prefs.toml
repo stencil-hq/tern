@@ -42885,6 +42885,18 @@ vi = "Ngắt kết nối {name} và quên nó"
 zh-Hans = "断开与 {name} 的连接并忘记它"
 zh-Hant = "斷開與 {name} 的連線並忘記它"
 
+[prefs.hosts.wsl_distribution]
+en = "WSL distribution"
+
+[prefs.hosts.wsl_distribution_value]
+en = "WSL distribution: {distribution}"
+
+[prefs.hosts.distribution_name]
+en = "Distribution name"
+
+[prefs.hosts.could_not_save_wsl_distribution]
+en = "Could not save WSL distribution"
+
 [prefs.hosts.rename_name]
 en = "Rename {name}"
 ar = "إعادة تسمية {name}"

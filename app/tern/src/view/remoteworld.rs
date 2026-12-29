@@ -437,9 +437,11 @@ impl Remote {
 				let spec = address
 					.parse::<crate::daemon::remote::HostSpec>()
 					.map_err(|error| failed(error.to_string()))?;
-				app.hosts
-					.saved
-					.push(crate::daemon::remote::SavedHost { spec, name: name.clone() });
+				app.hosts.saved.push(crate::daemon::remote::SavedHost {
+					spec,
+					name: name.clone(),
+					wsl_distribution: None,
+				});
 			},
 			Self::Peers(Names(names)) => {
 				let peers = names

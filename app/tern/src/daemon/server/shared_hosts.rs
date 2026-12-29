@@ -52,8 +52,9 @@ mod tests {
 	#[test]
 	fn private_hosts_are_left_out_and_the_rest_keep_their_order() {
 		let saved = |address: &str, name: Option<&str>| SavedHost {
-			spec: address.parse().expect("a host spec"),
-			name: name.map(str::to_owned),
+			spec:             address.parse().expect("a host spec"),
+			name:             name.map(str::to_owned),
+			wsl_distribution: Some("Debian".into()),
 		};
 		let hosts = vec![
 			saved("me@alpha", Some("Alpha")),

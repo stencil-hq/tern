@@ -1151,6 +1151,8 @@ pub(crate) fn forget_now(app: &mut Tern, spec: &crate::daemon::remote::HostSpec,
 	let found = saved.iter().enumerate().find(|(_, h)| &h.spec == spec);
 	let at = found.map(|(at, _)| at);
 	let stored = found.and_then(|(_, h)| h.name.clone());
+	#[cfg(windows)]
+	let distribution = found.and_then(|(_, h)| h.wsl_distribution.clone());
 	let shown = app
 		.session
 		.hosts()
@@ -1199,6 +1201,13 @@ pub(crate) fn forget_now(app: &mut Tern, spec: &crate::daemon::remote::HostSpec,
 			}
 			.and_then(|()| {
 				at.map_or(Ok(()), |at| remote::move_host(&spec, at))
+					.map_err(|error| error.to_string())
+			});
+			#[cfg(windows)]
+			let again = again.and_then(|()| {
+				distribution
+					.as_deref()
+					.map_or(Ok(()), |name| remote::set_wsl_distribution(&spec, name))
 					.map_err(|error| error.to_string())
 			});
 			if let Err(error) = again {

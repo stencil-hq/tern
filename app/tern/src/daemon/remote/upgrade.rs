@@ -123,7 +123,7 @@ fn run(spec: &HostSpec, target: &str, emit: &mut dyn FnMut(UpdateEvent)) -> Upda
 fn resolve(name: &str) -> Result<HostSpec, String> {
 	hosts()
 		.into_iter()
-		.find(|SavedHost { spec, name: saved }| {
+		.find(|SavedHost { spec, name: saved, .. }| {
 			saved.as_deref() == Some(name) || spec.to_string() == name
 		})
 		.map(|saved| saved.spec)

@@ -84,6 +84,12 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 	let list = doc.create(Tag::Div);
 	doc.append(sec, list);
 	ui!(patch doc, list => <div class="pf-list tn-ph-list"/>);
+	#[cfg(native)]
+	let saved_hosts = if model.ephemeral {
+		Vec::new()
+	} else {
+		crate::daemon::remote::hosts()
+	};
 	for row in model.hosts.iter() {
 		host(
 			doc,
@@ -93,10 +99,15 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 			model,
 			list,
 			row,
+			#[cfg(windows)]
+			row.address
+				.parse()
+				.ok()
+				.and_then(|spec| saved_hosts.iter().find(|h| h.spec == spec)),
 		);
 	}
 	#[cfg(native)]
-	saved(doc, prefs, model, list);
+	saved(doc, prefs, model, list, saved_hosts);
 	#[cfg(native)]
 	{
 		shared(doc, prefs, model);
@@ -166,6 +177,7 @@ fn host(
 	#[cfg(native)] model: &TernPrefsModel,
 	list: NodeId,
 	row: &HostSnapshot,
+	#[cfg(windows)] saved: Option<&crate::daemon::remote::SavedHost>,
 ) {
 	let HostSnapshot { ref name, ref address, ref state, ref identity, local, .. } = *row;
 	let where_ = if local {
@@ -221,6 +233,10 @@ fn host(
 	if !local {
 		let icons = icon_group(doc, acts);
 		toggles(doc, prefs, model, icons, address, name);
+		#[cfg(windows)]
+		if let Some(saved) = saved {
+			wsl_button(doc, icons, saved);
+		}
 		remote_actions(doc, icons, row.id, name);
 	}
 	#[cfg(desktop)]
@@ -454,6 +470,29 @@ fn remote_actions(doc: &mut Document, icons: NodeId, id: HostId, name: &str) {
 	);
 }
 
+/// Edits the local WSL mapping from either saved or connected host rows.
+#[cfg(windows)]
+fn wsl_button(doc: &mut Document, icons: NodeId, host: &crate::daemon::remote::SavedHost) {
+	let label = stencil_i18n::tr!("prefs.hosts.wsl_distribution");
+	let title = host.wsl_distribution.as_deref().map_or_else(
+		|| label.to_string(),
+		|distribution| {
+			stencil_i18n::tr!("prefs.hosts.wsl_distribution_value", distribution = distribution)
+		},
+	);
+	let spec = host.spec.clone();
+	let btn = doc.create(Tag::Button);
+	doc.append(icons, btn);
+	ui!(patch doc, btn =>
+		<button class="icon-btn" aria-label={title.clone()} title={title}
+			on:click={move |doc: &mut Document, ev| {
+				let anchor = ev.current;
+				let spec = spec.clone();
+				crate::view::defer(doc, move |app| crate::view::menus::edit_wsl_distribution(app, anchor, spec));
+			}}><i:folder-go/></button>
+	);
+}
+
 /// The rename buttons' tooltip.
 #[cfg(native)]
 const RENAME_TITLE: &str = "Rename: only what Tern shows; no reconnect, the key stays trusted";
@@ -462,17 +501,22 @@ const RENAME_TITLE: &str = "Rename: only what Tern shows; no reconnect, the key 
 /// launch is off, or they were never reached), each with Rename, Connect and
 /// Forget (which asks first: `crate::view::hosts::forget_saved`).
 #[cfg(native)]
-fn saved(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, list: NodeId) {
-	if model.ephemeral {
-		return;
-	}
-	let shown: Vec<&str> = model.hosts.iter().map(|h| h.address.as_str()).collect();
-	for crate::daemon::remote::SavedHost { spec, name } in crate::daemon::remote::hosts() {
-		let address = spec.to_string();
-		let name = name.unwrap_or_else(|| spec.name());
-		if shown.contains(&address.as_str()) {
+fn saved(
+	doc: &mut Document,
+	prefs: kit::Prefs,
+	model: &TernPrefsModel,
+	list: NodeId,
+	saved: Vec<crate::daemon::remote::SavedHost>,
+) {
+	for host in saved {
+		let address = host.spec.to_string();
+		if model.hosts.iter().any(|h| h.address == address) {
 			continue;
 		}
+		let name = host
+			.name
+			.as_deref()
+			.map_or_else(|| host.spec.name(), str::to_owned);
 		let mut who = NodeId::default();
 		let mut acts = NodeId::default();
 		let ph = doc.create(Tag::Div);
@@ -497,10 +541,12 @@ fn saved(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, list: No
 			"prefs.hosts.forget_it_leaves_your_saved_hosts_and",
 			forget = stencil_i18n::Arg::display(&(forget))
 		);
-		let (gone, gone_name) = (spec.clone(), name.clone());
-		let target = spec;
+		let (gone, gone_name) = (host.spec.clone(), name.clone());
 		let icons = icon_group(doc, acts);
 		toggles(doc, prefs, model, icons, &address, &name);
+		#[cfg(windows)]
+		wsl_button(doc, icons, &host);
+		let target = host.spec;
 		let rename_btn = doc.create(Tag::Button);
 		doc.append(icons, rename_btn);
 		ui!(patch doc, rename_btn =>

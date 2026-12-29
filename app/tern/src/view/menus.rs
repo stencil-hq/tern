@@ -156,6 +156,9 @@ enum Renaming {
 	/// A host in the hosts file, not in the window.
 	#[cfg(native)]
 	Saved(crate::daemon::remote::HostSpec),
+	/// The local WSL distribution mapped to a saved host.
+	#[cfg(windows)]
+	WslDistribution(crate::daemon::remote::HostSpec),
 	/// A pull request's (`true`) or issue's title on GitHub.
 	GitHub(crate::github::Repo, u64, bool),
 }
@@ -1934,6 +1937,28 @@ pub fn rename_saved_host(
 	);
 }
 
+/// Opens a saved host's WSL distribution field from Settings › Hosts.
+#[cfg(windows)]
+pub(super) fn edit_wsl_distribution(
+	app: &mut Tern,
+	anchor: NodeId,
+	spec: crate::daemon::remote::HostSpec,
+) {
+	let Some(host) = crate::daemon::remote::saved_host(&spec) else {
+		return;
+	};
+	close(app);
+	open_rename(
+		app,
+		&stencil_i18n::tr!("prefs.hosts.wsl_distribution"),
+		host.wsl_distribution.as_deref().unwrap_or_default(),
+		&stencil_i18n::tr!("prefs.hosts.distribution_name"),
+		anchor,
+		Renaming::WslDistribution(spec),
+		None,
+	);
+}
+
 /// Opens the title field under `anchor` (a GitHub page's Edit title) for
 /// pull request (`pull`) or issue `number` of `repo`, holding `current`;
 /// ↵ retitles it on GitHub.
@@ -2133,6 +2158,19 @@ fn rename_commit(app: &mut Tern, pop: NodeId, name: &str) {
 		Renaming::GitHub(..) => {},
 		#[cfg(native)]
 		Renaming::Host(id) => app.session.rename_host(id, name),
+		#[cfg(windows)]
+		Renaming::WslDistribution(spec) => {
+			if let Err(error) = crate::daemon::remote::set_wsl_distribution(&spec, name) {
+				stencil_kit::toast_level(
+					&mut app.ui,
+					stencil_kit::ToastLevel::Error,
+					&stencil_i18n::tr!("prefs.hosts.could_not_save_wsl_distribution"),
+					&error.to_string(),
+				);
+			} else {
+				super::prefs::refresh(app);
+			}
+		},
 		#[cfg(native)]
 		Renaming::Saved(spec) => {
 			if let Err(error) = crate::daemon::remote::rename_host(&spec, Some(name)) {

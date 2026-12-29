@@ -17,6 +17,8 @@ pub(super) fn open(call: &Call) -> Result<(), HostError> {
 	match call {
 		Call::OpenUrl(url) => OpenTarget::Url(url),
 		Call::OpenPath(path) => OpenTarget::Path(path),
+		#[cfg(windows)]
+		Call::RevealWslPath { distribution, path } => OpenTarget::RevealWsl { distribution, path },
 		Call::PermissionSettings(permission) => {
 			OpenTarget::Url(permission.settings_url().ok_or(HostError::Unsupported)?)
 		},

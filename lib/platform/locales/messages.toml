@@ -5488,6 +5488,12 @@ vi = "không ứng dụng nào có thể mở {target}"
 zh-Hans = "没有应用可以打开 {target}"
 zh-Hant = "沒有應用可以開啟 {target}"
 
+[shell.wsl_path_unavailable]
+en = "{path} is unavailable: {error}"
+
+[shell.wsl_distribution_unavailable]
+en = "Could not resolve a path in WSL distribution {distribution}: {error}"
+
 [shell.invalid_path]
 en = "not a valid path: {path}"
 ar = "مسار غير صالح: {path}"

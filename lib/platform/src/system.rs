@@ -169,6 +169,15 @@ pub enum OpenTarget<'a> {
 	Url(&'a str),
 	/// A file or directory.
 	Path(&'a std::path::Path),
+	/// A Linux path in an explicitly named local WSL distribution. Files are
+	/// selected in Explorer; folders open in Explorer.
+	#[cfg(windows)]
+	RevealWsl {
+		/// The local distribution's registered name.
+		distribution: &'a str,
+		/// The absolute Linux path as seen inside that distribution.
+		path:         &'a std::path::Path,
+	},
 }
 
 /// The tactile feedback an app designs against, named for what happened

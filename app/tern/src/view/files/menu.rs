@@ -309,6 +309,20 @@ pub fn rows(app: &mut Tern, x: f32, y: f32) {
 	if local {
 		hand.push(reveal_row());
 	}
+	#[cfg(windows)]
+	if one
+		&& !app.session.is_ephemeral()
+		&& let Some(file) = first
+		&& !hosts::on_this_machine(file.host)
+		&& let Some(spec) = app.session.host_spec(file.host)
+		&& let Some(distribution) =
+			crate::daemon::remote::saved_host(&spec).and_then(|host| host.wsl_distribution)
+	{
+		hand.push(row(&stencil_platform::reveal_label(), Icon::FolderGo, "", move |app| {
+			app.system
+				.reveal_wsl_path(distribution.clone(), file.path.clone());
+		}));
+	}
 	#[cfg(desktop)]
 	hand.extend(transfer_rows(local, target == Target::Folder));
 	let mut edit = Vec::new();

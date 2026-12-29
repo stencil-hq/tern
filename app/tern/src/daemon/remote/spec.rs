@@ -333,14 +333,23 @@ fn hosts_path() -> Option<PathBuf> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedHost {
 	/// Where it is.
-	pub spec: HostSpec,
+	pub spec:             HostSpec,
 	/// What the user calls it, instead of [`HostSpec::name`].
-	pub name: Option<String>,
+	pub name:             Option<String>,
+	/// This Windows client's explicit mapping for Files › Reveal, never shared
+	/// with peers.
+	pub wsl_distribution: Option<String>,
 }
 
 /// The hosts the user added, in order (`#` comments and bad lines skipped).
 pub fn hosts() -> Vec<SavedHost> {
 	hosts_path().map_or_default(|path| read_hosts(&path))
+}
+
+/// The locally saved entry for this exact host spec, if any.
+#[cfg(windows)]
+pub fn saved_host(spec: &HostSpec) -> Option<SavedHost> {
+	hosts().into_iter().find(|h| &h.spec == spec)
 }
 
 /// The display name the hosts file gives `spec`, if any.
@@ -349,6 +358,34 @@ pub fn saved_name(spec: &HostSpec) -> Option<String> {
 		.into_iter()
 		.find(|h| &h.spec == spec)
 		.and_then(|h| h.name)
+}
+
+/// Sets the Windows client's WSL distribution for a saved host. Blank clears
+/// the mapping.
+///
+/// # Errors
+/// If the host is no longer saved, the name contains control characters, or
+/// writing fails.
+#[cfg(windows)]
+pub fn set_wsl_distribution(spec: &HostSpec, distribution: &str) -> io::Result<()> {
+	let path = hosts_path().ok_or_else(|| {
+		io::Error::other(stencil_i18n::tr!("daemon.remote_spec.no_config_directory",).into_owned())
+	})?;
+	set_wsl_distribution_in(&path, spec, distribution)
+}
+
+#[cfg(any(windows, test))]
+fn set_wsl_distribution_in(path: &Path, spec: &HostSpec, distribution: &str) -> io::Result<()> {
+	let mut saved = read_hosts(path);
+	let host = saved.iter_mut().find(|h| &h.spec == spec).ok_or_else(|| {
+		io::Error::new(io::ErrorKind::NotFound, format!("{spec} is not a saved host"))
+	})?;
+	let distribution = distribution.trim();
+	if distribution.chars().any(char::is_control) {
+		return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid WSL distribution name"));
+	}
+	host.wsl_distribution = (!distribution.is_empty()).then(|| distribution.to_owned());
+	write_hosts(path, &saved)
 }
 
 /// Remembers `spec` (once) at the end of the hosts file.
@@ -361,7 +398,11 @@ pub fn add_host(spec: &HostSpec) -> io::Result<()> {
 	})?;
 	let mut hosts = read_hosts(&path);
 	if !hosts.iter().any(|h| &h.spec == spec) {
-		hosts.push(SavedHost { spec: spec.clone(), name: None });
+		hosts.push(SavedHost {
+			spec:             spec.clone(),
+			name:             None,
+			wsl_distribution: None,
+		});
 	}
 	write_hosts(&path, &hosts)
 }
@@ -628,7 +669,26 @@ fn read_hosts(path: &Path) -> Vec<SavedHost> {
 		let Ok(spec) = spec.parse::<HostSpec>() else {
 			continue;
 		};
-		keep_once(&mut hosts, SavedHost { spec, name: clean_name(name) });
+		keep_once(&mut hosts, SavedHost { spec, name: clean_name(name), wsl_distribution: None });
+	}
+	// Keep the address/name line readable by clients that don't know about WSL.
+	for line in text.lines() {
+		let Some((address, distro)) = line
+			.strip_prefix("# wsl\t")
+			.and_then(|line| line.split_once('\t'))
+		else {
+			continue;
+		};
+		let distro = distro.trim();
+		if !distro.is_empty()
+			&& !distro.chars().any(char::is_control)
+			&& let Ok(spec) = address.parse::<HostSpec>()
+			&& let Some(host) = hosts.iter_mut().find(|h| h.spec == spec)
+		{
+			host
+				.wsl_distribution
+				.get_or_insert_with(|| distro.to_owned());
+		}
 	}
 	hosts
 }
@@ -637,7 +697,10 @@ fn read_hosts(path: &Path) -> Vec<SavedHost> {
 /// keeps its place, and takes `host`'s name when it has none.
 fn keep_once(hosts: &mut Vec<SavedHost>, host: SavedHost) {
 	match hosts.iter_mut().find(|h| h.spec == host.spec) {
-		Some(first) => first.name = first.name.take().or(host.name),
+		Some(first) => {
+			first.name = first.name.take().or(host.name);
+			first.wsl_distribution = first.wsl_distribution.take().or(host.wsl_distribution);
+		},
 		None => hosts.push(host),
 	}
 }
@@ -678,9 +741,11 @@ fn rekey_hosts_in(path: &Path, old: EndpointId, new: EndpointId) -> io::Result<(
 		return Ok(());
 	}
 	let mut hosts = Vec::with_capacity(saved.len());
-	for SavedHost { spec, name } in saved {
-		let spec = spec.rekeyed(old, new).unwrap_or(spec);
-		keep_once(&mut hosts, SavedHost { spec, name });
+	for mut host in saved {
+		if let Some(spec) = host.spec.rekeyed(old, new) {
+			host.spec = spec;
+		}
+		keep_once(&mut hosts, host);
 	}
 	write_hosts(path, &hosts)
 }
@@ -739,12 +804,20 @@ fn write_hosts(path: &Path, hosts: &[SavedHost]) -> io::Result<()> {
 	let mut text =
 		stencil_i18n::tr!("daemon.remote_spec.hosts_connects_user_host_port_user",).into_owned();
 	for host in hosts {
-		text.push_str(&host.spec.to_string());
+		let address = host.spec.to_string();
+		text.push_str(&address);
 		if let Some(name) = &host.name {
 			text.push('\t');
 			text.push_str(name);
 		}
 		text.push('\n');
+		if let Some(distro) = &host.wsl_distribution {
+			text.push_str("# wsl\t");
+			text.push_str(&address);
+			text.push('\t');
+			text.push_str(distro);
+			text.push('\n');
+		}
 	}
 	let tmp = path.with_extension("tmp");
 	std::fs::write(&tmp, text)?;
@@ -841,7 +914,7 @@ mod tests {
 		let (old, new) = (EndpointId::legacy_from_seed(&[1; 32]), EndpointId::from_seed(&[1; 32]));
 		std::fs::write(
 			dir.path().join("hosts"),
-			format!("a\nme@{old}\tWork\n{}\nme@{new}\n", old.to_base32()),
+			format!("a\nme@{old}\tWork\n# wsl\tme@{old}\tDebian\n{}\nme@{new}\n", old.to_base32()),
 		)
 		.expect("write");
 		std::fs::write(dir.path().join("host-windows"), format!("me@{old}\t\t2\na\t\t3\n"))
@@ -850,14 +923,15 @@ mod tests {
 		rekey_hosts_in(&dir.path().join("hosts"), old, new).expect("hosts");
 		rekey_picked_in(&dir.path().join("host-windows"), old, new).expect("picked");
 		rekey_last_in(&dir.path().join("last-host"), old, new).expect("last");
-		let saved = |spec: &str, name: Option<&str>| SavedHost {
-			spec: spec.parse().expect("spec"),
-			name: name.map(str::to_owned),
+		let saved = |spec: &str, name: Option<&str>, distro: Option<&str>| SavedHost {
+			spec:             spec.parse().expect("spec"),
+			name:             name.map(str::to_owned),
+			wsl_distribution: distro.map(str::to_owned),
 		};
 		assert_eq!(read_hosts(&dir.path().join("hosts")), vec![
-			saved("a", None),
-			saved(&format!("me@{new}"), Some("Work")),
-			saved(&new.to_string(), None),
+			saved("a", None, None),
+			saved(&format!("me@{new}"), Some("Work"), Some("Debian")),
+			saved(&new.to_string(), None, None),
 		]);
 		assert_eq!(read_picked(&dir.path().join("host-windows")), vec![
 			PickedWindow {
@@ -900,7 +974,11 @@ mod tests {
 		let path = dir.path().join("hosts");
 		std::fs::write(&path, "# mine\nb\n\nserver:ssh Bad port\na@c:9\tWork  box \n")
 			.expect("write");
-		let saved = |spec, name: Option<&str>| SavedHost { spec, name: name.map(str::to_owned) };
+		let saved = |spec, name: Option<&str>| SavedHost {
+			spec,
+			name: name.map(str::to_owned),
+			wsl_distribution: None,
+		};
 		assert_eq!(read_hosts(&path), vec![
 			saved(spec(None, "b", DEFAULT_PORT), None),
 			saved(spec(Some("a"), "c", 9), Some("Work box")),
@@ -909,6 +987,32 @@ mod tests {
 		hosts.push(saved(spec(None, "d", DEFAULT_PORT), Some("Dee")));
 		write_hosts(&path, &hosts).expect("write");
 		assert_eq!(read_hosts(&path), hosts);
+	}
+
+	#[test]
+	fn wsl_mapping_is_opt_in_for_one_saved_host_and_can_be_cleared() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let path = dir.path().join("hosts");
+		std::fs::write(&path, "me@localhost\tWSL\nother@localhost\tForwarded\n").expect("write");
+		let host = spec(Some("me"), "localhost", DEFAULT_PORT);
+		let absent = spec(None, "localhost", DEFAULT_PORT);
+		assert_eq!(
+			set_wsl_distribution_in(&path, &absent, "Ubuntu")
+				.unwrap_err()
+				.kind(),
+			io::ErrorKind::NotFound
+		);
+		set_wsl_distribution_in(&path, &host, " Debian testing ").expect("save");
+		let saved = read_hosts(&path);
+		assert_eq!(saved[0].name.as_deref(), Some("WSL"));
+		assert_eq!(saved[0].wsl_distribution.as_deref(), Some("Debian testing"));
+		assert_eq!(saved[1].wsl_distribution, None);
+		set_wsl_distribution_in(&path, &host, "").expect("clear");
+		assert!(
+			read_hosts(&path)
+				.iter()
+				.all(|h| h.wsl_distribution.is_none())
+		);
 	}
 
 	/// The saved hosts' names, in the file's order.
@@ -921,7 +1025,8 @@ mod tests {
 		let dir = tempfile::tempdir().expect("tmp");
 		let path = dir.path().join("hosts");
 		std::fs::write(&path, "b\na@c:9\nb\tBee\na@c:9\tWork\nb\n").expect("write");
-		let saved = |spec, name: &str| SavedHost { spec, name: Some(name.to_owned()) };
+		let saved =
+			|spec, name: &str| SavedHost { spec, name: Some(name.to_owned()), wsl_distribution: None };
 		assert_eq!(read_hosts(&path), vec![
 			saved(spec(None, "b", DEFAULT_PORT), "Bee"),
 			saved(spec(Some("a"), "c", 9), "Work"),

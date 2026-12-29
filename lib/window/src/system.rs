@@ -188,6 +188,14 @@ pub enum Call {
 	OpenPath(PathBuf),
 	/// [`System::reveal_path`].
 	RevealPath(PathBuf),
+	/// [`System::reveal_wsl_path`].
+	#[cfg(windows)]
+	RevealWslPath {
+		/// The local distribution's registered name.
+		distribution: String,
+		/// The absolute Linux path as seen inside that distribution.
+		path:         PathBuf,
+	},
 	/// [`System::trash_path`].
 	TrashPath(PathBuf),
 	/// [`System::notify`] of the notification with this id.
@@ -754,6 +762,14 @@ impl System {
 	/// file manager (`stencil_platform::REVEAL` names the action).
 	pub fn reveal_path(&mut self, path: impl Into<PathBuf>) {
 		self.shell(Call::RevealPath(path.into()));
+	}
+
+	/// Reveals a Linux file or opens a folder in Explorer through a named
+	/// local WSL distribution. Resolution and Explorer run off the UI thread;
+	/// an unavailable distribution or path arrives as [`SystemEvent::Failed`].
+	#[cfg(windows)]
+	pub fn reveal_wsl_path(&mut self, distribution: String, path: PathBuf) {
+		self.shell(Call::RevealWslPath { distribution, path });
 	}
 
 	/// Moves `path` to the Trash / Recycle Bin.
@@ -1438,7 +1454,17 @@ impl System {
 			return;
 		}
 		tracing::debug!(call = call_kind(&call), "system request: shell call");
+		#[cfg(windows)]
+		if matches!(call, Call::RevealWslPath { .. }) {
+			let proxy = host.proxy();
+			self
+				.shell
+				.start(call, move || proxy.wake(), opening::open, &mut self.events);
+			return;
+		}
 		let result = match &call {
+			#[cfg(windows)]
+			Call::RevealWslPath { .. } => unreachable!("WSL requests run on the shell worker"),
 			#[cfg(any(target_os = "macos", windows))]
 			Call::OpenUrl(_) | Call::OpenPath(_) | Call::PermissionSettings(_) => {
 				let proxy = host.proxy();
@@ -2033,6 +2059,8 @@ const fn call_kind(call: &Call) -> &'static str {
 		Call::OpenUrl(_) => "open_url",
 		Call::OpenPath(_) => "open_path",
 		Call::RevealPath(_) => "reveal_path",
+		#[cfg(windows)]
+		Call::RevealWslPath { .. } => "reveal_wsl_path",
 		Call::TrashPath(_) => "trash_path",
 		Call::Notify(_) => "notify",
 		Call::RegisterShortcut(_) => "register_shortcut",
@@ -2051,6 +2079,10 @@ fn call_json(call: &Call) -> Value {
 		Call::OpenUrl(url) => json!({ "op": "open-url", "url": url }),
 		Call::OpenPath(path) => json!({ "op": "open-path", "path": path.to_string_lossy() }),
 		Call::RevealPath(path) => json!({ "op": "reveal-path", "path": path.to_string_lossy() }),
+		#[cfg(windows)]
+		Call::RevealWslPath { distribution, path } => {
+			json!({ "op": "reveal-wsl-path", "distribution": distribution, "path": path.to_string_lossy() })
+		},
 		Call::TrashPath(path) => json!({ "op": "trash-path", "path": path.to_string_lossy() }),
 		Call::Notify(id) => json!({ "op": "notify", "id": id }),
 		Call::RegisterShortcut(accelerator) => {

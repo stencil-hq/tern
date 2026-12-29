@@ -341,6 +341,8 @@ pub use spec::{
 	hosts, last_shown, move_host, picked_window, remove_host, rename_host, saved_name,
 	set_last_shown, set_picked_window,
 };
+#[cfg(windows)]
+pub use spec::{saved_host, set_wsl_distribution};
 
 // The service's policy file: stencil-net's policy and Tern's `pam` switch.
 #[cfg(desktop)]
@@ -492,7 +494,7 @@ pub fn main() -> ExitCode {
 		#[cfg(desktop)]
 		"pair" => pair::main(rest),
 		"hosts" => {
-			for SavedHost { spec, name } in hosts() {
+			for SavedHost { spec, name, .. } in hosts() {
 				if let Some(name) = name {
 					stencil_trace::outln!("{spec}\t{name}");
 				} else {

@@ -32,7 +32,7 @@ use windows_sys::{
 			WindowsAndMessaging::{MB_OK, SW_SHOWNORMAL},
 		},
 	},
-	core::w,
+	core::{PCWSTR, w},
 };
 
 use super::menu::wide;
@@ -50,6 +50,9 @@ impl OpenTarget<'_> {
 		let result = match self {
 			Self::Url(url) => open_url(ptr::null_mut(), url),
 			Self::Path(path) => open_path(ptr::null_mut(), path),
+			Self::RevealWsl { distribution, path } => {
+				crate::wsl::resolve(distribution, path).and_then(|path| reveal_wsl(&path))
+			},
 		};
 		// SAFETY: balances the successful call above on this same thread.
 		unsafe { CoUninitialize() };
@@ -64,7 +67,7 @@ pub fn open_url(owner: HWND, url: &str) -> Result<(), HostError> {
 	if !has_scheme(url) || url.contains('\0') {
 		return Err(HostError::Failed(stencil_i18n::tr!("shell.not_url", url = url)));
 	}
-	execute(owner, &wide(url))
+	execute(owner, &wide(url), w!("open"))
 }
 
 /// Opens `path` with its default app (a folder in Explorer; a program is
@@ -77,18 +80,37 @@ pub fn open_path(owner: HWND, path: &Path) -> Result<(), HostError> {
 			path = path.to_string_lossy()
 		)));
 	}
-	execute(owner, &file)
+	execute(owner, &file, w!("open"))
 }
 
-/// `ShellExecuteExW`'s `open` verb on `file` (NUL-terminated).
-fn execute(owner: HWND, file: &[u16]) -> Result<(), HostError> {
+/// Opens a mapped folder, never its default file action. For files, select
+/// the item in its containing folder instead.
+fn reveal_wsl(path: &Path) -> Result<(), HostError> {
+	if std::fs::metadata(path)
+		.map_err(|error| {
+			HostError::Failed(stencil_i18n::tr!(
+				"shell.wsl_path_unavailable",
+				path = path.to_string_lossy(),
+				error = error.to_string(),
+			))
+		})?
+		.is_dir()
+	{
+		execute(ptr::null_mut(), &wide_path(path), w!("explore"))
+	} else {
+		reveal(path)
+	}
+}
+
+/// Runs a shell `verb` on `file` (NUL-terminated).
+fn execute(owner: HWND, file: &[u16], verb: PCWSTR) -> Result<(), HostError> {
 	let _span = tracing::debug_span!("shell_execute").entered();
 	let mut info = SHELLEXECUTEINFOW {
 		cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
 		// A worker has no message pump and may exit as soon as we return.
 		fMask: if owner.is_null() { SEE_MASK_NOASYNC } else { 0 },
 		hwnd: owner,
-		lpVerb: w!("open"),
+		lpVerb: verb,
 		lpFile: file.as_ptr(),
 		nShow: SW_SHOWNORMAL,
 		..Default::default()

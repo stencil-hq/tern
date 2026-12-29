@@ -374,7 +374,7 @@ fn saved(doc: &mut Document, _prefs: kit::Prefs, model: &TernPrefsModel, rows: N
 	}
 	let shown: Vec<&str> = model.hosts.iter().map(|h| h.address.as_str()).collect();
 	let mut any = false;
-	for crate::daemon::remote::SavedHost { spec, name } in crate::daemon::remote::hosts() {
+	for crate::daemon::remote::SavedHost { spec, name, .. } in crate::daemon::remote::hosts() {
 		let address = spec.to_string();
 		if shown.contains(&address.as_str()) {
 			continue;

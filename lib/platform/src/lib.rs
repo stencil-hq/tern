@@ -347,6 +347,9 @@ mod i18n;
 mod ios_reasons;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(windows, test))]
+#[path = "win/wsl.rs"]
+mod wsl;
 // The Linux host's tray item (its dbusmenu layout and icon pixmaps), tested
 // everywhere.
 #[cfg(all(test, not(target_os = "linux")))]

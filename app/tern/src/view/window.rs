@@ -2069,6 +2069,8 @@ impl HasSystem for Tern {
 			// nor a sound on a computer without audio output.
 			Call::Notify(_) | Call::PlaySound(_) => return,
 			Call::OpenPath(_) => stencil_i18n::tr!("core.window.could_not_open_the_file"),
+			#[cfg(windows)]
+			Call::RevealWslPath { .. } => stencil_i18n::tr!("core.window.could_not_reveal_in_explorer"),
 			Call::OpenUrl(_) => stencil_i18n::tr!("core.window.could_not_open_the_link"),
 			Call::RegisterShortcut(_) => {
 				stencil_i18n::tr!("core.window.could_not_set_the_global_hotkey")

@@ -2519,7 +2519,7 @@ impl Session {
 			self.attached.last_shown = last;
 			at
 		};
-		for (i, remote::SavedHost { spec, name }) in saved.into_iter().enumerate() {
+		for (i, remote::SavedHost { spec, name, .. }) in saved.into_iter().enumerate() {
 			let address = spec.to_string();
 			if restore.only.as_deref().is_some_and(|only| only != address) {
 				continue;
