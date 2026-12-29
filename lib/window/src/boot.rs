@@ -212,22 +212,23 @@ fn publish<T, W>(
 /// called on that thread, under the GPU environment variables:
 /// [`crate::gpu_options`]) on a thread of its own, so it overlaps the app's
 /// boot and the platform's launch instead of preceding them. The first frame
-/// waits for it, so the thread runs in [`Qos::Interactive`]. On Linux the
-/// shaders it compiles are kept in the cache folder of the app `name`s
-/// (its display name) unless the app keeps them elsewhere, and the heap
-/// returns what the driver's compiles free
+/// waits for it, so the thread runs in [`Qos::Interactive`]. On Linux and
+/// macOS the shaders it compiles are kept in the cache folder of the app
+/// `name`s (its display name) unless the app keeps them elsewhere. On Linux
+/// the heap returns what the driver's compiles free
 /// ([`stencil_os::memory::keep_heap_trimmed`]).
 ///
 /// # Errors
 /// The thread could not be spawned.
 pub fn open_gpu(name: &'static str, app: fn() -> GpuOptions) -> std::io::Result<GpuOpening> {
-	#[cfg(not(target_os = "linux"))]
+	#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 	let _ = name;
 	stencil_os::memory::keep_heap_trimmed();
 	open_selected_gpu(app, move |options| {
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		keep_shaders(name);
 		#[cfg(target_os = "linux")]
 		{
-			keep_shaders(name);
 			crate::gpu_recovery::prepare(name, options)
 		}
 		#[cfg(not(target_os = "linux"))]
@@ -373,10 +374,12 @@ fn warm(gpu: &Gpu) {
 }
 
 /// Keeps the shaders the device compiles in `app`'s cache folder (`app` is
-/// its display name: `~/.cache/<app>/shaders`) unless the app named a folder
-/// of its own as it chose its device ([`App::gpu_options`]), so later
-/// launches find them compiled.
-#[cfg(target_os = "linux")]
+/// its display name: `~/.cache/<app>/shaders`, on macOS
+/// `~/Library/Caches/<app>/shaders`) unless the app named a folder of its own
+/// as it chose its device ([`App::gpu_options`]), so later launches find them
+/// compiled. Not on iOS, where Metal crashed adding to and saving the archive
+/// that keeps its pipelines.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn keep_shaders(app: &str) {
 	if let Some(dir) = stencil_os::user::Env::current().cache_dir(app) {
 		stencil_ui::gfx::set_shader_cache(dir.join("shaders"));
