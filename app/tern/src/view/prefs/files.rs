@@ -289,6 +289,16 @@ fn reading(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		prefs,
 		model,
 		sec,
+		&stencil_i18n::tr!("prefs.files.markdown_editing"),
+		&stencil_i18n::tr!("prefs.files.markdown_editing_hint"),
+		|s| s.files.markdown_editing,
+		|s, v| s.files.markdown_editing = v,
+	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
 		&stencil_i18n::tr!("prefs.files.math_input"),
 		&stencil_i18n::tr!("prefs.files.math_input_hint"),
 		|s| s.files.math_input,

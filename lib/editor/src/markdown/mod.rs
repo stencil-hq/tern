@@ -546,6 +546,9 @@ impl MarkdownEditor {
 			self.editor.close_math(ui, &mut self.kit.views(&hooks));
 		}
 		self.editor.set_editable(ui, editable);
+		if !editable {
+			chrome::lock(self, ui);
+		}
 		ui.toggle_class(self.root, "editable", editable);
 		self.dirty = true;
 	}

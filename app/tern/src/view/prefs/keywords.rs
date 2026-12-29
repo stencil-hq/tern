@@ -34,6 +34,10 @@ pub(super) fn tag(doc: &mut Document, prefs: prefs::Prefs) {
 		(stencil_i18n::tr!("prefs.files.wrap_prose"), "word wrap soft wrap long lines"),
 		(stencil_i18n::tr!("prefs.files.line_numbers"), "gutter"),
 		(stencil_i18n::tr!("prefs.files.markdown_opens_as"), "preview rendered source"),
+		(
+			stencil_i18n::tr!("prefs.files.markdown_editing"),
+			"read only reading view lock preview editable",
+		),
 		(stencil_i18n::tr!("prefs.files.math_input"), "math latex formula dollar delimiter typeset"),
 		(
 			stencil_i18n::tr!("prefs.files.structured"),

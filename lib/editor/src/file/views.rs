@@ -69,6 +69,16 @@ impl FileView {
 			hex.with(ui, |ui, hex| hex.set_font(ui, prefs.font));
 		}
 		self.prefs = Some(prefs);
+		if let (Some(md), Some(doc)) = (self.views.markdown, doc) {
+			let editable = self.edits_markdown(doc);
+			md.with_view(ui, |ui, md| md.set_editable(ui, editable));
+		}
+		self.sync_touch(ui);
+	}
+
+	/// Whether the rendered Markdown editor takes edits to `doc`.
+	fn edits_markdown(&self, doc: &Document) -> bool {
+		!doc.read_only() && self.prefs.as_ref().is_none_or(|p| p.markdown_editing)
 	}
 
 	/// Shows `doc` (text kinds; `None` until its metadata arrived) in the
@@ -134,6 +144,7 @@ impl FileView {
 				let prefs = self.prefs.clone();
 				let touch_on = self.touch.on;
 				let pending = self.fed.pending_anchor.take();
+				let editable = self.edits_markdown(doc);
 				md.with_view(ui, |ui, md| {
 					if fresh && git_bases.is_some() {
 						md.set_git_bases(git_bases);
@@ -146,7 +157,7 @@ impl FileView {
 					if fresh {
 						md.set_touch(ui, touch_on);
 					}
-					md.set_editable(ui, !doc.read_only());
+					md.set_editable(ui, editable);
 					match parsed {
 						Some(parsed) => md.show_parsed(ui, doc, parsed),
 						None => md.show(ui, doc),
@@ -837,7 +848,7 @@ impl FileView {
 	}
 
 	/// Whether the keyboard is in the text: the code view or the rendered
-	/// Markdown editor has focus (a phone is editing).
+	/// Markdown editor, while it takes edits, has focus (a phone is editing).
 	pub fn editing(&self, ui: &UiDocument) -> bool {
 		let Some(f) = ui.focused() else {
 			return false;
@@ -847,6 +858,7 @@ impl FileView {
 			Mode::Rendered => self
 				.views
 				.markdown
+				.filter(|md| md.view(ui).is_some_and(|ed| ed.editable()))
 				.map(crate::markdown::MarkdownHandle::root),
 			Mode::Text | Mode::Source => self.views.code.map(stencil_code::CodeHandle::root),
 			_ => None,

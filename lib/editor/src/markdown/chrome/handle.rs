@@ -319,6 +319,12 @@ fn hide(ed: &mut MarkdownEditor, ui: &mut UiDoc) {
 	h.block = None;
 }
 
+/// The editor stopped taking edits: a drag slides back and the handle hides.
+pub(super) fn lock(ed: &mut MarkdownEditor, ui: &mut UiDoc) {
+	cancel(ed, ui);
+	hide(ed, ui);
+}
+
 /// Shows the handle beside the caret's block (touch).
 fn show_at_caret(ed: &mut MarkdownEditor, ui: &mut UiDoc) {
 	let state = ed.editor.state();

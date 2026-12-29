@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Read-only rendered Markdown**: turn off Settings › Files & Editor › Edit rendered Markdown to read without editing by accident
+
 ## 1.0.6
 
 ### Added

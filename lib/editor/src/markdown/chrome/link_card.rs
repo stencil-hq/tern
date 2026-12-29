@@ -1,4 +1,5 @@
-//! The link card: a link's target with Edit, Open and Copy, under the link.
+//! The link card: a link's target with Edit (while the editor takes edits),
+//! Open and Copy, under the link.
 //!
 //! It shows once the pointer has rested on a link for [`HOVER_MS`] and
 //! hides when the pointer has been off both the link and the card for
@@ -188,14 +189,19 @@ pub(super) fn event(ed: &mut MarkdownEditor, ui: &mut Document) -> bool {
 }
 
 /// Opens the card as a field for the link at the selection, or to link
-/// the selection (⇧⌘K, the bubble bar's Link), under the selection.
+/// the selection (⇧⌘K, the bubble bar's Link), under the selection. A
+/// read-only editor shows the selection's link, if any, without the field.
 pub(in crate::markdown) fn open(ed: &mut MarkdownEditor, ui: &mut Document) {
 	let (href, title) = match ed.editor.mark_attributes(MarkType::Link) {
 		Some(MarkAttrs::Link { href, title }) => (href.to_string(), title.map(|t| t.to_string())),
 		_ => (String::new(), None),
 	};
+	let editable = ed.editor.editable();
+	if !editable && href.is_empty() {
+		return;
+	}
 	ed.chrome.card.hover = None;
-	show(ed, ui, Shown { href, title, at: None, under: None }, true);
+	show(ed, ui, Shown { href, title, at: None, under: None }, editable);
 }
 
 /// What a card shows.
@@ -237,6 +243,7 @@ fn show(ed: &mut MarkdownEditor, ui: &mut Document, shown: Shown, editing: bool)
 		ui.append(pop, url);
 		ui!(patch ui, url => <span class="mde-card-url" title={card.href.clone()}>{card.href.clone()}</span>);
 		let edit_keys = policy_markdown_keys(ui, root, Chord::Link);
+		let editable = ed.editor.editable();
 		for (label, title, act) in [
 			(
 				stencil_i18n::tr!("markdown_link.edit"),
@@ -254,6 +261,9 @@ fn show(ed: &mut MarkdownEditor, ui: &mut Document, shown: Shown, editing: bool)
 				Act::Copy,
 			),
 		] {
+			if act == Act::Edit && !editable {
+				continue;
+			}
 			let b = ui.create(Tag::Button);
 			ui.append(pop, b);
 			ui!(patch ui, b => <button class="btn sm quiet" title={title}>{label}</button>);

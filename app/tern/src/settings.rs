@@ -1487,6 +1487,9 @@ pub struct FileSettings {
 	pub font_thicken:             u8 = 105,
 	/// Markdown opens as an editorial document (else as highlighted source).
 	pub markdown_rendered:        bool = true,
+	/// Rendered Markdown files take edits (else they only read, and Source
+	/// edits; notes always do).
+	pub markdown_editing:         bool = true,
 	/// Auto-convert math delimiters while typing in the Markdown editor.
 	pub math_input:               bool = true,
 	/// Typing a closing `$…$` converts it to inline math.

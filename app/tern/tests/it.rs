@@ -24,6 +24,7 @@ mod host_toggles;
 mod language_list;
 mod lightbox_phone;
 mod markdown_contents;
+mod markdown_reading;
 mod math_input;
 mod mission_blocks;
 mod monochrome;

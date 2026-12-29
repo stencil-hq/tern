@@ -147,6 +147,40 @@ fn open_asks_the_host_and_copy_copies() {
 }
 
 #[test]
+fn a_read_only_editors_card_offers_no_edit() {
+	let mut app = app(DOC);
+	let buttons = |app: &mut App| {
+		let pop = app.md().chrome.card.pop().expect("open");
+		app.ui
+			.children(pop)
+			.iter()
+			.filter(|&&n| app.ui.node(n).tag() == Some(stencil_ui::Tag::Button))
+			.count()
+	};
+	show_card(&mut app);
+	assert_eq!(buttons(&mut app), 3);
+	app.with(|md, ui, _| md.set_editable(ui, false));
+	assert!(!card_open(&mut app), "a card offering Edit closes");
+	move_to(&mut app, 1.0, 700.0);
+	show_card(&mut app);
+	assert_eq!(buttons(&mut app), 2, "Open and Copy");
+	// ⇧⌘K opens no field, on a link or on plain text.
+	for (range, shows) in [((8, 12), true), ((0, 4), false)] {
+		app.with(|md, ui, _| {
+			super::close(md, ui);
+			md.select(ui, range.0, range.1);
+		});
+		crate::markdown::input::run_chord(
+			&mut app.ui,
+			app.md.root(),
+			crate::markdown::keys::Chord::Link,
+		);
+		assert_eq!(card_open(&mut app), shows);
+		assert!(!app.md().chrome.card.is_editing());
+	}
+}
+
+#[test]
 fn the_link_chord_opens_the_field_for_the_selection() {
 	let mut app = app(DOC);
 	app.with(|md, ui, doc| {

@@ -325,8 +325,22 @@ pub(in crate::view) fn run_target(app: &mut Tern, id: u64, runnable: &stencil_co
 }
 
 /// Flashes the read-only lock and shows the read-only toast once for block
-/// `id`.
+/// `id`. Rendered Markdown the user set to read-only (its file still takes
+/// edits, in Source) stays quiet.
 pub(in crate::view) fn refused(app: &mut Tern, id: u64) {
+	let reading = app
+		.session
+		.pane(id)
+		.and_then(Pane::file)
+		.is_some_and(|b| b.mode == Mode::Rendered)
+		&& app
+			.files
+			.doc_of_block(id)
+			.and_then(|d| d.text.as_ref())
+			.is_some_and(|t| !t.borrow().read_only());
+	if reading {
+		return;
+	}
 	if let Some(handle) = file_handle(app, id) {
 		handle.with_view(&mut app.ui, |ui, view| view.flash_lock(ui));
 	}

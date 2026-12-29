@@ -159,6 +159,8 @@ impl Reaction for FilePane {
 			cursor: settings.cursor.style(settings.cursor.editors),
 			ime: settings.editor_ime,
 			vim_mode: settings.files.vim_mode,
+			// A note is written where it shows.
+			markdown_editing: settings.files.markdown_editing || block.is_note(),
 			..text_prefs(&settings.files)
 		};
 		let table = if block.kind == Kind::Data {

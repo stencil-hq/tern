@@ -117,6 +117,12 @@ pub(super) fn leave(ed: &mut MarkdownEditor, ui: &mut Document) {
 	handle::leave(ed, ui);
 }
 
+/// The editor stopped taking edits: what offers them goes.
+pub(super) fn lock(ed: &mut MarkdownEditor, ui: &mut Document) {
+	link_card::close(ed, ui);
+	handle::lock(ed, ui);
+}
+
 /// The scroller scrolled (floating chrome follows or closes).
 pub(super) fn scrolled(ed: &mut MarkdownEditor, ui: &mut Document) {
 	link_card::scrolled(ed, ui);

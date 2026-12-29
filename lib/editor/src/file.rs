@@ -147,6 +147,9 @@ pub struct Prefs {
 	/// Automatic math delimiter conversion while typing in the Markdown
 	/// editor.
 	pub math_input:        stencil_markdown::edit::rules::MathInput,
+	/// The rendered Markdown editor takes edits; off, it only reads (its text
+	/// still selects, copies and follows links) and Source edits.
+	pub markdown_editing:  bool,
 }
 
 impl Default for Prefs {
@@ -169,6 +172,7 @@ impl Default for Prefs {
 			ime:               true,
 			vim_mode:          false,
 			math_input:        stencil_markdown::edit::rules::MathInput::default(),
+			markdown_editing:  true,
 		}
 	}
 }
@@ -1954,11 +1958,13 @@ impl FileView {
 			|| matches!(self.mode, Mode::Hex | Mode::Pdf)
 			|| (data::data_mode(self.mode) && self.views.data.is_some())
 			|| (self.mode == Mode::Table && self.views.csv.is_some());
-		let editable = self.touch.on
+		let writable = self.touch.on
 			&& ready
 			&& text
 			&& status.is_none_or(|s| s.read_only.is_none())
 			&& !self.editing(ui);
+		let editable = writable
+			&& (self.mode != Mode::Rendered || self.prefs.as_ref().is_none_or(|p| p.markdown_editing));
 		let editing = self.touch.on && self.editing(ui);
 		ui.toggle_class(self.root, "editing", editing);
 		// The Markdown key strip rides the keyboard while it is in the text.
@@ -1969,7 +1975,7 @@ impl FileView {
 			let typing = editing && self.mode == Mode::Rendered && ed.editable();
 			ui.set_attr(keys, "hidden", !typing);
 		}
-		let save = editable && status.is_some_and(|s| s.dirty && !s.auto_save);
+		let save = writable && status.is_some_and(|s| s.dirty && !s.auto_save);
 		let info = self.touch.on && self.mode == Mode::Model;
 		let share = self.touch.on && self.mode == Mode::Image;
 		// The table shows and hides its own `+`.
@@ -1980,7 +1986,7 @@ impl FileView {
 		ui.set_attr(p.info, "hidden", !info);
 		ui.set_attr(p.share, "hidden", !share);
 		// With no button to hold, the switch ends the pill.
-		ui.set_attr(p.end, "hidden", !(editable || info || share || add));
+		ui.set_attr(p.end, "hidden", !(editable || save || info || share || add));
 	}
 }
 
