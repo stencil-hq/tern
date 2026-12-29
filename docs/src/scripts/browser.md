@@ -93,6 +93,30 @@ reports update the session's page so other windows of that session see them
 too. For a browser driven by browser automation, `new-window` is recorded as
 a report instead of opening a block.
 
+## Waiting for browser events
+
+Unlike the script commands above, `tern browser` sends a JSON operation
+through the daemon to a desktop window. Use the browser block's numeric
+ID. For example, `{"op":"events","block":42,"after":0,"waitMs":0}`
+starts collecting reports and returns immediately. Read `ok.events`, then
+pass `ok.next` as `after` on the next call. `dropped` counts reports that
+were already discarded. If `canWait` is false or missing, poll instead.
+
+To wait for a load, send
+`{"op":"events","block":42,"after":6,"waitMs":50,"wakeOn":"load"}`.
+A positive `waitMs` waits up to 100 ms per call. Omit `wakeOn` to wake on
+any report. `"load"` waits for loading to finish; `"commit"` also wakes
+when navigation commits. Failures, blocked or lost pages, dialogs and file
+choosers wake either wait. The reply includes all reports after the cursor,
+even those that didn't wake the call. `expired: true` means the wait ran
+out, not that loading failed. Check the reports before waiting again.
+
+`{"op":"state","block":42,"eventsAfter":6}` returns the page state and
+the same `events`, `next` and `dropped` fields under `ok.reports` in one
+read. It doesn't start collecting reports: `reports` is absent if the
+block isn't driven. Lua `events` also leaves an undriven block alone and
+returns `canWait: false` when asked to wait.
+
 ## Security keys and passkeys
 
 On macOS, WebKit serves security keys (YubiKey and other FIDO keys) and

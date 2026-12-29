@@ -43,9 +43,13 @@
 //! `pick` waits in the same world for the user to click an element (Escape
 //! cancels) and answers its ref, selector, role, name, text and box.
 //! Like `state` and `blocks`, it never enables Tern's driving or dialog
-//! policy. Lua `events` only reads an existing ring; daemon `events` retains
-//! its original behavior of arming reports. Native eval still installs the
-//! platform browser driver.
+//! policy. Lua `events` only reads an existing ring; daemon `events` arms
+//! reports. `waitMs: 0` probes for `canWait` on the answering window, not
+//! its daemon. A positive `waitMs` holds a read until the next event or
+//! the bounded deadline. `wakeOn: "load"` (or `"commit"`) batches other
+//! reports without filtering them out. A `state` read with `eventsAfter`
+//! includes reports through that same instant. Native eval still installs
+//! the platform browser driver.
 //!
 //! A block is driven from its first acting runtime op on: its page reports what
 //! it does ([`WebReport::Page`]) and its web view's own reports (address,
@@ -73,6 +77,8 @@
 //! headless error.
 
 use std::collections::{HashMap, VecDeque};
+#[cfg(native)]
+use std::time::{Duration, Instant};
 
 #[cfg(native)]
 use mlua::Lua;
@@ -106,6 +112,12 @@ const OPEN_MS: f64 = 10_000.0;
 const BUSY_MS: f64 = 4_000.0;
 /// Events each driven block keeps.
 const RING: usize = 4096;
+/// A relay drops abandoned answers but cannot withdraw a call from a
+/// window. Bound both its lifetime (one poll interval) and storage.
+const EVENT_WAIT_MS: u64 = 100;
+const EVENT_READERS: usize = 64;
+/// Abandoned waits on a still-shared block must leave room for other blocks.
+const BLOCK_READERS: usize = 8;
 /// The page layout size an `open` gives by default (CSS px).
 const DEFAULT_SIZE: Size = Size::new(1280.0, 800.0);
 /// The largest page layout size scripts may ask for (CSS px, each side).
@@ -325,6 +337,100 @@ struct Opening {
 	timeout: (NodeId, TimerId),
 }
 
+/// Which reports end a read early. Every read still returns the entire
+/// backlog, including reports that did not wake it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeOn {
+	Event,
+	Load,
+	Commit,
+}
+
+impl WakeOn {
+	fn matches(self, event: &Json) -> bool {
+		match event["type"].as_str() {
+			Some("loaded" | "failed" | "blocked" | "gone" | "dialog" | "chooser") => true,
+			Some("committed") => self != Self::Load,
+			_ => self == Self::Event,
+		}
+	}
+}
+
+/// A waiting `events` call. Its timer belongs to the window, not the
+/// page node a navigation may replace.
+#[derive(Debug)]
+struct EventReader {
+	to:    To,
+	block: u64,
+	after: u64,
+	wake:  WakeOn,
+	timer: EventTimer,
+}
+
+/// Headless scripts advance document time. A live window may stop getting
+/// frames at any point during the wait, even if it started in sight.
+#[derive(Debug)]
+enum EventTimer {
+	Document {
+		until: f64,
+		timer: TimerId,
+	},
+	#[cfg(native)]
+	Live {
+		until: Instant,
+		task:  tokio::task::JoinHandle<()>,
+	},
+}
+
+impl EventTimer {
+	fn start(app: &mut Tern, ms: u64) -> Self {
+		let root = app.ui.root();
+		#[cfg(native)]
+		if !app.session.files.headless {
+			let until = Instant::now() + Duration::from_millis(ms);
+			// A whole batch of reads can be cancelled before the next work
+			// drain. Share one subscription and coalesce its deadline wakes.
+			let alarm = app.automation.alarm.get_or_insert_with(|| {
+				let (tx, rx) = flume::bounded(1);
+				app.ui.receive(root, rx, |doc, ()| {
+					super::defer_tracked(doc, |app| wake_readers(app, None));
+				});
+				tx
+			});
+			let alarm = alarm.clone();
+			let wake = app.ui.work_wake();
+			let task = stencil_os::io(stencil_thread::Qos::User).spawn(async move {
+				tokio::time::sleep_until(until.into()).await;
+				if alarm.try_send(()).is_ok() {
+					wake.wake();
+				}
+			});
+			return Self::Live { until, task };
+		}
+		let until = app.ui.now + ms as f64;
+		let timer = app.ui.after_for(root, ms as f64, |doc| {
+			super::defer_tracked(doc, |app| wake_readers(app, None));
+		});
+		Self::Document { until, timer }
+	}
+
+	fn expired(&self, now: f64) -> bool {
+		match self {
+			Self::Document { until, .. } => *until <= now,
+			#[cfg(native)]
+			Self::Live { until, .. } => *until <= Instant::now(),
+		}
+	}
+
+	fn cancel(&self, ui: &mut Document) {
+		match self {
+			Self::Document { timer, .. } => ui.cancel_timer_for(ui.root(), *timer),
+			#[cfg(native)]
+			Self::Live { task, .. } => task.abort(),
+		}
+	}
+}
+
 /// The executor's state: the document's web calls and what they are for,
 /// the driven blocks, pending opens and clipboard reads.
 #[derive(Debug, Default)]
@@ -337,6 +443,11 @@ pub struct Automation {
 	waiting: HashMap<u64, Waiting>,
 	/// `open`s waiting for their page.
 	opening: Vec<Opening>,
+	/// `events` calls waiting for a report or their deadline.
+	readers: Vec<EventReader>,
+	/// A single wake for all live event deadlines in this window.
+	#[cfg(native)]
+	alarm:   Option<flume::Sender<()>>,
 	/// Clipboard ops waiting for the host, in the order they came: the
 	/// text to write, or `None` to read.
 	clips:   Vec<(To, Option<String>)>,
@@ -414,6 +525,9 @@ pub fn cancel(app: &mut Tern, lua: &Lua) {
 		let (owner, timer) = opening.timeout;
 		app.ui.cancel_timer_for(owner, timer);
 	}
+	for reader in app.automation.readers.extract_if(.., |r| r.to.owns(lua)) {
+		reader.timer.cancel(&mut app.ui);
+	}
 	app.automation.clips.retain(|(to, _)| !to.owns(lua));
 }
 
@@ -484,6 +598,7 @@ pub fn page_event(app: &mut Tern, block: u64, event: &WebEvent) {
 	};
 	if let Some(driven) = app.automation.blocks.iter_mut().find(|d| d.block == block) {
 		driven.ring.push(event);
+		wake_readers(app, Some(block));
 	}
 }
 
@@ -494,7 +609,112 @@ pub fn new_window(app: &mut Tern, block: u64, url: &str) -> bool {
 		return false;
 	};
 	driven.ring.push(json!({ "type": "newWindow", "url": url }));
+	wake_readers(app, Some(block));
 	true
+}
+
+/// A cursor ahead of a reset ring needs its new tail. Never hold a whole
+/// ring's worth of events: the next one would overwrite an unread report.
+fn events(app: &mut Tern, target: &Target<'_>, op: &Json) -> Option<Json> {
+	let after = op.get("after").and_then(Json::as_u64).unwrap_or(0);
+	let wait = op.get("waitMs").and_then(Json::as_u64);
+	let readers = &app.automation.readers;
+	let room = wait.is_some()
+		&& readers.len() < EVENT_READERS
+		&& readers.iter().filter(|r| r.block == target.block).count() < BLOCK_READERS;
+	let ring = match target.to {
+		To::Script(_) => &driven(app, target.block, target.node).ring,
+		#[cfg(native)]
+		To::Lua { .. } => {
+			let Some(d) = app
+				.automation
+				.blocks
+				.iter()
+				.find(|d| d.block == target.block)
+			else {
+				let mut answer = Ring::new().since(after);
+				if wait.is_some() {
+					answer["canWait"] = json!(false);
+				}
+				return Some(answer);
+			};
+			&d.ring
+		},
+	};
+	let Some(ms) = wait else {
+		return Some(ring.since(after));
+	};
+	let wake = match op.get("wakeOn").and_then(Json::as_str) {
+		Some("load") => WakeOn::Load,
+		Some("commit") => WakeOn::Commit,
+		_ => WakeOn::Event,
+	};
+	let can_wait = room && after < ring.next;
+	if ms == 0
+		|| !can_wait
+		|| ring.next - 1 - after >= RING as u64
+		|| ring
+			.events
+			.iter()
+			.rev()
+			.take_while(|(seq, _)| *seq > after)
+			.any(|(_, event)| wake.matches(event))
+	{
+		let mut answer = ring.since(after);
+		answer["canWait"] = json!(can_wait);
+		return Some(answer);
+	}
+	let block = target.block;
+	let timer = EventTimer::start(app, ms.min(EVENT_WAIT_MS));
+	app.automation
+		.readers
+		.push(EventReader { to: target.to.clone(), block, after, wake, timer });
+	None
+}
+
+/// A report can only match readers on its block. A deadline wake may
+/// cover several blocks, or outlive the reader that scheduled it.
+fn wake_readers(app: &mut Tern, report: Option<u64>) {
+	if app.automation.readers.is_empty() {
+		return;
+	}
+	let reported =
+		report.and_then(|block| app.automation.blocks.iter().position(|d| d.block == block));
+	let mut readers = std::mem::take(&mut app.automation.readers);
+	readers.retain(|reader| {
+		if report.is_some_and(|block| block != reader.block) {
+			return true;
+		}
+		let expired = reader.timer.expired(app.ui.now);
+		if !expired && reported.is_none() {
+			return true;
+		}
+		let blocks = &app.automation.blocks;
+		let Some(at) = reported.or_else(|| blocks.iter().position(|d| d.block == reader.block))
+		else {
+			return true;
+		};
+		let ring = &blocks[at].ring;
+		// Earlier reports were checked on arrival or when the read started.
+		if !expired
+			&& ring.next - 1 - reader.after < RING as u64
+			&& !ring
+				.events
+				.back()
+				.is_some_and(|(seq, event)| *seq > reader.after && reader.wake.matches(event))
+		{
+			return true;
+		}
+		reader.timer.cancel(&mut app.ui);
+		let mut answer = ring.since(reader.after);
+		answer["canWait"] = json!(true);
+		if expired {
+			answer["expired"] = json!(true);
+		}
+		reply(app, &reader.to, Ok(answer));
+		false
+	});
+	app.automation.readers = readers;
 }
 
 /// Sends `answer` where `to` says.
@@ -677,7 +897,15 @@ fn on_block(app: &mut Tern, to: &To, block: u64, name: &str, op: &Json) -> Optio
 	match name {
 		"close" => Some(Ok(close(app, block))),
 		"release" => Some(Ok(release(app, block, node))),
-		"state" => Some(Ok(state(app, block, node))),
+		"state" => {
+			let mut answer = state(app, block, node);
+			if let Some(after) = op.get("eventsAfter").and_then(Json::as_u64)
+				&& let Some(driven) = app.automation.blocks.iter().find(|d| d.block == block)
+			{
+				answer["reports"] = driven.ring.since(after);
+			}
+			Some(Ok(answer))
+		},
 		"snapshot" => snapshot(app, &target, op).err().map(Err),
 		"act" => act(app, &target, op).err().map(Err),
 		"pick" => {
@@ -688,20 +916,7 @@ fn on_block(app: &mut Tern, to: &To, block: u64, name: &str, op: &Json) -> Optio
 		"nav" => Some(nav(app, node, op)),
 		"viewport" => Some(viewport(app, block, op)),
 		"dialogs" => Some(dialogs(app, block, node, op)),
-		"events" => {
-			let after = op.get("after").and_then(Json::as_u64).unwrap_or(0);
-			let answer = match to {
-				To::Script(_) => driven(app, block, node).ring.since(after),
-				#[cfg(native)]
-				To::Lua { .. } => app
-					.automation
-					.blocks
-					.iter()
-					.find(|d| d.block == block)
-					.map_or_else(|| Ring::new().since(after), |d| d.ring.since(after)),
-			};
-			Some(Ok(answer))
-		},
+		"events" => events(app, &target, op).map(Ok),
 		"dialog" | "files" => {
 			let answer = match webcall::parse_call(op) {
 				Ok(answer) => answer,
@@ -1354,7 +1569,7 @@ pub fn forget_gone(app: &mut Tern) {
 		.opening
 		.extract_if(.., |o| gone(o.block))
 		.collect();
-	let lost: Vec<_> = automation
+	let mut lost: Vec<_> = automation
 		.waiting
 		.extract_if(|_, waiting| gone(waiting.block()))
 		.filter_map(|(_, waiting)| match waiting {
@@ -1365,6 +1580,10 @@ pub fn forget_gone(app: &mut Tern) {
 			Waiting::Arm { .. } | Waiting::Own { .. } => None,
 		})
 		.collect();
+	for reader in automation.readers.extract_if(.., |r| gone(r.block)) {
+		reader.timer.cancel(ui);
+		lost.push((reader.to, reader.block));
+	}
 	for Opening { to, timeout: (owner, timer), .. } in closed {
 		app.ui.cancel_timer_for(owner, timer);
 		reply(
@@ -1448,6 +1667,15 @@ fn release(app: &mut Tern, block: u64, node: NodeId) -> Json {
 	};
 	let driven = app.automation.blocks.swap_remove(at);
 	driven.cancel_idle(&mut app.ui);
+	let readers: Vec<_> = app
+		.automation
+		.readers
+		.extract_if(.., |r| r.block == block)
+		.collect();
+	for reader in readers {
+		reader.timer.cancel(&mut app.ui);
+		reply(app, &reader.to, Err(Fail::new("failed", "browser automation released")));
+	}
 	if app.automation.opening.iter().any(|o| o.block == block) {
 		let failure = Fail::new("failed", "browser automation released before the page opened");
 		finish_open_with(app, block, Some(failure));
@@ -1710,6 +1938,7 @@ fn page_report(app: &mut Tern, block: u64, node: NodeId, event: &WebPageEvent) {
 		_ => None,
 	};
 	driven.ring.push(json);
+	wake_readers(app, Some(block));
 	if let Some(answer) = answer {
 		let id = app.automation.web.call(node, answer);
 		app.automation.waiting.insert(id, Waiting::Own { block });
@@ -1797,6 +2026,307 @@ mod tests {
 			("snapshot", json!({})),
 		] {
 			assert!(remote_may(name, &op).is_ok(), "{name}");
+		}
+	}
+
+	#[cfg(all(native, desktop))]
+	fn event_window() -> (tempfile::TempDir, tern_plugins::vm::Vm, Tern, u64) {
+		use tern_plugins::{
+			clock::Clock,
+			vm::{Context, Owner, Profile, Setup, Vm},
+		};
+
+		use crate::{session::Session, settings::Settings};
+
+		let dir = tempfile::tempdir().unwrap();
+		let vm = Vm::new(Setup {
+			context: Context::Window,
+			owner:   Owner { id: "test".into(), dir: dir.path().into(), ..Owner::default() },
+			data:    dir.path().join("data"),
+			wake:    stencil_thread::Wake::Noop,
+			clock:   Clock::default(),
+			profile: Profile::Plugin,
+		})
+		.unwrap();
+		let mut app = Tern::new(Session::new(Settings::default(), dir.path().into(), true));
+		let block = app
+			.session
+			.new_browser("about:blank", crate::session::file::Where::Tab);
+		app.render();
+		app.automation.blocks.push(Driven::new(block));
+		(dir, vm, app, block)
+	}
+
+	#[cfg(all(native, desktop))]
+	fn event_op(app: &mut Tern, vm: &tern_plugins::vm::Vm, op: &Json) -> (mlua::AnyUserData, u64) {
+		let value = vm.hold("browser").unwrap();
+		let id = value.borrow::<Awaitable>().unwrap().id;
+		call(app, vm.lua(), id, op);
+		(value, id)
+	}
+
+	#[cfg(all(native, desktop))]
+	fn event_answer(vm: &tern_plugins::vm::Vm, id: u64) -> Json {
+		let value = vm.outcome(id).expect("answered").unwrap();
+		tern_plugins::api::json::to_json(&value).unwrap()
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn event_reads_expire_on_a_worker_wake_without_a_display_frame() {
+		let (_dir, vm, mut app, block) = event_window();
+		app.session.files.headless = false;
+		let (tx, wakes) = flume::bounded(1);
+		app.ui.set_work_wake(stencil_thread::Wake::Channel(tx));
+		// Cancel a batch before draining any work. None of its wakes may
+		// answer a new read early or prevent its deadline from firing.
+		let op = json!({ "op": "events", "block": block, "waitMs": 100 });
+		let cancelled: Vec<_> = (0..BLOCK_READERS)
+			.map(|_| event_op(&mut app, &vm, &op))
+			.collect();
+		cancel(&mut app, vm.lua());
+		// Both a window hidden mid-wait and one already hidden must reply.
+		for hidden in [false, true] {
+			app.ui.set_occluded(hidden);
+			let op = json!({ "op": "events", "block": block, "waitMs": 50, "wakeOn": "load" });
+			let (_read, id) = event_op(&mut app, &vm, &op);
+			assert!(vm.outcome(id).is_none());
+			app.ui.set_occluded(true);
+			// As in Doc::refresh, drain worker deliveries only: no tick,
+			// ui.update, timer callbacks or other browser activity.
+			let deadline = std::time::Instant::now() + Duration::from_secs(2);
+			while !app.automation.readers.is_empty() {
+				wakes
+					.recv_deadline(deadline)
+					.expect("a wake without frames");
+				app.deliver_services();
+			}
+			let answer = event_answer(&vm, id);
+			assert_eq!(answer["ok"]["expired"], true);
+			assert_eq!(answer["ok"]["canWait"], true);
+			assert_eq!(answer["ok"]["next"], 0);
+		}
+		for (_read, id) in cancelled {
+			assert!(vm.outcome(id).is_none());
+		}
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn a_report_after_the_deadline_marks_the_read_expired_even_without_a_worker_wake() {
+		let (_dir, vm, mut app, block) = event_window();
+		app.session.files.headless = false;
+		let op = json!({ "op": "events", "block": block, "waitMs": 100 });
+		let (_read, id) = event_op(&mut app, &vm, &op);
+		// Model a worker that has not yet run, with a report at the deadline.
+		let EventTimer::Live { until, task } = &mut app.automation.readers[0].timer else {
+			panic!("expected a live deadline");
+		};
+		task.abort();
+		*until = Instant::now();
+		page_event(&mut app, block, &WebEvent::Title("Late".into()));
+		let answer = event_answer(&vm, id);
+		assert_eq!(answer["ok"]["expired"], true);
+		assert_eq!(answer["ok"]["events"][0]["title"], "Late");
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn event_reads_from_lua_do_not_start_driving_a_released_block() {
+		let (_dir, vm, mut app, block) = event_window();
+		let op = json!({ "op": "events", "block": block, "waitMs": 50 });
+		let (_read, read) = event_op(&mut app, &vm, &op);
+		let op = json!({ "op": "release", "block": block });
+		let (_release, release) = event_op(&mut app, &vm, &op);
+		assert_eq!(event_answer(&vm, release)["ok"], json!({}));
+		assert_eq!(event_answer(&vm, read)["error"]["kind"], "failed");
+		for ms in [0, 50] {
+			let op = json!({ "op": "events", "block": block, "waitMs": ms });
+			let (_probe, probe) = event_op(&mut app, &vm, &op);
+			let answer = event_answer(&vm, probe);
+			assert_eq!(answer["ok"]["canWait"], false);
+			assert_eq!(answer["ok"]["next"], 0);
+		}
+		let op = json!({ "op": "events", "block": block });
+		let (_plain, plain) = event_op(&mut app, &vm, &op);
+		assert!(event_answer(&vm, plain)["ok"].get("canWait").is_none());
+		let op = json!({ "op": "state", "block": block, "eventsAfter": 0 });
+		let (_state, state) = event_op(&mut app, &vm, &op);
+		assert!(event_answer(&vm, state)["ok"].get("reports").is_none());
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn event_reads_wake_on_navigation_expire_independently_and_end_with_the_block() {
+		let (_dir, vm, mut app, block) = event_window();
+		let read = |app: &mut Tern, after: u64, ms: u64| {
+			let op = json!({ "op": "events", "block": block, "after": after, "waitMs": ms });
+			event_op(app, &vm, &op)
+		};
+		let answer = |id| event_answer(&vm, id);
+		let (_probe, probe) = read(&mut app, 0, 0);
+		assert_eq!(answer(probe)["ok"]["canWait"], true);
+		let (_short, short) = read(&mut app, 0, 10);
+		let (_long, long) = read(&mut app, 0, 90);
+		app.ui.update(app.ui.now + 20.0);
+		app.ui.run_callbacks();
+		app.drain_deferred();
+		let elapsed = answer(short);
+		assert_eq!(elapsed["ok"]["next"], 0);
+		assert_eq!(elapsed["ok"]["expired"], true);
+		assert!(vm.outcome(long).is_none());
+		page_event(&mut app, block, &WebEvent::Url("https://example.test/".into()));
+		let report = answer(long);
+		assert_eq!(report["ok"]["events"][0]["url"], "https://example.test/");
+		let (_backlog, backlog) = read(&mut app, 0, 100);
+		assert_eq!(answer(backlog), report);
+		let (_bounded, bounded) = read(&mut app, 1, u64::MAX);
+		app.ui.update(app.ui.now + 101.0);
+		app.ui.run_callbacks();
+		app.drain_deferred();
+		assert_eq!(answer(bounded)["ok"]["next"], 1);
+		let (_cancelled, cancelled) = read(&mut app, 1, 100);
+		cancel(&mut app, vm.lua());
+		let (_last, last) = read(&mut app, 1, 100);
+		close(&mut app, block);
+		assert!(vm.outcome(cancelled).is_none());
+		assert_eq!(answer(last)["error"]["kind"], "not_found");
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn event_reads_batch_navigation_reports_without_skipping_the_stream() {
+		let (_dir, vm, mut app, block) = event_window();
+		let wait = |app: &mut Tern, wake: &str| {
+			let op = json!({ "op": "events", "block": block, "waitMs": 100, "wakeOn": wake });
+			event_op(app, &vm, &op)
+		};
+		let url = "https://example.test/";
+		let node = app.ui.root();
+		page_event(&mut app, block, &WebEvent::Url(url.into()));
+		let (_load, load) = wait(&mut app, "load");
+		let (_commit, commit) = wait(&mut app, "commit");
+		page_event(&mut app, block, &WebEvent::Title("Example".into()));
+		let op = json!({ "op": "events", "block": block });
+		let (_plain, plain) = event_op(&mut app, &vm, &op);
+		let all = event_answer(&vm, plain);
+		assert_eq!(all["ok"]["next"], 2);
+		assert!(all["ok"].get("canWait").is_none());
+		assert!(vm.outcome(commit).is_none());
+		page_report(&mut app, block, node, &WebPageEvent::Committed(url.into()));
+		let committed = event_answer(&vm, commit);
+		assert_eq!(committed["ok"]["events"][2]["type"], "committed");
+		assert!(vm.outcome(load).is_none());
+		page_report(&mut app, block, node, &WebPageEvent::Loaded(url.into()));
+		let loaded = event_answer(&vm, load);
+		assert_eq!(loaded["ok"]["events"][0]["type"], "url");
+		assert_eq!(loaded["ok"]["events"][1]["type"], "title");
+		assert_eq!(loaded["ok"]["events"][2]["type"], "committed");
+		assert_eq!(loaded["ok"]["events"][3]["type"], "loaded");
+		let op = json!({ "op": "state", "block": block, "eventsAfter": 3 });
+		let (_state, state) = event_op(&mut app, &vm, &op);
+		let snapshot = event_answer(&vm, state);
+		assert_eq!(snapshot["ok"]["reports"]["events"][0], loaded["ok"]["events"][3]);
+		assert_eq!(snapshot["ok"]["reports"]["next"], 4);
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn a_failed_navigation_ends_both_filtered_reads() {
+		let (_dir, vm, mut app, block) = event_window();
+		let reads = ["load", "commit"].map(|wake| {
+			let op = json!({ "op": "events", "block": block, "waitMs": 100, "wakeOn": wake });
+			let read = event_op(&mut app, &vm, &op);
+			assert!(vm.outcome(read.1).is_none());
+			read
+		});
+		page_event(&mut app, block, &WebEvent::Failed("Offline".into()));
+		for (_read, id) in reads {
+			let answer = event_answer(&vm, id);
+			assert_eq!(answer["ok"]["events"][0]["type"], "failed");
+			assert_eq!(answer["ok"]["events"][0]["message"], "Offline");
+			assert!(answer["ok"].get("expired").is_none());
+		}
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn a_filtered_read_returns_the_full_ring_before_losing_its_first_report() {
+		let (_dir, vm, mut app, block) = event_window();
+		for _ in 1..RING {
+			page_event(&mut app, block, &WebEvent::Progress(0.5));
+		}
+		let op = json!({ "op": "events", "block": block, "waitMs": 100, "wakeOn": "load" });
+		let (_read, id) = event_op(&mut app, &vm, &op);
+		assert!(vm.outcome(id).is_none());
+		page_event(&mut app, block, &WebEvent::Title("Last".into()));
+		let answer = event_answer(&vm, id);
+		let reports = &answer["ok"];
+		assert_eq!(reports["next"], RING);
+		assert_eq!(reports["dropped"], 0);
+		assert_eq!(reports["events"][0]["seq"], 1);
+		assert_eq!(reports["events"][RING - 1]["title"], "Last");
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn a_full_window_accepts_another_wait_as_soon_as_one_reader_expires() {
+		let (_dir, vm, mut app, spare) = event_window();
+		let read = |app: &mut Tern, block: u64, ms: u64| {
+			event_op(app, &vm, &json!({ "op": "events", "block": block, "waitMs": ms }))
+		};
+		let mut held = Vec::new();
+		while held.len() < EVENT_READERS {
+			let block = app
+				.session
+				.new_browser("about:blank", crate::session::file::Where::Tab);
+			app.render();
+			app.automation.blocks.push(Driven::new(block));
+			for _ in 0..BLOCK_READERS.min(EVENT_READERS - held.len()) {
+				let ms = if held.is_empty() { 10 } else { 100 };
+				let pending = read(&mut app, block, ms);
+				assert!(vm.outcome(pending.1).is_none());
+				held.push(pending);
+			}
+		}
+		let (_extra, extra) = read(&mut app, spare, 100);
+		assert_eq!(event_answer(&vm, extra)["ok"]["canWait"], false);
+		app.ui.update(app.ui.now + 20.0);
+		app.ui.run_callbacks();
+		app.drain_deferred();
+		assert_eq!(event_answer(&vm, held[0].1)["ok"]["expired"], true);
+		let (_retry, retry) = read(&mut app, spare, 100);
+		assert!(vm.outcome(retry).is_none());
+		let (_full, full) = read(&mut app, spare, 100);
+		assert_eq!(event_answer(&vm, full)["ok"]["canWait"], false);
+		page_event(&mut app, spare, &WebEvent::Title("Ready".into()));
+		assert_eq!(event_answer(&vm, retry)["ok"]["events"][0]["title"], "Ready");
+	}
+
+	#[cfg(all(native, desktop))]
+	#[test]
+	fn event_reads_on_one_shared_block_cannot_starve_another() {
+		let (_dir, vm, mut app, block) = event_window();
+		let read = |app: &mut Tern, block: u64| {
+			let op = json!({ "op": "events", "block": block, "waitMs": 500 });
+			event_op(app, &vm, &op)
+		};
+		let held: Vec<_> = (0..BLOCK_READERS).map(|_| read(&mut app, block)).collect();
+		let (_extra, extra) = read(&mut app, block);
+		assert_eq!(event_answer(&vm, extra)["ok"]["canWait"], false);
+		let other = app
+			.session
+			.new_browser("about:blank", crate::session::file::Where::Tab);
+		app.render();
+		app.automation.blocks.push(Driven::new(other));
+		let (_read, id) = read(&mut app, other);
+		page_event(&mut app, other, &WebEvent::Url("https://other.test/".into()));
+		assert_eq!(event_answer(&vm, id)["ok"]["events"][0]["url"], "https://other.test/");
+		app.ui.update(app.ui.now + 101.0);
+		app.ui.run_callbacks();
+		app.drain_deferred();
+		for (_value, id) in held {
+			assert_eq!(event_answer(&vm, id)["ok"]["expired"], true);
 		}
 	}
 

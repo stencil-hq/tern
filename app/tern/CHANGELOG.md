@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- `tern browser` can wait for page events, including navigation and loading, or return new events with the page state
+
 ## 1.0.6
 
 ### Added
