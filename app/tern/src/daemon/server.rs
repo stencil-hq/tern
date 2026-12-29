@@ -4444,15 +4444,15 @@ impl Daemon {
 		let sandbox = crate::limits::confine(spawn.limits.as_ref(), &self.socket.to_string_lossy())?;
 		// A window cannot know a remote home: a bare `~` (a window's
 		// "nothing to inherit" on another machine) is this machine's start
-		// folder, `~/…` expands here, and a directory that is gone starts
-		// the program at home.
+		// folder, `~/…` expands here, and a directory that is gone or cannot
+		// be entered starts the program at home.
 		let asked = if spawn.cwd == "~" {
 			settings.start_folder_dir()
 		} else {
 			expand_home(&spawn.cwd)
 		};
 		let mut cwd = Some(asked)
-			.filter(|dir| dir.is_dir())
+			.filter(|dir| stencil_os::path::enterable_dir(dir))
 			.unwrap_or_else(crate::session::home_dir);
 		let mut env = vec![
 			(String::from(IDENTITY_ENV), identity.to_env()),

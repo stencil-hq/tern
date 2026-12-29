@@ -29,6 +29,8 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Opening a new terminal when the focused working directory cannot be entered falls back to your home folder instead of failing to start the shell
+
 #### omp & agent chats
 
 - omp's questions rise out of the composer like approvals and secret prompts, instead of a tinted card at the end of the chat (needs the latest omp)

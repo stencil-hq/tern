@@ -76,7 +76,7 @@ pub(crate) fn start(command: &Spawn<'_>) -> Result<Started, TermError> {
 	let program = resolve(command.program, &cwd, command.env).map_err(failed)?;
 	let mut plan = Plan::new(command, &program, &cwd, &slave)
 		.map_err(|e| failed(format!("cannot prepare the program: {e}")))?;
-	let pid = launch(&mut plan).map_err(failed)?;
+	let pid = launch(&mut plan, &cwd).map_err(failed)?;
 	drop(slave);
 	Ok(Started { master: File::from(master), pid })
 }
@@ -308,12 +308,12 @@ fn redrive(error: &io::Error) -> bool {
 /// The directory the program starts in: `cwd`, else the environment's
 /// `HOME`, else `/`.
 fn directory(cwd: &Path, env: &[(OsString, OsString)]) -> PathBuf {
-	if cwd.is_dir() {
+	if stencil_os::path::enterable_dir(cwd) {
 		return cwd.to_path_buf();
 	}
 	variable(env, "HOME")
 		.map(PathBuf::from)
-		.filter(|home| home.is_dir())
+		.filter(|home| stencil_os::path::enterable_dir(home))
 		.unwrap_or_else(|| PathBuf::from("/"))
 }
 
@@ -417,8 +417,12 @@ impl Failure {
 	}
 
 	/// The error for the terminal.
-	fn reason(self) -> String {
-		format!("{}: {}", self.step.what(), io::Error::from_raw_os_error(self.errno))
+	fn reason(self, cwd: &Path) -> String {
+		let err = io::Error::from_raw_os_error(self.errno);
+		match self.step {
+			Step::Directory => format!("{} '{}': {err}", self.step.what(), cwd.display()),
+			_ => format!("{}: {err}", self.step.what()),
+		}
 	}
 }
 
@@ -758,7 +762,7 @@ unsafe fn close_descriptors(plan: &mut Plan) {
 /// # Errors
 /// When no process can be created, or the child failed a step.
 #[cfg(target_os = "linux")]
-fn launch(plan: &mut Plan) -> Result<libc::pid_t, String> {
+fn launch(plan: &mut Plan, cwd: &Path) -> Result<libc::pid_t, String> {
 	/// The child's entry: prepares, execs, or reports and exits.
 	extern "C" fn entry(plan: *mut c_void) -> libc::c_int {
 		// SAFETY: `launch` passes its plan, which outlives the child's run
@@ -798,7 +802,7 @@ fn launch(plan: &mut Plan) -> Result<libc::pid_t, String> {
 		0 => Ok(pid),
 		packed => {
 			reap(pid);
-			Err(Failure::decode(packed.to_le_bytes()).reason())
+			Err(Failure::decode(packed.to_le_bytes()).reason(cwd))
 		},
 	}
 }
@@ -868,7 +872,7 @@ impl Drop for Stack {
 /// # Errors
 /// When no process can be created, or the child failed a step.
 #[cfg(not(target_os = "linux"))]
-fn launch(plan: &mut Plan) -> Result<libc::pid_t, String> {
+fn launch(plan: &mut Plan, cwd: &Path) -> Result<libc::pid_t, String> {
 	let failed = |e: io::Error| format!("cannot start a process: {e}");
 	let (mut reported, writer) = std::io::pipe().map_err(failed)?;
 	// Above the standard three, which the child replaces; the parent keeps
@@ -929,7 +933,7 @@ fn launch(plan: &mut Plan) -> Result<libc::pid_t, String> {
 		return Ok(pid);
 	}
 	reap(pid);
-	Err(Failure::decode(bytes).reason())
+	Err(Failure::decode(bytes).reason(cwd))
 }
 
 /// Waits for the child `pid`, which failed before `exec`.
@@ -939,4 +943,73 @@ fn reap(pid: libc::pid_t) {
 	while unsafe { libc::waitpid(pid, &raw mut status, 0) } == -1
 		&& io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
 	{}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		os::unix::fs::PermissionsExt as _,
+		sync::atomic::{AtomicU64, Ordering},
+	};
+
+	use super::*;
+
+	struct TempTree {
+		root:   PathBuf,
+		locked: Vec<PathBuf>,
+	}
+
+	impl TempTree {
+		fn new(tag: &str) -> Self {
+			static NEXT: AtomicU64 = AtomicU64::new(0);
+			let n = NEXT.fetch_add(1, Ordering::Relaxed);
+			let root = std::env::temp_dir()
+				.join(format!("stencil-term-spawn-{tag}-{}-{n}", std::process::id()));
+			let _ = std::fs::remove_dir_all(&root);
+			std::fs::create_dir_all(&root).unwrap();
+			Self { root, locked: Vec::new() }
+		}
+
+		fn lock(&mut self, dir: &Path) {
+			self.locked.push(dir.to_path_buf());
+			std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+		}
+	}
+
+	impl Drop for TempTree {
+		fn drop(&mut self) {
+			for dir in &self.locked {
+				let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+			}
+			let _ = std::fs::remove_dir_all(&self.root);
+		}
+	}
+
+	#[test]
+	fn directory_falls_back_from_unenterable_cwd_to_home_then_root() {
+		let mut tree = TempTree::new("dir");
+		let home = tree.root.join("home");
+		let locked = tree.root.join("locked");
+		std::fs::create_dir(&home).unwrap();
+		std::fs::create_dir(&locked).unwrap();
+		let env = [(OsString::from("HOME"), home.as_os_str().to_owned())];
+
+		assert_eq!(directory(&locked, &env), locked);
+
+		// SAFETY: `geteuid` takes no arguments and has no preconditions.
+		if unsafe { libc::geteuid() } != 0 {
+			tree.lock(&locked);
+			assert_eq!(directory(&locked, &env), home);
+
+			tree.lock(&home);
+			assert_eq!(directory(&locked, &env), PathBuf::from("/"));
+		}
+	}
+
+	#[test]
+	fn directory_failure_reason_includes_the_path() {
+		let reason =
+			Failure { step: Step::Directory, errno: libc::EACCES }.reason(Path::new("/root"));
+		assert!(reason.contains("cannot enter the working directory '/root':"), "{reason}");
+	}
 }

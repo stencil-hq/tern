@@ -1773,7 +1773,7 @@ impl Session {
 		}
 		// The daemon (local or remote) already validates the directory and
 		// falls back to its home, for plugin blocks as well as programs.
-		let cwd = if daemon.is_some() || !here || pane.dir.path.is_dir() {
+		let cwd = if daemon.is_some() || !here || stencil_os::path::enterable_dir(&pane.dir.path) {
 			pane.dir.path.clone()
 		} else {
 			home_dir()

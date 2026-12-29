@@ -1,7 +1,8 @@
 //! Paths as the host spells them: programs found on a `PATH` value the way a
 //! shell finds them, a name's raw bytes and back, and `file://` URLs.
 //!
-//! - [`which`] and [`executable`] look programs up (the web has none).
+//! - [`which`], [`executable`] and [`enterable_dir`] look programs and working
+//!   directories up (the web has none).
 //! - [`to_bytes`], [`from_bytes`] and [`from_vec`] convert between paths and
 //!   bytes: losslessly on Unix, through (lossy) UTF-8 elsewhere.
 //! - [`file_url`] and [`file_url_of`] spell RFC 8089 `file://` URLs.
@@ -73,6 +74,24 @@ pub fn executable(file: &Path) -> bool {
 	#[cfg(not(unix))]
 	{
 		file.is_file()
+	}
+}
+
+/// Whether `dir` is a directory this process may enter (`chdir` into): on
+/// Unix as `access(X_OK)` decides; elsewhere any directory.
+pub fn enterable_dir(dir: &Path) -> bool {
+	#[cfg(unix)]
+	{
+		use std::os::unix::ffi::OsStrExt as _;
+		let Ok(name) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+			return false;
+		};
+		// SAFETY: `name` is a NUL-terminated string that outlives the call.
+		dir.is_dir() && unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0
+	}
+	#[cfg(not(unix))]
+	{
+		dir.is_dir()
 	}
 }
 
@@ -243,6 +262,41 @@ mod tests {
 		// Relative directories are from `cwd`, and skipped without one.
 		assert_eq!(which("agent", OsStr::new("b"), Some(root.path())), Some(dirs[1].join("agent")));
 		assert_eq!(which("agent", OsStr::new("b"), None), None);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn enterable_dir_requires_directory_search_permission() {
+		use std::os::unix::fs::PermissionsExt as _;
+
+		struct RestoreMode(PathBuf);
+		impl Drop for RestoreMode {
+			fn drop(&mut self) {
+				let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+			}
+		}
+
+		let root = tempfile::tempdir().unwrap();
+		let ok = root.path().join("ok");
+		std::fs::create_dir(&ok).unwrap();
+		assert!(enterable_dir(&ok));
+		assert!(!enterable_dir(&root.path().join("missing")));
+
+		let file = root.path().join("file");
+		std::fs::write(&file, "").unwrap();
+		std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+		assert!(!enterable_dir(&file));
+
+		// Root bypasses mode bits on Unix, so only check EACCES for non-root.
+		// SAFETY: `geteuid` takes no arguments and has no preconditions.
+		if unsafe { libc::geteuid() } != 0 {
+			let locked = root.path().join("locked");
+			std::fs::create_dir(&locked).unwrap();
+			let _guard = RestoreMode(locked.clone());
+			std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+			assert!(locked.is_dir());
+			assert!(!enterable_dir(&locked));
+		}
 	}
 
 	#[test]

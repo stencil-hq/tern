@@ -2901,3 +2901,61 @@ fn shell_integration_resume_file_emits_command_lifecycle() {
 		let _ = std::fs::remove_dir_all(&fixture);
 	}
 }
+
+#[test]
+fn spawning_in_an_unenterable_directory_falls_back_to_home() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	// Root bypasses directory mode bits on Unix.
+	// SAFETY: `geteuid` takes no arguments and has no preconditions.
+	if unsafe { libc::geteuid() } == 0 {
+		return;
+	}
+
+	struct Cleanup {
+		root:   PathBuf,
+		locked: PathBuf,
+	}
+	impl Drop for Cleanup {
+		fn drop(&mut self) {
+			let _ = std::fs::set_permissions(&self.locked, std::fs::Permissions::from_mode(0o700));
+			let _ = std::fs::remove_dir_all(&self.root);
+		}
+	}
+
+	let root = std::env::temp_dir().join(format!("stencil-term-unenterable-{}", std::process::id()));
+	let _ = std::fs::remove_dir_all(&root);
+	let home = root.join("home");
+	let locked = root.join("locked");
+	std::fs::create_dir_all(&home).unwrap();
+	std::fs::create_dir_all(&locked).unwrap();
+	let _cleanup = Cleanup { root: root.clone(), locked: locked.clone() };
+	std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+	let home_canonical = std::fs::canonicalize(&home).unwrap();
+	let base = vec![
+		(String::from("HOME"), home_canonical.to_string_lossy().into_owned()),
+		(String::from("PATH"), String::from("/usr/bin:/bin")),
+	];
+	let mut term = Terminal::spawn_with(
+		SpawnOptions {
+			program:           "/bin/sh",
+			args:              &["-c", "printf 'PWD=%s\\n' \"$PWD\""],
+			launcher:          &[],
+			cwd:               &locked,
+			cols:              120,
+			rows:              8,
+			config:            Config::default(),
+			shell_integration: ShellIntegration::Disabled,
+			base_env:          Some(&base),
+			env:               &[],
+			resume:            false,
+		},
+		stencil_thread::Wake::Noop,
+	)
+	.expect("unenterable cwd should fall back to HOME");
+
+	let expected = format!("PWD={}", home_canonical.display());
+	assert!(wait_for_text(&mut term, &expected, Duration::from_secs(10)), "{}", screen_text(&term));
+	assert!(wait_until(&mut term, Duration::from_secs(10), |t| t.exit_status() == Some(0)));
+}
