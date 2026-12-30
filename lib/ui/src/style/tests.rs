@@ -5698,13 +5698,13 @@ fn inline_writes_recascade_without_rematching() {
 	let child = el(&mut doc, host, Tag::Div, "c");
 	doc.style(host).set(Property::Top, 1.0);
 	restyle(&mut doc);
-	let matched = doc.node(host).style.cache.matched.as_ptr();
+	let matched = doc.node(host).style.cache.matched().as_ptr();
 	let Some(before) = doc.node(host).style.pseudo.before.clone() else {
 		panic!("::before generates a box");
 	};
 	doc.style(host).set(Property::Top, 2.0);
 	assert_eq!(px(&style(&mut doc, host), Property::Top), 2.0);
-	assert_eq!(doc.node(host).style.cache.matched.as_ptr(), matched, "no re-match");
+	assert_eq!(doc.node(host).style.cache.matched().as_ptr(), matched, "no re-match");
 	let Some(kept) = doc.node(host).style.pseudo.before.clone() else {
 		panic!("::before still generates a box");
 	};
@@ -5721,7 +5721,7 @@ fn inline_writes_recascade_without_rematching() {
 	doc.style(host).var("--x", Length::Px(7.0));
 	assert_eq!(px(&style(&mut doc, child), Property::MarginLeft), 7.0, "descendants read it");
 	assert_eq!(px(&doc.node(pseudo).style.computed, Property::MarginLeft), 7.0);
-	assert_eq!(doc.node(host).style.cache.matched.as_ptr(), matched, "still no re-match");
+	assert_eq!(doc.node(host).style.cache.matched().as_ptr(), matched, "still no re-match");
 }
 
 /// Base-level `resolve_kept` caching shares resolutions across elements with

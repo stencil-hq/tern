@@ -496,6 +496,16 @@ impl PartialEq for Matched {
 	}
 }
 
+impl Eq for Matched {}
+
+impl std::hash::Hash for Matched {
+	fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+		Rc::as_ptr(&self.rule).addr().hash(state);
+		self.specificity.hash(state);
+		self.proximity.hash(state);
+	}
+}
+
 /// What remains of selector matching after the bucket and state checks.
 #[derive(Clone, Copy, Debug)]
 enum SubjectTest {
@@ -2238,7 +2248,7 @@ mod tests {
 			doc.nodes[child]
 				.style
 				.cache
-				.matched
+				.matched()
 				.iter()
 				.any(|m| Rc::ptr_eq(&m.rule, rule))
 		);
@@ -2275,7 +2285,7 @@ mod tests {
 		restyle(&mut doc);
 		let rules = &doc.styles.sheets.last().unwrap().rules;
 		for head in heads {
-			let matched = &doc.nodes[head].style.cache.matched;
+			let matched = doc.nodes[head].style.cache.matched();
 			for rule in rules {
 				let selector = &rule.selectors[0];
 				let indexed = matched.iter().find(|m| Rc::ptr_eq(&m.rule, rule));
@@ -2481,10 +2491,10 @@ mod tests {
 				.active_scopes(&doc, outside)
 				.contains(panel_scope_mask)
 		);
-		assert_eq!(doc.nodes[card].style.cache.matched.len(), 1);
-		assert_eq!(doc.nodes[card_item].style.cache.matched.len(), 1);
-		assert!(doc.nodes[outside].style.cache.matched.is_empty());
-		assert!(doc.nodes[stopped_item].style.cache.matched.is_empty());
+		assert_eq!(doc.nodes[card].style.cache.matched().len(), 1);
+		assert_eq!(doc.nodes[card_item].style.cache.matched().len(), 1);
+		assert!(doc.nodes[outside].style.cache.matched().is_empty());
+		assert!(doc.nodes[stopped_item].style.cache.matched().is_empty());
 
 		doc.remove_sheet("scopes.css");
 		assert!(doc.styles.index.scopes.is_empty());
