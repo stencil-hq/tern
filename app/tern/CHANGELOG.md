@@ -37,6 +37,10 @@ versions (`src/changelog.rs`).
 - Windows open with their content already drawn, instead of showing up empty first
 - Tern draws its first text sooner after launch, and opens with less CPU and memory from the second launch of a version on
 
+#### Linux
+
+- Tern opens a little sooner on NVIDIA graphics cards
+
 #### iOS & Android
 
 - On Android, the first start after an update is faster
