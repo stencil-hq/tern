@@ -703,9 +703,13 @@ pub struct SavedTab {
 	/// blocks in no tab and floats them).
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub(crate) sheets: Vec<crate::layout::Sheet>,
+
 	/// The Files root pinned to it (a folder on its host).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) files:  Option<PathBuf>,
+	pub(crate) files:       Option<PathBuf>,
+	/// This tab's Files width; older tabs use the window's width.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) files_width: Option<u16>,
 }
 
 /// A saved [`Pane`].
@@ -2184,6 +2188,7 @@ impl Session {
 							.get(&t.id)
 							.filter(|k| k.host == host_of(t.id))
 							.map(|k| k.path.clone()),
+						files_width: t.files_width,
 					}
 				})
 				.collect(),
@@ -2448,6 +2453,7 @@ impl Session {
 				pips,
 				sheets,
 				glimpse: None,
+				files_width: t.files_width.map(crate::settings::clamp_files_width),
 			}
 		}));
 		let closed = self.drop_missing_leaves(host);

@@ -179,8 +179,9 @@ pub struct PseudoStyles {
 	/// `text-decoration-color` is meaningful, the spelling marks' color
 	/// (the default red when the rules do not set it).
 	pub spelling_error: Option<Rc<ComputedStyle>>,
-	/// `::highlight(name)` styles of a text field, by name (the names its
-	/// rules match), for its atoms of that highlight. Only `color` and
+	/// `::highlight(name)` styles, by name (the names its rules match), for
+	/// a text field's ranges of that highlight, or those of the ordinary text
+	/// within ([`Document::set_text_highlights`]). Only `color` and
 	/// `background-color` are meaningful; `color` is the `currentcolor`
 	/// keyword when the rules do not set it (keep the text's own color).
 	pub highlights:     Box<[(css::HighlightName, Rc<ComputedStyle>)]>,
@@ -1873,10 +1874,7 @@ pub(crate) fn hides(nodes: &Nodes, node: NodeId) -> bool {
 /// Whether `node`'s `content-visibility` may skip its contents (`auto` or
 /// `hidden`): a hidden boundary of its own.
 fn may_skip(node: &Node) -> bool {
-	matches!(
-		node.style.computed.keyword(Property::ContentVisibility),
-		Some(Keyword::Auto | Keyword::Hidden)
-	)
+	crate::visibility::used(node.tag(), &node.style.computed) != Keyword::Visible
 }
 
 /// Registers `node` as a hidden boundary while its `content-visibility` may
@@ -2021,14 +2019,15 @@ pub(crate) fn hiding_touched(doc: &mut Document, node: NodeId) {
 }
 
 /// [`hiding_touched`] when `node`'s computed style goes from `old` to `new`
-/// and that changes what [`hides`] reads (`display: none`,
+/// and that changes what [`hides`] reads (`display: none`, a used
 /// `content-visibility: hidden`).
 fn restyled_boundary(doc: &mut Document, node: NodeId, old: &ComputedStyle, new: &ComputedStyle) {
 	if doc.styles.hidden_roots.is_empty() {
 		return;
 	}
+	let tag = doc.nodes[node].tag();
 	let reads = |s: &ComputedStyle| {
-		(s.is(Property::Display, Keyword::None), s.is(Property::ContentVisibility, Keyword::Hidden))
+		(s.is(Property::Display, Keyword::None), crate::visibility::used(tag, s) == Keyword::Hidden)
 	};
 	if reads(old) != reads(new) {
 		hiding_touched(doc, node);
@@ -4343,11 +4342,13 @@ fn finalize(
 		}
 	}
 	crate::extension::style_changed(doc, node, &computed);
-	let skippable = |s: &ComputedStyle| {
-		s.keyword(Property::ContentVisibility)
-			.filter(|&k| k != Keyword::Visible)
+	let tag = doc.nodes[node].tag();
+	let was = if first {
+		Keyword::Visible
+	} else {
+		crate::visibility::used(tag, &old)
 	};
-	let (was, is) = (if first { None } else { skippable(&old) }, skippable(&computed));
+	let is = crate::visibility::used(tag, &computed);
 	if was != is && doc.nodes[node].pseudo.is_none() {
 		crate::visibility::styled(doc, node, was, is);
 	}
@@ -4893,9 +4894,9 @@ fn update_pseudo_styles(doc: &mut Document, node: NodeId) {
 			n.style.pseudo.placeholder.as_deref().map(|s| &s.values),
 		)
 	});
-	// Highlight pseudo-elements paint only in text fields: their spelling
-	// marks and atoms. Each keeps the host's text color, mark color or
-	// background unless its rules set one.
+	// Highlight pseudo-elements paint a field's spelling marks and ranges,
+	// and ranges of ordinary text. Each keeps the host's text color, mark
+	// color or background unless its rules set one.
 	let declares = |kind: PseudoElement, properties: &[Property]| {
 		rules_for(matched, kind)
 			.flat_map(|m| m.rule.declarations().iter())
@@ -4916,25 +4917,23 @@ fn update_pseudo_styles(doc: &mut Document, node: NodeId) {
 		style
 	});
 	let mut highlights: SmallVec<[(css::HighlightName, ComputedStyle); 1]> = SmallVec::new();
-	if field {
-		for m in matched {
-			if let Some(kind @ PseudoElement::Highlight(name)) = m.pseudo
-				&& !m.rule.starting
-				&& !highlights.iter().any(|(h, _)| *h == name)
-			{
-				let old = n
-					.style
-					.pseudo
-					.highlights
-					.iter()
-					.find(|(h, _)| *h == name)
-					.map(|(_, s)| &s.values);
-				let mut style = run(kind, &host, false, old);
-				if !declares(kind, &[Property::Color]) {
-					style.set(Property::Color, Value::Keyword(Keyword::CurrentColor));
-				}
-				highlights.push((name, style));
+	for m in matched {
+		if let Some(kind @ PseudoElement::Highlight(name)) = m.pseudo
+			&& !m.rule.starting
+			&& !highlights.iter().any(|(h, _)| *h == name)
+		{
+			let old = n
+				.style
+				.pseudo
+				.highlights
+				.iter()
+				.find(|(h, _)| *h == name)
+				.map(|(_, s)| &s.values);
+			let mut style = run(kind, &host, false, old);
+			if !declares(kind, &[Property::Color]) {
+				style.set(Property::Color, Value::Keyword(Keyword::CurrentColor));
 			}
+			highlights.push((name, style));
 		}
 	}
 	let hide_scrollbar = rules_for(matched, PseudoElement::WebkitScrollbar)
@@ -5008,7 +5007,9 @@ fn update_pseudo_styles(doc: &mut Document, node: NodeId) {
 			let highlights_changed = pseudo.spelling_error.is_some() || !pseudo.highlights.is_empty();
 			let scrollbar_changed = pseudo.hide_scrollbar;
 			*pseudo = crate::lazy::Lazy::default();
-			if scrollbar_changed || highlights_changed {
+			if highlights_changed {
+				doc.repaint_highlights(node);
+			} else if scrollbar_changed {
 				doc.mark_repaint(node);
 			}
 		}
@@ -5041,10 +5042,12 @@ fn update_pseudo_styles(doc: &mut Document, node: NodeId) {
 	}
 	let scrollbar_changed = style.hide_scrollbar != hide_scrollbar;
 	style.hide_scrollbar = hide_scrollbar;
-	if scrollbar_changed || highlights_changed {
-		// A pseudo-only selector change can leave the host's computed style
-		// identical, but changes its paint-order scrollbar decision or the
-		// colors its spelling marks and atoms paint in.
+	// A pseudo-only selector change can leave the host's computed style
+	// identical, but changes its paint-order scrollbar decision or the
+	// colors its spelling marks and highlighted ranges paint in.
+	if highlights_changed {
+		doc.repaint_highlights(node);
+	} else if scrollbar_changed {
 		doc.mark_repaint(node);
 	}
 }

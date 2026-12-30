@@ -991,8 +991,9 @@ pub struct Settings {
 	/// below it (`Session::placement`).
 	pub new_splits:              SplitDir,
 	/// Re-arranges a tab's remaining blocks into an even layout
-	/// ([`crate::layout::Node::relayout`]) when closing a block leaves fewer
-	/// than this many (0: never; Settings › General › Relayout on close).
+	/// ([`crate::layout::Node::relayout`]) when closing, parking or moving a
+	/// block out leaves fewer than this many (0: never; Settings › General ›
+	/// Relayout on close).
 	pub relayout_on_close:       u8,
 	/// Where New agent block opens the agent.
 	pub agent_placement:         AgentPlacement,
@@ -1062,6 +1063,12 @@ pub struct Settings {
 	/// `TERN_BACKGROUND_PROFILING=0|1` overrides it.
 	#[side(host | viewer)]
 	pub background_profiling:    bool,
+	/// While background profiling is on, a digest of its report goes to this
+	/// `http(s)` URL every 12 hours (`crate::background_profile::digest`;
+	/// Settings › Advanced › Digest endpoint), with the token saved in the
+	/// secret store. Empty, or without a token: nothing is sent.
+	#[side(host | viewer)]
+	pub profile_digest_url:      String,
 	/// macOS: a Tern started from a disk image, App Translocation or
 	/// Downloads offers to move itself to Applications (`view::relocate`);
 	/// its "Don't ask again" turns this off.
@@ -1257,6 +1264,11 @@ pub const MIN_TREE_WIDTH: u16 = 180;
 /// window).
 pub const MAX_TREE_WIDTH: u16 = 560;
 
+/// Bounds a saved Files width independently of the current window size.
+pub(crate) fn clamp_files_width(width: u16) -> u16 {
+	width.clamp(MIN_TREE_WIDTH, MAX_TREE_WIDTH)
+}
+
 /// What the Files pane sorts each folder's entries by
 /// ([`FileTreeSettings::sort`]); folders always come first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1293,7 +1305,7 @@ impl FilesSort {
 pub struct FilesLayout {
 	/// The pane shows.
 	pub open:       bool,
-	/// Its width (px, [`MIN_TREE_WIDTH`]–[`MAX_TREE_WIDTH`]).
+	/// Default for unresized tabs (px, [`MIN_TREE_WIDTH`]–[`MAX_TREE_WIDTH`]).
 	pub width:      u16,
 	/// What each folder's entries sort by.
 	pub sort:       FilesSort,
@@ -1404,7 +1416,7 @@ fn clamp_chrome(
 	park_pile: &mut f32,
 	park_pile_size: &mut f32,
 ) {
-	*files_width = (*files_width).clamp(MIN_TREE_WIDTH, MAX_TREE_WIDTH);
+	*files_width = clamp_files_width(*files_width);
 	*tabs_width = tabs_width.map(|px| px.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH));
 	*inspector_width = (*inspector_width).clamp(INSPECTOR_WIDTH_RANGE.0, INSPECTOR_WIDTH_RANGE.1);
 	*park_pile = if park_pile.is_finite() {
@@ -2390,6 +2402,8 @@ pub mod lsp;
 pub mod notebook;
 pub mod prompt;
 pub(crate) mod schema;
+#[cfg(desktop)]
+pub mod secret;
 mod shell;
 pub mod side;
 pub mod sqlite;

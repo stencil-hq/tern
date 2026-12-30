@@ -898,11 +898,16 @@ fn a_window_reopens_with_its_own_chrome() {
 	};
 	let mut s = window(settings.clone());
 	s.set_window_chrome(own.clone());
+	s.new_tab();
+	s.set_files_width(416);
 	let mut saved = s.structure(LOCAL);
 
 	let mut restored = relaunched(&saved, settings.clone());
 	assert_eq!(restored.window_chrome(), &own);
 	assert_eq!(restored.files.tab, FilesTab::Refs);
+	assert_eq!(restored.files_width(), 416);
+	restored.select_tab(0);
+	assert_eq!(restored.files_width(), own.files.width, "unresized tab uses the saved window width");
 	assert!(restored.take_files_landing(), "restores the Files pane without a slide");
 	assert!(!restored.take_files_landing(), "the landing is consumed once");
 
