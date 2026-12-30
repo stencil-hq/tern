@@ -282,6 +282,18 @@ pub struct Position {
 	pub y:         f32,
 }
 
+/// The Python interpreter the app resolved for this file, as the editor
+/// widget shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PythonStatus {
+	/// The interpreter's short label.
+	pub label:     String,
+	/// The interpreter's path.
+	pub path:      String,
+	/// The interpreter was chosen automatically.
+	pub automatic: bool,
+}
+
 /// Everything the app knows about a block's file that the view shows
 /// ([`FileView::status`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -337,6 +349,8 @@ pub struct Status {
 	pub encoding:    Option<String>,
 	/// The text's line endings (`LF`, `CRLF`, `Mixed`).
 	pub eol:         Option<String>,
+	/// The Python interpreter resolved for this file.
+	pub python:      Option<PythonStatus>,
 }
 
 /// A file block's view (see the module docs).
@@ -412,6 +426,8 @@ struct Head {
 	chips:     NodeId,
 	/// The New chip, whose Save tooltip follows keymap and mode changes.
 	new_file:  Option<NodeId>,
+	/// Python interpreter selector, left of `⋯`.
+	language:  NodeId,
 	/// `.ed-chip.git`: the git baseline and change count.
 	git_chip:  NodeId,
 	/// The pill's ‹ › hunk steppers beside the git chip (a phone).
@@ -715,6 +731,9 @@ impl FileView {
 		ui.append(toolbar.actions, mode_t);
 		ui.add_class(mode_t, "ed-mode-t");
 
+		let language = ui.create(Tag::Span);
+		ui.append(toolbar.menu, language);
+		ui.add_class(language, "ed-chips");
 		let menu = ui.create(Tag::Span);
 		ui.append(toolbar.menu, menu);
 
@@ -776,6 +795,7 @@ impl FileView {
 				loc_in,
 				chips,
 				new_file: None,
+				language,
 				git_chip,
 				git_steps,
 				tools,
@@ -795,6 +815,7 @@ impl FileView {
 						facts,
 						modes,
 						toggle: mode_t,
+						language,
 						more,
 						close: None,
 					},

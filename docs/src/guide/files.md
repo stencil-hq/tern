@@ -125,12 +125,22 @@ note, which every tab of the session reaches.
 
 ## Language servers
 
+Python files in local tabs show a Python interpreter selector in the file toolbar. Until you
+pick an interpreter, Tern uses the nearest virtual environment found by walking up from the
+file (`.venv`, `venv`, `env` or `.env`), then the login environment's active environment and
+`python3`/`python` on PATH. Click the selector and choose **Use automatic**, a discovered
+interpreter, or **Choose…**; the choice is saved for that workspace. The Run and pytest
+buttons run the file with that environment's Python interpreter in the command they execute,
+without changing the shell's environment.
+
 Open a source file to start an installed language server on **the host that owns the file**.
 Tern looks on that host’s PATH, then among the servers Zed downloaded on that host; it does
 not download servers itself. For example, Go uses `gopls`, Rust uses `rust-analyzer`, C and
-C++ use `clangd`, and shell scripts use `bash-language-server`. A script without an
-extension is read by its `#!` line, so `#!/usr/bin/env bash` gets Bash highlighting and
-the shell server.
+C++ use `clangd`, and shell scripts use `bash-language-server`. Python language server
+discovery includes `basedpyright`, `pyright`, `ty` and `pylsp`; Tern does not search project
+virtual environments for language servers or pass their environment to a server. A script
+without an extension is read by its `#!` line, so `#!/usr/bin/env bash` gets Bash highlighting
+and the shell server.
 
 To see server status, open **Edit widgets…** in the palette and add **Language Server**
 under **Focused pane**. Like **Branch**, it lives in the widget bar and follows focus.

@@ -40,6 +40,10 @@ pub struct ResolvedServer {
 	pub initialization_options: Option<Value>,
 }
 
+/// Markers that name a Python workspace root.
+pub const PYTHON_ROOT_MARKERS: &[&str] =
+	&["pyproject.toml", "pyrightconfig.json", "setup.py", "requirements.txt", ".git"];
+
 /// Built-in server registry in preference order per language.
 pub const BUILTIN_SERVERS: &[ServerSpec] = &[
 	ServerSpec {
@@ -68,26 +72,21 @@ pub const BUILTIN_SERVERS: &[ServerSpec] = &[
 		binary:       "basedpyright-langserver",
 		args:         &["--stdio"],
 		languages:    &["python"],
-		root_markers: &[
-			"pyproject.toml",
-			"pyrightconfig.json",
-			"setup.py",
-			"requirements.txt",
-			".git",
-		],
+		root_markers: PYTHON_ROOT_MARKERS,
 	},
 	ServerSpec {
 		name:         "pyright",
 		binary:       "pyright-langserver",
 		args:         &["--stdio"],
 		languages:    &["python"],
-		root_markers: &[
-			"pyproject.toml",
-			"pyrightconfig.json",
-			"setup.py",
-			"requirements.txt",
-			".git",
-		],
+		root_markers: PYTHON_ROOT_MARKERS,
+	},
+	ServerSpec {
+		name:         "ty",
+		binary:       "ty",
+		args:         &["server"],
+		languages:    &["python"],
+		root_markers: PYTHON_ROOT_MARKERS,
 	},
 	ServerSpec {
 		name:         "pylsp",
@@ -590,6 +589,17 @@ mod tests {
 		let cfg = LspConfig::default();
 		assert!(!cfg.enabled);
 		assert!(server_group(Path::new("/tmp/main.rs"), "rust", &cfg).is_none());
+	}
+
+	#[test]
+	fn python_builtins_include_ty_after_pyright() {
+		let names: Vec<_> = builtins("python").map(|spec| spec.name).collect();
+		assert_eq!(names, ["basedpyright", "pyright", "ty", "pylsp"]);
+		let ty = builtins("python")
+			.find(|spec| spec.name == "ty")
+			.expect("ty candidate");
+		assert_eq!(ty.binary, "ty");
+		assert_eq!(ty.args, ["server"]);
 	}
 
 	#[cfg(native)]

@@ -202,6 +202,7 @@ impl FileView {
 			|| old.path != status.path
 			|| old.crumbs != status.crumbs
 			|| old.note != status.note
+			|| old.python != status.python
 		{
 			// Something in the bar changed width: measure it again.
 			self.head.fitting.widths = None;
@@ -219,6 +220,9 @@ impl FileView {
 		}
 		if first || old.bar != status.bar || old.save_failed != status.save_failed {
 			self.sync_bar(ui, status.bar, status.save_failed.as_ref());
+		}
+		if first || old.python != status.python {
+			self.sync_python(ui, status);
 		}
 		if chips_changed
 			&& let Some(chip) = self.sync_chips(ui, status)
@@ -1256,6 +1260,31 @@ impl FileView {
 			</div>
 		);
 		self.disk.card.set_note(has_conflict.then_some(disk_note));
+	}
+
+	/// Syncs the Python interpreter selector, left of `⋯`.
+	fn sync_python(&self, ui: &mut UiDocument, status: &Status) {
+		let root = self.root;
+		let Some(python) = &status.python else {
+			ui!(patch ui, self.head.language => <span class="ed-chips"/>);
+			return;
+		};
+		let mut title = python.label.clone();
+		if !python.path.is_empty() {
+			title.push('\n');
+			title.push_str(&python.path);
+		}
+		let label = python.label.clone();
+		ui!(patch ui, self.head.language =>
+			<span class="ed-chips">
+				<button class="ed-lang python" aria-haspopup="menu" title={title.clone()} aria-label={title.clone()}
+					on:click={move |ui, ev| ui.emit(root, EditorAction::Python(ev.current))}>
+					<i:mi-python/>
+					<span class="ed-lang-label">{label.clone()}</span>
+					<i:chev class="ed-lang-chev" aria-hidden="true"/>
+				</button>
+			</span>
+		);
 	}
 
 	/// Syncs the toolbar chips; returns the "Updated from disk" chip when

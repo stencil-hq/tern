@@ -187,6 +187,7 @@ pub(in crate::view) fn dispatch(app: &mut Tern, id: u64, action: EditorAction) {
 		EditorAction::Save(req) => save(app, id, req),
 		EditorAction::Mode(m) => mode(app, id, m),
 		EditorAction::File(what) => self::action(app, id, what),
+		EditorAction::Python(node) => super::python_menu::chip_menu(app, id, node),
 		EditorAction::Edited(tx) => super::code_host::edited(app, id, &tx),
 		EditorAction::SelectionChanged => super::code_host::selection_changed(app, id),
 		EditorAction::Open { target, mods } => super::code_host::open(app, id, &target, mods),
