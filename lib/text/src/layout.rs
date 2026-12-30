@@ -507,7 +507,7 @@ pub struct Paragraph {
 	/// positions and the paragraph's metrics are in inline/block axes.
 	pub lines:        Vec<Line>,
 	/// Caret stops of every line (flattened).
-	stops:            Vec<Stop>,
+	stops:            Stops,
 	/// Vertical bounds shared by consecutive stops. One band for a label.
 	stop_bands:       SmallVec<[StopBand; 1]>,
 	/// Caret geometry when there is no line: (x, height).
@@ -588,7 +588,7 @@ impl PartialEq for Paragraph {
 					&& boxes.len() == ob_boxes.len()
 			})
 			&& stop_bands == o_stop_bands
-			&& stops == o_stops
+			&& stops.all().eq(o_stops.all())
 			&& lines
 				.iter()
 				.zip(o_lines)
@@ -607,7 +607,7 @@ pub struct Line {
 	pub baseline: f32,
 	/// Content width (excluding hanging spaces).
 	pub width:    f32,
-	/// Range into [`Paragraph::stops`] for this line.
+	/// This line's caret stops, by their index among the paragraph's.
 	stops:        Range<u32>,
 	/// Glyph runs in visual order.
 	pub runs:     SmallVec<[GlyphRun; 1]>,
@@ -858,6 +858,187 @@ struct StopBand {
 	bottom: f32,
 }
 
+/// A paragraph's caret stops, those of all its lines one after another.
+///
+/// A cluster with one glyph at its pen says its stop's source offset and left
+/// edge, and the glyph after it the end and right edge: such stops are not
+/// stored but read off the paragraph's glyphs.
+#[derive(Clone, Debug, Default)]
+struct Stops {
+	/// The stops no glyph gives, in order.
+	stored:  Vec<Stop>,
+	/// The runs of stops `glyphs` gives, in order.
+	derived: SmallVec<[Derived; 1]>,
+	/// The buffer the paragraph's runs share, `None` without derived stops.
+	glyphs:  Option<Arc<[PlacedGlyph]>>,
+}
+
+/// Consecutive left-to-right stops of one span read off consecutive glyphs.
+#[derive(Clone, Copy, Debug)]
+struct Derived {
+	/// Index of the first of them among all stops.
+	first:  u32,
+	/// How many.
+	len:    u32,
+	/// Stops read off glyphs before these.
+	before: u32,
+	/// The first one's glyph.
+	glyph:  u32,
+	/// Span id.
+	span:   u32,
+	/// Source byte end of the last one.
+	end:    u32,
+	/// Right edge of the last one.
+	right:  f32,
+}
+
+impl Stops {
+	/// Stops read off glyphs.
+	fn derived_len(&self) -> u32 {
+		self.derived.last().map_or(0, |run| run.before + run.len)
+	}
+
+	fn len(&self) -> u32 {
+		self.stored.len() as u32 + self.derived_len()
+	}
+
+	fn push(&mut self, stop: Stop) {
+		self.stored.push(stop);
+	}
+
+	/// Appends the stops of the `len` glyphs from `glyph`, one each.
+	fn derive(&mut self, glyph: usize, len: usize, span: u32, end: u32, right: f32) {
+		let run = Derived {
+			first: self.len(),
+			len: len as u32,
+			before: self.derived_len(),
+			glyph: glyph as u32,
+			span,
+			end,
+			right,
+		};
+		self.derived.push(run);
+	}
+
+	/// How many stops before index `at` are stored.
+	fn stored_before(&self, at: u32) -> usize {
+		let run = self.derived.partition_point(|run| run.first < at);
+		let derived = run.checked_sub(1).map_or(0, |run| {
+			let run = &self.derived[run];
+			run.before + run.len.min(at - run.first)
+		});
+		(at - derived) as usize
+	}
+
+	/// The stops with indices `range`.
+	fn range(&self, range: Range<u32>) -> StopRange<'_> {
+		let run = self
+			.derived
+			.partition_point(|run| run.first + run.len <= range.start);
+		StopRange { stops: self, at: range.start, end: range.end, run }
+	}
+
+	fn all(&self) -> StopRange<'_> {
+		self.range(0..self.len())
+	}
+
+	fn get(&self, at: u32) -> Option<Stop> {
+		(at < self.len()).then(|| self.range(at..at + 1).next())?
+	}
+
+	/// Moves the stops with indices `range`, which no run of derived stops
+	/// straddles, `offset` along the line. The glyphs move on their own.
+	fn shift(&mut self, range: Range<u32>, offset: f32) {
+		let (from, to) = (self.stored_before(range.start), self.stored_before(range.end));
+		for stop in &mut self.stored[from..to] {
+			stop.x0 += offset;
+			stop.x1 += offset;
+		}
+		let from = self.derived.partition_point(|run| run.first < range.start);
+		let to = self.derived.partition_point(|run| run.first < range.end);
+		for run in &mut self.derived[from..to] {
+			run.right += offset;
+		}
+	}
+
+	/// The first `end` stops, which no run of derived stops straddles, to
+	/// read off a buffer that starts with the same glyphs.
+	fn prefix(&self, end: u32) -> Self {
+		let runs = self.derived.partition_point(|run| run.first < end);
+		Self {
+			stored:  self.stored[..self.stored_before(end)].to_vec(),
+			derived: SmallVec::from_slice(&self.derived[..runs]),
+			glyphs:  None,
+		}
+	}
+
+	/// Stores every stop, none left to the glyphs.
+	fn store_all(&mut self) {
+		if !self.derived.is_empty() {
+			self.stored = self.all().collect();
+			self.derived = SmallVec::new();
+			self.glyphs = None;
+		}
+	}
+}
+
+/// [`Stops::range`].
+#[derive(Clone)]
+struct StopRange<'a> {
+	stops: &'a Stops,
+	at:    u32,
+	end:   u32,
+	/// The first run of derived stops not wholly before `at`.
+	run:   usize,
+}
+
+impl Iterator for StopRange<'_> {
+	type Item = Stop;
+
+	fn next(&mut self) -> Option<Stop> {
+		if self.at >= self.end {
+			return None;
+		}
+		let at = self.at;
+		self.at += 1;
+		if let Some(run) = self.stops.derived.get(self.run)
+			&& at >= run.first
+		{
+			let glyphs = self.stops.glyphs.as_deref()?;
+			let index = at - run.first;
+			let glyph = &glyphs[(run.glyph + index) as usize];
+			let (end, right) = if index + 1 < run.len {
+				let next = &glyphs[(run.glyph + index + 1) as usize];
+				(next.cluster, next.x)
+			} else {
+				self.run += 1;
+				(run.end, run.right)
+			};
+			return Some(Stop {
+				span: run.span,
+				start: glyph.cluster,
+				end,
+				x0: glyph.x,
+				x1: right,
+				newline: false,
+				rtl: false,
+			});
+		}
+		let derived = self.run.checked_sub(1).map_or(0, |run| {
+			let run = &self.stops.derived[run];
+			run.before + run.len
+		});
+		self.stops.stored.get((at - derived) as usize).copied()
+	}
+
+	fn size_hint(&self) -> (usize, Option<usize>) {
+		let len = self.end.saturating_sub(self.at) as usize;
+		(len, Some(len))
+	}
+}
+
+impl ExactSizeIterator for StopRange<'_> {}
+
 impl Paragraph {
 	/// Called before appending a non-empty run of stops.
 	fn start_band(&mut self, top: f32, bottom: f32) {
@@ -868,18 +1049,18 @@ impl Paragraph {
 		{
 			self
 				.stop_bands
-				.push(StopBand { start: self.stops.len() as u32, top, bottom });
+				.push(StopBand { start: self.stops.len(), top, bottom });
 		}
 	}
 
 	/// A line's stops paired with their original, unrounded vertical bounds.
-	fn bounded_stops(&self, range: Range<u32>) -> impl Iterator<Item = (&Stop, &StopBand)> {
+	fn bounded_stops(&self, range: Range<u32>) -> impl Iterator<Item = (Stop, &StopBand)> {
 		let first = self
 			.stop_bands
 			.partition_point(|b| b.start <= range.start)
 			.saturating_sub(1);
 		let mut bands = &self.stop_bands[first..];
-		let stops = &self.stops[range.start as usize..range.end as usize];
+		let stops = self.stops.range(range.clone());
 		range.zip(stops).map(move |(i, stop)| {
 			if bands.get(1).is_some_and(|b| b.start == i) {
 				bands = &bands[1..];
@@ -3457,14 +3638,15 @@ impl Prepared {
 		// An ellipsized or float-only line may discard nearly all its stops;
 		// size those lines after truncation instead of retaining the estimate.
 		let reserve_per_line = para.ellipsis || clamped || bands.is_some();
-		let stop_count = if reserve_per_line {
+		// A bidi paragraph stores every stop; any other, those no glyph gives.
+		let stop_count = if reserve_per_line || self.level.is_none() {
 			0
 		} else {
 			lines.last().map_or(0, |last| last.end)
 		};
 		let mut paragraph = Paragraph {
 			lines: Vec::with_capacity(lines.len()),
-			stops: Vec::with_capacity(stop_count),
+			stops: Stops { stored: Vec::with_capacity(stop_count), ..Stops::default() },
 			stop_bands: SmallVec::with_capacity(lines.len()),
 			min_content,
 			max_content,
@@ -3495,11 +3677,10 @@ impl Prepared {
 			for line in kept {
 				paragraph.width = paragraph.width.max(line.width);
 			}
-			let end = kept.last().map_or(0, |line| line.stops.end as usize);
-			paragraph.stops.extend_from_slice(&previous.stops[..end]);
-			let bands = previous
-				.stop_bands
-				.partition_point(|b| (b.start as usize) < end);
+			// The kept runs' glyphs are the buffer's first, as they were.
+			let end = kept.last().map_or(0, |line| line.stops.end);
+			paragraph.stops = previous.stops.prefix(end);
+			let bands = previous.stop_bands.partition_point(|b| b.start < end);
 			paragraph
 				.stop_bands
 				.extend_from_slice(&previous.stop_bands[..bands]);
@@ -3606,10 +3787,11 @@ impl Prepared {
 				runs: SmallVec::with_capacity(runs + usize::from(ellipsis.is_some())),
 				..Line::default()
 			};
-			if reserve_per_line {
+			if reserve_per_line && self.level.is_some() {
 				let skipped = gap.map_or(0, |(head, tail, _)| tail - head);
 				paragraph
 					.stops
+					.stored
 					.reserve(drawn_end - range.start - skipped + usize::from(newline));
 			}
 			// Top edge of a box on this line.
@@ -3619,7 +3801,7 @@ impl Prepared {
 				BoxAlign::Bottom => y + height - info.above - info.below,
 			};
 
-			let stops_start = paragraph.stops.len() as u32;
+			let stops_start = paragraph.stops.len();
 			if let Some(level) = self.level {
 				self.line_bidi(
 					&mut bidi_line,
@@ -3633,7 +3815,7 @@ impl Prepared {
 					&mut paragraph,
 					&mut flat,
 				);
-				line.stops = stops_start..paragraph.stops.len() as u32;
+				line.stops = stops_start..paragraph.stops.len();
 				y += line.height;
 				paragraph.width = paragraph.width.max(line.width);
 				if paragraph.lines.is_empty() {
@@ -3706,11 +3888,13 @@ impl Prepared {
 				let clusters = &self.clusters[index..end];
 				let lefts = &xs[index - range.start..end - range.start];
 				let rights = &xs[index - range.start + 1..=end - range.start];
+				let visible = !run.invisible();
 				let sources = self.sources();
 				// The source offset of the run's cluster `k`.
 				let source =
 					|k: usize| sources.map_or(text_start + k as u32, |sources| sources[index + k]);
-				paragraph.stops.extend((0..end - index).map(|k| Stop {
+				// The stop of the run's cluster `k`, where no glyph gives it.
+				let stored = |k: usize| Stop {
 					span:    info.span,
 					start:   source(k),
 					end:     if k + 1 < end - index {
@@ -3722,7 +3906,8 @@ impl Prepared {
 					x1:      rights[k] + shift,
 					newline: false,
 					rtl:     false,
-				}));
+				};
+				let right = rights[rights.len() - 1] + shift;
 				if shaped.at_pen {
 					// Each following caret is the next pen. As with positioned
 					// glyphs, finish the last advance at the run's exact end.
@@ -3740,18 +3925,45 @@ impl Prepared {
 							advance: right + shift - at,
 						}
 					}));
+					if visible {
+						paragraph
+							.stops
+							.derive(start, end - index, info.span, text_end, right);
+					} else {
+						paragraph.stops.stored.extend((0..end - index).map(stored));
+					}
 				} else {
+					// The first cluster of those, up to here, whose glyphs give
+					// their stops, and its glyph.
+					let mut derived: Option<(usize, usize)> = None;
 					let mut one = Glyph::at_pen(0);
-					for (k, left) in lefts.iter().enumerate() {
+					for (k, (current, left)) in clusters.iter().zip(lefts).enumerate() {
+						let at = left + shift;
+						let glyph = flat.len();
 						push_cluster_glyphs(
 							&mut flat,
 							start,
 							self.glyphs_of(index + k, &mut one),
-							left + shift,
+							at,
 							scale,
 							source(k),
 							&mut pen,
 						);
+						if visible && current.held() == Held::Pen {
+							derived.get_or_insert((k, glyph));
+							continue;
+						}
+						if let Some((first, glyph)) = derived.take() {
+							paragraph
+								.stops
+								.derive(glyph, k - first, info.span, source(k), at);
+						}
+						paragraph.stops.push(stored(k));
+					}
+					if let Some((first, glyph)) = derived {
+						paragraph
+							.stops
+							.derive(glyph, end - index - first, info.span, text_end, right);
 					}
 				}
 				index = end;
@@ -3773,7 +3985,7 @@ impl Prepared {
 					rtl: false,
 				});
 			}
-			line.stops = stops_start..paragraph.stops.len() as u32;
+			line.stops = stops_start..paragraph.stops.len();
 
 			if let Some(found) = ellipsis {
 				// Runs stay in visual order: a middle ellipsis goes between the
@@ -3806,7 +4018,6 @@ impl Prepared {
 			Align::Right => (room - width).max(0.0),
 		};
 		for (number, line) in paragraph.lines.iter_mut().enumerate() {
-			let stops = &line.stops;
 			// A line beside floats starts at its band's left edge and aligns in
 			// the band; its content's right edge is the paragraph's width.
 			let offset = match line_bands.get(number) {
@@ -3829,17 +4040,19 @@ impl Prepared {
 			for placed in &mut line.boxes {
 				placed.x += offset;
 			}
-			for stop in &mut paragraph.stops[stops.start as usize..stops.end as usize] {
-				stop.x0 += offset;
-				stop.x1 += offset;
-			}
+			paragraph.stops.shift(line.stops.clone(), offset);
 		}
 		if !flat.is_empty() {
 			let glyphs = Arc::from(flat.as_slice());
 			for run in paragraph.lines.iter_mut().flat_map(|line| &mut line.runs) {
 				run.glyphs.seal(&glyphs);
 			}
+			if !paragraph.stops.derived.is_empty() {
+				paragraph.stops.glyphs = Some(glyphs);
+			}
 		}
+		paragraph.stops.stored.shrink_to_fit();
+		paragraph.stops.derived.shrink_to_fit();
 		if flat.capacity() <= MAX_KEPT_GLYPHS {
 			fonts.placed = flat;
 		}
@@ -3975,7 +4188,7 @@ impl Prepared {
 			let first = visual;
 			let index = from + order[first] as usize;
 			let shaped = self.run_of(index);
-			let start = paragraph.stops.len();
+			let start = paragraph.stops.stored.len();
 			let x = pen;
 			let info = &self.items[self.item_of(index)];
 			// A shaping run stays within one item. Unshaped clusters (tabs,
@@ -4044,7 +4257,7 @@ impl Prepared {
 			let mut one = Glyph::at_pen(0);
 			for (&index, stop) in order[first..visual]
 				.iter()
-				.zip(&paragraph.stops[start..])
+				.zip(&paragraph.stops.stored[start..])
 			{
 				push_cluster_glyphs(
 					flat,
@@ -4291,7 +4504,9 @@ impl Paragraph {
 	/// `map`, which must keep their order and each span's bytes in one span.
 	fn remap(&mut self, map: impl Fn(u32, usize) -> (u32, usize)) {
 		let map32 = |span: u32, at: u32| map(span, at as usize).1 as u32;
-		for stop in &mut self.stops {
+		// Stops read off the glyphs would hold the buffer mapped below.
+		self.stops.store_all();
+		for stop in &mut self.stops.stored {
 			let span = stop.span;
 			stop.start = map32(span, stop.start);
 			stop.end = map32(span, stop.end);
@@ -4377,28 +4592,30 @@ impl Paragraph {
 			.partition_point(|b| b.start <= range.start)
 			.saturating_sub(1);
 		let mut bands = &self.stop_bands[first..];
-		let (start, end) = (range.start as usize, range.end as usize);
-		let mut at = start;
+		let end = range.end;
+		// The index of the stop `stops` yields next.
+		let mut at = range.start;
+		let mut stops = self.stops.range(range).peekable();
 		std::iter::from_fn(move || {
 			let mut united: Option<(u32, Rect)> = None;
-			while at < end {
-				let Stop { span, x0: mut left, x1: mut right, newline, .. } = self.stops[at];
+			while let Some(&Stop { span, x0: mut left, x1: mut right, newline, .. }) = stops.peek() {
 				if newline {
+					stops.next();
 					at += 1;
 					continue;
 				}
 				if united.is_some_and(|(other, _)| other != span) {
 					break;
 				}
-				while bands.get(1).is_some_and(|b| b.start as usize <= at) {
+				while bands.get(1).is_some_and(|b| b.start <= at) {
 					bands = &bands[1..];
 				}
-				let until = bands.get(1).map_or(end, |b| end.min(b.start as usize));
+				let until = bands.get(1).map_or(end, |b| end.min(b.start));
+				stops.next();
 				at += 1;
-				for stop in &self.stops[at..until] {
-					if stop.span != span || stop.newline {
-						break;
-					}
+				while at < until
+					&& let Some(stop) = stops.next_if(|stop| stop.span == span && !stop.newline)
+				{
 					left = left.min(stop.x0);
 					right = right.max(stop.x1);
 					at += 1;
@@ -4419,7 +4636,7 @@ impl Paragraph {
 		&self,
 		line: usize,
 	) -> impl Iterator<Item = (u32, Range<usize>, f32, f32)> + '_ {
-		self.stops_of(line).iter().map(|stop| {
+		self.stops_of(line).map(|stop| {
 			let (a, b) = if stop.rtl {
 				(stop.x1, stop.x0)
 			} else {
@@ -4430,9 +4647,9 @@ impl Paragraph {
 	}
 
 	/// Line `line`'s caret stops (none past the last line).
-	fn stops_of(&self, line: usize) -> &[Stop] {
+	fn stops_of(&self, line: usize) -> StopRange<'_> {
 		let range = self.lines.get(line).map_or(0..0, |l| l.stops.clone());
-		&self.stops[range.start as usize..range.end as usize]
+		self.stops.range(range)
 	}
 
 	/// Span and source byte offset of the caret position nearest to `(x, y)`.
@@ -4451,20 +4668,18 @@ impl Paragraph {
 			.iter()
 			.position(|line| y < line.y + line.height)
 			.unwrap_or(last);
-		let range = &self.lines[line].stops;
-		let stops = &self.stops[range.start as usize..range.end as usize];
-		let Some(final_stop) = stops.last() else {
-			return (0, 0);
-		};
+		let stops = self.stops_of(line);
 		if self.bidi {
 			return hit_bidi(stops, x);
 		}
+		let mut end = (0, 0);
 		for stop in stops {
 			if stop.newline || x < f32::midpoint(stop.x0, stop.x1) {
 				return (stop.span, stop.start as usize);
 			}
+			end = (stop.span, stop.end as usize);
 		}
-		(final_stop.span, final_stop.end as usize)
+		end
 	}
 
 	/// Line index and x of the caret at `offset` in span `span`. Right after
@@ -4482,8 +4697,7 @@ impl Paragraph {
 		let mut trailing = None;
 		let mut before: Option<((u32, u32), (usize, f32))> = None;
 		for (line, l) in self.lines.iter().enumerate() {
-			let range = &l.stops;
-			for stop in &self.stops[range.start as usize..range.end as usize] {
+			for stop in self.stops.range(l.stops.clone()) {
 				let end = (stop.span, stop.end);
 				let after = || {
 					if stop.newline {
@@ -4520,8 +4734,7 @@ impl Paragraph {
 		let (mut trailing, mut newline) = (None, None);
 		let mut before: Option<((u32, u32), (usize, f32))> = None;
 		for (line, l) in self.lines.iter().enumerate() {
-			let range = &l.stops;
-			for stop in &self.stops[range.start as usize..range.end as usize] {
+			for stop in self.stops.range(l.stops.clone()) {
 				let end = (stop.span, stop.end);
 				let after = || {
 					if stop.newline {
@@ -4557,12 +4770,11 @@ impl Paragraph {
 	/// Line `line`'s index and the x of the caret at its logical start (its
 	/// first stop's left edge without bidi), when it exists.
 	fn line_head(&self, line: usize) -> Option<(usize, f32)> {
-		let range = &self.lines.get(line)?.stops;
-		let stops = self.stops.get(range.start as usize..range.end as usize)?;
+		let mut stops = self.stops.range(self.lines.get(line)?.stops.clone());
 		let x = if self.bidi {
-			stops.iter().min_by_key(|s| (s.span, s.start))?.leading()
+			stops.min_by_key(|s| (s.span, s.start))?.leading()
 		} else {
-			stops.first()?.x0
+			stops.next()?.x0
 		};
 		Some((line, x))
 	}
@@ -4584,13 +4796,11 @@ impl Paragraph {
 	/// line's left and right ends gives without bidi. `None` past the last
 	/// line or on a line without stops.
 	pub fn line_bounds(&self, line: usize) -> Option<((u32, usize), (u32, usize))> {
-		let range = &self.lines.get(line)?.stops;
-		let stops = &self.stops[range.start as usize..range.end as usize];
-		let first = stops.iter().min_by_key(|s| (s.span, s.start))?;
-		let end = match stops.iter().find(|s| s.newline) {
+		let stops = self.stops.range(self.lines.get(line)?.stops.clone());
+		let first = stops.clone().min_by_key(|s| (s.span, s.start))?;
+		let end = match stops.clone().find(|s| s.newline) {
 			Some(newline) => (newline.span, newline.start),
 			None => stops
-				.iter()
 				.map(|s| (s.span, s.end))
 				.max()
 				.unwrap_or((first.span, first.end)),
@@ -4666,20 +4876,17 @@ impl Paragraph {
 	/// there (the leading edge of the text after an offset wins over the
 	/// trailing edge of the text before it, which wins over the line break).
 	fn carets(&self, line: usize, out: &mut Vec<(f32, u32, u32)>) {
-		let Some(l) = self.lines.get(line) else {
+		if line >= self.lines.len() {
 			return;
-		};
-		let range = &l.stops;
-		let stops = &self.stops[range.start as usize..range.end as usize];
+		}
+		// Gathered once: every stop's edges are searched among all of them.
+		let stops: SmallVec<[Stop; 64]> = self.stops_of(line).collect();
 		// An offset ending this line may start the next one.
-		let next = self
-			.lines
-			.get(line + 1)
-			.map_or_default(|l| &self.stops[l.stops.start as usize..l.stops.end as usize]);
+		let next: SmallVec<[Stop; 64]> = self.stops_of(line + 1).collect();
 		let starts = |span: u32, at: u32| {
 			stops
 				.iter()
-				.chain(next)
+				.chain(&next)
 				.any(|s| !s.newline && s.span == span && s.start == at)
 		};
 		let ends = |span: u32, at: u32| {
@@ -4695,7 +4902,7 @@ impl Paragraph {
 				out.push((x, span, at));
 			}
 		};
-		for stop in stops {
+		for stop in &stops {
 			if stop.newline {
 				if !ends(stop.span, stop.start) {
 					push(stop.x0, stop.span, stop.start);
@@ -4722,7 +4929,7 @@ impl Paragraph {
 		}
 		match self.lines.first() {
 			Some(line) => {
-				let x = self.stops.first().map_or_default(|stop| stop.x0);
+				let x = self.stops.get(0).map_or_default(|stop| stop.x0);
 				(x, line.y, line.height)
 			},
 			None => (self.empty_caret.0, 0.0, self.empty_caret.1),
@@ -4764,10 +4971,9 @@ impl Paragraph {
 		let mut rects = Vec::new();
 		for line_index in start.0..=end.0 {
 			let line = &self.lines[line_index];
-			let range = &line.stops;
-			let stops = &self.stops[range.start as usize..range.end as usize];
-			let left = stops.first().map_or_default(|s| s.x0);
-			let right = stops.iter().map(|s| s.x1).fold(left, f32::max);
+			let mut stops = self.stops.range(line.stops.clone()).peekable();
+			let left = stops.peek().map_or_default(|s| s.x0);
+			let right = stops.map(|s| s.x1).fold(left, f32::max);
 			let x0 = if line_index == start.0 { start.1 } else { left };
 			let x1 = if line_index == end.0 { end.1 } else { right };
 			if x1 > x0 {
@@ -4788,9 +4994,8 @@ impl Paragraph {
 			return rects;
 		}
 		for line in &self.lines {
-			let range = &line.stops;
 			let first = rects.len();
-			for stop in &self.stops[range.start as usize..range.end as usize] {
+			for stop in self.stops.range(line.stops.clone()) {
 				if stop.newline
 					|| stop.x1 <= stop.x0
 					|| (stop.span, stop.start) < low
@@ -4819,11 +5024,12 @@ impl Paragraph {
 /// caret at the nearer edge of the text under `x` (the logical start of
 /// left-to-right text's left half, the logical end of right-to-left text's),
 /// the line break only on a line without text.
-fn hit_bidi(stops: &[Stop], x: f32) -> (u32, usize) {
-	let mut text = stops.iter().filter(|stop| !stop.newline).peekable();
+fn hit_bidi(stops: StopRange<'_>, x: f32) -> (u32, usize) {
+	let mut text = stops.clone().filter(|stop| !stop.newline).peekable();
 	let Some(&first) = text.peek() else {
+		let mut stops = stops;
 		return stops
-			.first()
+			.next()
 			.map_or_default(|stop| (stop.span, stop.start as usize));
 	};
 	let mut last = first;
