@@ -81,11 +81,12 @@ use crate::{
 /// says whether it forwards connections, and the client opens [`Open`]
 /// streams; 8: the system service fetches the newest build itself,
 /// [`ClientMsg::Fetch`], which carried an access token until the build
-/// service answered anyone).
+/// service answered anyone); 9: the host may open [`ReverseOpen`] streams
+/// to request temporary client loopback forwarding).
 ///
 /// Bumped when a message, a field or a value is added, never a gate: the
 /// server serves a client of any version, skipping what it does not know.
-pub(super) const VERSION: u32 = 8;
+pub(super) const VERSION: u32 = 9;
 /// The largest frame accepted before authentication completes.
 pub(super) const MAX_AUTH_FRAME: usize = 64 << 10;
 /// What [`read_server`] says of an answer in JSON: the service there is
@@ -136,7 +137,9 @@ pub(super) enum ClientMsg {
 		compress:  Vec<String>,
 		/// The daemon's hello frame, sent beside `proof` for the host to hand
 		/// to the session first, whichever way the login goes.
-		greeting:  Option<Bytes>,
+		greeting:        Option<Bytes>,
+		/// Whether the client accepts [`ReverseOpen`] streams on this link.
+		reverse_forward: bool,
 	},
 	/// The signature the challenge asked for.
 	Proof {
@@ -196,6 +199,27 @@ pub(super) enum Open {
 /// open; `Ok`, the connection's bytes follow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Opened(pub Result<(), String>);
+
+/// What a bidirectional stream the host opens beside control carries
+/// (its first frame).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ReverseOpen {
+	/// Listen on the client's `127.0.0.1:port` briefly and forward
+	/// connections back to the host's `127.0.0.1:port`.
+	Listen {
+		/// The loopback TCP port (`>= 1024`).
+		port:      u16,
+		/// Lifetime in milliseconds (`0` selects the client default).
+		ttl_ms:    u32,
+		/// Maximum accepted connections (`0` selects the client default).
+		max_conns: u32,
+	},
+}
+
+/// The client's answer to a [`ReverseOpen`]: `Err` with why it did not
+/// listen; `Ok`, it is listening on loopback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ReverseOpened(pub Result<(), String>);
 
 /// What the server answers before the client is authenticated.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,6 +318,49 @@ impl Msg for Opened {
 	}
 }
 
+impl Msg for ReverseOpen {
+	fn encode(&self) -> Vec<u8> {
+		let kind = match self {
+			Self::Listen { port, ttl_ms, max_conns } => {
+				pb::reverse_open::Kind::Listen(pb::reverse_open::Listen {
+					port:      u32::from(*port),
+					ttl_ms:    *ttl_ms,
+					max_conns: *max_conns,
+				})
+			},
+		};
+		pb::ReverseOpen { kind: Some(kind) }.encode_to_vec()
+	}
+}
+
+impl TryFrom<pb::ReverseOpen> for ReverseOpen {
+	type Error = DecodeError;
+
+	/// A port past 65535 is malformed.
+	fn try_from(msg: pb::ReverseOpen) -> Result<Self, DecodeError> {
+		Ok(match msg.kind.ok_or(DecodeError::Unknown)? {
+			pb::reverse_open::Kind::Listen(m) => Self::Listen {
+				port:      u16::try_from(m.port).map_err(|_| DecodeError::Malformed)?,
+				ttl_ms:    m.ttl_ms,
+				max_conns: m.max_conns,
+			},
+		})
+	}
+}
+
+impl Msg for ReverseOpened {
+	fn encode(&self) -> Vec<u8> {
+		let error = self.0.as_ref().err().cloned().unwrap_or_default();
+		pb::ReverseOpened { error }.encode_to_vec()
+	}
+}
+
+impl From<pb::ReverseOpened> for ReverseOpened {
+	fn from(msg: pb::ReverseOpened) -> Self {
+		if msg.error.is_empty() { Self(Ok(())) } else { Self(Err(msg.error)) }
+	}
+}
+
 impl From<pb::Opened> for Opened {
 	fn from(msg: pb::Opened) -> Self {
 		Self(if msg.error.is_empty() {
@@ -318,17 +385,19 @@ impl From<&ClientMsg> for pb::ClientMsg {
 				proof,
 				compress,
 				greeting,
+				reverse_forward,
 			} => client_msg::Kind::Hello(client_msg::Hello {
-				version:   *version,
-				user:      user.clone(),
-				tailscale: *tailscale,
-				keys:      keys.clone(),
-				prior:     prior.iter().map(pbd::Hop::from).collect(),
-				update:    *update,
-				pair:      pair.clone(),
-				proof:     proof.clone(),
-				compress:  compress.clone(),
-				greeting:  greeting.clone(),
+				version:         *version,
+				user:            user.clone(),
+				tailscale:       *tailscale,
+				keys:            keys.clone(),
+				prior:           prior.iter().map(pbd::Hop::from).collect(),
+				update:          *update,
+				pair:            pair.clone(),
+				proof:           proof.clone(),
+				compress:        compress.clone(),
+				greeting:        greeting.clone(),
+				reverse_forward: *reverse_forward,
 			}),
 			ClientMsg::Proof { signature } => {
 				client_msg::Kind::Proof(client_msg::Proof { signature: signature.clone() })
@@ -360,8 +429,9 @@ impl TryFrom<pb::ClientMsg> for ClientMsg {
 				update:    m.update,
 				pair:      m.pair,
 				proof:     m.proof,
-				compress:  m.compress,
-				greeting:  m.greeting,
+				compress:        m.compress,
+				greeting:        m.greeting,
+				reverse_forward: m.reverse_forward,
 			},
 			client_msg::Kind::Proof(m) => Self::Proof { signature: m.signature },
 			client_msg::Kind::Update(m) => Self::Update(m.build.ok_or(DecodeError::Malformed)?.into()),
@@ -592,6 +662,30 @@ pub(super) async fn read_opened(r: &mut (impl AsyncRead + Unpin)) -> io::Result<
 	let payload = read_frame(r, MAX_OPEN_FRAME).await?;
 	let invalid = |e: prost::DecodeError| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
 	Ok(Opened::from(pb::Opened::decode(payload.as_slice()).map_err(invalid)?))
+}
+
+/// Reads the [`ReverseOpen`] frame a host-opened stream starts with.
+///
+/// # Errors
+/// When the stream fails, or the frame is too large or not a kind this
+/// build handles.
+pub(super) async fn read_reverse_open(r: &mut (impl AsyncRead + Unpin)) -> io::Result<ReverseOpen> {
+	let payload = read_frame(r, MAX_OPEN_FRAME).await?;
+	decode::<pb::ReverseOpen, _>(&payload)
+}
+
+/// Reads the client's [`ReverseOpened`] answer.
+///
+/// # Errors
+/// When the stream fails or ends first, or the frame is too large or
+/// broken.
+#[cfg(any(hosts, test))]
+pub(super) async fn read_reverse_opened(
+	r: &mut (impl AsyncRead + Unpin),
+) -> io::Result<ReverseOpened> {
+	let payload = read_frame(r, MAX_OPEN_FRAME).await?;
+	let invalid = |e: prost::DecodeError| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
+	Ok(ReverseOpened::from(pb::ReverseOpened::decode(payload.as_slice()).map_err(invalid)?))
 }
 
 /// Writes one handshake message.
@@ -925,8 +1019,9 @@ mod tests {
 				update:    true,
 				pair:      Some(String::from("c2VjcmV0")),
 				proof:     Some(String::from("-----BEGIN SSH SIGNATURE-----")),
-				compress:  Codec::offers(),
-				greeting:  Some(Bytes::from_static(b"\x01\x02")),
+				compress:        Codec::offers(),
+				greeting:        Some(Bytes::from_static(b"\x01\x02")),
+				reverse_forward: true,
 			},
 			ClientMsg::Proof { signature: String::from("-----BEGIN SSH SIGNATURE-----") },
 			ClientMsg::Update(build()),
@@ -1017,12 +1112,13 @@ mod tests {
 		write_frame(&mut buf, &old_hello.encode_to_vec())
 			.await
 			.expect("write");
-		let ClientMsg::Hello { update, pair, proof, greeting, compress, .. } =
+		let ClientMsg::Hello { update, pair, proof, greeting, compress, reverse_forward, .. } =
 			read_client(&mut buf.as_slice()).await.expect("read")
 		else {
 			panic!("not a hello");
 		};
 		assert!(!update, "an older client never asks for an update");
+		assert!(!reverse_forward, "an older client does not advertise reverse forwarding");
 		assert_eq!(pair, None, "an older client never pairs");
 		assert_eq!((proof, greeting), (None, None), "an older client sends no proof ahead");
 		assert_eq!(Codec::pick(&compress), Codec::None, "an older client is sent raw frames");
@@ -1134,6 +1230,37 @@ mod tests {
 			.encode_to_vec(),
 		);
 		assert!(read_server(&mut unoffered.as_slice()).await.is_err());
+	}
+
+	#[tokio::test(flavor = "current_thread")]
+	async fn reverse_open_and_opened_round_trip() {
+		let open = ReverseOpen::Listen { port: 54547, ttl_ms: 60_000, max_conns: 8 };
+		let mut buf = Vec::new();
+		write_msg(&mut buf, &open).await.expect("write");
+		assert_eq!(read_reverse_open(&mut buf.as_slice()).await.expect("read"), open);
+
+		let ok = ReverseOpened(Ok(()));
+		let mut buf = Vec::new();
+		write_msg(&mut buf, &ok).await.expect("write");
+		assert_eq!(read_reverse_opened(&mut buf.as_slice()).await.expect("read"), ok);
+
+		let err = ReverseOpened(Err(String::from("port in use")));
+		let mut buf = Vec::new();
+		write_msg(&mut buf, &err).await.expect("write");
+		assert_eq!(read_reverse_opened(&mut buf.as_slice()).await.expect("read"), err);
+
+		let bad_port = pb::ReverseOpen {
+			kind: Some(pb::reverse_open::Kind::Listen(pb::reverse_open::Listen {
+				port:      70_000,
+				ttl_ms:    0,
+				max_conns: 0,
+			})),
+		};
+		let mut buf = Vec::new();
+		write_frame(&mut buf, &bad_port.encode_to_vec())
+			.await
+			.expect("write");
+		assert!(read_reverse_open(&mut buf.as_slice()).await.is_err());
 	}
 
 	/// The host compresses only for a client that offered Zstandard; a
