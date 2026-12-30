@@ -63,6 +63,11 @@ versions (`src/changelog.rs`).
 - Very long chats with thousands of thoughts no longer stutter with every new message
 - Long chats whose replies name many files that are not there could freeze the window
 
+#### iOS & Android
+
+- Android phones now draw under the status and navigation bars, with the top bar painting the strip under the clock
+- On Android, shared Han characters draw in the forms of the phone's language (Japanese glyphs on a Japanese phone) instead of Simplified Chinese ones
+
 ## 1.0.7
 
 ### Changed

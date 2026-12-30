@@ -12,8 +12,10 @@
 //! (started), focused or not: a paused activity beside another in split
 //! screen, under a permission dialog or in picture-in-picture still
 //! animates. `NativeActivity`'s surface includes the system
-//! bars; its content rectangle defines the visible view inside that surface
-//! and above the software keyboard (`adjustResize`).
+//! bars; its content rectangle defines the visible view inside that surface.
+//! Short of edge-to-edge the window resize (`adjustResize`) keeps that view
+//! above the software keyboard; running under the bars, the keyboard's and
+//! the side bars' insets stop it instead (see [`State::measure`]).
 //!
 //! Input: fingers and styluses are touch and pen pointers through the iOS
 //! host's gesture recognizer (a second finger pinches or swipes unless the
@@ -103,7 +105,10 @@ use android_activity::{
 };
 pub use host::{Host, Proxy};
 pub(crate) use input::MULTI_CLICK;
-use jni::{JavaVM, jni_sig, jni_str, objects::JObject};
+use jni::{
+	JavaVM, jni_sig, jni_str,
+	objects::{JObject, JValue},
+};
 use parking_lot::Mutex;
 
 use crate::{
@@ -302,6 +307,23 @@ pub(crate) struct State {
 	dark:          Cell<bool>,
 	/// Icon contrast last requested for the system bars.
 	light_bars:    Cell<Option<bool>>,
+	/// The app asked the window to run under the status bar, and under the
+	/// home indicator ([`Host::set_under_status_bar`],
+	/// [`Host::set_under_home_indicator`]). Android's decor fits both bars
+	/// or neither, so edge-to-edge follows their conjunction.
+	under_status:  Cell<bool>,
+	under_home:    Cell<bool>,
+	/// Edge-to-edge as last applied to the activity's window, or `None`
+	/// before the first decision: the activity may start edge to edge
+	/// (Java does, for phones), so the first decision must always be sent,
+	/// not only a change from the assumed `false`.
+	edge:          Cell<Option<bool>>,
+	/// The keyboard inset the last measure stopped the content at, so a
+	/// change re-measures though nothing resized.
+	ime_height:    Cell<i32>,
+	/// The system bar insets `turn` last saw, so a change requests a frame
+	/// though nothing else drew.
+	bars_seen:     Cell<[i32; 4]>,
 	/// A frame was requested.
 	frame:         Cell<bool>,
 	/// Display-synchronized, on-demand frame callbacks.
@@ -383,6 +405,11 @@ impl State {
 			scale: Cell::new(1.0),
 			dark: Cell::new(false),
 			light_bars: Cell::new(None),
+			under_status: Cell::new(false),
+			under_home: Cell::new(false),
+			edge: Cell::new(None),
+			ime_height: Cell::new(0),
+			bars_seen: Cell::new([0, 0, 0, 0]),
 			frame: Cell::new(false),
 			frames: frame::Frames::new(),
 			frame_gate: crate::FrameGate::default(),
@@ -468,6 +495,26 @@ impl State {
 		}
 	}
 
+	/// Applies the app's under-the-bars requests to the activity's window:
+	/// Android's decor fits both system bars or neither, so the window runs
+	/// to the screen's edges — its surface and content rect spanning the
+	/// bars, the bars transparent over what the app paints there — only
+	/// while the app asks to run under both (every window under the home
+	/// indicator, the phone shell under the status bar). Short of them, the
+	/// content rect already stops at both, and the bars report insets of 0.
+	fn apply_edge(&self) {
+		let edge = self.under_home.get() && self.under_status.get();
+		if self.edge.replace(Some(edge)) == Some(edge) {
+			return;
+		}
+		ime::on_ui_thread(&self.activity, "set the window edge to edge", move |env, activity| {
+			env.call_method(activity, jni_str!("setEdgeToEdge"), jni_sig!("(Z)V"), &[JValue::Bool(
+				edge,
+			)])?;
+			Ok(())
+		});
+	}
+
 	/// Only a visible activity with visible content runs animation frames.
 	fn drawable(&self) -> bool {
 		self.visible.get() && self.window.borrow().is_some() && !self.content.get()[2..].contains(&0)
@@ -500,12 +547,36 @@ impl State {
 			&& rect.right <= surface[0] as i32
 			&& rect.bottom <= surface[1] as i32;
 		let content = if valid {
-			[
+			let mut content = [
 				rect.left as u32,
 				rect.top as u32,
 				(rect.right - rect.left) as u32,
 				(rect.bottom - rect.top) as u32,
-			]
+			];
+			// Edge-to-edge the IME resizes no window and no content
+			// rectangle, so stop the content at the keyboard's top
+			// ourselves, as the resize used to; a bottom the rectangle
+			// already stops at is left alone.
+			if ime::keyboard_visible() {
+				let bottom = surface[1].saturating_sub(ime::ime_inset().max(0) as u32);
+				if content[1] + content[3] > bottom {
+					content[3] = bottom.saturating_sub(content[1]);
+				}
+			}
+			// While edge to edge the window also runs under the side
+			// cutouts and a side navigation bar (a landscape phone's
+			// desktop layout, a foldable's unfolded phone shell): keep
+			// the content clear of them too, as the decor used to.
+			if self.edge.get() == Some(true) {
+				let bars = ime::system_insets();
+				let left = bars[2].max(0) as u32;
+				let right = bars[3].max(0) as u32;
+				if left + right > 0 && content[2] > left + right {
+					content[0] += left;
+					content[2] -= left + right;
+				}
+			}
+			content
 		} else {
 			[0, 0, 0, 0]
 		};
@@ -598,6 +669,26 @@ impl Looper {
 		self.release_edge();
 		self.text_input();
 		self.arrivals();
+		// Edge-to-edge the IME resizes nothing, so its inset moving (the
+		// activity woke us for it) is the resize: re-measure so the
+		// content stops above the keyboard. Insets arrive at their final
+		// values, not per animation frame, so the content takes its final
+		// height at once instead of following the slide.
+		let ime_height = if ime::keyboard_visible() {
+			ime::ime_inset()
+		} else {
+			0
+		};
+		if self.state.ime_height.replace(ime_height) != ime_height {
+			self.measure(false);
+		}
+		// A bars-only inset change (gesture/button navigation switching, or
+		// the redispatch after applying edge-to-edge) announces itself to
+		// no resize: request the frame that re-reads them into the layout.
+		let bars = ime::system_insets();
+		if self.state.bars_seen.replace(bars) != bars {
+			self.host.request_frame();
+		}
 		if self.state.ime.memory_short() {
 			self.low_memory();
 		}
