@@ -102,5 +102,5 @@ pub fn anchor(app: &Tern) -> NodeId {
 /// session, whose button would only stand where a press means a tab.
 /// Switching and creating sessions stay on ⌃⌘K and the palette.
 fn hidden(app: &Tern) -> bool {
-	app.session.spaces.len() == 1 && !super::vtabs::vertical(app)
+	super::vtabs::sessions(app) || (app.session.spaces.len() == 1 && !super::vtabs::vertical(app))
 }

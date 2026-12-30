@@ -710,8 +710,9 @@ fn window_style(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 	}
 }
 
-/// The window's tabs and title bar (not on the phone): along the top or
-/// the side, hiding side tabs, the system's title bar or traffic lights.
+/// The window's tabs and title bar (not on the phone): along the top, the
+/// side or with the sessions down the side, hiding the sidebar, the
+/// system's title bar or traffic lights.
 fn window_tabs(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel, sec: NodeId) {
 	segmented(
 		doc,
@@ -728,6 +729,7 @@ fn window_tabs(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel
 		&[
 			(TabOrientation::Horizontal, &stencil_i18n::tr!("prefs.appearance.top")),
 			(TabOrientation::Vertical, &stencil_i18n::tr!("prefs.appearance.side")),
+			(TabOrientation::Sessions, &stencil_i18n::tr!("prefs.pages.sessions")),
 		],
 		|s| s.tabs,
 		|s, v| s.tabs = v,

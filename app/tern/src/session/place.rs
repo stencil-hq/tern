@@ -294,6 +294,7 @@ mod tests {
 				#[cfg(desktop)]
 				omp:                 false,
 			}),
+			github:   None,
 		};
 		let p = Place::of(Path::new(dir), Path::new(HOME), Some(&git));
 		(p.label, p.icon)

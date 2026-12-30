@@ -20,6 +20,7 @@ pub mod target;
 
 use std::{path::Path, sync::Arc};
 
+use stencil_git::model::Remote;
 use stencil_hash::HashMap;
 use stencil_thread::Wake;
 
@@ -273,14 +274,26 @@ impl GitHub {
 #[cfg(native)]
 pub fn repo_at(dir: &Path) -> Option<Repo> {
 	let info = stencil_vcs::git::discover_info(dir).ok()??;
-	let config = std::fs::read_to_string(info.common_dir.join("config")).ok()?;
-	let remotes = remotes(&config);
+	repo_in_config(&std::fs::read_to_string(info.common_dir.join("config")).ok()?)
+}
+
+/// The github.com repository git config text `config` names, picked as
+/// [`repo_from_remotes`] picks it.
+#[cfg(native)]
+pub(crate) fn repo_in_config(config: &str) -> Option<Repo> {
+	repo_from_remotes(&remotes(config))
+}
+
+/// The github.com repository among `remotes`: `upstream`'s (a fork's pull
+/// requests and issues live there), else `origin`'s, else the first
+/// github.com remote's; `None` without a github.com remote.
+pub fn repo_from_remotes(remotes: &[Remote]) -> Option<Repo> {
 	["upstream", "origin"]
 		.iter()
-		.filter_map(|name| remotes.iter().find(|(n, _)| n == name))
-		.chain(&remotes)
-		.find_map(|(_, url)| {
-			stencil_git::forge::github_repo(url).map(|(owner, name)| Repo { owner, name })
+		.filter_map(|name| remotes.iter().find(|remote| remote.name == *name))
+		.chain(remotes)
+		.find_map(|remote| {
+			stencil_git::forge::github_repo(&remote.url).map(|(owner, name)| Repo { owner, name })
 		})
 }
 
@@ -292,7 +305,7 @@ pub fn repo_at(_dir: &Path) -> Option<Repo> {
 
 /// Each remote's name and fetch URL in git config text `config`, in order.
 #[cfg(native)]
-fn remotes(config: &str) -> Vec<(String, String)> {
+fn remotes(config: &str) -> Vec<Remote> {
 	let mut out = Vec::new();
 	let mut remote: Option<String> = None;
 	for line in config.lines() {
@@ -312,7 +325,11 @@ fn remotes(config: &str) -> Vec<(String, String)> {
 		if let Some((key, value)) = line.split_once('=')
 			&& key.trim().eq_ignore_ascii_case("url")
 		{
-			out.push((name.clone(), value.trim().to_owned()));
+			out.push(Remote {
+				name:     name.clone(),
+				url:      value.trim().to_owned(),
+				push_url: None,
+			});
 		}
 	}
 	out
@@ -404,6 +421,29 @@ mod tests {
 		)
 		.expect("config");
 		assert_eq!(repo_at(dir.path()), Some(Repo::new("ada", "tern")));
+	}
+
+	#[test]
+	fn remotes_pick_upstream_then_origin_then_any_github_one() {
+		let remote = |name: &str, url: &str| Remote {
+			name:     name.into(),
+			url:      url.into(),
+			push_url: None,
+		};
+		let fork = remote("origin", "git@github.com:fork-owner/widgets.git");
+		let canon = remote("upstream", "https://github.com/widget-org/widgets.git");
+		let mirror = remote("mirror", "https://gitlab.com/someone/widgets.git");
+		let backup = remote("backup", "ssh://git@github.com/backup-org/widgets");
+		let pick = |remotes: &[Remote]| repo_from_remotes(remotes).map(|repo| repo.owner);
+		assert_eq!(pick(&[fork.clone(), canon]).as_deref(), Some("widget-org"));
+		assert_eq!(pick(&[backup.clone(), fork]).as_deref(), Some("fork-owner"));
+		let upstream_elsewhere = remote("upstream", "https://gitlab.com/someone/widgets.git");
+		assert_eq!(
+			pick(&[upstream_elsewhere, mirror.clone(), backup]).as_deref(),
+			Some("backup-org")
+		);
+		assert_eq!(pick(&[mirror]), None);
+		assert_eq!(pick(&[]), None);
 	}
 
 	#[test]
