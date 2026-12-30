@@ -72,6 +72,10 @@ const MAX_MOVES: usize = 4096;
 /// as many as are in use before it sheds them ([`Plan::repack`]).
 const GARBAGE_SLACK: usize = 1024;
 
+/// Room a walk leaves in a buffer past a quarter more than it holds before it
+/// gives it back ([`fit`]).
+const FIT_SLACK: usize = 64;
+
 /// One clip in a chain (shape in its space, then the parent's clip).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
@@ -842,6 +846,14 @@ impl Lists {
 	}
 }
 
+/// Gives back the room a walk left in `v` past a quarter more than it holds:
+/// growth doubles, and the arenas keep their size from walk to walk.
+fn fit<T>(v: &mut Vec<T>) {
+	if v.capacity() > v.len() + v.len() / 4 + FIT_SLACK {
+		v.shrink_to(v.len() + v.len() / 16);
+	}
+}
+
 /// One user of a document node, geometry or coordinate space, linked from
 /// the input's head in [`Dependencies`].
 #[derive(Clone, Copy, Debug)]
@@ -985,6 +997,20 @@ impl Dependencies {
 		self.nodes.get(node).copied().unwrap_or(NONE)
 	}
 
+	/// Gives back the room a walk left in the index ([`fit`]).
+	fn fit(&mut self) {
+		fit(&mut self.users);
+		fit(&mut self.ids);
+		fit(&mut self.locations);
+		fit(&mut self.geos);
+		fit(&mut self.spaces);
+		fit(&mut self.scheduled);
+		fit(&mut self.cross_space);
+		fit(&mut self.parked);
+		// Holds nothing between updates; past what most need, it goes.
+		self.ready.shrink_to(16 * SWEEP_MIN);
+	}
+
 	/// Records a geometry input.
 	fn geo(&mut self, geo: u32, step: u32) {
 		Self::link(&mut self.users, &mut self.geos[geo as usize], step);
@@ -1081,6 +1107,13 @@ impl Dependencies {
 	fn park(&mut self, id: u32, scroller: NodeId) {
 		let at = id as usize;
 		if at >= self.parked.len() {
+			// By step ID, so room for the IDs there are, not doubled.
+			let ids = self.locations.len();
+			if ids > self.parked.capacity() {
+				self
+					.parked
+					.reserve_exact(ids + ids / 16 - self.parked.len());
+			}
 			self.parked.resize(at + 1, (NodeId::default(), NONE));
 		}
 		self.parked[at] = (scroller, NONE);
@@ -1296,7 +1329,8 @@ pub struct Plan {
 	/// order: each box's and context's are a run of it ([`Rec::esc`]).
 	escapes:             Vec<Esc>,
 	/// The last order's items, steps and deferred entries while a walk
-	/// builds the next (recycled buffers otherwise).
+	/// builds the next (buffers a patch recycles otherwise; a walk of
+	/// everything drops them).
 	old_items:           Vec<Item>,
 	old_steps:           Vec<Step>,
 	old_escapes:         Vec<Esc>,
@@ -1314,9 +1348,6 @@ pub struct Plan {
 	/// have moved then).
 	shifted:             Vec<NodeId>,
 	rebuilt:             bool,
-	/// Scratch of [`Plan::repack`]: where every box was placed (origin and
-	/// snapping origin).
-	placed:              Vec<(NodeId, Vec2, Vec2)>,
 	/// Nodes whose geometry-dependent decision the last [`Plan::replay`] or
 	/// walk found no longer fitting (a walk that found any is void).
 	misfits:             Vec<NodeId>,
@@ -1582,12 +1613,15 @@ impl Plan {
 	/// boxes count as shifted ([`Plan::take_shifted`]) only where they are
 	/// placed differently than before.
 	fn repack(&mut self, doc: &Document) {
-		let mut placed = std::mem::take(&mut self.placed);
-		placed.clear();
-		placed.extend(self.recs.iter().filter_map(|(node, rec)| {
-			let g = self.geos.get(rec.slots.place as usize)?;
-			Some((node, g.origin, g.snap))
-		}));
+		// Where every box was placed (origin and snapping origin).
+		let placed: Vec<(NodeId, Vec2, Vec2)> = self
+			.recs
+			.iter()
+			.filter_map(|(node, rec)| {
+				let g = self.geos.get(rec.slots.place as usize)?;
+				Some((node, g.origin, g.snap))
+			})
+			.collect();
 		// Every box is placed anew: what the walk reports of that is noise.
 		let shifted = std::mem::take(&mut self.shifted);
 		self.reset();
@@ -1602,7 +1636,6 @@ impl Plan {
 				self.shifted.push(node);
 			}
 		}
-		self.placed = placed;
 	}
 
 	/// A destroyed node can't be copied into the next order. Its entries
@@ -2505,7 +2538,13 @@ impl Plan {
 	pub(super) fn touch(&mut self, doc: &Document, changed: &[NodeId], inked: bool) {
 		if inked {
 			self.untouched.clear();
+			self.untouched.shrink_to(MAX_UNTOUCHED);
 			self.touch = self.touch.wrapping_add(1);
+			// No stamp holds past here: after a large change the map goes,
+			// rather than staying its size.
+			if self.touched.len() > MAX_UNTOUCHED {
+				self.touched = NodeMap::default();
+			}
 			if self.touch == 0 {
 				self.touched.clear();
 				self.touch = 1;
@@ -2536,6 +2575,7 @@ impl Plan {
 			self.stamp(doc, &untouched);
 			self.untouched = untouched;
 			self.untouched.clear();
+			self.untouched.shrink_to(MAX_UNTOUCHED);
 		}
 	}
 
@@ -2738,7 +2778,10 @@ impl Plan {
 				if g.origin != origin || g.snap != snap {
 					g.origin = origin;
 					g.snap = snap;
-					self.shifted.push(node);
+					// After a build every box counts as moved, listed or not.
+					if !self.rebuilt {
+						self.shifted.push(node);
+					}
 				}
 				if released {
 					self.held.remove(node);
@@ -3207,6 +3250,14 @@ impl Plan {
 		self.steps.clear();
 		self.dependencies.walk(patching);
 		self.escapes.clear();
+		// The next order is about the size of the last: room for it at once.
+		self.items.reserve(self.old_items.len());
+		self.steps.reserve(self.old_steps.len());
+		self.escapes.reserve(self.old_escapes.len());
+		self
+			.dependencies
+			.ids
+			.reserve(self.dependencies.old_ids.len());
 		self.moves.clear();
 		self.overflowed = false;
 		self.misfits.clear();
@@ -3229,7 +3280,7 @@ impl Plan {
 		if look.none() {
 			rec.set_by(By::Unplaced);
 			self.recs.insert(root, rec);
-			self.index_steps(doc);
+			self.walked(doc, patching);
 			return;
 		}
 		self.ctx = Ctx { old: reuse.then_some([0; 3]), ..Ctx::default() };
@@ -3239,7 +3290,33 @@ impl Plan {
 		// The viewport's top layers are separate roots, not children of the
 		// CSS root's span (including when that span is a retained layer).
 		self.presented(doc, None, 0, NO_CLIP, reuse);
+		self.walked(doc, patching);
+	}
+
+	/// Indexes the steps of a finished walk and gives back the room it does
+	/// not use.
+	fn walked(&mut self, doc: &Document, patching: bool) {
 		self.index_steps(doc);
+		if !patching {
+			// A walk of everything copies nothing, and a document that only
+			// scrolls never patches: what patches recycle goes until one does.
+			self.old_items = Vec::new();
+			self.old_steps = Vec::new();
+			self.old_escapes = Vec::new();
+			self.old_presented = Vec::new();
+			self.dependencies.old_ids = Vec::new();
+			self.lists = Vec::new();
+			self.vecs = Vec::new();
+		}
+		fit(&mut self.items);
+		fit(&mut self.geos);
+		fit(&mut self.clips);
+		fit(&mut self.spaces);
+		fit(&mut self.transforms);
+		fit(&mut self.steps);
+		fit(&mut self.escapes);
+		fit(&mut self.rare);
+		self.dependencies.fit();
 	}
 
 	/// Orders the top layers `owner` scopes (`None`: the viewport's) in
