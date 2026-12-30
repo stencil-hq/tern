@@ -47,6 +47,7 @@ versions (`src/changelog.rs`).
 
 - **Feedback from a chat**: ask Claude Code or Codex to report a bug or suggest a feature, then edit and send the draft (off by default, Settings › Agents › MCP servers)
 - A question over the composer collapses to one line, so you can read the reply it is about, and opens again with your answers kept; on a phone, drag it down
+- Programs can keep their pane awake until their next scheduled task without hiding its **done** status
 
 ### Changed
 
