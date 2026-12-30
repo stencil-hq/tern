@@ -600,63 +600,83 @@ struct ShiftStamps {
 /// node allocates nothing and stays small.
 #[derive(Clone, Debug, Default)]
 pub struct NodePaint {
-	/// The layer shape and filter textures retained across unchanged paint
-	/// builds, once a shape or registered filter texture is kept.
-	pub(crate) native: OnceCell<Box<RefCell<filters::FilterCache>>>,
+	/// The caches few boxes keep ([`RarePaint`]), boxed with the first.
+	rare:             OnceCell<Box<RarePaint>>,
 	/// Bumped whenever the node's painted output changes (keys cached ink
 	/// bounds).
-	pub generation:    u64,
+	pub generation:   u64,
 	/// The paint that last bumped `generation` ([`PaintState::frame`]).
-	bumped:            u64,
+	bumped:           u64,
 	/// Bumped whenever a descendant's painted output changes: with the
 	/// node's own style and layout, what its paragraph bounds read
 	/// ([`text::InlineCache`]), which a repaint of the node alone (moved or
 	/// resized) leaves standing.
-	pub(crate) inner:  u64,
+	pub(crate) inner: u64,
 	/// The paint that last bumped `inner`.
-	inner_bumped:      u64,
+	inner_bumped:     u64,
 	/// The last ancestor walk to visit this node ([`WalkStamp`]).
-	walked:            Cell<WalkStamp>,
+	walked:           Cell<WalkStamp>,
 	/// Last position in [`Order::changed`]. Only a matching ID at that
 	/// position is pending: hit testing may already have drained the list.
-	order_index:       Cell<usize>,
+	order_index:      Cell<u32>,
 	/// The pending repaint came only from scrolling or its overlay scrollbar.
-	scroll_only:       bool,
+	scroll_only:      bool,
 	/// The computed style `look` was derived from (held, so its address
 	/// cannot name another style while cached).
-	style:             Option<Rc<ComputedStyle>>,
+	style:            Option<Rc<ComputedStyle>>,
 	/// What painting reads of `style` ([`look::Look::of_node`]).
-	look:              look::Look,
-	/// `(size, radii)`: the border-box radii of `style` at the border-box
-	/// size painted last ([`look::radii`]), once a rounded box asked.
-	radii:             OnceCell<Box<SizedRadii>>,
-	/// The look of a computed style newer than `style`, derived by a read
-	/// before a repaint refreshes `look` (a restyle changing nothing that
-	/// paints swaps the style without asking for one), held like `style`;
-	/// dropped when `look` is refreshed.
-	memo:              OnceCell<Box<RefCell<Memo>>>,
+	look:             look::Look,
 	/// Paragraph bounds and inline ancestors with each paragraph's resolved
 	/// spans and baked glyph runs, retained across unchanged content and
 	/// scroll-only repaints, once the node holds a paragraph.
-	inline:            OnceCell<Box<RefCell<text::InlineCache>>>,
+	inline:           OnceCell<Box<RefCell<text::InlineCache>>>,
 	/// `(generation, extent)` of the box's subtree culling bounds
 	/// ([`emit::flow_extent`]).
-	flow:              Cell<Option<(u64, Option<[f32; 2]>)>>,
-	/// `(generation, rect)` of the box's subtree ink before its filters
-	/// ([`emit::source_ink`]).
-	ink:               Cell<Option<(u64, gfx::Rect)>>,
-	/// The gradient paints of `style`'s background layers at the tile sizes
-	/// painted last (`background::layer_paint`), once a gradient layer
-	/// painted; dropped with that style ([`look::refresh`]).
-	gradients:         OnceCell<Box<RefCell<background::Gradients>>>,
+	flow:             Cell<Option<(u64, Option<[f32; 2]>)>>,
 }
 
+/// What few nodes keep of [`NodePaint`]: a box with a layer shape or filter,
+/// rounded corners or gradient layers, one restyled without a repaint, or
+/// one whose ink bounds were asked for.
+#[derive(Clone, Debug, Default)]
+struct RarePaint {
+	/// The layer shape and filter textures retained across unchanged paint
+	/// builds, once a shape or registered filter texture is kept.
+	native:    OnceCell<Box<RefCell<filters::FilterCache>>>,
+	/// `(size, radii)`: the border-box radii of [`NodePaint::style`] at the
+	/// border-box size painted last ([`look::radii`]), once a rounded box
+	/// asked.
+	radii:     OnceCell<Box<SizedRadii>>,
+	/// The look of a computed style newer than [`NodePaint::style`], derived
+	/// by a read before a repaint refreshes [`NodePaint::look`] (a restyle
+	/// changing nothing that paints swaps the style without asking for one),
+	/// held like it; dropped when the look is refreshed.
+	memo:      OnceCell<Box<RefCell<Memo>>>,
+	/// `(generation, rect)` of the box's subtree ink before its filters
+	/// ([`emit::source_ink`]).
+	ink:       Cell<Option<(u64, gfx::Rect)>>,
+	/// The gradient paints of [`NodePaint::style`]'s background layers at the
+	/// tile sizes painted last (`background::layer_paint`), once a gradient
+	/// layer painted; dropped with that style ([`look::refresh`]).
+	gradients: OnceCell<Box<RefCell<background::Gradients>>>,
+}
+
+// Every node holds one inline.
+const _: () = assert!(size_of::<NodePaint>() <= 128);
+
 impl NodePaint {
+	/// The rarely kept caches, allocated on first use.
+	fn rare(&self) -> &RarePaint {
+		self.rare.get_or_init(Box::default)
+	}
+
 	/// Listing each ID once lets a query consume order inputs independently
 	/// of repaint flags. Draining the list invalidates all indices at once.
 	fn queue(&self, changed: &mut Vec<NodeId>, node: NodeId) {
-		if changed.get(self.order_index.get()) != Some(&node) {
-			self.order_index.set(changed.len());
+		if changed.get(self.order_index.get() as usize) != Some(&node) {
+			self
+				.order_index
+				.set(u32::try_from(changed.len()).expect("queued node count fits u32"));
 			changed.push(node);
 		}
 	}
@@ -665,11 +685,13 @@ impl NodePaint {
 	/// and baked text, shape and filter textures): it paints nothing until
 	/// revealed, rebuilt then.
 	pub(crate) fn shed(&mut self) {
-		self.native = OnceCell::new();
+		if let Some(rare) = self.rare.get_mut() {
+			rare.native = OnceCell::new();
+			rare.gradients = OnceCell::new();
+			rare.ink.set(None);
+		}
 		self.inline = OnceCell::new();
-		self.gradients = OnceCell::new();
 		self.flow.set(None);
-		self.ink.set(None);
 	}
 }
 
@@ -2518,13 +2540,20 @@ fn replay_capture(
 /// Publishes a slot overlay without letting the transient look memo pin
 /// its previous computed snapshot through the copy-on-write update.
 pub(crate) fn retick_slot_style(doc: &mut Document, node: NodeId) {
-	if let Some(mut memo) = doc.nodes[node].paint.memo.take() {
+	let memo = doc.nodes[node]
+		.paint
+		.rare
+		.get_mut()
+		.and_then(|rare| rare.memo.take());
+	if let Some(mut memo) = memo {
 		// Keep the memo's allocation, but let go of the published snapshot.
 		memo.get_mut().0 = Rc::clone(&doc.nodes[node].style.base);
 		crate::style::slot_restyle(doc, node);
 		let n = &mut doc.nodes[node];
 		*memo.get_mut() = (Rc::clone(&n.style.computed), look::Look::of(&n.style.computed));
-		n.paint.memo = OnceCell::from(memo);
+		if let Some(rare) = n.paint.rare.get_mut() {
+			rare.memo = OnceCell::from(memo);
+		}
 	} else {
 		crate::style::slot_restyle(doc, node);
 	}

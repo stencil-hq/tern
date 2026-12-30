@@ -537,10 +537,11 @@ impl Look {
 		}
 		let look = Self::of(&n.style.computed);
 		let memo = (Rc::clone(&n.style.computed), look);
-		if let Some(held) = n.paint.memo.get() {
+		let slot = &n.paint.rare().memo;
+		if let Some(held) = slot.get() {
 			held.replace(memo);
 		} else {
-			let _ = n.paint.memo.set(Box::new(memo.into()));
+			let _ = slot.set(Box::new(memo.into()));
 		}
 		look
 	}
@@ -559,7 +560,7 @@ impl Look {
 	#[cold]
 	#[inline(never)]
 	fn cached_memo(n: &Node) -> Option<Self> {
-		let held = n.paint.memo.get()?.borrow();
+		let held = n.paint.rare.get()?.memo.get()?.borrow();
 		Rc::ptr_eq(&held.0, &n.style.computed).then_some(held.1)
 	}
 }
@@ -609,30 +610,36 @@ pub fn refresh(n: &mut Node, derived: &mut Derived) {
 	if n.is_text() {
 		return;
 	}
-	let NodePaint { style, look, native, memo, radii, gradients, .. } = &mut n.paint;
+	let NodePaint { style, look, rare, .. } = &mut n.paint;
+	let mut rare = rare.get_mut();
 	if !style
 		.as_ref()
 		.is_some_and(|s| Rc::ptr_eq(s, &n.style.computed))
 	{
-		*look = memo
-			.get_mut()
+		*look = rare
+			.as_mut()
+			.and_then(|rare| rare.memo.get_mut())
 			.map(|slot| slot.get_mut())
 			.filter(|(held, _)| Rc::ptr_eq(held, &n.style.computed))
 			.map_or_else(|| derived.of(&n.style.computed), |held| held.1);
-		if let Some(native) = native.get_mut() {
-			native
-				.get_mut()
-				.refresh(&n.style.computed, look.shape.is_some());
-		}
 		*style = Some(Rc::clone(&n.style.computed));
-		if let Some(radii) = radii.get_mut() {
-			radii.set(None);
-		}
-		if let Some(gradients) = gradients.get_mut() {
-			gradients.get_mut().clear();
+		if let Some(rare) = &mut rare {
+			if let Some(native) = rare.native.get_mut() {
+				native
+					.get_mut()
+					.refresh(&n.style.computed, look.shape.is_some());
+			}
+			if let Some(radii) = rare.radii.get_mut() {
+				radii.set(None);
+			}
+			if let Some(gradients) = rare.gradients.get_mut() {
+				gradients.get_mut().clear();
+			}
 		}
 	}
-	memo.take();
+	if let Some(rare) = rare {
+		rare.memo.take();
+	}
 }
 
 /// The border-box radii of `n` at `w`×`h` ([`convert::radii`]): none for
@@ -655,7 +662,7 @@ pub fn radii(n: &Node, w: f32, h: f32) -> gfx::Radii {
 	if !p.look.rounded() {
 		return gfx::Radii::ZERO;
 	}
-	let cached = p.radii.get_or_init(Box::default);
+	let cached = p.rare().radii.get_or_init(Box::default);
 	if let Some((size, radii)) = cached.get()
 		&& size == gfx::Size::new(w, h)
 	{

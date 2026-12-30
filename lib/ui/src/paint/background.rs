@@ -280,7 +280,11 @@ fn layer_paint(
 	if !retained {
 		return gradient_paint(image, size.w, size.h, style);
 	}
-	let mut gradients = paint.gradients.get_or_init(Box::default).borrow_mut();
+	let mut gradients = paint
+		.rare()
+		.gradients
+		.get_or_init(Box::default)
+		.borrow_mut();
 	if let Some(built) = gradients.iter().find(|g| g.layer == i && g.size == size) {
 		return built.paint.clone();
 	}
