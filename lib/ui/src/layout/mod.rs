@@ -95,6 +95,7 @@ pub use self::inline::Fragments;
 use crate::{
 	ComputedStyle, Dirty, Document, NodeId,
 	gfx::{Insets, Rect, Size, Vec2},
+	lazy::{Lazy, vacant_default},
 	text,
 };
 
@@ -115,12 +116,9 @@ pub struct NodeLayout {
 	pub width: f32,
 	/// Border-box height.
 	pub height: f32,
-	/// Border widths (top, right, bottom, left).
-	pub border: Insets,
-	/// Padding (top, right, bottom, left).
-	pub padding: Insets,
-	/// Used margins (top, right, bottom, left).
-	pub margin: Insets,
+	/// What `NodeLayout` derefs to: borders, padding, margins, anonymous
+	/// boxes' inline content and the marker symbol ([`BoxExtras`]).
+	extras: Lazy<BoxExtras>,
 	/// Scrollable overflow width (content plus padding) of the padding box.
 	pub scroll_width: f32,
 	/// Scrollable overflow height of the padding box.
@@ -130,15 +128,9 @@ pub struct NodeLayout {
 	pub has_box: bool,
 	/// Inline content, when this node is an inline formatting context root.
 	pub inline: Option<Box<InlineLayout>>,
-	/// Inline formatting contexts of anonymous boxes owned by this node, in
-	/// document order (origins relative to this node's border box).
-	pub anonymous: Vec<InlineLayout>,
 	/// Publication stamp for `inline` and `anonymous`. Paint can run against
 	/// these layouts before the next build bumps its content generations.
 	pub(crate) inline_revision: u64,
-	/// Symbol drawn instead of text by a `disc`/`circle`/`square` outside
-	/// `::marker` box.
-	pub symbol: Option<MarkerSymbol>,
 	/// The node `x`/`y` are relative to.
 	parent: Option<NodeId>,
 	/// Which of the `parent`'s inline formatting contexts (its `inline`, then
@@ -154,9 +146,54 @@ pub struct NodeLayout {
 	data: tree::Slot,
 }
 
+/// The parts of [`NodeLayout`] most nodes have none of, read through it
+/// (`layout.padding`): a node boxes its own once one of them is not zero or
+/// empty.
+#[derive(Clone, Debug, Default)]
+pub struct BoxExtras {
+	/// Border widths (top, right, bottom, left).
+	pub border:    Insets,
+	/// Padding (top, right, bottom, left).
+	pub padding:   Insets,
+	/// Used margins (top, right, bottom, left).
+	pub margin:    Insets,
+	/// Inline formatting contexts of anonymous boxes owned by this node, in
+	/// document order (origins relative to this node's border box).
+	pub anonymous: Vec<InlineLayout>,
+	/// Symbol drawn instead of text by a `disc`/`circle`/`square` outside
+	/// `::marker` box.
+	pub symbol:    Option<MarkerSymbol>,
+}
+
+vacant_default!(BoxExtras);
+
+impl std::ops::Deref for NodeLayout {
+	type Target = BoxExtras;
+
+	fn deref(&self) -> &BoxExtras {
+		&self.extras
+	}
+}
+
+// Every node holds one inline.
+const _: () = assert!(size_of::<NodeLayout>() <= 96);
+
 impl NodeLayout {
 	fn inline_changed(&mut self) {
 		self.inline_revision = self.inline_revision.wrapping_add(1);
+	}
+
+	/// Writes the box edges, allocating nothing for a box that has and had
+	/// none.
+	fn set_edges(&mut self, border: Insets, padding: Insets, margin: Insets) {
+		let extras = match self.extras.held_mut() {
+			Some(extras) => extras,
+			None if [border, padding, margin] == [Insets::ZERO; 3] => return,
+			None => &mut *self.extras,
+		};
+		extras.border = border;
+		extras.padding = padding;
+		extras.margin = margin;
 	}
 
 	/// Whether `content-visibility` skips the node's contents this layout

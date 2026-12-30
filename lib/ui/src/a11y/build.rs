@@ -461,7 +461,7 @@ struct TextBox {
 }
 
 impl TextBox {
-	const fn of(n: &DomNode) -> Self {
+	fn of(n: &DomNode) -> Self {
 		let l = &n.layout;
 		Self {
 			size:    gfx::Size::new(l.width, l.height),
