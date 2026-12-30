@@ -2679,6 +2679,7 @@ dependencies = [
  "objc2-quartz-core",
  "parking_lot",
  "pollster",
+ "ruzstd",
  "smallvec",
  "stencil-cfg",
  "stencil-color",

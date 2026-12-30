@@ -1,6 +1,7 @@
 //! FXC, the system's HLSL compiler (`D3DCompile` of `d3dcompiler_47.dll`),
-//! with its output kept in memory for the process and on disk between
-//! launches ([`cache::key`]).
+//! loaded by the first compile: a launch that finds every stage among the
+//! [`shipped`](super::shipped) ones or in the [`cache`](super::cache) never
+//! loads it.
 //!
 //! The library comes from the system folder only: another program's
 //! compiler on `PATH` is never loaded (a `dxcompiler.dll` found that way
@@ -9,6 +10,7 @@
 use std::{
 	ffi::{CString, c_void},
 	hash::Hash,
+	path::PathBuf,
 	sync::{Arc, LazyLock, OnceLock},
 };
 
@@ -16,17 +18,14 @@ use parking_lot::Mutex;
 use stencil_hash::HashMap;
 use windows::{
 	Win32::{
-		Foundation::HMODULE,
 		Graphics::Direct3D::{Fxc::D3DCOMPILE_ENABLE_STRICTNESS, ID3DBlob},
-		System::LibraryLoader::{
-			GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+		System::{
+			LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+			SystemInformation::GetSystemDirectoryW,
 		},
 	},
 	core::{HRESULT, PCSTR, s, w},
 };
-
-use super::{cache, hlsl::Hlsl};
-use crate::gpu::cache::Key;
 
 /// `D3DCompile`, with the include handler and macros it is never given as
 /// plain pointers.
@@ -45,14 +44,12 @@ type D3DCompile = unsafe extern "system" fn(
 ) -> HRESULT;
 
 /// What FXC compiles with: the flags wgpu-hal used.
-const FLAGS: u32 = D3DCOMPILE_ENABLE_STRICTNESS;
+pub(super) const FLAGS: u32 = D3DCOMPILE_ENABLE_STRICTNESS;
 
 /// The loaded compiler.
 #[derive(Debug)]
 struct Fxc {
-	compile:  D3DCompile,
-	/// Its path, size and date: part of every cache key.
-	identity: String,
+	compile: D3DCompile,
 }
 
 impl Fxc {
@@ -71,7 +68,7 @@ impl Fxc {
 		// `Option<ID3DBlob>` is.
 		let compile =
 			unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, D3DCompile>(proc) };
-		Ok(Self { compile, identity: identity(module) })
+		Ok(Self { compile })
 	}
 
 	/// The DXBC of `entry` in `source`, for `profile`.
@@ -142,18 +139,20 @@ fn bytes(blob: &ID3DBlob) -> &[u8] {
 	unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) }
 }
 
-/// What tells this compiler from another: its file's path, size and date.
-fn identity(module: HMODULE) -> String {
-	let mut path = [0_u16; 1024];
-	// SAFETY: `module` is loaded; the call writes at most `path.len()`
-	// UTF-16 units and returns how many.
-	let len = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
-	let path = String::from_utf16_lossy(&path[..len.min(path.len())]);
+/// What tells the system's compiler from another version of it, without
+/// loading it: its file's path, size and date.
+pub(super) static IDENTITY: LazyLock<String> = LazyLock::new(|| {
+	let mut folder = [0_u16; 1024];
+	// SAFETY: the call writes at most `folder.len()` UTF-16 units and returns
+	// how many (or, past that, how many it needs).
+	let len = unsafe { GetSystemDirectoryW(Some(&mut folder)) } as usize;
+	let folder = String::from_utf16_lossy(&folder[..len.min(folder.len())]);
+	let path = PathBuf::from(folder).join("d3dcompiler_47.dll");
 	match std::fs::metadata(&path) {
-		Ok(meta) => format!("{path} {} {:?}", meta.len(), meta.modified().ok()),
-		Err(_) => path,
+		Ok(meta) => format!("{} {} {:?}", path.display(), meta.len(), meta.modified().ok()),
+		Err(_) => path.display().to_string(),
 	}
-}
+});
 
 /// One computation that every caller asking for its key while it runs
 /// shares, settled with its outcome.
@@ -179,37 +178,12 @@ pub(super) fn single_flight<K: Eq + Hash, T: Clone>(
 
 static FXC: LazyLock<Result<Fxc, String>> = LazyLock::new(Fxc::load);
 
-/// Calls the system compiler even when a cached result is available.
+/// The DXBC of `entry` in `source` for `profile`, compiled now.
 pub(super) fn compile(source: &str, entry: &str, profile: &str) -> Result<Arc<[u8]>, String> {
+	let _span = tracing::debug_span!("fxc", entry, profile).entered();
 	FXC.as_ref()
 		.map_err(Clone::clone)?
 		.compile(source, entry, profile)
-}
-
-/// Stages' DXBC by their [`cache::key`], each compiled once.
-type Dxbc = Mutex<HashMap<Key, Flight<Arc<[u8]>>>>;
-
-/// Every stage's DXBC by its [`cache::key`], shared by every pipeline using it.
-static COMPILED: LazyLock<Dxbc> = LazyLock::new(Mutex::default);
-
-/// The DXBC of `hlsl` for `profile`, shared across devices. Concurrent
-/// requests for the same stage wait for one disk read or compile; a failed
-/// compile is not kept, so a later request compiles again.
-pub(super) fn bytecode(hlsl: &Hlsl, profile: &str) -> Result<Arc<[u8]>, String> {
-	let fxc = FXC.as_ref().map_err(Clone::clone)?;
-	let key = cache::key(&hlsl.source, &hlsl.entry, profile, FLAGS, &fxc.identity);
-	single_flight(&COMPILED, key, || {
-		let dir = crate::gpu::cache::dir();
-		if let Some(code) = dir.and_then(|dir| cache::load(key, dir)) {
-			return Ok(code.into());
-		}
-		let _span = tracing::debug_span!("fxc", entry = %hlsl.entry, profile).entered();
-		let code = fxc.compile(&hlsl.source, &hlsl.entry, profile)?;
-		if let Some(dir) = dir {
-			key.store(dir, &code);
-		}
-		Ok(code)
-	})
 }
 
 #[cfg(test)]

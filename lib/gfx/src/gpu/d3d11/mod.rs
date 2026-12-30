@@ -80,6 +80,7 @@ mod hlsl;
 mod pipeline;
 mod resources;
 mod seal;
+mod shipped;
 mod stopwatch;
 mod stream;
 mod surface;
