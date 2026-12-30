@@ -373,21 +373,23 @@ impl Pick {
 /// caches over them.
 pub struct Installed {
 	/// Directories added with [`FontSystem::add_font_dir`].
-	dirs:      Vec<PathBuf>,
+	dirs:       Vec<PathBuf>,
 	/// The [`installed_generation`] `preferred` and `chars` were filled at.
-	epoch:     u64,
+	epoch:      u64,
+	/// The i18n revision then, which Han fallback follows.
+	locale_rev: u64,
 	/// Faces of `dirs`, searched before the platform's.
-	extra:     Option<Index>,
+	extra:      Option<Index>,
 	/// (file, collection index) → loaded face.
-	loaded:    HashMap<(PathBuf, u32), FaceId>,
+	loaded:     HashMap<(PathBuf, u32), FaceId>,
 	/// Preferred fallback family → its regular face, when installed.
-	preferred: HashMap<&'static str, Option<FaceId>>,
+	preferred:  HashMap<&'static str, Option<FaceId>>,
 	/// Faces earlier coverage scans picked, tried before scanning again.
-	scanned:   Vec<FaceId>,
+	scanned:    Vec<FaceId>,
 	/// (codepoint, presentation) → installed face covering it (or none),
 	/// whatever the primary face, so every codepoint is searched once per
 	/// presentation.
-	chars:     HashMap<(u32, Presentation), Option<FaceId>>,
+	chars:      HashMap<(u32, Presentation), Option<FaceId>>,
 }
 
 impl Installed {
@@ -409,13 +411,14 @@ impl Installed {
 			});
 		}
 		Self {
-			dirs:      Vec::new(),
-			epoch:     installed_generation(),
-			extra:     None,
-			loaded:    HashMap::default(),
-			preferred: HashMap::default(),
-			scanned:   Vec::new(),
-			chars:     HashMap::default(),
+			dirs:       Vec::new(),
+			epoch:      installed_generation(),
+			locale_rev: stencil_i18n::revision(),
+			extra:      None,
+			loaded:     HashMap::default(),
+			preferred:  HashMap::default(),
+			scanned:    Vec::new(),
+			chars:      HashMap::default(),
 		}
 	}
 
@@ -444,11 +447,14 @@ impl Installed {
 	}
 
 	/// Forgets the fallback picks made before [`register_font_folder`] last
-	/// changed the registered folders: a miss may be found now.
+	/// changed the registered folders, and before the language last changed
+	/// (Han fallback follows it): a miss may be found now, in new forms.
 	fn sync(&mut self) {
 		let generation = installed_generation();
-		if self.epoch != generation {
+		let revision = stencil_i18n::revision();
+		if self.epoch != generation || self.locale_rev != revision {
 			self.epoch = generation;
+			self.locale_rev = revision;
 			self.preferred.clear();
 			self.chars.clear();
 		}
@@ -747,29 +753,58 @@ const OTHER: &[&str] = &[
 	"Roboto",
 ];
 
-/// Han preference by the user's locale (`LC_ALL`, `LC_CTYPE`, `LANG`):
-/// Japanese, Korean or Traditional Chinese glyph forms first where the
-/// locale asks for them, Simplified Chinese otherwise.
-static HAN: LazyLock<[&[&str]; 4]> = LazyLock::new(|| {
-	let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+/// Han preference orders: Japanese, Korean, Traditional Chinese or
+/// Simplified Chinese glyph forms first.
+const HAN_JA: &[&[&str]] = &[JA, SC, TC, KO];
+const HAN_KO: &[&[&str]] = &[KO, SC, TC, JA];
+const HAN_TC: &[&[&str]] = &[TC, SC, JA, KO];
+const HAN_SC: &[&[&str]] = &[SC, TC, JA, KO];
+
+/// The Han order `locale` asks for: Japanese, Korean or Traditional Chinese
+/// forms where its language (and, for Chinese, its script or region) says
+/// so, Simplified Chinese for Chinese otherwise; `None` where it asks for
+/// neither, so the next candidate decides (as the Windows backend's
+/// fallback locale does).
+fn han_order(locale: &stencil_i18n::Locale) -> Option<&'static [&'static [&'static str]]> {
+	match locale.language() {
+		"ja" => Some(HAN_JA),
+		"ko" => Some(HAN_KO),
+		"zh"
+			if locale.script() == Some("Hant")
+				|| matches!(locale.region(), Some("TW" | "HK" | "MO")) =>
+		{
+			Some(HAN_TC)
+		},
+		"zh" => Some(HAN_SC),
+		_ => None,
+	}
+}
+
+/// Han preference by the user's locale: the app's language when it is
+/// Chinese, Japanese or Korean, else the system's preferred languages,
+/// else the environment (`LC_ALL`, `LC_CTYPE`, `LANG`), Simplified Chinese
+/// where none of them asks. Android app processes carry no `LANG`, so the
+/// environment alone would settle every Android user on Simplified Chinese
+/// whatever the phone's language is.
+fn han() -> &'static [&'static [&'static str]] {
+	if let Some(order) = han_order(&stencil_i18n::process_locale()) {
+		return order;
+	}
+	for locale in stencil_i18n::system_locales() {
+		if let Some(order) = han_order(&locale) {
+			return order;
+		}
+	}
+	let env_locale = ["LC_ALL", "LC_CTYPE", "LANG"]
 		.iter()
 		.filter_map(|key| env::var(key).ok())
-		.find(|value| !value.is_empty())
-		.unwrap_or_default()
-		.to_ascii_lowercase();
-	if locale.starts_with("ja") {
-		[JA, SC, TC, KO]
-	} else if locale.starts_with("ko") {
-		[KO, SC, TC, JA]
-	} else if ["zh_tw", "zh_hk", "zh_mo", "zh-tw", "zh-hk", "zh-mo"]
-		.iter()
-		.any(|prefix| locale.starts_with(prefix))
-	{
-		[TC, SC, JA, KO]
-	} else {
-		[SC, TC, JA, KO]
-	}
-});
+		.find(|value| !value.is_empty());
+	env_locale
+		.as_deref()
+		.and_then(|value| stencil_i18n::Locale::parse(value).ok())
+		.and_then(|locale| han_order(&locale))
+		.unwrap_or(HAN_SC)
+}
 
 /// Preferred fallback family lists for `ch` in `presentation`, in order: the
 /// emoji families for emoji presentation, else those of `ch`'s script (the
@@ -783,7 +818,7 @@ fn preferred(ch: char, presentation: Presentation) -> &'static [&'static [&'stat
 	match ch as u32 {
 		0x1100..=0x11ff | 0x3130..=0x318f | 0xa960..=0xa97f | 0xac00..=0xd7ff => &[KO, SC, TC, JA],
 		0x3040..=0x30ff | 0x31f0..=0x31ff | 0xff66..=0xff9f => &[JA, SC, TC, KO],
-		_ if cjk_shared(ch) => &*HAN,
+		_ if cjk_shared(ch) => han(),
 		0x1_f000..=0x1_faff => &[OTHER, EMOJI],
 		_ if emoji_presentation(ch) => &[OTHER, EMOJI],
 		_ => &[OTHER],
@@ -1001,5 +1036,21 @@ mod tests {
 		assert_eq!(song, ["b.ttf"]);
 		assert_eq!(old, ["a.ttf"]);
 		assert_eq!(localized, ["b.ttf"]);
+	}
+
+	#[test]
+	fn han_order_follows_the_locale() {
+		let order = |tag: &str| han_order(&Locale::parse(tag).unwrap());
+		assert_eq!(order("ja-JP"), Some(HAN_JA));
+		assert_eq!(order("ja"), Some(HAN_JA));
+		assert_eq!(order("ko-KR"), Some(HAN_KO));
+		assert_eq!(order("zh-TW"), Some(HAN_TC));
+		assert_eq!(order("zh-HK"), Some(HAN_TC));
+		assert_eq!(order("zh-Hant"), Some(HAN_TC));
+		assert_eq!(order("zh-CN"), Some(HAN_SC));
+		assert_eq!(order("zh-Hans"), Some(HAN_SC));
+		assert_eq!(order("zh"), Some(HAN_SC));
+		assert_eq!(order("en-US"), None);
+		assert_eq!(order("fr"), None);
 	}
 }
