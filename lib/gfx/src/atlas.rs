@@ -211,12 +211,7 @@ impl Sheet {
 			max_pages,
 			bpp: format.texel_bytes(),
 			edge,
-			// Growing copies in submissions of its own, which D3D11 has a frame
-			// wait for once enough are in flight.
-			rows: match device.info().api {
-				gpu::Api::Direct3D11 => edge,
-				_ => FIRST_ROWS.min(edge),
-			},
+			rows: FIRST_ROWS.min(edge),
 			grown: 0,
 			overflow: 0,
 			compacted: 0,
@@ -226,9 +221,9 @@ impl Sheet {
 
 	/// Allocates the first page's top rows, doubles its rows up to a whole
 	/// page, then doubles the layers (at most `max_pages`), copying what
-	/// exists on the GPU. The copy's submission runs after
-	/// the uploads queued so far (they reach the old texture first, then the
-	/// copy) and before the frame's work, which samples the new texture
+	/// exists on the GPU. The copy runs after the uploads queued so far (they
+	/// reach the old texture first, then the copy) and before the frame's
+	/// work ([`gpu::Device::run_ahead`]), which samples the new texture
 	/// once a canvas rebinds it ([`Atlas::textures`]). The first page gets at
 	/// least `need` rows, at most all, and loses its cached paths when it gets
 	/// more ([`Atlas::grew`]). Returns whether it grew.
@@ -270,7 +265,7 @@ impl Sheet {
 				layers:    old,
 				dst_layer: 0,
 			});
-			gpu.device.submit([commands], None);
+			gpu.device.run_ahead(commands);
 		}
 		if rows != self.rows {
 			// The old bottom is now in the way of the glyph shelves.
@@ -285,8 +280,8 @@ impl Sheet {
 	}
 
 	/// Gives the first page the rows that glyphs of `sizes`, placed next and
-	/// in this order, take: growing step by step meanwhile would submit a
-	/// copy at each.
+	/// in this order, take: growing step by step meanwhile would copy at
+	/// each.
 	fn reserve(&mut self, gpu: &Gpu, sizes: impl Iterator<Item = (u32, u32)>) {
 		if !self.pages.is_empty() && self.rows == self.edge {
 			return;
@@ -1303,10 +1298,6 @@ mod tests {
 	#[test]
 	fn a_page_given_more_rows_moves_its_cached_paths_out_of_the_way() {
 		let gpu = Gpu::new().unwrap();
-		if gpu.api() == gpu::Api::Direct3D11 {
-			// Its pages start whole.
-			return;
-		}
 		let mut atlas = atlas(&gpu, 1024, 1);
 		let ask = |atlas: &mut Atlas, frame| match atlas.get_path(
 			&gpu,

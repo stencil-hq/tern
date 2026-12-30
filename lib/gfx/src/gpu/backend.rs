@@ -244,6 +244,13 @@ pub trait Device<B: Backend>: Threaded + Debug + 'static {
 		present: Option<B::Drawable>,
 	) -> Result<(), Error>;
 
+	/// Orders `commands` as [`Self::submit`] does, for a little work that the
+	/// next submission needs: the GPU may only start it with that one. A
+	/// backend that bounds the submissions in flight does not count it.
+	fn run_ahead(&self, commands: B::Commands) -> Result<(), Error> {
+		self.submit([commands], None)
+	}
+
 	/// The texels of `rect` (`[x, y, width, height]`) of mip 0 of `texture`
 	/// ([`Uses::COPY_SRC`](super::Uses::COPY_SRC), single-sample, not an
 	/// array), row after row without padding, once the GPU ran everything

@@ -836,6 +836,15 @@ impl<B: Backend> Device<B> {
 		self.made(self.0.raw.submit(commands, present.map(|d| d.raw)));
 	}
 
+	/// Orders `commands` as [`Self::submit`] does, for a little work that the
+	/// next submission needs: the GPU may only start it with that one. It
+	/// never waits for submissions in flight on Direct3D 11.
+	pub(crate) fn run_ahead(&self, commands: Commands<B>) {
+		if let Some(commands) = commands.raw {
+			self.made(self.0.raw.run_ahead(commands));
+		}
+	}
+
 	/// The texels of `rect` (`[x, y, width, height]`) of `texture`, row after
 	/// row without padding, once the GPU ran everything submitted: blocks
 	/// until then. Zeros for a void texture or when the read fails.

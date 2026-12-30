@@ -881,6 +881,16 @@ impl backend::Device<Direct3D11> for Device {
 		self.run(commands, present)
 	}
 
+	/// Replays on the context without a marker or a flush: the next
+	/// submission's marker covers it.
+	fn run_ahead(&self, commands: Commands) -> Result<(), Error> {
+		let shared = &*self.0;
+		let mut immediate = shared.lock();
+		shared.live()?;
+		immediate.replay(shared, &commands);
+		Ok(())
+	}
+
 	fn read_texture(&self, texture: &Texture, rect: [u32; 4]) -> Result<Vec<u8>, Error> {
 		self.0.live()?;
 		let [x, y, width, height] = rect;
@@ -1182,6 +1192,44 @@ mod tests {
 		assert!(texture.upgrade().is_none());
 		assert!(buffer.upgrade().is_none());
 		assert_eq!(device.read_texture(&live, [0, 0, width, 1]), expected);
+		assert_eq!(device.faults().take_since(mark), None);
+	}
+
+	/// A growing atlas moves its texels and goes on filling the new texture:
+	/// the copy takes what was written before it and leaves what comes after.
+	#[test]
+	fn a_copy_run_ahead_lands_between_the_writes_around_it() {
+		let device = device();
+		let mark = device.faults().mark();
+		let texture = |label, size| {
+			device.texture(&TextureDesc::new(
+				label,
+				Format::R8,
+				size,
+				Uses::SAMPLED | Uses::COPY_DST | Uses::COPY_SRC,
+			))
+		};
+		let (old, new) = (texture("old", [2, 1]), texture("new", [2, 2]));
+		let texel = |at| TextureWrite { at, size: [1, 1], layer: 0, mip: 0, stride: 1 };
+		device.write_texture(&old, &texel([0, 0]), &[10]);
+		device.write_texture(&old, &texel([1, 0]), &[20]);
+		let mut commands = device.commands();
+		commands.copy(&TextureCopy {
+			src:       &old,
+			src_at:    [0, 0],
+			dst:       &new,
+			dst_at:    [0, 0],
+			size:      [2, 1],
+			layers:    1,
+			dst_layer: 0,
+		});
+		device.run_ahead(commands);
+		device.write_texture(&old, &texel([0, 0]), &[99]);
+		device.write_texture(&new, &texel([1, 0]), &[30]);
+		for (x, value) in [(0, 40), (1, 50)] {
+			device.write_texture(&new, &texel([x, 1]), &[value]);
+		}
+		assert_eq!(device.read_texture(&new, [0, 0, 2, 2]), [10, 30, 40, 50]);
 		assert_eq!(device.faults().take_since(mark), None);
 	}
 

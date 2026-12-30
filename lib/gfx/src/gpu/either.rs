@@ -528,6 +528,14 @@ impl<A: Pairable, B: Pairable> Device<Either<A, B>> for EitherDevice<A::Device, 
 		}
 	}
 
+	fn run_ahead(&self, commands: EitherCommands<A::Commands, B::Commands>) -> Result<(), Error> {
+		match (&self.raw, commands.raw) {
+			(Either::A(device), Either::A(commands)) => device.run_ahead(commands),
+			(Either::B(device), Either::B(commands)) => device.run_ahead(commands),
+			_ => Err(foreign_error()),
+		}
+	}
+
 	#[cfg(native)]
 	fn read_texture(
 		&self,
