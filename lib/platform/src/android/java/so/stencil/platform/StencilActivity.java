@@ -15,6 +15,7 @@ import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Matrix;
 import android.graphics.Rect;
@@ -116,6 +117,9 @@ public final class StencilActivity extends NativeActivity {
     private boolean keyboardVisible;
     private int backGestureLeft;
     private int backGestureRight;
+    private int statusTop;
+    private int navBottom;
+    private int imeBottom;
     // The first native frame presented: the launch screen may go (UI thread only).
     private boolean presented;
     private EditorView editor;
@@ -167,7 +171,8 @@ public final class StencilActivity extends NativeActivity {
             long generation, long seq, int kind, String text, int start, int end);
 
     private static native void nativeInsets(
-            boolean keyboardVisible, int backGestureLeft, int backGestureRight);
+            boolean keyboardVisible, int backGestureLeft, int backGestureRight,
+            int statusTop, int navBottom, int imeBottom);
 
     private static native void nativeOpenUrl(String url);
 
@@ -228,6 +233,15 @@ public final class StencilActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Phones (below the 600dp smallest-width line: large_screen in
+        // android/mod.rs) run edge to edge from the first layout, decor
+        // fitting nothing before NativeActivity makes its content view, so
+        // the surface is born full-size rather than resizing under the bars
+        // once native code's first turn asks. Native code re-decides it
+        // from the layout it shows (setEdgeToEdge) from there on.
+        if (getResources().getConfiguration().smallestScreenWidthDp < 600) {
+            edgeToEdge(getWindow(), true);
+        }
         super.onCreate(savedInstanceState);
         View decor = getWindow().getDecorView();
         decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
@@ -247,30 +261,15 @@ public final class StencilActivity extends NativeActivity {
         editor = new EditorView();
         // Do not replace NativeActivity's content view or take its surface/input queue.
         addContentView(editor, new ViewGroup.LayoutParams(1, 1));
-        editor.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
-            WindowInsets insets = editor.getRootWindowInsets();
-            boolean keyboard = insets != null && (Build.VERSION.SDK_INT >= 30
-                    ? insets.isVisible(WindowInsets.Type.ime())
-                    : insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom());
-            int left = 0;
-            int right = 0;
-            if (insets != null && Build.VERSION.SDK_INT >= 29) {
-                Insets gestures = insets.getSystemGestureInsets();
-                left = gestures.left;
-                right = gestures.right;
-            }
-            // Native input reads its own copy on every touch down and Back press:
-            // push only changes rather than have it call into Java per event.
-            if (insetsPushed && keyboard == keyboardVisible
-                    && left == backGestureLeft && right == backGestureRight) {
-                return;
-            }
-            insetsPushed = true;
-            keyboardVisible = keyboard;
-            backGestureLeft = left;
-            backGestureRight = right;
-            nativeInsets(keyboard, left, right);
+        // Inset changes reach the editor as they dispatch (the window no
+        // longer resizes for the keyboard while edge to edge, so layout
+        // alone would miss it), and on the global layouts they cause.
+        editor.setOnApplyWindowInsetsListener((view, insets) -> {
+            pushInsets(insets);
+            return insets;
         });
+        editor.getViewTreeObserver().addOnGlobalLayoutListener(
+                () -> pushInsets(editor.getRootWindowInsets()));
         applyTextInput(true);
         // A recreated activity or a launch from Recents carries the link it
         // already opened.
@@ -279,6 +278,62 @@ public final class StencilActivity extends NativeActivity {
             forwardReceived(getIntent());
             forwardClick(getIntent());
         }
+    }
+
+    /**
+     * Pushes the insets native code reads (UI thread): the keyboard's
+     * visibility and height, the Back gesture edges, and the system bars'
+     * top and bottom edges (each the greater of the bar's and the display
+     * cutout's on that side). While the window runs under the bars nothing
+     * resizes for the keyboard, so its height travels with the rest for
+     * native code to stop its content above it.
+     */
+    private void pushInsets(WindowInsets insets) {
+        boolean keyboard = insets != null && (Build.VERSION.SDK_INT >= 30
+                ? insets.isVisible(WindowInsets.Type.ime())
+                : insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom());
+        int left = 0;
+        int right = 0;
+        if (insets != null && Build.VERSION.SDK_INT >= 29) {
+            Insets gestures = insets.getSystemGestureInsets();
+            left = gestures.left;
+            right = gestures.right;
+        }
+        int barsTop = 0;
+        int barsBottom = 0;
+        int ime = 0;
+        if (insets != null && Build.VERSION.SDK_INT >= 30) {
+            barsTop = insets.getInsets(
+                    WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
+            barsBottom = insets.getInsets(WindowInsets.Type.navigationBars()
+                    | WindowInsets.Type.displayCutout()).bottom;
+            ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        } else if (insets != null) {
+            barsTop = insets.getSystemWindowInsetTop();
+            barsBottom = insets.getSystemWindowInsetBottom();
+            ime = Math.max(0,
+                    insets.getSystemWindowInsetBottom() - insets.getStableInsetBottom());
+            if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                barsTop = Math.max(barsTop, insets.getDisplayCutout().getSafeInsetTop());
+                barsBottom = Math.max(barsBottom,
+                        insets.getDisplayCutout().getSafeInsetBottom());
+            }
+        }
+        // Native input reads its own copy on every touch down and Back press:
+        // push only changes rather than have it call into Java per event.
+        if (insetsPushed && keyboard == keyboardVisible
+                && left == backGestureLeft && right == backGestureRight
+                && barsTop == statusTop && barsBottom == navBottom && ime == imeBottom) {
+            return;
+        }
+        insetsPushed = true;
+        keyboardVisible = keyboard;
+        backGestureLeft = left;
+        backGestureRight = right;
+        statusTop = barsTop;
+        navBottom = barsBottom;
+        imeBottom = ime;
+        nativeInsets(keyboard, left, right, barsTop, barsBottom, ime);
     }
 
     // NativeActivity hands only onLowMemory to the native side; the levels
@@ -1148,6 +1203,55 @@ public final class StencilActivity extends NativeActivity {
             params.preferredRefreshRate = hz;
             params.preferredDisplayModeId = mode;
             window.setAttributes(params);
+        }
+    }
+
+    /**
+     * Called by native code on the UI thread: runs the window under the system
+     * bars (edge to edge) or stops it short of them, as the app asks (the
+     * phone shell under the status bar, every window under the home
+     * indicator). Under them the bars are transparent with no contrast
+     * scrims, so what the app paints there shows: its top bar's strip, the
+     * panes' foot. Native code keeps its content clear of them from the
+     * insets this activity pushes (see onCreate).
+     */
+    public void setEdgeToEdge(boolean edge) {
+        edgeToEdge(getWindow(), edge);
+        // Redispatch the insets the new fitting reports, so the listener in
+        // onCreate pushes the bars' new values to native code at once.
+        getWindow().getDecorView().requestApplyInsets();
+    }
+
+    /** Whether {@code window} runs under the system bars, as setEdgeToEdge asks. */
+    private static void edgeToEdge(Window window, boolean edge) {
+        View decor = window.getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(!edge);
+        } else {
+            // Before decor-fits existed, the layout flags ran the window
+            // under the bars the same way.
+            @SuppressWarnings("deprecation")
+            int layout = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            int flags = decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(edge ? flags | layout : flags & ~layout);
+        }
+        if (edge) {
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= 29) {
+                window.setStatusBarContrastEnforced(false);
+                window.setNavigationBarContrastEnforced(false);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowManager.LayoutParams params = window.getAttributes();
+                int mode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                if (params.layoutInDisplayCutoutMode != mode) {
+                    params.layoutInDisplayCutoutMode = mode;
+                    window.setAttributes(params);
+                }
+            }
         }
     }
 

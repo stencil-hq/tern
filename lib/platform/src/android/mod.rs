@@ -103,7 +103,10 @@ use android_activity::{
 };
 pub use host::{Host, Proxy};
 pub(crate) use input::MULTI_CLICK;
-use jni::{JavaVM, jni_sig, jni_str, objects::JObject};
+use jni::{
+	JavaVM, jni_sig, jni_str,
+	objects::{JObject, JValue},
+};
 use parking_lot::Mutex;
 
 use crate::{
@@ -302,6 +305,17 @@ pub(crate) struct State {
 	dark:          Cell<bool>,
 	/// Icon contrast last requested for the system bars.
 	light_bars:    Cell<Option<bool>>,
+	/// The app asked the window to run under the status bar, and under the
+	/// home indicator ([`Host::set_under_status_bar`],
+	/// [`Host::set_under_home_indicator`]). Android's decor fits both bars
+	/// or neither, so edge-to-edge follows their conjunction.
+	under_status:  Cell<bool>,
+	under_home:    Cell<bool>,
+	/// Edge-to-edge as last applied to the activity's window.
+	edge:          Cell<bool>,
+	/// The keyboard inset the last measure stopped the content at, so a
+	/// change re-measures though nothing resized.
+	ime_height:    Cell<i32>,
 	/// A frame was requested.
 	frame:         Cell<bool>,
 	/// Display-synchronized, on-demand frame callbacks.
@@ -383,6 +397,10 @@ impl State {
 			scale: Cell::new(1.0),
 			dark: Cell::new(false),
 			light_bars: Cell::new(None),
+			under_status: Cell::new(false),
+			under_home: Cell::new(false),
+			edge: Cell::new(false),
+			ime_height: Cell::new(0),
 			frame: Cell::new(false),
 			frames: frame::Frames::new(),
 			frame_gate: crate::FrameGate::default(),
@@ -468,6 +486,26 @@ impl State {
 		}
 	}
 
+	/// Applies the app's under-the-bars requests to the activity's window:
+	/// Android's decor fits both system bars or neither, so the window runs
+	/// to the screen's edges — its surface and content rect spanning the
+	/// bars, the bars transparent over what the app paints there — only
+	/// while the app asks to run under both (every window under the home
+	/// indicator, the phone shell under the status bar). Short of them, the
+	/// content rect already stops at both, and the bars report insets of 0.
+	fn apply_edge(&self) {
+		let edge = self.under_home.get() && self.under_status.get();
+		if self.edge.replace(edge) == edge {
+			return;
+		}
+		ime::on_ui_thread(&self.activity, "set the window edge to edge", move |env, activity| {
+			env.call_method(activity, jni_str!("setEdgeToEdge"), jni_sig!("(Z)V"), &[JValue::Bool(
+				edge,
+			)])?;
+			Ok(())
+		});
+	}
+
 	/// Only a visible activity with visible content runs animation frames.
 	fn drawable(&self) -> bool {
 		self.visible.get() && self.window.borrow().is_some() && !self.content.get()[2..].contains(&0)
@@ -500,12 +538,23 @@ impl State {
 			&& rect.right <= surface[0] as i32
 			&& rect.bottom <= surface[1] as i32;
 		let content = if valid {
-			[
+			let mut content = [
 				rect.left as u32,
 				rect.top as u32,
 				(rect.right - rect.left) as u32,
 				(rect.bottom - rect.top) as u32,
-			]
+			];
+			// Edge-to-edge the IME resizes no window and no content
+			// rectangle, so stop the content at the keyboard's top
+			// ourselves, as the resize used to; a bottom the rectangle
+			// already stops at is left alone.
+			if ime::keyboard_visible() {
+				let bottom = surface[1].saturating_sub(ime::ime_inset().max(0) as u32);
+				if content[1] + content[3] > bottom {
+					content[3] = bottom.saturating_sub(content[1]);
+				}
+			}
+			content
 		} else {
 			[0, 0, 0, 0]
 		};
@@ -598,6 +647,17 @@ impl Looper {
 		self.release_edge();
 		self.text_input();
 		self.arrivals();
+		// Edge-to-edge the IME resizes nothing, so its inset moving (the
+		// activity woke us for it) is the resize: re-measure so the
+		// content stops above the keyboard, tracking its slide.
+		let ime_height = if ime::keyboard_visible() {
+			ime::ime_inset()
+		} else {
+			0
+		};
+		if self.state.ime_height.replace(ime_height) != ime_height {
+			self.measure(false);
+		}
 		if self.state.ime.memory_short() {
 			self.low_memory();
 		}

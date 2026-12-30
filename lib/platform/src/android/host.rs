@@ -375,20 +375,44 @@ impl Host {
 		});
 	}
 
-	/// No-op: the window stops above the navigation bar.
-	pub const fn set_under_home_indicator(&mut self, _under: bool) {}
-
-	/// Always 0: see [`Self::set_under_home_indicator`].
-	pub const fn home_indicator(&self) -> f64 {
-		0.0
+	/// Lets the window run under the home indicator, down to the screen's
+	/// foot while the keyboard is down. Android's decor fits both bars or
+	/// neither, so this takes effect with [`Self::set_under_status_bar`]'s
+	/// (see `apply_edge`); cheap when unchanged.
+	pub fn set_under_home_indicator(&mut self, under: bool) {
+		self.state.under_home.set(under);
+		self.state.apply_edge();
 	}
 
-	/// No-op: the window starts below the status bar.
-	pub const fn set_under_status_bar(&mut self, _under: bool) {}
+	/// How far the home indicator's area reaches up into the view, in
+	/// points: the navigation bar's bottom inset while the window runs
+	/// under it with the keyboard down, else 0.
+	pub fn home_indicator(&self) -> f64 {
+		if self.state.edge.get() && !super::ime::keyboard_visible() {
+			f64::from(super::ime::system_insets()[1]) / self.state.scale.get()
+		} else {
+			0.0
+		}
+	}
 
-	/// Always 0: see [`Self::set_under_status_bar`].
-	pub const fn status_bar(&self) -> f64 {
-		0.0
+	/// Lets the window run under the status bar, up to the screen's top
+	/// edge. Android's decor fits both bars or neither, so this takes
+	/// effect with [`Self::set_under_home_indicator`]'s (see `apply_edge`);
+	/// cheap when unchanged.
+	pub fn set_under_status_bar(&mut self, under: bool) {
+		self.state.under_status.set(under);
+		self.state.apply_edge();
+	}
+
+	/// How far the status bar's area reaches down into the view, in
+	/// points: its inset (the display cutout's where that reaches further)
+	/// while the window runs under it, else 0.
+	pub fn status_bar(&self) -> f64 {
+		if self.state.edge.get() {
+			f64::from(super::ime::system_insets()[0]) / self.state.scale.get()
+		} else {
+			0.0
+		}
 	}
 
 	/// The first Android clipboard item's coerced text. An empty string is
