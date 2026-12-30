@@ -9,6 +9,7 @@ use std::{
 	os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
 	rc::Rc,
 	sync::Arc,
+	time::Duration,
 };
 
 use parking_lot::Mutex;
@@ -658,8 +659,8 @@ impl Shared {
 		}
 	}
 
-	/// Milliseconds the loop may sleep (`-1`: until something arrives).
-	pub fn timeout(&self) -> i32 {
+	/// How long the loop may sleep (`None`: until something arrives).
+	fn timeout(&self) -> Option<Duration> {
 		let now = now();
 		let mut due = self.seat.repeat.get().map(|r| r.due);
 		for win in self.windows.borrow().iter() {
@@ -667,7 +668,8 @@ impl Shared {
 				due = Some(due.map_or(at, |d: f64| d.min(at)));
 			}
 		}
-		due.map_or(-1, |at| ((at - now) * 1000.0).ceil().clamp(0.0, f64::from(i32::MAX)) as i32)
+		// A day bounds it to what every `timespec` holds.
+		due.map(|at| Duration::from_secs_f64((at - now).clamp(0.0, 86_400.0)))
 	}
 
 	/// Sleeps until the server's connection `conn` is readable, a message
@@ -691,12 +693,24 @@ impl Shared {
 		#[cfg(feature = "webview")]
 		if let Some(glib) = glib {
 			let wait = glib.prepare(&mut fds);
-			if wait >= 0 && (timeout < 0 || wait < timeout) {
-				timeout = wait;
+			if let Ok(wait) = u64::try_from(wait).map(Duration::from_millis) {
+				timeout = Some(timeout.map_or(wait, |timeout| timeout.min(wait)));
 			}
 		}
-		// SAFETY: `fds` holds `fds.len()` initialized entries.
-		let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+		// Frames are due between milliseconds: `poll` would round them up to
+		// the next one.
+		let timeout = timeout.map(|wait| libc::timespec {
+			tv_sec:  wait.as_secs() as _,
+			tv_nsec: wait.subsec_nanos() as _,
+		});
+		let timeout = timeout
+			.as_ref()
+			.map_or(std::ptr::null(), std::ptr::from_ref);
+		// SAFETY: `fds` holds `fds.len()` initialized entries, `timeout` is null
+		// or outlives the call, and a null mask leaves the signals as they are.
+		let ready = unsafe {
+			libc::ppoll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout, std::ptr::null())
+		};
 		Polled {
 			conn: ready > 0 && fds[0].revents != 0,
 			messages: ready > 0 && fds[1].revents != 0,
