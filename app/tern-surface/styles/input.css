@@ -45,7 +45,8 @@
 	.sf-input.readonly {
 		cursor: default;
 	}
-	/* a draft typed while the program's link was lost (kinds/editor.rs `unsent`): not sent yet */
+	/* text the program has yet to take (kinds/editor.rs `show_pending`): a draft typed while its
+	   link was lost, or a prompt sent from a phone and still on its way */
 	:is(.sf-editor, .sf-input).unsent .sf-ed-text {
 		color: var(--t2);
 	}

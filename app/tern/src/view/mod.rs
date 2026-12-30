@@ -1328,6 +1328,7 @@ impl Tern {
 			self.stage.reclaim_terms(&mut self.session);
 		}
 		composer::send_kept(self, pane);
+		composer::hand_over(self, pane);
 		// What a paste does to the composer is the program's to tell.
 		composer::sent(self, pane, tern_surface::EditSent::Other);
 		self.session.paste_into(pane, text, flavors);
@@ -1689,7 +1690,8 @@ fn grid_pages(doc: &Document, root: NodeId) -> bool {
 }
 
 /// `TermPolicy::holds`: the pane's chat agent, starting, is not ready for
-/// `input` ([`composer::hold`]).
+/// `input` ([`composer::hold`]). A Return held for the draft before it sends
+/// that ([`composer::submit_draft`]).
 fn grid_holds(doc: &mut Document, root: NodeId, input: Sending<'_>) -> bool {
 	let Some((id, keys)) = grid_keys(doc, root) else {
 		return false;
@@ -1697,8 +1699,10 @@ fn grid_holds(doc: &mut Document, root: NodeId, input: Sending<'_>) -> bool {
 	if !keys.hold.holds(input) {
 		return false;
 	}
-	if keys.hold == composer::Hold::All {
-		defer(doc, move |app| composer::held(app, id));
+	match keys.hold {
+		composer::Hold::All => defer(doc, move |app| composer::held(app, id)),
+		composer::Hold::Return => defer(doc, move |app| composer::submit_draft(app, id)),
+		composer::Hold::Nothing => {},
 	}
 	true
 }
@@ -1739,11 +1743,19 @@ fn before_grid_send(doc: &mut Document, root: NodeId, input: Sending<'_>) {
 		return;
 	};
 	grid.with(doc, |_, doc, term| {
-		if let Some(term) = term
-			&& let Some(live) = term.screen().surfaces().live()
-			&& let Some(text) = tern_surface::View::take_kept(doc, root, live)
-		{
+		let Some(term) = term else {
+			return;
+		};
+		let Some(live) = term.screen().surfaces().live() else {
+			return;
+		};
+		let kept = tern_surface::View::take_kept(doc, root, live);
+		let draft = tern_surface::View::hand_over_grid(doc, root, live);
+		if let Some(text) = kept {
 			term.write(text.as_bytes());
+		}
+		if let Some(edit) = draft {
+			term.respond(|s| s.surface_event(&edit));
 		}
 	});
 	// The summoned stack and the composer show what was sent themselves.

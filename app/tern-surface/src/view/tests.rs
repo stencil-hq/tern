@@ -18,6 +18,8 @@ struct Keyboard {
 	view:   View,
 	screen: Screen,
 	seq:    u64,
+	/// [`Env::local_drafts`].
+	drafts: bool,
 }
 
 impl Keyboard {
@@ -26,8 +28,8 @@ impl Keyboard {
 		let host = ui.body();
 		let view = View::mount(&mut ui, Hosts { main: host, dock: host, layer: host });
 		let mut screen = Screen::with_config(80, 24, Config { surfaces: true, ..Config::default() });
-		screen.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
-		Self { ui, view, screen, seq: 0 }
+		screen.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\",\"chat\":true}\x1b\\");
+		Self { ui, view, screen, seq: 0, drafts: false }
 	}
 
 	fn surface(&self) -> &Surface {
@@ -47,8 +49,8 @@ impl Keyboard {
 	fn sync(&mut self) {
 		let surfaces = self.screen.surfaces();
 		let surface = surfaces.active_inline().unwrap();
-		let now = self.ui.now;
-		self.view.sync(&mut self.ui, surface, &env(surfaces, now));
+		let env = Env { local_drafts: self.drafts, ..env(surfaces, self.ui.now) };
+		self.view.sync(&mut self.ui, surface, &env);
 		assert!(self.view.crash_why().is_none(), "{:?}", self.view.crash_why());
 	}
 }
@@ -88,6 +90,7 @@ fn env(surfaces: &Surfaces, now: f64) -> Env<'_> {
 		intro: Intro::default(),
 		settings_window: false,
 		native_editing: true,
+		local_drafts: false,
 		markdown_composer: false,
 		plain_links: false,
 		run_code: false,
@@ -411,6 +414,279 @@ fn a_draft_typed_while_the_link_is_lost_is_what_the_program_gets() {
 	pane.frame(json!([composer("abc def ghi", 11)]));
 	assert!(!pane.view.unsent(), "the program shows the draft");
 	assert!(edits(&mut pane).is_empty());
+}
+
+/// A remote chat on a phone, its composer `ed` holding `text`.
+fn phone_chat(text: &str) -> Keyboard {
+	let mut pane = Keyboard::new();
+	pane.drafts = true;
+	pane.screen.feed(
+		b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"t\",\"features\":[\"edit\",\"undo\",\"send\"]}\x1b\\",
+	);
+	pane.frame(json!([
+		["add","dock","s1",null,{"id":"dock","k":"col","c":[
+			{"id":"col","k":"col","p":{"composerPart":"composer"},"c":[
+				{"id":"ed","k":"editor","p":{"text":text,"cursor":text.encode_utf16().count()}}
+			]}
+		]}],
+		["focus","ed"]
+	]));
+	pane
+}
+
+impl Keyboard {
+	/// Types `text` a character at a time, as the host does: each must be the
+	/// editor's, none the program's.
+	fn types(&mut self, text: &str) {
+		for c in text.chars() {
+			let c = c.to_string();
+			assert!(self.view.accepts(&self.ui, EditOp::Insert(&c)), "{c:?} goes to the program");
+			self.view.edit(&mut self.ui, EditOp::Insert(&c)).unwrap();
+			self.sync();
+		}
+	}
+
+	fn command(&mut self, command: EditCommand) {
+		let op = EditOp::Command(command);
+		assert!(self.view.accepts(&self.ui, op), "{command:?} goes to the program");
+		let edited = self.view.edit(&mut self.ui, op).unwrap();
+		assert_eq!(edited.event, None, "{command:?}");
+		self.sync();
+	}
+
+	/// The program's composer shows `text`, its caret at the end.
+	fn shows(&mut self, text: &str) {
+		let cursor = text.encode_utf16().count();
+		self.frame(json!([["set", "ed", {"text": text, "cursor": cursor}]]));
+	}
+
+	/// The composer's text and caret as edited here.
+	fn draft(&self) -> (String, usize) {
+		let draft = self.view.local_draft(&self.ui).unwrap();
+		(draft.text, draft.cursor)
+	}
+
+	/// The `edit` events for the program since the last call: the text each
+	/// puts in place of `len` units.
+	fn edits(&mut self) -> Vec<(String, u64)> {
+		self
+			.view
+			.take()
+			.into_iter()
+			.filter_map(|out| match out {
+				Output::Event(ev) if ev["ev"] == "edit" => Some(edit(&ev)),
+				_ => None,
+			})
+			.collect()
+	}
+}
+
+/// The text `edit` event `ev` puts in, and the length it was measured
+/// against.
+fn edit(ev: &Value) -> (String, u64) {
+	assert_eq!((ev["ev"].as_str(), ev["id"].as_str()), (Some("edit"), Some("ed")));
+	(ev["text"].as_str().unwrap().to_owned(), ev["len"].as_u64().unwrap())
+}
+
+#[test]
+fn a_phone_draft_is_revised_here_and_reaches_the_program_once_when_sent() {
+	let mut pane = phone_chat("");
+	pane.types("fix teh");
+	let moved = pane.view.host_select(&mut pane.ui, 2, 2).unwrap();
+	assert!(moved.event.is_none(), "the host text system moves the caret locally");
+	pane.sync();
+	assert_eq!(pane.draft().1, 2);
+	pane.command(EditCommand::MoveDocEnd { extend: false });
+	pane.command(EditCommand::DeleteBackward);
+	pane.command(EditCommand::DeleteBackward);
+	pane.types("he bug\n한글");
+	pane.command(EditCommand::MoveDocStart { extend: false });
+	pane.command(EditCommand::MoveWordRight { extend: true });
+	pane.types("squash");
+	assert_eq!(pane.draft(), (String::from("squash the bug\n한글"), 6));
+	assert!(pane.edits().is_empty(), "the program hears nothing of the draft");
+	assert!(
+		!pane
+			.ui
+			.has_class(pane.view.st.borrow().nodes["ed"].el, "unsent"),
+		"a draft"
+	);
+
+	// Frames of a streaming answer change nothing.
+	pane.frame(json!([["set", "ed", {"placeholder": "Ask"}]]));
+	pane.ui.now += 10.0 * EXPECT_MS;
+	pane.sync();
+	assert_eq!(pane.draft().0, "squash the bug\n한글");
+
+	pane.view.submit_draft(&mut pane.ui);
+	pane.sync();
+	assert_eq!(pane.edits(), [(String::from("squash the bug\n한글"), 0)]);
+	assert!(pane.view.unsent(), "the Return waits");
+	assert!(
+		pane
+			.ui
+			.has_class(pane.view.st.borrow().nodes["ed"].el, "unsent"),
+		"pending"
+	);
+	// However slow the link is, it neither goes again nor is given up.
+	pane.ui.now += 10.0 * EXPECT_MS;
+	pane.sync();
+	assert!(pane.edits().is_empty() && pane.view.unsent());
+	pane.shows("squash the bug\n한글");
+	assert!(!pane.view.unsent(), "the Return goes");
+	pane.view.sent(&mut pane.ui, EditSent::Submit);
+	pane.sync();
+	assert!(
+		pane
+			.ui
+			.has_class(pane.view.st.borrow().nodes["ed"].el, "unsent"),
+		"still pending"
+	);
+	pane.shows("");
+	assert!(
+		!pane
+			.ui
+			.has_class(pane.view.st.borrow().nodes["ed"].el, "unsent"),
+		"sent"
+	);
+	assert!(pane.edits().is_empty());
+
+	pane.types("next");
+	assert_eq!(pane.draft().0, "next");
+}
+
+#[test]
+fn typing_right_after_a_phone_prompt_was_sent_never_joins_it() {
+	let mut pane = phone_chat("hello");
+	pane.view.sent(&mut pane.ui, EditSent::Submit);
+	assert!(
+		!pane.view.accepts(&pane.ui, EditOp::Insert("n")),
+		"the program still shows the prompt: typing goes to it, after the Return"
+	);
+	pane.view.sent(&mut pane.ui, EditSent::Text("n"));
+	pane.sync();
+	pane.shows("");
+	pane.types("ew");
+	assert_eq!(pane.draft().0, "new");
+	pane.shows("n");
+	assert_eq!(pane.draft().0, "new");
+	pane.view.submit_draft(&mut pane.ui);
+	pane.sync();
+	assert_eq!(pane.edits(), [(String::from("new"), 1)]);
+}
+
+#[test]
+fn a_prompt_the_program_kept_can_be_edited_and_sent_again() {
+	let mut pane = phone_chat("hello");
+	pane.view.sent(&mut pane.ui, EditSent::Submit);
+	pane.frame(json!([["set", "ed", {"placeholder": "Busy"}]]));
+	let el = pane.view.st.borrow().nodes["ed"].el;
+	assert!(pane.ui.has_class(el, "unsent"));
+	let later = pane.ui.now + EXPECT_MS + 2.0;
+	pane.ui.update(later);
+	pane.ui.run_callbacks();
+	pane.sync();
+	assert!(!pane.ui.has_class(el, "unsent"), "it is a draft again");
+	assert_eq!(pane.draft().0, "hello");
+}
+
+#[test]
+fn a_phone_draft_outlives_a_drop_before_and_after_it_is_sent() {
+	let mut pane = phone_chat("");
+	pane.types("one");
+	pane.view.set_offline(true, pane.ui.now);
+	pane.types(" two");
+	pane.view.set_offline(false, pane.ui.now);
+	pane.sync();
+	assert!(pane.edits().is_empty(), "the link coming back does not send it");
+	pane.types(" three");
+
+	pane.view.submit_draft(&mut pane.ui);
+	pane.sync();
+	assert_eq!(pane.edits().len(), 1);
+	pane.view.set_offline(true, pane.ui.now);
+	pane.sync();
+	pane.view.set_offline(false, pane.ui.now);
+	pane.sync();
+	assert_eq!(pane.edits(), [(String::from("one two three"), 0)], "the first may be lost");
+	pane.shows("one two three");
+	assert!(!pane.view.unsent());
+}
+
+#[test]
+fn a_completion_gets_the_phone_draft_one_edit_at_a_time() {
+	let mut pane = phone_chat("");
+	pane.types("see ");
+	assert!(pane.edits().is_empty());
+	pane.types("@src");
+	assert_eq!(pane.edits(), [(String::from("see @"), 0)], "the rest waits for the answer");
+	pane.shows("see @");
+	assert_eq!(pane.edits(), [(String::from("see @src"), 5)]);
+	pane.shows("see @src");
+	assert!(!pane.view.unsent() && pane.edits().is_empty());
+	pane.types(" and");
+	assert!(pane.edits().is_empty(), "the mention is over");
+	assert_eq!(pane.draft().0, "see @src and");
+}
+
+#[test]
+fn a_key_for_the_program_takes_the_phone_draft_along_and_its_answer_wins() {
+	let mut pane = phone_chat("");
+	pane.types("abc");
+	let event = pane.view.hand_over().unwrap();
+	assert_eq!(edit(&event), (String::from("abc"), 0));
+	assert_eq!(pane.view.hand_over(), None, "once");
+	pane.view.sent(&mut pane.ui, EditSent::Other);
+	pane.sync();
+	assert!(
+		!pane.view.accepts(&pane.ui, EditOp::Insert("x")),
+		"what the key leaves is not known here"
+	);
+	// An attachment pasted after it.
+	pane.frame(json!([["set", "ed", {
+		"text": "abc IMG", "cursor": 7, "decor": [{"from": 4, "to": 7, "atom": true}],
+	}]]));
+	assert!(pane.edits().is_empty(), "the program's text is not replaced");
+	assert_eq!(pane.draft().0, "abc IMG");
+	assert!(
+		!pane.view.accepts(&pane.ui, EditOp::Insert("x")),
+		"a text holding an attachment stays the program's"
+	);
+
+	// With an edit on its way, the next is measured against what that leaves.
+	let mut pane = phone_chat("");
+	pane.types("/mo");
+	assert_eq!(pane.edits(), [(String::from("/"), 0)]);
+	assert_eq!(edit(&pane.view.hand_over().unwrap()), (String::from("/mo"), 1));
+}
+
+#[test]
+fn a_phone_draft_undoes_here_and_survives_its_composer_going_away() {
+	let mut pane = phone_chat("kept");
+	pane.types(" one two");
+	pane.command(EditCommand::Undo);
+	assert_eq!(pane.draft().0, "kept one");
+	pane.command(EditCommand::Undo);
+	assert_eq!(pane.draft().0, "kept");
+	assert!(!pane.view.unsent());
+	let further = pane
+		.view
+		.edit(&mut pane.ui, EditOp::Command(EditCommand::Undo));
+	assert_eq!(further.unwrap().event.unwrap()["ev"], "undo", "further back is the program's");
+	pane.types("again");
+	let draft = pane.draft();
+
+	pane.frame(json!([["del", "col"]]));
+	assert!(pane.view.holds_input(), "it is not in the program");
+	pane.frame(json!([
+		["add","col","dock",null,{"id":"col","k":"col","p":{"composerPart":"composer"},"c":[
+			{"id":"ed","k":"editor","p":{"text":"kept","cursor":4}}
+		]}],
+		["focus","ed"]
+	]));
+	pane.sync();
+	assert_eq!(pane.draft(), draft);
+	assert!(pane.edits().is_empty());
 }
 
 #[test]

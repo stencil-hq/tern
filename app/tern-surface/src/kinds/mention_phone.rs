@@ -348,11 +348,16 @@ fn go_up(st: &mut State, ui: &mut UiDoc, back: &Back) {
 	} else {
 		Op::Insert(&back.parent)
 	};
-	let edited = editor::edit(ui, m, &back.editor, op, st.host.hibernated);
+	let drafting = editor::drafting(m);
+	let edited = editor::edit(ui, m, &back.editor, op, st.host.hibernated || drafting);
 	if st.host.hibernated && edited.is_some() {
 		st.editing.local_draft_dirty = true;
 	}
-	events.extend(edited.and_then(|e| e.event));
+	if drafting {
+		editor::drafted(m);
+	} else {
+		events.extend(edited.and_then(|e| e.event));
+	}
 	for ev in events {
 		st.event(ev);
 	}

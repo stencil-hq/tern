@@ -26,7 +26,7 @@
 //!     window_focused: true, phone: false, caption: Caption::default(),
 //!     place: Place::default(), dir: "", tags: Tags::default(), chat_width: ChatWidth::Standard,
 //!     intro: Intro::Shockwave,
-//!     settings_window: false, native_editing: true, markdown_composer: false,
+//!     settings_window: false, native_editing: true, local_drafts: false, markdown_composer: false,
 //!     plain_links: false, run_code: true, native_output: true,
 //!     images: Some(images.clone()), images_version: images.revision(), web: None };
 //! let synced = view.sync(ui, surface, &env);

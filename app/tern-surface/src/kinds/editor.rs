@@ -77,6 +77,14 @@
 //! hide and a finger's release leaves the caret to the host, which, placed
 //! in the text expected, sits after the letters just typed.
 //!
+//! While the program's link is lost, and in a remote chat on a phone all
+//! the time ([`crate::Env::local_drafts`]), what is edited stays here as the
+//! field's draft ([`Unsent`]) and draws in place of the program's text. It
+//! goes to the program whole, as one `edit`: when the user sends it (the
+//! Return follows once the program shows it, [`resend`]), when the program
+//! has to see it (its completions), and ahead of a key or paste that acts on
+//! the program's text ([`hand_over`]).
+//!
 //! An IME composition under way in the focused field ([`compose`]: the
 //! host's input field holds it, keys and the commit still go to the
 //! program) draws at the caret as `span.sf-ed-preedit` (underlined), the
@@ -160,7 +168,8 @@ use xutf::Text as _;
 pub use self::clip::{Copied, CopiedDecor, OMP_RICHTEXT_FLAVOR, OMP_RICHTEXT_MIME};
 use self::markdown::{DrawnMath, Look, Preview};
 use super::editing::{
-	self, EXPECT_MS, Echo, Motion, Op, Plan, Predict, Sel, Sent, Splice, byte_to_utf16, len16,
+	self, EXPECT_MS, Echo, HOLD_MS, Motion, Op, Plan, Predict, Sel, Sent, Splice, byte_to_utf16,
+	len16,
 };
 use crate::{
 	icons,
@@ -544,10 +553,17 @@ struct Ed {
 	/// The text and caret expected once the program reads the input sent
 	/// to it ([`editing::Predict`]).
 	predict:    Predict,
-	/// What the user edited while the program's link was lost
-	/// ([`go_offline`]), drawn in place of the program's text until the
-	/// program shows it ([`resend`]).
+	/// The program's text and caret as last sent.
+	program:    Echo,
+	/// What the user edited here and the program does not have
+	/// ([`go_offline`], [`can_draft`]), drawn in place of the program's text
+	/// until the program shows it ([`resend`]).
 	unsent:     Option<Unsent>,
+	/// Input whose effect on the text only the program knows is on its way.
+	unsure:     Option<Unsure>,
+	/// The user sent the draft and the program has yet to take it
+	/// ([`submitting`]).
+	submitting: bool,
 	/// The text's geometry as last read for the host's text system
 	/// ([`host_text`]); dropped when the text draws anew.
 	geom:       Option<Geom>,
@@ -564,6 +580,8 @@ struct Ed {
 	modal:      bool,
 	/// Prompt composers filter completions on edits, not visual preedit.
 	prompt:     bool,
+	/// This prompt composer keeps edits on the client.
+	local:      bool,
 	/// The native selection, drawn instead of the program's caret and
 	/// anchor; dropped when the text changes.
 	sel:        Option<Sel>,
@@ -608,17 +626,73 @@ struct Ed {
 	key:        Option<LocalKey<'static>>,
 }
 
-/// A draft edited while the program's link was lost ([`Ed::unsent`]).
-#[derive(Clone, Debug)]
+/// A draft kept from the program ([`Ed::unsent`]).
+#[derive(Clone, Debug, Default)]
 struct Unsent {
 	/// Its text and caret (UTF-16).
-	draft: Echo,
-	/// The program's text the last `edit` sending it was measured against,
-	/// and when that went (document ms): over the same connection it goes
-	/// again only once the program's text moved on ([`resend`]). `None` until
-	/// it goes over the current one: losing the link clears it
+	draft:  Echo,
+	/// The last `edit` that sent it: over the same connection it goes again
+	/// only once the program's text moved on ([`resend`]). `None` until it
+	/// goes over the current one: losing the link clears it
 	/// ([`go_offline`]).
-	over:  Option<(String, f64)>,
+	sent:   Option<SentDraft>,
+	/// It went ahead of input that acts on it ([`hand_over`]): it draws until
+	/// the program answers, and whatever that shows then is the text.
+	handed: bool,
+	/// The drafts before this one, oldest first ([`undo_draft`]).
+	undo:   Vec<Echo>,
+}
+
+/// How many steps a draft's undo goes back.
+const UNDO_STEPS: usize = 100;
+
+impl Unsent {
+	/// `draft`, which nothing sent yet.
+	fn new(draft: Echo) -> Self {
+		Self { draft, ..Self::default() }
+	}
+
+	/// The user edited it to `next`: not sent as it is now, though an `edit`
+	/// of the text before may still be on its way ([`Unsent::sent`]).
+	fn edited(&mut self, next: Echo) {
+		if next.text != self.draft.text {
+			let typed = next.cursor == self.draft.cursor + 1
+				&& len16(&next.text) == len16(&self.draft.text) + 1
+				&& !next.text[..utf16_to_byte(&next.text, next.cursor)].ends_with(char::is_whitespace);
+			// Letters join the word they are typed into; its first one, after
+			// any other change, starts a step.
+			if !typed || self.undo.is_empty() {
+				if self.undo.len() == UNDO_STEPS {
+					self.undo.remove(0);
+				}
+				self.undo.push(self.draft.clone());
+			}
+		}
+		self.draft = next;
+	}
+}
+
+/// An `edit` that sent a draft ([`Unsent::sent`]).
+#[derive(Clone, Debug)]
+struct SentDraft {
+	/// The program's text it was measured against.
+	over: String,
+	/// The text it leaves.
+	text: String,
+	/// When it went, or, once handed over, when the program first drew after
+	/// that (document ms).
+	at:   f64,
+}
+
+/// Input of unknown effect on its way to the program ([`Ed::unsure`]): a
+/// draft kept here must not start from a text that input is about to change.
+#[derive(Clone, Debug)]
+struct Unsure {
+	/// The text and caret it acts on.
+	at:    Echo,
+	/// Typing followed it to the program, landing in a text not known here
+	/// until the program shows what is expected.
+	stray: bool,
 }
 
 /// A finger's long press in the focused field ([`hold`]).
@@ -909,6 +983,53 @@ impl Ed {
 			Plan::Caret(at) => Plan::Caret(snap_at(decor, at, bias(at))),
 			plan => plan,
 		})
+	}
+
+	/// Whether the draft is edited here ([`Ed::unsent`]) and not handed over.
+	fn drafting(&self) -> bool {
+		self.unsent.as_ref().is_some_and(|u| !u.handed)
+	}
+
+	/// Native editing expects a new text or caret: it becomes the draft
+	/// ([`Ed::unsent`]), kept from the program.
+	fn keep_draft(&mut self) {
+		let Some(next) = self.predict.newest().cloned() else {
+			return;
+		};
+		self.predict.clear();
+		match &mut self.unsent {
+			Some(u) => {
+				u.handed = false;
+				u.edited(next);
+			},
+			None => {
+				let mut unsent = Unsent::new(self.program.clone());
+				unsent.edited(next);
+				self.unsent = Some(unsent);
+			},
+		}
+	}
+
+	/// `event`, just planned by native editing, for the program; `None` while
+	/// the text is a draft edited here, which keeps the edit.
+	fn outgoing(&mut self, event: Value) -> Option<Value> {
+		if self.drafting() || (self.local && self.can_draft()) {
+			self.keep_draft();
+			return None;
+		}
+		Some(event)
+	}
+
+	fn can_draft(&self) -> bool {
+		!self.modal
+			&& self.secret.is_none()
+			&& !self.ahead.on
+			&& self.ahead.kept.is_empty()
+			&& self.unsure.is_none()
+			&& !self.predict.held()
+			&& !self.decor.iter().any(|d| {
+				d.atom == Some(true) || d.rich_atom.is_some() || d.blob.is_some() || d.plain.is_some()
+			})
 	}
 
 	/// The text and caret native editing works on at `now`: the program's
@@ -1251,10 +1372,22 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		build(cx.ui, m);
 		hook_scroll(cx, node.id(), m);
 	}
+	// A composer drawn anew (a dialog stood in its place) keeps its draft.
+	if pass.first
+		&& prompt
+		&& let Some((_, draft)) = cx
+			.st
+			.editing
+			.parked
+			.take_if(|(id, _)| id.as_str() == node.id())
+	{
+		m.state::<Ed>().unsent = Some(Unsent::new(draft));
+		cx.st.editing.waiting = true;
+	}
 	let ui = &mut *cx.ui;
 	let p = Props(node.props());
-	// Edited while the program's link was lost: the draft draws in place of
-	// the program's text until the program shows it ([`resend`]).
+	// A draft draws in place of the program's text until the program shows
+	// it ([`resend`]).
 	let unsent = m
 		.get::<Ed>()
 		.and_then(|ed| ed.unsent.as_ref())
@@ -1295,7 +1428,6 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	};
 	ui.toggle_class(el, "focused", focused);
 	ui.toggle_class(el, "readonly", readonly);
-	ui.toggle_class(el, "unsent", unsent.is_some());
 	ui.set_attr(el, "role", "textbox");
 	ui.set_attr(el, "aria-multiline", if multi { "true" } else { "false" });
 	if readonly {
@@ -1326,7 +1458,8 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	let anchor = p.count("anchor").filter(|_| unsent.is_none());
 	let len = len16(text);
 	// The program's decorations mark its own text, not a draft's.
-	let decor: Vec<_> = if unsent.is_some() {
+	let differs = unsent.as_ref().is_some_and(|d| d.text != node.text());
+	let decor: Vec<_> = if differs {
 		Vec::new()
 	} else {
 		p.arr("decor")
@@ -1381,11 +1514,33 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	let pending_text = ed.predict.has_splices();
 	// A secret's drawing is not its text, and keys go to the field the
 	// program focuses: input sent to this one went elsewhere.
-	if ed.masked() || !focused {
+	let matched = if ed.masked() || !focused {
 		ed.clear_prediction();
+		false
 	} else {
-		ed.predict.reconcile(text, cursor, ui.now);
+		ed.predict.reconcile(text, cursor, ui.now) && unsent.is_none()
+	};
+	let own = node.text();
+	let own_cursor = utf16_boundary(own, p.count("cursor").unwrap_or(usize::MAX).min(len16(own)));
+	if !ed.program.is(own, own_cursor) {
+		// The input landed: the program shows neither what it did before it
+		// nor what the input acts on.
+		ed.unsure.take_if(|u| !u.stray && !u.at.is(own, own_cursor));
+		own.clone_into(&mut ed.program.text);
+		ed.program.cursor = own_cursor;
 	}
+	if matched {
+		ed.unsure = None;
+	}
+	if edited && unsent.is_none() {
+		ed.submitting = false;
+	}
+	let pending = if cx.env.local_drafts {
+		ed.submitting
+	} else {
+		unsent.is_some()
+	};
+	show_pending(ui, el, pending);
 	if edited {
 		ed.word = None;
 	}
@@ -1411,8 +1566,15 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	ed.anchor = anchor.map(|_| shown_sel.anchor);
 	ed.modal = mode.is_some() || readonly;
 	ed.prompt = prompt;
+	ed.local = cx.st.host.local_drafts
+		&& cx
+			.st
+			.editing
+			.replayable_composers
+			.iter()
+			.any(|id| id == node.id());
 	ed.ghost.clear();
-	if !secret {
+	if !secret && !differs {
 		ed.ghost.push_str(p.str("ghost").unwrap_or_default());
 	}
 	// Atom boundaries can change without changing the styled runs.
@@ -1821,31 +1983,155 @@ pub fn go_offline(m: &mut Mounted, now: f64) -> bool {
 	}
 	let ed = m.state::<Ed>();
 	if let Some(unsent) = &mut ed.unsent {
-		unsent.over = None;
+		unsent.sent = None;
+		unsent.handed = false;
 		return false;
 	}
-	if ed.masked() || ed.predict.expired(now) {
+	// Whether the prompt just sent reached the program is the program's to
+	// tell once the link is back: nothing here may replace it.
+	if ed.masked() || ed.submitting || ed.predict.expired(now) {
 		return false;
 	}
 	let Some(draft) = ed.predict.newest().cloned() else {
 		return false;
 	};
 	ed.predict.clear();
-	ed.unsent = Some(Unsent { draft, over: None });
+	ed.unsent = Some(Unsent::new(draft));
 	true
 }
 
 /// Native editing just applied an edit to editor `m` here ([`edit`] with
-/// `local`), as its program's link is lost or what was typed meanwhile has
-/// yet to reach it: the text and caret it now expects are the draft, sent
-/// again from scratch ([`resend`]).
+/// `local`), which its program is not to get yet: the text and caret it now
+/// expects are the draft ([`resend`]).
 pub fn drafted(m: &mut Mounted) {
+	m.state::<Ed>().keep_draft();
+}
+
+/// Whether editor `m` may start a draft of its own, kept from the program
+/// until it is sent ([`crate::Env::local_drafts`]).
+///
+/// Not while the program edits modally or keeps typing for itself, nor while
+/// input of unknown effect is on its way ([`Unsure`]). A text holding what
+/// only the program can edit around (attachments, atoms) stays the
+/// program's too: replacing it whole would drop them.
+pub fn can_draft(m: &Mounted) -> bool {
+	m.get::<Ed>().is_some_and(Ed::can_draft)
+}
+
+/// Whether editor `m` keeps a draft edited here ([`unsent`]) that did not go
+/// ahead of other input ([`hand_over`]).
+pub fn drafting(m: &Mounted) -> bool {
+	m.get::<Ed>().is_some_and(Ed::drafting)
+}
+
+/// Whether editor `m`'s draft went ahead of other input and waits for the
+/// program's answer ([`hand_over`]).
+pub fn handed(m: &Mounted) -> bool {
+	unsent(m) && !drafting(m)
+}
+
+/// Whether the draft of editor `m` has a completion under way at its caret
+/// (a command's name and arguments, a mention), which its program draws the
+/// list of and so has to see.
+pub fn completes(m: &Mounted) -> bool {
+	m.get::<Ed>()
+		.and_then(|ed| ed.unsent.as_ref())
+		.is_some_and(|Unsent { draft, .. }| {
+			draft.text.starts_with('/')
+				|| live_completion(&draft.text[..utf16_to_byte(&draft.text, draft.cursor)], None)
+		})
+}
+
+/// Whether editor `m`'s program (its text `program`) already shows all of
+/// its draft, the caret included.
+pub fn draft_shown(m: &Mounted, program: &str) -> bool {
+	m.get::<Ed>().is_some_and(|ed| {
+		ed.unsent
+			.as_ref()
+			.is_some_and(|u| u.draft.is(program, ed.program.cursor))
+	})
+}
+
+/// Editor `m`'s draft, taken as its element goes, for the element that
+/// stands for the same field next ([`crate::view::Editing::parked`]). `None`
+/// without one of its own.
+pub fn take_draft(m: &mut Mounted) -> Option<Echo> {
+	if !drafting(m) {
+		return None;
+	}
+	m.state::<Ed>().unsent.take().map(|u| u.draft)
+}
+
+/// Undoes the last step of editor `m`'s draft, back to the text it started
+/// from; false when it keeps none or that is where it is.
+pub fn undo_draft(m: &mut Mounted) -> bool {
+	if !drafting(m) {
+		return false;
+	}
 	let ed = m.state::<Ed>();
-	let Some(draft) = ed.predict.newest().cloned() else {
-		return;
+	let Some(unsent) = &mut ed.unsent else {
+		return false;
 	};
-	ed.predict.clear();
-	ed.unsent = Some(Unsent { draft, over: None });
+	let Some(before) = unsent.undo.pop() else {
+		return false;
+	};
+	unsent.draft = before;
+	ed.sel = None;
+	ed.goal = None;
+	ed.submitting = false;
+	true
+}
+
+/// The user sent editor `m`'s text, which its program has yet to take: it
+/// draws as pending (`.unsent`, `aria-busy`) until the text moves on.
+pub fn submitting(ui: &mut Document, m: &mut Mounted) {
+	m.state::<Ed>().submitting = true;
+	show_pending(ui, m.el, true);
+}
+
+/// Whether this editor is waiting for the program to take its prompt.
+pub fn submission_pending(m: &Mounted) -> bool {
+	m.get::<Ed>().is_some_and(|ed| ed.submitting)
+}
+
+/// Marks editor `el` as holding text its program has yet to take.
+fn show_pending(ui: &mut Document, el: NodeId, pending: bool) {
+	ui.toggle_class(el, "unsent", pending);
+	if pending {
+		ui.set_attr(el, "aria-busy", "true");
+	} else {
+		ui.remove_attr(el, "aria-busy");
+	}
+}
+
+/// Gives the program the draft before a key or control that acts on it.
+/// `flying` means an earlier edit is on its way and supplies the base text.
+pub fn hand_over(m: &mut Mounted, id: &str, flying: bool) -> Option<Value> {
+	if !drafting(m) {
+		return None;
+	}
+	let ed = m.state::<Ed>();
+	let unsent = ed.unsent.as_mut()?;
+	let program = &ed.program.text;
+	let on_its_way = unsent
+		.sent
+		.as_ref()
+		.filter(|s| flying && s.over == *program)
+		.map(|s| s.text.as_str());
+	let base = on_its_way.unwrap_or(program);
+	let Echo { text, cursor } = &unsent.draft;
+	let cursor = (*cursor).min(len16(text));
+	let event = if base != text {
+		Some(edit_event(id, base, (0, len16(base)), text, cursor))
+	} else if on_its_way.is_none() {
+		Some(edit_event(id, base, (cursor, cursor), "", cursor))
+	} else {
+		None
+	};
+	ed.unsure = Some(Unsure { at: unsent.draft.clone(), stray: false });
+	unsent.sent = Some(SentDraft { over: program.clone(), text: text.clone(), at: f64::INFINITY });
+	unsent.handed = true;
+	event
 }
 
 /// Whether editor `m` keeps a draft its program has not shown yet
@@ -1873,7 +2159,11 @@ pub fn holds_input(m: &Mounted) -> bool {
 /// after the program kept showing what the last one was measured against
 /// (it took the draft its own way, or would not take it): `None` then, as
 /// while nothing is to send.
-pub fn resend(m: &mut Mounted, id: &str, program: &str, now: f64) -> Option<Value> {
+///
+/// With `patient` ([`crate::Env::local_drafts`]), a timeout never confirms
+/// an edit: that could send a different prompt. A draft handed over
+/// ([`hand_over`]) settles with the program's first answer.
+pub fn resend(m: &mut Mounted, id: &str, program: &str, now: f64, patient: bool) -> Option<Value> {
 	if !unsent(m) {
 		return None;
 	}
@@ -1883,18 +2173,27 @@ pub fn resend(m: &mut Mounted, id: &str, program: &str, now: f64) -> Option<Valu
 		ed.unsent = None;
 		return None;
 	}
-	if let Some((over, at)) = &unsent.over
-		&& over == program
-	{
-		if now - at > EXPECT_MS {
-			ed.unsent = None;
+	if let Some(sent) = &unsent.sent {
+		if sent.over == program {
+			let settles = if unsent.handed {
+				now - sent.at > HOLD_MS
+			} else {
+				now - sent.at > EXPECT_MS && !patient
+			};
+			if settles {
+				ed.unsent = None;
+			}
+			return None;
 		}
-		return None;
+		if unsent.handed {
+			ed.unsent = None;
+			return None;
+		}
 	}
-	unsent.over = Some((program.to_owned(), now));
-	let len = len16(program);
-	let cursor = unsent.draft.cursor.min(len16(&unsent.draft.text));
-	Some(edit_event(id, program, (0, len), &unsent.draft.text, cursor))
+	let Echo { text, cursor } = &unsent.draft;
+	unsent.sent = Some(SentDraft { over: program.to_owned(), text: text.clone(), at: now });
+	let cursor = (*cursor).min(len16(text));
+	Some(edit_event(id, program, (0, len16(program)), text, cursor))
 }
 
 /// The host wrote `sent` to editor `m`'s program at its caret; whether the
@@ -1904,8 +2203,10 @@ pub fn resend(m: &mut Mounted, id: &str, program: &str, now: f64) -> Option<Valu
 /// ([`editing::Predict`]), and the typing expected draws at the caret at
 /// once ([`Ed::expected_typing`]). A key of unknown effect leaves it drawn
 /// until the program answers ([`editing::Predict::hold`]); one that sends
-/// the text drops it.
-pub fn sent(ui: &mut Document, m: &mut Mounted, sent: Sent<'_>) -> bool {
+/// the text drops it. With `drafts` ([`crate::Env::local_drafts`]) an empty
+/// field is expected after that one, so what is typed next never joins the
+/// text just sent.
+pub fn sent(ui: &mut Document, m: &mut Mounted, sent: Sent<'_>, drafts: bool) -> bool {
 	if m.get::<Ed>().is_none() {
 		return false;
 	}
@@ -1915,6 +2216,14 @@ pub fn sent(ui: &mut Document, m: &mut Mounted, sent: Sent<'_>) -> bool {
 	let Some(at) = ed.echo(now) else {
 		return false;
 	};
+	match (sent, &mut ed.unsure) {
+		(Sent::Text(_) | Sent::Backspace, Some(unsure)) => unsure.stray = true,
+		(Sent::Text(_) | Sent::Backspace, None) => {},
+		(Sent::Submit | Sent::Other, Some(_)) if ed.unsent.is_some() => {},
+		(Sent::Submit | Sent::Other, unsure) => {
+			*unsure = Some(Unsure { at: at.clone(), stray: false });
+		},
+	}
 	match sent {
 		Sent::Text(typed) if !typed.is_empty() && !typed.contains(char::is_control) => {
 			ed.expect_edit(at.typed(typed), at.cursor, at.cursor, len16(typed));
@@ -1927,6 +2236,12 @@ pub fn sent(ui: &mut Document, m: &mut Mounted, sent: Sent<'_>) -> bool {
 			}
 		},
 		Sent::Other => ed.predict.hold(),
+		Sent::Submit if drafts && ed.unsent.is_none() && !at.text.is_empty() => {
+			ed.clear_prediction();
+			ed.sel = None;
+			ed.expect_edit(Echo::default(), 0, len16(&at.text), 0);
+			submitting(ui, m);
+		},
 		Sent::Text(_) | Sent::Submit => ed.clear_prediction(),
 	}
 	redraw_ahead(ui, m)
@@ -1937,7 +2252,15 @@ pub fn sent(ui: &mut Document, m: &mut Mounted, sent: Sent<'_>) -> bool {
 /// host then runs [`lapse`] once it may be over, as no frame may follow.
 pub fn heard(m: &mut Mounted, now: f64) -> Option<f64> {
 	m.get::<Ed>()?;
-	m.state::<Ed>().predict.heard(now)
+	let ed = m.state::<Ed>();
+	if let Some(Unsent { handed: true, sent: Some(sent), .. }) = &mut ed.unsent {
+		if sent.at.is_finite() {
+			return None;
+		}
+		sent.at = now;
+		return Some(HOLD_MS);
+	}
+	ed.predict.heard(now)
 }
 
 /// Drops what editor `m` expects once its wait is over without a match
@@ -1947,9 +2270,18 @@ pub fn lapse(ui: &mut Document, m: &mut Mounted) -> bool {
 	if m.get::<Ed>().is_none() {
 		return false;
 	}
+	// The next sync lets a draft handed over go ([`resend`]).
+	if handed(m) {
+		return true;
+	}
 	let el = m.el;
 	let ed = m.state::<Ed>();
 	let selected = ed.sel.is_some();
+	if ed.submitting && ed.unsent.is_none() && ed.predict.expired(ui.now) {
+		// The program kept the text: it is the user's to edit and send again.
+		ed.submitting = false;
+		show_pending(ui, el, false);
+	}
 	ed.expire_prediction(ui.now);
 	if selected && ed.sel.is_none() {
 		ed.reselect(ui, el);
@@ -1999,8 +2331,9 @@ pub fn select(
 		ed.sel = None;
 		if focus != cursor {
 			ed.cursor = ed.shown_caret(focus, now);
-			out.event = Some(edit_event(id, &text, (focus, focus), "", focus));
+			let event = edit_event(id, &text, (focus, focus), "", focus);
 			ed.expect(Echo { text, cursor: focus }, None);
+			out.event = ed.outgoing(event);
 		}
 	} else {
 		ed.sel = Some(Sel { anchor, head: focus });
@@ -2365,14 +2698,15 @@ fn editable<'m>(ui: &Document, m: &'m Mounted) -> Option<(&'m str, usize)> {
 
 /// The `edit` event putting `with` in editor `m` (node `id`) in place of all
 /// its text, the caret at `cursor` (UTF-16 into `with`), and expects the
-/// program to show it. `None` where [`content`] is.
+/// program to show it; no event while the text is a draft edited here, which
+/// takes it. `None` where [`content`] is.
 pub fn rewrite(
 	ui: &mut Document,
 	m: &mut Mounted,
 	id: &str,
 	with: &str,
 	cursor: usize,
-) -> Option<Value> {
+) -> Option<Edited> {
 	let el = m.el;
 	let (text, _) = content(ui, m)?;
 	let now = ui.now;
@@ -2384,8 +2718,9 @@ pub fn rewrite(
 	let len = len16(&text);
 	let event = edit_event(id, &text, (0, len), with, cursor);
 	ed.expect_edit(Echo { text: with.to_owned(), cursor }, 0, len, len16(with));
+	let event = ed.outgoing(event);
 	ed.reselect(ui, el);
-	Some(event)
+	Some(Edited { event, ..Edited::default() })
 }
 
 /// Whether editor `m`'s text takes more than one line as last laid out: a
@@ -2586,7 +2921,7 @@ fn place(ed: &mut Ed, id: &str, shown: usize, now: f64) -> Option<Value> {
 	}
 	let event = edit_event(id, &text, (at, at), "", at);
 	ed.expect(Echo { text, cursor: at }, None);
-	Some(event)
+	ed.outgoing(event)
 }
 
 /// The pointer moved over editor `id`: a finger holding it drags the caret

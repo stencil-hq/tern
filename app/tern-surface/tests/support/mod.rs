@@ -353,6 +353,7 @@ impl Pane {
 			intro:             Intro::default(),
 			settings_window:   self.window_settings,
 			native_editing:    true,
+			local_drafts:      false,
 			markdown_composer: self.markdown,
 			plain_links:       self.plain,
 			run_code:          self.run,

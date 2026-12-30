@@ -38,6 +38,10 @@ versions (`src/changelog.rs`).
 - Each tab remembers its own Files pane width
 - Relayout on close also evens out the blocks left behind when one is parked or moved to another tab, session or window
 
+#### iOS & Android
+
+- In a remote chat, your prompt stays on the phone while you write it and goes to the host once, when you send it, so a slow or dropped connection no longer gets in the way
+
 #### Carly
 
 - Her voice follows your preferences in `USER.md`, talks about one task at a time, and passes on your yes or no instead of answering for you

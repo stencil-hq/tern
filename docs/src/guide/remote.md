@@ -173,6 +173,11 @@ app; `tern remote pair` prints one in a terminal. See
 [Tern on iPhone, iPad and Android](../guides/mobile.md) for getting
 the app, pairing and adding hosts by address.
 
+A prompt you write in a chat stays on the phone, so a slow or dropped
+connection doesn't hold up typing. When you tap Send, the prompt is dimmed
+while it waits for the host. A brief disconnect doesn't erase the draft, and
+reconnecting alone doesn't submit it.
+
 A paired computer reaches the phone while the app is closed: an agent that
 starts waiting for you sends a notification, and while agents work a Live
 Activity (iOS) or an ongoing notification (Android) shows what they do.

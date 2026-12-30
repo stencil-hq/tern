@@ -1987,6 +1987,7 @@ pub(super) fn run(app: &mut Tern, action: Action) {
 					app.stage.reclaim_terms(&mut app.session);
 				}
 				super::composer::send_kept(app, id);
+				super::composer::hand_over(app, id);
 				super::composer::sent(app, id, tern_surface::EditSent::Other);
 				super::broadcast::type_bytes(app, id, &bytes);
 				tabbar::typed(app);

@@ -261,6 +261,8 @@ impl View {
 		st.host.features = features;
 		st.host.native_edit = env.native_editing && st.host.features.edit;
 		st.host.hibernated = hibernated;
+		st.host.local_drafts =
+			env.local_drafts && surface.chat() && st.host.native_edit && !hibernated;
 		st.host.plain_links = env.plain_links;
 		// A device-mode change (desktop ↔ phone) redraws every phone-dependent
 		// kind: their render reads `cx.env.phone`, and only the full `force`

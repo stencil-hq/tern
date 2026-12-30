@@ -836,9 +836,11 @@ pub(super) fn paste_pane(app: &mut Tern, pane: u64, mut data: stencil_window::Cl
 		super::files::drag::paths_text(app, pane, &data.files)
 	};
 	if data.files.is_empty() && super::composer::focused_grid(app) == Some(pane) {
-		let sleeping = app.session.pane(pane).is_some_and(|p| p.hibernated);
+		// Its text stays here: asleep, or a draft not sent yet.
+		let local =
+			app.session.pane(pane).is_some_and(|p| p.hibernated) || super::composer::drafts(app);
 		let plain = data.html.is_none() && data.image.is_none() && data.custom.is_empty();
-		if sleeping && plain {
+		if local && plain {
 			if let Some(text) = &text
 				&& super::composer::insert(app, text)
 			{

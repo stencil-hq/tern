@@ -6360,7 +6360,7 @@ fn a_redraft_replaces_the_whole_draft_and_places_the_caret() {
 	let at = text.find("here").expect("in the text");
 	let ev = pane.view.redraft(&mut pane.app.ui, &draft.node, text, at);
 	assert_eq!(
-		ev,
+		ev.and_then(|edited| edited.event),
 		Some(json!({
 			"ev": "edit", "id": "ed", "from": 0, "to": 10, "text": text, "cursor": 11, "len": 10,
 			"sf": "s1",
@@ -9793,6 +9793,7 @@ fn sync_data_cold(pane: &mut Pane) {
 		intro:             Intro::default(),
 		settings_window:   false,
 		native_editing:    true,
+		local_drafts:      false,
 		markdown_composer: false,
 		plain_links:       false,
 		run_code:          false,

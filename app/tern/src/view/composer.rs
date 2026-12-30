@@ -92,6 +92,14 @@
 //! only the program knows the effect of leaves it drawn until the program
 //! answers; Return, which sends it, does not.
 //!
+//! A remote chat on a phone keeps its prompt here while it is written
+//! ([`tern_surface::Env::local_drafts`]): typing, pastes, deletes, moves,
+//! undo and line breaks never wait for the host nor reach it. A Return or
+//! Send gives the program the whole draft ([`submit_draft`]) and follows once
+//! the program shows it ([`hold`]). Any other key, paste or control for the
+//! program takes the draft along ahead of it ([`hand_over`]). A `/` command
+//! or an `@` mention is synced for the program to complete.
+//!
 //! A hibernated pane's composer ([`Pane::hibernated`]) edits here with no
 //! program at all: typing, pastes, deletes, moves and undo apply to its
 //! draft at once ([`tern_surface::View::edit`]), which its screen keeps
@@ -276,6 +284,11 @@ pub(super) struct Keys {
 	/// Its pane sleeps ([`Pane::hibernated`]) and its draft edits here: a
 	/// Return is the composer's ([`sleeping_return`]).
 	sleeps:   bool,
+	/// Its draft stays here until it is sent ([`drafts`]): a line break is
+	/// the composer's.
+	drafts:   bool,
+	/// A prompt already waits for the host; don't submit it again.
+	pending:  bool,
 }
 
 impl Keys {
@@ -283,8 +296,18 @@ impl Keys {
 	pub(super) fn of(app: &Tern) -> Self {
 		use EditCommand as E;
 		let keyboard = app.session.settings.keyboard();
-		let Some(id) = focused_grid(app) else {
-			return Self { keyboard, takes: Vec::new(), pastes: false, inserts: false, sleeps: false };
+		// What follows a prompt on its way waits behind it, in the grid.
+		let pending = submission_pending(app);
+		let Some(id) = focused_grid(app).filter(|&id| !sending_draft(app, id)) else {
+			return Self {
+				keyboard,
+				takes: Vec::new(),
+				pastes: false,
+				inserts: false,
+				sleeps: false,
+				drafts: false,
+				pending,
+			};
 		};
 		// Paste follows typing ([`applies`]), below.
 		let edits = [
@@ -314,17 +337,28 @@ impl Keys {
 		if inserts || pastes {
 			takes.push(E::Paste);
 		}
-		Self { keyboard, takes, pastes, inserts, sleeps: inserts && sleeping(app, id) }
+		Self {
+			keyboard,
+			takes,
+			pastes,
+			inserts,
+			sleeps: inserts && sleeping(app, id),
+			drafts: view.is_some_and(tern_surface::View::drafts),
+			pending,
+		}
 	}
 
 	/// Whether the focused composer takes `press` from the program, as it
 	/// stood: its editing commands that apply, ⌃V for a program that
-	/// reads pastes itself, and a sleeping pane's Return.
+	/// reads pastes itself, a sleeping pane's Return, and the line breaks of
+	/// a draft that stays here.
 	pub(super) fn takes(&self, press: &KeyPress) -> bool {
 		((press_command(self.keyboard, press).is_some_and(|c| self.takes.contains(&c))
 			|| (apple_paste(self.keyboard, press) && self.pastes))
 			&& !super::keys::unbound(press))
 			|| (self.sleeps && is_return(press))
+			|| (self.drafts && breaks_line(press))
+			|| (self.pending && send_key(press))
 	}
 
 	/// Whether typed text goes over its selection ([`insert`]).
@@ -391,6 +425,12 @@ pub fn key(app: &mut Tern, press: &KeyPress) -> bool {
 	if let Some(taken) = sleeping_return(app, press) {
 		return taken;
 	}
+	if send_key(press) && submission_pending(app) {
+		return true;
+	}
+	if breaks_line(press) && drafts(app) {
+		return apply(app, EditOp::Insert("\n"));
+	}
 	let keyboard = app.session.settings.keyboard();
 	match press_command(keyboard, press) {
 		Some(command) => run(app, command),
@@ -440,6 +480,62 @@ const fn is_return(press: &KeyPress) -> bool {
 	matches!(press.key, Key::Enter) && !press.mods.primary && !press.mods.secondary
 }
 
+/// Whether `press` is a Return that breaks the line (⇧ or ⌥).
+const fn breaks_line(press: &KeyPress) -> bool {
+	is_return(press) && (press.mods.shift || press.mods.alt)
+}
+
+/// Whether a hardware key requests the same submission as Send.
+fn send_key(press: &KeyPress) -> bool {
+	press.key == Key::Enter && press.mods == Modifiers::default()
+}
+
+fn submission_pending(app: &Tern) -> bool {
+	focused_grid(app)
+		.and_then(|id| app.stage.surfaces(id))
+		.is_some_and(super::surface::Views::submission_pending)
+}
+
+/// Whether the focused composer's draft stays here until it is sent
+/// ([`tern_surface::View::drafts`]).
+pub(super) fn drafts(app: &Tern) -> bool {
+	focused_view(app).is_some_and(tern_surface::View::drafts)
+}
+
+/// Whether pane `id`'s grid holds a Return until the program shows the draft
+/// it sends ([`Hold::Return`]).
+fn sending_draft(app: &Tern, id: u64) -> bool {
+	app.stage
+		.grid(&app.ui, id)
+		.is_some_and(stencil_termview::Grid::holds)
+		&& app
+			.stage
+			.surfaces(id)
+			.is_some_and(super::surface::Views::unsent)
+}
+
+/// A Return held in pane `id` sends its draft ([`hold`]): the draft kept here
+/// goes to the program ([`tern_surface::View::submit_draft`]).
+pub(super) fn submit_draft(app: &mut Tern, id: u64) {
+	let Some(views) = app.stage.surfaces_only_mut(id) else {
+		return;
+	};
+	views.submit_draft(&mut app.ui);
+	super::keys::publish(app);
+	app.render();
+}
+
+/// Gives pane `id`'s program the draft kept here, ahead of input that acts on
+/// it ([`tern_surface::View::hand_over`]).
+pub(super) fn hand_over(app: &mut Tern, id: u64) {
+	let Some(term) = app.session.term_or_mirror_mut(id) else {
+		return;
+	};
+	if let Some(views) = app.stage.surfaces_only_mut(id) {
+		views.hand_over(term);
+	}
+}
+
 /// A Return in a sleeping pane's composer ([`Keys::takes`]): a bare one
 /// keeps the draft and wakes the pane, which sends it once its program runs
 /// in order with other submissions; ⇧ or ⌥ breaks the line here. `None`
@@ -452,7 +548,7 @@ fn sleeping_return(app: &mut Tern, press: &KeyPress) -> Option<bool> {
 	if !accepts(app, EditOp::Insert("")) {
 		return None;
 	}
-	if press.mods.shift || press.mods.alt {
+	if breaks_line(press) {
 		return Some(apply(app, EditOp::Insert("\n")));
 	}
 	let pane = app.session.pane_mut(id)?;
@@ -717,8 +813,8 @@ pub(super) fn send_kept(app: &mut Tern, id: u64) {
 /// typing held while it starts makes it hold Returns until it takes them
 /// ([`held`]).
 pub(super) fn hold(app: &mut Tern, id: u64) -> Hold {
-	// A draft typed while the link to its host was lost goes first: a Return
-	// sends it only once the program shows it ([`tern_surface::View::unsent`]).
+	// A draft kept here goes first: a Return sends it only once the program
+	// shows it ([`tern_surface::View::unsent`]).
 	if app
 		.stage
 		.surfaces(id)

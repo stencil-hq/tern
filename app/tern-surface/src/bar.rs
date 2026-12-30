@@ -960,6 +960,7 @@ mod tests {
 				intro:             crate::view::Intro::default(),
 				settings_window:   false,
 				native_editing:    true,
+				local_drafts:      false,
 				markdown_composer: false,
 				plain_links:       false,
 				run_code:          false,

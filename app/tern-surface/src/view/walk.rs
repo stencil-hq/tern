@@ -542,6 +542,11 @@ fn drop_mounted(
 	}
 	st.walk.ghosting = outer;
 	st.walk.removing = removing;
+	if m.kind == Kind::Editor
+		&& let Some(draft) = kinds::editor::take_draft(&mut m)
+	{
+		st.editing.parked = Some((id.to_owned(), draft));
+	}
 	kinds::unmount(ui, st, doc.get(id).map(|_| id), &mut m);
 	st.clocks.timers.remove(id);
 	st.clocks.formats.remove(id);

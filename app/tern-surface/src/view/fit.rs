@@ -66,9 +66,21 @@ pub(super) fn refocus(cx: &mut Cx<'_>) -> bool {
 	true
 }
 
-/// Sends the program, once its link is back, the drafts its editors kept
-/// while it was lost ([`View::set_offline`], [`kinds::editor::resend`]),
-/// and has those it now shows draw its text again.
+/// A local draft reaches the program on Send or for live completion.
+fn draft_due(cx: &Cx<'_>, m: &Mounted) -> bool {
+	let st = &*cx.st;
+	!st.host.local_drafts
+		|| st.editing.submitting
+		|| kinds::editor::handed(m)
+		|| kinds::editor::completes(m)
+		|| list_at_caret(cx.ui, st)
+}
+
+/// Sends the program the drafts its editors keep that are due
+/// ([`draft_due`]), once its link is back if that was lost
+/// ([`View::set_offline`]), one `edit` at a time
+/// ([`kinds::editor::resend`]), and has those it now shows draw its text
+/// again.
 pub(super) fn send_unsent(cx: &mut Cx<'_>) {
 	if cx.st.host.offline {
 		return;
@@ -84,24 +96,35 @@ pub(super) fn send_unsent(cx: &mut Cx<'_>) {
 		);
 	}
 	let now = cx.env.now;
+	let patient = cx.st.host.local_drafts;
+	let mut waiting = false;
 	for id in fields {
 		let Some(program) = cx.doc().get(&id).map(Node::text) else {
 			continue;
 		};
+		if cx
+			.st
+			.nodes
+			.get(&id)
+			.is_some_and(|m| !draft_due(cx, m) && !kinds::editor::draft_shown(m, program))
+		{
+			continue;
+		}
 		let Some(m) = cx.st.nodes.get_mut(&id) else {
 			continue;
 		};
-		if let Some(Value::Object(mut event)) = kinds::editor::resend(m, &id, program, now) {
+		if let Some(Value::Object(mut event)) = kinds::editor::resend(m, &id, program, now, patient) {
 			event.insert("sf".into(), Value::String(cx.st.sf.clone()));
 			cx.st.out.push(Output::Event(Value::Object(event)));
 		}
-		if !kinds::editor::unsent(m) {
+		if kinds::editor::unsent(m) {
+			waiting = true;
+		} else {
 			cx.st.editing.redraw.push(id);
 		}
 	}
-	cx.st.editing.waiting = [Kind::Editor, Kind::Input]
-		.into_iter()
-		.any(|kind| cx.st.nodes.of_kind(kind).any(kinds::editor::unsent));
+	cx.st.editing.waiting = waiting;
+	cx.st.editing.submitting &= waiting;
 }
 
 /// Draws again the editors whose drawing changed here since the last sync

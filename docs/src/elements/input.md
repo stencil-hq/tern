@@ -177,6 +177,20 @@ with `""`. While Tern's selection shows, typing, deleting and cut replace it
 with one `edit`. Everything else still reaches `key`: typing, ⌫ and ⌦ with
 no selection, ↑ on the first line and ↓ on the last, Enter, Tab and Escape.
 
+In a chat on a remote host, the phone app keeps what is typed into the prompt
+composer (an `editor` in a column with `composerPart = "composer"`) on the
+phone and sends it as one `edit` replacing the whole text. It goes:
+
+- when the user sends the prompt; Enter, or the click on your Send button,
+  follows once your frame shows that text;
+- ahead of any other key or paste for your `key` handler, or click on a control;
+- while a `/` command or an `@`, `^` or `#` token is typed, one `edit` per
+  answer of yours, so you can offer completions.
+
+So treat an `edit` as a draft, never as a submission. While the text holds a
+`decor` range with `atom`, `richAtom`, `blob` or `plain`, typing goes to `key`
+as usual.
+
 Copy and cut put the selected text on the clipboard as drawn. A `decor`
 range with a `blob` inside the selection also goes on it as that image: the
 clipboard's HTML holds the text with the image in place of the range (a

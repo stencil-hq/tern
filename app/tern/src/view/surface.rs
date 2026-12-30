@@ -100,7 +100,10 @@ use super::{Tern, fixture::Fixture, lightbox, menus, runs, surface_media};
 #[cfg(native)]
 use crate::session::Pane;
 use crate::{
-	session::place::Place,
+	session::{
+		hosts::{LOCAL, host_of},
+		place::Place,
+	},
 	settings::{DiffLayout, random_intro},
 	view::notebook::output::Images,
 };
@@ -423,7 +426,7 @@ impl Cx {
 	fn route(&self, pane: u64) -> Option<&stencil_webview::WebAddresses> {
 		#[cfg(native)]
 		{
-			let host = crate::session::hosts::host_of(pane);
+			let host = host_of(pane);
 			self.routes.hosts.get(&host)?.addresses.as_ref()
 		}
 		#[cfg(not(native))]
@@ -900,6 +903,18 @@ fn sends(surfaces: &stencil_term::Surfaces, key: SurfaceId, event: &Value) -> bo
 			.is_some_and(|node| node.role() == Some("omp.composer.send"))
 }
 
+/// Whether `event` of surface `key` acts on a control of its prompt
+/// composer.
+fn in_composer(surfaces: &stencil_term::Surfaces, key: SurfaceId, event: &Value) -> bool {
+	surfaces.get(key).is_some_and(|s| {
+		event
+			.get("id")
+			.and_then(Value::as_str)
+			.and_then(|id| s.doc().get(id))
+			.is_some_and(|target| part::in_prompt_composer(s.doc(), target))
+	})
+}
+
 /// The ask of a media output of surface `key` of pane `pane`
 /// ([`Output::Media`], [`Output::Unmedia`]); `None` for any other output.
 fn media_ask(pane: u64, key: SurfaceId, out: Output) -> Option<Ask> {
@@ -1057,6 +1072,7 @@ fn env<'a>(
 			git:     pane.git,
 		},
 		native_editing: cx.native_editing,
+		local_drafts: cx.touch_client && host_of(pane.id) != LOCAL,
 		markdown_composer: cx.markdown_composer,
 		plain_links: cx.plain_links,
 		run_code: pane.run_code,
@@ -1539,10 +1555,19 @@ impl Views {
 					.filter(|event| sends(term.screen().surfaces(), m.key, event))
 			};
 			let outs = m.held.drain(..).chain(m.view.take());
-			for out in outs.chain(send.map(Output::Event)) {
+			for out in outs {
+				if let Output::Event(event) = &out
+					&& m.view.local_drafts()
+					&& (m.view.submission_pending() || send.is_some())
+					&& sends(term.screen().surfaces(), m.key, event)
+				{
+					continue;
+				}
 				match out {
 					Output::Event(event) if waits && sends(term.screen().surfaces(), m.key, &event) => {
 						m.send = Some(event);
+						m.view.submit_draft(ui);
+						ui.wake_at(ui.now);
 					},
 					Output::Event(_) if stale => {},
 					// Clicks, and splits let go of (`change`), go to the
@@ -1564,14 +1589,7 @@ impl Views {
 					// An authentication choice or other prerequisite is live
 					// already. Only the composer's own controls wait behind it.
 					Output::Event(event) if handing_over && !block && wakes(&event) => {
-						let composer = term.screen().surfaces().get(m.key).is_some_and(|s| {
-							event
-								.get("id")
-								.and_then(Value::as_str)
-								.and_then(|id| s.doc().get(id))
-								.is_some_and(|target| part::in_prompt_composer(s.doc(), target))
-						});
-						if composer {
+						if in_composer(term.screen().surfaces(), m.key, &event) {
 							asks.push(Ask::WakeWithAction { pane, event });
 						} else {
 							events.push(event);
@@ -1590,7 +1608,13 @@ impl Views {
 							asks.push(Ask::OpenRow { pane, target });
 						}
 					},
-					Output::Event(event) => events.push(event),
+					Output::Event(event) => {
+						let surfaces = term.screen().surfaces();
+						if wakes(&event) && in_composer(surfaces, m.key, &event) {
+							m.view.pressed(ui, sends(surfaces, m.key, &event));
+						}
+						events.push(event);
+					},
 					// Typing a field kept until its program could read it.
 					Output::Typed(text) if open && !block => typed.push_str(&text),
 					Output::Typed(_) => {},
@@ -1704,6 +1728,10 @@ impl Views {
 					Output::Haptic(h) => asks.push(Ask::Haptic(h)),
 				}
 			}
+			if let Some(event) = send {
+				m.view.pressed(ui, true);
+				events.push(event);
+			}
 			// A hibernated transcript pages its cold chunks: those its
 			// window reaches come from the daemon, those far behind it go,
 			// leaving their measured heights.
@@ -1770,6 +1798,19 @@ impl Views {
 		}
 		if sleeping {
 			events.clear();
+		}
+		if (escape || !presses.is_empty() || events.iter().any(wakes))
+			&& self
+				.mounted
+				.iter()
+				.any(|m| m.view.local_drafts() && m.view.unsent())
+		{
+			// They act on the program's text: the draft kept here goes first,
+			// after the edits already on their way.
+			for event in events.extract_if(.., |event| event["ev"] == "edit") {
+				self.send_event(term, event);
+			}
+			self.hand_over(term);
 		}
 		if !typed.is_empty() {
 			term.write(typed.as_bytes());
@@ -2258,14 +2299,37 @@ impl Views {
 			}
 			return redrafted;
 		}
-		let Some(event) = self
+		let Some(edited) = self
 			.live_mut(term)
 			.and_then(|view| view.redraft(ui, node, text, cursor))
 		else {
 			return false;
 		};
-		self.send_event(term, event);
+		if let Some(event) = edited.event {
+			self.send_event(term, event);
+		}
 		true
+	}
+
+	/// The user sent the prompt: the draft a view keeps here goes to the
+	/// program ([`View::submit_draft`]).
+	pub fn submit_draft(&mut self, ui: &mut Document) {
+		for m in &mut self.mounted {
+			m.view.submit_draft(ui);
+		}
+	}
+
+	/// Gives the program the draft a view keeps here, ahead of input that
+	/// acts on it ([`View::hand_over`]).
+	pub fn hand_over(&mut self, term: &mut Terminal) {
+		if let Some(edit) = self.mounted.iter_mut().find_map(|m| m.view.hand_over()) {
+			self.send_event(term, edit);
+		}
+	}
+
+	/// Whether Send or Return already requested submission of a local draft.
+	pub fn submission_pending(&self) -> bool {
+		self.mounted.iter().any(|m| m.view.submission_pending())
 	}
 
 	/// Sends `event` to the pane's surface and records it among
@@ -2275,8 +2339,8 @@ impl Views {
 		self.hear(event);
 	}
 
-	/// Whether a view keeps a draft typed while the program's link was lost
-	/// that the program does not show yet ([`View::unsent`]).
+	/// Whether a view keeps a draft the program does not show yet
+	/// ([`View::unsent`]).
 	pub fn unsent(&self) -> bool {
 		self.mounted.iter().any(|m| m.view.unsent())
 	}
@@ -3507,11 +3571,7 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 			Ask::OpenCommit { pane, hash } => super::surface_commit::open(app, pane, hash),
 			Ask::ShowInFiles { pane, path } => {
 				let path = path.strip_prefix("file://").unwrap_or(&path);
-				super::files::phone::open_at(
-					app,
-					crate::session::hosts::host_of(pane),
-					std::path::Path::new(path),
-				);
+				super::files::phone::open_at(app, host_of(pane), std::path::Path::new(path));
 			},
 			Ask::Zoom { shots, at } => lightbox::open(app, shots, at),
 			Ask::Annotate { target, bytes, name } => {

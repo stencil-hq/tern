@@ -121,11 +121,25 @@ impl View {
 		if kinds::editor::holds(m) || !edits_natively(ui, st, op) {
 			return None;
 		}
+		// The draft edits here and goes as a whole: the link to the program is
+		// lost, or what was typed meanwhile has yet to reach it
+		// ([`View::set_offline`]), or it stays here until it is sent
+		// ([`Env::local_drafts`]).
+		let undo = op == EditOp::Command(EditCommand::Undo);
+		let drafting = (!st.host.hibernated && st.host.offline)
+			|| if undo {
+				st.nodes.get(&id).is_some_and(kinds::editor::drafting)
+			} else {
+				keeps_draft(st, &id)
+			};
 		let m = st.nodes.get_mut(&id)?;
-		// The link to the program is lost, or what was typed meanwhile has
-		// yet to reach it: the draft edits here and goes as a whole once the
-		// link is back ([`View::set_offline`]).
-		let drafting = !st.host.hibernated && (st.host.offline || kinds::editor::unsent(m));
+		if undo && kinds::editor::undo_draft(m) {
+			st.editing.redraw.push(id.clone());
+			st.editing.waiting = true;
+			st.refit.push(id);
+			st.dirty = true;
+			return Some(Edited::default());
+		}
 		let mut edited = kinds::editor::edit(ui, m, &id, op, st.host.hibernated || drafting)?;
 		if drafting {
 			kinds::editor::drafted(m);
@@ -186,6 +200,99 @@ impl View {
 			.any(|kind| st.nodes.of_kind(kind).any(kinds::editor::unsent))
 	}
 
+	/// Whether what is edited in the focused editor stays here as its draft
+	/// ([`Env::local_drafts`]): a line break then goes in here too.
+	pub fn drafts(&self) -> bool {
+		let st = self.st.borrow();
+		st.host.local_drafts
+			&& st
+				.editing
+				.focus
+				.as_deref()
+				.is_some_and(|id| keeps_draft(&st, id))
+	}
+
+	/// Whether this chat keeps prompt drafts on the client.
+	pub fn local_drafts(&self) -> bool {
+		self.st.borrow().host.local_drafts
+	}
+
+	/// Whether the focused editor already has a prompt on its way.
+	pub fn submission_pending(&self) -> bool {
+		let st = self.st.borrow();
+		st.host.local_drafts && focused_editor(&st).is_some_and(kinds::editor::submission_pending)
+	}
+
+	/// The user sent the prompt: the draft kept here ([`Env::local_drafts`])
+	/// goes to the program with the next sync, again until the program shows
+	/// it. The Return or press that sends it waits for that
+	/// ([`View::unsent`]), so the program takes the whole text, once.
+	pub fn submit_draft(&mut self, ui: &mut stencil_ui::Document) {
+		let mut st = self.st.borrow_mut();
+		let st = &mut *st;
+		if !st.host.local_drafts || st.editing.submitting {
+			return;
+		}
+		let ids: Vec<String> = st
+			.nodes
+			.entries_of_kind(Kind::Editor)
+			.filter(|(_, m)| kinds::editor::drafting(m))
+			.map(|(id, _)| id.clone())
+			.collect();
+		for id in ids {
+			if let Some(m) = st.nodes.get_mut(&id) {
+				kinds::editor::submitting(ui, m);
+				st.editing.submitting = true;
+				st.editing.waiting = true;
+				st.dirty = true;
+			}
+		}
+	}
+
+	/// The `edit` event (its `sf` set) giving the program the draft kept
+	/// here ([`Env::local_drafts`]), for the host to send right ahead of input
+	/// that acts on the program's text: a key it leaves to the program, a
+	/// paste, a control. Never submits it. `None` when there is none, or
+	/// while the link is lost.
+	pub fn hand_over(&mut self) -> Option<Value> {
+		Self::hand_draft_over(&mut self.st.borrow_mut())
+	}
+
+	/// [`View::hand_over`] for the terminal input handlers of `grid`, whose
+	/// live surface is `live`.
+	pub fn hand_over_grid(ui: &stencil_ui::Document, grid: NodeId, live: &Surface) -> Option<Value> {
+		let state = Self::grid_state(ui, grid, live)?;
+		Self::hand_draft_over(&mut state.borrow_mut())
+	}
+
+	fn hand_draft_over(st: &mut State) -> Option<Value> {
+		if !st.host.local_drafts || st.host.offline {
+			return None;
+		}
+		let id = st
+			.nodes
+			.entries_of_kind(Kind::Editor)
+			.find(|(_, m)| kinds::editor::drafting(m))
+			.map(|(id, _)| id.clone())?;
+		// An `edit` of the draft the host has not taken yet would land after
+		// this one.
+		let stale = st
+			.out
+			.extract_if(
+				..,
+				|out| matches!(out, Output::Event(ev) if ev["ev"] == "edit" && ev["id"] == id.as_str()),
+			)
+			.count();
+		let m = st.nodes.get_mut(&id)?;
+		let mut event = kinds::editor::hand_over(m, &id, stale == 0);
+		if let Some(Value::Object(ev)) = &mut event {
+			ev.insert("sf".into(), Value::String(st.sf.clone()));
+		}
+		st.editing.waiting = true;
+		st.dirty = true;
+		event
+	}
+
 	/// Whether dropping the view would lose input: an editor holds some its
 	/// program does not have, or some for the program waits to be taken
 	/// ([`View::take`]). What the program has comes back with its document,
@@ -195,6 +302,7 @@ impl View {
 		[Kind::Editor, Kind::Input]
 			.into_iter()
 			.any(|kind| st.nodes.of_kind(kind).any(kinds::editor::holds_input))
+			|| st.editing.parked.is_some()
 			|| st.out.iter().any(Output::is_input)
 	}
 
@@ -205,6 +313,13 @@ impl View {
 	pub fn sent(&mut self, ui: &mut stencil_ui::Document, sent: EditSent<'_>) {
 		let mut st = self.st.borrow_mut();
 		let st = &mut *st;
+		let drafts = st.host.local_drafts;
+		// A Return picks the row of a list open at the caret.
+		let sent = if drafts && sent == EditSent::Submit && list_at_caret(ui, st) {
+			EditSent::Other
+		} else {
+			sent
+		};
 		let Some(id) = st.editing.focus.as_ref() else {
 			return;
 		};
@@ -215,19 +330,35 @@ impl View {
 		else {
 			return;
 		};
-		if kinds::editor::sent(ui, m, sent) {
+		if kinds::editor::sent(ui, m, sent, drafts) {
 			st.refit.push(id.clone());
 			st.dirty = true;
 		}
 		// Typing while the draft waits for the link: it edits the draft.
 		if !st.host.hibernated
 			&& st.host.features.edit
-			&& (st.host.offline || kinds::editor::unsent(m))
+			&& (st.host.offline || kinds::editor::drafting(m))
 		{
 			kinds::editor::drafted(m);
 			st.editing.redraw.push(id.clone());
 			st.editing.waiting = true;
 			st.dirty = true;
+		}
+	}
+
+	/// A control of the composer is about to act on the program's text, its
+	/// Send if `submits`: with [`Env::local_drafts`], as the key it stands for
+	/// does ([`View::sent`]), so no draft starts from the text it changes.
+	pub fn pressed(&mut self, ui: &mut stencil_ui::Document, submits: bool) {
+		if self.st.borrow().host.local_drafts {
+			self.sent(
+				ui,
+				if submits {
+					EditSent::Submit
+				} else {
+					EditSent::Other
+				},
+			);
 		}
 	}
 
@@ -306,6 +437,7 @@ impl View {
 			return None;
 		}
 		let mut edited = kinds::editor::select(ui, m, &id, anchor, focus)?;
+		st.editing.redraw.push(id.clone());
 		if let Some(Value::Object(ev)) = &mut edited.event {
 			ev.insert("sf".into(), Value::String(st.sf.clone()));
 		}
@@ -537,17 +669,18 @@ impl View {
 		copied.clipboard(surfaces, &attachments)
 	}
 
-	/// The `edit` event (its `sf` set) putting `text` in composer editor
-	/// `node` ([`Draft::node`]) in place of all it holds now, the caret at
-	/// byte `cursor` of `text`, for the host to send the program. `None`
-	/// when that editor is gone or native editing steps aside from it.
+	/// Puts `text` in composer editor `node` ([`Draft::node`]) in place of
+	/// all it holds now, the caret at byte `cursor` of `text`. The `edit`
+	/// event (its `sf` set) is the host's to send the program; there is none
+	/// while the draft stays here ([`Env::local_drafts`]). `None` when that
+	/// editor is gone or native editing steps aside from it.
 	pub fn redraft(
 		&mut self,
 		ui: &mut stencil_ui::Document,
 		node: &str,
 		text: &str,
 		cursor: usize,
-	) -> Option<Value> {
+	) -> Option<Edited> {
 		let mut st = self.st.borrow_mut();
 		let st = &mut *st;
 		let m = st
@@ -555,13 +688,14 @@ impl View {
 			.get_mut(node)
 			.filter(|m| m.kind == Kind::Editor && ui.contains(m.el))?;
 		let cursor = byte_to_utf16(text, cursor.min(text.len()));
-		let mut event = kinds::editor::rewrite(ui, m, node, text, cursor)?;
-		if let Value::Object(ev) = &mut event {
+		let mut edited = kinds::editor::rewrite(ui, m, node, text, cursor)?;
+		if let Some(Value::Object(ev)) = &mut edited.event {
 			ev.insert("sf".into(), Value::String(st.sf.clone()));
 		}
+		st.editing.redraw.push(node.to_owned());
 		st.refit.push(node.to_owned());
 		st.dirty = true;
-		Some(event)
+		Some(edited)
 	}
 
 	/// The focused editor's drawn caret element, if any.
@@ -919,6 +1053,18 @@ fn replayable(ui: &stencil_ui::Document, st: &State) -> bool {
 		})
 }
 
+/// Whether what is edited in field `id` is a draft kept here: it keeps one
+/// already, or it is the prompt composer of a program whose drafts stay here
+/// ([`Env::local_drafts`]) and may start one.
+fn keeps_draft(st: &State, id: &str) -> bool {
+	st.nodes.get(id).is_some_and(|m| {
+		kinds::editor::drafting(m)
+			|| (st.host.local_drafts
+				&& st.editing.replayable_composers.iter().any(|r| r == id)
+				&& kinds::editor::can_draft(m))
+	})
+}
+
 /// Whether field `id` may be edited locally (always when live; only writable
 /// prompt composers when hibernated).
 pub(crate) fn replayable_field(ui: &stencil_ui::Document, st: &State, id: &str) -> bool {
@@ -1052,13 +1198,23 @@ struct Accepting<'a> {
 	/// [`replayable`]: a hibernated surface takes edits only in the
 	/// composer field a wake hands to its program.
 	replayable: bool,
+	/// The focused editor takes every edit itself: a hibernated surface's,
+	/// or one whose draft stays here ([`keeps_draft`]).
+	local:      bool,
 }
 
 impl<'a> Accepting<'a> {
 	fn new(ui: &'a stencil_ui::Document, st: &'a State) -> Self {
 		let picker = open_picker(ui, st).map(|(_, m)| m);
 		let replayable = replayable(ui, st);
-		Self { ui, st, picker, editor: focused_editor(st), replayable }
+		let local = st.host.hibernated
+			|| (st.host.local_drafts
+				&& st
+					.editing
+					.focus
+					.as_deref()
+					.is_some_and(|id| keeps_draft(st, id)));
+		Self { ui, st, picker, editor: focused_editor(st), replayable, local }
 	}
 
 	/// [`View::accepts`]. A hibernated surface keeps no typeahead (no
@@ -1077,7 +1233,7 @@ impl<'a> Accepting<'a> {
 		(!hibernated && kinds::editor::keeps(m, op))
 			|| (!kinds::editor::holds(m)
 				&& edits_natively(self.ui, self.st, op)
-				&& kinds::editor::accepts(self.ui, m, op, hibernated))
+				&& kinds::editor::accepts(self.ui, m, op, self.local))
 	}
 }
 

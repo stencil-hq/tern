@@ -407,7 +407,7 @@ pub struct Echo {
 impl Echo {
 	/// Whether the program reporting `text` with its caret at `cursor` is
 	/// this.
-	fn is(&self, text: &str, cursor: usize) -> bool {
+	pub(super) fn is(&self, text: &str, cursor: usize) -> bool {
 		self.cursor == cursor && self.text == text
 	}
 
@@ -622,6 +622,12 @@ impl Predict {
 		Some(self.wait())
 	}
 
+	/// Whether input of unknown effect followed the expectations
+	/// ([`Predict::hold`]).
+	pub const fn held(&self) -> bool {
+		self.held
+	}
+
 	/// Drops every expectation: the text was sent, or the program's state no
 	/// longer leads to them.
 	pub fn clear(&mut self) {
@@ -644,15 +650,18 @@ impl Predict {
 	}
 
 	/// The program reported `text` with its caret at `cursor` (UTF-16) at
-	/// `now`; see [`Predict`] for what that does to the expectations.
-	pub fn reconcile(&mut self, text: &str, cursor: usize, now: f64) {
+	/// `now`; see [`Predict`] for what that does to the expectations. Whether
+	/// it was one of them.
+	pub fn reconcile(&mut self, text: &str, cursor: usize, now: f64) -> bool {
 		self.expire(now);
 		let Some(newest) = self.queue.back() else {
-			return;
+			return false;
 		};
 		if newest.next.is(text, cursor) {
 			self.clear();
-		} else if let Some(i) = self.queue.iter().position(|e| e.next.is(text, cursor)) {
+			return true;
+		}
+		if let Some(i) = self.queue.iter().position(|e| e.next.is(text, cursor)) {
 			self.base = self
 				.queue
 				.drain(..=i)
@@ -661,9 +670,12 @@ impl Predict {
 				.next;
 			// It read part of the input: the wait for the rest starts over.
 			self.drew = None;
-		} else if !self.base.is(text, cursor) {
+			return true;
+		}
+		if !self.base.is(text, cursor) {
 			self.clear();
 		}
+		false
 	}
 }
 

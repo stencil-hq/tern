@@ -504,6 +504,13 @@ pub struct Env<'a> {
 	/// events; off, or for any other program, every key and click is the
 	/// program's.
 	pub native_editing:    bool,
+	/// The program is reached over a network that may be slow or drop (a
+	/// remote chat on a phone): its prompt composer keeps the draft here, and
+	/// the program gets it whole when the user sends it
+	/// ([`crate::kinds::editor`], [`View::submit_draft`],
+	/// [`View::hand_over`]). Takes [`Env::native_editing`]; off, or in any
+	/// other field, the program gets every edit as it is made.
+	pub local_drafts:      bool,
 	/// Tern's "Composer" setting: omp's composer draws its Markdown as it
 	/// will read (emphasis, code, links, headings, lists, quotes styled; the
 	/// syntax hidden until the caret reaches it, [`crate::kinds::editor`]);
@@ -1797,6 +1804,9 @@ pub struct Host {
 	/// [`Env::native_editing`] at the last sync, for a program that applies
 	/// `edit` events.
 	pub native_edit:       bool,
+	/// [`Env::local_drafts`] at the last sync, for a program that applies
+	/// `edit` events and runs.
+	pub local_drafts:      bool,
 	/// The events the program applies beyond the core set.
 	pub(crate) features:   ProgramFeatures,
 	/// [`Env::plain_links`] at the last sync.
@@ -2187,10 +2197,16 @@ pub struct Editing {
 	/// them again: a draft edited while the program's link was lost, or one
 	/// the program now shows ([`View::set_offline`]).
 	pub(crate) redraw: Vec<String>,
-	/// An editor keeps a draft the program does not show yet: every sync
-	/// once the link is back sees to it until it settles
+	/// An editor keeps a draft the program is to show and does not yet:
+	/// every sync once the link is back sees to it until it settles
 	/// ([`kinds::editor::resend`]).
 	pub(crate) waiting: bool,
+	/// The user sent the draft kept here ([`View::submit_draft`]): it goes
+	/// to the program, until that shows it.
+	pub(crate) submitting: bool,
+	/// The draft of a composer (its node id) whose element went, a dialog
+	/// taking its place: the next element of that id takes it up.
+	pub(crate) parked: Option<(String, kinds::editing::Echo)>,
 }
 
 /// Pointer actions: each node's `actions` prop, and the actions waiting

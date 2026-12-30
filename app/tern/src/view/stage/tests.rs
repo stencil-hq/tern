@@ -1939,6 +1939,273 @@ fn send_pressed_while_the_link_is_lost_goes_once_when_it_is_back() {
 	assert_eq!(actions(), ["send"]);
 }
 
+/// The program behind a slow link: an agent's composer that applies `edit`
+/// events and takes a Return, what reaches it and what it draws both on their
+/// way for a while.
+struct FarAgent {
+	/// What the window wrote.
+	written: flume::Receiver<Vec<u8>>,
+	/// The composer's text.
+	text:    String,
+	/// The prompts it was sent.
+	prompts: Vec<String>,
+	/// Frames drawn.
+	seq:     u64,
+	/// It may get typing as typed, not only whole drafts.
+	typed:   bool,
+}
+
+impl FarAgent {
+	/// Reads what was written, then its next frame; `None` when that changed
+	/// nothing. Panics at typing unless [`FarAgent::typed`].
+	fn answer(&mut self) -> Option<String> {
+		let bytes: Vec<u8> = self.written.drain().flatten().collect();
+		let mut read = std::str::from_utf8(&bytes).unwrap();
+		let mut drew = false;
+		while !read.is_empty() {
+			if let Some(rest) = read.strip_prefix("\x1b_tsp;e;") {
+				let (event, rest) = rest.split_once("\x1b\\").unwrap();
+				let event: serde_json::Value = serde_json::from_str(event).unwrap();
+				if event["ev"] == "edit"
+					&& event["len"] == self.text.encode_utf16().count()
+					&& event["from"] == 0
+				{
+					event["text"].as_str().unwrap().clone_into(&mut self.text);
+					drew = true;
+				} else if event["ev"] == "action" {
+					self.prompts.push(std::mem::take(&mut self.text));
+					drew = true;
+				}
+				read = rest;
+			} else if let Some(rest) = read.strip_prefix("\x1b_tsp;") {
+				read = rest.split_once("\x1b\\").unwrap().1;
+			} else {
+				let key = read.chars().next().unwrap();
+				read = &read[key.len_utf8()..];
+				match key {
+					'\r' => self.prompts.push(std::mem::take(&mut self.text)),
+					'\x7f' if self.typed => drop(self.text.pop()),
+					key if self.typed => self.text.push(key),
+					key => panic!("typed at the program: {key:?}"),
+				}
+				drew = true;
+			}
+		}
+		drew.then(|| {
+			self.seq += 1;
+			let cursor = self.text.encode_utf16().count();
+			let frame = serde_json::json!({"sf": "s1", "s": self.seq, "ops": [
+				["set", "ed", {"text": self.text, "cursor": cursor}],
+			]});
+			format!("\x1b_tsp;f;{frame}\x1b\\")
+		})
+	}
+}
+
+/// A window on a touch client showing a pane of a remote host.
+fn remote_pane(app: &mut Tern) -> u64 {
+	crate::view::phone::Script::Phone(None)
+		.run(app)
+		.expect("a phone");
+	let welcome = Welcome {
+		ids:      1 << 20,
+		layout:   None,
+		identity: Identity::local(),
+		conn:     1,
+		build:    None,
+		version:  wire::VERSION,
+		plugins:  None,
+		window:   None,
+	};
+	let host = app
+		.session
+		.attach_client("box", Client::replaying(wire::VERSION), welcome)
+		.expect("a host");
+	app.session.new_space_on(host, None);
+	let pane = app.session.focus_id().expect("its pane");
+	assert_ne!(crate::session::hosts::host_of(pane), crate::session::hosts::LOCAL);
+	pane
+}
+
+/// A phone showing a remote agent's chat, the link to it slow.
+struct Phone {
+	app:   Tern,
+	pane:  u64,
+	agent: FarAgent,
+	/// The link is lost while set.
+	lost:  Arc<AtomicBool>,
+	/// The time of the last frame (ms).
+	t:     f64,
+}
+
+impl Phone {
+	/// The user is typing into the agent's empty composer.
+	fn new() -> Self {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = remote_pane(&mut app);
+		let mut screen = editing_chat(1);
+		let frame = serde_json::json!({"sf": "s1", "s": 2, "ops": [
+			["add", "send", "composer", null, {"id": "send", "k": "kbd", "p": {
+				"role": "omp.composer.send", "keys": ["enter"], "actions": {"click": "send"},
+			}}],
+		]});
+		screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		let (tx, written) = flume::unbounded();
+		let lost = Arc::new(AtomicBool::new(false));
+		app.session.pane_mut(pane).unwrap().term = Some(stencil_term::Terminal::remote(
+			screen,
+			Lossy(tx, Arc::clone(&lost)),
+			&stencil_term::Inbox::new(),
+		));
+		let agent =
+			FarAgent { written, text: String::new(), prompts: Vec::new(), seq: 2, typed: false };
+		let mut phone = Self { app, pane, agent, lost, t: 0.0 };
+		phone.frame();
+		crate::view::softkeys::resume(&mut phone.app, true);
+		focus_grid(&mut phone.app);
+		phone.frame();
+		phone
+	}
+
+	fn frame(&mut self) {
+		self.app.render();
+		frame_at(&mut self.app, self.t);
+		deliver(&mut self.app);
+		self.t += 16.0;
+	}
+
+	fn input(&mut self, event: InputEvent) {
+		self.app.stage.lend_terms(&mut self.app.session);
+		self.app.ui.handle_input(event);
+		self.app.stage.reclaim_terms(&mut self.app.session);
+		deliver(&mut self.app);
+		self.frame();
+	}
+
+	fn text(&mut self, text: &str) {
+		self.input(InputEvent::Text(text.to_owned()));
+	}
+
+	fn key(&mut self, key: Key, shift: bool) {
+		self.input(InputEvent::KeyDown {
+			key,
+			mods: Modifiers { shift, ..Modifiers::default() },
+			repeat: false,
+			physical: stencil_ui::Physical::default(),
+		});
+	}
+
+	fn tap_send(&mut self) {
+		let send = self
+			.app
+			.ui
+			.query_all("[data-role='omp.composer.send']")
+			.unwrap()[0];
+		assert!(self.app.ui.click(send));
+		self.app.stage.reclaim_terms(&mut self.app.session);
+		deliver(&mut self.app);
+		self.frame();
+	}
+
+	fn lose_link(&mut self, lost: bool) {
+		self.lost.store(lost, Ordering::Relaxed);
+		self.frame();
+	}
+
+	/// Plays until the agent has nothing more to answer, several frames
+	/// passing before each answer arrives.
+	fn settle(&mut self) {
+		for _ in 0..12 {
+			for _ in 0..4 {
+				self.frame();
+			}
+			if let Some(drawn) = self.agent.answer() {
+				let pane = self.app.session.pane_mut(self.pane).unwrap();
+				let term = pane.term.as_mut().unwrap();
+				term.screen_mut().feed(drawn.as_bytes());
+			}
+		}
+	}
+}
+
+/// A multi-line prompt typed and revised on a phone while its link drops and
+/// comes back: the agent hears nothing of it until it is sent, and then gets
+/// the final text once.
+#[test]
+fn a_phone_sends_a_remote_agent_the_final_prompt_once() {
+	let mut phone = Phone::new();
+	phone.text("fix");
+	phone.text(" ");
+	phone.text("teh");
+	phone.key(Key::Backspace, false);
+	phone.key(Key::Backspace, false);
+	phone.text("he bug");
+	phone.key(Key::Enter, true);
+	phone.lose_link(true);
+	phone.input(InputEvent::Paste(String::from("and test")));
+	phone.lose_link(false);
+	phone.text(" it");
+	assert_eq!(phone.agent.answer(), None, "nothing of the draft reached the agent");
+
+	// Sent as the link drops again: it waits, and goes once it is back.
+	phone.lose_link(true);
+	phone.key(Key::Enter, false);
+	assert_eq!(phone.agent.answer(), None);
+	phone.lose_link(false);
+	phone.settle();
+	assert_eq!(phone.agent.prompts, ["fix the bug\nand test it"]);
+	assert_eq!(phone.agent.text, "");
+
+	// What is typed and erased behind a prompt on its way is the next one's.
+	phone.text("one");
+	phone.key(Key::Enter, false);
+	phone.text("twoo");
+	phone.key(Key::Backspace, false);
+	phone.agent.typed = true;
+	phone.settle();
+	assert_eq!(phone.agent.prompts[1..], ["one"]);
+	assert_eq!(phone.agent.text, "two");
+}
+
+#[test]
+fn a_tap_on_send_gives_a_remote_agent_a_phones_draft_once() {
+	let mut phone = Phone::new();
+	phone.text("hello");
+	phone.tap_send();
+	phone.tap_send();
+	phone.key(Key::Enter, false);
+	phone.settle();
+	assert_eq!(phone.agent.prompts, ["hello"]);
+	phone.text("again");
+	phone.key(Key::Enter, false);
+	phone.key(Key::Enter, false);
+	phone.tap_send();
+	phone.settle();
+	assert_eq!(phone.agent.prompts, ["hello", "again"]);
+}
+
+#[test]
+fn backgrounding_a_phone_does_not_send_its_draft() {
+	use stencil_window::system::AppPhase;
+
+	let mut phone = Phone::new();
+	phone.text("half a thought");
+	phone
+		.app
+		.system_event(&SystemEvent::AppPhase(AppPhase::Background));
+	phone.settle();
+	assert!(phone.agent.text.is_empty());
+	assert!(phone.agent.prompts.is_empty());
+	phone
+		.app
+		.system_event(&SystemEvent::AppPhase(AppPhase::Active));
+	phone.text(", finished");
+	phone.key(Key::Enter, false);
+	phone.settle();
+	assert_eq!(phone.agent.prompts, ["half a thought, finished"]);
+}
+
 fn captured_events(bytes: &[u8]) -> Vec<serde_json::Value> {
 	std::str::from_utf8(bytes)
 		.unwrap()
