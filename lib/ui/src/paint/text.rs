@@ -1052,13 +1052,10 @@ pub fn extent(doc: &Document, root: NodeId) -> [f32; 2] {
 		.into_iter()
 		.chain(&n.layout.anonymous);
 	// Every box of the document is measured here, painted or not: only what
-	// has painted keeps its paragraphs' geometry ([`InlineCache`]).
-	let cache = n
-		.paint
-		.inline
-		.get()
-		.is_some()
-		.then(|| prepared(doc, root, true));
+	// has painted, or was measured before ([`super::emit::flow_extent`]) and so
+	// changes, keeps its paragraphs' geometry ([`InlineCache`]).
+	let keep = n.paint.inline.get().is_some() || n.paint.flow.get().is_some();
+	let cache = keep.then(|| prepared(doc, root, true));
 	let mut measured = ParagraphInfo::default();
 	let mut out = [f32::INFINITY, f32::NEG_INFINITY];
 	for (index, inline) in inlines.enumerate() {

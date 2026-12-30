@@ -992,6 +992,38 @@ struct StopRange<'a> {
 	run:   usize,
 }
 
+impl StopRange<'_> {
+	/// Takes the next stop, or all that is left before index `until` of the
+	/// run of derived stops it is in: the span, the least left edge and the
+	/// greatest right edge. `None` for a forced break.
+	fn edges(&mut self, until: u32) -> Option<(u32, f32, f32)> {
+		let run = self.stops.derived.get(self.run);
+		let (Some(run), Some(glyphs)) =
+			(run.filter(|run| self.at >= run.first), self.stops.glyphs.as_deref())
+		else {
+			let stop = self.next()?;
+			return (!stop.newline).then_some((stop.span, stop.x0, stop.x1));
+		};
+		let run_end = run.first + run.len;
+		let end = run_end.min(until);
+		let glyph = |stop: u32| (run.glyph + stop - run.first) as usize;
+		// A stop ends where the next glyph starts.
+		let mut left = glyphs[glyph(self.at)].x;
+		let mut right = if end == run_end {
+			run.right
+		} else {
+			glyphs[glyph(end)].x
+		};
+		for glyph in &glyphs[glyph(self.at) + 1..glyph(end)] {
+			left = left.min(glyph.x);
+			right = right.max(glyph.x);
+		}
+		self.at = end;
+		self.run += usize::from(end == run_end);
+		Some((run.span, left, right))
+	}
+}
+
 impl Iterator for StopRange<'_> {
 	type Item = Stop;
 
@@ -4593,32 +4625,30 @@ impl Paragraph {
 			.saturating_sub(1);
 		let mut bands = &self.stop_bands[first..];
 		let end = range.end;
-		// The index of the stop `stops` yields next.
-		let mut at = range.start;
-		let mut stops = self.stops.range(range).peekable();
+		let mut stops = self.stops.range(range);
 		std::iter::from_fn(move || {
 			let mut united: Option<(u32, Rect)> = None;
-			while let Some(&Stop { span, x0: mut left, x1: mut right, newline, .. }) = stops.peek() {
-				if newline {
-					stops.next();
-					at += 1;
-					continue;
-				}
-				if united.is_some_and(|(other, _)| other != span) {
-					break;
-				}
-				while bands.get(1).is_some_and(|b| b.start <= at) {
+			while stops.at < end {
+				while bands.get(1).is_some_and(|b| b.start <= stops.at) {
 					bands = &bands[1..];
 				}
 				let until = bands.get(1).map_or(end, |b| end.min(b.start));
-				stops.next();
-				at += 1;
-				while at < until
-					&& let Some(stop) = stops.next_if(|stop| stop.span == span && !stop.newline)
-				{
-					left = left.min(stop.x0);
-					right = right.max(stop.x1);
-					at += 1;
+				let mut before = stops.clone();
+				let Some((span, mut left, mut right)) = stops.edges(until) else {
+					continue;
+				};
+				if united.is_some_and(|(other, _)| other != span) {
+					stops = before;
+					break;
+				}
+				while stops.at < until {
+					before = stops.clone();
+					let Some((_, x0, x1)) = stops.edges(until).filter(|&(next, ..)| next == span) else {
+						stops = before;
+						break;
+					};
+					left = left.min(x0);
+					right = right.max(x1);
 				}
 				let band = &bands[0];
 				let rect = Rect::new(left, band.top, right - left, band.bottom - band.top);

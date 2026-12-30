@@ -315,12 +315,10 @@ impl InlineLayout {
 		if let Some(bounds) = self.stop_bounds.get() {
 			return bounds;
 		}
-		let para = &self.paragraph;
 		let mut bounds = [Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)];
-		for line in 0..para.lines.len() {
-			for (_, r) in para.stop_boxes(line) {
-				bounds = [bounds[0].min(r.origin()), bounds[1].max(r.max())];
-			}
+		for segment in &self.segments {
+			let r = self.paragraph.physical_rect(segment.rect);
+			bounds = [bounds[0].min(r.origin()), bounds[1].max(r.max())];
 		}
 		self.stop_bounds.set(Some(bounds));
 		bounds
