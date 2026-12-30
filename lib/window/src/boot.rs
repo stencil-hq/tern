@@ -677,15 +677,15 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D>> Launch<D, F> {
 	/// The window opened: draws its first frame and shows it with that, or
 	/// asks for the frame where the window shows already.
 	#[cfg_attr(
-		not(target_os = "macos"),
+		not(any(target_os = "macos", windows)),
 		expect(
 			clippy::unused_self,
 			clippy::needless_pass_by_ref_mut,
-			reason = "only macOS draws the frame ahead of showing the window"
+			reason = "only macOS and Windows draw the frame ahead of showing the window"
 		)
 	)]
 	fn first_frame(&mut self, host: &mut Host) {
-		#[cfg(target_os = "macos")]
+		#[cfg(any(target_os = "macos", windows))]
 		if let Some(window) = &mut self.window
 			&& std::mem::take(&mut self.show_when_ready)
 		{

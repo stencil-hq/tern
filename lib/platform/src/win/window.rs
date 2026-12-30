@@ -639,6 +639,7 @@ pub fn open(options: &WindowOptions, app: Box<dyn App>) -> Rc<Shared> {
 		} else {
 			SW_SHOWNORMAL
 		};
+		let _span = tracing::debug_span!("show_window").entered();
 		// SAFETY: `hwnd` is the window created above; harmless when its app
 		// already closed it.
 		unsafe { ShowWindow(hwnd, show) };
@@ -1672,6 +1673,15 @@ impl Shared {
 		self.delivered.set(Some((size, dpi)));
 		self.framed.set(true);
 		self.pace();
+	}
+
+	/// The time of a frame drawn now, before the window shows, which
+	/// serves the one requested so far.
+	pub(super) fn begin_first_frame(&self) -> FrameTime {
+		self.frame_requested.set(false);
+		self.framed.set(true);
+		let now = clock::now();
+		FrameTime { now, target: now }
 	}
 
 	/// Requests a frame on the next display refresh.

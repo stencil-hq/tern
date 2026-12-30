@@ -84,6 +84,14 @@ impl Host {
 		self.shared.request_frame();
 	}
 
+	/// Runs `frame` at once, ahead of the refresh a requested one waits for:
+	/// a window that does not show yet has none to keep to. For the first
+	/// frame of a window shown with it.
+	pub fn frame_before_showing(&mut self, frame: impl FnOnce(&mut Self, crate::FrameTime)) {
+		let time = self.shared.begin_first_frame();
+		frame(self, time);
+	}
+
 	/// The window driver's launch turned interactive (its first frame
 	/// presented, input taken again): the web views' host process starts a
 	/// moment later ([`super::wpe::start_ahead`]).
