@@ -54,9 +54,8 @@ use stencil_math::{Mat4, Vec2};
 use super::{
 	geometry,
 	look::{self, BlendReach, Look},
-	node_map::NodeMap,
 };
-use crate::{Document, Node, NodeId, gfx, layout};
+use crate::{Document, Node, NodeId, gfx, layout, node_map::NodeMap};
 
 /// "No clip" sentinel for clip chains.
 pub const NO_CLIP: u32 = u32::MAX;

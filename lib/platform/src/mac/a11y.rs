@@ -12,10 +12,11 @@ mod tree;
 
 use std::{
 	cell::{Cell, RefCell},
+	rc::Rc,
 	time::{Duration, Instant},
 };
 
-use accesskit::{Live, NodeId, Point, Rect, TreeUpdate};
+use accesskit::{Live, Node, NodeId, Point, Rect};
 use objc2::{
 	rc::{Retained, Weak},
 	runtime::AnyObject,
@@ -33,7 +34,7 @@ use stencil_hash::HashMap;
 
 use self::{
 	node::StencilA11yNode,
-	tree::{Change, Events, Tree},
+	tree::{Change, Events, Tree, Update},
 };
 use super::view::StencilView;
 use crate::Event;
@@ -137,7 +138,14 @@ impl Accessibility {
 		}
 	}
 
-	pub fn update(&self, view: &StencilView, update: TreeUpdate) {
+	pub fn update(
+		&self,
+		view: &StencilView,
+		nodes: Vec<(NodeId, Rc<Node>)>,
+		tree: Option<accesskit::TreeInfo>,
+		focus: NodeId,
+	) {
+		let update = Update { nodes, tree, focus };
 		if self.read.get().is_none() {
 			return;
 		}

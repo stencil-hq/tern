@@ -162,6 +162,7 @@ versions (`src/changelog.rs`).
 - Large windows use less GPU time for small updates far apart, such as a blinking cursor or animated progress indicators
 - Windows open with their content already drawn, instead of showing up empty first
 - Tern draws its first text sooner after launch, and opens with less CPU and memory from the second launch of a version on
+- Views with thousands of rows use much less memory
 
 #### Windows
 

@@ -143,7 +143,7 @@ pub mod touch;
 use std::rc::Rc;
 
 pub use accesskit;
-use accesskit::{ActionRequest, TextSelection, TreeUpdate};
+use accesskit::{ActionRequest, TextSelection, TreeId, TreeUpdate};
 use slotmap::{Key, KeyData};
 use smallvec::SmallVec;
 use stencil_hash::HashMap;
@@ -152,6 +152,48 @@ use self::build::Trim;
 use crate::{
 	AccessibleText, Atom, ComputedStyle, Document, EventKind, NodeId, Nodes, css::Property,
 };
+
+/// An [`accesskit::TreeUpdate`] of the root tree whose nodes the document
+/// shares ([`Document::accessibility_changes`]): a platform that keeps nodes
+/// holds these rather than copies of them.
+pub struct Update {
+	/// The new and changed nodes.
+	pub nodes: Vec<(accesskit::NodeId, Rc<accesskit::Node>)>,
+	/// The tree's information, on a complete update.
+	pub tree:  Option<accesskit::TreeInfo>,
+	/// The node with keyboard focus.
+	pub focus: accesskit::NodeId,
+}
+
+impl From<Update> for TreeUpdate {
+	fn from(update: Update) -> Self {
+		Self {
+			nodes:   update
+				.nodes
+				.into_iter()
+				.map(|(id, node)| (id, Rc::unwrap_or_clone(node)))
+				.collect(),
+			tree:    update.tree,
+			tree_id: TreeId::ROOT,
+			focus:   update.focus,
+		}
+	}
+}
+
+impl From<TreeUpdate> for Update {
+	/// `update` is of the root tree, as every update of a document is.
+	fn from(update: TreeUpdate) -> Self {
+		Self {
+			nodes: update
+				.nodes
+				.into_iter()
+				.map(|(id, node)| (id, Rc::new(node)))
+				.collect(),
+			tree:  update.tree,
+			focus: update.focus,
+		}
+	}
+}
 
 /// An element's painted text ([`crate::Painted::accessible_text`]) and the
 /// generation the tree last saw.
@@ -698,6 +740,12 @@ impl Document {
 	/// activated) asks for the complete tree, as does the first call. Layout
 	/// must be current: call after the frame's [`Document::update`].
 	pub fn accessibility_update(&mut self, title: Option<&str>, full: bool) -> Option<TreeUpdate> {
+		self.accessibility_changes(title, full).map(Into::into)
+	}
+
+	/// [`Document::accessibility_update`]'s changes, their nodes shared with
+	/// what the document keeps of them.
+	pub fn accessibility_changes(&mut self, title: Option<&str>, full: bool) -> Option<Update> {
 		let _span = tracing::trace_span!("a11y_update", full).entered();
 		let nodes = self.nodes.len();
 		self.a11y.poll_contents(nodes);
