@@ -124,7 +124,7 @@
 @scope (#tabbar) {
 	:scope .tn-up {
 		margin: 0 4px;
-		html.lay-rail & {
+		html.lay-rail:where(:not(.tabs-s)) & {
 			align-self: flex-start;
 			margin: 10px 0 0 2px;
 		}

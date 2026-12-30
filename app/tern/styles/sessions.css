@@ -71,6 +71,233 @@
 	}
 }
 
+@scope (html:not(.tabs-s)) {
+	.tn-session-add,
+	.tn-session-tools {
+		display: none;
+	}
+}
+
+/* The sidebar names sessions once. Keep the count aligned across rows
+   and reserve a quiet indicator slot so activity never shifts the text. */
+@scope (html.tabs-s) {
+	:scope #sidebar {
+		.tn-vt {
+			gap: 4px;
+			padding: 4px;
+		}
+		.tn-vt-find {
+			order: -1;
+			gap: 6px;
+			margin: 0 4px;
+			padding: 0;
+			background: none;
+		}
+		.tn-vt-q {
+			padding: 0 8px;
+			border-radius: var(--r-ctl);
+			background: var(--fill-2);
+			box-shadow: none;
+		}
+		.tn-vt-gear {
+			display: none;
+		}
+		.tn-session-add {
+			flex: none;
+			width: 28px;
+			height: 28px;
+			.ico {
+				width: 15px;
+				height: 15px;
+			}
+		}
+	}
+	.tn-session-tools:not([hidden]) {
+		flex: none;
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		margin: 0 4px;
+		padding-top: 8px;
+		box-shadow: inset 0 1px 0 var(--l1);
+		> button {
+			width: 30px;
+			height: 30px;
+			color: var(--t3);
+			border-radius: var(--r-ctl);
+			transition:
+				background-color 0.15s var(--ease),
+				color 0.15s var(--ease);
+			.ico {
+				width: 16px;
+				height: 16px;
+			}
+			&:hover,
+			&.open {
+				background: var(--fill-2);
+				color: var(--t1);
+				transition: none;
+			}
+			&:active {
+				background: var(--fill-3);
+				transition: none;
+			}
+			&:focus-visible {
+				box-shadow: var(--row-focus);
+			}
+		}
+		.tn-session-update {
+			margin-left: auto;
+		}
+	}
+	.tn-session-row {
+		display: grid;
+		grid-template-columns: 22px minmax(0, 1fr) auto 6px;
+		align-content: center;
+		align-items: center;
+		column-gap: 8px;
+		width: 100%;
+		min-height: 36px;
+		padding: 0 8px;
+		border-radius: var(--row-r);
+		color: var(--t2);
+		font: var(--fs-chrome) / var(--lh-chrome) var(--sans);
+		text-align: left;
+		transition:
+			background-color 0.15s var(--ease),
+			color 0.15s var(--ease);
+		&:has(> .tn-session-branch:not(:empty)) {
+			row-gap: 4px;
+			padding-block: 8px;
+			.tn-session-picture {
+				grid-row: 1 / 3;
+			}
+		}
+		&:hover {
+			background: var(--fill-2);
+			color: var(--t1);
+			transition: none;
+		}
+		&.on {
+			background: var(--sel-bg);
+			color: var(--t1);
+			box-shadow: var(--sel-shadow);
+			font-weight: 500;
+		}
+		&:active {
+			background: var(--fill-3);
+			transition: none;
+		}
+		&:focus-visible {
+			outline: none;
+			box-shadow: var(--row-focus);
+		}
+		&.drop {
+			background: var(--fill-4);
+			box-shadow: none;
+			transition: none;
+		}
+	}
+	.tn-session-picture {
+		grid-column: 1;
+		grid-row: 1;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.tn-session-av {
+		display: inline-grid;
+		place-items: center;
+		width: 22px;
+		height: 22px;
+		overflow: hidden;
+		border-radius: 50%;
+		background: var(--fill-2);
+		box-shadow: inset 0 0 0 1px var(--l2);
+		color: var(--t2);
+		font: 500 var(--fs-meta) / var(--lh-chrome) var(--sans);
+		&.has-img {
+			color: transparent;
+		}
+	}
+	.tn-session-name,
+	.tn-session-branch {
+		grid-column: 2;
+	}
+	.tn-session-name,
+	.tn-session-branch,
+	.tn-session-branch > span {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.tn-session-name,
+	.tn-session-count,
+	.tn-session-branch > span {
+		text-box: trim-both cap alphabetic;
+	}
+	.tn-session-name,
+	.tn-session-count,
+	.tn-session-status {
+		grid-row: 1;
+	}
+	.tn-session-branch {
+		grid-row: 2;
+		&,
+		> span {
+			-stencil-ellipsis-at: middle;
+		}
+		&:has(> span) {
+			display: flex;
+			align-items: center;
+			gap: 4px;
+		}
+		&:empty {
+			display: none;
+		}
+		.ico {
+			flex: none;
+			width: 12px;
+			height: 12px;
+		}
+	}
+	.tn-session-count,
+	.tn-session-branch {
+		font-size: var(--fs-meta);
+		font-weight: 400;
+		color: var(--t3);
+	}
+	.tn-session-count {
+		grid-column: 3;
+		font-variant-numeric: tabular-nums;
+	}
+	.tn-session-status {
+		grid-column: 4;
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		.busy > & {
+			background: var(--live);
+		}
+		.attention > & {
+			background: var(--bad);
+		}
+	}
+	:scope.tn-touch:not(.tn-phone, .tn-desk) #sidebar {
+		.tn-session-row,
+		.tn-vt-find,
+		.tn-session-add {
+			min-height: 44px;
+		}
+		.tn-session-tools > button,
+		.tn-session-add {
+			min-height: 44px;
+			width: 44px;
+		}
+	}
+}
+
 /* Agent blocks: a chip before the title of the block's header. */
 @scope (.tn-kind) {
 	:scope {

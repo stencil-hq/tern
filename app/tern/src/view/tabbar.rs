@@ -345,9 +345,9 @@ pub fn tab_rows(app: &Tern, space: u64) -> Vec<TabRow> {
 fn rows_in(app: &Tern, space: u64, picked: &[u64], painted: &[(u64, NodeId)]) -> Vec<TabRow> {
 	let (s, plugins) = (&app.session, &app.plugins);
 	let layout = super::shell::layout(app);
-	// Only Rail shows the second line a program's text takes, and vertical
-	// tabs hide Rail's.
-	let second_line = layout == Some(Layout::Rail) && !super::vtabs::vertical(app);
+	// Only Rail's own column has room for the second line. Sessions uses
+	// a horizontal strip and Side draws its own rows.
+	let second_line = layout == Some(Layout::Rail) && !super::vtabs::sidebar(app);
 	let flat = layout.is_some_and(|layout| !layout.tab_icons());
 	s.tabs
 		.iter()

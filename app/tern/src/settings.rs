@@ -712,7 +712,7 @@ pub struct Settings {
 	pub omp_dir:                 String,
 	/// Where the tab list sits.
 	pub tabs:                    TabOrientation,
-	/// Whether new windows start with their side tabs hidden until needed.
+	/// Whether new windows start with their session or tab sidebar hidden.
 	/// Each window keeps its own visibility in [`WindowChrome`].
 	pub tabs_autohide:           bool,
 	/// The side tab column can be resized by dragging its right edge
