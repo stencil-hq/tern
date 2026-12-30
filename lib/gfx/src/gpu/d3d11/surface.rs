@@ -508,6 +508,7 @@ impl backend::Surface<Direct3D11> for Surface {
 			self.seal = Some(Arc::new(seal));
 		}
 		// Swapchain calls are serialized with the immediate context's calls.
+		let _span = tracing::debug_span!("swapchain").entered();
 		let mut immediate = shared.immediate.lock();
 		let swap = self.swap(config, alpha, &mut immediate);
 		drop(immediate);

@@ -3,6 +3,8 @@
 //! (`surface`), and [`SurfaceConfig::opaque`](crate::gpu::types::SurfaceConfig)
 //! promises that what a frame left in the drawable's alpha does not show.
 
+use std::sync::Arc;
+
 use windows::Win32::{
 	Foundation::E_FAIL,
 	Graphics::{
@@ -14,7 +16,9 @@ use windows::Win32::{
 	},
 };
 
-use super::{context::Immediate, device::Shared, fxc, resources::Texture};
+use super::{
+	cache::Compiled, context::Immediate, device::Shared, pipeline::hlsl_stage, resources::Texture,
+};
 
 /// One triangle over the whole target, writing 1.
 const HLSL: &str = "
@@ -24,6 +28,11 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
 }
 float4 ps() : SV_Target { return 1; }
 ";
+
+/// Its vertex and pixel stage.
+pub(super) fn stages() -> Result<[Arc<Compiled>; 2], String> {
+	Ok([hlsl_stage(HLSL, "vs", "vs_5_0")?, hlsl_stage(HLSL, "ps", "ps_5_0")?])
+}
 
 /// The state of a draw that sets a target's alpha to 1 and keeps its color.
 #[derive(Debug)]
@@ -36,11 +45,7 @@ pub(super) struct Seal {
 
 impl Seal {
 	pub(super) fn new(shared: &Shared) -> windows::core::Result<Self> {
-		let compile = |entry, profile| {
-			fxc::compile(HLSL, entry, profile)
-				.map_err(|error| windows::core::Error::new(E_FAIL, error))
-		};
-		let (vs, ps) = (compile("vs", "vs_5_0")?, compile("ps", "ps_5_0")?);
+		let [vs, ps] = stages().map_err(|error| windows::core::Error::new(E_FAIL, error))?;
 		let mut desc = D3D11_BLEND_DESC::default();
 		desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
 			RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALPHA.0 as u8,
@@ -51,10 +56,10 @@ impl Seal {
 		unsafe {
 			shared
 				.device
-				.CreateVertexShader(&vs, None, Some(&mut vertex))?;
+				.CreateVertexShader(&vs.code, None, Some(&mut vertex))?;
 			shared
 				.device
-				.CreatePixelShader(&ps, None, Some(&mut pixel))?;
+				.CreatePixelShader(&ps.code, None, Some(&mut pixel))?;
 			shared.device.CreateBlendState(&desc, Some(&mut blend))?;
 		}
 		let missing = || windows::core::Error::from_hresult(E_FAIL);

@@ -145,7 +145,10 @@ fn decode(bytes: Vec<u8>) -> Shipped {
 #[cfg(test)]
 mod tests {
 	use super::{Compiled, decode, encode, stage, validated};
-	use crate::gpu::d3d11::pipeline;
+	use crate::gpu::{
+		Caps,
+		d3d11::{pipeline, seal},
+	};
 
 	#[test]
 	fn a_file_cut_short_ships_nothing() {
@@ -167,7 +170,8 @@ mod tests {
 		}
 	}
 
-	/// Every stage a warmed-up device made is in `stages.zst`. With
+	/// Every stage a warmed-up device made is in `stages.zst`, with those of
+	/// MSAA, which only windows that turn it on build. With
 	/// `STENCIL_SHIP_STAGES` naming a path, writes the file there instead.
 	#[test]
 	fn every_stage_of_the_renderer_is_shipped() {
@@ -177,6 +181,12 @@ mod tests {
 		}
 		gpu.warm().unwrap();
 		gpu.warm_background();
+		let samples = Caps::samples_up_to(gpu.device.caps().samples, u32::MAX);
+		if samples > 1 {
+			gpu.pipelines().multisampled(&gpu.device, samples);
+		}
+		// A window's surface makes these.
+		seal::stages().unwrap();
 		let (sources, stages) = pipeline::made();
 		assert!(!stages.is_empty());
 		if let Some(path) = std::env::var_os("STENCIL_SHIP_STAGES") {

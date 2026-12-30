@@ -84,6 +84,12 @@ pub fn key(
 	)
 }
 
+/// The key of `entry` of the backend's own HLSL `source`, compiled for
+/// `profile` with `flags`.
+pub fn hlsl_key(source: &str, entry: &str, profile: &str, flags: u32) -> Key {
+	Key::new("dxbc", &(FORMAT, "hlsl", source, entry, profile, flags))
+}
+
 /// The key of the file of stage `key` as `compiler` (what tells one FXC from
 /// another) compiles it.
 pub fn file(key: Key, compiler: &str) -> Key {

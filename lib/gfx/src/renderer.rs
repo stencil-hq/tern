@@ -2387,41 +2387,21 @@ impl Pipelines {
 	/// effects: [`Self::begin_warming`]): compiles glass, registered custom
 	/// filters, SVG filter graph and turbulence, on Vulkan also custom paints
 	/// and the blend modes frames seldom draw ([`Later`]), and on Direct3D 11
-	/// custom paints, render-node (3D model) pipelines and MSAA
-	/// (`sample`-interpolated) raster variants, without delaying startup.
-	/// Notifies windows as each effect lands so any frame that skipped an
-	/// effect redraws at once.
+	/// custom paints and render-node (3D model) pipelines, without delaying
+	/// startup. Notifies windows as each effect lands so any frame that
+	/// skipped an effect redraws at once. Direct3D 11's MSAA rasters are left
+	/// to the window that turns MSAA on ([`WindowMsaa`]): few do, and their
+	/// stages need no compiler.
 	#[cfg(native)]
 	pub(crate) fn warm_rest(&self, device: &gpu::Device) {
 		let _span = tracing::debug_span!("warm_rest").entered();
 		let pipes = self;
-		#[cfg(windows)]
-		let build_msaa = || {
-			let formats = [Format::Rgba8, Format::Bgra8];
-			let counts = device.caps().samples;
-			let max = Caps::samples_up_to(counts, u32::MAX);
-			let Some(multi) = (max > 1).then(|| pipes.multisampled(device, max)) else {
-				return;
-			};
-			let over = pipes.copy(device, TARGET_FORMAT, true, multi.samples);
-			for samples in Caps::sample_counts(counts) {
-				if samples == 1 {
-					continue;
-				}
-				for format in formats {
-					slot(&pipes.warm.copies, (format, samples, true))
-						.get_or_init(|| over.d3d11_target(format, samples));
-					slot(&pipes.warm.rasters, (format, samples))
-						.get_or_init(|| multi.d3d11_target(format, samples));
-				}
-			}
-		};
 		// Run each deferred shader group via `fan_out` rather than
 		// `pool(Interactive).in_place_scope`: every task calls back into
 		// `fan_out(Interactive, ..)` for its stage compiles, and on a pool
 		// with few threads `in_place_scope` would occupy the pool waiting for
 		// nested work (or park if another thread saturated the pool).
-		// Prioritize glass and registered custom filters ahead of MSAA,
+		// Prioritize glass and registered custom filters ahead of
 		// filter-graph, turbulence, and 3D models so on-screen effects pop in
 		// first.
 		enum Task {
@@ -2435,8 +2415,6 @@ impl Pipelines {
 			Turbulence,
 			#[cfg(all(windows, feature = "custom-gpu"))]
 			Nodes,
-			#[cfg(windows)]
-			Msaa,
 		}
 		let filters = pipes.warm.filters.lock().clone();
 		let mut tasks = Vec::with_capacity(5 + filters.len());
@@ -2448,11 +2426,9 @@ impl Pipelines {
 		tasks.extend(deferred.map(|(later, left_out)| Task::Later(later.clone(), left_out)));
 		tasks.push(Task::Graph);
 		tasks.push(Task::Turbulence);
-		#[cfg(windows)]
+		#[cfg(all(windows, feature = "custom-gpu"))]
 		if device.info().api == gpu::Api::Direct3D11 {
-			#[cfg(feature = "custom-gpu")]
 			tasks.push(Task::Nodes);
-			tasks.push(Task::Msaa);
 		}
 		let run = |task: Task| match task {
 			Task::Glass => {
@@ -2487,10 +2463,6 @@ impl Pipelines {
 				pipes.warm.nodes.get_or_init(|| crate::node::warm(device));
 				pipes.warm.notify_ready();
 			},
-			#[cfg(windows)]
-			Task::Msaa => {
-				build_msaa();
-			},
 		};
 		if pipes.base.defers {
 			// On a phone, one thread per core takes frames from a chat scrolled
@@ -2516,9 +2488,9 @@ impl Pipelines {
 		pipes.warm.notify_ready();
 	}
 
-	/// The multisampled pass pipelines. Direct3D prepares the same slots
-	/// a frame takes here, without enabling MSAA on the renderer by default.
-	fn multisampled(&self, device: &gpu::Device, samples: u32) -> Raster {
+	/// The multisampled pass pipelines. Direct3D 11 keeps them for every
+	/// renderer of the device.
+	pub(crate) fn multisampled(&self, device: &gpu::Device, samples: u32) -> Raster {
 		let build = || {
 			Raster::new(
 				device,
@@ -6371,7 +6343,7 @@ mod tests {
 
 	#[cfg(windows)]
 	#[test]
-	fn d3d11_frames_reuse_the_workers_pipelines_at_every_sample_count() {
+	fn d3d11_frames_reuse_the_workers_pipelines() {
 		let gpu = crate::test_gpu::device().expect("GPU device");
 		if gpu.api() != gpu::Api::Direct3D11 {
 			return;
@@ -6413,15 +6385,18 @@ mod tests {
 			for format in [Format::Rgba8, Format::Bgra8] {
 				pipes.prepare_drawable(device, format, samples);
 				let raster = pipes.drawable(format, samples);
-				warmed(&raster.prim);
-				warmed(
-					raster.paints[kind.slot()]
-						.as_ref()
-						.expect("paint warmed")
-						.get(),
-				);
-				warmed(&pipes.copy(device, format, false, 1));
-				warmed(&pipes.copy(device, format, true, samples));
+				// MSAA's are built once a window turns it on.
+				if samples == 1 {
+					warmed(&raster.prim);
+					warmed(
+						raster.paints[kind.slot()]
+							.as_ref()
+							.expect("paint warmed")
+							.get(),
+					);
+					warmed(&pipes.copy(device, format, false, 1));
+					warmed(&pipes.copy(device, format, true, 1));
+				}
 			}
 			let pixels = renderer
 				.render_to_premul_rgba(&gpu, &scene, &mut NoGlyphs, [8, 8], 1.0, Rgba::TRANSPARENT)
