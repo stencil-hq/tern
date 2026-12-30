@@ -31,6 +31,8 @@ indexmap.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+aes.workspace = true
+hmac.workspace = true
 sha2.workspace = true
 # The power-off's filter params (`stencil_effects::screen::FilterTransition`).
 smallvec.workspace = true
@@ -71,7 +73,7 @@ stencil-markdown-view.workspace = true
 stencil-math = { workspace = true, features = ["serde"] }
 stencil-media.workspace = true
 stencil-path.workspace = true
-stencil-platform = { workspace = true, features = ["associations", "audio", "camera", "locale", "tray"] }
+stencil-platform = { workspace = true, features = ["associations", "audio", "camera", "locale", "secrets", "tray"] }
 tern-lens.workspace = true
 stencil-lsp.workspace = true
 stencil-markdown.workspace = true

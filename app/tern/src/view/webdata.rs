@@ -13,7 +13,10 @@
 //! store, and every page keeping its data there reloads. Picking another
 //! store moves the block's page there in every window: the page loads
 //! again in it. Settings › General › Browser picks the store new blocks
-//! and agents' pages start in and deletes profiles ([`delete_profile`]).
+//! and agents' pages start in, imports Chrome's cookies into a store (macOS
+//! and Linux: [`import_chrome`] reads Chrome's active profile on a worker
+//! and sets its cookies on a hidden page in that store), and deletes
+//! profiles ([`delete_profile`]).
 //!
 //! Only macOS and Linux keep pages in stores of their choosing
 //! ([`STORES`]); elsewhere the chip stays hidden.
@@ -159,6 +162,213 @@ pub fn menu(app: &mut Tern, id: u64, chip: NodeId) {
 		);
 	}
 	menus::toggle_below(app, chip, items);
+}
+
+/// A Chrome cookie import in flight: the browser its cookies came from, how
+/// many the import asked to set, how many answers are still due, and how many
+/// WebKit refused.
+#[derive(Debug)]
+pub(super) struct CookieImport {
+	/// The browser the cookies came from ("Google Chrome" or "Chromium").
+	pub browser:   String,
+	/// The website data store the cookies belong in.
+	pub profile:   WebProfile,
+	/// Cookies left to set (excluding Chrome's skipped ones).
+	pub total:     usize,
+	/// Cookies Chrome held that the import skipped.
+	pub skipped:   usize,
+	/// `SetCookie` answers still waited for.
+	pub remaining: usize,
+	/// `SetCookie` calls WebKit refused.
+	pub failed:    usize,
+}
+
+/// The hidden pages a Chrome cookie import still waits to open, by element.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Default)]
+struct ImportState {
+	/// Pending imports, by their hidden page element.
+	pending: stencil_hash::HashMap<NodeId, PendingImport>,
+}
+
+/// A Chrome cookie import waiting for its hidden page's view to open.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct PendingImport {
+	/// The browser the cookies came from ("Google Chrome" or "Chromium").
+	browser: String,
+	/// The website data store the cookies belong in.
+	profile: WebProfile,
+	/// Cookies to set in the store.
+	cookies: Vec<stencil_webview::call::WebCookie>,
+	/// Cookies Chrome held that the import skipped.
+	skipped: usize,
+}
+
+/// Reads Chrome's cookies on a worker thread and sets them in the website
+/// data store `profile` names (Settings › General › Browser).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn import_chrome(app: &mut Tern, profile: WebProfile) {
+	use stencil_thread::{Builder, Qos};
+
+	let (tx, rx) = flume::bounded(1);
+	let wake = app.worker_wake(app.stage.root(), move |app| {
+		while let Ok(result) = rx.try_recv() {
+			chrome_cookies_read(app, &profile, result);
+		}
+	});
+	let spawned = Builder::new("tern-chrome-cookies", Qos::Utility).spawn(move || {
+		let _span = tracing::debug_span!("chrome_cookies_import").entered();
+		if tx.send(crate::chrome_cookies::import()).is_ok() {
+			wake.wake();
+		}
+	});
+	if let Err(error) = spawned {
+		tracing::warn!(%error, "cannot start the Chrome cookie worker");
+		show_toast(
+			app,
+			stencil_kit::ToastLevel::Error,
+			&tr!("stage.webdata.import_failed"),
+			&error.to_string(),
+		);
+	}
+}
+
+/// The worker's [`crate::chrome_cookies::import`] result for store `profile`:
+/// reports an error or opens a hidden page in that store to set its cookies.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn chrome_cookies_read(
+	app: &mut Tern,
+	profile: &WebProfile,
+	result: Result<crate::chrome_cookies::Imported, crate::chrome_cookies::Error>,
+) {
+	use crate::chrome_cookies::{Error, Imported};
+	let imported = match result {
+		Ok(imported) => imported,
+		Err(Error::NoChrome) => {
+			show_toast(
+				app,
+				stencil_kit::ToastLevel::Error,
+				&tr!("stage.webdata.import_no_chrome"),
+				"",
+			);
+			return;
+		},
+		Err(Error::NoKey) => {
+			show_toast(app, stencil_kit::ToastLevel::Error, &tr!("stage.webdata.import_no_key"), "");
+			return;
+		},
+		Err(Error::Failed(detail)) => {
+			show_toast(
+				app,
+				stencil_kit::ToastLevel::Error,
+				&tr!("stage.webdata.import_failed"),
+				&detail,
+			);
+			return;
+		},
+	};
+	let Imported { browser, cookies, skipped } = imported;
+	if cookies.is_empty() {
+		let sub = if skipped > 0 {
+			tr!("stage.webdata.import_skipped", count = skipped)
+		} else {
+			String::new()
+		};
+		show_toast(app, stencil_kit::ToastLevel::Info, &tr!("stage.webdata.import_no_cookies"), &sub);
+		return;
+	}
+	let node = app.ui.create(stencil_ui::Tag::Div);
+	app.ui.set_style(node, "display:none");
+	app.ui.append(app.stage.root(), node);
+	app.ui.set_web_profile(node, profile);
+	app.ui.embed_web(node, "about:blank");
+	app.ui
+		.set_web_offstage(node, Some(stencil_ui::gfx::Size::new(1.0, 1.0)));
+	app.ui
+		.ext::<ImportState>()
+		.pending
+		.insert(node, PendingImport {
+			browser: browser.to_owned(),
+			profile: profile.clone(),
+			cookies,
+			skipped,
+		});
+	app.render();
+}
+
+/// Hidden import page `node`'s view opened: queues its store's cookies on it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn import_opened(app: &mut Tern, node: NodeId) {
+	let Some(PendingImport { browser, profile, cookies, skipped }) =
+		app.ui.ext::<ImportState>().pending.remove(&node)
+	else {
+		return;
+	};
+	let total = cookies.len();
+	let batch = std::rc::Rc::new(std::cell::RefCell::new(CookieImport {
+		browser,
+		profile,
+		total,
+		skipped,
+		remaining: total,
+		failed: 0,
+	}));
+	for cookie in cookies {
+		super::automation::import_cookie(app, node, cookie, std::rc::Rc::clone(&batch));
+	}
+	app.render();
+}
+
+/// A cookie import on hidden page `node` set its last cookie: removes the
+/// page and reports what was set, what Chrome skipped or WebKit refused.
+pub(super) fn import_answered(app: &mut Tern, node: NodeId, import: &CookieImport) {
+	let set = import.total.saturating_sub(import.failed);
+	let level = if import.failed == 0 {
+		stencil_kit::ToastLevel::Success
+	} else {
+		stencil_kit::ToastLevel::Warning
+	};
+	let text = tr!("stage.webdata.imported_cookies", count = set, browser = &import.browser);
+	let sub = if import.failed > 0 {
+		tr!("stage.webdata.import_failed_count", count = import.failed)
+	} else if import.skipped > 0 {
+		tr!("stage.webdata.import_skipped", count = import.skipped)
+	} else {
+		String::new()
+	};
+	app.ui.remove(node);
+	let blocks: Vec<u64> = if set > 0 {
+		app.stage
+			.registered_entries::<stencil_kit::browser::Browser>()
+			.map(|(block, _)| block)
+			.collect()
+	} else {
+		Vec::new()
+	};
+	for block in blocks {
+		let same = app
+			.session
+			.pane(block)
+			.and_then(|pane| pane.page())
+			.is_some_and(|page| page.profile == import.profile);
+		if !same {
+			continue;
+		}
+		let page = app
+			.stage
+			.registered::<stencil_kit::browser::Browser>(block)
+			.and_then(|web| web.page(&app.ui));
+		if let Some(page) = page {
+			app.ui.web_nav(page, stencil_webview::WebNav::Reload);
+		}
+	}
+	show_toast(app, level, &text, &sub);
+	app.render();
+}
+
+/// Shows a toast in the window.
+fn show_toast(app: &mut Tern, level: stencil_kit::ToastLevel, text: &str, sub: &str) {
+	stencil_kit::toast_level(&mut app.ui, level, text, sub);
 }
 
 /// Moves browser block `id`'s page to `profile`'s store: every window's

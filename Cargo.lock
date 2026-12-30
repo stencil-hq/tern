@@ -9862,6 +9862,7 @@ dependencies = [
 name = "tern"
 version = "0.1.0"
 dependencies = [
+ "aes 0.9.3",
  "aes-gcm 0.11.1",
  "bytes",
  "dunce",
@@ -9870,6 +9871,7 @@ dependencies = [
  "flate2",
  "flume",
  "getrandom 0.4.3",
+ "hmac 0.13.0",
  "indexmap 2.14.2",
  "jiff",
  "js-sys",

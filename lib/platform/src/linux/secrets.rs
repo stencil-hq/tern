@@ -245,6 +245,15 @@ fn search(
 	account: &str,
 ) -> Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>), HostError> {
 	let attributes = HashMap::from([("service", service), ("account", account)]);
+	search_attributes(bus, &attributes)
+}
+
+/// The items whose attributes include `attributes`: the unlocked ones, then
+/// the locked.
+fn search_attributes(
+	bus: &Bus,
+	attributes: &HashMap<&str, &str>,
+) -> Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>), HostError> {
 	bus.call(SERVICE_PATH, SERVICE, "SearchItems", &(attributes,))
 }
 
@@ -375,6 +384,27 @@ pub fn get(service: &str, account: &str) -> Result<Option<Vec<u8>>, HostError> {
 		})?,
 		None => stored,
 	}))
+}
+
+/// The first secret of an item whose attributes include every attribute in
+/// `attributes`, unlocked through the service's prompt when its keyring is
+/// locked; `None` when there is none. The secret's bytes are returned as the
+/// item holds them (not [`get`]'s Tern account format), for other apps'
+/// keyring items such as Chrome's `Chrome Safe Storage`.
+pub fn lookup(attributes: &[(&str, &str)]) -> Result<Option<Vec<u8>>, HostError> {
+	let bus = bus()?;
+	let attributes: HashMap<&str, &str> = attributes.iter().copied().collect();
+	let (unlocked, locked) = search_attributes(&bus, &attributes)?;
+	let item = if let Some(item) = unlocked.into_iter().next() {
+		item
+	} else if let Some(item) = locked.into_iter().next() {
+		unlock(&bus, std::slice::from_ref(&item))?;
+		item
+	} else {
+		return Ok(None);
+	};
+	let (_, _, stored, _): Secret = bus.call(item.as_str(), ITEM, "GetSecret", &(&bus.session,))?;
+	Ok(Some(stored))
 }
 
 /// Stores `secret` for `service` + `account`, replacing any.

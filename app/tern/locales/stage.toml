@@ -2745,6 +2745,22 @@ vi = "Hủy"
 zh-Hans = "取消"
 zh-Hant = "取消"
 
+[stage.ask.import]
+en = "Import"
+ru = "Импортировать"
+
+[stage.ask.import_chrome_cookies_into]
+en = "Copy Chrome's cookies into {label}? Cookies already stored for the same sites are replaced."
+ru = "Скопировать cookie Chrome в «{label}»? Cookie, уже сохранённые для тех же сайтов, будут заменены."
+
+[stage.ask.import_chrome_detail]
+en = "Cookies only: saved passwords, history and site storage stay in Chrome."
+ru = "Только cookie: сохранённые пароли, история и данные сайтов остаются в Chrome."
+
+[stage.ask.import_cookies]
+en = "Import cookies from Chrome?"
+ru = "Импортировать cookie из Chrome?"
+
 [stage.ask.clear]
 en = "Clear"
 ar = "مسح"
@@ -55798,6 +55814,34 @@ ur = "پروفائل کے نام میں “:” نہیں ہو سکتا۔"
 vi = "Tên hồ sơ không được chứa “:”."
 zh-Hans = "配置名称不能包含“:”。"
 zh-Hant = "網站設定檔名稱不能包含「:」。"
+
+[stage.webdata.imported_cookies]
+en = "Imported {count} cookies from {browser}"
+ru = "Импортировано cookie: {count} ({browser})"
+
+[stage.webdata.import_skipped]
+en = "{count} skipped"
+ru = "Пропущено: {count}"
+
+[stage.webdata.import_failed_count]
+en = "{count} could not be set"
+ru = "Не удалось установить: {count}"
+
+[stage.webdata.import_no_chrome]
+en = "No Chrome cookies found"
+ru = "Cookie Chrome не найдены"
+
+[stage.webdata.import_no_cookies]
+en = "No cookies to import"
+ru = "Нет cookie для импорта"
+
+[stage.webdata.import_no_key]
+en = "Chrome's cookie key is unavailable"
+ru = "Ключ cookie Chrome недоступен"
+
+[stage.webdata.import_failed]
+en = "Could not import cookies from Chrome"
+ru = "Не удалось импортировать cookie из Chrome"
 
 [stage.workplane.badge_new]
 en = "new"

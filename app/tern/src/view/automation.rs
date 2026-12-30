@@ -72,7 +72,11 @@
 //! as the page refused its first call, and runtime ops fail with the
 //! headless error.
 
-use std::collections::{HashMap, VecDeque};
+use std::{
+	cell::RefCell,
+	collections::{HashMap, VecDeque},
+	rc::Rc,
+};
 
 #[cfg(native)]
 use mlua::Lua;
@@ -83,12 +87,12 @@ use stencil_platform::Host;
 use stencil_ui::{Document, NodeId, TimerId, gfx::Size};
 use stencil_webview::{
 	WebCalls, WebDocument as _, WebEvent, WebNav, WebProfile, WebReport,
-	call::{self as webcall, DialogKind, WebCall, WebPageEvent, WebWorld},
+	call::{self as webcall, DialogKind, WebCall, WebCookie, WebPageEvent, WebWorld},
 };
 #[cfg(native)]
 use tern_plugins::vm::Awaitable;
 
-use super::Tern;
+use super::{Tern, webdata::CookieImport};
 use crate::{
 	daemon::browser_error,
 	layout::{Corner, Dir},
@@ -291,12 +295,20 @@ enum Waiting {
 		/// The block.
 		block: u64,
 	},
+	/// A cookie a Chrome import set on the hidden import page `node`: the
+	/// last answer reports the batch's counts and removes the page.
+	CookieImport {
+		/// The hidden page's element.
+		node:  NodeId,
+		/// The import's batch and its running counts.
+		batch: Rc<RefCell<CookieImport>>,
+	},
 }
 
 impl Waiting {
 	/// Whether it answers a script's op (not the window's own call).
 	const fn asked(&self) -> bool {
-		!matches!(self, Self::Arm { .. } | Self::Own { .. })
+		!matches!(self, Self::Arm { .. } | Self::Own { .. } | Self::CookieImport { .. })
 	}
 
 	/// The block whose page the call went to.
@@ -308,6 +320,7 @@ impl Waiting {
 			| Self::Steps { block, .. }
 			| Self::Arm { block }
 			| Self::Own { block } => *block,
+			Self::CookieImport { .. } => 0,
 		}
 	}
 }
@@ -408,7 +421,7 @@ pub fn cancel(app: &mut Tern, lua: &Lua) {
 		| Waiting::Read { to, .. }
 		| Waiting::Act { to, .. }
 		| Waiting::Steps { to, .. } => !to.owns(lua),
-		Waiting::Arm { .. } | Waiting::Own { .. } => true,
+		Waiting::Arm { .. } | Waiting::Own { .. } | Waiting::CookieImport { .. } => true,
 	});
 	for opening in app.automation.opening.extract_if(.., |o| o.to.owns(lua)) {
 		let (owner, timer) = opening.timeout;
@@ -438,6 +451,8 @@ pub fn report(app: &mut Tern, node: NodeId, report: WebReport) {
 	match report {
 		WebReport::Answer { call, result } => answered(app, call, result),
 		WebReport::Opened => {
+			#[cfg(any(target_os = "macos", target_os = "linux"))]
+			super::webdata::import_opened(app, node);
 			let Some(block) = block_of_node(app, node) else {
 				return;
 			};
@@ -1343,7 +1358,10 @@ pub fn forget_gone(app: &mut Tern) {
 	let gone = |block: u64| session.pane(block).and_then(Pane::page).is_none();
 	let any_gone = automation.blocks.iter().any(|d| gone(d.block))
 		|| automation.opening.iter().any(|o| gone(o.block))
-		|| automation.waiting.values().any(|w| gone(w.block()));
+		|| automation
+			.waiting
+			.values()
+			.any(|w| !matches!(w, Waiting::CookieImport { .. }) && gone(w.block()));
 	if !any_gone {
 		return;
 	}
@@ -1356,13 +1374,15 @@ pub fn forget_gone(app: &mut Tern) {
 		.collect();
 	let lost: Vec<_> = automation
 		.waiting
-		.extract_if(|_, waiting| gone(waiting.block()))
+		.extract_if(|_, waiting| {
+			!matches!(waiting, Waiting::CookieImport { .. }) && gone(waiting.block())
+		})
 		.filter_map(|(_, waiting)| match waiting {
 			Waiting::Relay { to, block, .. }
 			| Waiting::Read { to, block }
 			| Waiting::Act { to, block, .. }
 			| Waiting::Steps { to, block, .. } => Some((to, block)),
-			Waiting::Arm { .. } | Waiting::Own { .. } => None,
+			Waiting::Arm { .. } | Waiting::Own { .. } | Waiting::CookieImport { .. } => None,
 		})
 		.collect();
 	for Opening { to, timeout: (owner, timer), .. } in closed {
@@ -1616,6 +1636,20 @@ fn remember(driven: &mut Driven, name: &str, op: &Json) {
 	}
 }
 
+/// Sets `cookie` in hidden import page `node`, counting the answer into
+/// `batch` (a Chrome cookie import).
+pub(super) fn import_cookie(
+	app: &mut Tern,
+	node: NodeId,
+	cookie: WebCookie,
+	batch: Rc<RefCell<CookieImport>>,
+) {
+	let call = app.automation.web.call(node, WebCall::SetCookie(cookie));
+	app.automation
+		.waiting
+		.insert(call, Waiting::CookieImport { node, batch });
+}
+
 /// Hands runtime call `web` (op `name`) to `target`'s page, answered when
 /// the page answers; `held`: it answers a held dialog or chooser, held
 /// again if the page refuses it.
@@ -1669,6 +1703,19 @@ fn answered(app: &mut Tern, id: u64, result: Result<webcall::WebAnswer, String>)
 		// refuse them all).
 		Waiting::Arm { block } => finish_open(app, block),
 		Waiting::Own { .. } => {},
+		Waiting::CookieImport { node, batch } => {
+			let finished = {
+				let mut batch = batch.borrow_mut();
+				batch.remaining = batch.remaining.saturating_sub(1);
+				if result.is_err() {
+					batch.failed += 1;
+				}
+				batch.remaining == 0
+			};
+			if finished {
+				super::webdata::import_answered(app, node, &batch.borrow());
+			}
+		},
 	}
 }
 
