@@ -46,7 +46,7 @@ use std::{
 	sync::atomic::{AtomicU64, Ordering},
 };
 
-use slotmap::{Key as _, SecondaryMap};
+use slotmap::Key as _;
 use smallvec::SmallVec;
 use stencil_hash::HashSet;
 use stencil_math::{Mat4, Vec2};
@@ -54,6 +54,7 @@ use stencil_math::{Mat4, Vec2};
 use super::{
 	geometry,
 	look::{self, BlendReach, Look},
+	node_map::NodeMap,
 };
 use crate::{Document, Node, NodeId, gfx, layout};
 
@@ -500,6 +501,21 @@ impl Sig {
 		let n = doc.node(node);
 		Self::new(doc, node, n, Look::of_node(n), blends)
 	}
+
+	/// Its yes-or-no parts, as [`Rec::bits`] holds them.
+	const fn bits(&self) -> u16 {
+		let (_, _, local_space, _) = self.look.order_parts();
+		(self.has_box as u16 * Rec::HAS_BOX)
+			| (self.skipped as u16) << 1
+			| (self.hide_scrollbar as u16) << 2
+			| (self.scroll_container as u16) << 3
+			| (self.effects as u16 * Rec::EFFECTS)
+			| (self.blends as u16 * Rec::BLENDS)
+			| (self.ring as u16 * Rec::RING)
+			| (self.fold as u16) << 7
+			| (self.slotted as u16) << 8
+			| (local_space as u16 * Rec::LOCAL_SPACE)
+	}
 }
 
 /// A positioned box, stacking context or rim/scrollbar a walk deferred to its
@@ -530,13 +546,32 @@ enum Deferred {
 /// needed). A node keeps them across [`Plan::patch`] walks, which rewrite
 /// them in place, so the copied items and steps of other nodes keep naming
 /// the right geometry and clips; each role has its own entry, so a node that
-/// changes roles keeps the old entry until the node is freed.
+/// changes roles keeps the old entry until the node is freed. The entries few
+/// nodes fill are in its [`Rare`] one.
 #[derive(Clone, Copy, Debug)]
 struct Slots {
 	/// The geometry of its box ([`Plan::place`]).
-	place:      u32,
+	place: u32,
 	/// The clip of its children ([`Plan::child_clip`]).
-	clip:       u32,
+	clip:  u32,
+	/// Its [`Rare`] entry, in [`Plan::rare`].
+	rare:  u32,
+}
+
+impl Slots {
+	/// No entries yet.
+	const EMPTY: Self = Self { place: NONE, clip: NONE, rare: NONE };
+}
+
+/// What few nodes record beside their [`Rec`]: the arena entries only a
+/// stacking context or a `clip-path` box fills, a context's part of the
+/// order, and the parts of its [`Sig`] most nodes leave at zero.
+#[derive(Clone, Copy, Debug)]
+struct Rare {
+	/// The extension transforms of its [`Sig::look`].
+	extensions: u64,
+	/// The `z-index` of its [`Sig::look`].
+	z:          i32,
 	/// Clip confining an embedded document's scoped presentation roots.
 	scope_clip: u32,
 	/// Its transform, in [`Plan::transforms`].
@@ -551,13 +586,20 @@ struct Slots {
 	basic:      u32,
 	/// Its geometry inside the basic clip.
 	inner:      u32,
+	/// For a context, the enclosing context that its item offset counts
+	/// from. Copying a whole context leaves its descendants' offsets valid.
+	enclosing:  Option<NodeId>,
+	/// A context's items.
+	len:        u32,
+	/// A context's offset of its first in-flow item, from its first item.
+	flow:       u32,
 }
 
-impl Slots {
-	/// No entries yet.
+impl Rare {
+	/// Nothing recorded.
 	const EMPTY: Self = Self {
-		place:      NONE,
-		clip:       NONE,
+		extensions: 0,
+		z:          0,
 		scope_clip: NONE,
 		transform:  NONE,
 		folded:     NONE,
@@ -565,7 +607,26 @@ impl Slots {
 		local:      NONE,
 		basic:      NONE,
 		inner:      NONE,
+		enclosing:  None,
+		len:        0,
+		flow:       0,
 	};
+}
+
+/// Which of a node's geometry entries its descendants position against (the
+/// content side of its box): none without a box.
+#[derive(Clone, Copy, Debug)]
+enum By {
+	/// No box, or none placed since.
+	Unplaced,
+	/// [`Slots::place`].
+	Place,
+	/// [`Rare::folded`].
+	Folded,
+	/// [`Rare::local`].
+	Local,
+	/// [`Rare::inner`].
+	Inner,
 }
 
 /// What the walks recorded of one node: its [`Sig`] and [`Slots`], and
@@ -580,61 +641,103 @@ impl Slots {
 /// run holds it, or the context's first in-flow item); a box's steps (from
 /// its [`Step::Place`]) and deferred entries (its own first, when deferred)
 /// from its walk parent's first (a box's, or the context's).
+///
+/// One is kept for every element of the document, so it holds only what
+/// every element records: the rest is in [`Rare`], and a box's items are its
+/// box item with its run.
 #[derive(Clone, Copy, Debug)]
 struct Rec {
-	/// What the order read of it.
-	sig:       Sig,
+	/// Its layout parent ([`Sig::parent`]).
+	parent:  Option<NodeId>,
+	/// The flags of its [`Sig::look`].
+	flags:   u32,
+	/// The yes-or-no parts of its [`Sig`], its [`By`] and whether it is
+	/// boxed ([`Rec::boxed`]).
+	bits:    u16,
 	/// Its arena entries.
-	slots:     Slots,
-	/// The geometry its descendants position against (the content side of
-	/// its box); [`NONE`] without a box.
-	by_node:   u32,
+	slots:   Slots,
 	/// Offset of its first item: a context's first, a box's box item.
-	items:     u32,
-	/// For a context, the enclosing context that its item offset counts
-	/// from. Copying a whole context leaves its descendants' offsets valid.
-	enclosing: Option<NodeId>,
-	/// Its items: a context's, or a box's box item with its run.
-	len:       u32,
+	items:   u32,
 	/// Offset of its first step.
-	steps:     u32,
+	steps:   u32,
 	/// Its steps: a context's own (the walk of its subtree included), or a
 	/// box's from its `Place` through the walk of its subtree.
-	walked:    u32,
+	walked:  u32,
 	/// Offset of its first deferred entry ([`Plan::escapes`]).
-	esc:       u32,
+	esc:     u32,
 	/// Its deferred entries: a context's own (nested contexts' included), or
 	/// those of a box's walk.
-	escaped:   u32,
-	/// A context's offset of its first in-flow item, from its first item.
-	flow:      u32,
+	escaped: u32,
 	/// Arena entries its part uses, for garbage accounting.
-	live:      u32,
+	live:    u32,
+}
+
+const _: () = assert!(std::mem::size_of::<Rec>() <= 52);
+
+impl Rec {
+	const BLENDS: u16 = 1 << 5;
+	/// Where the [`By`] lies in `bits`.
+	const BY: u32 = 11;
+	const EFFECTS: u16 = 1 << 4;
+	const HAS_BOX: u16 = 1 << 0;
+	const LOCAL_SPACE: u16 = 1 << 9;
+	const RING: u16 = 1 << 6;
+	/// The bits of its [`Sig`] ([`Sig::bits`]).
+	const SIG: u16 = (1 << 10) - 1;
+
+	/// A node not walked before.
+	const fn new() -> Self {
+		Self {
+			parent:  None,
+			flags:   0,
+			bits:    0,
+			slots:   Slots::EMPTY,
+			items:   0,
+			steps:   0,
+			walked:  0,
+			esc:     0,
+			escaped: 0,
+			live:    0,
+		}
+	}
+
+	/// What the flags of its look answer ([`Look::of_flags`]).
+	const fn look(&self) -> Look {
+		Look::of_flags(self.flags)
+	}
+
+	/// Whether `bit` of its [`Sig`] is set.
+	const fn has(&self, bit: u16) -> bool {
+		self.bits & bit != 0
+	}
+
 	/// Whether the last walk to reach it made it a box with a part of its
 	/// own (in flow, or positioned with `z-index: auto`) rather than a
 	/// stacking context: [`Plan::collect`] copies the part of one that
 	/// reads the same without reading the node again.
-	boxed:     bool,
-}
+	const fn boxed(&self) -> bool {
+		self.bits & (1 << 10) != 0
+	}
 
-impl Rec {
-	/// A node not walked before, reading like `sig`.
-	const fn new(sig: Sig) -> Self {
-		Self {
-			sig,
-			slots: Slots::EMPTY,
-			by_node: NONE,
-			items: 0,
-			enclosing: None,
-			len: 0,
-			steps: 0,
-			walked: 0,
-			esc: 0,
-			escaped: 0,
-			flow: 0,
-			live: 0,
-			boxed: false,
+	/// Sets [`Rec::boxed`].
+	const fn set_boxed(&mut self, boxed: bool) {
+		self.bits = self.bits & !(1 << 10) | (boxed as u16) << 10;
+	}
+
+	/// Which entry its descendants position against.
+	const fn by(&self) -> By {
+		match self.bits >> Self::BY {
+			0 => By::Unplaced,
+			1 => By::Place,
+			2 => By::Folded,
+			3 => By::Local,
+			_ => By::Inner,
 		}
+	}
+
+	/// Sets [`Rec::by`].
+	const fn set_by(&mut self, by: By) {
+		self.bits = self.bits & ((1 << Self::BY) - 1) | (by as u16) << Self::BY;
 	}
 }
 
@@ -739,61 +842,6 @@ impl Lists {
 	}
 }
 
-/// Values by node. The map allocates on its first insert, so an empty
-/// [`Plan`] (what `mem::take` leaves behind while a reused one is out) costs
-/// nothing.
-struct NodeMap<T>(Option<SecondaryMap<NodeId, T>>);
-
-impl<T> Default for NodeMap<T> {
-	fn default() -> Self {
-		Self(None)
-	}
-}
-
-impl<T> NodeMap<T> {
-	/// The value recorded for `node`.
-	fn get(&self, node: NodeId) -> Option<&T> {
-		self.0.as_ref()?.get(node)
-	}
-
-	/// The value recorded for `node`, to change.
-	fn get_mut(&mut self, node: NodeId) -> Option<&mut T> {
-		self.0.as_mut()?.get_mut(node)
-	}
-
-	/// Records `value` for `node`.
-	fn insert(&mut self, node: NodeId, value: T) {
-		self.0.get_or_insert_default().insert(node, value);
-	}
-
-	/// Every node with its value.
-	fn iter(&self) -> impl Iterator<Item = (NodeId, &T)> {
-		self.0.iter().flat_map(|map| map.iter())
-	}
-
-	/// Every value, to change.
-	fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
-		self.0.iter_mut().flat_map(|map| map.values_mut())
-	}
-
-	/// Forgets `node`'s value and returns it.
-	fn remove(&mut self, node: NodeId) -> Option<T> {
-		self.0.as_mut()?.remove(node)
-	}
-
-	/// Whether no node has a value.
-	fn is_empty(&self) -> bool {
-		self.0.as_ref().is_none_or(|map| map.is_empty())
-	}
-
-	/// Forgets every node, keeping the capacity.
-	fn clear(&mut self) {
-		if let Some(map) = &mut self.0 {
-			map.clear();
-		}
-	}
-}
-
 /// One user of a document node, geometry or coordinate space, linked from
 /// the input's head in [`Dependencies`].
 #[derive(Clone, Copy, Debug)]
@@ -823,9 +871,9 @@ const SWEEP_SHARE: usize = 64;
 /// compaction discards the index. Replay visits inputs' users in step order.
 #[derive(Default)]
 struct Dependencies {
-	/// The users of each document node, with the index generation they were
-	/// linked at: a head of an earlier index is none.
-	nodes:       NodeMap<(u32, u32)>,
+	/// The head of the users of each document node.
+	nodes:       NodeMap<u32>,
+	/// The index generation: one more for every index discarded.
 	indexed:     u32,
 	geos:        Vec<u32>,
 	spaces:      Vec<u32>,
@@ -876,10 +924,7 @@ impl Dependencies {
 	/// Forgets the links and IDs, keeping the allocated buffers.
 	fn reset_index(&mut self) {
 		self.indexed = self.indexed.wrapping_add(1);
-		if self.indexed == 0 {
-			self.nodes.clear();
-			self.indexed = 1;
-		}
+		self.nodes.clear();
 		self.users.clear();
 		self.geos.clear();
 		self.spaces.clear();
@@ -926,26 +971,18 @@ impl Dependencies {
 
 	/// Records a document input.
 	fn node(&mut self, node: NodeId, step: u32) {
-		let indexed = self.indexed;
-		if let Some((at, head)) = self.nodes.get_mut(node) {
-			if *at != indexed {
-				*at = indexed;
-				*head = NONE;
-			}
+		if let Some(head) = self.nodes.get_mut(node) {
 			Self::link(&mut self.users, head, step);
 		} else {
 			let mut head = NONE;
 			Self::link(&mut self.users, &mut head, step);
-			self.nodes.insert(node, (indexed, head));
+			self.nodes.insert(node, head);
 		}
 	}
 
 	/// The head of the users of document node `node` ([`NONE`] without any).
 	fn of_node(&self, node: NodeId) -> u32 {
-		match self.nodes.get(node) {
-			Some(&(at, head)) if at == self.indexed => head,
-			_ => NONE,
-		}
+		self.nodes.get(node).copied().unwrap_or(NONE)
 	}
 
 	/// Records a geometry input.
@@ -1072,13 +1109,12 @@ impl Dependencies {
 			return;
 		}
 		// The unlinked entry goes back at the head of the list.
-		let indexed = self.indexed;
 		match self.nodes.get_mut(scroller) {
-			Some((at, head)) if *at == indexed => {
+			Some(head) => {
 				self.users[link as usize].next = *head;
 				*head = link;
 			},
-			_ => self.node(scroller, id),
+			None => self.node(scroller, id),
 		}
 	}
 
@@ -1219,6 +1255,7 @@ struct Vacant {
 	clips:      Vec<u32>,
 	spaces:     Vec<u32>,
 	transforms: Vec<u32>,
+	rare:       Vec<u32>,
 }
 
 /// The flattened paint order with its geometry, clip and space arenas.
@@ -1248,6 +1285,8 @@ pub struct Plan {
 	vacant:              Vacant,
 	/// What the walks recorded of each node.
 	recs:                NodeMap<Rec>,
+	/// What few of them record besides ([`Slots::rare`]).
+	rare:                Vec<Rare>,
 	blends:              Blends,
 	/// What hit tests worked out of the boxes they met ([`Extent`]).
 	extents:             RefCell<NodeMap<Extent>>,
@@ -1503,6 +1542,7 @@ impl Plan {
 		self.transforms.clear();
 		self.vacant = Vacant::default();
 		self.recs.clear();
+		self.rare.clear();
 		self.extents.get_mut().clear();
 		self.held.clear();
 		self.held_geos.clear();
@@ -1527,7 +1567,7 @@ impl Plan {
 	/// placed from its walk parent, as [`Plan::build`] places it.
 	fn rewalk(&mut self, doc: &Document) {
 		for rec in self.recs.values_mut() {
-			rec.by_node = NONE;
+			rec.set_by(By::Unplaced);
 		}
 		// Every box is placed by the walk.
 		self.held.clear();
@@ -1573,27 +1613,91 @@ impl Plan {
 			return;
 		};
 		let slots = rec.slots;
+		let rare = self.rare_of(&rec).copied().unwrap_or(Rare::EMPTY);
 		if slots.place != NONE {
 			self.mark_held(slots.place, false);
 			self.held.remove(node);
 		}
 		let vacant = &mut self.vacant;
-		for geo in [slots.place, slots.folded, slots.local, slots.inner] {
+		for geo in [slots.place, rare.folded, rare.local, rare.inner] {
 			if geo != NONE {
 				vacant.geos.push(geo);
 			}
 		}
-		for clip in [slots.clip, slots.scope_clip, slots.basic] {
+		for clip in [slots.clip, rare.scope_clip, rare.basic] {
 			if clip != NONE {
 				vacant.clips.push(clip);
 			}
 		}
-		if slots.space != NONE {
-			vacant.spaces.push(slots.space);
+		if rare.space != NONE {
+			vacant.spaces.push(rare.space);
 		}
-		if slots.transform != NONE {
-			vacant.transforms.push(slots.transform);
+		if rare.transform != NONE {
+			vacant.transforms.push(rare.transform);
 		}
+		if slots.rare != NONE {
+			vacant.rare.push(slots.rare);
+		}
+	}
+
+	/// The [`Rare`] entry of `rec`, when it has one.
+	fn rare_of(&self, rec: &Rec) -> Option<&Rare> {
+		self.rare.get(rec.slots.rare as usize)
+	}
+
+	/// The index of the [`Rare`] entry of `rec`, taken for it when it has
+	/// none: `rec` must be recorded then.
+	fn rare_for(&mut self, rec: &mut Rec) -> usize {
+		if rec.slots.rare == NONE {
+			rec.slots.rare = if let Some(free) = self.vacant.rare.pop() {
+				self.rare[free as usize] = Rare::EMPTY;
+				free
+			} else {
+				self.rare.push(Rare::EMPTY);
+				index(self.rare.len() - 1)
+			};
+		}
+		rec.slots.rare as usize
+	}
+
+	/// Records `sig` in `rec`, which must be recorded then.
+	fn record_sig(&mut self, rec: &mut Rec, sig: &Sig) {
+		let (flags, z, _, extensions) = sig.look.order_parts();
+		rec.parent = sig.parent;
+		rec.flags = flags;
+		rec.bits = rec.bits & !Rec::SIG | sig.bits();
+		if z != 0 || extensions != 0 || rec.slots.rare != NONE {
+			let at = self.rare_for(rec);
+			self.rare[at].z = z;
+			self.rare[at].extensions = extensions;
+		}
+	}
+
+	/// Whether the node recorded as `rec` read like `sig`.
+	fn reads(&self, rec: &Rec, sig: &Sig) -> bool {
+		let (flags, z, _, extensions) = sig.look.order_parts();
+		let (was_z, was_extensions) = self
+			.rare_of(rec)
+			.map_or((0, 0), |rare| (rare.z, rare.extensions));
+		rec.parent == sig.parent
+			&& rec.flags == flags
+			&& rec.bits & Rec::SIG == sig.bits()
+			&& was_z == z
+			&& was_extensions == extensions
+	}
+
+	/// The geometry descendants of the node recorded as `rec` position
+	/// against, when the walk placed its box.
+	fn placed_of(&self, rec: &Rec) -> Option<u32> {
+		let rare = |entry: fn(&Rare) -> u32| self.rare_of(rec).map(entry);
+		let geo = match rec.by() {
+			By::Unplaced => return None,
+			By::Place => Some(rec.slots.place),
+			By::Folded => rare(|r| r.folded),
+			By::Local => rare(|r| r.local),
+			By::Inner => rare(|r| r.inner),
+		};
+		geo.filter(|&g| g != NONE)
 	}
 
 	/// Notes that element `child` joined a child list since the order was
@@ -1620,7 +1724,7 @@ impl Plan {
 	/// How many items stacking context `node`'s part of the order spans from
 	/// its first (its [`Item::Push`] when layered), as the last walk left it.
 	pub fn span(&self, node: NodeId) -> Option<u32> {
-		self.recs.get(node).map(|rec| rec.len)
+		self.rare_of(self.recs.get(node)?).map(|rare| rare.len)
 	}
 
 	/// Whether `node` is a fragment root whose recording preserves the
@@ -1641,7 +1745,7 @@ impl Plan {
 	pub(super) fn push(&self, node: NodeId) -> Option<usize> {
 		let mut rec = self.recs.get(node)?;
 		let mut at = rec.items as usize;
-		while let Some(enclosing) = rec.enclosing {
+		while let Some(enclosing) = self.rare_of(rec).and_then(|rare| rare.enclosing) {
 			// Records below hidden or removed subtrees may be left behind.
 			// In a live chain every non-root context follows its parent box.
 			if rec.items == 0 || at >= self.items.len() {
@@ -1678,7 +1782,7 @@ impl Plan {
 			return Some(self.spaces[space as usize].transform);
 		}
 		let rec = self.recs.get(node)?;
-		let mut t = self.transforms[rec.slots.transform as usize];
+		let mut t = self.transforms[self.rare_of(rec)?.transform as usize];
 		// Animation slots exclude extension transforms. Perspective, if
 		// present in the plan, shares the unchanged layout basis.
 		let style = &n.style.computed;
@@ -1719,7 +1823,10 @@ impl Plan {
 		}
 		let mut at = Some(node);
 		while let Some(n) = at {
-			let boxed = self.recs.get(n).is_some_and(|rec| rec.by_node != NONE);
+			let boxed = self
+				.recs
+				.get(n)
+				.is_some_and(|rec| !matches!(rec.by(), By::Unplaced));
 			if boxed && extents.remove(n).is_none() {
 				return;
 			}
@@ -1909,10 +2016,9 @@ impl Plan {
 			.copied()
 			.chain(affected.iter().copied())
 			.all(|node| {
-				self
-					.recs
-					.get(node)
-					.is_none_or(|rec| !doc.contains(node) || rec.sig == Sig::of(doc, node, &self.blends))
+				self.recs.get(node).is_none_or(|rec| {
+					!doc.contains(node) || self.reads(rec, &Sig::of(doc, node, &self.blends))
+				})
 			});
 		if ok { Ok(()) } else { Err(affected) }
 	}
@@ -1932,7 +2038,7 @@ impl Plan {
 			.copied()
 			.filter(|&node| {
 				self.recs.get(node).is_some_and(|r| {
-					r.sig.blends || r.sig.look.isolates() || doc.paint.is_fragment(node)
+					r.has(Rec::BLENDS) || r.look().isolates() || doc.paint.is_fragment(node)
 				})
 			})
 			.collect()
@@ -2026,7 +2132,8 @@ impl Plan {
 				Step::Transform { transform, outcome: Outcome::Space(_) } => self
 					.recs
 					.get(self.transforms[transform as usize].node)
-					.map(|r| r.slots.local),
+					.and_then(|r| self.rare_of(r))
+					.map(|r| r.local),
 				_ => None,
 			};
 			// A leaf still needs its new geometry, but with no steps
@@ -2093,7 +2200,7 @@ impl Plan {
 		let own = self
 			.recs
 			.get(scroller)
-			.map(|rec| (rec.by_node, rec.slots.clip));
+			.and_then(|rec| Some((self.placed_of(rec)?, rec.slots.clip)));
 		// At unit scale only: a scaled space rasters (and culls) its layer
 		// at another density, with more slack than [`hold_slack`].
 		let unit = |m: &Mat4| {
@@ -2139,9 +2246,9 @@ impl Plan {
 				};
 				// A positioned box's own deferred entry is the first of its
 				// walk's.
-				if !rec.boxed
-					|| rec.by_node != geo
-					|| rec.escaped != u32::from(rec.sig.look.positioned())
+				if !rec.boxed()
+					|| self.placed_of(rec) != Some(geo)
+					|| rec.escaped != u32::from(rec.look().positioned())
 				{
 					return false;
 				}
@@ -2211,7 +2318,7 @@ impl Plan {
 		let own = self
 			.recs
 			.get(scroller)
-			.map(|rec| (rec.by_node, rec.slots.clip));
+			.and_then(|rec| Some((self.placed_of(rec)?, rec.slots.clip)));
 		if own != Some((base, g.clip)) || self.geos[base as usize].space != g.space {
 			return;
 		}
@@ -2510,7 +2617,7 @@ impl Plan {
 	}
 
 	/// Whether replay holds back some box's placement ([`Plan::hold`]).
-	pub(super) fn holds(&self) -> bool {
+	pub(super) const fn holds(&self) -> bool {
 		!self.held.is_empty()
 	}
 
@@ -2658,8 +2765,8 @@ impl Plan {
 						let local = self
 							.recs
 							.get(t.node)
+							.and_then(|rec| self.rare_of(rec))
 							.expect("transformed context")
-							.slots
 							.local;
 						self.geos[local as usize].origin = t.local_origin(doc, records, residual);
 						local
@@ -2764,21 +2871,21 @@ impl Plan {
 	}
 
 	/// The clip chain for the children of `node` (looking like `look`) at
-	/// geometry `geo`: its own chain plus its overflow clip, in `slots`.
+	/// geometry `geo`: its own chain plus its overflow clip, in `slot`.
 	fn child_clip(
 		&mut self,
 		doc: &Document,
 		node: NodeId,
 		look: &Look,
 		geo: u32,
-		slots: &mut Slots,
+		slot: &mut u32,
 	) -> u32 {
 		let g = self.geos[geo as usize];
 		let axes = look.clip();
 		if !axes[0] && !axes[1] {
 			return g.clip;
 		}
-		self.clip_axes(doc, node, geo, &mut slots.clip, axes)
+		self.clip_axes(doc, node, geo, slot, axes)
 	}
 
 	fn clip_axes(
@@ -2809,14 +2916,10 @@ impl Plan {
 	/// The geometry descendants of `node` position against, when it has a
 	/// box placed by the walk.
 	fn by_node(&self, node: NodeId) -> Option<u32> {
-		self
-			.recs
-			.get(node)
-			.map(|r| r.by_node)
-			.filter(|&g| g != NONE)
+		self.placed_of(self.recs.get(node)?)
 	}
 
-	/// The geometry of box `node` (looking like `look`) in `slots`, walked
+	/// The geometry of box `node` (looking like `look`) in `slot`, walked
 	/// from the box with geometry `parent` inside clip chain `clip`: its
 	/// origin from its layout parent's geometry (when placed yet; `parent`'s
 	/// otherwise). Layout parents are ancestors, so the walk placed every
@@ -2828,7 +2931,7 @@ impl Plan {
 		look: &Look,
 		parent: u32,
 		clip: u32,
-		slots: &mut Slots,
+		slot: &mut u32,
 	) -> u32 {
 		let placed = layout::layout_parent(doc, node).and_then(|p| Some((p, self.by_node(p)?)));
 		let (base, scroll) = match placed {
@@ -2839,14 +2942,14 @@ impl Plan {
 		let space = self.geos[parent as usize].space;
 		// Placed where it was, if anywhere: a walk reports a box as shifted
 		// only when it moved ([`Plan::take_shifted`]).
-		let [origin, snap] = if slots.place == NONE {
+		let [origin, snap] = if *slot == NONE {
 			[Vec2::ZERO; 2]
 		} else {
-			let g = self.geos[slots.place as usize];
+			let g = self.geos[*slot as usize];
 			[g.origin, g.snap]
 		};
 		let unplaced = Geo { origin, border: geometry::SnappedBox::EMPTY, clip, space, snap };
-		let geo = self.geo_in(&mut slots.place, unplaced);
+		let geo = self.geo_in(slot, unplaced);
 		self.record(doc, Step::Place { node, geo, base, parent, scroll, sticky });
 		geo
 	}
@@ -2976,7 +3079,7 @@ impl Plan {
 				&& self
 					.recs
 					.get(node)
-					.is_some_and(|rec| rec.sig != Sig::of(doc, node, &self.blends))
+					.is_some_and(|rec| !self.reads(rec, &Sig::of(doc, node, &self.blends)))
 			{
 				self.mark(doc, node, true);
 			}
@@ -3073,8 +3176,8 @@ impl Plan {
 	fn descended(&self, doc: &Document, node: NodeId) -> bool {
 		doc.contains(node)
 			&& self.recs.get(node).is_some_and(|rec| {
-				!rec.sig.look.none()
-					&& (!rec.sig.has_box || doc.node(node).tag() != Some(crate::Tag::Svg))
+				!rec.look().none()
+					&& (!rec.has(Rec::HAS_BOX) || doc.node(node).tag() != Some(crate::Tag::Svg))
 			})
 	}
 
@@ -3091,7 +3194,7 @@ impl Plan {
 	/// Walks `doc` into a new order, reusing the parts of the last one that
 	/// [`Plan::patch`] did not mark when `reuse`. A full build clears the
 	/// arenas first.
-	fn walk(&mut self, doc: &Document, reuse: bool) {
+	fn walk(&mut self, doc: &Document, patching: bool) {
 		/// The last [`Plan::items_id`] a walk took.
 		static WALKS: AtomicU64 = AtomicU64::new(0);
 		self.items_id = WALKS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -3102,7 +3205,7 @@ impl Plan {
 		self.presented.clear();
 		self.items.clear();
 		self.steps.clear();
-		self.dependencies.walk(reuse);
+		self.dependencies.walk(patching);
 		self.escapes.clear();
 		self.moves.clear();
 		self.overflowed = false;
@@ -3120,17 +3223,17 @@ impl Plan {
 		let look = Look::of_node(n);
 		let sig = Sig::new(doc, root, n, look, &self.blends);
 		let prev = self.recs.get(root).copied();
-		let reuse = reuse && prev.is_some() && self.mark_of(root) != Some(true);
-		let mut rec = prev.unwrap_or_else(|| Rec::new(sig));
-		rec.sig = sig;
+		let reuse = patching && prev.is_some() && self.mark_of(root) != Some(true);
+		let mut rec = prev.unwrap_or_else(Rec::new);
+		self.record_sig(&mut rec, &sig);
 		if look.none() {
-			rec.by_node = NONE;
+			rec.set_by(By::Unplaced);
 			self.recs.insert(root, rec);
 			self.index_steps(doc);
 			return;
 		}
 		self.ctx = Ctx { old: reuse.then_some([0; 3]), ..Ctx::default() };
-		let geo = self.place(doc, root, &look, 0, NO_CLIP, &mut rec.slots);
+		let geo = self.place(doc, root, &look, 0, NO_CLIP, &mut rec.slots.place);
 		self.recs.insert(root, rec);
 		self.context(doc, root, geo, reuse);
 		// The viewport's top layers are separate roots, not children of the
@@ -3173,14 +3276,14 @@ impl Plan {
 			}
 			let sig = Sig::new(doc, root, n, look, &self.blends);
 			let prev = self.recs.get(root).copied();
-			let mut r = prev.unwrap_or_else(|| Rec::new(sig));
-			r.sig = sig;
-			let outer = self.place(doc, root, &look, parent, clip, &mut r.slots);
+			let mut r = prev.unwrap_or_else(Rec::new);
+			self.record_sig(&mut r, &sig);
+			let outer = self.place(doc, root, &look, parent, clip, &mut r.slots.place);
 			self.recs.insert(root, r);
 			let reuse = owner.is_none()
 				&& reuse
 				&& self.old_presented.contains(&root)
-				&& prev.is_some_and(|rec| rec.sig.effects == sig.effects)
+				&& prev.is_some_and(|rec| rec.has(Rec::EFFECTS) == sig.effects)
 				&& self.mark_of(root) != Some(true);
 			self.context(doc, root, outer, reuse);
 			if owner.is_none() {
@@ -3196,6 +3299,11 @@ impl Plan {
 			.recs
 			.get(node)
 			.expect("the walk recorded the context it placed");
+		debug_assert_eq!(outer, rec.slots.place, "a context's box is placed in its own entry");
+		// Where its descendants positioned in the last order.
+		let was = self.placed_of(&rec);
+		let rare_at = self.rare_for(&mut rec);
+		let mut rare = self.rare[rare_at];
 		let items = index(self.items.len());
 		let steps = index(self.steps.len());
 		let esc = index(self.escapes.len());
@@ -3208,19 +3316,20 @@ impl Plan {
 			None
 		};
 		let at = [items - self.ctx.items, steps - self.ctx.steps, esc - self.ctx.esc];
-		rec.enclosing = self.ctx.node;
+		rare.enclosing = self.ctx.node;
 		if let Some([oi, os, oe]) = old
 			&& self.mark_of(node).is_none()
 		{
 			self
 				.items
-				.extend_from_slice(&self.old_items[oi as usize..(oi + rec.len) as usize]);
+				.extend_from_slice(&self.old_items[oi as usize..(oi + rare.len) as usize]);
 			self
 				.escapes
 				.extend_from_slice(&self.old_escapes[oe as usize..(oe + rec.escaped) as usize]);
 			self.copy_steps(os, rec.walked);
 			self.live += rec.live;
 			[rec.items, rec.steps, rec.esc] = at;
+			self.rare[rare_at] = rare;
 			self.recs.insert(node, rec);
 			#[cfg(test)]
 			{
@@ -3238,6 +3347,7 @@ impl Plan {
 		let n = doc.node(node);
 		let look = Look::of_node(n);
 		let mut geo = outer;
+		let mut by = By::Place;
 		let mut space = None;
 		let records = self.records_subtree(doc, node);
 		let force_space = local_effects(doc, node, &look, records);
@@ -3262,16 +3372,17 @@ impl Plan {
 						.map(|p| (parent, pg, p))
 				});
 			let t = Transform { node, outer, local, force_space, persp };
-			let slot = &mut rec.slots.transform;
+			let slot = &mut rare.transform;
 			let transform =
 				Self::fill(&mut self.transforms, &mut self.vacant.transforms, &mut self.live, slot, t);
 			let (matrix, residual) = self.matrix(&t, doc.scale);
 			let outcome = if !force_space && geometry::as_translation(&matrix).is_some() {
 				let g = self.geos[outer as usize];
-				geo = self.geo_in(&mut rec.slots.folded, g);
+				geo = self.geo_in(&mut rare.folded, g);
+				by = By::Folded;
 				Outcome::Folded(geo)
 			} else {
-				let slot = &mut rec.slots.space;
+				let slot = &mut rare.space;
 				if *slot != NONE {
 					self.prior_spaces.push((*slot, self.spaces[*slot as usize]));
 				}
@@ -3295,8 +3406,8 @@ impl Plan {
 		}
 		let fold = space.is_none() && folds(doc, node, n, &look);
 		let layered = space.is_some()
-			|| (look.isolates() && rec.sig.blends)
-			|| ((look.layer() && !rec.sig.ring || slotted(doc, node)) && !fold);
+			|| (look.isolates() && rec.has(Rec::BLENDS))
+			|| ((look.layer() && !rec.has(Rec::RING) || slotted(doc, node)) && !fold);
 		if layered {
 			self.items.push(Item::Push { node, geo, space });
 		}
@@ -3304,7 +3415,8 @@ impl Plan {
 			let clip = self.geos[geo as usize].clip;
 			let border = geometry::SnappedBox::of(n, local_origin, Vec2::ZERO, doc.scale);
 			let local = Geo { origin: local_origin, border, clip, space, snap: Vec2::ZERO };
-			geo = self.geo_in(&mut rec.slots.local, local);
+			geo = self.geo_in(&mut rare.local, local);
+			by = By::Local;
 		}
 		let g = self.geos[geo as usize];
 		if look.basic_clip()
@@ -3315,26 +3427,28 @@ impl Plan {
 				&mut self.clips,
 				&mut self.vacant.clips,
 				&mut self.live,
-				&mut rec.slots.basic,
+				&mut rare.basic,
 				shape,
 			);
 			self.steps.push(Step::Clip { node, clip, geo, axes: None });
-			let inner = self.geo_in(&mut rec.slots.inner, Geo { clip, ..g });
+			let inner = self.geo_in(&mut rare.inner, Geo { clip, ..g });
 			self.steps.push(Step::Follow { geo: inner, from: geo });
 			geo = inner;
+			by = By::Inner;
 		}
 		// Descendants reuse their parts while they position against the same
 		// geometry (in the same space and clip).
-		let old = old.filter(|_| rec.by_node == geo);
-		let flow = old.map(|[i, s, e]| [i + rec.flow, s, e]);
-		rec.by_node = geo;
+		let old = old.filter(|_| was == Some(geo));
+		let flow = old.map(|[i, s, e]| [i + rare.flow, s, e]);
+		rec.set_by(by);
+		self.rare[rare_at] = rare;
 		self.recs.insert(node, rec);
 		let outside =
 			std::mem::replace(&mut self.ctx, Ctx { node: Some(node), items, steps, esc, old });
 		self.items.push(Item::Box { node, geo, run: 0, fold });
 
 		let mut lists = self.lists.pop().unwrap_or_default();
-		let clip = self.child_clip(doc, node, &look, geo, &mut rec.slots);
+		let clip = self.child_clip(doc, node, &look, geo, &mut rec.slots.clip);
 		let base = Base { at: 0, step: steps, esc, old: flow };
 		for &c in box_children(doc, node) {
 			self.collect(doc, c, geo, clip, &mut lists, Target::Flow, base);
@@ -3342,13 +3456,15 @@ impl Plan {
 		lists.neg.sort_by_key(Entry::z);
 		lists.pos.sort_by_key(Entry::z);
 		self.emit(doc, &mut lists.neg);
-		rec.flow = index(self.items.len()) - items;
+		self.rare[rare_at].flow = index(self.items.len()) - items;
 		self.items.append(&mut lists.flow);
 		self.emit(doc, &mut lists.zero);
 		self.emit(doc, &mut lists.pos);
 		self.lists.push(lists);
 		if doc.owns_layers(node) {
-			let scoped = self.clip_axes(doc, node, geo, &mut rec.slots.scope_clip, [true, true]);
+			let mut slot = self.rare[rare_at].scope_clip;
+			let scoped = self.clip_axes(doc, node, geo, &mut slot, [true, true]);
+			self.rare[rare_at].scope_clip = slot;
 			self.presented(doc, Some(node), geo, scoped, false);
 		}
 		if self.over(node, n, &look) {
@@ -3359,7 +3475,7 @@ impl Plan {
 		}
 		self.ctx = outside;
 		[rec.items, rec.steps, rec.esc] = at;
-		rec.len = index(self.items.len()) - items;
+		self.rare[rare_at].len = index(self.items.len()) - items;
 		rec.walked = index(self.steps.len()) - steps;
 		rec.escaped = index(self.escapes.len()) - esc;
 		rec.live = self.live - live;
@@ -3472,7 +3588,7 @@ impl Plan {
 		// copied without reading the document.
 		if mark.is_none()
 			&& let Some(prev) = self.recs.get(node).copied()
-			&& prev.boxed
+			&& prev.boxed()
 			&& let Some(old) = self.old_part(&prev, base)
 		{
 			self.copy_box(node, prev, old, lists, target, base);
@@ -3491,19 +3607,24 @@ impl Plan {
 		// The last order's part of the node is where `base` says (the node
 		// kept its place in the tree and reads the same).
 		let reuse = base.old.is_some()
-			&& prev.is_some_and(|rec| rec.sig.effects == sig.effects)
+			&& prev.is_some_and(|rec| rec.has(Rec::EFFECTS) == sig.effects)
 			&& mark != Some(true);
-		let mut rec = prev.unwrap_or_else(|| Rec::new(sig));
-		rec.sig = sig;
-		rec.boxed = false;
-		rec.enclosing = None;
+		// The offsets of a box count from its run parent's, a context's from
+		// the enclosing context's: neither reads as the other's.
+		let was_boxed = prev.is_some_and(|rec| rec.boxed());
+		let mut rec = prev.unwrap_or_else(Rec::new);
+		self.record_sig(&mut rec, &sig);
+		rec.set_boxed(false);
+		if let Some(rare) = self.rare.get_mut(rec.slots.rare as usize) {
+			rare.enclosing = None;
+		}
 		if look.none() {
-			rec.by_node = NONE;
+			rec.set_by(By::Unplaced);
 			self.recs.insert(node, rec);
 			return;
 		}
 		if !n.layout.has_box {
-			rec.by_node = NONE;
+			rec.set_by(By::Unplaced);
 			self.recs.insert(node, rec);
 			let base = if reuse {
 				base
@@ -3516,24 +3637,19 @@ impl Plan {
 			return;
 		}
 		if stacks(doc, node, &look, sig.effects) {
-			let geo = self.place(doc, node, &look, parent, clip, &mut rec.slots);
+			let geo = self.place(doc, node, &look, parent, clip, &mut rec.slots.place);
 			self.recs.insert(node, rec);
 			let z = look.z;
 			self.escapes.push(Esc { node, z, kind: Deferred::Context });
+			let reuse = reuse && !was_boxed;
 			lists.list(z, Entry::Context { node, geo, z, reuse });
 			return;
 		}
-		let old = if reuse {
+		let old = if reuse && was_boxed {
 			self.old_part(&rec, base)
 		} else {
 			None
 		};
-		if let Some(part) = old
-			&& mark.is_none()
-		{
-			self.copy_box(node, rec, part, lists, target, base);
-			return;
-		}
 		#[cfg(test)]
 		{
 			self.visits[0] += 1;
@@ -3541,9 +3657,9 @@ impl Plan {
 		let live = self.live;
 		let step = index(self.steps.len());
 		let esc = index(self.escapes.len());
-		let geo = self.place(doc, node, &look, parent, clip, &mut rec.slots);
-		rec.by_node = geo;
-		rec.boxed = true;
+		let geo = self.place(doc, node, &look, parent, clip, &mut rec.slots.place);
+		rec.set_by(By::Place);
+		rec.set_boxed(true);
 		self.recs.insert(node, rec);
 		let target = if look.positioned() {
 			self
@@ -3558,7 +3674,7 @@ impl Plan {
 		};
 		let at = index(Self::target(lists, target).len());
 		Self::target(lists, target).push(Item::Box { node, geo, run: 0, fold: false });
-		let clip = self.child_clip(doc, node, &look, geo, &mut rec.slots);
+		let clip = self.child_clip(doc, node, &look, geo, &mut rec.slots.clip);
 		let children = Base { at, step, esc, old };
 		let inner = index(self.escapes.len());
 		for &c in box_children(doc, node) {
@@ -3576,7 +3692,6 @@ impl Plan {
 		if !look.positioned() {
 			rec.items = at - base.at;
 		}
-		rec.len = len - at;
 		rec.steps = step - base.step;
 		rec.walked = index(self.steps.len()) - step;
 		rec.esc = esc - base.esc;
@@ -3590,12 +3705,22 @@ impl Plan {
 	/// would be found from are not reused.
 	fn old_part(&self, rec: &Rec, base: Base) -> Option<[u32; 3]> {
 		let [bi, bs, be] = base.old?;
-		let items = if rec.sig.look.positioned() {
+		let items = if rec.look().positioned() {
 			self.ctx.old?[0]
 		} else {
 			bi
 		};
 		Some([items + rec.items, bs + rec.steps, be + rec.esc])
+	}
+
+	/// The items of the box with its run that the last order holds from `at`.
+	fn old_len(&self, at: u32) -> u32 {
+		match self.old_items[at as usize] {
+			Item::Box { run, .. } => run + 1,
+			Item::Push { .. } | Item::Pop | Item::Over { .. } => {
+				unreachable!("a box's part starts with its box item")
+			},
+		}
 	}
 
 	/// Copies the part of unchanged box `node` (recorded as `rec`), which the
@@ -3611,14 +3736,15 @@ impl Plan {
 		target: Target,
 		base: Base,
 	) {
-		if !rec.sig.look.positioned() {
+		if !rec.look().positioned() {
+			let len = self.old_len(oi);
 			let items = Self::target(lists, target);
 			rec.items = index(items.len()) - base.at;
-			items.extend_from_slice(&self.old_items[oi as usize..(oi + rec.len) as usize]);
+			items.extend_from_slice(&self.old_items[oi as usize..(oi + len) as usize]);
 		}
 		rec.steps = index(self.steps.len()) - base.step;
 		rec.esc = index(self.escapes.len()) - base.esc;
-		rec.boxed = true;
+		rec.set_boxed(true);
 		self.recs.insert(node, rec);
 		self.relist(lists, oe, rec.escaped);
 		self.copy_steps(os, rec.walked);
@@ -3646,7 +3772,8 @@ impl Plan {
 				Deferred::Over => lists.list(z, Entry::Over { node, geo, z }),
 				Deferred::Positioned => {
 					let from = items + rec.items;
-					lists.zero.push(Entry::Reused { node, from, len: rec.len });
+					let len = self.old_len(from);
+					lists.zero.push(Entry::Reused { node, from, len });
 				},
 			}
 		}
@@ -3929,7 +4056,8 @@ mod tests {
 		};
 		step(&mut doc);
 		// Turning overflow clipping on and off changes `child_clip` without
-		// changing `rec.by_node == geo`; unmarked children must re-walk.
+		// changing the geometry they position against; unmarked children must
+		// re-walk.
 		doc.add_class(layer, "clip");
 		step(&mut doc);
 		doc.remove_class(layer, "clip");

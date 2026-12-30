@@ -70,6 +70,7 @@ mod hit;
 mod look;
 mod masks;
 pub(crate) mod native_view;
+mod node_map;
 mod order;
 mod promote;
 pub(crate) mod retained;

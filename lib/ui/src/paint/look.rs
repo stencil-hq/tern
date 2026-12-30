@@ -504,6 +504,20 @@ impl Look {
 		Self { flags: self.flags & Self::ORDER_MASK, extensions: 0, shape: None, spill: 0, ..self }
 	}
 
+	/// All an order look ([`Look::order`]) holds, for [`super::order`] to
+	/// pack: its flags, `z-index`, local space and extension transforms.
+	#[inline]
+	pub(super) const fn order_parts(self) -> (u32, i32, bool, u64) {
+		(self.flags, self.z, self.local_space, self.transforms)
+	}
+
+	/// A look answering what `flags` ([`Look::order_parts`]) answer, with no
+	/// `z-index`, local space or extensions.
+	#[inline]
+	pub(super) const fn of_flags(flags: u32) -> Self {
+		Self { flags, z: 0, local_space: false, extensions: 0, transforms: 0, shape: None, spill: 0 }
+	}
+
 	/// The look of `n`'s computed style (see the [module](self) docs).
 	#[inline]
 	pub fn of_node(n: &Node) -> Self {
