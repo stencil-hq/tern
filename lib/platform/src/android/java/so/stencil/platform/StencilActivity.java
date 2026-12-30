@@ -120,6 +120,16 @@ public final class StencilActivity extends NativeActivity {
     private int statusTop;
     private int navBottom;
     private int imeBottom;
+    private int barLeft;
+    private int barRight;
+    // The window's bar styling before edge-to-edge first changed it, restored
+    // when native code stops running under the bars.
+    private boolean barStyleSaved;
+    private int savedStatusColor;
+    private int savedNavColor;
+    private boolean savedStatusContrast;
+    private boolean savedNavContrast;
+    private int savedCutoutMode;
     // The first native frame presented: the launch screen may go (UI thread only).
     private boolean presented;
     private EditorView editor;
@@ -172,7 +182,7 @@ public final class StencilActivity extends NativeActivity {
 
     private static native void nativeInsets(
             boolean keyboardVisible, int backGestureLeft, int backGestureRight,
-            int statusTop, int navBottom, int imeBottom);
+            int statusTop, int navBottom, int imeBottom, int barLeft, int barRight);
 
     private static native void nativeOpenUrl(String url);
 
@@ -283,8 +293,8 @@ public final class StencilActivity extends NativeActivity {
     /**
      * Pushes the insets native code reads (UI thread): the keyboard's
      * visibility and height, the Back gesture edges, and the system bars'
-     * top and bottom edges (each the greater of the bar's and the display
-     * cutout's on that side). While the window runs under the bars nothing
+     * edges on all four sides (each the greater of the bar's and the
+     * display cutout's on that side). While the window runs under the bars nothing
      * resizes for the keyboard, so its height travels with the rest for
      * native code to stop its content above it.
      */
@@ -301,29 +311,41 @@ public final class StencilActivity extends NativeActivity {
         }
         int barsTop = 0;
         int barsBottom = 0;
+        int barsLeft = 0;
+        int barsRight = 0;
         int ime = 0;
         if (insets != null && Build.VERSION.SDK_INT >= 30) {
-            barsTop = insets.getInsets(
-                    WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
-            barsBottom = insets.getInsets(WindowInsets.Type.navigationBars()
-                    | WindowInsets.Type.displayCutout()).bottom;
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout());
+            barsTop = bars.top;
+            barsBottom = bars.bottom;
+            barsLeft = bars.left;
+            barsRight = bars.right;
             ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
         } else if (insets != null) {
             barsTop = insets.getSystemWindowInsetTop();
             barsBottom = insets.getSystemWindowInsetBottom();
-            ime = Math.max(0,
-                    insets.getSystemWindowInsetBottom() - insets.getStableInsetBottom());
+            barsLeft = insets.getSystemWindowInsetLeft();
+            barsRight = insets.getSystemWindowInsetRight();
+            // From the window's bottom edge, as measure() needs it: the
+            // stable (navigation bar) inset is inside that distance, not
+            // part of the keyboard's height above it.
+            ime = keyboard ? barsBottom : 0;
             if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
                 barsTop = Math.max(barsTop, insets.getDisplayCutout().getSafeInsetTop());
                 barsBottom = Math.max(barsBottom,
                         insets.getDisplayCutout().getSafeInsetBottom());
+                barsLeft = Math.max(barsLeft, insets.getDisplayCutout().getSafeInsetLeft());
+                barsRight = Math.max(barsRight,
+                        insets.getDisplayCutout().getSafeInsetRight());
             }
         }
         // Native input reads its own copy on every touch down and Back press:
         // push only changes rather than have it call into Java per event.
         if (insetsPushed && keyboard == keyboardVisible
                 && left == backGestureLeft && right == backGestureRight
-                && barsTop == statusTop && barsBottom == navBottom && ime == imeBottom) {
+                && barsTop == statusTop && barsBottom == navBottom && ime == imeBottom
+                && barsLeft == barLeft && barsRight == barRight) {
             return;
         }
         insetsPushed = true;
@@ -333,7 +355,9 @@ public final class StencilActivity extends NativeActivity {
         statusTop = barsTop;
         navBottom = barsBottom;
         imeBottom = ime;
-        nativeInsets(keyboard, left, right, barsTop, barsBottom, ime);
+        barLeft = barsLeft;
+        barRight = barsRight;
+        nativeInsets(keyboard, left, right, barsTop, barsBottom, ime, barsLeft, barsRight);
     }
 
     // NativeActivity hands only onLowMemory to the native side; the levels
@@ -1222,8 +1246,25 @@ public final class StencilActivity extends NativeActivity {
         getWindow().getDecorView().requestApplyInsets();
     }
 
-    /** Whether {@code window} runs under the system bars, as setEdgeToEdge asks. */
-    private static void edgeToEdge(Window window, boolean edge) {
+    /**
+     * Whether {@code window} runs under the system bars, as setEdgeToEdge
+     * asks. The bar styling edge-to-edge replaces (colors, contrast
+     * scrims, cutout mode) is saved on first use and restored when it
+     * stops, so a window that stops short of the bars looks as it did.
+     */
+    private void edgeToEdge(Window window, boolean edge) {
+        if (!barStyleSaved) {
+            savedStatusColor = window.getStatusBarColor();
+            savedNavColor = window.getNavigationBarColor();
+            if (Build.VERSION.SDK_INT >= 29) {
+                savedStatusContrast = window.isStatusBarContrastEnforced();
+                savedNavContrast = window.isNavigationBarContrastEnforced();
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                savedCutoutMode = window.getAttributes().layoutInDisplayCutoutMode;
+            }
+            barStyleSaved = true;
+        }
         View decor = window.getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(!edge);
@@ -1249,6 +1290,20 @@ public final class StencilActivity extends NativeActivity {
                 int mode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
                 if (params.layoutInDisplayCutoutMode != mode) {
                     params.layoutInDisplayCutoutMode = mode;
+                    window.setAttributes(params);
+                }
+            }
+        } else {
+            window.setStatusBarColor(savedStatusColor);
+            window.setNavigationBarColor(savedNavColor);
+            if (Build.VERSION.SDK_INT >= 29) {
+                window.setStatusBarContrastEnforced(savedStatusContrast);
+                window.setNavigationBarContrastEnforced(savedNavContrast);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowManager.LayoutParams params = window.getAttributes();
+                if (params.layoutInDisplayCutoutMode != savedCutoutMode) {
+                    params.layoutInDisplayCutoutMode = savedCutoutMode;
                     window.setAttributes(params);
                 }
             }

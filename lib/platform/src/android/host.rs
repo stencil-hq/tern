@@ -388,7 +388,7 @@ impl Host {
 	/// points: the navigation bar's bottom inset while the window runs
 	/// under it with the keyboard down, else 0.
 	pub fn home_indicator(&self) -> f64 {
-		if self.state.edge.get() && !super::ime::keyboard_visible() {
+		if self.state.edge.get() == Some(true) && !super::ime::keyboard_visible() {
 			f64::from(super::ime::system_insets()[1]) / self.state.scale.get()
 		} else {
 			0.0
@@ -408,7 +408,7 @@ impl Host {
 	/// points: its inset (the display cutout's where that reaches further)
 	/// while the window runs under it, else 0.
 	pub fn status_bar(&self) -> f64 {
-		if self.state.edge.get() {
+		if self.state.edge.get() == Some(true) {
 			f64::from(super::ime::system_insets()[0]) / self.state.scale.get()
 		} else {
 			0.0

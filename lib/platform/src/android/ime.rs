@@ -100,10 +100,11 @@ static MEMORY_SHORT: AtomicBool = AtomicBool::new(false);
 /// activity last pushed them (zero with button navigation).
 static BACK_INSETS: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 
-/// The status bar's top and navigation bar's bottom insets in device
-/// pixels (each the greater of the bar's and the display cutout's edge on
-/// that side), as the activity last pushed them.
-static SYSTEM_INSETS: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+/// The system bars' insets in device pixels, `[top, bottom, left, right]`
+/// (each the greater of the bar's and the display cutout's edge on that
+/// side), as the activity last pushed them.
+static SYSTEM_INSETS: [AtomicI32; 4] =
+	[AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
 
 /// The software keyboard's bottom inset in device pixels, as the activity
 /// last pushed it.
@@ -122,9 +123,9 @@ pub(super) fn back_insets() -> [i32; 2] {
 		.map(|inset| inset.load(Ordering::Relaxed))
 }
 
-/// The status bar's top and navigation bar's bottom insets in device
+/// The system bars' `[top, bottom, left, right]` insets in device
 /// pixels, as the activity last pushed them.
-pub(super) fn system_insets() -> [i32; 2] {
+pub(super) fn system_insets() -> [i32; 4] {
 	SYSTEM_INSETS
 		.each_ref()
 		.map(|inset| inset.load(Ordering::Relaxed))
@@ -212,7 +213,7 @@ impl Ime {
 					),
 					NativeMethod::from_raw_parts(
 						jni_str!("nativeInsets"),
-						jni_str!("(ZIIIII)V"),
+						jni_str!("(ZIIIIIII)V"),
 						native_insets as *mut c_void,
 					),
 					NativeMethod::from_raw_parts(
@@ -544,15 +545,19 @@ extern "system" fn native_insets<'local>(
 	top: jint,
 	bottom: jint,
 	ime: jint,
+	bar_left: jint,
+	bar_right: jint,
 ) {
 	let changed = keyboard_visible() != keyboard
 		|| ime_inset() != ime.max(0)
-		|| system_insets() != [top, bottom];
+		|| system_insets() != [top, bottom, bar_left, bar_right];
 	KEYBOARD_VISIBLE.store(keyboard, Ordering::Relaxed);
 	BACK_INSETS[0].store(left, Ordering::Relaxed);
 	BACK_INSETS[1].store(right, Ordering::Relaxed);
 	SYSTEM_INSETS[0].store(top, Ordering::Relaxed);
 	SYSTEM_INSETS[1].store(bottom, Ordering::Relaxed);
+	SYSTEM_INSETS[2].store(bar_left, Ordering::Relaxed);
+	SYSTEM_INSETS[3].store(bar_right, Ordering::Relaxed);
 	IME_INSET.store(ime.max(0), Ordering::Relaxed);
 	if changed
 		// While the window runs under the bars no content-rect change

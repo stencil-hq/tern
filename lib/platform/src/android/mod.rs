@@ -12,8 +12,10 @@
 //! (started), focused or not: a paused activity beside another in split
 //! screen, under a permission dialog or in picture-in-picture still
 //! animates. `NativeActivity`'s surface includes the system
-//! bars; its content rectangle defines the visible view inside that surface
-//! and above the software keyboard (`adjustResize`).
+//! bars; its content rectangle defines the visible view inside that surface.
+//! Short of edge-to-edge the window resize (`adjustResize`) keeps that view
+//! above the software keyboard; running under the bars, the keyboard's and
+//! the side bars' insets stop it instead (see [`State::measure`]).
 //!
 //! Input: fingers and styluses are touch and pen pointers through the iOS
 //! host's gesture recognizer (a second finger pinches or swipes unless the
@@ -311,11 +313,17 @@ pub(crate) struct State {
 	/// or neither, so edge-to-edge follows their conjunction.
 	under_status:  Cell<bool>,
 	under_home:    Cell<bool>,
-	/// Edge-to-edge as last applied to the activity's window.
-	edge:          Cell<bool>,
+	/// Edge-to-edge as last applied to the activity's window, or `None`
+	/// before the first decision: the activity may start edge to edge
+	/// (Java does, for phones), so the first decision must always be sent,
+	/// not only a change from the assumed `false`.
+	edge:          Cell<Option<bool>>,
 	/// The keyboard inset the last measure stopped the content at, so a
 	/// change re-measures though nothing resized.
 	ime_height:    Cell<i32>,
+	/// The system bar insets `turn` last saw, so a change requests a frame
+	/// though nothing else drew.
+	bars_seen:     Cell<[i32; 4]>,
 	/// A frame was requested.
 	frame:         Cell<bool>,
 	/// Display-synchronized, on-demand frame callbacks.
@@ -399,8 +407,9 @@ impl State {
 			light_bars: Cell::new(None),
 			under_status: Cell::new(false),
 			under_home: Cell::new(false),
-			edge: Cell::new(false),
+			edge: Cell::new(None),
 			ime_height: Cell::new(0),
+			bars_seen: Cell::new([0, 0, 0, 0]),
 			frame: Cell::new(false),
 			frames: frame::Frames::new(),
 			frame_gate: crate::FrameGate::default(),
@@ -495,7 +504,7 @@ impl State {
 	/// content rect already stops at both, and the bars report insets of 0.
 	fn apply_edge(&self) {
 		let edge = self.under_home.get() && self.under_status.get();
-		if self.edge.replace(edge) == edge {
+		if self.edge.replace(Some(edge)) == Some(edge) {
 			return;
 		}
 		ime::on_ui_thread(&self.activity, "set the window edge to edge", move |env, activity| {
@@ -552,6 +561,19 @@ impl State {
 				let bottom = surface[1].saturating_sub(ime::ime_inset().max(0) as u32);
 				if content[1] + content[3] > bottom {
 					content[3] = bottom.saturating_sub(content[1]);
+				}
+			}
+			// While edge to edge the window also runs under the side
+			// cutouts and a side navigation bar (a landscape phone's
+			// desktop layout, a foldable's unfolded phone shell): keep
+			// the content clear of them too, as the decor used to.
+			if self.edge.get() == Some(true) {
+				let bars = ime::system_insets();
+				let left = bars[2].max(0) as u32;
+				let right = bars[3].max(0) as u32;
+				if left + right > 0 && content[2] > left + right {
+					content[0] += left;
+					content[2] -= left + right;
 				}
 			}
 			content
@@ -649,7 +671,9 @@ impl Looper {
 		self.arrivals();
 		// Edge-to-edge the IME resizes nothing, so its inset moving (the
 		// activity woke us for it) is the resize: re-measure so the
-		// content stops above the keyboard, tracking its slide.
+		// content stops above the keyboard. Insets arrive at their final
+		// values, not per animation frame, so the content takes its final
+		// height at once instead of following the slide.
 		let ime_height = if ime::keyboard_visible() {
 			ime::ime_inset()
 		} else {
@@ -657,6 +681,13 @@ impl Looper {
 		};
 		if self.state.ime_height.replace(ime_height) != ime_height {
 			self.measure(false);
+		}
+		// A bars-only inset change (gesture/button navigation switching, or
+		// the redispatch after applying edge-to-edge) announces itself to
+		// no resize: request the frame that re-reads them into the layout.
+		let bars = ime::system_insets();
+		if self.state.bars_seen.replace(bars) != bars {
+			self.host.request_frame();
 		}
 		if self.state.ime.memory_short() {
 			self.low_memory();

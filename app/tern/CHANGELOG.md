@@ -50,7 +50,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
+- Android phones now draw under the status and navigation bars, with the top bar painting the strip under the clock
 - On Android, shared Han characters draw in the forms of the phone's language (Japanese glyphs on a Japanese phone) instead of Simplified Chinese ones
 
 ## 1.0.7
@@ -102,7 +102,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Plugin panels made for the sidebar never showed on phones; they're now in the drawer, under the sessions
 
 ## 1.0.6
@@ -118,7 +117,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Try a demo**: take a guided tour of Tern without a computer or network
 - Pull a hidden picture-in-picture block in from the screen edge to bring it back
 
@@ -140,7 +138,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Scrolling and dragging on Android follow your finger more closely
 
 #### macOS
@@ -177,7 +174,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Tern could run out of memory on a phone when the computer had many tabs open
 
 #### macOS
@@ -311,7 +307,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Agent notifications could arrive late, linger or repeat
 - Menus, file controls and confirmations could be cut off or out of reach on phones
 - Run again and Restart shell could type into or end a running program without asking
@@ -415,7 +410,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - The file toolbar blocked taps on a video's playback controls on phones
 - Videos could go silent after seeking or restarting on some Android phones
 - The SSH public key in Add host could run off the screen
@@ -451,7 +445,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Rename hosts from the Hosts list, without reconnecting
 
 #### Plugins
@@ -549,7 +542,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Reopening Tern showed the computer's tab instead of the one you left
 - Tern frees more memory when the phone runs short, so the system closes it less often
 - Tapping Other in an omp question hid the keyboard instead of letting you type
@@ -711,7 +703,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Turning a phone sideways could blank the image, diagram or 3D model you were viewing
 - Some Android phones stayed at 60 Hz with Settings › Advanced › Rendering › Frame rate set to Display or 120
 - Changing the size beside Settings › Appearance › Font or UI font also opened the font chooser
@@ -830,7 +821,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Tern could crash seconds after opening on Android phones with ARM Mali graphics, such as the Pixel 8 Pro
 - On foldable phones, unfolding after launching on the cover screen could switch to desktop layout instead of phone mode
 - The keyboard could close when opening `/resume`, `/switch` or other searchable pickers, changing search scope, stepping through matches or toggling Amend
@@ -909,7 +899,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Customizable key row**: add Paste, Enter and Hide keyboard above the keyboard, and reorder keys in Settings › Keyboard › Key row
 - On iOS, pick several photos at once; they attach in the order you picked them
 
@@ -967,7 +956,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - In Files blocks, a tap opens a folder or previews a file, on phones in a half under the list
 
 #### Tabs
@@ -1018,7 +1006,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Tern could crash on iPhone and iPad when dictating or picking a keyboard suggestion after the text changed
 - Tern could run out of memory and close with many sessions, several hosts or image-heavy chats
 - Swiping over a Files block dragged items away instead of scrolling
@@ -1112,7 +1099,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - omp's Background jobs sheet opens halfway up on glass and has a Done button
 
 ### Fixed
@@ -1202,7 +1188,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Custom fonts work on Android
 - Android ships an x86_64 build for Chromebooks and emulators
 
@@ -1270,7 +1255,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Android tablets, unfolded foldables and DeX use desktop text and spacing; unfolded foldables keep the one-pane phone layout
 - Long-press text selection works on an upright iPhone, and dragging a handle to the screen's edge scrolls
 - In chats, ctrl on the key row offers ^J for a new line, and tapping a `/` suggestion runs it
@@ -1339,7 +1323,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Phones on slow connections such as mobile data connect again instead of timing out
 - iPhone loads `localhost` pages again after being locked
 - Android tablets can pair by scanning a code again
@@ -1550,7 +1533,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Browser blocks on phones work like Safari: controls at the bottom, tabs as tiles, swipe the address to switch
 - Code runs on phones finish in place; Peek appears only when the result is out of sight
 
@@ -1696,7 +1678,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - omp's background jobs line up over the folded composer instead of hanging in midair from a working row that isn't there
 
 ## 0.9.50
@@ -1741,7 +1722,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Sheets and menus, such as pane actions and New tab, float with rounded corners, fit short content, and run edge to edge when pulled to the top
 - On iPhone Duo, backgrounds extend under the side bar while content stays clear of it
 
@@ -1773,7 +1753,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - On an unfolded iPhone Duo, the keyboard no longer covers the composer
 - The status bar no longer stays white over a light theme after a slow launch
 
@@ -1819,7 +1798,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Richer Live Activities**: the Lock Screen and Dynamic Island show each agent's progress, subagents and tokens, answer questions with a tap, and sum up finished turns
 - The iPhone drawer fits more of each tab's title, with a running tab's elapsed time in place of its chip
 
@@ -1848,7 +1826,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - iPhone notification banners show fully below the status bar, follow your finger after a long press, flick away, and no longer time out while held
 - Holding the space bar and sliding moves the cursor in text fields on iPhone and iPad
 - In an iPhone chat, the `@`, `^` and `#` suggestions sit above the composer, insert on tap and look as on the Mac
@@ -1883,7 +1860,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Slower iPhones and iPads no longer close Tern during its first launch
 - Tern on iPhone and iPad no longer crashes now and then in long sessions, or when you pick a keyboard suggestion after sending a message
 
@@ -1941,7 +1917,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Share pictures to Tern**: share photos and screenshots to Tern to attach them to an agent chat's prompt
 
 ### Changed
@@ -1960,7 +1935,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Leaner drawer**: host, connection, search and the cards toggle share one top line, tabs that need you lead the list in place of the Needs you row, and split tabs no longer list their shown pane twice (Appearance moved to Settings)
 - Tidier card view: pane counts sit beside titles, a + beside each session replaces the New tab card, and the current tab is outlined all the way around
 
@@ -1981,7 +1955,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Tern no longer closes right after opening on iOS 18 and 26
 
 ## 0.9.41
@@ -2070,7 +2043,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Swipe up on the key row's arrows for Home, End, Page Up and Page Down
 - OpenGL ES switch (Settings › Advanced › Rendering) on Android, for phones whose graphics driver draws Tern wrong
 
@@ -2086,7 +2058,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - The phone and mobile browsers show every session and tab of a computer at once, from all of its windows (once the computer runs this version too)
 - Alerts, sheets and picked answers on the phone look more at home on iOS
 
@@ -2136,7 +2107,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - On Android, Tern no longer stutters when the GPU or the display falls behind, as on Pixels that lower their refresh rate
 - Tapping Latest in a chat no longer opens the keyboard
 - All agents opens omp's agent hub again, and Kill agent works
@@ -2184,7 +2154,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Touch and hold responds with a press and a haptic tap before its menu opens
 - The phone key row shows all four arrow keys at a prompt
 - Bars, sheets and the chat composer are frosted glass on Android, as on other platforms
@@ -2244,7 +2213,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Holding a message in an agent chat previews the whole message
 - Tern on Android 12 and older no longer crashes at launch
 - Links and Share work on Android
@@ -2283,7 +2251,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Agents from the composer**: hold a chat's composer to see its agents, jump to one or stop them, in place of the Agents and Main buttons
 - A folded composer shows what omp is working on and for how long, and a chat's cost is one total, agents included
 
@@ -2469,7 +2436,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - omp chats stay readable on a phone that hasn't updated yet, instead of filling up with every agent and background job
 - omp panels such as /session are no longer see-through on Android
 
@@ -2517,7 +2483,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Attach from the +**: the + beside the model in a chat's composer attaches from Photo Library, Take Photo or Choose Files, in place of the image button
 
 ### Changed
@@ -2636,7 +2601,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Paste from Tern's menus and Terminal Actions on iPhone and iPad no longer does nothing when the copy was made in another app a while ago: the system's Paste button shows, and a tap pastes
 - Holding a finger anywhere on a chat's composer offers Paste instead of the pane's menu or nothing
 - Pictures copied in Safari or Photos paste as pictures on iPhone and iPad, no longer as links or not at all (WebP, HEIC), and pictures copied in other apps paste on Android
@@ -2701,7 +2665,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - On a phone, a code block's Run and Copy always show
 
 ## 0.9.28
@@ -2757,7 +2720,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Scrolling and animations use less GPU memory
 
 ### Fixed
@@ -2786,7 +2748,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Tab contents no longer get left behind when you swipe the sidebar open or closed
 
 ## 0.9.27
@@ -2811,7 +2772,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - The key row (esc, tab, ctrl, arrows) shows in omp chats too
 
 ### Changed
@@ -2829,7 +2789,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Bars, sheets and the chat composer are opaque instead of frosted on Android, for smoother scrolling
 
 ### Fixed
@@ -2868,7 +2827,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Saved hosts can be forgotten while disconnected, and a host whose key changed offers Trust new key…
 - Add note shows again after picking an answer to an omp question
 - Tapping Submit mid-word no longer drops the word, which left one-word passwords empty
@@ -2892,7 +2850,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Smoother scrolling and animations on Android
 
 ### Fixed
@@ -3111,7 +3068,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Attach photos to omp**: add a photo or screenshot to an omp prompt, even when omp runs on your computer
 - **Custom keys above the keyboard**: add chords and sequences such as ctrl+b>% (Settings › Keyboard › Key row)
 - ⇥ and ⇤ above the keyboard nest and un-nest Markdown list items
@@ -3175,7 +3131,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - iPhone and iPad: no more missing letters or stale screen areas after Tern was in the background
 - Android: terminal typing sends each key as you tap (Settings › Keyboard › Input method brings back word-by-word)
 - Android: smooth animations and transitions
@@ -3212,7 +3167,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Notifications while Tern is closed**: an agent waiting for you notifies your iPhone; tap to open its pane (Settings › Agents › Notifications)
 - **Live Activity**: what your agents are doing, with Allow and Deny, on the iPhone's Lock Screen and Dynamic Island
 - Your phone stays quiet while you use the computer and hears about waiting agents a minute after you leave (macOS and Windows hosts)
@@ -3271,7 +3225,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Fonts in Files › On My iPhone › Tern › Fonts show up in the Font setting
 - Settings › Terminal › Autocorrect in chat
 
@@ -3332,7 +3285,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - The keyboard comes back after switching apps, sessions or panes
 - Disconnect keeps a computer saved; Forget removes it
 - Paste text and screenshots into the chat composer
@@ -3344,7 +3296,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Swipe a pane under a split tab in the sidebar to Park or Close just that pane
 
 ### Changed
@@ -3382,7 +3333,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - A tab or pane chosen in the sidebar now shows even after you touched a canvas, a board or a file
 - The first tap after swiping a row in the sidebar or in Hosts is no longer ignored
 - Tapping the agents chip above a chat's composer opens the agent hub again, and holding it lists the agents
@@ -3411,7 +3361,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Touch-first phone**: every screen is reworked for fingers, with rows and buttons big enough to hit, sheets that rise from the bottom, haptics, and Undo instead of confirmations
 - **The drawer is Home**: your host, a search pill in place of the command palette, what needs you, and every session; swipe a tab to Park or Close it
 - **One way back**: Back names where it goes (‹ Changes, ‹ Main), a swipe from the left edge goes back, and holding Back jumps further up
@@ -3488,7 +3437,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - The extra keys row (esc, ctrl, arrows) no longer disappears after running a command, and tapping output no longer hides the keyboard
 - Text in the folded chat composer no longer sits off-center (iPhone)
 
@@ -3510,7 +3458,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - A chat's folded composer rests as a pill clear of the iPhone's rounded corners, and springs open into the full composer when you tap it
 
 ### Fixed
@@ -3524,7 +3471,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Typing on Android no longer crashes Tern
 - Enter on the Android keyboard sends a chat's prompt every time, instead of sometimes adding a line break when the keyboard was correcting or finishing the last word
 
@@ -3573,7 +3519,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Text fields show the caret as soon as they're focused, and omp's composer shows typing at once with a single caret (iPhone and iPad)
 
 ## 0.9.10
@@ -3584,7 +3529,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Native text selection**: text fields and omp's composer get the system caret, selection handles, magnifier and edit menu
 
 ### Changed
@@ -3603,7 +3547,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - A host no longer stays on Reconnecting after Tern sat in the background (iPhone and iPad)
 - Picking a keyboard suggestion or autocorrection in omp's composer replaces the misspelled word instead of adding one after it
 
@@ -3670,7 +3613,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Notices over an omp chat no longer stretch down to the composer
 
 #### Plugins
@@ -3731,7 +3673,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Extra keys on Android**: Termux-style ESC, TAB, CTRL, ALT, arrow and paging keys above the keyboard; hardware Ctrl and Alt reach terminals too
 
 #### Canvas blocks
@@ -3849,7 +3790,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Pinching zooms images in the image viewer and file blocks
 - `tern://` links, such as pairing codes, open the app (Android)
 - Gboard autocorrect replaces the word instead of appending to it (Android)
@@ -3923,7 +3863,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - CSS themes from Tern's `Themes` folder (on iOS, in the Files app beside `Plugins`)
 
 ### Changed
@@ -3969,7 +3908,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Scan code in Add remote host, to pair more computers
 
 ### Changed
@@ -4057,7 +3995,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Chats: Enter sends on Android, Send shows on upright phones, and typed words arrive in order
 - CJK text and symbols no longer show as hatched boxes on Android
 - The on-screen keyboard comes back after browser blocks and app switches, and the first tap with it up works
@@ -4164,7 +4101,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Split panes always show a larger drag grip on touch screens
 
 ### Fixed
@@ -4195,7 +4131,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - Panes drag with a finger or stylus, and tabs with a stylus, instead of doing nothing
 - Taps keep working after starting to drag a pane, file or table
 - Styluses scroll chats, terminals, editors and lists instead of selecting text
@@ -4313,7 +4248,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - **Every release on mobile**: iPhone and iPad through TestFlight, Android as an APK on build.stencil.so
 
 #### iPad
@@ -4339,7 +4273,6 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Android windows run under the status and navigation bars: the phone top bar paints the strip under the clock instead of the window starting below the bars
 - The keyboard comes up on a tap, not after a scroll or touch and hold
 - Two-finger tab swipes no longer change the text size; pinch zoom waits for a clear pinch
 
