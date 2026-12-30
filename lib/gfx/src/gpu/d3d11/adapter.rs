@@ -3,6 +3,7 @@
 
 use std::{ffi::c_void, sync::Arc};
 
+use parking_lot::Mutex;
 use windows::{
 	Win32::{
 		Foundation::{E_INVALIDARG, HMODULE},
@@ -66,6 +67,15 @@ const VIRTUAL: [u32; 5] = [0x15ad, 0x1ab8, 0x80ee, 0x1af4, 0x1b36];
 /// The feature levels asked for, best first: `11_0` is the least the renderer
 /// runs on (storage arrays in vertex shaders).
 const LEVELS: [D3D_FEATURE_LEVEL; 2] = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+
+/// A device [`probe`] made, after its adapter's LUID.
+type Probed = ((u32, i32), ID3D11Device, ID3D11DeviceContext);
+
+/// The devices [`probe`] made since a device last opened, by their adapter's
+/// LUID. Creating one loads the GPU's driver, which takes most of a launch's
+/// device opening, so the opening that follows a listing takes its adapter's
+/// and lets go of the others.
+static PROBED: Mutex<Vec<Probed>> = Mutex::new(Vec::new());
 
 /// A DXGI adapter that runs the renderer.
 #[derive(Clone, Debug)]
@@ -189,6 +199,8 @@ fn unified_memory(device: &ID3D11Device) -> bool {
 }
 
 /// `adapter`, if it runs the renderer, with whether it drives no display.
+/// WARP is taken at its word: it runs every feature level the system knows,
+/// and a device of its own costs a launch as much as a GPU's.
 fn probe(raw: IDXGIAdapter1, validate: bool, headless: bool) -> Option<Adapter> {
 	// SAFETY: a plain description query.
 	let desc = unsafe { raw.GetDesc1() }.ok()?;
@@ -205,22 +217,37 @@ fn probe(raw: IDXGIAdapter1, validate: bool, headless: bool) -> Option<Adapter> 
 	if desc.VendorId == MICROSOFT && !software && name.contains("Microsoft Basic Render Driver") {
 		return None;
 	}
-	let (device, _) =
-		match create(Some(&raw.cast().ok()?), D3D_DRIVER_TYPE_UNKNOWN, D3D11_CREATE_DEVICE_FLAG(0)) {
+	let kind = if warp {
+		AdapterKind::Cpu
+	} else {
+		let (device, context) = match create(
+			Some(&raw.cast().ok()?),
+			D3D_DRIVER_TYPE_UNKNOWN,
+			D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+		) {
 			Ok(created) => created,
 			Err(error) => {
 				tracing::debug!(adapter = %name, %error, "no Direct3D 11 feature level 11_0");
 				return None;
 			},
 		};
-	let kind = if software {
-		AdapterKind::Cpu
-	} else if VIRTUAL.contains(&desc.VendorId) {
-		AdapterKind::Virtual
-	} else if unified_memory(&device) {
-		AdapterKind::Integrated
-	} else {
-		AdapterKind::Discrete
+		let kind = if software {
+			AdapterKind::Cpu
+		} else if VIRTUAL.contains(&desc.VendorId) {
+			AdapterKind::Virtual
+		} else if unified_memory(&device) {
+			AdapterKind::Integrated
+		} else {
+			AdapterKind::Discrete
+		};
+		// Software and validated devices open with other flags.
+		if !software && !validate {
+			let luid = (desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart);
+			let mut probed = PROBED.lock();
+			probed.retain(|(of, ..)| *of != luid);
+			probed.push((luid, device, context));
+		}
+		kind
 	};
 	let info = AdapterInfo {
 		name,
@@ -424,8 +451,19 @@ impl Adapter {
 	/// A device on the adapter: with the debug layer when validation is
 	/// wanted (and installed), without the GPU timeout on WARP (whose
 	/// frames on a slow virtual machine outlasted it, removing the device),
-	/// each dropped again where the system refuses it.
+	/// each dropped again where the system refuses it. The one [`probe`] made
+	/// where it still works.
 	fn device(&self) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+		let probed = std::mem::take(&mut *PROBED.lock());
+		let luid = adapter_luid(&self.raw);
+		if !self.validate
+			&& let Some((_, device, context)) =
+				probed.into_iter().find(|(of, ..)| Some(*of) == luid)
+			// SAFETY: a plain status query.
+			&& unsafe { device.GetDeviceRemovedReason() }.is_ok()
+		{
+			return Ok((device, context));
+		}
 		let adapter: IDXGIAdapter = self.raw.cast()?;
 		let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 		let debug = if self.validate {
