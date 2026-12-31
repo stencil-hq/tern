@@ -263,6 +263,23 @@ mod tests {
 	}
 
 	#[test]
+	fn neck_requires_finite_corner_radii_on_both_boxes() {
+		let panel = Rect::new(0.0, 0.0, 240.0, 80.0);
+		let dock = Rect::new(0.0, 85.0, 240.0, 40.0);
+		let neck = |a, b| BoxBridge::top_neck((panel, a), (dock, b), [120.0; 2], 50.0, 22.0, 12.0);
+		let rounded = Radii::all(120.0);
+		assert!(covers(&neck(rounded, rounded).unwrap(), 120.0, 82.5));
+		for invalid in
+			[Radii::all(f32::INFINITY), Radii { tl: Vec2::new(f32::NAN, 8.0), ..rounded }, Radii {
+				br: Vec2::new(8.0, f32::NEG_INFINITY),
+				..rounded
+			}] {
+			assert!(neck(invalid, rounded).is_none());
+			assert!(neck(rounded, invalid).is_none());
+		}
+	}
+
+	#[test]
 	fn neck_laps_rounded_corners_but_never_reaches_into_the_dock_controls() {
 		let dock = (Rect::new(0.0, 89.0, 240.0, 44.0), Radii::all(22.0));
 		let panel = (Rect::new(-8.0, 60.0, 45.0, 32.0), Radii::all(18.0));

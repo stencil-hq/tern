@@ -5,6 +5,7 @@ impl BoxBridge {
 	/// x coordinates. `span` is the panel contact's width; the dock contact is
 	/// no wider than a square control. Both contacts use the boxes' coordinates.
 	/// `fillet` sets the inward turn at the shoulders, `reach` the maximum gap.
+	/// A nonfinite corner radius on either box prevents a join.
 	pub fn top_neck(
 		panel: (Rect, Radii),
 		dock: (Rect, Radii),
@@ -69,6 +70,14 @@ struct Contact {
 
 impl Contact {
 	fn new((rect, radii): (Rect, Radii), x: f32, span: f32, edge: f32, top: bool) -> Option<Self> {
+		// CSS clamping scales every corner together. An infinite radius would
+		// scale by zero and leave the contact's chord undefined.
+		if [radii.tl, radii.tr, radii.br, radii.bl]
+			.into_iter()
+			.any(|corner| !corner.is_finite())
+		{
+			return None;
+		}
 		let r = radii.clamped(&rect).round_equivalent();
 		let back = if top {
 			edge + 1.0_f32.min((rect.bottom() - edge) * 0.25)
