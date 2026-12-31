@@ -325,7 +325,21 @@ pub fn build(mesh: &Mesh, textures: &Textures) -> Built {
 	// points, made when a part needs one.
 	let mut variants: HashMap<(Option<usize>, bool, u32, bool), u32> = HashMap::default();
 	let mut parts = Vec::with_capacity(mesh.parts.len());
+	let mut indices = Vec::with_capacity(mesh.indices.len());
 	for part in &mesh.parts {
+		// Parts can share a run in the mesh, even with different normal-map
+		// coordinate sets. Give each its own corners for tangents to repoint.
+		let Some(run) = mesh
+			.indices
+			.get(part.range.start as usize..part.range.end as usize)
+		else {
+			continue;
+		};
+		let first = indices.len() as u32;
+		let Some(last) = first.checked_add(part.range.end - part.range.start) else {
+			break;
+		};
+		indices.extend_from_slice(run);
 		let source = part.material.filter(|&m| m < mesh.materials.len());
 		let maps =
 			source.is_none_or(|m| part.mapped || materials[m].maps.iter().all(Option::is_none));
@@ -359,7 +373,7 @@ pub fn build(mesh: &Mesh, textures: &Textures) -> Built {
 				Primitive::Lines => Topology::Lines,
 				Primitive::Points => Topology::Points,
 			},
-			range:    part.range.clone(),
+			range:    first..last,
 			material: gpu,
 		});
 	}
@@ -378,7 +392,6 @@ pub fn build(mesh: &Mesh, textures: &Textures) -> Built {
 			}
 		}
 	}
-	let mut indices = mesh.indices.clone();
 	if mesh.tangents.is_none() {
 		tangents(&mut vertices, &mut indices, &parts, &materials);
 	}
@@ -630,18 +643,18 @@ fn attribute<T: Copy + Default>(values: Option<&[T]>, at: usize) -> T {
 
 /// The triangles of normal-mapped parts, as `MikkTSpace` reads them.
 struct Faces<'a> {
-	vertices: &'a [ModelVertex],
-	indices:  &'a [u32],
-	/// Per face: where its indices start and the coordinate set its normal
-	/// map reads.
-	spans:    Vec<(usize, u8)>,
+	vertices:  &'a [ModelVertex],
+	indices:   &'a [u32],
+	/// Index offset of each triangle in this coordinate set.
+	spans:     Vec<usize>,
+	second_uv: bool,
 	/// Per face corner: the tangent generated (zero: none).
-	out:      Vec<Vec4>,
+	out:       Vec<Vec4>,
 }
 
 impl Faces<'_> {
 	fn vertex(&self, face: usize, corner: usize) -> &ModelVertex {
-		let (start, _) = self.spans[face];
+		let start = self.spans[face];
 		&self.vertices[self.indices[start + corner] as usize]
 	}
 }
@@ -676,7 +689,7 @@ impl Geometry<StdOps> for Faces<'_> {
 
 	fn tex_coord(&self, face: usize, vert: usize) -> [f32; 2] {
 		let v = self.vertex(face, vert);
-		if self.spans[face].1 > 0 {
+		if self.second_uv {
 			v.uv1.to_array()
 		} else {
 			v.uv.to_array()
@@ -699,7 +712,7 @@ fn tangents(
 	parts: &[ModelPart],
 	materials: &[ModelMaterial],
 ) {
-	let mut faces = Vec::new();
+	let mut sets = [Vec::new(), Vec::new()];
 	for part in parts.iter().filter(|p| p.topology == Topology::Triangles) {
 		let Some(map) = materials
 			.get(part.material as usize)
@@ -707,53 +720,58 @@ fn tangents(
 		else {
 			continue;
 		};
-		let (start, end) = (part.range.start as usize, part.range.end as usize);
-		let Some(run) = indices.get(start..end) else {
-			continue;
-		};
+		let start = part.range.start as usize;
+		let run = &indices[start..part.range.end as usize];
 		for (k, tri) in run.as_chunks::<3>().0.iter().enumerate() {
 			if tri.iter().all(|&i| (i as usize) < vertices.len()) {
-				faces.push((start + 3 * k, map.uv_set));
+				sets[usize::from(map.uv_set != 0)].push(start + 3 * k);
 			}
 		}
 	}
-	if faces.is_empty() {
+	if sets.iter().all(Vec::is_empty) {
 		return;
 	}
-	let _span = tracing::debug_span!("model_tangents", faces = faces.len()).entered();
-	let mut geometry = Faces {
-		vertices: &vertices[..],
-		indices:  &indices[..],
-		out:      vec![Vec4::ZERO; faces.len() * 3],
-		spans:    faces,
-	};
-	if let Err(e) = bevy_mikktspace::generate_tangents::<_, StdOps>(&mut geometry) {
-		tracing::debug!(error = %e, "tangent generation failed");
-		return;
-	}
-	let Faces { spans: faces, out, .. } = geometry;
 	let mut assigned = vec![false; vertices.len()];
 	let mut copies: HashMap<(u32, [u32; 4]), u32> = HashMap::default();
-	for (face, &(start, _)) in faces.iter().enumerate() {
-		for corner in 0..3 {
-			let tangent = out[face * 3 + corner].to_array();
-			let at = indices[start + corner];
-			let v = at as usize;
-			if !assigned[v] {
-				assigned[v] = true;
-				vertices[v].tangent = tangent;
-			} else if vertices[v].tangent != tangent {
-				let Ok(next) = u32::try_from(vertices.len()) else {
-					continue;
-				};
-				indices[start + corner] = *copies
-					.entry((at, tangent.map(f32::to_bits)))
-					.or_insert_with(|| {
-						let mut copy = vertices[v];
-						copy.tangent = tangent;
-						vertices.push(copy);
-						next
-					});
+	// Even coincident UVs on a shared edge must not weld two different maps.
+	for (set, faces) in sets.into_iter().enumerate() {
+		if faces.is_empty() {
+			continue;
+		}
+		let _span = tracing::debug_span!("model_tangents", faces = faces.len()).entered();
+		let mut geometry = Faces {
+			vertices:  &vertices[..],
+			indices:   &indices[..],
+			out:       vec![Vec4::ZERO; faces.len() * 3],
+			spans:     faces,
+			second_uv: set != 0,
+		};
+		if let Err(e) = bevy_mikktspace::generate_tangents::<_, StdOps>(&mut geometry) {
+			tracing::debug!(error = %e, "tangent generation failed");
+			continue;
+		}
+		let Faces { spans: faces, out, .. } = geometry;
+		for (face, &start) in faces.iter().enumerate() {
+			for corner in 0..3 {
+				let tangent = out[face * 3 + corner].to_array();
+				let at = indices[start + corner];
+				let v = at as usize;
+				if !assigned[v] {
+					assigned[v] = true;
+					vertices[v].tangent = tangent;
+				} else if vertices[v].tangent != tangent {
+					let Ok(next) = u32::try_from(vertices.len()) else {
+						continue;
+					};
+					indices[start + corner] = *copies
+						.entry((at, tangent.map(f32::to_bits)))
+						.or_insert_with(|| {
+							let mut copy = vertices[v];
+							copy.tangent = tangent;
+							vertices.push(copy);
+							next
+						});
+				}
 			}
 		}
 	}
@@ -1359,6 +1377,80 @@ mod tests {
 				.iter()
 				.all(|v| v.tangent == [0.0, 1.0, 0.0, 1.0])
 		);
+	}
+
+	#[test]
+	fn overlapping_parts_reuse_both_sides_of_a_tangent_seam() {
+		let mut mesh = mirrored_strip(None);
+		mesh.parts.push(part(0..12, Some(0), true));
+		mesh.parts.push(part(3..9, Some(0), true));
+		let mut textures = Textures::default();
+		textures.insert(0, Slot::Normal, texel([128, 128, 255, 255]));
+		let model = build(&mesh, &textures);
+		assert_eq!(model.vertices().len(), 8, "only the two seam vertices split");
+		let indices = model.indices();
+		assert_eq!(&indices[12..24], &indices[..12]);
+		assert_eq!(&indices[24..], &indices[3..9]);
+		assert_eq!(model.vertices()[indices[1] as usize].tangent[3], 1.0);
+		assert_eq!(model.vertices()[indices[6] as usize].tangent[3], -1.0);
+	}
+
+	#[test]
+	fn matching_uvs_on_an_edge_do_not_weld_different_maps() {
+		let mut mesh = mirrored_strip(None);
+		mesh.indices.truncate(6);
+		mesh.uvs1 = Some(
+			mesh
+				.positions
+				.iter()
+				.map(|p| Vec2::new(2.0 * p.x - p.y, p.x))
+				.collect(),
+		);
+		let mut other = mesh.materials[0].clone();
+		other.normal_map.as_mut().unwrap().uv_set = 1;
+		mesh.materials.push(other);
+		mesh.parts = vec![part(0..3, Some(0), true), part(0..6, Some(1), true)];
+		let mut textures = Textures::default();
+		textures.insert_file("n.png", texel([128, 128, 255, 255]));
+		let model = build(&mesh, &textures);
+		assert_eq!(model.indices().len(), 9);
+		for (i, &index) in model.indices().iter().enumerate() {
+			let expected = if i < 3 {
+				Vec4::new(1., 0., 0., 1.)
+			} else {
+				Vec4::new(0., -1., 0., 1.)
+			};
+			assert!(Vec4::from(model.vertices()[index as usize].tangent).abs_diff_eq(expected, 1e-4));
+		}
+	}
+
+	#[test]
+	fn overlapping_parts_keep_the_tangents_of_their_own_uv_sets() {
+		let mut mesh = mirrored_strip(None);
+		// Swap u and v on the second map: its tangent points along +y on
+		// both quads instead of reversing at the seam.
+		mesh.uvs1 = Some(
+			mesh
+				.positions
+				.iter()
+				.map(|p| Vec2::new(p.y, p.x + 3.0))
+				.collect(),
+		);
+		let mut other = mesh.materials[0].clone();
+		other.normal_map.as_mut().unwrap().uv_set = 1;
+		mesh.materials.push(other);
+		mesh.parts.push(part(6..12, Some(1), true));
+		let mut textures = Textures::default();
+		textures.insert_file("n.png", texel([128, 128, 255, 255]));
+		let model = build(&mesh, &textures);
+		let corners = &model.indices()[6..];
+		assert_eq!(corners.len(), 12);
+		for (&a, &b) in corners[..6].iter().zip(&corners[6..]) {
+			let (a, b) = (&model.vertices()[a as usize], &model.vertices()[b as usize]);
+			assert_eq!(a.position, b.position);
+			assert!(Vec4::from(a.tangent).abs_diff_eq(Vec4::new(-1.0, 0.0, 0.0, -1.0), 1e-4));
+			assert!(Vec4::from(b.tangent).abs_diff_eq(Vec4::new(0.0, 1.0, 0.0, -1.0), 1e-4));
+		}
 	}
 
 	/// The mesh of the VRML scene `body`.
