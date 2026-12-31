@@ -1314,6 +1314,28 @@ impl InlineLayout {
 }
 
 impl InlineLayout {
+	/// The fragment index entry for `node`, including inline elements.
+	pub(super) fn placement(&self, node: NodeId) -> Option<&Placement> {
+		let i = self
+			.placements
+			.binary_search_by_key(&node, |p| p.node)
+			.ok()?;
+		Some(&self.placements[i])
+	}
+
+	/// The first span produced by `node` itself, not by its descendants.
+	pub(crate) fn span_index(&self, node: NodeId) -> Option<u32> {
+		let place = self.placement(node)?;
+		let Some(element) = self.elements.get(place.element as usize) else {
+			return Some(place.spans.start);
+		};
+		if element.start_spacer {
+			Some(place.spans.start)
+		} else {
+			element.end_spacer.then(|| place.spans.end - 1)
+		}
+	}
+
 	/// The box inline element `node` gives its absolutely positioned
 	/// descendants, borders included, relative to the owner's border box: from
 	/// its first fragment's start corner to its last one's end corner along
@@ -1418,11 +1440,7 @@ pub(super) fn index_fragments(ifc: &mut InlineLayout) {
 
 /// Implements [`InlineLayout::span_rects`].
 pub(super) fn span_rects(ifc: &InlineLayout, node: NodeId) -> Fragments<'_> {
-	let place = ifc
-		.placements
-		.binary_search_by_key(&node, |p| p.node)
-		.ok()
-		.map(|i| &ifc.placements[i]);
+	let place = ifc.placement(node);
 	Fragments { ifc, line: place.map_or_default(|p| p.lines.start), place }
 }
 

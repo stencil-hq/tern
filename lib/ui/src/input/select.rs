@@ -341,8 +341,7 @@ pub(super) fn position_at_kept(doc: &Document, kept: TextPos, pos: gfx::Vec2) ->
 /// IFC and the node's span index. `None` for nodes that are not laid-out text.
 fn span_of(doc: &Document, node: NodeId) -> Option<(NodeId, &InlineLayout, u32)> {
 	let (holder, inline) = inline_layout(doc, node)?;
-	let span = inline.spans.iter().position(|&s| s == node)?;
-	Some((holder, inline, u32::try_from(span).ok()?))
+	Some((holder, inline, inline.span_index(node)?))
 }
 
 /// Maps rects `(x, y, width, height)` in paragraph coordinates of `inline`
@@ -419,8 +418,7 @@ fn shares<'a>(doc: &'a Document, a: TextPos, b: TextPos, mut visit: impl FnMut(S
 			return;
 		}
 		if let Some((_, inline, _, last)) = &mut share
-			&& let Some(span) = inline.spans.iter().position(|&s| s == node)
-			&& let Ok(span) = u32::try_from(span)
+			&& let Some(span) = inline.span_index(node)
 		{
 			*last = (span, to);
 			return;

@@ -468,3 +468,68 @@ fn text_rects_cover_a_range_one_rect_per_line() {
 	assert_eq!(word.len(), 1);
 	assert_eq!((word[0].y, word[0].h), (0.0, 20.0));
 }
+
+#[test]
+fn text_geometry_across_an_inline_box_follows_tree_order() {
+	let mut ui = Document::new();
+	let errors = ui.add_sheet("t.css", ".chip { display: inline-block; padding: 0 4px }");
+	assert!(errors.is_empty(), "{errors:?}");
+	let line = ui.create(Tag::Div);
+	ui.append(ui.body(), line);
+	let last = ui.create_text("c");
+	let first = ui.append_text(line, "a");
+	let chip = ui.create(Tag::Span);
+	ui.add_class(chip, "chip");
+	ui.append(line, chip);
+	let inside = ui.append_text(chip, "b");
+	ui.append(line, last);
+	ui.update(0.0);
+
+	let start = TextPos::new(&ui, first, 0);
+	let end = TextPos::new(&ui, last, 1);
+	let rects = ui.text_rects(start, end);
+	assert_eq!(rects.len(), 3, "{rects:?}");
+	assert!(rects.is_sorted_by_key(|r| r.x));
+	assert_eq!(ui.text_rects(end, start), rects);
+
+	let chars = ui.char_rects(end, start);
+	assert!(
+		chars
+			.iter()
+			.map(|(node, ..)| *node)
+			.eq([first, inside, last])
+	);
+}
+
+#[test]
+#[ignore = "timing regression; run in isolation"]
+fn text_rects_scale_with_wrapped_inline_runs() {
+	use std::time::{Duration, Instant};
+
+	let mut ui = Document::new();
+	ui.set_viewport(640.0, 480.0, 1.0);
+	let paragraph = ui.create(Tag::P);
+	ui.append(ui.body(), paragraph);
+	let first = ui.append_text(paragraph, "run ");
+	for _ in 1..12_000 {
+		let run = ui.create(Tag::Span);
+		ui.append(paragraph, run);
+		ui.append_text(run, "run ");
+	}
+	let last = ui.append_text(paragraph, "end");
+	ui.update(0.0);
+	let start = TextPos::new(&ui, first, 0);
+	let end = TextPos::new(&ui, last, 3);
+
+	// Home/End availability probes in the composer request this same range
+	// several times in one refresh. Measure queries, not building the layout.
+	let now = Instant::now();
+	for _ in 0..8 {
+		let rects = ui.text_rects(start, end);
+		assert!(rects.len() > 2);
+		assert!(rects[0].y < rects.last().unwrap().y);
+	}
+	let elapsed = now.elapsed();
+	assert!(elapsed < Duration::from_millis(150), "8 range queries took {elapsed:?}");
+	println!("8 range queries took {elapsed:?}");
+}

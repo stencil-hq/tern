@@ -324,10 +324,7 @@ impl InlineLayout {
 	/// Whether `node` contributes content to this formatting context,
 	/// including inline elements with no edge spacer span of their own.
 	pub fn contains(&self, node: NodeId) -> bool {
-		self
-			.placements
-			.binary_search_by_key(&node, |placement| placement.node)
-			.is_ok()
+		self.placement(node).is_some()
 	}
 }
 
