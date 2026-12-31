@@ -1174,7 +1174,7 @@ fn daemon_stream(socket: &Path) -> io::Result<Stream> {
 	if let Some(why) = super::held_refusal(socket, &super::identity::hostname()) {
 		return Err(io::Error::other(why));
 	}
-	start_daemon(&std::env::current_exe()?, socket)?;
+	start_daemon(&stencil_os::exe::current()?, socket)?;
 	let deadline = Instant::now() + STARTUP;
 	loop {
 		match transport::connect(socket) {

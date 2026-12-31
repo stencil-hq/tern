@@ -1139,7 +1139,7 @@ fn start_at_login(socket: &std::path::Path) -> ExitCode {
 		tracing::info!(path = %socket.display(), "session daemon already running at login");
 		return ExitCode::SUCCESS;
 	}
-	let started = std::env::current_exe().and_then(|exe| client::start_daemon(&exe, socket));
+	let started = stencil_os::exe::current().and_then(|exe| client::start_daemon(&exe, socket));
 	match started {
 		Ok(()) => {
 			tracing::info!(path = %socket.display(), "session daemon started at login");

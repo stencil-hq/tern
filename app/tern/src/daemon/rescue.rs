@@ -53,7 +53,7 @@ pub(super) fn rescue(socket: &Path) -> bool {
 	if !stuck(handed, bound, SystemTime::now()) {
 		return false;
 	}
-	let Ok(exe) = std::env::current_exe() else {
+	let Ok(exe) = stencil_os::exe::current() else {
 		return false;
 	};
 	// Asked before anything changes: the process every connection reaches.

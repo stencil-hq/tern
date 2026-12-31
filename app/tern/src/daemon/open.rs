@@ -1124,7 +1124,7 @@ fn in_daemon(
 /// Starts the user's daemon on `socket` and connects for window key
 /// `window` once it listens.
 fn start_daemon(socket: &Path, window: &str) -> io::Result<Script> {
-	super::client::start_daemon(&std::env::current_exe()?, socket)?;
+	super::client::start_daemon(&stencil_os::exe::current()?, socket)?;
 	let deadline = Instant::now() + DAEMON_STARTUP;
 	loop {
 		match Script::connect_cli_in(socket, window) {
@@ -1139,7 +1139,7 @@ fn start_daemon(socket: &Path, window: &str) -> io::Result<Script> {
 /// responsible for itself, `stencil_os::responsibility`, as Tern opened
 /// from the Dock is): it attaches to the daemon and shows what it keeps.
 fn launch_window(dir: &Path) -> io::Result<()> {
-	let mut command = std::process::Command::new(std::env::current_exe()?);
+	let mut command = std::process::Command::new(stencil_os::exe::current()?);
 	command
 		.arg("--dir")
 		.arg(dir)

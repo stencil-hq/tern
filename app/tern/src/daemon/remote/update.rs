@@ -168,7 +168,7 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 				 with tern remote install --user)",
 			);
 		}
-		let exe = std::env::current_exe()
+		let exe = stencil_os::exe::current()
 			.and_then(|exe| exe.canonicalize())
 			.map_err(|e| {
 				stencil_i18n::tr!(

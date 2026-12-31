@@ -112,7 +112,7 @@ impl Tray {
 	/// [`crate::daemon::socket_path`], unmoved by
 	/// [`crate::daemon::SOCKET_ENV`], so that no daemon a test runs shows an
 	/// icon) in a graphical session ([`graphical`]), as the
-	/// executable this process runs now, while the setting is on: `wanted`
+	/// executable installed now, while the setting is on: `wanted`
 	/// as the daemon read its settings starting up, then as a watch of
 	/// `settings.json` tells the loop ([`super::Note::HostPolicies`]).
 	/// In a macOS bundle Tern's helper app `Tern Tray`
@@ -127,7 +127,7 @@ impl Tray {
 			crate::daemon::elevated(),
 		);
 		let launch = (own && graphical())
-			.then(std::env::current_exe)
+			.then(stencil_os::exe::current)
 			.and_then(|exe| {
 				exe.inspect_err(|error| {
 					tracing::warn!(error = %error, "no tray: the daemon cannot tell where it is installed");

@@ -95,7 +95,7 @@ fn remote(identity: &Identity) -> bool {
 fn shims() -> Option<&'static PathBuf> {
 	static DIR: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
 		let dir = super::state::state_dir()?.join("remote-bin");
-		let exe = std::env::current_exe().ok()?;
+		let exe = stencil_os::exe::current().ok()?;
 		match write_shim(&dir, "pbcopy", &shim_script(&exe)) {
 			Ok(()) => Some(dir),
 			Err(error) => {

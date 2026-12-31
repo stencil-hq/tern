@@ -694,7 +694,7 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 		},
 	};
 	// Found before any install renames this executable aside.
-	let exe = std::env::current_exe()
+	let exe = stencil_os::exe::current()
 		.and_then(|exe| exe.canonicalize())
 		.ok();
 	let takes = exe

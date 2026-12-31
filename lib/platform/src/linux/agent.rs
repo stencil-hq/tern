@@ -86,7 +86,7 @@ fn save(path: &Path, text: &str) -> Result<(), AgentError> {
 /// See [`crate::register_login_agent`].
 pub fn register(agent: &Agent) -> Result<(), AgentError> {
 	let path = entry_path(agent)?;
-	let exe = std::env::current_exe()
+	let exe = stencil_os::exe::current()
 		.and_then(fs::canonicalize)
 		.map_err(|error| AgentError::Failed(format!("no executable path: {error}")))?;
 	let text = entry(&app_identity().name, &exe.to_string_lossy(), agent.args);

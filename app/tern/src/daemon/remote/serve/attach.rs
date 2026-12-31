@@ -88,7 +88,7 @@ pub(super) async fn own_daemon() -> io::Result<AsyncClientStream> {
 	// The remote service has no window. On macOS its new session daemon must
 	// outlive desktop logout too, not register or kickstart the app's graphical
 	// launch agent.
-	crate::daemon::client::spawn_daemon(&std::env::current_exe()?, &socket)?;
+	crate::daemon::client::spawn_daemon(&stencil_os::exe::current()?, &socket)?;
 	let deadline = Instant::now() + STARTUP;
 	loop {
 		match connect_daemon(&socket).await {

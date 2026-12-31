@@ -585,8 +585,12 @@ pub fn integrate(how: Integration) {
 	if how == Integration::Refresh && crate::commit().is_none() {
 		return;
 	}
-	let Ok(exe) = std::env::current_exe().and_then(fs::canonicalize) else {
-		return;
+	let exe = match stencil_os::exe::current().and_then(fs::canonicalize) {
+		Ok(exe) => exe,
+		Err(error) => {
+			tracing::warn!(error = %error, "no desktop integration: cannot tell where Tern is installed");
+			return;
+		},
 	};
 	if in_store(&exe) {
 		tracing::info!(path = %exe.display(), "desktop integration left to the package store");

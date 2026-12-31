@@ -510,19 +510,23 @@ impl Stamp {
 
 #[cfg(unix)]
 impl Exe {
-	/// This process's executable as it is on disk now.
+	/// This process's executable as it is on disk now, at the path it is
+	/// installed at: another file is there already when this process runs one
+	/// an update set aside ([`stencil_os::exe`]).
 	///
 	/// # Errors
 	/// When the process cannot tell where it is installed, or the file
 	/// there does not read.
 	pub(super) fn current() -> Result<Self, String> {
-		let path = std::env::current_exe().map_err(|e| {
+		let unknown = |e: std::io::Error| {
 			stencil_i18n::tr!(
 				"daemon.server_restart.tell_where_installed",
 				e = stencil_i18n::Arg::display(&e),
 			)
-		})?;
-		Self::at(path)
+		};
+		let own = Self::at(std::env::current_exe().map_err(unknown)?)?;
+		let path = stencil_os::exe::installed(own.path).map_err(unknown)?;
+		Ok(Self { path, file: own.file })
 	}
 
 	/// The executable at `path` as it is on disk now.

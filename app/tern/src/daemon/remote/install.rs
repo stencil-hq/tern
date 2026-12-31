@@ -1159,7 +1159,7 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 	};
 	let prefix = args.prefix.clone().unwrap_or_else(|| PathBuf::from("/"));
 	let staging = args.prefix.is_some();
-	let exe = match std::env::current_exe().and_then(|e| e.canonicalize()) {
+	let exe = match stencil_os::exe::current().and_then(|e| e.canonicalize()) {
 		Ok(exe) => exe,
 		Err(error) => return fail(&error.to_string()),
 	};
@@ -1377,7 +1377,7 @@ pub(super) fn main(args: &[String]) -> ExitCode {
 	let Some(account) = Account::current() else {
 		return fail("this user has no name or profile folder");
 	};
-	let exe = match std::env::current_exe().and_then(|e| e.canonicalize()) {
+	let exe = match stencil_os::exe::current().and_then(|e| e.canonicalize()) {
 		Ok(exe) => exe,
 		Err(error) => return fail(&error.to_string()),
 	};
@@ -1571,7 +1571,7 @@ fn validate_service_paths(exe: &Path, state: &Path) -> Result<(), String> {
 #[cfg(unix)]
 pub(super) fn enable_user() -> Result<(), String> {
 	let _span = tracing::debug_span!("remote_enable_user").entered();
-	let exe = std::env::current_exe()
+	let exe = stencil_os::exe::current()
 		.and_then(|e| e.canonicalize())
 		.map_err(|e| {
 			stencil_i18n::tr!(
@@ -1624,7 +1624,7 @@ pub(super) fn enable_user() -> Result<(), String> {
 #[cfg(windows)]
 pub(super) fn enable_user() -> Result<(), String> {
 	let _span = tracing::debug_span!("remote_enable_user").entered();
-	let exe = std::env::current_exe()
+	let exe = stencil_os::exe::current()
 		.and_then(|e| e.canonicalize())
 		.map_err(|e| {
 			stencil_i18n::tr!(
@@ -2031,12 +2031,12 @@ fn user_pid(account: &Account) -> Option<u32> {
 }
 
 /// Whether process `pid` runs an older build than the program: the file it
-/// started from was renamed aside by an update ([`crate::update::replaced`])
+/// started from was renamed aside by an update ([`stencil_os::exe::set_aside`])
 /// or deleted since (`/proc/PID/exe` follows it).
 #[cfg(all(unix, not(target_os = "macos")))]
 fn runs_replaced(pid: u32, _program: &Path) -> bool {
 	fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| {
-		crate::update::replaced(&exe) || exe.to_string_lossy().ends_with(" (deleted)")
+		stencil_os::exe::set_aside(&exe) || exe.to_string_lossy().ends_with(" (deleted)")
 	})
 }
 

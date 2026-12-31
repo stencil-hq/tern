@@ -355,6 +355,7 @@ versions (`src/changelog.rs`).
 
 #### Linux
 
+- After an update, Tern could go on opening and updating the version it had replaced, leaving `tern` in a shell and the remote service on an older one
 - Turning the mouse wheel over a browser block scrolls smoothly instead of jumping
 - The code editor could crash while composing text with an input method on Wayland
 - Tern now starts with CPU rendering when no graphics adapter can run the renderer

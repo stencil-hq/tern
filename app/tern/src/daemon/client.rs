@@ -976,7 +976,7 @@ impl Client {
 	#[cfg(native)]
 	pub fn launch() -> Result<(), String> {
 		let path = super::socket_path().ok_or("no directory for the daemon's socket")?;
-		let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+		let exe = stencil_os::exe::current().map_err(|e| e.to_string())?;
 		start_daemon(&exe, &path)
 			.map_err(|e| stencil_i18n::tr!("daemon.client.start", e = stencil_i18n::Arg::display(&e),))
 	}
@@ -1086,7 +1086,7 @@ impl Client {
 		if self.quit_requested() {
 			return Err(stopped());
 		}
-		let exe = std::env::current_exe().map_err(|e| RestartError::Failed(e.to_string()))?;
+		let exe = stencil_os::exe::current().map_err(|e| RestartError::Failed(e.to_string()))?;
 		if programs != Programs::End {
 			let why = match self.keep_programs(&exe, version) {
 				Ok(()) => return Ok(Restart::HandedOver),
@@ -1270,7 +1270,7 @@ impl Client {
 		attach: Attach,
 	) -> Result<(Self, Welcome), String> {
 		let path = super::socket_path().ok_or("no directory for the daemon's socket")?;
-		let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+		let exe = stencil_os::exe::current().map_err(|e| e.to_string())?;
 		Self::replace(&exe, &path, stale, window, attach)
 	}
 

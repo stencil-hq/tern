@@ -235,13 +235,17 @@ pub fn this_build() -> String {
 ///
 /// The `tern acp` chats Tern starts in panes run it, so they need no `tern`
 /// on the pane's `PATH` (a local or development build puts none there) and
-/// are this build. It is this executable, except on Windows when the
+/// are this build, or the one an update installed over it
+/// ([`stencil_os::exe`]). It is this executable, except on Windows when the
 /// console launcher `tern.com` is beside it: `tern.exe` is a GUI-subsystem
 /// program that cmd and PowerShell neither wait for nor hand their console
 /// (`app/tern-console`), so a chat run as `tern.exe` ends at once.
 pub fn exe() -> Option<&'static str> {
 	static EXE: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
-		let exe = std::env::current_exe().ok()?;
+		// With nothing installed any more, the replaced build still runs.
+		let exe = stencil_os::exe::current()
+			.or_else(|_| std::env::current_exe())
+			.ok()?;
 		#[cfg(windows)]
 		let exe = {
 			let launcher = exe.with_file_name("tern.com");

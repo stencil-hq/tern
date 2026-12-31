@@ -217,7 +217,7 @@ pub(super) fn upgrade_outdated(daemon: UnixStream) {
 		return;
 	};
 	let exe = match std::env::current_exe() {
-		Ok(exe) if !crate::update::replaced(&exe) => exe,
+		Ok(exe) if !stencil_os::exe::set_aside(&exe) => exe,
 		_ => return,
 	};
 	let (client, welcome) = match Client::over(daemon, ClientKind::Window, UPGRADE_KEY) {
@@ -278,7 +278,7 @@ fn spawn_as(
 	task: Task,
 	socket: &Path,
 ) -> io::Result<Child> {
-	let exe = std::env::current_exe()?;
+	let exe = stencil_os::exe::current()?;
 	let name = CString::new(account.name.as_str()).map_err(|_| {
 		io::Error::other(stencil_i18n::tr!("daemon.remote_login.nul_user_name",).into_owned())
 	})?;

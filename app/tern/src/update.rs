@@ -67,7 +67,9 @@
 //! `.<name>.old-<stamp>` first (running programs, the session daemon and its
 //! `OpenConsole.exe`s among them, keep their open files), the new one
 //! renamed into place (copied across volumes), and a failure renames
-//! everything back. The next updater start deletes what was set aside.
+//! everything back. The next updater start deletes what was set aside. A
+//! Tern still running a set-aside executable updates and starts the
+//! installed one ([`stencil_os::exe`]).
 //!
 //! On macOS the bundle instead trades places with the staged one in one
 //! step ([`trade`]: `renamex_np` with `RENAME_SWAP`, as Sparkle installs),
@@ -1009,10 +1011,11 @@ fn staged_bundle(root: &Path) -> Result<PathBuf, String> {
 		.ok_or_else(|| stencil_i18n::tr!("core.update.the_update_holds_no_app_bundle").into_owned())
 }
 
-/// The process's installation, found once (on Linux the executable's path
-/// changes once an install renamed it aside: [`locate`] runs at launch).
+/// The process's installation, found once ([`locate`] runs at launch); a
+/// Tern started from an executable an install set aside has the one that
+/// install updated.
 static INSTALLATION: LazyLock<Result<Install, String>> = LazyLock::new(|| {
-	let exe = std::env::current_exe().map_err(|e| {
+	let exe = stencil_os::exe::current().map_err(|e| {
 		stencil_i18n::tr!("core.update.tern_can_t_find_itself_e", e = stencil_i18n::Arg::display(&e))
 	})?;
 	installation(&exe)
@@ -1032,20 +1035,6 @@ pub fn installation(exe: &Path) -> Result<Install, String> {
 		);
 	}
 	Install::locate(exe)
-}
-
-/// Whether `exe`, a running process's executable, is one an install
-/// renamed aside: the process runs a build an update replaced.
-///
-/// Set-aside entries are `.<name>.old-<stamp>` (on macOS the bundle). On
-/// Linux a process's executable path follows the file it started from, so
-/// it sees its own.
-pub fn replaced(exe: &Path) -> bool {
-	exe.components().any(|c| {
-		c.as_os_str()
-			.to_str()
-			.is_some_and(|name| name.starts_with('.') && name.contains(".old-"))
-	})
 }
 
 /// Whether a running process's executable lies in `path`. On macOS an old
@@ -1998,11 +1987,58 @@ fn run(
 /// install under way holds that lock (Restart to Update in a window that
 /// closed since, another Tern), and what it set aside is its way back until
 /// it is done. Without the lock (the store cannot be written) no install
-/// runs either.
+/// runs either. A newest build that sits in a set-aside executable is put
+/// back first ([`reclaim`]); while it can't be, nothing is deleted.
 fn sweep_idle(install: &Install, store: &Store) -> io::Result<File> {
 	let lock = store.state_lock();
+	if lock.is_ok()
+		&& let Err(error) = std::env::current_exe().and_then(|own| reclaim(install, store, &own))
+	{
+		tracing::warn!(error = %error, "cannot move the update in a set-aside executable to the installed one");
+		return lock;
+	}
 	install.sweep();
 	lock
+}
+
+/// Puts the build at `own`, this process's executable, in `install`'s place
+/// when an update went to it although an earlier one had set it aside:
+/// Tern 1.0.8 and older updated the executable they ran from, a backup too,
+/// and left the installed one behind. In one rename: the installed path is
+/// never empty.
+///
+/// # Errors
+/// The build can't be linked or copied beside the installed one, renamed over
+/// it, or the state can't be saved.
+fn reclaim(install: &Install, store: &Store, own: &Path) -> io::Result<()> {
+	if install.bundle.is_some() || !stencil_os::exe::set_aside(own) {
+		return Ok(());
+	}
+	let mut shared = store.load();
+	let Some(installed) = &mut shared.installed else {
+		return Ok(());
+	};
+	let newest = Some(installed.stamp);
+	if Stamp::of(own) != newest || Stamp::of(&install.exe) == newest {
+		return Ok(());
+	}
+	let staged = beside(&install.exe, "new", now());
+	link_tree(own, &staged)
+		.and_then(|()| {
+			// A copy, where the volume takes no links, has a stamp of its own.
+			installed.stamp = Stamp::of(&staged).ok_or(io::ErrorKind::NotFound)?;
+			fs::rename(&staged, &install.exe)
+		})
+		.inspect_err(|_| {
+			let _ = remove(&staged);
+		})?;
+	if let Some(previous) = &mut shared.previous
+		&& previous.exe == own
+	{
+		previous.exe.clone_from(&install.exe);
+	}
+	tracing::info!(from = %own.display(), to = %install.exe.display(), "moved the update to the installed executable");
+	store.save(&shared)
 }
 
 /// One check at build service `base`: asks for the newest build and
@@ -3065,8 +3101,8 @@ pub fn restarted() -> bool {
 	RESTARTED.swap(false, Ordering::Relaxed)
 }
 
-/// Finds the installation early (the path changes once an install renames
-/// the executable aside).
+/// Finds the installation early, before an install can rename the
+/// executable aside.
 pub fn locate() {
 	LazyLock::force(&INSTALLATION);
 }
@@ -4411,12 +4447,45 @@ pub(crate) mod tests {
 	}
 
 	#[test]
-	fn replaced_names_only_what_installs_set_aside() {
-		assert!(replaced(Path::new("/opt/tern/.tern.old-1759450000")));
-		assert!(replaced(Path::new("/opt/tern/.tern.old-1759450000 (deleted)")));
-		assert!(replaced(Path::new("/Applications/.Tern.app.old-17/Contents/MacOS/tern")));
-		assert!(!replaced(Path::new("/opt/tern/tern")));
-		assert!(!replaced(Path::new("/home/me/.local/tern/tern")));
+	fn an_update_in_a_set_aside_executable_moves_to_the_installed_one() {
+		let tmp = tempfile::tempdir().expect("tmp");
+		let dir = tmp.path().join("bin");
+		fs::create_dir(&dir).expect("bin");
+		let (exe, aside) = (dir.join("tern"), dir.join(".tern.old-1798123516"));
+		fs::write(&exe, "1.0.3").expect("installed");
+		fs::write(&aside, "1.0.8, updated").expect("set aside");
+		let install = Install { dir: dir.clone(), exe: exe.clone(), bundle: None };
+		let store = Store { dir: tmp.path().to_path_buf() };
+		let read = |path: &Path| fs::read_to_string(path).expect("read");
+
+		// The backup of an ordinary update: the installed build is the newest.
+		let stamp = Stamp::of(&exe).expect("stamp");
+		let mut shared = Shared {
+			installed: Some(Installed { release: release("b", "bbbbbbbbbb"), stamp }),
+			previous: Some(Previous {
+				release: release("a", "aaaaaaaaaa"),
+				folder:  String::from("7"),
+				exe:     aside.clone(),
+			}),
+			..Shared::default()
+		};
+		store.save(&shared).expect("save");
+		reclaim(&install, &store, &aside).expect("nothing to move");
+		assert_eq!(read(&exe), "1.0.3");
+		assert_eq!(store.load(), shared);
+
+		// The last update went to the backup.
+		if let Some(installed) = &mut shared.installed {
+			installed.stamp = Stamp::of(&aside).expect("stamp");
+		}
+		store.save(&shared).expect("save");
+		reclaim(&install, &store, &aside).expect("move");
+		assert_eq!(read(&exe), "1.0.8, updated");
+		let moved = store.load();
+		assert_eq!(on_disk(&moved, &install), Some(release("b", "bbbbbbbbbb")));
+		assert_eq!(moved.previous.expect("the way back").exe, exe);
+		install.sweep();
+		assert!(exe.exists() && !aside.exists(), "only the backup goes");
 	}
 
 	#[test]

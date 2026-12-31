@@ -8,7 +8,8 @@
 //! [`unblock`], [`block_on`] and [`lookup`]; [`bounded`] helper output),
 //! Unix [`signal`]s as events and the terminal going away ([`hangup`]),
 //! [`errno`], descriptor flags and passing descriptors to another process
-//! ([`fd`]), program lookup, raw path bytes and `file://` URLs ([`path`]),
+//! ([`fd`]), where the running executable is installed across updates
+//! (`exe`), program lookup, raw path bytes and `file://` URLs ([`path`]),
 //! interface addresses ([`net`]), the process's open-file limit on Unix
 //! ([`open_files`]), the process macOS holds responsible for a program's
 //! privacy permissions ([`responsibility`]), desktop [`sleep`] assertions,
@@ -36,6 +37,8 @@ pub mod console;
 pub mod device;
 #[cfg(unix)]
 pub mod errno;
+#[cfg(native)]
+pub mod exe;
 #[cfg(unix)]
 pub mod fd;
 pub mod fs;

@@ -481,7 +481,7 @@ fn own() -> Option<&'static OwnBin> {
 		if !app().own_bin {
 			return None;
 		}
-		let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+		let exe = std::fs::canonicalize(stencil_os::exe::current().ok()?).ok()?;
 		let own = own_bin_of(&exe);
 		tracing::debug!(?own, "the app's command line on its programs' PATH");
 		own
