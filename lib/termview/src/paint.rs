@@ -1854,6 +1854,20 @@ impl Room<'_> {
 		}
 	}
 
+	/// Whether cell `cell` of the run, whose glyph has no ink, is covered by
+	/// the glyph before it: a programming ligature (Cascadia Code's `--`) draws
+	/// its first cell's glyph across all of its cells and leaves the others
+	/// empty. A space's glyph is empty for being a space.
+	fn covered(&self, cell: usize) -> bool {
+		!self.rtl
+			&& self.starts.get(cell).is_some_and(|&at| {
+				self.text[at..]
+					.chars()
+					.next()
+					.is_some_and(|c| !c.is_whitespace())
+			})
+	}
+
 	/// Whether cell `cell` of the run is a word whose letters [`join`].
 	fn word(&self, cell: usize) -> bool {
 		self
@@ -1870,10 +1884,10 @@ impl Room<'_> {
 /// Fonts icon at twice its advance over one cell — and it would draw over its
 /// neighbours; shrinking it keeps the grid legible, as kitty's rescale does.
 /// A cell's room is the cells its cluster covers (all of a ligature the shaper
-/// merged into one glyph), and the cell after them when that one is blank:
-/// the space Nerd Fonts' wide icons are made to spill into. A word whose
-/// letters [`join`] takes half of that blank, so a gap still parts it from the
-/// next ([`word_size`]).
+/// merged into one glyph) or its glyph draws over ([`Room::covered`]), and the
+/// cell after them when that one is blank: the space Nerd Fonts' wide icons are
+/// made to spill into. A word whose letters [`join`] takes half of that blank,
+/// so a gap still parts it from the next ([`word_size`]).
 fn fit(fonts: &mut text::FontSystem, line: &text::Line, room: &Room<'_>, sizes: &mut Vec<f32>) {
 	sizes.clear();
 	// Sizes the glyphs from `first` on, those of `cell` with `ink` px, up to
@@ -1896,7 +1910,10 @@ fn fit(fonts: &mut text::FontSystem, line: &text::Line, room: &Room<'_>, sizes: 
 	let mut pen = 0.0f32;
 	for grun in &line.runs {
 		for g in &grun.glyphs {
-			if let Some(cell) = slots.enter(g.cluster) {
+			let ink_box = fonts.ink(grun.font, g.glyph);
+			if let Some(cell) = slots.enter(g.cluster)
+				&& (open.is_none() || ink_box.is_some() || !room.covered(cell))
+			{
 				if let Some(done) = open {
 					settle(sizes, done, cell);
 				}
@@ -1904,8 +1921,7 @@ fn fit(fonts: &mut text::FontSystem, line: &text::Line, room: &Room<'_>, sizes: 
 				pen = g.x;
 			}
 			// The glyph's ink, px from the cell's pen (`ink` measures in em).
-			if let (Some(ink_box), Some((_, ink, _))) = (fonts.ink(grun.font, g.glyph), open.as_mut())
-			{
+			if let (Some(ink_box), Some((_, ink, _))) = (ink_box, open.as_mut()) {
 				*ink = ink.max(g.x - pen + (ink_box.x + ink_box.w) * grun.size);
 			}
 			sizes.push(1.0);
@@ -2414,6 +2430,11 @@ mod tests {
 		let run = &mut merged.lines[0].runs[0];
 		run.glyphs = run.glyphs[..1].to_vec().into();
 		assert_eq!(sizes(&mut fonts, &merged, "\u{f059}6", 0), [1.0]);
+
+		// A ligature may keep a glyph per cell, its first drawn over them all
+		// and the rest empty, as a space's is: it has both cells too.
+		let para = lay_out(&mut fonts, "\u{f059} ");
+		assert_eq!(sizes(&mut fonts, &para, "\u{f059}6", 0), [1.0, 1.0]);
 	}
 
 	#[test]
