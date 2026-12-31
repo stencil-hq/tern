@@ -29,6 +29,7 @@ use stencil_kit::{
 };
 #[cfg(desktop)]
 use stencil_kit::{Switch, SwitchAction, prefs::actions};
+use stencil_termview::ReplyScroll;
 #[cfg(desktop)]
 use stencil_ui::Event;
 use stencil_ui::{Document, EventKind, NodeId, Tag, ui};
@@ -444,6 +445,21 @@ fn chat(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		&chats,
 		|s| s.surface_chat,
 		|s, v| s.surface_chat = v,
+	);
+	super::databases::select(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.reply_scroll"),
+		&stencil_i18n::tr!("prefs.agents.reply_scroll_detail"),
+		&[
+			(ReplyScroll::FollowLatest, &stencil_i18n::tr!("prefs.agents.reply_scroll_follow")),
+			(ReplyScroll::OnCompletion, &stencil_i18n::tr!("prefs.agents.reply_scroll_completion")),
+			(ReplyScroll::SmartAnchor, &stencil_i18n::tr!("prefs.agents.reply_scroll_smart")),
+		],
+		|s| s.reply_scroll,
+		|s, v| s.reply_scroll = v,
 	);
 	switch(
 		doc,

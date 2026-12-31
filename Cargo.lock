@@ -9152,6 +9152,7 @@ dependencies = [
  "bytemuck",
  "icu_properties",
  "parking_lot",
+ "serde",
  "stencil-cfg",
  "stencil-effects",
  "stencil-fonts-symbols",

@@ -86,7 +86,7 @@ use stencil_math::{Size, Vec2};
 use stencil_term::{
 	RevealAt, SurfaceId, SurfaceMode, SurfaceState, Terminal, status::State, surface::part,
 };
-use stencil_termview::{Align, Cover, Fit, Grid, GridHandle, Target};
+use stencil_termview::{Align, Cover, Fit, Grid, GridHandle, ReplyScroll, Target};
 use stencil_ui::{Document, EventKind, Key, KeyPress, Modifiers, NodeId, ui};
 use stencil_window::grammar::{Arg, Grammar};
 use tern_surface::{
@@ -298,6 +298,8 @@ struct Look {
 	pub fold_unfocused:    bool,
 	/// How chat transcripts read.
 	pub chat:              Chat,
+	/// Where a chat stops following a long reply.
+	pub reply_scroll:      ReplyScroll,
 	/// How wide Spine's column runs.
 	pub chat_width:        ChatWidth,
 	/// How an empty Reader chat opens; `None` (Random): each chat draws its
@@ -378,6 +380,7 @@ impl Look {
 			markdown_composer: app.session.settings.composer_text
 				== crate::settings::ComposerText::Markdown,
 			chat: app.session.settings.surface_chat,
+			reply_scroll: app.session.settings.reply_scroll,
 			chat_width: app.session.settings.chat_width,
 			intro: app
 				.session
@@ -2946,6 +2949,9 @@ pub(super) fn finish(
 	}
 	let generation = ui.generation();
 	views.after_draw(ui, grid, term, pane, cx, asks);
+	if settled && cx.look.hidden.is_none() && !ui.needs_flush() {
+		reply_navigation(ui, grid, views, term, cx.look.reply_scroll);
+	}
 	// A dirty fit yields to finish_layout_with and tries again after commit.
 	// Exhausting DRAW_ROUNDS with clean geometry still places the caret for
 	// this frame. Its own input transform isn't outstanding view work.
@@ -2955,6 +2961,31 @@ pub(super) fn finish(
 		views.place_caret(ui, grid, term);
 	}
 	resized
+}
+
+/// Updates reply navigation from the visible chat, after its composer and
+/// transcript have taken their final sizes for the frame.
+fn reply_navigation(
+	ui: &mut Document,
+	grid: &mut Grid,
+	views: &Views,
+	term: &mut Terminal,
+	mode: ReplyScroll,
+) {
+	use super::{commands::Command, keymap};
+	struct Hint;
+	let surfaces = term.screen().surfaces();
+	let current = surfaces
+		.active_inline()
+		.filter(|s| s.chat() && s.has_dock() && surfaces.page().is_none() && views.stand_in.is_none())
+		.and_then(|s| Some((s.key(), views.view(s.key())?.reply_turn(ui, s)?)));
+	if current.is_some() {
+		ui.memo::<Hint, _>(grid.root(), keymap::revision(), |ui, _| {
+			let shortcut = keymap::shown_label(&keymap::Action::Run(Command::ReplyStart));
+			grid.set_reply_hint(ui, tr!("core.commands.reply_start"), &shortcut);
+		});
+	}
+	grid.update_reply(ui, term, current, mode);
 }
 
 /// Where the content pane `views` show across `band` starts.

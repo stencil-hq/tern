@@ -87,10 +87,17 @@ impl Grid {
 		}
 	}
 
-	/// Whether a block has landmarks ([`Grid::set_marks`]): a chat with a
-	/// prompt, whose replies [`Grid::scroll_to_reply`] goes to.
-	pub fn has_marks(&self) -> bool {
-		self.surfaces.blocks.iter().any(|b| !b.marks.is_empty())
+	/// Whether the chat offers a target for [`Grid::scroll_to_reply`].
+	pub fn has_reply(&self) -> bool {
+		self
+			.reading
+			.current
+			.is_some_and(|(_, turn)| turn.bounds.is_some())
+			|| self
+				.surfaces
+				.blocks
+				.iter()
+				.any(|b| b.marks.iter().any(|mark| mark.reply.is_some()))
 	}
 
 	/// Mirror `mirror`'s copy of surface `key`'s block host (a thumbnail's

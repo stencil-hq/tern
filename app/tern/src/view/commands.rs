@@ -2094,12 +2094,12 @@ impl Command {
 			// A column to hide: tabs down the side.
 			Self::Sidebar => vtabs::column(app),
 			Self::AgentInspector => super::inspector_dock::supported(app),
-			// The focused pane shows a chat with a prompt.
+			// The focused pane shows a chat with a reply.
 			Self::ReplyStart => app
 				.session
 				.focus_id()
 				.and_then(|id| app.stage.grid(&app.ui, id))
-				.is_some_and(stencil_termview::Grid::has_marks),
+				.is_some_and(stencil_termview::Grid::has_reply),
 			// The focused pane has transcript text selected to quote into
 			// its docked composer.
 			Self::ReplyWithSelection => app

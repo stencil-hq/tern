@@ -22140,6 +22140,21 @@ vi = "Chương trình"
 zh-Hans = "程序"
 zh-Hant = "程式"
 
+[prefs.agents.reply_scroll]
+en = "Reply scrolling"
+
+[prefs.agents.reply_scroll_detail]
+en = "Choose what the chat follows during long replies"
+
+[prefs.agents.reply_scroll_follow]
+en = "Follow latest"
+
+[prefs.agents.reply_scroll_completion]
+en = "Scroll to reply start on completion"
+
+[prefs.agents.reply_scroll_smart]
+en = "Smart scroll anchoring"
+
 [prefs.agents.chat_style]
 en = "Chat style"
 ar = "نمط المحادثة"

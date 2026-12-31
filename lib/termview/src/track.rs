@@ -35,7 +35,7 @@ impl Grid {
 		} = self;
 		let heading = glide.and_then(|g| match g.aim {
 			Aim::Mark { key, index, .. } => Some((key, index)),
-			Aim::Prompt { .. } => None,
+			Aim::Prompt { .. } | Aim::Reply(_) => None,
 		});
 		let mut n = 0;
 		let mut reading = None;

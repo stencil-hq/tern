@@ -1,0 +1,9 @@
+# The finished reply has scrolled past its opening. Capture the action and the Chat setting.
+size 1280 800
+ready
+surface-play "goldens/fixtures/chat-reply-navigation.jsonl" until 5
+wait 700
+shot chat-reply-navigation
+prefs agents
+wait 500
+shot chat-reply-preferences

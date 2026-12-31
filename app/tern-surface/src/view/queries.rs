@@ -667,8 +667,8 @@ impl View {
 	/// The chat's prompts (`main`'s blocks whose chat part is `prompt`) as the
 	/// scrollbar marks of the surface's block
 	/// ([`stencil_termview::Grid::set_marks`]): each one's top in the block,
-	/// where the reply after it starts and its text. `None` while they are as
-	/// last reported.
+	/// where the assistant's answer after it starts, and the prompt's text.
+	/// `None` while they are as last reported.
 	///
 	/// In step with `main`, every top is where the engine places its block
 	/// ([`Document::item_top`]: as laid out while mounted, else by the extents
@@ -771,17 +771,21 @@ impl View {
 			// Prompts are units of their own (they never fold), read off the
 			// engine by unit.
 			let top = |u| base + ui.item_top(main, u);
-			let mut next = 0;
 			let blocks = &st.transcript.blocks;
-			for &i in &blocks.prompts.indices {
+			let mut prompts = blocks.prompts.indices.iter().copied().peekable();
+			while let Some(i) = prompts.next() {
 				let id = &ids[i];
 				let (Some(node), Some(u)) = (doc.get(id), blocks.unit(i)) else {
 					continue;
 				};
-				if next <= u {
-					next = ui.next_positive_item(main, u + 1).unwrap_or(len);
-				}
-				report(id, node, top(u), (next < len).then(|| top(next)));
+				let next = prompts.peek().copied().unwrap_or(ids.len());
+				let reply = (i + 1..next).find_map(|at| {
+					let block = doc.get(&ids[at])?;
+					let first = reply_body(doc, block).next()?;
+					let unit = blocks.unit(at)?;
+					Some(reply_bounds(ui, main, base, unit, &st.nodes, first)[0])
+				});
+				report(id, node, top(u), reply);
 			}
 		}
 		if reported.len() > n {
@@ -789,6 +793,46 @@ impl View {
 			changed = true;
 		}
 		changed.then(|| reported.iter().map(|p| p.mark.clone()).collect())
+	}
+
+	/// The latest turn's prose, not the work or footer around it. Geometry
+	/// comes from the same virtual items as the scrollbar's reply marks.
+	pub fn reply_turn(&self, ui: &stencil_ui::Document, surface: &Surface) -> Option<ReplyTurn> {
+		let st = self.st.borrow();
+		let doc = surface.doc();
+		let node = doc.get("main")?;
+		let ids = node.children();
+		let main = st.regions[0];
+		let blocks = &st.transcript.blocks;
+		if blocks.version != Some(doc.node_epoch(node)) || ui.items_len(main) != blocks.items_len() {
+			return None;
+		}
+		let prompt = blocks.prompts.indices.last().copied();
+		let from = prompt.map_or(0, |i| i + 1);
+		let first =
+			(from..ids.len()).find_map(|i| Some((i, reply_body(doc, doc.get(&ids[i])?).next()?)));
+		let id = prompt
+			.or(first.map(|(i, _)| i))
+			.map_or(0, |i| blocks.keys[&ids[i]]);
+		let base = ui
+			.parent(main)
+			.map_or_default(|block| ui.offset_in(main, block)[1] + ui.node(main).layout().border.top);
+		let reply = |i, node| Some(reply_bounds(ui, main, base, blocks.unit(i)?, &st.nodes, node));
+		let last = first.and_then(|(start, _)| {
+			(start..ids.len())
+				.rev()
+				.find_map(|i| Some((i, reply_body(doc, doc.get(&ids[i])?).next_back()?)))
+		});
+		let bounds = first
+			.and_then(|(i, node)| reply(i, node))
+			.zip(last.and_then(|(i, node)| reply(i, node)))
+			.map(|(first, last)| [first[0], last[1]]);
+		Some(ReplyTurn {
+			document: doc.epoch().instance(),
+			id,
+			bounds,
+			streaming: last.is_some_and(|(_, node)| Props(node.props()).flag("stream")),
+		})
 	}
 
 	/// Shows `hit` as the host find's current match, or clears it with
@@ -863,6 +907,47 @@ fn prompt_label(doc: &Document, node: &Node) -> String {
 		chars += len;
 	}
 	label
+}
+
+/// The actual answer inside an assistant block; a reply can hold only work.
+fn reply_body<'a>(doc: &'a Document, block: &'a Node) -> impl DoubleEndedIterator<Item = &'a Node> {
+	let reply = (part::chat(block) == Some(part::Chat::Reply)).then_some(block);
+	let children = reply.map_or_default(Node::children);
+	let content = |node: &&Node| {
+		matches!(part::chat(node), None | Some(part::Chat::Reply))
+			&& !matches!(node.kind(), Kind::Tool | Kind::Trace | Kind::Toast | Kind::Spacer)
+			&& part::omp_tool(node).is_none()
+			&& !fold::gallery(node)
+			&& !fold::footer(node)
+			&& !Props(node.props()).flag("hidden")
+	};
+	reply
+		.into_iter()
+		.filter(|b| children.is_empty() && matches!(b.kind(), Kind::Md | Kind::Text))
+		.chain(children.iter().filter_map(move |id| doc.get(id)))
+		.filter(content)
+}
+
+/// The item's measured extent also stands in for content outside the mount
+/// window; the glide reads the nested node's box once it comes into view.
+fn reply_bounds(
+	ui: &stencil_ui::Document,
+	main: NodeId,
+	base: f32,
+	unit: usize,
+	nodes: &Nodes,
+	node: &Node,
+) -> [f32; 2] {
+	if let Some(el) = nodes.get(node.id()).map(|m| m.el)
+		&& ui.contains(el)
+		&& ui.node(el).layout().has_box
+		&& ui.ancestors(el).any(|a| a == main)
+	{
+		let top = base + ui.scrolled_offset_in(el, main)[1] - ui.node(main).layout().border.top;
+		return [top, top + ui.box_size(el).h];
+	}
+	let top = base + ui.item_top(main, unit);
+	[top, top + ui.item_extent(main, unit).px]
 }
 
 /// `el`'s `(top, height)` in `main`'s px where layout puts it: a layout

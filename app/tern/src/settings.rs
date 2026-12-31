@@ -41,7 +41,7 @@ use stencil_math::Size;
 use stencil_os::user::Env;
 use stencil_settings::settings;
 use stencil_term::{PromptStyle, prompt_bar::design::Parts};
-use stencil_termview::{FONT_RANGE, Keyboard};
+use stencil_termview::{FONT_RANGE, Keyboard, ReplyScroll};
 use stencil_window::{RenderOptions, grammar::Grammar};
 use tern_surface::{Chat, ChatWidth, view::TAB_WIDTH};
 pub(crate) use theme::Adjustment;
@@ -1020,6 +1020,8 @@ pub struct Settings {
 	/// How chat transcripts on surfaces (omp's) read: Reader, Spine or
 	/// Console.
 	pub surface_chat:            Chat,
+	/// When the chat stops following a long assistant reply.
+	pub reply_scroll:             ReplyScroll,
 	/// How wide a chat's column runs: Standard, Wide
 	/// or the pane's full width (Settings › Appearance › Programs › Chat width).
 	pub chat_width:              ChatWidth,

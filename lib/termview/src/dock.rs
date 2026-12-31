@@ -278,8 +278,8 @@ impl Grid {
 
 	/// Ends the blocks `docked.under` px under the dock's top edge, draws
 	/// the scroll edge on them (its rows easing to their new height, at once
-	/// for a first dock), and places the scrollbar's track and the back pill
-	/// for dock `docked`.
+	/// for a first dock), and places the scrollbar and navigation buttons
+	/// above the dock.
 	pub(super) fn dock_styles(&mut self, ui: &mut Document, docked: Docked) {
 		self.place_blocks(ui, docked, self.options.padding.y);
 		let at_once = self.dock.docked.is_none();
@@ -289,9 +289,9 @@ impl Grid {
 		// instead of the pane's bottom corner.
 		let lift = docked.h + docked.cut;
 		ui.toggle_class(self.track.bar, "docked", lift > 0.0);
-		ui.style(self.track.bar)
-			.var("--tv-dock-h", Length::Px(lift));
-		ui.style(self.pill.el).var("--tv-dock-h", Length::Px(lift));
+		for el in [self.track.bar, self.pill.el, self.reading.button] {
+			ui.style(el).var("--tv-dock-h", Length::Px(lift));
+		}
 		if let Some(inline) = &self.fingers.inline {
 			ui.style(inline.step).var("--tv-dock-h", Length::Px(lift));
 		}

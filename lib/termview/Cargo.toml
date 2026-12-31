@@ -11,6 +11,7 @@ license.workspace = true
 stencil-hash.workspace = true
 bytemuck.workspace = true
 icu_properties.workspace = true
+serde.workspace = true
 stencil-fonts-symbols.workspace = true
 stencil-icons.workspace = true
 stencil-i18n.workspace = true

@@ -154,7 +154,7 @@
    the background through a narrow band of blur (Grid::set_underlap,
    Grid::set_floor, Grid::set_docking: bottom, mask-image and filter): the grid
    sets them inline (and --tv-dock-h on
-   the back pill and scrollbar), never a custom property on .tv, which
+   the navigation buttons and scrollbar), never a custom property on .tv, which
    every block would inherit */
 .tv-blocks {
 	position: absolute;
@@ -256,7 +256,8 @@
 	&.covered .tv-dock,
 	&.covered .tv-layer,
 	&.covered .tv-bar,
-	&.covered .tv-back {
+	&.covered .tv-back,
+	&.covered .tv-reply {
 		visibility: hidden;
 	}
 }
@@ -617,6 +618,61 @@ html.tn-phone .tv .tv-back {
 	}
 	&:focus-visible::before {
 		box-shadow: 0 0 0 2px var(--accent);
+	}
+}
+/* Jump to the current reply without moving the composer or its dock. */
+.tv-reply {
+	position: absolute;
+	right: calc(20px + var(--tv-aside, 0px));
+	bottom: calc(12px + var(--tv-dock-h, 0px));
+	z-index: 4;
+	display: none;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	align-items: center;
+	justify-content: center;
+	border-radius: 8px;
+	color: var(--t2);
+	background: var(--pop-fill);
+	backdrop-filter: var(--pop-filter);
+	box-shadow: var(--tv-chip-shadow);
+	cursor: default;
+	animation: tvBack 0.1s var(--ease);
+	transition:
+		color 0.15s var(--ease),
+		transform 0.3s var(--out);
+	&.shown {
+		display: flex;
+	}
+	&:hover,
+	&:focus-visible {
+		color: var(--t1);
+	}
+	&:active {
+		transform: scale(0.97);
+	}
+	.ico {
+		width: 14px;
+		height: 14px;
+	}
+	.tv-back.scrolled + & {
+		bottom: calc(12px + var(--tv-reply-stack, 36px) + var(--tv-dock-h, 0px));
+	}
+	html.tn-phone & {
+		--tv-reply-stack: 52px;
+		right: calc(46px + var(--tv-aside, 0px));
+		width: 44px;
+		height: 44px;
+		.ico {
+			width: 18px;
+			height: 18px;
+		}
+	}
+	@media (prefers-contrast: more) {
+		background: var(--bg-6);
+		backdrop-filter: none;
+		border: 1px solid var(--t2);
 	}
 }
 @keyframes tvBack {

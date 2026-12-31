@@ -190,6 +190,7 @@ mod powerline;
 pub mod predict;
 mod prompt;
 mod rail;
+mod reply;
 mod scrolling;
 mod segments;
 mod shape;
@@ -234,6 +235,7 @@ pub use self::{
 	keys::{Keyboard, OptionAsAlt, send_key, typed_char},
 	prompt::{PromptGlyphs, PromptSample},
 	rail::Scrub,
+	reply::{ReplyScroll, ReplyTurn},
 	surfaces::Cover,
 	track::bar_down,
 	typing::{
@@ -1090,6 +1092,8 @@ pub struct Grid {
 	track:     Track,
 	/// The back-to-live pill.
 	pill:      Pill,
+	/// Reply navigation above the dock, independent of the live-end pill.
+	reading:   reply::Reading,
 	/// The pointer's presses, hover and drags.
 	mouse:     Mouse,
 	/// Touches, flicks and touch controls.
@@ -1629,6 +1633,8 @@ struct Glide {
 /// What a [`Glide`] heads for.
 #[derive(Clone, Copy, Debug)]
 enum Aim {
+	/// The active turn's reply in its surface block.
+	Reply(SurfaceId),
 	/// A mark of a surface block.
 	Mark {
 		/// The mark's block.
@@ -1834,6 +1840,7 @@ impl Grid {
 			mut input,
 			mut pill,
 			mut back,
+			mut reply,
 			mut dock,
 			mut fx_top,
 			mut cover,
@@ -1842,7 +1849,7 @@ impl Grid {
 			mut grip,
 			mut grip_title,
 			mut grip_sub,
-		] = [NodeId::default(); 20];
+		] = [NodeId::default(); 21];
 		let root = doc.create(Tag::Div);
 		doc.append(parent, root);
 		ui!(patch doc, root =>
@@ -1863,6 +1870,7 @@ impl Grid {
 				<button ref={&mut pill} class="tv-back" aria-label={stencil_i18n::tr!("grid.back_to_live")}>
 					<span ref={&mut back} class="lbl"/>
 				</button>
+				<button ref={&mut reply} class="tv-reply"/>
 				<div ref={&mut dock} class="tv-dock"/>
 				<div ref={&mut fx_top} class="tv-fx top" aria-hidden="true"/>
 				<div ref={&mut cover} class="tv-cover"/>
@@ -1879,6 +1887,7 @@ impl Grid {
 		doc.append_text(chip, &stencil_i18n::tr!("grid.copied"));
 		let pill_icon = IconHandle::mount(Icon::ArrowDown, doc, pill).root;
 		doc.insert_before(pill, pill_icon, Some(back));
+		reply::wire(doc, root, reply);
 		prompt::wire_directory_copy(doc, pbars, root);
 		doc.on_event(root, EventKind::PointerDown, move |doc, ev| pointerdown(doc, root, ev));
 		doc.on_event(root, EventKind::PointerMove, move |doc, ev| pointermove(doc, root, ev));
@@ -1976,6 +1985,7 @@ impl Grid {
 				..Track::default()
 			},
 			pill: Pill { el: pill, back, ..Pill::default() },
+			reading: reply::Reading::new(reply),
 			mouse: Mouse::default(),
 			fingers: Fingers::default(),
 			flash: Flash { flashes, chip, pulse, ..Flash::default() },

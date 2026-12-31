@@ -124,6 +124,7 @@ impl Grid {
 	/// arrives on the way) unless smooth scrolling is off; elsewhere it
 	/// jumps ([`Grid::scroll_to_end`]).
 	pub fn glide_to_end(&mut self, ui: &mut Document, term: &mut Terminal) {
+		self.resume_reply();
 		if !self.view.layout.segmented() || !self.options.smooth_scroll {
 			self.scroll_to_end(ui, term);
 			return;
@@ -143,6 +144,7 @@ impl Grid {
 
 	/// Back to the live end, tail-locked.
 	pub fn scroll_to_end(&mut self, ui: &mut Document, term: &mut Terminal) {
+		self.resume_reply();
 		self.scrolling.glide = None;
 		self.scrolling.motion.clear();
 		self.follow();
@@ -289,6 +291,9 @@ impl Grid {
 	fn aim_scroll(&self, screen: &stencil_term::Screen, aim: Aim) -> Option<f64> {
 		let layout = &self.view.layout;
 		match aim {
+			Aim::Reply(key) => self
+				.reply_top(key)
+				.map(|top| layout.snap((top - MARK_LEAD).clamp(0.0, self.tail())).0),
 			Aim::Mark { key, index, reply } => layout
 				.segmented()
 				.then(|| self.mark_scroll(key, index, reply))
@@ -352,15 +357,24 @@ impl Grid {
 		index: usize,
 		reply: bool,
 	) {
-		self.scrolling.motion.clear();
-		let Some(to) = self.mark_scroll(key, index, reply) else {
+		self.glide_to_aim(ui, term, Aim::Mark { key, index, reply });
+	}
+
+	/// Reveals the current reply without requiring a prompt mark.
+	pub(super) fn glide_to_reply(&mut self, ui: &mut Document, term: &mut Terminal, key: SurfaceId) {
+		self.glide_to_aim(ui, term, Aim::Reply(key));
+	}
+
+	fn glide_to_aim(&mut self, ui: &mut Document, term: &mut Terminal, aim: Aim) {
+		let Some(to) = self.aim_scroll(term.screen(), aim) else {
 			return;
 		};
-		if !self.view.layout.segmented() || (to - self.view.scroll).abs() < 1.0 {
+		self.scrolling.motion.clear();
+		self.fingers.coast = None;
+		if (to - self.view.scroll).abs() < 1.0 {
 			self.scroll_to(ui, term, to);
 			return;
 		}
-		let aim = Aim::Mark { key, index, reply };
 		self.scrolling.glide = Some(Glide { from: self.view.scroll, aim, start: ui.now });
 		self.show_bar(ui);
 	}
@@ -377,21 +391,28 @@ impl Grid {
 			.glide
 			.and_then(|g| self.aim_scroll(term.screen(), g.aim))
 			.unwrap_or(self.view.scroll);
-		let mut found: Option<(f64, SurfaceId, usize)> = None;
+		let current = self.reading.current.map(|(key, _)| key);
+		let mut found = current
+			.map(Aim::Reply)
+			.and_then(|aim| Some((self.aim_scroll(term.screen(), aim)?, aim)))
+			.filter(|(to, _)| *to < from - 0.5);
 		for block in &self.surfaces.blocks {
-			for index in 0..block.marks.len() {
+			// The active turn is projected separately, including its nested text.
+			let len =
+				block.marks.len() - usize::from(current == Some(block.key) && !block.marks.is_empty());
+			for index in 0..len {
 				let Some(to) = self.mark_scroll(block.key, index, true) else {
 					continue;
 				};
-				if to < from - 0.5 && found.is_none_or(|(best, ..)| to > best) {
-					found = Some((to, block.key, index));
+				if to < from - 0.5 && found.is_none_or(|(best, _)| to > best) {
+					found = Some((to, Aim::Mark { key: block.key, index, reply: true }));
 				}
 			}
 		}
-		let Some((_, key, index)) = found else {
+		let Some((_, aim)) = found else {
 			return false;
 		};
-		self.glide_to(ui, term, key, index, true);
+		self.glide_to_aim(ui, term, aim);
 		true
 	}
 

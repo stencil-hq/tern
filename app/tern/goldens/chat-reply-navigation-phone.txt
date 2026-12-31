@@ -1,0 +1,8 @@
+# The same finished reply in the phone shell, clear of the folded composer.
+size 390 844 3
+phone
+home-indicator 34
+ready
+surface-play "goldens/fixtures/chat-reply-navigation.jsonl" until 5
+wait 700
+shot chat-reply-navigation-phone

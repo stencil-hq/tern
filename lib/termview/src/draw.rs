@@ -132,6 +132,8 @@ impl Grid {
 		self.scrolling.glide = None;
 		self.view.scrolled = None;
 		self.pill.up = 0;
+		self.reading.clear();
+		self.sync_reply_button(ui);
 		overview::release(ui, self.track.bar);
 		self.view.pos = Pos::default();
 		self.view.spot = None;
@@ -728,6 +730,7 @@ impl Grid {
 			}
 			self.pill.up = up;
 		}
+		self.sync_reply_button(ui);
 		self.sync_edge(ui);
 		self.sync_bar(ui, term.screen(), docked);
 		let rows = i64::from(term.screen().rows());

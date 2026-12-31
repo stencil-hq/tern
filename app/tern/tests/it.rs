@@ -20,6 +20,7 @@ mod browser;
 mod browser_pinch;
 mod bundle;
 mod cancel_add_host;
+mod chat_reply_navigation;
 mod chat_select;
 mod cli;
 mod cloud;

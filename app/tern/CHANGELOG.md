@@ -55,6 +55,7 @@ versions (`src/changelog.rs`).
 - **Wake on focus**: optionally wake a hibernated pane once you've stayed on it for a second (Settings › Agents › Wake on focus)
 - **Numbered lists continue themselves**: ⇧↩ (Shift+Enter) after `1.` in the composer starts `2.`, and on an empty item ends the list
 - **Reply with Selection** can be run from the command palette and bound to a key in Settings › Keyboard
+- **Reply navigation**: jump to the beginning of a long reply above the composer, or set how the chat follows long replies in Settings › Agents › Chat
 - Copy an image in an omp chat from the viewer's toolbar or with Copy Image in its context menu, even when the work is folded
 - Click a chat's chip in omp's composer to open that chat, as in a sent message (desktop only; needs an omp version that links its chips)
 - Click the Spotlight total beside "Worked for" to choose among all the results it saved tokens on and open their comparisons (needs an omp version that supports it)
