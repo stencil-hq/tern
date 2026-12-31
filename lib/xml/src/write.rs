@@ -123,8 +123,12 @@ impl Writer {
 		self.depth += 1;
 	}
 
-	/// Closes an element previously entered by the writer.
+	/// Closes an element previously entered by the writer. If no element is
+	/// open, leaves the output unchanged rather than writing a stray end tag.
 	pub fn end(&mut self, name: &str) {
+		if self.depth == 0 {
+			return;
+		}
 		self.depth -= 1;
 		if self.indent != Indent::None {
 			self.out.push('\n');
@@ -189,6 +193,26 @@ mod tests {
 		let doc = Document::parse(&output).unwrap();
 		assert_eq!(doc.root_element().attribute("value"), Some(input));
 		assert_eq!(doc.root_element().text(), Some(input));
+	}
+
+	#[test]
+	fn unmatched_ends_leave_a_balanced_document() {
+		for indent in [Indent::None, Indent::Tabs, Indent::Spaces(2)] {
+			let mut writer = Writer::new(indent, Indent::None);
+			writer.end("stray");
+			writer.start("root");
+			writer.enter();
+			writer.start("child");
+			writer.empty();
+			writer.end("root");
+			writer.end("root");
+
+			let output = writer.finish();
+			let doc = Document::parse(&output).unwrap();
+			let root = doc.root_element();
+			assert!(root.has_tag_name("root"));
+			assert!(root.children().any(|node| node.has_tag_name("child")));
+		}
 	}
 
 	#[test]
