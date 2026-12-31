@@ -1,10 +1,13 @@
-# Connect from mobile (palette): this machine's pairing code as a QR code on a white card (both
-# themes), the host's name and the countdown; a headless window's code is a fixed one. Then the
+# Connect from mobile (palette): first Get the app, the download page's QR code with where the app
+# comes from; then, after I have the app, this machine's pairing code as a QR code on a white card
+# (both themes), the host's name and the countdown; a headless window's code is a fixed one. Then the
 # explanation when remote access is off, an expired code, and the phone having used it.
 size 1280 800
 ready
 connect-mobile
 shot connect-mobile
+connect-mobile pair
+shot connect-mobile-pair
 connect-mobile off
 shot connect-mobile-off
 connect-mobile expired

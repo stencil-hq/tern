@@ -134,9 +134,28 @@
 				color: var(--warn-ink);
 			}
 		}
+		/* The step's one instruction: what to do with the code below. */
+		.tn-pq-lead {
+			font-size: 13px;
+			line-height: 1.45;
+			font-weight: 500;
+			color: var(--t1);
+			text-wrap: balance;
+		}
+		/* Where the app comes from, under the download code. */
+		.tn-pq-store {
+			font-size: 12px;
+			line-height: 1.45;
+			color: var(--t3);
+			text-wrap: pretty;
+		}
+		/* Under the pairing code: with the relay off, where the phone has
+		   to be. */
 		.tn-pq-note {
 			font-size: 12px;
+			line-height: 1.45;
 			color: var(--t3);
+			text-wrap: pretty;
 		}
 	}
 }

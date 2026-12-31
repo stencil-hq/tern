@@ -1564,7 +1564,7 @@ fn validate_service_paths(exe: &Path, state: &Path) -> Result<(), String> {
 
 /// Installs this user's own service as `tern remote install --user` does
 /// (files already there are kept) and starts it: "Connect from mobile"'s
-/// "Allow connections from your devices" ([`super::pair`]). Blocks.
+/// "Turn on remote access" ([`super::pair`]). Blocks.
 ///
 /// # Errors
 /// What failed, for people.

@@ -22,14 +22,19 @@ Pairing needs Tern on the computer and the app on the phone, nothing else.
 
 1. On the computer, open the command palette and choose **Connect from
    mobile…**.
-2. If remote access is off, the sheet says so: choose **Allow connections
-   from your devices**. This installs and starts your own remote service, as
+2. The sheet starts with **Get the app**: a QR code of the download page.
+   Scan it with the phone's camera to install Tern (it is not in the App
+   Store or Google Play), then choose **I have the app**. **Get the app**
+   in the next step's footer comes back to it.
+3. If remote access is off, the sheet says so: choose **Turn on remote
+   access**. This installs and starts your own remote service, as
    `tern remote install --user` would.
-3. The sheet shows a QR code with the computer's name and a countdown. A
-   code works once, for 10 minutes; **New code** replaces it.
-4. On the phone, open Tern and tap **Scan the code**, or point the Camera app
-   at the code and open the link in Tern.
-5. The sheet turns to **Connected** and closes. Your sessions appear on the
+4. The sheet shows the pairing code with the computer's name and a
+   countdown. A code works once, for 10 minutes; **New code** replaces it.
+5. On the phone, open Tern and tap **Scan the code**. The Camera app opens
+   the code too, but only in Tern: on a phone without it, the browser gets
+   a `tern://` link it cannot open.
+6. The sheet turns to **Connected** and closes. Your sessions appear on the
    phone.
 
 On a computer without a window (a server you reach over SSH), run

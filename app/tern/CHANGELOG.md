@@ -200,6 +200,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- Connect from mobile… starts with a code that downloads the app, says Tern isn't in the App Store or Google Play, and no longer calls every phone an iPhone
 - On Android, the first start after an update is faster
 - Picking a font in Settings lists every family you have instead of the first 40, and says you can type a name to filter
 

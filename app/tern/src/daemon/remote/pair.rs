@@ -678,7 +678,7 @@ pub fn remote_access_on() -> bool {
 		&& super::install::user_running()
 }
 
-/// "Allow connections from your devices": installs this user's own service
+/// "Turn on remote access": installs this user's own service
 /// as `tern remote install --user` does and starts it. Blocks.
 ///
 /// # Errors

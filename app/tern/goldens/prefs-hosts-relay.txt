@@ -11,6 +11,7 @@ prefs search relay
 shot prefs-hosts-relay-search
 prefs close
 connect-mobile
+connect-mobile pair
 shot connect-mobile-relay-off
 connect-mobile no-address
 shot connect-mobile-no-address
