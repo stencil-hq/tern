@@ -1,8 +1,8 @@
 //! Standalone canvases fetch unmodified Noto faces only when local shaping
 //! needs their script. The built-in fonts are unchanged. Cache Storage can
 //! serve faces offline after the first verified download; an uncached face
-//! needs a connection. Within a page, canvases share the fetch and the bytes
-//! but still register the face and reshape independently.
+//! needs a connection. Within a page, canvases using the same source share
+//! fetches and bytes but still register the face and reshape independently.
 //!
 //! URLs are pinned to source commits; both cached and fetched bytes must
 //! match the pinned SHA-256. Requests carry no characters or page credentials
@@ -21,11 +21,11 @@ use web_sys::{
 	ReferrerPolicy, Request, RequestCredentials, RequestInit, RequestRedirect, Response,
 };
 
-use super::{FaceData, Fonts, Landed, State, browser, bytes, open_cache, response, why};
+use super::{FaceData, FontBase, Fonts, Landed, State, browser, bytes, open_cache, response, why};
 
 struct Asset {
 	id:     &'static str,
-	url:    &'static str,
+	path:   &'static str,
 	sha256: &'static str,
 }
 
@@ -33,8 +33,8 @@ struct Asset {
 // file. In particular, this is not the region-specific SC subset.
 const CJK: Asset = Asset {
 	id:     "notosanscjksc",
-	url:    concat!(
-		"https://raw.githubusercontent.com/notofonts/noto-cjk/",
+	path:   concat!(
+		"notofonts/noto-cjk/",
 		"523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.\
 		 otf",
 	),
@@ -46,8 +46,8 @@ macro_rules! noto {
 	($id:literal, $file:literal, $sha256:literal) => {
 		&Asset {
 			id:     $id,
-			url:    concat!(
-				"https://raw.githubusercontent.com/google/fonts/",
+			path:   concat!(
+				"google/fonts/",
 				"1179807583d55291a13604e30b6affd988d08bb4/ofl/",
 				$id,
 				"/",
@@ -186,8 +186,11 @@ fn asset(ch: char) -> Option<&'static Asset> {
 	})
 }
 
+// A failed fetch from one source must not consume another source's attempt.
+type FaceKey = (FontBase, &'static str);
+
 thread_local! {
-	static FACES: RefCell<HashMap<&'static str, SharedFace>> = RefCell::default();
+	static FACES: RefCell<HashMap<FaceKey, SharedFace>> = RefCell::default();
 }
 
 enum SharedFace {
@@ -197,35 +200,38 @@ enum SharedFace {
 	Ready(Weak<dyn AsRef<[u8]> + Send + Sync>),
 }
 
+/// Loads the pinned face for `ch` without sending the character to the source.
 pub(super) fn want(fonts: &Fonts, ch: char) {
 	let Some(asset) = asset(ch) else { return };
-	{
+	let base = {
 		let mut state = fonts.0.lock();
 		if state.asked.contains(asset.id) {
 			return;
 		}
 		state.asked.insert(asset.id.to_owned());
-	}
-	FACES.with_borrow_mut(|faces| match faces.get_mut(asset.id) {
+		state.base.clone()
+	};
+	let key = (base, asset.id);
+	FACES.with_borrow_mut(|faces| match faces.get_mut(&key) {
 		Some(SharedFace::Loading(waiters)) => waiters.push(Arc::downgrade(&fonts.0)),
 		Some(SharedFace::Ready(data)) if let Some(data) = data.upgrade() => {
 			queue(fonts, asset, data.into());
 		},
 		_ => {
-			faces.insert(asset.id, SharedFace::Loading(vec![Arc::downgrade(&fonts.0)]));
-			spawn_local(load(asset));
+			faces.insert(key.clone(), SharedFace::Loading(vec![Arc::downgrade(&fonts.0)]));
+			spawn_local(load(asset, key));
 		},
 	});
 }
 
-async fn load(asset: &'static Asset) {
-	let result = font(asset).await;
+async fn load(asset: &'static Asset, key: FaceKey) {
+	let result = font(asset, &key.0.asset_url(asset.path)).await;
 	let waiters = FACES.with_borrow_mut(|faces| {
-		let Some(SharedFace::Loading(waiters)) = faces.remove(asset.id) else {
+		let Some(SharedFace::Loading(waiters)) = faces.remove(&key) else {
 			unreachable!("the font is loading");
 		};
 		if let Ok(bytes) = &result {
-			faces.insert(asset.id, SharedFace::Ready(Arc::downgrade(&bytes.shared())));
+			faces.insert(key, SharedFace::Ready(Arc::downgrade(&bytes.shared())));
 		}
 		waiters
 	});
@@ -245,10 +251,10 @@ fn queue(fonts: &Fonts, asset: &Asset, bytes: FaceData) {
 	fonts.queue(Landed { id: asset.id.into(), index: 0, bytes });
 }
 
-async fn font(asset: &Asset) -> Result<FaceData, String> {
+async fn font(asset: &Asset, url: &str) -> Result<FaceData, String> {
 	let cache = open_cache().await;
 	if let Some(cache) = &cache
-		&& let Ok(kept) = JsFuture::from(cache.match_with_str(asset.url)).await
+		&& let Ok(kept) = JsFuture::from(cache.match_with_str(url)).await
 		&& let Ok(kept) = kept.dyn_into::<Response>()
 		&& let Ok(data) = verified(&kept, asset).await
 	{
@@ -259,12 +265,12 @@ async fn font(asset: &Asset) -> Result<FaceData, String> {
 	options.set_credentials(RequestCredentials::Omit);
 	options.set_referrer_policy(ReferrerPolicy::NoReferrer);
 	options.set_redirect(RequestRedirect::Error);
-	let request = Request::new_with_str_and_init(asset.url, &options).map_err(why)?;
+	let request = Request::new_with_str_and_init(url, &options).map_err(why)?;
 	let response = response(browser()?.fetch_with_request(&request)).await?;
 	let copy = cache.as_ref().and_then(|_| response.clone().ok());
 	let data = verified(&response, asset).await?;
 	if let (Some(cache), Some(copy)) = (cache, copy)
-		&& let Err(error) = JsFuture::from(cache.put_with_str(asset.url, &copy)).await
+		&& let Err(error) = JsFuture::from(cache.put_with_str(url, &copy)).await
 	{
 		tracing::debug!(id = asset.id, error = why(error), "the cache did not keep a font");
 	}

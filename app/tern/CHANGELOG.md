@@ -16,6 +16,7 @@ versions (`src/changelog.rs`).
 ### Added
 
 - **Your own STUN servers**: Settings › Hosts › Direct connections replaces the built-in ones with yours, or asks none
+- Embedded web surfaces can load standalone fallback fonts from your own server with `fontBaseUrl`, without sending individual characters
 
 ### Changed
 

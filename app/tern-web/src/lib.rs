@@ -26,6 +26,30 @@
 //! surface.unmount();
 //! ```
 //!
+//! ### Standalone fallback fonts
+//!
+//! `mountSurface(canvas, { fontBaseUrl: "/fonts/" })` loads standalone Noto
+//! fallback faces from your mirror instead of `raw.githubusercontent.com`.
+//! Use an HTTP(S) URL or a path relative to the document's base URL. A
+//! trailing slash is optional; credentials, queries and fragments are not
+//! allowed. Mirror the catalog from Tern's `src/web/fonts/public.rs` at the
+//! matching release: keep each repository, commit and file path under your
+//! base. For example, `https://raw.githubusercontent.com/notofonts/noto-cjk/…`
+//! becomes `/fonts/notofonts/noto-cjk/…`. Serve the exact pinned files without
+//! redirects, allow the origin in `connect-src`, and enable CORS if the
+//! mirror is cross-origin. Without `fontBaseUrl` the standalone loader uses
+//! GitHub Raw.
+//!
+//! The standalone loader chooses faces locally and downloads them on demand.
+//! It verifies the SHA-256 pin before using cached or fetched bytes. Requests
+//! omit credentials and referrers; the mirror sees the requested face, not
+//! the individual characters.
+//!
+//! A valid `fontUrl` option takes precedence and uses a trusted Tern daemon
+//! instead. Its `/fonts?chars=…` lookup sends missing Unicode codepoints in
+//! the query, even if your own session transport is end-to-end encrypted.
+//! Omit `fontUrl` to keep that lookup on the client.
+//!
 //! With the string-argument entry, pass `["--surface"]` to `mount` and
 //! retrieve the page's bridge with `takeSurface()` after the mount resolves.
 //!

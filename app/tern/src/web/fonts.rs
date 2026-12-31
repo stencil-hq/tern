@@ -27,6 +27,7 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Cache, Response};
 
+use super::font_base::FontBase;
 use crate::{profile, view::Tern};
 
 mod public;
@@ -46,6 +47,8 @@ pub struct Fonts(Arc<Mutex<State>>);
 struct State {
 	/// The server asked, or `None` for the standalone font catalog.
 	server:    Option<Server>,
+	/// The standalone catalog's base URL.
+	base:      FontBase,
 	/// Characters told since the last lookup went out.
 	wanted:    Vec<char>,
 	/// A lookup of `wanted` is on its way out.
@@ -105,23 +108,24 @@ pub fn attach(app: &mut Tern, wire: &str) {
 		tracing::warn!("no server to ask for fonts behind the wire's address");
 		return;
 	};
-	install(app, Some(server));
+	install(app, Some(server), FontBase::default());
 }
 
 /// Uses an explicitly configured daemon or the standalone font catalog.
-pub(super) fn attach_embed(app: &mut Tern, font_url: Option<&str>) {
+pub(super) fn attach_embed(app: &mut Tern, font_url: Option<&str>, base: FontBase) {
 	let server = font_url.and_then(Server::behind);
 	if font_url.is_some() && server.is_none() {
 		tracing::warn!("invalid daemon font URL; using standalone fallback fonts");
 	}
-	install(app, server);
+	install(app, server, base);
 }
 
-fn install(app: &mut Tern, server: Option<Server>) {
-	let fonts = app.web_fonts.clone();
+fn install(app: &mut Tern, server: Option<Server>, base: FontBase) {
 	if let Some(server) = server {
-		fonts.0.lock().server = Some(server);
+		app.web_fonts.0.lock().server = Some(server);
 		follow_settings(app);
+	} else {
+		app.web_fonts.0.lock().base = base;
 	}
 	let missing = missing_hook(app);
 	app.ui.fonts.on_missing(missing);

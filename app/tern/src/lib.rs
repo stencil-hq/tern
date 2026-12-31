@@ -151,7 +151,7 @@ pub mod unwind;
 pub mod update;
 pub mod usage;
 pub mod view;
-#[cfg(wasm)]
+#[cfg(any(wasm, test))]
 pub mod web;
 #[cfg(target_os = "macos")]
 pub mod webext;

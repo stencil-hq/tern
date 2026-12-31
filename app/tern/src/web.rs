@@ -15,9 +15,13 @@
 //! and every window's sessions of the machine at once rather than the first
 //! window's.
 
+#[cfg(wasm)]
 pub mod embed;
+mod font_base;
+#[cfg(wasm)]
 pub mod fonts;
 
+#[cfg(wasm)]
 use crate::{
 	daemon::websocket::{self, Dial},
 	session::Session,
@@ -35,6 +39,7 @@ use crate::{
 /// # Errors
 /// When the page passed no single address, or the daemon cannot be
 /// reached, refuses the tab or the handshake breaks.
+#[cfg(wasm)]
 #[expect(clippy::future_not_send, reason = "the socket is a JS object of the page's thread")]
 #[tracing::instrument(level = "debug", skip_all, name = "web_boot")]
 pub async fn boot(args: Vec<String>) -> Result<Tern, String> {

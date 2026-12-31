@@ -15,6 +15,7 @@ use tern_surface::{Chat, ChatWidth};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+use super::font_base::FontBase;
 use crate::{
 	session::Session,
 	settings::{Settings, ThemePref},
@@ -36,6 +37,7 @@ thread_local! {
 pub struct EmbedOptions {
 	settings:  Settings,
 	font_url:  Option<String>,
+	font_base: FontBase,
 	callbacks: Callbacks,
 }
 
@@ -55,7 +57,7 @@ impl Callbacks {
 }
 
 impl EmbedOptions {
-	fn from_js(options: &Object) -> Self {
+	fn from_js(options: &Object) -> Result<Self, JsError> {
 		let mut opts = Self::default();
 		let get = |key| Reflect::get(options, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED);
 		let callback = |key| get(key).dyn_into::<Function>().ok();
@@ -90,6 +92,17 @@ impl EmbedOptions {
 			opts.settings.set_font_size(px as u16);
 		}
 		opts.font_url = get("fontUrl").as_string();
+		if let Some(url) = get("fontBaseUrl").as_string() {
+			let base = web_sys::window()
+				.and_then(|window| window.document())
+				.and_then(|document| document.base_uri().ok().flatten());
+			opts.font_base = FontBase::parse(&url, base.as_deref()).ok_or_else(|| {
+				JsError::new(
+					"fontBaseUrl must be an HTTP(S) directory URL without credentials, a query, or a \
+					 fragment",
+				)
+			})?;
+		}
 		opts.callbacks = Callbacks {
 			on_event:    callback("onEvent"),
 			on_tsp:      callback("onTsp"),
@@ -97,7 +110,7 @@ impl EmbedOptions {
 			on_open_url: callback("onOpenUrl"),
 			on_resize:   callback("onResize"),
 		};
-		opts
+		Ok(opts)
 	}
 
 	fn from_args(args: &[String]) -> Self {
@@ -291,14 +304,15 @@ impl Link for BridgeLink {
 
 /// An embed and its mount settings, until the window runtime takes it.
 pub struct PendingEmbed {
-	settings: Settings,
-	font_url: Option<String>,
-	handle:   EmbedHandle,
+	settings:  Settings,
+	font_url:  Option<String>,
+	font_base: FontBase,
+	handle:    EmbedHandle,
 }
 
 impl PendingEmbed {
 	fn new(options: EmbedOptions) -> Self {
-		let EmbedOptions { settings, font_url, callbacks } = options;
+		let EmbedOptions { settings, font_url, font_base, callbacks } = options;
 		let output = Output {
 			writes: callbacks.wants_writes(),
 			resizes: callbacks.on_resize.is_some(),
@@ -311,7 +325,7 @@ impl PendingEmbed {
 			callbacks,
 			output: Arc::new(Mutex::new(output)),
 		})));
-		Self { settings, font_url, handle }
+		Self { settings, font_url, font_base, handle }
 	}
 }
 
@@ -344,7 +358,7 @@ pub struct State {
 pub(super) fn boot(args: &[String]) -> Tern {
 	let parked = args.first().and_then(|id| id.parse().ok()).and_then(take);
 	let direct = parked.is_none();
-	let PendingEmbed { settings, font_url, handle } =
+	let PendingEmbed { settings, font_url, font_base, handle } =
 		parked.unwrap_or_else(|| PendingEmbed::new(EmbedOptions::from_args(args)));
 	let (inbox, link) = {
 		let shared = handle.0.borrow();
@@ -357,7 +371,7 @@ pub(super) fn boot(args: &[String]) -> Tern {
 	}
 	app.embed = Some(State { handle, partial: Vec::new() });
 	phone::touch_first(&mut app, stencil_platform::touch_first());
-	super::fonts::attach_embed(&mut app, font_url.as_deref());
+	super::fonts::attach_embed(&mut app, font_url.as_deref(), font_base);
 	app.render();
 	app
 }
@@ -661,19 +675,24 @@ pub struct TernSurface {
 
 /// Mounts a blank embedded surface, with optional settings and callbacks.
 ///
+/// `fontBaseUrl` mirrors the standalone pinned fonts. A valid `fontUrl` instead
+/// selects a trusted daemon and sends it missing Unicode codepoints.
+///
 /// # Errors
-/// The browser cannot initialize WebGPU or mount Tern.
+/// `fontBaseUrl` is not a valid HTTP(S) directory URL, or the browser cannot
+/// initialize WebGPU or mount Tern.
 #[wasm_bindgen(js_name = mountSurface)]
 #[expect(clippy::future_not_send, reason = "the surface and canvas live on the page thread")]
 pub async fn mount_surface(
 	canvas: HtmlCanvasElement,
 	options: Option<Object>,
 ) -> Result<TernSurface, JsError> {
-	let (id, handle) = park(
-		options
-			.as_ref()
-			.map_or_else(EmbedOptions::default, EmbedOptions::from_js),
-	);
+	let options = options
+		.as_ref()
+		.map(EmbedOptions::from_js)
+		.transpose()?
+		.unwrap_or_default();
+	let (id, handle) = park(options);
 	let mounted =
 		stencil_window::web::mount::<Tern>(canvas, vec!["--surface".into(), id.to_string()]).await;
 	drop(take(id));
