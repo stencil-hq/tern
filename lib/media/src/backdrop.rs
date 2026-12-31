@@ -88,19 +88,18 @@ impl Backdrop {
 
 	/// The backdrop `bitmap` reads on, its pixels premultiplied by `premul`
 	/// (`Rgba8::premultiply` for straight pixels, the identity for
-	/// premultiplied ones).
+	/// premultiplied ones). Only complete rows within the declared height
+	/// count; without any, the image needs no backdrop.
 	pub fn of<P: Copy>(bitmap: &Bitmap<P>, premul: impl Fn(P) -> PremulRgba8) -> Self {
-		if bitmap.pixels.iter().all(|&px| premul(px).0[3] == u8::MAX) {
+		let Some((width, _, pixels)) = complete_rows(bitmap) else {
+			return Self::None;
+		};
+		if pixels.iter().all(|&px| premul(px).0[3] == u8::MAX) {
 			return Self::None;
 		}
-		let pixels = u64::from(bitmap.width) * u64::from(bitmap.height);
-		let step = pixels.div_ceil(SAMPLES).isqrt().max(1) as usize;
+		let step = (pixels.len() as u64).div_ceil(SAMPLES).isqrt().max(1) as usize;
 		let mut spread = Spread::default();
-		for row in bitmap
-			.pixels
-			.chunks_exact(bitmap.width as usize)
-			.step_by(step)
-		{
+		for row in pixels.chunks_exact(width).step_by(step) {
 			for &px in row.iter().step_by(step) {
 				spread.add(premul(px));
 			}
@@ -109,18 +108,20 @@ impl Backdrop {
 	}
 
 	/// The backdrop a drawing reads on: `bitmap` is its picture, `text` the
-	/// boxes its text covers, in `bitmap` px.
+	/// boxes its text covers, in `bitmap` px, clipped to the complete rows.
 	///
 	/// The pixels in those boxes decide when they read better over one solid
 	/// backdrop; the whole picture ([`Backdrop::of`]) decides otherwise.
 	pub fn of_drawing(bitmap: &PremulBitmap, text: impl IntoIterator<Item = Rect>) -> Self {
-		let (width, height) = (bitmap.width as usize, bitmap.height as usize);
+		let Some((width, height, pixels)) = complete_rows(bitmap) else {
+			return Self::None;
+		};
 		// Outward to whole pixels, so text drawn smaller than one still counts.
 		let span = |from: f32, len: f32, max: usize| {
 			let start = (from.floor().max(0.0) as usize).min(max);
 			start..((from + len).ceil().max(0.0) as usize).clamp(start, max)
 		};
-		let mut inked = vec![false; bitmap.pixels.len()];
+		let mut inked = vec![false; pixels.len()];
 		for b in text {
 			let xs = span(b.x, b.w, width);
 			for y in span(b.y, b.h, height) {
@@ -128,7 +129,7 @@ impl Backdrop {
 			}
 		}
 		let mut spread = Spread::default();
-		for (&px, _) in bitmap.pixels.iter().zip(&inked).filter(|&(_, &on)| on) {
+		for (&px, _) in pixels.iter().zip(&inked).filter(|&(_, &on)| on) {
 			spread.add(px);
 		}
 		match spread.backdrop() {
@@ -136,6 +137,13 @@ impl Backdrop {
 			_ => Self::of(bitmap, identity),
 		}
 	}
+}
+
+/// The same extent for the opacity check, sampling grid and text mask.
+fn complete_rows<P>(bitmap: &Bitmap<P>) -> Option<(usize, usize, &[P])> {
+	let width = bitmap.width as usize;
+	let height = (bitmap.height as usize).min(bitmap.pixels.len().checked_div(width)?);
+	(height != 0).then(|| (width, height, &bitmap.pixels[..width * height]))
 }
 
 /// The lightness of measured pixels over black (`u`, the premultiplied luma)
@@ -215,6 +223,30 @@ mod tests {
 	}
 
 	#[test]
+	fn no_complete_row_needs_no_backdrop() {
+		for (width, height, len) in [(0, 1, 1), (1, 0, 1), (10, 10, 0), (2, 1, 1)] {
+			let image = Bitmap { width, height, pixels: vec![Rgba8::TRANSPARENT; len] };
+			assert_eq!(of(&image), Backdrop::None);
+			let text = Rect::new(0.0, 0.0, 10.0, 10.0);
+			assert_eq!(Backdrop::of_drawing(&image.premultiply(), [text]), Backdrop::None);
+		}
+	}
+
+	#[test]
+	fn backdrop_measures_only_complete_rows_inside_the_picture() {
+		let clear = Rgba8::TRANSPARENT;
+		let black = Rgba8::new(0, 0, 0, 255);
+		let mut image = Bitmap { width: 2, height: 1, pixels: vec![black, black, clear, clear] };
+		assert_eq!(of(&image), Backdrop::None);
+		image.height = u32::MAX;
+		image.pixels = vec![black, clear, black];
+		// Counting the trailing ink would make the picture two thirds opaque.
+		assert_eq!(of(&image), Backdrop::Light);
+		let text = Rect::new(-0.5, 0.0, 3.0, 10.0);
+		assert_eq!(Backdrop::of_drawing(&image.premultiply(), [text]), Backdrop::Light);
+	}
+
+	#[test]
 	fn light_text_on_a_translucent_dark_panel_reads_over_dark() {
 		// Mostly dark by area, as a dominant color would say; its text still
 		// needs black under it.
@@ -267,6 +299,16 @@ mod tests {
 		let (dark_page, label) = chart(Rgba8::new(54, 59, 67, 255), Rgba8::new(232, 234, 237, 255));
 		assert_eq!(Backdrop::of(&dark_page, identity), Backdrop::Light);
 		assert_eq!(Backdrop::of_drawing(&dark_page, [label]), Backdrop::Dark);
+	}
+
+	#[test]
+	fn text_clipped_to_available_rows_still_outweighs_the_picture() {
+		let (mut image, label) = chart(Rgba8::new(224, 227, 231, 255), Rgba8::new(23, 25, 28, 255));
+		image.height += 1;
+		// The second box is below the available rows.
+		let text = [label, Rect::new(0.0, 20.0, 40.0, 1.0)];
+		assert_eq!(Backdrop::of(&image, identity), Backdrop::Dark);
+		assert_eq!(Backdrop::of_drawing(&image, text), Backdrop::Light);
 	}
 
 	#[test]
