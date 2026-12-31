@@ -280,7 +280,7 @@ pub fn repo_at(dir: &Path) -> Option<Repo> {
 		.filter_map(|name| remotes.iter().find(|(n, _)| n == name))
 		.chain(&remotes)
 		.find_map(|(_, url)| {
-			stencil_git::forge::github_repo(url).map(|(owner, name)| Repo { owner, name })
+			stencil_git::forge::github_repo(url).map(|(owner, name)| Repo::new(owner, name))
 		})
 }
 

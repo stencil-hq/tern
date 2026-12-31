@@ -194,7 +194,7 @@ fn row(app: &Tern, repo: &Repo, number: u64, c: &model::Commit, open: &HashSet<S
 		who,
 		when: tr!("github_tabs.commits.committed", when = parts::ago(&c.committed_date)),
 		date: parts::date(&c.committed_date),
-		url: format!("https://github.com/{repo}/pull/{number}/commits/{}", c.oid),
+		url: repo.host_url(format_args!("{repo}/pull/{number}/commits/{}", c.oid)),
 		avatars,
 	}
 }

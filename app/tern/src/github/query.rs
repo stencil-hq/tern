@@ -513,7 +513,8 @@ pub enum Fail {
 	/// `gh` is signed out of github.com.
 	SignedOut,
 	/// This window asks GitHub nothing (a headless session without
-	/// fixtures, a phone, a browser tab).
+	/// fixtures, a phone, a browser tab), or the repository is not on
+	/// github.com.
 	Unavailable,
 	/// `gh` failed: its message.
 	Gh(String),
@@ -555,7 +556,8 @@ const TEXT_LIMIT: usize = 96 << 20;
 
 impl Source {
 	/// Runs `gh args` with `input` on its standard input, or reads fixture
-	/// `file` of `repo`: what it printed.
+	/// `file` of `repo`: what it printed. Refuses a `repo` on another host:
+	/// `gh` is told only `owner/name`, so it would reach github.com's.
 	fn call(
 		&self,
 		repo: &Repo,
@@ -563,6 +565,9 @@ impl Source {
 		input: Option<&[u8]>,
 		file: &str,
 	) -> Result<Vec<u8>, Fail> {
+		if !repo.is_github() {
+			return Err(Fail::Unavailable);
+		}
 		match self {
 			Self::Off => Err(Fail::Unavailable),
 			Self::Fixtures(dir) => {
@@ -1256,6 +1261,16 @@ mod tests {
 		assert_eq!(fetch(&Source::Off, &Query::Pull(tern(), 7)), Err(Fail::Unavailable));
 		let cancel = Act::Cancel { repo: tern(), run: 1 };
 		assert_eq!(act(&source, &cancel), Ok(()));
+	}
+
+	#[test]
+	fn repositories_on_other_hosts_never_reach_gh() {
+		let elsewhere =
+			Repo { host: "git.example.com".into(), ..Repo::new("group/subgroup", "tern") };
+		let pull = Query::Pull(elsewhere.clone(), 7);
+		assert_eq!(fetch(&Source::Gh, &pull), Err(Fail::Unavailable));
+		let cancel = Act::Cancel { repo: elsewhere, run: 1 };
+		assert_eq!(act(&Source::Gh, &cancel), Err(Fail::Unavailable));
 	}
 
 	#[test]

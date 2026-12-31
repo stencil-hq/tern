@@ -125,7 +125,8 @@ pub(super) fn sync(app: &mut Tern, id: u64, host: NodeId, target: &Target) {
 		.and_then(|j| job_view(app, id, repo, detail, j, can_write))
 		.map(|view| JobView { menu: side.clone(), ..view });
 	let on_job = job_view.is_some();
-	let workflow_file = format!("{}/blob/{}/{}", repo.url(), detail.run.head_sha, detail.run.path);
+	let workflow_file =
+		repo.host_url(format_args!("{repo}/blob/{}/{}", detail.run.head_sha, detail.run.path));
 	let run_id = *run;
 	let repo_ = repo.clone();
 	let menu_rows = side.clone();
@@ -332,9 +333,9 @@ fn header(app: &Tern, repo: &Repo, detail: &RunDetail, can_write: bool) -> Head 
 	let (branch, branch_url) = match head_repo {
 		Some(full) if full != repo.to_string() && !branch_name.is_empty() => (
 			format!("{}:{branch_name}", full.split('/').next().unwrap_or(full)),
-			format!("https://github.com/{full}/tree/{branch_name}"),
+			repo.host_url(format_args!("{full}/tree/{branch_name}")),
 		),
-		_ => (branch_name.clone(), format!("{}/tree/{branch_name}", repo.url())),
+		_ => (branch_name.clone(), repo.host_url(format_args!("{repo}/tree/{branch_name}"))),
 	};
 	let live = !outcome.done();
 	let busy = app.github.acting(|a| {
@@ -354,12 +355,12 @@ fn header(app: &Tern, repo: &Repo, detail: &RunDetail, can_write: bool) -> Head 
 		trigger,
 		pull,
 		avatar: (!actor.is_empty()).then(|| parts::avatar(app, &actor, "sm")),
-		actor_url: format!("https://github.com/{actor}"),
+		actor_url: repo.host_url(&actor),
 		actor,
 		branch,
 		branch_url,
 		sha: run.head_sha.clone(),
-		commit_url: format!("{}/commit/{}", repo.url(), run.head_sha),
+		commit_url: repo.host_url(format_args!("{repo}/commit/{}", run.head_sha)),
 		took: took_word(outcome, took),
 		ago: parts::ago(&run.created_at),
 		date: parts::date(&run.created_at),
@@ -589,7 +590,7 @@ fn summary(repo: &Repo, detail: &RunDetail) -> Summary {
 			String::new()
 		};
 		let url = if on_file {
-			format!("{}/blob/{}/{}#L{}", repo.url(), run.head_sha, a.path, a.start_line)
+			repo.host_url(format_args!("{repo}/blob/{}/{}#L{}", run.head_sha, a.path, a.start_line))
 		} else {
 			String::new()
 		};
@@ -643,7 +644,7 @@ fn art_row(repo: &Repo, run: u64, a: &Artifact) -> ArtRow {
 		name:    a.name.clone(),
 		size:    stencil_editor::human_size(a.size_in_bytes),
 		expired: a.expired,
-		url:     format!("{}/actions/runs/{run}/artifacts/{}", repo.url(), a.id),
+		url:     repo.host_url(format_args!("{repo}/actions/runs/{run}/artifacts/{}", a.id)),
 	}
 }
 
