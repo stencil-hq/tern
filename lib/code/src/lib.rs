@@ -94,6 +94,7 @@ pub mod blame;
 mod carets;
 pub mod cells;
 mod changes;
+mod compare;
 pub mod cursor;
 mod diag;
 mod display;
@@ -162,6 +163,7 @@ pub use stencil_vim::{ExCommand as VimExCommand, VimMode, VimStatus};
 pub use self::{
 	atom::{Atom, AtomKind},
 	blame::BlameEntry,
+	compare::{ChangePlace, Side},
 	diag::{Diagnostic, Severity},
 	display::{DisplayMap, Slot},
 	document::{Document, FileMeta},
@@ -487,6 +489,11 @@ pub struct CodeView {
 	rail:       Rail,
 	/// The git changes and the elements showing them.
 	git:        GitView,
+	/// The view's half of a side-by-side diff.
+	compare:    Option<compare::Compare>,
+	/// The version this view's text is of a diff it shows alone, the other
+	/// version's lines inline.
+	unified:    Option<compare::Side>,
 	/// Per-line git blame state, inline/gutter toggles, and hover card.
 	blame:      blame::BlameState,
 	/// Painted code minimap state.
@@ -975,6 +982,8 @@ impl CodeView {
 				peek:     None,
 				hover:    None,
 			},
+			compare: None,
+			unified: None,
 			blame: blame::BlameState::default(),
 			minimap: minimap_frame,
 			minimap_on: false,

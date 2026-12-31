@@ -11,6 +11,7 @@ with `no file block` when there is none.
 | Command | Does |
 | --- | --- |
 | `file open <path> [split\|beside\|tab\|preview] [<line>[:<col>]] [nowait]` | Opens a path, optionally at a text position. |
+| `file diff <old> <new> [fixed] [both]` | Compares two files side by side over the tab, as `tern diff` does; paths as for `file open`. The old one is a locked copy unless `both`; the new one is one too when `fixed`. |
 | `file scratch <name> [split\|beside\|tab\|preview] [nowait]` | Copies a committed fixture into a fresh temporary directory and opens the copy. |
 | `file fixture large\|longline\|mdlong\|huge\|bin4g\|git\|gitmd\|editorconfig\|readonly [split\|beside\|tab\|preview] [nowait]` | Generates a temporary fixture and opens it. |
 

@@ -2330,7 +2330,9 @@ fn pointermove(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) {
 				};
 				view.hover_blame(ui, doc, blame_line);
 			}
-			if view.layout == Layout::Block && view.git.inline && !view.git.changes.hunks().is_empty()
+			if view.layout == Layout::Block
+				&& (view.git.inline || view.unified.is_some())
+				&& !view.git.changes.hunks().is_empty()
 			{
 				let hunk = view.row_at(ui, ev.y).and_then(|row| view.hunk_on_row(row));
 				view.hover_hunk(ui, doc, hunk);

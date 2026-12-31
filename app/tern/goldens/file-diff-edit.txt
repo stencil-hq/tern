@@ -1,0 +1,12 @@
+# Typing in a side-by-side diff: lines added in the new side hatch the old one, the change counter
+# and the arrows follow, and reverting a change takes its arrow with it.
+ready
+file diff goldens/fixtures/diff/old/lanes.rs goldens/fixtures/diff/new/lanes.rs
+wait 800
+file goto 4:1
+type "// typed\n// here\n"
+wait 100
+shot file-diff-edit
+file change 0 revert
+wait 100
+shot file-diff-revert

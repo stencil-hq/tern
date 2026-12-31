@@ -109,9 +109,18 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 		// to every editor it creates, including after a mode switch.
 		ui.provide(cx.slots.body, policy);
 		let source = Rc::new(editor_host::SharedEditorSource::default());
-		let handle =
-			FileHandle::mount(ui, cx.slots.body, block.kind, block.mode, rendered, source.clone());
+		let (body, frame) = match &block.diff {
+			Some(diff) => {
+				let (body, frame) = sides::mount(ui, cx.slots.body, diff);
+				(body, Some(frame))
+			},
+			None => (cx.slots.body, None),
+		};
+		let handle = FileHandle::mount(ui, body, block.kind, block.mode, rendered, source.clone());
 		let root = handle.root();
+		if let Some(frame) = frame {
+			sides::adopt(ui, handle, frame);
+		}
 		editor_host::wire(ui, root, id);
 		data::watch_access(ui, root);
 		reactive::install::<bind::FilePane>(ui, root, (id, source));
@@ -132,6 +141,9 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 	sync:    None,
 	detach:  None,
 	focus:   Some(|app, id| {
+		if sides::keeps_focus(app, id) {
+			return;
+		}
 		// Its shown view takes the keys unless focus is already inside the
 		// block (its location field, find bar, a popover).
 		let Tern { ui, stage, .. } = app;
@@ -195,6 +207,7 @@ pub mod send;
 #[cfg(native)]
 pub mod served;
 pub mod sheets;
+mod sides;
 mod undo;
 mod views;
 mod web;
@@ -268,6 +281,7 @@ pub(super) use preview::{PreviewData, TEXT_BYTES, preview_file, preview_text};
 pub use quick::quick_look;
 use saves::*;
 pub use saves::{auto_save_pending, save, saving, window_blurred};
+pub(super) use sides::{cross as cross_sides, enter as enter_sides, focused as has_sides};
 use views::*;
 pub use views::{record_soon, tick};
 
@@ -425,6 +439,10 @@ pub struct Files {
 	/// `.editorconfig` overrides per document of a file on this machine, read
 	/// once when a block first binds it.
 	editorconfigs:        HashMap<u64, editorconfig::EditorConfig>,
+	/// The blocks comparing two versions of a file.
+	sides:                HashMap<u64, sides::Sides>,
+	/// Diffs too narrow for two sides show them all the same.
+	sides_forced:         bool,
 }
 
 /// Where closing a tab or session stands with the unsaved text of its file
@@ -526,6 +544,8 @@ struct Bound {
 	file:    FileRef,
 	/// A missing file opens as a new, empty one.
 	create:  bool,
+	/// It reads a copy a diff shows ([`Doc::copy`]).
+	copy:    bool,
 	/// The document (client id) once its host's hub is linked.
 	doc:     Option<u64>,
 	/// Where its last save stands.
@@ -837,17 +857,19 @@ enum Ask {
 	/// Save, don't save or cancel showing dirty block `id`'s file as a
 	/// table ([`show_table`]).
 	Table(u64),
-	/// Overwrite a file that changed on disk (its hash now).
-	Overwrite(u64, u64),
+	/// Overwrite block `block`'s document `doc`, whose file changed on disk
+	/// (`hash` now).
+	Overwrite { block: u64, doc: u64, hash: u64 },
 }
 
 impl Ask {
 	/// The blocks asked about.
 	fn blocks(&self) -> &[u64] {
 		match self {
-			Self::SaveAs(id) | Self::Close(id) | Self::Table(id) | Self::Overwrite(id, _) => {
-				std::slice::from_ref(id)
-			},
+			Self::SaveAs(id)
+			| Self::Close(id)
+			| Self::Table(id)
+			| Self::Overwrite { block: id, .. } => std::slice::from_ref(id),
 			Self::CloseAll { blocks, .. } => blocks,
 		}
 	}
@@ -898,6 +920,14 @@ struct Doc {
 	new_file:    bool,
 	/// Why edits are refused.
 	read_only:   Option<String>,
+	/// A copy of a version a diff shows: edits are refused until it is
+	/// unlocked, and no language server hears of it. Blocks and handles on
+	/// the file itself have a document of their own.
+	copy:        bool,
+	/// The user unlocked the copy.
+	unlocked:    bool,
+	/// The hub refuses edits: unlocking a copy would not help.
+	denied:      bool,
 	/// The disk bar.
 	bar:         Bar,
 	/// Unsaved text came from a hot-exit journal.
@@ -992,6 +1022,9 @@ impl Doc {
 			disk: None,
 			new_file: false,
 			read_only: None,
+			copy: false,
+			unlocked: false,
+			denied: false,
 			bar: Bar::None,
 			restored: false,
 			updated: None,
@@ -1089,9 +1122,9 @@ impl Files {
 		self.recent.truncate(RECENT);
 	}
 
-	/// The document showing `file`.
+	/// The document showing `file`, a diff's copy aside.
 	fn doc_of(&self, file: &FileRef) -> Option<&Doc> {
-		self.docs.iter().find(|d| &d.file == file)
+		self.docs.iter().find(|d| !d.copy && &d.file == file)
 	}
 
 	/// Document `id` in O(1).
@@ -1252,13 +1285,15 @@ impl Files {
 			.iter_mut()
 			.filter(|b| b.doc.is_none() && linked.iter().any(|(h, _)| *h == b.file.host));
 		for b in waiting {
-			let doc = if let Some(d) = docs.iter().find(|d| d.file == b.file) {
+			let held = docs.iter().find(|d| d.copy == b.copy && d.file == b.file);
+			let doc = if let Some(d) = held {
 				d.id
 			} else {
 				let doc = client.open(&b.file, b.create);
 				let idx = docs.len();
 				doc_index.insert(doc, idx);
-				docs.push(Doc::new(doc, b.file.clone(), Kind::guess(&b.file.path)));
+				let kind = Kind::guess(&b.file.path);
+				docs.push(Doc { copy: b.copy, ..Doc::new(doc, b.file.clone(), kind) });
 				doc
 			};
 			b.doc = Some(doc);

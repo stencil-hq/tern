@@ -9,7 +9,10 @@
 //! when the owner has its tab to itself, [`Session::indivisible`]). Kept
 //! ([`Session::keep_glimpse`]), it goes where a block opened that way
 //! would; dropped on a pane ([`Session::land_glimpse`]), where a moved pane
-//! would land. Restarts forget a glimpse, except one holding work, which
+//! would land. A diff (`tern diff`, [`Session::is_diff`]) ends only when it
+//! is closed, as a command may wait on it: it stays with its tab while
+//! another shows, and another glimpse in its place moves it beside its
+//! owner. Restarts forget a glimpse, except one holding work, which
 //! comes back as a `PiP` over its owner (`session::attach`).
 //!
 //! The view (`view::glimpse`) draws it centered over the stage, dims the
@@ -60,7 +63,9 @@ impl Session {
 			return None;
 		}
 		for at in 0..self.tabs.len() {
-			self.dismiss_glimpse(at);
+			if at == self.nav.active || !self.holds_diff(at) {
+				self.dismiss_glimpse(at);
+			}
 		}
 		let tab = self.tab_mut()?;
 		let owner = tab.focused_leaf();
@@ -68,6 +73,11 @@ impl Session {
 		tracing::debug!(id, owner, "glimpse opened");
 		self.touch();
 		Some(id)
+	}
+
+	/// Whether tab `at`'s glimpse is a diff.
+	fn holds_diff(&self, at: usize) -> bool {
+		self.tabs[at].glimpse.is_some_and(|g| self.is_diff(g.pane))
 	}
 
 	/// Keeps the active tab's glimpse where `how` says, as a block opened
@@ -135,7 +145,7 @@ impl Session {
 			return;
 		};
 		self.take_glimpse(at, g.pane);
-		if self.disposable(g.pane) {
+		if self.disposable(g.pane) && !self.is_diff(g.pane) {
 			tracing::debug!(id = g.pane, "glimpse ended");
 			self.end(&[g.pane]);
 			return;
@@ -161,7 +171,7 @@ impl Session {
 	/// own.
 	pub(super) fn disposable(&self, id: u64) -> bool {
 		self.pane(id).is_some_and(|p| match p.file() {
-			Some(block) => block.replaceable(),
+			Some(block) => block.disposable(),
 			None => {
 				p.page().is_some()
 					|| p.git().is_some()
@@ -186,7 +196,9 @@ impl Session {
 			if self.pane(g.pane).is_none() {
 				self.take_glimpse(at, g.pane);
 			} else if Some(self.tabs[at].id) != shown {
-				self.dismiss_glimpse(at);
+				if !self.holds_diff(at) {
+					self.dismiss_glimpse(at);
+				}
 			} else if !self.tabs[at].root.contains(g.owner) {
 				let tab = &mut self.tabs[at];
 				let owner = Some(tab.focused_leaf())
@@ -301,6 +313,53 @@ mod tests {
 				.and_then(Pane::file)
 				.is_some_and(|f| f.file.path.ends_with("two.rs"))
 		);
+	}
+
+	#[test]
+	fn a_diff_ends_only_when_closed() {
+		use crate::session::file::FileDiff;
+
+		let (mut s, a, b) = two();
+		let file = FileRef { host: hosts::LOCAL, path: PathBuf::from("/tmp/new.rs") };
+		let diff = FileDiff {
+			side:        stencil_code::Side::New,
+			other:       Some(PathBuf::from("/tmp/old.rs")),
+			copy:        false,
+			other_copy:  false,
+			label:       None,
+			dirty:       false,
+			other_dirty: false,
+			focused:     None,
+		};
+		let d = s.open_diff(file, diff).expect("opens");
+		assert_eq!(s.glimpse(), Some(Glimpse { pane: d, owner: b }));
+		assert_eq!(s.focus_id(), Some(d), "ready to edit");
+
+		// Another tab, with a glimpse of its own, leaves it where it is.
+		let tab = s.nav.active;
+		s.new_tab();
+		let other = glimpse(&mut s, "one.rs");
+		assert_eq!(s.tabs[tab].glimpse.map(|g| g.pane), Some(d));
+		assert_ne!(other, d);
+		s.focus(d);
+		assert_eq!(s.glimpse().map(|g| g.pane), Some(d), "back over its tab");
+
+		// A click in the Files pane opens under it, as do the file compared
+		// and a definition followed from it.
+		let opened = glimpse(&mut s, "two.rs");
+		assert_eq!(s.glimpse().map(|g| g.pane), Some(d));
+		assert!(s.tab().expect("tab").root.contains(opened));
+		for (name, how) in [("new.rs", Where::Default), ("def.rs", Where::Replace(d))] {
+			let file = FileRef { host: hosts::LOCAL, path: PathBuf::from("/tmp").join(name) };
+			let opened = s.open_file(&Open::new(file, how)).expect("opens").id;
+			assert_ne!(opened, d, "{name}");
+			assert!(s.is_diff(d));
+			assert_eq!(s.glimpse().map(|g| g.pane), Some(d));
+		}
+
+		s.close_pane(d);
+		assert!(s.pane(d).is_none());
+		assert!(s.tab().expect("tab").root.leaves().starts_with(&[a, b]));
 	}
 
 	#[test]

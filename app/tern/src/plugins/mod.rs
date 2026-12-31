@@ -1328,6 +1328,8 @@ pub struct PaneInput {
 	pub path:      Option<String>,
 	/// The plugin-qualified block kind.
 	pub block:     Option<String>,
+	/// The side of a side-by-side diff the keyboard is in, or was last.
+	pub diff_side: Option<&'static str>,
 }
 
 impl PaneInput {
@@ -1405,6 +1407,13 @@ impl PaneInput {
 			url: pane.page().map(|page| page.url.clone()),
 			path: path.map(|path| path.to_string_lossy().into_owned()),
 			block: pane.plugin.as_ref().map(|plugin| plugin.kind.clone()),
+			diff_side: pane
+				.file()
+				.and_then(|block| block.diff.as_ref()?.focused)
+				.map(|side| match side {
+					stencil_code::Side::Old => "old",
+					stencil_code::Side::New => "new",
+				}),
 		}
 	}
 
@@ -1419,7 +1428,7 @@ impl PaneInput {
 			"last": self.last.as_ref().map(|(line, status, ms)| serde_json::json!({
 				"line": line, "status": status, "took_ms": ms })),
 			"exited": self.exited, "error": self.error, "alert": self.alert,
-			"url": self.url, "path": self.path, "block": self.block,
+			"url": self.url, "path": self.path, "block": self.block, "diff_side": self.diff_side,
 		})
 	}
 

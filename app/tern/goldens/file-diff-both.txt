@@ -1,0 +1,12 @@
+# Two files of the tree compared: both can be edited, so the strip has an arrow into each side.
+# Copying a change to the old side leaves the diff unsaved; the button shows it in one column.
+ready
+file diff goldens/fixtures/diff/old/lanes.rs goldens/fixtures/diff/new/lanes.rs both
+wait 800
+shot file-diff-both
+click ".tn-cmp-arrow.on .to-old"
+wait 300
+shot file-diff-both-copied
+click ".tn-cmp-lay"
+wait 300
+shot file-diff-both-inline

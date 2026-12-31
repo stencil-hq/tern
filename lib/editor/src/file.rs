@@ -2021,7 +2021,7 @@ impl FileView {
 
 /// Applies `prefs` to `code` (Markdown source gets the prose line height
 /// and wraps with prose).
-fn apply_prefs(
+pub fn apply_prefs(
 	ui: &mut UiDocument,
 	code: &mut CodeView,
 	doc: &Document,

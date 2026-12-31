@@ -113,6 +113,18 @@ pub struct Hunk {
 	pub old:  Range<usize>,
 }
 
+impl Hunk {
+	/// The change as the base sees it: the sides swapped.
+	pub(crate) fn mirrored(&self) -> Self {
+		let kind = match self.kind {
+			Kind::Added => Kind::Deleted,
+			Kind::Modified => Kind::Modified,
+			Kind::Deleted => Kind::Added,
+		};
+		Self { kind, new: self.old.clone(), old: self.new.clone() }
+	}
+}
+
 /// Maps an expanded hunk's shared unified change runs to the display map's
 /// phantom rows without materializing individual visual lines. The map keeps
 /// the actual new lines (and their selections, wrapping and highlighting).
@@ -177,6 +189,14 @@ pub struct Bases {
 	pub head:  Option<Rope>,
 	/// The host can stage a hunk (it reads [`Changes::staged`]).
 	pub stage: bool,
+}
+
+impl Bases {
+	/// `base` alone, no repository behind it. It is `HEAD` too: text equal
+	/// to it then has no changes, not staged ones.
+	pub(crate) fn only(base: Rope) -> Self {
+		Self { index: Some(base.snapshot()), head: Some(base), stage: false }
+	}
 }
 
 /// Changed byte ranges within one line (word marks).
@@ -870,13 +890,47 @@ pub struct Changes {
 	diffed:      Option<u64>,
 	/// When the next diff may start (0: as soon as asked).
 	due:         f64,
+	/// Re-diffs follow each edit at once ([`Changes::set_live`]).
+	live:        bool,
+	/// Bumped whenever the hunks may have changed.
+	revision:    u64,
 }
 
 impl Changes {
+	/// Whether a re-diff runs at the pull after each edit instead of once
+	/// edits pause ([`DEBOUNCE_MS`]).
+	pub(crate) const fn set_live(&mut self, live: bool) {
+		self.live = live;
+	}
+
+	/// Changes whenever the hunks may have (never back to an earlier value).
+	pub(crate) const fn revision(&self) -> u64 {
+		self.revision
+	}
+
+	/// Shows `of`'s changes from its base's side: `doc` is what `of`
+	/// compares with, `base` the text it follows. No diff runs.
+	pub(crate) fn mirror(&mut self, doc: &Document, of: &Self, base: Rope) {
+		self.set_bases(Some(Bases::only(base)));
+		self.baseline = of.baseline;
+		self.capped = of.capped;
+		self.hunks.clear();
+		self.hunks.extend(of.hunks.iter().map(Hunk::mirrored));
+		self.words.clear();
+		self.words.extend(
+			of.words
+				.iter()
+				.map(|w| Words { new: w.old.clone(), old: w.new.clone() }),
+		);
+		self.seen = Some(doc.version);
+		self.diffed = Some(doc.version);
+	}
+
 	/// Compares with `bases` from now on (`None`: no repository; the
 	/// changes clear). The first diff starts at the next pull.
 	pub fn set_bases(&mut self, bases: Option<Bases>) {
 		self.generation += 1;
+		self.revision += 1;
 		self.bases = bases.filter(|b| b.index.is_some());
 		self.task = None;
 		self.text = None;
@@ -890,6 +944,18 @@ impl Changes {
 			self.hunks.clear();
 			self.words.clear();
 			self.capped = false;
+		}
+	}
+
+	/// Compares with `base`, an edit of the text compared with so far. Until
+	/// the next diff lands the hunks keep their places in the base from
+	/// `mirrored`: the same hunks as the base's own view followed them.
+	pub(crate) fn rebase(&mut self, base: Rope, mirrored: Option<&[Hunk]>) {
+		self.set_bases(Some(Bases::only(base)));
+		if let Some(mirrored) = mirrored.filter(|m| m.len() == self.hunks.len()) {
+			for (hunk, seen) in self.hunks.iter_mut().zip(mirrored) {
+				hunk.old = seen.new.clone();
+			}
 		}
 	}
 
@@ -996,6 +1062,7 @@ impl Changes {
 
 	/// Lines `s` changed: hunks below shift; the lines are marked dirty.
 	fn splice(&mut self, s: Splice) {
+		self.revision += 1;
 		shift(&mut self.hunks, s);
 		if self.text.is_some() || self.task.is_some() {
 			mark(&mut self.dirty, s);
@@ -1042,17 +1109,19 @@ impl Changes {
 				self.capped = o.capped;
 				self.text = Some(o.text);
 				self.base_hashes = (Some(o.index), Some(o.head));
+				self.revision += 1;
 				out.landed = true;
 			}
 		}
 		if self.task.is_none() && self.diffed != Some(doc.version) && doc.meta.tier().highlight() {
-			if self.due == 0.0 && self.diffed.is_some() {
+			if self.due == 0.0 && self.diffed.is_some() && !self.live {
 				self.due = now + DEBOUNCE_MS;
 			}
 			if now >= self.due {
 				self.due = 0.0;
 				self.diffed = Some(doc.version);
 				if self.redo(doc) {
+					self.revision += 1;
 					out.landed = true;
 					return out;
 				}

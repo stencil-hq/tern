@@ -472,9 +472,10 @@ pub(crate) fn cols(s: &str, tab: u32) -> u32 {
 }
 
 impl CodeView {
-	/// Whether this view folds: a block at the full tier.
+	/// Whether this view folds: a block at the full tier, not compared side
+	/// by side (the other side would keep the rows).
 	pub(crate) fn folding(&self, doc: &Document) -> bool {
-		self.layout == Layout::Block && doc.meta.tier().folds()
+		self.layout == Layout::Block && self.compare.is_none() && doc.meta.tier().folds()
 	}
 
 	/// The string-or-comment test folding asks ([`Quoted`]): the

@@ -808,7 +808,9 @@ fn applies_at(
 		) {
 		return false;
 	}
-	if moves_stage(action) && here.over_stage {
+	// A diff's two sides are blocks to the focus keys, inside its popup too.
+	let crosses = matches!(action, Action::Focus(_)) && super::file::has_sides(app);
+	if moves_stage(action) && here.over_stage && !crosses {
 		return false;
 	}
 	let Here {

@@ -1,0 +1,6 @@
+# `tern diff`: two versions of a file side by side over the tab, whole, at the first change. Rows
+# line up across the strip, whose arrows put the old lines back; the new side can be edited.
+ready
+file diff goldens/fixtures/diff/old/lanes.rs goldens/fixtures/diff/new/lanes.rs
+wait 800
+shot file-diff

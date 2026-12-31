@@ -56,11 +56,21 @@ pub(super) fn state_of(doc: &Doc, client: &client::Files) -> DocState {
 /// shared with the file blocks and other handles on it; it stays open
 /// until [`close_document`] or the block goes.
 pub fn open_document(app: &mut Tern, block: u64, file: &FileRef, create: bool) -> DocHandle {
+	open(app, block, file, create, false)
+}
+
+/// [`open_document`] on a temporary copy a diff shows ([`Doc::copy`]).
+pub(super) fn open_version(app: &mut Tern, block: u64, file: &FileRef) -> DocHandle {
+	open(app, block, file, false, true)
+}
+
+/// [`open_document`], as a copy or as the file itself.
+fn open(app: &mut Tern, block: u64, file: &FileRef, create: bool, copy: bool) -> DocHandle {
 	let files = &mut app.files;
 	if let Some(b) = files
 		.handles
 		.iter()
-		.find(|b| b.block == block && b.file == *file && !b.closing)
+		.find(|b| b.block == block && b.file == *file && b.copy == copy && !b.closing)
 	{
 		return b.handle;
 	}
@@ -74,6 +84,7 @@ pub fn open_document(app: &mut Tern, block: u64, file: &FileRef, create: bool) -
 		block,
 		file: file.clone(),
 		create,
+		copy,
 		doc: None,
 		save: SaveState::Idle,
 		text: None,

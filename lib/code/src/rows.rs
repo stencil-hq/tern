@@ -12,7 +12,7 @@ use stencil_ui::css::Property as P;
 use crate::{
 	Anchor, CodeView, Document, Layout, LongRows, LongRowsRun, Metrics, Slot,
 	cells::{Clusters, advance},
-	git, limits,
+	limits,
 	paint::{Row, RowInlay, token_ink},
 	work,
 	wrap::RowStart,
@@ -158,6 +158,7 @@ impl CodeView {
 			self.sync_note(ui, doc);
 		}
 		ui.mark_paint(self.nodes.text);
+		self.sync_partner(ui, doc);
 	}
 
 	/// An inline view's visual rows its clip viewport shows (empty at the
@@ -393,9 +394,20 @@ impl CodeView {
 			return;
 		}
 		let k = k - room;
-		// 5. Git deleted base lines.
+		// 5. A compared side's blank rows.
+		if self.compare.is_some() {
+			row.phantom_kind = if self.pads(line, k) {
+				crate::paint::PHANTOM_PAD
+			} else {
+				crate::paint::PHANTOM_ROOM
+			};
+			row.dirty = true;
+			return;
+		}
+		// 6. Git deleted base lines.
 		row.phantom_kind = crate::paint::PHANTOM_GIT;
-		let old = git::above(self.git.changes.hunks(), line)
+		let old = self
+			.base_hunk(line)
 			.map(|i| self.git.changes.hunks()[i].old.start + k as usize);
 		if let (Some(base), Some(old)) = (self.git.changes.base(), old)
 			&& old < base.len_lines()

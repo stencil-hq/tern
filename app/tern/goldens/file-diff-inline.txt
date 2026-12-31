@@ -1,0 +1,17 @@
+# `tern diff` where two sides don't fit: one column, the old lines above the new ones that replace
+# them, one caption line, no strip. A wider window puts the sides next to each other, a narrow one
+# in one column again.
+size 560 800 2
+ready
+file diff goldens/fixtures/diff/old/lanes.rs goldens/fixtures/diff/new/lanes.rs
+wait 800
+shot file-diff-inline
+size 1280 800 2
+wait 400
+shot file-diff-inline-wide
+size 560 800 2
+wait 400
+file goto 4:1
+type "// typed\n"
+wait 200
+shot file-diff-inline-back

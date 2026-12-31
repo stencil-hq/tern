@@ -133,12 +133,7 @@ pub(super) fn auto_save(app: &mut Tern, doc: u64) {
 	let Some(d) = files.doc(doc) else {
 		return;
 	};
-	let blocks: Vec<u64> = files
-		.blocks
-		.iter()
-		.filter(|s| s.doc == doc)
-		.map(|s| s.id)
-		.collect();
+	let blocks = files.blocks_of(doc);
 	let asking = files.asking.iter().any(|id| blocks.contains(id));
 	let safe = d.edited
 		&& d.text.is_some()
@@ -152,13 +147,18 @@ pub(super) fn auto_save(app: &mut Tern, doc: u64) {
 		&& d.leaving.is_empty()
 		&& !asking
 		&& files.client.dirty(doc);
-	let Some(&block) = blocks.first().filter(|_| safe) else {
+	if !safe || blocks.is_empty() {
 		return;
-	};
+	}
+	let own = files.blocks.iter().find(|s| s.doc == doc).map(|s| s.id);
 	if let Some(d) = app.files.doc_mut(doc) {
 		d.auto = true;
 	}
-	save(app, block);
+	match own {
+		Some(block) => save(app, block),
+		// A diff's other side.
+		None => save_doc(app, doc),
+	}
 }
 
 /// Whether a save is under way (`file wait saved` waits for it).

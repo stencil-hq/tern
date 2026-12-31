@@ -1,0 +1,9 @@
+# Two copies of a file's versions side by side: neither can be edited until unlocked, so a hairline
+# stands between them and no arrows. Unlocking one brings the arrows into it.
+ready
+file diff goldens/fixtures/diff/old/lanes.rs goldens/fixtures/diff/new/lanes.rs fixed
+wait 800
+shot file-diff-fixed
+click ".tn-cmp-cap.old .tn-cmp-lock"
+wait 200
+shot file-diff-unlocked
