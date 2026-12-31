@@ -230,10 +230,58 @@ impl FollowState {
 	}
 
 	/// Bounded acceleration squash; max fraction is clamped to [0,.15].
-	/// Gain is seconds²/px; zero deformation at rest.
+	/// Gain is seconds²/px; zero deformation at rest or for
+	/// nonfinite/nonpositive limits and nonfinite inputs.
 	pub fn scale(&self, gain: f64, max_fraction: f64) -> DVec2 {
-		let limit = max_fraction.clamp(0.0, 0.15);
-		let s = ((self.acceleration.y - self.acceleration.x) * gain).clamp(-limit, limit);
+		let raw = (self.acceleration.y - self.acceleration.x) * gain;
+		if !raw.is_finite() || !max_fraction.is_finite() || max_fraction <= 0.0 {
+			return DVec2::ONE;
+		}
+		let limit = max_fraction.min(0.15);
+		let s = raw.clamp(-limit, limit);
 		DVec2::new(1.0 + s, 1.0 - s)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn scale_returns_identity_for_nonfinite_or_nonpositive_inputs() {
+		let mut state = FollowState::new(FollowParams::default(), DVec2::ZERO);
+		state.acceleration = DVec2::new(0.0, 10_000.0);
+
+		for max_fraction in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0, -0.1] {
+			assert_eq!(state.scale(0.001, max_fraction), DVec2::ONE);
+		}
+		for gain in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+			assert_eq!(state.scale(gain, 0.15), DVec2::ONE);
+		}
+
+		for acceleration in [
+			DVec2::new(f64::NAN, 0.0),
+			DVec2::new(0.0, f64::INFINITY),
+			DVec2::new(f64::MAX, -f64::MAX),
+		] {
+			state.acceleration = acceleration;
+			assert_eq!(state.scale(0.001, 0.15), DVec2::ONE);
+		}
+
+		state.acceleration = DVec2::new(0.0, 1e308);
+		assert_eq!(state.scale(10.0, 0.15), DVec2::ONE);
+	}
+
+	#[test]
+	fn scale_bounds_finite_acceleration_squash() {
+		let mut state = FollowState::new(FollowParams::default(), DVec2::ZERO);
+		assert_eq!(state.scale(0.001, 0.15), DVec2::ONE);
+
+		state.acceleration = DVec2::new(0.0, 10_000.0);
+		assert_eq!(state.scale(0.001, 0.5), DVec2::new(1.15, 0.85));
+		assert_eq!(state.scale(0.001, 0.05), DVec2::new(1.05, 0.95));
+
+		state.acceleration = DVec2::new(10_000.0, 0.0);
+		assert_eq!(state.scale(0.001, 0.15), DVec2::new(0.85, 1.15));
 	}
 }
