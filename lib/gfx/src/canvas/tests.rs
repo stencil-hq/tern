@@ -357,9 +357,9 @@ fn a_rounded_pane_split_around_its_corners_draws_the_same_pixels() {
 	}
 }
 
-/// Eight 128 px tiles in a row, each with a fill and a ring (alternating
-/// pipelines, so every shape is a draw of its own): a change in one tile
-/// issues only that tile's two draws.
+/// Eight 128 px tiles in a row, each with a fill and a ring, which join into
+/// a draw per pipeline, and a shadow in the last: a change in another tile
+/// leaves the shadow's draw out.
 #[test]
 fn partial_redraws_issue_only_the_draws_their_damage_reaches() {
 	let gpu = Gpu::new().unwrap();
@@ -376,6 +376,13 @@ fn partial_redraws_issue_only_the_draws_their_damage_reaches() {
 				&Paint::Solid(Rgba::WHITE),
 			);
 		}
+		scene.shadow(Rect::new(7.0 * 128.0 + 32.0, 80.0, 24.0, 24.0), Radii::ZERO, &crate::Shadow {
+			offset: Vec2::ZERO,
+			blur:   8.0,
+			spread: 0.0,
+			color:  Rgba::WHITE,
+			inset:  false,
+		});
 		scene
 	};
 	let mut frame = |scene: &Scene| {
@@ -383,9 +390,36 @@ fn partial_redraws_issue_only_the_draws_their_damage_reaches() {
 		renderer.frame_timings()
 	};
 	let t = frame(&tiles(Rgba::WHITE));
-	assert_eq!((t.passes, t.draws), (2, 16), "a full redraw issues every shape");
+	assert_eq!((t.passes, t.draws), (2, 3), "a full redraw issues every shape");
 	let t = frame(&tiles(Rgba::new(1.0, 0.0, 0.0, 1.0)));
-	assert_eq!((t.passes, t.draws), (2, 2), "the damaged tile issues its own two shapes");
+	assert_eq!((t.passes, t.draws), (2, 2), "the damaged tile needs no shadow");
+}
+
+/// Fills and rings by turns join into a draw per pipeline while they lie
+/// apart; one over another stays on top of it, in a draw of its own.
+#[test]
+fn draws_join_only_past_what_they_do_not_overlap() {
+	let gpu = Gpu::new().unwrap();
+	let shown = |step: f32| {
+		let mut renderer = Renderer::new(&gpu);
+		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		for i in 0..6 {
+			let at = Rect::new(8.0 + i as f32 * step, 8.0, 24.0, 24.0);
+			let shade = 0.1 + i as f32 * 0.1;
+			fill(&mut scene, at, Rgba::new(shade, 0.0, 0.0, 1.0));
+			let ring = Paint::Solid(Rgba::new(0.0, shade, 0.0, 1.0));
+			scene.ring(at, Radii::ZERO, 4.0, &ring);
+		}
+		renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 256, 40, 1.0, Rgba::BLACK);
+		(renderer.frame_timings().draws, renderer.offscreen_texels(&gpu))
+	};
+	let (apart, _) = shown(32.0);
+	assert_eq!(apart, 2, "a draw per pipeline");
+	let (stacked, texels) = shown(16.0);
+	assert_eq!(stacked, 12, "each covers part of the one before");
+	// The left ring edge of the second square, over the first's fill.
+	let texel = &texels[(20 * 256 + 26) * 4..][..3];
+	assert!(texel[1] > 0 && (texel[0], texel[2]) == (0, 0), "{texel:?}");
 }
 
 /// Sixteen 128 px tiles with a square each: half of them changing is
