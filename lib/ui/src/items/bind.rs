@@ -401,6 +401,19 @@ fn bind_cells<A>(
 }
 
 fn place(d: &mut Document, c: NodeId, first: usize, rows: &[NodeId], held: &[(usize, NodeId)]) {
+	order(d, c, first, rows, held);
+	d.mount(c, first, rows, held);
+}
+
+/// Move each row together with its projected prefix, without changing
+/// ownership.
+pub(super) fn order(
+	d: &mut Document,
+	c: NodeId,
+	first: usize,
+	rows: &[NodeId],
+	held: &[(usize, NodeId)],
+) {
 	let mut at = d.children(c).len();
 	let mut before = None;
 	let (lead, tail) = held.split_at(held.partition_point(|&(i, _)| i < first));
@@ -413,7 +426,6 @@ fn place(d: &mut Document, c: NodeId, first: usize, rows: &[NodeId], held: &[(us
 		{
 			d.append(c, node);
 		}
-		d.mount(c, first, rows, held);
 		return;
 	}
 	for row in tail
@@ -442,5 +454,4 @@ fn place(d: &mut Document, c: NodeId, first: usize, rows: &[NodeId], held: &[(us
 			before = prefix.first().copied().or(before);
 		}
 	}
-	d.mount(c, first, rows, held);
 }

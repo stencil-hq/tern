@@ -189,6 +189,7 @@ versions (`src/changelog.rs`).
 - Edit predictions could take over Tab in a snippet or fail to appear after an IME or the Command Palette; they and inline AI could trigger from rendered Markdown's hidden source or include snippets from closed files
 - The cursor takes the color a program or shell sets for it, and keeps it when a window reattaches
 - Bold and light text in Chinese, Japanese, Korean and other scripts your font lacks no longer draws at regular weight
+- Rows in a long list could overlap or lose the text selection when items moved or disappeared
 - Terminal programs that listen for keys being let go, such as games, never heard it, nor repeats, bare Shift, Ctrl and Alt, or the keypad's own keys
 - Clicks and drags landed left of the pointer in terminal programs that read the mouse in pixels, and letting go of one of two held buttons could leave the other down
 - Terminal programs could skip text when changing its formatting across lines or change text outside the scrolling area

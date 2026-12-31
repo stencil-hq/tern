@@ -206,6 +206,44 @@ fn keyed_grid_keeps_direct_cells_when_rows_reorder_or_columns_change() {
 }
 
 #[test]
+fn changing_item_span_releases_window_and_pinned_cells_only() {
+	let (mut d, _, c) = scroller("");
+	d.set_uniform_items(c, ItemSelection::Widget, 1000, 40.0);
+	d.set_item_span(c, 2);
+	d.pin_item(c, Some(850));
+	d.flush();
+	d.bind_item_grid(c, 2, |d, _, _, _, _| d.create(Tag::Div));
+	d.flush();
+	let cells = d.children(c).to_vec();
+	assert_eq!(cells.len(), 2 * (d.mounted_items(c).len() + 1));
+	let pin = d.item_element(c, 850).unwrap();
+	d.set_item_span(c, 2);
+	assert_eq!(d.item_element(c, 850), Some(pin));
+
+	let decoration = d.create(Tag::Div);
+	d.insert_before(c, decoration, Some(cells[0]));
+	d.set_item_span(c, 0);
+	d.flush();
+	assert_eq!(d.children(c), &[decoration]);
+	assert!(cells.iter().all(|&cell| !d.contains(cell)));
+	assert_eq!(d.item_element(c, 850), None);
+	assert_eq!(d.held_items(c).as_slice(), &[850]);
+	d.bind_item_rows(c, |d, _, _, old| old.unwrap_or_else(|| d.create(Tag::Div)));
+	d.flush();
+	assert_eq!(d.children(c).len(), d.mounted_items(c).len() + 2);
+	let pin = d.item_element(c, 850).unwrap();
+	assert_eq!(d.item_index(c, pin), Some(850));
+
+	d.set_item_span(c, 3);
+	d.flush();
+	assert!(!d.contains(pin));
+	d.bind_item_grid(c, 3, |d, _, _, _, old| old.unwrap_or_else(|| d.create(Tag::Div)));
+	d.flush();
+	assert_eq!(d.children(c).len(), 1 + 3 * (d.mounted_items(c).len() + 1));
+	assert_eq!(d.item_index(c, *d.children(c).last().unwrap()), Some(850));
+}
+
+#[test]
 fn oversized_mount_selection_preserves_endpoints_without_expanding_the_live_window() {
 	let (mut d, _, c) = scroller("");
 	d.set_uniform_items(c, ItemSelection::Mount, 100_000, 40.0);
@@ -606,6 +644,116 @@ fn mounted_items_keep_their_identity_during_a_reorder() {
 	d.sync_items(c, crate::ItemSelection::Mount, (0..5).rev().map(|k| (k, 0)), |_, _| 40.0);
 	assert_eq!(d.item_element(c, 0), Some(rows[&4]));
 	assert_eq!(d.item_element(c, 4), Some(rows[&0]));
+}
+
+#[test]
+fn deleted_head_does_not_cover_the_first_visible_item() {
+	let (mut d, _, c) = scroller("");
+	d.sync_items(c, ItemSelection::Widget, (0..3).map(|k| (k, 0)), |_, _| 40.0);
+	let [first, a, b] = [0, 1, 2].map(|key| {
+		let row = d.create(Tag::Div);
+		d.add_class(row, "r");
+		d.append_text(row, &key.to_string());
+		d.append(c, row);
+		row
+	});
+	d.set_mounted_items_held(c, 1, &[a, b], &[(0, first)]);
+	d.flush();
+	d.sync_items(c, ItemSelection::Widget, [(1, 0), (2, 0)], |_, _| 40.0);
+	d.update(16.0);
+	assert!(d.contains(first) && d.parent(first).is_none());
+	assert_eq!(d.children(c), &[a, b]);
+	assert_eq!(d.offset_in(a, c)[1], 0.0);
+	assert_eq!(d.offset_in(b, c)[1], 40.0);
+	assert_eq!(d.hit_test(20.0, 25.0), Some(a));
+	d.bind_item_rows(c, |_, _, _, old| old.unwrap());
+	assert!(!d.contains(first));
+}
+
+#[test]
+fn removed_held_rows_do_not_shift_surviving_rows_before_rebind() {
+	let (mut d, _, c) = scroller(".v{display:flex;flex-direction:column}.r{flex-shrink:0}");
+	d.add_class(c, "v");
+	d.sync_items(c, ItemSelection::Widget, (0..20).map(|k| (k, 0)), |_, _| 40.0);
+	let [first, a, b, last] = [0, 5, 6, 15].map(|key| {
+		let el = d.create(Tag::Div);
+		d.add_class(el, "r");
+		d.append_text(el, &key.to_string());
+		d.append(c, el);
+		el
+	});
+	d.set_mounted_items_held(c, 5, &[a, b], &[(0, first), (15, last)]);
+	d.update(0.0);
+
+	d.sync_items(c, ItemSelection::Widget, (1..20).map(|k| (k, 0)), |_, _| 40.0);
+	d.update(16.0);
+	assert_eq!(d.item_index(c, first), None);
+	assert_eq!(d.offset_in(a, c)[1], 160.0);
+	assert_eq!(d.offset_in(b, c)[1], 200.0);
+	assert_eq!(d.offset_in(last, c)[1], 560.0);
+
+	d.sync_items(c, ItemSelection::Widget, (1..15).map(|k| (k, 0)), |_, _| 40.0);
+	d.update(32.0);
+	assert_eq!(d.item_index(c, last), None);
+	assert_eq!(d.offset_in(a, c)[1], 160.0);
+	assert_eq!(d.offset_in(b, c)[1], 200.0);
+	d.bind_item_rows(c, |d, _, _, old| old.unwrap_or_else(|| d.create(Tag::Div)));
+	assert!(!d.contains(first) && !d.contains(last));
+	assert_eq!(d.item_element(c, 4), Some(a));
+	assert_eq!(d.item_element(c, 5), Some(b));
+}
+
+#[test]
+fn reordered_selection_ends_keep_their_slots_and_nodes_through_rebind() {
+	let (mut d, s, c) = scroller(".s{overflow-anchor:none}");
+	d.sync_items(c, ItemSelection::Stored, (0..100).map(|k| (k, 0)), |_, _| 40.0);
+	d.set_item_overscan(c, 0);
+	d.scroll_to(s, 0.0, 1600.0, ScrollBehavior::Instant);
+	d.flush();
+	let row = |d: &mut Document, key: u64| {
+		let el = d.create(Tag::Div);
+		d.add_class(el, "r");
+		d.append_text(el, &key.to_string());
+		el
+	};
+	let [first, a, b, last] = [0, 40, 41, 90].map(|key| {
+		let el = row(&mut d, key);
+		d.append(c, el);
+		el
+	});
+	d.set_mounted_items_held(c, 40, &[a, b], &[(0, first), (90, last)]);
+	d.flush();
+	let selection = Selection {
+		anchor: TextPos::new(&d, d.children(first)[0], 1),
+		focus:  TextPos::new(&d, d.children(last)[0], 0),
+	};
+	set_selection(&mut d, Some(selection));
+	d.flush();
+	let keys = std::iter::once(90).chain(1..90).chain([0]).chain(91..100);
+	d.sync_items(c, ItemSelection::Stored, keys.map(|k| (k, 0)), |_, _| 40.0);
+	d.flush();
+	assert_eq!(d.selected_item_range(c), Some(0..91));
+	assert_eq!(d.held_items(c).as_slice(), &[0, 90]);
+	assert_eq!(d.offset_in(first, c)[1], 3600.0);
+	assert_eq!(d.offset_in(a, c)[1], 1600.0);
+	assert_eq!(d.offset_in(b, c)[1], 1640.0);
+	assert_eq!(d.offset_in(last, c)[1], 0.0);
+	for i in d.missing_item_texts(c) {
+		d.set_item_text(c, i, Rc::from(i.to_string()), false);
+	}
+	let expected = std::iter::once(90)
+		.chain(1..90)
+		.chain([0])
+		.map(|k| k.to_string())
+		.collect::<Vec<_>>()
+		.join("\n");
+	assert_eq!(selection_text(&d), expected);
+	d.bind_item_rows(c, |d, _, key, old| old.unwrap_or_else(|| row(d, key)));
+	d.flush();
+	assert_eq!(d.children(c).first(), Some(&last));
+	assert_eq!(d.children(c).last(), Some(&first));
+	assert_eq!(selection_text(&d), expected);
+	assert_eq!(d.selected_item_range(c), Some(0..91));
 }
 
 /// Mounts the requested window until nested layout changes have settled.

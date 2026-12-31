@@ -336,8 +336,9 @@ pub struct Virtual {
 	/// The item kept mounted wherever the window is
 	/// ([`Document::pin_item`]; closure-driven containers).
 	pinned:       Option<usize>,
-	/// Items mounted at their own indices outside `window`, ascending: the
-	/// pin, copied-selection ends, and slots a paced fill keeps in place.
+	/// Items outside `window`: the pin, copied-selection ends,
+	/// and slots a paced fill keeps in place. Deleted rows sort last until
+	/// release.
 	held:         SmallVec<[(usize, NodeId); 3]>,
 	/// How document text selection affects mounting and copying.
 	selection:    ItemSelection,
@@ -517,35 +518,32 @@ impl Virtual {
 	pub(crate) fn groups(&self, children: &[NodeId]) -> SmallVec<[VirtualGroup; 32]> {
 		let mut groups = SmallVec::new();
 		let mut first = 0;
-		let mut held = self.held.iter().peekable();
-		let mut held_first = None;
+		let mut held = self.held.chunks_exact(self.span).peekable();
 		for (end, &child) in children.iter().enumerate() {
-			let place = self.places.get(&child).copied();
-			let index = if let Some(&(index, _)) = held.next_if(|&&(_, el)| el == child) {
-				held_first.get_or_insert(child);
-				(!held.peek().is_some_and(|&&(next, _)| next == index)).then_some(index)
-			} else if let Some(place) = place
-				&& (place + 1).is_multiple_of(self.span)
-			{
-				let item = place / self.span;
-				match &self.model {
-					Model::Keyed(e) => self.keys.get(item).and_then(|key| e.index(key)),
-					Model::Uniform { len, .. } => {
-						Some(self.window.start + item).filter(|index| index < len)
-					},
+			let (item, index) = if let Some(&place) = self.places.get(&child) {
+				if !(place + 1).is_multiple_of(self.span) {
+					continue;
 				}
+				let row = place / self.span;
+				let index = match &self.model {
+					Model::Keyed(e) => self.keys.get(row).and_then(|key| e.index(key)),
+					Model::Uniform { len, .. } => {
+						Some(self.window.start + row).filter(|index| index < len)
+					},
+				};
+				(self.elements[row * self.span], index)
+			} else if let Some(row) = held.next_if(|row| row[self.span - 1].1 == child) {
+				let (index, item) = row[0];
+				(item, (index < self.model.len()).then_some(index))
 			} else {
-				None
+				continue;
 			};
 			if let Some(index) = index {
-				let item = place
-					.and_then(|place| self.elements.get(place / self.span * self.span))
-					.copied()
-					.or_else(|| held_first.take())
-					.unwrap_or(child);
 				groups.push(VirtualGroup { item, start: self.slot_top(index), nodes: first..end + 1 });
-				first = end + 1;
 			}
+			// A deleted row still awaiting release isn't a decoration of the next
+			// row.
+			first = end + 1;
 		}
 		groups
 	}
@@ -656,12 +654,13 @@ impl Virtual {
 			.cells(i)
 			.and_then(|row| row.get(col).copied())
 			.or_else(|| {
-				let start = self.held.partition_point(|&(idx, _)| idx < i);
+				// A keyed edit can swap the pin and selection ends. Look up the
+				// whole row, preserving the order of its columns.
 				self
 					.held
-					.get(start + col)
-					.filter(|&&(idx, _)| idx == i)
-					.map(|&(_, n)| n)
+					.chunks_exact(self.span)
+					.find(|row| row[0].0 == i)
+					.map(|row| row[col].1)
 			})
 	}
 
@@ -671,6 +670,9 @@ impl Virtual {
 
 	/// First element of a mounted item, including one held outside the window.
 	fn element_or_held(&self, index: usize) -> Option<NodeId> {
+		if index >= self.model.len() {
+			return None;
+		}
 		self.element(index).or_else(|| {
 			self
 				.held
@@ -722,8 +724,7 @@ impl Virtual {
 			Some(i) => Some(i),
 			None => (!inside(node)).then_some(outside),
 		};
-		let (first, last) = (at(start.node, 0)?, at(end.node, last)?);
-		(first <= last).then_some(first..last + 1)
+		Some(at(start.node, 0)?..at(end.node, last)? + 1)
 	}
 
 	/// The items inside `c` holding the selection's ends (`bounds`),
@@ -934,6 +935,7 @@ impl Virtual {
 			// but doesn't keep the refresh loop running. Once released, the
 			// next reconcile drops it like any other surplus row.
 			if self.bind_budget == 0
+				|| matches!(self.model, Model::Keyed(_))
 				|| wanted
 					.iter()
 					.any(|i| self.held.binary_search_by_key(i, |&(h, _)| h).is_err())
@@ -1057,10 +1059,9 @@ fn measure(doc: &Document, c: NodeId, v: &Virtual) -> (f32, SmallVec<[Taken; 32]
 		// The decorations since the last item: where they start, where the
 		// last one ends and the part of that after its box.
 		let mut decor: Option<(f32, f32, f32)> = None;
-		let mut place = 0;
 		for &el in doc.children(c) {
 			let n = &doc.nodes[el];
-			if v.elements.get(place) == Some(&el) {
+			if let Some(&place) = v.places.get(&el) {
 				let item = match (n.layout.has_box, decor.take()) {
 					(true, decor) => {
 						let (lo, hi, after) = extent(el);
@@ -1073,7 +1074,6 @@ fn measure(doc: &Document, c: NodeId, v: &Virtual) -> (f32, SmallVec<[Taken; 32]
 				if !crate::visibility::skips(n) {
 					taken.push(item);
 				}
-				place += 1;
 			} else if !v.held.iter().any(|&(_, h)| h == el)
 				&& !n.is_text()
 				&& n.pseudo.is_none()
@@ -1465,14 +1465,45 @@ impl Document {
 		let changed = e.sync(items, estimate);
 		if changed {
 			v.pinned = pin.and_then(|k| e.index(&k));
+			// The renderer retains deleted cells until its next bind.
 			for ((i, _), key) in v.held.iter_mut().zip(held) {
 				*i = key.and_then(|k| e.index(&k)).unwrap_or(usize::MAX);
 			}
 			v.held.sort_by_key(|&(i, _)| i);
 			self.items_changed(container);
+			self.project_keyed_rows(container);
 			crate::memo::synced(self, container);
 		}
 		changed
+	}
+
+	// Layout and copy both visit DOM order, including between sync and the
+	// renderer's next bind. Detach vanished rows without releasing them; a
+	// row left in normal flow would cover the new occupant of its slot.
+	fn project_keyed_rows(&mut self, container: NodeId) {
+		let v = &self.virtuals[&container];
+		if v.held.is_empty() && v.displaced.is_empty() && v.window.len() == v.keys.len() {
+			return;
+		}
+		let mut slots: SmallVec<[(usize, NodeId); 32]> = v
+			.keys
+			.iter()
+			.zip(v.elements.chunks_exact(v.span))
+			.flat_map(|(key, row)| {
+				let index = v.index_of(*key).unwrap_or(usize::MAX);
+				row.iter().map(move |&node| (index, node))
+			})
+			.chain(v.held.iter().copied())
+			.collect();
+		// Stable sorting preserves column order within each grid row.
+		slots.sort_by_key(|&(index, _)| index);
+		while let Some(&(usize::MAX, node)) = slots.last() {
+			slots.pop();
+			if self.contains(node) && self.parent(node) == Some(container) {
+				self.detach(node);
+			}
+		}
+		bind::order(self, container, 0, &[], &slots);
 	}
 
 	/// Takes `len` items `stride` px each (end to end) as the items of
@@ -1569,17 +1600,31 @@ impl Document {
 	}
 
 	/// Sets how many consecutive children make one item of `container` (a
-	/// grid row's cells; 1 by default). Pull-mode containers only.
+	/// grid row's cells; 1 by default). Pull-mode containers only. Changing
+	/// the span releases the mounted cells. To retain columns across a
+	/// resize, call [`Self::bind_item_grid`] directly with the new count.
 	pub fn set_item_span(&mut self, container: NodeId, span: usize) {
 		if let Some(v) = self.virtuals.get_mut(&container)
 			&& v.span != span.max(1)
 		{
+			let elements = std::mem::take(&mut v.elements);
+			let held = std::mem::take(&mut v.held);
 			v.span = span.max(1);
 			v.window = 0..0;
-			v.elements.clear();
 			v.places.clear();
 			v.keys.clear();
+			v.displaced.clear();
 			v.recorded.clear();
+			// A pull renderer may already have removed or moved a cell.
+			for el in elements
+				.into_iter()
+				.chain(held.into_iter().map(|(_, el)| el))
+				.rev()
+			{
+				if self.contains(el) && self.parent(el) == Some(container) {
+					self.remove(el);
+				}
+			}
 			self.items_changed(container);
 		}
 	}
