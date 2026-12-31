@@ -311,6 +311,8 @@ pub struct Virtual {
 	recorded:     HashMap<NodeId, u64>,
 	/// The items the clip viewport reaches.
 	wanted:       Range<usize>,
+	/// The last clip check used the current item order.
+	checked:      bool,
 	/// For dense widgets, refill this many items ahead instead of whole
 	/// viewports.
 	overscan:     Option<usize>,
@@ -372,6 +374,7 @@ impl Virtual {
 			displaced: HashMap::default(),
 			recorded: HashMap::default(),
 			wanted: 0..0,
+			checked: false,
 			overscan: None,
 			bind_budget: 0,
 			binding: false,
@@ -962,6 +965,7 @@ impl Virtual {
 	/// window past the end is laid out clamped (its elements stay the app's
 	/// to release).
 	fn follow(&mut self) {
+		self.checked = false;
 		// Until the next check, what was wanted stays within the items and
 		// the budget.
 		let len = self.model.len();
@@ -1323,6 +1327,7 @@ pub fn check(doc: &mut Document, geometry: &mut Geometry, containers: &[NodeId])
 				};
 			}
 		}
+		v.checked = true;
 		if v.wanted == v.window {
 			v.binding = false;
 		} else if v.on_demand.is_none() && v.wanted != previous {
@@ -1704,6 +1709,13 @@ impl Document {
 			.virtuals
 			.get(&container)
 			.map_or_default(|v| v.wanted.clone())
+	}
+
+	/// Like [`Self::wanted_items`], but no range between a model edit and
+	/// its next clip check. Producers can safely map the indices to keys.
+	pub fn checked_wanted_items(&self, container: NodeId) -> Option<Range<usize>> {
+		let v = self.virtuals.get(&container)?;
+		v.checked.then(|| v.wanted.clone())
 	}
 
 	/// The contiguous range ready in `container` ([`Self::set_mounted_items`]).

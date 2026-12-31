@@ -806,6 +806,16 @@ impl Intro {
 pub enum Output {
 	/// A TSP event for the program (`Screen::surface_event`), `sf` set.
 	Event(Value),
+	/// The inclusive live transcript range wanted by this view. A shared
+	/// terminal combines these before notifying the program.
+	History {
+		/// Surface id.
+		sf:    String,
+		/// First block in the window.
+		first: Arc<str>,
+		/// Last block in the window.
+		last:  Arc<str>,
+	},
 	/// Text the user typed into a field that kept it while the program could
 	/// not read input (`typeahead`), to send the program as typed
 	/// (`Terminal::write`) now that it can.

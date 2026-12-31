@@ -369,6 +369,10 @@ fn every_message_round_trips_through_a_frame() {
 			request:    5,
 		},
 		Request::Checkout { pane: 7, shown: true },
+		Request::HistoryWindow {
+			pane:   7,
+			window: HistoryWindow { sf: "s:1".into(), first: "a".into(), last: "b".into() },
+		},
 		Request::Checkout { pane: u64::MAX, shown: false },
 		Request::Attention { on: true },
 		Request::Attention { on: false },

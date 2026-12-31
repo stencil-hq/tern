@@ -6773,6 +6773,61 @@ fn a_program_hears_the_checkout_word_of_the_window_its_sizes_come_from() {
 }
 
 #[test]
+fn live_history_tracks_disjoint_views_until_each_hides_or_disconnects() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	let (tx, typed) = flume::unbounded();
+	let p = daemon.panes.get_mut(&7).unwrap();
+	let config = stencil_term::Config { surfaces: true, ..stencil_term::Config::default() };
+	p.term = Terminal::remote(
+		stencil_term::Screen::with_config(80, 24, config),
+		Typed(tx),
+		p.inbox.as_ref().unwrap(),
+	);
+	let _desk = welcomed(&mut daemon, 1);
+	let _phone = welcomed(&mut daemon, 2);
+	written(&mut daemon, 7, b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
+	written(&mut daemon, 7, b"\x1b_tsp;f;{\"sf\":\"s1\",\"s\":1,\"ops\":[[\"add\",\"main\",\"s1\",null,{\"id\":\"main\",\"k\":\"col\",\"p\":{\"history\":true}}]]}\x1b\\");
+	let show = |d: &mut Daemon, id, panes| d.note(Note::Request(id, Request::Shown { panes }));
+	let ask = |d: &mut Daemon, id, first: &str, last: &str| {
+		d.note(Note::Request(id, Request::HistoryWindow {
+			pane:   7,
+			window: wire::HistoryWindow {
+				sf:    "s1".into(),
+				first: first.into(),
+				last:  last.into(),
+			},
+		}));
+	};
+	let ranges = || {
+		let events = events_told(&typed, "history");
+		assert_eq!(events.len(), 1);
+		assert_eq!(events[0]["sf"], "s1");
+		events[0]["ranges"].as_array().unwrap().clone()
+	};
+	let top = serde_json::json!({"first":"a","last":"b"});
+	let bottom = serde_json::json!({"first":"y","last":"z"});
+	show(&mut daemon, 1, vec![7]);
+	ask(&mut daemon, 1, "a", "b");
+	assert_eq!(ranges(), [top.clone()]);
+	// A mirror may report its layout before its first visibility report.
+	ask(&mut daemon, 2, "y", "z");
+	assert!(events_told(&typed, "history").is_empty());
+	show(&mut daemon, 2, vec![7]);
+	let both = ranges();
+	assert!(both.len() == 2 && both.contains(&top) && both.contains(&bottom));
+	show(&mut daemon, 1, vec![]);
+	assert_eq!(ranges(), [bottom]);
+	show(&mut daemon, 1, vec![7]);
+	assert_eq!(ranges().len(), 2);
+	daemon.note(Note::Gone(2));
+	assert_eq!(ranges(), [top]);
+	daemon.note(Note::Gone(1));
+	assert!(ranges().is_empty());
+}
+
+#[test]
 fn a_program_hears_its_pane_hidden_once_no_window_shows_it() {
 	let (_wakeup, notes) = channel().expect("channel");
 	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);

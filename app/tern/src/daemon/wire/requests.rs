@@ -64,6 +64,17 @@ impl PluginInput {
 	}
 }
 
+/// One viewer's demand on a live transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryWindow {
+	/// Program's surface id.
+	pub sf:    String,
+	/// First and last direct children of `main`, inclusive.
+	pub first: String,
+	/// End of the span.
+	pub last:  String,
+}
+
 /// What a window asks the daemon (not `Eq`: [`Request::Screen`] input
 /// carries coordinates as floats).
 #[derive(Clone, Debug, PartialEq)]
@@ -742,6 +753,14 @@ pub enum Request {
 		pane:  u64,
 		/// It reads and shows the checkout.
 		shown: bool,
+	},
+	/// Replace this viewer's span. The daemon reports all visible spans
+	/// together.
+	HistoryWindow {
+		/// The pane.
+		pane:   u64,
+		/// The range requested by this view.
+		window: HistoryWindow,
 	},
 	/// Whether this client follows what the daemon's panes ask of their
 	/// user ([`ATTENTION_LEVEL`]): a [`Reply::Attention`] at once, then one

@@ -316,6 +316,10 @@ pub trait Link: Send {
 	fn tell_checkout(&mut self, _shown: bool) -> bool {
 		false
 	}
+	/// A shared host combines the demand of all viewers of a live transcript.
+	fn tell_history(&mut self, _sf: &str, _first: &str, _last: &str) -> bool {
+		false
+	}
 }
 
 /// Whether resizing `screen` to `cols`×`rows` fits a full-screen program's
@@ -1192,6 +1196,16 @@ impl Terminal {
 	pub fn tell_checkout(&mut self, shown: bool) -> bool {
 		match &mut self.backend {
 			Backend::Remote { link, .. } => link.tell_checkout(shown),
+			#[cfg(native)]
+			Backend::Pty(_) => false,
+		}
+	}
+
+	/// Report this view's span to a shared host. A local program hears
+	/// just this view through the ordinary surface event path.
+	pub fn tell_history(&mut self, sf: &str, first: &str, last: &str) -> bool {
+		match &mut self.backend {
+			Backend::Remote { link, .. } => link.tell_history(sf, first, last),
 			#[cfg(native)]
 			Backend::Pty(_) => false,
 		}

@@ -272,6 +272,12 @@ impl TryFrom<&Request> for pb::Request {
 			},
 			Request::Shown { panes } => Kind::Shown(request::Shown { panes: panes.clone() }),
 			&Request::Checkout { pane, shown } => Kind::Checkout(request::Checkout { pane, shown }),
+			Request::HistoryWindow { pane, window } => Kind::HistoryWindow(request::HistoryWindow {
+				pane:  *pane,
+				sf:    window.sf.clone(),
+				first: window.first.clone(),
+				last:  window.last.clone(),
+			}),
 			&Request::Attention { on } => Kind::Attention(request::Attention { on }),
 			&Request::Shutdown { id, confirmed } => {
 				Kind::Shutdown(request::Shutdown { id, confirmed })
@@ -573,6 +579,10 @@ impl TryFrom<pb::Request> for Request {
 			},
 			Kind::Shown(m) => Self::Shown { panes: m.panes },
 			Kind::Checkout(m) => Self::Checkout { pane: m.pane, shown: m.shown },
+			Kind::HistoryWindow(m) => Self::HistoryWindow {
+				pane:   m.pane,
+				window: HistoryWindow { sf: m.sf, first: m.first, last: m.last },
+			},
 			Kind::Attention(m) => Self::Attention { on: m.on },
 			Kind::Shutdown(m) => Self::Shutdown { id: m.id, confirmed: m.confirmed },
 			Kind::Show(m) => Self::Show { id: m.id, what: show_of(m.what)? },

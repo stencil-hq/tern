@@ -620,6 +620,13 @@ message Request {
     uint64 pane = 1;
     bool shown = 2;
   }
+  // Level 115: one window's inclusive span in a live main region.
+  message HistoryWindow {
+    uint64 pane = 1;
+    string sf = 2;
+    string first = 3;
+    string last = 4;
+  }
   // Replace the daemon with the build at `exe`, handing it every running
   // program with its screen and scrollback (`Handoff`): nothing ends. In
   // place (Unix `exec`), or with `successor` set through a daemon process
@@ -1163,6 +1170,7 @@ message Request {
     ActFor act_for = 96;
     // Level 100.
     SessionEnv session_env = 97;
+    HistoryWindow history_window = 98;
   }
   // 71: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 23, 29, 71;

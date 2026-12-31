@@ -167,17 +167,19 @@ pub(super) struct Offers {
 #[derive(Default)]
 pub(super) struct View {
 	/// What it holds of each pane; an entry with nothing left is removed.
-	panes:            HashMap<u64, Viewed>,
+	panes:              HashMap<u64, Viewed>,
 	/// Ordinary bytes outstanding across all panes, including the bulk pane.
-	in_flight:        u64,
+	in_flight:          u64,
 	/// At most one oversized delivery (a checkpoint or an asset group) per
 	/// viewer, independent of its ordinary credit.
-	bulk:             Option<Bulk>,
+	bulk:               Option<Bulk>,
 	/// The panes it shows now, as it last said ([`Request::Shown`]).
-	pub(super) shown: Vec<u64>,
+	pub(super) shown:   Vec<u64>,
+	/// Last window on each pane. A surface key outlives no program restart.
+	pub(super) history: HashMap<u64, (stencil_term::SurfaceId, wire::HistoryWindow)>,
 	/// It said what it shows at least once: until then it has no say in
 	/// which panes are seen ([`super::Daemon::tell_sight`]).
-	pub(super) said:  bool,
+	pub(super) said:    bool,
 }
 
 /// Credits return in stream order for each pane. Keep the position of the
@@ -320,6 +322,7 @@ impl View {
 	pub(super) fn forget(&mut self, pane: u64) {
 		self.forget_flow(pane);
 		self.panes.remove(&pane);
+		self.history.remove(&pane);
 	}
 
 	/// Pauses live delivery of `pane`, the last `seq` delivered being `at`.

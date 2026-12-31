@@ -781,13 +781,11 @@ impl View {
 		// A paced mount or a regroup can still be showing the old window.
 		// Ask for what layout wants, including folded steps in the last unit.
 		let blocks = &st.transcript.blocks;
-		if env.visible
-			&& surface.listens()
-			&& surface.paged().is_none()
+		if !env.visible || !blocks.wraps.history || st.host.offline {
+			st.transcript.blocks.history = None;
+		} else if let Some(wanted) = ui.checked_wanted_items(st.regions[0])
 			&& let Some(main) = surface.doc().get("main")
-			&& Props(main.props()).flag("history")
 		{
-			let wanted = ui.wanted_items(st.regions[0]);
 			let ids = main.children();
 			if !wanted.is_empty()
 				&& let Some(first) = blocks.units.get(wanted.start).and_then(|&i| ids.get(i))
@@ -802,11 +800,13 @@ impl View {
 					.is_none_or(|(root, a, b)| *root != born || a != first || b != last)
 				{
 					st.transcript.blocks.history = Some((born, Arc::clone(first), Arc::clone(last)));
-					st.event(json!({"ev":"history", "first": &**first, "last": &**last}));
+					st.out.push(Output::History {
+						sf:    surface.id().to_owned(),
+						first: Arc::clone(first),
+						last:  Arc::clone(last),
+					});
 				}
 			}
-		} else {
-			st.transcript.blocks.history = None;
 		}
 		if !st.fit.waiting && ui.generation() != at && ui.needs_flush() {
 			// A grid can ask for another fit immediately after placing its
