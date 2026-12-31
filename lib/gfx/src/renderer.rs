@@ -268,6 +268,9 @@ pub struct Draw {
 	/// Where its instances can write pixels, in the logical px of the surface
 	/// it draws into: [`Canvas::encode`] skips it for damage rects it misses.
 	pub bounds: crate::Rect,
+	/// The draws it was joined from ([`crate::plan::Batches`]), each skipped
+	/// likewise; empty when nothing joined it.
+	pub parts:  Range<u32>,
 }
 
 /// A GPU operation in execution order.

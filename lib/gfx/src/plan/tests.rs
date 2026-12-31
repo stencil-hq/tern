@@ -563,7 +563,13 @@ fn oversize_image_tiles_draw_like_one_texture() {
 }
 
 fn draws(tex: Tex) -> Vec<Draw> {
-	vec![Draw { pipe: Pipe::Prim, tex, range: 0..1, bounds: Rect::new(0.0, 0.0, 4.0, 4.0) }]
+	vec![Draw {
+		pipe: Pipe::Prim,
+		tex,
+		range: 0..1,
+		bounds: Rect::new(0.0, 0.0, 4.0, 4.0),
+		parts: 0..0,
+	}]
 }
 
 /// `(clear, draw count)` of each pass `ops` holds into `target`.
@@ -948,8 +954,13 @@ fn cached_graph_refs_keep_each_source_recordings_size() {
 fn emit_segs_hoists_independent_ops_before_open_pass() {
 	let extent = [64, 64];
 	let clear = PremulRgba([0.0; 4]);
-	let draw =
-		|tex, range| Draw { pipe: Pipe::Solid, tex, range, bounds: Rect::new(0.0, 0.0, 10.0, 10.0) };
+	let draw = |tex, range| Draw {
+		pipe: Pipe::Solid,
+		tex,
+		range,
+		bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+		parts: 0..0,
+	};
 	let copy = |src, dst| Op::Copy { src, dst, extent };
 	let mut out = vec![copy(Tex::Pool(9), Tex::Pool(10))];
 	emit_segs(&mut out, Tex::Frame, extent, 0, clear, vec![
@@ -979,8 +990,13 @@ fn emit_segs_hoists_independent_ops_before_open_pass() {
 fn emit_segs_flushes_open_pass_on_touch_and_overwrite() {
 	let extent = [64, 64];
 	let clear = PremulRgba([1.0, 0.0, 0.0, 1.0]);
-	let draw =
-		|tex, range| Draw { pipe: Pipe::Solid, tex, range, bounds: Rect::new(0.0, 0.0, 10.0, 10.0) };
+	let draw = |tex, range| Draw {
+		pipe: Pipe::Solid,
+		tex,
+		range,
+		bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+		parts: 0..0,
+	};
 	// Op touching `target` flushes the open pass and leaves the next pass
 	// uncleared.
 	let mut out = Vec::new();

@@ -5,11 +5,13 @@
 //! in either order, so a draw joins an earlier one of its pipeline when it
 //! overlaps none recorded in between. The instances stay where the plan
 //! recorded them (glyph runs are reused from there next plan) and are put in
-//! drawing order as they are uploaded.
+//! drawing order as they are uploaded. A joined draw keeps what each of its
+//! draws covers ([`Part`]), so a damage rect runs only those it reaches.
 
 use std::ops::Range;
 
 use super::*;
+use crate::canvas::bounds_reach;
 
 /// Draws looked back over for one to join.
 const LOOK_BACK: usize = 8;
@@ -19,6 +21,23 @@ const STRIPS: u32 = 64;
 const ROW_STRIPS: usize = 4;
 /// Ends a chain of [`Batches::spans`] or [`Batches::strips`].
 const END: u32 = u32::MAX;
+
+/// One of the draws a joined draw was made from.
+#[derive(Debug)]
+struct Part {
+	bounds: Rect,
+	/// Past its last instance; it begins where the part before it ends, the
+	/// first where its draw does.
+	end:    u32,
+}
+
+/// The instances of one planned draw, and the next that joined it.
+#[derive(Debug)]
+struct Span {
+	range:  Range<u32>,
+	bounds: Rect,
+	next:   u32,
+}
 
 /// A draw and what joined it.
 #[derive(Debug)]
@@ -39,9 +58,11 @@ pub struct Batches {
 	order:  Vec<Range<u32>>,
 	/// Instances in `order`.
 	len:    u32,
+	/// The parts of the joined draws, which [`Draw::parts`] indexes.
+	parts:  Vec<Part>,
 	/// The draws of the pass being joined.
 	open:   Vec<Batch>,
-	spans:  Vec<(Range<u32>, u32)>,
+	spans:  Vec<Span>,
 	strips: Vec<(Rect, u32)>,
 }
 
@@ -59,16 +80,48 @@ impl Batches {
 		self.len as usize
 	}
 
+	/// The instance ranges `draw` issues where only what `reached` accepts
+	/// shows: the runs of its parts it accepts, or its whole range when
+	/// nothing joined it.
+	pub(crate) fn runs(
+		&self,
+		draw: &Draw,
+		reached: impl Fn(&Rect) -> bool + Clone,
+	) -> impl Iterator<Item = Range<u32>> + Clone {
+		let mut parts = self.parts[draw.parts.start as usize..draw.parts.end as usize].iter();
+		let mut at = draw.range.start;
+		let mut whole = draw.parts.is_empty().then(|| draw.range.clone());
+		std::iter::from_fn(move || {
+			let mut run = whole.take();
+			for part in &mut parts {
+				let start = std::mem::replace(&mut at, part.end);
+				if reached(&part.bounds) {
+					run.get_or_insert(start..start).end = part.end;
+				} else if run.is_some() {
+					break;
+				}
+			}
+			run
+		})
+	}
+
 	/// Joins the draws of each pass of `ops`, whose ranges then index the
-	/// uploaded instances.
-	pub(super) fn join(&mut self, ops: &mut [Op]) {
+	/// uploaded instances. `globals` are the passes', by slot.
+	pub(super) fn join(&mut self, ops: &mut [Op], globals: &[Globals]) {
 		self.order.clear();
+		self.parts.clear();
 		self.len = 0;
 		for op in ops {
 			match op {
 				Op::Pass { draws, .. } => self.join_pass(draws),
 				Op::Compose { slots, .. } => {
 					for slot in slots {
+						// Slots replay the same draws, and each uploads its
+						// own copy of them: only of those reaching its region.
+						let g = &globals[slot.globals as usize / SLOT as usize];
+						slot
+							.draws
+							.retain(|d| bounds_reach(&d.bounds, g.origin, g.scale, slot.rect));
 						self.join_pass(&mut slot.draws);
 					}
 				},
@@ -82,10 +135,12 @@ impl Batches {
 		self.strips.clear();
 		for draw in draws.drain(..) {
 			let span = self.spans.len() as u32;
-			self.spans.push((draw.range.clone(), END));
+			self
+				.spans
+				.push(Span { range: draw.range.clone(), bounds: draw.bounds, next: END });
 			if let Some(at) = self.earlier(&draw) {
 				let batch = &mut self.open[at];
-				self.spans[batch.last_span as usize].1 = span;
+				self.spans[batch.last_span as usize].next = span;
 				batch.last_span = span;
 				batch.draw.bounds = batch.draw.bounds.union(&draw.bounds);
 				if batch.draw.tex == Tex::Dummy {
@@ -100,20 +155,25 @@ impl Batches {
 				self.open.push(batch);
 			}
 		}
-		for Batch { mut draw, first_span, .. } in self.open.drain(..) {
+		for Batch { mut draw, first_span, last_span, .. } in self.open.drain(..) {
 			// Composites index an array of their own, uploaded as planned.
 			if !draw.pipe.composites() {
 				let start = self.len;
+				let first_part = self.parts.len() as u32;
 				let mut at = first_span;
-				while let Some((span, next)) = self.spans.get(at as usize) {
-					self.len += span.end - span.start;
+				while let Some(Span { range, bounds, next }) = self.spans.get(at as usize) {
+					self.len += range.end - range.start;
 					match self.order.last_mut() {
-						Some(last) if last.end == span.start => last.end = span.end,
-						_ => self.order.push(span.clone()),
+						Some(last) if last.end == range.start => last.end = range.end,
+						_ => self.order.push(range.clone()),
+					}
+					if first_span != last_span {
+						self.parts.push(Part { bounds: *bounds, end: self.len });
 					}
 					at = *next;
 				}
 				draw.range = start..self.len;
+				draw.parts = first_part..self.parts.len() as u32;
 			}
 			draws.push(draw);
 		}

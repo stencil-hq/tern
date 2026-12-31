@@ -357,42 +357,103 @@ fn a_rounded_pane_split_around_its_corners_draws_the_same_pixels() {
 	}
 }
 
-/// Eight 128 px tiles in a row, each with a fill and a round ring, which join
-/// into a draw per pipeline, and a shadow in the last: a change in another tile
-/// leaves the shadow's draw out.
+/// Eight 128 px tiles in a row, each with a fill and a round ring (`hot` the
+/// fourth fill's color).
+fn tile_row(hot: Rgba) -> Scene {
+	let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+	for i in 0..8 {
+		let x = i as f32 * 128.0 + 32.0;
+		fill(&mut scene, Rect::new(x, 32.0, 24.0, 24.0), if i == 3 { hot } else { Rgba::WHITE });
+		scene.ring(
+			Rect::new(x + 40.0, 32.0, 24.0, 24.0),
+			Radii::all(4.0),
+			2.0,
+			&Paint::Solid(Rgba::WHITE),
+		);
+	}
+	scene
+}
+
+/// The instances `canvas` drew since the last call.
+fn instances(canvas: &Canvas) -> u32 {
+	canvas
+		.instances
+		.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The shapes of a [`tile_row`] join into a draw per pipeline, and a change in
+/// one tile issues only that tile's two instances.
 #[test]
-fn partial_redraws_issue_only_the_draws_their_damage_reaches() {
+fn partial_redraws_issue_only_the_instances_their_damage_reaches() {
 	let gpu = Gpu::new().unwrap();
 	let mut renderer = Renderer::new(&gpu);
-	let tiles = |hot: Rgba| {
-		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
-		for i in 0..8 {
-			let x = i as f32 * 128.0 + 32.0;
-			fill(&mut scene, Rect::new(x, 32.0, 24.0, 24.0), if i == 3 { hot } else { Rgba::WHITE });
-			scene.ring(
-				Rect::new(x + 40.0, 32.0, 24.0, 24.0),
-				Radii::all(4.0),
-				2.0,
-				&Paint::Solid(Rgba::WHITE),
-			);
-		}
-		scene.shadow(Rect::new(7.0 * 128.0 + 32.0, 80.0, 24.0, 24.0), Radii::ZERO, &crate::Shadow {
-			offset: Vec2::ZERO,
-			blur:   8.0,
-			spread: 0.0,
-			color:  Rgba::WHITE,
-			inset:  false,
-		});
-		scene
-	};
 	let mut frame = |scene: &Scene| {
 		renderer.render_offscreen(&gpu, scene, &mut NoGlyphs, 1024, 128, 1.0, Rgba::BLACK);
-		renderer.frame_timings()
+		let t = renderer.frame_timings();
+		(t.passes, t.draws, instances(&renderer.root))
 	};
-	let t = frame(&tiles(Rgba::WHITE));
-	assert_eq!((t.passes, t.draws), (2, 3), "a full redraw issues every shape");
-	let t = frame(&tiles(Rgba::new(1.0, 0.0, 0.0, 1.0)));
-	assert_eq!((t.passes, t.draws), (2, 2), "the damaged tile needs no shadow");
+	assert_eq!(frame(&tile_row(Rgba::WHITE)), (2, 2, 16), "a full redraw issues every shape");
+	let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+	assert_eq!(frame(&tile_row(red)), (2, 2, 2), "the damaged tile issues its own two shapes");
+}
+
+/// A replay reuses a plan's joined draws under other damage: here the plan of
+/// a full redraw, replayed as a child in the last tile shows something new,
+/// issues of the draws joined across the row only that tile's shapes, besides
+/// the child's composite and the fill over it.
+#[test]
+fn replayed_plans_issue_only_the_instances_their_damage_reaches() {
+	let gpu = Gpu::new().unwrap();
+	let mut renderer = Renderer::new(&gpu);
+	let (parent, child) = (FragmentId::next(), FragmentId::next());
+	let kid = |version| fragment(version, child);
+	let mut inner = tile_row(Rgba::WHITE);
+	inner.fragment(Rect::new(928.0, 80.0, 40.0, 30.0), &kid(1));
+	// Painted over the child: only the parent's own canvas can composite the two
+	// in order.
+	fill(&mut inner, Rect::new(950.0, 90.0, 20.0, 15.0), Rgba::WHITE);
+	let size = Size::new(1024.0, 128.0);
+	let host = Arc::new(Fragment { id: parent, version: 1, size, origin: Vec2::ZERO, scene: inner });
+	let mut tick = |newest: &Arc<Fragment>| {
+		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		scene.fragment(Rect::new(0.0, 0.0, 1024.0, 128.0), &host);
+		scene.fragment(Rect::new(0.0, 140.0, 40.0, 30.0), newest);
+		renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 1024, 180, 1.0, Rgba::BLACK);
+		let canvas = &renderer.fragments.get(parent).unwrap().canvas;
+		(renderer.frame_timings().replayed, instances(canvas))
+	};
+	assert_eq!(tick(&kid(1)), (0, 18), "a full redraw");
+	assert_eq!(tick(&kid(2)), (1, 4), "the last tile's fill, ring, child and the fill over it");
+}
+
+/// The slots composing what a blurred pane over a see-through layer reads
+/// replay the layer's draws from copies of their own: only of those reaching
+/// the pane.
+#[test]
+fn see_through_slots_copy_only_the_draws_reaching_their_pane() {
+	let gpu = Gpu::new().unwrap();
+	let mut renderer = Renderer::new(&gpu);
+	let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+	let mut camera = Layer::new(Rect::new(0.0, 0.0, 512.0, 512.0));
+	camera.transform = Mat4::from_scale(Vec3::new(0.98, 0.98, 1.0));
+	scene.push_layer(camera);
+	for i in 0..256 {
+		let at = Rect::new((i % 16) as f32 * 32.0, (i / 16) as f32 * 32.0, 12.0, 12.0);
+		fill(&mut scene, at, Rgba::WHITE);
+		let ring = Rect::new(at.x + 14.0, at.y, 12.0, 12.0);
+		scene.ring(ring, Radii::all(4.0), 2.0, &Paint::Solid(Rgba::WHITE));
+	}
+	let shape = Rect::new(96.0, 96.0, 32.0, 32.0);
+	let mut pane = Layer::new(shape);
+	pane.backdrop = vec![crate::Filter::Blur(2.0)];
+	pane.backdrop_shape = Some((shape, Radii::ZERO));
+	scene.push_layer(pane);
+	scene.pop_layer();
+	scene.pop_layer();
+	renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 512, 512, 1.0, Rgba::BLACK);
+	let bufs = &renderer.root.bufs;
+	let copies = bufs.batches.len() - bufs.prims.len();
+	assert!((1..32).contains(&copies), "{copies} copies for {} instances", bufs.prims.len());
 }
 
 /// Fills and round rings by turns join into a draw per pipeline while they lie
@@ -464,7 +525,7 @@ fn draws_reach_only_rects_their_bounds_touch() {
 		edge:     1.0,
 		viewport: Vec2::ZERO,
 	};
-	let draw = |bounds| Draw { pipe: Pipe::Fill, tex: Tex::Dummy, range: 0..1, bounds };
+	let draw = |bounds| Draw { pipe: Pipe::Fill, tex: Tex::Dummy, range: 0..1, bounds, parts: 0..0 };
 	let d = draw(Rect::new(10.0, 0.0, 8.0, 8.0));
 	assert!(reaches(&d, &g, [0, 0, 4, 4]));
 	assert!(reaches(&d, &g, [17, 0, 8, 8]), "within the pad");

@@ -744,8 +744,9 @@ impl Canvas {
 	/// Records instanced draws with `raster`'s pipelines (pass globals
 	/// already bound), skipping the state `bound` says `pass` already has
 	/// from the draws recorded into it before (and updating it). Draws whose
-	/// bounds miss `scissor` ([`reaches`]) are skipped; `draws` counts those
-	/// issued.
+	/// bounds miss `scissor` ([`reaches`]) are skipped, as are such parts of
+	/// joined draws ([`crate::plan::Batches::runs`]); `draws` counts the
+	/// draws issued.
 	pub(super) fn draw_list(
 		&self,
 		env: Env<'_>,
@@ -781,12 +782,24 @@ impl Canvas {
 				pass.bind(1, self.bind_of(env, d.tex), &[]);
 				bound.tex = Some(d.tex);
 			}
-			*issued += 1;
-			pass.draw(0..4, d.range.clone());
+			let runs = self
+				.bufs
+				.batches
+				.runs(d, |b| bounds_reach(b, g.origin, g.scale, scissor));
+			let mut draw = |pass: &mut gpu::Pass<'_>| {
+				for range in runs.clone() {
+					*issued += 1;
+					#[cfg(test)]
+					self
+						.instances
+						.fetch_add(range.len() as u32, std::sync::atomic::Ordering::Relaxed);
+					pass.draw(0..4, range);
+				}
+			};
+			draw(pass);
 			for pipeline in rest {
 				pass.pipeline(pipeline);
-				*issued += 1;
-				pass.draw(0..4, d.range.clone());
+				draw(pass);
 			}
 		}
 	}

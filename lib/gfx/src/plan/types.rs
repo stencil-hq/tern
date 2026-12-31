@@ -73,7 +73,7 @@ pub(super) fn append_draw(
 		}
 		return;
 	}
-	draws.push(Draw { pipe, tex, range, bounds });
+	draws.push(Draw { pipe, tex, range, bounds, parts: 0..0 });
 }
 
 /// What a plan for `view` depends on of it: equal keys plan the same view.
