@@ -1968,7 +1968,9 @@ impl Device {
 		let enabled = vk::PhysicalDeviceFeatures::default()
 			.sample_rate_shading(sample_shading)
 			.sampler_anisotropy(anisotropy)
-			.robust_buffer_access(robust);
+			.robust_buffer_access(robust)
+			// Every adapter listed there has it.
+			.dual_src_blend(cfg!(windows));
 		let queues = [vk::DeviceQueueCreateInfo::default()
 			.queue_family_index(adapter.family)
 			.queue_priorities(&[1.0])];

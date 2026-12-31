@@ -38,7 +38,7 @@ use super::{
 	resources::{Bindings, Bound, Buffer, Resource, Shadow},
 	stopwatch::{self, Stamps},
 };
-use crate::gpu::types::{Error, MAX_DYNAMIC, MAX_VERTEX_BUFFERS};
+use crate::gpu::types::{Error, MAX_DYNAMIC, MAX_GROUPS, MAX_VERTEX_BUFFERS};
 
 /// Nothing, for every resource register of a stage.
 static NO_VIEWS: [Option<ID3D11ShaderResourceView>; 128] = [const { None }; 128];
@@ -193,6 +193,10 @@ pub(super) struct Immediate {
 	free_events:         Vec<ID3D11Query>,
 }
 
+/// The bit of [`State::failed`] past every group's: the pipeline's shaders
+/// could not be made.
+const NO_SHADERS: u8 = 1 << MAX_GROUPS;
+
 /// What a replay has set for the pass being replayed.
 #[derive(Default)]
 struct State<'a> {
@@ -203,7 +207,8 @@ struct State<'a> {
 	/// Slots to set again before the next draw.
 	dirty:    u8,
 	/// Groups whose latest bind failed to upload. Never draw with the
-	/// previous contents of their registers, even on a later draw.
+	/// previous contents of their registers, even on a later draw. With
+	/// [`NO_SHADERS`], nor with the previous pipeline's shaders.
 	failed:   u8,
 	/// The index buffer.
 	index:    Option<&'a Buffer>,
@@ -262,7 +267,7 @@ impl Immediate {
 				Command::End => self.end(shared, &mut state),
 				Command::Viewport(rect) => self.viewport(*rect),
 				Command::Scissor(rect) => self.scissor(*rect),
-				Command::Pipeline(pipeline) => self.pipeline(pipeline, &mut state),
+				Command::Pipeline(pipeline) => self.pipeline(shared, pipeline, &mut state),
 				Command::Bind { group, bindings, offsets } => {
 					let bit = 1_u8 << *group;
 					match self.bind(shared, &mut state, *group, bindings, offsets) {
@@ -528,7 +533,7 @@ impl Immediate {
 	}
 
 	/// Draws with `pipeline` from here on.
-	fn pipeline<'a>(&mut self, pipeline: &'a Pipeline, state: &mut State<'a>) {
+	fn pipeline<'a>(&mut self, shared: &Shared, pipeline: &'a Pipeline, state: &mut State<'a>) {
 		let inner = &pipeline.0;
 		if let Some(current) = state.pipeline {
 			if Arc::ptr_eq(&current.0, inner) {
@@ -545,6 +550,15 @@ impl Immediate {
 			}
 		}
 		state.pipeline = Some(pipeline);
+		let (vertex, pixel) = match inner.shaders.get(shared) {
+			Ok(shaders) => shaders,
+			Err(error) => {
+				state.failed |= NO_SHADERS;
+				shared.faults.raise(error);
+				return;
+			},
+		};
+		state.failed &= !NO_SHADERS;
 		let current = self.pipeline.as_ref().map(|pipeline| &pipeline.0);
 		if current.is_some_and(|current| Arc::ptr_eq(current, inner)) {
 			return;
@@ -555,11 +569,12 @@ impl Immediate {
 		// SAFETY: live shader and state objects. Only this method sets them;
 		// ClearState also clears our reference to the previous pipeline.
 		unsafe {
-			if changed(current.map(|p| &p.vertex), Some(&inner.vertex)) {
-				self.context.VSSetShader(Some(&inner.vertex), None);
+			let bound = current.and_then(|p| p.shaders.made());
+			if changed(bound.map(|(vertex, _)| vertex), Some(vertex)) {
+				self.context.VSSetShader(Some(vertex), None);
 			}
-			if changed(current.map(|p| &p.pixel), Some(&inner.pixel)) {
-				self.context.PSSetShader(Some(&inner.pixel), None);
+			if changed(bound.map(|(_, pixel)| pixel), Some(pixel)) {
+				self.context.PSSetShader(Some(pixel), None);
 			}
 			if changed(current.and_then(|p| p.input.as_ref()), inner.input.as_ref()) {
 				self.context.IASetInputLayout(inner.input.as_ref());

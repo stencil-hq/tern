@@ -389,6 +389,16 @@ impl Adapter {
 			tracing::debug!(name, "vulkan device binds too little");
 			return None;
 		}
+		// `ClearType` text blends with a second source
+		// ([`Factor::OneMinusSrc1`]).
+		//
+		// [`Factor::OneMinusSrc1`]: crate::gpu::Factor::OneMinusSrc1
+		#[cfg(windows)]
+		// SAFETY: as above.
+		if unsafe { raw.get_physical_device_features(physical) }.dual_src_blend != vk::TRUE {
+			tracing::debug!(name, "vulkan device has no dual-source blending");
+			return None;
+		}
 		// SAFETY: as above.
 		let families = unsafe { raw.get_physical_device_queue_family_properties(physical) };
 		let presents = |family: u32| present_support(instance, physical, family, desc);

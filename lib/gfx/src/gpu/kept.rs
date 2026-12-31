@@ -36,6 +36,12 @@ impl SourceId {
 		};
 		Self([digest(0), digest(1)])
 	}
+
+	/// The digest's halves.
+	#[cfg(windows)]
+	pub const fn id(self) -> [u64; 2] {
+		self.0
+	}
 }
 
 /// The key of the mark that `source` parsed and validated.
@@ -117,6 +123,17 @@ impl KeptWgsl {
 			None
 		};
 		Ok(Self { dir, digest, source, parsed })
+	}
+
+	/// The module of `source`, known valid: parsed when a stage needs it.
+	#[cfg(windows)]
+	pub fn valid(label: &str, source: &str, dir: Option<Cow<'static, Path>>) -> Self {
+		Self {
+			dir,
+			digest: SourceId::of(source),
+			source: Some((label.into(), source.into())),
+			parsed: OnceLock::new(),
+		}
 	}
 
 	/// The parsed module, parsed now if [`Self::new`] left it to the first

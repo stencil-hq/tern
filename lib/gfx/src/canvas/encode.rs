@@ -1,9 +1,17 @@
 //! Uploading the plan's streams and encoding its passes.
 
+use std::slice;
+
 use stencil_color::PremulRgba;
 
 use super::*;
 use crate::{Vec2, gpu_types::NONE, sense::SenseTarget};
+
+/// Whether `area` has all of `rect` in it.
+fn covers(area: &Rect, [x, y, w, h]: [u32; 4]) -> bool {
+	let (lo, hi) = (area.origin(), area.max());
+	lo.x <= x as f32 && lo.y <= y as f32 && hi.x >= (x + w) as f32 && hi.y >= (y + h) as f32
+}
 
 impl Canvas {
 	/// Puts this plan's instances, data and uniforms where its passes read
@@ -164,11 +172,9 @@ impl Canvas {
 	/// Writes the plan's streams. A composite-only replay keeps capacities
 	/// and offsets unchanged, so any stream without composites stays bound.
 	fn stage(&mut self, sh: &Shared, comps_only: bool) {
-		let _span = tracing::trace_span!("upload", prims = self.bufs.prims.len()).entered();
+		let batches = &self.bufs.batches;
+		let _span = tracing::trace_span!("upload", prims = batches.len()).entered();
 		self.stream.held = false;
-		if self.bufs.prims.is_empty() {
-			self.bufs.prims.push(Prim::default());
-		}
 		if self.bufs.comps.is_empty() {
 			self.bufs.comps.push(Comp::default());
 		}
@@ -186,7 +192,7 @@ impl Canvas {
 			size_of_val(self.bufs.fparams.as_slice()) as u64,
 			size_of_val(self.bufs.comps.as_slice()) as u64,
 			size_of_val(self.bufs.data.as_slice()) as u64,
-			size_of_val(self.bufs.prims.as_slice()) as u64,
+			(batches.len().max(1) * size_of::<Prim>()) as u64,
 		];
 		if !self
 			.stream
@@ -212,7 +218,7 @@ impl Canvas {
 		let fparams: &[u8] = bytemuck::cast_slice(&self.bufs.fparams);
 		let comps: &[u8] = bytemuck::cast_slice(&self.bufs.comps);
 		let data: &[u8] = bytemuck::cast_slice(&self.bufs.data);
-		let prims: &[u8] = bytemuck::cast_slice(&self.bufs.prims);
+		let prims = &self.bufs.prims;
 		let globals = &self.bufs.globals;
 		// Each pass's globals open a dynamic-offset slot; the rest of the slot
 		// is never bound.
@@ -223,12 +229,19 @@ impl Canvas {
 					view[o..o + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(g));
 				}
 			},
-			Region::FParams | Region::Comps | Region::Data | Region::Prims => {
+			Region::Prims => {
+				let mut o = o;
+				for span in batches.instances(prims) {
+					let bytes: &[u8] = bytemuck::cast_slice(span);
+					view[o..o + bytes.len()].copy_from_slice(bytes);
+					o += bytes.len();
+				}
+			},
+			Region::FParams | Region::Comps | Region::Data => {
 				let bytes = match region {
 					Region::FParams => fparams,
 					Region::Comps => comps,
-					Region::Data => data,
-					_ => prims,
+					_ => data,
 				};
 				view[o..o + bytes.len()].copy_from_slice(bytes);
 			},
@@ -345,8 +358,15 @@ impl Canvas {
 					);
 					let partial = self.partial(*target);
 					let whole = self.whole(*target, *extent);
+					let full = [0, 0, extent[0], extent[1]];
+					// Only the window's own canvas: a layer's texture can be
+					// larger than `extent`, and samples past it at its edges.
+					let opaque = clear.and_then(|_| self.opaque_start(draws, *globals));
+					let page = opaque
+						.filter(|(area, _)| whole && *target == Tex::Frame && covers(area, full))
+						.map(|(_, color)| color);
 					let load = match (whole, clear) {
-						(true, Some(c)) => Load::Clear(*c),
+						(true, Some(c)) => Load::Clear(page.unwrap_or(*c)),
 						_ => Load::Load,
 					};
 					let msaa = self.targets.msaa_ops.get(i).copied().flatten();
@@ -386,34 +406,52 @@ impl Canvas {
 					pass.viewport(Rect::new(0.0, 0.0, extent[0] as f32, extent[1] as f32));
 					let mut bound = Bound::default();
 					if partial_clear {
-						pass.pipeline(&raster.filter);
-						pass.bind(0, &frame.filter, &[self.bufs.clear_params]);
-						pass.bind(1, &dummy.bind, &[]);
-						pass.bind(2, &dummy.bind, &[]);
 						for r in rects {
+							if opaque.is_some_and(|(area, _)| covers(&area, *r)) {
+								continue;
+							}
+							if bound.scissor.is_none() {
+								pass.pipeline(&raster.clear);
+								pass.bind(0, &frame.filter, &[self.bufs.clear_params]);
+								pass.bind(1, &dummy.bind, &[]);
+								pass.bind(2, &dummy.bind, &[]);
+								bound.tex = Some(Tex::Dummy);
+							}
 							pass.scissor(*r);
 							pass.draw(0..3, 0..1);
+							bound.scissor = Some(*r);
 						}
-						bound.scissor = rects.last().copied();
-						bound.tex = Some(Tex::Dummy);
 					}
 					if draws.is_empty() {
 						continue;
 					}
-					let full = [[0, 0, extent[0], extent[1]]];
-					let rects = if partial.is_some() { rects } else { &full[..] };
+					let rects = if partial.is_some() {
+						rects
+					} else {
+						slice::from_ref(&full)
+					};
 					pass.bind(0, &frame.main, &[*globals]);
+					// The clear drew the first fill already.
+					let (first, draws) = match draws.split_first() {
+						Some((first, rest)) if page.is_some() => {
+							let range = first.range.start + 1..first.range.end;
+							((!range.is_empty()).then(|| Draw { range, ..first.clone() }), rest)
+						},
+						_ => (None, &draws[..]),
+					};
 					for r in rects {
-						self.draw_list(
-							env,
-							raster,
-							&mut pass,
-							&mut bound,
-							draws,
-							*globals,
-							*r,
-							&mut draws_issued,
-						);
+						for draws in [first.as_slice(), draws] {
+							self.draw_list(
+								env,
+								raster,
+								&mut pass,
+								&mut bound,
+								draws,
+								*globals,
+								*r,
+								&mut draws_issued,
+							);
+						}
 					}
 				},
 				(
@@ -736,6 +774,24 @@ impl Canvas {
 		Some([lo.x as u32, lo.y as u32, (hi.x - lo.x) as u32, (hi.y - lo.y) as u32])
 	}
 
+	/// The area (device px) and color of the first thing `draws` draws, if
+	/// that is an opaque fill, such as a page's background: nothing cleared
+	/// there would show.
+	fn opaque_start(&self, draws: &[Draw], globals: u32) -> Option<(Rect, PremulRgba)> {
+		let first = draws
+			.first()
+			.filter(|d| d.pipe == Pipe::Solid && !d.range.is_empty())?;
+		let fill = self
+			.bufs
+			.batches
+			.instance(&self.bufs.prims, first.range.start)
+			.filter(|fill| fill.color.0[3] >= 1.0)?;
+		let g = &self.bufs.globals[globals as usize / SLOT as usize];
+		let Rect { w, h, .. } = fill.quad;
+		let lo = (fill.quad.origin() - g.origin) * g.scale;
+		Some((Rect::new(lo.x, lo.y, w * g.scale, h * g.scale), fill.color))
+	}
+
 	/// Records instanced draws with `raster`'s pipelines (pass globals
 	/// already bound), skipping the state `bound` says `pass` already has
 	/// from the draws recorded into it before (and updating it). Draws whose
@@ -765,11 +821,8 @@ impl Canvas {
 				pass.scissor([r[0] + bound.origin[0], r[1] + bound.origin[1], r[2], r[3]]);
 				bound.scissor = Some(r);
 			}
-			// A multi-pass pipe leaves its last pass bound, so its first binds
-			// again.
-			let (first, rest) = raster.passes(d.pipe);
-			if bound.pipe != Some(d.pipe) || !rest.is_empty() {
-				pass.pipeline(first);
+			if bound.pipe != Some(d.pipe) {
+				pass.pipeline(raster.pipeline(d.pipe));
 				bound.pipe = Some(d.pipe);
 			}
 			if bound.tex != Some(d.tex) {
@@ -778,11 +831,6 @@ impl Canvas {
 			}
 			*issued += 1;
 			pass.draw(0..4, d.range.clone());
-			for pipeline in rest {
-				pass.pipeline(pipeline);
-				*issued += 1;
-				pass.draw(0..4, d.range.clone());
-			}
 		}
 	}
 

@@ -17,6 +17,14 @@ fn fs_copy(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 	return copy_pixel(vec2i(pos.xy));
 }
 
+// The premultiplied color of v0, over the damage a partial redraw clears:
+// up to a whole window each frame, which a CPU rasterizer spends most of the
+// frame on with the filter shader below.
+@fragment
+fn fs_clear() -> @location(0) vec4f {
+	return fp.v[0];
+}
+
 // 1:1 mirrored backdrop extraction shared by `fs_extract_1x` and `fs_filter`.
 fn extract_1x_pixel(q: vec2i) -> vec4f {
 	let origin = vec2i(fp.v[0].xy);
@@ -363,10 +371,6 @@ fn fs_filter(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 			let b = textureSampleLevel(src, lin, (pos.xy + fwd * (off * fp.v[4].z) * sc) / dims, 0.0);
 			let a = 1.0 - (1.0 - r.a) * (1.0 - gg.a) * (1.0 - b.a);
 			return post(vec4f(r.r, gg.g, b.b, a));
-		}
-		// FILL: v0 = premultiplied color.
-		case 8u: {
-			return fp.v[0];
 		}
 		// SENSE: v0 = (region origin.xy, region size.xy) in the source,
 		// v1.x = the request's first texel in the sense row.

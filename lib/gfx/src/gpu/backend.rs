@@ -440,6 +440,13 @@ pub trait Surface<B: Backend>: Debug + 'static {
 		true
 	}
 
+	/// Whether its drawables also take copies
+	/// ([`Uses::COPY_DST`](super::Uses::COPY_DST)): where a CPU rasterizes,
+	/// copying a finished frame costs far less than drawing it over.
+	fn takes_copies(&self) -> bool {
+		false
+	}
+
 	/// The next drawable of the configured surface.
 	fn acquire(&mut self) -> Acquired<B::Drawable>;
 }

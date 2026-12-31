@@ -1524,7 +1524,7 @@ impl Gpu {
 	/// otherwise compile as they first need them. Direct3D compiles only
 	/// phase 1 here (the core single-sample raster + swapchain copies needed
 	/// for frame 1) and leaves custom paints, custom filters, liquid glass,
-	/// filter graphs, turbulence, render-node models, and MSAA rasters to
+	/// filter graphs, turbulence and render-node models to
 	/// [`Self::warm_background`], so cold FXC compiles after an update do not
 	/// keep the window hidden. Metal leaves liquid glass, filter graphs,
 	/// turbulence and the filters' builds to it too:
@@ -1584,8 +1584,8 @@ impl Gpu {
 	/// Phase 2: builds what [`Self::warm`] left, beside a window's first
 	/// frames. A window calls it as soon as it has the device, so it can
 	/// overlap the frame that opens it. On Direct3D 11 that is custom paints,
-	/// custom filters, glass, SVG filter graphs, turbulence, registered
-	/// render-node (3D model) pipelines and MSAA rasters; on Metal, and on
+	/// custom filters, glass, SVG filter graphs, turbulence and registered
+	/// render-node (3D model) pipelines; on Metal, and on
 	/// Vulkan with [`GpuOptions::defer_pipelines`], glass, filter graphs,
 	/// turbulence and custom filters, with that option also custom paints and
 	/// rarely drawn blend modes. Builds them without holding the

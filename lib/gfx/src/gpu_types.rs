@@ -71,7 +71,8 @@ pub mod fmode {
 	pub const SHADOW: u32 = 5;
 	/// Three-channel displacement map.
 	pub const DISPLACE: u32 = 7;
-	/// Constant color (clearing scissored damage).
+	/// Constant color (clearing scissored damage), drawn by its own pipeline;
+	/// `fs_filter` has no case for it.
 	pub const FILL: u32 = 8;
 	/// Premultiplied sRGB luminance as mask alpha.
 	pub const LUMINANCE_TO_ALPHA: u32 = 15;

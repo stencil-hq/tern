@@ -422,6 +422,7 @@ test_gpu::batch!(shared_device_pixel_regressions:
 	opaque_rect_covers_exactly_its_pixels,
 	outer_shadow_darkens_outside_but_not_inside_the_box,
 	outline_strips_match_full_quads_at_edges_and_seams,
+	square_borders_cover_each_pixel_once,
 	inset_hairline_shadow_draws_one_pixel_inside,
 	neutral_filters_keep_group_coverage_under_a_fractional_clip,
 	half_opacity_layer_halves_alpha,
@@ -1100,6 +1101,41 @@ fn outline_strips_match_full_quads_at_edges_and_seams() {
 			let patch = Rect::new(x as f32 + 2.0, y as f32 + 2.0, 12.0, 12.0);
 			let diff = max_diff_in(&actual, &expected, patch);
 			assert!(diff <= 1, "tile ({x},{y}): max channel difference {diff}");
+		}
+	}
+}
+
+#[cfg_attr(not(target_os = "macos"), test)]
+fn square_borders_cover_each_pixel_once() {
+	use stencil_gfx::LineStyle;
+
+	let rect = Rect::new(4.0, 3.0, 20.0, 12.0);
+	let ink = RED.with_alpha(0.5);
+	// Top, right, bottom, left; the last leaves no room inside.
+	for [t, r, b, l] in [[0, 0, 1, 0], [2, 1, 3, 4], [0, 2, 0, 1], [7, 0, 7, 0]] {
+		let widths = stencil_math::Insets::new(t as f32, r as f32, b as f32, l as f32);
+		// A clip through the border's right end, and none.
+		for clip in [Rect::new(0.0, 0.0, 32.0, 20.0), Rect::new(0.0, 0.0, 22.0, 20.0)] {
+			let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+			scene.push_clip(clip, Radii::ZERO);
+			scene.border(rect, Radii::ZERO, widths, [ink; 4], [LineStyle::Solid; 4]);
+			scene.pop_clip();
+			let img = render(&scene, 32, 20, Rgba::WHITE);
+			for y in 0..20_i32 {
+				for x in 0..32_i32 {
+					let (dx, dy) = (x - 4, y - 3);
+					let inside = (0..20).contains(&dx) && (0..12).contains(&dy) && (x as f32) < clip.w;
+					let edge = dy < t || dy >= 12 - b || dx < l || dx >= 20 - r;
+					let Rgba8([red, green, blue, _]) = img.pixel(x as u32, y as u32);
+					let covered = inside && edge;
+					// Twice covered it would be 64.
+					let want = if covered { 128 } else { 255 };
+					assert!(
+						red == 255 && green.abs_diff(want) <= 1 && green == blue,
+						"widths {t} {r} {b} {l} at ({x},{y}): {red} {green} {blue}, want {want}"
+					);
+				}
+			}
 		}
 	}
 }

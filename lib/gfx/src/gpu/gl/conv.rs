@@ -116,6 +116,8 @@ pub const fn factor(factor: Factor) -> u32 {
 		Factor::Dst => glow::DST_COLOR,
 		Factor::OneMinusDst => glow::ONE_MINUS_DST_COLOR,
 		Factor::OneMinusSrc => glow::ONE_MINUS_SRC_COLOR,
+		#[cfg(windows)]
+		Factor::OneMinusSrc1 => glow::ONE_MINUS_SRC1_COLOR,
 		Factor::OneMinusDstAlpha => glow::ONE_MINUS_DST_ALPHA,
 	}
 }

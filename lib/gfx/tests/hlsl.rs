@@ -92,7 +92,14 @@ fn modules() -> Vec<(String, String)> {
 		include_str!("../../effects/src/gpu/field.wgsl")
 	);
 	let common = [
-		("prim", format!("{caps}{PRIM}{}", include_str!("../src/shaders/prim_paint.wgsl"))),
+		(
+			"prim",
+			format!(
+				"enable dual_source_blending;\n{caps}{PRIM}{}{}",
+				include_str!("../src/shaders/prim_paint.wgsl"),
+				include_str!("../src/shaders/text_lcd.wgsl")
+			),
+		),
 		(
 			"composite",
 			format!(
@@ -194,7 +201,8 @@ fn every_entry_point_translates_to_shader_model_5_hlsl() {
 			let source = source.replace("SAMPLING", sampling);
 			let module = wgsl::parse_str(&source)
 				.unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
-			let info = Validator::new(ValidationFlags::all(), Capabilities::default())
+			let capabilities = Capabilities::default() | Capabilities::DUAL_SOURCE_BLENDING;
+			let info = Validator::new(ValidationFlags::all(), capabilities)
 				.validate(&module)
 				.unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
 			let registers = Registers::new(&layout(&module)).unwrap_or_else(|e| panic!("{name}: {e}"));

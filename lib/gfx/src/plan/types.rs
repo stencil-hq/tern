@@ -54,10 +54,6 @@ pub(super) fn append_draw(
 	if let Some(last) = draws.last_mut()
 		&& last.pipe == pipe
 		&& last.range.end == range.start
-		&& cfg_select! {
-			windows => pipe != Pipe::TextLcd || !last.bounds.intersects(&bounds),
-			_ => true,
-		}
 		&& (last.tex == tex || tex == Tex::Dummy || last.tex == Tex::Dummy)
 	{
 		last.range.end = range.end;

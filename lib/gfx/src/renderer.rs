@@ -173,9 +173,8 @@ pub enum Pipe {
 	/// Solid, untransformed atlas text without the other primitives' shading
 	/// occupying shader registers.
 	Text,
-	/// [`Pipe::Text`] with `ClearType` glyphs among it: two passes per draw
-	/// ([`Raster::passes`]), the first darkening each channel of the
-	/// target by its own coverage, the second adding the ink.
+	/// [`Pipe::Text`] with `ClearType` glyphs among it: each channel of the
+	/// target blends by its own coverage.
 	#[cfg(windows)]
 	TextLcd,
 	/// Solid rounded boxes and borders.
@@ -622,9 +621,8 @@ pub struct Raster {
 	/// `None` with MSAA, which draws none of them.
 	narrow:             Option<Box<NarrowRaster>>,
 	text:               gpu::Pipeline,
-	/// [`Pipe::TextLcd`]'s two passes, in order.
 	#[cfg(windows)]
-	text_lcd:           [gpu::Pipeline; 2],
+	text_lcd:           gpu::Pipeline,
 	rect:               gpu::Pipeline,
 	fill:               gpu::Pipeline,
 	solid:              gpu::Pipeline,
@@ -637,6 +635,8 @@ pub struct Raster {
 	/// The other blend modes' composites, by [`seldom`].
 	seldom:             [Later; SELDOM],
 	pub(crate) filter:  gpu::Pipeline,
+	/// Clears the damage of a partial redraw.
+	pub(crate) clear:   gpu::Pipeline,
 	/// The primitive pipelines of the registered paint kinds, by
 	/// [`PaintKind::slot`]. Each slot is `None` only while Direct3D 11
 	/// phase-2 background warming is still compiling it (the pipeline lives
@@ -1585,7 +1585,13 @@ pub(crate) fn effect_shader(device: &gpu::Device, label: &str, src: &str) -> gpu
 }
 
 fn build_shader(device: &gpu::Device, label: &str, src: &str, optional: bool) -> gpu::Shader {
-	let src = limits::wgsl() + src;
+	// Directives come before any declaration.
+	let directives = cfg_select! {
+		// `text_lcd.wgsl`'s.
+		windows => "enable dual_source_blending;\n",
+		_ => "",
+	};
+	let src = [directives, &limits::wgsl(), src].concat();
 	let src = if let Cow::Owned(patched) = crate::patch_wgsl(&src) {
 		patched
 	} else {
@@ -2387,41 +2393,21 @@ impl Pipelines {
 	/// effects: [`Self::begin_warming`]): compiles glass, registered custom
 	/// filters, SVG filter graph and turbulence, on Vulkan also custom paints
 	/// and the blend modes frames seldom draw ([`Later`]), and on Direct3D 11
-	/// custom paints, render-node (3D model) pipelines and MSAA
-	/// (`sample`-interpolated) raster variants, without delaying startup.
-	/// Notifies windows as each effect lands so any frame that skipped an
-	/// effect redraws at once.
+	/// custom paints and render-node (3D model) pipelines, without delaying
+	/// startup. Notifies windows as each effect lands so any frame that
+	/// skipped an effect redraws at once. Direct3D 11's MSAA rasters are left
+	/// to the window that turns MSAA on ([`WindowMsaa`]): few do, and their
+	/// stages need no compiler.
 	#[cfg(native)]
 	pub(crate) fn warm_rest(&self, device: &gpu::Device) {
 		let _span = tracing::debug_span!("warm_rest").entered();
 		let pipes = self;
-		#[cfg(windows)]
-		let build_msaa = || {
-			let formats = [Format::Rgba8, Format::Bgra8];
-			let counts = device.caps().samples;
-			let max = Caps::samples_up_to(counts, u32::MAX);
-			let Some(multi) = (max > 1).then(|| pipes.multisampled(device, max)) else {
-				return;
-			};
-			let over = pipes.copy(device, TARGET_FORMAT, true, multi.samples);
-			for samples in Caps::sample_counts(counts) {
-				if samples == 1 {
-					continue;
-				}
-				for format in formats {
-					slot(&pipes.warm.copies, (format, samples, true))
-						.get_or_init(|| over.d3d11_target(format, samples));
-					slot(&pipes.warm.rasters, (format, samples))
-						.get_or_init(|| multi.d3d11_target(format, samples));
-				}
-			}
-		};
 		// Run each deferred shader group via `fan_out` rather than
 		// `pool(Interactive).in_place_scope`: every task calls back into
 		// `fan_out(Interactive, ..)` for its stage compiles, and on a pool
 		// with few threads `in_place_scope` would occupy the pool waiting for
 		// nested work (or park if another thread saturated the pool).
-		// Prioritize glass and registered custom filters ahead of MSAA,
+		// Prioritize glass and registered custom filters ahead of
 		// filter-graph, turbulence, and 3D models so on-screen effects pop in
 		// first.
 		enum Task {
@@ -2435,8 +2421,6 @@ impl Pipelines {
 			Turbulence,
 			#[cfg(all(windows, feature = "custom-gpu"))]
 			Nodes,
-			#[cfg(windows)]
-			Msaa,
 		}
 		let filters = pipes.warm.filters.lock().clone();
 		let mut tasks = Vec::with_capacity(5 + filters.len());
@@ -2448,11 +2432,9 @@ impl Pipelines {
 		tasks.extend(deferred.map(|(later, left_out)| Task::Later(later.clone(), left_out)));
 		tasks.push(Task::Graph);
 		tasks.push(Task::Turbulence);
-		#[cfg(windows)]
+		#[cfg(all(windows, feature = "custom-gpu"))]
 		if device.info().api == gpu::Api::Direct3D11 {
-			#[cfg(feature = "custom-gpu")]
 			tasks.push(Task::Nodes);
-			tasks.push(Task::Msaa);
 		}
 		let run = |task: Task| match task {
 			Task::Glass => {
@@ -2487,10 +2469,6 @@ impl Pipelines {
 				pipes.warm.nodes.get_or_init(|| crate::node::warm(device));
 				pipes.warm.notify_ready();
 			},
-			#[cfg(windows)]
-			Task::Msaa => {
-				build_msaa();
-			},
 		};
 		if pipes.base.defers {
 			// On a phone, one thread per core takes frames from a chat scrolled
@@ -2516,9 +2494,9 @@ impl Pipelines {
 		pipes.warm.notify_ready();
 	}
 
-	/// The multisampled pass pipelines. Direct3D prepares the same slots
-	/// a frame takes here, without enabling MSAA on the renderer by default.
-	fn multisampled(&self, device: &gpu::Device, samples: u32) -> Raster {
+	/// The multisampled pass pipelines. Direct3D 11 keeps them for every
+	/// renderer of the device.
+	pub(crate) fn multisampled(&self, device: &gpu::Device, samples: u32) -> Raster {
 		let build = || {
 			Raster::new(
 				device,
@@ -2802,7 +2780,7 @@ impl Raster {
 				})
 			}),
 			text: target(&self.text),
-			text_lcd: self.text_lcd.each_ref().map(target),
+			text_lcd: target(&self.text_lcd),
 			rect: target(&self.rect),
 			fill: target(&self.fill),
 			solid: target(&self.solid),
@@ -2814,6 +2792,7 @@ impl Raster {
 			comp_mask: target(&self.comp_mask),
 			seldom: self.seldom.each_ref().map(later),
 			filter: target(&self.filter),
+			clear: target(&self.clear),
 			paints: self.paints.iter().map(|p| p.as_ref().map(later)).collect(),
 			defers: false,
 		}
@@ -2857,7 +2836,11 @@ impl Raster {
 		let prim_module = sampled_shader(
 			device,
 			"stencil prim",
-			&format!("{PRIM_SOURCE}{}", include_str!("shaders/prim_paint.wgsl")),
+			&[PRIM_SOURCE, include_str!("shaders/prim_paint.wgsl"), cfg_select! {
+				windows => include_str!("shaders/text_lcd.wgsl"),
+				_ => "",
+			}]
+			.concat(),
 			samples,
 			false,
 		);
@@ -3039,27 +3022,15 @@ impl Raster {
 			pathless: true,
 		};
 		let text = simple("stencil text", "vs_text", "fs_text");
-		// Component alpha with one source a pass (no dual-source blending):
-		// the first pass multiplies each channel of the target by one minus
-		// its coverage, the second adds the ink, so each channel blends over
-		// by its own subpixel's coverage.
+		// Each channel blends over by its own subpixel's coverage.
 		#[cfg(windows)]
-		let text_lcd = [
-			Spec {
-				blend: Some(Blend {
-					color: [Factor::Zero, Factor::OneMinusSrc],
-					alpha: [Factor::Zero, Factor::One],
-				}),
-				..simple("stencil text lcd darken", "vs_prim", "fs_text_lcd_darken")
-			},
-			Spec {
-				blend: Some(Blend {
-					color: [Factor::One, Factor::One],
-					alpha: [Factor::Zero, Factor::One],
-				}),
-				..simple("stencil text lcd ink", "vs_prim", "fs_text_lcd_ink")
-			},
-		];
+		let text_lcd = Spec {
+			blend: Some(Blend {
+				color: [Factor::One, Factor::OneMinusSrc1],
+				alpha: [Factor::Zero, Factor::One],
+			}),
+			..simple("stencil text lcd", "vs_prim", "fs_text_lcd")
+		};
 		let rect = simple("stencil rect", "vs_prim", "fs_rect");
 		let fill = simple("stencil fill", "vs_fill", "fs_fill");
 		// These fragments read no clip overrides.
@@ -3080,6 +3051,7 @@ impl Raster {
 			samples,
 			pathless: false,
 		};
+		let clear = Spec { label: "stencil clear", fs: "fs_clear", ..filter };
 		let compact = device.info().uses_compact_pipelines().then(|| {
 			Box::new(CompactRaster::new(
 				device,
@@ -3100,7 +3072,7 @@ impl Raster {
 		// Built at once where the API compiles them on the CPU: Direct3D
 		// takes seconds for these large shaders, and one after another on the
 		// main thread they held back a window's first frame by their sum.
-		const CORE: usize = 14;
+		const CORE: usize = 15;
 		const NARROW: usize = 6;
 		let core: [Spec<'_>; CORE] = [
 			prim,
@@ -3117,6 +3089,7 @@ impl Raster {
 			comp_normal,
 			comp_mask,
 			filter,
+			clear,
 		];
 		// The other blend modes, in the order of [`seldom`].
 		let seldom: [Spec<'_>; SELDOM] = [
@@ -3169,6 +3142,7 @@ impl Raster {
 			comp_normal,
 			comp_mask,
 			filter,
+			clear,
 		]: [_; CORE] = std::array::from_fn(&mut next);
 		let narrow = narrow.map(|_| {
 			let [blit, edge_blit, linear_mask, rrect, backdrop, backdrop_punch]: [_; NARROW] =
@@ -3186,7 +3160,7 @@ impl Raster {
 			narrow,
 			text,
 			#[cfg(windows)]
-			text_lcd: device.pipelines(text_lcd.each_ref().map(Spec::desc)),
+			text_lcd: device.pipeline(&text_lcd.desc()),
 			rect,
 			fill,
 			solid,
@@ -3198,6 +3172,7 @@ impl Raster {
 			comp_mask,
 			seldom,
 			filter,
+			clear,
 			paints: Vec::new(),
 			defers,
 		};
@@ -3299,23 +3274,6 @@ impl Raster {
 		}
 	}
 
-	/// The pipelines a draw with `p` takes, one pass each: its first
-	/// ([`Self::pipeline`]), then the passes after it, which only
-	/// component-alpha text has.
-	pub(crate) fn passes(&self, p: Pipe) -> (&gpu::Pipeline, &[gpu::Pipeline]) {
-		let rest: &[gpu::Pipeline] = cfg_select! {
-			windows => {
-				if p == Pipe::TextLcd {
-					&self.text_lcd[1..]
-				} else {
-					&[]
-				}
-			},
-			_ => &[],
-		};
-		(self.pipeline(p), rest)
-	}
-
 	fn narrow(&self) -> &NarrowRaster {
 		self
 			.narrow
@@ -3362,7 +3320,7 @@ impl Raster {
 			Pipe::CompBackdropPunch => &self.narrow().backdrop_punch,
 			Pipe::Text => &self.text,
 			#[cfg(windows)]
-			Pipe::TextLcd => &self.text_lcd[0],
+			Pipe::TextLcd => &self.text_lcd,
 			Pipe::Rect => &self.rect,
 			Pipe::Fill => &self.fill,
 			Pipe::Solid => &self.solid,
@@ -5427,6 +5385,29 @@ impl Renderer {
 		};
 		rendered.senses = drawn.senses;
 		let Placement { size: [w, h], origin, format, .. } = drawn.placement;
+		// The root canvas alone, texel for texel. A copy takes no timestamp.
+		if matches!(drawn.root, Root::Blit(Some(_)))
+			&& drawn.pieces.as_ref().is_none_or(Vec::is_empty)
+			&& origin.is_none()
+			&& self.gpu_timer.is_none()
+			&& target.takes_copies()
+			&& target.size() == [w, h]
+			&& let Some(Target { texture: root, .. }) = &self.root.frame.frame_target
+			&& root.format() == target.format()
+			&& root.size()[0] >= w
+			&& root.size()[1] >= h
+		{
+			commands.copy(&TextureCopy {
+				src:       root,
+				src_at:    [0, 0],
+				dst:       target,
+				dst_at:    [0, 0],
+				size:      [w, h],
+				layers:    1,
+				dst_layer: 0,
+			});
+			return (commands, rendered);
+		}
 		let samples = match drawn.root {
 			Root::Direct(_) => self.samples(),
 			Root::Blit(_) => 1,
@@ -6371,7 +6352,7 @@ mod tests {
 
 	#[cfg(windows)]
 	#[test]
-	fn d3d11_frames_reuse_the_workers_pipelines_at_every_sample_count() {
+	fn d3d11_frames_reuse_the_workers_pipelines() {
 		let gpu = crate::test_gpu::device().expect("GPU device");
 		if gpu.api() != gpu::Api::Direct3D11 {
 			return;
@@ -6413,15 +6394,18 @@ mod tests {
 			for format in [Format::Rgba8, Format::Bgra8] {
 				pipes.prepare_drawable(device, format, samples);
 				let raster = pipes.drawable(format, samples);
-				warmed(&raster.prim);
-				warmed(
-					raster.paints[kind.slot()]
-						.as_ref()
-						.expect("paint warmed")
-						.get(),
-				);
-				warmed(&pipes.copy(device, format, false, 1));
-				warmed(&pipes.copy(device, format, true, samples));
+				// MSAA's are built once a window turns it on.
+				if samples == 1 {
+					warmed(&raster.prim);
+					warmed(
+						raster.paints[kind.slot()]
+							.as_ref()
+							.expect("paint warmed")
+							.get(),
+					);
+					warmed(&pipes.copy(device, format, false, 1));
+					warmed(&pipes.copy(device, format, true, 1));
+				}
 			}
 			let pixels = renderer
 				.render_to_premul_rgba(&gpu, &scene, &mut NoGlyphs, [8, 8], 1.0, Rgba::TRANSPARENT)
