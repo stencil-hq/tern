@@ -155,10 +155,13 @@ pub fn flatten(path: &Path, tolerance: f64) -> Vec<Polyline> {
 	out
 }
 
+/// Maximum subdivisions of one curve span, however fine the requested spacing.
+const MAX_STEPS: usize = 512;
+
 /// Segments needed so a curve with second-difference measure `deviation`
 /// stays within `tol`.
 fn steps(deviation: f64, tol: f64) -> usize {
-	((deviation / tol).sqrt().ceil() as usize).clamp(1, 512)
+	((deviation / tol).sqrt().ceil() as usize).clamp(1, MAX_STEPS)
 }
 
 /// A point on the cubic Bézier `a`, `c1`, `c2`, `b` at `t`.
@@ -484,8 +487,16 @@ fn segment_meets_box(a: DVec2, b: DVec2, lo: DVec2, hi: DVec2) -> bool {
 /// (each span in even parameter steps): calls `emit` with each sample, the
 /// index of the input point its span starts at and how far along that span
 /// it is (`0..1`), ending with the last point (its own index, 0). Points
-/// closer than `step / 8` to the previous one are skipped.
+/// closer than `step / 8` to the previous one are skipped. Each span has
+/// at most 512 subdivisions. A nonpositive or non-finite `step` emits the
+/// input polyline unchanged.
 pub fn smooth(points: &[DVec2], step: f64, mut emit: impl FnMut(DVec2, usize, f64)) {
+	if !step.is_finite() || step <= 0.0 {
+		for (i, &p) in points.iter().enumerate() {
+			emit(p, i, 0.0);
+		}
+		return;
+	}
 	let mut kept: Vec<usize> = Vec::with_capacity(points.len());
 	for (i, p) in points.iter().enumerate() {
 		if kept
@@ -507,6 +518,12 @@ pub fn smooth(points: &[DVec2], step: f64, mut emit: impl FnMut(DVec2, usize, f6
 	};
 	for (i, &start) in kept.iter().enumerate().take(n - 1) {
 		let (p1, p2) = (at(i), at(i + 1));
+		emit(p1, start, 0.0);
+		let length = p1.distance(p2);
+		let steps = ((length / step).ceil() as usize).clamp(1, MAX_STEPS);
+		if steps == 1 {
+			continue;
+		}
 		// Missing neighbors at the ends, and those across a corner:
 		// mirrored, so the span runs straight into it.
 		let p0 = if i > 0 && !corner(i) {
@@ -519,14 +536,18 @@ pub fn smooth(points: &[DVec2], step: f64, mut emit: impl FnMut(DVec2, usize, f6
 		} else {
 			2.0 * p2 - p1
 		};
-		let knot = |a: DVec2, b: DVec2| a.distance(b).sqrt().max(1e-6);
-		let t1 = knot(p0, p1);
-		let t2 = t1 + knot(p1, p2);
-		let t3 = t2 + knot(p2, p3);
+		let knot = |d: f64| d.sqrt().max(1e-6);
+		let t1 = knot(p0.distance(p1));
+		let t2 = t1 + knot(length);
+		let t3 = t2 + knot(p2.distance(p3));
+		// At extreme scales consecutive knots can coincide or overflow.
+		// Keep the chord rather than divide by an unusable knot interval.
+		if !(t1 < t2 && t2 < t3 && t3.is_finite()) {
+			continue;
+		}
 		let lerp =
 			|a: DVec2, b: DVec2, ta: f64, tb: f64, t: f64| a + (b - a) * ((t - ta) / (tb - ta));
-		let steps = (p1.distance(p2) / step).ceil().max(1.0) as usize;
-		for s in 0..steps {
+		for s in 1..steps {
 			let u = s as f64 / steps as f64;
 			let t = t1 + (t2 - t1) * u;
 			let a1 = lerp(p0, p1, 0.0, t1, t);
@@ -874,6 +895,50 @@ mod tests {
 		assert_eq!(ring.len(), 4, "{ring:?}");
 		assert!(ring.contains(&DVec2::new(100.0, 100.0)));
 		assert_eq!(simplify(&line[..2], 1.0, false), line[..2], "too short to thin");
+	}
+
+	#[test]
+	fn smooth_without_a_usable_step_keeps_the_input_vertices() {
+		let points = [DVec2::ZERO, DVec2::X, DVec2::ONE];
+		for step in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+			let mut out = Vec::new();
+			smooth(&points, step, |p, i, u| {
+				assert!(out.len() < points.len());
+				out.push((p, i, u));
+			});
+			assert_eq!(out, [(points[0], 0, 0.0), (points[1], 1, 0.0), (points[2], 2, 0.0)]);
+		}
+	}
+
+	#[test]
+	fn fine_smoothing_covers_each_span_with_bounded_work() {
+		let points = [DVec2::ZERO, DVec2::new(10.0, 0.0), DVec2::splat(10.0)];
+		for step in [2.5, 1e-20, f64::from_bits(1)] {
+			let mut out = Vec::new();
+			smooth(&points, step, |p, i, u| {
+				assert!(out.len() <= 2 * MAX_STEPS);
+				out.push((p, i, u));
+			});
+			let steps = if step == 2.5 { 4 } else { MAX_STEPS };
+			assert_eq!(out.len(), 2 * steps + 1);
+			for (s, &(p, i, u)) in out[..2 * steps].iter().enumerate() {
+				assert_eq!(i, s / steps);
+				assert_eq!(u, (s % steps) as f64 / steps as f64);
+				assert!(p.distance(points[i].lerp(points[i + 1], u)) < 1e-12);
+			}
+			assert_eq!(out.last(), Some(&(points[2], 2, 0.0)));
+		}
+	}
+
+	#[test]
+	fn smoothing_unrepresentable_knots_keeps_the_chord() {
+		let points = [DVec2::ZERO, DVec2::new(1e200, 0.0)];
+		let mut out = Vec::new();
+		smooth(&points, 1.0, |p, _, _| {
+			assert!(out.len() < points.len());
+			out.push(p);
+		});
+		assert_eq!(out, points);
 	}
 
 	#[test]
