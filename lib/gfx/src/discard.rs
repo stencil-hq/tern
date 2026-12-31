@@ -58,6 +58,18 @@ pub fn discard<T: Sendable + 'static>(resources: impl IntoIterator<Item = T>) {
 	}
 }
 
+/// How many `T`s wait for the dropping thread.
+#[cfg(all(test, native))]
+pub fn waiting<T: 'static>() -> usize {
+	let discarded = DISCARDED.lock();
+	discarded
+		.waiting
+		.iter()
+		.filter_map(|resources| resources.downcast_ref::<Vec<T>>())
+		.map(Vec::len)
+		.sum()
+}
+
 /// Drops what waits until nothing does.
 #[cfg(native)]
 fn drop_waiting() {

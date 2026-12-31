@@ -462,37 +462,109 @@ fn window_frames_that_draw_nothing_keep_the_frame_version() {
 	assert!(renderer.frame_version > first);
 }
 
+/// Rows of `size` px in slots 8 px apart, moved by `shift`, each of two
+/// overlapping draws under an opacity (a layer that needs a raster) and
+/// `mark`: five of 1900 px are past the recycler's budget.
+fn rows(
+	ids: impl IntoIterator<Item = u8>,
+	size: f32,
+	shift: f32,
+	mark: Option<&Arc<Fragment>>,
+) -> Scene {
+	let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+	for (slot, id) in ids.into_iter().enumerate() {
+		let at = slot as f32 * 8.0;
+		let mut layer = Layer::new(Rect::new(at, at, size, size));
+		layer.opacity = 0.5;
+		layer.transform = Mat4::from_translation(Vec3::new(shift, shift, 0.0));
+		layer.raster_offset = Some(Vec2::splat(shift));
+		scene.push_layer(layer);
+		let color = Rgba::new(0.1 * f32::from(id), 0.2, 0.3, 1.0);
+		fill(&mut scene, Rect::new(at, at, size, size), color);
+		fill(&mut scene, Rect::new(at + 9.0, at + 9.0, 99.0, 99.0), Rgba::WHITE);
+		if let Some(mark) = mark {
+			scene.fragment(Rect::new(at + 200.0, at + 200.0, 8.0, 8.0), mark);
+		}
+		scene.pop_layer();
+	}
+	scene
+}
+
+/// The textures made, the passes and the pixels of a frame of `scene`.
+fn drawn(r: &mut Renderer, gpu: &Gpu, scene: &Scene) -> (u32, u32, Vec<u8>) {
+	r.render_offscreen(gpu, scene, &mut NoGlyphs, 2048, 2048, 1.0, Rgba::BLACK);
+	let t = r.frame_timings();
+	(t.created, t.passes, r.offscreen_texels(gpu))
+}
+
 #[test]
 fn large_layers_that_come_to_rest_together_draw_into_the_targets_they_had() {
 	let gpu = Gpu::new().unwrap();
 	let mut renderer = Renderer::new(&gpu);
-	// Five rasters past the recycler's budget, each of two overlapping draws
-	// under an opacity: a layer that needs a raster.
-	let scene = |shift: f32| {
-		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
-		for i in 0..5 {
-			let at = i as f32 * 8.0;
-			let mut layer = Layer::new(Rect::new(at, at, 1900.0, 1900.0));
-			layer.opacity = 0.5;
-			layer.transform = Mat4::from_translation(Vec3::new(shift, shift, 0.0));
-			layer.raster_offset = Some(Vec2::splat(shift));
-			scene.push_layer(layer);
-			fill(&mut scene, Rect::new(at, at, 1900.0, 1900.0), Rgba::new(0.1 * at, 0.2, 0.3, 1.0));
-			fill(&mut scene, Rect::new(at + 9.0, at + 9.0, 99.0, 99.0), Rgba::WHITE);
-			scene.pop_layer();
-		}
-		scene
-	};
-	let draw = |r: &mut Renderer, shift: f32| {
-		r.render_offscreen(&gpu, &scene(shift), &mut NoGlyphs, 2048, 2048, 1.0, Rgba::BLACK);
-		let t = r.frame_timings();
-		(t.created, t.passes, r.offscreen_texels(&gpu))
-	};
-	let (_, passes, _) = draw(&mut renderer, 0.0);
+	let at = |shift| rows(0..5, 1900.0, shift, None);
+	let (_, passes, _) = drawn(&mut renderer, &gpu, &at(0.0));
 	assert!(renderer.memory(0).root.cache > RECYCLE_BYTES);
-	let (created, again, moved) = draw(&mut renderer, 0.5);
+	let (created, again, moved) = drawn(&mut renderer, &gpu, &at(0.5));
 	assert_eq!((created, again), (0, passes), "every layer draws again");
-	assert!(moved == draw(&mut Renderer::new(&gpu), 0.5).2, "drawn as afresh");
+	assert!(moved == drawn(&mut Renderer::new(&gpu), &gpu, &at(0.5)).2, "drawn as afresh");
+}
+
+#[test]
+fn large_layers_that_change_slots_keep_their_rasters() {
+	let gpu = Gpu::new().unwrap();
+	let mut mark = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+	fill(&mut mark, Rect::new(0.0, 0.0, 8.0, 8.0), Rgba::WHITE);
+	let mark = Arc::new(Fragment {
+		id:      FragmentId::next(),
+		version: 1,
+		size:    Size::new(8.0, 8.0),
+		origin:  Vec2::ZERO,
+		scene:   mark,
+	});
+	// A fragment reference makes the raster's content more than the layer's
+	// recorded one.
+	for mark in [None, Some(&mark)] {
+		// A row put in above, then the window two rows up and two down. The
+		// root pass and the readback's, and one per row that is new.
+		for (before, after, passes) in [(1..7, 0..7, 3), (3..9, 1..7, 4), (1..7, 3..9, 4)] {
+			let mut renderer = Renderer::new(&gpu);
+			drawn(&mut renderer, &gpu, &rows(before.clone(), 1900.0, 0.0, mark));
+			assert!(renderer.memory(0).root.cache > RECYCLE_BYTES);
+			let next = rows(after.clone(), 1900.0, 0.0, mark);
+			let (_, again, shown) = drawn(&mut renderer, &gpu, &next);
+			assert_eq!(again, passes, "{before:?} to {after:?}, marked: {}", mark.is_some());
+			assert!(shown == drawn(&mut Renderer::new(&gpu), &gpu, &next).2, "drawn as afresh");
+		}
+	}
+}
+
+/// Holds the thread that drops discarded resources, from the message it sends
+/// until the test lets go of the sender.
+#[cfg(native)]
+struct HoldDrop(flume::Sender<()>, flume::Receiver<()>);
+
+#[cfg(native)]
+impl Drop for HoldDrop {
+	fn drop(&mut self) {
+		let _ = self.0.send(());
+		let _ = self.1.recv();
+	}
+}
+
+#[cfg(native)]
+#[test]
+fn large_layers_that_change_size_drop_their_rasters_off_the_frame() {
+	let gpu = Gpu::new().unwrap();
+	let mut renderer = Renderer::new(&gpu);
+	drawn(&mut renderer, &gpu, &rows(0..5, 1900.0, 0.0, None));
+	assert!(renderer.memory(0).root.cache > RECYCLE_BYTES);
+	let (holding, held) = flume::bounded(1);
+	let (_release, released) = flume::bounded(0);
+	crate::discard::discard([HoldDrop(holding, released)]);
+	held.recv().unwrap();
+	drawn(&mut renderer, &gpu, &rows(0..5, 1400.0, 0.0, None));
+	assert_eq!(crate::discard::waiting::<Target>(), 5, "left for the thread held");
+	assert_eq!(renderer.memory(0).root.pool, 0, "none is pooled");
 }
 
 #[test]

@@ -717,12 +717,15 @@ pub struct SurfaceChain {
 /// A layer looked up in the raster cache (`Canvas::plan_layer`).
 #[derive(Clone, Copy, Debug)]
 pub struct LayerLookup {
+	/// Its recorded content ([`SceneHashes::layer`]), before what fragments
+	/// and a backdrop seed add.
+	pub(crate) recorded: u64,
 	/// Its content, wherever it lies.
-	pub(crate) content: u64,
+	pub(crate) content:  u64,
 	/// The raster looked up: that content on its texel grid.
-	pub(crate) key:     u64,
+	pub(crate) key:      u64,
 	/// Whether no such raster was there.
-	pub(crate) missed:  bool,
+	pub(crate) missed:   bool,
 }
 
 /// The plan's instance, composite, uniform and op streams, with the previous
@@ -740,6 +743,10 @@ pub struct PlanBuffers {
 	/// The previous plan's `layers`: one that found no raster then and holds
 	/// other content now draws without a raster.
 	pub(crate) prev_layers:       HashMap<usize, LayerLookup>,
+	/// By recorded layer content, the last command of this scene that pushes
+	/// it: filled once a plan would let go of a raster early
+	/// (`Canvas::shed_raster`).
+	pub(crate) last_recording:    HashMap<u64, usize>,
 	pub(crate) comps:             Vec<Comp>,
 	pub(crate) data:              Vec<[f32; 4]>,
 	pub(crate) globals:           Vec<Globals>,
@@ -1167,6 +1174,7 @@ impl Canvas {
 				runs: crate::plan::GlyphRuns::default(),
 				layers: HashMap::default(),
 				prev_layers: HashMap::default(),
+				last_recording: HashMap::default(),
 				comps: Vec::new(),
 				data: Vec::new(),
 				globals: Vec::new(),

@@ -6,6 +6,7 @@ use super::{
 	effects::{Read, Seed},
 	*,
 };
+use crate::discard::discard;
 
 /// Mixed into a seeded raster's backdrop key for the seed's item hash.
 const SEED_ITEM: u64 = 0x5eed_0f6c_a55e_ed00;
@@ -163,6 +164,7 @@ impl Canvas {
 		// What the fragments referenced inside show is part of the content:
 		// a recording kept around a fragment that recorded anew still holds
 		// the old one, while its references draw the newest.
+		let recorded = self.damage.hashes.layer[at];
 		let content = if has_refs {
 			self.damage.hashes.layer_showing(cx.scene, at, |id| {
 				if cx.me == Some(id) {
@@ -172,7 +174,7 @@ impl Canvas {
 				}
 			})
 		} else {
-			self.damage.hashes.layer[at]
+			recorded
 		};
 		let content = seed
 			.as_ref()
@@ -226,7 +228,7 @@ impl Canvas {
 		self
 			.bufs
 			.layers
-			.insert(at, LayerLookup { content, key, missed: !hit });
+			.insert(at, LayerLookup { recorded, content, key, missed: !hit });
 		if restless
 			&& foldable_filters
 			&& let Some(shift) = self.folded(cx, sh, parent, layer, &m, fold, at, usize::MAX)
@@ -638,22 +640,44 @@ impl Canvas {
 	}
 
 	/// Lets go of the raster the layer at command `at` showed in the plan
-	/// before, about to be drawn anew as `key` in `ext` texels, unless this
-	/// plan showed it too. The frame's end would ([`Canvas::end_frame`]), but
-	/// after every layer had made its new one: a thousand that come to rest
-	/// together would hold two each. The next layer takes its target when
-	/// that has the size it needs.
+	/// before, about to be drawn anew as `key` in `ext` texels, when nothing
+	/// left in this plan can ask for it. The frame's end would
+	/// ([`Canvas::end_frame`]), but after every layer had made its new one: a
+	/// thousand that come to rest together would hold two each. The next layer
+	/// takes its target when that has the size it needs; one of another size
+	/// class is freed instead of pooled, off this thread ([`discard`]).
 	fn shed_raster(&mut self, sh: &Shared, at: usize, key: u64, ext: [u32; 2]) {
 		let frame = sh.frame;
-		let Some(last) = self.bufs.prev_layers.get(&at).map(|was| was.key) else {
+		let Some(&LayerLookup { recorded, key: last, .. }) = self.bufs.prev_layers.get(&at) else {
 			return;
 		};
-		if last != key
-			&& self.caches.cache.get(&last).is_some_and(|e| e.used < frame)
-			&& let Some(entry) = self.caches.cache.remove(&last)
-			&& [entry.target.w, entry.target.h] == sh.bucket(ext)
+		if last == key || self.caches.cache.get(&last).is_none_or(|e| e.used >= frame) {
+			return;
+		}
+		// `at` is a command, not a layer: rows put in above move every layer to
+		// a later one. Layers before this one have marked what they show as
+		// used. One after it can ask for the raster only if it records what
+		// the raster's layer did.
+		let hashes = &self.damage.hashes;
+		if self.bufs.last_recording.is_empty() {
+			let layers = hashes.layers().iter().map(|&i| (hashes.layer[i], i));
+			self.bufs.last_recording.extend(layers);
+		}
+		if self
+			.bufs
+			.last_recording
+			.get(&recorded)
+			.is_some_and(|&i| i > at)
 		{
+			return;
+		}
+		let Some(entry) = self.caches.cache.remove(&last) else {
+			return;
+		};
+		if [entry.target.w, entry.target.h] == sh.bucket(ext) {
 			self.give_back(entry.target, frame);
+		} else {
+			discard([entry.target]);
 		}
 	}
 
