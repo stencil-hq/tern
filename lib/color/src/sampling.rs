@@ -29,17 +29,26 @@ pub const fn next_mip_size([w, h]: [u32; 2]) -> Option<[u32; 2]> {
 	Some([dw, dh])
 }
 
+/// Check the full source extent before allocating the (no larger) mip or
+/// computing any row offsets, including on 32-bit targets.
+fn mip_for_source([w, h]: [u32; 2], len: usize) -> Option<[u32; 2]> {
+	if (w as usize).checked_mul(h as usize)? > len {
+		return None;
+	}
+	next_mip_size([w, h])
+}
+
 /// The next GPU-compatible mip: floor-halved dimensions with at least one
 /// texel per axis. The filter covers the entire image even at odd sizes.
+///
+/// Returns `None` at 1×1, for an empty image or when `src` is too short.
 pub fn next_mip<const N: usize>(
 	src: &[[u8; N]],
 	size: [u32; 2],
 ) -> Option<([u32; 2], Vec<[u8; N]>)> {
-	let [dw, dh] = next_mip_size(size)?;
+	let [dw, dh] = mip_for_source(size, src.len())?;
 	let mut dst = vec![[0u8; N]; dw as usize * dh as usize];
-	let xs = (!size[0].is_multiple_of(2) && dw < size[0]).then(|| taps(size[0], dw));
-	let ys = (!size[0].is_multiple_of(2) || !size[1].is_multiple_of(2)).then(|| taps(size[1], dh));
-	next_mip_rows(src, size, 0..dh as usize, xs.as_deref(), ys.as_deref(), &mut dst);
+	next_mip_rows(src, size, 0..dh as usize, None, None, &mut dst);
 	Some(([dw, dh], dst))
 }
 
@@ -47,6 +56,10 @@ pub fn next_mip<const N: usize>(
 /// holds `y_range.len() * dw` pixels). Passing precomputed `xs` (when `w` is
 /// odd and `dw < w`) and `ys` (when either dimension is odd) lets callers fan
 /// row bands across threads without recomputing tap tables.
+///
+/// Leaves `dst` unchanged if the source is incomplete, the band lies outside
+/// the mip, `dst` has the wrong length or the filter footprints needed for
+/// the band are missing or out of bounds.
 pub fn next_mip_rows<const N: usize>(
 	src: &[[u8; N]],
 	[w, h]: [u32; 2],
@@ -55,11 +68,13 @@ pub fn next_mip_rows<const N: usize>(
 	ys: Option<&[Taps]>,
 	dst: &mut [[u8; N]],
 ) {
-	let Some([dw, dh]) = next_mip_size([w, h]) else {
+	let Some([dw, dh]) = mip_for_source([w, h], src.len()) else {
 		return;
 	};
 	let (w_usize, dw_usize) = (w as usize, dw as usize);
-	debug_assert_eq!(dst.len(), y_range.len() * dw_usize);
+	if y_range.is_empty() || y_range.end > dh as usize || dst.len() != y_range.len() * dw_usize {
+		return;
+	}
 	if w.is_multiple_of(2) && h.is_multiple_of(2) {
 		let src_band = &src[y_range.start * 2 * w_usize..y_range.end * 2 * w_usize];
 		for (dst_row, rows) in dst
@@ -94,7 +109,12 @@ pub fn next_mip_rows<const N: usize>(
 	// each source row sequentially.
 	let owned_xs;
 	let xs = match xs {
-		Some(xs) => Some(xs),
+		Some(xs) => {
+			if xs.len() != dw_usize || !xs.iter().all(|x| x.fits(w_usize)) {
+				return;
+			}
+			Some(xs)
+		},
 		None if !w.is_multiple_of(2) && dw < w => {
 			owned_xs = taps(w, dw);
 			Some(owned_xs.as_slice())
@@ -103,7 +123,15 @@ pub fn next_mip_rows<const N: usize>(
 	};
 	let owned_ys;
 	let ys = match ys {
-		Some(ys) => &ys[y_range],
+		Some(ys) => {
+			let Some(band) = ys.get(y_range) else {
+				return;
+			};
+			if !band.iter().all(|y| y.fits(h as usize)) {
+				return;
+			}
+			band
+		},
 		None => {
 			owned_ys = taps(h, dh);
 			&owned_ys[y_range]
@@ -193,10 +221,27 @@ pub struct Taps {
 	pub weights: [u32; 3],
 }
 
+impl Taps {
+	/// A caller-supplied footprint must fit the source axis and keep the
+	/// fixed-point accumulators in range.
+	const fn fits(self, len: usize) -> bool {
+		let [a, b, c] = self.weights;
+		self.first < len
+			&& (b == 0 || len - self.first > 1)
+			&& (c == 0 || len - self.first > 2)
+			&& a as u64 + b as u64 + c as u64 == 256
+	}
+}
+
 /// The footprints of `dst` output pixels over `src` source pixels
 /// (floor- or ceil-halved): exact overlaps, rounded to 1/256 with the
 /// rounding error folded into the largest weight.
+///
+/// Empty if either length is zero.
 pub fn taps(src: u32, dst: u32) -> Vec<Taps> {
+	if src == 0 || dst == 0 {
+		return Vec::new();
+	}
 	let (src, dst) = (u64::from(src), u64::from(dst));
 	(0..dst)
 		.map(|i| {
@@ -247,6 +292,55 @@ mod tests {
 			}
 		}
 		Some(([dw, dh], dst))
+	}
+
+	#[test]
+	fn empty_axes_have_no_footprints() {
+		assert!(taps(0, 1).is_empty());
+		assert!(taps(1, 0).is_empty());
+		let one = taps(1, 1);
+		assert_eq!(one[0].first, 0);
+		assert_eq!(one[0].weights, [256, 0, 0]);
+	}
+
+	#[test]
+	fn next_mip_requires_a_complete_source_before_allocation() {
+		assert_eq!(next_mip(&[[0; 4]; 15], [4, 4]), None);
+		assert_eq!(next_mip(&[[0; 4]; 8], [3, 3]), None);
+		assert_eq!(next_mip::<4>(&[], [u32::MAX, u32::MAX]), None);
+		let src = [[4], [8], [12], [16], [255]];
+		assert_eq!(next_mip(&src, [2, 2]), Some(([1, 1], vec![[10]])));
+	}
+
+	#[test]
+	fn invalid_mip_bands_leave_the_destination_untouched() {
+		for size in [[4, 4], [5, 5]] {
+			let src = [[42]; 25];
+			let mut dst = [[7]; 4];
+			next_mip_rows(&src[..15], size, 0..2, None, None, &mut dst);
+			next_mip_rows(&src, size, 0..2, None, None, &mut dst[..3]);
+			next_mip_rows(&src, size, 1..3, None, None, &mut dst);
+			next_mip_rows(&src, size, 0..usize::MAX, None, None, &mut dst);
+			assert_eq!(dst, [[7]; 4]);
+			next_mip_rows(&src, size, 1..2, None, None, &mut dst[2..]);
+			assert_eq!(dst, [[7], [7], [42], [42]]);
+		}
+	}
+
+	#[test]
+	fn precomputed_footprints_must_cover_the_band_and_fit_the_source() {
+		let src = [[42]; 25];
+		let mut dst = [[7]; 4];
+		let axis = taps(5, 2);
+		let mut bad = axis.clone();
+		bad[1].first = 4;
+		let mut wrong_sum = axis.clone();
+		wrong_sum[0].weights = [u32::MAX, 0, 0];
+		for table in [&axis[..1], &bad, &wrong_sum] {
+			next_mip_rows(&src, [5, 5], 0..2, Some(table), Some(&axis), &mut dst);
+			next_mip_rows(&src, [5, 5], 0..2, Some(&axis), Some(table), &mut dst);
+			assert_eq!(dst, [[7]; 4]);
+		}
 	}
 
 	#[test]
