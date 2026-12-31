@@ -155,28 +155,82 @@ impl Default for Slot {
 	}
 }
 
+impl Drop for Slot {
+	fn drop(&mut self) {
+		// Releasing the last handle to a long chain must be iterative too.
+		let Self::Set(target) = self else { return };
+		while let Wake::Later(next) = std::mem::take(target) {
+			let Some(mut slot) = Arc::into_inner(next.0) else {
+				break;
+			};
+			let Self::Set(link) = slot.get_mut() else {
+				break;
+			};
+			*target = std::mem::take(link);
+		}
+	}
+}
+
+// Serialize the cycle check with installation, including competing A → B
+// and B → A sets. An ordinary wake needs only its own slot lock.
+static LINKS: Mutex<()> = Mutex::new(());
+
 impl Later {
 	/// Routes wakes to `target` from now on, waking it at once when a wake
-	/// arrived before.
+	/// arrived before. A link that would form a cycle is ignored, leaving
+	/// the previous target or pending wake intact.
 	pub fn set(&self, target: Wake) {
-		let missed = matches!(
-			std::mem::replace(&mut *self.0.lock(), Slot::Set(target.clone())),
-			Slot::Unset(true)
-		);
-		if missed {
-			target.wake();
+		let links = LINKS.lock();
+		if let Wake::Later(next) = &target
+			&& next.reaches(self)
+		{
+			return;
+		}
+		let mut slot = self.0.lock();
+		let missed = matches!(*slot, Slot::Unset(true)).then(|| target.clone());
+		let old = std::mem::replace(&mut *slot, Slot::Set(target));
+		// Both the callback and dropping a replaced callback can set a wake.
+		drop(slot);
+		drop(links);
+		drop(old);
+		if let Some(wake) = missed {
+			wake.wake();
 		}
 	}
 
-	/// Wakes the target, or remembers the wake until [`Self::set`].
-	fn wake(&self) {
-		let target = match &mut *self.0.lock() {
+	/// Follows the current links without recording a wake on an unset slot.
+	fn reaches(&self, destination: &Self) -> bool {
+		let mut at = self.clone();
+		while !Arc::ptr_eq(&at.0, &destination.0) {
+			let next = match &*at.0.lock() {
+				Slot::Set(Wake::Later(next)) => next.clone(),
+				_ => return false,
+			};
+			at = next;
+		}
+		true
+	}
+
+	/// Takes one step, remembering a wake that arrived before [`Self::set`].
+	fn target(&self) -> Wake {
+		match &mut *self.0.lock() {
 			Slot::Unset(missed) => {
 				*missed = true;
-				return;
+				Wake::Noop
 			},
 			Slot::Set(target) => target.clone(),
-		};
+		}
+	}
+
+	fn wake(&self) {
+		let mut target = self.target();
+		if matches!(target, Wake::Later(_)) {
+			// Keep a moving chain from leading us back to a previous slot.
+			let _links = LINKS.lock();
+			while let Wake::Later(next) = target {
+				target = next.target();
+			}
+		}
 		target.wake();
 	}
 }
@@ -762,7 +816,64 @@ mod tests {
 
 	#[cfg(native)]
 	use super::{Builder, PriorityMutex, degrade};
-	use super::{Qos, fan_out};
+	use super::{Later, Qos, Wake, fan_out};
+
+	#[test]
+	fn later_rejects_cycles_without_replacing_the_target() {
+		let (tx, rx) = flume::unbounded();
+		let first = Later::default();
+		let last = Later::default();
+		let wake = Wake::Later(first.clone());
+		last.set(Wake::Channel(tx));
+		last.set(Wake::Later(last.clone()));
+		assert!(!rx.is_disconnected());
+		first.set(Wake::Later(last.clone()));
+		last.set(wake.clone());
+		assert!(!rx.is_disconnected());
+		wake.wake();
+		assert_eq!(rx.try_recv(), Ok(()));
+		drop((first, last, wake));
+		assert!(rx.is_disconnected());
+	}
+
+	#[test]
+	fn later_keeps_a_missed_wake_and_follows_retargeting() {
+		let first = Later::default();
+		let last = Later::default();
+		let wake = Wake::Later(first.clone());
+		wake.wake();
+		wake.wake();
+		first.set(Wake::Later(last.clone()));
+		last.set(wake.clone());
+		let (tx, rx) = flume::unbounded();
+		last.set(Wake::Channel(tx));
+		assert_eq!(rx.drain().count(), 1);
+		let (tx, other) = flume::unbounded();
+		last.set(Wake::Channel(tx));
+		wake.wake();
+		wake.wake();
+		assert!(rx.is_disconnected());
+		assert_eq!(other.drain().count(), 2);
+	}
+
+	#[test]
+	fn later_delivers_and_releases_a_long_chain() {
+		let mut tail = Later::default();
+		let wake = Wake::Later(tail.clone());
+		for _ in 0..4096 {
+			let next = Later::default();
+			tail.set(Wake::Later(next.clone()));
+			tail = next;
+		}
+		let (tx, rx) = flume::unbounded();
+		tail.set(Wake::Channel(tx));
+		drop(tail);
+		assert!(rx.is_empty());
+		wake.wake();
+		drop(wake);
+		assert_eq!(rx.try_recv(), Ok(()));
+		assert!(rx.is_disconnected());
+	}
 
 	#[cfg(native)]
 	#[test]
