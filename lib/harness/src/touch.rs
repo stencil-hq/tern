@@ -119,11 +119,12 @@ fn kind_named(name: &str) -> Option<Kind> {
 
 /// Writes `out`: `png` with every finding of `lines` outlined (2 device px)
 /// in its kind's color, at the shot's device scale (its width over the
-/// viewport's `width`).
+/// viewport's `width`). Findings with non-finite bounds are skipped.
 ///
 /// # Errors
-/// The PNG can't be read, decoded or written.
+/// `width` is not finite or the PNG can't be read, decoded or written.
 pub fn overlay(png: &Path, out: &Path, width: f32, lines: &[Line]) -> Result<(), String> {
+	let width = stencil_math::FiniteF32::try_from(width).map_err(|e| e.to_string())?;
 	let bytes = fs::read(png).map_err(|e| {
 		stencil_i18n::tr!("cli.path_error", path = png.to_string_lossy(), error = e.to_string(),)
 	})?;
@@ -132,34 +133,44 @@ pub fn overlay(png: &Path, out: &Path, width: f32, lines: &[Line]) -> Result<(),
 			.map_err(|e| {
 				stencil_i18n::tr!("cli.path_error", path = png.to_string_lossy(), error = e.to_string(),)
 			})?;
-	let scale = image.width as f32 / width.max(1.0);
+	let scale = image.width as f32 / width.get().max(1.0);
+	let edge = scale.round().max(2.0) as i64;
 	let (w, h) = (image.width as i64, image.height as i64);
+	// Clip the two edge strips independently: clipping the box first would
+	// invent an outline along the image boundary.
+	let bounds = |origin: f32, size: f32, limit: i64| {
+		let start = (origin * scale).round() as i64;
+		let end = start.saturating_add((size * scale).round() as i64);
+		let span = start.max(0)..end.min(limit);
+		let near = span.start..start.saturating_add(edge).min(span.end);
+		let far = end.saturating_sub(edge).max(span.start)..span.end;
+		(span, [near, far])
+	};
 	for line in lines {
 		let Some(kind) = kind_named(line.kind) else {
 			continue;
 		};
-		let [r, g, b] = color(kind);
 		let rect = line.rect;
-		let (x, y, rw, rh) = (
-			(rect.x * scale).round() as i64,
-			(rect.y * scale).round() as i64,
-			(rect.w * scale).round() as i64,
-			(rect.h * scale).round() as i64,
-		);
-		let edge = scale.round().max(2.0) as i64;
+		if !rect.to_array().into_iter().all(f32::is_finite) {
+			continue;
+		}
+		let (xs, sides) = bounds(rect.x, rect.w, w);
+		let (ys, rows) = bounds(rect.y, rect.h, h);
+		if xs.is_empty() || ys.is_empty() {
+			continue;
+		}
+		let [r, g, b] = color(kind);
 		let mut paint = |px: i64, py: i64| {
-			if (0..w).contains(&px) && (0..h).contains(&py) {
-				image.pixels[(py * w + px) as usize].0 = [r, g, b, 255];
-			}
+			image.pixels[(py * w + px) as usize].0 = [r, g, b, 255];
 		};
-		for t in 0..edge {
-			for px in x..x + rw {
-				paint(px, y + t);
-				paint(px, y + rh - 1 - t);
+		for py in rows.into_iter().flatten() {
+			for px in xs.clone() {
+				paint(px, py);
 			}
-			for py in y..y + rh {
-				paint(x + t, py);
-				paint(x + rw - 1 - t, py);
+		}
+		for px in sides.into_iter().flatten() {
+			for py in ys.clone() {
+				paint(px, py);
 			}
 		}
 	}
@@ -336,4 +347,70 @@ fn signature(path: &str) -> String {
 		})
 		.collect();
 	segs[segs.len().saturating_sub(3)..].join(">")
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn outlined(width: f32, rects: &[Rect]) -> Result<stencil_image::Bitmap, String> {
+		let dir = tempfile::tempdir().unwrap();
+		let png = dir.path().join("shot.png");
+		let out = dir.path().join("shot.touch.png");
+		stencil_image::write_png(&png, 8, 8, &[Default::default(); 64]).unwrap();
+		let lines: Vec<_> = rects
+			.iter()
+			.map(|&rect| Line {
+				kind: Kind::Cut.name(),
+				path: String::new(),
+				rect,
+				other: None,
+				measure: 0.0,
+			})
+			.collect();
+		overlay(&png, &out, width, &lines)?;
+		Ok(stencil_image::decode(
+			stencil_image::Format::Png,
+			&fs::read(out).unwrap(),
+			stencil_image::Limits::NONE,
+		)
+		.unwrap())
+	}
+
+	#[test]
+	fn overlay_clips_each_edge_without_moving_it() {
+		let shot = outlined(8.0, &[Rect::new(1.0, 2.0, f32::MAX, f32::MAX)]).unwrap();
+		let [r, g, b] = color(Kind::Cut);
+		for y in 0..8 {
+			for x in 0..8 {
+				let painted = x >= 1 && y >= 2 && (x < 3 || y < 4);
+				let expected = if painted { [r, g, b, 255] } else { [0; 4] };
+				assert_eq!(shot.pixel(x, y).0, expected, "({x}, {y})");
+			}
+		}
+
+		// At 2x, the right and bottom edges end exactly at the image bounds.
+		let shot = outlined(4.0, &[Rect::new(-1.0, -1.0, 5.0, 5.0)]).unwrap();
+		assert_eq!(shot.pixel(0, 0).0, [0; 4]);
+		assert_eq!(shot.pixel(5, 5).0, [0; 4]);
+		assert_eq!(shot.pixel(6, 0).0, [r, g, b, 255]);
+		assert_eq!(shot.pixel(0, 7).0, [r, g, b, 255]);
+	}
+
+	#[test]
+	fn overlay_skips_offscreen_and_non_finite_bounds() {
+		let rects = [
+			Rect::new(8.0, 0.0, f32::MAX, 8.0),
+			Rect::new(0.0, -8.0, 8.0, 8.0),
+			Rect::new(f32::MIN, f32::MIN, 5.0, 5.0),
+			Rect::new(f32::NAN, 0.0, 5.0, 5.0),
+			Rect::new(0.0, 0.0, f32::INFINITY, 1.0),
+			Rect::new(0.0, 0.0, 1.0, f32::NEG_INFINITY),
+		];
+		let shot = outlined(8.0, &rects).unwrap();
+		assert!(shot.pixels.iter().all(|p| p.0 == [0; 4]));
+		for width in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+			assert!(outlined(width, &rects).is_err());
+		}
+	}
 }
