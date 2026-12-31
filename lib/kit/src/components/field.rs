@@ -1225,6 +1225,9 @@ impl Atoms {
 	/// field [`Atoms`] unless it has them. A space keeps it apart from the
 	/// text on either side; the caret lands after it. One undo step.
 	pub fn insert(ui: &mut Document, node: NodeId, atom: &str, highlight: &str) {
+		if ui.attr(node, "readonly").is_some() || ui.attr(node, "disabled").is_some() {
+			return;
+		}
 		// An input drops line breaks (a textarea keeps them).
 		let textarea = ui.node(node).tag() == Some(Tag::Textarea);
 		if atom.is_empty() || !textarea && atom.chars().all(|c| matches!(c, '\r' | '\n')) {
@@ -1519,6 +1522,36 @@ mod tests {
 	fn caret(doc: &Document, input: NodeId) -> (usize, usize) {
 		let state = doc.node(input).input();
 		(state.anchor(), state.caret())
+	}
+
+	#[test]
+	fn blocked_atom_edits_leave_text_selection_and_existing_atoms_alone() {
+		for attr in ["readonly", "disabled"] {
+			let (mut doc, input) = field_doc();
+			doc.set_attr(input, attr, "");
+			Atoms::insert(&mut doc, input, "@#1", "ref");
+			assert_eq!(doc.input_value(input), "");
+			assert!(Atoms::of(&doc, input).is_empty());
+
+			doc.remove_attr(input, attr);
+			doc.insert_input_text(input, "see");
+			Atoms::insert(&mut doc, input, "@#1", "ref");
+			doc.select_input_range(input, 4, 7);
+			doc.set_attr(input, attr, "");
+			Atoms::insert(&mut doc, input, "@#22", "file");
+			assert_eq!(doc.input_value(input), "see @#1 ");
+			assert_eq!(caret(&doc, input), (4, 7));
+			assert_eq!(Atoms::of(&doc, input).len(), 1);
+			assert_eq!(Atoms::of(&doc, input)[0].range, 4..7);
+
+			doc.remove_attr(input, attr);
+			Atoms::insert(&mut doc, input, "@#22", "file");
+			assert_eq!(doc.input_value(input), "see @#22 ");
+			assert_eq!(Atoms::of(&doc, input)[0].range, 4..8);
+			command(&mut doc, EditCommand::Undo);
+			assert_eq!(doc.input_value(input), "see @#1 ");
+			assert_eq!(Atoms::of(&doc, input)[0].range, 4..7);
+		}
 	}
 
 	#[test]
