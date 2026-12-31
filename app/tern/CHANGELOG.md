@@ -169,6 +169,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- **Side tab states in one column**: each side tab's state sits before its close button instead of on its icon, the most urgent one for a split; the line under the title no longer repeats it
 - Inactive colored tabs show a tint instead of a dot on desktop; selected tabs in Rail and the vertical list keep their dot, as does the phone drawer
 
 #### Git

@@ -37,8 +37,10 @@
 //! monochrome symbol that a mark recolors (a color emoji drawn in one ink
 //! by CSS `filter: monochrome()`, which Tern registers
 //! ([`super::monochrome`]), as a monochrome font would); a full-color tile
-//! wears the mark as a pip on its corner. A mark that changes on a mounted
-//! icon eases in; newly mounted icons show theirs at rest.
+//! wears the mark as a pip on its corner, except in the vertical tab list,
+//! whose rows show their deck's most pressing mark ([`Deck::mark`]) in a
+//! column of its own (`tabrow`). A mark that changes on a mounted icon eases
+//! in; newly mounted icons show theirs at rest.
 
 use stencil_i18n::tr;
 use stencil_term::status::State;
@@ -255,6 +257,16 @@ impl Deck {
 	/// The most pressing mark among its cards ([`Card::mark`]), when any.
 	pub fn mark(&self) -> Option<Mark> {
 		self.cards.iter().filter_map(|c| c.mark).min()
+	}
+
+	/// Whether [`Self::mark`] is [`Mark::Working`] and every card it comes
+	/// from holds still ([`Card::still`]).
+	pub fn still(&self) -> bool {
+		self.mark() == Some(Mark::Working)
+			&& self
+				.cards
+				.iter()
+				.all(|c| c.mark != Some(Mark::Working) || c.still)
 	}
 
 	/// Pane `p` of session `s` alone: one centered tile (the palette's pane
@@ -581,6 +593,27 @@ impl PatchChild for IconStack<'_> {
 			init(doc, node);
 		}
 		draw(doc, node, self.0, None, old.is_none());
+		Some(node)
+	}
+}
+
+/// A deck's most pressing mark ([`Deck::mark`]) as its shape alone, apart from
+/// its icons: the vertical tab list's state column. It stays, empty, without a
+/// mark.
+pub(in crate::view) struct StateMark<'a>(pub &'a Deck);
+
+impl PatchChild for StateMark<'_> {
+	fn patch_child(self, doc: &mut Document, old: Option<NodeId>) -> Option<NodeId> {
+		let node = old.unwrap_or_else(|| doc.create(Tag::Span));
+		if old.is_none() {
+			doc.attach_component_sheets(node, "tn-st", &[DECK]);
+		}
+		let still = self.0.still().then_some("");
+		ui!(patch doc, node =>
+			<span class="tn-st" aria-hidden="true" data-st={self.0.mark().map(Mark::key)} data-still={still}>
+				<span class="tn-sh"/>
+			</span>
+		);
 		Some(node)
 	}
 }

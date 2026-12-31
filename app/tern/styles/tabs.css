@@ -80,6 +80,13 @@
 			.tn-dk {
 				--dk: 18px;
 			}
+			/* the state column (deck.css .tn-st): as wide without a state, so titles end in one place */
+			.tn-st {
+				display: flex;
+				flex: none;
+				justify-content: center;
+				width: 12px;
+			}
 			/* the title gives way last (tabbar.rs meta, .keys): from its own width, the shortcut beside it takes the
 		   whole shrink (a weight that leaves the title under a 1/128 px share, short of an ellipsis) until it is
 		   gone, and once its room can't hold the whole shortcut that wraps past the one-line height, out of sight,
@@ -132,7 +139,7 @@
 			-stencil-ellipsis-at: path;
 		}
 	}
-	/* what a tab's agent says, else its state (tabrow.rs .act; Settings › Appearance › Show agent
+	/* what a tab's agent says, else what it waits on (tabrow.rs .act; Settings › Appearance › Show agent
    activity in tabs): a second line under the title, in meta ink and cut at its tail. The row
    grows to hold it; one-line rows keep the column's 30px (shell.css) */
 	#sidebar .tn-vt .nav-row.act-on {

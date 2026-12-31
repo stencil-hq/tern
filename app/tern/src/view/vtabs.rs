@@ -4,10 +4,11 @@
 //! layout's own tab bar: `#tabbar` (`tabbar`). Vertical puts every
 //! session's tabs down the left edge, grouped by session in switcher order
 //! (switching sessions never reorders them; the list scrolls to the active
-//! row instead, [`reveal_active`]), each row a Deck icon (its tiles wearing
-//! their panes' states), the title (a glint sweeping it while the pane it
-//! names works, [`Deck::working`]), the shortcut where it fits and the color
-//! label, with a filter at the foot. With remote hosts in the window the list
+//! row instead, [`reveal_active`]), each row a Deck icon, the title (a glint
+//! sweeping it while the pane it names works, [`Deck::working`]), the
+//! shortcut where it fits, the color label and, in a column that keeps its
+//! width without one, the tab's most pressing state ([`Deck::mark`]), with a
+//! filter at the foot. With remote hosts in the window the list
 //! spans hosts: each remote host heads its sessions with its name and
 //! connection — a steady dot while live, a shimmer while reconnecting, a
 //! red dot and Retry once it gave up — and a press on the head opens the
@@ -1844,7 +1845,8 @@ pub(in crate::view) mod tests {
 		]}]]);
 		let dock = tsp("f", serde_json::json!({"sf": "s1", "s": 1, "ops": dock}));
 		let working = "\x1b]7501;state=working:app=omp\x07";
-		assert_eq!(play(&mut app, &format!("{open}{dock}{working}")), ["Working"], "no step yet");
+		let silent: [&str; 0] = [];
+		assert_eq!(play(&mut app, &format!("{open}{dock}{working}")), silent, "no step yet");
 
 		assert_eq!(play(&mut app, &label(2, "Reading the parser")), ["Reading the parser"]);
 		assert_eq!(play(&mut app, &label(3, "Running the tests")), ["Running the tests"]);
@@ -1868,11 +1870,7 @@ pub(in crate::view) mod tests {
 		assert_eq!(play(&mut app, said), ["Build the docs"]);
 		assert_eq!(play(&mut app, working), ["Running the tests"]);
 		let close = tsp("x", serde_json::json!({"id": "s1", "keep": true}));
-		assert_eq!(
-			play(&mut app, &close),
-			["Working"],
-			"a closed chat's step is not the next program's"
-		);
+		assert_eq!(play(&mut app, &close), silent, "a closed chat's step is not the next program's");
 	}
 
 	/// The step speaks for the agent: after its own text, before its jobs'
@@ -1905,7 +1903,7 @@ pub(in crate::view) mod tests {
 		assert_eq!(play(&mut app, job), ["Reading"], "the agent before its job");
 		assert_eq!(play(&mut app, "\x1b]7501;state=working:msg=T3du\x07"), ["Own"]);
 		assert_eq!(play(&mut app, "\x1b]7501;state=idle\x07"), ["Job"], "only the job works");
-		assert_eq!(play(&mut app, "\x1b]7501;state=error\x07"), ["Failed"]);
+		assert!(play(&mut app, "\x1b]7501;state=error\x07").is_empty(), "the failure outranks it");
 	}
 
 	/// The one side tab's label.
@@ -1963,10 +1961,71 @@ pub(in crate::view) mod tests {
 		check(&app, "Allow edit?");
 	}
 
-	/// With no text from the agent the side tab words its state, which its
-	/// label speaks once; Rail keeps its state and directory.
+	/// Each side tab shows its most pressing pane's state in one column just
+	/// before its close button, which an idle tab keeps free: titles end at
+	/// the same place whatever their tabs' states.
 	#[test]
-	fn a_silent_agents_tab_says_its_state() {
+	fn side_tab_states_line_up_in_a_column_of_their_own() {
+		let settings = Settings { tabs: TabOrientation::Vertical, ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		let reports: [&[u8]; 4] = [
+			b"\x1b]7501;state=working\x07",
+			b"\x1b]7501;state=blocked:kind=permission\x07",
+			b"\x1b]7501;state=error\x07",
+			b"",
+		];
+		for (i, output) in reports.into_iter().enumerate() {
+			if i > 0 {
+				app.session.new_tab();
+			}
+			print(&mut app, output);
+		}
+		// The working tab's other pane fails.
+		app.session.select_tab(0);
+		app.session.split(crate::layout::Axis::Row);
+		print(&mut app, b"\x1b]7501;state=error\x07");
+		app.render();
+		app.ui.update(1000.0);
+
+		let rows: Vec<NodeId> = rows(&app).map(|(_, row)| row).collect();
+		let part = |app: &mut Tern, row, selector: &str| {
+			let node = app.ui.query_all_in(row, selector).expect("parses")[0];
+			(node, app.ui.rect(node).raw())
+		};
+		let mut states = Vec::new();
+		let mut columns = Vec::new();
+		let mut drawn = Vec::new();
+		for &row in &rows {
+			let (state, column) = part(&mut app, row, ".tn-st");
+			let (_, title) = part(&mut app, row, ".vtx");
+			let (_, close) = part(&mut app, row, ".tn-tx");
+			assert!(title.x + title.w <= column.x && column.x + column.w <= close.x);
+			let key = app.ui.attr(state, "data-st").and_then(|v| v.text());
+			states.push(key.map(|key| key.into_owned()));
+			columns.push((column.x, column.w));
+			let (shape, _) = part(&mut app, row, ".tn-sh");
+			let shape_h = app.ui.rect(shape).raw().h;
+			let opacity = app
+				.ui
+				.node(shape)
+				.style()
+				.computed
+				.number(Property::Opacity);
+			drawn.push(shape_h > 0.0 && opacity != Some(0.0));
+		}
+		let states: Vec<Option<&str>> = states.iter().map(Option::as_deref).collect();
+		assert_eq!(states, [Some("failed"), Some("waiting"), Some("failed"), None]);
+		assert_eq!(drawn, [true, true, true, false]);
+		assert!(columns[0].1 > 0.0);
+		assert!(columns.iter().all(|column| *column == columns[0]), "{columns:?}");
+	}
+
+	/// With no text from the agent the side tab says only what its state
+	/// column doesn't, what it waits on, and its label names the state once;
+	/// Rail keeps its state and directory.
+	#[test]
+	fn a_silent_agents_tab_says_what_it_waits_on() {
 		let settings =
 			Settings { tabs: TabOrientation::Vertical, tab_activity: true, ..Settings::default() };
 		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
@@ -1975,6 +2034,9 @@ pub(in crate::view) mod tests {
 		print(&mut app, b"\x1b]7501;state=blocked:kind=permission:app=omp\x07");
 		assert_eq!(activity_lines(&app), ["Needs approval"]);
 		assert_eq!(row_label(&app), "build · Needs approval");
+		print(&mut app, b"\x1b]7501;state=error:app=omp\x07");
+		assert!(activity_lines(&app).is_empty());
+		assert_eq!(row_label(&app), "build · failed");
 		print(&mut app, b"\x1b]7501;state=error:app=omp:msg=QnVpbGQgZmFpbGVk\x07");
 		assert_eq!(activity_lines(&app), ["Build failed"]);
 		assert_eq!(row_label(&app), "build · failed, Build failed");

@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// A tab's second line ([`Settings::tab_activity`](crate::settings::Settings)):
-/// what a program in it says, else its state in words.
+/// what a program in it says, else what it waits on.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Line {
 	/// What it reads.
@@ -45,12 +45,16 @@ struct Source<'a> {
 
 impl Line {
 	/// The line of the most pressing of `deck`'s cards that has one, the
-	/// focused pane's among equals.
+	/// focused pane's among equals; `None` when it only words the state the
+	/// row's state column shows ([`Deck::mark`]).
 	pub fn of(s: &Session, deck: &Deck) -> Option<Self> {
 		let source = Source::of(s, deck)?;
 		let said = source.said();
 		let own = said.is_some();
 		let text = said.unwrap_or_else(|| source.state());
+		if deck.mark().is_some_and(|mark| text == mark.sentence()) {
+			return None;
+		}
 		Some(Self { text, own, mark: source.mark })
 	}
 
@@ -494,6 +498,9 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 				if !keys.is_empty() { <span class="hint">{&keys}</span> }
 			</span>
 			<span class="tn-tc" aria-hidden="true"/>
+			if !bar {
+				{deck::StateMark(row.deck)}
+			}
 			<button class="tn-tx" tabindex="-1" title={stencil_i18n::tr!("core.tabbar.close_tab")}
 				aria-label={stencil_i18n::tr!("core.tabbar.close_tab")} on:pointerdown={|_, ev| ev.stop()}
 				on:click={move |doc, ev| { ev.stop(); doc.emit(root, Action::Close(tab)); }}><i:x/></button>
@@ -586,22 +593,22 @@ mod tests {
 	}
 
 	#[test]
-	fn a_line_is_what_the_program_says_else_its_state_in_words() {
+	fn a_line_is_what_the_program_says_else_what_it_waits_on() {
 		for (keys, fallback) in [
-			("state=blocked:kind=permission", "Needs approval"),
-			("state=blocked:kind=question", "Has a question"),
-			("state=blocked:kind=auth", "Needs sign-in"),
-			("state=blocked", "Waiting for you"),
-			("state=error", "Failed"),
-			("state=working", "Working"),
+			("state=blocked:kind=permission", Some("Needs approval")),
+			("state=blocked:kind=question", Some("Has a question")),
+			("state=blocked:kind=auth", Some("Needs sign-in")),
+			("state=blocked", None),
+			("state=error", None),
+			("state=working", None),
 		] {
 			assert_eq!(line(&session(&report(keys, " On it ")).0), Some(own("On it")), "{keys}");
-			assert_eq!(line(&session(&report(keys, "")).0), Some(words(fallback)), "{keys}");
+			assert_eq!(line(&session(&report(keys, "")).0), fallback.map(words), "{keys}");
 		}
+		assert_eq!(line(&session(&report("state=error", "Failed")).0), None, "its own word for it");
 		for keys in ["state=idle", "state=done"] {
 			assert_eq!(line(&session(&report(keys, "On it")).0), None, "{keys}");
 		}
-		assert_eq!(line(&session("\x1b]9;4;3\x07").0), Some(words("Working")), "OSC 9;4 progress");
 	}
 
 	/// A program that reports no status waits by its notification.
@@ -615,7 +622,7 @@ mod tests {
 		s.record(id, Alert::Waiting, String::from("Allow\r\n\t \u{202e}edit?\u{200b} \u{2066}\n"));
 		assert_eq!(line(&s), Some(own("Allow edit?")), "one line, nothing disguised");
 		s.record(id, Alert::Waiting, String::from(" \n\u{202e}"));
-		assert_eq!(line(&s), Some(words("Waiting for you")));
+		assert_eq!(line(&s), None, "nothing said");
 		s.clear_alert(id);
 		assert_eq!(line(&s), None, "seen");
 	}
@@ -692,11 +699,11 @@ mod tests {
 	/// a command to alert itself or not. A plain command's says nothing.
 	#[test]
 	fn an_agents_unseen_failure_outlives_its_command() {
-		for (msg, said) in [("Rate limited", own("Rate limited")), ("", words("Failed"))] {
+		for (msg, said) in [("Rate limited", Some(own("Rate limited"))), ("", None)] {
 			let output = report("state=error", msg);
 			let mut shell = Shell::new();
 			shell.run_long(&output, 1);
-			assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), Some(said.clone())));
+			assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), said.clone()));
 			shell.s.clear_alert(shell.pane);
 			assert_eq!((shell.mark(), shell.line()), (None, None), "seen");
 			shell.run_long("", 1);
@@ -704,7 +711,7 @@ mod tests {
 			for at_once in [false, true] {
 				let mut shell = Shell::new();
 				shell.run(&output, 1, at_once);
-				assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), Some(said.clone())));
+				assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), said.clone()));
 			}
 		}
 		let mut shell = Shell::new();
@@ -738,25 +745,25 @@ mod tests {
 		paused.play("\x1b]9;Allow edit?\x07");
 		assert_eq!(paused.line(), Some(own("Allow edit?")), "its notification asks");
 		// The program says so itself after all.
-		shell.play(&report("state=error", ""));
+		shell.play(&report("state=error", "Rate limited"));
 		shell.play("\x1b]133;D;1\x07\x1b]133;A\x07$ ");
-		assert_eq!(shell.line(), Some(words("Failed")));
+		assert_eq!(shell.line(), Some(own("Rate limited")));
 		let mut shell = Shell::new();
-		shell.run(&("\x1b]9;4;2\x07".to_owned() + &report("state=error", "")), 1, true);
-		assert_eq!(shell.line(), Some(words("Failed")), "in one read");
+		shell.run(&("\x1b]9;4;2\x07".to_owned() + &report("state=error", "Rate limited")), 1, true);
+		assert_eq!(shell.line(), Some(own("Rate limited")), "in one read");
 	}
 
-	/// An unseen failure the agent moved on from still reads as one, its text
-	/// gone with its record; progress failing after it changes nothing.
+	/// An unseen failure the agent moved on from still marks its tab, its
+	/// text gone with its record; progress failing after it changes nothing.
 	#[test]
 	fn an_unseen_failure_outlives_its_record() {
 		let mut shell = Shell::new();
 		shell.play(&report("state=error", "Rate limited"));
 		shell.play(&report("state=working", "Trying again"));
-		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), Some(words("Failed"))));
+		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), None));
 		shell.play("\x1b]133;A\x07$ ");
 		shell.run("\x1b]9;4;2\x07", 1, false);
-		assert_eq!(shell.line(), Some(words("Failed")));
+		assert_eq!((shell.mark(), shell.line()), (Some(Mark::Failed), None));
 		shell.s.clear_alert(shell.pane);
 		shell.run("\x1b]9;4;2\x07", 1, false);
 		assert_eq!((shell.alert(), shell.line()), (Some(Alert::Failed), None));
@@ -796,7 +803,7 @@ mod tests {
 			[first, shell.line()]
 		};
 		assert_eq!(finished(&report("state=done", "4 files")), [Some(own("4 files")), None]);
-		assert_eq!(finished(&report("state=done", "")), [Some(words("Finished")), None]);
+		assert_eq!(finished(&report("state=done", "")), [None, None]);
 		assert_eq!(finished("done"), [None, None]);
 		assert_eq!(finished("\x1b]9;4;1;50\x07\x1b]9;4;0\x07"), [None, None]);
 	}
@@ -811,7 +818,7 @@ mod tests {
 			line(&s)
 		};
 		assert_eq!(finished("4 files changed", Alert::Finished), Some(own("4 files changed")));
-		assert_eq!(finished("", Alert::Finished), Some(words("Finished")));
+		assert_eq!(finished("", Alert::Finished), None);
 		assert_eq!(finished("4 files changed", Alert::Done(0)), None);
 	}
 

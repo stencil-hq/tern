@@ -75,14 +75,19 @@ view or carousel, even at the end. Turn it off in Settings › Terminal ›
 Scrolling › **Two-finger sidebar swipes**; three-finger gestures stay as
 they are.
 
+Each side tab shows its state at the end of its row, before the close button:
+a dot while a program works, a diamond when it waits on you, a triangle when it
+failed, a check when it finished and a ring when it rang the bell. A split tab
+shows the state that needs you most; hover the tab to see each block's.
+
 Settings › Appearance › Interface style has **Scroll over side tabs to switch
 tabs**, **Number side tabs across sessions** and **Show agent activity in
 tabs**: while an agent works, waits on you, has failed, or has finished and
 you haven't looked yet, its tab says under its name what the agent reports
 (its OSC 7501 status message). When it reports no text, the tab says the step
-over its chat's composer while it works, as with omp, or else its state. In a
-split tab, the block that needs you most speaks for the tab. Side tabs and the
-Rail layout show it.
+over its chat's composer while it works, as with omp, or whether it needs
+approval, an answer or a sign-in. In a split tab, the block that needs you most
+speaks for the tab. Side tabs and the Rail layout show it.
 
 The button at the end of the filter groups the side tabs by session, git
 remote, directory or status, as do Settings › Appearance › **Group side

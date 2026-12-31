@@ -822,8 +822,8 @@ pub struct Settings {
 	pub global_tab_numbers:      bool,
 	/// A tab says, under its name, what its agent does: the program status
 	/// message (OSC 7501 `msg`) of its most pressing pane, the step over its
-	/// chat's composer while it works without one, else that state in words,
-	/// while it works, waits on you, failed or finished unseen (Settings ›
+	/// chat's composer while it works without one, else what it waits on you
+	/// for, while it works, waits on you, failed or finished unseen (Settings ›
 	/// Appearance › Show agent activity in tabs). Side tabs and the Rail
 	/// layout's tabs show it: `view::tabrow::Line`.
 	pub tab_activity:            bool,

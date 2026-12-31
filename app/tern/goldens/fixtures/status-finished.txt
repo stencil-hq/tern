@@ -1,0 +1,1 @@
+\e]2;📚 DOCS: Update the install guide\a\e]7501;state=done:app=omp\aUpdated the install guide\e[?25h

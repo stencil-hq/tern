@@ -294,6 +294,10 @@
 				inset 0 0 0 1.5px var(--st),
 				0 0.5px 1.5px rgb(0 0 0 / 25%);
 		}
+		/* the vertical list shows it in a column instead (.tn-st, below) */
+		.tn-vt &::after {
+			display: none;
+		}
 	}
 	/* a text tab's monochrome face, and the tab card's, wears the same badge on
    its corner, rimmed in the page's color so it reads against the glyph (a
@@ -353,8 +357,9 @@
 		animation: none;
 	}
 }
-/* a state in words beside its badge's shape (the session switcher):
-   `.tn-st[data-st]` holds a `.tn-sh` shape and the words, in the state's ink */
+/* a state as its badge's shape, with its words (the session switcher) or alone
+   (the vertical list's state column, tabrow.rs): `.tn-st[data-st]` holds a
+   `.tn-sh` shape and any words, in the state's ink */
 @scope (.tn-st) {
 	:scope:where([data-st]) {
 		--sh: var(--accent);
@@ -373,6 +378,9 @@
 		}
 		&[data-st='failed'] {
 			--sh: var(--bad);
+		}
+		&[data-st='done'] {
+			--sh: var(--ok);
 		}
 	}
 	.tn-sh {
@@ -401,5 +409,30 @@
 	:scope[data-st='bell'] > .tn-sh {
 		background: transparent;
 		box-shadow: inset 0 0 0 1.5px var(--sh);
+	}
+	:scope[data-st='done'] > .tn-sh {
+		width: 12px;
+		height: 12px;
+		border-radius: 0;
+		clip-path: polygon(0 54%, 19% 35%, 37% 53%, 81% 9%, 100% 28%, 37% 91%);
+	}
+	/* the column's shape changes in place: one arriving grows in, one at work
+	   breathes on the beat of its title's shimmer (tabs.css tnTabShimmer) */
+	.tn-vt :scope > .tn-sh {
+		opacity: 0;
+		scale: 0.6;
+	}
+	.tn-vt :scope[data-st] > .tn-sh {
+		opacity: 1;
+		scale: 1;
+		transition:
+			opacity 0.18s var(--out),
+			scale 0.18s var(--out);
+	}
+	.tn-vt :scope[data-st='working']:not([data-still]) > .tn-sh {
+		animation: tnStLive 2.4s ease-in-out infinite;
+	}
+	html.inactive .tn-vt :scope[data-st='working']:not([data-still]) > .tn-sh {
+		animation: none;
 	}
 }
