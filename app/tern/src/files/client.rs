@@ -273,6 +273,9 @@ pub enum FileEvent {
 		/// Why.
 		reason: String,
 	},
+	/// A document's last [`Files::revert`] left its text as it is
+	/// ([`Revert::Kept`]).
+	Kept,
 	/// `doc`'s stored versions in its repository (`None`: none); `staged`
 	/// answers this window's [`Files::stage`].
 	Git {
@@ -565,8 +568,8 @@ enum Held {
 		/// Create missing parent directories.
 		create_dirs: bool,
 	},
-	/// Revert.
-	Revert,
+	/// Revert, by its id.
+	Revert(u64),
 	/// Reopen in an encoding.
 	Reopen(String),
 	/// Let go of the buffer (after the window's last changes reached it).
@@ -642,6 +645,19 @@ struct Lost {
 	given:   bool,
 }
 
+/// Where a document's last [`Files::revert`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Revert {
+	/// Its hub has not answered.
+	Asked,
+	/// The disk's text went in since it was asked, for this window or for
+	/// another; what was typed after that is on top.
+	Taken,
+	/// The text stayed as it was: it was changed before its hub had read the
+	/// file, or the file is gone or cannot be read.
+	Kept,
+}
+
 /// One open document's sync state.
 struct Doc {
 	/// Its host.
@@ -685,6 +701,8 @@ struct Doc {
 	resuming:      Option<u64>,
 	/// The hub refused its changes.
 	refused:       bool,
+	/// Its last revert's id and where it stands ([`Files::reverted`]).
+	revert:        Option<(u64, Revert)>,
 }
 
 /// The window's file contents on every host (see the [module docs](self)).
@@ -874,6 +892,7 @@ impl Files {
 			settling: false,
 			resuming: None,
 			refused: false,
+			revert: None,
 		});
 		self.tickets.insert(doc, Ticket::Open);
 		self.ask(file.host, doc, Request::Open { id: doc, path, create });
@@ -1543,9 +1562,19 @@ impl Files {
 	}
 
 	/// Drops `doc`'s unsaved changes: its text becomes the disk's (as an
-	/// [`FileEvent::Edited`] from [`Origin::Disk`]).
+	/// [`FileEvent::Edited`] from [`Origin::Disk`]), unless it is changed
+	/// before its hub has read the file ([`Self::reverted`]).
 	pub fn revert(&mut self, doc: u64) {
-		self.hold(doc, Held::Revert);
+		let id = self.ticket();
+		if let Some(d) = self.docs.get_mut(&doc) {
+			d.revert = Some((id, Revert::Asked));
+		}
+		self.hold(doc, Held::Revert(id));
+	}
+
+	/// Where `doc`'s last [`Self::revert`] stands (`None`: none was asked).
+	pub fn reverted(&self, doc: u64) -> Option<Revert> {
+		Some(self.docs.get(&doc)?.revert?.1)
 	}
 
 	/// Reads `doc`'s file again in `encoding` (an `encoding_rs` label),
@@ -1723,7 +1752,7 @@ impl Files {
 				Held::Save { to, over, create_dirs } => {
 					Request::Save { handle, version: d.sync.version(), to, over, create_dirs }
 				},
-				Held::Revert => Request::Revert { handle },
+				Held::Revert(id) => Request::Revert { handle, id },
 				Held::Reopen(encoding) => Request::Reopen { handle, encoding },
 				Held::Close => Request::Close { handle, replica: d.replica, unseen },
 			});
@@ -1859,6 +1888,7 @@ impl Files {
 				Reply::Git { .. } => "git",
 				Reply::Resumed { .. } => "resumed",
 				Reply::Moved { .. } => "moved",
+				Reply::Kept { .. } => "kept",
 				Reply::Found { .. } => "found",
 				Reply::LspResponse { .. } => "lsp_response",
 				Reply::LspDiagnostics { .. } => "lsp_diagnostics",
@@ -2130,6 +2160,12 @@ impl Files {
 					DiskChange::Reloaded => {
 						d.clean = Some(version);
 						d.base = disk;
+						// One not sent yet still drops what is typed until then.
+						if let Some((_, revert)) = &mut d.revert
+							&& !d.held.iter().any(|h| matches!(h, Held::Revert(_)))
+						{
+							*revert = Revert::Taken;
+						}
 					},
 					DiskChange::Modified | DiskChange::Deleted | DiskChange::Binary => {
 						d.checkpoint = None;
@@ -2149,6 +2185,18 @@ impl Files {
 				self
 					.events
 					.push(FileEvent::Changed { doc, disk, kind, clean });
+			},
+			Reply::Kept { handle, id } => {
+				if let Some(doc) = self.doc_of(host, handle) {
+					let d = self.docs.get_mut(&doc).expect("handles name documents");
+					// Another window's revert may have put the disk's text in
+					// first: then it is that text which stayed. One asked since
+					// is still to be answered.
+					if d.revert == Some((id, Revert::Asked)) {
+						d.revert = Some((id, Revert::Kept));
+						self.events.push(FileEvent::Kept);
+					}
+				}
 			},
 			Reply::Refused { handle, reason } => {
 				let Some(doc) = self.doc_of(host, handle) else {
@@ -2523,6 +2571,76 @@ mod tests {
 			}
 		}
 		assert_eq!(taken, ["bz", "cz"]);
+	}
+
+	/// A document of `files` holding "a" at version 1, as if `hub` had sent it
+	/// as handle 7.
+	fn loaded_from(files: &mut Files, hub: &Arc<Hub>) -> u64 {
+		files.in_process(LOCAL, hub);
+		let doc = files.open(&FileRef::local("/d/a.txt"), true);
+		let meta = Meta {
+			path:      String::from("/d/a.txt"),
+			text:      stencil_textbuf::encoding::Meta::default(),
+			lossy:     false,
+			read_only: false,
+			clean:     true,
+			restored:  false,
+			disk:      None,
+		};
+		files.reply(LOCAL, Reply::Meta { id: doc, handle: 7, replica: 9, meta, version: 1, size: 1 });
+		files.reply(LOCAL, Reply::Chunk {
+			handle:  7,
+			offset:  0,
+			text:    Rope::from("a"),
+			done:    1,
+			last:    true,
+			replica: 9,
+		});
+		doc
+	}
+
+	/// The disk's text went into handle 7.
+	const fn reloaded(version: u64) -> Reply {
+		Reply::Changed { handle: 7, version, disk: None, kind: DiskChange::Reloaded }
+	}
+
+	/// Two reverts under way at once, the first of which left the text as it
+	/// is: only the last one's answer counts.
+	#[test]
+	fn a_revert_is_not_answered_by_the_one_before_it() {
+		let hub = Arc::new(Hub::start(None).expect("hub"));
+		let mut files = Files::new();
+		let doc = loaded_from(&mut files, &hub);
+		let mut revert = || {
+			files.revert(doc);
+			files.docs[&doc].revert.expect("asked").0
+		};
+		let (first, second) = (revert(), revert());
+		files.reply(LOCAL, Reply::Kept { handle: 7, id: first });
+		assert_eq!(files.reverted(doc), Some(Revert::Asked));
+		files.reply(LOCAL, reloaded(2));
+		assert_eq!(files.reverted(doc), Some(Revert::Taken));
+		files.reply(LOCAL, Reply::Kept { handle: 7, id: second });
+		assert_eq!(files.reverted(doc), Some(Revert::Taken), "the disk's text stayed");
+	}
+
+	/// Another window's revert lands while this one's waits for a change to be
+	/// acknowledged: what goes in on top now would still be dropped by it.
+	#[test]
+	fn a_revert_not_sent_yet_is_not_answered_by_another_windows() {
+		let hub = Arc::new(Hub::start(None).expect("hub"));
+		let mut files = Files::new();
+		let doc = loaded_from(&mut files, &hub);
+		files.edit(doc, &ChangeSet::insert(1, 1, "b"));
+		files.revert(doc);
+		files.reply(LOCAL, reloaded(1));
+		assert_eq!(files.reverted(doc), Some(Revert::Asked));
+
+		let seq = files.docs[&doc].sync.inflight_seq().expect("in flight");
+		let changes = ChangeSet::insert(1, 1, "b");
+		files.reply(LOCAL, Reply::Edited { handle: 7, version: 2, origin: 9, seq, changes });
+		files.reply(LOCAL, reloaded(3));
+		assert_eq!(files.reverted(doc), Some(Revert::Taken));
 	}
 
 	/// A hub too old to follow a rename (level 101) hears nothing of it, told

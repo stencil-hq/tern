@@ -42,6 +42,7 @@ pub(super) fn state_of(doc: &Doc, client: &client::Files) -> DocState {
 		text:      text.as_ref().map(|t| t.text.clone()),
 		disk_seq:  doc.disk_seq,
 		clean:     !client.dirty(doc.id),
+		revert:    client.reverted(doc.id),
 		missing:   doc.text.is_some() && doc.disk.is_none(),
 		read_only: doc.read_only.clone(),
 		lossy:     text.as_ref().is_some_and(|t| t.meta.lossy),
@@ -95,6 +96,7 @@ pub fn document(app: &Tern, h: DocHandle) -> Option<DocState> {
 			version:   0,
 			disk_seq:  0,
 			clean:     true,
+			revert:    None,
 			missing:   false,
 			read_only: None,
 			lossy:     false,
@@ -176,7 +178,7 @@ pub fn document_save_state(app: &Tern, h: DocHandle) -> SaveState {
 
 /// Drops the unsaved changes of handle `h`'s document (every window's):
 /// its text becomes the disk's, as a change from the disk
-/// ([`DocState::disk_seq`]).
+/// ([`DocState::disk_seq`]), or stays ([`DocState::revert`]).
 pub fn revert_document(app: &mut Tern, h: DocHandle) {
 	if let Some(b) = app.files.bound_mut(h) {
 		b.text = None;

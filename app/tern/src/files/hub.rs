@@ -2018,13 +2018,20 @@ impl State {
 			Msg::Checked { handle, version, path, kind, check } => {
 				if let Some(entry) = self.files.get_mut(&handle) {
 					if entry.path == path {
+						let goes = entry.version() == version
+							&& matches!(check, Check::Reload { .. } | Check::Binary);
+						if let CheckKind::Revert(_, Some((conn, id))) = kind
+							&& !goes
+						{
+							self.send(conn, Reply::Kept { handle, id });
+						}
 						self.checked(handle, version, check);
 					} else {
 						// Of the path it had before: only what a window asked for
 						// is looked at again.
 						entry.checking = false;
 						let recheck = std::mem::take(&mut entry.recheck);
-						if matches!(kind, CheckKind::Revert(_)) {
+						if matches!(kind, CheckKind::Revert(..)) {
 							self.check(handle, kind);
 						} else if recheck {
 							self.check(handle, CheckKind::Watch);
@@ -2249,9 +2256,9 @@ impl State {
 					self.start_save(handle, save);
 				}
 			},
-			Request::Revert { handle } => {
+			Request::Revert { handle, id } => {
 				if self.may_edit(conn, handle) {
-					self.check(handle, CheckKind::Revert(None));
+					self.check(handle, CheckKind::Revert(None, Some((conn, id))));
 				}
 			},
 			Request::Reopen { handle, encoding } => {
@@ -2259,7 +2266,7 @@ impl State {
 					return;
 				}
 				match Encoding::for_label(encoding.as_bytes()) {
-					Some(encoding) => self.check(handle, CheckKind::Revert(Some(encoding))),
+					Some(encoding) => self.check(handle, CheckKind::Revert(Some(encoding), None)),
 					None => sink.send(Reply::Refused {
 						handle,
 						reason: stencil_i18n::tr!(
@@ -4708,8 +4715,9 @@ enum CheckKind {
 	/// A journal was restored: is its text on disk already?
 	Restore,
 	/// Revert (or reopen in this encoding): follow the file whatever the
-	/// buffer holds.
-	Revert(Option<&'static Encoding>),
+	/// buffer holds. The connection to tell when the text stays instead, and
+	/// its id for the revert.
+	Revert(Option<&'static Encoding>, Option<(u64, u64)>),
 }
 
 /// A comparison to run on a worker.
@@ -4740,7 +4748,7 @@ impl CheckJob {
 			Err(e) => return Check::Failed(e.into()),
 		};
 		match self.kind {
-			CheckKind::Revert(encoding) => self.reload(encoding.unwrap_or(self.text.encoding)),
+			CheckKind::Revert(encoding, _) => self.reload(encoding.unwrap_or(self.text.encoding)),
 			CheckKind::Restore => {
 				let (stat, hash) = match disk::hash(&self.path) {
 					Ok(value) => value,

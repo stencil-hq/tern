@@ -607,6 +607,12 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			}
 			true
 		},
+		FileEvent::Kept => {
+			// Whoever waits for the disk's text may have had its turn before
+			// this was heard.
+			app.service_wake(Capability::Files).wake();
+			false
+		},
 		FileEvent::Refused { doc, reason } => {
 			let Some(d) = app.files.doc_mut(doc) else {
 				return false;

@@ -555,6 +555,9 @@ pub struct DocState {
 	pub disk_seq:  u64,
 	/// The text matches the disk.
 	pub clean:     bool,
+	/// Where the last [`revert_document`] stands (`None`: none was asked of
+	/// this document; one whose file turned binary is opened anew).
+	pub revert:    Option<client::Revert>,
 	/// The file does not exist (yet, or any more): a save creates it.
 	pub missing:   bool,
 	/// Why changes are refused.

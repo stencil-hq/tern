@@ -422,6 +422,8 @@ pub enum Request {
 	Revert {
 		/// The file.
 		handle: u64,
+		/// The window's id for it, for [`Reply::Kept`].
+		id:     u64,
 	},
 	/// Read `handle`'s file again in another encoding (a label
 	/// `encoding_rs` knows), dropping unsaved changes.
@@ -731,6 +733,15 @@ pub enum Reply {
 		/// The request.
 		id: u64,
 	},
+	/// This window's [`Request::Revert`] did not take the disk's text
+	/// (`handle` was changed meanwhile, its file is gone or cannot be read):
+	/// its text stays.
+	Kept {
+		/// The file.
+		handle: u64,
+		/// The revert's id.
+		id:     u64,
+	},
 	/// `handle`'s stored versions in its repository (first read, or the
 	/// index or `HEAD` changed them); `None`: it is in no repository, is
 	/// untracked or too large.
@@ -872,7 +883,7 @@ impl From<&Request> for pb::Request {
 				over:        *over,
 				create_dirs: *create_dirs,
 			}),
-			Request::Revert { handle } => Kind::Revert(w::Revert { handle: *handle }),
+			Request::Revert { handle, id } => Kind::Revert(w::Revert { handle: *handle, id: *id }),
 			Request::Reopen { handle, encoding } => {
 				Kind::Reopen(w::Reopen { handle: *handle, encoding: encoding.clone() })
 			},
@@ -989,7 +1000,7 @@ impl TryFrom<pb::Request> for Request {
 				over:        m.over,
 				create_dirs: m.create_dirs,
 			},
-			Kind::Revert(m) => Self::Revert { handle: m.handle },
+			Kind::Revert(m) => Self::Revert { handle: m.handle, id: m.id },
 			Kind::Reopen(m) => Self::Reopen { handle: m.handle, encoding: m.encoding },
 			Kind::Close(m) => Self::Close { handle: m.handle, replica: m.replica, unseen: m.unseen },
 			Kind::Stat(m) => Self::Stat { id: m.id, path: m.path },
@@ -1122,6 +1133,7 @@ impl From<&Reply> for pb::Reply {
 				Kind::Resumed(w::Resumed { id: *id, handle: *handle, version: *version })
 			},
 			Reply::Moved { id } => Kind::Moved(w::Moved { id: *id }),
+			Reply::Kept { handle, id } => Kind::Kept(w::Kept { handle: *handle, id: *id }),
 			Reply::Git { handle, bases, staged } => {
 				let (staged, why) = match staged {
 					None => (w::Staged::None, String::new()),
@@ -1267,6 +1279,7 @@ impl TryFrom<pb::Reply> for Reply {
 			},
 			Kind::Resumed(m) => Self::Resumed { id: m.id, handle: m.handle, version: m.version },
 			Kind::Moved(m) => Self::Moved { id: m.id },
+			Kind::Kept(m) => Self::Kept { handle: m.handle, id: m.id },
 			Kind::Git(m) => Self::Git {
 				handle: m.handle,
 				bases:  m.bases.map(GitBases::from),
@@ -1841,7 +1854,7 @@ mod tests {
 				over:        None,
 				create_dirs: false,
 			},
-			Request::Revert { handle: 15 },
+			Request::Revert { handle: 15, id: 33 },
 			Request::Reopen { handle: 16, encoding: String::from("windows-1252") },
 			Request::Close { handle: 17, replica: 35, unseen: true },
 			Request::Stat { id: 18, path: String::from("/d") },
@@ -1997,6 +2010,7 @@ mod tests {
 			Reply::Resumed { id: 26, handle: 27, version: 28 },
 			Reply::Git { handle: 29, bases: None, staged: None },
 			Reply::Moved { id: 32 },
+			Reply::Kept { handle: 33, id: 34 },
 			Reply::Git {
 				handle: 30,
 				bases:  Some(GitBases {

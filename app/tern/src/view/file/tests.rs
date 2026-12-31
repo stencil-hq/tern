@@ -1790,6 +1790,362 @@ fn another_windows_save_moves_the_disk_sequence() {
 	assert_eq!(document_save_state(&app, h), SaveState::Idle);
 }
 
+/// [`until`] with only what a service woke run, as in a window: the
+/// notebooks' and boards' part too.
+#[cfg(desktop)]
+fn until_polled(app: &mut Tern, what: &str, mut done: impl FnMut(&mut Tern) -> bool) {
+	let deadline = Instant::now() + Duration::from_secs(10);
+	while !done(app) {
+		assert!(Instant::now() < deadline, "gave up waiting for {what}");
+		app.deliver_services();
+		thread::sleep(Duration::from_millis(5));
+	}
+}
+
+/// Stops the thread of `hub` that answers `request` as it does so: the first
+/// of these hears that it did, and dropping the second lets it go on.
+#[cfg(desktop)]
+fn stop_at(
+	hub: &crate::files::hub::Hub,
+	request: wire::Request,
+) -> (flume::Receiver<()>, flume::Sender<()>) {
+	use crate::files::hub::{Access, Sink};
+
+	let (release, released) = flume::bounded::<()>(0);
+	let (reached, stopped) = flume::bounded(1);
+	let conn = hub.attach(
+		Access::View,
+		Sink::Values(Arc::new(move |_| {
+			reached.send(()).ok();
+			released.recv().ok();
+		})),
+	);
+	hub.request(conn, request);
+	(stopped, release)
+}
+
+/// Holds `hub`'s thread until what this returns is dropped: what windows ask
+/// meanwhile queues ahead of anything its workers find for them.
+#[cfg(desktop)]
+fn hold(hub: &crate::files::hub::Hub) -> flume::Sender<()> {
+	// Refused from the hub's own thread.
+	let request = wire::Request::Reopen { handle: 0, encoding: String::new() };
+	let (held, release) = stop_at(hub, request);
+	held.recv().expect("the hub's thread");
+	release
+}
+
+/// [`stop_at`] for the disk worker of `hub` that gets to this, after all the
+/// work given to them before.
+#[cfg(desktop)]
+fn occupy(hub: &crate::files::hub::Hub) -> (flume::Receiver<()>, flume::Sender<()>) {
+	stop_at(hub, wire::Request::Stat { id: 0, path: String::from("/") })
+}
+
+/// What happens to a file before its hub has read it for a revert.
+#[cfg(desktop)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meanwhile {
+	/// Nothing.
+	Nothing,
+	/// Another window types into it.
+	Typed,
+	/// It is removed.
+	Removed,
+	/// Another program leaves binary content there.
+	Binary,
+	/// Another window's revert takes the disk's text first; then that window
+	/// may type.
+	Reverted {
+		/// It does, before the board looks.
+		typed: bool,
+	},
+	/// This window had asked for a revert before, and another window typed and
+	/// took it back after that: the hub answers it first, with the text kept.
+	Reverting,
+}
+
+/// Reloads a notebook holding another window's unsaved change: it ends up
+/// showing `shown`, or the error card (`None`).
+#[cfg(desktop)]
+fn reload_notebook(meanwhile: Meanwhile, shown: Option<&str>) {
+	use crate::view::{
+		keymap::NotebookChord,
+		notebook::{self, NotebookView, Phase},
+	};
+
+	const TEXT: &str = r#"{"cells":[{"cell_type":"markdown","metadata":{},"source":["base"]}],"metadata":{},"nbformat":4,"nbformat_minor":4}"#;
+	let source = |app: &Tern, id| {
+		let view = app.stage.registered::<NotebookView>(id)?;
+		matches!(view.phase, Phase::Ready)
+			.then(|| view.model.as_ref().expect("cells").cells[0].source())
+	};
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	let file = file_in(dir.path(), "a.ipynb", TEXT);
+	let id = open(&mut app, Open::new(file.clone(), Where::Tab)).expect("a block");
+	until_polled(&mut app, "the notebook", |app| source(app, id).is_some());
+	let h = open_document(&mut app, id, &file, false);
+
+	let mut other = client::Files::new();
+	other.in_process(LOCAL, &hub);
+	let doc = other.open(&file, false);
+	hear(&mut other, "the other window's load", |e| matches!(e, FileEvent::Loaded { .. }));
+	let at = TEXT.find("base").expect("its source");
+	other.edit(doc, &ChangeSet::insert(TEXT.len(), at, "later "));
+	hear(&mut other, "its change", |e| matches!(e, FileEvent::Edited { ack: true, .. }));
+	until_polled(&mut app, "its change here", |app| document(app, h).is_some_and(|s| !s.clean));
+
+	let held = hold(&hub);
+	match meanwhile {
+		Meanwhile::Removed => std::fs::remove_file(&file.path).expect("remove"),
+		Meanwhile::Binary => std::fs::write(&file.path, BINARY).expect("outside write"),
+		_ => {},
+	}
+	notebook::run_chord(&mut app, NotebookChord::Reload);
+	assert!(source(&app, id).is_none(), "loading");
+	if meanwhile == Meanwhile::Typed {
+		other.edit(doc, &ChangeSet::insert(TEXT.len() + 6, at, "new "));
+	}
+	drop(held);
+	until_polled(&mut app, "the reload", |app| {
+		app.stage
+			.registered::<NotebookView>(id)
+			.is_some_and(|view| view.phase != Phase::Loading)
+	});
+	assert_eq!(source(&app, id).as_deref(), shown);
+	assert_eq!(text_of(&app, h), shown.map(|shown| TEXT.replace("base", shown)));
+	if shown.is_some() {
+		let clean = document(&app, h).expect("open").clean;
+		assert_eq!(clean, meanwhile == Meanwhile::Nothing);
+	}
+}
+
+/// What no hub opens as text.
+#[cfg(desktop)]
+const BINARY: &[u8] = b"\0\x01\x02\x03\0\xff\xfe\0binary";
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_drops_another_windows_unsaved_change() {
+	reload_notebook(Meanwhile::Nothing, Some("base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_keeps_what_another_window_types_meanwhile() {
+	reload_notebook(Meanwhile::Typed, Some("new later base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_of_a_removed_file_keeps_the_text() {
+	reload_notebook(Meanwhile::Removed, Some("later base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_of_a_file_turned_binary_shows_the_error_card() {
+	reload_notebook(Meanwhile::Binary, None);
+}
+
+/// A board merges its change into a file changed on disk. The buffer keeping
+/// its text calls that off: every change stays unsaved, and the board says
+/// the file changed.
+#[cfg(desktop)]
+fn merge_board(meanwhile: Meanwhile) {
+	use serde_json::json;
+
+	use crate::view::board::api;
+
+	const TEXT: &str = "## Todo\n- [ ] A\n\n## Done\n";
+	const THEIRS: &str = "## Todo\n- [ ] A, theirs\n\n## Done\n";
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	let file = file_in(dir.path(), "TODO.md", TEXT);
+	let id = app
+		.session
+		.new_board(LOCAL, file.path.clone(), Where::Tab)
+		.expect("a block");
+	until_polled(&mut app, "the board", |app| api::live(app, id, "read", &json!({})).is_ok());
+	let h = open_document(&mut app, id, &file, false);
+	let mut other = client::Files::new();
+	other.in_process(LOCAL, &hub);
+	let doc = other.open(&file, false);
+	hear(&mut other, "the other window's load", |e| matches!(e, FileEvent::Loaded { .. }));
+
+	// The board's change reaches the hub before it sees the file changed.
+	let held = hold(&hub);
+	api::live(&mut app, id, "add", &json!({"lane": "Done", "text": "Mine"})).expect("a card");
+	std::fs::write(&file.path, THEIRS).expect("outside write");
+	drop(held);
+	hear(&mut other, "the board's change", |e| matches!(e, FileEvent::Edited { .. }));
+	until(&mut app, "the conflict", |app| {
+		matches!(document_save_state(app, h), SaveState::Changed(_))
+			&& app
+				.files
+				.doc_of_handle(h)
+				.is_some_and(|d| d.bar == Bar::Conflict)
+	});
+	let mine = text_of(&app, h).expect("text");
+	assert!(mine.contains("Mine"));
+
+	let busy = (meanwhile == Meanwhile::Reverting).then(|| {
+		// All the disk workers the hub has.
+		let workers = [(); 4].map(|()| occupy(&hub));
+		for (occupied, _) in &workers {
+			occupied.recv().expect("a worker");
+		}
+		revert_document(&mut app, h);
+		let len = mine.len();
+		for changes in [ChangeSet::insert(len, len, "x"), ChangeSet::delete(len + 1, len..len + 1)] {
+			other.edit(doc, &changes);
+			hear(&mut other, "its change", |e| matches!(e, FileEvent::Edited { ack: true, .. }));
+		}
+		(workers, occupy(&hub))
+	});
+	let held = hold(&hub);
+	if let Meanwhile::Reverted { .. } = meanwhile {
+		// More than the hub has disk workers: one of these is read before the
+		// board's.
+		for _ in 0..8 {
+			other.revert(doc);
+		}
+	}
+	app.poll();
+	assert_eq!(api::saved(&app, id), None, "merging");
+	match meanwhile {
+		Meanwhile::Typed => {
+			other.edit(doc, &ChangeSet::insert(mine.len(), mine.len(), "- [ ] Later\n"));
+		},
+		Meanwhile::Removed => std::fs::remove_file(&file.path).expect("remove"),
+		Meanwhile::Binary => std::fs::write(&file.path, BINARY).expect("outside write"),
+		Meanwhile::Nothing | Meanwhile::Reverted { .. } | Meanwhile::Reverting => {},
+	}
+	drop(held);
+	if let Some(([(_, first), _others @ ..], (occupied, _next))) = busy {
+		// One worker reads the file for the first revert, then stops short of
+		// the board's.
+		drop(first);
+		occupied.recv().expect("the worker");
+		drop(hold(&hub));
+		// The board looks once more after the answer is heard.
+		app.poll();
+		app.poll();
+		assert_eq!(api::saved(&app, id), None, "still merging");
+	}
+	if let Meanwhile::Reverted { typed } = meanwhile {
+		until(&mut app, "the other window's revert", |app| {
+			document(app, h).is_some_and(|s| s.clean) && text_of(app, h).as_deref() == Some(THEIRS)
+		});
+		hear(&mut other, "its revert", |e| {
+			matches!(e, FileEvent::Edited { origin: client::Origin::Disk, .. })
+		});
+		// Time for the board's own: it hears of both at once.
+		for _ in 0..8 {
+			other.stat(&file);
+			hear(&mut other, "a worker", |e| matches!(e, FileEvent::Stat { .. }));
+		}
+		drop(hold(&hub));
+		if typed {
+			let end = THEIRS.len();
+			other.edit(doc, &ChangeSet::insert(end, end, "- [ ] Later\n"));
+			until(&mut app, "the typing", |app| {
+				text_of(app, h).is_some_and(|text| text.contains("Later"))
+			});
+		}
+		poll(&mut app);
+	}
+	until_polled(&mut app, "the merge", |app| api::saved(app, id).is_some());
+	let saved = api::saved(&app, id).expect("settled");
+	let read =
+		|app: &mut Tern| api::live(app, id, "read", &json!({})).map(|(board, _)| board.to_string());
+	let disk = || std::fs::read_to_string(&file.path).expect("read");
+	match meanwhile {
+		Meanwhile::Typed => {
+			assert!(saved.is_err());
+			assert_eq!(text_of(&app, h), Some(format!("{mine}- [ ] Later\n")));
+			assert_eq!(disk(), THEIRS);
+			let board = read(&mut app).expect("the board");
+			assert!(board.contains("Later"), "{board}");
+		},
+		Meanwhile::Removed => {
+			assert!(saved.is_err());
+			until_polled(&mut app, "the removal", |app| document(app, h).is_some_and(|s| s.missing));
+			app.render();
+			assert_eq!(text_of(&app, h), Some(mine));
+			let board = read(&mut app).expect("the board");
+			assert!(board.contains("Mine"), "{board}");
+			// The next change saves the kept cards too.
+			api::live(&mut app, id, "add", &json!({"lane": "Done", "text": "Next"})).expect("a card");
+			until_polled(&mut app, "the save", |app| api::saved(app, id).is_some());
+			assert_eq!(api::saved(&app, id), Some(Ok(())));
+			let disk = disk();
+			for card in ["- [ ] A\n", "Mine", "Next"] {
+				assert!(disk.contains(card), "{disk}");
+			}
+		},
+		Meanwhile::Binary => {
+			assert!(saved.is_err());
+			assert!(read(&mut app).is_err(), "no cards of a binary file");
+			assert_eq!(std::fs::read(&file.path).expect("read"), BINARY);
+		},
+		Meanwhile::Nothing | Meanwhile::Reverted { .. } | Meanwhile::Reverting => {
+			assert_eq!(saved, Ok(()));
+			let text = text_of(&app, h).expect("text");
+			assert!(text.contains("A, theirs") && text.contains("Mine"), "{text}");
+			let typed = meanwhile == Meanwhile::Reverted { typed: true };
+			assert_eq!(text.contains("Later"), typed, "{text}");
+			assert_eq!(disk(), text);
+		},
+	}
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_board_merges_its_change_into_a_file_changed_on_disk() {
+	merge_board(Meanwhile::Nothing);
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_board_merge_ends_when_another_window_types_meanwhile() {
+	merge_board(Meanwhile::Typed);
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_board_merge_ended_by_the_files_removal_keeps_the_cards() {
+	merge_board(Meanwhile::Removed);
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_board_merge_ends_when_the_file_turns_binary() {
+	merge_board(Meanwhile::Binary);
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_board_merges_its_change_after_another_windows_revert() {
+	merge_board(Meanwhile::Reverted { typed: false });
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_board_merges_its_change_into_what_is_typed_after_the_revert() {
+	merge_board(Meanwhile::Reverted { typed: true });
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_board_merge_goes_on_when_an_earlier_revert_kept_the_text() {
+	merge_board(Meanwhile::Reverting);
+}
+
 /// A hub that lost its buffers (a restart) reopens each file: the bar
 /// shows only where the window's unsaved text and the disk both changed.
 #[test]

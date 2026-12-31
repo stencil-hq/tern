@@ -26,7 +26,7 @@ use stencil_window::system::FileFilter;
 
 use super::model::{BoardModel, Phase};
 use crate::{
-	files::{diff::line_changes, wire},
+	files::{client::Revert, diff::line_changes, wire},
 	session::{Pane, Toast, file::Where, hosts},
 	view::{
 		Tern,
@@ -146,9 +146,9 @@ fn fail(view: &mut BoardModel, reason: String) -> bool {
 
 /// Brings block `id`'s board up to its document: a file the hub can't open
 /// as text shows the Failed card; text another writer changed, or a file
-/// removed from disk (the template), replaces the board and starts a new
-/// history, once an inline edit under way ends. Whether the board
-/// changed.
+/// removed from disk (the template, unless the text has unsaved changes),
+/// replaces the board and starts a new history, once an inline edit under
+/// way ends. Whether the board changed.
 pub(super) fn follow(app: &mut Tern, id: u64) -> bool {
 	let Some(h) = handle(app, id) else {
 		return false;
@@ -177,7 +177,7 @@ pub(super) fn follow(app: &mut Tern, id: u64) -> bool {
 		return fail(view, tr!("blocks.board.holds_binary_content").into_owned());
 	};
 	let ready = view.phase == Phase::Ready;
-	let deleted = ready && state.missing && !view.missing;
+	let deleted = ready && state.missing && !view.missing && state.clean;
 	if ready && state.version == view.seen && !deleted {
 		if view.missing != state.missing {
 			view.missing = state.missing;
@@ -468,9 +468,12 @@ pub(super) fn settle(app: &mut Tern, id: u64) -> bool {
 	}
 }
 
-/// The conflict merge [`settle`] started, once the disk's text arrived (the
-/// reverted buffer is clean): the board's change, rebased over it, goes in
-/// and saves, and the result shows in a new history. Whether it ran.
+/// The conflict merge [`settle`] started, once the disk's text arrived: the
+/// board's change, rebased over it, goes in and saves, and the result shows
+/// in a new history. Whether it ran. A buffer that kept its text instead has
+/// the board's change along with any other writer's: that shows. So does the
+/// Failed card for a file with no text to merge into any more. After either,
+/// [`settle`] tells how the save went.
 fn merge(app: &mut Tern, id: u64, h: DocHandle) -> bool {
 	let waits = app
 		.boards
@@ -481,12 +484,27 @@ fn merge(app: &mut Tern, id: u64, h: DocHandle) -> bool {
 	if !waits {
 		return false;
 	}
-	let Some(state) = file::document(app, h).filter(|s| s.load == Load::Ready && s.clean) else {
+	let Some(state) = file::document(app, h) else {
 		return false;
 	};
-	let Some(theirs) = state.text else {
+	if matches!(state.load, Load::Opening | Load::Loading { .. }) {
+		return false;
+	}
+	let theirs = state.text.filter(|_| state.load == Load::Ready);
+	let Some(theirs) = theirs.filter(|_| state.revert != Some(Revert::Kept)) else {
+		if let Some(view) = app.boards.models.get_mut(id)
+			&& let Some(u) = &mut view.unsaved
+		{
+			u.merging = None;
+			u.others = true;
+			view.settled = SaveState::Saving;
+		}
+		follow(app, id);
 		return false;
 	};
+	if state.revert == Some(Revert::Asked) && !state.clean {
+		return false;
+	}
 	let Some(u) = app
 		.boards
 		.models

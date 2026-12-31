@@ -30,7 +30,7 @@ use crate::{
 		client::Client,
 		notebook::{NotebookReply, NotebookRequest},
 	},
-	files::wire::EntryKind,
+	files::{client::Revert, wire::EntryKind},
 	notebook::checkpoint,
 	session::{
 		Pane,
@@ -60,7 +60,8 @@ pub struct File {
 	/// The document's `disk_seq` as last seen.
 	disk_seq:   u64,
 	/// An explicit reload reverted the document: it holds the disk's text
-	/// once `disk_seq` moves past this.
+	/// once `disk_seq` moves past this, unless the text stayed or the file
+	/// turned binary.
 	reverting:  Option<u64>,
 	/// The save in flight.
 	saving:     Option<Saving>,
@@ -258,7 +259,7 @@ pub fn load(app: &mut Tern, id: u64) -> bool {
 		return false;
 	}
 	if let Some(f) = file_mut(app, id) {
-		if f.reverting.is_some_and(|seq| seq == state.disk_seq) {
+		if f.reverting == Some(state.disk_seq) && state.revert == Some(Revert::Asked) {
 			return false;
 		}
 		f.reverting = None;

@@ -270,6 +270,8 @@ message Request {
   // Drop a file's unsaved changes: back to the disk's content.
   message Revert {
     uint64 handle = 1;
+    // The window's id for it, for `Reply.Kept`.
+    uint64 id = 2;
   }
   // Read a file again in another encoding, dropping unsaved changes.
   message Reopen {
@@ -563,6 +565,13 @@ message Reply {
   message Moved {
     uint64 id = 1;
   }
+  // This window's `Request.Revert` did not take the disk's text (the file was
+  // changed here meanwhile, is gone or cannot be read): its text stays.
+  message Kept {
+    uint64 handle = 1;
+    // The revert's id.
+    uint64 id = 2;
+  }
   // Whether this window's `Request.Stage` ran.
   enum Staged {
     // No staging was asked.
@@ -656,5 +665,6 @@ message Reply {
     Formatted formatted = 18;
     WorkspaceSymbols workspace_symbols = 19;
     Moved moved = 20;
+    Kept kept = 21;
   }
 }

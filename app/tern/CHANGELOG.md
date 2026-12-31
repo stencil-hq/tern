@@ -81,6 +81,8 @@ versions (`src/changelog.rs`).
 - Rendered Markdown could shake and refuse to scroll after opening at a change or jumping to a line; lists, and the + and drag grip at other text sizes, now line up
 - The Find box closes when you switch from a floating Markdown editor to another file in the Files sidebar
 - Notebooks whose first save failed or was cancelled could never finish saving to the same place, and choosing Reload when the file had changed on disk emptied them
+- Reloading a notebook, or saving a board whose file had changed on disk, could get stuck when the file was edited in another window, removed or replaced at that moment
+- A board with unsaved changes could lose its cards when its file was removed
 - PowerPoint slides show their layout or master background, tables have rows of the right height with their text, and charts saved with a fallback picture show it
 - AV1 videos in MP4 files could stop instead of looping or replaying; on Android, some H.264 videos did too, didn't play, or showed corrupted frames after seeking
 - In Settings, the sidebar highlight no longer blanks or jumps as the selection slides, and the title, search and version line stay put while the pages scroll
