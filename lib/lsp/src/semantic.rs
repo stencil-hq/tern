@@ -103,7 +103,9 @@ pub fn apply_edits(data: &mut Vec<u32>, edits: &mut [SemanticTokensEdit]) {
 	edits.sort_unstable_by_key(|e| std::cmp::Reverse(e.start));
 	for e in edits.iter_mut() {
 		let start = (e.start as usize).min(data.len());
-		let end = (start + e.delete_count as usize).min(data.len());
+		let end = start
+			.saturating_add(e.delete_count as usize)
+			.min(data.len());
 		data.splice(start..end, std::mem::take(&mut e.data));
 	}
 }
@@ -317,6 +319,28 @@ mod tests {
 		];
 		apply_edits(&mut data, &mut edits);
 		assert_eq!(data, [0, 0, 1, 7, 0, 0, 0, 3, 0, 0, 1, 2, 3, 5, 0]);
+	}
+
+	#[test]
+	fn oversized_delta_deletions_clamp_to_the_data_end() {
+		let mut data = vec![0, 1, 3, 0, 0];
+		// Adding the count to a nonzero start would wrap on 32-bit targets.
+		apply_edits(&mut data, &mut [SemanticTokensEdit {
+			start:        1,
+			delete_count: MAX,
+			data:         vec![],
+		}]);
+		assert_eq!(data, [0]);
+
+		for start in [1, MAX] {
+			let mut data = vec![0];
+			apply_edits(&mut data, &mut [SemanticTokensEdit {
+				start,
+				delete_count: MAX,
+				data: vec![1, 3, 0, 0],
+			}]);
+			assert_eq!(data, [0, 1, 3, 0, 0]);
+		}
 	}
 
 	#[test]

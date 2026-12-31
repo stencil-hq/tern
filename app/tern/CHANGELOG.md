@@ -205,6 +205,7 @@ versions (`src/changelog.rs`).
 - Changed words in git and pull request diffs showed as a row of small blocks, one per token, instead of one highlight
 - **Recorded changes** ignored Settings › Appearance › Edits and always opened unified; with Split it now opens side by side where that fits
 - Staging or unstaging part of a file could clear Git's record of unresolved conflicts in other files
+- On 32-bit systems, Tern could crash when a language server updated syntax highlighting in the editor
 - Git diffs of an image replaced by a symlink, and AI staging of untracked symlinks, no longer read the file the link leads to, which could be outside the repository
 - An ovnfs checkout's review opened from Files › Changes no longer closes when you click or scroll in that pane; a file clicked there shows in it
 - Files › Changes and the Git graph could miss uncommitted work when a repository had more than 16 ovnfs checkouts open
