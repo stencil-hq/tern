@@ -188,6 +188,7 @@ versions (`src/changelog.rs`).
 - Edit predictions could linger after Select All, a caret jump or typing over them on a phone, letting Tab insert text at the old spot, and could appear in unfocused editors or after being turned off in Settings
 - Edit predictions could take over Tab in a snippet or fail to appear after an IME or the Command Palette; they and inline AI could trigger from rendered Markdown's hidden source or include snippets from closed files
 - The cursor takes the color a program or shell sets for it, and keeps it when a window reattaches
+- Adjacent block characters and colored terminal backgrounds no longer show seams with MSAA on
 - Bold and light text in Chinese, Japanese, Korean and other scripts your font lacks no longer draws at regular weight
 - Terminal programs that listen for keys being let go, such as games, never heard it, nor repeats, bare Shift, Ctrl and Alt, or the keypad's own keys
 - Clicks and drags landed left of the pointer in terminal programs that read the mouse in pixels, and letting go of one of two held buttons could leave the other down

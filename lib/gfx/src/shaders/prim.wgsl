@@ -17,6 +17,18 @@ fn prim_exponent(pr: Prim) -> f32 {
 	return 2.0 + f32(pr.kind >> 16u) / 8192.0;
 }
 
+// Negative style is reserved for fills whose exact quad owns the coverage.
+fn rrect_exponent(pr: Prim) -> f32 {
+	return select(prim_exponent(pr), 0.0, pr.p1.w < 0.0);
+}
+
+fn prim_rrect_cov(p: vec2f, rect: vec4f, r0: vec4f, r1: vec4f, e: f32) -> f32 {
+	if e == 0.0 {
+		return 1.0;
+	}
+	return rrect_cov(p, rect, r0, r1, e);
+}
+
 fn quad_corner(v: u32) -> vec2f {
 	return vec2f(f32(v & 1u), f32(v >> 1u));
 }
@@ -59,7 +71,7 @@ fn vs_fill(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Fi
 	o.r1 = pr.r1;
 	o.color = pr.color;
 	o.clip = pr.clip;
-	o.e = prim_exponent(pr);
+	o.e = rrect_exponent(pr);
 	return o;
 }
 
@@ -164,8 +176,8 @@ fn border_pattern(p: vec2f, pr: Prim, ring: f32) -> f32 {
 // Fill (p0 == 0), uniform ring or per-side border (p0 = widths t r b l,
 // p1 = styles t r b l: 0 solid, 1 dashed, 2 dotted).
 fn shade_rrect(pr: Prim, p: vec2f) -> Shaded {
-	let e = prim_exponent(pr);
-	let outer = rrect_cov(p, pr.rect, pr.r0, pr.r1, e);
+	let e = rrect_exponent(pr);
+	let outer = prim_rrect_cov(p, pr.rect, pr.r0, pr.r1, e);
 	if outer <= 0.0 {
 		// The ink of a covered pixel, not INK_NONE (see `fs_prim`).
 		return shaded_fill(0.0);
@@ -1014,7 +1026,7 @@ fn fs_painted_path(in: VOut) -> @location(0) vec4f {
 fn fs_painted_fill(in: VOut) -> @location(0) vec4f {
 	let pr = prims.at[in.idx];
 	let clip = prim_clip(pr, in.p);
-	let outer = rrect_cov(in.p, pr.rect, pr.r0, pr.r1, prim_exponent(pr));
+	let outer = prim_rrect_cov(in.p, pr.rect, pr.r0, pr.r1, rrect_exponent(pr));
 	if outer <= 0.0 {
 		return vec4f(0.0);
 	}
@@ -1030,5 +1042,5 @@ fn fs_fill(in: FillOut) -> @location(0) vec4f {
 			discard;
 		}
 	}
-	return in.color * rrect_cov(in.p, in.rect, in.r0, in.r1, in.e) * clip;
+	return in.color * prim_rrect_cov(in.p, in.rect, in.r0, in.r1, in.e) * clip;
 }

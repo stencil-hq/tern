@@ -2447,7 +2447,7 @@ fn conpty_multi_row_block_spans_scrollback_and_keeps_tail_visible() {
 		.expect("mounted");
 }
 
-/// Two dark rows of 13 px text, drawn as a program prints on the second.
+/// A dark terminal strip of 13 px text, two rows by default.
 struct Strip {
 	doc:   Document,
 	grid:  Grid,
@@ -2465,6 +2465,10 @@ impl Strip {
 	/// On a display of `scale` device pixels per px; `None` without a GPU to
 	/// draw on.
 	fn new(scale: f32) -> Option<Self> {
+		Self::with_rows(scale, 2)
+	}
+
+	fn with_rows(scale: f32, rows: u16) -> Option<Self> {
 		let gpu = gfx::Gpu::new().ok()?;
 		<stencil_effects::Effects as stencil_ui::Plugin>::register();
 		<stencil_kit::Kit as stencil_ui::Plugin>::register();
@@ -2472,7 +2476,7 @@ impl Strip {
 		doc.add_compiled(&SHEET);
 		let pad = Self::PAD;
 		let w = f32::from(Self::COLS) * Self::CELL.w + 2.0 * pad;
-		let h = 2.0 * Self::CELL.h + 2.0 * pad;
+		let h = f32::from(rows) * Self::CELL.h + 2.0 * pad;
 		doc.set_viewport(w, h, scale);
 		let body = doc.body();
 		let mut grid = Grid::mount(&mut doc, body);
@@ -2485,7 +2489,7 @@ impl Strip {
 		doc.update(0.0);
 		grid.focus(&mut doc);
 		let inbox = stencil_term::Inbox::new();
-		let term = Terminal::remote(stencil_term::Screen::new(Self::COLS, 2), Silent, &inbox);
+		let term = Terminal::remote(stencil_term::Screen::new(Self::COLS, rows), Silent, &inbox);
 		let renderer = gfx::Renderer::new(&gpu);
 		Some(Self { doc, grid, inbox, term, gfx: (gpu, renderer) })
 	}
@@ -2599,6 +2603,54 @@ impl Strip {
 			}
 		}
 		out
+	}
+}
+
+#[test]
+fn msaa_keeps_block_characters_and_cell_backgrounds_seamless() {
+	let scale = 1.5;
+	let Some(mut strip) = Strip::with_rows(scale, 4) else {
+		return;
+	};
+	for (label, row) in
+		[("block characters", "\x1b[35m██████████"), ("backgrounds", "\x1b[45m          ")]
+	{
+		// Inset from the viewport clip so the fills own all four edges.
+		strip.feed(&format!("\x1bc\r\n {row}\x1b[0m\r\n {row}\x1b[0m\x1b[?25l"));
+		strip.grid.draw(&mut strip.doc, &mut strip.term);
+		strip.doc.update(0.0);
+		strip.grid.tick(&mut strip.doc, Some(&mut strip.term), true);
+		strip.doc.update(0.0);
+		let (gpu, renderer) = &mut strip.gfx;
+		let scene = strip.doc.scene(gpu, renderer).clone();
+		let mut draw = |msaa| {
+			renderer.set_options(gpu, &gfx::RenderOptions {
+				msaa,
+				antialias: true,
+				..Default::default()
+			});
+			assert_eq!(renderer.samples(), msaa);
+			renderer.render_to_image(
+				gpu,
+				&scene,
+				&mut strip.doc.fonts,
+				170,
+				150,
+				scale,
+				stencil_ui::color::Rgba::BLACK,
+			)
+		};
+		let (one, four) = (draw(1), draw(4));
+		let col = |col: f32| ((Strip::PAD + col * Strip::CELL.w) * scale).round() as u32;
+		let row = |row: f32| ((Strip::PAD + row * Strip::CELL.h) * scale).round() as u32;
+		let fill = one.pixel(col(1.0) + 3, row(1.0) + 3);
+		assert_ne!(fill, one.pixel(col(0.0) + 3, row(1.0) + 3), "{label} must be visible");
+		for y in row(1.0)..row(3.0) {
+			for x in col(1.0)..col(11.0) {
+				assert_eq!(one.pixel(x, y), fill, "{label} without MSAA at ({x}, {y})");
+				assert_eq!(four.pixel(x, y), fill, "{label} with 4× MSAA at ({x}, {y})");
+			}
+		}
 	}
 }
 

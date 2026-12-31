@@ -445,6 +445,7 @@ test_gpu::batch!(shared_device_pixel_regressions:
 	content_far_down_a_layer_draws_like_content_at_its_top,
 	msaa_smooths_hard_edges_with_its_samples,
 	msaa_with_anti_aliasing_matches_single_sample_edges,
+	msaa_aligned_fills_keep_fractional_clip_coverage,
 	css_blend_modes_composite_against_all_backdrop_alphas,
 	a_nested_backdrop_filter_sees_the_blended_surface,
 	msaa_partial_redraws_and_backdrops_match_full_msaa_renders,
@@ -2239,6 +2240,30 @@ fn msaa_with_anti_aliasing_matches_single_sample_edges() {
 	);
 	let worst = max_diff_in(&one, &four, Rect::new(0.0, 0.0, 60.0, 60.0));
 	assert!(worst <= 24, "per-sample ramps keep a one-pixel edge: max difference {worst}");
+}
+
+#[cfg_attr(not(target_os = "macos"), test)]
+fn msaa_aligned_fills_keep_fractional_clip_coverage() {
+	let gpu = test_gpu::device().expect("GPU device");
+	let mut renderer = renderer_with(&gpu, true, 4);
+	assert_eq!(renderer.samples(), 4);
+	let clip = Rect::new(0.0, 0.5, 18.0, 12.0);
+	let draw = |renderer: &mut Renderer, widths: &[f32]| {
+		let mut scene = Scene::new(Rgba8::TRANSPARENT);
+		scene.push_clip(clip, Radii::ZERO);
+		let mut left = 2.0;
+		for &width in widths {
+			scene.fill(Rect::new(left, 0.0, width, 10.0), Radii::ZERO, &Paint::Solid(RED));
+			left += width;
+		}
+		scene.pop_clip();
+		renderer.render_to_image(&gpu, &scene, &mut Blocks, 27, 18, 1.5, Rgba::WHITE)
+	};
+	let whole = draw(&mut renderer, &[12.0]);
+	let tiles = draw(&mut renderer, &[6.0; 2]);
+	let diff = max_diff_in(&whole, &tiles, Rect::new(0.0, 0.0, 27.0, 18.0));
+	assert!(diff <= 1, "abutting fills differ from one fill by {diff}");
+	assert!((1..255).contains(&tiles.pixel(11, 0).0[1]), "the clip edge is still antialiased");
 }
 
 #[cfg_attr(not(target_os = "macos"), test)]

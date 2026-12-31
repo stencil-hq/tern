@@ -701,27 +701,37 @@ impl Canvas {
 				p.color = faded(p.color, surf.alpha);
 			}
 		}
+		let kind = p.kind & kind::BITS;
+		let fill = kind == kind::RRECT && p.p0 == [0.0; 4];
+		let square = p.r0 == [0.0; 4] && p.r1 == [0.0; 4];
+		let raster_fill = !surf.single_sample && fill && square && surf.near_pixel_aligned(p.rect);
+		if raster_fill {
+			// Samples already fall on one side of each edge. An analytic
+			// fringe would make abutting fills blend over the clear color.
+			p.quad = p.rect;
+			p.p1[3] = -1.0; // Rasterizer coverage in `rrect_exponent`.
+		}
 		let (kept, _) = kept_clips(&surf.clips, &Span::of(&p.quad));
 		p.clip = clip_index(&surf.clips, kept);
-		let pipe = match p.kind & kind::BITS {
-			kind::RRECT if p.paint == NONE && p.p0 == [0.0; 4] => Some(Pipe::Solid),
+		let pipe = match kind {
+			kind::RRECT if fill && p.paint == NONE => Some(Pipe::Solid),
 			kind::IMAGE if p.p0[1] == 0.0 && p.p0[2] != 1.0 && p.p0[3] == 0.0 => Some(Pipe::Image),
 			_ => None,
 		};
 		let pipe = if let Some(pipe) = pipe
-			&& surf.single_sample
-			&& p.r0 == [0.0; 4]
-			&& p.r1 == [0.0; 4]
-			&& surf.pixel_aligned(p.rect)
-			&& self.square_clips_contain(p.clip, p.rect)
+			&& (raster_fill && p.clip == NONE
+				|| surf.single_sample
+					&& square
+					&& surf.pixel_aligned(p.rect)
+					&& self.square_clips_contain(p.clip, p.rect))
 		{
 			// No fringe or clip coverage. The rasterizer supplies the exact edge.
 			p.quad = p.rect;
 			pipe
 		} else {
 			let pathless = clips_pathless(&surf.clips, kept);
-			let pipe = self.prim_pipe(p.kind & kind::BITS, pathless, p.paint);
-			if p.kind & kind::BITS == kind::RRECT && p.p0 == [0.0; 4] {
+			let pipe = self.prim_pipe(kind, pathless, p.paint);
+			if fill {
 				match pipe {
 					Pipe::Rect => Pipe::Fill,
 					Pipe::PrimPathless if self.compact => Pipe::PaintedFill(None),
