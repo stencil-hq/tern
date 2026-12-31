@@ -18,7 +18,7 @@ use windows::{
 				D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
 				D3D11_MESSAGE, D3D11_MESSAGE_SEVERITY_CORRUPTION, D3D11_MESSAGE_SEVERITY_ERROR,
 				D3D11_MESSAGE_SEVERITY_WARNING, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-				ID3D11Device1, ID3D11InfoQueue, ID3D11Texture2D,
+				ID3D11Device1, ID3D11InfoQueue, ID3D11PixelShader, ID3D11Texture2D, ID3D11VertexShader,
 			},
 			Dxgi::{
 				Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC},
@@ -103,6 +103,8 @@ pub(super) struct Shared {
 	pub mapped_storage: bool,
 	warp: bool,
 	pub faults: Arc<Faults>,
+	pub vertex_shaders: pipeline::Objects<ID3D11VertexShader>,
+	pub pixel_shaders: pipeline::Objects<ID3D11PixelShader>,
 	commands: Arc<Pool>,
 	/// The debug layer's messages, under validation.
 	pub messages: Option<ID3D11InfoQueue>,
@@ -137,6 +139,8 @@ impl Shared {
 			mapped_storage,
 			warp,
 			faults,
+			vertex_shaders: Mutex::default(),
+			pixel_shaders: Mutex::default(),
 			commands: Arc::default(),
 			messages,
 			lost: AtomicBool::new(false),

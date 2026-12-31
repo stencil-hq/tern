@@ -316,7 +316,7 @@ type Slot = Option<Result<Arc<Compiled>, String>>;
 /// shaders, layouts, entry points and override constants. When neither is
 /// known yet they are made at once: the vertex stage on the caller, the
 /// pixel stage on an idle Interactive thread.
-fn stages(desc: &PipelineDesc<'_, Direct3D11>) -> Result<[Arc<Compiled>; 2], Error> {
+fn stages(desc: &PipelineDesc<'_, Direct3D11>) -> Result<[(Key, Arc<Compiled>); 2], Error> {
 	let shader = &desc.shader.0;
 	let keys = [ShaderStage::Vertex, ShaderStage::Fragment].map(|kind| shader.key(desc, kind));
 	let both_cold = {
@@ -344,7 +344,27 @@ fn stages(desc: &PipelineDesc<'_, Direct3D11>) -> Result<[Arc<Compiled>; 2], Err
 	};
 	// The pixel stage's error comes first, as it did when it compiled first.
 	let ps = made(ps, desc.fragment)?;
-	Ok([made(vs, desc.vertex)?, ps])
+	Ok([(keys[0], made(vs, desc.vertex)?), (keys[1], ps)])
+}
+
+/// A device's shader objects of one kind, by the [`cache::key`] of their
+/// stage. Pipelines that differ only in fixed-function state share them: WARP
+/// compiles a shader's bytecode again for each object made of it.
+pub(super) type Objects<T> = Mutex<HashMap<Key, Arc<Mutex<Option<T>>>>>;
+
+/// The object of `key` in `objects`, which `make` makes once; concurrent
+/// requests for it wait for one. A failure is not kept.
+fn object<T: Clone>(
+	objects: &Objects<T>,
+	key: Key,
+	make: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+	let slot = Arc::clone(objects.lock().entry(key).or_default());
+	let mut slot = slot.lock();
+	if let Some(object) = &*slot {
+		return Ok(object.clone());
+	}
+	Ok(slot.insert(make()?).clone())
 }
 
 /// Compiles both stages of `desc` at once ahead of its build, so a batch's
@@ -542,24 +562,36 @@ pub(super) fn pipeline(
 ) -> Result<Pipeline, Error> {
 	shared.live()?;
 	let what = format!("pipeline {}", desc.label);
-	let [vs, ps] = stages(desc)?;
-	let (mut vertex, mut pixel, mut input) = (None, None, None);
-	// SAFETY: FXC's bytecode for the vertex and pixel stages; no class
-	// linkage.
-	let made = unsafe {
-		shared
-			.device
-			.CreateVertexShader(&vs.code, None::<&ID3D11ClassLinkage>, Some(&mut vertex))
-			.and_then(|()| {
-				shared
-					.device
-					.CreatePixelShader(&ps.code, None::<&ID3D11ClassLinkage>, Some(&mut pixel))
-			})
-	};
-	made.map_err(|e| shared.error(&what, &e))?;
-	let (Some(vertex), Some(pixel)) = (vertex, pixel) else {
-		return Err(Error::Gpu(stencil_i18n::tr!("error.the_driver_made_no_shader", what = what)));
-	};
+	let [(vs_key, vs), (ps_key, ps)] = stages(desc)?;
+	let no_shader =
+		|| Error::Gpu(stencil_i18n::tr!("error.the_driver_made_no_shader", what = &what));
+	let vertex = object(&shared.vertex_shaders, vs_key, || {
+		let mut vertex = None;
+		// SAFETY: FXC's bytecode for the vertex stage; no class linkage.
+		let made = unsafe {
+			shared
+				.device
+				.CreateVertexShader(&vs.code, None::<&ID3D11ClassLinkage>, Some(&mut vertex))
+		};
+		made.map_err(|e| shared.error(&what, &e))?;
+		let vertex = vertex.ok_or_else(no_shader)?;
+		label(&vertex, desc.label);
+		Ok(vertex)
+	})?;
+	let pixel = object(&shared.pixel_shaders, ps_key, || {
+		let mut pixel = None;
+		// SAFETY: FXC's bytecode for the pixel stage; no class linkage.
+		let made = unsafe {
+			shared
+				.device
+				.CreatePixelShader(&ps.code, None::<&ID3D11ClassLinkage>, Some(&mut pixel))
+		};
+		made.map_err(|e| shared.error(&what, &e))?;
+		let pixel = pixel.ok_or_else(no_shader)?;
+		label(&pixel, desc.label);
+		Ok(pixel)
+	})?;
+	let mut input = None;
 	let elements = input_elements(desc, &vs);
 	let input = if elements.is_empty() {
 		None
@@ -574,8 +606,6 @@ pub(super) fn pipeline(
 		Some(shared.made(&what, result, input)?)
 	};
 	let (rasterizer, blend, depth) = states(shared, desc)?;
-	label(&vertex, desc.label);
-	label(&pixel, desc.label);
 	let mut strides = [0; MAX_VERTEX_BUFFERS];
 	for (stride, buffer) in strides.iter_mut().zip(desc.buffers) {
 		*stride = buffer.stride;
@@ -600,54 +630,105 @@ mod tests {
 	use std::sync::{Arc, OnceLock};
 
 	use naga::ShaderStage;
+	use windows::core::Interface as _;
 
 	use super::{COMPILED, Compiled, blend_desc, cache, factor};
 	use crate::gpu::{
-		Adapter, Device, InstanceDesc,
+		Adapter, Device, InstanceDesc, Layout, Pipeline, Shader,
 		d3d11::Direct3D11,
 		types::{Blend, Cull, Factor, Format, LayoutDesc, PipelineDesc, Topology},
 	};
 
-	/// Stages come from files as well as from FXC; whatever the driver does
-	/// not take makes the pipeline void as it is built, on WARP too.
-	#[test]
-	fn a_pipeline_of_a_shader_the_driver_rejects_is_void() {
-		let device: Device<Direct3D11> = pollster::block_on(async {
+	fn device() -> Device<Direct3D11> {
+		pollster::block_on(async {
 			for adapter in Adapter::<Direct3D11>::list(InstanceDesc::default()).await {
 				if let Ok(device) = adapter.open().await {
 					return device;
 				}
 			}
 			panic!("no Direct3D 11 device");
-		});
-		// No other test's stages: this one's bytecode is replaced below.
+		})
+	}
+
+	/// A shader of its own for each test (`name` is in its entry points), so
+	/// no other pipeline has its stages, and an empty layout.
+	fn module(device: &Device<Direct3D11>, name: &str) -> (Shader<Direct3D11>, Layout<Direct3D11>) {
 		let shader = device.shader(
-			"rejected",
-			"
-			@vertex fn rejected_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-				return vec4f(f32(i), 0.0, 0.0, 1.0);
-			}
-			@fragment fn rejected_fs() -> @location(0) vec4f { return vec4f(0.25); }
-		",
+			name,
+			&format!(
+				"@vertex fn {name}_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
+					return vec4f(f32(i), 0.0, 0.0, 1.0);
+				}}
+				@fragment fn {name}_fs() -> @location(0) vec4f {{ return vec4f(0.25); }}"
+			),
 		);
-		let layout = device.layout(&LayoutDesc { label: "rejected", groups: &[] });
-		let desc = PipelineDesc::<Direct3D11> {
-			label:             "rejected",
-			layout:            layout.raw.as_ref().unwrap(),
-			shader:            shader.raw.as_ref().unwrap(),
-			vertex:            "rejected_vs",
-			fragment:          "rejected_fs",
-			constants:         &[],
-			buffers:           &[],
-			topology:          Topology::Triangles,
-			cull:              Cull::None,
-			format:            Format::Rgba8,
-			blend:             None,
-			depth:             None,
-			samples:           1,
+		(shader, device.layout(&LayoutDesc { label: name, groups: &[] }))
+	}
+
+	/// The pipeline of [`module`]'s entry points that blends with `blend`.
+	fn build(
+		device: &Device<Direct3D11>,
+		name: &str,
+		(shader, layout): &(Shader<Direct3D11>, Layout<Direct3D11>),
+		blend: Option<Blend>,
+	) -> Pipeline<Direct3D11> {
+		device.pipeline(&crate::gpu::PipelineDesc {
+			label: name,
+			layout,
+			shader,
+			vertex: &format!("{name}_vs"),
+			fragment: &format!("{name}_fs"),
+			constants: &[],
+			buffers: &[],
+			topology: Topology::Triangles,
+			cull: Cull::None,
+			format: Format::Rgba8,
+			blend,
+			depth: None,
+			samples: 1,
 			alpha_to_coverage: false,
+		})
+	}
+
+	#[test]
+	fn pipelines_differing_in_blending_share_their_shader_objects() {
+		let device = device();
+		let module = module(&device, "shared");
+		let replace = build(&device, "shared", &module, None);
+		let over = build(&device, "shared", &module, Some(Blend::OVER));
+		let (replace, over) = (replace.raw.expect("built"), over.raw.expect("built"));
+		assert_eq!(replace.0.vertex.as_raw(), over.0.vertex.as_raw());
+		assert_eq!(replace.0.pixel.as_raw(), over.0.pixel.as_raw());
+	}
+
+	/// Stages come from files as well as from FXC; whatever the driver does
+	/// not take makes the pipeline void as it is built, on WARP too, and is
+	/// not kept among the device's shader objects.
+	#[test]
+	fn a_pipeline_of_a_shader_the_driver_rejects_is_void() {
+		let device = device();
+		let module = module(&device, "rejected");
+		// The key of the stage whose bytecode is replaced, without building it.
+		let pixel = {
+			let (shader, layout) = &module;
+			let desc = PipelineDesc::<Direct3D11> {
+				label:             "rejected",
+				layout:            layout.raw.as_ref().expect("a layout"),
+				shader:            shader.raw.as_ref().expect("a shader"),
+				vertex:            "rejected_vs",
+				fragment:          "rejected_fs",
+				constants:         &[],
+				buffers:           &[],
+				topology:          Topology::Triangles,
+				cull:              Cull::None,
+				format:            Format::Rgba8,
+				blend:             None,
+				depth:             None,
+				samples:           1,
+				alpha_to_coverage: false,
+			};
+			desc.shader.0.key(&desc, ShaderStage::Fragment)
 		};
-		let pixel = desc.shader.0.key(&desc, ShaderStage::Fragment);
 		let garbage = Compiled {
 			code:           cache::Code::from(b"not DXBC".to_vec()),
 			vertex_index:   None,
@@ -656,23 +737,9 @@ mod tests {
 		COMPILED
 			.lock()
 			.insert(pixel, Arc::new(OnceLock::from(Ok(Arc::new(garbage)))));
-		let built = device.pipeline(&crate::gpu::PipelineDesc {
-			label:             desc.label,
-			layout:            &layout,
-			shader:            &shader,
-			vertex:            desc.vertex,
-			fragment:          desc.fragment,
-			constants:         desc.constants,
-			buffers:           desc.buffers,
-			topology:          desc.topology,
-			cull:              desc.cull,
-			format:            desc.format,
-			blend:             desc.blend,
-			depth:             desc.depth,
-			samples:           desc.samples,
-			alpha_to_coverage: desc.alpha_to_coverage,
-		});
-		assert!(built.is_void());
+		assert!(build(&device, "rejected", &module, None).is_void());
+		COMPILED.lock().remove(&pixel);
+		assert!(!build(&device, "rejected", &module, None).is_void());
 	}
 
 	#[test]
