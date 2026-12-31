@@ -138,6 +138,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- Small rounded browser views on iPhone no longer draw as a black disc before the page paints
 - Find in rendered Markdown scrolls each match into view above the find bar instead of leaving it hidden behind it
 
 ## 1.0.7

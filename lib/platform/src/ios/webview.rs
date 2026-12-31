@@ -404,9 +404,30 @@ impl WebView {
 			// BOOL.
 			let _: () = unsafe { msg_send![&*web, setInspectable: true] };
 		}
+		web.clear_background();
 		let watcher = Watcher::install(mtm, &web, Target { id, view: Weak::from(view) });
 		web.load(url);
 		(web, watcher)
+	}
+
+	/// Lets the app's surface show through the web view until the page paints
+	/// an opaque background: WebKit otherwise fills an undrawn view with the
+	/// system background colour, which is black in dark mode and can show as a
+	/// black disc through rounded corners.
+	fn clear_background(&self) {
+		let clear = uikit::color(stencil_color::Rgba::TRANSPARENT);
+		// SAFETY: plain UIView, WKWebView and UIScrollView property setters on
+		// the main thread; `scrollView` is a UIScrollView.
+		unsafe {
+			let _: () = msg_send![self, setOpaque: false];
+			let _: () = msg_send![self, setBackgroundColor: &*clear];
+			let scroll: Retained<AnyObject> = msg_send![self, scrollView];
+			let _: () = msg_send![&*scroll, setOpaque: false];
+			let _: () = msg_send![&*scroll, setBackgroundColor: &*clear];
+			if self.class().responds_to(sel!(setUnderPageBackgroundColor:)) {
+				let _: () = msg_send![self, setUnderPageBackgroundColor: &*clear];
+			}
+		}
 	}
 
 	/// Loads `url` (nothing while empty); an address `NSURL` refuses is
@@ -796,10 +817,11 @@ impl WebViews {
 		let mtm = web.mtm();
 		let class = AnyClass::get(c"WKSnapshotConfiguration").expect("WebKit defines it");
 		// SAFETY: `new` makes a default configuration; `setAfterScreenUpdates:`
-		// takes a BOOL (the page as it shows, without waiting for a paint).
+		// takes a BOOL. Wait for the next screen update so a view whose page
+		// has not painted yet does not snapshot as a blank background.
 		let configuration: Retained<AnyObject> = unsafe {
 			let configuration: Retained<AnyObject> = msg_send![class, new];
-			let _: () = msg_send![&*configuration, setAfterScreenUpdates: false];
+			let _: () = msg_send![&*configuration, setAfterScreenUpdates: true];
 			configuration
 		};
 		let target = Cell::new(Some(MainThreadBound::new(web.ivars().view.clone(), mtm)));
