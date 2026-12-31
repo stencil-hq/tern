@@ -112,6 +112,7 @@ pub fn ask(app: &mut Tern) {
 			forward();
 			return;
 		}
+		super::wake_all();
 	}
 	app.windows.certain = false;
 	start(app);
@@ -188,6 +189,7 @@ pub fn opt_out(app: &mut Tern) {
 fn start(app: &mut Tern) {
 	sqlite::start_quit(app);
 	notebook::start_quit(app);
+	notebook::schedule_autosaves(app);
 	go_on(app);
 }
 
@@ -291,26 +293,42 @@ pub fn turn(app: &mut Tern) -> Turn {
 		return Turn::Idle;
 	}
 	let open = waits(app);
-	REGISTRY.with_borrow_mut(|r| {
+	let (turn, canceled, active) = REGISTRY.with_borrow_mut(|r| {
+		let mut canceled = false;
 		if let Some(review) = r.review.as_mut().filter(|review| Some(review.turn) == id) {
 			match review.stage {
 				Stage::Asking if open => {
 					review.stage = Stage::Shown;
-					return Turn::Asks;
+					return (Turn::Asks, false, true);
 				},
 				Stage::Asking | Stage::Shown if !open => {
 					tracing::info!("quit canceled");
 					r.review = None;
+					canceled = true;
 				},
 				_ => {},
 			}
 		}
-		if r.review.is_none() && r.quitting.is_none() && std::mem::take(&mut r.waits) {
+		let active = r.review.is_some() || r.quitting.is_some();
+		let turn = if !active && std::mem::take(&mut r.waits) {
 			Turn::Declined
 		} else {
 			Turn::Idle
-		}
-	})
+		};
+		(turn, canceled, active)
+	});
+	if canceled {
+		super::wake_all();
+	}
+	if app.notebooks.quit_held != active {
+		notebook::schedule_autosaves(app);
+	}
+	turn
+}
+
+/// Whether a quit is being asked about or tearing down.
+pub fn under_way() -> bool {
+	REGISTRY.with_borrow(|r| r.review.is_some() || r.quitting.is_some())
 }
 
 /// Whether window `slot` agrees to the quit being asked about: `None` before
@@ -345,6 +363,7 @@ pub fn instead_of_closing(app: &mut Tern) -> bool {
 		quits
 	});
 	if quits {
+		notebook::schedule_autosaves(app);
 		app.windows.certain = true;
 		agree(app);
 		forward();
@@ -576,5 +595,165 @@ mod tests {
 		answer(&mut quick, DONT_SAVE);
 		assert_eq!(sync(&mut quick), (Turn::Idle, Quit::Own));
 		assert_eq!(sync(&mut last), (Turn::Idle, Quit::Last));
+	}
+
+	/// Notebook autosave stays off throughout a quit review — including after
+	/// Don't Save and after a newer edit arrives while another window still
+	/// asks — leaving the file on disk untouched, and writes the edits once
+	/// the quit is canceled and the re-armed document timer fires.
+	#[test]
+	fn autosave_holds_off_while_quitting_and_resumes_when_canceled() {
+		use crate::view::notebook::tests::{autosave_armed, drive_clock, open_backed};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let path = dir.path().join("notes.ipynb");
+		let mut first = window(&dir, ConfirmClose::Never);
+		first.session.settings.notebook.autosave_secs = 5;
+		let mut second = window(&dir, ConfirmClose::Never);
+		let nb = open_backed(&mut first, &path);
+		let initial = std::fs::read_to_string(&path).expect("initial notebook");
+		assert!(autosave_armed(&first, nb), "backed dirty notebook arms autosave at t=0 -> 5s");
+		draft(&mut second);
+
+		drive_clock(&mut first, nb, 1_000.0);
+		requested(&mut first);
+		assert_eq!(sync(&mut first), (Turn::Asks, Quit::No));
+		assert!(!autosave_armed(&first, nb), "autosave disarms while asking");
+
+		answer(&mut first, DONT_SAVE);
+		assert_eq!(sync(&mut second), (Turn::Asks, Quit::No));
+		assert!(!autosave_armed(&first, nb), "autosave stays off after Don't Save");
+
+		// A newer edit while the second window still asks must not re-arm
+		// autosave or write the declined file even past the original 5s deadline.
+		add_cell(&mut first, nb);
+		drive_clock(&mut first, nb, 5_500.0);
+		assert_eq!(sync(&mut first), (Turn::Idle, Quit::No));
+		assert!(
+			!autosave_armed(&first, nb),
+			"newer edit during active quit must not re-arm autosave"
+		);
+		assert_eq!(
+			std::fs::read_to_string(&path).expect("disk unchanged during quit"),
+			initial,
+			"declined notebook must not write to disk while quit review is open"
+		);
+
+		// Cancelling on the second window at t=6s re-arms autosave for t=11s.
+		drive_clock(&mut first, nb, 6_000.0);
+		answer(&mut second, CANCEL);
+		assert_eq!(sync(&mut second), (Turn::Declined, Quit::No));
+		assert_eq!(sync(&mut first), (Turn::Idle, Quit::No));
+		assert!(autosave_armed(&first, nb), "canceling quit re-arms autosave for t=11s");
+
+		// Before the new deadline, disk is still unchanged; once t=11s fires,
+		// the real document timer saves the edits to disk.
+		drive_clock(&mut first, nb, 10_000.0);
+		assert!(autosave_armed(&first, nb), "deadline has not elapsed yet");
+		assert_eq!(std::fs::read_to_string(&path).expect("disk before new deadline"), initial);
+
+		drive_clock(&mut first, nb, 11_000.0);
+		assert!(!autosave_armed(&first, nb), "new deadline fires at t=11s");
+		let saved = std::fs::read_to_string(&path).expect("saved notebook on disk");
+		assert_ne!(saved, initial, "autosave writes edits to disk after quit cancellation");
+		let parsed = stencil_notebook::Notebook::parse(&saved).expect("valid saved ipynb");
+		assert_eq!(parsed.cells.len(), 3, "initial cell plus two added cells persisted");
+	}
+
+	/// On an ordinary window close with `ConfirmClose::Always`, choosing
+	/// Don't Save on a dirty notebook keeps autosave off while the follow-up
+	/// close confirmation dialog is open, leaves the file on disk untouched if
+	/// the close proceeds, and re-arms autosave if the follow-up confirmation
+	/// is canceled.
+	#[test]
+	fn ordinary_close_holds_off_autosave_across_followup_confirmation() {
+		use crate::view::notebook::tests::{autosave_armed, drive_clock, open_backed};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let path = dir.path().join("close.ipynb");
+		let mut app = window(&dir, ConfirmClose::Always);
+		app.session.settings.notebook.autosave_secs = 5;
+		let nb = open_backed(&mut app, &path);
+		let initial = std::fs::read_to_string(&path).expect("initial notebook");
+		assert!(autosave_armed(&app, nb), "dirty backed notebook arms autosave at t=0");
+
+		// Ordinary window close (no quit review): notebook asks Save/Don't
+		// Save/Cancel.
+		drive_clock(&mut app, nb, 1_000.0);
+		assert_eq!(guard::close(&mut app, guard::Target::Window), guard::Closing::Asking);
+		assert!(!under_way(), "ordinary window close has no quit review");
+		assert!(!autosave_armed(&app, nb), "notebook question disarms autosave");
+
+		// Choosing Don't Save opens the follow-up ConfirmClose::Always dialog.
+		answer(&mut app, DONT_SAVE);
+		drive_clock(&mut app, nb, 1_500.0);
+		assert!(
+			!app
+				.ui
+				.query_all(".mdl-layer")
+				.expect("dialog selector")
+				.is_empty(),
+			"follow-up close confirmation is open"
+		);
+		assert!(!autosave_armed(&app, nb), "autosave stays off during follow-up confirmation");
+
+		// Waiting past the autosave interval at the confirmation must not write.
+		drive_clock(&mut app, nb, 7_000.0);
+		assert!(!autosave_armed(&app, nb), "autosave must not re-arm while confirmation is open");
+		assert_eq!(
+			std::fs::read_to_string(&path).expect("disk unchanged while confirming close"),
+			initial
+		);
+
+		// Confirming Close approves window teardown without writing declined
+		// edits.
+		let confirm = stencil_ui::InputEvent::KeyDown {
+			key:      stencil_ui::Key::Enter,
+			mods:     stencil_ui::Modifiers::default(),
+			repeat:   false,
+			physical: Default::default(),
+		};
+		app.ui.handle_input(confirm);
+		app.drain_deferred();
+		assert!(app.close_window, "confirming closes the window");
+		drive_clock(&mut app, nb, 13_000.0);
+		assert!(!autosave_armed(&app, nb), "approved window close never re-arms autosave");
+		assert_eq!(
+			std::fs::read_to_string(&path).expect("disk unchanged after confirming close"),
+			initial
+		);
+
+		// Separate window: canceling the follow-up confirmation re-arms autosave
+		// and writes the file once the new deadline elapses.
+		let path2 = dir.path().join("cancel_close.ipynb");
+		let mut app2 = window(&dir, ConfirmClose::Always);
+		app2.session.settings.notebook.autosave_secs = 5;
+		let nb2 = open_backed(&mut app2, &path2);
+		let initial2 = std::fs::read_to_string(&path2).expect("initial notebook 2");
+
+		drive_clock(&mut app2, nb2, 1_000.0);
+		assert_eq!(guard::close(&mut app2, guard::Target::Window), guard::Closing::Asking);
+		answer(&mut app2, DONT_SAVE);
+		drive_clock(&mut app2, nb2, 6_500.0);
+		assert_eq!(std::fs::read_to_string(&path2).expect("disk unchanged"), initial2);
+
+		let cancel = stencil_ui::InputEvent::KeyDown {
+			key:      stencil_ui::Key::Escape,
+			mods:     stencil_ui::Modifiers::default(),
+			repeat:   false,
+			physical: Default::default(),
+		};
+		app2.ui.handle_input(cancel);
+		app2.drain_deferred();
+		assert!(!app2.close_window, "canceling keeps the window open");
+		assert!(autosave_armed(&app2, nb2), "canceling follow-up confirmation re-arms autosave");
+
+		drive_clock(&mut app2, nb2, 11_000.0);
+		assert_eq!(std::fs::read_to_string(&path2).expect("before new deadline"), initial2);
+
+		drive_clock(&mut app2, nb2, 11_500.0);
+		assert!(!autosave_armed(&app2, nb2), "re-armed timer fires at t=11.5s");
+		let saved2 = std::fs::read_to_string(&path2).expect("saved notebook 2");
+		assert_ne!(saved2, initial2, "canceling follow-up confirmation allows autosave to write");
 	}
 }

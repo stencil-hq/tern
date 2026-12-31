@@ -239,5 +239,9 @@ required-features = ["webview"]
 name = "window"
 required-features = ["tray"]
 
+[[test]]
+name = "mac_quit"
+harness = false
+
 [lints]
 workspace = true

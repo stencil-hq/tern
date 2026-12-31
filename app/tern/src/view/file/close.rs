@@ -15,6 +15,10 @@ pub(super) fn ask_message(app: &mut Tern, message: impl Into<Question>, ask: Ask
 		return;
 	}
 	let blocks = ask.blocks().to_vec();
+	let close_target = match &ask {
+		Ask::CloseAll { target, .. } => Some(*target),
+		_ => None,
+	};
 	let opened =
 		crate::view::ask::message_box_once(app, &blocks, message, move |app: &mut Tern, result| {
 			answer(app, ask, &result);
@@ -22,6 +26,24 @@ pub(super) fn ask_message(app: &mut Tern, message: impl Into<Question>, ask: Ask
 	if opened {
 		app.files.asking.extend(blocks);
 	}
+	if let Some(target) = close_target {
+		app.files.settling.asking = Some(target);
+		crate::view::notebook::schedule_autosaves(app);
+	}
+}
+
+/// Whether a file close question or pending save covers block `id`.
+pub(in crate::view) fn closing_holds(app: &Tern, id: u64) -> bool {
+	app.files
+		.settling
+		.asking
+		.is_some_and(|target| guard::holds(app, target, id))
+		|| app
+			.files
+			.settling
+			.after_saves
+			.as_ref()
+			.is_some_and(|(target, _)| guard::holds(app, *target, id))
 }
 
 /// The app quits: notes closed within their Undo go for good, and an
@@ -288,7 +310,9 @@ pub(super) fn answer_close(app: &mut Tern, blocks: &[u64], target: guard::Target
 			app.files.settling.discarded.extend_from_slice(blocks);
 			go_on(app, target);
 		},
-		_ => {},
+		_ => {
+			crate::view::notebook::schedule_autosaves(app);
+		},
 	}
 }
 
@@ -330,6 +354,7 @@ pub(super) fn cancel_close(app: &mut Tern, doc: u64) {
 	});
 	if waits {
 		settling.after_saves = None;
+		crate::view::notebook::schedule_autosaves(app);
 	}
 }
 
@@ -406,7 +431,12 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			action(app, block, FileAction::Compare);
 		},
 		(Ask::CloseAll { blocks, target }, DialogResult::Message { button, .. }) => {
+			app.files.settling.asking = None;
 			answer_close(app, &blocks, target, *button);
+		},
+		(Ask::CloseAll { .. }, _) => {
+			app.files.settling.asking = None;
+			crate::view::notebook::schedule_autosaves(app);
 		},
 		_ => {},
 	}

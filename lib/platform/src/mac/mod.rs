@@ -117,6 +117,44 @@ pub use window::run;
 
 use crate::dispatch::{Post, contain};
 
+/// Schedules `work` once on the main run loop in both normal modes
+/// (`kCFRunLoopCommonModes`) and AppKit's modal termination mode
+/// (`NSModalPanelRunLoopMode`), so wakes, dialog presentation, file-write
+/// replies and deferred window cleanup still run while AppKit waits on
+/// `NSTerminateLater`.
+fn post_main(work: impl FnOnce() + Send + 'static) {
+	use block2::{DynBlock, RcBlock};
+	use dispatch2::DispatchQueue;
+	use objc2_core_foundation::{CFArray, CFRunLoop, CFString, CFType, kCFRunLoopCommonModes};
+	use parking_lot::Mutex;
+
+	// SAFETY: `kCFRunLoopCommonModes` is an immutable CoreFoundation constant.
+	let common = unsafe { kCFRunLoopCommonModes };
+	if let Some(main) = CFRunLoop::main()
+		&& let Some(common) = common
+	{
+		let modal = CFString::from_static_str("NSModalPanelRunLoopMode");
+		let modes = CFArray::from_objects(&[common, &*modal]);
+		let slot = Mutex::new(Some(work));
+		let block = RcBlock::new(move || {
+			let work = slot.lock().take();
+			if let Some(work) = work {
+				contain(work);
+			}
+		});
+		unsafe extern "C-unwind" {
+			fn CFRunLoopPerformBlock(rl: &CFRunLoop, mode: &CFType, block: &DynBlock<dyn Fn()>);
+		}
+		// SAFETY: `main` is the live main `CFRunLoop`, `modes` is a `CFArray`
+		// of `CFString` mode names (accepted by `CFRunLoopPerformBlock`), and
+		// `CFRunLoopPerformBlock` copies `block` immediately.
+		unsafe { CFRunLoopPerformBlock(&main, modes.as_ref(), &block) };
+		main.wake_up();
+		return;
+	}
+	DispatchQueue::main().post(work);
+}
+
 /// The process's main bundle; `None` when macOS cannot locate the
 /// executable the process runs, where `NSBundle::mainBundle` panics (a
 /// `tern remote` host's process hit that).

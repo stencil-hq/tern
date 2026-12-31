@@ -3117,6 +3117,18 @@ const fn question_open(app: &Tern) -> bool {
 	app.sqlite.asking > 0
 }
 
+/// Whether a database close question or pending write covers block `id`.
+pub(in crate::view) fn closing_holds(app: &Tern, id: u64) -> bool {
+	app.stage
+		.registered_views::<crate::view::sqlite::SqliteView>()
+		.any(|v| {
+			matches!(v.closing, Some(Then::Close(target)) if guard::holds(app, target, id))
+				|| v.wait.is_some_and(
+					|wait| matches!(wait.then, Then::Close(target) if guard::holds(app, target, id)),
+				)
+		})
+}
+
 /// Whether the window's quit waits here for an answer, or for work that can
 /// end: not on a host out of reach, which waits for it to come back.
 pub fn quit_waits(app: &Tern) -> bool {
@@ -3306,6 +3318,7 @@ pub fn stay(app: &mut Tern, id: u64) {
 		&& view.closing.take().is_some()
 	{
 		tracing::debug!(id, "close stopped");
+		crate::view::notebook::schedule_autosaves(app);
 	}
 }
 
@@ -3427,9 +3440,28 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 	} else {
 		message.into()
 	};
+	for &id in &ids {
+		if let Some(view) = app
+			.stage
+			.registered_mut::<crate::view::sqlite::SqliteView>(id)
+		{
+			view.closing = Some(then);
+		}
+	}
+	crate::view::notebook::schedule_autosaves(app);
 	message_box_once(app, &ids, question, move |app, result| {
+		for &(id, _) in &blocks {
+			if let Some(view) = app
+				.stage
+				.registered_mut::<crate::view::sqlite::SqliteView>(id)
+			{
+				view.closing = None;
+			}
+		}
 		if let DialogResult::Message { button, .. } = result {
 			answer_close(app, &blocks, writes, then, button);
+		} else {
+			crate::view::notebook::schedule_autosaves(app);
 		}
 	});
 	true
@@ -3441,6 +3473,7 @@ fn answer_close(app: &mut Tern, blocks: &[(u64, u64)], writes: bool, then: Then,
 	let write_all = writes && button == 0;
 	let discard = (writes && button == 1) || (!writes && button == 0);
 	if !write_all && !discard {
+		crate::view::notebook::schedule_autosaves(app);
 		return;
 	}
 	if write_all
@@ -3455,6 +3488,7 @@ fn answer_close(app: &mut Tern, blocks: &[(u64, u64)], writes: bool, then: Then,
 			&tr!("sqlite.database.couldn_t_write_changes"),
 			&tr!("sqlite.database.not_connected"),
 		);
+		crate::view::notebook::schedule_autosaves(app);
 		return;
 	}
 	let mut waiting = false;

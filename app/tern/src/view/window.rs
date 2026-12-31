@@ -2678,7 +2678,11 @@ impl Tern {
 				Quit::No => {},
 				Quit::Own => {
 					#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-					keep_place(self, host);
+					if self.is_quick() {
+						super::quick::keep_place(self, host);
+					} else {
+						keep_place(self, host);
+					}
 					quit(self, false);
 					// Its key free at once, not as the process exits.
 					#[cfg(desktop)]
@@ -2687,7 +2691,11 @@ impl Tern {
 				Quit::Last => {
 					// Before an update's relaunch starts the Tern that reads it.
 					#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-					keep_place(self, host);
+					if self.is_quick() {
+						super::quick::keep_place(self, host);
+					} else {
+						keep_place(self, host);
+					}
 					quit(self, true);
 					#[cfg(desktop)]
 					super::windows::leave_daemon(self);

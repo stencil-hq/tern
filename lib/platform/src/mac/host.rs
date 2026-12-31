@@ -11,7 +11,7 @@ use std::{
 	},
 };
 
-use dispatch2::{DispatchQueue, MainThreadBound};
+use dispatch2::MainThreadBound;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
 	NSApplication, NSApplicationActivationPolicy, NSColor, NSCursor, NSEventType, NSScreen,
@@ -28,7 +28,7 @@ use super::notify;
 #[cfg(feature = "share")]
 use super::share;
 use super::{
-	Post as _, clipboard, dialog, dock, secure_input, shell, shortcuts, system,
+	clipboard, dialog, dock, post_main, secure_input, shell, shortcuts, system,
 	view::{Deferred, StencilView},
 	window,
 };
@@ -1887,7 +1887,7 @@ impl Proxy {
 		}
 		let view = Arc::clone(&self.view);
 		let queued = Arc::clone(&self.queued);
-		DispatchQueue::main().post(move || {
+		post_main(move || {
 			// Cleared before the app runs, so a wake posted meanwhile queues
 			// the next one; acquiring makes the work posted before every
 			// covered wake visible to this one.

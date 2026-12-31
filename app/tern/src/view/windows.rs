@@ -352,14 +352,20 @@ impl Drop for Slot {
 				}
 				// A quit it was asking about is dropped; a window left tells the
 				// system.
+				let mut dropped_review = false;
 				if r
 					.review
 					.as_mut()
 					.is_some_and(|review| !review.goes_on_without(id))
 				{
 					r.review = None;
+					dropped_review = true;
 				}
-				if r.waits && r.review.is_none() {
+				if dropped_review {
+					// Wake remaining windows so declined-quit notifications and
+					// disarmed notebook autosave timers resume at once.
+					takeover.extend(r.open.iter().map(|(_, wake)| wake.clone()));
+				} else if r.waits && r.review.is_none() {
 					takeover.extend(r.open.first().map(|(_, wake)| wake.clone()));
 				}
 				// Panes on their way to it open in another window.

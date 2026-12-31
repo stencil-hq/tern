@@ -124,29 +124,32 @@ const FONT_RANGE: (u16, u16) = (9, 28);
 #[derive(Default)]
 pub struct Notebooks {
 	/// The window's wake (`Doc::waker`).
-	wake:        stencil_thread::Wake,
+	wake: stencil_thread::Wake,
 	/// Decoded output and markdown images, shared by every block.
-	pub images:  output::Images,
+	pub images: output::Images,
 	/// Cells copied or cut (pasted with V), with the text the system
 	/// clipboard got for them.
-	clip:        Option<(Vec<stencil_notebook::Cell>, String)>,
+	clip: Option<(Vec<stencil_notebook::Cell>, String)>,
 	/// Where V or ⇧V pastes once the clipboard was read.
-	paste_at:    Option<(u64, ops::Place)>,
+	paste_at: Option<(u64, ops::Place)>,
 	/// A close goes on after its question was answered.
-	continuing:  bool,
+	continuing: bool,
 	/// The folder dialogs used last, on its host.
-	last_dir:    Option<FileRef>,
+	last_dir: Option<FileRef>,
 	/// Exports writing on workers: the file and its result.
-	exports:     Vec<(PathBuf, flume::Receiver<std::io::Result<()>>)>,
+	exports: Vec<(PathBuf, flume::Receiver<std::io::Result<()>>)>,
 	/// Each other host's session for one-off asks (interpreters, exports,
 	/// removals, names), opened on the first.
-	hosts:       HashMap<HostId, crate::daemon::client::NotebookSession>,
+	hosts: HashMap<HostId, crate::daemon::client::NotebookSession>,
 	/// The host asks waiting for answers, by ticket.
-	tickets:     HashMap<u64, io::HostAsk>,
+	tickets: HashMap<u64, io::HostAsk>,
 	/// The last ticket given.
-	ticket:      u64,
+	ticket: u64,
 	/// A close or quit waiting for these blocks' saves to end.
 	after_saves: Option<(Vec<u64>, io::Then)>,
+	/// Whether this window's autosave scheduling currently reflects an active
+	/// quit hold ([`crate::view::windows::quit::under_way`]).
+	pub(in crate::view) quit_held: bool,
 }
 
 impl Notebooks {
@@ -1140,26 +1143,75 @@ pub(in crate::view) fn sync_provider(app: &mut Tern) {
 	schedule_autosaves(app);
 }
 
+/// Whether a notebook close question or pending save covers block `id`.
+pub(in crate::view) fn closing_holds(app: &Tern, id: u64) -> bool {
+	app.stage
+		.registered::<crate::view::notebook::NotebookView>(id)
+		.is_some_and(|v| v.closing.is_some())
+		|| app.notebooks.after_saves.as_ref().is_some_and(
+			|(_, then)| matches!(*then, io::Then::Close(target) if guard::holds(app, target, id)),
+		)
+		|| app
+			.stage
+			.registered_views::<crate::view::notebook::NotebookView>()
+			.any(
+				|v| matches!(v.closing, Some(io::Then::Close(target)) if guard::holds(app, target, id)),
+			)
+}
+
 /// Arms an autosave on each notebook that turned dirty (the interval
-/// setting; 0 never), and disarms clean ones.
-fn schedule_autosaves(app: &mut Tern) {
+/// setting; 0 never), and disarms clean ones or those held off while a close
+/// question or quit review is open.
+pub(in crate::view) fn schedule_autosaves(app: &mut Tern) {
+	app.notebooks.quit_held = crate::view::windows::quit::under_way();
+	if app
+		.stage
+		.registered_views::<crate::view::notebook::NotebookView>()
+		.next()
+		.is_none()
+	{
+		return;
+	}
 	let secs = app.session.settings.notebook.autosave_secs;
 	let now = app.ui.now;
+	let ids: Vec<u64> = app
+		.stage
+		.registered_views::<crate::view::notebook::NotebookView>()
+		.map(|v| v.id)
+		.collect();
 	let mut armed = Vec::new();
-	let Tern { session, stage, .. } = app;
-	for view in stage.registered_views_mut::<crate::view::notebook::NotebookView>() {
+	for id in ids {
+		let candidate = app
+			.stage
+			.registered::<crate::view::notebook::NotebookView>(id)
+			.is_some_and(|v| v.dirty() && v.file.is_some());
+		if !candidate || secs == 0 {
+			if let Some(view) = app
+				.stage
+				.registered_mut::<crate::view::notebook::NotebookView>(id)
+			{
+				view.autosave_at = None;
+			}
+			continue;
+		}
 		// An untitled notebook has no file to autosave to.
-		let untitled = session
-			.pane(view.id)
+		let untitled = app
+			.session
+			.pane(id)
 			.and_then(Pane::notebook)
 			.is_some_and(|b| b.untitled);
-		let dirty = view.dirty() && !untitled;
-		if !dirty || secs == 0 {
-			view.autosave_at = None;
-		} else if view.autosave_at.is_none() {
-			let ms = f64::from(secs) * 1000.0;
-			view.autosave_at = Some(now + ms);
-			armed.push((view.root, ms));
+		let held = guard::deciding(app, id);
+		if let Some(view) = app
+			.stage
+			.registered_mut::<crate::view::notebook::NotebookView>(id)
+		{
+			if untitled || held {
+				view.autosave_at = None;
+			} else if view.autosave_at.is_none() {
+				let ms = f64::from(secs) * 1000.0;
+				view.autosave_at = Some(now + ms);
+				armed.push((view.root, ms));
+			}
 		}
 	}
 	for (root, ms) in armed {
@@ -1170,13 +1222,26 @@ fn schedule_autosaves(app: &mut Tern) {
 }
 
 /// An armed autosave of block `id` came due: saves it (no checkpoint) if
-/// still dirty.
+/// still dirty and not held off by an open close question or quit review.
 fn autosave(app: &mut Tern, id: u64) {
 	let now = app.ui.now;
-	let due = app
+	let held = guard::deciding(app, id);
+	let Some((due, reached)) = app
 		.stage
 		.registered::<crate::view::notebook::NotebookView>(id)
-		.is_some_and(|v| v.dirty() && v.autosave_at.is_some_and(|at| now + 1.0 >= at));
+		.map(|v| {
+			let reached = v.autosave_at.is_some_and(|at| now + 1.0 >= at);
+			let due = !held && v.dirty() && v.file.is_some() && reached;
+			(due, reached)
+		})
+	else {
+		return;
+	};
+	// Ignore callbacks from an earlier timer whose deadline was superseded
+	// after disarm/re-arm so they cannot clear the newer deadline.
+	if !reached {
+		return;
+	}
 	if let Some(view) = app
 		.stage
 		.registered_mut::<crate::view::notebook::NotebookView>(id)
@@ -2612,6 +2677,61 @@ pub(super) mod tests {
 		use stencil_notebook::CellKind;
 
 		super::ops::insert(app, id, super::ops::Place::Below, CellKind::Code, false);
+	}
+
+	/// Opens a real `.ipynb` file on disk at `path`, waits until it loads,
+	/// adds a cell, and renders at `now_ms` so its autosave timer arms.
+	#[cfg(desktop)]
+	pub(in crate::view) fn open_backed(app: &mut super::Tern, path: &std::path::Path) -> u64 {
+		let initial = stencil_notebook::Notebook::new().to_json();
+		std::fs::write(path, initial).expect("seed notebook file");
+		let file = crate::session::file::FileRef {
+			host: crate::session::hosts::LOCAL,
+			path: path.to_path_buf(),
+		};
+		let id = super::open_file(app, file, crate::session::file::Where::Default)
+			.expect("open notebook file");
+		stencil_window::update(app, 0.0);
+		let deadline = web_time::Instant::now() + std::time::Duration::from_secs(10);
+		while app
+			.stage
+			.registered::<super::NotebookView>(id)
+			.is_none_or(|view| view.phase != super::Phase::Ready || view.file.is_none())
+		{
+			assert!(web_time::Instant::now() < deadline, "backed notebook never loaded");
+			app.poll();
+			stencil_window::update(app, 0.0);
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		}
+		add_cell(app, id);
+		stencil_window::update(app, 0.0);
+		id
+	}
+
+	/// Advances document time to `now_ms`, runs any due timers and deferred
+	/// callbacks, and waits for any triggered save of notebook `id` to finish
+	/// writing to disk.
+	#[cfg(desktop)]
+	pub(in crate::view) fn drive_clock(app: &mut super::Tern, id: u64, now_ms: f64) {
+		stencil_window::update(app, now_ms);
+		app.drain_deferred();
+		app.poll();
+		let deadline = web_time::Instant::now() + std::time::Duration::from_secs(10);
+		while super::io::saving(app, id) {
+			assert!(web_time::Instant::now() < deadline, "notebook save never finished");
+			app.poll();
+			stencil_window::update(app, now_ms);
+			app.drain_deferred();
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		}
+	}
+
+	/// Whether notebook `id` currently has an autosave timer armed.
+	#[cfg(desktop)]
+	pub(in crate::view) fn autosave_armed(app: &super::Tern, id: u64) -> bool {
+		app.stage
+			.registered::<super::NotebookView>(id)
+			.is_some_and(|view| view.autosave_at.is_some())
 	}
 
 	#[test]

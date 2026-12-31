@@ -1479,6 +1479,7 @@ pub fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 		.collect();
 	if !in_flight.is_empty() {
 		app.notebooks.after_saves = Some((in_flight, then));
+		super::schedule_autosaves(app);
 		return true;
 	}
 	let dirty: Vec<((u64, u64), String)> = blocks
@@ -1532,6 +1533,7 @@ pub fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 			.registered_mut::<crate::view::notebook::NotebookView>(id)
 		{
 			view.closing = Some(then);
+			view.autosave_at = None;
 		}
 	}
 	let question = crate::view::ask::Question::safe(message);
@@ -1623,6 +1625,7 @@ fn stay(app: &mut Tern, blocks: &[(u64, u64)]) {
 			view.closing = None;
 		}
 	}
+	super::schedule_autosaves(app);
 }
 
 /// A close waiting on block `id`'s save stops (the save failed).
@@ -1633,6 +1636,13 @@ fn cancel_close(app: &mut Tern, id: u64) {
 		.as_ref()
 		.is_some_and(|(blocks, _)| blocks.contains(&id))
 	{
+		if let Some(view) = app
+			.stage
+			.registered_mut::<crate::view::notebook::NotebookView>(id)
+		{
+			view.closing = None;
+		}
+		super::schedule_autosaves(app);
 		return;
 	}
 	if let Some((blocks, _)) = app.notebooks.after_saves.take() {
@@ -1645,6 +1655,7 @@ fn cancel_close(app: &mut Tern, id: u64) {
 			}
 		}
 	}
+	super::schedule_autosaves(app);
 }
 
 /// Goes on with the close waiting for saves once none is in flight;
@@ -1675,6 +1686,7 @@ fn go_on(app: &mut Tern, then: Then) {
 		Then::Quit => crate::view::windows::quit::go_on(app),
 	}
 	app.notebooks.continuing = false;
+	super::schedule_autosaves(app);
 	app.render();
 }
 

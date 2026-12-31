@@ -12,7 +12,6 @@ use std::{
 	mem::ManuallyDrop,
 };
 
-use dispatch2::DispatchQueue;
 use objc2::{
 	DefinedClass, MainThreadOnly, define_class, msg_send,
 	rc::Retained,
@@ -28,7 +27,7 @@ use objc2_app_kit::{
 	NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState,
 	NSWindowStyleMask, NSWindowTabbingMode, NSWindowTitleVisibility,
 };
-use objc2_core_graphics::CGDisplayIsBuiltin;
+use objc2_core_graphics::{CGDisplayIsAsleep, CGDisplayIsBuiltin};
 use objc2_foundation::{
 	MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSNotification,
 	NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, NSUserDefaults,
@@ -36,9 +35,9 @@ use objc2_foundation::{
 };
 
 use super::{
-	Post as _, app_events,
+	app_events,
 	host::{Host, Window},
-	menu, system,
+	menu, post_main, system,
 	view::{StencilView, ViewConfig},
 };
 use crate::{App, Chrome, DRect, DVec2, Event, Level, Material, Vec2, WindowOptions};
@@ -75,6 +74,11 @@ enum Ending {
 	Held,
 	/// The app agreed, or no window minds.
 	Agreed,
+}
+
+/// Whether AppKit is currently asking or holding termination.
+pub(super) fn terminating() -> bool {
+	matches!(ENDING.get(), Ending::Asking | Ending::Held)
 }
 
 /// What `applicationShouldTerminate:` replies after it asked the windows,
@@ -524,7 +528,7 @@ define_class!(
 			// Released once AppKit is done closing, never inside the
 			// delegate's own callback.
 			let delegate = std::ptr::from_ref(self).addr();
-			DispatchQueue::main().post(move || forget_window(delegate));
+			post_main(move || forget_window(delegate));
 		}
 	}
 );
@@ -891,6 +895,15 @@ pub fn is_builtin(screen: &NSScreen) -> bool {
 		.objectForKey(ns_string!("NSScreenNumber"))
 		.and_then(|number| number.downcast::<NSNumber>().ok())
 		.is_some_and(|number| CGDisplayIsBuiltin(number.unsignedIntValue()))
+}
+
+/// Whether `screen`'s display is awake (its `CGDirectDisplayID` is not asleep).
+pub(super) fn is_awake(screen: &NSScreen) -> bool {
+	screen
+		.deviceDescription()
+		.objectForKey(ns_string!("NSScreenNumber"))
+		.and_then(|number| number.downcast::<NSNumber>().ok())
+		.is_some_and(|number| !CGDisplayIsAsleep(number.unsignedIntValue()))
 }
 
 /// An AppKit screen rect (bottom-left origin, y up) in top-left screen

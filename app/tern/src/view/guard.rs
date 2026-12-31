@@ -375,6 +375,27 @@ fn blocks_in_tab(tab: &crate::session::Tab) -> Vec<u64> {
 	blocks
 }
 
+/// Whether closing `target` covers notebook `id`, including parked notebooks.
+pub(super) fn holds(app: &Tern, target: Target, id: u64) -> bool {
+	let s = &app.session;
+	match target {
+		Target::Pane(pane) | Target::PaneThenWindow(pane) => pane == id,
+		Target::Tab(tab) => s.tab_by_id(tab).is_some_and(|t| t.holds(id)),
+		Target::Space(space) => s.pane_space(id) == Some(space),
+		Target::Window => true,
+	}
+}
+
+/// Whether an active close or quit is still deciding whether block `id` closes.
+pub(super) fn deciding(app: &Tern, id: u64) -> bool {
+	app.close_window
+		|| super::windows::quit::under_way()
+		|| super::ask::closing_holds(app, id)
+		|| super::sqlite::closing_holds(app, id)
+		|| super::notebook::closing_holds(app, id)
+		|| super::file::closing_holds(app, id)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

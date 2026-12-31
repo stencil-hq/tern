@@ -402,16 +402,11 @@ pub fn sync(app: &mut Tern, host: &mut Host) {
 		return;
 	}
 	refill(app);
-	let place = (!quick(app).placed).then(|| app.session.take_open_place());
+	take_saved_size(app);
 	let asked = super::windows::take_quick_asked(app);
 	let focused = app.session.window_focused;
 	let style = app.session.settings.quick_style;
 	let q = quick_mut(app);
-	if let Some(place) = place {
-		q.placed = true;
-		let size = place.size.map(|s| s.as_size());
-		q.size = q.size.or(size);
-	}
 	if asked {
 		let up = q.shown && !q.hiding;
 		q.want = Some(!(up && focused));
@@ -578,16 +573,28 @@ fn hide(app: &mut Tern, host: &mut Host) {
 	}
 }
 
-/// Orders the quick terminal's window out once hidden, handing the keyboard
-/// back, and keeps Drop's size as its user left it.
-#[cfg_attr(
-	not(target_os = "macos"),
-	expect(clippy::needless_pass_by_ref_mut, reason = "macOS clears the material clip")
-)]
-fn settle_hidden(app: &mut Tern, host: &mut Host) {
+/// Reads the saved Drop size from the session structure once.
+fn take_saved_size(app: &mut Tern) {
+	if quick(app).placed {
+		return;
+	}
+	let place = app.session.take_open_place();
+	let q = quick_mut(app);
+	q.placed = true;
+	q.size = q.size.or_else(|| place.size.map(|s| s.as_size()));
+}
+
+/// Keeps Drop's user-resized size when visible, without overwriting it with
+/// Summon's transient content-sized frame or a hidden frame.
+pub fn keep_place(app: &mut Tern, host: &Host) {
 	let window = host.window();
-	if app.session.settings.quick_style == QuickStyle::Drop && window.is_visible() {
-		let size = window.frame().size();
+	keep_drop_size(app, window.is_visible(), window.frame().size());
+}
+
+/// Records `size` as Drop's persisted size when `visible` in Drop style and
+/// different from the frame set programmatically.
+fn keep_drop_size(app: &mut Tern, visible: bool, size: Size) {
+	if app.session.settings.quick_style == QuickStyle::Drop && visible {
 		let q = quick_mut(app);
 		if q.frame.map(|f| f.size()) != Some(size) {
 			q.size = Some(size);
@@ -596,6 +603,17 @@ fn settle_hidden(app: &mut Tern, host: &mut Host) {
 			}
 		}
 	}
+}
+
+/// Orders the quick terminal's window out once hidden, handing the keyboard
+/// back, and keeps Drop's size as its user left it.
+#[cfg_attr(
+	not(target_os = "macos"),
+	expect(clippy::needless_pass_by_ref_mut, reason = "macOS clears the material clip")
+)]
+fn settle_hidden(app: &mut Tern, host: &mut Host) {
+	keep_place(app, host);
+	let window = host.window();
 	window.resign_key();
 	window.hide();
 	let q = quick_mut(app);
@@ -1273,5 +1291,82 @@ mod tests {
 		drag_to(&mut app, Size::new(640.0, 300.0), Size::new(640.0, 50.0));
 		end_drag(&mut app);
 		assert_eq!(kept_height(&app), None, "it sizes itself again");
+	}
+
+	/// Quitting with a resized, visible Drop window persists its size across
+	/// reopening (including heights below `MIN_WINDOW.1` accepted by
+	/// `MIN_KEPT`), whereas quitting with Summon active or while Quick
+	/// Terminal is hidden leaves the saved Drop size intact.
+	#[cfg(desktop)]
+	#[test]
+	fn drop_size_persists_across_quit_and_reopen_unaffected_by_summon_or_hidden() {
+		use std::time::Duration;
+
+		use crate::daemon::client::{Attach, Client};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let socket = crate::daemon::private_socket(dir.path());
+		let serve_path = socket.clone();
+		stencil_thread::Builder::new("tern-quick-place-daemon", stencil_thread::Qos::User)
+			.spawn(move || crate::daemon::serve(&serve_path))
+			.expect("daemon thread");
+
+		let open_quick = |style: QuickStyle| -> Tern {
+			let deadline = web_time::Instant::now() + Duration::from_secs(5);
+			let (client, welcome) = loop {
+				match Client::connect_window(&socket, crate::daemon::QUICK_WINDOW, Attach::Restore) {
+					Ok(attached) => break attached,
+					Err(error) => {
+						assert!(web_time::Instant::now() < deadline, "daemon unreachable: {error}");
+						std::thread::sleep(Duration::from_millis(5));
+					},
+				}
+			};
+			let settings =
+				Settings { shell: String::from("/bin/sh"), quick_style: style, ..Settings::default() };
+			let mut session = Session::new(settings, dir.path().to_path_buf(), false);
+			session.set_window_key(String::from(crate::daemon::QUICK_WINDOW));
+			session.set_min_window(MIN_KEPT);
+			session.join_daemon(client, welcome, crate::session::hosts::RestoreIntent::Quick);
+			let mut app = Tern::new(session);
+			app.session.set_wake(stencil_thread::Wake::Noop);
+			mount(&mut app);
+			take_saved_size(&mut app);
+			app
+		};
+		let quit_quick = |mut app: Tern, visible: bool, frame_size: Size| {
+			keep_drop_size(&mut app, visible, frame_size);
+			crate::view::window::quit(&mut app, true);
+			crate::view::windows::leave_daemon(&mut app);
+		};
+
+		let area = Rect::new(0.0, 37.0, 2560.0, 1400.0);
+		let resized = Size::new(860.0, 260.0);
+
+		// 1. Visible resized Drop window persists its size on quit and reopens at
+		//    it.
+		let mut q1 = open_quick(QuickStyle::Drop);
+		assert_eq!(quick(&q1).size, None);
+		quick_mut(&mut q1).frame = Some(drop_frame(area, 0.0, None));
+		quit_quick(q1, true, resized);
+
+		let mut q2 = open_quick(QuickStyle::Drop);
+		assert_eq!(quick(&q2).size, Some(resized));
+		assert_eq!(drop_frame(area, 0.0, quick(&q2).size).size(), resized);
+
+		// 2. Quitting with Summon active leaves the saved Drop size untouched.
+		q2.session.settings.quick_style = QuickStyle::Summon;
+		quit_quick(q2, true, Size::new(640.0, 84.0));
+
+		let q3 = open_quick(QuickStyle::Drop);
+		assert_eq!(quick(&q3).size, Some(resized));
+
+		// 3. Quitting in Drop style while hidden leaves the saved Drop size
+		//    untouched.
+		quit_quick(q3, false, Size::new(420.0, 180.0));
+
+		let q4 = open_quick(QuickStyle::Drop);
+		assert_eq!(quick(&q4).size, Some(resized));
+		crate::view::windows::leave_daemon(&mut { q4 });
 	}
 }

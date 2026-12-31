@@ -15,7 +15,7 @@ use std::{
 };
 
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, MainThreadBound};
+use dispatch2::MainThreadBound;
 use objc2::{
 	ClassType as _, MainThreadMarker, MainThreadOnly, msg_send,
 	rc::{Retained, Weak},
@@ -28,7 +28,7 @@ use objc2_foundation::{NSArray, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
 use stencil_thread::{Builder, Qos};
 
-use super::{Post as _, view::StencilView};
+use super::{post_main, view::StencilView};
 use crate::{
 	Contents, DialogId, DialogResponse, DialogResult, Event, FileFilter, HostError, MessageBox,
 	MessageKind, OpenDialog, Pick, SaveDialog,
@@ -455,7 +455,7 @@ pub fn message_box(view: &StencilView, message: &MessageBox) -> DialogId {
 /// current app callback returned; dropped when the window closed meanwhile.
 fn present(view: &StencilView, show: impl FnOnce(&StencilView, &NSWindow) + 'static) {
 	let bound = MainThreadBound::new((Weak::from(view), show), view.mtm());
-	DispatchQueue::main().post(move || {
+	post_main(move || {
 		let Some(mtm) = MainThreadMarker::new() else {
 			return;
 		};
@@ -499,7 +499,7 @@ fn write_file(view: Weak<StencilView>, id: DialogId, path: PathBuf, contents: Co
 				tracing::warn!(error = %error, "cannot write the saved file");
 			}
 			drop(span);
-			DispatchQueue::main().post(move || {
+			post_main(move || {
 				if let Some(mtm) = MainThreadMarker::new() {
 					deliver(&view.into_inner(mtm), id, DialogResult::Written(result));
 				}
