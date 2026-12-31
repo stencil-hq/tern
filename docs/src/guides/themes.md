@@ -56,6 +56,9 @@ A CSS theme builds on another theme and lays its rules over it.
   `--tv-cur-ink`, `--accent` and `--ansi0` … `--ansi15`, as colors,
   `light-dark()` or a `var()` of another variable. Tern uses them as
   written, without the legibility changes it makes to omp's themes.
+- **Colors 16 to 255.** Programs in terminal panes that pick a 256-color shade get xterm's
+  fixed ones. With `"blend_palette": true` in `settings.json` they are
+  blended from the theme's background, foreground and ANSI colors instead.
 - **Chains.** A CSS theme built on another gets both sheets, the base's
   first, and can use the base's `:root` variables.
 

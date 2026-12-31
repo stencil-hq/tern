@@ -287,6 +287,9 @@ message Screen {
   // to go on joining: its remaining chunks reach the mirror as output. Left
   // out of every other copy.
   SurfaceChunks surface_chunks = 56;
+  // The indexed colors the program set and the color stack; absent when it
+  // set and pushed none.
+  Palette palette = 57;
 }
 
 // A chunked TSP message as far as it came.
@@ -305,6 +308,29 @@ message SurfaceChunks {
 message SurfaceParam {
   string name = 1;
   string value = 2;
+}
+
+// An indexed color a program set (OSC 4).
+message IndexedColor {
+  uint32 index = 1;
+  // `0x00RRGGBB`.
+  fixed32 rgb = 2;
+}
+
+// The indexed colors a program set over the theme's: the ones not listed, and
+// the default and other dynamic colors, follow the theme of whoever restores
+// them.
+message Colors {
+  repeated IndexedColor indexed = 1;
+}
+
+// A program's changes to the terminal's colors (`colors::Palette`).
+message Palette {
+  Colors live = 1;
+  // The color stack's slots (XTPUSHCOLORS), oldest first, and how many of
+  // them are in use.
+  repeated Colors stack = 2;
+  uint32 depth = 3;
 }
 
 // An OSC 1337 user variable (`SetUserVar`).
@@ -329,6 +355,8 @@ message HeldFrame {
   // Whether the lines are the alternate screen's. Unset by older writers:
   // read as the buffer active when saved.
   optional bool alt_screen = 9;
+  // The indexed colors the program had set as the update began.
+  Colors colors = 10;
 }
 
 // Which part of a CSI sequence a `ParserState` is accumulating.

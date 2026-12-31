@@ -1,0 +1,8 @@
+# Colors 0 to 255 in rows: the theme's 16, the 6x6x6 cube and the gray ramp. First as xterm fixes 16
+# to 255, then blended from the theme (`"blend_palette": true`): the cube runs from the theme's
+# background to its foreground through its own hues, so the light and dark shots differ in it.
+ready
+feed "goldens/fixtures/palette-256.txt"
+shot palette-blend-off
+blend-palette on
+shot palette-blend
