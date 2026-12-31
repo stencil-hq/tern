@@ -23,6 +23,7 @@ use crate::{
 	settings::AutoSave,
 	view::{
 		Tern,
+		commands::Command,
 		phone_sheet::{self, Detent, Row, Spec},
 		touch::{self, Haptic},
 	},
@@ -63,6 +64,7 @@ pub fn phone_more(app: &mut Tern, pane: u64, page: NodeId) {
 		.map(|t| t.borrow().meta.stored);
 	let edits = edits(app, pane);
 	let auto = app.session.settings.files.auto_save;
+	let can_compare = super::comparison::available(app, pane);
 	let ui = &mut app.ui;
 
 	let group =
@@ -79,6 +81,23 @@ pub fn phone_more(app: &mut Tern, pane: u64, page: NodeId) {
 				});
 			})
 			.mount(ui, group);
+	}
+	if can_compare {
+		for (key, command) in [
+			("file-compare", Command::CompareWithFile),
+			("file-compare-clipboard", Command::CompareWithClipboard),
+		] {
+			Row::new(command.label())
+				.icon(command.icon())
+				.key(key)
+				.on_click(move |doc| {
+					crate::view::defer(doc, move |app| {
+						phone_sheet::close(app);
+						command.run(app);
+					});
+				})
+				.mount(ui, group);
+		}
 	}
 	Row::new(stencil_i18n::tr!("files_carly.file_sheets.share"))
 		.icon(Icon::Share)

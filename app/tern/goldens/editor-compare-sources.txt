@@ -1,0 +1,25 @@
+# The editor compares its unsaved text against a file or the clipboard.
+size 1440 900 1
+ready
+file scratch hover.txt
+file select 11 12
+type "2"
+file wait
+file menu more
+wait 420
+shot file-compare-menu
+key Escape
+palette "Compare with Existing File"
+key Enter
+dialog open app/tern/goldens/fixtures/files/hover.txt
+expect-node ".ed-compare.reference .ed-cmp-hunk"
+click .ed-cmp-close
+clipboard text "let crab = 1;\ncrab = crab + 1;\nprint(crab)\n"
+palette "Compare with Clipboard"
+key Enter
+# Deliver the native clipboard reply in the offscreen driver.
+key Meta+v
+expect-node ".ed-compare.reference .ed-cmp-hunk"
+wait 420
+shot file-compare
+key Escape

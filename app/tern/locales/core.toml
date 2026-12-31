@@ -11700,6 +11700,12 @@ vi = "Lưu"
 zh-Hans = "保存"
 zh-Hant = "儲存"
 
+[core.commands.compare_with_file]
+en = "Compare with Existing File…"
+
+[core.commands.compare_with_clipboard]
+en = "Compare with Clipboard"
+
 [core.commands.save_as]
 en = "Save as…"
 ar = "حفظ باسم…"

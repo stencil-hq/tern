@@ -1014,6 +1014,23 @@
 			background: var(--ok-ring);
 		}
 	}
+	.reference .ed-cmp-side-t {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.ed-cmp-close {
+		flex: none;
+	}
+	.ed-cmp-pages {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 4px 10px;
+		color: var(--t3);
+		font: 12px/1.5 var(--sans);
+	}
 	.ed-cmp-count {
 		color: var(--t3);
 		font-variant-numeric: tabular-nums;

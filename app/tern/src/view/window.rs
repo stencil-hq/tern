@@ -711,7 +711,7 @@ fn paste_terminal(app: &Tern, to: super::Paste) -> Option<u64> {
 		{
 			app.session.focus_id()
 		},
-		super::Paste::Pane => None,
+		super::Paste::Pane | super::Paste::Compare(_) => None,
 	}
 }
 
@@ -778,6 +778,7 @@ fn paste(app: &mut Tern, to: super::Paste, clipboard: &dyn stencil_window::Clipb
 				paste_pane(app, pane, pane_data(clipboard));
 			}
 		},
+		super::Paste::Compare(target) => target.clipboard(app, text),
 	}
 	app.render();
 }
@@ -1673,6 +1674,27 @@ fn finish_paste(app: &mut Tern, (pane, picture): Encoded) {
 /// The system clipboard is read off the UI thread first, the asked paste
 /// waiting for it ([`Landing::Asked`]).
 fn paste_asked(app: &mut Tern, clipboard: &dyn stencil_window::Clipboard) {
+	if let Some(super::Paste::Compare(target)) = app
+		.input
+		.paste
+		.take_if(|to| matches!(to, super::Paste::Compare(_)))
+	{
+		if let Some(reader) = clipboard.detach() {
+			let root = app.ui.root();
+			stencil_window::read_clipboard(
+				&mut app.ui,
+				root,
+				reader,
+				|clipboard| clipboard.text(),
+				move |ui, text| super::defer(ui, move |app| target.clipboard(app, text)),
+			);
+		} else {
+			target.clipboard(app, clipboard.text());
+		}
+		if app.tree.ops.paste_pending.is_none() {
+			return;
+		}
+	}
 	if let Some(reader) = clipboard.detach() {
 		let asked = Asked::take(app);
 		if asked.files.is_none()
@@ -2172,6 +2194,10 @@ impl Doc for Tern {
 	fn paste(&mut self, clipboard: &dyn stencil_window::Clipboard) -> bool {
 		self.stage.reclaim_terms(&mut self.session);
 		self.drain_deferred();
+		if matches!(self.input.paste, Some(super::Paste::Compare(_))) {
+			paste_asked(self, clipboard);
+			return true;
+		}
 		// The system clipboard waits on the app that copied: what reads more
 		// than the text reads it off the UI thread ([`read_paste`]); a grid's
 		// and a draft's paste take their own routes there.

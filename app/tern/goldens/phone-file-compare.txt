@@ -1,0 +1,16 @@
+# A phone comparison stacks the reference and the open document's lines.
+size 390 844 3
+phone
+home-indicator 34
+ready
+file scratch hover.txt
+clipboard text "let crab = 0;\ncrab = crab + 1;\nprint(crab)\n"
+click .ph-more
+wait 450
+shot phone-file-compare-menu
+click .ps-row[data-key=file-compare-clipboard]
+# Deliver the native clipboard reply in the offscreen driver.
+key Meta+v
+expect-node ".ed-compare.reference .ed-cmp-card"
+wait 420
+shot phone-file-compare

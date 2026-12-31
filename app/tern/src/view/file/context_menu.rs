@@ -404,6 +404,12 @@ fn file_rows(app: &Tern, id: u64, file: &FileRef, send: bool) -> Vec<MenuItem> {
 		)
 	});
 	items.extend(open_with_menu(app, file, outside));
+	if comparison::available(app, id) {
+		items.extend([
+			menus::item(Command::CompareWithFile),
+			menus::item(Command::CompareWithClipboard),
+		]);
+	}
 	if send {
 		items.push(send_item(Rc::new([send::SendPath { file: file.clone(), folder: false }])));
 	}

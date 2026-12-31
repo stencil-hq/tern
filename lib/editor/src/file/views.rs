@@ -967,8 +967,23 @@ impl FileView {
 		shown.is_some_and(within) || self.views.compare.is_some_and(|c| within(c.root()))
 	}
 
+	/// Whether an external comparison, not a save conflict, covers the editor.
+	pub fn comparing_reference(&self, ui: &UiDocument) -> bool {
+		self
+			.views
+			.compare
+			.and_then(|compare| ui.state::<crate::compare::CompareView>(compare.root()))
+			.is_some_and(|view| view.read_only())
+	}
+
 	/// Gives the shown view keyboard focus.
 	pub fn focus(&mut self, ui: &mut UiDocument) {
+		if let Some(compare) = self.views.compare
+			&& self.comparing_reference(ui)
+		{
+			ui.focus(compare.root());
+			return;
+		}
 		match self.mode {
 			Mode::Rendered if self.kind == Kind::Markup => {
 				if let Some(markup) = self.views.markup.as_ref() {
@@ -1069,11 +1084,18 @@ impl FileView {
 			.map(CodeView::anchor)
 	}
 
-	/// Opens Compare: `disk` (decoded like the buffer) beside `doc`.
-	pub fn compare(&mut self, ui: &mut UiDocument, doc: &Document, disk: &Rope) {
+	/// Opens Compare with `reference` beside the current buffer.
+	pub fn compare(
+		&mut self,
+		ui: &mut UiDocument,
+		doc: &Document,
+		reference: Rope,
+		source: crate::compare::Source,
+	) {
 		self.close_compare(ui);
+		let read_only = source.read_only();
 		let view =
-			crate::compare::CompareView::mount(ui, self.frame.body, self.root, disk.snapshot());
+			crate::compare::CompareView::mount(ui, self.frame.body, self.root, reference, source);
 		let caret = self.caret_line(ui, doc);
 		let touch = self.touch.on;
 		let waker = &self.waker;
@@ -1084,6 +1106,13 @@ impl FileView {
 		});
 		ui.add_class(self.root, "comparing");
 		self.views.compare = Some(view);
+		if read_only {
+			if touch {
+				ui.blur();
+			} else {
+				ui.focus(view.root());
+			}
+		}
 	}
 
 	/// Closes Compare.

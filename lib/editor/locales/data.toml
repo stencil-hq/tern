@@ -1,3 +1,15 @@
+[data_compare.comparison]
+en = "File comparison"
+
+[data_compare.close_comparison]
+en = "Close comparison"
+
+[data_compare.previous_lines]
+en = "Previous lines"
+
+[data_compare.next_lines]
+en = "Next lines"
+
 [data_compare.region]
 en = "Compare with disk"
 ar = "مقارنة بالنسخة على القرص"

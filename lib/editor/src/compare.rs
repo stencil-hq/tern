@@ -10,7 +10,8 @@
 //! one undoable edit of the buffer (the host forwards it like typing);
 //! keeping one hides it. The diff runs on the work pool over rope
 //! snapshots and re-runs whenever the buffer changes, so the list always
-//! shows what is left to decide.
+//! shows what is left to decide. A picked file or clipboard reference uses
+//! the same comparison without any of the conflict decisions.
 //!
 //! While a finger drives it ([`CompareView::set_touch`], a phone's child
 //! page) the hunks stack full width: a lead line, then per difference a
@@ -19,7 +20,7 @@
 //! into one `.ed-cmp-done` line (`✓ Line 26 · took the disk's · Undo`), and
 //! `.ed-cmp-foot` at the foot holds Keep all mine · **Use disk version**.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use stencil_code::{
 	Document, Feel,
@@ -30,7 +31,7 @@ use stencil_kit::motion::{Keyframe, OUT, fling::SpringParams, flip_spring, timin
 use stencil_textbuf::{ChangeSet, EditKind, Rope};
 use stencil_thread::Wake;
 use stencil_ui::{
-	Document as UiDocument, EventKind, NodeId, Tag, anim::Fill, css::Property, gfx::Rect, ui,
+	Document as UiDocument, EventKind, Key, NodeId, Tag, anim::Fill, css::Property, gfx::Rect, ui,
 };
 
 use crate::{EditorAction, FileAction, FileHandle, host::with_state};
@@ -236,8 +237,31 @@ impl CompareHandle {
 	}
 }
 
+/// What the open buffer is compared with, and whether it can resolve a save
+/// conflict.
+pub enum Source {
+	/// The same file changed on disk; its hunks can be accepted or dismissed.
+	Disk,
+	/// A labeled, read-only snapshot of another file or the clipboard.
+	Reference(String),
+}
+
+impl Source {
+	fn label(&self) -> std::borrow::Cow<'_, str> {
+		match self {
+			Self::Disk => stencil_i18n::tr!("data_compare.disk"),
+			Self::Reference(name) => name.as_str().into(),
+		}
+	}
+
+	pub(crate) const fn read_only(&self) -> bool {
+		matches!(self, Self::Reference(_))
+	}
+}
+
 /// The compare panel of one file block (see the module docs).
 pub struct CompareView {
+	source:    Source,
 	/// Owning `.ed` file block root.
 	file_root: NodeId,
 	/// `.ed-compare`.
@@ -274,31 +298,56 @@ pub struct CompareView {
 }
 
 impl CompareView {
-	/// Mounts the panel of `file_root` under `parent`, comparing `disk`.
+	/// Mounts the comparison under `parent` for the editor at `file_root`.
 	pub fn mount(
 		ui: &mut UiDocument,
 		parent: NodeId,
 		file_root: NodeId,
 		disk: Rope,
+		source: Source,
 	) -> CompareHandle {
+		let read_only = source.read_only();
+		let region = if read_only {
+			stencil_i18n::tr!("data_compare.comparison")
+		} else {
+			stencil_i18n::tr!("data_compare.region")
+		};
 		let (mut count, mut use_btn, mut done_btn, mut list) =
 			(NodeId::default(), NodeId::default(), NodeId::default(), NodeId::default());
 		let root = ui!(retain ui, parent =>
-			<div class="ed-compare" role="region" aria-label={stencil_i18n::tr!("data_compare.region")}>
+			<div class="ed-compare" class:reference={read_only} role="region" aria-label={region}>
 				<div class="ed-cmp-head">
-					<span class="ed-cmp-side-t disk">{stencil_i18n::tr!("data_compare.disk")}</span>
+					<span class="ed-cmp-side-t disk">{source.label()}</span>
 					<span class="ed-cmp-side-t mine">{stencil_i18n::tr!("data_compare.yours")}</span>
 					<span ref={&mut count} class="ed-cmp-count"/>
 					<span class="ed-sp"/>
-					<button ref={&mut use_btn} class="btn sm quiet" title={stencil_i18n::tr!("data_compare.use_disk_hint")}>{stencil_i18n::tr!("data_compare.use_disk")}</button>
-					<button ref={&mut done_btn} class="btn sm" title={stencil_i18n::tr!("data_compare.done_hint")}>{stencil_i18n::tr!("data_compare.done")}</button>
+					if read_only {
+						<button class="btn sm quiet ed-cmp-close" title={stencil_i18n::tr!("data_compare.close_comparison")} on:click={move |ui, _| dismiss(ui, file_root)}>
+							<i:x/>
+						</button>
+					} else {
+						<button ref={&mut use_btn} class="btn sm quiet" title={stencil_i18n::tr!("data_compare.use_disk_hint")}>{stencil_i18n::tr!("data_compare.use_disk")}</button>
+						<button ref={&mut done_btn} class="btn sm" title={stencil_i18n::tr!("data_compare.done_hint")}>{stencil_i18n::tr!("data_compare.done")}</button>
+					}
 				</div>
 				<div ref={&mut list} class="ed-cmp-list"/>
 			</div>
 		);
-		ui.on_event(use_btn, EventKind::Click, move |ui, _| use_disk(ui, file_root));
-		ui.on_event(done_btn, EventKind::Click, move |ui, _| done(ui, file_root));
+		if read_only {
+			ui.set_attr(root, "tabindex", "-1");
+			ui.on(root, EventKind::KeyDown, move |ui, ev| {
+				if ev.key == Some(Key::Escape) {
+					ev.stop();
+					ev.prevent();
+					dismiss(ui, file_root);
+				}
+			});
+		} else {
+			ui.on_event(use_btn, EventKind::Click, move |ui, _| use_disk(ui, file_root));
+			ui.on_event(done_btn, EventKind::Click, move |ui, _| done(ui, file_root));
+		}
 		let view = Self {
+			source,
 			file_root,
 			root,
 			count,
@@ -332,7 +381,7 @@ impl CompareView {
 		if let Some(foot) = self.foot.take() {
 			ui.remove(foot);
 		}
-		if on {
+		if on && !self.read_only() {
 			let file_root = self.file_root;
 			let (mut keep, mut use_btn) = (NodeId::default(), NodeId::default());
 			let foot = ui.create(Tag::Div);
@@ -355,8 +404,15 @@ impl CompareView {
 		self.caret = line;
 	}
 
-	/// What the page's subtitle says: `disk ≠ yours · 2 differences`.
+	pub(crate) const fn read_only(&self) -> bool {
+		self.source.read_only()
+	}
+
+	/// The comparison page's subtitle.
 	pub fn summary(&self) -> String {
+		if self.read_only() {
+			return stencil_i18n::tr!("data_compare.differences", count = self.hunks.len());
+		}
 		let open = (0..self.hunks.len())
 			.filter(|&i| !self.kept.contains(&self.mine_text(i)))
 			.count();
@@ -440,6 +496,8 @@ impl CompareView {
 					.map(|(d, x)| (x.disk.clone(), Item::Done(d))),
 			);
 			items.sort_by_key(|(disk, _)| disk.start);
+		}
+		if self.touch && !self.read_only() {
 			ui.set_text(self.count, &stencil_i18n::tr!("data_compare.summary", count = items.len()));
 		} else {
 			ui.set_text(
@@ -449,8 +507,7 @@ impl CompareView {
 		}
 		let total = items.len();
 		let list = self.list;
-		let rows = self
-			.touch
+		let rows = (self.touch && !self.read_only())
 			.then_some((list, (0, 0..0), (0, Item::Lead)))
 			.into_iter()
 			.chain(items.into_iter().enumerate().map(|(n, (disk, item))| {
@@ -550,21 +607,23 @@ impl CompareView {
 				<div class="ed-cmp-hh">
 					<span class="ed-cmp-where">{title}</span>
 					<span class="ed-sp"/>
-					<button class="btn sm quiet" on:click={move |ui, _| take_disk(ui, file_root, root, i)}>
-						{stencil_i18n::tr!("data_compare.take_disk")}
-					</button>
-					<button class="btn sm quiet" on:click={move |ui, _| keep_mine(ui, file_root, root, i)}>
-						{stencil_i18n::tr!("data_compare.keep_mine")}
-					</button>
+					if !self.read_only() {
+						<button class="btn sm quiet" on:click={move |ui, _| take_disk(ui, file_root, root, i)}>
+							{stencil_i18n::tr!("data_compare.take_disk")}
+						</button>
+						<button class="btn sm quiet" on:click={move |ui, _| keep_mine(ui, file_root, root, i)}>
+							{stencil_i18n::tr!("data_compare.keep_mine")}
+						</button>
+					}
 				</div>
 				<div class="ed-cmp-cols">
-					<div ref={&mut left} class="ed-cmp-side disk" aria-label={stencil_i18n::tr!("data_compare.disk")}/>
+					<div ref={&mut left} class="ed-cmp-side disk" aria-label={self.source.label()}/>
 					<div ref={&mut right} class="ed-cmp-side mine" aria-label={stencil_i18n::tr!("data_compare.yours")}/>
 				</div>
 			</div>
 		);
-		patch_side(ui, left, &self.disk, &h.disk, true, CONTEXT);
-		patch_side(ui, right, &self.mine, &h.mine, false, CONTEXT);
+		self.side(ui, left, true, h, CONTEXT);
+		self.side(ui, right, false, h, CONTEXT);
 	}
 
 	/// Open hunk `i`'s card, the `n`th of `total`.
@@ -576,6 +635,15 @@ impl CompareView {
 			.caret
 			.is_some_and(|c| h.mine.contains(&c) || h.mine.start == c || h.mine.end == c);
 		let title = match (h.mine.len(), yours) {
+			(0, _) if self.read_only() => {
+				stencil_i18n::tr!("data_compare.removed", line = h.mine.start)
+			},
+			(1, _) if self.read_only() => {
+				stencil_i18n::tr!("data_compare.line", line = h.mine.start + 1)
+			},
+			(..) if self.read_only() => {
+				stencil_i18n::tr!("data_compare.lines", first = h.mine.start + 1, last = h.mine.end,)
+			},
 			(0, true) => stencil_i18n::tr!("data_compare.after_yours", line = h.mine.start),
 			(0, false) => stencil_i18n::tr!("data_compare.after_disk", line = h.mine.start),
 			(1, true) => stencil_i18n::tr!("data_compare.line_yours", line = h.mine.start + 1),
@@ -598,22 +666,41 @@ impl CompareView {
 					<span class="ed-cmp-where">{title}</span>
 					<span class="ed-cmp-of">{stencil_i18n::tr!("data_compare.position", n = n, total = total)}</span>
 				</div>
-				<div class="ed-cmp-sl disk">{stencil_i18n::tr!("data_compare.on_disk")}</div>
+				<div class="ed-cmp-sl disk">{
+					if self.read_only() { self.source.label() }
+					else { stencil_i18n::tr!("data_compare.on_disk") }
+				}</div>
 				<div ref={&mut disk} class="ed-cmp-side disk"/>
 				<div class="ed-cmp-sl mine">{stencil_i18n::tr!("data_compare.yours")}</div>
 				<div ref={&mut mine} class="ed-cmp-side mine"/>
-				<div class="ed-cmp-acts">
-					<button class="ed-cmp-take tp-press tp-btn" on:click={move |ui, _| take_disk(ui, file_root, root, i)}>
-						{stencil_i18n::tr!("data_compare.take_disk")}
-					</button>
-					<button class="ed-cmp-keep tp-press tp-btn" on:click={move |ui, _| keep_mine(ui, file_root, root, i)}>
-						{stencil_i18n::tr!("data_compare.keep_mine")}
-					</button>
-				</div>
+				if !self.read_only() {
+					<div class="ed-cmp-acts">
+						<button class="ed-cmp-take tp-press tp-btn" on:click={move |ui, _| take_disk(ui, file_root, root, i)}>
+							{stencil_i18n::tr!("data_compare.take_disk")}
+						</button>
+						<button class="ed-cmp-keep tp-press tp-btn" on:click={move |ui, _| keep_mine(ui, file_root, root, i)}>
+							{stencil_i18n::tr!("data_compare.keep_mine")}
+						</button>
+					</div>
+				}
 			</div>
 		);
-		patch_side(ui, disk, &self.disk, &h.disk, true, 0);
-		patch_side(ui, mine, &self.mine, &h.mine, false, 0);
+		self.side(ui, disk, true, h, 0);
+		self.side(ui, mine, false, h, 0);
+	}
+
+	fn side(&self, ui: &mut UiDocument, node: NodeId, disk: bool, h: &Hunk, context: usize) {
+		let (text, lines) = if disk {
+			(&self.disk, &h.disk)
+		} else {
+			(&self.mine, &h.mine)
+		};
+		if self.read_only() && lines.len() > SIDE_MAX {
+			Rc::new(SidePages { text: text.snapshot(), lines: lines.clone(), disk, context })
+				.show(ui, node, 0);
+		} else {
+			patch_side(ui, node, Side { text, lines, disk, context }, 0, None);
+		}
 	}
 
 	/// The open hunks left (touch: what the next decision leaves).
@@ -640,27 +727,81 @@ impl CompareView {
 	}
 }
 
-/// Patches one side, with unchanged context only in split mode.
+struct SidePages {
+	text:    Rope,
+	lines:   Range<usize>,
+	disk:    bool,
+	context: usize,
+}
+
+impl SidePages {
+	fn show(self: &Rc<Self>, ui: &mut UiDocument, parent: NodeId, offset: usize) {
+		let side = Side {
+			text:    &self.text,
+			lines:   &self.lines,
+			disk:    self.disk,
+			context: self.context,
+		};
+		patch_side(ui, parent, side, offset, Some(self));
+	}
+}
+
+struct Side<'a> {
+	text:    &'a Rope,
+	lines:   &'a Range<usize>,
+	disk:    bool,
+	context: usize,
+}
+
+/// Patches one side, with unchanged context before and after the changed lines.
 fn patch_side(
 	ui: &mut UiDocument,
 	parent: NodeId,
-	text: &Rope,
-	lines: &Range<usize>,
-	disk: bool,
-	context: usize,
+	Side { text, lines, disk, context }: Side<'_>,
+	offset: usize,
+	pages: Option<&Rc<SidePages>>,
 ) {
-	let before = lines.start.saturating_sub(context)..lines.start;
-	let after = lines.end..lines.end.saturating_add(context).min(text.len_lines());
-	let visible = before.chain(lines.clone().take(SIDE_MAX)).chain(after);
+	let start = lines.start + offset;
+	let end = (start + SIDE_MAX).min(lines.end);
+	let before = if offset == 0 {
+		start.saturating_sub(context)..start
+	} else {
+		start..start
+	};
+	let after = if end == lines.end || pages.is_none() {
+		lines.end..lines.end.saturating_add(context).min(text.len_lines())
+	} else {
+		end..end
+	};
+	let visible = before.chain(start..end).chain(after);
+	let prev = pages.filter(|_| offset != 0).cloned();
+	let next = pages.filter(|_| end != lines.end).cloned();
 	ui!(patch ui, parent =>
 		<div>
+			if pages.is_some() {
+				<div class="ed-cmp-pages">
+					if let Some(prev) = prev {
+						<button class="btn sm quiet" title={stencil_i18n::tr!("data_compare.previous_lines")}
+							on:click={move |ui, _| prev.show(ui, parent, offset - SIDE_MAX)}>
+							<i:chev-up/>
+						</button>
+					}
+					<span>{stencil_i18n::tr!("data_compare.lines", first = start + 1, last = end)}</span>
+					if let Some(next) = next {
+						<button class="btn sm quiet" title={stencil_i18n::tr!("data_compare.next_lines")}
+							on:click={move |ui, _| next.show(ui, parent, offset + SIDE_MAX)}>
+							<i:chev/>
+						</button>
+					}
+				</div>
+			}
 			for line in visible, key = line {
 				<div class="ed-cmp-row" class:del={disk && lines.contains(&line)} class:add={!disk && lines.contains(&line)}>
 					<span class="ed-cmp-ln">{(line + 1).to_string()}</span>
 					<span class="ed-cmp-tx">{text.line(line)}</span>
 				</div>
 			}
-			if lines.len() > SIDE_MAX {
+			if pages.is_none() && lines.len() > SIDE_MAX {
 				<div class="ed-cmp-more">{stencil_i18n::tr!("data_compare.more", count = lines.len() - SIDE_MAX)}</div>
 			}
 			if lines.is_empty() {
@@ -837,6 +978,14 @@ fn keep_mine(ui: &mut UiDocument, file_root: NodeId, root: NodeId, i: usize) {
 fn use_disk(ui: &mut UiDocument, file_root: NodeId) {
 	FileHandle::from_root(file_root).with_view(ui, |ui, view| view.close_compare(ui));
 	ui.emit(file_root, EditorAction::File(FileAction::UseDisk));
+}
+
+/// Returns to the editor without acknowledging any disk changes.
+fn dismiss(ui: &mut UiDocument, file_root: NodeId) {
+	FileHandle::from_root(file_root).with_view(ui, |ui, view| {
+		view.close_compare(ui);
+		view.focus(ui);
+	});
 }
 
 /// Closes the panel: the disk version is seen, so the next save

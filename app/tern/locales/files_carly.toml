@@ -3330,6 +3330,21 @@ vi = "Chia tại đây"
 zh-Hans = "在此处分割窗格"
 zh-Hant = "在此處分割窗格"
 
+[files_carly.comparison.clipboard]
+en = "Clipboard"
+
+[files_carly.comparison.read_failed]
+en = "Couldn’t read file: {error}"
+
+[files_carly.comparison.not_text]
+en = "Choose a text file to compare"
+
+[files_carly.comparison.too_large]
+en = "Comparisons support up to 2 MiB of text per side"
+
+[files_carly.comparison.no_clipboard_text]
+en = "Clipboard doesn’t contain text"
+
 [files_carly.file_context_menu.cut]
 en = "Cut"
 ar = "قص"

@@ -167,6 +167,12 @@ pub fn phone_top(app: &Tern, pane: u64) -> Option<(String, String, Option<&'stat
 	let now = app.ui.now;
 	let auto = matches!(app.session.settings.files.auto_save, AutoSave::AfterDelay(_));
 	if let Some(sub) = super::disk_subtitle(app, pane) {
+		if super::file_handle(app, pane)
+			.and_then(|h| h.view(&app.ui))
+			.is_some_and(|view| view.comparing_reference(&app.ui))
+		{
+			return Some((name, sub, None));
+		}
 		let tone = if sub.starts_with('✓') {
 			Some("ok")
 		} else if sub.starts_with('!') {

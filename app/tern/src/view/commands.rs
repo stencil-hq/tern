@@ -1312,6 +1312,12 @@ pub enum Command {
 	/// Save the focused file block under another name.
 	#[key(label = "core.commands.save_as", icon = Icon::Save)]
 	SaveAs,
+	/// Compare the open editor with another file chosen in a picker.
+	#[key(label = "core.commands.compare_with_file", icon = Icon::Diff)]
+	CompareWithFile,
+	/// Compare the open editor with the clipboard's plain text.
+	#[key(label = "core.commands.compare_with_clipboard", icon = Icon::Clipboard)]
+	CompareWithClipboard,
 	/// Drop the focused file block's unsaved changes.
 	#[key(label = "core.commands.revert", icon = Icon::Rewind)]
 	Revert,
@@ -1776,7 +1782,12 @@ impl Command {
 		if super::draft::value_focused(app) {
 			match self {
 				Self::Save | Self::GoToLine | Self::ToggleWrap => return true,
-				Self::SaveAs | Self::Revert | Self::ToggleSource | Self::ReopenWithEncoding => {
+				Self::SaveAs
+				| Self::CompareWithFile
+				| Self::CompareWithClipboard
+				| Self::Revert
+				| Self::ToggleSource
+				| Self::ReopenWithEncoding => {
 					return false;
 				},
 				_ => {},
@@ -1794,6 +1805,9 @@ impl Command {
 			},
 			Self::SaveAs | Self::Revert => {
 				file.is_some_and(|b| super::file::editor_host::can_save(b.kind, b.mode))
+			},
+			Self::CompareWithFile | Self::CompareWithClipboard => {
+				super::file::focused(app).is_some_and(|id| super::file::comparison::available(app, id))
 			},
 			Self::GoToLine
 			| Self::ToggleGitChanges
@@ -3210,6 +3224,8 @@ impl Command {
 				return;
 			},
 			Self::SaveAs
+			| Self::CompareWithFile
+			| Self::CompareWithClipboard
 			| Self::Revert
 			| Self::ToggleSource
 			| Self::GoToLine

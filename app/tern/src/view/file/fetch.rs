@@ -350,7 +350,9 @@ pub(super) fn fetched(app: &mut Tern, fetch: Fetch) {
 			};
 			let text = text.borrow();
 			let disk = stencil_textbuf::encoding::decode_as(&fetch.bytes, text.meta.stored.encoding);
-			handle.with_view(ui, |ui, view| view.compare(ui, &text, &disk.rope));
+			handle.with_view(ui, |ui, view| {
+				view.compare(ui, &text, disk.rope, stencil_editor::compare::Source::Disk);
+			});
 		},
 		Fetching::Note(block) => disk::fetched(app, block, &fetch.bytes),
 		Fetching::Image(file) => app

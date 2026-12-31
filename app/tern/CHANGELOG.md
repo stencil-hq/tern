@@ -28,6 +28,7 @@ versions (`src/changelog.rs`).
 - **Exclude files**: hide files and folders by name or glob in the Files pane, even while hidden files show (Settings › Files & Editor)
 - **Default Files block view**: start new Files blocks in Grid, List, Columns or Gallery (Settings › Files & Editor)
 - **Show all unchanged lines**: a Git diff header button (⇧Z) opens or folds the whole file around the changes; the scrollbar then marks changes to click, and hunk headers step back
+- **Compare files**: use Compare with Existing File… or Compare with Clipboard in an open editor to see differences, including unsaved edits, without Git
 - **Review a branch from a shell**: `tern review --base BRANCH` opens the checkout's branch review against that base in its own tab, with `--name` and `--focus`
 - **Elixir and C# language servers**: with elixir-ls or csharp-ls 0.30.0 or newer installed, these files get completion, go to definition, hover and diagnostics, including Dialyzer's for Elixir
 - **Use .vimrc**: opt into custom Vim shortcuts and system clipboard sharing on desktop in Settings › Files & Editor

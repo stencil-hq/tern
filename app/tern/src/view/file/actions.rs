@@ -240,6 +240,8 @@ pub fn command(app: &mut Tern, command: crate::view::commands::Command) {
 	match command {
 		Command::Save => save(app, id),
 		Command::SaveAs => action(app, id, FileAction::SaveAs),
+		Command::CompareWithFile => comparison::pick(app, id),
+		Command::CompareWithClipboard => comparison::clipboard(app, id),
 		Command::Revert => action(app, id, FileAction::Revert),
 		Command::BrowseFolder => {
 			if let Some(name) = file_handle(app, id)

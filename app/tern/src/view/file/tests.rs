@@ -1475,6 +1475,127 @@ fn window_on(hub: &Arc<crate::files::hub::Hub>, dir: &Path) -> (Tern, u64) {
 	(app, block)
 }
 
+fn comparison_editor(hub: &Arc<crate::files::hub::Hub>) -> (tempfile::TempDir, Tern, u64) {
+	let dir = tempfile::tempdir().unwrap();
+	let (mut app, block) = window_on(hub, dir.path());
+	let file = file_in(dir.path(), "current.txt", "before\n");
+	open(&mut app, Open::new(file, Where::Replace(block))).expect("text editor");
+	until(&mut app, "current.txt ready", |app| comparison::available(app, block));
+	set_code_head(&mut app, block, 0);
+	views::code_handle(&app, block).unwrap().focus(&mut app.ui);
+	app.ui
+		.handle_input(stencil_ui::InputEvent::Text("unsaved ".into()));
+	app.drain_deferred();
+	assert_eq!(text(&app, block).as_deref(), Some("unsaved before\n"));
+	(dir, app, block)
+}
+
+fn comparison_lines(app: &Tern, side: &str) -> Vec<String> {
+	let ui = &app.ui;
+	ui.query_all_in(ui.body(), &format!(".ed-compare .{side} .ed-cmp-tx"))
+		.unwrap()
+		.into_iter()
+		.map(|line| ui.text_content(line))
+		.collect()
+}
+
+#[test]
+fn comparing_with_a_picked_file_leaves_both_files_alone() {
+	use crate::view::commands::Command;
+
+	let hub = hub();
+	let (dir, mut app, block) = comparison_editor(&hub);
+	let path = dir.path().join("old copy.txt");
+	let encoded: Vec<_> = b"\xff\xfe"
+		.iter()
+		.copied()
+		.chain("previous\n".encode_utf16().flat_map(u16::to_le_bytes))
+		.collect();
+	std::fs::write(&path, &encoded).unwrap();
+	let pick = |app: &mut Tern, files: Vec<PathBuf>| {
+		Command::CompareWithFile.run(app);
+		let id = app.system.dialogs().next().expect("file picker");
+		stencil_window::system::answer_dialog(app, id, DialogResult::Open {
+			files,
+			blobs: Vec::new(),
+		});
+	};
+	pick(&mut app, Vec::new());
+	assert!(
+		!file_handle(&app, block)
+			.unwrap()
+			.view(&app.ui)
+			.unwrap()
+			.comparing()
+	);
+
+	pick(&mut app, vec![path.clone()]);
+	frames_until(&mut app, "the two compared versions", |app| {
+		comparison_lines(app, "disk")
+			.iter()
+			.any(|line| line == "previous")
+	});
+	assert!(
+		comparison_lines(&app, "mine")
+			.iter()
+			.any(|line| line == "unsaved before")
+	);
+	assert!(
+		app.ui
+			.query_all_in(app.ui.body(), ".ed-cmp-hh button")
+			.unwrap()
+			.is_empty()
+	);
+
+	let close = app.ui.query_all_in(app.ui.body(), ".ed-cmp-close").unwrap()[0];
+	app.ui.click(close);
+	assert!(
+		!file_handle(&app, block)
+			.unwrap()
+			.view(&app.ui)
+			.unwrap()
+			.comparing()
+	);
+	assert_eq!(text(&app, block).as_deref(), Some("unsaved before\n"));
+	assert_eq!(std::fs::read_to_string(dir.path().join("current.txt")).unwrap(), "before\n");
+	assert_eq!(std::fs::read(path).unwrap(), encoded);
+}
+
+#[test]
+fn comparing_with_clipboard_reads_text_without_pasting_and_can_show_late_lines() {
+	use crate::view::commands::Command;
+
+	let hub = hub();
+	let (_dir, mut app, block) = comparison_editor(&hub);
+	let compare = |app: &mut Tern, text: Option<String>| {
+		Command::CompareWithClipboard.run(app);
+		let data = stencil_window::ClipboardData { text, ..Default::default() };
+		assert!(stencil_window::Doc::paste(app, &data));
+	};
+	compare(&mut app, None);
+	assert_eq!(errors_shown(&app), 1, "a clipboard without text is reported");
+
+	let mut clipboard = "other\n".repeat(410);
+	clipboard.push_str("last changed line\n");
+	compare(&mut app, Some(clipboard));
+	frames_until(&mut app, "clipboard comparison", |app| {
+		comparison_lines(app, "disk")
+			.iter()
+			.any(|line| line == "other")
+	});
+	let pages = app
+		.ui
+		.query_all_in(app.ui.body(), ".ed-cmp-pages button")
+		.unwrap();
+	assert!(app.ui.click(pages[0]));
+	assert!(
+		comparison_lines(&app, "disk")
+			.iter()
+			.any(|line| line == "last changed line")
+	);
+	assert_eq!(text(&app, block).as_deref(), Some("unsaved before\n"));
+}
+
 /// A file opens and shows its text while its folder's `.editorconfig` is
 /// slow to read (a sleeping disk, a network mount), then takes its indent.
 #[test]

@@ -342,6 +342,8 @@ pub enum Paste {
 	Pane,
 	/// The focused editor or text field.
 	Text,
+	/// A text comparison, without mutating the editor.
+	Compare(file::comparison::Target),
 }
 
 /// The pastes Tern's own controls asked for while the clipboard is the

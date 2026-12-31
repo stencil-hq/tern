@@ -169,6 +169,7 @@ pub(in crate::view) mod blame;
 mod close;
 pub(in crate::view) mod code_host;
 pub mod comments;
+pub mod comparison;
 mod content;
 mod context_menu;
 mod data;
