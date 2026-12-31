@@ -304,8 +304,8 @@ async function focusRestored(port: number, pane: string, title: string) {
 
 interface Workspace { terminal: string; files: string; chat: string }
 
-// SMOKE_GTK_TRANSITIONS=1 just smoke on Linux with WebKitGTK 2.52.6.
-async function verifyGtkTransitions(port: number) {
+// Opens a local page in a browser block and returns what it posts back.
+async function pageReport(port: number, respond: (path: string) => Response) {
    await ctl(port, 'account signed-in');
    let result: string | undefined;
    using server = Bun.serve({
@@ -316,18 +316,75 @@ async function verifyGtkTransitions(port: number) {
             result = await request.text();
             return new Response(null);
          }
-         return new Response(`<body><main>pending</main><script>
-            const output = document.querySelector("main");
-            if (document.startViewTransition === undefined) output.textContent = "updated";
-            fetch("/", { method: 'POST', body: typeof document.startViewTransition + ":" + output.textContent });
-         </script>`, { headers: { 'Content-Type': 'text/html' } });
+         return respond(new URL(request.url).pathname);
       },
    });
    await ctl(port, `browser open ${server.url}`);
-   const report = await waitFor('WebKitGTK page report', async () => result);
+   // Awaited here: returning closes the server the page reports to.
+   return await waitFor('WebKitGTK page report', async () => result, firstDrawTimeout);
+}
+
+function html(body: string) {
+   return new Response(body, { headers: { 'Content-Type': 'text/html' } });
+}
+
+// SMOKE_GTK_TRANSITIONS=1 just smoke on Linux with WebKitGTK 2.52.6.
+async function verifyGtkTransitions(port: number) {
+   const report = await pageReport(port, () => html(`<body><main>pending</main><script>
+      const output = document.querySelector("main");
+      if (document.startViewTransition === undefined) output.textContent = "updated";
+      fetch("/", { method: 'POST', body: typeof document.startViewTransition + ":" + output.textContent });
+   </script>`));
    check(report === 'undefined:updated', `Expected no startViewTransition and a completed fallback, got ${report}`);
    console.log('PASS WebKitGTK: view transitions disabled and fallback completed');
 }
+
+// Two seconds of a 440 Hz tone: 16-bit mono PCM, which needs no codec
+// beyond GStreamer's own WAV parser.
+function tone() {
+   const rate = 44_100;
+   const samples = rate * 2;
+   const wav = Buffer.alloc(44 + samples * 2);
+   wav.write('RIFF', 0);
+   wav.writeUInt32LE(wav.length - 8, 4);
+   wav.write('WAVEfmt ', 8);
+   wav.writeUInt32LE(16, 16);
+   wav.writeUInt16LE(1, 20);
+   wav.writeUInt16LE(1, 22);
+   wav.writeUInt32LE(rate, 24);
+   wav.writeUInt32LE(rate * 2, 28);
+   wav.writeUInt16LE(2, 32);
+   wav.writeUInt16LE(16, 34);
+   wav.write('data', 36);
+   wav.writeUInt32LE(samples * 2, 40);
+   for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(8_000 * Math.sin(2 * Math.PI * 440 * i / rate)), 44 + i * 2);
+   return wav;
+}
+
+// SMOKE_GTK_MEDIA=1 just smoke on Linux with WebKitGTK and GStreamer's good
+// plugins. Muted, so it may play without a click.
+async function verifyGtkMedia(port: number) {
+   const report = await pageReport(port, path => path === '/tone.wav'
+      ? new Response(tone(), { headers: { 'Content-Type': 'audio/wav' } })
+      : html(`<body><audio src="/tone.wav" muted autoplay></audio><script>
+         const audio = document.querySelector("audio");
+         const since = performance.now();
+         const timer = setInterval(() => {
+            if (audio.currentTime < 0.5 && !audio.error && performance.now() - since < 8000) return;
+            clearInterval(timer);
+            const { readyState, currentTime } = audio;
+            fetch("/", { method: 'POST', body: JSON.stringify({ readyState, currentTime, error: audio.error?.message }) });
+         }, 100);
+      </script>`));
+   const { readyState, currentTime } = JSON.parse(report);
+   check(readyState > 0 && currentTime >= 0.5, `Expected the page's audio to play, got ${report}`);
+   console.log(`PASS WebKitGTK: audio played (${report})`);
+}
+
+const gtkChecks = [
+   process.env.SMOKE_GTK_TRANSITIONS === '1' && verifyGtkTransitions,
+   process.env.SMOKE_GTK_MEDIA === '1' && verifyGtkMedia,
+].filter(verify => verify !== false);
 
 async function verifyRestored(port: number, { terminal, files, chat }: Workspace) {
    await verifyLayout('restored', port);
@@ -408,10 +465,12 @@ try {
    // window's frames and is not what the smoke checks. Mark it offered.
    mkdirSync(join(config, 'omp'));
    writeFileSync(join(config, 'omp', 'state.json'), '{"offered":true}\n');
-   if (process.env.SMOKE_GTK_TRANSITIONS === '1') {
+   if (gtkChecks.length > 0) {
       check(process.platform === 'linux', 'WebKitGTK smoke requires Linux');
       env.STENCIL_WEBKIT = 'gtk';
-      await windowRun('gtk', verifyGtkTransitions);
+      await windowRun('gtk', async port => {
+         for (const verify of gtkChecks) await verify(port);
+      });
       await stopDaemon('gtk');
       healthy('gtk');
    } else {

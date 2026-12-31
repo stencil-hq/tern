@@ -403,10 +403,8 @@
 		}
 	}
 	/* the security key note: a page asked for a security key or passkey the engine refused (macOS WebKit without Apple's
-   browser entitlement), and the media note: a page tried to play audio or video the engine cannot load (WebKitGTK);
-   strips under the toolbar, outside the page area the native web view covers */
-	.kit-web-key,
-	.kit-web-media {
+   browser entitlement); a strip under the toolbar, outside the page area the native web view covers */
+	.kit-web-key {
 		flex: none;
 		display: flex;
 		align-items: center;
@@ -420,8 +418,7 @@
 		&[hidden] {
 			display: none;
 		}
-		.kit-web-key-ic,
-		.kit-web-media-ic {
+		.kit-web-key-ic {
 			flex: none;
 			display: grid;
 			place-items: center;
@@ -431,14 +428,12 @@
 				height: 13px;
 			}
 		}
-		.kit-web-key-t,
-		.kit-web-media-t {
+		.kit-web-key-t {
 			flex: 1;
 			min-width: 0;
 			color: var(--t2);
 		}
-		.kit-web-key-open,
-		.kit-web-media-open {
+		.kit-web-key-open {
 			flex: none;
 			height: 24px;
 			padding: 0 9px;

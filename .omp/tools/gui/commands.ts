@@ -574,7 +574,7 @@ export function commands(z: Zod): Command[] {
          name: 'webview',
          tier: 'write',
          description:
-            'What the web view of the first element matching `selector` that has one reports, as its page would (gui_stats lists web views): `title`, `url`, `failed`, `new-window`, `inspector-page` (its Web Inspector served at a URL), `inspector-unavailable` (a message for the user) or `media-blocked` (audio or video the engine cannot load, with what the user can do about it) with `text`, `loading` with `progress` 0–1 (1: done), `history` with `back`/`forward`, `focus` with `focused`, `security-key` (a refused WebAuthn request). Fails when no match has a web view.',
+            'What the web view of the first element matching `selector` that has one reports, as its page would (gui_stats lists web views): `title`, `url`, `failed`, `new-window`, `inspector-page` (its Web Inspector served at a URL) or `inspector-unavailable` (a message for the user) with `text`, `loading` with `progress` 0–1 (1: done), `history` with `back`/`forward`, `focus` with `focused`, `security-key` (a refused WebAuthn request). Fails when no match has a web view.',
          params: params({
             selector,
             report: z.enum([
@@ -588,7 +588,6 @@ export function commands(z: Zod): Command[] {
                'inspector-page',
                'inspector-unavailable',
                'security-key',
-               'media-blocked',
             ]),
             text: z.string().optional(),
             progress: z.number().min(0).max(1).optional(),

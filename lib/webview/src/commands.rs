@@ -51,7 +51,7 @@ pub fn webview(driver: &mut dyn Driver, args: &[Token]) -> Result<Option<Json>, 
 }
 
 /// Reads `SELECTOR title|url|failed|new-window|inspector-page|
-/// inspector-unavailable|media-blocked|icon "TEXT"`, `SELECTOR loading P`,
+/// inspector-unavailable|icon "TEXT"`, `SELECTOR loading P`,
 /// `SELECTOR history BACK FORWARD`, `SELECTOR focus on|off`, `SELECTOR
 /// scrolled Y down|up`, `SELECTOR security-key` and `SELECTOR painted` (the
 /// words after `webview`).
@@ -82,7 +82,6 @@ fn parse_webview(args: &[Token]) -> Result<(String, WebEvent), String> {
 		"new-window" => WebEvent::NewWindow(text()?),
 		"inspector-page" => WebEvent::Inspector(WebInspector::Page(text()?)),
 		"inspector-unavailable" => WebEvent::Inspector(WebInspector::Unavailable(text()?)),
-		"media-blocked" => WebEvent::MediaBlocked(text()?),
 		"icon" => WebEvent::Icon(text()?),
 		"loading" => {
 			let args = Args { head: "webview loading", args: value };
@@ -312,10 +311,6 @@ mod tests {
 		);
 		assert_eq!(read("webview .page security-key"), page(WebEvent::SecurityKey));
 		assert_eq!(read("webview .page painted"), page(WebEvent::Painted));
-		assert_eq!(
-			read("webview .page media-blocked \"Install WPE WebKit\""),
-			page(WebEvent::MediaBlocked("Install WPE WebKit".to_owned()))
-		);
 		assert_eq!(
 			read("webview .page scrolled 640 down"),
 			page(WebEvent::Scrolled { y: 640.0, down: true })

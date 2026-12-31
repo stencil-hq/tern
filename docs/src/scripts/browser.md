@@ -75,7 +75,6 @@ execute its JavaScript. The command also works in a live window.
 | `webview <selector> inspector-page <url>` | Reports the page's Web Inspector as a page at this address (WPE WebKit's inspector server); opens a browser block on it beside this one. |
 | `webview <selector> inspector-unavailable <message>` | Reports that the page's Web Inspector cannot open in Tern; shows the message as a toast. |
 | `webview <selector> security-key` | Reports that the page asked for a security key or passkey (WebAuthn) and the engine refused it; shows the note under the toolbar offering **Open in default browser**. |
-| `webview <selector> media-blocked <hint>` | Reports that the page tried to play audio or video the engine cannot load (WebKitGTK on Linux); shows the hint in a note under the toolbar, with **Open in default browser**. |
 | `webview <selector> icon <url>` | Reports the page's icon address; its tab shows it once loaded. A `data:` image shows at once, and headless sessions load nothing else. |
 
 The selector targets the first matching element that has a web view.

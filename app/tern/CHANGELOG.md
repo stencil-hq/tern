@@ -85,6 +85,7 @@ versions (`src/changelog.rs`).
 - A Markdown code block's language menu could run off the window or close as it opened, and left out languages you or your plugins added
 - On Linux hosts, `tern remote setup` and `tern remote doctor --host` could use the wrong key file
 - Small visual glitches in find boxes, Files block menus and DevTools
+- Audio and video play in browser blocks and embedded pages on Linux with WebKitGTK
 
 #### omp & agent chats
 

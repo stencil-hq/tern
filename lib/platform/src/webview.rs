@@ -288,10 +288,6 @@ pub enum WebViewEvent {
 	/// engine refused it: on macOS `WebKit` serves them only to apps holding
 	/// Apple's browser public-key-credential entitlement.
 	SecurityKey,
-	/// The page tried to play audio or video the engine cannot load here
-	/// (WebKitGTK on Linux, whose pages sit in an offscreen window, where
-	/// WebKit never starts media): what the user can do about it.
-	MediaBlocked(String),
 	/// The page's icon (its favicon): the address of the `<link rel=icon>`
 	/// it names (an SVG first, else the size nearest 32 px above it), else
 	/// its origin's `/favicon.ico`. Reported as each document starts showing

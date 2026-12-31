@@ -314,7 +314,6 @@ App effects appear in the appropriate fields, such as `file_blocks` and
 | `webview <selector> inspector-page <URL>` | Reports a page's Web Inspector served as a page at this address. |
 | `webview <selector> inspector-unavailable <message>` | Reports where a page's Web Inspector is instead of opening, for the user. |
 | `webview <selector> security-key` | Reports that a page's security key or passkey (WebAuthn) request was refused by the engine. |
-| `webview <selector> media-blocked <hint>` | Reports that a page's audio or video cannot load in the engine, with what the user can do about it. |
 | `webview <selector> icon <URL>` | Reports a page's icon (favicon) address. |
 | `spelling [WORD[=GUESS,...]...]` | Marks exactly these words as misspelled, with optional replacement suggestions. |
 | `spelling off` | Turns spell checking off. |

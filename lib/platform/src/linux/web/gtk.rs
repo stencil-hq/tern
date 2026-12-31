@@ -37,13 +37,13 @@
 //! the main context, which would hold the whole window until the dialog
 //! closed.
 //!
-//! Audio and video never load: WebKitGTK counts a view in an offscreen
-//! window as in no window, and WebKit lets a page load media only once its
-//! view is in one (its `<video>` waits at `readyState` 0). Only a mapped
-//! (shown) `GtkWindow` would do: an unmapped one counts as a window, but
-//! the view in it is not visible, so WebKit stops painting it. WPE WebKit
-//! plays them; [`Engine::load`] says so in the log, and a page that plays
-//! media reports it ([`View::watch_media`]) for the app to tell the user.
+//! WebKit loads a page's audio and video only once its view is in a window
+//! (until then a `<video>` waits at `readyState` 0), and WebKitGTK counts a
+//! view in an offscreen window as in none. A plain `GtkWindow` counts even
+//! while it never shows, but a view in one is not visible, so WebKit would
+//! not paint it. Each view therefore enters such a window first and moves
+//! to its offscreen one without WebKit noticing it left ([`Engine::host`]):
+//! it is in a window for WebKit, and paints where frames are read.
 //!
 //! GDK renders the offscreen window at the first monitor's integer scale
 //! (2 on a monitor at 1.5), under WebKit's own zoom: the view is sized and
@@ -91,8 +91,13 @@ api! {
 		fn gtk_init_check(*mut c_int, *mut *mut *mut c_char) -> c_int;
 		fn gtk_offscreen_window_new() -> *mut c_void;
 		fn gtk_offscreen_window_get_surface(*mut c_void) -> *mut c_void;
+		fn gdk_offscreen_window_set_embedder(*mut c_void, *mut c_void);
+		fn gdk_get_default_root_window() -> *mut c_void;
+		fn gtk_window_new(c_int) -> *mut c_void;
 		fn gtk_window_set_mnemonic_modifier(*mut c_void, c_uint);
 		fn gtk_container_add(*mut c_void, *mut c_void);
+		fn gtk_container_remove(*mut c_void, *mut c_void);
+		fn gtk_widget_realize(*mut c_void);
 		fn gtk_widget_show(*mut c_void);
 		fn gtk_widget_hide(*mut c_void);
 		fn gtk_widget_destroy(*mut c_void);
@@ -150,6 +155,7 @@ api! {
 		fn webkit_option_menu_item_is_enabled(*mut c_void) -> c_int;
 		fn webkit_option_menu_item_is_selected(*mut c_void) -> c_int;
 		fn g_strdup(*const c_char) -> *mut c_char;
+		fn g_signal_stop_emission_by_name(*mut c_void, *const c_char);
 		fn webkit_user_content_manager_register_script_message_handler(*mut c_void, *const c_char) -> c_int;
 		fn webkit_user_content_manager_register_script_message_handler_in_world(*mut c_void, *const c_char, *const c_char) -> c_int;
 		fn webkit_user_content_manager_unregister_script_message_handler(*mut c_void, *const c_char);
@@ -191,6 +197,10 @@ type ObjectGet = unsafe extern "C" fn(*mut c_void, *const c_char, ...);
 /// `g_object_set`.
 type ObjectSet = unsafe extern "C" fn(*mut c_void, *const c_char, ...);
 
+/// `GTK_WINDOW_TOPLEVEL`.
+const WINDOW_TOPLEVEL: c_int = 0;
+/// The signal a widget emits as it enters or leaves a toplevel.
+const HIERARCHY_CHANGED: &CStr = c"hierarchy-changed";
 /// `WEBKIT_SNAPSHOT_REGION_VISIBLE`.
 const REGION_VISIBLE: c_uint = 0;
 /// `WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT`.
@@ -508,10 +518,6 @@ impl Engine {
 		// SAFETY: plain reads of the library's version.
 		let version = unsafe { ((gtk.webkit_get_major_version)(), (gtk.webkit_get_minor_version)()) };
 		tracing::debug!(major = version.0, minor = version.1, "WebKitGTK loaded");
-		tracing::info!(
-			"pages on WebKitGTK play no audio or video (WebKit loads media only in a shown window); \
-			 WPE WebKit plays them"
-		);
 		Ok(Self {
 			glib,
 			webkit,
@@ -784,6 +790,53 @@ impl Engine {
 		unsafe { (self.gtk.webkit_web_context_prefetch_dns)(context, host.as_ptr()) };
 	}
 
+	/// Puts `view` in offscreen `window` while WebKit takes it to be in
+	/// `onscreen`, so its media loads (see the module's documentation).
+	///
+	/// WebKitGTK learns the window a view is in from `hierarchy-changed`: it
+	/// takes note of a `GtkWindow` the view enters, forgets it when the view
+	/// leaves, and ignores offscreen ones. So the view enters `onscreen`,
+	/// leaves it with that signal stopped short of WebKit's handler
+	/// ([`on_leave`]), and enters `window`.
+	///
+	/// # Safety
+	/// `view` is a live `WebKitWebView` in no container, with no handler of
+	/// this engine's data yet; `window` is a live `GtkOffscreenWindow` and
+	/// `onscreen` a live `GtkWindow`, which must outlive `view`.
+	unsafe fn host(&'static self, view: *mut c_void, window: *mut c_void, onscreen: *mut c_void) {
+		let gtk = &self.gtk;
+		let data = (&raw const *self).cast_mut().cast();
+		// SAFETY: live widgets per the caller, whose reference keeps the view
+		// while it is in no container; the handlers match their signals and
+		// only `on_leave` takes data (the static engine). A realized
+		// widget has a `GdkWindow`, and the root window is the display's.
+		unsafe {
+			// WebKit reads the monitor of the window the view enters.
+			(gtk.gtk_widget_realize)(onscreen);
+			(gtk.gtk_container_add)(onscreen, view);
+			let leave: glib::Callback = std::mem::transmute(on_leave as unsafe extern "C" fn(_, _, _));
+			self
+				.glib
+				.connect(view, HIERARCHY_CHANGED, leave, data, None);
+			(gtk.gtk_container_remove)(onscreen, view);
+			self.glib.disconnect_data(view, data);
+			// Without an embedder, GDK takes an offscreen window for no part
+			// of the display and logs criticals when WebKit asks for its
+			// monitor.
+			(gtk.gtk_widget_realize)(window);
+			let offscreen = (gtk.gtk_widget_get_window)(window);
+			let coords: glib::Callback =
+				std::mem::transmute(on_embedder_coords as unsafe extern "C" fn(_, _, _, _, _, _));
+			for signal in [c"to-embedder", c"from-embedder"] {
+				self
+					.glib
+					.connect(offscreen, signal, coords, std::ptr::null_mut(), None);
+			}
+			(gtk.gdk_offscreen_window_set_embedder)(offscreen, (gtk.gdk_get_default_root_window)());
+			(gtk.gtk_container_add)(window, view);
+		}
+	}
+
 	/// A page keeping its data in `store` (its persistent context, or an
 	/// ephemeral one of its own), loading through `proxy` when given (set
 	/// on that store), in its own offscreen window, shown (at 1 × 1 px
@@ -834,15 +887,12 @@ impl Engine {
 		};
 		// SAFETY: a new view of this engine, whose reference is handed over.
 		let view = unsafe { View::new(&self.webkit, &self.glib, raw, report, true, None) };
-		let world = glib::c_string(SCRIPT_WORLD);
-		let manager = view.content_manager();
-		self.register_handler(manager, webkit::MEDIA_HANDLER, Some(world.as_c_str()));
-		view.watch_media();
-		// SAFETY: plain GTK calls on a new toplevel and the live view; the
-		// window keeps a reference to the view, the view one to its
-		// inspector; the handlers match their signals and use no data but
-		// the engine and its table, which live for the process.
-		let window = unsafe {
+		// SAFETY: plain GTK calls on new toplevels and the live view; the
+		// offscreen window keeps a reference to the view, the view one to
+		// its inspector; `Window` keeps `onscreen` until the view is gone;
+		// the handlers match their signals and use no data but the engine
+		// and its table, which live for the process.
+		let (window, onscreen) = unsafe {
 			let window = (gtk.gtk_offscreen_window_new)();
 			if window.is_null() {
 				return Err(stencil_i18n::tr!("web_error.gtk_window").into_owned());
@@ -852,7 +902,8 @@ impl Engine {
 			// window, whose XID field holds a cairo surface for offscreen
 			// windows, and the X error (BadWindow) ends the process.
 			(gtk.gtk_window_set_mnemonic_modifier)(window, 0);
-			(gtk.gtk_container_add)(window, raw);
+			let onscreen = (gtk.gtk_window_new)(WINDOW_TOPLEVEL);
+			self.host(raw, window, onscreen);
 			(gtk.gtk_widget_set_size_request)(raw, 1, 1);
 			let engine = (&raw const *self).cast_mut().cast();
 			let option_menu: glib::Callback =
@@ -876,7 +927,7 @@ impl Engine {
 			self
 				.glib
 				.connect(inspector, c"attach", attach, engine, None);
-			window
+			(window, onscreen)
 		};
 		let state = Box::new(State {
 			gtk,
@@ -887,7 +938,8 @@ impl Engine {
 			ready: Cell::new(true),
 			image: Cell::new(std::ptr::null_mut()),
 		});
-		let window = Window { engine: self, raw: window, state: (&raw const *state).cast_mut() };
+		let window =
+			Window { engine: self, raw: window, onscreen, state: (&raw const *state).cast_mut() };
 		// SAFETY: a live window; the handler matches `damage-event` and
 		// `state` lives until `Window`'s drop disconnects it.
 		unsafe {
@@ -1045,26 +1097,33 @@ impl State {
 	}
 }
 
-/// The offscreen window, destroyed (with the view in it) on drop.
+/// The offscreen window, destroyed (with the view in it) on drop, then the
+/// window WebKit takes the view to be in.
 struct Window {
 	/// The engine.
-	engine: &'static Engine,
+	engine:   &'static Engine,
 	/// The `GtkOffscreenWindow`.
-	raw:    *mut c_void,
-	/// Its `damage-event` handler's data.
-	state:  *mut State,
+	raw:      *mut c_void,
+	/// The `GtkWindow` WebKit takes the view to be in ([`Engine::host`]),
+	/// never shown. Each view has its own: WebKit passes a window's state on
+	/// to every view it takes to be in it.
+	onscreen: *mut c_void,
+	/// The offscreen window's `damage-event` handler's data.
+	state:    *mut State,
 }
 
 impl Drop for Window {
 	fn drop(&mut self) {
-		// SAFETY: the toplevel GTK owns, alive until destroyed here; with the
-		// handler gone nothing reads `state`.
+		// SAFETY: the toplevels GTK owns, alive until destroyed here; with
+		// the handler gone nothing reads `state`; the view, which points at
+		// `onscreen`, goes first.
 		unsafe {
 			self
 				.engine
 				.glib
 				.disconnect_data(self.raw, self.state.cast());
 			(self.engine.gtk.gtk_widget_destroy)(self.raw);
+			(self.engine.gtk.gtk_widget_destroy)(self.onscreen);
 		}
 	}
 }
@@ -1651,6 +1710,35 @@ fn wheel_ticks(px: f64, view: f64, view_steps: bool) -> f64 {
 		LINE_STEP
 	};
 	px / step
+}
+
+/// `hierarchy-changed` of a view leaving the window WebKit is to take it to
+/// be in ([`Engine::host`]): WebKit's own handler, which would forget the
+/// window, does not run.
+unsafe extern "C" fn on_leave(view: *mut c_void, _previous: *mut c_void, data: *mut c_void) {
+	// SAFETY: the engine connected with the handler (it lives for the
+	// process) and the live view emitting the signal.
+	unsafe {
+		let gtk = &(*data.cast::<Engine>()).gtk;
+		(gtk.g_signal_stop_emission_by_name)(view, HIERARCHY_CHANGED.as_ptr());
+	}
+}
+
+/// GDK asks the offscreen window to translate points both ways once it
+/// has an embedder. Keep its own coordinates as root coordinates.
+unsafe extern "C" fn on_embedder_coords(
+	_window: *mut c_void,
+	x: f64,
+	y: f64,
+	out_x: *mut f64,
+	out_y: *mut f64,
+	_data: *mut c_void,
+) {
+	// SAFETY: both signals pass writable locations for the translated point.
+	unsafe {
+		*out_x = x;
+		*out_y = y;
+	}
 }
 
 /// The window's `damage-event`: the page drew into the offscreen surface.

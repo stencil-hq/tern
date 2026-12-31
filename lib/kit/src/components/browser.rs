@@ -6,10 +6,7 @@
 //! and a failure note. A page whose security key or passkey request (WebAuthn)
 //! the engine refused ([`WebEvent::SecurityKey`]; macOS `WebKit` serves
 //! them only to entitled browsers) gets a note under the toolbar offering
-//! the default browser, until its next navigation or the note is closed. A
-//! page that tried to play audio or video the engine cannot load
-//! ([`WebEvent::MediaBlocked`]; WebKitGTK on Linux) gets a note there too,
-//! saying what the user can do about it, on the same terms.
+//! the default browser, until its next navigation or the note is closed.
 //!
 //! A view holds its pages as tabs ([`Tabs`]), each in a page area with a web
 //! view of its own, the shown one displayed and the others kept live out of
@@ -217,10 +214,6 @@ pub struct Page {
 	/// refused ([`WebEvent::SecurityKey`]) since its navigation started: the
 	/// view offers to open it in the default browser.
 	pub security_key: bool,
-	/// The page tried to play audio or video the engine cannot load
-	/// ([`WebEvent::MediaBlocked`]) since its navigation started: what the
-	/// user can do about it, which the view shows.
-	pub media_hint:   Option<String>,
 	/// The website data store the page keeps its cookies, storage and
 	/// caches in ([`Document::set_web_profile`](stencil_webview::WebDocument::set_web_profile)):
 	/// another one makes the web view again there, loading the address
@@ -255,7 +248,6 @@ impl Default for Page {
 			error:        None,
 			profile:      WebProfile::Default,
 			security_key: false,
-			media_hint:   None,
 			zoom:         1.0,
 			sent:         0,
 			icon:         String::new(),
@@ -341,7 +333,6 @@ impl Page {
 				if self.loading.is_none() {
 					self.error = None;
 					self.security_key = false;
-					self.media_hint = None;
 				}
 				self.loading = Some(*p as f32);
 			},
@@ -354,7 +345,6 @@ impl Page {
 				self.forward = *forward;
 			},
 			WebEvent::SecurityKey => self.security_key = true,
-			WebEvent::MediaBlocked(hint) => self.media_hint = Some(hint.clone()),
 			WebEvent::Focus(_)
 			| WebEvent::NewWindow(_)
 			| WebEvent::Snapshot { .. }
@@ -761,11 +751,6 @@ pub struct BrowserView {
 	/// `.kit-web-key`: the note offering the default browser to a page
 	/// whose security key request the engine refused.
 	key:       NodeId,
-	/// `.kit-web-media`: the note saying what to do about audio or video
-	/// the engine cannot load.
-	media:     NodeId,
-	/// Its text: the shown page's [`Page::media_hint`].
-	hint:      NodeId,
 	/// `.kit-web-sugg`: the predicted searches under the address field.
 	list:      NodeId,
 	/// What the user typed into the address field, which the predictions
@@ -805,59 +790,57 @@ fn owner(doc: &Document, el: NodeId) -> TabOwner {
 /// the strip and how its page fared.
 struct TabView {
 	/// The tab's key ([`Tabs`]).
-	key:       u64,
+	key:      u64,
 	/// `.kit-web-page`: the web view's element.
-	el:        NodeId,
+	el:       NodeId,
 	/// The card's title.
-	title:     NodeId,
+	title:    NodeId,
 	/// The card's address.
-	address:   NodeId,
+	address:  NodeId,
 	/// The card's loading or failure note.
-	note:      NodeId,
+	note:     NodeId,
 	/// `.kit-web-snap`: where a still of the page draws.
-	snap:      NodeId,
+	snap:     NodeId,
 	/// `.kit-web-tab`: the tab in the strip.
-	head:      NodeId,
+	head:     NodeId,
 	/// The strip tab's title.
-	label:     NodeId,
+	label:    NodeId,
 	/// `.kit-web-shot`: the tab's tile in the overview.
-	tile:      NodeId,
+	tile:     NodeId,
 	/// The tile's title.
-	tile_t:    NodeId,
+	tile_t:   NodeId,
 	/// The tile's site, under its icon while it has no still.
-	tile_u:    NodeId,
+	tile_u:   NodeId,
 	/// Where the tile draws its page's kept still ([`PageStills`]).
-	tile_pic:  NodeId,
+	tile_pic: NodeId,
 	/// The still the tile draws, while the overview shows, shared with its
 	/// painter.
-	shot:      Drawn,
+	shot:     Drawn,
 	/// The icon image the tab wears ([`TabView::wear`]; `None`: the globe).
-	worn:      Option<Image>,
+	worn:     Option<Image>,
 	/// The user closed the security key note for the page shown.
-	key_shut:  bool,
-	/// The user closed the media note for the page shown.
-	hint_shut: bool,
+	key_shut: bool,
 	/// Ends of the page's web process in a row ([`RETRIES`]).
-	crashes:   usize,
+	crashes:  usize,
 	/// The pending reload after the page's web process ended.
-	retry:     Option<TimerId>,
+	retry:    Option<TimerId>,
 	/// When the page last finished loading (document time).
-	up_since:  Option<f64>,
+	up_since: Option<f64>,
 	/// The kept still of the page's address standing in for it until its
 	/// first frame ([`PageStills`]).
-	preview:   Option<Preview>,
+	preview:  Option<Preview>,
 	/// What `.kit-web-snap` draws of `preview`, shared with the painter.
-	drawn:     Drawn,
+	drawn:    Drawn,
 	/// Previews begun, numbering their timers.
-	previews:  u64,
+	previews: u64,
 	/// The address the page was last sent to (before any redirect).
-	asked:     String,
+	asked:    String,
 	/// Where the first load since then ended up.
-	arrived:   Option<String>,
+	arrived:  Option<String>,
 	/// The page's vertical scroll offset as last reported (CSS px).
-	scroll_y:  f64,
+	scroll_y: f64,
 	/// Loads finished and addresses sent, numbering the capture timers.
-	loads:     u64,
+	loads:    u64,
 }
 
 /// What the profile button wears for the shown page's store.
@@ -923,10 +906,6 @@ impl BrowserView {
 	/// `hidden` unless the shown [`Page::security_key`]) says the page asked
 	/// for a security key the engine refused, with `button.kit-web-key-open`
 	/// (open in the default browser) and `button.kit-web-key-x` (close).
-	/// Under it, `.kit-web-media` (`role="status"`, `hidden` unless the
-	/// shown [`Page::media_hint`]) says what to do about audio or video the
-	/// engine cannot load (`.kit-web-media-t`), with
-	/// `button.kit-web-media-open` and `button.kit-web-media-x` alike.
 	/// Then `<div class="kit-web-pages">` holds each tab's page area,
 	/// `.kit-web-page` (the web view's element; `hidden` but the shown
 	/// tab's) holding the card (`.kit-web-card`: icon, `.kit-web-t` title,
@@ -964,11 +943,6 @@ impl BrowserView {
 		let mut key_ic = NodeId::default();
 		let mut key_open = NodeId::default();
 		let mut key_x = NodeId::default();
-		let mut media = NodeId::default();
-		let mut media_ic = NodeId::default();
-		let mut hint = NodeId::default();
-		let mut media_open = NodeId::default();
-		let mut media_x = NodeId::default();
 		let mut pages = NodeId::default();
 		let mut loading = NodeId::default();
 		let mut grid = NodeId::default();
@@ -1002,15 +976,6 @@ impl BrowserView {
 						{open_default.as_ref()}
 					</button>
 					<button ref={&mut key_x} class="icon-btn kit-web-btn kit-web-key-x"
-						aria-label={close.clone()} title={close.clone()}/>
-				</div>
-				<div ref={&mut media} class="kit-web-media" role="status" hidden>
-					<span ref={&mut media_ic} class="kit-web-media-ic" aria-hidden="true"/>
-					<span ref={&mut hint} class="kit-web-media-t"/>
-					<button ref={&mut media_open} class="kit-web-media-open">
-						{open_default.as_ref()}
-					</button>
-					<button ref={&mut media_x} class="icon-btn kit-web-btn kit-web-media-x"
 						aria-label={close.clone()} title={close}/>
 				</div>
 				<div ref={&mut pages} class="kit-web-pages" part="pages"/>
@@ -1030,8 +995,6 @@ impl BrowserView {
 			(Icon::Server, via_ic),
 			(Icon::Key, key_ic),
 			(Icon::X, key_x),
-			(Icon::Play, media_ic),
-			(Icon::X, media_x),
 			(Icon::Plus, grid_new),
 			(Icon::Check, grid_done),
 		] {
@@ -1071,8 +1034,6 @@ impl BrowserView {
 			chip,
 			key_open,
 			key_x,
-			media_open,
-			media_x,
 			grid_new,
 			grid_done,
 		] {
@@ -1088,12 +1049,11 @@ impl BrowserView {
 		for button in [add, strip_add, grid_new] {
 			ui.on_event(button, EventKind::Click, move |doc, _| new_tab(doc, root));
 		}
-		for button in [outside_btn, key_open, media_open] {
+		for button in [outside_btn, key_open] {
 			ui.on_event(button, EventKind::Click, move |doc, _| open_outside(doc, root));
 		}
 		ui.on_event(chip, EventKind::Click, move |doc, _| profile_menu(doc, root));
 		ui.on_event(key_x, EventKind::Click, move |doc, _| shut_key(doc, root));
-		ui.on_event(media_x, EventKind::Click, move |doc, _| shut_media(doc, root));
 		ui.on_event(grid_done, EventKind::Click, move |doc, _| overview(doc, root, false));
 		ui.on_event(strip, EventKind::DblClick, move |doc, ev| strip_click(doc, root, ev));
 		ui.on_event(strip, EventKind::PointerMove, move |doc, ev| drag_tab(doc, root, ev));
@@ -1150,8 +1110,6 @@ impl BrowserView {
 			count,
 			overview: false,
 			key,
-			media,
-			hint,
 			list: list.root,
 			typed: String::new(),
 			predicted: Vec::new(),
@@ -1533,8 +1491,6 @@ impl BrowserView {
 		};
 		ui.patch_component::<IconButton>(self.reload, reload);
 		ui.set_attr(self.key, "hidden", !page.security_key || tab.key_shut);
-		set_text(ui, self.hint, page.media_hint.as_deref().unwrap_or_default());
-		ui.set_attr(self.media, "hidden", page.media_hint.is_none() || tab.hint_shut);
 		ui.toggle_class(self.root, "failed", page.error.is_some());
 		ui.toggle_class(self.loading, "on", page.loading.is_some());
 		let width = page
@@ -1789,7 +1745,6 @@ impl TabView {
 			shot,
 			worn: None,
 			key_shut: false,
-			hint_shut: false,
 			crashes: 0,
 			retry: None,
 			up_since: None,
@@ -1841,9 +1796,6 @@ impl TabView {
 		set_text(ui, self.note, &note);
 		if !page.security_key {
 			self.key_shut = false;
-		}
-		if page.media_hint.is_none() {
-			self.hint_shut = false;
 		}
 		if sent {
 			self.recall(ui, page, frozen);
@@ -2470,15 +2422,6 @@ fn shut_key(doc: &mut Document, root: NodeId) {
 	with_view(doc, root, |ui, view| {
 		view.shown_tab_mut().key_shut = true;
 		ui.set_attr(view.key, "hidden", true);
-	});
-}
-
-/// The media note's close button: hidden until the shown page tries again
-/// after its next navigation.
-fn shut_media(doc: &mut Document, root: NodeId) {
-	with_view(doc, root, |ui, view| {
-		view.shown_tab_mut().hint_shut = true;
-		ui.set_attr(view.media, "hidden", true);
 	});
 }
 
@@ -3271,38 +3214,6 @@ mod tests {
 		assert!(!shown(&app), "a new load forgets the request");
 		report(&mut app, WebEvent::SecurityKey);
 		assert!(shown(&app), "and a new request shows the note again");
-	}
-
-	#[test]
-	fn media_the_engine_cannot_load_says_what_to_do_until_the_next_load() {
-		let mut app = app("https://video.example.com");
-		let (media, hint, page) = {
-			let view = the_view(&app);
-			(view.media, view.hint, view.page())
-		};
-		let shown = |app: &App| app.ui.attr(media, "hidden").is_none();
-		let report = |app: &mut App, event| {
-			stencil_webview::deliver(&mut app.ui, page, event);
-			app.ui.update(0.0);
-		};
-		let blocked = || WebEvent::MediaBlocked(String::from("Install WPE WebKit"));
-		report(&mut app, WebEvent::Progress(1.0));
-		assert!(!shown(&app), "hidden until the page plays something");
-		report(&mut app, blocked());
-		assert!(shown(&app));
-		assert_eq!(app.ui.text_content(hint), "Install WPE WebKit");
-		let buttons = app.ui.children(media).to_vec();
-		press(&mut app, buttons[2], PointerButton::Primary);
-		assert_eq!(app.log.borrow().opened, ["https://video.example.com"]);
-		press(&mut app, buttons[3], PointerButton::Primary);
-		assert!(!shown(&app), "closed");
-		report(&mut app, blocked());
-		assert!(!shown(&app), "stays closed on the same page");
-		report(&mut app, WebEvent::Progress(0.2));
-		report(&mut app, WebEvent::Progress(1.0));
-		assert!(!shown(&app), "a new load forgets it");
-		report(&mut app, blocked());
-		assert!(shown(&app), "and the next page's blocked media shows it again");
 	}
 
 	#[test]
