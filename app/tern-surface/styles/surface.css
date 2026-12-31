@@ -24,13 +24,16 @@
      blocks in main (messages, tool cards, notices) and between the parts
      inside one (a message's sections, a card's body rows). Spacing is the
      renderer's: programs never send it.
+   The colors are derived again on a `.theme-root`, a subtree the host dresses
+   in a theme of its own.
    Every sheet is drawn for a 13px font, Tern's default, as its own pane
    sheets are: the view zooms each region by the UI font size / 13 (CSS
    `zoom`, view.rs DESIGN_FONT), so plain px follow the interface while the
    grid variables stay exact at the terminal's size. */
 
 @layer defaults {
-	:root {
+	:root,
+	.theme-root {
 		--sf-info: var(--data-4);
 		--sf-user: var(--ink-pen);
 		--sf-heat-lo: var(--warn);

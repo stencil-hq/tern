@@ -291,7 +291,9 @@
    (11/17 page + 6/17 (255 − card) − 90) × 3.4. At an opacity a the card goes 2.2a of its lift back toward the
    page (two thirds at 30%), never past it within the setting's 40%, so it stays a card on the page, not a well in
    it, and a theme whose terminal is its page keeps the surface and dims the text alone. */
-	.tn-stage {
+	/* mixed from the theme where it is declared: again on a pane wearing its own */
+	.tn-stage,
+	.tn-pane.theme-root {
 		--tn-veil: light-dark(
 			color-mix(in srgb, var(--tv-bg), var(--t1) 16%),
 			rgb(

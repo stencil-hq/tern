@@ -34,8 +34,11 @@
 		--bg-3: light-dark(rgb(251 251 250/80%), rgb(0 0 0/60%));
 	}
 
-	/* ---------- tokens from the channels */
-	:scope.tn-themed {
+	/* ---------- tokens from the channels: on the root for the window's theme, and again on a pane
+   wearing its omp's own (view/stage.rs sync_profiles), whose channels these derive from there;
+   what inherits computed from above (the text color) is declared again too */
+	:scope.tn-themed,
+	.tn-pane.theme-root {
 		/* the surface ladder (src/themes.rs `LADDER`): the variant sets `--bg-1`, `--bg-4`…`--bg-6`
 	   outright; the page and the pane come from channels so a glass window can thin them (below)
 	   without a property reading itself */
@@ -69,7 +72,6 @@
 			rgb(from var(--bg-6) r g b/70%),
 			oklch(from var(--bg-6) 0.2 c h/70%)
 		);
-		--glass-frost: 0.5;
 		--pop-filter: glass(var(--glass-frost), var(--glass-tint));
 		--modal-filter: glass(var(--glass-frost), var(--glass-tint));
 		/* a toolbar over prose (term-select.css): frosted whatever Glass frost says */
@@ -272,13 +274,11 @@
 			oklch(from var(--tn-sel) 0.83 max(0.045, min(c, 0.11)) h),
 			rgb(from var(--tn-sel) r g b/34%)
 		);
-		/* glass windows: the page and the panel let the blurred desktop through,
-     as much as the opacity setting says (view/picker.rs sets the alphas for
-     the appearance) */
+	}
+	:scope.tn-themed {
+		/* a pane inherits the frost Settings › Appearance puts on <html> */
+		--glass-frost: 0.5;
 		&.glass {
-			--bg-2: rgb(from var(--tn-bg-2) r g b/var(--tn-page-a));
-			--topbar-bg: transparent;
-			--bg-3: rgb(from var(--tv-bg) r g b/var(--tn-panel-a));
 			/* what sits on the page itself has only the page between its text and the desktop: its inks
      are the theme's, stronger where a page clearer than the default's would let a bright (dark)
      desktop wash them out (src/themes.rs glass_inks). A bar on its own glass or ink (float, dock)
@@ -304,6 +304,26 @@
 		#ambient {
 			display: none;
 		}
+	}
+	/* glass windows: the page and the panel let the blurred desktop through,
+   as much as the opacity setting says (view/picker.rs sets the alphas for
+   the appearance) */
+	:scope.tn-themed.glass,
+	:scope.glass .tn-pane.theme-root {
+		--bg-2: rgb(from var(--tn-bg-2) r g b/var(--tn-page-a));
+		--topbar-bg: transparent;
+		--bg-3: rgb(from var(--tv-bg) r g b/var(--tn-panel-a));
+	}
+
+	/* a pane in its omp's theme: the body's text color computed on the window's, and the panel
+   under flush panes wears the window's, so the pane paints both itself (cards paint their own
+   header and body; per-pane opacity its body) */
+	.tn-pane.theme-root {
+		color: var(--t1);
+	}
+	:where(:scope:not(.lay-tiles, .dense-islands, .glass.pane-a))
+		.tn-pane.theme-root:not(.pip, .glimpse, .summoned) {
+		background-color: var(--bg-3);
 	}
 
 	/* code in rendered file views thickens as the files' source does, not as the terminal */
@@ -465,14 +485,17 @@
 
 	/* a window out of focus recedes: what floats on the shared glass frosts, as Apple's glass shifts
    its appearance when its window loses focus (view/window.rs sets `inactive`) */
-	:scope.tn-themed.inactive {
+	:scope.tn-themed.inactive,
+	:scope.inactive .tn-pane.theme-root {
 		--pop-filter: glass(frosted, rgb(from var(--glass-tint) r g b/100%));
 		--modal-filter: glass(frosted, rgb(from var(--glass-tint) r g b/100%));
 	}
 
 	@media (prefers-contrast: more) {
 		:scope.tn-themed,
-		:scope.tn-themed.inactive {
+		:scope.tn-themed.inactive,
+		.tn-pane.theme-root,
+		:scope.inactive .tn-pane.theme-root {
 			--modal-fill: var(--bg-6);
 			--pop-fill: var(--bg-6);
 			--modal-filter: none;
@@ -480,6 +503,9 @@
 			--pop-filter-dense: none;
 			--composer-face: var(--bg-6);
 			--composer-filter: none;
+		}
+		:scope.tn-themed,
+		:scope.tn-themed.inactive {
 			/* what floats takes the opaque fill and no glass (the tokens above) and an outline */
 			&.lay-float #tabbar .tb-in,
 			.cmdk,

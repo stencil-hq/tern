@@ -2,7 +2,9 @@
    ground, behind edge labels: a host framing one fills the frame with it), ink, quiet ink, node
    fill, outlines and accent; SVG figures all but the paper, plus status and categorical colors.
    Hosts restyle them where their drawings sit */
-:root {
+/* derived from the theme's tokens: again wherever a subtree wears its own (`.theme-root`) */
+:root,
+.theme-root {
 	--fig-paper: var(--bg-4);
 	--fig-fg: var(--t1);
 	--fig-muted: var(--t3);

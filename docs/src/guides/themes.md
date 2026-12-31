@@ -138,6 +138,18 @@ builds on.
   `~/.omp/profiles/work/agent/config.yml` and that profile's `themes/`
   folder. The rest of the window keeps its theme, and so do panes without
   a profile.
+- **omp's theme in its chats.** Settings › Appearance › **Use omp's theme in
+  its chats** (`"omp_chat_theme": true`, off by default) dresses the whole
+  pane of each omp chat (background, text, cards and code) in the theme its
+  omp's `config.yml` chooses, among omp's own themes, whatever you picked in
+  Tern; the rest of the window keeps your theme, and the pane returns to it
+  when omp exits. The configuration is the one the chat's session file is in;
+  until omp reports one, the profile its command names, else the window's
+  theme. A chat on another host,
+  or whose session file is in no configuration Tern resolves on this machine,
+  keeps the window's theme. Programs that ask the terminal for
+  its colors are still told the window's. Rules a CSS theme of yours writes
+  for elements inside a chat still apply there; its `:root` colors don't.
 
 ## omp's themes
 

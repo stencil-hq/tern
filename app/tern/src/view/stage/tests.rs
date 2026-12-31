@@ -6133,3 +6133,333 @@ fn a_lost_hosts_card_leaves_room_in_stacked_panes() {
 	let all = [(false, false), (false, true), (true, true)];
 	assert!(forms.iter().eq(&all), "the buttons, the row and the full card: {forms:?}");
 }
+
+/// The background of built-in look `name`.
+fn builtin_background(name: &str) -> stencil_color::Rgb8 {
+	crate::themes::Themes::builtin()
+		.iter()
+		.find(|t| t.name == name)
+		.expect("a built-in")
+		.variant
+		.background
+}
+
+/// A window pinned to `amethyst` and `light-gruvbox` whose omp chooses
+/// `dark-nord` and `light-catppuccin`, its pane a terminal the test feeds.
+/// Omp's directories resolve under the fixture's `home`.
+struct OmpThemed {
+	app:   Tern,
+	pane:  u64,
+	inbox: stencil_term::Inbox,
+	woken: flume::Receiver<()>,
+	t:     f64,
+	home:  tempfile::TempDir,
+}
+
+impl OmpThemed {
+	fn new() -> Self {
+		use crate::{
+			settings::ThemePref,
+			themes::{Dirs, Source, Themes},
+		};
+
+		let home = tempfile::tempdir().expect("tempdir");
+		let omp = home.path().join(".omp/agent");
+		std::fs::create_dir_all(&omp).expect("omp's directory");
+		std::fs::write(
+			omp.join("config.yml"),
+			"theme:\n  dark: dark-nord\n  light: light-catppuccin\n",
+		)
+		.expect("write");
+		let settings = Settings {
+			theme: ThemePref::Dark,
+			theme_dark: Some(String::from("amethyst")),
+			theme_light: Some(String::from("light-gruvbox")),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.themes =
+			Themes::load_from(Dirs { tern: None, omp: Some(Source { dir: omp, profile: None }) });
+		let (wake, woken) = flume::bounded(1);
+		app.session
+			.themes
+			.watch(stencil_thread::Wake::Channel(wake));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let pane = app.session.focus_id().expect("a pane");
+		let inbox = stencil_term::Inbox::new();
+		app.session.pane_mut(pane).unwrap().term =
+			Some(stencil_term::Terminal::remote(surface_screen(), Played, &inbox));
+		let mut themed = Self { app, pane, inbox, woken, t: 0.0, home };
+		themed.set_env(&[]);
+		themed
+	}
+
+	/// Tern's environment from now on: `HOME` in the fixture, and `vars`.
+	fn set_env(&mut self, vars: &[(&str, &str)]) {
+		let mut env: Vec<(String, std::ffi::OsString)> = vars
+			.iter()
+			.map(|&(k, v)| (String::from(k), v.into()))
+			.collect();
+		env.push((String::from("HOME"), self.home.path().into()));
+		self
+			.app
+			.session
+			.themes
+			.set_env(move |key| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()));
+	}
+
+	/// Omp's agent directory `dir` under the home, choosing `theme` for dark.
+	fn omp_config(&self, dir: &str, theme: &str) {
+		let dir = self.home.path().join(dir);
+		std::fs::create_dir_all(&dir).expect("omp's directory");
+		std::fs::write(dir.join("config.yml"), format!("theme:\n  dark: {theme}\n")).expect("write");
+	}
+
+	/// The running omp reports its session file, `file` under the home.
+	fn report(&self, file: &str) {
+		use stencil_encoding::base64::{Engine as _, STANDARD};
+
+		let file = self.home.path().join(file);
+		let var = STANDARD.encode(file.to_str().expect("utf-8"));
+		self
+			.inbox
+			.push(format!("\x1b]1337;SetUserVar=omp_session_file={var}\x07").as_bytes());
+	}
+
+	/// Whether no pane view wears anything of omp's.
+	fn bare(&self) -> bool {
+		self.app.stage.panes.iter().all(|view| view.theme.is_none())
+	}
+
+	/// [`Self::report`] of a session of omp's default profile.
+	fn report_default(&self) {
+		self.report(".omp/agent/sessions/-src/x.jsonl");
+	}
+
+	/// The command ends and the shell is back.
+	fn end_chat(&self) {
+		self
+			.inbox
+			.push(b"\x1b_tsp;x;{\"id\":\"s1\",\"keep\":true}\x1b\\\x1b]133;D;0\x07");
+	}
+
+	/// The shell starts `line` (`%q`-quoted), which draws an omp chat.
+	fn start_chat(&self, line: &str) {
+		self.start_chat_on("s1", line);
+	}
+
+	/// [`Self::start_chat`] on surface `surface`: a later command's chat is a
+	/// new one.
+	fn start_chat_on(&self, surface: &str, line: &str) {
+		self
+			.inbox
+			.push(format!("omp\r\n\x1b]133;C;cmdline={line}\x07").as_bytes());
+		self
+			.inbox
+			.push(b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[]}\x1b\\");
+		let chat = String::from_utf8(chat_surface(1)).expect("utf-8");
+		self
+			.inbox
+			.push(chat.replace("\"s1\"", &format!("\"{surface}\"")).as_bytes());
+	}
+
+	/// The pane's background once a frame shows what it was fed and the
+	/// themes it wears are read: its channel, and a token derived from it
+	/// there.
+	fn worn(&mut self) -> [stencil_color::Rgb8; 2] {
+		self.app.session.poll();
+		self.app.render();
+		while self.app.session.themes.loading() {
+			self
+				.woken
+				.recv_timeout(std::time::Duration::from_secs(10))
+				.expect("the theme's reader woke the window");
+			self.app.session.poll();
+		}
+		self.shown()
+	}
+
+	/// The pane's background in the next frame, as the window has it now.
+	fn shown(&mut self) -> [stencil_color::Rgb8; 2] {
+		self.app.render();
+		self.t += 8.33;
+		frame_at(&mut self.app, self.t);
+		let root = self.app.stage.pane_root(self.pane).expect("its view");
+		let style = &self.app.ui.node(root).style().computed;
+		["--tv-bg", "--bg-3"].map(|name| {
+			let color = style.var_color(name).expect("a themed window");
+			color.to_rgba8().rgb()
+		})
+	}
+}
+
+/// With the setting on, a pane wears its omp's theme, not the one pinned on
+/// the window, exactly while it shows the chat.
+#[test]
+fn a_pane_wears_omps_theme_only_while_it_shows_the_chat_and_the_setting_is_on() {
+	let mut themed = OmpThemed::new();
+	let (window, chat) = (builtin_background("amethyst"), builtin_background("dark-nord"));
+	assert_ne!(window, chat);
+	let worn = |themed: &mut OmpThemed, on: bool| {
+		themed.app.session.settings.omp_chat_theme = on;
+		themed.worn()
+	};
+
+	themed.inbox.push(b"$ ");
+	assert_eq!(worn(&mut themed, true), [window; 2], "a shell");
+	themed.start_chat("omp");
+	themed.report_default();
+	assert_eq!(worn(&mut themed, false), [window; 2], "a chat, the setting off");
+	assert_eq!(worn(&mut themed, true), [chat; 2], "a chat");
+	assert_eq!(worn(&mut themed, false), [window; 2], "switched off");
+	assert_eq!(worn(&mut themed, true), [chat; 2], "switched back on");
+	themed.end_chat();
+	assert_eq!(worn(&mut themed, true), [window; 2], "the shell is back");
+}
+
+/// A theme is read off the window's thread: the chat keeps what it wears
+/// until the read wakes the window, then wears it with no other input.
+#[test]
+fn a_chats_theme_is_read_in_the_background_and_worn_when_it_arrives() {
+	let mut themed = OmpThemed::new();
+	themed.app.session.settings.omp_chat_theme = true;
+	themed.start_chat("omp");
+	themed.report_default();
+	let (window, chat) = (builtin_background("amethyst"), builtin_background("dark-nord"));
+	themed.app.session.poll();
+	themed.app.render();
+	// The window asked for the theme and has taken no read: it drew without
+	// reading any file itself, and the pane wears nothing yet.
+	assert!(themed.app.session.themes.loading());
+	assert!(themed.bare());
+	themed
+		.woken
+		.recv_timeout(std::time::Duration::from_secs(10))
+		.expect("the read wakes the window");
+	assert_eq!(themed.app.session.poll(), crate::session::Polled::State);
+	assert_eq!(themed.shown(), [chat; 2]);
+	assert_ne!(window, chat);
+}
+
+/// A pane whose theme now comes from somewhere still being read drops the old
+/// one at once.
+#[test]
+fn a_pane_drops_its_old_theme_while_the_next_one_is_read() {
+	let mut themed = OmpThemed::new();
+	themed.app.session.settings.omp_chat_theme = true;
+	themed.omp_config(".omp/profiles/work/agent", "dark-gruvbox");
+	let (default, work) = (builtin_background("dark-nord"), builtin_background("dark-gruvbox"));
+	themed.start_chat("omp\\ --profile\\ work");
+	themed.report_default();
+	assert_eq!(themed.worn(), [default; 2]);
+	// Switched off, the command's profile gives the pane its tokens.
+	themed.app.session.settings.omp_chat_theme = false;
+	themed.app.render();
+	assert!(themed.app.session.themes.loading());
+	assert!(themed.bare(), "switched off");
+	themed.app.session.settings.omp_chat_theme = true;
+	assert_eq!(themed.worn(), [default; 2]);
+	// The chat reports another configuration.
+	themed.report(".omp/profiles/work/agent/sessions/-src/x.jsonl");
+	themed.app.session.poll();
+	themed.app.render();
+	assert!(themed.app.session.themes.loading());
+	assert!(themed.bare(), "another configuration");
+	assert_eq!(themed.worn(), [work; 2]);
+}
+
+/// A themed chat follows the window's appearance to omp's other choice.
+#[test]
+fn a_themed_chat_follows_the_windows_appearance() {
+	use crate::settings::ThemePref;
+
+	let mut themed = OmpThemed::new();
+	themed.app.session.settings.omp_chat_theme = true;
+	themed.start_chat("omp");
+	themed.report_default();
+	let (dark, light) = (builtin_background("dark-nord"), builtin_background("light-catppuccin"));
+	assert_ne!(dark, light);
+	assert_eq!(themed.worn(), [dark; 2]);
+	for (appearance, chat) in [(ThemePref::Light, light), (ThemePref::Dark, dark)] {
+		themed.app.session.set_appearance(appearance);
+		// At once: a render would cross-fade to it over later frames.
+		themed.app.apply_theme(false);
+		assert_eq!(themed.worn(), [chat; 2], "{appearance:?}");
+	}
+}
+
+/// The configuration a chat's session file lies in beats the one its command
+/// selects; a file in no configuration Tern resolves leaves the window's
+/// theme, though the command and a same-named profile would name one.
+#[test]
+fn a_chats_session_file_picks_its_configuration_or_none() {
+	let mut themed = OmpThemed::new();
+	themed.app.session.settings.omp_chat_theme = true;
+	themed.omp_config(".omp/profiles/work/agent", "amethyst");
+	themed.omp_config(".omp-work/profiles/work/agent", "dark-gruvbox");
+	themed.app.session.settings.theme_dark = Some(String::from("dark-solarized"));
+	themed.app.apply_theme(false);
+	let [window, default, work, other] =
+		["dark-solarized", "dark-nord", "amethyst", "dark-gruvbox"].map(builtin_background);
+	themed.start_chat("omp\\ --profile\\ work");
+	assert_eq!(themed.worn(), [work; 2], "no report yet: the command's");
+	themed.report(".omp/agent/sessions/-src/x.jsonl");
+	assert_eq!(themed.worn(), [default; 2], "the report's");
+	// The same profile name under a root Tern does not resolve.
+	themed.report(".omp-work/profiles/work/agent/sessions/-src/x.jsonl");
+	assert_eq!(themed.worn(), [window; 2]);
+	// Resolving that root, the same report names it.
+	themed.set_env(&[("PI_CONFIG_DIR", ".omp-work")]);
+	assert_eq!(themed.worn(), [other; 2]);
+}
+
+/// `--profile default` is the default profile, whatever profile Tern itself
+/// was started under.
+#[test]
+fn an_explicit_default_profile_beats_the_one_tern_inherited() {
+	let mut themed = OmpThemed::new();
+	themed.app.session.settings.omp_chat_theme = true;
+	themed.omp_config(".omp/profiles/work/agent", "dark-gruvbox");
+	// Tern's own omp is the inherited profile's.
+	let dir = themed.home.path().join(".omp/profiles/work/agent");
+	let own = crate::themes::Source { dir, profile: Some(String::from("work")) };
+	themed.app.session.themes.set_source(Some(own), None);
+	themed.set_env(&[("OMP_PROFILE", "work")]);
+	let (window, default) = (builtin_background("amethyst"), builtin_background("dark-nord"));
+	// Saying nothing leaves the shell's environment to choose: neither
+	// Tern's configuration nor its profile is assumed.
+	themed.start_chat("omp");
+	assert_eq!(themed.worn(), [window; 2]);
+	themed.end_chat();
+	themed.start_chat_on("s2", "omp\\ --profile\\ default");
+	assert_eq!(themed.worn(), [default; 2]);
+}
+
+/// A second omp does not wear the configuration the first one reported.
+#[test]
+fn a_new_command_does_not_wear_the_last_ones_report() {
+	let mut themed = OmpThemed::new();
+	themed.app.session.settings.omp_chat_theme = true;
+	themed.omp_config(".omp/profiles/work/agent", "dark-gruvbox");
+	let (window, work) = (builtin_background("amethyst"), builtin_background("dark-gruvbox"));
+	themed.start_chat("omp");
+	themed.report(".omp/profiles/work/agent/sessions/-src/x.jsonl");
+	assert_eq!(themed.worn(), [work; 2]);
+	themed.end_chat();
+	themed.start_chat_on("s2", "omp");
+	assert_eq!(themed.worn(), [window; 2], "no report of its own yet");
+}
+
+/// A remote shell's omp reads a configuration this machine does not have.
+#[test]
+fn a_chat_on_another_host_keeps_the_windows_theme() {
+	let mut themed = OmpThemed::new();
+	themed.app.session.settings.omp_chat_theme = true;
+	themed
+		.inbox
+		.push(b"\x1b]7;file://elsewhere.invalid/home/u\x07");
+	themed.start_chat("omp");
+	// The same path as this machine's default configuration.
+	themed.report(".omp/agent/sessions/-src/x.jsonl");
+	assert_eq!(themed.worn(), [builtin_background("amethyst"); 2]);
+}

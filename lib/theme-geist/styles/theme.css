@@ -32,12 +32,9 @@
 	--plate-dark: #000;
 	--a1: #44cfff;
 	--a2: #3b6cff;
-	--grad: linear-gradient(135deg, var(--a1), var(--a2));
 	--grad-ink: #05070b;
 	--accent: light-dark(#3d6fff, #5a8cff);
 	--accent-ink: light-dark(#2448c4, #9dbcff);
-	/* the engine's default selection tint and other accents follow the token */
-	accent-color: var(--accent);
 	/* accent painted under white text or glyphs (pips, checks, filled
 	   badges): ≥ 4.5:1 against #fff in both themes, so it darkens in dark
 	   where `--accent` brightens for rings and tints */
@@ -47,9 +44,6 @@
 	--warn: light-dark(#d98a0b, #f5a524);
 	--bad: light-dark(#e5484d, #ff6166);
 	--composer-specular: rgba(255, 255, 255, 0.55);
-	/* the open composer (and the bars and cards standing in for it) is a painted face over a
-	   blur, not `glass()`: what you write in reads as a surface; folded it is glass */
-	--composer-face: light-dark(rgb(from var(--bg-6) r g b/86%), rgb(from var(--bg-6) r g b/88%));
 	--composer-filter: blur(30px) saturate(180%);
 	--composer-shadow: 0 18px 50px -14px rgba(0, 0, 0, 0.28);
 	--composer-shadow-dark: 0 24px 60px -16px rgba(0, 0, 0, 0.75);
@@ -58,45 +52,6 @@
 	--bad-fill: light-dark(#bf3038, #b52c35);
 	--warn-fill: light-dark(#a15f00, #9c5c00);
 	--live-fill: light-dark(#7540bd, #6d37b5);
-	/* each semantic hue H (accent, ok, warn, bad, live) by role: `--H` marks (dots, bars, icons,
-	   strokes, focus edges), `--H-ink` text, `--H-fill` under white ink with its hover and
-	   press steps, `--H-tint`/`--H-tint-strong` soft and strong washes, `--H-border` the ring
-	   of a tinted chip and `--H-ring` a focus or drop-target outline */
-	--accent-fill-hover: color-mix(in oklab, var(--accent-fill), light-dark(black, white) 12%);
-	--accent-fill-press: color-mix(in oklab, var(--accent-fill), light-dark(black, white) 20%);
-	--accent-tint: light-dark(rgb(from var(--accent) r g b/10%), rgb(from var(--accent) r g b/12%));
-	--accent-tint-strong: light-dark(
-		rgb(from var(--accent) r g b/16%),
-		rgb(from var(--accent) r g b/20%)
-	);
-	--accent-border: rgb(from var(--accent) r g b/22%);
-	--accent-ring: rgb(from var(--accent) r g b/55%);
-	--ok-fill-hover: color-mix(in oklab, var(--ok-fill), light-dark(black, white) 12%);
-	--ok-fill-press: color-mix(in oklab, var(--ok-fill), light-dark(black, white) 20%);
-	--ok-tint: light-dark(rgb(from var(--ok) r g b/10%), rgb(from var(--ok) r g b/12%));
-	--ok-tint-strong: light-dark(rgb(from var(--ok) r g b/16%), rgb(from var(--ok) r g b/20%));
-	--ok-border: rgb(from var(--ok) r g b/22%);
-	--ok-ring: rgb(from var(--ok) r g b/55%);
-	--warn-fill-hover: color-mix(in oklab, var(--warn-fill), light-dark(black, white) 12%);
-	--warn-fill-press: color-mix(in oklab, var(--warn-fill), light-dark(black, white) 20%);
-	--warn-tint: light-dark(rgb(from var(--warn) r g b/10%), rgb(from var(--warn) r g b/12%));
-	--warn-tint-strong: light-dark(rgb(from var(--warn) r g b/16%), rgb(from var(--warn) r g b/20%));
-	--warn-border: rgb(from var(--warn) r g b/22%);
-	--warn-ring: rgb(from var(--warn) r g b/55%);
-	--bad-fill-hover: color-mix(in oklab, var(--bad-fill), light-dark(black, white) 12%);
-	--bad-fill-press: color-mix(in oklab, var(--bad-fill), light-dark(black, white) 20%);
-	--bad-tint: light-dark(rgb(from var(--bad) r g b/10%), rgb(from var(--bad) r g b/12%));
-	--bad-tint-strong: light-dark(rgb(from var(--bad) r g b/16%), rgb(from var(--bad) r g b/20%));
-	--bad-border: rgb(from var(--bad) r g b/22%);
-	--bad-ring: rgb(from var(--bad) r g b/55%);
-	--live-ink: light-dark(
-		oklch(from var(--live) min(l, 0.5) min(c, 0.2) h),
-		oklch(from var(--live) max(l, 0.74) min(c, 0.2) h)
-	);
-	--live-tint: light-dark(rgb(from var(--live) r g b/10%), rgb(from var(--live) r g b/12%));
-	--live-tint-strong: light-dark(rgb(from var(--live) r g b/16%), rgb(from var(--live) r g b/20%));
-	--live-border: rgb(from var(--live) r g b/22%);
-	--live-ring: rgb(from var(--live) r g b/55%);
 	--r-chip: 6px;
 	--r-ctl: 8px;
 	--r-card: 12px;
@@ -129,17 +84,7 @@
 	--ctl-r-sm: 4px;
 	--ctl-r: 6px;
 	--ctl-r-touch: 8px;
-	/* selection: one inset rounded neutral plate everywhere (menus, lists, completion, trees),
-	   `--fill-2` under the pointer, `--fill-3` while the list is idle; accent never fills a row */
 	--row-r: 6px;
-	--row-cur: var(--fill-3);
-	--row-press: color-mix(in oklab, var(--row-cur), var(--t1) 8%);
-	/* the selected row of a sidebar-like list: a lifted card; the ring lies inside so it reads over the dark card's own fill */
-	--sel-bg: light-dark(#ffffff, var(--fill-3));
-	--sel-shadow:
-		inset 0 0 0 1px light-dark(var(--l1), var(--l2)),
-		0 1px 3px light-dark(rgb(0 0 0/6%), rgb(0 0 0/50%));
-	--row-focus: inset 0 0 0 1px rgb(from var(--accent) r g b/50%);
 	/* menus and keycaps */
 	--menu-row: 24px;
 	--menu-pad: 5px;
@@ -161,16 +106,6 @@
 	--data-7: light-dark(oklch(55% 0.12 110), oklch(68% 0.1 110));
 	--data-8: light-dark(oklch(55% 0.12 280), oklch(68% 0.1 280));
 	--data-9: light-dark(oklch(55% 0.12 175), oklch(68% 0.1 175));
-	--data-tint-0: rgb(from var(--data-0) r g b/16%);
-	--data-tint-1: rgb(from var(--data-1) r g b/16%);
-	--data-tint-2: rgb(from var(--data-2) r g b/16%);
-	--data-tint-3: rgb(from var(--data-3) r g b/16%);
-	--data-tint-4: rgb(from var(--data-4) r g b/16%);
-	--data-tint-5: rgb(from var(--data-5) r g b/16%);
-	--data-tint-6: rgb(from var(--data-6) r g b/16%);
-	--data-tint-7: rgb(from var(--data-7) r g b/16%);
-	--data-tint-8: rgb(from var(--data-8) r g b/16%);
-	--data-tint-9: rgb(from var(--data-9) r g b/16%);
 	--win-r: 16px;
 	/* floating glass: everything that floats wears liquid glass and nothing else. `glass()`
 	   (stencil-effects) draws the whole material in the element's color-scheme: its face is the
@@ -225,13 +160,10 @@
 		0 0 0 0.5px var(--pop-edge), 0 1px 3.75px light-dark(rgb(0 0 0/1.6%), rgb(0 0 0/64%)),
 		0 4px 12.5px light-dark(rgb(0 0 0/3.2%), rgb(0 0 0/56%)),
 		0 10px 30px -8px light-dark(rgb(0 0 0/17.6%), rgb(0 0 0/96%));
-	--card-shadow: 0 0 0 1px var(--l1), 0 1px 2px rgb(0 0 0/6%);
 	--lift-shadow:
 		0 0 0 0.5px var(--pop-edge), 0 1px 2px rgb(0 0 0/6%), 0 6px 16px -4px rgb(0 0 0/10%);
 	/* materials */
 	--topbar-bg: light-dark(rgba(239, 239, 236, 0.72), rgba(0, 0, 0, 0.56));
-	--sheet-a: light-dark(rgba(255, 255, 255, 0.82), var(--bg-4));
-	--sheet-b: light-dark(rgba(252, 252, 254, 0.7), var(--bg-4));
 	--sheet-rim: linear-gradient(
 		170deg,
 		rgba(255, 255, 255, 1),
@@ -272,6 +204,79 @@
 	--th: 168px;
 	--CW: 1156px;
 	--CH: 860px;
+}
+/* what derives from the colors above: declared again wherever a subtree wears a theme of its
+   own (`.theme-root`), since a `var()` resolves where it is declared */
+:root,
+.theme-root {
+	--grad: linear-gradient(135deg, var(--a1), var(--a2));
+	/* the engine's default selection tint and other accents follow the token */
+	accent-color: var(--accent);
+	/* the open composer (and the bars and cards standing in for it) is a painted face over a
+	   blur, not `glass()`: what you write in reads as a surface; folded it is glass */
+	--composer-face: light-dark(rgb(from var(--bg-6) r g b/86%), rgb(from var(--bg-6) r g b/88%));
+	/* each semantic hue H (accent, ok, warn, bad, live) by role: `--H` marks (dots, bars, icons,
+	   strokes, focus edges), `--H-ink` text, `--H-fill` under white ink with its hover and
+	   press steps, `--H-tint`/`--H-tint-strong` soft and strong washes, `--H-border` the ring
+	   of a tinted chip and `--H-ring` a focus or drop-target outline */
+	--accent-fill-hover: color-mix(in oklab, var(--accent-fill), light-dark(black, white) 12%);
+	--accent-fill-press: color-mix(in oklab, var(--accent-fill), light-dark(black, white) 20%);
+	--accent-tint: light-dark(rgb(from var(--accent) r g b/10%), rgb(from var(--accent) r g b/12%));
+	--accent-tint-strong: light-dark(
+		rgb(from var(--accent) r g b/16%),
+		rgb(from var(--accent) r g b/20%)
+	);
+	--accent-border: rgb(from var(--accent) r g b/22%);
+	--accent-ring: rgb(from var(--accent) r g b/55%);
+	--ok-fill-hover: color-mix(in oklab, var(--ok-fill), light-dark(black, white) 12%);
+	--ok-fill-press: color-mix(in oklab, var(--ok-fill), light-dark(black, white) 20%);
+	--ok-tint: light-dark(rgb(from var(--ok) r g b/10%), rgb(from var(--ok) r g b/12%));
+	--ok-tint-strong: light-dark(rgb(from var(--ok) r g b/16%), rgb(from var(--ok) r g b/20%));
+	--ok-border: rgb(from var(--ok) r g b/22%);
+	--ok-ring: rgb(from var(--ok) r g b/55%);
+	--warn-fill-hover: color-mix(in oklab, var(--warn-fill), light-dark(black, white) 12%);
+	--warn-fill-press: color-mix(in oklab, var(--warn-fill), light-dark(black, white) 20%);
+	--warn-tint: light-dark(rgb(from var(--warn) r g b/10%), rgb(from var(--warn) r g b/12%));
+	--warn-tint-strong: light-dark(rgb(from var(--warn) r g b/16%), rgb(from var(--warn) r g b/20%));
+	--warn-border: rgb(from var(--warn) r g b/22%);
+	--warn-ring: rgb(from var(--warn) r g b/55%);
+	--bad-fill-hover: color-mix(in oklab, var(--bad-fill), light-dark(black, white) 12%);
+	--bad-fill-press: color-mix(in oklab, var(--bad-fill), light-dark(black, white) 20%);
+	--bad-tint: light-dark(rgb(from var(--bad) r g b/10%), rgb(from var(--bad) r g b/12%));
+	--bad-tint-strong: light-dark(rgb(from var(--bad) r g b/16%), rgb(from var(--bad) r g b/20%));
+	--bad-border: rgb(from var(--bad) r g b/22%);
+	--bad-ring: rgb(from var(--bad) r g b/55%);
+	--live-ink: light-dark(
+		oklch(from var(--live) min(l, 0.5) min(c, 0.2) h),
+		oklch(from var(--live) max(l, 0.74) min(c, 0.2) h)
+	);
+	--live-tint: light-dark(rgb(from var(--live) r g b/10%), rgb(from var(--live) r g b/12%));
+	--live-tint-strong: light-dark(rgb(from var(--live) r g b/16%), rgb(from var(--live) r g b/20%));
+	--live-border: rgb(from var(--live) r g b/22%);
+	--live-ring: rgb(from var(--live) r g b/55%);
+	/* selection: one inset rounded neutral plate everywhere (menus, lists, completion, trees),
+	   `--fill-2` under the pointer, `--fill-3` while the list is idle; accent never fills a row */
+	--row-cur: var(--fill-3);
+	--row-press: color-mix(in oklab, var(--row-cur), var(--t1) 8%);
+	/* the selected row of a sidebar-like list: a lifted card; the ring lies inside so it reads over the dark card's own fill */
+	--sel-bg: light-dark(#ffffff, var(--fill-3));
+	--sel-shadow:
+		inset 0 0 0 1px light-dark(var(--l1), var(--l2)),
+		0 1px 3px light-dark(rgb(0 0 0/6%), rgb(0 0 0/50%));
+	--row-focus: inset 0 0 0 1px rgb(from var(--accent) r g b/50%);
+	--data-tint-0: rgb(from var(--data-0) r g b/16%);
+	--data-tint-1: rgb(from var(--data-1) r g b/16%);
+	--data-tint-2: rgb(from var(--data-2) r g b/16%);
+	--data-tint-3: rgb(from var(--data-3) r g b/16%);
+	--data-tint-4: rgb(from var(--data-4) r g b/16%);
+	--data-tint-5: rgb(from var(--data-5) r g b/16%);
+	--data-tint-6: rgb(from var(--data-6) r g b/16%);
+	--data-tint-7: rgb(from var(--data-7) r g b/16%);
+	--data-tint-8: rgb(from var(--data-8) r g b/16%);
+	--data-tint-9: rgb(from var(--data-9) r g b/16%);
+	--card-shadow: 0 0 0 1px var(--l1), 0 1px 2px rgb(0 0 0/6%);
+	--sheet-a: light-dark(rgba(255, 255, 255, 0.82), var(--bg-4));
+	--sheet-b: light-dark(rgba(252, 252, 254, 0.7), var(--bg-4));
 }
 /* what floats on glass: its fields, cards and selection are ink over the material, not the
    opaque ladder, so they sit a step off the glass over any backdrop (a solid card on a sheet

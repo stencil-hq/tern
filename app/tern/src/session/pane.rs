@@ -2056,13 +2056,34 @@ impl Pane {
 			.or(self.agent.listed_acp_session.as_deref())
 	}
 
+	/// The session file the command running now reported. A window that saw
+	/// no command start here (attached mid-command, or no shell marks them)
+	/// has only [`Self::omp_session`]'s last report to go on; once it has seen
+	/// one, an earlier omp's report says nothing of the next.
+	#[cfg(native)]
+	pub(crate) fn current_omp_session(&self) -> Option<&str> {
+		if self.commands.generation == 0 {
+			return self.omp_session();
+		}
+		match &self.commands.handles.handle {
+			Some(shell_events::SessionHandle::Omp(file)) => Some(file.as_str()),
+			_ => None,
+		}
+	}
+
+	/// Whether what the pane runs and reports is this machine's: neither a
+	/// remote host's pane nor one whose shell reports another host.
+	pub(crate) fn on_this_machine(&self) -> bool {
+		hosts::on_this_machine(hosts::host_of(self.id)) && self.dir.host.is_none()
+	}
+
 	/// Where the omp session it runs keeps its `local://` files, when this
 	/// machine can read that directory: the pane and what it reports are
 	/// both of this machine. omp keeps them beside the session file:
 	/// `…/<session>.jsonl` has `…/<session>/local/`.
 	#[cfg(desktop)]
 	pub fn omp_local_dir(&self) -> Option<PathBuf> {
-		if !hosts::on_this_machine(hosts::host_of(self.id)) || self.dir.host.is_some() {
+		if !self.on_this_machine() {
 			return None;
 		}
 		Some(

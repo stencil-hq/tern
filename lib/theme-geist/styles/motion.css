@@ -38,7 +38,8 @@
 	}
 }
 @media (prefers-contrast: more) {
-	:root {
+	:root,
+	.theme-root {
 		--t1: light-dark(#000, #fff) !important;
 		--t2: light-dark(#303030, #ddd) !important;
 		--t3: light-dark(#505050, #bbb) !important;

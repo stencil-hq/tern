@@ -20,10 +20,16 @@
 	--tv-bg: light-dark(#fcfcfb, #0b0b0c);
 	--tv-cur: light-dark(#2b2d33, #e4e4e7);
 	--tv-cur-ink: light-dark(#fcfcfb, #0b0b0c);
-	--tv-sel: var(--accent-tint-strong);
 	--tv-m1: light-dark(rgba(245, 177, 61, 0.42), rgba(245, 177, 61, 0.34));
+}
+
+/* derived from the theme's tokens: again wherever a subtree wears its own (`.theme-root`) */
+:root,
+.theme-root {
+	--tv-sel: var(--accent-tint-strong);
 	--tv-m2: var(--accent-tint-strong);
 	--tv-m3: var(--live-tint-strong);
+	--tv-link: var(--accent);
 }
 
 /* a terminal that is black in every theme (`.tv-night`): a theme's own colors are tuned for its
@@ -1626,10 +1632,6 @@ html.tn-phone {
    over cells and over blocks */
 .tv ::selection {
 	background: var(--tv-sel);
-}
-/* the host's link underline in the cells (Grid::set_links: a ⌘-hovered path) */
-:root {
-	--tv-link: var(--accent);
 }
 /* a new current match pops in (Apple's find indicator): a copy of its
    plate scales from 1.25 back onto it over 120ms and fades. The plate and

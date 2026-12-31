@@ -998,6 +998,11 @@ pub struct Settings {
 	/// Markdown fences) wrap at the block's width instead of scrolling
 	/// sideways; a program's own `wrap` on a block wins. On by default.
 	pub surface_wrap:            bool = true,
+	/// A pane showing an omp chat wears the whole theme its omp's
+	/// configuration chooses (its session's profile's `config.yml`), Tern's
+	/// pins aside; off, it wears the window's, but for the omp tokens of a
+	/// profile its command names.
+	pub omp_chat_theme:          bool,
 	/// omp's context line along the composer's top edge shows (a click
 	/// opens the context panel); off, the composer draws none.
 	pub context_bar:             bool = true,

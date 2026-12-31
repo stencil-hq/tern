@@ -16,7 +16,9 @@
    find bar, hunk bar and notes over it do not. The cell width is the
    view's own (Rust), so no letter-spacing here. */
 
-:root {
+/* derived from the theme's tokens: again wherever a subtree wears its own (`.theme-root`) */
+:root,
+.theme-root {
 	--ed-fg: var(--tv-fg, var(--t1));
 	--ed-dim: var(--t4);
 	--ed-num: color-mix(in srgb, var(--ed-fg) 30%, var(--tv-bg, var(--bg-4)));

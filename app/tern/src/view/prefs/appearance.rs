@@ -118,6 +118,16 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 		appearance(doc, prefs, model, sec);
 		gallery(doc, prefs, model, sec);
 		follow(doc, prefs, model, sec);
+		switch(
+			doc,
+			prefs,
+			model,
+			sec,
+			&stencil_i18n::tr!("prefs.appearance.omp_chat_theme"),
+			&stencil_i18n::tr!("prefs.appearance.omp_chat_theme_hint"),
+			|s| s.omp_chat_theme,
+			|s, v| s.omp_chat_theme = v,
+		);
 		#[cfg(desktop)]
 		{
 			import_row(doc, prefs, model, sec);

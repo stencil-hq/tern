@@ -48,11 +48,14 @@
 //! read ([`Variant::omp_tokens`]): an omp chat's headings, code and diffs
 //! keep their theme's colors. A pane running omp with a profile of its own
 //! ([`profile_of`]) gets that profile's theme's `--omp-<token>` properties
-//! on its body instead ([`Themes::shown_by`]). Programs see the same colors
-//! through `crate::profile::theme` (OSC 4/10/11/12 answers).
+//! on its body instead ([`Themes::shown_by`]). With
+//! [`crate::settings::Settings::omp_chat_theme`] on, a pane showing an omp
+//! chat wears the whole variant its omp's configuration chooses
+//! ([`Themes::chosen_by`], [`Variant::write_rule`]). Programs see the
+//! window's colors through `crate::profile::theme` (OSC 4/10/11/12 answers).
 
 use std::{
-	collections::BTreeMap,
+	collections::{BTreeMap, BTreeSet, btree_map::Entry},
 	ffi::OsString,
 	path::{Path, PathBuf},
 	sync::{
@@ -63,7 +66,6 @@ use std::{
 	time::{Duration, Instant, SystemTime},
 };
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -271,7 +273,7 @@ pub fn folder() -> Option<PathBuf> {
 }
 
 /// Where the user's themes and omp's choice are read from.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Dirs {
 	/// Tern's own theme folder ([`folder`]): its `*.css` and `*.json`
 	/// themes.
@@ -335,8 +337,16 @@ impl Choice {
 	}
 }
 
+/// The environment omp's directories are resolved from.
+type Env = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
+
+/// Tern's own environment.
+fn own_env() -> Env {
+	Arc::new(|key| std::env::var_os(key))
+}
+
 /// Where omp's configuration lives.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Source {
 	/// omp's agent directory: `config.yml` and `themes/`.
 	pub dir:     PathBuf,
@@ -365,12 +375,18 @@ impl Source {
 	}
 
 	/// omp's configuration for profile `profile` (a valid name:
-	/// [`profile_of`]), the rest as Tern's environment selects it
-	/// ([`Self::automatic`]); `None` without a home directory.
+	/// [`profile_of`]; `default` is the default profile), the rest as Tern's
+	/// environment selects it ([`Self::automatic`]); `None` without a home
+	/// directory.
 	pub fn named(profile: &str) -> Option<Self> {
+		Self::named_in(profile, |key| std::env::var_os(key))
+	}
+
+	/// [`Self::named`] over the environment `var` reads.
+	fn named_in(profile: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
 		Self::resolve(|key| match key {
 			"OMP_PROFILE" => Some(OsString::from(profile)),
-			_ => std::env::var_os(key),
+			_ => var(key),
 		})
 	}
 
@@ -406,14 +422,24 @@ impl Source {
 	}
 }
 
-/// The omp profile command line `line` runs omp with.
+/// What a command line that runs omp says of its profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineProfile {
+	/// Nothing: omp takes it from the environment.
+	Inherited,
+	/// The default profile (`default` or a blank name).
+	Default,
+	/// This named profile.
+	Named(String),
+}
+
+/// What command line `line` says of the profile it runs omp with.
 ///
 /// Its `--profile <name>` (or `--profile=<name>`), else an `OMP_PROFILE=` or
 /// `PI_PROFILE=` assignment before the program, ranked as
 /// [`Source::resolve`] ranks them (`env` and other assignments skipped).
-/// `None` when the line runs no `omp`, names no profile, or names the
-/// default one.
-pub fn profile_of(line: &str) -> Option<String> {
+/// `None` when the line runs no `omp`.
+pub fn profile_of(line: &str) -> Option<LineProfile> {
 	let mut words = line.split_whitespace().map(|w| w.trim_matches(['"', '\'']));
 	let (mut omp_env, mut pi_env) = (None, None);
 	let program = loop {
@@ -443,7 +469,12 @@ pub fn profile_of(line: &str) -> Option<String> {
 			flag = words.next();
 		}
 	}
-	profile_name(std::ffi::OsStr::new(flag.or(omp_env).or(pi_env)?))
+	Some(match flag.or(omp_env).or(pi_env) {
+		Some(name) => {
+			profile_name(std::ffi::OsStr::new(name)).map_or(LineProfile::Default, LineProfile::Named)
+		},
+		None => LineProfile::Inherited,
+	})
 }
 
 /// A valid omp profile name, trimmed (`normalizeProfileName`: 1–64 of
@@ -487,11 +518,72 @@ pub struct Themes {
 	watcher:    Option<Watcher>,
 	/// Counts changes to the catalog or omp's choice while Tern runs.
 	generation: u64,
-	/// The catalogs of the omp profiles panes run ([`Self::shown_by`]), by
-	/// agent directory.
-	profiles:   BTreeMap<PathBuf, Self>,
+	/// The catalogs panes wear besides this one ([`Self::wear`]).
+	worn:       BTreeMap<Dirs, Catalog>,
 	/// What the workers wake ([`Self::watch`]); `None` until then.
 	wake:       Option<Wake>,
+	/// What omp's directories are resolved from.
+	env:        Env,
+}
+
+/// What [`read`] found: the themes, and omp's choice unless its settings file
+/// is unparsable.
+type Contents = (Vec<Theme>, Option<Choice>);
+
+/// The themes and choice of one omp configuration a pane wears, read and
+/// kept current by its own worker, which dropping this stops.
+struct Catalog {
+	/// What the pane wears from; `None` until the worker's first read, and
+	/// for good when the worker could not start.
+	read:   Option<(Vec<Theme>, Choice)>,
+	/// The worker's latest read, until [`Self::receive`] takes it.
+	latest: Arc<Mutex<Option<Contents>>>,
+	/// Disconnects with the catalog, which ends the worker.
+	_stop:  flume::Sender<()>,
+}
+
+impl Catalog {
+	/// Starts reading `dirs`, waking `wake` after each read.
+	fn load(dirs: Dirs, wake: Wake) -> Self {
+		let latest = Arc::new(Mutex::new(None));
+		let slot = Arc::clone(&latest);
+		let (stop, stopped) = flume::bounded(1);
+		let spawned = stencil_thread::Builder::new("tern-themes", stencil_thread::Qos::Utility)
+			.spawn(move || {
+				let publish = || {
+					let contents = read(&dirs);
+					*slot.lock() = Some(contents);
+					wake.wake();
+				};
+				let last = stamp(&dirs);
+				publish();
+				let news = |settled: bool| {
+					if settled {
+						publish();
+					}
+				};
+				Watcher::run(&dirs, last, &news, &stopped);
+			});
+		if let Err(error) = spawned {
+			tracing::error!(error = %error, "cannot start theme reader");
+		}
+		Self { read: None, latest, _stop: stop }
+	}
+
+	/// Takes the worker's latest read; true when it changed what panes wear.
+	/// An unparsable settings file keeps the last choice.
+	fn receive(&mut self) -> bool {
+		let Some((list, choice)) = self.latest.lock().take() else {
+			return false;
+		};
+		let choice = choice
+			.or_else(|| self.read.as_ref().map(|(_, choice)| choice.clone()))
+			.unwrap_or_default();
+		let read = Some((list, choice));
+		let changed = read != self.read;
+		self.read = read;
+		changed
+	}
 }
 
 impl Themes {
@@ -505,8 +597,9 @@ impl Themes {
 			stamp:      Stamp::new(),
 			watcher:    None,
 			generation: 0,
-			profiles:   BTreeMap::new(),
+			worn:       BTreeMap::new(),
 			wake:       None,
+			env:        own_env(),
 		}
 	}
 
@@ -528,33 +621,91 @@ impl Themes {
 			stamp,
 			watcher: None,
 			generation: 0,
-			profiles: BTreeMap::new(),
+			worn: BTreeMap::new(),
 			wake: None,
+			env: own_env(),
 		}
 	}
 
-	/// The theme omp's configuration in `source` (a pane's own profile:
-	/// [`Source::named`]) shows for appearance `dark`, Tern's pins aside.
-	/// Its catalog is read on first use, then kept and watched with this
-	/// one ([`Self::poll`]). `None` when `source` is this catalog's own, or
-	/// this catalog reads no omp configuration (built-ins only).
-	pub fn shown_by(&mut self, source: Source, dark: bool) -> Option<&Theme> {
-		let own = self.dirs.omp.as_ref()?;
-		if own.dir == source.dir {
-			return None;
-		}
-		let themes = match self.profiles.entry(source.dir.clone()) {
-			std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-			std::collections::btree_map::Entry::Vacant(entry) => {
-				let dirs = Dirs { tern: self.dirs.tern.clone(), omp: Some(source) };
-				let themes = entry.insert(Self::load_from(dirs));
-				if let Some(wake) = &self.wake {
-					themes.watch(wake.clone());
-				}
-				themes
-			},
+	/// The catalog a chat of omp's configuration in `source` wears from: that
+	/// omp's own themes and the built-ins, as omp itself resolves its choice,
+	/// without Tern's folder. `None` when this catalog reads no omp
+	/// configuration (built-ins only).
+	pub fn chat_catalog(&self, source: Source) -> Option<Dirs> {
+		self.dirs.omp.as_ref()?;
+		Some(Dirs { tern: None, omp: Some(source) })
+	}
+
+	/// The catalog a pane running omp's configuration in `source` (its own
+	/// profile) takes omp's tokens from, where it differs from the window's:
+	/// `None` when `source` is this catalog's own.
+	pub fn profile_catalog(&self, source: Source) -> Option<Dirs> {
+		(self.dirs.omp.as_ref()?.dir != source.dir)
+			.then(|| Dirs { tern: self.dirs.tern.clone(), omp: Some(source) })
+	}
+
+	/// Keeps exactly the catalogs `worn`: new ones are read in the
+	/// background, then watched ([`Self::poll`] takes what they read), and
+	/// the others are dropped. Nothing is read before [`Self::watch`].
+	pub fn wear(&mut self, worn: BTreeSet<Dirs>) {
+		self.worn.retain(|dirs, _| worn.contains(dirs));
+		let Some(wake) = &self.wake else {
+			return;
 		};
-		themes.get(themes.chosen(dark, None))
+		for dirs in worn {
+			if let Entry::Vacant(entry) = self.worn.entry(dirs) {
+				let catalog = Catalog::load(entry.key().clone(), wake.clone());
+				entry.insert(catalog);
+			}
+		}
+	}
+
+	/// The theme omp's choice in worn catalog `dirs` names for appearance
+	/// `dark`, Tern's pins aside; `None` until the catalog is read.
+	pub fn chosen_in(&self, dirs: &Dirs, dark: bool) -> Option<&Theme> {
+		let (list, omp) = self.worn.get(dirs)?.read.as_ref()?;
+		list.get(pick(list, omp, dark, None))
+	}
+
+	/// The configuration whose agent directory session file `file` lies in,
+	/// among those this machine's omp resolves: Tern's own, the default
+	/// profile's and that of the profile the path names. `None` for any
+	/// other directory; the path itself is never opened.
+	pub fn source_of(&self, file: &str) -> Option<Source> {
+		let file = Path::new(file);
+		let profile = file
+			.ancestors()
+			.find(|d| {
+				d.parent()
+					.and_then(Path::file_name)
+					.is_some_and(|n| n == "profiles")
+			})
+			.and_then(|d| d.file_name()?.to_str());
+		[self.dirs.omp.clone(), self.named("default"), profile.and_then(|p| self.named(p))]
+			.into_iter()
+			.flatten()
+			.find(|source| file.starts_with(source.dir.join("sessions")))
+	}
+
+	/// [`Source::named`] in the environment omp's directories are resolved
+	/// from.
+	pub fn named(&self, profile: &str) -> Option<Source> {
+		Source::named_in(profile, &*self.env)
+	}
+
+	/// Resolves omp's directories from `var` instead of Tern's environment.
+	#[cfg(test)]
+	pub(crate) fn set_env(
+		&mut self,
+		var: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
+	) {
+		self.env = Arc::new(var);
+	}
+
+	/// Whether a worn catalog is still being read for the first time.
+	#[cfg(test)]
+	pub(crate) fn loading(&self) -> bool {
+		self.worn.values().any(|c| c.read.is_none())
 	}
 
 	/// Counts changes to the catalog (its indices may have moved) or
@@ -606,7 +757,15 @@ impl Themes {
 		let flag = Arc::clone(&changed);
 		let (stop, stopped) = flume::bounded(1);
 		let spawned = stencil_thread::Builder::new("tern-themes", stencil_thread::Qos::Background)
-			.spawn(move || Watcher::run(&dirs, last, &flag, &wake, &stopped));
+			.spawn(move || {
+				let news = |settled: bool| {
+					flag.store(settled, Ordering::Relaxed);
+					if settled {
+						wake.wake();
+					}
+				};
+				Watcher::run(&dirs, last, &news, &stopped);
+			});
 		match spawned {
 			Ok(thread) => {
 				self.watcher = Some(Watcher { changed, stop, thread: Some(thread) });
@@ -616,19 +775,19 @@ impl Themes {
 	}
 
 	/// Reads the theme and settings files again when the worker saw them
-	/// change, the profiles' too ([`Self::shown_by`]); true when a catalog
-	/// or an omp choice changed.
+	/// change, and takes what the worn catalogs' workers read
+	/// ([`Self::wear`]); true when a catalog or an omp choice changed.
 	pub fn poll(&mut self) -> bool {
-		let profiles = self
-			.profiles
+		let worn = self
+			.worn
 			.values_mut()
-			.fold(false, |changed, themes| themes.poll() | changed);
+			.fold(false, |changed, catalog| catalog.receive() | changed);
 		let own = self
 			.watcher
 			.as_ref()
 			.is_some_and(|watcher| watcher.changed.swap(false, Ordering::Relaxed))
 			&& self.reload();
-		own | profiles
+		own | worn
 	}
 
 	/// Reads the catalog again and takes `config.yml`'s choice (an
@@ -706,14 +865,19 @@ impl Themes {
 	/// else the first look of that appearance; a theme that no longer exists
 	/// or has no look for `dark` falls through ([`Self::find`]).
 	pub fn chosen(&self, dark: bool, pinned: Option<&str>) -> usize {
-		let default = if dark { DEFAULT_DARK } else { DEFAULT_LIGHT };
-		[pinned, self.omp.get(dark), Some(default)]
-			.into_iter()
-			.flatten()
-			.find_map(|name| self.find(name, dark))
-			.or_else(|| self.looks(dark).next().map(|(i, _)| i))
-			.unwrap_or(0)
+		pick(&self.list, &self.omp, dark, pinned)
 	}
+}
+
+/// [`Themes::chosen`] in `list`, under omp's choice `omp`.
+fn pick(list: &[Theme], omp: &Choice, dark: bool, pinned: Option<&str>) -> usize {
+	let default = if dark { DEFAULT_DARK } else { DEFAULT_LIGHT };
+	[pinned, omp.get(dark), Some(default)]
+		.into_iter()
+		.flatten()
+		.find_map(|name| found(list, name.trim(), dark))
+		.or_else(|| list.iter().position(|t| t.dark == dark))
+		.unwrap_or(0)
 }
 
 impl std::fmt::Debug for Themes {
@@ -723,7 +887,7 @@ impl std::fmt::Debug for Themes {
 			.field("omp", &self.omp)
 			.field("dirs", &self.dirs)
 			.field("generation", &self.generation)
-			.field("profiles", &self.profiles)
+			.field("worn", &self.worn.keys())
 			.finish_non_exhaustive()
 	}
 }
@@ -1000,15 +1164,10 @@ fn sync_folders(
 }
 
 impl Watcher {
-	/// Watches folders and their theme files, settling events before waking the
-	/// UI.
-	fn run(
-		dirs: &Dirs,
-		mut last: Stamp,
-		changed: &AtomicBool,
-		wake: &Wake,
-		stop: &flume::Receiver<()>,
-	) {
+	/// Watches folders and their theme files, settling events: `news` hears
+	/// `false` as files start changing and `true` once they have settled.
+	/// Returns when `stop` is sent or disconnects.
+	fn run(dirs: &Dirs, mut last: Stamp, news: &dyn Fn(bool), stop: &flume::Receiver<()>) {
 		let (signal, events) = flume::bounded::<()>(1);
 		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 		let pending = Arc::new(Mutex::new(WatchPending::default()));
@@ -1134,12 +1293,11 @@ impl Watcher {
 			let file_event = false;
 			let at = Instant::now();
 			if file_event || now != last {
-				changed.store(false, Ordering::Relaxed);
+				news(false);
 				settle = Some(at + WATCH);
 			} else if settle.is_some_and(|due| at >= due) {
 				settle = None;
-				changed.store(true, Ordering::Relaxed);
-				wake.wake();
+				news(true);
 			}
 			last = now;
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -2096,6 +2254,25 @@ impl Variant {
 			.map(|(token, color)| (token.variable, color))
 	}
 
+	/// Appends a CSS rule declaring this whole variant on `selector`: its
+	/// [`Self::tokens`] and omp tokens, those the theme leaves out made
+	/// invalid, so none falls through to what an ancestor wears.
+	pub fn write_rule(&self, selector: std::fmt::Arguments<'_>, css: &mut String) {
+		use std::fmt::Write as _;
+		// Writing to a `String` cannot fail.
+		let _ = write!(css, "{selector}{{");
+		for (name, color) in self.tokens() {
+			let _ = write!(css, "{name}:{color};");
+		}
+		for (name, color) in self.omp_tokens() {
+			let _ = match color {
+				Some(color) => write!(css, "{name}:{color};"),
+				None => write!(css, "{name}:initial;"),
+			};
+		}
+		css.push_str("}\n");
+	}
+
 	/// The picker's swatch strip: the six ANSI hues, then the accent.
 	pub const fn swatch(&self) -> [Rgb8; 7] {
 		let a = &self.ansi;
@@ -2788,20 +2965,100 @@ mod tests {
 		}
 	}
 
+	/// Wears catalog `dirs` of `themes` and returns omp's dark choice in it
+	/// once its worker has read it.
+	fn wear(themes: &mut Themes, dirs: &[&Dirs]) -> Vec<Theme> {
+		themes.wear(dirs.iter().map(|&d| d.clone()).collect());
+		let deadline = std::time::Instant::now() + Duration::from_secs(10);
+		while themes.loading() {
+			assert!(std::time::Instant::now() < deadline, "the catalog was never read");
+			std::thread::sleep(Duration::from_millis(5));
+			themes.poll();
+		}
+		dirs
+			.iter()
+			.map(|d| themes.chosen_in(d, true).expect("read").clone())
+			.collect()
+	}
+
 	#[test]
 	fn a_command_line_names_its_omp_profile() {
 		let of = |line: &str| profile_of(line);
-		assert_eq!(of("omp --profile work").as_deref(), Some("work"));
-		assert_eq!(of("/usr/local/bin/omp --profile=work -c").as_deref(), Some("work"));
-		assert_eq!(of("OMP_PROFILE=play omp").as_deref(), Some("play"));
-		assert_eq!(of("env FOO=1 PI_PROFILE=play omp").as_deref(), Some("play"));
+		let named = |name: &str| Some(LineProfile::Named(name.to_owned()));
+		assert_eq!(of("omp --profile work"), named("work"));
+		assert_eq!(of("/usr/local/bin/omp --profile=work -c"), named("work"));
+		assert_eq!(of("OMP_PROFILE=play omp"), named("play"));
+		assert_eq!(of("env FOO=1 PI_PROFILE=play omp"), named("play"));
 		// The flag beats the environment, `OMP_PROFILE` beats `PI_PROFILE`.
-		assert_eq!(of("OMP_PROFILE=play omp --profile work").as_deref(), Some("work"));
-		assert_eq!(of("PI_PROFILE=a OMP_PROFILE=b omp").as_deref(), Some("b"));
-		assert_eq!(of("omp"), None);
-		assert_eq!(of("omp --profile default"), None);
-		assert_eq!(of("omp -- --profile work"), None);
+		assert_eq!(of("OMP_PROFILE=play omp --profile work"), named("work"));
+		assert_eq!(of("PI_PROFILE=a OMP_PROFILE=b omp"), named("b"));
+		assert_eq!(of("omp"), Some(LineProfile::Inherited));
+		assert_eq!(of("omp -- --profile work"), Some(LineProfile::Inherited));
+		// Asking for the default profile is not saying nothing.
+		for explicit in ["omp --profile default", "OMP_PROFILE=default omp", "OMP_PROFILE= omp"] {
+			assert_eq!(of(explicit), Some(LineProfile::Default), "{explicit}");
+		}
 		assert_eq!(of("codex --profile work"), None);
+	}
+
+	/// A session file picks a configuration only when it lies in one this
+	/// machine's omp resolves.
+	#[test]
+	fn a_session_file_names_only_a_configuration_omp_resolves_here() {
+		let mut themes = Themes::load_from(omp(Path::new("/h/own")));
+		themes.set_env(|key| (key == "HOME").then(|| OsString::from("/h")));
+		let dir = |file: &str| themes.source_of(file).map(|s| s.dir);
+		for (file, at) in [
+			("/h/own/sessions/-src/x.jsonl", "/h/own"),
+			("/h/.omp/agent/sessions/-src/x.jsonl", "/h/.omp/agent"),
+			("/h/.omp/profiles/work/agent/sessions/x.jsonl", "/h/.omp/profiles/work/agent"),
+		] {
+			assert_eq!(dir(file), Some(PathBuf::from(at)), "{file}");
+		}
+		// Another root, another user's home, or no profile of that name.
+		for elsewhere in [
+			"/h/.omp-work/profiles/work/agent/sessions/x.jsonl",
+			"/home/u/.omp/agent/sessions/x.jsonl",
+			"/h/.omp/profiles/Work/agent/sessions/x.jsonl",
+			"/h/.omp/profiles/work/sessions/x.jsonl",
+			r"C:\Users\u\.omp\agent\sessions\x.jsonl",
+		] {
+			assert_eq!(dir(elsewhere), None, "{elsewhere}");
+		}
+	}
+
+	/// A theme pinned in Tern dresses the window; omp's own configuration,
+	/// among its own themes, still says what its chats choose.
+	#[test]
+	fn a_chats_choice_is_omps_own_not_the_windows() {
+		let root = tempfile::tempdir().expect("tempdir");
+		std::fs::write(root.path().join("config.yml"), "theme:\n  dark: mine\n").expect("write");
+		std::fs::create_dir(root.path().join("themes")).expect("themes dir");
+		std::fs::write(root.path().join("themes/mine.json"), r##"{"export":{"pageBg":"#102030"}}"##)
+			.expect("write");
+		let tern = tempfile::tempdir().expect("tempdir");
+		std::fs::write(tern.path().join("mine.css"), ":root { --tv-bg: #405060; }").expect("write");
+		let mut themes =
+			Themes::load_from(Dirs { tern: Some(tern.path().to_path_buf()), ..omp(root.path()) });
+		themes.watch(Wake::Noop);
+		let own = themes.source().cloned().expect("omp's");
+		let chat = themes.chat_catalog(own).expect("a catalog");
+		let background = |t: &Theme| t.variant.background;
+		assert_eq!(
+			wear(&mut themes, &[&chat])
+				.iter()
+				.map(background)
+				.collect::<Vec<_>>(),
+			[Rgb8::from_u32(0x10_20_30)]
+		);
+		// The window's merged catalog still prefers Tern's theme of that name.
+		let window = themes.get(themes.chosen(true, None)).map(background);
+		assert_eq!(window, Some(Rgb8::from_u32(0x40_50_60)));
+		// The worker picks up omp's next choice.
+		std::fs::write(root.path().join("config.yml"), "theme:\n  dark: amethyst\n").expect("write");
+		settle(&mut themes, "the chat catalog's change");
+		let chosen = themes.chosen_in(&chat, true).map(|t| t.name.as_str());
+		assert_eq!(chosen, Some("amethyst"));
 	}
 
 	#[test]
@@ -2816,24 +3073,28 @@ mod tests {
 		std::fs::write(work.join("config.yml"), "theme:\n  dark: dark-nord\n").expect("write");
 		std::fs::write(play.join("config.yml"), "theme:\n  dark: amethyst\n").expect("write");
 		let mut themes = Themes::load_from(omp(&root.path().join("agent")));
-		let mut shown = |dir: &Path, profile: &str| {
+		themes.watch(Wake::Noop);
+		let catalog = |themes: &Themes, dir: &Path, profile: &str| {
 			let source = Source { dir: dir.to_path_buf(), profile: Some(profile.to_owned()) };
-			themes
-				.shown_by(source, true)
-				.map(|t| (t.name.clone(), t.variant.omp_tokens().collect::<Vec<_>>()))
-				.expect("a profile theme")
+			themes.profile_catalog(source).expect("a profile's own")
 		};
-		let (work, play) = (shown(&work, "work"), shown(&play, "play"));
-		assert_eq!(work.0, "dark-nord");
-		assert_eq!(play.0, "amethyst");
-		assert_ne!(work.1, play.1, "each profile's tokens are its theme's");
+		let (work, play) = (catalog(&themes, &work, "work"), catalog(&themes, &play, "play"));
+		let [work, play] = &wear(&mut themes, &[&work, &play])[..] else {
+			panic!("two choices");
+		};
+		assert_eq!(work.name, "dark-nord");
+		assert_eq!(play.name, "amethyst");
+		assert_ne!(
+			work.variant.omp_tokens().collect::<Vec<_>>(),
+			play.variant.omp_tokens().collect::<Vec<_>>(),
+			"each profile's tokens are its theme's",
+		);
 		// The window's own configuration wears the window's theme.
 		let own = Source { dir: root.path().join("agent"), profile: None };
-		assert!(themes.shown_by(own, true).is_none());
+		assert!(themes.profile_catalog(own.clone()).is_none());
 		// Without omp's configuration (built-ins only) no pane has its own.
-		let source =
-			Source { dir: root.path().to_path_buf(), profile: Some(String::from("work")) };
-		assert!(Themes::builtin().shown_by(source, true).is_none());
+		assert!(Themes::builtin().profile_catalog(own.clone()).is_none());
+		assert!(Themes::builtin().chat_catalog(own).is_none());
 	}
 
 	#[test]

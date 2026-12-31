@@ -106,7 +106,7 @@ use crate::{
 	gitinfo::Summary,
 	layout::{Axis, Divider, Floor, Node, Rect},
 	profile::{self, FontStyle},
-	session::{Pane, Session, Tab, place::Place},
+	session::{Pane, PaneTheme, Session, Tab, place::Place},
 	settings::{Ripples, Settings},
 };
 
@@ -733,9 +733,8 @@ struct PaneView {
 	bells:     u32,
 	/// Agent turns already marked ([`finish`]).
 	turns:     u32,
-	/// The theme of its omp profile laid over its body ([`sync_profiles`]);
-	/// `None`: the window's.
-	profile:   Option<crate::themes::Variant>,
+	/// What it wears of omp's theme ([`sync_profiles`]); `None`: the window's.
+	theme:     Option<PaneTheme>,
 	/// What it draws over its grid for a tmux client in it.
 	tmux:      super::tmux::Layer,
 	/// Laid out at its place in its tab since it mounted: shown, or warmed
@@ -974,6 +973,8 @@ pub struct Stage {
 	/// The pane a press just focused: its program's composer stays folded
 	/// until the press ends ([`typed_in`]).
 	pressed:            Option<u64>,
+	/// The whole themes panes wear, as [`sync_pane_rules`] last wrote them.
+	pane_rules:         Vec<(u64, crate::themes::Variant)>,
 	/// `.tn-stage` size last passed to [`resized`].
 	last_size:          gfx::Size,
 	/// The software keyboard slides, the window's foot on it
@@ -1824,7 +1825,7 @@ fn mount_pane(app: &mut Tern, id: u64) {
 		crash: None,
 		bells: 0,
 		turns: app.session.pane(id).map_or_default(|p| p.signals.turns),
-		profile: None,
+		theme: None,
 		tmux: super::tmux::Layer::default(),
 		warm: false,
 		placed: false,
@@ -2046,24 +2047,34 @@ fn let_places_go(app: &mut Tern, panes: &[u64]) {
 	}
 }
 
-/// Lays the theme each pane's omp profile shows over its body.
+/// Lays what each pane wears of omp's theme over it
+/// ([`crate::session::Session::pane_theme`]).
 ///
-/// The theme ([`crate::session::Session::pane_theme`]) goes on as the
-/// `--omp-<token>` properties its omp surfaces read; tokens that theme
-/// leaves out are made invalid there, so they fall back to the surfaces'
-/// own colors rather than the window theme's. A pane without a profile
-/// keeps the window's.
+/// [`PaneTheme::Tokens`] go on the body as the `--omp-<token>` properties its
+/// omp surfaces read; tokens that theme leaves out are made invalid there, so
+/// they fall back to the surfaces' own colors rather than the window theme's.
+///
+/// A [`PaneTheme::Whole`] theme dresses the pane, header included: the
+/// `theme-root` class re-derives the kit's tokens there (`themes.css`), and
+/// its channels come from a sheet rather than the pane's inline style, which
+/// layout replaces whole.
 pub fn sync_profiles(app: &mut Tern) {
 	let dark = app.theme == stencil_kit::Theme::Dark;
 	let Tern { ui, session, stage, .. } = app;
+	let catalogs = session.wear_catalogs();
 	for view in &mut stage.panes {
-		let variant = session.pane_theme(view.id, dark);
-		if view.profile == variant {
+		// A worn catalog stays read while it is refreshed, so only a pane
+		// that changed catalog can wait for one, and it must not keep the
+		// old one's theme meanwhile.
+		let theme = catalogs
+			.get(&view.id)
+			.and_then(|catalog| session.pane_theme(catalog, dark));
+		if view.theme == theme {
 			continue;
 		}
-		let mut style = ui.style(view.inner);
-		match variant {
-			Some(variant) => {
+		match theme {
+			Some(PaneTheme::Tokens(variant)) => {
+				let mut style = ui.style(view.inner);
 				for (name, color) in variant.omp_tokens() {
 					match color {
 						Some(color) => style.var(name, stencil_color::Rgba::from(color)),
@@ -2071,14 +2082,50 @@ pub fn sync_profiles(app: &mut Tern) {
 					};
 				}
 			},
-			None => {
-				for (name, _) in view.profile.iter().flat_map(|v| v.omp_tokens()) {
-					style.clear_var(name);
+			_ => {
+				if let Some(PaneTheme::Tokens(old)) = view.theme {
+					let mut style = ui.style(view.inner);
+					for (name, _) in old.omp_tokens() {
+						style.clear_var(name);
+					}
 				}
 			},
 		}
-		view.profile = variant;
+		let whole = matches!(theme, Some(PaneTheme::Whole(_)));
+		if whole {
+			ui.set_attr(view.root, PANE_THEME_ATTR, view.id.to_string());
+		}
+		ui.toggle_class(view.root, "theme-root", whole);
+		view.theme = theme;
 	}
+	sync_pane_rules(ui, stage);
+}
+
+/// The attribute naming a themed pane's rule in [`PANE_THEMES`].
+const PANE_THEME_ATTR: &str = "data-omp-theme";
+
+/// The sheet of the themed panes' rules.
+const PANE_THEMES: &str = "pane-themes.css";
+
+/// Rewrites [`PANE_THEMES`] when a pane wears a whole theme it has no rule
+/// for. A rule whose pane stopped wearing it matches nothing (or styles a
+/// closed pane sliding out), so it stays until the next rewrite.
+fn sync_pane_rules(ui: &mut Document, stage: &mut Stage) {
+	let worn = || {
+		stage.panes.iter().filter_map(|view| match view.theme {
+			Some(PaneTheme::Whole(variant)) => Some((view.id, variant)),
+			_ => None,
+		})
+	};
+	if worn().all(|rule| stage.pane_rules.contains(&rule)) {
+		return;
+	}
+	stage.pane_rules = worn().collect();
+	let mut css = String::new();
+	for (id, variant) in &stage.pane_rules {
+		variant.write_rule(format_args!(".theme-root[{PANE_THEME_ATTR}='{id}']"), &mut css);
+	}
+	ui.replace_sheet_in(PANE_THEMES, &css, stencil_ui::SheetOrigin::Author);
 }
 
 /// Developer crash injection for CLI requests and scenarios.

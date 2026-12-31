@@ -312,6 +312,15 @@ pub struct Session {
 	user_home:             PathBuf,
 }
 
+/// What a pane wears of omp's theme ([`Session::pane_theme`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneTheme {
+	/// The variant's omp tokens, over the body.
+	Tokens(crate::themes::Variant),
+	/// The whole variant, over the pane.
+	Whole(crate::themes::Variant),
+}
+
 /// What pane `id`'s omp chat shows in its composer bar beside its directory
 /// ([`tern_surface::Tags`], [`Session::chat_tags`]).
 #[derive(Clone, Debug, Default)]
@@ -4672,15 +4681,71 @@ impl Session {
 		self.save_settings();
 	}
 
-	/// The theme the omp profile of pane `id` shows for appearance `dark`:
-	/// the profile its running command, else its agent command, runs omp
-	/// with ([`crate::themes::profile_of`]), resolved as omp would from
-	/// Tern's environment ([`crate::themes::Source::named`]). `None` for a
-	/// pane without one, or whose profile is the one Tern itself reads,
-	/// which wear the window's theme.
-	pub fn pane_theme(&mut self, id: u64, dark: bool) -> Option<crate::themes::Variant> {
-		let source = crate::themes::Source::named(&self.omp_profile(id)?)?;
-		self.themes.shown_by(source, dark).map(|t| t.variant)
+	/// Has the themes panes wear read in the background and drops those no
+	/// pane wears any more; returns the catalog each pane takes its theme
+	/// from ([`Self::pane_theme`]), by pane. A pane left out wears the
+	/// window's theme.
+	pub fn wear_catalogs(&mut self) -> stencil_hash::HashMap<u64, crate::themes::Dirs> {
+		let worn: stencil_hash::HashMap<_, _> = self
+			.panes
+			.iter()
+			.filter_map(|pane| Some((pane.id, self.pane_catalog(pane)?)))
+			.collect();
+		self.themes.wear(worn.values().cloned().collect());
+		worn
+	}
+
+	/// What a pane wears of omp's theme for appearance `dark`, from its
+	/// `catalog` ([`Self::wear_catalogs`]); `None` leaves it in the window's,
+	/// as while the catalog is first read.
+	///
+	/// With [`Settings::omp_chat_theme`] on, a pane showing an omp chat wears
+	/// the whole theme its omp's configuration chooses
+	/// ([`Self::chat_omp`]), and no other pane wears anything. Off, a pane
+	/// whose command names a profile ([`Self::omp_profile`]) other than the
+	/// one Tern itself reads wears that theme's omp tokens.
+	pub fn pane_theme(&self, catalog: &crate::themes::Dirs, dark: bool) -> Option<PaneTheme> {
+		let variant = self.themes.chosen_in(catalog, dark)?.variant;
+		Some(if self.settings.omp_chat_theme {
+			PaneTheme::Whole(variant)
+		} else {
+			PaneTheme::Tokens(variant)
+		})
+	}
+
+	/// The catalog `pane` takes its theme from.
+	fn pane_catalog(&self, pane: &Pane) -> Option<crate::themes::Dirs> {
+		if self.settings.omp_chat_theme {
+			return self.themes.chat_catalog(self.chat_omp(pane)?);
+		}
+		let crate::themes::LineProfile::Named(name) = Self::line_profile(pane)? else {
+			return None;
+		};
+		self.themes.profile_catalog(self.themes.named(&name)?)
+	}
+
+	/// The omp configuration of the chat `pane` shows: the one the running
+	/// omp's session file lies in ([`crate::themes::Themes::source_of`]), else,
+	/// before it reports one, that of the profile its command names. `None`
+	/// for a pane showing no omp chat, and whenever Tern cannot tell which
+	/// configuration of this machine the chat uses: a command naming no
+	/// profile takes its from the shell's environment, which Tern does not
+	/// know.
+	fn chat_omp(&self, pane: &Pane) -> Option<crate::themes::Source> {
+		use crate::themes::LineProfile;
+
+		if !pane.shows_omp() || !pane.on_this_machine() {
+			return None;
+		}
+		#[cfg(native)]
+		if let Some(file) = pane.current_omp_session() {
+			return self.themes.source_of(file);
+		}
+		match Self::line_profile(pane)? {
+			LineProfile::Inherited => None,
+			LineProfile::Default => self.themes.named("default"),
+			LineProfile::Named(name) => self.themes.named(&name),
+		}
 	}
 
 	/// The named omp profile pane `id` runs omp with: the profile its
@@ -4688,7 +4753,14 @@ impl Session {
 	/// ([`crate::themes::profile_of`]); `None` for the default profile or a
 	/// pane running no omp.
 	pub fn omp_profile(&self, id: u64) -> Option<String> {
-		let pane = self.pane(id)?;
+		match Self::line_profile(self.pane(id)?)? {
+			crate::themes::LineProfile::Named(name) => Some(name),
+			_ => None,
+		}
+	}
+
+	/// What the command `pane` runs says of its omp profile.
+	fn line_profile(pane: &Pane) -> Option<crate::themes::LineProfile> {
 		let line = pane
 			.commands
 			.running
