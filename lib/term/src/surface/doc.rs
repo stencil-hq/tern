@@ -227,6 +227,7 @@ struct SubtreeCounts {
 	agents:    u32,
 	content:   u32,
 	replies:   u32,
+	hrefs:     u32,
 }
 
 impl SubtreeCounts {
@@ -237,6 +238,7 @@ impl SubtreeCounts {
 			&& self.agents == 0
 			&& self.content == 0
 			&& self.replies == 0
+			&& self.hrefs == 0
 	}
 
 	const fn add_assign(&mut self, other: Self) {
@@ -246,6 +248,7 @@ impl SubtreeCounts {
 		self.agents += other.agents;
 		self.content += other.content;
 		self.replies += other.replies;
+		self.hrefs += other.hrefs;
 	}
 
 	const fn sub_assign(&mut self, other: Self) {
@@ -255,6 +258,7 @@ impl SubtreeCounts {
 		self.agents -= other.agents;
 		self.content -= other.content;
 		self.replies -= other.replies;
+		self.hrefs -= other.hrefs;
 	}
 }
 
@@ -318,6 +322,8 @@ pub struct Node {
 	chat:     part::ChatProps,
 	/// Cached prop presence/visibility bitmask (`FLAG_*`).
 	flags:    u8,
+	/// What its props link to ([`Node::hrefs`]).
+	hrefs:    Box<[Box<str>]>,
 	/// Running subtree counts (incl. self) over program children.
 	counts:   SubtreeCounts,
 	/// Child ids in order.
@@ -411,6 +417,20 @@ impl Node {
 		self.flags & FLAG_HIDDEN != 0
 	}
 
+	/// Every string under an `href` or `path` key in its props, at any depth
+	/// and as written, in the props' order. Gathered when the props arrive: a
+	/// renderer looking for links need not walk them.
+	#[must_use]
+	pub fn hrefs(&self) -> &[Box<str>] {
+		&self.hrefs
+	}
+
+	/// How many [`Node::hrefs`] its program subtree (incl. self) holds.
+	#[must_use]
+	pub const fn subtree_hrefs(&self) -> u32 {
+		self.counts.hrefs
+	}
+
 	/// Program subtree count (incl. self) where `kind == Kind::Tool ||
 	/// part::omp_tool(node).is_some()`.
 	#[must_use]
@@ -454,6 +474,7 @@ impl Node {
 			agents:    matches!(self.kind, Kind::Agent) as u32,
 			content:   (self.flags & (FLAG_TEXT | FLAG_LINES | FLAG_HUNKS) != 0) as u32,
 			replies:   matches!(part::chat(self), Some(part::Chat::Reply)) as u32,
+			hrefs:     self.hrefs.len() as u32,
 		}
 	}
 
@@ -866,6 +887,7 @@ impl Document {
 			props:    Map::new(),
 			chat:     part::ChatProps::default(),
 			flags:    0,
+			hrefs:    Box::default(),
 			counts:   SubtreeCounts::default(),
 			children: Vec::new(),
 			parent:   None,
@@ -1365,6 +1387,7 @@ impl Document {
 				"{} is_hidden",
 				node.id
 			);
+			assert_eq!(node.hrefs, hrefs_of(&node.props), "{} hrefs", node.id);
 			let mut expected = node.own_counts();
 			for child in self.children(node) {
 				expected.add_assign(child.counts);
@@ -1812,6 +1835,7 @@ impl Document {
 		if chat_changed {
 			node.chat.refresh(&node.props);
 		}
+		node.hrefs = hrefs_of(&node.props);
 		if model_dirty {
 			if part::model(node) {
 				self.models.insert(Arc::clone(&id));
@@ -2481,14 +2505,15 @@ impl Document {
 			} else {
 				node.born = stamp;
 				node.version = stamp;
-				let mut counts = node.own_counts();
-				for child in &node.children {
-					if let Some(&(_, child_counts)) = stamped.get(child) {
-						counts.add_assign(child_counts);
-					}
-				}
-				node.counts = counts;
 			}
+			// A kept node's children may have changed under the same ids.
+			let mut counts = node.own_counts();
+			for child in &node.children {
+				if let Some(&(_, child_counts)) = stamped.get(child) {
+					counts.add_assign(child_counts);
+				}
+			}
+			node.counts = counts;
 			if !kept
 				|| node
 					.children
@@ -2998,6 +3023,7 @@ fn card_nodes(
 		kind,
 		chat: part::ChatProps::from_props(&props),
 		flags,
+		hrefs: hrefs_of(&props),
 		counts: SubtreeCounts::default(),
 		props,
 		children: Vec::new(),
@@ -3065,6 +3091,28 @@ fn prop_flags(props: &Map<String, Value>) -> u8 {
 	flags
 }
 
+/// [`Node::hrefs`] of `props`.
+fn hrefs_of(props: &Map<String, Value>) -> Box<[Box<str>]> {
+	let mut hrefs = Vec::new();
+	for (key, value) in props {
+		gather_hrefs(key, value, &mut hrefs);
+	}
+	hrefs.into_boxed_slice()
+}
+
+/// Appends the [`Node::hrefs`] of prop `key`'s `value` and of what it holds;
+/// an array's items go by its key.
+fn gather_hrefs(key: &str, value: &Value, out: &mut Vec<Box<str>>) {
+	match value {
+		Value::String(href) if key == "href" || key == "path" => out.push(href.as_str().into()),
+		Value::Object(map) => map
+			.iter()
+			.for_each(|(key, value)| gather_hrefs(key, value, out)),
+		Value::Array(items) => items.iter().for_each(|item| gather_hrefs(key, item, out)),
+		_ => {},
+	}
+}
+
 /// Updates one prop's bit in `flags` during a `set` op.
 fn update_flag(flags: &mut u8, key: &str, value: &Value) {
 	match key {
@@ -3113,8 +3161,8 @@ struct PrebuildFail {
 	msg:   String,
 }
 
-/// Constructs one [`Node`] in `sink.built`, collecting flags, nested ages,
-/// weight, card hosts and named blobs/media in a single pass over `props`.
+/// Constructs one [`Node`] in `sink.built`, collecting flags, hrefs, nested
+/// ages, weight, card hosts and named blobs/media.
 fn push_built_node(
 	id: Arc<str>,
 	kind: Kind,
@@ -3126,6 +3174,7 @@ fn push_built_node(
 	let chat = part::ChatProps::from_props(&props);
 	let mut flags = 0u8;
 	let mut nested = Vec::new();
+	let mut hrefs = Vec::new();
 	let mut props_weight = 0usize;
 	let mut is_host = false;
 	for (key, value) in &props {
@@ -3154,21 +3203,28 @@ fn push_built_node(
 				.blobs
 				.extend(super::decor_blobs(Some(value)).map(str::to_owned));
 		}
+		gather_hrefs(key, value, &mut hrefs);
 		props_weight += key.len() + value_weight(value);
 	}
+	let hrefs = hrefs.into_boxed_slice();
 	if kind == Kind::Media {
 		sink.named.media.push(Arc::clone(&id));
 	}
 	if is_host {
 		sink.hosts.push(Arc::clone(&id));
 	}
-	let weight = NODE_OVERHEAD + id.len() + chat.role().map_or(0, str::len) + props_weight;
+	let weight = NODE_OVERHEAD
+		+ id.len()
+		+ chat.role().map_or(0, str::len)
+		+ hrefs_weight(&hrefs)
+		+ props_weight;
 	let slot = sink.built.len();
 	sink.built.push(Node {
 		id,
 		kind,
 		chat,
 		flags,
+		hrefs,
 		counts: SubtreeCounts::default(),
 		props,
 		children: Vec::new(),
@@ -3268,11 +3324,20 @@ fn weight_of(node: &Node) -> usize {
 	NODE_OVERHEAD
 		+ node.id.len()
 		+ node.role().map_or(0, str::len)
+		+ hrefs_weight(&node.hrefs)
 		+ node
 			.props
 			.iter()
 			.map(|(k, v)| k.len() + value_weight(v))
 			.sum::<usize>()
+}
+
+/// Bytes a node's [`Node::hrefs`] take.
+fn hrefs_weight(hrefs: &[Box<str>]) -> usize {
+	hrefs
+		.iter()
+		.map(|href| size_of_val(href) + href.len())
+		.sum()
 }
 
 /// Bytes a JSON value takes, roughly.

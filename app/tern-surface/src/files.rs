@@ -28,7 +28,6 @@
 
 use std::{borrow::Cow, rc::Rc};
 
-use serde_json::Value;
 use stencil_hash::HashMap;
 use stencil_icons::Entry;
 use stencil_term::{Document, Node, surface::EpochId};
@@ -396,12 +395,12 @@ impl Ends {
 	}
 }
 
-/// The paths the links of a document's nodes name (any `href` or `path` in
-/// their props). An edit reads again only the nodes it changed and those
-/// holding them: a long chat's props are too many to read for each.
+/// The paths the links of a document's nodes name ([`Node::hrefs`]). An edit
+/// reads again only the nodes it changed and those holding them, and nodes
+/// that name none are passed over.
 #[derive(Default)]
 struct Named {
-	/// What each node's subtree names, by node id.
+	/// What each subtree read names, by node id.
 	subtrees: HashMap<String, Subtree>,
 	/// What the document names, in its order.
 	ends:     Ends,
@@ -445,28 +444,19 @@ impl Named {
 	/// The paths `node`'s subtree names, read where it changed since the last
 	/// time.
 	fn read(&mut self, doc: &Document, node: &Node) -> &[Rc<str>] {
-		/// Gathers the paths of prop `key`'s `value` and of what it holds.
-		fn gather(key: &str, value: &Value, out: &mut Vec<Rc<str>>) {
-			match value {
-				Value::String(href) if key == "href" || key == "path" => {
-					out.extend(target(href).map(|(path, _)| Rc::from(path)));
-				},
-				Value::Object(map) => map.iter().for_each(|(key, value)| gather(key, value, out)),
-				Value::Array(items) => items.iter().for_each(|item| gather(key, item, out)),
-				_ => {},
-			}
-		}
 		let epoch = doc.subtree_epoch(node);
 		if self
 			.subtrees
 			.get(node.id())
 			.is_none_or(|seen| seen.epoch != epoch)
 		{
-			let mut paths = Vec::new();
-			for (key, value) in node.props() {
-				gather(key, value, &mut paths);
-			}
-			for child in doc.children(node) {
+			let mut paths: Vec<Rc<str>> = node
+				.hrefs()
+				.iter()
+				.filter_map(|href| target(href))
+				.map(|(path, _)| Rc::from(path))
+				.collect();
+			for child in doc.children(node).filter(|c| c.subtree_hrefs() != 0) {
 				paths.extend_from_slice(self.read(doc, child));
 			}
 			self
@@ -581,7 +571,7 @@ pub(crate) fn excerpt(text: &str, line: Option<u32>) -> Option<(u32, Vec<String>
 mod tests {
 	use std::fmt::Write as _;
 
-	use serde_json::json;
+	use serde_json::{Value, json};
 	use stencil_term::{Config, Screen};
 
 	use super::*;
@@ -688,6 +678,27 @@ mod tests {
 		frame(&mut screen, json!([["del", "x"], ["del", "c"]]));
 		assert_eq!(sync(&mut named, &screen), ["/d.rs"].map(Rc::from));
 		assert!(!named.subtrees.contains_key("a"));
+	}
+
+	#[test]
+	fn nodes_that_name_no_path_are_passed_over() {
+		let mut screen = Screen::with_config(80, 24, Config { surfaces: true, ..Config::default() });
+		screen.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
+		let frame = json!({"sf": "s1", "s": 1, "ops": [
+			["add", "x", "s1", null, {"id": "x", "k": "col", "c": [
+				{"id": "a", "k": "text", "p": {"meta": {"edits": [{"old": "1", "new": "2"}]}}},
+				{"id": "b", "k": "text", "p": {"meta": {"edits": [{"path": "/b.rs"}]}}},
+			]}],
+			["add", "y", "s1", null, {"id": "y", "k": "col", "c": [{"id": "c", "k": "text"}]}],
+		]});
+		screen.feed(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+		let doc = screen.surfaces().active_inline().expect("open").doc();
+		let mut named = Named::default();
+		named.sync(doc);
+		assert_eq!(named.subtrees[doc.root().id()].paths, [Rc::from("/b.rs")]);
+		let mut read: Vec<_> = named.subtrees.keys().map(String::as_str).collect();
+		read.sort_unstable();
+		assert_eq!(read, ["b", "s1", "x"]);
 	}
 
 	#[test]

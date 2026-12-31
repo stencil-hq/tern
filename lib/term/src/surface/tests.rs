@@ -293,7 +293,7 @@ fn random_op(rng: &mut Rng) -> Value {
 			let node = if rng.below(8) == 0 {
 				json!({"id": any_id(rng), "k": *rng.pick(&kinds)})
 			} else {
-				json!({"id": id, "k": *rng.pick(&kinds), "p": {"text": "t", "age": 5, "n": null}, "c": [child]})
+				json!({"id": id, "k": *rng.pick(&kinds), "p": {"text": "t", "age": 5, "n": null, "meta": [{"href": "a.rs"}]}, "c": [child]})
 			};
 			let before = if rng.below(3) == 0 {
 				any_id(rng)
@@ -302,7 +302,12 @@ fn random_op(rng: &mut Rng) -> Value {
 			};
 			json!(["add", id, any_id(rng), before, node])
 		},
-		3 => json!(["set", any_id(rng), {"tone": "error", "text": null, "k": rng.below(5)}]),
+		3 => {
+			let id = any_id(rng);
+			let k = rng.below(5);
+			let path = (k < 2).then_some("b.rs");
+			json!(["set", id, {"tone": "error", "text": null, "k": k, "path": path}])
+		},
 		4 => json!(["text", any_id(rng), *rng.pick(&["append", "replace", "bad"]), "héllo 😀"]),
 		5 => {
 			let at = i64::try_from(rng.below(12)).expect("fits") - 2;
@@ -2958,6 +2963,55 @@ fn a_code_folds_hovercards_become_part_cards_diffed_on_replace() {
 	let doc = doc_of(&s);
 	doc.check();
 	assert!(doc.get("src::folds.0::hovercard").is_none());
+}
+
+#[test]
+fn a_node_knows_what_its_props_link_to_through_edits() {
+	let mut doc = Document::new("s1");
+	let card = |path: &str| {
+		json!({"k": "col", "c": [
+			{"k": "col", "c": [{"k": "text", "p": {"path": path}}]},
+		]})
+	};
+	let mut apply = |ops: Value| {
+		let errs = doc.apply_frame(ops.as_array().expect("ops"), 1);
+		assert!(errs.is_empty(), "{errs:?}");
+		doc.check();
+		let of = |id: &str| -> Vec<String> {
+			let node = doc.get(id).expect("a node");
+			node
+				.hrefs()
+				.iter()
+				.map(|href| String::from(&**href))
+				.collect()
+		};
+		(of("a"), doc.root().subtree_hrefs())
+	};
+	let (a, all) = apply(json!([
+		["add", "a", "s1", null, {"id": "a", "k": "text", "p": {
+			"path": "a.rs#L1",
+			"title": "b.rs",
+			"meta": {"edits": [{"path": "c.rs"}, {"href": ["d.rs", 5]}]},
+		}}],
+		["add", "b", "s1", null, {"id": "b", "k": "col", "c": [
+			{"id": "c", "k": "text", "p": {"href": "https://x.dev"}},
+		]}],
+	]));
+	assert_eq!(a, ["a.rs#L1", "c.rs", "d.rs"]);
+	assert_eq!(all, 4);
+
+	let (a, all) =
+		apply(json!([["set", "a", {"path": null, "meta": {"path": "e.rs"}}], ["del", "c"]]));
+	assert_eq!(a, ["e.rs"]);
+	assert_eq!(all, 1);
+
+	// The card's paths are its host's too; its middle node stays as it was
+	// while the one below names more.
+	assert_eq!(apply(json!([["set", "a", {"meta": null, "hovercard": card("f.rs")}]])).0, ["f.rs"]);
+	let more = json!({"k": "col", "c": [
+		{"k": "col", "c": [{"k": "text", "p": {"path": "f.rs", "href": "g.rs"}}]},
+	]});
+	assert_eq!(apply(json!([["set", "a", {"hovercard": more}]])).0, ["f.rs", "g.rs"]);
 }
 
 #[test]
