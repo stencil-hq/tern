@@ -815,6 +815,10 @@ pub struct LayerCaches {
 	/// mono glyph atlas.
 	pub(crate) path_atlas:       PathAtlasQueue,
 	pub(crate) cache:            HashMap<u64, CacheEntry>,
+	/// Whether `cache` held more than [`RECYCLE_BYTES`] after the last frame:
+	/// a layer drawn anew then lets go of its last raster first
+	/// ([`Canvas::shed_raster`]).
+	pub(crate) large:            bool,
 	/// Cached backdrop-filter results by input key.
 	pub(crate) backdrops:        HashMap<u64, BackdropEntry>,
 	/// Textures holding backdrop-filter results, by id (`Tex::Backdrop`).
@@ -962,7 +966,7 @@ fn place_glyphs(
 impl Shared {
 	/// Pooled texture size for a logical extent: 64 px steps up to 512 px,
 	/// then deterministic 1/8-octave steps, at most the device limit.
-	fn bucket(&self, extent: [u32; 2]) -> [u32; 2] {
+	pub(crate) fn bucket(&self, extent: [u32; 2]) -> [u32; 2] {
 		self.size_class(extent, 8)
 	}
 
@@ -1192,6 +1196,7 @@ impl Canvas {
 				path_memo:        PathMemo::default(),
 				path_atlas:       PathAtlasQueue::default(),
 				cache:            HashMap::default(),
+				large:            false,
 				backdrops:        HashMap::default(),
 				backdrop_atlases: HashMap::default(),
 				next_atlas:       0,
@@ -1504,6 +1509,8 @@ impl Canvas {
 		for (_, e) in self.caches.cache.extract_if(|_, e| e.used < frame) {
 			Self::give_back_to(&mut self.targets.pool, e.target, frame);
 		}
+		let held: u64 = self.caches.cache.values().map(|e| e.target.bytes()).sum();
+		self.caches.large = held > RECYCLE_BYTES;
 		self.caches.backdrops.retain(|_, e| e.used >= frame);
 		// Every surviving result was sampled this frame, which marked its
 		// atlas used.

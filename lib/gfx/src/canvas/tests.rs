@@ -463,6 +463,39 @@ fn window_frames_that_draw_nothing_keep_the_frame_version() {
 }
 
 #[test]
+fn large_layers_that_come_to_rest_together_draw_into_the_targets_they_had() {
+	let gpu = Gpu::new().unwrap();
+	let mut renderer = Renderer::new(&gpu);
+	// Five rasters past the recycler's budget, each of two overlapping draws
+	// under an opacity: a layer that needs a raster.
+	let scene = |shift: f32| {
+		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		for i in 0..5 {
+			let at = i as f32 * 8.0;
+			let mut layer = Layer::new(Rect::new(at, at, 1900.0, 1900.0));
+			layer.opacity = 0.5;
+			layer.transform = Mat4::from_translation(Vec3::new(shift, shift, 0.0));
+			layer.raster_offset = Some(Vec2::splat(shift));
+			scene.push_layer(layer);
+			fill(&mut scene, Rect::new(at, at, 1900.0, 1900.0), Rgba::new(0.1 * at, 0.2, 0.3, 1.0));
+			fill(&mut scene, Rect::new(at + 9.0, at + 9.0, 99.0, 99.0), Rgba::WHITE);
+			scene.pop_layer();
+		}
+		scene
+	};
+	let draw = |r: &mut Renderer, shift: f32| {
+		r.render_offscreen(&gpu, &scene(shift), &mut NoGlyphs, 2048, 2048, 1.0, Rgba::BLACK);
+		let t = r.frame_timings();
+		(t.created, t.passes, r.offscreen_texels(&gpu))
+	};
+	let (_, passes, _) = draw(&mut renderer, 0.0);
+	assert!(renderer.memory(0).root.cache > RECYCLE_BYTES);
+	let (created, again, moved) = draw(&mut renderer, 0.5);
+	assert_eq!((created, again), (0, passes), "every layer draws again");
+	assert!(moved == draw(&mut Renderer::new(&gpu), 0.5).2, "drawn as afresh");
+}
+
+#[test]
 fn side_renders_leave_the_root_canvas_alone() {
 	let gpu = Gpu::new().unwrap();
 	let mut renderer = Renderer::new(&gpu);

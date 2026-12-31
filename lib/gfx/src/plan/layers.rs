@@ -270,6 +270,9 @@ impl Canvas {
 			});
 			let direct = cacheable && unfiltered && factor == 1.0;
 			let target = if direct {
+				if self.caches.large {
+					self.shed_raster(sh, at, key, [w, h]);
+				}
 				self.insert_cache(sh, cx.device, key, rel, scale, Vec2::new(fx, fy), factor, [w, h]);
 				Tex::Cache(key)
 			} else {
@@ -631,6 +634,26 @@ impl Canvas {
 				items: first..end,
 				hashes: inside..self.replay.hashes.len(),
 			});
+		}
+	}
+
+	/// Lets go of the raster the layer at command `at` showed in the plan
+	/// before, about to be drawn anew as `key` in `ext` texels, unless this
+	/// plan showed it too. The frame's end would ([`Canvas::end_frame`]), but
+	/// after every layer had made its new one: a thousand that come to rest
+	/// together would hold two each. The next layer takes its target when
+	/// that has the size it needs.
+	fn shed_raster(&mut self, sh: &Shared, at: usize, key: u64, ext: [u32; 2]) {
+		let frame = sh.frame;
+		let Some(last) = self.bufs.prev_layers.get(&at).map(|was| was.key) else {
+			return;
+		};
+		if last != key
+			&& self.caches.cache.get(&last).is_some_and(|e| e.used < frame)
+			&& let Some(entry) = self.caches.cache.remove(&last)
+			&& [entry.target.w, entry.target.h] == sh.bucket(ext)
+		{
+			self.give_back(entry.target, frame);
 		}
 	}
 
