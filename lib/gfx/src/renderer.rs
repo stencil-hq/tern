@@ -635,6 +635,8 @@ pub struct Raster {
 	/// The other blend modes' composites, by [`seldom`].
 	seldom:             [Later; SELDOM],
 	pub(crate) filter:  gpu::Pipeline,
+	/// Clears the damage of a partial redraw.
+	pub(crate) clear:   gpu::Pipeline,
 	/// The primitive pipelines of the registered paint kinds, by
 	/// [`PaintKind::slot`]. Each slot is `None` only while Direct3D 11
 	/// phase-2 background warming is still compiling it (the pipeline lives
@@ -2790,6 +2792,7 @@ impl Raster {
 			comp_mask: target(&self.comp_mask),
 			seldom: self.seldom.each_ref().map(later),
 			filter: target(&self.filter),
+			clear: target(&self.clear),
 			paints: self.paints.iter().map(|p| p.as_ref().map(later)).collect(),
 			defers: false,
 		}
@@ -3048,6 +3051,7 @@ impl Raster {
 			samples,
 			pathless: false,
 		};
+		let clear = Spec { label: "stencil clear", fs: "fs_clear", ..filter };
 		let compact = device.info().uses_compact_pipelines().then(|| {
 			Box::new(CompactRaster::new(
 				device,
@@ -3068,7 +3072,7 @@ impl Raster {
 		// Built at once where the API compiles them on the CPU: Direct3D
 		// takes seconds for these large shaders, and one after another on the
 		// main thread they held back a window's first frame by their sum.
-		const CORE: usize = 14;
+		const CORE: usize = 15;
 		const NARROW: usize = 6;
 		let core: [Spec<'_>; CORE] = [
 			prim,
@@ -3085,6 +3089,7 @@ impl Raster {
 			comp_normal,
 			comp_mask,
 			filter,
+			clear,
 		];
 		// The other blend modes, in the order of [`seldom`].
 		let seldom: [Spec<'_>; SELDOM] = [
@@ -3137,6 +3142,7 @@ impl Raster {
 			comp_normal,
 			comp_mask,
 			filter,
+			clear,
 		]: [_; CORE] = std::array::from_fn(&mut next);
 		let narrow = narrow.map(|_| {
 			let [blit, edge_blit, linear_mask, rrect, backdrop, backdrop_punch]: [_; NARROW] =
@@ -3166,6 +3172,7 @@ impl Raster {
 			comp_mask,
 			seldom,
 			filter,
+			clear,
 			paints: Vec::new(),
 			defers,
 		};

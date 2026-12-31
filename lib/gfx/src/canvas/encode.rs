@@ -391,7 +391,7 @@ impl Canvas {
 					pass.viewport(Rect::new(0.0, 0.0, extent[0] as f32, extent[1] as f32));
 					let mut bound = Bound::default();
 					if partial_clear {
-						pass.pipeline(&raster.filter);
+						pass.pipeline(&raster.clear);
 						pass.bind(0, &frame.filter, &[self.bufs.clear_params]);
 						pass.bind(1, &dummy.bind, &[]);
 						pass.bind(2, &dummy.bind, &[]);
