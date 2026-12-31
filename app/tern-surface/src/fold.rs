@@ -145,6 +145,7 @@
 //! [`Env::expand_thoughts`]: crate::Env::expand_thoughts
 
 use std::{
+	borrow::Cow,
 	cell::RefCell,
 	cmp::Reverse,
 	hash::{Hash, Hasher},
@@ -1010,6 +1011,62 @@ impl Stats {
 	}
 }
 
+/// What a scan reads of one of `main`'s blocks.
+#[derive(Clone)]
+enum Read {
+	/// A step of a run, or a part of one.
+	Work(Work),
+	/// A Spotlight note.
+	Note(Rc<Note>),
+	/// Neither.
+	Other,
+}
+
+impl Read {
+	/// Reads block `node`.
+	fn of(doc: &Document, node: &Node, stats: &mut Stats) -> Self {
+		work(doc, node, stats).map_or_else(
+			|| Note::of(node).map_or(Self::Other, |note| Self::Note(Rc::new(note))),
+			Self::Work,
+		)
+	}
+}
+
+/// What the scans read of `main`'s blocks, each at its subtree's revision.
+/// A run still going is scanned whole on every frame that changes it: the
+/// blocks the frame left alone are not read again.
+#[derive(Default)]
+pub(crate) struct Reads {
+	blocks: HashMap<Arc<str>, Derived<Read>>,
+	stats:  Stats,
+}
+
+impl Reads {
+	/// What block `id`, `node` in `doc`, is.
+	fn of(&mut self, doc: &Document, id: &Arc<str>, node: &Node) -> Read {
+		let epoch = doc.subtree_epoch(node);
+		if let Some(known) = self.blocks.get_mut(id) {
+			return known
+				.update(epoch, |_| Read::of(doc, node, &mut self.stats))
+				.clone();
+		}
+		let read = Read::of(doc, node, &mut self.stats);
+		let mut known = Derived::default();
+		known.set(epoch, read.clone());
+		self.blocks.insert(Arc::clone(id), known);
+		read
+	}
+
+	/// Forgets blocks and tools no longer in `doc` once they outnumber the
+	/// nodes that are.
+	fn prune(&mut self, doc: &Document) {
+		if self.blocks.len() > 2 * doc.len() {
+			self.blocks.retain(|id, _| doc.get(id).is_some());
+		}
+		self.stats.prune(doc);
+	}
+}
+
 impl Stat {
 	/// What tool `node` alone changed, by its `meta` strings' `+N` and `−N`
 	/// (`-N`) words, as the tool kind colors them; a write whose meta counts no
@@ -1106,9 +1163,9 @@ enum Act {
 	/// Thoughts alone.
 	Thoughts,
 	/// A tool call.
-	Call(Call),
+	Call(Rc<Call>),
 	/// Something that arrived while the agent worked.
-	Event(Event),
+	Event(Rc<Event>),
 }
 
 /// A work block with the blocks it carries.
@@ -1155,29 +1212,27 @@ const SPOTLIGHT_SHOOTING_STAR: &str = "\u{f1742}";
 /// Match omp's Spotlight notices: a shooting star above 10k tokens saved.
 const SPOTLIGHT_SHOOTING_TOKENS: f64 = 10_000.0;
 
-/// A step's Spotlight notes as its line shows them: their star and the
-/// tokens they saved together.
+/// A Spotlight note.
 #[derive(PartialEq)]
-struct Spot {
-	/// The notes' node ids: their blocks stay folded.
-	ids:   Vec<String>,
-	/// The first note with a click action, and the action: a click on the
-	/// figure runs it. Read from the document, as the notes stay folded,
-	/// never mounted, so no handler holds their actions.
-	click: Option<(String, String)>,
-	/// The leading note's star, if any.
+struct Note {
+	/// Its node id: its block stays folded.
+	id:    String,
+	/// Its click action. Read from the document, as the note stays folded,
+	/// never mounted, so no handler holds it.
+	click: Option<String>,
+	/// Its star, if any.
 	star:  Option<Span>,
-	/// Tokens saved, summed (negative: reshaping cost more).
+	/// Tokens it saved (negative: reshaping cost more).
 	saved: f64,
-	/// `accent` when any note's shaping applied, else the first's `tone`.
+	/// `accent` when its shaping applied.
 	tone:  Option<String>,
-	/// The notes' words, for the tooltip.
+	/// Its words, for the tooltip.
 	title: String,
 }
 
-impl Spot {
-	/// Note `node` (role `omp.tool.spotlight`) as a spot; `None` for other
-	/// blocks and a note without a figure in its words.
+impl Note {
+	/// Note `node` (role `omp.tool.spotlight`); `None` for other blocks and a
+	/// note without a figure in its words.
 	fn of(node: &Node) -> Option<Self> {
 		if node.role() != Some("omp.tool.spotlight") {
 			return None;
@@ -1190,51 +1245,86 @@ impl Spot {
 			.filter(|s| !icon(s))
 			.map(|s| s.t.as_str())
 			.collect();
-		let click = p
-			.obj("actions")
-			.and_then(|a| a.str("click"))
-			.map(|act| (node.id().to_owned(), act.to_owned()));
 		Some(Self {
-			ids: vec![node.id().to_owned()],
-			click,
-			star: spans.into_iter().find(|s| icon(&s)),
+			id:    node.id().to_owned(),
+			click: p
+				.obj("actions")
+				.and_then(|a| a.str("click"))
+				.map(str::to_owned),
+			star:  spans.into_iter().find(|s| icon(&s)),
 			saved: saved(&words)?,
-			tone: p.tone().map(str::to_owned),
+			tone:  p.tone().map(str::to_owned),
 			title: words.trim().to_owned(),
 		})
 	}
 
-	/// Adds note `other` of the same step.
-	fn join(&mut self, other: Self) {
-		if other.leads(self) {
-			self.star = other.star;
-			self.tone = other.tone;
-		}
-		self.ids.extend(other.ids);
-		self.click = self.click.take().or(other.click);
-		self.saved += other.saved;
-		self.title = format!("{} · {}", self.title, other.title);
-	}
-
-	/// Prefer an applied note's accent, then a note with a star.
+	/// Whether its star and tone show rather than `current`'s: prefer an
+	/// applied note's accent, then a note with a star.
 	fn leads(&self, current: &Self) -> bool {
-		let accent = |s: &Self| s.tone.as_deref() == Some("accent");
+		let accent = |n: &Self| n.tone.as_deref() == Some("accent");
 		(!accent(current) && accent(self))
 			|| (accent(current) == accent(self) && current.star.is_none() && self.star.is_some())
 	}
+}
 
-	/// The run's total and the step that lends it a star and tone.
-	fn total(steps: &[Step]) -> Option<(&Self, f64)> {
+/// A step's Spotlight notes as its line shows them: their star and the
+/// tokens they saved together.
+#[derive(PartialEq)]
+struct Spot {
+	/// The notes, in the order of the step's blocks.
+	notes: Vec<Rc<Note>>,
+	/// The note whose star and tone show ([`Note::leads`]).
+	lead:  Rc<Note>,
+	/// Tokens saved, summed (negative: reshaping cost more).
+	saved: f64,
+}
+
+impl Spot {
+	/// The spot of a step's first note.
+	fn new(note: Rc<Note>) -> Self {
+		Self { saved: note.saved, lead: Rc::clone(&note), notes: vec![note] }
+	}
+
+	/// Adds note `note` of the same step.
+	fn join(&mut self, note: Rc<Note>) {
+		if note.leads(&self.lead) {
+			self.lead = Rc::clone(&note);
+		}
+		self.saved += note.saved;
+		self.notes.push(note);
+	}
+
+	/// The first note with a click action, and the action: a click on the
+	/// figure runs it.
+	fn click(&self) -> Option<(&str, &str)> {
+		self
+			.notes
+			.iter()
+			.find_map(|note| Some((note.id.as_str(), note.click.as_deref()?)))
+	}
+
+	/// The notes' words, for the tooltip.
+	fn title(&self) -> String {
+		self
+			.notes
+			.iter()
+			.map(|note| note.title.as_str())
+			.collect::<Vec<_>>()
+			.join(" · ")
+	}
+
+	/// The run's total and the note that lends it a star and tone.
+	fn total(steps: &[Step]) -> Option<(&Note, f64)> {
 		let mut spots = steps.iter().filter_map(|step| step.spot.as_ref());
 		let first = spots.next()?;
-		let (mut star, mut saved) = (first, first.saved);
+		let (mut lead, mut saved) = (&*first.lead, first.saved);
 		for spot in spots {
 			saved += spot.saved;
-			if spot.leads(star) {
-				star = spot;
+			if spot.lead.leads(lead) {
+				lead = &spot.lead;
 			}
 		}
-		Some((star, saved))
+		Some((lead, saved))
 	}
 }
 
@@ -1260,13 +1350,13 @@ impl SpotFigure {
 
 	/// Shows "★ 2.2k" saved, "★ +340" spent, or nothing without a figure.
 	/// Reports a change to the accessible count.
-	fn draw(&mut self, ui: &mut UiDocument, figure: Option<(&Spot, f64)>) -> bool {
-		let tone = figure.and_then(|(spot, _)| spot.tone.as_ref());
+	fn draw(&mut self, ui: &mut UiDocument, figure: Option<(&Note, f64)>) -> bool {
+		let tone = figure.and_then(|(lead, _)| lead.tone.as_ref());
 		match tone {
 			Some(tone) => ui.set_attr(self.el, "data-tone", tone.clone()),
 			None => ui.remove_attr(self.el, "data-tone"),
 		}
-		let (star, saved) = figure.map_or((None, 0.0), |(spot, saved)| (spot.star.as_ref(), saved));
+		let (star, saved) = figure.map_or((None, 0.0), |(lead, saved)| (lead.star.as_ref(), saved));
 		self.draw_star(ui, star, saved);
 		let value = match figure {
 			None => String::new(),
@@ -1335,11 +1425,12 @@ impl SpotFigure {
 }
 
 /// What a tool call's line reads.
-#[derive(PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Call {
 	/// The tool's icon.
 	icon:        Option<Icon>,
-	/// The verb ("Bash"), else the tool's name.
+	/// The verb ("Bash"), else the tool's name; empty for neither
+	/// ([`Self::title`]).
 	title:       String,
 	/// Whether the body already shows the facts the verb would repeat.
 	intent_only: bool,
@@ -1366,10 +1457,22 @@ struct Call {
 	body:        bool,
 }
 
+impl Call {
+	/// Its title, "Tool" without one. Taken as its line draws: what a scan
+	/// read of a call is kept across a change of language.
+	fn title(&self) -> Cow<'_, str> {
+		if self.title.is_empty() {
+			tr!("fold.tool")
+		} else {
+			Cow::Borrowed(&self.title)
+		}
+	}
+}
+
 /// An event step's block as its line reads it: a finished background
 /// agent's or job's receipt, or another agent's IRC message. The agent did
 /// neither: it arrived while the agent worked.
-#[derive(PartialEq)]
+#[derive(PartialEq, Eq)]
 struct Event {
 	/// `receipt` or `irc` (the line's `data-kind`).
 	kind:  &'static str,
@@ -1612,14 +1715,15 @@ impl Access {
 }
 
 /// What a block is as work.
+#[derive(Clone)]
 enum Work {
 	/// A tool call and how long it took.
-	Call(Call, Option<f64>),
+	Call(Rc<Call>, Option<f64>),
 	/// A reply holding only thoughts, how long they took, and whether one
 	/// still streams ([`part::live`]).
 	Thoughts(Option<f64>, bool),
 	/// Something that arrived while the agent worked.
-	Event(Event),
+	Event(Rc<Event>),
 }
 
 /// A step's line: `div.sf-deco.sf-work-line > div.sf-work-row >
@@ -1823,7 +1927,7 @@ fn rescan_runs(cx: &mut Cx<'_>, main: &Node) {
 			resume,
 			archived,
 			&mut transcript.rail_lens,
-			&mut transcript.fold_stats,
+			&mut transcript.fold_reads,
 		)
 	} else {
 		(Vec::new(), 0)
@@ -2254,7 +2358,8 @@ fn line(cx: &mut Cx<'_>, run: &str, step: &str, at: String) -> Line {
 				.folds
 				.get(&key)
 				.and_then(|h| h.steps.iter().find(|s| s.ids[0] == id))
-				.and_then(|s| s.spot.as_ref()?.click.clone())
+				.and_then(|s| s.spot.as_ref()?.click())
+				.map(|(note, act)| (note.to_owned(), act.to_owned()))
 		{
 			view::run_action(st, ui, &note, &act, ev);
 		} else if !open_path(ui, st, &key, &id, ev) {
@@ -2283,10 +2388,12 @@ fn open_path(ui: &UiDocument, st: &mut State, key: &str, step: &str, ev: &UiEven
 	}
 	let steps = st.transcript.folds.get(key).map(|h| &h.steps);
 	let step = steps.and_then(|s| s.iter().find(|s| s.ids[0] == step));
-	let Some(Step { act: Act::Call(Call { href: Some(target), .. }), .. }) = step else {
+	let Some(Step { act: Act::Call(call), .. }) = step else {
 		return false;
 	};
-	let target = target.clone();
+	let Some(target) = call.href.clone() else {
+		return false;
+	};
 	st.out.push(Output::Open { target, mods: ev.mods });
 	st.dirty = true;
 	true
@@ -2333,7 +2440,7 @@ fn draw(ui: &mut UiDocument, el: NodeId, line: &mut LineBody, step: &Step) {
 			let text = c
 				.intent
 				.as_deref()
-				.unwrap_or(if c.intent_only { "" } else { &c.title });
+				.map_or_else(|| if c.intent_only { "".into() } else { c.title() }, Cow::Borrowed);
 			ui.set_text(line.cmd, &c.cmd);
 			ui.toggle_class(el, "bare", c.intent.is_none());
 			ui.toggle_class(el, "expired", c.expired);
@@ -2343,16 +2450,16 @@ fn draw(ui: &mut UiDocument, el: NodeId, line: &mut LineBody, step: &Step) {
 			let stat = c.stat.draw(ui, line.stat);
 			let label = joined([
 				if text.is_empty() {
-					c.title.clone()
+					c.title().into_owned()
 				} else {
-					text.to_owned()
+					(*text).to_owned()
 				},
 				stat,
 				c.cmd.clone(),
 				c.access.map_or_default(Access::words),
 			]);
 			ui.set_attr(el, "aria-label", label);
-			text.to_owned()
+			text.into_owned()
 		},
 		Act::Event(e) => {
 			ui.set_text(line.cmd, &e.cmd);
@@ -2426,12 +2533,12 @@ fn draw(ui: &mut UiDocument, el: NodeId, line: &mut LineBody, step: &Step) {
 		None => ui.remove_attr(line.ic, "title"),
 	}
 	let spot = step.spot.as_ref();
-	line.spot.draw(ui, spot.map(|s| (s, s.saved)));
+	line.spot.draw(ui, spot.map(|s| (&*s.lead, s.saved)));
 	match spot {
-		Some(s) => ui.set_attr(line.spot.el, "title", s.title.clone()),
+		Some(s) => ui.set_attr(line.spot.el, "title", s.title()),
 		None => ui.remove_attr(line.spot.el, "title"),
 	}
-	ui.toggle_class(line.spot.el, "sf-act", spot.is_some_and(|s| s.click.is_some()));
+	ui.toggle_class(line.spot.el, "sf-act", spot.is_some_and(|s| s.click().is_some()));
 }
 
 /// The user shows every step of the run at `key`, or folds them back.
@@ -2671,7 +2778,7 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 	// rails of a step that read on from one another.
 	let mut seats: Vec<(String, Seat)> = Vec::new();
 	for (step, &ProjectedItem { show, held, head: first, .. }) in head.steps.iter().zip(plan) {
-		let notes = step.spot.as_ref().map_or(&[][..], |s| &s.ids[..]);
+		let mut notes = step.spot.iter().flat_map(|spot| &spot.notes).peekable();
 		if model {
 			// The block the step's decorations sit before starts a unit of
 			// `main`'s items even folded ([`view::Blocks`]): the run's head
@@ -2701,14 +2808,13 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 		let held = if show == Show::Inline { held } else { 0 };
 		let mut closing = false;
 		for (j, id) in step.ids.iter().enumerate() {
+			// The notes come in the order of the step's blocks.
+			let note = notes.next_if(|note| note.id == *id).is_some();
 			let el = st.nodes.get(id).map(|m| m.el);
 			if !model && el.is_none() {
 				continue;
 			}
-			let folded = !show.blocks()
-				|| notes.contains(id)
-				|| step.covers(j, held)
-				|| step.hides(j, &head.opened);
+			let folded = !show.blocks() || note || step.covers(j, held) || step.hides(j, &head.opened);
 			let (mut was, mut closes) = (false, false);
 			if let Some(el) = el {
 				if folded {
@@ -3149,8 +3255,9 @@ fn ease_top(ui: &mut UiDocument, el: NodeId, from: f32, ms: f64) {
 }
 
 /// Projects only the document suffix invalidated since the previous scan.
-/// Rail lengths and call stats are memoized inputs, not measurements: this
-/// produces the same model whether no window has mounted or every step has one.
+/// Rail lengths and what each block is are memoized inputs, not measurements:
+/// this produces the same model whether no window has mounted or every step has
+/// one.
 fn project_suffix(
 	doc: &Document,
 	main: &Node,
@@ -3158,10 +3265,10 @@ fn project_suffix(
 	resume: Resume,
 	archived: bool,
 	lens: &mut HashMap<String, Derived<usize>>,
-	stats: &mut Stats,
+	reads: &mut Reads,
 ) -> (Vec<Run>, usize) {
-	stats.prune(doc);
-	let (mut suffix, waiting) = runs(doc, main, kept, resume, archived, stats);
+	reads.prune(doc);
+	let (mut suffix, waiting) = runs(doc, main, kept, resume, archived, reads);
 	for step in suffix.iter_mut().flat_map(|run| &mut run.steps) {
 		if matches!(step.act, Act::Thoughts) {
 			step.bodies = bodies(doc, &step.ids, lens);
@@ -3178,7 +3285,7 @@ fn runs(
 	kept: usize,
 	mut state: Resume,
 	archived: bool,
-	stats: &mut Stats,
+	reads: &mut Reads,
 ) -> (Vec<Run>, usize) {
 	let mut out: Vec<Run> = Vec::new();
 	let mut cur: Vec<Step> = Vec::new();
@@ -3206,7 +3313,11 @@ fn runs(
 		if node.is_some_and(|n| n.kind() == Kind::Toast) {
 			continue;
 		}
-		let work = node.and_then(|n| work(doc, n, stats));
+		let (work, note) = match node.map(|n| reads.of(doc, id, n)) {
+			Some(Read::Work(work)) => (Some(work), None),
+			Some(Read::Note(note)) => (None, Some(note)),
+			Some(Read::Other) | None => (None, None),
+		};
 		let finished = node.is_some_and(|n| answer(doc, n) && !streams(doc, n));
 		// Thoughts and events are not the agent going on: a turn interrupted
 		// while thinking leaves the run before it open.
@@ -3248,10 +3359,10 @@ fn runs(
 			None => match (cur.last_mut(), node) {
 				(Some(step), Some(node)) if carried(doc, node) => {
 					step.ids.push((**id).to_owned());
-					if let Some(note) = Spot::of(node) {
+					if let Some(note) = note {
 						match &mut step.spot {
 							Some(spot) => spot.join(note),
-							None => step.spot = Some(note),
+							None => step.spot = Some(Spot::new(note)),
 						}
 					}
 				},
@@ -3493,7 +3604,7 @@ impl Step {
 	}
 
 	/// Its icon: the tool's, a brain for thoughts, an event's own.
-	const fn icon(&self) -> Option<Icon> {
+	fn icon(&self) -> Option<Icon> {
 		match &self.act {
 			Act::Thoughts => Some(Icon::Brain),
 			Act::Call(c) => c.icon,
@@ -3513,10 +3624,8 @@ impl Step {
 		let Act::Call(c) = &self.act else {
 			return true;
 		};
-		c.body
-			|| self.ids[1..]
-				.iter()
-				.any(|id| self.spot.as_ref().is_none_or(|s| !s.ids.contains(id)))
+		let notes = self.spot.as_ref().map_or(0, |s| s.notes.len());
+		c.body || self.ids.len() - 1 > notes
 	}
 }
 
@@ -3749,7 +3858,7 @@ fn work(doc: &Document, node: &Node, stats: &mut Stats) -> Option<Work> {
 		return None;
 	}
 	if let Some(event) = Event::of(doc, node) {
-		return Some(Work::Event(event));
+		return Some(Work::Event(Rc::new(event)));
 	}
 	let p = Props(node.props());
 	match node.kind() {
@@ -3775,7 +3884,7 @@ fn work(doc: &Document, node: &Node, stats: &mut Stats) -> Option<Work> {
 	}
 }
 
-/// Tool call `node` titled `title` (else "Tool") as work.
+/// Tool call `node` titled `title` as work.
 fn call(doc: &Document, node: &Node, title: Option<&str>, stats: &mut Stats) -> Work {
 	let p = Props(node.props());
 	let name = p
@@ -3812,9 +3921,7 @@ fn call(doc: &Document, node: &Node, title: Option<&str>, stats: &mut Stats) -> 
 		} else if intent_only {
 			capitalized(name)
 		} else {
-			title
-				.filter(|t| !t.is_empty())
-				.map_or_else(|| tr!("fold.tool").into_owned(), str::to_owned)
+			title.unwrap_or_default().to_owned()
 		},
 		intent_only,
 		intent,
@@ -3832,7 +3939,7 @@ fn call(doc: &Document, node: &Node, title: Option<&str>, stats: &mut Stats) -> 
 		// omp sends the body of a call it draws as one row only once it opens.
 		body: doc.children(node).next().is_some() || p.flag("collapsible") && p.flag("collapsed"),
 	};
-	Work::Call(call, p.num("took"))
+	Work::Call(Rc::new(call), p.num("took"))
 }
 
 /// `s` with its first letter in capitals: models write intents as fragments
@@ -3878,7 +3985,7 @@ mod tests {
 	use serde_json::{Value, json};
 	use stencil_term::{Config, Document, Screen};
 
-	use super::{Stat, Stats, compact, saved};
+	use super::{Act, Rc, Read, Reads, Stat, Stats, Work, compact, runs, saved};
 
 	/// A surface's screen fed `ops` as its frame `seq`.
 	fn feed(screen: &mut Screen, seq: u64, ops: &Value) {
@@ -3969,6 +4076,86 @@ mod tests {
 		feed(&mut screen, 2, &json!([["del", "a"], ["del", "b2"]]));
 		stats.prune(doc(&screen));
 		assert_eq!(stats.0.len(), 3, "the run, b and b1 are left");
+	}
+
+	/// The steps a scan of `main` finds in the one run it holds.
+	fn steps(screen: &Screen, reads: &mut Reads) -> Vec<super::Step> {
+		let doc = doc(screen);
+		let main = doc.get("main").expect("main");
+		let (mut found, _) = runs(doc, main, 0, super::Resume::default(), false, reads);
+		assert_eq!(found.len(), 1);
+		found.remove(0).steps
+	}
+
+	#[test]
+	fn a_scan_reads_again_only_the_blocks_edited_since_the_last() {
+		let mut screen = Screen::with_config(80, 24, Config { surfaces: true, ..Config::default() });
+		screen.feed(b"\x1b_tsp;o;{\"id\":\"s1\",\"mode\":\"inline\"}\x1b\\");
+		let call = |id: &str| json!({"id": id, "k": "tool", "p": {"name": "bash", "intent": "look"}});
+		let note = |id: &str| {
+			json!({"id": id, "k": "text", "p": {
+			"role": "omp.tool.spotlight", "text": "spotlight: saved 100 toks"}})
+		};
+		feed(
+			&mut screen,
+			1,
+			&json!([["add", "main", "s1", null, {"id": "main", "k": "col", "c": [
+				call("t0"), note("n0"), note("n1"), call("t1"),
+			]}]]),
+		);
+		let mut reads = Reads::default();
+		let before = steps(&screen, &mut reads);
+		feed(
+			&mut screen,
+			2,
+			&json!([
+				["set", "n1", {"text": "spotlight: saved 1K toks"}],
+				["set", "t1", {"intent": "test"}],
+			]),
+		);
+		let after = steps(&screen, &mut reads);
+		let call = |step: &super::Step| match &step.act {
+			Act::Call(call) => Rc::clone(call),
+			Act::Thoughts | Act::Event(_) => panic!("a call"),
+		};
+		assert!(Rc::ptr_eq(&call(&before[0]), &call(&after[0])), "t0 was not read again");
+		assert_eq!(call(&after[1]).intent.as_deref(), Some("Test"));
+		let spot = |step: &super::Step| step.spot.as_ref().map(|s| (s.notes.clone(), s.saved));
+		let (old, _) = spot(&before[0]).expect("notes");
+		let (new, saved) = spot(&after[0]).expect("notes");
+		assert!(Rc::ptr_eq(&old[0], &new[0]), "n0 was not read again");
+		assert_eq!(saved.to_bits(), 1100.0_f64.to_bits(), "n1 was");
+	}
+
+	#[test]
+	fn what_was_read_of_blocks_gone_from_the_document_is_forgotten() {
+		let mut screen = agents();
+		let mut reads = Reads::default();
+		let read = |screen: &Screen, reads: &mut Reads| {
+			let doc = doc(screen);
+			for id in doc.get("main").expect("main").children() {
+				let read = reads.of(doc, id, doc.get(id).expect("listed"));
+				assert!(matches!(read, Read::Work(Work::Call(..))));
+			}
+		};
+		for seq in 2..40 {
+			read(&screen, &mut reads);
+			reads.prune(doc(&screen));
+			assert!(reads.blocks.len() <= 2 * doc(&screen).len());
+			let next = json!({"id": format!("t{seq}"), "k": "tool"});
+			let ops = if seq == 2 {
+				json!([["del", "run"], ["add", "t2", "main", null, next]])
+			} else {
+				json!([["del", format!("t{}", seq - 1)], [
+					"add",
+					format!("t{seq}"),
+					"main",
+					null,
+					next
+				]])
+			};
+			feed(&mut screen, seq, &ops);
+		}
 	}
 
 	#[test]

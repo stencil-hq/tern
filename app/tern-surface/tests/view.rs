@@ -19931,6 +19931,62 @@ fn a_spotlight_note_reads_as_its_star_and_figure_on_its_steps_line() {
 }
 
 #[test]
+fn a_steps_spotlight_notes_fold_past_a_hidden_call_and_all_show_in_its_tooltip() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	let note = |id: &str, saved: &str, actions: Value| {
+		json!({"id": id, "k": "text", "p": {"role": "omp.tool.spotlight", "tone": "muted",
+			"actions": actions, "text": format!("saved {saved} toks")}})
+	};
+	let mut hidden = ran("h", "Look", "done");
+	hidden["p"]["hidden"] = json!(true);
+	pane.main(&[
+		ran("t0", "Build it", "done"),
+		note("n0", "100", json!({})),
+		hidden,
+		note("n1", "200", json!({"click": "spotlight"})),
+		answer("a"),
+	]);
+	pane.click(with_class(&pane, "sf-work-head")[0]);
+	pane.sync();
+	pane.pass(FOLDED_MS);
+	let line = work_line(&pane, "Build it");
+	let figure = pane.child(pane.child(line, "sf-work-row"), "sf-work-spot");
+	assert_eq!(
+		pane
+			.app
+			.ui
+			.attr(figure, "title")
+			.and_then(|v| v.text())
+			.as_deref(),
+		Some("saved 100 toks · saved 200 toks")
+	);
+	pane.click(line);
+	pane.sync();
+	for id in ["n0", "n1"] {
+		assert!(folds(&pane, id), "{id} stays folded in the opened step");
+	}
+
+	pane.frame(json!([["set", "n0", {"text": "saved 300 toks"}]]));
+	pane.sync();
+	assert_eq!(
+		pane
+			.app
+			.ui
+			.attr(figure, "title")
+			.and_then(|v| v.text())
+			.as_deref(),
+		Some("saved 300 toks · saved 200 toks")
+	);
+	assert_eq!(pane.child_text(pane.child(line, "sf-work-row"), "sf-work-spot"), "500");
+	pane.pass(FOLDED_MS);
+	pane.events();
+	pane.click(figure);
+	pane.sync();
+	assert_eq!(pane.events(), [json!({"ev": "action", "id": "n1", "act": "spotlight", "sf": "s1"})]);
+}
+
+#[test]
 fn the_work_heads_full_spotlight_total_changes_star_at_the_notice_threshold() {
 	let mut pane = Pane::new();
 	pane.work = true;

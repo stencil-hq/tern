@@ -52,7 +52,7 @@ impl View {
 				covered:       false,
 				folds:         HashMap::default(),
 				fold_scan:     fold::Scan::default(),
-				fold_stats:    fold::Stats::default(),
+				fold_reads:    fold::Reads::default(),
 				fold_touched:  HashSet::default(),
 				fold_index:    fold::Index::default(),
 				fold_closed:   fold::Closed::default(),

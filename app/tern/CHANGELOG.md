@@ -24,6 +24,7 @@ versions (`src/changelog.rs`).
 ### Fixed
 
 - Blank screenshot tiles in agent chats when a picture's middle is empty, and dark transparent pictures vanishing on dark themes
+- Long omp chats freezing as a run with many tool calls or Spotlight notes grew
 - Connections to remote hosts stayed on the relay when one side used IPv6 or sat behind a strict router, or the computer had just woken or changed networks
 
 ## 1.0.8

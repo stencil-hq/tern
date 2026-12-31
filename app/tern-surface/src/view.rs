@@ -2086,8 +2086,8 @@ pub struct Transcript {
 	pub folds:                HashMap<String, fold::Head>,
 	/// `main`: the work fold's ordered run boundaries for a suffix rescan.
 	pub(crate) fold_scan:     fold::Scan,
-	/// The lines each tool the fold has read changed, nested tools' too.
-	pub(crate) fold_stats:    fold::Stats,
+	/// `main`: what the work fold's scans read of each block.
+	pub(crate) fold_reads:    fold::Reads,
 	/// Run keys added, changed, redrawn or removed before placement.
 	pub(crate) fold_touched:  HashSet<String>,
 	/// `main`: which fold run owns each block and decoration anchor.
