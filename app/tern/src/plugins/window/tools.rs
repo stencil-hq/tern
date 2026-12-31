@@ -440,6 +440,97 @@ mod tests {
 	}
 
 	#[test]
+	fn remote_session_ids_round_trip_between_lists_and_tools() {
+		use crate::session::hosts::HostState;
+
+		let entry = r#"
+			local tern = require("tern")
+			tern.command({
+				id = "trip",
+				title = "Trip",
+				run = function(cx)
+					if not FAR then
+						for _, row in cx.sessions:list() do
+							if row.name == "Remote" then FAR = row.id end
+						end
+					end
+					tern.tools.call(TOOL, ARGS):next(function(answer, err, next_cx)
+						assert(not err and not answer.error, err or answer.text)
+						CURRENT = next_cx.sessions:current().id
+						TEXT = answer.text
+					end)
+				end,
+			})
+		"#;
+		let (mut app, _dir) =
+			window_with(entry, &["tools", "tools.write"], &["tools", "tools.write"]);
+		let near = app.session.space;
+		let host = app.session.stage_host("tester@places").unwrap();
+		app.session.set_host_state(host, HostState::Connected);
+		let far = app.session.new_space_on(host, Some("Remote".into()));
+		let pane = app.session.focus_id().unwrap();
+		app.session.switch_space(near);
+		let call = |app: &mut Tern, args: &str| {
+			exec(app, &format!("TEXT = nil; TOOL, ARGS = {args}"));
+			assert!(run_action(app, "plugin.helper.trip"));
+			poll(app);
+			exec(app, "assert(TEXT, TOOL)");
+		};
+		call(&mut app, "'session', {operation = 'list'}");
+		exec(
+			&app,
+			r#"
+			local tern = require("tern")
+			for _, row in tern.json.decode(TEXT).rows do
+				if row.name == "Remote" then LISTED = row.id end
+			end
+			assert(LISTED == FAR and FAR >= 2 ^ 52)
+			WRITTEN = string.match(TEXT, '"id"%s*:%s*(' .. string.format("%.0f", LISTED) .. ')')
+			assert(tonumber(WRITTEN) == FAR)
+		"#,
+		);
+		call(&mut app, "'session', {operation = 'switch', session = WRITTEN}");
+		exec(
+			&app,
+			"assert(CURRENT == FAR and require('tern').json.decode(TEXT).current_session == FAR)",
+		);
+		app.session.switch_space(near);
+		call(&mut app, "'open', {session = LISTED}");
+		assert_eq!(app.session.space, far);
+		exec(
+			&app,
+			&format!(
+				r#"RAW = [=[work\"logs"/{pane}]=]; BLOCK = {}"#,
+				crate::plugins::ops::lua_id(pane)
+			),
+		);
+		call(&mut app, "'session', {operation = 'rename', session = FAR, name = RAW}");
+		exec(&app, "assert(require('tern').json.decode(TEXT).sessions.rows[2].name == RAW)");
+		app.session.switch_space(near);
+		call(&mut app, "'arrange', {session = WRITTEN, tabs = {{name = 'Logs', blocks = {BLOCK}}}}");
+		call(&mut app, &format!("'open', {{session = '{far}'}}"));
+		assert_eq!(app.session.space, far);
+		call(&mut app, "'inspect', {object = 'window'}");
+		exec(
+			&app,
+			r#"
+			local window = require("tern").json.decode(TEXT)
+			assert(window.current_session == FAR and window.sessions.rows[2].name == RAW)
+			assert(window.tabs.rows[1].name == "Logs" and window.tabs.rows[1].session == FAR)
+		"#,
+		);
+		call(&mut app, "'inspect', {object = 'sessions'}");
+		exec(&app, "assert(require('tern').json.decode(TEXT).rows[2].id == FAR)");
+		app.session.new_agent_block("omp".into());
+		for object in ["tabs", "panes", "agents"] {
+			call(&mut app, &format!("'inspect', {{object = '{object}'}}"));
+			exec(&app, "assert(require('tern').json.decode(TEXT).rows[1].session == FAR)");
+		}
+		call(&mut app, "'session', {operation = 'create', name = 'Another'}");
+		exec(&app, "assert(CURRENT ~= FAR and require('tern').json.decode(TEXT).created == CURRENT)");
+	}
+
+	#[test]
 	fn registered_actions_are_listed_and_run_by_label_from_a_window_command() {
 		let entry = r#"
 			local tern = require("tern")

@@ -1197,9 +1197,10 @@ model.
   `tern.tools needs a scoped window callback`.
 - A plugin's calls get its own approvals, also inside a `tern.carly.export`
   function Carly called.
-- Block ids are the ones `cx` uses: a `block` (or an `arrange` tab's
-  `blocks`) may be an id from `cx.session` or a tool's text, as a number or
-  written out, and the ids in `text` and `context` are the same `cx` ids.
+- Block and session IDs match `cx.session` and `cx.sessions`, including on
+  remote hosts. Pass an ID as a number or a decimal string. This works for
+  `block`, the `blocks` in an `arrange` tab, and `session` in `session`,
+  `open` and `arrange`. You can use IDs from tool results directly.
 
 | Function | Behavior |
 | --- | --- |

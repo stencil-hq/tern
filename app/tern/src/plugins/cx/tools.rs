@@ -3,9 +3,8 @@
 //! model (`tools` for read-only discovery, context and read tools;
 //! `tools.write` for mutating tools).
 //!
-//! Pane ids cross as the SDK numbers them ([`lua_id`]), both ways: what
-//! `cx` hands out names the same block here, and the ids in a tool's text
-//! go back to `cx`.
+//! Pane and session ids cross as the SDK numbers them ([`lua_id`]), both
+//! ways: what `cx` hands out names the same place here.
 
 use std::fmt::Write as _;
 
@@ -55,25 +54,32 @@ fn permissions(lua: &Lua, app: &Tern, caller: &Caller) -> mlua::Result<(bool, bo
 	Ok((can_read, can_write))
 }
 
-/// The block an SDK id `value` (a number, or one written out) names, as the
-/// id the tools resolve; anything else (a title, `@focused`, Tern's own id
-/// from a tool's text) stays as it is.
-fn app_block(session: &Session, value: &mut Json) {
+/// Native ids from older tool text are outside the SDK's exact range.
+fn tool_id(value: &Json) -> Option<u64> {
 	let n = match value {
 		Json::Number(n) => n.as_i64(),
 		Json::String(spec) => spec.trim().parse::<i64>().ok(),
 		_ => None,
-	};
-	if let Some(id) = n.map(app_id).filter(|&id| session.pane(id).is_some()) {
+	}?;
+	(0..1 << 53).contains(&n).then(|| app_id(n))
+}
+
+fn app_block(session: &Session, value: &mut Json) {
+	if let Some(id) = tool_id(value).filter(|&id| session.pane(id).is_some()) {
 		*value = Json::String(id.to_string());
 	}
 }
 
-/// Tool `name`'s `args` with the blocks they name as the tools resolve them.
 /// `tasks` reads its `block` as an SDK id itself.
 fn app_ids(session: &Session, name: &str, args: &mut Json) {
 	if name == "tasks" {
 		return;
+	}
+	if matches!(name, "session" | "open" | "arrange")
+		&& let Some(value) = args.get_mut("session")
+		&& let Some(id) = tool_id(value).filter(|&id| session.space_of(id).is_some())
+	{
+		*value = id.into();
 	}
 	if let Some(block) = args.get_mut("block") {
 		app_block(session, block);
@@ -89,33 +95,52 @@ fn app_ids(session: &Session, name: &str, args: &mut Json) {
 	}
 }
 
-/// `text` with the ids of another host's blocks as the SDK numbers them
-/// ([`lua_id`]); this machine's are the same either way.
+/// Translate live pane and session ids, not digits in JSON names or paths.
 fn sdk_ids(session: &Session, text: String) -> String {
 	if !session
 		.panes
 		.iter()
-		.any(|pane| hosts::host_of(pane.id) != hosts::LOCAL)
+		.any(|p| hosts::host_of(p.id) != hosts::LOCAL)
+		&& !session
+			.spaces
+			.iter()
+			.any(|s| hosts::host_of(s.id) != hosts::LOCAL)
 	{
 		return text;
 	}
-	let mut out = String::with_capacity(text.len());
-	let mut rest = text.as_str();
-	while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
-		let end = rest[start..]
-			.find(|c: char| !c.is_ascii_digit())
-			.map_or(rest.len(), |len| start + len);
-		out.push_str(&rest[..start]);
-		let digits = &rest[start..end];
-		match digits.parse::<u64>() {
-			Ok(id) if hosts::host_of(id) != hosts::LOCAL && session.pane(id).is_some() => {
-				let _ = write!(out, "{}", lua_id(id));
+	let json = text.starts_with(['{', '[']);
+	let bytes = text.as_bytes();
+	let mut quoted = false;
+	let mut out = String::new();
+	let mut copied = 0;
+	let mut at = 0;
+	while at < bytes.len() {
+		match bytes[at] {
+			b'"' if json => quoted = !quoted,
+			b'\\' if quoted => at += 1,
+			b'0'..=b'9' if !quoted => {
+				let start = at;
+				while at < bytes.len() && bytes[at].is_ascii_digit() {
+					at += 1;
+				}
+				if let Ok(id) = text[start..at].parse::<u64>()
+					&& hosts::host_of(id) != hosts::LOCAL
+					&& (session.pane(id).is_some() || session.space_of(id).is_some())
+				{
+					out.push_str(&text[copied..start]);
+					let _ = write!(out, "{}", lua_id(id));
+					copied = at;
+				}
+				continue;
 			},
-			_ => out.push_str(digits),
+			_ => {},
 		}
-		rest = &rest[end..];
+		at += 1;
 	}
-	out.push_str(rest);
+	if copied == 0 {
+		return text;
+	}
+	out.push_str(&text[copied..]);
 	out
 }
 
