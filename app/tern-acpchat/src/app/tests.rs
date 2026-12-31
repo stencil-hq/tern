@@ -1041,6 +1041,7 @@ impl Chat {
 			mode: None,
 			prompt: None,
 			dirs: stencil_acp::Dirs { agents: dir.join("agents"), cache: dir.join("cache") },
+			package_manager: None,
 			path: std::ffi::OsString::new(),
 			fork: None,
 			tern_version: "1.0.0".to_owned(),

@@ -201,14 +201,16 @@ impl App {
 		let (tx, rx) = flume::unbounded();
 		let (agent, dirs, path, wake) =
 			(agent.clone(), self.launch.dirs.clone(), self.launch.path.clone(), self.wake());
+		let manager = self.launch.package_manager;
 		let spawned = Builder::new("acp-install", Qos::User).spawn(move || {
 			let send = |tx: &Sender<Installing>, msg: Installing| {
 				let _ = tx.send(msg);
 				wake.wake();
 			};
-			let result =
-				install::ensure(&agent, &dirs, &path, &mut |p| send(&tx, Installing::Progress(p)))
-					.map_err(|err| err.to_string());
+			let result = install::ensure(&agent, &dirs, manager, &path, &mut |p| {
+				send(&tx, Installing::Progress(p));
+			})
+			.map_err(|err| err.to_string());
 			send(&tx, Installing::Done(result));
 		});
 		if let Err(err) = spawned {

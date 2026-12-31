@@ -2,7 +2,7 @@
 
 use std::{ffi::OsString, path::PathBuf};
 
-use stencil_acp::{Dirs, acp, catalog::Agent};
+use stencil_acp::{Dirs, acp, catalog::Agent, install::PackageManager};
 
 mod agy;
 mod app;
@@ -57,59 +57,61 @@ pub type ForkHook = Box<dyn Fn(&ForkRequest<'_>) -> Result<(), String>>;
 /// Everything [`run`] needs to open one agent's chat.
 pub struct Launch {
 	/// The agent to chat with.
-	pub agent:         Agent,
+	pub agent:           Agent,
 	/// The available agents, for the switcher.
-	pub agents:        Vec<Agent>,
+	pub agents:          Vec<Agent>,
 	/// Whether omp was found: the switcher offers it.
-	pub omp:           bool,
+	pub omp:             bool,
 	/// The session's working directory.
-	pub cwd:           PathBuf,
+	pub cwd:             PathBuf,
 	/// Which session to open.
-	pub start:         Start,
+	pub start:           Start,
 	/// A model to select once the session exists.
-	pub model:         Option<String>,
+	pub model:           Option<String>,
 	/// A reasoning effort (thought level) to select once the session exists.
-	pub effort:        Option<String>,
+	pub effort:          Option<String>,
 	/// A mode to select once the session exists.
-	pub mode:          Option<String>,
+	pub mode:            Option<String>,
 	/// A first prompt to send.
-	pub prompt:        Option<String>,
+	pub prompt:          Option<String>,
 	/// Where agents are installed and cached.
-	pub dirs:          Dirs,
+	pub dirs:            Dirs,
+	/// What installs the agent's adapter; `None`: the first one found.
+	pub package_manager: Option<PackageManager>,
 	/// The `PATH` agents and their runners are found on.
-	pub path:          OsString,
+	pub path:            OsString,
 	/// Splits the pane into a copy of this chat (`/fork`); `None` outside a
 	/// daemon pane.
-	pub fork:          Option<ForkHook>,
+	pub fork:            Option<ForkHook>,
 	/// Tern's version, for `clientInfo`.
-	pub tern_version:  String,
+	pub tern_version:    String,
 	/// The program that runs this Tern from a console (`tern::exe`: on
 	/// Windows the `tern.com` launcher, which shells wait for and hand their
 	/// console), named by the chat's resume reports (OSC 7577); `None`:
 	/// `tern` on the `PATH`.
-	pub exe:           Option<String>,
+	pub exe:             Option<String>,
 	/// The MCP servers every session gets (`mcpServers`), already filtered
 	/// to this agent and `${VAR}`-expanded; HTTP and SSE ones go only to an
 	/// agent whose `mcpCapabilities` takes them.
-	pub mcp_servers:   Vec<acp::McpServer>,
+	pub mcp_servers:     Vec<acp::McpServer>,
 	/// Absolute directories sessions may reach besides `cwd`
 	/// (`additionalDirectories`), sent when the agent advertises
 	/// `sessionCapabilities.additionalDirectories`.
-	pub add_dirs:      Vec<PathBuf>,
+	pub add_dirs:        Vec<PathBuf>,
 	/// Whether Claude's sessions ask it to show its (summarized) thinking.
-	pub show_thinking: bool,
+	pub show_thinking:   bool,
 	/// Whether a new chat shows the agent's release notes once after it was
 	/// updated (`/changelog` shows them either way).
-	pub whats_new:     bool,
+	pub whats_new:       bool,
 	/// Whether Tern serves the agent's file reads, writes and terminals
 	/// (`clientCapabilities.fs` and `terminal`); off, the agent uses its own.
-	pub host_tools:    bool,
+	pub host_tools:      bool,
 	/// Where the chat keeps its own state (session index, exported logs, the
 	/// agents' last seen versions);
 	/// created when first written.
-	pub state_dir:     PathBuf,
+	pub state_dir:       PathBuf,
 	/// What the agent gets beyond what ACP sets, as typed with its CLI.
-	pub forward:       Forward,
+	pub forward:         Forward,
 }
 
 /// What a chat hands its agent as the agent's CLI was typed with it, for

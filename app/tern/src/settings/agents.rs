@@ -60,6 +60,10 @@ pub struct AgentSettings {
 	/// chat's `/changelog` still is.
 	#[side(host)]
 	pub whats_new:              bool = true,
+	/// What installs and updates the built-in agents' adapters; one that is
+	/// already installed stays until its next update.
+	#[side(host)]
+	pub package_manager:        PackageManager,
 	/// Agent ids that use their own file and terminal tools instead of
 	/// Tern's.
 	#[side(host)]
@@ -92,6 +96,36 @@ pub struct AgentSettings {
 	/// with Allow and Deny when one asks for approval. It rides on the
 	/// notifications above: with both off, no computer reaches the phone.
 	pub live_activity:          bool = true,
+}
+
+/// What installs the built-in agents' adapters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageManager {
+	/// The first found of npm, Bun and pnpm.
+	#[default]
+	Auto,
+	/// npm alone.
+	Npm,
+	/// pnpm alone.
+	Pnpm,
+	/// Bun alone.
+	Bun,
+}
+
+#[cfg(desktop)]
+impl PackageManager {
+	/// The one the user chose, if any.
+	pub const fn chosen(self) -> Option<stencil_acp::install::PackageManager> {
+		use stencil_acp::install::PackageManager as Installer;
+
+		match self {
+			Self::Auto => None,
+			Self::Npm => Some(Installer::Npm),
+			Self::Pnpm => Some(Installer::Pnpm),
+			Self::Bun => Some(Installer::Bun),
+		}
+	}
 }
 
 /// An ACP agent the user adds.
@@ -594,6 +628,7 @@ mod tests {
 		let empty: AgentSettings = serde_json::from_str("{}").unwrap();
 		assert!(empty.show_claude_thinking);
 		assert!(empty.whats_new);
+		assert_eq!(empty.package_manager, PackageManager::Auto);
 		assert!(empty.own_tools.is_empty());
 		assert!(empty.notify_needs_attention);
 		assert!(!empty.notify_turn_finished);
@@ -602,11 +637,13 @@ mod tests {
 		assert_eq!(empty, AgentSettings::default());
 
 		let settings: AgentSettings = serde_json::from_str(
-			r#"{"show_claude_thinking": false, "whats_new": false, "own_tools": ["codex", "my-agent"]}"#,
+			r#"{"show_claude_thinking": false, "whats_new": false, "package_manager": "pnpm",
+				"own_tools": ["codex", "my-agent"]}"#,
 		)
 		.unwrap();
 		assert!(!settings.show_claude_thinking);
 		assert!(!settings.whats_new);
+		assert_eq!(settings.package_manager, PackageManager::Pnpm);
 		assert_eq!(settings.own_tools, ["codex", "my-agent"]);
 		let back: AgentSettings =
 			serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();

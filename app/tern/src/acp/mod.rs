@@ -364,6 +364,7 @@ fn run_chat(
 		mode: chat.mode,
 		prompt: chat.prompt,
 		dirs,
+		package_manager: settings.package_manager.chosen(),
 		path,
 		fork,
 		tern_version: crate::VERSION.to_owned(),

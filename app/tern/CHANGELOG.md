@@ -17,6 +17,10 @@ versions (`src/changelog.rs`).
 
 - **Your own STUN servers**: Settings › Hosts › Direct connections replaces the built-in ones with yours, or asks none
 
+#### omp & agent chats
+
+- **pnpm for agent adapters**: choose npm, pnpm or Bun to install the Claude Code and Codex adapters (Settings › Agents › ACP chats › Package manager)
+
 ### Changed
 
 - On macOS, Windows and Linux, connecting to a host by its endpoint id asks your router (UPnP, NAT-PMP or PCP) for a temporary port, so more connections are direct

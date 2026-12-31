@@ -35,7 +35,7 @@ use tern_surface::Chat;
 
 use super::{At, TernPrefsModel};
 #[cfg(desktop)]
-use crate::settings::agents::{CustomAgent, McpServer};
+use crate::settings::agents::{CustomAgent, McpServer, PackageManager};
 use crate::{
 	settings::{
 		AgentPlacement, DEFAULT_AGENT, HibernateSettings, MAX_HIBERNATE_IDLE_MINUTES,
@@ -662,10 +662,11 @@ fn read_acp_answers(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsMode
 	}
 }
 
-/// ACP chats: typed agent CLIs open as ACP chats (`auto_acp`); then a group
-/// per built-in agent under its name: its CLI, adapter and install, whether
-/// it opens as an ACP chat (`keep_tui`) and whether it uses its own tools
-/// (`own_tools`), each on its own labeled row.
+/// ACP chats: typed agent CLIs open as ACP chats (`auto_acp`), what installs
+/// the agents' adapters (`package_manager`); then a group per built-in agent
+/// under its name: its CLI, adapter and install, whether it opens as an ACP
+/// chat (`keep_tui`) and whether it uses its own tools (`own_tools`), each on
+/// its own labeled row.
 #[cfg(desktop)]
 fn acp_chats(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	read_acp_answers(doc, prefs, model);
@@ -699,6 +700,22 @@ fn acp_chats(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 		&stencil_i18n::tr!("prefs.agents.the_first_new_chat_shows_the_release_notes"),
 		|s| s.agents.whats_new,
 		|s, v| s.agents.whats_new = v,
+	);
+	segmented(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.agents.package_manager"),
+		&stencil_i18n::tr!("prefs.agents.package_manager_detail"),
+		&[
+			(PackageManager::Auto, &stencil_i18n::tr!("prefs.pages.automatic")),
+			(PackageManager::Npm, "npm"),
+			(PackageManager::Pnpm, "pnpm"),
+			(PackageManager::Bun, "Bun"),
+		],
+		|s| s.agents.package_manager,
+		|s, v| s.agents.package_manager = v,
 	);
 	let builtins: Vec<Agent> = model
 		.agents_list
@@ -868,7 +885,8 @@ fn agent_row(
 			<button class="btn sm" on:click={move |doc: &mut Document, _| {
 				let id = id.clone();
 				crate::view::defer(doc, move |app| {
-					app.session.agents.install(&id);
+					let manager = app.session.settings.agents.package_manager.chosen();
+					app.session.agents.install(&id, manager);
 					super::refresh(app);
 					app.render();
 				});

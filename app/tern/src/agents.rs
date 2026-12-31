@@ -18,7 +18,7 @@ use flume::{Receiver, Sender};
 use stencil_acp::{
 	Dirs,
 	catalog::{self, Agent, Custom, Inputs},
-	install::{self, Progress},
+	install::{self, PackageManager, Progress},
 	registry::{self, STALE},
 };
 use stencil_thread::Wake;
@@ -240,8 +240,9 @@ impl Agents {
 		self.jobs.iter().find(|j| j.id == id)
 	}
 
-	/// Installs (or updates) what agent `id` needs, on a thread.
-	pub fn install(&mut self, id: &str) {
+	/// Installs (or updates) what agent `id` needs with `manager` (`None`: the
+	/// first one found), on a thread.
+	pub fn install(&mut self, id: &str, manager: Option<PackageManager>) {
 		let Some(agent) = self.list.iter().find(|a| a.id == id).cloned() else {
 			return;
 		};
@@ -253,7 +254,7 @@ impl Agents {
 				value_1 = stencil_i18n::Arg::display(&agent.name),
 			),
 			move |dirs, progress| {
-				install::ensure(&agent, dirs, &path, progress)
+				install::ensure(&agent, dirs, manager, &path, progress)
 					.map(drop)
 					.map_err(|e| e.to_string())
 			},

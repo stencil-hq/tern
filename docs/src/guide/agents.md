@@ -61,6 +61,16 @@ interface. Settings › Agents › Custom agents adds any command that
 speaks ACP over stdio, and Settings › Agents › MCP servers gives agents in
 Tern's chat more tools.
 
+Claude Code and Codex speak ACP through an adapter, which Tern installs the
+first time you chat with them and updates later. Settings › Agents › ACP
+chats › Package manager picks what installs it: npm, pnpm (both need Node.js)
+or Bun. Automatic uses the first one it finds, in the order npm, Bun, pnpm; a
+package manager you pick is never replaced by another, so an install fails if
+it is missing. An adapter you already have stays until its next update; to
+switch right away, click Remove in the agent's section, then Install. pnpm
+follows your own settings, such as `minimumReleaseAge`: when it refuses an
+update, the chat says so and runs the adapter you have.
+
 To report a problem with Tern, or suggest something, from the chat where it
 came up, turn on Settings › Agents › MCP servers › Let agents draft feedback
 to Tern (the question a first `claude` or `codex` asks offers it too) and ask
