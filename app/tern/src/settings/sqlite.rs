@@ -429,24 +429,6 @@ impl SqliteSettings {
 		self.recent.truncate(usize::from(self.max_recent));
 	}
 
-	/// The recent entries whose files still exist, at most
-	/// [`SqliteSettings::max_recent`] (DB4S `updateRecentFileActions`, which
-	/// also forgets missing ones: [`SqliteSettings::forget_missing`]).
-	pub fn recent_existing(&self) -> impl Iterator<Item = &Recent> {
-		self
-			.recent
-			.iter()
-			.filter(|r| Path::new(&r.path).exists())
-			.take(usize::from(self.max_recent))
-	}
-
-	/// Drops recent entries whose file is gone; whether any was.
-	pub fn forget_missing(&mut self) -> bool {
-		let before = self.recent.len();
-		self.recent.retain(|r| Path::new(&r.path).exists());
-		self.recent.len() != before
-	}
-
 	/// The folder a file dialog starts in under the location policy;
 	/// `None`: the platform's default (home).
 	pub fn dialog_dir(&self, session_dir: Option<&str>) -> Option<String> {
@@ -524,20 +506,6 @@ mod tests {
 			"read-only is its own entry"
 		);
 		assert_eq!(s.recent[0], Recent { path: String::from("/a.db"), read_only: true });
-	}
-
-	#[test]
-	fn missing_files_leave_the_recent_list() {
-		let dir = tempfile::tempdir().expect("tempdir");
-		let here = dir.path().join("here.db");
-		std::fs::write(&here, b"").expect("write");
-		let here = here.to_string_lossy().into_owned();
-		let mut s = SqliteSettings::default();
-		s.remember("/nowhere/gone.db", false);
-		s.remember(&here, false);
-		assert_eq!(s.recent_existing().count(), 1);
-		assert!(s.forget_missing());
-		assert_eq!(s.recent.len(), 1);
 	}
 
 	#[test]

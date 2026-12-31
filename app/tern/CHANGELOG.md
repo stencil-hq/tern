@@ -25,6 +25,7 @@ versions (`src/changelog.rs`).
 
 - Blank screenshot tiles in agent chats when a picture's middle is empty, and dark transparent pictures vanishing on dark themes
 - Connections to remote hosts stayed on the relay when one side used IPv6 or sat behind a strict router, or the computer had just woken or changed networks
+- With a database block focused, Tern froze when a recently opened database was on a network share that was slow to answer
 
 ## 1.0.8
 

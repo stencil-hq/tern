@@ -1747,6 +1747,7 @@ impl Doc for Tern {
 		if focused {
 			crate::filetree::refresh_status(&self.session);
 			super::git::window_focus(self, true);
+			super::sqlite::recent::look_up(self, super::sqlite::recent::Gone::Hide);
 			#[cfg(target_os = "macos")]
 			{
 				crate::limits::refresh_helper();

@@ -64,6 +64,7 @@ pub mod phone_query;
 pub mod plot;
 pub mod pragmas;
 pub mod project;
+pub(super) mod recent;
 pub mod structure;
 pub mod tools;
 pub mod world;
@@ -149,6 +150,8 @@ pub struct Sqlite {
 	/// Shift was held at the last key or pointer event (DB4S inverts a
 	/// recent entry's read-only mode with Shift).
 	shift:       bool,
+	/// Which recent files are gone.
+	recents:     recent::Recents,
 	/// The listener tracking [`Sqlite::shift`] is on the document.
 	listening:   bool,
 	/// Another host opened a database without the extensions Preferences
@@ -1183,6 +1186,7 @@ fn handle_action(app: &mut Tern, id: u64, act: &SqliteAct) {
 			app.session.focus(id);
 			let items = database_items(app, id);
 			menus::toggle_below(app, *node, items);
+			recent::look_up(app, recent::Gone::Hide);
 		},
 		SqliteAct::OpenDialog => open_dialog(app, false),
 		SqliteAct::Reopen => reopen(app, id),
@@ -2196,10 +2200,12 @@ fn remember(app: &mut Tern, block: &SqliteBlock, project: Option<&Path>) {
 		return;
 	};
 	let read_only = project.is_none() && block.target.read_only();
+	let path = path.to_string_lossy();
+	let back = recent::opened(app, &path);
 	let s = &mut app.session.settings.sqlite;
 	let before = s.recent.clone();
-	s.remember(&path.to_string_lossy(), read_only);
-	if s.recent != before {
+	s.remember(&path, read_only);
+	if back || s.recent != before {
 		recent_changed(app);
 	}
 }
@@ -3779,47 +3785,44 @@ pub fn open_dialog(app: &mut Tern, read_only: bool) {
 /// nine with their keys; Shift held while choosing one inverts its read-only
 /// mode), then Clear.
 pub fn recent_items(app: &Tern) -> Vec<MenuItem> {
-	let mut items: Vec<MenuItem> =
-		app.session
-			.settings
-			.sqlite
-			.recent_existing()
-			.enumerate()
-			.map(|(n, r)| {
-				let path = PathBuf::from(&r.path);
-				let read_only = r.read_only;
-				let label = path
-					.file_name()
-					.map_or_else(|| r.path.clone(), |n| n.to_string_lossy().into_owned());
-				let keys = u8::try_from(n).ok().filter(|_| n < 9).map_or_default(|n| {
-					super::keymap::shown_caps(&super::keymap::Action::Sqlite(SqliteChord::Tools(
-						ToolsKey::Recent(n),
-					)))
-				});
-				let dir = short_dir(&path);
-				let note = if read_only {
-					format!("{dir} · read-only")
-				} else {
-					dir
-				};
-				// The note, then the chord as the menus' keycaps.
-				let sub = MenuChild::new(move |doc: &mut Document, slot: NodeId| {
-					if !note.is_empty() {
-						doc.append_text(slot, &note);
-					}
-					super::menus::chord(&keys).mount(doc, slot);
-				});
-				MenuItem::new(label).lead(Icon::Database).sub(sub).on_click(
-					move |doc: &mut Document| {
-						let path = path.clone();
-						super::defer(doc, move |app| {
-							let flip = app.sqlite.shift;
-							open_recent_path(app, &path, read_only != flip);
-						});
-					},
-				)
-			})
-			.collect();
+	let mut items: Vec<MenuItem> = recent::list(app)
+		.enumerate()
+		.map(|(n, r)| {
+			let path = PathBuf::from(&r.path);
+			let read_only = r.read_only;
+			let label = path
+				.file_name()
+				.map_or_else(|| r.path.clone(), |n| n.to_string_lossy().into_owned());
+			let keys = u8::try_from(n).ok().filter(|_| n < 9).map_or_default(|n| {
+				super::keymap::shown_caps(&super::keymap::Action::Sqlite(SqliteChord::Tools(
+					ToolsKey::Recent(n),
+				)))
+			});
+			let dir = short_dir(&path);
+			let note = if read_only {
+				format!("{dir} · read-only")
+			} else {
+				dir
+			};
+			// The note, then the chord as the menus' keycaps.
+			let sub = MenuChild::new(move |doc: &mut Document, slot: NodeId| {
+				if !note.is_empty() {
+					doc.append_text(slot, &note);
+				}
+				super::menus::chord(&keys).mount(doc, slot);
+			});
+			MenuItem::new(label)
+				.lead(Icon::Database)
+				.sub(sub)
+				.on_click(move |doc: &mut Document| {
+					let path = path.clone();
+					super::defer(doc, move |app| {
+						let flip = app.sqlite.shift;
+						open_recent_path(app, &path, read_only != flip);
+					});
+				})
+		})
+		.collect();
 	if items.is_empty() {
 		items.push(MenuItem::new(tr!("sqlite.database.no_recent_databases")).disabled(true));
 	} else {
@@ -3839,20 +3842,16 @@ pub fn recent_items(app: &Tern) -> Vec<MenuItem> {
 
 /// Recent entry `n` (0-based, among those that exist), as DB4S's
 /// numbered Open Recent actions count them.
-pub fn recent_entry(app: &Tern, n: u8) -> Option<prefs::Recent> {
-	app.session
-		.settings
-		.sqlite
-		.recent_existing()
-		.nth(usize::from(n))
-		.cloned()
+pub fn recent_entry(app: &Tern, n: u8) -> Option<&prefs::Recent> {
+	recent::list(app).nth(usize::from(n))
 }
 
 /// Opens recent entry `n` (DB4S's ⌃1…⌃9), with read-only inverted when
 /// `flip` (⌃⇧1…⌃⇧9).
 pub fn open_recent_entry(app: &mut Tern, n: u8, flip: bool) {
 	if let Some(r) = recent_entry(app, n) {
-		open_recent_path(app, Path::new(&r.path), r.read_only != flip);
+		let (path, read_only) = (PathBuf::from(&r.path), r.read_only != flip);
+		open_recent_path(app, &path, read_only);
 	}
 }
 
@@ -3875,9 +3874,10 @@ fn short_dir(path: &Path) -> String {
 	path.parent().map_or_default(crate::session::display_path)
 }
 
-/// Open recent database: the recent list as a menu over the stage.
+/// Open recent database: the recent list as a menu over the stage, its
+/// missing files forgotten once the disk says which.
 pub fn open_recent(app: &mut Tern) {
-	app.session.settings.sqlite.forget_missing();
+	recent::look_up(app, recent::Gone::Forget);
 	let items = recent_items(app);
 	let stage = app.ui.rect(app.stage.root()).raw();
 	let z = super::zoom::factor(app);
@@ -4032,16 +4032,16 @@ fn open_project(app: &mut Tern, path: &Path, read_only: bool, how: Where) -> Opt
 /// back through [`menu_action`].
 pub fn file_menu(app: &Tern, menu: stencil_window::Menu) -> stencil_window::Menu {
 	use stencil_window::{Action, Menu};
-	let mut recent = Menu::new();
-	for (i, r) in app.session.settings.sqlite.recent_existing().enumerate() {
+	let mut recents = Menu::new();
+	for (i, r) in recent::list(app).enumerate() {
 		let label = if r.read_only {
 			format!("{} (read-only)", r.path)
 		} else {
 			r.path.clone()
 		};
-		recent = recent.item(Action::new(format!("{RECENT_ITEM}{i}"), label));
+		recents = recents.item(Action::new(format!("{RECENT_ITEM}{i}"), label));
 	}
-	recent = recent
+	recents = recents
 		.separator()
 		.item(Action::new(CLEAR_RECENT_ITEM, tr!("sqlite.database.clear_list_2")));
 	// The menu bar isn't rebuilt as blocks change: Save Database As says
@@ -4051,7 +4051,7 @@ pub fn file_menu(app: &Tern, menu: stencil_window::Menu) -> stencil_window::Menu
 		.item(Action::new(MEMORY_ITEM, tr!("sqlite.database.new_in_memory_database")))
 		.item(Action::new(OPEN_ITEM, tr!("sqlite.database.open_database_3")))
 		.item(Action::new(OPEN_RO_ITEM, tr!("sqlite.database.open_database_read_only_2")))
-		.submenu(tr!("sqlite.database.open_recent_database"), recent)
+		.submenu(tr!("sqlite.database.open_recent_database"), recents)
 		.item(Action::new(SAVE_AS_ITEM, tr!("sqlite.database.save_database_as_2")))
 }
 
@@ -4090,22 +4090,13 @@ pub fn menu_action(app: &mut Tern, id: &str) -> bool {
 		_ => {
 			let Some(n) = id
 				.strip_prefix(RECENT_ITEM)
-				.and_then(|n| n.parse::<usize>().ok())
+				.and_then(|n| n.parse::<u8>().ok())
 			else {
 				return false;
 			};
-			let entry = app
-				.session
-				.settings
-				.sqlite
-				.recent_existing()
-				.nth(n)
-				.cloned();
-			if let Some(r) = entry {
-				// Shift held while choosing inverts read-only (DB4S).
-				let flip = app.sqlite.shift;
-				open_recent_path(app, Path::new(&r.path), r.read_only != flip);
-			}
+			// Shift held while choosing inverts read-only (DB4S).
+			let flip = app.sqlite.shift;
+			open_recent_entry(app, n, flip);
 		},
 	}
 	true
@@ -5078,6 +5069,9 @@ mod access_tests {
 mod host_tests {
 	use std::{path::Path, time::Duration};
 
+	use stencil_ui::{Key, KeyPress, Modifiers};
+	use stencil_window::Doc;
+
 	use super::{Area, Phase, Sheet, Start, Target};
 	use crate::{
 		daemon::{client::Client, wire},
@@ -5107,6 +5101,57 @@ mod host_tests {
 		app.render();
 		until(&mut app, "the database to open", super::settled);
 		(dir, app, id)
+	}
+
+	/// The keys of the recent databases are worked out on every turn, from
+	/// what a worker last found: a disk or network share slow to answer never
+	/// holds the window. Its answer moves the entries and their keys.
+	#[test]
+	fn recent_databases_never_wait_for_the_disk() {
+		let (dir, mut app, _) = shortcut_app([("f6", Binding::One("sqlite.tools.recent_2".into()))]);
+		let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+		for name in ["old.db", "new.db"] {
+			std::fs::write(path(name), b"").unwrap();
+			app.session.settings.sqlite.remember(&path(name), false);
+		}
+		let first = |app: &Tern| super::recent_entry(app, 0).map(|r| r.path.clone());
+		assert_eq!(first(&app), Some(path("new.db")));
+
+		let second_key = |app: &mut Tern| {
+			keys::refresh(app);
+			keys::claims(&app.ui, &KeyPress::new(Key::F(6), Modifiers::default()))
+		};
+		assert!(second_key(&mut app));
+
+		std::fs::remove_file(path("new.db")).unwrap();
+		app.window_focus(true);
+		assert_eq!(first(&app), Some(path("new.db")), "looked up on the window's thread");
+		until_first(&mut app, &path("old.db"));
+		assert!(!second_key(&mut app), "one entry is left");
+		assert_eq!(app.session.settings.sqlite.recent.len(), 2, "only hidden");
+
+		std::fs::write(path("new.db"), b"").unwrap();
+		app.window_focus(true);
+		until_first(&mut app, &path("new.db"));
+		assert!(second_key(&mut app));
+
+		// Open recent database forgets it.
+		std::fs::remove_file(path("new.db")).unwrap();
+		super::open_recent(&mut app);
+		until_first(&mut app, &path("old.db"));
+		assert_eq!(app.session.settings.sqlite.recent.len(), 1);
+	}
+
+	/// Takes what the workers looked up until `path` is the first recent
+	/// database.
+	fn until_first(app: &mut Tern, path: &str) {
+		let deadline = web_time::Instant::now() + Duration::from_secs(20);
+		while super::recent_entry(app, 0).is_none_or(|r| r.path != path) {
+			assert!(web_time::Instant::now() < deadline, "gave up waiting for {path}");
+			std::thread::sleep(Duration::from_millis(5));
+			app.ui.drain_work();
+			app.drain_deferred();
+		}
 	}
 
 	#[test]
