@@ -195,6 +195,32 @@
 	}
 }
 
+/* Extend the desktop pane grip across the file toolbar's component boundary,
+   over its empty space only: the spacer clips the target as the toolbar fills. */
+@scope (html:not(.tn-touch, .tn-phone)) {
+	.tn-pane.file:not(.headed, .pip) .ed-bar {
+		.kit-toolbar-title,
+		.ed-sp {
+			height: 100%;
+		}
+		.ed-sp {
+			clip-path: inset(0);
+			pointer-events: none;
+			&::before {
+				content: '';
+				position: absolute;
+				top: 0;
+				left: 50%;
+				width: var(--tn-grip-target-w);
+				height: 16px;
+				margin-left: calc(var(--tn-grip-target-w) / -2);
+				pointer-events: auto;
+				cursor: grab;
+			}
+		}
+	}
+}
+
 /* ---------- pane opacity (Settings › Appearance › Pane opacity, view/picker.rs): through glass the
    panes wear their own alpha (--tn-pane-a) apart from the window's; the panel behind them goes
    clear so only the panes' fill covers the desktop, flush or as cards */

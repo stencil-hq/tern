@@ -245,6 +245,14 @@ pub fn attach_pane(ui: &mut Document, root: NodeId, pane: u64) {
 				super::defer(doc, move |app| super::menus::grip_menu(app, pane, current));
 			}}><i:grip/></button>
 	);
+	// A drag may also start in the file toolbar's empty spacer, where
+	// style.css extends the desktop target without taking toolbar controls.
+	ui.on_event(root, EventKind::PointerDown, move |doc, ev| {
+		if ev.pointer.kind != stencil_ui::PointerType::Touch && doc.has_class(ev.target, "ed-sp") {
+			let ev = ev.clone();
+			super::defer(doc, move |app| arm(app, Dragged::Pane(pane), &ev));
+		}
+	});
 	// The grip shows once the pointer comes near the pane's top edge
 	// (`.near-top`, stage.css), not wherever it is in the pane.
 	ui.on_event(root, EventKind::PointerMove, move |doc, ev| {
@@ -1023,6 +1031,53 @@ mod tests {
 		assert_eq!(after, before.iter().rev().copied().collect::<Vec<_>>(), "the panes swapped");
 	}
 
+	/// The file toolbar's blank space below and beside the old grip starts
+	/// a pane drag, without taking presses from toolbar buttons.
+	#[test]
+	fn a_drag_can_start_in_the_empty_file_toolbar_under_the_grip() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer};
+
+		let session = crate::session::Session::new(
+			crate::settings::Settings { shell: String::from("/bin/sh"), ..Default::default() },
+			std::env::temp_dir(),
+			true,
+		);
+		let mut app = Tern::new(session);
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1600.0, 800.0, 1.0);
+		app.render();
+		Command::NewNote.run(&mut app);
+		app.render();
+		app.ui.update(1000.0);
+
+		let pane = app.session.focus_id().expect("the note is focused");
+		let root = app.stage.pane_root(pane).expect("the note pane");
+		let rect = app.ui.rect(root).raw();
+		let x = rect.center().x + 25.0;
+		let y = rect.y + 14.0;
+		let (pointer, mods) = (Pointer::MOUSE, Modifiers::default());
+		let input = |app: &mut Tern, ev| {
+			app.ui.handle_input(ev);
+			app.drain_deferred();
+		};
+		let close = app.ui.query_all(".ed-close").unwrap()[0];
+		let r = app.ui.rect(close).raw();
+		let hit = app.ui.hit_test(r.center().x, y).expect("close button");
+		assert!(app.ui.inclusive_ancestors(hit).any(|node| node == close));
+
+		input(&mut app, InputEvent::PointerMove { x, y, pointer, mods });
+		input(&mut app, InputEvent::PointerDown {
+			x,
+			y,
+			button: PointerButton::Primary,
+			clicks: 1,
+			pointer,
+			mods,
+		});
+		input(&mut app, InputEvent::PointerMove { x, y: y + 24.0, pointer, mods });
+		assert_eq!(app.pane_drag.dragging(), Some(Dragged::Pane(pane)));
+	}
+
 	/// A pane held over another tab opens that tab once it has rested
 	/// there, and not a tab it only passed over.
 	#[test]
@@ -1365,9 +1420,9 @@ mod tests {
 		assert_eq!(leaves(&app), [before[0]], "the block closed");
 	}
 
-	/// The grip takes the pointer over its bar's box alone, at rest and
-	/// pointed at alike: its glyph, hidden at rest yet taller than the bar,
-	/// once reached into the first row, and a pointer resting there flipped
+	/// The wider grip target takes the pointer at rest and pointed at
+	/// alike, without taking the terminal's first row. The hidden glyph
+	/// once reached into that row, and a pointer resting there flipped
 	/// bar and pill every frame (#212).
 	#[test]
 	fn a_pointer_under_the_grip_neither_hits_it_nor_flips_it() {
@@ -1395,16 +1450,17 @@ mod tests {
 			.find(|&g| app.ui.parent(g) == Some(root))
 			.expect("the block's grip");
 		let bar = app.ui.rect(grip).raw();
-		let x = bar.center().x;
-		let (inside, under) = (bar.y + bar.h - 0.5, bar.y + bar.h + 3.0);
-		let on_grip = |app: &Tern, y: f32| {
+		let x = bar.center().x + 25.0;
+		let inside = bar.y + bar.h - 0.5;
+		let under = bar.y + bar.h + 3.0;
+		let on_grip = |app: &Tern, x: f32, y: f32| {
 			app.ui
 				.hit_test(x, y)
 				.is_some_and(|hit| app.ui.inclusive_ancestors(hit).any(|n| n == grip))
 		};
 		let (pointer, mods) = (Pointer::MOUSE, Modifiers::default());
 		// The pointer moves to `y` at `since` and rests there four frames.
-		let rest_at = |app: &mut Tern, y: f32, since: f64| {
+		let rest_at = |app: &mut Tern, x: f32, y: f32, since: f64| {
 			app.ui
 				.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
 			app.drain_deferred();
@@ -1413,11 +1469,13 @@ mod tests {
 				app.ui.update(since + f64::from(frame) * 16.0);
 			}
 		};
-		assert!(on_grip(&app, inside) && !on_grip(&app, under), "at rest: the bar's box alone");
-		rest_at(&mut app, inside, 1000.0);
-		assert!(app.ui.hovered_within(grip).is_some(), "pointed at, it grows into the pill");
-		assert!(on_grip(&app, inside) && !on_grip(&app, under), "pointed at: still the bar's box");
-		rest_at(&mut app, under, 2000.0);
+		assert!(on_grip(&app, x, inside), "the wider target takes the pointer at rest");
+		assert!(!on_grip(&app, bar.center().x, under), "the first row is not a drag target");
+		rest_at(&mut app, x, inside, 1000.0);
+		assert!(app.ui.hovered_within(grip).is_some(), "the grip stays hovered at its side");
+		assert!(on_grip(&app, x, inside), "the wider target remains under the pointer");
+		assert!(!on_grip(&app, bar.center().x, under), "the hover does not cover the first row");
+		rest_at(&mut app, bar.center().x, under, 2000.0);
 		assert_eq!(app.ui.hovered_within(grip), None, "a pointer under the bar leaves it at rest");
 	}
 

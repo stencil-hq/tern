@@ -33,6 +33,7 @@
 
 	/* ---------- panes */
 	.tn-pane {
+		--tn-grip-target-w: 56px;
 		container-type: inline-size;
 		container-name: pane;
 		position: absolute;
@@ -1698,6 +1699,17 @@
 			border-radius: 1.5px;
 			background: currentColor;
 		}
+		/* Keep the same wide target when the visible bar changes into the
+		   narrower pill. The terminal's padding still limits its depth. */
+		html:not(.tn-touch) &::before {
+			content: '';
+			position: absolute;
+			top: 0;
+			left: 50%;
+			width: var(--tn-grip-target-w);
+			height: calc(max(6px, var(--tn-pad-y, 0px)) / var(--tn-zoom, 1));
+			margin-left: calc(var(--tn-grip-target-w) / -2);
+		}
 		/* pointed at itself it grows into the pill, over the first row only while the pointer is on it and the
 	   room is under 12px */
 		&:is(:hover, :focus-visible) {
@@ -1714,18 +1726,6 @@
 			}
 			&::after {
 				display: none;
-			}
-			/* the pill is smaller than the bar's box in a roomy grid (taller than 12px) and narrower always:
-		   its hit box keeps the bar's, else a pointer resting on that rim leaves the pill, finds the bar
-		   and loops */
-			html:not(.tn-touch) &::before {
-				content: '';
-				position: absolute;
-				top: 0;
-				left: 50%;
-				width: 40px;
-				height: calc(max(6px, var(--tn-pad-y, 0px)) / var(--tn-zoom, 1));
-				margin-left: -20px;
 			}
 		}
 		/* The phone shows one pane at a time. Leave the entire grip out of
