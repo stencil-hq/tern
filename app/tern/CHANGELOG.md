@@ -35,6 +35,10 @@ versions (`src/changelog.rs`).
 
 - **Group side tabs** by session, git remote, directory or status, and sort each group by status or name (Settings › Appearance)
 
+#### iOS & Android
+
+- Swiping inside an interactive picture-in-picture block on a phone moved the block instead of scrolling its contents; drag the header to move it
+
 #### Plugins
 
 - Window plugins can react when a setting changes, a pane's program exits or its unread alert changes: `tern.on` with `settings_changed`, `pane_exited` or `pane_alert_changed`

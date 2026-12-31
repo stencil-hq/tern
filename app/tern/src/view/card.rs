@@ -157,7 +157,13 @@ pub fn interactions(ui: &mut Document, root: NodeId, id: u64, hooks: Interaction
 			let guest = doc.has_class(root, "pip-guest");
 			match kind {
 				EventKind::PointerDown => {
-					if !guest && !doc.has_class(root, "pip-glance") {
+					// On phones the front card's body gets touch input;
+					// an exposed deck peek still needs the press to fan out.
+					if !guest
+						&& (!doc.has_class(root, "pip-glance")
+							|| (!doc.has_class(root, "pip-peek")
+								&& doc.closest(root, "html.tn-phone").is_some()))
+					{
 						return;
 					}
 					ev.stop();

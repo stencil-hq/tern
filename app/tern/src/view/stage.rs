@@ -1731,7 +1731,15 @@ fn mount_pane(app: &mut Tern, id: u64) {
 	// block can keep it), keyboard focus moving in, or a web view in it
 	// taking focus (a click into a page, which the native view keeps from
 	// the document).
-	doc.on_capture_event(inner, EventKind::PointerDown, move |doc, _| {
+	doc.on_capture_event(inner, EventKind::PointerDown, move |doc, ev| {
+		// A scrolling finger should not enlarge a glance card before the
+		// gesture has even moved. The card can still be focused explicitly.
+		if ev.pointer.kind == stencil_ui::PointerType::Touch
+			&& doc.closest(inner, "html.tn-phone .pip-glance").is_some()
+		{
+			ev.keep_focus();
+			return;
+		}
 		super::defer_tracked(doc, move |app| {
 			app.stage.pressed = (app.session.focus_id() != Some(id)).then_some(id);
 			claim(app, id);

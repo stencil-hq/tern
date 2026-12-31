@@ -35,6 +35,7 @@ mod pane_resize;
 mod park_blocks;
 mod park_dodge;
 mod pdf_view;
+mod phone_pip;
 mod phone_restart;
 mod pip_touch;
 mod plan_doc;

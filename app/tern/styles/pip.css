@@ -2,8 +2,9 @@
    opaque card on the modal shadow ladder (a 0.5px edge, contact, near and
    drop) with the rim's light on top, a 24px head strip, and a slight
    perspective turn to face the owner's center, outer edges nearer (the
-   transform is written by pip.rs). Glance cards are passive (the card is the handle); focused ones are ordinary
-   blocks moved by their strip. Per-layout lengths: --pip-inset (from the
+   transform is written by pip.rs). On desktop, glance cards are passive and
+   move by their body too; on phones and when focused, the strip moves the card.
+   Per-layout lengths: --pip-inset (from the
    frame edge), --pip-r (radius), --pip-head-top (an owner header the frame
    starts below: its px at the font size's zoom, at least --pip-head-min window
    px, as studio.css sizes it: vertical tabs' head is the zoomed titlebar,
@@ -130,6 +131,9 @@
 			}
 			&:not(.pip-peek, .pip-see, .pip-dodge, .pip-guest) .tn-body {
 				pointer-events: -stencil-wheel;
+				html.tn-phone & {
+					pointer-events: auto;
+				}
 			}
 			/* a glance card shows no loading stub: the page arrives in place */
 			.kit-web-bar,
