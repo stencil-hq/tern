@@ -87,6 +87,8 @@ mod gpu_types;
 mod gradient;
 mod i18n;
 mod image;
+#[cfg(native)]
+mod image_room;
 mod limits;
 mod memory;
 #[cfg(feature = "custom-gpu")]
@@ -132,6 +134,8 @@ pub use glass::Glass;
 pub use gpu::Error;
 pub use gradient::{AlphaInterpolation, Gradient, GradientColorSpace, GradientGeometry, Spread};
 pub use image::{Image, ImageData, ImageFormat, ImageRegion};
+#[cfg(native)]
+pub use image_room::ImageRoom;
 pub use memory::{CanvasMemory, FragmentMemory, Memory};
 #[cfg(all(windows, feature = "custom-gpu"))]
 pub use node::register_node_pipelines;

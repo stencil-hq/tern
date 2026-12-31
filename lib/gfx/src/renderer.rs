@@ -38,6 +38,8 @@ use stencil_math::{Rect, Vec2};
 
 #[cfg(native)]
 use crate::canvas::Readback;
+#[cfg(native)]
+use crate::image_room::{self, ImageRoom, Room};
 use crate::{
 	DeferredRaster, Gpu, Presented, RenderOptions, Surface,
 	atlas::{Atlas, AtlasGeometry, GlyphPass},
@@ -53,7 +55,7 @@ use crate::{
 		SamplerDesc, Stages, Store, TextureCopy, TextureDesc, TextureWrite, Topology, Uses,
 	},
 	gpu_types::{FParams, Globals, fmode},
-	image::{ImageData, ImageFormat, ImageRegion},
+	image::{ImageData, ImageFormat, ImageLayout, ImageRegion, Mipmaps},
 	limits,
 	scene::{BlendMode, FragmentId, GlyphSource, ImageId, ImageLease, ImageRetirement, Scene},
 	surface::Acquired,
@@ -597,8 +599,9 @@ impl FreeImages {
 		self.bytes = 0;
 	}
 
-	/// Takes the most recently freed image of `size` and `format`.
-	fn take(&mut self, size: [u32; 2], format: Format, mips: u32) -> Option<ImageEntry> {
+	/// Takes the most recently freed image of `layout`.
+	fn take(&mut self, layout: ImageLayout) -> Option<ImageEntry> {
+		let ImageLayout { size, format, mips } = layout;
 		let i = self
 			.entries
 			.iter()
@@ -3628,45 +3631,76 @@ impl Shared {
 		&mut self,
 		gpu: &Gpu,
 		image: &ImageData,
-		mipmaps: crate::image::Mipmaps,
+		mipmaps: Mipmaps,
 	) -> ImageId {
 		self.upload_pixels(gpu, [image.width, image.height], image.format, &image.bytes, mipmaps)
+	}
+
+	/// [`Renderer::reserve_image`].
+	#[cfg(native)]
+	fn reserve_image(&mut self, gpu: &Gpu, image: &ImageData, mipmaps: Mipmaps) -> ImageRoom {
+		self.drain_retired_images();
+		let layout =
+			ImageLayout::new([image.width, image.height], image.format, mipmaps, self.max_dim);
+		ImageRoom(match self.free_images.take(layout) {
+			Some(entry) => Room::Spare(Box::new(entry)),
+			None => Room::New(image_room::order(&gpu.device, layout)),
+		})
+	}
+
+	/// [`Renderer::upload_image_into`].
+	#[cfg(native)]
+	fn upload_image_into(&mut self, gpu: &Gpu, room: ImageRoom, image: &ImageData) -> ImageId {
+		let entry = match room.0 {
+			Room::Spare(entry) => *entry,
+			Room::New(order) => {
+				let layout = order.layout;
+				let texture = order
+					.take()
+					.unwrap_or_else(|| gpu.device.texture(&layout.desc()));
+				self.image_entry(gpu, texture, layout)
+			},
+		};
+		self.fill_image(gpu, entry, [image.width, image.height], image.format, &image.bytes)
+	}
+
+	/// `texture`, of `layout`, bound for sampling.
+	fn image_entry(&self, gpu: &Gpu, texture: gpu::Texture, layout: ImageLayout) -> ImageEntry {
+		let bind = self.pipes.texture_bind(&gpu.device, &texture);
+		let ImageLayout { size, format, mips } = layout;
+		ImageEntry { texture, bind, a8: false, size, format, mips, version: 0 }
 	}
 
 	pub(crate) fn upload_pixels(
 		&mut self,
 		gpu: &Gpu,
+		size: [u32; 2],
+		format: ImageFormat,
+		pixels: &[u8],
+		mipmaps: Mipmaps,
+	) -> ImageId {
+		self.drain_retired_images();
+		let layout = ImageLayout::new(size, format, mipmaps, self.max_dim);
+		let entry = match self.free_images.take(layout) {
+			Some(entry) => entry,
+			None => self.image_entry(gpu, gpu.device.texture(&layout.desc()), layout),
+		};
+		self.fill_image(gpu, entry, size, format, pixels)
+	}
+
+	/// Writes a `width` x `height` image's `pixels` into `entry`, whose layout
+	/// is the image's, and registers it.
+	fn fill_image(
+		&mut self,
+		gpu: &Gpu,
+		mut entry: ImageEntry,
 		[width, height]: [u32; 2],
 		image_format: ImageFormat,
 		pixels: &[u8],
-		mipmaps: crate::image::Mipmaps,
 	) -> ImageId {
-		self.drain_retired_images();
 		let _span = tracing::trace_span!("upload_image", width, height).entered();
 		let bpp = image_format.bytes_per_pixel();
-		let format = match image_format {
-			ImageFormat::Rgba8Premul => Format::Rgba8,
-			ImageFormat::A8 => Format::R8,
-		};
-		let w = width.clamp(1, self.max_dim);
-		let h = height.clamp(1, self.max_dim);
-		let size = [w, h];
-		let mips = if mipmaps == crate::image::Mipmaps::None {
-			1
-		} else {
-			stencil_color::sampling::mip_count(size)
-		};
-		let mut entry = self
-			.free_images
-			.take(size, format, mips)
-			.unwrap_or_else(|| {
-				let texture = gpu.device.texture(&TextureDesc {
-					mips,
-					..TextureDesc::new("stencil image", format, size, Uses::SAMPLED | Uses::COPY_DST)
-				});
-				let bind = self.pipes.texture_bind(&gpu.device, &texture);
-				ImageEntry { texture, bind, a8: false, size, format, mips, version: 0 }
-			});
+		let size @ [w, h] = entry.size;
 		entry.a8 = image_format == ImageFormat::A8;
 		let row = w as usize * bpp;
 		let len = row * h as usize;
@@ -3692,7 +3726,7 @@ impl Shared {
 			&TextureWrite { at: [0, 0], size, layer: 0, mip: 0, stride: row as u32 },
 			&bytes,
 		);
-		if mips > 1 {
+		if entry.mips > 1 {
 			crate::image::upload_mips(&gpu.device, &entry.texture, size, image_format, &bytes);
 		}
 		self.image_epoch = self.image_epoch.wrapping_add(1);
@@ -4138,7 +4172,33 @@ impl Renderer {
 		// Writes and side renders follow the drawn frame's passes, as they would
 		// once submitted.
 		self.settle(gpu);
-		shared_mut(&mut self.sh).upload_image(gpu, image, crate::image::Mipmaps::None)
+		shared_mut(&mut self.sh).upload_image(gpu, image, Mipmaps::None)
+	}
+
+	/// Finds room for `image` without waiting for the driver to make a
+	/// texture: a freed image's, or one a background thread makes. For
+	/// [`Self::upload_image_into`] once the room is
+	/// [`ready`](ImageRoom::ready); dropping it gives the room up.
+	#[cfg(native)]
+	pub fn reserve_image(&mut self, gpu: &Gpu, image: &ImageData) -> ImageRoom {
+		self.settle(gpu);
+		shared_mut(&mut self.sh).reserve_image(gpu, image, Mipmaps::None)
+	}
+
+	/// [`Self::reserve_image`] for an image with the mip chain
+	/// [`Self::upload_mipmapped_image`] gives it.
+	#[cfg(native)]
+	pub fn reserve_mipmapped_image(&mut self, gpu: &Gpu, image: &ImageData) -> ImageRoom {
+		self.settle(gpu);
+		shared_mut(&mut self.sh).reserve_image(gpu, image, Mipmaps::Immutable)
+	}
+
+	/// Uploads `image` into the `room` reserved for it, waiting until that is
+	/// [`ready`](ImageRoom::ready).
+	#[cfg(native)]
+	pub fn upload_image_into(&mut self, gpu: &Gpu, room: ImageRoom, image: &ImageData) -> ImageId {
+		self.settle(gpu);
+		shared_mut(&mut self.sh).upload_image_into(gpu, room, image)
 	}
 
 	/// Uploads static pixels and a complete mip chain for
@@ -4146,7 +4206,7 @@ impl Renderer {
 	/// [`Self::update_image`] to change its pixels.
 	pub fn upload_mipmapped_image(&mut self, gpu: &Gpu, image: &ImageData) -> ImageId {
 		self.settle(gpu);
-		shared_mut(&mut self.sh).upload_image(gpu, image, crate::image::Mipmaps::Immutable)
+		shared_mut(&mut self.sh).upload_image(gpu, image, Mipmaps::Immutable)
 	}
 
 	/// Rewrites `region` of uploaded image `id` in place from `pixels`: rows

@@ -66,6 +66,8 @@ stencil-cfg.workspace = true
 [dev-dependencies]
 stencil-checkout.workspace = true
 accesskit_consumer.workspace = true
+# Holds the driver up in a texture's creation.
+stencil-gfx = { workspace = true, features = ["testing"] }
 stencil-image.workspace = true
 stencil-ui = { workspace = true, features = ["inspect"] }
 

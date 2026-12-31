@@ -454,8 +454,14 @@ struct OwnedImages(SmallVec<[ImageKey; 2]>);
 /// A registered image: pixel data until uploaded, then the renderer's id.
 #[derive(Debug)]
 pub struct ImageEntry {
-	/// Pixels awaiting upload (taken by [`Document::prepare_images`]).
+	/// Pixels awaiting upload (taken by [`Document::prepare_scene`]).
 	pub pending:          Option<gfx::ImageData>,
+	/// Where `pending` goes, once a window's paint asked for it.
+	#[cfg(native)]
+	pub(crate) room:      Option<gfx::ImageRoom>,
+	/// A window painted without it, its room not being ready.
+	#[cfg(native)]
+	pub(crate) late:      bool,
 	/// Renderer handle once uploaded.
 	pub uploaded:         Option<gfx::ImageId>,
 	/// Pixel size.
@@ -464,10 +470,10 @@ pub struct ImageEntry {
 	pub format:           gfx::ImageFormat,
 	pub(crate) mipmapped: bool,
 	/// Regions [`Document::update_image`] rewrote since the last
-	/// [`Document::prepare_images`].
+	/// [`Document::prepare_scene`].
 	pub(crate) patches:   Patches,
 	/// An engine's buffer awaiting import (taken by
-	/// [`Document::prepare_images`]); dropping it hands the buffer back.
+	/// [`Document::prepare_scene`]); dropping it hands the buffer back.
 	#[cfg(target_os = "macos")]
 	pub(crate) external:  Option<gfx::ExternalImage>,
 	/// Reverse link for cache eviction. Imported buffers have no pixel owner.
@@ -475,7 +481,7 @@ pub struct ImageEntry {
 }
 
 /// Rewritten regions of an uploaded image awaiting
-/// [`Document::prepare_images`]: each region's rows packed into one arena
+/// [`Document::prepare_scene`]: each region's rows packed into one arena
 /// that is reused frame after frame.
 #[derive(Default)]
 pub struct Patches {
@@ -2592,7 +2598,7 @@ impl Document {
 		}
 	}
 
-	/// Registers pixels for upload on the next [`Self::prepare_images`].
+	/// Registers pixels for upload on the next [`Self::prepare_scene`].
 	/// Each image lasts until replaced, released early or `node` is removed.
 	/// A removed node gets an inert key and retains no pixels.
 	pub fn add_image_for(&mut self, node: NodeId, data: gfx::ImageData) -> ImageKey {
@@ -2644,6 +2650,10 @@ impl Document {
 		let (size, format) = ([data.width, data.height], data.format);
 		self.images.insert(key, ImageEntry {
 			pending: Some(data),
+			#[cfg(native)]
+			room: None,
+			#[cfg(native)]
+			late: false,
 			uploaded: None,
 			size,
 			format,
@@ -2664,6 +2674,8 @@ impl Document {
 		self.next_image += 1;
 		self.images.insert(key, ImageEntry {
 			pending:   None,
+			room:      None,
+			late:      false,
 			uploaded:  None,
 			size:      image.size(),
 			format:    gfx::ImageFormat::Rgba8Premul,
@@ -2679,7 +2691,7 @@ impl Document {
 	/// `region.width` pixels in the image's format (4 bytes of premultiplied
 	/// RGBA, or 1 of A8 coverage), `stride` bytes apart. The rows are copied
 	/// now: into the pixels awaiting upload while the image has none on the
-	/// GPU yet, else for the next [`Document::prepare_images`] to write into
+	/// GPU yet, else for the next [`Document::prepare_scene`] to write into
 	/// its texture. The next frame paints, without restyle or layout, and
 	/// redraws wherever the image shows.
 	///

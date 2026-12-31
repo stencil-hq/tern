@@ -3,10 +3,10 @@
 
 use stencil_color::{
 	Rgba8,
-	sampling::{next_mip_rows, next_mip_size, taps},
+	sampling::{mip_count, next_mip_rows, next_mip_size, taps},
 };
 
-use crate::gpu::{Device, Texture, TextureWrite};
+use crate::gpu::{Device, Format, Texture, TextureDesc, TextureWrite, Uses};
 
 /// Encodes the sampling mode used by the primitive/composite shaders.
 pub const fn shader_sampling(sampling: crate::Sampling) -> f32 {
@@ -21,6 +21,42 @@ pub const fn shader_sampling(sampling: crate::Sampling) -> f32 {
 pub enum Mipmaps {
 	None,
 	Immutable,
+}
+
+/// The texture an image is uploaded into. A freed image lends its own to one
+/// of the same layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageLayout {
+	/// Texels of mip 0.
+	pub size:   [u32; 2],
+	pub format: Format,
+	pub mips:   u32,
+}
+
+impl ImageLayout {
+	/// The layout of a `size` image, cropped to `max` texels a side.
+	pub fn new(size: [u32; 2], format: ImageFormat, mipmaps: Mipmaps, max: u32) -> Self {
+		let size = size.map(|side| side.clamp(1, max));
+		Self {
+			size,
+			format: match format {
+				ImageFormat::Rgba8Premul => Format::Rgba8,
+				ImageFormat::A8 => Format::R8,
+			},
+			mips: match mipmaps {
+				Mipmaps::None => 1,
+				Mipmaps::Immutable => mip_count(size),
+			},
+		}
+	}
+
+	/// What to ask the device for.
+	pub fn desc(&self) -> TextureDesc<'static> {
+		TextureDesc {
+			mips: self.mips,
+			..TextureDesc::new("stencil image", self.format, self.size, Uses::SAMPLED | Uses::COPY_DST)
+		}
+	}
 }
 
 /// Minimum output pixels of a mip level before fanning row bands across cores.

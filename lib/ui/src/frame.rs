@@ -1,10 +1,29 @@
 //! The per-frame pipeline and the renderer bridge.
 
 use std::rc::Rc;
+#[cfg(native)]
+use std::time::Duration;
 
 use web_time::Instant;
 
 use crate::{Document, NodeId, anim, css, gfx, input, layout, paint, style, text};
+
+/// Longest a window's paint waits for the textures of its new images. Making
+/// them rarely takes a millisecond, so an image shows in the first frame that
+/// has it unless the driver is stuck.
+#[cfg(native)]
+const IMAGE_WAIT: Duration = Duration::from_millis(50);
+
+/// Which images a paint holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Images {
+	/// All of them, however long the driver takes to make their textures.
+	All,
+	/// Those whose textures are made within [`IMAGE_WAIT`]. The document wakes
+	/// to paint each other one once its texture is.
+	#[cfg(native)]
+	Ready,
+}
 
 /// Retired uploads leave the renderer before the next scene uses them.
 fn keep_image(entry: &mut crate::tree::ImageEntry, renderer: &mut gfx::Renderer) -> bool {
@@ -33,7 +52,7 @@ fn an_occluded_window_can_retire_its_last_image_without_uploading_the_next() {
 	};
 	let old = doc.add_image_for(doc.body(), pixel());
 	let late = doc.add_image_for(doc.body(), pixel());
-	doc.prepare_images(&mut renderer, &gpu);
+	doc.prepare_images(&mut renderer, &gpu, Images::All);
 	doc.set_occluded(true);
 	doc.remove_image(old);
 	doc.release_removed_images(&mut renderer);
@@ -52,10 +71,10 @@ fn an_occluded_window_can_retire_its_last_image_without_uploading_the_next() {
 	assert!(doc.images[&next].uploaded.is_none());
 
 	doc.set_occluded(false);
-	doc.prepare_images(&mut renderer, &gpu);
+	doc.prepare_images(&mut renderer, &gpu, Images::All);
 	doc.remove_image(next);
 	assert!(doc.has_removed_images());
-	doc.prepare_images(&mut renderer, &gpu);
+	doc.prepare_images(&mut renderer, &gpu, Images::All);
 	assert!(!doc.has_removed_images());
 }
 
@@ -935,20 +954,30 @@ impl Document {
 	/// [`Self::scene`] without the staging submission: for a caller that
 	/// draws the scene next.
 	fn build_scene(&mut self, gpu: &gfx::Gpu, renderer: &mut gfx::Renderer) {
-		self.prepare_scene(gpu, renderer);
+		self.paint_scene(gpu, renderer, Images::All);
 		#[cfg(native)]
 		self.render_pictures(gpu, renderer);
 	}
 
 	/// Builds the screen scene as in [`Self::scene`], leaving queued picture
-	/// exports to the window after it presents.
+	/// exports to the window after it presents, and an image whose texture the
+	/// driver takes long to make to a later frame, which it wakes the document
+	/// for ([`Self::set_work_wake`]).
 	pub fn prepare_scene(&mut self, gpu: &gfx::Gpu, renderer: &mut gfx::Renderer) {
+		#[cfg(native)]
+		let images = Images::Ready;
+		#[cfg(not(native))]
+		let images = Images::All;
+		self.paint_scene(gpu, renderer, images);
+	}
+
+	fn paint_scene(&mut self, gpu: &gfx::Gpu, renderer: &mut gfx::Renderer, images: Images) {
 		// A shot can follow a worker result or host write between frames.
 		// Publish those changes without resampling time or firing timers.
 		if self.needs_flush() {
 			self.flush_layout();
 		}
-		self.prepare_images(renderer, gpu);
+		self.prepare_images(renderer, gpu, images);
 		// A frame that only pushed value slots keeps the scene as it was:
 		// what appends to it must not run twice.
 		if paint::build(self, gpu, renderer) {
@@ -975,25 +1004,20 @@ impl Document {
 		}
 	}
 
-	/// Uploads newly registered images (imports an engine's buffers, on
-	/// macOS), writes the regions [`Self::update_image`] rewrote into
-	/// uploaded ones and releases removed ones.
-	pub fn prepare_images(&mut self, renderer: &mut gfx::Renderer, gpu: &gfx::Gpu) {
+	/// Releases removed images, writes the regions [`Self::update_image`]
+	/// rewrote into uploaded ones and uploads newly registered ones (imports
+	/// an engine's buffers, on macOS).
+	fn prepare_images(&mut self, renderer: &mut gfx::Renderer, gpu: &gfx::Gpu, images: Images) {
 		#[cfg(target_os = "macos")]
 		{
 			self.removed_images = false;
 		}
+		let mut pending = false;
 		self.images.retain(|_, entry| {
 			if !keep_image(entry, renderer) {
 				return false;
 			}
-			if let Some(data) = entry.pending.take() {
-				entry.uploaded = Some(if entry.mipmapped {
-					renderer.upload_mipmapped_image(gpu, &data)
-				} else {
-					renderer.upload_image(gpu, &data)
-				});
-			}
+			pending |= entry.pending.is_some();
 			#[cfg(target_os = "macos")]
 			if let Some(image) = entry.external.take() {
 				entry.uploaded = Some(renderer.import_image(gpu, image));
@@ -1005,6 +1029,92 @@ impl Document {
 			}
 			true
 		});
+		// After every removal: a removed image lends its texture to a new one.
+		if pending {
+			self.upload_images(renderer, gpu, images);
+		}
+	}
+
+	/// Uploads the pending `images`.
+	fn upload_images(&mut self, renderer: &mut gfx::Renderer, gpu: &gfx::Gpu, images: Images) {
+		#[cfg(native)]
+		if images == Images::Ready {
+			self.reserve_images(renderer, gpu);
+		}
+		#[cfg(not(native))]
+		let Images::All = images;
+		#[cfg(native)]
+		let mut landed = false;
+		for entry in self.images.values_mut() {
+			#[cfg(native)]
+			if images == Images::Ready && entry.room.as_ref().is_some_and(|room| !room.ready()) {
+				continue;
+			}
+			let Some(data) = entry.pending.take() else {
+				continue;
+			};
+			#[cfg(native)]
+			if let Some(room) = entry.room.take() {
+				entry.uploaded = Some(renderer.upload_image_into(gpu, room, &data));
+				landed |= std::mem::take(&mut entry.late);
+				continue;
+			}
+			entry.uploaded = Some(if entry.mipmapped {
+				renderer.upload_mipmapped_image(gpu, &data)
+			} else {
+				renderer.upload_image(gpu, &data)
+			});
+		}
+		#[cfg(native)]
+		if landed {
+			paint::stale_recordings(self);
+		}
+	}
+
+	/// Finds room for the pending images and waits [`IMAGE_WAIT`] at most for
+	/// it. Marks those without it by then late, to be woken for.
+	#[cfg(native)]
+	fn reserve_images(&mut self, renderer: &mut gfx::Renderer, gpu: &gfx::Gpu) {
+		let mut deadline = Instant::now() + IMAGE_WAIT;
+		for entry in self.images.values_mut() {
+			if let Some(data) = &entry.pending {
+				let room = entry.room.get_or_insert_with(|| {
+					if entry.mipmapped {
+						renderer.reserve_mipmapped_image(gpu, data)
+					} else {
+						renderer.reserve_image(gpu, data)
+					}
+				});
+				if entry.late && !room.ready() {
+					// The driver is still stuck: this frame does not wait again.
+					deadline = Instant::now();
+				}
+			}
+		}
+		let mut late = Vec::new();
+		let wake = self.work_wake();
+		for (&key, entry) in &mut self.images {
+			if let Some(room) = &entry.room
+				&& !entry.late
+				&& !room.ready_by(deadline)
+			{
+				room.wake_when_ready(wake.clone());
+				entry.late = true;
+				late.push(key);
+			}
+		}
+		for key in late {
+			self.after_work(move |doc| {
+				// Without a room it was uploaded or removed meanwhile.
+				let room = doc.images.get(&key).and_then(|entry| entry.room.as_ref());
+				let Some(room) = room else {
+					return true;
+				};
+				let ready = room.ready();
+				doc.paint.dirty |= ready;
+				ready
+			});
+		}
 	}
 
 	/// [`Self::scene`] together with the document's fonts, the glyph source

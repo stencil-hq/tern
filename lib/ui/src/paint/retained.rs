@@ -175,6 +175,18 @@ impl Cache {
 		}
 	}
 
+	/// Marks every recording stale.
+	#[cfg(native)]
+	pub(crate) fn stale_all(&mut self) {
+		for entry in self
+			.nodes
+			.values_mut()
+			.flat_map(|entries| entries.values_mut())
+		{
+			entry.stale = true;
+		}
+	}
+
 	/// Marks stale the recordings whose sampled images changed; returns
 	/// their nodes.
 	pub(crate) fn stale_images(&mut self, renderer: &gfx::Renderer) -> SmallVec<[NodeId; 4]> {

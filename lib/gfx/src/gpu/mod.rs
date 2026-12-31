@@ -216,6 +216,8 @@ impl<B: Backend> Adapter<B> {
 			info: self.info().clone(),
 			faults,
 			layouts: Arc::new(Layouts { next: AtomicU32::new(1), shapes: Mutex::default() }),
+			#[cfg(all(native, any(test, feature = "testing")))]
+			gate: Mutex::default(),
 		});
 		Ok(Device(core))
 	}
@@ -272,6 +274,9 @@ struct Core<B: Backend> {
 	info:    AdapterInfo,
 	faults:  Arc<Faults>,
 	layouts: Arc<Layouts>,
+	/// [`Device::hold_next_texture`]'s gate.
+	#[cfg(all(native, any(test, feature = "testing")))]
+	gate:    Mutex<Option<flume::Receiver<()>>>,
 }
 
 /// Layout and binding compatibility numbers belong to the logical device,
@@ -403,6 +408,8 @@ impl<B: Backend> Device<B> {
 				info: self.0.info.clone(),
 				faults: Arc::clone(&self.0.faults),
 				layouts: Arc::clone(&self.0.layouts),
+				#[cfg(any(test, feature = "testing"))]
+				gate: Mutex::default(),
 			}));
 		}
 		self.clone()
@@ -431,10 +438,27 @@ impl<B: Backend> Device<B> {
 		made.map_err(|error| self.0.faults.raise(error)).ok()
 	}
 
+	/// Has the driver sit in the call that makes the next texture until the
+	/// returned sender drops.
+	#[cfg(all(native, any(test, feature = "testing")))]
+	#[must_use]
+	pub fn hold_next_texture(&self) -> flume::Sender<()> {
+		let (open, gate) = flume::bounded(0);
+		*self.0.gate.lock() = Some(gate);
+		open
+	}
+
 	/// A texture of undefined contents; void when the GPU has no room for it
 	/// or `desc` asks for more than the device makes.
 	#[must_use]
 	pub fn texture(&self, desc: &TextureDesc<'_>) -> Texture<B> {
+		#[cfg(all(native, any(test, feature = "testing")))]
+		{
+			let gate = self.0.gate.lock().take();
+			if let Some(gate) = gate {
+				let _ = gate.recv();
+			}
+		}
 		let [width, height] = desc.size;
 		let max = self.0.caps.max_texture_size;
 		let layers = desc.layers.unwrap_or(1);

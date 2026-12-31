@@ -1366,6 +1366,28 @@ fn stale_up(
 	}
 }
 
+/// Marks every recording stale, for a change no recording tells it depends
+/// on: painters drew without an image that has since landed.
+#[cfg(native)]
+pub(crate) fn stale_recordings(doc: &mut Document) {
+	doc.paint.caches.retained.stale_all();
+	stale_all(doc.paint.fragments.get_mut(), doc.paint.lists.get_mut());
+	doc.paint.dirty = true;
+}
+
+/// Marks every one of `fragments` and `lists` stale.
+fn stale_all(
+	fragments: &mut HashMap<NodeId, Fragmented>,
+	lists: &mut HashMap<NodeId, emit::Listed>,
+) {
+	for state in fragments.values_mut() {
+		state.stale = true;
+	}
+	for list in lists.values_mut() {
+		list.stale = true;
+	}
+}
+
 /// Marks the recordings showing `node` stale ([`stale_up`] from `node`
 /// itself): something it paints changed without a repaint.
 fn stale_fragments(doc: &Document, node: NodeId) {
@@ -1697,12 +1719,7 @@ fn shifted_fragments(doc: &Document, plan: &mut order::Plan) {
 		}
 	}
 	if !kept {
-		for state in fragments.values_mut() {
-			state.stale = true;
-		}
-		for list in lists.values_mut() {
-			list.stale = true;
-		}
+		stale_all(&mut fragments, &mut lists);
 	}
 }
 
@@ -2766,6 +2783,8 @@ pub(crate) fn build(doc: &mut Document, gpu: &gfx::Gpu, renderer: &mut gfx::Rend
 
 #[cfg(test)]
 mod tests {
+	use std::time::Duration;
+
 	use crate::{ComputedStyle, Document, NodeId, Retention, Tag, css::Property, gfx};
 
 	/// Renders the scene `doc` built last.
@@ -2940,22 +2959,125 @@ mod tests {
 		assert_eq!(references(&doc), 1);
 	}
 
-	#[test]
-	fn recording_keeps_clean_runs_and_layers_when_another_row_changes() {
-		struct Image(super::ImageKey);
-		impl crate::Painted for Image {
-			fn paint(&mut self, cx: &mut crate::PaintCx<'_>) {
-				if let Some(image) = cx.image(self.0) {
-					cx.scene.image(
-						cx.content.raw(),
-						gfx::Radii::ZERO,
-						image,
-						1.0,
-						gfx::Sampling::Linear,
-					);
-				}
+	/// Draws a registered image over its content box.
+	struct Image(super::ImageKey);
+
+	impl crate::Painted for Image {
+		fn paint(&mut self, cx: &mut crate::PaintCx<'_>) {
+			if let Some(image) = cx.image(self.0) {
+				cx.scene
+					.image(cx.content.raw(), gfx::Radii::ZERO, image, 1.0, gfx::Sampling::Linear);
 			}
 		}
+	}
+
+	/// A kept pane whose row draws an image not uploaded yet, brought up to
+	/// date but not painted.
+	fn pane_with_image() -> (Document, NodeId, super::ImageKey) {
+		let mut doc = Document::new();
+		let [pane, row, _] = fragment_page(&mut doc);
+		doc.set_retention(pane, Retention::FRAGMENT);
+		let image = doc.add_image_for(row, gfx::ImageData {
+			width:  1,
+			height: 1,
+			format: gfx::ImageFormat::Rgba8Premul,
+			bytes:  vec![0, 0, 0, 255],
+		});
+		doc.set_painted(row, Image(image));
+		doc.update(0.0);
+		(doc, pane, image)
+	}
+
+	/// The images `node`'s newest recording samples.
+	fn sampled(doc: &Document, node: NodeId) -> Vec<gfx::ImageId> {
+		let fragment = doc.fragment(node).expect("it recorded");
+		fragment.scene.own_image_dependencies().collect()
+	}
+
+	/// A window paints without an image whose texture the driver takes long
+	/// to make, asks for no frames meanwhile, and shows the image, in a
+	/// recording kept without it too, once woken for it.
+	#[test]
+	fn a_window_paints_while_the_driver_makes_an_images_texture() {
+		const PATIENCE: Duration = Duration::from_secs(10);
+		let Ok(gpu) = gfx::Gpu::new() else {
+			return;
+		};
+		let (holding, held) = flume::bounded(1);
+		let (painted, paints) = flume::bounded(1);
+		std::thread::scope(|scope| {
+			stencil_thread::Builder::new("window", stencil_thread::Qos::Interactive)
+				.spawn_scoped(scope, || {
+					let mut renderer = gfx::Renderer::new(&gpu);
+					let (mut doc, pane, image) = pane_with_image();
+					let (wake, woken) = flume::bounded(1);
+					doc.set_work_wake(stencil_thread::Wake::Channel(wake));
+					holding.send(gpu.device.hold_next_texture()).unwrap();
+					doc.prepare_scene(&gpu, &mut renderer);
+					assert_eq!(sampled(&doc, pane), []);
+					assert!(!doc.needs_paint(), "it waits to be woken");
+					painted.send(()).unwrap();
+					while !doc.needs_paint() {
+						woken
+							.recv_timeout(PATIENCE)
+							.expect("woken for the image's texture");
+						doc.update(16.0);
+						doc.run_callbacks();
+					}
+					doc.prepare_scene(&gpu, &mut renderer);
+					let id = doc.images[&image].uploaded.expect("the image is uploaded");
+					assert_eq!(sampled(&doc, pane), [id], "the pane records again with it");
+				})
+				.unwrap();
+			let driver = held.recv().unwrap();
+			let drew = paints.recv_timeout(PATIENCE);
+			drop(driver);
+			assert!(drew.is_ok(), "the window waited for the driver");
+		});
+	}
+
+	/// A capture holds every image: it waits for one a window's paint left
+	/// for later. One removed meanwhile leaves nothing behind.
+	#[test]
+	fn a_capture_waits_for_the_images_a_window_left_for_later() {
+		let Ok(gpu) = gfx::Gpu::new() else {
+			return;
+		};
+		for removed in [false, true] {
+			let mut renderer = gfx::Renderer::new(&gpu);
+			let (mut doc, pane, image) = pane_with_image();
+			let driver = gpu.device.hold_next_texture();
+			let left = std::thread::scope(|scope| {
+				let (painted, paints) = flume::bounded::<()>(0);
+				stencil_thread::Builder::new("driver", stencil_thread::Qos::User)
+					.spawn_scoped(scope, move || {
+						let _ = paints.recv_timeout(Duration::from_secs(10));
+						drop(driver);
+					})
+					.unwrap();
+				doc.prepare_scene(&gpu, &mut renderer);
+				let left = doc.images[&image].uploaded.is_none();
+				if removed {
+					doc.remove_image(image);
+				}
+				drop(painted);
+				doc.scene(&gpu, &mut renderer);
+				left
+			});
+			assert!(left, "the window's paint left it");
+			let shown: Vec<_> = doc
+				.images
+				.get(&image)
+				.and_then(|entry| entry.uploaded)
+				.into_iter()
+				.collect();
+			assert_eq!(shown.is_empty(), removed);
+			assert_eq!(sampled(&doc, pane), shown);
+		}
+	}
+
+	#[test]
+	fn recording_keeps_clean_runs_and_layers_when_another_row_changes() {
 		let Ok(gpu) = gfx::Gpu::new() else {
 			return;
 		};
