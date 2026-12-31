@@ -21980,6 +21980,42 @@ fn prefs_theme_previews_keep_the_scrolled_menu_and_an_in_flight_click() {
 }
 
 #[test]
+fn prefs_menu_previews_clear_all_options_with_the_previous_value() {
+	let mut pane = Pane::new();
+	pane.main(&[json!({"id": "pf", "k": "prefs", "p": {
+		"title": "Settings", "page": "a", "pages": [{"id": "a", "label": "Appearance"}],
+		"editing": {"row": "level", "option": "off"},
+		"sections": [{"id": "s", "page": "a", "rows": [{
+			"id": "level", "label": "Level",
+			"control": {"k": "choice", "value": "off", "style": "menu", "options": [
+				{"value": "off"}, {"value": "off"}, {"value": "low"}, {"value": "high"}
+			]},
+		}]}],
+	}})]);
+	pane.now += 500.0;
+	pane.sync();
+	let items = all(&pane, ".pf-menu .mi");
+	let highlighted = |pane: &Pane| all(pane, ".pf-menu .mi.sel");
+	assert_eq!(highlighted(&pane), items[..2]);
+	for (value, index) in [("low", 2), ("high", 3)] {
+		pane.frame(json!([["set", "pf", {"editing": {"row": "level", "option": value}}]]));
+		pane.sync();
+		assert_eq!(highlighted(&pane), [items[index]]);
+	}
+
+	// A stale highlight on low would suppress its next hover event.
+	let low = pane.middle(items[2]);
+	pane.move_to(low);
+	assert_eq!(pane.events(), [
+		json!({"ev": "select", "sf": "s1", "id": "pf", "item": "level=low"})
+	]);
+	assert_eq!(highlighted(&pane), [items[2]]);
+	let off = pane.middle(items[1]);
+	pane.move_to(off);
+	assert_eq!(highlighted(&pane), items[..2]);
+}
+
+#[test]
 fn prefs_switch_rows_mark_the_query_as_it_is_typed() {
 	let sections = |on: bool| {
 		json!([{"id": "s", "page": "a", "rows": [{
