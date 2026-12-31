@@ -1,0 +1,130 @@
+# Tern's .rpm and .deb packages, which package-tern-linux.sh builds with nFPM
+# (https://nfpm.goreleaser.com/docs/configuration). Paths are relative to the
+# repository; $TERN_PACKAGE is the unpacked tarball's tern/ folder.
+name: tern
+arch: ${TERN_ARCH}
+version: ${TERN_VERSION}
+release: 1
+section: utils
+maintainer: Stencil Labs, Inc. <https://github.com/stencil-hq/tern>
+vendor: Stencil Labs, Inc.
+homepage: https://github.com/stencil-hq/tern
+license: MIT
+description: |-
+  Terminal for shells and coding agents
+  Tern is a GPU-rendered terminal with tabs, panes, built-in blocks and
+  sessions that outlive their window, on this computer or a remote host.
+
+# No maintainer scripts: the distributions' own triggers refresh the desktop
+# and icon caches.
+contents:
+  - src: ${TERN_PACKAGE}/tern
+    dst: /usr/bin/tern
+    expand: true
+    file_info:
+      mode: 0755
+  - src: ${TERN_PACKAGE}/LICENSE
+    dst: /usr/share/doc/tern/LICENSE
+    type: license
+    expand: true
+    file_info:
+      mode: 0644
+  - src: ${TERN_PACKAGE}/THIRD-PARTY-NOTICES.txt
+    dst: /usr/share/doc/tern/THIRD-PARTY-NOTICES.txt
+    type: license
+    expand: true
+    file_info:
+      mode: 0644
+  # What `tern register` writes for one user, checked in
+  # (`just tern-desktop-entries`); app/tern/tests/desktop_entries.rs compares them.
+  - src: app/tern/assets/linux/applications/so.stencil.tern.desktop
+    dst: /usr/share/applications/so.stencil.tern.desktop
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/linux/applications/so.stencil.tern.open.desktop
+    dst: /usr/share/applications/so.stencil.tern.open.desktop
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/linux/applications/so.stencil.tern.url.desktop
+    dst: /usr/share/applications/so.stencil.tern.url.desktop
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/linux/xfce4/helpers/so.stencil.tern.desktop
+    dst: /usr/share/xfce4/helpers/so.stencil.tern.desktop
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/icon/png/tern-16.png
+    dst: /usr/share/icons/hicolor/16x16/apps/so.stencil.tern.png
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/icon/png/tern-32.png
+    dst: /usr/share/icons/hicolor/32x32/apps/so.stencil.tern.png
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/icon/png/tern-48.png
+    dst: /usr/share/icons/hicolor/48x48/apps/so.stencil.tern.png
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/icon/png/tern-64.png
+    dst: /usr/share/icons/hicolor/64x64/apps/so.stencil.tern.png
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/icon/png/tern-128.png
+    dst: /usr/share/icons/hicolor/128x128/apps/so.stencil.tern.png
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/icon/png/tern-256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/so.stencil.tern.png
+    file_info:
+      mode: 0644
+  - src: app/tern/assets/icon/png/tern-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/so.stencil.tern.png
+    file_info:
+      mode: 0644
+
+# Required: what the executable links, at the versions of AlmaLinux 8, which
+# package-tern.sh builds against. Recommended (installed by default, but a
+# server that only runs `tern remote serve` can leave them out): what a window
+# loads at run time: Wayland and X11, Vulkan and OpenGL, sound. Suggested: the
+# web engines browser blocks can use.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.28)
+      - libgcc-s1 | libgcc1
+      - libstdc++6 (>= 5)
+    recommends:
+      - libegl1
+      - libgles2
+      - libpulse0
+      - libvulkan1
+      - libwayland-client0
+      - libwayland-egl1
+      - libxcb1
+      - libxkbcommon-x11-0
+      - libxkbcommon0
+      - xdg-utils
+    suggests:
+      - libwebkit2gtk-4.1-0
+      - libwpebackend-fdo-1.0-1
+      - libwpewebkit-2.0-1
+  # Libraries by soname, as rpmbuild names them: the same on every
+  # RPM distribution, whatever it calls the packages.
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_2.28)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libstdc++.so.6(GLIBCXX_3.4.20)(64bit)
+    recommends:
+      - libEGL.so.1()(64bit)
+      - libGLESv2.so.2()(64bit)
+      - libpulse-simple.so.0()(64bit)
+      - libvulkan.so.1()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-egl.so.1()(64bit)
+      - libxcb.so.1()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - xdg-utils
+    suggests:
+      - webkit2gtk4.1

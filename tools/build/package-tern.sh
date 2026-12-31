@@ -63,6 +63,7 @@
 #            Fedora wpewebkit wpebackend-fdo), else WebKitGTK 4.1
 #            (libwebkit2gtk-4.1-0, webkit2gtk-4.1, Nix webkitgtk_4_1);
 #            Tern-VERSION-TARGET-symbols.tar.gz: tern/tern.debug
+#            (the glibc builds' .rpm and .deb are package-tern-linux.sh's)
 #   Windows  Tern-VERSION-TARGET.zip: tern/tern.exe (GUI subsystem: no
 #            console window), tern/tern.com (tern-console, the
 #            console launcher a typed `tern` runs), tern/conpty.dll and

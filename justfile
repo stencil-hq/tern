@@ -540,6 +540,26 @@ tern-bundle:
         --icns app/tern/assets/icon/tern.icns --version @VERSION@ --out "$out"
     find "$out" -type d \( -name MacOS -o -name Resources \) -prune -exec rm -r {} +
 
+# Rewrite the desktop entries the .rpm and .deb install (app/tern/assets/linux), after a change to
+# what `tern register` writes on Linux.
+[group('tern')]
+[linux]
+tern-desktop-entries:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -p tern --bin tern --locked
+    exe=$(realpath "${CARGO_TARGET_DIR:-target}/debug/tern")
+    home=$(mktemp -d)
+    trap 'rm -rf "$home"' EXIT
+    # No desktop's tools or defaults: only what Tern writes itself.
+    env -i HOME="$home" XDG_DATA_HOME="$home/data" XDG_CONFIG_HOME="$home/config" XDG_DATA_DIRS="$home" \
+        XDG_CONFIG_DIRS="$home" PATH=/nonexistent LC_ALL=C "$exe" register
+    out=app/tern/assets/linux
+    rm -rf "$out"
+    mkdir -p "$out"
+    cp -R "$home/data/applications" "$home/data/xfce4" "$out/"
+    find "$out" -type f -exec sed -i "s|$exe|/usr/bin/tern|g" {} +
+
 # ---------------------------------------------------------------------------
 # UI bench
 # ---------------------------------------------------------------------------

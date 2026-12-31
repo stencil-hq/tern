@@ -61,8 +61,35 @@ iPhone, iPad and Android are also on
 - **Linux:** unpack the archive for your machine and run `tern/tern`. The
   build page lists each file's SHA-256 if you want to compare it with
   `sha256sum`.
+  For Fedora, RHEL, Debian and Ubuntu there are also
+  [packages](#linux-packages).
 - **Phones and tablets:** see [Tern on iPhone, iPad and
   Android](../guides/mobile.md).
+
+### Linux packages
+
+Each [GitHub release](https://github.com/stencil-hq/tern/releases) has an
+`.rpm` and a `.deb` for x86-64 (`x86_64`) and ARM64 (`arm64`), for
+distributions with glibc 2.28 or newer: Fedora, RHEL 8 and its relatives,
+Debian and Ubuntu. Download the one for your machine and install it with your
+package manager, which adds what Tern needs, the `tern` command and Tern's app
+menu entry:
+
+```sh
+sudo dnf install ./Tern-<version>-linux-x86_64.rpm   # Fedora, RHEL
+sudo apt install ./Tern-<version>-linux-x86_64.deb   # Debian, Ubuntu
+```
+
+- **Upgrade:** a packaged Tern doesn't update itself, and there is no DNF or
+  APT repository yet. Install the newer release's package the same way, then
+  restart Tern.
+- **Remove:** `sudo dnf remove tern` or `sudo apt remove tern`. Your settings
+  and sessions stay.
+- **Check the download:** `sha256sum --check --ignore-missing SHA256SUMS.txt`,
+  with `SHA256SUMS.txt` from the same release. The packages carry no OpenPGP
+  signature, so `rpm -i` refuses them on Fedora 45 and newer; use `dnf`.
+- **Switching from the install script:** run it with `--uninstall` first, or
+  its `tern` command and app menu entry stay in front of the package's.
 
 ## First launch
 
@@ -101,5 +128,8 @@ Tern keeps the version an update replaced. If the new one misbehaves,
 previous version** in the palette) reinstalls it and restarts Tern. Tern
 then skips the version you left, even when you check for updates, and
 installs the next newer one as usual.
+
+A Tern from an [`.rpm` or `.deb`](#linux-packages) leaves all of this to your
+package manager.
 
 **What's new: release notes** shows what changed.

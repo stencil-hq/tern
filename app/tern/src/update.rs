@@ -701,12 +701,19 @@ fn is_notice(path: &str) -> bool {
 
 impl Install {
 	/// Where the running executable is installed; the reason when it
-	/// cannot update itself (on macOS not in an app bundle, or its folder is
-	/// read-only).
+	/// cannot update itself (a package manager's, on macOS not in an app
+	/// bundle, or its folder is read-only).
 	///
 	/// # Errors
 	/// The message to show.
 	pub fn locate(exe: &Path) -> Result<Self, String> {
+		// Before the probe: root may write to a package's folder too.
+		#[cfg(any(target_os = "macos", target_os = "linux"))]
+		if fs::canonicalize(exe).is_ok_and(|exe| crate::firstrun::packaged(&exe)) {
+			return Err(
+				stencil_i18n::tr!("core.update.a_package_manager_installed_this_tern").into_owned(),
+			);
+		}
 		let install = Self::of(exe)?;
 		install.probe()?;
 		Ok(install)
@@ -1043,21 +1050,25 @@ fn staged_bundle(root: &Path) -> Result<PathBuf, String> {
 		.ok_or_else(|| stencil_i18n::tr!("core.update.the_update_holds_no_app_bundle").into_owned())
 }
 
-/// The process's installation, found once (on Linux the executable's path
-/// changes once an install renamed it aside: [`locate`] runs at launch).
-static INSTALLATION: LazyLock<Result<Install, String>> = LazyLock::new(|| {
-	let exe = std::env::current_exe().map_err(|e| {
+/// The executable this process started from, found once: on Linux its path
+/// changes once an install renamed it aside or a package manager replaced it
+/// ([`locate`] runs at launch).
+static EXE: LazyLock<Result<PathBuf, String>> = LazyLock::new(|| {
+	std::env::current_exe().map_err(|e| {
 		stencil_i18n::tr!("core.update.tern_can_t_find_itself_e", e = stencil_i18n::Arg::display(&e))
-	})?;
-	installation(&exe)
+	})
 });
+
+/// The process's installation, found once, from [`EXE`].
+static INSTALLATION: LazyLock<Result<Install, String>> =
+	LazyLock::new(|| installation(EXE.as_ref().map_err(Clone::clone)?));
 
 /// The installation the executable `exe` runs from, when this build updates
 /// itself: a build.stencil.so package in a folder this process may write.
 ///
 /// # Errors
-/// The message to show: a development build, not a package, or a
-/// read-only folder.
+/// The message to show: a development build, not a package, a package
+/// manager's, or a read-only folder.
 pub fn installation(exe: &Path) -> Result<Install, String> {
 	if crate::commit().is_none() {
 		return Err(
@@ -2615,12 +2626,7 @@ pub fn relaunch(why: Relaunch, windows: &[String], place: &Place) -> Result<(), 
 	let exe = match (&*INSTALLATION, why) {
 		(Ok(install), _) => install.exe.clone(),
 		(Err(reason), Relaunch::Update) => return Err(reason.clone()),
-		(Err(_), Relaunch::Restart) => std::env::current_exe().map_err(|e| {
-			stencil_i18n::tr!(
-				"core.update.tern_can_t_find_itself_e",
-				e = stencil_i18n::Arg::display(&e)
-			)
-		})?,
+		(Err(_), Relaunch::Restart) => EXE.clone()?,
 	};
 	let mut command = Command::new(exe);
 	if why == Relaunch::Update {
@@ -4414,6 +4420,19 @@ pub(crate) mod tests {
 		assert!(replaced(Path::new("/Applications/.Tern.app.old-17/Contents/MacOS/tern")));
 		assert!(!replaced(Path::new("/opt/tern/tern")));
 		assert!(!replaced(Path::new("/home/me/.local/tern/tern")));
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn a_system_package_updates_through_its_package_manager() {
+		// Whoever runs the test, root included: the folder is never probed.
+		let program = Path::new("/usr/bin/env");
+		let refused = Install::locate(program).expect_err("the distribution's program");
+		assert!(refused.contains("package manager"), "{refused}");
+		let tmp = tempfile::tempdir().expect("tmp");
+		let link = tmp.path().join("tern");
+		std::os::unix::fs::symlink(program, &link).expect("link");
+		assert_eq!(Install::locate(&link), Err(refused), "a link to it is no copy of its own");
 	}
 
 	#[test]

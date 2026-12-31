@@ -39,7 +39,7 @@ curl -fsSL https://stencil.so/tern.sh | sh
 irm https://stencil.so/tern.ps1 | iex
 ```
 
-The installers ([`install.sh`](install.sh), [`install.ps1`](install.ps1)) check each download against the release's signed manifest, and Tern then keeps itself up to date. Installers and archives for every platform, phones included, are on [build.stencil.so/tern](https://build.stencil.so/tern); [Getting Started](https://docs.stencil.so/tern/guide/getting-started.html) covers installing and the first launch.
+The installers ([`install.sh`](install.sh), [`install.ps1`](install.ps1)) check each download against the release's signed manifest, and Tern then keeps itself up to date. Installers and archives for every platform, phones included, are on [build.stencil.so/tern](https://build.stencil.so/tern); [Getting Started](https://docs.stencil.so/tern/guide/getting-started.html) covers installing and the first launch. [GitHub releases](https://github.com/stencil-hq/tern/releases) also have `.rpm` and `.deb` packages for Linux, which leave updates to your package manager.
 
 | Platform | Builds |
 | --- | --- |

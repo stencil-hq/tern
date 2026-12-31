@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=X-XFCE-Helper
+Name=Tern
+X-XFCE-Category=TerminalEmulator
+X-XFCE-Commands='/usr/bin/tern';
+X-XFCE-CommandsWithParameter='/usr/bin/tern' -e "%s";
+Icon=so.stencil.tern
+NoDisplay=true

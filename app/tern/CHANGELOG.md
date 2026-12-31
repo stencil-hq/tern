@@ -15,6 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- **Linux packages**: each GitHub release has an `.rpm` and a `.deb` for x86-64 and ARM64, which leave updates to your package manager
 - **Your own STUN servers**: Settings › Hosts › Direct connections replaces the built-in ones with yours, or asks none
 
 ### Changed

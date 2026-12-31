@@ -30,10 +30,10 @@
 //! link of the omp Tern manages (`crate::managed`) on both, where a dead link
 //! is someone else's and stays.
 //!
-//! Neither macOS nor Linux integrates a Tern run from a package manager's
-//! store ([`in_store`]: Nix, Guix): its path changes with every version and
-//! its package installs the launchers, so what this one wrote would keep
-//! starting it after the next upgrade. On both the `desktop_integration`
+//! Neither macOS nor Linux integrates a Tern a package manager installed
+//! ([`packaged`]: Nix, Guix, and on Linux an `.rpm` or `.deb`): its package
+//! installs the launchers, and what this one wrote would hide them and
+//! outlive them. On both the `desktop_integration`
 //! setting (Settings › General › System) turns integration at launch off
 //! (`view::world` asks it); switching it off takes back the links and
 //! entries Tern made ([`Integration::Remove`]).
@@ -381,8 +381,8 @@ pub fn integrate(how: Integration) {
 	let Ok(exe) = std::env::current_exe().and_then(fs::canonicalize) else {
 		return;
 	};
-	if in_store(&exe) {
-		tracing::info!(path = %exe.display(), "desktop integration left to the package store");
+	if packaged(&exe) {
+		tracing::info!(path = %exe.display(), "desktop integration left to the package manager");
 		return;
 	}
 	if bundle_of(&exe).is_none_or(|bundle| origin(&bundle, &home, writable).is_some()) {
@@ -588,8 +588,8 @@ pub fn integrate(how: Integration) {
 	let Ok(exe) = std::env::current_exe().and_then(fs::canonicalize) else {
 		return;
 	};
-	if in_store(&exe) {
-		tracing::info!(path = %exe.display(), "desktop integration left to the package store");
+	if packaged(&exe) {
+		tracing::info!(path = %exe.display(), "desktop integration left to the package manager");
 		return;
 	}
 	worker(how, move || {
@@ -707,15 +707,18 @@ pub(crate) fn unlink(exe: &Path, at: &Path) -> io::Result<bool> {
 }
 
 /// Package managers' stores, whose paths change with every version of a
-/// package ([`in_store`]).
+/// package ([`packaged`]).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const STORES: [&str; 2] = ["/nix/store", "/gnu/store"];
 
-/// Whether `exe` (canonical) runs from a package manager's store
-/// ([`STORES`]).
+/// Whether a package manager owns `exe` (canonical), its launchers and its
+/// updates: it runs from a store ([`STORES`]) or, on Linux, from `/usr`
+/// outside `/usr/local`, which the Filesystem Hierarchy Standard leaves to the
+/// distribution's packages (Tern's own `.rpm` and `.deb` install there).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn in_store(exe: &Path) -> bool {
+pub(crate) fn packaged(exe: &Path) -> bool {
 	STORES.iter().any(|store| exe.starts_with(store))
+		|| (cfg!(target_os = "linux") && exe.starts_with("/usr") && !exe.starts_with("/usr/local"))
 }
 
 /// What to do with a command-line link to an executable.
@@ -963,14 +966,22 @@ mod tests {
 
 	#[cfg(unix)]
 	#[test]
-	fn package_stores_are_left_to_their_packages() {
-		assert!(in_store(Path::new("/nix/store/0abc-tern-0.4.2/bin/.tern-wrapped")));
-		assert!(in_store(Path::new(
+	fn packaged_terns_are_left_to_their_packages() {
+		assert!(packaged(Path::new("/nix/store/0abc-tern-0.4.2/bin/.tern-wrapped")));
+		assert!(packaged(Path::new(
 			"/nix/store/0abc-tern-0.4.2/Applications/Tern.app/Contents/MacOS/tern"
 		)));
-		assert!(in_store(Path::new("/gnu/store/0abc-tern-0.4.2/bin/tern")));
-		assert!(!in_store(Path::new("/home/me/opt/tern/tern")));
-		assert!(!in_store(Path::new("/nix/storefront/tern")), "a store, not a prefix of its name");
-		assert!(!in_store(Path::new("/Applications/Tern.app/Contents/MacOS/tern")));
+		assert!(packaged(Path::new("/gnu/store/0abc-tern-0.4.2/bin/tern")));
+		assert!(!packaged(Path::new("/home/me/opt/tern/tern")));
+		assert!(!packaged(Path::new("/nix/storefront/tern")), "a store, not a prefix of its name");
+		assert!(!packaged(Path::new("/Applications/Tern.app/Contents/MacOS/tern")));
+		assert_eq!(packaged(Path::new("/usr/bin/tern")), cfg!(target_os = "linux"));
+		assert_eq!(packaged(Path::new("/usr/lib/tern/tern")), cfg!(target_os = "linux"));
+		assert!(!packaged(Path::new("/usr/local/bin/tern")));
+		assert!(
+			!packaged(Path::new("/usr/local/lib/tern-remote/tern")),
+			"the system service's own copy updates itself"
+		);
+		assert!(!packaged(Path::new("/opt/tern/tern")));
 	}
 }
