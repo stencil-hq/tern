@@ -9679,6 +9679,9 @@ vi = "Thẻ này"
 zh-Hans = "当前标签页"
 zh-Hant = "目前分頁"
 
+[phone.actions.rename_pane]
+en = "Rename pane…"
+
 [phone.actions.rename]
 en = "Rename…"
 ar = "إعادة تسمية…"
@@ -13773,6 +13776,9 @@ ur = "{count, plural, one {# ٹیب} other {# ٹیب}}"
 vi = "{count, plural, other {# thẻ}}"
 zh-Hans = "{count, plural, other {# 个标签页}}"
 zh-Hant = "{count, plural, other {# 個分頁}}"
+
+[phone.panes.open_panes]
+en = "Open panes"
 
 [phone.nav.workspace]
 en = "Workspace"

@@ -811,6 +811,9 @@ fn last_component(word: &str) -> String {
 /// `Claude Code`); a shell or a bare path names the directory. A chat's
 /// title is a phrase, not a command line: it stays whole.
 pub fn tidy(pane: &Pane) -> String {
+	if let Some(name) = &pane.name {
+		return name.clone();
+	}
 	if (pane.shows_chat() || pane.omp_asleep())
 		&& let Some(title) = pane.title()
 	{

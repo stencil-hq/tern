@@ -31,6 +31,10 @@
 		--ph-bar-h: 56px;
 		--ph-bar-r: 28px;
 		--ph-bar-shadow: var(--pop-shadow);
+		/* the pane strip (phone_panes.rs): a thumb's row over part of the
+	   home indicator's room, as the strip's own padding (phone.css) */
+		--ph-pn-foot: max(4px, calc(var(--tn-home) * 0.5));
+		--ph-pn-h: calc(var(--tp-row) + 4px + var(--ph-pn-foot));
 		/* one bottom sheet everywhere, shaped by how far it rises: short of the
 	   top it floats, 8px in from the screen's sides and foot with 20px corners;
 	   at the top it runs edge to edge with 12px top corners. phone_sheet.rs
@@ -80,6 +84,16 @@
 			left: 0;
 			right: 0;
 			bottom: 0;
+		}
+		/* over the pane strip a pane has no home indicator to keep out of, nor
+	   the screen's corners to run concentric with */
+		#tn-ph-win.ph-panes #panel:not(.ph-typing) {
+			--tn-home: 0px;
+			--tn-home-clear: 0px;
+			--ph-island: 8px;
+			--ph-bar-inset: 8px;
+			--ph-bar-foot: 8px;
+			bottom: var(--ph-pn-h);
 		}
 		#panel > .tn-stage {
 			top: 0;
@@ -676,8 +690,12 @@
 	@media (max-height: 520px) {
 		:scope {
 			--ph-top: calc(44px + var(--tn-top, 0px));
-			.ph-sub {
+			.ph-sub,
+			#tn-ph-panes {
 				display: none;
+			}
+			#tn-ph-win.ph-panes #panel:not(.ph-typing) {
+				bottom: 0;
 			}
 		}
 	}

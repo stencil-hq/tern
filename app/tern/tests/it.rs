@@ -43,6 +43,7 @@ mod park_dodge;
 mod pdf_view;
 mod phone_composer;
 mod phone_confirm;
+mod phone_panes;
 mod phone_pull_mode;
 mod phone_restart;
 mod pip_touch;

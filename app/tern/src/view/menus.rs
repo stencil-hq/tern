@@ -145,6 +145,8 @@ fn opener(app: &Tern) -> Option<NodeId> {
 enum Renaming {
 	/// The tab with this stable id.
 	Tab(u64),
+	/// Pane `id`.
+	Pane(u64),
 	/// Session (space) `id`.
 	Session(u64),
 	/// A new website data profile for browser block `id`
@@ -1885,6 +1887,20 @@ fn rename_tab(app: &mut Tern, id: u64, anchor: NodeId) {
 	open_rename(app, &title, &current, &blank, anchor, Renaming::Tab(id), tidy);
 }
 
+/// Opens the rename field under `anchor` for pane `id`, holding what its
+/// switcher calls it ([`crate::session::Session::pane_title`]). A blank name
+/// goes back to what it is called without one.
+pub fn rename_pane(app: &mut Tern, id: u64, anchor: NodeId) {
+	close(app);
+	if app.session.pane(id).is_none() {
+		return;
+	}
+	let current = app.session.pane_title(id);
+	let blank = app.session.auto_pane_title(id);
+	let title = stencil_i18n::tr!("core.menus.rename_pane");
+	open_rename(app, &title, &current, &blank, anchor, Renaming::Pane(id), None);
+}
+
 /// Opens the rename field under `anchor` for session `id`, holding its name:
 /// under the session button for Rename session…, under its row in the
 /// session switcher ([`super::palette`]).
@@ -2131,6 +2147,7 @@ fn rename_commit(app: &mut Tern, pop: NodeId, name: &str) {
 	};
 	match target {
 		Renaming::Tab(id) => app.session.name_tab(id, Some(name)),
+		Renaming::Pane(id) => app.session.name_pane(id, Some(name)),
 		Renaming::Session(id) => app.session.rename_space(id, name.to_owned()),
 		Renaming::Profile(id) => super::webdata::new_profile(app, id, name),
 		// GitHub takes no blank title.

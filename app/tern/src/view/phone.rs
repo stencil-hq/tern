@@ -21,8 +21,11 @@
 //!   ([`super::phone_new`]; held, Carly, as the bell held). It is the status
 //!   line's home: pane headers leave the directory to it. The software keyboard
 //!   up (the window short of 520 px), it slims to the title.
-//! - **No bar at the bottom**: `#tabbar` hides, and the panes run to the
-//!   window's foot, where a chat's composer sits.
+//! - **The pane strip** at the bottom ([`super::phone_panes`]) names the
+//!   session's open panes while there is more than one; a swipe along it shows
+//!   the next or previous. `#tabbar` hides, so with one pane, or while the
+//!   keyboard is up, the pane runs to the window's foot, where a chat's
+//!   composer sits.
 //! - **The drawer** (`#tn-drawer`), the sidebar, lying under the window
 //!   (`#tn-ph-win`: the top bar, the panes and a scrim, one card), which slides
 //!   aside by the drawer's width to show it, shrinking a little ([`SHRINK`])
@@ -153,6 +156,7 @@ impl Reaction for Phone {
 			return;
 		}
 		sync_top(app);
+		super::phone_panes::sync(app);
 		super::file::phone::sync_bar(app, page_tools(app), top_bar(app));
 		super::phone_hosts::sync(app);
 		if app.phone_ui.bar.open
@@ -260,6 +264,8 @@ pub struct Phone {
 	pub(super) swipes: super::phone_swipe::Swipes,
 	/// The one back rule's edge pop ([`super::phone_nav`]).
 	pub(super) nav:    super::phone_nav::Nav,
+	/// The swipe along the pane strip ([`super::phone_panes`]).
+	pub(super) panes:  super::phone_panes::Panes,
 }
 
 /// Typed actions emitted from the phone shell's retained nodes and scoped
@@ -557,6 +563,7 @@ pub fn mount(app: &mut Tern) {
 		StatusDot::new(DotState::Live).title(&tr!("phone.shell.running")),
 	);
 	ui.insert_before(run_node, dot, Some(say));
+	super::phone_panes::mount(ui, win);
 	ui!(retain ui, win =>
 		<div id="tn-ph-scrim" aria-hidden="true" data-gesture-drag="left"
 			on:click={|doc, _| crate::view::defer(doc, close)}
@@ -1756,7 +1763,7 @@ fn close_swiped(app: &mut Tern, target: Target) {
 }
 
 /// Closes the drawer on pane `pane` of tab `index`.
-fn show_pane(app: &mut Tern, index: usize, pane: u64) {
+pub(super) fn show_pane(app: &mut Tern, index: usize, pane: u64) {
 	close(app);
 	app.session.select_tab(index);
 	app.session.focus(pane);

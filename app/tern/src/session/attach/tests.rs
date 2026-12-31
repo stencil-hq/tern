@@ -1409,6 +1409,40 @@ fn project_name_remains_shared_after_reopen_but_legacy_names_stay_independent() 
 }
 
 #[test]
+fn pane_names_reach_other_windows_and_lead_over_what_a_program_says() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut s = attached(dir.path());
+	let pane = s.focus_id().expect("the first pane");
+	let tab = s.tab().expect("its tab").id;
+	s.name_tab(tab, None);
+	let auto = s.pane_title(pane);
+	s.name_pane(pane, Some(" api tests "));
+	let json = serde_json::to_string(&s.structure(LOCAL)).expect("structure serializes");
+	s.name_pane(pane, None);
+	assert_eq!(s.pane_title(pane), auto);
+
+	let saved: Structure = serde_json::from_str(&json).expect("structure parses");
+	s.adopt(LOCAL, saved.clone(), Adopt::Update);
+	s.pane_mut(pane).expect("the pane").title = String::from("vim");
+	assert_eq!(s.pane(pane).expect("the pane").label(), "api tests");
+	assert_eq!(s.tab_title(s.tab().expect("its tab")), "api tests", "an unnamed tab follows it");
+	s.name_tab(tab, Some("Build"));
+	assert_eq!(s.pane_title(pane), "api tests");
+
+	// A window from before names clears it; alone in a named tab, the pane goes
+	// by the tab's.
+	let mut old = serde_json::to_value(&saved).expect("structure serializes");
+	old["panes"][0]
+		.as_object_mut()
+		.expect("a pane")
+		.remove("name");
+	let old = serde_json::from_value(old).expect("an older structure parses");
+	s.adopt(LOCAL, old, Adopt::Update);
+	s.name_tab(tab, Some("Build"));
+	assert_eq!(s.pane_title(pane), "Build");
+}
+
+#[test]
 fn session_folds_round_trip_and_older_sessions_read_unfolded() {
 	let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
 	let first = s.space;

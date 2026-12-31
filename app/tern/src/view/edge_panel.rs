@@ -74,6 +74,13 @@ impl Drag {
 		}
 	}
 
+	/// How far the pointer went from where it started, px (outward positive).
+	pub fn travel(&self) -> f32 {
+		self.recent[..self.len]
+			.last()
+			.map_or(0.0, |&(x, _)| x - self.x0)
+	}
+
 	/// The pointer's recent speed, px per ms (outward positive).
 	pub fn speed(&self) -> f32 {
 		let moves = &self.recent[..self.len];

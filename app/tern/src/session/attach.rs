@@ -744,6 +744,9 @@ pub struct SavedTab {
 pub struct SavedPane {
 	/// Id.
 	pub(crate) id:             u64,
+	/// The name the user gave it (older structures have none).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) name:           Option<String>,
 	/// Working directory.
 	pub(crate) cwd:            PathBuf,
 	/// The pane's launch command.
@@ -910,6 +913,7 @@ impl SavedPane {
 	pub(crate) fn of(p: &Pane, id: u64) -> Self {
 		Self {
 			id,
+			name: p.name.clone(),
 			cwd: p.dir.path.clone(),
 			command: p.agent.command.clone(),
 			no_agent: p.agent.no_agent,
@@ -947,7 +951,7 @@ impl SavedPane {
 	/// A new pane `id` of host `host` showing what was saved, its program
 	/// (if it runs one) not started: a browser block on its address, a
 	/// file block on its file, …, else a shell or agent block in its
-	/// directory. Its note, plugin block and end on success come along.
+	/// directory. Its name, note, plugin block and end on success come along.
 	pub(crate) fn pane(&self, host: HostId, id: u64) -> Pane {
 		let cwd = self.cwd.clone();
 		let mut pane = if let Some(url) = &self.browser {
@@ -986,6 +990,7 @@ impl SavedPane {
 			Pane::new(id, cwd, self.command.clone())
 		};
 		pane.agent.no_agent = self.no_agent;
+		pane.name.clone_from(&self.name);
 		pane.note.clone_from(&self.note);
 		pane.end_on_success = self.end_on_success;
 		if self.plugin.is_some() {
@@ -4336,6 +4341,7 @@ fn restore_pane(
 		pane.agent.command = None;
 		pane.agent.no_agent = false;
 	}
+	pane.name = saved.name;
 	pane.note = saved.note;
 	pane.end_on_success = saved.end_on_success;
 	if saved.plugin.is_some() {

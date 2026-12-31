@@ -638,10 +638,6 @@ fn mount(ui: &mut Document, body: NodeId, id: u64, tabs: &Tabs) -> Browser {
 	view
 }
 
-/// How far a swipe along the phone's address capsule travels (px) before it
-/// shows the next or previous tab, as Safari's.
-const SWIPE_TAB: f32 = 56.0;
-
 /// A press on the phone's address capsule ([`swipe_tabs`]): where it
 /// started and whether it moves along the capsule.
 #[derive(Clone, Copy, Debug)]
@@ -697,7 +693,7 @@ fn swipe_tabs(ui: &mut Document, url: NodeId, view: Browser, id: u64) {
 			});
 			return;
 		}
-		if dx.abs() < SWIPE_TAB {
+		if dx.abs() < touch::SWIPE_STEP {
 			return;
 		}
 		super::defer(doc, move |app| {

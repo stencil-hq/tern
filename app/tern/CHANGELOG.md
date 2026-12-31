@@ -17,6 +17,10 @@ versions (`src/changelog.rs`).
 
 - **Your own STUN servers**: Settings › Hosts › Direct connections replaces the built-in ones with yours, or asks none
 
+#### iOS & Android
+
+- **Pane switcher**: a strip at the bottom of the phone names the session's open panes; swipe it to move between them, tap one to show it, hold one to rename it
+
 ### Changed
 
 - On macOS, Windows and Linux, connecting to a host by its endpoint id asks your router (UPnP, NAT-PMP or PCP) for a temporary port, so more connections are direct

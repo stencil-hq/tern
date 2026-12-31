@@ -22,6 +22,11 @@ use super::{Tern, phone};
 /// Apple's 44pt least target.
 pub const ROW: f32 = 44.0;
 
+/// How far a swipe along a bar goes (px) before it shows the next or
+/// previous of what the bar names, as Safari's address bar does: the
+/// browser's address capsule, the pane strip ([`super::phone_panes`]).
+pub const SWIPE_STEP: f32 = 56.0;
+
 /// What a [`haptic`] feels like, by what happened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Haptic {

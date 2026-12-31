@@ -153,6 +153,7 @@ impl Daemon {
 				None
 			},
 			restored: false,
+			name: None,
 			note: None,
 			// A fork's success is its own: it ends no session.
 			end_on_success: false,

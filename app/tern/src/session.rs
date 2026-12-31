@@ -1518,6 +1518,28 @@ impl Session {
 		}
 	}
 
+	/// What a list of panes calls pane `id`: the name the user gave it, else
+	/// [`Self::auto_pane_title`].
+	pub fn pane_title(&self, id: u64) -> String {
+		self
+			.pane(id)
+			.and_then(|p| p.name.clone())
+			.unwrap_or_else(|| self.auto_pane_title(id))
+	}
+
+	/// What [`Self::pane_title`] says of a pane without a name: its tab's name
+	/// when it is alone there, else its [`Pane::auto_label`].
+	pub fn auto_pane_title(&self, id: u64) -> String {
+		self
+			.tab_of(id)
+			.and_then(|at| self.tabs.get(at))
+			.filter(|t| t.root.leaves() == [id])
+			.and_then(|t| self.tab_name(t))
+			.map(str::to_owned)
+			.or_else(|| self.pane(id).map(Pane::auto_label))
+			.unwrap_or_default()
+	}
+
 	/// [`Self::tab_title`] as a window title puts it: its name, else its
 	/// focused leaf's [`Pane::caption`] (the studio layout).
 	pub fn tab_caption(&self, tab: &Tab) -> String {
@@ -3790,6 +3812,15 @@ impl Session {
 		}
 		self.tabs[at].name = name.map(str::to_owned);
 		self.touch();
+	}
+
+	/// Names pane `id` (`None` or blank: back to what its program calls it).
+	pub fn name_pane(&mut self, id: u64, name: Option<&str>) {
+		let name = name.map(str::trim).filter(|n| !n.is_empty());
+		if let Some(pane) = self.pane_mut(id) {
+			pane.name = name.map(str::to_owned);
+			self.touch();
+		}
 	}
 
 	/// Labels tab `id` with `color` (`None`: back to none).

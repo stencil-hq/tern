@@ -150,6 +150,7 @@ pub mod phone_agent;
 pub mod phone_hosts;
 pub mod phone_nav;
 pub mod phone_new;
+pub mod phone_panes;
 pub mod phone_peek;
 pub mod phone_rise;
 pub mod phone_search;

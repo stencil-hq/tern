@@ -22739,6 +22739,9 @@ vi = "Hồng"
 zh-Hans = "粉色"
 zh-Hant = "粉色"
 
+[core.menus.rename_pane]
+en = "Rename pane"
+
 [core.menus.rename_tab_2]
 en = "Rename tab"
 ar = "إعادة تسمية علامة التبويب"

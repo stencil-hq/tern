@@ -1,0 +1,30 @@
+# The phone's pane strip: the session's open panes by name at the window's foot, a split tab's in reading order, the shown one on a plate. A swipe left shows the next pane; a long press opens the rename field, and the name it saves shows on the strip. Past three panes the strip slides to keep the shown one in the middle. The keyboard hides it.
+size 390 844 3
+phone
+home-indicator 34
+ready
+shot phone-panes-one
+split right
+ready
+shot phone-panes-two
+touch down 1 290 805
+wait 600
+touch up 1 290 805
+wait 500
+shot phone-panes-rename
+type "api tests"
+key Enter
+wait 600
+shot phone-panes-named
+tab new
+ready
+tab new
+ready
+shot phone-panes-four
+touch down 1 120 805
+touch move 1 260 805 steps 8
+wait 50
+shot phone-panes-swipe
+touch up 1 260 805
+wait 700
+shot phone-panes-swiped

@@ -188,6 +188,9 @@ pub struct Pane {
 	pub ended:                Option<Terminal>,
 	/// What it shows.
 	pub body:                 Body,
+	/// The name the user gave it ([`Session::name_pane`]), over the title its
+	/// program sets.
+	pub name:                 Option<String>,
 	/// The note attached to it (`note:<id>`, [`Session::pane_note`]):
 	/// the structure names it, so it outlives every block showing it.
 	pub note:                 Option<String>,
@@ -1317,6 +1320,7 @@ impl Pane {
 			},
 			ended: None,
 			body: Body::Program,
+			name: None,
 			note: None,
 			plugin: None,
 			tmux: None,
@@ -1807,11 +1811,17 @@ impl Pane {
 		self.chat_surface()
 	}
 
-	/// What to call the pane: the program's [`title`](Self::title), else the
-	/// running command, else an agent block's program, else the working
-	/// directory's name, but at home a shell's (`zsh`): `~` alone names a
-	/// tab too narrow to hit.
+	/// What to call the pane: the name the user gave it, else its
+	/// [`auto_label`](Self::auto_label).
 	pub fn label(&self) -> String {
+		self.name.clone().unwrap_or_else(|| self.auto_label())
+	}
+
+	/// What the pane is called without a name of its own: the program's
+	/// [`title`](Self::title), else the running command, else an agent block's
+	/// program, else the working directory's name, but at home a shell's
+	/// (`zsh`): `~` alone names a tab too narrow to hit.
+	pub fn auto_label(&self) -> String {
 		if let Some(title) = self.display_title() {
 			return title.into_owned();
 		}
@@ -1858,11 +1868,14 @@ impl Pane {
 	}
 
 	/// What a window title calls the pane (the studio layout's tabs and
-	/// headers): the program's own
+	/// headers): the name the user gave it, else the program's own
 	/// [`title`](Self::title) when it set one, else its directory as `place`
 	/// names it ([`place::Place::label`]) and the program — `~/Apps/web -
 	/// zsh` at a prompt, `~: btop - btop` while a command runs.
 	pub fn caption(&self, place: &str) -> String {
+		if let Some(name) = &self.name {
+			return name.clone();
+		}
 		if let Some(title) = self.display_title() {
 			return title.into_owned();
 		}

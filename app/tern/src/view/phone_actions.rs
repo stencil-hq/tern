@@ -5,14 +5,15 @@
 //! that is named otherwise, and its directory, left-aligned out to Done),
 //! it starts with a search field (the palette, for when you know the name but
 //! not the place) and four quick tiles: Files and Git at the pane's folder,
-//! Find, and the pane's Note. Then **This pane**: Watch in corner (picture in
-//! picture), Park pane (with an Undo toast), Move to… (a page: another tab or
-//! another session), Restart shell (red, asking first while a program runs), a
-//! Text size stepper, and Close pane in a split tab. Then **This tab**:
-//! Rename…, its color as a line of dots, Send to cloud (or Bring back), Limits
-//! (a page of vCPU and RAM steppers that applies as you leave it) and Close
-//! tab, last and red. Each row runs the command that does it from the palette
-//! and the desktop's menus; a row that opens more UI closes the sheet first.
+//! Find, and the pane's Note. Then **This pane**: Rename pane…, Watch in corner
+//! (picture in picture), Park pane (with an Undo toast), Move to… (a page:
+//! another tab or another session), Restart shell (red, asking first while a
+//! program runs), a Text size stepper, and Close pane in a split tab. Then
+//! **This tab**: Rename…, its color as a line of dots, Send to cloud (or Bring
+//! back), Limits (a page of vCPU and RAM steppers that applies as you leave it)
+//! and Close tab, last and red. Each row runs the command that does it from the
+//! palette and the desktop's menus; a row that opens more UI closes the sheet
+//! first.
 
 use std::{
 	cell::Cell,
@@ -162,7 +163,8 @@ fn quick_tiles(app: &mut Tern, page: NodeId) {
 		.mount(ui, tiles);
 }
 
-/// This pane: Watch, Park, Move to…, Restart shell, Text size, Close pane.
+/// This pane: Rename pane…, Watch, Park, Move to…, Restart shell, Text size,
+/// Close pane.
 fn this_pane(app: &mut Tern, page: NodeId) {
 	let s = &app.session;
 	let Some(pane) = s.focus_id() else {
@@ -173,6 +175,17 @@ fn this_pane(app: &mut Tern, page: NodeId) {
 	let ui = &mut app.ui;
 	phone_sheet::section(ui, page, &tr!("phone.actions.this_pane_2"));
 	let group = phone_sheet::group(ui, page, &tr!("phone.actions.this_pane_2"));
+	Row::new(tr!("phone.actions.rename_pane"))
+		.icon(Icon::Pen)
+		.key("rename-pane")
+		.on_click(move |doc| {
+			crate::view::defer(doc, move |app| {
+				phone_sheet::close(app);
+				let anchor = super::phone::title_button(app);
+				menus::rename_pane(app, pane, anchor);
+			})
+		})
+		.mount(ui, group);
 	Row::new(tr!("phone.actions.watch_in_corner"))
 		.icon(Command::Pip.icon())
 		.value(tr!("phone.actions.stays_live"))

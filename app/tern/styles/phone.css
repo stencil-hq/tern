@@ -2,7 +2,8 @@
    layout class applies: the window is one card (#tn-ph-win) holding the
    top bar (#tn-ph-top), which names the tab and where it is, and the pane
    under it, edge to edge down to the screen's foot (where a chat's
-   composer sits: no bar there). The drawer (#tn-drawer), the sidebar with
+   composer sits) or, with more panes open, to the strip naming them
+   (#tn-ph-panes). The drawer (#tn-drawer), the sidebar with
    every session's tabs, lies under the card, which slides off it,
    shrinking and rounding.
 
@@ -404,6 +405,10 @@
 		#tn-drawer.tn-dw {
 			transform: none;
 		}
+		/* the pane strip's first name is under a thumb, not the edge */
+		#tn-ph-edge.ph-panes {
+			bottom: var(--ph-pn-h);
+		}
 		#tn-ph-edge.tn-dw {
 			display: none;
 		}
@@ -421,6 +426,69 @@
 		/* a finger moves them (inline, phone.rs): no easing behind it */
 		:is(#tn-drawer, #tn-ph-scrim, #tn-ph-win).ph-drag {
 			transition: none;
+		}
+
+		/* ---------- the pane strip (phone_panes.rs): the open panes' names,
+	   three across, the shown one on a neutral plate. The reel rests at
+	   --pn-at and follows a swipe by --pn-dx */
+		#tn-ph-panes:not([hidden]) {
+			position: absolute;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			height: var(--ph-pn-h);
+			padding: 4px calc(6px + var(--tn-over, 0px)) var(--ph-pn-foot) 6px;
+			overflow: hidden;
+			background: var(--bg-3);
+			box-shadow: inset 0 1px 0 var(--l1);
+			touch-action: none;
+		}
+		#panel.ph-typing ~ #tn-ph-panes {
+			display: none;
+		}
+		.ph-pn-reel {
+			display: flex;
+			height: 100%;
+			transform: translateX(calc(var(--pn-at, 0%) + var(--pn-dx, 0px)));
+			transition: transform 0.5s var(--ph-spring);
+			&.ph-drag {
+				transition: none;
+			}
+		}
+		.ph-pn {
+			-stencil-hold: var(--tp-hold-wide);
+			flex: 1 0 33.333%;
+			min-width: 0;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			gap: 6px;
+			padding: 0 8px;
+			border-radius: var(--ctl-r-touch);
+			color: var(--t3);
+			font-size: var(--tp-meta);
+			line-height: var(--tp-meta-lh);
+			&.on {
+				color: var(--t1);
+				background: var(--fill-2);
+			}
+			&:focus-visible {
+				outline: none;
+				box-shadow: inset 0 0 0 2px var(--accent-ring);
+			}
+		}
+		.ph-pn-dk {
+			--dk: 20px;
+			flex: none;
+			display: grid;
+			place-items: center;
+			width: 20px;
+		}
+		.ph-pn-t {
+			min-width: 0;
+			overflow: hidden;
+			white-space: nowrap;
+			text-overflow: ellipsis;
 		}
 
 		/* no session chrome over the welcome (no host yet): no top bar, no
