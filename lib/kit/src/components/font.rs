@@ -309,8 +309,8 @@ impl FontPicker {
 /// the whole text): its byte range without surrounding spaces and quotes,
 /// and the name it holds.
 fn entry(text: &str, caret: usize, list: bool) -> (Range<usize>, &str) {
-	let caret = caret.min(text.len());
 	let (start, end) = if list {
+		let caret = text.floor_char_boundary(caret);
 		(
 			text[..caret].rfind(',').map_or(0, |i| i + 1),
 			text[caret..].find(',').map_or(text.len(), |i| caret + i),
@@ -972,7 +972,8 @@ mod tests {
 	use stencil_ui::{Document, InputEvent, Key, Modifiers, NodeId, text::FamilyInfo};
 
 	use super::{
-		FontAction, FontField, FontFieldHandle, FontKind, entry, named, ordered, rank, rows,
+		FontAction, FontField, FontFieldHandle, FontKind, FontPicker, entry, named, ordered, rank,
+		rows,
 	};
 
 	/// A font field holding `value`, focused with the caret at its end.
@@ -1110,6 +1111,19 @@ mod tests {
 			(0..13, "Menlo, Monaco"),
 			"no list: the whole text"
 		);
+	}
+
+	#[test]
+	fn suggestions_replace_only_the_family_containing_the_caret_byte() {
+		let mut doc = Document::new();
+		crate::install(&mut doc, &[&crate::testing::GEIST]);
+		let picker = FontPicker { kind: FontKind::Text, list: true };
+		let text = "École,\u{3000}'Ioskel', Mono";
+		let caret = "École,".len() + 1;
+		let picks = picker.suggest(&doc.fonts, text, caret);
+		assert_eq!(picks[0].1, "École,\u{3000}'Ioskeley Mono Term', Mono");
+		assert_eq!(entry(text, 1, true), (0.."École".len(), "École"));
+		assert_eq!(entry(text, usize::MAX, true).1, "Mono");
 	}
 
 	#[test]
