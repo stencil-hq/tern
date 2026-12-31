@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
 	plugins::{PaneInput, WidgetDecl, WidgetRender},
-	usage::Provider,
+	usage::{Provider, Side},
 	view::procs::units,
 	widgets::{Builtin, Placed, Style},
 };
@@ -408,12 +408,17 @@ pub(super) fn usage(cx: &Cx<'_>, id: &str, style: Style) -> Face {
 		let tone = Some(String::from("muted"));
 		return Face::Meter(Meter { icon, text, title, tone, ..Meter::default() }, style);
 	};
+	let side = Side::of(cx.app.session.settings.usage_remaining);
 	let peak = p.peak();
+	let value = match side {
+		Side::Used => peak,
+		Side::Left => side.share(peak, peak >= 1.0),
+	};
 	let meter = Meter {
 		icon,
-		value: Some(peak),
-		text: usage_text(p, cx.now),
-		title: usage_title(p, cx.now, feeds.failure(Some(source)).as_deref(), source),
+		value: Some(value),
+		text: usage_text(p, cx.now, side),
+		title: usage_title(p, cx.now, feeds.failure(Some(source)).as_deref(), source, side),
 		level: level(peak, (0.75, 1.0)),
 		tone: p.held.map(|_| String::from("muted")),
 		..Meter::default()
@@ -425,12 +430,15 @@ pub(super) fn usage(cx: &Cx<'_>, id: &str, style: Style) -> Face {
 /// (else its name): `7% 28m · 33% 4d3h`. A meter beside the plain windows
 /// goes by its name and leaves out a reset its plain window of the same
 /// length already tells (`… · 80% 1h21m · Fab 69%`).
-pub fn usage_text(p: &Provider, now: Timestamp) -> String {
+pub fn usage_text(p: &Provider, now: Timestamp, side: Side) -> String {
 	let headline = p.headline();
 	headline
 		.iter()
 		.map(|w| {
-			let pct = percent(w.used);
+			let pct = match side {
+				Side::Used => percent(w.used),
+				Side::Left => side.pct(w.used, w.used >= 1.0),
+			};
 			let when = w.resets.map(|at| crate::usage::left(at, now));
 			let name = p.window_name(w, true);
 			if w.meter.is_none() || name == w.label {
@@ -451,7 +459,13 @@ pub fn usage_text(p: &Provider, now: Timestamp) -> String {
 /// A usage widget's tooltip: the provider, then every window (meters too)
 /// with its share, accounts and reset; `failed`: why the last refresh
 /// brought nothing new.
-fn usage_title(p: &Provider, now: Timestamp, failed: Option<&str>, source: Source<'_>) -> String {
+fn usage_title(
+	p: &Provider,
+	now: Timestamp,
+	failed: Option<&str>,
+	source: Source<'_>,
+	side: Side,
+) -> String {
 	let mut out = if matches!(source, Source::Chat) {
 		tr!("widgets.mod.usage", value = stencil_i18n::Arg::display(&p.name))
 	} else {
@@ -462,11 +476,19 @@ fn usage_title(p: &Provider, now: Timestamp, failed: Option<&str>, source: Sourc
 		if w.meter.is_some() && w.model.is_none() && !name.ends_with(&w.label) {
 			name = format!("{} ({name})", w.label);
 		}
-		out.push_str(&tr!(
-			"widgets.face.window_usage",
-			name = name.as_str(),
-			usage = percent(w.used)
-		));
+		let usage = match side {
+			Side::Used => percent(w.used),
+			Side::Left => side.pct(w.used, w.used >= 1.0),
+		};
+		let line = match side {
+			Side::Used => {
+				tr!("widgets.face.window_usage", name = name.as_str(), usage = usage.as_str())
+			},
+			Side::Left => {
+				tr!("widgets.face.window_left", name = name.as_str(), usage = usage.as_str())
+			},
+		};
+		out.push_str(&line);
 		if w.accounts > 1 {
 			out.push_str(&tr!("widgets.face.across_accounts", count = w.accounts));
 		}
@@ -554,17 +576,18 @@ mod tests {
 			quiet:    Vec::new(),
 			held:     None,
 		};
-		assert_eq!(usage_text(&p, now), "0% 5h · 33% 28m");
+		assert_eq!(usage_text(&p, now, Side::Used), "0% 5h · 33% 28m");
 		// A meter beside them by name, its reset only when its own.
 		let fable =
 			|resets| Window { meter: Some(String::from("fable")), ..window("7d", 0.69, resets) };
 		p.windows.push(fable(soon));
-		assert_eq!(usage_text(&p, now), "0% 5h · 33% 28m · Fab 69%");
+		assert_eq!(usage_text(&p, now, Side::Used), "0% 5h · 33% 28m · Fab 69%");
 		p.windows[2] = fable(None);
-		assert_eq!(usage_text(&p, now), "0% 5h · 33% 28m · Fab 69%");
+		assert_eq!(usage_text(&p, now, Side::Used), "0% 5h · 33% 28m · Fab 69%");
 		let later = now.checked_add(jiff::SignedDuration::from_hours(26)).ok();
 		p.windows[2] = fable(later);
-		assert_eq!(usage_text(&p, now), "0% 5h · 33% 28m · Fab 69% 1d2h");
+		assert_eq!(usage_text(&p, now, Side::Used), "0% 5h · 33% 28m · Fab 69% 1d2h");
+		assert_eq!(usage_text(&p, now, Side::Left), "100% 5h · 67% 28m · Fab 31% 1d2h");
 	}
 
 	#[test]
@@ -581,8 +604,10 @@ mod tests {
 			quiet:    Vec::new(),
 			held:     Some(read),
 		};
-		let title = usage_title(&p, now, None, Source::Here);
+		let title = usage_title(&p, now, None, Source::Here, Side::Used);
 		assert!(title.ends_with("\nRead 1h35m ago; omp reports no usage for it now"), "{title}");
+		let left = usage_title(&p, now, None, Source::Here, Side::Left);
+		assert!(left.contains("\n7d: 53% left"), "{left}");
 	}
 
 	#[test]

@@ -153,6 +153,10 @@ provider's, not necessarily the account the focused pane uses. When a chat
 closes or a host drops off, its reading dims and stays available for up to
 a day from when it was read.
 
+Usage widgets and their cards show what is spent by default. Turn on
+**Show remaining usage** in Settings › Appearance › Panes to show what is
+left instead; the meters drain as limits are spent.
+
 ### When an agent needs you
 
 An agent that waits for you (an approval, a question, a plan to review, a

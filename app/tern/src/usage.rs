@@ -449,6 +449,51 @@ pub fn read(doc: &Value) -> Result<Report, UsageError> {
 	Ok(Report { providers, generated: now, silent })
 }
 
+/// Which side of a usage limit a widget or card shows
+/// (`Settings::usage_remaining`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+	/// The share spent.
+	#[default]
+	Used,
+	/// The share left.
+	Left,
+}
+
+impl Side {
+	/// The side `remaining` selects.
+	pub const fn of(remaining: bool) -> Self {
+		if remaining { Self::Left } else { Self::Used }
+	}
+
+	/// The share of a limit `used` spent (0–1) to draw: the share spent, or
+	/// what is left; `exhausted` when omp says it is spent (nothing left).
+	pub fn share(self, used: f32, exhausted: bool) -> f32 {
+		match self {
+			Self::Used => used.clamp(0.0, 1.0),
+			Self::Left if exhausted || used >= 1.0 => 0.0,
+			Self::Left => (1.0 - used).clamp(0.0, 1.0),
+		}
+	}
+
+	/// The share of a limit `used` spent as a whole percentage on this
+	/// side: one not spent never reads `100%` used, and one not exhausted
+	/// never reads `0%` left.
+	pub fn pct(self, used: f32, exhausted: bool) -> String {
+		let spent = exhausted || used >= 1.0;
+		let whole = (self.share(used, spent) * 100.0).round();
+		let whole = match self {
+			Self::Used if spent => whole,
+			Self::Used if used > 0.0 => whole.clamp(1.0, 99.0),
+			Self::Used => 0.0,
+			Self::Left if spent => 0.0,
+			Self::Left if used <= 0.0 => 100.0,
+			Self::Left => whole.clamp(1.0, 99.0),
+		};
+		format!("{whole:.0}%")
+	}
+}
+
 /// Time until `at` from `now`, as widgets and cards say it.
 ///
 /// "4d3h", "19d", "2h05m", "2h", "12m", "<1m" (past: "now"). Units are

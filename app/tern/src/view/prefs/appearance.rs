@@ -390,6 +390,16 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 			|s| s.widget_look,
 			|s, v| s.widget_look = v,
 		);
+		switch(
+			doc,
+			prefs,
+			model,
+			sec,
+			&stencil_i18n::tr!("prefs.appearance.show_remaining_usage"),
+			&stencil_i18n::tr!("prefs.appearance.usage_widgets_show_what_s_left_of_each_limit"),
+			|s| s.usage_remaining,
+			|s, v| s.usage_remaining = v,
+		);
 	}
 	switch(
 		doc,

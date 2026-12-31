@@ -937,6 +937,55 @@ mod tests {
 	}
 
 	#[test]
+	fn remaining_usage_shows_what_is_left_in_the_widget() {
+		let mut app = app(&["usage:anthropic"]);
+		let now = stencil_time::clock::now();
+		app.widgets.feeds.fixture(now);
+		for (style, left) in [
+			("stack", &["86%", "19%", "31%"][..]),
+			("bar", &["19%"][..]),
+			("ring", &["19%"][..]),
+			("text", &["86%", "19%", "31%"][..]),
+		] {
+			app.session.settings.widgets =
+				vec![Placed { id: String::from("usage:anthropic"), style: Some(style.to_owned()) }];
+			sync(&mut app);
+			let slot = slot_at(&app, 0).expect("usage widget");
+			let used = app.ui.text_content(slot);
+			assert!(used.contains("81%"), "{style}: {used}");
+			app.session.settings.usage_remaining = true;
+			sync(&mut app);
+			let shown = app.ui.text_content(slot);
+			for expected in left {
+				assert!(shown.contains(expected), "{style}: {shown}");
+			}
+			app.session.settings.usage_remaining = false;
+		}
+	}
+
+	#[test]
+	fn a_usage_card_follows_the_remaining_setting_while_open() {
+		let mut app = app(&["usage:anthropic"]);
+		let now = stencil_time::clock::now();
+		app.widgets.feeds.fixture(now);
+		sync(&mut app);
+		assert!(cards::open(&mut app, "usage:anthropic"));
+		app.render();
+		let pcts = |app: &Tern| -> Vec<String> {
+			app.ui
+				.query_all(".wgc-usage-wp")
+				.unwrap()
+				.into_iter()
+				.map(|node| app.ui.text_content(node))
+				.collect()
+		};
+		assert!(pcts(&app).iter().any(|p| p == "81%"), "{:?}", pcts(&app));
+		app.session.settings.usage_remaining = true;
+		sync(&mut app);
+		assert!(pcts(&app).iter().any(|p| p == "19%"), "{:?}", pcts(&app));
+	}
+
+	#[test]
 	fn a_newer_usage_report_patches_the_drawn_meters_in_place() {
 		let mut app = app(&["usage:anthropic"]);
 		let now = stencil_time::clock::now();

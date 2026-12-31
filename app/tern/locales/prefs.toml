@@ -70267,3 +70267,9 @@ en = "Stash changes for interactive rebase"
 
 [prefs.git.auto_stash_on_rebase_hint]
 en = "Turns the option on in each new interactive rebase plan."
+
+[prefs.appearance.show_remaining_usage]
+en = "Show remaining usage"
+
+[prefs.appearance.usage_widgets_show_what_s_left_of_each_limit]
+en = "Usage widgets and their cards show what is left of each limit instead of what is spent."

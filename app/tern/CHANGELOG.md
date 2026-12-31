@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+- **Show remaining usage**: see how much of each AI limit you have left in widgets and their cards (Settings › Appearance › Panes)
+
 ## 1.1.0
 
 ### Added
