@@ -56,7 +56,8 @@ use stencil_ui::{
 };
 
 use crate::{
-	WebAddresses, WebDocument, WebLayer, WebNeeds, WebProfile, WebProxy, convert, screen, slot,
+	WebAddresses, WebDocument, WebLayer, WebNeeds, WebProfile, WebProxy, WebSlot, convert, screen,
+	slot,
 };
 
 /// How long a shown page keeps showing once something painting above it
@@ -295,8 +296,16 @@ impl Live {
 		}
 		std::mem::take(&mut self.look.offstage)
 	}
-}
 
+	/// Whether the slot can keep this view, without reopening its page.
+	fn matches(&self, doc: &Document, slot: &WebSlot) -> bool {
+		self.node == slot.node
+			&& self.profile == slot.profile
+			&& doc.web_proxy(self.node) == self.proxy.as_ref()
+			&& self.addresses == slot.addresses
+			&& self.needs == slot.needs
+	}
+}
 /// Whether every frame's geometry commit went out with that frame's
 /// present: the debug evidence of transactional web view geometry, read
 /// over the control channel (`stats` `webGeometry`).
@@ -318,6 +327,8 @@ pub struct Evidence {
 pub struct Views {
 	/// The views, in slot order.
 	live:       Vec<Live>,
+	/// Web slots to sync, in embedding order after layout (buffer reused).
+	slots:      Vec<NodeId>,
 	/// Elements whose view was made since [`Self::take_opened`].
 	opened:     Vec<NodeId>,
 	/// Elements with an address whose view the host cannot make yet
@@ -349,6 +360,25 @@ pub struct Views {
 }
 
 impl Views {
+	/// A new visible page needs a current box. Reading it can render
+	/// components that close or replace pages, so do that before reconciling
+	/// live views or taking any requests. All boxes then share one layout.
+	fn prepare_slots(&mut self, doc: &mut Document) -> Option<(NodeId, Rect)> {
+		let first = doc
+			.web_slots()
+			.find(|slot| {
+				!slot.hidden
+					&& !slot.url.is_empty()
+					&& !self.live.iter().any(|live| live.matches(doc, slot))
+					&& doc.is_attached(slot.node)
+			})
+			.map(|slot| slot.node);
+		let measured = first.map(|node| (node, doc.rect(node).raw()));
+		self.slots.clear();
+		self.slots.extend(doc.web_slots().map(|slot| slot.node));
+		measured
+	}
+
 	/// Brings the host's web views in step with `doc`'s slots, geometry
 	/// aside ([`Self::stage`]): creates views once a slot has an address
 	/// and the host is ready ([`Self::waiting`] until then; hidden until the
@@ -365,6 +395,7 @@ impl Views {
 	/// views do not move with the frame, views the app hid hide now.
 	/// Returns whether a frame is needed to place new views.
 	pub fn sync(&mut self, host: &mut Host, doc: &mut Document) -> bool {
+		let measured = self.prepare_slots(doc);
 		let slots: &Document = doc;
 		let (awaited, orphans) = (&mut self.awaited, &mut self.orphans);
 		// Elements whose page showed as a still when its view went to be
@@ -372,12 +403,7 @@ impl Views {
 		let mut stood_in = Vec::new();
 		self.live.retain(|live| {
 			let slot = slots.web_slot(live.node);
-			let kept = slot.is_some_and(|s| {
-				s.profile == live.profile
-					&& slots.web_proxy(live.node) == live.proxy.as_ref()
-					&& s.addresses == live.addresses
-					&& s.needs == live.needs
-			});
+			let kept = slot.is_some_and(|s| live.matches(slots, s));
 			if !kept {
 				if slot.is_some() {
 					tracing::debug!(
@@ -406,8 +432,7 @@ impl Views {
 		}
 		let mut placing = false;
 		self.waiting.clear();
-		for at in 0..doc.native_slots().len() {
-			let node = doc.native_slots()[at].node;
+		for &node in &self.slots {
 			let Some(slot) = doc.web_slot(node) else {
 				continue;
 			};
@@ -469,12 +494,13 @@ impl Views {
 				// document draws there.
 				None if slot.url.is_empty() => {},
 				None => {
-					let rect = place(doc, node)
-						.or_else(|| offstage(doc, node))
+					let rect = place(doc, slot, measured)
+						.or_else(|| {
+							slot
+								.offstage
+								.map(|size| Rect::from_origin_size(Vec2::ZERO, size))
+						})
 						.unwrap_or_default();
-					let Some(slot) = doc.web_slot(node) else {
-						continue;
-					};
 					let store = convert::host_web_store(&slot.profile);
 					let through = doc.web_proxy(node);
 					let proxy = through.map(convert::host_web_proxy);
@@ -857,27 +883,22 @@ fn host_look(look: &WebLook, out: &mut WebViewLook) {
 	}));
 }
 
-/// Where element `node`'s web view shows now (`[x, y, w, h]` in viewport CSS
-/// px, through transforms and scrolling), `None` while it cannot: the app
-/// hides it, or the element is detached, undisplayed, invisible or empty.
-pub fn place(doc: &mut Document, node: NodeId) -> Option<Rect> {
-	let hidden = doc.web_slot(node).is_none_or(|s| s.hidden);
-	if hidden || !doc.is_attached(node) {
+/// The slot's box in the layout published by [`Views::prepare_slots`],
+/// through transforms and scrolling. The first measurement is reusable
+/// only for the element it belongs to, not the slot now at its index.
+fn place(doc: &Document, slot: &WebSlot, measured: Option<(NodeId, Rect)>) -> Option<Rect> {
+	let node = slot.node;
+	if slot.hidden || !doc.is_attached(node) {
 		return None;
 	}
-	let r = doc.rect(node).raw();
+	let r = match measured {
+		Some((id, rect)) if id == node => rect,
+		_ => doc.rect_now(node).raw(),
+	};
 	let style = &doc.node(node).style().computed;
 	let invisible = style.is(Property::Visibility, Keyword::Hidden)
 		|| style.is(Property::Visibility, Keyword::Collapse);
 	(!invisible && r.w > 0.0 && r.h > 0.0).then_some(r)
-}
-
-/// Where element `node`'s web view stays live out of sight while the
-/// element does not show ([`Document::set_web_offstage`]): its page size at
-/// the window's origin.
-fn offstage(doc: &Document, node: NodeId) -> Option<Rect> {
-	let size = doc.web_slot(node)?.offstage?;
-	Some(Rect::from_origin_size(Vec2::ZERO, size))
 }
 
 #[cfg(test)]
@@ -971,6 +992,66 @@ mod tests {
 			bytes:  vec![255; 16],
 		});
 		slot::take_in(doc, page, &WebEvent::Snapshot { key, size: [2, 2] });
+	}
+
+	#[test]
+	fn closing_a_page_during_placement_keeps_the_survivors_box_and_requests() {
+		struct Pages;
+		impl stencil_ui::RetainedComponent for Pages {
+			type Action = ();
+			type Props<'a> = Option<NodeId>;
+			type State = Option<NodeId>;
+
+			fn mount(
+				doc: &mut Document,
+				parent: NodeId,
+				closing: Self::State,
+			) -> (NodeId, Self::State) {
+				let root = doc.create(Tag::Div);
+				doc.append(parent, root);
+				(root, closing)
+			}
+
+			fn patch(_: &mut Document, _: NodeId, state: &mut Self::State, closing: Self::State) {
+				*state = closing;
+			}
+
+			fn render(doc: &mut Document, root: NodeId, closing: &mut Self::State) {
+				if let Some(page) = closing.take() {
+					doc.remove(page);
+					let next = doc.children(root)[0];
+					doc.web_focus(next, true);
+					doc.web_snapshot(next);
+				}
+			}
+		}
+
+		let mut doc = Document::new();
+		doc.set_viewport(400.0, 300.0, 1.0);
+		let body = doc.body();
+		doc.set_style(body, "margin:0");
+		let pages = doc.mount_component::<Pages>(body, None);
+		let [first, second] = ["https://a.dev/", "https://b.dev/"].map(|url| {
+			let page = doc.create(Tag::Div);
+			doc.set_style(page, "width:200px;height:100px");
+			doc.append(pages, page);
+			doc.embed_web(page, url);
+			page
+		});
+		assert_eq!(doc.rect(second).raw().y, 100.0);
+		doc.web_inspect(first);
+		doc.update_component::<Pages, _>(pages, |_, closing| *closing = Some(first));
+
+		let mut views = Views::default();
+		let measured = views.prepare_slots(&mut doc);
+		assert_eq!(views.slots, [second]);
+		let slot = doc.web_slot(second).unwrap();
+		assert_eq!(slot.url, "https://b.dev/");
+		assert_eq!(place(&doc, slot, measured), Some(Rect::new(0.0, 0.0, 200.0, 100.0)));
+		let requests = doc.take_web_requests(second);
+		assert_eq!(requests.focus, Some(true));
+		assert!(requests.snapshot && requests.load && !requests.inspect);
+		assert_eq!(doc.take_web_requests(second), crate::WebRequests::default());
 	}
 
 	#[test]

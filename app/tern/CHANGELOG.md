@@ -300,6 +300,7 @@ versions (`src/changelog.rs`).
 
 - Clicking into a web page while editing its address sends typing to the page instead of the address bar
 - HTML files and links on a remote host opened the source instead of the page (Android and the web client still show the source)
+- Opening a browser pane while another closed could crash Tern
 - A browser in picture in picture could ignore drags on its resize edges
 - Reset Font Size (⌘0 on macOS, Ctrl+Shift+Backspace on Windows and Linux) left a pinched browser page zoomed
 
