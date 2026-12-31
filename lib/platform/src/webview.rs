@@ -120,6 +120,41 @@ pub fn policy_set() -> bool {
 	POLICY.get().is_some()
 }
 
+/// Which engine draws the app's web views: the system's or ABKit's WPE
+/// WebKit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebEngine {
+	/// The system's web engine (`WKWebView` on macOS, `WebView2` on Windows).
+	System,
+	/// ABKit's WPE WebKit.
+	Abkit,
+}
+
+impl WebEngine {
+	/// The engine's stable tag, as stored between launches.
+	#[must_use]
+	pub const fn tag(self) -> &'static str {
+		match self {
+			Self::System => "system",
+			Self::Abkit => "abkit",
+		}
+	}
+}
+
+/// Which engine draws the app's web views now.
+#[must_use]
+pub fn web_engine() -> WebEngine {
+	#[cfg(target_os = "macos")]
+	if crate::mac::wpe::enabled() {
+		return WebEngine::Abkit;
+	}
+	#[cfg(windows)]
+	if crate::win::wpe::enabled() {
+		return WebEngine::Abkit;
+	}
+	WebEngine::System
+}
+
 /// Identifies one web view of a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WebViewId(pub u64);

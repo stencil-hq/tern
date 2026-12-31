@@ -518,6 +518,8 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 /// out of sight too: a page pointed elsewhere in a tab not shown, or a PiP
 /// not placed, still loads.
 fn sync_page(app: &mut Tern, id: u64) {
+	#[cfg(any(target_os = "macos", windows))]
+	super::webdata::note_engine_switch(app);
 	let Tern { ui, stage, session, .. } = app;
 	let (Some(&web), Some(tabs)) =
 		(stage.registered::<Browser>(id), session.pane(id).and_then(Pane::tabs))

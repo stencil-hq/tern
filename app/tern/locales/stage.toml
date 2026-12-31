@@ -9540,6 +9540,12 @@ vi = "Đã mở trên cổng {port} thay thế"
 zh-Hans = "已改用端口 {port} 打开"
 zh-Hant = "已改用連接埠 {port} 開啟"
 
+[stage.browser.engine_switched_abkit]
+en = "Tern now draws pages with ABKit; sign in again"
+
+[stage.browser.engine_switched_webkit]
+en = "Tern now draws pages with WebKit; sign in again"
+
 [stage.browser.forward_failed]
 en = "The port could not be forwarded"
 ar = "تعذرت إعادة توجيه المنفذ"

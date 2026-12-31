@@ -39,6 +39,52 @@ use crate::{
 /// Browser).
 pub const STORES: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
+/// Says once when the web engine changed since the last launch: the old
+/// engine's cookies and storage do not carry over, so pages ask the user to
+/// sign in again.
+#[cfg(any(target_os = "macos", windows))]
+pub fn note_engine_switch(app: &mut Tern) {
+	let current = stencil_platform::web_engine();
+	let Some(dir) = crate::daemon::state_dir() else {
+		return;
+	};
+	let path = dir.join("web-engine");
+	let previous = std::fs::read_to_string(&path)
+		.ok()
+		.map(|text| text.trim().to_owned());
+	if let Some(key) = engine_switch_notice(previous.as_deref(), current) {
+		app.session.out.toast(crate::session::Toast {
+			level: stencil_kit::ToastLevel::Info,
+			text:  tr!(key).into_owned(),
+			sub:   String::new(),
+			pane:  None,
+		});
+	}
+	if previous.as_deref() != Some(current.tag())
+		&& let Err(error) =
+			std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, current.tag()))
+	{
+		tracing::warn!(path = %path.display(), %error, "cannot record the web engine");
+	}
+}
+
+/// The message key announcing an engine change, if `previous` names another
+/// engine than `current`. A first launch or an unknown marker says nothing.
+#[cfg(any(target_os = "macos", windows))]
+fn engine_switch_notice(
+	previous: Option<&str>,
+	current: stencil_platform::WebEngine,
+) -> Option<&'static str> {
+	let previous = previous?;
+	if previous == current.tag() || !matches!(previous, "abkit" | "system") {
+		return None;
+	}
+	Some(match current {
+		stencil_platform::WebEngine::Abkit => "stage.browser.engine_switched_abkit",
+		stencil_platform::WebEngine::System => "stage.browser.engine_switched_webkit",
+	})
+}
+
 /// What browser block `id`'s profile chip says; `None` hides it (a build
 /// without stores, the peek's page, no browser block).
 pub fn chip_label(session: &Session, id: u64) -> Option<String> {
@@ -285,6 +331,25 @@ mod tests {
 		assert_eq!(app.session.settings.browser_data, BrowserData::Shared);
 		assert_eq!(app.session.settings.browser_agent_data, None);
 		assert_eq!(app.session.agent_page_profile(work), WebProfile::Named(AGENT.into()));
+	}
+
+	#[cfg(any(target_os = "macos", windows))]
+	#[test]
+	fn an_engine_change_is_announced_once_but_a_first_launch_is_not() {
+		use stencil_platform::WebEngine;
+
+		assert_eq!(engine_switch_notice(None, WebEngine::Abkit), None);
+		assert_eq!(engine_switch_notice(Some("abkit"), WebEngine::Abkit), None);
+		assert_eq!(engine_switch_notice(Some("system"), WebEngine::System), None);
+		assert_eq!(
+			engine_switch_notice(Some("system"), WebEngine::Abkit),
+			Some("stage.browser.engine_switched_abkit")
+		);
+		assert_eq!(
+			engine_switch_notice(Some("abkit"), WebEngine::System),
+			Some("stage.browser.engine_switched_webkit")
+		);
+		assert_eq!(engine_switch_notice(Some("other"), WebEngine::Abkit), None);
 	}
 
 	#[test]
