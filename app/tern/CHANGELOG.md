@@ -61,6 +61,8 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- **New tabs in the side list**: the + under a session's tabs opens a new tab, and resting the pointer between two tabs opens a gap with a + that puts one right there
+- The New tab button's strip offers your agent, with the others Tern found beside it, and a new session
 - **Alerts** in a tab's menu, or in ⋯ on a phone, mutes the tab or lets its notifications through again, and a crossed bell marks a muted tab
 - **Parked panes per tab**: Settings › Appearance › Show parked panes can keep each parked pane's card in the tab it was parked from instead of every tab
 - Swipe left with two fingers to hide side tabs or right to show them (Settings › Terminal › Scrolling turns this off); swipes and ⌘B also work with Rail's own tab column

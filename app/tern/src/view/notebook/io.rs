@@ -34,7 +34,7 @@ use crate::{
 	files::wire::EntryKind,
 	notebook::checkpoint,
 	session::{
-		Pane,
+		Pane, Spot,
 		file::{FileRef, Where},
 		hosts::{HostId, host_of, on_this_machine},
 	},
@@ -605,8 +605,8 @@ pub enum HostAsk {
 	Export(PathBuf),
 	/// A renamed notebook left behind at this path was removed (or not).
 	Remove(PathBuf),
-	/// A new notebook on this host gets the name.
-	Untitled(HostId),
+	/// A new notebook on this host gets the name and opens there.
+	Untitled(HostId, Spot),
 }
 
 /// Sends host `host`'s daemon the request `request` builds from its ticket,
@@ -681,10 +681,10 @@ pub fn poll_hosts(app: &mut Tern) -> bool {
 					(Some(HostAsk::Remove(path)), Err(e)) => {
 						tracing::warn!(path = %path.display(), error = %e, "renamed notebook not removed");
 					},
-					(Some(HostAsk::Untitled(host)), Ok(Some(path))) => {
-						open_untitled(app, FileRef { host, path: PathBuf::from(path) });
+					(Some(HostAsk::Untitled(host, spot)), Ok(Some(path))) => {
+						open_untitled(app, FileRef { host, path: PathBuf::from(path) }, spot);
 					},
-					(Some(HostAsk::Untitled(_)), Err(e)) => stencil_kit::toast_level(
+					(Some(HostAsk::Untitled(..)), Err(e)) => stencil_kit::toast_level(
 						&mut app.ui,
 						ToastLevel::Error,
 						&tr!("blocks.notebook.couldn_t_make_a_notebook"),
@@ -1265,10 +1265,11 @@ pub fn new_notebook(app: &mut Tern) {
 /// elsewhere (the block opens when the name arrives).
 pub fn create_in(app: &mut Tern, dir: FileRef) {
 	let taken = app.session.notebook_paths(dir.host);
+	let spot = app.session.spot();
 	#[cfg(desktop)]
 	if kernel::runs_here(dir.host) {
 		let path = host::untitled(&dir.path, &taken);
-		open_untitled(app, FileRef { host: dir.host, path });
+		open_untitled(app, FileRef { host: dir.host, path }, spot);
 		return;
 	}
 	if on_this_machine(dir.host) {
@@ -1282,7 +1283,7 @@ pub fn create_in(app: &mut Tern, dir: FileRef) {
 			})
 			.find(|p| !taken.contains(p))
 			.unwrap_or_else(|| dir.path.join("Untitled.ipynb"));
-		open_untitled(app, FileRef { host: dir.host, path });
+		open_untitled(app, FileRef { host: dir.host, path }, spot);
 		return;
 	}
 	let request_dir = dir.path.to_string_lossy().into_owned();
@@ -1290,17 +1291,17 @@ pub fn create_in(app: &mut Tern, dir: FileRef) {
 		.iter()
 		.map(|p| p.to_string_lossy().into_owned())
 		.collect();
-	ask_host(app, dir.host, HostAsk::Untitled(dir.host), |ticket| NotebookRequest::Untitled {
+	ask_host(app, dir.host, HostAsk::Untitled(dir.host, spot), |ticket| NotebookRequest::Untitled {
 		ticket,
 		dir: request_dir,
 		taken,
 	});
 }
 
-/// Opens the unsaved notebook named `file` beside the focused pane.
-fn open_untitled(app: &mut Tern, file: FileRef) {
+/// Opens the unsaved notebook named `file` at `spot`.
+fn open_untitled(app: &mut Tern, file: FileRef, spot: Spot) {
 	tracing::info!(host = file.host, path = %file.path.display(), "new notebook");
-	app.session.new_untitled_notebook(file);
+	app.session.open_at(spot, |s| s.new_untitled_notebook(file));
 	app.render();
 }
 

@@ -132,6 +132,190 @@
 			-stencil-ellipsis-at: path;
 		}
 	}
+	/* the New tab buttons under and between the rows (tabgap.rs), with the tab bar's block strip (layouts.css
+   .tb-blocks) in the rows' own shape: the box is a quiet row whose + stands in the icons' column, and opened, a
+   well the icons wrap in, as high as they need (--h, tabgap.rs) */
+	.tn-vt-add {
+		--rest: 30px;
+		--lead: 0px;
+		position: relative;
+		flex: none;
+		height: calc(var(--lead) + var(--h, var(--rest)));
+		overflow: hidden;
+		transition: height 0.3s var(--out);
+		/* between two rows it also takes the pointer that opened it: 4px over the row above, past the rows' own gap */
+		&.between {
+			--rest: 20px;
+			--lead: 4px;
+			margin-top: calc(-1px - var(--lead));
+		}
+		/* the well */
+		&::before {
+			content: '';
+			position: absolute;
+			inset: var(--lead) 0 0;
+			border-radius: 8px;
+			transition:
+				background-color 0.15s var(--ease),
+				box-shadow 0.15s var(--ease);
+		}
+		&.open::before {
+			background: var(--fill-2);
+			box-shadow: inset 0 0 0 1px var(--l2);
+		}
+		.tn-vt-new {
+			position: absolute;
+			inset: 0;
+			display: flex;
+			align-items: center;
+			padding: 0 10px;
+			border-radius: 8px;
+			color: var(--t3);
+			transition:
+				color 0.15s var(--ease),
+				background-color 0.15s var(--ease);
+			.ico {
+				flex: none;
+				width: 15px;
+				height: 15px;
+			}
+			&:hover {
+				color: var(--t1);
+				background: var(--fill-1);
+				transition:
+					color 0s,
+					background-color 0s;
+			}
+		}
+		/* between two rows, a hairline carries the + across */
+		&.between .tn-vt-new {
+			gap: 9px;
+			padding-top: var(--lead);
+			&::after {
+				content: '';
+				flex: 1;
+				height: 1px;
+				background: var(--l3);
+			}
+			&:hover {
+				background: none;
+			}
+		}
+		&.open .tn-vt-new {
+			inset: calc(var(--lead) + 2px) auto auto 2px;
+			width: 28px;
+			height: 28px;
+			padding: 0;
+			justify-content: center;
+			border-radius: 6px;
+			color: var(--t2);
+			&::after {
+				content: none;
+			}
+			&:is(:hover, :focus-visible) {
+				color: var(--t1);
+				background: var(--fill-3);
+			}
+			.ico {
+				animation: vtLeadIn 0.3s var(--out);
+			}
+		}
+		.vt-blocks {
+			position: absolute;
+			inset: calc(var(--lead) + 2px) 2px auto;
+			display: flex;
+			flex-wrap: wrap;
+			opacity: 0;
+			pointer-events: none;
+			transition: opacity 0.12s var(--ease);
+			/* the terminal's cell, which + turns into */
+			&::before {
+				content: '';
+				flex: none;
+				width: 28px;
+				height: 28px;
+			}
+			.tb-blk {
+				flex: none;
+				display: grid;
+				place-items: center;
+				width: 28px;
+				height: 28px;
+				border-radius: 6px;
+				color: var(--t2);
+				opacity: 0;
+				transform: translateX(-8px) scale(0.85);
+				transition:
+					transform 0.16s var(--ease),
+					opacity 0.12s var(--ease),
+					color 0.15s var(--ease),
+					background-color 0.15s var(--ease);
+				.ico {
+					width: 15px;
+					height: 15px;
+				}
+				&.off {
+					display: none;
+				}
+				&.tb-session {
+					margin-left: 8px;
+				}
+				&.tb-more {
+					width: 16px;
+					color: var(--t3);
+					.ico {
+						width: 11px;
+						height: 11px;
+					}
+				}
+			}
+			&.open {
+				opacity: 1;
+				/* the terminal's cell stays the button's */
+				pointer-events: none;
+				.tb-blk {
+					pointer-events: auto;
+					opacity: 1;
+					transform: none;
+					transition:
+						transform 0.34s var(--out) calc(var(--i) * 18ms),
+						opacity 0.22s var(--ease) calc(var(--i) * 18ms),
+						color 0.15s var(--ease),
+						background-color 0.15s var(--ease);
+					&:is(:hover, :focus-visible) {
+						color: var(--t1);
+						background: var(--fill-3);
+						transition:
+							transform 0.3s var(--out),
+							opacity 0.22s var(--ease),
+							color 0s,
+							background-color 0s;
+					}
+					&:active {
+						background: var(--fill-4);
+						transform: scale(0.97);
+					}
+				}
+			}
+		}
+	}
+	/* the boxes without a place in the list: a gap opens from nothing */
+	.tn-vt-hold {
+		position: absolute;
+		height: 0;
+		overflow: hidden;
+		visibility: hidden;
+		.tn-vt-add {
+			height: 0;
+			transition: none;
+		}
+	}
+	@keyframes vtLeadIn {
+		from {
+			opacity: 0;
+			transform: rotate(-90deg) scale(0.6);
+		}
+	}
 	/* what a tab's agent says, else its state (tabrow.rs .act; Settings › Appearance › Show agent
    activity in tabs): a second line under the title, in meta ink and cut at its tail. The row
    grows to hold it; one-line rows keep the column's 30px (shell.css) */
@@ -207,9 +391,10 @@
 			opacity: 0;
 		}
 	}
-	/* a row held over another session's group, or dropped there, shows outside its own; its title
+	/* a row held over another session's group, or dropped there, shows outside its own, and so do the rows below a
+   gap a new tab fills (tabgap.rs); its title
    still never widens the others */
-	#sidebar .tn-vt:is(.dragging, .landing) .nav-group:not(.collapsed) .nav-items > div {
+	#sidebar .tn-vt:is(.dragging, .landing, .filling) .nav-group:not(.collapsed) .nav-items > div {
 		overflow: visible;
 		min-width: 0;
 	}

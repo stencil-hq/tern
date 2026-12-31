@@ -347,8 +347,8 @@ pub struct Tabbar {
 	/// The tabs picked together by Shift- and ⌘-clicks (Ctrl on PCs), by
 	/// id, as last picked ([`picked`] says which still hold).
 	picked:         Vec<u64>,
-	/// The New tab button's block strip.
-	pub(super) add: super::addstrip::AddStrip,
+	/// The New tab buttons' block strips.
+	pub(super) add: super::addstrip::AddStrips,
 	/// A request for the next layout pass, consumed by [`follow`].
 	reveal:         Option<Reveal>,
 }
@@ -943,10 +943,7 @@ pub fn mount(app: &mut Tern) {
 				<div class="tb-lead"/>
 				<div ref={&mut tabs} class="tb-tabs"/>
 				<button ref={&mut add} class="icon-btn tb-row tb-add" title={Command::NewTab.title()} aria-label={stencil_i18n::tr!("core.tabbar.new_tab")}
-					on:click={|doc, ev| {
-						let mut cloned = ev.clone();
-						super::defer(doc, move |app| super::addstrip::click(app, &mut cloned));
-					}}>
+					on:click={|doc, _| super::defer(doc, |app| super::addstrip::click(app, super::addstrip::Place::Bar))}>
 					<i:plus ref={&mut add_icon}/><span class="lbl">{stencil_i18n::tr!("core.tabbar.new_tab")}</span><Kbds keys={&Command::NewTab.keys()}/>
 				</button>
 				<div ref={&mut blocks} class="tb-blocks" role="toolbar" aria-label={stencil_i18n::tr!("core.tabbar.new_tab_with")}/>
@@ -1006,7 +1003,9 @@ pub fn mount(app: &mut Tern) {
 		true
 	});
 	super::sidebar::mount_rail_grip(ui, bar);
-	let add = super::addstrip::mount(ui, add_btn, add_icon, blocks);
+	let add = super::addstrip::mount(ui, super::addstrip::Place::Bar, add_btn, add_icon, blocks, &[
+		add_btn, blocks,
+	]);
 	panedrag::attach_space(ui, add_btn, None);
 	panedrag::attach_empty(ui, bar, move |doc, ev, _| {
 		let on = ev.target;
@@ -1039,7 +1038,10 @@ pub fn mount(app: &mut Tern) {
 		let at = Vec2::new(ev.x, ev.y);
 		super::defer_tracked(doc, move |app| moved(app, at));
 	});
-	app.tabbar = Tabbar { bar, tabs, add, ..Tabbar::default() };
+	// The side list's own + may have mounted first.
+	let mut adds = std::mem::take(&mut app.tabbar.add);
+	adds[super::addstrip::Place::Bar] = add;
+	app.tabbar = Tabbar { bar, tabs, add: adds, ..Tabbar::default() };
 	super::inbox::badge(app, inner, None);
 }
 

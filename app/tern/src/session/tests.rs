@@ -2895,3 +2895,30 @@ fn command_words_skip_assignments_and_env() {
 	assert_eq!(command_word_of("nvim a=b"), Some("nvim"));
 	assert_eq!(command_word_of("A=1"), None);
 }
+
+#[test]
+fn a_block_that_waited_opens_by_the_pane_it_was_dropped_on() {
+	use super::{file::FileRef, hosts::LOCAL};
+
+	let mut s = Session::new(Settings::default(), PathBuf::from("/tmp"), true);
+	let on = s.focus_id().expect("the pane");
+	s.nav.landing = Landing::Edge(Dir::Down);
+	let spot = s.spot();
+	s.nav.landing = Landing::Beside;
+	s.new_tab();
+	let file = FileRef { host: LOCAL, path: PathBuf::from("/work/a.ipynb") };
+	let block = s
+		.open_at(spot, |s| s.new_untitled_notebook(file.clone()))
+		.expect("the notebook");
+	assert_eq!(s.nav.active, 0);
+	let blocks = s.tabs[0].blocks();
+	assert!(blocks.contains(&on) && blocks.contains(&block));
+
+	s.close_pane(on);
+	s.nav.active = 1;
+	let late = s
+		.open_at(spot, |s| s.new_untitled_notebook(file))
+		.expect("the notebook");
+	assert_eq!(s.nav.active, 1, "without the pane it opens beside the focused one");
+	assert!(s.tabs[1].blocks().contains(&late));
+}

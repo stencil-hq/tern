@@ -42,7 +42,7 @@ use super::{
 use crate::{
 	files::wire::EntryKind,
 	session::{
-		Pane,
+		Pane, Spot,
 		board::View,
 		file::Where,
 		hosts::{self, HostId},
@@ -95,6 +95,8 @@ struct Probe {
 	generation: u64,
 	/// The host looked on.
 	host:       HostId,
+	/// Where the block goes.
+	spot:       Spot,
 	/// The folder looked from.
 	dir:        PathBuf,
 	/// Whether `.git` is under each of [`git_dirs`]'s folders (`None`: not
@@ -910,6 +912,7 @@ fn probe(app: &mut Tern, host: HostId, dir: PathBuf) {
 	app.boards.probe = Some(Probe {
 		generation,
 		host,
+		spot: app.session.spot(),
 		dir,
 		git: vec![None; gits.len()],
 		root: None,
@@ -968,9 +971,12 @@ fn advance(app: &mut Tern) {
 	let Some(files) = probe.files.iter().copied().collect::<Option<Vec<bool>>>() else {
 		return;
 	};
-	let host = probe.host;
+	let (host, spot) = (probe.host, probe.spot);
 	app.boards.probe = None;
-	open_path(app, &FileRef { host, path: pick(&root, &files) }, Where::Default);
+	let path = pick(&root, &files);
+	app.session
+		.open_at(spot, |s| s.new_board(host, path, Where::Default));
+	app.render();
 }
 
 /// Opens `file` in a board block on its host.
@@ -1210,7 +1216,44 @@ pub fn phone_pop(app: &mut Tern, id: u64, levels: usize) {
 mod tests {
 	use std::path::{Path, PathBuf};
 
-	use super::{git_paths, pick, root_of};
+	use super::{Answer, NEW_FILES, git_paths, pick, probe, probed, root_of};
+	use crate::{
+		session::{Landing, Session, hosts::LOCAL},
+		settings::Settings,
+		view::Tern,
+	};
+
+	/// A look answered after another session came up opens its board where it
+	/// was asked for: between the two tabs there.
+	#[test]
+	fn a_late_board_opens_where_it_was_asked_for() {
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.session.new_tab();
+		let space = app.session.space;
+		let (first, second) = (app.session.tabs[0].id, app.session.tabs[1].id);
+		app.session.nav.landing = Landing::Before(second);
+		probe(&mut app, LOCAL, PathBuf::from("/nowhere"));
+		app.session.nav.landing = Landing::Beside;
+		let elsewhere = app.session.new_space(Some("api".into()));
+
+		let look = app.boards.probe.as_ref().expect("the look");
+		let (generation, gits) = (look.generation, look.git.len());
+		for at in 0..gits {
+			probed(&mut app, generation, Answer::Git(at), false);
+		}
+		assert_eq!(app.session.space, elsewhere);
+		for at in 0..NEW_FILES.len() {
+			probed(&mut app, generation, Answer::File(at), false);
+		}
+		assert_eq!(app.session.space, space);
+		assert!(app.session.focused().is_some_and(|p| p.board().is_some()));
+		let ids: Vec<u64> = (app.session.tabs.iter().filter(|t| t.space == space))
+			.map(|t| t.id)
+			.collect();
+		assert_eq!(ids.len(), 3);
+		assert_eq!((ids[0], ids[2]), (first, second));
+		assert_eq!(app.session.nav.landing, Landing::Beside);
+	}
 
 	#[test]
 	fn the_look_asks_for_git_from_the_folder_up_to_the_root() {

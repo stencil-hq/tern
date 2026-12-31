@@ -418,6 +418,11 @@ pub fn lifted(app: &Tern) -> bool {
 	app.tab_drag.press.as_ref().is_some_and(|p| p.lifted)
 }
 
+/// Whether a tab (or session) is held, moved yet or not.
+pub const fn pressed(app: &Tern) -> bool {
+	app.tab_drag.press.is_some()
+}
+
 /// Esc during a drag: the tab goes back to its place. False when none
 /// runs (an unmoved press is forgotten too, and stays a click).
 pub fn cancel(app: &mut Tern) -> bool {

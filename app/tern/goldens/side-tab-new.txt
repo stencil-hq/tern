@@ -1,0 +1,31 @@
+# New tabs from the side list: a right-click on the + under the current
+# session's tabs stretches the blocks a new tab can hold out of it, wrapped
+# to the column (no agents); resting between two tabs opens a gap with a +
+# in it, resting on unfolds its strip there, and choosing Files opens a tab
+# between the two.
+ready
+layout tiles
+tabs vertical
+running "nvim notes.md"
+tab new
+running "cargo run"
+tab new
+session new "api"
+session switch "Default"
+wait 500
+click ".g-sp-cur .tn-vt-add:not(.between) .tn-vt-new" right
+wait 700
+shot side-tab-new
+move 700 500
+click ".g-sp-cur .nav-row"
+wait 900
+move 120 109
+wait 100
+move 120 110
+wait 700
+shot side-tab-new-gap
+wait 1200
+shot side-tab-new-gap-strip
+click ".tn-vt-add.between .tb-blk[aria-label=Files]"
+wait 700
+shot side-tab-new-between

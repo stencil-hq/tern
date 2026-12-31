@@ -40,6 +40,18 @@ pub fn acp_command(id: &str) -> String {
 	stencil_i18n::tr!("cli.agents.tern_acp", id = stencil_i18n::Arg::display(&id))
 }
 
+/// An agent that can start now ([`Agents::ready`]).
+pub struct Ready<'a> {
+	/// Its id.
+	pub id:      &'a str,
+	/// Its name.
+	pub name:    &'a str,
+	/// Its version, if known.
+	pub version: &'a str,
+	/// What an agent block runs to chat with it.
+	pub command: String,
+}
+
 /// An install or removal Settings started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -223,6 +235,24 @@ impl Agents {
 	/// The agents found: built-ins, then custom ones.
 	pub fn list(&self) -> &[Agent] {
 		&self.list
+	}
+
+	/// The agents that can start now: omp while it is installed, then each
+	/// available ACP agent.
+	pub fn ready(&self) -> impl Iterator<Item = Ready<'_>> {
+		let omp = self.omp.then(|| Ready {
+			id:      "omp",
+			name:    "omp",
+			version: "",
+			command: String::from(crate::settings::DEFAULT_AGENT),
+		});
+		let acp = self.list.iter().filter(|a| a.available).map(|agent| Ready {
+			id:      &agent.id,
+			name:    &agent.name,
+			version: agent.version.as_deref().unwrap_or_default(),
+			command: acp_command(&agent.id),
+		});
+		omp.into_iter().chain(acp)
 	}
 
 	/// Whether omp is installed.

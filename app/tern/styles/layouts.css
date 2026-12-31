@@ -414,7 +414,7 @@
 				padding 0.18s var(--ease),
 				opacity 0.14s var(--ease);
 			&.open {
-				max-width: 360px;
+				max-width: calc(var(--tb-btn) * 15);
 				padding: 0 5px 0 3px;
 				opacity: 1;
 				transition:
@@ -443,6 +443,18 @@
 				&.off {
 					display: none;
 				}
+			}
+			/* the agents' ▾ is half the agent's button; a new session is no block and stands off */
+			.tb-more {
+				width: 16px;
+				color: var(--t3);
+				.ico {
+					width: 11px;
+					height: 11px;
+				}
+			}
+			.tb-session {
+				margin-left: 8px;
 			}
 			&.open .tb-blk {
 				opacity: 1;
