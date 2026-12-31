@@ -836,6 +836,16 @@ impl<B: Backend> Device<B> {
 		self.made(self.0.raw.submit(commands, present.map(|d| d.raw)));
 	}
 
+	/// [`Commands::copy`] for the next submission to use, ordered after
+	/// everything submitted and written before; the GPU may only start it
+	/// with that submission. Direct3D 11 stages it with the writes, without
+	/// waiting for the context or for submissions in flight.
+	pub(crate) fn copy_ahead(&self, copy: &TextureCopy<'_, B>) {
+		if let Some(copy) = admit_copy(&self.0.faults, copy) {
+			self.made(self.0.raw.copy_ahead(&copy));
+		}
+	}
+
 	/// The texels of `rect` (`[x, y, width, height]`) of `texture`, row after
 	/// row without padding, once the GPU ran everything submitted: blocks
 	/// until then. Zeros for a void texture or when the read fails.
@@ -979,6 +989,47 @@ fn admit(faults: &Faults, ok: bool, what: fmt::Arguments<'_>) -> bool {
 		faults.raise(Error::Gpu(what.to_string()));
 	}
 	ok
+}
+
+/// `copy` on the backend's textures, once it keeps the contract ([`admit`]);
+/// `None` also when either texture is void or the size is empty.
+fn admit_copy<'a, B: Backend>(
+	faults: &Faults,
+	copy: &TextureCopy<'a, B>,
+) -> Option<types::TextureCopy<'a, B>> {
+	let [width, height] = copy.size;
+	let within =
+		|at: u32, extent: u32, side: u32| at.checked_add(extent).is_some_and(|end| end <= side);
+	let made_for_it =
+		copy.src.uses.contains(Uses::COPY_SRC) && copy.dst.uses.contains(Uses::COPY_DST);
+	let sound = admit(
+		faults,
+		made_for_it
+			&& copy.src.format == copy.dst.format
+			&& copy.src.samples == copy.dst.samples
+			&& within(copy.src_at[0], width, copy.src.size[0])
+			&& within(copy.src_at[1], height, copy.src.size[1])
+			&& within(copy.dst_at[0], width, copy.dst.size[0])
+			&& within(copy.dst_at[1], height, copy.dst.size[1])
+			&& copy.layers <= copy.src.layers.unwrap_or(1)
+			&& within(copy.dst_layer, copy.layers, copy.dst.layers.unwrap_or(1)),
+		format_args!("texture copy: not made for it, or outside a texture"),
+	);
+	let (Some(src), Some(dst)) = (&copy.src.raw, &copy.dst.raw) else {
+		return None;
+	};
+	if !sound || width == 0 || height == 0 || copy.layers == 0 {
+		return None;
+	}
+	Some(types::TextureCopy {
+		src,
+		src_at: copy.src_at,
+		dst,
+		dst_at: copy.dst_at,
+		size: copy.size,
+		layers: copy.layers,
+		dst_layer: copy.dst_layer,
+	})
 }
 
 /// Whether `bind` is what `entry` binds, within its buffer.
@@ -1363,43 +1414,10 @@ impl<B: Backend> Commands<B> {
 	/// Copies texels between textures; skipped when either is void or the
 	/// size is empty.
 	pub fn copy(&mut self, copy: &TextureCopy<'_, B>) {
-		let [width, height] = copy.size;
-		let within =
-			|at: u32, extent: u32, side: u32| at.checked_add(extent).is_some_and(|end| end <= side);
-		let made_for_it =
-			copy.src.uses.contains(Uses::COPY_SRC) && copy.dst.uses.contains(Uses::COPY_DST);
-		let sound = admit(
-			&self.faults,
-			made_for_it
-				&& copy.src.format == copy.dst.format
-				&& copy.src.samples == copy.dst.samples
-				&& within(copy.src_at[0], width, copy.src.size[0])
-				&& within(copy.src_at[1], height, copy.src.size[1])
-				&& within(copy.dst_at[0], width, copy.dst.size[0])
-				&& within(copy.dst_at[1], height, copy.dst.size[1])
-				&& copy.layers <= copy.src.layers.unwrap_or(1)
-				&& within(copy.dst_layer, copy.layers, copy.dst.layers.unwrap_or(1)),
-			format_args!("texture copy: not made for it, or outside a texture"),
-		);
-		let (Some(commands), Some(src), Some(dst)) = (&mut self.raw, &copy.src.raw, &copy.dst.raw)
-		else {
-			return;
-		};
-		if !sound {
-			return;
+		let copy = admit_copy(&self.faults, copy);
+		if let (Some(commands), Some(copy)) = (&mut self.raw, copy) {
+			commands.copy(&copy);
 		}
-		if width == 0 || height == 0 || copy.layers == 0 {
-			return;
-		}
-		commands.copy(&types::TextureCopy {
-			src,
-			src_at: copy.src_at,
-			dst,
-			dst_at: copy.dst_at,
-			size: copy.size,
-			layers: copy.layers,
-			dst_layer: copy.dst_layer,
-		});
 	}
 }
 

@@ -59,6 +59,21 @@ pub(super) struct TexelCopy {
 	pub dst_layer: u32,
 }
 
+impl TexelCopy {
+	/// `copy`, keeping its textures.
+	pub(super) fn new(copy: &TextureCopy<'_, Direct3D11>) -> Self {
+		Self {
+			src:       copy.src.clone(),
+			src_at:    copy.src_at,
+			dst:       copy.dst.clone(),
+			dst_at:    copy.dst_at,
+			size:      copy.size,
+			layers:    copy.layers,
+			dst_layer: copy.dst_layer,
+		}
+	}
+}
+
 /// One recorded command.
 #[derive(Debug)]
 pub(super) enum Command {
@@ -232,15 +247,7 @@ impl backend::Commands<Direct3D11> for Commands {
 
 	fn copy(&mut self, copy: &TextureCopy<'_, Direct3D11>) {
 		let index = self.recorded.copies.len();
-		self.recorded.copies.push(TexelCopy {
-			src:       copy.src.clone(),
-			src_at:    copy.src_at,
-			dst:       copy.dst.clone(),
-			dst_at:    copy.dst_at,
-			size:      copy.size,
-			layers:    copy.layers,
-			dst_layer: copy.dst_layer,
-		});
+		self.recorded.copies.push(TexelCopy::new(copy));
 		self.recorded.list.push(Command::Copy(index));
 	}
 }

@@ -528,6 +528,13 @@ impl<A: Pairable, B: Pairable> Device<Either<A, B>> for EitherDevice<A::Device, 
 		}
 	}
 
+	fn copy_ahead(&self, copy: &TextureCopy<'_, Either<A, B>>) -> Result<(), Error> {
+		match &self.raw {
+			Either::A(device) => device.copy_ahead(&copy_a(copy)?),
+			Either::B(device) => device.copy_ahead(&copy_b(copy)?),
+		}
+	}
+
 	#[cfg(native)]
 	fn read_texture(
 		&self,

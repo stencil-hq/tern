@@ -796,7 +796,7 @@ impl Immediate {
 	}
 
 	/// Copies texels between textures, layer by layer.
-	fn copy(&self, copy: &TexelCopy) {
+	pub(super) fn copy(&self, copy: &TexelCopy) {
 		let region = D3D11_BOX {
 			left:   copy.src_at[0],
 			top:    copy.src_at[1],
@@ -932,6 +932,12 @@ impl Immediate {
 			self.backlog_flushed = true;
 		}
 		true
+	}
+
+	/// The submissions not yet retired: the slots [`BACKLOG`] counts.
+	#[cfg(test)]
+	pub(super) const fn submissions(&self) -> usize {
+		self.submitted.len()
 	}
 
 	/// What a submission must wait for, including non-window work and any

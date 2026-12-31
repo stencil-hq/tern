@@ -244,6 +244,16 @@ pub trait Device<B: Backend>: Threaded + Debug + 'static {
 		present: Option<B::Drawable>,
 	) -> Result<(), Error>;
 
+	/// [`Commands::copy`] for the next submission to use: ordered after
+	/// everything submitted and written before, though the GPU may only start
+	/// it with that submission. A backend that bounds the submissions in
+	/// flight does not count it.
+	fn copy_ahead(&self, copy: &TextureCopy<'_, B>) -> Result<(), Error> {
+		let mut commands = self.commands()?;
+		commands.copy(copy);
+		self.submit([commands], None)
+	}
+
 	/// The texels of `rect` (`[x, y, width, height]`) of mip 0 of `texture`
 	/// ([`Uses::COPY_SRC`](super::Uses::COPY_SRC), single-sample, not an
 	/// array), row after row without padding, once the GPU ran everything
