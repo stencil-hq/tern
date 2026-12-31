@@ -97,6 +97,47 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> [DVec2; 4] {
 }
 
 #[test]
+fn a_line_one_page_ulp_long_still_snaps_at_its_drawn_ends() {
+	let start = v(2.0_f64.powi(60), 0.0);
+	let end = v(256.0, 0.0);
+	let mut stroke = [start; 8];
+	stroke[7] += end;
+	let line = one(&stroke).unwrap();
+	assert_eq!((line.origin, line.kind), (start, Kind::Line { end }));
+	assert!((CONFIDENCE..=1.0).contains(&line.score));
+	assert_eq!(cloud::prepare(&stroke), cloud::prepare(&[DVec2::ZERO, end]));
+	let samples = cloud::resample(&stroke, 32);
+	assert_eq!(samples.len(), 32);
+	assert_eq!((samples[0], samples[31]), (start, start + end));
+	assert!(samples.is_sorted_by(|a, b| a.x <= b.x));
+	assert!(samples[15].x < samples[16].x);
+}
+
+#[test]
+fn arc_length_samples_cross_pauses_and_turns_without_losing_the_tip() {
+	let corner = v(3.0, 0.0);
+	let tip = v(3.0, 5.0);
+	let stroke = [DVec2::ZERO, corner, corner, tip, tip];
+	assert_eq!(cloud::resample(&stroke, 5), [
+		DVec2::ZERO,
+		v(2.0, 0.0),
+		v(3.0, 1.0),
+		v(3.0, 3.0),
+		tip
+	]);
+	assert_eq!(cloud::resample(&[tip, tip], 3), [tip; 3]);
+	assert_eq!(cloud::resample(&stroke, 1), [DVec2::ZERO]);
+	assert!(cloud::resample(&stroke, 0).is_empty());
+}
+
+#[test]
+fn an_unmeasurable_stroke_stays_ink() {
+	let mut stroke = [DVec2::ZERO; 8];
+	stroke[7] = v(1e200, 0.0);
+	assert_eq!(one(&stroke), None);
+}
+
+#[test]
 fn clean_figures() {
 	let r = one(&trace(&rect(0.0, 0.0, 120.0, 80.0), true, 10)).unwrap();
 	assert_box(&r, Form::Rect, 120.0, 80.0, v(0.0, 0.0));

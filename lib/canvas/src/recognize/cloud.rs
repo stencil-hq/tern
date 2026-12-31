@@ -35,7 +35,10 @@ pub(super) fn length(points: &[DVec2]) -> f64 {
 
 /// A stroke as a matchable cloud.
 pub(super) fn prepare(points: &[DVec2]) -> Vec<DVec2> {
-	normalize(&resample(points, RESAMPLE_COUNT))
+	// Match in stroke-local coordinates: a sample interval can be smaller
+	// than the spacing between representable page coordinates.
+	let origin = points.first().copied().unwrap_or_default();
+	normalize(&samples_from(points, RESAMPLE_COUNT, origin))
 }
 
 /// How well `cloud` matches `template`, `0..=1`.
@@ -110,35 +113,39 @@ fn ellipse(n: usize) -> Vec<DVec2> {
 
 /// Uniform arc-length resampling to exactly `count` points.
 pub(super) fn resample(points: &[DVec2], count: usize) -> Vec<DVec2> {
+	samples_from(points, count, DVec2::ZERO)
+}
+
+fn samples_from(points: &[DVec2], count: usize, origin: DVec2) -> Vec<DVec2> {
 	let Some(&first) = points.first() else {
 		return Vec::new();
 	};
-	let total = length(points);
-	if total == 0.0 {
-		return vec![first; count];
+	if count < 2 {
+		return vec![first - origin; count];
 	}
-	let interval = total / (count - 1) as f64;
+	let interval = length(points) / (count - 1) as f64;
 	let mut sampled = Vec::with_capacity(count);
-	sampled.push(first);
-	let (mut since, mut previous, mut i) = (0.0, first, 1);
-	while i < points.len() {
-		let current = points[i];
-		let segment = previous.distance(current);
+	sampled.push(first - origin);
+	// Walk the original segments, never a rounded sample. Each target is
+	// an arc length fixed by its index; reserve the last slot for the tip.
+	let mut walked = 0.0;
+	for &[a, b] in points.array_windows() {
+		let segment = a.distance(b);
 		if segment == 0.0 {
-			previous = current;
-			i += 1;
-		} else if since + segment >= interval {
-			let point = previous.lerp(current, (interval - since) / segment);
-			sampled.push(point);
-			previous = point;
-			since = 0.0;
-		} else {
-			since += segment;
-			previous = current;
-			i += 1;
+			continue;
 		}
+		let end = walked + segment;
+		while sampled.len() < count - 1 {
+			let target = interval * sampled.len() as f64;
+			if target > end {
+				break;
+			}
+			let t = ((target - walked) / segment).clamp(0.0, 1.0);
+			sampled.push((a - origin) + (b - a) * t);
+		}
+		walked = end;
 	}
-	sampled.resize(count, points[points.len() - 1]);
+	sampled.resize(count, points[points.len() - 1] - origin);
 	sampled
 }
 

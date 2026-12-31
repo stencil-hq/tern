@@ -206,7 +206,7 @@ fn figure(points: &[DVec2]) -> Option<Recognized> {
 	}
 	let bounds = DRect::from_points(points.iter().copied())?;
 	let diag = bounds.w.hypot(bounds.h);
-	if diag < 8.0 || cloud::length(points) < 8.0 {
+	if diag < 8.0 || !(8.0..f64::INFINITY).contains(&cloud::length(points)) {
 		return None;
 	}
 	let upright =

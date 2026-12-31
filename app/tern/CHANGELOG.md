@@ -197,6 +197,7 @@ versions (`src/changelog.rs`).
 - Native command output could disappear when a shell plugin such as Oh My Zsh’s `timer` printed the elapsed time above the prompt
 - Commands whose lens is off in Settings › Lenses, such as `git diff`, open your pager again, and links and file paths in a lens's Raw view can be opened
 - curl output picked the wrong view or stayed plain with some options (`curl -XPOST`, `curl -so -`, `curl -d -h`), and `opencode --help` ran its subcommands together
+- Holding a pen stroke to snap it to a shape far from the canvas origin could freeze Tern
 - A file path clicked in a terminal could still open after you chose a menu item, dropped something, swiped with three fingers or clicked a notification
 - A login shell that printed a lot could delay startup or leave programs without the expected `PATH`, and one still starting could leave the first project without its language server
 - New tabs from a folder you may not enter, such as `/root`, start at home instead of failing, and picking one for an agent chat shows a warning instead of moving the chat
