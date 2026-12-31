@@ -9,6 +9,7 @@ use std::{
 	os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
 	rc::Rc,
 	sync::Arc,
+	time::Duration,
 };
 
 use parking_lot::Mutex;
@@ -658,8 +659,8 @@ impl Shared {
 		}
 	}
 
-	/// Milliseconds the loop may sleep (`-1`: until something arrives).
-	pub fn timeout(&self) -> i32 {
+	/// How long the loop may sleep (`None`: until something arrives).
+	fn timeout(&self) -> Option<Duration> {
 		let now = now();
 		let mut due = self.seat.repeat.get().map(|r| r.due);
 		for win in self.windows.borrow().iter() {
@@ -667,7 +668,7 @@ impl Shared {
 				due = Some(due.map_or(at, |d: f64| d.min(at)));
 			}
 		}
-		due.map_or(-1, |at| ((at - now) * 1000.0).ceil().clamp(0.0, f64::from(i32::MAX)) as i32)
+		due.map(|at| until(at, now))
 	}
 
 	/// Sleeps until the server's connection `conn` is readable, a message
@@ -691,12 +692,11 @@ impl Shared {
 		#[cfg(feature = "webview")]
 		if let Some(glib) = glib {
 			let wait = glib.prepare(&mut fds);
-			if wait >= 0 && (timeout < 0 || wait < timeout) {
-				timeout = wait;
+			if let Ok(wait) = u64::try_from(wait).map(Duration::from_millis) {
+				timeout = Some(timeout.map_or(wait, |timeout| timeout.min(wait)));
 			}
 		}
-		// SAFETY: `fds` holds `fds.len()` initialized entries.
-		let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+		let ready = wait_ready(&mut fds, timeout);
 		Polled {
 			conn: ready > 0 && fds[0].revents != 0,
 			messages: ready > 0 && fds[1].revents != 0,
@@ -728,9 +728,63 @@ impl Shared {
 	}
 }
 
+/// The time from `now` to `at`, both in seconds: none once it has passed, and
+/// at most a day, which every `timespec` holds.
+fn until(at: f64, now: f64) -> Duration {
+	Duration::from_secs_f64((at - now).clamp(0.0, 86_400.0))
+}
+
+/// Sleeps until one of `fds` is ready or `timeout` is over (`None`: never),
+/// and returns how many are ready (negative on an error). Frames are due
+/// between milliseconds: `poll` would round them up to the next one.
+fn wait_ready(fds: &mut [libc::pollfd], timeout: Option<Duration>) -> i32 {
+	let timeout = timeout.map(|wait| libc::timespec {
+		tv_sec:  wait.as_secs() as _,
+		tv_nsec: wait.subsec_nanos() as _,
+	});
+	let timeout = timeout
+		.as_ref()
+		.map_or(std::ptr::null(), std::ptr::from_ref);
+	// SAFETY: `fds` holds `fds.len()` initialized entries, `timeout` is null or
+	// outlives the call, and a null mask leaves the signals as they are.
+	unsafe { libc::ppoll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout, std::ptr::null()) }
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	fn readable(fd: BorrowedFd<'_>) -> libc::pollfd {
+		libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 }
+	}
+
+	#[test]
+	fn a_deadline_keeps_its_fraction_of_a_millisecond() {
+		let wait = until(10.0003, 10.0);
+		assert!(
+			wait > Duration::from_micros(299) && wait < Duration::from_micros(301),
+			"rounded to {wait:?}"
+		);
+		assert_eq!(until(9.0, 10.0), Duration::ZERO, "a deadline that passed does not wait");
+	}
+
+	#[test]
+	fn a_wait_ends_at_its_deadline_or_at_the_first_ready_descriptor() {
+		let conn = Waker::new().unwrap();
+		let waker = Waker::new().unwrap();
+		let mut fds = [readable(conn.fd()), readable(waker.fd())];
+		assert_eq!(wait_ready(&mut fds, Some(Duration::from_micros(300))), 0, "nothing is ready");
+
+		// Ready ones end a wait whose deadline is far off, each on its own.
+		let far = Some(Duration::from_secs(3600));
+		waker.send(Message::Wake(1));
+		assert_eq!(wait_ready(&mut fds, far), 1);
+		assert_eq!((fds[0].revents, fds[1].revents), (0, libc::POLLIN), "the wake");
+		waker.take();
+		conn.send(Message::Wake(1));
+		assert_eq!(wait_ready(&mut fds, far), 1);
+		assert_eq!((fds[0].revents, fds[1].revents), (libc::POLLIN, 0), "the connection");
+	}
 
 	const fn repeat(due: f64) -> Repeat {
 		Repeat { code: 30, window: 1, due, interval: 0.025 }
