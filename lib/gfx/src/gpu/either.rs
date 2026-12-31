@@ -528,11 +528,10 @@ impl<A: Pairable, B: Pairable> Device<Either<A, B>> for EitherDevice<A::Device, 
 		}
 	}
 
-	fn run_ahead(&self, commands: EitherCommands<A::Commands, B::Commands>) -> Result<(), Error> {
-		match (&self.raw, commands.raw) {
-			(Either::A(device), Either::A(commands)) => device.run_ahead(commands),
-			(Either::B(device), Either::B(commands)) => device.run_ahead(commands),
-			_ => Err(foreign_error()),
+	fn copy_ahead(&self, copy: &TextureCopy<'_, Either<A, B>>) -> Result<(), Error> {
+		match &self.raw {
+			Either::A(device) => device.copy_ahead(&copy_a(copy)?),
+			Either::B(device) => device.copy_ahead(&copy_b(copy)?),
 		}
 	}
 

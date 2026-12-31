@@ -223,7 +223,7 @@ impl Sheet {
 	/// page, then doubles the layers (at most `max_pages`), copying what
 	/// exists on the GPU. The copy runs after the uploads queued so far (they
 	/// reach the old texture first, then the copy) and before the frame's
-	/// work ([`gpu::Device::run_ahead`]), which samples the new texture
+	/// work ([`gpu::Device::copy_ahead`]), which samples the new texture
 	/// once a canvas rebinds it ([`Atlas::textures`]). The first page gets at
 	/// least `need` rows, at most all, and loses its cached paths when it gets
 	/// more ([`Atlas::grew`]). Returns whether it grew.
@@ -255,8 +255,7 @@ impl Sheet {
 			return false;
 		}
 		if old != 0 {
-			let mut commands = gpu.device.commands();
-			commands.copy(&TextureCopy {
+			gpu.device.copy_ahead(&TextureCopy {
 				src:       &self.texture,
 				src_at:    [0, 0],
 				dst:       &texture,
@@ -265,7 +264,6 @@ impl Sheet {
 				layers:    old,
 				dst_layer: 0,
 			});
-			gpu.device.run_ahead(commands);
 		}
 		if rows != self.rows {
 			// The old bottom is now in the way of the glyph shelves.

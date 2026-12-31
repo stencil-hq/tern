@@ -26,8 +26,10 @@
 //!   `UpdateSubresource` into a default buffer. A failed map skips dependent
 //!   draws and leaves the bytes for the next bind. Texture and buffer writes
 //!   stage in a bounded queue drained in order before submission, wait or
-//!   readback. Pressure schedules a drain even without a frame; only when
-//!   staging is exhausted does the writer take the context itself.
+//!   readback, and so does the copy that moves a growing glyph atlas's texels,
+//!   between the writes around it, with no marker or flush of its own. Pressure
+//!   schedules a drain even without a frame; only when staging is exhausted
+//!   does the caller take the context itself.
 //! - **Bindings** keep their group's resources in the entries' order with their
 //!   register relative to the group's base registers; binding them adds the
 //!   bases the current pipeline's layout gives the group ([`hlsl::Registers`]).

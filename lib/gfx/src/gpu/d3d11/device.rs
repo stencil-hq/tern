@@ -34,7 +34,7 @@ use windows::{
 
 use super::{
 	Direct3D11,
-	commands::{Commands, Pool},
+	commands::{Commands, Pool, TexelCopy},
 	context::{Backlog, Immediate},
 	pipeline::{self, Layout, Pipeline, Shader},
 	resources::{self, Bindings, Buffer, Sampler, Texture},
@@ -47,7 +47,7 @@ use crate::gpu::{
 	faults::Faults,
 	types::{
 		Bind, BufferDesc, BufferUses, Caps, Error, LayoutDesc, PipelineDesc, SamplerDesc,
-		SurfaceTarget, TextureDesc, TextureWrite,
+		SurfaceTarget, TextureCopy, TextureDesc, TextureWrite,
 	},
 };
 
@@ -88,8 +88,9 @@ pub(super) struct Shared {
 	/// The immediate context. Submissions call [`Self::drain`] on admission;
 	/// waits and readbacks use [`Self::lock`] to drain before accessing it.
 	pub immediate: Mutex<Immediate>,
-	/// Texture and buffer writes waiting for the context. Never wait for the
-	/// context or call the driver while holding this lock.
+	/// Texture and buffer writes, and the copies made between them, waiting
+	/// for the context. Never wait for the context or call the driver while
+	/// holding this lock.
 	writes: Mutex<Pending>,
 	pub caps: Caps,
 	/// The driver binds windows of constant buffers
@@ -144,9 +145,9 @@ impl Shared {
 		}
 	}
 
-	/// Locks the immediate context after the writes queued so far, which it
-	/// applies first, in the order they were made: what the caller replays,
-	/// copies or waits for under the lock follows them.
+	/// Locks the immediate context after the writes and copies queued so far,
+	/// which it applies first, in the order they were made: what the caller
+	/// replays, copies or waits for under the lock follows them.
 	pub(super) fn lock(&self) -> MutexGuard<'_, Immediate> {
 		let mut immediate = self.immediate.lock();
 		self.drain(&mut immediate, false);
@@ -162,14 +163,14 @@ impl Shared {
 			pending.scheduled = false;
 		}
 		pending.held = 0;
-		let writes = std::mem::take(&mut pending.writes);
+		let queue = std::mem::take(&mut pending.queue);
 		drop(pending);
-		let any = !writes.is_empty();
-		for (write, bytes) in writes {
+		let any = !queue.is_empty();
+		for staged in queue {
 			if self.gone() {
 				break;
 			}
-			write.apply(self, immediate, &bytes);
+			staged.apply(self, immediate);
 		}
 		any
 	}
@@ -363,10 +364,29 @@ impl Readback {
 const MAX_HELD: u64 = 256 * 1024 * 1024;
 const MAX_WRITES: usize = 1024;
 
+/// One entry of [`Pending`], applied in the order made. A write's bytes are
+/// copied for staging, borrowed under pressure.
+#[derive(Debug)]
+enum Staged<B = Vec<u8>> {
+	Write(Write, B),
+	/// A texel copy, between the writes around it.
+	Copy(TexelCopy),
+}
+
+impl<B: AsRef<[u8]>> Staged<B> {
+	fn apply(self, shared: &Shared, immediate: &mut Immediate) {
+		match self {
+			Self::Write(write, bytes) => write.apply(shared, immediate, bytes.as_ref()),
+			Self::Copy(copy) => immediate.copy(&copy),
+		}
+	}
+}
+
 #[derive(Debug, Default)]
 struct Pending {
-	writes:    Vec<(Write, Vec<u8>)>,
-	/// Copied bytes plus the footprint of each distinct destination.
+	queue:     Vec<Staged>,
+	/// Copied bytes plus the footprint of each distinct resource the entries
+	/// keep alive.
 	held:      u64,
 	/// One drain queued on the blocking pool or waiting for the context.
 	scheduled: bool,
@@ -376,20 +396,32 @@ impl Pending {
 	/// Returns the write untouched if it won't fit. Even a one-texel patch
 	/// can pin a large texture; many patches of one atlas pin it only once.
 	fn push(&mut self, write: Write, bytes: &[u8], budget: u64) -> Result<(), Write> {
-		let mut held = self.held + bytes.len() as u64;
-		let mut count = self.writes.len();
+		let added = self.held + bytes.len() as u64;
+		let mut held = added;
+		let mut count = self.queue.len();
 		let mut first = true;
 		let mut reuse = None;
-		for (index, (old, copy)) in self.writes.iter().enumerate() {
-			if write.same_resource(old) {
-				first = false;
-				if write.covers(old) {
-					held -= copy.len() as u64;
-					count -= 1;
-					if copy.len() == bytes.len() {
-						reuse = Some(index);
+		// Past the last staged copy that reads the target: it needs what the
+		// writes before it left, so none of those may be dropped.
+		let mut since = 0;
+		for (index, entry) in self.queue.iter().enumerate() {
+			match entry {
+				Staged::Write(old, owned) if write.same_resource(old) => {
+					first = false;
+					if write.covers(old) {
+						held -= owned.len() as u64;
+						count -= 1;
+						if owned.len() == bytes.len() {
+							reuse = Some(index);
+						}
 					}
-				}
+				},
+				Staged::Copy(copy) if write.target.is(&copy.src) => {
+					(first, since, held, count, reuse) =
+						(false, index + 1, added, self.queue.len(), None);
+				},
+				Staged::Copy(copy) if write.target.is(&copy.dst) => first = false,
+				Staged::Write(..) | Staged::Copy(_) => {},
 			}
 		}
 		if first {
@@ -401,30 +433,64 @@ impl Pending {
 		if held > budget || count >= MAX_WRITES {
 			return Err(write);
 		}
-		let mut copy = if let Some(index) = reuse {
-			let mut copy = self.writes.remove(index).1;
-			copy.clear();
-			copy
+		let reused = reuse.and_then(|index| match self.queue.remove(index) {
+			Staged::Write(_, owned) => Some(owned),
+			Staged::Copy(_) => None,
+		});
+		let mut owned = if let Some(mut owned) = reused {
+			owned.clear();
+			owned
 		} else {
-			let mut copy = Vec::new();
-			if (count == self.writes.len() && self.writes.try_reserve(1).is_err())
-				|| copy.try_reserve_exact(bytes.len()).is_err()
+			let mut owned = Vec::new();
+			if (count == self.queue.len() && self.queue.try_reserve(1).is_err())
+				|| owned.try_reserve_exact(bytes.len()).is_err()
 			{
 				return Err(write);
 			}
-			copy
+			owned
 		};
-		// No read can intervene in this batch. Append, don't replace in
+		// Nothing reads the target after `since`. Append, don't replace in
 		// place: a later partial overlap must still precede the new write.
-		if count < self.writes.len() {
+		if count < self.queue.len() {
 			self
-				.writes
-				.retain(|(old, _)| !(write.same_resource(old) && write.covers(old)));
+				.queue
+				.extract_if(since.., |entry| {
+					matches!(entry, Staged::Write(old, _)
+						if write.same_resource(old) && write.covers(old))
+				})
+				.for_each(drop);
 		}
-		copy.extend_from_slice(bytes);
-		self.writes.push((write, copy));
+		owned.extend_from_slice(bytes);
+		self.queue.push(Staged::Write(write, owned));
 		self.held = held;
 		Ok(())
+	}
+
+	/// Returns the copy untouched if it won't fit. It keeps both its textures
+	/// alive until it is applied.
+	fn push_copy(&mut self, copy: TexelCopy, budget: u64) -> Result<(), TexelCopy> {
+		let mut held = self.held;
+		for texture in [&copy.src, &copy.dst] {
+			if !self.holds(texture) {
+				held += texture.0.retained;
+			}
+		}
+		if held > budget || self.queue.len() >= MAX_WRITES || self.queue.try_reserve(1).is_err() {
+			return Err(copy);
+		}
+		self.queue.push(Staged::Copy(copy));
+		self.held = held;
+		Ok(())
+	}
+
+	/// Whether an entry keeps `texture` alive already.
+	fn holds(&self, texture: &Texture) -> bool {
+		self.queue.iter().any(|entry| match entry {
+			Staged::Write(write, _) => write.target.is(texture),
+			Staged::Copy(copy) => {
+				Arc::ptr_eq(&copy.src.0, &texture.0) || Arc::ptr_eq(&copy.dst.0, &texture.0)
+			},
+		})
 	}
 }
 
@@ -432,6 +498,12 @@ impl Pending {
 enum Target {
 	Texture(Texture),
 	Buffer(Buffer),
+}
+
+impl Target {
+	fn is(&self, texture: &Texture) -> bool {
+		matches!(self, Self::Texture(own) if Arc::ptr_eq(&own.0, &texture.0))
+	}
 }
 
 /// One update: the box addresses texels of a subresource or bytes of a
@@ -602,11 +674,11 @@ impl Device {
 		let mut pending = self.0.writes.lock();
 		if let Err(write) = pending.push(write, bytes, MAX_HELD) {
 			drop(pending);
-			self.pressure(Some((write, bytes)));
+			self.pressure(Some(Staged::Write(write, bytes)));
 			return self.0.live();
 		}
 		if !pending.scheduled
-			&& (pending.held >= MAX_HELD / 4 || pending.writes.len() >= MAX_WRITES / 2)
+			&& (pending.held >= MAX_HELD / 4 || pending.queue.len() >= MAX_WRITES / 2)
 		{
 			pending.scheduled = true;
 			drop(pending);
@@ -624,17 +696,28 @@ impl Device {
 		Ok(())
 	}
 
+	/// [`Self::defer`] for a copy, which the next submission needs: it
+	/// schedules no drain of its own.
+	fn defer_copy(&self, copy: TexelCopy) -> Result<(), Error> {
+		let pushed = self.0.writes.lock().push_copy(copy, MAX_HELD);
+		if let Err(copy) = pushed {
+			self.pressure(Some(Staged::Copy(copy)));
+		}
+		self.0.live()
+	}
+
 	/// A pressure drain is a submission too: flush it even without a frame,
 	/// and subject it to the same bound on work outstanding on the GPU.
-	fn pressure(&self, direct: Option<(Write, &[u8])>) {
+	/// `direct`, which staging had no room for, follows the queue.
+	fn pressure(&self, direct: Option<Staged<&[u8]>>) {
 		let shared = &*self.0;
 		let mut immediate = self.throttle();
 		let any = shared.drain(&mut immediate, direct.is_none());
 		if shared.gone() || (!any && direct.is_none()) {
 			return;
 		}
-		if let Some((write, bytes)) = direct {
-			write.apply(shared, &mut immediate, bytes);
+		if let Some(direct) = direct {
+			direct.apply(shared, &mut immediate);
 			if shared.gone() {
 				return;
 			}
@@ -881,14 +964,11 @@ impl backend::Device<Direct3D11> for Device {
 		self.run(commands, present)
 	}
 
-	/// Replays on the context without a marker or a flush: the next
-	/// submission's marker covers it.
-	fn run_ahead(&self, commands: Commands) -> Result<(), Error> {
-		let shared = &*self.0;
-		let mut immediate = shared.lock();
-		shared.live()?;
-		immediate.replay(shared, &commands);
-		Ok(())
+	/// Stages the copy with the writes, without the context lock, a marker or
+	/// a flush: the next submission applies it and its marker covers it.
+	fn copy_ahead(&self, copy: &TextureCopy<'_, Direct3D11>) -> Result<(), Error> {
+		self.0.live()?;
+		self.defer_copy(TexelCopy::new(copy))
 	}
 
 	fn read_texture(&self, texture: &Texture, rect: [u32; 4]) -> Result<Vec<u8>, Error> {
@@ -1195,10 +1275,119 @@ mod tests {
 		assert_eq!(device.faults().take_since(mark), None);
 	}
 
+	#[test]
+	fn a_staged_copy_pins_both_its_textures_once() {
+		let device = device();
+		let texture = |size| {
+			let desc = TextureDesc::new("atlas", Format::R8, size, Uses::COPY_DST | Uses::COPY_SRC);
+			device.texture(&desc).raw.unwrap()
+		};
+		let (old, new) = (texture([4, 4]), texture([4, 8]));
+		let copy = || super::TexelCopy {
+			src:       old.clone(),
+			src_at:    [0; 2],
+			dst:       new.clone(),
+			dst_at:    [0; 2],
+			size:      [4, 4],
+			layers:    1,
+			dst_layer: 0,
+		};
+		let patch = |texture: &super::Texture| super::Write {
+			target:      super::Target::Texture(texture.clone()),
+			subresource: 0,
+			region:      super::D3D11_BOX { right: 1, bottom: 1, back: 1, ..Default::default() },
+			stride:      1,
+		};
+		let mut pending = super::Pending::default();
+		pending.push_copy(copy(), 16 + 32 - 1).unwrap_err();
+		pending.push_copy(copy(), 16 + 32).unwrap();
+		// Writes to either texture add only their texels.
+		pending.push(patch(&old), &[1], 16 + 32 + 1).unwrap();
+		pending.push(patch(&new), &[2], 16 + 32 + 2).unwrap();
+	}
+
+	/// A glyph atlas grows while a frame is planned, on the UI thread: moving
+	/// its texels must not wait for the context another thread holds.
+	#[test]
+	fn a_copy_ahead_finishes_while_another_thread_holds_the_context() {
+		let device = device();
+		let mark = device.faults().mark();
+		let texture = |label| {
+			device.texture(&TextureDesc::new(
+				label,
+				Format::R8,
+				[2, 1],
+				Uses::SAMPLED | Uses::COPY_DST | Uses::COPY_SRC,
+			))
+		};
+		let (old, new) = (texture("old"), texture("new"));
+		let row = TextureWrite { at: [0; 2], size: [2, 1], layer: 0, mip: 0, stride: 2 };
+		device.write_texture(&old, &row, &[10, 20]);
+		let copy = TextureCopy {
+			src:       &old,
+			src_at:    [0, 0],
+			dst:       &new,
+			dst_at:    [0, 0],
+			size:      [2, 1],
+			layers:    1,
+			dst_layer: 0,
+		};
+		let held = device.0.raw.0.immediate.lock();
+		let (done, finished) = flume::bounded(1);
+		std::thread::scope(|scope| {
+			let grower = stencil_thread::Builder::new("d3d11-grower", stencil_thread::Qos::User)
+				.spawn_scoped(scope, || {
+					device.copy_ahead(&copy);
+					let _ = done.send(());
+				})
+				.unwrap();
+			let copied = finished.recv_timeout(Duration::from_secs(10));
+			drop(held);
+			grower.join().unwrap();
+			assert!(copied.is_ok(), "the copy waited for the immediate context another thread held");
+		});
+		// The staged copy alone keeps the texture it reads.
+		drop(old);
+		device.submit([], None);
+		assert_eq!(device.read_texture(&new, [0, 0, 2, 1]), [10, 20]);
+		assert_eq!(device.faults().take_since(mark), None);
+	}
+
+	/// Frames wait once enough submissions are in flight, so a growing atlas
+	/// must not add to them.
+	#[test]
+	fn a_copy_ahead_takes_no_submission_slot() {
+		let device = device();
+		let texture = |label| {
+			device.texture(&TextureDesc::new(
+				label,
+				Format::R8,
+				[1, 1],
+				Uses::SAMPLED | Uses::COPY_DST | Uses::COPY_SRC,
+			))
+		};
+		let (old, new) = (texture("old"), texture("new"));
+		let slots = || device.0.raw.0.immediate.lock().submissions();
+		device.submit([], None);
+		let before = slots();
+		for _ in 0..3 {
+			device.copy_ahead(&TextureCopy {
+				src:       &old,
+				src_at:    [0, 0],
+				dst:       &new,
+				dst_at:    [0, 0],
+				size:      [1, 1],
+				layers:    1,
+				dst_layer: 0,
+			});
+		}
+		assert_eq!(slots(), before);
+	}
+
 	/// A growing atlas moves its texels and goes on filling the new texture:
 	/// the copy takes what was written before it and leaves what comes after.
 	#[test]
-	fn a_copy_run_ahead_lands_between_the_writes_around_it() {
+	fn a_copy_ahead_lands_between_the_writes_around_it() {
 		let device = device();
 		let mark = device.faults().mark();
 		let texture = |label, size| {
@@ -1213,8 +1402,7 @@ mod tests {
 		let texel = |at| TextureWrite { at, size: [1, 1], layer: 0, mip: 0, stride: 1 };
 		device.write_texture(&old, &texel([0, 0]), &[10]);
 		device.write_texture(&old, &texel([1, 0]), &[20]);
-		let mut commands = device.commands();
-		commands.copy(&TextureCopy {
+		device.copy_ahead(&TextureCopy {
 			src:       &old,
 			src_at:    [0, 0],
 			dst:       &new,
@@ -1223,7 +1411,6 @@ mod tests {
 			layers:    1,
 			dst_layer: 0,
 		});
-		device.run_ahead(commands);
 		device.write_texture(&old, &texel([0, 0]), &[99]);
 		device.write_texture(&new, &texel([1, 0]), &[30]);
 		for (x, value) in [(0, 40), (1, 50)] {

@@ -244,10 +244,13 @@ pub trait Device<B: Backend>: Threaded + Debug + 'static {
 		present: Option<B::Drawable>,
 	) -> Result<(), Error>;
 
-	/// Orders `commands` as [`Self::submit`] does, for a little work that the
-	/// next submission needs: the GPU may only start it with that one. A
-	/// backend that bounds the submissions in flight does not count it.
-	fn run_ahead(&self, commands: B::Commands) -> Result<(), Error> {
+	/// [`Commands::copy`] for the next submission to use: ordered after
+	/// everything submitted and written before, though the GPU may only start
+	/// it with that submission. A backend that bounds the submissions in
+	/// flight does not count it.
+	fn copy_ahead(&self, copy: &TextureCopy<'_, B>) -> Result<(), Error> {
+		let mut commands = self.commands()?;
+		commands.copy(copy);
 		self.submit([commands], None)
 	}
 
