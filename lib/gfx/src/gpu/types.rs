@@ -381,6 +381,9 @@ pub enum Factor {
 	OneMinusSrcAlpha,
 	/// One minus the source, channel by channel.
 	OneMinusSrc,
+	/// One minus the fragment's second source, channel by channel.
+	#[cfg(windows)]
+	OneMinusSrc1,
 	/// The destination, channel by channel.
 	Dst,
 	/// One minus the destination, channel by channel.

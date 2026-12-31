@@ -130,7 +130,6 @@ impl Batches {
 			if batch.draw.pipe == draw.pipe
 				&& measured(&batch.draw.bounds)
 				&& (a == b || a == Tex::Dummy || b == Tex::Dummy)
-				&& !(overlaps && two_pass(draw.pipe))
 			{
 				return Some(at);
 			}
@@ -156,18 +155,6 @@ impl Batches {
 			at = *next;
 		}
 		false
-	}
-}
-
-/// Whether `pipe` runs one pass over a whole draw before the next: its
-/// instances must not overlap.
-const fn two_pass(pipe: Pipe) -> bool {
-	cfg_select! {
-		windows => matches!(pipe, Pipe::TextLcd),
-		_ => {
-			let _ = pipe;
-			false
-		},
 	}
 }
 

@@ -787,43 +787,6 @@ fn fs_text(in: TextOut) -> @location(0) vec4f {
 	return in.color * (a * clip);
 }
 
-// Text over an opaque backing with ClearType glyphs (11) among it
-// (`Pipe::TextLcd`, Windows) blends each channel over by its own coverage in
-// two passes: `fs_text_lcd_darken` scales the target by one minus the
-// coverage channel by channel, `fs_text_lcd_ink` adds the premultiplied ink.
-// A8 and color glyphs among them blend as `fs_text` does.
-
-// A text glyph's texel: ClearType and color glyphs from the RGBA atlas.
-fn text_lcd_texel(pr: Prim, pc: vec2f) -> vec4f {
-	return atlas_texel(pr, pc, pr.kind == 3u || pr.kind == 11u);
-}
-
-// The coverage of each color channel, times the ink's alpha.
-fn text_lcd_coverage(pr: Prim, texel: vec4f) -> vec3f {
-	if pr.kind == 11u {
-		return texel.rgb * pr.color.a;
-	}
-	return vec3f(select(texel.r, texel.a, pr.kind == 3u) * pr.color.a);
-}
-
-@fragment
-fn fs_text_lcd_darken(in: VOut) -> @location(0) vec4f {
-	let pr = prims.at[in.idx];
-	let clip = prim_clip(pr, in.p);
-	return vec4f(text_lcd_coverage(pr, text_lcd_texel(pr, pixel_center(in.p))) * clip, 0.0);
-}
-
-@fragment
-fn fs_text_lcd_ink(in: VOut) -> @location(0) vec4f {
-	let pr = prims.at[in.idx];
-	let clip = prim_clip(pr, in.p);
-	let texel = text_lcd_texel(pr, pixel_center(in.p));
-	if pr.kind == 11u {
-		return vec4f(pr.color.rgb * texel.rgb * clip, 0.0);
-	}
-	return select(pr.color * texel.r, texel * pr.color.a, pr.kind == 3u) * clip;
-}
-
 @fragment
 fn fs_rect(in: VOut) -> @location(0) vec4f {
 	let pr = prims.at[in.idx];

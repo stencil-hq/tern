@@ -173,9 +173,8 @@ pub enum Pipe {
 	/// Solid, untransformed atlas text without the other primitives' shading
 	/// occupying shader registers.
 	Text,
-	/// [`Pipe::Text`] with `ClearType` glyphs among it: two passes per draw
-	/// ([`Raster::passes`]), the first darkening each channel of the
-	/// target by its own coverage, the second adding the ink.
+	/// [`Pipe::Text`] with `ClearType` glyphs among it: each channel of the
+	/// target blends by its own coverage.
 	#[cfg(windows)]
 	TextLcd,
 	/// Solid rounded boxes and borders.
@@ -622,9 +621,8 @@ pub struct Raster {
 	/// `None` with MSAA, which draws none of them.
 	narrow:             Option<Box<NarrowRaster>>,
 	text:               gpu::Pipeline,
-	/// [`Pipe::TextLcd`]'s two passes, in order.
 	#[cfg(windows)]
-	text_lcd:           [gpu::Pipeline; 2],
+	text_lcd:           gpu::Pipeline,
 	rect:               gpu::Pipeline,
 	fill:               gpu::Pipeline,
 	solid:              gpu::Pipeline,
@@ -1585,7 +1583,13 @@ pub(crate) fn effect_shader(device: &gpu::Device, label: &str, src: &str) -> gpu
 }
 
 fn build_shader(device: &gpu::Device, label: &str, src: &str, optional: bool) -> gpu::Shader {
-	let src = limits::wgsl() + src;
+	// Directives come before any declaration.
+	let directives = cfg_select! {
+		// `text_lcd.wgsl`'s.
+		windows => "enable dual_source_blending;\n",
+		_ => "",
+	};
+	let src = [directives, &limits::wgsl(), src].concat();
 	let src = if let Cow::Owned(patched) = crate::patch_wgsl(&src) {
 		patched
 	} else {
@@ -2774,7 +2778,7 @@ impl Raster {
 				})
 			}),
 			text: target(&self.text),
-			text_lcd: self.text_lcd.each_ref().map(target),
+			text_lcd: target(&self.text_lcd),
 			rect: target(&self.rect),
 			fill: target(&self.fill),
 			solid: target(&self.solid),
@@ -2829,7 +2833,11 @@ impl Raster {
 		let prim_module = sampled_shader(
 			device,
 			"stencil prim",
-			&format!("{PRIM_SOURCE}{}", include_str!("shaders/prim_paint.wgsl")),
+			&[PRIM_SOURCE, include_str!("shaders/prim_paint.wgsl"), cfg_select! {
+				windows => include_str!("shaders/text_lcd.wgsl"),
+				_ => "",
+			}]
+			.concat(),
 			samples,
 			false,
 		);
@@ -3011,27 +3019,15 @@ impl Raster {
 			pathless: true,
 		};
 		let text = simple("stencil text", "vs_text", "fs_text");
-		// Component alpha with one source a pass (no dual-source blending):
-		// the first pass multiplies each channel of the target by one minus
-		// its coverage, the second adds the ink, so each channel blends over
-		// by its own subpixel's coverage.
+		// Each channel blends over by its own subpixel's coverage.
 		#[cfg(windows)]
-		let text_lcd = [
-			Spec {
-				blend: Some(Blend {
-					color: [Factor::Zero, Factor::OneMinusSrc],
-					alpha: [Factor::Zero, Factor::One],
-				}),
-				..simple("stencil text lcd darken", "vs_prim", "fs_text_lcd_darken")
-			},
-			Spec {
-				blend: Some(Blend {
-					color: [Factor::One, Factor::One],
-					alpha: [Factor::Zero, Factor::One],
-				}),
-				..simple("stencil text lcd ink", "vs_prim", "fs_text_lcd_ink")
-			},
-		];
+		let text_lcd = Spec {
+			blend: Some(Blend {
+				color: [Factor::One, Factor::OneMinusSrc1],
+				alpha: [Factor::Zero, Factor::One],
+			}),
+			..simple("stencil text lcd", "vs_prim", "fs_text_lcd")
+		};
 		let rect = simple("stencil rect", "vs_prim", "fs_rect");
 		let fill = simple("stencil fill", "vs_fill", "fs_fill");
 		// These fragments read no clip overrides.
@@ -3158,7 +3154,7 @@ impl Raster {
 			narrow,
 			text,
 			#[cfg(windows)]
-			text_lcd: device.pipelines(text_lcd.each_ref().map(Spec::desc)),
+			text_lcd: device.pipeline(&text_lcd.desc()),
 			rect,
 			fill,
 			solid,
@@ -3271,23 +3267,6 @@ impl Raster {
 		}
 	}
 
-	/// The pipelines a draw with `p` takes, one pass each: its first
-	/// ([`Self::pipeline`]), then the passes after it, which only
-	/// component-alpha text has.
-	pub(crate) fn passes(&self, p: Pipe) -> (&gpu::Pipeline, &[gpu::Pipeline]) {
-		let rest: &[gpu::Pipeline] = cfg_select! {
-			windows => {
-				if p == Pipe::TextLcd {
-					&self.text_lcd[1..]
-				} else {
-					&[]
-				}
-			},
-			_ => &[],
-		};
-		(self.pipeline(p), rest)
-	}
-
 	fn narrow(&self) -> &NarrowRaster {
 		self
 			.narrow
@@ -3334,7 +3313,7 @@ impl Raster {
 			Pipe::CompBackdropPunch => &self.narrow().backdrop_punch,
 			Pipe::Text => &self.text,
 			#[cfg(windows)]
-			Pipe::TextLcd => &self.text_lcd[0],
+			Pipe::TextLcd => &self.text_lcd,
 			Pipe::Rect => &self.rect,
 			Pipe::Fill => &self.fill,
 			Pipe::Solid => &self.solid,

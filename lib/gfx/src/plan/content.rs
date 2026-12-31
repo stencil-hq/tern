@@ -272,8 +272,6 @@ impl Canvas {
 		// (`GlyphRunKey::subpixel`).
 		#[cfg(windows)]
 		if lcd && let Some(opaque) = surf.lcd_opaque {
-			// Component alpha erases the destination before adding the ink:
-			// overlapping quads take separate draws to keep source-over order.
 			let mut batch: Option<(u32, Rect, Pipe)> = None;
 			for at in range.clone() {
 				let quad = self.bufs.prims[at as usize].quad;
@@ -283,7 +281,7 @@ impl Canvas {
 					pipe
 				};
 				if let Some((first, area, prev)) = batch {
-					if prev == draw && (draw == pipe || !area.intersects(&quad)) {
+					if prev == draw {
 						batch = Some((first, area.union(&quad), draw));
 						continue;
 					}

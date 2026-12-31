@@ -151,6 +151,8 @@ pub const fn factor(factor: Factor) -> vk::BlendFactor {
 		Factor::Dst => vk::BlendFactor::DST_COLOR,
 		Factor::OneMinusDst => vk::BlendFactor::ONE_MINUS_DST_COLOR,
 		Factor::OneMinusSrc => vk::BlendFactor::ONE_MINUS_SRC_COLOR,
+		#[cfg(windows)]
+		Factor::OneMinusSrc1 => vk::BlendFactor::ONE_MINUS_SRC1_COLOR,
 		Factor::OneMinusDstAlpha => vk::BlendFactor::ONE_MINUS_DST_ALPHA,
 	}
 }

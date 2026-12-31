@@ -44,7 +44,10 @@ impl Wgsl {
 				detail_2 = e.emit_to_string(source)
 			))
 		})?;
-		let info = Validator::new(ValidationFlags::all(), Capabilities::default())
+		// Only a module that enables it uses it, which the renderer's do on
+		// Windows, whose backends all have it.
+		let capabilities = Capabilities::default() | Capabilities::DUAL_SOURCE_BLENDING;
+		let info = Validator::new(ValidationFlags::all(), capabilities)
 			.validate(&module)
 			.map_err(|e| {
 				Error::Gpu(stencil_i18n::tr!(
