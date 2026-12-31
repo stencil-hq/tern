@@ -209,6 +209,7 @@ versions (`src/changelog.rs`).
 - An ovnfs checkout's review opened from Files › Changes no longer closes when you click or scroll in that pane; a file clicked there shows in it
 - Files › Changes and the Git graph could miss uncommitted work when a repository had more than 16 ovnfs checkouts open
 - In Files, right-clicking below the tree now creates and pastes at the root, and dragging a parent folder in a compact row moves that folder, not the one inside it
+- Deeply nested Markdown could crash Tern when displaying a document or changing the interface language
 - Project search could show duplicate result lines for end-of-line regex matches or falsely match inside non-ASCII words when matching whole words
 - Copy could include unselected text when a page reordered or removed selected paragraphs, and Copy as Markdown left out text before the first titled tab, column or card
 - Rendered Markdown could shake and refuse to scroll after opening at a change or jumping to a line; lists, and the + and drag grip at other text sizes, now line up

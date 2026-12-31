@@ -4,7 +4,7 @@
 
 use stencil_markdown::{Block, ListItem, StepsPart};
 
-use super::{Drawing, EmbedFence, detail_columns, drawing::picture, embed::embed};
+use super::{Drawing, EmbedFence, Leaf, ViewBlock, detail_columns, drawing::picture, embed::embed};
 
 /// A code line's height (px).
 pub const CODE_LINE: f32 = 21.25;
@@ -34,7 +34,7 @@ pub fn item_height(item: &ListItem<'_>, tight: bool, streaming: bool) -> f32 {
 			if tight && i == 0 && matches!(b, Block::Paragraph(_)) {
 				LIST_LINE - 5.0
 			} else {
-				block_height(b, streaming)
+				height(b, streaming)
 			}
 		})
 		.sum::<f32>()
@@ -45,7 +45,22 @@ pub fn item_height(item: &ListItem<'_>, tight: bool, streaming: bool) -> f32 {
 /// source is still arriving (an open embed fence is a figure then). An
 /// embed fence takes its figure's extent from its renderer
 /// ([`super::Embed::height`]).
-pub fn block_height(block: &Block<'_>, streaming: bool) -> f32 {
+pub(super) fn block_height(block: &ViewBlock<'_>, streaming: bool) -> f32 {
+	match block {
+		ViewBlock::Whole(b) => height(b, streaming),
+		ViewBlock::Flat(leaves) => leaves
+			.iter()
+			.map(|leaf| match leaf {
+				Leaf::Block(b) => height(b, streaming),
+				Leaf::Task => 0.0,
+				Leaf::Title(_) | Leaf::Text(_) | Leaf::Delta(_) => BLOCK,
+			})
+			.sum(),
+	}
+}
+
+/// Only called on blocks within the view's nesting limit.
+fn height(block: &Block<'_>, streaming: bool) -> f32 {
 	match block {
 		Block::List { items, tight, .. } => {
 			items
@@ -129,7 +144,7 @@ pub fn block_height(block: &Block<'_>, streaming: bool) -> f32 {
 			parts
 				.iter()
 				.map(|part| match part {
-					StepsPart::Block(b) => block_height(b, streaming),
+					StepsPart::Block(b) => height(b, streaming),
 					StepsPart::Steps(steps) => steps
 						.iter()
 						.map(|s| blocks_height(&s.blocks, streaming).max(LIST_LINE))
@@ -164,7 +179,7 @@ pub fn block_height(block: &Block<'_>, streaming: bool) -> f32 {
 
 /// The summed extents of `blocks`.
 fn blocks_height(blocks: &[Block<'_>], streaming: bool) -> f32 {
-	blocks.iter().map(|b| block_height(b, streaming)).sum()
+	blocks.iter().map(|b| height(b, streaming)).sum()
 }
 
 /// A code block's estimated extent: its header and `text`'s lines.

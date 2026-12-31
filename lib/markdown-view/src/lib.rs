@@ -870,6 +870,201 @@ fn offset_mermaids(blocks: &mut [Block<'_>], offset: usize) {
 	}
 }
 
+/// The parser stops opening containers at 32. A host can also build a
+/// `MarkdownDocument` directly. Before any recursive pass (including counting
+/// mermaids and finding a list's direction), check each top-level block.
+/// Keep the content of an over-deep block in reading order, without nesting
+/// the DOM as deeply as the input.
+enum ViewBlock<'a> {
+	Whole(&'a Block<'a>),
+	Flat(Vec<Leaf<'a>>),
+}
+
+enum Leaf<'a> {
+	Block(&'a Block<'a>),
+	Title(&'a [Inline<'a>]),
+	Text(&'a str),
+	Task,
+	Delta(i64),
+}
+
+const MAX_VIEW_DEPTH: usize = 48;
+
+fn inline_children<'a>(node: &'a Inline<'a>) -> Option<&'a [Inline<'a>]> {
+	match node {
+		Inline::Strong(content)
+		| Inline::Em(content)
+		| Inline::Del(content)
+		| Inline::Link { content, .. }
+		| Inline::Note { content, .. } => Some(content),
+		_ => None,
+	}
+}
+
+fn inline_fits(nodes: &[Inline<'_>], remaining: usize) -> bool {
+	nodes.iter().all(|node| {
+		inline_children(node)
+			.is_none_or(|children| remaining > 0 && inline_fits(children, remaining - 1))
+	})
+}
+
+fn prose_fits(block: &Block<'_>, left: usize) -> bool {
+	match block {
+		Block::Paragraph(text)
+		| Block::Heading { content: text, .. }
+		| Block::Callout { title: text, .. }
+		| Block::Details { summary: text, .. } => inline_fits(text, left),
+		Block::Tabs(panes) | Block::Columns(panes) | Block::Cards(panes) => {
+			panes.iter().all(|p| inline_fits(&p.title, left))
+		},
+		Block::Stats { tiles, .. } => tiles.iter().all(|t| {
+			[&t.from, &t.value, &t.label]
+				.into_iter()
+				.flatten()
+				.all(|s| inline_fits(s, left))
+		}),
+		Block::Table { head, rows, .. } => {
+			head.iter().all(|h| inline_fits(h, left))
+				&& rows.iter().flatten().all(|cell| match cell {
+					Cell::Inline(text) => inline_fits(text, left),
+					Cell::Severity { .. } => true,
+				})
+		},
+		_ => true,
+	}
+}
+
+impl<'a> ViewBlock<'a> {
+	fn new(block: &'a Block<'a>) -> Self {
+		// `Block::for_each_nested` itself recurses down tree directories,
+		// so account for those levels here too.
+		fn fits(block: &Block, remaining: usize) -> bool {
+			let Some(left) = remaining.checked_sub(1) else {
+				return false;
+			};
+			if !prose_fits(block, left) {
+				return false;
+			}
+			if let Block::Tree { before, nodes, after } = block {
+				return before.iter().chain(after).all(|b| fits(b, left)) && tree_fits(nodes, left);
+			}
+			let mut ok = true;
+			block.for_each_nested(&mut |blocks| {
+				ok = ok && blocks.iter().all(|b| fits(b, left));
+			});
+			ok
+		}
+		fn tree_fits(nodes: &[TreeNode], remaining: usize) -> bool {
+			nodes.iter().all(|node| {
+				remaining > 0
+					&& node
+						.label
+						.as_ref()
+						.is_none_or(|label| inline_fits(label, remaining - 1))
+					&& node
+						.blocks
+						.iter()
+						.chain(&node.after)
+						.all(|b| fits(b, remaining - 1))
+					&& tree_fits(&node.children, remaining - 1)
+			})
+		}
+		if fits(block, MAX_VIEW_DEPTH) {
+			return Self::Whole(block);
+		}
+
+		enum Part<'a> {
+			Block(&'a Block<'a>),
+			Title(&'a [Inline<'a>]),
+			Node(&'a TreeNode<'a>),
+			Task,
+			Delta(i64),
+		}
+		let mut stack = vec![Part::Block(block)];
+		let mut leaves = Vec::new();
+		while let Some(part) = stack.pop() {
+			match part {
+				Part::Task => leaves.push(Leaf::Task),
+				Part::Delta(value) => leaves.push(Leaf::Delta(value)),
+				Part::Title(title) => {
+					if !title.is_empty() {
+						leaves.push(Leaf::Title(title));
+					}
+				},
+				Part::Node(node) => {
+					stack.extend(node.after.iter().rev().map(Part::Block));
+					stack.extend(node.children.iter().rev().map(Part::Node));
+					stack.extend(node.blocks.iter().rev().map(Part::Block));
+					stack.extend(node.label.as_deref().map(Part::Title));
+				},
+				Part::Block(block) => match block {
+					Block::Quote(blocks) => stack.extend(blocks.iter().rev().map(Part::Block)),
+					Block::Callout { title, blocks, .. } | Block::Details { summary: title, blocks } => {
+						stack.extend(blocks.iter().rev().map(Part::Block));
+						stack.push(Part::Title(title));
+					},
+					Block::List { items, .. } => {
+						for item in items.iter().rev() {
+							stack.extend(item.blocks.iter().rev().map(Part::Block));
+							if item.task.is_some() {
+								stack.push(Part::Task);
+							}
+						}
+					},
+					Block::Tabs(panes) | Block::Columns(panes) | Block::Cards(panes) => {
+						for pane in panes.iter().rev() {
+							stack.extend(pane.blocks.iter().rev().map(Part::Block));
+							stack.push(Part::Title(&pane.title));
+						}
+					},
+					Block::Steps(parts) => {
+						for part in parts.iter().rev() {
+							match part {
+								StepsPart::Block(b) => stack.push(Part::Block(b)),
+								StepsPart::Steps(steps) => {
+									for step in steps.iter().rev() {
+										stack.extend(step.blocks.iter().rev().map(Part::Block));
+									}
+								},
+							}
+						}
+					},
+					Block::Stats { before, tiles, after } => {
+						stack.extend(after.iter().rev().map(Part::Block));
+						for tile in tiles.iter().rev() {
+							stack.extend(tile.blocks.iter().rev().map(Part::Block));
+							stack.extend(tile.label.as_deref().map(Part::Title));
+							stack.extend(tile.delta.map(Part::Delta));
+							stack.extend(tile.value.as_deref().map(Part::Title));
+							stack.extend(tile.from.as_deref().map(Part::Title));
+						}
+						stack.extend(before.iter().rev().map(Part::Block));
+					},
+					Block::Tree { before, nodes, after } => {
+						stack.extend(after.iter().rev().map(Part::Block));
+						stack.extend(nodes.iter().rev().map(Part::Node));
+						stack.extend(before.iter().rev().map(Part::Block));
+					},
+					Block::Paragraph(content) | Block::Heading { content, .. }
+						if !prose_fits(block, MAX_VIEW_DEPTH) =>
+					{
+						leaves.push(Leaf::Title(content))
+					},
+					Block::Table { head, rows, .. } if !prose_fits(block, MAX_VIEW_DEPTH) => {
+						leaves.extend(head.iter().map(|h| Leaf::Title(h)));
+						leaves.extend(rows.iter().flatten().map(|cell| match cell {
+							Cell::Inline(text) => Leaf::Title(text),
+							Cell::Severity { text, .. } => Leaf::Text(text),
+						}));
+					},
+					_ => leaves.push(Leaf::Block(block)),
+				},
+			}
+		}
+		Self::Flat(leaves)
+	}
+}
+
 fn count_mermaids(blocks: &[Block<'_>]) -> usize {
 	blocks
 		.iter()
@@ -1536,16 +1731,13 @@ impl MarkdownHandle {
 
 /// Refreshes Markdown's localized labels and tooltips within `root` in place.
 pub fn refresh_locale(doc: &mut Document, root: NodeId) {
-	fn walk(doc: &mut Document, node: NodeId) {
-		update_local_text(doc, node);
-		for i in 0..doc.children(node).len() {
-			let child = doc.children(node)[i];
-			walk(doc, child);
-		}
+	if !doc.contains(root) {
+		return;
 	}
-
-	if doc.contains(root) {
-		walk(doc, root);
+	let mut stack = vec![root];
+	while let Some(node) = stack.pop() {
+		update_local_text(doc, node);
+		stack.extend(doc.children(node).iter().rev());
 	}
 }
 
@@ -2309,7 +2501,9 @@ impl<'b> Builder<'b> {
 		self.code(parent, lang, text, false)
 	}
 
-	/// Appends `doc`'s blocks to `parent`.
+	/// Appends `doc`'s blocks to `parent`. For manually constructed trees
+	/// deeper than 48 levels, the affected top-level block's titles and
+	/// leaves draw in reading order without the nested containers.
 	pub fn build(mut self, parent: NodeId, doc: &MarkdownDocument<'_>) -> Built {
 		let _span = tracing::trace_span!("markdown_build", blocks = doc.blocks.len()).entered();
 		for block in &doc.blocks {
@@ -2334,7 +2528,7 @@ impl<'b> Builder<'b> {
 			if let Some(states) = &mut self.states {
 				states.push(state);
 			}
-			self.mermaid += count_mermaids(std::slice::from_ref(block));
+			let view = ViewBlock::new(block);
 			self.drawn = None;
 			// An HTML block closes what earlier ones left open, then leaves
 			// its own open for the blocks after it.
@@ -2348,7 +2542,49 @@ impl<'b> Builder<'b> {
 					.truncate(self.wraps.len().saturating_sub(*closes));
 			}
 			self.folds.clear();
-			let el = self.block(parent, block);
+			let el = match &view {
+				ViewBlock::Whole(block) => {
+					self.mermaid += count_mermaids(std::slice::from_ref(*block));
+					self.block(parent, block)
+				},
+				ViewBlock::Flat(leaves) => {
+					let wrap = self.el(parent, Tag::Div, &[]);
+					for leaf in leaves {
+						match leaf {
+							Leaf::Block(b) => {
+								self.block(wrap, b);
+							},
+							Leaf::Task => self.task += 1,
+							Leaf::Text(text) => {
+								let p = self.el(wrap, Tag::P, &[]);
+								self.text(p, text);
+							},
+							Leaf::Title(text) => {
+								let p = self.el(wrap, Tag::P, &[]);
+								if inline_fits(text, MAX_VIEW_DEPTH) {
+									self.content(p, text);
+								} else {
+									// Don't pass the deep tree to markup folding or
+									// break hoisting.
+									let mut stack: Vec<_> = text.iter().rev().collect();
+									while let Some(node) = stack.pop() {
+										if let Some(children) = inline_children(node) {
+											stack.extend(children.iter().rev());
+										} else {
+											self.inlines(p, std::slice::from_ref(node));
+										}
+									}
+								}
+							},
+							Leaf::Delta(value) => {
+								let p = self.el(wrap, Tag::P, &[]);
+								self.text(p, &stencil_markdown::html::delta_text(*value));
+							},
+						}
+					}
+					wrap
+				},
+			};
 			if let Some(align) = self.wraps.iter().rev().find_map(|w| w.align) {
 				self.doc.add_class(el, align_class(align));
 			}
@@ -2387,7 +2623,7 @@ impl<'b> Builder<'b> {
 				self.out.sections.push((range, el));
 			}
 			if self.lazy {
-				lazy_box(self.doc, el, estimate::block_height(block, self.streaming));
+				lazy_box(self.doc, el, estimate::block_height(&view, self.streaming));
 			}
 		}
 		self.highlights.truncate(self.code_index);
@@ -4768,16 +5004,18 @@ mod tests {
 	use std::borrow::Cow;
 
 	use stencil_i18n::{Locale, with_locale};
-	use stencil_markdown::Inline;
+	use stencil_markdown::{Block, Document as MarkdownDocument, Inline, ListItem, TreeNode};
 	use stencil_ui::{
-		Document, InputEvent, Modifiers, NodeId, NodeKind, Plugin, Pointer, PointerButton, TextPos,
+		Document, InputEvent, Modifiers, NodeId, NodeKind, Plugin, Pointer, PointerButton, Tag,
+		TextPos,
 		css::parse_stylesheet,
 		headless::{self, Phase},
 		input::selection_text,
 	};
 
 	use super::{
-		Markdown, MarkdownAction, MarkdownHandle, MarkdownView, SHEETS, hoist_breaks, refresh_locale,
+		Builder, Hooks, LocalText, Markdown, MarkdownAction, MarkdownHandle, MarkdownView, SHEETS,
+		ViewBlock, estimate, hoist_breaks, refresh_locale, set_local_text,
 	};
 
 	fn streaming(doc: &mut Document, source: &str) -> MarkdownHandle {
@@ -4878,6 +5116,134 @@ mod tests {
 		doc.emit(copy, MarkdownAction::Copy(String::from("fn main() {}")));
 		let received = doc.state::<Vec<MarkdownAction>>(body).unwrap();
 		assert_eq!(received.as_slice(), &[MarkdownAction::Copy(String::from("fn main() {}"))]);
+	}
+
+	#[test]
+	fn locale_refresh_reaches_deep_labels_only_inside_the_requested_root() {
+		Markdown::register();
+		let mut doc = Document::new();
+		let body = doc.body();
+		let outside = doc.create(Tag::Span);
+		doc.append(body, outside);
+		let root = doc.create(Tag::Div);
+		doc.append(body, root);
+		let mut parent = root;
+		for _ in 0..4096 {
+			let child = doc.create(Tag::Div);
+			doc.append(parent, child);
+			parent = child;
+		}
+		let label = doc.create(Tag::Span);
+		doc.append(parent, label);
+		with_locale(Locale::EN, || {
+			set_local_text(&mut doc, label, LocalText::Fence);
+			set_local_text(&mut doc, outside, LocalText::Fence);
+		});
+		with_locale(Locale::parse("ja").unwrap(), || refresh_locale(&mut doc, root));
+		assert_eq!(doc.text_content(label), "テキスト");
+		assert_eq!(doc.text_content(outside), "text");
+	}
+
+	#[test]
+	fn deep_blocks_render_and_size_their_content_in_reading_order() {
+		let paragraph = |s: &'static str| Block::Paragraph(vec![t(s)]);
+		let mut quote = paragraph("quoted");
+		let mut nodes = vec![TreeNode {
+			label:    Some(vec![t("file")]),
+			dir:      false,
+			blocks:   Vec::new(),
+			children: Vec::new(),
+			after:    vec![paragraph("tail")],
+		}];
+		for _ in 0..128 {
+			quote = Block::Quote(vec![quote]);
+			nodes = vec![TreeNode {
+				label:    None,
+				dir:      true,
+				blocks:   Vec::new(),
+				children: nodes,
+				after:    Vec::new(),
+			}];
+		}
+		let md = MarkdownDocument {
+			blocks: vec![
+				Block::List {
+					start: None,
+					tight: false,
+					tasks: false,
+					items: vec![ListItem {
+						task:   None,
+						blocks: vec![paragraph("before"), quote, paragraph("after")],
+					}],
+				},
+				Block::Tree { before: Vec::new(), nodes, after: vec![paragraph("end")] },
+				paragraph("next"),
+			],
+		};
+		let line = estimate::block_height(&ViewBlock::new(&md.blocks[2]), false);
+		for block in &md.blocks[..2] {
+			assert_eq!(estimate::block_height(&ViewBlock::new(block), false), 3.0 * line);
+		}
+		let mut doc = Document::new();
+		let body = doc.body();
+		Builder::new(&mut doc, &Hooks::default(), &mut Vec::new())
+			.lazy(true)
+			.build(body, &md);
+		let text: Vec<_> = doc
+			.children(body)
+			.iter()
+			.map(|&el| doc.text_content(el))
+			.collect();
+		assert_eq!(text, ["beforequotedafter", "filetailend", "next"]);
+		doc.update(0.0);
+		for (&el, height) in doc
+			.children(body)
+			.iter()
+			.zip([3.0 * line, 3.0 * line, line])
+		{
+			assert_eq!(
+				doc.node(el)
+					.style()
+					.computed
+					.get(super::P::ContainIntrinsicHeight),
+				&super::Value::Remembered(Some(super::Length::Px(height)))
+			);
+		}
+	}
+
+	#[test]
+	fn deep_inline_content_and_flattened_tasks_preserve_the_next_toggle() {
+		let mut inner = t("center");
+		for _ in 0..256 {
+			inner = Inline::Strong(vec![inner]);
+		}
+		let task = |blocks| Block::List {
+			start: None,
+			tight: false,
+			tasks: true,
+			items: vec![ListItem { task: Some(false), blocks }],
+		};
+		let md = MarkdownDocument {
+			blocks: vec![
+				task(vec![Block::Paragraph(vec![t("before"), inner, t("after")])]),
+				task(vec![Block::Paragraph(vec![t("next")])]),
+			],
+		};
+		let mut doc = Document::new();
+		let body = doc.body();
+		let index = std::rc::Rc::new(std::cell::Cell::new(None));
+		let seen = index.clone();
+		let hooks = Hooks {
+			on_task: Some(std::rc::Rc::new(move |_, toggle| seen.set(Some(toggle.index)))),
+			..Hooks::default()
+		};
+		Builder::new(&mut doc, &hooks, &mut Vec::new()).build(body, &md);
+		doc.update(0.0);
+		assert_eq!(doc.text_content(doc.children(body)[0]), "beforecenterafter");
+		let boxes = doc.query_all(".cb").unwrap();
+		assert_eq!(boxes.len(), 1);
+		doc.click(boxes[0]);
+		assert_eq!(index.get(), Some(1));
 	}
 
 	#[test]
