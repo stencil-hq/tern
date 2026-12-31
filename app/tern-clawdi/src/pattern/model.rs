@@ -1,6 +1,12 @@
 //! The coat pattern: base/eye/outline colors plus per-part spot grids.
 
+use std::io;
+
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{
+	Number, Value,
+	ser::{CompactFormatter, Formatter},
+};
 use stencil_color::{Rgb8, Rgba8};
 
 /// Fur color when a pattern names none (or an invalid one).
@@ -347,21 +353,98 @@ pub fn parse_hex_rgb(raw: &str) -> Option<Rgb8> {
 }
 
 /// `value` as compact JSON with object keys sorted at every level (Swift's
-/// `JSONEncoder` with `.sortedKeys`).
+/// `JSONEncoder` with `.sortedKeys`). Returns `null` for serialization errors
+/// or nesting beyond what `serde_json` can read back.
 pub fn stable_json<T: Serialize>(value: &T) -> String {
-	fn sort(value: &mut serde_json::Value) {
-		match value {
-			serde_json::Value::Object(map) => {
-				map.sort_keys();
-				map.values_mut().for_each(sort);
-			},
-			serde_json::Value::Array(items) => items.iter_mut().for_each(sort),
-			_ => {},
+	// `to_value` would recurse through the entire input before we could
+	// check its depth. Bound the first traversal as well as the value we
+	// subsequently sort, print and drop.
+	let mut serializer = serde_json::Serializer::with_formatter(Vec::new(), BoundedJson::default());
+	let Ok(mut json) = value
+		.serialize(&mut serializer)
+		.and_then(|()| serde_json::from_slice::<Value>(&serializer.into_inner()))
+	else {
+		return "null".into();
+	};
+	json.sort_all_objects();
+	json.to_string()
+}
+
+#[derive(Default)]
+struct BoundedJson {
+	depth: usize,
+	key:   bool,
+}
+
+impl BoundedJson {
+	fn enter(&mut self) -> io::Result<()> {
+		// serde_json's default reader rejects the 128th open container.
+		if self.depth == 127 {
+			return Err(io::Error::other("JSON nesting limit"));
+		}
+		self.depth += 1;
+		Ok(())
+	}
+}
+
+impl Formatter for BoundedJson {
+	fn begin_array<W: io::Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+		self.enter()?;
+		CompactFormatter.begin_array(writer)
+	}
+
+	fn end_array<W: io::Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+		self.depth -= 1;
+		CompactFormatter.end_array(writer)
+	}
+
+	fn begin_object<W: io::Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+		self.enter()?;
+		CompactFormatter.begin_object(writer)
+	}
+
+	fn end_object<W: io::Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+		self.depth -= 1;
+		CompactFormatter.end_object(writer)
+	}
+
+	// Match `to_value`: numbers become JSON Numbers, except that map keys
+	// are strings and keep their original spelling and range.
+	fn begin_object_key<W: io::Write + ?Sized>(
+		&mut self,
+		writer: &mut W,
+		first: bool,
+	) -> io::Result<()> {
+		self.key = true;
+		CompactFormatter.begin_object_key(writer, first)
+	}
+
+	fn end_object_key<W: io::Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+		self.key = false;
+		CompactFormatter.end_object_key(writer)
+	}
+
+	fn write_f32<W: io::Write + ?Sized>(&mut self, writer: &mut W, value: f32) -> io::Result<()> {
+		if self.key {
+			CompactFormatter.write_f32(writer, value)
+		} else {
+			self.write_f64(writer, f64::from(value))
 		}
 	}
-	let mut json = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
-	sort(&mut json);
-	json.to_string()
+
+	fn write_i128<W: io::Write + ?Sized>(&mut self, writer: &mut W, value: i128) -> io::Result<()> {
+		if !self.key && Number::from_i128(value).is_none() {
+			return Err(io::Error::other("integer out of range"));
+		}
+		CompactFormatter.write_i128(writer, value)
+	}
+
+	fn write_u128<W: io::Write + ?Sized>(&mut self, writer: &mut W, value: u128) -> io::Result<()> {
+		if !self.key && Number::from_u128(value).is_none() {
+			return Err(io::Error::other("integer out of range"));
+		}
+		CompactFormatter.write_u128(writer, value)
+	}
 }
 
 #[cfg(test)]
@@ -397,6 +480,39 @@ mod tests {
 		assert_eq!(model.resolved_eye_color_left(), "#AABBCC");
 		model.eye_color_right = "zz".into();
 		assert_eq!(model.resolved_eye_color_right(), "#112233");
+	}
+
+	#[test]
+	fn stable_json_sorts_nested_keys_without_reordering_arrays() {
+		let value = serde_json::json!({"z": [{"b": 2, "a": 1}, null, [], {}], "a": "[]{}\""});
+		assert_eq!(stable_json(&value), r#"{"a":"[]{}\"","z":[{"a":1,"b":2},null,[],{}]}"#);
+	}
+
+	#[test]
+	fn stable_json_bounds_nesting_not_width() {
+		let mut value = serde_json::json!(true);
+		for level in 0..127 {
+			value = if level % 2 == 0 {
+				Value::Array(vec![value])
+			} else {
+				Value::Object(serde_json::Map::from_iter([("k".into(), value)]))
+			};
+		}
+		let text = stable_json(&value);
+		assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
+		assert_eq!(stable_json(&[value]), "null");
+
+		let wide = vec![vec![42]; 512];
+		assert_eq!(serde_json::from_str::<Vec<Vec<i32>>>(&stable_json(&wide)).unwrap(), wide);
+	}
+
+	#[test]
+	fn stable_json_keeps_number_precision_and_rejects_out_of_range_values() {
+		let map = std::collections::BTreeMap::from([(u128::MAX, 0.1_f32)]);
+		let json: Value = serde_json::from_str(&stable_json(&map)).unwrap();
+		assert_eq!(json[u128::MAX.to_string()].as_f64(), Some(f64::from(0.1_f32)));
+		assert_eq!(stable_json(&[1, u128::MAX]), "null");
+		assert_eq!(stable_json(&i128::MIN), "null");
 	}
 
 	#[test]
