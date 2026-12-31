@@ -681,6 +681,11 @@ impl Toplevel {
 
 	// ------------------------------------------------------------ frames
 
+	/// Seconds between refreshes of the monitor the window is on.
+	pub const fn refresh_period(&self) -> f64 {
+		self.period.get()
+	}
+
 	/// Re-reads the refresh period of the monitor the window is on.
 	pub fn update_period(&self) {
 		let (x, y) = self.origin.get();

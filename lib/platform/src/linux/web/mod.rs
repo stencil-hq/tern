@@ -52,7 +52,7 @@ use std::{
 	rc::{Rc, Weak},
 };
 
-use engine::{Buttons, Caps, Display, Engine, Input, Page, Sink, TouchPhase, WheelStep};
+use engine::{Buttons, Caps, Clock, Display, Engine, Input, Page, Sink, TouchPhase, WheelStep};
 use present::Presenter;
 pub use present::{BufferData, Slot, WebFrame, WebSurface};
 use stencil_filetype::{
@@ -125,6 +125,24 @@ struct Over {
 	pos:   DVec2,
 }
 
+/// The window's display as pages see it: its size and scale, the refresh
+/// rate of the output it is on, and the host loop that ticks WebKit's screen
+/// observer.
+fn display_clock(win: &Win) -> Clock {
+	let size = win.size.get();
+	let period = win.refresh_period();
+	Clock {
+		size:  (size.w.round() as i32, size.h.round() as i32),
+		scale: win.scale(),
+		hz:    if period.is_finite() && period > 0.0 {
+			1.0 / period
+		} else {
+			60.0
+		},
+		run:   crate::linux::shared::screen_clock_run,
+	}
+}
+
 /// A window's web views, back to front.
 #[derive(Default)]
 pub struct WebViews {
@@ -183,6 +201,7 @@ impl WebViews {
 			(Some(toplevel), _) => {
 				let wl = &toplevel.wl;
 				let caps = Caps {
+					clock:   Some(display_clock(win)),
 					display: Display::Wayland(wl.connection.backend().display_ptr().cast()),
 					dmabuf:  wl.globals.dmabuf.is_some(),
 				};
@@ -193,6 +212,7 @@ impl WebViews {
 			(None, Some(toplevel)) => {
 				let x = &toplevel.x;
 				let caps = Caps {
+					clock:   Some(display_clock(win)),
 					display: Display::X11 {
 						connection: x11rb::xcb_ffi::XCBConnection::get_raw_xcb_connection(x.xcb),
 						screen:     i32::try_from(x.screen).unwrap_or(0),

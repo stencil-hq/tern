@@ -311,7 +311,6 @@ pub enum Display {
 /// for [`Clock::run`], fired from any thread. The engine in this process
 /// hears of it through its sync observer; a host process (macOS) through
 /// its presentation channel, which needs no observer.
-#[cfg(not(target_os = "linux"))]
 #[derive(Clone, Copy, Debug)]
 pub struct Tick {
 	/// The engine's sync observer, as an address (it lives for the
@@ -321,7 +320,6 @@ pub struct Tick {
 	pub(super) sync:     unsafe extern "C" fn(*mut c_void),
 }
 
-#[cfg(not(target_os = "linux"))]
 impl Tick {
 	/// The display refreshed: pages waiting for it draw their next frame.
 	pub fn fire(self) {
@@ -332,10 +330,9 @@ impl Tick {
 }
 
 /// The host's display as pages see it, and its refreshes, which pace their
-/// animation frames and compositing (macOS and Windows; a Linux presenter
-/// paces pages by its compositor's frame callbacks). Without one the engine
-/// runs a 60 Hz timer of its own.
-#[cfg(not(target_os = "linux"))]
+/// animation frames and compositing. On Linux the host loop ticks it at the
+/// active window's output refresh rate. Without one the engine runs a 60 Hz
+/// timer of its own.
 #[derive(Clone, Copy, Debug)]
 pub struct Clock {
 	/// The display's size in points.
@@ -349,12 +346,11 @@ pub struct Clock {
 	pub run:   fn(Option<Tick>),
 }
 
-/// What the host offers the engines: on Linux its display server and
-/// whether GPU buffers can show; elsewhere its display's clock.
+/// What the host offers the engines: its display's clock and, on Linux, its
+/// display server and whether GPU buffers can show.
 #[derive(Clone, Copy, Debug)]
 pub struct Caps {
 	/// The display's refreshes; `None`: the engine's own timer.
-	#[cfg(not(target_os = "linux"))]
 	pub clock:   Option<Clock>,
 	/// The display server's connection.
 	#[cfg(target_os = "linux")]

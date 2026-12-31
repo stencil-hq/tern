@@ -1022,6 +1022,11 @@ impl Toplevel {
 		}
 	}
 
+	/// Seconds between refreshes of the outputs the window is on (the fastest).
+	pub fn refresh_period(&self) -> f64 {
+		self.wl.refresh_period(&self.outputs.borrow())
+	}
+
 	/// A frame starts at `start`. Reuse the outstanding request on a timer
 	/// tick: the driver will arm it even if the app never draws again.
 	/// Returns the display's refresh period.

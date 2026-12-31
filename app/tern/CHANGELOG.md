@@ -67,6 +67,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- On Linux, browser pages on Wayland now animate at the display's refresh rate, such as 180 Hz, instead of 60 Hz
 - Moving blocks with attached decorations during a view update could freeze the window
 - The terminal Copy shortcut now copies text selected inside full-screen Claude Code and Codex
 - Find opened an empty Find in scrollback over blocks without scrollback, such as files and canvases

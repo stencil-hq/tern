@@ -591,6 +591,11 @@ impl Win {
 		native!(&self.native, part => part.scale(self))
 	}
 
+	/// Seconds between refreshes of the output the window is on.
+	pub fn refresh_period(&self) -> f64 {
+		native!(&self.native, part => part.refresh_period())
+	}
+
 	/// Tells the app the new size and scale (once configured, when they
 	/// changed), then renders synchronously so the server's configure is
 	/// answered with a matching frame.

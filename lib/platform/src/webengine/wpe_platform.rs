@@ -15,19 +15,23 @@
 use std::{
 	cell::{Cell, RefCell},
 	ffi::{CStr, c_char, c_int, c_uint, c_void},
-	sync::OnceLock,
+	sync::{
+		OnceLock,
+		atomic::{AtomicU64, Ordering},
+	},
 };
 
 use stencil_input::Held;
 
 #[cfg(target_os = "macos")]
 use super::engine::IoSurface;
-#[cfg(not(target_os = "linux"))]
-use super::engine::{Clock, Tick};
 #[cfg(target_os = "linux")]
 use super::wpe::gpu_disabled;
 use super::{
-	engine::{Buttons, Caps, Dmabuf, Format, Frame, Input, Plane, Shm, Sink, TouchPhase, WheelStep},
+	engine::{
+		Buttons, Caps, Clock, Dmabuf, Format, Frame, Input, Plane, Shm, Sink, Tick, TouchPhase,
+		WheelStep,
+	},
 	glib::{self, GError, Glib, ObjectClass},
 	now,
 	wpe::ObjectNew,
@@ -132,7 +136,6 @@ api! {
 	}
 }
 
-#[cfg(not(target_os = "linux"))]
 api! {
 	/// WPE Platform's screens and their sync observers, which the host
 	/// subclasses to pace pages by its display's refreshes.
@@ -223,7 +226,6 @@ struct ClipboardClass {
 }
 
 /// `WPEScreenClass` (WPE Platform 2.54).
-#[cfg(not(target_os = "linux"))]
 #[repr(C)]
 #[allow(dead_code, reason = "GLib makes class structures; the host only writes into them")]
 struct ScreenClass {
@@ -238,7 +240,6 @@ struct ScreenClass {
 }
 
 /// `WPEScreenSyncObserverClass` (WPE Platform 2.54).
-#[cfg(not(target_os = "linux"))]
 #[repr(C)]
 #[allow(dead_code, reason = "GLib makes class structures; the host only writes into them")]
 struct SyncClass {
@@ -255,12 +256,10 @@ struct SyncClass {
 }
 
 /// The id of the host's one screen (0 is WebKit's "no display").
-#[cfg(not(target_os = "linux"))]
 const SCREEN_ID: c_uint = 1;
 
 /// The host's screen, whose sync observer paces pages by the display's
 /// refreshes.
-#[cfg(not(target_os = "linux"))]
 struct Screen {
 	/// The `WPEScreen` (kept for the process), as an address.
 	handle:   usize,
@@ -268,6 +267,14 @@ struct Screen {
 	observer: usize,
 	/// The display's clock.
 	clock:    Clock,
+	/// The screen's functions.
+	screens:  ScreenApi,
+	/// Last size set on the screen, packed as two `u32`s.
+	size:     AtomicU64,
+	/// Last scale set on the screen, as `f64` bits.
+	scale:    AtomicU64,
+	/// Last refresh rate set on the screen, as `f64` bits.
+	hz:       AtomicU64,
 }
 
 /// `WPEEventType`s.
@@ -331,7 +338,6 @@ struct Shared {
 	/// (kept for the process), as addresses; `None`: shared memory only.
 	gpu:            Option<(usize, usize)>,
 	/// The host's screen; `None`: pages run on the engine's own timer.
-	#[cfg(not(target_os = "linux"))]
 	screen:         Option<Screen>,
 	/// `WPEBufferIOSurface`'s functions and type; `None` in a build that
 	/// sends shared memory only.
@@ -405,16 +411,11 @@ impl Platform {
 			));
 		}
 		let api = Api::load(lib)?;
+		let clock = caps.clock;
 		// GPU buffers are `linux-dmabuf`s: the other hosts' frames are
 		// shared memory.
 		#[cfg(not(target_os = "linux"))]
-		let (Caps { clock }, wanted, gpu) = (caps, false, None);
-		#[cfg(not(target_os = "linux"))]
-		let screen = clock.and_then(|clock| {
-			screen(lib, glib, new, clock)
-				.inspect_err(|why| tracing::warn!(why, "pages run on WPE WebKit's own frame timer"))
-				.ok()
-		});
+		let (wanted, gpu): (bool, Option<(usize, usize)>) = (false, None);
 		#[cfg(target_os = "linux")]
 		let wanted = caps.dmabuf && !gpu_disabled();
 		#[cfg(target_os = "linux")]
@@ -433,6 +434,11 @@ impl Platform {
 				let device = unsafe { (api.wpe_drm_device_new)(primary.as_ptr(), render) };
 				(!device.is_null()).then_some((display as usize, device as usize))
 			});
+		let screen = clock.and_then(|clock| {
+			screen(lib, glib, new, clock)
+				.inspect_err(|why| tracing::warn!(why, "pages run on WPE WebKit's own frame timer"))
+				.ok()
+		});
 		if wanted && gpu.is_none() {
 			tracing::warn!("WPE WebKit has no EGL device on the host's display, frames use shm");
 		}
@@ -475,7 +481,6 @@ impl Platform {
 				dmabuf,
 				shm_type,
 				gpu,
-				#[cfg(not(target_os = "linux"))]
 				screen,
 				#[cfg(target_os = "macos")]
 				iosurface: SurfaceApi::load(lib).ok().map(|surfaces| {
@@ -585,7 +590,6 @@ impl Platform {
 
 /// Makes the host's screen and its sync observer, of types registered here,
 /// for `clock`'s display.
-#[cfg(not(target_os = "linux"))]
 fn screen(lib: Library, glib: &Glib, new: ObjectNew, clock: Clock) -> Result<Screen, String> {
 	let screens = ScreenApi::load(lib)?;
 	// SAFETY: type getters.
@@ -620,17 +624,64 @@ fn screen(lib: Library, glib: &Glib, new: ObjectNew, clock: Clock) -> Result<Scr
 		(screens.wpe_screen_set_scale)(screen, clock.scale);
 		(screens.wpe_screen_set_refresh_rate)(screen, (clock.hz * 1000.0).round() as c_int);
 	}
-	Ok(Screen { handle: screen.addr(), observer: observer.addr(), clock })
+	Ok(Screen {
+		handle: screen.addr(),
+		observer: observer.addr(),
+		clock,
+		screens,
+		size: AtomicU64::new(packed_size(clock.size)),
+		scale: AtomicU64::new(clock.scale.to_bits()),
+		hz: AtomicU64::new(clock.hz.to_bits()),
+	})
 }
 
 /// The host's screen, once WPE Platform is set up with one.
-#[cfg(not(target_os = "linux"))]
 fn host_screen() -> Option<&'static Screen> {
 	SHARED.get()?.screen.as_ref()
 }
 
+/// Updates the host's screen for a window's current display: its size, scale
+/// and output refresh rate.
+pub fn update_screen(size: (i32, i32), scale: f64, hz: f64) {
+	let Some(screen) = host_screen() else {
+		return;
+	};
+	let scale = if scale.is_finite() && scale > 0.0 {
+		scale
+	} else {
+		1.0
+	};
+	let hz = if hz.is_finite() && hz >= 1.0 {
+		hz
+	} else {
+		60.0
+	};
+	let packed = packed_size(size);
+	// SAFETY: a live screen; the refresh rate is in mHz.
+	unsafe {
+		if screen.size.swap(packed, Ordering::Relaxed) != packed {
+			(screen.screens.wpe_screen_set_size)(screen.handle as *mut c_void, size.0, size.1);
+		}
+		let bits = scale.to_bits();
+		if screen.scale.swap(bits, Ordering::Relaxed) != bits {
+			(screen.screens.wpe_screen_set_scale)(screen.handle as *mut c_void, scale);
+		}
+		let bits = hz.to_bits();
+		if screen.hz.swap(bits, Ordering::Relaxed) != bits {
+			(screen.screens.wpe_screen_set_refresh_rate)(
+				screen.handle as *mut c_void,
+				(hz * 1000.0).round() as c_int,
+			);
+		}
+	}
+}
+
+/// Two `i32`s packed for [`Screen::size`].
+const fn packed_size((width, height): (i32, i32)) -> u64 {
+	((width as u32 as u64) << 32) | (height as u32 as u64)
+}
+
 /// Fills the screen class in: its sync observer is the host's.
-#[cfg(not(target_os = "linux"))]
 unsafe extern "C" fn screen_class_init(class: *mut c_void, _: *mut c_void) {
 	// SAFETY: the class structure GLib made at the parent's size, which
 	// `register` checked covers `ScreenClass`.
@@ -638,14 +689,12 @@ unsafe extern "C" fn screen_class_init(class: *mut c_void, _: *mut c_void) {
 }
 
 /// The screen's sync observer (the screen does not own a reference).
-#[cfg(not(target_os = "linux"))]
 unsafe extern "C" fn screen_sync_observer(_: *mut c_void) -> *mut c_void {
 	host_screen().map_or(std::ptr::null_mut(), |screen| screen.observer as *mut c_void)
 }
 
 /// Fills the sync observer class in: the host's clock runs while WebKit
 /// observes; `sync` stays the parent's, which calls WebKit back.
-#[cfg(not(target_os = "linux"))]
 unsafe extern "C" fn sync_class_init(class: *mut c_void, _: *mut c_void) {
 	let class = class.cast::<SyncClass>();
 	// SAFETY: as above, for `SyncClass`.
@@ -657,7 +706,6 @@ unsafe extern "C" fn sync_class_init(class: *mut c_void, _: *mut c_void) {
 
 /// WebKit observes the display's refreshes: the host's clock fires its
 /// tick on each.
-#[cfg(not(target_os = "linux"))]
 unsafe extern "C" fn sync_start(observer: *mut c_void) {
 	let Some(screen) = host_screen() else {
 		return;
@@ -671,7 +719,6 @@ unsafe extern "C" fn sync_start(observer: *mut c_void) {
 }
 
 /// WebKit no longer observes the display's refreshes.
-#[cfg(not(target_os = "linux"))]
 unsafe extern "C" fn sync_stop(_: *mut c_void) {
 	if let Some(screen) = host_screen() {
 		(screen.clock.run)(None);
@@ -679,13 +726,11 @@ unsafe extern "C" fn sync_stop(_: *mut c_void) {
 }
 
 /// The display's one screen, the host's.
-#[cfg(not(target_os = "linux"))]
 const unsafe extern "C" fn display_n_screens(_: *mut c_void) -> c_uint {
 	1
 }
 
 /// The host's screen (the display has no other; not a new reference).
-#[cfg(not(target_os = "linux"))]
 unsafe extern "C" fn display_screen(_: *mut c_void, index: c_uint) -> *mut c_void {
 	host_screen()
 		.filter(|_| index == 0)
@@ -710,7 +755,6 @@ unsafe extern "C" fn display_class_init(class: *mut c_void, _: *mut c_void) {
 			(*class).get_egl_display = Some(display_egl);
 			(*class).get_drm_device = Some(display_drm_device);
 		}
-		#[cfg(not(target_os = "linux"))]
 		if host_screen().is_some() {
 			(*class).get_n_screens = Some(display_n_screens);
 			(*class).get_screen = Some(display_screen);

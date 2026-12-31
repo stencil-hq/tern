@@ -31,7 +31,7 @@ use crate::WebViewId;
 #[cfg(feature = "tray")]
 use crate::menu::Command;
 #[cfg(feature = "webview")]
-use crate::webengine::glib::Glib;
+use crate::webengine::{engine::Tick, glib::Glib};
 use crate::{App, ClipboardData, DVec2, DragData, DragOps, DropOp, Event, Image, WindowOptions};
 
 /// Client-side key repeat of the key held last.
@@ -153,6 +153,74 @@ pub struct DesktopSettings {
 	pub accent:            Option<stencil_color::Rgba>,
 	/// Middle-click paste turned off (GNOME's `gtk-enable-primary-paste`).
 	pub middle_paste_off:  bool,
+}
+
+/// WPE Platform's screen sync observer, ticked by the host loop at the
+/// active window's output refresh rate.
+#[cfg(feature = "webview")]
+struct ScreenTick {
+	/// What tells WebKit the display refreshed.
+	tick:   Tick,
+	/// Seconds between refreshes of the window's current output.
+	period: f64,
+	/// When the next refresh is due.
+	next:   f64,
+}
+
+#[cfg(feature = "webview")]
+thread_local! {
+	/// The active screen sync observer, while WebKit observes refreshes.
+	static SCREEN_TICK: RefCell<Option<ScreenTick>> = const { RefCell::new(None) };
+}
+
+/// Starts or stops the screen's sync observer (called by WPE Platform while
+/// WebKit observes display refreshes).
+#[cfg(feature = "webview")]
+pub(super) fn screen_clock_run(tick: Option<Tick>) {
+	SCREEN_TICK.with(|slot| {
+		*slot.borrow_mut() = tick.map(|tick| ScreenTick { tick, period: 1.0 / 60.0, next: now() });
+	});
+}
+
+/// When the screen's next refresh is due, while WebKit observes refreshes.
+#[cfg(feature = "webview")]
+fn screen_tick_due() -> Option<f64> {
+	SCREEN_TICK.with(|slot| slot.borrow().as_ref().map(|state| state.next))
+}
+
+/// The next refresh deadline when `now` reached `next`, else `None`.
+#[cfg(feature = "webview")]
+fn refresh_deadline(next: f64, period: f64, now: f64) -> Option<f64> {
+	if now < next {
+		return None;
+	}
+	let period = if period.is_finite() && period > 0.0 {
+		period
+	} else {
+		1.0 / 60.0
+	};
+	Some(now + period)
+}
+
+/// Fires the screen's sync observer when a refresh is due, advancing its
+/// deadline by `period`.
+#[cfg(feature = "webview")]
+fn screen_tick_service(now: f64, period: f64) {
+	let tick = SCREEN_TICK.with(|slot| {
+		let mut slot = slot.borrow_mut();
+		let state = slot.as_mut()?;
+		let next = refresh_deadline(state.next, period, now)?;
+		state.period = if period.is_finite() && period > 0.0 {
+			period
+		} else {
+			state.period
+		};
+		state.next = next;
+		Some(state.tick)
+	});
+	if let Some(tick) = tick {
+		tick.fire();
+	}
 }
 
 /// Work other threads hand to the event loop.
@@ -649,6 +717,8 @@ impl Shared {
 		for win in self.all_windows() {
 			win.service(now);
 		}
+		#[cfg(feature = "webview")]
+		self.service_screen_clock(now);
 		if let Some(repeat) = self.seat.repeat.get().filter(|r| r.due <= now) {
 			self.seat.repeat.set(Some(repeat.after(now)));
 			match self.window(repeat.window) {
@@ -667,7 +737,35 @@ impl Shared {
 				due = Some(due.map_or(at, |d: f64| d.min(at)));
 			}
 		}
+		#[cfg(feature = "webview")]
+		if let Some(at) = screen_tick_due() {
+			due = Some(due.map_or(at, |d: f64| d.min(at)));
+		}
 		due.map_or(-1, |at| ((at - now) * 1000.0).ceil().clamp(0.0, f64::from(i32::MAX)) as i32)
+	}
+
+	/// Ticks WPE Platform's screen sync observer at the active window's
+	/// output refresh rate and updates the screen's size, scale and rate for
+	/// [`webkit://gpu`](https://webkit.org).
+	#[cfg(feature = "webview")]
+	fn service_screen_clock(&self, now: f64) {
+		if screen_tick_due().is_none() {
+			return;
+		}
+		let win = self
+			.key_window()
+			.or_else(|| self.windows.borrow().first().cloned());
+		let (period, size, scale) = win.as_ref().map_or((1.0 / 60.0, (0, 0), 1.0), |win| {
+			let size = win.size.get();
+			(win.refresh_period(), (size.w.round() as i32, size.h.round() as i32), win.scale())
+		});
+		let hz = if period.is_finite() && period > 0.0 {
+			1.0 / period
+		} else {
+			60.0
+		};
+		crate::webengine::wpe_platform::update_screen(size, scale, hz);
+		screen_tick_service(now, period);
 	}
 
 	/// Sleeps until the server's connection `conn` is readable, a message
@@ -740,6 +838,15 @@ mod tests {
 	fn repeat_keeps_its_cadence_when_the_loop_is_on_time() {
 		let next = repeat(1.0).after(1.004);
 		assert!((next.due - 1.025).abs() < 1e-9, "no drift from a late wake: {}", next.due);
+	}
+
+	#[cfg(feature = "webview")]
+	#[test]
+	fn screen_refreshes_wait_for_their_deadline_and_advance_by_the_output_period() {
+		assert_eq!(refresh_deadline(1.0, 1.0 / 180.0, 0.999), None);
+		assert_eq!(refresh_deadline(1.0, 1.0 / 180.0, 1.0), Some(1.0 + 1.0 / 180.0));
+		assert_eq!(refresh_deadline(1.0, 0.0, 1.0), Some(1.0 + 1.0 / 60.0));
+		assert_eq!(refresh_deadline(1.0, f64::NAN, 1.0), Some(1.0 + 1.0 / 60.0));
 	}
 
 	#[test]
