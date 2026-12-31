@@ -2122,7 +2122,12 @@ impl<'a> Tree<'a> {
 					if was_boxed && self.doc.anim.has_scroll_linked() {
 						self.doc.anim.invalidate_scroll_resolution();
 					}
-					self.doc.mark_moved(c);
+					// `emit_anon` marked `owner` when its lines changed.
+					if changed {
+						self.doc.mark_moved_in_lines(c, owner);
+					} else {
+						self.doc.mark_moved(c);
+					}
 					self.doc.changed_layout(c);
 				}
 				let nl = &mut self.doc.nodes[c].layout;

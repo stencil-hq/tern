@@ -1062,6 +1062,9 @@ pub struct Document {
 struct FragmentUsers {
 	by_id:   HashMap<Rc<str>, HashSet<NodeId>>,
 	by_node: HashMap<NodeId, HashMap<Rc<str>, u8>>,
+	/// Nodes [`Document::fragment_changed_below`] looked at.
+	#[cfg(test)]
+	steps:   std::cell::Cell<usize>,
 }
 
 impl FragmentUsers {
@@ -1585,17 +1588,26 @@ impl Document {
 		self.repaint_fragment_users(users);
 	}
 
+	/// Repaints what draws `node` or an element around it by reference
+	/// (`url(#id)`).
 	fn fragment_changed(&mut self, node: NodeId) {
+		self.fragment_changed_below(node, None);
+	}
+
+	/// [`Self::fragment_changed`] for the elements below `marked` only, an
+	/// ancestor of `node` that was itself reported; `None` for all of them.
+	fn fragment_changed_below(&mut self, node: NodeId, marked: Option<NodeId>) {
 		if self.fragments.get_mut().by_id.is_empty() {
 			return;
 		}
 		let mut users = SmallVec::<[NodeId; 8]>::new();
-		let mut attached = false;
 		let refs = self.fragments.borrow();
-		for ancestor in self.inclusive_ancestors(node) {
-			if ancestor == self.root {
-				attached = true;
-			}
+		for ancestor in self
+			.inclusive_ancestors(node)
+			.take_while(|&n| Some(n) != marked)
+		{
+			#[cfg(test)]
+			refs.steps.update(|n| n + 1);
 			if !self.nodes[ancestor].attrs.is_empty()
 				&& let Some(id) = self.node_id_text(ancestor)
 				&& let Some(dependents) = refs.by_id.get(id.as_ref())
@@ -1604,7 +1616,7 @@ impl Document {
 			}
 		}
 		drop(refs);
-		if attached && !users.is_empty() {
+		if !users.is_empty() && self.is_attached(node) {
 			self.repaint_fragment_users(users);
 		}
 	}
@@ -2894,9 +2906,23 @@ impl Document {
 	/// [`Self::mark_moved`] with the known viewport bounds of all hits that
 	/// moved, covering the old and new layout.
 	pub(crate) fn mark_moved_within(&mut self, id: NodeId, bounds: Option<gfx::Rect>) {
+		self.flag_moved(id, bounds);
+		self.fragment_changed(id);
+	}
+
+	/// [`Self::mark_moved`] for inline content `id` of `holder`'s lines, once
+	/// `holder` is marked: one paragraph can hold thousands of nodes, and the
+	/// elements from `holder` up are the same for each.
+	pub(crate) fn mark_moved_in_lines(&mut self, id: NodeId, holder: NodeId) {
+		self.flag_moved(id, None);
+		self.fragment_changed_below(id, Some(holder));
+	}
+
+	/// What [`Self::mark_moved_within`] records for `id` itself.
+	fn flag_moved(&mut self, id: NodeId, bounds: Option<gfx::Rect>) {
 		self.moved(id);
 		self.input.moved_within(id, bounds);
-		self.mark_repaint(id);
+		self.flag_paint(id, Dirty::PAINT | Dirty::CONTENT);
 		self.visibility_moved(id);
 	}
 
@@ -3156,7 +3182,7 @@ fn of_kind(list: Option<&NodeHandlers>, kind: EventKind) -> SmallVec<[Handler; 2
 
 #[cfg(test)]
 mod tests {
-	use super::{Document, REAP_MS, REAP_NODES, Tag};
+	use super::{Dirty, Document, FragmentReads, FragmentUse, REAP_MS, REAP_NODES, Tag};
 	use crate::{EventKind, css::Property};
 
 	/// What a discard took out is gone for the document at once, handlers
@@ -3245,6 +3271,54 @@ mod tests {
 		doc.set_mounted_items(list, 1, &rows);
 		assert_eq!(doc.mounted_items(list), 1..3);
 		assert_ne!(doc.generation(), generation, "another window lays out again");
+	}
+
+	/// Wrapping a paragraph again repaints what draws an element in or around
+	/// it by reference, and climbs from the paragraph to the root once, not
+	/// from each node on its lines.
+	#[test]
+	fn rewrapped_lines_repaint_reference_users_without_climbing_from_each_node() {
+		const SPANS: usize = 500;
+		const DEPTH: usize = 40;
+		let mut doc = Document::new();
+		let mut holder = doc.body();
+		let user = doc.create(Tag::Div);
+		doc.append(holder, user);
+		for _ in 0..DEPTH {
+			let block = doc.create(Tag::Div);
+			doc.append(holder, block);
+			holder = block;
+		}
+		doc.set_attr(holder, "id", "around");
+		// Its box dropped, the element is on no line itself.
+		let wrapper = doc.create(Tag::Span);
+		doc.append(holder, wrapper);
+		doc.set_attr(wrapper, "id", "boxless");
+		doc.style(wrapper).text(Property::Display, "contents");
+		let spans = [(); SPANS].map(|()| {
+			let span = doc.create(Tag::Span);
+			doc.append(wrapper, span);
+			doc.append_text(span, "word ");
+			span
+		});
+		doc.set_attr(spans[SPANS / 2], "id", "inside");
+		let rewrap = |doc: &mut Document, id: &str, width: &str| {
+			let reads = FragmentReads::default();
+			reads.id(doc, id);
+			doc.record_fragment_reads(user, FragmentUse::Clip, reads);
+			doc.nodes[user].dirty.remove(Dirty::PAINT);
+			doc.fragments.get_mut().steps.set(0);
+			doc.style(holder).text(Property::Width, width);
+			doc.flush();
+			(doc.nodes[user].dirty.contains(Dirty::PAINT), doc.fragments.get_mut().steps.get())
+		};
+		doc.flush();
+		for (id, width) in [("around", "300px"), ("boxless", "200px"), ("inside", "350px")] {
+			let (repainted, steps) = rewrap(&mut doc, id, width);
+			assert!(repainted, "#{id} moved");
+			assert!(steps < SPANS * DEPTH / 2, "#{id}: {steps} nodes looked at");
+		}
+		assert!(!rewrap(&mut doc, "elsewhere", "250px").0, "nothing it draws moved");
 	}
 
 	#[test]
