@@ -18,8 +18,8 @@ static PIN: OnceLock<(jiff::Timestamp, u64)> = OnceLock::new();
 
 thread_local! {
 	/// This thread's virtual clock while a headless session drives it
-	/// ([`set_virtual`]): the real instant it started from and its time (ms).
-	static VIRTUAL: Cell<Option<(Instant, f64)>> = const { Cell::new(None) };
+	/// ([`set_virtual`]): its real origin and current virtual instant.
+	static VIRTUAL: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
 }
 
 /// The current instant: the pinned one, else the system clock's.
@@ -114,9 +114,7 @@ pub fn pin(at: jiff::Timestamp, seed: u64) {
 pub fn instant() -> Instant {
 	VIRTUAL
 		.with(Cell::get)
-		.map_or_else(Instant::now, |(origin, ms)| {
-			origin + Duration::from_secs_f64(ms.max(0.0) / 1_000.0)
-		})
+		.map_or_else(Instant::now, |(_, now)| now)
 }
 
 /// The time since `at` (an [`instant`]) on the same clock; zero for an
@@ -129,10 +127,45 @@ pub fn since(at: Instant) -> Duration {
 /// that drives it.
 ///
 /// From then on [`instant`] follows the session's time, not the system's.
-/// The session calls it whenever its virtual time moves.
+/// The session calls it whenever its virtual time moves. Negative, nonfinite
+/// or unrepresentable times reset the clock to the session's origin.
 pub fn set_virtual(ms: f64) {
 	VIRTUAL.with(|clock| {
 		let origin = clock.get().map_or_else(Instant::now, |(origin, _)| origin);
-		clock.set(Some((origin, ms)));
+		let now = Duration::try_from_secs_f64(ms / 1_000.0)
+			.ok()
+			.and_then(|offset| origin.checked_add(offset))
+			.unwrap_or(origin);
+		clock.set(Some((origin, now)));
 	});
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn virtual_clock_recovers_at_the_same_origin_after_invalid_times() {
+		let previous = VIRTUAL.take();
+		set_virtual(0.0);
+		let origin = instant();
+		for ms in [
+			-1.0,
+			f64::NAN,
+			f64::INFINITY,
+			f64::NEG_INFINITY,
+			1e25,
+			// Fits a Duration but not a Linux Instant's signed seconds.
+			#[cfg(target_os = "linux")]
+			1e22,
+		] {
+			set_virtual(42.5);
+			let later = instant();
+			assert_eq!(since(origin), Duration::from_micros(42_500));
+			set_virtual(ms);
+			assert_eq!(instant(), origin);
+			assert_eq!(since(later), Duration::ZERO);
+		}
+		VIRTUAL.set(previous);
+	}
 }
