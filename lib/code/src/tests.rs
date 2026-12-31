@@ -154,6 +154,30 @@ fn wheel_glides_both_axes_reverses_and_finishes_at_the_target() {
 }
 
 #[test]
+fn horizontal_scroll_reaches_the_end_of_a_tabbed_line() {
+	for n in [80, 20_000] {
+		// The plain line has more characters, but the tabbed line is wider.
+		let text = format!("x\t{}界\n{}", "x".repeat(n), "x".repeat(n + 4));
+		let (mut app, _) = app(&text, Layout::Block, 320.0, 200.0);
+		frame(&mut app, 0.0);
+		for tab in [8, 4] {
+			app.code.with(&mut app.ui, |ui, view, doc| {
+				view.set_tab_width(ui, doc, tab);
+			});
+			wheel(&mut app, 1_000_000.0, 0.0, true);
+			let view = app.code.view(&app.ui).unwrap();
+			let painted = view.rows.frame.borrow();
+			let m = view.font.metrics.unwrap();
+			let end = ((n as u32 + tab + 2 + painted.gutter) as f32 * m.w) - painted.scroll_x;
+			assert!(
+				(view.text.size[0] - end - 2.0 * m.w).abs() <= 1.0,
+				"line end should retain right padding (body length {n}, tab size {tab})"
+			);
+		}
+	}
+}
+
+#[test]
 fn wheel_keeps_travel_when_edits_arrive_before_the_next_frame() {
 	let (mut app, _) = app(&"line\n".repeat(100), Layout::Block, 320.0, 200.0);
 	frame(&mut app, 0.0);

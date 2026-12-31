@@ -44,6 +44,7 @@ impl CodeView {
 	/// Replays the document's changes since the version shown.
 	pub(crate) fn follow(&mut self, doc: &Document) {
 		if self.rows.seen != Some(doc.version) {
+			self.scroll.measured_cols = 0;
 			// A jump targets a byte in the old text. Wheel travel, unlike a
 			// jump, follows the mapped anchor until a caret reveal takes over.
 			self.scroll.glide.clear();

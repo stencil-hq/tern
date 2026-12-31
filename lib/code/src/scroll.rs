@@ -97,12 +97,6 @@ impl CodeView {
 		self.scroll.anchor = Anchor { line, sub, px: (off - row * h) as f32 };
 	}
 
-	/// The widest line (cells), for horizontal scrolling.
-	fn content_cols(doc: &Document) -> f64 {
-		let (_, chars) = doc.text.longest_line();
-		f64::from(chars) + 2.0
-	}
-
 	/// The largest horizontal offset (px).
 	pub(crate) fn max_x(&self, doc: &Document) -> f64 {
 		let Some(m) = self.font.metrics else {
@@ -111,7 +105,10 @@ impl CodeView {
 		let mut cols = if self.text.map.wraps() {
 			0.0
 		} else {
-			Self::content_cols(doc)
+			// Keep the estimate for unseen rows. Laid-out rows can be wider
+			// than their character count, and scrolling them out of view
+			// must not pull the horizontal position back.
+			f64::from(doc.text.longest_line().1.max(self.scroll.measured_cols)) + 2.0
 		};
 		// Wrapping follows the document, not transient hints. A row whose
 		// labels push its tail past the viewport can still scroll sideways.

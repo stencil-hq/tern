@@ -213,6 +213,7 @@ versions (`src/changelog.rs`).
 - Copy could include unselected text when a page reordered or removed selected paragraphs, and Copy as Markdown left out text before the first titled tab, column or card
 - Rendered Markdown could shake and refuse to scroll after opening at a change or jumping to a line; lists, and the + and drag grip at other text sizes, now line up
 - The Find box closes when you switch from a floating Markdown editor to another file in the Files sidebar
+- Long lines with tabs or wide characters could stay cut off even after scrolling all the way right in the editor
 - Notebooks whose first save failed or was cancelled could never finish saving to the same place, and choosing Reload when the file had changed on disk emptied them
 - PowerPoint slides show their layout or master background, tables have rows of the right height with their text, and charts saved with a fallback picture show it
 - AV1 videos in MP4 files could stop instead of looping or replaying; on Android, some H.264 videos did too, didn't play, or showed corrupted frames after seeking

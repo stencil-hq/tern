@@ -428,6 +428,7 @@ impl CodeView {
 		self.work.long_rows.clear();
 		self.scroll.anchor.sub = 0;
 		self.scroll.x = 0.0;
+		self.scroll.measured_cols = 0;
 		self.rows.stale = true;
 	}
 
@@ -445,6 +446,7 @@ impl CodeView {
 			return;
 		}
 		self.clear_wheel();
+		self.scroll.measured_cols = 0;
 		self.text.map.reset(lines.clone());
 		self.sync_phantoms(true);
 		let (start, end) =

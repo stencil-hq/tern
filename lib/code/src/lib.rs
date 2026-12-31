@@ -609,6 +609,8 @@ struct Scroll {
 	anchor:         Anchor,
 	/// Horizontal scroll (px).
 	x:              f64,
+	/// Widest unwrapped text measured for the current text and tab stops.
+	measured_cols:  u32,
 	/// Rubber-band overscroll (`over` px).
 	band:           stencil_kit::scroll::Band,
 	/// The spring-back timer.
@@ -917,6 +919,7 @@ impl CodeView {
 			scroll: Scroll {
 				anchor:         Anchor::default(),
 				x:              0.0,
+				measured_cols:  0,
 				band:           stencil_kit::scroll::Band::default(),
 				settle:         None,
 				wheel:          0.0,

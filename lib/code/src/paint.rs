@@ -496,6 +496,8 @@ pub struct Row {
 	pub inlays:       SmallVec<[RowInlay; 2]>,
 	/// Cells occupied by hints before the window of a long line.
 	pub inlay_prefix: u32,
+	/// Width of the unwrapped source in cells, including off-window text.
+	pub source_cols:  u32,
 	/// Right edge in cells of a hinted row, including any off-window text.
 	pub hinted_end:   u32,
 	/// Atom pills: display-column ranges and the kind code
@@ -540,6 +542,7 @@ impl Row {
 		self.diag_gutter = 0;
 		self.inlays.clear();
 		self.inlay_prefix = 0;
+		self.source_cols = 0;
 		self.hinted_end = 0;
 		self.atoms.clear();
 		self.snippets.clear();

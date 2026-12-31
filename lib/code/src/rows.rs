@@ -11,7 +11,7 @@ use stencil_ui::css::Property as P;
 
 use crate::{
 	Anchor, CodeView, Document, Layout, LongRows, LongRowsRun, Metrics, Slot,
-	cells::{Clusters, advance},
+	cells::{Clusters, ColumnIndex, advance, line_cols},
 	git, limits,
 	paint::{Row, RowInlay, token_ink},
 	work,
@@ -327,6 +327,7 @@ impl CodeView {
 					Slot::Phantom(line, k) => self.fill_ghost(&mut r, line, k),
 				}
 			}
+			self.scroll.measured_cols = self.scroll.measured_cols.max(r.source_cols);
 			frame.rows.push(r);
 		}
 		old.clear();
@@ -426,9 +427,10 @@ impl CodeView {
 		let text = &doc.text;
 		let range = text.line_range(line);
 		let len = range.len();
+		let unwrapped = !self.text.map.wraps();
 		// The row's byte range and first column. A wrapped line's row starts
 		// come from the map, which wraps a line once for all its rows.
-		let start = if self.text.map.wraps() && self.text.map.line_rows(line) > 1 {
+		let start = if !unwrapped && self.text.map.line_rows(line) > 1 {
 			let (s, n) = self.text.map.row(text, line, sub);
 			row.text
 				.extend(text.chunks_in(range.start + s.byte as usize..range.start + n));
@@ -457,8 +459,18 @@ impl CodeView {
 					before_window = from_col > anchor;
 				}
 			}
-			if row.hinted_end > 0 {
-				row.hinted_end += self.text.map.col(text, line, len);
+			if unwrapped || row.hinted_end > 0 {
+				let cols = self
+					.text
+					.map
+					.index(text, line)
+					.map_or_default(ColumnIndex::cols);
+				if unwrapped {
+					row.source_cols = cols;
+				}
+				if row.hinted_end > 0 {
+					row.hinted_end += cols;
+				}
 			}
 			let to_col = from_col + f64::from(self.text.size[0]) / w + 512.0;
 			let a = self
@@ -479,6 +491,13 @@ impl CodeView {
 			RowStart { byte: a as u32, col, indent: col }
 		} else {
 			row.text.extend(text.chunks_in(range.clone()));
+			if unwrapped {
+				row.source_cols = if row.text.is_ascii() && !row.text.contains('\t') {
+					len as u32
+				} else {
+					line_cols(&row.text, self.text.map.tab())
+				};
+			}
 			RowStart { byte: 0, col: 0, indent: 0 }
 		};
 		row.byte0 = start.byte as usize;
