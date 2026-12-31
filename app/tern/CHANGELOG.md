@@ -201,6 +201,7 @@ versions (`src/changelog.rs`).
 - A login shell that printed a lot could delay startup or leave programs without the expected `PATH`, and one still starting could leave the first project without its language server
 - New tabs from a folder you may not enter, such as `/root`, start at home instead of failing, and picking one for an agent chat shows a warning instead of moving the chat
 - Sleeping programs that resume through a wrapper such as `/usr/bin/env` no longer fail to wake with "The program did not resume"
+- The canvas could jump or stop responding to zoom while its frame size was unavailable
 - A pane kept open with `tern keep-open` closed after its next exit once you restarted it with Enter
 - Changed words in git and pull request diffs showed as a row of small blocks, one per token, instead of one highlight
 - **Recorded changes** ignored Settings › Appearance › Edits and always opened unified; with Split it now opens side by side where that fits

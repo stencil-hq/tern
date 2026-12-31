@@ -160,11 +160,18 @@ pub struct Frame {
 
 impl Frame {
 	/// The zoom showing the area whole in a `view` (CSS px) with the pad
-	/// around it ([`MIN_ZOOM`] in a view too small for the pad).
+	/// around it ([`MIN_ZOOM`] for non-finite geometry or a view too small
+	/// for the pad).
 	#[must_use]
 	pub fn fit(&self, view: DVec2) -> f64 {
 		let room = view - DVec2::splat(2.0 * self.pad);
-		if room.x <= 0.0 || room.y <= 0.0 || self.area.w <= 0.0 || self.area.h <= 0.0 {
+		if !room.is_finite()
+			|| !self.area.max().is_finite()
+			|| room.x <= 0.0
+			|| room.y <= 0.0
+			|| self.area.w <= 0.0
+			|| self.area.h <= 0.0
+		{
 			return MIN_ZOOM;
 		}
 		(room.x / self.area.w)
@@ -201,7 +208,9 @@ impl Room {
 		match self.frame {
 			Some(frame) => {
 				let fit = frame.fit(self.view);
-				(fit, frame.max_zoom.clamp(fit, MAX_ZOOM))
+				// A missing (NaN) cap leaves the global ceiling in effect.
+				let ceiling = frame.max_zoom.min(MAX_ZOOM);
+				(fit, ceiling.max(fit))
 			},
 			None => (MIN_ZOOM, MAX_ZOOM),
 		}
@@ -212,20 +221,35 @@ impl Room {
 	#[must_use]
 	pub fn hold(&self, camera: Camera) -> Camera {
 		let (lo, hi) = self.zooms();
-		let zoom = camera.zoom.clamp(lo, hi);
-		let center = camera.origin + self.half(camera.zoom);
-		self.clamp(Camera { origin: center - self.half(zoom), zoom })
+		let from = if camera.zoom > 0.0 { camera.zoom } else { lo };
+		let zoom = from.clamp(lo, hi);
+		let center = camera.origin + self.half(from);
+		let half = self.half(zoom);
+		// Without a measurable view center, keep the page origin in place.
+		if !center.is_finite() || !half.is_finite() {
+			return Camera { zoom, ..camera };
+		}
+		let center = match self.limits(zoom) {
+			Some(limits) => center.max(limits.origin()).min(limits.max()),
+			None if self.frame.is_some() => return Camera { zoom, ..camera },
+			None => center,
+		};
+		Camera { origin: center - half, zoom }
 	}
 
 	/// The page box the view's center stays in at `zoom`; `None` on an
 	/// empty page. With a frame, the view stays on it and its pad: an axis
-	/// the view is longer than that on keeps the frame centered.
+	/// the view is longer than that on keeps the frame centered. Non-finite
+	/// frame geometry imposes no pan limits.
 	#[must_use]
 	pub fn limits(&self, zoom: f64) -> Option<DRect> {
 		let half = self.half(zoom);
 		if let Some(frame) = self.frame {
 			let pad = DVec2::splat(frame.pad / zoom);
 			let (lo, hi) = (frame.area.origin() - pad + half, frame.area.max() + pad - half);
+			if !lo.is_finite() || !hi.is_finite() {
+				return None;
+			}
 			let mid = frame.area.center();
 			let axis = |lo: f64, hi: f64, mid: f64| if lo <= hi { (lo, hi) } else { (mid, mid) };
 			let (x0, x1) = axis(lo.x, hi.x, mid.x);
@@ -1269,6 +1293,41 @@ mod tests {
 		assert!((center(&camera).x + 390.0).abs() < 1e-9, "{}", center(&camera).x);
 		motion.release(&mut camera, DVec2::new(1990.0, 0.0), 700.0, &room);
 		assert!(!motion.moving(), "nothing to spring back from");
+	}
+
+	#[test]
+	fn an_unmeasurable_frame_keeps_the_origin_and_still_caps_zoom() {
+		let view = DVec2::splat(100.0);
+		let area = DRect::new(0.0, 0.0, 10.0, 10.0);
+		let frame = Frame { area, pad: 0.0, max_zoom: 4.0 };
+		let camera = Camera { origin: DVec2::new(11.0, -7.0), zoom: 1.0 };
+		for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+			for (view, frame) in [
+				(view, Frame { pad: bad, ..frame }),
+				(DVec2::new(bad, view.y), frame),
+				(view, Frame { area: DRect { h: bad, ..area }, ..frame }),
+			] {
+				let room = Room { view, frame: Some(frame), content: None };
+				assert_eq!(room.zooms(), (MIN_ZOOM, 4.0));
+				assert_eq!(room.hold(camera), camera);
+				assert_eq!(room.hold(Camera { zoom: 8.0, ..camera }), Camera { zoom: 4.0, ..camera });
+			}
+		}
+	}
+
+	#[test]
+	fn a_missing_zoom_cap_preserves_the_fit_and_the_global_ceiling() {
+		let frame =
+			Frame { area: DRect::new(0.0, 0.0, 40.0, 40.0), pad: 10.0, max_zoom: f64::NAN };
+		let room = Room { view: DVec2::splat(100.0), frame: Some(frame), content: None };
+		assert_eq!(room.zooms(), (2.0, MAX_ZOOM));
+		let fit = Camera { origin: DVec2::splat(-5.0), zoom: 2.0 };
+		assert_eq!(room.hold(Camera::default()), fit);
+		assert_eq!(room.hold(Camera { zoom: f64::NAN, ..fit }), fit);
+		let inside = Camera { origin: DVec2::splat(5.0), zoom: 4.0 };
+		assert_eq!(room.hold(inside), inside);
+		let capped = Room { frame: Some(Frame { max_zoom: 1.0, ..frame }), ..room };
+		assert_eq!(capped.hold(inside), fit);
 	}
 
 	/// A frame holds the view on it: no zoom out past its fit, no pan off it
