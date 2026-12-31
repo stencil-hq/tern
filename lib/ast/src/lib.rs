@@ -401,6 +401,18 @@ mod engine {
 	}
 
 	#[test]
+	fn markdown_outline_keeps_heading_order_through_nested_quotes() {
+		let src = format!("# First\n\n{}## Deep ##\n\n# Last\n", "> ".repeat(128));
+		let tree = parse_str(Lang::Markdown, &src).unwrap().unwrap();
+		let headings = outline(&tree, &src, Lang::Markdown);
+		let found: Vec<_> = headings
+			.iter()
+			.map(|h| (h.start_line, h.name.as_str()))
+			.collect();
+		assert_eq!(found, [(0, "First"), (2, "Deep"), (4, "Last")]);
+	}
+
+	#[test]
 	fn runnable_detection_across_rust_ts_python_and_go() {
 		let rust_src = "\
 fn main() {}

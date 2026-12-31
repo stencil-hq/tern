@@ -11,7 +11,7 @@ use serde::Serialize;
 use tree_sitter::{Node, TreeCursor};
 
 #[cfg(native)]
-use crate::{Lang, text::SourceText};
+use crate::{Lang, text::SourceText, walk};
 
 /// Semantic category of an outline symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -586,7 +586,8 @@ fn first_line(node: tree_sitter::Node<'_>, text: &impl SourceText) -> String {
 /// Extracts ATX headings from a Markdown tree into a flat/nested outline.
 #[cfg(native)]
 fn markdown_outline(root: tree_sitter::Node<'_>, text: &impl SourceText) -> Vec<OutlineSymbol> {
-	fn walk(node: tree_sitter::Node<'_>, text: &impl SourceText, out: &mut Vec<OutlineSymbol>) {
+	let mut out = Vec::new();
+	walk::named(root, |node| {
 		if node.kind() == "atx_heading" {
 			let raw = text.slice(node.start_byte()..node.end_byte());
 			let trimmed = raw.trim();
@@ -608,14 +609,9 @@ fn markdown_outline(root: tree_sitter::Node<'_>, text: &impl SourceText) -> Vec<
 					children: Vec::new(),
 				});
 			}
-			return;
+			return false;
 		}
-		let mut cursor = node.walk();
-		for child in node.named_children(&mut cursor) {
-			walk(child, text, out);
-		}
-	}
-	let mut out = Vec::new();
-	walk(root, text, &mut out);
+		true
+	});
 	out
 }
