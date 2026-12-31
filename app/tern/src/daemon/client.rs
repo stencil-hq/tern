@@ -2485,6 +2485,25 @@ impl Client {
 		}
 	}
 
+	/// What pane `pane`'s composer holds unsent, without waking it; `None`
+	/// when it shows no composer that takes text.
+	///
+	/// # Errors
+	/// When the daemon is older than [`wire::DRAFT_LEVEL`], there is no such
+	/// pane, the daemon does not answer in time or the connection drops.
+	pub fn draft(&self, pane: u64) -> io::Result<Option<wire::Draft>> {
+		if self.shared.level() < wire::DRAFT_LEVEL {
+			return Err(io::Error::new(
+				io::ErrorKind::Unsupported,
+				stencil_i18n::tr!("daemon.client.session_too_old_read_drafts").into_owned(),
+			));
+		}
+		match self.ask(|id| Request::Draft { id, pane }, Some(QUERY))? {
+			Reply::Draft { draft, .. } => Ok(draft),
+			_ => Err(unexpected()),
+		}
+	}
+
 	/// Requests a search of `snapshot` without waking `pane`, excluding
 	/// `loaded` chunks. Returns whether sent; [`Update::SurfaceSearch`]
 	/// carries the answer with the window's query generation `id`.

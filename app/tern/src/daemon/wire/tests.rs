@@ -294,6 +294,7 @@ fn every_message_round_trips_through_a_frame() {
 			scrollback: false,
 			surfaces:   true,
 		},
+		Request::Draft { id: 6, pane: 7 },
 		Request::Key { pane: 7, key: String::from("Up"), mods: Mods::CTRL | Mods::SHIFT },
 		Request::Key { pane: 7, key: String::from("ü"), mods: Mods::EMPTY },
 		Request::Mouse {
@@ -891,6 +892,19 @@ fn every_message_round_trips_through_a_frame() {
 			},
 		},
 		Reply::Capture { id: 5, text: String::from("<pre>ü</pre>\n") },
+		Reply::Draft { id: 5, draft: None },
+		Reply::Draft {
+			id:    6,
+			draft: Some(Draft { text: String::new(), attachments: true, focused: false }),
+		},
+		Reply::Draft {
+			id:    7,
+			draft: Some(Draft {
+				text:        String::from("ü\nb"),
+				attachments: false,
+				focused:     true,
+			}),
+		},
 		Reply::Waited { id: 6, status: Some(-9) },
 		Reply::Waited { id: 7, status: None },
 		Reply::Error { id: 8, error: String::from("no such pane") },

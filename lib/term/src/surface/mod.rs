@@ -249,6 +249,12 @@ fn is_writable_prompt_field(doc: &Document, node: &Node) -> bool {
 	{
 		return false;
 	}
+	is_writable(doc, node)
+}
+
+/// Whether `node` takes text: neither readonly nor in anything disabled,
+/// hidden or asking a question.
+fn is_writable(doc: &Document, node: &Node) -> bool {
 	if node.prop("readonly").and_then(Value::as_bool) == Some(true) {
 		return false;
 	}
@@ -387,6 +393,12 @@ impl Surface {
 	/// of a prompt composer, else the first) and what it holds.
 	#[must_use]
 	pub fn composer_draft(&self) -> Option<ComposerDraft> {
+		self.draft_in(is_writable_prompt_field)
+	}
+
+	/// The field in `dock` that `takes` accepts (the focused one, else the
+	/// first) and what it holds.
+	fn draft_in(&self, takes: impl Fn(&Document, &Node) -> bool) -> Option<ComposerDraft> {
 		let doc = &self.doc;
 		let dock = doc
 			.get("dock")
@@ -395,8 +407,7 @@ impl Surface {
 		let (mut first, mut focused, mut attached) = (None, None, false);
 		doc.walk(dock, &mut |node| {
 			attached |= node.kind() == Kind::Attachment;
-			if matches!(node.kind(), Kind::Editor | Kind::Input) && is_writable_prompt_field(doc, node)
-			{
+			if matches!(node.kind(), Kind::Editor | Kind::Input) && takes(doc, node) {
 				first.get_or_insert(node);
 				if focus == Some(node.id()) {
 					focused = Some(node);
@@ -1033,6 +1044,24 @@ impl Surfaces {
 				SurfaceMode::Inline | SurfaceMode::Block => 1,
 				SurfaceMode::Flow => 0,
 			})
+	}
+
+	/// What the pane's composer holds unsent: a prompt, or a command, code or
+	/// side question typed in its place.
+	///
+	/// Reads the live surface, else the session surface it covers or that
+	/// sleeps ([`Surfaces::active_inline`]), whose composer is not `focused`.
+	/// `None` when neither shows a composer that takes text (a question can
+	/// stand in for it).
+	#[must_use]
+	pub fn unsent_draft(&self) -> Option<ComposerDraft> {
+		let draft = |surface: &Surface| {
+			surface.draft_in(|doc, node| part::in_draft_composer(doc, node) && is_writable(doc, node))
+		};
+		self.live().and_then(draft).or_else(|| {
+			let covered = draft(self.active_inline()?)?;
+			Some(ComposerDraft { focused: false, ..covered })
+		})
 	}
 
 	/// Whether a program with native submission has focused its prompt but

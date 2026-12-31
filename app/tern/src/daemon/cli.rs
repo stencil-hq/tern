@@ -74,7 +74,7 @@ pub(crate) const COMMANDS: [&str; 36] = [
 /// Every command's syntax, a line each (some take two), as `tern <command>
 /// --help` and a wrong call show them (`crate::completion` completes every
 /// flag they name).
-pub(crate) const SYNTAX: [(&str, &str); 54] = [
+pub(crate) const SYNTAX: [(&str, &str); 55] = [
 	("ls", "tern ls [--json]                          "),
 	("inspect", "tern inspect [--json]                     "),
 	("new", "tern new session NAME [LAUNCH]                "),
@@ -100,6 +100,7 @@ pub(crate) const SYNTAX: [(&str, &str); 54] = [
 	("send", "tern send BLOCK keys COMBO... | text TEXT | paste TEXT"),
 	("send", "tern send BLOCK mouse press|release|move COL ROW [--button B] [--mods M]"),
 	("capture", "tern capture BLOCK [--html|--ansi] [--scrollback] [--surfaces]"),
+	("capture", "tern capture BLOCK --draft [--json]"),
 	("process", "tern process BLOCK [--json]"),
 	("agents", "tern agents [--all-windows] [--json]      "),
 	("agents", "tern agents transcript AGENT [--last N] [--json]"),
@@ -152,6 +153,7 @@ const SYNTAX_DESCRIPTIONS: [Option<&str>; SYNTAX.len()] = [
 	Some("daemon.cli.unpark_summary"),
 	Some("daemon.cli.rename_summary"),
 	Some("daemon.cli.focus_summary"),
+	None,
 	None,
 	None,
 	None,
@@ -1110,6 +1112,24 @@ fn run(name: &str, args: &Args) -> Result<ExitCode, Fail> {
 			let opened = open::open_database(&db, place, args.value("--window"))?;
 			if json {
 				print_json(&opened)?;
+			}
+			Ok(ExitCode::SUCCESS)
+		},
+		("capture", [block]) if args.has("--draft") => {
+			args.allow(&["--draft"])?;
+			let script = args.script()?;
+			let block = script.resolve(block)?;
+			let draft = script.draft(block)?;
+			if json {
+				print_json(&serde_json::json!({ "block": block, "draft": draft }))?;
+			} else {
+				let draft = draft.ok_or_else(|| {
+					io::Error::new(
+						io::ErrorKind::NotFound,
+						stencil_i18n::tr!("daemon.cli.no_composer").into_owned(),
+					)
+				})?;
+				out(&draft.text);
 			}
 			Ok(ExitCode::SUCCESS)
 		},

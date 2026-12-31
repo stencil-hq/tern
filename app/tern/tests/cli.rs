@@ -660,6 +660,63 @@ fn restart_leaving(socket: &Path, window: Client) -> Value {
 	serde_json::from_slice(&output.stdout).expect("JSON")
 }
 
+/// A chat's unsent text is read apart from its transcript, in a pane no
+/// window shows; a pane without a composer says so rather than "no draft".
+#[test]
+fn capture_draft_reads_a_composer_no_window_shows() {
+	let d = daemon("draft");
+	eventually("the daemon", || tern(&d.socket, &["ls"]).status.success().then_some(()));
+	let open = json!({ "id": "s1", "mode": "inline", "chat": true });
+	let shown = |seq: u64, draft: &str| {
+		let ops = json!([
+			["add", "main", "s1", null, { "id": "main", "k": "text", "p": { "text": "a transcript" } }],
+			["add", "dock", "s1", null, { "id": "dock", "k": "col", "c": [
+				{ "id": "composer", "k": "col", "p": { "role": "omp.editor" }, "c": [
+					{ "id": "ed", "k": "editor", "p": { "text": draft } },
+				] },
+			] }],
+			["focus", "ed"],
+		]);
+		let frame = json!({ "sf": "s1", "s": seq, "ops": ops });
+		format!("\x1b_tsp;o;{open}\x1b\\\x1b_tsp;f;{frame}\x1b\\")
+	};
+	let chat = |name: &str, draft: &str| {
+		let file = d.dir.path().join(name);
+		std::fs::write(&file, shown(1, draft)).expect("the chat's output");
+		let print = format!("cat '{}'; sleep 60", file.display());
+		let block = ok(&d.socket, &["new", "session", name, "--", "/bin/sh", "-c", &print]);
+		let block = block.trim().to_owned();
+		eventually("the chat", || {
+			ok(&d.socket, &["capture", &block, "--surfaces"])
+				.contains("a transcript")
+				.then_some(())
+		});
+		block
+	};
+
+	let typed = chat("typed", "half a\nthought");
+	assert_eq!(ok(&d.socket, &["capture", &typed, "--draft"]), "half a\nthought\n");
+	assert!(!ok(&d.socket, &["capture", &typed, "--surfaces"]).contains("thought"));
+	let told = json_of(&d.socket, &["capture", &typed, "--draft", "--json"]);
+	assert_eq!(
+		told["draft"],
+		json!({ "text": "half a\nthought", "attachments": false, "focused": true })
+	);
+
+	let empty = chat("empty", "");
+	assert_eq!(ok(&d.socket, &["capture", &empty, "--draft"]), "");
+
+	let shell = ok(&d.socket, &["new", "session", "plain", "--", "/bin/sh", "-c", "sleep 60"]);
+	let shell = shell.trim();
+	let none = tern(&d.socket, &["capture", shell, "--draft"]);
+	assert_eq!(none.status.code(), Some(1), "{none:?}");
+	assert!(none.stdout.is_empty(), "{none:?}");
+	assert_eq!(json_of(&d.socket, &["capture", shell, "--draft", "--json"])["draft"], Value::Null);
+
+	let mixed = tern(&d.socket, &["capture", &typed, "--draft", "--html"]);
+	assert_eq!(mixed.status.code(), Some(2), "{mixed:?}");
+}
+
 #[test]
 fn restart_tells_the_windows_and_hands_the_daemon_a_build_installed_over_its_own() {
 	let dir = tempfile::tempdir().expect("temp dir");

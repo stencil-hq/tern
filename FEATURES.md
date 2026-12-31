@@ -272,7 +272,7 @@ The session commands take `--json` for machine-readable output. Syntax: [`app/te
 | Area | Commands |
 | --- | --- |
 | Sessions and blocks | `ls`, `inspect`, `new session`, `new tab`, `split`, `run`, `move`, `pip`, `dock`, `rename`, `focus`, `close`, `kill`, `wait --until exit\|prompt\|idle=MS`, `keep-open` |
-| Driving programs | `send BLOCK keys\|text\|paste\|mouse …`, `capture BLOCK [--html\|--ansi] [--scrollback] [--surfaces]`, `process`, `events` |
+| Driving programs | `send BLOCK keys\|text\|paste\|mouse …`, `capture BLOCK [--html\|--ansi] [--scrollback] [--surfaces]`, `capture BLOCK --draft`, `process`, `events` |
 | Opening things | `open PATH[:LINE[:COL]]`, `db PATH`, `browser JSON`, `browser extension add\|list\|remove`, `-e COMMAND` |
 | Agents | `acp`, `ask`, `plain COMMAND` |
 | Remote | `remote setup\|serve\|install\|update\|pair\|trust\|doctor\|hosts\|discover\|windows\|attach\|forget`, `ssh`, `upload`, `download`, `copy`, `web serve` |

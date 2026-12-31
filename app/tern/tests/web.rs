@@ -488,6 +488,8 @@ fn the_api_scripts_what_windows_show_and_pushes_events() {
 			.is_some_and(|t| t.contains("web-42")),
 		"{captured}"
 	);
+	let drafted = api.call("draft", json!({ "block": new }));
+	assert_eq!(drafted, json!({ "block": new, "draft": null }), "a shell has no composer");
 }
 
 #[test]

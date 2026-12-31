@@ -8837,6 +8837,24 @@ fn a_sleeping_pane_answers_asleep_and_wakes_with_what_was_typed() {
 	let dir = tempfile::tempdir().expect("tmp");
 	let command = format!("exec {CHAT_PROGRAM}");
 	let (wakeup, mut daemon, window, _session) = sleepy_daemon(dir.path(), &command);
+	let draft = |daemon: &mut Daemon, pane: u64| {
+		heard(&window);
+		daemon.request(1, Request::Draft { id: 3, pane });
+		heard(&window)
+			.into_iter()
+			.find(|r| matches!(r, Reply::Draft { id: 3, .. } | Reply::Error { id: 3, .. }))
+			.expect("an answer")
+	};
+	let holds = Reply::Draft {
+		id:    3,
+		draft: Some(wire::Draft {
+			text:        String::from("draft"),
+			attachments: false,
+			focused:     false,
+		}),
+	};
+	assert_eq!(draft(&mut daemon, 7), holds, "awake");
+	assert!(matches!(draft(&mut daemon, 8), Reply::Error { .. }), "no such pane");
 	daemon.note(Note::Request(1, Request::Hibernate { id: 1, pane: 7 }));
 	settle_sleep(&mut daemon, &wakeup);
 	let info = daemon.panes[&7].info(7, daemon.can_sleep(7));
@@ -8858,6 +8876,7 @@ fn a_sleeping_pane_answers_asleep_and_wakes_with_what_was_typed() {
 		panic!("no sleep told: {replies:?}");
 	};
 	assert!(tail_chunks >= 1 && loaded >= 1 && omp);
+	assert_eq!(draft(&mut daemon, 7), holds, "asleep");
 	daemon.note(Note::Request(1, Request::Resize {
 		pane:   7,
 		cols:   100,

@@ -113,6 +113,7 @@ impl TryFrom<&Request> for pb::Request {
 					surfaces,
 				})
 			},
+			&Request::Draft { id, pane } => Kind::Draft(request::Draft { id, pane }),
 			Request::Key { pane, key, mods } => {
 				Kind::Key(request::Key { pane: *pane, key: key.clone(), mods: u32::from(mods.bits()) })
 			},
@@ -446,6 +447,7 @@ impl TryFrom<pb::Request> for Request {
 				scrollback: m.scrollback,
 				surfaces:   m.surfaces,
 			},
+			Kind::Draft(m) => Self::Draft { id: m.id, pane: m.pane },
 			Kind::Key(m) => Self::Key { pane: m.pane, key: m.key, mods: mods_of(m.mods)? },
 			Kind::Mouse(m) => Self::Mouse {
 				pane:   m.pane,
@@ -806,6 +808,14 @@ impl From<&Reply> for pb::Reply {
 			Reply::Capture { id, text } => {
 				Kind::Capture(reply::Capture { id: *id, text: text.clone() })
 			},
+			Reply::Draft { id, draft } => Kind::Draft(reply::Draft {
+				id:       *id,
+				composer: draft.as_ref().map(|d| reply::draft::Composer {
+					text:        d.text.clone(),
+					attachments: d.attachments,
+					focused:     d.focused,
+				}),
+			}),
 			&Reply::Waited { id, status } => Kind::Waited(reply::Waited { id, status }),
 			Reply::Error { id, error } => {
 				Kind::Error(reply::Error { id: *id, error: error.clone() })
@@ -1133,6 +1143,14 @@ impl TryFrom<pb::Reply> for Reply {
 			},
 			Kind::Put(m) => Self::Put { id: m.id },
 			Kind::Capture(m) => Self::Capture { id: m.id, text: m.text },
+			Kind::Draft(m) => Self::Draft {
+				id:    m.id,
+				draft: m.composer.map(|c| Draft {
+					text:        c.text,
+					attachments: c.attachments,
+					focused:     c.focused,
+				}),
+			},
 			Kind::Waited(m) => Self::Waited { id: m.id, status: m.status },
 			Kind::Error(m) => Self::Error { id: m.id, error: m.error },
 			Kind::Event(m) => Self::Event(m.try_into()?),

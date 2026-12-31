@@ -1288,6 +1288,7 @@ impl Shared {
 			| Reply::Process { id, .. }
 			| Reply::Put { id, .. }
 			| Reply::Capture { id, .. }
+			| Reply::Draft { id, .. }
 			| Reply::PaneSaved { id, .. }
 			| Reply::Waited { id, .. }
 			| Reply::Error { id, .. }

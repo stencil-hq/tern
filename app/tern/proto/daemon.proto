@@ -428,6 +428,12 @@ message Request {
     // Surface main-region text for text and HTML (absent means false).
     bool surfaces = 5;
   }
+  // What a pane's composer holds unsent (level 115); answered by
+  // `Reply.Draft`. Sent only to daemons at level 115 or later.
+  message Draft {
+    uint64 id = 1;
+    uint64 pane = 2;
+  }
   // A key press for a pane, encoded as its program's keyboard modes ask.
   message Key {
     uint64 pane = 1;
@@ -1163,6 +1169,8 @@ message Request {
     ActFor act_for = 96;
     // Level 100.
     SessionEnv session_env = 97;
+    // Level 115.
+    Draft draft = 98;
   }
   // 71: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 23, 29, 71;
@@ -1629,6 +1637,20 @@ message Reply {
     uint64 id = 1;
     // The screen in the format asked for.
     string text = 2;
+  }
+  // The answer to `Request.Draft` (level 115).
+  message Draft {
+    // A composer's unsent contents.
+    message Composer {
+      string text = 1;
+      // It holds attachments besides the text.
+      bool attachments = 2;
+      // Text typed into the pane goes into it now.
+      bool focused = 3;
+    }
+    uint64 id = 1;
+    // Unset: the pane shows no composer that takes text.
+    optional Composer composer = 2;
   }
   // The answer to `Request.Wait`: the condition holds.
   message Waited {
@@ -2205,6 +2227,8 @@ message Reply {
     PluginUiAck plugin_ui_ack = 77;
     // Level 113.
     Foreground foreground = 78;
+    // Level 115.
+    Draft draft = 79;
   }
   // 59: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 17, 21, 59;

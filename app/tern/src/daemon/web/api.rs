@@ -30,6 +30,7 @@
 //! | `send_text`, `paste` | `block`, `text` | `{block}` |
 //! | `mouse` | `block`, `action` (`press`/`release`/`move`), `col`, `row`, `button`?, `mods`? | `{block}` |
 //! | `capture` | `block`, `format`? (`text`/`html`/`ansi`), `scrollback`?, `surfaces`? | `{block, text}` |
+//! | `draft` | `block` | `{block, draft}`: its composer's unsent `{text, attachments, focused}`, `null` without a composer |
 //! | `process` | `block` | the program and the job in front |
 //! | `events` | `filter`? (event names) | `null`, then `{"event":…}` messages |
 //!
@@ -653,6 +654,12 @@ fn run(script: &mut Script, method: &str, raw: Value, writer: &Arc<Writer>) -> R
 				surfaces:   p.surfaces,
 			})?;
 			Ok(json!({ "block": block, "text": text }))
+		},
+		"draft" => {
+			let p: BlockParams = params(raw)?;
+			let block = script.resolve(&p.block.spec())?;
+			let draft = script.draft(block)?;
+			Ok(json!({ "block": block, "draft": draft }))
 		},
 		"process" => {
 			let p: BlockParams = params(raw)?;

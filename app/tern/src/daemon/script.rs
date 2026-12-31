@@ -1801,6 +1801,15 @@ impl Script {
 		self.client.capture(pane, format, what)
 	}
 
+	/// What block `pane`'s composer holds unsent; `None` when it shows no
+	/// composer that takes text.
+	///
+	/// # Errors
+	/// When there is no such block or the daemon is too old to tell.
+	pub fn draft(&self, pane: u64) -> io::Result<Option<wire::Draft>> {
+		self.client.draft(pane)
+	}
+
 	/// Block `pane`'s program and the job in front of its terminal.
 	///
 	/// # Errors

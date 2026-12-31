@@ -435,6 +435,7 @@ const COMMANDS: &[Cmd] = &[
 			flag("--ansi", "with its escape sequences"),
 			flag("--scrollback", "with the scrollback"),
 			flag("--surfaces", "with surfaces' text"),
+			flag("--draft", "only its composer's unsent text"),
 		],
 		args: &[Arg::Block],
 		..cmd("capture", "a block's screen as text")

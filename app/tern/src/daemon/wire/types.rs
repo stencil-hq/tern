@@ -799,6 +799,18 @@ pub struct ClientInfo {
 	pub controls: bool,
 }
 
+/// What a pane's composer holds unsent ([`Reply::Draft`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Draft {
+	/// Its text, empty when nothing is typed.
+	pub text:        String,
+	/// It holds attachments besides the text.
+	pub attachments: bool,
+	/// Text typed into the pane goes into it now: it has focus, and nothing
+	/// covers it.
+	pub focused:     bool,
+}
+
 /// A pane's processes ([`Reply::Process`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProcessInfo {

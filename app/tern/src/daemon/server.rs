@@ -3291,6 +3291,24 @@ impl Daemon {
 				};
 				self.send(from, &reply);
 			},
+			Request::Draft { id, pane } => {
+				let draft = |screen: &stencil_term::Screen| {
+					screen.surfaces().unsent_draft().map(|d| wire::Draft {
+						text:        d.text,
+						attachments: d.has_attachments,
+						focused:     d.focused,
+					})
+				};
+				let reply = match self.panes.get(&pane) {
+					Some(p) if p.frozen().is_some() => match self.cold_screen(pane, false, false) {
+						Ok(screen) => Reply::Draft { id, draft: draft(&screen) },
+						Err(error) => Reply::Error { id, error: error.to_string() },
+					},
+					Some(p) => Reply::Draft { id, draft: draft(&p.term.screen()) },
+					None => Reply::Error { id, error: String::from(NO_PANE) },
+				};
+				self.send(from, &reply);
+			},
 			Request::PaneSave { id, pane } => {
 				let reply = match self.panes.get(&pane) {
 					Some(p) if p.frozen().is_some() => match self.cold_screen(pane, true, true) {
@@ -4930,6 +4948,7 @@ const fn request_kind(request: &Request) -> &'static str {
 		Request::Process { .. } => "process",
 		Request::Put { .. } => "put",
 		Request::Capture { .. } => "capture",
+		Request::Draft { .. } => "draft",
 		Request::PaneSave { .. } => "pane_save",
 		Request::PaneCredit { .. } => "pane_credit",
 		Request::Record { .. } => "record",

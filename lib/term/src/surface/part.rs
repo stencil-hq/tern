@@ -124,6 +124,20 @@ pub fn takes_prompts(node: &Node) -> bool {
 		.is_some_and(|role| role == "omp.editor" || role.starts_with("omp.composer"))
 }
 
+/// Whether the field itself or an ancestor is a composer whose text is the
+/// user's until sent: one that [`takes_prompts`], [`drafts_code`] (omp's
+/// `!` and `$` lines) or [`stays`]. Nothing around it [`asks`].
+#[must_use]
+pub fn in_draft_composer(doc: &Document, field: &Node) -> bool {
+	let around =
+		|| std::iter::successors(Some(field), |node| node.parent().and_then(|id| doc.get(id)));
+	!around().any(asks)
+		&& around().any(|node| {
+			takes_prompts(node)
+				|| composer(node) == Some("composer") && (drafts_code(node) || stays(node))
+		})
+}
+
 /// Whether the field itself or an ancestor is part of a prompt composer.
 #[must_use]
 pub fn in_prompt_composer(doc: &Document, field: &Node) -> bool {

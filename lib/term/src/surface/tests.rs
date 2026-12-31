@@ -3674,6 +3674,61 @@ fn composer_draft_respects_blocking_overlay_and_writable_prompt_rules() {
 }
 
 #[test]
+fn an_unsent_draft_is_read_from_any_composer_the_user_types_into() {
+	for (props, text) in [
+		(json!({"role": "omp.editor"}), Some("typed")),
+		(json!({"role": "omp.editor.bash"}), Some("typed")),
+		(json!({"role": "omp.editor.python"}), Some("typed")),
+		(json!({"role": "omp.editor.btw"}), Some("typed")),
+		(json!({"composerPart": "composer", "markdown": false}), Some("typed")),
+		(json!({"role": "omp.editor.ask"}), None),
+		(json!({"composerPart": "composer", "ask": true}), None),
+		(json!({"role": "omp.editor", "hidden": true}), None),
+		(json!({}), None),
+	] {
+		let mut s = screen(30, 6, 50, 1 << 16);
+		s.feed(&msg("o", &json!({"id": "s1"})));
+		s.feed(&msg("f", &regions()));
+		assert!(s.surfaces().unsent_draft().is_none(), "no composer yet");
+		s.feed(&msg(
+			"f",
+			&json!({"sf": "s1", "s": 1, "ops": [
+				["add", "box", "dock", null, {"id": "box", "k": "col", "p": props, "c": [
+					{"id": "ed", "k": "editor", "p": {"text": "typed"}},
+				]}],
+			]}),
+		));
+		let draft = s.surfaces().unsent_draft();
+		assert_eq!(draft.as_ref().map(|d| d.text.as_str()), text, "{props}");
+	}
+}
+
+#[test]
+fn a_covered_or_sleeping_composer_keeps_its_draft_readable_without_focus() {
+	let mut s = hibernation_screen(1);
+	let read = |s: &Screen| {
+		let draft = s.surfaces().unsent_draft().expect("a composer");
+		(draft.text, draft.focused)
+	};
+	assert_eq!(read(&s), (String::from("draft"), true));
+
+	s.feed(&msg("o", &json!({"id": "s2", "mode": "screen"})));
+	s.feed(&msg(
+		"f",
+		&json!({"sf": "s2", "s": 1, "ops": [
+			["add", "main", "s2", null, {"id": "main", "k": "text", "p": {"text": "a page"}}],
+		]}),
+	));
+	assert_eq!(s.surfaces().page().map(Surface::id), Some("s2"));
+	assert_eq!(read(&s), (String::from("draft"), false));
+	s.feed(&msg("x", &json!({"id": "s2"})));
+	assert_eq!(read(&s), (String::from("draft"), true));
+
+	assert!(s.hibernate_live_surfaces());
+	assert_eq!(read(&s), (String::from("draft"), false));
+}
+
+#[test]
 fn from_surface_at_freezes_clocked_ages() {
 	let mut s = hibernation_screen(1);
 	s.set_surface_clock(1000);

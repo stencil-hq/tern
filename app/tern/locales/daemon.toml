@@ -361,7 +361,7 @@ zh-Hans = "`tern copy` 将 TEXT（未提供时则读取标准输入）复制到\
 zh-Hant = "`tern copy` 將 TEXT（未提供時則讀取標準輸入）複製到\n顯示此終端機的 Tern 視窗所在電腦的剪貼簿。在遠端主機上的區塊中\n或透過 ssh 執行時，複製到的是你正在使用的電腦，而非遠端\n主機。對於透過遠端連線在 macOS 或 Linux 主機上開啟的區塊，\npbcopy 也有同樣的效果。"
 
 [daemon.cli.capture_details]
-en = "--surfaces includes surface main-region text in text and HTML; ANSI stays raw."
+en = "--surfaces includes surface main-region text in text and HTML; ANSI stays raw.\n--draft prints only the unsent text in the block's composer (omp's, say), also of a\nblock no window shows. It fails when there is no composer that takes text, for\nwhich --json gives a null draft; --json also tells attachments and focus."
 ar = "يضمّن --surfaces نص المنطقة الرئيسية للأسطح في مخرجات النص وHTML؛ ويظل ANSI بصيغته الخام."
 bg = "--surfaces включва текста от основната област на повърхностите в текстовия и HTML извода; ANSI остава в суров вид."
 bn = "--surfaces surface main-region টেক্সটকে text এবং HTML-এ অন্তর্ভুক্ত করে; ANSI কাঁচা থাকে।"
@@ -4410,6 +4410,9 @@ vi = "db cần một tệp cơ sở dữ liệu, hoặc --project FILE"
 zh-Hans = "db 只接受一个数据库文件，或使用 --project FILE"
 zh-Hant = "db 只接受一個資料庫檔案，或使用 --project FILE"
 
+[daemon.cli.no_composer]
+en = "the block shows no composer that takes text"
+
 [daemon.cli.pick_html_ansi]
 en = "pick --html or --ansi"
 ar = "اختر --html أو --ansi"
@@ -7334,6 +7337,9 @@ ur = "ڈیمَن نے ابتدائی تعارفی پیغام نہیں بھیجا
 vi = "daemon không gửi lời chào"
 zh-Hans = "守护进程未发送握手消息"
 zh-Hant = "背景服務未傳送握手訊息"
+
+[daemon.client.session_too_old_read_drafts]
+en = "the session daemon is too old to read drafts: restart it"
 
 [daemon.client.session_too_old_record_panes_restart]
 en = "the session daemon is too old to record panes: restart it"

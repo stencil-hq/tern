@@ -288,6 +288,14 @@ pub enum Reply {
 		/// The screen in the format asked for.
 		text: String,
 	},
+	/// The answer to [`Request::Draft`] `id`.
+	Draft {
+		/// The request.
+		id:    u64,
+		/// What the composer holds; `None`: the pane shows none that takes
+		/// text.
+		draft: Option<Draft>,
+	},
 	/// The answer to [`Request::Wait`] `id`: the condition holds.
 	Waited {
 		/// The request.

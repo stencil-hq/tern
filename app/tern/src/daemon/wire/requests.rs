@@ -306,6 +306,14 @@ pub enum Request {
 		/// Include surface main-region text.
 		surfaces:   bool,
 	},
+	/// What pane `pane`'s composer holds unsent ([`DRAFT_LEVEL`]); answered
+	/// by [`Reply::Draft`].
+	Draft {
+		/// The client's id for the answer.
+		id:   u64,
+		/// The pane.
+		pane: u64,
+	},
 	/// A key press for pane `pane`, encoded as its program's keyboard modes
 	/// ask (application cursor keys, the kitty keyboard flags).
 	Key {
