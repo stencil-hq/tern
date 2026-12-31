@@ -67,6 +67,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- On Windows, browser pages no longer appear clipped or offset in side-by-side splits
 - Moving blocks with attached decorations during a view update could freeze the window
 - The terminal Copy shortcut now copies text selected inside full-screen Claude Code and Codex
 - Find opened an empty Find in scrollback over blocks without scrollback, such as files and canvases

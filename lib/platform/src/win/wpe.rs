@@ -60,8 +60,9 @@ use windows_sys::Win32::{
 	Graphics::{
 		Dwm::DwmFlush,
 		Gdi::{
-			BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLORONCOLOR, DIB_RGB_COLORS, EndPaint,
-			InvalidateRect, PAINTSTRUCT, SRCCOPY, ScreenToClient, SetStretchBltMode, StretchDIBits,
+			BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLORONCOLOR, ClientToScreen,
+			DIB_RGB_COLORS, EndPaint, InvalidateRect, PAINTSTRUCT, SRCCOPY, ScreenToClient,
+			SetStretchBltMode, StretchDIBits,
 		},
 	},
 	System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount64},
@@ -73,16 +74,17 @@ use windows_sys::Win32::{
 			TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_F1, VK_F24,
 		},
 		WindowsAndMessaging::{
-			CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWLP_USERDATA, GetClientRect,
-			GetCursorPos, GetMessageTime, GetSystemMetrics, GetWindow, GetWindowLongPtrW, HTCLIENT,
-			HWND_MESSAGE, HWND_TOP, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostMessageW,
-			RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE,
-			SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP,
-			WM_CANCELMODE, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-			WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-			WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-			WM_SETFOCUS, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
-			WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_VISIBLE,
+			CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GW_HWNDPREV,
+			GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessageTime, GetParent, GetSystemMetrics,
+			GetWindow, GetWindowLongPtrW, GetWindowRect, HTCLIENT, HWND_MESSAGE, HWND_TOP, IDC_ARROW,
+			KillTimer, LoadCursorW, MSG, PostMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
+			SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer,
+			SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+			WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+			WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+			WM_PAINT, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
+			WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+			WS_CHILD, WS_CLIPCHILDREN, WS_VISIBLE,
 		},
 	},
 };
@@ -670,6 +672,46 @@ fn page_window(frame: HWND, state: &Rc<PageState>) -> HWND {
 	}
 }
 
+/// Keeps ABKit's presentation child at the page window's origin.
+///
+/// `ABHost` creates its `WPEPresentationWindow` at the page window's origin and
+/// later only resizes it with `SWP_NOMOVE`. When Windows virtualizes that
+/// child's coordinates (`ABHost` is not per-monitor DPI aware), the child can
+/// drift away from its parent and leave most of the page clipped. Move a
+/// direct child that is off the origin back without changing its size or
+/// stack position.
+fn align_presentation_children(parent: HWND) {
+	unsafe extern "system" fn align(child: HWND, lparam: LPARAM) -> i32 {
+		let parent = lparam as HWND;
+		// SAFETY: `EnumChildWindows` hands live child windows of `parent` on
+		// this thread; the queries and move use those windows only.
+		unsafe {
+			if GetParent(child) != parent {
+				return 1;
+			}
+			let mut rect = RECT::default();
+			let mut origin = POINT { x: 0, y: 0 };
+			if GetWindowRect(child, &mut rect) != 0
+				&& ClientToScreen(parent, &mut origin) != 0
+				&& (rect.left != origin.x || rect.top != origin.y)
+			{
+				SetWindowPos(
+					child,
+					std::ptr::null_mut(),
+					0,
+					0,
+					0,
+					0,
+					SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+				);
+			}
+		}
+		1
+	}
+	// SAFETY: `parent` is this thread's page window, or null.
+	unsafe { EnumChildWindows(parent, Some(align), parent as LPARAM) };
+}
+
 /// The page windows' procedure.
 unsafe extern "system" fn page_proc(
 	hwnd: HWND,
@@ -749,8 +791,13 @@ impl PageState {
 				Some(1)
 			},
 			WM_PAINT => {
+				align_presentation_children(hwnd);
 				self.paint(hwnd);
 				Some(0)
+			},
+			WM_SIZE | WM_PARENTNOTIFY => {
+				align_presentation_children(hwnd);
+				None
 			},
 			WM_MOUSEMOVE => {
 				self.motion(hwnd, lparam);
@@ -1358,6 +1405,7 @@ impl Entry {
 				SWP_NOZORDER | SWP_NOACTIVATE,
 			);
 		}
+		align_presentation_children(window);
 	}
 
 	/// Shows the container while [`shown`](Self::shown); returns whether
@@ -1948,9 +1996,9 @@ fn open(
 /// ended.
 fn open_hosted(web: &Rc<Web>, address: &Rc<RefCell<String>>) -> Result<engine::Page, String> {
 	let host = agent::Host::get(Caps { clock: Some(display_clock()) }, drain_wake())?;
-	let (state, window) = {
+	let (state, window, page_window) = {
 		let present = web.present.borrow();
-		(Rc::downgrade(&present.state), present.window.addr())
+		(Rc::downgrade(&present.state), present.window.addr(), present.window)
 	};
 	let cursor = move |shown: Cursor| {
 		let Some(state) = state.upgrade() else {
@@ -1966,6 +2014,7 @@ fn open_hosted(web: &Rc<Web>, address: &Rc<RefCell<String>>) -> Result<engine::P
 	let url = address.borrow().clone();
 	let page = host.page(web.store.as_deref(), &url, reporter(&reports, web.id, address), cursor)?;
 	page.present_into(Some(window));
+	align_presentation_children(page_window);
 	Ok(engine::Page::Agent(page))
 }
 
@@ -2005,13 +2054,17 @@ pub fn start_ahead() {
 /// grabbed. A host's pages present into it from the start
 /// ([`open_hosted`]).
 fn present_directly(web: &Rc<Web>) {
-	let window = web.present.borrow().window.addr();
+	let (window, page_window) = {
+		let present = web.present.borrow();
+		(present.window.addr(), present.window)
+	};
 	let presents = Cell::new(false);
 	web.with_page(|page| {
 		if page.is_wpe() {
 			presents.set(page.present_into(Some(window)));
 		}
 	});
+	align_presentation_children(page_window);
 	if !presents.get() {
 		web.present.borrow_mut().direct = None;
 		return;
@@ -2022,6 +2075,7 @@ fn present_directly(web: &Rc<Web>) {
 			web.with_page(|page| {
 				page.present_into(on.then_some(window));
 			});
+			align_presentation_children(page_window);
 		}
 	}));
 }
@@ -2126,6 +2180,53 @@ mod tests {
 			(PointerButton::Secondary, bit(PointerButton::Forward)),
 			(PointerButton::Forward, 0),
 		]);
+	}
+
+	#[test]
+	fn presentation_child_is_moved_back_to_the_page_window_origin() {
+		// SAFETY: creates a temporary top-level host and a child in it on this
+		// thread, moves the child away, aligns it, checks it, and destroys both.
+		unsafe {
+			let instance = GetModuleHandleW(std::ptr::null());
+			let parent = CreateWindowExW(
+				0,
+				w!("STATIC").0,
+				std::ptr::null(),
+				0,
+				0,
+				0,
+				200,
+				100,
+				std::ptr::null_mut(),
+				std::ptr::null_mut(),
+				instance,
+				std::ptr::null(),
+			);
+			assert!(!parent.is_null(), "failed to create parent window");
+			let child = CreateWindowExW(
+				0,
+				w!("STATIC").0,
+				std::ptr::null(),
+				WS_CHILD,
+				30,
+				20,
+				40,
+				30,
+				parent,
+				std::ptr::null_mut(),
+				instance,
+				std::ptr::null(),
+			);
+			assert!(!child.is_null(), "failed to create child window");
+			align_presentation_children(parent);
+			let mut rect = RECT::default();
+			let mut origin = POINT { x: 0, y: 0 };
+			assert_ne!(GetWindowRect(child, &mut rect), 0);
+			assert_ne!(ClientToScreen(parent, &mut origin), 0);
+			assert_eq!((rect.left, rect.top), (origin.x, origin.y));
+			DestroyWindow(child);
+			DestroyWindow(parent);
+		}
 	}
 
 	#[test]
