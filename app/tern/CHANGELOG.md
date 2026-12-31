@@ -193,6 +193,7 @@ versions (`src/changelog.rs`).
 - Clicks and drags landed left of the pointer in terminal programs that read the mouse in pixels, and letting go of one of two held buttons could leave the other down
 - Terminal programs could skip text when changing its formatting across lines or change text outside the scrolling area
 - Keys typed just after a terminal paste could reach the shell before the pasted text, and pasting and running several commands at once in fish could print an error
+- An erratic touch gesture could leave a pane stuck past the end of its content and keep Tern redrawing
 - Tab completion could insert stray text on the command line in Git Bash or when a phone and computer shared a terminal
 - Native command output could disappear when a shell plugin such as Oh My Zsh’s `timer` printed the elapsed time above the prompt
 - Commands whose lens is off in Settings › Lenses, such as `git diff`, open your pager again, and links and file paths in a lens's Raw view can be opened

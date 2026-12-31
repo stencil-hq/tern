@@ -39,6 +39,12 @@ const REST: [f32; 2] = [0.25, 0.005];
 /// fingers that rested longer lift without momentum.
 const VELOCITY_WINDOW_MS: f64 = 100.0;
 
+/// Even finite coordinates can overflow when subtracted. Ignore the
+/// affected axis without losing the other one's motion.
+const fn finite(value: f32) -> f32 {
+	if value.is_finite() { value } else { 0.0 }
+}
+
 /// Recent positions of a pan or a trackpad scroll with their times, oldest
 /// first: its velocity when the fingers lift.
 #[derive(Clone, Debug, Default)]
@@ -67,7 +73,7 @@ impl Tracker {
 		if dt < 1.0 {
 			return Vec2::ZERO;
 		}
-		(p1 - p0) / dt
+		((p1 - p0) / dt).map(finite)
 	}
 }
 
@@ -94,7 +100,7 @@ fn resist(k: f32, stretch: f32, dim: f32) -> f32 {
 		return 0.0;
 	}
 	let x = (1.0 - 1.0 / (stretch.abs() * k / dim + 1.0)) * dim;
-	x.copysign(stretch)
+	finite(x).copysign(stretch)
 }
 
 /// The finger travel [`resist`] turns into `over` (its inverse).
@@ -188,6 +194,7 @@ pub(super) fn drag(
 	if !doc.contains(node) {
 		return;
 	}
+	let delta = delta.map(finite);
 	let mut scroll = delta;
 	for axis in 0..2 {
 		let (d, s) = (delta[axis], stretch[axis]);
@@ -209,6 +216,7 @@ pub(super) fn drag(
 		if rest[axis] != 0.0 && bounces(doc, node, axis) {
 			stretch[axis] += rest[axis];
 		}
+		stretch[axis] = finite(stretch[axis]);
 	}
 	let dim = doc.client_size(node);
 	let k = doc.host.tuning.rubber_band_resistance;
@@ -279,10 +287,19 @@ fn step(doc: &mut Document, motion: &mut Motion) -> bool {
 	if motion.fling != Vec2::ZERO {
 		let decay = tuning.fling_decay.powf(dt);
 		// Distance covered by the exponentially decaying velocity over `dt`.
-		let travel = motion
-			.fling
-			.map(|v| v * (decay - 1.0) / tuning.fling_decay.ln());
-		motion.fling = motion.fling.map(|v| v * decay);
+		let log_decay = tuning.fling_decay.ln();
+		let mut travel = Vec2::ZERO;
+		for axis in 0..2 {
+			let v = motion.fling[axis];
+			let distance = v * (decay - 1.0) / log_decay;
+			let next = v * decay;
+			if distance.is_finite() && next.is_finite() {
+				travel[axis] = distance;
+				motion.fling[axis] = next;
+			} else {
+				motion.fling[axis] = 0.0;
+			}
+		}
 		let phase = if motion.began {
 			ScrollPhase::Changed
 		} else {
@@ -292,9 +309,14 @@ fn step(doc: &mut Document, motion: &mut Motion) -> bool {
 		let rest = scroll::pan(doc, node, travel, ScrollPhase::None, phase);
 		for axis in 0..2 {
 			if rest[axis] != 0.0 {
-				// Hit the edge: the velocity carries on as overshoot.
 				if bounces(doc, node, axis) {
-					motion.spring[axis] = motion.fling[axis];
+					// From the edge, v·t·exp(−w·t) peaks at v/(w·e).
+					// Like a drag, never stretch beyond a scrollport: even a
+					// finite spring offset can overflow device-pixel snapping.
+					let size = doc.client_size(node);
+					let limit = [size.w, size.h][axis] * tuning.spring_rate * std::f32::consts::E;
+					let v = motion.fling[axis];
+					motion.spring[axis] = v.abs().min(limit).copysign(v);
 				}
 				motion.fling[axis] = 0.0;
 			}
@@ -315,7 +337,7 @@ fn step(doc: &mut Document, motion: &mut Motion) -> bool {
 		// Critically damped: x(t) = (x₀ + (v₀ + w·x₀)·t)·e^(−w·t).
 		let k = v + w * x;
 		let (x, v) = ((x + k * dt) * e, (v - w * k * dt) * e);
-		let rest = x.abs() < REST[0] && v.abs() < REST[1];
+		let rest = !x.is_finite() || !v.is_finite() || (x.abs() < REST[0] && v.abs() < REST[1]);
 		over[axis] = if rest { 0.0 } else { x };
 		motion.spring[axis] = if rest { 0.0 } else { v };
 	}

@@ -2098,6 +2098,19 @@ fn update_hover(doc: &mut Document, hit_test: HitTest<'_>) -> bool {
 
 /// [`Document::handle_input`] with an injectable hit test.
 fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool {
+	// Ignore unusable positions before hit testing or recording a gesture.
+	// A lift still has to release its contact and any stretched scroller.
+	let event = match event {
+		InputEvent::PointerDown { x, y, .. } | InputEvent::PointerMove { x, y, .. }
+			if !x.is_finite() || !y.is_finite() =>
+		{
+			return finish(doc, false);
+		},
+		InputEvent::PointerUp { x, y, pointer, .. } if !x.is_finite() || !y.is_finite() => {
+			InputEvent::PointerCancel { id: pointer.id }
+		},
+		event => event,
+	};
 	// A drag the document carries turns its pointer's input into the events
 	// a system drag would bring.
 	if let Some(events) = drag::carry(doc, &event) {

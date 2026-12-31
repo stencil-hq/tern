@@ -6043,6 +6043,79 @@ fn overscroll_stretches_with_resistance_and_springs_back() {
 }
 
 #[test]
+fn an_invalid_touch_move_keeps_the_last_good_stretch_and_the_pan_continues() {
+	let (mut app, s, _) = scroller_app("");
+	send_real(&mut app, touch_down(1, 50.0, 20.0));
+	send_real(&mut app, touch_move(1, 50.0, 80.0));
+	let pulled = app.ui.node(s).painted_scroll(app.ui.scale);
+	assert!(pulled.y < 0.0);
+	send_real(&mut app, touch_move(1, 50.0, f32::NAN));
+	assert_eq!(app.ui.node(s).painted_scroll(app.ui.scale), pulled);
+	send_real(&mut app, touch_move(1, 50.0, 50.0));
+	let back = app.ui.node(s).painted_scroll(app.ui.scale);
+	assert!(back.y > pulled.y && back.y < 0.0);
+	send_real(&mut app, touch_up(1, 50.0, 50.0));
+	let end = run_frames(&mut app, 0.0);
+	assert_eq!(app.ui.node(s).painted_scroll(app.ui.scale), gfx::Vec2::ZERO);
+	let generation = app.ui.generation();
+	assert!(!app.ui.update(end + 16.0));
+	assert_eq!(app.ui.generation(), generation);
+}
+
+#[test]
+fn an_invalid_touch_lift_releases_the_stretch_and_the_contact() {
+	let (mut app, s, _) = scroller_app("");
+	send_real(&mut app, touch_down(1, 50.0, 20.0));
+	send_real(&mut app, touch_move(1, 50.0, 80.0));
+	assert!(app.ui.node(s).painted_scroll(app.ui.scale).y < 0.0);
+	send_real(&mut app, touch_up(1, 50.0, f32::INFINITY));
+	run_frames(&mut app, 0.0);
+	assert_eq!(app.ui.node(s).painted_scroll(app.ui.scale), gfx::Vec2::ZERO);
+	send_real(&mut app, touch_down(1, 50.0, 80.0));
+	send_real(&mut app, touch_move(1, 50.0, 20.0));
+	send_real(&mut app, touch_up(1, 50.0, 20.0));
+	assert_eq!(scroll_top(&app, s), 60.0);
+}
+
+#[test]
+fn an_overflowing_horizontal_sample_does_not_reverse_scroll_or_cancel_a_vertical_fling() {
+	let (mut app, s, items) =
+		scroller_app(".s{width:100px;overflow:auto;overscroll-behavior-x:none}.i{width:500px}");
+	let hit = Some(items[0]);
+	send(&mut app, touch_down(1, 50.0, 80.0), hit);
+	send(&mut app, touch_move(1, -f32::MAX, 60.0), hit);
+	assert_eq!(app.ui.node(s).scroll, gfx::Vec2::new(400.0, 20.0));
+	app.ui.update(8.0);
+	send(&mut app, touch_up(1, f32::MAX, 40.0), hit);
+	assert_eq!(app.ui.node(s).scroll, gfx::Vec2::new(400.0, 40.0));
+	run_frames(&mut app, 8.0);
+	assert_eq!(app.ui.node(s).scroll.x, 400.0);
+	assert!(scroll_top(&app, s) > 40.0);
+}
+
+#[test]
+fn a_pan_with_extreme_finite_samples_settles_without_painting_an_invalid_offset() {
+	for (distance, dt) in [(f32::MAX, 16.0), (1.0e38, 1.0)] {
+		let (mut app, s, items) = scroller_app("");
+		let hit = Some(items[0]);
+		send(&mut app, touch_down(1, 50.0, 20.0), hit);
+		send(&mut app, touch_move(1, 50.0, -distance), hit);
+		app.ui.update(1.0);
+		// Unwind the stretch in one millisecond. The first step can
+		// overflow the fling's travel, or the next one its spring.
+		send(&mut app, touch_up(1, 50.0, 0.0), hit);
+		for t in [1.0, 17.0, 63.5] {
+			app.ui.update(t + dt);
+			let painted = app.ui.node(s).painted_scroll(app.ui.scale);
+			assert!(painted.is_finite());
+			assert!((painted.y - scroll_top(&app, s)).abs() <= app.ui.client_size(s).h);
+		}
+		run_frames(&mut app, 63.5 + dt);
+		assert_eq!(app.ui.node(s).painted_scroll(app.ui.scale).y, scroll_top(&app, s));
+	}
+}
+
+#[test]
 fn rubber_band_off_stops_pans_and_flings_at_the_ends() {
 	let (mut app, s, items) = scroller_app("");
 	app.ui.host.prefs.rubber_band = false;
@@ -7812,6 +7885,11 @@ fn predicted_samples_ride_on_the_next_moves_pointer_moves_only() {
 	send(&mut app, move_to(), Some(canvas));
 	send(&mut app, move_to(), Some(canvas));
 	assert_eq!(app.log, ["move 4,1@108 6,1@116", "move"]);
+	app.ui.set_input_time(200.0);
+	app.ui.set_predicted(vec![sample(77.0, 208.0)]);
+	send(&mut app, press_at(f32::NAN, 1.0), Some(canvas));
+	send(&mut app, move_to(), Some(canvas));
+	assert_eq!(app.log, ["move 4,1@108 6,1@116", "move", "move"]);
 }
 
 /// A primary press at viewport `(x, y)`.
