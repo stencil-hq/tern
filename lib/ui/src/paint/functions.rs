@@ -243,7 +243,7 @@ impl FilterCx<'_> {
 		let (property, index, function) = (self.property, self.index, self.function);
 		{
 			let n = self.doc.node(self.node);
-			if let Some(cache) = n.paint.native.get()
+			if let Some(cache) = n.paint.rare.get().and_then(|rare| rare.native.get())
 				&& let Some(id) = cache
 					.borrow_mut()
 					.texture(property, index, &key, self.scene)
@@ -259,6 +259,7 @@ impl FilterCx<'_> {
 			.doc
 			.node(self.node)
 			.paint
+			.rare()
 			.native
 			.get_or_init(Box::default)
 			.borrow_mut()

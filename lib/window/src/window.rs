@@ -40,6 +40,15 @@ use crate::{
 	translate,
 };
 
+/// Hands `host` the accessibility `update`: macOS keeps the nodes it shares
+/// with the document, the other hosts take their own.
+fn hand_accessibility(host: &mut Host, update: a11y::Update) {
+	#[cfg(target_os = "macos")]
+	host.update_accessibility(update.nodes, update.tree, update.focus);
+	#[cfg(not(target_os = "macos"))]
+	host.update_accessibility(update.into());
+}
+
 /// How long after a frame that got no drawable ([`Presented::Late`]) the
 /// next one tries again (seconds): about a refresh.
 const LATE_RETRY_SECS: f64 = 1.0 / 60.0;
@@ -1614,8 +1623,8 @@ impl<D: Doc> DocWindow<D> {
 			return;
 		}
 		let _a11y = tracing::trace_span!("accessibility", full).entered();
-		if let Some(update) = ui.accessibility_update(title, full) {
-			host.update_accessibility(update);
+		if let Some(update) = ui.accessibility_changes(title, full) {
+			hand_accessibility(host, update);
 		}
 	}
 
@@ -1630,7 +1639,7 @@ impl<D: Doc> DocWindow<D> {
 			let _a11y =
 				tracing::trace_span!("accessibility", full = false, focused_only = true).entered();
 			let update = ui.accessibility_focused(Some(self.title.as_str()));
-			host.update_accessibility(update);
+			hand_accessibility(host, update.into());
 			return;
 		}
 		self.a11y_full &= !full;

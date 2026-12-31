@@ -118,6 +118,7 @@ mod layout_motion;
 mod lazy;
 mod memo;
 mod native_view;
+mod node_map;
 pub mod paint;
 mod painted;
 mod painter_animation;

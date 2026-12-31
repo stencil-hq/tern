@@ -46,7 +46,7 @@ use stencil_hash::{HashMap, HashSet};
 use stencil_math::{Mat4, Vec4};
 
 use super::{
-	Content, Listeners, Names, WINDOW, key, names,
+	Content, Listeners, Names, Update, WINDOW, key, names,
 	names::attr_text,
 	node_id,
 	roles::{self, Explicit},
@@ -58,7 +58,9 @@ use crate::{
 	css::{Keyword, Property},
 	gfx,
 	input::{self, edit::EditState},
-	layout, paint, style,
+	layout,
+	node_map::NodeMap,
+	paint, style,
 	text::Direction,
 };
 
@@ -112,17 +114,35 @@ pub(super) fn ak_rect(r: gfx::Rect) -> Rect {
 	}
 }
 
-/// `d` (a translation and axis-aligned scale in the plane, see
-/// [`Walk::root`]) as an AccessKit transform.
-fn ak_affine(d: &Mat4) -> Affine {
-	Affine::new([
-		f64::from(d.x_axis.x),
-		0.0,
-		0.0,
-		f64::from(d.y_axis.y),
-		f64::from(d.w_axis.x),
-		f64::from(d.w_axis.y),
-	])
+/// A space root's matrix ([`Walk::root`]): a translation and axis-aligned
+/// scale in the plane.
+#[derive(Clone, Copy)]
+struct Planar {
+	scale:  gfx::Vec2,
+	origin: gfx::Vec2,
+}
+
+impl Planar {
+	const fn matrix(self) -> Mat4 {
+		Mat4::from_cols(
+			Vec4::new(self.scale.x, 0.0, 0.0, 0.0),
+			Vec4::new(0.0, self.scale.y, 0.0, 0.0),
+			Vec4::Z,
+			Vec4::new(self.origin.x, self.origin.y, 0.0, 1.0),
+		)
+	}
+
+	/// The same as an AccessKit transform.
+	fn affine(self) -> Affine {
+		Affine::new([
+			f64::from(self.scale.x),
+			0.0,
+			0.0,
+			f64::from(self.scale.y),
+			f64::from(self.origin.x),
+			f64::from(self.origin.y),
+		])
+	}
 }
 
 /// Whether an ARIA boolean attribute is `true` (a present flag counts).
@@ -377,6 +397,74 @@ struct Frame {
 	painted: gfx::Vec2,
 }
 
+impl Frame {
+	/// A space root's.
+	const ROOT: Self =
+		Self { m: Mat4::IDENTITY, scroll: gfx::Vec2::ZERO, painted: gfx::Vec2::ZERO };
+}
+
+/// A node's [`Frame`] (none without a box) and, while it is a space root,
+/// its matrix, as an [`Entry`] holds them: most boxes only translate, and a
+/// space root's frame is always [`Frame::ROOT`].
+#[derive(Default)]
+enum Place {
+	#[default]
+	Unboxed,
+	Root(Planar),
+	/// A frame whose matrix only translates in the plane.
+	Shift {
+		origin:  gfx::Vec2,
+		scroll:  gfx::Vec2,
+		painted: gfx::Vec2,
+	},
+	Framed(Box<Frame>),
+}
+
+impl Place {
+	fn new(frame: Option<Frame>, space: Option<Planar>) -> Self {
+		if let Some(space) = space {
+			debug_assert_eq!(frame, Some(Frame::ROOT), "a space root has a box");
+			return Self::Root(space);
+		}
+		let Some(frame) = frame else {
+			return Self::Unboxed;
+		};
+		let m = frame.m;
+		if m.x_axis == Vec4::X
+			&& m.y_axis == Vec4::Y
+			&& m.z_axis == Vec4::Z
+			&& m.w_axis.z == 0.0
+			&& m.w_axis.w == 1.0
+		{
+			Self::Shift {
+				origin:  gfx::Vec2::new(m.w_axis.x, m.w_axis.y),
+				scroll:  frame.scroll,
+				painted: frame.painted,
+			}
+		} else {
+			Self::Framed(Box::new(frame))
+		}
+	}
+
+	fn frame(&self) -> Option<Frame> {
+		match self {
+			Self::Unboxed => None,
+			Self::Root(_) => Some(Frame::ROOT),
+			&Self::Shift { origin, scroll, painted } => {
+				Some(Frame { m: Mat4::from_translation(origin.extend(0.0)), scroll, painted })
+			},
+			Self::Framed(frame) => Some(**frame),
+		}
+	}
+
+	const fn space(&self) -> Option<Planar> {
+		match *self {
+			Self::Root(space) => Some(space),
+			_ => None,
+		}
+	}
+}
+
 /// What the walk made of a node.
 #[derive(Default)]
 enum Out {
@@ -385,13 +473,20 @@ enum Out {
 	Nothing,
 	/// Ignored (not exposed itself): contributes its content's nodes.
 	Ignored(Vec<AkId>),
-	/// Exposed: contributes itself.
-	Exposed(Node),
+	/// Exposed: contributes itself. Shared with the platform that keeps it
+	/// ([`Update`]); changing it copies it then.
+	Exposed(Rc<Node>),
 }
 
 impl Out {
+	/// Exposes `node` in a copy sized to its properties: a built node has
+	/// room to grow.
+	fn exposed(node: &Node) -> Self {
+		Self::Exposed(Rc::new(node.clone()))
+	}
+
 	/// The exposed node.
-	const fn node(&self) -> Option<&Node> {
+	const fn node(&self) -> Option<&Rc<Node>> {
 		match self {
 			Self::Exposed(node) => Some(node),
 			_ => None,
@@ -414,40 +509,43 @@ impl Out {
 struct Entry {
 	/// DOM parent it was built under (a move re-derives its subtree: names
 	/// and context follow ancestry).
-	parent:  Option<NodeId>,
+	parent: Option<NodeId>,
 	/// Context it was built in.
-	ctx:     Ctx,
+	ctx:    Ctx,
 	/// Its output is out of date: rebuild it.
-	stale:   bool,
+	stale:  bool,
 	/// Bulk invalidation epoch at the last build, including for hidden entries.
-	epoch:   u64,
+	epoch:  u64,
 	/// Its geometry changed: refresh its bounds and its subtree's.
-	moved:   bool,
+	moved:  bool,
 	/// A descendant is stale or moved: descend.
-	below:   bool,
+	below:  bool,
 	/// Invalidation pass of `marks`.
-	pass:    u64,
+	pass:   u64,
 	/// Walk-ups through it in `pass` ([`MARK_NODE`], …).
-	marks:   u8,
+	marks:  u8,
 	/// Its children were walked (exposed with content, or ignored).
-	walked:  bool,
-	/// Its frame when built or refreshed (`None` without a box).
-	frame:   Option<Frame>,
+	walked: bool,
+	/// Its frame and space root matrix when built or refreshed.
+	place:  Place,
 	/// It may be a space root ([`spaced`], exposed or an empty generic).
-	spaced:  bool,
+	spaced: bool,
 	/// A text node's: what it showed of its parent's style when built.
-	shown:   Option<Shown>,
-	/// Its content space → its space matrix while it is a space root
-	/// ([`Walk::root`]).
-	space:   Option<Box<Mat4>>,
+	shown:  Option<Shown>,
 	/// The platform holds it (reachable from the window in the last update).
-	live:    bool,
+	live:   bool,
 	/// Its output.
-	out:     Out,
-	/// Text runs of a text field, edit context or painter (its node's children).
+	out:    Out,
+	/// The text of a text field, edit context or painter.
+	text:   Option<Box<TextRuns>>,
+}
+
+/// What an [`Entry`] with text of its own keeps of it.
+struct TextRuns {
+	/// Its text runs (its node's children).
 	runs:    Vec<(AkId, Node)>,
 	/// Local geometry and segmentation for runs supplied by a painter.
-	painted: Option<Box<PaintedRuns>>,
+	painted: Option<PaintedRuns>,
 }
 
 /// Local box inputs to a painter's line rectangles, independent of where
@@ -461,7 +559,7 @@ struct TextBox {
 }
 
 impl TextBox {
-	const fn of(n: &DomNode) -> Self {
+	fn of(n: &DomNode) -> Self {
 		let l = &n.layout;
 		Self {
 			size:    gfx::Size::new(l.width, l.height),
@@ -531,12 +629,14 @@ impl Entry {
 		self.pass == pass && self.marks & marks != 0
 	}
 
-	/// Records its space root matrix, reusing the box it already has.
-	fn set_space(&mut self, space: Option<Mat4>) {
-		match (&mut self.space, space) {
-			(Some(b), Some(m)) => **b = m,
-			(s, m) => *s = m.map(Box::new),
-		}
+	/// Its text runs.
+	fn runs(&self) -> &[(AkId, Node)] {
+		self.text.as_deref().map_or(&[], |text| &text.runs)
+	}
+
+	/// Its painted window.
+	fn painted(&self) -> Option<&PaintedRuns> {
+		self.text.as_deref()?.painted.as_ref()
 	}
 
 	/// Marks it for walk-up `mark` of pass `pass`.
@@ -567,10 +667,10 @@ struct Placed {
 struct Scratch {
 	/// Spaces and border box → space matrices of the nodes visited so far
 	/// ([`Walk::space`], [`Walk::matrix`]).
-	placed:                HashMap<NodeId, Placed>,
+	placed:                NodeMap<Placed>,
 	/// The space roots on the walk's path with their content space → space
 	/// matrix ([`Walk::root`]).
-	roots:                 HashMap<NodeId, Mat4>,
+	roots:                 HashMap<NodeId, Planar>,
 	/// Child ids of the nodes being built (a stack of sibling lists).
 	kids:                  Vec<AkId>,
 	/// A text field's runs.
@@ -610,12 +710,12 @@ pub(super) struct Cache {
 	/// Bumped when changes cannot be tracked individually.
 	epoch:         u64,
 	/// What the walk made of each node it visited.
-	entries:       HashMap<NodeId, Entry>,
+	entries:       NodeMap<Entry>,
 	/// Synthetic run IDs carry the owner's slot but not its DOM generation.
 	/// Resolve their references through the current owner, never a freed slot.
 	run_owners:    HashMap<u32, NodeId>,
 	/// The window node the platform holds (`None` before the first update).
-	window:        Option<Node>,
+	window:        Option<Rc<Node>>,
 	/// Inherited locale used to build the window.
 	window_locale: Locality,
 	/// The focus the platform holds.
@@ -716,7 +816,7 @@ impl Cache {
 	/// their entries).
 	fn sweep(&mut self, doc: &Document) {
 		if std::mem::take(&mut self.swamped) {
-			self.entries.retain(|&node, _| doc.contains(node));
+			self.entries.retain(|node| doc.contains(node));
 			self.holders.retain(|&node, _| doc.contains(node));
 			self.run_owners.retain(|_, owner| doc.contains(*owner));
 			self.referrers.retain(|&node| doc.contains(node));
@@ -728,7 +828,7 @@ impl Cache {
 			if self.run_owners.get(&slot) == Some(&node) {
 				self.run_owners.remove(&slot);
 			}
-			self.entries.remove(&node);
+			self.entries.remove(node);
 			self.holders.remove(&node);
 			self.referrers.remove(&node);
 			self.dependents.remove(&node);
@@ -741,7 +841,7 @@ impl Cache {
 			return self.window.is_some();
 		}
 		key(id)
-			.and_then(|node| self.entries.get(&node))
+			.and_then(|node| self.entries.get(node))
 			.is_some_and(|e| e.live)
 	}
 
@@ -775,7 +875,7 @@ impl Cache {
 	/// The children incremental `update`'s nodes list that are neither sent
 	/// with it nor held by the platform already: empty for an update the
 	/// platform can apply (its adapter panics on any of them).
-	pub(super) fn dangling(&self, doc: &Document, update: &TreeUpdate) -> Vec<AkId> {
+	pub(super) fn dangling(&self, doc: &Document, update: &Update) -> Vec<AkId> {
 		let mut missing = Vec::new();
 		let mut sent = None;
 		for (parent, node) in &update.nodes {
@@ -793,9 +893,9 @@ impl Cache {
 				continue;
 			}
 			let runs = owner.and_then(|owner| {
-				let entry = self.entries.get(&owner)?;
-				let base = text::run_index(owner, entry.runs.first()?.0)?;
-				Some((owner, base, entry.runs.as_slice()))
+				let runs = self.entries.get(owner)?.runs();
+				let base = text::run_index(owner, runs.first()?.0)?;
+				Some((owner, base, runs))
 			});
 			let run = |child| {
 				let (owner, base, runs) = runs?;
@@ -909,7 +1009,7 @@ impl Cache {
 			}
 			if bits & MOVED != 0 {
 				if bits & CHANGED != 0 {
-					if let Some(e) = self.entries.get_mut(&id) {
+					if let Some(e) = self.entries.get_mut(id) {
 						e.moved = true;
 					}
 				} else {
@@ -1108,7 +1208,7 @@ impl Cache {
 		let mut at = Some(id);
 		while let Some(node) = at {
 			let n = doc.node(node);
-			let done = if let Some(e) = self.entries.get_mut(&node) {
+			let done = if let Some(e) = self.entries.get_mut(node) {
 				let done = e.marked(pass, MARK_NODE);
 				// Nothing else of an ancestor's node reads its content: its
 				// role, states and other names are its own (or follow ids and
@@ -1159,12 +1259,12 @@ impl Cache {
 	/// recorded itself (layout records a box whose scroll extent changed).
 	fn touch_geometry(&mut self, doc: &Document, id: NodeId) {
 		let pass = self.pass;
-		if let Some(e) = self.entries.get_mut(&id) {
+		if let Some(e) = self.entries.get_mut(id) {
 			e.moved = true;
 		}
 		let mut at = doc.node(id).parent;
 		while let Some(node) = at {
-			if let Some(e) = self.entries.get_mut(&node) {
+			if let Some(e) = self.entries.get_mut(node) {
 				let done = e.marked(pass, MARK_NODE | MARK_GEOMETRY);
 				e.below = true;
 				e.mark(pass, MARK_GEOMETRY);
@@ -1182,12 +1282,12 @@ impl Cache {
 	/// its ancestors descend to it.
 	fn touch_name(&mut self, doc: &Document, id: NodeId) {
 		let pass = self.pass;
-		if let Some(e) = self.entries.get_mut(&id) {
+		if let Some(e) = self.entries.get_mut(id) {
 			e.stale = true;
 		}
 		let mut at = doc.node(id).parent;
 		while let Some(node) = at {
-			if let Some(e) = self.entries.get_mut(&node) {
+			if let Some(e) = self.entries.get_mut(node) {
 				let done = e.marked(pass, MARK_NODE | MARK_GEOMETRY | MARK_NAME);
 				e.below = true;
 				e.mark(pass, MARK_NAME);
@@ -1322,7 +1422,7 @@ fn fields_in(doc: &Document, node: NodeId, out: &mut Vec<NodeId>) {
 #[derive(Default)]
 struct Sink {
 	/// The update's nodes.
-	nodes:    Vec<(AkId, Node)>,
+	nodes:    Vec<(AkId, Rc<Node>)>,
 	/// Ids that joined the children of a node the platform holds.
 	added:    Vec<AkId>,
 	/// Ids that left the children of a node the platform holds.
@@ -1377,7 +1477,7 @@ pub(super) fn update(
 	cache: &mut Cache,
 	force: bool,
 	full: bool,
-) -> Option<TreeUpdate> {
+) -> Option<Update> {
 	if full {
 		cache.entries.clear();
 		cache.run_owners.clear();
@@ -1416,7 +1516,7 @@ pub(super) fn update(
 			w.cache.window.as_ref().expect("window").children().to_vec()
 		};
 		let window = window(bounds, title, kids, locale);
-		match w.cache.window.replace(window) {
+		match w.cache.window.replace(Rc::new(window)) {
 			Some(old) => {
 				let window = w.cache.window.as_ref().expect("window");
 				if old != *window {
@@ -1440,7 +1540,7 @@ pub(super) fn update(
 	if !full && sink.nodes.is_empty() && !refocused {
 		return None;
 	}
-	Some(TreeUpdate { nodes: sink.nodes, tree: full.then(info), tree_id: TreeId::ROOT, focus })
+	Some(Update { nodes: sink.nodes, tree: full.then(info), focus })
 }
 
 /// Capacity below which a per-node map is never shrunk.
@@ -1468,6 +1568,15 @@ pub(super) trait Trim {
 impl<K: Eq + std::hash::Hash, V, S: std::hash::BuildHasher> Trim
 	for std::collections::HashMap<K, V, S>
 {
+	fn trim_keeping(&mut self, keep: usize) {
+		let target = keep.max(2 * self.len());
+		if self.capacity() > TRIM_FLOOR.max(2 * target) {
+			self.shrink_to(target);
+		}
+	}
+}
+
+impl<T> Trim for NodeMap<T> {
 	fn trim_keeping(&mut self, keep: usize) {
 		let target = keep.max(2 * self.len());
 		if self.capacity() > TRIM_FLOOR.max(2 * target) {
@@ -1536,13 +1645,13 @@ pub(super) fn tree(doc: &Document, title: Option<&str>, shape: Shape) -> TreeUpd
 	let mut nodes = Vec::with_capacity(cache.entries.len() + 1);
 	nodes.push((WINDOW, window));
 	let mut focus = WINDOW;
-	for (id, e) in cache.entries.drain() {
+	for (id, e) in cache.entries.into_entries() {
 		if let Out::Exposed(node) = e.out {
 			if doc.focused() == Some(id) {
 				focus = node_id(id);
 			}
-			nodes.push((node_id(id), node));
-			nodes.extend(e.runs);
+			nodes.push((node_id(id), Rc::unwrap_or_clone(node)));
+			nodes.extend(e.text.into_iter().flat_map(|text| text.runs));
 		}
 	}
 	TreeUpdate { nodes, tree: Some(info()), tree_id: TreeId::ROOT, focus }
@@ -1593,13 +1702,13 @@ pub(super) fn focused(doc: &Document, title: Option<&str>) -> TreeUpdate {
 	let mut nodes = Vec::with_capacity(cache.entries.len() + 1);
 	nodes.push((WINDOW, window));
 	let mut focus = WINDOW;
-	for (id, e) in cache.entries.drain() {
+	for (id, e) in cache.entries.into_entries() {
 		if let Out::Exposed(node) = e.out {
 			if id == target {
 				focus = node_id(id);
 			}
-			nodes.push((node_id(id), node));
-			nodes.extend(e.runs);
+			nodes.push((node_id(id), Rc::unwrap_or_clone(node)));
+			nodes.extend(e.text.into_iter().flat_map(|text| text.runs));
 		}
 	}
 	TreeUpdate { nodes, tree: Some(info()), tree_id: TreeId::ROOT, focus }
@@ -1645,7 +1754,7 @@ struct Refresh {
 	/// It may be a space root ([`spaced`], exposed or an empty generic).
 	spaced:      bool,
 	/// Its content space → its space matrix while it is a space root.
-	space:       Option<Mat4>,
+	space:       Option<Planar>,
 	/// Its output is exposed.
 	exposed:     bool,
 	/// It has a painted window to remap.
@@ -1682,7 +1791,7 @@ impl<'a> Walk<'a> {
 		if !force
 			&& n.pseudo.is_none()
 			&& self.cache.window.is_some()
-			&& self.cache.entries.get(&id).is_some_and(|e| {
+			&& self.cache.entries.get(id).is_some_and(|e| {
 				e.epoch == self.cache.epoch
 					&& !e.stale
 					&& !e.moved
@@ -1701,7 +1810,7 @@ impl<'a> Walk<'a> {
 		if n.pseudo.is_some() {
 			return;
 		}
-		let Some(e) = self.cache.entries.get(&id) else {
+		let Some(e) = self.cache.entries.get(id) else {
 			return self.build(id, ctx, moved, force);
 		};
 		if force || e.epoch != self.cache.epoch || e.stale || e.ctx != ctx || e.parent != n.parent {
@@ -1711,12 +1820,12 @@ impl<'a> Walk<'a> {
 				own:         e.moved,
 				below:       e.below,
 				walked:      e.walked,
-				frame:       e.frame,
+				frame:       e.place.frame(),
 				spaced:      e.spaced,
-				space:       e.space.as_deref().copied(),
+				space:       e.place.space(),
 				exposed:     matches!(e.out, Out::Exposed(_)),
-				has_painted: e.painted.is_some(),
-				has_runs:    !e.runs.is_empty(),
+				has_painted: e.painted().is_some(),
+				has_runs:    !e.runs().is_empty(),
 			};
 			self.refresh(id, n, ctx, moved, info);
 		} else {
@@ -1735,8 +1844,8 @@ impl<'a> Walk<'a> {
 					.layer_allows(id)
 					.then(|| self.text(id, text, ctx))
 					.flatten();
-				let out = node.map_or(Out::Nothing, Out::Exposed);
-				self.commit(id, ctx, out, Vec::new(), false, None, false);
+				let out = node.map_or(Out::Nothing, |node| Out::exposed(&node));
+				self.commit(id, ctx, out, None, false, None, false);
 			},
 			NodeKind::Element(tag) => self.element(id, *tag, ctx, moved, force),
 		}
@@ -1761,7 +1870,7 @@ impl<'a> Walk<'a> {
 				&& self
 					.cache
 					.entries
-					.get(&child)
+					.get(child)
 					.is_none_or(|e| e.shown != Some(shown))
 			{
 				self.build(child, ctx, moved.inline, force);
@@ -1779,7 +1888,7 @@ impl<'a> Walk<'a> {
 		id: NodeId,
 		ctx: Ctx,
 		out: Out,
-		runs: Vec<(AkId, Node)>,
+		text: Option<TextRuns>,
 		walked: bool,
 		frame: Option<Frame>,
 		spaced: bool,
@@ -1792,7 +1901,20 @@ impl<'a> Walk<'a> {
 		let shown = parent
 			.filter(|_| n.is_text())
 			.map(|p| Shown::of(&self.doc.node(p).style.computed));
-		let e = self.cache.entries.entry(id).or_default();
+		if self.cache.entries.get(id).is_none()
+			&& let Some((freed, old)) = self.cache.entries.insert(id, Entry::default())
+			&& old.live
+		{
+			// A node freed since the last update left this one its slot: keep
+			// what the platform holds of it for [`Self::release`].
+			let kids = old
+				.out
+				.node()
+				.map_or_default(|node| node.children().to_vec());
+			self.sink.old_kids.insert(node_id(freed), kids);
+		}
+		let e = self.cache.entries.get_mut(id).expect("recorded above");
+		let runs = text.as_ref().map_or_default(|text| text.runs.as_slice());
 		if e.live {
 			match (&e.out, &out) {
 				(Out::Exposed(old), Out::Exposed(new)) => {
@@ -1805,20 +1927,17 @@ impl<'a> Walk<'a> {
 					// ids the held runs lack. Sorted, they are searched rather
 					// than scanned for each run (a miss only resends a run).
 					let mut shift = 0;
+					let old = e.runs();
 					for (i, (run, node)) in runs.iter().enumerate() {
-						let held = match e.runs.get(i.wrapping_add(shift)) {
+						let held = match old.get(i.wrapping_add(shift)) {
 							Some(held) if held.0 == *run => Some(held),
-							_ => e
-								.runs
-								.binary_search_by_key(run, |(id, _)| *id)
-								.ok()
-								.map(|at| {
-									shift = at.wrapping_sub(i);
-									&e.runs[at]
-								}),
+							_ => old.binary_search_by_key(run, |(id, _)| *id).ok().map(|at| {
+								shift = at.wrapping_sub(i);
+								&old[at]
+							}),
 						};
 						if held.is_none_or(|(_, held)| held != node) {
-							self.sink.nodes.push((*run, node.clone()));
+							self.sink.nodes.push((*run, Rc::new(node.clone())));
 						}
 					}
 				},
@@ -1835,19 +1954,20 @@ impl<'a> Walk<'a> {
 		e.moved = false;
 		e.below = false;
 		e.walked = walked;
-		e.frame = frame;
+		e.place = Place::new(frame, space);
 		e.spaced = spaced;
-		e.set_space(space);
 		e.shown = shown;
 		e.out = out;
 		let slot = ak.0 as u32;
 		if !runs.is_empty() {
 			self.cache.run_owners.insert(slot, id);
-		} else if !e.runs.is_empty() {
+		} else if !e.runs().is_empty() {
 			self.cache.run_owners.remove(&slot);
 		}
-		e.runs = runs;
-		e.painted = None;
+		match (&mut e.text, text) {
+			(Some(held), Some(text)) => **held = text,
+			(held, text) => *held = text.map(Box::new),
+		}
 	}
 
 	/// Revisits valid entry `id` whose frame or subtree changed: refreshes
@@ -1867,7 +1987,7 @@ impl<'a> Walk<'a> {
 		}
 		let painted = if any
 			&& info.has_painted
-			&& let Some(painted) = &self.cache.entries[&id].painted
+			&& let Some(painted) = self.cache.entries.get(id).and_then(Entry::painted)
 		{
 			let Some(content) = doc.a11y.content(id).filter(|c| painted.holds(c)) else {
 				return self.build(id, ctx, moved, false);
@@ -1893,7 +2013,7 @@ impl<'a> Walk<'a> {
 			NodeKind::Text(_) => self.inline_bounds(id),
 			NodeKind::Element(_) => self.bounds(id, n),
 		});
-		let transform = (any && exposed).then(|| space.as_ref().map(ak_affine));
+		let transform = (any && exposed).then(|| space.map(Planar::affine));
 		let frame = if any {
 			(n.layout.has_box && !n.is_text()).then(|| self.frame(id, n))
 		} else {
@@ -1920,7 +2040,7 @@ impl<'a> Walk<'a> {
 			}
 		}
 		let painted = painted.map(|content| (content, self.matrix(id)));
-		let e = self.cache.entries.get_mut(&id).expect("refreshed entry");
+		let e = self.cache.entries.get_mut(id).expect("refreshed entry");
 		let kids = &self.cache.scratch.kids[start..];
 		// Exposure follows the children of generic elements.
 		let regroup = walked_kids
@@ -1943,12 +2063,13 @@ impl<'a> Walk<'a> {
 					if e.live {
 						self.sink.diff(ak, node.children(), kids);
 					}
-					node.set_children(kids.to_vec());
+					Rc::make_mut(node).set_children(kids.to_vec());
 					changed = true;
 				}
 				if let Some(bounds) = bounds.map(|b| b.map(ak_rect))
 					&& node.bounds() != bounds
 				{
+					let node = Rc::make_mut(node);
 					match bounds {
 						Some(bounds) => node.set_bounds(bounds),
 						None => node.clear_bounds(),
@@ -1958,6 +2079,7 @@ impl<'a> Walk<'a> {
 				if let Some(transform) = transform
 					&& node.transform().copied() != transform
 				{
+					let node = Rc::make_mut(node);
 					match transform {
 						Some(transform) => node.set_transform(transform),
 						None => node.clear_transform(),
@@ -1978,19 +2100,18 @@ impl<'a> Walk<'a> {
 		}
 		self.cache.scratch.kids.truncate(start);
 		if let Some((content, matrix)) = painted
-			&& let Some(painted) = &mut e.painted
+			&& let Some(TextRuns { runs, painted: Some(painted) }) = e.text.as_deref_mut()
 			&& painted.place(doc, id, content, matrix)
 		{
 			let live = e.live;
-			painted.remap(&mut e.runs, |id, run| {
+			painted.remap(runs, |id, run| {
 				if live {
-					self.sink.nodes.push((id, run.clone()));
+					self.sink.nodes.push((id, Rc::new(run.clone())));
 				}
 			});
 		}
 		if any {
-			e.frame = frame;
-			e.set_space(space);
+			e.place = Place::new(frame, space);
 		}
 		e.moved = false;
 		e.below = false;
@@ -2017,14 +2138,18 @@ impl<'a> Walk<'a> {
 			let node = if id == WINDOW {
 				self.cache.window.as_ref()
 			} else {
-				let Some(e) = key(id).and_then(|node| self.cache.entries.get_mut(&node)) else {
+				let Some(e) = key(id).and_then(|node| self.cache.entries.get_mut(node)) else {
 					continue;
 				};
 				if e.live || !matches!(e.out, Out::Exposed(_)) {
 					continue;
 				}
 				e.live = true;
-				self.sink.nodes.extend(e.runs.iter().cloned());
+				let runs = e.runs().iter();
+				self
+					.sink
+					.nodes
+					.extend(runs.map(|(id, run)| (*id, Rc::new(run.clone()))));
 				e.out.node()
 			};
 			let Some(node) = node else {
@@ -2045,16 +2170,21 @@ impl<'a> Walk<'a> {
 	fn release(&mut self, start: AkId, claimed: &HashSet<AkId>) {
 		let mut stack = vec![start];
 		while let Some(id) = stack.pop() {
-			let Some(e) = key(id).and_then(|node| self.cache.entries.get_mut(&node)) else {
+			let Some(node) = key(id) else {
 				continue;
 			};
-			if !e.live {
-				continue;
-			}
-			e.live = false;
-			let kids = match self.sink.old_kids.get(&id) {
-				Some(kids) => kids.as_slice(),
-				None => e.out.node().map_or_default(Node::children),
+			let kids = if let Some(e) = self.cache.entries.get_mut(node) {
+				if !e.live {
+					continue;
+				}
+				e.live = false;
+				match self.sink.old_kids.get(&id) {
+					Some(kids) => kids.as_slice(),
+					None => e.out.node().map_or(&[][..], |node| node.children()),
+				}
+			} else {
+				// A freed node whose slot another took ([`Self::commit`]).
+				self.sink.old_kids.get(&id).map_or_default(Vec::as_slice)
 			};
 			stack.extend(
 				kids
@@ -2158,10 +2288,10 @@ impl<'a> Walk<'a> {
 		let doc = self.doc;
 		let names = self.names;
 		let n = doc.node(id);
-		let old = self.cache.entries.get(&id);
+		let old = self.cache.entries.get(id);
 		// A moved subtree re-derives what follows ancestry (names, context).
 		let force = force || old.is_some_and(|e| e.parent != n.parent);
-		let held = old.map(|e| (e.walked, e.moved, e.frame));
+		let held = old.map(|e| (e.walked, e.moved, e.place.frame()));
 		self.cache.scratch.roots.remove(&id);
 		let style = &n.style.computed;
 		if !doc.layer_exposes_branch(id)
@@ -2170,7 +2300,7 @@ impl<'a> Walk<'a> {
 			|| n.attr(names.inert).is_some()
 			|| is_true(n.attr(names.aria_hidden))
 		{
-			self.commit(id, ctx, Out::Nothing, Vec::new(), false, None, false);
+			self.commit(id, ctx, Out::Nothing, None, false, None, false);
 			return;
 		}
 		let listeners = doc.a11y.listeners(id);
@@ -2230,7 +2360,7 @@ impl<'a> Walk<'a> {
 			}
 			let kids = self.cache.scratch.kids.split_off(start);
 			// Skipped content stays unwalked: a refresh does not expose it.
-			self.commit(id, ctx, Out::Ignored(kids), Vec::new(), !skipped, frame, false);
+			self.commit(id, ctx, Out::Ignored(kids), None, !skipped, frame, false);
 			return;
 		};
 		let on_chain = self.chain.is_some_and(|chain| chain.contains_key(&id));
@@ -2284,18 +2414,11 @@ impl<'a> Walk<'a> {
 		} else {
 			inner.locale.apply(&mut node, ctx.exposed_locale);
 			node.set_children(kids);
-			Out::Exposed(node)
+			Out::exposed(&node)
 		};
-		let exposed = matches!(out, Out::Exposed(_));
-		self.commit(id, ctx, out, runs, walked, frame, rootable);
-		if exposed && let Some(painted) = painted {
-			self
-				.cache
-				.entries
-				.get_mut(&id)
-				.expect("committed entry")
-				.painted = Some(painted);
-		}
+		let painted = painted.filter(|_| matches!(out, Out::Exposed(_)));
+		let text = (!runs.is_empty() || painted.is_some()).then(|| TextRuns { runs, painted });
+		self.commit(id, ctx, out, text, walked, frame, rootable);
 	}
 
 	/// The properties that decide whether a generic wrapper is silent.
@@ -2350,7 +2473,7 @@ impl<'a> Walk<'a> {
 			node.set_bounds(ak_rect(bounds));
 		}
 		if let Some(space) = self.cache.scratch.roots.get(&id) {
-			node.set_transform(ak_affine(space));
+			node.set_transform(space.affine());
 		}
 		let control = matches!(tag, Tag::Button | Tag::Input | Tag::Textarea);
 		let disabled =
@@ -2627,24 +2750,21 @@ impl<'a> Walk<'a> {
 		id: NodeId,
 		content: &Content,
 		out: &mut Vec<(AkId, Node)>,
-	) -> Box<PaintedRuns> {
+	) -> PaintedRuns {
 		let doc = self.doc;
 		let matrix = self.matrix(id);
-		if let Some(e) = self.cache.entries.get_mut(&id)
+		if let Some(e) = self.cache.entries.get_mut(id)
 			&& let Some(old) = e.out.node()
-			&& e
-				.painted
-				.as_ref()
-				.is_some_and(|painted| painted.holds(content))
+			&& let Some(text) = e.text.as_deref_mut()
+			&& let Some(mut painted) = text.painted.take_if(|painted| painted.holds(content))
 		{
-			let mut painted = e.painted.take().expect("held painted runs");
 			if let Some(value) = old.value() {
 				node.set_value(value);
 			}
 			if let Some(selection) = old.text_selection() {
 				node.set_text_selection(*selection);
 			}
-			out.clone_from(&e.runs);
+			out.clone_from(&text.runs);
 			if painted.place(doc, id, content, matrix) {
 				painted.remap(out, |_, _| {});
 			}
@@ -2657,33 +2777,25 @@ impl<'a> Walk<'a> {
 		}
 		let mut window = content.text(doc, id);
 		window.clamp_selection();
-		let mut old = self
+		let mut segments = self
 			.cache
 			.entries
-			.get_mut(&id)
-			.and_then(|e| e.painted.take());
-		let mut segments = old
-			.as_mut()
-			.map_or_else(Vec::new, |old| std::mem::take(&mut old.segments));
+			.get_mut(id)
+			.and_then(|e| e.text.as_mut()?.painted.take())
+			.map_or_else(Vec::new, |old| old.segments);
 		#[cfg(test)]
 		{
 			self.cache.scratch.painted_segmentations += 1;
 		}
 		text::edit_runs(&window, &mut segments);
 		self.push_window(node, id, &window, &segments, out);
-		let painted = PaintedRuns {
+		PaintedRuns {
 			source: Rc::downgrade(&content.slot),
 			generation: content.seen.expect("painter exposes text"),
 			segments,
 			line_rects: window.line_rects,
 			local: TextBox::of(doc.node(id)),
 			matrix,
-		};
-		if let Some(mut old) = old {
-			*old = painted;
-			old
-		} else {
-			Box::new(painted)
 		}
 	}
 
@@ -2724,11 +2836,7 @@ impl<'a> Walk<'a> {
 	/// ([`Moved::of`]).
 	fn frame(&mut self, id: NodeId, n: &DomNode) -> Frame {
 		if self.cache.scratch.roots.contains_key(&id) {
-			return Frame {
-				m:       Mat4::IDENTITY,
-				scroll:  gfx::Vec2::ZERO,
-				painted: gfx::Vec2::ZERO,
-			};
+			return Frame::ROOT;
 		}
 		Frame {
 			m:       self.matrix(id),
@@ -2742,7 +2850,7 @@ impl<'a> Walk<'a> {
 	/// when its matrix is more than a translation and axis-aligned scale in
 	/// the plane, which the platform's 2D transforms could not compose with
 	/// its content's bounds exactly (its content then stays in its space).
-	fn root(&mut self, id: NodeId, n: &DomNode) -> Option<Mat4> {
+	fn root(&mut self, id: NodeId, n: &DomNode) -> Option<Planar> {
 		if !n.layout.has_box {
 			return None;
 		}
@@ -2759,7 +2867,13 @@ impl<'a> Walk<'a> {
 			&& m.w_axis.z == 0.0
 			&& m.w_axis.w == 1.0;
 		let scroll = n.painted_scroll(self.doc.scale);
-		planar.then(|| m * Mat4::from_translation(-scroll.extend(0.0)))
+		planar.then(|| {
+			let m = m * Mat4::from_translation(-scroll.extend(0.0));
+			Planar {
+				scale:  gfx::Vec2::new(m.x_axis.x, m.y_axis.y),
+				origin: gfx::Vec2::new(m.w_axis.x, m.w_axis.y),
+			}
+		})
 	}
 
 	/// The space of node `id` (memoized): its nearest ancestor that is a
@@ -2769,7 +2883,7 @@ impl<'a> Walk<'a> {
 		if self.cache.scratch.roots.is_empty() {
 			return None;
 		}
-		if let Some(p) = self.cache.scratch.placed.get(&id).filter(|p| p.spaced) {
+		if let Some(p) = self.cache.scratch.placed.get(id).filter(|p| p.spaced) {
 			return p.space;
 		}
 		let space = match self.doc.node(id).parent {
@@ -2777,7 +2891,7 @@ impl<'a> Walk<'a> {
 			Some(p) => self.space(p),
 			None => None,
 		};
-		let p = self.cache.scratch.placed.entry(id).or_default();
+		let p = self.cache.scratch.placed.get_or_default(id);
 		p.space = space;
 		p.spaced = true;
 		space
@@ -2787,7 +2901,7 @@ impl<'a> Walk<'a> {
 	fn viewport_of(&mut self, mut space: Option<NodeId>) -> Mat4 {
 		let mut m = Mat4::IDENTITY;
 		while let Some(root) = space {
-			m = self.cache.scratch.roots[&root] * m;
+			m = self.cache.scratch.roots[&root].matrix() * m;
 			space = self.space(root);
 		}
 		m
@@ -2817,7 +2931,7 @@ impl<'a> Walk<'a> {
 	/// Matrix from `id`'s border box to its space ([`Self::space`];
 	/// memoized).
 	fn matrix(&mut self, id: NodeId) -> Mat4 {
-		if let Some(m) = self.cache.scratch.placed.get(&id).and_then(|p| p.matrix) {
+		if let Some(m) = self.cache.scratch.placed.get(id).and_then(|p| p.matrix) {
 			return m;
 		}
 		let doc = self.doc;
@@ -2840,7 +2954,7 @@ impl<'a> Walk<'a> {
 			_ => false,
 		};
 		let m = self.in_space(id, from, m, follows);
-		self.cache.scratch.placed.entry(id).or_default().matrix = Some(m);
+		self.cache.scratch.placed.get_or_default(id).matrix = Some(m);
 		m
 	}
 
@@ -2905,16 +3019,16 @@ mod trim_tests {
 	#[test]
 	fn small_walk_reuses_scratch_but_releases_an_exceptional_peak() {
 		let mut cache = Cache::default();
-		cache.scratch.placed.reserve(SCRATCH_RESERVE);
+		cache.scratch.roots.reserve(SCRATCH_RESERVE);
 		cache.holders.reserve(SCRATCH_RESERVE);
-		let ordinary = cache.scratch.placed.capacity();
+		let ordinary = cache.scratch.roots.capacity();
 		cache.trim();
-		assert_eq!(cache.scratch.placed.capacity(), ordinary);
+		assert_eq!(cache.scratch.roots.capacity(), ordinary);
 		assert!(cache.holders.capacity() < ordinary);
 
-		cache.scratch.placed.reserve(4 * SCRATCH_RESERVE);
+		cache.scratch.roots.reserve(4 * SCRATCH_RESERVE);
 		cache.trim();
-		assert!((SCRATCH_RESERVE..=2 * SCRATCH_RESERVE).contains(&cache.scratch.placed.capacity()));
+		assert!((SCRATCH_RESERVE..=2 * SCRATCH_RESERVE).contains(&cache.scratch.roots.capacity()));
 	}
 }
 
@@ -3211,7 +3325,7 @@ mod update_tests {
 		}
 		assert_eq!(held, fresh(&app), "after the skipped updates");
 		let cache = &app.ui.a11y.cache;
-		assert!(cache.entries.keys().all(|&node| app.ui.contains(node)), "freed nodes forgotten");
+		assert!(cache.entries.iter().all(|(node, _)| app.ui.contains(node)), "freed nodes forgotten");
 
 		// Asked for again (another reader activates) after more of them.
 		for round in 200..203 {
@@ -3248,6 +3362,38 @@ mod update_tests {
 		app.ui.update(0.0);
 		app.ui.accessibility_update(Some("T"), false);
 		assert_eq!(app.ui.a11y.cache.entries.len(), known, "every node checked");
+	}
+
+	/// A freed node's slot goes to a new node before the next update: what
+	/// the freed node held is still released, so a child that outlived it is
+	/// sent again once it is attached elsewhere.
+	#[test]
+	fn a_reused_slot_still_releases_what_the_freed_node_held() {
+		let (mut app, main, _) = app(1);
+		let (gone, kept) = row(&mut app.ui, main, "kept");
+		app.ui.update(0.0);
+		let first = app
+			.ui
+			.accessibility_update(Some("T"), true)
+			.expect("first tree");
+		let mut platform = Tree::new(first, true);
+
+		app.ui.detach(kept);
+		app.ui.remove(gone);
+		let (new, _) = row(&mut app.ui, main, "new");
+		assert_eq!(node_id(new).0 as u32, node_id(gone).0 as u32, "the slot is reused");
+		for reattach in [false, true] {
+			if reattach {
+				app.ui.append(main, kept);
+			}
+			app.ui.update(0.0);
+			let update = app
+				.ui
+				.accessibility_update(Some("T"), false)
+				.expect("changed");
+			platform.update_and_process_changes(update, &mut Count::default());
+			assert_eq!(held(&platform), fresh(&app), "reattached: {reattach}");
+		}
 	}
 
 	#[test]
@@ -3558,7 +3704,7 @@ mod update_tests {
 			.a11y
 			.cache
 			.entries
-			.get_mut(&lost)
+			.get_mut(lost)
 			.expect("row entry")
 			.live = false;
 		row(&mut app.ui, main, "joined");

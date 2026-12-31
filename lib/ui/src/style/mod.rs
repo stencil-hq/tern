@@ -233,8 +233,10 @@ struct NodeCache {
 	/// An ancestor's [`Document::retime_subtree`] delay changed: the
 	/// element's CSS animations are retimed ([`retime_below`]).
 	retime:           bool,
-	/// Matched rules (element and pseudo-elements), ascending priority.
-	matched:          Vec<Matched>,
+	/// Matched rules (element and pseudo-elements), ascending priority,
+	/// shared with the elements that matched the same ([`MatchedLists`]);
+	/// `None` for none ([`Self::matched`]).
+	matched:          Option<Rc<[Matched]>>,
 	has_starting:     bool,
 	/// Inputs of the last match.
 	sig:              MatchSig,
@@ -249,29 +251,18 @@ struct NodeCache {
 	/// declares some): what changed in them is not what changed in the
 	/// parent's ([`VarMask::between`]).
 	own_vars:         bool,
-	/// First and last element children at the last restyle (`:first-child` /
-	/// `:last-child` invalidation).
-	edges:            (Option<NodeId>, Option<NodeId>),
-	/// The `place` of the last element child when the children were last
-	/// hashed, 0 for none (`:nth-last-*` invalidation: a change of it says
-	/// the element children changed).
-	siblings:         u64,
+	/// What only sheets with selectors testing an element's place or `:has()`
+	/// write.
+	relations:        crate::lazy::Lazy<Relations>,
 	/// The lowest index in the child list of the children marked since
 	/// `siblings` was hashed, 0 when one was not among the last few
 	/// ([`child_marked`]) and before the first hash: the children before it
 	/// keep their `place` ([`sign_children`]).
 	marked_from:      usize,
-	/// Hash of the element children of the parent up to and including this
-	/// one, with their sibling-tested features, as the parent last hashed
-	/// them ([`sign_children`]; 0 before): one that differs says the element
-	/// or a sibling before it changed (`:nth-child()`, `+`).
-	place:            u64,
 	/// A child was a list item when the walk last left the children: only
 	/// then, or for a child it restyles, does the next walk look at the
 	/// children's `display` to number markers ([`Frame::next_child`]).
 	lists:            bool,
-	/// What [`mark_has_anchors`] last saw of the element.
-	has_seen:         HasSeen,
 	/// A lower bound on the index, in the child list, of every child with a
 	/// style flag set (`Dirty::STYLE`, `CASCADE`, `ANIMATED` or `DESCENDANT`)
 	/// since the walk last entered the children; `usize::MAX` when none, 0
@@ -281,14 +272,6 @@ struct NodeCache {
 	/// children from there when nothing else reaches them
 	/// ([`Frame::element`]).
 	dirty_from:       usize,
-	/// How the ancestor compounds holding a `:has()` the element anchors
-	/// matched it when its descendants last re-matched for them
-	/// ([`matching::AncestorDeps::has_results`]); 0 when unknown (never
-	/// tested, or the element's own features changed since).
-	has_results:      u64,
-	/// Hash of the previous element sibling and its sibling-tested features
-	/// when its siblings last changed (`+` invalidation; 0 for none).
-	prev:             u64,
 	/// A `:has()` the element anchors may match differently
 	/// ([`mark_has_anchors`]): the element re-matches, and so do the
 	/// descendants its `:has()` decides for ([`Feature::Has`]).
@@ -306,7 +289,45 @@ struct NodeCache {
 	overlay:          Option<Box<Longhands>>,
 }
 
+/// [`NodeCache`] fields for positional selectors, sibling combinators and
+/// `:has()`: without such rules an element holds none.
+#[derive(Clone, Copy, Debug, Default)]
+struct Relations {
+	/// First and last element children at the last restyle (`:first-child` /
+	/// `:last-child` invalidation).
+	edges:       (Option<NodeId>, Option<NodeId>),
+	/// The `place` of the last element child when the children were last
+	/// hashed, 0 for none (`:nth-last-*` invalidation: a change of it says
+	/// the element children changed).
+	siblings:    u64,
+	/// Hash of the element children of the parent up to and including this
+	/// one, with their sibling-tested features, as the parent last hashed
+	/// them ([`sign_children`]; 0 before): one that differs says the element
+	/// or a sibling before it changed (`:nth-child()`, `+`).
+	place:       u64,
+	/// Hash of the previous element sibling and its sibling-tested features
+	/// when its siblings last changed (`+` invalidation; 0 for none).
+	prev:        u64,
+	/// How the ancestor compounds holding a `:has()` the element anchors
+	/// matched it when its descendants last re-matched for them
+	/// ([`matching::AncestorDeps::has_results`]); 0 when unknown (never
+	/// tested, or the element's own features changed since).
+	has_results: u64,
+	/// What [`mark_has_anchors`] last saw of the element.
+	has_seen:    HasSeen,
+}
+
+crate::lazy::vacant_default!(Relations);
+
+// Every styled element holds a `NodeCache`.
+const _: () = assert!(size_of::<NodeCache>() <= 136);
+
 impl NodeCache {
+	/// The matched rules, ascending priority.
+	fn matched(&self) -> &[Matched] {
+		self.matched.as_deref().unwrap_or_default()
+	}
+
 	/// Publishes the new overlay, returning the properties that might need
 	/// restoring. Reuse the mask across ticks, including an empty last tick.
 	fn replace_overlay(&mut self, next: Longhands) -> Longhands {
@@ -373,7 +394,7 @@ struct MatchSig {
 	/// Classes.
 	classes: SmallVec<[Atom; 4]>,
 	/// Present attributes with a hash of their value.
-	attrs:   SmallVec<[(Atom, u64); 2]>,
+	attrs:   Box<[(Atom, u64)]>,
 	/// Interaction state.
 	state:   ElementState,
 }
@@ -399,7 +420,7 @@ impl MatchSig {
 		out: &mut Vec<ActiveSubject>,
 	) -> bool {
 		let (old_classes, new_classes) = (self.classes.as_slice(), node.classes.as_slice());
-		let old_attrs = self.attrs.as_slice();
+		let old_attrs = &*self.attrs;
 		let tag = node.tag();
 		let had = |name: Atom| old_attrs.iter().any(|(a, _)| *a == name);
 		let has = |name: Atom| new_attrs.iter().any(|(a, _)| *a == name);
@@ -1333,8 +1354,39 @@ struct Walk {
 	shared_registrations: usize,
 	/// Reused buffer of [`sheet::match_rules`].
 	matched:              Vec<Matched>,
+	/// The rule lists elements hold.
+	lists:                MatchedLists,
 	/// Reused buffers of [`reach_subjects`].
 	finder:               Finder,
+}
+
+/// The matched rule lists elements hold, one allocation per distinct list:
+/// the rows of a list match the same rules.
+#[derive(Debug, Default)]
+struct MatchedLists {
+	lists: stencil_hash::HashSet<Rc<[Matched]>>,
+	/// The size at which the lists no element holds are dropped.
+	sweep: usize,
+}
+
+impl MatchedLists {
+	/// `matched` as an element holds it: the list an earlier element holds
+	/// when one is equal, else a copy kept for the next.
+	fn share(&mut self, matched: &[Matched]) -> Option<Rc<[Matched]>> {
+		if matched.is_empty() {
+			return None;
+		}
+		if let Some(list) = self.lists.get(matched) {
+			return Some(Rc::clone(list));
+		}
+		if self.lists.len() >= self.sweep {
+			self.lists.retain(|list| Rc::strong_count(list) > 1);
+			self.sweep = (self.lists.len() * 2).max(64);
+		}
+		let list: Rc<[Matched]> = matched.into();
+		self.lists.insert(Rc::clone(&list));
+		Some(list)
+	}
 }
 
 /// Ways per bucket in [`Walk::shared`].
@@ -1469,7 +1521,7 @@ impl Walk {
 		if self.shared.is_empty() {
 			return None;
 		}
-		let matched = &n.style.cache.matched;
+		let matched = n.style.cache.matched();
 		let bucket = self.shared_bucket(hash);
 		let styled = n.style.styled;
 		for way in 0..SHARED_WAYS {
@@ -1523,9 +1575,11 @@ impl Walk {
 		bucket[0] = Some(kept);
 	}
 
-	/// Drops the kept cascade results (their rules were replaced).
+	/// Drops the kept cascade results (their rules were replaced) and rule
+	/// lists, which would keep those rules alive.
 	fn forget_shared(&mut self) {
 		self.shared.clear();
+		self.lists = MatchedLists::default();
 	}
 
 	/// Drops only viewport-dependent cascade results across a window resize,
@@ -2555,7 +2609,7 @@ pub(crate) fn starting_style(doc: &Document, node: NodeId) -> Option<ComputedSty
 	let hints = presentational_hints(n);
 	Some(cascade(&CascadeInput {
 		starting: true,
-		matched: &host.style.cache.matched,
+		matched: host.style.cache.matched(),
 		pseudo: n.pseudo,
 		inline: n.inline.as_deref(),
 		hints: &hints,
@@ -2586,7 +2640,7 @@ pub(crate) fn svg_instance_style<'a>(
 	let hints = presentational_hints(n);
 	let mut style = cascade(&CascadeInput {
 		starting:    false,
-		matched:     &n.style.cache.matched,
+		matched:     n.style.cache.matched(),
 		pseudo:      None,
 		inline:      n.inline.as_deref(),
 		hints:       &hints,
@@ -2779,7 +2833,7 @@ fn invalidate_has(doc: &mut Document, node: NodeId, event: HasEvent, index: Opti
 	{
 		doc.styles.deps.note_has_child(&doc.nodes[p], n);
 	}
-	let seen = n.style.cache.has_seen;
+	let seen = n.style.cache.relations.has_seen;
 	let epoch = doc.styles.has_epoch;
 	let (generation, groups) = doc.styles.deps.has_groups(doc, node);
 	// One never observed did not come: what it matched here is not known.
@@ -2801,7 +2855,7 @@ fn invalidate_has(doc: &mut Document, node: NodeId, event: HasEvent, index: Opti
 	};
 	// The tree this change stays inside: its parent's, or its own when it
 	// roots one and changed in place.
-	let tree = match parent.map(|p| doc.nodes[p].style.cache.has_seen) {
+	let tree = match parent.map(|p| doc.nodes[p].style.cache.relations.has_seen) {
 		Some(p) if p.fresh == epoch => Some(p.root),
 		_ if event == HasEvent::Changed && seen.fresh == epoch && seen.root == node => Some(node),
 		_ => None,
@@ -2824,7 +2878,7 @@ fn invalidate_has(doc: &mut Document, node: NodeId, event: HasEvent, index: Opti
 			doc.styles.deps.has_context(n)
 		}
 	};
-	doc.nodes[node].style.cache.has_seen =
+	doc.nodes[node].style.cache.relations.has_seen =
 		HasSeen { parent: stands, generation, groups, fresh, root, pending: None };
 	let Some(tree) = tree else {
 		let change = HasChange {
@@ -2847,7 +2901,7 @@ fn invalidate_has(doc: &mut Document, node: NodeId, event: HasEvent, index: Opti
 	} else {
 		0
 	};
-	let root = &mut doc.nodes[tree].style.cache.has_seen;
+	let root = &mut doc.nodes[tree].style.cache.relations.has_seen;
 	let waiting = root.pending.is_some();
 	root.pending = Some(root.pending.unwrap_or(0) | before | groups | below);
 	if !waiting {
@@ -2868,7 +2922,7 @@ fn flush_has_changes(doc: &mut Document) {
 		if !doc.contains(root) {
 			continue;
 		}
-		let seen = &mut doc.nodes[root].style.cache.has_seen;
+		let seen = &mut doc.nodes[root].style.cache.relations.has_seen;
 		let Some(groups) = seen.pending.take() else {
 			continue;
 		};
@@ -3092,13 +3146,17 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 	// re-match every sibling and its whole subtree.
 	let (resibling, resibling_below) = if pass.placement.any() && n.pseudo.is_none() {
 		// `+` selectors see only the previous sibling: whether it changed.
-		let adjacent = if doc.styles.deps.has_adjacent() || doc.nodes[node].style.cache.prev != 0 {
+		let held = doc.nodes[node].style.cache.relations.prev;
+		let adjacent = if doc.styles.deps.has_adjacent() || held != 0 {
 			let prev = pass.prev.map_or_default(|p| {
 				let mut hasher = stencil_hash::hasher();
 				hash_sibling(doc, p, &mut hasher);
 				hasher.finish() | 1
 			});
-			std::mem::replace(&mut doc.nodes[node].style.cache.prev, prev) != prev
+			if held != prev {
+				doc.nodes[node].style.cache.relations.prev = prev;
+			}
+			held != prev
 		} else {
 			false
 		};
@@ -3218,7 +3276,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 		let sig = &cache.sig;
 		moved = sig.parent != n.parent;
 		let classes_changed = !sig.classes.iter().eq(&n.classes);
-		let attrs_changed = sig.attrs != attrs;
+		let attrs_changed = *sig.attrs != *attrs;
 		// A changed feature (or `:has()`) that an ancestor compound tests
 		// re-matches the descendants matching those selectors' subjects; a new
 		// or moved element (or a universal subject not tied to a keyed compound
@@ -3232,7 +3290,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 		// itself, under other results) and the sheets do; a flagged element
 		// that is new, moved or re-matching everything below is not tested.
 		let kept = if same && !pass.full {
-			cache.has_results
+			cache.relations.has_results
 		} else {
 			0
 		};
@@ -3257,7 +3315,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 		activate_subjects(&mut walk.subjects, &mut walk.own_subjects);
 		// A moved element inherits from a new parent.
 		need_cascade |= moved;
-		rules_changed = cache.matched != matched;
+		rules_changed = *cache.matched() != *matched;
 		// With the same rules the cascade reads what it read before unless
 		// the inline declarations changed, which comes with `Dirty::CASCADE`
 		// (or as them appearing or going), or the presentational hints did,
@@ -3283,7 +3341,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 			cache.has_starting = matched
 				.iter()
 				.any(|m| m.pseudo.is_none() && m.rule.starting);
-			cache.matched.clone_from(&matched);
+			cache.matched = walk.lists.share(&matched);
 		}
 		cache.sig.parent = n.parent;
 		cache.sig.state = n.element_state;
@@ -3291,9 +3349,16 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 			cache.sig.classes.clone_from(&n.classes);
 		}
 		if attrs_changed {
-			cache.sig.attrs = attrs;
+			// A value written again and again keeps the signature's buffer.
+			if cache.sig.attrs.len() == attrs.len() {
+				cache.sig.attrs.copy_from_slice(&attrs);
+			} else {
+				cache.sig.attrs = attrs.into_boxed_slice();
+			}
 		}
-		cache.has_results = has_results;
+		if cache.relations.has_results != has_results {
+			cache.relations.has_results = has_results;
+		}
 		cache.had_inline = has_inline;
 		matched.clear();
 		walk.matched = matched;
@@ -3350,7 +3415,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 		.filter(|_| styled && !(recascade || rematch || style_dirty || animated || pass.fresh))
 		.and_then(|bits| {
 			let n = &doc.nodes[node];
-			cascade::patch_inline(&n.style.base, n.inline.as_deref()?, &n.style.cache.matched, bits)
+			cascade::patch_inline(&n.style.base, n.inline.as_deref()?, n.style.cache.matched(), bits)
 		});
 	let mut patch_delta = 0;
 	if let Some((new, changed)) = patched {
@@ -3375,7 +3440,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 		// read: identical siblings (code tokens, list rows) take one style.
 		let shares = !has_inline && !hinted && !animated && n.anim.overlay().is_empty();
 		let hash =
-			(shares && parent_style.is_some()).then(|| hash_shared(&n.style.cache.matched, blockify));
+			(shares && parent_style.is_some()).then(|| hash_shared(n.style.cache.matched(), blockify));
 		let shared = parent_style
 			.as_ref()
 			.zip(hash)
@@ -3392,7 +3457,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 			};
 			let input = CascadeInput {
 				starting: false,
-				matched: &n.style.cache.matched,
+				matched: n.style.cache.matched(),
 				pseudo: None,
 				inline: n.inline.as_deref(),
 				hints: &hints,
@@ -3449,7 +3514,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 				hash,
 				has_custom: false,
 			};
-			walk.keep_shared(&n.style.cache.matched, kept);
+			walk.keep_shared(n.style.cache.matched(), kept);
 		}
 	} else if resume_animation {
 		let base = Rc::clone(&doc.nodes[node].style.base);
@@ -3533,7 +3598,7 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 	let pseudo_needs_vars = |doc: &Document| {
 		let n = &doc.nodes[node];
 		generated(&n.style)
-			|| n.style.cache.matched.iter().any(|m| {
+			|| n.style.cache.matched().iter().any(|m| {
 				m.pseudo.is_some() && (change.vars.overlaps(m.rule.var_reads()) || m.rule.has_custom())
 			})
 	};
@@ -3649,7 +3714,10 @@ fn enter(doc: &mut Document, node: NodeId, mut pass: Pass, walk: &mut Walk) -> O
 	let mut edge_changed: SmallVec<[NodeId; 4]> = SmallVec::new();
 	if doc.styles.uses_position && (pass.full || replay || marked || !styled) {
 		let edges = element_bounds(doc, node);
-		let old = std::mem::replace(&mut doc.nodes[node].style.cache.edges, edges);
+		let old = doc.nodes[node].style.cache.relations.edges;
+		if old != edges {
+			doc.nodes[node].style.cache.relations.edges = edges;
+		}
 		// The elements that became or stopped being an end: an appended
 		// child leaves the first one as it is.
 		if old.0 != edges.0 {
@@ -4014,7 +4082,7 @@ fn sign_children(doc: &mut Document, parent: NodeId, from: usize) -> (Option<usi
 		.rev()
 		.map(|&c| &doc.nodes[c])
 		.find(|c| c.pseudo.is_none() && !c.is_text())
-		.map(|c| c.style.cache.place);
+		.map(|c| c.style.cache.relations.place);
 	let (start, mut place) = match seed {
 		Some(0) => (0, 0),
 		Some(place) => (from, place),
@@ -4033,15 +4101,17 @@ fn sign_children(doc: &mut Document, parent: NodeId, from: usize) -> (Option<usi
 		// 0 stands for a child never hashed.
 		place = hasher.finish() | 1;
 		let cache = &mut doc.nodes[child].style.cache;
-		if cache.place != place {
-			cache.place = place;
+		if cache.relations.place != place {
+			cache.relations.place = place;
 			if first.is_none() {
 				first = Some(index);
 			}
 		}
 	}
-	let last = &mut doc.nodes[parent].style.cache.siblings;
-	let resized = std::mem::replace(last, place) != place;
+	let resized = doc.nodes[parent].style.cache.relations.siblings != place;
+	if resized {
+		doc.nodes[parent].style.cache.relations.siblings = place;
+	}
 	(first, resized)
 }
 
@@ -4671,7 +4741,7 @@ fn spares(doc: &Document, node: NodeId, changed: &Longhands) -> Option<Longhands
 	let declarations = n
 		.style
 		.cache
-		.matched
+		.matched()
 		.iter()
 		.filter(|m| m.pseudo.is_none())
 		.flat_map(|m| m.rule.declarations().iter().map(|d| (d, m.rule.confined)))
@@ -4799,7 +4869,7 @@ fn revar(doc: &Document, node: NodeId, parent: VarMask) -> Revar {
 		|| n
 			.style
 			.cache
-			.matched
+			.matched()
 			.iter()
 			.any(|m| m.pseudo.is_none() && m.rule.has_custom())
 		|| n.inline.as_deref().is_some_and(|i| {
@@ -4810,7 +4880,7 @@ fn revar(doc: &Document, node: NodeId, parent: VarMask) -> Revar {
 	let vars = if has_own_custom {
 		let input = CascadeInput {
 			starting:    false,
-			matched:     &n.style.cache.matched,
+			matched:     n.style.cache.matched(),
 			pseudo:      None,
 			inline:      n.inline.as_deref(),
 			hints:       &[],
@@ -4839,7 +4909,7 @@ fn revar(doc: &Document, node: NodeId, parent: VarMask) -> Revar {
 	let reads = n
 		.style
 		.cache
-		.matched
+		.matched()
 		.iter()
 		.any(|m| changed.overlaps(m.rule.var_reads()))
 		|| n.inline.as_deref().is_some_and(|inline| {
@@ -4887,7 +4957,7 @@ fn keep_equal(
 fn update_pseudo_styles(doc: &mut Document, node: NodeId) {
 	let n = &doc.nodes[node];
 	let host = Rc::clone(&n.style.computed);
-	let matched = n.style.cache.matched.as_slice();
+	let matched = n.style.cache.matched();
 	let has_pseudo_rules = matched
 		.iter()
 		.any(|m| m.pseudo.is_some() && !m.rule.starting);
@@ -5168,7 +5238,7 @@ fn sync_generated(doc: &mut Document, host: NodeId) {
 		doc.nodes[id].style.cache.has_starting = doc.nodes[host]
 			.style
 			.cache
-			.matched
+			.matched()
 			.iter()
 			.any(|m| m.pseudo == Some(kind) && m.rule.starting);
 		// Marker text depends on the ordinal, which the parent's walk sets

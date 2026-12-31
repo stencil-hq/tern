@@ -192,7 +192,7 @@ pub(super) fn cached_shape(
 	let n = doc.node(node);
 	let id = Look::of_node(n).shape;
 	let registered = id.map(functions::layer_shape);
-	let mut cache = n.paint.native.get_or_init(Box::default).borrow_mut();
+	let mut cache = n.paint.rare().native.get_or_init(Box::default).borrow_mut();
 	if let Some((old, size, kind, shape)) = &cache.shape
 		&& *size == gfx::Size::new(w, h)
 		&& (Rc::ptr_eq(old, &n.style.computed)

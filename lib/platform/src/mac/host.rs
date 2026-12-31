@@ -974,18 +974,27 @@ impl Host {
 		self.view.accessibility().is_active()
 	}
 
-	/// Replaces or amends this window's accessibility tree: an AccessKit
-	/// update whose node bounds are in view points (top-left origin, the same
-	/// space as `Event` positions) and whose root is the window node. Ignored
-	/// while inactive. Hosts convert units/coordinates for their adapter
-	/// themselves (e.g. scale transform on the root).
+	/// Replaces or amends this window's accessibility tree: the parts of an
+	/// AccessKit update of the root tree, whose node bounds are in view points
+	/// (top-left origin, the same space as `Event` positions) and whose root
+	/// is the window node. The nodes are kept as they are, shared with the
+	/// caller. Ignored while inactive. Hosts convert units/coordinates for
+	/// their adapter themselves (e.g. scale transform on the root).
 	///
 	/// macOS: the root node gets a backing-scale transform (AccessKit's macOS
 	/// adapter works in backing pixels), reapplied when the scale changes;
 	/// after activation, updates without a complete tree are ignored until
 	/// one arrives. `VoiceOver` notifications are posted before this returns.
-	pub fn update_accessibility(&mut self, update: accesskit::TreeUpdate) {
-		self.view.accessibility().update(&self.view, update);
+	pub fn update_accessibility(
+		&mut self,
+		nodes: Vec<(accesskit::NodeId, std::rc::Rc<accesskit::Node>)>,
+		tree: Option<accesskit::TreeInfo>,
+		focus: accesskit::NodeId,
+	) {
+		self
+			.view
+			.accessibility()
+			.update(&self.view, nodes, tree, focus);
 	}
 
 	/// This window's menu. macOS: the menu bar while this window is key

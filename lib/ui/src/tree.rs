@@ -588,7 +588,7 @@ pub struct Node {
 	/// Class list in insertion order, without duplicates.
 	pub classes:              SmallVec<[Atom; 4]>,
 	/// Attributes in insertion order.
-	pub attrs:                SmallVec<[(Atom, AttrValue); 2]>,
+	pub attrs:                Vec<(Atom, AttrValue)>,
 	/// Inline style (highest-priority normal declarations); `None` when empty.
 	pub inline:               Option<Box<InlineStyle>>,
 	/// Interaction state for pseudo-classes.
@@ -624,7 +624,7 @@ pub struct Node {
 	/// The text revision captured by UTF-8 boundary points.
 	pub(crate) text_revision: u64,
 	/// `content-visibility: auto` relevance ([`crate::visibility`]).
-	pub(crate) visibility:    crate::visibility::Visibility,
+	pub(crate) visibility:    crate::lazy::Lazy<crate::visibility::Visibility>,
 	/// The element extensions tracking it, by
 	/// [`crate::extension::ExtensionId::bit`] ([`crate::extension::Interest`]).
 	pub(crate) tracked:       u64,
@@ -645,7 +645,7 @@ impl Node {
 			children: Vec::new(),
 			pseudo: None,
 			classes: SmallVec::new(),
-			attrs: SmallVec::new(),
+			attrs: Vec::new(),
 			inline: None,
 			element_state: ElementState::default(),
 			dirty,
@@ -661,7 +661,7 @@ impl Node {
 			paint: paint::NodePaint::default(),
 			input: crate::lazy::Lazy::default(),
 			text_revision: 0,
-			visibility: crate::visibility::Visibility::default(),
+			visibility: crate::lazy::Lazy::default(),
 			tracked: 0,
 		}
 	}
@@ -2482,6 +2482,8 @@ impl Document {
 		if let Some(at) = at {
 			attrs[at].1 = value;
 		} else {
+			// Elements hold a few attributes: no spare slots.
+			attrs.reserve_exact(1);
 			attrs.push((name, value));
 		}
 		if name == Atom::ID {

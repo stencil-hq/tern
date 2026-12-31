@@ -45,7 +45,9 @@ use stencil_hash::HashMap;
 use crate::{
 	ComputedStyle, Document, Node, NodeId, Tag,
 	css::{Keyword as K, Length, Property as P, Value},
-	gfx, layout, style,
+	gfx, layout,
+	lazy::{Lazy, vacant_default},
+	style,
 };
 
 /// Boxes [`VisibilityState::moved`] records before a full check is
@@ -95,6 +97,8 @@ pub enum ItemMeasure {
 	/// long scroll costs the frame it lands in no more than a screen.
 	Near,
 }
+
+vacant_default!(Visibility);
 
 /// `content-visibility: auto` state of an element.
 #[derive(Clone, Copy, Debug, Default)]
@@ -244,7 +248,7 @@ impl VisibilityState {
 
 	/// Box `id` moved, resized or scrolled: the next [`check`] looks inside
 	/// it.
-	pub fn moved(&mut self, id: NodeId, visibility: &mut Visibility) {
+	pub fn moved(&mut self, id: NodeId, visibility: &mut Lazy<Visibility>) {
 		if self.dirty || visibility.queued == self.moves {
 			return;
 		}
@@ -393,7 +397,7 @@ pub struct Place {
 }
 
 /// `node`'s [`ItemMeasure`], else that of the box `above` it.
-const fn item_measure(node: &Node, above: Option<&Place>) -> ItemMeasure {
+fn item_measure(node: &Node, above: Option<&Place>) -> ItemMeasure {
 	match (node.visibility.measure, above) {
 		(ItemMeasure::Mount, Some(above)) => above.measure,
 		(own, _) => own,
@@ -681,7 +685,7 @@ fn affected(doc: &mut Document, moved: &[NodeId], scratch: &mut Scratch) -> bool
 				return false;
 			}
 			budget -= 1;
-			let v = doc.nodes[n].visibility;
+			let v = *doc.nodes[n].visibility;
 			if v.auto {
 				auto.push(n);
 			}
@@ -891,7 +895,7 @@ fn judge(doc: &mut Document, geometry: &mut Geometry, focus: &Focus, id: NodeId)
 		return false;
 	};
 	let rect = gfx::Rect::from_origin_size(place.origin, doc.box_size(id));
-	let v = doc.nodes[id].visibility;
+	let v = *doc.nodes[id].visibility;
 	let near = touches(rect, place.clip.near);
 	if v.activated && near {
 		doc.nodes[id].visibility.activated = false;

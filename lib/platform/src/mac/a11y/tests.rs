@@ -1,6 +1,8 @@
+use std::rc::Rc;
+
 use accesskit::{
 	Action, Affine, Live, Node, NodeId, Point, Rect, Role, TextPosition, TextSelection, Toggled,
-	TreeId, TreeInfo, TreeUpdate,
+	TreeInfo,
 };
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize};
 use stencil_hash::{HashMap, HashSet};
@@ -9,7 +11,7 @@ use super::{
 	node::allowed,
 	roles::{self, Value},
 	text::Text,
-	tree::{Change, Tree},
+	tree::{Change, Tree, Update},
 	view_rect,
 };
 
@@ -18,12 +20,14 @@ fn node(role: Role, kids: &[u64]) -> Node {
 	n.set_children(kids.iter().copied().map(NodeId).collect::<Vec<_>>());
 	n
 }
-fn update<const N: usize>(nodes: [(u64, Node); N], root: Option<u64>, focus: u64) -> TreeUpdate {
-	TreeUpdate {
-		nodes:   nodes.into_iter().map(|(id, n)| (NodeId(id), n)).collect(),
-		tree_id: TreeId::ROOT,
-		tree:    root.map(|id| TreeInfo::new(NodeId(id))),
-		focus:   NodeId(focus),
+fn update<const N: usize>(nodes: [(u64, Node); N], root: Option<u64>, focus: u64) -> Update {
+	Update {
+		nodes: nodes
+			.into_iter()
+			.map(|(id, n)| (NodeId(id), Rc::new(n)))
+			.collect(),
+		tree:  root.map(|id| TreeInfo::new(NodeId(id))),
+		focus: NodeId(focus),
 	}
 }
 fn observed(ids: &[u64]) -> HashMap<NodeId, ()> {

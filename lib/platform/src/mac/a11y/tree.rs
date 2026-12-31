@@ -1,11 +1,23 @@
-use accesskit::{Affine, Live, Node, NodeId, Point, Rect, Role, TreeId, TreeUpdate};
+use std::rc::Rc;
+
+use accesskit::{Affine, Live, Node, NodeId, Point, Rect, Role};
 use stencil_hash::{HashMap, HashSet};
 
 use super::roles;
 
 pub(super) struct Entry {
-	pub node:   Node,
+	/// Shared with the document that sent it.
+	pub node:   Rc<Node>,
 	pub parent: Option<NodeId>,
+}
+
+/// An update of the root tree as
+/// [`Host::update_accessibility`](crate::Host::update_accessibility) takes
+/// it.
+pub(super) struct Update {
+	pub nodes: Vec<(NodeId, Rc<Node>)>,
+	pub tree:  Option<accesskit::TreeInfo>,
+	pub focus: NodeId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -46,10 +58,10 @@ impl Tree {
 		Events { focus: before != self.focused(), ..Events::default() }
 	}
 
-	pub fn apply<P>(&mut self, update: TreeUpdate, proxies: &HashMap<NodeId, P>) -> Events {
+	pub fn apply<P>(&mut self, update: Update, proxies: &HashMap<NodeId, P>) -> Events {
 		let observed = |id| proxies.contains_key(&id);
 		let mut events = Events::default();
-		if update.tree_id != TreeId::ROOT || (self.root.is_none() && update.tree.is_none()) {
+		if self.root.is_none() && update.tree.is_none() {
 			return events;
 		}
 		let before = self.focused();
@@ -82,7 +94,7 @@ impl Tree {
 		for (id, node) in update.nodes {
 			let old = self.nodes.get(&id);
 			let parent = old.and_then(|e| e.parent);
-			let old = old.map(|e| &e.node);
+			let old = old.map(|e| &*e.node);
 			if let Some(live) = node.live().filter(|l| *l != Live::Off)
 				&& old.is_none_or(|o| {
 					o.live() != Some(live) || o.label() != node.label() || o.value() != node.value()

@@ -1045,17 +1045,33 @@ pub fn extent(doc: &Document, root: NodeId) -> [f32; 2] {
 		return [f32::NEG_INFINITY, f32::INFINITY];
 	}
 	let n = doc.node(root);
-	let cache = prepared(doc, root, true);
-	let mut out = [f32::INFINITY, f32::NEG_INFINITY];
-	for (inline, info) in n
+	let inlines = n
 		.layout
 		.inline
 		.as_deref()
 		.into_iter()
-		.chain(&n.layout.anonymous)
-		.zip(&cache.paragraphs)
-	{
-		if inline.paragraph.lines.is_empty() || info.top > info.bottom {
+		.chain(&n.layout.anonymous);
+	// Every box of the document is measured here, painted or not: only what
+	// has painted keeps its paragraphs' geometry ([`InlineCache`]).
+	let cache = n
+		.paint
+		.inline
+		.get()
+		.is_some()
+		.then(|| prepared(doc, root, true));
+	let mut measured = ParagraphInfo::default();
+	let mut out = [f32::INFINITY, f32::NEG_INFINITY];
+	for (index, inline) in inlines.enumerate() {
+		if inline.paragraph.lines.is_empty() {
+			continue;
+		}
+		let info = if let Some(cache) = &cache {
+			&cache.paragraphs[index]
+		} else {
+			measured.update(doc, root, inline);
+			&measured
+		};
+		if info.top > info.bottom {
 			continue;
 		}
 		let y = inline.origin[1];

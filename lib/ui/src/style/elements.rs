@@ -199,7 +199,9 @@ impl ElementIndex {
 				&& !cache.sig.attrs.is_empty()
 			{
 				let now = MatchSig::attributes(&n.attrs);
-				cache.sig.attrs.retain(|entry| now.contains(entry));
+				let mut attrs = std::mem::take(&mut cache.sig.attrs).into_vec();
+				attrs.retain(|entry| now.contains(entry));
+				cache.sig.attrs = attrs.into_boxed_slice();
 			}
 		}
 		let nothing = MatchSig::default();
