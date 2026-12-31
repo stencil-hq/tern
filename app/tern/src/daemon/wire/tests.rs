@@ -1717,6 +1717,7 @@ fn hibernation_messages_round_trip_and_ride_their_streams() {
 		wake_error:       Some(String::from("spawn failed")),
 		instance:         7,
 		history_lines:    120,
+		no_process:       true,
 	};
 	assert_eq!(hibernated.route(), Some(Route::Pane(3)));
 	assert_eq!(Reply::decode(Bytes::from(hibernated.encode())), Ok(hibernated));

@@ -468,6 +468,9 @@ pub enum Reply {
 		instance:         u64,
 		/// Scrollback history lines available on disk ([`HIBERNATE_LEVEL`]).
 		history_lines:    u64,
+		/// No process of it is left: its shell did not stay, or ended. A
+		/// daemon below level 115 never says so.
+		no_process:       bool,
 	},
 	/// Sleeping pane `pane` started waking ([`HIBERNATE_LEVEL`]).
 	Waking {

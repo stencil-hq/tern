@@ -867,6 +867,7 @@ impl From<&Reply> for pb::Reply {
 				wake_error,
 				instance,
 				history_lines,
+				no_process,
 			} => Kind::Hibernated(reply::Hibernated {
 				pane:             *pane,
 				snapshot:         *snapshot,
@@ -883,6 +884,7 @@ impl From<&Reply> for pb::Reply {
 				wake_error:       wake_error.clone(),
 				instance:         *instance,
 				history_lines:    *history_lines,
+				no_process:       *no_process,
 			}),
 			&Reply::Waking { pane, instance } => Kind::Waking(reply::Waking { pane, instance }),
 			Reply::SleepAnswer { id, pane, error, input } => Kind::SleepAnswer(reply::SleepAnswer {
@@ -1179,6 +1181,7 @@ impl TryFrom<pb::Reply> for Reply {
 				wake_error:       m.wake_error,
 				instance:         m.instance,
 				history_lines:    m.history_lines,
+				no_process:       m.no_process,
 			},
 			Kind::Waking(m) => Self::Waking { pane: m.pane, instance: m.instance },
 			Kind::SleepAnswer(m) => {

@@ -1050,3 +1050,19 @@ fn the_relay_is_on_without_a_say_and_off_when_the_file_cannot_tell() {
 	std::fs::create_dir(&file).expect("dir");
 	assert!(!relay(), "unreadable");
 }
+
+#[test]
+fn confirm_close_any_program_round_trips_and_lists_in_schema() {
+	assert_eq!(Settings::default().confirm_close, ConfirmClose::RunningPrograms);
+	let parsed = Settings::parse(br#"{"confirm_close":"any_program"}"#);
+	assert_eq!(parsed.confirm_close, ConfirmClose::AnyProgram);
+	assert_eq!(parsed.changes().expect("changes")["confirm_close"], "any_program");
+	assert_eq!("programs".parse::<ConfirmClose>(), Ok(ConfirmClose::AnyProgram));
+	assert_eq!(ConfirmClose::AnyProgram.to_string(), "programs");
+	assert_eq!(schema::shape("confirm_close").variants, [
+		"never",
+		"running_programs",
+		"any_program",
+		"always"
+	]);
+}

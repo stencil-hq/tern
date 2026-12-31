@@ -37,6 +37,7 @@ versions (`src/changelog.rs`).
 - With Command blocks on, the toolbar that stays at the top of a long output names its command; click it to go back to the command
 - Open a context menu with the mouse, drag to an item and release to choose it without a second click
 - Choose Don't ask again when quitting or closing a window leaves programs running, or turn off Settings › Sessions › Confirm before quitting
+- Choose Any program in Settings › Sessions › Confirm before closing to ask for idle shells and agents too, while browser pages and other blocks close at once
 - Turn off Settings › Files & Editor › Edit rendered Markdown to read without making changes, open links with one click, and edit in Source
 - Send to Agent… in the Files pane accepts folders, and several files or folders together
 - Pinch to zoom into slides and drag to pan; switching slides fits the new one to the view

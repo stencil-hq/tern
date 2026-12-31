@@ -453,6 +453,7 @@ fn frozen(
 		snapshot: 42,
 		mirror_gen: 1,
 		rebuilt: false,
+		no_process: false,
 	};
 	(meta, archive)
 }
@@ -1967,6 +1968,7 @@ fn resend(
 		wake_error,
 		instance: 1,
 		history_lines: 0,
+		no_process: false,
 	});
 	app.session.poll();
 }

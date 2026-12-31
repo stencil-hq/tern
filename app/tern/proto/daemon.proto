@@ -2040,6 +2040,8 @@ message Reply {
     uint64 instance = 14;
     // Number of scrollback history lines available on disk (level 84).
     uint64 history_lines = 15;
+    // No process of it is left: its shell did not stay, or ended (level 115).
+    bool no_process = 16;
   }
   // A sleeping pane started waking (level 84).
   message Waking {

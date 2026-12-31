@@ -1255,6 +1255,8 @@ pub struct HibernatedMeta {
 	/// ([`Session::hydrate_hibernated_pane`]); its daemon's own answer may
 	/// still follow.
 	pub rebuilt:          bool,
+	/// No process of it is left, not even its shell.
+	pub no_process:       bool,
 }
 
 impl HibernatedMeta {
@@ -1818,6 +1820,30 @@ impl Pane {
 			self.agent.pending = true;
 			self.agent.carly_turn = true;
 		}
+	}
+
+	/// Whether closing it ends a process: its program, busy or idle, or the
+	/// shell kept while it sleeps.
+	pub fn has_process(&self) -> bool {
+		self.body.is_program()
+			&& self.alive()
+			&& (self.waking
+				|| self
+					.hibernate_meta
+					.as_ref()
+					.is_none_or(|meta| !meta.no_process))
+	}
+
+	/// Whether an agent or a program other than its shell runs in it, busy
+	/// ([`Self::runs_program`]) or idle.
+	pub fn holds_program(&self) -> bool {
+		use program::Program;
+		self.has_process()
+			&& (self.waking || !self.hibernated)
+			&& (self.plugin.is_some()
+				|| self.commands.running.is_some()
+				|| self.is_agent()
+				|| Program::of(self) != Program::Shell)
 	}
 
 	/// Whether closing it ends more than an idle shell: its program is alive

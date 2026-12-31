@@ -429,6 +429,10 @@ pub enum ConfirmClose {
 	#[default]
 	#[op("running")]
 	RunningPrograms,
+	/// When any program is alive, busy or not (idle shells and agents
+	/// between turns included). Blocks without a program close at once.
+	#[op("programs")]
+	AnyProgram,
 	/// Every time.
 	#[op("always")]
 	Always,

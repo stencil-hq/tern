@@ -1061,6 +1061,7 @@ fn build_hibernated_reply(
 	keep_awake: bool,
 	wake_error: Option<String>,
 	instance: u64,
+	no_process: bool,
 ) -> Reply {
 	Reply::Hibernated {
 		pane,
@@ -1078,6 +1079,7 @@ fn build_hibernated_reply(
 		wake_error,
 		instance,
 		history_lines: meta.history_lines,
+		no_process,
 	}
 }
 
@@ -1139,6 +1141,7 @@ impl Pane {
 			self.keep_awake,
 			h.wake_error.clone(),
 			self.instance,
+			h.kept_shell.is_none(),
 		))
 	}
 
@@ -1722,7 +1725,7 @@ impl Daemon {
 		}
 		let frozen = tail(&freezing.screen, freezing.archive.as_ref(), self.cold_config());
 		let preview =
-			build_hibernated_reply(pane, &meta, &frozen, p.keep_awake, None, p.instance + 1);
+			build_hibernated_reply(pane, &meta, &frozen, p.keep_awake, None, p.instance + 1, true);
 		if shared_frame(&preview, wire::MAX_FRAME + size_of::<u32>()).is_none() {
 			return Err("its cold checkpoint exceeds the daemon frame limit".into());
 		}
@@ -2221,6 +2224,7 @@ impl Daemon {
 				p.term.pump();
 			},
 			Sleep::Hibernated(h) => {
+				let kept = h.kept_shell.is_some();
 				if let Some(shell) = &mut h.kept_shell {
 					shell.pump();
 					if shell.output_closed()
@@ -2232,6 +2236,9 @@ impl Daemon {
 						h.kept_shell = None;
 						h.kept_shell_started = None;
 					}
+				}
+				if kept && h.kept_shell.is_none() {
+					self.tell_hibernated(pane);
 				}
 				self.poll_kept_shell(pane);
 			},
@@ -3041,7 +3048,7 @@ impl Daemon {
 		};
 		drop(screen);
 		let frozen = tail(&freezing.screen, freezing.archive.as_ref(), self.cold_config());
-		let preview = build_hibernated_reply(saved.pane, &meta, &frozen, false, None, 1);
+		let preview = build_hibernated_reply(saved.pane, &meta, &frozen, false, None, 1, true);
 		if shared_frame(&preview, wire::MAX_FRAME + size_of::<u32>()).is_none() {
 			return false;
 		}

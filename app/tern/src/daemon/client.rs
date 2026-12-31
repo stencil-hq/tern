@@ -785,6 +785,8 @@ pub enum Update {
 		instance:         u64,
 		/// Scrollback history lines available on disk.
 		history_lines:    u64,
+		/// No process of it is left, not even its shell.
+		no_process:       bool,
 	},
 	/// Sleeping pane `pane` started waking ([`wire::Reply::Waking`]); its
 	/// live screen follows once its program is back.

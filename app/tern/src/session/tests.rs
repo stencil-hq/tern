@@ -1935,6 +1935,7 @@ fn a_chats_tab_is_offered_its_whole_title() {
 		tail_screen:      bytes::Bytes::new(),
 		loaded:           Vec::new(),
 		rebuilt:          false,
+		no_process:       false,
 	});
 	assert_eq!(tidy(&s).as_deref(), Some(TITLE));
 }

@@ -213,6 +213,7 @@ fn run_again_says_a_pane_out_of_reach_is_not_ready() {
 		tail_screen:      bytes::Bytes::new(),
 		loaded:           Vec::new(),
 		rebuilt:          false,
+		no_process:       false,
 	});
 	assert_refused(asleep.run_again(), "ready");
 }

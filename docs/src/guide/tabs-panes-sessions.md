@@ -239,13 +239,17 @@ the session daemon. The next launch brings the sessions back with their
 screens and scrollback. Closing one of several windows ends its programs
 unless another window keeps them running.
 
-By default, **Confirm before closing** in Settings › Sessions › Closing
-also applies when you quit. On desktop, if the daemon keeps your programs
-running, check **Don't ask again** when quitting or closing the last window
-and confirm. To bring those prompts back, turn on **Confirm before quitting**
-in the same settings. Other windows still follow the closing rule, even if
-someone else is viewing them. Tern still asks about unsaved notebooks and
-databases.
+**Confirm before closing** in Settings › Sessions › Closing chooses when
+closing a block, tab, session or window asks first: **Never**, **Running
+programs** (the default: only busy programs, editors and agents mid-turn),
+**Any program** (any live program, idle shells and agents between turns
+included, while browser pages and other blocks without a program close at
+once), or **Always**. By default it also applies when you quit. On desktop,
+if the daemon keeps your programs running, check **Don't ask again** when
+quitting or closing the last window and confirm. To bring those prompts back,
+turn on **Confirm before quitting** in the same settings. Other windows still
+follow the closing rule, even if someone else is viewing them. Tern still
+asks about unsaved notebooks and databases.
 
 Settings › Sessions › Daemon shows whether the daemon runs. There:
 

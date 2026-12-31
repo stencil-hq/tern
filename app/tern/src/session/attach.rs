@@ -3525,6 +3525,7 @@ impl Session {
 					wake_error,
 					instance,
 					history_lines: _,
+					no_process,
 				} => {
 					let id = tag(pane);
 					let on_screen = ranks.get(&id).is_some_and(|&at| at < shown);
@@ -3551,6 +3552,7 @@ impl Session {
 						tail_screen,
 						loaded: loaded_chunks,
 						rebuilt: false,
+						no_process,
 					};
 					// Coming into sight rebuilt the terminal before this answer
 					// to its sync came. Showing the same, it stays, with its

@@ -564,21 +564,21 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 	let quitting = window && !super::windows::close_ends_sessions(app);
 	let keeps = quitting && app.session.attached();
 	let fate = fate_of(app, target);
-	let ends = if window && !quitting {
-		guard::blocks(app, target)
-			.into_iter()
-			.filter(|&id| fate.ends.contains(&hosts::host_of(id)))
-			.filter_map(|id| app.session.pane(id))
-			.any(Pane::runs_program)
-	} else {
-		!keeps && !running.is_empty()
-	};
+	let closing: Vec<&Pane> = targets
+		.iter()
+		.flat_map(|&target| guard::blocks(app, target))
+		.filter(|&id| !window || quitting || fate.ends.contains(&hosts::host_of(id)))
+		.filter_map(|id| app.session.pane(id))
+		.collect();
+	let ends = !keeps && closing.iter().any(|p| p.runs_program());
 	let mut details: Vec<String> = Vec::new();
 	if keeps {
 		details.push(tr!("stage.ask.keeps_programs").into_owned());
 	} else if fate.stays.is_empty() || !fate.ends.is_empty() {
 		let end = if ends {
 			tr!("stage.ask.programs_end")
+		} else if closing.iter().any(|p| p.holds_program()) {
+			tr!("stage.ask.agents_end")
 		} else {
 			tr!("stage.ask.shells_end")
 		};
@@ -1505,6 +1505,45 @@ mod tests {
 
 	#[cfg(desktop)]
 	#[test]
+	fn any_program_asks_for_a_sleeping_pane_only_while_it_keeps_a_shell() {
+		for no_process in [true, false] {
+			let (mut app, client) = attached_sleeping(ConfirmClose::AnyProgram);
+			app.ui.set_viewport(960.0, 640.0, 1.0);
+			let pane = app.session.focus_id().expect("a pane");
+			client.hear(crate::daemon::wire::Reply::Hibernated {
+				pane,
+				snapshot: 1,
+				title: String::from("omp"),
+				cwd: String::new(),
+				cols: 80,
+				rows: 24,
+				omp_session_file: Some(String::from("/tmp/session.jsonl")),
+				keep_awake: false,
+				header: bytes::Bytes::new(),
+				tail_screen: bytes::Bytes::new(),
+				tail_chunks: 0,
+				loaded_chunks: Vec::new(),
+				wake_error: None,
+				instance: 1,
+				history_lines: 0,
+				no_process,
+			});
+			app.session.poll();
+			assert!(app.session.pane(pane).is_some_and(|p| p.hibernated));
+			let closing = guard::close(&mut app, guard::Target::Pane(pane));
+			if no_process {
+				assert_eq!(closing, guard::Closing::Closed, "nothing of it runs");
+				continue;
+			}
+			assert_eq!(closing, guard::Closing::Asking, "its shell runs");
+			let layer = app.ui.query_all(".mdl-layer").unwrap()[0];
+			let text = app.ui.text_content(layer);
+			assert!(text.contains(&*tr!("stage.ask.shells_end")), "its agent stopped: {text}");
+		}
+	}
+
+	#[cfg(desktop)]
+	#[test]
 	fn only_confirming_a_checked_quit_opts_out() {
 		for (button, checked) in [(1, true), (0, false), (0, true)] {
 			let (mut app, _client) = attached_sleeping(ConfirmClose::Always);
@@ -1638,8 +1677,10 @@ mod tests {
 		for (policy, opt_out, asks) in [
 			(ConfirmClose::Never, false, false),
 			(ConfirmClose::RunningPrograms, false, true),
+			(ConfirmClose::AnyProgram, false, true),
 			(ConfirmClose::Always, false, true),
 			(ConfirmClose::RunningPrograms, true, false),
+			(ConfirmClose::AnyProgram, true, false),
 			(ConfirmClose::Always, true, false),
 		] {
 			let (mut app, _) = attached_sleeping(policy);
@@ -1853,8 +1894,12 @@ mod tests {
 		let mut never = sleeping(ConfirmClose::Never);
 		Command::Quit.run(&mut never);
 		assert!(never.quit && never.system.dialogs().count() == 0, "Never quits at once");
-		// An idle shell quits at once unless the policy is Always.
-		for (policy, asks) in [(ConfirmClose::RunningPrograms, false), (ConfirmClose::Always, true)] {
+		// An idle shell quits at once unless the policy is AnyProgram or Always.
+		for (policy, asks) in [
+			(ConfirmClose::RunningPrograms, false),
+			(ConfirmClose::AnyProgram, true),
+			(ConfirmClose::Always, true),
+		] {
 			let mut idle = sleeping(policy);
 			let pane = idle.session.focus_id().expect("a pane");
 			idle
@@ -1866,6 +1911,18 @@ mod tests {
 			Command::Quit.run(&mut idle);
 			let open = idle.system.dialogs().count();
 			assert_eq!((idle.quit, open), (!asks, usize::from(asks)), "{policy:?}");
+		}
+		// A browser-only window quits at once under AnyProgram, while Always
+		// asks.
+		for (policy, asks) in [(ConfirmClose::AnyProgram, false), (ConfirmClose::Always, true)] {
+			let mut web = sleeping(policy);
+			let shell = web.session.focus_id().expect("a pane");
+			web.session
+				.new_browser("https://example.com/", crate::view::file::Where::Tab);
+			web.session.close_pane(shell);
+			Command::Quit.run(&mut web);
+			let open = web.system.dialogs().count();
+			assert_eq!((web.quit, open), (!asks, usize::from(asks)), "{policy:?}");
 		}
 	}
 }

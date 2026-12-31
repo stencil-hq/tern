@@ -1285,6 +1285,7 @@ pub fn sessions(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 		&[
 			(ConfirmClose::Never, &stencil_i18n::tr!("prefs.pages.never")),
 			(ConfirmClose::RunningPrograms, &stencil_i18n::tr!("prefs.pages.running_programs")),
+			(ConfirmClose::AnyProgram, &stencil_i18n::tr!("prefs.pages.any_program")),
 			(ConfirmClose::Always, &stencil_i18n::tr!("prefs.pages.always")),
 		],
 		|s| s.confirm_close,
@@ -1837,5 +1838,31 @@ mod tests {
 		write(&mut app, "");
 		prefs::close(&mut app);
 		assert_eq!(saved(&app), None, "cleared as the page closed");
+	}
+
+	#[test]
+	fn sessions_confirm_close_offers_any_program_and_applies_it() {
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		prefs::open(&mut app, Some(prefs::Page::Sessions));
+		app.render();
+		app.drain_deferred();
+		let group = app
+			.ui
+			.query_all("[role='radiogroup'][aria-label='Confirm before closing']")
+			.expect("selector");
+		let &[group] = &group[..] else {
+			panic!("one Confirm before closing control, not {}", group.len());
+		};
+		let buttons = app
+			.ui
+			.query_all_in(group, "button[role='radio']")
+			.expect("radio selector");
+		let labels: Vec<String> = buttons.iter().map(|&b| app.ui.text_content(b)).collect();
+		assert_eq!(labels, ["Never", "Running programs", "Any program", "Always"]);
+		assert!(app.ui.click(buttons[2]));
+		app.drain_deferred();
+		assert_eq!(app.session.settings.confirm_close, ConfirmClose::AnyProgram);
 	}
 }

@@ -308,6 +308,7 @@ fn a_sleeping_screen_kept_over_a_reconnect_asks_for_its_images_again() {
 			wake_error:       None,
 			instance:         0,
 			history_lines:    0,
+			no_process:       false,
 		});
 	};
 	let asked = |session: &mut Session| {
@@ -3007,6 +3008,7 @@ pub(in crate::session) mod failures {
 				wake_error:       None,
 				instance:         1,
 				history_lines:    0,
+				no_process:       false,
 			});
 			s.poll();
 		}

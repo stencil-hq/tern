@@ -8849,15 +8849,21 @@ fn a_sleeping_pane_answers_asleep_and_wakes_with_what_was_typed() {
 	assert!(snapshot.is_file(), "{}", snapshot.display());
 	let replies = heard(&window);
 	let told = replies.iter().find_map(|reply| match reply {
-		Reply::Hibernated { pane: 7, tail_chunks, loaded_chunks, omp_session_file, .. } => {
-			Some((*tail_chunks, loaded_chunks.len(), omp_session_file.is_some()))
-		},
+		Reply::Hibernated {
+			pane: 7,
+			tail_chunks,
+			loaded_chunks,
+			omp_session_file,
+			no_process,
+			..
+		} => Some((*tail_chunks, loaded_chunks.len(), omp_session_file.is_some(), *no_process)),
 		_ => None,
 	});
-	let Some((tail_chunks, loaded, omp)) = told else {
+	let Some((tail_chunks, loaded, omp, no_process)) = told else {
 		panic!("no sleep told: {replies:?}");
 	};
 	assert!(tail_chunks >= 1 && loaded >= 1 && omp);
+	assert!(no_process, "the chat was the pane's only process");
 	daemon.note(Note::Request(1, Request::Resize {
 		pane:   7,
 		cols:   100,
@@ -9939,7 +9945,7 @@ mod hibernation {
 		let (wakeup, notes) = channel().unwrap();
 		let store = Store::new(Some(dir.path().join("daemon.state")));
 		let mut daemon = Daemon::new(&dir.path().join("daemon.sock"), store, notes);
-		let _window = hello_at(&mut daemon, 1, wire::VERSION);
+		let window = hello_at(&mut daemon, 1, wire::VERSION);
 		// bash takes the integration whatever the home holds; zsh only when
 		// the home has startup files to keep (a CI runner's has none).
 		// `--norc` skips user rc files so background helpers cannot leave a
@@ -9977,6 +9983,17 @@ mod hibernation {
 		assert!(state::at_prompt(kept.screen()));
 		assert!(process::same_alive(shell_pid, None));
 		assert!(!process::same_alive(group, None));
+		let told = |replies: &[Reply]| {
+			replies.iter().rev().find_map(|reply| match reply {
+				Reply::Hibernated { pane: 7, no_process, .. } => Some(*no_process),
+				_ => None,
+			})
+		};
+		assert_eq!(told(&heard(&window)), Some(false), "its shell stays");
+
+		let h = daemon.panes.get_mut(&7).unwrap().frozen_mut().unwrap();
+		h.kept_shell.as_mut().unwrap().write(b"exit\r");
+		run_until(&mut daemon, &wakeup, &[&window], |_, seen| told(&seen[0]) == Some(true));
 	}
 
 	enum HibernateTrigger {

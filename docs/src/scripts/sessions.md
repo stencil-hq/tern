@@ -51,12 +51,16 @@ The lock is not exposed in state. `palette` holds the switcher's query and
 
 | Command | Does |
 | --- | --- |
-| `confirm-close never\|running\|always` | Sets when closing a block, tab, session or window asks for confirmation. |
+| `confirm-close never\|running\|programs\|always` | Sets when closing a block, tab, session or window asks for confirmation. |
 
 The default is `running`: ask when a program other than an idle shell would
 end, including a running command, an editor or an agent mid-turn. Idle
-shells and agents between turns close without asking. `always` asks every
-time; `never` skips this confirmation. Invalid or missing values fail.
+shells and agents between turns close without asking. `programs` asks when
+closing would end any live program, busy or not (idle shells and agents
+between turns included), while browser pages and other blocks without a
+program, exited programs and hibernated blocks with no shell left close
+without asking. `always` asks
+every time; `never` skips this confirmation. Invalid or missing values fail.
 
 This does not bypass locks or questions about unsaved database or notebook
 data. Use the harness's dialog commands to answer questions in headless

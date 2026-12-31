@@ -1053,6 +1053,7 @@ fn hibernation_supersedes_only_live_screens_that_precede_it() {
 		wake_error:       None,
 		instance:         0,
 		history_lines:    0,
+		no_process:       false,
 	});
 	assert!(matches!(client.updates().as_slice(), [Update::Hibernated {
 		pane: 4,
@@ -1186,6 +1187,7 @@ fn stale_instance_hibernated_and_waking_are_dropped_after_newer_snapshot() {
 		wake_error:       None,
 		instance:         9,
 		history_lines:    0,
+		no_process:       false,
 	});
 	client.replay(Reply::Waking { pane: 4, instance: 9 });
 	assert!(client.updates().is_empty());
@@ -2819,6 +2821,7 @@ fn a_retired_mirror_is_freed_after_the_pane_lock() {
 		wake_error:       None,
 		instance:         0,
 		history_lines:    0,
+		no_process:       false,
 	};
 	let failed =
 		Reply::Failed { pane: 1, error: "gone".into(), terminal: true, restart_id: 0 };
@@ -3535,6 +3538,7 @@ fn history_updates_carry_the_latest_screen_instance() {
 		wake_error:       None,
 		instance:         4,
 		history_lines:    10,
+		no_process:       false,
 	});
 	client.shared.apply(Reply::Waking { pane: 7, instance: 5 });
 	client.shared.apply(history(7, 0, false));
