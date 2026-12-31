@@ -7673,6 +7673,7 @@ dependencies = [
  "flume",
  "libloading",
  "ndk",
+ "ndk-sys",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -8668,6 +8669,7 @@ dependencies = [
  "futures-sink",
  "getrandom 0.4.3",
  "http",
+ "jiff",
  "libc",
  "ml-dsa",
  "noq",
@@ -9215,6 +9217,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "memchr",
+ "objc2-core-foundation",
  "regex",
  "smallvec",
  "stencil-i18n",
@@ -9316,6 +9319,7 @@ dependencies = [
  "bytemuck",
  "flume",
  "hashbrown 0.17.1",
+ "indexmap 2.14.2",
  "parking_lot",
  "serde",
  "slotmap",
@@ -9430,6 +9434,7 @@ dependencies = [
  "stencil-color",
  "stencil-devtools",
  "stencil-effects",
+ "stencil-gfx",
  "stencil-harness",
  "stencil-i18n",
  "stencil-image",
@@ -10274,7 +10279,7 @@ dependencies = [
 
 [[package]]
 name = "tern-sdk"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "base64 0.23.1",
  "libc",

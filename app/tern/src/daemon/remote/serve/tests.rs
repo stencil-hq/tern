@@ -36,6 +36,7 @@ use crate::daemon::{
 		pair,
 		proto::{self, ClientMsg, Codec, ServerMsg},
 		tunnel,
+		user_keys::PAIRED,
 	},
 	wire::{self, Reply, Request, Route},
 };
@@ -120,6 +121,20 @@ fn arguments_parse_and_authorized_keys_are_user_mode_only() {
 	let no_stun = parse(&args(&["--no-stun"])).expect("parses").punch;
 	assert_eq!(no_stun.stun_servers, Some(Vec::new()));
 	assert!(no_stun.portmap);
+	// A list that names no server asks nobody, not the built-in ones.
+	let named = |servers: Option<&[&str]>| {
+		let servers = servers.map(|servers| servers.iter().map(|&s| s.to_owned()).collect());
+		super::super::relay::stun_servers(&crate::settings::Settings {
+			stun_servers: servers,
+			..Default::default()
+		})
+	};
+	assert_eq!(named(None), None);
+	assert_eq!(named(Some(&["not a server"])), Some(Vec::new()));
+	assert_eq!(
+		named(Some(&["oops:", "192.0.2.1:3479"])),
+		Some(vec!["192.0.2.1:3479".parse().expect("a server")])
+	);
 	let no_portmap = parse(&args(&["--no-portmap"])).expect("parses").punch;
 	assert!(no_portmap.stun_servers.is_none());
 	assert!(!no_portmap.portmap);
@@ -475,7 +490,7 @@ async fn control_and_pane_backlogs_share_one_remote_attachment_limit() {
 async fn a_stopped_reply_lane_releases_its_backlog_for_other_streams() {
 	let mut writers = Writers::new(Budget::new(512), Codec::None, Arc::default());
 	let stopped = async { Err(io::ErrorKind::BrokenPipe.into()) };
-	let lane = writers.spawn(stopped, PANE_PRIORITY, None);
+	let lane = writers.spawn(stopped, PANE_PRIORITY, Some(Route::Pane(7)), None);
 	let frame = Bytes::from(vec![0; 400]);
 	lane.frames.send(frame.clone()).expect("queued before stop");
 	writers
@@ -483,7 +498,8 @@ async fn a_stopped_reply_lane_releases_its_backlog_for_other_streams() {
 		.join_next()
 		.await
 		.expect("writer")
-		.expect("stopped");
+		.expect("writer task")
+		.expect_err("the failed pane writer reports its error");
 
 	let (opening, canceled) = tokio::sync::oneshot::channel::<()>();
 	let other = writers.spawn(
@@ -492,6 +508,7 @@ async fn a_stopped_reply_lane_releases_its_backlog_for_other_streams() {
 			std::future::pending().await
 		},
 		FRONT_PRIORITY,
+		None,
 		None,
 	);
 	other
@@ -507,6 +524,100 @@ async fn a_stopped_reply_lane_releases_its_backlog_for_other_streams() {
 			.expect("the attachment does not leave stream opens behind")
 			.is_err()
 	);
+}
+
+#[tokio::test]
+async fn stopping_a_reply_stream_ends_the_attachment_only_for_ordered_replies() {
+	use stencil_screen::proto::Event;
+
+	let output =
+		|pane| Reply::Output { pane, seq: 1, bytes: Bytes::from_static(b"output"), credit: 0 };
+	let cases = [
+		(output(7), true),
+		(
+			Reply::History {
+				pane:       7,
+				cols:       80,
+				bytes:      Bytes::from_static(b"history"),
+				top:        0,
+				more:       false,
+				generation: 1,
+				request:    1,
+			},
+			true,
+		),
+		(Reply::Screen { id: 7, event: Event::Cursor(None) }, false),
+		(Reply::Screen { id: 7, event: Event::Audio { seq: 1, data: vec![1] } }, false),
+	];
+	for (reply, must_end) in cases {
+		let route = reply.route();
+		tokio::time::timeout(Duration::from_secs(3), async {
+			let (conn, peer) = super::super::loopback_link().await;
+			let (mut requests, _control) = peer.open_bi().await.expect("control");
+			requests.write_all(b"!").await.expect("opens control");
+			let (control, _requests) = conn.accept_bi().await.expect("server control");
+			let (from_daemon, mut daemon_tx) = tokio::io::duplex(8192);
+			let proxy = tokio::spawn(async move {
+				let mut lanes = Lanes::default();
+				lanes.greeted(wire::LATE_SNAPSHOTS);
+				downstream(
+					&conn,
+					control,
+					from_daemon,
+					&Mutex::new(lanes),
+					Writers::new(Budget::default(), Codec::None, Arc::default()),
+				)
+				.await
+			});
+
+			let frame = reply.encode();
+			write_frame(&mut daemon_tx, &frame)
+				.await
+				.expect("reply frame");
+			let mut stream = peer.accept_uni().await.expect("reply stream");
+			assert_eq!(read_stream_header(&mut stream).await.expect("header"), 7);
+			assert_eq!(
+				read_frame(&mut stream, wire::MAX_FRAME)
+					.await
+					.expect("reply"),
+				frame
+			);
+			stream.stop(9u32.into()).expect("stop reply stream");
+
+			if must_end {
+				let error = proxy
+					.await
+					.expect("proxy task")
+					.expect_err("ordered stream failed");
+				assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+				// The daemon wasn't closed and had no further frame for this lane.
+				drop(daemon_tx);
+			} else {
+				write_frame(&mut daemon_tx, &frame)
+					.await
+					.expect("another media frame");
+				let sibling = output(8).encode();
+				write_frame(&mut daemon_tx, &sibling)
+					.await
+					.expect("sibling pane frame");
+				let mut pane = peer.accept_uni().await.expect("sibling stream");
+				assert_eq!(read_stream_header(&mut pane).await.expect("sibling header"), 8);
+				assert_eq!(
+					read_frame(&mut pane, wire::MAX_FRAME)
+						.await
+						.expect("sibling output"),
+					sibling
+				);
+				drop(daemon_tx);
+				proxy
+					.await
+					.expect("proxy task")
+					.expect("orderly EOF after stopping media");
+			}
+		})
+		.await
+		.unwrap_or_else(|_| panic!("attachment did not handle stopped {route:?} stream"));
+	}
 }
 
 #[test]
@@ -908,7 +1019,7 @@ fn each_refusal_is_logged_with_its_cause_and_key_but_sounds_the_same_to_the_peer
 				mode:        Mode::User {
 					account: me.clone(),
 					policy,
-					authorized: authorized.clone(),
+					keys: UserKeys::new(Some(&authorized), &me.home, None),
 					state: dir.path().to_path_buf(),
 					forward: Forward::Any,
 				},
@@ -1037,7 +1148,7 @@ fn a_window_updates_a_users_service_over_its_link_from_the_build_index() {
 		mode:        Mode::User {
 			account: me.clone(),
 			policy,
-			authorized,
+			keys: UserKeys::new(Some(&authorized), &me.home, None),
 			state: dir.path().join("state"),
 			forward: Forward::Any,
 		},
@@ -1112,6 +1223,14 @@ fn a_window_updates_a_users_service_over_its_link_from_the_build_index() {
 		std::thread::sleep(Duration::from_millis(20));
 	}
 	assert_eq!(server.updates.restart.exe.lock().as_deref(), Some(install.exe()));
+
+	// The old service is still running until its restart. Another client
+	// must hear the refusal rather than losing the final frame on close.
+	let second = client::update_service(&spec, &options, &Build::from(&offer), &mut |_, _| {
+		panic!("a second download started");
+	});
+	assert_eq!(second, Err(String::from("Another update of this host is under way.")));
+	assert_eq!(downloads.load(Ordering::SeqCst), 1);
 }
 
 /// The system service installs as root no build a client names: it takes
@@ -1155,9 +1274,9 @@ fn forwarding(
 		.0;
 	let server = Arc::new(Server {
 		mode:        Mode::User {
+			keys: UserKeys::new(Some(&authorized), &me.home, None),
 			account: me,
 			policy,
-			authorized,
 			state: dir.to_path_buf(),
 			forward,
 		},
@@ -1754,9 +1873,10 @@ fn a_bound_hello_whose_first_key_is_not_let_in_has_the_next_challenged() {
 }
 
 /// A phone with a fresh key scans a "Connect from mobile" code: a wrong
-/// code lets nothing in, the right one authorizes its key once, and from
-/// then on it connects without any code (the spent one alone is
-/// refused).
+/// code lets nothing in, the right one authorizes its key once, for Tern and
+/// not for SSH, and from then on it connects without any code (the spent one
+/// alone is refused). A phone an older Tern paired, in `authorized_keys`,
+/// connects as before.
 #[test]
 fn a_fresh_device_pairs_once_with_a_code_and_reconnects_without_it() {
 	use stencil_encoding::base64::{Engine as _, URL_SAFE_NO_PAD};
@@ -1773,15 +1893,21 @@ fn a_fresh_device_pairs_once_with_a_code_and_reconnects_without_it() {
 	let phone = stencil_sshkey::PrivateKey::ed25519("tern@iphone").expect("key");
 	let key_file = dir.path().join("id_ed25519");
 	std::fs::write(&key_file, phone.to_openssh()).expect("key file");
-	let authorized = dir.path().join("ssh/authorized_keys");
+	let old = stencil_sshkey::PrivateKey::ed25519("tern-paired 2026-09-01").expect("key");
+	let old_file = dir.path().join("old_ed25519");
+	std::fs::write(&old_file, old.to_openssh()).expect("key file");
+	let authorized = dir.path().join(".ssh/authorized_keys");
+	let ssh = old.public().to_openssh() + "\n";
+	std::fs::create_dir(dir.path().join(".ssh")).expect("mkdir");
+	std::fs::write(&authorized, &ssh).expect("authorized_keys");
 	let me = Account::current().expect("an account");
 	let server = Arc::new(Server {
 		mode:        Mode::User {
-			account:    me.clone(),
-			policy:     Policy::own_keys(&me.name),
-			authorized: authorized.clone(),
-			state:      state.clone(),
-			forward:    Forward::Any,
+			account: me.clone(),
+			policy:  Policy::own_keys(&me.name),
+			keys:    UserKeys::new(None, dir.path(), Some(&state)),
+			state:   state.clone(),
+			forward: Forward::Any,
 		},
 		host:        String::from("test"),
 		connections: Connections {
@@ -1830,7 +1956,7 @@ fn a_fresh_device_pairs_once_with_a_code_and_reconnects_without_it() {
 		legacy_until: stencil_net::LEGACY_UNTIL,
 	};
 	let listed = || {
-		std::fs::read_to_string(&authorized).is_ok_and(|text| {
+		std::fs::read_to_string(state.join(PAIRED)).is_ok_and(|text| {
 			stencil_sshkey::authorized_keys(&text).any(|e| e.key.blob() == phone.public().blob())
 		})
 	};
@@ -1838,6 +1964,8 @@ fn a_fresh_device_pairs_once_with_a_code_and_reconnects_without_it() {
 	let offer = pair::mint(&state, now).expect("an offer");
 
 	assert!(client::service_of(&spec, &options(None)).is_err(), "an unknown key");
+	let before = Options { auth: Auth::KeyFile(old_file), ..options(None) };
+	client::service_of(&spec, &before).expect("a phone paired before connects");
 	let wrong = URL_SAFE_NO_PAD.encode([3; pair::SECRET_LEN]);
 	assert!(client::service_of(&spec, &options(Some(wrong))).is_err(), "a wrong code");
 	assert!(!listed(), "nothing authorized");
@@ -1845,6 +1973,7 @@ fn a_fresh_device_pairs_once_with_a_code_and_reconnects_without_it() {
 
 	client::service_of(&spec, &options(Some(offer.secret.clone()))).expect("paired");
 	assert!(listed(), "the phone's key is authorized");
+	assert_eq!(std::fs::read_to_string(&authorized).expect("read"), ssh, "but not for SSH");
 	assert!(!pair::pending(&state, &offer.id, now), "the code is spent");
 
 	client::service_of(&spec, &options(None)).expect("reconnects without a code");
@@ -1884,9 +2013,9 @@ fn a_device_pinned_to_a_hosts_legacy_key_moves_to_its_new_one() {
 	let server = Arc::new(Server {
 		mode:        Mode::User {
 			account: me.clone(),
-			policy: Policy::own_keys(&me.name),
-			authorized,
-			state: dir.path().join("state"),
+			policy:  Policy::own_keys(&me.name),
+			keys:    UserKeys::new(Some(&authorized), &me.home, None),
+			state:   dir.path().join("state"),
 			forward: Forward::Any,
 		},
 		host:        String::from("test"),
