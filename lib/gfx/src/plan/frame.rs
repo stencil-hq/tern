@@ -156,6 +156,10 @@ impl Canvas {
 			self.damage([w, h], origin, scale, me.is_some());
 		}
 		self.plan_msaa(sh, device);
+		self
+			.bufs
+			.batches
+			.join(&mut self.bufs.ops, &self.bufs.globals);
 		self.leaves.view = self.leaves.track.then_some(key);
 		// Replayable while it drew only into its frame, from targets that
 		// outlive the frame.

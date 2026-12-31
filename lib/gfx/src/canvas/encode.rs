@@ -164,11 +164,9 @@ impl Canvas {
 	/// Writes the plan's streams. A composite-only replay keeps capacities
 	/// and offsets unchanged, so any stream without composites stays bound.
 	fn stage(&mut self, sh: &Shared, comps_only: bool) {
-		let _span = tracing::trace_span!("upload", prims = self.bufs.prims.len()).entered();
+		let batches = &self.bufs.batches;
+		let _span = tracing::trace_span!("upload", prims = batches.len()).entered();
 		self.stream.held = false;
-		if self.bufs.prims.is_empty() {
-			self.bufs.prims.push(Prim::default());
-		}
 		if self.bufs.comps.is_empty() {
 			self.bufs.comps.push(Comp::default());
 		}
@@ -186,7 +184,7 @@ impl Canvas {
 			size_of_val(self.bufs.fparams.as_slice()) as u64,
 			size_of_val(self.bufs.comps.as_slice()) as u64,
 			size_of_val(self.bufs.data.as_slice()) as u64,
-			size_of_val(self.bufs.prims.as_slice()) as u64,
+			(batches.len().max(1) * size_of::<Prim>()) as u64,
 		];
 		if !self
 			.stream
@@ -212,7 +210,7 @@ impl Canvas {
 		let fparams: &[u8] = bytemuck::cast_slice(&self.bufs.fparams);
 		let comps: &[u8] = bytemuck::cast_slice(&self.bufs.comps);
 		let data: &[u8] = bytemuck::cast_slice(&self.bufs.data);
-		let prims: &[u8] = bytemuck::cast_slice(&self.bufs.prims);
+		let prims = &self.bufs.prims;
 		let globals = &self.bufs.globals;
 		// Each pass's globals open a dynamic-offset slot; the rest of the slot
 		// is never bound.
@@ -223,12 +221,19 @@ impl Canvas {
 					view[o..o + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(g));
 				}
 			},
-			Region::FParams | Region::Comps | Region::Data | Region::Prims => {
+			Region::Prims => {
+				let mut o = o;
+				for span in batches.instances(prims) {
+					let bytes: &[u8] = bytemuck::cast_slice(span);
+					view[o..o + bytes.len()].copy_from_slice(bytes);
+					o += bytes.len();
+				}
+			},
+			Region::FParams | Region::Comps | Region::Data => {
 				let bytes = match region {
 					Region::FParams => fparams,
 					Region::Comps => comps,
-					Region::Data => data,
-					_ => prims,
+					_ => data,
 				};
 				view[o..o + bytes.len()].copy_from_slice(bytes);
 			},
@@ -739,8 +744,9 @@ impl Canvas {
 	/// Records instanced draws with `raster`'s pipelines (pass globals
 	/// already bound), skipping the state `bound` says `pass` already has
 	/// from the draws recorded into it before (and updating it). Draws whose
-	/// bounds miss `scissor` ([`reaches`]) are skipped; `draws` counts those
-	/// issued.
+	/// bounds miss `scissor` ([`reaches`]) are skipped, as are such parts of
+	/// joined draws ([`crate::plan::Batches::runs`]); `draws` counts the
+	/// draws issued.
 	pub(super) fn draw_list(
 		&self,
 		env: Env<'_>,
@@ -776,12 +782,24 @@ impl Canvas {
 				pass.bind(1, self.bind_of(env, d.tex), &[]);
 				bound.tex = Some(d.tex);
 			}
-			*issued += 1;
-			pass.draw(0..4, d.range.clone());
+			let runs = self
+				.bufs
+				.batches
+				.runs(d, |b| bounds_reach(b, g.origin, g.scale, scissor));
+			let mut draw = |pass: &mut gpu::Pass<'_>| {
+				for range in runs.clone() {
+					*issued += 1;
+					#[cfg(test)]
+					self
+						.instances
+						.fetch_add(range.len() as u32, std::sync::atomic::Ordering::Relaxed);
+					pass.draw(0..4, range);
+				}
+			};
+			draw(pass);
 			for pipeline in rest {
 				pass.pipeline(pipeline);
-				*issued += 1;
-				pass.draw(0..4, d.range.clone());
+				draw(pass);
 			}
 		}
 	}

@@ -1509,7 +1509,43 @@ impl Canvas {
 			rect.origin() + Vec2::new(l, t),
 			Size::new(rect.w - r - l, rect.h - t - b),
 		);
-		self.push_outline(surf, p, quad, inner, radii.inset(Insets::from(p.p0)));
+		if !self.push_square_border(surf, p, rect, inner) {
+			self.push_outline(surf, p, quad, inner, radii.inset(Insets::from(p.p0)));
+		}
+	}
+
+	/// Draws a square, solid border of one color as plain fills that do not
+	/// overlap, far cheaper per pixel than an outline. Only where every edge
+	/// falls on the pixel grid: there both cover exactly the same pixels.
+	/// Returns whether it did.
+	fn push_square_border(&mut self, surf: &mut Surf, p: Prim, rect: Rect, inner: Rect) -> bool {
+		if p.paint != NONE
+			|| p.extra != NONE
+			|| p.p1 != [0.0; 4]
+			|| p.r0 != [0.0; 4]
+			|| p.r1 != [0.0; 4]
+			|| !surf.pixel_aligned(rect)
+			|| !surf.pixel_aligned(inner)
+		{
+			return false;
+		}
+		let strips = if inner.is_empty() {
+			[rect, Rect::ZERO, Rect::ZERO, Rect::ZERO]
+		} else {
+			[
+				Rect::new(rect.x, rect.y, rect.w, inner.y - rect.y),
+				Rect::new(rect.x, inner.y, inner.x - rect.x, inner.h),
+				Rect::new(inner.right(), inner.y, rect.right() - inner.right(), inner.h),
+				Rect::new(rect.x, inner.bottom(), rect.w, rect.bottom() - inner.bottom()),
+			]
+		};
+		for strip in strips {
+			if !strip.is_empty() {
+				let quad = strip.outset(1.0 / surf.scale);
+				self.push_prim(surf, Prim { quad, rect: strip, p0: [0.0; 4], ..p }, Tex::Dummy);
+			}
+		}
+		true
 	}
 
 	/// Fill (`widths` zero) or uniform ring.
@@ -1573,7 +1609,12 @@ impl Canvas {
 		{
 			return;
 		}
-		let extra = self.push_data(&colors.map(|c| faded(c.clamp().premultiply(), surf.alpha).0));
+		let sides = widths.to_array();
+		let mut drawn = (0..4)
+			.filter(|&side| sides[side] > 0.0)
+			.map(|side| colors[side]);
+		let color = drawn.next().unwrap_or(colors[0]);
+		let one_color = drawn.all(|c| c == color);
 		let radii = radii.clamped(&rect);
 		let (r0, r1) = radii4(&radii);
 		let mut p = prim(kind::corners(kind::RRECT, radii.drawn_exponent()));
@@ -1583,8 +1624,10 @@ impl Canvas {
 		p.r1 = r1;
 		p.p0 = widths.into();
 		p.p1 = styles.map(|s| s as u8 as f32);
-		p.color = colors[0].clamp().premultiply();
-		p.extra = extra;
+		p.color = color.clamp().premultiply();
+		if !one_color {
+			p.extra = self.push_data(&colors.map(|c| faded(c.clamp().premultiply(), surf.alpha).0));
+		}
 		self.push_border(surf, p, quad, rect, radii);
 	}
 

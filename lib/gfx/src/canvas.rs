@@ -609,35 +609,38 @@ pub struct Env<'a> {
 pub struct Canvas {
 	/// The persistent frame target and where it sits: what damage tracking and
 	/// window moves compare against.
-	pub(crate) frame:    FrameState,
+	pub(crate) frame:     FrameState,
 	/// Damage tracking of the persistent frame: tile hashes, scratch and this
 	/// plan's redraw.
-	pub(crate) damage:   DamageState,
+	pub(crate) damage:    DamageState,
 	/// The surfaces being planned and what each draws, for backdrop see-through
 	/// and nested damage.
-	pub(crate) surfaces: SurfaceChain,
+	pub(crate) surfaces:  SurfaceChain,
 	/// The plan's instance, composite, uniform and op streams, with the previous
 	/// plan's for reuse.
-	pub(crate) bufs:     PlanBuffers,
+	pub(crate) bufs:      PlanBuffers,
 	/// Render targets owned by this canvas: the pool, frame targets awaiting
 	/// recycling and MSAA shadows.
-	pub(crate) targets:  TargetPool,
+	pub(crate) targets:   TargetPool,
 	/// Caches that outlive a plan: rasters, backdrop results, path tiles and
 	/// prepass glyph placements.
-	pub(crate) caches:   LayerCaches,
+	pub(crate) caches:    LayerCaches,
 	/// The uploaded frame streams and whether the last upload is still held
 	/// whole.
-	stream:              UploadState,
-	pub(crate) device:   gpu::Device,
+	stream:               UploadState,
+	pub(crate) device:    gpu::Device,
 	/// Plan the small first-use shaders available on llvmpipe.
-	pub(crate) compact:  bool,
+	pub(crate) compact:   bool,
 	/// Counters of the last plan (and, for the root, the frame's phases).
-	pub(crate) timings:  crate::FrameTimings,
+	pub(crate) timings:   crate::FrameTimings,
 	/// What replaying the last plan takes ([`Self::replay_plan`]).
-	pub(crate) replay:   crate::plan::Replay,
+	pub(crate) replay:    crate::plan::Replay,
 	/// The top-level leaves the last plan drew, which a partial plan of the
 	/// same view defers ([`crate::plan::Leaves`]).
-	pub(crate) leaves:   crate::plan::Leaves,
+	pub(crate) leaves:    crate::plan::Leaves,
+	/// Instances the draws encoded so far issued.
+	#[cfg(test)]
+	pub(crate) instances: std::sync::atomic::AtomicU32,
 }
 
 /// The persistent frame target and where it sits: what damage tracking and
@@ -733,6 +736,9 @@ pub struct PlanBuffers {
 	/// During planning, only this prefix is committed. The untouched tail
 	/// still contains the last plan's instances for ordered glyph hits.
 	pub(crate) prim_count:        usize,
+	/// The order the plan's draws read `prims` in, which is how they are
+	/// uploaded.
+	pub(crate) batches:           crate::plan::Batches,
 	pub(crate) runs:              crate::plan::GlyphRuns,
 	/// The layers this plan looked up in the raster cache, by the index of
 	/// their command (`Canvas::plan_layer`).
@@ -1126,8 +1132,8 @@ impl Canvas {
 	/// A canvas with nothing drawn and no frame streams yet.
 	pub(crate) fn new(device: &gpu::Device) -> Self {
 		Self {
-			compact:  device.info().uses_compact_pipelines(),
-			frame:    FrameState {
+			compact:                device.info().uses_compact_pipelines(),
+			frame:                  FrameState {
 				frame_target: None,
 				frame_key: [0; 4],
 				frame_dims: [0; 2],
@@ -1137,7 +1143,7 @@ impl Canvas {
 				#[cfg(any(target_os = "macos", target_os = "ios"))]
 				dozing: false,
 			},
-			damage:   DamageState {
+			damage:                 DamageState {
 				tiles:          Vec::new(),
 				tile_scratch:   Vec::new(),
 				pending_tiles:  None,
@@ -1149,7 +1155,7 @@ impl Canvas {
 				root_reads:     Vec::new(),
 				hashes:         crate::damage::SceneHashes::default(),
 			},
-			surfaces: SurfaceChain {
+			surfaces:               SurfaceChain {
 				items:         Vec::new(),
 				nested:        Vec::new(),
 				chain:         Vec::new(),
@@ -1157,9 +1163,10 @@ impl Canvas {
 				blend_scratch: None,
 				hold:          0,
 			},
-			bufs:     PlanBuffers {
+			bufs:                   PlanBuffers {
 				prims: Vec::new(),
 				prim_count: 0,
+				batches: crate::plan::Batches::default(),
 				runs: crate::plan::GlyphRuns::default(),
 				layers: HashMap::default(),
 				prev_layers: HashMap::default(),
@@ -1177,7 +1184,7 @@ impl Canvas {
 				skipped_pipelines: false,
 				senses: Vec::new(),
 			},
-			targets:  TargetPool {
+			targets:                TargetPool {
 				retired:      Vec::new(),
 				frame_spare:  None,
 				pool:         Vec::new(),
@@ -1187,7 +1194,7 @@ impl Canvas {
 				copy_params:  0,
 				sense:        None,
 			},
-			caches:   LayerCaches {
+			caches:                 LayerCaches {
 				path_tiles:       TileCache::default(),
 				path_memo:        PathMemo::default(),
 				path_atlas:       PathAtlasQueue::default(),
@@ -1199,11 +1206,13 @@ impl Canvas {
 				glyph_scratch:    HashMap::default(),
 				prepared:         None,
 			},
-			stream:   UploadState::default(),
-			device:   device.clone(),
-			timings:  crate::FrameTimings::default(),
-			replay:   crate::plan::Replay::default(),
-			leaves:   crate::plan::Leaves::default(),
+			stream:                 UploadState::default(),
+			device:                 device.clone(),
+			timings:                crate::FrameTimings::default(),
+			replay:                 crate::plan::Replay::default(),
+			leaves:                 crate::plan::Leaves::default(),
+			#[cfg(test)]
+			instances:              std::sync::atomic::AtomicU32::new(0),
 		}
 	}
 
