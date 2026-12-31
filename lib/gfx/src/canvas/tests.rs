@@ -357,8 +357,8 @@ fn a_rounded_pane_split_around_its_corners_draws_the_same_pixels() {
 	}
 }
 
-/// Eight 128 px tiles in a row, each with a fill and a ring, which join into
-/// a draw per pipeline, and a shadow in the last: a change in another tile
+/// Eight 128 px tiles in a row, each with a fill and a round ring, which join
+/// into a draw per pipeline, and a shadow in the last: a change in another tile
 /// leaves the shadow's draw out.
 #[test]
 fn partial_redraws_issue_only_the_draws_their_damage_reaches() {
@@ -371,7 +371,7 @@ fn partial_redraws_issue_only_the_draws_their_damage_reaches() {
 			fill(&mut scene, Rect::new(x, 32.0, 24.0, 24.0), if i == 3 { hot } else { Rgba::WHITE });
 			scene.ring(
 				Rect::new(x + 40.0, 32.0, 24.0, 24.0),
-				Radii::ZERO,
+				Radii::all(4.0),
 				2.0,
 				&Paint::Solid(Rgba::WHITE),
 			);
@@ -395,7 +395,7 @@ fn partial_redraws_issue_only_the_draws_their_damage_reaches() {
 	assert_eq!((t.passes, t.draws), (2, 2), "the damaged tile needs no shadow");
 }
 
-/// Fills and rings by turns join into a draw per pipeline while they lie
+/// Fills and round rings by turns join into a draw per pipeline while they lie
 /// apart; one over another stays on top of it, in a draw of its own.
 #[test]
 fn draws_join_only_past_what_they_do_not_overlap() {
@@ -408,7 +408,7 @@ fn draws_join_only_past_what_they_do_not_overlap() {
 			let shade = 0.1 + i as f32 * 0.1;
 			fill(&mut scene, at, Rgba::new(shade, 0.0, 0.0, 1.0));
 			let ring = Paint::Solid(Rgba::new(0.0, shade, 0.0, 1.0));
-			scene.ring(at, Radii::ZERO, 4.0, &ring);
+			scene.ring(at, Radii::all(4.0), 4.0, &ring);
 		}
 		renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 256, 40, 1.0, Rgba::BLACK);
 		(renderer.frame_timings().draws, renderer.offscreen_texels(&gpu))
