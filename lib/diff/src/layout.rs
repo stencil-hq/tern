@@ -457,15 +457,26 @@ pub struct Insert {
 
 /// `layout` with notes' rows ([`Vis::Note`]) under the visual rows
 /// `inserts` name (sorted by [`Insert::after`]; notes under one row keep
-/// their order).
+/// their order). Notes past the last visual row are ignored.
 ///
 /// And `seg`, each visual row's wrap segment, with a 0 for
 /// each note row (left empty when `seg` is: no wrap). Seeks to diff rows
 /// move with their rows.
 pub fn annotate(layout: &Layout, seg: &[u32], inserts: &[Insert]) -> (Layout, Vec<u32>) {
-	let added: usize = inserts.iter().map(|i| i.rows.max(1) as usize).sum();
-	let mut vis = Vec::with_capacity(layout.vis.len() + added);
-	let mut segs = Vec::with_capacity(if seg.is_empty() { 0 } else { seg.len() + added });
+	// Only the sorted prefix anchored in the layout can contribute rows.
+	// Bound the reservation, not the number of rows a note can display.
+	let added = inserts
+		.iter()
+		.take_while(|i| i.after < layout.len())
+		.map(|i| i.rows.max(1) as usize)
+		.fold(0, usize::saturating_add)
+		.min(4096);
+	let mut vis = Vec::with_capacity(layout.len().saturating_add(added));
+	let mut segs = Vec::with_capacity(if seg.is_empty() {
+		0
+	} else {
+		seg.len().min(layout.len()).saturating_add(added)
+	});
 	let mut moved = Vec::with_capacity(layout.vis.len());
 	let mut next = inserts.iter().peekable();
 	for (at, &v) in layout.vis.iter().enumerate() {
@@ -595,6 +606,36 @@ mod tests {
 		reveal.all(&regions);
 		assert_eq!(joins(&reveal), [true, true]);
 		assert!(!reveal.joins(&[], 0), "a diff without its surroundings");
+	}
+
+	#[test]
+	fn ignored_notes_reserve_no_visual_or_wrap_rows() {
+		let ignored = Insert { after: 0, note: 1, rows: 10_000 };
+		let (empty, _) = annotate(&Layout::default(), &[], &[ignored]);
+		assert_eq!(empty.vis.capacity(), 0);
+
+		let base = file(2);
+		let visible = Insert { after: 1, note: 0, rows: 2 };
+		let outside = Insert { after: base.len(), ..ignored };
+		let (expected, wraps) = annotate(&base, &[0, 1], &[visible]);
+		let (actual, seg) = annotate(&base, &[0, 1], &[visible, outside]);
+		assert_eq!(actual, expected);
+		assert_eq!(seg, wraps);
+		assert_eq!(actual.vis.capacity(), expected.vis.capacity());
+		assert_eq!(seg.capacity(), wraps.capacity());
+	}
+
+	#[test]
+	fn long_notes_keep_all_rows_wrap_segments_and_seeks() {
+		let base = split(&[Row { kind: Kind::Context, old: true, new: true }; 2]);
+		let note = Insert { after: 0, note: 7, rows: 5000 };
+		let (layout, seg) = annotate(&base, &[1, 2], &[note]);
+		assert_eq!(layout.first, [0, 5001]);
+		assert_eq!(layout.vis[5000], Vis::Note { note: 7, line: 4999 });
+		assert_eq!(layout.vis[5001], Vis::Pair { row: 1 });
+		assert_eq!(seg.len(), 5002);
+		assert_eq!((seg[0], seg[5001]), (1, 2));
+		assert!(seg[1..5001].iter().all(|&s| s == 0));
 	}
 
 	#[test]
