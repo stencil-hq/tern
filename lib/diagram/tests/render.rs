@@ -197,6 +197,140 @@ fn links_keep_the_pattern_their_source_gives_them() {
 	assert_eq!(dashed(parsed.svg().tree().root()), 1, "only the dotted link is dashed");
 }
 
+/// Reads the SVG weight that will be inherited by a label's text leaf.
+fn label_weight<'a>(node: stencil_xml::Node<'a, '_>) -> &'a str {
+	node
+		.ancestors()
+		.filter_map(|node| node.attribute("style"))
+		.flat_map(|style| style.split(';'))
+		.filter_map(|decl| decl.split_once(':'))
+		.find_map(|(name, value)| (name.trim() == "font-weight").then(|| value.trim()))
+		.unwrap_or("normal")
+}
+
+#[test]
+fn markdown_flowchart_titles_keep_their_weight_and_fit_their_nodes() {
+	let fonts = Fonts::load(fonts_dir());
+	let source = include_str!("fixtures/markdown-flowchart-labels.mmd");
+	for (name, theme) in &THEMES {
+		let diagram = render(source, theme, &fonts).expect("renders");
+		let doc = stencil_xml::Document::parse(&diagram.svg).expect("SVG");
+		let mut previous_bottom = None;
+		for (id, diamond, expected) in [
+			(
+				"-A-",
+				false,
+				&[
+					("Read input", "700"),
+					("Load the selected file", "normal"),
+					("Check the required fields", "normal"),
+				][..],
+			),
+			("-B-", true, &[("Valid input?", "700"), ("All required fields present", "normal")][..]),
+			("-C-", false, &[("Continue", "normal")][..]),
+		] {
+			let node = doc
+				.descendants()
+				.find(|node| {
+					node.attribute("class").is_some_and(|classes| {
+						classes.split_ascii_whitespace().any(|name| name == "node")
+					}) && node.attribute("id").is_some_and(|value| value.contains(id))
+				})
+				.expect("flowchart node");
+			let label = node
+				.descendants()
+				.filter(|node| node.has_tag_name("use"))
+				.filter_map(|node| node.attribute("href")?.strip_prefix('#'))
+				.find_map(|id| {
+					doc.descendants()
+						.find(|node| node.attribute("id") == Some(id))
+				})
+				.expect("label instance");
+			let viewport = label
+				.children()
+				.find(|node| node.has_tag_name("svg"))
+				.expect("label viewport");
+			let rows: Vec<_> = viewport
+				.children()
+				.filter(|node| node.has_tag_name("text"))
+				.map(|row| {
+					let leaf = row
+						.descendants()
+						.find(stencil_xml::Node::is_text)
+						.expect("label text");
+					(leaf.text().expect("text leaf"), label_weight(leaf))
+				})
+				.collect();
+			assert_eq!(rows, expected, "{name} {id}");
+			let dimension = |attr| viewport.attribute(attr).unwrap().parse::<f32>().unwrap();
+			let bounds = diagram
+				.node_box(|value| value.contains(id))
+				.expect("node bounds");
+			let (width, height) = (dimension("width"), dimension("height"));
+			if diamond {
+				assert!(
+					width + height < bounds.w.min(bounds.h),
+					"{name}: label crosses the diamond's sides"
+				);
+			} else {
+				assert!(
+					width < bounds.w && height < bounds.h,
+					"{name} {id}: label exceeds its rectangle"
+				);
+			}
+			assert!(
+				previous_bottom.is_none_or(|bottom| bottom < bounds.y),
+				"{name} {id}: no space between nodes for the connector"
+			);
+			previous_bottom = Some(bounds.y + bounds.h);
+		}
+	}
+}
+
+#[test]
+fn bold_flowchart_runs_widen_nodes_and_survive_wrapping() {
+	let fonts = Fonts::load(fonts_dir());
+	let bold = "flowchart TD\n  A[\"`**MMMMMMMM**`\"]";
+	let plain = "flowchart TD\n  A[\"MMMMMMMM\"]";
+	let width = |source| {
+		render(source, &Theme::LIGHT, &fonts)
+			.expect("renders")
+			.node_box(|id| id.contains("-A-"))
+			.expect("node A")
+			.w
+	};
+	assert!(width(bold) > width(plain), "layout measured the bold label as regular");
+
+	let diagram = render(
+		"flowchart TD\n  A[\"`**Wide label wraps over several bold words in this title** and ends \
+		 in regular weight`\"]",
+		&Theme::LIGHT,
+		&fonts,
+	)
+	.expect("renders");
+	let doc = stencil_xml::Document::parse(&diagram.svg).expect("SVG");
+	let rows: Vec<_> = doc
+		.descendants()
+		.filter(|node| node.has_tag_name("text"))
+		.collect();
+	assert!(rows.len() > 1, "long label should wrap");
+	let leaves: Vec<_> = rows
+		.iter()
+		.flat_map(|row| row.descendants().filter(stencil_xml::Node::is_text))
+		.collect();
+	let words = |weight| {
+		leaves
+			.iter()
+			.filter(|&&node| label_weight(node) == weight)
+			.filter_map(|node| node.text())
+			.flat_map(str::split_whitespace)
+			.collect::<Vec<_>>()
+			.join(" ")
+	};
+	assert_eq!(words("700"), "Wide label wraps over several bold words in this title");
+	assert_eq!(words("normal"), "and ends in regular weight");
+}
+
 /// A node's box fits its label in its own advances: eight wide letters make a
 /// wider box than eight narrow ones.
 #[test]

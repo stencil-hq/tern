@@ -1,6 +1,6 @@
 use crate::text::html_wrap::{NormalizedHtmlText, PlannedHtmlLine, plan_html_lines};
 use crate::text::{HtmlWhiteSpace, TextMeasurer, TextStyle};
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 use super::css::{extract_style_property_with_checkpoints, parse_css_px_value};
 use crate::svg::pipeline::{
@@ -12,10 +12,86 @@ pub(super) enum HtmlTextFragment {
     Text {
         text: String,
         white_space: HtmlWhiteSpace,
+        font: InlineFont,
         // Common ancestry depth and mode at the boundary with the previous text leaf.
         boundary_white_space: Option<(usize, HtmlWhiteSpace)>,
     },
     HardBreak,
+}
+
+/// Font attributes that can vary within a line without changing the line box.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct InlineFont {
+    pub(super) weight: Option<String>,
+    pub(super) style: Option<String>,
+}
+
+impl InlineFont {
+    fn differs_from(&self, base: &TextStyle) -> bool {
+        self.weight != base.font_weight || self.style != base.font_style
+    }
+
+    fn measure(&self, text: &str, measurer: &dyn TextMeasurer, base: &TextStyle) -> f64 {
+        let style = TextStyle {
+            font_weight: self.weight.clone(),
+            font_style: self.style.clone(),
+            ..base.clone()
+        };
+        measurer.measure_html_line_width_px(text, &style)
+    }
+}
+
+/// Normalized text with the font overrides attached to byte ranges. Wrapping can
+/// trim or split those ranges, but never changes the font of surviving text.
+#[derive(Default)]
+pub(super) struct NormalizedLabel {
+    pub(super) text: NormalizedHtmlText,
+    overrides: Vec<(Range<usize>, InlineFont)>,
+}
+
+impl NormalizedLabel {
+    pub(super) fn parts<'a>(
+        &'a self,
+        start: usize,
+        text: &'a str,
+    ) -> impl Iterator<Item = (&'a str, Option<&'a InlineFont>)> {
+        let index = self.overrides.partition_point(|(range, _)| range.end <= start);
+        let mut overrides = self.overrides[index..].iter().peekable();
+        let mut offset = start;
+        let mut rest = text;
+        std::iter::from_fn(move || {
+            if rest.is_empty() {
+                return None;
+            }
+            let (len, font) = match overrides.peek() {
+                Some((range, _)) if offset < range.start => (range.start - offset, None),
+                Some((range, font)) => {
+                    let len = range.end - offset;
+                    overrides.next();
+                    (len, Some(font))
+                }
+                None => (rest.len(), None),
+            };
+            let (part, remaining) = rest.split_at(len.min(rest.len()));
+            rest = remaining;
+            offset += part.len();
+            Some((part, font))
+        })
+    }
+
+    fn add_font(&mut self, start: usize, font: &InlineFont, base: &TextStyle) {
+        let end = self.text.len();
+        if start == end || !font.differs_from(base) {
+            return;
+        }
+        if let Some((range, previous)) = self.overrides.last_mut()
+            && range.end == start && previous == font
+        {
+            range.end = end;
+        } else {
+            self.overrides.push((start..end, font.clone()));
+        }
+    }
 }
 
 fn replace_with_checkpoint<E>(
@@ -118,30 +194,34 @@ fn normalize_html_source_newlines<E>(
 
 pub(super) fn normalized_foreign_object_text<E>(
     fragments: &[HtmlTextFragment],
+    base: &TextStyle,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<NormalizedHtmlText, E> {
-    let mut normalized = NormalizedHtmlText::default();
+) -> Result<NormalizedLabel, E> {
+    let mut normalized = NormalizedLabel::default();
     for (index, fragment) in fragments.iter().enumerate() {
         checkpoint_loop(index, checkpoint)?;
         match fragment {
-            HtmlTextFragment::HardBreak => normalized.hard_break(),
+            HtmlTextFragment::HardBreak => normalized.text.hard_break(),
             HtmlTextFragment::Text {
                 text,
                 white_space,
+                font,
                 boundary_white_space,
             } => {
                 if let Some((depth, mode)) = boundary_white_space {
-                    normalized.inline_boundary(*depth, *mode);
+                    normalized.text.inline_boundary(*depth, *mode);
                 }
                 // HTML parsing normalizes literal source CR before resolving character references.
                 let text = normalize_html_source_newlines(text, checkpoint)?;
                 // Mermaid's literal escape is an explicit break independently of CSS mode.
                 for (part_index, part) in text.split("\\n").enumerate() {
                     if part_index > 0 {
-                        normalized.hard_break();
+                        normalized.text.hard_break();
                     }
+                    let start = normalized.text.len();
                     let decoded = decode_html_entities(part, checkpoint)?;
-                    normalized.append(&decoded, *white_space, checkpoint)?;
+                    normalized.text.append(&decoded, *white_space, checkpoint)?;
+                    normalized.add_font(start, font, base);
                 }
             }
         }
@@ -151,17 +231,28 @@ pub(super) fn normalized_foreign_object_text<E>(
 }
 
 pub(super) fn wrap_html_text<E>(
-    text: &NormalizedHtmlText,
+    label: &NormalizedLabel,
     max_width: Option<f64>,
     measurer: &dyn TextMeasurer,
     style: &TextStyle,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<PlannedHtmlLine>, E> {
+    let uniform = label.overrides.is_empty();
     plan_html_lines(
-        text,
+        &label.text,
         max_width,
-        measurer.begin_html_line_width(style),
-        &mut |text| Ok(measurer.measure_html_line_width_px(text, style)),
+        if uniform { measurer.begin_html_line_width(style) } else { None },
+        &mut |start, text| {
+            if uniform {
+                return Ok(measurer.measure_html_line_width_px(text, style));
+            }
+            Ok(label.parts(start, text).map(|(part, font)| {
+                match font {
+                    Some(font) => font.measure(part, measurer, style),
+                    None => measurer.measure_html_line_width_px(part, style),
+                }
+            }).sum())
+        },
         checkpoint,
     )
 }
@@ -201,7 +292,7 @@ pub(super) fn foreign_object_html_wrapping<E>(
 
 #[cfg(test)]
 mod tests {
-    use super::{foreign_object_html_wrapping, wrap_html_text};
+    use super::{NormalizedLabel, foreign_object_html_wrapping, wrap_html_text};
     use crate::text::html_wrap::{HtmlWhiteSpace, NormalizedHtmlText};
     use crate::text::{DeterministicTextMeasurer, TextStyle};
     use std::convert::Infallible;
@@ -211,10 +302,13 @@ mod tests {
         let measurer =
             DeterministicTextMeasurer::default().with_width_callback(|text, _| text.len() as f64);
         let mut checkpoint = || Ok::<_, Infallible>(());
-        let text = NormalizedHtmlText::single_mode(
-            "iiii iiii iiii iiii iiii iiii",
-            HtmlWhiteSpace::BreakSpaces,
-        );
+        let text = NormalizedLabel {
+            text: NormalizedHtmlText::single_mode(
+                "iiii iiii iiii iiii iiii iiii",
+                HtmlWhiteSpace::BreakSpaces,
+            ),
+            ..Default::default()
+        };
         let lines = wrap_html_text(
             &text,
             Some(9.5),
@@ -235,10 +329,13 @@ mod tests {
         let measurer =
             DeterministicTextMeasurer::default().with_width_callback(|text, _| text.len() as f64);
         let mut checkpoint = || Ok::<_, Infallible>(());
-        let text = NormalizedHtmlText::single_mode(
-            "iiii iiii iiii iiii iiii iiii",
-            HtmlWhiteSpace::Normal,
-        );
+        let text = NormalizedLabel {
+            text: NormalizedHtmlText::single_mode(
+                "iiii iiii iiii iiii iiii iiii",
+                HtmlWhiteSpace::Normal,
+            ),
+            ..Default::default()
+        };
         let lines = wrap_html_text(
             &text,
             Some(9.5),
@@ -264,7 +361,10 @@ mod tests {
         )
         .unwrap();
         let measurer = DeterministicTextMeasurer::default();
-        let text = NormalizedHtmlText::single_mode("iiii iiii", HtmlWhiteSpace::Nowrap);
+        let text = NormalizedLabel {
+            text: NormalizedHtmlText::single_mode("iiii iiii", HtmlWhiteSpace::Nowrap),
+            ..Default::default()
+        };
         let lines = wrap_html_text(
             &text,
             width,

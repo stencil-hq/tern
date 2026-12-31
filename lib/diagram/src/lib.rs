@@ -42,10 +42,7 @@ use merman::{
 use parking_lot::Mutex;
 // Listed only for its features ("One build" in the workspace manifest).
 use phf_shared_0_13 as _;
-use skrifa::{
-	FontRef, MetadataProvider,
-	instance::{LocationRef, Size as FontSize},
-};
+use skrifa::{FontRef, MetadataProvider, instance::Size as FontSize};
 use stencil_color::{Rgb8, Rgba8};
 use stencil_hash::HashMap;
 use stencil_math::{DRect, DVec2, Rect, Size};
@@ -256,22 +253,54 @@ pub struct Fonts {
 	/// The original page faces, shared with the measuring registry.
 	registrations: FontRegistrations,
 	/// The measuring registry, not needed by users that only typeset SVG.
-	labels:        OnceLock<Mutex<LabelFonts>>,
+	labels:        OnceLock<Arc<Mutex<LabelFonts>>>,
 	/// The page fonts and generic mappings used to lay out SVG text.
 	svg:           SvgFonts,
 }
 
 struct LabelFonts {
-	fonts:    FontSystem,
-	style:    TextStyle,
-	advances: HashMap<char, Option<f64>>,
+	fonts:   FontSystem,
+	regular: LabelFace,
+	bold:    LabelFace,
 }
 
 impl LabelFonts {
 	fn new(fonts: FontSystem) -> Self {
-		let style =
+		let regular =
 			TextStyle { families: vec![Family::Named(SANS_FAMILY.to_owned())], ..Default::default() };
-		Self { fonts, style, advances: HashMap::default() }
+		let bold = TextStyle { weight: 700.0, ..regular.clone() };
+		Self { fonts, regular: LabelFace::new(regular), bold: LabelFace::new(bold) }
+	}
+
+	fn bold_advances(&mut self, chars: impl Iterator<Item = char>) -> measure::Advances {
+		self.bold.advances(&mut self.fonts, chars)
+	}
+}
+
+struct LabelFace {
+	style: TextStyle,
+	cache: HashMap<char, Option<f64>>,
+}
+
+impl LabelFace {
+	fn new(style: TextStyle) -> Self {
+		Self { style, cache: HashMap::default() }
+	}
+
+	fn advances(
+		&mut self,
+		fonts: &mut FontSystem,
+		chars: impl Iterator<Item = char>,
+	) -> measure::Advances {
+		chars
+			.filter_map(|ch| {
+				self
+					.cache
+					.entry(ch)
+					.or_insert_with(|| advance(fonts, &self.style, ch))
+					.map(|em| (ch, em))
+			})
+			.collect()
 	}
 }
 
@@ -281,7 +310,7 @@ impl Fonts {
 		let mut fonts = FontSystem::new();
 		fonts.load_dir(dir);
 		let registrations = fonts.registrations();
-		Self::new(registrations, OnceLock::from(Mutex::new(LabelFonts::new(fonts))))
+		Self::new(registrations, OnceLock::from(Arc::new(Mutex::new(LabelFonts::new(fonts)))))
 	}
 
 	/// Uses a document's registered faces, including its private-use fallback.
@@ -291,7 +320,7 @@ impl Fonts {
 
 	/// Maps SVG generic names to their page faces for text in figures and
 	/// diagrams.
-	fn new(registrations: FontRegistrations, labels: OnceLock<Mutex<LabelFonts>>) -> Self {
+	fn new(registrations: FontRegistrations, labels: OnceLock<Arc<Mutex<LabelFonts>>>) -> Self {
 		let svg = Self::svg_fonts(registrations.font_system());
 		Self { registrations, labels, svg }
 	}
@@ -319,23 +348,10 @@ impl Fonts {
 			.with_fallback(SANS_FAMILY)
 	}
 
-	/// Advances in em of the printable ASCII characters and those in `text`,
-	/// which covers both source characters and entities decoded by Mermaid.
-	fn advances(&self, text: &str) -> measure::Advances {
-		let mut labels = self
+	fn label_fonts(&self) -> &Arc<Mutex<LabelFonts>> {
+		self
 			.labels
-			.get_or_init(|| Mutex::new(LabelFonts::new(self.registrations.font_system())))
-			.lock();
-		let LabelFonts { fonts, style, advances } = &mut *labels;
-		(' '..='~')
-			.chain(text.chars())
-			.filter_map(|ch| {
-				advances
-					.entry(ch)
-					.or_insert_with(|| advance(fonts, style, ch))
-					.map(|em| (ch, em))
-			})
-			.collect()
+			.get_or_init(|| Arc::new(Mutex::new(LabelFonts::new(self.registrations.font_system()))))
 	}
 
 	/// SVG parse options that draw text with the page's fonts and sans default.
@@ -353,8 +369,15 @@ fn advance(fonts: &mut FontSystem, style: &TextStyle, ch: char) -> Option<f64> {
 	let (_, face) = fonts.face_for_char(style, ch)?;
 	let font = FontRef::from_index(&face.data, face.index).ok()?;
 	let glyph = font.charmap().map(ch)?;
+	let variation;
+	let coords = if style.weight != 400.0 {
+		variation = font.axes().location([("wght", style.weight)]);
+		variation.coords()
+	} else {
+		&[]
+	};
 	let advance = font
-		.glyph_metrics(FontSize::unscaled(), LocationRef::default())
+		.glyph_metrics(FontSize::unscaled(), coords)
 		.advance_width(glyph)?;
 	Some(f64::from(advance) / f64::from(face.upem))
 }
@@ -404,8 +427,12 @@ pub fn render_kind(
 
 /// [`render`] for `source` exactly as mermaid parses it.
 fn render_source(source: &str, theme: &Theme, fonts: &Fonts) -> Result<Diagram, Error> {
-	let advances = Arc::new(fonts.advances(source));
-	let policy = measure::policy(Arc::clone(&advances));
+	let label_fonts = fonts.label_fonts();
+	let advances = {
+		let LabelFonts { fonts, regular, .. } = &mut *label_fonts.lock();
+		Arc::new(regular.advances(fonts, (' '..='~').chain(source.chars())))
+	};
+	let policy = measure::policy(Arc::clone(&advances), Arc::clone(label_fonts));
 	let pipeline = SvgPipeline::resvg_safe().with_postprocessor(labels::PageLabels::new(advances));
 	let inks = colors::Inks::of(theme);
 	let source = colors::tame(source, &inks);

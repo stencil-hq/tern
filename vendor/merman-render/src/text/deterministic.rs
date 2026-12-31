@@ -761,7 +761,7 @@ fn wrapped_text_layout<W: LineWidthProvider>(
                 &normalized,
                 Some(width),
                 builtin,
-                &mut |text| width_model.width_px(text),
+                &mut |_, text| width_model.width_px(text),
                 &mut || Ok(()),
             )?;
             lines.extend(planned.into_iter().map(|line| line.text));

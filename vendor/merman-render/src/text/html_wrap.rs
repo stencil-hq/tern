@@ -77,6 +77,10 @@ impl NormalizedHtmlText {
         }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.text.len()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
@@ -171,6 +175,8 @@ impl NormalizedHtmlText {
 
 #[derive(Debug)]
 pub(crate) struct PlannedHtmlLine {
+    /// Byte offset of the first retained character in the normalized source.
+    pub(crate) start: usize,
     pub(crate) text: String,
     pub(crate) width: f64,
     pub(crate) alignment_width: f64,
@@ -186,6 +192,7 @@ fn separator(ch: char) -> bool {
 /// Growing line state. The built-in route retains Unicode shaping state; opaque routes always
 /// receive the complete visible candidate, including a conditional hyphen when selected.
 struct Candidate {
+    start: usize,
     text: String,
     width: Option<BuiltinHtmlLineWidth>,
     trimmed: usize,
@@ -196,6 +203,7 @@ struct Candidate {
 }
 
 struct CandidateSnapshot {
+    start: usize,
     len: usize,
     trimmed: usize,
     non_hanging: usize,
@@ -208,6 +216,7 @@ struct CandidateSnapshot {
 impl Candidate {
     fn snapshot(&self) -> CandidateSnapshot {
         CandidateSnapshot {
+            start: self.start,
             len: self.text.len(),
             trimmed: self.trimmed,
             non_hanging: self.non_hanging,
@@ -219,6 +228,7 @@ impl Candidate {
     }
 
     fn restore(&mut self, snapshot: CandidateSnapshot) {
+        self.start = snapshot.start;
         self.text.truncate(snapshot.len);
         self.trimmed = snapshot.trimmed;
         self.non_hanging = snapshot.non_hanging;
@@ -232,6 +242,7 @@ impl Candidate {
             width.reset();
         }
         Self {
+            start: 0,
             text: String::new(),
             trimmed: 0,
             non_hanging: 0,
@@ -259,12 +270,16 @@ impl Candidate {
             }
             self.append_regular(
                 &text[regular_start..relative],
+                offset + regular_start,
                 source.mode_at(offset + relative.saturating_sub(1)),
             );
             regular_start = relative + ch.len_utf8();
             let mode = source.mode_at(offset + relative);
-            if self.text.is_empty() && ch == ' ' && !mode.preserves_spaces() {
-                continue;
+            if self.text.is_empty() {
+                if ch == ' ' && !mode.preserves_spaces() {
+                    continue;
+                }
+                self.start = offset + relative;
             }
             self.text.push(ch);
             if let Some(width) = &mut self.width {
@@ -289,14 +304,18 @@ impl Candidate {
         }
         self.append_regular(
             &text[regular_start..],
+            offset + regular_start,
             source.mode_at(offset + text.len().saturating_sub(1)),
         );
         checkpoint()
     }
 
-    fn append_regular(&mut self, text: &str, mode: HtmlWhiteSpace) {
+    fn append_regular(&mut self, text: &str, start: usize, mode: HtmlWhiteSpace) {
         if text.is_empty() {
             return;
+        }
+        if self.text.is_empty() {
+            self.start = start;
         }
         // SHY has no unselected glyph, but its control boundary still participates in shaping.
         // Removing it here would join otherwise independent combining or ZWJ sequences.
@@ -316,7 +335,7 @@ impl Candidate {
         end: usize,
         state: &Option<BuiltinHtmlLineWidth>,
         hyphen: bool,
-        measure: &mut impl FnMut(&str) -> Result<f64, E>,
+        measure: &mut impl FnMut(usize, &str) -> Result<f64, E>,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<f64, E> {
         checkpoint()?;
@@ -327,9 +346,9 @@ impl Candidate {
             }
             width.width_px()
         } else if hyphen {
-            measure(&html_line_text_with_break(&self.text[..end], true))?
+            measure(self.start, &html_line_text_with_break(&self.text[..end], true))?
         } else {
-            measure(&self.text[..end])?
+            measure(self.start, &self.text[..end])?
         };
         checkpoint()?;
         Ok(result)
@@ -338,7 +357,7 @@ impl Candidate {
     fn fit_width<E>(
         &self,
         hyphen: bool,
-        measure: &mut impl FnMut(&str) -> Result<f64, E>,
+        measure: &mut impl FnMut(usize, &str) -> Result<f64, E>,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<f64, E> {
         self.measured(
@@ -355,7 +374,7 @@ impl Candidate {
         soft: bool,
         hyphen: bool,
         limit: Option<f64>,
-        measure: &mut impl FnMut(&str) -> Result<f64, E>,
+        measure: &mut impl FnMut(usize, &str) -> Result<f64, E>,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<PlannedHtmlLine, E> {
         self.text.truncate(self.trimmed);
@@ -367,7 +386,7 @@ impl Candidate {
         }
         // Final measurement uses the same backend contract as natural-width measurement.
         checkpoint()?;
-        let width = measure(&self.text)?;
+        let width = measure(self.start, &self.text)?;
         checkpoint()?;
         let conditional = self.retained_mode == HtmlWhiteSpace::PreWrap && !soft;
         let hangs = !hyphen
@@ -385,6 +404,7 @@ impl Candidate {
             width
         };
         Ok(PlannedHtmlLine {
+            start: self.start,
             text: self.text,
             width,
             alignment_width,
@@ -397,7 +417,7 @@ pub(crate) fn plan_html_lines<E>(
     source: &NormalizedHtmlText,
     max_width: Option<f64>,
     builtin: Option<BuiltinHtmlLineWidth>,
-    measure: &mut impl FnMut(&str) -> Result<f64, E>,
+    measure: &mut impl FnMut(usize, &str) -> Result<f64, E>,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<PlannedHtmlLine>, E> {
     let limit = max_width.filter(|width| width.is_finite() && *width > 0.0);
@@ -547,7 +567,7 @@ mod tests {
             &source,
             Some(limit),
             None,
-            &mut |text| Ok(text.chars().count() as f64 * 10.0),
+            &mut |_, text| Ok(text.chars().count() as f64 * 10.0),
             &mut checkpoint,
         )
         .unwrap()
@@ -627,7 +647,7 @@ mod tests {
             &source,
             Some(40.0),
             None,
-            &mut |text| {
+            &mut |_, text| {
                 Ok::<f64, Infallible>(
                     text.chars()
                         .map(|ch| match ch {
@@ -667,7 +687,7 @@ mod tests {
         ] {
             let source = NormalizedHtmlText::single_mode(&text, HtmlWhiteSpace::BreakSpaces);
             let mut checkpoint = || Ok::<(), Infallible>(());
-            let mut measure = |text: &str| {
+            let mut measure = |_, text: &str| {
                 Ok::<f64, Infallible>(super::super::TextMeasurer::measure_html_line_width_px(
                     &measurer, text, &style,
                 ))
@@ -722,7 +742,7 @@ mod tests {
             HtmlWhiteSpace::Pre,
         ] {
             let source = NormalizedHtmlText::single_mode(raw, mode);
-            let mut measure = |text: &str| {
+            let mut measure = |_, text: &str| {
                 Ok::<f64, Infallible>(super::super::TextMeasurer::measure_html_line_width_px(
                     &measurer, text, &style,
                 ))
@@ -808,7 +828,7 @@ mod tests {
                 &source,
                 Some(10.0),
                 None,
-                &mut |text| Ok(text.chars().count() as f64 * 10.0),
+                &mut |_, text| Ok(text.chars().count() as f64 * 10.0),
                 &mut checkpoint,
             )
             .unwrap();

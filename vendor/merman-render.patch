@@ -32,6 +32,10 @@ Writes resvg fallback labels without `transform: none` in their styles
 thousands per page of diagrams, and the resvg-safe stylesheet sets no
 transform for it to undo.
 
+Keeps the computed weight and slant of inline runs when flattening HTML labels,
+including across authored line breaks and soft wraps (src/svg/fallback.rs,
+src/svg/fallback/{cascade,html}.rs, src/text/{html_wrap,deterministic}.rs).
+
 Drop each fix once upstream ships it.
 
 Parses XML with stencil-xml and `data:` URLs with stencil-encoding instead of
@@ -545,9 +549,14 @@ diff -r a/src/state/label.rs b/src/state/label.rs
      }
  
 diff -r a/src/svg/fallback/cascade.rs b/src/svg/fallback/cascade.rs
---- a/src/svg/fallback/cascade.rs	2026-12-28 04:21:19
-+++ b/src/svg/fallback/cascade.rs	2026-12-28 04:26:36
-@@ -5,9 +5,9 @@
+--- a/src/svg/fallback/cascade.rs
++++ b/src/svg/fallback/cascade.rs
+@@ -1,13 +1,13 @@
+ use super::css::StyleDeclarationScanner;
+-use super::html::HtmlTextFragment;
++use super::html::{HtmlTextFragment, InlineFont};
+ use crate::svg::pipeline::{
+     SvgTagScanner, checkpoint_loop, end_tag_name, find_tag_end_with_checkpoints,
      find_with_checkpoints, start_tag_name, trim_with_checkpoints,
  };
  use crate::text::{HtmlWhiteSpace, TextStyle};
@@ -560,7 +569,52 @@ diff -r a/src/svg/fallback/cascade.rs b/src/svg/fallback/cascade.rs
  };
  use merman_core::theme_color::ThemeColor;
  use std::collections::{HashMap, HashSet};
-@@ -1528,9 +1528,9 @@
+@@ -83,6 +83,15 @@
+     paint: Vec<(String, String)>,
+ }
+ 
++impl ResolvedStyle {
++    fn inline_font(&self) -> InlineFont {
++        InlineFont {
++            weight: self.font_weight.clone(),
++            style: self.font_style.clone(),
++        }
++    }
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ enum LineHeight {
+     Normal,
+@@ -896,6 +905,7 @@
+                             .map(|style| style.white_space)
+                             .unwrap_or_default()
+                     },
++                    font: computed_styles.last().map_or_else(InlineFont::default, ResolvedStyle::inline_font),
+                 });
+                 if html_text_is_visible(text) && !self.budget.matching_exhausted {
+                     observed.observe(&path, &computed_styles);
+@@ -982,6 +992,7 @@
+                         .map(|style| style.white_space)
+                         .unwrap_or_default()
+                 },
++                font: computed_styles.last().map_or_else(InlineFont::default, ResolvedStyle::inline_font),
+             });
+             if html_text_is_visible(text) && !self.budget.matching_exhausted {
+                 observed.observe(&path, &computed_styles);
+@@ -994,10 +1005,12 @@
+                 checkpoint_loop(index, checkpoint)?;
+                 if let HtmlTextFragment::Text {
+                     white_space,
++                    font,
+                     boundary_white_space,
+                     ..
+                 } = fragment
+                 {
++                    *font = InlineFont::default();
+                     *white_space = HtmlWhiteSpace::default();
+                     if let Some((_, boundary_white_space)) = boundary_white_space {
+                         *boundary_white_space = HtmlWhiteSpace::default();
+@@ -1528,9 +1541,9 @@
      if value.starts_with('#') {
          return value
              .strip_prefix('#')
@@ -572,7 +626,7 @@ diff -r a/src/svg/fallback/cascade.rs b/src/svg/fallback/cascade.rs
          return true;
      }
      let Some(open) = value.find('(') else {
-@@ -1587,7 +1587,7 @@
+@@ -1587,7 +1600,7 @@
      loop {
          match input.next_including_whitespace_and_comments() {
              Ok(_) => {}
@@ -582,9 +636,33 @@ diff -r a/src/svg/fallback/cascade.rs b/src/svg/fallback/cascade.rs
          }
      }
 diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
---- a/src/svg/fallback.rs	2026-12-28 04:30:44
-+++ b/src/svg/fallback.rs	2026-12-08 19:59:18
-@@ -397,10 +397,13 @@
+--- a/src/svg/fallback.rs
++++ b/src/svg/fallback.rs
+@@ -250,9 +250,12 @@
+                     i = i_next;
+                     continue;
+                 }
+-                let normalized = normalized_foreign_object_text(&resolved.fragments, checkpoint)?;
+-                if !normalized.is_empty() {
+-                    let typography = resolved.typography;
++                let typography = resolved.typography;
++                let measure_style = typography.text_style();
++                let normalized = normalized_foreign_object_text(
++                    &resolved.fragments, &measure_style, checkpoint
++                )?;
++                if !normalized.text.is_empty() {
+                     let source_attr = if from_switch {
+                         r#" data-merman-foreignobject-source="switch-native-fallback""#
+                     } else {
+@@ -264,7 +267,6 @@
+                         .as_deref()
+                         .map(|classes| format!(r#" data-merman-source-classes="{classes}""#))
+                         .unwrap_or_default();
+-                    let measure_style = typography.text_style();
+                     let wrapping = foreign_object_html_wrapping(tag, inner, checkpoint)?;
+                     let lines = wrap_html_text(
+                         &normalized,
+@@ -397,10 +399,13 @@
                          .find(|(property, _)| property == "overflow")
                          .map_or("hidden", |(_, value)| value.as_str());
                      let escaped_overflow = escape_xml_attr_with_checkpoints(overflow, checkpoint)?;
@@ -599,7 +677,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
                          ),
                          1,
                          svg.len().saturating_add(instance_bytes),
-@@ -413,7 +416,7 @@
+@@ -413,7 +418,7 @@
                      push_generated_fmt(
                          &mut overlays,
                          format_args!(
@@ -608,7 +686,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
                          ),
                          1,
                          svg.len().saturating_add(instance_bytes),
-@@ -427,7 +430,7 @@
+@@ -427,7 +432,7 @@
                          push_generated_fmt(
                              &mut overlays,
                              format_args!(
@@ -617,7 +695,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
                              ),
                              1,
                              svg.len().saturating_add(instance_bytes),
-@@ -437,7 +440,7 @@
+@@ -437,7 +442,7 @@
                          )?;
                      }
                      let mut text_style = format!(
@@ -626,7 +704,72 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
                          typography.font_size,
                          typography.font_family,
                          typography.line_height,
-@@ -498,7 +501,7 @@
+@@ -456,22 +461,61 @@
+                     let text_attributes = format!(
+                         r#" class="merman-foreignobject-fallback-text"{source_classes_attr}"#
+                     );
++                    let source_bytes = svg.len().saturating_add(instance_bytes);
+                     for (idx, (line, (line_x, y_line))) in lines.iter().zip(positions).enumerate() {
+                         checkpoint_loop(idx, checkpoint)?;
+-                        let text = escape_xml_text_with_checkpoints(&line.text, checkpoint)?;
+                         let line_x = line_x - x;
+                         let y_line = y_line - y;
+                         push_generated_fmt(
+                             &mut overlays,
+                             format_args!(
+-                                r##"<text x="{line_x}" y="{y_line}" text-anchor="{anchor}" dominant-baseline="central" alignment-baseline="central" fill="{escaped_fill}"{text_attributes} xml:space="preserve" style="{escaped_style}">{text}</text>"##
++                                r##"<text x="{line_x}" y="{y_line}" text-anchor="{anchor}" dominant-baseline="central" alignment-baseline="central" fill="{escaped_fill}"{text_attributes} xml:space="preserve" style="{escaped_style}">"##
+                             ),
+                             1,
+-                            svg.len().saturating_add(instance_bytes),
++                            source_bytes,
+                             generated_depth,
+                             &mut generated_elements,
+                             preflight_generated,
+                         )?;
++                        for (part, font) in normalized.parts(line.start, &line.text) {
++                            let text = escape_xml_text_with_checkpoints(part, checkpoint)?;
++                            if let Some(font) = font {
++                                let weight = escape_xml_attr_with_checkpoints(
++                                    font.weight.as_deref().unwrap_or("normal"), checkpoint
++                                )?;
++                                let style = escape_xml_attr_with_checkpoints(
++                                    font.style.as_deref().unwrap_or("normal"), checkpoint
++                                )?;
++                                push_generated_fmt(
++                                    &mut overlays,
++                                    format_args!(r#"<tspan style="font-weight: {weight}; font-style: {style};">{text}</tspan>"#),
++                                    1,
++                                    source_bytes,
++                                    generated_depth + 1,
++                                    &mut generated_elements,
++                                    preflight_generated,
++                                )?;
++                            } else {
++                                push_generated_fmt(
++                                    &mut overlays,
++                                    format_args!("{text}"),
++                                    0,
++                                    source_bytes,
++                                    generated_depth,
++                                    &mut generated_elements,
++                                    preflight_generated,
++                                )?;
++                            }
++                        }
++                        push_generated_fmt(
++                            &mut overlays,
++                            format_args!("</text>"),
++                            0,
++                            source_bytes,
++                            generated_depth,
++                            &mut generated_elements,
++                            preflight_generated,
++                        )?;
+                     }
+                     push_generated_fmt(
+                         &mut overlays,
+@@ -498,7 +542,7 @@
                          preflight_generated,
                      )?;
                      let instance = format!(
@@ -635,7 +778,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
                      );
                      let projected_instance_bytes = instance_bytes.saturating_add(instance.len());
                      preflight_generated(
-@@ -735,7 +738,7 @@
+@@ -735,7 +779,7 @@
      use std::cell::RefCell;
  
      fn has_background_rect(svg: &str, color: &str, width: &str, height: &str) -> bool {
@@ -644,7 +787,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
          document.descendants().any(|node| {
              node.has_tag_name("rect")
                  && node.attribute("fill") == Some(color)
-@@ -1916,7 +1919,7 @@
+@@ -1916,7 +1960,7 @@
                  metrics.width, metrics.height,
              );
              let output = render_fallback(&svg, measurer.as_ref());
@@ -653,7 +796,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
              let rows: Vec<_> = document
                  .descendants()
                  .filter(|node| {
-@@ -1962,7 +1965,7 @@
+@@ -1962,7 +2006,7 @@
                      r#"<svg xmlns="http://www.w3.org/2000/svg" style="font-size:16px"><foreignObject width="{limit}" height="48"><div xmlns="http://www.w3.org/1999/xhtml" style="white-space:{white_space};width:{limit}px">{label}</div></foreignObject></svg>"#,
                  );
                  let output = render_fallback(&svg, measurer.as_ref());
@@ -662,7 +805,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
                  let rows: Vec<_> = document
                      .descendants()
                      .filter(|node| node.has_tag_name("text"))
-@@ -1992,7 +1995,7 @@
+@@ -1992,7 +2036,7 @@
                      r#"<svg xmlns="http://www.w3.org/2000/svg" style="font-size:16px"><foreignObject width="20" height="48" text-anchor="{anchor}"><div xmlns="http://www.w3.org/1999/xhtml" style="white-space:pre-wrap;width:20px">{label}</div></foreignObject></svg>"#
                  );
                  let output = render_fallback(&svg, measurer.as_ref());
@@ -671,7 +814,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
                  let rows: Vec<_> = document
                      .descendants()
                      .filter(|node| node.has_tag_name("text"))
-@@ -2029,7 +2032,7 @@
+@@ -2029,7 +2073,7 @@
                  r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="100" height="24"><div style="white-space:break-spaces;width:100px">{label}</div></foreignObject></svg>"#
              );
              let output = render_fallback(&svg, measurer.as_ref());
@@ -680,7 +823,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
              let row = document
                  .descendants()
                  .find(|node| node.has_tag_name("text"))
-@@ -2045,7 +2048,7 @@
+@@ -2045,7 +2089,7 @@
                  r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="200" height="72"><div style="white-space:{mode};width:200px">  a  <br/><br/> b </div></foreignObject></svg>"#
              );
              let output = foreign_object_label_fallback_svg_text(&svg);
@@ -689,7 +832,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
              let rows: Vec<_> = document
                  .descendants()
                  .filter(|node| node.has_tag_name("text"))
-@@ -2065,7 +2068,7 @@
+@@ -2065,7 +2109,7 @@
                  r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="20" height="48" text-anchor="{anchor}"><div style="white-space:normal;width:20px">{label}</div></foreignObject></svg>"#
              );
              let output = render_fallback(&svg, measurer.as_ref());
@@ -698,7 +841,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
              let rows: Vec<_> = document
                  .descendants()
                  .filter(|node| node.has_tag_name("text"))
-@@ -2087,7 +2090,7 @@
+@@ -2087,7 +2131,7 @@
                  r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="60" height="48"><div style="white-space:break-spaces;width:60px">{label}</div></foreignObject></svg>"#
              );
              let output = render_fallback(&svg, measurer.as_ref());
@@ -707,7 +850,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
              let rows: Vec<_> = document
                  .descendants()
                  .filter(|node| node.has_tag_name("text"))
-@@ -2138,7 +2141,7 @@
+@@ -2138,7 +2182,7 @@
              r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="8000" height="48"><div style="white-space:break-spaces;width:8000px">{label}</div></foreignObject></svg>"#
          );
          let output = render_fallback(&svg, &measurer);
@@ -716,7 +859,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
          assert_eq!(
              document
                  .descendants()
-@@ -2172,7 +2175,7 @@
+@@ -2172,7 +2216,7 @@
                  r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="10" height="48"><div style="white-space:{parent};width:10px">{label}</div></foreignObject></svg>"#
              );
              let output = render_fallback(&svg, measurer.as_ref());
@@ -725,7 +868,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
              let rows: Vec<_> = document
                  .descendants()
                  .filter(|node| node.has_tag_name("text"))
-@@ -2214,7 +2217,7 @@
+@@ -2214,7 +2258,7 @@
              .with_width_callback(|text, _| text.chars().count() as f64 * 10.0);
          let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="100" height="48"><div style="white-space:pre-wrap;width:100px">a&amp;lt;br&amp;gt;  b</div></foreignObject></svg>"#;
          let output = render_fallback(svg, measurer.as_ref());
@@ -734,7 +877,7 @@ diff -r a/src/svg/fallback.rs b/src/svg/fallback.rs
          let rows: Vec<_> = document
              .descendants()
              .filter(|node| node.has_tag_name("text"))
-@@ -2271,7 +2274,7 @@
+@@ -2271,7 +2315,7 @@
                  r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="{width}" height="48"><div style="white-space:{parent};width:{width}px">{label}</div></foreignObject></svg>"#
              );
              let output = render_fallback(&svg, measurer.as_ref());
@@ -1844,8 +1987,8 @@ diff -r a/src/svg/pipeline/static_validation.rs b/src/svg/pipeline/static_valida
                  return Err(format!(
                      "rendered SVG contains an invalid CSS URL: {error:?}"
 diff -r a/src/text/deterministic.rs b/src/text/deterministic.rs
---- a/src/text/deterministic.rs	2026-12-28 04:30:44
-+++ b/src/text/deterministic.rs	2026-12-08 19:59:18
+--- a/src/text/deterministic.rs
++++ b/src/text/deterministic.rs
 @@ -22,12 +22,20 @@
  struct LineWidthAccumulator {
      heuristic_em: f64,
@@ -1980,6 +2123,15 @@ diff -r a/src/text/deterministic.rs b/src/text/deterministic.rs
          };
          Self::measure_wrapped_impl_with_width(
              text,
+@@ -727,7 +761,7 @@
+                 &normalized,
+                 Some(width),
+                 builtin,
+-                &mut |text| width_model.width_px(text),
++                &mut |_, text| width_model.width_px(text),
+                 &mut || Ok(()),
+             )?;
+             lines.extend(planned.into_iter().map(|line| line.text));
 diff -r a/src/text/markdown_label.rs b/src/text/markdown_label.rs
 --- a/src/text/markdown_label.rs	2026-12-28 04:30:44
 +++ b/src/text/markdown_label.rs	2026-12-08 19:59:18
@@ -2092,3 +2244,447 @@ diff -r a/src/zenuml.rs b/src/zenuml.rs
  }
  
  fn resolve_bracket_emojis(values: &[String]) -> Vec<(String, &'static str)> {
+diff -r a/src/svg/fallback/html.rs b/src/svg/fallback/html.rs
+--- a/src/svg/fallback/html.rs
++++ b/src/svg/fallback/html.rs
+@@ -1,6 +1,6 @@
+ use crate::text::html_wrap::{NormalizedHtmlText, PlannedHtmlLine, plan_html_lines};
+ use crate::text::{HtmlWhiteSpace, TextMeasurer, TextStyle};
+-use std::borrow::Cow;
++use std::{borrow::Cow, ops::Range};
+ 
+ use super::css::{extract_style_property_with_checkpoints, parse_css_px_value};
+ use crate::svg::pipeline::{
+@@ -12,12 +12,88 @@
+     Text {
+         text: String,
+         white_space: HtmlWhiteSpace,
++        font: InlineFont,
+         // Common ancestry depth and mode at the boundary with the previous text leaf.
+         boundary_white_space: Option<(usize, HtmlWhiteSpace)>,
+     },
+     HardBreak,
+ }
+ 
++/// Font attributes that can vary within a line without changing the line box.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(super) struct InlineFont {
++    pub(super) weight: Option<String>,
++    pub(super) style: Option<String>,
++}
++
++impl InlineFont {
++    fn differs_from(&self, base: &TextStyle) -> bool {
++        self.weight != base.font_weight || self.style != base.font_style
++    }
++
++    fn measure(&self, text: &str, measurer: &dyn TextMeasurer, base: &TextStyle) -> f64 {
++        let style = TextStyle {
++            font_weight: self.weight.clone(),
++            font_style: self.style.clone(),
++            ..base.clone()
++        };
++        measurer.measure_html_line_width_px(text, &style)
++    }
++}
++
++/// Normalized text with the font overrides attached to byte ranges. Wrapping can
++/// trim or split those ranges, but never changes the font of surviving text.
++#[derive(Default)]
++pub(super) struct NormalizedLabel {
++    pub(super) text: NormalizedHtmlText,
++    overrides: Vec<(Range<usize>, InlineFont)>,
++}
++
++impl NormalizedLabel {
++    pub(super) fn parts<'a>(
++        &'a self,
++        start: usize,
++        text: &'a str,
++    ) -> impl Iterator<Item = (&'a str, Option<&'a InlineFont>)> {
++        let index = self.overrides.partition_point(|(range, _)| range.end <= start);
++        let mut overrides = self.overrides[index..].iter().peekable();
++        let mut offset = start;
++        let mut rest = text;
++        std::iter::from_fn(move || {
++            if rest.is_empty() {
++                return None;
++            }
++            let (len, font) = match overrides.peek() {
++                Some((range, _)) if offset < range.start => (range.start - offset, None),
++                Some((range, font)) => {
++                    let len = range.end - offset;
++                    overrides.next();
++                    (len, Some(font))
++                }
++                None => (rest.len(), None),
++            };
++            let (part, remaining) = rest.split_at(len.min(rest.len()));
++            rest = remaining;
++            offset += part.len();
++            Some((part, font))
++        })
++    }
++
++    fn add_font(&mut self, start: usize, font: &InlineFont, base: &TextStyle) {
++        let end = self.text.len();
++        if start == end || !font.differs_from(base) {
++            return;
++        }
++        if let Some((range, previous)) = self.overrides.last_mut()
++            && range.end == start && previous == font
++        {
++            range.end = end;
++        } else {
++            self.overrides.push((start..end, font.clone()));
++        }
++    }
++}
++
+ fn replace_with_checkpoint<E>(
+     input: &str,
+     needle: &str,
+@@ -118,30 +194,34 @@
+ 
+ pub(super) fn normalized_foreign_object_text<E>(
+     fragments: &[HtmlTextFragment],
++    base: &TextStyle,
+     checkpoint: &mut impl FnMut() -> Result<(), E>,
+-) -> Result<NormalizedHtmlText, E> {
+-    let mut normalized = NormalizedHtmlText::default();
++) -> Result<NormalizedLabel, E> {
++    let mut normalized = NormalizedLabel::default();
+     for (index, fragment) in fragments.iter().enumerate() {
+         checkpoint_loop(index, checkpoint)?;
+         match fragment {
+-            HtmlTextFragment::HardBreak => normalized.hard_break(),
++            HtmlTextFragment::HardBreak => normalized.text.hard_break(),
+             HtmlTextFragment::Text {
+                 text,
+                 white_space,
++                font,
+                 boundary_white_space,
+             } => {
+                 if let Some((depth, mode)) = boundary_white_space {
+-                    normalized.inline_boundary(*depth, *mode);
++                    normalized.text.inline_boundary(*depth, *mode);
+                 }
+                 // HTML parsing normalizes literal source CR before resolving character references.
+                 let text = normalize_html_source_newlines(text, checkpoint)?;
+                 // Mermaid's literal escape is an explicit break independently of CSS mode.
+                 for (part_index, part) in text.split("\\n").enumerate() {
+                     if part_index > 0 {
+-                        normalized.hard_break();
++                        normalized.text.hard_break();
+                     }
++                    let start = normalized.text.len();
+                     let decoded = decode_html_entities(part, checkpoint)?;
+-                    normalized.append(&decoded, *white_space, checkpoint)?;
++                    normalized.text.append(&decoded, *white_space, checkpoint)?;
++                    normalized.add_font(start, font, base);
+                 }
+             }
+         }
+@@ -151,17 +231,28 @@
+ }
+ 
+ pub(super) fn wrap_html_text<E>(
+-    text: &NormalizedHtmlText,
++    label: &NormalizedLabel,
+     max_width: Option<f64>,
+     measurer: &dyn TextMeasurer,
+     style: &TextStyle,
+     checkpoint: &mut impl FnMut() -> Result<(), E>,
+ ) -> Result<Vec<PlannedHtmlLine>, E> {
++    let uniform = label.overrides.is_empty();
+     plan_html_lines(
+-        text,
++        &label.text,
+         max_width,
+-        measurer.begin_html_line_width(style),
+-        &mut |text| Ok(measurer.measure_html_line_width_px(text, style)),
++        if uniform { measurer.begin_html_line_width(style) } else { None },
++        &mut |start, text| {
++            if uniform {
++                return Ok(measurer.measure_html_line_width_px(text, style));
++            }
++            Ok(label.parts(start, text).map(|(part, font)| {
++                match font {
++                    Some(font) => font.measure(part, measurer, style),
++                    None => measurer.measure_html_line_width_px(part, style),
++                }
++            }).sum())
++        },
+         checkpoint,
+     )
+ }
+@@ -201,7 +292,7 @@
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{foreign_object_html_wrapping, wrap_html_text};
++    use super::{NormalizedLabel, foreign_object_html_wrapping, wrap_html_text};
+     use crate::text::html_wrap::{HtmlWhiteSpace, NormalizedHtmlText};
+     use crate::text::{DeterministicTextMeasurer, TextStyle};
+     use std::convert::Infallible;
+@@ -211,10 +302,13 @@
+         let measurer =
+             DeterministicTextMeasurer::default().with_width_callback(|text, _| text.len() as f64);
+         let mut checkpoint = || Ok::<_, Infallible>(());
+-        let text = NormalizedHtmlText::single_mode(
+-            "iiii iiii iiii iiii iiii iiii",
+-            HtmlWhiteSpace::BreakSpaces,
+-        );
++        let text = NormalizedLabel {
++            text: NormalizedHtmlText::single_mode(
++                "iiii iiii iiii iiii iiii iiii",
++                HtmlWhiteSpace::BreakSpaces,
++            ),
++            ..Default::default()
++        };
+         let lines = wrap_html_text(
+             &text,
+             Some(9.5),
+@@ -235,10 +329,13 @@
+         let measurer =
+             DeterministicTextMeasurer::default().with_width_callback(|text, _| text.len() as f64);
+         let mut checkpoint = || Ok::<_, Infallible>(());
+-        let text = NormalizedHtmlText::single_mode(
+-            "iiii iiii iiii iiii iiii iiii",
+-            HtmlWhiteSpace::Normal,
+-        );
++        let text = NormalizedLabel {
++            text: NormalizedHtmlText::single_mode(
++                "iiii iiii iiii iiii iiii iiii",
++                HtmlWhiteSpace::Normal,
++            ),
++            ..Default::default()
++        };
+         let lines = wrap_html_text(
+             &text,
+             Some(9.5),
+@@ -264,7 +361,10 @@
+         )
+         .unwrap();
+         let measurer = DeterministicTextMeasurer::default();
+-        let text = NormalizedHtmlText::single_mode("iiii iiii", HtmlWhiteSpace::Nowrap);
++        let text = NormalizedLabel {
++            text: NormalizedHtmlText::single_mode("iiii iiii", HtmlWhiteSpace::Nowrap),
++            ..Default::default()
++        };
+         let lines = wrap_html_text(
+             &text,
+             width,
+diff -r a/src/text/html_wrap.rs b/src/text/html_wrap.rs
+--- a/src/text/html_wrap.rs
++++ b/src/text/html_wrap.rs
+@@ -77,6 +77,10 @@
+         }
+     }
+ 
++    pub(crate) fn len(&self) -> usize {
++        self.text.len()
++    }
++
+     pub(crate) fn is_empty(&self) -> bool {
+         self.text.is_empty()
+     }
+@@ -171,6 +175,8 @@
+ 
+ #[derive(Debug)]
+ pub(crate) struct PlannedHtmlLine {
++    /// Byte offset of the first retained character in the normalized source.
++    pub(crate) start: usize,
+     pub(crate) text: String,
+     pub(crate) width: f64,
+     pub(crate) alignment_width: f64,
+@@ -186,6 +192,7 @@
+ /// Growing line state. The built-in route retains Unicode shaping state; opaque routes always
+ /// receive the complete visible candidate, including a conditional hyphen when selected.
+ struct Candidate {
++    start: usize,
+     text: String,
+     width: Option<BuiltinHtmlLineWidth>,
+     trimmed: usize,
+@@ -196,6 +203,7 @@
+ }
+ 
+ struct CandidateSnapshot {
++    start: usize,
+     len: usize,
+     trimmed: usize,
+     non_hanging: usize,
+@@ -208,6 +216,7 @@
+ impl Candidate {
+     fn snapshot(&self) -> CandidateSnapshot {
+         CandidateSnapshot {
++            start: self.start,
+             len: self.text.len(),
+             trimmed: self.trimmed,
+             non_hanging: self.non_hanging,
+@@ -219,6 +228,7 @@
+     }
+ 
+     fn restore(&mut self, snapshot: CandidateSnapshot) {
++        self.start = snapshot.start;
+         self.text.truncate(snapshot.len);
+         self.trimmed = snapshot.trimmed;
+         self.non_hanging = snapshot.non_hanging;
+@@ -232,6 +242,7 @@
+             width.reset();
+         }
+         Self {
++            start: 0,
+             text: String::new(),
+             trimmed: 0,
+             non_hanging: 0,
+@@ -259,12 +270,16 @@
+             }
+             self.append_regular(
+                 &text[regular_start..relative],
++                offset + regular_start,
+                 source.mode_at(offset + relative.saturating_sub(1)),
+             );
+             regular_start = relative + ch.len_utf8();
+             let mode = source.mode_at(offset + relative);
+-            if self.text.is_empty() && ch == ' ' && !mode.preserves_spaces() {
+-                continue;
++            if self.text.is_empty() {
++                if ch == ' ' && !mode.preserves_spaces() {
++                    continue;
++                }
++                self.start = offset + relative;
+             }
+             self.text.push(ch);
+             if let Some(width) = &mut self.width {
+@@ -289,15 +304,19 @@
+         }
+         self.append_regular(
+             &text[regular_start..],
++            offset + regular_start,
+             source.mode_at(offset + text.len().saturating_sub(1)),
+         );
+         checkpoint()
+     }
+ 
+-    fn append_regular(&mut self, text: &str, mode: HtmlWhiteSpace) {
++    fn append_regular(&mut self, text: &str, start: usize, mode: HtmlWhiteSpace) {
+         if text.is_empty() {
+             return;
+         }
++        if self.text.is_empty() {
++            self.start = start;
++        }
+         // SHY has no unselected glyph, but its control boundary still participates in shaping.
+         // Removing it here would join otherwise independent combining or ZWJ sequences.
+         self.text.push_str(text);
+@@ -316,7 +335,7 @@
+         end: usize,
+         state: &Option<BuiltinHtmlLineWidth>,
+         hyphen: bool,
+-        measure: &mut impl FnMut(&str) -> Result<f64, E>,
++        measure: &mut impl FnMut(usize, &str) -> Result<f64, E>,
+         checkpoint: &mut impl FnMut() -> Result<(), E>,
+     ) -> Result<f64, E> {
+         checkpoint()?;
+@@ -327,9 +346,9 @@
+             }
+             width.width_px()
+         } else if hyphen {
+-            measure(&html_line_text_with_break(&self.text[..end], true))?
++            measure(self.start, &html_line_text_with_break(&self.text[..end], true))?
+         } else {
+-            measure(&self.text[..end])?
++            measure(self.start, &self.text[..end])?
+         };
+         checkpoint()?;
+         Ok(result)
+@@ -338,7 +357,7 @@
+     fn fit_width<E>(
+         &self,
+         hyphen: bool,
+-        measure: &mut impl FnMut(&str) -> Result<f64, E>,
++        measure: &mut impl FnMut(usize, &str) -> Result<f64, E>,
+         checkpoint: &mut impl FnMut() -> Result<(), E>,
+     ) -> Result<f64, E> {
+         self.measured(
+@@ -355,7 +374,7 @@
+         soft: bool,
+         hyphen: bool,
+         limit: Option<f64>,
+-        measure: &mut impl FnMut(&str) -> Result<f64, E>,
++        measure: &mut impl FnMut(usize, &str) -> Result<f64, E>,
+         checkpoint: &mut impl FnMut() -> Result<(), E>,
+     ) -> Result<PlannedHtmlLine, E> {
+         self.text.truncate(self.trimmed);
+@@ -367,7 +386,7 @@
+         }
+         // Final measurement uses the same backend contract as natural-width measurement.
+         checkpoint()?;
+-        let width = measure(&self.text)?;
++        let width = measure(self.start, &self.text)?;
+         checkpoint()?;
+         let conditional = self.retained_mode == HtmlWhiteSpace::PreWrap && !soft;
+         let hangs = !hyphen
+@@ -385,6 +404,7 @@
+             width
+         };
+         Ok(PlannedHtmlLine {
++            start: self.start,
+             text: self.text,
+             width,
+             alignment_width,
+@@ -397,7 +417,7 @@
+     source: &NormalizedHtmlText,
+     max_width: Option<f64>,
+     builtin: Option<BuiltinHtmlLineWidth>,
+-    measure: &mut impl FnMut(&str) -> Result<f64, E>,
++    measure: &mut impl FnMut(usize, &str) -> Result<f64, E>,
+     checkpoint: &mut impl FnMut() -> Result<(), E>,
+ ) -> Result<Vec<PlannedHtmlLine>, E> {
+     let limit = max_width.filter(|width| width.is_finite() && *width > 0.0);
+@@ -547,7 +567,7 @@
+             &source,
+             Some(limit),
+             None,
+-            &mut |text| Ok(text.chars().count() as f64 * 10.0),
++            &mut |_, text| Ok(text.chars().count() as f64 * 10.0),
+             &mut checkpoint,
+         )
+         .unwrap()
+@@ -627,7 +647,7 @@
+             &source,
+             Some(40.0),
+             None,
+-            &mut |text| {
++            &mut |_, text| {
+                 Ok::<f64, Infallible>(
+                     text.chars()
+                         .map(|ch| match ch {
+@@ -667,7 +687,7 @@
+         ] {
+             let source = NormalizedHtmlText::single_mode(&text, HtmlWhiteSpace::BreakSpaces);
+             let mut checkpoint = || Ok::<(), Infallible>(());
+-            let mut measure = |text: &str| {
++            let mut measure = |_, text: &str| {
+                 Ok::<f64, Infallible>(super::super::TextMeasurer::measure_html_line_width_px(
+                     &measurer, text, &style,
+                 ))
+@@ -722,7 +742,7 @@
+             HtmlWhiteSpace::Pre,
+         ] {
+             let source = NormalizedHtmlText::single_mode(raw, mode);
+-            let mut measure = |text: &str| {
++            let mut measure = |_, text: &str| {
+                 Ok::<f64, Infallible>(super::super::TextMeasurer::measure_html_line_width_px(
+                     &measurer, text, &style,
+                 ))
+@@ -808,7 +828,7 @@
+                 &source,
+                 Some(10.0),
+                 None,
+-                &mut |text| Ok(text.chars().count() as f64 * 10.0),
++                &mut |_, text| Ok(text.chars().count() as f64 * 10.0),
+                 &mut checkpoint,
+             )
+             .unwrap();

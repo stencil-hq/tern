@@ -1,5 +1,5 @@
 use super::css::StyleDeclarationScanner;
-use super::html::HtmlTextFragment;
+use super::html::{HtmlTextFragment, InlineFont};
 use crate::svg::pipeline::{
     SvgTagScanner, checkpoint_loop, end_tag_name, find_tag_end_with_checkpoints,
     find_with_checkpoints, start_tag_name, trim_with_checkpoints,
@@ -81,6 +81,15 @@ pub(super) struct ResolvedStyle {
     pub(super) background_color: Option<String>,
     background_color_specified: bool,
     paint: Vec<(String, String)>,
+}
+
+impl ResolvedStyle {
+    fn inline_font(&self) -> InlineFont {
+        InlineFont {
+            weight: self.font_weight.clone(),
+            style: self.font_style.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -896,6 +905,7 @@ impl CascadeIndex {
                             .map(|style| style.white_space)
                             .unwrap_or_default()
                     },
+                    font: computed_styles.last().map_or_else(InlineFont::default, ResolvedStyle::inline_font),
                 });
                 if html_text_is_visible(text) && !self.budget.matching_exhausted {
                     observed.observe(&path, &computed_styles);
@@ -982,6 +992,7 @@ impl CascadeIndex {
                         .map(|style| style.white_space)
                         .unwrap_or_default()
                 },
+                font: computed_styles.last().map_or_else(InlineFont::default, ResolvedStyle::inline_font),
             });
             if html_text_is_visible(text) && !self.budget.matching_exhausted {
                 observed.observe(&path, &computed_styles);
@@ -994,10 +1005,12 @@ impl CascadeIndex {
                 checkpoint_loop(index, checkpoint)?;
                 if let HtmlTextFragment::Text {
                     white_space,
+                    font,
                     boundary_white_space,
                     ..
                 } = fragment
                 {
+                    *font = InlineFont::default();
                     *white_space = HtmlWhiteSpace::default();
                     if let Some((_, boundary_white_space)) = boundary_white_space {
                         *boundary_white_space = HtmlWhiteSpace::default();

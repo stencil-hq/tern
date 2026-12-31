@@ -2,13 +2,16 @@
 //! advances its own width in the face it draws in ([`Advances`]), plus the
 //! page's letter spacing.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use merman::svg::{
 	DeterministicTextMeasurer, MeasurementProfileId, TextMeasurementPolicy, TextMeasurementProfile,
 	TextMeasurementProfileIdentity, TextMeasurer, TextMetrics, TextStyle, WrapMode,
 };
+use parking_lot::Mutex;
 use stencil_hash::HashMap;
+
+use crate::LabelFonts;
 
 /// Letter spacing every label inherits from the page's `body`
 /// (`letter-spacing:-.003em` at `font-size:14px`), in px. mermaid measures
@@ -44,6 +47,7 @@ pub fn advance_em(advances: &Advances, ch: char) -> f64 {
 pub fn width_px(advances: &Advances, text: &str, size: f64) -> f64 {
 	text
 		.chars()
+		.filter(|&ch| ch != '\u{00ad}')
 		.map(|ch| advance_em(advances, ch) * size + LETTER_SPACING_PX)
 		.sum::<f64>()
 		.max(0.0)
@@ -52,24 +56,48 @@ pub fn width_px(advances: &Advances, text: &str, size: f64) -> f64 {
 /// The measurement policy for [`render`](crate::render): a character
 /// advances its own width in `advances` plus the inherited letter spacing;
 /// SVG text boxes are Geist's ascent + descent tall.
-pub fn policy(advances: Arc<Advances>) -> TextMeasurementPolicy {
+pub(super) fn policy(
+	advances: Arc<Advances>,
+	fonts: Arc<Mutex<LabelFonts>>,
+) -> TextMeasurementPolicy {
 	let id = MeasurementProfileId::new("stencil.sans").expect("static profile id is valid");
 	let identity =
-		TextMeasurementProfileIdentity::new(id, "1").expect("static profile version is valid");
+		TextMeasurementProfileIdentity::new(id, "2").expect("static profile version is valid");
 	TextMeasurementPolicy::uniform(TextMeasurementProfile::new(
 		identity,
-		Arc::new(Sans { advances }),
+		Arc::new(Sans { advances, fonts, bold: OnceLock::new() }),
 	))
 }
 
 /// Geist metrics on top of merman's fixed-width measurer: no uniform advance
 /// but the letter spacing, each character's own advance added to it.
 struct Sans {
-	/// Advances of the source's characters.
+	/// Advances of the source's characters in regular weight.
 	advances: Arc<Advances>,
+	fonts:    Arc<Mutex<LabelFonts>>,
+	/// Only populated if the diagram actually measures bold text.
+	bold:     OnceLock<Advances>,
 }
 
 impl Sans {
+	fn advances(&self, style: &TextStyle) -> &Advances {
+		let bold = style.font_weight.as_deref().is_some_and(|weight| {
+			weight.eq_ignore_ascii_case("bold")
+				|| weight.eq_ignore_ascii_case("bolder")
+				|| weight.parse::<f64>().is_ok_and(|weight| weight >= 600.0)
+		});
+		if bold {
+			self.bold.get_or_init(|| {
+				self
+					.fonts
+					.lock()
+					.bold_advances(self.advances.keys().copied())
+			})
+		} else {
+			&self.advances
+		}
+	}
+
 	/// The measurer for `style`'s size: the letter spacing is its only
 	/// uniform advance, a constant length, so per em it depends on the size.
 	fn at(style: &TextStyle) -> DeterministicTextMeasurer {
@@ -114,8 +142,9 @@ impl TextMeasurer for Sans {
 		max_width: Option<f64>,
 		wrap_mode: WrapMode,
 	) -> (TextMetrics, Option<f64>) {
+		let advances = self.advances(style);
 		Self::at(style).measure_wrapped_with_advances(text, style, max_width, wrap_mode, &|ch| {
-			Some(advance_em(&self.advances, ch))
+			Some(advance_em(advances, ch))
 		})
 	}
 
@@ -123,8 +152,7 @@ impl TextMeasurer for Sans {
 	/// lines: no markup or line breaks left to read, and soft hyphens
 	/// (U+00AD) the line did not break at have no advance.
 	fn measure_html_line_width_px(&self, text: &str, style: &TextStyle) -> f64 {
-		let shown: String = text.chars().filter(|&ch| ch != '\u{00ad}').collect();
-		width_px(&self.advances, &shown, style.font_size.max(1.0))
+		width_px(self.advances(style), text, style.font_size.max(1.0))
 	}
 
 	/// mermaid's `calculateTextDimensions` measures the whitespace-collapsed

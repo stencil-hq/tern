@@ -175,8 +175,9 @@ fn theme_css(inks: &Inks) -> String {
 	let (muted, paper) = (inks.muted, inks.paper);
 	let small = SMALL_LABEL_PX;
 	format!(
-		"text,.nodeLabel,.edgeLabel,.label,span,p{{font-family:{FONT}!important}}.node rect,.node \
-		 polygon,.node path,.node \
+		"text,.nodeLabel,.edgeLabel,.label,span,p{{font-family:{FONT}!important}}.\
+		 markdown-node-label strong{{font-weight:700}}.markdown-node-label \
+		 em{{font-style:italic}}.node rect,.node polygon,.node path,.node \
 		 circle{{stroke-width:1px!important}}.edge-thickness-normal{{stroke-width:{LINE_WIDTH}!\
 		 important}}.edgeLabel{{color:{muted}!important}}.edgeLabel p,.edgeLabel \
 		 span{{font-size:{small}px!important;background:{paper}!important;color:{muted}!important}}.\

@@ -250,9 +250,12 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                     i = i_next;
                     continue;
                 }
-                let normalized = normalized_foreign_object_text(&resolved.fragments, checkpoint)?;
-                if !normalized.is_empty() {
-                    let typography = resolved.typography;
+                let typography = resolved.typography;
+                let measure_style = typography.text_style();
+                let normalized = normalized_foreign_object_text(
+                    &resolved.fragments, &measure_style, checkpoint
+                )?;
+                if !normalized.text.is_empty() {
                     let source_attr = if from_switch {
                         r#" data-merman-foreignobject-source="switch-native-fallback""#
                     } else {
@@ -264,7 +267,6 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                         .as_deref()
                         .map(|classes| format!(r#" data-merman-source-classes="{classes}""#))
                         .unwrap_or_default();
-                    let measure_style = typography.text_style();
                     let wrapping = foreign_object_html_wrapping(tag, inner, checkpoint)?;
                     let lines = wrap_html_text(
                         &normalized,
@@ -459,18 +461,57 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                     let text_attributes = format!(
                         r#" class="merman-foreignobject-fallback-text"{source_classes_attr}"#
                     );
+                    let source_bytes = svg.len().saturating_add(instance_bytes);
                     for (idx, (line, (line_x, y_line))) in lines.iter().zip(positions).enumerate() {
                         checkpoint_loop(idx, checkpoint)?;
-                        let text = escape_xml_text_with_checkpoints(&line.text, checkpoint)?;
                         let line_x = line_x - x;
                         let y_line = y_line - y;
                         push_generated_fmt(
                             &mut overlays,
                             format_args!(
-                                r##"<text x="{line_x}" y="{y_line}" text-anchor="{anchor}" dominant-baseline="central" alignment-baseline="central" fill="{escaped_fill}"{text_attributes} xml:space="preserve" style="{escaped_style}">{text}</text>"##
+                                r##"<text x="{line_x}" y="{y_line}" text-anchor="{anchor}" dominant-baseline="central" alignment-baseline="central" fill="{escaped_fill}"{text_attributes} xml:space="preserve" style="{escaped_style}">"##
                             ),
                             1,
-                            svg.len().saturating_add(instance_bytes),
+                            source_bytes,
+                            generated_depth,
+                            &mut generated_elements,
+                            preflight_generated,
+                        )?;
+                        for (part, font) in normalized.parts(line.start, &line.text) {
+                            let text = escape_xml_text_with_checkpoints(part, checkpoint)?;
+                            if let Some(font) = font {
+                                let weight = escape_xml_attr_with_checkpoints(
+                                    font.weight.as_deref().unwrap_or("normal"), checkpoint
+                                )?;
+                                let style = escape_xml_attr_with_checkpoints(
+                                    font.style.as_deref().unwrap_or("normal"), checkpoint
+                                )?;
+                                push_generated_fmt(
+                                    &mut overlays,
+                                    format_args!(r#"<tspan style="font-weight: {weight}; font-style: {style};">{text}</tspan>"#),
+                                    1,
+                                    source_bytes,
+                                    generated_depth + 1,
+                                    &mut generated_elements,
+                                    preflight_generated,
+                                )?;
+                            } else {
+                                push_generated_fmt(
+                                    &mut overlays,
+                                    format_args!("{text}"),
+                                    0,
+                                    source_bytes,
+                                    generated_depth,
+                                    &mut generated_elements,
+                                    preflight_generated,
+                                )?;
+                            }
+                        }
+                        push_generated_fmt(
+                            &mut overlays,
+                            format_args!("</text>"),
+                            0,
+                            source_bytes,
                             generated_depth,
                             &mut generated_elements,
                             preflight_generated,
