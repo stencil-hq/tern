@@ -281,8 +281,6 @@ struct Lexer<'a> {
 	save:   bool,
 	/// Rows buffered for one push, each with its line break.
 	text:   String,
-	/// How many rows `text` holds.
-	held:   usize,
 	/// Spans of the rows lexed.
 	spans:  Vec<Spans>,
 	/// Checkpoints saved.
@@ -298,23 +296,36 @@ impl Lexer<'_> {
 			self.flush();
 			self.marks.push(Checkpoint::of(self.at, self.parser));
 		}
+		let multiline = row.contains('\n');
+		if multiline {
+			self.flush();
+		}
 		self.text.push_str(row);
 		self.text.push('\n');
-		self.held += 1;
+		if multiline {
+			// Preserve the grammar's line breaks, but publish just one set of
+			// byte ranges relative to the original row.
+			let lines = self.parser.push(&self.text);
+			let mut spans = Vec::new();
+			let mut offset = 0;
+			for (line, tokens) in self.text.split_inclusive('\n').zip(lines) {
+				for (token, range) in tokens {
+					spans.push((token, offset + range.start..offset + range.end));
+				}
+				offset += line.len();
+			}
+			self.spans.push(spans);
+			self.text.clear();
+		}
 		self.at += 1;
 	}
 
-	/// Lexes the buffered rows: one entry per row even if a row held a stray
-	/// break.
+	/// Lexes the buffered single-line rows.
 	fn flush(&mut self) {
-		if self.held == 0 {
-			return;
+		if !self.text.is_empty() {
+			self.spans.extend(self.parser.push(&self.text));
+			self.text.clear();
 		}
-		let mut got = self.parser.push(&self.text);
-		got.resize_with(self.held, Vec::new);
-		self.spans.extend(got);
-		self.text.clear();
-		self.held = 0;
 	}
 }
 
@@ -425,7 +436,6 @@ impl Shared {
 			at: start,
 			save,
 			text: String::new(),
-			held: 0,
 			spans: Vec::new(),
 			marks: Vec::new(),
 		};
@@ -958,6 +968,29 @@ mod tests {
 		for (line, want) in want.iter().enumerate().skip(CHECKPOINT) {
 			assert_eq!(second.spans(0, line), Some(want), "line {line}");
 		}
+	}
+
+	#[test]
+	fn embedded_breaks_keep_tokens_on_their_original_rows() {
+		let rows = ["let x = 0;", "// one\r\n\nlet y = 1; /* open", "éé */ let z = 2;"];
+		let mut job = Job::start(Grammar::Name(String::from("rust")), Wake::Noop);
+		job.push(0, Arc::from(rows.map(String::from)));
+		wait_all();
+		job.sync();
+		for (i, row) in rows.iter().enumerate() {
+			let spans = job.spans(0, i).expect("one set of spans per row");
+			let mut keywords = Vec::new();
+			for (token, range) in spans {
+				let text = &row[range.clone()];
+				if *token == Token::Keyword {
+					keywords.push(text);
+				}
+			}
+			assert_eq!(keywords, ["let"], "{row}");
+		}
+		let first = &job.spans(0, 2).expect("last row")[0];
+		assert_eq!(first.0, Token::Comment);
+		assert!(first.1.contains(&0));
 	}
 
 	#[test]
