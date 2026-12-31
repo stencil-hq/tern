@@ -168,6 +168,8 @@ struct Entry {
 	rect:       DRect,
 	/// Shown.
 	visible:    bool,
+	/// Captures of its page under way ([`Drawing`]).
+	captures:   u32,
 	/// Focus was asked for and has not landed: the controller does not exist
 	/// yet, or the page is not shown (`MoveFocus` fails on a hidden window).
 	focus:      bool,
@@ -192,6 +194,57 @@ struct Entry {
 	/// What drives its page, from its first call on.
 	#[cfg(feature = "webview-drive")]
 	driver:     Option<Driver>,
+}
+
+/// Has a web view's page draw until dropped, its container left as it is: a
+/// page out of sight draws no new frame, and `Page.captureScreenshot` waits
+/// for one.
+#[cfg(feature = "webview-drive")]
+pub(super) struct Drawing {
+	shared: Weak<Shared>,
+	id:     WebViewId,
+}
+
+#[cfg(feature = "webview-drive")]
+impl Drawing {
+	pub(super) fn new(shared: &Weak<Shared>, id: WebViewId) -> Self {
+		let drawing = Self { shared: shared.clone(), id };
+		drawing.count(|n| n + 1);
+		drawing
+	}
+
+	fn count(&self, change: impl FnOnce(u32) -> u32) {
+		let Some(shared) = self.shared.upgrade() else {
+			return;
+		};
+		let (draws, controller) = {
+			// Closing a page can drop its calls while the views are borrowed:
+			// that page draws no more.
+			let Ok(mut views) = shared.webviews.views.try_borrow_mut() else {
+				return;
+			};
+			let Some(entry) = views.iter_mut().find(|e| e.id == self.id) else {
+				return;
+			};
+			let drew = draws(entry);
+			entry.captures = change(entry.captures);
+			if draws(entry) == drew {
+				return;
+			}
+			(!drew, entry.controller.clone())
+		};
+		if let Some(controller) = controller {
+			// SAFETY: a live controller on its own thread.
+			let _ = unsafe { controller.SetIsVisible(draws) };
+		}
+	}
+}
+
+#[cfg(feature = "webview-drive")]
+impl Drop for Drawing {
+	fn drop(&mut self) {
+		self.count(|n| n.saturating_sub(1));
+	}
 }
 
 /// A removed web view waiting to be closed ([`WebViews::reap`]).
@@ -241,6 +294,7 @@ impl WebViews {
 			scripted: false,
 			rect,
 			visible: true,
+			captures: 0,
 			focus: false,
 			shaped: false,
 			controller: None,
@@ -295,15 +349,15 @@ impl WebViews {
 		if held {
 			shared.take_focus_back();
 		}
-		let (frame, visible, controller) = {
+		let (frame, visible, draws, controller) = {
 			let mut views = self.views.borrow_mut();
 			let Some(entry) = views.iter_mut().find(|e| e.id == id) else {
 				return;
 			};
 			entry.visible = visible;
-			(entry.frame, shown(entry), entry.controller.clone())
+			(entry.frame, shown(entry), draws(entry), entry.controller.clone())
 		};
-		show(frame, visible, controller.as_ref());
+		show(frame, visible, draws, controller.as_ref());
 		self.settle_focus(id);
 	}
 
@@ -322,7 +376,7 @@ impl WebViews {
 		look: Option<Rc<WebViewLook>>,
 	) {
 		let changed = look.is_some();
-		let (bounds, controller, visible, released) = {
+		let (bounds, controller, visible, draws, released) = {
 			let mut views = self.views.borrow_mut();
 			let Some(entry) = views.iter_mut().find(|e| e.id == id) else {
 				return;
@@ -336,11 +390,11 @@ impl WebViews {
 			let visible = shown(entry);
 			let released = held && !(visible && entry.look.interactive);
 			let (bounds, controller) = placement(entry, shared.scale.get());
-			(bounds, controller, visible, released)
+			(bounds, controller, visible, draws(entry), released)
 		};
 		place(&bounds, controller.as_ref());
 		if changed {
-			show(bounds.frame, visible, controller.as_ref());
+			show(bounds.frame, visible, draws, controller.as_ref());
 			// SAFETY: this thread's own child window.
 			unsafe { EnableWindow(bounds.frame, i32::from(bounds.look.interactive)) };
 		}
@@ -776,17 +830,25 @@ fn shown(entry: &Entry) -> bool {
 	entry.visible && entry.look.transform.is_none() && entry.look.alpha >= 1.0
 }
 
-/// Shows `entry`'s container while [`shown`].
+/// Whether `entry`'s page draws: while it shows, and while it is captured out
+/// of sight.
+fn draws(entry: &Entry) -> bool {
+	shown(entry) || entry.captures > 0
+}
+
+/// Shows `entry`'s container while [`shown`], its page drawing while
+/// [`draws`].
 fn show(
 	frame: windows_sys::Win32::Foundation::HWND,
 	shown: bool,
+	draws: bool,
 	controller: Option<&ICoreWebView2Controller>,
 ) {
 	// SAFETY: this thread's own child window.
 	unsafe { ShowWindow(frame, if shown { SW_SHOWNA } else { SW_HIDE }) };
 	if let Some(controller) = controller {
 		// SAFETY: a live controller on its own thread.
-		let _ = unsafe { controller.SetIsVisible(shown) };
+		let _ = unsafe { controller.SetIsVisible(draws) };
 	}
 }
 
@@ -1225,7 +1287,7 @@ fn attach(weak: &Weak<Shared>, id: WebViewId, controller: ICoreWebView2Controlle
 	}
 	#[cfg(feature = "webview-drive")]
 	let driver;
-	let (pending, file, bounds, controller, visible) = {
+	let (pending, file, bounds, controller, visible, draws) = {
 		let mut views = shared.webviews.views.borrow_mut();
 		let Some(entry) = views.iter_mut().find(|e| e.id == id) else {
 			drop(views);
@@ -1251,10 +1313,10 @@ fn attach(weak: &Weak<Shared>, id: WebViewId, controller: ICoreWebView2Controlle
 		} else {
 			None
 		};
-		(pending, Rc::clone(&entry.file), bounds, controller, visible)
+		(pending, Rc::clone(&entry.file), bounds, controller, visible, draws(entry))
 	};
 	place(&bounds, controller.as_ref());
-	show(bounds.frame, visible, controller.as_ref());
+	show(bounds.frame, visible, draws, controller.as_ref());
 	// A page driven before its controller arrived gets its driver's scripts
 	// before its first load.
 	#[cfg(feature = "webview-drive")]

@@ -302,6 +302,7 @@ versions (`src/changelog.rs`).
 - HTML files and links on a remote host opened the source instead of the page (Android and the web client still show the source)
 - A browser in picture in picture could ignore drags on its resize edges
 - Reset Font Size (⌘0 on macOS, Ctrl+Shift+Backspace on Windows and Linux) left a pinched browser page zoomed
+- On Windows with WebView2, `tern browser` pictures of a page in another tab or opened with `"show": false` could time out
 
 #### Plugins
 

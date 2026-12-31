@@ -60,6 +60,7 @@ use std::{
 	collections::{HashMap, VecDeque},
 	path::PathBuf,
 	rc::{Rc, Weak},
+	time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -94,8 +95,16 @@ use windows::{
 	Win32::System::Com::IStream,
 	core::{BOOL, HSTRING, Interface, PWSTR},
 };
+use windows_sys::Win32::{
+	Foundation::HWND,
+	UI::WindowsAndMessaging::{KillTimer, SetTimer},
+};
 
-use super::{webfile::Scope, webview::report, window::Shared};
+use super::{
+	webfile::Scope,
+	webview::{Drawing, report},
+	window::Shared,
+};
 use crate::{
 	DRect, DialogKind, DownloadState, ImageEncoding, Modifiers, PointerAction, PointerButton, Rect,
 	WebAnswer, WebCall, WebCookie, WebEdit, WebInput, WebPageEvent, WebScript, WebViewEvent,
@@ -109,6 +118,10 @@ use crate::{
 
 /// The `DevTools` binding the driver's script posts messages through.
 const BINDING: &str = "__stencilPost";
+
+/// How long a page may take to capture. A page out of sight draws until its
+/// capture ends ([`Drawing`]), so one never answered must end too.
+const CAPTURE_LIMIT: Duration = Duration::from_secs(30);
 
 /// The script giving a world the `stencil` and `stencilFrame` message
 /// handlers (`__MESSAGE__`, `__FRAME__`), which post through [`BINDING`]
@@ -1179,7 +1192,9 @@ impl Inner {
 				params["quality"] = json!(quality.clamp(1, 100));
 			}
 			let later = Rc::downgrade(&this);
-			cdp(&page, "Page.captureScreenshot", &params, move |answer| {
+			let drawing = Drawing::new(&this.shared, this.id);
+			cdp_within(CAPTURE_LIMIT, &page, "Page.captureScreenshot", &params, move |answer| {
+				drop(drawing);
 				if let Some(this) = later.upgrade() {
 					this.answer(call, answer.and_then(|a| image(&a, format)));
 				}
@@ -1856,6 +1871,85 @@ fn cdp(
 	}
 }
 
+/// [`cdp`] for a call that fails when no answer comes within `limit`; a later
+/// one is ignored.
+fn cdp_within(
+	limit: Duration,
+	web: &ICoreWebView2,
+	method: &'static str,
+	params: &Value,
+	then: impl FnOnce(Result<Value, String>) + 'static,
+) {
+	let then = Rc::new(Cell::new(Some(then)));
+	let late = Rc::clone(&then);
+	let timer = Timeout::new(limit, move || {
+		if let Some(then) = late.take() {
+			tracing::warn!(method, ?limit, "a DevTools call got no answer");
+			then(Err(format!("{method}: no answer within {limit:?}")));
+		}
+	});
+	cdp(web, method, params, move |answer| {
+		drop(timer);
+		if let Some(then) = then.take() {
+			then(answer);
+		}
+	});
+}
+
+thread_local! {
+	/// What this thread's running [`Timeout`]s do, by their timers' ids.
+	static TIMEOUTS: RefCell<HashMap<usize, Rc<dyn Fn()>>> = RefCell::default();
+}
+
+/// Runs a closure once from this thread's message loop after a while, unless
+/// dropped before.
+struct Timeout {
+	timer: usize,
+	run:   Rc<dyn Fn()>,
+}
+
+impl Timeout {
+	fn new(after: Duration, run: impl Fn() + 'static) -> Self {
+		let ms = u32::try_from(after.as_millis()).unwrap_or(u32::MAX);
+		// SAFETY: a timer of this thread without a window; `expire` matches
+		// `TIMERPROC`.
+		let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, ms, Some(expire)) };
+		let run: Rc<dyn Fn()> = Rc::new(run);
+		if timer == 0 {
+			tracing::warn!(error = %std::io::Error::last_os_error(), "cannot start a timeout");
+		} else {
+			TIMEOUTS.with_borrow_mut(|all| all.insert(timer, Rc::clone(&run)));
+		}
+		Self { timer, run }
+	}
+}
+
+impl Drop for Timeout {
+	fn drop(&mut self) {
+		// Once it ran, its timer's id may be another timeout's.
+		let runs = TIMEOUTS.with_borrow_mut(|all| {
+			let own = all
+				.get(&self.timer)
+				.is_some_and(|run| Rc::ptr_eq(run, &self.run));
+			if own { all.remove(&self.timer) } else { None }
+		});
+		if runs.is_some() {
+			// SAFETY: ends this thread's own running timer.
+			unsafe { KillTimer(std::ptr::null_mut(), self.timer) };
+		}
+	}
+}
+
+/// The timer procedure of every [`Timeout`].
+unsafe extern "system" fn expire(_hwnd: HWND, _message: u32, timer: usize, _time: u32) {
+	// SAFETY: ends the timer that just ticked, on its thread.
+	unsafe { KillTimer(std::ptr::null_mut(), timer) };
+	let run = TIMEOUTS.with_borrow_mut(|all| all.remove(&timer));
+	if let Some(run) = run {
+		run();
+	}
+}
+
 /// [`cdp`] for a call whose answer only matters when it fails (logged).
 fn setup(web: &ICoreWebView2, method: &'static str, params: &Value) {
 	cdp(web, method, params, move |answer| {
@@ -2186,6 +2280,32 @@ mod tests {
 		assert_eq!(posted("f0\nabout:blank\nside"), Some(('f', false, "about:blank", "side")));
 		assert_eq!(posted("x1\nu\nb"), None, "an unknown kind");
 		assert_eq!(posted("m1https://a.test/"), None, "no address line");
+	}
+
+	#[test]
+	fn timeouts_run_once_from_the_message_loop_unless_dropped() {
+		use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG};
+
+		let ran = Rc::new(RefCell::new(Vec::new()));
+		let timeout = |name: &'static str, ms| {
+			let ran = Rc::clone(&ran);
+			Timeout::new(Duration::from_millis(ms), move || ran.borrow_mut().push(name))
+		};
+		let dropped = timeout("dropped", 10);
+		let kept = timeout("kept", 20);
+		let _last = timeout("last", 200);
+		drop(dropped);
+		while !ran.borrow().contains(&"last") {
+			// SAFETY: `MSG` is plain data; all-zero is valid.
+			let mut msg: MSG = unsafe { std::mem::zeroed() };
+			// SAFETY: takes and handles this thread's own messages.
+			unsafe {
+				GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0);
+				DispatchMessageW(&raw const msg);
+			}
+		}
+		drop(kept);
+		assert_eq!(*ran.borrow(), ["kept", "last"]);
 	}
 
 	#[test]
