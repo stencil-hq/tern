@@ -1115,7 +1115,8 @@ fn hello_is_answered_only_when_enabled_and_for_version_one() {
 			"hold",
 			"hibernate",
 			"links",
-			"picker-tap"
+			"picker-tap",
+			"history"
 		])
 	);
 	let kinds = reply["kinds"].as_array().expect("the kinds");
@@ -3557,6 +3558,15 @@ fn settled_blocks_can_still_be_trimmed_after_paging_and_adoption() {
 	let live = s.surfaces().live().unwrap();
 	assert_eq!(settled(live.doc()), ["p0", "w0.0", "w0.0.t"]);
 	let mut doc = live.doc().clone();
+	assert!(
+		doc.apply_frame(&[json!(["set","main",{"history":true}])], 0)
+			.is_empty()
+	);
+	assert!(doc.evict_settled().is_none(), "the live window owns its index");
+	assert!(
+		doc.apply_frame(&[json!(["set","main",{"history":null}])], 0)
+			.is_empty()
+	);
 	assert_eq!(doc.evict_settled().as_deref(), Some("p0"));
 	assert_eq!(doc.evict_settled().as_deref(), Some("w0.0"));
 	assert!(doc.evict_settled().is_none(), "the first unsettled block stays");

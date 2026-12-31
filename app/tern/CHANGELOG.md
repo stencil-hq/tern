@@ -49,6 +49,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- Long chats in supported programs can load earlier messages as you scroll back, keeping the latest replies visible
 - **OpenCode**: type `opencode` in a Tern shell or pick it in the palette to chat in Tern; moving a chat to another folder starts a new session. Rename a custom agent with the id `opencode` before updating
 - **Pi**: type `pi` in a Tern shell or pick it in the palette to chat with it in Tern; before updating, rename a custom agent with the id `pi` in Settings › Agents › Custom agents
 - **`/btw` in Antigravity chats**: ask a side question and read the answer in a note, without touching the running turn or the chat

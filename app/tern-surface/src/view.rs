@@ -2631,6 +2631,8 @@ pub(crate) struct Blocks {
 	/// The placeholders of the cold chunks mounted, by chunk index: the
 	/// element and the CSS min-height it was given.
 	cold_els:              HashMap<u32, (NodeId, f32)>,
+	/// Root birth and inclusive block ids last requested from the live program.
+	history:               Option<(EpochId, Arc<str>, Arc<str>)>,
 	/// The paging revision `cold` was taken for; another regroups `main`.
 	paging:                Option<InstanceUid>,
 	/// A host navigation awaiting a page or its layout.
@@ -2684,6 +2686,7 @@ impl Blocks {
 			prev_kids:    Vec::new(),
 			cold:         Vec::new(),
 			cold_els:     HashMap::default(),
+			history:      None,
 			paging:       None,
 			pin:          None,
 		}

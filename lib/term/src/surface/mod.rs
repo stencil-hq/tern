@@ -905,6 +905,8 @@ pub struct SurfaceBlind {
 	pub links:      bool,
 	/// Phone pickers that select without activating (feature `picker-tap`).
 	pub picker_tap: bool,
+	/// Live main-region windows (feature `history`).
+	pub history:    bool,
 }
 
 /// The program name and version a host announces to its children

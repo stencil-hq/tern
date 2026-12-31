@@ -1264,6 +1264,10 @@ impl Wraps {
 		let Some(block) = doc.get(id) else {
 			return 0.0;
 		};
+		if let Some(rows) = history_rows(block) {
+			self.blocks.remove(&**id);
+			return rows;
+		}
 		let epoch = doc.subtree_epoch(block);
 		let prior = if let Some(cache) = self.blocks.get_mut(&**id) {
 			if let Some(wrap) = cache.get(epoch) {
@@ -1781,6 +1785,13 @@ fn mount_units(
 			Slot::Cold(k) => return Some(mount_cold(cx, &cold[k])),
 		};
 		let (el, was_stub) = mount_block(cx, id)?;
+		if cx.doc().get(id).and_then(history_rows).is_some() {
+			// The keyed model keeps the last measured extent across a
+			// replacement. Keep it even while the empty block is mounted.
+			let height = cx.st.css(cx.ui.item_extent(main, u).px);
+			cx.ui
+				.set_style(el, InlineStyle::new().with(Property::MinHeight, height));
+		}
 		if was_stub {
 			hydrated = true;
 			changed.push(id.to_string());
@@ -1917,6 +1928,15 @@ fn mount_units(
 	cx.st.transcript.blocks.mounted = mounted;
 	cx.st.transcript.blocks.held = held_pairs;
 	true
+}
+
+/// A live program stands an empty column in for a block it can supply again.
+fn history_rows(node: &Node) -> Option<f32> {
+	if node.kind() != Kind::Col || !node.children().is_empty() {
+		return None;
+	}
+	let rows = Props(node.props()).num("historyRows")? as f32;
+	(rows.is_finite() && rows > 0.0).then_some(rows)
 }
 
 /// Mounts or draws block `id` of `main` ([`sync_node`]), a unit's first.

@@ -646,6 +646,66 @@ fn eviction_keeps_the_selection_focus_and_navigation_targets() {
 }
 
 #[test]
+fn live_history_requests_the_window_again_on_return_and_keeps_measured_heights() {
+	let mut pane = Keyboard::new();
+	let body = pane.ui.body();
+	let pager = pane.ui.create(Tag::Div);
+	pane.ui.append(body, pager);
+	pane.ui.add_class(pager, "pager");
+	assert!(
+		pane
+			.ui
+			.add_sheet("pager.css", ".pager { height: 500px; overflow-y: auto }")
+			.is_empty()
+	);
+	drop(pane.view.unmount(&mut pane.ui));
+	pane.view = View::mount(&mut pane.ui, Hosts { main: pager, dock: body, layer: body });
+	let rows: Vec<_> = (0..400)
+		.map(|i| json!({"id":format!("row{i}"), "k":"col", "p":{"historyRows":3}}))
+		.collect();
+	pane.frame(json!([["add", "main", "s1", null, {"id":"main", "k":"col", "c":rows}]]));
+	let key = pane.surface().key();
+	let main = pane.view.st.borrow().regions[0];
+	let window = |view: &mut View| {
+		view.take().into_iter().rev().find_map(|out| match out {
+			Output::Event(ev) if ev["ev"] == "history" => Some(ev),
+			_ => None,
+		})
+	};
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert!(window(&mut pane.view).is_none());
+	pane.frame(json!([["set","main",{"history":true}]]));
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	let start = window(&mut pane.view).expect("newly enabled window");
+	assert_eq!(start["sf"], "s1");
+	assert_eq!(start["first"], "row0");
+	assert_ne!(start["last"], "row399");
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert!(window(&mut pane.view).is_none(), "unchanged layout requested another frame");
+
+	pane.frame(json!([["del","row0"],["add","row0","main","row1",
+		{"id":"row0","k":"text","p":{"text":"A long reply\n".repeat(20)}}]]));
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	let measured = pane.ui.item_extent(main, 0).px;
+	assert!(measured > pane.ui.item_extent(main, 1).px);
+	pane
+		.ui
+		.scroll_to(pager, 0.0, pane.ui.items_total(main), ScrollBehavior::Auto);
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	let end = window(&mut pane.view).expect("jump to end");
+	assert_eq!(end["last"], "row399");
+	assert_ne!(end["first"], "row0");
+
+	pane.frame(json!([["del", "row0"], ["add", "row0", "main", "row1", &rows[0]]]));
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert_eq!(pane.ui.item_extent(main, 0).px, measured);
+	pane.ui.scroll_to(pager, 0.0, 0.0, ScrollBehavior::Auto);
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert_eq!(window(&mut pane.view).expect("return to start")["first"], "row0");
+	assert_eq!(pane.ui.item_extent(main, 0).px, measured);
+}
+
+#[test]
 fn a_paged_main_stands_in_cold_chunks_asks_for_near_ones_and_takes_them_in_place() {
 	// Three turns of four blocks: three chunks of a turn each.
 	let mut live = Keyboard::new();

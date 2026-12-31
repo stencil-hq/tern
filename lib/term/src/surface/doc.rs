@@ -1573,6 +1573,11 @@ impl Document {
 	/// stays, so blocks still being built never cost the latest messages.
 	pub(crate) fn evict_settled(&mut self) -> Option<Arc<str>> {
 		let main = self.nodes.get("main")?;
+		// A windowed program replaces distant blocks itself. Removing a
+		// settled row here would lose both its position and its request id.
+		if main.props().get("history") == Some(&Value::Bool(true)) {
+			return None;
+		}
 		let victim = main
 			.children
 			.first()

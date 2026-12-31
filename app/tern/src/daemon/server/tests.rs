@@ -6683,6 +6683,16 @@ fn a_window_too_old_for_a_feature_takes_it_from_programs_while_attached() {
 	let told = features_told(&typed);
 	assert_eq!(told.len(), 1, "{told:?}");
 	assert!(told[0].iter().any(|f| f == "picker-tap"), "{told:?}");
+	let old = hello_at(&mut daemon, 6, wire::HISTORY_WINDOW_LEVEL - 1);
+	heard(&old);
+	let told = features_told(&typed);
+	assert_eq!(told.len(), 1, "{told:?}");
+	assert!(!told[0].iter().any(|f| f == "history"), "{told:?}");
+	assert!(told[0].iter().any(|f| f == "picker-tap"), "{told:?}");
+	daemon.note(Note::Gone(6));
+	let told = features_told(&typed);
+	assert_eq!(told.len(), 1, "{told:?}");
+	assert!(told[0].iter().any(|f| f == "history"), "{told:?}");
 }
 
 /// The `visible` of each `visible` event written to a program since the

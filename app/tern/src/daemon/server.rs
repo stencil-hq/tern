@@ -3697,6 +3697,7 @@ impl Daemon {
 				hold:       level < wire::HOLD_LEVEL,
 				links:      level < wire::LINKS_LEVEL,
 				picker_tap: level < wire::PICKER_TAP_LEVEL,
+				history:    level < wire::HISTORY_WINDOW_LEVEL,
 			})
 	}
 
