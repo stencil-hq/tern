@@ -80,9 +80,19 @@ workspace = true
 features = ["hlsl-out", "glsl-out", "spv-out"]
 
 # The Direct3D 11 backend (`gpu::d3d11`): Direct3D 11, DXGI,
-# DirectComposition and FXC's flags; the OpenGL backend's WGL layer; the
-# module handle the Vulkan backend's window surfaces name.
+# DirectComposition, FXC's flags and the folder it is in; the OpenGL
+# backend's WGL layer; the module handle the Vulkan backend's window
+# surfaces name.
 [target.'cfg(windows)'.dependencies.windows]
+workspace = true
+features = ["Win32_System_SystemInformation"]
+
+# The renderer's stages, compiled ahead (`gpu::d3d11::shipped`), and the test
+# that writes them.
+[target.'cfg(windows)'.dependencies.ruzstd]
+workspace = true
+
+[target.'cfg(windows)'.dev-dependencies.zstd]
 workspace = true
 
 # The Direct3D 11 surface test's check for a desktop session.

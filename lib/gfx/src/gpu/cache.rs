@@ -3,8 +3,9 @@
 //! That is FXC's bytecode on Direct3D 11, the driver's pipeline cache on
 //! Vulkan, its linked programs on OpenGL and a binary archive of the
 //! compiled pipelines on Metal, and what naga translated the WGSL to on
-//! the last three. Each takes long enough to build that every
-//! launch paid for it before its first frame.
+//! the last three (Direct3D 11's bytecode is kept by the WGSL itself). Each
+//! takes long enough to build that every launch paid for it before its first
+//! frame.
 //!
 //! An entry is a file named by a hash of everything its content depends on,
 //! holding a second hash of the same, which tells a collision, and then the
@@ -84,6 +85,12 @@ impl Key {
 			hasher.finish()
 		};
 		Self { kind, name: hash(0), check: hash(1) }
+	}
+
+	/// Its hashes, which name it in a set not kept as files of a folder.
+	#[cfg(windows)]
+	pub const fn id(self) -> [u64; 2] {
+		[self.name, self.check]
 	}
 
 	/// Its file in `dir`: where [`Self::load`] and [`Self::store`] read and

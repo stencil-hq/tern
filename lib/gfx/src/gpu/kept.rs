@@ -22,7 +22,7 @@ use super::{
 const FORMAT: u32 = 2;
 
 /// A 128-bit digest of a WGSL source, computed once per shader for its keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId([u64; 2]);
 
 impl SourceId {
@@ -38,9 +38,15 @@ impl SourceId {
 	}
 }
 
-/// The key of the mark that `source` parsed and validated.
-fn source_key(source: SourceId) -> Key {
-	Key::new("wgsl", &(FORMAT, NAGA, source))
+/// The key of the mark that `source` parsed and validated. It names naga's
+/// version, so an upgrade validates anew.
+pub fn source_key(source: SourceId) -> Key {
+	source_key_of(NAGA, source)
+}
+
+/// [`source_key`] as naga `version` marks it.
+pub fn source_key_of(version: &str, source: SourceId) -> Key {
+	Key::new("wgsl", &(FORMAT, version, source))
 }
 
 /// Whether `dir` holds the mark that `source` parsed and validated.
@@ -117,6 +123,17 @@ impl KeptWgsl {
 			None
 		};
 		Ok(Self { dir, digest, source, parsed })
+	}
+
+	/// The module of `source`, known valid: parsed when a stage needs it.
+	#[cfg(windows)]
+	pub fn valid(label: &str, source: &str, dir: Option<Cow<'static, Path>>) -> Self {
+		Self {
+			dir,
+			digest: SourceId::of(source),
+			source: Some((label.into(), source.into())),
+			parsed: OnceLock::new(),
+		}
 	}
 
 	/// The parsed module, parsed now if [`Self::new`] left it to the first
