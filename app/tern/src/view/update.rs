@@ -554,9 +554,12 @@ fn skipping(skipped: &Release) -> String {
 
 /// Restart Tern: quits this window (unsaved text journaled, programs left
 /// running in the session daemon) and starts Tern again, which reattaches
-/// to them.
+/// to them. In ephemeral sessions, quits cleanly without scheduling a
+/// persistent relaunch.
 pub fn relaunch(app: &mut Tern) {
-	app.desktop.update.relaunch = Some(Relaunch::Restart);
+	if !app.session.ephemeral() {
+		app.desktop.update.relaunch = Some(Relaunch::Restart);
+	}
 	app.quit = true;
 	app.render();
 }

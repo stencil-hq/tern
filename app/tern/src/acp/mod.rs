@@ -130,14 +130,24 @@ pub fn main() -> ExitCode {
 	}
 }
 
+/// Private cache path passed to `--ephemeral` panes. `TERN_CONFIG_DIR`
+/// relocates state, not the platform cache.
+pub(crate) const EPHEMERAL_CACHE_ENV: &str = "TERN_EPHEMERAL_ACP_CACHE";
+
 /// Where this user's agents are: adapters in `agents/` under Tern's state
 /// directory ([`crate::daemon::state_dir`]), the registry in `acp/` under its
-/// cache directory. `None` without a home directory.
+/// cache directory or in the pane's disposable cache.
 pub(crate) fn dirs() -> Option<Dirs> {
-	Some(Dirs {
-		agents: crate::daemon::state_dir()?.join("agents"),
-		cache:  Env::current().cache_dir("Tern")?.join("acp"),
-	})
+	// The window itself doesn't inherit the environment it sets for panes.
+	if let Some(root) = crate::ephemeral_scratch_dir() {
+		let config = root.join("config");
+		return Some(Dirs { agents: config.join("agents"), cache: config.join("acp-cache") });
+	}
+	let env = Env::current();
+	let cache = env
+		.path(EPHEMERAL_CACHE_ENV)
+		.or_else(|| env.cache_dir("Tern").map(|dir| dir.join("acp")))?;
+	Some(Dirs { agents: crate::daemon::state_dir()?.join("agents"), cache })
 }
 
 /// `tern acp <id> …`: agent `id`'s chat.

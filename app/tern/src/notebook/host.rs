@@ -69,6 +69,9 @@ pub fn interpreters(dir: &Path) -> Vec<Interpreter> {
 /// Tern's cache folder (`…/Tern/notebook`), else the temp folder.
 #[cfg(desktop)]
 pub fn runtime_dir() -> PathBuf {
+	if let Some(scratch) = crate::ephemeral_scratch_dir() {
+		return scratch.join("notebook");
+	}
 	stencil_os::user::Env::current()
 		.cache_dir("Tern")
 		.unwrap_or_else(std::env::temp_dir)

@@ -301,7 +301,7 @@ pub fn tick(app: &mut Tern) {
 /// opens after covers it).
 fn offer(app: &mut Tern) {
 	if app.desktop.permissions.offered
-		|| app.session.files.headless
+		|| app.session.ephemeral()
 		|| crate::commit().is_none()
 		|| !app.session.local_settled()
 		|| super::account::is_shown(app)

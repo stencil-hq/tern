@@ -628,10 +628,12 @@ pub(super) fn quit(app: &mut Tern, last: bool) {
 		super::clawdi::quit();
 	}
 	#[cfg(native)]
-	crate::settings::flush();
+	if !app.session.ephemeral() {
+		crate::settings::flush();
+	}
 	#[cfg(native)]
 	super::carly::tasks::quit(app);
-	if !app.session.files.headless {
+	if !app.session.ephemeral() {
 		app.session.files.store.flush_due(true);
 		crate::reviews::finish();
 		#[cfg(desktop)]
@@ -1880,12 +1882,14 @@ impl Doc for Tern {
 			stencil_harness::control::add_source(crate::daemon::ctl::PANE.name, lines);
 		}
 		self.session.enable_relaunch();
-		#[cfg(target_os = "macos")]
-		crate::limits::refresh_helper();
-		crate::background_profile::start(
-			self.session.settings.background_profiling,
-			&self.session.settings.profile_digest_url,
-		);
+		if !self.session.ephemeral() {
+			#[cfg(target_os = "macos")]
+			crate::limits::refresh_helper();
+			crate::background_profile::start(
+				self.session.settings.background_profiling,
+				&self.session.settings.profile_digest_url,
+			);
+		}
 	}
 
 	fn waker(&mut self, wake: Wake) {
@@ -1903,7 +1907,9 @@ impl Doc for Tern {
 		#[cfg(desktop)]
 		{
 			super::windows::carry(self);
-			super::cloud::attach(self, bus.waker(Capability::Cloud));
+			if !self.session.ephemeral() {
+				super::cloud::attach(self, bus.waker(Capability::Cloud));
+			}
 		}
 		// A phone has no Stencil account: its reports go without one.
 		#[cfg(all(native, not(desktop)))]
@@ -2088,7 +2094,9 @@ impl Doc for Tern {
 			super::git::window_focus(self, true);
 			#[cfg(target_os = "macos")]
 			{
-				crate::limits::refresh_helper();
+				if !self.session.ephemeral() {
+					crate::limits::refresh_helper();
+				}
 				super::permissions::window_focus(self);
 			}
 			self.render();

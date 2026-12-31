@@ -369,7 +369,8 @@ pub(super) fn root(app: &Tern) -> Option<PathBuf> {
 /// Whether the sheet can open: the focused pane is a local checkout, and
 /// Stencil Cloud has an account signed in.
 pub fn available(app: &Tern) -> bool {
-	(app.session.settings.cloud.provider == Choice::SelfHosted || account::signed_in(app))
+	!app.session.ephemeral()
+		&& (app.session.settings.cloud.provider == Choice::SelfHosted || account::signed_in(app))
 		&& root(app).is_some()
 }
 
@@ -402,6 +403,9 @@ pub fn open_with_draft(app: &mut Tern, project: ProjectKey, root: PathBuf, draft
 
 /// Mounts the dialog and starts its worker.
 fn start(app: &mut Tern, root: PathBuf, project: Option<ProjectKey>, seed: Option<Definition>) {
+	if app.session.ephemeral() {
+		return;
+	}
 	if let Some(open) = &app.desktop.cloud_env.open {
 		if open.root == root && seed.is_none() {
 			open.log.unwrap_or(open.handle).focus_first(&mut app.ui);

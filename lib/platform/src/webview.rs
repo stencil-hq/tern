@@ -98,6 +98,10 @@ pub enum UserAgent {
 /// The policy from [`set_webview_policy`].
 static POLICY: OnceLock<WebViewPolicy> = OnceLock::new();
 
+/// Optional process-wide user-data directory override for embedded web views
+/// (used by Windows `WebView2`; set before the first web view is created).
+static DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
 /// Sets the web view policy of the process; call before the first web view
 /// is made. Later calls are ignored (returns `false`).
 pub fn set_webview_policy(policy: WebViewPolicy) -> bool {
@@ -106,6 +110,22 @@ pub fn set_webview_policy(policy: WebViewPolicy) -> bool {
 		tracing::debug!("the web view policy was already set");
 	}
 	set
+}
+
+/// Overrides the user-data directory for embedded web views in this process;
+/// call before the first web view is made. Later calls are ignored (returns
+/// `false`).
+pub fn set_webview_data_dir(dir: std::path::PathBuf) -> bool {
+	let set = DATA_DIR.set(dir).is_ok();
+	if !set {
+		tracing::debug!("the web view data directory was already set");
+	}
+	set
+}
+
+/// The directory from [`set_webview_data_dir`], if any.
+pub fn webview_data_dir() -> Option<&'static std::path::Path> {
+	DATA_DIR.get().map(std::path::PathBuf::as_path)
 }
 
 /// The policy from [`set_webview_policy`], else [`WebViewPolicy::DEFAULT`].

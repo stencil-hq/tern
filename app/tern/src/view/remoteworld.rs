@@ -373,6 +373,11 @@ impl Remote {
 		let failed = |e: String| CommandError::Failed(e);
 		match self {
 			Self::Loopback(address) => {
+				if app.session.disposable_window() {
+					return Err(failed(String::from(
+						"remote loopback is unavailable in an ephemeral window",
+					)));
+				}
 				let moving = loopback(app, address).map_err(failed)?;
 				app.render();
 				let done: fn(&Tern) -> bool = if moving { moved } else { world::ready };

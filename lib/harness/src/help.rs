@@ -29,17 +29,20 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 pub struct Help {
 	/// What the app is, as a phrase (`a multiplexing terminal`).
-	pub about:       &'static str,
+	pub about:        &'static str,
 	/// Its command lines (`app [DIR]`), each with what it does.
-	pub commands:    &'static [(&'static str, &'static str)],
+	pub commands:     &'static [(&'static str, &'static str)],
+	/// Extra developer/automation command lines shown only in `help dev`.
+	pub dev_commands: &'static [(&'static str, &'static str)],
 	/// Environment variables it reads (`APP_AUTH_URL=ORIGIN`), each with
 	/// what it changes.
-	pub environment: &'static [(&'static str, &'static str)],
+	pub environment:  &'static [(&'static str, &'static str)],
 }
 
 impl Help {
 	/// Nothing beyond the runtime's own help.
-	pub const NONE: Self = Self { about: "", commands: &[], environment: &[] };
+	pub const NONE: Self =
+		Self { about: "", commands: &[], dev_commands: &[], environment: &[] };
 }
 
 /// The width help wraps to.
@@ -155,11 +158,18 @@ pub fn dev<A: Harness>(color: bool) -> String {
 		stencil_i18n::tr!("help.ctl_file"),
 		bundle.into(),
 	];
-	let rows: Vec<(&str, &str)> = commands
+	let app_dev_cmds: Vec<(&str, std::borrow::Cow<'_, str>)> = A::HELP
+		.dev_commands
+		.iter()
+		.map(|&(cmd, desc)| (cmd, app_text(name, desc)))
+		.collect();
+	let mut rows: Vec<(&str, &str)> = commands
 		.iter()
 		.map(String::as_str)
 		.zip(descriptions.iter().map(AsRef::as_ref))
 		.collect();
+	let insert_at = 2.min(rows.len());
+	rows.splice(insert_at..insert_at, app_dev_cmds.iter().map(|(cmd, desc)| (*cmd, desc.as_ref())));
 
 	let mut w = Writer { out: String::new(), color };
 	w.put(ACCENT, A::DISPLAY_NAME);

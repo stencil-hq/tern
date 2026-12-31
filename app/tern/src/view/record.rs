@@ -529,6 +529,9 @@ fn answer(status: u16, body: &[u8]) -> Result<String, String> {
 /// Saves clip `cast` under the state directory's `recordings/`: its path.
 #[cfg(native)]
 fn save(cast: &[u8]) -> Result<std::path::PathBuf, String> {
+	if crate::ephemeral_launch() {
+		return Err(tr!("stage.record.tern_has_no_state_directory").into_owned());
+	}
 	let dir = crate::daemon::state_dir()
 		.ok_or_else(|| tr!("stage.record.tern_has_no_state_directory").into_owned())?
 		.join("recordings");

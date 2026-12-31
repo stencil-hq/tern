@@ -236,6 +236,18 @@ tern ctl --control /tmp/tern-ctl.sock css
 tern ctl --control /tmp/tern-ctl.sock tree "[data-surface='plugin.counter.counter']"
 ```
 
+When you need a real desktop window (for native web views, PDF/video/audio
+blocks, or OS window chrome) without attaching to your running session daemon
+or modifying saved settings, remote hosts, or WebView2/ACP data, add
+`--ephemeral` alongside `--control`, `--out`, or `--exit-after-first-frame`
+and load your package with `plugins load`:
+
+```sh
+tern --ephemeral --control /tmp/tern-ctl.sock &
+tern ctl --control /tmp/tern-ctl.sock plugins load ~/src/my-plugin
+tern ctl --control /tmp/tern-ctl.sock quit
+```
+
 In a Tern pane, `tern ctl` without `--control` drives the window you type it
 in, with no endpoint to set up: `tern ctl css` there lists that window's
 sheets. It refuses `quit` there, so stopping a `tern serve` started from a

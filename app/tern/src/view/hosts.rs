@@ -2253,6 +2253,9 @@ pub fn open_url(app: &mut Tern, url: &str) -> bool {
 	if !attach::is_link(url) {
 		return false;
 	}
+	if app.session.disposable_window() {
+		return true;
+	}
 	match attach::Link::parse(url) {
 		Some(link) => {
 			tracing::info!(host = %link.host, "attaching to a host's window from a link");

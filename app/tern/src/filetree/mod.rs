@@ -444,7 +444,10 @@ pub struct Files {
 	shown:              bool,
 	/// Saved expansion per root.
 	pub store:          persist::Store,
-	/// Headless: trash into a sandbox, no `files.json`.
+	/// Whether file-tree state (`files.json`) is kept in memory only
+	/// (headless runs and `--ephemeral` windows).
+	pub ephemeral:      bool,
+	/// Headless: trash into a sandbox, synthetic behavior.
 	pub headless:       bool,
 	/// Events applied and folders re-listed (for `state`).
 	pub counts:         (u64, u64),
@@ -468,15 +471,15 @@ pub struct Files {
 
 impl Files {
 	/// Nothing shown yet (no thread, no file read until the pane first
-	/// shows); `headless` sessions keep no `files.json` and trash into a
-	/// sandbox.
-	pub fn new(headless: bool) -> Self {
-		let dir = if headless {
+	/// shows); `ephemeral` sessions keep no `files.json`, and `headless`
+	/// sessions trash into a disposable sandbox instead of the system trash.
+	pub fn new(ephemeral: bool, headless: bool) -> Self {
+		let dir = if ephemeral {
 			None
 		} else {
 			crate::settings::config_dir()
 		};
-		Self { headless, live: true, store: persist::Store::new(dir), ..Self::default() }
+		Self { ephemeral, headless, live: true, store: persist::Store::new(dir), ..Self::default() }
 	}
 
 	/// The shown root.
@@ -1022,7 +1025,7 @@ impl Files {
 
 	/// Writes the store when it is due.
 	fn persist_tick(&mut self) {
-		if !self.headless {
+		if !self.ephemeral {
 			self.store.flush_due(false);
 		}
 	}
