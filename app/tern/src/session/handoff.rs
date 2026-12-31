@@ -48,6 +48,7 @@ impl Session {
 			&& p.body.is_program()
 			&& p.alive()
 			&& p.tmux.is_none()
+			&& !self.is_linked(pane)
 			&& self
 				.host(hosts::LOCAL)
 				.and_then(|h| h.link.client.as_ref())

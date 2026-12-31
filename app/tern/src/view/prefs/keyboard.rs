@@ -1317,6 +1317,7 @@ const fn topic(command: Command) -> usize {
 		| Command::PrevPane
 		| Command::MovePane(_)
 		| Command::MovePaneToTab
+		| Command::LinkPaneToTab
 		| Command::MovePaneToSession
 		| Command::CopyWorkingDirectory
 		| Command::RecordPane

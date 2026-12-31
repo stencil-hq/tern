@@ -34334,6 +34334,9 @@ vi = "tách khung ra"
 zh-Hans = "将窗格分离为独立窗口"
 zh-Hant = "將窗格分離為獨立視窗"
 
+[stage.picker.the_pane_alone]
+en = "the pane alone"
+
 [stage.picker.change_interface_style]
 en = "Change interface style"
 ar = "تغيير نمط الواجهة"
@@ -35504,6 +35507,9 @@ vi = "di chuyển"
 zh-Hans = "移动"
 zh-Hant = "移動"
 
+[stage.picker.hint_link]
+en = "link"
+
 [stage.picker.hint_open]
 en = "open"
 ar = "فتح"
@@ -36359,6 +36365,9 @@ vi = "Di chuyển khung đến thẻ"
 zh-Hans = "将窗格移至标签页"
 zh-Hant = "將窗格移至分頁"
 
+[stage.picker.link_pane_to_tab]
+en = "Link pane to tab"
+
 [stage.picker.move_pane_to_window]
 en = "Move pane to window"
 ar = "نقل الجزء إلى نافذة"
@@ -36538,6 +36547,9 @@ ur = "پین کو یہاں منتقل کریں…"
 vi = "Di chuyển khung đến…"
 zh-Hans = "将窗格移至…"
 zh-Hant = "將窗格移至…"
+
+[stage.picker.also_show_the_pane_in]
+en = "Also show the pane in…"
 
 [stage.picker.move_the_pane_to_a_new_tab]
 en = "Move the pane to a new tab in…"

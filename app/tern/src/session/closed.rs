@@ -58,6 +58,23 @@ pub struct ClosedTab {
 	files_width: Option<u16>,
 }
 
+impl ClosedTab {
+	/// Renames the blocks it held.
+	fn map_ids(&mut self, map: impl Fn(u64) -> u64 + Copy) {
+		self.root.map_ids(map);
+		self.focus = map(self.focus);
+		for pip in &mut self.pips {
+			pip.map_ids(map);
+		}
+		for sheet in &mut self.sheets {
+			sheet.map_ids(map);
+		}
+		for pane in &mut self.panes {
+			pane.id = map(pane.id);
+		}
+	}
+}
+
 impl Session {
 	/// Keeps tab `index` for [`Self::reopen_closed_tab`] as it closes; the
 	/// glimpse over it, a passing look, is not kept.
@@ -149,9 +166,19 @@ impl Session {
 		};
 		let host = hosts::host_of(space);
 		tracing::debug!(tab = closed.id, space, "closed tab reopened");
+		let mut root = closed.root;
 		let mut ids = HashMap::with_capacity(closed.panes.len());
 		let mut programs = Vec::new();
 		for saved in &closed.panes {
+			// Another tab showed it too ([`super::link`]): the same pane again,
+			// unless it went where it cannot link from.
+			if self.pane(saved.id).is_some() {
+				if !self.can_link(saved.id) && !root.remove(saved.id) {
+					self.focus(saved.id);
+					return true;
+				}
+				continue;
+			}
 			let id = self.id_on(host);
 			ids.insert(saved.id, id);
 			let mut pane = saved.pane(host, id);
@@ -163,11 +190,18 @@ impl Session {
 			self.push_pane(pane);
 		}
 		let map = |old: u64| ids.get(&old).copied().unwrap_or(old);
-		let mut root = closed.root;
+		// Other closed tabs that showed these panes show them again too.
+		for other in &mut self.nav.closed {
+			other.map_ids(map);
+		}
 		root.map_ids(map);
+		let first = root.leaves()[0];
 		let mut pips = closed.pips;
 		for pip in &mut pips {
 			pip.map_ids(map);
+			if !root.contains(pip.owner) {
+				pip.owner = first;
+			}
 		}
 		let mut sheets = closed.sheets;
 		for sheet in &mut sheets {
@@ -186,6 +220,10 @@ impl Session {
 		if self.nav.active >= index {
 			self.nav.active += 1;
 		}
+		let mut focus = map(closed.focus);
+		if self.parked(focus) || (self.tab_of(focus).is_some() && !root.contains(focus)) {
+			focus = first;
+		}
 		self.tabs.insert(index, Tab {
 			id: tab,
 			space,
@@ -193,7 +231,7 @@ impl Session {
 			color: closed.color,
 			limits: closed.limits,
 			root,
-			focus: map(closed.focus),
+			focus,
 			zoomed: closed.zoomed,
 			pips,
 			sheets,

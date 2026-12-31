@@ -174,11 +174,11 @@ impl Session {
 	}
 
 	/// Whether pane `pane` can pop out: a leaf of a tree with another leaf
-	/// to float over.
+	/// to float over, in no other tab ([`super::link`]).
 	pub fn can_float(&self, pane: u64) -> bool {
 		self.tab_of(pane).is_some_and(|at| {
 			self.tabs[at].root.contains(pane) && self.tabs[at].root.leaves().len() > 1
-		})
+		}) && !self.is_linked(pane)
 	}
 
 	/// Pops leaf `pane` out of its tree as a `PiP` over `owner` (default: the
@@ -561,11 +561,19 @@ impl Session {
 	}
 
 	/// Checks the `PiP` and glimpse invariants: every owner a leaf, no `PiP`
-	/// or glimpse in a tree, each pane in one tab or deck at most, focus on
-	/// one of the tab's blocks.
+	/// or glimpse in a tree, each pane in one tab or deck at most (a leaf in
+	/// one place of each tab, [`super::link`]), focus on one of the tab's
+	/// blocks.
 	#[cfg(debug_assertions)]
 	pub(super) fn check_pips(&self) {
-		let mut seen = std::collections::HashSet::new();
+		let mut tiled = std::collections::HashSet::new();
+		for tab in &self.tabs {
+			let leaves = tab.root.leaves();
+			let once: std::collections::HashSet<u64> = leaves.iter().copied().collect();
+			debug_assert!(once.len() == leaves.len(), "a pane is twice in tab {}", tab.id);
+			tiled.extend(once);
+		}
+		let mut seen = tiled;
 		for tab in &self.tabs {
 			let leaves = tab.root.leaves();
 			for p in &tab.pips {
@@ -580,10 +588,10 @@ impl Session {
 					g.owner
 				);
 			}
-			for id in leaves
+			for id in tab
+				.pips
 				.iter()
-				.copied()
-				.chain(tab.pips.iter().map(|p| p.pane))
+				.map(|p| p.pane)
 				.chain(tab.plane_panes())
 				.chain(tab.glimpse.map(|g| g.pane))
 			{

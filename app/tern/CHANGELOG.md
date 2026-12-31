@@ -32,6 +32,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- **Link pane to tab…**: keep the same running terminal or agent chat in several tabs, each with its own splits; closing one view leaves it running in the others
 - **Group side tabs** by session, git remote, directory or status, from the button at the filter's end or Settings › Appearance › Group side tabs
 - **Sort side tabs** in each group by status or name (Settings › Appearance › Sort side tabs)
 

@@ -319,6 +319,9 @@ pub(super) struct Attached {
 	/// comes: one the daemon says it runs no more starts as `start_waiting`
 	/// would have started it ([`Session::start_gone`]).
 	pub(super) deferred:     HashSet<u64>,
+	/// The panes of each `tmux -CC` session, by its client's pane (tagged
+	/// ids), as tmux lays them out ([`Session::hear_tmux_cc`]).
+	pub(super) tmux_cc:      HashMap<u64, HashSet<u64>>,
 	/// Screens or scrollback wait for a later poll
 	/// ([`Session::backlogged`]).
 	pub(super) restoring:    bool,

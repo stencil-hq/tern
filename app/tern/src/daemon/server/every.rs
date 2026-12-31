@@ -94,7 +94,9 @@ pub(super) fn merge(
 /// structure now) hold them: a session goes back to the key that has it, a
 /// new one to `home`; a tab to its session's key; a block to the key of the
 /// tab or parked deck holding it, or of the block it covers, else to the key
-/// it runs under (`ran`), else to `home`. Each key keeps what its own
+/// it runs under (`ran`), else to `home`. One shown in several keys' tabs
+/// (`crate::session::link`) goes to the first's and leaves the others', as
+/// each block runs under one key. Each key keeps what its own
 /// windows say of it: the session and tab they show (while that is still
 /// the key's), the tabs each session showed last, the window's size and
 /// place. Returns the JSON of each key whose structure changed, a key left
@@ -133,16 +135,29 @@ pub(super) fn split(
 		space_key.insert(space.id, key.clone());
 		out.entry(key).or_default().spaces.push(space);
 	}
-	for tab in std::mem::take(&mut mine.tabs) {
+	for mut tab in std::mem::take(&mut mine.tabs) {
 		let key = space_key
 			.get(&tab.space)
 			.map(String::as_str)
 			.or_else(|| had_tab.get(&tab.id).copied())
 			.unwrap_or(home)
 			.to_owned();
-		let blocks = tab
-			.root
-			.leaves()
+		let elsewhere = |pane: &u64| block_key.get(pane).is_some_and(|k| *k != key);
+		let away: Vec<u64> = tab.root.leaves().into_iter().filter(elsewhere).collect();
+		// `remove` keeps only the root: the tab's last leaf.
+		if !away.into_iter().all(|pane| tab.root.remove(pane)) {
+			continue;
+		}
+		let leaves = tab.root.leaves();
+		for pip in &mut tab.pips {
+			if !leaves.contains(&pip.owner) {
+				pip.owner = leaves[0];
+			}
+		}
+		if block_key.get(&tab.focus).is_some_and(|k| *k != key) {
+			tab.focus = leaves[0];
+		}
+		let blocks = leaves
 			.into_iter()
 			.chain(tab.pips.iter().map(|pip| pip.pane));
 		block_key.extend(blocks.map(|pane| (pane, key.clone())));
@@ -439,6 +454,15 @@ mod tests {
 		assert_eq!(ids(&first), (vec![1, 2], vec![11, 21, 31], vec![111, 211, 311, 312]));
 		let second = parsed(&changed, "2");
 		assert_eq!(ids(&second), (vec![3], vec![], vec![]), "window 2 keeps its session, empty");
+	}
+
+	#[test]
+	fn a_linked_block_whose_tab_went_to_another_window_stays_in_one() {
+		let mut all = merge(parts(), None, &[]);
+		let tab = all.tabs.iter_mut().find(|t| t.id == 31).expect("tab 31");
+		assert!(tab.root.insert(311, 111, 90, crate::layout::Dir::Right));
+		let changed = split(all, parts(), "", |_| None);
+		assert!(changed.is_empty(), "each window keeps the blocks it runs");
 	}
 
 	#[test]

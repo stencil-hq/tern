@@ -1139,7 +1139,8 @@ impl Session {
 			self.nav.focused.push(focus);
 		}
 		let shown = self.tab().map(|t| t.id);
-		if shown != self.nav.shown_tab {
+		let switched = shown != self.nav.shown_tab;
+		if switched {
 			self.nav.broadcast = false;
 			if self.nav.shown_tab.is_some() {
 				self.nav.previous_tab = self.nav.shown_tab;
@@ -1161,7 +1162,10 @@ impl Session {
 			self.nav.visited.push(space);
 		}
 		let focus = self.tab().map(|t| (t.focus, t.id));
-		if focus.map(|(pane, _)| pane) != self.plugin.focus {
+		// Between two views of a linked pane, the tab alone changes.
+		if focus.map(|(pane, _)| pane) != self.plugin.focus
+			|| (switched && focus.is_some_and(|(pane, _)| self.is_linked(pane)))
+		{
 			self.plugin.focus = focus.map(|(pane, _)| pane);
 			if let Some((pane, tab)) = focus {
 				self
@@ -1418,8 +1422,12 @@ impl Session {
 		self.git.watch(dirs);
 	}
 
-	/// The index of the tab holding pane `id`.
+	/// The index of the tab holding pane `id`; of a linked pane's ([`link`]),
+	/// the shown one, else the first.
 	pub fn tab_of(&self, id: u64) -> Option<usize> {
+		if self.tab().is_some_and(|t| t.holds(id)) {
+			return Some(self.nav.active);
+		}
 		self.tabs.iter().position(|t| t.holds(id))
 	}
 
@@ -2344,7 +2352,9 @@ impl Session {
 	/// tab, and its sheets with
 	/// it. A parked pane just ends, its card gone from its deck. A block
 	/// opened over a pane ([`file::Where::Over`]) gives its slot back to
-	/// that pane instead ([`Self::uncover`]).
+	/// that pane instead ([`Self::uncover`]). Of a linked pane, only the
+	/// view in the tab [`Self::tab_of`] names closes, its program running on
+	/// in the others ([`Self::end_pane`] closes them all).
 	pub fn close_pane(&mut self, id: u64) {
 		if self.uncover(id) {
 			tracing::debug!(id, "pane closed, the pane it covered back");
@@ -2383,24 +2393,24 @@ impl Session {
 			return;
 		}
 		if tab.root == Node::Leaf(id) {
-			if self.hand_over_pips(at, id, pip::OVER_CLOSED) {
-				self.end(&[id]);
-				self.touch();
-			} else {
+			if !self.hand_over_pips(at, id, pip::OVER_CLOSED) {
 				self.close_tab(at);
+				return;
 			}
-			return;
+		} else {
+			self.hand_over_pips(at, id, pip::OVER_CLOSED);
+			let previous = self.tabs[at].root.cycle(id, -1);
+			self.tabs[at].root.remove(id);
+			self.relayout_left(at);
+			let tab = &mut self.tabs[at];
+			if tab.focus == id {
+				tab.focus = previous.unwrap_or(id);
+				tab.zoomed = false;
+			}
 		}
-		self.hand_over_pips(at, id, pip::OVER_CLOSED);
-		let previous = self.tabs[at].root.cycle(id, -1);
-		self.tabs[at].root.remove(id);
-		self.relayout_left(at);
-		let tab = &mut self.tabs[at];
-		if tab.focus == id {
-			tab.focus = previous.unwrap_or(id);
-			tab.zoomed = false;
+		if self.tab_of(id).is_none() {
+			self.end(&[id]);
 		}
-		self.end(&[id]);
 		self.touch();
 	}
 
@@ -2603,6 +2613,7 @@ impl Session {
 					&& p.alive()
 					&& p.commands.running.is_none()
 					&& p.term.as_ref().is_some_and(|t| t.screen().at_prompt())
+					&& !self.is_linked(id)
 			})
 			.map(|p| p.id)
 	}
@@ -2635,14 +2646,13 @@ impl Session {
 		}
 	}
 
-	/// Where automatic placement puts a new pane in leaf `focus`'s tab,
-	/// focused on `focus`: joining `focus`'s row or column when
+	/// Where automatic placement puts a new pane in tab `at`, focused on its
+	/// leaf `focus`: joining `focus`'s row or column when
 	/// [`Settings::new_splits`] picks a side, else [`Node::placement`] with
 	/// [`ROOM`] at the interface's zoom (right of `focus` until the view
 	/// first measures the stage).
-	fn placement(&self, focus: u64) -> Placement {
-		let tab = self.tab_of(focus).map(|at| &self.tabs[at]);
-		match (self.settings.new_splits, tab) {
+	fn placement(&self, at: usize, focus: u64) -> Placement {
+		match (self.settings.new_splits, self.tabs.get(at)) {
 			(SplitDir::Right, _) => Placement::Join(focus, Axis::Row),
 			(SplitDir::Below, _) => Placement::Join(focus, Axis::Column),
 			(SplitDir::Auto, Some(tab)) if self.stage_size.w > 1.0 => {
@@ -2681,7 +2691,10 @@ impl Session {
 			.map(|f| self.leaf_under(f))
 			.filter(|&leaf| !self.indivisible(leaf));
 		if let Some(focus) = focus {
-			let at = axis.map_or_else(|| self.placement(focus), |axis| Placement::Split(focus, axis));
+			let at = axis.map_or_else(
+				|| self.placement(self.nav.active, focus),
+				|axis| Placement::Split(focus, axis),
+			);
 			if let Some(tab) = self.tab_mut() {
 				match landing {
 					Landing::Edge(dir) => tab.root.insert(focus, pane, id, dir),
@@ -2776,7 +2789,8 @@ impl Session {
 		}
 	}
 
-	/// Closes tab `index` and ends its programs; Reopen closed tab brings
+	/// Closes tab `index` and ends its programs but those other tabs show
+	/// too ([`link`]); Reopen closed tab brings
 	/// it back ([`Self::reopen_closed_tab`]). Blocks opened over its panes
 	/// close first, each giving its slot back to the pane it covered
 	/// ([`Self::uncover_tab`]): the tab closes, and reopens, as it was under
@@ -2805,7 +2819,11 @@ impl Session {
 		}
 		let mut ended = self.uncover_tab(index);
 		let tab = self.remove_tab(index);
-		ended.extend(tab.blocks());
+		ended.extend(
+			tab.blocks()
+				.into_iter()
+				.filter(|&id| self.tab_of(id).is_none()),
+		);
 		self.end(&ended);
 		if let Some(pane) = return_focus.filter(|&id| self.tab_of(id).is_some()) {
 			self.focus(pane);
@@ -3977,8 +3995,17 @@ impl Session {
 	/// hangs off it ([`Self::hang`]); a block on a plane takes no other's
 	/// place ([`Place::Swap`]).
 	/// A parked pane is dealt there ([`Self::deal_onto`]); the glimpse lands
-	/// as a block opened there would ([`Self::land_glimpse`]).
+	/// as a block opened there would ([`Self::land_glimpse`]). Of a linked
+	/// pane one view moves: the one in `target`'s tab, else the one
+	/// [`Self::tab_of`] names.
 	pub fn move_pane(&mut self, pane: u64, target: u64, place: Place) -> bool {
+		self
+			.tab_for(pane, target)
+			.is_some_and(|to| self.move_into(pane, to, target, place))
+	}
+
+	/// [`Self::move_pane`] onto the view of `target` in tab `to`.
+	fn move_into(&mut self, pane: u64, to: usize, target: u64, place: Place) -> bool {
 		if let Some(plane) = self.workplane_of(target) {
 			return match place {
 				Place::Float(_) if target != plane => self.hang(pane, target),
@@ -3992,12 +4019,16 @@ impl Session {
 			return false;
 		}
 		if self.parked(pane) {
-			return self.deal_onto(pane, target, place);
+			return self.deal_onto(pane, to, target, place);
 		}
-		if self.is_glimpse(pane) {
+		if self.is_glimpse(pane) && self.tab_of(target) == Some(to) {
 			return self.land_glimpse(target, place);
 		}
-		let (Some(from), Some(to)) = (self.tab_of(pane), self.tab_of(target)) else {
+		let from = if self.tabs[to].holds(pane) {
+			to
+		} else if let Some(from) = self.tab_of(pane) {
+			from
+		} else {
 			return false;
 		};
 		if pane == target
@@ -4010,6 +4041,7 @@ impl Session {
 			return self.float_onto(pane, target, corner);
 		}
 		let split = self.id_on(hosts::host_of(pane));
+		let there = self.tabs[to].id;
 		if self.tabs[from].pip(pane).is_some() {
 			let Place::Edge(dir) = place else {
 				return false;
@@ -4018,7 +4050,7 @@ impl Session {
 				return self.dock_pip(pane, Some(target), Some(dir), None);
 			}
 			self.detach(pane);
-			let Some(to) = self.tab_of(target) else {
+			let Some(to) = self.tab_index(there) else {
 				return false;
 			};
 			self.tabs[to].root.insert(target, pane, split, dir);
@@ -4030,7 +4062,7 @@ impl Session {
 			self.tabs[to].zoomed = false;
 		} else if let Place::Edge(dir) = place {
 			let carried = self.detach(pane);
-			let Some(to) = self.tab_of(target) else {
+			let Some(to) = self.tab_index(there) else {
 				return false;
 			};
 			self.tabs[to].root.insert(target, pane, split, dir);
@@ -4058,7 +4090,7 @@ impl Session {
 				}
 			}
 		}
-		if let Some(at) = self.tab_of(pane) {
+		if let Some(at) = self.tab_index(there) {
 			self.tabs[at].focus = pane;
 		}
 		self.touch();
@@ -4067,8 +4099,11 @@ impl Session {
 
 	/// Floats pane `pane` (a leaf or a `PiP`, of any tab on its host) over
 	/// leaf `target` in `corner`; its tab's focus goes to `target`, without
-	/// revealing it.
+	/// revealing it. False for a linked pane ([`link`]).
 	fn float_onto(&mut self, pane: u64, target: u64, corner: crate::layout::Corner) -> bool {
+		if self.is_linked(pane) {
+			return false;
+		}
 		let (Some(from), Some(to)) = (self.tab_of(pane), self.tab_of(target)) else {
 			return false;
 		};
@@ -4118,27 +4153,27 @@ impl Session {
 	/// tab's focused pane ([`Self::placement`]). False when it is already
 	/// there, or the tab is on another host (which toasts why).
 	pub fn move_pane_to_tab(&mut self, pane: u64, index: usize) -> bool {
-		let Some((target, space)) = self
+		let Some((target, space, tab)) = self
 			.tabs
 			.get(index)
 			.filter(|t| !t.holds(pane))
-			.map(|t| (t.focused_leaf(), t.space))
+			.map(|t| (t.focused_leaf(), t.space, t.id))
 		else {
 			return false;
 		};
 		if (self.tab_of(pane).is_none() && !self.parked(pane))
 			|| self.off_host(pane, space)
-			|| !self.move_pane(pane, target, Place::Edge(Dir::Right))
+			|| !self.move_into(pane, index, target, Place::Edge(Dir::Right))
 		{
 			return false;
 		}
 		// Split off `target` (not laid on a plane): placed again by the rules.
 		if let Some(at) = self
-			.tab_of(pane)
+			.tab_index(tab)
 			.filter(|&at| self.tabs[at].root.contains(pane))
 		{
 			self.tabs[at].root.remove(pane);
-			let place = self.placement(target);
+			let place = self.placement(at, target);
 			let split = self.id_on(hosts::host_of(pane));
 			self.tabs[at].root.place(place, pane, split);
 		}
@@ -4833,6 +4868,7 @@ mod handoff;
 pub mod host_prefs;
 pub mod hosts;
 mod layout_sync;
+pub mod link;
 pub mod mark;
 pub mod notebook;
 pub mod park;

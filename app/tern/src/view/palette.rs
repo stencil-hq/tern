@@ -1748,7 +1748,12 @@ fn pane_items(
 	for i in s.space_tabs(space) {
 		let tab = &s.tabs[i];
 		let nth = numbered.iter().position(|&n| n == i);
-		for id in tab.blocks() {
+		// A linked pane is listed once, under the tab choosing it shows.
+		for id in tab
+			.blocks()
+			.into_iter()
+			.filter(|&id| s.tab_of(id) == Some(i))
+		{
 			let Some(pane) = s.pane(id).filter(|p| !only_running || running(p)) else {
 				continue;
 			};
@@ -2631,10 +2636,13 @@ fn space_marks(app: &Tern, id: u64) -> [usize; 3] {
 	use super::deck::Mark;
 	let s = &app.session;
 	let mut counts = [0usize; 3];
+	// A linked pane counts once.
+	let mut seen = stencil_hash::HashSet::default();
 	let tabs = s
 		.space_tabs(id)
 		.into_iter()
-		.flat_map(|i| s.tabs[i].blocks());
+		.flat_map(|i| s.tabs[i].blocks())
+		.filter(move |&id| seen.insert(id));
 	let parked = s.park_of(id).into_iter().flat_map(|park| park.cards());
 	for mark in tabs
 		.chain(parked)

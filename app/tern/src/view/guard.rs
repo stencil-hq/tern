@@ -36,7 +36,12 @@ use stencil_i18n::tr;
 use stencil_kit::ToastLevel;
 
 use super::Tern;
-use crate::{layout::Node, limits::Limits, session::Pane, settings::ConfirmClose};
+use crate::{
+	layout::Node,
+	limits::Limits,
+	session::{Pane, Session, Tab},
+	settings::ConfirmClose,
+};
 
 /// What is being closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +110,7 @@ pub fn close(app: &mut Tern, target: Target) -> Closing {
 	if super::notebook::guard_close(app, target) {
 		return Closing::Asking;
 	}
-	let running = running(app, target);
+	let running = running(app, &[target]);
 	if asks(app.session.settings.confirm_close, running.len()) {
 		super::ask::close(app, vec![target], &running);
 		Closing::Asking
@@ -162,7 +167,7 @@ pub fn close_tabs(app: &mut Tern, ids: &[u64]) -> Closing {
 	if targets.is_empty() {
 		return Closing::Asking;
 	}
-	let running: Vec<String> = targets.iter().flat_map(|&t| running(app, t)).collect();
+	let running = running(app, &targets);
 	if asks(app.session.settings.confirm_close, running.len()) {
 		super::ask::close(app, targets, &running);
 		return Closing::Asking;
@@ -187,7 +192,7 @@ pub fn close_tabs(app: &mut Tern, ids: &[u64]) -> Closing {
 /// and the window's busy programs. Its answer quits
 /// ([`super::ask::quit_tern`]).
 pub fn quit(app: &mut Tern) -> bool {
-	let running = running(app, Target::Window);
+	let running = running(app, &[Target::Window]);
 	if !asks(app.session.settings.confirm_close, running.len()) {
 		return false;
 	}
@@ -200,7 +205,8 @@ pub fn quit(app: &mut Tern) -> bool {
 /// and [`Settings::confirm_close`](crate::settings::Settings::confirm_close)
 /// asks about them.
 pub fn limit(app: &mut Tern, tab: u64, limits: Limits) {
-	let running = running(app, Target::Tab(tab));
+	let s = &app.session;
+	let running = busy(s, s.tab_by_id(tab).map_or_default(Tab::blocks));
 	if !running.is_empty() && asks(app.session.settings.confirm_close, running.len()) {
 		super::ask::limit(app, tab, limits, &running);
 	} else {
@@ -322,11 +328,15 @@ fn locked(app: &Tern, target: Target) -> Option<u64> {
 }
 
 /// The labels of the busy programs ([`Pane::runs_program`]) closing
-/// `target` would end (for the last window, and one viewed elsewhere: that
-/// it would leave running).
-pub(super) fn running(app: &Tern, target: Target) -> Vec<String> {
-	let s = &app.session;
-	blocks(app, target)
+/// `targets` together would end (for the last window, and one viewed
+/// elsewhere: that it would leave running).
+pub(super) fn running(app: &Tern, targets: &[Target]) -> Vec<String> {
+	busy(&app.session, ended(app, targets))
+}
+
+/// The labels of the busy programs among `blocks`.
+fn busy(s: &Session, blocks: Vec<u64>) -> Vec<String> {
+	blocks
 		.into_iter()
 		.filter_map(|id| s.pane(id))
 		.filter(|p| p.runs_program())
@@ -334,28 +344,40 @@ pub(super) fn running(app: &Tern, target: Target) -> Vec<String> {
 		.collect()
 }
 
-/// The blocks closing `target` closes (for the window: all of them).
+/// The blocks closing `target` ends (for the window: all of them).
 pub(super) fn blocks(app: &Tern, target: Target) -> Vec<u64> {
+	ended(app, &[target])
+}
+
+/// The blocks closing `targets` together ends, each once: one another tab
+/// goes on showing ([`crate::session::link`]) stays.
+fn ended(app: &Tern, targets: &[Target]) -> Vec<u64> {
 	let s = &app.session;
-	match target {
-		Target::Pane(id) | Target::PaneThenWindow(id) => vec![id],
-		Target::Tab(id) => s.tab_by_id(id).map_or_default(|t| t.blocks()),
-		Target::Space(id) => s
-			.tabs
-			.iter()
-			.filter(|t| t.space == id)
-			.flat_map(|t| t.blocks())
-			.collect(),
-		// Parked blocks too: no tab holds those.
-		Target::Window => s.panes.iter().map(|p| p.id).collect(),
+	let mut out = Vec::new();
+	for &target in targets {
+		match target {
+			Target::Pane(id) | Target::PaneThenWindow(id) if s.is_linked(id) => {},
+			Target::Pane(id) | Target::PaneThenWindow(id) => out.push(id),
+			// Parked blocks too: no tab holds those.
+			Target::Window => return s.panes.iter().map(|p| p.id).collect(),
+			Target::Tab(_) | Target::Space(_) => {},
+		}
 	}
+	let (closing, staying): (Vec<&Tab>, Vec<&Tab>) = s.tabs.iter().partition(|t| {
+		targets.contains(&Target::Tab(t.id)) || targets.contains(&Target::Space(t.space))
+	});
+	for id in closing.into_iter().flat_map(Tab::blocks) {
+		if !out.contains(&id) && !staying.iter().any(|t| t.holds(id)) {
+			out.push(id);
+		}
+	}
+	out
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use crate::{
-		session::Session,
 		settings::{ConfirmClose, Settings},
 		view::commands::Command,
 	};
@@ -408,6 +430,23 @@ mod tests {
 				command.id()
 			);
 		}
+	}
+
+	#[test]
+	fn closing_asks_about_a_linked_pane_only_as_its_last_view_goes() {
+		let mut app = app();
+		let pane = app.session.focus_id().expect("a pane");
+		let at = app
+			.session
+			.link_pane_to_new_tab(pane)
+			.expect("a shell links");
+		let tabs = [app.session.tabs[0].id, app.session.tabs[at].id];
+		assert!(blocks(&app, Target::Pane(pane)).is_empty());
+		assert!(blocks(&app, Target::Tab(tabs[0])).is_empty());
+		assert_eq!(ended(&app, &tabs.map(Target::Tab)), [pane]);
+		assert_eq!(blocks(&app, Target::Space(app.session.space)), [pane]);
+		assert_eq!(close(&mut app, Target::Pane(pane)), Closing::Closed);
+		assert_eq!(blocks(&app, Target::Pane(pane)), [pane]);
 	}
 
 	/// A closed note's Undo never runs out in a window that closed.

@@ -101,6 +101,7 @@ checkout's root.
 | `drag-pane <n> [<m> left\|right\|up\|down\|center\|tl\|tr\|bl\|br]` | Starts dragging pane `n`, optionally hovering over pane `m`'s drop zone. |
 | `move-pane left\|right\|up\|down` | Moves the focused pane in that direction. |
 | `move-pane tab <n> ["<session>"]` | Moves the focused pane to a numbered tab in the current or named session. |
+| `link-pane tab <n> ["<session>"]` | Shows the focused terminal in a numbered tab too, and that tab. |
 | `move-pane new-tab` | Moves the focused pane into a new tab. |
 | `move-pane session "<session>"` | Moves the focused pane into a new tab in that session. |
 

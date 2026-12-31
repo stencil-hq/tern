@@ -2234,7 +2234,7 @@ pub(super) const fn carry(app: &mut Tern, x: f32) {
 /// the overview up or a divider held, when the tab leaving closed, and
 /// when either tab floats a picture in picture, a glimpse or holds a
 /// browser page (a native view that a transform does not move), in a split
-/// or hanging off a sheet.
+/// or hanging off a sheet, or both show one pane ([`crate::session::link`]).
 fn slide_way(app: &Tern, old: &Laid, new: &Laid, heading: Heading) -> Option<f32> {
 	let step = heading.step;
 	if heading.from.is_none()
@@ -2259,7 +2259,11 @@ fn slide_way(app: &Tern, old: &Laid, new: &Laid, heading: Heading) -> Option<f32
 						.all(|id| app.stage.registered::<Browser>(id).is_none())
 			})
 	};
-	if !plain(old) || !plain(new) {
+	let shared = new
+		.panes
+		.iter()
+		.any(|(id, _)| old.panes.iter().any(|(was, _)| was == id));
+	if shared || !plain(old) || !plain(new) {
 		return None;
 	}
 	let at = |tab: u64| app.session.tabs.iter().position(|t| t.id == tab);

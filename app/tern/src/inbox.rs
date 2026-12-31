@@ -587,9 +587,9 @@ impl Session {
 		true
 	}
 
-	/// The tab holding pane `pane`.
+	/// The tab holding pane `pane` ([`Self::tab_of`]).
 	pub fn pane_tab(&self, pane: u64) -> Option<&Tab> {
-		self.tabs.iter().find(|t| t.holds(pane))
+		self.tab_of(pane).map(|at| &self.tabs[at])
 	}
 }
 

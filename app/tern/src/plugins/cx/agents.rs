@@ -422,7 +422,7 @@ impl UserData for AgentsCx<'_> {
 		methods.add_method("stop", |_, cx, spec: Value| {
 			let mut app = borrow(&cx.app)?;
 			let id = resolve(&app, spec)?;
-			app.session.close_pane(id);
+			app.session.end_pane(id);
 			Ok(())
 		});
 		start_method(methods);

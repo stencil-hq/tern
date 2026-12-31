@@ -175,6 +175,7 @@ impl Session {
 		self
 			.pane(pane)
 			.is_some_and(|p| p.body.is_program() && p.plugin.is_none())
+			&& !self.is_linked(pane)
 	}
 
 	/// Starts `command` (`None`: the shell) in `cwd` as a new sheet on
@@ -286,6 +287,7 @@ impl Session {
 		let owner = sheet.pane;
 		if sheet.holds(pane)
 			|| self.indivisible(pane)
+			|| self.is_linked(pane)
 			|| hosts::host_of(pane) != hosts::host_of(owner)
 		{
 			return false;

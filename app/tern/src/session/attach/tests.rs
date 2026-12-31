@@ -1295,6 +1295,28 @@ fn parked_panes_round_trip_in_both_stacks() {
 	assert!(old.park.is_empty());
 }
 
+/// A pane linked to a second tab comes back in both, as one pane, and is no
+/// orphan to rescue.
+#[test]
+fn linked_panes_round_trip_in_each_of_their_tabs() {
+	use crate::layout::Axis;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut s = attached(dir.path());
+	let pane = s.focus_id().expect("a pane");
+	s.split(Axis::Row);
+	s.new_tab();
+	assert!(s.link_pane_to_tab(pane, 1));
+	let trees: Vec<_> = s.tabs.iter().map(|t| t.root.clone()).collect();
+	let json = serde_json::to_string(&s.structure(LOCAL)).expect("structure serializes");
+	let back: Structure = serde_json::from_str(&json).expect("structure parses");
+	assert_eq!(back.panes.len(), 3, "saved once");
+	s.adopt(LOCAL, back, Adopt::Update);
+	assert_eq!(s.tabs.iter().map(|t| t.root.clone()).collect::<Vec<_>>(), trees);
+	assert_eq!(s.panes.len(), 3);
+	assert!(s.is_linked(pane) && s.tabs.iter().all(|t| t.pips.is_empty()));
+}
+
 /// A window closed for good leaves this machine's daemon at once, so the
 /// other windows' presence (and `tern inspect`) stop listing it.
 #[test]

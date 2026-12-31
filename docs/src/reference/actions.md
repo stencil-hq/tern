@@ -121,6 +121,7 @@ Every command can be overridden. The override is consulted at the top of the com
 | `move_pane_to_tab` | Move pane to tab… | | | |
 | `move_pane_to_session` | Move pane to session… | | | |
 | `move_pane_to_window` | Move pane to window… | | | Another open window or a new one; the program keeps running (`tern move BLOCK window KEY` from a shell) |
+| `link_pane_to_tab` | Link pane to tab… | | | Shows the same running terminal in another tab too; closing one view leaves the others |
 
 ### Picture in picture
 

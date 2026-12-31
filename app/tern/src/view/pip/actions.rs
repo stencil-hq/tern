@@ -11,7 +11,8 @@ use crate::view::keymap::command_label;
 /// A pane pops out over the block taking its place, in the corner nearest it. A
 /// `PiP` docks where it came from when that split is still there, else beside
 /// its owner. The glimpse floats over its owner. A tab of one block has
-/// nothing to float over: a toast says so.
+/// nothing to float over, and a linked block stays tiled
+/// ([`crate::session::link`]): a toast says so.
 pub fn toggle(app: &mut Tern) {
 	let Some(id) = app.session.focus_id() else {
 		return;
@@ -22,6 +23,14 @@ pub fn toggle(app: &mut Tern) {
 	}
 	if app.session.is_pip(id) {
 		dock_focused(app, None);
+		return;
+	}
+	if app.session.is_linked(id) {
+		stencil_kit::toast(
+			&mut app.ui,
+			&tr!("blocks.pip.shown_in_another_tab"),
+			&tr!("blocks.pip.close_it_there_to_float_it"),
+		);
 		return;
 	}
 	if !app.session.can_float(id) {

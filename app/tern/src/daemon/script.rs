@@ -2410,7 +2410,7 @@ fn lookup(s: &Structure, blocks: &[Named], spec: &str, near: Option<u64>) -> Res
 	}
 	let within: Vec<&Named> = blocks
 		.iter()
-		.filter(|b| space.is_none_or(|x| s.session_of(b.id) == Some(x)))
+		.filter(|b| space.is_none_or(|x| s.in_session(b.id, x)))
 		.collect();
 	if let Ok(id) = name.parse::<u64>()
 		&& within.iter().any(|b| b.id == id)
@@ -2437,9 +2437,9 @@ fn lookup(s: &Structure, blocks: &[Named], spec: &str, near: Option<u64>) -> Res
 			continue;
 		}
 		let rank = |id: u64| {
-			if reference.is_some() && s.tab_of(id) == reference {
+			if reference.is_some_and(|at| s.tabs[at].holds(id)) {
 				0
-			} else if s.session_of(id) == Some(home) {
+			} else if s.in_session(id, home) {
 				1
 			} else {
 				2
@@ -2640,12 +2640,41 @@ impl SavedTab {
 // methods, with the same `layout` rules), on the structure in the daemon's
 // ids. A PiP's pane is in one tab's `pips` and no tree; its owner is a leaf
 // of that tab's tree. A sheet's pane, and each tile's off it, is in one
-// tab's `sheets`, whose one leaf is a Workplane.
+// tab's `sheets`, whose one leaf is a Workplane. A leaf several tabs hold is
+// linked (`session::link`): one block, a view in each.
 impl Structure {
 	/// The index of the tab holding pane `pane` (a leaf, a `PiP`, or a
-	/// sheet or tile on its plane).
+	/// sheet or tile on its plane); of a linked pane's, the one shown, else
+	/// the first.
 	pub(super) fn tab_of(&self, pane: u64) -> Option<usize> {
-		self.tabs.iter().position(|t| t.holds(pane))
+		self
+			.tabs
+			.iter()
+			.position(|t| Some(t.id) == self.active && t.holds(pane))
+			.or_else(|| self.tabs.iter().position(|t| t.holds(pane)))
+	}
+
+	/// Whether several tabs show pane `pane`.
+	fn is_linked(&self, pane: u64) -> bool {
+		self.tabs.iter().filter(|t| t.holds(pane)).nth(1).is_some()
+	}
+
+	/// Fails when pane `pane` is linked: it goes nowhere it would be in one
+	/// place only until its other views close.
+	fn unlinked(&self, pane: u64) -> Result<(), String> {
+		if self.is_linked(pane) {
+			return Err(format!("block {pane} is linked to another tab; close it there first"));
+		}
+		Ok(())
+	}
+
+	/// Whether session `space` holds block `id`, in a tab or its deck.
+	fn in_session(&self, id: u64, space: u64) -> bool {
+		self.tabs.iter().any(|t| t.space == space && t.holds(id))
+			|| self
+				.spaces
+				.iter()
+				.any(|s| s.id == space && s.park.holds(id))
 	}
 
 	/// Whether pane `pane` is a block that has its tab to itself (a
@@ -2852,7 +2881,10 @@ impl Structure {
 			self.panes.push(pane);
 			return true;
 		}
-		let Some(at) = self.tabs.iter().position(|t| t.root.contains(target)) else {
+		let Some(at) = self
+			.tab_of(target)
+			.filter(|&at| self.tabs[at].root.contains(target))
+		else {
 			return false;
 		};
 		let tab = &mut self.tabs[at];
@@ -2870,8 +2902,8 @@ impl Structure {
 	/// ([`Self::strand`]); a Workplane closes its tab, and its sheets with
 	/// it. A block opened over a pane gives its slot back to that pane
 	/// instead ([`Self::uncover`]); a parked block leaves its session's
-	/// deck. Returns the panes closed: none when it is in no tab and no
-	/// deck.
+	/// deck; a linked one every tab showing it. Returns the panes closed:
+	/// none when it is in no tab and no deck.
 	fn close(&mut self, pane: u64, tab: u64) -> Vec<u64> {
 		if self.uncover(pane) {
 			self.panes.retain(|p| p.id != pane);
@@ -2884,6 +2916,13 @@ impl Structure {
 			self.covers.retain(|&(_, under)| under != pane);
 			return vec![pane];
 		}
+		while self.is_linked(pane) {
+			if let Some(at) = self.tab_of(pane)
+				&& !self.drop_leaf(at, pane)
+			{
+				self.drop_tab(at);
+			}
+		}
 		let Some(at) = self.tab_of(pane) else {
 			return Vec::new();
 		};
@@ -2895,25 +2934,33 @@ impl Structure {
 			if tab.focus == pane {
 				tab.focus = owner;
 			}
-		} else if self.tabs[at].root == Node::Leaf(pane) {
-			if !self.hand_over_pips(at, pane) {
-				return self.close_tab(at);
-			}
-		} else {
-			self.hand_over_pips(at, pane);
-			let tab = &mut self.tabs[at];
-			let previous = tab.root.cycle(pane, -1);
-			tab.root.remove(pane);
-			if tab.focus == pane {
-				tab.focus = previous.unwrap_or(pane);
-				tab.zoomed = false;
-			}
+		} else if !self.drop_leaf(at, pane) {
+			return self.close_tab(at);
 		}
 		self.panes.retain(|p| p.id != pane);
 		self
 			.covers
 			.retain(|&(block, under)| block != pane && under != pane);
 		vec![pane]
+	}
+
+	/// Takes leaf `pane` out of tab `at`: the previous pane in reading order
+	/// takes its focus, and its `PiPs` follow the pane taking its area over
+	/// or land in its place. False, nothing changed, when that leaves the
+	/// tab nothing.
+	fn drop_leaf(&mut self, at: usize, pane: u64) -> bool {
+		if self.tabs[at].root == Node::Leaf(pane) {
+			return self.hand_over_pips(at, pane);
+		}
+		self.hand_over_pips(at, pane);
+		let tab = &mut self.tabs[at];
+		let previous = tab.root.cycle(pane, -1);
+		tab.root.remove(pane);
+		if tab.focus == pane {
+			tab.focus = previous.unwrap_or(pane);
+			tab.zoomed = false;
+		}
+		true
 	}
 
 	/// Block `pane` was opened over a pane (a window's `Session::open_over`)
@@ -2959,7 +3006,8 @@ impl Structure {
 		}
 	}
 
-	/// Closes tab `at`; returns its panes (leaves and `PiPs`). Blocks
+	/// Closes tab `at`; returns its panes (leaves and `PiPs`) but those
+	/// another tab shows too, which stay. Blocks
 	/// opened over its panes give their slots back first
 	/// ([`Self::uncover`]), so the panes they parked close with it.
 	fn close_tab(&mut self, at: usize) -> Vec<u64> {
@@ -2975,7 +3023,8 @@ impl Structure {
 				ended.push(block);
 			}
 		}
-		ended.extend(self.drop_tab(at).blocks());
+		let blocks = self.drop_tab(at).blocks();
+		ended.extend(blocks.into_iter().filter(|&id| self.tab_of(id).is_none()));
 		self.panes.retain(|p| !ended.contains(&p.id));
 		self
 			.covers
@@ -3033,6 +3082,7 @@ impl Structure {
 		let at = self.tab_of(pane).ok_or_else(|| {
 			stencil_i18n::tr!("daemon.script.block_no_tab", pane = stencil_i18n::Arg::display(&pane),)
 		})?;
+		self.unlinked(pane)?;
 		let space = self.tabs[at].space;
 		let pips = self.detach(pane);
 		let taken = SavedTab { pips, ..SavedTab::alone(tab, space, pane) };
@@ -3046,6 +3096,9 @@ impl Structure {
 		let at = self.tab_of(pane).ok_or_else(|| {
 			stencil_i18n::tr!("daemon.script.block_no_tab", pane = stencil_i18n::Arg::display(&pane),)
 		})?;
+		for id in self.tabs[at].blocks() {
+			self.unlinked(id)?;
+		}
 		let taken = self.drop_tab(at);
 		let panes = self.take_panes(&taken.blocks());
 		Ok((taken, panes))
@@ -3131,12 +3184,33 @@ impl Structure {
 	/// one, a block running a program lies on the plane as a sheet, in
 	/// front by recency `split`, and what floated over it hangs off it. A
 	/// block that has its tab to itself neither moves in with another block
-	/// nor takes one in ([`Self::indivisible`]).
+	/// nor takes one in ([`Self::indivisible`]). Of a linked pane one view
+	/// moves: the one in `target`'s tab, else the one [`Self::tab_of`]
+	/// names.
 	fn move_beside(&mut self, pane: u64, target: u64, dir: Dir, split: u64) -> Result<(), String> {
+		let to = self
+			.tabs
+			.iter()
+			.position(|t| t.holds(pane) && t.holds(target))
+			.or_else(|| self.tab_of(target))
+			.ok_or_else(|| format!("block {target} is in no tab"))?;
+		self.move_into(pane, to, target, dir, split)
+	}
+
+	/// [`Self::move_beside`] the view of `target` in tab `to`.
+	fn move_into(
+		&mut self,
+		pane: u64,
+		to: usize,
+		target: u64,
+		dir: Dir,
+		split: u64,
+	) -> Result<(), String> {
 		if pane == target {
 			return Err(String::from("a block cannot move beside itself"));
 		}
 		if self.plane_of(target).is_some() {
+			self.unlinked(pane)?;
 			if !self.can_lie(pane) {
 				return Err(String::from("only a block running a program lies on a Workplane"));
 			}
@@ -3163,8 +3237,13 @@ impl Structure {
 			return Err(String::from(WHOLE_TAB));
 		}
 		let missing = |id: u64| format!("block {id} is in no tab");
-		let from = self.tab_of(pane).ok_or_else(|| missing(pane))?;
-		let mut to = self.tab_of(target).ok_or_else(|| missing(target))?;
+		let from = if self.tabs[to].holds(pane) {
+			to
+		} else {
+			self.tab_of(pane).ok_or_else(|| missing(pane))?
+		};
+		let there = self.tabs[to].id;
+		let mut to = to;
 		if self.tabs[to].pip(target).is_some() {
 			return Err(String::from("a block cannot move beside a picture in picture"));
 		}
@@ -3179,7 +3258,11 @@ impl Structure {
 		} else {
 			let carried = self.detach(pane);
 			// Its old tab may have closed.
-			to = self.tab_of(target).ok_or_else(|| missing(target))?;
+			to = self
+				.tabs
+				.iter()
+				.position(|t| t.id == there)
+				.ok_or_else(|| missing(target))?;
 			let tab = &mut self.tabs[to];
 			tab.root.insert(target, pane, split, dir);
 			tab.pips.extend(carried);
@@ -3205,11 +3288,11 @@ impl Structure {
 					number = stencil_i18n::Arg::display(&number),
 				)
 			})?;
-		if to == at {
+		if self.tabs[to].holds(pane) {
 			return Err(String::from("the block is already in that tab"));
 		}
 		let target = self.tabs[to].zoom_target();
-		self.move_beside(pane, target, Dir::Right, split)
+		self.move_into(pane, to, target, Dir::Right, split)
 	}
 
 	/// Moves pane `pane` out into tab `tab` of its own in its session, with
@@ -3250,6 +3333,7 @@ impl Structure {
 		if self.indivisible(pane) || over.is_some_and(|owner| self.indivisible(owner)) {
 			return Err(String::from(WHOLE_TAB));
 		}
+		self.unlinked(pane)?;
 		let missing = |id: u64| format!("block {id} is in no tab");
 		if let Some(owner) = over
 			&& let Some(sheet) = self.tabs.iter().find_map(|t| t.sheet_of(owner))
@@ -3638,6 +3722,38 @@ mod tests {
 	fn workplane(s: &mut Structure, id: u64) {
 		let pane = s.panes.iter_mut().find(|p| p.id == id).expect("the pane");
 		pane.workplane = Some(crate::session::WorkplaneBlock::default());
+	}
+
+	#[test]
+	fn a_linked_block_closes_everywhere_and_stays_as_one_of_its_tabs_closes() {
+		// Block 3 of tab 10 is in tab 11 too, beside block 4.
+		let linked = || {
+			let mut s = structure();
+			assert!(s.tabs[1].root.insert(4, 3, 30, Dir::Right));
+			s
+		};
+		let mut s = linked();
+		assert_eq!(s.close(3, 40), [3]);
+		assert_eq!((s.tabs[0].blocks(), s.tabs[1].blocks()), (vec![2], vec![4]));
+
+		let mut s = linked();
+		assert_eq!(s.close(4, 40), [4]);
+		assert_eq!(s.close_tab(1), [] as [u64; 0], "its other tab shows it");
+		assert_eq!(s.close_tab(0), [2, 3]);
+
+		// The shown tab's view is the one meant.
+		let mut s = linked();
+		s.active = Some(11);
+		assert_eq!(s.tab_of(3), Some(1));
+		assert!(s.move_to_tab(3, 1, 40).is_err(), "that tab shows it already");
+		s.move_beside(3, 4, Dir::Left, 40).expect("moves");
+		assert_eq!((s.tabs[0].blocks(), s.tabs[1].blocks()), (vec![2, 3], vec![3, 4]));
+
+		// Nothing that keeps a block in one place takes it.
+		assert!(s.float(3, Some(4), None, 41).is_err());
+		assert!(s.take_block(3, 41).is_err());
+		assert!(s.take_tab(4).is_err());
+		assert_eq!((s.tabs[0].blocks(), s.tabs[1].blocks()), (vec![2, 3], vec![3, 4]));
 	}
 
 	#[test]

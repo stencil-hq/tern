@@ -859,7 +859,8 @@ fn open_pane_menu(
 /// The focused block's place in its tab, for its menus (the pane menu, a
 /// file block's): Split right and down on one row ([`split_row`]), Picture
 /// in picture and Zoom in a split, then Move (to another tab, session or
-/// window) and Park. Rows name no noun: the menu is the block's own.
+/// window), Link to tab for a terminal, and Park. Rows name no noun: the menu
+/// is the block's own.
 pub(super) fn layout_items(app: &Tern) -> Vec<MenuItem> {
 	let tab = app.session.tab();
 	let multi = tab.is_some_and(|t| t.root.leaves().len() > 1);
@@ -884,6 +885,9 @@ pub(super) fn layout_items(app: &Tern) -> Vec<MenuItem> {
 	.collect();
 	if !moves.is_empty() {
 		items.push(move_submenu(moves));
+	}
+	if Command::LinkPaneToTab.available(app) {
+		items.push(short(Command::LinkPaneToTab, stencil_i18n::tr!("core.menus.link_to_tab")));
 	}
 	if Command::ParkPane.available(app) {
 		let park = short(Command::ParkPane, stencil_i18n::tr!("core.menus.park"));

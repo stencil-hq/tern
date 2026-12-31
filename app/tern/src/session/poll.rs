@@ -546,7 +546,7 @@ impl Session {
 					})
 					.is_none_or(|exit| self.exits.tell(exit));
 			if status == 0 && !kept {
-				self.close_pane(id);
+				self.end_pane(id);
 			} else if let Some(place) = self.pane(id).map(|p| self.place(p).label)
 				&& let Some(pane) = self.pane_mut(id)
 			{

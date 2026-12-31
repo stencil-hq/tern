@@ -251,12 +251,12 @@ pub(super) fn methods<'a, M: UserDataMethods<LayoutCx<'a>>>(methods: &mut M) {
 		let mut app = borrow(&cx.app)?;
 		let pane = app_id(pane);
 		// Panes in a tab are never parked.
-		let ok = app.session.tab_of(pane).is_some();
+		let ok = app.session.tab_of(pane).is_some() && !app.session.is_linked(pane);
 		if ok {
 			begin(&mut app, &cx.caller);
 			crate::view::park::park(&mut app, pane);
 		}
-		Ok((ok, (!ok).then_some("unknown block, or block already parked")))
+		Ok((ok, (!ok).then_some("unknown block, block already parked, or linked to another tab")))
 	});
 	methods.add_method("unpark", |_, cx, (pane, opts): (i64, Option<Table>)| {
 		let reveal = reveal(opts.as_ref())?;

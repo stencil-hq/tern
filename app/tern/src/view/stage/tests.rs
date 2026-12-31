@@ -2770,6 +2770,57 @@ fn a_full_screen_grid_follows_split_close_and_zoom() {
 
 /// A program drawing at the far edge must not see a width that the pane
 /// hasn't reached (or has already moved past) while Files slides.
+/// One terminal in two tabs' splits of different widths takes the size of
+/// the one shown, and either takes the input and shows the output.
+#[test]
+fn a_linked_terminal_fits_the_split_of_the_tab_shown() {
+	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	app.session.set_wake(stencil_thread::Wake::Noop);
+	app.ui.set_viewport(1280.0, 800.0, 1.0);
+	let id = app.session.focus_id().unwrap();
+	let mut screen = stencil_term::Screen::new(80, 24);
+	screen.feed(b"\x1b[?1049h");
+	let (term, sent) = capture_terminal(screen);
+	app.session.pane_mut(id).unwrap().term = Some(term);
+	app.session.split(crate::layout::Axis::Row);
+	app.session.new_tab();
+	app.session.split(crate::layout::Axis::Row);
+	assert!(app.session.link_pane_to_tab(id, 1));
+	app.session.tabs[1]
+		.root
+		.set_share(id, 0.25, crate::layout::Floor::NONE);
+
+	let mut now = 0.0;
+	let mut show = |app: &mut Tern, at: usize| {
+		app.session.select_tab(at);
+		app.session.focus(id);
+		app.render();
+		for _ in 0..3 {
+			now += 1000.0;
+			frame_at(app, now);
+		}
+		assert_eq!((app.session.nav.active, app.session.focus_id()), (at, Some(id)));
+		let root = app.stage.pane_root(id).unwrap();
+		assert!(!app.ui.has_class(root, "off") && !app.ui.has_class(root, "still"));
+		fitted_full_screen_columns(app, id)
+	};
+	let wide = show(&mut app, 0);
+	let narrow = show(&mut app, 1);
+	assert!(narrow < wide, "{narrow} of {wide} columns");
+	app.session.paste_into(id, "from two", Vec::new());
+	assert_eq!(show(&mut app, 0), wide);
+	app.session.paste_into(id, "from one", Vec::new());
+	let typed: Vec<u8> = sent.try_iter().flatten().collect();
+	assert_eq!(String::from_utf8_lossy(&typed), "from twofrom one");
+	assert_eq!(show(&mut app, 1), narrow);
+
+	// Closed in one tab, it goes on in the other at that one's size.
+	app.session.close_pane(id);
+	assert_eq!(show(&mut app, 0), wide);
+	assert!(!app.session.is_linked(id));
+}
+
 #[test]
 fn a_full_screen_terminal_fits_the_visible_width_while_files_slides() {
 	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };

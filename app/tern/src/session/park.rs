@@ -279,10 +279,10 @@ impl Session {
 	/// its area over (the tab's last leaf lands its front `PiP` as the tab's
 	/// pane instead), and what hung off a sheet gets a tab of its own
 	/// ([`Self::strand`]). False, nothing changed, for an unknown or already
-	/// parked pane, or a block that has its tab to itself, which stays with
-	/// it ([`Self::indivisible`]).
+	/// parked pane, a block that has its tab to itself, which stays with
+	/// it ([`Self::indivisible`]), or a linked pane ([`super::link`]).
 	pub fn park_pane(&mut self, pane: u64) -> bool {
-		if self.parked(pane) || self.indivisible(pane) {
+		if self.parked(pane) || self.indivisible(pane) || self.is_linked(pane) {
 			return false;
 		}
 		let Some(at) = self.tab_of(pane) else {
@@ -347,7 +347,7 @@ impl Session {
 			.filter(|_| label.is_none())
 			.map(Tab::focused_leaf)
 			.filter(|&leaf| hosts::host_of(leaf) == host && !self.indivisible(leaf))
-			.map(|leaf| self.placement(leaf));
+			.map(|leaf| self.placement(self.nav.active, leaf));
 		tracing::debug!(id = pane, ?placement, "parked pane dealt");
 		let placed = placement.is_some_and(|at| {
 			let split = self.id_on(host);
@@ -376,22 +376,20 @@ impl Session {
 		true
 	}
 
-	/// Deals parked pane `pane` to `place` on leaf `target` (of any tab on
+	/// Deals parked pane `pane` to `place` on leaf `target` of tab `to` (on
 	/// its host), where a pane dragged there lands ([`Self::move_pane`]): an
 	/// edge splits `target` on that side, `Swap` gives it `target`'s slot and
 	/// `PiPs` and parks `target` in its place, a corner floats it over
 	/// `target`. It takes the tab's focus (`target` keeps it under a float).
-	/// False, nothing changed, when `pane` isn't parked or `target` is no
-	/// leaf on its host.
-	pub(super) fn deal_onto(&mut self, pane: u64, target: u64, place: Place) -> bool {
+	/// False, nothing changed, when `pane` isn't parked, `target` is no
+	/// leaf on its host, or a swap would park a linked one ([`super::link`]).
+	pub(super) fn deal_onto(&mut self, pane: u64, to: usize, target: u64, place: Place) -> bool {
 		let host = hosts::host_of(pane);
-		let Some(to) = self
-			.tab_of(target)
-			.filter(|&at| self.tabs[at].root.contains(target))
-		else {
-			return false;
-		};
-		if hosts::host_of(target) != host || !self.unpark(pane) {
+		if !self.tabs[to].root.contains(target)
+			|| hosts::host_of(target) != host
+			|| (place == Place::Swap && self.is_linked(target))
+			|| !self.unpark(pane)
+		{
 			return false;
 		}
 		tracing::debug!(id = pane, target, ?place, "parked pane dealt onto a pane");
@@ -428,14 +426,15 @@ impl Session {
 	/// (`target`'s `PiPs` follow it) and parks `target`, its program still
 	/// running, until `id` closes: then `target` goes back into that slot
 	/// ([`Self::uncover`]). `id` takes focus. A target that is no leaf of a
-	/// tab on `id`'s host (a `PiP`, a parked or closed pane), or that has
-	/// its tab to itself ([`Self::indivisible`]), gets `id` beside the
-	/// focused pane instead.
+	/// tab on `id`'s host (a `PiP`, a parked or closed pane), that has
+	/// its tab to itself ([`Self::indivisible`]) or is linked
+	/// ([`super::link`]), gets `id` beside the focused pane instead.
 	pub(super) fn open_over(&mut self, target: u64, id: u64) {
 		let at = self.tab_of(target).filter(|&at| {
 			hosts::host_of(target) == hosts::host_of(id)
 				&& self.tabs[at].root.contains(target)
 				&& !self.indivisible(target)
+				&& !self.is_linked(target)
 		});
 		let Some(at) = at else {
 			let focus = self.focus_id();

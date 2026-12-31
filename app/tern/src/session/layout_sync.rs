@@ -111,8 +111,10 @@ impl LayoutSync {
 /// stays closed, and one theirs closed does not come back. A session or
 /// tab only the window changed is the window's; one both changed is
 /// theirs, with the window's blocks opened and closed in it. Each block
-/// ends up in one tab at most. What the window shows (its session, tab and
-/// size) stays its own as it adopts the result.
+/// ends up in one tab at most, but for one either side shows in several
+/// ([`super::link`]): that stays in each tab neither took it out of. What
+/// the window shows (its session, tab and size) stays its own as it adopts
+/// the result.
 pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) -> Structure {
 	let ids = |s: &Structure| -> HashSet<u64> { s.panes.iter().map(|p| p.id).collect() };
 	let (before, now, there) = (ids(base), ids(mine), ids(&theirs));
@@ -124,6 +126,10 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 		.collect();
 	// Blocks the window closed since (it ended their programs).
 	let closed: HashSet<u64> = before.difference(&now).copied().collect();
+	let linked_here = linked(mine);
+	let shared: HashSet<u64> = linked_here.union(&linked(&theirs)).copied().collect();
+	let (was_in, in_mine, in_theirs) =
+		(views(base, &shared), views(mine, &shared), views(&theirs, &shared));
 	for space in &mine.spaces {
 		let was = base.spaces.iter().find(|s| s.id == space.id);
 		match (theirs.spaces.iter().position(|s| s.id == space.id), was) {
@@ -145,7 +151,11 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			// Both did: theirs, with the blocks the window opened in it.
 			(Some(at), _) => {
 				for id in blocks(tab) {
-					if opened.contains(&id) {
+					let view = (tab.id, id);
+					let linked = linked_here.contains(&id)
+						&& !was_in.contains(&view)
+						&& !in_theirs.contains(&view);
+					if opened.contains(&id) || linked {
 						place(&mut theirs.tabs[at], tab, id);
 					}
 				}
@@ -159,17 +169,28 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			(None, Some(_)) => {},
 		}
 	}
-	// Each block in one tab at most (the first), and only blocks still
-	// running.
+	// Each block in one tab at most (the first) unless linked, and only
+	// blocks still running.
 	let live: HashSet<u64> = there
 		.union(&opened)
 		.copied()
 		.filter(|id| !closed.contains(id))
 		.collect();
 	let mut placed = HashSet::new();
-	theirs
-		.tabs
-		.retain_mut(|tab| keep_blocks(tab, |id| live.contains(&id) && placed.insert(id)));
+	theirs.tabs.retain_mut(|tab| {
+		let at = tab.id;
+		keep_blocks(tab, |id| {
+			let view = (at, id);
+			let here = if !shared.contains(&id) {
+				placed.insert(id)
+			} else if was_in.contains(&view) {
+				in_mine.contains(&view) && in_theirs.contains(&view)
+			} else {
+				true
+			};
+			here && live.contains(&id)
+		})
+	});
 	theirs.panes.retain(|p| !closed.contains(&p.id));
 	theirs.panes.extend(
 		mine
@@ -220,6 +241,25 @@ fn blocks(tab: &SavedTab) -> Vec<u64> {
 	ids.extend(tab.pips.iter().map(|pip| pip.pane));
 	ids.extend(tab.sheets.iter().flat_map(Sheet::panes));
 	ids
+}
+
+/// The blocks several tabs of `s` show ([`super::link`]).
+fn linked(s: &Structure) -> HashSet<u64> {
+	let mut seen = HashSet::new();
+	s.tabs
+		.iter()
+		.flat_map(|tab| tab.root.leaves())
+		.filter(|id| !seen.insert(*id))
+		.collect()
+}
+
+/// Where `s` shows blocks `of`: each tab holding one, with the block.
+fn views(s: &Structure, of: &HashSet<u64>) -> HashSet<(u64, u64)> {
+	s.tabs
+		.iter()
+		.flat_map(|tab| blocks(tab).into_iter().map(|id| (tab.id, id)))
+		.filter(|(_, id)| of.contains(id))
+		.collect()
 }
 
 /// Puts block `id`, which the window opened in its tab `mine`, into `tab`,
@@ -461,6 +501,31 @@ mod tests {
 		let s = rebase(&base, &mine, theirs);
 		assert_eq!(tabs(&s), [(10, vec![2]), (11, vec![5]), (12, vec![6, 7])]);
 		assert_eq!(panes(&s), [2, 5, 6, 7]);
+	}
+
+	#[test]
+	fn a_linked_block_stays_in_each_tab_neither_side_closed_it_in() {
+		// The window links block 2 to tab 11 while theirs splits that tab.
+		let base = structure(vec![(10, leaf(2)), (11, leaf(4))]);
+		let theirs = structure(vec![(10, leaf(2)), (11, split(20, leaf(4), leaf(5)))]);
+		let mine = structure(vec![(10, leaf(2)), (11, split(21, leaf(4), leaf(2)))]);
+		let both = rebase(&base, &mine, theirs);
+		assert_eq!(tabs(&both), [(10, vec![2]), (11, vec![4, 2, 5])]);
+
+		// The window closes the first view while theirs opens a tab, then
+		// splits the tab the view left.
+		for theirs in
+			[vec![(10, split(22, leaf(2), leaf(6))), (11, split(21, leaf(4), leaf(2)))], vec![
+				(10, split(23, split(22, leaf(2), leaf(6)), leaf(7))),
+				(11, split(21, leaf(4), leaf(2))),
+			]] {
+			let base =
+				structure(vec![(10, split(22, leaf(2), leaf(6))), (11, split(21, leaf(4), leaf(2)))]);
+			let mine = structure(vec![(10, leaf(6)), (11, split(21, leaf(4), leaf(2)))]);
+			let s = rebase(&base, &mine, structure(theirs));
+			assert!(!s.tabs[0].root.contains(2) && s.tabs[1].root.contains(2));
+			assert!(panes(&s).contains(&2));
+		}
 	}
 
 	#[test]

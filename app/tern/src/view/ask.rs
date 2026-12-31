@@ -546,7 +546,7 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 					open.close(&mut app.ui);
 				}
 				if fate_of(app, target).exceeds(&fate) {
-					let running = guard::running(app, target);
+					let running = guard::running(app, &targets);
 					close(app, targets, &running);
 					app.render();
 					return;

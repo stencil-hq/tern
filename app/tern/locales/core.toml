@@ -9056,6 +9056,9 @@ vi = "Di chuyển khung tới cửa sổ…"
 zh-Hans = "将窗格移到窗口…"
 zh-Hant = "將窗格移到視窗…"
 
+[core.commands.link_pane_to_tab]
+en = "Link pane to tab…"
+
 [core.commands.move_tab_to_window]
 en = "Move tab to window…"
 ar = "انقل علامة التبويب إلى نافذة…"
@@ -20799,6 +20802,9 @@ ur = "ٹیب…"
 vi = "Thẻ…"
 zh-Hans = "标签页…"
 zh-Hant = "分頁…"
+
+[core.menus.link_to_tab]
+en = "Link to tab…"
 
 [core.menus.to_session]
 en = "Session…"

@@ -249,6 +249,8 @@ enum Mode {
 	},
 	/// Move pane `0` to a tab.
 	MoveTo(u64),
+	/// Show pane `0` in another tab too.
+	LinkTo(u64),
 	/// Move pane `0` to a session.
 	MoveToSession(u64),
 	/// Move a pane or a tab to another window.
@@ -767,6 +769,29 @@ pub fn open_move(app: &mut Tern) {
 	legend(app, &[
 		(&["↑", "↓"], &tr!("stage.picker.hint_choose")),
 		(&["↵"], &tr!("stage.picker.hint_move")),
+		(&["esc"], &tr!("stage.picker.hint_cancel")),
+	]);
+}
+
+/// Opens Link pane to tab for the focused pane.
+pub fn open_link(app: &mut Tern) {
+	let Some(pane) = app
+		.session
+		.focus_id()
+		.filter(|&id| app.session.can_link(id))
+	else {
+		return;
+	};
+	open(
+		app,
+		Mode::LinkTo(pane),
+		Icon::Link,
+		&tr!("stage.picker.link_pane_to_tab"),
+		&tr!("stage.picker.also_show_the_pane_in"),
+	);
+	legend(app, &[
+		(&["↑", "↓"], &tr!("stage.picker.hint_choose")),
+		(&["↵"], &tr!("stage.picker.hint_link")),
 		(&["esc"], &tr!("stage.picker.hint_cancel")),
 	]);
 }
@@ -1306,6 +1331,7 @@ pub fn state(app: &Tern) -> Option<serde_json::Value> {
 		Mode::Browse { kind: Browse::MoveSession, dir, .. } => ("move-dir", Some(display_path(dir))),
 		Mode::Browse { kind: Browse::Pick, dir, .. } => ("path", Some(display_path(dir))),
 		Mode::MoveTo(_) => ("move", None),
+		Mode::LinkTo(_) => ("link", None),
 		Mode::MoveToSession(_) => ("move-session", None),
 		Mode::MoveToWindow(_) => ("move-window", None),
 		#[cfg(native)]
@@ -2029,6 +2055,7 @@ fn rows(app: &Tern, query: &str) -> Vec<Row> {
 		},
 		Some(Mode::Browse { kind, dir, .. }) => browse_rows(p, *kind, dir, query),
 		Some(Mode::MoveTo(pane)) => move_rows(app, *pane, query),
+		Some(Mode::LinkTo(pane)) => link_rows(app, *pane, query),
 		Some(Mode::MoveToSession(pane)) => session_rows(app, *pane, query),
 		Some(Mode::MoveToWindow(_)) => window_rows(app, query),
 		#[cfg(native)]
@@ -2170,19 +2197,47 @@ fn agent_rows(app: &Tern, query: &str) -> Vec<Row> {
 		.collect()
 }
 
-/// The rows of Move pane to tab: the current session's other tabs, a new
-/// tab, then the other sessions' tabs on the pane's host, each labeled
-/// `Session › tab` (a pane cannot move to another host).
+/// The rows of Move pane to tab: [`tab_rows`], a new tab only for a pane
+/// that shares its tab.
 fn move_rows(app: &Tern, pane: u64, query: &str) -> Vec<Row> {
 	let s = &app.session;
-	let row = |i: usize, group: &'static str, dim: String| {
+	let takes = |i: usize| {
 		let tab = &s.tabs[i];
 		// A block that has its tab to itself takes none in; a Workplane
 		// takes a terminal block onto its plane.
 		let leaf = tab.focused_leaf();
-		if s.indivisible(leaf) && !(s.workplane_of(leaf).is_some() && s.can_lie(pane)) {
+		!tab.root.contains(pane)
+			&& (!s.indivisible(leaf) || (s.workplane_of(leaf).is_some() && s.can_lie(pane)))
+	};
+	let alone = s.tab().is_some_and(|t| t.root.leaves().len() < 2);
+	let new_tab = (!alone).then(|| tr!("stage.picker.break_the_pane_out"));
+	tab_rows(app, pane, query, takes, new_tab)
+}
+
+/// The rows of Link pane to tab: [`tab_rows`] of those that can show a view
+/// of it.
+fn link_rows(app: &Tern, pane: u64, query: &str) -> Vec<Row> {
+	let takes = |i: usize| app.session.takes_link(pane, i);
+	tab_rows(app, pane, query, takes, Some(tr!("stage.picker.the_pane_alone")))
+}
+
+/// The tabs pane `pane` can go to: the current session's `takes` accepts, a
+/// new tab (`new_tab` says what it does), then the other sessions' on the
+/// pane's host, each labeled `Session › tab` (a pane cannot move to another
+/// host).
+fn tab_rows(
+	app: &Tern,
+	pane: u64,
+	query: &str,
+	takes: impl Fn(usize) -> bool,
+	new_tab: Option<Cow<'static, str>>,
+) -> Vec<Row> {
+	let s = &app.session;
+	let row = |i: usize, group: &'static str, dim: String| {
+		if !takes(i) {
 			return None;
 		}
+		let tab = &s.tabs[i];
 		let deck = deck::Deck::of(s, tab);
 		let label = deck.beside(s.tab_title(tab));
 		let hits = fuzzy(query, &format!("{dim}{label}"))?.hits;
@@ -2202,11 +2257,11 @@ fn move_rows(app: &Tern, pane: u64, query: &str) -> Vec<Row> {
 	let mut out: Vec<Row> = s
 		.space_tabs(s.space)
 		.into_iter()
-		.filter(|&i| !s.tabs[i].root.contains(pane))
 		.filter_map(|i| row(i, "Tabs", String::new()))
 		.collect();
-	let alone = s.tab().is_some_and(|t| t.root.leaves().len() < 2);
-	if !alone && let Some(m) = fuzzy(query, &tr!("stage.picker.new_tab_2")) {
+	if let Some(sub) = new_tab
+		&& let Some(m) = fuzzy(query, &tr!("stage.picker.new_tab_2"))
+	{
 		out.push(Row {
 			pick:  Pick::NewTab,
 			group: tr!("stage.picker.tabs"),
@@ -2214,7 +2269,7 @@ fn move_rows(app: &Tern, pane: u64, query: &str) -> Vec<Row> {
 			dim:   String::new(),
 			label: tr!("stage.picker.new_tab_2").into_owned(),
 			hits:  m.hits,
-			sub:   tr!("stage.picker.break_the_pane_out").into_owned(),
+			sub:   sub.into_owned(),
 			check: false,
 			deck:  None,
 		});
@@ -2597,6 +2652,22 @@ fn choose(app: &mut Tern, i: usize, split: bool) {
 			dismiss(app);
 			if app.session.move_pane_to_new_tab(pane) {
 				app.session.focus(pane);
+			}
+			app.render();
+			super::stage::focus_grid(app);
+		},
+		(Mode::LinkTo(pane), Pick::Tab(index)) => {
+			dismiss(app);
+			if app.session.link_pane_to_tab(pane, index) {
+				app.session.select_tab(index);
+			}
+			app.render();
+			super::stage::focus_grid(app);
+		},
+		(Mode::LinkTo(pane), Pick::NewTab) => {
+			dismiss(app);
+			if let Some(index) = app.session.link_pane_to_new_tab(pane) {
+				app.session.select_tab(index);
 			}
 			app.render();
 			super::stage::focus_grid(app);

@@ -134,6 +134,14 @@ block aside without ending it; **Parked panes** ⌃⇧↑ (Ctrl+Shift+↑) bring
 it back. **Picture in picture** ⌃⌘P (Ctrl+Alt+Shift+P) floats a block over
 the others.
 
+**Link pane to tab…** shows the same running terminal in another tab as
+well: an agent chat beside your editor in one tab and beside Git in the
+next, say. Both views share the program, its output and what you have typed,
+and each tab keeps its own splits; the terminal takes the size of the view
+you are looking at. Closing one view, or its tab, leaves the program running
+in the others, and closing the last one ends it. A linked terminal can't be
+parked, floated or sent to another window until one view is left.
+
 A block also drags by the grip on its top edge: onto another block to
 split, swap or float there, onto a tab, the New tab button or the pile of
 parked panes. Hold it over another tab for a moment and that tab opens

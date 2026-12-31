@@ -38,6 +38,7 @@ impl Session {
 		view: Option<&TmuxCcView>,
 	) -> bool {
 		let (Some(view), Some(space)) = (view, self.pane_space(gateway)) else {
+			self.attached.tmux_cc.remove(&gateway);
 			return false;
 		};
 		let Some(cwd) = self.pane(gateway).map(|p| p.dir.path.clone()) else {
@@ -54,6 +55,7 @@ impl Session {
 			})
 			.collect();
 		let all: HashSet<u64> = ids.iter().flatten().copied().collect();
+		self.attached.tmux_cc.insert(gateway, all.clone());
 		let claims = claims(&self.tabs, &ids);
 		let mut changed = false;
 		for &id in &all {

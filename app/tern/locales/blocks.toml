@@ -31049,6 +31049,12 @@ vi = "Hình trong hình cần một khối thứ hai"
 zh-Hans = "画中画至少需要两个块"
 zh-Hant = "子母畫面至少需要兩個區塊"
 
+[blocks.pip.shown_in_another_tab]
+en = "This block is linked to another tab"
+
+[blocks.pip.close_it_there_to_float_it]
+en = "Close it there to float it here"
+
 [blocks.pip.resize_picture_in_picture]
 en = "Resize picture in picture"
 ar = "تغيير حجم عرض «صورة داخل صورة»"

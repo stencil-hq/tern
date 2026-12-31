@@ -106,6 +106,10 @@ pub enum Nav {
 	/// Moves the focused pane to the `n`th tab of this or the named session.
 	#[op("move-pane tab {n} [{session}]")]
 	MovePaneToTab(usize, Option<String>),
+	/// Shows the focused pane in the `n`th tab of this or the named session
+	/// too, and that tab.
+	#[op("link-pane tab {n} [{session}]")]
+	LinkPaneToTab(usize, Option<String>),
 	/// Moves the focused pane to a new tab.
 	#[op("move-pane new-tab")]
 	MovePaneToNewTab,
@@ -141,6 +145,23 @@ pub enum PickerOp {
 	/// Cancels, as Esc does.
 	#[op("esc")]
 	Esc,
+}
+
+/// The index of the `n`th tab (from 1) of the session named `session`, else
+/// the current one.
+fn tab_numbered(
+	s: &crate::session::Session,
+	n: usize,
+	session: Option<&str>,
+) -> Result<usize, CommandError> {
+	let space = match session {
+		Some(name) => space_named(s, name)?,
+		None => s.space,
+	};
+	s.space_tabs(space)
+		.get(n.wrapping_sub(1))
+		.copied()
+		.ok_or_else(|| CommandError::Failed(String::from("no such tab")))
 }
 
 /// The id of the session named `name` (any case).
@@ -289,17 +310,18 @@ impl Nav {
 			Self::MovePane(d) => {
 				app.session.move_focused(*d);
 			},
+			Self::LinkPaneToTab(n, session) => {
+				let s = &mut app.session;
+				let index = tab_numbered(s, *n, session.as_deref())?;
+				let pane = s.focus_id().ok_or_else(|| fail("no pane has focus"))?;
+				if !s.link_pane_to_tab(pane, index) {
+					return Err(fail("the pane cannot link, or that tab cannot show it"));
+				}
+				s.select_tab(index);
+			},
 			Self::MovePaneToTab(n, session) => {
 				let s = &mut app.session;
-				let space = match session {
-					Some(name) => space_named(s, name)?,
-					None => s.space,
-				};
-				let index = s
-					.space_tabs(space)
-					.get(n.wrapping_sub(1))
-					.copied()
-					.ok_or_else(|| fail("no such tab"))?;
+				let index = tab_numbered(s, *n, session.as_deref())?;
 				let pane = s.focus_id().ok_or_else(|| fail("no pane has focus"))?;
 				if !s.move_pane_to_tab(pane, index) {
 					app.render();

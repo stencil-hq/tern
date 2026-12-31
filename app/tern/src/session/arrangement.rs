@@ -664,16 +664,19 @@ impl Session {
 				id = stencil_i18n::Arg::display(&id),
 			));
 		}
+		let mut unlisted = HashSet::new();
 		let rest: Vec<u64> = self
 			.tabs
 			.iter()
 			.filter(|t| t.space == space)
 			.flat_map(Tab::blocks)
 			.filter(|id| !named.contains(id) && !self.indivisible(*id) && !self.on_plane(*id))
+			// A linked block's views gather into one.
+			.filter(|id| unlisted.insert(*id))
 			.collect();
 		let other = if spec.rest == Rest::Last && !rest.is_empty() {
 			let id = self.id_on(host);
-			for pane in rest {
+			for &pane in &rest {
 				moves.insert(pane, id);
 			}
 			order.push(id);
@@ -685,7 +688,10 @@ impl Session {
 		// block.
 		for tab in &mut tabs {
 			let tab_id = tab.id;
-			let kept = |id: u64| moves.get(&id).is_none_or(|to| *to == tab_id);
+			// Another session's view of a linked block stays there.
+			let away = tab.space != space;
+			let kept =
+				|id: u64| moves.get(&id).is_none_or(|to| *to == tab_id) || (away && self.is_linked(id));
 			let root = prune(&tab.root, &kept);
 			tab.pips.retain(|p| kept(p.pane));
 			tab.sheets.retain(|s| kept(s.pane));
@@ -746,14 +752,7 @@ impl Session {
 		if let Some(id) = other {
 			let mut tab = Tab::alone(id, space, 0);
 			tab.name = Some(String::from("Other"));
-			let panes: Vec<_> = self
-				.tabs
-				.iter()
-				.filter(|t| t.space == space)
-				.flat_map(Tab::blocks)
-				.filter(|p| moves.get(p) == Some(&id))
-				.collect();
-			for pane in panes {
+			for pane in rest {
 				append(&mut tab.root, pane, self.id_on(host));
 			}
 			tabs.push(tab);

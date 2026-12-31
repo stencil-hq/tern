@@ -1002,6 +1002,9 @@ pub enum Command {
 	/// one).
 	#[key(label = "core.commands.move_pane_to_window", icon = Icon::Monitor)]
 	MovePaneToWindow,
+	/// Show the focused terminal in another tab too.
+	#[key(label = "core.commands.link_pane_to_tab", icon = Icon::Link)]
+	LinkPaneToTab,
 	/// Move the active tab, whole, to another window (or a new one).
 	#[key(label = "core.commands.move_tab_to_window", icon = Icon::Monitor)]
 	MoveTabToWindow,
@@ -1810,10 +1813,23 @@ impl Command {
 			Self::GrowPane | Self::ShrinkPane | Self::SizePane(_) => app.session.focused_in_split(),
 			// A pane to park, or to move in with another tab's: a block that
 			// has its tab to itself stays with it.
-			Self::ParkPane | Self::MovePaneToTab => app
+			Self::MovePaneToTab => app
 				.session
 				.focus_id()
 				.is_some_and(|id| !app.session.indivisible(id)),
+			// A linked pane parks once one view of it is left.
+			Self::ParkPane => app
+				.session
+				.focus_id()
+				.is_some_and(|id| !app.session.indivisible(id) && !app.session.is_linked(id)),
+			Self::PipOver => app
+				.session
+				.focus_id()
+				.is_some_and(|id| !app.session.is_linked(id)),
+			Self::LinkPaneToTab => app
+				.session
+				.focus_id()
+				.is_some_and(|id| app.session.can_link(id)),
 			// Cards to draw.
 			Self::ParkedPanes => !app.session.park().is_empty(),
 			// A terminal of this machine, and another window to take it
@@ -2851,6 +2867,10 @@ impl Command {
 			},
 			Self::MovePaneToSession => {
 				picker::open_move_to_session(app);
+				return;
+			},
+			Self::LinkPaneToTab => {
+				picker::open_link(app);
 				return;
 			},
 			Self::MovePaneToWindow => {

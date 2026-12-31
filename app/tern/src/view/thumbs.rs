@@ -912,7 +912,9 @@ pub fn open(app: &mut Tern) {
 /// once more, out of sight, and the next paint records each ([`develop`]).
 /// The stage calls it as the tab leaves; [`open`] for the tab the overlay
 /// covers. A tab with pictures in picture, a browser page or sheets on a
-/// Workplane is left to the darkroom, which draws those, and so is one with
+/// Workplane is left to the darkroom, which draws those, and so is one
+/// leaving for a tab that shows one of its panes too
+/// ([`crate::session::link`]), which paints there now, or one with
 /// a screen still loading ([`crate::session::Pane::outlined`]), whose last
 /// picture stands; a newer take of the tab replaces one in flight.
 pub fn take(app: &mut Tern, tab: u64, panes: &[(u64, Rect)]) {
@@ -932,6 +934,10 @@ pub fn take(app: &mut Tern, tab: u64, panes: &[(u64, Rect)]) {
 		.any(|t| t.id == tab && t.pips.is_empty() && t.sheets.is_empty());
 	if !plain
 		|| panes.is_empty()
+		|| app
+			.session
+			.tab()
+			.is_some_and(|t| t.id != tab && panes.iter().any(|&(id, _)| t.root.contains(id)))
 		|| panes.iter().any(|&(id, _)| {
 			app.stage
 				.registered::<stencil_kit::browser::Browser>(id)

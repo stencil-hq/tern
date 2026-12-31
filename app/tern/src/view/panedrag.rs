@@ -394,9 +394,7 @@ pub fn attach_space(ui: &mut Document, node: NodeId, space: Option<u64>) {
 			let target_space = space.unwrap_or(s.space);
 			let own = !s.parked(pane)
 				&& s
-					.tabs
-					.iter()
-					.find(|t| t.holds(pane))
+					.pane_tab(pane)
 					.is_none_or(|t| t.space == target_space && t.root.leaves() == [pane]);
 			let fits = !own && host_of(pane) == host_of(target_space);
 			app.ui.toggle_class(node, "drop", fits);
