@@ -198,10 +198,37 @@ impl FollowState {
 	}
 
 	/// Bounded acceleration squash; max fraction is clamped to [0,.15].
-	/// Gain is seconds²/px; zero deformation at rest.
+	/// Gain is seconds²/px. At rest, or for a nonfinite deformation or
+	/// limit, the scale is identity.
 	pub fn scale(&self, gain: f64, max_fraction: f64) -> DVec2 {
-		let limit = max_fraction.clamp(0.0, 0.15);
-		let s = ((self.acceleration.y - self.acceleration.x) * gain).clamp(-limit, limit);
+		let squash = (self.acceleration.y - self.acceleration.x) * gain;
+		if !squash.is_finite() || !max_fraction.is_finite() || max_fraction <= 0.0 {
+			return DVec2::ONE;
+		}
+		let limit = max_fraction.min(0.15);
+		let s = squash.clamp(-limit, limit);
 		DVec2::new(1.0 + s, 1.0 - s)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn follow_scale_bounds_squash_and_skips_nonfinite_deformation() {
+		let mut state = FollowState::new(FollowParams::default(), DVec2::ZERO);
+		state.acceleration = DVec2::new(0.0, 2.0);
+		for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+			assert_eq!(state.scale(1.0, invalid), DVec2::ONE);
+			assert_eq!(state.scale(invalid, 0.1), DVec2::ONE);
+		}
+		assert_eq!(state.scale(f64::MAX, 0.1), DVec2::ONE);
+		assert_eq!(state.scale(1.0, -0.1), DVec2::ONE);
+		assert_eq!(state.scale(1.0, 0.1), DVec2::new(1.1, 0.9));
+		assert_eq!(state.scale(-1.0, 0.5), DVec2::new(0.85, 1.15));
+
+		state.acceleration.x = f64::NAN;
+		assert_eq!(state.scale(1.0, 0.1), DVec2::ONE);
 	}
 }
