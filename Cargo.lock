@@ -8238,6 +8238,7 @@ dependencies = [
  "objc2-quartz-core",
  "parking_lot",
  "pollster",
+ "ruzstd",
  "serde",
  "smallvec",
  "stencil-cfg",
@@ -8258,6 +8259,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows",
+ "zstd",
 ]
 
 [[package]]

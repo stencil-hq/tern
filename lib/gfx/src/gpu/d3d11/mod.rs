@@ -50,8 +50,9 @@
 //!   one sampled. Shaders, constant buffers and fixed-function state stay bound
 //!   across passes until they change or the context is cleared.
 //! - **Shaders** go through naga's HLSL writer and FXC ([`fxc`]), compiled once
-//!   per process and kept on disk ([`crate::set_shader_cache`]); pipelines are
-//!   built on several threads at once.
+//!   per process and kept on disk ([`crate::set_shader_cache`]), and the
+//!   renderer's own come compiled ([`shipped`]); pipelines are built on several
+//!   threads at once.
 //! - **Surfaces** are flip-model swapchains made for composition on a
 //!   `DirectComposition` visual over the window's client area, below its child
 //!   windows, with premultiplied alpha. Presenting is part of submitting.
@@ -80,9 +81,11 @@ mod hlsl;
 mod pipeline;
 mod resources;
 mod seal;
+mod shipped;
 mod stopwatch;
 mod stream;
 mod surface;
+mod translate;
 
 use std::sync::{
 	OnceLock,
