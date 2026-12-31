@@ -124,7 +124,7 @@ versions (`src/changelog.rs`).
 
 - **tmux on Windows**: native Windows builds of tmux work in a pane as on macOS and Linux, with Tern's own status line, natively drawn programs such as omp, and new panes in the right directory
 - **Autoscroll**: click the mouse wheel in a chat, scrollback, file or diff and move the mouse to scroll, or hold it while moving
-- **Copy or paste** for right-click: copies and clears a selection, else pastes; programs that use the mouse get the click (Settings › General › Selection)
+- **Copy or paste** for right-click: copies and clears a selection, else pastes; Claude Code is asked to copy its own, other mouse programs get the click (Settings › General › Selection)
 - Processes shows an app's own icon when Tern has none for it
 
 #### iOS & Android

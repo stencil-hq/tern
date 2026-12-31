@@ -971,6 +971,47 @@ fn mouse_reports_reach_the_program() {
 }
 
 #[test]
+fn a_drag_is_a_selection_of_the_command_it_was_sent_to() {
+	let drag = |term: &mut Terminal, to: (u16, u32)| {
+		let event = |action, col, x| MouseEvent { action, x, ..press(col, 2) };
+		// The last event is one of the terminal's own, away from the cell.
+		let _ = term.mouse(&event(MouseAction::Motion, 9, 90));
+		let _ = term.mouse(&event(MouseAction::Press, 3, 30));
+		let _ = term.mouse(&event(MouseAction::Motion, to.0, to.1));
+		let _ = term.mouse(&event(MouseAction::Release, to.0, to.1));
+		term.may_select()
+	};
+	let start = |screen: &mut Screen| {
+		screen.feed(b"\x1b]133;C;cmdline=agent\x07\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+	};
+	let mut term = Terminal::remote(Screen::new(80, 24), Silent, &Inbox::new());
+	start(term.screen_mut());
+	assert!(!drag(&mut term, (3, 34)), "in one cell");
+	assert!(drag(&mut term, (5, 50)));
+
+	// SGR-pixel reports tell the program of motion inside a cell.
+	term.screen_mut().feed(b"\x1b[?1016h");
+	assert!(!drag(&mut term, (3, 30)), "a click");
+	assert!(drag(&mut term, (3, 34)));
+	term.screen_mut().feed(b"\x1b[?1006h");
+
+	// The next command, though the last one left its modes on.
+	assert!(drag(&mut term, (5, 50)));
+	term.screen_mut().feed(b"\x1b]133;D\x07");
+	assert!(!term.may_select(), "it ended");
+	start(term.screen_mut());
+	assert!(!term.may_select(), "another one runs");
+	assert!(drag(&mut term, (5, 50)));
+
+	// An editor the command opens takes the mouse after it gave it up.
+	term.screen_mut().feed(b"\x1b[?1002l\x1b[?1000l\x1b[?1002h");
+	assert!(!term.may_select());
+	assert!(!drag(&mut term, (5, 50)), "in the editor, or back in the command");
+	start(term.screen_mut());
+	assert!(drag(&mut term, (5, 50)));
+}
+
+#[test]
 fn mouse_is_not_consumed_when_the_program_does_not_track() {
 	let mut term = echo_back("", 80);
 	ready(&mut term);

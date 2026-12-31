@@ -681,6 +681,11 @@ struct ShellState {
 	/// shell integration) began a synchronized update: it draws its frames in
 	/// the cells, or printed text before asking for a surface (a TSP `hello`).
 	command_drew:     bool,
+	/// How often the shell started or ended a command
+	/// ([`Screen::mouse_owner`]).
+	command_marks:    u64,
+	/// How often since then a program turned on mouse tracking that was off.
+	mouse_taken:      u32,
 	/// The running command asked for a surface (a TSP `hello`) before it
 	/// printed: its first paint does not mark it as drawing in the cells.
 	command_hello:    bool,
@@ -918,6 +923,8 @@ impl Screen {
 				ends_reported:    false,
 				command_row:      None,
 				command_drew:     false,
+				command_marks:    0,
+				mouse_taken:      0,
 				command_hello:    false,
 				elided:           elide::Elided::default(),
 				bar_index:        bar::BarIndex::default(),

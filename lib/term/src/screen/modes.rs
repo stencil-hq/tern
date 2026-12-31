@@ -25,6 +25,30 @@ impl Screen {
 		!self.modes.local_navigation && !matches!(self.modes.mouse_tracking, MouseTracking::Off)
 	}
 
+	/// Whose the mouse is, as far as the screen can tell: how often the shell
+	/// started or ended a command, and how often since then a program turned
+	/// tracking on that was off.
+	pub(crate) const fn mouse_owner(&self) -> (u64, u32) {
+		(self.shell.command_marks, self.shell.mouse_taken)
+	}
+
+	/// The shell started or ended a command: the mouse is the next program's,
+	/// with the tracking the last one left on.
+	pub(super) fn command_marked(&mut self) {
+		self.shell.command_marks += 1;
+		self.shell.mouse_taken = u32::from(self.modes.mouse_tracking != MouseTracking::Off);
+	}
+
+	/// Sets which mouse events the program gets.
+	const fn track_mouse(&mut self, tracking: MouseTracking) {
+		if matches!(self.modes.mouse_tracking, MouseTracking::Off)
+			&& !matches!(tracking, MouseTracking::Off)
+		{
+			self.shell.mouse_taken = self.shell.mouse_taken.saturating_add(1);
+		}
+		self.modes.mouse_tracking = tracking;
+	}
+
 	/// Whether a Windows `ConPTY` runs between the program and this screen:
 	/// it asked for win32-input-mode (?9001), as a `ConPTY` does when it
 	/// starts, or this screen hosts a local Windows pseudoconsole directly.
@@ -243,25 +267,25 @@ impl Screen {
 				}
 			},
 			1000 => {
-				self.modes.mouse_tracking = if on {
+				self.track_mouse(if on {
 					MouseTracking::Normal
 				} else {
 					MouseTracking::Off
-				};
+				});
 			},
 			1002 => {
-				self.modes.mouse_tracking = if on {
+				self.track_mouse(if on {
 					MouseTracking::Button
 				} else {
 					MouseTracking::Off
-				};
+				});
 			},
 			1003 => {
-				self.modes.mouse_tracking = if on {
+				self.track_mouse(if on {
 					MouseTracking::Any
 				} else {
 					MouseTracking::Off
-				};
+				});
 			},
 			1004 => self.modes.focus_events = on,
 			1005 => {
@@ -334,6 +358,9 @@ impl Screen {
 
 	/// XTRESTORE (`CSI ? Ps r`): restores one saved mode.
 	pub(super) const fn restore_mode(&mut self, mode: u32) {
+		if matches!(mode, 1000 | 1002 | 1003) {
+			self.track_mouse(self.vt.saved_modes.mouse_tracking);
+		}
 		self.copy_mode(mode, true);
 	}
 
@@ -377,6 +404,7 @@ impl Screen {
 	/// XTSAVE saved.
 	pub(super) const fn restore_modes(&mut self) {
 		let saved = self.vt.saved_modes;
+		self.track_mouse(saved.mouse_tracking);
 		self.modes.apply_saved(&saved);
 	}
 }

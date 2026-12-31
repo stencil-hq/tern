@@ -790,6 +790,12 @@ pub struct Terminal {
 	last_mouse_cell: Option<(u16, u16)>,
 	/// The button currently held, filled into a motion that carries none.
 	held_button:     Option<MouseButton>,
+	/// The pixel position of the last mouse event.
+	last_mouse_px:   Option<(u32, u32)>,
+	/// Whose mouse it was ([`Screen::mouse_owner`]) when the program was last
+	/// sent a drag or a multi-click of the left button, so it may show a
+	/// selection of its own ([`Terminal::may_select`]).
+	selecting:       Option<(u64, u32)>,
 	/// The last focus state reported by the embedder; focus events are only
 	/// sent on a real transition.
 	focus:           Option<bool>,
@@ -1002,6 +1008,8 @@ impl Terminal {
 			status: None,
 			last_mouse_cell: None,
 			held_button: None,
+			last_mouse_px: None,
+			selecting: None,
 			focus: None,
 			held_update: None,
 			predicted_at: None,
@@ -1053,6 +1061,8 @@ impl Terminal {
 			status,
 			last_mouse_cell: None,
 			held_button: None,
+			last_mouse_px: None,
+			selecting: None,
 			focus: None,
 			held_update: None,
 			predicted_at: None,
@@ -1082,6 +1092,8 @@ impl Terminal {
 			status:              None,
 			last_mouse_cell:     None,
 			held_button:         None,
+			last_mouse_px:       None,
+			selecting:           None,
 			focus:               None,
 			held_update:         None,
 			predicted_at:        None,
@@ -1618,7 +1630,17 @@ impl Terminal {
 		let encoding = self.screen().mouse_encoding();
 		let changed = self.last_mouse_cell != Some((event.col, event.row));
 		self.last_mouse_cell = Some((event.col, event.row));
+		// By what the program is told: its pixels, else its cell.
+		let moved = if encoding == crate::mouse::MouseEncoding::SgrPixel {
+			self.last_mouse_px != Some((event.x, event.y))
+		} else {
+			changed
+		};
+		self.last_mouse_px = Some((event.x, event.y));
 		self.update_held_button(event);
+		if event.action == crate::MouseAction::Press && event.button == Some(MouseButton::Left) {
+			self.selecting = None;
+		}
 		if tracking == crate::mouse::MouseTracking::Off {
 			return false;
 		}
@@ -1634,11 +1656,52 @@ impl Terminal {
 		}
 		match crate::mouse::encode_mouse(&event, tracking, encoding) {
 			Some(bytes) => {
+				if moved
+					&& event.action == crate::MouseAction::Motion
+					&& self.held_button == Some(MouseButton::Left)
+				{
+					self.selecting = Some(self.screen().mouse_owner());
+				}
 				self.write(&bytes);
 				true
 			},
 			None => false,
 		}
+	}
+
+	/// Whether the shell's command may show a selection of its own: it was last
+	/// sent a drag or a multi-click ([`Terminal::multi_clicked`]) of the left
+	/// button, and was not asked to copy since.
+	///
+	/// Not once the mouse went from it to another program and back, nor while
+	/// that one has it: an editor an agent opens in its place looks the same
+	/// from here.
+	#[must_use]
+	pub fn may_select(&self) -> bool {
+		let owner = self.screen().mouse_owner();
+		self.selecting == Some(owner) && owner.1 <= 1
+	}
+
+	/// Notes that the press just reported was a double or triple click.
+	pub fn multi_clicked(&mut self) {
+		self.selecting = Some(self.screen().mouse_owner());
+	}
+
+	/// Asks the program to copy the selection it drew itself, by sending the
+	/// copy shortcut on as Super+C.
+	///
+	/// Only a program that tracks the mouse (so it may have such a selection)
+	/// and speaks the kitty keyboard protocol (so Super+C is a key to it, not
+	/// text) is asked, never a shell at its prompt. Returns whether it was;
+	/// whether it copied is not told. Which program runs is the host's to know:
+	/// Neovim deletes its selection on Super+C.
+	pub fn request_copy(&mut self) -> bool {
+		self.selecting = None;
+		!self.deferring_input()
+			&& !self.screen().at_prompt()
+			&& self.screen().mouse_reporting()
+			&& self.screen().key_flags() != 0
+			&& self.press(Key::Char('c'), Mods::SUPER)
 	}
 
 	/// Reports that the pointer left the text area at pixel position `x`,`y`.

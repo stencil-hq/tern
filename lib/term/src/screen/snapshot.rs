@@ -383,6 +383,10 @@ impl Screen {
 		s.shell.command_running = m.command_running;
 		s.shell.command_line = m.command_line;
 		s.shell.command_drew = m.command_drew;
+		// Unknown while a command runs: as if another program had the mouse.
+		s.shell.mouse_taken = m
+			.mouse_taken
+			.unwrap_or(if m.command_running { 2 } else { 0 });
 		let percent = u8::try_from(m.progress_percent)
 			.ok()
 			.filter(|&p| p <= 100)
@@ -515,6 +519,7 @@ fn message(s: &Screen, surfaces: bool, live: bool) -> pb::Screen {
 		command_running: s.shell.command_running,
 		command_line: s.shell.command_line.clone(),
 		command_drew: s.shell.command_drew,
+		mouse_taken: Some(s.shell.mouse_taken),
 		blocks: Some(s.scroll.blocks),
 		active_link: s.vt.active_link,
 		link_keys: s.vt.links.keys().map(<[u8]>::to_vec).collect(),
@@ -1175,6 +1180,21 @@ mod tests {
 		let mut s = Screen::new(80, 24);
 		s.feed(b"\x1b]133;C\x07\x1b[?2026hframe\x1b[?2026l");
 		assert!(round_trip(&s).command_drew());
+	}
+
+	/// A window attaching while an agent's editor has the mouse must not take
+	/// the editor for the agent, nor when the writer did not tell.
+	#[test]
+	fn a_snapshot_keeps_how_often_the_mouse_was_taken() {
+		let mut s = Screen::new(80, 24);
+		s.feed(b"\x1b]133;C\x07\x1b[?1000h");
+		assert_eq!(round_trip(&s).mouse_owner().1, 1);
+		s.feed(b"\x1b[?1000l\x1b[?1000h");
+		assert_eq!(round_trip(&s).mouse_owner().1, 2);
+
+		let older = pb::Screen { mouse_taken: None, ..pb::Screen::from(&s) };
+		let copy = Screen::restore(&older.encode_to_vec(), Config::default()).unwrap();
+		assert!(copy.mouse_owner().1 > 1);
 	}
 
 	/// An outline still says whose session is open, what it reports and when

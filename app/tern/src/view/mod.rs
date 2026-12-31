@@ -1325,6 +1325,7 @@ impl Tern {
 			.unwrap_or_else(|| TermPolicy {
 				keeps: Some(std::rc::Rc::new(keys::grid_keeps)),
 				pages: Some(std::rc::Rc::new(grid_pages)),
+				asks_copy: Some(std::rc::Rc::new(grid_asks_copy)),
 				holds: Some(std::rc::Rc::new(grid_holds)),
 				take_text: Some(std::rc::Rc::new(grid_text)),
 				hold_gesture: Some(std::rc::Rc::new(grid_hold)),
@@ -1771,6 +1772,11 @@ fn grid_keys(doc: &Document, root: NodeId) -> Option<(u64, keys::PaneKeys)> {
 /// `TermPolicy::pages`: the pane's surfaces page its scrollback.
 fn grid_pages(doc: &Document, root: NodeId) -> bool {
 	grid_keys(doc, root).is_some_and(|(_, keys)| keys.pages)
+}
+
+/// `TermPolicy::asks_copy`: the pane's program may get Super+C.
+fn grid_asks_copy(doc: &Document, root: NodeId) -> bool {
+	grid_keys(doc, root).is_some_and(|(_, keys)| keys.asks_copy)
 }
 
 /// `TermPolicy::holds`: the pane's chat agent, starting, is not ready for

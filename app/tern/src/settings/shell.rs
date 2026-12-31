@@ -256,7 +256,8 @@ pub enum RightClick {
 	#[default]
 	Paste,
 	/// Copies the selection and clears it; without one, a program tracking
-	/// the mouse gets the click, else as [`RightClick::Paste`].
+	/// the mouse is asked to copy what was selected in it or gets the click,
+	/// else as [`RightClick::Paste`].
 	CopyOrPaste,
 	/// Opens the context menu.
 	ContextMenu,

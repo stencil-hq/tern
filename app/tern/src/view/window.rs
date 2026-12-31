@@ -2079,8 +2079,11 @@ impl Doc for Tern {
 		if super::screen::locked_event(self, event) {
 			return true;
 		}
-		if let Event::PointerDown { pos, .. } = event {
+		if let Event::PointerDown { pos, button, mods, .. } = event {
 			self.input.pressed_at = Some(*pos);
+			if *button == stencil_platform::PointerButton::Secondary {
+				super::keys::right_clicking(self, *mods);
+			}
 		}
 		// An editing command (a dictation app's ⌘V) is for what had the keys
 		// before a right-click's menu took them: the menu goes, and the

@@ -646,6 +646,7 @@ impl Screen {
 					self.host.status.command();
 				}
 				self.shell.command_running = true;
+				self.command_marked();
 				self.shell.command_line.clone_from(&cmdline);
 				self.shell.command_drew = false;
 				self.shell.command_hello = false;
@@ -688,6 +689,7 @@ impl Screen {
 			return;
 		}
 		self.shell.command_running = false;
+		self.command_marked();
 		self.shell.command_line.clear();
 		self.shell.last_exit_status = exit_status;
 		// The bar of the prompt it ran at, still live over it, keeps how it

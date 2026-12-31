@@ -312,6 +312,43 @@ impl Program {
 			})
 	}
 
+	/// Whether the program in `pane` is one known to copy its own selection on
+	/// Super+C, so a right-click may ask it to: Claude Code, when it is the
+	/// command the shell runs, itself or through `wsl`.
+	///
+	/// Titles and other words of the line only mention programs, and a line of
+	/// several commands does not tell which one runs.
+	pub(crate) fn copies_when_asked(pane: &Pane) -> bool {
+		pane.commands.running.as_ref().is_some_and(|run| {
+			let line = run.line.trim();
+			if line.contains([';', '|', '&', '\n']) {
+				return false;
+			}
+			let words = words(line);
+			let mut words = words.iter().map(String::as_str);
+			let name = |word: &str| strip_exe(&base(word).to_lowercase()).to_owned();
+			let mut command = words.next();
+			if command.is_some_and(|word| name(word) == "wsl") {
+				command = words.next();
+				while let Some(option) = command {
+					match option {
+						"~" => {},
+						"-d" | "--distribution" | "-u" | "--user" | "--cd" => {
+							words.next();
+						},
+						"-e" | "--exec" | "--" => {
+							command = words.next();
+							break;
+						},
+						_ => break,
+					}
+					command = words.next();
+				}
+			}
+			command.is_some_and(|word| Self::named(&name(word)) == Self::Claude)
+		})
+	}
+
 	/// Whether this catalog entry names an agent executable.
 	const fn is_agent_cli(self) -> bool {
 		matches!(

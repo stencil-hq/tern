@@ -325,9 +325,11 @@ pub fn pointerdown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	if ev.button == PointerButton::Primary && matches!(focus, PressFocus::Field(_)) {
 		return;
 	}
-	let (plain, touch_select) = {
+	let (plain, touch_select, asks_copy) = {
 		let p = policy(doc, root);
-		(p.plain_links, p.touch_select)
+		let asks_copy = ev.button == PointerButton::Secondary
+			&& p.asks_copy.as_ref().is_some_and(|asks| asks(doc, root));
+		(p.plain_links, p.touch_select, asks_copy)
 	};
 	let (x, y) = (ev.x, ev.y);
 	let mut pressed = Pressed::Done;
@@ -469,7 +471,7 @@ pub fn pointerdown(doc: &mut Document, root: NodeId, ev: &mut Event) {
 			}
 			grid.focus(ui);
 			pressed = match (copied, term) {
-				(CopyOutcome::None, Some(term)) => grid_press(ui, grid, term, ev, plain),
+				(CopyOutcome::None, Some(term)) => grid_press(ui, grid, term, ev, plain, asks_copy),
 				// No program runs: the host's menu still opens, as from a
 				// finger's long press.
 				(CopyOutcome::None, None) if secondary(ev) => {
@@ -556,13 +558,15 @@ fn grid_menu(screen: &stencil_term::Screen, at: (i64, u16)) -> Pressed {
 	}
 }
 
-/// [`pointerdown`] on a borrowed grid; `plain`: [`TermPolicy::plain_links`].
+/// [`pointerdown`] on a borrowed grid; `plain`: [`TermPolicy::plain_links`],
+/// `asks_copy`: [`TermPolicy::asks_copy`].
 fn grid_press(
 	ui: &mut Document,
 	grid: &mut Grid,
 	term: &mut Terminal,
 	ev: &Event,
 	plain: bool,
+	asks_copy: bool,
 ) -> Pressed {
 	grid.mouse.link = None;
 	grid.mouse.marker = None;
@@ -600,8 +604,8 @@ fn grid_press(
 	// (unless there's a selection or link) or opens the context menu, ahead of
 	// terminal mouse reporting. When asked to copy or paste (as Windows
 	// Terminal does), a selection is copied first and a program tracking the
-	// mouse gets every other click. Shift+right-click always opens the context
-	// menu.
+	// mouse is asked to copy its own or gets the click. Shift+right-click always
+	// opens the context menu.
 	if grid.options.keyboard == Keyboard::Windows
 		&& ev.button == PointerButton::Secondary
 		&& ev.mods == Modifiers::default()
@@ -614,8 +618,14 @@ fn grid_press(
 				return Pressed::Done;
 			},
 			// The program takes the click: a selection it drew itself is not
-			// Tern's to see, and pasting would type over it.
-			RightClick::CopyOrPaste if reporting => {},
+			// Tern's to see, and pasting would type over it. After a drag it is
+			// asked to copy instead, where the host allows: some drop their
+			// selection on a click without copying it.
+			RightClick::CopyOrPaste if reporting => {
+				if asks_copy && term.may_select() && term.request_copy() {
+					return Pressed::Done;
+				}
+			},
 			RightClick::Paste | RightClick::CopyOrPaste => {
 				if !term.screen().has_selection() && term.screen().url_at_range(at.0, at.1).is_none() {
 					return Pressed::Paste;
@@ -639,6 +649,9 @@ fn grid_press(
 			y:      px.1,
 		};
 		if term.mouse(&event) {
+			if primary && ev.clicks > 1 {
+				term.multi_clicked();
+			}
 			if !grid.mouse.held.contains(&button) {
 				grid.mouse.held.push(button);
 			}

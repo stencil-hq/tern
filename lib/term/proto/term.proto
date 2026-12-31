@@ -290,6 +290,10 @@ message Screen {
   // The colors the program gave the cursor (OSC 12, OSC 21); absent when it
   // set neither.
   CursorColors cursor_colors = 57;
+  // How often a program turned on mouse tracking that was off since the shell
+  // last started or ended a command (`Screen::mouse_owner`). Unset from
+  // writers that predate it.
+  optional uint32 mouse_taken = 58;
 }
 
 // The colors a program gave the cursor, each absent while it is the theme's.

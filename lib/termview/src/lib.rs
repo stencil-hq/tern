@@ -422,6 +422,10 @@ pub struct TermPolicy {
 	/// Whether plain `PageUp`/`PageDown` page the scrollback while a
 	/// program runs, as at a shell prompt.
 	pub pages:         Option<Rc<dyn Fn(&Document, NodeId) -> bool>>,
+	/// Whether [`RightClick::CopyOrPaste`] may ask the running program to
+	/// copy the selection it drew itself ([`Terminal::request_copy`]).
+	/// Without this no program is asked.
+	pub asks_copy:     Option<Rc<dyn Fn(&Document, NodeId) -> bool>>,
 	/// Whether the program is not ready for `input` yet (the grid holds it
 	/// in typing order, drawn at the cursor, until [`release_ready`] or
 	/// [`release_held`]).
@@ -459,6 +463,7 @@ impl PartialEq for TermPolicy {
 			&& self.custom_paste == other.custom_paste
 			&& rc_eq(&self.keeps, &other.keeps)
 			&& rc_eq(&self.pages, &other.pages)
+			&& rc_eq(&self.asks_copy, &other.asks_copy)
 			&& rc_eq(&self.holds, &other.holds)
 			&& rc_eq(&self.take_text, &other.take_text)
 			&& rc_eq(&self.queue_input, &other.queue_input)
@@ -477,6 +482,7 @@ impl fmt::Debug for TermPolicy {
 			.field("custom_paste", &self.custom_paste)
 			.field("keeps", &self.keeps.as_ref().map(|_| ".."))
 			.field("pages", &self.pages.as_ref().map(|_| ".."))
+			.field("asks_copy", &self.asks_copy.as_ref().map(|_| ".."))
 			.field("holds", &self.holds.as_ref().map(|_| ".."))
 			.field("take_text", &self.take_text.as_ref().map(|_| ".."))
 			.field("queue_input", &self.queue_input.as_ref().map(|_| ".."))
@@ -817,8 +823,9 @@ pub enum RightClick {
 	#[default]
 	Paste,
 	/// Copies the selection and clears it, even while a program tracks the
-	/// mouse. Without a selection, reports the click to a program tracking the
-	/// mouse, else as [`RightClick::Paste`].
+	/// mouse. Without a selection, asks a program tracking the mouse to copy
+	/// what was dragged over in it ([`TermPolicy::asks_copy`]) or reports the
+	/// click to it, else as [`RightClick::Paste`].
 	CopyOrPaste,
 	/// Opens the context menu ([`TermAction::Menu`]), even while a program
 	/// tracks the mouse.
