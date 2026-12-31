@@ -2329,12 +2329,12 @@ fn trimmed_caret_boxes_follow_their_own_span_across_bidi_and_newlines() {
 #[test]
 fn span_boxes_unite_the_stops_of_each_run() {
 	let mut fonts = fonts();
-	let tight = InlineItem::Text {
+	let tight = || InlineItem::Text {
 		text:  "tight".into(),
 		style: TextStyle { letter_spacing: -20.0, ..sans(14.0) },
 		span:  3,
 	};
-	let items = [
+	let reordered = vec![
 		run("one שלום two", 0),
 		InlineItem::Box {
 			width:    12.0,
@@ -2352,14 +2352,18 @@ fn span_boxes_unite_the_stops_of_each_run() {
 			align:    BoxAlign::Baseline,
 			span:     2,
 		},
-		tight,
+		tight(),
 		run(" and more words to wrap", 2),
 	];
+	// Without right-to-left text, stops are read off the glyphs.
+	let in_order = vec![run("one ", 0), tight(), run(" and more words to wrap", 2)];
 	let mut lines = 0;
-	for direction in [Direction::Ltr, Direction::Rtl] {
+	for (items, direction) in
+		[(&reordered, Direction::Ltr), (&reordered, Direction::Rtl), (&in_order, Direction::Ltr)]
+	{
 		for width in [None, Some(90.0)] {
 			let wrap = ParagraphStyle { white_space: WhiteSpace::PreWrap, ..pre(direction) };
-			let para = layout(&mut fonts, &items, width, &wrap);
+			let para = layout(&mut fonts, items, width, &wrap);
 			for line in 0..para.lines.len() {
 				let mut united: Vec<(u32, Rect)> = Vec::new();
 				for (span, rect) in para.logical_stop_boxes(line) {
@@ -2447,11 +2451,7 @@ fn caret_stops_agree_with_the_glyphs() {
 		span:     1,
 	};
 	let cases = [
-		vec![InlineItem::Text {
-			text:  "if a -> b != c => d".into(),
-			style: mono(13.0),
-			span:  0,
-		}],
+		vec![InlineItem::Text { text: "if a -> b != c => d".into(), style: mono(13.0), span: 0 }],
 		vec![run("office e\u{301}a\u{308} q\u{323}\u{307} fit ffi", 0)],
 		vec![run("ab ", 0), boxed, run(" cd ef\ngh ij\n\nkl", 2)],
 	];
@@ -2469,10 +2469,7 @@ fn caret_stops_agree_with_the_glyphs() {
 		cut(EllipsisAt::Middle),
 	];
 	let mut ligated = false;
-	for (items, para) in cases
-		.iter()
-		.flat_map(|c| paras.iter().map(move |p| (c, p)))
-	{
+	for (items, para) in cases.iter().flat_map(|c| paras.iter().map(move |p| (c, p))) {
 		for width in [60.0, 97.5, 1000.0] {
 			let paragraph = layout(&mut fonts, items, Some(width), para);
 			for (number, line) in paragraph.lines.iter().enumerate() {

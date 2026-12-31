@@ -877,19 +877,22 @@ struct Stops {
 #[derive(Clone, Copy, Debug)]
 struct Derived {
 	/// Index of the first of them among all stops.
-	first:  u32,
+	first:   u32,
 	/// How many.
-	len:    u32,
+	len:     u32,
 	/// Stops read off glyphs before these.
-	before: u32,
+	before:  u32,
 	/// The first one's glyph.
-	glyph:  u32,
+	glyph:   u32,
 	/// Span id.
-	span:   u32,
+	span:    u32,
 	/// Source byte end of the last one.
-	end:    u32,
+	end:     u32,
 	/// Right edge of the last one.
-	right:  f32,
+	right:   f32,
+	/// Whether no edge is left of the one before it, as negative letter
+	/// spacing makes them.
+	ordered: bool,
 }
 
 impl Stops {
@@ -907,7 +910,7 @@ impl Stops {
 	}
 
 	/// Appends the stops of the `len` glyphs from `glyph`, one each.
-	fn derive(&mut self, glyph: usize, len: usize, span: u32, end: u32, right: f32) {
+	fn derive(&mut self, glyph: usize, len: usize, span: u32, end: u32, right: f32, ordered: bool) {
 		let run = Derived {
 			first: self.len(),
 			len: len as u32,
@@ -916,6 +919,7 @@ impl Stops {
 			span,
 			end,
 			right,
+			ordered,
 		};
 		self.derived.push(run);
 	}
@@ -1014,9 +1018,11 @@ impl StopRange<'_> {
 		} else {
 			glyphs[glyph(end)].x
 		};
-		for glyph in &glyphs[glyph(self.at) + 1..glyph(end)] {
-			left = left.min(glyph.x);
-			right = right.max(glyph.x);
+		if !run.ordered {
+			for glyph in &glyphs[glyph(self.at) + 1..glyph(end)] {
+				left = left.min(glyph.x);
+				right = right.max(glyph.x);
+			}
 		}
 		self.at = end;
 		self.run += usize::from(end == run_end);
@@ -2179,7 +2185,11 @@ impl Prepared {
 	/// Source byte range of cluster `index` in its item's text: it ends where
 	/// the item's next one starts.
 	fn orig(&self, index: usize) -> (u32, u32) {
-		let item = self.item_of(index);
+		self.orig_in(index, self.item_of(index))
+	}
+
+	/// [`Self::orig`] of a cluster known to be in `item`.
+	fn orig_in(&self, index: usize, item: usize) -> (u32, u32) {
 		let next = self
 			.items
 			.get(item + 1)
@@ -2497,8 +2507,7 @@ impl Prepared {
 			}
 			let mut pen = self.clusters[owner].width;
 			for glyph in group {
-				let placed =
-					Glyph { id: glyph.glyph, x: pen + glyph.x_offset, y: glyph.y_offset, pen };
+				let placed = Glyph { id: glyph.glyph, x: pen + glyph.x_offset, y: glyph.y_offset, pen };
 				if self.clusters[owner].held() == Held::None
 					&& placed.x == 0.0
 					&& placed.y == 0.0
@@ -2593,16 +2602,21 @@ impl Prepared {
 
 	/// Advance of cluster `index` at line position `x` (a float takes none:
 	/// its width is for intrinsic sizes).
+	#[inline]
 	fn advance(&self, index: usize, x: f32) -> f32 {
 		let cluster = &self.clusters[index];
 		match cluster.kind {
-			Kind::Tab => {
-				let info = &self.items[self.item_of(index)];
-				tab_advance(info.tab, info.space, x)
-			},
+			Kind::Tab => self.tab_at(index, x),
 			Kind::Float => 0.0,
 			_ => cluster.width,
 		}
+	}
+
+	/// Advance of the tab at cluster `index` from line position `x`.
+	#[cold]
+	fn tab_at(&self, index: usize, x: f32) -> f32 {
+		let info = &self.items[self.item_of(index)];
+		tab_advance(info.tab, info.space, x)
 	}
 
 	/// Whether spaces collapse (and so vanish at line ends).
@@ -3869,7 +3883,8 @@ impl Prepared {
 					.filter(|&(head, ..)| index < head)
 					.map_or(drawn_end, |(head, ..)| head);
 				let cluster = &self.clusters[index];
-				let info = &self.items[self.item_of(index)];
+				let item = self.item_of(index);
+				let info = &self.items[item];
 				let x0 = xs[index - range.start] + shift;
 				if cluster.kind == Kind::Float {
 					index += 1;
@@ -3902,8 +3917,8 @@ impl Prepared {
 					continue;
 				};
 				let end = stop.min(shaped.end as usize);
-				let text_start = self.source(index);
-				let text_end = self.orig(end - 1).1;
+				let text_start = self.orig_in(index, item).0;
+				let text_end = self.orig_in(end - 1, item).1;
 				let mut run = GlyphRun {
 					span:           info.span,
 					font:           shaped.font,
@@ -3940,6 +3955,7 @@ impl Prepared {
 					rtl:     false,
 				};
 				let right = rights[rights.len() - 1] + shift;
+				let ordered = xs[index - range.start..=end - range.start].is_sorted();
 				if shaped.at_pen {
 					// Each following caret is the next pen. As with positioned
 					// glyphs, finish the last advance at the run's exact end.
@@ -3960,7 +3976,7 @@ impl Prepared {
 					if visible {
 						paragraph
 							.stops
-							.derive(start, end - index, info.span, text_end, right);
+							.derive(start, end - index, info.span, text_end, right, ordered);
 					} else {
 						paragraph.stops.stored.extend((0..end - index).map(stored));
 					}
@@ -3988,14 +4004,19 @@ impl Prepared {
 						if let Some((first, glyph)) = derived.take() {
 							paragraph
 								.stops
-								.derive(glyph, k - first, info.span, source(k), at);
+								.derive(glyph, k - first, info.span, source(k), at, ordered);
 						}
 						paragraph.stops.push(stored(k));
 					}
 					if let Some((first, glyph)) = derived {
-						paragraph
-							.stops
-							.derive(glyph, end - index - first, info.span, text_end, right);
+						paragraph.stops.derive(
+							glyph,
+							end - index - first,
+							info.span,
+							text_end,
+							right,
+							ordered,
+						);
 					}
 				}
 				index = end;
