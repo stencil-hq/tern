@@ -96,6 +96,12 @@ fn view() -> Option<Retained<StencilView>> {
 	CONTROLLER.with_borrow(|slot| slot.as_ref().map(|controller| controller.stencil()))
 }
 
+/// Output volume changed while a view was listening. Never queue a press
+/// for a view that has yet to attach.
+pub(super) extern "C" fn volume_changed(up: bool) -> bool {
+	view().is_some_and(|view| view.dispatch(Event::Volume { up }))
+}
+
 /// Delivers `event` to the app, or keeps it until the view exists.
 pub(super) fn deliver(event: Event) {
 	match view() {

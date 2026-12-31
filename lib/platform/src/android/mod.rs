@@ -83,6 +83,7 @@ mod share;
 #[cfg(feature = "spelling")]
 pub mod spelling;
 pub mod storage;
+mod volume;
 #[cfg(feature = "webview")]
 mod webview;
 
@@ -345,6 +346,8 @@ pub(crate) struct State {
 	focused:       Cell<bool>,
 	/// The app owns this Back press; repeats and its release stay consumed.
 	back_taken:    Cell<bool>,
+	/// Volume buttons whose initial press the app took.
+	volume:        volume::Buttons,
 	/// The touch stream in progress began in a system Back gesture inset and
 	/// is held until the system declines it.
 	edge_touch:    RefCell<Option<input::EdgeTouch>>,
@@ -423,6 +426,7 @@ impl State {
 			visible: Cell::new(false),
 			focused: Cell::new(false),
 			back_taken: Cell::new(false),
+			volume: volume::Buttons::default(),
 			edge_touch: RefCell::new(None),
 			text_input: Cell::new(None),
 			keyboard: Cell::new(false),
@@ -837,6 +841,7 @@ impl Looper {
 			},
 			MainEvent::LostFocus => {
 				self.state.focused.set(false);
+				self.state.volume.reset();
 				self.state.sync_keyboard(false);
 				self.dispatch(Event::WindowFocus(false));
 			},

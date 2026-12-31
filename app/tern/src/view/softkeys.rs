@@ -283,7 +283,12 @@ pub fn unfocused_block(app: &Tern) -> Option<u64> {
 		return None;
 	}
 	let block = app.session.focused().filter(|p| p.plugin.is_some())?.id;
-	let covered = super::phone::greets(app)
+	(!covered(app, block)).then_some(block)
+}
+
+/// Whether something over the pane has the keys.
+fn covered(app: &Tern, block: u64) -> bool {
+	super::phone::greets(app)
 		|| super::phone::drawer_open(app)
 		|| super::phone_hosts::is_open(app)
 		|| super::files::phone::covers(app, block)
@@ -291,8 +296,32 @@ pub fn unfocused_block(app: &Tern) -> Option<u64> {
 		|| app.ui.layer_owns_keys()
 		|| app.ui.input_trap() >= InputTrap::OverStage
 		|| super::stage::overlay_holds_keys(app)
-		|| super::surface::web_focused(app);
-	(!covered).then_some(block)
+		|| super::surface::web_focused(app)
+}
+
+/// The focused terminal takes the buttons even with the key row hidden.
+/// Recheck at delivery so queued changes cannot type into a sheet.
+pub(super) fn volume_target(app: &Tern) -> Option<u64> {
+	let settings = &app.session.settings;
+	let enabled = if cfg!(target_os = "ios") {
+		settings.volume_navigation
+			&& (!super::extrakeys::volume_binding(&settings.volume_up).is_empty()
+				|| !super::extrakeys::volume_binding(&settings.volume_down).is_empty())
+	} else {
+		settings.volume_buttons
+	};
+	if !enabled || !app.session.window_focused {
+		return None;
+	}
+	let id = app.session.focus_id()?;
+	let grid = app.stage.grid(&app.ui, id)?;
+	(grid.focused(&app.ui) && app.ui.children(grid.cover()).is_empty() && !covered(app, id))
+		.then_some(id)
+}
+
+/// A physical volume button on Android or an observed volume change on iOS.
+pub(super) fn volume(app: &mut Tern, up: bool) -> bool {
+	volume_target(app).is_some() && super::extrakeys::volume(app, up)
 }
 
 /// Sends `press`, a hardware key the window left, to the program of the
@@ -1029,6 +1058,54 @@ mod tests {
 		app.render();
 		app.ui.blur();
 		assert_eq!(press(&mut app, Key::Char('j'), none), "", "a terminal needs focus");
+	}
+
+	#[test]
+	#[cfg(native)]
+	fn volume_buttons_need_opt_in_and_an_uncovered_terminal() {
+		use std::sync::Arc;
+
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(390.0, 844.0, 1.0);
+		phone::Script::Phone(None).run(&mut app).expect("phone");
+		let id = app.session.focus_id().expect("a pane");
+		let sent = Arc::new(parking_lot::Mutex::new(Vec::new()));
+		app.session.pane_mut(id).expect("pane").term = Some(stencil_term::Terminal::remote(
+			stencil_term::Screen::new(80, 24),
+			Heard(Arc::clone(&sent)),
+			&stencil_term::Inbox::new(),
+		));
+		app.render();
+		let input = app.stage.grid(&app.ui, id).expect("grid").input();
+		app.ui.focus(input);
+		super::resume(&mut app, true);
+		app.render();
+		assert!(!super::volume(&mut app, true));
+		app.session.settings.volume_buttons = true;
+		app.session.settings.volume_navigation = true;
+		assert!(super::volume(&mut app, true));
+		assert!(super::volume(&mut app, false));
+		app.session.settings.show_key_row = crate::settings::ShowKeyRow::Never;
+		app.session.settings.volume_up = String::from("right");
+		app.session.settings.volume_down.clear();
+		assert!(super::volume(&mut app, true));
+		assert!(!super::volume(&mut app, false));
+		app.session.settings.volume_down = String::from("ctrl+a");
+		if cfg!(target_os = "ios") {
+			assert!(!super::volume(&mut app, false));
+		} else {
+			assert!(super::volume(&mut app, false));
+			assert_eq!(sent.lock().pop(), Some(1));
+		}
+		app.session.set_window_focused(false);
+		assert!(!super::volume(&mut app, true));
+		app.session.set_window_focused(true);
+		app.ui.blur();
+		assert!(!super::volume(&mut app, false));
+		app.ui.focus(input);
+		phone::open(&mut app);
+		assert!(!super::volume(&mut app, true));
+		assert_eq!(&*sent.lock(), b"\x1b[A\x1b[B\x1b[C");
 	}
 
 	/// While the user types into a plugin block's field, a finger dragging the

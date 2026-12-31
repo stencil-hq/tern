@@ -342,7 +342,7 @@ pub fn key(
 	state: &State,
 	activity: &AndroidApp,
 	event: &KeyEvent<'_>,
-	dispatch: impl FnMut(Event) -> bool,
+	mut dispatch: impl FnMut(Event) -> bool,
 ) -> bool {
 	let down = match event.action() {
 		KeyAction::Down => true,
@@ -350,6 +350,12 @@ pub fn key(
 		_ => return false,
 	};
 	let code = event.key_code();
+	if matches!(code, Keycode::VolumeUp | Keycode::VolumeDown) {
+		let up = code == Keycode::VolumeUp;
+		return state.volume.handle(up, down, event.repeat_count() > 0, || {
+			state.focused.get() && dispatch(Event::Volume { up })
+		});
+	}
 	let meta = event.meta_state();
 	// A layout's key character map has no character for most chords with
 	// Ctrl, Alt or Meta (it answers 0): such a chord is its key's character

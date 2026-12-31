@@ -110,6 +110,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- **Volume buttons as keys**: assign each button in Settings › Keyboard › Volume buttons; experimental on iPhone and iPad, where the volume may briefly change
 - **Select text in chats**: hold a word in a message on a phone to select it, with Copy, Select Paragraph and Select Message; ⋯ opens the message menu, now with Quote, Ask Aside, Find and more
 - **Share links and text to Tern**: send a web page or selected text from another app to an agent chat, or pick New chat to start an agent with it waiting in the prompt
 - **Report from the phone**: search for Report performance issue to send a 20-second recording of a slowdown, or Report issue or feature request… to send feedback with a screenshot

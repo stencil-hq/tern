@@ -258,6 +258,7 @@ pub fn translate(event: Event) -> Option<InputEvent> {
 		Event::ReduceTransparency(_) => return None,
 		Event::Fullscreen(_)
 		| Event::Back
+		| Event::Volume { .. }
 		| Event::Appearance { .. }
 		| Event::ReduceMotion(_)
 		| Event::IncreaseContrast(_)

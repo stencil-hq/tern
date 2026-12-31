@@ -139,6 +139,8 @@ bridge_sources=(
 	"$extensions/shared/KeyStore.swift"
 	"$extensions/shared/Sealed.swift"
 	"$extensions/bridge/ActivityBridge.swift"
+	"$extensions/bridge/VolumeSteps.swift"
+	"$extensions/bridge/VolumeNavigation.swift"
 )
 mkdir -p "$bridge"
 # The library is compiled again when its sources, compiler or SDK changed.

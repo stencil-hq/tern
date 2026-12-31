@@ -627,6 +627,62 @@ pub fn text(app: &mut Tern, text: &str) -> bool {
 pub(super) fn row_shown(doc: &Document) -> bool {
 	doc.state::<HeldMods>(doc.body()).is_some_and(|h| h.shown)
 }
+/// Settings spelling, unmodified key and menu label. Only these keys may
+/// come from an audio level change rather than a physical button event.
+pub(super) const NAVIGATION: &[(&str, Key, &str)] = &[
+	("up", Key::Up, "↑"),
+	("down", Key::Down, "↓"),
+	("left", Key::Left, "←"),
+	("right", Key::Right, "→"),
+	("home", Key::Home, "Home"),
+	("end", Key::End, "End"),
+	("page_up", Key::PageUp, "Page Up"),
+	("page_down", Key::PageDown, "Page Down"),
+];
+
+/// The effective assignment, including for hand-edited settings.
+pub(super) fn volume_binding(name: &str) -> &str {
+	if cfg!(target_os = "ios") && !NAVIGATION.iter().any(|&(key, ..)| key == name) {
+		return "";
+	}
+	name
+}
+
+/// Press the assigned key using the same path as the row's built-in and
+/// custom keys. An unassigned or invalid button stays with the system.
+pub(super) fn volume(app: &mut Tern, up: bool) -> bool {
+	let settings = &app.session.settings;
+	let binding = if up {
+		&settings.volume_up
+	} else {
+		&settings.volume_down
+	};
+	let name = volume_binding(binding);
+	if name.is_empty()
+		|| (cfg!(target_os = "ios") && app.phone_ui.softkeys.extra.look.held != Held::default())
+	{
+		return false;
+	}
+	let key = NAVIGATION.iter().find(|&&(v, ..)| v == name);
+	let chords = if key.is_none() {
+		let Ok(chords) = keymap::extra_key(settings, name) else {
+			return false;
+		};
+		chords
+	} else {
+		Vec::new()
+	};
+	app.session.acted();
+	app.input.paste_held = None;
+	if let Some(&(_, key, _)) = key {
+		press_key(app, key);
+	} else {
+		for chord in chords {
+			stroke(app, chord.key, chord.mods);
+		}
+	}
+	true
+}
 
 /// Presses and releases `key` in the focused pane's input as a cap of the
 /// row does.

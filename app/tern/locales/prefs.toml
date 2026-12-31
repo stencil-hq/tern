@@ -47745,6 +47745,27 @@ vi = "Nhấp vào ứng dụng hay cửa sổ khác sẽ ẩn terminal nhanh; kh
 zh-Hans = "点击其他应用或窗口时隐藏快捷终端；关闭此选项后，快捷终端会一直显示，直到再次按下其快捷键。 · quick_autohide"
 zh-Hant = "點選其他應用或視窗時隱藏快捷終端機；關閉此選項後，快捷終端機會一直顯示，直到再次按下其快速鍵。 · quick_autohide"
 
+[prefs.keyboard.volume_buttons]
+en = "Volume buttons"
+
+[prefs.keyboard.volume_keys]
+en = "Use volume buttons as keys"
+
+[prefs.keyboard.volume_keys_hint]
+en = "In a focused terminal, each button sends its assigned key instead of adjusting volume. Add custom shortcuts under Your keys."
+
+[prefs.keyboard.volume_navigation]
+en = "Navigate with volume changes (experimental)"
+
+[prefs.keyboard.volume_navigation_hint]
+en = "In a focused terminal, Tern tries to restore the previous volume after each navigation key. You may hear a brief change. Other audio controls can also trigger keys. At minimum or maximum volume, a press may do nothing."
+
+[prefs.keyboard.volume_up]
+en = "Volume Up"
+
+[prefs.keyboard.volume_down]
+en = "Volume Down"
+
 [prefs.keyboard.key_row]
 en = "Key row"
 ar = "صف المفاتيح"

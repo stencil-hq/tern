@@ -1327,6 +1327,15 @@ pub struct Settings {
 	/// Where the key row above this device's software keyboard shows, keys of
 	/// your own ([`Settings::extra_keys`]) included.
 	pub show_key_row:            ShowKeyRow,
+	/// Android: use volume buttons as keys in a focused terminal.
+	pub volume_buttons:          bool,
+	/// iOS: also navigate on changes to the system output volume.
+	pub volume_navigation:       bool,
+	/// Volume Up and Down assignments. Empty leaves that button alone.
+	/// Android also accepts chords and sequences as in `extra_keys`.
+	pub volume_up:               String = String::from("up"),
+	/// Volume Down's assignment, as for [`Self::volume_up`].
+	pub volume_down:             String = String::from("down"),
 	/// Built-in keys above this device's software keyboard, left to right.
 	#[serde(deserialize_with = "key_row_lenient")]
 	pub key_row:                 Vec<RowKey> = RowKey::ALL.to_vec(),

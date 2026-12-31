@@ -44,6 +44,33 @@ func check(_ holds: Bool, _ what: String) {
 	}
 }
 
+// The terminal takes Up only. Restoring its volume must not press Down,
+// nor should a real Down be restored when its assignment is Off.
+do {
+	var steps = VolumeSteps()
+	var presses = [Bool]()
+	func change(_ old: Float, _ new: Float, current: Float? = nil, now: Double = 1) -> Float? {
+		steps.change(from: old, to: new, current: current ?? new, now: now) { up in
+			presses.append(up)
+			return up
+		}
+	}
+	check(change(0.5, 0.5625) == 0.5, "restore a handled volume step")
+	check(change(0.5625, 0.5) == nil && presses == [true], "ignore the slider echo")
+	check(change(0.5, 0.4375) == nil && presses == [true, false], "leave an unassigned step alone")
+	presses.removeAll()
+	check(change(0.5, 0.5625, current: 0.625) == nil, "do not overwrite a newer press")
+	check(change(0.5625, 0.625) == 0.5 && presses == [true, true], "restore before both presses")
+	check(change(0.625, 0.5) == nil && presses.count == 2, "ignore a batched echo")
+	check(change(0, 0) == nil && change(1, 1) == nil && presses.count == 2, "no step at a limit")
+	check(change(0.75, 0.25) == nil && presses.count == 2, "leave a large change alone")
+	check(change(0, 0.0625) == 0, "restore mute")
+	check(change(0.0625, 0, now: 2) == nil && presses.last == false, "a missing echo expires")
+	var down = VolumeSteps()
+	check(
+		down.change(from: 1, to: 0.9375, current: 0.9375, now: 1) { !$0 } == 1, "restore a down step")
+}
+
 func hex(_ text: String) -> Data {
 	var bytes = Data()
 	var rest = Substring(text)

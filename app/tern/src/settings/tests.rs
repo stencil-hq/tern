@@ -41,6 +41,20 @@ fn concurrent_writers_keep_both_edits_in_one_section() {
 }
 
 #[test]
+fn volume_bindings_are_opt_in_and_persist_independently() {
+	let mut settings: Settings = serde_json::from_str("{}").expect("existing settings");
+	assert!(!settings.volume_buttons && !settings.volume_navigation);
+	settings.volume_buttons = true;
+	settings.volume_up = String::from("shift+tab");
+	settings.volume_down.clear();
+	let saved = settings.changes().expect("settings diff");
+	let restored: Settings = serde_json::from_value(saved).expect("saved settings");
+	assert!(restored.volume_buttons && !restored.volume_navigation);
+	assert_eq!(restored.volume_up, "shift+tab");
+	assert!(restored.volume_down.is_empty());
+}
+
+#[test]
 fn key_row_preserves_order_and_ignores_unknown_and_duplicate_keys() {
 	let row =
 		serde_json::json!({"key_row":["paste","ctrl","paste",null,"other","hide_keyboard","enter"]});

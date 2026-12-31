@@ -65,6 +65,8 @@ pub struct Host {
 	webviews:   WebViews,
 	/// One prepared feedback generator per haptic kind.
 	haptics:    Haptics,
+	/// Focus token of the current output volume observer, if any.
+	volume:     Option<u64>,
 }
 
 impl Host {
@@ -77,6 +79,7 @@ impl Host {
 			view,
 			controller,
 			haptics: Haptics::new(),
+			volume: None,
 			#[cfg(feature = "webview")]
 			webviews: WebViews::new(),
 		}
@@ -287,6 +290,22 @@ impl Host {
 	/// the app committed it itself.
 	pub fn end_composition(&mut self) {
 		self.view.discard_composition();
+	}
+
+	/// Observe output volume changes while a control with this focus token
+	/// takes them. A new token invalidates any callbacks still in flight.
+	pub fn set_volume_target(&mut self, target: Option<u64>) {
+		if self.volume == target {
+			return;
+		}
+		self.volume = target;
+		unsafe extern "C" {
+			fn tern_observe_volume(view: *const c_void, handler: Option<extern "C" fn(bool) -> bool>);
+		}
+		let handler = target.map(|_| super::app::volume_changed as extern "C" fn(bool) -> bool);
+		// SAFETY: the host owns this UIView throughout the call. The bridge
+		// receives it and calls the static handler only on the main thread.
+		unsafe { tern_observe_volume(Retained::as_ptr(&self.view).cast(), handler) };
 	}
 
 	/// Sets the row of keys shown above the software keyboard (`None`:
