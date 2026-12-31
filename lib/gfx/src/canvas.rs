@@ -733,6 +733,9 @@ pub struct PlanBuffers {
 	/// During planning, only this prefix is committed. The untouched tail
 	/// still contains the last plan's instances for ordered glyph hits.
 	pub(crate) prim_count:        usize,
+	/// The order the plan's draws read `prims` in, which is how they are
+	/// uploaded.
+	pub(crate) batches:           crate::plan::Batches,
 	pub(crate) runs:              crate::plan::GlyphRuns,
 	/// The layers this plan looked up in the raster cache, by the index of
 	/// their command (`Canvas::plan_layer`).
@@ -1160,6 +1163,7 @@ impl Canvas {
 			bufs:     PlanBuffers {
 				prims: Vec::new(),
 				prim_count: 0,
+				batches: crate::plan::Batches::default(),
 				runs: crate::plan::GlyphRuns::default(),
 				layers: HashMap::default(),
 				prev_layers: HashMap::default(),

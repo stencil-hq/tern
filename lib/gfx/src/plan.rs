@@ -46,6 +46,7 @@ use crate::{
 };
 
 mod affine;
+mod batch;
 mod content;
 mod effects;
 mod fragments;
@@ -61,6 +62,7 @@ mod tests;
 /// Stroke tile edge, logical px.
 mod types;
 
+pub use batch::Batches;
 pub use fragments::*;
 pub use geom::*;
 use glass::{GlassShape, GlassSlot};

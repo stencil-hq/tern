@@ -164,11 +164,9 @@ impl Canvas {
 	/// Writes the plan's streams. A composite-only replay keeps capacities
 	/// and offsets unchanged, so any stream without composites stays bound.
 	fn stage(&mut self, sh: &Shared, comps_only: bool) {
-		let _span = tracing::trace_span!("upload", prims = self.bufs.prims.len()).entered();
+		let batches = &self.bufs.batches;
+		let _span = tracing::trace_span!("upload", prims = batches.len()).entered();
 		self.stream.held = false;
-		if self.bufs.prims.is_empty() {
-			self.bufs.prims.push(Prim::default());
-		}
 		if self.bufs.comps.is_empty() {
 			self.bufs.comps.push(Comp::default());
 		}
@@ -186,7 +184,7 @@ impl Canvas {
 			size_of_val(self.bufs.fparams.as_slice()) as u64,
 			size_of_val(self.bufs.comps.as_slice()) as u64,
 			size_of_val(self.bufs.data.as_slice()) as u64,
-			size_of_val(self.bufs.prims.as_slice()) as u64,
+			(batches.len().max(1) * size_of::<Prim>()) as u64,
 		];
 		if !self
 			.stream
@@ -212,7 +210,7 @@ impl Canvas {
 		let fparams: &[u8] = bytemuck::cast_slice(&self.bufs.fparams);
 		let comps: &[u8] = bytemuck::cast_slice(&self.bufs.comps);
 		let data: &[u8] = bytemuck::cast_slice(&self.bufs.data);
-		let prims: &[u8] = bytemuck::cast_slice(&self.bufs.prims);
+		let prims = &self.bufs.prims;
 		let globals = &self.bufs.globals;
 		// Each pass's globals open a dynamic-offset slot; the rest of the slot
 		// is never bound.
@@ -223,12 +221,19 @@ impl Canvas {
 					view[o..o + size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(g));
 				}
 			},
-			Region::FParams | Region::Comps | Region::Data | Region::Prims => {
+			Region::Prims => {
+				let mut o = o;
+				for span in batches.instances(prims) {
+					let bytes: &[u8] = bytemuck::cast_slice(span);
+					view[o..o + bytes.len()].copy_from_slice(bytes);
+					o += bytes.len();
+				}
+			},
+			Region::FParams | Region::Comps | Region::Data => {
 				let bytes = match region {
 					Region::FParams => fparams,
 					Region::Comps => comps,
-					Region::Data => data,
-					_ => prims,
+					_ => data,
 				};
 				view[o..o + bytes.len()].copy_from_slice(bytes);
 			},
