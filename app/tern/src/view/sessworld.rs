@@ -32,6 +32,9 @@ pub enum Sess {
 	/// Sets the current session's color (`none` clears it).
 	#[op("session color {color}")]
 	Color(String),
+	/// Sets the current Session's Start folder; an empty string clears it.
+	#[op("session start-folder {path}")]
+	StartFolder(String),
 	/// Closes the current session.
 	///
 	/// Through [`super::guard`]: a locked session refuses, and Confirm before
@@ -106,8 +109,8 @@ impl Sess {
 	/// Runs the command.
 	///
 	/// # Errors
-	/// When `session switch` names no session, or an `agents` command no
-	/// agent.
+	/// When the named session or agent is not found, or the Start folder
+	/// cannot be set on the current host.
 	pub fn run(&self, app: &mut Tern) -> Result<Settle<Tern>, CommandError> {
 		let s = &mut app.session;
 		match self {
@@ -142,6 +145,21 @@ impl Sess {
 					)
 				};
 				s.color_space(space, color);
+			},
+			Self::StartFolder(path) => {
+				if app.start_folder_write.is_none() {
+					app.start_folder_write = Some(
+						s.edit_session_start_folder(s.space, path)
+							.map_err(CommandError::Failed)?,
+					);
+				}
+				let Some(result) = start_folder_result(app) else {
+					return Ok(Settle::Retry(|app| start_folder_result(app).is_some()));
+				};
+				app.start_folder_write = None;
+				result.map_err(CommandError::Failed)?;
+				app.render();
+				return Ok(Settle::NONE);
 			},
 			Self::Close => {
 				let space = s.space;
@@ -207,6 +225,13 @@ impl Sess {
 			_ => None,
 		}
 	}
+}
+
+/// A retry observes the original write, not the session the window now shows.
+fn start_folder_result(app: &Tern) -> Option<Result<(), String>> {
+	app.start_folder_write
+		.as_ref()?
+		.result(&app.session, web_time::Instant::now())
 }
 
 /// What [`Sess::Settled`] asked the daemons of blocks' hosts.

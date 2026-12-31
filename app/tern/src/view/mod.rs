@@ -417,6 +417,9 @@ pub struct Tern {
 	/// What `agents settled` asked the hosts of agents.
 	#[cfg(native)]
 	settled:                  sessworld::Settled,
+	/// The Start folder write a control command is waiting to hear about.
+	#[cfg(native)]
+	start_folder_write:       Option<crate::session::FolderWrite>,
 	/// Native capabilities feature providers register (`procs`, `board`…),
 	/// reached by plugins only through their declared names.
 	pub(crate) capabilities:  tern_plugins::replica::cap::Caps,
@@ -896,6 +899,8 @@ impl Tern {
 			subscriptions: Default::default(),
 			#[cfg(native)]
 			settled: Default::default(),
+			#[cfg(native)]
+			start_folder_write: None,
 			capabilities: Default::default(),
 			#[cfg(native)]
 			cap_backend: Default::default(),

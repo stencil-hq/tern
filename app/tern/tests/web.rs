@@ -533,6 +533,65 @@ fn panes_a_script_starts_for_a_tailnet_peer_name_the_peer() {
 }
 
 #[test]
+fn the_api_sets_and_clears_raw_session_start_folders_without_retargeting() {
+	const SET: &str = "set_session_start_folder";
+	let d = daemon("start-folder");
+	let (window, welcome) = connect(&d.socket);
+	let (shown, target) = (welcome.ids, welcome.ids + 1);
+	window.publish(
+		json!({
+			"spaces": [{"id": shown, "name": "0"}, {"id": target, "name": "work"}],
+			"space": shown,
+		})
+		.to_string(),
+	);
+	window.inspect().expect("the structure is in");
+	let w = web(&d.socket);
+	let mut api = Api::open(&w.addr);
+
+	// "0" is a name here, not a session id.
+	assert_eq!(api.call(SET, json!({ "session": "0", "path": "~" })), json!({ "session": shown }));
+	let missing_id = api.answer(SET, json!({ "session": 0, "path": "" }));
+	assert_eq!(missing_id["error"]["kind"], "not_found", "{missing_id}");
+	let raw = r" ../files with spaces\work ";
+	assert_eq!(
+		api.call(SET, json!({ "session": "work", "path": raw })),
+		json!({ "session": target }),
+	);
+	for invalid in [
+		json!({ "session": target }),
+		json!({ "session": target, "path": null }),
+		json!({ "session": target, "path": 42 }),
+		json!({ "path": "" }),
+	] {
+		let rejected = api.answer(SET, invalid);
+		assert_eq!(rejected["error"]["kind"], "invalid_params", "{rejected}");
+	}
+	let unknown = api.answer(SET, json!({ "session": "missing", "path": "" }));
+	assert_eq!(unknown["error"]["kind"], "not_found");
+	let saved = api.call("ls", Value::Null);
+	assert_eq!(saved["sessions"][0]["start_folder"], "~");
+	assert_eq!(saved["sessions"][0]["shown"], true);
+	assert_eq!(saved["sessions"][1]["id"], target);
+	assert_eq!(saved["sessions"][1]["start_folder"], raw);
+
+	assert_eq!(
+		api.call(SET, json!({ "session": target, "path": "" })),
+		json!({ "session": target })
+	);
+	assert!(
+		api.call("ls", Value::Null)["sessions"][1]
+			.get("start_folder")
+			.is_none()
+	);
+	api.call(SET, json!({ "session": target, "path": "~" }));
+	api.call(SET, json!({ "session": target, "path": " \t " }));
+	let cleared = api.call("ls", Value::Null);
+	assert!(cleared["sessions"][1].get("start_folder").is_none());
+	assert_eq!(cleared["sessions"][0]["start_folder"], "~");
+}
+
+#[test]
 fn a_wire_client_over_the_websocket_is_a_window() {
 	let d = daemon("wire");
 	let _window = connect(&d.socket);

@@ -439,6 +439,157 @@ mod tests {
 		);
 	}
 
+	#[cfg(desktop)]
+	#[test]
+	fn plugin_session_tool_preserves_the_path_and_checks_permissions_and_host_state() {
+		use serde_json::{Value, json};
+
+		use crate::{
+			daemon::{
+				client::{self, Welcome},
+				identity::Identity,
+				wire::{Reply, Request, SESSION_START_FOLDER_LEVEL},
+			},
+			session::hosts::{self, HostState},
+		};
+
+		let entry = r#"
+			local tern = require("tern")
+			tern.command({
+				id = "session-folder", title = "Session folder",
+				run = function()
+					local ok, task = pcall(tern.tools.call, "session", tern.json.decode(ARGS))
+					if not ok then
+						RESULT = tern.json.encode({denied = true})
+					else
+						task:next(function(answer, err)
+							assert(answer and not err)
+							RESULT = tern.json.encode(answer)
+						end)
+					end
+				end,
+			})
+		"#;
+		let grants = ["tools", "tools.write"];
+		let (mut app, _dir) = window_with(entry, &grants, &grants);
+		let set = |app: &mut Tern, allow: bool| {
+			app.session.settings.plugin_grants.insert(
+				"helper/window".into(),
+				grants[..if allow { 2 } else { 1 }]
+					.iter()
+					.map(|s| (*s).into())
+					.collect(),
+			);
+		};
+		let globals = app.plugins.registry.plugins[0].vm.lua().globals();
+		let start = |app: &mut Tern, args: Value| {
+			globals.set("ARGS", args.to_string()).unwrap();
+			globals.set("RESULT", mlua::Value::Nil).unwrap();
+			assert!(run_action(app, "plugin.helper.session-folder"));
+			poll(app);
+		};
+		let call = |app: &mut Tern, args: Value| {
+			start(app, args);
+			result(app)
+		};
+		let pending = || globals.get::<mlua::Value>("RESULT").unwrap().is_nil();
+		let answer_host = |app: &mut Tern, client: &client::Client, requests: Vec<Request>| {
+			let (id, base) = requests
+				.into_iter()
+				.rev()
+				.find_map(|request| match request {
+					Request::SwapLayout { id, base, .. } => Some((id, base)),
+					_ => None,
+				})
+				.expect("folder edit sent a layout swap");
+			client::receive_reply(client, Reply::LayoutSwapped {
+				id,
+				swapped: true,
+				revision: base + 1,
+			});
+			app.session.poll();
+			crate::plugins::pending::poll(app);
+			poll(app);
+			result(app)
+		};
+		let welcome = |version| Welcome {
+			ids: 1 << 20,
+			layout: None,
+			identity: Identity::local(),
+			conn: 1,
+			build: None,
+			version,
+			plugins: None,
+			window: Some(String::new()),
+		};
+		let set_args = |path: &str| json!({"operation": "set_start_folder", "path": path});
+		let old = SESSION_START_FOLDER_LEVEL - 1;
+		let (local_client, local_requests) = client::recording(old, None);
+		app.session.attach(local_client.clone(), welcome(old));
+		assert_eq!(call(&mut app, set_args("unsupported"))["error"], true);
+		local_client.pretend_level(SESSION_START_FOLDER_LEVEL);
+		start(&mut app, set_args("local"));
+		assert!(pending());
+		let answered =
+			answer_host(&mut app, &local_client, std::mem::take(&mut *local_requests.lock()));
+		assert_eq!(answered["error"], false);
+		let local = app.session.space;
+		let (client, requests) = client::recording(SESSION_START_FOLDER_LEVEL, None);
+		let host = app
+			.session
+			.attach_client("test@folder.invalid", client.clone(), welcome(SESSION_START_FOLDER_LEVEL))
+			.unwrap();
+		assert_eq!(hosts::host_of(app.session.space), host);
+		let raw = r"  ..\my work\2026  ";
+		start(&mut app, set_args(raw));
+		assert!(pending());
+		let answered = answer_host(&mut app, &client, std::mem::take(&mut *requests.lock()));
+		assert_eq!(answered["error"], false);
+		let updated: Value = serde_json::from_str(answered["text"].as_str().unwrap()).unwrap();
+		let rows = updated["sessions"]["rows"].as_array().unwrap();
+		let remote = rows.iter().find(|row| row["current"] == true).unwrap();
+		assert_eq!(remote["start_folder"], raw);
+		assert_eq!(call(&mut app, json!({"operation": "set_start_folder"}))["error"], true);
+
+		set(&mut app, false);
+		for path in ["overwrite", ""] {
+			assert_eq!(call(&mut app, set_args(path))["denied"], true);
+		}
+		set(&mut app, true);
+		app.session.set_host_state(host, HostState::Stalled);
+		assert_eq!(call(&mut app, set_args("not connected"))["error"], true);
+		app.session.set_host_state(host, HostState::Connected);
+
+		let folders = |app: &mut Tern| {
+			let listed = call(app, json!({"operation": "list"}));
+			assert_eq!(listed["error"], false);
+			serde_json::from_str::<Value>(listed["text"].as_str().unwrap()).unwrap()
+		};
+		set(&mut app, false);
+		let listed = folders(&mut app);
+		let rows = listed["rows"].as_array().unwrap();
+		let remote = rows.iter().find(|row| row["current"] == true).unwrap();
+		assert_eq!(remote["host"], host);
+		assert_eq!(remote["start_folder"], raw);
+		let local = rows.iter().find(|row| row["id"] == local).unwrap();
+		assert_eq!(local["start_folder"], "local");
+
+		set(&mut app, true);
+		start(&mut app, set_args(""));
+		assert!(pending());
+		let answered = answer_host(&mut app, &client, std::mem::take(&mut *requests.lock()));
+		assert_eq!(answered["error"], false);
+		let listed = folders(&mut app);
+		let remote = listed["rows"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.find(|row| row["current"] == true)
+			.unwrap();
+		assert_eq!(remote["host"], host);
+		assert!(remote.get("start_folder").is_none());
+	}
+
 	#[test]
 	fn registered_actions_are_listed_and_run_by_label_from_a_window_command() {
 		let entry = r#"

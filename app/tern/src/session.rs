@@ -3719,6 +3719,50 @@ impl Session {
 		true
 	}
 
+	/// Automation waits for the daemon to accept the edit.
+	pub(crate) fn edit_session_start_folder(
+		&mut self,
+		id: u64,
+		path: &str,
+	) -> Result<FolderWrite, String> {
+		let host = hosts::host_of(id);
+		let local = hosts::on_this_machine(host);
+		let linked = self
+			.host(host)
+			.filter(|h| h.link.state == hosts::HostState::Connected);
+		let client = linked.and_then(|h| h.link.client());
+		#[cfg(native)]
+		let local_opening =
+			local && (self.restarting_daemon() || (client.is_none() && self.opening_daemon()));
+		#[cfg(not(native))]
+		let local_opening = false;
+		if linked.is_none() || local_opening || (client.is_none() && !local) {
+			return Err(stencil_i18n::tr!("cli.session_hosts.the_host_is_not_connected").into_owned());
+		}
+		let attached = client.is_some();
+		if client.is_some_and(|c| {
+			!c.swaps_layouts()
+				|| (local && c.level() < crate::daemon::wire::SESSION_START_FOLDER_LEVEL)
+		}) || !self.set_session_start_folder(id, path)
+		{
+			return Err(stencil_i18n::tr!("core.menus.session_start_folder_unsupported").into_owned());
+		}
+		if !attached {
+			return Ok(FolderWrite::kept());
+		}
+		if local {
+			self.publish();
+		}
+		let h = self
+			.host_mut(host)
+			.expect("the edited host remains registered");
+		let path = (!path.trim().is_empty()).then_some(path);
+		Ok(h
+			.ids
+			.sync
+			.watch_folder(host, h.link.incarnation, hosts::native(id), path))
+	}
+
 	/// The spaces in the vertical tab list's order: by host (in host
 	/// order), then in switcher order.
 	pub fn listed_spaces(&self) -> Vec<&Space> {
@@ -5151,6 +5195,10 @@ impl NotificationFilters {
 	}
 }
 
+pub(crate) fn start_folder_path_error() -> String {
+	stencil_i18n::tr!("cli.plugins_ops_places.set_start_folder_requires_a_string_path").into_owned()
+}
+
 mod arrangement;
 mod bundled;
 #[cfg(desktop)]
@@ -5194,6 +5242,7 @@ mod handoff;
 pub mod host_prefs;
 pub mod hosts;
 mod layout_sync;
+pub(crate) use layout_sync::FolderWrite;
 pub mod mark;
 pub mod notebook;
 pub mod park;

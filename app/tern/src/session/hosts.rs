@@ -1461,6 +1461,9 @@ impl Session {
 		#[cfg(desktop)]
 		self.resume_reconnecting_host(id, &link);
 		let host = self.host_mut(id).expect("the host remains registered");
+		if back || matches!(link, LinkState::Reconnecting { .. } | LinkState::Failed(_)) {
+			host.ids.sync.abandon_folder_writes();
+		}
 		if back {
 			host.link.incarnation += 1;
 		}

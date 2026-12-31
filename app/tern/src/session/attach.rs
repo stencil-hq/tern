@@ -3213,14 +3213,18 @@ impl Session {
 					self.attached.histories.push_back((id, instance, bytes));
 				},
 				Update::Layout { json, revision } => {
-					if let Ok(structure) =
-						serde_json::from_str::<Structure>(&json).inspect_err(|error| {
-							tracing::warn!(host, error = %error, "cannot decode daemon layout");
-						})
-						// Take a host's empty layout if another host still
-						// has a session the window can show.
-						&& (!structure.spaces.is_empty()
-							|| self.spaces.iter().any(|space| host_of(space.id) != host))
+					let Ok(structure) = serde_json::from_str::<Structure>(&json).inspect_err(|error| {
+						tracing::warn!(host, error = %error, "cannot decode daemon layout");
+					}) else {
+						if let Some(h) = self.host_mut(host) {
+							h.ids.sync.took(revision, json);
+						}
+						continue;
+					};
+					// Take a host's empty layout if another host still has a session
+					// to show.
+					if !structure.spaces.is_empty()
+						|| self.spaces.iter().any(|space| host_of(space.id) != host)
 					{
 						let reveal = structure.reveal;
 						self.note_changed_tabs(host, &structure);
@@ -3236,6 +3240,9 @@ impl Session {
 							},
 							None => structure,
 						};
+						if let Some(h) = self.host_mut(host) {
+							h.ids.sync.check_rebased_folders(&structure);
+						}
 						self.adopt(host, structure, Adopt::Update);
 						if let Some(pane) = reveal {
 							self.focus(tag(pane));
@@ -3257,6 +3264,7 @@ impl Session {
 							}
 						}
 					} else if let Some(h) = self.host_mut(host) {
+						h.ids.sync.check_rebased_folders(&structure);
 						// Keep the revision for the window's next edit.
 						h.ids.sync.took(revision, json);
 					}
@@ -3677,6 +3685,7 @@ impl Session {
 		};
 		let local = host == LOCAL;
 		h.link.lose(!local);
+		h.ids.sync.abandon_folder_writes();
 		#[cfg(native)]
 		if restarting {
 			h.link.state = hosts::HostState::Reconnecting { attempt: 1, error: String::new() };

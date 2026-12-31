@@ -1258,6 +1258,8 @@ export type BlockRead = { info: PaneInfo } & (
 export type ManagedSession = {
 	id: number, name: string, color: TabColor?, host: number, current: boolean, locked: boolean,
 	note: string?, tabs: number,
+	--- The saved Start folder expression, or nil when inherited from the host.
+	start_folder: string?,
 }
 --- Session ids, exact names, or "@current"; nil also means the current session.
 export type SessionSpec = number | string
@@ -1273,6 +1275,9 @@ declare extern type SessionsCx with
 	function switch(self, session: SessionSpec?): ()
 	--- Renames the specified session; blank names error.
 	function rename(self, session: SessionSpec?, name: string): ()
+	--- Sets the raw Start folder without switching sessions; blank paths clear it.
+	--- Resolves to true once the host accepts the change, or fails with an error.
+	function set_start_folder(self, session: SessionSpec?, path: string): Awaitable<boolean>
 	--- Ends the session's programs; the only remaining session stays open and empty.
 	--- Raw close ignores interactive confirmation and locks, like cx.layout:close.
 	function close(self, session: SessionSpec?): ()

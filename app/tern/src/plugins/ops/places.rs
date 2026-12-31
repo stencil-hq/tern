@@ -21,17 +21,21 @@ fn page(mut values: impl Iterator<Item = Value>, caps: &Caps) -> Value {
 }
 
 /// Session metadata independent of the visible tab, with native ids for direct
-/// tools.
-pub fn sessions(app: &Tern, caps: &Caps) -> Value {
+/// tools. The window overview only needs the session summary.
+pub fn sessions(app: &Tern, caps: &Caps, include_start_folder: bool) -> Value {
 	page(
 		app.session.spaces.iter().map(|space| {
-			json!({
+			let mut row = json!({
 				"id": space.id, "name": space.name,
 				"color": space.color.map(crate::session::TabColor::key),
 				"host": hosts::host_of(space.id),
 				"current": space.id == app.session.space, "locked": space.locked,
 				"note": space.note, "tabs": app.session.space_tabs(space.id).len(),
-			})
+			});
+			if include_start_folder && let Some(path) = &space.start_folder {
+				row["start_folder"] = json!(path);
+			}
+			row
 		}),
 		caps,
 	)
@@ -72,14 +76,32 @@ pub fn session(app: &mut Tern, args: &Value) -> Result<Value, String> {
 		.unwrap_or("list");
 	let caps = Caps::default();
 	if operation == "list" {
-		return Ok(sessions(app, &caps));
+		return Ok(sessions(app, &caps, true));
 	}
 	let id = change_session(app, args, None)?;
 	if operation == "create" {
-		Ok(json!({ "created": id, "sessions": sessions(app, &caps) }))
+		Ok(json!({ "created": id, "sessions": sessions(app, &caps, true) }))
 	} else {
-		Ok(json!({ "current_session": app.session.space, "sessions": sessions(app, &caps) }))
+		Ok(current_session(app))
 	}
+}
+
+/// The shared direct tool's result for a change that did not create a session.
+pub fn current_session(app: &Tern) -> Value {
+	json!({ "current_session": app.session.space, "sessions": sessions(app, &Caps::default(), true) })
+}
+
+/// Starts a direct session folder edit; the caller waits for the owning host.
+pub fn set_start_folder(
+	app: &mut Tern,
+	args: &Value,
+) -> Result<crate::session::FolderWrite, String> {
+	let id = resolve_session(app, args.get("session"))?;
+	let path = args
+		.get("path")
+		.and_then(Value::as_str)
+		.ok_or_else(crate::session::start_folder_path_error)?;
+	app.session.edit_session_start_folder(id, path)
 }
 
 /// Applies a shared lifecycle operation without constructing unused inspection

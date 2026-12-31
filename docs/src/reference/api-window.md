@@ -1215,6 +1215,14 @@ tern.tools.call("inspect", { object = "window" }):next(function(res, err, cx)
 end)
 ```
 
+The `session` tool's `list` operation shows the saved `start_folder` for
+the first 25 sessions. For the next page, call `inspect` with
+`object = "sessions"` and `from = 26`.
+Use `operation = "set_start_folder"` with `path` and an optional `session`
+(default current) to change it. Setting and clearing both require `tools.write`.
+The tool waits for host acceptance. Check the result's `error` flag before
+using the updated session list.
+
 ## Window cx
 
 Carly uses the same window methods and capabilities as a loaded window plugin:
@@ -1273,7 +1281,7 @@ running raises `cx is already in use`.
 | Member | Behavior | Raises |
 | --- | --- | --- |
 | `cx.session` | [Session cx](#session-cx) | |
-| `cx.sessions` | Session list/current/create/switch/rename/close/lock/unlock | Unknown session or blank name |
+| `cx.sessions` | Session list/current/create/switch/rename/close/lock/unlock/set_start_folder | Unknown session, blank name or missing or non-string path |
 | `cx.hosts` | Host list/current/add/switch/trust/disconnect/terminal | Unknown or disconnected host; fingerprint mismatch |
 | `cx.board` | [Board cx](#board-cx) (desktop) | Unknown/stale card or lane; invalid metadata; disk errors |
 | `cx.browser` | [Browser cx](#browser-cx) | |
@@ -2452,13 +2460,27 @@ local font = cx.settings:describe("terminal.font_size")
 ## Sessions and hosts cx
 
 `cx.sessions:list()` returns every named session (`id`, `name`, `host`,
-`current`, `locked`, `note`, tab count). `:current()` returns the shown one.
+`current`, `locked`, `note`, tab count and optional `start_folder`).
+`:current()` returns the shown one.
 `:create({name?, cwd?})` creates and shows a session on the current host,
 starting its first tab in `cwd`. `:switch(spec?)`, `:rename(spec, name)`,
 `:close(spec?)`, `:lock(spec?)` and `:unlock(spec?)` accept an exact name or id;
 nil and `"@current"` select the shown session. Blank names error.
 Close ends programs without interactive confirmation or lock guards; closing
 the final session leaves it open and empty.
+
+`cx.sessions:set_start_folder(spec, path)` takes the same target as `:rename`
+and a required string. It returns an `Awaitable<boolean>` that resolves to
+`true` when the host accepts the change, without switching sessions.
+An empty or whitespace-only string restores inheritance from **Global start
+folder**. `start_folder` is the original string or `nil` when inherited.
+The `cwd` passed to `:create` doesn't set it. If the connection drops or
+the request times out, check the saved value before retrying. In a Carly script:
+
+```lua
+local id = cx.sessions:current().id
+return await(cx.sessions:set_start_folder(id, "~/work/my api"))
+```
 
 `cx.hosts:list()` and `:current()` return machines with identity chains,
 connection state and detail, measured `rtt_ms` (null when unavailable), and

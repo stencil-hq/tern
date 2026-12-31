@@ -1694,8 +1694,8 @@ pub(super) const HELP: stencil_harness::Help = stencil_harness::Help {
 			"core.help.review",
 		),
 		(
-			"tern ls|inspect|new|split|run|move|pip|dock|rename|focus|close|kill|wait|keep-open|send|\
-			 capture|process|events|browser ...",
+			"tern ls|inspect|new|split|run|move|pip|dock|rename|focus|close|kill|wait|keep-open|\
+			 send|capture|process|events|browser ...",
 			"core.help.scripting",
 		),
 		(
@@ -2565,6 +2565,7 @@ impl Tern {
 				"color": x.color.map(TabColor::key),
 				"tabs": s.space_tabs(x.id).len(),
 				"current": x.id == s.space,
+				"start_folder": x.start_folder,
 			})).collect::<Vec<_>>(),
 			"find": find::state(self).map(|(query, hits, current, nudge)| {
 				json!({ "query": query, "hits": hits, "current": current, "nudge": nudge })
@@ -2801,6 +2802,72 @@ mod tests {
 		for line in extra {
 			assert!(parsed(line).is_err(), "{line} is a syntax error");
 		}
+	}
+
+	#[cfg(hosts)]
+	#[test]
+	fn start_folder_ctl_waits_for_the_daemon_and_reports_a_stale_write() {
+		use std::time::{Duration, Instant};
+
+		use scenario::World as _;
+
+		use crate::daemon::{client::with_test_window, script::Script};
+
+		let commands = Commands::world::<World>();
+		let parse = |line: &str| match scenario::parse_line::<World>(&commands, line) {
+			Ok(Some(scenario::Command::World(world))) => Ok(world),
+			other => Err(format!("{other:?}")),
+		};
+		let run = |app: &mut Tern, command: World| {
+			let deadline = Instant::now() + Duration::from_secs(5);
+			let Settle::Retry(ready) = command.run(app).expect("starts the control write") else {
+				panic!("the control command completed without waiting for the daemon");
+			};
+			while !ready(app) {
+				assert!(Instant::now() < deadline, "control retry did not settle");
+				app.poll();
+				std::thread::sleep(Duration::from_millis(1));
+			}
+			assert!(!matches!(command.run(app)?, Settle::Retry(_)));
+			Ok::<_, CommandError>(())
+		};
+		assert!(parse("session start-folder").is_err());
+		assert!(parse("session start-folder two words").is_err());
+
+		with_test_window(|socket, window, welcome| {
+			let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+			app.session.attach(window.clone(), welcome);
+			let target = app.session.space;
+			let before = app.state();
+			let check = |app: &mut Tern, expected: Option<&str>| {
+				let tree = Script::connect_in(socket, "").unwrap().tree();
+				let shown = tree.sessions.into_iter().find(|row| row.shown).unwrap();
+				assert_eq!(shown.id, target);
+				assert_eq!(shown.start_folder.as_deref(), expected);
+				let state = app.state();
+				assert_eq!(state["focused"]["id"], before["focused"]["id"]);
+				assert_eq!(state["focused"]["cwd"], before["focused"]["cwd"]);
+				let rows = state["sessions"].as_array().unwrap();
+				let current = rows.iter().find(|row| row["current"] == true).unwrap();
+				assert_eq!(current.get("start_folder"), Some(&json!(expected)));
+				shown.name
+			};
+
+			let set = parse(r#"session start-folder "  C:\\work files\\next  ""#).unwrap();
+			run(&mut app, set).unwrap();
+			let old = Some(r"  C:\work files\next  ");
+			check(&mut app, old);
+
+			// The window still has the old revision when it starts the write.
+			let mut script = Script::connect_in(socket, "").unwrap();
+			script.rename_session(target, "Renamed elsewhere").unwrap();
+			let stale = run(&mut app, parse("session start-folder ~/other").unwrap());
+			assert!(matches!(stale, Err(CommandError::Failed(_))));
+			assert_eq!(check(&mut app, old), "Renamed elsewhere");
+
+			run(&mut app, parse(r#"session start-folder """#).unwrap()).unwrap();
+			check(&mut app, None);
+		});
 	}
 
 	#[test]

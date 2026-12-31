@@ -12,7 +12,7 @@
 //!
 //! | method | params | result |
 //! |---|---|---|
-//! | `ls` | | the sessions, tabs and blocks |
+//! | `ls` | | the sessions, tabs and blocks; sessions include `start_folder` when set |
 //! | `inspect` | | that, every pane and every client |
 //! | `new_session` | `name`, launch | `{session, tab, block}` |
 //! | `new_tab` | `session`?, launch | `{session, tab, block}` |
@@ -20,6 +20,7 @@
 //! | `run` | `block`, `command` | `{block}` |
 //! | `move` | `block`, `to` (`below`/`above`/`left-of`/`right-of` with `target`, `tab` with `tab`, `new-tab`, `window` with `window` and optional `whole_tab`) | `{block}` |
 //! | `rename` | `session` or `block` (its tab), `name` (a tab: `null` for its block's label) | `{session}` or `{block}` |
+//! | `set_session_start_folder` | `session`, `path` (string; blank clears) | `{session}` |
 //! | `pip` | `block`, `over`? (its owner), `corner`? (`tl`/`tr`/`bl`/`br`) | `{block}` |
 //! | `dock` | `block`, `side`? (`left`/`right`/`up`/`down`) | `{block}` |
 //! | `focus`, `close` | `block` | `{block}` |
@@ -35,6 +36,10 @@
 //!
 //! A launch is `command`? (a shell command line), `cwd`?, `keep_open`? and
 //! `end_on_success`? (its program exiting with status 0 ends its session).
+//! A session's `start_folder` is its saved path expression, not a block's
+//! `cwd` or the host's default. The setter stores nonblank paths as supplied.
+//! For the setter, a numeric `session` selects only by ID; a string uses
+//! the usual session lookup (ID as text or name).
 //! `wait` answers on a connection of its own, so requests after it are not
 //! held up; `events` replaces the connection's earlier subscription. Socket
 //! reads, writes and event delivery share the user I/O runtime; synchronous
@@ -327,6 +332,16 @@ struct RenameParams {
 	name:    Option<String>,
 }
 
+/// `set_session_start_folder`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetSessionStartFolderParams {
+	/// The session.
+	session: Name,
+	/// The raw Start folder expression; blank restores inheritance.
+	path:    String,
+}
+
 /// `kill_session`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -550,6 +565,15 @@ fn run(script: &mut Script, method: &str, raw: Value, writer: &Arc<Writer>) -> R
 				},
 				_ => Err(Fail::Params(String::from("rename takes a `session` or a `block`"))),
 			}
+		},
+		"set_session_start_folder" => {
+			let p: SetSessionStartFolderParams = params(raw)?;
+			let session = match p.session {
+				Name::Id(id) => id,
+				Name::Text(name) => script.session(&name)?,
+			};
+			script.set_session_start_folder(session, &p.path)?;
+			Ok(json!({ "session": session }))
 		},
 		"pip" => {
 			let p: PipParams = params(raw)?;

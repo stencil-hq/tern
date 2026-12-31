@@ -93,7 +93,7 @@ The available tool names are:
 | `configure` | Applies a validated settings patch through the normal save path. |
 | `actions` | Discovers built-in and plugin actions, or runs an action by id or exact label. |
 | `processes` | Lists this machine's sampled processes or signals a positive PID. |
-| `session` | Lists, switches, creates, renames or closes sessions. |
+| `session` | Lists, switches, creates, renames or closes sessions. Use `operation: "set_start_folder"` to [set or clear a session's Start folder](sessions.md#session-start-folder). |
 | `arrange` | Renames, recolors, reorders and regroups tabs and blocks. |
 | `read_block` | Reads a block's visible contents, including unsaved file text and native block data. |
 | `send_input` | Sends keys, text and optionally Enter to a terminal, optionally waiting for output. |

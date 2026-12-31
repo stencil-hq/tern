@@ -11,6 +11,7 @@ up a workspace or give an agent block a predictable command in a script.
 | `session new [<name>]` | Creates a session, switches to it and opens its first tab. |
 | `session switch <name>` | Switches to the first session matching the name, ignoring ASCII letter case. |
 | `session rename <name>` | Renames the current session. |
+| `session start-folder <path>` | Sets the current session's [start folder](#session-start-folder). Pass `""` to clear it. |
 | `session close` | Requests closure of the current session and its tabs' programs. |
 | `session lock` | Toggles the current session's lock. |
 | `session end-on-success` | Makes the focused block end its session once its program exits with status 0, as `tern new … --end-on-success` starts one. |
@@ -36,16 +37,49 @@ blocks, showing a toast rather than failing the script. Toggle the lock
 again to unlock it. Confirmation and unsaved-data questions can leave the
 session open; a successful command reply does not mean it was closed.
 
-`session close` and `sessions` settle for 450 ms without waiting for an
-answer to a question or a palette choice. The other commands wait in real
-time until visible program panes are at a prompt or have ended, then settle
-for 450 ms. The normal 20-second timeout applies; a busy session can make
-switching to it time out.
+`session close` and `sessions` settle for 450 ms without waiting for a
+prompt, confirmation or palette choice. `session start-folder` waits for
+the host to accept the change. The other commands wait until visible
+program panes reach a prompt or end, then settle for 450 ms. Switching to
+a busy session can hit the normal 20-second timeout.
 
-In `tern ctl state`, `sessions` lists each session's `name`, tab count and
-`current` flag. `tabs`, `panes` and `focused` show the resulting workspace.
+In `tern ctl state`, `sessions` lists each session's `name`, tab count,
+`current` flag and `start_folder` (`null` when inherited). `tabs`, `panes`
+and `focused` show the resulting workspace.
 The lock is not exposed in state. `palette` holds the switcher's query and
 `palette_scope` identifies its scope.
+
+### Session start folder
+
+`tern ctl` sets the [start folder](../guide/tabs-panes-sessions.md#session-start-folder)
+of the current session. Switch first to change another session. Running
+programs keep their working directories.
+
+```sh
+tern ctl 'session switch api'
+tern ctl 'session start-folder "~/work/my api"'
+tern ls --json
+tern ctl 'session start-folder ""'
+```
+
+Keep the inner quotes so the script receives one argument, even when it's
+empty. If the connection drops or the command times out, check the saved
+value before retrying.
+
+The WebSocket `/api` method `set_session_start_folder` takes `session` and
+`path`. Use a numeric ID to target a specific session without switching.
+A missing ID returns `not_found`, even if a session has that number as its
+name. You can also pass a name as a string. The reply includes `result.session`:
+
+```json
+{"id":1,"method":"set_session_start_folder","params":{"session":"api","path":"~/work/my api"}}
+```
+
+`tern ls --json` and `tern inspect --json` include `start_folder` only for
+sessions with an override. It is the path as entered, not the current
+directory. The session's computer resolves it at launch.
+An empty or whitespace-only string clears it and restores inheritance from
+**Global start folder**. Omitting the path is an error.
 
 ## Closing policy
 

@@ -67,7 +67,7 @@ fn session_row(app: &Tern, id: u64) -> Value {
 	let space = app.session.space_of(id).expect("resolved session");
 	json!({ "id": lua_id(space.id), "name": space.name, "color": space.color.map(crate::session::TabColor::key),
 		"host": hosts::host_of(space.id), "current": space.id == app.session.space,
-		"locked": space.locked, "note": space.note, "tabs": app.session.space_tabs(space.id).len() })
+		"start_folder": space.start_folder, "locked": space.locked, "note": space.note, "tabs": app.session.space_tabs(space.id).len() })
 }
 
 impl UserData for SessionsCx<'_> {
@@ -120,6 +120,31 @@ impl UserData for SessionsCx<'_> {
 			let mut app = borrow(&cx.app)?;
 			change_session(&mut app, &args, None).map_err(mlua::Error::runtime)?;
 			Ok(())
+		});
+		methods.add_method("set_start_folder", |lua, cx, (spec, path): (LuaValue, LuaValue)| {
+			let spec = session_spec(spec)?;
+			let LuaValue::String(path) = path else {
+				return Err(mlua::Error::runtime(crate::session::start_folder_path_error()));
+			};
+			let path = path
+				.to_str()
+				.map_err(|_| mlua::Error::runtime(crate::session::start_folder_path_error()))?;
+			let mut app = borrow(&cx.app)?;
+			let id = resolve_session(&app, spec.as_ref()).map_err(mlua::Error::runtime)?;
+			let mut write = app.session.edit_session_start_folder(id, &path);
+			let deadline = write.as_ref().ok().map(|write| write.deadline());
+			crate::plugins::pending::hold(
+				lua,
+				&mut app,
+				"set_start_folder",
+				deadline,
+				move |app, now| match &mut write {
+					Ok(write) => write
+						.result(&app.session, now)
+						.map(|result| result.map(|()| Value::Bool(true))),
+					Err(error) => Some(Err(std::mem::take(error))),
+				},
+			)
 		});
 		for (operation, locked) in [("lock", true), ("unlock", false)] {
 			methods.add_method(operation, move |_, cx, spec: LuaValue| {
@@ -319,17 +344,16 @@ fn wait_connected(lua: &mlua::Lua, app: &mut Tern, id: HostId) -> mlua::Result<m
 #[cfg(all(test, hosts))]
 mod tests {
 	use mlua::Lua;
-	use tern_plugins::clock::Clock;
+	use tern_plugins::{
+		clock::Clock,
+		vm::{Awaitable, Context, Owner, Profile, Setup, Vm},
+	};
 
 	use super::*;
 	use crate::{
-		plugins::{
-			cx::{self, Caller},
-			ops::places::{session, sessions},
-		},
+		plugins::cx::{self, Caller},
 		session::Session,
 		settings::Settings,
-		view::read::Caps,
 	};
 
 	fn run(app: &mut Tern, caller: &Caller, code: &str) -> mlua::Result<()> {
@@ -369,11 +393,72 @@ mod tests {
 			",
 			)
 			.expect("session lifecycle");
-			assert_eq!(
-				session(&mut app, &json!({"operation":"list"})).expect("direct list"),
-				sessions(&app, &Caps::default())
-			);
 		}
+	}
+
+	#[test]
+	fn lua_start_folder_is_strict_and_uses_the_existing_session_selector() {
+		let (vm, _dir) = test_vm();
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let caller = Caller::Plugin(String::from("test"));
+		let writes = cx::scoped(vm.lua(), &mut app, &caller, |cx| {
+			vm.lua().globals().set("cx", cx)?;
+			vm.lua().load(r"
+				local writes = {}
+				local sessions = cx.sessions
+				local first = sessions:create({name='Twin', cwd='/tmp'})
+				assert(first.start_folder == nil)
+				writes[1] = sessions:set_start_folder(nil, '~')
+				assert(sessions:current().start_folder == '~')
+
+				local second = sessions:create({name='Twin'})
+				local number = string.format('%.0f', first.id)
+				local numeric_name = sessions:create({name=number})
+				writes[2] = sessions:set_start_folder(nil, 'keep')
+				local pane = cx.session:pane('@focused')
+				local function folder(id)
+					for _, row in sessions:list() do
+						if row.id == id then return row.start_folder end
+					end
+					error('missing session')
+				end
+
+				local raw = [=[  ~\work files\next  ]=]
+				writes[3] = sessions:set_start_folder(second.id, raw)
+				assert(not pcall(function() sessions:set_start_folder(second.id) end))
+				assert(not pcall(function() sessions:set_start_folder(second.id, nil) end))
+				assert(not pcall(function() sessions:set_start_folder(second.id, 42) end))
+				assert(not pcall(function() sessions:set_start_folder(second.id, string.char(255)) end))
+				assert(not pcall(function() sessions:set_start_folder('missing session', '') end))
+				assert(folder(second.id) == raw and folder(first.id) == '~')
+				assert(sessions:current().id == numeric_name.id and sessions:current().start_folder == 'keep')
+				assert(cx.session:pane('@focused').pane == pane.pane and cx.session:pane('@focused').cwd == pane.cwd)
+
+				writes[4] = sessions:set_start_folder(number, 'by id')
+				assert(folder(first.id) == 'by id' and folder(numeric_name.id) == 'keep')
+				writes[5] = sessions:set_start_folder(second.id, '')
+				assert(folder(second.id) == nil and folder(first.id) == 'by id')
+				return writes
+			").eval::<Table>()
+		})
+		.expect("Luau session Start folder contract");
+		for index in 1..=5 {
+			let write = writes.get::<mlua::AnyUserData>(index).expect("awaitable");
+			let id = write.borrow::<Awaitable>().expect("awaitable").id;
+			assert!(matches!(vm.outcome(id), Some(Ok(LuaValue::Boolean(true)))));
+		}
+
+		let host = app.session.stage_host("tester@places").expect("host");
+		app.session.new_space_on(host, Some(String::from("Remote")));
+		let write = cx::scoped(vm.lua(), &mut app, &caller, |cx| {
+			vm.lua().globals().set("cx", cx)?;
+			vm.lua()
+				.load("return cx.sessions:set_start_folder('Remote', 'rejected')")
+				.eval::<mlua::AnyUserData>()
+		})
+		.expect("disconnected host produces an awaitable");
+		let id = write.borrow::<Awaitable>().expect("awaitable").id;
+		assert!(matches!(vm.outcome(id), Some(Err(_))));
 	}
 
 	#[test]
@@ -408,16 +493,15 @@ mod tests {
 		.expect("remote membership");
 	}
 
-	#[test]
-	fn places_host_awaitable_waits_for_connection_or_failure() {
-		use tern_plugins::vm::{Awaitable, Context, Owner, Profile, Setup, Vm};
+	struct Dir(PathBuf);
 
-		struct Dir(PathBuf);
-		impl Drop for Dir {
-			fn drop(&mut self) {
-				let _ = std::fs::remove_dir_all(&self.0);
-			}
+	impl Drop for Dir {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
 		}
+	}
+
+	fn test_vm() -> (Vm, Dir) {
 		let unique = std::time::SystemTime::now()
 			.duration_since(std::time::UNIX_EPOCH)
 			.expect("clock")
@@ -439,6 +523,12 @@ mod tests {
 			profile: Profile::Plugin,
 		})
 		.expect("VM");
+		(vm, dir)
+	}
+
+	#[test]
+	fn places_host_awaitable_waits_for_connection_or_failure() {
+		let (vm, _dir) = test_vm();
 		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
 		let host = app.session.stage_host("tester@places").expect("host");
 		let data = wait_connected(vm.lua(), &mut app, host).expect("wait");

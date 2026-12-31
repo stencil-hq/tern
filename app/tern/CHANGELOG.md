@@ -24,6 +24,7 @@ versions (`src/changelog.rs`).
 - **Images in notes**: paste a screenshot into a note on any host; on this computer, drop image files on a note or pick them with `/` › Image, in Markdown files too
 - **Pane and tab IDs**: paste one into ⌘K, ⌘-click one in terminal output, or open a `tern://pane/ID` or `tern://tab/ID` link to go there; Copy tab ID is in a tab's menu and the palette
 - **Session start folder**: give a session its own folder instead of the computer's Start folder, which is now called Global start folder
+- Read session start folders with `tern ls --json`, or set and clear them with `tern ctl`, Luau plugins, the WebSocket API or Carly’s session tool.
 - **Files on the right**: keep the Files pane at the window's right edge, opposite side tabs (Settings › Files & Editor › Files pane › Side of the window)
 - **Exclude files**: hide files and folders by name or glob in the Files pane, even while hidden files show (Settings › Files & Editor)
 - **Default Files block view**: start new Files blocks in Grid, List, Columns or Gallery (Settings › Files & Editor)

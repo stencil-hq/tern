@@ -231,6 +231,8 @@ If the path isn't a directory at launch, Tern warns you and uses your
 home folder without changing the saved path.
 
 Renaming or restarting a session keeps its folder. Existing tabs stay where they are.
+You can also [set the folder from a script](../scripts/sessions.md#session-start-folder).
+`tern new session --cwd` only sets the first tab's directory.
 
 ## The session daemon
 

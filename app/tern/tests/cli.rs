@@ -441,6 +441,33 @@ fn commands_edit_the_structure_every_window_follows_and_drive_blocks() {
 	assert_eq!(blocks_of(&here), [json!(shell)], "{here:#}");
 }
 
+#[test]
+fn ls_and_inspect_report_saved_session_start_folders() {
+	let d = daemon("start-folder");
+	let (window, welcome) = connect(&d.socket);
+	let (shown, target) = (welcome.ids, welcome.ids + 1);
+	let raw = r" ~/files with spaces\checkout ";
+	window.publish(
+		json!({
+			"spaces": [
+				{"id": shown, "name": "work"},
+				{"id": target, "name": "background", "start_folder": raw},
+			],
+			"space": shown,
+		})
+		.to_string(),
+	);
+	window.inspect().expect("the structure is in");
+
+	for command in ["ls", "inspect"] {
+		let tree = json_of(&d.socket, &[command, "--json"]);
+		assert_eq!(tree["sessions"][0]["id"], shown);
+		assert!(tree["sessions"][0].get("start_folder").is_none());
+		assert_eq!(tree["sessions"][1]["id"], target);
+		assert_eq!(tree["sessions"][1]["start_folder"], raw);
+	}
+}
+
 /// A script connected to the daemon on `socket` for the first window,
 /// having loaded what runs there.
 fn script(socket: &Path) -> Script {
