@@ -124,9 +124,11 @@ pub fn pop(app: &mut Tern, pane: u64, levels: usize) {
 
 /// The levels above where the focused pane is (the one the phone shows).
 pub fn here(app: &Tern) -> Vec<Crumb> {
-	app.session
-		.focus_id()
-		.map_or_else(Vec::new, |id| crumbs(app, id))
+	match app.session.focus_id() {
+		Some(id) => crumbs(app, id),
+		None if super::files::phone::is_open(app) => super::files::phone::phone_crumbs(app, 0),
+		None => Vec::new(),
+	}
 }
 
 /// Mounts the edge pop's chip into the window card `win` (under the
@@ -163,14 +165,20 @@ pub fn back(app: &mut Tern) -> bool {
 /// The focused pane goes up `levels`, the parent arriving; false at its
 /// root.
 fn go(app: &mut Tern, levels: usize) -> bool {
-	let Some(id) = app.session.focus_id() else {
-		return false;
-	};
-	if crumbs(app, id).is_empty() {
-		return false;
+	match app.session.focus_id() {
+		Some(id) => {
+			if crumbs(app, id).is_empty() {
+				return false;
+			}
+			cancel(app);
+			pop(app, id, levels);
+		},
+		None if super::files::phone::is_open(app) => {
+			cancel(app);
+			super::files::phone::phone_pop(app, 0, levels);
+		},
+		None => return false,
 	}
-	cancel(app);
-	pop(app, id, levels);
 	app.ui.add_class(app.regions.panel, "ph-pop-in");
 	true
 }

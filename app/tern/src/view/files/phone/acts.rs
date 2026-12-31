@@ -476,7 +476,7 @@ pub fn open_file(app: &mut Tern, rel: &[u8]) {
 /// The covered pane when it is a terminal block.
 fn terminal(app: &Tern) -> Option<u64> {
 	app.session
-		.pane(app.tree.phone.pane)
+		.pane(app.tree.phone.pane?)
 		.filter(|p| p.term.is_some() && p.file().is_none())
 		.map(|p| p.id)
 }
@@ -485,7 +485,9 @@ fn terminal(app: &Tern) -> Option<u64> {
 /// directory) and goes back to it; `button`: a success tick (a full swipe
 /// had its impact).
 pub fn insert(app: &mut Tern, rels: &[Vec<u8>], button: bool) {
-	let pane = app.tree.phone.pane;
+	let Some(pane) = app.tree.phone.pane else {
+		return;
+	};
 	let paths: Vec<PathBuf> = rels
 		.iter()
 		.filter_map(|r| super::abs(app, r).map(|(_, p)| p))

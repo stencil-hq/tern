@@ -390,6 +390,8 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
+- Android had no way to add plugins: Settings › Plugins › Install… now takes a plugin's ZIP or `.tar.gz`, and Open plugins folder opens it in Files
+- Android's Themes and Syntaxes folders could not be reached; they are now beside Fonts, over USB or with `adb push`
 - Scrolling an agent chat, or dragging a plugin's page on a phone while typing in it, put the keyboard away; in plugin pages, a tap off the field still does
 - On iPhone and iPad, tapping a text field could show no keyboard in a browser block, and the first tap in a field didn't move the cursor to where you tapped
 - Sessions in the phone drawer keep their order when you open a tab, and reopening Tern returns to the session you left even after the computer's Tern restarted or ran `tern focus`

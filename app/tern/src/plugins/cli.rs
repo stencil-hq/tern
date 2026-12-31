@@ -13,13 +13,15 @@
 //! names, so it never sees that one.
 
 use std::{
+	fmt::Display,
 	fs, io,
-	path::{Path, PathBuf},
+	path::{Component, Path, PathBuf},
 	process::{Command, Output, Stdio},
 	time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+use stencil_archive::{Archive, EntryKind, Format, Limits};
 use tern_plugins::{
 	catalog::{Catalog, Entry, Status},
 	manifest::{self, Manifest},
@@ -29,6 +31,20 @@ use crate::{daemon::script::Script, settings::Settings};
 
 /// The file in a copy installed from git that holds its [`Origin`].
 const ORIGIN: &str = ".tern-origin.json";
+
+/// Bounds on an archive [`install_archive`] unpacks: a phone holds it and one
+/// file at a time in memory.
+const ARCHIVE_LIMITS: Limits = Limits {
+	max_entries: 10_000,
+	max_entry_size: 64 << 20,
+	max_total_size: 256 << 20,
+	..Limits::DEFAULT
+};
+
+/// Maximum size in bytes of an archive read by the Android document picker
+/// before [`install_archive`] inspects it.
+#[cfg(any(target_os = "android", test))]
+pub const MAX_ARCHIVE_BYTES: u64 = ARCHIVE_LIMITS.max_entry_size;
 
 /// A package `install` or `link` put in place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -267,6 +283,81 @@ pub fn install(source: &str, force: bool) -> io::Result<Added> {
 	Ok(added)
 }
 
+/// Installs the package in the archive `bytes`, a file named `name`, as
+/// `<plugins>/<id>`, replacing an installed copy of the same id.
+///
+/// For Android, where the plugins directory is private to the app and the
+/// document picker answers with contents. The package is the folder holding
+/// the `plugin.toml` nearest the archive's top, so an archive of the package,
+/// of its folder, or GitHub's of its repository all work.
+///
+/// # Errors
+/// When `bytes` is not an archive [`Format`] reads or exceeds
+/// [`ARCHIVE_LIMITS`], holds no valid package or several side by side, a file
+/// in it would land outside the package, `<plugins>/<id>` is occupied by
+/// something other than an installed copy of that id, or writing fails.
+pub fn install_archive(name: &str, bytes: &[u8]) -> io::Result<Added> {
+	let plugins = plugins_dir()?;
+	fs::create_dir_all(&plugins)?;
+	let unpacked = Scratch(sibling(&plugins, "archive", "unpack"));
+	unpack(name, bytes, &unpacked.0)?;
+	let package = manifest::package(&unpacked.0).map_err(|why| not_a_plugin(name, why))?;
+	package
+		.manifest
+		.check_version(crate::release())
+		.map_err(io::Error::other)?;
+	place(&plugins, &unpacked.0, package.manifest, name, None, true)
+}
+
+/// Writes the files of the package in archive `bytes` ([`install_archive`])
+/// to new directory `to`, which stays empty when it holds none. Links are
+/// left out.
+fn unpack(name: &str, bytes: &[u8], to: &Path) -> io::Result<()> {
+	let invalid = |why: stencil_archive::Error| not_a_plugin(name, why);
+	let format = Format::detect(name, bytes)
+		.ok_or_else(|| invalid(stencil_archive::Error::Unsupported(name.to_owned())))?;
+	let archive = Archive::open(bytes, format, ARCHIVE_LIMITS).map_err(invalid)?;
+	fs::create_dir(to)?;
+	let files = || {
+		archive
+			.entries()
+			.iter()
+			.filter(|entry| entry.kind == EntryKind::File)
+	};
+	let depth = |dir: &str| dir.matches('/').count();
+	let roots = || {
+		files()
+			.filter_map(|entry| entry.path.strip_suffix("plugin.toml"))
+			.filter(|dir| dir.is_empty() || dir.ends_with('/'))
+	};
+	let Some(root) = roots().min_by_key(|dir| depth(dir)) else {
+		return Ok(());
+	};
+	if roots().any(|dir| dir != root && depth(dir) == depth(root)) {
+		return Err(not_a_plugin(name, stencil_i18n::tr!("cli.plugins_cli.archive_holds_several")));
+	}
+	for entry in files() {
+		let Some(path) = entry.path.strip_prefix(root) else {
+			continue;
+		};
+		if path.is_empty()
+			|| path.contains('\\')
+			|| !Path::new(path)
+				.components()
+				.all(|part| matches!(part, Component::Normal(_)))
+		{
+			return Err(invalid(stencil_archive::Error::Malformed(entry.path.clone())));
+		}
+		let data = archive.read_entry(entry, ARCHIVE_LIMITS).map_err(invalid)?;
+		let file = to.join(path);
+		if let Some(dir) = file.parent() {
+			fs::create_dir_all(dir)?;
+		}
+		fs::write(file, data)?;
+	}
+	Ok(())
+}
+
 /// Installs the package in directory `from` as `<plugins>/<id>`, with
 /// `origin` recorded in the copy ([`install`]).
 fn put(
@@ -276,7 +367,19 @@ fn put(
 	force: bool,
 	release: Option<&str>,
 ) -> io::Result<Added> {
-	let manifest = validate(from, release)?;
+	let label = from.display().to_string();
+	place(plugins, from, validate(from, release)?, &label, origin, force)
+}
+
+/// [`put`] for a package whose `manifest` was read already.
+fn place(
+	plugins: &Path,
+	from: &Path,
+	manifest: Manifest,
+	source_label: &str,
+	origin: Option<&Origin>,
+	force: bool,
+) -> io::Result<Added> {
 	let id = manifest.id.clone();
 	let dest = plugins.join(&id);
 	let found = manifest::load(plugins)
@@ -299,7 +402,31 @@ fn put(
 			),
 		));
 	}
-	if !force && (found.is_some() || fs::symlink_metadata(&dest).is_ok()) {
+	let dest_exists = fs::symlink_metadata(&dest).is_ok();
+	let dest_is_found = found.as_deref().is_some_and(|dir| same_entry(dir, &dest));
+	if dest_exists && !dest_is_found {
+		return Err(io::Error::new(
+			io::ErrorKind::AlreadyExists,
+			stencil_i18n::tr!(
+				"cli.plugins_cli.path_not_plugin",
+				at = stencil_i18n::Arg::display(&dest.display()),
+				id = stencil_i18n::Arg::display(&id),
+			),
+		));
+	}
+	if let Some(dir) = found.as_deref()
+		&& is_symlink(dir)
+	{
+		return Err(io::Error::new(
+			io::ErrorKind::AlreadyExists,
+			stencil_i18n::tr!(
+				"cli.plugins_cli.path_not_plugin",
+				at = stencil_i18n::Arg::display(&dir.display()),
+				id = stencil_i18n::Arg::display(&id),
+			),
+		));
+	}
+	if !force && found.is_some() {
 		return Err(io::Error::new(
 			io::ErrorKind::AlreadyExists,
 			stencil_i18n::tr!(
@@ -313,21 +440,51 @@ fn put(
 	let staging = Scratch(sibling(plugins, &id, "new"));
 	remove_any(&staging.0).or_else(absent)?;
 	copy(from, &staging.0)?;
+	// Validate the staged copy after `copy` strips `.git` and
+	// `.tern-origin.json` so a manifest referencing excluded files cannot
+	// replace a working plugin.
+	let staged = manifest::package(&staging.0).map_err(|why| not_a_plugin(source_label, why))?;
+	if staged.manifest.id != id {
+		return Err(not_a_plugin(
+			source_label,
+			format!("staged id `{}` differs from `{id}`", staged.manifest.id),
+		));
+	}
 	if let Some(origin) = origin {
 		let text = serde_json::to_vec_pretty(origin).map_err(io::Error::other)?;
 		fs::write(staging.0.join(ORIGIN), text)?;
 	}
 	replace(&staging.0, &dest)?;
-	if let Some(old) = found.filter(|dir| *dir != dest) {
+	if let Some(old) = found.filter(|dir| !same_entry(dir, &dest)) {
 		remove_any(&old)?;
 	}
 	Ok(Added {
 		id,
-		version: manifest.version,
+		version: staged.manifest.version,
 		dir: dest,
 		commit: origin.map(|o| o.commit.clone()),
 		warning: None,
 	})
+}
+
+/// Whether `path` itself is a symbolic link.
+fn is_symlink(path: &Path) -> bool {
+	fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Whether `a` and `b` name the same non-symlink directory entry, including two
+/// case spellings of one folder on a case-insensitive filesystem.
+fn same_entry(a: &Path, b: &Path) -> bool {
+	if is_symlink(a) || is_symlink(b) {
+		return false;
+	}
+	if a == b {
+		return true;
+	}
+	dunce::canonicalize(a)
+		.ok()
+		.zip(dunce::canonicalize(b).ok())
+		.is_some_and(|(a, b)| a == b)
 }
 
 /// Removes installed package `id` (a directory in the plugins directory).
@@ -756,19 +913,23 @@ fn local_dir(path: &str) -> io::Result<PathBuf> {
 
 /// The manifest of the package in `dir`, whose entries and styles exist.
 fn validate(dir: &Path, release: Option<&str>) -> io::Result<Manifest> {
-	let invalid = |why: String| {
-		io::Error::new(
-			io::ErrorKind::InvalidData,
-			stencil_i18n::tr!(
-				"cli.plugins_cli.is_not_a_plugin",
-				value_1 = stencil_i18n::Arg::display(&(dir.display())),
-				why = stencil_i18n::Arg::display(&why),
-			),
-		)
-	};
-	let manifest = manifest::package(dir).map_err(invalid)?.manifest;
+	let manifest = manifest::package(dir)
+		.map_err(|why| not_a_plugin(dir.display(), why))?
+		.manifest;
 	manifest.check_version(release).map_err(io::Error::other)?;
 	Ok(manifest)
+}
+
+/// `what` (a directory or an archive) holds no valid package, for `why`.
+fn not_a_plugin(what: impl Display, why: impl Display) -> io::Error {
+	io::Error::new(
+		io::ErrorKind::InvalidData,
+		stencil_i18n::tr!(
+			"cli.plugins_cli.is_not_a_plugin",
+			value_1 = stencil_i18n::Arg::display(&what),
+			why = stencil_i18n::Arg::display(&why),
+		),
+	)
 }
 
 /// Fails for an id that could name something outside the plugins
@@ -1022,6 +1183,219 @@ mod tests {
 		assert_eq!(added.commit, None);
 		assert!(!added.dir.join(ORIGIN).exists());
 		assert_eq!(loaded(&plugins), ["x"]);
+	}
+
+	/// A `.tar.gz` of `files` (path, contents).
+	fn tar_gz(files: &[(&str, &str)]) -> Vec<u8> {
+		let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+		let mut tar = tar::Builder::new(gz);
+		for (path, text) in files {
+			let mut header = tar::Header::new_gnu();
+			// Raw: `set_path` refuses the `..` a hostile archive holds.
+			header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+			header.set_size(text.len() as u64);
+			header.set_mode(0o644);
+			header.set_cksum();
+			tar.append(&header, text.as_bytes()).unwrap();
+		}
+		tar.into_inner().unwrap().finish().unwrap()
+	}
+
+	/// A `.zip` of `files` (path, contents).
+	fn zip(files: &[(&str, &str)]) -> Vec<u8> {
+		files
+			.iter()
+			.fold(stencil_archive::zip::Builder::new(), |zip, (path, text)| {
+				zip.deflated(path, text.as_bytes())
+			})
+			.finish(b"")
+	}
+
+	/// A window plugin's manifest.
+	fn window_manifest(id: &str, version: &str) -> String {
+		format!(
+			"schema = 1\nid = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\nwindow = \
+			 \"src/window.luau\"\n"
+		)
+	}
+
+	/// A plugins directory for this thread, not made yet, and what holds it.
+	fn archive_dir() -> (tempfile::TempDir, PathBuf) {
+		let tmp = tempfile::tempdir().unwrap();
+		let plugins = tmp.path().join("plugins");
+		crate::plugins::use_dir_here(plugins.clone());
+		(tmp, plugins)
+	}
+
+	#[test]
+	fn an_archive_installs_the_package_nearest_its_top() {
+		let (_tmp, plugins) = archive_dir();
+		let one = window_manifest("x", "1");
+		let nested = window_manifest("fixture", "1");
+		let files = [
+			("x-main/tests/fixture/plugin.toml", nested.as_str()),
+			("x-main/plugin.toml", &one),
+			("x-main/src/window.luau", "-- one"),
+			("x-main/src/old.luau", ""),
+			("README.md", "beside the package"),
+		];
+		let added = install_archive("x-main.tar.gz", &tar_gz(&files)).unwrap();
+		assert_eq!((added.id.as_str(), added.version.as_str()), ("x", "1"));
+		assert_eq!(added.dir, plugins.join("x"));
+		assert_eq!(fs::read_to_string(added.dir.join("src/window.luau")).unwrap(), "-- one");
+
+		// The package itself at the top; the installed copy goes, old files too.
+		let two = window_manifest("x", "2");
+		let files = [("plugin.toml", two.as_str()), ("src/window.luau", "-- two")];
+		let added = install_archive("x.zip", &zip(&files)).unwrap();
+		assert_eq!(added.version, "2");
+		assert_eq!(fs::read_to_string(added.dir.join("src/window.luau")).unwrap(), "-- two");
+		assert!(!added.dir.join("src/old.luau").exists());
+		assert_eq!(loaded(&plugins), ["x"]);
+		assert_eq!(fs::read_dir(&plugins).unwrap().count(), 1, "scratch left behind");
+	}
+
+	#[test]
+	fn a_bad_archive_leaves_the_installed_plugin_alone() {
+		let (tmp, plugins) = archive_dir();
+		let one = window_manifest("x", "1");
+		let good = zip(&[("plugin.toml", &one), ("src/window.luau", "-- one")]);
+		install_archive("x.zip", &good).unwrap();
+
+		let bad = [
+			("photo.jpg", b"\xff\xd8\xff\xe0 no archive".to_vec()),
+			("cut.zip", good[..good.len() / 2].to_vec()),
+			("empty.zip", zip(&[("notes.txt", "")])),
+			// Names a window half it does not hold.
+			("half.zip", zip(&[("plugin.toml", &one)])),
+			("two.zip", zip(&[("a/plugin.toml", &one), ("b/plugin.toml", &one)])),
+			(
+				"climb.tar.gz",
+				tar_gz(&[
+					("plugin.toml", &one),
+					("src/window.luau", "-- bad"),
+					("../../escaped", "out"),
+				]),
+			),
+		];
+		for (name, bytes) in bad {
+			let error = install_archive(name, &bytes).expect_err(name).to_string();
+			assert!(error.contains(name), "{error}");
+			assert_eq!(fs::read_dir(&plugins).unwrap().count(), 1, "{name}: scratch left behind");
+		}
+		assert!(!tmp.path().join("escaped").exists());
+		assert_eq!(fs::read_to_string(plugins.join("x/src/window.luau")).unwrap(), "-- one");
+	}
+
+	#[test]
+	fn archive_replacement_never_deletes_unrelated_packages() {
+		let (tmp, plugins) = archive_dir();
+		let x_manifest = window_manifest("x", "2");
+		let x_archive = zip(&[("plugin.toml", &x_manifest), ("src/window.luau", "-- x2")]);
+
+		// An unrelated package stored under folder name `x` (manifest id `other`)
+		// must never be overwritten or deleted when installing plugin `x`.
+		write_package(&plugins.join("x"), "other");
+		let err = install_archive("x.zip", &x_archive).expect_err("unrelated package at dest");
+		assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+		assert_eq!(loaded(&plugins), ["other"]);
+		assert_eq!(fs::read_dir(&plugins).unwrap().count(), 1, "scratch left behind");
+
+		// Even when an older copy of `x` exists under another folder name,
+		// occupying `<plugins>/x` with `other` must leave both untouched.
+		write_package(&plugins.join("x-old"), "x");
+		let err = install_archive("x.zip", &x_archive).expect_err("dest still held by other");
+		assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+		assert_eq!(loaded(&plugins), ["other", "x"]);
+		assert!(plugins.join("x-old/plugin.toml").is_file());
+		assert_eq!(fs::read_dir(&plugins).unwrap().count(), 2, "scratch left behind");
+
+		// Moving `other` to its own folder frees `<plugins>/x`; installing `x`
+		// now replaces only `x-old` and leaves `other` alone.
+		fs::rename(plugins.join("x"), plugins.join("other")).unwrap();
+		let added = install_archive("x.zip", &x_archive).unwrap();
+		assert_eq!(added.dir, plugins.join("x"));
+		assert!(!plugins.join("x-old").exists());
+		assert_eq!(loaded(&plugins), ["other", "x"]);
+		assert_eq!(fs::read_dir(&plugins).unwrap().count(), 2, "scratch left behind");
+
+		// An unrelated non-plugin directory at `<plugins>/y` must also be kept.
+		let y_manifest = window_manifest("y", "1");
+		let y_archive = zip(&[("plugin.toml", &y_manifest), ("src/window.luau", "-- y1")]);
+		fs::create_dir_all(plugins.join("y")).unwrap();
+		fs::write(plugins.join("y/notes.txt"), "keep").unwrap();
+		let err = install_archive("y.zip", &y_archive).expect_err("non-plugin dir at dest");
+		assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+		assert_eq!(fs::read_to_string(plugins.join("y/notes.txt")).unwrap(), "keep");
+
+		// A linked package (`z.path`) must not be replaced either.
+		let linked_target = tmp.path().join("linked-z");
+		write_package(&linked_target, "z");
+		fs::write(plugins.join("z.path"), linked_target.display().to_string()).unwrap();
+		let z_manifest = window_manifest("z", "2");
+		let z_archive = zip(&[("plugin.toml", &z_manifest), ("src/window.luau", "-- z2")]);
+		let err = install_archive("z.zip", &z_archive).expect_err("linked plugin");
+		assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+		assert!(plugins.join("z.path").is_file());
+		assert!(linked_target.join("plugin.toml").is_file());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn archive_replacement_never_replaces_directory_symlinks() {
+		let (tmp, plugins) = archive_dir();
+		fs::create_dir_all(&plugins).unwrap();
+		let target = tmp.path().join("external-x");
+		write_package(&target, "x");
+		let dest = plugins.join("x");
+		std::os::unix::fs::symlink(&target, &dest).unwrap();
+
+		let x_manifest = window_manifest("x", "2");
+		let x_archive = zip(&[("plugin.toml", &x_manifest), ("src/window.luau", "-- x2")]);
+		let err = install_archive("x.zip", &x_archive).expect_err("directory symlink at dest");
+		assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+		assert!(
+			fs::symlink_metadata(&dest)
+				.unwrap()
+				.file_type()
+				.is_symlink()
+		);
+		assert!(target.join("plugin.toml").is_file());
+
+		// A directory symlink under another name pointing to a package with the
+		// same id must also be refused rather than removed during replacement.
+		fs::remove_file(&dest).unwrap();
+		let alt_link = plugins.join("x-link");
+		std::os::unix::fs::symlink(&target, &alt_link).unwrap();
+		let err = install_archive("x.zip", &x_archive).expect_err("directory symlink under alt name");
+		assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+		assert!(
+			fs::symlink_metadata(&alt_link)
+				.unwrap()
+				.file_type()
+				.is_symlink()
+		);
+		assert!(!dest.exists());
+	}
+
+	#[test]
+	fn archive_validates_staged_tree_after_stripping_git_dir() {
+		let (_tmp, plugins) = archive_dir();
+		let good_manifest = window_manifest("x", "1");
+		let good = zip(&[("plugin.toml", &good_manifest), ("src/window.luau", "-- good")]);
+		install_archive("good.zip", &good).unwrap();
+
+		let bad_manifest =
+			"schema = 1\nid = \"x\"\nname = \"x\"\nversion = \"2\"\nwindow = \".git/window.luau\"\n";
+		let bad = zip(&[("plugin.toml", bad_manifest), (".git/window.luau", "-- hidden")]);
+		let err = install_archive("bad.zip", &bad).expect_err("entry under .git must fail");
+		assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+		assert!(err.to_string().contains("bad.zip"), "{err}");
+		assert_eq!(
+			fs::read_to_string(plugins.join("x/src/window.luau")).unwrap(),
+			"-- good",
+			"working plugin must stay intact"
+		);
 	}
 
 	#[test]

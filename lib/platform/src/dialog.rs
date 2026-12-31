@@ -94,6 +94,8 @@ pub struct OpenDialog {
 	pub show_hidden: bool,
 	/// Where it picks from.
 	pub source:      PickSource,
+	/// Maximum bytes read per picked blob (`None`: unbounded).
+	pub max_bytes:   Option<u64>,
 }
 
 /// A save-file dialog.
@@ -166,6 +168,9 @@ pub enum DialogResult {
 		/// Chosen files' contents (the web).
 		blobs: Vec<Blob>,
 	},
+	/// An [`OpenDialog`] could not read the chosen file (e.g. too large or
+	/// provider read error), separate from cancellation.
+	OpenFailed(String),
 	/// A [`SaveDialog`] closed: the chosen path, `None` when canceled (always
 	/// `None` on the web, which cannot name paths: use
 	/// [`Host::save_file`](crate::Host::save_file)).

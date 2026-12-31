@@ -155,7 +155,8 @@
 		display: none;
 	}
 	#panel,
-	#panel.ph-keys {
+	#panel.ph-keys,
+	#tn-ph-win.ph-hello #panel {
 		/* .fb keeps its content under the status bar's strip */
 		top: 0;
 		bottom: 0;

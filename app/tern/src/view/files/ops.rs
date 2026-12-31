@@ -44,8 +44,8 @@ pub struct OpsState {
 	attached: bool,
 	/// Paths copied from the tree (⌘C), pasted by ⌘V.
 	copied: Option<(hosts::HostId, Vec<PathBuf>)>,
-	/// A remote trash in flight: its host and items (a "no trash" failure
-	/// offers a permanent delete).
+	/// A trash in flight: its host and items (a "no trash" failure offers a
+	/// permanent delete).
 	trashing: Option<(hosts::HostId, Vec<PathBuf>)>,
 	/// Destination held while the window reads the pasteboard for
 	/// [`paste_clipboard`].
@@ -763,11 +763,16 @@ pub fn trash_paths(app: &mut Tern, host: hosts::HostId, items: Vec<PathBuf>) {
 	trash(app, host, items);
 }
 
-/// Runs the trash (a remote failure for want of a trash offers a delete).
+/// Runs the trash (a host or local volume with no trash offers permanent
+/// delete).
 fn trash(app: &mut Tern, host: hosts::HostId, items: Vec<PathBuf>) {
+	if host == hosts::LOCAL && items.iter().any(|path| !stencil_os::trash::has_trash(path)) {
+		confirm_delete(app, host, items, Why::NoTrash);
+		return;
+	}
 	let label =
 		stencil_i18n::tr!("files_carly.files_ops.moved_items_to_trash", items = count_label(&items));
-	app.tree.ops.trashing = (host != hosts::LOCAL).then(|| (host, items.clone()));
+	app.tree.ops.trashing = Some((host, items.clone()));
 	filetree::run_op_on(&mut app.session, host, Op::Trash { items }, label, false, false);
 	super::sync(app);
 }

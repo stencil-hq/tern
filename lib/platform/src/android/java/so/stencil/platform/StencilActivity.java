@@ -215,7 +215,7 @@ public final class StencilActivity extends NativeActivity {
     private static native void nativePushToken(String token, String error);
 
     private static native void nativePicked(
-            long id, String[] names, String[] mimes, byte[][] data);
+            long id, String[] names, String[] mimes, byte[][] data, String error);
 
     private static native String nativePictureType(byte[] bytes);
 
@@ -250,6 +250,8 @@ public final class StencilActivity extends NativeActivity {
     private int pickAwaits;
     // The localized name for a result with no name from its provider.
     private String pickName;
+    // Maximum bytes to read per picked document (0: unbounded).
+    private long pickMaxBytes;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -521,25 +523,27 @@ public final class StencilActivity extends NativeActivity {
      * Makes {@code id} the native request a picker answers (UI thread), waiting for
      * {@code awaits}; a request still open is answered with nothing first.
      */
-    private void beginPick(long id, int awaits, String name) {
+    private void beginPick(long id, int awaits, String name, long maxBytes) {
         if (pickRequest != 0) {
             pickedNothing(pickRequest);
         }
         pickRequest = id;
         pickAwaits = awaits;
         pickName = name;
+        pickMaxBytes = maxBytes;
     }
 
     /** Answers the open request with nothing (UI thread): no picker shows for it. */
     private void endPick() {
         long id = pickRequest;
         pickRequest = 0;
+        pickMaxBytes = 0;
         pickedNothing(id);
     }
 
     /** Answers native request {@code id} with nothing. */
     private static void pickedNothing(long id) {
-        nativePicked(id, new String[0], new String[0], new byte[0][]);
+        nativePicked(id, new String[0], new String[0], new byte[0][], null);
     }
 
     /**
@@ -564,7 +568,7 @@ public final class StencilActivity extends NativeActivity {
      * open is answered with none first.
      */
     public void pickPhotos(long id, boolean multiple, String name) {
-        beginPick(id, PICK_PHOTOS, name);
+        beginPick(id, PICK_PHOTOS, name, 0);
         Intent intent;
         if (Build.VERSION.SDK_INT >= 33) {
             intent = new Intent(ACTION_PICK_IMAGES);
@@ -590,7 +594,7 @@ public final class StencilActivity extends NativeActivity {
      * app that declares it without holding it: the user is asked for it first.
      */
     public void takePhoto(long id, String name) {
-        beginPick(id, CAPTURE_PERMISSION, name);
+        beginPick(id, CAPTURE_PERMISSION, name, 0);
         if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
             endPick();
         } else if (checkSelfPermission(CAMERA_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
@@ -627,8 +631,9 @@ public final class StencilActivity extends NativeActivity {
      * documents chosen come back through nativePicked as they are once read; a
      * request still open is answered with none first.
      */
-    public void pickDocuments(long id, boolean multiple, String[] extensions, String name) {
-        beginPick(id, PICK_DOCUMENTS, name);
+    public void pickDocuments(
+            long id, boolean multiple, String[] extensions, String name, long maxBytes) {
+        beginPick(id, PICK_DOCUMENTS, name, maxBytes);
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
@@ -779,7 +784,9 @@ public final class StencilActivity extends NativeActivity {
         }
         final long id = pickRequest;
         final String name = pickName;
+        final long maxBytes = pickMaxBytes;
         pickRequest = 0;
+        pickMaxBytes = 0;
         if (request == TAKE_PHOTO) {
             revokeUriPermission(StencilCaptureProvider.uri(this),
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -804,26 +811,37 @@ public final class StencilActivity extends NativeActivity {
         }
         final ContentResolver resolver = getContentResolver();
         final boolean photos = request == PICK_PHOTOS;
-        new Thread(() -> readPicked(resolver, id, uris, photos, name), "stencil-picker").start();
+        new Thread(
+                () -> readPicked(resolver, id, uris, photos, name, maxBytes),
+                "stencil-picker")
+                .start();
     }
 
     /**
      * Reads what was picked at {@code uris} and hands it to native code as request
      * {@code id}'s answer (off the UI thread); an item that can't be read is left out.
      * {@code photos} of a type programs don't read (HEIC) are re-encoded as JPEG;
-     * documents pass as they are.
+     * documents pass as they are, capped at {@code maxBytes} when positive.
      */
     private static void readPicked(
             ContentResolver resolver, long id, ArrayList<Uri> uris, boolean photos,
-            String fallbackName) {
+            String fallbackName, long maxBytes) {
         ArrayList<String> names = new ArrayList<>();
         ArrayList<String> mimes = new ArrayList<>();
         ArrayList<byte[]> data = new ArrayList<>();
+        String firstError = null;
         for (Uri uri : uris) {
             try {
-                String mime = resolver.getType(uri);
-                byte[] bytes = readAll(resolver, uri);
                 String name = displayName(resolver, uri, fallbackName);
+                if (maxBytes > 0) {
+                    long knownSize = displaySize(resolver, uri);
+                    if (knownSize > maxBytes) {
+                        throw new IOException(
+                                name + " exceeds the " + formatLimit(maxBytes) + " limit");
+                    }
+                }
+                String mime = resolver.getType(uri);
+                byte[] bytes = readAll(resolver, uri, name, maxBytes);
                 String original = photos ? nativePictureType(bytes) : null;
                 if (original != null) {
                     mime = original;
@@ -844,10 +862,15 @@ public final class StencilActivity extends NativeActivity {
                 data.add(bytes);
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
                 Log.w(TAG, "cannot read a picked item", e);
+                if (firstError == null) {
+                    firstError = e.getMessage() != null && !e.getMessage().isEmpty()
+                            ? e.getMessage()
+                            : e.getClass().getSimpleName();
+                }
             }
         }
         nativePicked(id, names.toArray(new String[0]), mimes.toArray(new String[0]),
-                data.toArray(new byte[0][]));
+                data.toArray(new byte[0][]), data.isEmpty() ? firstError : null);
     }
 
     /**
@@ -869,7 +892,7 @@ public final class StencilActivity extends NativeActivity {
             pickedNothing(id);
         } else {
             nativePicked(id, new String[] {name}, new String[] {FileMediaCatalog.JPEG},
-                    new byte[][] {jpeg});
+                    new byte[][] {jpeg}, null);
         }
     }
 
@@ -959,22 +982,57 @@ public final class StencilActivity extends NativeActivity {
      * on its thread, for a copied picture (clipboard.rs).
      */
     public static byte[] readAll(ContentResolver resolver, Uri uri) throws IOException {
+        return readAll(resolver, uri, uri.toString(), 0);
+    }
+
+    private static byte[] readAll(
+            ContentResolver resolver, Uri uri, String name, long maxBytes) throws IOException {
         try (InputStream in = resolver.openInputStream(uri)) {
             if (in == null) {
                 throw new IOException("no stream for " + uri);
             }
-            return readAll(in);
+            return readAll(in, name, maxBytes);
         }
     }
 
     /** What is left of {@code in}. */
     private static byte[] readAll(InputStream in) throws IOException {
+        return readAll(in, "", 0);
+    }
+
+    private static byte[] readAll(InputStream in, String name, long maxBytes) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[64 * 1024];
+        long total = 0;
         for (int n; (n = in.read(buffer)) > 0; ) {
+            total += n;
+            if (maxBytes > 0 && total > maxBytes) {
+                throw new IOException(
+                        (name.isEmpty() ? "file" : name)
+                                + " exceeds the "
+                                + formatLimit(maxBytes)
+                                + " limit");
+            }
             out.write(buffer, 0, n);
         }
         return out.toByteArray();
+    }
+
+    /** The item's size in bytes as its provider reports it, or {@code -1} when unknown. */
+    private static long displaySize(ContentResolver resolver, Uri uri) {
+        try (Cursor cursor = resolver.query(
+                uri, new String[] {OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                return cursor.getLong(0);
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return -1;
+    }
+
+    private static String formatLimit(long bytes) {
+        long mib = bytes / (1024L * 1024L);
+        return mib > 0 ? mib + " MiB" : bytes + " B";
     }
 
     /** The item's name as its provider shows it, else {@code fallback}. */

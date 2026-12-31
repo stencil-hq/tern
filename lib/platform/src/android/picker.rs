@@ -33,7 +33,7 @@ use crate::{Blob, DialogId, OpenDialog, PickSource};
 
 /// Java callbacks only enqueue what was picked; the native loop delivers it.
 struct Bridge {
-	picked: flume::Sender<(DialogId, Vec<Blob>)>,
+	picked: flume::Sender<(DialogId, Result<Vec<Blob>, String>)>,
 	wake:   AndroidAppWaker,
 }
 
@@ -41,7 +41,7 @@ static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
 /// What the system pickers answered with, by request.
 pub(super) struct Picker {
-	receiver: flume::Receiver<(DialogId, Vec<Blob>)>,
+	receiver: flume::Receiver<(DialogId, Result<Vec<Blob>, String>)>,
 }
 
 impl Picker {
@@ -61,7 +61,7 @@ impl Picker {
 				env.register_native_methods(class, &[
 					NativeMethod::from_raw_parts(
 						jni_str!("nativePicked"),
-						jni_str!("(J[Ljava/lang/String;[Ljava/lang/String;[[B)V"),
+						jni_str!("(J[Ljava/lang/String;[Ljava/lang/String;[[BLjava/lang/String;)V"),
 						native_picked as *mut c_void,
 					),
 					NativeMethod::from_raw_parts(
@@ -82,8 +82,9 @@ impl Picker {
 		Ok(Self { receiver })
 	}
 
-	/// The next request answered, with what was picked (nothing: canceled).
-	pub fn next(&self) -> Option<(DialogId, Vec<Blob>)> {
+	/// The next request answered, with what was picked (empty `Ok`: canceled;
+	/// `Err`: read or size failure).
+	pub fn next(&self) -> Option<(DialogId, Result<Vec<Blob>, String>)> {
 		self.receiver.try_recv().ok()
 	}
 }
@@ -130,6 +131,10 @@ pub(super) fn open(activity: &AndroidApp, id: DialogId, dialog: &OpenDialog) {
 				.flat_map(|filter| filter.extensions.iter().cloned())
 				.collect();
 			let name = stencil_i18n::tr!("dialog.android_document");
+			let max_bytes = dialog
+				.max_bytes
+				.and_then(|limit| jlong::try_from(limit).ok())
+				.unwrap_or(0);
 			on_ui_thread(activity, "show the document picker", move |env, activity| {
 				let name = env.new_string(name.as_ref())?;
 				let length = i32::try_from(extensions.len()).unwrap_or(i32::MAX);
@@ -142,12 +147,13 @@ pub(super) fn open(activity: &AndroidApp, id: DialogId, dialog: &OpenDialog) {
 				env.call_method(
 					activity,
 					jni_str!("pickDocuments"),
-					jni_sig!("(JZ[Ljava/lang/String;Ljava/lang/String;)V"),
+					jni_sig!("(JZ[Ljava/lang/String;Ljava/lang/String;J)V"),
 					&[
 						JValue::Long(request),
 						JValue::Bool(multiple),
 						JValue::Object(&types),
 						JValue::Object(&name),
+						JValue::Long(max_bytes),
 					],
 				)?;
 				Ok(())
@@ -185,6 +191,7 @@ extern "system" fn native_picked<'local>(
 	names: JObjectArray<'local, JString<'local>>,
 	mimes: JObjectArray<'local, JString<'local>>,
 	data: JObjectArray<'local, JByteArray<'local>>,
+	error: JString<'local>,
 ) {
 	env.with_env(|env| -> jni::errors::Result<()> {
 		let Some(bridge) = BRIDGE.get() else {
@@ -201,9 +208,19 @@ extern "system" fn native_picked<'local>(
 			let bytes = env.convert_byte_array(&bytes)?;
 			blobs.push(Blob { name, mime, bytes: Arc::from(bytes) });
 		}
+		let outcome = if blobs.is_empty() && !error.is_null() {
+			let message = error.mutf8_chars(env)?.to_str().into_owned();
+			if message.is_empty() {
+				Ok(blobs)
+			} else {
+				Err(message)
+			}
+		} else {
+			Ok(blobs)
+		};
 		let id = DialogId(u64::try_from(id).unwrap_or_default());
-		tracing::debug!(id = id.0, chosen = blobs.len(), "system picker answered");
-		if bridge.picked.send((id, blobs)).is_ok() {
+		tracing::debug!(id = id.0, ok = outcome.is_ok(), "system picker answered");
+		if bridge.picked.send((id, outcome)).is_ok() {
 			bridge.wake.wake();
 		}
 		Ok(())

@@ -1899,6 +1899,7 @@ pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 	// Before the first text layout, so the Font setting finds their families.
 	#[cfg(any(target_os = "ios", target_os = "android"))]
 	if !headless {
+		make_user_folders();
 		register_fonts();
 	}
 	let launch = Launch::parse(args, Path::new(""))?;
@@ -2411,37 +2412,104 @@ fn file_manager_dir(cwd: &Path, home: &Path) -> bool {
 pub const DEVICE_KEY_ENV: &str = "TERN_DEVICE_KEY";
 
 /// The folder whose font files Tern registers at launch ([`register_fonts`]),
-/// which the user reaches without root: on iOS `<home>/Documents/Fonts`, the
-/// Files app's "On My iPhone › Tern › Fonts", beside Themes and Plugins; on
-/// Android `Fonts` in the app's external files, `Android/data/<package>/files`
-/// on shared storage (over USB, from a file manager, with `adb push`),
-/// else in its internal files when there is no shared storage.
+/// which the user reaches without root ([`crate::settings::documents_dir`]).
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub fn fonts_folder() -> Option<std::path::PathBuf> {
-	#[cfg(target_os = "ios")]
-	let base = stencil_os::user::home().map(|home| home.join("Documents"));
-	#[cfg(target_os = "android")]
-	let base = stencil_platform::android::activity().and_then(|activity| {
-		activity
-			.external_data_path()
-			.or_else(|| activity.internal_data_path())
-	});
-	base.map(|base| base.join("Fonts"))
+	crate::settings::documents_dir().map(|dir| dir.join("Fonts"))
 }
 
-/// Registers the font files of [`fonts_folder`] (made when missing) for
-/// this process: an app sees only the system's fonts and the ones it
-/// registers.
+/// Makes the folders a phone's user puts fonts, themes and syntaxes in, so
+/// a file manager or a computer over USB shows them, and moves any existing
+/// Android themes or syntaxes out of the old private folder without
+/// overwriting newer files.
 #[cfg(any(target_os = "ios", target_os = "android"))]
-fn register_fonts() {
-	let Some(dir) = fonts_folder() else {
-		return;
-	};
-	if let Err(error) = std::fs::create_dir_all(&dir) {
-		tracing::warn!(error = %error, dir = %dir.display(), "cannot make the fonts folder");
+fn make_user_folders() {
+	let folders = [fonts_folder(), crate::themes::folder(), crate::syntaxes::folder()];
+	for dir in folders.into_iter().flatten() {
+		if let Err(error) = std::fs::create_dir_all(&dir) {
+			tracing::warn!(error = %error, dir = %dir.display(), "cannot make a user folder");
+		}
+	}
+	#[cfg(target_os = "android")]
+	if let Some(private_docs) = stencil_os::user::home().map(|home| home.join("Documents")) {
+		for (name, target) in
+			[("Themes", crate::themes::folder()), ("Syntaxes", crate::syntaxes::folder())]
+		{
+			if let Some(to) = target {
+				migrate_folder(&private_docs.join(name), &to);
+			}
+		}
+	}
+}
+
+/// Moves entries from `from` into `to` without overwriting anything already in
+/// `to`, falling back to a copy-and-remove across filesystems.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn migrate_folder(from: &Path, to: &Path) {
+	if from == to || !from.is_dir() {
 		return;
 	}
-	stencil_ui::text::register_font_folder(&dir);
+	if let Err(error) = std::fs::create_dir_all(to) {
+		tracing::warn!(error = %error, dir = %to.display(), "cannot prepare migration target");
+		return;
+	}
+	let Ok(entries) = std::fs::read_dir(from) else {
+		return;
+	};
+	for entry in entries.flatten() {
+		let src = entry.path();
+		let dst = to.join(entry.file_name());
+		if std::fs::symlink_metadata(&dst).is_ok() {
+			continue;
+		}
+		if std::fs::rename(&src, &dst).is_ok() {
+			continue;
+		}
+		let copied = if src.is_dir() {
+			copy_dir_no_overwrite(&src, &dst).and_then(|()| std::fs::remove_dir_all(&src))
+		} else {
+			std::fs::copy(&src, &dst)
+				.map(|_| ())
+				.and_then(|()| std::fs::remove_file(&src))
+		};
+		if let Err(error) = copied {
+			tracing::warn!(
+				error = %error,
+				from = %src.display(),
+				to = %dst.display(),
+				"cannot migrate user customization"
+			);
+		}
+	}
+}
+
+/// Copies directory `from` into `to` without overwriting existing files.
+#[cfg(any(target_os = "android", test))]
+fn copy_dir_no_overwrite(from: &Path, to: &Path) -> std::io::Result<()> {
+	std::fs::create_dir_all(to)?;
+	for entry in std::fs::read_dir(from)? {
+		let entry = entry?;
+		let src = entry.path();
+		let dst = to.join(entry.file_name());
+		if std::fs::symlink_metadata(&dst).is_ok() {
+			continue;
+		}
+		if src.is_dir() {
+			copy_dir_no_overwrite(&src, &dst)?;
+		} else {
+			std::fs::copy(&src, &dst)?;
+		}
+	}
+	Ok(())
+}
+
+/// Registers the font files of [`fonts_folder`] for this process: an app
+/// sees only the system's fonts and the ones it registers.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn register_fonts() {
+	if let Some(dir) = fonts_folder().filter(|dir| dir.is_dir()) {
+		stencil_ui::text::register_font_folder(&dir);
+	}
 }
 
 /// iOS launch: takes the device key from [`DEVICE_KEY_ENV`] when set (else

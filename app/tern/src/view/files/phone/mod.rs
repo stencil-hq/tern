@@ -101,8 +101,8 @@ pub enum Over {
 pub struct Page {
 	/// Shows.
 	open:               bool,
-	/// The pane it covers.
-	pane:               u64,
+	/// The pane it covers (`None` when opened over the welcome screen).
+	pane:               Option<u64>,
 	/// Where it should open, once the root it lies under is known: the
 	/// folder, or a file (its folder, its row marked).
 	want:               Option<(hosts::HostId, PathBuf)>,
@@ -702,7 +702,7 @@ pub const fn is_open(app: &Tern) -> bool {
 
 /// Whether the page covers pane `pane`.
 pub const fn covers(app: &Tern, pane: u64) -> bool {
-	app.tree.phone.open && app.tree.phone.pane == pane
+	app.tree.phone.open && matches!(app.tree.phone.pane, Some(p) if p == pane)
 }
 
 /// The drawer's Files row says where Files opens: `studio:/work/stencil`
@@ -766,14 +766,11 @@ pub fn open_at(app: &mut Tern, host: hosts::HostId, path: &Path) {
 		super::open_dir(app, &FileRef { host, path: path.to_path_buf() });
 		return;
 	}
-	let Some(pane) = app.session.focus_id() else {
-		return;
-	};
 	super::super::menus::close(app);
 	let p = &mut app.tree.phone;
 	let fresh = !p.open;
 	p.open = true;
-	p.pane = pane;
+	p.pane = app.session.focus_id();
 	p.want = Some((host, path.to_path_buf()));
 	p.over = Over::Folder;
 	p.scope = Scope::All;
@@ -1098,9 +1095,7 @@ pub fn sync(app: &mut Tern) {
 		}
 		mount(app);
 	}
-	if app.tree.phone.open
-		&& (!phone::on(app) || app.session.focus_id() != Some(app.tree.phone.pane))
-	{
+	if app.tree.phone.open && (!phone::on(app) || app.session.focus_id() != app.tree.phone.pane) {
 		// Another pane took the screen (the drawer, a file opened) or the
 		// window grew out of the phone: the page goes with the pane it
 		// covered.
@@ -1276,8 +1271,11 @@ fn on_phone_action(app: &mut Tern, action: &PhoneAction) -> bool {
 		PhoneAction::OpenBranches => push_over(app, Over::Branches(None)),
 		PhoneAction::SetScope(scope) => set_scope(app, *scope),
 		PhoneAction::PopCrumbs(up) => {
-			let pane = app.tree.phone.pane;
-			crate::view::phone_nav::pop(app, pane, *up);
+			if let Some(pane) = app.tree.phone.pane {
+				crate::view::phone_nav::pop(app, pane, *up);
+			} else {
+				phone_pop(app, 0, *up);
+			}
 			app.render();
 		},
 		PhoneAction::PickChip(kind) => search::pick_chip(app, *kind),

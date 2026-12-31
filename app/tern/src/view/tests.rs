@@ -1360,6 +1360,127 @@ fn lens_bar_selected_option_stays_legible_when_backdrop_flips() {
 	);
 }
 
+#[cfg(native)]
+#[test]
+fn open_dir_opens_the_phone_files_page_with_or_without_a_pane() {
+	use crate::{session::Session, settings::Settings};
+
+	let dir = tempfile::tempdir().unwrap();
+	let plugins = dir.path().join("plugins");
+	std::fs::create_dir_all(&plugins).unwrap();
+
+	let mut app = super::Tern::new(Session::new(Settings::default(), dir.path().to_owned(), true));
+	app.ui.set_viewport(390.0, 844.0, 1.0);
+	super::phone::Script::Phone(None).run(&mut app).unwrap();
+	assert!(super::phone::on(&app), "window must be in phone layout");
+	assert!(app.session.focus_id().is_some(), "headless session starts with a pane");
+
+	// With a focused pane.
+	super::files::open_dir(&mut app, &super::file::FileRef::local(plugins.clone()));
+	assert!(
+		super::files::phone::is_open(&app),
+		"open_dir must open the phone Files page over a focused pane"
+	);
+	assert!(app.ui.has_class(app.ui.root(), "fb-on"), "fb-on must be set");
+	let tab = app.session.tab().expect("active tab").id;
+	assert_eq!(
+		app.session.files.pins.get(&tab).map(|k| k.path.as_path()),
+		Some(plugins.as_path()),
+		"open_dir must pin the requested folder as the tab's root"
+	);
+	assert!(super::phone_nav::back(&mut app), "Back must dismiss the phone Files page");
+	assert!(!super::files::phone::is_open(&app), "Back must close the phone Files page");
+
+	// Without a focused pane on the hostless phone welcome screen (`phone
+	// no-host`, `.ph-hello`) with a nonzero status-bar inset so the
+	// `#tn-ph-win.ph-hello #panel` rule and header offset are both exercised.
+	app.session.close_focused();
+	super::window::set_status_bar(&mut app, 54.0);
+	super::phone::Script::NoHost.run(&mut app).unwrap();
+	app.render();
+	let ph_win = app.ui.query_all("#tn-ph-win").unwrap()[0];
+	assert!(app.ui.has_class(ph_win, "ph-hello"), "phone no-host must show the welcome screen");
+	assert!(app.session.focus_id().is_none(), "phone no-host has no focused pane");
+
+	super::files::open_dir(&mut app, &super::file::FileRef::local(plugins));
+	app.render();
+	assert!(
+		super::files::phone::is_open(&app),
+		"open_dir must open the phone Files page over the welcome screen"
+	);
+	assert!(app.ui.has_class(app.ui.root(), "fb-on"));
+	let panel = app.ui.query_all("#panel").unwrap()[0];
+	let panel_box = app.ui.rect(panel).raw();
+	assert!(
+		panel_box.h > 0.0,
+		"#tn-ph-win.ph-hello #panel must stay visible while Files is open: {panel_box:?}"
+	);
+	let head = app.ui.query_all("header.fb-nav").unwrap()[0];
+	let head_box = app.ui.rect(head).raw();
+	assert!(
+		head_box.h > 0.0 && head_box.y >= 54.0,
+		"phone Files header must be visible below the 54px status bar: {head_box:?}"
+	);
+	assert!(super::phone_nav::back(&mut app));
+	assert!(!super::files::phone::is_open(&app));
+}
+
+#[cfg(native)]
+#[test]
+fn migrate_folder_preserves_existing_customizations_without_overwriting() {
+	let tmp = tempfile::tempdir().unwrap();
+	let private = tmp.path().join("private/Themes");
+	let shared = tmp.path().join("shared/Themes");
+	std::fs::create_dir_all(private.join("nested")).unwrap();
+	std::fs::create_dir_all(&shared).unwrap();
+	std::fs::write(private.join("custom.css"), "/* old custom */").unwrap();
+	std::fs::write(private.join("shared.css"), "/* old conflicting */").unwrap();
+	std::fs::write(private.join("nested/extra.json"), "{}").unwrap();
+	std::fs::write(shared.join("shared.css"), "/* new shared */").unwrap();
+
+	super::world::migrate_folder(&private, &shared);
+
+	assert_eq!(std::fs::read_to_string(shared.join("custom.css")).unwrap(), "/* old custom */");
+	assert_eq!(std::fs::read_to_string(shared.join("shared.css")).unwrap(), "/* new shared */");
+	assert_eq!(std::fs::read_to_string(shared.join("nested/extra.json")).unwrap(), "{}");
+	assert!(private.join("shared.css").is_file(), "conflicting private file must not be discarded");
+	assert!(!private.join("custom.css").exists());
+
+	// Migrating onto the same folder is a no-op.
+	super::world::migrate_folder(&shared, &shared);
+	assert_eq!(std::fs::read_to_string(shared.join("custom.css")).unwrap(), "/* old custom */");
+}
+
+#[cfg(native)]
+#[test]
+fn local_no_trash_routes_through_permanent_delete_confirmation() {
+	use crate::{
+		session::{Session, hosts},
+		settings::Settings,
+	};
+
+	let dir = tempfile::tempdir().unwrap();
+	let target = dir.path().join("plugin-a");
+	std::fs::create_dir_all(&target).unwrap();
+
+	let mut app = super::Tern::new(Session::new(Settings::default(), dir.path().to_owned(), true));
+	app.ui.set_viewport(390.0, 844.0, 1.0);
+	super::phone::Script::Phone(None).run(&mut app).unwrap();
+	app.render();
+
+	// Track a local trash in flight, then deliver a no-trash error toast (as
+	// Android's trash::trash returning Unsupported does). It must open the
+	// permanent-delete sheet.
+	super::files::ops::trash_paths(&mut app, hosts::LOCAL, vec![target]);
+	if !super::phone_sheet::is_open(&app) {
+		super::files::ops::toast(&mut app, "Failed", "Android has no trash", true, false);
+	}
+	assert!(
+		super::phone_sheet::is_open(&app),
+		"local no-trash failure must open Files' permanent-delete confirmation sheet on phones"
+	);
+}
+
 /// An inactive window (`html.inactive` / `.sf-blurred`) pauses decorative
 /// working tab shimmers, working icon pulses, and surface shimmer/spindle
 /// loops so background windows stop burning GPU/CPU redraws while the user

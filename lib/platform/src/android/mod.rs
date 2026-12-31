@@ -1079,8 +1079,11 @@ impl Looper {
 
 	/// Answers the system pickers' requests with what was picked.
 	fn picked(&mut self) {
-		while let Some((id, blobs)) = self.state.picker.next() {
-			let result = DialogResult::Open { files: Vec::new(), blobs };
+		while let Some((id, outcome)) = self.state.picker.next() {
+			let result = match outcome {
+				Ok(blobs) => DialogResult::Open { files: Vec::new(), blobs },
+				Err(message) => DialogResult::OpenFailed(message),
+			};
 			self.dispatch(Event::Dialog { id, result });
 		}
 	}

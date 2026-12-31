@@ -1848,11 +1848,23 @@ pub fn open_folder(app: &mut Tern) {
 		});
 }
 
-/// Shows directory `dir` in the tree: revealed and selected when it is
-/// under the shown root, else pinned as the tab's root (a directory given
-/// to `view::file::open`, Open folder…). An excluded directory has no row
-/// to reveal, so it is pinned too.
+/// Shows directory `dir` in the tree (or in the phone's Files page): revealed
+/// and selected when it is under the shown root, else pinned as the tab's
+/// root (a directory given to `view::file::open`, Open folder…). An excluded
+/// directory has no row to reveal, so it is pinned too.
 pub fn open_dir(app: &mut Tern, dir: &FileRef) {
+	if super::phone::on(app) {
+		let under = app
+			.session
+			.files
+			.root()
+			.and_then(|r| filetree::under_root(r, dir.host, &dir.path));
+		if under.is_none() {
+			filetree::pin(&mut app.session, Some(RootKey { host: dir.host, path: dir.path.clone() }));
+		}
+		phone::open_at(app, dir.host, &dir.path);
+		return;
+	}
 	set_open(app, true);
 	filetree::set_tab(&mut app.session, FilesTab::Files);
 	let under = app.session.files.root().and_then(|r| {
