@@ -865,7 +865,7 @@ fn find(app: &mut Tern, over: Over) -> Option<()> {
 	}
 	// A plain click is the program's, or moves the caret in the command.
 	let plain = !links.held;
-	if plain && (screen.mouse_reporting() || screen.input_distance((row, col)).is_some()) {
+	if plain && (screen.mouse_reporting() || screen.is_prompt_click((row, col))) {
 		return None;
 	}
 	let (first, rows) = wrapped_span(screen, row);

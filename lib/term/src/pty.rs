@@ -1600,6 +1600,14 @@ impl Terminal {
 		true
 	}
 
+	/// Sends a plain click in the live shell prompt, addressed by range row and
+	/// column.
+	pub fn click_prompt(&mut self, at: (i64, u16)) {
+		if let Some(bytes) = self.screen().encode_prompt_click(at) {
+			self.write(&bytes);
+		}
+	}
+
 	/// Reports `event` to the program if its mouse modes ask for it, and says
 	/// whether the program consumed it.
 	///
@@ -2443,7 +2451,7 @@ fn shell_dir() -> Option<&'static Path> {
 			"shell integration",
 			// Versions that start the scripts differently share this cache: raise
 			// the number when scripts and the code that starts them must match.
-			cache_dir().map(|dir| dir.join("shell-integration").join("v2")),
+			cache_dir().map(|dir| dir.join("shell-integration").join("v3")),
 			shell::installed,
 			shell::install,
 		)

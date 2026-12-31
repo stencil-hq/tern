@@ -574,12 +574,21 @@ impl Screen {
 		let params = rest.strip_prefix(b";");
 		match mark {
 			b'A' => {
-				self.shell.prompt_input = None;
-				// The shell starts (or continues) a prompt; the options of the
-				// previous prompt are forgotten.
-				self.shell.prompt_settings = PROMPT_REDRAWS_DEFAULT;
 				let mut kind = Prompt::Start;
-				parse_prompt_mark(rest, &mut kind, &mut self.shell.prompt_settings);
+				let mut settings = PROMPT_REDRAWS_DEFAULT;
+				parse_prompt_mark(rest, &mut kind, &mut settings);
+				if kind == Prompt::Secondary
+					&& settings.supports_click_events
+					&& self.shell.prompt_settings.supports_click_events
+					&& self.shell.prompt_input.is_some()
+				{
+					// A line editor that hit-tests its own multiline buffer
+					// can mark each indicator. The original prompt owns it.
+					self.grid[self.cursor.row].prompt = kind;
+					return;
+				}
+				self.shell.prompt_input = None;
+				self.shell.prompt_settings = settings;
 				if kind == Prompt::Start {
 					// A capture the shell never ended with `D` ends here,
 					// before the prompt's row is marked (an unwrapped one
@@ -604,6 +613,14 @@ impl Screen {
 				self.grid[self.cursor.row].prompt = kind;
 			},
 			b'B' => {
+				if self.shell.prompt_settings.supports_click_events
+					&& self.shell.prompt_input.is_some()
+					&& self
+						.prompt_boundary()
+						.is_some_and(|r| self.grid[r].prompt == Prompt::Secondary)
+				{
+					return;
+				}
 				self.shell.prompt_redraw = false;
 				self.shell.prompt_input = self
 					.prompt_row()
@@ -622,6 +639,15 @@ impl Screen {
 				self.prompt_bar_input();
 			},
 			b'C' => {
+				if params.is_none_or(<[u8]>::is_empty)
+					&& self.shell.prompt_settings.supports_click_events
+					&& !self.shell.command_line.is_empty()
+					&& self.shell.command_row == Some(self.scroll.pushed + self.cursor.row as u64)
+				{
+					// A shell with its own OSC 133 markers may repeat the
+					// integration's command start without the command line.
+					return;
+				}
 				self.shell.prompt_input = None;
 				self.shell.finished_lens = None;
 				self.shell.prompt_redraw = false;
@@ -1423,6 +1449,24 @@ mod tests {
 		assert!(screen.at_shell_prompt());
 		screen.feed(b"ls\r\n\x1b]133;C\x07");
 		assert!(!screen.at_shell_prompt());
+	}
+
+	#[test]
+	fn an_unannotated_shell_mark_does_not_replace_the_command_line_at_its_start() {
+		let mut screen = Screen::new(40, 4);
+		screen.feed(b"\x1b]133;A;click_events=1\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C;cmdline=ls\x07\x1b]133;C\x07");
+		let started: Vec<_> = screen
+			.take_events()
+			.into_iter()
+			.filter_map(|ev| {
+				if let Event::CommandStarted { cmdline, .. } = ev {
+					Some(cmdline)
+				} else {
+					None
+				}
+			})
+			.collect();
+		assert_eq!(started, ["ls"]);
 	}
 
 	#[test]

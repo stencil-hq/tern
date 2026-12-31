@@ -14,7 +14,15 @@ use super::Screen;
 use crate::{
 	cell::{Cell, OutputTab, Width},
 	config::StripTrailingSpaces,
+	keys::{Key, KeyAction, KeyEvent, encode_key},
+	mods::Mods,
+	mouse::{MouseAction, MouseButton, MouseEncoding, MouseEvent, MouseTracking, encode_mouse},
 };
+
+enum PromptClick {
+	Mouse { row: u16, col: u16 },
+	Arrows(i32),
+}
 
 /// A cell position, its line counted absolutely (the number of lines ever
 /// pushed into the scrollback plus the row, see [`super`]).
@@ -249,7 +257,10 @@ impl Screen {
 		if !self.shell_prompt_ready() || self.mouse_reporting() || self.key_flags() != 0 {
 			return None;
 		}
-		let start = self.input_start_grid()?;
+		self.input_caret_after(self.input_start_grid()?)
+	}
+
+	fn input_caret_after(&self, start: (usize, u16)) -> Option<(usize, u16)> {
 		let (row, col) = self.cursor_cell_range();
 		let row = usize::try_from(row).ok()?;
 		let caret = (row, col + u16::from(self.wrap_pending()));
@@ -316,53 +327,139 @@ impl Screen {
 		(vis < self.rows).then_some((vis as u16, next_col))
 	}
 
-	/// Signed number of arrows to a click in the live command. A click in
-	/// a wide glyph lands at its start, not in the spacer.
+	/// Whether a click in the viewport belongs to the prompt rather than a link.
 	#[must_use]
-	pub fn input_distance(&self, to: (u16, u16)) -> Option<i32> {
-		let _ = self.input_caret()?;
-		if to < self.input_start()? || usize::from(to.0) >= self.rows {
-			return None;
-		}
-		self.input_distance_range((self.range_row(usize::from(to.0)), to.1))
+	pub fn is_prompt_click(&self, (row, col): (u16, u16)) -> bool {
+		self
+			.prompt_click((self.range_row(usize::from(row)), col))
+			.is_some()
 	}
 
-	/// Range-row counterpart of [`Self::input_distance`] without viewport
-	/// row truncation when hidden covered rows keep the prompt in view while
-	/// scrolled back.
-	#[must_use]
-	pub fn input_distance_range(&self, to: (i64, u16)) -> Option<i32> {
-		if !self.modes.show_cursor {
+	pub(crate) fn encode_prompt_click(&self, at: (i64, u16)) -> Option<Vec<u8>> {
+		match self.prompt_click(at)? {
+			PromptClick::Mouse { row, col } => encode_mouse(
+				&MouseEvent {
+					action: MouseAction::Press,
+					button: Some(MouseButton::Left),
+					mods: Mods::EMPTY,
+					row,
+					col,
+					x: 0,
+					y: 0,
+				},
+				MouseTracking::Normal,
+				MouseEncoding::Sgr,
+			),
+			PromptClick::Arrows(0) => None,
+			PromptClick::Arrows(delta) => {
+				let left = delta < 0;
+				let count = delta.unsigned_abs() as usize;
+				if self.prompt_settings().uses_special_keys {
+					let key: &[u8] = if left { b"\x1b[1;1u" } else { b"\x1b[1u" };
+					return Some(key.repeat(count));
+				}
+				let mut bytes = encode_key(
+					&KeyEvent {
+						key:             if left { Key::Left } else { Key::Right },
+						mods:            Mods::EMPTY,
+						action:          KeyAction::Press,
+						shifted_key:     None,
+						base_layout_key: None,
+						text:            "",
+					},
+					0,
+					self.app_cursor(),
+				);
+				let len = bytes.len();
+				bytes.reserve(len * (count - 1));
+				for _ in 1..count {
+					bytes.extend_from_within(..len);
+				}
+				Some(bytes)
+			},
+		}
+	}
+
+	fn prompt_click(&self, (row, col): (i64, u16)) -> Option<PromptClick> {
+		if !self.shell_prompt_ready() || self.mouse_reporting() || col >= self.cols() {
 			return None;
 		}
-		let mut at = self.input_caret_grid()?;
 		let start = self.input_start_grid()?;
-		let to_row = usize::try_from(to.0).ok()?;
-		if to_row >= self.rows {
+		let row = usize::try_from(row).ok()?;
+		let to = (row, col);
+		if row >= self.rows || to < start {
 			return None;
 		}
-		let mut to = (to_row, to.1);
-		if to < start {
+		let settings = self.prompt_settings();
+		if settings.supports_click_events {
+			let row = if settings.relative_click_events {
+				row - self.prompt_row()?
+			} else {
+				row
+			};
+			return Some(PromptClick::Mouse { row: row as u16, col });
+		}
+		if self.key_flags() != 0 && !settings.uses_special_keys {
 			return None;
 		}
-		let line = self.grid.get(to.0)?;
-		if line
-			.cells()
-			.get(usize::from(to.1))
-			.is_some_and(|c| c.width() == Width::Spacer)
+		let at = self.input_caret_after(start)?;
+		let end = |r: usize| {
+			let line = &self.grid[r];
+			let caret = if r == at.0 { usize::from(at.1) } else { 0 };
+			if r != start.0 || line.wrapped {
+				return xlimit(line).max(caret);
+			}
+			let left = usize::from(start.1).max(caret);
+			// A gap before a right prompt is not command text. Typed spaces
+			// occupy cells; the shell leaves the gap untouched.
+			let cells = &line.cells()[left..];
+			left
+				+ cells
+					.iter()
+					.position(|cell| cell.is_blank() && cell.width() != Width::Spacer)
+					.unwrap_or(cells.len())
+		};
+		let end_col = end(row);
+		let to_col = usize::from(col).min(end_col);
+		let to_col = to_col
+			- usize::from(
+				self.grid[row]
+					.cells()
+					.get(to_col)
+					.is_some_and(|cell| cell.width() == Width::Spacer),
+			);
+		let to = (row, to_col);
+		let at = (at.0, usize::from(at.1));
+		let (first, last) = if to < at { (to, at) } else { (at, to) };
+		if row > at.0
+			&& end_col == 0
+			&& !self.grid[row - 1].wrapped
+			&& !(settings.uses_special_keys
+				&& (row + 1..self.scroll.reached.min(self.rows)).any(|r| end(r) > 0))
 		{
-			to.1 = to.1.saturating_sub(1);
+			// An empty line between command lines is editable; blank
+			// grid rows below the command are not.
+			return None;
 		}
-		let right = to > at;
-		let mut steps = 0;
-		while at != to {
-			at = self.input_step_grid(at, right)?;
-			steps += if right { 1 } else { -1 };
-			if (right && at > to) || (!right && at < to) {
-				return None;
+		let mut distance = 0;
+		for r in first.0..=last.0 {
+			let from = if r == first.0 { first.1 } else { 0 };
+			let through = if r == last.0 { last.1 } else { end(r) };
+			distance += self.grid[r].cells()[from..through]
+				.iter()
+				.filter(|cell| cell.width() != Width::Spacer)
+				.count();
+			if r != last.0 && !self.grid[r].wrapped {
+				// Unlike ordinary arrows in an unknown line editor, the
+				// negotiated movement keys can step over a hard newline.
+				if !settings.uses_special_keys {
+					return None;
+				}
+				distance += 1;
 			}
 		}
-		Some(steps)
+		let distance = i32::try_from(distance).ok()?;
+		Some(PromptClick::Arrows(if to < at { -distance } else { distance }))
 	}
 
 	/// Selects the cells from `from` to `to` (visible (row, column), either
@@ -1201,11 +1298,44 @@ mod tests {
 	#[test]
 	fn clicking_a_command_counts_glyphs_across_wraps_but_not_prompt_or_output() {
 		let screen = screen(8, 4, "out\r\n\x1b]133;A\x07$ \x1b]133;B\x07a界bcdef");
-		assert_eq!(screen.input_distance((1, 2)), Some(-7));
-		assert_eq!(screen.input_distance((1, 4)), Some(-6));
-		assert_eq!(screen.input_distance((1, 1)), None);
-		assert_eq!(screen.input_distance((0, 0)), None);
-		assert_eq!(screen.input_distance((2, 5)), None);
+		assert_eq!(screen.encode_prompt_click((1, 2)), Some(b"\x1b[D".repeat(7)));
+		assert_eq!(screen.encode_prompt_click((1, 4)), Some(b"\x1b[D".repeat(6)));
+		assert!(!screen.is_prompt_click((1, 1)));
+		assert!(!screen.is_prompt_click((0, 0)));
+		assert!(screen.is_prompt_click((2, 5)));
+		assert!(!screen.is_prompt_click((3, 5)));
+	}
+
+	#[test]
+	fn prompt_clicks_clamp_at_the_end_before_a_right_prompt() {
+		let screen = screen(24, 4, "\x1b]133;A\x07$ \x1b]133;B\x07界b \x1b[20GRIGHT\x1b[3G");
+		assert_eq!(screen.encode_prompt_click((0, 16)), Some(b"\x1b[C".repeat(3)));
+	}
+
+	#[test]
+	fn prompt_clicks_cross_hard_breaks_with_the_shells_movement_keys() {
+		let mut screen =
+			screen(24, 5, "old\r\n\x1b]133;A;special_key=1\x07$ \x1b]133;B\x07a界\r\n\r\nxyz");
+		assert_eq!(screen.encode_prompt_click((1, 20)), Some(b"\x1b[1;1u".repeat(5)));
+		assert_eq!(screen.encode_prompt_click((2, 20)), Some(b"\x1b[1;1u".repeat(4)));
+		screen.feed(b"\x1b[2;4H");
+		assert_eq!(screen.encode_prompt_click((2, 20)), Some(b"\x1b[1u".repeat(2)));
+		assert_eq!(screen.encode_prompt_click((3, 20)), Some(b"\x1b[1u".repeat(6)));
+		assert!(!screen.is_prompt_click((4, 20)));
+	}
+
+	#[test]
+	fn prompt_clicks_use_advertised_mouse_coordinates_even_with_kitty_keys() {
+		let mut screen =
+			screen(24, 6, "out\r\n\x1b]133;A;click_events=1\x07$ \x1b]133;B\x07one\r\ntwo\x1b[>5u");
+		assert_eq!(screen.encode_prompt_click((1, 4)).as_deref(), Some(b"\x1b[<0;5;2M".as_slice()));
+		assert!(!screen.is_prompt_click((0, 4)));
+		screen.feed(b"\r\n\x1b]133;A;click_events=2\x07$ \x1b]133;B\x07one\r\n\x1b]133;A;k=s;click_events=2\x07::: \x1b]133;B\x07two");
+		let mut screen = Screen::restore(&screen.save(), Config::default()).unwrap();
+		assert_eq!(screen.encode_prompt_click((3, 9)).as_deref(), Some(b"\x1b[<0;10;1M".as_slice()));
+		assert_eq!(screen.encode_prompt_click((4, 9)).as_deref(), Some(b"\x1b[<0;10;2M".as_slice()));
+		screen.feed(b"\x1b[?1000h");
+		assert!(!screen.is_prompt_click((4, 9)));
 	}
 
 	#[test]

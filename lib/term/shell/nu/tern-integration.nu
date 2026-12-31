@@ -27,10 +27,11 @@
 # The prompt variables are the integration's own from the first prompt on;
 # the user's are kept in `$env.__tern.user` and drawn inside the marks, and a
 # prompt set later (by hand, or by an overlay) is taken over at the next
-# prompt. nu's own marks, directory and title (`$env.config.shell_integration`
-# osc133, osc7 and osc9_9, osc2) are turned off where the integration sends
-# them instead: nu's command mark carries no command line. So is its reset of
-# the cursor keys (reset_application_mode), which nu sends before the command
+# prompt. Since nu 0.118, Reedline can hit-test its own buffer when its OSC 133
+# marks are enabled. On those versions it marks the prompt; Tern still sends
+# the command line, which nu's command mark omits. Tern replaces the directory,
+# title and cursor-key reset reports when enabled. The latter
+# (reset_application_mode) is sent by nu before the command
 # is marked finished: there it reads as the command's own, and an interactive
 # program's output gets no native view.
 #
@@ -81,6 +82,8 @@ do --env {
 	}
 
 	let marks = "no-prompt-mark" not-in $flags
+	let ver = (version | get version | split row ".")
+	let native_clicks = $marks and (($ver.0 | into int) > 0 or ($ver.1 | into int) >= 118)
 	let cwd = "no-cwd" not-in $flags
 	let title = "no-title" not-in $flags
 	let cursor = "no-cursor" not-in $flags
@@ -103,7 +106,7 @@ do --env {
 
 	try {
 		if $marks {
-			$env.config.shell_integration.osc133 = false
+			$env.config.shell_integration.osc133 = $native_clicks
 			$env.config.shell_integration.reset_application_mode = false
 		}
 		if $cwd {
@@ -115,8 +118,8 @@ do --env {
 
 	# The marks in the prompt end in ST, which nu's line editor knows takes
 	# no room on the row.
-	let prompt_start = if $marks { "\e]133;A\e\\" } else { "" }
-	let prompt_end = if $marks { "\e]133;B\e\\" } else { "" }
+	let prompt_start = if $marks and not $native_clicks { "\e]133;A\e\\" } else { "" }
+	let prompt_end = if $marks and not $native_clicks { "\e]133;B\e\\" } else { "" }
 
 	# What nu draws when a prompt variable is unset.
 	let defaults = {

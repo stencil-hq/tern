@@ -61,6 +61,7 @@ versions (`src/changelog.rs`).
 - Terminal programs could skip text when changing its formatting across lines or change text outside the scrolling area
 - Keys typed just after a terminal paste could reach the shell before the pasted text, and pasting and running several commands at once in fish could print an error
 - Tab completion could insert stray text on the command line in Git Bash or when a phone and computer shared a terminal
+- Clicking a command now places the caret in fish, works across lines in zsh and Nushell 0.118+, and lands at the line end when you click past its text
 - Native command output could disappear when a shell plugin such as Oh My Zsh’s `timer` printed the elapsed time above the prompt
 - Commands whose lens is off in Settings › Lenses, such as `git diff`, open your pager again, and links and file paths in a lens's Raw view can be opened
 - curl output picked the wrong view or stayed plain with some options (`curl -XPOST`, `curl -so -`, `curl -d -h`), and `opencode --help` ran its subcommands together

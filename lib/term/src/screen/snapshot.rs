@@ -395,6 +395,12 @@ impl Screen {
 		s.vt.active_link = m.active_link;
 		s.vt.links = HyperlinkPool::from_keys(m.link_keys);
 		s.scroll.cleared = m.cleared;
+		if let Some(settings) = m.prompt_settings {
+			s.shell.prompt_settings.redraws_prompts = settings.redraws_prompts;
+			s.shell.prompt_settings.uses_special_keys = settings.uses_special_keys;
+			s.shell.prompt_settings.supports_click_events = settings.supports_click_events;
+			s.shell.prompt_settings.relative_click_events = settings.relative_click_events;
+		}
 		s.shell.prompt_input = m
 			.prompt_input
 			.map(|p| Ok::<_, Corrupt>((size_of(p.below)?, size_of(p.col)?)))
@@ -525,6 +531,17 @@ fn message(s: &Screen, surfaces: bool, live: bool) -> pb::Screen {
 			Vec::new()
 		},
 		cleared: s.scroll.cleared,
+		prompt_settings: (s.shell.prompt_settings != super::osc::PromptSettings::default()).then(
+			|| {
+				let settings = s.shell.prompt_settings;
+				pb::PromptSettings {
+					redraws_prompts:       settings.redraws_prompts,
+					uses_special_keys:     settings.uses_special_keys,
+					supports_click_events: settings.supports_click_events,
+					relative_click_events: settings.relative_click_events,
+				}
+			},
+		),
 		prompt_input: s
 			.shell
 			.prompt_input

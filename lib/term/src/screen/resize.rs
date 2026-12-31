@@ -466,12 +466,24 @@ impl Screen {
 	/// mark is found above the cursor, or when the search reaches command
 	/// output first.
 	pub(super) fn prompt_row(&self) -> Option<usize> {
+		self.find_prompt(|| {
+			!self.shell.prompt_settings.supports_click_events || self.shell.prompt_input.is_none()
+		})
+	}
+
+	/// The nearest prompt mark, including indicators within a multiline buffer.
+	pub(super) fn prompt_boundary(&self) -> Option<usize> {
+		self.find_prompt(|| true)
+	}
+
+	fn find_prompt(&self, include_secondary: impl Fn() -> bool) -> Option<usize> {
 		let mut row = self.cursor.row;
 		loop {
 			match self.grid[row].prompt {
-				Prompt::Start | Prompt::Secondary => return Some(row),
+				Prompt::Start => return Some(row),
+				Prompt::Secondary if include_secondary() => return Some(row),
 				Prompt::Output => return None,
-				Prompt::None => {},
+				Prompt::None | Prompt::Secondary => {},
 			}
 			row = row.checked_sub(1)?;
 		}

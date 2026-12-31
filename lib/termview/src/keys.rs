@@ -416,25 +416,6 @@ pub const fn own_mod(key: TermKey) -> Mods {
 	}
 }
 
-/// A click moves across the command in one write rather than one PTY
-/// round trip per character. Only plain shell prompts use this path.
-pub(super) fn move_input(term: &mut Terminal, delta: i32) {
-	let key = if delta < 0 {
-		TermKey::Left
-	} else {
-		TermKey::Right
-	};
-	let event = key_event(key, Mods::EMPTY, None);
-	let mut bytes = stencil_term::encode_key(&event, 0, term.screen().app_cursor());
-	let len = bytes.len();
-	let count = delta.unsigned_abs() as usize;
-	bytes.reserve(len * (count - 1));
-	for _ in 1..count {
-		bytes.extend_from_within(..len);
-	}
-	term.write(&bytes);
-}
-
 pub const fn key_event(key: TermKey, mods: Mods, base: Option<char>) -> KeyEvent<'static> {
 	let shifted_key = match key {
 		TermKey::Char(c) if mods.contains(Mods::SHIFT) && c.is_ascii_lowercase() => {

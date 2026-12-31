@@ -173,11 +173,20 @@ _ksi_set_cursor() {
 _ksi_mark_prompt() {
 	'builtin' 'emulate' -L zsh -o no_warn_create_global -o no_aliases
 	(( _ksi_marks )) || 'builtin' 'return' 0
+	# These are kitty's prompt movements, independent of the user's arrow
+	# bindings. ZLE's character widgets also step across an embedded newline.
+	if (( ! ${+_ksi_move_keys} )); then
+		'builtin' 'local' keymap
+		for keymap in main emacs viins vicmd; do
+			'builtin' 'bindkey' -M "$keymap" $'\e[1;1u' .backward-char $'\e[1u' .forward-char
+		done
+		'builtin' 'typeset' -gi _ksi_move_keys=1
+	fi
 	'builtin' 'local' -a marks
 	if [[ $1 == on ]]; then
-		marks=($'%{\e]133;A\a%}' $'%{\e]133;B\a%}' $'%{\e]133;A;k=s\a%}')
+		marks=($'%{\e]133;A;special_key=1\a%}' $'%{\e]133;B\a%}' $'%{\e]133;A;k=s\a%}')
 	else
-		marks=($'\e]133;A\a' $'\e]133;B\a' $'\e]133;A;k=s\a')
+		marks=($'\e]133;A;special_key=1\a' $'\e]133;B\a' $'\e]133;A;k=s\a')
 	fi
 	[[ $PS1 == *$marks[1]* ]] || PS1="$marks[1]$PS1"
 	[[ $PS1 == *$marks[2]* ]] || PS1="$PS1$marks[2]"

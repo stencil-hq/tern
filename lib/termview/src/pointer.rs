@@ -874,10 +874,8 @@ pub fn pointerup(doc: &mut Document, root: NodeId, ev: &Event) {
 			&& ev.mods == Modifiers::default()
 			&& let Some(term) = term.as_deref_mut()
 			&& let Some((at, _)) = grid.range_at(ui, term, ev.x, ev.y)
-			&& let Some(delta) = term.screen().input_distance_range(at)
-			&& delta != 0
 		{
-			keys::move_input(term, delta);
+			term.click_prompt(at);
 		}
 		// What a middle click pastes (Linux; other hosts drop it).
 		if let Some(text) = drag_text.or(surface_text) {

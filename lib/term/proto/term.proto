@@ -290,6 +290,15 @@ message Screen {
   // The colors the program gave the cursor (OSC 12, OSC 21); absent when it
   // set neither.
   CursorColors cursor_colors = 57;
+  // How the live shell prompt asked to handle redraw and clicks (OSC 133;A).
+  PromptSettings prompt_settings = 58;
+}
+
+message PromptSettings {
+  bool redraws_prompts = 1;
+  bool uses_special_keys = 2;
+  bool supports_click_events = 3;
+  bool relative_click_events = 4;
 }
 
 // The colors a program gave the cursor, each absent while it is the theme's.
