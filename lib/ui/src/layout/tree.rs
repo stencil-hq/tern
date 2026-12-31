@@ -287,7 +287,7 @@ pub(super) struct BoxData {
 }
 
 // Every box holds one: past 256 bytes the allocator rounds it up to 320.
-const _: () = assert!(size_of::<BoxData>() <= 256);
+const _: () = assert!(size_of::<BoxData>() <= 248);
 
 vacant!(Vec<engine::Calc>, Vec::new());
 vacant!(Vec<NodeId>, Vec::new());
@@ -297,8 +297,19 @@ vacant!(Vec<NodeId>, Vec::new());
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Listed {
 	owner: NodeId,
-	lists: u64,
-	flow:  bool,
+	/// The build number, with the low bit set for `flow`.
+	stamp: u64,
+}
+
+impl Listed {
+	const fn new(owner: NodeId, lists: u64, flow: bool) -> Self {
+		Self { owner, stamp: lists << 1 | flow as u64 }
+	}
+
+	/// The build that listed the box.
+	const fn lists(self) -> u64 {
+		self.stamp >> 1
+	}
 }
 
 /// Whether the last build to list `n` was `owner`'s current `children`
@@ -311,10 +322,10 @@ fn listed(doc: &Document, n: NodeId, owner: NodeId, flow: bool) -> bool {
 	let data = &doc.nodes[owner].layout.data;
 	// A detached owner can still list a box another owner has since laid
 	// out. Even if it moved back, its last request belongs to the newer list.
-	if stamp.lists > data.lists {
+	if stamp.lists() > data.lists {
 		return false;
 	}
-	let listed = stamp == Listed { owner, lists: data.lists, flow };
+	let listed = stamp == Listed::new(owner, data.lists, flow);
 	debug_assert_eq!(
 		listed,
 		if flow {
@@ -338,18 +349,21 @@ pub(super) struct Engine {
 	/// a relayout boundary repeats ([`Tree::relayout_boundaries`]): of an
 	/// absolutely positioned box, any; of another, the one request that
 	/// fixed both its dimensions and is all it was asked since `measured`
-	/// was last reset ([`Tree::asked`]).
-	pub last:  Option<(LayoutInput, LayoutOutput)>,
+	/// was last reset ([`Tree::asked`]). Boxed by the first one kept, few
+	/// boxes keeping any.
+	pub last:  Lazy<Option<(LayoutInput, LayoutOutput)>>,
 	/// Text-field content, shaped.
 	pub input: Option<Box<FieldText>>,
 }
 
 // As for `BoxData`: every box the engine lays out holds one.
-const _: () = assert!(size_of::<Engine>() <= 256);
+const _: () = assert!(size_of::<Engine>() <= 144);
+
+vacant!(Option<(LayoutInput, LayoutOutput)>, None);
 
 impl Engine {
 	/// The state of a box never laid out.
-	const EMPTY: Self = Self { cache: Cache::new(), last: None, input: None };
+	const EMPTY: Self = Self { cache: Cache::new(), last: Lazy::new(), input: None };
 }
 
 /// A box's [`Engine`] state, allocated with its first write; until then it
@@ -392,8 +406,8 @@ impl EngineSlot {
 
 	/// Forgets the last request, allocating nothing where there is none.
 	fn forget_last(&mut self) {
-		if let Some(engine) = &mut self.0 {
-			engine.last = None;
+		if let Some(last) = self.0.as_mut().and_then(|engine| engine.last.held_mut()) {
+			*last = None;
 		}
 	}
 
@@ -887,14 +901,14 @@ impl<'a> Tree<'a> {
 				if keeps {
 					let data = &mut self.doc.nodes[n].layout.data;
 					data.performed = pass;
-					data.engine.last = Some((*request, output));
+					*data.engine.last = Some((*request, output));
 				} else if !data.measured || data.engine.last.is_some() {
 					// No boundary any more; were it waiting to repeat its last
 					// request this pass, this layout stands for that.
 					let data = &mut self.doc.nodes[n].layout.data;
 					data.performed = pass;
 					data.measured = true;
-					data.engine.last = None;
+					data.engine.forget_last();
 				}
 			},
 			RunMode::ComputeSize => {
@@ -1697,9 +1711,7 @@ impl<'a> Tree<'a> {
 		nl.y = y;
 		nl.width = width;
 		nl.height = height;
-		nl.border = border;
-		nl.padding = padding;
-		nl.margin = margin;
+		nl.set_edges(border, padding, margin);
 		nl.scroll_width = scroll_width;
 		nl.scroll_height = scroll_height;
 		let was_boxed = nl.has_box;
@@ -1773,7 +1785,15 @@ impl<'a> Tree<'a> {
 		let mut ifcs = if own_ifc {
 			Ifcs::Own(self.doc.nodes[n].layout.inline.take())
 		} else {
-			Ifcs::Anonymous(std::mem::take(&mut self.doc.nodes[n].layout.anonymous))
+			let count = data.anons.len();
+			let mut list = self.doc.nodes[n]
+				.layout
+				.extras
+				.held_mut()
+				.map_or_default(|extras| std::mem::take(&mut extras.anonymous));
+			// Exactly the contexts the boxes publish: most holders have one.
+			list.reserve_exact(count.saturating_sub(list.len()));
+			Ifcs::Anonymous(list)
 		};
 		if kind != Kind::Input && !own_ifc && self.doc.nodes[n].layout.inline.take().is_some() {
 			self.doc.nodes[n].layout.inline_changed();
@@ -1824,11 +1844,18 @@ impl<'a> Tree<'a> {
 				let layout = &mut self.doc.nodes[n].layout;
 				layout.inline = inline;
 				if !layout.anonymous.is_empty() {
-					layout.anonymous.clear();
+					layout.extras.anonymous.clear();
 					layout.inline_changed();
 				}
 			},
-			Ifcs::Anonymous(anonymous) => self.doc.nodes[n].layout.anonymous = anonymous,
+			Ifcs::Anonymous(anonymous) => {
+				let layout = &mut self.doc.nodes[n].layout;
+				if !layout.anonymous.is_empty() || !anonymous.is_empty() {
+					layout.extras.anonymous = anonymous;
+				} else if let Some(extras) = layout.extras.held_mut() {
+					extras.anonymous = anonymous;
+				}
+			},
 		}
 
 		let root = self.doc.root();
@@ -2042,7 +2069,7 @@ impl<'a> Tree<'a> {
 		let paragraph = a.paragraph.get_or_insert_default();
 		let same_spans = old.is_some_and(|old| old.spans == a.spans);
 		let text_changed = !same_spans || old.is_none_or(|old| !old.has_paragraph(paragraph));
-		let same_nodes = same_spans && old.is_some_and(|old| old.elements == a.elements);
+		let same_nodes = same_spans && old.is_some_and(|old| old.elements == a.boxes.elements);
 		let same_content = !text_changed && same_nodes;
 		let moved = same_content && old.is_some_and(|old| old.origin != origin);
 		let mut changed = false;
@@ -2061,11 +2088,12 @@ impl<'a> Tree<'a> {
 				if same_nodes {
 					changed = ifc.reflow(paragraph, origin);
 				} else {
-					ifc.replace(paragraph, &a.spans, origin, &a.elements);
+					ifc.replace(paragraph, &a.spans, origin, &a.boxes.elements);
 					changed = true;
 				}
 			} else {
-				let ifc = InlineLayout::new(paragraph, a.spans.clone(), origin, a.elements.clone());
+				let ifc =
+					InlineLayout::new(paragraph, a.spans.clone(), origin, a.boxes.elements.clone());
 				ifcs.set(index, ifc);
 				changed = true;
 			}
@@ -2281,7 +2309,9 @@ impl<'a> Tree<'a> {
 		nl.data.visible = false;
 		nl.has_box = false;
 		if nl.inline.take().is_some() || !nl.anonymous.is_empty() {
-			nl.anonymous.clear();
+			if let Some(extras) = nl.extras.held_mut() {
+				extras.anonymous.clear();
+			}
 			nl.inline_changed();
 		}
 		if was_boxed && self.doc.anim.has_scroll_linked() {
@@ -2395,8 +2425,7 @@ impl<'a> Tree<'a> {
 			|| ml.symbol.is_some()
 			|| text_changed;
 		[ml.x, ml.y, ml.width, ml.height] = rect;
-		ml.border = gfx::Insets::ZERO;
-		ml.padding = gfx::Insets::ZERO;
+		ml.set_edges(gfx::Insets::ZERO, gfx::Insets::ZERO, ml.margin);
 		ml.has_box = true;
 		ml.parent = Some(item);
 		ml.data.visible = true;
@@ -2409,7 +2438,9 @@ impl<'a> Tree<'a> {
 			)));
 			ml.inline_changed();
 		}
-		ml.symbol = None;
+		if let Some(extras) = ml.extras.held_mut() {
+			extras.symbol = None;
+		}
 		if changed {
 			self.doc.changed_layout(marker);
 		}
@@ -2477,15 +2508,14 @@ impl<'a> Tree<'a> {
 			|| [ml.x, ml.y, ml.width, ml.height] != rect
 			|| ml.symbol != Some(symbol);
 		[ml.x, ml.y, ml.width, ml.height] = rect;
-		ml.border = gfx::Insets::ZERO;
-		ml.padding = gfx::Insets::ZERO;
+		ml.set_edges(gfx::Insets::ZERO, gfx::Insets::ZERO, ml.margin);
 		ml.has_box = true;
 		ml.parent = Some(item);
 		ml.data.visible = true;
 		if ml.inline.take().is_some() {
 			ml.inline_changed();
 		}
-		ml.symbol = Some(symbol);
+		ml.extras.symbol = Some(symbol);
 		if changed {
 			self.doc.changed_layout(marker);
 		}
@@ -2998,7 +3028,7 @@ fn build_children(doc: &mut Document, n: NodeId, pass: u64) {
 						// A node is in one run, so one old box at most holds
 						// this run; runs keep their order, so mostly the next.
 						let reused = (kept..old_anons.len())
-							.find(|&i| doc.layout.anon[old_anons[i]].children == run)
+							.find(|&i| *doc.layout.anon[old_anons[i]].children == *run)
 							.map(|i| {
 								old_anons.swap(kept, i);
 								kept += 1;
@@ -3025,6 +3055,10 @@ fn build_children(doc: &mut Document, n: NodeId, pass: u64) {
 								.anon
 								.insert(Box::new(AnonBox::new(n, run, flex_like)))
 						};
+						// Most holders have one anonymous box: room for that one.
+						if anons.is_empty() {
+							anons.reserve_exact(1);
+						}
 						anons.push(key);
 						children.push(aid(key));
 					},
@@ -3065,12 +3099,15 @@ fn build_children(doc: &mut Document, n: NodeId, pass: u64) {
 	let lists = doc.layout.lists;
 	for &id in &children {
 		if let Ref::Node(c) = decode(id) {
-			doc.nodes[c].layout.data.listed = Some(Listed { owner: n, lists, flow: true });
+			doc.nodes[c].layout.data.listed = Some(Listed::new(n, lists, true));
 		}
 	}
 	for &c in &out_of_flow {
-		doc.nodes[c].layout.data.listed = Some(Listed { owner: n, lists, flow: false });
+		doc.nodes[c].layout.data.listed = Some(Listed::new(n, lists, false));
 	}
+	// The lists are only rebuilt whole: no spare slots between builds.
+	children.shrink_to_fit();
+	anons.shrink_to_fit();
 	let data = &mut doc.nodes[n].layout.data;
 	data.children = children;
 	data.anons = anons;
@@ -3098,9 +3135,11 @@ fn shed(doc: &mut Document, n: NodeId) {
 	nl.data = Slot::default();
 	nl.has_box = false;
 	nl.inline = None;
-	nl.anonymous = Vec::new();
 	nl.inline_changed();
-	nl.symbol = None;
+	if let Some(extras) = nl.extras.held_mut() {
+		extras.anonymous = Vec::new();
+		extras.symbol = None;
+	}
 	node.paint.shed();
 	doc.mark_moved(n);
 	doc.changed_layout(n);
@@ -3382,7 +3421,7 @@ fn prepare(doc: &mut Document) -> Vec<(NodeId, Option<Point<f32>>)> {
 		let data = &doc.nodes[n].layout.data;
 		if let Some((style, calcs, class, order)) = before
 			&& class == (data.kind, data.atomic, data.absolute, data.fixed)
-			&& let Some((last, _)) = &data.engine.last
+			&& let Some((last, _)) = &*data.engine.last
 		{
 			let now = calc_pairs(doc, n);
 			let delta = if !data.absolute {
@@ -3554,7 +3593,7 @@ impl Tree<'_> {
 			if data.performed == pass {
 				continue;
 			}
-			if let Some((request, before)) = data.engine.last {
+			if let Some((request, before)) = *data.engine.last {
 				// An item in the flow also gives its container its baselines, and
 				// its overflow as in-flow content does.
 				let in_flow = !data.absolute;
@@ -3676,10 +3715,10 @@ fn swap_text(doc: &mut Document, node: NodeId) -> Option<NodeId> {
 			.get_mut(key)?
 			.replace_text(&mut doc.fonts, before, node, value)?;
 	let layout = &mut doc.nodes[owner].layout;
-	let ifc = layout
-		.inline
-		.as_deref_mut()
-		.unwrap_or_else(|| &mut layout.anonymous[index]);
+	let ifc = match &mut layout.inline {
+		Some(ifc) => ifc,
+		None => &mut layout.extras.anonymous[index],
+	};
 	ifc.paragraph = paragraph;
 	layout.inline_changed();
 	Some(owner)

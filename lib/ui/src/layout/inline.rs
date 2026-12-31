@@ -19,7 +19,9 @@ use super::{
 use crate::{
 	ComputedStyle, NodeId, NodeKind, Nodes, Tag,
 	css::{Keyword as K, Property as P},
-	gfx, style, text,
+	gfx,
+	lazy::{Lazy, vacant_default},
+	style, text,
 };
 
 /// Most paragraph layouts cached per anonymous box (one per width constraint).
@@ -124,6 +126,20 @@ const fn logical_edges(mode: text::WritingMode, e: gfx::Insets) -> gfx::Insets {
 	}
 }
 
+/// The inline elements and boxes among an IFC's content: a run of plain text
+/// has none.
+#[derive(Debug, Default)]
+pub(super) struct InlineBoxes {
+	/// Inline elements.
+	pub elements: Vec<InlineElement>,
+	/// Atomic inline boxes.
+	atomics:      Vec<Atomic>,
+	/// Floats among the content.
+	floats:       Vec<FloatBox>,
+}
+
+vacant_default!(InlineBoxes);
+
 /// An anonymous box: a run of inline-level children of `holder` laid out as
 /// one inline formatting context.
 #[derive(Debug, Default)]
@@ -131,7 +147,7 @@ pub(super) struct AnonBox {
 	/// The containing element.
 	pub holder:    NodeId,
 	/// Top-level DOM nodes of the run.
-	pub children:  Vec<NodeId>,
+	pub children:  Box<[NodeId]>,
 	/// Whether this is an anonymous flex/grid item (else an anonymous block).
 	pub flex_item: bool,
 	/// Whether its lines open the holder's in-flow content (the first in-flow
@@ -152,12 +168,8 @@ pub(super) struct AnonBox {
 	items:         Vec<text::InlineItem>,
 	/// Span id → node.
 	pub spans:     Vec<NodeId>,
-	/// Inline elements.
-	pub elements:  Vec<InlineElement>,
-	/// Atomic inline boxes.
-	atomics:       Vec<Atomic>,
-	/// Floats among the content.
-	floats:        Vec<FloatBox>,
+	/// Inline elements, atomic inline boxes and floats among the content.
+	pub boxes:     Lazy<InlineBoxes>,
 	/// Whether `items` are current.
 	built:         bool,
 	/// Paragraph settings from the holder.
@@ -197,7 +209,7 @@ enum WidthDemand {
 impl AnonBox {
 	/// A new anonymous box over `children` of `holder`.
 	pub(super) fn new(holder: NodeId, children: Vec<NodeId>, flex_item: bool) -> Self {
-		Self { holder, children, flex_item, ..Self::default() }
+		Self { holder, children: children.into_boxed_slice(), flex_item, ..Self::default() }
 	}
 
 	/// Whether the items were built from `holder`, the holder's computed
@@ -210,8 +222,8 @@ impl AnonBox {
 	}
 
 	/// Whether atomic inline boxes or floats are among the content.
-	pub(super) const fn holds_boxes(&self) -> bool {
-		!self.atomics.is_empty() || !self.floats.is_empty()
+	pub(super) fn holds_boxes(&self) -> bool {
+		!self.boxes.atomics.is_empty() || !self.boxes.floats.is_empty()
 	}
 
 	/// Drops built items, shaped text and cached layouts: the fonts shape
@@ -259,7 +271,7 @@ impl AnonBox {
 		if self.flex_item
 			|| self.excluded
 			|| self.para.writing_mode.is_vertical()
-			|| self.children != [node]
+			|| *self.children != [node]
 			|| self.layout.size.width != width
 			|| !self.built_from(&nodes[self.holder].style.computed)
 			|| before.lines.len() != 1
@@ -293,7 +305,7 @@ impl AnonBox {
 		if self.built
 			&& !self.para.writing_mode.is_vertical()
 			&& self.para.direction != text::Direction::Auto
-			&& let [child] = self.children.as_slice()
+			&& let [child] = &*self.children
 			&& nodes[*child].parent == Some(self.holder)
 			&& let NodeKind::Text(value) = &nodes[*child].kind
 			&& let Some(text) = label_text(&mut self.items)
@@ -325,15 +337,17 @@ impl AnonBox {
 		// the holder's style and can supply it itself unless its baseline
 		// shifts. Keep span 0 reserved for the holder in either case.
 		let label = raise == 0.0
-			&& matches!(self.children.as_slice(), [child]
+			&& matches!(&*self.children, [child]
 				if nodes[*child].parent == Some(self.holder) && nodes[*child].layout.data.kind == Kind::Text);
 		let items = std::mem::replace(&mut self.items, Vec::with_capacity(if label { 1 } else { 2 }));
 		let shaped_from = (items, std::mem::take(&mut self.para));
 		self.spans.clear();
 		self.spans.reserve_exact(2);
-		self.elements.clear();
-		self.atomics.clear();
-		self.floats.clear();
+		if let Some(boxes) = self.boxes.held_mut() {
+			boxes.elements.clear();
+			boxes.atomics.clear();
+			boxes.floats.clear();
+		}
 		self.holder_style = Some(Rc::clone(holder));
 		if !label {
 			self.items.push(text::InlineItem::Text {
@@ -354,7 +368,7 @@ impl AnonBox {
 		para.trim = style::text_box_trim(holder, self.first_lines, self.last_lines);
 		self.para = para;
 		let children = std::mem::take(&mut self.children);
-		for &c in &children {
+		for &c in &*children {
 			self.walk(nodes, fonts, c, raise);
 		}
 		self.children = children;
@@ -434,7 +448,7 @@ impl AnonBox {
 				if end_spacer {
 					self.push_spacer(end, false, c, isolate.then_some('\u{2069}'));
 				}
-				self.elements.push(InlineElement {
+				self.boxes.elements.push(InlineElement {
 					node: c,
 					spans: first..self.spans.len() as u32,
 					start_spacer,
@@ -447,7 +461,7 @@ impl AnonBox {
 			Kind::Hidden | Kind::Marker => {},
 			_ if data.absolute => {},
 			_ if is_float(data) => {
-				self.floats.push(FloatBox {
+				self.boxes.floats.push(FloatBox {
 					item: self.items.len(),
 					node: c,
 					span,
@@ -462,7 +476,7 @@ impl AnonBox {
 				self.spans.push(c);
 			},
 			_ => {
-				self.atomics.push(Atomic {
+				self.boxes.atomics.push(Atomic {
 					item:   self.items.len(),
 					node:   c,
 					size:   gfx::Size::ZERO,
@@ -1057,8 +1071,8 @@ pub(super) fn measure(
 		cb
 	};
 	let mut changed = false;
-	for i in 0..tree.doc.layout.anon[k].atomics.len() {
-		let atomic = tree.doc.layout.anon[k].atomics[i];
+	for i in 0..tree.doc.layout.anon[k].boxes.atomics.len() {
+		let atomic = tree.doc.layout.anon[k].boxes.atomics[i];
 		let basis = tree.basis(atomic.node, limit, cb);
 		let (outer, baseline, size, margin) = if mode.is_vertical() {
 			tree.vertical_atomic_box(atomic.node, limit, basis, inputs.parent_size.width, mode)
@@ -1074,11 +1088,11 @@ pub(super) fn measure(
 			*b = baseline;
 			changed = true;
 		}
-		a.atomics[i].size = size;
-		a.atomics[i].margin = margin;
+		a.boxes.atomics[i].size = size;
+		a.boxes.atomics[i].margin = margin;
 	}
-	for i in 0..tree.doc.layout.anon[k].floats.len() {
-		let float = tree.doc.layout.anon[k].floats[i];
+	for i in 0..tree.doc.layout.anon[k].boxes.floats.len() {
+		let float = tree.doc.layout.anon[k].boxes.floats[i];
 		let basis = tree.basis(float.node, limit, cb);
 		let (size, margin) = if mode.is_vertical() {
 			tree.vertical_inline_size(float.node, limit, basis, inputs.parent_size.width)
@@ -1086,9 +1100,9 @@ pub(super) fn measure(
 			tree.float_box(float.node, limit, basis)
 		};
 		let a = &mut tree.doc.layout.anon[k];
-		a.floats[i].size = size;
-		a.floats[i].margin = margin;
-		let outer = a.floats[i].outer(mode).width;
+		a.boxes.floats[i].size = size;
+		a.boxes.floats[i].margin = margin;
+		let outer = a.boxes.floats[i].outer(mode).width;
 		if let text::InlineItem::Float { width, .. } = &mut a.items[float.item]
 			&& *width != outer
 		{
@@ -1135,7 +1149,7 @@ pub(super) fn measure(
 	// laid out around them, for this context alone (no cached paragraph).
 	let own = matches!(bfc, Bfc::Own);
 	let rtl = a.results[index].1.is_rtl();
-	let around = if a.floats.is_empty() && !beside {
+	let around = if a.boxes.floats.is_empty() && !beside {
 		None
 	} else {
 		let mut context = FloatContext::new();
@@ -1148,7 +1162,7 @@ pub(super) fn measure(
 			.shaped
 			.get_or_insert_with(|| text::shape(&mut doc.fonts, &a.items, &a.para));
 		let mut exclusions =
-			Around { floats: &mut floats, width, mode, boxes: &a.floats, placed: Vec::new() };
+			Around { floats: &mut floats, width, mode, boxes: &a.boxes.floats, placed: Vec::new() };
 		let paragraph =
 			text::layout_around(&mut doc.fonts, shaped, &a.items, width, &a.para, &mut exclusions);
 		let placed = exclusions.placed;
@@ -1162,7 +1176,7 @@ pub(super) fn measure(
 	let mut overflow = Rect { left: 0.0, right: p.width, top: 0.0, bottom: p.height };
 	let floats_bottom = if let Some((_, placed, bottom)) = &around {
 		for &(i, at) in placed {
-			let f = &a.floats[i];
+			let f = &a.boxes.floats[i];
 			let m = logical_edges(mode, f.margin);
 			let size = axes(mode, Size { width: f.size.w, height: f.size.h });
 			overflow.right = overflow.right.max(at.x + m.left + size.width);
@@ -1215,17 +1229,17 @@ pub(super) fn measure(
 		// where they went. They are laid out once the paragraph is let go of:
 		// their layout takes the tree.
 		let mut placements: Vec<Placed> = Vec::new();
-		for atomic in &a.atomics {
+		for atomic in &a.boxes.atomics {
 			doc.nodes[atomic.node].layout.data.placed = false;
 		}
-		for float in &a.floats {
+		for float in &a.boxes.floats {
 			doc.nodes[float.node].layout.data.placed = false;
 		}
-		if !a.atomics.is_empty() {
+		if !a.boxes.atomics.is_empty() {
 			for line in &paragraph.lines {
 				for placed in &line.boxes {
 					let node = a.spans[placed.span as usize];
-					if let Some(atomic) = a.atomics.iter().find(|at| at.node == node) {
+					if let Some(atomic) = a.boxes.atomics.iter().find(|at| at.node == node) {
 						placements.push(Placed {
 							node,
 							size: atomic.size,
@@ -1237,7 +1251,7 @@ pub(super) fn measure(
 			}
 		}
 		for (i, at) in floated {
-			let float = &a.floats[i];
+			let float = &a.boxes.floats[i];
 			let at = at_physical(at.x, at.y, float.size, float.margin);
 			placements.push(Placed { node: float.node, size: float.size, margin: float.margin, at });
 		}

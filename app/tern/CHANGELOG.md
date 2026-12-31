@@ -133,6 +133,7 @@ versions (`src/changelog.rs`).
 - Tern uses less CPU and GPU while its window is in the background: working tabs and chats hold their animations still
 - Newly opened windows use less video memory at many sizes until enlarged, and idle windows on macOS use less memory, most noticeably after scrolling or animations
 - Terminal notifications sent in many pieces use less memory, especially when they include a large icon
+- Long lists, chats and pages use less memory
 
 #### omp & agent chats
 
