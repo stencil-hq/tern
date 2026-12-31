@@ -7,10 +7,10 @@ use stencil_css::{Property, parse_value, values::Ligatures};
 use stencil_math::{Affine2, Rect, Vec2};
 use stencil_path::{PathBuilder, Seg};
 use stencil_text::{
-	Align, BoxAlign, Direction, EllipsisAt, Family, Fit, FitLines, FitMode, FontSmoothing,
+	Align, BOLD, BoxAlign, Direction, EllipsisAt, Family, Fit, FitLines, FitMode, FontSmoothing,
 	FontSystem, GlyphMask, HiddenText, InlineItem, Kerning, LineHeight, OverEdge, OverflowWrap,
 	Paragraph, ParagraphStyle, PlacedGlyph, TextBoxTrim, TextSnap, TextStyle, TextTransform,
-	UnderEdge, WhiteSpace, Wrap, layout, layout_shaped, relayout_shaped, shape,
+	UnderEdge, WhiteSpace, Wrap, bold_items, layout, layout_shaped, relayout_shaped, shape,
 };
 
 const FONTS: &str = "tests/fixtures";
@@ -2329,12 +2329,12 @@ fn trimmed_caret_boxes_follow_their_own_span_across_bidi_and_newlines() {
 #[test]
 fn span_boxes_unite_the_stops_of_each_run() {
 	let mut fonts = fonts();
-	let tight = InlineItem::Text {
+	let tight = || InlineItem::Text {
 		text:  "tight".into(),
 		style: TextStyle { letter_spacing: -20.0, ..sans(14.0) },
 		span:  3,
 	};
-	let items = [
+	let reordered = vec![
 		run("one שלום two", 0),
 		InlineItem::Box {
 			width:    12.0,
@@ -2352,14 +2352,18 @@ fn span_boxes_unite_the_stops_of_each_run() {
 			align:    BoxAlign::Baseline,
 			span:     2,
 		},
-		tight,
+		tight(),
 		run(" and more words to wrap", 2),
 	];
+	// Without right-to-left text, stops are read off the glyphs.
+	let in_order = vec![run("one ", 0), tight(), run(" and more words to wrap", 2)];
 	let mut lines = 0;
-	for direction in [Direction::Ltr, Direction::Rtl] {
+	for (items, direction) in
+		[(&reordered, Direction::Ltr), (&reordered, Direction::Rtl), (&in_order, Direction::Ltr)]
+	{
 		for width in [None, Some(90.0)] {
 			let wrap = ParagraphStyle { white_space: WhiteSpace::PreWrap, ..pre(direction) };
-			let para = layout(&mut fonts, &items, width, &wrap);
+			let para = layout(&mut fonts, items, width, &wrap);
 			for line in 0..para.lines.len() {
 				let mut united: Vec<(u32, Rect)> = Vec::new();
 				for (span, rect) in para.logical_stop_boxes(line) {
@@ -2430,6 +2434,156 @@ fn ellipses_share_the_glyph_buffer_and_stand_in_their_run() {
 			}
 		}
 	}
+}
+
+/// A caret stop starts at its cluster's glyph and ends where the next one
+/// starts, in the source and along the line, whether it is read off the
+/// glyphs or stored: across ligatures and combining marks, inline boxes,
+/// forced breaks, ellipses and alignment.
+#[test]
+fn caret_stops_agree_with_the_glyphs() {
+	let mut fonts = fonts();
+	let boxed = InlineItem::Box {
+		width:    20.0,
+		height:   12.0,
+		baseline: 10.0,
+		align:    BoxAlign::Baseline,
+		span:     1,
+	};
+	let cases = [
+		vec![InlineItem::Text { text: "if a -> b != c => d".into(), style: mono(13.0), span: 0 }],
+		vec![run("office e\u{301}a\u{308} q\u{323}\u{307} fit ffi", 0)],
+		vec![run("ab ", 0), boxed, run(" cd ef\ngh ij\n\nkl", 2)],
+	];
+	let wrap = ParagraphStyle { white_space: WhiteSpace::PreWrap, ..pre(Direction::Ltr) };
+	let cut = |ellipsis_at| ParagraphStyle {
+		white_space: WhiteSpace::NoWrap,
+		ellipsis: true,
+		ellipsis_at,
+		..pre(Direction::Ltr)
+	};
+	let paras = [
+		wrap.clone(),
+		ParagraphStyle { align: Align::Center, ..wrap },
+		cut(EllipsisAt::End),
+		cut(EllipsisAt::Middle),
+	];
+	let mut ligated = false;
+	for (items, para) in cases.iter().flat_map(|c| paras.iter().map(move |p| (c, p))) {
+		for width in [60.0, 97.5, 1000.0] {
+			let paragraph = layout(&mut fonts, items, Some(width), para);
+			for (number, line) in paragraph.lines.iter().enumerate() {
+				let stops: Vec<_> = paragraph.stop_ranges(number).collect();
+				let glyphs: usize = line.runs.iter().map(|run| run.glyphs.len()).sum();
+				ligated |= width == 1000.0 && glyphs < stops.len() && items.len() == 1;
+				for (index, (span, bytes, a, b)) in stops.iter().enumerate() {
+					let mut own = line
+						.runs
+						.iter()
+						.filter(|run| run.span == *span && !run.text_range.is_empty())
+						.flat_map(|run| &run.glyphs)
+						.filter(|glyph| glyph.cluster as usize == bytes.start);
+					if let Some(glyph) = own.next() {
+						assert!((glyph.x - a).abs() < 1e-3, "{bytes:?} at {a}: {glyph:?}");
+					}
+					if let Some((next, after, left, _)) = stops.get(index + 1)
+						&& next == span
+						&& after.start == bytes.end
+					{
+						assert_eq!(left, b, "{bytes:?} then {after:?}");
+					}
+					assert_eq!(paragraph.caret(*span, bytes.start).0, *a, "{bytes:?}");
+					if b > a {
+						let at = paragraph.hit(a + (b - a) * 0.25, line.y + line.height * 0.5);
+						assert_eq!(at, (*span, bytes.start), "{width}");
+					}
+				}
+			}
+		}
+	}
+	assert!(ligated, "no case formed a ligature");
+}
+
+/// A collapsed run of spaces is one stop spanning its source, and the stops
+/// after it keep their source offsets.
+#[test]
+fn caret_stops_span_collapsed_spaces() {
+	let mut fonts = fonts();
+	let items = [run("ab   cd ", 0), run("  é  f", 1)];
+	let paragraph = layout(&mut fonts, &items, None, &ParagraphStyle::default());
+	let ranges: Vec<_> = paragraph
+		.stop_ranges(0)
+		.map(|(span, bytes, ..)| (span, bytes))
+		.collect();
+	assert_eq!(ranges, [
+		(0, 0..1),
+		(0, 1..2),
+		(0, 2..5),
+		(0, 5..6),
+		(0, 6..7),
+		(0, 7..8),
+		(1, 2..4),
+		(1, 4..6),
+		(1, 6..7),
+	]);
+}
+
+/// Asserts that `other` answers caret queries as `plain`, a layout of
+/// `source` as one item of span 0, does at the offsets `map` gives.
+fn assert_same_carets(
+	source: &str,
+	plain: &Paragraph,
+	other: &Paragraph,
+	map: impl Fn(usize) -> usize,
+) {
+	let offsets: Vec<usize> = (0..=source.len())
+		.filter(|&at| source.is_char_boundary(at))
+		.collect();
+	let to = |(span, at): (u32, usize)| (span, map(at));
+	assert_eq!(plain.lines.len(), other.lines.len());
+	for (number, line) in plain.lines.iter().enumerate() {
+		let expected: Vec<_> = plain
+			.stop_ranges(number)
+			.map(|(span, bytes, a, b)| (span, map(bytes.start)..map(bytes.end), a, b))
+			.collect();
+		assert_eq!(other.stop_ranges(number).collect::<Vec<_>>(), expected);
+		let y = line.y + line.height * 0.5;
+		for step in 0..=260u16 {
+			let x = f32::from(step) * 0.5;
+			assert_eq!(other.hit(x, y), to(plain.hit(x, y)), "({x}, {y})");
+		}
+		assert_eq!(other.line_bounds(number), plain.line_bounds(number).map(|(a, b)| (to(a), to(b))));
+	}
+	for &from in &offsets {
+		assert_eq!(other.locate(0, map(from)), plain.locate(0, from), "{from}");
+		for &until in &offsets {
+			assert_eq!(
+				other.selection_rects((0, map(from)), (0, map(until))),
+				plain.selection_rects((0, from), (0, until)),
+				"{from}..{until}"
+			);
+		}
+	}
+}
+
+/// The pieces [`bold_items`] cuts, joined again, answer as one item does, and
+/// so do offsets mapped to stand for another text's.
+#[test]
+fn joined_and_mapped_spans_keep_their_carets() {
+	let mut fonts = fonts();
+	// Heavy already: the pieces draw as the whole does, only their items differ.
+	let style = TextStyle { weight: BOLD, ..sans(14.0) };
+	let source = "Agents draft documents and reviews\ton a shared canvas\nwhile you steer them.";
+	let wrap = ParagraphStyle { white_space: WhiteSpace::PreWrap, ..ParagraphStyle::default() };
+	let whole = [InlineItem::Text { text: source.into(), style: style.clone(), span: 0 }];
+	let plain = layout(&mut fonts, &whole, Some(120.0), &wrap);
+	let (items, starts) = bold_items(source.into(), style, &[7..12, 27..34, 54..59]);
+	let mut joined = layout(&mut fonts, &items, Some(120.0), &wrap);
+	joined.join_spans(&starts);
+	assert_same_carets(source, &plain, &joined, |at| at);
+	let mut mapped = plain.clone();
+	mapped.map_offsets(0, |at| at * 3);
+	assert_same_carets(source, &plain, &mapped, |at| at * 3);
 }
 
 /// Mapped offsets change in the one buffer the runs share, and only those of

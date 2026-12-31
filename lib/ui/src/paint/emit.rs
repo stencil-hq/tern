@@ -2988,14 +2988,14 @@ fn source_ink(doc: &Document, node: NodeId) -> gfx::Rect {
 	let generation = n.paint.generation;
 	let current = doc.paint.flagged.is_empty() && !crate::extension::affects_subtree(doc, node);
 	if current
-		&& let Some((cached, ink)) = n.paint.ink.get()
+		&& let Some((cached, ink)) = n.paint.rare.get().and_then(|rare| rare.ink.get())
 		&& cached == generation
 	{
 		return ink;
 	}
 	let ink = measure_ink(doc, node, n);
 	if current {
-		n.paint.ink.set(Some((generation, ink)));
+		n.paint.rare().ink.set(Some((generation, ink)));
 	}
 	ink
 }
