@@ -1062,7 +1062,6 @@ impl Tern {
 		}
 		reactive::init(&mut app);
 		services::install(&mut app);
-		// Load plugin binds before the keymap is first applied.
 		crate::plugins::load(
 			&mut app,
 			#[cfg(native)]

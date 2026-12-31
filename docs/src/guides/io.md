@@ -78,25 +78,25 @@ rules](#json-ternjson): no functions, no cycles, and an empty table stored
 as `{}` comes back as an empty object unless it was tagged an array.
 
 The file is the plugin's on its machine, and both halves of a plugin, and
-the window halves of every window, use the same one. Each VM keeps the map
-in memory and reads the file again whenever it changed on disk (its
-modification time or length differs), so a `get` sees what any half last
-set, and a `set` updates the current file rather than writing back a stale
-copy. Two VMs setting at the same moment still race: the later rename wins.
+the window halves of every window, use the same one. The host half checks
+for changes before answering. A `set` updates the current file rather than
+writing back a stale copy. Two VMs setting at the same moment still race:
+the later rename wins.
 
-In the window half, workers read and write the file so a slow disk never
-freezes the window. A `get` normally sees the file as it is; when looking at it
-takes over 50 ms, it answers from the last read instead, and later calls catch
-up. A `set` returns at once, and that window's process sees the new value from
-then on; a write that fails afterwards is logged, not raised.
+In the window half, workers load the initial snapshot before the plugin
+entry runs. Later, `get` answers from the snapshot without waiting for a
+refresh; changes made by other processes become visible after a refresh
+finishes. A `set` queues the change, and this process sees the new value
+right away; a write that fails afterwards is logged, not raised.
 
 The store is meant for small state: every `set` serializes all of it.
 
 An absent file is an empty store. Read failures and invalid JSON raise an
 error instead of returning missing keys or overwriting the file. A failed
 reload preserves the last successful cache and retries on the next call.
-If the window half's first read takes over a second, the call raises `timed
-out`. Failed writes remove their temporary files.
+If a window VM calls `get` or `set` before it has a snapshot, the call starts
+a read and raises `kv store is still loading`. Failed writes remove their
+temporary files.
 
 ## Secrets: `tern.secrets`
 

@@ -1913,32 +1913,19 @@ fn invoke<R>(
 	}
 }
 
-/// Loads this machine's plugins into the window (`Tern::new`, after the
-/// sheets, before the keymap is first applied): their styles, window
-/// entries and the watch on their directory. Failures become toasts.
-///
-/// Reads them here: the window has no frame to hold up yet, and its first
-/// one needs their keys and routes. `installed`: what the directory holds,
-/// when the launch read it already ([`crate::syntaxes::install`]).
+/// Starts reading this machine's plugins without holding up the first frame.
+/// `installed` is the package list already read by
+/// [`crate::syntaxes::install`].
 pub fn load(app: &mut Tern, installed: Option<Installed>) {
 	let wake = app.plugins.host.wake.clone();
 	let version = app.plugins.registry.version;
-	// Headless runs stay deterministic: their windows start without
-	// plugins, and load them only when asked (world command `plugins
-	// fixtures`).
-	let read_before = installed.is_some();
-	let mut found = if app.session.ephemeral() {
-		None
-	} else {
-		// The window's settings were read for it: they are the saved ones.
+	app.plugins = start(app, None, wake, version, &[], HashMap::new());
+	// Headless windows load plugins only when explicitly asked.
+	if !app.session.ephemeral()
+		&& let Some(job) = job(app, Asked::All)
+	{
 		let switches = Some(super::switches(&app.session.settings));
-		job(app, Asked::All).map(|job| Job { switches, installed, ..job }.read())
-	};
-	app.plugins = start(app, found.as_mut(), wake, version, &[], HashMap::new());
-	if read_before && let Some(Found { installed, paths, .. }) = found {
-		let host = &app.plugins.host;
-		let wake = stencil_thread::Wake::Later(host.wake.clone());
-		reads::recheck(installed, paths.plugins, Arc::clone(&host.stale), wake);
+		start_read(app, Job { switches, installed, ..job });
 	}
 	settle(app);
 }
@@ -1981,6 +1968,10 @@ fn ask(app: &mut Tern, asked: Asked) {
 		land(app, asked, None);
 		return;
 	};
+	start_read(app, job);
+}
+
+fn start_read(app: &mut Tern, job: Job) {
 	let wake = stencil_thread::Wake::Later(app.plugins.host.wake.clone());
 	match Reading::start(job, wake) {
 		Ok(reading) => app.plugins.host.reading = Some(reading),
@@ -2062,6 +2053,11 @@ fn land_all(app: &mut Tern, mut found: Option<Found>) {
 	}
 	drop(old);
 	app.plugins = start(app, found.as_mut(), wake, version, &failed, children);
+	if let Some(Found { prewatch: true, installed, paths, .. }) = found {
+		let host = &app.plugins.host;
+		let wake = stencil_thread::Wake::Later(host.wake.clone());
+		reads::recheck(installed, paths.plugins, Arc::clone(&host.stale), wake);
+	}
 	app.plugins.registry.settled = settled;
 	app.plugins.registry.started = started;
 	app.plugins

@@ -378,15 +378,14 @@ but is not served as a successful fallback: the next call retries loading.
 `tern.kv.set: <io error>` when the file cannot be written (in the host half;
 the window half writes in the background and logs the failure).
 
-Both halves and every window's window half share the one file. Each VM
-keeps the map in memory and reads `kv.json` again when its modification
-time or length changed, so `get` sees other VMs' writes and `set` changes
-the current map instead of writing back a stale copy. Simultaneous sets
-from two VMs race; the last rename wins.
+Both halves and every window's window half share the one file. The host
+half checks for changes before answering. The window half loads a snapshot
+before its entry runs, then `get` answers from memory and requests a
+background refresh. Later calls see changes made by other processes.
+If no snapshot is ready yet, `get` and `set` raise `kv store is still loading`.
 
-The window half never waits long for the disk: `get` answers from the last read
-when looking at the file takes over 50 ms, and raises `timed out` when the
-first read takes over a second.
+`set` changes the current file instead of writing back a stale copy.
+Simultaneous sets from two VMs race; the last rename wins.
 
 ```lua
 local runs = (tern.kv.get("runs") or 0) + 1

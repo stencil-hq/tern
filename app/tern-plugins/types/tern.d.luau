@@ -3399,12 +3399,12 @@ declare tern: {
 	--- Resolves after finite, nonnegative `ms` milliseconds on the owner's timer clock.
 	sleep: (ms: number) -> Awaitable<nil>,
 
-	--- Persistent key/value store of JSON values in `<data>/kv.json`, shared by both halves and every window: each
-	--- VM reads the file again when it changed on disk, so gets see other VMs' sets.
+	--- Persistent key/value store of JSON values in `<data>/kv.json`, shared by both halves and every window.
 	--- A missing store is empty. Read/invalid-JSON errors raise, retain the last
 	--- successful cache and retry on the next call; errors never overwrite it.
-	--- The window half never waits long for the disk: a get answers from the last read when the file
-	--- takes over 50 ms (raising after 1 s if there is none), and a set is written in the background.
+	--- The host half checks the file synchronously. The window half reads a snapshot before its entry runs,
+	--- then refreshes in the background. Gets answer from memory and sets queue writes. Without a snapshot,
+	--- a call raises `kv store is still loading` while the first read runs.
 	kv: {
 		--- The value stored under `key`, or nil.
 		get: (key: string) -> any,

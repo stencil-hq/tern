@@ -195,9 +195,8 @@ The decision is `{block = "jsonx.explorer", args = {req.path}}`.
 
 The switch is the command "Toggle JSON explorer for .json opens", stored
 under `route_json` in `tern.kv`. Absent means on. The route reads it on
-every open: `tern.kv` is one store shared by every window (a VM re-reads
-`kv.json` only when the file changed), so flipping the switch in one window
-applies in every other at once.
+every open. Other windows see the switch after their key-value snapshot
+refreshes.
 
 ## Limits
 

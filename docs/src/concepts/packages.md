@@ -137,10 +137,9 @@ starts. Lua sees its absolute path as `tern.plugin.data`; programs run with
 file and a rename on every `tern.kv.set`.
 
 Both halves of a plugin, and the window half in every window, share this
-folder and one `tern.kv` store: each VM re-reads `kv.json` when the file's
-modification time or length changed, so a `get` sees other VMs' writes and a
-`set` never writes back a stale copy. Two `set`s at the same instant still
-race, and the last rename wins. See
+folder and one `tern.kv` store. Window reads use an in-memory snapshot
+refreshed in the background; a `set` never writes back a stale copy. Two
+`set`s at the same instant still race, and the last rename wins. See
 [Files, Processes, and Storage](../guides/io.md).
 
 ## Settings

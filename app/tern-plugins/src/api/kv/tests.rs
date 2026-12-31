@@ -51,19 +51,22 @@ impl Store {
 		Self { _tmp: tmp, _vm: vm, path, get, set }
 	}
 
+	fn data(&self) -> &Path {
+		self.path.parent().unwrap()
+	}
+
 	fn seed(&self) {
 		self.set.call::<()>(("previous", "kept")).unwrap();
 		assert_eq!(self.get.call::<String>("previous").unwrap(), "kept");
 	}
 }
 
-/// The string under `key` once a get finds `wanted`: a window VM answers from
-/// its last read when a loaded machine is slow to look at the file.
+/// Waits for background refreshes until the window sees `wanted`.
 fn eventually(store: &Store, key: &str, wanted: &str) {
 	let deadline = Instant::now() + Duration::from_secs(10);
 	while store.get.call::<Option<String>>(key).unwrap().as_deref() != Some(wanted) {
 		assert!(Instant::now() < deadline, "`{key}` never became {wanted:?}");
-		super::flush(store.path.parent().unwrap());
+		super::flush(store.data());
 	}
 }
 
@@ -218,6 +221,7 @@ fn window_vm_writes_are_visible_immediately_and_coalesce_to_disk() {
 	let w_set: Function = w_kv.get("set").unwrap();
 	let h_kv: Table = host.api().get("kv").unwrap();
 	let h_get: Function = h_kv.get("get").unwrap();
+	super::prepare(&data);
 
 	for i in 1..=20 {
 		w_set.call::<()>(("n", i)).unwrap();
@@ -233,13 +237,16 @@ fn window_vm_writes_are_visible_immediately_and_coalesce_to_disk() {
 #[test]
 fn window_vm_sees_and_keeps_another_process_writes() {
 	let store = Store::of(Context::Window);
-	assert_eq!(store.get.call::<Option<String>>("theirs").unwrap(), None);
-	for theirs in ["first", "second one"] {
-		fs::write(&store.path, serde_json::json!({ "theirs": theirs }).to_string()).unwrap();
-		eventually(&store, "theirs", theirs);
-	}
+	fs::write(&store.path, br#"{"theirs":"first"}"#).unwrap();
+	super::prepare(store.data());
+
+	fs::write(&store.path, br#"{"theirs":"second one"}"#).unwrap();
+	assert_eq!(store.get.call::<String>("theirs").unwrap(), "first");
+	super::flush(store.data());
+	assert_eq!(store.get.call::<String>("theirs").unwrap(), "second one");
+
 	store.set.call::<()>(("mine", 1)).unwrap();
-	super::flush(store.path.parent().unwrap());
+	super::flush(store.data());
 	let saved: serde_json::Value = serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
 	assert_eq!(saved, serde_json::json!({"theirs": "second one", "mine": 1}));
 }
@@ -249,18 +256,20 @@ fn window_vm_raises_on_a_corrupt_store_and_recovers() {
 	let store = Store::of(Context::Window);
 	let corrupt = b"{not JSON";
 	fs::write(&store.path, corrupt).unwrap();
+	super::prepare(store.data());
 	for _ in 0..2 {
 		let error = store.get.call::<Option<String>>("key").unwrap_err();
 		assert!(external(&error).is::<serde_json::Error>());
 		let error = store.set.call::<()>(("key", true)).unwrap_err();
 		assert!(external(&error).is::<serde_json::Error>());
 	}
-	super::flush(store.path.parent().unwrap());
+	super::flush(store.data());
 	assert_eq!(fs::read(&store.path).unwrap(), corrupt);
 	fs::write(&store.path, br#"{"key":"repaired"}"#).unwrap();
-	// The look at the repaired file may outlast one call's wait.
-	let _ = store.get.call::<Option<String>>("key");
-	super::flush(store.path.parent().unwrap());
+	assert!(
+		external(&store.get.call::<Option<String>>("key").unwrap_err()).is::<serde_json::Error>()
+	);
+	super::flush(store.data());
 	eventually(&store, "key", "repaired");
 }
 
@@ -319,7 +328,7 @@ impl Stall {
 fn a_stalled_disk_never_blocks_a_window_vm() {
 	let store = Store::of(Context::Window);
 	fs::write(&store.path, br#"{"theirs":"before"}"#).unwrap();
-	assert_eq!(store.get.call::<String>("theirs").unwrap(), "before");
+	super::prepare(store.data());
 
 	let stall = Stall::start(&store.path, br#"{"theirs":"after the stall"}"#);
 	let started = Instant::now();
@@ -331,7 +340,7 @@ fn a_stalled_disk_never_blocks_a_window_vm() {
 	assert_eq!((during.as_deref(), mine), (Some("before"), Some(1)));
 
 	stall.end();
-	super::flush(store.path.parent().unwrap());
+	super::flush(store.data());
 	let saved: serde_json::Value = serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
 	assert_eq!(saved, serde_json::json!({"theirs": "after the stall", "mine": 1}));
 	assert_eq!(store.get.call::<String>("theirs").unwrap(), "after the stall");
@@ -346,13 +355,14 @@ fn a_store_that_never_loaded_raises_while_the_disk_stalls() {
 	let get = store.get.call::<Option<String>>("key");
 	let set = store.set.call::<()>(("key", "lost"));
 	let took = started.elapsed();
-	assert!(took < Stall::LIMIT / 2, "the window waited {took:?} for the disk");
-	for error in [get.unwrap_err(), set.unwrap_err()] {
-		let error = external(&error).downcast_ref::<std::io::Error>().unwrap();
-		assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-	}
 
 	stall.end();
-	super::flush(store.path.parent().unwrap());
+	super::flush(store.data());
+
+	assert!(took < Duration::from_millis(500), "the window waited {took:?} for the first read");
+	for error in [get.unwrap_err(), set.unwrap_err()] {
+		let error = external(&error).downcast_ref::<std::io::Error>().unwrap();
+		assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+	}
 	eventually(&store, "key", "kept");
 }

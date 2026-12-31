@@ -1,8 +1,7 @@
-//! Reading the plugins for a reload, off the UI thread.
+//! Reading window plugins off the UI thread.
 //!
-//! Every file a reload needs is read by a worker ([`Job::read`]), and the
-//! plugins the window has run on until [`super::poll`] puts what it read in
-//! their place: a disk that answers late delays the reload, never a frame.
+//! Workers read the packages for launch and reload ([`Job::read`]), and the
+//! window keeps its current plugins until [`super::poll`] installs the result.
 
 use std::{
 	collections::HashMap,
@@ -73,6 +72,8 @@ pub(super) struct Job {
 
 /// What a [`Job`] read.
 pub(super) struct Found {
+	/// The manifest snapshot predates its watcher and must be rechecked.
+	pub prewatch:  bool,
 	/// Where the packages and their data are.
 	pub paths:     Paths,
 	/// Which plugins may load.
@@ -128,6 +129,7 @@ impl Job {
 		let Self { asked, paths, switches, installed, watch } = self;
 		let _span = tracing::debug_span!("plugins_window_read").entered();
 		let switches = switches.unwrap_or_else(|| plugins::switches(&Settings::load()));
+		let prewatch = installed.is_some();
 		let installed = installed.unwrap_or_else(|| manifest::load(&paths.plugins));
 		// Before the entries and modules are read, so an edit to one meanwhile
 		// is seen.
@@ -138,7 +140,7 @@ impl Job {
 			.filter(|package| asked.covers(package.id()) && switches.allows(package.id()))
 			.map(|package| (package.id().to_owned(), Half::read(package, &paths)))
 			.collect();
-		Found { paths, switches, installed, halves, watcher }
+		Found { prewatch, paths, switches, installed, halves, watcher }
 	}
 }
 

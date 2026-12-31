@@ -3,7 +3,7 @@
 //! A window half's VM lives on the UI thread, where one file call the disk
 //! holds up freezes the window. [`Sources::read`] makes the calls loading the
 //! half needs, on a thread that may wait: its entry, the modules it may
-//! `require`, its translation catalogs and its data directory. A
+//! `require`, its translation catalogs and its initial key-value snapshot. A
 //! [`Vm`](crate::vm::Vm) whose [`Owner::sources`](crate::vm::Owner::sources)
 //! has them loads from memory.
 
@@ -17,6 +17,7 @@ use stencil_hash::{HashMap, HashSet};
 use stencil_i18n::{CatalogEntries, Locale, tr};
 
 use crate::{
+	api::kv,
 	i18n::disk,
 	manifest::{Package, Paths},
 	watch::{MAX_DEPTH, MAX_ENTRIES, in_vcs},
@@ -42,8 +43,7 @@ impl Sources {
 	/// Module file extensions, in lookup order.
 	pub(crate) const EXTENSIONS: [&str; 2] = ["luau", "lua"];
 
-	/// Reads what running `package`'s entry `entry` needs, and creates its
-	/// data directory.
+	/// Reads what running `package`'s window entry needs, off the window thread.
 	///
 	/// Modules are read breadth-first up to the bounds the package's watch
 	/// has and [`MODULES_MAX`]; `require` looks for one left out on the disk.
@@ -57,7 +57,9 @@ impl Sources {
 		let source = fs::read(&entry).map_err(|e| {
 			tr!("vm.read_entry", path = entry.to_string_lossy(), error = e.to_string())
 		})?;
-		create_data(package.id(), &package.data_dir(paths));
+		let data = package.data_dir(paths);
+		create_data(package.id(), &data);
+		kv::prepare(&data);
 		let mut sources = Self {
 			locales: disk::catalogs(package.id(), &dir, package.locales_dir.as_deref()),
 			files: HashMap::default(),

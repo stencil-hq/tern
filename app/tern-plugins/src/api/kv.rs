@@ -10,11 +10,10 @@
 //!
 //! Host VMs ([`Context::Host`]) run on worker threads and do all of this
 //! synchronously. Window VMs ([`Context::Window`]) run on the UI thread, where
-//! any file call, even a `stat`, can block for seconds (a virus scanner's
-//! filter, a sleeping disk, APFS snapshots). They never touch the file: a
-//! [`Store`] reads and writes it on workers. A `get` waits for the worker's
-//! look at the file, but no longer than [`WARM_WAIT`] before it answers from
-//! the last map read. A `set` queues its key and returns; gets see it at once.
+//! any file call, even a `stat`, can block for seconds. A [`Store`] reads and
+//! writes on workers. Window entries start with a snapshot read ahead of time;
+//! a `get` requests a refresh and answers from memory without waiting for it.
+//! A `set` queues its key and returns; gets see it at once.
 
 use std::{
 	error::Error,
@@ -25,7 +24,7 @@ use std::{
 		Arc, LazyLock,
 		atomic::{AtomicU64, Ordering},
 	},
-	time::{Duration, SystemTime},
+	time::SystemTime,
 };
 
 use mlua::{Lua, Table, Value};
@@ -39,14 +38,6 @@ use crate::vm::{Context, State};
 
 #[cfg(test)]
 mod tests;
-
-/// How long a window VM waits for a look at the file before it answers from
-/// the last map read. A disk that works answers within a fraction of this.
-const WARM_WAIT: Duration = Duration::from_millis(50);
-
-/// How long it waits when no read has succeeded yet, so there is no map to
-/// answer from and the call raises instead.
-const COLD_WAIT: Duration = Duration::from_secs(1);
 
 /// Why the file could not be read or written; shared by every call it fails.
 type Failure = Arc<dyn Error + Send + Sync>;
@@ -65,10 +56,8 @@ enum Job {
 	/// Nothing: no worker runs.
 	#[default]
 	Idle,
-	/// Looking at the file for a window VM that waits for it.
+	/// Refreshing the snapshot.
 	Reading,
-	/// The same, but the wait ran out: calls stop waiting until it is done.
-	Late,
 	/// Writing queued edits.
 	Writing,
 }
@@ -117,32 +106,16 @@ impl Store {
 		st.queued.get(key).or_else(|| st.writing.get(key)).cloned()
 	}
 
-	/// The map in the file, for a window VM: fresh when a worker can look at
-	/// the file in time, else as last read.
+	/// Returns the snapshot for a window VM and requests a refresh.
 	///
 	/// # Errors
-	/// The last look at the file failed, or none has finished yet.
+	/// The last read failed or no snapshot is ready yet.
 	fn map(self: &Arc<Self>) -> mlua::Result<Arc<Map<String, Json>>> {
 		let mut st = self.state.lock();
 		if st.job == Job::Idle {
 			let store = Arc::clone(self);
-			// The UI thread waits for this one.
-			blocking::run(Qos::Interactive, move || store.read()).map_err(mlua::Error::external)?;
+			blocking::run(Qos::Utility, move || store.read()).map_err(mlua::Error::external)?;
 			st.job = Job::Reading;
-		}
-		if st.job == Job::Reading {
-			let wait = if st.cache.is_some() {
-				WARM_WAIT
-			} else {
-				COLD_WAIT
-			};
-			self
-				.changed
-				.wait_while_for(&mut st, |st| st.job == Job::Reading, wait);
-			if st.job == Job::Reading {
-				st.job = Job::Late;
-				tracing::debug!(path = %self.path.display(), "kv store is slow to read");
-			}
 		}
 		if let Some(failure) = &st.failure {
 			return Err(raise(Arc::clone(failure)));
@@ -150,7 +123,12 @@ impl Store {
 		st.cache
 			.as_ref()
 			.map(|cache| Arc::clone(&cache.map))
-			.ok_or_else(|| mlua::Error::external(io::Error::from(io::ErrorKind::TimedOut)))
+			.ok_or_else(|| {
+				mlua::Error::external(io::Error::new(
+					io::ErrorKind::WouldBlock,
+					"kv store is still loading",
+				))
+			})
 	}
 
 	/// Queues `value` (null deletes) for `key`, to be written by a worker.
@@ -235,6 +213,22 @@ impl Store {
 		self
 			.changed
 			.wait_while(&mut self.state.lock(), |st| st.job == Job::Writing || !st.queued.is_empty());
+	}
+}
+
+/// Loads the snapshot on the worker preparing a window plugin, before its entry
+/// can run.
+pub fn prepare(data: &Path) {
+	let store = Store::for_path(data.join("kv.json"));
+	let mut st = store.state.lock();
+	if st.job == Job::Idle {
+		st.job = Job::Reading;
+		drop(st);
+		store.read();
+	} else {
+		store.changed.wait_while(&mut st, |st| {
+			st.job == Job::Reading && st.cache.is_none() && st.failure.is_none()
+		});
 	}
 }
 

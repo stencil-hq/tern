@@ -2529,7 +2529,17 @@ fn a_launch_picks_up_an_edit_made_before_its_watch() {
 		 \"window.luau\"\nstyles = [\"probe.css\"]\n",
 	)
 	.expect("a manifest");
-	std::fs::write(package.join("window.luau"), "").expect("an entry");
+	std::fs::write(
+		package.join("window.luau"),
+		"assert(tern.kv.get('saved') == 'ready'); heard = {'loaded'}",
+	)
+	.expect("an entry");
+	let data = crate::plugins::paths()
+		.expect("plugin paths")
+		.data
+		.join("probe");
+	std::fs::create_dir_all(&data).expect("data directory");
+	std::fs::write(data.join("kv.json"), br#"{"saved":"ready"}"#).expect("saved data");
 	let style = |color: &str| {
 		std::fs::write(package.join("probe.css"), format!("html {{ --probe: {color} }}"))
 			.expect("a sheet");
@@ -2554,4 +2564,5 @@ fn a_launch_picks_up_an_edit_made_before_its_watch() {
 		assert!(Instant::now() < deadline, "still {color:?}");
 		std::thread::sleep(std::time::Duration::from_millis(5));
 	}
+	assert_eq!(plugin_strings(&app, "heard"), ["loaded"]);
 }
