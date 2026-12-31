@@ -66,8 +66,26 @@ impl Ring {
 	/// `solveRing`: the ring whose front card, `w` wide and at most `h`
 	/// tall, is as tall as it can be (in 6 px steps) while the ±2 cards' far
 	/// edge stays 18 px inside a box `box_h` tall centered on the axis.
+	/// A missing height uses the minimum card size, a missing width zero.
 	pub fn solve(w: f64, h: f64, box_h: f64) -> Self {
+		let w = if w.is_finite() { w } else { 0.0 };
+		if !h.is_finite() || !box_h.is_finite() {
+			return Self::new(w, SOLVE_MIN);
+		}
+
 		let mut h = h;
+		if h > 2.0 * PERSPECTIVE {
+			// Past the eye, the near edge projects backwards. Skip those
+			// heights in one step: subtracting 6 may not even change a huge h.
+			let g = Self::new(w, 0.0).geom(2.0 * S);
+			let eye = 2.0 * (PERSPECTIVE - g.z) / (g.s * (g.tilt * DEG).sin());
+			if h >= eye {
+				// Keep the original 6 px grid without subtracting two huge numbers.
+				let offset = h % SOLVE_STEP;
+				let steps = ((eye - offset) / SOLVE_STEP).ceil() - 1.0;
+				h = offset + steps * SOLVE_STEP;
+			}
+		}
 		loop {
 			let ring = Self::new(w, h);
 			let g2 = ring.geom(2.0 * S);
@@ -309,6 +327,27 @@ mod tests {
 		assert!((r.h - 454.0).abs() < 1e-12, "H {}", r.h);
 		assert!((r.ry - 472.200_229_090_511_1).abs() < 1e-9, "Ry {}", r.ry);
 		assert!((r.rail - 184.0).abs() < 1e-12);
+	}
+
+	#[test]
+	fn oversized_sheets_keep_the_original_step_grid_below_the_eye() {
+		for height in [1e12, 1e18] {
+			// Like 580, both heights are 4 px past a multiple of 6.
+			assert_eq!(Ring::solve(640.0, height, 860.0), Ring::new(640.0, 454.0));
+			assert_eq!(Ring::solve(100.0, height, 500.0), Ring::new(100.0, 316.0));
+		}
+		let ring = Ring::solve(100.0, f64::MAX, f64::MAX);
+		let edge = proj_local(&ring.geom(2.0 * S), 0.0, ring.h / 2.0, None);
+		assert!(edge.z < PERSPECTIVE && edge.y.is_finite());
+	}
+
+	#[test]
+	fn nonfinite_dimensions_still_give_a_usable_ring() {
+		for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+			assert_eq!(Ring::solve(100.0, invalid, 500.0), Ring::new(100.0, SOLVE_MIN));
+			assert_eq!(Ring::solve(100.0, 580.0, invalid), Ring::new(100.0, SOLVE_MIN));
+			assert_eq!(Ring::solve(invalid, 580.0, 860.0), Ring::new(0.0, 454.0));
+		}
 	}
 
 	#[test]
