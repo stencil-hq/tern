@@ -314,6 +314,7 @@ versions (`src/changelog.rs`).
 - A thinking level given with `--model` is now matched against the new model's levels
 - On the main session, the Agents tray highlighted the first subagent's card instead of its Main tab
 - Spotlight totals beside "Worked for" and on a step's line no longer count tokens that held-out results only would have saved
+- In a narrow pane, the thinking ring beside the model's name kept showing the old level after you changed it
 
 #### Tabs
 

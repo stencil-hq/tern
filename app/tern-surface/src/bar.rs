@@ -37,9 +37,11 @@
 //!
 //! A change in what the items say or in the bar's width keeps the last fit
 //! while it still holds ([`holds`]): the row still shows whole, has the same
-//! items, no shown folder needs its directories re-capped, the facts measure
-//! as they did (the narrowest still fits their room and, beside a folder, all
-//! of them still take what they took; they drop among themselves in place,
+//! items, a cut effort chip is as it was (a new level redraws its merged
+//! glyph, and may be short enough to bring the chip back), no shown folder
+//! needs its directories re-capped, the facts measure as they did (the
+//! narrowest still fits their room and, beside a folder, all of them still
+//! take what they took; they drop among themselves in place,
 //! [`kinds::chrome`]), and neither narrower items nor a wider bar have freed
 //! the room the last item cut needs to come back ([`Held::headroom`]).
 //! Avoiding unnecessary `.sf-measure` trials keeps rapid resizes and ticking
@@ -149,6 +151,9 @@ struct Held {
 	/// The items in the row that keep their natural width (all but the
 	/// folder, the facts and what grows), with their widths (px).
 	widths:   Vec<(NodeId, f32)>,
+	/// The cut effort chip's subtree revision, which the merged glyph and the
+	/// chip's natural width are from.
+	effort:   Option<EpochId>,
 	/// The facts' subtree revision.
 	facts:    Option<EpochId>,
 	/// The facts' natural widths at that revision ([`fact_widths`]).
@@ -280,11 +285,14 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 	let facts = extras.map(|n| doc.subtree_epoch(n));
 	let flexible = [place, steps[FACTS]];
 	let cut = Atom::new("sf-cut");
+	let effort = child(doc, bar, "effort");
+	let cut_effort = effort
+		.filter(|_| steps[MERGE].is_some_and(|el| cx.ui.node(el).has_class(cut)))
+		.map(|n| doc.subtree_epoch(n));
 	if let Some(trial) = trial {
 		match trial {
 			Trial::Cut { from, merged, last, model: prior_model } => {
 				let model = drawn("model");
-				let effort = child(doc, bar, "effort");
 				let give = extras.map_or(0.0, |x| give(cx, x, steps[FACTS]));
 				let pair = model.zip(effort);
 				let last = match (last, prior_model) {
@@ -308,7 +316,8 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 				}
 				let widths = rigid(cx.ui, el, flexible);
 				let sizes = extras.and_then(|x| fact_widths(cx, x));
-				cx.st.composer.bar.held = Some(Held { widths, facts, sizes, headroom });
+				cx.st.composer.bar.held =
+					Some(Held { widths, effort: cut_effort, facts, sizes, headroom });
 			},
 		}
 		return cx.ui.generation() != before;
@@ -332,11 +341,12 @@ pub fn fit(cx: &mut Cx<'_>) -> bool {
 		end_caption(cx, bar, el, steps[USAGE]);
 		let widths = rigid(cx.ui, el, flexible);
 		let sizes = extras.and_then(|x| fact_widths(cx, x));
-		cx.st.composer.bar.held = Some(Held { widths, facts, sizes, headroom: f32::INFINITY });
+		cx.st.composer.bar.held =
+			Some(Held { widths, effort: cut_effort, facts, sizes, headroom: f32::INFINITY });
 		return cx.ui.generation() != before;
 	}
 	if let Some(width_delta) = check
-		&& holds(cx, el, place, flexible, extras, width_delta)
+		&& holds(cx, el, place, flexible, cut_effort, extras, width_delta)
 	{
 		end_caption(cx, bar, el, steps[USAGE]);
 		if width_delta != 0.0
@@ -399,6 +409,7 @@ fn holds(
 	el: NodeId,
 	place: Option<NodeId>,
 	flexible: [Option<NodeId>; 2],
+	effort: Option<EpochId>,
 	extras: Option<&Node>,
 	width_delta: f32,
 ) -> bool {
@@ -407,7 +418,7 @@ fn holds(
 	let Some(held) = cx.st.composer.bar.held.as_ref() else {
 		return false;
 	};
-	if overflow(ui, el) > SLACK {
+	if held.effort != effort || overflow(ui, el) > SLACK {
 		return false;
 	}
 	// A shown folder caps its leading directories against the bar's exact
@@ -828,6 +839,8 @@ fn glyph(cx: &mut Cx<'_>) -> NodeId {
 
 #[cfg(test)]
 mod tests {
+	use std::{cell::Cell, rc::Rc};
+
 	use super::*;
 
 	#[test]
@@ -1002,6 +1015,59 @@ mod tests {
 				.expect("node mounted")
 		}
 
+		/// omp's thinking level changes.
+		fn level(&mut self, level: &str) {
+			self.frame(serde_json::json!([
+				["set", "effort", {"title": format!("Thinking effort: {level}")}],
+				["set", "effort.m", {"level": level}],
+				["set", "effort.t", {"text": level}],
+			]));
+			self.sync();
+		}
+
+		/// Fits the bar at `width` from one that shows everything; whether the
+		/// effort chip is cut there.
+		fn cuts_effort_at(&mut self, width: f32) -> bool {
+			for width in [900.0, width] {
+				self.ui.set_viewport(width, 600.0, 1.0);
+				self.sync();
+			}
+			self.ui.has_class(self.el("effort"), "sf-cut")
+		}
+
+		/// Fits the bar where place is cut and effort is merged, while usage and
+		/// facts stay shown with spare room above the narrowest fact; its width.
+		fn merge_beside_facts(&mut self) -> f32 {
+			let [effort, usage, extras] = ["effort", "usage", "extras"].map(|id| self.el(id));
+			(220_u16..=700)
+				.rev()
+				.step_by(5)
+				.map(f32::from)
+				.find(|&w| {
+					self.ui.set_viewport(w, 600.0, 1.0);
+					self.sync();
+					self.ui.has_class(effort, "sf-cut")
+						&& !self.ui.has_class(usage, "sf-cut")
+						&& !self.ui.has_class(extras, "sf-cut")
+						&& self.ui.box_size(extras).w > 55.0
+				})
+				.expect("a width with merged effort and room for facts")
+		}
+
+		/// The level and tooltip of each ring the model chip shows.
+		fn rings(&self) -> Vec<(String, String)> {
+			let ui = &self.ui;
+			let attr = |el, name| {
+				let value = ui.attr(el, name).and_then(|v| v.text());
+				value.map_or_default(std::borrow::Cow::into_owned)
+			};
+			ui.children(self.el("model"))
+				.iter()
+				.filter(|&&c| ui.has_class(c, "sf-effort") && !ui.has_class(c, "sf-cut"))
+				.map(|&c| (attr(c, "data-level"), attr(c, "title")))
+				.collect()
+		}
+
 		fn mount_full_bar(&mut self) {
 			self.frame(serde_json::json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
 				{"id": "n", "k": "col", "p": {"role": "omp.editor"}, "c": [
@@ -1030,6 +1096,16 @@ mod tests {
 			]}]]));
 			self.sync();
 		}
+	}
+
+	/// Counts in `measured` the layouts of `el` that measure the row.
+	fn watch(ui: &mut UiDocument, el: NodeId, measured: Rc<Cell<u32>>) {
+		ui.after_layout(el, move |ui| {
+			if ui.has_class(el, "sf-measure") {
+				measured.set(measured.get() + 1);
+			}
+			watch(ui, el, measured);
+		});
 	}
 
 	/// Resizing across folder cut, effort merge and usage cut must settle in a
@@ -1065,38 +1141,13 @@ mod tests {
 	/// cleanly once a threshold is crossed.
 	#[test]
 	fn resizing_within_a_cut_tier_keeps_the_fit_without_remeasuring() {
-		use std::{cell::Cell, rc::Rc};
-
 		let mut h = BarHarness::new();
 		h.mount_full_bar();
 		let bar = h.el("bar");
 		let effort = h.el("effort");
 		let usage = h.el("usage");
-		let extras = h.el("extras");
-		// Find a width where place is cut and effort is merged, while usage and
-		// facts stay shown with spare room above the narrowest fact.
-		let start = (220_u16..=700)
-			.rev()
-			.step_by(5)
-			.map(f32::from)
-			.find(|&w| {
-				h.ui.set_viewport(w, 600.0, 1.0);
-				h.sync();
-				h.ui.has_class(effort, "sf-cut")
-					&& !h.ui.has_class(usage, "sf-cut")
-					&& !h.ui.has_class(extras, "sf-cut")
-					&& h.ui.box_size(extras).w > 55.0
-			})
-			.expect("a width with merged effort and room for facts");
+		let start = h.merge_beside_facts();
 
-		fn watch(ui: &mut UiDocument, el: NodeId, measured: Rc<Cell<u32>>) {
-			ui.after_layout(el, move |ui| {
-				if ui.has_class(el, "sf-measure") {
-					measured.set(measured.get() + 1);
-				}
-				watch(ui, el, measured);
-			});
-		}
 		let measured = Rc::new(Cell::new(0));
 		watch(&mut h.ui, bar, Rc::clone(&measured));
 
@@ -1121,6 +1172,84 @@ mod tests {
 			"crossing a threshold still settles in one frame"
 		);
 		assert!(h.ui.has_class(usage, "sf-cut"), "usage gave way once facts ran out of room");
+	}
+
+	/// The ring merged into the model chip follows the level, while a working
+	/// session's cost ticks beside it without measuring the row again.
+	#[test]
+	fn the_merged_ring_follows_the_thinking_level() {
+		let mut h = BarHarness::new();
+		h.mount_full_bar();
+		// A width where not even a word as short as this finds room.
+		h.level("off");
+		h.merge_beside_facts();
+		let [bar, usage] = ["bar", "usage"].map(|id| h.el(id));
+		for level in ["low", "xhigh", "off"] {
+			h.level(level);
+			assert_eq!(h.rings(), [(level.to_owned(), format!("Thinking effort: {level}"))]);
+			assert!(!h.ui.has_class(bar, "sf-measure"), "{level}: .sf-measure leaked past one frame");
+		}
+		let measured = Rc::new(Cell::new(0));
+		watch(&mut h.ui, bar, Rc::clone(&measured));
+		for cost in ["$0.14", "$0.15", "$0.16"] {
+			h.frame(serde_json::json!([["set", "usage", {"text": cost}]]));
+			h.sync();
+			assert!(!h.ui.has_class(usage, "sf-cut"));
+			assert_eq!(h.ui.text_content(usage), cost);
+		}
+		assert_eq!(measured.get(), 0, "the cost ticks in the row as it was fitted");
+	}
+
+	/// A cut effort chip that goes takes its merged ring with it, for a model
+	/// without thinking.
+	#[test]
+	fn the_merged_ring_goes_with_the_effort_chip() {
+		let mut h = BarHarness::new();
+		h.mount_full_bar();
+		h.merge_beside_facts();
+		h.frame(serde_json::json!([["del", "effort"]]));
+		h.sync();
+		assert_eq!(h.rings(), []);
+	}
+
+	/// omp folding the level into its model chip itself (its compact thinking
+	/// level turned on) leaves one ring there, omp's.
+	#[test]
+	fn omps_own_folded_level_replaces_the_merged_ring() {
+		let mut h = BarHarness::new();
+		h.mount_full_bar();
+		h.merge_beside_facts();
+		h.frame(serde_json::json!([
+			["del", "model"],
+			["del", "effort"],
+			["add", "model", "bar", "extras", {"id": "model", "k": "row", "p": {"role": "omp.composer.model"}, "c": [
+				{"id": "model.e", "k": "effort", "p": {"role": "omp.composer.model.effort", "level": "low", "title": "Thinking effort: low"}},
+				{"id": "model.t", "k": "text", "p": {"wrap": "none", "spans": [{"t": "Opus 5.5"}]}},
+			]}],
+		]));
+		h.sync();
+		assert_eq!(h.rings(), [("low".to_owned(), "Thinking effort: low".to_owned())]);
+	}
+
+	/// The effort chip comes back once a shorter level fits where the longer
+	/// one did not.
+	#[test]
+	fn a_shorter_thinking_level_brings_its_chip_back() {
+		let mut h = BarHarness::new();
+		h.mount_full_bar();
+		let width = (220_u16..=700)
+			.step_by(5)
+			.map(f32::from)
+			.find(|&w| {
+				h.level("off");
+				let short = h.cuts_effort_at(w);
+				h.level("medium");
+				!short && h.cuts_effort_at(w)
+			})
+			.expect("a width with room for off but not for medium");
+		h.level("off");
+		assert!(!h.ui.has_class(h.el("effort"), "sf-cut"), "{width}px: the chip is back");
+		assert_eq!(h.rings(), [], "{width}px: and its merged ring gone");
 	}
 
 	/// Hiding a bar while `.sf-measure` is on it removes the measuring class
