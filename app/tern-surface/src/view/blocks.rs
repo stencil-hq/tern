@@ -74,6 +74,8 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 	// Another paging (a chunk loaded or evicted, paging begun or over)
 	// takes the cold chunks and the units anew.
 	let paging = cx.surface.paged().map(|p| p.revision);
+	let history = paging.is_none() && cx.surface.listens() && Props(node.props()).flag("history");
+	cx.st.transcript.blocks.wraps.history = history;
 	if cx.st.transcript.blocks.paging != paging {
 		if paging.is_some() && cx.st.transcript.blocks.paging.is_none() {
 			let view = Rc::downgrade(cx.rc);
@@ -1245,15 +1247,17 @@ struct TailTrack {
 /// moved.
 #[derive(Default)]
 pub struct Wraps {
-	blocks:   HashMap<Arc<str>, Derived<Wrap>>,
+	/// Only a live, opted-in `main` can supply placeholder contents.
+	pub(super) history: bool,
+	blocks:             HashMap<Arc<str>, Derived<Wrap>>,
 	/// Per-child caches for large composite blocks (`children.len() > 16` or
 	/// `subtree_content() > 64`), so editing one child re-walks only that
 	/// child instead of every sibling.
-	children: HashMap<Arc<str>, HashMap<Arc<str>, Derived<Wrap>>>,
+	children:           HashMap<Arc<str>, HashMap<Arc<str>, Derived<Wrap>>>,
 	/// Blocks unfolded since the last estimate refresh (skipped while folded).
-	deferred: Vec<Arc<str>>,
+	deferred:           Vec<Arc<str>>,
 	/// Tail-update and tail-append tracking for [`blocks`] and [`regroup`].
-	tail:     TailTrack,
+	tail:               TailTrack,
 }
 
 impl Wraps {
@@ -1264,6 +1268,12 @@ impl Wraps {
 		let Some(block) = doc.get(id) else {
 			return 0.0;
 		};
+		if self.history
+			&& let Some(rows) = history_rows(block)
+		{
+			self.blocks.remove(&**id);
+			return rows;
+		}
 		let epoch = doc.subtree_epoch(block);
 		let prior = if let Some(cache) = self.blocks.get_mut(&**id) {
 			if let Some(wrap) = cache.get(epoch) {
@@ -1781,6 +1791,18 @@ fn mount_units(
 			Slot::Cold(k) => return Some(mount_cold(cx, &cold[k])),
 		};
 		let (el, was_stub) = mount_block(cx, id)?;
+		if cx.st.transcript.blocks.wraps.history && cx.doc().get(id).and_then(history_rows).is_some()
+		{
+			// Use the last measured height when returning to an unloaded block.
+			let height = cx.st.css(cx.ui.item_extent(main, u).px);
+			cx.ui.add_class(el, "sf-history");
+			cx.ui
+				.style(el)
+				.var("--sf-history-height", Length::Px(height));
+		} else if cx.ui.has_class(el, "sf-history") {
+			cx.ui.remove_class(el, "sf-history");
+			cx.ui.style(el).clear_var("--sf-history-height");
+		}
 		if was_stub {
 			hydrated = true;
 			changed.push(id.to_string());
@@ -1917,6 +1939,15 @@ fn mount_units(
 	cx.st.transcript.blocks.mounted = mounted;
 	cx.st.transcript.blocks.held = held_pairs;
 	true
+}
+
+/// A live program stands an empty column in for a block it can supply again.
+fn history_rows(node: &Node) -> Option<f32> {
+	if node.kind() != Kind::Col || !node.children().is_empty() {
+		return None;
+	}
+	let rows = Props(node.props()).num("historyRows")? as f32;
+	(rows.is_finite() && rows > 0.0).then_some(rows)
 }
 
 /// Mounts or draws block `id` of `main` ([`sync_node`]), a unit's first.

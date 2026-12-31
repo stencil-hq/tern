@@ -1609,6 +1609,19 @@ impl Views {
 						m.send = Some(event);
 					},
 					Output::Event(_) if stale => {},
+					Output::History { sf, first, last } => {
+						if open
+							&& !block
+							&& !stale
+							&& !hibernated
+							&& !sleeping
+							&& !term.tell_history(&sf, &first, &last)
+						{
+							events.push(
+								json!({"ev":"history", "sf":sf, "ranges":[{"first":&*first,"last":&*last}]}),
+							);
+						}
+					},
 					// Clicks, and splits let go of (`change`), go to the
 					// canvas's owner.
 					Output::Event(event) if canvas => {

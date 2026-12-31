@@ -778,6 +778,36 @@ impl View {
 			stencil_termview::PagedCopy::finish(ui, self.st.borrow().regions[0]);
 		}
 		let mut st = self.st.borrow_mut();
+		// A paced mount or a regroup can still be showing the old window.
+		// Ask for what layout wants, including folded steps in the last unit.
+		let blocks = &st.transcript.blocks;
+		if !env.visible || !blocks.wraps.history || st.host.offline {
+			st.transcript.blocks.history = None;
+		} else if let Some(wanted) = ui.checked_wanted_items(st.regions[0])
+			&& let Some(main) = surface.doc().get("main")
+		{
+			let ids = main.children();
+			if !wanted.is_empty()
+				&& let Some(first) = blocks.units.get(wanted.start).and_then(|&i| ids.get(i))
+				&& let Some(last) = ids
+					.get(..blocks.units.get(wanted.end).copied().unwrap_or(ids.len()))
+					.and_then(|span| span.last())
+			{
+				let born = surface.doc().birth_epoch(main);
+				if blocks
+					.history
+					.as_ref()
+					.is_none_or(|(root, a, b)| *root != born || a != first || b != last)
+				{
+					st.transcript.blocks.history = Some((born, Arc::clone(first), Arc::clone(last)));
+					st.out.push(Output::History {
+						sf:    surface.id().to_owned(),
+						first: Arc::clone(first),
+						last:  Arc::clone(last),
+					});
+				}
+			}
+		}
 		if !st.fit.waiting && ui.generation() != at && ui.needs_flush() {
 			// A grid can ask for another fit immediately after placing its
 			// blocks. Only the host's next layout can advance this view.

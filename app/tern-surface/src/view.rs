@@ -806,6 +806,16 @@ impl Intro {
 pub enum Output {
 	/// A TSP event for the program (`Screen::surface_event`), `sf` set.
 	Event(Value),
+	/// The inclusive live transcript range wanted by this view. A shared
+	/// terminal combines these before notifying the program.
+	History {
+		/// Surface id.
+		sf:    String,
+		/// First block in the window.
+		first: Arc<str>,
+		/// Last block in the window.
+		last:  Arc<str>,
+	},
 	/// Text the user typed into a field that kept it while the program could
 	/// not read input (`typeahead`), to send the program as typed
 	/// (`Terminal::write`) now that it can.
@@ -2631,6 +2641,8 @@ pub(crate) struct Blocks {
 	/// The placeholders of the cold chunks mounted, by chunk index: the
 	/// element and the CSS min-height it was given.
 	cold_els:              HashMap<u32, (NodeId, f32)>,
+	/// Root birth and inclusive block ids last requested from the live program.
+	history:               Option<(EpochId, Arc<str>, Arc<str>)>,
 	/// The paging revision `cold` was taken for; another regroups `main`.
 	paging:                Option<InstanceUid>,
 	/// A host navigation awaiting a page or its layout.
@@ -2684,6 +2696,7 @@ impl Blocks {
 			prev_kids:    Vec::new(),
 			cold:         Vec::new(),
 			cold_els:     HashMap::default(),
+			history:      None,
 			paging:       None,
 			pin:          None,
 		}

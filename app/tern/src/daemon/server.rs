@@ -2562,6 +2562,11 @@ impl Daemon {
 				let mut window_left = false;
 				let mut legacy_left = false;
 				if let Some(mut client) = self.clients.remove(&id) {
+					for &pane in client.view.history.keys() {
+						if client.view.shown.contains(&pane) {
+							self.tell_history(pane);
+						}
+					}
 					window_left = client.conn.ready && client.conn.kind.is_window();
 					legacy_left = window_left && client.conn.version < wire::HIBERNATE_LEVEL;
 					#[cfg(hosts)]
@@ -3152,9 +3157,18 @@ impl Daemon {
 			// which panes somebody looks at.
 			Request::Shown { panes } => {
 				let mut wake = Vec::new();
+				let mut history = Vec::new();
 				let mut every = false;
 				if let Some(client) = self.clients.get_mut(&from) {
 					every = client.key.every;
+					history.extend(
+						client
+							.view
+							.history
+							.keys()
+							.copied()
+							.filter(|pane| client.view.shown.contains(pane) != panes.contains(pane)),
+					);
 					client.view.shown = panes;
 					client.view.said = true;
 					for &pane in &client.view.shown {
@@ -3170,6 +3184,9 @@ impl Daemon {
 				}
 				self.refresh_terminal_themes();
 				self.tell_sight();
+				for pane in history {
+					self.tell_history(pane);
+				}
 				if every {
 					self.tell_viewers();
 				}
@@ -3183,6 +3200,30 @@ impl Daemon {
 				self.live_answered(from, pane, &call, op, sdp, error);
 			},
 			Request::LiveEvent { pane, call, event } => self.live_heard(from, pane, &call, event),
+			Request::HistoryWindow { pane, window } => {
+				let Some(client) = self.clients.get_mut(&from) else {
+					return;
+				};
+				let Some(p) = self.panes.get(&pane) else {
+					return;
+				};
+				if !client.conn.kind.is_window() || !client.key.sees(&p.window) {
+					return;
+				}
+				let Some(surface) = p
+					.term
+					.screen()
+					.surfaces()
+					.live()
+					.filter(|s| s.id() == window.sf)
+				else {
+					return;
+				};
+				client.view.history.insert(pane, (surface.key(), window));
+				if client.view.shown.contains(&pane) {
+					self.tell_history(pane);
+				}
+			},
 			Request::Checkout { pane, shown } => {
 				if !self.panes.contains_key(&pane) {
 					return;
@@ -3697,6 +3738,7 @@ impl Daemon {
 				hold:       level < wire::HOLD_LEVEL,
 				links:      level < wire::LINKS_LEVEL,
 				picker_tap: level < wire::PICKER_TAP_LEVEL,
+				history:    level < wire::HISTORY_WINDOW_LEVEL,
 			})
 	}
 
@@ -4979,6 +5021,7 @@ const fn request_kind(request: &Request) -> &'static str {
 		Request::HistoryPage { .. } => "history_page",
 		Request::Shown { .. } => "shown",
 		Request::Checkout { .. } => "checkout",
+		Request::HistoryWindow { .. } => "history_window",
 		Request::Attention { .. } => "attention",
 		Request::Shutdown { .. } => "shutdown",
 		Request::Show { .. } => "show",

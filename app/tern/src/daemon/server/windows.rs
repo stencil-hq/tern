@@ -1122,6 +1122,34 @@ impl Daemon {
 		self.tell_checkouts(window);
 	}
 
+	/// Replace the program's complete demand, including an empty set when
+	/// the last viewer leaves. The producer knows the order of block ids
+	/// and can merge overlaps without loading gaps between distant views.
+	pub(super) fn tell_history(&mut self, pane: u64) {
+		let Some(p) = self.panes.get_mut(&pane) else {
+			return;
+		};
+		let Some(surface) = p.term.screen().surfaces().live() else {
+			return;
+		};
+		let Some(main) = surface.doc().get("main") else {
+			return;
+		};
+		if main.props().get("history") != Some(&serde_json::Value::Bool(true)) {
+			return;
+		}
+		let ranges: Vec<_> = self
+			.clients
+			.values()
+			.filter(|c| !c.key.closed && c.key.sees(&p.window) && c.view.shown.contains(&pane))
+			.filter_map(|c| c.view.history.get(&pane))
+			.filter(|(key, _)| *key == surface.key())
+			.map(|(_, w)| serde_json::json!({"first":w.first, "last":w.last}))
+			.collect();
+		let event = serde_json::json!({"ev":"history", "sf":surface.id(), "ranges":ranges});
+		p.term.respond(|s| s.surface_event(&event));
+	}
+
 	/// [`Daemon::tell_checkout`] for each pane of window key `window`: a
 	/// window took its sizes.
 	pub(super) fn tell_checkouts(&mut self, window: &str) {

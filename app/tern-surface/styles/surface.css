@@ -218,8 +218,11 @@
 		pointer-events: none;
 	}
 	/* a col/row with nothing to show (view.rs): no box, so no gap around it */
-	.sf-void {
+	.sf-void:not(.sf-history) {
 		display: none !important;
+	}
+	.sf-history {
+		min-height: var(--sf-history-height);
 	}
 	/* the pointing hand: everything in a surface that takes a click shows it, even over its
 	   selectable text (links too: .sf-link) — a node with a click action, buttons (the `button`

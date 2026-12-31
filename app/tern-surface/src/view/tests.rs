@@ -646,6 +646,115 @@ fn eviction_keeps_the_selection_focus_and_navigation_targets() {
 }
 
 #[test]
+fn live_history_requests_the_window_again_on_return_and_keeps_measured_heights() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	let mut pane = Keyboard::new();
+	<stencil_effects::Effects as stencil_ui::Plugin>::install(&mut pane.ui);
+	stencil_kit::install(&mut pane.ui, &[
+		&stencil_theme_geist::GEIST,
+		&stencil_theme_geist::PRODUCT,
+	]);
+	stencil_kit::add_sheets(&mut pane.ui, crate::SHEETS);
+	pane.ui.set_viewport(800.0, 600.0, 1.0);
+	let body = pane.ui.body();
+	let pager = pane.ui.create(Tag::Div);
+	pane.ui.append(body, pager);
+	pane.ui.add_class(pager, "pager");
+	assert!(
+		pane
+			.ui
+			.add_sheet("pager.css", ".pager { height: 500px; overflow-y: auto }")
+			.is_empty()
+	);
+	drop(pane.view.unmount(&mut pane.ui));
+	pane.view = View::mount(&mut pane.ui, Hosts { main: pager, dock: body, layer: body });
+	let rows: Vec<_> = (0..400)
+		.map(|i| json!({"id":format!("row{i}"), "k":"col", "p":{"historyRows":3}}))
+		.collect();
+	pane.frame(json!([["add","main","s1",null,
+		{"id":"main","k":"col","p":{"history":true},"c":rows}]]));
+	let key = pane.surface().key();
+	let main = pane.view.st.borrow().regions[0];
+	let window = |view: &mut View| {
+		view.take().into_iter().rev().find_map(|out| match out {
+			Output::History { sf, first, last } => Some((sf, first, last)),
+			_ => None,
+		})
+	};
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	let start = window(&mut pane.view).expect("newly enabled window");
+	assert_eq!(start.0, "s1");
+	assert_eq!(&*start.1, "row0");
+	assert_ne!(&*start.2, "row399");
+	let placeholder = pane.ui.item_element(main, 0).expect("stand-in mounted");
+	assert!(pane.ui.rect(placeholder).raw().h > 0.0, "stand-in collapsed");
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert!(window(&mut pane.view).is_none(), "unchanged layout requested another frame");
+
+	pane.frame(json!([["del","row0"],["add","row0","main","row1",
+		{"id":"row0","k":"text","p":{"text":"A long reply\n".repeat(20)}}]]));
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	let extent = pane.ui.item_extent(main, 0);
+	assert_ne!(extent.epoch, 0, "reply must have been measured: {extent:?}");
+	let measured = extent.px;
+	assert!(measured > pane.ui.item_extent(main, 1).px);
+	pane
+		.ui
+		.scroll_to(pager, 0.0, pane.ui.items_total(main), ScrollBehavior::Auto);
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	let end = window(&mut pane.view).expect("jump to end");
+	assert_eq!(&*end.2, "row399");
+	assert_ne!(&*end.1, "row0");
+
+	assert_eq!(pane.ui.item_extent(main, 0).px, measured, "scrolled out");
+	pane.frame(json!([["del", "row0"], ["add", "row0", "main", "row1", &rows[0]]]));
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert_eq!(pane.ui.item_extent(main, 0).px, measured);
+	pane.ui.scroll_to(pager, 0.0, 0.0, ScrollBehavior::Auto);
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert_eq!(&*window(&mut pane.view).expect("return to start").1, "row0");
+	assert_eq!(pane.ui.item_extent(main, 0).px, measured);
+
+	// The old indices would now name the inserted block. A fit between
+	// sync and layout must not tell a producer to trim the old viewport.
+	pane.ui.begin_layout_batch();
+	pane.frame(
+		json!([["add","insert","main","row0",{"id":"insert","k":"text","p":{"text":"Earlier"}}]]),
+	);
+	let surfaces = pane.screen.surfaces();
+	let env = env(surfaces, pane.ui.now);
+	pane
+		.view
+		.fit(&mut pane.ui, surfaces.get(key).unwrap(), &env);
+	assert!(window(&mut pane.view).is_none());
+	pane.ui.end_layout_batch();
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert_eq!(
+		&*window(&mut pane.view)
+			.expect("layout checked the new order")
+			.1,
+		"insert"
+	);
+
+	pane.frame(json!([["set","main",{"history":null}]]));
+	settle(&mut pane.ui, &mut pane.view, &pane.screen, key);
+	assert!(window(&mut pane.view).is_none());
+	let doc = pane.surface().doc();
+	let row = &doc.get("main").unwrap().children()[1];
+	assert_eq!(
+		pane
+			.view
+			.st
+			.borrow_mut()
+			.transcript
+			.blocks
+			.wraps
+			.rows(doc, row, 80),
+		0.0
+	);
+}
+
+#[test]
 fn a_paged_main_stands_in_cold_chunks_asks_for_near_ones_and_takes_them_in_place() {
 	// Three turns of four blocks: three chunks of a turn each.
 	let mut live = Keyboard::new();

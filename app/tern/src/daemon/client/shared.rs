@@ -288,6 +288,8 @@ pub(super) struct PaneState {
 	/// Whether this window reads its checkout and shows it itself, as it
 	/// last said ([`PaneLink::tell_checkout`]).
 	pub(super) checkout:        Option<bool>,
+	/// Resent when the connection to the session daemon returns.
+	history:                    Option<wire::HistoryWindow>,
 	/// What the daemon's prompt engine sent for it since the session last
 	/// took it ([`Client::take_prompt`]) or its screen came.
 	pub(super) prompt:          Option<PromptNews>,
@@ -566,6 +568,20 @@ impl Shared {
 		}
 		self.schedule(|panes, out| panes.pull.welcomed(version, out));
 		self.tell_checkouts();
+		if version >= wire::HISTORY_WINDOW_LEVEL {
+			let ranges: Vec<_> = self
+				.panes
+				.lock()
+				.map
+				.iter()
+				.filter_map(|(&pane, state)| {
+					Some(Request::HistoryWindow { pane, window: state.history.clone()? })
+				})
+				.collect();
+			for request in ranges {
+				self.send(&request);
+			}
+		}
 		self.notify(Capability::Session);
 	}
 
@@ -1923,6 +1939,26 @@ impl Link for PaneLink {
 				.shared
 				.send(&Request::Checkout { pane: self.pane, shown });
 		}
+		true
+	}
+
+	fn tell_history(&mut self, sf: &str, first: &str, last: &str) -> bool {
+		if self.shared.level() < wire::HISTORY_WINDOW_LEVEL {
+			return false;
+		}
+		let window =
+			wire::HistoryWindow { sf: sf.into(), first: first.into(), last: last.into() };
+		self
+			.shared
+			.panes
+			.lock()
+			.map
+			.entry(self.pane)
+			.or_default()
+			.history = Some(window.clone());
+		self
+			.shared
+			.send(&Request::HistoryWindow { pane: self.pane, window });
 		true
 	}
 

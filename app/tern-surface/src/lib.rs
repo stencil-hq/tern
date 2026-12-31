@@ -37,6 +37,12 @@
 //! for out in view.take() {
 //!     match out {
 //!         Output::Event(ev) => screen.surface_event(&ev),
+//!         Output::History { sf, first, last } => {
+//!             if !term.tell_history(&sf, &first, &last) {
+//!                 screen.surface_event(&json!({"ev":"history","sf":sf,
+//!                     "ranges":[{"first":&*first,"last":&*last}]}));
+//!             }
+//!         }
 //!         Output::Typed(text) => term.write(text.as_bytes()),
 //!         Output::Escape => term.press(Key::Escape, Mods::EMPTY),
 //!         Output::Press(keys) => keys.into_iter().for_each(|k| { term.press(k, Mods::EMPTY); }),

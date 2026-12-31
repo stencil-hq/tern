@@ -311,6 +311,54 @@ pane), the grid rows, `main` and `dock` end beside it, and you get the narrower
 go wherever your `focus` says, and a click moves them with a `focus` event.
 Closing the node or the surface gives the width back.
 
+### Windowed history
+
+With the `history` feature, a program that owns a long transcript can keep
+only the nearby blocks and the live tail in full. Set `history: true` on
+`main`. For each unloaded block send an empty `col` with its stable id and
+`historyRows`, an estimate in lines of text. For example:
+
+```json
+["add","main","s1",null,{"id":"main","k":"col","p":{"history":true},"c":[
+  {"id":"a","k":"col","p":{"historyRows":4}},
+  {"id":"b","k":"text","p":{"text":"Latest reply"}}]}]
+```
+
+After layout checks the current block order, Tern reports the spans needed
+by all visible viewers. Each event replaces the entire previous snapshot.
+For example, a desktop at the start and a phone at the end might ask for:
+
+```json
+{"ev":"history","sf":"s1","ranges":[{"first":"a","last":"b"},{"first":"y","last":"z"}]}
+```
+
+Both ends are inclusive children of `main`, including nearby blocks and
+folded steps. Take the union in document order: load `a` through `b` and
+`y` through `z`, leaving the gap unloaded. Ignore spans whose endpoints
+have gone. A hidden or disconnected viewer drops out of the next snapshot;
+`ranges: []` releases all windows. Keep live output available independently.
+
+Replace stand-ins using ordinary ops in one frame, retaining each block's
+id and position:
+
+```json
+[["del","a"],["add","a","main","b",{"id":"a","k":"text","p":{"text":"Earlier reply"}}]]
+```
+
+Reverse the replacement for distant blocks. The view keeps the last measured
+height for the same key. While `history` is true the program owns trimming:
+even settled blocks keep their place. Each stand-in costs one document node.
+Only materialized content is available to terminal search, selection,
+capture and snapshots. A program that needs those over the full transcript
+should send it in full when it fits.
+
+When an older window attaches and `features` drops `history`, remove
+stand-ins and distant content **before** turning off `history`. Keep a
+bounded, fully materialized recent tail and trim it as new blocks arrive.
+Expanding all placeholders at once can exceed the document limit of
+200,000 nodes. Retain the full source in the program so it can restore
+the index when `history` returns.
+
 ## Tray
 
 With the `tray` feature, a `col` in the `dock` with `role:"omp.tray"` is a
