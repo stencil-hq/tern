@@ -584,14 +584,14 @@ impl AvPlayerContext {
 		// SAFETY: `copyPixelBufferForItemTime:itemTimeForDisplay:` returns a +1
 		// retained `CVPixelBufferRef` (Create/Copy Rule) or NULL, and writes the
 		// presentation time into `display_time`.
-		let raw: *mut c_void = unsafe {
+		let raw: *mut CVPixelBuffer = unsafe {
 			msg_send![
 				&*self.output,
 				copyPixelBufferForItemTime: query_time,
 				itemTimeForDisplay: &raw mut display_time
 			]
 		};
-		let ptr = NonNull::new(raw.cast::<CVPixelBuffer>())?;
+		let ptr = NonNull::new(raw)?;
 		// SAFETY: `ptr` is a +1 owned `CVPixelBufferRef` returned by CoreVideo's
 		// copy method.
 		let buf = unsafe { CFRetained::from_raw(ptr) };
