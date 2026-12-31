@@ -516,6 +516,10 @@ impl backend::Surface<Direct3D11> for Surface {
 		Ok(())
 	}
 
+	fn takes_copies(&self) -> bool {
+		self.shared.warp
+	}
+
 	fn buffer_free(&self) -> bool {
 		let Some(swap) = &self.swap else {
 			return true;
@@ -646,9 +650,9 @@ mod tests {
 		WAIT_TIMEOUT, Waitable,
 	};
 	use crate::gpu::{
-		Adapter, Device, InstanceDesc, Load, PassDesc, SurfaceTarget,
+		Adapter, Device, InstanceDesc, Load, PassDesc, SurfaceTarget, TextureCopy, TextureDesc,
 		d3d11::Direct3D11,
-		types::{Acquired, Format, Pacing, SurfaceConfig},
+		types::{Acquired, Format, Pacing, SurfaceConfig, Uses},
 	};
 
 	/// The first texel of the frame last presented: a sequential flip chain
@@ -768,6 +772,32 @@ mod tests {
 			let [blue, _, red, alpha] = shown(&device, &chain);
 			assert_eq!((blue, red), (64, 0), "{pacing:?}");
 			assert_eq!(alpha, if ignores_alpha { 64 } else { 255 }, "{pacing:?}");
+			if !surface.takes_copies() {
+				continue;
+			}
+			let Acquired::Ready(drawable) = surface.acquire() else {
+				panic!("no second frame at {pacing:?}");
+			};
+			let canvas = device.texture(&TextureDesc::new(
+				"canvas",
+				config.format,
+				[80, 80],
+				Uses::TARGET | Uses::COPY_SRC,
+			));
+			let mut commands = device.commands();
+			let red = Load::Clear(PremulRgba([1.0, 0.0, 0.0, 1.0]));
+			drop(commands.pass(&PassDesc::new("canvas", &canvas, red)));
+			commands.copy(&TextureCopy {
+				src:       &canvas,
+				src_at:    [0, 0],
+				dst:       drawable.texture(),
+				dst_at:    [0, 0],
+				size:      config.size,
+				layers:    1,
+				dst_layer: 0,
+			});
+			device.submit([commands], Some(drawable));
+			assert_eq!(shown(&device, &chain), [0, 0, 255, 255], "copied at {pacing:?}");
 		}
 		assert!(device.faults().take_since(mark).is_none());
 		drop(surface);

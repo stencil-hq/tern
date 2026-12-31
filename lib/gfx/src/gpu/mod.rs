@@ -1044,6 +1044,11 @@ pub struct Texture<B: Backend = Native> {
 }
 
 impl<B: Backend> Texture<B> {
+	/// Whether texels can be copied into it ([`Uses::COPY_DST`]).
+	pub(crate) const fn takes_copies(&self) -> bool {
+		self.uses.contains(Uses::COPY_DST)
+	}
+
 	/// Width and height in texels.
 	#[must_use]
 	pub const fn size(&self) -> [u32; 2] {
@@ -1730,19 +1735,29 @@ impl<B: Backend> Surface<B> {
 		self.raw.buffer_free()
 	}
 
+	/// Whether its drawables also take copies ([`Texture::takes_copies`]).
+	pub(crate) fn takes_copies(&self) -> bool {
+		self.raw.takes_copies()
+	}
+
 	/// The next drawable; [`Acquired::Outdated`] while unconfigured.
 	pub fn acquire(&mut self) -> Acquired<Drawable<B>> {
 		let Some(config) = self.config else {
 			return Acquired::Outdated;
 		};
+		let uses = if self.raw.takes_copies() {
+			Uses::TARGET | Uses::COPY_DST
+		} else {
+			Uses::TARGET
+		};
 		self.raw.acquire().map(|raw| {
 			let texture = Texture {
-				raw:     Some(raw.texture()),
-				format:  config.format,
-				size:    config.size,
-				layers:  None,
+				raw: Some(raw.texture()),
+				format: config.format,
+				size: config.size,
+				layers: None,
 				samples: 1,
-				uses:    Uses::TARGET,
+				uses,
 			};
 			Drawable { raw, texture }
 		})

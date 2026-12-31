@@ -5385,6 +5385,29 @@ impl Renderer {
 		};
 		rendered.senses = drawn.senses;
 		let Placement { size: [w, h], origin, format, .. } = drawn.placement;
+		// The root canvas alone, texel for texel. A copy takes no timestamp.
+		if matches!(drawn.root, Root::Blit(Some(_)))
+			&& drawn.pieces.as_ref().is_none_or(Vec::is_empty)
+			&& origin.is_none()
+			&& self.gpu_timer.is_none()
+			&& target.takes_copies()
+			&& target.size() == [w, h]
+			&& let Some(Target { texture: root, .. }) = &self.root.frame.frame_target
+			&& root.format() == target.format()
+			&& root.size()[0] >= w
+			&& root.size()[1] >= h
+		{
+			commands.copy(&TextureCopy {
+				src:       root,
+				src_at:    [0, 0],
+				dst:       target,
+				dst_at:    [0, 0],
+				size:      [w, h],
+				layers:    1,
+				dst_layer: 0,
+			});
+			return (commands, rendered);
+		}
 		let samples = match drawn.root {
 			Root::Direct(_) => self.samples(),
 			Root::Blit(_) => 1,

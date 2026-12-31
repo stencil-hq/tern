@@ -316,8 +316,8 @@ impl Surface {
 	fn new(inner: gpu::Surface) -> Result<Self, Error> {
 		let caps = inner.caps();
 		// Prefer the internal format on Android so a direct pass can share
-		// its pipelines.
-		let formats = if cfg!(target_os = "android") {
+		// its pipelines, and where a finished frame can be copied over.
+		let formats = if cfg!(target_os = "android") || inner.takes_copies() {
 			[Format::Rgba8, Format::Bgra8]
 		} else {
 			[Format::Bgra8, Format::Rgba8]
