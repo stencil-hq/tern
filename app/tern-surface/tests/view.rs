@@ -21928,6 +21928,58 @@ fn prefs_number_disables_both_steps_until_the_limits_are_valid() {
 }
 
 #[test]
+fn prefs_theme_previews_keep_the_scrolled_menu_and_an_in_flight_click() {
+	let options: Vec<_> = (0..30)
+		.map(|i| json!({"value": format!("theme{i}")}))
+		.collect();
+	let editing = |i: usize| json!({"row": "theme.light", "option": format!("theme{i}")});
+	let mut pane = Pane::new();
+	pane.main(&[json!({"id": "pf", "k": "prefs", "p": {
+		"title": "Settings", "page": "a", "pages": [{"id": "a", "label": "Appearance"}],
+		"editing": editing(0),
+		"sections": [{"id": "s", "page": "a", "rows": [{
+			"id": "theme.light", "label": "Light theme",
+			"control": {"k": "choice", "value": "theme0", "options": options, "style": "menu"},
+		}]}],
+	}})]);
+	pane.now += 500.0;
+	pane.sync();
+	let menu = all(&pane, ".pf-menu")[0];
+	let items = all(&pane, ".pf-menu .mi");
+	pane.app.ui.set_scroll(menu, 0.0, 340.0);
+	pane.sync();
+	let scroll = pane.app.ui.node(menu).scroll;
+	assert!(scroll[1] > 0.0);
+	for i in [12, 13] {
+		let at = pane.middle(items[i]);
+		pane.move_to(at);
+		assert_eq!(pane.events(), [
+			json!({"ev": "select", "sf": "s1", "id": "pf", "item": format!("theme.light=theme{i}")})
+		]);
+		if i == 13 {
+			pane.press(at, 1);
+		}
+		pane.frame(json!([["set", "pf", {"editing": editing(i)}]]));
+		pane.sync();
+		assert_eq!(all(&pane, ".pf-menu .mi.sel"), [items[i]]);
+		assert_eq!(pane.app.ui.node(menu).scroll, scroll);
+		if i == 13 {
+			pane.release(at);
+		}
+	}
+	assert_eq!(pane.events(), [
+		json!({"ev": "change", "sf": "s1", "id": "pf", "item": "theme.light", "value": "theme13"})
+	]);
+
+	// A keyboard preview moves the highlight independently of the pointer and
+	// the check.
+	pane.frame(json!([["set", "pf", {"editing": editing(14)}]]));
+	pane.sync();
+	assert_eq!(all(&pane, ".pf-menu .mi.sel"), [items[14]]);
+	assert_eq!(all(&pane, ".pf-menu [aria-checked=true]"), [items[0]]);
+}
+
+#[test]
 fn prefs_switch_rows_mark_the_query_as_it_is_typed() {
 	let sections = |on: bool| {
 		json!([{"id": "s", "page": "a", "rows": [{
