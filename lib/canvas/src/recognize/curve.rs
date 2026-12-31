@@ -135,9 +135,6 @@ pub(super) fn loose(points: &[DVec2]) -> Option<Recognized> {
 	let mut runs: Vec<f64> = Vec::new();
 	for &[a, b, c] in s.array_windows() {
 		let t = (b - a).angle_to(c - b);
-		if !t.is_finite() {
-			continue;
-		}
 		match runs.last_mut() {
 			Some(run) if run.signum() == t.signum() || t == 0.0 => *run += t,
 			_ => runs.push(t),

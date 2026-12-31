@@ -86,22 +86,24 @@ macro_rules! vec2 {
 				self.y.atan2(self.x)
 			}
 
-			/// The signed angle from this vector to `rhs` in `-π..=π` (both
-			/// non-zero).
+			crate::vec::impl_angle!($T);
+
+			/// The signed angle from this vector to `rhs` in `-π..=π`, zero
+			/// if either vector is zero or non-finite.
 			#[inline]
 			pub fn angle_to(self, rhs: Self) -> $T {
-				let cos = self.dot(rhs) / (self.length_squared() * rhs.length_squared()).sqrt();
-				cos.acos_approx() * self.perp_dot(rhs).signum()
+				self.angle_parts(rhs).map_or(0.0, |(a, b, angle, _)| angle * a.perp_dot(b).signum())
 			}
 
 			/// This vector turned toward `rhs` by at most `max_angle` radians
-			/// (a negative angle turns away, up to π).
+			/// (a negative angle turns away, up to π). A zero or non-finite vector
+			/// on either side, or a NaN `max_angle`, leaves `self` unchanged.
 			#[inline]
 			pub fn rotate_towards(self, rhs: Self, max_angle: $T) -> Self {
-				let a = self.angle_to(rhs);
-				let abs_a = a.abs();
-				let angle = max_angle.clamp(abs_a - ::std::f64::consts::PI as $T, abs_a) * a.signum();
-				Self::from_angle(angle).rotate(self)
+				let Some((a, b, angle, scale)) = self.rotation_parts(rhs, max_angle) else {
+					return self;
+				};
+				Self::from_angle(angle * a.perp_dot(b).signum()).rotate(a) * scale
 			}
 		}
 

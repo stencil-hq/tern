@@ -334,15 +334,11 @@ impl PathBuilder {
 		let cp = Vec2::new(co * rx * p.y / ry, -co * ry * p.x / rx);
 		let mid = (from + to) * 0.5;
 		let center = cp.rotate(rot) + mid;
-		let angle = |u: Vec2, v: Vec2| {
-			let a = u.angle_to(v);
-			if a.is_nan() { 0.0 } else { a }
-		};
 		let radii = Vec2::new(rx, ry);
 		let u = (p - cp) / radii;
 		let v = (-p - cp) / radii;
-		let theta = angle(Vec2::X, u);
-		let mut delta = angle(u, v);
+		let theta = Vec2::X.angle_to(u);
+		let mut delta = u.angle_to(v);
 		if !sweep && delta > 0.0 {
 			delta -= TAU;
 		} else if sweep && delta < 0.0 {

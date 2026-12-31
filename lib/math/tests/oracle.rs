@@ -80,6 +80,7 @@ macro_rules! vectors {
 				check!("v2 dot len", [a2.dot(b2), a2.length(), a2.perp_dot(b2), a2.distance(b2)], [ga2.dot(gb2), ga2.length(), ga2.perp_dot(gb2), ga2.distance(gb2)], $T 0.0);
 				check!("v2 normalize", a2.normalize().to_array(), ga2.normalize().to_array(), $T 0.0);
 				check!("v2 rotate", a2.rotate(b2).to_array(), ga2.rotate(gb2).to_array(), $T 0.0);
+				check!("v2 rotate_towards", a2.rotate_towards(b2, s).to_array(), ga2.rotate_towards(gb2, s).to_array(), $T 0.0);
 				check!("v2 angle", [a2.angle_to(b2), a2.to_angle()], [ga2.angle_to(gb2), ga2.to_angle()], $T 0.0);
 				check!("v2 from_angle", m::$V2::from_angle(s).to_array(), g::$V2::from_angle(s).to_array(), $T 0.0);
 				check!("v2 lerp", a2.lerp(b2, s).to_array(), ga2.lerp(gb2, s).to_array(), $T 0.0);
@@ -96,6 +97,7 @@ macro_rules! vectors {
 				let (ga3, gb3, gc3) = (g::$V3::from(a), g::$V3::from(b), g::$V3::from(c));
 				check!("v3 arith", (a3 * b3 - c3 / s).to_array(), (ga3 * gb3 - gc3 / s).to_array(), $T 0.0);
 				check!("v3 cross", a3.cross(b3).to_array(), ga3.cross(gb3).to_array(), $T 0.0);
+				check!("v3 rotate_towards", a3.rotate_towards(b3, s).to_array(), ga3.rotate_towards(gb3, s).to_array(), $T 4.0);
 				check!("v3 scalars", [a3.dot(b3), a3.length(), a3.angle_between(b3), a3.element_sum(), a3.min_element(), a3.max_element()], [ga3.dot(gb3), ga3.length(), ga3.angle_between(gb3), ga3.element_sum(), ga3.min_element(), ga3.max_element()], $T 0.0);
 				check!("v3 normalize", a3.normalize_or_zero().to_array(), ga3.normalize_or_zero().to_array(), $T 0.0);
 				check!("v3 orthonormal", a3.normalize().any_orthonormal_vector().to_array(), ga3.normalize().any_orthonormal_vector().to_array(), $T 0.0);
@@ -120,6 +122,69 @@ macro_rules! vectors {
 
 vectors!(vectors_f32, f32, Vec2, Vec3, Vec4, f32);
 vectors!(vectors_f64, f64, DVec2, DVec3, DVec4, f64);
+
+// Where glam's squared lengths lose range, compare to known directions
+// after dividing out the source magnitude, not with an absolute tolerance.
+macro_rules! rotations {
+	($name:ident, $T:ident, $V2:ident, $V3:ident, $small:expr, $large:expr) => {
+		#[test]
+		fn $name() {
+			use std::$T::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
+
+			use m::{$V2 as V2, $V3 as V3};
+
+			let eps = 8.0 * $T::EPSILON;
+			let diagonal = FRAC_1_SQRT_2;
+			for (s, t) in [
+				(2.0, 3.0),
+				($small, $small),
+				($large, $large),
+				($small, $large),
+				($large, $small),
+				($T::MIN_POSITIVE, 1.0),
+			] {
+				let (a, b) = (V2::X * s, V2::new(t, -t));
+				assert!((a.angle_to(b) + FRAC_PI_4).abs() < eps);
+				let toward = a.rotate_towards(b, PI) / s;
+				assert!(toward.abs_diff_eq(V2::new(diagonal, -diagonal), eps));
+				let away = a.rotate_towards(b, -FRAC_PI_4) / s;
+				assert!(away.abs_diff_eq(V2::new(diagonal, diagonal), eps));
+
+				let (a, b) = (V3::X * s, V3::Z * t);
+				assert!((a.angle_between(b) - FRAC_PI_2).abs() < eps);
+				let toward = a.rotate_towards(b, FRAC_PI_4) / s;
+				assert!(toward.abs_diff_eq(V3::new(diagonal, 0.0, diagonal), eps));
+				let away = a.rotate_towards(b, -PI) / s;
+				assert!(away.abs_diff_eq(V3::NEG_Z, eps));
+				assert!((a.rotate_towards(-a, PI) / s).abs_diff_eq(V3::NEG_X, eps));
+			}
+			// Nearly opposite, but the small cross product still fixes the axis.
+			let turn = V3::X.rotate_towards(V3::new(-1.0, 0.0, $small), FRAC_PI_2);
+			assert!(turn.abs_diff_eq(V3::Z, eps));
+			for angle in [1.0, -1.0] {
+				assert_eq!(V2::X.rotate_towards(V2::ZERO, angle), V2::X);
+				assert_eq!(V2::ZERO.rotate_towards(V2::Y, angle), V2::ZERO);
+				assert_eq!(V3::X.rotate_towards(V3::ZERO, angle), V3::X);
+				assert_eq!(V3::ZERO.rotate_towards(V3::Y, angle), V3::ZERO);
+			}
+			assert_eq!(V2::ZERO.angle_to(V2::X), 0.0);
+			assert_eq!(V3::X.angle_between(V3::ZERO), 0.0);
+			for bad in [$T::NAN, $T::INFINITY, $T::NEG_INFINITY] {
+				let b2 = V2::new(bad, 1.0);
+				let b3 = V3::new(1.0, bad, 0.0);
+				assert_eq!(V2::X.angle_to(b2), 0.0);
+				assert_eq!(b3.angle_between(V3::X), 0.0);
+				assert_eq!(V2::X.rotate_towards(b2, 1.0), V2::X);
+				assert_eq!(V3::X.rotate_towards(b3, 1.0), V3::X);
+			}
+			assert_eq!(V2::X.rotate_towards(V2::Y, $T::NAN), V2::X);
+			assert_eq!(V3::X.rotate_towards(V3::Y, $T::NAN), V3::X);
+		}
+	};
+}
+
+rotations!(rotations_f32, f32, Vec2, Vec3, 1e-23, 1e20);
+rotations!(rotations_f64, f64, DVec2, DVec3, 1e-160, 1e200);
 
 /// The matrix, quaternion and affine checks, one expansion per precision.
 /// glam's `f32` `Mat4` and `Quat` vectorize (fusing and reordering on NEON

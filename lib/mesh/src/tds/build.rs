@@ -302,9 +302,7 @@ impl<'s> Builder<'s> {
 			};
 			let p = |k: usize| self.placed[usize::from(corners[k % 3])];
 			let angle = (p(k + 1) - p(k)).angle_between(p(k + 2) - p(k));
-			if angle.is_finite() {
-				sum += self.facing[f] * angle;
-			}
+			sum += self.facing[f] * angle;
 		}
 		unit(sum)
 	}

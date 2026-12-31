@@ -766,6 +766,42 @@ macro_rules! impl_vec {
 	};
 }
 
+/// The angle and rotation operations shared by 2D and 3D vectors.
+macro_rules! impl_angle {
+	($T:ident) => {
+		/// The directions to take the dot and cross products of, their unsigned
+		/// angle, and the scale to restore after rotating the first vector.
+		#[inline]
+		fn angle_parts(self, rhs: Self) -> Option<(Self, Self, $T, $T)> {
+			let (aa, bb) = (self.length_squared(), rhs.length_squared());
+			let product = aa * bb;
+			// Keep glam's exact arithmetic in the ordinary range. If either
+			// square or their product loses range, bring each vector's largest
+			// component to one before computing the angle *and* the axis.
+			let (a, b, product, scale) = if aa.is_normal() && bb.is_normal() && product.is_normal() {
+				(self, rhs, product, 1.0)
+			} else {
+				let (s, t) = (self.abs().max_element(), rhs.abs().max_element());
+				if s == 0.0 || t == 0.0 || !self.is_finite() || !rhs.is_finite() {
+					return None;
+				}
+				let (a, b) = (self / s, rhs / t);
+				(a, b, a.length_squared() * b.length_squared(), s)
+			};
+			let angle = (a.dot(b) / product.sqrt()).acos_approx();
+			Some((a, b, angle, scale))
+		}
+
+		/// A positive turn stops at the target, a negative one opposite it.
+		#[inline]
+		fn rotation_parts(self, rhs: Self, max_angle: $T) -> Option<(Self, Self, $T, $T)> {
+			let (a, b, between, scale) = self.angle_parts(rhs)?;
+			let angle = max_angle.clamp(between - ::std::f64::consts::PI as $T, between);
+			(angle != 0.0 && !angle.is_nan()).then_some((a, b, angle, scale))
+		}
+	};
+}
+
 /// Implements one arithmetic operator on `$Vec` with every operand mix:
 /// vector or scalar, by value or by reference, on either side, and its
 /// compound assignment.
@@ -875,5 +911,6 @@ macro_rules! impl_bin_op {
 	};
 }
 
+pub(crate) use impl_angle;
 pub(crate) use impl_bin_op;
 pub(crate) use impl_vec;

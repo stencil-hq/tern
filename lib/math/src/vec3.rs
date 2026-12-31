@@ -76,11 +76,12 @@ macro_rules! vec3 {
 				)
 			}
 
-			/// The unsigned angle to `rhs` in `0..=π` (both non-zero).
+			crate::vec::impl_angle!($T);
+
+			/// The unsigned angle to `rhs` in `0..=π`, zero if either vector is zero or non-finite.
 			#[inline]
 			pub fn angle_between(self, rhs: Self) -> $T {
-				let cos = self.dot(rhs) / (self.length_squared() * rhs.length_squared()).sqrt();
-				cos.acos_approx()
+				self.angle_parts(rhs).map_or(0.0, |(_, _, angle, _)| angle)
 			}
 
 			/// Some vector perpendicular to this non-zero one (not normalized).
@@ -145,16 +146,23 @@ macro_rules! vec3 {
 			}
 
 			/// This vector turned toward `rhs` by at most `max_angle` radians
-			/// (a negative angle turns away, up to π).
+			/// (a negative angle turns away, up to π). A zero or non-finite vector
+			/// on either side, or a NaN `max_angle`, leaves `self` unchanged.
 			#[inline]
 			pub fn rotate_towards(self, rhs: Self, max_angle: $T) -> Self {
-				let angle_between = self.angle_between(rhs);
-				let angle = max_angle.clamp(angle_between - ::std::f64::consts::PI as $T, angle_between);
-				let axis = self
-					.cross(rhs)
-					.try_normalize()
-					.unwrap_or_else(|| self.any_orthogonal_vector().normalize());
-				$Quat::from_axis_angle(axis, angle) * self
+				let Some((a, b, angle, scale)) = self.rotation_parts(rhs, max_angle) else {
+					return self;
+				};
+				let mut axis = a.cross(b);
+				if axis == Self::ZERO {
+					axis = a.any_orthogonal_vector();
+				}
+				// Nearly parallel directions can still have a nonzero cross
+				// product too small to square accurately.
+				if !axis.length_squared().is_normal() {
+					axis /= axis.abs().max_element();
+				}
+				$Quat::from_axis_angle(axis.normalize(), angle) * a * scale
 			}
 		}
 
