@@ -395,6 +395,73 @@ fn partial_redraws_issue_only_the_draws_their_damage_reaches() {
 	assert_eq!((t.passes, t.draws), (2, 2), "the damaged tile needs no shadow");
 }
 
+/// A page's opaque background becomes the clear of a whole redraw: one draw
+/// less than the same page in two halves, and the same pixels. A translucent
+/// one still blends over the window's own color.
+#[test]
+fn whole_redraws_clear_to_the_page_background() {
+	let gpu = Gpu::new().unwrap();
+	let drawn = |color: Rgba, halves: bool| {
+		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		if halves {
+			fill(&mut scene, Rect::new(0.0, 0.0, 32.0, 64.0), color);
+			fill(&mut scene, Rect::new(32.0, 0.0, 32.0, 64.0), color);
+		} else {
+			fill(&mut scene, Rect::new(0.0, 0.0, 64.0, 64.0), color);
+		}
+		let mut renderer = Renderer::new(&gpu);
+		renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 64, 64, 1.0, Rgba::WHITE);
+		(renderer.offscreen_texels(&gpu), renderer.frame_timings().draws)
+	};
+	for (alpha, saved) in [(1.0, 1), (0.5, 0)] {
+		let color = Rgba::new(0.13, 0.37, 0.71, alpha);
+		let (whole, draws) = drawn(color, false);
+		let (halves, split) = drawn(color, true);
+		assert!(whole == halves, "pixels of a page of alpha {alpha}");
+		assert_eq!(split - draws, saved, "draws of a page of alpha {alpha}");
+	}
+}
+
+/// A square moving over a page that is opaque, translucent, or opaque under
+/// half of its way only: redrawing its damage matches a fresh frame, the old
+/// square gone and no translucent page laid over itself.
+#[test]
+fn partial_redraws_clear_what_no_opaque_page_covers() {
+	let gpu = Gpu::new().unwrap();
+	let page = |alpha: f32, width: f32, at: f32| {
+		let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+		fill(&mut scene, Rect::new(0.0, 0.0, width, 64.0), Rgba::new(0.0, 0.0, 1.0, alpha));
+		// Drawn into a texture of its own before the page, though planned after
+		// it: the instances' two orders differ.
+		let mut layer = crate::Layer::new(Rect::new(0.0, 0.0, 512.0, 64.0));
+		layer.mask = Some(crate::Mask::Linear {
+			start:     Vec2::ZERO,
+			end:       Vec2::new(512.0, 0.0),
+			stops:     vec![(0.0, 0.2), (1.0, 0.6)],
+			repeating: false,
+		});
+		scene.push_layer(layer);
+		fill(&mut scene, Rect::new(0.0, 0.0, 512.0, 64.0), Rgba::new(0.0, 1.0, 0.0, 1.0));
+		scene.pop_layer();
+		fill(&mut scene, Rect::new(at, 20.0, 16.0, 16.0), Rgba::new(1.0, 0.0, 0.0, 1.0));
+		scene
+	};
+	for (alpha, width) in [(1.0, 512.0), (0.5, 512.0), (1.0, 40.0)] {
+		let shown = |renderer: &mut Renderer, at: f32| {
+			let scene = page(alpha, width, at);
+			renderer.render_offscreen(&gpu, &scene, &mut NoGlyphs, 512, 64, 1.0, Rgba::BLACK);
+			renderer.offscreen_texels(&gpu)
+		};
+		let mut kept = Renderer::new(&gpu);
+		for at in [8.0, 32.0, 56.0, 30.0] {
+			let redrawn = shown(&mut kept, at);
+			let fresh = shown(&mut Renderer::new(&gpu), at);
+			assert!(redrawn == fresh, "page of alpha {alpha}, {width} wide, square at {at}");
+		}
+		assert!(!kept.frame_timings().full_redraw, "only the damage was redrawn");
+	}
+}
+
 /// Fills and round rings by turns join into a draw per pipeline while they lie
 /// apart; one over another stays on top of it, in a draw of its own.
 #[test]

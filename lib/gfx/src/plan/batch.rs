@@ -54,6 +54,18 @@ impl Batches {
 			.map(|span| &prims[span.start as usize..span.end as usize])
 	}
 
+	/// The instance at `at` in drawing order, as [`Draw::range`] counts them.
+	pub(crate) fn instance<'a>(&self, prims: &'a [Prim], mut at: u32) -> Option<&'a Prim> {
+		for span in &self.order {
+			let len = span.end - span.start;
+			if at < len {
+				return prims.get((span.start + at) as usize);
+			}
+			at -= len;
+		}
+		None
+	}
+
 	/// How many instances [`Self::instances`] gives.
 	pub(crate) const fn len(&self) -> usize {
 		self.len as usize
