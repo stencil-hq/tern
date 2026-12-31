@@ -21979,24 +21979,28 @@ fn prefs_theme_previews_keep_the_scrolled_menu_and_an_in_flight_click() {
 	assert_eq!(all(&pane, ".pf-menu [aria-checked=true]"), [items[0]]);
 }
 
-#[test]
-fn prefs_menu_previews_clear_all_options_with_the_previous_value() {
+fn prefs_level_menu(values: [&str; 4]) -> Pane {
+	let options = values.map(|value| json!({"value": value}));
 	let mut pane = Pane::new();
 	pane.main(&[json!({"id": "pf", "k": "prefs", "p": {
 		"title": "Settings", "page": "a", "pages": [{"id": "a", "label": "Appearance"}],
 		"editing": {"row": "level", "option": "off"},
 		"sections": [{"id": "s", "page": "a", "rows": [{
 			"id": "level", "label": "Level",
-			"control": {"k": "choice", "value": "off", "style": "menu", "options": [
-				{"value": "off"}, {"value": "off"}, {"value": "low"}, {"value": "high"}
-			]},
+			"control": {"k": "choice", "value": "off", "style": "menu", "options": options},
 		}]}],
 	}})]);
 	pane.now += 500.0;
 	pane.sync();
+	pane
+}
+
+#[test]
+fn prefs_menu_previews_clear_the_previous_highlight() {
+	let mut pane = prefs_level_menu(["off", "off", "low", "high"]);
 	let items = all(&pane, ".pf-menu .mi");
 	let highlighted = |pane: &Pane| all(pane, ".pf-menu .mi.sel");
-	assert_eq!(highlighted(&pane), items[..2]);
+	assert_eq!(highlighted(&pane), [items[0]]);
 	for (value, index) in [("low", 2), ("high", 3)] {
 		pane.frame(json!([["set", "pf", {"editing": {"row": "level", "option": value}}]]));
 		pane.sync();
@@ -22010,9 +22014,39 @@ fn prefs_menu_previews_clear_all_options_with_the_previous_value() {
 		json!({"ev": "select", "sf": "s1", "id": "pf", "item": "level=low"})
 	]);
 	assert_eq!(highlighted(&pane), [items[2]]);
-	let off = pane.middle(items[1]);
-	pane.move_to(off);
-	assert_eq!(highlighted(&pane), items[..2]);
+}
+
+#[test]
+fn prefs_menu_hover_distinguishes_rows_that_share_a_value() {
+	let mut pane = prefs_level_menu(["off", "low", "high", "off"]);
+	let items = all(&pane, ".pf-menu .mi");
+	let first = pane.middle(items[0]);
+	let last = pane.middle(items[3]);
+	let highlighted = |pane: &Pane| all(pane, ".pf-menu .mi.sel");
+	let preview = |pane: &mut Pane, value: &str| {
+		pane.frame(json!([["set", "pf", {"editing": {"row": "level", "option": value}}]]));
+		pane.sync();
+	};
+
+	// Move directly between duplicates, then let the keyboard take over.
+	pane.move_to(last);
+	assert_eq!(highlighted(&pane), [items[3]]);
+	pane.move_to(first);
+	assert_eq!(highlighted(&pane), [items[0]]);
+	preview(&mut pane, "low");
+	assert_eq!(highlighted(&pane), [items[1]]);
+
+	// The program echoes only "off". It must not move the highlight to the first
+	// row.
+	pane.move_to(last);
+	assert_eq!(highlighted(&pane), [items[3]]);
+	preview(&mut pane, "off");
+	assert_eq!(highlighted(&pane), [items[3]]);
+	preview(&mut pane, "high");
+	assert_eq!(highlighted(&pane), [items[2]]);
+	pane.move_to(Vec2::ZERO);
+	preview(&mut pane, "off");
+	assert_eq!(highlighted(&pane), [items[0]]);
 }
 
 #[test]

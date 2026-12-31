@@ -343,6 +343,10 @@
 		position: absolute;
 		z-index: 9;
 		min-width: min(240px, var(--pf-room, 240px));
+		/* Keyboard navigation moves the same highlight as the pointer. */
+		.mi:hover:not(.sel):not(:active) {
+			background: transparent;
+		}
 	}
 	.sf-prefs .pf-menu.still {
 		animation: none;

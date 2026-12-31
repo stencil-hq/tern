@@ -517,7 +517,7 @@ fn patch(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, slotted: &[String]) {
 				{
 					let committed = obj(row).obj("control").and_then(|c| c.str("value"));
 					let value = choice_highlight(&pf.editing, committed.unwrap_or_default());
-					highlight_option(ui, menu, value);
+					preview_value(ui, menu, value);
 					continue;
 				}
 			}
@@ -1169,12 +1169,37 @@ fn choice(ui: &mut UiDoc, slot: NodeId, c: Props<'_>, editing: Option<&Value>, l
 	);
 }
 
-/// Match `choice_frame`: multiple options can share the preview value.
-fn highlight_option(ui: &mut UiDoc, menu: NodeId, value: &str) {
-	for i in 0..ui.children(menu).len() {
-		let item = ui.children(menu)[i];
-		let matches = ui.attr(item, "data-v").and_then(|v| v.text()).as_deref() == Some(value);
-		ui.toggle_class(item, "sel", matches);
+/// A reply carries a value, not a row. Keep the pointer's exact choice
+/// across echoes; otherwise use the first match, as `choice_frame` does.
+fn preview_value(ui: &mut UiDoc, menu: NodeId, value: &str) {
+	let matches =
+		|&item: &NodeId| ui.attr(item, "data-v").and_then(|v| v.text()).as_deref() == Some(value);
+	let target = ui
+		.hovered_within(menu)
+		.and_then(|hit| {
+			ui.inclusive_ancestors(hit)
+				.find(|&n| ui.parent(n) == Some(menu))
+		})
+		.filter(matches)
+		.or_else(|| ui.children(menu).iter().copied().find(matches));
+	highlight_option(ui, menu, target);
+}
+
+/// Move the single menu cursor without touching the committed value.
+fn highlight_option(ui: &mut UiDoc, menu: NodeId, target: Option<NodeId>) {
+	let current = ui
+		.children(menu)
+		.iter()
+		.copied()
+		.find(|&item| ui.has_class(item, "sel"));
+	if current == target {
+		return;
+	}
+	if let Some(item) = current {
+		ui.toggle_class(item, "sel", false);
+	}
+	if let Some(item) = target {
+		ui.add_class(item, "sel");
 	}
 }
 
@@ -1651,7 +1676,7 @@ fn collect_multi(ui: &UiDoc, el: NodeId, out: &mut Vec<(String, bool)>) {
 	}
 }
 
-/// Pointer over a menu option: preview it once per value.
+/// Pointer over a menu option: highlight the row, send its value.
 fn on_hover(st: &mut State, ui: &mut UiDoc, e: &Event, id: &str) {
 	let Some(mi) = ui
 		.inclusive_ancestors(e.target)
@@ -1670,7 +1695,7 @@ fn on_hover(st: &mut State, ui: &mut UiDoc, e: &Event, id: &str) {
 	else {
 		return;
 	};
-	highlight_option(ui, menu, &v);
+	highlight_option(ui, menu, Some(mi));
 	st.dirty = true;
 	st.event(json!({ "ev": "select", "id": id, "item": format!("{row}={v}") }));
 }
