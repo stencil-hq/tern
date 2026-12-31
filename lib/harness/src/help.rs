@@ -6,7 +6,9 @@
 //! app shares: the control endpoint, `shot`, `serve`, `ctl`, `bundle`, and
 //! the forms of every command set the app's drivers run
 //! ([`Commands::of`]): the runtime's control and scenario commands, its
-//! extensions' and its world commands.
+//! extensions' and its world commands. `help dev COMMAND` ([`topic`]) is the
+//! part about one command, which `<app> shot --help` and its siblings print
+//! too.
 //!
 //! On a terminal ([`style::color`]) the pages are styled in the command
 //! line's palette: titles and headers bold magenta, command literals bold,
@@ -14,7 +16,9 @@
 //! grammar punctuation dim. Styles never change the layout: widths count the
 //! plain text.
 
-use stencil_window::grammar::Form;
+use std::borrow::Cow;
+
+use stencil_window::grammar::{CommandSet, Form};
 
 use crate::{
 	Harness,
@@ -50,11 +54,10 @@ const COLUMN: usize = 32;
 
 /// Looks up `text` in the app's registered `stencil-<name>` catalog, falling
 /// back to `text` verbatim when the catalog is unregistered or lacks the key.
-fn app_text<'a>(app: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
+fn app_text<'a>(app: &str, text: &'a str) -> Cow<'a, str> {
 	let domain = format!("stencil-{app}");
 	let locale = stencil_i18n::active_locale();
-	stencil_i18n::lookup_domain(&domain, &locale, text, &[])
-		.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
+	stencil_i18n::lookup_domain(&domain, &locale, text, &[]).map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 /// `<app> help`: what the app's users run, styled when `color`.
@@ -67,11 +70,10 @@ pub fn page<A: Harness>(color: bool) -> String {
 		w.out.push_str(&app_text(name, help.about));
 		w.out.push_str("\n\n");
 	}
-	let usage = format!("{name} help [dev]");
+	let usage = format!("{name} help [dev [COMMAND]]");
 	let description = stencil_i18n::tr!("help.user_help");
-	let associations = (A::BUNDLE.associations)();
-	let (register, unregister, handler, undo);
-	let translated_cmds: Vec<(&str, std::borrow::Cow<'_, str>)> = help
+	let associations = associations::<A>();
+	let translated_cmds: Vec<(&str, Cow<'_, str>)> = help
 		.commands
 		.iter()
 		.map(|&(cmd, desc)| (cmd, app_text(name, desc)))
@@ -80,19 +82,12 @@ pub fn page<A: Harness>(color: bool) -> String {
 		.iter()
 		.map(|(cmd, desc)| (*cmd, desc.as_ref()))
 		.collect();
-	if !associations.schemes.is_empty() || !associations.file_types.is_empty() {
-		register = format!("{name} register");
-		unregister = format!("{name} unregister");
-		handler = stencil_i18n::tr!("help.register", app = A::DISPLAY_NAME);
-		undo = stencil_i18n::tr!("help.unregister");
-		rows.push((&register, &handler));
-		rows.push((&unregister, &undo));
-	}
+	rows.extend(associations.iter().map(Line::row));
 	rows.push((&usage, &description));
 	w.section(&stencil_i18n::tr!("help.usage"), &rows, Ink::Grammar);
 	if !help.environment.is_empty() {
 		w.out.push('\n');
-		let translated_env: Vec<(&str, std::borrow::Cow<'_, str>)> = help
+		let translated_env: Vec<(&str, Cow<'_, str>)> = help
 			.environment
 			.iter()
 			.map(|&(var, desc)| (var, app_text(name, desc)))
@@ -106,96 +101,181 @@ pub fn page<A: Harness>(color: bool) -> String {
 	w.out
 }
 
-/// `<app> help dev`: the runtime's developer tooling and every command set
-/// of the app ([`Commands::of`]), styled when `color`.
-pub fn dev<A: Harness>(color: bool) -> String {
+/// A command line of the runtime's.
+struct Line {
+	/// The command it runs (`shot`); `None` for the window's flags.
+	command: Option<&'static str>,
+	/// How it is spelled (`app shot [SCENARIO...]`).
+	usage:   String,
+	/// What it does.
+	what:    Cow<'static, str>,
+}
+
+impl Line {
+	/// `<app> <command> <args>`, which does `what`.
+	fn new(
+		app: &str,
+		command: &'static str,
+		args: &str,
+		what: impl Into<Cow<'static, str>>,
+	) -> Self {
+		let mut usage = format!("{app} {command}");
+		if !args.is_empty() {
+			usage.push(' ');
+			usage.push_str(args);
+		}
+		Self { command: Some(command), usage, what: what.into() }
+	}
+
+	/// The window with `flags`, which does `what`.
+	fn window(app: &str, flags: &str, what: Cow<'static, str>) -> Self {
+		Self { command: None, usage: format!("{app} {flags}"), what }
+	}
+
+	/// Its row in a [`Writer::table`].
+	fn row(&self) -> (&str, &str) {
+		(&self.usage, &self.what)
+	}
+}
+
+/// `register` and `unregister`, for an app with URL schemes or file types.
+fn associations<A: Harness>() -> Vec<Line> {
+	let associations = (A::BUNDLE.associations)();
+	if associations.schemes.is_empty() && associations.file_types.is_empty() {
+		return Vec::new();
+	}
+	let handler = stencil_i18n::tr!("help.register", app = A::DISPLAY_NAME);
+	vec![
+		Line::new(A::NAME, "register", "", handler),
+		Line::new(A::NAME, "unregister", "", stencil_i18n::tr!("help.unregister")),
+	]
+}
+
+/// The developer tooling's command lines, in help order.
+fn tooling<A: Harness>() -> Vec<Line> {
 	let name = A::NAME;
 	let shots = if A::DEFAULT_SHOTS.is_empty() {
 		stencil_i18n::tr!("help.all_goldens").into_owned()
 	} else {
 		A::DEFAULT_SHOTS.join(", ")
 	};
-	let commands = [
-		format!("{name} --control EP [ARGS]"),
-		format!("{name} --exit-after-first-frame [ARGS]"),
-		format!(
-			"{name} shot [SCENARIO...] [--out DIR] [--size WxH[@S]] [--scale S] [--theme \
-			 light|dark|both] [--flat] [--css DIR] [--prelude FILE] [ARGS]"
+	vec![
+		Line::window(name, "--control EP [ARGS]", stencil_i18n::tr!("help.window")),
+		Line::window(name, "--exit-after-first-frame [ARGS]", stencil_i18n::tr!("help.first_frame")),
+		Line::new(
+			name,
+			"shot",
+			"[SCENARIO...] [--out DIR] [--size WxH[@S]] [--scale S] [--theme light|dark|both] \
+			 [--flat] [--css DIR] [--prelude FILE] [ARGS]",
+			stencil_i18n::tr!("help.shot", shots = shots),
 		),
-		format!(
-			"{name} audit [SCENARIO...] [--out DIR] [--size WxH[@S]] [--scale S] [--theme \
-			 light|dark|both] [--prelude FILE] [--jobs N] [ARGS]"
+		Line::new(
+			name,
+			"audit",
+			"[SCENARIO...] [--out DIR] [--size WxH[@S]] [--scale S] [--theme light|dark|both] \
+			 [--prelude FILE] [--jobs N] [ARGS]",
+			stencil_i18n::tr!("help.audit"),
 		),
 		#[cfg(desktop)]
-		format!(
-			"{name} film PROJECT.lua [--out FILE] [--draft] [--still BEAT | --sheet BEATS] [--from \
-			 BEAT] [--to BEAT] [--mute] [--plan FILE] [--cache DIR] [--fresh | --recut] [--data \
-			 FILE] [ARGS]"
+		Line::new(
+			name,
+			"film",
+			"PROJECT.lua [--out FILE] [--draft] [--still BEAT | --sheet BEATS] [--from BEAT] [--to \
+			 BEAT] [--mute] [--plan FILE] [--cache DIR] [--fresh | --recut] [--data FILE] [ARGS]",
+			stencil_i18n::tr!("help.film"),
 		),
 		#[cfg(desktop)]
-		format!("{name} film --run SCRIPT.lua [ARGS]"),
-		format!("{name} serve [--control EP] [--out DIR] [--css DIR] [ARGS]"),
-		format!("{name} ctl [--control EP] COMMAND..."),
-		format!("{name} ctl [--control EP] --file SCENARIO"),
-		format!("{name} bundle [--out DIR] [--version V] [--exe PATH] [--helper PATH] [--icns FILE]"),
-	];
-	let shot = stencil_i18n::tr!("help.shot", shots = shots);
-	let bundle = stencil_i18n::tr!("help.bundle", app = A::DISPLAY_NAME);
-	let descriptions = [
-		stencil_i18n::tr!("help.window"),
-		stencil_i18n::tr!("help.first_frame"),
-		shot.into(),
-		stencil_i18n::tr!("help.audit"),
-		#[cfg(desktop)]
-		stencil_i18n::tr!("help.film"),
-		#[cfg(desktop)]
-		stencil_i18n::tr!("help.film_run"),
-		stencil_i18n::tr!("help.serve"),
-		stencil_i18n::tr!("help.ctl"),
-		stencil_i18n::tr!("help.ctl_file"),
-		bundle.into(),
-	];
-	let rows: Vec<(&str, &str)> = commands
-		.iter()
-		.map(String::as_str)
-		.zip(descriptions.iter().map(AsRef::as_ref))
-		.collect();
+		Line::new(name, "film", "--run SCRIPT.lua [ARGS]", stencil_i18n::tr!("help.film_run")),
+		Line::new(
+			name,
+			"serve",
+			"[--control EP] [--out DIR] [--css DIR] [ARGS]",
+			stencil_i18n::tr!("help.serve"),
+		),
+		Line::new(name, "ctl", "[--control EP] COMMAND...", stencil_i18n::tr!("help.ctl")),
+		Line::new(name, "ctl", "[--control EP] --file SCENARIO", stencil_i18n::tr!("help.ctl_file")),
+		Line::new(
+			name,
+			"bundle",
+			"[--out DIR] [--version V] [--exe PATH] [--helper PATH] [--icns FILE]",
+			stencil_i18n::tr!("help.bundle", app = A::DISPLAY_NAME),
+		),
+	]
+}
 
+/// A paragraph about how the tooling works.
+#[derive(Clone, Copy)]
+enum Note {
+	/// What `EP` is and where it defaults to.
+	Endpoints,
+	/// Where shots go, and the arguments the app takes.
+	Launch,
+	/// What a scenario holds.
+	Scenarios,
+	/// `record`'s videos.
+	Recording,
+	/// How time passes.
+	Timing,
+}
+
+impl Note {
+	/// Every note, in help order.
+	const ALL: &'static [Self] =
+		&[Self::Endpoints, Self::Launch, Self::Scenarios, Self::Recording, Self::Timing];
+
+	/// The notes `command`'s own page needs.
+	fn of(command: &str) -> &'static [Self] {
+		match command {
+			"shot" => &[Self::Launch, Self::Scenarios, Self::Timing],
+			"audit" => &[Self::Scenarios],
+			"serve" => &[Self::Endpoints, Self::Launch],
+			"ctl" => &[Self::Endpoints, Self::Scenarios],
+			"record" => &[Self::Recording],
+			"wait" | "freeze-anims" | "motion-at" | "advance" => &[Self::Timing],
+			_ => &[],
+		}
+	}
+
+	/// Its text, for the app called `name`.
+	fn text(self, name: &str) -> Cow<'static, str> {
+		match self {
+			Self::Endpoints => stencil_i18n::tr!(
+				"help.endpoints",
+				socket = Endpoint::socket(name).to_string(),
+				name = name,
+			)
+			.into(),
+			Self::Launch => stencil_i18n::tr!("help.launch", name = name).into(),
+			Self::Scenarios => stencil_i18n::tr!("help.scenarios"),
+			Self::Recording => stencil_i18n::tr!("help.recording"),
+			Self::Timing => stencil_i18n::tr!("help.timing"),
+		}
+	}
+}
+
+/// What help calls `owner`'s command set in the app called `name`.
+fn title(owner: Owner, name: &str) -> Cow<'static, str> {
+	match owner {
+		Owner::Control => stencil_i18n::tr!("help.control_commands"),
+		Owner::Scenario => stencil_i18n::tr!("help.scenario_commands"),
+		Owner::Extension(set) => stencil_i18n::tr!("help.extension_commands", set = set).into(),
+		Owner::World => stencil_i18n::tr!("help.world_commands", name = name).into(),
+	}
+}
+
+/// `<app> help dev`: the runtime's developer tooling and every command set
+/// of the app ([`Commands::of`]), styled when `color`.
+pub fn dev<A: Harness>(color: bool) -> String {
+	let name = A::NAME;
 	let mut w = Writer { out: String::new(), color };
 	w.put(ACCENT, A::DISPLAY_NAME);
 	w.out.push_str(&stencil_i18n::tr!("help.tooling_title"));
+	let lines = tooling::<A>();
+	let rows: Vec<_> = lines.iter().map(Line::row).collect();
 	w.section(&stencil_i18n::tr!("help.usage"), &rows, Ink::Grammar);
-	w.out.push('\n');
-	w.paragraph(&stencil_i18n::tr!(
-		"help.endpoints",
-		socket = Endpoint::socket(name).to_string(),
-		name = name,
-	));
-	w.out.push('\n');
-	w.paragraph(&stencil_i18n::tr!("help.scenarios"));
-	w.out.push('\n');
-	w.paragraph(&stencil_i18n::tr!("help.recording"));
-	w.out.push('\n');
-	w.paragraph(&stencil_i18n::tr!("help.timing"));
+	w.notes(Note::ALL, name);
 	for (owner, set) in Commands::of::<A>().sets() {
-		let forms: Vec<_> = Form::lines(set.forms)
-			.map(|form| (form.to_string(), form.help()))
-			.collect();
-		if forms.is_empty() {
-			continue;
-		}
-		let rows: Vec<(&str, &str)> = forms
-			.iter()
-			.map(|(form, help)| (form.as_str(), help.as_ref()))
-			.collect();
-		let title = match owner {
-			Owner::Control => stencil_i18n::tr!("help.control_commands"),
-			Owner::Scenario => stencil_i18n::tr!("help.scenario_commands"),
-			Owner::Extension(set) => stencil_i18n::tr!("help.extension_commands", set = set).into(),
-			Owner::World => stencil_i18n::tr!("help.world_commands", name = name).into(),
-		};
-		w.out.push('\n');
-		w.section(&title, &rows, Ink::Grammar);
+		w.forms(owner, set, name, |_| true);
 	}
 	w.out.push('\n');
 	let environment = ENVIRONMENT.map(|(spec, key)| (spec, stencil_i18n::tr!(key)));
@@ -204,6 +284,41 @@ pub fn dev<A: Harness>(color: bool) -> String {
 		.map(|(spec, description)| (*spec, description.as_ref()));
 	w.section(&stencil_i18n::tr!("help.environment"), &rows, Ink::Env);
 	w.out
+}
+
+/// `<app> help dev COMMAND` and `<app> COMMAND --help`: how to call the
+/// runtime's `command`, the scenario and control commands of that name and
+/// what to know about them; for `ctl`, also the names of the commands it
+/// sends. `None` when nothing has the name.
+pub fn topic<A: Harness>(command: &str, color: bool) -> Option<String> {
+	let name = A::NAME;
+	let mut lines = tooling::<A>();
+	lines.extend(associations::<A>());
+	lines.retain(|line| line.command == Some(command));
+	let commands = Commands::of::<A>();
+	let owner = commands.owner(command);
+	if lines.is_empty() && owner.is_none() {
+		return None;
+	}
+	let mut w = Writer { out: String::new(), color };
+	if !lines.is_empty() {
+		let rows: Vec<_> = lines.iter().map(Line::row).collect();
+		w.section(&stencil_i18n::tr!("help.usage"), &rows, Ink::Grammar);
+	}
+	for (of, set) in commands.sets() {
+		if owner == Some(of) {
+			w.forms(of, set, name, |form| form.head() == Some(command));
+		}
+	}
+	w.notes(Note::of(command), name);
+	if command == "ctl" {
+		for (owner, set) in commands.sets() {
+			w.names(owner, set, name);
+		}
+	}
+	w.gap();
+	w.paragraph(&stencil_i18n::tr!("help.topics", name = name));
+	Some(w.out)
 }
 
 /// The runtime's environment variables.
@@ -249,6 +364,53 @@ impl Writer {
 	/// Appends `text` in style `sgr` (empty: plain).
 	fn put(&mut self, sgr: &str, text: &str) {
 		style::put(&mut self.out, self.color, sgr, text);
+	}
+
+	/// Leaves a blank line after what is written, if anything is.
+	fn gap(&mut self) {
+		if !self.out.is_empty() {
+			self.out.push('\n');
+		}
+	}
+
+	/// Appends `notes` for the app called `name`, each after a blank line.
+	fn notes(&mut self, notes: &[Note], name: &str) {
+		for note in notes {
+			self.gap();
+			self.paragraph(&note.text(name));
+		}
+	}
+
+	/// Appends the forms of `owner`'s `set` that `keep` picks as a section
+	/// after a blank line; nothing when there are none.
+	fn forms(&mut self, owner: Owner, set: CommandSet, name: &str, keep: impl Fn(&Form) -> bool) {
+		let forms: Vec<_> = Form::lines(set.forms)
+			.filter(|form| keep(form))
+			.map(|form| (form.to_string(), form.help()))
+			.collect();
+		if forms.is_empty() {
+			return;
+		}
+		let rows: Vec<(&str, &str)> = forms
+			.iter()
+			.map(|(form, help)| (form.as_str(), help.as_ref()))
+			.collect();
+		self.gap();
+		self.section(&title(owner, name), &rows, Ink::Grammar);
+	}
+
+	/// Appends the first words of `owner`'s `set` as one wrapped list after
+	/// a blank line; nothing when it has none.
+	fn names(&mut self, owner: Owner, set: CommandSet, name: &str) {
+		let heads = set.heads();
+		if heads.is_empty() {
+			return;
+		}
+		self.gap();
+		self.put(ACCENT, &format!("{}:", title(owner, name)));
+		self.out.push_str("\n  ");
+		self.wrap(&heads.join(", "), 2, 2, Ink::Grammar);
+		self.out.push('\n');
 	}
 
 	/// Appends `title:` and its rows as a table, the commands in `ink`.
@@ -458,6 +620,31 @@ mod tests {
 			assert!(page.contains(part), "{part:?} in {page}");
 		}
 		assert!(!page.contains("bare world commands:"), "an app without its own: {page}");
+	}
+
+	#[test]
+	fn a_topic_is_only_what_its_command_needs() {
+		let topic = |command| topic::<Bare>(command, false).expect("a command");
+		let shot = topic("shot");
+		assert!(shot.starts_with("usage:\n  bare shot [SCENARIO...]"), "{shot}");
+		assert!(shot.contains("scenario commands:\n  shot NAME"), "the command it runs: {shot}");
+		for other in ["bare serve", "bare audit", "wheel DX DY", "STENCIL_GPU"] {
+			assert!(!shot.contains(other), "{other:?} in {shot}");
+		}
+		let wheel = topic("wheel");
+		assert!(wheel.starts_with("scenario commands:\n  wheel DX DY"), "{wheel}");
+		assert!(!wheel.contains("click"), "{wheel}");
+		let ctl = topic("ctl");
+		assert!(ctl.contains("--file SCENARIO"), "{ctl}");
+		assert!(ctl.contains("control commands (ctl only):\n  dump, tree, "), "{ctl}");
+		assert!(ctl.contains("scenario commands:\n  size, wait, "), "{ctl}");
+	}
+
+	#[test]
+	fn a_topic_nothing_has_is_none() {
+		for unknown in ["", "--control", "nope", "register"] {
+			assert_eq!(topic::<Bare>(unknown, false), None, "{unknown:?}");
+		}
 	}
 
 	/// `text` without SGR sequences.

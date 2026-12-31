@@ -30,8 +30,11 @@ shot split-status
 
 `EP` is a Unix-domain socket path or a TCP port on 127.0.0.1 (`0`: any free
 port); `serve` defaults to `/tmp/tern.sock` (on Windows, `tern.sock` in the
-temporary directory), and so does `ctl` outside a Tern pane. `tern help dev`
-prints the same summary with every command family. Every reply is one JSON line:
+temporary directory), and so does `ctl` outside a Tern pane. `tern shot --help`
+prints one tool's usage (`serve`, `ctl` and the others take it too), and
+`tern ctl --help` also names every script and control command;
+`tern help dev COMMAND` explains one of them, and `tern help dev` all of them at
+once. Every reply is one JSON line:
 `{"ok":true,…}` or `{"ok":false,"error":"…"}`.
 
 Headless runs (`shot`, `serve`) are deterministic: default settings that are

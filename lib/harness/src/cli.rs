@@ -16,12 +16,14 @@
 //! <app> register | unregister                   URL schemes and file types for this user
 //! <app> bundle [--out DIR] [--version V] [--exe PATH] [--helper PATH] [--icns FILE]
 //!                                               a macOS `<Name>.app` of this executable
-//! <app> help [dev]                              the app's help, or the developer tooling's
+//! <app> help [dev [COMMAND]]                    the app's help, the developer tooling's or one command's
+//! <app> shot|audit|film|serve|ctl|register|unregister|bundle --help
+//!                                               the same as `help dev` with that command
 //! ```
 //!
 //! `help` leads with the app's own commands ([`Harness::HELP`]) and leaves
 //! this tooling to `help dev` ([`crate::help`]); a usage error names the
-//! page.
+//! command's own page.
 //!
 //! `EP` is a Unix-domain socket path or a loopback TCP port (0: any free
 //! port, printed as `{"control":{"host":…,"port":…}}`); `serve` defaults
@@ -645,11 +647,18 @@ fn ctl<A: Harness>(args: Vec<String>) -> Result<ExitCode, Usage> {
 	})
 }
 
-/// `help [dev]`: [`crate::help::page`] or [`crate::help::dev`].
+/// `help [dev [COMMAND]]`: [`crate::help::page`], [`crate::help::dev`] or
+/// [`crate::help::topic`].
 fn help<A: Harness>(args: &[String]) -> Result<ExitCode, Usage> {
+	let color = crate::style::color();
 	let text = match args {
-		[] => crate::help::page::<A>(crate::style::color()),
-		[topic] if topic == "dev" => crate::help::dev::<A>(crate::style::color()),
+		[] => crate::help::page::<A>(color),
+		[dev] if dev == "dev" => crate::help::dev::<A>(color),
+		[dev, command] if dev == "dev" => {
+			crate::help::topic::<A>(command, color).ok_or_else(|| {
+				Usage(stencil_i18n::tr!("cli.help_topic", topic = format!("{command:?}")))
+			})?
+		},
 		_ => {
 			return Err(Usage(stencil_i18n::tr!(
 				"cli.help_arguments",
@@ -671,14 +680,16 @@ pub fn run<A: Harness>() -> ExitCode {
 	let mut args = cli::start::<A>().into_iter();
 	let first = args.next();
 	let rest: Vec<String> = args.collect();
-	// `-h` or `--help` asks for the developer tooling's page: `shot`, `audit`
-	// and `serve` hand flags they don't take to the app, which would start
-	// with it, and `ctl` would send it as a command (its later words are the
+	// `-h` or `--help` asks for the command's own page: `shot`, `audit` and
+	// `serve` hand flags they don't take to the app, which would start with
+	// it, and `ctl` would send it as a command (its later words are the
 	// command's own).
 	let asks_help = |arg: &String| arg == "-h" || arg == "--help";
 	let wants_help = match first.as_deref() {
 		Some("film") if rest.first().is_some_and(|arg| arg == "--run") => false,
-		Some("shot" | "audit" | "serve" | "film") => rest.iter().any(asks_help),
+		Some("shot" | "audit" | "serve" | "film" | "register" | "unregister" | "bundle") => {
+			rest.iter().any(asks_help)
+		},
 		Some("ctl") => rest.first().is_some_and(asks_help),
 		_ => false,
 	};
@@ -691,15 +702,18 @@ pub fn run<A: Harness>() -> ExitCode {
 		_ => Some(A::NAME.to_owned()),
 	};
 	cli::trace::<A>(role.as_deref());
-	// Where a usage error points: the developer tooling's own page for its
-	// commands.
+	// Where a usage error points: a developer command's own page, and for a
+	// command `help dev` doesn't know the page naming them all.
 	let topic = match first.as_deref() {
-		Some("shot" | "serve" | "audit" | "film" | "ctl" | "bundle") => "help dev",
-		_ => "help",
+		Some(command @ ("shot" | "serve" | "audit" | "film" | "ctl" | "bundle")) => {
+			format!("{command} --help")
+		},
+		Some("help") if rest.first().is_some_and(|arg| arg == "dev") => "ctl --help".to_owned(),
+		_ => "help".to_owned(),
 	};
 	let live = Live::<A> { control: None, out: None, app: PhantomData };
 	let result = match first.as_deref() {
-		_ if wants_help => help::<A>(&["dev".to_owned()]),
+		Some(command) if wants_help => help::<A>(&["dev".to_owned(), command.to_owned()]),
 		Some("shot") => shot::<A>(rest),
 		#[cfg(desktop)]
 		Some("film") => match session::film::run::<A>(rest) {
@@ -716,5 +730,5 @@ pub fn run<A: Harness>() -> ExitCode {
 		Some(_) => cli::window::<A>(first.into_iter().chain(rest).collect(), live),
 		None => cli::window::<A>(Vec::new(), live),
 	};
-	cli::finish::<A>(result, topic)
+	cli::finish::<A>(result, &topic)
 }

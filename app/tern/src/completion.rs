@@ -697,7 +697,17 @@ const COMMANDS: &[Cmd] = &[
 	cmd("register", "make Tern the handler of its URL schemes and file types"),
 	cmd("unregister", "undo register"),
 	Cmd {
-		args: &[Arg::Words(&[("dev", "the developer tooling")])],
+		args: &[
+			Arg::Words(&[("dev", "the developer tooling")]),
+			Arg::Words(&[
+				("shot", "render scenarios offscreen to PNGs"),
+				("audit", "check scenarios for touch"),
+				("film", "render a Lua film or a local tern record session"),
+				("serve", "a headless session for development"),
+				("ctl", "control commands for a window or serve"),
+				("bundle", "package Tern as an app bundle"),
+			]),
+		],
 		..cmd("help", "how to use tern")
 	},
 ];

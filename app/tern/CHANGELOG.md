@@ -44,6 +44,7 @@ versions (`src/changelog.rs`).
 - Connect a language server for any file extension and choose where its workspace starts in `settings.json`; its command can start with `~/` for a server in your home folder on the file's host
 - Close a GitHub block with the × at the right end of its toolbar
 - `tern new tab SESSION --create` makes the session when it is missing, with the new tab as its first
+- `tern shot --help`, `tern ctl --help` and the other developer commands print only their own usage, and `tern help dev COMMAND` explains one script command
 - **Your own STUN servers**: Settings › Hosts › Direct connections replaces the built-in ones with yours, or asks none
 - **Nix flake**: install or run Tern with Nix on Linux (x86-64, ARM64) and Apple silicon macOS; Nix compiles it on your machine and manages its updates
 
