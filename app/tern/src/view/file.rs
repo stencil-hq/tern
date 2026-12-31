@@ -258,6 +258,7 @@ pub use opening::{associations, goto, moved, open, open_files, open_from, remove
 pub(super) use opening::{open_found, open_linked, open_resolved, open_source};
 use paste::*;
 pub use paste::{paste_markdown_image, pasted_markdown, takes_markdown};
+use paths::look_up_job;
 #[cfg(desktop)]
 pub(crate) use paths::resolve_job;
 pub(super) use paths::{HubPath, linked_file, look_up};
@@ -353,7 +354,8 @@ pub struct Files {
 	/// Byte fetches for other things than a document's own bytes.
 	fetches:              Vec<Fetch>,
 	/// Disk work whose result is delivered on the next file service wake, for
-	/// its owner or, without one, a followed link ([`paths::look_up`]).
+	/// its owner or, without one, a followed link ([`paths::look_up`]) or the
+	/// system ([`open_files`]).
 	io:                   Vec<(Option<ReadOwner>, IoPoll)>,
 	/// Downloads of the web images rendered Markdown shows.
 	web:                  web::Downloads,

@@ -12,8 +12,9 @@ use super::*;
 /// `tern.route.open` handlers decide first (a plugin block, a URL, another
 /// path, or nothing more), else [`open`].
 ///
-/// The disk finds the file's identity before this returns. A followed link,
-/// whose caller can wait for the block, opens with [`open_linked`].
+/// The disk finds the file's identity before this returns. Followed links
+/// ([`open_linked`]) and what the system asks for ([`open_files`]), whose
+/// callers can wait for the block, open once the disk answered.
 pub fn open_from(app: &mut Tern, mut open: Open, origin: plugins::Origin) -> Opened {
 	open.file.path = resolve(app, &open.file);
 	let open = match route(app, open, origin) {
@@ -24,10 +25,15 @@ pub fn open_from(app: &mut Tern, mut open: Open, origin: plugins::Origin) -> Ope
 			open
 		},
 	};
-	// A glimpse from the Files pane, the palette or the like keeps showing
-	// the source; a link's shows the page as it always did.
-	let pages = origin == plugins::Origin::Link || open.how != Where::Glimpse;
+	let pages = shows_page(&open, origin);
 	open_resolved(app, open, pages).into()
+}
+
+/// Whether `open`, asked for by `origin`, shows an HTML file as its page. A
+/// glimpse from the Files pane, the palette or the like keeps showing the
+/// source; a link's shows the page as it always did.
+fn shows_page(open: &Open, origin: plugins::Origin) -> bool {
+	origin == plugins::Origin::Link || open.how != Where::Glimpse
 }
 
 /// [`open_from`] for a followed link: its file is looked up off the window's
@@ -38,25 +44,29 @@ pub(in crate::view) fn open_linked(
 	then: impl FnOnce(&mut Tern, Opened) + 'static,
 ) {
 	look_up(app, open.file.clone(), move |app, file, _| {
-		open_found(app, Open { file, ..open }, then);
+		open_found(app, Open { file, ..open }, plugins::Origin::Link, then);
 	});
 }
 
-/// Opens the file [`look_up`] found for a followed link, the plugins'
-/// `tern.route.open` handlers deciding first; `then` hears what became of it.
+/// [`open_from`] for a file already looked up ([`look_up`], [`open_files`]):
+/// a path the plugins' `tern.route.open` handlers name instead is looked up
+/// off the window's thread too. `then` hears what became of it.
 pub(in crate::view) fn open_found(
 	app: &mut Tern,
 	open: Open,
+	origin: plugins::Origin,
 	then: impl FnOnce(&mut Tern, Opened) + 'static,
 ) {
-	match route(app, open, plugins::Origin::Link) {
+	match route(app, open, origin) {
 		Routed::Taken(opened) => then(app, opened),
 		Routed::Here(open) => {
-			let opened = open_resolved(app, open, true).into();
+			let pages = shows_page(&open, origin);
+			let opened = open_resolved(app, open, pages).into();
 			then(app, opened);
 		},
 		Routed::Elsewhere(open) => look_up(app, open.file.clone(), move |app, file, _| {
-			let opened = open_resolved(app, Open { file, ..open }, true).into();
+			let pages = shows_page(&open, origin);
+			let opened = open_resolved(app, Open { file, ..open }, pages).into();
 			then(app, opened);
 		}),
 	}
@@ -738,16 +748,36 @@ pub fn associations() -> stencil_window::Associations {
 /// Finder's "Open With", the Dock icon, `--open-file` and second launches
 /// ask. A directory a window launched for takes its fresh tab
 /// ([`Session::launch_in`](crate::session::Session::launch_in)).
+///
+/// They open once the disk answered for all of them, so their tabs keep the
+/// order asked: it is asked on one worker, as a mount slow to answer must
+/// not hold the window.
 pub fn open_files(app: &mut Tern, paths: &[PathBuf]) {
-	for path in paths {
-		#[cfg(native)]
-		if path.is_dir() {
-			app.session.launch_in(path.clone(), None);
-			continue;
-		}
-		open_from(app, Open::new(FileRef::local(path.clone()), Where::Tab), plugins::Origin::System);
-	}
-	app.render();
+	let lookups: Vec<_> = paths
+		.iter()
+		.map(|path| (path.clone(), look_up_job(app, &FileRef::local(path.clone()))))
+		.collect();
+	unowned_io(
+		app,
+		move || {
+			lookups
+				.into_iter()
+				.map(|(asked, look_up)| (asked, look_up()))
+				.collect::<Vec<_>>()
+		},
+		|app, found| {
+			for (asked, (path, kind)) in found {
+				if kind == crate::pathlink::Kind::Dir {
+					// Its shell starts at the path asked for, links kept.
+					app.session.launch_in(asked, None);
+				} else {
+					let open = Open::new(FileRef::local(path), Where::Tab);
+					open_found(app, open, plugins::Origin::System, |_, _| {});
+				}
+			}
+			app.render();
+		},
+	);
 }
 
 /// A file the tree renamed or moved (or a directory holding open files):

@@ -2043,7 +2043,7 @@ fn follow_link(
 			};
 			let open = file::Open { file, line, col, how };
 			if routes {
-				file::open_found(app, open, |_, _| {});
+				file::open_found(app, open, crate::plugins::Origin::Link, |_, _| {});
 			} else {
 				file::open_resolved(app, open, true);
 			}

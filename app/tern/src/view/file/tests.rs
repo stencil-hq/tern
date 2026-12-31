@@ -352,10 +352,12 @@ fn a_system_open_reveals_the_existing_file_without_replacing_another() {
 	let (mut app, first) = window_on(&hub, dir.path());
 	let other = file_in(dir.path(), "two.txt", "two");
 	open_files(&mut app, std::slice::from_ref(&other.path));
+	until(&mut app, "the opened file", |app| !looking_up(app));
 	let second = app.session.focus_id().expect("new tab");
 	assert_ne!(first, second);
 	let tabs = app.session.tabs.len();
 	open_files(&mut app, &[dir.path().join("block.md")]);
+	until(&mut app, "the revealed file", |app| !looking_up(app));
 	assert_eq!(app.session.focus_id(), Some(first));
 	assert_eq!(app.session.tabs.len(), tabs);
 	assert_eq!(app.session.blocks_showing(&other), [second]);
@@ -1142,6 +1144,43 @@ fn a_followed_link_does_not_wait_for_the_disk() {
 			.any(|&n| ui.has_class(n, "toast") && ui.text_content(n).contains(missing.as_ref()))
 	});
 	assert_eq!(app.session.panes.len(), panes, "a missing file opens nothing");
+}
+
+/// Files and folders the system asks for are looked up off the window's
+/// thread, so a disk or mount slow to answer leaves the window running, and
+/// each opens in a tab of its own, in the order asked, once the answer lands.
+#[cfg(all(desktop, unix))]
+#[test]
+fn a_system_open_does_not_wait_for_the_disk() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let root = dir.path().canonicalize().expect("dir");
+	let (mut app, _) = window_on(&hub(), &root);
+	let first = file_in(&root, "first.txt", "first");
+	let last = file_in(&root, "last.txt", "last");
+	std::fs::create_dir(root.join("folder")).expect("folder");
+	// A shell in a linked folder starts at the path asked for.
+	let folder = root.join("alias");
+	std::os::unix::fs::symlink(root.join("folder"), &folder).expect("alias");
+
+	let before: Vec<u64> = app.session.tabs.iter().map(|t| t.id).collect();
+	open_files(&mut app, &[first.path.clone(), folder.clone(), last.path.clone()]);
+	let now: Vec<u64> = app.session.tabs.iter().map(|t| t.id).collect();
+	assert_eq!(now, before, "looked up on the window's thread");
+
+	until(&mut app, "what the system asked for", |app| !looking_up(app));
+	let opened: Vec<PathBuf> = app
+		.session
+		.tabs
+		.iter()
+		.filter(|t| !before.contains(&t.id))
+		.flat_map(crate::session::Tab::blocks)
+		.filter_map(|id| app.session.pane(id))
+		.map(|p| {
+			p.file()
+				.map_or_else(|| p.dir.path.clone(), |b| b.file.path.clone())
+		})
+		.collect();
+	assert_eq!(opened, [first.path, folder, last.path]);
 }
 
 /// A function that calls itself, one nobody calls and a call from outside,

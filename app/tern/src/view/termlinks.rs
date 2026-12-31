@@ -743,7 +743,8 @@ pub(super) fn open_path(
 			} else {
 				Where::Default
 			};
-			file::open_found(app, Open { file, line, col, how }, |_, _| {});
+			let open = Open { file, line, col, how };
+			file::open_found(app, open, crate::plugins::Origin::Link, |_, _| {});
 		}),
 		Kind::Dir => super::files::open_dir(app, &file),
 		Kind::Missing => {},

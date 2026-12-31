@@ -162,20 +162,28 @@ pub(in crate::view) fn look_up(
 	then: impl FnOnce(&mut Tern, FileRef, Kind) + 'static,
 ) {
 	let host = file.host;
-	let resolve = resolve_job(app, &file);
 	if file.is_note() || !crate::session::hosts::on_this_machine(host) {
-		then(app, FileRef { host, path: resolve() }, Kind::File);
+		let path = resolve(app, &file);
+		then(app, FileRef { host, path }, Kind::File);
 		return;
 	}
-	link_io(
-		app,
-		move || {
-			let path = resolve();
-			let kind = Kind::of(&path);
-			(path, kind)
-		},
-		move |app, (path, kind)| then(app, FileRef { host, path }, kind),
-	);
+	let job = look_up_job(app, &file);
+	unowned_io(app, job, move |app, (path, kind)| then(app, FileRef { host, path }, kind));
+}
+
+/// The disk's half of looking up `file`, on this machine: its identity
+/// ([`resolve_job`]) and what it is. For a worker: it answers when the disk
+/// does.
+pub(super) fn look_up_job(
+	app: &Tern,
+	file: &FileRef,
+) -> impl FnOnce() -> (PathBuf, Kind) + Send + use<> {
+	let resolve = resolve_job(app, file);
+	move || {
+		let path = resolve();
+		let kind = Kind::of(&path);
+		(path, kind)
+	}
 }
 
 /// Capture the focused directory and expand `~` now, leaving filesystem

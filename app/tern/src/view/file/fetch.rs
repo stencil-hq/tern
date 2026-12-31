@@ -30,9 +30,10 @@ pub(crate) fn worker_io<T: Send + 'static>(
 	submit_io(app, Some(owner), job, reply);
 }
 
-/// [`worker_io`] for a followed link's lookup ([`super::paths::look_up`]),
-/// which no block's reload or close cancels.
-pub(super) fn link_io<T: Send + 'static>(
+/// [`worker_io`] for looking up what a followed link names
+/// ([`super::paths::look_up`]) or the system asks to open
+/// ([`super::open_files`]), which no block's reload or close cancels.
+pub(super) fn unowned_io<T: Send + 'static>(
 	app: &mut Tern,
 	job: impl FnOnce() -> T + Send + 'static,
 	reply: impl FnOnce(&mut Tern, T) + 'static,
@@ -40,8 +41,8 @@ pub(super) fn link_io<T: Send + 'static>(
 	submit_io(app, None, job, reply);
 }
 
-/// Whether a followed link's file is still being looked up: what it opens is
-/// not in the session yet.
+/// Whether what a followed link names or the system asked to open is still
+/// being looked up: what it opens is not in the session yet.
 pub(crate) fn looking_up(app: &Tern) -> bool {
 	app.files.io.iter().any(|(owner, _)| owner.is_none())
 }

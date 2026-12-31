@@ -47,6 +47,7 @@ versions (`src/changelog.rs`).
 - Connections to remote hosts stayed on the relay when one side used IPv6 or sat behind a strict router, or the computer had just woken or changed networks
 - Blank screenshot tiles in agent chats when a picture's middle is empty, and dark transparent pictures vanishing on dark themes
 - The window could freeze shortly after launch or while Carly saved task history on a slow disk, or when a window plugin listed panes as a remote pane processed output
+- Opening a file or folder with Tern from a file manager could freeze the window when its disk or network share was slow to answer
 - Windows could stutter as a pane went to sleep, closed or failed to start, or as an image arrived in a chat
 - Closing a file while it was still opening, or as its host came back, could delete unsaved changes Tern had kept, or bring back ones you had discarded
 - A file reopened while still opening, or opened just as another window closed it, could stay empty, stop updating or no longer save what you typed
