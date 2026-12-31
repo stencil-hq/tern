@@ -58,6 +58,7 @@ impl Canvas {
 		}
 		std::mem::swap(&mut self.bufs.layers, &mut self.bufs.prev_layers);
 		self.bufs.layers.clear();
+		self.bufs.last_recording.clear();
 		self.bufs.comps.clear();
 		self.bufs.data.clear();
 		self.bufs.globals.clear();

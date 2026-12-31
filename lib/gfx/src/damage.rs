@@ -948,6 +948,11 @@ impl SceneHashes {
 		}
 	}
 
+	/// Indices of the scene's `PushLayer` commands, ascending.
+	pub(crate) fn layers(&self) -> &[usize] {
+		&self.layers
+	}
+
 	/// Indices of the fragment references inside the layer pushed at `at`,
 	/// those in nested layers included.
 	pub(crate) fn refs_in(&self, at: usize) -> &[u32] {
