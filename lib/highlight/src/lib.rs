@@ -79,6 +79,47 @@ pub use self::{
 	tracker::Tracker,
 };
 
+/// Common editor languages and installed user grammars, with plain text
+/// (the empty language name) first.
+pub fn editor_languages() -> Vec<String> {
+	let mut langs: Vec<String> = [
+		"",
+		"bash",
+		"c",
+		"cpp",
+		"csharp",
+		"css",
+		"diff",
+		"go",
+		"html",
+		"java",
+		"javascript",
+		"json",
+		"kotlin",
+		"lua",
+		"markdown",
+		"mermaid",
+		"php",
+		"python",
+		"ruby",
+		"rust",
+		"sql",
+		"swift",
+		"toml",
+		"tsx",
+		"typescript",
+		"xml",
+		"yaml",
+	]
+	.into_iter()
+	.map(str::to_owned)
+	.collect();
+	langs.extend(user_languages());
+	langs.sort_unstable();
+	langs.dedup();
+	langs
+}
+
 /// The `.tk-*` classes and their `--tk-*` palette on `:root`, light and
 /// dark: added after kit's widget sheets, before the app's.
 pub const SHEET: Sheet = sheet!("../styles/highlight.css");

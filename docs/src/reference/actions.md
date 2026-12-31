@@ -202,6 +202,8 @@ Every command can be overridden. The override is consulted at the top of the com
 | `replace_in_project` | Replace in project… | ⇧⌘H | Ctrl+Alt+Shift+H | The project search with its Replace bar |
 | `search_folder` | Search in current folder… | | | The project search over the focused block's folder alone (a file's own folder), not its whole project; the chip's × widens it to the project. The Files pane's folder menu has it as Find in Folder… |
 | `new_note` | New note | ⌥⌘N | Ctrl+Alt+Shift+N | |
+| `new_editor` | New editor | | | Opens a blank code editor without a file path; Save asks for a destination |
+| `change_syntax_language` | Change syntax language… | | | Chooses highlighting for the focused untitled editor, which starts as plain text |
 | `session_note` | Session note | | | |
 | `pane_note` | Block note | | | |
 | `reopen_note` | Reopen closed note | ⌘Z | Ctrl+Shift+Z | |

@@ -131,7 +131,9 @@
 	color: var(--t3);
 }
 .ck-foot {
-	display: flex;
+	&:not([hidden]) {
+		display: flex;
+	}
 	align-items: center;
 	gap: 16px;
 	height: 42px;

@@ -1,0 +1,23 @@
+# An untitled editor is available in the block chooser and command palette. Type before choosing Rust.
+ready
+new-blocks ask
+tab new
+wait 400
+shot chooser
+key Escape
+palette new editor
+wait 350
+shot palette
+key Enter
+file wait loaded
+expect-node ".tn-pane.on .ed"
+shot blank
+type "fn scratch() { let n = 1; }"
+palette change syntax language
+key Enter
+wait 350
+shot language
+type "rust"
+key Enter
+wait 350
+shot rust

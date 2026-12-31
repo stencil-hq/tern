@@ -247,6 +247,10 @@ pub(in crate::view) fn save(app: &mut Tern, id: u64, req: SaveRequest) {
 	let Some(doc) = app.files.doc_of_block(id).map(|d| d.id) else {
 		return;
 	};
+	if block.file.is_scratch() && req.as_path.is_none() {
+		save_scratch_as(app, id);
+		return;
+	}
 	if req.ask
 		|| req.as_path.is_none()
 			&& app
@@ -286,14 +290,22 @@ pub(in crate::view) fn save(app: &mut Tern, id: u64, req: SaveRequest) {
 		}
 		return;
 	}
+	write(app, doc, req.as_path);
+}
+
+/// Writes to the draft's private backing store or the chosen file.
+pub(super) fn write(app: &mut Tern, doc: u64, path: Option<PathBuf>) {
 	let now = app.ui.now;
 	let over = app.files.doc_mut(doc).and_then(|d| {
 		d.saving = Some(now);
 		d.savers.push_back(None);
 		d.save_failed = None;
+		if d.file.is_scratch() {
+			d.save_as.clone_from(&path);
+		}
 		d.over.take()
 	});
-	app.files.client.save(doc, req.as_path, over);
+	app.files.client.save(doc, path, over);
 }
 
 /// Switches file block `id` to `mode` (or opens its table on desktop/phone).

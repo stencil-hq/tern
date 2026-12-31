@@ -313,7 +313,9 @@ pub(super) fn status(
 	});
 	let note = block.is_note();
 	Status {
-		path: if note {
+		path: if block.file.is_scratch() {
+			stencil_i18n::tr!("files_carly.file_notes.untitled_editor").into_owned()
+		} else if note {
 			block.name().to_owned()
 		} else {
 			block.file.path.to_string_lossy().into_owned()

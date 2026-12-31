@@ -1850,6 +1850,9 @@ impl Pane {
 			Body::Carly => stencil_i18n::tr!("cli.session_pane.carly"),
 			Body::Workplane(_) => stencil_i18n::tr!("cli.session_pane.workplane"),
 			Body::Chooser => stencil_i18n::tr!("cli.session_pane.new_block"),
+			Body::File(file) if file.file.is_scratch() => {
+				stencil_i18n::tr!("files_carly.file_notes.untitled_editor")
+			},
 			Body::File(file) if file.is_note() && file.title.is_none() => {
 				stencil_i18n::tr!("cli.session_pane.untitled_note")
 			},

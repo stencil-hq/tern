@@ -270,6 +270,9 @@ vi = "Thẻ mới"
 zh-Hans = "新建标签页"
 zh-Hant = "新增分頁"
 
+[stage.addstrip.editor]
+en = "Editor"
+
 [stage.addstrip.note]
 en = "Note"
 ar = "ملاحظة"

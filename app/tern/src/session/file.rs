@@ -87,9 +87,18 @@ impl FileRef {
 		Self { host, path: PathBuf::from(format!("{NOTE_PREFIX}{id}")) }
 	}
 
-	/// Whether it names a note rather than a file.
+	/// Whether it uses the host's private note storage rather than a user path.
 	pub fn is_note(&self) -> bool {
 		self.path.to_str().is_some_and(|p| note_id(p).is_some())
+	}
+
+	/// Whether this private draft opens in the code editor instead of Markdown.
+	pub fn is_scratch(&self) -> bool {
+		self
+			.path
+			.to_str()
+			.and_then(note_id)
+			.is_some_and(|id| id.starts_with(SCRATCH_PREFIX))
 	}
 }
 
@@ -107,6 +116,9 @@ fn is_origin(y: &f32) -> bool {
 
 /// What a note is called before it has a first line.
 pub const UNTITLED_NOTE: &str = "Untitled note";
+
+/// Reserved within note IDs so existing hubs can store code drafts unchanged.
+const SCRATCH_PREFIX: &str = "editor-";
 
 /// Longest note title (characters).
 const TITLE_MAX: usize = 80;
@@ -326,6 +338,8 @@ pub struct FileBlock {
 	pub epoch:      u64,
 	/// A note's title ([`note_title`]; `None`: no words yet).
 	pub title:      Option<String>,
+	/// The syntax of an untitled code editor (`None`: plain text).
+	pub syntax:     Option<String>,
 }
 
 /// Where a file block's view starts once its text is in
@@ -377,6 +391,9 @@ pub struct SavedFile {
 	/// A note's title, so every window names it before its text loads.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub title:   Option<String>,
+	/// The syntax chosen for an untitled code editor.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub syntax:  Option<String>,
 	/// Its text differs from the file (what `tern open --wait` tells a
 	/// discard from a save by).
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -410,10 +427,11 @@ impl FileBlock {
 			focused_at: 0,
 			epoch: 0,
 			title: None,
+			syntax: None,
 		}
 	}
 
-	/// Whether it shows a note.
+	/// Whether it shows a private draft (a note or an untitled code editor).
 	pub fn is_note(&self) -> bool {
 		self.file.is_note()
 	}
@@ -421,7 +439,9 @@ impl FileBlock {
 	/// What the block is called: a note's title (or [`UNTITLED_NOTE`]),
 	/// else the file's name.
 	pub fn name(&self) -> &str {
-		if self.is_note() {
+		if self.file.is_scratch() {
+			"Untitled editor"
+		} else if self.is_note() {
 			self.title.as_deref().unwrap_or(UNTITLED_NOTE)
 		} else {
 			self.file.name()
@@ -442,6 +462,7 @@ impl FileBlock {
 			zoom:    self.view.zoom,
 			preview: self.preview,
 			title:   self.title.clone().filter(|_| self.is_note()),
+			syntax:  self.syntax.clone(),
 			dirty:   self.dirty,
 			goto:    None,
 		}
@@ -468,6 +489,7 @@ impl FileBlock {
 				self.mode = mode;
 			}
 			self.preview = saved.preview;
+			self.syntax.clone_from(&saved.syntax);
 			if self.is_note() && saved.title.is_some() {
 				self.title.clone_from(&saved.title);
 			}
@@ -480,6 +502,7 @@ impl FileBlock {
 	/// Takes a saved block's mode, view, preview state, note title and
 	/// caret target.
 	fn apply(&mut self, saved: &SavedFile) {
+		self.syntax.clone_from(&saved.syntax);
 		if saved.goto.is_some() {
 			self.goto = saved.goto;
 		}
@@ -540,6 +563,7 @@ impl FileBlock {
 	fn reset(&mut self, rendered: bool) {
 		(self.kind, self.mode) = kind_of(&self.file, rendered);
 		self.title = None;
+		self.syntax = None;
 		self.dirty = false;
 		self.restored = false;
 		self.view = ViewState::default();
@@ -569,6 +593,9 @@ impl FileBlock {
 	/// What its file is to the eye: a note, or the file's type from its
 	/// settled kind and its name (tabs, rows and headers show its icon).
 	pub fn glyph(&self) -> FileGlyph {
+		if self.file.is_scratch() {
+			return FileGlyph::Code;
+		}
 		if self.is_note() {
 			return FileGlyph::Note;
 		}
@@ -797,6 +824,9 @@ impl FileGlyph {
 /// rendered; a file goes by its name (`rendered`: Markdown opens
 /// rendered).
 fn kind_of(file: &FileRef, rendered: bool) -> (Kind, Mode) {
+	if file.is_scratch() {
+		return (Kind::Code, Mode::Text);
+	}
 	if file.is_note() {
 		return (Kind::Markdown, Kind::Markdown.default_mode(true));
 	}
@@ -1188,6 +1218,7 @@ impl Session {
 	pub fn move_file(&mut self, id: u64, to: &FileRef) -> Option<u64> {
 		let pane = self.pane_mut(id)?;
 		let block = pane.file_mut()?;
+		block.syntax = None;
 		block.file = to.clone();
 		let epoch = block.epoch;
 		pane.dir.path = to.dir();
@@ -1469,6 +1500,30 @@ impl Session {
 		self
 			.open_file(&Open::new(file, Where::Beside))
 			.map(|o| o.id)
+	}
+
+	/// Opens a blank code editor beside the focused block on `host`.
+	pub fn new_scratch(&mut self, host: HostId) -> Option<u64> {
+		let id = self.new_note_id();
+		let file =
+			FileRef { host, path: PathBuf::from(format!("{NOTE_PREFIX}{SCRATCH_PREFIX}{id}")) };
+		self
+			.open_file(&Open::new(file, Where::Beside))
+			.map(|opened| opened.id)
+	}
+
+	/// Changes the syntax of an untitled editor in every block showing it.
+	pub fn set_scratch_syntax(&mut self, file: &FileRef, syntax: Option<&str>) {
+		let mut changed = false;
+		for block in self.panes.iter_mut().filter_map(Pane::file_mut) {
+			if &block.file == file && block.syntax.as_deref() != syntax {
+				block.syntax = syntax.map(str::to_owned);
+				changed = true;
+			}
+		}
+		if changed {
+			self.touch();
+		}
 	}
 
 	/// Shows the current session's note (creating it the first time):

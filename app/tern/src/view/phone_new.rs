@@ -196,6 +196,12 @@ fn fill(app: &mut Tern) {
 	let group = phone_sheet::group(ui, page, &tr!("phone.new.workspace_blocks"));
 	let more = [
 		(
+			tr!("stage.addstrip.editor"),
+			Icon::FileCode,
+			tr!("core.settings_composer_text.plain_text"),
+			Command::NewEditor,
+		),
+		(
 			tr!("phone.new.browser_preview"),
 			Icon::Globe,
 			tr!("phone.new.url_localhost"),
@@ -230,6 +236,7 @@ fn fill(app: &mut Tern) {
 		Row::new(label)
 			.icon(icon)
 			.value(value)
+			.key(command.id())
 			.on_click(move |doc| {
 				doc.emit(page, NewAction::Create(Kind::Block(command)));
 			})

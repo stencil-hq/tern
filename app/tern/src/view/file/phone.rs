@@ -161,7 +161,12 @@ impl RetainedComponent for PhoneTools {
 /// pane.
 pub fn phone_top(app: &Tern, pane: u64) -> Option<(String, String, Option<&'static str>)> {
 	let block = app.session.pane(pane).and_then(Pane::file)?;
-	let name = block.name().to_owned();
+	let scratch = block.file.is_scratch();
+	let name = if scratch {
+		stencil_i18n::tr!("files_carly.file_notes.untitled_editor").into_owned()
+	} else {
+		block.name().to_owned()
+	};
 	let doc = app.files.doc_of_block(pane);
 	let now = app.ui.now;
 	let auto = matches!(app.session.settings.files.auto_save, AutoSave::AfterDelay(_));
@@ -189,6 +194,7 @@ pub fn phone_top(app: &Tern, pane: u64) -> Option<(String, String, Option<&'stat
 			(stencil_i18n::tr!("files_carly.file_phone.couldn_t_save").into_owned(), Some("bad"))
 		},
 		(_, Some((line, tone))) => (line.into_owned(), tone),
+		_ if scratch => (String::new(), None),
 		(Some(d), None) if d.read_only.is_some() => (
 			stencil_i18n::tr!("files_carly.file_phone.read_only_folder", folder = folder(&block.file)),
 			None,

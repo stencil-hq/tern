@@ -106,14 +106,6 @@ enum Resolved {
 }
 
 impl Resolved {
-	/// The grammar, if resolved to one.
-	fn lang(&self) -> Option<Lang> {
-		match self {
-			Self::Lang(lang) => Some(lang.clone()),
-			Self::Pending | Self::Plain(_) => None,
-		}
-	}
-
 	/// The [`generation`] of the set it resolved against (`None`: pending).
 	fn generation(&self) -> Option<u64> {
 		match self {
@@ -175,8 +167,8 @@ pub struct Tracker {
 	starts:      Ring<Option<Box<State>>>,
 	/// Lines of the current text.
 	len:         usize,
-	/// The resolved grammar, once the worker resolved it.
-	lang:        Option<Lang>,
+	/// The latest resolution pulled from the worker.
+	lang:        Resolved,
 	/// [`Inner::grammars`] when `lang` and `starts` were last reset.
 	grammars:    u64,
 	/// The published batches last pulled (buffers reused).
@@ -633,7 +625,7 @@ impl Tracker {
 			win: Ring::default(),
 			starts: Ring::default(),
 			len,
-			lang: None,
+			lang: Resolved::Pending,
 			grammars: 0,
 			spare: Out::default(),
 			buf: String::new(),
@@ -776,7 +768,7 @@ impl Tracker {
 		let (grammars, lang) = {
 			let mut g = self.shared.inner.lock();
 			std::mem::swap(&mut g.out, &mut self.spare);
-			(g.grammars, (g.lang != Resolved::Pending).then(|| g.lang.lang()))
+			(g.grammars, g.lang.clone())
 		};
 		if grammars != self.grammars {
 			// Regrammared by `refresh`: the start states are of the old
@@ -784,9 +776,18 @@ impl Tracker {
 			self.grammars = grammars;
 			self.regrammar();
 		}
-		if let Some(lang) = lang {
-			self.lang = lang;
+		let mut changed: Option<Range<usize>> = None;
+		if matches!(lang, Resolved::Plain(_)) && !matches!(self.lang, Resolved::Plain(_)) {
+			for line in self.win.range() {
+				if let Some(slot) = self.win.get_mut(line) {
+					if !slot.runs.is_empty() {
+						grow(&mut changed, line);
+					}
+					slot.reset();
+				}
+			}
 		}
+		self.lang = lang;
 		let out = &mut self.spare;
 		for (done, asked) in
 			[(out.exact_done, &mut self.asked_exact), (out.spec_done, &mut self.asked_spec)]
@@ -795,7 +796,6 @@ impl Tracker {
 				*asked = None;
 			}
 		}
-		let mut changed: Option<Range<usize>> = None;
 		for p in out.lines.drain(..) {
 			if let Some(start) = p.start
 				&& let Some(slot) = self.starts.get_mut(p.line)
@@ -839,7 +839,7 @@ impl Tracker {
 	/// columns (the rest stays plain), is [`Exact::Speculative`] until the
 	/// worker's exact re-lex, and leaves the next line's start state unknown.
 	pub fn lex_now(&mut self, line: usize, text: &str) -> bool {
-		if self.lang.is_none() {
+		if !matches!(self.lang, Resolved::Lang(_)) {
 			return false;
 		}
 		// Byte ends of the shown part and of the part lexed.
@@ -922,7 +922,7 @@ impl Tracker {
 	/// The UI half of a grammar change: forgets the resolved grammar, its
 	/// start states and the pending requests (spans stay).
 	fn regrammar(&mut self) {
-		self.lang = None;
+		self.lang = Resolved::Pending;
 		let rows = self.starts.range();
 		self.starts.realign(0..0, &mut reset_start);
 		self.starts.realign(rows, &mut reset_start);
@@ -1241,8 +1241,14 @@ impl Worker {
 						// A set swapped in since resolves again: a `refresh`
 						// that ran meanwhile saw this tracker pending.
 						if g.grammars == version && set.generation() == generation() {
+							let plain = lang.is_none();
 							g.lang = lang.map_or(Resolved::Plain(set.generation()), Resolved::Lang);
 							shared.progress.notify_all();
+							if plain {
+								drop(g);
+								(shared.wake)();
+								g = shared.inner.lock();
+							}
 						}
 					},
 					Resolved::Lang(lang)
@@ -1827,6 +1833,23 @@ mod tests {
 		Tracker::start(Grammar::Name(String::from("rust")), Arc::new(Text(lines)), || {})
 	}
 
+	#[test]
+	fn switching_to_plain_text_clears_the_visible_highlighting() {
+		let mut t = tracker(vec!["fn example() {}".into()]);
+		settle(&mut t, 0..1);
+		assert!(t.spans(0).is_some_and(|(runs, _)| !runs.is_empty()));
+
+		t.set_grammar(Grammar::Path("untitled".into()));
+		super::settle();
+		assert_eq!(t.sync(), Some(0..1));
+		assert!(t.spans(0).is_none());
+		assert_eq!(t.sync(), None);
+
+		t.set_grammar(Grammar::Name("rust".into()));
+		settle(&mut t, 0..1);
+		assert!(t.spans(0).is_some_and(|(runs, _)| !runs.is_empty()));
+	}
+
 	/// After a grammar set swap, `refresh` re-highlights a tracker on the old
 	/// set with the new grammar; the old spans stay until then.
 	#[test]
@@ -1862,7 +1885,7 @@ mod tests {
 		crate::refresh(&mut doc);
 		settle(&mut t, 0..1);
 		assert_eq!(tokens(&t), [Token::Comment]);
-		assert_eq!(t.lang.as_ref().map(Lang::generation), Some(1));
+		assert_eq!(t.lang.generation(), Some(1));
 	}
 
 	/// Every checkpoint holds the from-scratch state at its line: the same

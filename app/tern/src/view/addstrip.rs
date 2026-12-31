@@ -44,7 +44,7 @@ const LEAVE_MS: f64 = 250.0;
 
 /// The blocks the strip offers, in its order: one icon per block type (no
 /// agents), + standing for the first ([`LEAD`]).
-pub const BLOCKS: [(&str, Command); 11] = [
+pub const BLOCKS: [(&str, Command); 12] = [
 	("stage.addstrip.terminal", Command::NewShellBlock),
 	("stage.crumbs.files", Command::NewFilesBlock),
 	("stage.addstrip.browser", Command::NewBrowserBlock),
@@ -56,6 +56,7 @@ pub const BLOCKS: [(&str, Command); 11] = [
 	("stage.addstrip.task_manager", Command::NewTaskManagerBlock),
 	("stage.addstrip.screen", Command::NewScreenBlock),
 	("stage.addstrip.git", Command::NewGitBlock),
+	("stage.addstrip.editor", Command::NewEditor),
 ];
 
 /// The block + turns into while the strip is out, what a new tab holds by

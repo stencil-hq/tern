@@ -178,8 +178,8 @@ pub enum FileEvent {
 	/// neither known to be the newer one: this window's to keep, as a note of
 	/// its own.
 	Draft {
-		/// The note's host.
-		host: HostId,
+		/// The note or untitled editor the text came from.
+		file: FileRef,
 		/// The text.
 		text: Rope,
 	},
@@ -1876,7 +1876,7 @@ impl Files {
 				};
 				let follows = self.links.get(&host).is_some_and(Link::follows);
 				let d = self.docs.get_mut(&doc).expect("handles name documents");
-				if follows && d.path != meta.path && !d.is_note() {
+				if d.path != meta.path && (follows || d.is_note()) {
 					self
 						.events
 						.push(FileEvent::Moved { doc, to: meta.path.clone() });
@@ -1938,7 +1938,7 @@ impl Files {
 				}
 				let dirty = d.restart(old.unwrap_or_default(), &meta, version, recovers);
 				d.replica = replica;
-				if follows && resumed.is_some() && d.path != meta.path && !d.is_note() {
+				if resumed.is_some() && d.path != meta.path && (follows || d.is_note()) {
 					self
 						.events
 						.push(FileEvent::Moved { doc, to: meta.path.clone() });
@@ -2174,7 +2174,8 @@ impl Files {
 							.position(|l| (l.handle, l.replica) == (was, replica))
 						&& let Some(text) = d.lost.remove(at).text
 					{
-						self.events.push(FileEvent::Draft { host, text });
+						let file = FileRef { host, path: PathBuf::from(&d.path) };
+						self.events.push(FileEvent::Draft { file, text });
 						self.pump(doc);
 					}
 					return;

@@ -1117,7 +1117,7 @@ fn sync_top(app: &mut Tern) {
 	let path = slot(ui, "tn-ph-place");
 	if let Some(page) = top.page {
 		ui.set_attr(run, "hidden", true);
-		ui.remove_attr(path, "hidden");
+		ui.set_attr(path, "hidden", page.sub.is_empty());
 		ui.set_text(path, &page.sub);
 		ui.set_attr(path, "title", page.sub);
 	} else if let Some(line) = top.run {

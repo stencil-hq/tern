@@ -421,6 +421,7 @@ fn build_menu_bar(app: &Tern, mac: bool) -> Menu {
 					stencil_i18n::tr!("core.window.new_note"),
 					Command::NewNote,
 				))
+				.item(cmd_item(Command::NewEditor))
 				.item(named_cmd_item(
 					REOPEN_TAB_ITEM,
 					stencil_i18n::tr!("core.window.reopen_closed_tab"),
@@ -3327,6 +3328,7 @@ mod tests {
 		];
 		let command_ids = [
 			Command::NewTab.id(),
+			Command::NewEditor.id(),
 			Command::SplitRight.id(),
 			Command::SplitDown.id(),
 			Command::ClosePane.id(),

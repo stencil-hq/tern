@@ -3,7 +3,7 @@
 
 use stencil_ui::{Key, gfx::Rect};
 
-use super::{LANGS, choose};
+use super::choose;
 use crate::markdown::tests::{App, app, frame};
 
 const DOC: &str = "Code:\n\n```rust title=\"a.rs\"\nfn main() {}\n```\n\nAfter.\n";
@@ -32,6 +32,18 @@ fn code_pos(app: &mut App) -> usize {
 	app.md().editor.state().doc.child(0).node_size()
 }
 
+fn language_row(app: &mut App, name: &str) -> usize {
+	app.md()
+		.chrome
+		.language
+		.as_ref()
+		.expect("open")
+		.langs
+		.iter()
+		.position(|lang| lang == name)
+		.expect("listed")
+}
+
 #[test]
 fn choosing_a_language_rewrites_only_the_fence_info() {
 	let mut app = app(DOC);
@@ -48,7 +60,7 @@ fn choosing_a_language_rewrites_only_the_fence_info() {
 		let pane = crate::markdown::chrome::place::pane(ui, md.root);
 		assert!(pop.y >= pane.y && pop.bottom() <= pane.bottom() + 0.5, "{pop:?} in {pane:?}");
 	});
-	let k = LANGS.iter().position(|&l| l == "python").expect("listed");
+	let k = language_row(&mut app, "python");
 	choose(&mut app.ui, app.md.root(), k);
 	assert!(app.md().chrome.language.is_none());
 	assert_eq!(app.text(), DOC.replace("```rust", "```python"));
@@ -109,16 +121,7 @@ fn the_users_own_grammars_are_offered() {
 	let pos = code_pos(&mut app);
 	click_chip(&mut app, pos);
 	std::fs::remove_file(&file).expect("removed");
-	let k = app
-		.md()
-		.chrome
-		.language
-		.as_ref()
-		.expect("open")
-		.langs
-		.iter()
-		.position(|lang| lang == "systemd")
-		.expect("listed");
+	let k = language_row(&mut app, "systemd");
 	choose(&mut app.ui, app.md.root(), k);
 	assert_eq!(app.text(), DOC.replace("```rust", "```systemd"));
 }
@@ -134,7 +137,7 @@ fn keys_move_without_wrapping_and_enter_chooses() {
 	app.key(Key::End);
 	app.key(Key::Down);
 	let m = app.md().chrome.language.as_ref().expect("open");
-	assert_eq!(m.index, LANGS.len() - 1, "no wrap at the end");
+	assert_eq!(m.index, m.langs.len() - 1, "no wrap at the end");
 	app.key(Key::Home);
 	app.key(Key::Down);
 	app.key(Key::Enter);
@@ -147,21 +150,15 @@ fn add_a_language_shows_only_for_hosts_that_add_and_asks_the_host() {
 	let pos = code_pos(&mut app);
 	click_chip(&mut app, pos);
 	app.key(Key::End);
-	assert_eq!(
-		app.md().chrome.language.as_ref().expect("open").index,
-		LANGS.len() - 1,
-		"no row after the languages",
-	);
+	let m = app.md().chrome.language.as_ref().expect("open");
+	assert_eq!(m.index, m.langs.len() - 1, "no row after the languages");
 	app.key(Key::Escape);
 
 	app.set_adds(true);
 	click_chip(&mut app, pos);
 	app.key(Key::End);
-	assert_eq!(
-		app.md().chrome.language.as_ref().expect("open").index,
-		LANGS.len(),
-		"\"Add a language…\" is the last row",
-	);
+	let m = app.md().chrome.language.as_ref().expect("open");
+	assert_eq!(m.index, m.langs.len(), "\"Add a language…\" is the last row");
 	app.key(Key::Enter);
 	assert_eq!(app.added(), 1, "choosing it asks the host");
 	assert!(app.md().chrome.language.is_none(), "and closes the menu");
@@ -176,7 +173,7 @@ fn the_row_under_the_pointer_is_the_one_enter_chooses() {
 	// To the top, where the row hovered shows.
 	app.key(Key::Home);
 	frame(&mut app, 66.0);
-	let k = LANGS.iter().position(|&l| l == "bash").expect("listed");
+	let k = language_row(&mut app, "bash");
 	let r = app.with(|md, ui, _| {
 		let pop = md.chrome.language.as_ref().expect("open").pop;
 		let mut rows = Vec::new();

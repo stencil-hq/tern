@@ -11040,6 +11040,12 @@ vi = "Tìm trong toàn bộ dự án"
 zh-Hans = "在整个项目中搜索"
 zh-Hant = "在整個專案中搜尋"
 
+[core.commands.new_editor]
+en = "New editor"
+
+[core.commands.change_syntax_language]
+en = "Change syntax language…"
+
 [core.commands.new_note]
 en = "New note"
 ar = "ملاحظة جديدة"

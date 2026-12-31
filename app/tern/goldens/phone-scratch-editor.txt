@@ -1,0 +1,19 @@
+# An untitled editor in the phone shell, with the shared syntax picker.
+size 390 844 2
+phone
+home-indicator 34
+ready
+click .ph-add
+wait 450
+shot chooser
+click ".ps-row[data-key='new_editor']"
+file wait loaded
+expect-node ".tn-pane.on .ed"
+shot blank
+palette change syntax language
+key Enter
+wait 350
+expect-node "#pick:not([hidden]) .tn-pk"
+shot language
+type "rust"
+key Enter

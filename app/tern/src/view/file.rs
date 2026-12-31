@@ -249,8 +249,9 @@ pub use handles::{
 use loading::*;
 pub(crate) use lsp::request_format;
 pub(in crate::view) use lsp::supports as supports_lsp;
+pub(super) use notes::choose_syntax;
 use notes::*;
-pub use notes::{new_note, note_undo_pending, reopen_last_note, seeded_note};
+pub use notes::{new_note, new_scratch, note_undo_pending, reopen_last_note, seeded_note};
 use opening::*;
 #[cfg(native)]
 pub use opening::{Held, open_held};
@@ -369,7 +370,7 @@ pub struct Files {
 	/// start out holding ([`seeded_note`]).
 	seeds:                Vec<(FileRef, String)>,
 	/// Texts to open as notes of their own ([`FileEvent::Draft`]).
-	drafts:               Vec<(HostId, Rope)>,
+	drafts:               Vec<(FileRef, Rope)>,
 	/// Wikilinks' walks for notes and the notes they create ([`wiki`]).
 	wiki:                 wiki::Wiki,
 	/// A recording of where the views stand is due ([`record_soon`]).
@@ -590,11 +591,13 @@ pub enum SaveState {
 /// was.
 struct ClosedNote {
 	/// The note.
-	file: FileRef,
+	file:   FileRef,
 	/// Where its view stood.
-	view: crate::session::file::ViewState,
+	view:   crate::session::file::ViewState,
 	/// How it was shown (rendered or source).
-	mode: Mode,
+	mode:   Mode,
+	/// The selected syntax, for an untitled code editor.
+	syntax: Option<String>,
 }
 
 /// How long the views rest (caret, selection, scroll) before where they
@@ -917,6 +920,9 @@ struct Doc {
 	saved_undo:  usize,
 	/// The last save failed (the block shows why, with the fix).
 	save_failed: Option<SaveFailed>,
+	/// The destination of an untitled editor's export, until the hub moves
+	/// the document there. Create folders retries the same destination.
+	save_as:     Option<PathBuf>,
 	/// Blocks leaving once this save finishes.
 	leaving:     Vec<(u64, Leave)>,
 	/// The user kept their text over this disk version (its hash): the next
@@ -1002,6 +1008,7 @@ impl Doc {
 			saved: None,
 			saved_undo: 0,
 			save_failed: None,
+			save_as: None,
 			leaving: Vec::new(),
 			over: None,
 			size: 0,

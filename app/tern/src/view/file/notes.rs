@@ -8,7 +8,7 @@ use super::*;
 pub(super) fn name_notes(app: &mut Tern) {
 	let Tern { files, session, .. } = app;
 	for doc in &mut files.docs {
-		if !doc.file.is_note() || doc.load != Load::Ready {
+		if !doc.file.is_note() || doc.file.is_scratch() || doc.load != Load::Ready {
 			continue;
 		}
 		let Some(text) = &doc.text else {
@@ -32,6 +32,96 @@ pub fn new_note(app: &mut Tern) {
 	if app.session.new_note().is_some() {
 		app.render();
 	}
+}
+
+/// Opens a blank code editor beside the focused block, with no user file.
+pub fn new_scratch(app: &mut Tern) {
+	if app
+		.session
+		.new_scratch(app.session.current_host())
+		.is_some()
+	{
+		// The palette can hand focus back to its opener while the new
+		// document still loads. Don't let that pane claim the keyboard.
+		app.ui.blur();
+		app.render();
+	}
+}
+
+/// Asks where to save an untitled editor on its host. The hub's confirmation
+/// retargets the block only after the actual write.
+pub(super) fn save_scratch_as(app: &mut Tern, id: u64) {
+	use crate::view::pathask::{self, PathAsk, PathKind};
+	let Some(pane) = app.session.pane(id) else {
+		return;
+	};
+	let Some(from) = pane.file().map(|b| b.file.clone()) else {
+		return;
+	};
+	let ask = PathAsk {
+		host:    from.host,
+		dir:     Some(pane.dir.path.clone()),
+		title:   stencil_i18n::tr!("files_carly.file_editor_host.save_as").into_owned(),
+		kind:    PathKind::Save {
+			name: stencil_i18n::tr!("files_carly.file_notes.untitled_editor").into_owned(),
+			exts: Vec::new(),
+		},
+		button:  Some(stencil_i18n::tr!("files_carly.file_editor_host.save").into_owned()),
+		filters: Vec::new(),
+	};
+	pathask::ask(app, ask, move |app, path| {
+		if let Some(path) = path
+			&& let Some(doc) = app.files.doc_of_block(id).filter(|d| d.file == from)
+		{
+			let doc = doc.id;
+			super::editor_host::write(app, doc, Some(path.path));
+			app.render();
+		}
+	});
+}
+
+/// Opens the existing searchable picker for the syntax of untitled editor `id`.
+pub(in crate::view) fn choose_syntax(app: &mut Tern, id: u64) {
+	use crate::view::picker::{self, Answer, Ask, Item, Question};
+	let Some(block) = app
+		.session
+		.pane(id)
+		.and_then(Pane::file)
+		.filter(|b| b.file.is_scratch())
+	else {
+		return;
+	};
+	let file = block.file.clone();
+	let langs = stencil_highlight::editor_languages();
+	let items = langs
+		.iter()
+		.map(|lang| Item {
+			label:   if lang.is_empty() {
+				stencil_i18n::tr!("core.settings_composer_text.plain_text").into_owned()
+			} else {
+				lang.clone()
+			},
+			detail:  String::new(),
+			group:   String::new(),
+			icon:    tern_icons::Icon::FileCode,
+			current: lang == block.syntax.as_deref().unwrap_or_default(),
+		})
+		.collect();
+	let ask = Ask {
+		placeholder: stencil_i18n::tr!("core.commands.change_syntax_language").into_owned(),
+		icon:        tern_icons::Icon::Code,
+		action:      String::new(),
+		question:    Question::Items(items),
+	};
+	picker::ask(app, ask, move |app, answer| {
+		if let Some(Answer::Item(index)) = answer
+			&& let Some(lang) = langs.get(index)
+		{
+			app.session
+				.set_scratch_syntax(&file, Some(lang.as_str()).filter(|s| !s.is_empty()));
+			app.render();
+		}
+	});
 }
 
 /// Opens a new note as [`new_note`] does, holding `text` once it loads
@@ -67,19 +157,33 @@ pub fn seeded_note(app: &mut Tern, text: String) -> Result<u64, String> {
 /// a note of its own; one whose host is away waits. Whether any opened.
 pub(super) fn open_drafts(app: &mut Tern) -> bool {
 	let mut opened = false;
-	for (host, text) in std::mem::take(&mut app.files.drafts) {
-		let file = app
-			.session
-			.new_note_on(host)
+	for (from, text) in std::mem::take(&mut app.files.drafts) {
+		let scratch = from.is_scratch();
+		let id = if scratch {
+			app.session.new_scratch(from.host)
+		} else {
+			app.session.new_note_on(from.host)
+		};
+		let Some(file) = id
 			.and_then(|id| app.session.pane(id))
 			.and_then(Pane::file)
-			.map(|b| b.file.clone());
-		if let Some(file) = file {
-			app.files.seeds.push((file, text.to_string()));
-			opened = true;
-		} else {
-			app.files.drafts.push((host, text));
+			.map(|b| b.file.clone())
+		else {
+			app.files.drafts.push((from, text));
+			continue;
+		};
+		if scratch {
+			let syntax = app
+				.session
+				.panes
+				.iter()
+				.filter_map(Pane::file)
+				.find(|b| b.file == from)
+				.and_then(|b| b.syntax.clone());
+			app.session.set_scratch_syntax(&file, syntax.as_deref());
 		}
+		app.files.seeds.push((file, text.to_string()));
+		opened = true;
 	}
 	opened
 }
@@ -101,7 +205,14 @@ pub(super) fn close_note(app: &mut Tern, id: u64) {
 		.files
 		.doc_of_block(id)
 		.and_then(|d| d.text.as_ref().filter(|_| d.load == Load::Ready))
-		.is_some_and(|t| t.borrow().text.chunks().all(|c| c.trim().is_empty()));
+		.is_some_and(|t| {
+			let t = t.borrow();
+			if block.file.is_scratch() {
+				t.text.is_empty()
+			} else {
+				t.text.chunks().all(|c| c.trim().is_empty())
+			}
+		});
 	app.session.close_pane(id);
 	app.render();
 	if shown {
@@ -116,14 +227,21 @@ pub(super) fn close_note(app: &mut Tern, id: u64) {
 	}
 	let file = block.file.clone();
 	app.files.closing.retain(|c| c.file != file);
-	app.files
-		.closing
-		.push(ClosedNote { file: file.clone(), view: block.view, mode: block.mode });
+	app.files.closing.push(ClosedNote {
+		file:   file.clone(),
+		view:   block.view,
+		mode:   block.mode,
+		syntax: block.syntax.clone(),
+	});
 	let undo = file.clone();
 	stencil_kit::toast_action(
 		&mut app.ui,
 		stencil_kit::ToastLevel::Info,
-		&stencil_i18n::tr!("files_carly.file_notes.note_closed"),
+		&stencil_i18n::tr!(if file.is_scratch() {
+			"files_carly.file_notes.editor_closed"
+		} else {
+			"files_carly.file_notes.note_closed"
+		}),
 		block.name(),
 		&stencil_i18n::tr!("files_carly.file_notes.undo"),
 		&crate::view::keymap::shown_label(&crate::view::keymap::Action::Run(
@@ -181,11 +299,14 @@ pub(super) fn reopen_note(app: &mut Tern, file: &FileRef) {
 	let Some(at) = app.files.closing.iter().position(|c| &c.file == file) else {
 		return;
 	};
-	let ClosedNote { view, mode, .. } = app.files.closing.remove(at);
+	let ClosedNote { view, mode, syntax, .. } = app.files.closing.remove(at);
 	let open = Open { file: file.clone(), line: None, col: None, how: Where::Beside };
 	if let Some(opened) = app.session.open_file(&open) {
 		app.session.set_file_mode(opened.id, mode);
 		app.session.set_file_view(opened.id, view);
+		if file.is_scratch() {
+			app.session.set_scratch_syntax(file, syntax.as_deref());
+		}
 	}
 	app.render();
 }

@@ -370,9 +370,18 @@ impl Document {
 		let changed = self
 			.meta
 			.detect_interpreter(self.text.text(0..end).as_bytes());
-		if !changed {
-			return;
+		if changed {
+			self.refresh_grammar();
 		}
+	}
+
+	/// Changes the grammar without changing the text, edit history or carets.
+	pub fn set_language(&mut self, language: Option<String>) {
+		self.meta.language = language;
+		self.refresh_grammar();
+	}
+
+	fn refresh_grammar(&mut self) {
 		if let Some(highlight) = &mut self.highlight {
 			highlight.set_grammar(self.meta.grammar());
 		}

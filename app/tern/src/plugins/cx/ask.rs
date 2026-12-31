@@ -94,7 +94,7 @@ fn show(
 	let data = Awaitable::hold(lua, kind)?;
 	let id = data.borrow::<Awaitable>()?.id;
 	let lua = lua.clone();
-	picker::ask(app, ask, move |answer| {
+	picker::ask(app, ask, move |_, answer| {
 		let result = value(&lua, answer).map_err(|e| e.to_string());
 		Awaitable::settle(&lua, id, result);
 	});

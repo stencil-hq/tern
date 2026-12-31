@@ -1257,6 +1257,12 @@ pub enum Command {
 	/// focused block.
 	#[key(label = "core.commands.new_note", icon = Icon::Pen)]
 	NewNote,
+	/// Open a blank code editor beside the focused block without a file path.
+	#[key(label = "core.commands.new_editor", icon = Icon::FileCode)]
+	NewEditor,
+	/// Choose the syntax of the focused untitled code editor.
+	#[key(label = "core.commands.change_syntax_language", icon = Icon::Code)]
+	ChangeSyntaxLanguage,
 	/// Show the current session's note (created the first time) beside
 	/// the focused block; every tab of the session reaches it.
 	#[key(label = "core.commands.session_note", icon = Icon::Pen)]
@@ -1762,6 +1768,7 @@ impl Command {
 			| Self::FoldAll
 			| Self::UnfoldAll => file.is_some_and(|b| b.mode.is_code()),
 			Self::ToggleVimMode => true,
+			Self::ChangeSyntaxLanguage => file.is_some_and(|b| b.file.is_scratch()),
 			// A focused pane with something to search.
 			Self::Find => find::offered(app),
 			Self::NavigateBack | Self::NavigateForward => file.is_some(),
@@ -3026,6 +3033,18 @@ impl Command {
 			Self::NewNote => {
 				palette::close(app);
 				super::file::new_note(app);
+				return;
+			},
+			Self::NewEditor => {
+				palette::close(app);
+				super::file::new_scratch(app);
+				return;
+			},
+			Self::ChangeSyntaxLanguage => {
+				palette::close(app);
+				if let Some(id) = super::file::focused(app) {
+					super::file::choose_syntax(app, id);
+				}
 				return;
 			},
 			Self::ReleaseNotes => {

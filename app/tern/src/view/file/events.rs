@@ -189,8 +189,8 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			});
 			true
 		},
-		FileEvent::Draft { host, text } => {
-			app.files.drafts.push((host, text));
+		FileEvent::Draft { file, text } => {
+			app.files.drafts.push((file, text));
 			false
 		},
 		FileEvent::Chunk { doc, offset, text, done, total } => {
@@ -232,8 +232,10 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				if let Some(indent) = detected {
 					text.meta.indent = indent;
 				}
-				// A note has no name to sniff: it is Markdown whatever it holds.
-				let kind = if d.file.is_note() {
+				// Drafts keep their editor regardless of the text they hold.
+				let kind = if d.file.is_scratch() {
+					Kind::Code
+				} else if d.file.is_note() {
 					Kind::Markdown
 				} else {
 					let end = text
@@ -244,7 +246,9 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				if crate::files::accepts_text(kind) {
 					d.kind = kind;
 					text.meta.kind = kind;
-					text.detect_interpreter();
+					if !d.file.is_scratch() {
+						text.detect_interpreter();
+					}
 				} else if !d.restored && !d.new_file && mine.is_none() && !files.dirty(doc) {
 					// Older hubs may have decoded a byte-backed format as text.
 					// Ask for its original bytes, not a re-encoding of the rope.
@@ -582,7 +586,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			if !clean && let Some(text) = text {
 				// A change was on its way: no buffer has it, a note keeps it.
 				let text = text.borrow().text.snapshot();
-				app.files.drafts.push((file.host, text));
+				app.files.drafts.push((file.clone(), text));
 			}
 			tracing::debug!(id = doc, path = %file.path.display(), "file turned binary");
 			app.session.reset_file(&file);

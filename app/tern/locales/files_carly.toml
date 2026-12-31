@@ -36270,6 +36270,12 @@ vi = "Tệp trên máy chủ không mở trong trình duyệt"
 zh-Hans = "无法在浏览器中打开主机上的文件"
 zh-Hant = "無法在瀏覽器中開啟主機上的檔案"
 
+[files_carly.file_notes.editor_closed]
+en = "Editor closed"
+
+[files_carly.file_notes.untitled_editor]
+en = "Untitled editor"
+
 [files_carly.file_notes.note_closed]
 en = "Note closed"
 ar = "أُغلقت الملاحظة"

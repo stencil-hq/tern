@@ -226,7 +226,7 @@ pub enum Answer {
 /// Takes the answer to a plugin's question once its picker closes: `None`
 /// when it was dismissed (Esc, a press outside, another picker or the
 /// palette taking its place).
-pub type Reply = Box<dyn FnOnce(Option<Answer>)>;
+pub type Reply = Box<dyn FnOnce(&mut Tern, Option<Answer>)>;
 
 /// What the open picker picks.
 #[derive(Clone, Debug)]
@@ -979,7 +979,7 @@ pub fn open_snippets(app: &mut Tern, block_id: u64, defs: Vec<stencil_code::Snip
 ///
 /// The card sits across the pane near its top and the window stays
 /// undimmed; without a pane on screen it is centered over the dimmed window.
-pub fn ask(app: &mut Tern, ask: Ask, reply: impl FnOnce(Option<Answer>) + 'static) {
+pub fn ask(app: &mut Tern, ask: Ask, reply: impl FnOnce(&mut Tern, Option<Answer>) + 'static) {
 	let Ask { placeholder, icon, action, question } = ask;
 	let (mode, value) = match question {
 		Question::Items(items) => (Mode::Items(items.into()), None),
@@ -1000,19 +1000,24 @@ pub fn ask(app: &mut Tern, ask: Ask, reply: impl FnOnce(Option<Answer>) + 'stati
 			app.ui.select_input(input);
 			legend(app, &[(&["↵"], &action), (&["esc"], &tr!("stage.picker.hint_cancel"))]);
 		},
+		None if action.is_empty() => legend(app, &[]),
 		None => legend(app, &[
 			(&["↑", "↓"], &tr!("stage.picker.hint_choose")),
 			(&["↵"], &action),
 			(&["esc"], &tr!("stage.picker.hint_cancel")),
 		]),
 	}
-	app.ui.add_class(root, "anchored");
-	if !app
-		.session
-		.focus_id()
-		.is_some_and(|pane| place_over(app, pane))
-	{
-		app.ui.remove_class(root, "anchored");
+	// On the phone, keep the shared bottom-sheet placement rather than
+	// overriding its insets with desktop pane coordinates.
+	if !super::phone::on(app) {
+		app.ui.add_class(root, "anchored");
+		if !app
+			.session
+			.focus_id()
+			.is_some_and(|pane| place_over(app, pane))
+		{
+			app.ui.remove_class(root, "anchored");
+		}
 	}
 	super::dock::sync_queries(app);
 }
@@ -1137,7 +1142,7 @@ fn open(app: &mut Tern, mode: Mode, icon: Icon, label: &str, placeholder: &str) 
 fn legend(app: &mut Tern, keys: &[(&[&str], &str)]) {
 	let ui = &mut app.ui;
 	ui!(retain ui, app.picker.card =>
-		<div class="ck-foot">
+		<div class="ck-foot" hidden={keys.is_empty()}>
 			for &(caps, what) in keys.iter(), key = stencil_hash::hash(caps) {
 				<span>
 					for &cap in caps.iter(), key = stencil_hash::hash(cap) {
@@ -1193,7 +1198,7 @@ fn dismiss(app: &mut Tern) {
 	stencil_kit::motion::leave(&mut app.ui, root, move |ui| ui.set_attr(root, "hidden", true));
 	app.ui.blur();
 	if let Some(reply) = app.picker.reply.take() {
-		reply(None);
+		reply(app, None);
 	}
 	if let Some(ask) = app.picker.asked.take() {
 		(ask.reply)(app, None);
@@ -1214,7 +1219,7 @@ fn answer(app: &mut Tern, answer: Answer) {
 	let reply = app.picker.reply.take();
 	close(app);
 	if let Some(reply) = reply {
-		reply(Some(answer));
+		reply(app, Some(answer));
 	}
 }
 

@@ -32,38 +32,6 @@ use crate::{
 	},
 };
 
-/// The languages the menu always offers (the info string written; empty:
-/// plain text).
-const LANGS: &[&str] = &[
-	"",
-	"bash",
-	"c",
-	"cpp",
-	"csharp",
-	"css",
-	"diff",
-	"go",
-	"html",
-	"java",
-	"javascript",
-	"json",
-	"kotlin",
-	"lua",
-	"markdown",
-	"mermaid",
-	"php",
-	"python",
-	"ruby",
-	"rust",
-	"sql",
-	"swift",
-	"toml",
-	"tsx",
-	"typescript",
-	"xml",
-	"yaml",
-];
-
 /// The open language menu.
 pub(in crate::markdown) struct Menu {
 	/// `div.mde-langs`.
@@ -78,16 +46,6 @@ pub(in crate::markdown) struct Menu {
 	index: usize,
 	/// The position before the code block.
 	pos:   usize,
-}
-
-/// The languages the menu offers: [`LANGS`] and the user grammars', sorted
-/// (plain text first).
-fn offered() -> Vec<String> {
-	let mut langs: Vec<String> = LANGS.iter().map(|&lang| lang.to_owned()).collect();
-	langs.extend(stencil_highlight::user_languages());
-	langs.sort_unstable();
-	langs.dedup();
-	langs
 }
 
 /// A press in the document: on a code block's chip it opens the menu, or
@@ -169,7 +127,7 @@ pub(in crate::markdown) fn open(
 		return;
 	};
 	let current = node.attrs().language().unwrap_or("").to_owned();
-	let mut langs = offered();
+	let mut langs = stencil_highlight::editor_languages();
 	if !langs.iter().any(|l| l.eq_ignore_ascii_case(&current)) {
 		langs.insert(1, current.clone());
 	}

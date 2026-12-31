@@ -777,7 +777,15 @@ pub(super) fn doc_moved(app: &mut Tern, doc: u64, to: &str) -> bool {
 	if crate::files::client::same_path(&d.file.path.to_string_lossy(), to) {
 		return gone;
 	}
+	let scratch = d.file.is_scratch();
 	d.file.path = PathBuf::from(to);
+	d.save_as = None;
+	if scratch && let Some(text) = &d.text {
+		let mut text = text.borrow_mut();
+		text.meta.path = to.to_owned();
+		text.set_language(None);
+		text.detect_interpreter();
+	}
 	let file = d.file.clone();
 	let shown: Vec<u64> = app
 		.files

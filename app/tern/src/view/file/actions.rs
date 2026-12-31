@@ -70,7 +70,8 @@ pub fn action(app: &mut Tern, id: u64, action: FileAction) {
 				// A note has no save of its own to wait for: its hub holds it
 				// back until this choice.
 				if d.file.is_note() {
-					save_now(app, id);
+					let doc = d.id;
+					super::editor_host::write(app, doc, None);
 				}
 			}
 		},
@@ -152,14 +153,12 @@ pub fn action(app: &mut Tern, id: u64, action: FileAction) {
 		FileAction::Info => info::info(app, id),
 		FileAction::Share => phone::share(app, id),
 		FileAction::CreateFolders => {
-			if let Some(doc) = doc {
-				let over = app.files.doc_mut(doc).and_then(|d| {
-					d.saving = Some(app.ui.now);
-					d.savers.push_back(None);
-					d.save_failed = None;
-					d.over.take()
-				});
-				app.files.client.save_creating(doc, None, over);
+			if let Some(d) = doc.and_then(|doc| app.files.doc_mut(doc)) {
+				d.saving = Some(app.ui.now);
+				d.savers.push_back(None);
+				d.save_failed = None;
+				let (doc, path, over) = (d.id, d.save_as.clone(), d.over.take());
+				app.files.client.save_creating(doc, path, over);
 			}
 		},
 	}

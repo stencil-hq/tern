@@ -2160,6 +2160,167 @@ fn a_new_note_shows_rendered_markdown_once_loaded() {
 	assert_eq!(view.mode(), Mode::Rendered);
 }
 
+#[test]
+fn untitled_editor_is_blank_and_changes_syntax_without_changing_text() {
+	use stencil_ui::InputEvent;
+
+	use crate::view::{commands::Command, picker};
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	Command::NewEditor.run(&mut app);
+	let id = app.session.focus_id().expect("focused editor");
+	let file = app
+		.session
+		.pane(id)
+		.and_then(Pane::file)
+		.unwrap()
+		.file
+		.clone();
+	let h = open_document(&mut app, id, &file, true);
+	until(&mut app, "blank editor", |app| loaded(app, h));
+	assert_eq!(text_of(&app, h).as_deref(), Some(""));
+	let view = file_handle(&app, id).and_then(|h| h.view(&app.ui)).unwrap();
+	assert_eq!(view.mode(), Mode::Text);
+	let source = "fn scratch() { let n = 1; }";
+	app.ui.handle_input(InputEvent::Text(source.into()));
+	app.drain_deferred();
+	assert_eq!(text_of(&app, h).as_deref(), Some(source));
+	set_code_head(&mut app, id, 3);
+
+	let choose = |app: &mut Tern, lang| {
+		Command::ChangeSyntaxLanguage.run(app);
+		picker::set_query(app, lang);
+		picker::choose_selected(app, false);
+	};
+	let grammar = |app: &Tern, id| {
+		app.files
+			.doc_of_block(id)
+			.unwrap()
+			.text
+			.as_ref()
+			.unwrap()
+			.borrow()
+			.ast_lang()
+	};
+	choose(&mut app, "rust");
+	assert_eq!(grammar(&app, id), Some(stencil_ast::Lang::Rust));
+	let saved = app.session.pane(id).and_then(Pane::file).unwrap().saved();
+	let saved = serde_json::to_string(&saved).unwrap();
+	let restored = crate::session::FileBlock::restore(LOCAL, &serde_json::from_str(&saved).unwrap());
+	assert_eq!(restored.syntax.as_deref(), Some("rust"));
+	assert_eq!(restored.mode, Mode::Text);
+	assert_eq!(code_head(&app, id), 3);
+	assert_eq!(text_of(&app, h).as_deref(), Some(source));
+
+	// A second New Editor is a separate blank document with its own syntax.
+	Command::NewEditor.run(&mut app);
+	let second = app.session.focus_id().expect("second editor");
+	let second_file = app
+		.session
+		.pane(second)
+		.and_then(Pane::file)
+		.unwrap()
+		.file
+		.clone();
+	let other = open_document(&mut app, second, &second_file, true);
+	until(&mut app, "second blank editor", |app| loaded(app, other));
+	assert_eq!(text_of(&app, other).as_deref(), Some(""));
+	assert_eq!(grammar(&app, second), None);
+	assert_eq!(grammar(&app, id), Some(stencil_ast::Lang::Rust));
+
+	app.session.focus(id);
+	app.render();
+	choose(&mut app, "plain text");
+	assert_eq!(grammar(&app, id), None);
+	assert_eq!(text_of(&app, h).as_deref(), Some(source));
+	choose(&mut app, "rust");
+
+	close_note(&mut app, id);
+	reopen_last_note(&mut app);
+	let reopened = app.session.focus_id().expect("reopened editor");
+	until(&mut app, "reopened text and syntax", |app| {
+		app.files
+			.doc_of_block(reopened)
+			.and_then(|d| d.text.as_ref())
+			.is_some_and(|t| {
+				let t = t.borrow();
+				t.ast_lang() == Some(stencil_ast::Lang::Rust) && t.text.to_string() == source
+			})
+	});
+}
+
+#[test]
+fn untitled_editor_keeps_its_text_until_save_as_succeeds() {
+	use crate::view::commands::Command;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	Command::NewEditor.run(&mut app);
+	let id = app.session.focus_id().unwrap();
+	let file = app
+		.session
+		.pane(id)
+		.and_then(Pane::file)
+		.unwrap()
+		.file
+		.clone();
+	let h = open_document(&mut app, id, &file, true);
+	until(&mut app, "untitled editor", |app| loaded(app, h));
+	let source = "print('saved')\n";
+	replace_document(&mut app, h, source);
+	app.session.set_scratch_syntax(&file, Some("rust"));
+	app.render();
+
+	let respond = |app: &mut Tern, path| {
+		Command::Save.run(app);
+		let [dialog] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("one save dialog");
+		};
+		stencil_window::system::answer_dialog(app, dialog, DialogResult::Save(path));
+	};
+	let current = |app: &Tern| {
+		app.session
+			.pane(id)
+			.and_then(Pane::file)
+			.unwrap()
+			.file
+			.clone()
+	};
+
+	respond(&mut app, None);
+	assert_eq!(current(&app), file);
+	let path = dir
+		.path()
+		.canonicalize()
+		.unwrap()
+		.join("new-folder/saved.py");
+	respond(&mut app, Some(path.clone()));
+	until(&mut app, "the failed save", |app| {
+		app.files
+			.doc_of_block(id)
+			.is_some_and(|d| d.save_failed.is_some())
+	});
+	assert_eq!(current(&app), file);
+	assert_eq!(text_of(&app, h).as_deref(), Some(source));
+
+	action(&mut app, id, FileAction::CreateFolders);
+	until(&mut app, "the confirmed save", |app| current(app).path == path);
+	assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+	let text = app
+		.files
+		.doc_of_block(id)
+		.unwrap()
+		.text
+		.as_ref()
+		.unwrap()
+		.borrow();
+	assert_eq!(text.ast_lang(), Some(stencil_ast::Lang::Python));
+	assert_eq!(text.text.to_string(), source);
+}
+
 /// A note typed into while its hub was replaced by one whose file moved on
 /// keeps the file's text, and the window's opens as a note of its own. A
 /// file changed under unsaved text shows the bar, and Keep mine writes it.
