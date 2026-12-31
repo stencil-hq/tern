@@ -67,6 +67,16 @@ pub struct Pixels<'a> {
 }
 
 impl Pixels<'_> {
+	/// The shared pixel count if both frames fit our `u32` pixel indices.
+	fn paired_len(&self, other: &Self) -> Option<usize> {
+		let len = self.width.checked_mul(self.height)? as usize;
+		(self.width == other.width
+			&& self.height == other.height
+			&& self.pixels.len() == len
+			&& other.pixels.len() == len)
+			.then_some(len)
+	}
+
 	/// The pixel at `(x, y)`.
 	const fn at(&self, x: u32, y: u32) -> Rgba8 {
 		self.pixels[(y * self.width + x) as usize]
@@ -87,6 +97,15 @@ pub struct Area {
 }
 
 impl Area {
+	/// A zoom region must contain pixels and lie entirely within the frame.
+	fn within(self, width: u32, height: u32) -> Option<Self> {
+		(self.w > 0
+			&& self.h > 0
+			&& self.w <= width.saturating_sub(self.x)
+			&& self.h <= height.saturating_sub(self.y))
+		.then_some(self)
+	}
+
 	/// The smallest area holding both.
 	fn union(self, other: Self) -> Self {
 		let (x, y) = (self.x.min(other.x), self.y.min(other.y));
@@ -98,8 +117,8 @@ impl Area {
 	/// Grown by `by` on every side, clamped to a `width × height` image.
 	fn grow(self, by: u32, width: u32, height: u32) -> Self {
 		let (x, y) = (self.x.saturating_sub(by), self.y.saturating_sub(by));
-		let right = (self.x + self.w + by).min(width);
-		let bottom = (self.y + self.h + by).min(height);
+		let right = (self.x + self.w).saturating_add(by).min(width);
+		let bottom = (self.y + self.h).saturating_add(by).min(height);
 		Self { x, y, w: right - x, h: bottom - y }
 	}
 
@@ -183,14 +202,14 @@ fn delta(a: Rgba8, b: Rgba8) -> u8 {
 	(0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
 }
 
-/// Compares `shot` with `reference`, which must be the same size.
+/// Compares `shot` with `reference`. Equal-sized empty frames are the same.
 ///
-/// # Panics
-/// The sizes differ.
-pub fn diff(reference: &Pixels<'_>, shot: &Pixels<'_>) -> Diff {
-	assert_eq!((reference.width, reference.height), (shot.width, shot.height), "same size");
+/// Returns `None` if the dimensions differ, the pixel count exceeds `u32`,
+/// or either slice does not contain exactly `width × height` pixels.
+pub fn diff(reference: &Pixels<'_>, shot: &Pixels<'_>) -> Option<Diff> {
+	let len = reference.paired_len(shot)?;
 	let (w, h) = (shot.width as usize, shot.height as usize);
-	let mut deltas = vec![0_u8; w * h];
+	let mut deltas = vec![0_u8; len];
 	let (mut sum, mut max, mut over) = (0_u64, 0_u8, 0);
 	for (i, (a, b)) in reference.pixels.iter().zip(shot.pixels).enumerate() {
 		for c in 0..3 {
@@ -202,10 +221,10 @@ pub fn diff(reference: &Pixels<'_>, shot: &Pixels<'_>) -> Diff {
 		over += usize::from(d > THRESHOLD);
 	}
 	let differs = |i: usize| deltas[i] > THRESHOLD;
-	let mut seen = vec![false; w * h];
+	let mut seen = vec![false; len];
 	let mut queue = Vec::new();
 	let mut regions = Vec::new();
-	for start in 0..w * h {
+	for start in 0..len {
 		if !differs(start) || seen[start] {
 			continue;
 		}
@@ -237,12 +256,12 @@ pub fn diff(reference: &Pixels<'_>, shot: &Pixels<'_>) -> Diff {
 		regions.push(Region { area, max: region_max, pixels, edge, element: None });
 	}
 	sort(&mut regions);
-	let mean = if w * h == 0 {
+	let mean = if len == 0 {
 		0.0
 	} else {
-		sum as f64 / (3 * w * h) as f64
+		sum as f64 / (3.0 * len as f64)
 	};
-	Diff { max, mean, over, regions }
+	Some(Diff { max, mean, over, regions })
 }
 
 /// Whether both images put the same ink in the window [`INK_MARGIN`] around
@@ -351,7 +370,9 @@ pub struct Zoom {
 	pub scale:  f64,
 }
 
-/// Reference | shot | difference side by side; `None` when nothing differs.
+/// Reference | shot | difference side by side. Returns `None` for frames
+/// [`diff`] cannot compare, empty frames, or missing, empty or out-of-bounds
+/// regions.
 ///
 /// Cropped around the largest regions that fit one panel together (the
 /// largest alone, shrunk, when it does not) and scaled up by a whole factor
@@ -359,12 +380,13 @@ pub struct Zoom {
 /// to light gray, differing pixels red.
 pub fn zoom(reference: &Pixels<'_>, shot: &Pixels<'_>, diff: &Diff) -> Option<Zoom> {
 	let (first, rest) = diff.regions.split_first()?;
+	reference.paired_len(shot)?;
 	let (iw, ih) = (shot.width, shot.height);
 	let panel = (ZOOM_WIDTH - 2 * GAP) / 3;
-	let mut crop = first.area;
+	let mut crop = first.area.within(iw, ih)?;
 	for region in rest {
-		let joined = crop.union(region.area);
-		if joined.w + 2 * PAD <= panel && joined.h + 2 * PAD <= ZOOM_HEIGHT {
+		let joined = crop.union(region.area.within(iw, ih)?);
+		if joined.w <= panel - 2 * PAD && joined.h <= ZOOM_HEIGHT - 2 * PAD {
 			crop = joined;
 		}
 	}
@@ -485,8 +507,8 @@ fn read_reference(path: &Path) -> Result<stencil_image::Bitmap, String> {
 /// JSON (with `verdict` and `report`) and the [`report`] text.
 ///
 /// # Errors
-/// The reference cannot be read or differs in size, or a file cannot be
-/// written.
+/// The reference cannot be read or differs in size, the frame is too large
+/// to compare, or a file cannot be written.
 pub fn shoot(
 	layout: &dump::Layout<'_>,
 	outline: &[dump::Outlined],
@@ -509,7 +531,10 @@ pub fn shoot(
 	let reference_px =
 		Pixels { width: bitmap.width, height: bitmap.height, pixels: &bitmap.pixels };
 	let shot_px = Pixels { width: image.width, height: image.height, pixels: &image.pixels };
-	let mut diff = diff(&reference_px, &shot_px);
+	// PNG decoding and writing check the slices; only the pixel count limit
+	// remains.
+	let mut diff =
+		diff(&reference_px, &shot_px).ok_or_else(|| stencil_image::Error::TooLarge.to_string())?;
 	let width = layout.header.viewport.width;
 	let scale = if width > 0.0 {
 		image.width as f32 / width
@@ -585,9 +610,65 @@ mod tests {
 	#[test]
 	fn identical_frames_are_the_same() {
 		let a = image(64, 48, &[[10, 10, 20, 20]]);
-		let d = diff(&pixels(64, 48, &a), &pixels(64, 48, &a));
+		let d = diff(&pixels(64, 48, &a), &pixels(64, 48, &a)).unwrap();
 		assert_eq!((d.max, d.over, d.verdict()), (0, 0, Verdict::Same));
 		assert!(zoom(&pixels(64, 48, &a), &pixels(64, 48, &a), &d).is_none());
+	}
+
+	#[test]
+	fn empty_frames_match_but_have_no_zoom() {
+		let changed = diff(&pixels(1, 1, &[WHITE]), &pixels(1, 1, &[BLACK])).unwrap();
+		for (w, h) in [(0, 0), (0, u32::MAX), (u32::MAX, 0)] {
+			let empty = pixels(w, h, &[]);
+			let d = diff(&empty, &empty).unwrap();
+			assert_eq!((d.max, d.mean, d.over, d.verdict()), (0, 0.0, 0, Verdict::Same));
+			// A diff from a previous frame must not make an empty frame
+			// sampleable.
+			assert!(zoom(&empty, &empty, &changed).is_none());
+		}
+	}
+
+	#[test]
+	fn incompatible_frames_are_not_compared_or_zoomed() {
+		let frame = pixels(2, 1, &[WHITE, WHITE]);
+		let changed = diff(&frame, &pixels(2, 1, &[BLACK, BLACK])).unwrap();
+		for (a, b) in [
+			(frame, pixels(1, 2, &[BLACK, BLACK])),
+			(frame, pixels(2, 1, &[BLACK])),
+			(frame, pixels(2, 1, &[BLACK, BLACK, BLACK])),
+			(pixels(2, 1, &[WHITE]), pixels(2, 1, &[BLACK])),
+			(pixels(1, 1, &[WHITE, WHITE]), pixels(1, 1, &[BLACK, BLACK])),
+			(pixels(0, 0, &[WHITE]), pixels(0, 0, &[BLACK])),
+			(pixels(u32::MAX, u32::MAX, &[]), pixels(u32::MAX, u32::MAX, &[])),
+		] {
+			for (r, s) in [(a, b), (b, a)] {
+				assert!(diff(&r, &s).is_none(), "{r:?} vs {s:?}");
+				assert!(zoom(&r, &s, &changed).is_none(), "{r:?} vs {s:?}");
+			}
+		}
+	}
+
+	#[test]
+	fn zoom_rejects_empty_and_out_of_frame_regions() {
+		let (r, s) = (pixels(1, 1, &[WHITE]), pixels(1, 1, &[BLACK]));
+		let mut d = diff(&r, &s).unwrap();
+		d.regions[0].area.w = 0;
+		assert!(zoom(&r, &s, &d).is_none());
+		d.regions[0].area = Area { x: u32::MAX, y: 0, w: 1, h: 1 };
+		assert!(zoom(&r, &s, &d).is_none());
+	}
+
+	#[test]
+	fn a_single_row_keeps_its_mean_and_last_pixel_in_each_panel() {
+		let (r, s) = (pixels(2, 1, &[WHITE, WHITE]), pixels(2, 1, &[WHITE, BLACK]));
+		let d = diff(&r, &s).unwrap();
+		assert_eq!((d.max, d.mean, d.over), (255, 127.5, 1));
+		let z = zoom(&r, &s, &d).unwrap();
+		assert_eq!(z.crop, Area { x: 0, y: 0, w: 2, h: 1 });
+		let panel = (z.width - 2 * GAP) / 3;
+		assert_eq!(z.pixels[(panel - 1) as usize], WHITE);
+		assert_eq!(z.pixels[(2 * panel + GAP - 1) as usize], BLACK);
+		assert_eq!(z.pixels.last(), Some(&Rgba8([220, 20, 20, 255])));
 	}
 
 	#[test]
@@ -600,7 +681,7 @@ mod tests {
 			shot[y * 64 + 29] = Rgba8([128, 128, 128, 255]);
 			shot[y * 64 + 30] = Rgba8([127, 127, 127, 255]);
 		}
-		let d = diff(&pixels(64, 48, &reference), &pixels(64, 48, &shot));
+		let d = diff(&pixels(64, 48, &reference), &pixels(64, 48, &shot)).unwrap();
 		assert_eq!(d.regions.len(), 1);
 		assert_eq!(d.regions[0].area, Area { x: 29, y: 10, w: 2, h: 20 });
 		assert_eq!(d.verdict(), Verdict::Antialiasing);
@@ -610,7 +691,7 @@ mod tests {
 	fn an_edge_moved_a_whole_pixel_differs() {
 		let reference = image(64, 48, &[[10, 10, 20, 20]]);
 		let shot = image(64, 48, &[[10, 10, 21, 20]]);
-		let d = diff(&pixels(64, 48, &reference), &pixels(64, 48, &shot));
+		let d = diff(&pixels(64, 48, &reference), &pixels(64, 48, &shot)).unwrap();
 		assert_eq!(d.verdict(), Verdict::Differs);
 	}
 
@@ -619,9 +700,12 @@ mod tests {
 		let reference = image(120, 80, &[[10, 10, 20, 20]]);
 		let shot = image(120, 80, &[[60, 40, 20, 20]]);
 		let (r, s) = (pixels(120, 80, &reference), pixels(120, 80, &shot));
-		let mut d = diff(&r, &s);
+		let mut d = diff(&r, &s).unwrap();
 		assert_eq!(d.verdict(), Verdict::Differs);
 		assert_eq!(d.regions.len(), 2);
+		// Only the second region is stale on the narrower frame.
+		let small = pixels(70, 80, &reference[..70 * 80]);
+		assert!(zoom(&small, &small, &d).is_none());
 		let outline = [
 			outlined("div.page", 0, [0.0, 0.0, 120.0, 80.0]),
 			outlined("div.page>div.row", 1, [0.0, 40.0, 120.0, 20.0]),
