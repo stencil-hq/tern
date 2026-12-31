@@ -98,6 +98,7 @@ versions (`src/changelog.rs`).
 - Opening a file could freeze the window while the disk was slow to answer
 - The window could freeze while reconnecting to a remote host with Git author pictures waiting to display
 - Plugins reloading, after an edit, an install or `tern plugin reload`, could freeze the window while the disk was slow to answer
+- A plugin whose styles name image files could freeze the window while the disk was slow to answer
 - Reveal in Finder and Reveal in File Explorer could freeze the window while the file manager was slow to answer
 - Settings › Agents could freeze the window while a settings save was in progress
 - Previewing or opening a code file could freeze the window on Linux while the system started a syntax parser
