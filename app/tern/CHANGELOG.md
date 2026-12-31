@@ -166,6 +166,7 @@ versions (`src/changelog.rs`).
 
 - GitHub blocks and pull request badges fall back to `gh` in WSL when `gh` is not installed on Windows
 - Title-bar buttons grow when you fold a 2-in-1 into tablet posture and return to their usual size in laptop posture
+- Tern opens a little sooner, with its content already drawn
 
 #### Linux
 

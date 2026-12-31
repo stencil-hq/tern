@@ -84,6 +84,16 @@ impl Host {
 		self.shared.request_frame();
 	}
 
+	/// Draws the first [`frame`](crate::App::frame) of a window that does not
+	/// show yet, without the wait for a display refresh a requested one has:
+	/// such a window has none to keep to. It runs once the window commands
+	/// asked for so far have, and not at all when a resize among them drew:
+	/// that frame, at the new size, was the first. A [`Window::show`] asked
+	/// for from here on runs behind it.
+	pub fn draw_first_frame(&mut self) {
+		self.shared.queue_first_frame();
+	}
+
 	/// The window driver's launch turned interactive (its first frame
 	/// presented, input taken again): the web views' host process starts a
 	/// moment later ([`super::wpe::start_ahead`]).
@@ -1331,6 +1341,7 @@ impl Window {
 		if !self.is_open() {
 			return;
 		}
+		let _span = tracing::debug_span!("show_window").entered();
 		let hwnd = self.shared.hwnd();
 		// SAFETY: show-state and foreground changes of this thread's window.
 		unsafe {
