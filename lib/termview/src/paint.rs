@@ -1854,10 +1854,10 @@ impl Room<'_> {
 		}
 	}
 
-	/// Whether cell `cell` of the run, whose glyph has no ink, is covered by
-	/// the glyph before it: a programming ligature (Cascadia Code's `--`) draws
-	/// its first cell's glyph across all of its cells and leaves the others
-	/// empty. A space's glyph is empty for being a space.
+	/// Whether cell `cell` of the run, whose glyph has no ink, is covered by a
+	/// neighbor's: a programming ligature draws one glyph across all of its
+	/// cells, its first (Cascadia Code's `--`) or its last ([`REACH`]), and
+	/// leaves the others empty. A space's glyph is empty for being a space.
 	fn covered(&self, cell: usize) -> bool {
 		!self.rtl
 			&& self.starts.get(cell).is_some_and(|&at| {
@@ -1876,6 +1876,11 @@ impl Room<'_> {
 			.is_some_and(|&at| self.text[at..].starts_with(joins))
 	}
 }
+
+/// How far left of its cell (in cells) a glyph's ink starts when it draws over
+/// the empty cells before it, as the last glyph of `JetBrains Mono` ligatures
+/// does: its `||` reaches 0.47, letters that overhang their cell under 0.25.
+const REACH: f32 = 1.0 / 3.0;
 
 /// Fills `sizes` with the factor each glyph of `line` (in order) is rasterized
 /// at so the ink of the cell it draws on fits its room ([`factor`]): 1, or
@@ -1908,17 +1913,24 @@ fn fit(fonts: &mut text::FontSystem, line: &text::Line, room: &Room<'_>, sizes: 
 	let mut open: Option<(usize, f32, usize)> = None;
 	let mut slots = Slots::new(room.starts, room.rtl);
 	let mut pen = 0.0f32;
+	// The first of the covered cells since: the open cell's room, unless the
+	// next glyph with ink reaches left over them.
+	let mut covered: Option<usize> = None;
 	for grun in &line.runs {
 		for g in &grun.glyphs {
 			let ink_box = fonts.ink(grun.font, g.glyph);
-			if let Some(cell) = slots.enter(g.cluster)
-				&& (open.is_none() || ink_box.is_some() || !room.covered(cell))
-			{
-				if let Some(done) = open {
-					settle(sizes, done, cell);
+			if let Some(cell) = slots.enter(g.cluster) {
+				if open.is_some() && ink_box.is_none() && room.covered(cell) {
+					covered.get_or_insert(cell);
+				} else {
+					let reaches = ink_box.is_some_and(|b| b.x * grun.size < -REACH * room.pitch);
+					let end = covered.take().filter(|_| reaches).unwrap_or(cell);
+					if let Some(done) = open {
+						settle(sizes, done, end);
+					}
+					open = Some((cell, 0.0, sizes.len()));
+					pen = g.x;
 				}
-				open = Some((cell, 0.0, sizes.len()));
-				pen = g.x;
 			}
 			// The glyph's ink, px from the cell's pen (`ink` measures in em).
 			if let (Some(ink_box), Some((_, ink, _))) = (ink_box, open.as_mut()) {
@@ -2435,6 +2447,21 @@ mod tests {
 		// and the rest empty, as a space's is: it has both cells too.
 		let para = lay_out(&mut fonts, "\u{f059} ");
 		assert_eq!(sizes(&mut fonts, &para, "\u{f059}6", 0), [1.0, 1.0]);
+
+		// Or its last is drawn over them all, reaching left over the empty
+		// ones: those are not the icon's before it, which still shrinks. A
+		// combining mark's glyph stands in for the ligature's.
+		let marked = lay_out(&mut fonts, "6\u{301}");
+		let mark = marked.lines[0].runs[0].glyphs[1].glyph;
+		let mut para = lay_out(&mut fonts, "\u{f059} 6");
+		let run = &mut para.lines[0].runs[1];
+		let mut glyphs = run.glyphs.to_vec();
+		glyphs[1].glyph = mark;
+		run.glyphs = glyphs.into();
+		let ink = fonts.ink(run.font, mark).expect("the mark has ink");
+		assert!(ink.x * SIZE < -REACH * CELL, "the mark reaches left: {ink:?}");
+		let fitted = sizes(&mut fonts, &para, "\u{f059}==", 0);
+		assert_eq!((fitted[0], fitted[2]), (icon, 1.0), "{fitted:?}");
 	}
 
 	#[test]
