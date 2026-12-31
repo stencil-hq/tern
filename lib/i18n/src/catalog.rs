@@ -141,9 +141,10 @@ impl Catalog {
 		self.keys.split_terminator(END).collect()
 	}
 
-	/// Validates message syntax and argument schemas. Partial catalogs are
-	/// allowed; shared keys must agree with English. File syntax is checked when
-	/// the catalog compiles.
+	/// Validates column lengths, message syntax and argument schemas. Partial
+	/// translations use a missing field for each untranslated key; shared keys
+	/// must agree with English. File syntax is checked when the catalog
+	/// compiles.
 	pub fn validate(&'static self) -> Result<(), Vec<String>> {
 		let index = self.index();
 		let keys = self.keys();
@@ -152,6 +153,13 @@ impl Catalog {
 			.iter()
 			.map(|tag| format!("{}/{tag}: invalid locale tag", self.domain))
 			.collect();
+		// Check the original columns: merging aliases can mask a short one.
+		for &(tag, text) in self.languages {
+			let count = column(text).count();
+			if count != keys.len() {
+				errors.push(format!("{}/{tag}: {count} values for {} keys", self.domain, keys.len()));
+			}
+		}
 		let english: Vec<_> = index.languages.get("en").map_or_default(|language| {
 			language
 				.values()
@@ -170,8 +178,8 @@ impl Catalog {
 			if locale == &Locale::EN {
 				continue;
 			}
-			for (id, message) in language.values().iter().enumerate() {
-				let (Some(message), key) = (message, keys[id]) else {
+			for (id, (message, key)) in language.values().iter().zip(&keys).enumerate() {
+				let Some(message) = message else {
 					continue;
 				};
 				match validate_message(message) {
@@ -246,20 +254,22 @@ impl Index {
 			.get(key)?;
 		locale
 			.fallback_tags()
-			.find_map(|tag| self.languages.get(tag)?.values()[id])
+			.find_map(|tag| self.languages.get(tag)?.values().get(id).copied().flatten())
 	}
 }
 
 impl Language {
 	fn values(&self) -> &[Option<&'static str>] {
 		self.values.get_or_init(|| {
-			let mut values: Box<[_]> = column(self.first).collect();
+			let mut values: Vec<_> = column(self.first).collect();
 			for &other in &self.additional {
-				for (value, other) in values.iter_mut().zip(column(other)) {
-					*value = other.or(*value);
+				let mut other = column(other);
+				for (value, replacement) in values.iter_mut().zip(&mut other) {
+					*value = replacement.or(*value);
 				}
+				values.extend(other);
 			}
-			values
+			values.into_boxed_slice()
 		})
 	}
 }
@@ -366,6 +376,43 @@ mod tests {
 			state::lookup_domain(CATALOG.domain(), &Locale::EN, "title", &[]).as_deref(),
 			Some("Title")
 		);
+	}
+
+	#[test]
+	fn mismatched_columns_report_errors_and_fall_back_per_key() {
+		static CATALOG: Catalog = Catalog::new("catalog-length-test", "a\0b\0c\0", &[
+			("en", "One\0Two\0"),
+			("fr", "Un\0"),
+			("de", "Eins\0Zwei\0Drei\0Vier\0"),
+		]);
+		let fr = Locale::parse("fr").unwrap();
+		assert_eq!(CATALOG.get_for(&fr, "a"), "Un");
+		assert_eq!(CATALOG.get_for(&fr, "b"), "Two");
+		assert_eq!(CATALOG.get_for(&fr, "c"), "c");
+		assert_eq!(CATALOG.get_for(&Locale::EN, "c"), "c");
+		let errors = CATALOG.validate().unwrap_err();
+		assert_eq!(errors.len(), 3);
+		for tag in ["en", "fr", "de"] {
+			assert!(
+				errors
+					.iter()
+					.any(|error| error.contains(&format!("/{tag}:")))
+			);
+		}
+	}
+
+	#[test]
+	fn alias_columns_keep_extra_translations_without_masking_length_errors() {
+		static CATALOG: Catalog = Catalog::new("catalog-alias-test", "a\0b\0", &[
+			("fr_CA", "Un\0"),
+			("fr-CA", "\u{1}\0Deux\0"),
+		]);
+		let locale = Locale::parse("fr-CA").unwrap();
+		assert_eq!(CATALOG.get_for(&locale, "a"), "Un");
+		assert_eq!(CATALOG.get_for(&locale, "b"), "Deux");
+		let errors = CATALOG.validate().unwrap_err();
+		assert_eq!(errors.len(), 1);
+		assert!(errors[0].contains("fr_CA"));
 	}
 
 	#[test]
