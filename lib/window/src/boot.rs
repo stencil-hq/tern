@@ -685,12 +685,20 @@ impl<D: Doc, F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<D>> Launch<D, F> {
 		)
 	)]
 	fn first_frame(&mut self, host: &mut Host) {
-		#[cfg(any(target_os = "macos", windows))]
+		#[cfg(target_os = "macos")]
 		if let Some(window) = &mut self.window
 			&& std::mem::take(&mut self.show_when_ready)
 		{
 			host.frame_before_showing(|host, time| window.frame(host, time));
 			host.window().show(true);
+			return;
+		}
+		// Behind the size and place the app asked for while attaching, which
+		// apply once this callback returns. The frame shows the window
+		// ([`Launch::frame`]).
+		#[cfg(windows)]
+		if self.show_when_ready && self.window.is_some() {
+			host.draw_first_frame();
 			return;
 		}
 		host.request_frame();
@@ -1077,6 +1085,203 @@ mod tests {
 		assert!(!should_retry_cpu(true, true));
 		assert!(!should_retry_cpu(false, false));
 		assert!(!should_retry_cpu(false, true));
+	}
+
+	/// Launches as `run_window` starts them while the device opens, on real
+	/// windows, each in a process of its own: [`stencil_platform::run`] ends it.
+	#[cfg(windows)]
+	mod first_frame {
+		use std::{
+			cell::Cell,
+			io::Write as _,
+			process::{Command, Stdio},
+			time::Instant,
+		};
+
+		use stencil_platform::{FrameTime, Size};
+		use stencil_ui::Document;
+
+		use super::*;
+		use crate::Extensions;
+
+		/// Set on the process that runs a launch.
+		const CHILD: &str = "STENCIL_FIRST_FRAME_CHILD";
+		const OPENED: Size = Size { w: 960.0, h: 640.0 };
+		const SAVED: Size = Size { w: 800.0, h: 600.0 };
+
+		/// What the platform told the window, for the frames it draws to report.
+		#[derive(Default)]
+		struct Told {
+			/// The client size it last delivered.
+			size:  Cell<Size>,
+			/// Whether the callback running is a frame a display refresh paced.
+			paced: Cell<bool>,
+		}
+
+		/// An app that restores a saved size as it attaches, as Tern does, and
+		/// prints each frame drawn while its window is hidden.
+		struct Saved {
+			ui:     Document,
+			place:  Option<Size>,
+			told:   Rc<Told>,
+			window: Option<stencil_platform::Window>,
+		}
+
+		impl Doc for Saved {
+			fn ui(&mut self) -> &mut Document {
+				&mut self.ui
+			}
+
+			fn attached(&mut self, host: &mut Host) {
+				self.window = Some(host.window());
+				if let Some(size) = self.place {
+					let (_, at, _) = host.windowed_place().expect("the window is not minimized");
+					assert!(host.restore_window_place(at, Some(size.as_dsize())));
+				}
+			}
+
+			fn frame_clock(&mut self, _now_ms: f64) {
+				if self
+					.window
+					.as_ref()
+					.is_some_and(|window| !window.is_visible())
+				{
+					let Size { w, h } = self.told.size.get();
+					let at_once = !self.told.paced.get();
+					writeln!(std::io::stdout(), "FRAME {w}x{h} at_once={at_once}").unwrap();
+				}
+			}
+		}
+
+		/// The launch, closing its window once it shows.
+		struct Watched<F> {
+			launch: Launch<Saved, F>,
+			told:   Rc<Told>,
+		}
+
+		impl<F: FnOnce(Rc<Gpu>, &WindowOptions) -> DocWindow<Saved> + 'static> stencil_platform::App
+			for Watched<F>
+		{
+			fn attached(&mut self, host: &mut Host) {
+				self.told.size.set(host.size());
+				self.launch.attached(host);
+			}
+
+			fn resized(&mut self, host: &mut Host, size: Size, scale: f64) {
+				self.told.size.set(size);
+				self.launch.resized(host, size, scale);
+			}
+
+			fn frame(&mut self, host: &mut Host, time: FrameTime) {
+				if self.launch.window.is_some() {
+					// Answered after the commands the frame asks for, its
+					// window's showing among them.
+					host.proxy().wake();
+				}
+				// A frame paced by the display targets the next refresh.
+				self
+					.told
+					.paced
+					.set(time.now.to_bits() != time.target.to_bits());
+				self.launch.frame(host, time);
+				self.told.paced.set(false);
+			}
+
+			fn event(&mut self, host: &mut Host, event: Event) -> bool {
+				self.launch.event(host, event)
+			}
+
+			fn wake(&mut self, host: &mut Host) {
+				let open = self.launch.window.is_some();
+				self.launch.wake(host);
+				if open && host.window().is_visible() {
+					host.close();
+				}
+			}
+		}
+
+		fn launch(place: Option<Size>) -> ! {
+			/// Long enough that the window is up before the device is.
+			fn slow() -> GpuOptions {
+				std::thread::sleep(Duration::from_millis(500));
+				GpuOptions::default()
+			}
+
+			stencil_platform::set_app_identity(stencil_platform::AppIdentity {
+				id:     "dev.stencil.first-frame-test".into(),
+				name:   "First frame test".into(),
+				icon:   None,
+				bundle: stencil_platform::BundleConfig::DEFAULT,
+			});
+			let options = WindowOptions { size: OPENED, ..WindowOptions::default() };
+			let gpu = open_gpu("first-frame", slow).unwrap();
+			let platform = WindowOptions { visible: false, ..options.clone() };
+			let told = Rc::new(Told::default());
+			let doc = Saved { ui: Document::default(), place, told: Rc::clone(&told), window: None };
+			let build = move |gpu: Rc<Gpu>, options: &WindowOptions| {
+				DocWindow::new(gpu, Box::new(doc), Extensions::default(), options)
+			};
+			let launch = Launch {
+				name:            "first-frame",
+				display:         None,
+				pending:         Some((build, gpu, options)),
+				show_when_ready: true,
+				warming:         None,
+				waited:          Vec::new(),
+				window:          None,
+			};
+			stencil_platform::run(platform, Watched { launch, told })
+		}
+
+		/// The frames the launch drew before showing its window; `test` names
+		/// the calling test, which the launch's process runs again.
+		fn frames_before_showing(test: &str, place: Option<Size>) -> Vec<String> {
+			if std::env::var_os(CHILD).is_some() {
+				launch(place);
+			}
+			let (_, module) = module_path!().split_once("::").unwrap();
+			let mut child = Command::new(std::env::current_exe().unwrap())
+				.args(["--exact", &format!("{module}::{test}"), "--nocapture", "--test-threads=1"])
+				.env(CHILD, "1")
+				.stdout(Stdio::piped())
+				.spawn()
+				.unwrap();
+			// Direct3D 11 compiles every shader as the device opens: tens of
+			// seconds on the software adapter of a machine without a GPU.
+			let deadline = Instant::now() + Duration::from_secs(180);
+			while child.try_wait().unwrap().is_none() {
+				if Instant::now() > deadline {
+					child.kill().unwrap();
+					panic!("the window never showed");
+				}
+				std::thread::sleep(Duration::from_millis(20));
+			}
+			let output = child.wait_with_output().unwrap();
+			assert!(output.status.success(), "the launch failed: {}", output.status);
+			String::from_utf8(output.stdout)
+				.unwrap()
+				.lines()
+				.filter_map(|line| Some(line.split_once("FRAME ")?.1.to_owned()))
+				.collect()
+		}
+
+		#[test]
+		fn a_launch_restoring_another_size_draws_one_frame_at_it_before_showing() {
+			let frames = frames_before_showing(
+				"a_launch_restoring_another_size_draws_one_frame_at_it_before_showing",
+				Some(SAVED),
+			);
+			assert_eq!(frames, ["800x600 at_once=true"]);
+		}
+
+		#[test]
+		fn a_plain_launch_draws_its_frame_before_showing_without_a_refresh() {
+			let frames = frames_before_showing(
+				"a_plain_launch_draws_its_frame_before_showing_without_a_refresh",
+				None,
+			);
+			assert_eq!(frames, ["960x640 at_once=true"]);
+		}
 	}
 
 	#[test]

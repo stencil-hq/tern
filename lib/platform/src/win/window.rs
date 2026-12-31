@@ -242,6 +242,8 @@ pub enum Deferred {
 	About,
 	/// Ask for the on-screen keyboard.
 	TouchKeyboard,
+	/// [`Host::draw_first_frame`].
+	FirstFrame,
 }
 
 pub(crate) struct QueuedCommand(Rc<Shared>, Deferred);
@@ -415,6 +417,8 @@ pub struct Shared {
 	frame_requested:         Cell<bool>,
 	/// A frame ran; the background is no longer painted.
 	framed:                  Cell<bool>,
+	/// [`Host::draw_first_frame`] asked for a frame, and none drew since.
+	first_frame_due:         Cell<bool>,
 	/// When the pending `request_frame_after` timer is due.
 	timer_deadline:          Cell<Option<f64>>,
 	/// Size (points) and DPI last delivered to [`App::resized`].
@@ -639,7 +643,6 @@ pub fn open(options: &WindowOptions, app: Box<dyn App>) -> Rc<Shared> {
 		} else {
 			SW_SHOWNORMAL
 		};
-		let _span = tracing::debug_span!("show_window").entered();
 		// SAFETY: `hwnd` is the window created above; harmless when its app
 		// already closed it.
 		unsafe { ShowWindow(hwnd, show) };
@@ -894,6 +897,7 @@ impl Shared {
 			pacer: OnceCell::new(),
 			frame_requested: Cell::new(false),
 			framed: Cell::new(false),
+			first_frame_due: Cell::new(false),
 			timer_deadline: Cell::new(None),
 			delivered: Cell::new(None),
 			size: Cell::new(options.size.as_dsize()),
@@ -1671,17 +1675,28 @@ impl Shared {
 			return;
 		}
 		self.delivered.set(Some((size, dpi)));
+		self.first_frame_due.set(false);
 		self.framed.set(true);
 		self.pace();
 	}
 
-	/// The time of a frame drawn now, before the window shows, which
-	/// serves the one requested so far.
-	pub(super) fn begin_first_frame(&self) -> FrameTime {
+	/// Queues [`Deferred::FirstFrame`] ([`Host::draw_first_frame`]).
+	pub(super) fn queue_first_frame(&self) {
+		self.first_frame_due.set(true);
+		self.defer(Deferred::FirstFrame);
+	}
+
+	/// The frame [`Host::draw_first_frame`] asked for, unless one drew since.
+	/// It serves the one requested so far.
+	fn draw_first_frame(&self) {
+		if !self.first_frame_due.replace(false) {
+			return;
+		}
 		self.frame_requested.set(false);
-		self.framed.set(true);
 		let now = clock::now();
-		FrameTime { now, target: now }
+		self.with_client(|app, host| app.frame(host, FrameTime { now, target: now }));
+		self.framed.set(true);
+		self.pace();
 	}
 
 	/// Requests a frame on the next display refresh.
@@ -1751,6 +1766,8 @@ impl Shared {
 			.is_none()
 		{
 			self.frame_requested.set(true);
+		} else {
+			self.first_frame_due.set(false);
 		}
 		self.framed.set(true);
 		self.pace();
@@ -1956,6 +1973,7 @@ impl Shared {
 				}
 				self.touch_keyboard.ask(hwnd);
 			},
+			Deferred::FirstFrame => self.draw_first_frame(),
 		}
 	}
 
