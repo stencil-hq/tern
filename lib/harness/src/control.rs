@@ -647,8 +647,12 @@ impl Control {
 		let (head, rest) = line
 			.split_once(char::is_whitespace)
 			.map_or((line, ""), |(h, r)| (h, r.trim()));
-		let numbers =
-			|| -> Option<Vec<f32>> { rest.split_whitespace().map(|t| t.parse().ok()).collect() };
+		let numbers = || {
+			let mut words = rest.split_whitespace();
+			let x = words.next()?.parse::<f32>().ok()?;
+			let y = words.next()?.parse::<f32>().ok()?;
+			(x.is_finite() && y.is_finite() && words.next().is_none()).then_some([x, y])
+		};
 		let selector = || Some(rest.to_owned()).filter(|s| !s.is_empty());
 		let bare = |cmd: Self| {
 			if rest.is_empty() {
@@ -660,12 +664,12 @@ impl Control {
 		Some(match head {
 			"dump" => Ok(Self::Dump(selector())),
 			"tree" => Ok(Self::Tree(selector())),
-			"pick" => match numbers().as_deref() {
-				Some(&[x, y]) => Ok(Self::Pick(stencil_platform::Vec2::new(x, y))),
+			"pick" => match numbers() {
+				Some([x, y]) => Ok(Self::Pick(stencil_platform::Vec2::new(x, y))),
 				_ => Err(stencil_i18n::tr!("control.pick_coordinates").into_owned()),
 			},
-			"resize" => match numbers().as_deref() {
-				Some(&[w, h]) if w >= 1.0 && h >= 1.0 => {
+			"resize" => match numbers() {
+				Some([w, h]) if w >= 1.0 && h >= 1.0 => {
 					Ok(Self::Resize(stencil_platform::Size::new(w, h)))
 				},
 				_ => Err(stencil_i18n::tr!("control.resize_dimensions").into_owned()),
@@ -1189,6 +1193,24 @@ mod tests {
 		assert_eq!(reply(Err("no\nway".to_owned())), r#"{"ok":false,"error":"no\nway"}"#);
 		assert!(is_ok(&reply(Ok(None))));
 		assert!(!is_ok(&reply(Err(String::new()))));
+	}
+
+	#[test]
+	fn pick_and_resize_need_two_finite_numbers() {
+		for command in ["pick", "resize"] {
+			for args in ["NaN 1", "1 inf", "-inf 1", "1e40 2", "1", "1 2 3"] {
+				let line = format!("{command} {args}");
+				assert!(matches!(Control::parse(&line), Some(Err(_))), "{line}");
+			}
+		}
+		assert_eq!(
+			Control::parse("pick -1.5 0"),
+			Some(Ok(Control::Pick(stencil_platform::Vec2::new(-1.5, 0.0))))
+		);
+		assert_eq!(
+			Control::parse("resize 1 1"),
+			Some(Ok(Control::Resize(stencil_platform::Size::new(1.0, 1.0))))
+		);
 	}
 
 	#[test]

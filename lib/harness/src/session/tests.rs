@@ -802,6 +802,50 @@ fn a_world_word_runs_over_the_control_path_beside_the_runtimes_resize() {
 }
 
 #[test]
+fn boot_settle_uses_only_bounded_durations() {
+	let default = boot_settle_ms(None);
+	assert_eq!(default, LOAD_MS + BOOT_MS);
+	for setting in ["", "-1", "NaN", "inf", "-inf", "1e20", "600001", &"9".repeat(310)] {
+		assert_eq!(boot_settle_ms(Some(setting)), default, "{setting}");
+	}
+	assert_eq!(boot_settle_ms(Some("0")), 0.0);
+	assert_eq!(boot_settle_ms(Some("12.5")), 12.5);
+	assert_eq!(boot_settle_ms(Some("600000")), scenario::MAX_ADVANCE_MS);
+}
+
+#[test]
+fn display_frames_reach_the_target_even_below_clock_precision() {
+	let now = (1_u64 << 57) as f64;
+	let target = now + 64.0;
+	assert_eq!(frames::next_frame(now, target), target);
+	assert_eq!(frames::next_frame(0.0, 20.0), FRAME_MS);
+	assert_eq!(frames::next_frame(0.0, 2.0), 2.0);
+}
+
+#[test]
+fn invalid_times_leave_the_session_clock_and_timeline_untouched() {
+	let out = tempfile::tempdir().expect("a temp dir");
+	let mut session = lab(out.path());
+	let now = session.clock.now;
+	let frames = session.clock.frames;
+	for op in [Op::Wait(f64::INFINITY), Op::Advance(1e20), Op::MotionAt(f64::NAN)] {
+		assert!(session.exec(&Command::Op(op)).is_err());
+	}
+	assert!(!session.advance(f64::NAN));
+	assert!(!session.clock.frozen);
+	assert_eq!(session.clock.now, now);
+	assert_eq!(session.clock.frames, frames);
+	session
+		.control("wait 0")
+		.0
+		.expect("a frame at the current time");
+	assert_eq!(session.clock.now, now);
+	assert!(session.clock.frames > frames);
+	session.control("wait 12.5").0.expect("a fractional wait");
+	assert_eq!(session.clock.now, now + 12.5);
+}
+
+#[test]
 fn a_wait_for_background_work_holds_app_time_still() {
 	let out = tempfile::tempdir().expect("a temp dir");
 	let mut session = lab(out.path());

@@ -863,16 +863,34 @@ impl<'a> Args<'a> {
 		is_num(self.args.get(i))
 	}
 
-	/// Argument `i` as a number.
+	/// Argument `i` as a finite number.
 	pub fn num(&self, i: usize, what: &str) -> Result<f64, String> {
+		self.number(i, what, f64::is_finite)
+	}
+
+	/// Argument `i` as a finite `f32`.
+	pub fn num32(&self, i: usize, what: &str) -> Result<f32, String> {
+		self.number(i, what, f32::is_finite)
+	}
+
+	// A decimal can overflow to infinity even when it fits the grammar.
+	// Check it in the precision the command actually uses.
+	fn number<T: FromStr + Copy>(
+		&self,
+		i: usize,
+		what: &str,
+		finite: fn(T) -> bool,
+	) -> Result<T, String> {
 		match self.args.get(i) {
-			Some(a) if is_num(Some(a)) => a.text.parse().map_err(|_| {
-				stencil_i18n::tr!(
-					"grammar.bad_number",
-					command = self.head,
-					text = format!("{:?}", a.text),
-				)
-			}),
+			Some(a) if is_num(Some(a)) => {
+				a.text.parse().ok().filter(|&n| finite(n)).ok_or_else(|| {
+					stencil_i18n::tr!(
+						"grammar.bad_number",
+						command = self.head,
+						text = format!("{:?}", a.text),
+					)
+				})
+			},
 			arg => {
 				let got = arg.map_or_else(
 					|| stencil_i18n::tr!("grammar.nothing",).into_owned(),
@@ -886,11 +904,6 @@ impl<'a> Args<'a> {
 				))
 			},
 		}
-	}
-
-	/// Argument `i` as an `f32`.
-	pub fn num32(&self, i: usize, what: &str) -> Result<f32, String> {
-		self.num(i, what).map(|v| v as f32)
 	}
 
 	/// Requires exactly `n` arguments.
@@ -1059,6 +1072,17 @@ mod tests {
 
 	fn read(line: &str) -> Result<Cmd, String> {
 		line.parse()
+	}
+
+	#[test]
+	fn decimal_arguments_must_fit_the_requested_precision() {
+		let line = format!("point {} {} {}", f32::MAX, "9".repeat(40), "9".repeat(310));
+		let tokens = tokenize(&line).unwrap();
+		let args = Args::new(&tokens).unwrap();
+		assert_eq!(args.num32(0, "x"), Ok(f32::MAX));
+		assert!(args.num32(1, "x").is_err());
+		assert_eq!(args.num(1, "x"), Ok(1e40));
+		assert!(args.num(2, "x").is_err());
 	}
 
 	#[test]

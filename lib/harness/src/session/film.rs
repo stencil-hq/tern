@@ -116,13 +116,14 @@ fn prepare<A: Harness>(
 	} else {
 		std::mem::take(&mut src.steps).join("\n")
 	};
-	let parsed = scenario::parse::<A::World>(commands, &input, "take").map_err(|e| {
-		if recorded {
-			format!("invalid recording input on line {}", e.line)
-		} else {
-			e.to_string()
-		}
-	})?;
+	let parsed =
+		scenario::parse_steps::<A::World>(commands, &input, "take", recorded).map_err(|e| {
+			if recorded {
+				format!("invalid recording input on line {}", e.line)
+			} else {
+				e.to_string()
+			}
+		})?;
 	let bounded = parsed
 		.iter()
 		.any(|s| matches!(s.cmd, Command::Op(Op::Record(Record::Start { .. }))));

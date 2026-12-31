@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Stop at the target when a display interval is too small to change
+/// the clock's floating-point value.
+pub(super) const fn next_frame(now: f64, target: f64) -> f64 {
+	let next = now + FRAME_MS;
+	if next > now { next.min(target) } else { target }
+}
+
 impl<A: Harness> Session<A> {
 	/// Runs a world command and its settle; what it answers
 	/// ([`crate::scenario::World::answer`]).
@@ -179,9 +186,14 @@ impl<A: Harness> Session<A> {
 	/// shortened to land on each frame a recording is due. Returns whether
 	/// the last frame animated.
 	pub(super) fn advance(&mut self, ms: f64) -> bool {
-		let target = self.clock.now + ms.max(0.0);
+		// A film can combine several checked waits into one interval.
+		// Zero is a real frame: boot and waits for work rely on it.
+		if ms < 0.0 || !ms.is_finite() || !(self.clock.now + ms).is_finite() {
+			return false;
+		}
+		let target = self.clock.now + ms;
 		loop {
-			let mut next = (self.clock.now + FRAME_MS).min(target);
+			let mut next = next_frame(self.clock.now, target);
 			if let Some(due) = self.profile.recording.as_ref().and_then(Recording::due)
 				&& due > self.clock.now
 			{

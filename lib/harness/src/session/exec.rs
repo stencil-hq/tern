@@ -30,6 +30,7 @@ impl<A: Harness> Session<A> {
 
 	/// Runs one harness command.
 	pub(super) fn op(&mut self, op: &Op) -> Result<Option<Value>, String> {
+		op.check_time()?;
 		if op.is_input() {
 			self.dismiss_popup();
 		}
@@ -235,7 +236,7 @@ impl<A: Harness> Session<A> {
 				// The app's own motion (driven from its tick on the document
 				// clock) and its timers reach `ms` past what set them off; the
 				// clock only moves forward.
-				let ahead = self.clock.trigger + ms - self.clock.doc_now;
+				let ahead = ms - (self.clock.doc_now - self.clock.trigger);
 				if ahead > 0.0 {
 					self.advance_held(ahead);
 				}

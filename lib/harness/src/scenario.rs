@@ -15,6 +15,9 @@
 //! them. A line's first word says which of them reads it ([`Commands`]); no two
 //! claim one word.
 //!
+//! `wait`, `advance` and `motion-at` take between zero and ten minutes
+//! (in milliseconds) per command. Longer waits can be split across lines.
+//!
 //! `estimate-frame-costs` uses reproducible estimates in headless `DevTools`
 //! snapshots. Explicit profiling (`perf on`) still measures real frames.
 //!
@@ -189,6 +192,9 @@ use stencil_platform::{
 use stencil_window::grammar::{Args, Form, Grammar, Token, quoted, tokenize, word};
 
 use crate::commands::{Commands, Owner};
+
+/// Ten minutes of virtual time already takes 72,000 display frames.
+pub(crate) const MAX_ADVANCE_MS: f64 = 600_000.0;
 
 /// `Changed` events of a `pinch` or `rotate` without `steps`.
 pub const GESTURE_STEPS: u32 = 8;
@@ -694,9 +700,33 @@ impl Op {
 		)
 	}
 
+	/// Checks the duration both for parsed lines and for commands built
+	/// directly by callers of `Session::exec`.
+	pub(crate) fn check_time(&self) -> Result<(), String> {
+		let (Self::Wait(ms) | Self::Advance(ms) | Self::MotionAt(ms)) = self else {
+			return Ok(());
+		};
+		if (0.0..=MAX_ADVANCE_MS).contains(ms) {
+			return Ok(());
+		}
+		Err(match self {
+			Self::Advance(_) if *ms < 0.0 => {
+				stencil_i18n::tr!("scenario.negative_advance").into_owned()
+			},
+			Self::MotionAt(_) if *ms < 0.0 => {
+				stencil_i18n::tr!("scenario.negative_motion").into_owned()
+			},
+			_ => stencil_i18n::tr!(
+				"scenario.expected_format",
+				command = self.name(),
+				usage = format!("0 ≤ ms ≤ {MAX_ADVANCE_MS}")
+			),
+		})
+	}
+
 	/// Parses a harness command; `Ok(None)` when `a`'s word is not one.
 	pub(crate) fn parse(a: &Args<'_>) -> Result<Option<Self>, String> {
-		Ok(Some(match a.head {
+		let op = match a.head {
 			"size" => {
 				if a.len() != 2 && a.len() != 3 {
 					return Err(stencil_i18n::tr!("scenario.size_arity", count = a.len()));
@@ -839,19 +869,11 @@ impl Op {
 			},
 			"motion-at" => {
 				a.arity(1)?;
-				let ms = a.num(0, "ms")?;
-				if ms < 0.0 {
-					return Err(stencil_i18n::tr!("scenario.negative_motion").into_owned());
-				}
-				Self::MotionAt(ms)
+				Self::MotionAt(a.num(0, "ms")?)
 			},
 			"advance" => {
 				a.arity(1)?;
-				let ms = a.num(0, "ms")?;
-				if ms < 0.0 {
-					return Err(stencil_i18n::tr!("scenario.negative_advance").into_owned());
-				}
-				Self::Advance(ms)
+				Self::Advance(a.num(0, "ms")?)
 			},
 			"shot" => Self::Shot(file_stem("shot", a.text()?)?),
 			"compare" => {
@@ -885,7 +907,9 @@ impl Op {
 			},
 			"clipboard" => parse_clipboard(a)?,
 			_ => return Ok(None),
-		}))
+		};
+		op.check_time()?;
+		Ok(Some(op))
 	}
 }
 
@@ -1141,7 +1165,7 @@ fn file_stem(head: &str, name: String) -> Result<String, String> {
 /// `record stop`.
 fn parse_record(a: &Args<'_>) -> Result<Record, String> {
 	let speed = |i: usize| match a.num(i, "speed")? {
-		x if x > 0.0 && x.is_finite() => Ok(x),
+		x if x > 0.0 => Ok(x),
 		x => Err(stencil_i18n::tr!("scenario.record_speed", speed = x)),
 	};
 	let Some((word, rest)) = a.args.split_first() else {
@@ -1451,11 +1475,12 @@ fn a11y(a: &Args<'_>) -> Result<Op, String> {
 	let name = name.text.as_str();
 	let data = match action {
 		Action::SetScrollOffset => {
-			let (x, y) = a11y_pair(name, "X,Y", value)?;
+			let (x, y) =
+				a11y_pair(name, "X,Y", value, |s| s.parse::<f64>().ok().filter(|v| v.is_finite()))?;
 			A11yData::Offset(stencil_math::DVec2::new(x, y))
 		},
 		Action::SetTextSelection => {
-			let (anchor, focus) = a11y_pair(name, "ANCHOR,FOCUS", value)?;
+			let (anchor, focus) = a11y_pair(name, "ANCHOR,FOCUS", value, |s| s.parse().ok())?;
 			A11yData::Selection(anchor, focus)
 		},
 		Action::SetValue | Action::ReplaceSelectedText => match value {
@@ -1471,10 +1496,11 @@ fn a11y(a: &Args<'_>) -> Result<Op, String> {
 }
 
 /// Parses the `X,Y` (or `X Y`) value of `a11y` action `name`.
-fn a11y_pair<T: std::str::FromStr>(
+fn a11y_pair<T>(
 	name: &str,
 	what: &str,
 	value: &[Token],
+	parse: impl Fn(&str) -> Option<T>,
 ) -> Result<(T, T), String> {
 	let joined = value
 		.iter()
@@ -1486,7 +1512,7 @@ fn a11y_pair<T: std::str::FromStr>(
 		.filter(|p| !p.is_empty())
 		.collect();
 	let num = |s: &str| {
-		s.parse().map_err(|_| {
+		parse(s).ok_or_else(|| {
 			stencil_i18n::tr!("scenario.a11y_number", name = name, value = format!("{s:?}"),)
 		})
 	};
@@ -1774,10 +1800,32 @@ pub fn parse<W: World>(
 	source: &str,
 	file: &str,
 ) -> Result<Vec<Step<W>>, ScenarioError> {
+	parse_steps(commands, source, file, false)
+}
+
+/// A session import carries elapsed time between recorded events, not a
+/// request to advance the interactive clock. Preserve each pause as one beat
+/// span.
+pub(crate) fn parse_steps<W: World>(
+	commands: &Commands,
+	source: &str,
+	file: &str,
+	recorded: bool,
+) -> Result<Vec<Step<W>>, ScenarioError> {
 	let mut steps = Vec::new();
 	for (idx, raw) in source.split('\n').enumerate() {
 		let raw = raw.strip_suffix('\r').unwrap_or(raw);
 		let line = idx + 1;
+		if recorded
+			&& let Some(ms) = raw
+				.strip_prefix("wait ")
+				.and_then(|s| s.parse::<f64>().ok())
+			&& ms > MAX_ADVANCE_MS
+			&& ms <= u64::MAX as f64 / 1000.0
+		{
+			steps.push(Step { line, src: raw.to_owned(), cmd: Command::Op(Op::Wait(ms)) });
+			continue;
+		}
 		match parse_line(commands, raw) {
 			Ok(Some(cmd)) => steps.push(Step { line, src: raw.trim().to_owned(), cmd }),
 			Ok(None) => {},
@@ -1928,6 +1976,54 @@ mod tests {
 		for cmd in cmds {
 			assert_eq!(read_line(&cmd.to_string()).unwrap(), Some(cmd));
 		}
+	}
+
+	#[test]
+	fn recorded_pause_stays_one_interval_even_past_ten_minutes() {
+		let src = "wait 900000.125\nwait 1.5";
+		let steps = parse_steps::<Run>(&Commands::world::<Run>(), src, "take", true).unwrap();
+		assert_eq!(steps.len(), 2);
+		assert_eq!(steps[0].cmd, Command::Op(Op::Wait(900000.125)));
+		assert_eq!(steps[1].cmd, Command::Op(Op::Wait(1.5)));
+		assert!(read_all(src, "scenario").is_err());
+	}
+
+	#[test]
+	fn virtual_time_commands_accept_only_bounded_durations() {
+		for make in [Op::Wait, Op::Advance, Op::MotionAt] {
+			for ms in [0.0, 12.5, MAX_ADVANCE_MS] {
+				let op = make(ms);
+				assert_eq!(parse_op(&op.to_string()), Ok(Some(op)));
+			}
+			let command = make(0.0).name();
+			for ms in ["-1", "NaN", "inf", "600000.1", "100000000000000000000", &"9".repeat(310)] {
+				let line = format!("{command} {ms}");
+				assert!(parse_op(&line).is_err(), "{line}");
+			}
+		}
+	}
+
+	#[test]
+	fn scenario_numbers_must_fit_their_destination() {
+		let wide = "9".repeat(40);
+		let huge = "9".repeat(310);
+		for line in [
+			format!("size {wide} 1"),
+			format!("size 1 1 {huge}"),
+			format!("click 1 -{wide}"),
+			format!("pinch 1 1 {wide}"),
+			format!("record speed {huge}"),
+			format!("a11y set-scroll-offset .list 1,{huge}"),
+		] {
+			assert!(parse_op(&line).is_err(), "{line}");
+		}
+		for pair in ["NaN,inf", "0 -inf", "1e400,2"] {
+			assert!(parse_op(&format!("a11y set-scroll-offset .list {pair}")).is_err());
+		}
+		assert_eq!(
+			parse_op("pinch -1 0 1.5"),
+			Ok(Some(Op::Pinch { at: Vec2::new(-1.0, 0.0), scale: 1.5, steps: GESTURE_STEPS }))
+		);
 	}
 
 	#[test]

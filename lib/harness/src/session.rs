@@ -134,15 +134,14 @@ const LOAD_MS: f64 = 150.0;
 const BOOT_MS: f64 = 900.0;
 
 /// Virtual time a session lets pass after boot before its first command:
-/// [`LOAD_MS`] + [`BOOT_MS`], unless `STENCIL_BOOT_SETTLE_MS` names another
-/// non-negative duration. `0` starts the scenario on the app's first frame, so
+/// [`LOAD_MS`] + [`BOOT_MS`], unless `STENCIL_BOOT_SETTLE_MS` names a valid
+/// `wait` duration. `0` starts the scenario on the app's first frame, so
 /// `wait MS`, `freeze-anims`, `shot` shoots the frame MS ms into the app's run
 /// (bench/friend's starter does).
-fn boot_settle_ms() -> f64 {
-	std::env::var("STENCIL_BOOT_SETTLE_MS")
-		.ok()
+fn boot_settle_ms(setting: Option<&str>) -> f64 {
+	setting
 		.and_then(|ms| ms.parse::<f64>().ok())
-		.filter(|ms| *ms >= 0.0)
+		.filter(|ms| (0.0..=scenario::MAX_ADVANCE_MS).contains(ms))
 		.unwrap_or(LOAD_MS + BOOT_MS)
 }
 /// The harness's settle after a mid-scenario viewport change.
@@ -914,7 +913,8 @@ impl<A: Harness> Session<A> {
 				self.frame();
 			}
 		}
-		self.advance(boot_settle_ms());
+		let settle = std::env::var("STENCIL_BOOT_SETTLE_MS");
+		self.advance(boot_settle_ms(settle.as_deref().ok()));
 		Ok(())
 	}
 
