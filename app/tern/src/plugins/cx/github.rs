@@ -360,8 +360,10 @@ fn parse_open_how(opts: Option<&Table>, focus: Option<u64>) -> mlua::Result<Open
 		Some("tab") => Ok(OpenPlacement::Where(Where::Tab)),
 		Some("here" | "replace") => Ok(OpenPlacement::Here(focus)),
 		Some("below") => Ok(OpenPlacement::Where(Where::Below)),
+		Some("glimpse") => Ok(OpenPlacement::Where(Where::Glimpse)),
 		Some(other) => Err(mlua::Error::runtime(format!(
-			"cx.github:open: unknown placement `{other}` (expected beside, tab, here, or below)"
+			"cx.github:open: unknown placement `{other}` (expected beside, tab, here, below, or \
+			 glimpse)"
 		))),
 	}
 }
@@ -941,6 +943,25 @@ mod tests {
 				tab:    PullTab::Checks,
 			})
 		);
+	}
+
+	#[test]
+	fn lua_github_open_in_a_glimpse_shows_a_new_block_over_the_tab() {
+		let (mut app, _dir, pr_pane) = seeded_app();
+		let lua = Lua::new();
+		let glimpsed = super::super::scoped(&lua, &mut app, &Caller::Plugin("test".into()), |cx| {
+			lua.globals().set("cx", cx)?;
+			lua.load(
+				r#"return cx.github:open("https://github.com/stencil-hq/tern/pull/91", { how = "glimpse" })"#,
+			)
+			.eval::<u64>()
+		})
+		.expect("cx.github:open with how = glimpse succeeds");
+		// The focused GitHub block stays as it was: a glimpse is a block of its
+		// own.
+		assert_ne!(glimpsed, pr_pane);
+		assert!(app.session.is_glimpse(glimpsed));
+		assert!(!app.session.is_glimpse(pr_pane));
 	}
 
 	#[test]

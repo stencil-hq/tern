@@ -133,7 +133,8 @@ impl Pane {
 impl Session {
 	/// Shows `target` in a GitHub block, which takes focus: the focused
 	/// one, else one in the focused pane's tab, else a new block placed
-	/// `how` on the current host. Its id.
+	/// `how` on the current host (always a new one in a tab of its own or
+	/// a glimpse). Its id.
 	pub fn open_github(&mut self, target: Target, how: Where) -> u64 {
 		let tab = self.focus_id().map(|f| self.tab_of(f));
 		let reuse = self
@@ -150,7 +151,7 @@ impl Session {
 					.next()
 			});
 		if let Some(id) = reuse
-			&& !matches!(how, Where::Tab)
+			&& !matches!(how, Where::Tab | Where::Glimpse)
 		{
 			self.navigate_github(id, target);
 			self.focus(id);

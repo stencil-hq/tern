@@ -1656,7 +1656,7 @@ export type GitHubOpenTarget = string | {
 	run: number?, job: number?, page: ("pulls" | "issues" | "runs" | "actions")?,
 }
 --- Where `cx.github:open` opens a GitHub block.
-export type GitHubOpenHow = "beside" | "split" | "default" | "tab" | "here" | "replace" | "below"
+export type GitHubOpenHow = "beside" | "split" | "default" | "tab" | "here" | "replace" | "below" | "glimpse"
 --- Cached pull request metadata returned by `cx.github:pr`.
 export type GitHubPull = {
 	owner: string, repo: string, number: number, title: string, body: string, url: string,

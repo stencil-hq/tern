@@ -101,7 +101,7 @@ versions (`src/changelog.rs`).
 - `cx:pick` and `cx:prompt` can open like the command palette (`placement = "window"`)
 - Programs can draw an icon over the first character of an editor decoration or Markdown mark (`leadingIcon`), and plugins can draw a crossed bell with the `bell-off` icon
 - Window plugins and Carly can read conflicts and blame, and prepare a commit message or a rebase plan that you confirm, with `cx.git`
-- `cx.github` reads the pull requests loaded in Tern and opens GitHub blocks
+- `cx.github` reads the pull requests loaded in Tern and opens GitHub blocks, beside, in a tab or in a glimpse over the tab
 
 #### Remote
 
