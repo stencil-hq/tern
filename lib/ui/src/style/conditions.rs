@@ -809,12 +809,14 @@ impl Conditions {
 		Self { component, chain, mask, ids }
 	}
 
-	/// Whether any `@scope` root or limit selector in this chain uses `:has()`.
-	pub(super) fn uses_has(&self) -> bool {
+	/// Whether this chain has a scope boundary whose removal invalidates the
+	/// dependency index.
+	pub(super) fn rebuild_deps_on_removal(&self) -> bool {
 		self.chain.iter().any(|condition| match condition {
-			Condition::Scope { roots, limits, .. } => {
-				roots.iter().chain(limits).any(CompiledSelector::uses_has)
-			},
+			Condition::Scope { roots, limits, .. } => roots
+				.iter()
+				.chain(limits)
+				.any(CompiledSelector::rebuild_deps_on_removal),
 			Condition::Container(_) => false,
 		})
 	}

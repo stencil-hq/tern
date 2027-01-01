@@ -2712,6 +2712,8 @@ impl AncestorDeps {
 				return;
 			}
 			for entry in list {
+				#[cfg(test)]
+				SIBLING_PREFIXES_CHECKED.update(|checked| checked + 1);
 				let seen = if entry.ancestor { below } else { own };
 				let concerned = placement.concerns(entry.tests) || (adjacent && entry.adjacent);
 				if seen || !concerned || !entry.prefix.matches(&cx, node, bloom) {
@@ -2939,10 +2941,10 @@ impl CompiledSelector {
 		self.parts.iter().any(|(link, _)| *link == Combinator::Part)
 	}
 
-	/// Whether the selector uses `:has()` anywhere, including inside `:is()`,
-	/// `:not()`, or `:nth-child(... of ...)`.
-	pub(super) fn uses_has(&self) -> bool {
-		self.parts.iter().any(|(_, c)| c.uses_has())
+	/// Whether removing this selector must retire sibling prefixes or
+	/// `:has()` dependencies so they stop adding work to later restyles.
+	pub(super) fn rebuild_deps_on_removal(&self) -> bool {
+		self.uses_siblings() || self.uses_position() || self.parts.iter().any(|(_, c)| c.uses_has())
 	}
 
 	/// Whether this selector has only a single compound (no combinators).
@@ -4193,6 +4195,8 @@ const fn is_element_sibling(node: &Node) -> bool {
 thread_local! {
 	/// Child list entries [`sibling_index`] scanned on this thread.
 	pub(super) static SIBLINGS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+	/// Invalidation prefixes [`AncestorDeps::sibling_change`] checked on this thread.
+	pub(super) static SIBLING_PREFIXES_CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The elements of `siblings`, the part of a child list from index `start`

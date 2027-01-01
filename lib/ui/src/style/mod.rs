@@ -852,8 +852,8 @@ pub struct Styles {
 	sheet_reader: Option<sheet::SheetReader>,
 	/// What selectors test, for invalidation.
 	deps: AncestorDeps,
-	/// A sheet with `:has()` rules was removed or replaced; rebuild `deps` and
-	/// the selector-level flags from the remaining sheets before the next walk.
+	/// A removed sheet left sibling or `:has()` dependencies behind. Rebuild
+	/// the dependency index and selector flags before the next walk.
 	deps_stale: bool,
 	/// The elements by what `deps` finds its subjects with.
 	elements: ElementIndex,
@@ -1118,25 +1118,24 @@ impl Styles {
 			}
 		}
 		self.index.remove_rules(&rules);
-		if rules.iter().any(|rule| {
-			rule
-				.selectors
-				.iter()
-				.any(matching::CompiledSelector::uses_has)
-				|| rule
-					.conditions
-					.as_deref()
-					.is_some_and(conditions::Conditions::uses_has)
-		}) {
-			self.deps_stale = true;
-		}
+		self.deps_stale = self.deps_stale
+			|| rules.iter().any(|rule| {
+				rule
+					.selectors
+					.iter()
+					.any(matching::CompiledSelector::rebuild_deps_on_removal)
+					|| rule
+						.conditions
+						.as_deref()
+						.is_some_and(conditions::Conditions::rebuild_deps_on_removal)
+			});
 		if removed.iter().any(|s| !s.layers.is_empty()) {
 			sheet::order_layers(self);
 		}
 	}
 
 	/// Rebuilds selector invalidation dependencies from the remaining sheets
-	/// after a sheet with `:has()` rules was removed or replaced.
+	/// after one with sibling or `:has()` dependencies was removed or replaced.
 	pub(super) fn ensure_deps(&mut self) {
 		if !self.deps_stale {
 			return;

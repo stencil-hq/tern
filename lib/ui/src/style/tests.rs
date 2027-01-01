@@ -2933,7 +2933,50 @@ fn removing_a_scoped_has_sheet_flushes_pending_has_changes_before_rebuild() {
 }
 
 #[test]
-fn removing_a_non_has_sheet_does_not_mark_deps_stale() {
+fn retired_sheets_do_not_add_work_to_sibling_changes() {
+	const ROWS: usize = 128;
+	const RELOADS: usize = 32;
+	for (css, replace) in [
+		(".addon > .row:nth-child(even) > .leaf { margin-left: 4px }", false),
+		(".addon .row + .row > .leaf { margin-left: 4px }", true),
+		("@scope (.addon .row:first-child) { .leaf { margin-left: 4px } }", false),
+	] {
+		let mut doc = doc_with(".row:nth-child(2) { color: rgb(7,0,0) }");
+		for i in 0..RELOADS {
+			let errors = doc.replace_scoped_sheet("addon.css", css, &format!("addon-{i}"));
+			assert!(errors.is_empty(), "{errors:?}");
+		}
+		if replace {
+			assert!(
+				doc.replace_scoped_sheet("addon.css", ".leaf { margin-left: 8px }", "addon")
+					.is_empty()
+			);
+		} else {
+			assert_eq!(doc.remove_sheet("addon.css"), 1);
+		}
+
+		let body = doc.body();
+		let list = el(&mut doc, body, Tag::Div, "list");
+		let first = el(&mut doc, list, Tag::Div, "row");
+		let second = el(&mut doc, list, Tag::Div, "row");
+		for _ in 2..ROWS {
+			el(&mut doc, list, Tag::Div, "row");
+		}
+		assert_eq!(red(&mut doc, second), 7);
+
+		let front = doc.create(Tag::Div);
+		doc.insert_before(list, front, Some(first));
+		super::matching::SIBLING_PREFIXES_CHECKED.set(0);
+		restyle(&mut doc);
+		let checked = super::matching::SIBLING_PREFIXES_CHECKED.get();
+		assert!(checked <= 2 * ROWS, "{ROWS} rows checked {checked} prefixes after retiring {css}");
+		assert_eq!(red(&mut doc, first), 7);
+		assert_ne!(red(&mut doc, second), 7);
+	}
+}
+
+#[test]
+fn removing_a_plain_sheet_does_not_mark_deps_stale() {
 	let mut doc = doc_with(".row:has(.a) { margin-left: 3px }");
 	doc.replace_scoped_sheet("plain.css", ".q { margin-left: 4px }", "s1");
 	restyle(&mut doc);
