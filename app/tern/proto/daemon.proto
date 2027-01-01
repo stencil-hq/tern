@@ -352,6 +352,9 @@ message Request {
   // Tell this window who else views its key (level 96), answered by
   // `Reply.Viewers` once someone does and at each change.
   message FollowViewers {}
+  // Tell this single-key window the sessions of all window keys (level
+  // 115), answered by `Reply.WindowSessions` now and at each change.
+  message FollowWindowSessions {}
   // This window's user asked for it or has had its panes on screen (level
   // 96; said once on each connection): another window of its key closing
   // for good ends nothing.
@@ -1163,6 +1166,8 @@ message Request {
     ActFor act_for = 96;
     // Level 100.
     SessionEnv session_env = 97;
+    // Level 115.
+    FollowWindowSessions follow_window_sessions = 98;
   }
   // 71: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 23, 29, 71;
@@ -1496,6 +1501,18 @@ message Reply {
   message Viewers {
     repeated string keeping = 1;
     repeated string losing = 2;
+  }
+  // The full list for `Request.FollowWindowSessions` (level 115), even
+  // when empty: by window number, then in each window's session order.
+  message WindowSessions {
+    message Session {
+      // Empty for the first window.
+      string window = 1;
+      // The session id in that window's structure.
+      uint64 id = 2;
+      string name = 3;
+    }
+    repeated Session sessions = 1;
   }
   // What the daemon's panes ask of their user and who looks at them, for a
   // client that said `Request.Attention` (level 48): every pane of every
@@ -2205,6 +2222,8 @@ message Reply {
     PluginUiAck plugin_ui_ack = 77;
     // Level 113.
     Foreground foreground = 78;
+    // Level 115.
+    WindowSessions window_sessions = 79;
   }
   // 59: `Permissions` (level 57), retired: the daemon runs as Tern on macOS.
   reserved 17, 21, 59;

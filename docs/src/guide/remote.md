@@ -34,11 +34,24 @@ per-user service after a reboot. For unattended startup, opt in below.
 | Command | Does |
 | --- | --- |
 | **Switch host…** ⌃⌘H (Ctrl+Shift+J) | Show another host's sessions, or connect to a saved host |
-| **Switch host window…** | Show another of the current host's windows here: the sessions its window there runs, or those a window left running |
+| **Switch host window…** | Show another window of a connected host here, including one it kept running in the background |
 | **New session on host…** | Start a session there |
 | **Disconnect from host…** | Close the connection; the host stays saved and its programs keep running |
 | **Forget saved host…** | Remove a host from the list |
 | **Update remote host…** | Update a host running an older Tern (also **Update** on its row in Settings › Hosts, or `tern remote update HOST`): it installs the newest build there, no sign-in needed, and your sessions there carry on |
+
+On desktop, the side tabs list sessions from the host's other windows
+under the same host, with the window name on the right. Use **Filter tabs**
+to find one by name. Choosing it brings forward the Tern window already
+showing it on this computer, or switches this window to that session.
+Each window keeps its own tabs and splits. Even after you close the last
+block on a host, you can click the host's name and choose **Switch host
+window…** without creating a session.
+
+With tabs along the top, use **Switch host window…** to see each window's
+sessions and where it's open. Choosing a window here shows it in the
+current window. If the host runs an older Tern, the picker still lists
+windows by their panes; update Tern on the host to see session names.
 
 Connecting opens a session of your own on the host when it kept none for
 this window. If the host's other windows run sessions, **Add remote host…**

@@ -254,13 +254,20 @@ use super::*;
 /// the commit graph, read diffstats, retry with a password and run the
 /// operations of the desktop git views (`stencil_git::worker::Job` and
 /// `stencil_git::ops::Op`; [`GIT_DESKTOP_LEVEL`]).
+/// 115: a window can follow the sessions of all window keys without
+/// showing their structures ([`Request::FollowWindowSessions`],
+/// [`Reply::WindowSessions`], [`WINDOW_SESSIONS_LEVEL`]).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 114;
+pub const VERSION: u32 = 115;
+
+/// The first level whose daemons answer [`Request::FollowWindowSessions`]
+/// with [`Reply::WindowSessions`]. An older one gets no request.
+pub const WINDOW_SESSIONS_LEVEL: u32 = 115;
 
 /// The first level whose windows hear which program is in front of a pane's
 /// terminal ([`Reply::Foreground`]).

@@ -243,6 +243,150 @@ fn a_shells_directory_is_on_the_machine_its_daemon_connection_reached() {
 	assert!(!names_machine_of(&hosts, 4, "devbox"), "only that host's machine");
 }
 
+#[cfg(desktop)]
+mod session_picks {
+	use super::*;
+	use crate::daemon::{
+		client,
+		wire::{Reply, WINDOW_SESSIONS_LEVEL, WindowSession},
+	};
+
+	fn welcome(key: &str, layout: Option<String>) -> Welcome {
+		Welcome {
+			ids: 1 << 20,
+			layout,
+			identity: Identity::local(),
+			conn: 1,
+			build: None,
+			version: WINDOW_SESSIONS_LEVEL,
+			plugins: None,
+			window: Some(key.to_owned()),
+		}
+	}
+
+	fn connected() -> (Session, HostId, Client) {
+		let mut s = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+		let (client, _) = client::recording(WINDOW_SESSIONS_LEVEL, None);
+		let id = s
+			.attach_client("me@desk", client.clone(), welcome("2", None))
+			.unwrap();
+		(s, id, client)
+	}
+
+	fn listed(key: &str, id: u64) -> WindowSession {
+		WindowSession { window: key.to_owned(), id, name: String::from("work") }
+	}
+
+	fn pick(s: &mut Session, host: HostId, key: &str, space: u64) -> u64 {
+		let (_, attempt, _) = s.select_host_session(host, key.to_owned(), space).unwrap();
+		attempt
+	}
+
+	/// Deliver a handshake through the normal worker inbox without dialing.
+	fn finish(s: &mut Session, host: HostId, attempt: u64, result: Result<Welcome, ConnectError>) {
+		let result =
+			result.map(|welcome| (client::recording(WINDOW_SESSIONS_LEVEL, None).0, welcome));
+		s.daemon
+			.attempts
+			.tx
+			.send(Attempt::Finished { host, attempt, reason: ConnectReason::Session, result })
+			.unwrap();
+		assert!(s.poll_attempts());
+	}
+
+	#[test]
+	fn picking_another_keys_session_after_the_last_block_does_not_reopen_the_old_key() {
+		let (mut s, host, client) = connected();
+		s.settings.close_empty_sessions = true;
+		s.close_focused();
+		s.close_empty_spaces();
+		assert_eq!(s.current_host(), LOCAL);
+		assert!(s.host_spaces(host).is_empty());
+
+		let mut kept = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+		let first = kept.space;
+		let chosen = kept.new_space(Some(String::from("work")));
+		kept.switch_space(first);
+		let layout = serde_json::to_string(&kept.structure(LOCAL)).unwrap();
+		client.hear(Reply::WindowSessions(vec![listed("", chosen)]));
+		let attempt = pick(&mut s, host, "", chosen);
+		assert!(s.host_spaces(host).is_empty(), "no new session while connecting");
+		assert_eq!(s.host_window(host), "2");
+		finish(&mut s, host, attempt, Ok(welcome("", Some(layout))));
+		assert_eq!(s.host_window(host), "", "the first key is a real destination");
+		assert_eq!(s.space, tagged(host, chosen), "not the host's saved active session");
+		assert_eq!(s.tab().unwrap().space, s.space);
+		assert_eq!(s.host_spaces(host).len(), 2);
+		assert_eq!(s.host_spaces(LOCAL).len(), 1);
+	}
+
+	#[test]
+	fn stale_or_superseded_picks_leave_the_working_window_alone() {
+		let (mut s, host, client) = connected();
+		let original = s.space;
+		let local = s.structure(LOCAL);
+		let target = local.space;
+		let layout = serde_json::to_string(&local).unwrap();
+		client.hear(Reply::WindowSessions(vec![listed("", target), listed("3", target + 1)]));
+		s.out.toasts.clear();
+		let older = pick(&mut s, host, "", target);
+		let newer = pick(&mut s, host, "3", target + 1);
+		assert!(s.host(host).unwrap().window_client().unwrap().same(&client));
+		finish(&mut s, host, older, Ok(welcome("", Some(layout.clone()))));
+		assert_eq!(s.space, original, "a later selection superseded the first reply");
+		assert!(s.out.toasts.is_empty(), "the superseded reply is ignored");
+		finish(&mut s, host, newer, Ok(welcome("3", Some(layout.clone()))));
+		assert_eq!(s.space, original, "the selected session is gone");
+		assert!(!s.out.toasts.is_empty());
+		for result in [
+			Ok(welcome("", None)),
+			Ok(welcome("4", Some(layout.clone()))),
+			Err(ConnectError::UnknownHost { fingerprint: String::from("changed") }),
+		] {
+			let attempt = pick(&mut s, host, "", target);
+			finish(&mut s, host, attempt, result);
+			assert_eq!(s.space, original);
+			assert_eq!(s.host_window(host), "2");
+			assert!(s.host(host).unwrap().window_client().unwrap().same(&client));
+			assert_eq!(s.host_spaces(host).len(), 1);
+		}
+
+		s.out.toasts.clear();
+		let pending = pick(&mut s, host, "", target);
+		s.switch_host(LOCAL);
+		s.show_host_session(host, "2".into(), native(original));
+		assert_eq!(s.space, original, "already shown: use the tagged id on this link");
+		finish(&mut s, host, pending, Ok(welcome("", Some(layout))));
+		assert_eq!(s.host_window(host), "2");
+		assert!(s.out.toasts.is_empty());
+		client.hear(Reply::WindowSessions(Vec::new()));
+		assert!(s.select_host_session(host, String::new(), target).is_none());
+		s.show_host_session(host, "2".into(), native(original) + 99);
+		assert_eq!(s.space, original);
+		assert!(s.host(host).unwrap().window_client().unwrap().same(&client));
+	}
+
+	#[test]
+	fn a_pick_cannot_replace_a_connection_that_arrived_since() {
+		let (mut s, host, client) = connected();
+		let local = s.structure(LOCAL);
+		client.hear(Reply::WindowSessions(vec![listed("", local.space)]));
+		let pending = pick(&mut s, host, "", local.space);
+		let (replacement, _) = client::recording(WINDOW_SESSIONS_LEVEL, None);
+		s.attach_host(host, replacement.clone(), welcome("2", None));
+		let layout = serde_json::to_string(&local).unwrap();
+		finish(&mut s, host, pending, Ok(welcome("", Some(layout))));
+		assert_eq!(s.host_window(host), "2");
+		assert!(
+			s.host(host)
+				.unwrap()
+				.window_client()
+				.unwrap()
+				.same(&replacement)
+		);
+	}
+}
+
 #[test]
 fn tagged_ids_round_trip_and_name_their_host() {
 	let id = tagged(3, 1 << 32 | 7);

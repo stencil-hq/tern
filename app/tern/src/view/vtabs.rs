@@ -13,7 +13,9 @@
 //! red dot and Retry once it gave up — and a press on the head opens the
 //! host popover ([`super::hosts`]). This Mac's sessions come first, headed
 //! by its name only while another host has sessions too (one still
-//! connecting or failed leaves them unnamed). Float, tiles, studio and dock
+//! connecting or failed leaves them unnamed). On desktop, sessions in the
+//! host's other windows follow its groups as destinations, without tabs or
+//! a fold. The filter matches those by name. Float, tiles, studio and dock
 //! get a vertical tab column of the list: `#sidebar` shown at the window's
 //! left edge with only the list and the filter, the tab bar keeping its
 //! tools (and the traffic lights) but not its tabs; studio adds a
@@ -68,16 +70,19 @@
 //! and rows that come fade in ([`FADE_IN_MS`]) as the others slide past.
 
 use std::{
+	borrow::Cow,
 	cmp::Ordering,
 	collections::{HashMap, HashSet},
 };
+#[cfg(desktop)]
+use std::{rc::Rc, sync::Arc};
 
 use stencil_files::sort::natural_cmp;
 use stencil_kit::{
-	FieldAction, FieldHandle, ListboxRow, Menu, MenuItem, NavGroup, NavGroupAction, NavGroupHandle,
-	SearchField,
+	FieldAction, FieldHandle, Menu, MenuItem, NavGroup, NavGroupAction, NavGroupHandle, SearchField,
 	motion::{FlipMotion, Keyframe, OUT, flip, timing},
 };
+use stencil_textbuf::fuzzy::fuzzy;
 use stencil_ui::{
 	Document, Event, EventKind, ExitTransition, InlineStyle, Key, NodeId, PointerButton,
 	ScrollBlock, ScrollPhase, Sheet, Tag, TimerId,
@@ -110,6 +115,8 @@ struct Mounted(GroupKey);
 
 pub(in crate::view) fn install(app: &mut Tern) {
 	reactive::install::<Vtabs>(&mut app.ui, app.vtabs.list, ());
+	#[cfg(desktop)]
+	app.subscribe_tracked(app.vtabs.list, &[super::services::Capability::WindowSessions], sync);
 }
 
 impl Reaction for Vtabs {
@@ -123,6 +130,8 @@ impl Reaction for Vtabs {
 		sync(app);
 	}
 }
+#[cfg(desktop)]
+use crate::daemon::wire::WindowSession;
 use crate::{
 	limits::Limits,
 	program,
@@ -193,13 +202,41 @@ struct Row {
 /// One host's head ([`heads`]).
 struct Head {
 	/// The host.
-	host:  HostId,
+	host:    HostId,
 	/// Its name.
-	name:  String,
+	name:    String,
 	/// Its connection.
-	state: HostState,
+	state:   HostState,
 	/// It is this machine.
-	local: bool,
+	local:   bool,
+	/// The window shown here and the host's complete session directory.
+	#[cfg(desktop)]
+	windows: Option<(String, Arc<[WindowSession]>)>,
+}
+
+/// Unlike a tab or foldable group, a destination uses the daemon's own
+/// space id. Names may repeat, even within a window.
+#[cfg(desktop)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Destination {
+	host:   HostId,
+	window: Rc<str>,
+	space:  u64,
+}
+
+#[cfg(desktop)]
+impl Destination {
+	fn open(&self, app: &mut Tern) {
+		// Once shown here the session is a group: its tabs need not match
+		// the name that found it.
+		if let Some(field) = app.vtabs.field
+			&& !app.ui.input_value(field.input).is_empty()
+		{
+			field.set_value(&mut app.ui, "");
+		}
+		app.ui.blur();
+		super::windows::show_host_session(app, self.host, &self.window, self.space);
+	}
 }
 
 /// One group.
@@ -717,10 +754,14 @@ fn heads(s: &Session) -> Vec<Head> {
 		.iter()
 		.filter(|h| s.named(h))
 		.map(|h| Head {
-			host:  h.id,
-			name:  h.name.clone(),
-			state: h.link.state.clone(),
-			local: h.is_local(),
+			host:                    h.id,
+			name:                    h.name.clone(),
+			state:                   h.link.state.clone(),
+			local:                   h.is_local(),
+			#[cfg(desktop)]
+			windows:                 s
+				.host_window_sessions(h.id)
+				.map(|sessions| (s.host_window(h.id), sessions)),
 		})
 		.collect()
 }
@@ -843,19 +884,18 @@ fn groups(
 				.filter_map(|i| {
 					let tab = &s.tabs[i];
 					let Face { deck, title, named } = faces.remove(&tab.id)?;
-					let option = ListboxRow { label: title, ..ListboxRow::default() };
-					let hits = option.matches(query)?.hits;
+					let hits = fuzzy(query, &title)?.hits;
 					let line = tabrow::Line::of(s, &deck);
 					let from = if session.is_none() && s.spaces.len() > 1 {
 						s.space_of(tab.space)
-							.filter(|sp| sp.name != option.label)
+							.filter(|sp| sp.name != title)
 							.map_or_default(|sp| sp.name.clone())
 					} else {
 						String::new()
 					};
 					Some(Row {
 						tab: tab.id,
-						title: option.label,
+						title,
 						color: tab.color,
 						limits: tab.limits,
 						muted: s.inbox.muted(tab.id),
@@ -935,13 +975,6 @@ fn sync(app: &mut Tern) {
 	let query = app.ui.input_value(input).trim();
 	let mut groups = groups(&app.session, faces, query, &tabbar::picked(app), &app.vtabs);
 	let heads = heads(&app.session);
-	let empty = groups.is_empty().then(|| {
-		if query.is_empty() {
-			stencil_i18n::tr!("core.vtabs.no_tabs")
-		} else {
-			stencil_i18n::tr!("core.vtabs.no_tabs_match_value1", value1 = query).into()
-		}
-	});
 	let old = rows(app).find_map(|(id, node)| app.ui.has_class(node, "on").then_some(id));
 	let active = groups
 		.iter()
@@ -958,6 +991,7 @@ fn sync(app: &mut Tern) {
 			.fold_groups(std::slice::from_ref(&group.key), false);
 		group.folded = false;
 	}
+	let entries = entries(list, &heads, &groups, query);
 	let held = app
 		.ui
 		.focused()
@@ -972,8 +1006,14 @@ fn sync(app: &mut Tern) {
 			|| !rows(app)
 				.map(|(id, _)| id)
 				.eq(groups.iter().flat_map(|g| g.rows.iter().map(|r| r.tab)))
-			|| app.ui.children(list).len()
-				!= heads.len() + groups.len() + usize::from(empty.is_some()));
+			|| app.ui.children(list).len() != entries.len());
+	#[cfg(desktop)]
+	let moving = moving
+		|| was_vertical
+			&& entries.len() > heads.len() + groups.len()
+			&& entries.iter().zip(app.ui.children(list)).any(|((_, key, _), &node)| {
+				matches!(key, ListKey::Destination(to) if app.ui.state::<Destination>(node) != Some(to))
+			});
 	let was = moving.then(|| {
 		// Where each part shows, off its place where a drag that just
 		// dropped left it ([`tabdrag::shift`]).
@@ -987,7 +1027,7 @@ fn sync(app: &mut Tern) {
 		lift(app, &groups, &was);
 		was
 	});
-	render(&mut app.ui, list, &heads, &groups, empty.as_deref());
+	render(&mut app.ui, list, entries, &groups);
 	let items = list_items(&app.ui, list);
 	let active_row = active
 		.and_then(|id| row(app, id))
@@ -1041,15 +1081,20 @@ fn sync(app: &mut Tern) {
 enum Part {
 	Row(u64),
 	Head(GroupKey),
+	#[cfg(desktop)]
+	Destination(Destination),
 }
 
 fn parts(app: &Tern) -> Vec<(Part, NodeId)> {
-	mounted(&app.ui, list(app))
-		.flat_map(|(key, group)| {
-			std::iter::once((Part::Head(key.clone()), group.head))
-				.chain(group_rows(&app.ui, group).map(|(id, node)| (Part::Row(id), node)))
-		})
-		.collect()
+	let parts = mounted(&app.ui, list(app)).flat_map(|(key, group)| {
+		std::iter::once((Part::Head(key.clone()), group.head))
+			.chain(group_rows(&app.ui, group).map(|(id, node)| (Part::Row(id), node)))
+	});
+	#[cfg(desktop)]
+	let parts = parts.chain(app.ui.children(list(app)).iter().filter_map(|&node| {
+		Some((Part::Destination(app.ui.state::<Destination>(node)?.clone()), node))
+	}));
+	parts.collect()
 }
 
 /// Rows that leave the filter or close finish their fade in the sidebar's
@@ -1106,45 +1151,106 @@ fn lift(app: &mut Tern, groups: &[Group], was: &HashMap<Part, Rect>) {
 enum ListKey {
 	Host(HostId),
 	Group(GroupKey),
+	#[cfg(desktop)]
+	Destination(Destination),
 	Empty,
 }
 
 enum Entry<'a> {
 	Host(&'a Head),
 	Group(&'a Group),
-	Empty(&'a str),
+	#[cfg(desktop)]
+	Destination(&'a WindowSession, Vec<usize>),
+	Empty(Cow<'static, str>),
 }
 
-fn render(ui: &mut Document, list: NodeId, heads: &[Head], groups: &[Group], empty: Option<&str>) {
-	// A connecting or failed host has a heading even with no sessions.
-	let mut entries = Vec::with_capacity(groups.len() + heads.len() + usize::from(empty.is_some()));
-	let mut next = 0;
-	for group in groups {
-		let host = group.key.host();
-		if let Some(at) = heads[next..].iter().position(|h| h.host == host) {
-			for head in &heads[next..=next + at] {
-				entries.push((list, ListKey::Host(head.host), Entry::Host(head)));
-			}
-			next += at + 1;
+type ListEntry<'a> = (NodeId, ListKey, Entry<'a>);
+
+/// In every grouping a host's groups form one run. A head can also
+/// stand alone, or have hits only in another window.
+fn entries<'a>(
+	list: NodeId,
+	heads: &'a [Head],
+	groups: &'a [Group],
+	query: &str,
+) -> Vec<ListEntry<'a>> {
+	let mut out = Vec::with_capacity(groups.len() + heads.len());
+	let mut groups = groups.iter().peekable();
+	let entry = |group: &'a Group| (list, ListKey::Group(group.key.clone()), Entry::Group(group));
+	let mut add_groups = |host, out: &mut Vec<ListEntry<'a>>| {
+		while let Some(group) = groups.next_if(|g| g.key.host() == host) {
+			out.push(entry(group));
 		}
-		entries.push((list, ListKey::Group(group.key.clone()), Entry::Group(group)));
+	};
+	if heads.first().is_none_or(|head| !head.local) {
+		add_groups(hosts::LOCAL, &mut out);
 	}
-	for head in &heads[next..] {
-		entries.push((list, ListKey::Host(head.host), Entry::Host(head)));
+	for head in heads {
+		out.push((list, ListKey::Host(head.host), Entry::Host(head)));
+		add_groups(head.host, &mut out);
+		#[cfg(desktop)]
+		if let Some((shown, sessions)) = &head.windows {
+			for window in sessions.chunk_by(|a, b| a.window == b.window) {
+				let key = window[0].window.as_str();
+				if key == shown || key == crate::daemon::QUICK_WINDOW {
+					continue;
+				}
+				let mut shared = None;
+				for session in window {
+					let Some(hit) = fuzzy(query, &session.name) else {
+						continue;
+					};
+					let to = Destination {
+						host:   head.host,
+						window: Rc::clone(shared.get_or_insert_with(|| Rc::from(key))),
+						space:  session.id,
+					};
+					out.push((list, ListKey::Destination(to), Entry::Destination(session, hit.hits)));
+				}
+			}
+		}
 	}
-	if let Some(text) = empty {
-		entries.push((list, ListKey::Empty, Entry::Empty(text)));
+	// `Session::listed_spaces` puts sessions without a host record last.
+	// They have no heading, but their tabs still belong in the list.
+	out.extend(groups.map(entry));
+	if out.len() == heads.len() {
+		let text = if query.is_empty() {
+			stencil_i18n::tr!("core.vtabs.no_tabs")
+		} else {
+			stencil_i18n::tr!("core.vtabs.no_tabs_match_value1", value1 = query).into()
+		};
+		out.push((list, ListKey::Empty, Entry::Empty(text)));
 	}
+	out
+}
+
+fn render(ui: &mut Document, list: NodeId, entries: Vec<ListEntry<'_>>, groups: &[Group]) {
 	ui.reconcile_children(
 		list,
 		entries,
-		|ui, parent, _, entry| {
-			let root = if let Entry::Group(group) = entry {
-				mount_group(ui, parent, group)
-			} else {
-				let root = ui.create(Tag::Div);
-				ui.append(parent, root);
-				root
+		|ui, parent, key, entry| {
+			let root = match (key, entry) {
+				(_, Entry::Group(group)) => mount_group(ui, parent, group),
+				#[cfg(desktop)]
+				(ListKey::Destination(to), _) => {
+					let root = ui.create(Tag::Button);
+					ui.append(parent, root);
+					ui.set_state(root, to.clone());
+					// Native buttons activate on click, Return and Space.
+					ui.on_event(root, EventKind::Click, |doc, ev| {
+						let to = doc
+							.state::<Destination>(ev.current)
+							.expect("mounted session")
+							.clone();
+						super::defer(doc, move |app| to.open(app));
+					});
+					root
+				},
+				_ => {
+					let root = ui.create(Tag::Div);
+					ui.append(parent, root);
+					root
+				},
 			};
 			patch_entry(ui, root, entry);
 			root
@@ -1313,8 +1419,25 @@ fn patch_entry(ui: &mut Document, root: NodeId, entry: &Entry<'_>) {
 			);
 		},
 		Entry::Host(head) => patch_head(ui, root, head),
+		#[cfg(desktop)]
+		Entry::Destination(session, hits) => {
+			let mut label = None;
+			ui!(patch ui, root =>
+				<button class="nav-head tn-vt-session">
+					if hits.is_empty() {
+						<span class="lbl">{&session.name}</span>
+					} else {
+						<span class="lbl" ref={&mut label}/>
+					}
+					<span class="n">{super::windows::name(&session.window)}</span>
+				</button>
+			);
+			if let Some(label) = label {
+				super::picker::patch_hits(ui, label, &session.name, hits, 0);
+			}
+		},
 		Entry::Empty(text) => {
-			ui!(patch ui, root => <div class="tn-vt-none">{*text}</div>);
+			ui!(patch ui, root => <div class="tn-vt-none">{text.as_ref()}</div>);
 		},
 	}
 }
@@ -1374,7 +1497,10 @@ fn list_key(doc: &mut Document, list: NodeId, ev: &mut Event) {
 		};
 		if let Some(step) = step
 			&& let Some(focused) = doc.focused()
-			&& doc.has_class(focused, "nav-head")
+			&& let Some(parent) = doc.parent(focused)
+			&& doc
+				.component_state::<NavGroup>(parent)
+				.is_some_and(|h| h.head == focused)
 		{
 			ev.prevent();
 			ev.stop();
@@ -1500,11 +1626,19 @@ fn patch_head(ui: &mut Document, root: NodeId, head: &Head) {
 fn filter_key(app: &mut Tern, key: Option<Key>) {
 	match key {
 		Some(Key::Enter) => {
-			let first = listed_indices(app).next();
-			if let Some(index) = first {
-				app.session.select_tab(index);
-				app.render();
-				super::stage::focus_grid(app);
+			for node in list_items(&app.ui, list(app)) {
+				if let Some(index) = tabrow::id(&app.ui, node).and_then(|id| app.session.tab_index(id))
+				{
+					app.session.select_tab(index);
+					app.render();
+					super::stage::focus_grid(app);
+					return;
+				}
+				#[cfg(desktop)]
+				if let Some(to) = app.ui.state::<Destination>(node).cloned() {
+					to.open(app);
+					return;
+				}
 			}
 		},
 		Some(Key::Escape) => {
@@ -1587,13 +1721,23 @@ pub(in crate::view) mod tests {
 	use std::path::PathBuf;
 
 	use super::*;
+	#[cfg(desktop)]
+	use crate::daemon::{
+		client::{self, Client, Welcome},
+		identity::Identity,
+		wire::{self, Reply},
+	};
 	use crate::settings::Settings;
+
+	fn vertical_app() -> Tern {
+		let settings = Settings { tabs: TabOrientation::Vertical, ..Settings::default() };
+		Tern::new(Session::new(settings, PathBuf::from("/tmp"), true))
+	}
 
 	/// A window with tabs down the side and a remote host that failed to
 	/// connect, with no sessions there.
 	fn app() -> (Tern, HostId) {
-		let settings = Settings { tabs: TabOrientation::Vertical, ..Settings::default() };
-		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		let mut app = vertical_app();
 		let host = app.session.stage_host("me@devbox").expect("a host");
 		app.session
 			.set_host_state(host, HostState::Failed(String::from("timed out")));
@@ -1631,13 +1775,16 @@ pub(in crate::view) mod tests {
 		app.ui.set_viewport(1024.0, 600.0, 1.0);
 		app.render();
 		let head = Head {
-			host:  hosts::LOCAL,
-			name:  String::from("Workstation-MacBook-Pro"),
-			state: HostState::Connected,
-			local: true,
+			host:                    hosts::LOCAL,
+			name:                    String::from("Workstation-MacBook-Pro"),
+			state:                   HostState::Connected,
+			local:                   true,
+			#[cfg(desktop)]
+			windows:                 None,
 		};
 		let ui = &mut app.ui;
-		render(ui, app.vtabs.list, &[head], &[], None);
+		let list = app.vtabs.list;
+		render(ui, list, entries(list, &[head], &[], ""), &[]);
 		let name = ui.query_all(".tn-vt-host-name .nm").expect("parses")[0];
 		let label = ui.query_all(".tn-vt-host-st").expect("parses")[0];
 		let slot = ui.parent(label).expect("local label slot");
@@ -1700,6 +1847,239 @@ pub(in crate::view) mod tests {
 		let remote = app.session.host(host).expect("the host").name.clone();
 		assert_eq!(shown_heads(&app), [format!("Host {local}"), format!("Host {remote}")]);
 		assert_eq!(retries(&app), 0);
+	}
+
+	#[cfg(desktop)]
+	fn attach(app: &mut Tern, address: &str, key: &str, client: &Client) -> HostId {
+		let welcome = Welcome {
+			ids:      1 << 20,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  client.level(),
+			plugins:  None,
+			window:   Some(key.to_owned()),
+		};
+		app.session
+			.attach_client(address, client.clone(), welcome)
+			.expect("remote host")
+	}
+
+	#[cfg(desktop)]
+	fn session(window: &str, id: u64, name: &str) -> WindowSession {
+		WindowSession { window: window.to_owned(), id, name: name.to_owned() }
+	}
+
+	#[cfg(desktop)]
+	fn press(app: &mut Tern, key: Key) {
+		app.ui.handle_input(stencil_ui::InputEvent::KeyDown {
+			key,
+			mods: Default::default(),
+			repeat: false,
+			physical: Default::default(),
+		});
+		app.drain_deferred();
+	}
+
+	#[cfg(desktop)]
+	fn texts(app: &Tern, selector: &str) -> Vec<String> {
+		app.ui
+			.query_all(selector)
+			.expect("selector")
+			.into_iter()
+			.map(|n| app.ui.text_content(n))
+			.collect()
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn closing_the_only_wsl_block_keeps_its_other_sessions_reachable_from_local() {
+		use crate::view::windows;
+
+		let mut sibling = vertical_app();
+		let (there, _) = client::recording(wire::VERSION, None);
+		attach(&mut sibling, "wsl", "3", &there);
+		let target = sibling.session.new_space(Some("Deploy tools".into()));
+		sibling.session.switch_host(hosts::LOCAL);
+		windows::attach(&mut sibling, stencil_thread::Wake::new(|| {}));
+
+		let mut app = vertical_app();
+		let local = app.session.space;
+		let (here, _) = client::recording(wire::VERSION, None);
+		let wsl = attach(&mut app, "wsl", "", &here);
+		app.session.rename_host(wsl, "WSL");
+		app.render();
+		assert_eq!(app.session.current_host(), wsl);
+		let deploy = || session("3", hosts::native(target), "Deploy tools");
+		here.hear(Reply::WindowSessions(vec![
+			session("", hosts::native(app.session.space), "Here"),
+			session("2", 7, "Tests"),
+			deploy(),
+		]));
+		app.deliver_services();
+
+		app.session.close_focused();
+		// Let the close transition settle without waiting for a GPU capture.
+		app.ui.set_occluded(true);
+		app.render();
+		app.ui.set_occluded(false);
+		assert_eq!(app.session.space, local);
+		assert!(app.session.host_spaces(wsl).is_empty());
+		here.hear(Reply::WindowSessions(vec![session("2", 7, "Tests"), deploy()]));
+		app.deliver_services();
+		assert_eq!(shown_heads(&app), ["Host WSL"]);
+		assert_eq!(texts(&app, ".tn-vt-session .lbl"), ["Tests", "Deploy tools"]);
+		assert_eq!(order(&app), [local]);
+
+		set_filter(&mut app, "dply");
+		assert_eq!(texts(&app, ".tn-vt-session .lbl"), ["Deploy tools"]);
+		assert!(texts(&app, ".tn-vt .tn-vt-none").is_empty());
+		assert!(windows::shows_host_window(&app, wsl, "3"));
+		let input = app.vtabs.field.expect("filter").input;
+		stencil_kit::focus::focus(&mut app.ui, input);
+		press(&mut app, Key::Enter);
+		assert!(windows::sync_host_sessions(&mut sibling));
+		assert_eq!(sibling.session.space, target);
+		assert_eq!(app.session.space, local);
+		assert!(app.session.host_spaces(wsl).is_empty());
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn other_sessions_follow_their_host_and_keep_focus_as_the_directory_changes() {
+		let mut app = vertical_app();
+		let (a, _) = client::recording(wire::VERSION, None);
+		let (b, _) = client::recording(wire::VERSION, None);
+		let first = attach(&mut app, "alpha", "2", &a);
+		attach(&mut app, "beta", "2", &b);
+		app.session.switch_host(first);
+		app.render();
+		app.deliver_services();
+
+		let buttons = |app: &Tern| app.ui.query_all(".tn-vt .tn-vt-session").expect("selector");
+		a.hear(Reply::WindowSessions(vec![
+			session("", 1, "Build"),
+			session("2", 2, "Already here"),
+			session("3", 1, "Build"),
+		]));
+		b.hear(Reply::WindowSessions(vec![session("", 1, "Build")]));
+		app.deliver_services();
+		assert_eq!(texts(&app, ".tn-vt-session .n"), ["Window 1", "Window 3", "Window 1"]);
+		let [one, three, _] = buttons(&app)[..] else {
+			panic!("three destinations")
+		};
+		focus_list(&mut app);
+		press(&mut app, Key::Down);
+		assert_eq!(app.ui.focused(), Some(one));
+		press(&mut app, Key::Down);
+		assert_eq!(app.ui.focused(), Some(three));
+
+		// A new name and an insertion ahead of it keep the same session under the
+		// cursor.
+		a.hear(Reply::WindowSessions(vec![
+			session("", 1, "Build"),
+			session("3", 4, "Build"),
+			session("3", 1, "Release"),
+		]));
+		app.deliver_services();
+		assert_eq!(texts(&app, ".tn-vt-session .lbl"), ["Build", "Build", "Release", "Build"]);
+		assert_eq!(app.ui.focused(), Some(buttons(&app)[2]));
+		press(&mut app, Key::Down);
+		let heads = app.ui.query_all(".tn-vt-host-name").expect("selector");
+		assert_eq!(app.ui.focused(), heads.last().copied());
+
+		set_filter(&mut app, "rlse");
+		assert_eq!(texts(&app, ".tn-vt-session .lbl"), ["Release"]);
+		assert!(texts(&app, ".tn-vt .tn-vt-none").is_empty());
+		a.hear(Reply::WindowSessions(Vec::new()));
+		app.deliver_services();
+		assert!(buttons(&app).is_empty());
+		assert!(!texts(&app, ".tn-vt .tn-vt-none").is_empty());
+		set_filter(&mut app, "");
+		assert_eq!(texts(&app, ".tn-vt-session .n"), ["Window 1"]);
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn a_session_hit_opens_the_exact_space_by_filter_list_or_click() {
+		use crate::view::windows;
+
+		let mut sibling = vertical_app();
+		let (there, _) = client::recording(wire::VERSION, None);
+		attach(&mut sibling, "builder", "3", &there);
+		let first = sibling.session.space;
+		let second = sibling.session.new_space(Some("Zircon".into()));
+		sibling.session.switch_space(first);
+		windows::attach(&mut sibling, stencil_thread::Wake::new(|| {}));
+
+		let mut app = vertical_app();
+		let (here, _) = client::recording(wire::VERSION, None);
+		let host = attach(&mut app, "builder", "2", &here);
+		let (later, _) = client::recording(wire::VERSION, None);
+		attach(&mut app, "later", "2", &later);
+		app.session.rename_tab(Some("Zirconium"));
+		app.session.switch_host(hosts::LOCAL);
+		app.render();
+		assert!(windows::shows_host_window(&app, host, "3"));
+		here.hear(Reply::WindowSessions(vec![
+			session("3", hosts::native(first), "Build"),
+			session("3", hosts::native(second), "Zircon"),
+		]));
+		app.deliver_services();
+
+		// The session comes before a matching tab under the following host.
+		set_filter(&mut app, "zrcn");
+		let input = app.vtabs.field.expect("filter").input;
+		stencil_kit::focus::focus(&mut app.ui, input);
+		press(&mut app, Key::Enter);
+		assert!(windows::sync_host_sessions(&mut sibling));
+		assert_eq!(sibling.session.space, second);
+		assert_eq!(app.session.current_host(), hosts::LOCAL);
+		assert_eq!(app.session.host_window(host), "2");
+		assert!(app.ui.input_value(input).is_empty());
+
+		let first_button = app.ui.query_all(".tn-vt-session").expect("selector")[0];
+		assert!(app.ui.click(first_button));
+		app.drain_deferred();
+		assert!(windows::sync_host_sessions(&mut sibling));
+		assert_eq!(sibling.session.space, first);
+
+		stencil_kit::focus::focus(&mut app.ui, first_button);
+		press(&mut app, Key::Down);
+		press(&mut app, Key::Enter);
+		assert!(windows::sync_host_sessions(&mut sibling));
+		assert_eq!(sibling.session.space, second);
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn a_single_window_an_older_daemon_and_an_all_windows_client_add_no_destinations() {
+		let mut app = vertical_app();
+		let (single, _) = client::recording(wire::VERSION, None);
+		let (old, _) = client::recording(wire::WINDOW_SESSIONS_LEVEL - 1, None);
+		let (every, _) = client::recording_every(wire::VERSION);
+		attach(&mut app, "single", "", &single);
+		attach(&mut app, "older", "", &old);
+		attach(&mut app, "every", "", &every);
+		app.render();
+		single.hear(Reply::WindowSessions(vec![session("", 1, "Build")]));
+		every.hear(Reply::WindowSessions(vec![session("2", 1, "Build")]));
+		app.deliver_services();
+		assert!(
+			app.ui
+				.query_all(".tn-vt-session")
+				.expect("selector")
+				.is_empty()
+		);
+		assert_eq!(
+			order(&app),
+			app.session
+				.listed_spaces()
+				.iter()
+				.map(|s| s.id)
+				.collect::<Vec<_>>()
+		);
 	}
 
 	/// The activity lines the side tabs show, top to bottom.

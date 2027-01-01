@@ -2598,6 +2598,46 @@ fn a_viewed_window_says_so_once_on_each_connection() {
 	assert_eq!(drain(&sent), [Request::FollowViewers, Request::Viewed]);
 }
 
+/// A reconnect may land on the host's new build or roll back to an older
+/// one. Never let one connection's names navigate the next connection.
+#[test]
+fn window_sessions_follow_only_capable_connections() {
+	let level = wire::WINDOW_SESSIONS_LEVEL;
+	let (client, sent) = recording(level - 1, None);
+	drain(&sent);
+	client.follow_window_sessions();
+	assert!(drain(&sent).is_empty());
+
+	let reconnect = |level| {
+		client.shared.welcomed(1, level, None);
+		drain(&sent);
+		client.shared.reconnected();
+		drain(&sent)
+	};
+	assert_eq!(reconnect(level), [Request::FollowWindowSessions]);
+	let bus = CapabilityBus::default();
+	client.set_bus(bus.clone());
+	let changed = bus.listen(&[Capability::WindowSessions]);
+	let sessions = vec![wire::WindowSession {
+		window: String::new(),
+		id:     19,
+		name:   String::from("Release"),
+	}];
+	client.hear(Reply::WindowSessions(sessions.clone()));
+	changed.try_recv().unwrap();
+	assert_eq!(client.window_sessions().as_deref(), Some(sessions.as_slice()));
+	assert!(reconnect(level - 1).is_empty());
+	assert!(client.window_sessions().is_none());
+	assert_eq!(reconnect(level), [Request::FollowWindowSessions]);
+	client.hear(Reply::WindowSessions(Vec::new()));
+	assert!(client.window_sessions().unwrap().is_empty());
+
+	let (phone, sent) = recording_every(level);
+	drain(&sent);
+	phone.follow_window_sessions();
+	assert!(drain(&sent).is_empty());
+}
+
 /// Takes what a recording client sent since the last call.
 fn drain(sent: &Mutex<Vec<Request>>) -> Vec<Request> {
 	std::mem::take(&mut *sent.lock())

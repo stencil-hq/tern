@@ -349,6 +349,10 @@ pub struct Host {
 	/// window, there or elsewhere, owns it).
 	#[cfg(native)]
 	pub(super) picked: Option<String>,
+	/// A session picked in another window. The current link and its key stay
+	/// in place until that window's welcome actually contains the session.
+	#[cfg(desktop)]
+	selecting:         Option<Selection>,
 	/// Its daemon kept no sessions for the window key it took this window
 	/// as when it last attached, so the window opened a new session there
 	/// (remote hosts): Add remote host then offers the host's running
@@ -418,6 +422,15 @@ pub(super) enum Show {
 		expect(dead_code, reason = "only a relaunch reconnecting remote hosts shows one")
 	)]
 	At(u64, Option<u64>),
+}
+
+/// The session the latest attempt should find, on behalf of this link.
+#[cfg(desktop)]
+#[derive(Debug)]
+struct Selection {
+	key:         String,
+	space:       u64,
+	incarnation: u64,
 }
 
 /// A host's connection: its state, its daemon client and who acts there.
@@ -717,6 +730,8 @@ impl Host {
 			key: None,
 			#[cfg(native)]
 			picked: None,
+			#[cfg(desktop)]
+			selecting: None,
 			#[cfg(native)]
 			new_session: false,
 			#[cfg(native)]
@@ -779,6 +794,46 @@ impl Host {
 	/// (none for this machine).
 	pub fn shared(&self) -> &[SharedHost] {
 		&self.shared
+	}
+
+	/// The link of a connected remote showing just one window.
+	pub(crate) fn window_client(&self) -> Option<&Client> {
+		if self.is_local() || self.link.state != HostState::Connected {
+			return None;
+		}
+		self.link.client().filter(|client| !client.shows_every())
+	}
+
+	/// The host's key here, falling back to the local window's own key.
+	#[cfg(native)]
+	pub(crate) fn window_key<'a>(&'a self, own: &'a str) -> &'a str {
+		self
+			.picked
+			.as_deref()
+			.or(self.key.as_deref())
+			.unwrap_or(own)
+	}
+
+	/// Commit the pick once the window is changing. An explicit window
+	/// switch does this before dialing; a session pick only on acceptance.
+	#[cfg(native)]
+	fn pick_window(&mut self, own: &str, key: String, show: Show, remember: bool) {
+		tracing::info!(
+			host = self.id,
+			from = %self.window_key(own),
+			to = %key,
+			"showing another window of the host"
+		);
+		self.picked = (key != own).then_some(key);
+		self.key = None;
+		self.show = Some(show);
+		self.ids.published.clear();
+		if remember
+			&& let Some(spec) = &self.spec
+			&& let Err(error) = remote::set_picked_window(spec, own, self.picked.as_deref())
+		{
+			tracing::warn!(host = self.id, error = %error, "cannot remember the host's window");
+		}
 	}
 
 	/// Its address (`user@host:port`), empty for this machine.
@@ -962,6 +1017,8 @@ impl CloudResume {
 enum ConnectReason {
 	Restore,
 	SwitchWindow,
+	#[cfg(desktop)]
+	Session,
 	Explicit,
 }
 
@@ -1325,6 +1382,11 @@ impl Session {
 			return 0;
 		};
 		tagged(host, h.ids.take())
+	}
+
+	/// Whether this window has any sessions on `host`.
+	pub(crate) fn has_host_spaces(&self, host: HostId) -> bool {
+		self.spaces.iter().any(|s| host_of(s.id) == host)
 	}
 
 	/// The spaces of host `host`, in switcher order.
@@ -1884,6 +1946,8 @@ impl Session {
 			spec: Some(spec),
 			key: None,
 			picked: None,
+			#[cfg(desktop)]
+			selecting: None,
 			new_session: false,
 			attempt: generation,
 			#[cfg(hosts)]
@@ -2148,20 +2212,30 @@ impl Session {
 		self.open_tab_running(self.space, None, Some(command));
 	}
 
-	/// Has remote host `id` wait on a new connection attempt, whose news
-	/// alone counts from now on; returns how to reach it and the attempt's
-	/// number ([`Host::attempt`]).
-	fn begin_attempt(&mut self, id: HostId) -> Option<(HostSpec, u64)> {
+	/// Supersedes earlier attempts without changing the live link. A session
+	/// pick still needs that link until its replacement has been checked.
+	fn next_attempt(&mut self, id: HostId) -> Option<(&mut Host, HostSpec)> {
 		let attempt = self.daemon.attempts.next();
 		let host = self.host_mut(id)?;
 		let spec = host.spec.clone()?;
 		host.attempt = attempt;
 		#[cfg(hosts)]
-		host.cloud_resume.overtaken();
+		{
+			host.selecting = None;
+			host.cloud_resume.overtaken();
+		}
+		Some((host, spec))
+	}
+
+	/// Has remote host `id` wait on a new connection attempt, whose news
+	/// alone counts from now on; returns how to reach it and the attempt's
+	/// number ([`Host::attempt`]).
+	fn begin_attempt(&mut self, id: HostId) -> Option<(HostSpec, u64)> {
+		let (host, spec) = self.next_attempt(id)?;
 		host.link.state = HostState::Connecting;
 		host.settable = false;
 		host.changed_key = None;
-		Some((spec, attempt))
+		Some((spec, host.attempt))
 	}
 
 	/// Whether host `id` still waits on connection attempt `attempt`: not
@@ -2187,10 +2261,27 @@ impl Session {
 		}
 		// The window of the host the user picked, else the sessions the
 		// host gave this window last time, else its own.
-		let window = host.picked.clone().or_else(|| host.key.clone());
+		let window = host
+			.picked
+			.clone()
+			.or_else(|| host.key.clone())
+			.unwrap_or(own);
+		self.dial_host(id, spec, attempt, window, reason);
+	}
+
+	/// A session pick dials alongside the current link. Only an ordinary
+	/// connection can wake or forget a cloud machine.
+	fn dial_host(
+		&mut self,
+		id: HostId,
+		spec: HostSpec,
+		attempt: u64,
+		window: String,
+		reason: ConnectReason,
+	) {
 		let tx = self.daemon.attempts.tx.clone();
 		let wake = self.wakes.wake.clone();
-		let options = remote::Options { window: window.unwrap_or(own), ..remote::Options::default() };
+		let options = remote::Options { window, ..remote::Options::default() };
 		// A host through the relay: the link to it comes up while the
 		// connection gets ready (at launch, for every restored host).
 		remote::warm_relay(&spec, &options);
@@ -2205,7 +2296,9 @@ impl Session {
 				)]
 				let mut result = remote::connect_with(&spec, &options);
 				#[cfg(hosts)]
-				if matches!(&result, Err(ConnectError::Unreachable(_) | ConnectError::RelayOff)) {
+				if !matches!(reason, ConnectReason::Session)
+					&& matches!(&result, Err(ConnectError::Unreachable(_) | ConnectError::RelayOff))
+				{
 					match resume_cloud(
 						&spec.to_string(),
 						secrets,
@@ -2238,10 +2331,85 @@ impl Session {
 	/// user picked ([`Self::show_host_window`]), else the one its daemon
 	/// took this window as, else this window's own key.
 	pub fn host_window(&self, id: HostId) -> String {
-		self
-			.host(id)
-			.and_then(|h| h.picked.clone().or_else(|| h.key.clone()))
-			.unwrap_or_else(|| self.window_key.clone())
+		let own = self.window_key();
+		self.host(id).map_or(own, |h| h.window_key(own)).to_owned()
+	}
+
+	/// The connected remote host's sessions in all its windows, in daemon
+	/// ids. An older host, or one already showing every window, has no list.
+	#[cfg(desktop)]
+	pub fn host_window_sessions(
+		&self,
+		id: HostId,
+	) -> Option<Arc<[crate::daemon::wire::WindowSession]>> {
+		self.host(id)?.window_client()?.window_sessions()
+	}
+
+	/// A valid pick supersedes an earlier handshake even if a sibling takes
+	/// it. The structure here, not a directory entry, decides for our key.
+	#[cfg(desktop)]
+	pub(crate) fn begin_host_session(&mut self, id: HostId, key: &str, space: u64) -> bool {
+		if key == crate::daemon::QUICK_WINDOW || native(space) != space {
+			return false;
+		}
+		let Some(host) = self.hosts.iter_mut().find(|h| h.id == id) else {
+			return false;
+		};
+		let Some(client) = host.window_client() else {
+			return false;
+		};
+		let exists = if host.window_key(&self.window_key) == key {
+			let target = tagged(id, space);
+			self.spaces.iter().any(|s| s.id == target)
+		} else {
+			client
+				.window_sessions()
+				.is_some_and(|rows| rows.iter().any(|row| row.window == key && row.id == space))
+		};
+		if exists {
+			host.selecting = None;
+		}
+		exists
+	}
+
+	/// Show an existing session by the host's own id. Unlike an explicit
+	/// window switch, never open a default session in place of a vanished one.
+	#[cfg(desktop)]
+	pub fn show_host_session(&mut self, id: HostId, key: String, space: u64) {
+		if let Some((spec, attempt, window)) = self.select_host_session(id, key, space) {
+			self.dial_host(id, spec, attempt, window, ConnectReason::Session);
+		}
+	}
+
+	/// Switch immediately on a key already shown, else keep the current
+	/// window until the requested session's handshake wins.
+	#[cfg(desktop)]
+	fn select_host_session(
+		&mut self,
+		id: HostId,
+		key: String,
+		space: u64,
+	) -> Option<(HostSpec, u64, String)> {
+		if !self.begin_host_session(id, &key, space) {
+			return None;
+		}
+		if self.host(id)?.window_key(&self.window_key) == key {
+			self.switch_space(tagged(id, space));
+			return None;
+		}
+		let (host, spec) = self.next_attempt(id)?;
+		host.selecting =
+			Some(Selection { key: key.clone(), space, incarnation: host.link.incarnation });
+		Some((spec, host.attempt, key))
+	}
+
+	/// Only the link that requested the pick can use its result. The user
+	/// may also have chosen a session here or in a sibling in the meantime.
+	#[cfg(desktop)]
+	fn take_host_selection(&mut self, id: HostId) -> Option<Selection> {
+		let host = self.host_mut(id)?;
+		let pick = host.selecting.take()?;
+		(host.link.incarnation == pick.incarnation && host.window_client().is_some()).then_some(pick)
 	}
 
 	/// Follows what remote host `id`'s windows show ([`Client::attend`]):
@@ -2280,32 +2448,20 @@ impl Session {
 		let Some(host) = self.host_mut(id).filter(|h| !h.is_local()) else {
 			return;
 		};
-		let shown = host
-			.picked
-			.clone()
-			.or_else(|| host.key.clone())
-			.unwrap_or_else(|| own.clone());
-		if shown == key && host.link.attached() {
+		#[cfg(desktop)]
+		{
+			host.selecting = None;
+		}
+		if host.window_key(&own) == key && host.link.attached() {
 			self.switch_host(id);
 			self.touch();
 			return;
 		}
-		tracing::info!(host = id, from = %shown, to = %key, "showing another window of the host");
-		host.picked = (key != own).then_some(key);
-		host.key = None;
-		host.show = Some(Show::Saved);
-		host.ids.published.clear();
-		let (spec, picked) = (host.spec.clone(), host.picked.clone());
+		host.pick_window(&own, key, Show::Saved, !ephemeral);
 		if let Some(client) = host.link.client.take() {
 			client.detach();
 		}
 		self.drop_host_state(id);
-		if !ephemeral
-			&& let Some(spec) = &spec
-			&& let Err(error) = remote::set_picked_window(spec, &own, picked.as_deref())
-		{
-			tracing::warn!(host = id, error = %error, "cannot remember the host's window");
-		}
 		self.connect_host(id, ConnectReason::SwitchWindow);
 	}
 
@@ -2736,17 +2892,63 @@ impl Session {
 				}
 				continue;
 			}
+			#[cfg(hosts)]
+			let selection = if matches!(reason, ConnectReason::Session) {
+				let Some(pick) = self.take_host_selection(host) else {
+					if let Ok((client, _)) = result {
+						client.detach();
+					}
+					continue;
+				};
+				Some(pick)
+			} else {
+				None
+			};
 			match result {
 				Ok((client, welcome)) => {
+					let saved = super::attach::Structure::from_welcome(host, &welcome);
+					#[cfg(hosts)]
+					if let Some(pick) = &selection
+						&& (welcome.window.as_ref() != Some(&pick.key)
+							|| !saved
+								.as_ref()
+								.is_some_and(|s| s.spaces.iter().any(|space| space.id == pick.space)))
+					{
+						client.detach();
+						self.out.toasts.push(Toast {
+							level: stencil_kit::ToastLevel::Error,
+							text:  stencil_i18n::tr!("stage.session_link.the_session_is_gone")
+								.into_owned(),
+							sub:   String::new(),
+							pane:  None,
+						});
+						continue;
+					}
 					if let Some(moved) = client.moved_to() {
 						self.host_moved(host, moved);
+					}
+					// Replace the client and layout together. Dropping the host's
+					// state first could create a local session in an empty window.
+					#[cfg(hosts)]
+					if let Some(pick) = selection {
+						let h = self
+							.hosts
+							.iter_mut()
+							.find(|h| h.id == host)
+							.expect("the host awaits this attempt");
+						h.pick_window(
+							&self.window_key,
+							pick.key,
+							Show::At(pick.space, None),
+							!self.ephemeral,
+						);
 					}
 					let first = self.host(host).is_some_and(|h| h.show == Some(Show::Saved));
 					// A name it came with (a shared host's) is saved with it.
 					let named = self
 						.host(host)
 						.and_then(|h| h.named.then(|| h.name.clone()));
-					self.attach_host(host, client, welcome);
+					self.join_welcome(host, client, welcome, saved, false, None);
 					self.name_by_identity(host);
 					// iOS runs nothing locally: its placeholder session (a pane
 					// explaining that shells run on hosts) goes once one attaches;
@@ -2775,6 +2977,12 @@ impl Session {
 					if let Some(name) = paired {
 						self.paired(host, &name);
 					}
+				},
+				// A failed attempt to view another session must not put the
+				// working connection into Failed or Verify.
+				#[cfg(desktop)]
+				Err(error) if matches!(reason, ConnectReason::Session) => {
+					host_failed(self, host, reason, error.to_string());
 				},
 				// Refused before any key was challenged: the host took no key
 				// for the code. It says no more by design (its log says which:
@@ -2992,6 +3200,8 @@ fn host_failed(session: &mut Session, id: HostId, reason: ConnectReason, error: 
 		ConnectReason::SwitchWindow => session
 			.host(id)
 			.is_some_and(|h| session.host_notices(h.address())),
+		#[cfg(desktop)]
+		ConnectReason::Session => true,
 		ConnectReason::Explicit => true,
 	};
 	let Some(host) = session.host_mut(id) else {
@@ -3006,7 +3216,11 @@ fn host_failed(session: &mut Session, id: HostId, reason: ConnectReason, error: 
 		sub:   error.clone(),
 		pane:  None,
 	});
-	host.link.state = HostState::Failed(error);
+	match reason {
+		#[cfg(desktop)]
+		ConnectReason::Session => host.selecting = None,
+		_ => host.link.state = HostState::Failed(error),
+	}
 	session.out.toasts.extend(toast);
 }
 

@@ -205,12 +205,14 @@ pub(super) enum Offer {
 	Viewers    = 1 << 5,
 	/// Its user viewed it ([`Request::Viewed`]).
 	Viewed     = 1 << 6,
+	/// Lists the sessions of the host's other windows.
+	Sessions   = 1 << 7,
 }
 
 impl Offer {
 	/// Every offer, in the order a reconnected link says them again.
 	#[cfg(native)]
-	const ALL: [Self; 7] = [
+	const ALL: [Self; 8] = [
 		Self::Browsers,
 		Self::Controls,
 		Self::Relaunches,
@@ -218,6 +220,7 @@ impl Offer {
 		Self::Opens,
 		Self::Viewers,
 		Self::Viewed,
+		Self::Sessions,
 	];
 
 	/// The request that makes it.
@@ -230,6 +233,7 @@ impl Offer {
 			Self::Opens => Request::Opens,
 			Self::Viewers => Request::FollowViewers,
 			Self::Viewed => Request::Viewed,
+			Self::Sessions => Request::FollowWindowSessions,
 		}
 	}
 
@@ -429,6 +433,9 @@ pub(super) struct SessionState {
 	/// Who else views the window's sessions, as this connection's daemon
 	/// last said ([`Client::viewers`]).
 	pub(super) viewers:   wire::Viewers,
+	/// Latest session names across the host's windows, shared by the
+	/// side tabs and the window picker. None until this connection answers.
+	pub(super) directory: Option<Arc<[wire::WindowSession]>>,
 	/// Where file hub replies and link news go (`crate::files::client`).
 	pub(super) files:     Option<crate::files::client::LinkSink>,
 	/// Where canvas hub replies and link news go (`crate::canvas::client`).
@@ -544,6 +551,7 @@ impl Shared {
 			let mut session = self.session.lock();
 			session.room = room;
 			session.viewers = wire::Viewers::default();
+			session.directory = None;
 		}
 		if version < wire::HIBERNATE_LEVEL {
 			self.subsystems().sleep.clear();
@@ -1497,6 +1505,10 @@ impl Shared {
 				self.push(Update::ControlCall { call, line, conn });
 			},
 			Reply::Viewers(viewers) => self.session.lock().viewers = viewers,
+			Reply::WindowSessions(sessions) => {
+				self.session.lock().directory = Some(sessions.into());
+				self.notify(Capability::WindowSessions);
+			},
 			Reply::LiveCall { pane, call, ask } => {
 				let conn = self.meta.conn.load(Ordering::Relaxed);
 				self.push(Update::LiveCall { pane, call, ask, conn });
@@ -1652,6 +1664,7 @@ impl Shared {
 			let mut session = self.session.lock();
 			session.feed = None;
 			session.attention = None;
+			session.directory = None;
 		}
 		let line = self.git_line();
 		if cfg!(wasm) {
@@ -1686,7 +1699,7 @@ impl Shared {
 		// Browser ops, relayed control lines and opens, restarts, a remote
 		// pane's live audio: the new connection hears none of them otherwise.
 		for offer in Offer::of(self.meta.offers.load(Ordering::Relaxed)) {
-			self.send(&offer.request());
+			self.send_offer(offer);
 		}
 		let (trees, git, screens, procs, profiles, omps, notebooks, sqlites) = {
 			let mut subsystems = self.subsystems();
@@ -1731,7 +1744,15 @@ impl Shared {
 	/// reconnected link reaches ([`Shared::reconnected`]).
 	pub(super) fn offer(&self, offer: Offer) {
 		self.meta.offers.fetch_or(offer as u8, Ordering::Relaxed);
-		self.send(&offer.request());
+		self.send_offer(offer);
+	}
+
+	/// A reconnect can reach a different version. Remember the interest
+	/// even on an older host, but ask only a daemon that can answer.
+	fn send_offer(&self, offer: Offer) {
+		if offer != Offer::Sessions || self.level() >= wire::WINDOW_SESSIONS_LEVEL {
+			self.send(&offer.request());
+		}
 	}
 
 	/// Tells the daemon this window is focused and resends its sizes, which

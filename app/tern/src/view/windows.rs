@@ -70,9 +70,14 @@ use stencil_platform::Host;
 use stencil_window::Accelerator;
 
 use super::Tern;
+#[cfg(desktop)]
+use crate::{
+	daemon::client::Client,
+	session::hosts::{HostId, tagged},
+};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::{
-	daemon::client::{Attach, Client, ConnectError, Welcome},
+	daemon::client::{Attach, ConnectError, Welcome},
 	session::attach::{Dial, DialMode},
 };
 use crate::{session::Handoff, settings::QuickStyle};
@@ -105,6 +110,10 @@ struct Registry {
 	badged:     usize,
 	/// The persistent session key of each live slot.
 	open_keys:  BTreeMap<u64, String>,
+	/// Each ordinary window's connected remotes, even the ones behind
+	/// another host's tabs. Their keys need not equal the local window key.
+	#[cfg(desktop)]
+	remotes:    BTreeMap<u64, Vec<HostWindow>>,
 	/// The last slot given.
 	next:       u64,
 	/// A quit whose windows are still being asked ([`quit`]).
@@ -145,6 +154,19 @@ struct Registry {
 	/// takes over ([`leave_pending`]).
 	#[cfg(desktop)]
 	pending:    Pending,
+}
+
+/// A single remote window shown here. A pick belongs to this exact link:
+/// replacing or losing the link also cancels the pick.
+#[cfg(desktop)]
+struct HostWindow {
+	host:        HostId,
+	key:         String,
+	address:     String,
+	client:      Client,
+	incarnation: u64,
+	/// Native session id and the daemon run the pick was made against.
+	pick:        Option<(u64, Option<u64>)>,
 }
 
 /// What the window carrying the updater and the tool managers still did
@@ -430,6 +452,8 @@ impl Registry {
 		self.open.retain(|(open, _)| *open != slot);
 		self.titles.remove(&slot);
 		self.opened_for.remove(&slot);
+		#[cfg(desktop)]
+		self.remotes.remove(&slot);
 		if let Some(key) = self.open_keys.remove(&slot)
 			&& !self.open_keys.values().any(|open| *open == key)
 		{
@@ -492,6 +516,36 @@ impl Registry {
 			.or_else(|| self.holder())
 	}
 
+	/// Find the same daemon and remote key in a sibling. Host slots and
+	/// names are window-local; addresses also let us match before the
+	/// daemon has sent both connections its run number.
+	#[cfg(desktop)]
+	fn sibling(&self, app: &Tern, host: HostId, key: &str) -> Option<(u64, usize, Option<u64>)> {
+		let source = app.session.host(host)?;
+		let client = source.window_client()?;
+		if key == crate::daemon::QUICK_WINDOW || source.window_key(app.session.window_key()) == key {
+			return None;
+		}
+		let here = slot_of(app);
+		let run = client.run();
+		self.remotes.iter().find_map(|(&slot, windows)| {
+			if Some(slot) == here {
+				return None;
+			}
+			windows.iter().enumerate().find_map(|(at, window)| {
+				if window.key != key {
+					return None;
+				}
+				let other = window.client.run();
+				let same = match (run, other) {
+					(Some(a), Some(b)) => a == b,
+					_ => source.address() == window.address,
+				};
+				same.then_some((slot, at, run.or(other)))
+			})
+		})
+	}
+
 	/// The wake of open window `slot`.
 	fn wake_of(&self, slot: u64) -> Option<stencil_thread::Wake> {
 		self
@@ -530,6 +584,8 @@ pub fn attach(app: &mut Tern, wake: stencil_thread::Wake) {
 		id
 	});
 	app.windows.slot = Some(Slot(id));
+	#[cfg(desktop)]
+	sync_host_sessions(app);
 }
 
 /// The slot of window `app`, once it can be woken.
@@ -899,6 +955,99 @@ pub fn hand_over(handoff: Handoff) -> Option<Handoff> {
 		wake.wake();
 	}
 	None
+}
+
+/// Whether another ordinary window here can show this remote key without
+/// switching the caller away from its own sessions.
+#[cfg(desktop)]
+pub fn shows_host_window(app: &Tern, host: HostId, key: &str) -> bool {
+	REGISTRY.with_borrow(|r| r.sibling(app, host, key).is_some())
+}
+
+/// Prefer a window already attached to the selected session's key. Only
+/// when none is showing it does the caller change its own attachment.
+#[cfg(desktop)]
+pub fn show_host_session(app: &mut Tern, host: HostId, key: &str, space: u64) {
+	let Some((slot, at, run)) = REGISTRY.with_borrow(|r| r.sibling(app, host, key)) else {
+		app.session.show_host_session(host, key.to_owned(), space);
+		return;
+	};
+	if !app.session.begin_host_session(host, key, space) {
+		return;
+	}
+	let wake = REGISTRY.with_borrow_mut(|r| {
+		let window = &mut r.remotes.get_mut(&slot)?[at];
+		window.pick = Some((space, run));
+		r.wake_of(slot)
+	});
+	if let Some(wake) = wake {
+		wake.wake();
+	}
+}
+
+/// Publish the keys this window actually shows and accept a sibling's
+/// request only while the same connection still has that exact session.
+/// Returns whether to bring the window forward.
+#[cfg(desktop)]
+pub(super) fn sync_host_sessions(app: &mut Tern) -> bool {
+	let Some(slot) = slot_of(app) else {
+		return false;
+	};
+	let picked = REGISTRY.with_borrow_mut(|r| {
+		let session = &app.session;
+		if app.is_quick() || session.hosts().len() == 1 {
+			r.remotes.remove(&slot);
+			return None;
+		}
+		let windows = r.remotes.entry(slot).or_default();
+		let mut picked = None;
+		// Keep the registry in host order: on an ordinary sync the first
+		// comparison always matches and no strings or clients are copied.
+		let mut seen = 0;
+		for host in session.hosts() {
+			let Some(client) = host.window_client() else {
+				continue;
+			};
+			let key = host.window_key(session.window_key());
+			if key == crate::daemon::QUICK_WINDOW {
+				continue;
+			}
+			let kept = windows[seen..].iter().position(|w| {
+				w.host == host.id
+					&& w.incarnation == host.link.incarnation
+					&& w.key == key
+					&& w.address == host.address()
+					&& w.client.same(client)
+			});
+			if let Some(offset) = kept {
+				if offset != 0 {
+					windows.swap(seen, seen + offset);
+				}
+				if let Some((space, run)) = windows[seen].pick.take()
+					&& !matches!((run, client.run()), (Some(a), Some(b)) if a != b)
+				{
+					picked = Some((host.id, key.to_owned(), space));
+				}
+			} else {
+				windows.insert(seen, HostWindow {
+					host:        host.id,
+					key:         key.to_owned(),
+					address:     host.address().to_owned(),
+					client:      client.clone(),
+					incarnation: host.link.incarnation,
+					pick:        None,
+				});
+			}
+			seen += 1;
+		}
+		windows.truncate(seen);
+		picked
+	});
+	let Some((host, key, space)) = picked else {
+		return false;
+	};
+	app.session.show_host_session(host, key, space);
+	app.session.space == tagged(host, space)
 }
 
 /// What to call the window of window key `key`: `Window 1` for the first
@@ -1333,6 +1482,10 @@ pub fn sync(app: &mut Tern, host: &mut Host) {
 			});
 		}
 		open_windows(app, host);
+		if sync_host_sessions(app) {
+			host.window().show(true);
+			app.render();
+		}
 		// Panes another window handed over open here, in front.
 		let id = slot_of(app);
 		let (handed, opened) = REGISTRY.with_borrow_mut(|r| {
@@ -1684,6 +1837,144 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 mod tests {
 	use super::*;
 	use crate::session::{Alert, Session};
+
+	#[cfg(desktop)]
+	fn remote(app: &mut Tern, address: &str, key: &str) -> (HostId, Client) {
+		use crate::daemon::{client, identity::Identity, wire::VERSION};
+
+		let (client, _) = client::recording(VERSION, None);
+		let welcome = Welcome {
+			ids:      1 << 20,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  VERSION,
+			plugins:  None,
+			window:   Some(key.to_owned()),
+		};
+		let host = app
+			.session
+			.attach_client(address, client.clone(), welcome)
+			.unwrap();
+		app.session.rename_host(host, "Work");
+		(host, client)
+	}
+
+	#[cfg(desktop)]
+	fn window(key: &str) -> Tern {
+		let mut session =
+			Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+		session.set_window_key(key.to_owned());
+		Tern::new(session)
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn a_remote_session_pick_reaches_the_right_window_after_the_last_block_closes() {
+		use std::sync::{
+			Arc,
+			atomic::{AtomicBool, Ordering},
+		};
+
+		use crate::{
+			daemon::wire::{Reply, WindowSession},
+			session::hosts::{LOCAL, native},
+		};
+
+		let mut from = window("2");
+		let (source, client) = remote(&mut from, "me@desk", "4");
+		attach(&mut from, stencil_thread::Wake::Noop);
+		from.session.settings.close_empty_sessions = true;
+		from.session.close_focused();
+		from.session.close_empty_spaces();
+		assert_eq!(from.session.current_host(), LOCAL);
+
+		let mut to = window("9");
+		let local = to.session.space;
+		remote(&mut to, "me@other", "");
+		let woken = Arc::new(AtomicBool::new(false));
+		let flag = Arc::clone(&woken);
+		attach(&mut to, stencil_thread::Wake::new(move || flag.store(true, Ordering::Relaxed)));
+		assert!(!shows_host_window(&from, source, ""), "same name and host slot, different host");
+		let (target, _) = remote(&mut to, "me@desk", "");
+		let wanted = to.session.new_space_on(target, Some(String::from("work")));
+		to.session.switch_space(local);
+		sync_host_sessions(&mut to);
+		assert!(shows_host_window(&from, source, ""));
+		assert!(!shows_host_window(&from, source, "9"), "not the local window key");
+		client.hear(Reply::WindowSessions(vec![WindowSession {
+			window: String::new(),
+			id:     native(wanted),
+			name:   String::from("work"),
+		}]));
+		show_host_session(&mut from, source, "", native(wanted));
+		assert!(woken.load(Ordering::Relaxed));
+		assert_eq!(to.session.space, local, "only the destination can change its focus");
+		assert!(sync_host_sessions(&mut to));
+		assert_eq!(to.session.space, wanted, "translated to the destination's host slot");
+		assert!(!sync_host_sessions(&mut to), "one raise per selection");
+		assert_eq!(from.session.current_host(), LOCAL);
+		assert_eq!(from.session.host_window(source), "4");
+		assert!(from.session.host_spaces(source).is_empty());
+
+		to.session.switch_space(local);
+		show_host_session(&mut from, source, "", native(wanted));
+		to.session.close_space(wanted);
+		assert!(!sync_host_sessions(&mut to), "the session vanished before delivery");
+		assert_eq!(to.session.space, local);
+		drop(to);
+		assert!(!shows_host_window(&from, source, ""));
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn remote_window_routes_follow_the_live_connection_not_the_name_or_slot() {
+		use crate::{
+			daemon::wire::{Reply, WindowSession},
+			session::hosts::{HostState, LOCAL, native},
+		};
+
+		let mut from = window("");
+		let (source, client) = remote(&mut from, "me@desk", "");
+		let mut to = window("2");
+		let local = to.session.space;
+		let (target, link) = remote(&mut to, "me@desk", "3");
+		let id = native(to.session.space);
+		to.session.switch_space(local);
+		attach(&mut to, stencil_thread::Wake::Noop);
+		let epoch = |epoch| Reply::Panes { epoch, panes: Vec::new() };
+		client.hear(epoch(8));
+		link.hear(epoch(9));
+		assert!(!shows_host_window(&from, source, "3"), "different daemon runs");
+		link.hear(epoch(8));
+		assert!(shows_host_window(&from, source, "3"));
+		assert!(!shows_host_window(&from, LOCAL, "3"));
+		client.hear(Reply::WindowSessions(vec![WindowSession {
+			window: "3".into(),
+			id,
+			name: "work".into(),
+		}]));
+		show_host_session(&mut from, source, "3", id);
+		to.session.set_host_state(target, HostState::Stalled);
+		assert!(!sync_host_sessions(&mut to));
+		assert!(!shows_host_window(&from, source, "3"));
+		to.session.set_host_state(target, HostState::Connected);
+		assert!(!sync_host_sessions(&mut to), "the stale request cannot return");
+		assert_eq!(to.session.space, local);
+		assert!(shows_host_window(&from, source, "3"));
+
+		show_host_session(&mut from, source, "3", id);
+		to.session.detach_host(target);
+		remote(&mut to, "me@desk", "5");
+		to.session.switch_space(local);
+		assert!(!sync_host_sessions(&mut to));
+		assert!(!shows_host_window(&from, source, "3"));
+		assert!(shows_host_window(&from, source, "5"));
+		crate::view::quick::mount(&mut to);
+		sync_host_sessions(&mut to);
+		assert!(!shows_host_window(&from, source, "5"), "no routing into the quick terminal");
+	}
 
 	#[test]
 	fn dock_badge_follows_unread_agent_panes_not_notifications() {

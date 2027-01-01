@@ -2001,6 +2001,21 @@ impl Client {
 		self.shared.offer(Offer::Viewers);
 	}
 
+	/// Follow just session names and ids, independently of the window
+	/// picker's short-lived subscription to pane activity.
+	#[cfg(desktop)]
+	pub(crate) fn follow_window_sessions(&self) {
+		if !self.shared.every {
+			self.shared.offer(Offer::Sessions);
+		}
+	}
+
+	/// Sessions by window, once the current daemon has listed them.
+	#[cfg(desktop)]
+	pub(crate) fn window_sessions(&self) -> Option<Arc<[wire::WindowSession]>> {
+		self.shared.session.lock().directory.clone()
+	}
+
 	/// Who else views the window's sessions, as the daemon last said
 	/// ([`Client::follow_viewers`]); nobody from a daemon older than
 	/// [`wire::VIEWERS_LEVEL`].

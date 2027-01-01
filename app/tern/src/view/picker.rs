@@ -36,9 +36,8 @@
 //!   windows, then a new window; ↵ moves the focused pane (or the active tab,
 //!   whole) there, its programs running on ([`super::windows::move_to`]).
 //! - **Switch host window…**: the windows of the current remote host, as its
-//!   daemon lists them live (the ones open, then those whose sessions run with
-//!   no window open), each with its panes; ↵ shows that window here in place of
-//!   the one shown
+//!   daemon lists them live, each with its sessions, panes and where it is
+//!   open; ↵ shows that window here in place of the one shown
 //!   ([`Session::show_host_window`](crate::session::Session::show_host_window)).
 //!   Connecting with Add remote host offers it unasked ([`offer_host_windows`])
 //!   when the host kept nothing for this window, so a new session opened there,
@@ -442,6 +441,13 @@ pub(in crate::view) fn install(app: &mut Tern) {
 	let root = app.picker.root;
 	reactive::install::<Picker>(&mut app.ui, root, ());
 	app.subscribe(root, &[Capability::Picker, Capability::Browse], poll);
+	// Renaming a session need not change any pane or its attention.
+	#[cfg(desktop)]
+	app.subscribe_tracked(root, &[Capability::WindowSessions], |app| {
+		if app.picker.windows.is_some() {
+			render(app);
+		}
+	});
 }
 
 #[derive(Clone, Copy)]
@@ -2353,21 +2359,25 @@ fn window_rows(app: &Tern, query: &str) -> Vec<Row> {
 }
 
 /// The rows of Switch host window…: host `host`'s windows as its daemon
-/// last listed them, the first window first (the ones a window shows, then
-/// those whose sessions run with no window open), each with its panes; the
-/// one this window shows is checked. Nothing until the first list arrives.
+/// last listed them, the first window first. The session names come from
+/// the host independently of the panes. Nothing until the first summary.
 #[cfg(native)]
 fn host_window_rows(app: &Tern, host: HostId, query: &str) -> Vec<Row> {
 	let Some(summary) = app.picker.windows.as_ref().and_then(|w| w.summary.as_ref()) else {
 		return Vec::new();
 	};
 	let shown = app.session.host_window(host);
+	// The connection still holds its key after the last session closes.
+	// Offering that empty key first would create a session on Enter.
+	let showing = app.session.has_host_spaces(host);
+	#[cfg(desktop)]
+	let sessions = app.session.host_window_sessions(host);
 	let mut keys: Vec<(&str, bool)> = summary
 		.attached
 		.iter()
 		.map(|key| (key.as_str(), true))
 		.chain(summary.kept.iter().map(|key| (key.as_str(), false)))
-		.filter(|(key, _)| *key != crate::daemon::QUICK_WINDOW)
+		.filter(|(key, _)| *key != crate::daemon::QUICK_WINDOW && (showing || *key != shown))
 		.collect();
 	// Keys count from 2 after the empty one: shorter is lower.
 	keys.sort_by_key(|&(key, _)| (key.len(), key));
@@ -2375,35 +2385,64 @@ fn host_window_rows(app: &Tern, host: HostId, query: &str) -> Vec<Row> {
 	keys
 		.into_iter()
 		.filter_map(|(key, open)| {
-			let panes: Vec<&str> = summary
-				.panes
-				.iter()
-				.filter(|p| p.window == key)
-				.map(|p| p.label.as_str())
-				.collect();
-			let mut sub = vec![tr!("stage.picker.pane_count", count = panes.len())];
-			let mut named: Vec<&str> = Vec::new();
-			for label in panes.into_iter().filter(|l| !l.is_empty()) {
-				if !named.contains(&label) && named.len() < 3 {
+			let name = windows::name(key);
+			#[cfg(desktop)]
+			let name = {
+				let mut name = name;
+				let mut sep = " · ";
+				for session in sessions
+					.as_deref()
+					.unwrap_or_default()
+					.iter()
+					.filter(|s| s.window == key)
+				{
+					name.push_str(sep);
+					name.push_str(&session.name);
+					sep = ", ";
+				}
+				name
+			};
+			let status = match open {
+				false => tr!("stage.picker.no_window_open"),
+				#[cfg(desktop)]
+				true if key != shown && sessions.is_some() => {
+					if windows::shows_host_window(app, host, key) {
+						tr!("stage.picker.window_open_here")
+					} else {
+						tr!("stage.picker.window_open_elsewhere")
+					}
+				},
+				true => tr!("stage.picker.window_open"),
+			};
+			let mut count = 0usize;
+			let mut named = Vec::new();
+			for pane in summary.panes.iter().filter(|p| p.window == key) {
+				count += 1;
+				let label = pane.label.as_str();
+				if named.len() < 3 && !label.is_empty() && !named.contains(&label) {
 					named.push(label);
 				}
 			}
-			if !named.is_empty() {
-				sub.push(named.join(", "));
+			let mut sub = tr!("stage.picker.pane_count", count = count);
+			// Keep the location in view even when a pane's title runs long.
+			#[cfg(desktop)]
+			let location_first = sessions.is_some();
+			#[cfg(not(desktop))]
+			let location_first = false;
+			if location_first {
+				sub.push_str(" · ");
+				sub.push_str(&status);
 			}
-			sub.push(if open {
-				tr!("stage.picker.window_open").into_owned()
-			} else {
-				tr!("stage.picker.no_window_open").into_owned()
-			});
+			for (i, label) in named.iter().enumerate() {
+				sub.push_str(if i == 0 { " · " } else { ", " });
+				sub.push_str(label);
+			}
+			if !location_first {
+				sub.push_str(" · ");
+				sub.push_str(&status);
+			}
 			let pick = Pick::HostWindow(key.to_owned());
-			let mut row = window_row(
-				pick,
-				tr!("stage.picker.windows"),
-				windows::name(key),
-				sub.join(" · "),
-				query,
-			)?;
+			let mut row = window_row(pick, tr!("stage.picker.windows"), name, sub, query)?;
 			row.check = key == shown;
 			Some(row)
 		})
@@ -3104,41 +3143,124 @@ mod tests {
 		}
 	}
 
-	/// Switch host window… on a phone attached to a host's window 2 lists
-	/// every window of the host as its daemon says them, the ones open and
-	/// the one with no window open, each with its panes, and checks the one
-	/// shown; it follows the host's later lists.
+	/// A fresh session in the host's second window.
+	#[cfg(native)]
+	fn attach_window(
+		app: &mut super::Tern,
+		address: &str,
+		version: u32,
+	) -> (super::HostId, crate::daemon::client::Client) {
+		use crate::daemon::{
+			client::{self, Welcome},
+			identity::Identity,
+		};
+
+		let (client, _) = client::recording(version, None);
+		let welcome = Welcome {
+			ids: 1 << 20,
+			layout: None,
+			identity: Identity::local(),
+			conn: 1,
+			build: None,
+			version,
+			plugins: None,
+			window: Some(String::from("2")),
+		};
+		let host = app
+			.session
+			.attach_client(address, client.clone(), welcome)
+			.expect("a host");
+		(host, client)
+	}
+
+	/// The last block closing takes the session out of this window, not the
+	/// host out of reach. Even without session names, both ways into its
+	/// window list work without starting a replacement session.
+	#[cfg(desktop)]
+	#[test]
+	fn switch_host_window_after_closing_the_hosts_last_block() {
+		use crate::{
+			daemon::wire::{self, Reply, Summary},
+			session::{Session, hosts::LOCAL},
+			settings::Settings,
+			view::{Tern, commands::Command, hosts, palette},
+		};
+
+		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+		app.ui.set_viewport(900.0, 600.0, 1.0);
+		let switch = Command::SwitchHostWindow;
+		assert!(!switch.available(&app));
+		let (host, client) = attach_window(&mut app, "wsl", wire::WINDOW_SESSIONS_LEVEL - 1);
+		let pane = app.session.focus_id().expect("the only block");
+		app.session.close_pane(pane);
+		app.render();
+		assert_eq!(app.session.current_host(), LOCAL);
+		assert!(app.session.host_spaces(host).is_empty());
+		assert!(switch.available(&app));
+		switch.run(&mut app);
+		client.hear(Reply::Attention(Summary {
+			attached: vec![String::from("2")],
+			kept: vec![String::from("3")],
+			..Summary::default()
+		}));
+		super::poll(&mut app);
+		assert!(matches!(
+			app.picker.content.borrow().rows.as_slice(),
+			[row] if matches!(&row.pick, Pick::HostWindow(key) if key == "3")
+		));
+		super::cancel(&mut app);
+
+		let (other, _) = attach_window(&mut app, "other", wire::VERSION);
+		switch.run(&mut app);
+		assert!(matches!(app.picker.mode, Some(super::Mode::HostWindows(id)) if id == other));
+		super::cancel(&mut app);
+		app.session.switch_host(LOCAL);
+		switch.run(&mut app);
+		assert!(palette::is_open(&app));
+		assert_eq!(palette::scope(&app), palette::Scope::Hosts);
+		palette::set_query(&mut app, "wsl");
+		app.ui.handle_input(stencil_ui::InputEvent::KeyDown {
+			key:      stencil_ui::Key::Enter,
+			mods:     Default::default(),
+			repeat:   false,
+			physical: Default::default(),
+		});
+		app.drain_deferred();
+		assert!(matches!(app.picker.mode, Some(super::Mode::HostWindows(id)) if id == host));
+		super::cancel(&mut app);
+
+		hosts::open_popover(&mut app, host, 0.0, 0.0);
+		let action = app
+			.ui
+			.query_all(".tn-hp button")
+			.expect("buttons")
+			.into_iter()
+			.find(|&row| app.ui.text_content(row).trim() == &*switch.label())
+			.expect("switch this host's window");
+		assert!(app.ui.click(action));
+		app.drain_deferred();
+		assert!(!hosts::popover_open(&app));
+		assert!(matches!(app.picker.mode, Some(super::Mode::HostWindows(id)) if id == host));
+		assert!(app.session.host_spaces(host).is_empty());
+		assert_eq!(app.session.current_host(), LOCAL);
+	}
+
+	/// Switch host window… lists every window of the host, the ones open
+	/// and the one with no window open, each with its panes, and checks
+	/// the one shown; it follows the host's later lists.
 	#[test]
 	#[cfg(native)]
 	fn switch_host_window_lists_every_window_of_the_host() {
 		use crate::{
 			attention::AttentionState,
-			daemon::{
-				client::{self, Welcome},
-				identity::Identity,
-				wire::{self, PaneSummary, Reply, Summary},
-			},
+			daemon::wire::{self, PaneSummary, Reply, Summary},
 			session::Session,
 			settings::Settings,
 			view::Tern,
 		};
 
 		let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
-		let (client, _sent) = client::recording(wire::VERSION, None);
-		let welcome = Welcome {
-			ids:      1 << 20,
-			layout:   None,
-			identity: Identity::local(),
-			conn:     1,
-			build:    None,
-			version:  wire::VERSION,
-			plugins:  None,
-			window:   Some(String::from("2")),
-		};
-		let host = app
-			.session
-			.attach_client("box", client.clone(), welcome)
-			.expect("a host");
+		let (host, client) = attach_window(&mut app, "box", wire::VERSION);
 		super::open_host_windows(&mut app, host);
 		assert!(super::is_open(&app));
 		assert!(app.picker.content.borrow().rows.is_empty(), "looking until the host answers");
@@ -3193,6 +3315,52 @@ mod tests {
 				.iter()
 				.all(|r| r.pick != Pick::HostWindow(String::from(crate::daemon::QUICK_WINDOW)))
 		);
+		#[cfg(desktop)]
+		{
+			let session = |key: &str, id, name: &str| wire::WindowSession {
+				window: key.to_owned(),
+				id,
+				name: name.to_owned(),
+			};
+			let update = |name| {
+				client.hear(Reply::WindowSessions(vec![
+					session("", 1, "Release"),
+					session("2", 2, "Build"),
+					session("2", 3, "Logs"),
+					session("3", 4, name),
+				]));
+			};
+			update("Review");
+			app.deliver_services();
+			assert_eq!(listed(&app), [
+				(
+					String::from("Window 1 · Release"),
+					String::from("1 pane · open elsewhere · zsh"),
+					false
+				),
+				(
+					String::from("Window 2 · Build, Logs"),
+					String::from("2 panes · open · nvim, omp"),
+					true
+				),
+				(
+					String::from("Window 3 · Review"),
+					String::from("1 pane · no window open · cargo"),
+					false
+				),
+			]);
+			// The session changed without any change to the panes' titles.
+			let input = app.picker.input();
+			app.ui.set_input_value(input, "Deploy");
+			update("Deploy");
+			app.deliver_services();
+			assert_eq!(listed(&app), [(
+				String::from("Window 3 · Deploy"),
+				String::from("1 pane · no window open · cargo"),
+				false,
+			)]);
+			app.ui.set_input_value(input, "");
+		}
 		// A window the host closes for good leaves the list.
 		client.hear(Reply::Attention(summary(&[])));
 		super::poll(&mut app);
@@ -3209,11 +3377,7 @@ mod tests {
 	fn connecting_offers_the_host_s_running_windows_instead_of_the_new_session() {
 		use crate::{
 			attention::AttentionState,
-			daemon::{
-				client::{self, Welcome},
-				identity::Identity,
-				wire::{self, PaneSummary, Reply, Summary},
-			},
+			daemon::wire::{self, PaneSummary, Reply, Summary},
 			session::Session,
 			settings::Settings,
 			view::Tern,
@@ -3233,21 +3397,7 @@ mod tests {
 		};
 		let connect = |kept: Option<&str>| {
 			let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
-			let (client, _sent) = client::recording(wire::VERSION, None);
-			let welcome = Welcome {
-				ids:      1 << 20,
-				layout:   None,
-				identity: Identity::local(),
-				conn:     1,
-				build:    None,
-				version:  wire::VERSION,
-				plugins:  None,
-				window:   Some(String::from("2")),
-			};
-			let host = app
-				.session
-				.attach_client("box", client.clone(), welcome)
-				.expect("a host");
+			let (host, client) = attach_window(&mut app, "box", wire::VERSION);
 			assert!(app.session.host(host).is_some_and(|h| h.new_session));
 			super::offer_host_windows(&mut app, host);
 			let mut panes = vec![pane(1, "2")];

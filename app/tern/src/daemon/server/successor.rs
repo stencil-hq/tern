@@ -192,6 +192,7 @@ impl Daemon {
 		self.closed.clear();
 		self.saves.awaiting.clear();
 		self.windows.layouts.clear();
+		self.windows.listing = super::SessionListing::default();
 		// Collect before suspending threads that may hold allocator locks.
 		// SAFETY: mi_collect has no preconditions. It collects this thread's
 		// heap and the allocator's arenas.

@@ -126,6 +126,9 @@ pub(super) struct KeyState {
 	/// Who else views its key, as it last heard ([`Reply::Viewers`]);
 	/// `None` while it does not follow that ([`Request::FollowViewers`]).
 	pub(super) viewers: Option<wire::Viewers>,
+	/// It follows the sessions of all window keys without their layouts
+	/// ([`Request::FollowWindowSessions`]).
+	pub(super) listing: bool,
 }
 
 impl KeyState {

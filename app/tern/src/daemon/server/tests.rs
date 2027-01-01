@@ -2692,6 +2692,127 @@ fn another_machines_window_takes_the_sessions_no_window_shows() {
 	assert!(!daemon.windows.layouts.contains_key("4"));
 }
 
+fn session_listing(rows: &[(&str, u64, &str)]) -> Reply {
+	Reply::WindowSessions(
+		rows
+			.iter()
+			.map(|&(window, id, name)| wire::WindowSession {
+				window: window.to_owned(),
+				id,
+				name: name.to_owned(),
+			})
+			.collect(),
+	)
+}
+
+/// A remote window watching from its own key, with no mirror of the
+/// structures under test.
+fn follow_window_sessions(daemon: &mut Daemon, id: u64) -> Frames {
+	let rx = join(daemon, id);
+	daemon.note(Note::Request(id, remote_hello(wire::WINDOW_SESSIONS_LEVEL, "3")));
+	heard(&rx);
+	daemon.note(Note::Request(id, Request::FollowWindowSessions));
+	rx
+}
+
+#[test]
+fn only_a_current_single_key_window_can_follow_the_session_list() {
+	let (_wake, mut daemon) = profile_daemon();
+	let level = wire::WINDOW_SESSIONS_LEVEL;
+	let mut others = Vec::new();
+	for (id, version, kind, window, every) in [
+		(1, level - 1, ClientKind::Window, "", false),
+		(2, level, ClientKind::Cli, "", false),
+		(3, level, ClientKind::Window, "", true),
+		(4, level, ClientKind::Window, "job-5", false),
+	] {
+		let rx = join(&mut daemon, id);
+		daemon.note(Note::Request(id, Request::Hello {
+			version,
+			identity: None,
+			kind,
+			window: window.to_owned(),
+			fresh: false,
+			every,
+			native: false,
+		}));
+		heard(&rx);
+		daemon.note(Note::Request(id, Request::FollowWindowSessions));
+		others.push(rx);
+	}
+	others.push(welcomed(&mut daemon, 5));
+	let follower = follow_window_sessions(&mut daemon, 6);
+	assert_eq!(heard(&follower), [session_listing(&[])]);
+	let json = String::from(r#"{"spaces":[{"id":4,"name":"work"}]}"#);
+	daemon.note(Note::Request(5, Request::Layout(json)));
+	assert_eq!(heard(&follower), [session_listing(&[("", 4, "work")])]);
+	for rx in others {
+		assert!(!received(&rx).any(|r| matches!(r, Reply::WindowSessions(_))));
+	}
+}
+
+#[test]
+fn the_session_list_reads_only_user_windows_and_keeps_their_native_ids_and_order() {
+	let (_wake, mut daemon) = profile_daemon();
+	for (key, id) in [("10", 9), ("2", 7), (QUICK_WINDOW, 5), ("job-5", 3)] {
+		let layout = serde_json::json!({
+			"spaces": [{"id": id, "name": "same", "locked": true}],
+			"tabs": [{"future": true}],
+		});
+		daemon.relay_layout(0, key.to_owned(), layout.to_string());
+	}
+	let first = r#"{"spaces":[{"id":8,"name":"same"},{"id":1,"name":"also"}]}"#;
+	daemon.relay_layout(0, String::new(), first.to_owned());
+	let saved = daemon.state().expect("kept sessions");
+	let (_wake, mut restored) = profile_daemon();
+	restored.restore(saved);
+	let follower = follow_window_sessions(&mut restored, 1);
+	assert_eq!(heard(&follower), [session_listing(&[
+		("", 8, "same"),
+		("", 1, "also"),
+		("2", 7, "same"),
+		("10", 9, "same"),
+	])]);
+}
+
+#[test]
+fn a_session_list_replaces_only_changed_names_and_ids_and_survives_reconnection() {
+	let (_wake, mut daemon) = profile_daemon();
+	let first = welcomed(&mut daemon, 1);
+	let one = follow_window_sessions(&mut daemon, 2);
+	assert_eq!(heard(&one), [session_listing(&[])]);
+	let layout = |name: &str, tab| {
+		serde_json::json!({"spaces": [{"id": 6, "name": name}], "tabs": [{"id": tab}]}).to_string()
+	};
+	daemon.note(Note::Request(1, Request::Layout(layout("work", 11))));
+	assert_eq!(heard(&one), [session_listing(&[("", 6, "work")])]);
+	let two = follow_window_sessions(&mut daemon, 3);
+	assert_eq!(heard(&two), [session_listing(&[("", 6, "work")])]);
+	daemon.note(Note::Request(2, Request::FollowWindowSessions));
+	daemon.note(Note::Request(1, Request::Layout(layout("work", 12))));
+	assert!(heard(&one).is_empty() && heard(&two).is_empty(), "only tabs changed");
+	daemon.note(Note::Request(1, Request::SwapLayout {
+		id:   1,
+		base: daemon.revision_of(""),
+		json: layout("renamed", 12),
+	}));
+	assert!(matches!(heard(&first)[..], [Reply::LayoutSwapped { swapped: true, .. }]));
+	for rx in [&one, &two] {
+		assert_eq!(heard(rx), [session_listing(&[("", 6, "renamed")])]);
+	}
+	daemon.note(Note::Request(1, Request::Layout(String::from("{}"))));
+	for rx in [&one, &two] {
+		assert_eq!(heard(rx), [session_listing(&[])]);
+	}
+	daemon.note(Note::Gone(2));
+	daemon.note(Note::Gone(3));
+	daemon.note(Note::Request(1, Request::Layout(layout("back", 13))));
+	let back = follow_window_sessions(&mut daemon, 4);
+	assert_eq!(heard(&back), [session_listing(&[("", 6, "back")])]);
+	daemon.note(Note::Request(1, Request::CloseWindow));
+	assert_eq!(heard(&back), [session_listing(&[])]);
+}
+
 /// A phone follows every window of the host, the ones shown and the
 /// ones whose sessions run with no window open, and shows any of them by
 /// asking for its key, not only the first; a window closed for good
@@ -3037,6 +3158,8 @@ fn a_phone_shows_every_window_and_its_edits_go_back_to_each() {
 	let all: Structure = serde_json::from_str(json).expect("reads");
 	assert_eq!(tabs(&all), [(11, 1), (21, 2)], "both windows, not the quick terminal");
 	assert_eq!(panes, &[7, 8]);
+	let follower = follow_window_sessions(&mut daemon, 5);
+	assert_eq!(heard(&follower), [session_listing(&[("", 1, "s"), ("2", 2, "s")])]);
 	// Window 2's edit reaches the phone put together, and not window 1.
 	daemon.note(Note::Request(2, Request::Layout(structure(2, 22, 8))));
 	let (all, revision) = layout(&phone).expect("the phone hears window 2's edit");
@@ -3046,6 +3169,7 @@ fn a_phone_shows_every_window_and_its_edits_go_back_to_each() {
 	// hears its own part, and the pane follows its tab there.
 	let mut moved = all;
 	moved.tabs[1].space = 1;
+	moved.spaces[0].name = String::from("renamed");
 	let json = serde_json::to_string(&moved).expect("encodes");
 	daemon.note(Note::Request(3, Request::SwapLayout {
 		id:   5,
@@ -3061,6 +3185,7 @@ fn a_phone_shows_every_window_and_its_edits_go_back_to_each() {
 	let (two, _) = layout(&second).expect("window 2 hears its part");
 	assert_eq!((two.spaces.len(), tabs(&two)), (1, Vec::new()));
 	assert_eq!(daemon.panes[&8].window, "");
+	assert_eq!(heard(&follower), [session_listing(&[("", 1, "renamed")])]);
 	assert!(layout(&quick).is_none(), "the quick terminal is no part of it");
 	// Once window 1 edited its own since, an edit over the structures before
 	// goes in no more.

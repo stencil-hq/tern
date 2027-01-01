@@ -162,7 +162,7 @@ pub enum Command {
 	/// Open the palette's host switcher (the Hosts scope).
 	#[key(label = "core.commands.switch_host", icon = Icon::Server)]
 	SwitchHost,
-	/// Pick which of the current remote host's windows this window shows.
+	/// Pick which of a connected remote host's windows this window shows.
 	#[key(label = "core.commands.switch_host_window", icon = Icon::Monitor)]
 	SwitchHostWindow,
 	/// Connect to a remote host (address or a tailnet peer).
@@ -1895,19 +1895,11 @@ impl Command {
 					.is_some_and(|t| app.session.can_hand_off_tab(t.id))
 					&& super::windows::can_move(app)
 			},
-			// A connected remote host shown, one window of it at a time.
-			Self::SwitchHostWindow => {
-				let s = &app.session;
-				cfg!(native)
-					&& s.host(s.current_host()).is_some_and(|h| {
-						!h.is_local()
-							&& h.link.state == crate::session::hosts::HostState::Connected
-							&& !h
-								.link
-								.client()
-								.is_some_and(crate::daemon::client::Client::shows_every)
-					})
-			},
+			Self::SwitchHostWindow => app
+				.session
+				.hosts()
+				.iter()
+				.any(|host| hosts::Pick::Windows.lists(app, host)),
 			Self::ReopenClosedTab => app.session.closed_tabs().next().is_some(),
 			// A tidy title that differs from the one the tab has.
 			Self::TidyTabTitle => app
@@ -2973,7 +2965,7 @@ impl Command {
 			},
 			Self::SwitchHostWindow => {
 				#[cfg(native)]
-				picker::open_host_windows(app, app.session.current_host());
+				hosts::switch_window(app);
 				return;
 			},
 			Self::SwitchHost => {

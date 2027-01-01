@@ -193,6 +193,7 @@ fn every_message_round_trips_through_a_frame() {
 		Request::Focus,
 		Request::CloseWindow,
 		Request::FollowViewers,
+		Request::FollowWindowSessions,
 		Request::Viewed,
 		Request::SessionEnv(BTreeMap::from([
 			(String::from("DISPLAY"), String::from(":0")),
@@ -594,6 +595,11 @@ fn every_message_round_trips_through_a_frame() {
 			keeping: vec![String::new(), String::from("can@laptop")],
 			losing:  vec![String::from("phone")],
 		}),
+		Reply::WindowSessions(Vec::new()),
+		Reply::WindowSessions(vec![
+			WindowSession { window: String::new(), id: u64::MAX, name: String::from("ü") },
+			WindowSession { window: String::from("2"), id: 1, name: String::from("ü") },
+		]),
 		Reply::LiveCall { pane: 4, call: String::from("c"), ask: LiveAsk::Offer },
 		Reply::LiveCall {
 			pane: 4,

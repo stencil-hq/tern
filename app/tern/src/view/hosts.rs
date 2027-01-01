@@ -82,6 +82,8 @@ pub enum Pick {
 	/// Show its sessions, connecting first if needed (Switch host).
 	#[default]
 	Switch,
+	/// Choose one of its windows, even when it has no session here.
+	Windows,
 	/// Open a new session there.
 	NewSession,
 	/// Disconnect from it (remote hosts only).
@@ -96,7 +98,7 @@ impl Pick {
 	/// The palette group its rows list under.
 	pub const fn group(self) -> &'static str {
 		match self {
-			Self::Switch => "Hosts",
+			Self::Switch | Self::Windows => "Hosts",
 			Self::NewSession => "New session on",
 			Self::Disconnect => "Disconnect from",
 			Self::Forget => "Forget",
@@ -105,13 +107,14 @@ impl Pick {
 	}
 
 	/// Whether host `host` is one to pick.
-	#[cfg_attr(
-		not(desktop),
-		expect(clippy::missing_const_for_fn, reason = "the desktop asks for a host's update")
-	)]
 	pub fn lists(self, app: &Tern, host: &Host) -> bool {
 		match self {
 			Self::Switch | Self::NewSession => true,
+			Self::Windows => {
+				cfg!(native)
+					&& (cfg!(desktop) || host.id == app.session.current_host())
+					&& host.window_client().is_some()
+			},
 			Self::Disconnect => !host.is_local(),
 			// Its rows are the saved hosts, none of them in the window.
 			Self::Forget => false,
@@ -713,6 +716,7 @@ enum PopoverAction {
 	Retry(HostId),
 	NewSession(HostId),
 	ShowHost(HostId),
+	SwitchWindow(HostId),
 	SwitchHost,
 	Disconnect(HostId),
 }
@@ -748,6 +752,13 @@ fn wire_popover_actions(ui: &mut Document, card: NodeId) {
 				close_popover(app);
 				app.session.switch_host(id);
 				app.render();
+			},
+			PopoverAction::SwitchWindow(id) => {
+				close_popover(app);
+				#[cfg(native)]
+				super::picker::open_host_windows(app, id);
+				#[cfg(wasm)]
+				let _ = id;
 			},
 			PopoverAction::SwitchHost => {
 				close_popover(app);
@@ -785,7 +796,10 @@ fn render_popover(app: &mut Tern) {
 	let name = host.name.as_str();
 	let state = &host.link.state;
 	let named = app.session.named(host);
-	let current = app.session.current_host() == id;
+	let windows = cfg!(desktop) && host.window_client().is_some();
+	// Showing a host with no session here would start one. The separate
+	// New session action already does that.
+	let show = app.session.current_host() != id && (!windows || app.session.has_host_spaces(id));
 	let label = if named {
 		tr!("stage.hosts.host_named", name = name)
 	} else {
@@ -916,10 +930,16 @@ fn render_popover(app: &mut Tern) {
 						<span class="lbl">{tr!("stage.hosts.new_session_on", name = name)}</span>
 					</button>
 				}
-				if !current {
-					<button class="tn-hp-act" title={tr!("stage.hosts.show", name = name)} on:click={PopoverAction::ShowHost(id)}>
+				if show {
+					<button class="tn-hp-act" on:click={PopoverAction::ShowHost(id)}>
 						<span class="tn-hp-act-ic" aria-hidden="true"><i:layers/></span>
 						<span class="lbl">{tr!("stage.hosts.show", name = name)}</span>
+					</button>
+				}
+				if windows {
+					<button class="tn-hp-act" on:click={PopoverAction::SwitchWindow(id)}>
+						<span class="tn-hp-act-ic" aria-hidden="true"><i:{Icon::Monitor}/></span>
+						<span class="lbl">{Command::SwitchHostWindow.label()}</span>
 					</button>
 				}
 				<button class="tn-hp-act" title={format_title(&switch, &switch_keys)} on:click={PopoverAction::SwitchHost}>
@@ -1027,6 +1047,30 @@ pub fn disconnect(app: &mut Tern, id: HostId) {
 
 // ------------------------------------------------------------ the palette
 
+/// Closing a host's last block can leave a local session in front. Prefer
+/// the current remote, else use the only one or ask which host first.
+#[cfg(native)]
+pub(super) fn switch_window(app: &mut Tern) {
+	let session = &app.session;
+	if let Some(host) = session
+		.host(session.current_host())
+		.filter(|h| Pick::Windows.lists(app, h))
+	{
+		return super::picker::open_host_windows(app, host.id);
+	}
+	let mut hosts = session
+		.hosts()
+		.iter()
+		.filter(|h| Pick::Windows.lists(app, h));
+	if let Some(first) = hosts.next() {
+		if hosts.next().is_some() {
+			open_pick(app, Pick::Windows);
+		} else {
+			super::picker::open_host_windows(app, first.id);
+		}
+	}
+}
+
 /// Opens the palette's Hosts scope to `pick` a host.
 pub fn open_pick(app: &mut Tern, pick: Pick) {
 	palette::open(app);
@@ -1048,7 +1092,7 @@ pub fn pick(app: &mut Tern, id: HostId) {
 			.session
 			.host(id)
 			.is_some_and(|h| matches!(h.link.state, HostState::Failed(_)))
-		&& app.session.host_spaces(id).is_empty()
+		&& !app.session.has_host_spaces(id)
 	{
 		app.session.retry_host(id);
 		app.render();
@@ -1056,6 +1100,11 @@ pub fn pick(app: &mut Tern, id: HostId) {
 	}
 	match app.hosts.pick {
 		Pick::Switch => app.session.switch_host(id),
+		Pick::Windows => {
+			app.hosts.pick = Pick::Switch;
+			#[cfg(native)]
+			return super::picker::open_host_windows(app, id);
+		},
 		Pick::NewSession => {
 			app.session.new_space_on(id, None);
 		},

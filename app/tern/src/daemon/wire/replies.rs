@@ -717,6 +717,10 @@ pub enum Reply {
 	/// [`Request::FollowViewers`] ([`VIEWERS_LEVEL`]): once someone does,
 	/// then at each change.
 	Viewers(Viewers),
+	/// All sessions of the daemon's window keys, by window number then in
+	/// each window's session order. Replaces the whole list, even when
+	/// empty ([`Request::FollowWindowSessions`], [`WINDOW_SESSIONS_LEVEL`]).
+	WindowSessions(Vec<WindowSession>),
 	/// Pane `pane`'s program asks this viewer, which hosts its call `call`,
 	/// to act on the call's media ([`LIVE_AUDIO_LEVEL`]; only to a client
 	/// that said [`Request::LiveAudio`]): answer with

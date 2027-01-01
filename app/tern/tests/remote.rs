@@ -1338,6 +1338,133 @@ fn park_and_unpark_run_on_the_host_move_the_block_in_the_attached_window() {
 	});
 }
 
+/// A desktop follows session names across windows but takes only the
+/// selected window's layout, opening the session picked by its daemon id.
+#[cfg(desktop)]
+#[test]
+fn a_desktop_opens_a_remote_session_in_another_window() {
+	// Switching windows logs in again with the process's own pins and
+	// device key. Keep both private even under concurrent libtest runs.
+	const FIXTURE: &str = "TERN_TEST_REMOTE_SESSION_DIR";
+	let Some(dir) = std::env::var_os(FIXTURE).map(PathBuf::from) else {
+		let (_tmp, dir) = scratch();
+		let status = Command::new(std::env::current_exe().expect("the test binary"))
+			.args(["--exact", "remote::a_desktop_opens_a_remote_session_in_another_window"])
+			.env(FIXTURE, &dir)
+			.env(tern::settings::CONFIG_DIR_ENV, &dir)
+			.env("TERN_DAEMON_SOCKET", dir.join("client.sock"))
+			.env("HOME", &dir)
+			.env("SHELL", ACCOUNT_SHELL)
+			.env_remove("SSH_AUTH_SOCK")
+			.status()
+			.expect("run with a private profile");
+		assert!(status.success() && dir.join("known_hosts").is_file(), "child exited with {status}");
+		return;
+	};
+	let me = key(&dir.join("id_me"));
+	tern::device::import(&stencil_secrets::secrets(), &dir.join("id_me")).expect("device key");
+	authorize(&dir, &[&me]);
+	let (server, _) = serve_home(&dir);
+	let mut app = window(&dir);
+	let local = app.session.space;
+	let host = attach(&mut app, &dir, &server);
+	let first = ("", hosts::native(app.session.space), "Build");
+	app.session
+		.rename_space(app.session.space, first.2.to_owned());
+	assert!(app.session.host_window_sessions(hosts::LOCAL).is_none());
+
+	let spec = app.session.host_spec(host).expect("remote address");
+	let opts = Options { window: String::from("2"), ..Options::default() };
+	let (client, welcome) = connect_with(&spec, &opts).expect("window 2 logs in");
+	let mut other = Session::new(Settings::default(), dir, true);
+	other
+		.attach_client(&spec.to_string(), client, welcome)
+		.expect("window 2 attaches");
+	other.set_wake(stencil_thread::Wake::Noop);
+	let active = other.space;
+	let second = ("2", hosts::native(active), "Monitor");
+	other.rename_space(active, second.2.to_owned());
+
+	let follow = |app: &mut Tern, other: &mut Session, expected: &[(&str, u64, &str)]| {
+		view_until(app, &format!("the host's sessions to be {expected:?}"), |app| {
+			other.poll();
+			other.publish();
+			let sessions = app.session.host_window_sessions(host)?;
+			let matches = sessions
+				.iter()
+				.map(|s| (s.window.as_str(), s.id, s.name.as_str()))
+				.eq(expected.iter().copied());
+			matches.then_some(sessions)
+		})
+	};
+	follow(&mut app, &mut other, &[first, second]);
+	let target = other.new_space(Some(String::from("Draft")));
+	let pane = hosts::native(other.focus_id().expect("the draft's pane"));
+	other.switch_space(active);
+	follow(&mut app, &mut other, &[first, second, ("2", hosts::native(target), "Draft")]);
+	other.rename_space(target, String::from("Release"));
+	let expected = [first, second, ("2", hosts::native(target), "Release")];
+	let sessions = follow(&mut app, &mut other, &expected);
+
+	// Each of these sessions has one tab and one pane. No sibling
+	// session, tab or terminal belongs to the desktop's loaded layout.
+	let loaded = |app: &Tern, spaces: &[u64]| {
+		let s = &app.session;
+		assert!(!s.screen_client(host).expect("attached").shows_every());
+		assert!(
+			s.host_spaces(host)
+				.iter()
+				.map(|sp| hosts::native(sp.id))
+				.eq(spaces.iter().copied())
+		);
+		assert_eq!(s.tabs.iter().filter(|t| host_of(t.id) == host).count(), spaces.len());
+		assert_eq!(s.panes.iter().filter(|p| host_of(p.id) == host).count(), spaces.len());
+		assert!(s.space_of(local).is_some(), "the local session stays put");
+	};
+	loaded(&app, &[first.1]);
+
+	let pick = |app: &mut Tern, entry: &tern::daemon::wire::WindowSession| {
+		app.session
+			.show_host_session(host, entry.window.clone(), entry.id);
+		// The old window and its shell stay live until the new one attaches.
+		view_until(app, "the selected window's shell", |app| {
+			let s = &app.session;
+			(s.current_host() == host
+				&& s.host_window(host) == entry.window
+				&& s.pane(s.focus_id()?)?.term.is_some())
+			.then_some(())
+		});
+		assert_eq!(hosts::native(app.session.space), entry.id);
+		assert_eq!(app.session.current_space().name, entry.name);
+	};
+	pick(&mut app, &sessions[2]);
+	loaded(&app, &[second.1, hosts::native(target)]);
+	assert_eq!(app.session.focus_id().map(hosts::native), Some(pane));
+
+	let sessions = follow(&mut app, &mut other, &expected);
+	pick(&mut app, &sessions[0]);
+	loaded(&app, &[first.1]);
+	other.close_space(target);
+	follow(&mut app, &mut other, &[first, second]);
+
+	// Close the only block here. Even with no sessions left on this key,
+	// the connected host still offers the other window's running session.
+	let monitor = hosts::native(other.focus_id().expect("Monitor's pane"));
+	app.session.settings.close_empty_sessions = true;
+	app.session.close_focused();
+	app.session.close_empty_spaces();
+	app.session.publish();
+	let remaining = follow(&mut app, &mut other, &[second]);
+	assert!(app.session.reaches(host));
+	assert_eq!(app.session.space, local);
+	loaded(&app, &[]);
+
+	pick(&mut app, &remaining[0]);
+	loaded(&app, &[second.1]);
+	assert_eq!(app.session.focus_id().map(hosts::native), Some(monitor));
+	follow(&mut app, &mut other, &[second]);
+}
+
 /// A phone asking for every window, through the network service, is
 /// welcomed with every window's sessions together, and its edit of one
 /// window's session reaches that window's structure alone.

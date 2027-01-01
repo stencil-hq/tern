@@ -103,13 +103,34 @@
 					height: 100%;
 				}
 			}
-			/* hits are tinted, never heavier, so matched text keeps its width */
-			.lbl mark {
-				background: var(--accent-tint-strong);
-				color: var(--accent-ink);
-				font-weight: inherit;
-				border-radius: 3px;
+		}
+		/* A session in another window is a button on the same line as a
+		   group head. The window name takes the count's place. */
+		.tn-vt-session {
+			.n {
+				display: block;
+				max-width: 50%;
+				overflow: hidden;
+				white-space: nowrap;
+				text-overflow: ellipsis;
+				color: var(--t4);
 			}
+			&:hover {
+				background: var(--fill-2);
+			}
+			&:active {
+				background: var(--row-press);
+			}
+		}
+		&.dragging .tn-vt-session {
+			pointer-events: none;
+		}
+		/* hits are tinted, never heavier, so matched text keeps its width */
+		:is(.nav-row, .tn-vt-session) .lbl mark {
+			background: var(--accent-tint-strong);
+			color: var(--accent-ink);
+			font-weight: inherit;
+			border-radius: 3px;
 		}
 		.g-sp-cur::part(head) {
 			color: var(--t2);

@@ -1537,6 +1537,10 @@ impl Session {
 		if level >= crate::daemon::wire::VIEWERS_LEVEL {
 			client.follow_viewers();
 		}
+		#[cfg(desktop)]
+		if host != LOCAL {
+			client.follow_window_sessions();
+		}
 		// Only a view that consumes opens takes them away from the daemon's
 		// structure-edit path; a session alone cannot answer relayed calls.
 		#[cfg(native)]
@@ -1558,6 +1562,21 @@ impl Session {
 		host: HostId,
 		client: Client,
 		welcome: Welcome,
+		rejoin: bool,
+		edits: Option<(Structure, Structure)>,
+	) {
+		let saved = Structure::from_welcome(host, &welcome);
+		self.join_welcome(host, client, welcome, saved, rejoin, edits);
+	}
+
+	/// Joins with the decoded layout, which a remote session pick checks
+	/// before giving up the old connection.
+	pub(super) fn join_welcome(
+		&mut self,
+		host: HostId,
+		client: Client,
+		welcome: Welcome,
+		mut saved: Option<Structure>,
 		rejoin: bool,
 		edits: Option<(Structure, Structure)>,
 	) {
@@ -1652,13 +1671,6 @@ impl Session {
 		} else {
 			tracing::info!(host, "daemon attached");
 		}
-		let mut saved = welcome.layout.as_deref().and_then(|json| {
-			serde_json::from_str::<Structure>(json)
-				.inspect_err(|error| {
-					tracing::warn!(host, error = %error, "cannot restore daemon layout");
-				})
-				.ok()
-		});
 		// The other windows to open again come with the first window's
 		// structure, or alone when it kept none, beside those a restart's
 		// replacement restores ([`Session::restore_windows`]).
@@ -1930,7 +1942,7 @@ impl Session {
 			self.spaces.retain(|s| !local(&s.id));
 			self.fresh = None;
 			launch = std::mem::take(&mut self.launch);
-		} else if !self.host_spaces(host).is_empty() {
+		} else if self.has_host_spaces(host) {
 			return;
 		}
 		let id = self.id_on(host);
@@ -4219,6 +4231,15 @@ impl Session {
 }
 
 impl Structure {
+	/// What the daemon kept for this key, when present and readable.
+	pub(super) fn from_welcome(host: HostId, welcome: &Welcome) -> Option<Self> {
+		serde_json::from_str(welcome.layout.as_deref()?)
+			.inspect_err(|error| {
+				tracing::warn!(host, error = %error, "cannot restore daemon layout");
+			})
+			.ok()
+	}
+
 	/// The native anchor, falling back to screen points for older saves.
 	fn window_anchor(&self) -> Option<WindowAnchor> {
 		self

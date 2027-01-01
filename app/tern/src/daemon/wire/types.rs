@@ -706,6 +706,17 @@ pub struct Viewers {
 	pub losing:  Vec<String>,
 }
 
+/// One session in [`Reply::WindowSessions`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowSession {
+	/// The key of its window (empty: the first window).
+	pub window: String,
+	/// Its id in that window's structure, as the daemon knows it.
+	pub id:     u64,
+	/// Its display name, not necessarily unique.
+	pub name:   String,
+}
+
 /// What a daemon's panes ask of their user and who looks at them
 /// ([`Reply::Attention`]): what a tray icon or a phone's notifications
 /// show without a window.

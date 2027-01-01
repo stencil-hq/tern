@@ -192,6 +192,10 @@ pub enum Request {
 	/// Tell this window who else views its key ([`Reply::Viewers`], from
 	/// [`VIEWERS_LEVEL`] on), so it can say what closing it for good does.
 	FollowViewers,
+	/// Tell this single-key window the sessions of all window keys
+	/// ([`WINDOW_SESSIONS_LEVEL`]): a [`Reply::WindowSessions`] at once,
+	/// then one at each change, without their layouts or pane streams.
+	FollowWindowSessions,
 	/// This window's user asked for it or has had its panes on screen
 	/// ([`VIEWERS_LEVEL`]), so another window of its key closing for good
 	/// ends nothing. Said once on each connection.

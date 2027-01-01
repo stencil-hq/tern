@@ -46,6 +46,9 @@ pub(super) struct Windows {
 	/// one a window key's structure got, or a later one when one went or
 	/// their sessions were reordered.
 	pub(super) every:      u64,
+	/// Just the session ids and names of those keys, for windows that
+	/// follow them without showing every window.
+	pub(super) listing:    SessionListing,
 	/// The session order of every window key's structures together, as a
 	/// window showing every window last published it ([`every::merge`]).
 	pub(super) order:      Vec<u64>,
@@ -53,6 +56,21 @@ pub(super) struct Windows {
 	/// next one opens there ([`Daemon::every_layout`]), after a restart of
 	/// this daemon too ([`wire::State::showing`]).
 	pub(super) showing:    stencil_hash::HashMap<Actor, Showing>,
+}
+
+/// The last list sent to all [`Request::FollowWindowSessions`] followers.
+/// A new follower gets the same frame without reading any structure.
+#[derive(Default)]
+pub(super) struct SessionListing {
+	through: u64,
+	by_key:  BTreeMap<String, Vec<ListedSession>>,
+	frame:   Option<Bytes>,
+}
+
+#[derive(serde::Deserialize, PartialEq, Eq)]
+struct ListedSession {
+	id:   u64,
+	name: String,
 }
 
 impl Windows {
@@ -114,6 +132,57 @@ impl Windows {
 			.collect();
 		self.revision = revision;
 		self.every = revision;
+	}
+
+	/// Brings the list through the latest edit of any window key, reading
+	/// only changed structures and only their session ids and names. A tab
+	/// edit moves the revision on without changing the list or its frame.
+	fn refresh_listing(&mut self) -> bool {
+		#[derive(serde::Deserialize)]
+		struct Layout {
+			spaces: Vec<ListedSession>,
+		}
+
+		let list = &mut self.listing;
+		if list.frame.is_some() && list.through == self.every {
+			return false;
+		}
+		let before = list.by_key.len();
+		list.by_key.retain(|key, _| self.layouts.contains_key(key));
+		let mut changed = list.frame.is_none() || list.by_key.len() != before;
+		for (key, json) in &self.layouts {
+			if !window_key(key)
+				|| self
+					.revisions
+					.get(key)
+					.is_some_and(|&rev| rev <= list.through)
+			{
+				continue;
+			}
+			let spaces = serde_json::from_str::<Layout>(json).map_or_default(|s| s.spaces);
+			if spaces.is_empty() {
+				changed |= list.by_key.remove(key).is_some();
+			} else if list.by_key.get(key) != Some(&spaces) {
+				list.by_key.insert(key.clone(), spaces);
+				changed = true;
+			}
+		}
+		list.through = self.every;
+		if changed {
+			let mut sessions = Vec::new();
+			for (key, spaces) in &list.by_key {
+				sessions.extend(spaces.iter().map(|s| wire::WindowSession {
+					window: key.clone(),
+					id:     s.id,
+					name:   s.name.clone(),
+				}));
+			}
+			// Stable: the map already orders equal-length keys, and each
+			// window's sessions stay in its own order.
+			sessions.sort_by_key(|s| s.window.len());
+			list.frame = framed(&Reply::WindowSessions(sessions));
+		}
+		changed
 	}
 
 	/// Forgets window key `window`'s structure and whose sizes apply there:
@@ -838,6 +907,7 @@ impl Daemon {
 			return;
 		}
 		client.key.closed = true;
+		client.key.listing = false;
 		let every = client.key.every;
 		let window = client.key.window.clone();
 		self.refresh_terminal_themes();
@@ -860,6 +930,32 @@ impl Daemon {
 		self.saves.dirty = true;
 		self.sync_panes();
 		self.forget_window(&window, from);
+	}
+
+	/// A new follower gets the full list, even when empty. Existing ones
+	/// hear only changes, once per edit even when it spanned several keys.
+	pub(super) fn tell_window_sessions(&mut self, joined: Option<u64>) {
+		let mut to = self
+			.clients
+			.iter()
+			.filter(|(_, c)| c.key.listing)
+			.peekable();
+		if to.peek().is_none() {
+			self.windows.listing = SessionListing::default();
+			return;
+		}
+		let changed = self.windows.refresh_listing();
+		if !changed && joined.is_none() {
+			return;
+		}
+		let Some(frame) = &self.windows.listing.frame else {
+			return;
+		};
+		for (&id, client) in to {
+			if changed || joined == Some(id) {
+				let _ = client.conn.tx.send(frame.clone());
+			}
+		}
 	}
 
 	/// Tells each window that follows it ([`Request::FollowViewers`]) who

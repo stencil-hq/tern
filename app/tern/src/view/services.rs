@@ -27,6 +27,7 @@ pub(crate) enum Capability {
 	FileTree,
 	Browse,
 	Picker,
+	WindowSessions,
 	Palette,
 	Widgets,
 	Procs,

@@ -48,6 +48,9 @@ impl TryFrom<&Request> for pb::Request {
 			Request::Focus => Kind::Focus(request::Focus {}),
 			Request::CloseWindow => Kind::CloseWindow(request::CloseWindow {}),
 			Request::FollowViewers => Kind::FollowViewers(request::FollowViewers {}),
+			Request::FollowWindowSessions => {
+				Kind::FollowWindowSessions(request::FollowWindowSessions {})
+			},
 			Request::Viewed => Kind::Viewed(request::Viewed {}),
 			Request::SessionEnv(vars) => Kind::SessionEnv(request::SessionEnv { vars: vars.clone() }),
 			Request::ListDir { id, path, depth, dirs_only } => {
@@ -383,6 +386,7 @@ impl TryFrom<pb::Request> for Request {
 			Kind::Focus(_) => Self::Focus,
 			Kind::CloseWindow(_) => Self::CloseWindow,
 			Kind::FollowViewers(_) => Self::FollowViewers,
+			Kind::FollowWindowSessions(_) => Self::FollowWindowSessions,
 			Kind::Viewed(_) => Self::Viewed,
 			Kind::SessionEnv(m) => Self::SessionEnv(m.vars),
 			Kind::ListDir(m) => Self::ListDir {
@@ -967,6 +971,16 @@ impl From<&Reply> for pb::Reply {
 				keeping: viewers.keeping.clone(),
 				losing:  viewers.losing.clone(),
 			}),
+			Reply::WindowSessions(sessions) => Kind::WindowSessions(reply::WindowSessions {
+				sessions: sessions
+					.iter()
+					.map(|s| reply::window_sessions::Session {
+						window: s.window.clone(),
+						id:     s.id,
+						name:   s.name.clone(),
+					})
+					.collect(),
+			}),
 			Reply::Shutdown { id, outcome } => {
 				Kind::Shutdown(reply::Shutdown { id: *id, outcome: Some(outcome.into()) })
 			},
@@ -1225,6 +1239,12 @@ impl TryFrom<pb::Reply> for Reply {
 			Kind::HostSettings(m) => Self::HostSettings { settings: m.settings, error: m.error },
 			Kind::Attention(m) => Self::Attention(m.try_into()?),
 			Kind::Viewers(m) => Self::Viewers(Viewers { keeping: m.keeping, losing: m.losing }),
+			Kind::WindowSessions(m) => Self::WindowSessions(
+				m.sessions
+					.into_iter()
+					.map(|s| WindowSession { window: s.window, id: s.id, name: s.name })
+					.collect(),
+			),
 			// An outcome this build does not know is a newer daemon's.
 			Kind::Shutdown(m) => {
 				Self::Shutdown { id: m.id, outcome: m.outcome.ok_or(DecodeError::Unknown)?.into() }

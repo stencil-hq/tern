@@ -242,11 +242,13 @@ impl Daemon {
 		Some(all)
 	}
 
-	/// Tells the windows showing every window, but `skip`, the structures as
-	/// they are now ([`Daemon::every_layout`]; an empty one once no window
-	/// key keeps any, so their sessions go there too), to show pane `reveal`
-	/// now, if any ([`Daemon::follow_reveal`]).
-	pub(super) fn tell_every(&self, skip: Option<u64>, reveal: Option<u64>) {
+	/// Tells followers about session changes, then the windows showing
+	/// every window, but `skip`, the structures as they are now
+	/// ([`Daemon::every_layout`]; an empty one once no window key keeps any,
+	/// so their sessions go there too), to show pane `reveal` now, if any
+	/// ([`Daemon::follow_reveal`]).
+	pub(super) fn tell_every(&mut self, skip: Option<u64>, reveal: Option<u64>) {
+		self.tell_window_sessions(None);
 		let mut to = self
 			.clients
 			.iter()
