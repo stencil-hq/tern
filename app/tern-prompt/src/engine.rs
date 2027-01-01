@@ -229,8 +229,29 @@ impl Engine {
 		Self::with_catalog(segments::catalog().to_vec(), wake, SETTLE, THROTTLE)
 	}
 
+	/// Test engine using `path` as the trusted `PATH` for binary lookups.
+	#[cfg(test)]
+	pub(crate) fn with_test_path(wake: Wake, path: impl Into<std::ffi::OsString>) -> Self {
+		Self::with_catalog_and_path(
+			segments::catalog().to_vec(),
+			wake,
+			SETTLE,
+			THROTTLE,
+			Some(path.into()),
+		)
+	}
+
 	/// An engine computing `catalog`.
 	pub(crate) fn with_catalog(
+		catalog: Vec<&'static dyn Segment>,
+		wake: Wake,
+		settle: Duration,
+		throttle: Duration,
+	) -> Self {
+		Self::with_catalog_and_path(catalog, wake, settle, throttle, None)
+	}
+
+	fn with_catalog_and_path(
 		catalog: Vec<&'static dyn Segment>,
 		wake: Wake,
 		settle: Duration,
@@ -239,6 +260,7 @@ impl Engine {
 			expect(unused_variables, reason = "file changes are throttled only where watched")
 		)]
 		throttle: Duration,
+		test_path: Option<std::ffi::OsString>,
 	) -> Self {
 		let watches: Vec<Watch> = catalog.iter().map(|s| s.watch()).collect();
 		let by_name = catalog
@@ -248,12 +270,23 @@ impl Engine {
 			.collect();
 		let (jobs, job_rx) = flume::unbounded();
 		let (timers, timer_rx) = flume::unbounded();
+		let caches = {
+			let caches = Caches::new(&env_keys_of(&watches));
+			#[cfg(test)]
+			let caches = match test_path {
+				Some(path) => caches.with_base_path(path),
+				None => caches,
+			};
+			#[cfg(not(test))]
+			let _ = test_path;
+			caches
+		};
 		#[cfg_attr(
 			not(any(target_os = "macos", target_os = "linux", windows)),
 			expect(unused_variables, reason = "no file watch here")
 		)]
 		let shared = Arc::new_cyclic(|weak: &Weak<Shared>| Shared {
-			caches: Caches::new(&env_keys_of(&watches)),
+			caches,
 			catalog,
 			watches,
 			by_name,

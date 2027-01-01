@@ -499,11 +499,122 @@ pub struct Todo;
 /// The `todo` segment.
 static TODO: Todo = Todo;
 
-/// Prints the `TODO_FILE` of the todo.txt config `$1`, run as `bash -c SCRIPT
-/// TODO_SH CONFIG` (p10k's init sources the config the same way, with `$0` the
-/// todo.sh binary).
-const TODO_FILE_SCRIPT: &str =
-	r#"source "$1" >/dev/null 2>&1 </dev/null; printf "%s" "$TODO_FILE""#;
+/// Extracts `TODO_FILE` from a todo.txt config without invoking a shell.
+///
+/// Handles plain, `export`-prefixed, and `: ${NAME:=value}`/`: ${NAME:-value}`
+/// forms for `TODO_DIR` and `TODO_FILE`, strips surrounding single or double
+/// quotes (ignoring trailing `#` comments), expands `$(dirname "$0")` to
+/// `command_dir`, and expands `${HOME:-...}`, `$HOME`/`${HOME}`, and
+/// `$TODO_DIR`/`${TODO_DIR}`.
+fn todo_file_from_config(
+	text: &str,
+	home: Option<&Path>,
+	command_dir: Option<&Path>,
+) -> Option<String> {
+	let home_str = home.and_then(Path::to_str);
+	let cmd_dir_str = command_dir.and_then(Path::to_str);
+	let mut todo_dir: Option<String> = None;
+	let mut todo_file: Option<String> = None;
+	for raw in text.lines() {
+		let line = raw.trim();
+		if line.is_empty() || line.starts_with('#') {
+			continue;
+		}
+		let (name, rhs, only_if_unset) = if let Some(rest) =
+			line.strip_prefix(':').map(str::trim_start)
+			&& let Some(inner) = rest.strip_prefix("${")
+			&& let Some((body, _)) = inner.rsplit_once('}')
+		{
+			if let Some((n, v)) = body.split_once(":=") {
+				(n.trim(), v, true)
+			} else if let Some((n, v)) = body.split_once(":-") {
+				(n.trim(), v, true)
+			} else {
+				continue;
+			}
+		} else {
+			let line = line.strip_prefix("export").map_or(line, |rest| {
+				if rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+					rest.trim_start()
+				} else {
+					line
+				}
+			});
+			let Some((n, v)) = line.split_once('=') else {
+				continue;
+			};
+			(n.trim(), v, false)
+		};
+		if !matches!(name, "TODO_DIR" | "TODO_FILE") {
+			continue;
+		}
+		if only_if_unset
+			&& match name {
+				"TODO_DIR" => todo_dir.as_deref().is_some_and(|v| !v.is_empty()),
+				_ => todo_file.as_deref().is_some_and(|v| !v.is_empty()),
+			} {
+			continue;
+		}
+		let value = rhs.trim();
+		let (parsed, expand) = if let Some(rest) = value.strip_prefix('\'') {
+			let inner = rest.split_once('\'').map_or(rest, |(v, _)| v);
+			(inner, false)
+		} else if let Some(rest) = value.strip_prefix('"') {
+			let inner = rest.split_once('"').map_or(rest, |(v, _)| v);
+			(inner, true)
+		} else {
+			let unquoted = value.split_once('#').map_or(value, |(v, _)| v).trim_end();
+			(unquoted, true)
+		};
+		let mut out = parsed.to_owned();
+		if expand {
+			if let Some(d) = cmd_dir_str {
+				out = out
+					.replace("$(dirname \"$0\")", d)
+					.replace("$(dirname '$0')", d)
+					.replace("$(dirname $0)", d);
+			}
+			out = expand_default_var(&out, "HOME", home_str);
+			if let Some(h) = home_str {
+				out = out.replace("${HOME}", h).replace("$HOME", h);
+			}
+			out = expand_default_var(&out, "TODO_DIR", todo_dir.as_deref());
+			if let Some(d) = todo_dir.as_deref() {
+				out = out.replace("${TODO_DIR}", d).replace("$TODO_DIR", d);
+			}
+		}
+		if name == "TODO_DIR" {
+			todo_dir = Some(out);
+		} else {
+			todo_file = Some(out);
+		}
+	}
+	todo_file.filter(|f| !f.is_empty())
+}
+
+/// Expands `${NAME:-default}` occurrences using `value` when non-empty, else
+/// `default`.
+fn expand_default_var(input: &str, name: &str, value: Option<&str>) -> String {
+	let prefix = format!("${{{name}:-");
+	let mut rest = input;
+	let mut out = String::with_capacity(input.len());
+	while let Some(start) = rest.find(&prefix) {
+		out.push_str(&rest[..start]);
+		let after_prefix = &rest[start + prefix.len()..];
+		let Some(end) = after_prefix.find('}') else {
+			out.push_str(&rest[start..]);
+			return out;
+		};
+		let default = &after_prefix[..end];
+		match value.filter(|v| !v.is_empty()) {
+			Some(v) => out.push_str(v),
+			None => out.push_str(default),
+		}
+		rest = &after_prefix[end + 1..];
+	}
+	out.push_str(rest);
+	out
+}
 
 /// The `filtered` and `total` counts in the last line of `todo.sh -p ls`
 /// (`TODO: 3 of 5 tasks shown`).
@@ -542,26 +653,37 @@ impl Todo {
 	/// `~/.todo/config`, `~/todo.cfg`, `~/.todo.cfg`,
 	/// `$XDG_CONFIG_HOME/todo/config`, `todo.cfg` beside the binary and the
 	/// global config.
-	fn config(cx: &Cx<'_>, command: &Path, global: &str) -> Option<PathBuf> {
-		let home = cx.home();
-		let config_home = var(cx, "XDG_CONFIG_HOME")
+	fn config(cx: &Cx<'_>, command: &Path, global: &str) -> Option<(PathBuf, std::sync::Arc<str>)> {
+		let home = cx
+			.trusted_env("HOME")
+			.filter(|h| !h.is_empty())
+			.map(Path::new);
+		let config_home = cx
+			.trusted_env("XDG_CONFIG_HOME")
+			.filter(|v| !v.is_empty())
 			.map(PathBuf::from)
-			.or_else(|| in_home(cx, ".config"));
+			.or_else(|| home.map(|h| h.join(".config")));
 		let candidates = [
-			var(cx, "TODOTXT_CFG_FILE").map(PathBuf::from),
+			cx.trusted_env("TODOTXT_CFG_FILE")
+				.filter(|v| !v.is_empty())
+				.map(PathBuf::from),
 			home.map(|h| h.join(".todo/config")),
 			home.map(|h| h.join("todo.cfg")),
 			home.map(|h| h.join(".todo.cfg")),
 			config_home.map(|d| d.join("todo/config")),
 			command.parent().map(|d| d.join("todo.cfg")),
-			Some(PathBuf::from(var(cx, "TODOTXT_GLOBAL_CFG_FILE").unwrap_or(global))),
+			Some(PathBuf::from(
+				cx.trusted_env("TODOTXT_GLOBAL_CFG_FILE")
+					.filter(|v| !v.is_empty())
+					.unwrap_or(global),
+			)),
 		];
 		// Reading through cx records every candidate: creating an earlier one
 		// later recomputes.
 		candidates
 			.into_iter()
 			.flatten()
-			.find(|path| cx.read(path).is_some())
+			.find_map(|path| cx.read(&path).map(|text| (path, text)))
 	}
 }
 
@@ -600,19 +722,17 @@ impl Segment for Todo {
 		let Some((command, name, global)) = Self::command(cx) else {
 			return Out::Hidden;
 		};
-		let Some(config) = Self::config(cx, &command, global) else {
+		let Some((_, config_text)) = Self::config(cx, &command, global) else {
 			return Out::Hidden;
 		};
-		let (Some(command_arg), Some(config_arg)) = (command.to_str(), config.to_str()) else {
+		let home = cx
+			.trusted_env("HOME")
+			.filter(|h| !h.is_empty())
+			.map(Path::new);
+		let Some(file) = todo_file_from_config(&config_text, home, command.parent()) else {
 			return Out::Hidden;
 		};
-		let Some(file) = cx
-			.run_keyed("bash", &["-c", TODO_FILE_SCRIPT, command_arg, config_arg], &[&config])
-			.filter(|file| !file.is_empty())
-		else {
-			return Out::Hidden;
-		};
-		let file = expand_tilde(&file, cx.home());
+		let file = expand_tilde(&file, home);
 		if cx.read(&file).is_none() {
 			return Out::Hidden;
 		}
@@ -1100,6 +1220,44 @@ mod tests {
 		assert_eq!(one(todo_draw(0, 0)).content, "0");
 	}
 
+	#[test]
+	fn todo_file_from_config_handles_stock_configs_and_comments() {
+		let home = Some(Path::new("/home/alice"));
+		let cmd_dir = Some(Path::new("/opt/todo"));
+		let cases = [
+			(
+				"master default-assignment form",
+				": ${TODO_DIR:=\"${HOME}/.todo\"}\n: ${TODO_FILE:=\"${TODO_DIR}/todo.txt\"}\n",
+				home,
+				cmd_dir,
+				Some("/home/alice/.todo/todo.txt"),
+			),
+			(
+				"v2.12.0 dirname($0)",
+				"export TODO_DIR=$(dirname \"$0\")\nexport TODO_FILE=\"$TODO_DIR/todo.txt\"\n",
+				home,
+				cmd_dir,
+				Some("/opt/todo/todo.txt"),
+			),
+			(
+				"trailing comment after double quotes",
+				"TODO_FILE=\"/x/todo.txt\" # mine\n",
+				home,
+				cmd_dir,
+				Some("/x/todo.txt"),
+			),
+			(
+				"HOME fallback when unset",
+				"export TODO_FILE=\"${HOME:-/fallback}/todo.txt\"\n",
+				None,
+				cmd_dir,
+				Some("/fallback/todo.txt"),
+			),
+		];
+		for (name, text, home, cmd_dir, want) in cases {
+			assert_eq!(todo_file_from_config(text, home, cmd_dir).as_deref(), want, "{name}");
+		}
+	}
 	#[test]
 	fn timewarrior_tags_come_from_an_open_interval() {
 		assert_eq!(

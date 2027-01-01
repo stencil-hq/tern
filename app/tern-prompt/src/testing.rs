@@ -28,7 +28,7 @@ impl Fixture {
 				.collect(),
 			..ShellState::default()
 		};
-		Self { cwd: cwd.into(), state, host: Host::detect(), caches: Caches::new(&[]) }
+		Self { cwd: cwd.into(), state, host: Host::detect(), caches: Caches::for_test(env) }
 	}
 
 	/// A context for computing `segment`.

@@ -439,7 +439,7 @@ fn lockfile_changes_switch_the_prompt_without_changing_directory() {
 		("PATH", home.to_string_lossy().into_owned()),
 	]);
 	let (tx, rx) = flume::unbounded();
-	let engine = crate::Engine::new(Wake::Channel(tx));
+	let engine = crate::Engine::with_test_path(Wake::Channel(tx), &home);
 	engine.open(1, vec!["node_version".into(), "bun_version".into()]);
 	let prompt = |node: &str, bun: Option<&str>| {
 		engine.observe(1, &cwd, &fx.state, true);

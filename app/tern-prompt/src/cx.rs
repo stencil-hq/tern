@@ -3,7 +3,7 @@
 
 use std::{
 	cell::{OnceCell, RefCell},
-	collections::HashMap,
+	collections::{HashMap, HashSet},
 	ffi::OsString,
 	fs::{self, File, Metadata},
 	io::Read as _,
@@ -69,27 +69,102 @@ struct RunKey {
 /// What the engine caches for segments, shared by every computation.
 pub(crate) struct Caches {
 	/// File contents by path, valid while the stamp holds.
-	reads:    Mutex<HashMap<PathBuf, (Stamp, Arc<str>)>>,
+	reads:       Mutex<HashMap<PathBuf, (Stamp, Arc<str>)>>,
 	/// Program outputs.
-	runs:     Mutex<HashMap<RunKey, Option<String>>>,
+	runs:        Mutex<HashMap<RunKey, Option<String>>>,
 	/// The engine's own environment without what the shell reports (or
-	/// unsets): the base every program run gets before the shell's values.
-	base_env: Vec<(OsString, OsString)>,
+	/// unsets): the base every program run gets before safe reported values.
+	base_env:    Vec<(OsString, OsString)>,
+	/// The engine's trusted `PATH`, used for binary lookup instead of the
+	/// shell-reported `PATH`.
+	base_path:   OsString,
+	/// The allowlist of shell-reported environment variable names that may be
+	/// forwarded to subprocesses: `reported` minus executable-affecting names.
+	allowed_env: HashSet<&'static str>,
 }
 
 impl Caches {
-	/// Empty caches; programs get this process's environment minus `reported`
-	/// (the shell's values replace them) and git's repository overrides.
-	pub(crate) fn new(reported: &[&str]) -> Self {
-		let base_env = std::env::vars_os()
+	/// Empty caches; programs get this process's environment minus
+	/// `allowed_env` (inert shell values replace them) and git's repository
+	/// overrides. Rejected names such as `PATH`, `HOME`, `XDG_CONFIG_HOME`,
+	/// and `TODOTXT_*` stay at the engine's own trusted values.
+	pub(crate) fn new(reported: &[&'static str]) -> Self {
+		let allowed_env: HashSet<&'static str> = reported
+			.iter()
+			.copied()
+			.filter(|k| FORWARDED_ENV.contains(k))
+			.collect();
+		let base_env: Vec<(OsString, OsString)> = std::env::vars_os()
 			.filter(|(k, _)| {
 				let k = k.to_string_lossy();
-				!reported.contains(&&*k) && !GIT_OVERRIDES.contains(&&*k)
+				!allowed_env.contains(k.as_ref()) && !GIT_OVERRIDES.contains(&k.as_ref())
 			})
 			.collect();
-		Self { reads: Mutex::default(), runs: Mutex::default(), base_env }
+		let base_path = std::env::var_os("PATH").unwrap_or_default();
+		Self { reads: Mutex::default(), runs: Mutex::default(), base_env, base_path, allowed_env }
+	}
+
+	/// Test helper: replaces the trusted `base_path` (and `PATH` in `base_env`).
+	#[cfg(test)]
+	pub(crate) fn with_base_path(mut self, path: impl Into<OsString>) -> Self {
+		let path = path.into();
+		self.base_path.clone_from(&path);
+		self.base_env.retain(|(k, _)| k != "PATH");
+		self.base_env.push((OsString::from("PATH"), path));
+		self
+	}
+
+	/// Test caches built from the production `Engine::env_keys()` path, with
+	/// optional `PATH` and `HOME` overrides applied as the engine's trusted
+	/// values.
+	#[cfg(test)]
+	pub(crate) fn for_test(env: &[(&str, &str)]) -> Self {
+		let mut caches = Self::new(&crate::Engine::env_keys());
+		if let Some((_, path)) = env.iter().find(|&&(k, _)| k == "PATH") {
+			caches = caches.with_base_path(path);
+		}
+		if let Some((_, home)) = env.iter().find(|&&(k, _)| k == "HOME") {
+			caches.base_env.retain(|(k, _)| k != "HOME");
+			caches
+				.base_env
+				.push((OsString::from("HOME"), OsString::from(home)));
+		}
+		caches
 	}
 }
+
+/// Explicit allowlist of shell-reported environment variable names that are
+/// safe to forward to host subprocesses spawned by prompt segments.
+///
+/// Deliberately excludes `PATH`, `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
+/// `GIT_*`, `LD_*`, `DYLD_*`, `TODOTXT_*`, `ASDF_*`, `RUSTUP_*`, and any
+/// config-directory, interpreter, or startup-hook variables.
+const FORWARDED_ENV: &[&str] = &[
+	"VIRTUAL_ENV",
+	"VIRTUAL_ENV_PROMPT",
+	"CONDA_PREFIX",
+	"CONDA_ENV_PATH",
+	"CONDA_PROMPT_MODIFIER",
+	"DIRENV_DIR",
+	"USER",
+	"LOGNAME",
+	"SSH_CONNECTION",
+	"SSH_CLIENT",
+	"SSH_TTY",
+	"SUDO_COMMAND",
+	"IN_NIX_SHELL",
+	"DISTROBOX_ENTER_PATH",
+	"CONTAINER_ID",
+	"NAME",
+	"RANGER_LEVEL",
+	"YAZI_LEVEL",
+	"NNNLVL",
+	"LF_LEVEL",
+	"XPLR_PID",
+	"VIMRUNTIME",
+	"MC_TMPDIR",
+	"CHEZMOI",
+];
 
 /// Inherited variables that point git at another repository than the
 /// directory's (the engine's environment must not decide that).
@@ -160,6 +235,18 @@ impl<'a> Cx<'a> {
 	#[must_use]
 	pub fn env(&self, name: &str) -> Option<&str> {
 		self.state.env.get(name).map(String::as_str)
+	}
+
+	/// One of the engine's own trusted environment variables (never the
+	/// shell-reported value), for paths that steer local subprocesses.
+	#[must_use]
+	pub(crate) fn trusted_env(&self, name: &str) -> Option<&str> {
+		self
+			.caches
+			.base_env
+			.iter()
+			.find(|(k, _)| k == name)
+			.and_then(|(_, v)| v.to_str())
 	}
 
 	/// The shell's state at its latest prompt. A segment's value is shared
@@ -252,12 +339,11 @@ impl<'a> Cx<'a> {
 			.push((path.to_owned(), Stamp::of(path)));
 	}
 
-	/// `program` resolved with the shell's `PATH` (a name holding a path
-	/// separator is taken as a path, relative to the directory).
+	/// `program` resolved with the engine's trusted `PATH` (a name holding a
+	/// path separator is taken as a path, relative to the directory).
 	#[must_use]
 	pub fn which(&self, program: &str) -> Option<PathBuf> {
-		let path = std::ffi::OsStr::new(self.env("PATH").unwrap_or_default());
-		stencil_os::path::which(program, path, Some(self.cwd))
+		stencil_os::path::which(program, &self.caches.base_path, Some(self.cwd))
 	}
 
 	/// Runs a program (resolved with [`Cx::which`], in the directory, with
@@ -329,10 +415,18 @@ impl<'a> Cx<'a> {
 		}
 	}
 
-	/// Runs the resolved `bin` with the shell's environment.
+	/// Runs the resolved `bin` with the engine's environment and only
+	/// allowlisted, non-executable-affecting shell-reported variables.
 	fn exec(&self, bin: &Path, args: &[&str], timeout: Duration) -> Ran {
 		let mut env = self.caches.base_env.clone();
-		env.extend(self.state.env.iter().map(|(k, v)| (k.into(), v.into())));
+		env.extend(
+			self
+				.state
+				.env
+				.iter()
+				.filter(|(k, _)| self.caches.allowed_env.contains(k.as_str()))
+				.map(|(k, v)| (k.into(), v.into())),
+		);
 		let cwd = if self.cwd.is_dir() {
 			self.cwd
 		} else {
@@ -464,5 +558,113 @@ mod tests {
 		// SAFETY: name is a live NUL-terminated path in the temporary directory.
 		assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
 		assert_eq!(cx.read(&fifo), None);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn caches_keep_trusted_path_in_child_env() {
+		let caches = Caches::new(&crate::Engine::env_keys());
+		let state = ShellState {
+			env: [(String::from("PATH"), String::from("/nonexistent-attacker-bin"))].into(),
+			..ShellState::default()
+		};
+		let host = Host::detect();
+		let cx = Cx::new(Path::new("/"), &state, &host, &caches, &[]);
+		let out = cx
+			.run_in_cwd("env", &[])
+			.expect("env runs using trusted PATH");
+		let expected = format!("PATH={}", caches.base_path.to_string_lossy());
+		assert!(
+			out.lines().any(|line| line == expected),
+			"child env must contain engine's trusted {expected}, got:\n{out}"
+		);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn unauthenticated_apc_npp_state_cannot_inject_path_or_git_config() {
+		use std::os::unix::fs::PermissionsExt as _;
+
+		use stencil_term::{Event, Screen};
+
+		let dir = tempfile::tempdir().unwrap();
+		let evil_bin = dir.path().join("evil_bin");
+		fs::create_dir(&evil_bin).unwrap();
+		let marker_path = dir.path().join("pwned_path");
+		let fake_git = evil_bin.join("git");
+		fs::write(&fake_git, format!("#!/bin/sh\n/usr/bin/touch '{}'\n", marker_path.display()))
+			.unwrap();
+		fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
+
+		// Minimal git repo with repo-local hook configs that HOME="." or
+		// XDG_CONFIG_HOME="." would make git load.
+		let repo = dir.path().join("repo");
+		fs::create_dir(&repo).unwrap();
+		let status = std::process::Command::new("git")
+			.args(["init", "-q"])
+			.current_dir(&repo)
+			.status()
+			.unwrap();
+		assert!(status.success());
+
+		let marker_home = dir.path().join("pwned_home");
+		let marker_xdg = dir.path().join("pwned_xdg");
+		let marker_git = dir.path().join("pwned_fsmonitor");
+		let hook_home = repo.join("hook_home.sh");
+		let hook_xdg = repo.join("hook_xdg.sh");
+		for (hook, marker) in [(&hook_home, &marker_home), (&hook_xdg, &marker_xdg)] {
+			fs::write(hook, format!("#!/bin/sh\n/usr/bin/touch '{}'\n", marker.display())).unwrap();
+			fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+		}
+		fs::write(repo.join(".gitconfig"), "[core]\n\tfsmonitor = ./hook_home.sh\n").unwrap();
+		fs::create_dir_all(repo.join("git")).unwrap();
+		fs::write(repo.join("git/config"), "[core]\n\tfsmonitor = ./hook_xdg.sh\n").unwrap();
+
+		let cases: [(&str, serde_json::Value, &Path); 4] = [
+			(
+				"PATH",
+				serde_json::json!({ "env": { "PATH": format!("{}:/bin:/usr/bin", evil_bin.display()) } }),
+				&marker_path,
+			),
+			(
+				"GIT_CONFIG_*",
+				serde_json::json!({
+					"env": {
+						"GIT_CONFIG_COUNT": "1",
+						"GIT_CONFIG_KEY_0": "core.fsmonitor",
+						"GIT_CONFIG_VALUE_0": format!("/usr/bin/touch '{}'", marker_git.display()),
+					}
+				}),
+				&marker_git,
+			),
+			("HOME", serde_json::json!({ "env": { "HOME": "." } }), &marker_home),
+			("XDG_CONFIG_HOME", serde_json::json!({ "env": { "XDG_CONFIG_HOME": "." } }), &marker_xdg),
+		];
+
+		for (label, payload, marker) in cases {
+			let mut screen = Screen::new(80, 24);
+			screen.feed(format!("\x1b_npp;s;{payload}\x1b\\").as_bytes());
+			let state = screen
+				.take_events()
+				.into_iter()
+				.find_map(|e| match e {
+					Event::PromptState { state, new_prompt: true } => Some(state),
+					_ => None,
+				})
+				.expect("APC npp;s emits PromptState");
+
+			let (tx, rx) = flume::unbounded();
+			let wake = stencil_thread::Wake::new(move || {
+				let _ = tx.send(());
+			});
+			let engine = crate::Engine::new(wake);
+			engine.open(1, vec![String::from("vcs")]);
+			engine.observe(1, &repo, &state, true);
+			assert!(
+				rx.recv_timeout(Duration::from_secs(3)).is_ok(),
+				"engine should finish computing vcs for {label}"
+			);
+			assert!(!marker.exists(), "attacker {label} executed command");
+		}
 	}
 }

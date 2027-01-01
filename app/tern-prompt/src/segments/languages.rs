@@ -1663,12 +1663,20 @@ impl AsdfMeta {
 	/// Reads the plugins, their installs and (with `legacy_version_file = yes`)
 	/// their legacy file names.
 	fn load(cx: &Cx<'_>) -> Option<Self> {
-		let root = var(cx, "ASDF_DATA_DIR")
+		let home = cx
+			.trusted_env("HOME")
+			.filter(|h| !h.is_empty())
+			.map(Path::new);
+		let root = cx
+			.trusted_env("ASDF_DATA_DIR")
+			.filter(|v| !v.is_empty())
 			.map(PathBuf::from)
-			.or_else(|| in_home(cx, ".asdf"))?;
-		let cfg = var(cx, "ASDF_CONFIG_FILE")
+			.or_else(|| home.map(|h| h.join(".asdf")))?;
+		let cfg = cx
+			.trusted_env("ASDF_CONFIG_FILE")
+			.filter(|v| !v.is_empty())
 			.map(PathBuf::from)
-			.or_else(|| in_home(cx, ".asdfrc"))?;
+			.or_else(|| home.map(|h| h.join(".asdfrc")))?;
 		let legacy_on = cx.read(&cfg).is_some_and(|text| {
 			let lines: Vec<&str> = text
 				.lines()
