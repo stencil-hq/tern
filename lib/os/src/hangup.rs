@@ -138,6 +138,20 @@ mod imp {
 		ENDED.notify_all();
 	}
 
+	/// Holds until `done` or `hold` passes; a hold whose deadline an
+	/// `Instant` cannot hold waits for `done` alone.
+	fn hold_until(done: &Mutex<bool>, ended: &Condvar, hold: Duration) {
+		let deadline = Instant::now().checked_add(hold);
+		let mut done = done.lock();
+		if let Some(deadline) = deadline {
+			while !*done && !ended.wait_until(&mut done, deadline).timed_out() {}
+		} else {
+			while !*done {
+				ended.wait(&mut done);
+			}
+		}
+	}
+
 	/// The console closing, logoff or shutdown (on a thread of its own):
 	/// notes it, wakes the loop and holds the process until the program
 	/// finished or the hold passed. Other events go to the next handler.
@@ -149,10 +163,61 @@ mod imp {
 		if let Some(wake) = WAKE.get() {
 			wake();
 		}
-		let deadline = Instant::now() + HOLD.get().copied().unwrap_or_default();
-		let mut finished = FINISHED.lock();
-		while !*finished && !ENDED.wait_until(&mut finished, deadline).timed_out() {}
+		hold_until(&FINISHED, &ENDED, HOLD.get().copied().unwrap_or_default());
 		1
+	}
+
+	#[cfg(test)]
+	mod tests {
+		use std::sync::Arc;
+
+		use stencil_thread::{Builder, Qos};
+
+		use super::*;
+
+		#[test]
+		fn a_hold_beyond_an_instant_waits_for_finished() {
+			let state = Arc::new((Mutex::new(false), Condvar::new()));
+			let (sent, received) = flume::unbounded();
+			let worker = {
+				let state = Arc::clone(&state);
+				Builder::new("hangup-test", Qos::Utility)
+					.spawn(move || {
+						let (done, ended) = &*state;
+						hold_until(done, ended, Duration::MAX);
+						let _ = sent.send(());
+					})
+					.unwrap()
+			};
+			assert!(
+				received.recv_timeout(Duration::from_millis(20)).is_err(),
+				"returned before finished"
+			);
+			let (done, ended) = &*state;
+			*done.lock() = true;
+			ended.notify_all();
+			received
+				.recv_timeout(Duration::from_secs(5))
+				.expect("returns once finished");
+			worker.join().unwrap();
+		}
+
+		#[test]
+		fn on_event_accepts_an_unrepresentable_hold() {
+			arm(Duration::MAX);
+			finished();
+			// SAFETY: the console control handler has no caller-owned inputs.
+			assert_eq!(unsafe { on_event(CTRL_CLOSE_EVENT) }, 1);
+		}
+
+		#[test]
+		fn a_short_hold_times_out() {
+			let done = Mutex::new(false);
+			let ended = Condvar::new();
+			let start = Instant::now();
+			hold_until(&done, &ended, Duration::from_millis(10));
+			assert!(start.elapsed() >= Duration::from_millis(10));
+		}
 	}
 }
 

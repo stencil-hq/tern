@@ -427,12 +427,15 @@ pub fn alive(pid: u32) -> bool {
 }
 
 /// Whether process `pid` is gone within `wait` (one this process may not
-/// signal counts as gone: another user's process took the pid over).
+/// signal counts as gone: another user's process took the pid over). A wait
+/// whose deadline an `Instant` cannot hold means no deadline.
 #[cfg(unix)]
 pub fn exited_within(pid: u32, wait: Duration) -> bool {
-	let deadline = std::time::Instant::now() + wait;
+	let deadline = std::time::Instant::now().checked_add(wait);
 	while alive(pid) {
-		if std::time::Instant::now() >= deadline {
+		if let Some(deadline) = deadline
+			&& std::time::Instant::now() >= deadline
+		{
 			return false;
 		}
 		std::thread::sleep(Duration::from_millis(10));
@@ -802,9 +805,14 @@ mod tests {
 			.stdin(Stdio::null())
 			.spawn()
 			.unwrap();
-		signal(child.id(), Signal::Stop).unwrap();
-		signal(child.id(), Signal::Kill).unwrap();
-		let status = child.wait().unwrap();
+		let pid = child.id();
+		signal(pid, Signal::Stop).unwrap();
+		signal(pid, Signal::Kill).unwrap();
+		let reaper = stencil_thread::Builder::new("stop-reap", stencil_thread::Qos::Utility)
+			.spawn(move || child.wait().unwrap())
+			.unwrap();
+		assert!(exited_within(pid, Duration::MAX));
+		let status = reaper.join().unwrap();
 		assert!(!status.success());
 	}
 }
