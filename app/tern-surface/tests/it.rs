@@ -19,6 +19,7 @@ mod composer_phone;
 mod composer_scroll;
 mod doc;
 mod drag;
+mod effort;
 mod effort_phone;
 mod field;
 mod field_hold;

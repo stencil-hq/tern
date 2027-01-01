@@ -195,6 +195,51 @@ fn persistent_follows_the_live_choices_and_is_not_a_meter_rung() {
 }
 
 #[test]
+fn phone_thinking_stops_put_off_before_auto() {
+	let mut pane = Pane::phone_composer();
+	pane.frame(json!([["set", "fx/g", {"level":"off", "levels":["auto","off","minimal","high"]}]]));
+	pane.sync();
+	pane.frame(json!([["add", "models", "layer", null, {"id": "models", "k": "picker", "p": {
+		"title": "Models", "noun": "models", "size": "lg", "layout": "rows", "state": "ready",
+		"items": [{"id": "demo/demo", "label": "demo/demo"}], "order": ["demo/demo"],
+		"selected": "demo/demo", "current": ["demo/demo"],
+		"actions": [{"id": "close", "label": "Close", "keys": ["esc"], "end": true}]
+	}}]]));
+	pane.sync();
+	pane.sync();
+	let ui = &mut pane.app.ui;
+	let ids: Vec<_> = ui.nodes.iter().map(|(id, _)| id).collect();
+	let mut stops = Vec::new();
+	for id in ids {
+		if !(ui.is_attached(id) && ui.has_class(id, "pk-stop") && !ui.has_class(id, "sf-hidden")) {
+			continue;
+		}
+		let Some(v) = ui
+			.attr(id, "data-v")
+			.and_then(|a| a.text())
+			.map(|v| v.into_owned())
+		else {
+			continue;
+		};
+		stops.push((ui.rect(id).raw().x, v));
+	}
+	stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+	let order: Vec<_> = stops.into_iter().map(|(_, v)| v).collect();
+	assert_eq!(order, ["off", "auto", "minimal", "high"]);
+	let glyph = pane.el("fx/g").unwrap();
+	assert_eq!(
+		pane
+			.app
+			.ui
+			.attr(glyph, "data-level")
+			.and_then(|v| v.text())
+			.as_deref(),
+		Some("off")
+	);
+	assert!(!pane.app.ui.has_class(glyph, "unknown"));
+}
+
+#[test]
 fn the_composer_pull_down_sets_the_level() {
 	let mut pane = Pane::phone_composer();
 	let chip = pane.el("fx").expect("the effort chip drawn");

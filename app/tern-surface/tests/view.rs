@@ -22510,6 +22510,49 @@ fn a_model_sheet_stays_on_its_side_of_the_composer_as_its_slider_comes() {
 }
 
 #[test]
+fn a_generic_slider_with_medium_keeps_its_order_heat_and_selection() {
+	let mut level = json!({
+		"label": "Size", "value": "large",
+		"steps": [{"id": "small"}, {"id": "medium"}, {"id": "large"}, {"id": "extra"}]
+	});
+	let mut pane = model_sheet(3, &level);
+	let track = all(&pane, ".pk-lv-track")[0];
+	let r = pane.app.ui.rect(track).raw();
+	let at = Vec2::new(r.x + r.w / 3.0, r.center().y);
+	pane.press(at, 1);
+	assert_eq!(only_text(&pane, ".pk-lv-name"), "medium");
+	assert_eq!(attr(&pane, all(&pane, ".pk-level")[0], "data-heat").as_deref(), Some("2"));
+	pane.release(at);
+	let sent: Vec<_> = pane
+		.events()
+		.into_iter()
+		.filter(|ev| ev["act"] == "level")
+		.collect();
+	assert_eq!(sent.len(), 1);
+	assert_eq!(sent[0]["value"], "medium");
+
+	level["value"] = json!("missing");
+	pane.frame(json!([["set", "pk", {"level": level}]]));
+	settle_model_sheet(&mut pane);
+	assert_eq!(only_text(&pane, ".pk-lv-name"), "small");
+}
+
+#[test]
+fn a_generic_slider_named_like_effort_levels_still_uses_positional_heat() {
+	let mut level = thinking(&["low", "medium", "high"]);
+	level["label"] = json!("Volume");
+	level["value"] = json!("high");
+	let mut pane = model_sheet(3, &level);
+	let root = all(&pane, ".pk-level")[0];
+	assert_eq!(attr(&pane, root, "data-heat").as_deref(), Some("5"));
+	level["value"] = json!("missing");
+	pane.frame(json!([["set", "pk", {"level": level}]]));
+	settle_model_sheet(&mut pane);
+	assert_eq!(only_text(&pane, ".pk-lv-name"), "low");
+	assert_eq!(attr(&pane, root, "data-heat").as_deref(), Some("0"));
+}
+
+#[test]
 fn a_slider_drag_ends_when_its_steps_are_replaced() {
 	// The keys move the highlight to another model while the pointer holds
 	// the slider: the release indexed the new steps with the old step.
@@ -22531,6 +22574,15 @@ fn a_slider_drag_ends_when_its_steps_are_replaced() {
 			.map(|ev| ev["value"].clone())
 			.collect()
 	}
+	let mut reordered = model_sheet(3, &thinking(&["auto", "off", "high"]));
+	let at = press_top(&mut reordered);
+	let next = thinking(&["off", "auto", "high"]);
+	reordered.frame(json!([["set", "pk", {"level": next, "selected": "i4"}]]));
+	settle_model_sheet(&mut reordered);
+	reordered.release(at);
+	assert!(sent(&mut reordered).is_empty());
+	assert_eq!(only_text(&reordered, ".pk-lv-name"), "off");
+
 	let neon = thinking(&["low", "high", "xhigh"]);
 	let mut pane = model_sheet(3, &neon);
 	let at = press_top(&mut pane);

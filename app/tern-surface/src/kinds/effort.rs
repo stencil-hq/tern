@@ -5,8 +5,9 @@
 //! level's `thinking<Level>` color; at `max` it closes and catches fire, a
 //! crown of flames rising off the ring with an ember inside, both flickering
 //! a few times as it catches, then burning still.
-//! `persistent` has no depth: an infinity loop replaces the ring. Any
-//! other level (`auto` before it resolves) is a dashed empty ring.
+//! `off` keeps the empty ring and draws a slash through it. `persistent` has
+//! no depth: an infinity loop replaces the ring. Any other level (`auto`
+//! before it resolves) is a dashed empty ring with a center pip.
 //!
 //! Level changes sweep the arc and cross-fade the fire (CSS transitions);
 //! the first show sweeps from empty unless motion is reduced. `.sf-still`
@@ -14,7 +15,8 @@
 //!
 //! DOM: `span.sf-effort[data-level](role=meter) > svg.sf-eff >
 //! [defs > linearGradient, path.crown, circle.track, circle.arc,
-//! circle.blaze, path.ember]`, or `svg.sf-eff > path.arc` for infinity.
+//! circle.blaze, path.ember, path.slash, circle.pip]`, or `svg.sf-eff >
+//! path.arc` for infinity.
 //!
 //! On a phone the composer's effort chip (its `effort` part, or the glyph
 //! folded into its `model` part) no longer cycles the level: a tap, or a
@@ -43,11 +45,11 @@ use crate::{
 	view::{self, Cx, FitWhen, Mounted, Output, Pass, State},
 };
 
-/// The levels a phone picks from: omp's name and the short label, `auto`
-/// first.
+/// The levels a phone picks from: omp's name and the short label. `off` is
+/// the empty start of the ladder; `auto` sits beside it as a mode.
 pub(crate) const LEVELS: [(&str, &str); 9] = [
-	("auto", "auto"),
 	("off", "off"),
+	("auto", "auto"),
 	("minimal", "min"),
 	("low", "low"),
 	("medium", "med"),
@@ -128,6 +130,10 @@ const EMBER: &str = "M8 11.2C6.6 11.2 5.9 10.1 6.2 8.9C6.4 9.4 6.8 9.6 7.2 9.6C7
 /// A single closed stroke with a smooth crossing at the center.
 const INFINITY: &str = "M4.4 4.8C7.2 4.8 8.8 11.2 11.6 11.2A3.2 3.2 0 0 0 11.6 4.8C8.8 4.8 7.2 \
                         11.2 4.4 11.2A3.2 3.2 0 0 1 4.4 4.8Z";
+/// Slash through the empty ring at `off`.
+const SLASH: &str = "M4.6 11.4L11.4 4.6";
+/// Center pip of an unresolved `auto` ring.
+const PIP_R: f64 = 1.35;
 
 /// A drawn glyph: the kind's mounted state, or the view's for a glyph it
 /// draws itself (the composer bar's merged level, [`crate::bar`]).
@@ -135,6 +141,10 @@ const INFINITY: &str = "M4.4 4.8C7.2 4.8 8.8 11.2 11.6 11.2A3.2 3.2 0 0 0 11.6 4
 pub(crate) struct Glyph {
 	/// Ring SVG and its level arc. Each shape is built only when first shown.
 	ring:     Option<(NodeId, NodeId)>,
+	/// Slash drawn through the ring at `off`.
+	slash:    Option<NodeId>,
+	/// Center pip drawn for `auto` and other unresolved levels.
+	pip:      Option<NodeId>,
 	infinity: Option<NodeId>,
 	/// The level last drawn.
 	level:    Option<String>,
@@ -442,7 +452,7 @@ pub(crate) fn paint(ui: &mut Document, el: NodeId, st: &mut Glyph, level: &str, 
 		}
 		return;
 	}
-	let arc = st.ring.get_or_insert_with(|| build(ui, el)).1;
+	let arc = ensure_ring(ui, el, st);
 	ui.set_attr(el, "role", "meter");
 	ui.set_attr(el, "aria-valuemin", "0");
 	ui.set_attr(el, "aria-valuemax", (LADDER.len() - 1).to_string());
@@ -453,7 +463,25 @@ pub(crate) fn paint(ui: &mut Document, el: NodeId, st: &mut Glyph, level: &str, 
 	ui.style(arc)
 		.text(Property::Stroke, tokens::fill_color(token).unwrap_or_default());
 	ui.toggle_class(arc, "sf-hidden", n == 0);
+	if let Some(slash) = st.slash {
+		ui.toggle_class(slash, "sf-hidden", level != "off");
+	}
+	if let Some(pip) = st.pip {
+		ui.toggle_class(pip, "sf-hidden", step.is_some());
+	}
 	meter::set_arc(ui, arc, frac, first && !still && n > 0);
+}
+
+/// Builds the ring on first show and returns its arc.
+fn ensure_ring(ui: &mut Document, el: NodeId, st: &mut Glyph) -> NodeId {
+	if let Some((_, arc)) = st.ring {
+		return arc;
+	}
+	let (svg, arc, slash, pip) = build(ui, el);
+	st.ring = Some((svg, arc));
+	st.slash = Some(slash);
+	st.pip = Some(pip);
+	arc
 }
 
 fn glyph_svg(ui: &mut Document) -> NodeId {
@@ -464,8 +492,9 @@ fn glyph_svg(ui: &mut Document) -> NodeId {
 	svg
 }
 
-/// Builds the ring into `el`; returns its SVG and level arc.
-fn build(ui: &mut Document, el: NodeId) -> (NodeId, NodeId) {
+/// Builds the ring into `el`; returns its SVG, level arc, off slash and auto
+/// pip.
+fn build(ui: &mut Document, el: NodeId) -> (NodeId, NodeId, NodeId, NodeId) {
 	let svg = glyph_svg(ui);
 	let defs = ui.create(Tag::SvgElement(SvgElement::Defs));
 	let grad = ui.create(Tag::SvgElement(SvgElement::LinearGradient));
@@ -501,8 +530,18 @@ fn build(ui: &mut Document, el: NodeId) -> (NodeId, NodeId) {
 	ui.append(svg, blaze);
 	let ember = path(ui, "ember", EMBER);
 	ui.append(svg, ember);
+	let slash = path(ui, "slash", SLASH);
+	ui.add_class(slash, "sf-hidden");
+	ui.append(svg, slash);
+	let pip = ui.create(Tag::SvgElement(SvgElement::Circle));
+	ui.add_class(pip, "pip");
+	ui.add_class(pip, "sf-hidden");
+	ui.set_attr(pip, "cx", 8.0);
+	ui.set_attr(pip, "cy", 8.0);
+	ui.set_attr(pip, "r", PIP_R);
+	ui.append(svg, pip);
 	ui.append(el, svg);
-	(svg, arc)
+	(svg, arc, slash, pip)
 }
 
 /// A ring circle of class `class`.

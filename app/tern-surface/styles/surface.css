@@ -1449,7 +1449,17 @@
 			opacity 0.3s var(--ease);
 	}
 	.sf-effort.unknown .track {
-		stroke-dasharray: 1.6 1.7;
+		stroke-dasharray: 3.4 2.6;
+	}
+	.sf-eff .slash {
+		fill: none;
+		stroke: var(--t3);
+		stroke-width: 1.6;
+		stroke-linecap: round;
+	}
+	.sf-eff .pip {
+		fill: var(--t3);
+		stroke: none;
 	}
 	/* the fire: hidden below max, then the ring blazes and the crown rises off it */
 	.sf-eff .blaze {

@@ -1079,8 +1079,9 @@ return ui.node("chart", {
 The thinking-effort glyph of omp's composer chip. It is built for omp, but any plugin can show it. It draws a
 14 px ring that fills clockwise one sixth per level, in that level's color. At `max` the ring closes and
 "catches fire": a crown of flames rises off it with an ember inside, both flickering. `persistent` replaces the
-ring with an infinity symbol rather than adding a seventh rung. Any other level (for example
-`auto` before it resolves) draws a dashed empty ring and sets class `unknown`.
+ring with an infinity symbol rather than adding a seventh rung. `off` draws a slash through the
+empty ring. Any other level (for example `auto` before it resolves) draws a dashed empty ring
+with a center pip and sets class `unknown`.
 
 When the level changes, the arc sweeps to the new fill and the fire cross-fades (CSS transitions). On first show
 the arc sweeps from empty over 0.6 s. Under reduced motion, `.sf-still` or `.sf-paused`, the fire holds still.
@@ -1096,7 +1097,7 @@ Under reduced motion there is also no sweep.
 
 | Level | Fill | Arc color |
 | --- | --- | --- |
-| `off` | empty | (no arc) |
+| `off` | empty, slash through the ring | (no arc) |
 | `minimal` | 1/6 | `muted` |
 | `low` | 2/6 | `info` |
 | `medium` | 3/6 | `accent` |
@@ -1124,6 +1125,8 @@ the rung (0 when unresolved) and `aria-valuetext` the level. `persistent` has `r
 		<circle class="arc"/>
 		<circle class="blaze"/>
 		<path class="ember"/>
+		<path class="slash"/>
+		<circle class="pip"/>
 	</svg>
 </span>
 ```
@@ -1135,6 +1138,7 @@ the rung (0 when unresolved) and `aria-valuetext` the level. `persistent` has `r
 | Unresolved | `.sf-effort.unknown` |
 | Glyph | `.sf-eff` (inner, may change) |
 | Ring track, level arc | `.sf-eff .track`, `.sf-eff .arc` (inner, may change) |
+| Off slash, auto pip | `.sf-eff .slash`, `.sf-eff .pip` (inner, may change) |
 | Fire: blazing ring, flames, ember | `.sf-eff .blaze`, `.sf-eff .crown`, `.sf-eff .ember` (inner, may change) |
 | Fire gradient stops | `.sf-eff .lo`, `.sf-eff .hi` (inner, may change) |
 

@@ -2696,6 +2696,12 @@
 		.sf-eff .arc {
 			stroke: #fff !important;
 		}
+		.sf-eff .slash {
+			stroke: rgb(255 255 255 / 78%);
+		}
+		.sf-eff .pip {
+			fill: rgb(255 255 255 / 78%);
+		}
 	}
 	/* the note after the value (`detail`): the switcher's highlighted `provider/id` */
 	.pk-lv-note {

@@ -6,7 +6,8 @@
 //! ring ([`effort`]: it fills a rung per level and catches fire at the top),
 //! a dim `detail` after it (the switcher: the highlighted model's
 //! `provider/id`). The higher the step the hotter the fill:
-//! its heat (`data-heat`, 0–5 by the value's place on the ladder) picks the
+//! its heat (`data-heat`, 0–5 by the value's place among available depth
+//! steps, keeping `off` and `auto` still) picks the
 //! colors and how much moves in the fill's `flux()` shader
 //! (`stencil_effects::flux`), from a still gray through drifting energy and
 //! filaments with a breathing glow to fire and sparks on the top step
@@ -60,7 +61,7 @@ pub struct Level {
 	/// The value's name in the chip, and the dim note after it (`detail`).
 	name:   NodeId,
 	note:   NodeId,
-	/// The steps' ids and labels, low to high.
+	/// The steps' ids and labels, low to high in the producer's order.
 	steps:  Vec<(String, String)>,
 	/// The step the program set.
 	value:  usize,
@@ -194,6 +195,39 @@ impl Level {
 		self.steps.len().saturating_sub(1)
 	}
 
+	/// Heat 0–5 for step `at`: `off` and `auto` stay still (`0`), and depth
+	/// steps scale across the available depth steps so ladders without
+	/// `off`/`auto` keep full `0..=5` range.
+	#[expect(
+		clippy::cast_possible_truncation,
+		clippy::cast_sign_loss,
+		clippy::cast_precision_loss,
+		reason = "a handful of steps"
+	)]
+	fn heat_at(&self, at: usize) -> usize {
+		let Some((id, _)) = self.steps.get(at) else {
+			return 0;
+		};
+		let is_zero = |s: &str| matches!(s, "off" | "auto");
+		if is_zero(id) {
+			return 0;
+		}
+		let zeros = self.steps.iter().filter(|(s, _)| is_zero(s)).count();
+		if zeros == 0 {
+			return if self.last() == 0 {
+				0
+			} else {
+				(at as f32 / self.last() as f32 * HEAT).round() as usize
+			};
+		}
+		let depth_total = self.steps.len() - zeros;
+		let depth_pos = self.steps[..=at]
+			.iter()
+			.filter(|(s, _)| !is_zero(s))
+			.count();
+		(depth_pos as f32 / depth_total as f32 * HEAT).round() as usize
+	}
+
 	/// The step under pointer event `ev` along the track.
 	#[expect(
 		clippy::cast_possible_truncation,
@@ -209,12 +243,7 @@ impl Level {
 
 	/// Shows step `at`: the fill and glow to it, its name and ring in the
 	/// chip, the ticks it passed lit and its heat.
-	#[expect(
-		clippy::cast_possible_truncation,
-		clippy::cast_sign_loss,
-		clippy::cast_precision_loss,
-		reason = "a handful of steps"
-	)]
+	#[expect(clippy::cast_precision_loss, reason = "a handful of steps")]
 	fn show(&mut self, ui: &mut Document, at: usize) {
 		let at = at.min(self.last());
 		self.shown = at;
@@ -236,7 +265,7 @@ impl Level {
 		for (i, &t) in ui.children(self.ticks).to_vec().iter().enumerate() {
 			ui.toggle_class(t, "lit", i < at);
 		}
-		let heat = (f * HEAT).round() as usize;
+		let heat = self.heat_at(at);
 		ui.set_attr(self.el, "data-heat", heat.to_string());
 		// Unrecognized steps take the rung of their heat.
 		let rung = if effort::known(id) {

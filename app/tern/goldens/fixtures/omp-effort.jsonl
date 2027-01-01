@@ -13,4 +13,6 @@
 {"t":1790819562743,"dir":"in","verb":"e","params":{},"body":{"ev":"action","sf":"s:1","id":"k.bar/effort","act":"thinking.set","value":"low"}}
 {"t":1790819562763,"dir":"out","verb":"f","body":{"sf":"s:1","s":5,"ops":[["set","k.bar/effort/glyph",{"level":"low"}],["set","k.bar/effort/level",{"text":"low","wrap":"none"}]]}}
 {"t":1790819562773,"dir":"in","verb":"e","params":{},"body":{"ev":"ack","sf":"s:1","s":5}}
+{"t":1790819564743,"dir":"out","verb":"f","body":{"sf":"s:1","s":6,"ops":[["set","k.bar/effort/glyph",{"level":"off"}],["set","k.bar/effort/level",{"text":"off","wrap":"none"}]]}}
+{"t":1790819566743,"dir":"out","verb":"f","body":{"sf":"s:1","s":7,"ops":[["set","k.bar/effort/glyph",{"level":"auto"}],["set","k.bar/effort/level",{"text":"auto","wrap":"none"}]]}}
 {"t":1790819568743,"dir":"out","verb":"x","body":{"id":"s:1","keep":true}}

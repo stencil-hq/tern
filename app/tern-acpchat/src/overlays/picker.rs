@@ -1326,6 +1326,48 @@ mod tests {
 	}
 
 	#[test]
+	fn off_precedes_auto_and_arrow_keys_match_pointer_stops() {
+		let config: Vec<acp::SessionConfigOption> = serde_json::from_value(json!([
+			{"id": "model", "name": "Model", "category": "model", "type": "select",
+				"currentValue": "opus", "options": [{"value": "opus", "name": "Opus"}]},
+			{"id": "effort", "name": "Thinking", "category": "thought_level", "type": "select",
+				"currentValue": "off", "options": [
+					{"value": "auto", "name": "Auto"},
+					{"value": "off", "name": "Off"},
+					{"value": "low", "name": "Low"},
+					{"value": "high", "name": "High"}
+				]},
+		]))
+		.expect("config");
+		let mut picker = Picker::models(&config[0], Level::of(&config[1])).expect("a select option");
+		let models_node = picker.node("layer.models");
+		let level = models_node
+			.props()
+			.get("level")
+			.cloned()
+			.expect("level prop");
+		let ids: Vec<&str> = level["steps"]
+			.as_array()
+			.expect("steps")
+			.iter()
+			.map(|s| s["id"].as_str().expect("id"))
+			.collect();
+		assert_eq!(ids, ["off", "auto", "low", "high"]);
+		assert_eq!(level["value"], "off");
+		// Right arrow from Off selects the next visible stop (Auto), matching a
+		// pointer click on stop 1.
+		let next_stop = ids[1].to_owned();
+		picker.key_press(&Key::named("right"));
+		let moved = level_set(picker.key_press(&Key::named("enter")));
+		assert_eq!(moved.as_deref(), Some(next_stop.as_str()));
+		// Left from Auto returns to Off.
+		let mut back = Picker::models(&config[0], Level::of(&config[1])).expect("a select option");
+		back.action(Action::Level("auto".into()));
+		back.key_press(&Key::named("left"));
+		assert!(matches!(back.key_press(&Key::named("enter")), Step::Close));
+	}
+
+	#[test]
 	fn the_sliders_release_moves_it_and_config_opens_the_switcher_with_it() {
 		let config = model_config();
 		let mut picker = Picker::models(&config[0], Level::of(&config[1])).expect("a select option");

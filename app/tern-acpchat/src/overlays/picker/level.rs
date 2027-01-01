@@ -9,7 +9,8 @@ use crate::config::choices;
 
 /// The thinking levels agents name alike, low to high: orders a model's
 /// levels and finds the nearest one for a model without the level asked for.
-const LADDER: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// `off` sits at the empty start; `auto` sits beside it as a mode.
+const LADDER: [&str; 8] = ["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Where the slider starts when the session's model has no level.
 const START: &str = "high";
@@ -49,16 +50,20 @@ impl Level {
 			return None;
 		};
 		let values = choices(select);
-		(values.len() > 1 && values.iter().any(|v| v.value == select.current_value)).then(|| Self {
-			option:  Some(option.id.clone()),
-			label:   option.name.clone(),
-			steps:   values
+		(values.len() > 1 && values.iter().any(|v| v.value == select.current_value)).then(|| {
+			let mut steps: Vec<Step> = values
 				.into_iter()
 				.map(|v| (v.value.clone(), v.name.clone()))
-				.collect(),
-			current: Some(select.current_value.clone()),
-			models:  HashMap::default(),
-			wanted:  None,
+				.collect();
+			steps.sort_by_key(|(id, _)| rank(&id.0).unwrap_or(LADDER.len()));
+			Self {
+				option: Some(option.id.clone()),
+				label: option.name.clone(),
+				steps,
+				current: Some(select.current_value.clone()),
+				models: HashMap::default(),
+				wanted: None,
+			}
 		})
 	}
 
