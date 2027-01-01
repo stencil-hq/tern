@@ -151,6 +151,12 @@ pub fn wire(ui: &mut stencil_ui::Document, root: NodeId, view: NodeId) {
 			ed.dirty = true;
 		});
 	});
+	// Scroll does not bubble. Scrolling inside the text view moves text
+	// relative to the column overlay even when no layout box changes.
+	let handle = MarkdownHandle::from_root(root);
+	ui.on_capture(view, EventKind::Scroll, move |ui, _ev| {
+		let _ = handle.with_view(ui, |_, ed| ed.dirty = true);
+	});
 	ui.on_event(view, EventKind::Focus, move |ui, _ev| {
 		let _ = with(ui, root, |ed, ui, _| {
 			ed.epoch = ui.now;

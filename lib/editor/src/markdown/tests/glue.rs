@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use stencil_code::git::{self, Kind};
 use stencil_textbuf::Rope;
-use stencil_ui::{BeforeInput, EditCommand, InputEvent};
+use stencil_ui::{BeforeInput, EditCommand, InputEvent, ScrollPhase};
 
 use super::{App, app, frame, goto};
 
@@ -370,6 +370,57 @@ fn marks_and_caret_follow_the_text_an_image_load_moves() {
 	);
 	let caret = app.caret().expect("a caret");
 	assert!((cell.y - caret.y).abs() < 0.5, "the caret draws at {cell:?}, its text is at {caret:?}");
+}
+
+#[test]
+fn the_caret_follows_a_horizontally_scrolled_code_block() {
+	let text = format!("```js\n{}\n```\n", "const value = 123; ".repeat(20));
+	let mut app = app(&text);
+	let pre = app.ui.query_all(".mde .code pre").expect("selector")[0];
+	let rect = app.ui.rect(pre).raw();
+	app.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+	after(&mut app, 16.0);
+	let head = app.head();
+	let drawn_x = |app: &mut App| {
+		let x = app.md().overlay.borrow().caret.expect("the drawn caret").x;
+		let col = app.md().col;
+		x + app.ui.rect(col).raw().x
+	};
+	let before = drawn_x(&mut app);
+
+	for dx in [38.0, -38.0] {
+		app.send(InputEvent::Wheel {
+			x: rect.x + rect.w / 2.0,
+			y: rect.y + rect.h / 2.0,
+			dx,
+			dy: 0.0,
+			precise: true,
+			phase: ScrollPhase::None,
+			momentum: ScrollPhase::None,
+			mods: Default::default(),
+		});
+		after(&mut app, 16.0);
+		let scroll = app.ui.node(pre).scroll[0];
+		assert_eq!(app.head(), head, "scrolling leaves the insertion point unchanged");
+		let drawn = drawn_x(&mut app);
+		let text = app.caret().expect("the text caret").x;
+		assert!(
+			(drawn - text).abs() < 0.5,
+			"at scroll {scroll}: draws at {drawn}, text is at {text}"
+		);
+		if dx > 0.0 {
+			assert!(drawn < before - 1.0, "the caret moves left with the code");
+		} else {
+			assert!((drawn - before).abs() < 0.5, "scrolling back restores the caret position");
+		}
+	}
+
+	app.send(InputEvent::Command(EditCommand::MoveLeft { extend: false }));
+	after(&mut app, 16.0);
+	assert_eq!(app.head(), head - 1, "Left still moves one character");
+	let drawn = drawn_x(&mut app);
+	let text = app.caret().expect("the text caret").x;
+	assert!((drawn - text).abs() < 0.5, "after Left: draws at {drawn}, text is at {text}");
 }
 
 #[test]
