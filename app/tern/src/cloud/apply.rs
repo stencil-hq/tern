@@ -124,6 +124,7 @@ fn apply(job: &Path) -> Result<Vec<PathBuf>, Stop> {
 				why = stencil_i18n::Arg::display(&why),
 			)
 		})?;
+	preflight_manifest(job, &manifest)?;
 	let home = crate::session::home_dir();
 	let dests = destinations(&home, &manifest.checkouts)?;
 	if manifest.github {
@@ -179,7 +180,14 @@ fn apply(job: &Path) -> Result<Vec<PathBuf>, Stop> {
 		)
 		.chain([MANIFEST, SIGN_INS, TOKEN])
 	{
-		if let Err(error) = fs::remove_file(job.join(file))
+		let target = match job_file(job, file) {
+			Ok(path) => path,
+			Err(why) => {
+				warn(&why);
+				continue;
+			},
+		};
+		if let Err(error) = fs::remove_file(target)
 			&& error.kind() != io::ErrorKind::NotFound
 		{
 			warn(&stencil_i18n::tr!(
@@ -227,13 +235,28 @@ fn rebuild(
 	dest: &Path,
 	warnings: &mut Vec<String>,
 ) -> Result<(), Stop> {
-	let bundle = job.join(&checkout.bundle);
+	let bundle = job_file(job, &checkout.bundle)?;
+	if let Some(remote) = &checkout.remote {
+		validate_git_arg("remote name", &remote.name)?;
+		validate_remote_url(&remote.url)?;
+	}
+	if let Some(branch) = &checkout.branch {
+		validate_git_arg("branch", branch)?;
+	}
+	if let Some(head) = &checkout.head {
+		validate_git_arg("head", head)?;
+	}
+	if let Some(merge) = &checkout.merge {
+		validate_git_arg("merge ref", merge)?;
+	}
+	validate_git_arg("worktree", &checkout.worktree)?;
+	validate_git_arg("index", &checkout.index)?;
 	let prepared = checkout
 		.environment
 		.as_ref()
 		.is_some_and(|env| env.prepared);
 	if prepared {
-		let mut verify = git(Some(dest), &["bundle", "verify"]);
+		let mut verify = git(Some(dest), &["bundle", "verify", "--"]);
 		verify.arg(&bundle);
 		if let Err(why) = execute(verify) {
 			return Err(if checkout.full {
@@ -257,7 +280,7 @@ fn rebuild(
 			execute(git(Some(dest), &["remote", "remove", remote]))?;
 		}
 		if let Some(remote) = &checkout.remote {
-			execute(git(Some(dest), &["remote", "add", &remote.name, &remote.url]))?;
+			execute(git(Some(dest), &["remote", "add", "--", &remote.name, &remote.url]))?;
 		}
 	} else {
 		match (checkout.full, &checkout.remote) {
@@ -272,10 +295,11 @@ fn rebuild(
 					"--no-checkout",
 					"--origin",
 					&remote.name,
+					"--",
 					&remote.url,
 				]);
 				clone.env("GIT_TERMINAL_PROMPT", "0").arg(dest);
-				let mut verify = git(Some(dest), &["bundle", "verify"]);
+				let mut verify = git(Some(dest), &["bundle", "verify", "--"]);
 				verify.arg(&bundle);
 				if execute(clone).and_then(|()| execute(verify)).is_err() {
 					let _ = fs::remove_dir_all(dest);
@@ -288,7 +312,7 @@ fn rebuild(
 				init.arg(dest);
 				execute(init)?;
 				if let Some(remote) = remote {
-					execute(git(Some(dest), &["remote", "add", &remote.name, &remote.url]))?;
+					execute(git(Some(dest), &["remote", "add", "--", &remote.name, &remote.url]))?;
 				}
 			},
 		}
@@ -297,7 +321,7 @@ fn rebuild(
 		"daemon.cloud_apply.unpacking",
 		name = stencil_i18n::Arg::display(&checkout.name),
 	));
-	let mut fetch = git(Some(dest), &["fetch", "--quiet"]);
+	let mut fetch = git(Some(dest), &["fetch", "--quiet", "--"]);
 	fetch.arg(&bundle).arg(format!("{REF}:{REF}"));
 	execute(fetch)?;
 	step(&stencil_i18n::tr!(
@@ -307,22 +331,22 @@ fn rebuild(
 	let in_dest = |args: &[&str]| execute(git(Some(dest), args));
 	match (&checkout.branch, &checkout.head) {
 		(Some(branch), Some(head)) => {
-			in_dest(&["update-ref", &format!("refs/heads/{branch}"), head])?;
-			in_dest(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
+			in_dest(&["update-ref", "--", &format!("refs/heads/{branch}"), head])?;
+			in_dest(&["symbolic-ref", "--", "HEAD", &format!("refs/heads/{branch}")])?;
 		},
 		(Some(branch), None) => {
-			in_dest(&["update-ref", "-d", &format!("refs/heads/{branch}")])?;
-			in_dest(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])?;
+			in_dest(&["update-ref", "-d", "--", &format!("refs/heads/{branch}")])?;
+			in_dest(&["symbolic-ref", "--", "HEAD", &format!("refs/heads/{branch}")])?;
 		},
 		(None, Some(head)) => {
-			in_dest(&["update-ref", "--no-deref", "HEAD", head])?;
+			in_dest(&["update-ref", "--no-deref", "--", "HEAD", head])?;
 		},
 		(None, None) => {},
 	}
 	if prepared && let Some(branch) = &checkout.branch {
 		for key in ["remote", "merge"] {
 			let status =
-				git(Some(dest), &["config", "--unset-all", &format!("branch.{branch}.{key}")])
+				git(Some(dest), &["config", "--unset-all", "--", &format!("branch.{branch}.{key}")])
 					.status()
 					.map_err(|e| e.to_string())?;
 			if !status.success() && status.code() != Some(5) {
@@ -340,12 +364,12 @@ fn rebuild(
 	if let (Some(branch), Some(remote), Some(merge)) =
 		(&checkout.branch, &checkout.remote, &checkout.merge)
 	{
-		in_dest(&["config", &format!("branch.{branch}.remote"), &remote.name])?;
-		in_dest(&["config", &format!("branch.{branch}.merge"), merge])?;
+		in_dest(&["config", "--", &format!("branch.{branch}.remote"), &remote.name])?;
+		in_dest(&["config", "--", &format!("branch.{branch}.merge"), merge])?;
 	}
-	in_dest(&["read-tree", "--reset", "-u", &checkout.worktree])?;
-	in_dest(&["read-tree", &checkout.index])?;
-	in_dest(&["update-ref", "-d", REF])?;
+	in_dest(&["read-tree", "--reset", "-u", "--", &checkout.worktree])?;
+	in_dest(&["read-tree", "--", &checkout.index])?;
+	in_dest(&["update-ref", "-d", "--", REF])?;
 	if dest.join(".gitmodules").exists() {
 		step("updating submodules");
 		// The pane answers no prompt: a private submodule without
@@ -618,19 +642,9 @@ fn arrive(
 		.collect();
 	let mut panes = BTreeMap::new();
 	for pane in &manifest.panes {
-		let cwd = if Path::new(&pane.dir).is_absolute()
-			&& manifest
-				.checkouts
-				.iter()
-				.zip(dests)
-				.any(|(checkout, dest)| {
-					checkout.environment.is_some() && Path::new(&pane.dir).starts_with(dest)
-				}) {
-			let cwd = PathBuf::from(&pane.dir);
-			fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
-			cwd
-		} else {
-			pane_dir(home, &pane.dir)
+		let cwd = match environment_pane_dir(home, &pane.dir, &manifest.checkouts, dests)? {
+			Some(cwd) => cwd,
+			None => pane_dir(home, &pane.dir),
 		};
 		panes.insert(pane.key.clone(), LandedPane {
 			cwd:          cwd.to_string_lossy().into_owned(),
@@ -699,7 +713,8 @@ fn arrive(
 		})?;
 		step("unpacking the omp conversation");
 		let exe = &installed[conversation.omp_version.as_str()];
-		let file = unpack(exe, &job.join(&conversation.archive), Path::new(&pane.cwd))?;
+		let archive = job_file(job, &conversation.archive)?;
+		let file = unpack(exe, &archive, Path::new(&pane.cwd))?;
 		let line = super::resume_line(Some(shell.as_str()), &file).ok_or_else(|| {
 			stencil_i18n::tr!(
 				"daemon.cloud_apply.quote_omp_resume_machine_s_shell",
@@ -811,6 +826,148 @@ fn pane_dir(home: &Path, dir: &str) -> PathBuf {
 		return home.to_path_buf();
 	}
 	path
+}
+
+/// Validates that `name` is a single normal filename within `job`.
+fn job_file(job: &Path, name: &str) -> Result<PathBuf, String> {
+	let mut components = Path::new(name).components();
+	let valid = matches!(
+		(components.next(), components.next()),
+		(Some(std::path::Component::Normal(_)), None)
+	) && !name.contains('/')
+		&& !name.contains('\\')
+		&& !name.contains('\0');
+	if !valid {
+		return Err(format!("invalid job filename: {name:?}"));
+	}
+	Ok(job.join(name))
+}
+
+/// Validates pure manifest fields (filenames and git arguments) before
+/// creating destinations or mutating Git configuration.
+fn preflight_manifest(job: &Path, manifest: &Manifest) -> Result<(), String> {
+	for checkout in &manifest.checkouts {
+		let _ = job_file(job, &checkout.bundle)?;
+		if let Some(remote) = &checkout.remote {
+			validate_git_arg("remote name", &remote.name)?;
+			validate_remote_url(&remote.url)?;
+		}
+		if let Some(branch) = &checkout.branch {
+			validate_git_arg("branch", branch)?;
+		}
+		if let Some(head) = &checkout.head {
+			validate_git_arg("head", head)?;
+		}
+		if let Some(merge) = &checkout.merge {
+			validate_git_arg("merge ref", merge)?;
+		}
+		validate_git_arg("worktree", &checkout.worktree)?;
+		validate_git_arg("index", &checkout.index)?;
+	}
+	for conversation in &manifest.conversations {
+		let _ = job_file(job, &conversation.archive)?;
+	}
+	Ok(())
+}
+
+/// Rejects empty, NUL-containing, or option-like (`-...`) git arguments.
+fn validate_git_arg(kind: &str, value: &str) -> Result<(), String> {
+	if value.is_empty() || value.starts_with('-') || value.contains('\0') {
+		if kind == "remote url" {
+			return Err(format!("invalid git {kind}"));
+		}
+		return Err(format!("invalid git {kind}: {value:?}"));
+	}
+	Ok(())
+}
+
+/// Allows standard remote git URLs (`https://`, `http://`, `ssh://`, `git://`,
+/// or SCP-style `[user@]host:path`) and rejects flags or exotic transports.
+/// Errors omit the raw URL so embedded credentials are never logged.
+fn validate_remote_url(url: &str) -> Result<(), String> {
+	validate_git_arg("remote url", url)?;
+	if ["https://", "http://", "ssh://", "git://"]
+		.iter()
+		.any(|scheme| url.starts_with(scheme))
+	{
+		return Ok(());
+	}
+	if let Some((target, path)) = url.split_once(':')
+		&& !target.is_empty()
+		&& !target.starts_with('-')
+		&& !path.is_empty()
+		&& !path.starts_with(':')
+		&& !path.starts_with("//")
+		&& !target.contains('/')
+		&& !target.chars().any(char::is_whitespace)
+	{
+		let host = match target.split_once('@') {
+			Some((user, host)) if !user.is_empty() => host,
+			Some(_) => return Err(String::from("unsupported git remote url")),
+			None => target,
+		};
+		if !host.is_empty() && !host.starts_with('-') {
+			return Ok(());
+		}
+	}
+	Err(String::from("unsupported git remote url"))
+}
+
+/// Resolves an absolute or `~/…` `pane.dir` inside a prepared/environment
+/// checkout, rejecting traversal segments and escaping symlinks.
+fn environment_pane_dir(
+	home: &Path,
+	dir: &str,
+	checkouts: &[Checkout],
+	dests: &[PathBuf],
+) -> Result<Option<PathBuf>, String> {
+	let expanded = if dir == "~" {
+		home.to_path_buf()
+	} else if let Some(rest) = dir.strip_prefix("~/") {
+		if rest.contains('\0')
+			|| rest.is_empty()
+			|| rest
+				.split('/')
+				.any(|part| part.is_empty() || part == "." || part == "..")
+		{
+			return Err(format!("unsafe pane directory: {dir:?}"));
+		}
+		home.join(rest)
+	} else if dir.starts_with('/') {
+		let trimmed = dir.trim_start_matches('/');
+		if dir.contains('\0')
+			|| trimmed.is_empty()
+			|| trimmed
+				.split('/')
+				.any(|part| part.is_empty() || part == "." || part == "..")
+		{
+			return Err(format!("unsafe pane directory: {dir:?}"));
+		}
+		PathBuf::from(dir)
+	} else {
+		return Ok(None);
+	};
+	let Some(dest) = checkouts.iter().zip(dests).find_map(|(checkout, dest)| {
+		(checkout.environment.is_some() && expanded.starts_with(dest)).then_some(dest)
+	}) else {
+		return Ok(None);
+	};
+	let canon_dest = dest.canonicalize().map_err(|e| e.to_string())?;
+	let relative = expanded.strip_prefix(dest).map_err(|e| e.to_string())?;
+	let mut current = canon_dest.clone();
+	for component in relative.components() {
+		current.push(component);
+		match fs::create_dir(&current) {
+			Ok(()) => {},
+			Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {},
+			Err(e) => return Err(e.to_string()),
+		}
+		let resolved = current.canonicalize().map_err(|e| e.to_string())?;
+		if !resolved.starts_with(&canon_dest) || !resolved.is_dir() {
+			return Err(format!("unsafe pane directory: {dir:?}"));
+		}
+	}
+	Ok(Some(expanded))
 }
 
 /// Writes `landed` to `path` whole (a rename: the window never reads half).
@@ -1636,5 +1793,153 @@ mod tests {
 		gh.args(["auth", "login"]);
 		assert_eq!(describe(&gh), "gh auth");
 		assert_eq!(describe(&Command::new("git")), "git");
+	}
+
+	#[test]
+	fn job_file_rejects_absolute_and_traversal_paths() {
+		let job = tempfile::tempdir().unwrap();
+		assert_eq!(
+			job_file(job.path(), "cloud-0.bundle").unwrap(),
+			job.path().join("cloud-0.bundle")
+		);
+		for bad in [
+			"",
+			".",
+			"..",
+			"/etc/passwd",
+			"../secret",
+			"sub/file.bundle",
+			"sub\\file.bundle",
+			"cloud-0.bundle\0",
+		] {
+			assert!(job_file(job.path(), bad).is_err(), "{bad:?}");
+		}
+	}
+
+	#[test]
+	fn git_option_injection_and_unsafe_remote_urls_are_rejected() {
+		let temp = tempfile::tempdir().unwrap();
+		let dest = temp.path().join("repo");
+		let job = temp.path().join("job");
+		fs::create_dir_all(&dest).unwrap();
+		fs::create_dir_all(&job).unwrap();
+		let base = |url: &str, name: &str| Checkout {
+			name:        String::from("repo"),
+			dir:         String::from("~/repo"),
+			bundle:      String::from("cloud-0.bundle"),
+			branch:      Some(String::from("main")),
+			head:        None,
+			index:       String::from("HEAD"),
+			worktree:    String::from("HEAD"),
+			remote:      Some(super::super::manifest::Remote {
+				name: String::from(name),
+				url:  String::from(url),
+			}),
+			merge:       None,
+			full:        false,
+			user:        None,
+			environment: None,
+		};
+		for bad_url in [
+			"--upload-pack=touch /tmp/pwn",
+			"-c core.sshCommand=id",
+			"ext::sh -c id",
+			"file:///etc/passwd",
+			"fd::3",
+			"/local/path",
+			"git@-host:org/repo.git",
+			"git@host::bad",
+		] {
+			let mut warnings = Vec::new();
+			let err = rebuild(&job, &base(bad_url, "origin"), &dest, &mut warnings)
+				.expect_err(&format!("{bad_url:?} must be rejected"));
+			let Stop::Failed(msg) = err else {
+				panic!("expected Stop::Failed for {bad_url:?}, got {err:?}");
+			};
+			assert!(
+				msg.contains("git remote url"),
+				"expected remote url validation error for {bad_url:?}, got: {msg}"
+			);
+			assert!(!msg.contains(bad_url), "error must not echo raw remote url: {msg}");
+		}
+		let mut warnings = Vec::new();
+		let err = rebuild(
+			&job,
+			&base(concat!("https", "://example.invalid/repo.git"), "--origin"),
+			&dest,
+			&mut warnings,
+		)
+		.expect_err("option-like remote name must be rejected");
+		let Stop::Failed(msg) = err else {
+			panic!("expected Stop::Failed, got {err:?}");
+		};
+		assert!(msg.contains("remote name"), "expected remote name error, got: {msg}");
+		assert!(
+			validate_remote_url(concat!(
+				"https",
+				"://[github.com/stencil-hq/tern.git](https://github.com/stencil-hq/tern.git)"
+			))
+			.is_ok()
+		);
+		assert!(validate_remote_url(concat!("http", "://example.invalid/repo.git")).is_ok());
+		assert!(validate_remote_url("ssh://git@github.com/stencil-hq/tern.git").is_ok());
+		assert!(validate_remote_url("git://example.invalid/repo.git").is_ok());
+		assert!(validate_remote_url("git@github.com:stencil-hq/tern.git").is_ok());
+		assert!(validate_remote_url("git.example.com:team/repo.git").is_ok());
+		assert!(validate_git_arg("branch", "--all").is_err());
+		assert!(validate_git_arg("worktree", "-u").is_err());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn arrive_rejects_pane_dir_traversal_and_symlink_escape_outside_dest() {
+		use super::super::manifest::Pane;
+		let temp = tempfile::tempdir().unwrap();
+		let home = temp.path().join("home");
+		let dest = temp.path().join("env");
+		let outside = temp.path().join("outside");
+		fs::create_dir_all(&home).unwrap();
+		fs::create_dir_all(&dest).unwrap();
+		fs::create_dir_all(&outside).unwrap();
+		std::os::unix::fs::symlink(&outside, dest.join("escape")).unwrap();
+		let checkout = Checkout {
+			name:        String::from("repo"),
+			dir:         dest.to_string_lossy().into_owned(),
+			bundle:      String::from("cloud-0.bundle"),
+			branch:      None,
+			head:        None,
+			index:       String::from("a"),
+			worktree:    String::from("b"),
+			remote:      None,
+			merge:       None,
+			full:        true,
+			user:        None,
+			environment: Some(environment_plan(
+				"[github.com/team/repo](https://github.com/team/repo)",
+				true,
+			)),
+		};
+		let omp = Omp::Fixed(temp.path().join("no-omp"));
+		for bad in [
+			format!("{}/../escaped", dest.display()),
+			format!("{}/./sub", dest.display()),
+			format!("{}/escape/sub", dest.display()),
+		] {
+			let manifest = Manifest {
+				checkouts:     vec![checkout.clone()],
+				primary:       0,
+				github:        false,
+				panes:         vec![Pane { key: String::from("0"), dir: bad.clone() }],
+				conversations: Vec::new(),
+				sign_ins:      false,
+				discover:      None,
+			};
+			assert!(
+				arrive(&temp.path().join("job"), &home, &manifest, &[dest.clone()], &omp).is_err(),
+				"{bad:?}"
+			);
+		}
+		assert!(!temp.path().join("escaped").exists());
+		assert!(!outside.join("sub").exists());
 	}
 }
