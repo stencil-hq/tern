@@ -23,6 +23,13 @@ use stencil_hash::HashMap;
 
 use crate::{Document, NodeId};
 
+#[cfg(test)]
+thread_local! {
+	/// Nodes [`Document::refresh_context`] looked at for subscribers on this
+	/// thread.
+	static CONTEXT_VISITS: Cell<usize> = const { Cell::new(0) };
+}
+
 /// Empty only while [`Document::with_node_state`] lends the allocation.
 type StateSlot = Option<Box<dyn Any>>;
 
@@ -492,10 +499,6 @@ impl Document {
 		let mut pending = SmallVec::<[(NodeId, Option<ContextEffect>, Option<TypeId>); 4]>::new();
 		let mut effects = 0;
 		let mut collect = |node, watches: &[ContextWatch]| {
-			// A move changes every context, but only under the moved root.
-			if kind.is_none() && !self.inclusive_ancestors(node).any(|p| p == root) {
-				return;
-			}
 			for watch in watches {
 				if kind.is_some_and(|k| k != watch.kind) {
 					continue;
@@ -515,17 +518,29 @@ impl Document {
 				pending.push((node, watch.run.clone(), watch.reader));
 			}
 		};
-		if self.children(root).is_empty() {
-			// Most insertions are new leaves: just one lookup, regardless of
-			// how many other nodes read context.
-			if let Some(watches) = self.states.watches.get(&root) {
-				collect(root, watches);
+		let visit = |node| {
+			#[cfg(test)]
+			CONTEXT_VISITS.update(|visits| visits + 1);
+			node
+		};
+		// Most insertions are new leaves or small branches (a list's rows),
+		// which must not cost a look at every subscriber elsewhere. Providers
+		// and moved branches can cover thousands of unwatched nodes instead:
+		// visit whichever is fewer, the branch or the subscribers.
+		let subscribers = self.states.watches.len();
+		if self.subtree(root).map(visit).nth(subscribers).is_none() {
+			for node in self.subtree(root) {
+				if let Some(watches) = self.states.watches.get(&node) {
+					collect(node, watches);
+				}
 			}
 		} else {
-			// Providers and moved branches can cover thousands of unwatched
-			// nodes. Never walk those subtrees to find their subscribers.
 			for (&node, watches) in &self.states.watches {
-				collect(node, watches);
+				let node = visit(node);
+				// A move changes every context, but only under the moved root.
+				if kind.is_some() || self.inclusive_ancestors(node).any(|p| p == root) {
+					collect(node, watches);
+				}
 			}
 		}
 		// Synchronous effects run parent first and in registration order on
@@ -655,6 +670,42 @@ mod tests {
 		doc.provide(left, "old");
 		doc.provide(right, "new");
 		assert_eq!(doc.text_content(group), "newinner");
+	}
+
+	/// Mounting a list of finished rows looks for subscribers in each row
+	/// alone, not among those of every row already there, and a row that
+	/// moves to another scope still tells its own.
+	#[test]
+	fn inserted_branches_do_not_visit_every_other_subscriber() {
+		const ROWS: usize = 1000;
+		let mut doc = Document::new();
+		let [left, right] = std::array::from_fn(|_| doc.create(Tag::Div));
+		doc.append(doc.body(), left);
+		doc.append(doc.body(), right);
+		doc.provide(left, "left");
+		doc.provide(right, "right");
+		super::CONTEXT_VISITS.set(0);
+		let rows: Vec<_> = (0..ROWS)
+			.map(|_| {
+				let [row, label] = std::array::from_fn(|_| doc.create(Tag::Div));
+				doc.append(row, label);
+				doc.watch_context::<&str>(label, |d, n| {
+					let value = d.context::<&str>(n).copied().unwrap_or("none");
+					d.set_text(n, value);
+				});
+				doc.append(left, row);
+				row
+			})
+			.collect();
+		let visits = super::CONTEXT_VISITS.get();
+		assert!(visits <= 10 * ROWS, "{ROWS} rows visited {visits} nodes");
+
+		doc.append(right, rows[0]);
+		assert_eq!(doc.text_content(rows[0]), "right");
+		assert_eq!(doc.text_content(rows[1]), "left");
+		doc.provide(left, "new");
+		assert_eq!(doc.text_content(rows[0]), "right");
+		assert_eq!(doc.text_content(left), "new".repeat(ROWS - 1));
 	}
 
 	#[test]
