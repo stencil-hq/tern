@@ -2264,12 +2264,6 @@ pub(crate) fn hidden_boundary_memo(
 	hidden
 }
 
-/// Whether [`deferred_animation`] parked `node`'s CSS effects for the reveal
-/// and no pass has resolved it since.
-pub(crate) fn awaits_reveal(nodes: &Nodes, node: NodeId) -> bool {
-	nodes[node].style.cache.resume_animation
-}
-
 /// Carries invalidation out of a hidden boundary before the old parent is
 /// unlinked. Reparenting cannot discard its unpublished inherited values.
 pub(crate) fn moving(doc: &mut Document, node: NodeId) {
@@ -2293,9 +2287,8 @@ struct DeferredPlan {
 	display: Option<Keyword>,
 }
 
-/// Records sparse animation work beneath an omitted boundary, without
-/// scheduling a visible ancestor pass: on reveal the node's CSS effects
-/// resume where the timeline is, and the ones never started start.
+/// Marks a parked animation for sampling at the current timeline time when
+/// revealed, without scheduling a visible ancestor pass now.
 pub(crate) fn deferred_animation(doc: &mut Document, node: NodeId) {
 	doc.nodes[node].style.cache.resume_animation = true;
 	doc.nodes[node].dirty.insert(Dirty::ANIMATED);

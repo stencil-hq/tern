@@ -59,11 +59,6 @@ impl Pending {
 		self.hiders.keys().copied()
 	}
 
-	/// How many elements wait.
-	pub fn len(&self) -> usize {
-		self.hiders.len()
-	}
-
 	/// Whether no element waits.
 	pub fn is_empty(&self) -> bool {
 		self.hiders.is_empty()

@@ -367,15 +367,6 @@ impl Keyframe {
 	}
 }
 
-/// What a hidden boundary can defer, derived while sampling the effects.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Parking {
-	#[default]
-	None,
-	Unstarted,
-	Running,
-}
-
 /// Playback state between the first effect attaching and the last leaving.
 #[derive(Clone, Debug, Default)]
 struct Play {
@@ -398,8 +389,8 @@ pub struct NodeAnim {
 	queued:        bool,
 	/// Listed in [`AnimState::effect_nodes`].
 	indexed:       bool,
-	/// Running CSS effects may park, or CSS effects need their first reveal.
-	parking:       Parking,
+	/// Running effects can park because none is a running WAAPI animation.
+	parkable:      bool,
 	/// CSS may retarget tracks without changing their effect ids.
 	tracks_epoch:  u64,
 	/// CSS animations configured while unrendered, awaiting reveal.
@@ -607,6 +598,9 @@ pub struct AnimState {
 	/// Deferred parking scans that visited the sparse candidate lists.
 	#[cfg(test)]
 	hide_scans:             u64,
+	/// Nodes considered for parking ([`hide_deferred`]).
+	#[cfg(test)]
+	park_checks:            usize,
 	/// Pending elements looked at after a reveal ([`start_shown`]).
 	#[cfg(test)]
 	reveal_checks:          u64,
@@ -657,7 +651,7 @@ impl AnimState {
 	/// frames. Never accumulate more stale ids than a full scan would cost.
 	fn check_parking(&mut self, node: NodeId) {
 		if !self.park_all {
-			if self.park_check.len() > self.running.len() + self.pending.len() {
+			if self.park_check.len() > self.running.len() {
 				self.park_all = true;
 				self.park_check.clear();
 			} else {
@@ -1228,7 +1222,7 @@ pub(crate) fn disconnected(doc: &mut Document, root: NodeId) {
 			continue;
 		};
 		stack.extend_from_slice(&n.children);
-		if n.anim.parking != Parking::None {
+		if n.anim.parkable {
 			doc.anim.check_parking(id);
 		}
 		n.anim.fresh = true;
@@ -1313,8 +1307,7 @@ pub(crate) fn inserted(doc: &mut Document, child: NodeId) {
 /// tick decides whether it moved ([`landed`]).
 pub(crate) fn lifted(doc: &mut Document, root: NodeId, parent: NodeId) {
 	let state = &mut doc.anim;
-	state.park_all |=
-		state.below_hidden.contains_key(&root) || doc.nodes[root].anim.parking != Parking::None;
+	state.park_all |= state.below_hidden.contains_key(&root) || doc.nodes[root].anim.parkable;
 	if !state.below_hidden.is_empty() {
 		forget_below(&doc.nodes, &mut state.below_hidden, root, &mut state.stack);
 	}
@@ -1335,8 +1328,7 @@ fn landed(doc: &mut Document) {
 		}
 		if doc.is_attached(root) {
 			let state = &mut doc.anim;
-			state.park_all |=
-				state.below_hidden.contains_key(&root) || doc.nodes[root].anim.parking != Parking::None;
+			state.park_all |= state.below_hidden.contains_key(&root) || doc.nodes[root].anim.parkable;
 			forget_below(&doc.nodes, &mut state.below_hidden, root, &mut state.stack);
 			reparented |= doc.parent(root) != Some(parent);
 		} else {
@@ -1394,7 +1386,7 @@ fn reinserted(doc: &mut Document) {
 				continue;
 			};
 			stack.extend_from_slice(&n.children);
-			if n.anim.parking != Parking::None {
+			if n.anim.parkable {
 				doc.anim.check_parking(id);
 			}
 			let base = Rc::clone(&n.style.base);
@@ -1706,15 +1698,12 @@ pub(crate) fn freed(state: &mut AnimState, node: NodeId, anim: &NodeAnim) {
 /// Parks the effects below opted-in hidden boundaries
 /// ([`crate::retention::Styling::Deferred`]): the retained subtree keeps its
 /// CSS transitions and animations, and their timelines go on, but nothing
-/// samples them while hidden, so a hidden view costs no frames. The reveal
-/// resumes the parked ones where the timeline is and starts the ones never
-/// started ([`crate::style::deferred_animation`]); finished and paused ones
-/// hold their values meanwhile. WAAPI animations keep advancing. Runs on a
-/// restyle while some boundary hides, over only the nodes it can park (still
-/// sampled, or with CSS animations never started), not once per hidden pane,
-/// clean descendant or filling effect: effects parked by an earlier pass are
-/// skipped, and the walk for a hidden boundary above visits each ancestor
-/// once while the same boundaries hide and nothing moves, not once per pass.
+/// samples them while hidden, so a hidden view costs no frames.
+/// [`crate::style::deferred_animation`] makes the reveal sample them again.
+/// Finished and paused effects hold their values; WAAPI keeps advancing.
+/// Unstarted effects already wait on their `display: none` hider in [`Pending`]
+/// and need no parking. The ancestor walk is memoized until a boundary
+/// changes or a node moves.
 pub(crate) fn hide_deferred(doc: &mut Document) {
 	if doc.anim.park_check.is_empty()
 		&& !doc.anim.park_all
@@ -1732,10 +1721,8 @@ pub(crate) fn hide_deferred(doc: &mut Document) {
 	let mut path = std::mem::take(&mut doc.anim.path);
 	path.clear();
 	crate::style::hiding_changed(doc, &mut path);
-	// No effect runs and no node awaits a reveal: nothing can be parked this
-	// pass, so the sparse walk would only revisit stale candidates. The
-	// boundaries that started or stopped hiding still drop their answers.
-	if doc.anim.running.is_empty() && doc.anim.pending.is_empty() {
+	// With no running effects, clear stale candidates and ancestor answers.
+	if doc.anim.running.is_empty() {
 		doc.anim.park_check.clear();
 		below.clear();
 		doc.anim.stack = stack;
@@ -1753,28 +1740,28 @@ pub(crate) fn hide_deferred(doc: &mut Document) {
 	// Only a change of ancestry can affect an unchanged candidate. Starting
 	// or finishing a transition elsewhere need not scan all running effects.
 	if boundaries_changed || all {
-		stack.extend(doc.anim.running.iter().copied());
-		stack.extend(doc.anim.pending.nodes());
+		stack.extend_from_slice(&doc.anim.running);
 		doc.anim.park_check.clear();
 	} else {
 		stack.append(&mut doc.anim.park_check);
 	}
 	let mut parked = false;
 	while let Some(node) = stack.pop() {
+		#[cfg(test)]
+		{
+			doc.anim.park_checks += 1;
+		}
 		let Some(n) = doc.nodes.get(node) else {
 			continue;
 		};
-		let anim = &n.anim;
-		// Parked by an earlier pass: off the running list, marked for the reveal.
-		if anim.parking == Parking::None
-			|| (!anim.queued && crate::style::awaits_reveal(&doc.nodes, node))
+		if !n.anim.queued
+			|| !n.anim.parkable
 			|| !crate::style::hidden_boundary_memo(&doc.nodes, node, &mut below, &mut path)
 		{
 			continue;
 		}
-		if anim.parking == Parking::Running {
-			parked |= std::mem::take(&mut doc.nodes[node].anim.queued);
-		}
+		doc.nodes[node].anim.queued = false;
+		parked = true;
 		crate::style::deferred_animation(doc, node);
 	}
 	doc.anim.stack = stack;
@@ -2033,10 +2020,8 @@ fn refresh_with_clock(
 
 	let mut next: Option<f64> = None;
 	let mut waapi = false;
-	let mut has_css = false;
 	let mut linked = false;
 	for e in anim.effects() {
-		has_css |= matches!(e.kind, Kind::Css { .. });
 		linked |= scroll_timeline::active(e);
 		if e.running() {
 			waapi |= matches!(e.kind, Kind::Waapi);
@@ -2050,15 +2035,9 @@ fn refresh_with_clock(
 		state.scroll_due |= state.scroll_cache.track(node, anim);
 	}
 	let running = next.is_some();
-	let parking = if running && !waapi {
-		Parking::Running
-	} else if anim.pending_css && !has_css {
-		Parking::Unstarted
-	} else {
-		Parking::None
-	};
-	let was = std::mem::replace(&mut anim.parking, parking);
-	if parking != Parking::None && (parking != was || (running && !anim.queued)) {
+	let parkable = running && !waapi;
+	let was_parkable = std::mem::replace(&mut anim.parkable, parkable);
+	if parkable && (!was_parkable || !anim.queued) {
 		state.check_parking(node);
 	}
 	if let Some(at) = next {

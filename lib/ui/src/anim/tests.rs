@@ -5,8 +5,9 @@ use super::{
 	restyled, tick,
 };
 use crate::{
-	ComputedStyle, Document, NodeId, Tag,
+	ComputedStyle, Document, NodeId, Retention, Tag,
 	css::{self, Length, Property as P, TimingFunction, Value},
+	retention::Styling,
 	style::Vars,
 };
 
@@ -1703,6 +1704,45 @@ fn a_reveal_updates_only_the_pending_animations_it_shows() {
 	doc.remove_class(kept, "off");
 	doc.update(200.0);
 	assert!(hidden.iter().all(|&node| !doc.node(node).anim.is_empty()));
+}
+
+#[test]
+fn hiding_a_retained_pane_does_not_scan_waiting_animations() {
+	let (mut doc, panes) = doc_with(
+		"@keyframes fade{from{opacity:0}to{opacity:1}}
+		 .off{display:none}
+		 .spin{animation:fade 1s linear infinite}",
+		&["off", "on"],
+	);
+	let [hidden, pane] = panes[..] else {
+		unreachable!()
+	};
+	doc.set_retention(pane, Retention { styling: Styling::Deferred, ..Retention::NONE });
+	let spin = |doc: &mut Document, pane| {
+		let node = doc.create(Tag::Div);
+		doc.add_class(node, "spin");
+		doc.append(pane, node);
+		node
+	};
+	let waiting = spin(&mut doc, hidden);
+	for _ in 1..32 {
+		spin(&mut doc, hidden);
+	}
+	let running = spin(&mut doc, pane);
+	doc.update(0.0);
+
+	let checks = doc.anim.park_checks;
+	doc.add_class(pane, "off");
+	doc.update(100.0);
+	assert!(doc.anim.running().is_empty(), "the retained animation parks");
+	assert_eq!(doc.anim.park_checks - checks, 1, "only the running animation needs parking");
+
+	doc.remove_class(pane, "off");
+	doc.update(300.0);
+	assert_close(computed_opacity(&doc, running), 0.3);
+	doc.remove_class(hidden, "off");
+	doc.update(500.0);
+	assert_close(computed_opacity(&doc, waiting), 0.0);
 }
 
 /// An element waiting on a `display: none` pane inside another starts with
