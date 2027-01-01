@@ -219,8 +219,7 @@ pub struct Presenter {
 	callback:   Option<f64>,
 	/// GPU buffers go through shared memory (the compositor refused one).
 	read_back:  bool,
-	/// Frames are read instead of shown until one of this aspect (width
-	/// over height) comes ([`grab`](Self::grab)).
+	/// The aspect of frames to read instead of showing them ([`grab`](Self::grab)).
 	grab:       Option<f64>,
 }
 
@@ -501,28 +500,21 @@ impl Presenter {
 		}
 	}
 
-	/// Reads the page's next frames instead of showing them (the one shown
-	/// stays) until one of `aspect` (width over height, to the pixel)
-	/// comes, which goes out as [`Effects::grabbed`]; `None` shows frames
-	/// again.
+	/// Reads frames of `aspect` until the capture ends ([`super::Presenter::grab`]).
 	pub const fn grab(&mut self, aspect: Option<f64>) {
 		self.grab = aspect;
 	}
 
 	/// A frame read while grabbing: handed back at once, and taken when it
 	/// has the aspect waited for.
-	fn grabbed(&mut self, frame: &Frame<'_>, aspect: f64) -> Effects {
+	fn grabbed(&self, frame: &Frame<'_>, aspect: f64) -> Effects {
 		let mut effects = Effects { frame_done: true, ..Effects::default() };
 		if let Frame::Dmabuf(dmabuf) = frame
 			&& (!self.dmabufs.contains_key(&dmabuf.key) || self.shown != Shown::Dmabuf(dmabuf.key))
 		{
 			effects.release.push(dmabuf.key);
 		}
-		let still = still(frame, aspect);
-		if still.is_some() {
-			self.grab = None;
-			effects.grabbed = still;
-		}
+		effects.grabbed = still(frame, aspect);
 		effects
 	}
 

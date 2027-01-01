@@ -240,8 +240,7 @@ pub struct Presenter {
 	pending: Option<f64>,
 	/// Seconds between refreshes of the window's monitor.
 	period:  f64,
-	/// Frames are read instead of shown until one of this aspect (width
-	/// over height) comes ([`grab`](Self::grab)).
+	/// The aspect of frames to read instead of showing them ([`grab`](Self::grab)).
 	grab:    Option<f64>,
 	/// Rows of a crop for `PutImage`.
 	scratch: Vec<u8>,
@@ -564,10 +563,7 @@ impl Presenter {
 		let _ = self.x.xcb.configure_window(self.window, &aux);
 	}
 
-	/// Reads the page's next frames instead of showing them (the one shown
-	/// stays) until one of `aspect` (width over height, to the pixel)
-	/// comes, which goes out as [`Effects::grabbed`]; `None` shows frames
-	/// again.
+	/// Reads frames of `aspect` until the capture ends ([`super::Presenter::grab`]).
 	pub const fn grab(&mut self, aspect: Option<f64>) {
 		self.grab = aspect;
 	}
@@ -582,9 +578,6 @@ impl Presenter {
 		if let Some(aspect) = self.grab {
 			effects.frame_done = true;
 			effects.grabbed = still(&frame, aspect);
-			if effects.grabbed.is_some() {
-				self.grab = None;
-			}
 			return effects;
 		}
 		let [.., pw, ph] = self.page_px();

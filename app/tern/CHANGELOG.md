@@ -389,6 +389,7 @@ versions (`src/changelog.rs`).
 #### Linux
 
 - Turning the mouse wheel over a browser block scrolls smoothly instead of jumping
+- Taking a screenshot of a browser block at a different scale could time out even after the page finished drawing
 - The code editor could crash while composing text with an input method on Wayland
 - Tern now starts with CPU rendering when no graphics adapter can run the renderer
 - Inside WSL, panes lost the Windows folders on `PATH` and WSL's own variables, so `explorer.exe`, `clip.exe` and other Windows programs were not found
