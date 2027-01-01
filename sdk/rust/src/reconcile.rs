@@ -208,7 +208,9 @@ impl<'a, M> Build<'a, M> {
 				.and_then(Value::as_str)
 				.is_some_and(|k| slots.contains(&k))
 		};
-		nodes.sort_by_key(slotted);
+		if !slots.is_empty() {
+			nodes.sort_by_key(slotted);
+		}
 		for slot in &slots {
 			props.insert((*slot).into(), Value::String(format!("{id}.{slot}")));
 		}
