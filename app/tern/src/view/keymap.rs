@@ -72,8 +72,10 @@
 //! `cmd`/`super`) and one key, or a modifier alone ([`Shortcut`]): a
 //! character as the layout types it (`ctrl+shift+2`, `cmd+plus`), a named
 //! key, `f1`–`f20`, or a physical key (`cmd+digit_1`, `ctrl+key_a`,
-//! `alt+bracket_left`). A press tries its physical key, the
-//! character it typed, then the character its key types alone, so
+//! `alt+bracket_left`). On macOS, Command, Control and Option chords use
+//! the physical key on the last ASCII-capable layout, like global hot keys.
+//! A press tries its physical key, the character it typed, then the
+//! character its key types alone, so
 //! `ctrl+shift+2` is ⌃⇧2 whether ⇧2 types `@` (US) or `'` (Turkish); last,
 //! where the layout types a letter of another alphabet (Cyrillic, Greek, …),
 //! its key's US character, so `cmd+t` opens a tab on a Russian layout too,

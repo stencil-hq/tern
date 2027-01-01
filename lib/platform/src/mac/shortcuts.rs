@@ -482,8 +482,38 @@ const fn us_key(ch: char) -> Option<(u16, bool)> {
 /// layout, unshifted or else with Shift (`true`). `None` when the layout
 /// has no key for it or no Unicode layout data.
 fn layout_key(ch: char) -> Option<(u16, bool)> {
-	// SAFETY: called on the main thread (host methods run there), as the
-	// Text Input Sources API requires; the source is released below.
+	with_ascii_layout(|read| {
+		[false, true].into_iter().find_map(|shift| {
+			(0..=LAST_MAIN_KEY)
+				.filter(|&code| code != ISO_SECTION)
+				.chain([ISO_SECTION])
+				.find(|&code| read(code, shift) == Some(ch))
+				.map(|code| (code, shift))
+		})
+	})
+}
+
+/// The inverse of `layout_key` for local shortcuts: read the physical key
+/// on the same layout as global hot keys, with and without Shift.
+pub(super) fn shortcut_chars(code: u16, shift: bool) -> Option<(char, char)> {
+	if code > LAST_MAIN_KEY || matches!(code, vk::RETURN | vk::TAB | vk::SPACE) {
+		return None;
+	}
+	with_ascii_layout(|read| {
+		let base = read(code, false)?;
+		let key = if shift { read(code, true)? } else { base };
+		Some((key, base))
+	})
+}
+
+/// Borrow the most recent ASCII-capable layout for one lookup. Text Input
+/// Sources tracks layout changes, including switches to a non-Latin source.
+fn with_ascii_layout<T>(
+	lookup: impl FnOnce(&dyn Fn(u16, bool) -> Option<char>) -> Option<T>,
+) -> Option<T> {
+	objc2::MainThreadMarker::new()?;
+	// SAFETY: on the main thread as the Text Input Sources API requires;
+	// the source is released below.
 	let source = unsafe { TISCopyCurrentASCIICapableKeyboardLayoutInputSource() };
 	if source.is_null() {
 		return None;
@@ -498,13 +528,7 @@ fn layout_key(ch: char) -> Option<(u16, bool)> {
 			let layout = unsafe { CFDataGetBytePtr(data) }.cast::<c_void>();
 			// SAFETY: plain getter.
 			let keyboard = u32::from(unsafe { LMGetKbdType() });
-			[false, true].into_iter().find_map(|shift| {
-				(0..=LAST_MAIN_KEY)
-					.filter(|&code| code != ISO_SECTION)
-					.chain([ISO_SECTION])
-					.find(|&code| translate(layout, keyboard, code, shift) == Some(ch))
-					.map(|code| (code, shift))
-			})
+			lookup(&|code, shift| translate(layout, keyboard, code, shift))
 		})
 		.flatten();
 	// SAFETY: releases the +1 reference from the copy above; `data` and

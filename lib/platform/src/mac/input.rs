@@ -363,17 +363,36 @@ pub fn right_option_event(event: &NSEvent, on: bool, pc_keys: bool) -> Option<Re
 	)
 }
 
+/// Read chords by hardware key code, before asking AppKit for text. Use
+/// the same layout for both readings so the bare Cyrillic letter cannot
+/// offer the US key as a second, unrelated shortcut.
+fn logical_key(
+	event: &NSEvent,
+	mods: Modifiers,
+	shortcut: impl FnOnce(u16, bool) -> Option<(char, char)>,
+) -> (Key, Code, Option<char>) {
+	let native = event.keyCode();
+	let code = keycodes::from_mac(native);
+	if (mods.primary || mods.secondary || mods.alt)
+		&& let Some((key, base)) = shortcut(native, mods.shift)
+	{
+		return (Key::Char(key), code, Some(base));
+	}
+	(key_for(event, code), code, None)
+}
+
 /// Builds the [`Event::Key`] for a key-down or key-up `NSEvent`.
 pub fn key_event(event: &NSEvent, down: bool) -> Event {
-	let code = keycodes::from_mac(event.keyCode());
+	let mods = modifiers(event.modifierFlags());
+	let (key, code, base) = logical_key(event, mods, super::shortcuts::shortcut_chars);
+	let unshifted = base
+		.or_else(|| printable(event.charactersByApplyingModifiers(NSEventModifierFlags::empty())));
 	Event::Key {
-		key: key_for(event, code),
+		key,
 		code,
-		// Not `charactersIgnoringModifiers`, which keeps Shift (and acts
-		// differently under Control): the key's own character.
-		unshifted: printable(event.charactersByApplyingModifiers(NSEventModifierFlags::empty())),
+		unshifted,
 		chars: event.characters().map_or_default(|chars| chars.to_string()),
-		mods: modifiers(event.modifierFlags()),
+		mods,
 		repeat: event.isARepeat(),
 		down,
 	}
@@ -451,8 +470,9 @@ pub fn pc_command(
 	event: &NSEvent,
 	appkit: impl FnOnce() -> Option<EditCommand>,
 ) -> Option<EditCommand> {
-	let code = keycodes::from_mac(event.keyCode());
-	pc(key_for(event, code), modifiers(event.modifierFlags()), appkit)
+	let mods = modifiers(event.modifierFlags());
+	let (key, ..) = logical_key(event, mods, super::shortcuts::shortcut_chars);
+	pc(key, mods, appkit)
 }
 
 /// [`pc_command`] of `key` with `mods` as AppKit reports them.
@@ -723,6 +743,34 @@ mod tests {
 				}
 			}
 		}
+	}
+
+	#[test]
+	fn shortcuts_read_the_hardware_key_on_the_ascii_layout() {
+		// Dvorak positions. The event's text is deliberately unrelated.
+		let dvorak = |code, shift| match code {
+			0x0d => Some((if shift { '<' } else { ',' }, ',')),
+			0x2b => Some(('w', 'w')),
+			0x08 => Some(('j', 'j')),
+			_ => None,
+		};
+		let read = |code, flags| {
+			let event = right_option_native_key(NSEventType::KeyDown, code, flags, false);
+			logical_key(&event, modifiers(flags), dvorak)
+		};
+		let cmd = NSEventModifierFlags::Command;
+		assert_eq!(read(0x0d, cmd), (Key::Char(','), Code::KeyW, Some(',')));
+		assert_eq!(read(0x2b, cmd), (Key::Char('w'), Code::Comma, Some('w')));
+		for flags in [NSEventModifierFlags::Control, NSEventModifierFlags::Option] {
+			assert_eq!(read(0x08, flags), (Key::Char('j'), Code::KeyC, Some('j')));
+		}
+		let shifted = read(0x0d, cmd | NSEventModifierFlags::Shift);
+		assert_eq!(shifted, (Key::Char('<'), Code::KeyW, Some(',')));
+		// Plain text still comes from the event ("stale-option-text").
+		for flags in [NSEventModifierFlags::empty(), NSEventModifierFlags::Shift] {
+			assert_eq!(read(0x0d, flags), (Key::Char('s'), Code::KeyW, None));
+		}
+		assert_eq!(read(vk::TAB, cmd).0, Key::Tab);
 	}
 
 	#[test]
