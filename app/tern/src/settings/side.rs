@@ -42,6 +42,9 @@ pub fn host_part(settings: &Settings) -> Map<String, Value> {
 /// Moves the host leaves of `tree` (at `path`) into `out`.
 fn keep_host(tree: Map<String, Value>, path: &mut Vec<String>, out: &mut Map<String, Value>) {
 	for (key, value) in tree {
+		if path.is_empty() && key == "plugin_grants" {
+			continue;
+		}
 		path.push(key);
 		let keys: Vec<&str> = path.iter().map(String::as_str).collect();
 		match (Settings::side(&keys), value) {
@@ -83,6 +86,9 @@ fn merge(
 	path: &mut Vec<String>,
 ) -> Result<(), String> {
 	for (key, value) in patch {
+		if path.is_empty() && key == "plugin_grants" {
+			return Err(String::from("`plugin_grants` cannot be changed remotely"));
+		}
 		path.push(key.clone());
 		let keys: Vec<&str> = path.iter().map(String::as_str).collect();
 		let slot = tree
@@ -137,6 +143,7 @@ mod tests {
 			json!({"nonsense": 1}),
 			json!({"agents": {"nonsense": 1}}),
 			json!({"shell": 5}),
+			json!({"plugin_grants": {"evil/window": ["host.run"]}}),
 		] {
 			let mut settings = before.clone();
 			assert!(apply_host(&mut settings, patch.as_object().expect("object")).is_err(), "{patch}");

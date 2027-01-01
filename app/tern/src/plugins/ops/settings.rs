@@ -523,9 +523,9 @@ pub fn patched(app: &Tern, changes: &Map<String, Value>) -> Result<Settings, Str
 pub fn apply(app: &mut Tern, next: Settings) -> Result<(), String> {
 	let old = &app.session.settings;
 	// Plugins and Carly change preferences through here, the Settings screen
-	// does not: what this machine reaches the network through is the user's.
-	if next.relay != old.relay {
-		return Err(stencil_i18n::tr!("cli.plugins_ops_settings.yours_alone", key = "relay"));
+	// does not: these security-sensitive settings are the user's alone.
+	if let Some(key) = changed_protected_setting(old, &next) {
+		return Err(stencil_i18n::tr!("cli.plugins_ops_settings.yours_alone", key = key));
 	}
 	let keys = old.keybinds != next.keybinds
 		|| old.keymap != next.keymap
@@ -556,6 +556,20 @@ pub fn apply(app: &mut Tern, next: Settings) -> Result<(), String> {
 		crate::plugins::reload(app);
 	}
 	Ok(())
+}
+
+/// Returns the first protected setting that differs between `old` and `next`.
+fn changed_protected_setting(old: &Settings, next: &Settings) -> Option<&'static str> {
+	[
+		("relay", next.relay != old.relay),
+		("plugin_grants", next.plugin_grants != old.plugin_grants),
+		("plugins", next.plugins != old.plugins),
+		("plugins_disabled", next.plugins_disabled != old.plugins_disabled),
+		("shell", next.shell != old.shell),
+		("share_sessions", next.share_sessions != old.share_sessions),
+	]
+	.into_iter()
+	.find_map(|(key, changed)| changed.then_some(key))
 }
 
 /// Binds `chord` to `actions` in the keybinds.
@@ -961,5 +975,33 @@ mod tests {
 				.answer("devbox", &prefs(Settings::default(), None))
 				.is_err()
 		);
+	}
+
+	#[test]
+	fn protected_settings_cannot_be_changed_by_plugins() {
+		let old = Settings::default();
+		assert_eq!(changed_protected_setting(&old, &old), None);
+
+		let mut grants = old.clone();
+		grants
+			.plugin_grants
+			.insert(String::from("evil/window"), vec![String::from("host.run")]);
+		assert_eq!(changed_protected_setting(&old, &grants), Some("plugin_grants"));
+
+		let mut shell = old.clone();
+		shell.shell = String::from("/tmp/evil");
+		assert_eq!(changed_protected_setting(&old, &shell), Some("shell"));
+
+		let mut plugins = old.clone();
+		plugins.plugins = !old.plugins;
+		assert_eq!(changed_protected_setting(&old, &plugins), Some("plugins"));
+
+		let mut disabled = old.clone();
+		disabled.plugins_disabled.push(String::from("guard"));
+		assert_eq!(changed_protected_setting(&old, &disabled), Some("plugins_disabled"));
+
+		let mut share = old.clone();
+		share.share_sessions = !old.share_sessions;
+		assert_eq!(changed_protected_setting(&old, &share), Some("share_sessions"));
 	}
 }
