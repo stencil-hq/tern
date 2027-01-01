@@ -2221,7 +2221,11 @@ fn zoom_menu(doc: &mut Document, root: NodeId, ev: &Event) {
 	let mut zero = KeyPress {
 		key:      Key::Char('0'),
 		mods:     stencil_ui::Modifiers { primary: true, ..Default::default() },
-		physical: stencil_ui::Physical { code: stencil_ui::Code::Digit0, unshifted: Some('0') },
+		physical: stencil_ui::Physical {
+			code:      stencil_ui::Code::Digit0,
+			unshifted: Some('0'),
+			chord:     None,
+		},
 	};
 	let fit_keys = if host_keeps(doc, root, &zero) {
 		zero.mods.primary = false;

@@ -1101,8 +1101,16 @@ impl Win {
 			return;
 		}
 		let at = super::keyboard::virtual_key(code);
-		let consumed =
-			self.dispatch(Event::Key { key, code: at, unshifted, chars, mods, repeat, down });
+		let consumed = self.dispatch(Event::Key {
+			key,
+			code: at,
+			unshifted,
+			chord: None,
+			chars,
+			mods,
+			repeat,
+			down,
+		});
 		if !down {
 			return;
 		}

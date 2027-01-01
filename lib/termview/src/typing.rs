@@ -17,7 +17,10 @@ use stencil_term::{KeyAction, KeyEvent};
 use stencil_ui::{Code, Key};
 
 use super::{
-	keys::{REPORT_ALL, REPORT_TEXT, all_mods, key_event, keypad_key, own_mod, silent_key},
+	keys::{
+		REPORT_ALL, REPORT_ALTERNATES, REPORT_TEXT, all_mods, key_event, keypad_key, own_mod,
+		silent_key,
+	},
 	*,
 };
 
@@ -129,7 +132,8 @@ impl Typing {
 		if own != Mods::EMPTY && !self.down.iter().any(|d| own_mod(d.key) == own) {
 			mods.remove(own);
 		}
-		let mut event = key_event(down.key, mods, down.pressed.us_char());
+		let base = base_key(&down.pressed, term.screen().key_flags());
+		let mut event = key_event(down.key, mods, base);
 		event.action = KeyAction::Release;
 		if mods.contains(Mods::SHIFT)
 			&& let (TermKey::Char(alone), Key::Char(typed)) = (down.key, down.pressed.key)
@@ -817,7 +821,13 @@ fn perform(
 	press: Press,
 ) -> bool {
 	if let Press::Send(key, mods) = press {
-		let sending = Sending::Key(key, mods, pressed.us_char());
+		let mut flags = 0;
+		lend(doc, root, |_, _, term| {
+			if let Some(term) = term.as_deref() {
+				flags = term.screen().key_flags();
+			}
+		});
+		let sending = Sending::Key(key, mods, base_key(pressed, flags));
 		if hold(doc, root, sending) {
 			show_held(doc, root);
 			return true;
@@ -856,7 +866,8 @@ fn perform(
 							.key(stroke(key, mods), term.screen(), ui.now);
 						// A plain Return follows the live end even from the composer.
 						let sending = key == TermKey::Enter && mods == Mods::EMPTY;
-						let mut event = key_event(key, mods, pressed.us_char());
+						let base = base_key(pressed, term.screen().key_flags());
+						let mut event = key_event(key, mods, base);
 						if term.screen().key_flags() != 0
 							&& mods.contains(Mods::SHIFT)
 							&& let TermKey::Char(typed) = key
@@ -895,6 +906,19 @@ fn perform(
 	handled
 }
 
+/// The base key the encoder gets for `pressed` in a program that set the
+/// keyboard `flags`: what the layout itself reads the chord as
+/// ([`KeyPress::latin_char`]), whose control code the legacy encoding sends;
+/// for a program told the alternate keys ([`REPORT_ALTERNATES`]) the
+/// protocol's base layout key, the US key at its position.
+fn base_key(pressed: &KeyPress, flags: u8) -> Option<char> {
+	if flags & REPORT_ALTERNATES == 0 {
+		pressed.latin_char()
+	} else {
+		pressed.us_char()
+	}
+}
+
 /// The input's keyup: tells the program a key it heard go down came up.
 ///
 /// The event goes on to the app either way, whose own chords and taps end
@@ -905,9 +929,13 @@ pub fn keyup(doc: &mut Document, root: NodeId, ev: &Event) {
 	};
 	lend(doc, root, |grid, _, term| {
 		let typing = &mut grid.typing;
+		// The layout's reading of a chord comes and goes with its modifiers.
+		let same = |a: stencil_ui::Physical, b: stencil_ui::Physical| {
+			a.code == b.code && a.unshifted == b.unshifted
+		};
 		typing
 			.struck
-			.take_if(|s| s.pressed.physical == pressed.physical);
+			.take_if(|s| same(s.pressed.physical, pressed.physical));
 		let Some(at) = typing.down.iter().position(|d| d.is(&pressed)) else {
 			return;
 		};

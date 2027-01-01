@@ -20,7 +20,10 @@ pub(super) fn trash_key() -> &'static str {
 /// Handles `KeyDown` synchronously on `Document` (preventing/stopping consumed
 /// keys immediately) and defers the state update to `Tern`.
 pub fn on_key_doc(doc: &mut Document, root: NodeId, pane_id: u64, ev: &mut Event) {
-	let Some(key) = ev.key else {
+	let Some(key) = ev
+		.key_press()
+		.map(|press| crate::view::keys::chord_key(&press))
+	else {
 		return;
 	};
 	let input_focused = doc

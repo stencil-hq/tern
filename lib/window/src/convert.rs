@@ -229,14 +229,18 @@ pub fn translate(event: Event) -> Option<InputEvent> {
 			let pencil = Pencil { gesture, preferred, hover: pos };
 			InputEvent::Pencil { pencil, phase }
 		},
-		Event::Key { key, code, unshifted, mods, repeat, down: true, .. } => InputEvent::KeyDown {
+		Event::Key { key, code, unshifted, chord, mods, repeat, down: true, .. } => {
+			InputEvent::KeyDown {
+				key: key.lowercase(),
+				mods,
+				repeat,
+				physical: Physical { code, unshifted, chord },
+			}
+		},
+		Event::Key { key, code, unshifted, chord, mods, down: false, .. } => InputEvent::KeyUp {
 			key: key.lowercase(),
 			mods,
-			repeat,
-			physical: Physical { code, unshifted },
-		},
-		Event::Key { key, code, unshifted, mods, down: false, .. } => {
-			InputEvent::KeyUp { key: key.lowercase(), mods, physical: Physical { code, unshifted } }
+			physical: Physical { code, unshifted, chord },
 		},
 		Event::KeyUnclaimed => InputEvent::KeyUnclaimed,
 		Event::Text(text) => InputEvent::Text(text),

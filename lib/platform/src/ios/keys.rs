@@ -80,7 +80,7 @@ impl Stroke {
 	/// The key going down or up, typing `chars` with `mods` held.
 	pub const fn event(self, chars: String, mods: Modifiers, down: bool) -> Event {
 		let Self { key, code, unshifted } = self;
-		Event::Key { key, code, unshifted, chars, mods, repeat: false, down }
+		Event::Key { key, code, unshifted, chord: None, chars, mods, repeat: false, down }
 	}
 }
 

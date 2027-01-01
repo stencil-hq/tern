@@ -1400,7 +1400,10 @@ fn key_up(doc: &mut Document, state: &RefCell<State>, ev: &mut Event) {
 		return;
 	};
 	let mut st = state.borrow_mut();
-	let bits = Keys::of(press.key, None) | Keys::of(press.latin_key(), None);
+	// The layout's reading of a chord comes and goes with its modifiers:
+	// the key is also what it was when pressed alone.
+	let alone = press.us_char().map_or(press.key, Key::Char);
+	let bits = Keys::of(press.key, None) | Keys::of(press.latin_key(), None) | Keys::of(alone, None);
 	if st.keys.0 & bits != 0 {
 		st.keys.0 &= !bits;
 		repaint(doc, &st);

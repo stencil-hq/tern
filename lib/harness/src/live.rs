@@ -1495,8 +1495,16 @@ fn press(
 		.or_else(|| synth::key_text(key, mods))
 		.unwrap_or_default();
 	let (code, unshifted) = key.us_physical();
-	let down =
-		Event::Key { key, code, unshifted, chars: chars.clone(), mods, repeat: false, down: true };
+	let down = Event::Key {
+		key,
+		code,
+		unshifted,
+		chord: None,
+		chars: chars.clone(),
+		mods,
+		repeat: false,
+		down: true,
+	};
 	let handled = window.inject(host, down);
 	let field = window.pane().doc().input().caret().is_some();
 	let command = synth::edit_command(key, mods);
@@ -1533,6 +1541,7 @@ fn press(
 		key,
 		code,
 		unshifted,
+		chord: None,
 		chars,
 		mods,
 		repeat: false,

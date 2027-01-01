@@ -936,7 +936,7 @@ fn press(app: &mut Tern, key: Key, held: Held) {
 /// standing in for a phone) types its character ([`typed`]).
 fn stroke(app: &mut Tern, key: Key, mods: Modifiers) {
 	let (code, unshifted) = key.us_physical();
-	let physical = Physical { code, unshifted };
+	let physical = Physical { code, unshifted, chord: None };
 	let typed = typed(key, mods);
 	let key = key.lowercase();
 	let down = InputEvent::KeyDown { key, mods, repeat: false, physical };

@@ -300,7 +300,7 @@ pub fn key_event(combo: &str, down: bool, held: &mut Modifiers) -> Result<Event,
 	}
 	let chars = key_text(key, mods).unwrap_or_default();
 	let (code, unshifted) = key.us_physical();
-	Ok(Event::Key { key, code, unshifted, chars, mods, repeat: false, down })
+	Ok(Event::Key { key, code, unshifted, chord: None, chars, mods, repeat: false, down })
 }
 
 /// [`parse_combo`] with the harness's error message.
@@ -505,6 +505,7 @@ mod tests {
 			key: Key::Other(Code::AltLeft),
 			code: Code::AltLeft,
 			unshifted: None,
+			chord: None,
 			chars: String::new(),
 			mods,
 			repeat: false,

@@ -1276,7 +1276,7 @@ mod tests {
 		let press = |c: char, code: Code, mods| KeyPress {
 			key: Key::Char(c),
 			mods,
-			physical: Physical { code, unshifted: Some(c) },
+			physical: Physical { code, unshifted: Some(c), chord: None },
 		};
 		let cmd = mods(false, false, true);
 		let apple = |p: &KeyPress| press_command(Keyboard::Apple, p);

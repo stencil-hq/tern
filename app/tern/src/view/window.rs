@@ -2903,7 +2903,7 @@ mod tests {
 				key:      Key::Char(c),
 				mods:     ctrl,
 				repeat:   false,
-				physical: Physical { code, unshifted },
+				physical: Physical { code, unshifted, chord: None },
 			};
 			assert!(Doc::ui(&mut app).handle_input(down), "⌃{c} consumed");
 		}
@@ -3326,7 +3326,7 @@ mod tests {
 			key:      Key::Char('t'),
 			mods:     Modifiers::default(),
 			repeat:   false,
-			physical: stencil_ui::Physical { code, unshifted },
+			physical: stencil_ui::Physical { code, unshifted, chord: None },
 		};
 		assert!(!app.ui().handle_input(down), "the host must still deliver the typed text");
 		assert!(
@@ -3346,7 +3346,7 @@ mod tests {
 			key:      Key::Char('w'),
 			mods:     ctrl,
 			repeat:   false,
-			physical: stencil_ui::Physical { code, unshifted },
+			physical: stencil_ui::Physical { code, unshifted, chord: None },
 		});
 		assert!(app.ui.holds_key(), "native menu arbitration must still run");
 		app.ui().handle_input(InputEvent::KeyUnclaimed);
@@ -3399,7 +3399,7 @@ mod tests {
 			key:      Key::Char('t'),
 			mods:     Modifiers::default(),
 			repeat:   false,
-			physical: stencil_ui::Physical { code, unshifted },
+			physical: stencil_ui::Physical { code, unshifted, chord: None },
 		};
 		assert!(!app.ui().handle_input(down), "the host must still deliver the typed text");
 		assert!(

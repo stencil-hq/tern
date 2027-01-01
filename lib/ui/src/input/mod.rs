@@ -208,6 +208,12 @@ pub struct Physical {
 	/// for the key whose Shift types `@` or `'`); `None` when it types no
 	/// character or the host cannot tell.
 	pub unshifted: Option<char>,
+	/// The Latin character the layout itself reads a chord on the key as,
+	/// where the host knows (macOS layouts carry a layer per modifier: with
+	/// ⌘ the key typing `ц` is `w` on Russian, `,` on a Russian layout
+	/// keeping Dvorak's shortcuts); `None` with no chord held or where the
+	/// layout names none. [`KeyPress::latin_char`] reads it.
+	pub chord:     Option<char>,
 }
 
 /// Where the pointer of a move will probably be next ([`Event::predicted`],
@@ -496,7 +502,7 @@ impl Event {
 			},
 			key: None,
 			repeat: false,
-			physical: Physical { code: Code::Unidentified, unshifted: None },
+			physical: Physical { code: Code::Unidentified, unshifted: None, chord: None },
 			kinds: DragKinds { files: 0, text: false, urls: false },
 			allowed: DragOps::NONE,
 			data: None,

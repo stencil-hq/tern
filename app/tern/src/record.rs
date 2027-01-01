@@ -573,9 +573,9 @@ fn event_json(event: &Event) -> Value {
 		Event::Pressure { pos: p, stage, pressure } => {
 			json!({ "kind": "pressure", "pos": pos(p), "stage": stage, "pressure": pressure })
 		},
-		Event::Key { key, code, unshifted, chars, mods: m, repeat, down } => json!({
+		Event::Key { key, code, unshifted, chord, chars, mods: m, repeat, down } => json!({
 			"kind": "key", "key": debug(key), "code": code.name(), "unshifted": unshifted,
-			"chars": chars, "mods": mods(m), "repeat": repeat, "down": down,
+			"chord": chord, "chars": chars, "mods": mods(m), "repeat": repeat, "down": down,
 		}),
 		Event::Text(text) => json!({ "kind": "text", "text": text }),
 		Event::ReplaceText { suffix, text } => {

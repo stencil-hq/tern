@@ -15,8 +15,9 @@
 //! keyboard whose Ctrl and ⌘ the system swaps.
 //!
 //! On a layout typing another alphabet's letters (Cyrillic, Greek, …) a key
-//! also reads as its US key ([`KeyPress::us_char`]): ⌘C and Ctrl+Shift+C
-//! copy, and Ctrl+С sends `^C` (the encoder's base layout key).
+//! also reads as a Latin one ([`KeyPress::latin_char`]: the layout's own
+//! reading of the chord where the host knows, else its US key): ⌘C and
+//! Ctrl+Shift+C copy, and Ctrl+С sends `^C` (the encoder's base layout key).
 
 use stencil_term::{Key as TermKey, KeyAction, KeyEvent, Keypad, ModifierKey, Mods, Terminal};
 use stencil_ui::{Code, Held, Key, KeyPress, Keymap, Modifiers};
@@ -24,6 +25,10 @@ use stencil_ui::{Code, Held, Key, KeyPress, Keymap, Modifiers};
 /// The kitty keyboard flag asking for every key as an escape code, bare
 /// modifiers and typed text included.
 pub const REPORT_ALL: u8 = 0b1000;
+
+/// The kitty keyboard flag asking for a key's shifted and base layout keys
+/// beside it.
+pub const REPORT_ALTERNATES: u8 = 0b100;
 
 /// The kitty keyboard flag asking for the text a key typed beside it.
 pub const REPORT_TEXT: u8 = 0b1_0000;
@@ -328,10 +333,11 @@ const fn term_key(key: Key, shift: bool) -> Option<TermKey> {
 }
 
 /// Presses and encodes `key` with `mods` (the shifted character of a letter
-/// included, so legacy encoding sends `ESC B` for ⌥⇧B). `base` is the US
-/// key at its position where the layout types a non-Latin letter
-/// ([`KeyPress::us_char`]), so Ctrl+С sends `^C` and the kitty keyboard
-/// protocol reports the base layout key.
+/// included, so legacy encoding sends `ESC B` for ⌥⇧B). `base` is the Latin
+/// character chords read the key as where the layout types another, so
+/// Ctrl+С sends `^C`: the layout's own reading ([`KeyPress::latin_char`]),
+/// or for a program told the alternate keys the kitty keyboard protocol's
+/// base layout key, the US key at its position ([`KeyPress::us_char`]).
 pub fn send_key(term: &mut Terminal, key: TermKey, mods: Mods, base: Option<char>) {
 	let _ = term.key(&key_event(key, mods, base));
 }
@@ -511,7 +517,7 @@ mod tests {
 		KeyPress {
 			key: Key::Char(key),
 			mods,
-			physical: stencil_ui::Physical { code, unshifted: Some(c) },
+			physical: stencil_ui::Physical { code, unshifted: Some(c), chord: None },
 		}
 	}
 
@@ -865,16 +871,25 @@ mod tests {
 			else {
 				panic!("{press:?} sends nothing");
 			};
-			send_key(&mut term, key, mods, press.us_char());
+			send_key(&mut term, key, mods, press.latin_char());
 			bytes.read().expect("sink").clone()
 		};
 		assert_eq!(sent(&russian('с', KEY_C, CTRL)), b"\x03");
 		assert_eq!(sent(&russian('в', KEY_D, CTRL)), b"\x04");
+		// A layout with a ⌃ layer of its own says which code the key sends:
+		// Dvorak's J under the Russian letter on US C.
+		let mut dvorak = russian('с', KEY_C, CTRL);
+		dvorak.physical.chord = Some('j');
+		assert_eq!(sent(&dvorak), b"\x0a");
 		// A Latin layout's own letters are unchanged.
 		let azerty_q = KeyPress {
 			key:      Key::Char('q'),
 			mods:     CTRL,
-			physical: stencil_ui::Physical { code: stencil_ui::Code::KeyA, unshifted: Some('q') },
+			physical: stencil_ui::Physical {
+				code:      stencil_ui::Code::KeyA,
+				unshifted: Some('q'),
+				chord:     None,
+			},
 		};
 		assert_eq!(sent(&azerty_q), b"\x11");
 	}

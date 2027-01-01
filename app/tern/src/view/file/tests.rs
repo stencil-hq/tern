@@ -4285,6 +4285,7 @@ const fn key_down(key: Key) -> Event {
 		key,
 		code: stencil_ui::Code::Unidentified,
 		unshifted: None,
+		chord: None,
 		chars: String::new(),
 		mods: NONE,
 		repeat: false,
