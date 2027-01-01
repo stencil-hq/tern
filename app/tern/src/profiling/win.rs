@@ -8,6 +8,7 @@
 
 use std::{
 	collections::{HashMap, hash_map::Entry},
+	mem::offset_of,
 	time::{Duration, Instant},
 };
 
@@ -487,13 +488,18 @@ fn symbol_name(process: HANDLE, address: u64) -> Option<String> {
 	buf.info.SizeOfStruct = size_of::<SYMBOL_INFOW>() as u32;
 	buf.info.MaxNameLen = MAX_NAME as u32;
 	let mut displacement = 0u64;
-	// SAFETY: `buf` has room for `MaxNameLen` units after the header.
-	if unsafe { SymFromAddrW(process, address, &raw mut displacement, &raw mut buf.info) } == 0 {
+	let base = &raw mut buf;
+	// SAFETY: `info` is first in the C layout. Derive both pointers from the
+	// whole buffer since the variable-length name extends beyond `info`.
+	if unsafe { SymFromAddrW(process, address, &raw mut displacement, base.cast()) } == 0 {
 		return None;
 	}
 	let len = (buf.info.NameLen as usize).min(MAX_NAME);
-	// SAFETY: the name runs from `Name` for `len` units, inside `buf`.
-	let name = unsafe { std::slice::from_raw_parts((&raw const buf.info.Name).cast::<u16>(), len) };
+	// SAFETY: DbgHelp wrote `len` UTF-16 units at `Name`, within `buf`.
+	let name = unsafe {
+		let start = base.byte_add(offset_of!(SYMBOL_INFOW, Name)).cast::<u16>();
+		std::slice::from_raw_parts(start, len)
+	};
 	let name = String::from_utf16_lossy(name);
 	(!name.is_empty()).then_some(name)
 }
