@@ -1,4 +1,4 @@
-# Holding ⌥ alone for half a second numbers the current session's first nine tabs (⌥1…⌥9 jump there) in every tab
+# Holding ⌥ alone for half a second shows the current session's tab shortcuts in every tab
 # list, replacing the icons without moving the titles: the tab bar, the vertical list (the
 # other session's rows stay plain) and the rail layout's column. ⌥1 picks the first tab and the
 # numbers stay while ⌥ is held; releasing it hides them.

@@ -183,6 +183,8 @@ struct Row {
 	/// its shortcut and number pick); `None` for a tab they leave out
 	/// (another session's, unless the numbers run through every session).
 	nth:    Option<usize>,
+	/// Whether the last-tab shortcut targets this row.
+	last:   bool,
 	/// Its second line.
 	line:   Option<tabrow::Line>,
 	/// Its session's name, where its group doesn't say it; empty where it or
@@ -823,8 +825,9 @@ fn groups(
 ) -> Vec<Group> {
 	// The numbers follow the sessions' order in every grouping: a shortcut
 	// keeps its tab when a status moves the row.
-	let numbers: HashMap<usize, usize> = s
-		.numbered_tabs()
+	let numbered = s.numbered_tabs();
+	let last = numbered.last().copied();
+	let numbers: HashMap<usize, usize> = numbered
 		.into_iter()
 		.enumerate()
 		.map(|(nth, i)| (i, nth))
@@ -866,6 +869,7 @@ fn groups(
 						named,
 						labels: s.tab_labels(tab),
 						nth: numbers.get(&i).copied(),
+						last: last == Some(i),
 						line,
 						from,
 					})
@@ -1185,6 +1189,7 @@ fn patch_row(doc: &mut Document, root: NodeId, row: &Row) {
 		on:      row.on,
 		picked:  row.picked,
 		nth:     row.nth,
+		last:    row.last,
 		content: tabrow::Content::Vertical {
 			hits: &row.hits,
 			line: row.line.as_ref(),
@@ -2237,6 +2242,11 @@ pub(in crate::view) mod tests {
 		let rows = numbers(&app);
 		let counted: Vec<Option<usize>> = (0..rows.len()).map(Some).collect();
 		assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), counted);
+		let last_id = app.session.tabs[rows.last().expect("last tab").0].id;
+		let last_row = self::rows(&app)
+			.find_map(|(id, root)| (id == last_id).then_some(root))
+			.expect("last tab has a row");
+		assert!(tabrow::keys(&app.ui, last_row).ends_with('9'));
 
 		// The fifth row is another session's tab: its number reaches it.
 		let (fifth, _) = rows[4];

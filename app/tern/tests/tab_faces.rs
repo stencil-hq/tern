@@ -88,6 +88,8 @@ fn holding_tab_numbers_keeps_tab_and_title_positions() {
 			.query_all(&format!("{rows} .tn-num"))
 			.expect("number selector");
 		assert_eq!(caps.len(), 9);
+		assert_eq!(ui.text_content(caps[8]), "9");
+		assert_eq!(ui.parent(caps[8]).and_then(|icon| ui.parent(icon)), Some(tabs[9]));
 		let bounds = |ui: &mut stencil_ui::Document| {
 			tabs
 				.iter()
@@ -108,4 +110,61 @@ fn holding_tab_numbers_keeps_tab_and_title_positions() {
 		assert_eq!(ui.rect(caps[0]).raw().w, 0.0, "{layout}: the number hides on release");
 		assert_eq!(bounds(ui), before, "{layout}: releasing {modifier} moved the tabs or titles");
 	}
+}
+
+#[test]
+fn numbered_shortcuts_jump_to_tabs_and_cycle_panes_on_the_active_tab() {
+	let mut session = boot("numbered-shortcuts");
+	let focus =
+		|session: &mut Session<Tern>| session.app().session.focus_id().expect("focused pane");
+	let active = |session: &mut Session<Tern>| session.app().session.tab().expect("active tab").id;
+	let prefix = if session.app().session.settings.keyboard().is_pc() {
+		"Meta+Shift"
+	} else {
+		"Meta"
+	};
+	let first_key = format!("key {prefix}+1");
+	let last_key = format!("key {prefix}+9");
+	let first = active(&mut session);
+	let a = focus(&mut session);
+	run(&mut session, &first_key);
+	assert_eq!(focus(&mut session), a, "a lone pane stays focused");
+
+	run(&mut session, "split right");
+	let b = focus(&mut session);
+	run(&mut session, "split down");
+	let c = focus(&mut session);
+	for _ in 1..11 {
+		run(&mut session, "tab new");
+	}
+	let last = active(&mut session);
+	run(&mut session, "tab 9");
+	run(&mut session, &last_key);
+	assert_eq!(active(&mut session), last, "9 jumps past the ninth tab");
+
+	for expected in [c, a, b, c] {
+		run(&mut session, &first_key);
+		assert_eq!(active(&mut session), first);
+		assert_eq!(focus(&mut session), expected, "jump restores focus; reselect cycles");
+	}
+	run(&mut session, &last_key);
+	assert_eq!(active(&mut session), last);
+	let left = focus(&mut session);
+	run(&mut session, "split right");
+	let right = focus(&mut session);
+	for expected in [left, right] {
+		run(&mut session, &last_key);
+		assert_eq!(active(&mut session), last);
+		assert_eq!(focus(&mut session), expected, "the last-tab shortcut cycles too");
+	}
+
+	run(&mut session, "session new \"Short\"");
+	let short_first = active(&mut session);
+	run(&mut session, "tab new");
+	let short_last = active(&mut session);
+	assert_ne!(short_first, short_last);
+	run(&mut session, &first_key);
+	assert_eq!(active(&mut session), short_first);
+	run(&mut session, "key Alt+9");
+	assert_eq!(active(&mut session), short_last, "9 works with fewer than nine tabs");
 }

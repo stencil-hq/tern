@@ -544,11 +544,6 @@ pub fn active_title(app: &Tern) -> Option<String> {
 	Some(app.ui.text_content(child(&app.ui, text, "nm")))
 }
 
-/// Tab `index`'s shortcut from the keymap, empty past the numbered tabs.
-pub fn hint(index: usize) -> String {
-	keymap::shown_label(&keymap::Action::Tab(index))
-}
-
 /// A tab's `title` in the tab bar and the vertical list.
 ///
 /// What its card shows, in words for assistive technology (the card keeps
@@ -1470,6 +1465,7 @@ fn patch_tab(doc: &mut Document, node: NodeId, rows: &[TabRow], i: usize) {
 		on:      row.on,
 		picked:  row.picked,
 		nth:     Some(i),
+		last:    i + 1 == rows.len(),
 		content: tabrow::Content::Bar {
 			faces:  &row.faces,
 			sub:    &row.sub,

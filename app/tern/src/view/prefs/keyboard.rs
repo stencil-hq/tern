@@ -125,7 +125,7 @@ pub fn cheatsheet_groups(
 			.filter(|row| !row.chords.is_empty())
 			.map(|row| {
 				let hint = match &row.target {
-					// The caps say which tabs (`⌘1–9`); only the tenth's own key
+					// The caps say which digits to press; only the tenth's own key
 					// needs words.
 					Target::Tabs => {
 						let tenth = keymap::shown_label(&Action::Tab(9));
@@ -844,33 +844,30 @@ fn rows(settings: &Settings, plugins: &PluginCommands, plugin_keys: &PluginKeys)
 	for action in all {
 		let (now, was) = (bound.get(action), by_default.get(action));
 		let changed = now.len() != was.len() || now.iter().any(|s| !was.contains(s));
-		if let Action::Tab(n) = action {
+		if matches!(action, Action::Tab(_)) {
 			tabs_changed |= changed;
 			for &keys in now {
 				let bind = (keys.to_vec(), action.clone());
 				if let Some(chord) = tabs.iter_mut().find(|c| same_row(&c.binds[0].0, keys)) {
 					chord.binds.push(bind);
 				} else {
-					let mut caps = keymap::caps(keys);
-					let digit = caps.pop();
-					// tmux numbers its windows from 0.
-					caps.push(Cow::Borrowed(if *n == 0 && digit.as_deref() == Some("0") {
-						"0–9"
-					} else {
-						"1–9"
-					}));
-					tabs.push(Chord { caps, binds: vec![bind] });
+					tabs.push(Chord { caps: keymap::caps(keys), binds: vec![bind] });
 				}
 			}
 			continue;
 		}
-		let chords = now
-			.iter()
-			.map(|&keys| Chord {
-				caps:  keymap::caps(keys),
-				binds: vec![(keys.to_vec(), action.clone())],
-			})
-			.collect();
+		let mut chords: Vec<Chord> = Vec::new();
+		for &keys in now {
+			let caps = keymap::caps(keys);
+			let bind = (keys.to_vec(), action.clone());
+			if let Some(chord) = chords.iter_mut().find(|chord| chord.caps == caps) {
+				// The same cap can stand for both the physical key and the
+				// character.
+				chord.binds.push(bind);
+			} else {
+				chords.push(Chord { caps, binds: vec![bind] });
+			}
+		}
 		let plugin = plugin_command(action, plugins);
 		let (topic, order, hint) = if let Some(cmd) = plugin {
 			let description = cmd.description.as_deref().filter(|s| !s.is_empty());
@@ -898,6 +895,35 @@ fn rows(settings: &Settings, plugins: &PluginCommands, plugin_keys: &PluginKeys)
 			chords,
 			changed,
 		});
+	}
+	for chord in &mut tabs {
+		if chord.binds.len() > 1 {
+			let mask = chord
+				.binds
+				.iter()
+				.filter_map(|(keys, action)| {
+					let digit = tab_digit(keys.last()?)?;
+					// The separate tenth-tab hint explains 0 when it isn't tab one.
+					(digit != 0 || !matches!(action, Action::Tab(9))).then_some(digit)
+				})
+				.fold(0_u16, |mask, digit| mask | (1 << digit));
+			let mut ranges = Vec::new();
+			let mut digits = (0..=9).filter(|digit| mask & (1 << digit) != 0).peekable();
+			while let Some(first) = digits.next() {
+				let mut last = first;
+				while let Some(next) = digits.next_if(|&n| n == last + 1) {
+					last = next;
+				}
+				ranges.push(if first == last {
+					first.to_string()
+				} else {
+					format!("{first}–{last}")
+				});
+			}
+			if let Some(cap) = chord.caps.last_mut() {
+				*cap = Cow::Owned(ranges.join(", "));
+			}
+		}
 	}
 	let (topic, order) = place(&Action::Run(Command::NextTab));
 	let tenth = keymap::shown_label(&Action::Tab(9));
@@ -982,10 +1008,23 @@ fn bucket(action: &Action) -> Bucket<'_> {
 fn same_row(a: &[Shortcut], b: &[Shortcut]) -> bool {
 	match (a.split_last(), b.split_last()) {
 		(Some((a_digit, a_before)), Some((b_digit, b_before))) => {
-			a_before == b_before && a_digit.mods == b_digit.mods
+			a_before == b_before
+				&& a_digit.mods == b_digit.mods
+				&& tab_digit(a_digit).is_some()
+				&& tab_digit(b_digit).is_some()
 		},
 		_ => false,
 	}
+}
+
+/// The digit a numbered-tab chord uses, by character or physical key.
+fn tab_digit(chord: &Shortcut) -> Option<u32> {
+	let c = match chord.key {
+		Key::Char(c) => c,
+		Key::Other(code) => stencil_ui::Physical { code, ..Default::default() }.us()?,
+		_ => return None,
+	};
+	c.to_digit(10)
 }
 
 /// A chord's ×: unbinds what it stands for.
@@ -1538,21 +1577,28 @@ mod tests {
 	#[test]
 	fn numbered_tabs_share_a_row_and_every_command_has_one() {
 		let rows = rows(&Settings::default(), &super::PluginCommands::new(), &PluginKeys::default());
-		#[cfg_attr(
-			not(target_os = "macos"),
-			expect(clippy::needless_collect, reason = "macOS indexes the rows below")
-		)]
-		let numbered: Vec<_> = rows
+		let mut numbered = rows
 			.iter()
-			.filter(|r| r.label.starts_with("Show tab"))
-			.collect();
-		assert_eq!(numbered.len(), 1, "one row for ⌘1…9 and ⌥1…9");
+			.filter(|r| matches!(r.target, super::Target::Tabs));
+		let row = numbered.next().expect("numbered tabs have a row");
+		assert!(numbered.next().is_none(), "numbered chords share one row");
+		assert!(
+			row.chords
+				.iter()
+				.any(|c| c.caps.last().is_some_and(|cap| cap == "1–8"))
+		);
+		let last = rows
+			.iter()
+			.find(|r| matches!(r.target, super::Target::One(super::Action::LastTab)))
+			.expect("last tab has its own row");
+		assert_eq!(last.chords.len(), 2, "one cap per chord, not per physical and logical key");
+		assert!(last.chords.iter().all(|c| c.binds.len() == 2));
 		// A Mac's own keys; a PC's read Ctrl in ⌘'s place.
 		#[cfg(target_os = "macos")]
 		{
-			let caps: Vec<_> = numbered[0].chords.iter().map(|c| c.caps.clone()).collect();
-			assert_eq!(caps, [vec!["⌘", "1–9"], vec!["⌥", "1–9"]]);
-			assert_eq!(numbered[0].chords[0].binds.len(), 18, "⌘ by character and by position");
+			let caps: Vec<_> = row.chords.iter().map(|c| c.caps.clone()).collect();
+			assert_eq!(caps, [vec!["⌘", "1–8"], vec!["⌥", "1–8"]]);
+			assert_eq!(row.chords[0].binds.len(), 16, "⌘ by character and by position");
 			let tab = rows
 				.iter()
 				.find(|r| r.label == "New tab")

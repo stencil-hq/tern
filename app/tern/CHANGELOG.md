@@ -169,6 +169,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- ⌘9 (Alt+9 or Ctrl+Shift+9 on Windows and Linux) jumps to the last tab; press the active tab’s shortcut again to cycle through its panes
 - Inactive colored tabs show a tint instead of a dot on desktop; selected tabs in Rail and the vertical list keep their dot, as does the phone drawer
 
 #### Git

@@ -1,5 +1,5 @@
-# Holding ⌘ alone (PCs: Ctrl+Shift) for half a second numbers the current session's first nine tabs too, as ⌥
-# does, since ⌘1…⌘9 jump there; ⌘2 picks the second tab and the numbers stay while ⌘ is held.
+# Holding ⌘ alone (PCs: Ctrl+Shift) for half a second shows tab shortcuts, as ⌥ does.
+# ⌘2 picks the second tab and the numbers stay while ⌘ is held.
 ready
 run "ls -G"
 tab new

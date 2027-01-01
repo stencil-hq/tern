@@ -162,9 +162,10 @@ pub enum Action {
 	Run(Command),
 	/// Open the palette.
 	Palette,
-	/// Activate numbered tab `n` (0-based; `Session::numbered_tabs`).
+	/// Activate numbered tab `n` (0-based), or cycle its panes if already
+	/// active.
 	Tab(usize),
-	/// Activate the last numbered tab.
+	/// Activate the last numbered tab, or cycle its panes if already active.
 	LastTab,
 	/// Focus the pane in a direction.
 	Focus(Dir),
@@ -734,9 +735,9 @@ pub const DEFAULTS: &[(&str, Action)] = &[
 	("pc:ctrl+shift+8", Action::Tab(7)),
 	("cmd+8", Action::Tab(7)),
 	("alt+8", Action::Tab(7)),
-	("pc:ctrl+shift+9", Action::Tab(8)),
-	("cmd+9", Action::Tab(8)),
-	("alt+9", Action::Tab(8)),
+	("pc:ctrl+shift+9", Action::LastTab),
+	("cmd+9", Action::LastTab),
+	("alt+9", Action::LastTab),
 	("pc:ctrl+shift+0", Action::Tab(9)),
 	// By physical key too: where the digit row types
 	// `&é"'…` alone (AZERTY), ⌘ and ⌥ still pick tabs by position.
@@ -749,7 +750,7 @@ pub const DEFAULTS: &[(&str, Action)] = &[
 	("cmd+digit_6", Action::Tab(5)),
 	("cmd+digit_7", Action::Tab(6)),
 	("cmd+digit_8", Action::Tab(7)),
-	("cmd+digit_9", Action::Tab(8)),
+	("cmd+digit_9", Action::LastTab),
 	("alt+digit_1", Action::Tab(0)),
 	("alt+digit_2", Action::Tab(1)),
 	("alt+digit_3", Action::Tab(2)),
@@ -758,7 +759,7 @@ pub const DEFAULTS: &[(&str, Action)] = &[
 	("alt+digit_6", Action::Tab(5)),
 	("alt+digit_7", Action::Tab(6)),
 	("alt+digit_8", Action::Tab(7)),
-	("alt+digit_9", Action::Tab(8)),
+	("alt+digit_9", Action::LastTab),
 	("pc:ctrl+shift+.", Action::Run(Command::MoveTabRight)),
 	("pc:ctrl+shift+,", Action::Run(Command::MoveTabLeft)),
 	("pc:ctrl+alt+shift+t", Action::Run(Command::Rename)),
@@ -2031,6 +2032,28 @@ pub fn shown_caps(action: &Action) -> Vec<Cow<'static, str>> {
 	keymap.keys(action).next().map_or_default(caps)
 }
 
+/// The chord a tab row advertises. Keep positional hints for the first eight
+/// tabs; after those, prefer the last-tab chord on the tab it actually reaches.
+pub(super) fn tab_caps(nth: usize, last: bool) -> Vec<Cow<'static, str>> {
+	let map = current();
+	let positional = Action::Tab(nth);
+	let last_tab = Action::LastTab;
+	let keys = || map.keys(&positional).next();
+	let end = || {
+		if last {
+			map.keys(&last_tab).next()
+		} else {
+			None
+		}
+	};
+	let chord = if nth < 8 {
+		keys().or_else(end)
+	} else {
+		end().or_else(keys)
+	};
+	chord.map_or_default(caps)
+}
+
 /// Keycaps ([`caps`]) as one label: each chord run together on Apple
 /// keyboards (`⌃⇧T`), `+`-joined on PCs (`Ctrl+Shift+T`), a sequence's
 /// chords spaced (`⌃B %`).
@@ -3125,6 +3148,24 @@ mod tests {
 				.get(&ctrl_tab),
 			[next]
 		);
+	}
+
+	#[test]
+	fn default_nine_reaches_the_last_tab_by_character_and_by_position() {
+		for keyboard in [Keyboard::Apple, Keyboard::Linux, Keyboard::Windows] {
+			let (map, _) = Keymap::on(keyboard, &Settings::default(), &PluginKeys::default());
+			let primary = if keyboard.is_pc() {
+				"ctrl+shift"
+			} else {
+				"cmd"
+			};
+			for modifier in [primary, "alt"] {
+				for key in ["9", "digit_9"] {
+					let keys = keybind_keys(keyboard, &format!("{modifier}+{key}")).expect("chord");
+					assert_eq!(map.get(&keys), [Action::LastTab], "{keyboard:?}: {modifier}+{key}");
+				}
+			}
+		}
 	}
 
 	#[test]

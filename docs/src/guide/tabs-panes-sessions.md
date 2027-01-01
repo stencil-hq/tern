@@ -13,9 +13,14 @@ file, a browser page or another kind of [block](blocks.md).
 | **Close tab** | ⌥⌘W (Ctrl+Shift+Q) |
 | **Reopen closed tab** | ⌥⇧⌘T (Ctrl+Alt+Shift+U) |
 | **Next tab**, **Previous tab** | ⇧⌘] ⇧⌘[ (Ctrl+Shift+→ Ctrl+Shift+←) |
-| Tab 1 to 9 | ⌘1…⌘9 (Ctrl+Shift+1…9, or Alt+1…9) |
+| Tab 1 to 8 | ⌘1…⌘8 (Ctrl+Shift+1…8, or Alt+1…8) |
+| **Last tab** | ⌘9 (Ctrl+Shift+9 or Alt+9) |
 | **Show previous tab** | ⌃⇧Tab (Ctrl+Shift+Tab) |
 | **Rename tab…** | ⇧⌘R (Ctrl+Alt+Shift+T) |
+
+Press the active tab's shortcut again to move to the next pane in that tab.
+With **Number side tabs across sessions** enabled, the shortcuts count the side
+tab list across sessions, and **Last tab** goes to the last tab in that list.
 
 To step through tabs with ⌃Tab and ⌃⇧Tab (Ctrl+Tab and Ctrl+Shift+Tab), as
 in a browser, record them in Settings › Keyboard: **+** on **Next tab**,
