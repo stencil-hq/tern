@@ -32,10 +32,10 @@
 //! mini.show(doc, 0, mini.lines(), mini.lines());
 //! ```
 
-use std::{cell::RefCell, num::NonZeroU8, rc::Rc};
+use std::{cell::RefCell, num::NonZeroU8, ops::Range, rc::Rc};
 
 use stencil_math::Size;
-use stencil_term::{CellUrl, Config, Run, Screen, SelectionMode};
+use stencil_term::{Capture, CaptureFormat, CellUrl, Config, Run, Screen, SelectionMode};
 use stencil_ui::{
 	Document, InlineStyle, NodeId, PaintedText, Tag,
 	css::{Length, Property as P},
@@ -378,6 +378,48 @@ impl Mini {
 	/// The output as plain text, lines joined by `\n` (soft wraps joined).
 	pub fn text(&self) -> String {
 		self.inner.borrow().screen.scrollback_text()
+	}
+
+	/// The plain captured output, with trailing blanks trimmed and soft wraps
+	/// joined.
+	pub fn captured_text(&self) -> String {
+		self
+			.inner
+			.borrow()
+			.screen
+			.capture(CaptureFormat::Text, Capture { scrollback: true, surfaces: false })
+	}
+
+	/// The content version for consumers caching matches in this terminal.
+	pub fn version(&self) -> u64 {
+		self.inner.borrow().screen.version()
+	}
+
+	/// Viewport boxes for the match `find` picks in the captured output.
+	/// Includes rows not currently painted so the host can scroll to them.
+	pub fn match_rects(
+		&self,
+		doc: &Document,
+		find: impl FnOnce(&str) -> Option<Range<usize>>,
+	) -> Vec<gfx::Rect> {
+		let inner = self.inner.borrow();
+		let Some(m) = inner.metrics() else {
+			return Vec::new();
+		};
+		let origin = doc.rect_now(self.root).raw();
+		let scale = shown_scale(doc, self.root);
+		let (w, h) = (m.w * scale, m.h * scale);
+		let history = i64::try_from(inner.screen.history_len()).expect("bounded scrollback");
+		inner
+			.screen
+			.text_match_cells(find)
+			.into_iter()
+			.map(|(row, col, cols)| {
+				#[expect(clippy::cast_precision_loss, reason = "line counts far below 2^24")]
+				let y = ((history + row) as f32).mul_add(h, origin.y);
+				gfx::Rect::new(f32::from(col).mul_add(w, origin.x), y, f32::from(cols) * w, h)
+			})
+			.collect()
 	}
 
 	/// The OSC 8 or printed URL under local px (`x`, `y`), including in

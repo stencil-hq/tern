@@ -1044,6 +1044,8 @@ pub enum Output {
 	/// chrome names the way back (Tern's phone: `‹ Chat`) refreshes it
 	/// ([`View::page_open`]).
 	Paged,
+	/// Native/Raw switched on a command block, changing its searchable text.
+	BlockViewChanged,
 	/// Engage typing in this pane: unfold the composer and raise the
 	/// keyboard (the hold menu's Edit & resend, [`crate::hold`]); hosts
 	/// without a soft keyboard focus the composer.

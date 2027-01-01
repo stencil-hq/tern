@@ -8,13 +8,13 @@
 //! block's output: its lines as a terminal shows them for text and HTML, its
 //! raw bytes for ANSI.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, ops::Range};
 
 use stencil_color::Rgb8;
 
 use super::{Screen, history::write_sgr};
 use crate::{
-	cell::{Attrs, Cell, Color, Line, Pen, Style, Underline},
+	cell::{Attrs, Cell, Color, Line, Pen, Style, Underline, Width},
 	surface::{SurfaceId, SurfaceMode},
 };
 
@@ -77,14 +77,79 @@ impl Screen {
 	/// The active screen's rows as plain text, read a page of the history at a
 	/// time: references to its cells would keep every page unpacked.
 	fn capture_plain(&self, scrollback: bool) -> String {
-		let mut lines = LogicalLines::<PlainLines>::default();
+		self.plain_lines::<false>(scrollback).out
+	}
+
+	/// Maps a match in the plain captured screen text to cell spans
+	/// `(range row, first column, columns)`, splitting at soft wraps.
+	/// `find` returns the match's UTF-8 byte range in that text.
+	#[must_use]
+	pub fn text_match_cells(
+		&self,
+		find: impl FnOnce(&str) -> Option<Range<usize>>,
+	) -> Vec<(i64, u16, u16)> {
+		let PlainLines { out, rows, .. } = self.plain_lines::<true>(true);
+		let Some(found) = find(&out).filter(|r| !r.is_empty()) else {
+			return Vec::new();
+		};
+		let rows = rows.spans;
+		let first = rows.partition_point(|(_, bytes)| bytes.end <= found.start);
+		let mut scratch = String::new();
+		rows[first..]
+			.iter()
+			.take_while(|(_, bytes)| bytes.start < found.end)
+			.filter_map(|(row, bytes)| {
+				let line = self.line_at_range(*row)?;
+				let from = found.start.saturating_sub(bytes.start);
+				let to = found.end.min(bytes.end) - bytes.start;
+				scratch.clear();
+				let cells = line.cells();
+				let (mut first, mut end) = (None, 0);
+				for (col, cell) in cells.iter().enumerate() {
+					let at = scratch.len();
+					line.push_text(col, &mut scratch);
+					if at < scratch.len() && from < scratch.len() {
+						first.get_or_insert(col);
+						let width = cell.multicell().map_or_else(
+							|| {
+								1 + usize::from(
+									cell.width() == Width::Wide
+										&& cells
+											.get(col + 1)
+											.is_some_and(|c| c.width() == Width::Spacer),
+								)
+							},
+							|block| usize::from(block.cells_wide()),
+						);
+						end = col + width;
+					}
+					if scratch.len() >= to {
+						break;
+					}
+				}
+				let first = first?;
+				Some((*row, u16::try_from(first).ok()?, u16::try_from(end - first).ok()?))
+			})
+			.collect()
+	}
+
+	fn plain_lines<const MAPPED: bool>(&self, scrollback: bool) -> PlainLines<MAPPED> {
+		let mut lines = LogicalLines::<PlainLines<MAPPED>>::default();
+		let mut row = self.capture_first(scrollback);
+		let mut visit = |line: &Line| {
+			if MAPPED {
+				lines.store.rows.row = row;
+				row += 1;
+			}
+			lines.row(line);
+		};
 		if scrollback && !self.alt_screen() {
-			self.scroll.history.visit(|line| lines.row(line));
+			self.scroll.history.visit(&mut visit);
 		}
 		for line in self.grid.iter().take(self.rows) {
-			lines.row(line);
+			visit(line);
 		}
-		lines.finish().out
+		lines.finish()
 	}
 
 	/// The first range row a capture covers.
@@ -351,22 +416,49 @@ impl<'a> LogicalLines<CellLines<'a>> {
 
 /// Logical lines as plain text, trailing whitespace trimmed.
 #[derive(Default)]
-struct PlainLines {
+struct PlainLines<const MAPPED: bool> {
 	out:  String,
 	text: String,
+	rows: TextRows,
 }
 
-impl<'a> StoreLines<'a> for PlainLines {
+/// Byte intervals of physical rows in the exported text.
+#[derive(Default)]
+struct TextRows {
+	row:     i64,
+	pending: usize,
+	spans:   Vec<(i64, Range<usize>)>,
+}
+
+impl<'a, const MAPPED: bool> StoreLines<'a> for PlainLines<MAPPED> {
 	fn row(&mut self, line: &'a Line, len: usize) {
+		let start = self.text.len();
 		for col in 0..len {
 			line.push_text(col, &mut self.text);
+		}
+		if MAPPED && start < self.text.len() {
+			self
+				.rows
+				.spans
+				.push((self.rows.row, start..self.text.len()));
 		}
 	}
 
 	fn finish_line(&mut self, end: usize) {
+		let text = self.text.trim_end();
+		if MAPPED {
+			let offset = self.out.len();
+			let keep = self.rows.spans[self.rows.pending..]
+				.partition_point(|(_, bytes)| end > 0 && bytes.start < text.len());
+			self.rows.spans.truncate(self.rows.pending + keep);
+			for (_, bytes) in &mut self.rows.spans[self.rows.pending..] {
+				*bytes = offset + bytes.start..offset + bytes.end.min(text.len());
+			}
+			self.rows.pending = self.rows.spans.len();
+		}
 		// A styled space keeps the line even when trim_end removes its text.
 		if end > 0 {
-			self.out.push_str(self.text.trim_end());
+			self.out.push_str(text);
 			self.out.push('\n');
 		}
 		self.text.clear();
@@ -501,6 +593,17 @@ mod tests {
 		let mut screen = Screen::new(cols, rows);
 		screen.feed(bytes);
 		screen
+	}
+
+	#[test]
+	fn captured_matches_cover_their_cells_across_soft_wraps_and_scrollback() {
+		let screen = fed(6, 2, "AA界ne\x1b[31medle\x1b[0m\r\n\r\nneedle".as_bytes());
+		let match_cells = |needle: &str| {
+			screen.text_match_cells(|text| text.find(needle).map(|start| start..start + needle.len()))
+		};
+		assert_eq!(match_cells("界needle"), [(-2, 2, 4), (-1, 0, 4)]);
+		assert_eq!(match_cells("\n\nneedle"), [(1, 0, 6)]);
+		assert!(match_cells("31m").is_empty(), "SGR isn't output text");
 	}
 
 	/// A surface containing main text and dock text that captures must omit.

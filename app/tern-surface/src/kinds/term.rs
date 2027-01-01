@@ -266,6 +266,11 @@ struct Term {
 	marked: usize,
 }
 
+/// The embedded terminal of a mounted output node.
+pub(crate) fn mini(m: &Mounted) -> Option<&Mini> {
+	Some(&m.get::<Term>()?.panel.as_ref()?.mini)
+}
+
 /// Builds or patches an `ansi` or `rows` node.
 pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	let rows = node.kind() == Kind::Rows;

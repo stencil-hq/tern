@@ -1,0 +1,11 @@
+# Find in scrollback counts each occurrence in a command lens's Raw output and steps between them.
+ready
+run "env() { printf 'OTHER=straw\\nFOUND=needle\\nTWICE=a needle, a needle\\n'; }; clear" done
+run "env" done
+hover .sf-block
+click .sf-block-opt:last-child
+move 450 250
+find "needle"
+shot find-raw
+key enter
+shot find-raw-older

@@ -433,6 +433,7 @@ fn choose(st: &mut State, ui: &mut UiDocument, id: &str, show_raw: bool) {
 	}
 	st.local.raw.insert(key, show_raw);
 	st.redraw(id);
+	st.out.push(crate::Output::BlockViewChanged);
 }
 
 /// Whether `word` is a `NAME=value` assignment.

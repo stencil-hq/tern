@@ -11,10 +11,10 @@
 //! while the pointer rests on the bar it stays put (its buttons never move
 //! under the cursor) and settles when the pointer leaves. Esc or closing
 //! clears the marks; the query is kept for the next ⌘F. Program surfaces
-//! (`super::surface`) are searched too, a command block's lens in the native
-//! view it shows (`ls`, `git status`: their rows and cells): every occurrence
-//! of the query in a node's text is a match, in place among the cells' (at
-//! its surface's anchor row). The current one is opened by its view when
+//! (`super::surface`) are searched too, including a command lens's shown
+//! Native or Raw output: every occurrence of the query in a node's text is
+//! a match, in place among the cells' (at its surface's anchor row).
+//! The current one is opened by its view when
 //! folded away
 //! (a collapsed tool card, a folded work run) and marked there
 //! ([`tern_surface::find`]); once the view has measured it, the pane
@@ -1050,6 +1050,13 @@ fn apply_sync(app: &mut Tern) {
 	show(app, id);
 }
 
+/// Refreshes an open scrollback search when a lens switches its view.
+pub(super) fn block_view_changed(app: &mut Tern, pane: u64) {
+	if app.find.pane == Some(pane) && !app.find.bar().query(&app.ui).is_empty() {
+		apply(app);
+	}
+}
+
 /// Marks the query in the pane, counts the matches and makes the newest
 /// the current one. Large scrollbacks highlight visible matches immediately
 /// via the O(1) virtual marker and debounce the full scan onto a worker pool.
@@ -1320,10 +1327,7 @@ fn show(app: &mut Tern, id: u64) {
 			handle.with_grid(ui, |grid, ui| grid.set_hit(ui, term, None));
 			let hit = surface_find::Hit {
 				id:         n.id.clone(),
-				occurrence: n
-					.nth
-					.zip(find.query.clone())
-					.map(|(nth, query)| (query, nth)),
+				occurrence: find.query.clone().map(|query| (query, n.nth)),
 			};
 			views.set_hit(ui, Some((n.key, &hit)));
 			// Drawn, the view measures the match in its next fit and
@@ -1504,11 +1508,10 @@ mod tests {
 		fn clear(&mut self) {}
 	}
 
-	/// A lens block's native view is searched: each match in it counts, and
-	/// the current one is marked where the view draws it rather than the
-	/// block ringed whole.
+	/// Each match in a lens counts, and the current one is marked in the
+	/// displayed output, even when switching views with Find still open.
 	#[test]
-	fn matches_in_a_lens_blocks_native_view_are_counted_and_marked() {
+	fn matches_in_native_and_raw_lens_output_are_counted_and_marked() {
 		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
 		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
 		app.ui.set_viewport(1280.0, 800.0, 1.0);
@@ -1538,9 +1541,48 @@ mod tests {
 			panic!("the newest match is in the block: {:?}", app.find.hits);
 		};
 		assert!(hit.id.starts_with("native"), "a node of the native view: {hit:?}");
-		assert_eq!(hit.nth, Some(2));
+		assert_eq!(hit.nth, 2);
 		let marks = app.ui.query_all(".sf-find-mark").expect("a selector");
 		assert_eq!(marks.len(), 1, "the current match is marked in the view");
+
+		let [raw]: [NodeId; 1] = app
+			.ui
+			.query_all(".sf-block-opt:last-child")
+			.unwrap()
+			.try_into()
+			.unwrap();
+		app.ui.click(raw);
+		frame(&mut app);
+		frame(&mut app);
+		assert_eq!(state(&app).map(|(_, n, at, _)| (n, at)), Some((3, Some(3))));
+		let mark = |app: &mut Tern| {
+			let [id]: [NodeId; 1] = app
+				.ui
+				.query_all(".sf-find-mark")
+				.unwrap()
+				.try_into()
+				.unwrap();
+			app.ui.rect(id).raw()
+		};
+		let newest = mark(&mut app);
+		step(&mut app, true);
+		frame(&mut app);
+		frame(&mut app);
+		let older = mark(&mut app);
+		assert_eq!(state(&app).map(|(_, n, at, _)| (n, at)), Some((3, Some(2))));
+		assert!((older.w - newest.w).abs() < 0.1);
+		// On the last line the matches start ten cells apart and each is six
+		// cells wide.
+		assert!((newest.x - older.x - older.w * 10.0 / 6.0).abs() < 0.5);
+
+		close(&mut app);
+		frame(&mut app);
+		assert!(
+			app.ui
+				.query_all(".sf-find-mark, .sf-hit")
+				.unwrap()
+				.is_empty()
+		);
 	}
 
 	#[test]

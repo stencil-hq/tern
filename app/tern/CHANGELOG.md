@@ -223,6 +223,7 @@ versions (`src/changelog.rs`).
 - Tab completion could insert stray text on the command line in Git Bash or when a phone and computer shared a terminal
 - Native command output could disappear when a shell plugin such as Oh My Zsh’s `timer` printed the elapsed time above the prompt
 - Commands whose lens is off in Settings › Lenses, such as `git diff`, open your pager again, and links and file paths in a lens's Raw view can be opened
+- Find in scrollback highlights and steps through individual matches in a command lens's Raw view
 - curl output picked the wrong view or stayed plain with some options (`curl -XPOST`, `curl -so -`, `curl -d -h`), and `opencode --help` ran its subcommands together
 - A file path clicked in a terminal could still open after you chose a menu item, dropped something, swiped with three fingers or clicked a notification
 - A login shell that printed a lot could delay startup or leave programs without the expected `PATH`, and one still starting could leave the first project without its language server

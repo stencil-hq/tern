@@ -9530,7 +9530,7 @@ fn a_block_shows_its_native_view_and_switches_to_raw_locally() {
 			.as_deref(),
 		Some("raw")
 	);
-	assert!(pane.view.take().is_empty(), "switching views tells no program anything");
+	assert!(pane.events().is_empty(), "switching views tells no program anything");
 	// New output keeps the user's choice.
 	pane.frame(json!([["text", "raw", "append", "\nmore"]]));
 	pane.sync();

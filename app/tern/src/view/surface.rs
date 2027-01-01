@@ -50,8 +50,8 @@
 //! query in a node's text is a hit, which its view opens if folded away and
 //! marks ([`tern_surface::find`]), and the pane scrolls to. A command
 //! block showing its lens's native view is searched in that view's nodes;
-//! showing its raw output, it is one hit when that output's plain text holds
-//! the query, ringed whole.
+//! showing its raw output, matches in its captured text are marked in its
+//! cells.
 //!
 //! A held key reaches a program's focused field as `hold` events when the
 //! field lists it ([`hold`]: omp's push-to-talk Space), not as auto-repeat.
@@ -603,6 +603,8 @@ pub enum Ask {
 	/// A chat's full-screen page opened or closed: the phone's top bar
 	/// shows the way back (`‹ Chat`) again.
 	Paged,
+	/// The command lens in this pane changed between Native and Raw.
+	BlockViewChanged(u64),
 	/// Offer what to attach to pane `pane`'s prompt ([`super::attach`]).
 	Attach {
 		/// The pane.
@@ -1684,6 +1686,7 @@ impl Views {
 					Output::MoveSession => asks.push(Ask::MoveSession { pane }),
 					Output::ShowInFiles(path) => asks.push(Ask::ShowInFiles { pane, path }),
 					Output::Paged => asks.push(Ask::Paged),
+					Output::BlockViewChanged => asks.push(Ask::BlockViewChanged(pane)),
 					Output::Compose => asks.push(Ask::Compose { pane }),
 					Output::Attach { anchor } => asks.push(Ask::Attach { pane, anchor }),
 					Output::EditDraft => asks.push(Ask::EditDraft { pane }),
@@ -2591,17 +2594,6 @@ impl Views {
 			.find(|m| m.key == key)?
 			.view
 			.rect(ui, id)
-	}
-
-	/// The id of the native view command block `block` of surface `key`
-	/// shows, `None` while it shows its raw output ([`View::block_native`]).
-	fn block_native<'s>(
-		&self,
-		key: SurfaceId,
-		surface: &'s stencil_term::Surface,
-		block: &str,
-	) -> Option<&'s str> {
-		self.uncovered(key)?.block_native(surface, block)
 	}
 
 	/// The original image under the pointer in one of the pane's surfaces.
@@ -3644,6 +3636,7 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 				super::picker::open_browse(app, super::picker::Browse::MoveSession);
 			},
 			Ask::Paged => app.render(),
+			Ask::BlockViewChanged(pane) => super::find::block_view_changed(app, pane),
 			Ask::Compose { pane } => {
 				if app.session.focus_id() != Some(pane) {
 					app.session.focus(pane);
@@ -3956,9 +3949,8 @@ pub struct NodeHit {
 	pub row: i64,
 	/// The node.
 	pub id:  String,
-	/// Which occurrence in the node's own text, from 0; `None`: the whole
-	/// node (a command block).
-	pub nth: Option<usize>,
+	/// Which occurrence in the node's own text, from 0.
+	pub nth: usize,
 }
 
 /// Whether `node` or any descendant is an actionable composer `exit` part
@@ -4008,24 +4000,26 @@ pub fn find_hits(term: &Terminal, views: &Views, query: &Query) -> Vec<NodeHit> 
 		let Some(main) = doc.get("main") else {
 			continue;
 		};
-		// A command block showing its lens's native view is searched there;
-		// showing its raw output, it is found by that output's text and
-		// rings as a whole.
+		// A lens is searched in the view it shows. Raw output is terminal
+		// text, not the escape sequences in the node's source.
 		let root = if surface.mode() == SurfaceMode::Block {
 			let Some(block) = main.children().first() else {
 				continue;
 			};
-			if let Some(native) = views
-				.block_native(key, surface, block)
+			let view = views.uncovered(key);
+			if let Some(native) = view
+				.and_then(|v| v.block_native(surface, block))
 				.and_then(|id| doc.get(id))
 			{
 				native
 			} else {
-				if surface
-					.block_text()
-					.is_some_and(|text| query.find_in(&text).next().is_some())
+				let id = "raw";
+				if let Some(text) = view
+					.and_then(|v| v.terminal_text(id))
+					.or_else(|| surface.block_text())
 				{
-					hits.push(NodeHit { key, row, id: block.to_string(), nth: None });
+					let count = query.find_in(text.trim_end_matches('\n')).count();
+					hits.extend((0..count).map(|nth| NodeHit { key, row, id: id.into(), nth }));
 				}
 				continue;
 			}
@@ -4035,12 +4029,7 @@ pub fn find_hits(term: &Terminal, views: &Views, query: &Query) -> Vec<NodeHit> 
 		let mut stack = vec![root];
 		while let Some(node) = stack.pop() {
 			let n = query.find_in(&stencil_term::searchable_text(node)).count();
-			hits.extend((0..n).map(|nth| NodeHit {
-				key,
-				row,
-				id: node.id().to_owned(),
-				nth: Some(nth),
-			}));
+			hits.extend((0..n).map(|nth| NodeHit { key, row, id: node.id().to_owned(), nth }));
 			let mark = stack.len();
 			stack.extend(doc.children(node));
 			stack[mark..].reverse();

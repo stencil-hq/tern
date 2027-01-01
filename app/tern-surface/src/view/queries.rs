@@ -601,6 +601,13 @@ impl View {
 		kinds::block::shown_native(&st, doc, doc.get(block)?, st.look.native_output)
 	}
 
+	/// The text drawn by a mounted terminal output node, without escape
+	/// sequences.
+	pub fn terminal_text(&self, id: &str) -> Option<String> {
+		let st = self.st.borrow();
+		Some(kinds::term::mini(st.nodes.get(id)?)?.captured_text())
+	}
+
 	/// The viewport rect of node `id`, `None` when not drawn (virtualized
 	/// away or unknown).
 	pub fn rect(&self, ui: &mut stencil_ui::Document, id: &str) -> Option<gfx::Rect> {

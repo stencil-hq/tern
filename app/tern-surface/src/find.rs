@@ -15,9 +15,9 @@
 //!   fewer occurrences than the document's (markup the source holds, such as a
 //!   link's URL) marks its last one; on the phone, whose text menu finds a
 //!   selection by its source, one crossing Markdown's markup is marked over the
-//!   text that source draws; none at all, or a whole-node hit (a command block,
-//!   found in raw output its drawn view may not show), rings the node
-//!   (`.sf-hit`) instead. A `kv`, `table` or `tree` counts its rows' text
+//!   text that source draws. A raw terminal match is measured in its cells;
+//!   matches without drawn text and whole-node hits ring the node (`.sf-hit`)
+//!   instead. A `kv`, `table` or `tree` counts its rows' text
 //!   ([`stencil_term::searchable_text`]) and marks the occurrence in the row
 //!   drawing it, as a `code` block does in its line's row; a row not mounted
 //!   yet is scrolled toward, its estimated place standing for the match until
@@ -41,7 +41,7 @@
 use std::ops::Range;
 
 use regex::{Regex, RegexBuilder};
-use stencil_term::{Node, surface::EpochId};
+use stencil_term::{Node, SurfaceMode, surface::EpochId};
 use stencil_ui::{
 	Document, InlineStyle, NodeId, NodeKind, Tag, TextPos,
 	css::{Keyword, Length, Property},
@@ -330,18 +330,20 @@ fn mark(cx: &mut Cx<'_>, found: &mut Found) -> bool {
 		None => None,
 	};
 	let r = cx.ui.rect(el).raw();
+	let mini = (cx.surface.mode() == SurfaceMode::Block)
+		.then(|| cx.st.nodes.get(&found.hit.id).and_then(kinds::term::mini))
+		.flatten();
 	let drawn = Drawn {
 		el,
 		subtree,
 		rect: r - origin,
 		glyphs: found.hit.occurrence.as_ref().map(|(_, nth)| {
 			let (target, nth) = prepared.unwrap_or((el, *nth));
-			MatchGlyphs {
-				target,
-				nth,
-				layout: cx.ui.layout_revision(el),
-				text: cx.ui.text_revision(target),
-			}
+			let (layout, text) = mini.map_or_else(
+				|| (cx.ui.layout_revision(el), cx.ui.text_revision(target)),
+				|mini| (cx.ui.layout_revision(mini.root()), mini.version()),
+			);
+			MatchGlyphs { target: mini.map_or(target, |mini| mini.root()), nth, layout, text }
 		}),
 	};
 	if found.drawn == Some(drawn) {
@@ -353,7 +355,13 @@ fn mark(cx: &mut Cx<'_>, found: &mut Found) -> bool {
 		.occurrence
 		.as_ref()
 		.zip(drawn.glyphs)
-		.map_or_default(|((query, _), glyphs)| occurrence(cx.ui, glyphs.target, query, glyphs.nth));
+		.map_or_default(|((query, _), glyphs)| {
+			if let Some(mini) = mini {
+				mini.match_rects(cx.ui, |text| query.find_in(text).nth(glyphs.nth))
+			} else {
+				occurrence(cx.ui, glyphs.target, query, glyphs.nth)
+			}
+		});
 	if lines.is_empty()
 		&& cx.st.host.phone
 		&& let Some((query, nth)) = &found.hit.occurrence
