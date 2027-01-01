@@ -115,6 +115,9 @@ use wayland_protocols::{
 			xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1,
 			xdg_toplevel_icon_v1::XdgToplevelIconV1,
 		},
+		xdg_output::zv1::client::{
+			zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1,
+		},
 	},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
@@ -124,7 +127,7 @@ use super::{
 	fail,
 	shared::{Axes, Message, Server, Shared},
 };
-use crate::{App, DRect, Display, WindowOptions, app_identity};
+use crate::{App, DRect, DVec2, Display, WindowOptions, app_identity};
 
 /// Largest app icon render handed to the compositor as a toplevel icon
 /// (the 1024 px one would take 4 MiB of shared memory).
@@ -182,6 +185,8 @@ pub struct Globals {
 	/// Overlay layer surfaces for desktop accessories (wlroots' layer
 	/// shell: KDE, wlroots compositors, Hyprland, COSMIC).
 	pub layer_shell:       Option<ZwlrLayerShellV1>,
+	/// Logical output positions and sizes (`zxdg_output_manager_v1`).
+	pub xdg_output:        Option<ZxdgOutputManagerV1>,
 }
 
 /// The app's icon as an `xdg_toplevel_icon_v1`, made once and set on
@@ -196,17 +201,26 @@ struct ToplevelIcon {
 /// A connected output (monitor).
 pub struct Output {
 	/// Its global name, for removal.
-	pub name:    u32,
+	pub name:           u32,
 	/// The output.
-	pub proxy:   WlOutput,
-	/// Position in the compositor's space (px).
-	pub origin:  (i32, i32),
+	pub proxy:          WlOutput,
+	/// Logical geometry (`zxdg_output_v1`), when the compositor offers it.
+	pub xdg:            Option<ZxdgOutputV1>,
+	/// Position in the compositor's space (`wl_output.geometry`).
+	pub origin:         (i32, i32),
+	/// Logical position (`zxdg_output_v1.logical_position`), when known.
+	pub logical_origin: Option<(i32, i32)>,
 	/// Current mode size (px).
-	pub size:    (i32, i32),
+	pub size:           (i32, i32),
+	/// Logical size in compositor points (`zxdg_output_v1.logical_size`),
+	/// when known.
+	pub logical_size:   Option<(i32, i32)>,
+	/// Whether the output transform swaps width and height (90°/270°).
+	pub rotated:        bool,
 	/// Refresh rate (mHz); 0 when unknown.
-	pub refresh: i32,
+	pub refresh:        i32,
 	/// Integer scale.
-	pub scale:   i32,
+	pub scale:          i32,
 }
 
 /// What the input method sent since its last `done`.
@@ -268,6 +282,121 @@ impl TextInputState {
 	}
 }
 
+/// Callback data for a `wl_display.sync` sent after moving a layer surface.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerMoveSync {
+	/// Layer window that moved.
+	pub window:  u64,
+	/// Drag press session id, rejecting stale callbacks from an earlier drag.
+	pub session: u32,
+	/// Margin-aligned origin committed to the compositor (compositor points).
+	pub origin:  DVec2,
+}
+
+/// Screen cursor tracked while a focused layer surface is moved by the client.
+///
+/// Wayland exposes no global cursor query, so `cursor_position` normally adds
+/// a layer surface's `origin + pointer_pos`. While the client moves that
+/// surface with `set_margin`, `origin` changes ahead of the compositor's
+/// asynchronous surface-local `wl_pointer.motion` events (and a compositor
+/// need not emit motion when a margin shifts under a stationary pointer),
+/// feeding each move back into the next frame's cursor position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerCursor {
+	/// Focused layer window id.
+	pub window:   u64,
+	/// Monotonic press session id.
+	pub session:  u32,
+	/// Screen cursor when the press began (`origin + pointer_pos`).
+	anchor:       DVec2,
+	/// Current screen-space cursor position (compositor points).
+	pub screen:   DVec2,
+	/// Bounding box of the connected outputs clamping relative motion at
+	/// outer desktop edges.
+	bounds:       Option<DRect>,
+	/// Last compositor-confirmed surface origin (fallback without relative
+	/// motion).
+	base_origin:  DVec2,
+	/// Whether `zwp_relative_pointer_v1` has delivered motion during this
+	/// press.
+	pub relative: bool,
+	/// Whether the layer surface moved via `request_geometry` during this
+	/// press.
+	pub moved:    bool,
+}
+
+impl LayerCursor {
+	/// Starts tracking a press on layer window `window` at `origin` with
+	/// surface-local pointer `pos` and optional output `bounds`.
+	pub const fn begin(
+		window: u64,
+		session: u32,
+		origin: DVec2,
+		pos: DVec2,
+		bounds: Option<DRect>,
+	) -> Self {
+		let screen = DVec2 { x: origin.x + pos.x, y: origin.y + pos.y };
+		Self {
+			window,
+			session,
+			anchor: screen,
+			screen,
+			bounds,
+			base_origin: origin,
+			relative: false,
+			moved: false,
+		}
+	}
+
+	/// Applies a surface-independent relative pointer delta, clamped to the
+	/// connected outputs' bounding box so pushing past an outer desktop edge
+	/// does not build dead-zone slack while multi-monitor crossings stay exact.
+	pub fn on_relative(&mut self, delta: DVec2) {
+		if !self.relative {
+			// Re-anchor from the press point so an earlier wl_pointer.motion in
+			// the same frame is never double-counted.
+			self.screen = self.anchor;
+			self.relative = true;
+		}
+		let next = self.screen + delta;
+		self.screen = match self.bounds {
+			Some(bounds) => {
+				next.clamp(bounds.origin(), DVec2 { x: bounds.right(), y: bounds.bottom() })
+			},
+			None => next,
+		};
+	}
+
+	/// Applies a surface-local `wl_pointer.motion` position when relative
+	/// pointer events are not driving this press.
+	pub fn on_motion(&mut self, pos: DVec2) {
+		if !self.relative {
+			self.screen = self.base_origin + pos;
+		}
+	}
+
+	/// Notes that the client moved the layer surface; returns whether a
+	/// `wl_display.sync` should advance the fallback origin.
+	pub const fn on_layer_move(&mut self) -> bool {
+		self.moved = true;
+		!self.relative
+	}
+
+	/// Advances the fallback origin once the compositor has processed a
+	/// committed margin update (leaving `screen` intact while stationary).
+	pub const fn on_layer_sync(&mut self, session: u32, origin: DVec2) {
+		if self.session == session && !self.relative {
+			self.base_origin = origin;
+		}
+	}
+
+	/// Surface-local position matching `screen` after the layer settled at
+	/// `current_origin`.
+	pub fn local_at(self, current_origin: DVec2) -> DVec2 {
+		self.screen - current_origin
+	}
+}
+
 /// The seat's devices and the state of their protocols.
 #[derive(Default)]
 pub struct Seat {
@@ -303,6 +432,10 @@ pub struct Seat {
 	pub relative:     RefCell<Option<ZwpRelativePointerV1>>,
 	/// The pointer's lock, while a window holds it.
 	pub lock:         RefCell<Option<ZwpLockedPointerV1>>,
+	/// Screen cursor tracked while a button is held on a layer surface.
+	pub layer_cursor: Cell<Option<LayerCursor>>,
+	/// Counter for [`LayerCursor::session`].
+	layer_session:    Cell<u32>,
 	/// Serial of the pointer's `enter` (cursor changes need it).
 	pub enter_serial: Cell<u32>,
 	/// Serial of the latest key press or button press (clipboard,
@@ -347,6 +480,17 @@ impl Seat {
 		let mut state = self.text_state.get();
 		state.note_commit();
 		self.text_state.set(state);
+	}
+
+	/// Begins tracking the screen cursor across a press on layer window
+	/// `window` at `origin` with surface-local pointer `pos` and optional
+	/// output `bounds`.
+	pub fn begin_layer_cursor(&self, window: u64, origin: DVec2, pos: DVec2, bounds: Option<DRect>) {
+		let session = self.layer_session.get().wrapping_add(1);
+		self.layer_session.set(session);
+		self
+			.layer_cursor
+			.set(Some(LayerCursor::begin(window, session, origin, pos, bounds)));
 	}
 }
 
@@ -413,6 +557,7 @@ impl Conn {
 			#[cfg(feature = "webview")]
 			alpha_modifier: list.bind(&qh, 1..=1, ()).ok(),
 			layer_shell: list.bind(&qh, 1..=4, ()).ok(),
+			xdg_output: list.bind(&qh, 1..=3, ()).ok(),
 		};
 		let cursors = Cursors::new(&connection, globals.shm.clone());
 		let wl = Self {
@@ -442,11 +587,20 @@ impl Conn {
 		version: u32,
 	) {
 		let proxy: WlOutput = registry.bind(name, version.min(4), &self.qh, name);
+		let xdg = self
+			.globals
+			.xdg_output
+			.as_ref()
+			.map(|manager| manager.get_xdg_output(&proxy, &self.qh, name));
 		self.outputs.borrow_mut().push(Output {
 			name,
 			proxy,
+			xdg,
 			origin: (0, 0),
+			logical_origin: None,
 			size: (0, 0),
+			logical_size: None,
+			rotated: false,
 			refresh: 0,
 			scale: 1,
 		});
@@ -598,9 +752,10 @@ impl Conn {
 		}
 	}
 
-	/// The connected outputs in the compositor's space (points: pixels
-	/// divided by each output's scale), the first announced as primary;
-	/// work areas are the whole outputs (Wayland does not report panels).
+	/// The connected outputs in the compositor's space (points:
+	/// `zxdg_output_v1`'s logical geometry when available, else pixels divided
+	/// by each output's integer scale), the first announced as primary; work
+	/// areas are the whole outputs (Wayland does not report panels).
 	pub fn displays(&self) -> Vec<Display> {
 		self
 			.outputs
@@ -609,7 +764,8 @@ impl Conn {
 			.enumerate()
 			.map(|(i, output)| {
 				let frame = Self::screen(output).as_rect();
-				let scale = f64::from(output.scale.max(1));
+				let scale =
+					output_scale(output.size, output.logical_size, output.rotated, output.scale);
 				Display { frame, work_area: frame, scale, primary: i == 0 }
 			})
 			.collect()
@@ -621,21 +777,104 @@ impl Conn {
 		self.outputs.borrow().iter().map(Self::screen).collect()
 	}
 
+	/// Bounding box enclosing all connected outputs in compositor points,
+	/// for clamping relative pointer tracking without clipping shared edges.
+	pub fn screen_bounds(&self) -> Option<DRect> {
+		union_bounds(&self.screens())
+	}
+
 	/// `output`'s frame in the compositor's space (points).
 	fn screen(output: &Output) -> DRect {
-		let scale = f64::from(output.scale.max(1));
-		DRect {
-			x: f64::from(output.origin.0),
-			y: f64::from(output.origin.1),
-			w: f64::from(output.size.0) / scale,
-			h: f64::from(output.size.1) / scale,
-		}
+		output_screen(
+			output.origin,
+			output.logical_origin,
+			output.size,
+			output.logical_size,
+			output.rotated,
+			output.scale,
+		)
 	}
 
 	/// Sends what the loop queued; exits on a broken connection.
 	fn flush(&self) {
 		alive(self.connection.flush());
 	}
+}
+
+/// Output frame in compositor points: prefers `zxdg_output_v1`'s logical
+/// position and size (already accounting for transforms and fractional scales,
+/// including `< 1.0`), falling back to `wl_output`'s rotated mode divided by
+/// its integer scale.
+fn output_screen(
+	origin: (i32, i32),
+	logical_origin: Option<(i32, i32)>,
+	size: (i32, i32),
+	logical_size: Option<(i32, i32)>,
+	rotated: bool,
+	scale: i32,
+) -> DRect {
+	let (x, y) = logical_origin.unwrap_or(origin);
+	let (w, h) = match logical_size {
+		Some((w, h)) if w > 0 && h > 0 => (f64::from(w), f64::from(h)),
+		_ => {
+			let scale = f64::from(scale.max(1));
+			let (w, h) = if rotated {
+				(size.1, size.0)
+			} else {
+				(size.0, size.1)
+			};
+			(f64::from(w) / scale, f64::from(h) / scale)
+		},
+	};
+	DRect { x: f64::from(x), y: f64::from(y), w, h }
+}
+
+/// Effective device-pixels-per-point scale of an output: inferred from
+/// physical mode over `logical_size` (accounting for rotation) when both are
+/// positive, else `wl_output`'s integer scale.
+fn output_scale(
+	size: (i32, i32),
+	logical_size: Option<(i32, i32)>,
+	rotated: bool,
+	scale: i32,
+) -> f64 {
+	if let Some((lw, lh)) = logical_size
+		&& lw > 0
+		&& lh > 0
+	{
+		let (pw, ph) = if rotated {
+			(size.1, size.0)
+		} else {
+			(size.0, size.1)
+		};
+		if pw > 0 && ph > 0 {
+			return f64::from(pw) / f64::from(lw);
+		}
+	}
+	f64::from(scale.max(1))
+}
+
+/// Bounding box enclosing every positive-area output in `screens`.
+pub(super) fn union_bounds(screens: &[DRect]) -> Option<DRect> {
+	let mut left = f64::INFINITY;
+	let mut top = f64::INFINITY;
+	let mut right = f64::NEG_INFINITY;
+	let mut bottom = f64::NEG_INFINITY;
+	for screen in screens {
+		if screen.w <= 0.0 || screen.h <= 0.0 {
+			continue;
+		}
+		left = left.min(screen.x);
+		top = top.min(screen.y);
+		right = right.max(screen.right());
+		bottom = bottom.max(screen.bottom());
+	}
+	(left < right && top < bottom).then_some(DRect {
+		x: left,
+		y: top,
+		w: right - left,
+		h: bottom - top,
+	})
 }
 
 /// Registers the window runtime's handler for a fatal buffer or explicit-sync
@@ -752,7 +991,7 @@ pub fn run(options: &WindowOptions, app: Box<dyn App>) -> ! {
 
 #[cfg(test)]
 mod tests {
-	use super::presentation_error;
+	use super::{DRect, output_scale, output_screen, presentation_error, union_bounds};
 
 	#[test]
 	fn only_buffer_and_sync_violations_change_the_next_launchs_driver() {
@@ -760,5 +999,44 @@ mod tests {
 		assert!(presentation_error("zwp_linux_buffer_params_v1"));
 		assert!(!presentation_error("zwp_text_input_v3"));
 		assert!(!presentation_error("xdg_toplevel"));
+	}
+
+	#[test]
+	fn output_screen_uses_xdg_logical_geometry_including_fractional_and_sub_unit_scales() {
+		// 1920x1080 at 1.6x (wl_output integer scale 2): xdg_output reports
+		// 1200x675.
+		assert_eq!(
+			output_screen((0, 0), Some((0, 0)), (1920, 1080), Some((1200, 675)), false, 2),
+			DRect { x: 0.0, y: 0.0, w: 1200.0, h: 675.0 },
+		);
+		assert!((output_scale((1920, 1080), Some((1200, 675)), false, 2) - 1.6).abs() < 1e-6);
+
+		// Sub-unit scale 0.75x: xdg_output reports 2560x1440 (> physical mode).
+		assert_eq!(
+			output_screen((0, 0), Some((1200, -100)), (1920, 1080), Some((2560, 1440)), false, 1),
+			DRect { x: 1200.0, y: -100.0, w: 2560.0, h: 1440.0 },
+		);
+		assert!((output_scale((1920, 1080), Some((2560, 1440)), false, 1) - 0.75).abs() < 1e-6);
+
+		// Fallback without xdg_output respects rotation and integer scale.
+		assert_eq!(output_screen((100, 200), None, (1920, 1080), None, true, 2), DRect {
+			x: 100.0,
+			y: 200.0,
+			w: 540.0,
+			h: 960.0,
+		},);
+		assert_eq!(output_scale((1920, 1080), None, true, 2), 2.0);
+	}
+
+	#[test]
+	fn union_bounds_encloses_multi_output_layouts_and_skips_empty_outputs() {
+		let screens = [
+			DRect { x: 0.0, y: 0.0, w: 1200.0, h: 675.0 },
+			DRect { x: 1200.0, y: -200.0, w: 1920.0, h: 1080.0 },
+			DRect { x: -500.0, y: 0.0, w: 0.0, h: 0.0 },
+		];
+		assert_eq!(union_bounds(&screens), Some(DRect { x: 0.0, y: -200.0, w: 3120.0, h: 1080.0 }),);
+		assert_eq!(union_bounds(&[DRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }]), None);
+		assert_eq!(union_bounds(&[]), None);
 	}
 }

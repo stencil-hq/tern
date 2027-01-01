@@ -27,9 +27,10 @@ use std::{
 	sync::Arc,
 };
 
+use parking_lot::Mutex;
 use stencil_thread::CommitGate;
 use wayland_client::{
-	Connection, Proxy as _,
+	Connection, Proxy as _, QueueHandle,
 	protocol::{wl_output::WlOutput, wl_surface::WlSurface},
 };
 use wayland_protocols::{
@@ -55,7 +56,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use super::{
-	Conn, NativeInput, TextInputState,
+	Conn, LayerMoveSync, NativeInput, TextInputState,
+	dispatch::State,
 	frame::{self, Frame, Look},
 };
 use crate::{
@@ -321,10 +323,12 @@ impl Layer {
 		role.set_keyboard_interactivity(armed.keyboard);
 	}
 
-	/// Sends the margins that put the surface at its position.
-	fn place(&self) {
+	/// Sends the margins that put the surface at its position, returning the
+	/// margin-aligned origin in compositor space.
+	fn place(&self) -> DVec2 {
 		let (top, left) = margins(self.origin, self.position.get());
 		self.role.set_margin(top, 0, 0, left);
+		DVec2 { x: self.origin.x + f64::from(left), y: self.origin.y + f64::from(top) }
 	}
 
 	/// How the surface takes the keyboard now ([`interactivity`]).
@@ -393,18 +397,44 @@ fn output_at(screens: &[DRect], at: Option<DVec2>) -> Option<usize> {
 		.or_else(|| (!screens.is_empty()).then_some(0))
 }
 
-/// The only Wayland objects shared with the driver thread. Both are
+/// Issues `commit` and, if a fallback layer move queued a sync beforehand,
+/// follows with `sync` strictly after the commit goes out on the wire.
+///
+/// Taking `pending` before `commit` guarantees a concurrent UI move cannot
+/// pair its sync with an earlier commit: its subsequent `CommitGate::commit`
+/// either commits synchronously or forces another deferred pass.
+fn commit_with_layer_sync(
+	pending: &Mutex<Option<LayerMoveSync>>,
+	commit: impl FnOnce(),
+	sync: impl FnOnce(LayerMoveSync),
+) {
+	let move_sync = pending.lock().take();
+	commit();
+	if let Some(move_sync) = move_sync {
+		sync(move_sync);
+	}
+}
+
+/// The only Wayland objects shared with the driver thread. All are
 /// thread-safe; event dispatch and the window itself stay on the UI thread.
 /// Keeping this in the gate pins the proxy even for a swapchain image that
 /// outlives the app's GPU surface, or an EGL surface still current at close.
 struct SurfaceOwner {
 	surface:    WlSurface,
 	connection: Connection,
+	qh:         QueueHandle<State>,
+	layer_sync: Arc<Mutex<Option<LayerMoveSync>>>,
 }
 
 impl SurfaceOwner {
 	fn commit(&self) {
-		self.surface.commit();
+		commit_with_layer_sync(
+			&self.layer_sync,
+			|| self.surface.commit(),
+			|move_sync| {
+				self.connection.display().sync(&self.qh, move_sync);
+			},
+		);
 		// The UI loop may already be asleep waiting for this callback.
 		super::alive(self.connection.flush());
 	}
@@ -425,6 +455,8 @@ pub struct Toplevel {
 	pub surface: WlSurface,
 	/// The owner of the proxy and the handoff between UI and WSI commits.
 	commits:     Arc<CommitGate>,
+	/// Pending fallback `wl_display.sync` waiting to follow the next commit.
+	layer_sync:  Arc<Mutex<Option<LayerMoveSync>>>,
 	/// Its role: a toplevel or a layer surface.
 	role:        Role,
 	/// The surface's first commit went out (it is shown or about to be)
@@ -547,11 +579,18 @@ impl Toplevel {
 		}
 		// No WSI user can exist until the surface is handed out below. Its
 		// first buffer must wait for the compositor's initial configure.
-		let owner = SurfaceOwner { surface: surface.clone(), connection: wl.connection.clone() };
+		let layer_sync = Arc::new(Mutex::new(None));
+		let owner = SurfaceOwner {
+			surface:    surface.clone(),
+			connection: wl.connection.clone(),
+			qh:         wl.qh.clone(),
+			layer_sync: Arc::clone(&layer_sync),
+		};
 		Self {
 			wl: Rc::clone(wl),
 			surface,
 			commits: Arc::new(CommitGate::new(move || owner.commit())),
+			layer_sync,
 			role,
 			mapped: Cell::new(options.visible),
 			input: RefCell::new(input),
@@ -596,6 +635,7 @@ impl Toplevel {
 	pub fn destroy(&self) {
 		self.mapped.set(false);
 		self.commits.suspend();
+		*self.layer_sync.lock() = None;
 		self.unacked.set(None);
 		if let Some(inhibitor) = self.inhibitor.borrow_mut().take() {
 			inhibitor.destroy();
@@ -628,13 +668,25 @@ impl Toplevel {
 		}
 	}
 
+	/// Commits the surface and sends any pending fallback layer-move sync
+	/// strictly after the commit goes out on the wire.
+	fn commit_surface(&self) {
+		commit_with_layer_sync(
+			&self.layer_sync,
+			|| self.surface.commit(),
+			|move_sync| {
+				self.wl.connection.display().sync(&self.wl.qh, move_sync);
+			},
+		);
+	}
+
 	/// Commits the surface's pending state, unless it is not shown: its
 	/// first commit (or the one remapping it) is [`show`](Self::show)'s.
 	fn commit_shown(&self) {
 		if self.mapped.get() {
 			// Never split the driver's attach / explicit sync points / commit.
 			// A busy driver commits again on return rather than blocking input.
-			self.commits.commit(|| self.surface.commit());
+			self.commits.commit(|| self.commit_surface());
 		}
 	}
 
@@ -974,14 +1026,23 @@ impl Toplevel {
 		match &self.role {
 			Role::Layer(layer) => {
 				let moved = at.is_some_and(|at| layer.position.replace(at) != at);
-				if moved {
-					layer.place();
-				}
+				let placed = moved.then(|| layer.place());
 				let points = |v: f64| v.round().max(1.0) as u32;
 				let size = size.map(|size| (points(size.w), points(size.h)));
 				let resized = size.is_some_and(|size| layer.size.replace(size) != size);
 				if let Some((width, height)) = size.filter(|_| resized) {
 					layer.role.set_size(width, height);
+				}
+				if let Some(origin) = placed
+					&& let Some(mut lc) = self.wl.seat.layer_cursor.get()
+					&& lc.window == win.id
+				{
+					let needs_sync = lc.on_layer_move();
+					self.wl.seat.layer_cursor.set(Some(lc));
+					if needs_sync && self.mapped.get() {
+						*self.layer_sync.lock() =
+							Some(LayerMoveSync { window: win.id, session: lc.session, origin });
+					}
 				}
 				if moved || resized {
 					self.commit_shown();
@@ -1085,7 +1146,7 @@ impl Toplevel {
 	pub fn end_frame(&self) {
 		self.web_flushed();
 		if self.mapped.get() {
-			self.commits.end_frame(|| self.surface.commit());
+			self.commits.end_frame(|| self.commit_surface());
 		}
 	}
 
@@ -1170,6 +1231,7 @@ impl Toplevel {
 		// one before unmapping. WSI stays out through role destruction and
 		// the next initial commit, without holding a lock across callbacks.
 		self.commits.suspend();
+		*self.layer_sync.lock() = None;
 		self.surface.attach(None, 0, 0);
 		self.surface.commit();
 		if let Role::Xdg(xdg) = &self.role {
@@ -1792,5 +1854,177 @@ mod tests {
 		let v1 = Armed::new(1, (1, 1), (0, 0), true);
 		assert_eq!(v1.layer, None, "set_layer needs version 2");
 		assert_eq!(v1.keyboard, KeyboardInteractivity::Exclusive);
+	}
+
+	#[test]
+	fn layer_cursor_relative_motion_prevents_drag_feedback_loop() {
+		use super::super::LayerCursor;
+
+		let bounds = Some(DRect { x: 0.0, y: 0.0, w: 1200.0, h: 675.0 });
+		let start_origin = DVec2 { x: 500.0, y: 200.0 };
+		let start_local = DVec2 { x: 100.0, y: 100.0 };
+		let mut lc = LayerCursor::begin(7, 1, start_origin, start_local, bounds);
+		assert_eq!(lc.screen, DVec2 { x: 600.0, y: 300.0 });
+
+		// Even if wl_pointer.motion arrives before RelativeMotion on the first
+		// move, anchoring to the press position avoids double-counting.
+		lc.on_motion(DVec2 { x: 110.0, y: 100.0 });
+		assert_eq!(lc.screen, DVec2 { x: 610.0, y: 300.0 });
+		lc.on_relative(DVec2 { x: 10.0, y: 0.0 });
+		assert_eq!(lc.screen, DVec2 { x: 610.0, y: 300.0 });
+		assert!(!lc.on_layer_move(), "relative motion needs no display.sync");
+
+		// Repeated frames while stationary and stale compositor motion from the
+		// old surface origin must not feed the layer move back into the cursor.
+		for _ in 0..10 {
+			lc.on_motion(DVec2 { x: 110.0, y: 100.0 });
+			assert_eq!(lc.screen, DVec2 { x: 610.0, y: 300.0 });
+		}
+
+		// Subsequent physical motion tracks 1:1 regardless of compositor latency.
+		lc.on_relative(DVec2 { x: 5.0, y: -3.0 });
+		assert_eq!(lc.screen, DVec2 { x: 615.0, y: 297.0 });
+		lc.on_motion(DVec2 { x: 115.0, y: 97.0 });
+		assert_eq!(lc.screen, DVec2 { x: 615.0, y: 297.0 });
+
+		// Pushing past a screen border clamps immediately with zero dead-zone
+		// slack when reversing direction.
+		lc.on_relative(DVec2 { x: 1000.0, y: 0.0 });
+		assert_eq!(lc.screen, DVec2 { x: 1200.0, y: 297.0 });
+		lc.on_relative(DVec2 { x: -20.0, y: 0.0 });
+		assert_eq!(lc.screen, DVec2 { x: 1180.0, y: 297.0 });
+
+		// Releasing at the moved origin preserves the surface-local offset.
+		let settled_origin = DVec2 { x: 1080.0, y: 197.0 };
+		assert_eq!(lc.local_at(settled_origin), start_local);
+	}
+
+	#[test]
+	fn layer_cursor_fallback_waits_for_compositor_sync_without_relative_motion() {
+		use super::super::LayerCursor;
+
+		let start_origin = DVec2 { x: 500.0, y: 200.0 };
+		let mut lc = LayerCursor::begin(7, 2, start_origin, DVec2 { x: 100.0, y: 100.0 }, None);
+
+		// First move without relative pointer events asks for a sync.
+		lc.on_motion(DVec2 { x: 110.0, y: 100.0 });
+		assert_eq!(lc.screen, DVec2 { x: 610.0, y: 300.0 });
+		assert!(lc.on_layer_move());
+
+		// While the move to 510 is still in flight on the compositor, another
+		// motion relative to 500 must not add the client's unapplied +10 move.
+		lc.on_motion(DVec2 { x: 115.0, y: 100.0 });
+		assert_eq!(lc.screen, DVec2 { x: 615.0, y: 300.0 });
+
+		// A stale sync callback from an earlier drag session is ignored.
+		lc.on_layer_sync(1, DVec2 { x: 999.0, y: 999.0 });
+		lc.on_motion(DVec2 { x: 115.0, y: 100.0 });
+		assert_eq!(lc.screen, DVec2 { x: 615.0, y: 300.0 });
+
+		// Once the compositor confirms 510, stationary cursor stays at 615,
+		// and subsequent motions relative to 510 resolve accurately.
+		lc.on_layer_sync(2, DVec2 { x: 510.0, y: 200.0 });
+		assert_eq!(lc.screen, DVec2 { x: 615.0, y: 300.0 });
+		lc.on_motion(DVec2 { x: 108.0, y: 100.0 });
+		assert_eq!(lc.screen, DVec2 { x: 618.0, y: 300.0 });
+	}
+
+	#[test]
+	fn layer_cursor_relative_motion_tracks_across_two_outputs_without_offset() {
+		use super::super::{LayerCursor, union_bounds};
+
+		let screens = [DRect { x: 0.0, y: 0.0, w: 1200.0, h: 675.0 }, DRect {
+			x: 1200.0,
+			y: 0.0,
+			w: 1440.0,
+			h: 900.0,
+		}];
+		let bounds = union_bounds(&screens);
+		assert_eq!(bounds, Some(DRect { x: 0.0, y: 0.0, w: 2640.0, h: 900.0 }));
+
+		let mut lc = LayerCursor::begin(
+			7,
+			1,
+			DVec2 { x: 1000.0, y: 200.0 },
+			DVec2 { x: 100.0, y: 100.0 },
+			bounds,
+		);
+		assert_eq!(lc.screen, DVec2 { x: 1100.0, y: 300.0 });
+
+		// Crossing the shared edge onto the second output keeps full travel so
+		// returning lands on the real pointer instead of shifting the surface.
+		lc.on_relative(DVec2 { x: 400.0, y: 0.0 });
+		assert_eq!(lc.screen, DVec2 { x: 1500.0, y: 300.0 });
+		lc.on_relative(DVec2 { x: -300.0, y: 0.0 });
+		assert_eq!(lc.screen, DVec2 { x: 1200.0, y: 300.0 });
+
+		// Outer desktop edge still clamps with zero dead-zone slack.
+		lc.on_relative(DVec2 { x: 2000.0, y: 0.0 });
+		assert_eq!(lc.screen, DVec2 { x: 2640.0, y: 300.0 });
+		lc.on_relative(DVec2 { x: -20.0, y: 0.0 });
+		assert_eq!(lc.screen, DVec2 { x: 2620.0, y: 300.0 });
+	}
+
+	#[test]
+	fn layer_move_sync_waits_for_deferred_commit_while_presenting() {
+		let wire = Arc::new(Mutex::new(Vec::<String>::new()));
+		let pending = Arc::new(Mutex::new(None));
+
+		let deferred_wire = Arc::clone(&wire);
+		let deferred_pending = Arc::clone(&pending);
+		let gate = CommitGate::new(move || {
+			commit_with_layer_sync(
+				&deferred_pending,
+				|| deferred_wire.lock().push("deferred_commit".into()),
+				|sync| {
+					deferred_wire
+						.lock()
+						.push(format!("sync({})", sync.origin.x as i32));
+				},
+			);
+		});
+		gate.resume();
+
+		let move_and_commit = |origin_x: f64| {
+			wire.lock().push(format!("set_margin({})", origin_x as i32));
+			*pending.lock() = Some(LayerMoveSync {
+				window:  7,
+				session: 1,
+				origin:  DVec2 { x: origin_x, y: 200.0 },
+			});
+			gate.commit(|| {
+				commit_with_layer_sync(
+					&pending,
+					|| wire.lock().push("ui_commit".into()),
+					|sync| wire.lock().push(format!("sync({})", sync.origin.x as i32)),
+				);
+			});
+		};
+
+		// When idle, the UI commits immediately and follows with sync.
+		move_and_commit(510.0);
+		assert_eq!(*wire.lock(), ["set_margin(510)", "ui_commit", "sync(510)"]);
+		wire.lock().clear();
+
+		// While the driver is presenting, the sync must not overtake the
+		// deferred commit: both wait until Presenting drops.
+		let frame = gate.acquire().unwrap();
+		let result = gate.present_buffer(frame, || {
+			move_and_commit(520.0);
+			assert_eq!(*wire.lock(), ["set_margin(520)"], "sync must wait for deferred commit");
+			// A second move while presenting coalesces into the same deferred
+			// commit and confirms the latest origin.
+			move_and_commit(530.0);
+			wire.lock().push("driver_buffer_commit".into());
+			Ok::<_, ()>(())
+		});
+		assert_eq!(result, Some(Ok(())));
+		assert_eq!(*wire.lock(), [
+			"set_margin(520)",
+			"set_margin(530)",
+			"driver_buffer_commit",
+			"deferred_commit",
+			"sync(530)",
+		]);
 	}
 }

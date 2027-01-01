@@ -372,10 +372,15 @@ impl Server {
 	/// holds it on) one of the windows whose place is known, layer surfaces.
 	pub fn cursor_position(&self, shared: &Shared) -> Option<DVec2> {
 		match self {
-			Self::Wayland(_) => {
+			Self::Wayland(wl) => {
 				let seat = &shared.seat;
 				let win = seat.pointer_focus.get().and_then(|id| shared.window(id))?;
 				let origin = win.wayland()?.screen_origin()?;
+				if let Some(lc) = wl.seat.layer_cursor.get()
+					&& lc.window == win.id
+				{
+					return Some(lc.screen);
+				}
 				let pos = seat.pointer_pos.get();
 				Some(origin + pos)
 			},
