@@ -42,7 +42,7 @@ fn inlines(out: &mut String, nodes: &[Inline<'_>]) {
 			Inline::Text(text) | Inline::Code { text, .. } | Inline::Html(text) => {
 				text_into(out, text);
 			},
-			Inline::Swatch { text, .. } => text_into(out, text),
+			Inline::Swatch { text, .. } | Inline::Emoji { text, .. } => text_into(out, text),
 			Inline::Pill { pill, .. } => text_into(out, pill.label()),
 			Inline::Note { pill, content, .. } => {
 				text_into(out, pill.label());

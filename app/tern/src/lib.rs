@@ -83,6 +83,8 @@ pub mod device;
 #[cfg(desktop)]
 pub mod docs;
 #[cfg(desktop)]
+pub mod emoji;
+#[cfg(desktop)]
 mod exec;
 #[cfg(native)]
 pub(crate) mod facts;

@@ -34,6 +34,7 @@ versions (`src/changelog.rs`).
 - **Copy command and output** in a shell's right-click menu and the command palette, with Command blocks on (Settings › Terminal)
 - **Videos and downloads in the web client**: it plays the videos your browser supports, with sound, and Download in the Files pane saves files to your computer
 - **Function folders in the disassembler**: folders made in IDA show in the Functions list, right-click to create, rename, delete or move; you can also hide functions without a name of their own
+- **Custom emoji**: pictures in an `emoji` folder beside `settings.json` draw for their shortcodes in chats and notebooks, like `froge.png` for `:froge:`
 - With Command blocks on, the toolbar that stays at the top of a long output names its command; click it to go back to the command
 - Open a context menu with the mouse, drag to an item and release to choose it without a second click
 - Choose Don't ask again when quitting or closing a window leaves programs running, or turn off Settings › Sessions › Confirm before quitting

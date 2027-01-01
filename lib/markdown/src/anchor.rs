@@ -57,7 +57,7 @@ fn push_text(out: &mut String, nodes: &[Inline<'_>]) {
 		match node {
 			Inline::Text(text) | Inline::Code { text, .. } => out.push_str(text),
 			Inline::Math { tex, .. } => out.push_str(tex),
-			Inline::Swatch { text, .. } => out.push_str(text),
+			Inline::Swatch { text, .. } | Inline::Emoji { text, .. } => out.push_str(text),
 			Inline::Pill { pill, .. } => out.push_str(pill.label()),
 			Inline::Note { pill, content, .. } => {
 				out.push_str(pill.label());

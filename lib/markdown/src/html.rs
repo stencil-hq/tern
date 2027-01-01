@@ -330,7 +330,7 @@ fn inlines(out: &mut String, nodes: &[Inline]) {
 				esc(out, text);
 				out.push_str("</code>");
 			},
-			Inline::Swatch { text, .. } => esc(out, text),
+			Inline::Swatch { text, .. } | Inline::Emoji { text, .. } => esc(out, text),
 			Inline::Pill { pill, .. } => {
 				let _ = write!(out, "<mark data-pill=\"{}\">", pill.name());
 				esc(out, pill.label());

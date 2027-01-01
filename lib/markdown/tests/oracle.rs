@@ -305,6 +305,7 @@ fn inlines(out: &mut String, nodes: &[Inline]) {
 				out.push_str("</span>");
 			},
 			Inline::Html(raw) => esc(out, raw),
+			Inline::Emoji { text, .. } => esc(out, text),
 		}
 	}
 }
