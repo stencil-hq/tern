@@ -234,13 +234,17 @@ function csiParams(params: string): (number | undefined)[] {
    });
 }
 
-/** Decodes a CSI sequence's parameters and final into a key, or `null` to drop it. */
-function csiKey(params: string, final: string): Key | null {
+/** Decodes a CSI or SS3 sequence's parameters and final into a key, or `null` to drop it. */
+function sequenceKey(params: string, final: string, mode: 'csi' | 'ss3'): Key | null {
    if (!/^[0-9:;]*$/.test(params)) return null;
    // Kitty's event type follows the modifiers, not the key code or associated text.
    if (/^[0-9:]*;[0-9]*:0*3(?:[:;]|$)/.test(params)) return null;
    const nums = csiParams(params);
    const mods = modsOf(nums[1]);
+   if (mode === 'ss3') {
+      const name = final === 'M' ? 'enter' : LETTER_KEYS[final];
+      return name === undefined ? null : key(name, mods);
+   }
    if (final === 'u') return kittyKey(params, nums[1], mods);
    if (final === '~') {
       if (nums[0] === 27 && nums[2] !== undefined) return codeKey(nums[2], mods, 'mok');
@@ -507,10 +511,7 @@ export class KeyDecoder {
          this.#paste = [];
          return j + 1 - start;
       }
-      const found =
-         intro === 0x4f && params === '' && f === 0x4d
-            ? key('enter', NO_MODS)
-            : csiKey(params, String.fromCharCode(f));
+      const found = sequenceKey(params, String.fromCharCode(f), intro === 0x4f ? 'ss3' : 'csi');
       if (found && alt) {
          out.push(
             key(found.name, { ctrl: found.ctrl, alt: true, shift: found.shift, meta: found.meta })

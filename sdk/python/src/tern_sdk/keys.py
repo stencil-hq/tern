@@ -141,23 +141,29 @@ def _other_key(code: int, mods: tuple[bool, bool, bool, bool]) -> Key | None:
     return Key(name, text, shift=shift)
 
 
-def _csi(seq: str) -> Key | None:
-    """Decodes the body of a CSI sequence (between `ESC [` and its end)."""
+def _sequence(seq: str, *, ss3: bool) -> Key | None:
+    """Decodes the parameters and final byte of a CSI or SS3 key."""
     final, body = seq[-1], seq[:-1]
+    if ss3 and any(c not in "0123456789:;" for c in body):
+        return None
     if body[:1] in ("?", "<", ">", "="):
         return None
     params = body.split(";") if body else []
     # `CSI row;col R` is a cursor report, except tmux's modified F3, `CSI 1;mods R`.
-    if final == "R" and not (len(params) == 2 and params[0] == "1" and params[1] in _F3_MODS):
+    if not ss3 and final == "R" and not (len(params) == 2 and params[0] == "1" and params[1] in _F3_MODS):
         return None
-    if final in _CSI_LETTER or final == "Z":
+    if final in _CSI_LETTER or final == ("M" if ss3 else "Z"):
         mods = _mods(params[1]) if len(params) > 1 else _mods("")
         if mods is None:
             return None
         shift, alt, ctrl, meta, _ = mods
+        if final == "M":
+            return Key("enter", shift=shift, alt=alt, ctrl=ctrl, meta=meta)
         if final == "Z":
             return Key("tab", shift=True, alt=alt, ctrl=ctrl, meta=meta)
         return Key(_CSI_LETTER[final], ctrl=ctrl, alt=alt, shift=shift, meta=meta)
+    if ss3:
+        return None
     if final == "~":
         if not params:
             return None
@@ -329,7 +335,7 @@ class KeyDecoder:
         if i + 1 >= n:
             return (Key("escape"), 1) if final else (None, 0)
         nxt = buf[i + 1]
-        if nxt == 0x5B:  # CSI
+        if nxt in (0x5B, 0x4F):  # CSI or SS3
             j = csi_final(buf, max(i + 2, self._resume))
             if j >= n:
                 self._resume = j
@@ -340,13 +346,7 @@ class KeyDecoder:
             if seq == _PASTE_START:
                 self._paste = bytearray()
                 return None, j + 1 - i
-            return _csi(seq[2:].decode("ascii")), j + 1 - i
-        if nxt == 0x4F:  # SS3
-            if i + 2 >= n:
-                return (None, n - i) if final else (None, 0)
-            ch = chr(buf[i + 2])
-            name = "enter" if ch == "M" else _CSI_LETTER.get(ch)
-            return (Key(name) if name else None), 3
+            return _sequence(seq[2:].decode("ascii"), ss3=nxt == 0x4F), j + 1 - i
         if nxt == 0x1B:
             if i + 2 >= n:
                 return (Key("escape", alt=True), 2) if final else (None, 0)

@@ -19,6 +19,32 @@ def _decode(data: bytes, split: int | None = None) -> list[Key]:
 @pytest.mark.parametrize(
     ("seq", "want"),
     [
+        (b"\x1bO1;5A", Key("up", ctrl=True)),
+        (b"\x1bO1;2R", Key("f3", shift=True)),
+        (b"\x1bO1;3M", Key("enter", alt=True)),
+        (b"\x1b\x1bO1;5P", Key("f1", ctrl=True, alt=True)),
+    ],
+)
+def test_modified_ss3_across_feeds(seq: bytes, want: Key) -> None:
+    data = b"x" + seq + b"y"
+    for split in range(len(data) + 1):
+        assert _decode(data, split) == [Key("x", "x"), want, Key("y", "y")]
+
+
+@pytest.mark.parametrize("seq", [b"\x1bO M", b"\x1bO1;5; M", b"\x1bO1;5$A"])
+def test_ss3_intermediates_do_not_fire_a_key(seq: bytes) -> None:
+    data = seq + b"x"
+    for split in range(len(data) + 1):
+        assert _decode(data, split) == [Key("x", "x")]
+
+
+def test_ss3_does_not_type_parameters_or_take_csi_keys() -> None:
+    assert _decode(b"\x1bO1;5:3M\x1bO1;5~\x1b[1;5M\x1bO1;") == []
+
+
+@pytest.mark.parametrize(
+    ("seq", "want"),
+    [
         (b"\x1b[27;5;13~", Key("enter", ctrl=True)),
         (b"\x1b[27;2;13~", Key("enter", shift=True)),
         (b"\x1b[27;3;13~", Key("enter", alt=True)),
