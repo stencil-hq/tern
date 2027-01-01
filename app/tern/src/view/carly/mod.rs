@@ -19,9 +19,11 @@
 //! on canvas blocks ([`canvas`]). Each
 //! request carries the block the user was looking at when they opened her
 //! ([`tools::context`]); the pill's placeholder names it. The microphone
-//! (in-process only) starts omp's realtime voice, which talks and hands the
-//! work to the same agent; with Settings › Carly › Start with voice, opening
-//! her does too. While it talks the pill folds into a glass orb that moves
+//! starts omp's realtime voice, which talks and hands the work to the same
+//! agent; with Settings › Carly › Start with voice, opening an in-process
+//! Carly does too. A hosted Carly talks through this window's own microphone
+//! and speaker (`voice`; desktop windows, while her host can connect them:
+//! [`can_talk`]). While it talks the pill folds into a glass orb that moves
 //! with the sound (a click on it stops the voice), the card under it
 //! holding what she heard and what she says. Her memory is a folder of
 //! Markdown on her host (Settings ›
@@ -60,6 +62,11 @@ pub mod dictate;
 pub mod lua;
 pub mod tasks;
 pub mod tools;
+// omp-voice builds for desktop only: once it does for iOS, widening this
+// gate and its uses to `any(desktop, target_os = "ios")` gives the iPhone and
+// iPad a hosted Carly's voice.
+#[cfg(desktop)]
+mod voice;
 #[cfg(desktop)]
 pub mod world;
 
@@ -151,6 +158,9 @@ pub struct Carly {
 	timer: PollTimer,
 	/// The realtime voice.
 	voice: VoiceView,
+	/// This window's microphone and speaker for a hosted Carly's voice.
+	#[cfg(desktop)]
+	hosted_voice: voice::HostedVoice,
 	/// Space held in a field and the dictation it started.
 	dictation: dictate::State,
 	/// A problem shown under the pill (omp missing, the voice failed).
@@ -965,9 +975,20 @@ pub fn configure(app: &mut Tern) {
 }
 
 /// Whether Carly thinks on this machine (in this process, or headless):
-/// she reaches its files by their paths and has the realtime voice.
+/// she reaches its files by their paths and its microphone through omp.
 pub fn thinks_here(app: &Tern) -> bool {
 	app.carly.brain.as_ref().is_none_or(Brain::is_local)
+}
+
+/// Whether the microphone shows: Carly thinks here, or this window holds a
+/// hosted Carly whose host connects her voice to the window's own microphone
+/// ([`HostBrain::can_voice`]).
+fn can_talk(app: &Tern) -> bool {
+	#[cfg(desktop)]
+	if let Some(host) = app.carly.brain.as_ref().and_then(Brain::host) {
+		return host.can_voice(&app.session);
+	}
+	thinks_here(app)
 }
 
 /// Her memory folder: on this machine, or on her host once she opened
@@ -1145,7 +1166,9 @@ pub fn close(app: &mut Tern) {
 		return;
 	}
 	#[cfg(desktop)]
-	if app.carly.voice.on
+	if app.carly.hosted_voice.is_active() {
+		hang_up(app, None);
+	} else if app.carly.voice.on
 		&& let Some(agent) = app.carly.brain.as_mut().and_then(Brain::local)
 	{
 		agent.voice_stop();
@@ -1364,6 +1387,8 @@ pub(super) fn poll_news(app: &mut Tern) {
 /// Settles tools and tasks that depend on other producers' window state.
 pub(super) fn poll_shared(app: &mut Tern) {
 	let now = Instant::now();
+	#[cfg(desktop)]
+	poll_voice(app);
 	tasks::adopt(app);
 	let waits = std::mem::take(&mut app.carly.waits);
 	let before = waits.len();
@@ -1624,8 +1649,10 @@ fn apply_voice(app: &mut Tern, voice: Voice) {
 			// Speech's RMS sits around 0.01–0.2: a square root spreads it over
 			// the orb's range.
 			let level = (input.max(output) * 4.0).sqrt().min(1.0);
-			app.carly.voice.level = level;
-			show_level(app, level);
+			if level != app.carly.voice.level {
+				app.carly.voice.level = level;
+				show_level(app, level);
+			}
 		},
 		Voice::Heard(text, last) => {
 			if !app
@@ -1655,9 +1682,17 @@ fn apply_voice(app: &mut Tern, voice: Voice) {
 				turn.done |= last;
 			}
 		},
-		// Only a window that made a call hears these, and none does yet.
-		Voice::Answer { .. } | Voice::CallEnded { .. } => {},
-		Voice::Ended(error) => {
+		#[cfg(desktop)]
+		Voice::Answer { sdp, .. } => {
+			let wake = app.service_wake(Capability::Carly);
+			app.carly.hosted_voice.accept_answer(sdp, wake);
+		},
+		// Only a window that made a call hears one.
+		#[cfg(not(desktop))]
+		Voice::Answer { .. } => {},
+		Voice::Ended(error) | Voice::CallEnded { error, .. } => {
+			#[cfg(desktop)]
+			app.carly.hosted_voice.stop();
 			app.carly.voice = VoiceView::default();
 			show_level(app, 0.0);
 			app.carly.notice = error;
@@ -1667,6 +1702,54 @@ fn apply_voice(app: &mut Tern, voice: Voice) {
 				}
 			}
 		},
+	}
+}
+
+/// Ends a hosted Carly's voice here at once, with `error` when it failed, and
+/// on her host: the window waits for no word from a host that may be out of
+/// reach.
+#[cfg(desktop)]
+fn hang_up(app: &mut Tern, error: Option<String>) {
+	if let Some(host) = app.carly.brain.as_mut().and_then(Brain::host_mut) {
+		host.voice_stop();
+	}
+	apply_voice(app, Voice::Ended(error));
+	sync(app);
+}
+
+/// Moves a hosted Carly's voice on: her host gets the peer's offer, a failure
+/// or the loss of her ends the call, and the orb follows its sound. The
+/// microphone shows and hides as she comes in and out of reach.
+#[cfg(desktop)]
+fn poll_voice(app: &mut Tern) {
+	use voice::PeerEvent;
+
+	let talks = can_talk(app);
+	if app.carly.hosted_voice.is_active() && !talks {
+		hang_up(app, None);
+	}
+	for event in app.carly.hosted_voice.poll() {
+		match event {
+			PeerEvent::OfferReady(_, Ok(sdp)) => {
+				let voice = app.carly.hosted_voice.voice().to_owned();
+				if let Some(host) = app.carly.brain.as_mut().and_then(Brain::host_mut) {
+					host.voice_connect(sdp, voice);
+				}
+			},
+			PeerEvent::OfferReady(_, Err(why))
+			| PeerEvent::AnswerFailed(_, why)
+			| PeerEvent::PeerFailed(_, why) => {
+				tracing::warn!(error = %why, "hosted Carly's voice failed");
+				hang_up(app, Some(why));
+				break;
+			},
+		}
+	}
+	if let Some(level) = app.carly.hosted_voice.changed_level() {
+		apply_voice(app, Voice::Levels(level, level));
+	}
+	if app.carly.pill(&app.ui).props.mic_hidden == talks {
+		sync(app);
 	}
 }
 
@@ -1870,10 +1953,17 @@ fn stop(app: &mut Tern) {
 	poll(app);
 }
 
-/// The microphone: starts or stops the realtime voice (in-process only: a
-/// hosted Carly's would listen on her host, so she has none).
+/// The microphone: starts or stops the realtime voice, a hosted Carly's over
+/// this window's own microphone and speaker. No-op while she can't talk here
+/// ([`can_talk`]).
 fn toggle_voice(app: &mut Tern) {
-	if app.carly.brain.is_some() && !thinks_here(app) {
+	#[cfg(desktop)]
+	if app.carly.hosted_voice.is_active() {
+		hang_up(app, None);
+		poll(app);
+		return;
+	}
+	if !can_talk(app) {
 		return;
 	}
 	#[cfg(desktop)]
@@ -1888,6 +1978,16 @@ fn toggle_voice(app: &mut Tern) {
 					VoiceView { on: true, phase: String::from("connecting"), level: 0.0 };
 				agent.voice_start(&voice);
 			}
+			poll(app);
+			return;
+		}
+		if app.carly.brain.is_some() {
+			let media = crate::live_audio::Media::of(&app.session.settings);
+			let wake = app.service_wake(Capability::Carly);
+			app.carly.notice = None;
+			app.carly.voice = VoiceView { on: true, phase: String::from("connecting"), level: 0.0 };
+			app.carly.hosted_voice.start(&media, voice, wake);
+			sync(app);
 			poll(app);
 			return;
 		}
@@ -2079,7 +2179,7 @@ fn sync_pill(app: &mut Tern) {
 		stencil_i18n::tr!("files_carly.carly_mod.talk_to_carly")
 	};
 	let notice = app.carly.notice.clone();
-	let mic_hidden = !thinks_here(app);
+	let mic_hidden = !can_talk(app);
 	let dictation_phase = app.carly.dictation.phase(input).map(str::to_owned);
 	let voice_transcript = app.session.settings.carly.show_voice_transcript;
 	// A failed spoken turn shows either way: its card is the only place that

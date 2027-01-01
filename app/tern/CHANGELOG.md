@@ -452,6 +452,10 @@ versions (`src/changelog.rs`).
 - Collapse a question over the composer to one line to read the reply behind it; your answers are kept
 - Programs can keep their pane from hibernating until their next scheduled task, and still show as **done**
 
+#### Carly
+
+- **Talk to a hosted Carly**: her microphone button uses this window's microphone and speaker when her host is up to date (macOS, Windows and Linux)
+
 ### Changed
 
 - Self-hosted cloud: enter your API key once more in Settings › Hosts; Tern now keeps it for that server alone

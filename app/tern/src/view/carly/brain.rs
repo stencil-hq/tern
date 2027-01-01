@@ -14,9 +14,13 @@
 //! fires her key's tasks), the host's schedule, and why she can't be
 //! reached ([`Notice`]). Opening her never takes her from another window
 //! that holds her; summoning her does ([`HostBrain::take`]).
+//!
+//! Her realtime voice speaks through the window's own microphone and speaker
+//! (`voice`): the host only signals it. One call runs at a time there, so an
+//! offer made while the last call still ends waits for its end ([`Call`]).
 
 use tern_carly::{
-	Answer, Attachment, Event, Origin,
+	Answer, Attachment, Event, Origin, Voice,
 	remote::{Open, Reply, Request, State},
 	schedule::{Op, Snapshot, TaskId},
 };
@@ -38,9 +42,8 @@ pub(crate) fn reattach(app: &mut crate::view::Tern, host: HostId, client: &Clien
 	if let Some(brain) = app.carly.brain.as_mut().and_then(Brain::host_mut)
 		&& brain.home == Some(host)
 		&& client.runs_carly()
-		&& let Some(session) = &mut brain.session
 	{
-		session.reattach(client);
+		brain.reattach(client);
 	}
 }
 
@@ -76,6 +79,20 @@ pub enum Notice {
 	Elsewhere,
 	/// Her host could not run her: its name, and why.
 	Failed(String, String),
+}
+
+/// This window's realtime voice call as her host has it, by the name the
+/// window gave it.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Call {
+	/// None.
+	#[default]
+	Off,
+	/// Asked for, or running.
+	On(String),
+	/// Told to stop. The host reports its end once it can take another; the
+	/// next call's SDP offer and voice go out then.
+	Ending(String, Option<(String, String)>),
 }
 
 impl Notice {
@@ -141,6 +158,13 @@ pub struct HostBrain {
 	next_seq:  u64,
 	/// The host's schedule, not yet adopted by the window.
 	schedule:  Option<Snapshot>,
+	/// This window's realtime voice on the host.
+	call:      Call,
+	/// The calls this window named.
+	calls:     u64,
+	/// Her host answered this connection's open: until it does, one made
+	/// after the link came back can still turn out to be another window's.
+	opened:    bool,
 }
 
 impl Brain {
@@ -275,7 +299,8 @@ impl Brain {
 		}
 	}
 
-	/// The in-process engine, which alone has the realtime voice.
+	/// The in-process engine, which alone opens this machine's microphone
+	/// itself.
 	#[cfg(desktop)]
 	pub fn local(&mut self) -> Option<&mut tern_carly::Agent> {
 		match self {
@@ -332,6 +357,9 @@ impl HostBrain {
 			journal: Vec::new(),
 			next_seq: 1,
 			schedule: None,
+			call: Call::Off,
+			calls: 0,
+			opened: false,
 		}
 	}
 
@@ -359,6 +387,7 @@ impl HostBrain {
 					session.agent(Request::Open(open));
 					self.session = Some(session);
 					self.held = false;
+					self.opened = false;
 					self.notice = Some(Notice::Connecting(self.name.clone()));
 				}
 			},
@@ -402,6 +431,23 @@ impl HostBrain {
 	/// window took her since.
 	pub const fn held(&self) -> bool {
 		self.held
+	}
+
+	/// Whether this window can talk to her: it holds her, and her host is in
+	/// reach and connects her voice to a window's own microphone.
+	///
+	/// She stays held while her host's link is down, but a call doesn't
+	/// outlive the link: the host ends it with the connection.
+	pub fn can_voice(&self, session: &Session) -> bool {
+		self.held
+			&& self.opened
+			&& self
+				.home
+				.and_then(|id| session.host(id))
+				.is_some_and(|host| {
+					matches!(host.link.state, HostState::Connected | HostState::Stalled)
+						&& host.link.client().is_some_and(Client::runs_carly_voice)
+				})
 	}
 
 	/// Whether this window fires her key's tasks: it holds her and she holds
@@ -490,6 +536,76 @@ impl HostBrain {
 		true
 	}
 
+	/// Moves her session to `client`, a new connection to her host.
+	fn reattach(&mut self, client: &Client) {
+		if let Some(session) = &mut self.session
+			&& session.reattach(client)
+		{
+			self.opened = false;
+		}
+	}
+
+	/// Starts her realtime voice over this window's WebRTC offer `sdp_offer`,
+	/// as `voice` (empty: her host's setting), once the last call there ended.
+	/// Her host answers [`Voice::Answer`], or [`Voice::CallEnded`] when it
+	/// fails.
+	pub fn voice_connect(&mut self, sdp_offer: String, voice: String) {
+		if let Call::Ending(_, next) = &mut self.call {
+			*next = Some((sdp_offer, voice));
+			return;
+		}
+		let Some(session) = &self.session else {
+			return;
+		};
+		self.calls += 1;
+		let call = format!("{:x}-{}", session.nonce(), self.calls);
+		self.call = Call::On(call.clone());
+		self.send(Request::VoiceConnect { call, sdp_offer, voice });
+	}
+
+	/// Stops the call on her host, or forgets the one waiting to start. It is
+	/// over for this window at once.
+	pub fn voice_stop(&mut self) {
+		match std::mem::take(&mut self.call) {
+			Call::Off => {},
+			Call::On(call) => {
+				self.call = Call::Ending(call, None);
+				self.send(Request::VoiceStop);
+			},
+			Call::Ending(call, _) => self.call = Call::Ending(call, None),
+		}
+	}
+
+	/// Her host's `voice` news, as far as it is about the call this window
+	/// has: whether the window hears it.
+	fn hears(&mut self, voice: &Voice) -> bool {
+		match voice {
+			Voice::CallEnded { call, .. } => match std::mem::take(&mut self.call) {
+				Call::On(on) if on == *call => true,
+				Call::Ending(ending, next) if ending == *call => {
+					if let Some((sdp_offer, voice)) = next {
+						self.voice_connect(sdp_offer, voice);
+					}
+					false
+				},
+				other => {
+					self.call = other;
+					false
+				},
+			},
+			Voice::Answer { call, .. } => matches!(&self.call, Call::On(on) if on == call),
+			_ => matches!(self.call, Call::On(_)),
+		}
+	}
+
+	/// The host ended this window's call with its hold on her or with the
+	/// connection: so does the window.
+	fn hang_up(&mut self) {
+		if !matches!(std::mem::take(&mut self.call), Call::Off | Call::Ending(_, None)) {
+			self.events.push(Event::Voice(Voice::Ended(None)));
+		}
+	}
+
 	/// Ends a request from `origin` that can't reach her with the notice's
 	/// reason; whether it did.
 	fn refuse(&mut self, origin: Origin) -> bool {
@@ -524,6 +640,8 @@ impl HostBrain {
 	fn reply(&mut self, reply: Reply) {
 		match reply {
 			Reply::Opened { workspace, fresh, state } => {
+				// Another connection than the one a call ran on.
+				self.hang_up();
 				// A new agent: work in flight is gone, and her schedule waits
 				// for what this window journaled.
 				if fresh {
@@ -540,17 +658,26 @@ impl HostBrain {
 				self.workspace = Some(workspace);
 				self.state = state;
 				self.held = true;
+				self.opened = true;
 				self.take_next = false;
 				self.notice = None;
 			},
 			Reply::Elsewhere | Reply::Taken => {
 				self.held = false;
+				self.hang_up();
 				self.state.lease = false;
 				self.notice = Some(Notice::Elsewhere);
 			},
 			Reply::Events { seq, events, state } => {
 				self.seen = Some(seq);
-				self.events.extend(events);
+				for event in events {
+					if let Event::Voice(voice) = &event
+						&& !self.hears(voice)
+					{
+						continue;
+					}
+					self.events.push(event);
+				}
 				self.state = state;
 			},
 			Reply::Schedule { snapshot, applied } => {
@@ -559,8 +686,90 @@ impl HostBrain {
 			},
 			Reply::Failed(why) => {
 				self.held = false;
+				self.hang_up();
 				self.notice = Some(Notice::Failed(self.name.clone(), why));
 			},
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::daemon::wire;
+
+	/// A Carly this window holds on a host that answers nothing.
+	fn held() -> HostBrain {
+		let mut brain = HostBrain::new(Some(1), Open {
+			take:      false,
+			seen:      None,
+			model:     String::new(),
+			host:      tern_carly::prompt::Host::default(),
+			tools:     Vec::new(),
+			heartbeat: None,
+		});
+		brain.session = Some(Client::replaying(wire::VERSION).omp_session());
+		brain.reply(opened());
+		brain
+	}
+
+	fn opened() -> Reply {
+		Reply::Opened { workspace: String::new(), fresh: false, state: State::default() }
+	}
+
+	fn ended(call: &str, error: Option<&str>) -> Voice {
+		Voice::CallEnded { call: call.to_owned(), error: error.map(str::to_owned) }
+	}
+
+	/// The call running on the host.
+	fn running(brain: &HostBrain) -> String {
+		let Call::On(call) = &brain.call else {
+			panic!("no call: {:?}", brain.call);
+		};
+		call.clone()
+	}
+
+	#[test]
+	fn a_call_waits_for_the_last_ones_end_and_hears_only_its_own() {
+		let mut brain = held();
+		brain.voice_connect(String::from("first offer"), String::new());
+		let first = running(&brain);
+		brain.voice_stop();
+		brain.voice_connect(String::from("second offer"), String::new());
+		let queued = Call::Ending(first.clone(), Some((String::from("second offer"), String::new())));
+		for voice in [
+			Voice::Answer { call: first.clone(), sdp: String::from("late") },
+			Voice::Phase(String::from("speaking")),
+			ended("another window's", None),
+		] {
+			assert!(!brain.hears(&voice), "{voice:?}");
+			assert_eq!(brain.call, queued, "{voice:?}");
+		}
+		assert!(!brain.hears(&ended(&first, None)));
+		let second = running(&brain);
+		assert_ne!(first, second);
+		assert!(brain.hears(&Voice::Answer { call: second.clone(), sdp: String::from("v=0") }));
+		assert!(!brain.hears(&ended(&first, Some("late"))));
+		assert_eq!(running(&brain), second);
+		assert!(brain.hears(&ended(&second, Some("dropped"))));
+		assert_eq!(brain.call, Call::Off);
+	}
+
+	#[test]
+	fn a_new_connection_takes_no_call_until_the_host_opens_her() {
+		let mut brain = held();
+		assert!(brain.opened);
+		brain.voice_connect(String::from("offer"), String::new());
+		let client = Client::replaying(wire::VERSION);
+		brain.reattach(&client);
+		assert!(brain.held && !brain.opened);
+		brain.reply(opened());
+		assert!(brain.opened);
+		// The call ran on the old connection.
+		assert_eq!(brain.call, Call::Off);
+		assert!(matches!(brain.events[..], [Event::Voice(Voice::Ended(None))]), "{:?}", brain.events);
+		// The same connection again asks nothing new.
+		brain.reattach(&client);
+		assert!(brain.opened);
 	}
 }

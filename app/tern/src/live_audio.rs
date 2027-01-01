@@ -81,7 +81,7 @@ impl Media {
 	}
 
 	/// The peer's options.
-	fn options(&self) -> LiveOptions {
+	pub(crate) fn options(&self) -> LiveOptions {
 		LiveOptions {
 			audio_dump_dir: None,
 			input_device:   self.input.clone(),

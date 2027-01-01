@@ -558,7 +558,7 @@ fn around(app: &Tern) -> Around {
 	Around {
 		working: working(app),
 		link:    super::link(app).map(|n| (n.text(), n.offers_take())),
-		talks:   super::thinks_here(app),
+		talks:   super::can_talk(app),
 	}
 }
 
@@ -568,7 +568,7 @@ struct Around {
 	working: bool,
 	/// A hosted Carly's link notice, and whether it offers **Use here**.
 	link:    Option<(String, bool)>,
-	/// The microphone is there (an in-process Carly).
+	/// The microphone is there ([`super::can_talk`]).
 	talks:   bool,
 }
 
