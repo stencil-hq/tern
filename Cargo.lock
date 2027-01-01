@@ -8255,6 +8255,7 @@ dependencies = [
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wayland-client",
  "web-sys",
  "web-time",
  "windows",

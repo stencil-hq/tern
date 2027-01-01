@@ -428,7 +428,10 @@ pub trait Surface<B: Backend>: Debug + 'static {
 
 	/// Sets it up, replacing an earlier setup once no drawable of it is
 	/// out. Asking for a drawable never waits longer than a second
-	/// afterwards.
+	/// afterwards. A window system slow to answer may leave a replacement to
+	/// be made meanwhile: until then [`Self::buffer_free`] is false and
+	/// [`Self::acquire`] times out, and its failure is raised on the
+	/// device's faults.
 	///
 	/// # Errors
 	/// [`Error::OutOfMemory`] or [`Error::Gpu`]: it stays unconfigured.

@@ -114,6 +114,10 @@ workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.khronos-egl]
 workspace = true
 
+# The stalled compositor's client in the surface tests.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-client.workspace = true
+
 # The OpenGL backend: the channel its device's thread takes work from.
 [target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies.flume]
 workspace = true

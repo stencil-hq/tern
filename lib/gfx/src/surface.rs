@@ -433,8 +433,9 @@ impl Surface {
 	/// a fault of the device: for a caller that asks whether the device
 	/// presents to the surface while other threads use the device (an
 	/// [`crate::ErrorScope`] would collect their faults too). Behind a frame
-	/// the courier is slow to present, the next frame configures the surface
-	/// and raises its failure instead.
+	/// the courier is slow to present, or a Wayland compositor slow to answer
+	/// the driver replacing a swapchain, a later frame finishes configuring
+	/// the surface and raises its failure instead.
 	///
 	/// # Errors
 	/// The backend's, when it cannot make the swapchain.
@@ -677,6 +678,9 @@ fn pacing(offered: &[Pacing], vsync: bool) -> Pacing {
 		.find(|pacing| offered.contains(pacing))
 		.unwrap_or(Fifo)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod stall_tests;
 
 #[cfg(test)]
 mod tests {

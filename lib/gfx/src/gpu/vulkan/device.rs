@@ -389,6 +389,9 @@ struct TestFaults {
 	queue_idles:        usize,
 	/// The next `vkFreeDescriptorSets` call waits until its sender drops.
 	free_gate:          Option<flume::Receiver<()>>,
+	/// Calls that make or destroy a swapchain wait until its sender drops, at
+	/// most for the time given.
+	swapchain_gate:     Option<(flume::Receiver<()>, std::time::Duration)>,
 }
 
 /// One submission lane. Uploads, stream reuse, and flight retirement all use
@@ -769,6 +772,16 @@ impl Core {
 		}
 		// SAFETY: the caller upholds it. The call only ever succeeds.
 		let _ = unsafe { self.raw.free_descriptor_sets(pool, sets) };
+	}
+
+	/// Waits as long as [`Device::stall_swapchains`] has the driver sit in a
+	/// call that makes or destroys a swapchain.
+	#[cfg(test)]
+	pub fn await_swapchain_gate(&self) {
+		let gate = self.test_faults.lock().swapchain_gate.clone();
+		if let Some((gate, limit)) = gate {
+			let _ = gate.recv_timeout(limit);
+		}
 	}
 
 	/// The render pass of `key`, made once.
@@ -1898,6 +1911,17 @@ impl Device {
 	pub(crate) fn stall_frees(&self) -> flume::Sender<()> {
 		let (open, gate) = flume::bounded(0);
 		self.core.test_faults.lock().free_gate = Some(gate);
+		open
+	}
+
+	/// Has the driver sit in every call that makes or destroys a swapchain
+	/// until the returned sender drops, as Mesa does while a Wayland
+	/// compositor does not answer. Each call ends after `limit` all the same,
+	/// so that a thread waiting for it fails its test, not hangs it.
+	#[cfg(all(test, target_os = "linux"))]
+	pub(crate) fn stall_swapchains(&self, limit: std::time::Duration) -> flume::Sender<()> {
+		let (open, gate) = flume::bounded(0);
+		self.core.test_faults.lock().swapchain_gate = Some((gate, limit));
 		open
 	}
 

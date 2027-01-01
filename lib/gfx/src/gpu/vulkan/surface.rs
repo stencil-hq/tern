@@ -17,14 +17,23 @@
 //! contract's drawables are in the window's orientation, so the swapchain
 //! keeps the identity transform and such reports are expected, not
 //! outdated (see the report's pre-rotation contract request).
+//!
+//! On Wayland, Mesa waits for the compositor to answer, for as long as it
+//! takes, whenever it replaces a swapchain or destroys a window's last one.
+//! Those calls run on a blocking thread ([`aside`]), which the window's thread
+//! gives [`COMPOSITOR_GRACE`]: frames are late until the swapchain is there.
 
 use std::sync::{
 	Arc,
 	atomic::{AtomicBool, Ordering},
 };
+#[cfg(target_os = "linux")]
+use std::{io, time::Duration};
 
 use ash::vk;
 use parking_lot::Mutex;
+#[cfg(target_os = "linux")]
+use stencil_thread::{Qos, blocking};
 
 use super::{Vulkan, conv, device::Core, instance::LOADER_RECORDS, resources::Texture};
 use crate::gpu::{Acquired, Error, Pacing, SurfaceCaps, SurfaceConfig, SurfaceTarget, backend};
@@ -48,6 +57,28 @@ const ACQUIRE_TIMEOUT_NS: u64 = if cfg!(target_os = "android") {
 /// compositor that never releases its images (NVIDIA under `KWin`'s explicit
 /// sync) would otherwise starve the window for good.
 const TIMEOUTS_BEFORE_REPLACING: u8 = 3;
+
+/// How long the window's thread waits for a call that waits for the
+/// compositor: about a refresh, so a resize still draws its matching frame at
+/// once while the compositor answers.
+#[cfg(target_os = "linux")]
+const COMPOSITOR_GRACE: Duration = Duration::from_millis(16);
+
+/// Runs `job` on a blocking thread; its result comes through the receiver,
+/// and is dropped on that thread once nobody waits for it.
+///
+/// # Errors
+/// No thread could be started; `job` was dropped.
+#[cfg(target_os = "linux")]
+fn aside<T: Send + 'static>(
+	job: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<flume::Receiver<T>> {
+	let (done, result) = flume::bounded(1);
+	blocking::run(Qos::Interactive, move || {
+		let _ = done.send(job());
+	})?;
+	Ok(result)
+}
 
 /// A `VkSurfaceKHR`, destroyed after every swapchain of it.
 pub struct SurfaceHandle {
@@ -105,6 +136,8 @@ impl std::fmt::Debug for SwapHandle {
 impl Drop for SwapHandle {
 	fn drop(&mut self) {
 		if let Some(loader) = &self.core.swapchain {
+			#[cfg(test)]
+			self.core.await_swapchain_gate();
 			// SAFETY: every image view and submission of it is gone. The
 			// owning Swapchain already waited out presents before destroying
 			// their semaphores, or setup failed before any present was possible.
@@ -388,6 +421,21 @@ pub struct Surface {
 	/// Configured while the window had no area (a minimized Win32 window's
 	/// surface extent is 0 by 0): no swapchain can exist until it has one.
 	hidden:    bool,
+	/// A swapchain was made before: a Wayland window's next one is made
+	/// [`aside`].
+	#[cfg(target_os = "linux")]
+	made:      bool,
+	/// The swapchain being made on a blocking thread.
+	#[cfg(target_os = "linux")]
+	making:    Option<Making>,
+}
+
+/// A swapchain a blocking thread makes, which has the one it replaces.
+#[cfg(target_os = "linux")]
+struct Making {
+	result:   flume::Receiver<Result<Option<Arc<Swapchain>>, Error>>,
+	/// The surface was configured anew meanwhile: it is replaced at once.
+	outdated: bool,
 }
 
 impl std::fmt::Debug for Surface {
@@ -400,8 +448,16 @@ impl std::fmt::Debug for Surface {
 
 impl Drop for Surface {
 	fn drop(&mut self) {
-		if let Some(swapchain) = self.swapchain.take() {
-			self.core.consume(&swapchain);
+		// One still being made is dropped by the thread making it.
+		let Some(swapchain) = self.swapchain.take() else {
+			return;
+		};
+		self.core.consume(&swapchain);
+		#[cfg(target_os = "linux")]
+		if self.handle.commits.is_some()
+			&& let Ok(dropped) = aside(move || drop(swapchain))
+		{
+			let _ = dropped.recv_timeout(COMPOSITOR_GRACE);
 		}
 	}
 }
@@ -480,7 +536,16 @@ pub unsafe fn surface(core: &Arc<Core>, target: SurfaceTarget) -> Result<Surface
 			stencil_i18n::tr!("error.the_device_s_queue_cannot_present_to_it").into_owned(),
 		));
 	}
-	Ok(Surface { core: Arc::clone(core), handle, swapchain: None, hidden: false })
+	Ok(Surface {
+		core: Arc::clone(core),
+		handle,
+		swapchain: None,
+		hidden: false,
+		#[cfg(target_os = "linux")]
+		made: false,
+		#[cfg(target_os = "linux")]
+		making: None,
+	})
 }
 
 /// The contract's pacing of a present mode.
@@ -529,6 +594,43 @@ pub const fn hidden(max: vk::Extent2D) -> bool {
 }
 
 impl Surface {
+	/// Presents into `swapchain` from now on; `None` hides the surface.
+	fn install(&mut self, swapchain: Option<Arc<Swapchain>>) {
+		self.hidden = swapchain.is_none();
+		#[cfg(target_os = "linux")]
+		{
+			self.made |= swapchain.is_some();
+		}
+		self.swapchain = swapchain;
+	}
+
+	/// Installs the swapchain being made, giving it up to `patience`; whether
+	/// none is being made any more.
+	///
+	/// # Errors
+	/// The driver's: the surface has no swapchain.
+	#[cfg(target_os = "linux")]
+	fn collect(&mut self, patience: Duration) -> Result<bool, Error> {
+		let Some(making) = &self.making else {
+			return Ok(true);
+		};
+		let result = match making.result.recv_timeout(patience) {
+			Ok(result) => result,
+			Err(flume::RecvTimeoutError::Timeout) => return Ok(false),
+			Err(flume::RecvTimeoutError::Disconnected) => {
+				Err(Error::Gpu("making a swapchain panicked".to_owned()))
+			},
+		};
+		let outdated = making.outdated;
+		self.making = None;
+		let swapchain = result?;
+		if outdated && let Some(swapchain) = &swapchain {
+			swapchain.invalidate();
+		}
+		self.install(swapchain);
+		Ok(true)
+	}
+
 	/// The largest swapchain extent the surface takes now.
 	fn area(&self) -> Option<vk::Extent2D> {
 		let surfaces = self.core.instance.surface.as_ref()?;
@@ -559,6 +661,142 @@ impl Surface {
 			texture: swapchain.images[index as usize].clone(),
 			image:   Some((Arc::clone(swapchain), index, semaphore)),
 		}
+	}
+}
+
+/// What making a swapchain takes, on whichever thread does it.
+struct Order {
+	core:       Arc<Core>,
+	handle:     Arc<SurfaceHandle>,
+	/// The swapchain it replaces, retired either way.
+	old:        Option<Arc<Swapchain>>,
+	config:     SurfaceConfig,
+	/// The window's mapping as it was ordered.
+	#[cfg(target_os = "linux")]
+	generation: u64,
+}
+
+impl Order {
+	/// Makes the swapchain; `None` while the window has no area.
+	fn make(self) -> Result<Option<Arc<Swapchain>>, Error> {
+		let Self { core, handle: surface, old, config, .. } = self;
+		if core.lost() {
+			return Err(Core::gone("configure"));
+		}
+		let (Some(surfaces), Some(swapchains)) = (&core.instance.surface, &core.swapchain) else {
+			return Err(Error::Gpu(
+				stencil_i18n::tr!("error.the_device_does_not_present").into_owned(),
+			));
+		};
+		// SAFETY: the surface and physical device are live.
+		let capabilities =
+			unsafe { surfaces.get_physical_device_surface_capabilities(core.physical, surface.raw) }
+				.map_err(|e| core.error("surface capabilities", e))?;
+		let format = conv::format(config.format, vk::Format::UNDEFINED);
+		let mode = match config.pacing {
+			Pacing::Fifo => vk::PresentModeKHR::FIFO,
+			Pacing::Mailbox => vk::PresentModeKHR::MAILBOX,
+			Pacing::Immediate => vk::PresentModeKHR::IMMEDIATE,
+		};
+		let (min, max) = (capabilities.min_image_extent, capabilities.max_image_extent);
+		if hidden(max) {
+			// The window shows nowhere: acquires answer `Occluded` until it
+			// has an area again, then `Outdated` so it is configured anew.
+			if let Some(old) = old {
+				core.consume(&old);
+			}
+			return Ok(None);
+		}
+		let extent = vk::Extent2D {
+			width:  config.size[0].clamp(min.width, max.width.max(min.width)),
+			height: config.size[1].clamp(min.height, max.height.max(min.height)),
+		};
+		let transform = if capabilities
+			.supported_transforms
+			.contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+		{
+			vk::SurfaceTransformFlagsKHR::IDENTITY
+		} else {
+			capabilities.current_transform
+		};
+		let after_suboptimal = old.as_ref().is_some_and(|old| old.state.lock().suboptimal);
+		let info = vk::SwapchainCreateInfoKHR::default()
+			.surface(surface.raw)
+			.min_image_count(image_count(
+				config.latency,
+				mode,
+				capabilities.min_image_count,
+				capabilities.max_image_count,
+			))
+			.image_format(format)
+			.image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
+			.image_extent(extent)
+			.image_array_layers(1)
+			.image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+			.image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+			.pre_transform(transform)
+			.composite_alpha(composite_alpha(config.opaque, capabilities.supported_composite_alpha))
+			.present_mode(mode)
+			.clipped(true)
+			.old_swapchain(
+				old.as_ref()
+					.map_or(vk::SwapchainKHR::null(), |old| old.handle.raw),
+			);
+		let created = {
+			// The loader looks the device's record up to create a swapchain.
+			let _records = LOADER_RECORDS.read();
+			#[cfg(test)]
+			core.await_swapchain_gate();
+			// SAFETY: `info` names a live surface and, when replacing, its last
+			// swapchain, of which no drawable is out.
+			unsafe { swapchains.create_swapchain(&info, None) }
+		};
+		// The old swapchain is retired either way.
+		if let Some(old) = old {
+			core.consume(&old);
+		}
+		let raw = created.map_err(|e| core.error("creating a swapchain", e))?;
+		let handle = Arc::new(SwapHandle { core: Arc::clone(&core), raw, surface });
+		// SAFETY: the swapchain is live.
+		let images = unsafe { swapchains.get_swapchain_images(raw) }
+			.map_err(|e| core.error("swapchain images", e))?;
+		let size = [extent.width, extent.height];
+		let mut textures = Vec::with_capacity(images.len());
+		let mut present = Vec::with_capacity(images.len());
+		for &image in &images {
+			textures.push(Texture::swapchain(&core, &handle, image, format, size)?);
+			// SAFETY: the device is live.
+			match unsafe {
+				core
+					.raw
+					.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+			} {
+				Ok(semaphore) => present.push(semaphore),
+				Err(e) => {
+					for semaphore in present {
+						// SAFETY: nothing used the semaphore.
+						unsafe { core.raw.destroy_semaphore(semaphore, None) };
+					}
+					return Err(core.error("creating a semaphore", e));
+				},
+			}
+		}
+		let state = SwapState {
+			rotated: capabilities.current_transform != transform,
+			after_suboptimal,
+			..SwapState::default()
+		};
+		Ok(Some(Arc::new(Swapchain {
+			core: Arc::clone(&core),
+			handle,
+			fresh: images.iter().map(|_| AtomicBool::new(true)).collect(),
+			images: textures,
+			present,
+			transform,
+			#[cfg(target_os = "linux")]
+			generation: self.generation,
+			state: Mutex::new(state),
+		})))
 	}
 }
 
@@ -611,135 +849,61 @@ impl backend::Surface<Vulkan> for Surface {
 	}
 
 	fn configure(&mut self, config: &SurfaceConfig) -> Result<(), Error> {
-		let core = Arc::clone(&self.core);
-		if core.lost() {
-			return Err(Core::gone("configure"));
+		#[cfg(target_os = "linux")]
+		match self.collect(Duration::ZERO) {
+			Ok(true) => {},
+			Ok(false) => {
+				if let Some(making) = &mut self.making {
+					making.outdated = true;
+				}
+				return Ok(());
+			},
+			Err(error) => tracing::debug!(%error, "configuring anew after a failure"),
 		}
-		let (Some(surfaces), Some(swapchains)) = (&core.instance.surface, &core.swapchain) else {
-			return Err(Error::Gpu(
-				stencil_i18n::tr!("error.the_device_does_not_present").into_owned(),
-			));
-		};
-		// SAFETY: the surface and physical device are live.
-		let capabilities = unsafe {
-			surfaces.get_physical_device_surface_capabilities(core.physical, self.handle.raw)
-		}
-		.map_err(|e| core.error("surface capabilities", e))?;
-		let format = conv::format(config.format, vk::Format::UNDEFINED);
-		let mode = match config.pacing {
-			Pacing::Fifo => vk::PresentModeKHR::FIFO,
-			Pacing::Mailbox => vk::PresentModeKHR::MAILBOX,
-			Pacing::Immediate => vk::PresentModeKHR::IMMEDIATE,
-		};
-		let (min, max) = (capabilities.min_image_extent, capabilities.max_image_extent);
-		if hidden(max) {
-			// The window shows nowhere: acquires answer `Occluded` until it
-			// has an area again, then `Outdated` so it is configured anew.
-			if let Some(old) = self.swapchain.take() {
-				core.consume(&old);
-			}
-			self.hidden = true;
-			return Ok(());
-		}
-		self.hidden = false;
-		let extent = vk::Extent2D {
-			width:  config.size[0].clamp(min.width, max.width.max(min.width)),
-			height: config.size[1].clamp(min.height, max.height.max(min.height)),
-		};
-		let transform = if capabilities
-			.supported_transforms
-			.contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
-		{
-			vk::SurfaceTransformFlagsKHR::IDENTITY
-		} else {
-			capabilities.current_transform
-		};
-		let old = self.swapchain.take();
-		let after_suboptimal = old.as_ref().is_some_and(|old| old.state.lock().suboptimal);
-		let info = vk::SwapchainCreateInfoKHR::default()
-			.surface(self.handle.raw)
-			.min_image_count(image_count(
-				config.latency,
-				mode,
-				capabilities.min_image_count,
-				capabilities.max_image_count,
-			))
-			.image_format(format)
-			.image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
-			.image_extent(extent)
-			.image_array_layers(1)
-			.image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
-			.image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-			.pre_transform(transform)
-			.composite_alpha(composite_alpha(config.opaque, capabilities.supported_composite_alpha))
-			.present_mode(mode)
-			.clipped(true)
-			.old_swapchain(
-				old.as_ref()
-					.map_or(vk::SwapchainKHR::null(), |old| old.handle.raw),
-			);
-		let created = {
-			// The loader looks the device's record up to create a swapchain.
-			let _records = LOADER_RECORDS.read();
-			// SAFETY: `info` names a live surface and, when replacing, its last
-			// swapchain, of which no drawable is out.
-			unsafe { swapchains.create_swapchain(&info, None) }
-		};
-		// The old swapchain is retired either way.
-		if let Some(old) = old {
-			core.consume(&old);
-		}
-		let raw = created.map_err(|e| core.error("creating a swapchain", e))?;
-		let handle =
-			Arc::new(SwapHandle { core: Arc::clone(&core), raw, surface: Arc::clone(&self.handle) });
-		// SAFETY: the swapchain is live.
-		let images = unsafe { swapchains.get_swapchain_images(raw) }
-			.map_err(|e| core.error("swapchain images", e))?;
-		let size = [extent.width, extent.height];
-		let mut textures = Vec::with_capacity(images.len());
-		let mut present = Vec::with_capacity(images.len());
-		for &image in &images {
-			textures.push(Texture::swapchain(&core, &handle, image, format, size)?);
-			// SAFETY: the device is live.
-			match unsafe {
-				core
-					.raw
-					.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-			} {
-				Ok(semaphore) => present.push(semaphore),
-				Err(e) => {
-					for semaphore in present {
-						// SAFETY: nothing used the semaphore.
-						unsafe { core.raw.destroy_semaphore(semaphore, None) };
-					}
-					return Err(core.error("creating a semaphore", e));
-				},
-			}
-		}
-		let state = SwapState {
-			rotated: capabilities.current_transform != transform,
-			after_suboptimal,
-			..SwapState::default()
-		};
-		self.swapchain = Some(Arc::new(Swapchain {
-			core: Arc::clone(&core),
-			handle,
-			fresh: images.iter().map(|_| AtomicBool::new(true)).collect(),
-			images: textures,
-			present,
-			transform,
+		let order = Order {
+			core: Arc::clone(&self.core),
+			handle: Arc::clone(&self.handle),
+			old: self.swapchain.take(),
+			config: *config,
 			#[cfg(target_os = "linux")]
 			generation: self
 				.handle
 				.commits
 				.as_ref()
 				.map_or(0, |gate| gate.generation()),
-			state: Mutex::new(state),
-		}));
+		};
+		// The first one is made here: nothing shows before it, and a launch
+		// asks whether the device presents to its window at all.
+		#[cfg(target_os = "linux")]
+		if self.made && self.handle.commits.is_some() {
+			let result = aside(move || order.make())
+				.map_err(|e| Error::Gpu(format!("starting a thread for a swapchain: {e}")))?;
+			self.making = Some(Making { result, outdated: false });
+			return self.collect(COMPOSITOR_GRACE).map(drop);
+		}
+		self.install(order.make()?);
 		Ok(())
 	}
 
+	/// Not while a swapchain is being made: a frame would have none.
+	#[cfg(target_os = "linux")]
+	fn buffer_free(&self) -> bool {
+		self
+			.making
+			.as_ref()
+			.is_none_or(|making| !making.result.is_empty() || making.result.is_disconnected())
+	}
+
 	fn acquire(&mut self) -> Acquired<Drawable> {
+		#[cfg(target_os = "linux")]
+		match self.collect(Duration::ZERO) {
+			Ok(true) => {},
+			Ok(false) => return Acquired::Timeout,
+			Err(error) => {
+				self.core.faults.raise(error);
+				return Acquired::Timeout;
+			},
+		}
 		if self.hidden {
 			return if self.area().is_some_and(hidden) {
 				Acquired::Occluded

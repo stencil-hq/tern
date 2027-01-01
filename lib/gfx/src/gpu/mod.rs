@@ -231,6 +231,14 @@ impl Device {
 		}
 	}
 
+	/// [`vulkan::Device::stall_swapchains`]; `None` on OpenGL.
+	pub(crate) fn stall_swapchains(&self, limit: std::time::Duration) -> Option<flume::Sender<()>> {
+		match self.0.raw.either() {
+			Either::A(device) => Some(device.stall_swapchains(limit)),
+			Either::B(_) => None,
+		}
+	}
+
 	/// [`vulkan::Device::stall`]; whether the device is a Vulkan one.
 	pub(crate) fn stall(&self, stalled: bool) -> bool {
 		match self.0.raw.either() {
