@@ -52,6 +52,11 @@ the checkout (`"git"`) and its pull request (`"pull"`). The bar's
 `hostChips`, an array of those names, keeps only the ones it lists, so
 `hostChips: []` shows none of them. Without it, every chip shows.
 
+Tern also tags the bar with the omp profile it read from the program's command
+line. The bar's `profile`, a string, overrides that: a name is shown as the
+profile, and `""` shows no profile chip. Without it, Tern's own reading stands.
+`hostChips` has no say over this chip.
+
 When the composer writes to a subagent, its dock names the way back. An
 `"exit"` part with a click action is the way back to the main session and
 provides the mouse Back action; each `"crumb"` part with a click action is a

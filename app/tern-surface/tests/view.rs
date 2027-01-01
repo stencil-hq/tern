@@ -9001,6 +9001,62 @@ fn the_composer_bar_shows_only_the_host_chips_it_takes() {
 	assert_eq!(shown(&pane), [true, true, true], "a bar naming none takes them all");
 }
 
+/// A bar naming the profile (`profile`) outranks the one the host read, an
+/// empty name hiding the chip; a bar without it leaves the host's.
+#[test]
+fn the_composer_bar_profile_outranks_the_host_profile() {
+	let mut pane = Pane::new();
+	pane.frame(json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+		{"id": "n", "k": "col", "p": {"role": "omp.editor"}, "c": [
+			{"id": "line", "k": "row", "p": {"role": "omp.composer.line"}, "c": [
+				{"id": "ed", "k": "editor", "p": {"text": ""}},
+			]},
+			{"id": "bar", "k": "row", "p": {"role": "omp.composer.bar"}, "c": [
+				{"id": "extras", "k": "status", "p": {"role": "omp.composer.extras"}},
+			]},
+		]},
+	]}]]));
+	// The profile chip's name and the pull chip's text, each when shown.
+	let shown = |pane: &Pane| {
+		let ui = &pane.app.ui;
+		let tags = ui
+			.children(pane.el("bar").expect("bar drawn"))
+			.iter()
+			.copied()
+			.find(|&c| ui.has_class(c, "sf-tags"));
+		["sf-profile", "sf-pull"].map(|class| {
+			let chip = ui
+				.children(tags?)
+				.iter()
+				.copied()
+				.find(|&c| ui.has_class(c, class))?;
+			Some(ui.text_content(chip))
+		})
+	};
+	let chips = |profile: Option<&str>, pull: Option<&str>| {
+		[profile.map(str::to_owned), pull.map(str::to_owned)]
+	};
+	pane.tags = ("work".into(), None);
+	pane.sync();
+	assert_eq!(shown(&pane), chips(Some("work"), None), "no prop: the host's");
+	pane.frame(json!([["set", "bar", {"profile": "play"}]]));
+	pane.sync();
+	assert_eq!(shown(&pane), chips(Some("play"), None), "the program's wins");
+	pane.frame(json!([["set", "bar", {"profile": "lab"}]]));
+	pane.sync();
+	assert_eq!(shown(&pane), chips(Some("lab"), None), "a new name redraws");
+	pane.tags = (String::new(), None);
+	pane.sync();
+	assert_eq!(shown(&pane), chips(Some("lab"), None), "no host profile needed");
+	pane.tags = ("work".into(), Some((4821, "https://github.com/o/r/pull/4821".into())));
+	pane.frame(json!([["set", "bar", {"profile": ""}]]));
+	pane.sync();
+	assert_eq!(shown(&pane), chips(None, Some("#4821")), "an empty name hides only the profile");
+	pane.frame(json!([["set", "bar", {"profile": null}]]));
+	pane.sync();
+	assert_eq!(shown(&pane), chips(Some("work"), Some("#4821")), "the host's again");
+}
+
 #[test]
 fn a_hibernated_composer_shows_its_last_generation_rate_on_first_paint() {
 	let mut pane = Pane::new();

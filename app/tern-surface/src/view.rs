@@ -237,7 +237,8 @@ pub struct Place<'a> {
 pub struct Tags<'a> {
 	/// The named omp profile the program runs under (`omp --profile work`),
 	/// as omp's terminal status line tags its brand (`π-work`). Empty: the
-	/// default profile, no chip.
+	/// default profile, no chip. A composer bar naming its own `profile`
+	/// outranks it ([`sync_tags`]).
 	pub profile: &'a str,
 	/// The pull request of the branch the program works on: a chip that
 	/// opens it.

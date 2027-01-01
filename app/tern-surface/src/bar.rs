@@ -1123,6 +1123,40 @@ mod tests {
 		assert!(h.ui.has_class(usage, "sf-cut"), "usage gave way once facts ran out of room");
 	}
 
+	/// A profile cut for its width stays cut for another name too long to fit
+	/// and shows again once a shorter one fits.
+	#[test]
+	fn a_cut_profile_shows_again_once_its_new_name_fits() {
+		let mut h = BarHarness::new();
+		h.mount_full_bar();
+		h.frame(serde_json::json!([["set", "bar", {"profile": "a-profile-with-a-very-long-name"}]]));
+		h.sync();
+		let tags = h.ui.query_all(".sf-tags").expect("selector")[0];
+		assert!(!h.ui.has_class(tags, "sf-cut"), "the wide bar shows the long name");
+		(220_u16..=900)
+			.rev()
+			.step_by(5)
+			.map(f32::from)
+			.find(|&w| {
+				h.ui.set_viewport(w, 600.0, 1.0);
+				h.sync();
+				h.ui.has_class(tags, "sf-cut")
+			})
+			.expect("a width that cuts the long name");
+
+		h.frame(
+			serde_json::json!([["set", "bar", {"profile": "another-profile-with-a-very-long-name"}]]),
+		);
+		h.sync();
+		assert!(h.ui.has_class(tags, "sf-cut"), "another long name does not fit either");
+
+		h.frame(serde_json::json!([["set", "bar", {"profile": "work"}]]));
+		h.sync();
+		assert!(!h.ui.has_class(tags, "sf-cut"), "the short name fits");
+		assert!(h.ui.box_size(tags).w > 0.0);
+		assert_eq!(h.ui.text_content(tags), "work");
+	}
+
 	/// Hiding a bar while `.sf-measure` is on it removes the measuring class
 	/// rather than leaving it stranded when the bar later shows again.
 	#[test]
