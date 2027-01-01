@@ -804,7 +804,8 @@ pub struct Settings {
 	pub tabs_autohide:           bool,
 	/// The side tab column can be resized by dragging its right edge
 	/// (Settings › Appearance › Resizable side tabs): `view::sidebar`.
-	pub tabs_resizable:          bool,
+	/// On by default.
+	pub tabs_resizable:          bool = true,
 	/// Custom width of the side tab column (vertical tabs or the Rail
 	/// layout's left column, CSS px at the frame's zoom,
 	/// [`MIN_TABS_WIDTH`]–[`MAX_TABS_WIDTH`]). `None` uses the layout's

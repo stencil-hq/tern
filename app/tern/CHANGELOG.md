@@ -169,6 +169,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- Side tabs resize by dragging their edge by default; double-click resets the width, or turn off Settings › Appearance › Resizable side tabs to lock it
 - Inactive colored tabs show a tint instead of a dot on desktop; selected tabs in Rail and the vertical list keep their dot, as does the phone drawer
 
 #### Git

@@ -708,32 +708,23 @@ mod tests {
 	}
 
 	#[test]
-	fn resizable_defaults_off_and_toggling_off_restores_default_without_losing_saved_width() {
+	fn resizable_defaults_on_and_toggling_off_restores_default_without_losing_saved_width() {
 		let settings =
 			Settings { layout: Layout::Studio, tabs: TabOrientation::Vertical, ..Settings::default() };
-		assert!(!settings.tabs_resizable, "off by default");
+		assert!(settings.tabs_resizable, "on by default");
 		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
 		app.ui.set_viewport(1280.0, 800.0, 1.0);
 		app.render();
 		app.ui.update(100.0);
 
 		let grip = grip(&app, ".tn-vt-grip");
-		assert_eq!(app.ui.rect(grip).raw().w, 0.0, "grip hidden while setting is off");
-		drag(&mut app, COLUMN, 300.0, COLUMN + 100.0);
-		assert_width(&app, None);
-		assert!((app.ui.rect(app.regions.sidebar).raw().w - COLUMN).abs() < 1.0);
-
-		// Turning it on shows the grip and allows resizing.
-		app.session.settings.tabs_resizable = true;
-		app.render();
-		app.ui.update(200.0);
 		let r = app.ui.rect(grip).raw();
-		assert!(r.w > 0.0, "grip shown once enabled");
+		assert!(r.w > 0.0, "grip shown by default");
 		drag(&mut app, r.center().x, r.center().y, r.center().x + 84.0);
 		assert_width(&app, Some(320));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - 320.0).abs() < 1.0);
 
-		// Turning it back off hides the grip and returns to the default width,
+		// Turning it off hides the grip and returns to the default width,
 		// keeping the saved width for if the user turns it on again.
 		app.session.settings.tabs_resizable = false;
 		app.render();
@@ -741,11 +732,30 @@ mod tests {
 		assert_eq!(app.ui.rect(grip).raw().w, 0.0);
 		assert_width(&app, Some(320));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - COLUMN).abs() < 1.0);
+		drag(&mut app, COLUMN, 300.0, COLUMN + 100.0);
+		assert_width(&app, Some(320));
+		assert!((app.ui.rect(app.regions.sidebar).raw().w - COLUMN).abs() < 1.0);
 
 		app.session.settings.tabs_resizable = true;
 		app.render();
 		app.ui.update(400.0);
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - 320.0).abs() < 1.0);
+	}
+
+	#[test]
+	fn a_saved_width_applies_on_launch_under_default_settings() {
+		let settings = Settings {
+			layout: Layout::Studio,
+			tabs: TabOrientation::Vertical,
+			tabs_width: Some(400),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		app.ui.update(100.0);
+		assert_width(&app, Some(400));
+		assert!((app.ui.rect(app.regions.sidebar).raw().w - 400.0).abs() < 1.0);
 	}
 
 	#[test]
