@@ -366,6 +366,9 @@ mod locale;
 #[cfg(target_os = "macos")]
 mod mac;
 pub mod menu;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only its tests run off macOS"))]
+mod overview;
 mod permission;
 mod plist;
 mod power;

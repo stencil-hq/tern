@@ -57,6 +57,7 @@ mod keys;
 mod menu;
 #[cfg(feature = "notifications")]
 mod notify;
+mod overview;
 pub mod permission;
 #[cfg(feature = "secrets")]
 pub mod secrets;

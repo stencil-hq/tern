@@ -373,6 +373,7 @@ versions (`src/changelog.rs`).
 - After quitting Tern while it was saving its compiled graphics, soon after a first launch or an update, each launch was slower until the next macOS update
 - The menu bar icon no longer shows a tooltip, which could get stuck on top of other apps on macOS 27; its menu still starts with what is running
 - Control-clicking an image in an omp chat also opened the viewer over the context menu
+- On macOS 27, moving the pointer over Tern in Mission Control opened tab cards and highlighted buttons
 
 #### Windows
 
