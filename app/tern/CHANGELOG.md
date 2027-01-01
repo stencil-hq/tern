@@ -120,6 +120,10 @@ versions (`src/changelog.rs`).
 - Use the right Option key as Control with Settings › Keyboard › Modifiers › Right Option as Control (off by default; web pages keep normal Option)
 - Settings › General › Browser › Pass trackpad pinch to web pages lets canvas apps and maps zoom themselves (WPE WebKit pages only, off by default)
 
+#### Remote
+
+- Going up a folder on a Windows host from macOS or Linux led to an empty path in the folder picker
+
 #### Windows
 
 - **tmux on Windows**: native Windows builds of tmux work in a pane as on macOS and Linux, with Tern's own status line, natively drawn programs such as omp, and new panes in the right directory

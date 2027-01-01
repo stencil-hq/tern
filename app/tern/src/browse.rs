@@ -56,7 +56,8 @@ impl Entry {
 		self.rel.rsplit('/').next().unwrap_or(&self.rel)
 	}
 
-	/// Its path, listed below `dir`, spelled as `dir`'s host does.
+	/// Its path, listed below `dir`: a POSIX host's keeps `/` on any client, a
+	/// Windows host's gets `\` from a Windows client and `/` from another.
 	pub fn under(&self, dir: &Path) -> PathBuf {
 		stencil_files::proto::join(dir, self.rel.as_bytes())
 	}
