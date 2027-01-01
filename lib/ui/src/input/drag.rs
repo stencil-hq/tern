@@ -87,6 +87,13 @@ pub(super) struct Dropping {
 }
 
 impl InputState {
+	/// The element under an incoming drag, whether or not it accepts a drop.
+	/// During `DragLeave` this is the new target, or `None` when the drag
+	/// leaves the document or ends.
+	pub fn drag_target(&self) -> Option<NodeId> {
+		self.dropping.and_then(|d| d.target)
+	}
+
 	/// The document's answer to the system drag over it: the operation the
 	/// deepest element answering the last `DragOver` chose (within the
 	/// source's allowed operations), `None` to reject it or when no drag is

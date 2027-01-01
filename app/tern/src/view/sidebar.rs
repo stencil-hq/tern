@@ -555,9 +555,10 @@ fn held(app: &Tern) -> bool {
 		|| super::addstrip::is_open(app)
 }
 
-/// Resting on the strip reveals the column. Moving below it onto the
-/// widget bar counts as leaving, even at the window's left edge.
-fn pointer(app: &mut Tern, at: Option<(f32, f32)>) {
+/// Resting the pointer or a dragged pane on the strip reveals the column.
+/// Moving below it onto the widget bar counts as leaving, even at the left
+/// edge.
+pub(super) fn pointer(app: &mut Tern, at: Option<(f32, f32)>) {
 	if !autohide(app) {
 		return;
 	}
@@ -917,6 +918,131 @@ mod tests {
 		assert!((app.ui.rect(bar).raw().w - RAIL_COLUMN).abs() < 1.0);
 	}
 
+	fn wait(app: &mut Tern) {
+		let now = app.ui.now;
+		stencil_window::update(app, now);
+		stencil_window::update(app, now + 500.0);
+	}
+
+	#[test]
+	fn a_parked_pane_can_reveal_the_sidebar_and_land_on_a_session() {
+		use stencil_ui::{DragData, DragOps, DropOp, input::DragKinds};
+
+		use crate::view::{commands::Command, panedrag};
+
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		Command::SplitRight.run(&mut app);
+		let pane = app.session.focus_id().expect("a split");
+		Command::ParkPane.run(&mut app);
+		set_hidden(&mut app, true);
+		wait(&mut app);
+		assert!(app.session.parked(pane));
+		assert!(!out(&app));
+
+		panedrag::begin(&mut app, panedrag::Dragged::Pane(pane));
+		let kinds = DragKinds { text: true, ..DragKinds::default() };
+		let (allowed, mods) = (DragOps::MOVE, Modifiers::default());
+		app.ui
+			.handle_input(InputEvent::DragEnter { x: 500.0, y: 400.0, kinds, allowed, mods });
+		app.drain_deferred();
+		app.ui
+			.handle_input(InputEvent::DragOver { x: 2.0, y: 400.0, allowed, mods });
+		app.drain_deferred();
+		assert_eq!(app.ui.input().drop_operation(), None, "the strip is not a drop target");
+		wait(&mut app);
+		assert!(out(&app), "the card opened the drawer");
+		wait(&mut app); // Let the drawer finish sliding in.
+
+		let head = app.ui.query_all(".tn-vt .nav-head").expect("parses")[0];
+		let at = app.ui.rect(head).raw().center();
+		let (x, y) = (at.x, at.y);
+		app.ui
+			.handle_input(InputEvent::DragOver { x, y, allowed, mods });
+		app.drain_deferred();
+		wait(&mut app);
+		assert!(out(&app), "the drawer stays out over the session");
+		assert_eq!(app.ui.input().drop_operation(), Some(DropOp::Move));
+		let data =
+			DragData { text: Some(format!("{}{pane}", panedrag::PAYLOAD)), ..Default::default() };
+		app.ui
+			.handle_input(InputEvent::Drop { x, y, data, op: DropOp::Move });
+		app.drain_deferred();
+		wait(&mut app);
+		assert_eq!(app.session.tabs.len(), 2);
+		assert_eq!(app.session.tab().expect("new tab").root.leaves(), [pane]);
+		assert!(app.session.park().is_empty());
+		assert!(!out(&app));
+		assert_eq!(hidden(&app), Some(true));
+	}
+
+	#[test]
+	fn crossing_from_the_tiles_bar_to_the_strip_keeps_the_reveal_deadline() {
+		use stencil_ui::{DragOps, input::DragKinds};
+
+		use crate::view::panedrag;
+
+		let mut app = app(Layout::Tiles, TabOrientation::Vertical);
+		set_hidden(&mut app, true);
+		wait(&mut app);
+		let pane = app.session.focus_id().expect("a pane");
+		panedrag::begin(&mut app, panedrag::Dragged::Pane(pane));
+		let kinds = DragKinds { text: true, ..DragKinds::default() };
+		let (allowed, mods) = (DragOps::MOVE, Modifiers::default());
+		let start = app.ui.now;
+		app.ui
+			.handle_input(InputEvent::DragEnter { x: 2.0, y: 20.0, kinds, allowed, mods });
+		app.drain_deferred();
+		let bar = app.ui.input().drag_target().expect("the top bar");
+		stencil_window::update(&mut app, start + REVEAL_MS / 2.0);
+		assert!(!out(&app));
+		app.ui
+			.handle_input(InputEvent::DragOver { x: 2.0, y: 100.0, allowed, mods });
+		app.drain_deferred();
+		assert_ne!(app.ui.input().drag_target().expect("the sidebar strip"), bar);
+		stencil_window::update(&mut app, start + REVEAL_MS);
+		assert!(out(&app), "time over both targets counts toward the same reveal");
+	}
+
+	#[test]
+	fn only_a_pane_drag_resting_on_the_edge_reveals_the_sidebar() {
+		use stencil_ui::{DragOps, input::DragKinds};
+
+		use crate::view::panedrag;
+
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		set_hidden(&mut app, true);
+		wait(&mut app);
+		let edge = || InputEvent::DragEnter {
+			x:       2.0,
+			y:       400.0,
+			kinds:   DragKinds { text: true, ..DragKinds::default() },
+			allowed: DragOps::MOVE,
+			mods:    Modifiers::default(),
+		};
+		app.ui.handle_input(edge());
+		app.drain_deferred();
+		wait(&mut app);
+		assert!(!out(&app), "unrelated text does not reveal the drawer");
+		app.ui.handle_input(InputEvent::DragLeave);
+		app.drain_deferred();
+
+		let pane = app.session.focus_id().expect("a pane");
+		panedrag::begin(&mut app, panedrag::Dragged::Pane(pane));
+		app.ui.handle_input(edge());
+		app.drain_deferred();
+		app.ui.handle_input(InputEvent::DragLeave);
+		app.drain_deferred();
+		wait(&mut app);
+		assert!(!out(&app), "crossing the edge on the way out does not open it");
+		app.ui.handle_input(edge());
+		app.drain_deferred();
+		wait(&mut app);
+		assert!(out(&app), "a pane dragged by its grip reveals the drawer too");
+		panedrag::cancel(&mut app);
+		wait(&mut app);
+		assert!(!out(&app), "canceling the drag releases the drawer");
+	}
+
 	#[test]
 	fn the_widget_bar_neither_reveals_nor_holds_the_sidebar() {
 		use crate::{settings::Density, widgets::Placed};
@@ -930,11 +1056,6 @@ mod tests {
 		let bar = crate::view::widgets::bar(&app);
 		let top = app.ui.rect(bar).raw().y;
 		let side = app.regions.sidebar;
-		let wait = |app: &mut Tern| {
-			let now = app.ui.now;
-			stencil_window::update(app, now);
-			stencil_window::update(app, now + 500.0);
-		};
 		let rest = |app: &mut Tern, y| {
 			app.ui.handle_input(InputEvent::PointerMove {
 				x: 2.0,

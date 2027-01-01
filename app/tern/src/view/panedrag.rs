@@ -212,6 +212,21 @@ pub fn mount(app: &mut Tern) {
 	app.ui.on_event(body, EventKind::PointerUp, |doc, _| {
 		super::defer(doc, |app| app.pane_drag.press = None);
 	});
+	// System drags replace pointer moves. Watch before panes and tabs stop
+	// the event, without accepting a drop on the sidebar's reveal strip.
+	for kind in [EventKind::DragOver, EventKind::DragLeave] {
+		app.ui.on_capture_event(body, kind, |doc, ev| {
+			// A change of target sends a leave before the next over. It
+			// must not restart the sidebar's dwell timer.
+			if ev.kind == EventKind::DragLeave && doc.input().drag_target().is_some() {
+				return;
+			}
+			if moving_pane(doc, ev).is_some() {
+				let at = (ev.kind == EventKind::DragOver).then_some((ev.x, ev.y));
+				super::defer_tracked(doc, move |app| super::sidebar::pointer(app, at));
+			}
+		});
+	}
 	app.ui
 		.on_event(body, EventKind::DragEnd, |doc, _| super::defer(doc, end));
 }
@@ -324,15 +339,18 @@ fn spring(app: &mut Tern, tab: u64) {
 	}
 }
 
+/// The pane this window is dragging, as seen during event dispatch.
+fn moving_pane(doc: &Document, ev: &Event) -> Option<u64> {
+	doc.state::<ActiveDrag>(doc.body())
+		.and_then(|d| d.0)
+		.and_then(Dragged::pane)
+		.filter(|_| ev.kinds.text)
+}
+
 /// Makes the retained row for `tab` take dropped panes and open on hover.
 pub fn attach_tab(ui: &mut Document, node: NodeId, tab: u64) {
 	let over = move |doc: &mut Document, ev: &mut Event| {
-		let dragged = doc
-			.state::<ActiveDrag>(doc.body())
-			.and_then(|d| d.0)
-			.and_then(Dragged::pane)
-			.filter(|_| ev.kinds.text);
-		if let Some(pane) = dragged {
+		if let Some(pane) = moving_pane(doc, ev) {
 			ev.set_drop_operation(Some(DropOp::Move));
 			ev.stop();
 			super::defer(doc, move |app| {
@@ -479,12 +497,7 @@ fn attach_landing(
 	landing: impl Fn(&Document, &Event, u64) -> Option<Landing> + Copy + 'static,
 ) {
 	let over = move |doc: &mut Document, ev: &mut Event| {
-		let Some(pane) = doc
-			.state::<ActiveDrag>(doc.body())
-			.and_then(|d| d.0)
-			.and_then(Dragged::pane)
-			.filter(|_| ev.kinds.text)
-		else {
+		let Some(pane) = moving_pane(doc, ev) else {
 			return;
 		};
 		let Some(Landing { lit, .. }) = landing(doc, ev, pane) else {
@@ -918,6 +931,7 @@ pub fn clear(app: &mut Tern) {
 	app.pane_drag.resting = None;
 	super::glimpse::release_pull(app);
 	if let Some(pane) = app.pane_drag.dragging.take().and_then(Dragged::pane) {
+		super::sidebar::pointer(app, None);
 		if let Some(view) = app.stage.pane_root(pane) {
 			app.ui.remove_class(view, "lifted");
 		}

@@ -326,6 +326,7 @@ versions (`src/changelog.rs`).
 - Muting a tab from a notification banner, a card that needs you or the Notification Center had no Undo
 - With side tabs in the Float layout, Restart to update and Send to cloud progress ran over the terminal
 - Color, vCPU and RAM were out of line with the other rows of a tab's menu
+- The hidden sidebar didn't slide out when you held a block or a parked pane at the window's left edge
 
 #### Browser blocks
 
