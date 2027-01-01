@@ -985,8 +985,18 @@ pub fn open_path(app: &mut Tern, file: &FileRef, how: Where) -> Option<u64> {
 	} else {
 		file.path.clone()
 	};
-	tracing::debug!(host = file.host, "board block opening");
-	let id = app.session.new_board(file.host, path, how);
+	open_resolved(app, file.host, path, how)
+}
+
+/// Opens an already identified board without looking up its path again.
+pub(crate) fn open_resolved(
+	app: &mut Tern,
+	host: hosts::HostId,
+	path: PathBuf,
+	how: Where,
+) -> Option<u64> {
+	tracing::debug!(host, "board block opening");
+	let id = app.session.new_board(host, path, how);
 	app.render();
 	id
 }

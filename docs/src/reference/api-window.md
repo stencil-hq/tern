@@ -2572,8 +2572,9 @@ end)
 ### Board cx
 
 Desktop `cx.board` edits Markdown task boards at the card/lane level.
-`open(path, {how = "beside"})` returns a board pane; all other methods return
-awaitables (Carly: `await(...)`; plugins: `:next(function(result, err, cx) ... end)`).
+All methods return awaitables (Carly: `await(...)`; plugins:
+`:next(function(result, err, cx) ... end)`). `open(path, {how = "beside"})`
+resolves to the board pane id.
 Board arguments accept a local path or board pane id; relative paths use the
 focused local pane's cwd. `how` also accepts `default`, `below`, `tab`, `pip`,
 and `preview`.
@@ -2601,7 +2602,7 @@ and use the same engine plus atomic writes off the window thread. Autosave
 failures reject while retaining the open board's in-memory edit and Undo.
 
 ```lua
-local pane = cx.board:open("/repo/TODO.md")
+local pane = await(cx.board:open("/repo/TODO.md"))
 local card = await(cx.board:add(pane, {lane = "Doing", text = "Write docs",
 	tags = {"docs"}, subtasks = {"Draft", "Review"}}))
 await(cx.board:check(card, true))

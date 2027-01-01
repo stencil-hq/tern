@@ -208,6 +208,7 @@ versions (`src/changelog.rs`).
 - Connections to remote hosts stayed on the relay when one side used IPv6 or sat behind a strict router, or the computer had just woken or changed networks
 - Blank screenshot tiles in agent chats when a picture's middle is empty, and dark transparent pictures vanishing on dark themes
 - The window could freeze shortly after launch or while Carly saved task history on a slow disk, or when a window plugin listed panes as a remote pane processed output
+- Looking up a task board by path in Carly or a plugin could freeze the window when the filesystem was slow
 - Windows could stutter as a pane went to sleep, closed or failed to start, or as an image arrived in a chat
 - A file reopened while still opening, or opened just as another window closed it, could stay empty, stop updating or no longer save what you typed
 - Zooming or changing a setting could undo unrelated changes made in `settings.json` or from the tray, and another window could undo resizing the Files pane
@@ -416,6 +417,10 @@ versions (`src/changelog.rs`).
 - In Needs you, notifications no longer cover the Ask Carly bar or open when you tap it, and Carly's answer no longer covers Back, Chat and Done when the sheet is half open
 - Programs' messages and finished commands in the phone's Needs You list, and Carly's Run in button, could hide or reorder characters; these now show as markers such as `<U+200B>`
 - With Command blocks on, a tap in a terminal on a tablet could press a copy or fold button that wasn't showing
+
+### Breaking Changes
+
+- `cx.board:open` now returns an awaitable; use `await` in Carly or `:next` in plugins to get the pane id
 
 ## 1.0.8
 

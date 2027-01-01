@@ -1805,11 +1805,11 @@ export type BoardSnapshot = {
 	lanes: {{id: BoardId, title: string?, complete: boolean, more: number,
 		cards: {{id: BoardId, text: string, done: boolean, tags: {string}, due: string?}}}},
 }
---- Desktop Markdown task boards; all except open return awaitables.
+--- Desktop Markdown task boards.
 --- Carly uses await(...); plugins use :next(function(result, err, cx) ... end).
 declare extern type BoardCx with
-	--- Opens or reveals a board; relative paths use focused local cwd; returns its pane.
-	function open(self, path: string, opts: {how: "default" | "beside" | "below" | "tab" | "pip" | "preview"}?): number
+	--- Opens or reveals a board; relative paths use focused local cwd; resolves to its pane.
+	function open(self, path: string, opts: {how: "default" | "beside" | "below" | "tab" | "pip" | "preview"}?): Awaitable<number>
 	--- Open boards plus task/Kanban Markdown files at local pane cwds and checkout roots.
 	function boards(self): Awaitable<{{path: string, pane: number?, open: boolean}}>
 	--- Reads the live model when open, disk otherwise; rows defaults 25 (max 500), from is a lane.

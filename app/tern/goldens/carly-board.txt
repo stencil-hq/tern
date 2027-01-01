@@ -6,6 +6,8 @@ carly ok
 carly tool lua {"code":"local lane = await(cx.board:add_lane(board_pane, {title='Review', position=4})); await(cx.board:rename_lane(board_pane, lane, 'QA')); await(cx.board:move(board_card, lane)); local b=await(cx.board:read(board_pane, {rows=500})); assert(b.lanes[4].title=='QA' and not b.lanes[4].cards[1].done); return b"}
 carly ok
 shot carly-board
+carly lua "assert(await(cx.board:open(board_path)) == board_pane); local b = await(cx.board:read(board_path, {rows=500})); assert(b.lanes[4].cards[1].id == board_card)"
+carly ok
 carly lua "local path = board_path .. '.api.md'; local card = await(cx.board:add(path, {lane='Todo', text='Offline task', tags={'api'}})); await(cx.board:move(card, 'Doing')); await(cx.board:edit(card, {text='Offline edited', due='2099-10-06'})); local b=await(cx.board:read(path, {rows=500})); assert(b.lanes[2].cards[1].id==card and b.lanes[2].cards[1].due=='2099-10-06'); await(cx.board:check(card, true)); await(cx.board:remove(card)); local lane=await(cx.board:add_lane(path, {title='Review'})); await(cx.board:rename_lane(path,lane,'QA')); await(cx.board:remove_lane(path,lane)); local b=await(cx.board:read(path)); assert(b.open==0 and b.done==0 and #b.lanes==3); return await(cx.board:boards())"
 carly ok
 carly tool lua {"code":"local ok, err=pcall(function() await(cx.board:add(board_pane,{lane='Missing',text='no'})) end); assert(not ok); return tostring(err)"}

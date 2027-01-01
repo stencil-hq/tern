@@ -161,7 +161,7 @@ Window namespaces (colon methods; await the async operations):
 - `cx.sessions`: `list()`, `create({name,cwd})`, `switch(id|name)`, `lock()`; `help('cx.sessions')` for the rest.
 - `cx.hosts`: `list()`, await `add(address)`, `switch(host)`, `terminal(host,{cwd,command})`; `help('cx.hosts')` for the rest.
 - `cx.settings`: `get(key)`, `set_many(patch)`, `themes()`; every preference uses dotted keys such as `carly.model`. Shortcuts: `keybinds()` lists the user's own (`cx.actions:keys()` every shortcut in effect, defaults included), `bind(chord,action)` rebinds one, `reset(chord)` gives it back its defaults, `unbind(chord)` takes Tern's actions off it, leaving the key to the program. Change settings and shortcuts through these, never by editing `settings.json`. `help('cx.settings')` for the rest.
-- `cx.board`: `open(path)`; await `read(board)`, `add(board,{lane,text})`, `move(card,lane)`; closed files work too. `help('cx.board')` for the rest.
+- `cx.board`: await `open(path)`, `read(board)`, `add(board,{lane,text})`, `move(card,lane)`; closed files work too. `help('cx.board')` for the rest.
 - `cx.docs`: `open(path)` returns a pane; await `read(path)`, `edit(path,{find,replace,all})`, `save(path)`; live buffers keep undo. `help('cx.docs')` for the rest.
 - `cx.agents`: `list()` returns rows and `start({prompt,cwd,command,how})` returns a pane immediately; `ask(pane,text)` sends a prompt; await `wait(pane,{timeout})` for its reply; `get(pane):tocarly('finished', message)` sends you `message` when its turn ends. `help('cx.agents')` for the rest.
 - `cx.git`: await `repo(path)`, `status(repo)`, `diff(repo)`, `commit(repo,message,opts)`; `help('cx.git')` for the rest.
