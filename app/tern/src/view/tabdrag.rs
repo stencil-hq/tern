@@ -18,14 +18,17 @@
 //! A tab moves among its own session's tabs; under a filter it trades
 //! places with the matching tabs it passes. In the vertical list it also
 //! drops onto another session's group on its host, folded or empty too:
-//! the group's head shows it takes the tab (`.drop`), and the release moves
-//! the tab, whole, to the end of that session
-//! ([`Session::move_tab_to_space`]). It leaves its own group only
+//! the group's head shows it takes the tab (`.drop`), a gap opens where the
+//! tab will go, and the release moves the tab there, whole
+//! ([`Session::move_tab_to_space`]). A folded group opens the gap under its
+//! head and takes the tab at its end. The group itself stays put; only what
+//! follows the gap moves ([`make_room`]). The tab leaves its own group only
 //! [`CROSSING`] px past the group's end, so a drag that overshoots still
 //! drops at the first or last place; from there each group it enters takes
 //! it, and between groups the last one keeps it ([`other_group`]). In a
 //! sorted list ([`vtabs::ordered`]) that and tearing off are all a drag does:
-//! its own session's tabs stay put.
+//! its own session's tabs stay put, and another session's gap opens where
+//! the sorting will list the tab, wherever in the group it is held.
 //!
 //! Released more than [`EDGE`] px outside the window across the edge away
 //! from its list (above or below a tab bar, left or right of a vertical
@@ -53,6 +56,7 @@
 
 use stencil_i18n::tr;
 use stencil_kit::{
+	NavGroupHandle,
 	drag::{self, Arm, AutoScroll, Axis},
 	motion::{Keyframe, spring_frames, timing},
 };
@@ -115,8 +119,8 @@ enum What {
 pub struct TabDrag {
 	/// The press, and once it lifted, the drag.
 	press:   Option<Press>,
-	/// While a drop re-renders: where each of its tabs' (or groups')
-	/// elements showed relative to its place ([`shift`]).
+	/// While the drag lets go: where each element it moved showed relative
+	/// to its place ([`shift`]).
 	landing: Vec<(NodeId, Vec2)>,
 	/// The dropped tab (or group) on its way into its place.
 	landed:  Option<Landed>,
@@ -185,6 +189,9 @@ struct Press {
 	/// The session's tabs in the list (a session's drag: its host's
 	/// groups), as laid out (measured on lifting and after a rebuild).
 	slots:        Vec<Slot>,
+	/// Where the held tab's box started when it lifted: over another session
+	/// the card keeps to the pointer from there, whatever moves its slot.
+	home:         Option<f32>,
 	/// The held tab's slot.
 	from:         usize,
 	/// The slot it would drop into.
@@ -192,9 +199,37 @@ struct Press {
 	/// The other session the tab left its own group for, whether or not it
 	/// can take it ([`other_group`]).
 	over:         Option<u64>,
-	/// The other session it would move to instead, and its group's head
-	/// (`.drop`).
-	target:       Option<(u64, NodeId)>,
+	/// The other session it would move to instead.
+	target:       Option<Target>,
+	/// What gives way to it around `target`'s gap, beside the slots: rows,
+	/// heads and whole groups, and how far each shows from its place.
+	parted:       Vec<(NodeId, f32)>,
+	/// The list has room to scroll to what a gap pushes past its end.
+	room:         bool,
+}
+
+/// Another session's group, taking the held tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target {
+	/// The session.
+	space: u64,
+	/// Its group.
+	group: NavGroupHandle,
+	/// The gap's place among the rows the group shows; `None` in a folded
+	/// group, which takes the tab at its end.
+	nth:   Option<usize>,
+}
+
+/// How a list makes room for a tab held over another session's group.
+struct Room {
+	/// [`Press::parted`].
+	parted: Vec<(NodeId, f32)>,
+	/// The gap pushes the list's end on.
+	grows:  bool,
+	/// How far the held tab's own neighbors before it move.
+	before: f32,
+	/// How far the ones after it do.
+	after:  f32,
 }
 
 /// One tab's (or session group's) place in its list along the list's axis,
@@ -342,16 +377,18 @@ fn start(app: &mut Tern, list: List, what: What, id: u64, space: u64, ev: &Event
 		lifted: false,
 		moved: false,
 		slots: Vec::new(),
+		home: None,
 		from: 0,
 		to: 0,
 		over: None,
 		target: None,
+		parted: Vec::new(),
+		room: false,
 	});
 }
 
-/// Where element `node` showed relative to its place while a drop
-/// re-renders its list: the offset of the dragged tab it is, or of the
-/// dragged session group it lies in.
+/// Where element `node` showed relative to its place while a drag lets go:
+/// the offset of the element the drag moved that it is, or lies in.
 ///
 /// `[x, y]` px at the list's zoom; zero for any other element and outside a
 /// drop. The lists measure their elements' places with the drag let go
@@ -491,23 +528,81 @@ fn other_group(app: &Tern, p: &Press) -> Option<u64> {
 
 /// Shows that `target`'s group takes the held tab, and `p`'s last one no
 /// longer.
-fn aim(ui: &mut Document, p: &mut Press, target: Option<(u64, NodeId)>) {
-	if p.target == target {
-		return;
-	}
-	unaim(ui, p);
-	if let Some((_, head)) = target {
-		ui.add_class(head, "drop");
+fn aim(ui: &mut Document, p: &mut Press, target: Option<Target>) {
+	if p.target.map(|t| t.group) != target.map(|t| t.group) {
+		unaim(ui, p);
+		if let Some(Target { group, .. }) = target {
+			ui.add_class(group.root, "takes");
+			ui.add_class(group.head, "drop");
+		}
 	}
 	p.target = target;
 }
 
 /// Takes the mark off the group `p`'s tab was held over.
 fn unaim(ui: &mut Document, p: &Press) {
-	if let Some((_, head)) = p.target
-		&& ui.contains(head)
+	if let Some(Target { group, .. }) = p.target
+		&& ui.contains(group.root)
 	{
-		ui.remove_class(head, "drop");
+		ui.remove_class(group.root, "takes");
+		ui.remove_class(group.head, "drop");
+	}
+}
+
+/// How the list in `host` makes room for `p`'s tab in `target`'s group,
+/// whose laid out rows are `rows`: the tab and the gap between tabs are
+/// `step` px long.
+///
+/// The group stays where it is, so the pointer stays over it, and what
+/// follows the gap moves on by the tab's length: to the list's end when the
+/// group comes after the tab's own, and up to the place the tab left when it
+/// comes before.
+fn make_room(
+	app: &Tern,
+	p: &Press,
+	host: NodeId,
+	target: Target,
+	rows: &[Slot],
+	step: f32,
+) -> Option<Room> {
+	let own = vtabs::group(app, p.space)?;
+	let children = app.ui.children(host);
+	let from = children.iter().position(|&n| n == own.root)?;
+	let to = children.iter().position(|&n| n == target.group.root)?;
+	let push = if target.nth.is_some() && rows.is_empty() {
+		// The tab takes the place of the note that there is none.
+		let note = p.zoom.local(app.ui.box_size(target.group.items).h);
+		(step - note).max(0.0)
+	} else {
+		step
+	};
+	let grows = to > from;
+	let end = if grows { children.len() } else { from };
+	let after = &rows[target.nth.unwrap_or(rows.len())..];
+	let mut parted: Vec<(NodeId, f32)> = after
+		.iter()
+		.map(|row| row.node)
+		.chain(children[to + 1..end].iter().copied())
+		.map(|node| (node, push))
+		.collect();
+	if grows {
+		return Some(Room { parted, grows, before: 0.0, after: -step });
+	}
+	parted.push((own.head, push));
+	Some(Room { parted, grows, before: push, after: push - step })
+}
+
+/// Shows element `node` `shift` px from its place along the list's axis.
+fn displace(ui: &mut Document, node: NodeId, vertical: bool, shift: f32) {
+	if shift.abs() < 0.01 {
+		ui.style(node).clear(Property::Transform);
+	} else {
+		let to = if vertical {
+			Transform::translate_y(shift)
+		} else {
+			Transform::translate_x(shift)
+		};
+		ui.style(node).set(Property::Transform, to);
 	}
 }
 
@@ -646,6 +741,7 @@ fn place(app: &mut Tern) {
 	let scroll = app.ui.node(host).scroll[along] - p.scroll_start;
 	let travel = p.zoom.local(p.at[along] - p.start[along] + scroll);
 	let (from, held) = (p.from, p.slots[p.from]);
+	let card = *p.home.get_or_insert(held.start) + travel;
 	// The list's extent from every slot: the first and last slot need not
 	// be its ends (tabs measured while they move), and bounds taken from
 	// them crossed.
@@ -664,10 +760,47 @@ fn place(app: &mut Tern) {
 		drop_slot(&p.slots, from, offset)
 	};
 	p.over = other_group(app, &p);
-	let target = p
+	let group = p
 		.over
 		.filter(|&space| host_of(space) == host_of(p.space))
-		.and_then(|space| Some((space, vtabs::group(app, space)?.head)));
+		.and_then(|space| Some((space, vtabs::group(app, space)?)));
+	let rows: Vec<Slot> = group.map_or_default(|(space, _)| {
+		shown(app, p.list, p.what, space)
+			.into_iter()
+			.map(|(id, node)| measure(app, &p, host, id, node))
+			.collect()
+	});
+	// The tabs it passed close up by its length and the gap between tabs.
+	let gap = [p.slots.as_slice(), rows.as_slice()]
+		.into_iter()
+		.find_map(|slots| match slots {
+			[a, b, ..] => Some((b.start - (a.start + a.size)).max(0.0)),
+			_ => None,
+		})
+		.unwrap_or_default();
+	let step = held.size + gap;
+	let target = group.map(|(space, group)| Target {
+		space,
+		group,
+		nth: (!group.collapsed(&app.ui)).then(|| {
+			if !vtabs::ordered(app) {
+				return vtabs::sorted_after(app, p.id, space, rows.iter().map(|row| row.id));
+			}
+			// On its name the tab goes first, also while a gap that closes
+			// still shows the name off its place, and it stays first over
+			// the gap that opens under the name's place.
+			let on_name = p.at.y < app.ui.rect_now(group.head).raw().bottom();
+			let first = p
+				.target
+				.is_some_and(|t| t.space == space && t.nth == Some(0));
+			if on_name || first && p.at.y < below(app, host, group.head) + p.zoom.window(step) {
+				return 0;
+			}
+			// By where the rows are laid out, not where they show, so the
+			// gap they open never moves its own boundaries.
+			rows.iter().take_while(|row| card > row.center()).count()
+		}),
+	});
 	aim(&mut app.ui, &mut p, target);
 	let tearing = tears(app, &p);
 	show_tearing(app, host, p.at, tearing);
@@ -676,31 +809,31 @@ fn place(app: &mut Tern) {
 		p.to = from;
 	}
 	// Over a session that takes it the card leaves its own group for the
-	// pointer, but stays clear of the head that says so.
-	let shown = target.map_or(offset, |(space, head)| {
-		let head = measure(app, &p, host, space, head);
-		travel.max(head.start + head.size - held.start)
-	});
+	// pointer.
+	let shown = if target.is_some() {
+		card - held.start
+	} else {
+		offset
+	};
 	if (p.to != from || target.is_some() || tearing) && !p.moved {
 		// A drag now, so the release selects nothing.
 		p.moved = true;
 		app.ui.deny_click();
 	}
-	// The tabs it passed close up by its length and the gap between tabs.
-	let gap = match p.slots.as_slice() {
-		[a, b, ..] => (b.start - (a.start + a.size)).max(0.0),
-		_ => 0.0,
-	};
-	let step = held.size + gap;
+	let room = target.and_then(|target| make_room(app, &p, host, target, &rows, step));
+	if room.as_ref().is_some_and(|room| room.grows) && !p.room {
+		// What the gap pushes past the list's end can still be scrolled to.
+		// It stays until the drag ends: the list never scrolls back under
+		// the pointer.
+		p.room = true;
+		app.ui.style(host).set(Property::PaddingBottom, step);
+	}
 	let to = p.to;
-	let axis: fn(f32) -> Transform = if p.vertical {
-		Transform::translate_y
-	} else {
-		Transform::translate_x
-	};
 	for (j, slot) in p.slots.iter_mut().enumerate() {
 		let shift = if j == from {
 			shown
+		} else if let Some(room) = &room {
+			if j < from { room.before } else { room.after }
 		} else if from < j && j <= to {
 			-step
 		} else if to <= j && j < from {
@@ -712,15 +845,28 @@ fn place(app: &mut Tern) {
 			continue;
 		}
 		slot.shift = shift;
-		if shift.abs() < 0.01 {
-			app.ui.style(slot.node).clear(Property::Transform);
-		} else {
-			app.ui
-				.style(slot.node)
-				.set(Property::Transform, axis(shift));
+		displace(&mut app.ui, slot.node, p.vertical, shift);
+	}
+	let parted = room.map_or_default(|room| room.parted);
+	if parted != p.parted {
+		for &(node, _) in &p.parted {
+			if app.ui.contains(node) {
+				displace(&mut app.ui, node, p.vertical, 0.0);
+			}
 		}
+		for &(node, shift) in &parted {
+			displace(&mut app.ui, node, p.vertical, shift);
+		}
+		p.parted = parted;
 	}
 	app.tab_drag.press = Some(p);
+}
+
+/// Where element `node` of the vertical list `host` ends in its place,
+/// unshifted (window px).
+fn below(app: &Tern, host: NodeId, node: NodeId) -> f32 {
+	let content = app.ui.rect_now(host).raw().y - app.ui.node(host).scroll.y;
+	content + app.ui.offset_in(node, host).y + app.ui.box_size(node).h
 }
 
 /// Tab (or group) `id`'s element `node` where the last layout placed it in
@@ -865,15 +1011,19 @@ fn commit(app: &mut Tern, p: Press) {
 		settle(app, &p);
 		return;
 	}
-	app.tab_drag.landing = offsets(app, &p);
 	// The lists measure their new places without the drag's shifts: left
 	// on through the render, they moved each element's place with it and
 	// its motion started from where it stood before the drag.
-	release(app, &p);
-	keep_card(app, &p, None);
+	land(app, &p);
 	match (p.what, p.target, nth) {
-		(What::Tab, Some((space, _)), _) => {
-			app.session.move_tab_to_space(p.id, space);
+		(What::Tab, Some(target), _) => {
+			let nth = place_in(app, target);
+			if app.session.move_tab_to_space(p.id, target.space) {
+				vtabs::relist(app, p.id);
+				if let Some(nth) = nth {
+					app.session.move_tab_to(p.id, nth);
+				}
+			}
 		},
 		(What::Tab, None, Some(nth)) => app.session.move_tab_to(p.id, nth),
 		(What::Session, _, Some(nth)) => app.session.move_space_to(p.id, nth),
@@ -882,6 +1032,21 @@ fn commit(app: &mut Tern, p: Press) {
 	app.render();
 	app.tab_drag.landing.clear();
 	touch_down(app);
+}
+
+/// Where a tab dropped in `target`'s group goes among all its session's
+/// tabs, those a filter hides included; `None`: to their end, from where a
+/// sorted list picks its place itself.
+fn place_in(app: &Tern, target: Target) -> Option<usize> {
+	let nth = target.nth.filter(|_| vtabs::ordered(app))?;
+	let rows = vtabs::rows_of(app, target.space);
+	let s = &app.session;
+	let tabs = s.space_tabs(target.space);
+	let place = |id| tabs.iter().position(|&i| s.tabs[i].id == id);
+	match rows.get(nth) {
+		Some(&(id, _)) => place(id),
+		None => Some(place(rows.last()?.0)? + 1),
+	}
 }
 
 /// The list's motion carries element `node` into its place over `ms` while
@@ -899,18 +1064,47 @@ pub fn carries(app: &mut Tern, node: NodeId, ms: f64) {
 	}
 }
 
+/// Lets go of `p`'s drag, the held element staying a card ([`keep_card`])
+/// and the list knowing where everything showed ([`shift`]).
+fn land(app: &mut Tern, p: &Press) {
+	let host = host(app, p.list);
+	let mut landing = offsets(app, p);
+	let scroll = app.ui.node(host).scroll;
+	release(app, p);
+	keep_card(app, p);
+	if p.room {
+		// Without the drag's room the list may scroll back.
+		app.ui.rect(host);
+		let slip = app.ui.node(host).scroll - scroll;
+		let slip = Vec2::new(p.zoom.local(slip.x), p.zoom.local(slip.y));
+		for (_, at) in &mut landing {
+			*at += slip;
+		}
+	}
+	app.tab_drag.landing = landing;
+}
+
 /// Where `p`'s elements show relative to their places, in its list's px:
-/// the held one under the pointer, the ones it passed out of its way or
-/// still sliding there.
+/// the held one under the pointer, the ones that gave way to it out of its
+/// way or still sliding there or back, and a vertical list's groups last.
 fn offsets(app: &mut Tern, p: &Press) -> Vec<(NodeId, Vec2)> {
 	let host = host(app, p.list);
 	let content = app.ui.rect(host).raw().origin() - app.ui.node(host).scroll;
-	p.slots
-		.iter()
-		.map(|s| {
-			let place = content + app.ui.offset_in(s.node, host);
-			let at = app.ui.rect(s.node).raw().origin() - place;
-			(s.node, Vec2::new(p.zoom.local(at.x), p.zoom.local(at.y)))
+	let nodes: Vec<NodeId> = match p.list {
+		List::Bar => p.slots.iter().map(|s| s.node).collect(),
+		List::Vertical => vtabs::nodes(app)
+			.chain(app.ui.children(host).iter().copied())
+			.collect(),
+	};
+	nodes
+		.into_iter()
+		.filter_map(|node| {
+			if !app.ui.contains(node) {
+				return None;
+			}
+			let place = content + app.ui.offset_in(node, host);
+			let at = app.ui.rect(node).raw().origin() - place;
+			Some((node, Vec2::new(p.zoom.local(at.x), p.zoom.local(at.y))))
 		})
 		.collect()
 }
@@ -922,15 +1116,6 @@ fn rest(ui: &mut Document, slots: &[Slot]) {
 			ui.remove_class(slot.node, "lifted");
 			ui.style(slot.node).clear(Property::Transform);
 		}
-	}
-}
-
-/// The `[x, y]` shift along the list's axis.
-const fn axis_vector(vertical: bool, shift: f32) -> Vec2 {
-	if vertical {
-		Vec2::new(0.0, shift)
-	} else {
-		Vec2::new(shift, 0.0)
 	}
 }
 
@@ -949,37 +1134,57 @@ fn release(app: &mut Tern, p: &Press) {
 	app.ui.remove_class(host, "tearing");
 	unaim(&mut app.ui, p);
 	rest(&mut app.ui, &p.slots);
+	for &(node, _) in &p.parted {
+		if app.ui.contains(node) {
+			displace(&mut app.ui, node, p.vertical, 0.0);
+		}
+	}
+	if p.room {
+		app.ui.style(host).clear(Property::PaddingBottom);
+	}
 	super::defer(&mut app.ui, vtabs::let_go);
 }
 
 /// [`release`]s `p`'s drag, the held tab springing back into its own place
-/// from where it shows, a card over the tabs it passes ([`keep_card`]).
+/// from where it shows, a card over the tabs it passes ([`keep_card`]),
+/// which slide back into theirs in a vertical list.
 fn settle(app: &mut Tern, p: &Press) {
-	release(app, p);
-	let Some(held) = p.slots.get(p.from).copied() else {
-		return;
-	};
-	if !app.ui.contains(held.node) || held.shift.abs() < 0.5 {
+	land(app, p);
+	if let Some(held) = p.slots.get(p.from) {
+		if p.list == List::Vertical {
+			vtabs::carry_back(app, held.node);
+		}
+		spring_back(app, held.node);
+	}
+	app.tab_drag.landing.clear();
+	touch_down(app);
+}
+
+/// Springs the card `node`, if it left its place, back from where it showed
+/// ([`shift`]).
+fn spring_back(app: &mut Tern, node: NodeId) {
+	let at = shift(app, node);
+	if !app.ui.contains(node) || at.length() < 0.5 {
 		return;
 	}
-	let [dx, dy] = axis_vector(p.vertical, held.shift)
-		.to_array()
-		.map(f64::from);
+	let [dx, dy] = at.to_array().map(f64::from);
 	let (k, c) = tabbar::TAB_SPRING;
 	let (keys, ms) = spring_frames(k, c, |x, _, _| {
 		Keyframe::new().set(Property::Transform, Transform::translate(dx * (1.0 - x), dy * (1.0 - x)))
 	});
 	let anim = app
 		.ui
-		.animate(held.node, keys, timing(ms, TimingFunction::Linear, Fill::None));
-	keep_card(app, p, Some((anim, ms)));
-	touch_down(app);
+		.animate(node, keys, timing(ms, TimingFunction::Linear, Fill::None));
+	if let Some(l) = app.tab_drag.landed.as_mut() {
+		l.ms = ms;
+		l.spring = Some(anim);
+	}
 }
 
 /// Keeps `p`'s held element a card (`.lifted`, its list `.landing`) as it
-/// lands, carried by `spring` (the animation and its ms) or by its list's
-/// motion ([`carries`]), until [`touch_down`] ends it.
-fn keep_card(app: &mut Tern, p: &Press, spring: Option<(AnimId, f64)>) {
+/// lands, carried by its spring ([`spring_back`]) or by its list's motion
+/// ([`carries`]), until [`touch_down`] ends it.
+fn keep_card(app: &mut Tern, p: &Press) {
 	end_landing(app);
 	let Some(node) = p
 		.slots
@@ -992,13 +1197,7 @@ fn keep_card(app: &mut Tern, p: &Press, spring: Option<(AnimId, f64)>) {
 	let host = host(app, p.list);
 	app.ui.add_class(node, "lifted");
 	app.ui.add_class(host, "landing");
-	app.tab_drag.landed = Some(Landed {
-		host,
-		node,
-		ms: spring.map_or(0.0, |(_, ms)| ms),
-		timer: None,
-		spring: spring.map(|(anim, _)| anim),
-	});
+	app.tab_drag.landed = Some(Landed { host, node, ms: 0.0, timer: None, spring: None });
 }
 
 /// Ends the landing card once the motion carrying it ends, or now when no
@@ -1350,34 +1549,486 @@ mod tests {
 		assert_eq!(ids(&app), tabs);
 	}
 
-	#[test]
-	fn a_side_tab_let_go_over_another_sessions_row_goes_after_its_tabs() {
-		let (mut app, [first, second], [home, other, _]) = grouped();
-		app.session.set_folded(other, false);
-		app.session.switch_space(other);
-		app.session.new_tab();
-		app.session.switch_space(home);
-		app.render();
-		app.ui.update(4000.0);
-		app.ui.update(5000.0);
-		let listed = |app: &Tern| -> Vec<u64> {
-			let s = &app.session;
-			s.space_tabs(other).iter().map(|&i| s.tabs[i].id).collect()
+	/// The vertical list of three sessions with `counts` tabs each, those in
+	/// `folded` folded, laid out at t = 1000 ms: their ids, the window on the
+	/// first. The clock runs on from there with [`run`].
+	fn stacked(counts: [usize; 3], folded: &[usize]) -> (Tern, [u64; 3]) {
+		let settings = Settings {
+			shell: String::from("/bin/sh"),
+			tabs: crate::settings::TabOrientation::Vertical,
+			..Settings::default()
 		};
-		let mut tabs = listed(&app);
-		let over = vtabs::row(&app, tabs[0]).expect("listed");
-		let over = app.ui.rect(over).raw().center();
-		let row = vtabs::row(&app, second).expect("listed");
-		let Vec2 { x, y } = app.ui.rect(row).raw().center();
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		let first = app.session.space;
+		let rest = ["b", "c"].map(|name| app.session.new_space(Some(String::from(name))));
+		let spaces = [first, rest[0], rest[1]];
+		for (space, count) in spaces.into_iter().zip(counts) {
+			app.session.switch_space(space);
+			for _ in 1..count {
+				app.session.new_tab();
+			}
+		}
+		app.session.switch_space(first);
+		for &nth in folded {
+			app.session.set_folded(spaces[nth], true);
+		}
+		app.render();
+		app.ui.update(1000.0);
+		run(&mut app, 1000.0);
+		(app, spaces)
+	}
+
+	/// Plays `ms` of the window's time in 10 ms frames.
+	fn run(app: &mut Tern, ms: f64) {
+		let end = app.ui.now + ms;
+		while app.ui.now < end {
+			app.ui.update((app.ui.now + 10.0).min(end));
+			app.ui.run_callbacks();
+			app.drain_deferred();
+		}
+	}
+
+	/// Session `space`'s tab ids, in order.
+	fn tabs_in(app: &Tern, space: u64) -> Vec<u64> {
+		let s = &app.session;
+		s.space_tabs(space)
+			.into_iter()
+			.map(|i| s.tabs[i].id)
+			.collect()
+	}
+
+	/// Where `tab`'s side row shows.
+	fn row_rect(app: &mut Tern, tab: u64) -> Rect {
+		let row = vtabs::row(app, tab).expect("listed");
+		app.ui.rect(row).raw()
+	}
+
+	/// Where session `space`'s head shows.
+	fn head_rect(app: &mut Tern, space: u64) -> Rect {
+		let head = vtabs::group(app, space).expect("listed").head;
+		app.ui.rect(head).raw()
+	}
+
+	/// Moves the mouse to `(x, y)`.
+	fn move_to(app: &mut Tern, (x, y): (f32, f32)) {
+		let (pointer, mods) = (Pointer::MOUSE, Modifiers::default());
+		send(app, InputEvent::PointerMove { x, y, pointer, mods });
+	}
+
+	/// Lifts `tab`'s side row by its center and returns the pointer.
+	fn lift_row(app: &mut Tern, tab: u64) -> Vec2 {
+		let at = row_rect(app, tab).center();
 		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
-		send(&mut app, InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		let Vec2 { x, y } = at;
+		send(app, InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		move_to(app, (x, y - 6.0));
+		assert!(lifted(app));
+		at
+	}
+
+	/// The session whose head shows it takes the held tab.
+	fn lit(app: &Tern) -> Option<u64> {
+		vtabs::groups_of(app, crate::session::hosts::LOCAL)
+			.into_iter()
+			.map(|(space, _)| space)
+			.find(|&space| {
+				let head = vtabs::group(app, space).expect("listed").head;
+				app.ui.has_class(head, "drop")
+			})
+	}
+
+	/// Held over another session's rows a side tab opens a gap there, the
+	/// card at the pointer, and drops into it: the rows over the gap, and
+	/// the session itself, stay put.
+	#[test]
+	fn a_side_tab_drops_into_the_gap_it_opens_between_another_sessions_tabs() {
+		// Up into the first session, and down into the last.
+		for (from, to) in [(2, 0), (0, 2)] {
+			let (mut app, spaces) = stacked([2, 1, 2], &[]);
+			let held = tabs_in(&app, spaces[from])[0];
+			let [above, below] = tabs_in(&app, spaces[to])[..] else {
+				panic!("two tabs");
+			};
+			let (head, over, under) =
+				(head_rect(&mut app, spaces[to]), row_rect(&mut app, above), row_rect(&mut app, below));
+			let at = lift_row(&mut app, held);
+			move_to(&mut app, (at.x, under.y));
+			run(&mut app, 500.0);
+			assert_eq!(lit(&app), Some(spaces[to]));
+			assert_eq!(head_rect(&mut app, spaces[to]), head);
+			assert_eq!(row_rect(&mut app, above), over);
+			let gap = row_rect(&mut app, below).y - over.bottom();
+			assert!(gap > over.h, "the row under the pointer made room: {gap}");
+			assert!((row_rect(&mut app, held).center().y - under.y).abs() < 1.0);
+			let_go(&mut app, (at.x, under.y));
+			assert_eq!(tabs_in(&app, spaces[to]), [above, held, below]);
+			if to < from {
+				run(&mut app, 1000.0);
+				assert_eq!(row_rect(&mut app, held).y, under.y, "it lands where the gap was");
+			}
+		}
+	}
+
+	#[test]
+	fn a_side_tab_goes_first_on_an_open_sessions_name_and_last_past_its_tabs() {
+		let (mut app, [a, _, c]) = stacked([2, 1, 2], &[]);
+		let (tabs, own) = (tabs_in(&app, a), tabs_in(&app, c));
+		let name = head_rect(&mut app, a).center();
+		lift_row(&mut app, own[0]);
 		// No move over the other session before the release.
-		send(&mut app, InputEvent::PointerMove { x, y: y - 10.0, pointer, mods });
-		assert!(lifted(&app));
-		let_go(&mut app, (over.x, over.y));
-		tabs.push(second);
-		assert_eq!(listed(&app), tabs);
-		assert_eq!(ids(&app), [first]);
+		let_go(&mut app, (name.x, name.y));
+		assert_eq!(tabs_in(&app, a), [own[0], tabs[0], tabs[1]]);
+		run(&mut app, 1000.0);
+
+		let last = row_rect(&mut app, tabs[1]);
+		let at = lift_row(&mut app, own[1]);
+		move_to(&mut app, (at.x, last.center().y));
+		run(&mut app, 500.0);
+		// Onto the last row, which the gap moved on.
+		let end = row_rect(&mut app, tabs[1]).center().y;
+		assert!(end > last.bottom());
+		move_to(&mut app, (at.x, end));
+		let_go(&mut app, (at.x, end));
+		assert_eq!(tabs_in(&app, a), [own[0], tabs[0], tabs[1], own[1]]);
+		assert!(tabs_in(&app, c).is_empty());
+	}
+
+	/// A folded session opens the gap under its name, and takes the tab at
+	/// its end.
+	#[test]
+	fn a_folded_session_opens_the_gap_under_its_name() {
+		let (mut app, [a, b, c]) = stacked([1, 2, 1], &[1]);
+		let held = tabs_in(&app, a)[0];
+		let mut tabs = tabs_in(&app, b);
+		let (name, next) = (head_rect(&mut app, b), head_rect(&mut app, c));
+		let height = row_rect(&mut app, held).h;
+		let at = lift_row(&mut app, held);
+		move_to(&mut app, (at.x, name.center().y));
+		run(&mut app, 500.0);
+		assert_eq!(head_rect(&mut app, b), name, "the session stays under the pointer");
+		assert!(head_rect(&mut app, c).y - next.y >= height, "a gap for the tab opened");
+		let_go(&mut app, (at.x, name.center().y));
+		tabs.push(held);
+		assert_eq!(tabs_in(&app, b), tabs);
+	}
+
+	#[test]
+	fn an_empty_session_takes_a_side_tab() {
+		let (mut app, [a, b, _]) = stacked([1, 1, 1], &[]);
+		app.session.settings.close_empty_sessions = false;
+		let (held, only) = (tabs_in(&app, a)[0], tabs_in(&app, b)[0]);
+		app.session
+			.close_tab(app.session.tab_index(only).expect("open"));
+		app.render();
+		run(&mut app, 1000.0);
+		let name = head_rect(&mut app, b).center();
+		lift_row(&mut app, held);
+		move_to(&mut app, (name.x, name.y));
+		run(&mut app, 500.0);
+		assert_eq!(lit(&app), Some(b));
+		let_go(&mut app, (name.x, name.y));
+		assert_eq!(tabs_in(&app, b), [held]);
+	}
+
+	/// Under a filter the tab goes beside the row it shows by, whatever the
+	/// filter hides.
+	#[test]
+	fn a_side_tab_dropped_under_a_filter_goes_after_the_shown_tab_over_it() {
+		let (mut app, [a, _, c]) = stacked([3, 1, 1], &[]);
+		let (tabs, held) = (tabs_in(&app, a), tabs_in(&app, c)[0]);
+		for tab in [tabs[1], held] {
+			app.session.name_tab(tab, Some("zebra"));
+		}
+		vtabs::set_filter(&mut app, "zebra");
+		run(&mut app, 1000.0);
+		let (name, shown) = (head_rect(&mut app, a), row_rect(&mut app, tabs[1]));
+		let at = lift_row(&mut app, held);
+		move_to(&mut app, (at.x, name.center().y));
+		let end = shown.bottom() + 2.0;
+		move_to(&mut app, (at.x, end));
+		let_go(&mut app, (at.x, end));
+		assert_eq!(tabs_in(&app, a), [tabs[0], tabs[1], held, tabs[2]]);
+	}
+
+	/// Sorted by name, the gap opens where the tab will be listed, held over
+	/// the session's name or past its tabs, and the drop leaves the
+	/// session's own order as it was: the tab last.
+	#[test]
+	fn a_sorted_session_opens_the_gap_where_the_tab_will_be_listed() {
+		for (name, nth) in [("a", 0), ("m", 1), ("n", 2), ("z", 2)] {
+			for past in [false, true] {
+				let (mut app, [a, b, _]) = stacked([2, 2, 1], &[]);
+				let (held, tabs) = (tabs_in(&app, a)[1], tabs_in(&app, b));
+				// Its own order is not the sorted one; "n" ties with a row.
+				let sorted = [tabs[1], tabs[0]];
+				app.session.name_tab(sorted[0], Some("f"));
+				app.session.name_tab(sorted[1], Some("n"));
+				app.session.name_tab(held, Some(name));
+				vtabs::sort_by(&mut app, crate::settings::TabSorting::Name);
+				run(&mut app, 1000.0);
+				let rows = sorted.map(|tab| row_rect(&mut app, tab));
+				let y = if past {
+					rows[1].bottom() - 2.0
+				} else {
+					head_rect(&mut app, b).center().y
+				};
+				let at = lift_row(&mut app, held);
+				move_to(&mut app, (at.x, y));
+				run(&mut app, 500.0);
+				assert_eq!(lit(&app), Some(b));
+				for (i, (tab, was)) in sorted.into_iter().zip(rows).enumerate() {
+					let moved = row_rect(&mut app, tab).y - was.y;
+					assert_eq!(moved > 1.0, i >= nth, "{name}, past: {past}, row {i} moved {moved}");
+				}
+				let_go(&mut app, (at.x, y));
+				assert_eq!(tabs_in(&app, b), [tabs[0], tabs[1], held], "{name}, past: {past}");
+				let mut listed = sorted.to_vec();
+				listed.insert(nth, held);
+				let shown: Vec<u64> = vtabs::rows_of(&app, b)
+					.into_iter()
+					.map(|(id, _)| id)
+					.collect();
+				assert_eq!(shown, listed, "{name}, past: {past}");
+			}
+		}
+	}
+
+	/// A tab that goes by its session's name leaves the name behind: the gap
+	/// opens where the title it has without it is listed, and it stays there.
+	#[test]
+	fn a_sorted_side_tab_sharing_its_sessions_name_lands_in_the_gap() {
+		let (mut app, [_, b, c]) = stacked([1, 2, 2], &[]);
+		let (held, tabs) = (tabs_in(&app, c)[0], tabs_in(&app, b));
+		let title = |app: &Tern| {
+			let tab = app.session.tab_by_id(held).expect("open");
+			app.session.tab_title(tab)
+		};
+		app.session.spaces[2].name = String::from("!");
+		app.session.name_tab(tabs[0], Some("#"));
+		app.session.name_tab(tabs[1], Some("~"));
+		vtabs::sort_by(&mut app, crate::settings::TabSorting::Name);
+		run(&mut app, 1000.0);
+		assert_eq!(title(&app), "!");
+		let name = head_rect(&mut app, b).center().y;
+		let at = lift_row(&mut app, held);
+		move_to(&mut app, (at.x, name));
+		let previewed = app.tab_drag.press.as_ref().and_then(|p| p.target?.nth);
+		let_go(&mut app, (at.x, name));
+		let listed = |app: &Tern| {
+			let rows = vtabs::rows_of(app, b);
+			rows.iter().position(|&(id, _)| id == held)
+		};
+		assert_ne!(title(&app), "!");
+		assert_eq!(listed(&app), previewed, "as dropped");
+		move_to(&mut app, (900.0, 400.0));
+		run(&mut app, 2000.0);
+		assert_eq!(listed(&app), previewed, "once the sorting settled");
+	}
+
+	/// The gaps never move a session out from under the pointer: a slow
+	/// drag down the list and back lights each session once each way.
+	#[test]
+	fn a_slow_drag_lights_each_session_once_each_way() {
+		for folded in [&[][..], &[1], &[1, 2]] {
+			let (mut app, [a, b, c]) = stacked([2, 2, 2], folded);
+			let held = tabs_in(&app, a)[0];
+			// Far enough to reach the last session where a gap pushes it.
+			let end = group_rect(&mut app, c).bottom() + row_rect(&mut app, held).h;
+			let start = lift_row(&mut app, held);
+			let mut seen = vec![lit(&app)];
+			let steps = (end - start.y) as i32;
+			for step in (0..=steps).chain((0..=steps).rev()) {
+				move_to(&mut app, (start.x, start.y + step as f32));
+				run(&mut app, 20.0);
+				if seen.last() != Some(&lit(&app)) {
+					seen.push(lit(&app));
+				}
+			}
+			assert_eq!(seen, [None, Some(b), Some(c), Some(b), None], "folded: {folded:?}");
+			assert!(cancel(&mut app));
+		}
+	}
+
+	/// Let go at any moment while the gap opens, the tab goes to the session
+	/// that shows under the pointer, not to one laid out there.
+	#[test]
+	fn a_side_tab_let_go_as_the_gap_opens_goes_to_the_session_under_it() {
+		for ms in [0.0, 10.0, 60.0, 150.0, 400.0] {
+			let (mut app, [_, b, c]) = stacked([1, 1, 2], &[0, 1]);
+			let held = tabs_in(&app, c)[0];
+			let name = head_rect(&mut app, b);
+			let at = lift_row(&mut app, held);
+			move_to(&mut app, (at.x, name.y + 4.0));
+			assert_eq!(lit(&app), Some(b));
+			run(&mut app, ms);
+			// Into the gap under the name, where the tab's own session was.
+			let gap = name.bottom() + 12.0;
+			move_to(&mut app, (at.x, gap));
+			run(&mut app, ms);
+			// Its name made way, or is still there to be dropped on.
+			let to = if head_rect(&mut app, c).y > gap { b } else { c };
+			assert!(ms < 400.0 || to == b, "the gap is open");
+			let_go(&mut app, (at.x, gap));
+			assert!(tabs_in(&app, to).contains(&held), "after {ms} ms");
+
+			// Past one gap onto the next session, still where that gap
+			// pushed it.
+			let (mut app, [a, b, c]) = stacked([2, 1, 1], &[1, 2]);
+			let held = tabs_in(&app, a)[1];
+			let name = head_rect(&mut app, b).center();
+			lift_row(&mut app, held);
+			move_to(&mut app, (name.x, name.y));
+			run(&mut app, 500.0);
+			let pushed = head_rect(&mut app, c).center();
+			move_to(&mut app, (pushed.x, pushed.y));
+			run(&mut app, ms);
+			let_go(&mut app, (pushed.x, pushed.y));
+			assert_eq!(tabs_in(&app, c).last(), Some(&held), "after {ms} ms");
+		}
+	}
+
+	/// On an open session's name the tab, held by its top, goes first: let
+	/// go before the name is back from where the last gap pushed it, or once
+	/// it is and the pointer is over the gap under it. Moved on past that
+	/// gap at once, it goes second, whenever it is let go.
+	#[test]
+	fn a_side_tab_let_go_on_a_pushed_open_name_goes_first() {
+		let cases = [
+			(0.0, 0.0, 0),
+			(100.0, 0.0, 0),
+			(500.0, 0.0, 0),
+			(500.0, 1.0, 0),
+			(0.0, 15.0, 1),
+			(100.0, 15.0, 1),
+			(500.0, 15.0, 1),
+		];
+		for (ms, slip, nth) in cases {
+			let (mut app, [a, b, c]) = stacked([2, 1, 2], &[1]);
+			let (held, tabs) = (tabs_in(&app, a)[1], tabs_in(&app, c));
+			let row = row_rect(&mut app, held);
+			let (x, y) = (row.center().x, row.y + 5.0);
+			let (pointer, mods, button) =
+				(Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+			send(&mut app, InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+			let over = head_rect(&mut app, b).center().y;
+			move_to(&mut app, (x, over));
+			run(&mut app, 500.0);
+			assert_eq!(lit(&app), Some(b));
+			let name = head_rect(&mut app, c).bottom() - 4.0;
+			move_to(&mut app, (x, name));
+			assert_eq!(lit(&app), Some(c));
+			move_to(&mut app, (x, name + slip));
+			let previewed = app.tab_drag.press.as_ref().and_then(|p| p.target?.nth);
+			assert_eq!(previewed, Some(nth), "{slip} px on");
+			run(&mut app, ms);
+			let_go(&mut app, (x, name + slip));
+			let mut order = tabs;
+			order.insert(nth, held);
+			assert_eq!(tabs_in(&app, c), order, "after {ms} ms, {slip} px on");
+		}
+	}
+
+	/// The card stays at the pointer, and so does the place it drops into,
+	/// when an agent's activity line comes in above the tab's own place.
+	#[test]
+	#[cfg(native)]
+	fn a_row_growing_mid_drag_leaves_the_card_at_the_pointer() {
+		let (mut app, [a, b, c]) = stacked([2, 1, 1], &[]);
+		app.session.settings.tab_activity = true;
+		app.render();
+		let (tabs, held) = (tabs_in(&app, a), tabs_in(&app, c)[0]);
+		let agent = tabs_in(&app, b)[0];
+		let pane = app.session.tab_by_id(agent).expect("open").focus;
+		// Just short of passing the first tab's center.
+		let to = row_rect(&mut app, tabs[0]).center().y + row_rect(&mut app, held).h / 2.0 - 3.0;
+		let at = lift_row(&mut app, held);
+		move_to(&mut app, (at.x, to));
+		run(&mut app, 500.0);
+		let (card, tall) = (row_rect(&mut app, held), row_rect(&mut app, agent).h);
+		// "Running the checkout tests"
+		let working = b"\x1b]7501;state=working:app=omp:msg=UnVubmluZyB0aGUgY2hlY2tvdXQgdGVzdHM=\x07";
+		vtabs::tests::print_to(&mut app, pane, working);
+		run(&mut app, 500.0);
+		assert!(row_rect(&mut app, agent).h > tall + 10.0, "the agent's row grew");
+		assert!((row_rect(&mut app, held).y - card.y).abs() < 1.0, "the card left the pointer");
+		let_go(&mut app, (at.x, to));
+		assert_eq!(tabs_in(&app, a), [held, tabs[0], tabs[1]]);
+	}
+
+	/// In a list that fills the sidebar, a folded last session a gap pushed
+	/// out of sight scrolls into reach at the list's edge, and everything is
+	/// back in place once the drag is canceled.
+	#[test]
+	fn a_folded_last_session_stays_in_reach_when_a_gap_pushes_it_out() {
+		let (mut app, [a, b, c]) = stacked([2, 1, 1], &[1, 2]);
+		let list = vtabs::list(&app);
+		let spare = app.ui.rect(list).raw().bottom() - group_rect(&mut app, c).bottom();
+		app.ui.set_viewport(1280.0, 800.0 - spare, 1.0);
+		run(&mut app, 1000.0);
+		assert_eq!(app.ui.max_scroll(list).y, 0.0, "the list just fits");
+		let before = [a, b, c].map(|space| head_rect(&mut app, space));
+		let held = tabs_in(&app, a)[1];
+
+		let name = head_rect(&mut app, b).center();
+		for drop in [false, true] {
+			lift_row(&mut app, held);
+			move_to(&mut app, (name.x, name.y));
+			run(&mut app, 500.0);
+			let bottom = app.ui.rect(list).raw().bottom();
+			assert!(head_rect(&mut app, c).bottom() > bottom, "the gap pushed it out");
+			move_to(&mut app, (name.x, bottom - 1.0));
+			run(&mut app, 1000.0);
+			assert_eq!(lit(&app), Some(c));
+			assert!(head_rect(&mut app, c).bottom() <= bottom);
+			if drop {
+				let_go(&mut app, (name.x, bottom - 1.0));
+				assert_eq!(tabs_in(&app, c).last(), Some(&held));
+			} else {
+				assert!(cancel(&mut app));
+				let_go(&mut app, (name.x, bottom - 1.0));
+				run(&mut app, 1000.0);
+				assert_eq!([a, b, c].map(|space| head_rect(&mut app, space)), before);
+			}
+		}
+	}
+
+	/// Esc closes the gap with a glide: nothing jumps.
+	#[test]
+	fn a_canceled_side_tab_drag_slides_the_sessions_back() {
+		let (mut app, [a, b, c]) = stacked([1, 1, 1], &[1]);
+		let held = tabs_in(&app, a)[0];
+		let name = head_rect(&mut app, b).center();
+		let place = head_rect(&mut app, c);
+		lift_row(&mut app, held);
+		move_to(&mut app, (name.x, name.y));
+		run(&mut app, 500.0);
+		let pushed = head_rect(&mut app, c);
+		assert!(cancel(&mut app));
+		run(&mut app, 0.1);
+		assert!((head_rect(&mut app, c).y - pushed.y).abs() < 1.0);
+		run(&mut app, 1000.0);
+		assert_eq!(head_rect(&mut app, c), place);
+	}
+
+	/// Esc just as the gap moved on leaves the rows sliding back into it
+	/// where they show, too.
+	#[test]
+	fn a_side_tab_drag_canceled_as_its_gap_moves_jumps_no_row() {
+		let (mut app, [_, b, c]) = stacked([1, 2, 1], &[]);
+		let (held, tabs) = (tabs_in(&app, c)[0], tabs_in(&app, b));
+		let (name, last) = (head_rect(&mut app, b).center().y, row_rect(&mut app, tabs[1]));
+		let at = lift_row(&mut app, held);
+		move_to(&mut app, (at.x, name));
+		run(&mut app, 500.0);
+		let pushed = row_rect(&mut app, tabs[0]).y;
+		move_to(&mut app, (at.x, last.bottom() + last.h));
+		let previewed = app.tab_drag.press.as_ref().and_then(|p| p.target?.nth);
+		assert_eq!(previewed, Some(2));
+		assert!(cancel(&mut app));
+		run(&mut app, 0.1);
+		assert!((row_rect(&mut app, tabs[0]).y - pushed).abs() < 1.0, "the row jumped");
 	}
 
 	/// A head sliding to its new place takes the tab where it shows, not

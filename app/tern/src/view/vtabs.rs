@@ -49,12 +49,12 @@
 //! A press on another session's row switches to it, unless
 //! [`crate::settings::CrossSessionClick::Stay`] holds it: then the row
 //! flashes and the current session stays; a double click still switches.
-//! Dragging a row moves its tab within its session's group or onto another
-//! session's on the same host, and dragging a
-//! group's head moves the whole session among its host's: the switcher
-//! order, which restarts keep ([`super::tabdrag`]). ⌥↑↓ on a focused head
-//! moves its session too. Grouped by session, a pane dropped on the list's
-//! empty space gets a new tab in the session it was dropped on ([`landing`]).
+//! Dragging a row moves its tab within its session's group or to a place in
+//! another session's on the same host, and dragging a group's head moves
+//! the whole session among its host's: the switcher order, which restarts
+//! keep ([`super::tabdrag`]). ⌥↑↓ on a focused head moves its session too.
+//! Grouped by session, a pane dropped on the list's empty space gets a new
+//! tab in the session it was dropped on ([`landing`]).
 //!
 //! Switching animates FLIP-style: every tab measures where it was, the
 //! chrome switches, and each tab travels from its old place into its new
@@ -285,6 +285,15 @@ enum SortKey {
 }
 
 impl SortKey {
+	/// Tab `tab`'s, titled `title`.
+	fn of(s: &Session, tab: &Tab, title: &str) -> Self {
+		match s.settings.tab_sorting {
+			TabSorting::Manual => Self::Own,
+			TabSorting::Status => Self::Status(s.tab_status(tab)),
+			TabSorting::Name => Self::Title(program::past_glyph(title).to_owned()),
+		}
+	}
+
 	fn cmp(&self, other: &Self) -> Ordering {
 		match (self, other) {
 			(Self::Status(a), Self::Status(b)) => a.cmp(b),
@@ -525,6 +534,29 @@ pub fn ordered(app: &Tern) -> bool {
 		|| settings.tab_grouping == TabGrouping::Session && settings.tab_sorting == TabSorting::Manual
 }
 
+/// How many of `rows`, the tabs session `space`'s sorted group shows, tab
+/// `tab` goes after once it moves there ([`relist`]): as the session's last,
+/// it follows its equals.
+pub fn sorted_after(app: &Tern, tab: u64, space: u64, rows: impl Iterator<Item = u64>) -> usize {
+	let s = &app.session;
+	let Some(tab) = s.tab_by_id(tab) else {
+		return 0;
+	};
+	// Titled as it will be there: a name it shares with its session stays.
+	let tab = Tab { space, ..tab.clone() };
+	let held = SortKey::of(s, &tab, &Face::of(s, &app.plugins, &tab).title);
+	let sort = |row| app.vtabs.shown.get(&row).map(|listed| &listed.sort.shown);
+	rows
+		.take_while(|&row| sort(row).is_some_and(|row| row.cmp(&held).is_le()))
+		.count()
+}
+
+/// Lists tab `tab`, just moved to another session, by what it is now rather
+/// than once that held.
+pub fn relist(app: &mut Tern, tab: u64) {
+	app.vtabs.shown.remove(&tab);
+}
+
 /// Groups the side tabs by `by`.
 pub fn group_by(app: &mut Tern, by: TabGrouping) {
 	if app.session.settings.tab_grouping == by {
@@ -675,7 +707,8 @@ pub fn groups_of(app: &Tern, host: HostId) -> Vec<(u64, NodeId)> {
 
 /// The session whose group shows at `at` (window px), and the group's head.
 /// Heads and rows still moving to a new place count where they show, but
-/// for a held tab's.
+/// for a held tab's; the room over a head that gave way to one is no
+/// group's.
 pub fn group_at(app: &Tern, at: Vec2) -> Option<(u64, NodeId)> {
 	let (ui, list) = (&app.ui, list(app));
 	if !ui.rect_now(list).raw().contains(at) {
@@ -688,7 +721,9 @@ pub fn group_at(app: &Tern, at: Vec2) -> Option<(u64, NodeId)> {
 				|| !h.collapsed(ui)
 					&& group_rows(ui, h).any(|(_, row)| !ui.has_class(row, "lifted") && shows(row))
 		})
-		.or_else(|| sessions(ui, list).find(|(_, h)| shows(h.root)))
+		.or_else(|| {
+			sessions(ui, list).find(|(_, h)| shows(h.root) && at.y >= ui.rect_now(h.head).raw().y)
+		})
 		.map(|(space, h)| (space, h.head))
 }
 
@@ -756,11 +791,7 @@ fn arrange(app: &mut Tern, faces: &HashMap<u64, Face>) {
 	};
 	for tab in &s.tabs {
 		let (key, unread) = (s.group_key(tab), s.group_unread(tab));
-		let sort = match by.1 {
-			TabSorting::Manual => SortKey::Own,
-			TabSorting::Status => SortKey::Status(s.tab_status(tab)),
-			TabSorting::Name => SortKey::Title(program::past_glyph(&faces[&tab.id].title).to_owned()),
-		};
+		let sort = SortKey::of(s, tab, &faces[&tab.id].title);
 		let listed = match before.remove(&tab.id) {
 			Some(mut was) => {
 				if unread {
@@ -1037,18 +1068,52 @@ fn sync(app: &mut Tern) {
 	}
 }
 
+/// Slides the heads and rows a canceled drag moved out of its way back into
+/// their places from where they showed ([`tabdrag::shift`]), all but `held`
+/// and what lies in it.
+pub fn carry_back(app: &mut Tern, held: NodeId) {
+	let zoom = app.ui.current_zoom(list(app));
+	for (_, node) in parts(app) {
+		let at = tabdrag::shift(app, node);
+		if at == Vec2::ZERO || app.ui.inclusive_ancestors(node).any(|n| n == held) {
+			continue;
+		}
+		let place = app.ui.rect(node).raw();
+		let place = Rect::from_origin_size(place.origin() / zoom, place.size() / zoom);
+		flip(&mut app.ui, node, place + at, place, 1.0, timing(SETTLE_MS, OUT, Fill::Backwards));
+	}
+}
+
+/// What slides to a new place when the list changes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Part {
+	/// A tab's row.
 	Row(u64),
+	/// A group's head.
 	Head(GroupKey),
+	/// A host's head, whose element lasts as long as it is listed.
+	Host(NodeId),
+}
+
+/// The list's heads and rows.
+pub fn nodes(app: &Tern) -> impl Iterator<Item = NodeId> {
+	parts(app).into_iter().map(|(_, node)| node)
 }
 
 fn parts(app: &Tern) -> Vec<(Part, NodeId)> {
-	mounted(&app.ui, list(app))
+	let list = list(app);
+	let hosts = app
+		.ui
+		.children(list)
+		.iter()
+		.filter(|&&node| app.ui.has_class(node, "tn-vt-host"))
+		.map(|&node| (Part::Host(node), node));
+	mounted(&app.ui, list)
 		.flat_map(|(key, group)| {
 			std::iter::once((Part::Head(key.clone()), group.head))
 				.chain(group_rows(&app.ui, group).map(|(id, node)| (Part::Row(id), node)))
 		})
+		.chain(hosts)
 		.collect()
 }
 

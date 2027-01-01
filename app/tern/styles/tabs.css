@@ -215,15 +215,22 @@
 	}
 	/* dragging a session by its name (tabdrag.rs): the held group, its tabs
    with it, follows the pointer as a card (and lands as one), the groups it
-   passes slide out of its way without lighting up */
-	#sidebar .tn-vt.dragging .nav-group {
+   passes slide out of its way without lighting up. So does what follows the
+   gap a held tab opens in another session, up to a head on its own */
+	#sidebar .tn-vt.dragging :is(.nav-group, .tn-vt-host) {
 		transition: transform 0.32s var(--out);
 		&::part(head) {
 			pointer-events: none;
+			transition: transform 0.32s var(--out);
 		}
 		&.lifted {
 			transition: none;
 		}
+	}
+	/* in an empty session the tab takes the place of the note that there is
+   none (tabdrag.rs make_room) */
+	#sidebar .tn-vt.dragging .nav-group.takes .tn-vt-none {
+		opacity: 0;
 	}
 	#sidebar .tn-vt:is(.dragging, .landing) .nav-group.lifted {
 		position: relative;

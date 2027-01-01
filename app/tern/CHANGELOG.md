@@ -67,6 +67,7 @@ versions (`src/changelog.rs`).
 - Hold or right-click **+** to open omp in a new tab, or drag its icon onto a pane to split it
 - Right-click a session heading, a tab or empty space in the sidebar to start a new session
 - Drag a parked pane, or a block by its grip, onto empty space in the tab bar, or in side tabs grouped by session, to give it a new tab in that session
+- A side tab dragged onto another session opens a gap where it will go and drops there; a folded session takes it last
 
 #### Git
 
