@@ -343,6 +343,7 @@ versions (`src/changelog.rs`).
 - Disabling or reloading a plugin with stylesheets could leave scrolling and toggling slow until Tern restarted
 - On long lists, plugin styles could stay out of date after a class or attribute changed, and many rows changing at once could freeze the window when stylesheets had many rules for what is inside a row
 - SDK programs on Windows no longer crash reading non-ASCII input into small buffers, and Tern and Rust SDK apps no longer stall sending large messages with very long unbroken words
+- In Go SDK programs, composed text could be lost, Caps Lock could act like Shift, and Shift with a keypad digit could type punctuation
 - Stylesheets with heavily nested or repeated selectors, nested `light-dark()` colors or self-resizing `@container` rules, and content beside a floating element, could freeze or crash Tern
 
 #### Remote

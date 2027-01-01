@@ -313,6 +313,12 @@ func released(fields []string) bool {
 	return len(sub) > 1 && sub[1] == "3"
 }
 
+// kittyText decodes a printable code point in the shifted key or text field.
+func kittyText(value string) (rune, bool) {
+	n, err := strconv.Atoi(value)
+	return rune(n), err == nil && n >= 0 && n <= utf8.MaxRune && utf8.ValidRune(rune(n)) && !unicode.IsControl(rune(n))
+}
+
 // kitty decodes a CSI <code>[;mods] u key.
 func kitty(fields []string, m int) (Key, bool) {
 	codes := strings.Split(fields[0], ":")
@@ -323,9 +329,8 @@ func kitty(fields []string, m int) (Key, bool) {
 	var text strings.Builder
 	if len(fields) > 2 {
 		for _, value := range strings.Split(fields[2], ":") {
-			n, err := strconv.Atoi(value)
-			if err == nil && n >= 0 && n <= utf8.MaxRune && utf8.ValidRune(rune(n)) {
-				text.WriteRune(rune(n))
+			if r, ok := kittyText(value); ok {
+				text.WriteRune(r)
 			}
 		}
 	}
@@ -333,37 +338,41 @@ func kitty(fields []string, m int) (Key, bool) {
 		return mods(Key{Name: name, Text: text.String()}, m), true
 	}
 	r := rune(code)
+	keypad := false
 	switch {
+	case code == 0:
+		// Text committed by an IME has no physical key to name it after.
+		if text.Len() == 0 {
+			return Key{}, false
+		}
+		r, _ = utf8.DecodeRuneInString(text.String())
 	case code >= 57376 && code <= 57398:
-		return mods(Key{Name: "f" + strconv.Itoa(13+code-57376)}, m), true
+		return mods(Key{Name: "f" + strconv.Itoa(13+code-57376), Text: text.String()}, m), true
 	case code >= 57399 && code <= 57408:
-		r = rune('0' + code - 57399)
+		r, keypad = rune('0'+code-57399), true
 	case kittyKeypad[code] != 0:
-		r = kittyKeypad[code]
-	case code >= 57344 && code <= 57454:
+		r, keypad = kittyKeypad[code], true
+	case code >= 57344 && code <= 57454, unicode.IsControl(r):
 		return Key{}, false
 	}
 	bits := max(m-1, 0)
 	if text.Len() == 0 && bits&62 == 0 {
 		typed := r
-		if bits&1 != 0 {
+		if bits&1 != 0 && !keypad {
 			typed = usShift(r)
 			if len(codes) > 1 {
-				n, err := strconv.Atoi(codes[1])
-				if err == nil && n >= 0 && n <= utf8.MaxRune && utf8.ValidRune(rune(n)) {
-					typed = rune(n)
+				if shifted, ok := kittyText(codes[1]); ok {
+					typed = shifted
 				}
 			}
 		}
 		text.WriteRune(typed)
 	}
-	k := char(r)
-	k.Text = text.String()
-	if utf8.RuneCountInString(k.Text) == 1 {
-		typed, _ := utf8.DecodeRuneInString(k.Text)
-		k = char(typed)
+	if first, size := utf8.DecodeRuneInString(text.String()); size != 0 && size == text.Len() {
+		r = first
 	}
-	return mods(k, m), true
+	// Unlike a plain byte, kitty reports Shift independently of text casing.
+	return mods(Key{Name: char(r).Name, Text: text.String()}, m), true
 }
 
 // usShift is the plugin decoder's fallback when kitty omits a shifted code.
