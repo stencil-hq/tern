@@ -231,7 +231,7 @@ pub use self::{
 	commands::CommandPart,
 	copy::{CopyOutcome, PagedCopy},
 	inline::Control,
-	keys::{Keyboard, OptionAsAlt, send_key, typed_char},
+	keys::{BaseKey, Keyboard, OptionAsAlt, send_key, typed_char},
 	prompt::{PromptGlyphs, PromptSample},
 	rail::Scrub,
 	surfaces::Cover,
@@ -695,9 +695,9 @@ pub enum Sending<'a> {
 	/// Text an input method committed going as a paste
 	/// ([`TermPolicy::custom_paste`] / [`TermAction::Paste`]).
 	Paste(&'a str),
-	/// A key with its modifiers and US layout key, so another terminal can
+	/// A key with its modifiers and Latin readings, so another terminal can
 	/// encode it in its own keyboard mode ([`Grid::type_key`]).
-	Key(TermKey, Mods, Option<char>),
+	Key(TermKey, Mods, BaseKey),
 }
 
 /// A context-menu request on a grid ([`TermAction::Menu`]).

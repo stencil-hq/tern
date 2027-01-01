@@ -716,6 +716,33 @@ pub(crate) fn accelerators(entries: &[Entry]) -> Vec<Accelerator> {
 	found
 }
 
+/// Whether key-down `event` is one of the app's own menu keys `own`
+/// ([`accelerators`]) under the Apple keymap; any other key is the system's
+/// to match.
+///
+/// A ⌘ chord the layout moves is the layout's, as AppKit reads its items'.
+/// That names the key without ⇧, so ⇧ held is the chord's own, as keymaps
+/// read it (`shift+cmd+,`), not how a symbol was typed
+/// ([`Accelerator::matches`]).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn owns_key(own: &[Accelerator], event: &crate::Event) -> bool {
+	let crate::Event::Key { key, code, unshifted, chord, mods, .. } = event else {
+		return false;
+	};
+	match *chord {
+		Some(c) if mods.primary && Some(c) != *unshifted => {
+			let held = Modifiers { alt_right: false, ..*mods };
+			own.iter()
+				.any(|keys| keys.key == Key::Char(c) && keys.modifiers(Keymap::Apple) == held)
+		},
+		_ => {
+			let key = crate::input::latin_key(*key, *code);
+			own.iter()
+				.any(|keys| keys.matches(key, *mods, Keymap::Apple))
+		},
+	}
+}
+
 /// `text` for `target`: Windows keeps `&` access-key marks, other hosts show
 /// the text without them (`&&` is a literal `&`).
 fn label(text: &str, target: Target) -> String {
@@ -937,6 +964,35 @@ mod tests {
 		assert!(!owns(Key::Up, all));
 		assert!(!owns(Key::Char('m'), all));
 		assert!(!owns(Key::Char('f'), Modifiers { secondary: true, ..Modifiers::default() }));
+	}
+
+	/// ⇧ held with a ⌘ chord the layout moves is the chord's own, as keymaps
+	/// read it (`shift+cmd+,`), not how its symbol was typed: the app's ⌘,
+	/// does not keep ⇧⌘, from the system's shortcuts.
+	#[test]
+	fn shift_on_a_command_chord_the_layout_moves_is_the_chords_own() {
+		let menu = Menu::new()
+			.item(Action::new("settings", "Settings").keys("CmdOrCtrl+,"))
+			.item(Action::new("close", "Close").keys("CmdOrCtrl+W"))
+			.item(Action::new("zoom", "Zoom In").keys("CmdOrCtrl+Plus"));
+		let own = accelerators(&resolve(&menu, Target::Mac, "App"));
+		let cmd = Modifiers { primary: true, ..Modifiers::default() };
+		let shift_cmd = Modifiers { shift: true, ..cmd };
+		let press = |key, code, alone, chord, mods| crate::Event::Key {
+			key: Key::Char(key),
+			code,
+			unshifted: Some(alone),
+			chord: Some(chord),
+			chars: String::new(),
+			mods,
+			repeat: false,
+			down: true,
+		};
+		// Dvorak – QWERTY ⌘: ⌘ on the key typing `w` is ⌘, .
+		assert!(owns_key(&own, &press('w', crate::Code::Comma, 'w', ',', cmd)));
+		assert!(!owns_key(&own, &press('W', crate::Code::Comma, 'w', ',', shift_cmd)));
+		// A symbol typed with ⇧ still matches without it: ⇧= is ⌘+ on US.
+		assert!(owns_key(&own, &press('+', crate::Code::Equal, '=', '=', shift_cmd)));
 	}
 
 	/// A terminal's ⌃A (tmux's prefix), ⌃E, ⌃K, ⌃U, ⌃W, … must reach the

@@ -217,7 +217,7 @@ pub fn scroll_by(
 		TermKey::Up
 	};
 	for _ in 0..count {
-		send_key(term, code, Mods::EMPTY, None);
+		send_key(term, code, Mods::EMPTY, BaseKey::default());
 	}
 	grid.draw(ui, term);
 }

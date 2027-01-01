@@ -332,13 +332,43 @@ const fn term_key(key: Key, shift: bool) -> Option<TermKey> {
 	})
 }
 
+/// The Latin characters chords read a key as where the layout types
+/// another, so Ctrl+С sends `^C`. A key carries both to every terminal it
+/// goes to, held or forwarded, and each picks by the keyboard mode of its
+/// own program when it encodes the key ([`BaseKey::under`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BaseKey {
+	/// The layout's own reading of the chord ([`KeyPress::latin_char`]),
+	/// whose control code the legacy encoding sends.
+	pub layout: Option<char>,
+	/// The US key at its position ([`KeyPress::us_char`]): the kitty
+	/// keyboard protocol's base layout key.
+	pub us:     Option<char>,
+}
+
+impl BaseKey {
+	/// The readings of `pressed`.
+	pub fn of(pressed: &KeyPress) -> Self {
+		Self { layout: pressed.latin_char(), us: pressed.us_char() }
+	}
+
+	/// The base key the encoder gets for a program that set the keyboard
+	/// `flags`: the protocol's once it is told the alternate keys
+	/// ([`REPORT_ALTERNATES`]), else the layout's.
+	pub const fn under(self, flags: u8) -> Option<char> {
+		if flags & REPORT_ALTERNATES == 0 {
+			self.layout
+		} else {
+			self.us
+		}
+	}
+}
+
 /// Presses and encodes `key` with `mods` (the shifted character of a letter
-/// included, so legacy encoding sends `ESC B` for ⌥⇧B). `base` is the Latin
-/// character chords read the key as where the layout types another, so
-/// Ctrl+С sends `^C`: the layout's own reading ([`KeyPress::latin_char`]),
-/// or for a program told the alternate keys the kitty keyboard protocol's
-/// base layout key, the US key at its position ([`KeyPress::us_char`]).
-pub fn send_key(term: &mut Terminal, key: TermKey, mods: Mods, base: Option<char>) {
+/// included, so legacy encoding sends `ESC B` for ⌥⇧B) for `term`'s
+/// program, with the reading of `base` its keyboard mode takes.
+pub fn send_key(term: &mut Terminal, key: TermKey, mods: Mods, base: BaseKey) {
+	let base = base.under(term.screen().key_flags());
 	let _ = term.key(&key_event(key, mods, base));
 }
 
@@ -871,7 +901,7 @@ mod tests {
 			else {
 				panic!("{press:?} sends nothing");
 			};
-			send_key(&mut term, key, mods, press.latin_char());
+			send_key(&mut term, key, mods, BaseKey::of(press));
 			bytes.read().expect("sink").clone()
 		};
 		assert_eq!(sent(&russian('с', KEY_C, CTRL)), b"\x03");

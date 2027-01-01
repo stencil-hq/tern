@@ -275,20 +275,21 @@ impl KeyPress {
 	}
 
 	/// The character the layout itself reads this chord's key as
-	/// ([`Physical::chord`]), where that is not what the key types. ⌘'s
-	/// layer is the layout's key equivalents on every key. ⌃'s own and a
-	/// bare ⌥'s only replace the US guess: Latin layouts' ⌃ tables
-	/// disagree with their own letters (Czech ⌃Z sends `^Y`).
-	fn chord_char(&self) -> Option<char> {
+	/// ([`Physical::chord`]). ⌘'s layer is the layout's key equivalents on
+	/// every key. ⌃'s own and a bare ⌥'s only replace the US guess: Latin
+	/// layouts' ⌃ tables disagree with their own letters (Czech ⌃Z sends
+	/// `^Y`).
+	fn layout_char(&self) -> Option<char> {
 		let chord = self.physical.chord?;
-		if !(self.mods.primary || self.non_latin()) {
-			return None;
-		}
-		let typed = match fold(self.key) {
-			Key::Char(c) => Some(c),
-			_ => None,
-		};
-		(Some(chord) != typed && Some(chord) != self.physical.unshifted).then_some(chord)
+		(self.mods.primary || self.non_latin()).then_some(chord)
+	}
+
+	/// The layout's reading of the chord ([`KeyPress::layout_char`]) where
+	/// that is not what the key types alone.
+	fn chord_char(&self) -> Option<char> {
+		self
+			.layout_char()
+			.filter(|&chord| Some(chord) != self.physical.unshifted)
 	}
 
 	/// The Latin character chords read the key as where it types another:
@@ -296,9 +297,14 @@ impl KeyPress {
 	/// key typing `ц` is `w` on Russian, `,` on a Russian layout keeping
 	/// Dvorak's shortcuts), else the US character of a key typing a
 	/// non-Latin letter ([`KeyPress::us_char`]). `None` for a key chords
-	/// read as what it types.
+	/// read as what it types alone. The layout's word is final: where it
+	/// reads the chord, whatever ⇧ types on the key too, the US character
+	/// is no reading beside it.
 	pub fn latin_char(&self) -> Option<char> {
-		self.chord_char().or_else(|| self.us_char())
+		match self.layout_char() {
+			Some(_) => self.chord_char(),
+			None => self.us_char(),
+		}
 	}
 
 	/// Whether the layout moves a key typing an ASCII character alone for
@@ -747,6 +753,22 @@ mod tests {
 		assert_eq!(chords('z', alt, Code::Slash, '/'), ["alt+slash", "alt+z"]);
 		// A layer agreeing with the key changes nothing.
 		assert_eq!(chords(',', cmd, Code::Comma, ','), ["cmd+comma", "cmd+,"]);
+	}
+
+	/// The key at US W typing `ц` alone and `,` with ⇧ and with ⌘: ⇧⌘ on it
+	/// types what the layout reads the chord as, which is still its reading.
+	#[test]
+	fn a_chord_the_shifted_key_also_types_is_the_layouts_not_the_us_guess() {
+		let press = KeyPress {
+			key:      Key::Char(','),
+			mods:     mods(false, false, true, true),
+			physical: Physical { code: Code::KeyW, unshifted: Some('ц'), chord: Some(',') },
+		};
+		let read: Vec<_> = Shortcut::pressed(&press).map(|s| s.to_string()).collect();
+		assert_eq!(read, ["shift+cmd+key_w", "shift+cmd+,", "shift+cmd+ц"]);
+		assert_eq!(press.latin_key(), Key::Char(','));
+		let recorded = Shortcut::recorded(&press).map(|s| s.to_string());
+		assert_eq!(recorded.as_deref(), Some("shift+cmd+,"));
 	}
 
 	#[test]

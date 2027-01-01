@@ -3350,6 +3350,41 @@ fn the_layouts_chord_picks_the_control_code_not_the_base_layout_key() {
 	}
 }
 
+/// A key held for its program is encoded as the program reads keys when it
+/// goes, with the base key of that keyboard mode.
+#[test]
+fn a_held_chord_goes_with_the_base_key_of_the_keyboard_mode_set_by_then() {
+	use stencil_ui::{Code, InputEvent, Physical};
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	let body = doc.body();
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let screen = stencil_term::Screen::new(80, 24);
+	let inbox = stencil_term::Inbox::new();
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Recorder(sent.clone()), &inbox)));
+	let handle = GridHandle::mount(&mut doc, body, term.clone());
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.set_options(doc, Options { keyboard: Keyboard::Linux, ..Options::default() });
+	});
+	let root = handle.root();
+	doc.provide(root, TermPolicy { holds: Some(Rc::new(|_, _, _| true)), ..TermPolicy::default() });
+	let input = handle.get(&doc).unwrap().input();
+	doc.focus(input);
+	// Ctrl on the key typing `с` (US C), which the layout's Ctrl layer
+	// reads as J.
+	doc.handle_input(InputEvent::KeyDown {
+		key:      Key::Char('с'),
+		mods:     Modifiers { primary: true, ..Modifiers::default() },
+		repeat:   false,
+		physical: Physical { code: Code::KeyC, unshifted: Some('с'), chord: Some('j') },
+	});
+	assert_eq!(taken(&sent), "", "held");
+	term.borrow_mut().screen_mut().feed(b"\x1b[>5u");
+	release_held(&mut doc, root);
+	assert_eq!(taken(&sent), "\x1b[1089::99;5u");
+}
+
 /// Hosts name a letter in lowercase with Shift held too. A program that asked
 /// for every key but not its text still hears it as one key held.
 #[test]

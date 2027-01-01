@@ -1069,8 +1069,8 @@ enum PaneInput {
 	Paste(Pending),
 	/// Committed text to write as typed.
 	Text(String),
-	/// A terminal key with its modifiers and US layout key.
-	Key(TermKey, Mods, Option<char>),
+	/// A terminal key with its modifiers and Latin readings.
+	Key(TermKey, Mods, stencil_termview::BaseKey),
 	/// The bytes from a user-configured `text:` keybind.
 	Bytes(Cow<'static, [u8]>),
 }

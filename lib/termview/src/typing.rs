@@ -17,10 +17,7 @@ use stencil_term::{KeyAction, KeyEvent};
 use stencil_ui::{Code, Key};
 
 use super::{
-	keys::{
-		REPORT_ALL, REPORT_ALTERNATES, REPORT_TEXT, all_mods, key_event, keypad_key, own_mod,
-		silent_key,
-	},
+	keys::{REPORT_ALL, REPORT_TEXT, all_mods, key_event, keypad_key, own_mod, silent_key},
 	*,
 };
 
@@ -132,7 +129,7 @@ impl Typing {
 		if own != Mods::EMPTY && !self.down.iter().any(|d| own_mod(d.key) == own) {
 			mods.remove(own);
 		}
-		let base = base_key(&down.pressed, term.screen().key_flags());
+		let base = BaseKey::of(&down.pressed).under(term.screen().key_flags());
 		let mut event = key_event(down.key, mods, base);
 		event.action = KeyAction::Release;
 		if mods.contains(Mods::SHIFT)
@@ -216,7 +213,7 @@ impl Typing {
 			term.screen_mut().select(first, end);
 			self.selection = Some(sel);
 		}
-		send_key(term, key, Mods::EMPTY, None);
+		send_key(term, key, Mods::EMPTY, BaseKey::default());
 		true
 	}
 }
@@ -351,7 +348,7 @@ impl Grid {
 		term: &mut Terminal,
 		key: TermKey,
 		mods: Mods,
-		base: Option<char>,
+		base: BaseKey,
 	) {
 		// Shift+←/→ at a prompt selects here as it does where it was typed.
 		if mods == Mods::SHIFT
@@ -426,8 +423,8 @@ pub enum Held {
 		key:  TermKey,
 		/// Its modifiers.
 		mods: Mods,
-		/// The US key at its position ([`send_key`]).
-		base: Option<char>,
+		/// Its Latin readings ([`send_key`]).
+		base: BaseKey,
 	},
 }
 
@@ -709,7 +706,7 @@ pub fn press_unfocused(doc: &mut Document, root: NodeId, pressed: &KeyPress) -> 
 /// [`TermPolicy::take_text`]: for a host standing it in for what was typed. No
 /// physical key is down, so the program hears of no release.
 pub fn press_key(doc: &mut Document, root: NodeId, key: TermKey) {
-	let held = Held::Key { key, mods: Mods::EMPTY, base: None };
+	let held = Held::Key { key, mods: Mods::EMPTY, base: BaseKey::default() };
 	if hold(doc, root, held.sending()) {
 		show_held(doc, root);
 		return;
@@ -821,13 +818,7 @@ fn perform(
 	press: Press,
 ) -> bool {
 	if let Press::Send(key, mods) = press {
-		let mut flags = 0;
-		lend(doc, root, |_, _, term| {
-			if let Some(term) = term.as_deref() {
-				flags = term.screen().key_flags();
-			}
-		});
-		let sending = Sending::Key(key, mods, base_key(pressed, flags));
+		let sending = Sending::Key(key, mods, BaseKey::of(pressed));
 		if hold(doc, root, sending) {
 			show_held(doc, root);
 			return true;
@@ -866,7 +857,7 @@ fn perform(
 							.key(stroke(key, mods), term.screen(), ui.now);
 						// A plain Return follows the live end even from the composer.
 						let sending = key == TermKey::Enter && mods == Mods::EMPTY;
-						let base = base_key(pressed, term.screen().key_flags());
+						let base = BaseKey::of(pressed).under(term.screen().key_flags());
 						let mut event = key_event(key, mods, base);
 						if term.screen().key_flags() != 0
 							&& mods.contains(Mods::SHIFT)
@@ -904,19 +895,6 @@ fn perform(
 		doc.emit(root, TermAction::Typed);
 	}
 	handled
-}
-
-/// The base key the encoder gets for `pressed` in a program that set the
-/// keyboard `flags`: what the layout itself reads the chord as
-/// ([`KeyPress::latin_char`]), whose control code the legacy encoding sends;
-/// for a program told the alternate keys ([`REPORT_ALTERNATES`]) the
-/// protocol's base layout key, the US key at its position.
-fn base_key(pressed: &KeyPress, flags: u8) -> Option<char> {
-	if flags & REPORT_ALTERNATES == 0 {
-		pressed.latin_char()
-	} else {
-		pressed.us_char()
-	}
 }
 
 /// The input's keyup: tells the program a key it heard go down came up.
