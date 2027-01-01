@@ -417,6 +417,10 @@ versions (`src/changelog.rs`).
 - Programs' messages and finished commands in the phone's Needs You list, and Carly's Run in button, could hide or reorder characters; these now show as markers such as `<U+200B>`
 - With Command blocks on, a tap in a terminal on a tablet could press a copy or fold button that wasn't showing
 
+#### omp & agent chats
+
+- Steps opened in a hibernated chat stayed blank in the Reader chat style
+
 ## 1.0.8
 
 ### Breaking Changes

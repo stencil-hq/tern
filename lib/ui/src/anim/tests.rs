@@ -1393,6 +1393,21 @@ fn a_named_scroll_timeline_drives_an_animation_through_its_scope_without_frames(
 }
 
 #[test]
+fn a_time_delay_does_not_move_a_scroll_driven_animation_without_a_duration() {
+	let (mut doc, s, _, bar) = scroll_doc(400, ".still .bar{animation-delay:-60s !important}");
+	doc.scroll_to(s, 0.0, 50.0, crate::ScrollBehavior::Instant);
+	doc.update(16.0);
+	let body = doc.body();
+	doc.add_class(body, "still");
+	doc.update(32.0);
+	assert_close(computed_opacity(&doc, bar), 0.5);
+	doc.remove_class(body, "still");
+	doc.retime_subtree(body, Some(-60_000.0));
+	doc.update(48.0);
+	assert_close(computed_opacity(&doc, bar), 0.5);
+}
+
+#[test]
 fn a_scroll_timeline_with_nothing_to_scroll_is_inactive() {
 	let (doc, _, _, bar) = scroll_doc(50, "");
 	assert_eq!(computed_opacity(&doc, bar), Some(1.0), "no effect: the base opacity");

@@ -17,12 +17,12 @@
 //!
 //! Progress maps onto the effect's whole active interval, delay included;
 //! an animation without a duration (`0s`) runs over
-//! [`super::keyframes::SCROLL_SPAN_MS`]. Outside the range the effect is
-//! before or after its active interval, so `animation-fill-mode` decides
-//! what shows (`both` holds the ends). A timeline whose source is not a
-//! rendered scroll container, or has nothing to scroll along its axis, is
-//! inactive: the effect applies nothing. `animation-play-state: paused`
-//! holds the effect where the scroll had it.
+//! [`super::keyframes::SCROLL_SPAN_MS`], its delay ignored. Outside the
+//! range the effect is before or after its active interval, so
+//! `animation-fill-mode` decides what shows (`both` holds the ends). A
+//! timeline whose source is not a rendered scroll container, or has nothing
+//! to scroll along its axis, is inactive: the effect applies nothing.
+//! `animation-play-state: paused` holds the effect where the scroll had it.
 //!
 //! Time never advances these effects ([`super::effect::Effect::running`] is
 //! false), so they ask for no frames and fire no `animationend`: a scroll

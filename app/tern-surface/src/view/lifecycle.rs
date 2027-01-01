@@ -166,11 +166,8 @@ impl View {
 	pub fn switch_chat(&mut self, ui: &mut stencil_ui::Document, surface: &Surface) {
 		let mut st = self.st.borrow_mut();
 		st.replay(ui, surface.doc().epoch());
-		// Leaving display:none restarts CSS arrivals. Retained blocks
-		// don't pass through mount_block again when Main comes back.
-		for &el in &st.transcript.blocks.order {
-			ui.add_class(el, "sf-back");
-		}
+		// Leaving display:none restarts CSS arrivals.
+		st.transcript.blocks.arrived(ui);
 	}
 
 	/// Spend only the ordinary per-frame mount budget while warming a
@@ -306,7 +303,11 @@ impl View {
 		features.edit |= hibernated;
 		st.host.features = features;
 		st.host.native_edit = env.native_editing && st.host.features.edit;
-		st.host.hibernated = hibernated;
+		if std::mem::replace(&mut st.host.hibernated, hibernated) && !hibernated {
+			// Waking lets go of the arrivals held at their end
+			// (`.sf-hibernated`), which would play from their start.
+			st.transcript.blocks.arrived(ui);
+		}
 		st.host.plain_links = env.plain_links;
 		// A device-mode change (desktop ↔ phone) redraws every phone-dependent
 		// kind: their render reads `cx.env.phone`, and only the full `force`

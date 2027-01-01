@@ -19931,6 +19931,52 @@ fn a_run_starts_in_a_read_group_and_passes_over_a_hidden_one() {
 }
 
 #[test]
+fn a_step_opened_while_its_pane_sleeps_shows_and_folds_back() {
+	for chat in [Chat::Reader, Chat::Spine, Chat::Console] {
+		let mut pane = Pane::new();
+		pane.chat = chat;
+		pane.work = true;
+		pane.main(&[ran("t0", "Build it", "done"), ran("t1", "Test it", "done"), answer("a")]);
+		pane.pass(FOLDED_MS);
+		assert!(pane.screen.hibernate_live_surfaces());
+		pane.sync();
+		for id in ["t0", "t1"] {
+			let line = work_line(&pane, if id == "t0" { "Build it" } else { "Test it" });
+			pane.click(line);
+			pane.sync();
+			pane.pass(FOLDED_MS);
+			assert!(!folds(&pane, id), "{chat:?}: {id} opens");
+			let el = pane.el(id).expect("drawn");
+			let style = &pane.app.ui.node(el).style().computed;
+			assert_eq!(style.number(Property::Opacity), Some(1.0), "{chat:?}: {id} shows");
+			pane.click(line);
+			pane.sync();
+			pane.pass(FOLDED_MS);
+			pane.sync();
+			assert!(folds(&pane, id), "{chat:?}: {id} folds back");
+		}
+		// Open as its program comes back, it does not arrive again.
+		let line = work_line(&pane, "Test it");
+		pane.click(line);
+		pane.sync();
+		pane.pass(FOLDED_MS);
+		for (verb, body) in [
+			("q", json!({"q": "hello", "v": [1], "app": "omp"})),
+			("o", json!({"id": "s1", "mode": "inline", "role": "omp.session", "adopt": true})),
+		] {
+			pane.screen.feed(&apc(verb, &body));
+		}
+		for _ in 0..3 {
+			pane.pass(16.0);
+			assert!(!pane.app.ui.has_class(pane.region(), "sf-hibernated"), "awake");
+			let el = pane.el("t1").expect("drawn");
+			let style = &pane.app.ui.node(el).style().computed;
+			assert_eq!(style.number(Property::Opacity), Some(1.0), "{chat:?}: it stays shown awake");
+		}
+	}
+}
+
+#[test]
 fn a_line_asks_for_the_body_its_call_holds_back() {
 	let mut pane = Pane::new();
 	pane.work = true;

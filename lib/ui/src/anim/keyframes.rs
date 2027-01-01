@@ -25,7 +25,8 @@ use crate::{
 
 /// The iteration duration (ms) a scroll-driven animation with no duration
 /// (`0s`) runs over: scroll progress maps onto the active interval
-/// proportionally, so any length gives the same result.
+/// proportionally, so any length gives the same result. Its
+/// `animation-delay`, a time, has no part in that span and is ignored.
 pub const SCROLL_SPAN_MS: f64 = 1000.0;
 
 /// The scroll link `animation-timeline` entry `timeline` with
@@ -94,9 +95,11 @@ macro_rules! list {
 /// ([`update`]).
 pub fn timed_with(anim: &NodeAnim, style: &ComputedStyle, delay: Option<f64>) -> bool {
 	let delays = list!(style, AnimationDelay, Times);
+	let durations = list!(style, AnimationDuration, Times);
 	anim.effects().iter().all(|e| match e.kind {
 		Kind::Css { position, .. } => {
-			e.timing.delay == delay.unwrap_or_else(|| secs_to_ms(cycle(delays, position, 0.0)))
+			(e.scroll.is_some() && cycle(durations, position, 0.0) <= 0.0)
+				|| e.timing.delay == delay.unwrap_or_else(|| secs_to_ms(cycle(delays, position, 0.0)))
 		},
 		_ => true,
 	})
@@ -164,22 +167,23 @@ pub fn update<'k>(
 		let link = scroll_link(nth(timelines, position), nth(ranges, position));
 		let duration = secs_to_ms(cycle(durations, position, 0.0));
 		let reduce = reduced && link.is_none();
+		let (duration, delay) = if link.is_some() && duration <= 0.0 {
+			(SCROLL_SPAN_MS, 0.0)
+		} else {
+			(duration, delay.unwrap_or_else(|| secs_to_ms(cycle(delays, position, 0.0))))
+		};
 		let mut timing = Timing {
-			duration:   if link.is_some() && duration <= 0.0 {
-				SCROLL_SPAN_MS
-			} else {
-				duration
-			},
-			delay:      delay.unwrap_or_else(|| secs_to_ms(cycle(delays, position, 0.0))),
-			easing:     TimingFunction::Linear,
-			fill:       match cycle(fills, position, Keyword::None) {
+			duration,
+			delay,
+			easing: TimingFunction::Linear,
+			fill: match cycle(fills, position, Keyword::None) {
 				Keyword::Forwards => Fill::Forwards,
 				Keyword::Backwards => Fill::Backwards,
 				Keyword::Both => Fill::Both,
 				_ => Fill::None,
 			},
 			iterations: f64::from(cycle(counts, position, 1.0)),
-			direction:  match cycle(directions, position, Keyword::Normal) {
+			direction: match cycle(directions, position, Keyword::Normal) {
 				Keyword::Reverse => Direction::Reverse,
 				Keyword::Alternate => Direction::Alternate,
 				Keyword::AlternateReverse => Direction::AlternateReverse,

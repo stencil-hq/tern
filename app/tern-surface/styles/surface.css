@@ -1552,17 +1552,16 @@
 		animation-play-state: paused !important;
 	}
 }
-/* The transcript holds its frame while the local editor keeps its caret. */
+/* The transcript holds its frame while the local editor keeps its caret. Starting over, the held
+   frame is the end, not the invisible first one: a step opened or a block paged in asleep shows as
+   arrived */
 @scope (.sf-hibernated) {
 	:scope,
 	:scope *:not(.sf-caret),
 	:scope ::before,
 	:scope ::after {
 		animation-play-state: paused !important;
-	}
-	:scope > :is([data-role='omp.user'], [data-role='omp.assistant'], [data-role='omp.error']),
-	.sf-main > :is([data-role='omp.user'], [data-role='omp.assistant'], [data-role='omp.error']) {
-		animation: none !important;
+		animation-delay: -60s !important;
 	}
 }
 @scope (.sf-region) {

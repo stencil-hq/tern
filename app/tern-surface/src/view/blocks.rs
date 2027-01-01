@@ -248,6 +248,15 @@ impl Blocks {
 		Some(item_of(&self.cold, unit))
 	}
 
+	/// Shows every block mounted in `main` as arrived (`.sf-back`): a
+	/// retained block does not pass through [`mount_block`] again when its
+	/// chat comes back or its program wakes.
+	pub(super) fn arrived(&self, ui: &mut stencil_ui::Document) {
+		for &el in &self.order {
+			ui.add_class(el, "sf-back");
+		}
+	}
+
 	/// How many engine items `main` holds: its units and its cold chunks.
 	pub(super) const fn items_len(&self) -> usize {
 		self.units.len() + self.cold.len()
