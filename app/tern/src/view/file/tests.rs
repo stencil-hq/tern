@@ -2357,6 +2357,235 @@ fn another_windows_save_moves_the_disk_sequence() {
 	assert_eq!(document_save_state(&app, h), SaveState::Idle);
 }
 
+/// [`until`] with only what a service woke run, as in a window: the
+/// notebooks' part too.
+#[cfg(desktop)]
+fn until_woken(app: &mut Tern, what: &str, mut done: impl FnMut(&Tern) -> bool) {
+	let deadline = Instant::now() + Duration::from_secs(10);
+	while !done(app) {
+		assert!(Instant::now() < deadline, "gave up waiting for {what}");
+		app.deliver_services();
+		thread::sleep(Duration::from_millis(5));
+	}
+}
+
+/// Holds `hub`'s thread until what this returns is dropped: what windows ask
+/// meanwhile queues ahead of anything its workers find for them.
+#[cfg(desktop)]
+fn hold(hub: &crate::files::hub::Hub) -> flume::Sender<()> {
+	use crate::files::hub::{Access, Sink};
+
+	let (release, released) = flume::bounded::<()>(0);
+	let (reached, stopped) = flume::bounded(1);
+	let conn = hub.attach(
+		Access::View,
+		Sink::Values(Arc::new(move |_| {
+			reached.send(()).ok();
+			// Ends with the test at the latest, which drops the sender.
+			released.recv().ok();
+		})),
+	);
+	// Refused from the hub's own thread.
+	hub.request(conn, wire::Request::Stage { handle: 0, hunk: String::new() });
+	stopped
+		.recv_timeout(Duration::from_secs(10))
+		.expect("gave up waiting for the hub's thread to stop");
+	release
+}
+
+/// What happens before the hub has read the file for a notebook's reload.
+#[cfg(desktop)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meanwhile {
+	/// Nothing.
+	Nothing,
+	/// Another window types into it.
+	Typed,
+	/// It is removed.
+	Removed,
+	/// A folder takes its place.
+	Unreadable,
+	/// Another program leaves binary content there.
+	Binary,
+	/// Another window saves it, and the reload still waits for a change of this
+	/// window's.
+	Saved,
+	/// Another window types into it, and reverts it once the hub answered this
+	/// window, which looks in between (`true`) or hears of both at once.
+	Reverted(bool),
+	/// The link to the hub is lost, and comes back.
+	Disconnected,
+}
+
+/// Reloads a notebook holding another window's unsaved change: it ends up
+/// showing `shown`, or the error card (`None`).
+#[cfg(desktop)]
+fn reload_notebook(meanwhile: Meanwhile, shown: Option<&str>) {
+	use crate::view::{
+		keymap::NotebookChord,
+		notebook::{self, NotebookView, Phase},
+	};
+
+	const TEXT: &str = r#"{"cells":[{"cell_type":"markdown","metadata":{},"source":["base"]}],"metadata":{},"nbformat":4,"nbformat_minor":4}"#;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	let file = file_in(dir.path(), "a.ipynb", TEXT);
+	let id = open(&mut app, Open::new(file.clone(), Where::Tab)).expect("a block");
+	let source = |app: &Tern| {
+		let view = app.stage.registered::<NotebookView>(id)?;
+		matches!(view.phase, Phase::Ready)
+			.then(|| view.model.as_ref().expect("cells").cells[0].source())
+	};
+	let settled = |app: &Tern| {
+		app.stage
+			.registered::<NotebookView>(id)
+			.is_some_and(|view| view.phase != Phase::Loading)
+	};
+	until_woken(&mut app, "the notebook", |app| source(app).is_some());
+	let h = open_document(&mut app, id, &file, false);
+
+	let mut other = client::Files::new();
+	other.in_process(LOCAL, &hub);
+	let doc = other.open(&file, false);
+	hear(&mut other, "the other window's load", |e| matches!(e, FileEvent::Loaded { .. }));
+	let at = TEXT.find("base").expect("its source");
+	other.edit(doc, &ChangeSet::insert(TEXT.len(), at, "later "));
+	hear(&mut other, "its change", |e| matches!(e, FileEvent::Edited { ack: true, .. }));
+	until_woken(&mut app, "its change here", |app| document(app, h).is_some_and(|s| !s.clean));
+	if meanwhile == Meanwhile::Saved {
+		other.save(doc, None, None);
+		hear(&mut other, "its save", |e| matches!(e, FileEvent::Saved { .. }));
+	}
+
+	let held = hold(&hub);
+	match meanwhile {
+		Meanwhile::Removed => std::fs::remove_file(&file.path).expect("remove"),
+		Meanwhile::Unreadable => {
+			std::fs::remove_file(&file.path).expect("remove");
+			std::fs::create_dir(&file.path).expect("a folder");
+		},
+		Meanwhile::Binary => {
+			std::fs::write(&file.path, b"\0\x01\x02\x03\0\xff\xfe\0binary").expect("outside write");
+		},
+		Meanwhile::Saved => {
+			let state = document(&app, h).expect("open");
+			let len = state.text.expect("text").len();
+			change_document(&mut app, h, state.version, &ChangeSet::insert(len, at, "mine "))
+				.expect("a change");
+		},
+		_ => {},
+	}
+	notebook::run_chord(&mut app, NotebookChord::Reload);
+	assert!(!settled(&app), "loading");
+	match meanwhile {
+		Meanwhile::Typed | Meanwhile::Reverted(_) => {
+			other.edit(doc, &ChangeSet::insert(TEXT.len() + 6, at, "new "));
+		},
+		Meanwhile::Saved => {
+			let before = document(&app, h).expect("open").disk_seq;
+			for _ in 0..3 {
+				app.poll();
+			}
+			assert_ne!(document(&app, h).expect("open").disk_seq, before, "the save is heard");
+			assert!(!settled(&app), "its own revert is not sent yet");
+		},
+		Meanwhile::Disconnected => {
+			app.files.client.disconnect(LOCAL);
+			app.poll();
+			until_woken(&mut app, "the reload without a link", settled);
+			assert_eq!(source(&app).as_deref(), Some("later base"));
+			app.files.client.in_process(LOCAL, &hub);
+		},
+		_ => {},
+	}
+	drop(held);
+	if let Meanwhile::Reverted(between) = meanwhile {
+		// The hub says so right before it answers the reload.
+		hear(&mut other, "the text kept", |e| {
+			matches!(e, FileEvent::Changed { kind: wire::DiskChange::Modified, .. })
+		});
+		if between {
+			until_woken(&mut app, "the reload", settled);
+			assert_eq!(source(&app).as_deref(), Some("new later base"));
+		}
+		other.revert(doc);
+		hear(&mut other, "its revert", |e| {
+			matches!(e, FileEvent::Edited { origin: client::Origin::Disk, .. })
+		});
+		drop(hold(&hub));
+	}
+	if matches!(meanwhile, Meanwhile::Reverted(true) | Meanwhile::Disconnected) {
+		// What the disk holds comes after what was shown first.
+		until_woken(&mut app, "the disk's text", |app| source(app).as_deref() == shown);
+	} else {
+		until_woken(&mut app, "the reload", settled);
+	}
+	assert_eq!(source(&app).as_deref(), shown);
+	assert_eq!(text_of(&app, h), shown.map(|shown| TEXT.replace("base", shown)));
+	if shown.is_some() {
+		let kept = matches!(meanwhile, Meanwhile::Typed | Meanwhile::Removed | Meanwhile::Unreadable);
+		assert_eq!(document(&app, h).expect("open").clean, !kept);
+	}
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_drops_another_windows_unsaved_change() {
+	reload_notebook(Meanwhile::Nothing, Some("base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_shows_what_another_window_types_meanwhile() {
+	reload_notebook(Meanwhile::Typed, Some("new later base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_of_a_removed_file_keeps_the_text() {
+	reload_notebook(Meanwhile::Removed, Some("later base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_of_an_unreadable_file_keeps_the_text() {
+	reload_notebook(Meanwhile::Unreadable, Some("later base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_of_a_file_turned_binary_shows_the_error_card() {
+	reload_notebook(Meanwhile::Binary, None);
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_waits_for_its_own_revert() {
+	reload_notebook(Meanwhile::Saved, Some("later base"));
+}
+
+/// Another window drops the text right after the hub kept it for the reload:
+/// the notebook ends on the disk's text, whether it hears of both at once.
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_follows_another_windows_revert_heard_with_its_answer() {
+	reload_notebook(Meanwhile::Reverted(false), Some("base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_follows_another_windows_revert_heard_after_its_answer() {
+	reload_notebook(Meanwhile::Reverted(true), Some("base"));
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_notebook_reload_ends_when_the_link_is_lost() {
+	reload_notebook(Meanwhile::Disconnected, Some("base"));
+}
+
 /// A hub that lost its buffers (a restart) reopens each file: the bar
 /// shows only where the window's unsaved text and the disk both changed.
 #[test]

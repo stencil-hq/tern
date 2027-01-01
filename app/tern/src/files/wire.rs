@@ -451,10 +451,13 @@ pub enum Request {
 		/// Create missing parent directories.
 		create_dirs: bool,
 	},
-	/// Drop `handle`'s unsaved changes: back to the disk's content.
+	/// Drop `handle`'s unsaved changes: back to the disk's content. Answered by
+	/// a [`Reply::Reverted`].
 	Revert {
 		/// The file.
 		handle: u64,
+		/// The window's id for it.
+		id:     u64,
 	},
 	/// The user does not save `handle`'s unsaved changes: text restored from a
 	/// journal is dropped as any other by the last window closing it.
@@ -463,12 +466,15 @@ pub enum Request {
 		handle: u64,
 	},
 	/// Read `handle`'s file again in another encoding (a label
-	/// `encoding_rs` knows), dropping unsaved changes.
+	/// `encoding_rs` knows), dropping unsaved changes. Answered as a
+	/// [`Self::Revert`].
 	Reopen {
 		/// The file.
 		handle:   u64,
 		/// The encoding's label.
 		encoding: String,
+		/// The window's id for it.
+		id:       u64,
 	},
 	/// The window no longer shows its copy `replica` of `handle`; the last
 	/// window closing it drops the buffer, saved or not (a dirty block asks
@@ -785,6 +791,15 @@ pub enum Reply {
 		/// The request.
 		id: u64,
 	},
+	/// This window's [`Request::Revert`] or [`Request::Reopen`] `id` of
+	/// `handle` ended. The disk's text came before this, or the text stays
+	/// (it was changed meanwhile, or its file is gone or cannot be read).
+	Reverted {
+		/// The file.
+		handle: u64,
+		/// The request.
+		id:     u64,
+	},
 	/// `handle`'s stored versions in its repository (first read, or the
 	/// index or `HEAD` changed them); `None`: it is in no repository, is
 	/// untracked or too large.
@@ -934,10 +949,10 @@ impl From<&Request> for pb::Request {
 				over:        *over,
 				create_dirs: *create_dirs,
 			}),
-			Request::Revert { handle } => Kind::Revert(w::Revert { handle: *handle }),
+			Request::Revert { handle, id } => Kind::Revert(w::Revert { handle: *handle, id: *id }),
 			Request::Discard { handle } => Kind::Discard(w::Discard { handle: *handle }),
-			Request::Reopen { handle, encoding } => {
-				Kind::Reopen(w::Reopen { handle: *handle, encoding: encoding.clone() })
+			Request::Reopen { handle, encoding, id } => {
+				Kind::Reopen(w::Reopen { handle: *handle, encoding: encoding.clone(), id: *id })
 			},
 			Request::Close { handle, replica, unseen } => {
 				Kind::Close(w::Close { handle: *handle, replica: *replica, unseen: *unseen })
@@ -1058,9 +1073,11 @@ impl TryFrom<pb::Request> for Request {
 				over:        m.over,
 				create_dirs: m.create_dirs,
 			},
-			Kind::Revert(m) => Self::Revert { handle: m.handle },
+			Kind::Revert(m) => Self::Revert { handle: m.handle, id: m.id },
 			Kind::Discard(m) => Self::Discard { handle: m.handle },
-			Kind::Reopen(m) => Self::Reopen { handle: m.handle, encoding: m.encoding },
+			Kind::Reopen(m) => {
+				Self::Reopen { handle: m.handle, encoding: m.encoding, id: m.id }
+			},
 			Kind::Close(m) => Self::Close { handle: m.handle, replica: m.replica, unseen: m.unseen },
 			Kind::Stat(m) => Self::Stat { id: m.id, path: m.path },
 			Kind::DeleteNote(m) => Self::DeleteNote { path: m.path },
@@ -1193,6 +1210,9 @@ impl From<&Reply> for pb::Reply {
 				Kind::Resumed(w::Resumed { id: *id, handle: *handle, version: *version })
 			},
 			Reply::Moved { id } => Kind::Moved(w::Moved { id: *id }),
+			Reply::Reverted { handle, id } => {
+				Kind::Reverted(w::Reverted { handle: *handle, id: *id })
+			},
 			Reply::Git { handle, bases, staged } => {
 				let (staged, why) = match staged {
 					None => (w::Staged::None, String::new()),
@@ -1342,6 +1362,7 @@ impl TryFrom<pb::Reply> for Reply {
 			},
 			Kind::Resumed(m) => Self::Resumed { id: m.id, handle: m.handle, version: m.version },
 			Kind::Moved(m) => Self::Moved { id: m.id },
+			Kind::Reverted(m) => Self::Reverted { handle: m.handle, id: m.id },
 			Kind::Git(m) => Self::Git {
 				handle: m.handle,
 				bases:  m.bases.map(GitBases::from),
@@ -1917,9 +1938,9 @@ mod tests {
 				over:        None,
 				create_dirs: false,
 			},
-			Request::Revert { handle: 15 },
+			Request::Revert { handle: 15, id: 36 },
 			Request::Discard { handle: 33 },
-			Request::Reopen { handle: 16, encoding: String::from("windows-1252") },
+			Request::Reopen { handle: 16, encoding: String::from("windows-1252"), id: 37 },
 			Request::Close { handle: 17, replica: 35, unseen: true },
 			Request::Stat { id: 18, path: String::from("/d") },
 			Request::DeleteNote { path: String::from("note:0123abcd") },
@@ -2083,6 +2104,7 @@ mod tests {
 			Reply::Resumed { id: 26, handle: 27, version: 28 },
 			Reply::Git { handle: 29, bases: None, staged: None },
 			Reply::Moved { id: 32 },
+			Reply::Reverted { handle: 33, id: 34 },
 			Reply::Git {
 				handle: 30,
 				bases:  Some(GitBases {

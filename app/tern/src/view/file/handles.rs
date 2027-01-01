@@ -174,27 +174,35 @@ pub fn document_save_state(app: &Tern, h: DocHandle) -> SaveState {
 		.map_or(SaveState::Idle, |b| b.save.clone())
 }
 
-/// Drops the unsaved changes of handle `h`'s document (every window's):
-/// its text becomes the disk's, as a change from the disk
-/// ([`DocState::disk_seq`]).
-pub fn revert_document(app: &mut Tern, h: DocHandle) {
+/// Drops the unsaved changes of handle `h`'s document (every window's).
+///
+/// Its text becomes the disk's, as a change from the disk
+/// ([`DocState::disk_seq`]), or stays ([`client::Files::revert`]). Returns the
+/// revert's id, for [`reverting`].
+pub fn revert_document(app: &mut Tern, h: DocHandle) -> Option<u64> {
 	if let Some(b) = app.files.bound_mut(h) {
 		b.text = None;
 	}
-	if let Some(doc) = app.files.doc_of_handle(h).map(|d| d.id) {
-		app.files.client.revert(doc);
-	}
+	let doc = app.files.doc_of_handle(h)?.id;
+	Some(app.files.client.revert(doc))
 }
 
 /// [`revert_document`], reading the file in `encoding` (an `encoding_rs`
 /// label) rather than the one the document had.
-pub fn reopen_document(app: &mut Tern, h: DocHandle, encoding: &str) {
+pub fn reopen_document(app: &mut Tern, h: DocHandle, encoding: &str) -> Option<u64> {
 	if let Some(b) = app.files.bound_mut(h) {
 		b.text = None;
 	}
-	if let Some(doc) = app.files.doc_of_handle(h).map(|d| d.id) {
-		app.files.client.reopen(doc, encoding);
-	}
+	let doc = app.files.doc_of_handle(h)?.id;
+	Some(app.files.client.reopen(doc, encoding))
+}
+
+/// Whether [`revert_document`] or [`reopen_document`] `id` of handle `h`'s
+/// document is still to end.
+pub fn reverting(app: &Tern, h: DocHandle, id: u64) -> bool {
+	app.files
+		.doc_of_handle(h)
+		.is_some_and(|d| app.files.client.reverting(d.id, id))
 }
 
 /// The text of `doc` when it has unsaved changes: while its hub sends it again

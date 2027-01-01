@@ -68,7 +68,7 @@ use super::wire::{
 use crate::{
 	daemon::{
 		client::Client,
-		wire::{MOVED_LEVEL, RECOVER_LEVEL},
+		wire::{MOVED_LEVEL, RECOVER_LEVEL, REVERTED_LEVEL},
 	},
 	session::{file::FileRef, hosts::HostId},
 };
@@ -276,6 +276,8 @@ pub enum FileEvent {
 		/// Why.
 		reason: String,
 	},
+	/// A [`Files::revert`] or [`Files::reopen`] ended ([`Files::reverting`]).
+	Reverted,
 	/// `doc`'s stored versions in its repository (`None`: none); `staged`
 	/// answers this window's [`Files::stage`].
 	Git {
@@ -473,6 +475,15 @@ impl Link {
 		}
 	}
 
+	/// Whether its hub says when a revert ended ([`Reply::Reverted`]).
+	fn says_reverted(&self) -> bool {
+		match self {
+			Self::Daemon { client, .. } => client.level() >= REVERTED_LEVEL,
+			#[cfg(native)]
+			Self::Hub { .. } => true,
+		}
+	}
+
 	/// Whether requests go through now.
 	const fn up(&self) -> bool {
 		match self {
@@ -579,12 +590,12 @@ enum Held {
 		/// Create missing parent directories.
 		create_dirs: bool,
 	},
-	/// Revert.
-	Revert,
+	/// Revert, by its id ([`Files::reverting`]).
+	Revert(u64),
 	/// Let go of restored text.
 	Discard,
-	/// Reopen in an encoding.
-	Reopen(String),
+	/// Reopen in an encoding, by its id as a revert.
+	Reopen(String, u64),
 	/// Let go of the buffer (after the window's last changes reached it).
 	Close,
 }
@@ -701,6 +712,8 @@ struct Doc {
 	resuming:      Option<u64>,
 	/// The hub refused its changes.
 	refused:       bool,
+	/// The reverts sent and not answered, by id.
+	reverts:       Vec<u64>,
 }
 
 /// The window's file contents on every host (see the [module docs](self)).
@@ -844,7 +857,8 @@ impl Files {
 
 	/// Fails `host`'s reads in flight (bytes, stats) with `why`: its link
 	/// dropped them, and unlike opens they are not sent again, so their
-	/// askers would wait forever.
+	/// askers would wait forever. Its reverts end for the same reason: what
+	/// the hub did about them comes as the documents catch up.
 	fn fail_reads(&mut self, host: HostId, why: &str) {
 		let lost: Vec<u64> = self
 			.tickets
@@ -854,6 +868,13 @@ impl Files {
 			.collect();
 		for ticket in lost {
 			self.fail(ticket, Error::Io(why.to_owned()), Failure::Interrupted);
+		}
+		let mut ended = false;
+		for d in self.docs.values_mut().filter(|d| d.host == host) {
+			ended |= !std::mem::take(&mut d.reverts).is_empty();
+		}
+		if ended {
+			self.events.push(FileEvent::Reverted);
 		}
 	}
 
@@ -890,6 +911,7 @@ impl Files {
 			settling: false,
 			resuming: None,
 			refused: false,
+			reverts: Vec::new(),
 		});
 		self.tickets.insert(doc, Ticket::Open);
 		self.ask(file.host, doc, Request::Open { id: doc, path, create });
@@ -1593,9 +1615,27 @@ impl Files {
 	}
 
 	/// Drops `doc`'s unsaved changes: its text becomes the disk's (as an
-	/// [`FileEvent::Edited`] from [`Origin::Disk`]).
-	pub fn revert(&mut self, doc: u64) {
-		self.hold(doc, Held::Revert);
+	/// [`FileEvent::Edited`] from [`Origin::Disk`]), or stays when it is
+	/// changed before its hub has read the file, or the file is gone or cannot
+	/// be read. The revert's id, for [`Self::reverting`].
+	pub fn revert(&mut self, doc: u64) -> u64 {
+		let id = self.ticket();
+		self.hold(doc, Held::Revert(id));
+		id
+	}
+
+	/// Whether `doc`'s [`Self::revert`] or [`Self::reopen`] `id` is still to
+	/// end: whatever it changes of the text has come once it did
+	/// ([`FileEvent::Reverted`]).
+	pub fn reverting(&self, doc: u64, id: u64) -> bool {
+		self.docs.get(&doc).is_some_and(|d| {
+			d.reverts.contains(&id)
+				|| !d.refused
+					&& d
+						.held
+						.iter()
+						.any(|h| matches!(h, Held::Revert(held) | Held::Reopen(_, held) if *held == id))
+		})
 	}
 
 	/// The user does not save `doc`'s unsaved changes: those restored after a
@@ -1606,9 +1646,11 @@ impl Files {
 	}
 
 	/// Reads `doc`'s file again in `encoding` (an `encoding_rs` label),
-	/// dropping unsaved changes.
-	pub fn reopen(&mut self, doc: u64, encoding: &str) {
-		self.hold(doc, Held::Reopen(encoding.to_owned()));
+	/// dropping unsaved changes. Its id, as [`Self::revert`]'s.
+	pub fn reopen(&mut self, doc: u64, encoding: &str) -> u64 {
+		let id = self.ticket();
+		self.hold(doc, Held::Reopen(encoding.to_owned(), id));
+		id
 	}
 
 	/// The window no longer shows `doc`: the last window closing a file
@@ -1639,7 +1681,7 @@ impl Files {
 			&& d
 				.held
 				.iter()
-				.any(|h| matches!(h, Held::Revert | Held::Discard));
+				.any(|h| matches!(h, Held::Revert(_) | Held::Discard));
 		if discards {
 			d.held = vec![Held::Discard];
 			d.settling = false;
@@ -1797,9 +1839,15 @@ impl Files {
 				Held::Save { to, over, create_dirs } => {
 					Request::Save { handle, version: d.sync.version(), to, over, create_dirs }
 				},
-				Held::Revert => Request::Revert { handle },
+				Held::Revert(id) => {
+					d.reverts.push(id);
+					Request::Revert { handle, id }
+				},
 				Held::Discard => Request::Discard { handle },
-				Held::Reopen(encoding) => Request::Reopen { handle, encoding },
+				Held::Reopen(encoding, id) => {
+					d.reverts.push(id);
+					Request::Reopen { handle, encoding, id }
+				},
 				Held::Close => Request::Close { handle, replica: d.replica, unseen },
 			});
 		}
@@ -1934,6 +1982,7 @@ impl Files {
 				Reply::Git { .. } => "git",
 				Reply::Resumed { .. } => "resumed",
 				Reply::Moved { .. } => "moved",
+				Reply::Reverted { .. } => "reverted",
 				Reply::Found { .. } => "found",
 				Reply::LspResponse { .. } => "lsp_response",
 				Reply::LspDiagnostics { .. } => "lsp_diagnostics",
@@ -1945,6 +1994,20 @@ impl Files {
 			},
 			"file message received"
 		);
+		// An older hub does not say when a revert ended: its next word on the
+		// file, or the disk's text, stands for that.
+		if let Reply::Edited { handle, origin: DISK, .. }
+		| Reply::Saved { handle, .. }
+		| Reply::SaveFailed { handle, .. }
+		| Reply::Changed { handle, .. } = &reply
+			&& self.links.get(&host).is_some_and(|l| !l.says_reverted())
+			&& let Some(doc) = self.doc_of(host, *handle)
+		{
+			let d = self.docs.get_mut(&doc).expect("handles name documents");
+			if !std::mem::take(&mut d.reverts).is_empty() {
+				self.events.push(FileEvent::Reverted);
+			}
+		}
 		match reply {
 			Reply::Meta { id: 0, handle, replica: _, meta, version, size } => {
 				let Some(doc) = self.doc_of(host, handle) else {
@@ -2233,6 +2296,7 @@ impl Files {
 				let d = self.docs.get_mut(&doc).expect("handles name documents");
 				d.refused = true;
 				d.held.clear();
+				d.reverts.clear();
 				self.events.push(FileEvent::Refused { doc, reason });
 			},
 			Reply::Failed { id, error } => {
@@ -2345,6 +2409,13 @@ impl Files {
 				if matches!(self.tickets.get(&id), Some(Ticket::NoteImage(_))) {
 					self.tickets.remove(&id);
 					self.events.push(FileEvent::NoteImage { ticket: id, name });
+				}
+			},
+			Reply::Reverted { handle, id } => {
+				if let Some(doc) = self.doc_of(host, handle) {
+					let d = self.docs.get_mut(&doc).expect("handles name documents");
+					d.reverts.retain(|sent| *sent != id);
+					self.events.push(FileEvent::Reverted);
 				}
 			},
 			Reply::Moved { id } => {
@@ -2483,13 +2554,15 @@ impl Doc {
 		unsaved && (pending || !self.is_note())
 	}
 
-	/// Has what is held wait for the app to put its text back.
+	/// Has what is held wait for the app to put its text back. What was sent
+	/// before is not waited for: the text comes whole.
 	fn hold_back(&mut self) {
+		self.reverts.clear();
 		if self.held.iter().any(|h| matches!(h, Held::Close)) {
 			// No block shows it any more: only that is left to do, and to let go
 			// of what the hub restored if the user did.
 			self.held.retain_mut(|h| {
-				if matches!(h, Held::Revert) {
+				if matches!(h, Held::Revert(_)) {
 					*h = Held::Discard;
 				}
 				matches!(h, Held::Discard | Held::Close)
@@ -2611,6 +2684,127 @@ mod tests {
 			}
 		}
 		assert_eq!(taken, ["bz", "cz"]);
+	}
+
+	/// A window of a hub of `level` that only these tests speak for, and a
+	/// document with a change of the window's that its hub has, as handle 7 at
+	/// version 2.
+	fn changed(level: u32) -> (Files, u64) {
+		let mut files = Files::new();
+		files.connect(LOCAL, &Client::replaying(level));
+		let doc = files.open(&FileRef::local("/d/a.ipynb"), false);
+		let chunk = Reply::Chunk {
+			handle:  7,
+			offset:  0,
+			text:    Rope::from("a"),
+			done:    1,
+			last:    true,
+			replica: 9,
+		};
+		files.reply(LOCAL, meta(doc));
+		files.reply(LOCAL, chunk);
+		files.edit(doc, &ChangeSet::insert(1, 1, "b"));
+		files.reply(LOCAL, acked(&files, doc, 2));
+		(files, doc)
+	}
+
+	/// The hub's answer to open or resume `id`: the file is handle 7.
+	fn meta(id: u64) -> Reply {
+		let meta = Meta {
+			path:      String::from("/d/a.ipynb"),
+			text:      stencil_textbuf::encoding::Meta::default(),
+			lossy:     false,
+			read_only: false,
+			clean:     true,
+			restored:  false,
+			disk:      None,
+		};
+		Reply::Meta { id, handle: 7, replica: 9, meta, version: 1, size: 1 }
+	}
+
+	/// The hub has the change of `doc` in flight, as `version`.
+	fn acked(files: &Files, doc: u64, version: u64) -> Reply {
+		let seq = files.docs[&doc].sync.inflight_seq().expect("in flight");
+		Reply::Edited { handle: 7, version, origin: 9, seq, changes: ChangeSet::default() }
+	}
+
+	/// Handle 7's file changed, as `kind` says.
+	const fn news(kind: DiskChange) -> Reply {
+		Reply::Changed { handle: 7, version: 2, disk: None, kind }
+	}
+
+	/// Another window's revert lands around this one's: only this one's answer
+	/// ends it, whichever comes first and whether one poll hears both.
+	#[test]
+	fn a_revert_is_ended_by_its_own_answer_alone() {
+		for own_first in [true, false] {
+			for split in [true, false] {
+				let case = format!("own first: {own_first}, split: {split}");
+				let (mut files, doc) = changed(REVERTED_LEVEL);
+				let (earlier, own) = (files.revert(doc), files.revert(doc));
+				let _ = files.poll();
+
+				let mut replies =
+					vec![Reply::Reverted { handle: 7, id: earlier }, news(DiskChange::Reloaded)];
+				replies
+					.insert(if own_first { 0 } else { 2 }, Reply::Reverted { handle: 7, id: own });
+				let link = files.links[&LOCAL].id();
+				let mut ended = false;
+				for reply in replies {
+					ended |= matches!(reply, Reply::Reverted { id, .. } if id == own);
+					files
+						.outbox
+						.send((LOCAL, link, Inbound::Reply(reply)))
+						.expect("open");
+					if split {
+						let _ = files.poll();
+						assert_eq!(files.reverting(doc, own), !ended, "{case}");
+					}
+				}
+				let _ = files.poll();
+				assert!(!files.reverting(doc, own), "{case}");
+			}
+		}
+	}
+
+	/// No revert is waited for that its hub will not answer: one it refused,
+	/// and one sent before the link was lost or the file read again.
+	#[test]
+	fn a_revert_without_an_answer_ends() {
+		for case in ["refused", "link lost", "read again"] {
+			let (mut files, doc) = changed(REVERTED_LEVEL);
+			let id = files.revert(doc);
+			assert!(files.reverting(doc, id), "{case}");
+			match case {
+				"refused" => {
+					files.reply(LOCAL, Reply::Refused { handle: 7, reason: String::from("no") });
+					let again = files.revert(doc);
+					assert!(!files.reverting(doc, again), "never sent");
+				},
+				"link lost" => files.disconnect(LOCAL),
+				_ => {
+					files.resync(doc);
+					let ticket = files.docs[&doc].resuming.expect("asked again");
+					files.reply(LOCAL, meta(ticket));
+				},
+			}
+			assert!(!files.reverting(doc, id), "{case}");
+		}
+	}
+
+	/// A hub too old to answer a revert ends it with its next word on the
+	/// file, though not before it was asked.
+	#[test]
+	fn an_older_hubs_word_on_the_file_ends_a_revert() {
+		let (mut files, doc) = changed(REVERTED_LEVEL - 1);
+		files.edit(doc, &ChangeSet::insert(2, 2, "c"));
+		let id = files.revert(doc);
+		files.reply(LOCAL, news(DiskChange::Modified));
+		assert!(files.reverting(doc, id), "waits for the change before it");
+		files.reply(LOCAL, acked(&files, doc, 3));
+		assert!(files.reverting(doc, id), "asked");
+		files.reply(LOCAL, news(DiskChange::Modified));
+		assert!(!files.reverting(doc, id));
 	}
 
 	/// A hub too old to follow a rename (level 101) hears nothing of it, told

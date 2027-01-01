@@ -272,6 +272,8 @@ message Request {
   // Drop a file's unsaved changes: back to the disk's content.
   message Revert {
     uint64 handle = 1;
+    // The window's id for it: `Reply.Reverted` names it.
+    uint64 id = 2;
   }
   // The user does not save a file's unsaved changes: text restored from a
   // journal is dropped as any other by the last window closing it.
@@ -283,6 +285,8 @@ message Request {
     uint64 handle = 1;
     // The encoding's label (`encoding_rs`).
     string encoding = 2;
+    // The window's id for it: `Reply.Reverted` names it.
+    uint64 id = 3;
   }
   // The window no longer shows a file.
   message Close {
@@ -582,6 +586,14 @@ message Reply {
   message Moved {
     uint64 id = 1;
   }
+  // This window's `Request.Revert` or `Request.Reopen` ended. The disk's text
+  // came before this, or the text stays (it was changed meanwhile, or its
+  // file is gone or cannot be read).
+  message Reverted {
+    uint64 handle = 1;
+    // The request's id.
+    uint64 id = 2;
+  }
   // Whether this window's `Request.Stage` ran.
   enum Staged {
     // No staging was asked.
@@ -683,5 +695,6 @@ message Reply {
     WorkspaceSymbols workspace_symbols = 19;
     Moved moved = 20;
     NoteImage note_image = 21;
+    Reverted reverted = 22;
   }
 }

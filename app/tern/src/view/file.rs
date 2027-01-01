@@ -254,7 +254,7 @@ pub(super) use gitfiles::{parse_runs, set_synthetic_runs};
 use handles::*;
 pub use handles::{
 	change_document, close_document, discard_document, document, document_save_state, open_document,
-	reopen_document, replace_document, revert_document, save_document, unsaved_text,
+	reopen_document, replace_document, revert_document, reverting, save_document, unsaved_text,
 };
 use loading::*;
 pub(crate) use lsp::request_format;

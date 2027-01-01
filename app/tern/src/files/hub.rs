@@ -2253,12 +2253,13 @@ impl State {
 				if let Some(entry) = self.files.get_mut(&handle) {
 					if entry.path == path {
 						self.checked(handle, version, check);
+						self.reverted(handle, kind);
 					} else {
 						// Of the path it had before: only what a window asked for
 						// is looked at again.
 						entry.checking = false;
 						let recheck = std::mem::take(&mut entry.recheck);
-						if matches!(kind, CheckKind::Revert(_)) {
+						if matches!(kind, CheckKind::Revert { .. }) {
 							self.check(handle, kind);
 						} else if recheck {
 							self.check(handle, CheckKind::Watch);
@@ -2484,10 +2485,10 @@ impl State {
 					self.start_save(handle, save);
 				}
 			},
-			Request::Revert { handle } => {
+			Request::Revert { handle, id } => {
 				if self.may_edit(conn, handle) {
 					self.answer(handle);
-					self.check(handle, CheckKind::Revert(None));
+					self.check(handle, CheckKind::Revert { encoding: None, conn, id });
 				}
 			},
 			Request::Discard { handle } => {
@@ -2495,12 +2496,14 @@ impl State {
 					self.answer(handle);
 				}
 			},
-			Request::Reopen { handle, encoding } => {
+			Request::Reopen { handle, encoding, id } => {
 				if !self.may_edit(conn, handle) {
 					return;
 				}
 				match Encoding::for_label(encoding.as_bytes()) {
-					Some(encoding) => self.check(handle, CheckKind::Revert(Some(encoding))),
+					Some(encoding) => {
+						self.check(handle, CheckKind::Revert { encoding: Some(encoding), conn, id });
+					},
 					None => sink.send(Reply::Refused {
 						handle,
 						reason: stencil_i18n::tr!(
@@ -4270,14 +4273,24 @@ impl State {
 		self.check(handle, CheckKind::Watch);
 	}
 
+	/// Tells the window that asked for the revert `kind` is, if it is one, that
+	/// it ended: after the disk's text, when `handle` took that.
+	fn reverted(&self, handle: u64, kind: CheckKind) {
+		if let CheckKind::Revert { conn, id, .. } = kind {
+			self.send(conn, Reply::Reverted { handle, id });
+		}
+	}
+
 	/// Compares `handle` with its file on a worker.
 	fn check(&mut self, handle: u64, kind: CheckKind) {
-		let Some(entry) = self.files.get_mut(&handle) else {
+		let Some(entry) = self
+			.files
+			.get_mut(&handle)
+			.filter(|entry| entry.loading.is_none())
+		else {
+			self.reverted(handle, kind);
 			return;
 		};
-		if entry.loading.is_some() {
-			return;
-		}
 		entry.checking = true;
 		let job = CheckJob {
 			path: entry.path.clone(),
@@ -5072,7 +5085,14 @@ enum CheckKind {
 	Restore,
 	/// Revert (or reopen in this encoding): follow the file whatever the
 	/// buffer holds.
-	Revert(Option<&'static Encoding>),
+	Revert {
+		/// The encoding to read it in (`None`: the buffer's).
+		encoding: Option<&'static Encoding>,
+		/// The connection that asked.
+		conn:     u64,
+		/// Its id for the revert.
+		id:       u64,
+	},
 }
 
 /// A comparison to run on a worker.
@@ -5103,7 +5123,7 @@ impl CheckJob {
 			Err(e) => return Check::Failed(e.into()),
 		};
 		match self.kind {
-			CheckKind::Revert(encoding) => self.reload(encoding.unwrap_or(self.text.encoding)),
+			CheckKind::Revert { encoding, .. } => self.reload(encoding.unwrap_or(self.text.encoding)),
 			CheckKind::Restore => {
 				let (stat, hash) = match disk::hash(&self.path) {
 					Ok(value) => value,

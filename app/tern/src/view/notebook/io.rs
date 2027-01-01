@@ -60,8 +60,8 @@ pub struct File {
 	replaced:   Option<String>,
 	/// The document's `disk_seq` as last seen.
 	disk_seq:   u64,
-	/// An explicit reload reverted the document: it holds the disk's text
-	/// once `disk_seq` moves past this.
+	/// The revert taking the document back to the disk's text
+	/// ([`file::reverting`]).
 	reverting:  Option<u64>,
 	/// The save in flight.
 	saving:     Option<Saving>,
@@ -267,10 +267,11 @@ pub fn load(app: &mut Tern, id: u64) -> bool {
 	if matches!(state.load, Load::Opening | Load::Loading { .. }) {
 		return false;
 	}
+	let reverting = file_mut(app, id).and_then(|f| f.reverting);
+	if state.load == Load::Ready && reverting.is_some_and(|revert| file::reverting(app, h, revert)) {
+		return false;
+	}
 	if let Some(f) = file_mut(app, id) {
-		if f.reverting.is_some_and(|seq| seq == state.disk_seq) {
-			return false;
-		}
 		f.reverting = None;
 	}
 	let _span = tracing::debug_span!("notebook_load", id, path = %file.path.display()).entered();
@@ -1022,11 +1023,9 @@ fn reload(app: &mut Tern, id: u64) {
 		.registered::<crate::view::notebook::NotebookView>(id)
 		.and_then(|v| v.file.as_ref())
 		.map(|f| f.handle);
-	let reverting = open.and_then(|h| {
-		let state = file::document(app, h).filter(|state| !state.clean)?;
-		file::revert_document(app, h);
-		Some(state.disk_seq)
-	});
+	let reverting = open
+		.filter(|&h| file::document(app, h).is_some_and(|state| !state.clean))
+		.and_then(|h| file::revert_document(app, h));
 	if let Some(view) = app
 		.stage
 		.registered_mut::<crate::view::notebook::NotebookView>(id)
@@ -1095,9 +1094,9 @@ fn poll_reload_unsaved(app: &mut Tern, id: u64) -> bool {
 			Ok((nb, text, encoding)) => {
 				let seq = file::document(app, h).map_or_default(|state| state.disk_seq);
 				file::replace_document(app, h, &text);
-				file::reopen_document(app, h, encoding.name());
+				let reverting = file::reopen_document(app, h, encoding.name());
 				if let Some(f) = file_mut(app, id) {
-					f.reverting = Some(seq);
+					f.reverting = reverting;
 				}
 				app.session.set_notebook_path(id, file.path.clone());
 				show(app, id, &file, nb, text, seq);
@@ -1382,6 +1381,9 @@ fn poll_disk(app: &mut Tern, id: u64, h: DocHandle) -> bool {
 	let Some(state) = file::document(app, h) else {
 		return false;
 	};
+	let reverted = file_mut(app, id)
+		.and_then(|f| f.reverting)
+		.is_some_and(|revert| !file::reverting(app, h, revert));
 	let Some(view) = app
 		.stage
 		.registered_mut::<crate::view::notebook::NotebookView>(id)
@@ -1392,7 +1394,7 @@ fn poll_disk(app: &mut Tern, id: u64, h: DocHandle) -> bool {
 	let Some(f) = &mut view.file else {
 		return false;
 	};
-	if f.reverting.is_some_and(|seq| seq != state.disk_seq) {
+	if reverted {
 		f.reverting = None;
 	}
 	if state.disk_seq == f.disk_seq || f.saving.is_some() || state.load != Load::Ready {
