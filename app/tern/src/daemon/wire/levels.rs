@@ -254,13 +254,15 @@ use super::*;
 /// the commit graph, read diffstats, retry with a password and run the
 /// operations of the desktop git views (`stencil_git::worker::Job` and
 /// `stencil_git::ops::Op`; [`GIT_DESKTOP_LEVEL`]).
+/// 115: windows say which unsaved text a Save As wrote over
+/// (`crate::files::wire::Request::Overwritten`).
 ///
 /// Bumped when a message, a field or a value is added, or a peer starts
 /// relying on new behavior, never a gate: peers of different levels serve
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 114;
+pub const VERSION: u32 = 115;
 
 /// The first level whose windows hear which program is in front of a pane's
 /// terminal ([`Reply::Foreground`]).
@@ -314,6 +316,10 @@ pub const PLUGIN_UI_ACK_LEVEL: u32 = 106;
 /// The first level whose daemons have open files follow a rename
 /// (`crate::files::wire::Request::Moved`). An older one is told nothing.
 pub const MOVED_LEVEL: u32 = 102;
+
+/// The first level whose file hubs name the copy a text is for and close one
+/// copy of two a window has (`crate::files::wire::Request::Close`).
+pub const COPIES_LEVEL: u32 = 107;
 
 /// The first level whose daemons weigh a note's text a window gives back
 /// against the note's file (`crate::files::wire::Request::Recover`).

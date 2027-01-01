@@ -756,9 +756,8 @@ impl Shared {
 		}
 	}
 
-	/// Whether a sync request made for connection `generation` may still go
-	/// out: the link has not dropped since.
-	#[cfg(native)]
+	/// Whether a request made for connection `generation` may still go out, or
+	/// its answer come: the link has not dropped since.
 	pub(in crate::daemon) fn pull_current(&self, generation: u64) -> bool {
 		self.meta.pull_gen.load(Ordering::Relaxed) == generation
 	}

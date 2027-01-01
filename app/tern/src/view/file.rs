@@ -242,7 +242,7 @@ pub(crate) use fetch::{
 	cancel_fetches, fetch_asset, inspect, looking_up, read_through, stream_copy, worker_io,
 };
 pub(super) use fetch::{
-	end_search, end_workspace_symbols, fetch_image, read_profile, replace, search,
+	end_search, end_workspace_symbols, fetch_image, locate, read_profile, replace, search,
 	search_with_options, workspace_symbols,
 };
 pub use fetch::{
@@ -253,8 +253,9 @@ pub use format::{format_document, format_selection};
 pub(super) use gitfiles::{parse_runs, set_synthetic_runs};
 use handles::*;
 pub use handles::{
-	change_document, close_document, discard_document, document, document_save_state, open_document,
-	reopen_document, replace_document, revert_document, save_document, unsaved_text,
+	change_document, changed_on_disk, close_document, discard_document, document,
+	document_save_state, move_back, open_document, overwritten_document, reopen_document,
+	replace_document, revert_document, same_document, save_document, unsaved_document, unsaved_text,
 };
 use loading::*;
 pub(crate) use lsp::request_format;
@@ -561,6 +562,8 @@ struct Bound {
 	saving:  Option<(Option<PathBuf>, Option<u64>, bool)>,
 	/// [`close_document`] ran: it goes once what waits above is sent.
 	closing: bool,
+	/// Where the document was before its last Save As ([`move_back`]).
+	before:  Option<FileRef>,
 }
 
 /// A block document as its block reads it ([`document`]).
@@ -1343,7 +1346,7 @@ impl Files {
 			let doc = if let Some(d) = docs.iter().find(|d| d.file == b.file) {
 				d.id
 			} else {
-				let doc = client.open(&b.file, b.create);
+				let doc = client.open_joining(&b.file, b.create);
 				let idx = docs.len();
 				doc_index.insert(doc, idx);
 				docs.push(Doc::new(doc, b.file.clone(), Kind::guess(&b.file.path)));

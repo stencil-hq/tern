@@ -182,6 +182,25 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			true
 		},
 		FileEvent::Moved { doc, to } => doc_moved(app, doc, &to),
+		FileEvent::Joined { doc, with } => {
+			if let Some(file) = app.files.doc(with).map(|d| d.file.clone()) {
+				for b in &mut app.files.handles {
+					if b.doc == Some(doc) {
+						b.doc = Some(with);
+						b.file = file.clone();
+					}
+				}
+				// Its blocks find that one by its name as they bind again.
+				for shown in app.files.blocks.iter().filter(|s| s.doc == doc) {
+					app.session.move_file(shown.id, &file);
+				}
+			}
+			if app.files.peeked == Some(doc) {
+				app.files.peeked = Some(with);
+			}
+			app.files.reopen(doc);
+			true
+		},
 		FileEvent::Uncarried { error } => {
 			app.session.out.toast(crate::session::Toast {
 				level: stencil_kit::ToastLevel::Error,

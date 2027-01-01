@@ -145,7 +145,7 @@ pub struct Notebooks {
 	tickets:     HashMap<u64, io::HostAsk>,
 	/// The last ticket given.
 	ticket:      u64,
-	/// A close or quit waiting for these blocks' saves to end.
+	/// A close or quit waiting for these blocks' saves and renames to end.
 	after_saves: Option<(Vec<u64>, io::Then)>,
 }
 
@@ -188,6 +188,12 @@ pub struct NotebookView {
 	file:        Option<io::File>,
 	/// A question about the file changing on disk is open.
 	asking_disk: bool,
+	/// The file a Save As or Rename waits for.
+	target:      Option<io::Target>,
+	/// The file a save goes to is being looked up.
+	looking:     bool,
+	/// A rename landed, and its old file is still to go.
+	leaving:     Option<io::Leaving>,
 	/// The kernel.
 	pub kernel:  kernel::Runner,
 	/// The cells' views, by key.
@@ -992,6 +998,9 @@ fn mount(doc: &mut Document, body: NodeId, id: u64, block: &NotebookBlock) -> No
 		phase: Phase::Loading,
 		file: None,
 		asking_disk: false,
+		target: None,
+		looking: false,
+		leaving: None,
 		kernel: kernel::Runner::default(),
 		views: Views::default(),
 		folds: ops::FoldCache::default(),
@@ -1044,12 +1053,14 @@ pub(in crate::view) fn install(app: &mut Tern) {
 /// starts, decoded images, the files' loads, saves and changes on disk;
 /// re-renders when anything did.
 pub fn poll(app: &mut Tern) {
+	// First: a Save As or Rename may wait for a host's answer, and nothing
+	// polls again for it.
+	let mut landed = io::poll_hosts(app);
 	let ids: Vec<u64> = app
 		.stage
 		.registered_views::<crate::view::notebook::NotebookView>()
 		.map(|v| v.id)
 		.collect();
-	let mut landed = false;
 	for id in ids {
 		landed |= kernel::poll(app, id);
 		landed |= io::poll_file(app, id);
@@ -1058,7 +1069,6 @@ pub fn poll(app: &mut Tern) {
 		landed |= next_input::apply(app, id);
 	}
 	landed |= io::poll_exports(app);
-	landed |= io::poll_hosts(app);
 	landed |= io::poll_close(app);
 	fetch_images(app);
 	if app.notebooks.images.poll() {
@@ -1982,7 +1992,8 @@ pub fn guard_quit(app: &mut Tern) -> bool {
 }
 
 /// Whether the window's quit waits for saves here that can end: not one to
-/// a host out of reach, which waits for it to come back.
+/// a host out of reach, which waits for it to come back. A rename's old file
+/// is asked about once: that fails as the link drops.
 pub fn quit_waits(app: &Tern) -> bool {
 	matches!(&app.notebooks.after_saves, Some((blocks, io::Then::Quit)) if blocks
 		.iter()
@@ -1994,11 +2005,11 @@ pub fn poll_close(app: &mut Tern) -> bool {
 	io::poll_close(app)
 }
 
-/// Whether [`guard_quit`] would ask, or wait for a save.
+/// Whether [`guard_quit`] would ask, or wait for a save or rename.
 pub fn quit_loses(app: &Tern) -> bool {
 	app.stage
 		.registered_views::<crate::view::notebook::NotebookView>()
-		.any(|v| v.loses() || io::saving(app, v.id))
+		.any(|v| v.loses() || io::holds_close(app, v.id))
 }
 
 /// File menu item ids.
@@ -2316,6 +2327,9 @@ pub fn settled(app: &Tern) -> bool {
 			&& v.kernel.chip_state() != kernel::Chip::Starting
 			&& !sheets::waiting(v)
 			&& !phone::waiting(v)
+			&& v.target.as_ref().is_none_or(io::Target::asked)
+			&& !v.looking
+			&& v.leaving.is_none()
 			&& v.file.as_ref().is_none_or(io::File::idle)
 		})
 		&& !app.notebooks.images.loading(|host| app.files.reaches(host))
@@ -2631,6 +2645,31 @@ pub(super) mod tests {
 			let sqlite = crate::view::sqlite::code_id(block, 9);
 			assert_eq!(crate::view::sqlite::code_of(sqlite), Some((block, 9)));
 		}
+	}
+
+	/// A worker removes the file a rename left behind: the notebook waits until
+	/// that ended, however it went.
+	#[cfg(desktop)]
+	#[test]
+	fn a_notebook_waits_for_the_removal_of_its_old_file() {
+		use crate::{session::Session, settings::Settings, view::Tern};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, dir.path().to_path_buf(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		let id = draft(&mut app);
+		let (working, done) = flume::bounded(0);
+		app.stage
+			.registered_mut::<super::NotebookView>(id)
+			.expect("the notebook")
+			.leaving = Some(super::io::Leaving::Here(done));
+		super::poll(&mut app);
+		assert!(super::io::holds_close(&app, id));
+		drop(working);
+		super::poll(&mut app);
+		assert!(!super::io::holds_close(&app, id));
 	}
 
 	/// Closing an unsaved notebook again while it asks opens no second

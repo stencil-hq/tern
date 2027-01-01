@@ -431,11 +431,13 @@ pub fn stat(
 	let ticket = app.files.client.stat(file);
 	let reply: StatReply = Box::new(move |app, found| reply(app, found.map(|(_, stat)| stat)));
 	app.files.stats.push((ticket, reply));
+	// One that fails at once (no link) is heard on the next poll.
+	app.files.waker.wake();
 }
 
 /// Asks `file`'s hub for its canonical path (a remote `~` expanded); `reply`
 /// gets `None` when nothing is there.
-pub(super) fn locate(
+pub(in crate::view) fn locate(
 	app: &mut Tern,
 	file: &FileRef,
 	reply: impl FnOnce(&mut Tern, Option<PathBuf>) + 'static,
@@ -444,6 +446,8 @@ pub(super) fn locate(
 	let reply: StatReply =
 		Box::new(move |app, found| reply(app, found.ok().map(|(path, _)| PathBuf::from(path))));
 	app.files.stats.push((ticket, reply));
+	// One that fails at once (no link) is heard on the next poll.
+	app.files.waker.wake();
 }
 
 /// Finds `query` in the project holding `dir` on `host` through its hub

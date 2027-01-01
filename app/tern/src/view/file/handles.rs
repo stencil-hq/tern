@@ -79,6 +79,7 @@ pub fn open_document(app: &mut Tern, block: u64, file: &FileRef, create: bool) -
 		text: None,
 		saving: None,
 		closing: false,
+		before: None,
 	});
 	files.bind_handles();
 	handle
@@ -102,6 +103,13 @@ pub fn document(app: &Tern, h: DocHandle) -> Option<DocState> {
 		});
 	};
 	Some(state_of(doc, &app.files.client))
+}
+
+/// Whether handles `a` and `b` have the same document: one file, whatever
+/// names they were opened by. Known once both are past [`Load::Opening`].
+pub fn same_document(app: &Tern, a: DocHandle, b: DocHandle) -> bool {
+	let doc = |h| app.files.doc_of_handle(h).map(|d| d.id);
+	doc(a).is_some_and(|a| doc(b) == Some(a))
 }
 
 /// Puts `changes`, made against version `version` of handle `h`'s text,
@@ -162,6 +170,7 @@ pub fn save_document(
 	if let Some(b) = app.files.bound_mut(h) {
 		b.saving = Some((to, over, create_dirs));
 		b.save = SaveState::Saving;
+		b.before = None;
 	}
 	flush_handles(app);
 }
@@ -183,6 +192,32 @@ pub fn revert_document(app: &mut Tern, h: DocHandle) {
 	}
 	if let Some(doc) = app.files.doc_of_handle(h).map(|d| d.id) {
 		app.files.client.revert(doc);
+	}
+}
+
+/// Whether another program changed the file of handle `h`'s document, now
+/// `stat`, under its unsaved text.
+pub fn changed_on_disk(app: &Tern, h: DocHandle, stat: &wire::Stat) -> bool {
+	app.files.doc_of_handle(h).is_some_and(|d| {
+		d.bar == Bar::Conflict
+			|| d
+				.disk
+				.is_none_or(|disk| (disk.mtime, disk.size) != (stat.mtime, stat.size))
+	})
+}
+
+/// Handle `h`'s text as the user is asked about it
+/// ([`overwritten_document`]).
+pub fn unsaved_document(app: &Tern, h: DocHandle) -> Option<wire::Unsaved> {
+	app.files.client.unsaved(app.files.doc_of_handle(h)?.id)
+}
+
+/// A Save As the user chose wrote over `unsaved`, the text handle `h`'s
+/// document had as they were asked: its hub drops that, not what was typed
+/// since, nor the text of a file renamed since.
+pub fn overwritten_document(app: &Tern, h: DocHandle, unsaved: wire::Unsaved) {
+	if let Some(doc) = app.files.doc_of_handle(h) {
+		app.files.client.overwritten(doc.id, unsaved);
 	}
 }
 
@@ -238,6 +273,28 @@ pub fn close_document(app: &mut Tern, h: DocHandle) {
 	app.files.close_unused();
 }
 
+/// Handle `h`'s Save As failed: its document, which [`save_document`] moved to
+/// the new path, is where it was again, or where a rename put it meanwhile.
+pub fn move_back(app: &mut Tern, h: DocHandle) {
+	let Some((doc, to, before)) = app
+		.files
+		.bound_mut(h)
+		.and_then(|b| Some((b.doc?, b.file.clone(), b.before.take()?)))
+	else {
+		return;
+	};
+	let Some(now) = app.files.doc(doc).map(|d| d.file.clone()) else {
+		return;
+	};
+	let file = if now == to { before } else { now };
+	doc_moved(app, doc, &file.path.to_string_lossy());
+	for b in &mut app.files.handles {
+		if b.doc == Some(doc) {
+			b.file = file.clone();
+		}
+	}
+}
+
 /// Hands a change already in document `doc`'s text to its hub and marks
 /// the blocks showing it.
 pub(super) fn remote_edit(app: &mut Tern, doc: u64, changes: &ChangeSet) {
@@ -261,6 +318,11 @@ pub(super) fn flush_handles(app: &mut Tern) -> bool {
 			continue;
 		};
 		let id = doc.id;
+		// Nothing is written at a new file's own name by a Save As: whether its
+		// folder takes one does not matter.
+		let elsewhere = doc.disk.is_none()
+			&& matches!(b.saving, Some((Some(_), ..)))
+			&& !app.files.client.refused(id);
 		// Why it cannot take them, if it cannot.
 		let refused = match &doc.load {
 			Load::Opening | Load::Loading { .. } => continue,
@@ -273,7 +335,7 @@ pub(super) fn flush_handles(app: &mut Tern) -> bool {
 			Load::Ready if doc.text.is_none() => {
 				Some(stencil_i18n::tr!("files_carly.file_handles.the_file_is_not_text").into_owned())
 			},
-			Load::Ready => doc.read_only.clone(),
+			Load::Ready => doc.read_only.clone().filter(|_| !elsewhere),
 		};
 		let text = doc.text.clone();
 		if let Some(why) = refused {
@@ -337,6 +399,7 @@ pub(super) fn save_handle(
 	let Some(path) = to else {
 		return;
 	};
+	app.files.handles[at].before = app.files.doc(doc).map(|d| d.file.clone());
 	let from = app.files.handles[at].file.clone();
 	let to = FileRef { host: from.host, path };
 	follow(app, &from, &to);

@@ -225,6 +225,20 @@ impl NotebookSession {
 		send_notebook(shared, *id, request);
 	}
 
+	/// Sends `request` on the connection there is now, never on a later one.
+	/// What it returns says whether that connection still stands: once it does
+	/// not, no answer comes.
+	pub fn send_once(&self, request: &NotebookRequest) -> Box<dyn Fn() -> bool> {
+		let (id, shared) = &*self.link.lock();
+		let generation = shared.meta.pull_gen.load(Ordering::Relaxed);
+		match serde_json::to_string(request) {
+			Ok(json) => shared.send_gen(&Request::Notebook { id: *id, json }, generation),
+			Err(error) => tracing::warn!(id, %error, "cannot encode a notebook request"),
+		}
+		let shared = Arc::downgrade(shared);
+		Box::new(move || shared.upgrade().is_some_and(|s| s.pull_current(generation)))
+	}
+
 	/// The replies other than kernel events that arrived since the last
 	/// call, oldest first.
 	pub fn take(&self) -> Vec<NotebookReply> {

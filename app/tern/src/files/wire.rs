@@ -345,6 +345,17 @@ pub struct ReplaceError {
 	pub message: String,
 }
 
+/// Unsaved text as a window's user was asked about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsaved {
+	/// The buffer that holds it.
+	pub handle:  u64,
+	/// The buffer's path ([`Meta::path`]).
+	pub path:    String,
+	/// The buffer's version.
+	pub version: u64,
+}
+
 /// What a window asks a file hub.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -462,6 +473,11 @@ pub enum Request {
 		/// The file.
 		handle: u64,
 	},
+	/// A Save As wrote over the file of this text, which its user agreed to
+	/// overwrite: it goes, unless its buffer has another path or text by now. A
+	/// hub below level 115 skips this: the text stays, in conflict with the
+	/// file.
+	Overwritten(Unsaved),
 	/// Read `handle`'s file again in another encoding (a label
 	/// `encoding_rs` knows), dropping unsaved changes.
 	Reopen {
@@ -936,6 +952,13 @@ impl From<&Request> for pb::Request {
 			}),
 			Request::Revert { handle } => Kind::Revert(w::Revert { handle: *handle }),
 			Request::Discard { handle } => Kind::Discard(w::Discard { handle: *handle }),
+			Request::Overwritten(Unsaved { handle, path, version }) => {
+				Kind::Overwritten(w::Overwritten {
+					handle:  *handle,
+					path:    path.clone(),
+					version: *version,
+				})
+			},
 			Request::Reopen { handle, encoding } => {
 				Kind::Reopen(w::Reopen { handle: *handle, encoding: encoding.clone() })
 			},
@@ -1060,6 +1083,9 @@ impl TryFrom<pb::Request> for Request {
 			},
 			Kind::Revert(m) => Self::Revert { handle: m.handle },
 			Kind::Discard(m) => Self::Discard { handle: m.handle },
+			Kind::Overwritten(m) => {
+				Self::Overwritten(Unsaved { handle: m.handle, path: m.path, version: m.version })
+			},
 			Kind::Reopen(m) => Self::Reopen { handle: m.handle, encoding: m.encoding },
 			Kind::Close(m) => Self::Close { handle: m.handle, replica: m.replica, unseen: m.unseen },
 			Kind::Stat(m) => Self::Stat { id: m.id, path: m.path },
@@ -1919,6 +1945,7 @@ mod tests {
 			},
 			Request::Revert { handle: 15 },
 			Request::Discard { handle: 33 },
+			Request::Overwritten(Unsaved { handle: 36, path: String::from("/c"), version: 37 }),
 			Request::Reopen { handle: 16, encoding: String::from("windows-1252") },
 			Request::Close { handle: 17, replica: 35, unseen: true },
 			Request::Stat { id: 18, path: String::from("/d") },

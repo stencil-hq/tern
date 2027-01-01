@@ -75,7 +75,6 @@ impl Desk {
 	fn save_to(&mut self, path: &Path) {
 		self.run("notebook save");
 		self.answer(DialogResult::Save(Some(path.to_path_buf())));
-		assert_eq!(self.notebook()["dirty"], false, "the save started");
 	}
 
 	/// The save fails: the notebook has unsaved changes again.
@@ -142,12 +141,18 @@ fn a_cancelled_first_save_can_go_to_the_same_path_again() {
 	desk.run("file disk theirs");
 	desk.new_notebook();
 	desk.save_to(&path);
+	// About the typing, then about their write.
+	desk.asks_overwrite();
+	desk.press(OVERWRITE);
 	desk.asks_overwrite();
 	desk.press(CANCEL);
 	assert_eq!(std::fs::read_to_string(&path).expect("their file"), "theirs");
 	desk.save_to(&path);
-	desk.asks_overwrite();
-	desk.press(OVERWRITE);
+	// Nothing was written, so the typing is still there to ask about.
+	for _ in 0..2 {
+		desk.asks_overwrite();
+		desk.press(OVERWRITE);
+	}
 	desk.lands(&path);
 }
 

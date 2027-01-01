@@ -58,7 +58,7 @@ impl Desk {
 		desk.run("type x");
 		std::fs::write(&path, theirs).expect("their write");
 		desk.save_new(&path);
-		desk.run("notebook wait");
+		desk.over_typing();
 		assert_eq!(desk.dialogs().len(), 1);
 		assert_eq!(desk.cells(), ["mine = 1"]);
 		(desk, path)
@@ -75,7 +75,7 @@ impl Desk {
 		desk.run("type x");
 		std::fs::write(&path, THEIRS).expect("their write");
 		desk.save_new(&path);
-		desk.run("notebook wait");
+		desk.over_typing();
 		assert_eq!(desk.dialogs().len(), 2);
 		(desk, path)
 	}
@@ -92,6 +92,16 @@ impl Desk {
 		self.run("notebook type mine = 1");
 		self.run("notebook save");
 		self.answer(0, DialogResult::Save(Some(path.to_path_buf())));
+	}
+
+	/// Answers Overwrite to the first question, about the file block's unsaved
+	/// typing; the ones about their write follow.
+	#[track_caller]
+	fn over_typing(&mut self) {
+		self.run("notebook wait");
+		assert_eq!(self.dialogs().len(), 1);
+		self.press(0, OVERWRITE);
+		self.run("notebook wait");
 	}
 
 	/// The only notebook block's state.

@@ -1451,6 +1451,25 @@ fn a_disconnected_thumbnail_wakes_files_and_completes_without_a_pane() {
 	}
 }
 
+/// Closing a renamed notebook waits for such an answer.
+#[test]
+fn a_file_located_on_a_host_out_of_reach_wakes_files_and_answers() {
+	let dir = tempfile::tempdir().unwrap();
+	let mut app = Tern::new(Session::new(Settings::default(), dir.path().to_path_buf(), true));
+	let (wake, woke) = flume::bounded(1);
+	app.files.set_wake(stencil_thread::Wake::new(move || {
+		let _ = wake.try_send(());
+	}));
+	let (reply, result) = flume::bounded(1);
+	let file = FileRef { host: 1, path: PathBuf::from("/notes/a.ipynb") };
+	locate(&mut app, &file, move |_, path| reply.send(path).unwrap());
+	woke
+		.try_recv()
+		.expect("a failed request wakes Files even without a hub reply");
+	poll(&mut app);
+	assert!(result.try_recv().expect("callback delivered").is_none());
+}
+
 /// A file `name` holding `text` in `dir`, by its canonical path.
 fn file_in(dir: &Path, name: &str, text: &str) -> FileRef {
 	let path = dir.join(name);

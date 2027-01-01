@@ -278,6 +278,14 @@ message Request {
   message Discard {
     uint64 handle = 1;
   }
+  // A Save As wrote over a file whose unsaved changes its user agreed to
+  // overwrite: they go if the file is still at `path` and its text still at
+  // `version`. Level 115.
+  message Overwritten {
+    uint64 handle = 1;
+    string path = 2;
+    uint64 version = 3;
+  }
   // Read a file again in another encoding, dropping unsaved changes.
   message Reopen {
     uint64 handle = 1;
@@ -434,6 +442,7 @@ message Request {
     Moved moved = 25;
     SaveNoteImage save_note_image = 26;
     Discard discard = 27;
+    Overwritten overwritten = 28;
   }
 }
 
