@@ -160,7 +160,7 @@ Raised by `tern` members; the member pages give each in context.
 | `timed out` | `tern.kv.get`, `set` in the window half | The first read of `kv.json` took over a second |
 | `tern.fs.<verb> <path>: <io error>` | `tern.fs.read`, `list`, `mkdir`; `write` and `remove` fail their awaitable | The operation failed |
 | `tern.process.run: argv is empty` | `tern.process.run` | |
-| `tern.process.run <program>: <io error>` | `tern.process.run` | The program could not start (not found, not executable) |
+| `tern.process.run <program>: <io error>`, `tern.process.spawn <program>: <io error>` | Never raised: `result.error` in the callback, or the awaitable's error | The program could not start (not found, not executable) |
 | `tern.process.run(argv, opts?, cb): bad arguments` | `tern.process.run` | The arguments after `argv` are not `cb` or `opts, cb` |
 | `tern.process is not available on iOS` | `tern.process.run` | iOS forbids starting processes; branch on `tern.runtime.os` |
 | `tern.fetch(url, opts?, cb): bad arguments` | `tern.fetch` | The arguments are not `(url, cb)`, `(url, opts, cb)` or `(url, nil, cb)` |

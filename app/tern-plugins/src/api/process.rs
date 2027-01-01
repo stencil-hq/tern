@@ -6,6 +6,11 @@
 //! `opts.exit` the same way, as hook `process`. iOS has no processes: both
 //! raise there.
 //!
+//! A child starts on the blocking pool ([`Launch`]): the system can take
+//! long to start a program (an antivirus scan, a slow disk), and a window
+//! VM's thread is the UI's. A program that cannot start therefore says so
+//! where its end would arrive, not at the call.
+//!
 //! A child belongs to the plugin's [`Children`](crate::vm::Children), not
 //! to the VM: when the VM is gone by the time it ends (a reload, a daemon
 //! handover), its end reaches the plugin's newest VM as a `process_exit`
@@ -18,11 +23,17 @@
 //! ([`set_login_path`]): an app started from the Dock has only the
 //! system's, where the user's tools (Homebrew's, a toolchain's) are not.
 
-use std::rc::Rc;
 #[cfg(all(unix, hosts))]
-use std::{ffi::OsStr, sync::OnceLock};
+use std::ffi::OsStr;
+use std::rc::Rc;
 #[cfg(hosts)]
-use std::{rc::Weak, sync::Arc, time::Instant};
+use std::{
+	path::PathBuf,
+	process::{Command, Stdio},
+	rc::Weak,
+	sync::{Arc, OnceLock},
+	time::Instant,
+};
 
 use mlua::{AnyUserData, Function, Lua, Table, Value};
 #[cfg(hosts)]
@@ -39,7 +50,7 @@ use crate::vm::{Awaitable, Cap, Profile, State};
 #[cfg(hosts)]
 use crate::vm::{
 	Children, Ready,
-	children::{Capture, Exit},
+	children::{Capture, End, Exit},
 };
 
 /// The hook every process callback runs as.
@@ -121,14 +132,22 @@ pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Resul
 	tern.set("process", process)
 }
 
-/// The argument of `tern.process.run`'s callback for `exit`.
+/// The argument of `tern.process.run`'s callback for `end`; a program that
+/// could not start has status -1, no output and an `error`.
 #[cfg(hosts)]
-pub(super) fn table(lua: &Lua, exit: &Exit) -> mlua::Result<Table> {
+pub(super) fn table(lua: &Lua, end: &End) -> mlua::Result<Table> {
 	let t = lua.create_table()?;
-	t.set("status", exit.status)?;
-	t.set("stdout", lua.create_string(exit.stdout.head())?)?;
-	t.set("stderr", lua.create_string(exit.stderr.head())?)?;
-	t.set("timed_out", exit.timed_out)?;
+	let (status, stdout, stderr, timed_out) = match end {
+		Ok(exit) => (exit.status, exit.stdout.head(), exit.stderr.head(), exit.timed_out),
+		Err(error) => {
+			t.set("error", error.as_str())?;
+			(-1, &[][..], &[][..], false)
+		},
+	};
+	t.set("status", status)?;
+	t.set("stdout", lua.create_string(stdout)?)?;
+	t.set("stderr", lua.create_string(stderr)?)?;
+	t.set("timed_out", timed_out)?;
 	Ok(t)
 }
 
@@ -159,92 +178,117 @@ fn spawn(
 	Err(unavailable())
 }
 
-/// `argv` as a child of `state`'s plugin for `call`: piped stdio, the
-/// plugin directory or `opts.cwd`, the owner's variables, then `opts.env`,
-/// then `TERN_PLUGIN_DATA`.
-///
-/// # Errors
-/// When `argv` is empty or `cwd` or `env` has the wrong type.
+/// A child of a plugin yet to start, taken from its VM so that another
+/// thread can start it.
 #[cfg(hosts)]
-fn command(
-	state: &State,
-	call: &str,
-	argv: &[String],
-	opts: Option<&Table>,
-) -> mlua::Result<std::process::Command> {
-	use std::process::{Command, Stdio};
+struct Launch {
+	/// The API function that starts it, for errors.
+	call:    &'static str,
+	/// The program, looked up on `PATH`.
+	program: String,
+	/// Its arguments.
+	args:    Vec<String>,
+	/// Its working directory: `opts.cwd` or the plugin's.
+	dir:     PathBuf,
+	/// Its variables besides the inherited ones, later ones winning: the
+	/// owner's, then `opts.env`.
+	env:     Vec<(String, String)>,
+	/// The plugin's data directory, its `TERN_PLUGIN_DATA`.
+	data:    PathBuf,
+}
 
-	let (program, args) = argv
-		.split_first()
-		.ok_or_else(|| mlua::Error::runtime(stencil_i18n::tr!("process.empty_argv", call = call)))?;
-	let (cwd, vars) = match opts {
-		Some(opts) => (opts.get::<Option<String>>("cwd")?, opts.get::<Option<Table>>("env")?),
-		None => (None, None),
-	};
-	let process_env = state.process_env.borrow();
-	let mut cmd = Command::new(program);
-	#[cfg(unix)]
-	{
-		let sets_path = process_env.iter().any(|(key, _)| key == "PATH")
-			|| vars
-				.as_ref()
-				.map(|vars| vars.contains_key("PATH"))
-				.transpose()?
-				.unwrap_or_default();
-		if !sets_path && let Some(path) = login_path() {
+#[cfg(hosts)]
+impl Launch {
+	/// `argv` as a child of `state`'s plugin for `call`.
+	///
+	/// # Errors
+	/// When `argv` is empty or `cwd` or `env` has the wrong type.
+	fn new(
+		state: &State,
+		call: &'static str,
+		argv: &[String],
+		opts: Option<&Table>,
+	) -> mlua::Result<Self> {
+		let (program, args) = argv.split_first().ok_or_else(|| {
+			mlua::Error::runtime(stencil_i18n::tr!("process.empty_argv", call = call))
+		})?;
+		let (cwd, vars) = match opts {
+			Some(opts) => (opts.get::<Option<String>>("cwd")?, opts.get::<Option<Table>>("env")?),
+			None => (None, None),
+		};
+		let mut env = state.process_env.borrow().clone();
+		if let Some(vars) = vars {
+			for pair in vars.pairs() {
+				env.push(pair?);
+			}
+		}
+		Ok(Self {
+			call,
+			program: program.clone(),
+			args: args.to_vec(),
+			dir: cwd.map_or_else(|| state.dir.clone(), |cwd| state.resolve(&cwd)),
+			env,
+			data: state.data.clone(),
+		})
+	}
+
+	/// Starts the child on the blocking pool, its pipes on the shared I/O
+	/// runtime.
+	///
+	/// # Errors
+	/// When the program cannot be started: `<call> <program>: <error>`.
+	async fn start(self) -> Result<tokio::process::Child, String> {
+		stencil_os::unblock(Qos::User, move || {
+			let _runtime = stencil_os::io(Qos::User).enter();
+			tokio::process::Command::from(self.command())
+				.spawn()
+				.map_err(|error| {
+					stencil_i18n::tr!(
+						"process.io",
+						call = self.call,
+						program = self.program.as_str(),
+						error = error.to_string()
+					)
+				})
+		})
+		.await
+		.map_err(|error| error.to_string())
+		.flatten()
+	}
+
+	/// The command that starts it with piped stdio. May wait for the login
+	/// shell ([`set_login_path`]) and searches its `PATH` on disk.
+	fn command(&self) -> Command {
+		let mut cmd = Command::new(&self.program);
+		#[cfg(unix)]
+		if !self.env.iter().any(|(key, _)| key == "PATH")
+			&& let Some(path) = login_path()
+		{
 			// Found here so std can `posix_spawn` it: a bare name under a
 			// replaced `PATH` makes it fork the whole process instead.
-			let found = (!program.contains('/'))
-				.then(|| stencil_os::path::which(program, OsStr::new(path), None))
+			let found = (!self.program.contains('/'))
+				.then(|| stencil_os::path::which(&self.program, OsStr::new(path), None))
 				.flatten();
 			if let Some(found) = found {
 				use std::os::unix::process::CommandExt as _;
 
 				cmd = Command::new(found);
-				cmd.arg0(program);
+				cmd.arg0(&self.program);
 			}
 			cmd.env("PATH", path);
 		}
+		// No console window (or Windows Terminal tab) per child from GUI
+		// `tern.exe`.
+		stencil_os::console::windowless(&mut cmd);
+		cmd.args(&self.args)
+			.stdin(Stdio::piped())
+			.stdout(Stdio::piped())
+			.stderr(Stdio::piped())
+			.current_dir(&self.dir)
+			.envs(self.env.iter().map(|(key, value)| (key, value)))
+			.env("TERN_PLUGIN_DATA", &self.data);
+		cmd
 	}
-	// No console window (or Windows Terminal tab) per child from GUI `tern.exe`.
-	stencil_os::console::windowless(&mut cmd);
-	cmd.args(args)
-		.stdin(Stdio::piped())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped());
-	match cwd {
-		Some(cwd) => cmd.current_dir(state.resolve(&cwd)),
-		None => cmd.current_dir(&state.dir),
-	};
-	cmd.envs(process_env.iter().map(|(key, value)| (key, value)));
-	drop(process_env);
-	if let Some(vars) = vars {
-		for pair in vars.pairs::<String, String>() {
-			let (key, value) = pair?;
-			cmd.env(key, value);
-		}
-	}
-	cmd.env("TERN_PLUGIN_DATA", &state.data);
-	Ok(cmd)
-}
-
-/// Starts `cmd` on the calling thread, its pipes on the shared I/O runtime.
-///
-/// # Errors
-/// When the program cannot be started: `<call> <program>: <error>`.
-#[cfg(hosts)]
-fn start(cmd: std::process::Command, call: &str) -> mlua::Result<tokio::process::Child> {
-	let mut cmd = tokio::process::Command::from(cmd);
-	let _runtime = stencil_os::io(Qos::User).enter();
-	cmd.spawn().map_err(|e| {
-		let program = cmd.as_std().get_program().to_string_lossy();
-		mlua::Error::runtime(stencil_i18n::tr!(
-			"process.io",
-			call = call,
-			program = program,
-			error = e.to_string()
-		))
-	})
 }
 
 /// Starts `argv` for `tern.process.run`; its result goes to `cb`, or to
@@ -267,7 +311,7 @@ fn run(
 	const CAP: usize = 16 << 20;
 
 	const CALL: &str = "tern.process.run";
-	let cmd = command(state, CALL, argv, opts)?;
+	let launch = Launch::new(state, CALL, argv, opts)?;
 	let (stdin, timeout) = match opts {
 		None => (None, None),
 		Some(opts) => (
@@ -277,17 +321,23 @@ fn run(
 			super::timeout(opts)?,
 		),
 	};
-	let mut child = start(cmd, CALL)?;
-	let pid = child.id().unwrap_or_default();
-	let input = child.stdin.take();
-	let mut out = child.stdout.take();
-	let mut err = child.stderr.take();
-	let deadline = timeout.map(|timeout| Instant::now() + timeout);
 	let (children, origin) = state.children();
 	#[cfg(unix)]
-	let stopped = children.watch(pid);
+	let stopped = children.watch(origin, id);
 
 	stencil_os::io(Qos::User).spawn(async move {
+		let mut child = match launch.start().await {
+			Ok(child) => child,
+			Err(error) => {
+				children.finish(origin, id, Err(error), Finished::process);
+				return;
+			},
+		};
+		let pid = child.id().unwrap_or_default();
+		let input = child.stdin.take();
+		let mut out = child.stdout.take();
+		let mut err = child.stderr.take();
+		let deadline = timeout.map(|timeout| Instant::now() + timeout);
 		let (mut out_seen, mut err_seen) = (Capture::new(CAP), Capture::new(CAP));
 		let drive = async {
 			let write = async move {
@@ -349,7 +399,7 @@ fn run(
 		#[cfg(not(unix))]
 		let (status, timed_out) = drive.await;
 		let exit = Exit { pid, status, stdout: out_seen, stderr: err_seen, timed_out };
-		children.finish(origin, id, exit, Finished::process);
+		children.finish(origin, id, Ok(exit), Finished::process);
 	});
 	// Only the VM's thread drains `finished`, so registering after the spawn
 	// cannot miss the outcome.
@@ -384,8 +434,8 @@ pub struct Spawned {
 struct Child {
 	/// The child's id in its VM ([`State::spawned`]).
 	id:      u64,
-	/// Its process id.
-	pid:     u32,
+	/// Its process id, once it started.
+	pid:     Arc<OnceLock<u32>>,
 	/// The VM's state (gone once the VM is).
 	state:   Weak<State>,
 	/// Asks the child's watcher to signal it; fails once the child ended.
@@ -395,7 +445,7 @@ struct Child {
 #[cfg(hosts)]
 impl UserData for Child {
 	fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
-		fields.add_field_method_get("pid", |_, child| Ok(child.pid));
+		fields.add_field_method_get("pid", |_, child| Ok(child.pid.get().copied()));
 	}
 
 	fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
@@ -407,8 +457,8 @@ impl UserData for Child {
 				.get(&child.id)
 				.and_then(|spawned| spawned.stdin.as_ref())
 				.ok_or_else(closed)?;
-			// Fails once the child ended or a write to it failed: its writer is
-			// gone.
+			// Fails once the child ended or could not start, or a write to it
+			// failed: its writer is gone.
 			stdin.send(data.as_bytes().to_vec()).map_err(|_| closed())
 		});
 		methods.add_method("close_stdin", |_, child, ()| {
@@ -691,17 +741,15 @@ fn spawn(
 		stderr = opts.get::<Option<Function>>("stderr")?;
 		exit = opts.get::<Option<Function>>("exit")?;
 	}
-	let mut child = start(command(state, CALL, argv, opts)?, CALL)?;
-	let pid = child.id().unwrap_or_default();
-	let input = child.stdin.take();
-	let mut out = child.stdout.take();
-	let mut err = child.stderr.take();
+	let launch = Launch::new(state, CALL, argv, opts)?;
 	let id = state.id();
 	let (children, origin) = state.children();
 	#[cfg(unix)]
-	let stopped = children.watch(pid);
-	let (stdin, queue) = flume::unbounded::<Vec<u8>>();
+	let stopped = children.watch(origin, id);
 	let (signals, signalled) = flume::unbounded::<Signal>();
+	let started = Arc::new(OnceLock::new());
+	let handle = Child { id, pid: Arc::clone(&started), state: Rc::downgrade(state), signals };
+	let (stdin, queue) = flume::unbounded::<Vec<u8>>();
 	let backlog = Arc::new(Backlog::default());
 	let outlet = |stream, wanted| Outlet {
 		children: children.clone(),
@@ -716,6 +764,19 @@ fn spawn(
 	let to_err = outlet(Stream::Stderr, stderr.is_some());
 
 	stencil_os::io(Qos::User).spawn(async move {
+		let mut child = match launch.start().await {
+			Ok(child) => child,
+			Err(error) => {
+				// Closed before the end is told: a write from `exit` raises.
+				drop(queue);
+				children.finish(origin, id, Err(error), Finished::spawned);
+				return;
+			},
+		};
+		let pid = *started.get_or_init(|| child.id().unwrap_or_default());
+		let input = child.stdin.take();
+		let mut out = child.stdout.take();
+		let mut err = child.stderr.take();
 		// Tails only: the callbacks took the rest.
 		let (mut out_seen, mut err_seen) = (Capture::new(0), Capture::new(0));
 		let drive = async {
@@ -778,7 +839,7 @@ fn spawn(
 		#[cfg(not(unix))]
 		let status = drive.await;
 		let exit = Exit { pid, status, stdout: out_seen, stderr: err_seen, timed_out: false };
-		children.finish(origin, id, exit, Finished::spawned);
+		children.finish(origin, id, Ok(exit), Finished::spawned);
 	});
 	// Only the VM's thread drains `finished`, so registering after the spawn
 	// cannot miss the output.
@@ -790,7 +851,7 @@ fn spawn(
 		scope,
 		stdin: Some(stdin),
 	});
-	lua.create_userdata(Child { id, pid, state: Rc::downgrade(state), signals })
+	lua.create_userdata(handle)
 }
 
 /// Readies the callback of spawned child `id` for `output`, one call per
@@ -831,13 +892,19 @@ pub(super) fn output(
 	}
 }
 
-/// Spawned child `id` ended with `exit`: forgets its callbacks and stdin;
-/// its `exit` callback, ready with `{pid, status, stderr}`.
+/// Spawned child `id` came to its `end`: forgets its callbacks and stdin;
+/// its `exit` callback, ready with [`exit_table`]. A program that could not
+/// start is logged when there is no such callback.
 #[cfg(hosts)]
-pub(super) fn ended(lua: &Lua, state: &State, id: u64, exit: &Exit) -> Option<Ready> {
+pub(super) fn ended(lua: &Lua, state: &State, id: u64, end: &End) -> Option<Ready> {
 	let child = state.spawned.borrow_mut().remove(&id)?;
-	let func = child.exit?;
-	match exit_table(lua, exit, child.stderr.is_none()) {
+	let Some(func) = child.exit else {
+		if let Err(error) = end {
+			tracing::warn!(plugin = state.id, %error, "a plugin child did not start");
+		}
+		return None;
+	};
+	match exit_table(lua, end, child.stderr.is_none()) {
 		Ok(t) => Some(Ready { hook: HOOK, scope: child.scope, func, args: vec![Value::Table(t)] }),
 		Err(error) => {
 			tracing::warn!(plugin = state.id, %error, "cannot hand a child's end to Lua");
@@ -847,13 +914,22 @@ pub(super) fn ended(lua: &Lua, state: &State, id: u64, exit: &Exit) -> Option<Re
 }
 
 /// The `exit` callback's argument: `{pid, status, stderr}`, `stderr` the
-/// tail of the child's standard error when `tail`, else empty.
+/// tail of the child's standard error when `tail`, else empty; a program
+/// that could not start has status -1, no pid and an `error`.
 #[cfg(hosts)]
-fn exit_table(lua: &Lua, exit: &Exit, tail: bool) -> mlua::Result<Table> {
+fn exit_table(lua: &Lua, end: &End, tail: bool) -> mlua::Result<Table> {
 	let t = lua.create_table()?;
-	t.set("pid", exit.pid)?;
-	t.set("status", exit.status)?;
-	let stderr = if tail { exit.stderr.tail() } else { Vec::new() };
+	let (status, stderr) = match end {
+		Ok(exit) => {
+			t.set("pid", exit.pid)?;
+			(exit.status, if tail { exit.stderr.tail() } else { Vec::new() })
+		},
+		Err(error) => {
+			t.set("error", error.as_str())?;
+			(-1, Vec::new())
+		},
+	};
+	t.set("status", status)?;
 	t.set("stderr", lua.create_string(stderr)?)?;
 	Ok(t)
 }

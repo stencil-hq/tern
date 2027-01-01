@@ -5,12 +5,12 @@
 //! own members (`tern.block`, `tern.command`, …) to the table `install`
 //! returns.
 //!
-//! Processes run on the shared I/O runtime; owners' blocking work
-//! ([`awaitable::Awaitable::off_thread`]) runs on threads of its own and
-//! requests on a few shared ones ([`off_thread`]). Results, and what a
-//! spawned child or a streamed request hands over as it goes, wait in
-//! `State::finished` until [`finished`] hands them to the callback or
-//! awaitable on the VM's thread.
+//! Processes start on the blocking pool and run on the shared I/O runtime;
+//! owners' blocking work ([`awaitable::Awaitable::off_thread`]) runs on
+//! threads of its own and requests on a few shared ones ([`off_thread`]).
+//! Results, and what a spawned child or a streamed request hands over as it
+//! goes, wait in `State::finished` until [`finished`] hands them to the
+//! callback or awaitable on the VM's thread.
 
 use std::{
 	collections::HashSet,
@@ -26,7 +26,7 @@ use stencil_thread::{Builder, Qos, Wake};
 #[cfg(hosts)]
 use crate::vm::Profile;
 #[cfg(hosts)]
-use crate::vm::children::Exit;
+use crate::vm::children::{self, End};
 use crate::vm::{Cap, ProcessExit, Ready, State};
 
 pub(crate) mod awaitable;
@@ -63,16 +63,16 @@ pub(crate) struct Finished {
 }
 
 impl Finished {
-	/// Child `exit`'s end for its callback or awaitable `id`, ending now.
+	/// A child's `end` for its callback or awaitable `id`, ending now.
 	#[cfg(hosts)]
-	pub(crate) fn process(id: u64, exit: Exit) -> Self {
-		Self { id, at: Instant::now(), outcome: Outcome::Process(exit) }
+	pub(crate) fn process(id: u64, end: End) -> Self {
+		Self { id, at: Instant::now(), outcome: Outcome::Process(end) }
 	}
 
 	/// The end of spawned child `id`, ending now.
 	#[cfg(hosts)]
-	pub(crate) fn spawned(id: u64, exit: Exit) -> Self {
-		Self { id, at: Instant::now(), outcome: Outcome::Spawned(exit) }
+	pub(crate) fn spawned(id: u64, end: End) -> Self {
+		Self { id, at: Instant::now(), outcome: Outcome::Spawned(end) }
 	}
 
 	/// `output` of spawned child `id`, read now.
@@ -85,15 +85,15 @@ impl Finished {
 /// What a process or request ended with, or what a spawned child or a
 /// streamed request handed over.
 enum Outcome {
-	/// `tern.process.run`'s exit.
+	/// `tern.process.run`'s end.
 	#[cfg(hosts)]
-	Process(Exit),
+	Process(End),
 	/// What a `tern.process.spawn` child wrote.
 	#[cfg(hosts)]
 	Output(process::Output),
-	/// `tern.process.spawn`'s exit, after the last of its output.
+	/// `tern.process.spawn`'s end, after the last of its output.
 	#[cfg(hosts)]
-	Spawned(Exit),
+	Spawned(End),
 	/// A streamed `tern.fetch`'s status and headers, before its body.
 	Head(fetch::Head),
 	/// A piece of a streamed `tern.fetch`'s body.
@@ -165,18 +165,25 @@ pub(crate) fn finished(lua: &Lua, state: &State) -> Vec<(Instant, Ready)> {
 		let at = state.clock.stamp(ended);
 		match outcome {
 			#[cfg(hosts)]
-			Outcome::Process(exit) => {
+			Outcome::Process(end) => {
 				if state.profile == Profile::Carly {
-					let ok = exit.status == 0 && !exit.timed_out;
+					let ok = end
+						.as_ref()
+						.is_ok_and(|exit| exit.status == 0 && !exit.timed_out);
 					state.process_outcomes.borrow_mut().push((id, ok));
 				}
-				answer(lua, state, id, at, "process", process::table(lua, &exit), &mut ready);
+				match end {
+					Err(error) if !state.callbacks.borrow().contains_key(&id) => {
+						awaitable::settle(lua, state, id, Err(error));
+					},
+					end => answer(lua, state, id, at, "process", process::table(lua, &end), &mut ready),
+				}
 			},
 			#[cfg(hosts)]
 			Outcome::Output(output) => process::output(lua, state, id, at, &output, &mut ready),
 			#[cfg(hosts)]
-			Outcome::Spawned(exit) => {
-				ready.extend(process::ended(lua, state, id, &exit).map(|r| (at, r)));
+			Outcome::Spawned(end) => {
+				ready.extend(process::ended(lua, state, id, &end).map(|r| (at, r)));
 			},
 			Outcome::Head(head) => fetch::head(lua, state, id, &head),
 			Outcome::Chunk(chunk) => {
@@ -273,14 +280,14 @@ fn take(state: &State) -> Vec<Finished> {
 }
 
 /// The ends of the processes among `done`, results a VM never took, as
-/// `process_exit` events tell them; requests' results and spawned
-/// children's output are dropped.
+/// `process_exit` events tell them; requests' results, spawned children's
+/// output and children that never started are dropped.
 pub(crate) fn orphaned(done: Vec<Finished>) -> Vec<ProcessExit> {
 	done
 		.into_iter()
 		.filter_map(|f| match f.outcome {
 			#[cfg(hosts)]
-			Outcome::Process(exit) | Outcome::Spawned(exit) => Some(exit.orphaned()),
+			Outcome::Process(end) | Outcome::Spawned(end) => children::orphaned(end),
 			_ => None,
 		})
 		.collect()

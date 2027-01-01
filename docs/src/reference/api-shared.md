@@ -468,18 +468,20 @@ type ProcessResult = {
 	stdout: string,
 	stderr: string,
 	timed_out: boolean,
+	error: string?,
 }
 ```
 
 Starts `argv[1]` with arguments `argv[2..]` directly (no shell), on this
-context's machine, and returns at once. When the process exits and its
-output is read, `cb` runs on the VM's thread as hook `process`.
+context's machine, and returns at once: the process starts off the calling
+thread. When it exits and its output is read, `cb` runs on the VM's thread as
+hook `process`.
 
 Without `cb`, `run(argv, opts?)` returns an `Awaitable<ProcessResult>`.
 Use `:next(function(result, err, cx) ... end)` in a plugin or
-`await(tern.process.run(argv, opts))` in Carly's `lua` tool. Spawn failures
-still raise at the call; process failures are represented by the result's
-status, not an await error.
+`await(tern.process.run(argv, opts))` in Carly's `lua` tool. A program that
+cannot start fails the awaitable; process failures are represented by the
+result's status, not an await error.
 
 | Parameter | Type | Meaning |
 | --- | --- | --- |
@@ -496,10 +498,11 @@ status, not an await error.
 
 | Result field | Meaning |
 | --- | --- |
-| `status` | Exit code; `-1` when killed by the timeout or ended by a signal |
+| `status` | Exit code; `-1` when killed by the timeout, ended by a signal or never started |
 | `stdout` | Captured standard output, at most 16 MiB (the rest is read and discarded) |
 | `stderr` | Captured standard error, at most 16 MiB |
 | `timed_out` | `true` when `timeout_ms` elapsed and the process was killed |
+| `error` | `tern.process.run <program>: <error>` when the program could not start (not found, not executable, bad `cwd`), else `nil` |
 
 Every process also gets `TERN_PLUGIN_DATA` set to `tern.plugin.data`. In
 the window context it also gets `TERN_WINDOW_KEY` set to the window's key
@@ -517,8 +520,6 @@ Raises at the call:
 - `tern.process.run(argv, opts?, cb): bad arguments` when the arguments are
   not `(argv, cb)`, `(argv, opts, cb)` or `(argv, nil, cb)`;
 - `tern.process.run: argv is empty`;
-- `tern.process.run <program>: <error>` when the program cannot be started
-  (not found, not executable, bad `cwd`);
 - `tern.process is not available on iOS` on iOS, in every case.
 
 A non-zero exit is not an error: check `status`. Pending callbacks are
@@ -555,13 +556,14 @@ type SpawnOptions = {
 }
 
 type SpawnExit = {
-	pid: number,
+	pid: number?,
 	status: number,
 	stderr: string,
+	error: string?,
 }
 
 declare extern type Child with
-	pid: number
+	pid: number?
 	function write(self, data: string): ()
 	function close_stdin(self): ()
 	function kill(self, signal: ("terminate" | "interrupt" | "kill")?): ()
@@ -569,7 +571,7 @@ end
 ```
 
 Starts `argv[1]` with arguments `argv[2..]` directly (no shell), on this
-context's machine and on the calling thread, like `run`, and returns its
+context's machine and off the calling thread, like `run`, and returns its
 handle at once. Its output streams to `stdout` and `stderr` and its end to
 `exit`, each on the VM's thread as hook `process`, in the order they
 happened; `exit` comes after the last of the output.
@@ -581,20 +583,21 @@ happened; `exit` comes after the last of the output.
 | `split` | `"lines"` | `"lines"`: each complete line without its `\n` or `\r\n`, then what is left unterminated at the stream's end; `"chunks"`: the bytes of each read. A line past 16 MiB comes in pieces of 16 MiB |
 | `stdout` | none | Called with standard output as it arrives; without it the output is read and dropped |
 | `stderr` | none | Called with standard error as it arrives; without it `exit` gets its last 64 KiB |
-| `exit` | none | Called once when the process ended |
+| `exit` | none | Called once when the process ended or could not start |
 
 | `SpawnExit` field | Meaning |
 | --- | --- |
-| `pid` | Its process id |
-| `status` | Exit code; `-1` when a signal ended it (`child:kill` included) |
+| `pid` | Its process id; `nil` when it could not start |
+| `status` | Exit code; `-1` when a signal ended it (`child:kill` included) or it could not start |
 | `stderr` | The last 64 KiB of its standard error when no `stderr` callback took it, else empty |
+| `error` | `tern.process.spawn <program>: <error>` when the program could not start, else `nil` |
 
 | `Child` member | Meaning |
 | --- | --- |
-| `pid` | Its process id |
-| `write(data)` | Queues `data` for its stdin in order, without blocking; raises `tern.process.spawn: the child's stdin is closed` once `close_stdin` ran or the child ended |
+| `pid` | Its process id; `nil` until it started, which is after `spawn` returned |
+| `write(data)` | Queues `data` for its stdin in order, without blocking, also before it started; raises `tern.process.spawn: the child's stdin is closed` once `close_stdin` ran, or the child ended or could not start |
 | `close_stdin()` | Closes its stdin after what was queued |
-| `kill(signal?)` | `"terminate"` (SIGTERM, default), `"interrupt"` (SIGINT) or `"kill"` (SIGKILL); on Windows each ends the process. No effect once it ended |
+| `kill(signal?)` | `"terminate"` (SIGTERM, default), `"interrupt"` (SIGINT) or `"kill"` (SIGKILL); on Windows each ends the process. A child still starting gets it once it started. No effect once it ended |
 
 A child gets the same environment as `run`'s (`TERN_PLUGIN_DATA`, and
 `TERN_WINDOW_KEY` in the window context). Its stdin stays open until
@@ -608,7 +611,6 @@ is paused, its output waits the same way.
 Raises at the call:
 
 - `tern.process.spawn: argv is empty`;
-- `tern.process.spawn <program>: <error>` when the program cannot be started;
 - `tern.process.spawn: split must be "lines" or "chunks", not <value>`;
 - `tern.process.spawn is not available to Carly` in Carly's VM;
 - `tern.process is not available on iOS` on iOS, in every case.

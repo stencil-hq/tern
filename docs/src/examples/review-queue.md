@@ -71,8 +71,8 @@ The options matter for a program started by a daemon:
 A daemon started by launchd or systemd often has a short `PATH`. The block
 tries `gh` by name first, then the usual install locations
 (`/opt/homebrew/bin`, `/usr/local/bin`, Linuxbrew, `/usr/bin`) that exist
-on disk. `tern.process.run` raises when the program cannot be spawned, so
-each attempt runs under `pcall`, and only when all of them fail does the
+on disk. A program that cannot start arrives as `result.error`, so the
+callback then tries the next place, and only when all of them fail does the
 block report that `gh` is missing.
 
 ### Polling, and stopping

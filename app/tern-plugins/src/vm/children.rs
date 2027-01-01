@@ -86,10 +86,11 @@ struct Brood {
 	exits:  VecDeque<ProcessExit>,
 	/// The last serial given out; 0 names no VM (an adopted child's).
 	serial: u64,
-	/// The running children by process id, each with how a handover stops
-	/// its watcher.
+	/// The children starting or running, by the serial of the VM that
+	/// started each and its id there (0 and its process id once adopted),
+	/// each with how a handover stops its watcher.
 	#[cfg(all(unix, hosts))]
-	live:   HashMap<u32, handover::Stop>,
+	live:   HashMap<(u64, u64), handover::Stop>,
 }
 
 /// A VM as its children's ends reach it.
@@ -178,25 +179,20 @@ impl Children {
 		brood.exits.drain(..).collect()
 	}
 
-	/// Child `exit.pid`, started by VM `origin` for the callback, awaitable
-	/// or spawned child `id`, ended: its result (`result(id, exit)`) goes to
-	/// that VM while it is there, its end to the newest VM otherwise.
+	/// The child VM `origin` started for the callback, awaitable or spawned
+	/// child `id` ended or could not start: its result (`result(id, end)`)
+	/// goes to that VM while it is there, its exit to the newest VM
+	/// otherwise.
 	#[cfg(hosts)]
-	pub(crate) fn finish(
-		&self,
-		origin: u64,
-		id: u64,
-		exit: Exit,
-		result: fn(u64, Exit) -> Finished,
-	) {
+	pub(crate) fn finish(&self, origin: u64, id: u64, end: End, result: fn(u64, End) -> Finished) {
 		let mut brood = self.0.lock();
 		#[cfg(unix)]
-		brood.live.remove(&exit.pid);
+		brood.live.remove(&(origin, id));
 		let wake = if let Some(sink) = brood.vms.get(&origin) {
-			sink.finished.lock().push(result(id, exit));
+			sink.finished.lock().push(result(id, end));
 			sink.wake.clone()
 		} else {
-			brood.keep(exit.orphaned())
+			orphaned(end).map_or(Wake::Noop, |exit| brood.keep(exit))
 		};
 		drop(brood);
 		wake.wake();
@@ -215,6 +211,19 @@ impl Children {
 		drop(brood);
 		wake.wake();
 	}
+}
+
+/// How a child came to its end: its exit, or why it could not start.
+#[cfg(hosts)]
+pub type End = Result<Exit, String>;
+
+/// The exit of a child whose VM is gone, as `process_exit` tells it; one
+/// that could not start has none and is logged.
+#[cfg(hosts)]
+pub fn orphaned(end: End) -> Option<ProcessExit> {
+	end.inspect_err(|error| tracing::warn!(%error, "a plugin child did not start; its VM is gone"))
+		.ok()
+		.map(|exit| exit.orphaned())
 }
 
 /// How a child of `tern.process.run` or `tern.process.spawn` ended, with

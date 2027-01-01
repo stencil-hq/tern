@@ -487,29 +487,23 @@ local function load(state: State)
 	end
 	state.loading = true
 	local argv = { "wc", "-c", "--", state.path :: string }
-	local started = pcall(function()
-		tern.process.run(argv, { timeout_ms = 5000 }, function(result: ProcessResult, _)
-			state.loading = false
-			local size = tonumber(string.match(result.stdout, "^%s*(%d+)"))
-			if result.status == 0 and size and size > MAX_BYTES then
-				state.bytes = size
-				state.problem = {
-					kind = "large",
-					title = state.name .. " is too large to explore",
-					text = state.name .. " is " .. bytes(size) .. "; JSON Explorer reads files up to " .. bytes(MAX_BYTES) .. ".",
-				}
-			else
-				-- wc failing (no such file, a directory) is reported by the read.
-				read(state)
-			end
-			state.cx:render()
-		end)
-	end)
-	if not started then
-		-- No `wc` here (or no processes at all): read directly.
+	tern.process.run(argv, { timeout_ms = 5000 }, function(result: ProcessResult, _)
 		state.loading = false
-		read(state)
-	end
+		local size = tonumber(string.match(result.stdout, "^%s*(%d+)"))
+		if result.status == 0 and size and size > MAX_BYTES then
+			state.bytes = size
+			state.problem = {
+				kind = "large",
+				title = state.name .. " is too large to explore",
+				text = state.name .. " is " .. bytes(size) .. "; JSON Explorer reads files up to " .. bytes(MAX_BYTES) .. ".",
+			}
+		else
+			-- wc failing (no such file, a directory) is reported by the read;
+			-- without a `wc` here, the read is all there is.
+			read(state)
+		end
+		state.cx:render()
+	end)
 end
 
 local function button(label: string, act: string, tone: string): Node

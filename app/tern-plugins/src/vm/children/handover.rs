@@ -51,17 +51,18 @@ pub(super) type Stop = oneshot::Sender<flume::Sender<Running>>;
 pub type Stopped = oneshot::Receiver<flume::Sender<Running>>;
 
 impl Children {
-	/// Registers running child `pid`; a handover stops its watcher through
-	/// the receiver.
-	pub(crate) fn watch(&self, pid: u32) -> Stopped {
+	/// Registers child `id` of VM `origin`, before it starts; a handover
+	/// stops its watcher through the receiver.
+	pub(crate) fn watch(&self, origin: u64, id: u64) -> Stopped {
 		let (stop, stopped) = oneshot::channel();
-		self.0.lock().live.insert(pid, stop);
+		self.0.lock().live.insert((origin, id), stop);
 		stopped
 	}
 
 	/// Stops watching every running child, for the image a daemon `exec`s
 	/// to adopt, and takes the ends no VM took (those of children that
-	/// ended meanwhile included). Call it once the plugin's VMs are gone.
+	/// ended meanwhile included). One still starting is taken once it
+	/// started. Call it once the plugin's VMs are gone.
 	#[must_use]
 	pub fn hand_over(&self) -> (Vec<Running>, Vec<ProcessExit>) {
 		let stops: Vec<Stop> = self.0.lock().live.drain().map(|(_, stop)| stop).collect();
@@ -73,7 +74,7 @@ impl Children {
 			}
 			match answer.recv_timeout(HAND_WAIT) {
 				Ok(child) => running.push(child),
-				// It ended first: its end is among the exits.
+				// It ended first, its end among the exits, or never started.
 				Err(flume::RecvTimeoutError::Disconnected) => {},
 				Err(flume::RecvTimeoutError::Timeout) => {
 					tracing::warn!("a plugin child's watcher did not let go of it; not handed over");
@@ -88,7 +89,7 @@ impl Children {
 	/// output on, reaps it and kills it at its timeout. Its end goes to the
 	/// plugin's newest VM.
 	pub fn adopt(&self, child: Running) {
-		let stopped = self.watch(child.pid);
+		let stopped = self.watch(0, u64::from(child.pid));
 		stencil_os::io(Qos::User).spawn(self.clone().watch_adopted(child, stopped));
 	}
 
@@ -125,7 +126,7 @@ impl Children {
 		match ended {
 			Ok((status, timed_out)) => {
 				let exit = Exit { pid, status, stdout: out_seen, stderr: err_seen, timed_out };
-				self.finish(0, 0, exit, Finished::process);
+				self.finish(0, u64::from(pid), Ok(exit), Finished::process);
 			},
 			Err(reply) => {
 				let _ = reply.send(Running {

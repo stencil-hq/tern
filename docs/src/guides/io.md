@@ -147,20 +147,22 @@ The result:
 
 | Field | Meaning |
 | --- | --- |
-| `status` | Exit code; `-1` when the process was killed (timeout) or ended by a signal. |
+| `status` | Exit code; `-1` when the process was killed (timeout), was ended by a signal or could not start. |
 | `stdout` | Captured standard output, at most 16 MiB (the rest is read and dropped). |
 | `stderr` | Captured standard error, at most 16 MiB. |
 | `timed_out` | `true` when `timeout_ms` elapsed and the process was killed. |
+| `error` | Why the program could not start, `nil` when it did. |
 
-A program that can't start raises at the call: `tern.process.run nope: No
-such file or directory (os error 2)`. An empty `argv` raises too. Bad
-argument shapes raise `tern.process.run(argv, opts?, cb): bad arguments`.
+The process starts off the calling thread, after `tern.process.run`
+returned, so a slow start (an antivirus scan on Windows, a slow disk) never
+holds the window. Two calls in a row may start in either order: start the
+second from the first's callback when it matters.
 
-The process starts on the calling thread before `tern.process.run` returns;
-only the waiting and reading happen elsewhere. Starting is usually quick,
-but in the window half a slow start (a large environment, an antivirus
-scan on Windows) holds the UI thread for that long. It counts against the
-call's wall limit, not its Lua budget.
+A program that can't start therefore doesn't raise at the call. The callback
+gets it as `result.error`, `tern.process.run nope: No such file or directory
+(os error 2)`, with `status` `-1` and no output; an awaitable fails with it
+(the `err` of `:next`). An empty `argv` raises at the call, and bad argument
+shapes raise `tern.process.run(argv, opts?, cb): bad arguments`.
 
 The callback runs on the context's own thread like any handler, with that
 context's budget, as hook `process` (an awaitable's `:next` callback as hook
@@ -219,7 +221,7 @@ local function start()
 			tern.log.debug("agent", line)
 		end,
 		exit = function(r)
-			tern.log.warn("agent ended with " .. r.status)
+			tern.log.warn(r.error or "agent ended with " .. r.status)
 			agent = nil
 		end,
 	})
@@ -256,16 +258,16 @@ message with `"\n"`: a child that reads lines waits for it.
 | `opts.split` | `"lines"` (the default) calls `stdout` and `stderr` with each complete line, without its `\n` or `\r\n`, and with what is left unterminated when the stream ends. `"chunks"` calls them with the bytes of each read. A line longer than 16 MiB comes in pieces of 16 MiB. |
 | `opts.stdout` | `fn(data, cx?)`, called for each line or chunk of standard output. Without it the output is read and dropped. |
 | `opts.stderr` | `fn(data, cx?)`, the same for standard error. Without it `exit` gets its last 64 KiB. |
-| `opts.exit` | `fn(result, cx?)`, called once after the last of the output: `result.pid`, `result.status` (exit code, `-1` when a signal ended it) and `result.stderr` (the last 64 KiB of standard error when there is no `stderr` callback, else empty). |
+| `opts.exit` | `fn(result, cx?)`, called once after the last of the output: `result.pid`, `result.status` (exit code, `-1` when a signal ended it) and `result.stderr` (the last 64 KiB of standard error when there is no `stderr` callback, else empty). For a program that can't start, `result.error` says why, `status` is `-1` and `pid` is `nil`. |
 
 The handle:
 
 | Member | Does |
 | --- | --- |
-| `child.pid` | The process id. |
-| `child:write(data)` | Queues `data` for stdin, in order, and returns at once. Raises once stdin was closed or the child ended. |
+| `child.pid` | The process id; `nil` until the child started, which is after `spawn` returned. |
+| `child:write(data)` | Queues `data` for stdin, in order, and returns at once, also before the child started. Raises once stdin was closed, or the child ended or could not start. |
 | `child:close_stdin()` | Closes stdin after what was queued: the child reads the end of its input. |
-| `child:kill(signal?)` | `"terminate"` (SIGTERM, the default), `"interrupt"` (SIGINT, ⌃C) or `"kill"` (SIGKILL). On Windows each ends the process at once. No effect once it ended. |
+| `child:kill(signal?)` | `"terminate"` (SIGTERM, the default), `"interrupt"` (SIGINT, ⌃C) or `"kill"` (SIGKILL). On Windows each ends the process at once. A child still starting gets it once it started. No effect once it ended. |
 
 The callbacks run like `run`'s, on the context's thread as hook `process`,
 in the order the output arrived. At most 16 MiB of output waits for them:
@@ -287,9 +289,8 @@ children you supervise in a `tern.on("unload")` handler with
 place: the new daemon takes the children over, and only their ends reach
 the new VM.
 
-`tern.process.spawn` raises where `run` does (an empty `argv`, a program
-that can't start, iOS), on a bad `split` or `kill` signal, and in Carly's
-`lua` tool.
+`tern.process.spawn` raises where `run` does (an empty `argv`, iOS), on a
+bad `split` or `kill` signal, and in Carly's `lua` tool.
 
 ## Network: `tern.fetch`
 

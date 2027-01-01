@@ -167,6 +167,9 @@ end
 
 -- What a failed `gh` run means.
 local function problem_of(result: ProcessResult): Problem
+	if result.error then
+		return { kind = "missing", text = "Tern could not start the GitHub CLI.", detail = result.error }
+	end
 	if result.timed_out then
 		return { kind = "failed", text = "gh did not answer within 30 seconds." }
 	end
@@ -211,32 +214,30 @@ local function parse(stdout: string): { Pr }?
 	return prs
 end
 
--- Starts `gh` with `args`, trying each place it may be installed; the spawn
--- error of the last attempt when none starts.
-local function run_gh(args: { string }, done: (ProcessResult) -> ()): string?
-	local last = "gh is not on this machine's PATH"
-	for _, gh in GH do
-		if gh == "gh" or tern.fs.exists(gh) then
-			local argv: { string } = { gh }
-			for _, a in args do
-				table.insert(argv, a)
-			end
-			local opts: ProcessOptions = {
-				timeout_ms = GH_TIMEOUT_MS,
-				env = { GH_PROMPT_DISABLED = "1", GH_NO_UPDATE_NOTIFIER = "1", NO_COLOR = "1" },
-			}
-			local ok, err = pcall(function()
-				tern.process.run(argv, opts, function(result: ProcessResult, _)
-					done(result)
-				end)
-			end)
-			if ok then
-				return nil
-			end
-			last = tostring(err)
-		end
+-- Runs `gh` with `args` from the first place in `GH`, from the `at`th on,
+-- where it starts; `done` gets its result, or that of the last attempt when
+-- none starts.
+local function run_gh(args: { string }, done: (ProcessResult) -> (), at: number?)
+	local first = at or 1
+	local argv: { string } = { GH[first] }
+	for _, a in args do
+		table.insert(argv, a)
 	end
-	return last
+	local opts: ProcessOptions = {
+		timeout_ms = GH_TIMEOUT_MS,
+		env = { GH_PROMPT_DISABLED = "1", GH_NO_UPDATE_NOTIFIER = "1", NO_COLOR = "1" },
+	}
+	tern.process.run(argv, opts, function(result: ProcessResult, _)
+		if result.error then
+			for i = first + 1, #GH do
+				if tern.fs.exists(GH[i]) then
+					run_gh(args, done, i)
+					return
+				end
+			end
+		end
+		done(result)
+	end)
 end
 
 -- Loads the list in the background; the callback re-renders the block.
@@ -245,7 +246,7 @@ local function refresh(state: State)
 		return
 	end
 	state.loading = true
-	local spawn_error = run_gh(SEARCH, function(result)
+	run_gh(SEARCH, function(result)
 		if not alive(state) then
 			return
 		end
@@ -269,10 +270,6 @@ local function refresh(state: State)
 		end
 		state.cx:render()
 	end)
-	if spawn_error then
-		state.loading = false
-		state.problem = { kind = "missing", text = "Tern could not start the GitHub CLI.", detail = spawn_error }
-	end
 end
 
 -- One pending timer per live run, canceled explicitly when it is replaced.

@@ -619,7 +619,11 @@ host half there:
 -- host.luau
 tern.on("message", function(ev, _cx)
 	if ev.data.op == "run" then
-		tern.process.run(ev.data.argv, { timeout_ms = 10000 }):next(function(result)
+		tern.process.run(ev.data.argv, { timeout_ms = 10000 }):next(function(result, err)
+			if err then
+				ev:reply({ error = err })
+				return
+			end
 			ev:reply({ status = result.status, stdout = result.stdout, stderr = result.stderr })
 		end)
 		return nil

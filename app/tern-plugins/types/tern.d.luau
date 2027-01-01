@@ -438,17 +438,19 @@ export type SpawnOptions = {
 
 --- How a `tern.process.spawn` child ended.
 export type SpawnExit = {
-	--- Its process id.
-	pid: number,
-	--- Exit code; -1 when ended by a signal (`child:kill` included).
+	--- Its process id; nil when it could not start.
+	pid: number?,
+	--- Exit code; -1 when ended by a signal (`child:kill` included) or when it could not start.
 	status: number,
 	--- The last 64 KiB of its stderr when no `stderr` callback took it, else empty.
 	stderr: string,
+	--- Why the program could not start (not found, not executable, bad `cwd`); nil when it did.
+	error: string?,
 }
 
 --- Outcome of `tern.process.run`.
 export type ProcessResult = {
-	--- Exit code; -1 when killed (timeout) or ended by a signal.
+	--- Exit code; -1 when killed (timeout), ended by a signal or when it could not start.
 	status: number,
 	--- Captured stdout, capped at 16 MiB.
 	stdout: string,
@@ -456,6 +458,9 @@ export type ProcessResult = {
 	stderr: string,
 	--- True when `timeout_ms` elapsed and the process was killed.
 	timed_out: boolean,
+	--- Why the program could not start (not found, not executable, bad `cwd`); nil when it did. An awaitable
+	--- fails with it instead.
+	error: string?,
 }
 
 --- Options of `tern.fetch`.
@@ -2578,9 +2583,10 @@ end
 
 --- A running child of `tern.process.spawn`.
 declare extern type Child with
-	--- Its process id.
-	pid: number
-	--- Queues `data` for the child's stdin; raises once stdin was closed or the child ended.
+	--- Its process id; nil until it started, which is after `spawn` returned.
+	pid: number?
+	--- Queues `data` for the child's stdin, also before it started; raises once stdin was closed, or the child
+	--- ended or could not start.
 	function write(self, data: string): ()
 	--- Closes the child's stdin after what `write` queued: the child reads the end of its input.
 	function close_stdin(self): ()
@@ -3454,15 +3460,16 @@ declare tern: {
 
 	--- Child processes on this context's machine.
 	process: {
-		--- Runs `argv`; without `cb` returns an awaitable, otherwise calls `cb` (window: plus a fresh `cx`); spawn failures raise. Raises on iOS.
-		--- The process starts on the calling thread (the UI thread in the window half) before this returns. A child
-		--- still running when its VM goes (a reload, a daemon upgrade in place) runs on; its end comes as a
-		--- `process_exit` event in the plugin's new VM instead of `cb`.
+		--- Runs `argv`; without `cb` returns an awaitable, otherwise calls `cb` (window: plus a fresh `cx`). Raises on iOS.
+		--- The process starts off-thread, after this returned: a program that cannot start sets `result.error`, or
+		--- fails the awaitable. A child still running when its VM goes (a reload, a daemon upgrade in place) runs on;
+		--- its end comes as a `process_exit` event in the plugin's new VM instead of `cb`.
 		run: ((argv: { string }, opts: ProcessOptions?, cb: (result: ProcessResult, cx: WindowCx?) -> ()) -> ())
 			& ((argv: { string }, cb: (result: ProcessResult, cx: WindowCx?) -> ()) -> ())
 			& ((argv: { string }, opts: ProcessOptions?) -> Awaitable<ProcessResult>),
-		--- Starts `argv` and returns its handle at once; its output streams to `opts.stdout` and `opts.stderr` and its
-		--- end to `opts.exit`, each on the VM's thread. Spawn failures raise. Raises on iOS and in Carly's VM.
+		--- Starts `argv` off-thread and returns its handle at once; its output streams to `opts.stdout` and
+		--- `opts.stderr` and its end to `opts.exit`, each on the VM's thread. A program that cannot start calls
+		--- `opts.exit` with `result.error`. Raises on iOS and in Carly's VM.
 		--- At most 16 MiB of output wait for the callbacks; past that the child's writes block until they catch up.
 		--- A child still running when its VM goes (a reload, a daemon upgrade in place) has its stdin closed and runs
 		--- on; its end comes as a `process_exit` event in the plugin's new VM. Stop the children you supervise in

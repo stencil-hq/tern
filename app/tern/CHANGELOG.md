@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Breaking Changes
+
+- Plugins: `tern.process.run` and `tern.process.spawn` no longer raise when a program can't start: check `result.error`; a child's `pid` is `nil` until it started
+
 ### Added
 
 - **Session colors**: pick a color for any session from its menu, the Rename session popover or mobile session actions; the active session's color tints the top bar, column head or dock capsule
@@ -207,7 +211,7 @@ versions (`src/changelog.rs`).
 
 - Connections to remote hosts stayed on the relay when one side used IPv6 or sat behind a strict router, or the computer had just woken or changed networks
 - Blank screenshot tiles in agent chats when a picture's middle is empty, and dark transparent pictures vanishing on dark themes
-- The window could freeze shortly after launch or while Carly saved task history on a slow disk, or when a window plugin listed panes as a remote pane processed output
+- The window could freeze shortly after launch or while Carly saved task history on a slow disk, or when a window plugin started a program or listed panes as a remote pane processed output
 - Windows could stutter as a pane went to sleep, closed or failed to start, or as an image arrived in a chat
 - A file reopened while still opening, or opened just as another window closed it, could stay empty, stop updating or no longer save what you typed
 - Zooming or changing a setting could undo unrelated changes made in `settings.json` or from the tray, and another window could undo resizing the Files pane

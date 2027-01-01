@@ -140,9 +140,9 @@ checks again when it returns, and a call that never returns hangs its
 thread. An unbounded `tern.fs.read` of a FIFO, or of a file on a network
 mount that stopped answering, blocks the window for as long as it waits,
 which may be until Tern is killed; pass `max_bytes`, which refuses anything
-but a regular file. `tern.process.run` starts its process on the calling
-thread before it returns, so starting a slow program (a shell with a heavy
-profile, PowerShell on Windows) takes the UI thread's time too.
+but a regular file. `tern.process.run` and `tern.process.spawn` return
+before their process starts, so a program slow to start takes none of the UI
+thread's time.
 
 Budgets catch accidents: an infinite loop, a parse that grew with its input.
 Long work belongs in `tern.process.run`, or spread across `tern.timer`

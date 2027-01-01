@@ -5,6 +5,8 @@ use std::{
 };
 
 use mlua::Value;
+#[cfg(unix)]
+use parking_lot::{Condvar, Mutex};
 use stencil_thread::{Builder, Qos};
 
 use super::*;
@@ -702,7 +704,6 @@ fn process_results_surface_through_ready() {
 		"#,
 	)
 	.unwrap();
-	assert!(eval::<()>(&f.vm, "tern.process.run({'/no/such/program'}, function() end)").is_err());
 	let deadline = Instant::now() + Duration::from_secs(10);
 	let mut done = 0;
 	while done < 2 && Instant::now() < deadline {
@@ -727,10 +728,11 @@ fn process_results_surface_through_ready() {
 }
 
 /// Runs the VM's ready callbacks, each as hook `hook`, until Lua
-/// expression `done` is true; fails after 10 s.
+/// expression `done` is truthy; fails after 10 s.
+#[cfg(hosts)]
 fn pump(f: &Fixture, hook: &str, done: &str) {
 	let deadline = Instant::now() + Duration::from_secs(10);
-	while !eval::<bool>(&f.vm, &format!("return {done}")).unwrap() {
+	while !eval::<bool>(&f.vm, &format!("return not not ({done})")).unwrap() {
 		assert!(Instant::now() < deadline, "never: {done}");
 		for r in f.vm.ready() {
 			assert_eq!(r.hook, hook);
@@ -740,6 +742,157 @@ fn pump(f: &Fixture, hook: &str, done: &str) {
 		}
 		thread::sleep(Duration::from_millis(5));
 	}
+}
+
+/// Holds back the start of every child in this process while it lives: the
+/// login shell's `PATH`, which a start asks for, is not answered.
+#[cfg(unix)]
+struct SlowStart;
+
+#[cfg(unix)]
+impl SlowStart {
+	/// Longest a start is held, so that one on the test's own thread ends.
+	const MOST: Duration = Duration::from_secs(5);
+
+	fn new() -> Self {
+		crate::api::set_login_path(|| {
+			let (held, freed) = Self::gate();
+			let mut held = held.lock();
+			freed.wait_while_for(&mut held, |held| *held > 0, Self::MOST);
+			None
+		});
+		*Self::gate().0.lock() += 1;
+		Self
+	}
+
+	/// How many hold starts back, and what tells that one stopped.
+	fn gate() -> &'static (Mutex<usize>, Condvar) {
+		static GATE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+		&GATE
+	}
+}
+
+#[cfg(unix)]
+impl Drop for SlowStart {
+	fn drop(&mut self) {
+		let (held, freed) = Self::gate();
+		*held.lock() -= 1;
+		freed.notify_all();
+	}
+}
+
+/// A child slow to start holds neither `run` nor `spawn`: `spawn`'s handle
+/// has no pid yet, takes writes and signals, and the child gets them once it
+/// started.
+#[cfg(unix)]
+#[test]
+fn a_slow_start_never_holds_the_vms_thread() {
+	let f = fixture(&[]);
+	let slow = SlowStart::new();
+	run(
+		&f,
+		r#"
+		seen = {}
+		tern.process.run({"sh", "-c", "exit 3"}, function(r) status = r.status end)
+		child = tern.process.spawn({"cat"}, {
+			stdout = function(line) table.insert(seen, line) end,
+			exit = function(r) pid = r.pid end,
+		})
+		assert(child.pid == nil, "started before spawn returned")
+		child:write("early\n")
+		child:close_stdin()
+		stopped = tern.process.spawn({"sleep", "30"}, {exit = function(r) signal = r.status end})
+		stopped:kill()
+		"#,
+	)
+	.unwrap();
+	assert!(f.vm.ready().is_empty(), "a child ended before it started");
+	drop(slow);
+	pump(&f, "process", "status and pid and signal");
+	assert_eq!(
+		eval::<(i32, String, bool, i32)>(
+			&f.vm,
+			"return status, table.concat(seen, ','), pid == child.pid, signal"
+		)
+		.unwrap(),
+		(3, "early".into(), true, -1)
+	);
+}
+
+/// A program that cannot start says so where its end would arrive: in the
+/// callback's `error`, as the awaitable's error, or in `exit`'s `error`; the
+/// child takes no write then.
+#[cfg(hosts)]
+#[test]
+fn a_failed_start_arrives_where_the_end_would() {
+	let f = fixture(&[]);
+	run(
+		&f,
+		r#"
+		tern.process.run({"/no/such/program"}, function(r) ran = r end)
+		child = tern.process.spawn({"/no/such/program"}, {exit = function(r) ended = r end})
+		"#,
+	)
+	.unwrap();
+	pump(&f, "process", "ran and ended");
+	run(
+		&f,
+		r#"
+		tern.process.run({"/no/such/program"}):next(function(r, err) assert(r == nil); awaited = err end)
+		"#,
+	)
+	.unwrap();
+	pump(&f, "await", "awaited");
+	run(
+		&f,
+		r#"
+		local function names(err, call)
+			assert(string.find(err, call .. " /no/such/program: ", 1, true) == 1, err)
+		end
+		names(ran.error, "tern.process.run")
+		names(awaited, "tern.process.run")
+		names(ended.error, "tern.process.spawn")
+		assert(ran.status == -1 and ran.stdout == "" and ran.stderr == "" and not ran.timed_out)
+		assert(ended.status == -1 and ended.pid == nil and child.pid == nil)
+		assert(not pcall(child.write, child, "late"))
+		"#,
+	)
+	.unwrap();
+}
+
+/// A handover that comes while a child still starts takes the child once it
+/// started, instead of leaving it to no one.
+#[cfg(unix)]
+#[test]
+fn a_handover_takes_a_child_that_was_still_starting() {
+	let children = Children::default();
+	let old = fixture(&[]);
+	old.vm.join(&children);
+	let slow = SlowStart::new();
+	run(&old, r#"tern.process.run({"sh", "-c", "exit 6"}, function() end)"#).unwrap();
+	drop(old.vm);
+	let freeing = Builder::new("test-slow-start", Qos::User)
+		.spawn(move || {
+			thread::sleep(Duration::from_millis(100));
+			drop(slow);
+		})
+		.unwrap();
+	let (mut running, ended) = children.hand_over();
+	freeing.join().unwrap();
+	assert_eq!((running.len(), ended.len()), (1, 0));
+	let heir = Children::default();
+	let new = fixture(&[]);
+	new.vm.join(&heir);
+	heir.adopt(running.remove(0));
+	let deadline = Instant::now() + Duration::from_secs(10);
+	let exit = loop {
+		if let Some(exit) = new.vm.exits().pop() {
+			break exit;
+		}
+		assert!(Instant::now() < deadline, "the child's end never arrived");
+		thread::sleep(Duration::from_millis(5));
+	};
+	assert_eq!(exit.status, 6);
 }
 
 /// What a spawned `cat` is written comes back as lines, in order: `\r\n`
@@ -812,13 +965,15 @@ fn kill_ends_a_spawned_child_and_its_exit_says_a_signal_did() {
 		&f,
 		r#"
 		child = tern.process.spawn({"sh", "-c", "exec sleep 30"}, {exit = function(r) ended = r end})
-		assert(child.pid > 0)
 		child:kill()
 		"#,
 	)
 	.unwrap();
 	pump(&f, "process", "ended ~= nil");
-	assert_eq!(eval::<i32>(&f.vm, "return ended.status").unwrap(), -1);
+	assert_eq!(
+		eval::<(i32, bool)>(&f.vm, "return ended.status, child.pid > 0").unwrap(),
+		(-1, true)
+	);
 	eval::<()>(&f.vm, "child:kill('kill')").unwrap();
 	assert!(eval::<()>(&f.vm, "child:kill('hup')").is_err());
 }

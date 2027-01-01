@@ -65,10 +65,9 @@ asks `wc -c` for the size first, through `tern.process.run`, which does not
 block the worker. For a regular file, `wc -c` takes the size from the
 file's metadata rather than reading it. Only a file at or below 4 MiB is
 then read and parsed.
-When `wc` fails (no such file, a directory, permissions), the block reads
-anyway so the error view shows `tern.fs.read`'s own message; when no
-process can be started at all (`tern.process.run` raises, as it does on
-iOS), it reads directly and checks the length afterwards.
+When `wc` fails (no such file, a directory, permissions) or cannot start
+(`result.error`), the block reads anyway, so the error view shows
+`tern.fs.read`'s own message, and checks the length afterwards.
 
 The limit comes from the host's call budget. Parsing happens in the
 process callback, which is one call into the plugin with a 2-second
