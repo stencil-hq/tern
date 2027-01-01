@@ -458,6 +458,54 @@ fn a_reread_drops_the_ids_of_cards_and_lanes_that_went() {
 }
 
 #[test]
+fn a_large_reread_keeps_the_surviving_card_id_without_reusing_deleted_ids() {
+	let old = Board::parse("## Todo\n- [ ] Survivor\n- [ ] Deleted\n");
+	let mut text = String::from("## Todo\n");
+	text.push_str(&"- [ ] Inserted\n".repeat(1026));
+	text.push_str("- [ ] Survivor\n");
+	let mut new = Board::parse(&text);
+	new.keep_ids(&old);
+
+	assert_eq!(id(&new, "Survivor"), id(&old, "Survivor"));
+	assert_eq!(new.card(id(&old, "Deleted")), None);
+	assert_eq!(new.lanes[0].id, old.lanes[0].id);
+	let old_ids = ids(&old);
+	assert!(
+		new.lanes[0].cards[..1026]
+			.iter()
+			.all(|card| !old_ids.contains(&card.id))
+	);
+	let mut all = ids(&new);
+	let count = all.len();
+	all.sort();
+	all.dedup();
+	assert_eq!(all.len(), count);
+}
+
+#[test]
+fn a_large_reread_matches_duplicate_lane_titles_once_each_in_order() {
+	let old = Board::parse("## Same\n## Deleted\n## Same\n");
+	let mut text = "## Inserted\n".repeat(1026);
+	text.push_str("## Same\n## Same\n## Same\n");
+	let mut new = Board::parse(&text);
+	new.keep_ids(&old);
+
+	assert_eq!(new.lanes[1026].id, old.lanes[0].id);
+	assert_eq!(new.lanes[1027].id, old.lanes[2].id);
+	assert!(
+		new.lanes[..1026]
+			.iter()
+			.chain(&new.lanes[1028..])
+			.all(|lane| { old.lanes.iter().all(|previous| previous.id != lane.id) })
+	);
+	let mut all: Vec<_> = new.lanes.iter().map(|lane| lane.id).collect();
+	let count = all.len();
+	all.sort();
+	all.dedup();
+	assert_eq!(all.len(), count);
+}
+
+#[test]
 fn history_keeps_the_last_200_edits() {
 	let mut history = History::new();
 	for n in 0..205 {

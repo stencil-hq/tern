@@ -1,9 +1,9 @@
 //! jsdiff-compatible diff primitives.
 //!
 //! The Myers O(ND) core and the line, word and structured-patch helpers
-//! preserve jsdiff v9's default tie-breaking and change coalescing, so the
-//! runs and hunks match what jsdiff produces for the same tokens. Line
-//! helpers work on UTF-8 text and on raw bytes (text in a legacy encoding,
+//! preserve jsdiff v9's default tie-breaking and change coalescing while
+//! the default work budget allows; larger rewrites use a coarse replacement.
+//! Line helpers work on UTF-8 text and on raw bytes (text in a legacy encoding,
 //! or not decoded yet) and UTF-16 code units. Word diffs classify one code
 //! point at a time without requiring UTF-16 input to be well-formed.
 
@@ -124,13 +124,47 @@ fn build_runs(last: Option<Rc<Component>>) -> Vec<Run> {
 	runs
 }
 
+/// The default search covers local edits without letting an unrelated
+/// pair of documents spend quadratic time or allocate a huge frontier.
+const DEFAULT_MAX_EDIT: usize = 1024;
+/// Diagonal visits plus matched tokens, beyond the initial linear scan.
+const DEFAULT_WORK: usize = 2_000_000;
+
 /// Myers O(ND) diff over tokens compared for equality (interned ids, or
 /// hashes).
 ///
-/// Replicates jsdiff's default (non-`oneChangePerToken`, no timeout or
-/// `maxEditLength`) execution path so the run structure is identical.
+/// Beyond the default edit or work budget, keeps the common prefix and
+/// suffix and represents the changed middle as a replacement. Use
+/// [`try_myers_diff`] when a coarse replacement would be misleading.
 pub fn myers_diff<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Run> {
-	myers_diff_bounded(old, new, usize::MAX).unwrap_or_default()
+	try_myers_diff(old, new).unwrap_or_else(|| coarse_diff(old, new))
+}
+
+/// An exact Myers edit script within the default edit and work budgets,
+/// or `None` if the search exceeds either budget.
+pub fn try_myers_diff<T: PartialEq>(old: &[T], new: &[T]) -> Option<Vec<Run>> {
+	myers_with_budget(old, new, DEFAULT_MAX_EDIT, DEFAULT_WORK)
+}
+
+/// A complete script for replacing a middle span, with optional common
+/// tokens on either end. Zero-length runs carry no information.
+fn replacement_runs(prefix: usize, old: usize, new: usize, suffix: usize) -> Vec<Run> {
+	[(prefix, false, false), (old, false, true), (new, true, false), (suffix, false, false)]
+		.into_iter()
+		.filter(|&(count, ..)| count != 0)
+		.map(|(count, added, removed)| Run { count: count as u32, added, removed })
+		.collect()
+}
+
+fn coarse_diff<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Run> {
+	let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+	let suffix = old[prefix..]
+		.iter()
+		.rev()
+		.zip(new[prefix..].iter().rev())
+		.take_while(|(a, b)| a == b)
+		.count();
+	replacement_runs(prefix, old.len() - prefix - suffix, new.len() - prefix - suffix, suffix)
 }
 
 /// [`myers_diff`] returning `None` past `max_edit` insertions plus
@@ -140,22 +174,33 @@ pub fn myers_diff<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Run> {
 /// from stalling the caller; the frontier is sized by the bound, not the
 /// inputs.
 pub fn myers_diff_bounded<T: PartialEq>(old: &[T], new: &[T], max_edit: usize) -> Option<Vec<Run>> {
+	myers_with_budget(old, new, max_edit, usize::MAX)
+}
+
+fn myers_with_budget<T: PartialEq>(
+	old: &[T],
+	new: &[T],
+	max_edit: usize,
+	mut work: usize,
+) -> Option<Vec<Run>> {
+	if old.len().abs_diff(new.len()) > max_edit {
+		return None;
+	}
 	let _diff = tracing::trace_span!("diff", old_lines = old.len(), new_lines = new.len()).entered();
 	let old_len = old.len() as isize;
 	let new_len = new.len() as isize;
 	let max_edit_len = old_len + new_len;
 	let limit = max_edit_len.min(isize::try_from(max_edit).unwrap_or(isize::MAX));
-	// Diagonals stay within ±`limit`, and each step reads its neighbors.
-	let offset = limit + 1;
-	let mut best: Vec<Option<PathState>> = Vec::new();
-	best.resize_with((2 * limit + 3) as usize, || None);
-
 	// Seed edit length 0: the content may start with common tokens.
 	let mut seed = PathState { old_pos: -1, last: None };
 	let seed_new_pos = extract_common(&mut seed, new, old, 0);
 	if seed.old_pos + 1 >= old_len && seed_new_pos + 1 >= new_len {
 		return Some(build_runs(seed.last));
 	}
+	// Diagonals stay within ±`limit`, and each step reads its neighbors.
+	let offset = limit + 1;
+	let mut best: Vec<Option<PathState>> = Vec::new();
+	best.resize_with((2 * limit + 3) as usize, || None);
 	best[offset as usize] = Some(seed);
 
 	let mut min_diagonal = isize::MIN;
@@ -164,6 +209,7 @@ pub fn myers_diff_bounded<T: PartialEq>(old: &[T], new: &[T], max_edit: usize) -
 	while edit_length <= limit {
 		let mut diagonal = min_diagonal.max(-edit_length);
 		while diagonal <= max_diagonal.min(edit_length) {
+			work = work.checked_sub(1)?;
 			let idx = (diagonal + offset) as usize;
 			let remove_path = best[idx - 1].take();
 			let add_path_old_pos = best[idx + 1].as_ref().map(|path| path.old_pos);
@@ -194,10 +240,15 @@ pub fn myers_diff_bounded<T: PartialEq>(old: &[T], new: &[T], max_edit: usize) -
 				// remove path.
 				_ => unreachable!("Myers branch without a live path"),
 			};
+			let before = base_path.old_pos;
 			let new_pos = extract_common(&mut base_path, new, old, diagonal);
 			if base_path.old_pos + 1 >= old_len && new_pos + 1 >= new_len {
 				return Some(build_runs(base_path.last));
 			}
+			// A single common scan is at most linear in the input. Charge
+			// it before visiting another diagonal, since repeated scans can
+			// otherwise dominate even a small edit distance.
+			work = work.checked_sub((base_path.old_pos - before) as usize)?;
 			if base_path.old_pos + 1 >= old_len {
 				max_diagonal = max_diagonal.min(diagonal - 1);
 			}
@@ -243,7 +294,45 @@ pub struct Change<V> {
 	pub removed: bool,
 }
 
+/// Checks run flags and consumption, and verifies common spans using the
+/// equality supplied by the caller. Invalid scripts become a full replacement.
+fn checked_runs<'a, T: ?Sized>(
+	runs: &'a [Run],
+	old: &[&T],
+	new: &[&T],
+	common: impl Fn(&[&T], &[&T]) -> bool,
+) -> std::borrow::Cow<'a, [Run]> {
+	let (mut old_left, mut new_left) = (old, new);
+	let replacement = || std::borrow::Cow::Owned(replacement_runs(0, old.len(), new.len(), 0));
+	for run in runs {
+		let count = run.count as usize;
+		if count == 0
+			|| (run.added && run.removed)
+			|| (!run.added && count > old_left.len())
+			|| (!run.removed && count > new_left.len())
+		{
+			return replacement();
+		}
+		if !run.added && !run.removed && !common(&old_left[..count], &new_left[..count]) {
+			return replacement();
+		}
+		if !run.added {
+			old_left = &old_left[count..];
+		}
+		if !run.removed {
+			new_left = &new_left[count..];
+		}
+	}
+	if old_left.is_empty() && new_left.is_empty() {
+		std::borrow::Cow::Borrowed(runs)
+	} else {
+		replacement()
+	}
+}
+
 /// Maps runs back to values, taking common-run text from `new_tokens`.
+/// Structurally invalid or incomplete scripts produce a full replacement.
+/// The caller defines token equality and must supply valid common runs.
 pub fn build_changes<'a, T: ?Sized, V>(
 	runs: &[Run],
 	old_tokens: &[&'a T],
@@ -252,7 +341,7 @@ pub fn build_changes<'a, T: ?Sized, V>(
 ) -> Vec<Change<V>> {
 	let mut old_pos = 0usize;
 	let mut new_pos = 0usize;
-	runs
+	checked_runs(runs, old_tokens, new_tokens, |_, _| true)
 		.iter()
 		.map(|run| {
 			let count = run.count as usize;
@@ -295,8 +384,10 @@ pub fn line_tokens_utf16(text: &[u16]) -> Vec<&[u16]> {
 }
 
 /// Myers runs over already split line tokens, including owned comparison keys.
+/// Uses the same default budget and coarse replacement as [`myers_diff`].
 pub fn diff_line_tokens<T: Eq + Hash>(old: &[T], new: &[T]) -> Vec<Run> {
-	diff_line_tokens_bounded(old, new, usize::MAX).expect("an unbounded diff always finishes")
+	line_tokens_with_budget(old, new, DEFAULT_MAX_EDIT, DEFAULT_WORK)
+		.unwrap_or_else(|| coarse_diff(old, new))
 }
 
 /// Like [`diff_line_tokens`], but stop past `max_edit` insertions plus
@@ -305,6 +396,15 @@ pub fn diff_line_tokens_bounded<T: Eq + Hash>(
 	old: &[T],
 	new: &[T],
 	max_edit: usize,
+) -> Option<Vec<Run>> {
+	line_tokens_with_budget(old, new, max_edit, usize::MAX)
+}
+
+fn line_tokens_with_budget<T: Eq + Hash>(
+	old: &[T],
+	new: &[T],
+	max_edit: usize,
+	work: usize,
 ) -> Option<Vec<Run>> {
 	if old.len().abs_diff(new.len()) > max_edit {
 		return None;
@@ -326,7 +426,7 @@ pub fn diff_line_tokens_bounded<T: Eq + Hash>(
 		runs
 	} else {
 		let (old_ids, new_ids) = intern(old, new);
-		myers_diff_bounded(&old_ids, &new_ids, max_edit)?
+		myers_with_budget(&old_ids, &new_ids, max_edit, work)?
 	};
 	if prefix != 0 {
 		runs.insert(0, Run { count: prefix as u32, added: false, removed: false });
@@ -411,16 +511,21 @@ fn prefixed(prefix: u8, line: &[u8]) -> Vec<u8> {
 	out
 }
 
-/// jsdiff-compatible unified hunks from precomputed line runs over line
-/// tokens (`&str` or `&[u8]` lines keeping their `\n`); body lines are raw
-/// bytes.
+/// jsdiff-compatible unified hunks from precomputed line runs over line tokens.
+///
+/// Tokens are `&str` or `&[u8]` lines keeping their `\n`; body lines are raw
+/// bytes. An invalid or incomplete edit script, including unequal common
+/// lines, produces a full replacement.
 pub fn structured_patch_hunks_from_runs<T: AsRef<[u8]> + ?Sized>(
 	context: Option<u32>,
 	old_tokens: &[&T],
 	new_tokens: &[&T],
 	runs: &[Run],
 ) -> Vec<Hunk<Vec<u8>>> {
-	render_hunks(context, old_tokens, new_tokens, runs, |lines, marker, token| {
+	let runs = checked_runs(runs, old_tokens, new_tokens, |old, new| {
+		old.iter().zip(new).all(|(a, b)| a.as_ref() == b.as_ref())
+	});
+	render_hunks(context, old_tokens, new_tokens, &runs, |lines, marker, token| {
 		let bytes = token.as_ref();
 		if let Some(body) = bytes.strip_suffix(b"\n") {
 			lines.push(prefixed(marker, body));
@@ -463,13 +568,16 @@ pub enum HunkLine<'a, T: ?Sized> {
 }
 
 /// Unified hunks borrowing their rows from pre-split line tokens.
-pub fn structured_patch_hunk_rows<'a, T: LineToken + ?Sized>(
+/// An invalid or incomplete edit script, including unequal common lines,
+/// produces a full replacement.
+pub fn structured_patch_hunk_rows<'a, T: LineToken + PartialEq + ?Sized>(
 	context: Option<u32>,
 	old_tokens: &[&'a T],
 	new_tokens: &[&'a T],
 	runs: &[Run],
 ) -> Vec<Hunk<HunkLine<'a, T>>> {
-	render_hunks(context, old_tokens, new_tokens, runs, |lines, marker, token| {
+	let runs = checked_runs(runs, old_tokens, new_tokens, |old, new| old == new);
+	render_hunks(context, old_tokens, new_tokens, &runs, |lines, marker, token| {
 		let body = token.strip_lf();
 		let text = body.unwrap_or(token);
 		lines.push(match marker {
@@ -483,7 +591,7 @@ pub fn structured_patch_hunk_rows<'a, T: LineToken + ?Sized>(
 	})
 }
 
-/// Group nearby edits and emit each row directly in the requested format.
+/// Group validated edits and emit each row directly in the requested format.
 fn render_hunks<'a, T: ?Sized, L>(
 	context: Option<u32>,
 	old: &[&'a T],
@@ -1232,6 +1340,186 @@ mod tests {
 			("\u{1f681}".into(), true, false),
 			(" b".into(), false, false),
 		]);
+	}
+
+	#[test]
+	fn default_diff_replaces_a_large_changed_middle_and_preserves_its_boundaries() {
+		let mut old = vec!["head"];
+		old.extend(std::iter::repeat_n("old", DEFAULT_MAX_EDIT / 2 + 1));
+		old.insert(2, "interior match");
+		old.push("tail");
+		let mut new = vec!["head"];
+		new.extend(std::iter::repeat_n("new", DEFAULT_MAX_EDIT / 2 + 1));
+		new.insert(2, "interior match");
+		new.push("tail");
+		// An exact diff would keep the interior match too, but the changed
+		// middle exceeds the default budget on edits alone.
+		let expected = vec![
+			Run { count: 1, added: false, removed: false },
+			Run { count: (DEFAULT_MAX_EDIT / 2 + 2) as u32, added: false, removed: true },
+			Run { count: (DEFAULT_MAX_EDIT / 2 + 2) as u32, added: true, removed: false },
+			Run { count: 1, added: false, removed: false },
+		];
+		assert_eq!(try_myers_diff(&old, &new), None);
+		let runs = myers_diff(&old, &new);
+		assert_eq!(runs, expected);
+		assert_eq!(diff_line_tokens(&old, &new), expected);
+		let changes = build_changes(&runs, &old, &new, <[&str]>::to_vec);
+		let original: Vec<_> = changes
+			.iter()
+			.filter(|change| !change.added)
+			.flat_map(|change| change.value.iter().copied())
+			.collect();
+		let revised: Vec<_> = changes
+			.iter()
+			.filter(|change| !change.removed)
+			.flat_map(|change| change.value.iter().copied())
+			.collect();
+		assert_eq!(original, old);
+		assert_eq!(revised, new);
+	}
+
+	#[test]
+	fn the_work_budget_counts_common_scans_not_just_edits() {
+		let mut old = vec![0];
+		old.extend(std::iter::repeat_n(1, 64));
+		old.push(2);
+		let mut new = old.clone();
+		new[0] = 3;
+		new[65] = 4;
+		assert_eq!(myers_with_budget(&old, &new, 4, 16), None);
+		assert_eq!(
+			myers_diff_bounded(&old, &new, 4),
+			Some(vec![
+				Run { count: 1, added: false, removed: true },
+				Run { count: 1, added: true, removed: false },
+				Run { count: 64, added: false, removed: false },
+				Run { count: 1, added: false, removed: true },
+				Run { count: 1, added: true, removed: false },
+			])
+		);
+	}
+
+	#[test]
+	fn malformed_runs_preserve_both_sources_as_a_replacement() {
+		let old = ["old\n", "last\n"];
+		let new = ["new\n"];
+		let bad_scripts = [
+			vec![Run { count: 3, added: false, removed: true }],
+			vec![Run { count: 2, added: true, removed: false }],
+			vec![Run { count: 2, added: false, removed: false }],
+			vec![Run { count: 1, added: true, removed: true }],
+			vec![Run { count: 0, added: false, removed: false }],
+			vec![Run { count: 1, added: false, removed: true }],
+			vec![Run { count: 1, added: false, removed: false }, Run {
+				count:   u32::MAX,
+				added:   true,
+				removed: false,
+			}],
+			vec![],
+		];
+		for runs in bad_scripts {
+			assert_eq!(build_changes(&runs, &old, &new, concat), vec![
+				Change { value: "old\nlast\n".into(), count: 2, added: false, removed: true },
+				Change { value: "new\n".into(), count: 1, added: true, removed: false },
+			]);
+			let hunks = structured_patch_hunks_from_runs(Some(1), &old, &new, &runs);
+			assert_eq!(hunks, vec![Hunk {
+				old_start: 1,
+				old_lines: 2,
+				new_start: 1,
+				new_lines: 1,
+				lines:     vec![b"-old".to_vec(), b"-last".to_vec(), b"+new".to_vec()],
+			}]);
+			assert_eq!(structured_patch_hunk_rows(Some(1), &old, &new, &runs), vec![Hunk {
+				old_start: 1,
+				old_lines: 2,
+				new_start: 1,
+				new_lines: 1,
+				lines:     vec![
+					HunkLine::Removed("old"),
+					HunkLine::Removed("last"),
+					HunkLine::Added("new")
+				],
+			}]);
+		}
+	}
+
+	#[test]
+	fn unequal_common_lines_recover_as_a_full_patch() {
+		let old = ["old\n"];
+		let new = ["new\n"];
+		let runs = [Run { count: 1, added: false, removed: false }];
+		assert_eq!(structured_patch_hunks_from_runs(Some(0), &old, &new, &runs), vec![Hunk {
+			old_start: 1,
+			old_lines: 1,
+			new_start: 1,
+			new_lines: 1,
+			lines:     vec![b"-old".to_vec(), b"+new".to_vec()],
+		}]);
+		let old = [0xd800, u16::from(b'\n')];
+		let new = [0xd801, u16::from(b'\n')];
+		assert_eq!(structured_patch_hunk_rows(Some(0), &[&old[..]], &[&new[..]], &runs), vec![
+			Hunk {
+				old_start: 1,
+				old_lines: 1,
+				new_start: 1,
+				new_lines: 1,
+				lines:     vec![HunkLine::Removed(&old[..1]), HunkLine::Added(&new[..1])],
+			}
+		]);
+	}
+
+	#[test]
+	fn unequal_common_lines_after_an_insertion_cannot_hide_a_change() {
+		let old = ["same\n", "old\n"];
+		let new = ["inserted\n", "same\n", "new\n"];
+		let runs = [Run { count: 1, added: true, removed: false }, Run {
+			count:   2,
+			added:   false,
+			removed: false,
+		}];
+		assert_eq!(structured_patch_hunks_from_runs(Some(0), &old, &new, &runs), vec![Hunk {
+			old_start: 1,
+			old_lines: 2,
+			new_start: 1,
+			new_lines: 3,
+			lines:     vec![
+				b"-same".to_vec(),
+				b"-old".to_vec(),
+				b"+inserted".to_vec(),
+				b"+same".to_vec(),
+				b"+new".to_vec(),
+			],
+		}]);
+	}
+
+	#[test]
+	fn large_word_rewrites_keep_complete_unicode_ranges() {
+		let old = format!("head {} tail", "旧 ".repeat(DEFAULT_MAX_EDIT / 2 + 1));
+		let new = format!("head {} tail", "新 ".repeat(DEFAULT_MAX_EDIT / 2 + 1));
+		let changes = word_changes(&old, &new);
+		assert_eq!(
+			changes
+				.iter()
+				.filter(|change| !change.added)
+				.map(|change| change.value.as_str())
+				.collect::<String>(),
+			old
+		);
+		assert_eq!(
+			changes
+				.iter()
+				.filter(|change| !change.removed)
+				.map(|change| change.value.as_str())
+				.collect::<String>(),
+			new
+		);
+		let (removed, added) = word_ranges(&old, &new);
+		assert_eq!(removed.len(), 1);
+		assert_eq!(added.len(), 1);
+		assert_eq!(old[removed[0].clone()].trim(), "旧 ".repeat(DEFAULT_MAX_EDIT / 2 + 1).trim());
+		assert_eq!(new[added[0].clone()].trim(), "新 ".repeat(DEFAULT_MAX_EDIT / 2 + 1).trim());
 	}
 
 	#[test]

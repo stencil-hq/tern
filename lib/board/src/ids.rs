@@ -2,7 +2,9 @@
 //! its file takes the ids its cards and lanes had in the read before, as an
 //! editor maps its carets and viewport through an outside edit.
 
-use stencil_diff::myers_diff;
+use std::collections::BTreeMap;
+
+use stencil_diff::try_myers_diff;
 
 use crate::{Board, CardId, LaneId};
 
@@ -14,7 +16,9 @@ impl Board {
 	///
 	/// Cards pair up in file order by text, then the edited ones in the
 	/// places they held (a card retitled or ticked keeps its id); lanes pair
-	/// up by title the same way. The rest get ids neither board used.
+	/// up by title the same way. For edits beyond the diff budget, only
+	/// equal texts and titles keep their ids. The rest get ids neither board
+	/// used.
 	pub fn keep_ids(&mut self, old: &Self) {
 		let lanes = pair(&titles(old), &titles(self));
 		let cards = pair(&texts(old), &texts(self));
@@ -61,9 +65,20 @@ const fn fresh(next: &mut u64) -> u64 {
 /// For each item of `new`, the index of the item of `old` it continues:
 /// equal items in a longest common order, then within each changed stretch
 /// the removed and added items in order (an edited item keeps its place).
-fn pair<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
+fn pair<T: Ord>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
+	let Some(runs) = try_myers_diff(old, new) else {
+		// A coarse replacement has no reliable positional matches. Keep
+		// equal items in occurrence order, even when they changed places.
+		let mut by_text = BTreeMap::<&T, Vec<usize>>::new();
+		for (i, token) in old.iter().enumerate().rev() {
+			by_text.entry(token).or_default().push(i);
+		}
+		return new
+			.iter()
+			.map(|token| by_text.get_mut(token).and_then(Vec::pop))
+			.collect();
+	};
 	let mut paired = vec![None; new.len()];
-	let runs = myers_diff(old, new);
 	let (mut o, mut n, mut i) = (0, 0, 0);
 	while let Some(run) = runs.get(i) {
 		if !run.added && !run.removed {
