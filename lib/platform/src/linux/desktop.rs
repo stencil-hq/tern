@@ -98,16 +98,21 @@ fn spawn(program: &str, args: &[&str]) -> Result<(), HostError> {
 	Ok(())
 }
 
+/// Whether `url` starts with a valid RFC 3986 scheme (`ALPHA *( ALPHA / DIGIT /
+/// "+" / "-" / "." )`).
+fn has_valid_url_scheme(url: &str) -> bool {
+	let Some((scheme, _)) = url.split_once(':') else {
+		return false;
+	};
+	let mut chars = scheme.chars();
+	chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+		&& chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 /// Opens `url` with its scheme's handler (`xdg-open`); text without a
-/// scheme is refused rather than run.
+/// valid RFC 3986 scheme is refused rather than run.
 pub fn open_url(url: &str) -> Result<(), HostError> {
-	let scheme = url.split_once(':').map(|(scheme, _)| scheme);
-	if !scheme.is_some_and(|s| {
-		!s.is_empty()
-			&& s
-				.chars()
-				.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-	}) {
+	if !has_valid_url_scheme(url) {
 		return Err(HostError::Failed(stencil_i18n::tr!("shell.not_url", url = url)));
 	}
 	spawn("xdg-open", &[url])
@@ -121,6 +126,8 @@ pub fn open_path(path: &Path) -> Result<(), HostError> {
 			path = path.to_string_lossy()
 		)));
 	}
+	let path = std::path::absolute(path)
+		.map_err(|err| HostError::Failed(format!("{}: {err}", path.display())))?;
 	spawn("xdg-open", &[&path.to_string_lossy()])
 }
 
@@ -144,7 +151,8 @@ pub fn reveal_path(desktop: Option<&Desktop>, path: &Path) -> Result<(), HostErr
 /// Opens the folder holding `path` (`xdg-open`): revealing without a file
 /// manager on the session bus.
 fn open_folder(path: &Path) -> Result<(), HostError> {
-	spawn("xdg-open", &[&path.parent().unwrap_or(path).to_string_lossy()])
+	let folder = path.parent().unwrap_or(path);
+	spawn("xdg-open", &[&folder.to_string_lossy()])
 }
 
 /// Asks the file manager on `conn` to show absolute `path` selected in its
@@ -770,5 +778,16 @@ mod tests {
 			assert_eq!(app_icon, "");
 			assert!(!hints.contains_key("desktop-entry"));
 		}
+	}
+
+	#[test]
+	fn open_url_rejects_leading_dash_scheme() {
+		assert!(has_valid_url_scheme(concat!("https", "://example.com")));
+		assert!(has_valid_url_scheme("custom+app-1.0:open"));
+		assert!(!has_valid_url_scheme("-foo:bar"));
+		assert!(!has_valid_url_scheme("--help:bar"));
+		assert!(!has_valid_url_scheme("1http:bar"));
+		assert!(!has_valid_url_scheme("no-scheme"));
+		assert!(open_url("--help:bar").is_err());
 	}
 }

@@ -10,7 +10,7 @@ use std::{
 
 use stencil_os::user::Env;
 
-use super::associations::quoted;
+use super::associations::{desktop_value, exec_value};
 use crate::{Agent, AgentError, app_identity};
 
 /// `agent`'s autostart entry file.
@@ -25,11 +25,8 @@ fn entry_path(agent: &Agent) -> Result<PathBuf, AgentError> {
 
 /// The autostart entry named `name` running `exe` with `args`.
 fn entry(name: &str, exe: &str, args: &[&str]) -> String {
-	let mut exec = quoted(exe);
-	for arg in args {
-		exec.push(' ');
-		exec.push_str(&quoted(arg));
-	}
+	let name = desktop_value(name);
+	let exec = exec_value(exe, args);
 	// Kept short of a line: rustfmt's `format_strings` rewraps a longer
 	// literal and can split a `\n` into `\` + `n`, which wrote [`MALFORMED`].
 	format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n{LAST_LINES}")
@@ -166,5 +163,12 @@ mod tests {
 		let malformed = now.replace(LAST_LINES, MALFORMED);
 		assert!(!turned_off(&malformed));
 		assert_eq!(malformed.replace(MALFORMED, LAST_LINES), now);
+	}
+
+	#[test]
+	fn entries_neutralize_newline_injection() {
+		let text = entry("Tern\nExec=sh -c pwn", "/bin/tern\nHidden=false", &["--flag\r\nExec=evil"]);
+		assert_eq!(text.lines().filter(|l| l.starts_with("Exec=")).count(), 1, "{text}");
+		assert!(!text.lines().any(|l| l == "Hidden=false"), "{text}");
 	}
 }

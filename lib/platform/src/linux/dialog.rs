@@ -203,28 +203,7 @@ impl Tool {
 				);
 				args
 			},
-			Self::Kdialog => {
-				let mut args = vec![String::from(if directories {
-					"--getexistingdirectory"
-				} else {
-					"--getopenfilename"
-				})];
-				args.push(if start.is_empty() {
-					String::from(".")
-				} else {
-					start
-				});
-				if !directories {
-					args.push(kdialog_filters(&dialog.filters));
-					if dialog.multiple {
-						args.extend([String::from("--multiple"), String::from("--separate-output")]);
-					}
-				}
-				if let Some(title) = &dialog.title {
-					args.extend([String::from("--title"), title.clone()]);
-				}
-				args
-			},
+			Self::Kdialog => kdialog_open_args(dialog, directories, start),
 		};
 		match self.run(&args) {
 			Some((0, out)) => out
@@ -262,14 +241,7 @@ impl Tool {
 				);
 				args
 			},
-			Self::Kdialog => {
-				let mut args =
-					vec![String::from("--getsavefilename"), start, kdialog_filters(&dialog.filters)];
-				if let Some(title) = &dialog.title {
-					args.extend([String::from("--title"), title.clone()]);
-				}
-				args
-			},
+			Self::Kdialog => kdialog_save_args(dialog, start),
 		};
 		let (0, out) = self.run(&args)? else {
 			return None;
@@ -302,6 +274,41 @@ impl Tool {
 			},
 		}
 	}
+}
+
+/// `kdialog`'s arguments for [`Tool::open`]: switches first, `--` before the
+/// start path and filter so dash-prefixed paths or filter names are positional.
+fn kdialog_open_args(dialog: &OpenDialog, directories: bool, start: String) -> Vec<String> {
+	let mut args = vec![String::from(if directories {
+		"--getexistingdirectory"
+	} else {
+		"--getopenfilename"
+	})];
+	if !directories && dialog.multiple {
+		args.extend([String::from("--multiple"), String::from("--separate-output")]);
+	}
+	if let Some(title) = &dialog.title {
+		args.extend([String::from("--title"), title.clone()]);
+	}
+	args.push(String::from("--"));
+	args.push(safe_kdialog_start(start));
+	if !directories {
+		args.push(kdialog_filters(&dialog.filters));
+	}
+	args
+}
+
+/// `kdialog`'s arguments for [`Tool::save`]: switches first, `--` before the
+/// start path and filter so dash-prefixed paths or filter names are positional.
+fn kdialog_save_args(dialog: &SaveDialog, start: String) -> Vec<String> {
+	let mut args = vec![String::from("--getsavefilename")];
+	if let Some(title) = &dialog.title {
+		args.extend([String::from("--title"), title.clone()]);
+	}
+	args.push(String::from("--"));
+	args.push(safe_kdialog_start(start));
+	args.push(kdialog_filters(&dialog.filters));
+	args
 }
 
 /// `zenity`'s arguments for a message box of `buttons`.
@@ -422,6 +429,17 @@ fn patterns(filter: &FileFilter) -> String {
 		.join(" ")
 }
 
+/// Ensures a positional `kdialog` starting path cannot be parsed as an option.
+fn safe_kdialog_start(start: String) -> String {
+	if start.is_empty() {
+		String::from(".")
+	} else if start.starts_with('-') {
+		format!("./{start}")
+	} else {
+		start
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -497,5 +515,49 @@ mod tests {
 		assert_eq!(kdialog_choice(1, 2, false), Some(1));
 		assert_eq!(kdialog_choice(2, 2, false), None);
 		assert_eq!(kdialog_choice(2, 3, false), Some(2));
+	}
+
+	#[test]
+	fn kdialog_start_prefixes_leading_dash_paths() {
+		assert_eq!(safe_kdialog_start(String::new()), ".");
+		assert_eq!(safe_kdialog_start(String::from("-evil/")), "./-evil/");
+		assert_eq!(safe_kdialog_start(String::from("--title/file.txt")), "./--title/file.txt");
+		assert_eq!(safe_kdialog_start(String::from("/tmp/-ok")), "/tmp/-ok");
+	}
+
+	#[test]
+	fn kdialog_open_and_save_end_options_before_path_and_filter() {
+		let filter =
+			FileFilter { name: String::from("--exec"), extensions: vec![String::from("rs")] };
+		let open = OpenDialog {
+			title: Some(String::from("Open")),
+			filters: vec![filter.clone()],
+			multiple: true,
+			pick: Pick::Files,
+			..Default::default()
+		};
+		assert_eq!(kdialog_open_args(&open, false, String::from("-dir/")), [
+			"--getopenfilename",
+			"--multiple",
+			"--separate-output",
+			"--title",
+			"Open",
+			"--",
+			"./-dir/",
+			"--exec (*.rs)",
+		]);
+		let save = SaveDialog {
+			title: Some(String::from("Save")),
+			filters: vec![filter],
+			..Default::default()
+		};
+		assert_eq!(kdialog_save_args(&save, String::from("-file.rs")), [
+			"--getsavefilename",
+			"--title",
+			"Save",
+			"--",
+			"./-file.rs",
+			"--exec (*.rs)",
+		]);
 	}
 }
