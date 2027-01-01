@@ -1567,8 +1567,8 @@ impl Shared {
 	/// Stops the frame clock and timer, removes the tray icon and the drop
 	/// target, destroys the menu, unregisters the global shortcuts and
 	/// session notifications, turns the global input monitor off, stops app
-	/// sounds, releases the taskbar, drops the app and leaves the
-	/// open windows; the last one ends the message loop.
+	/// sounds, releases the taskbar, drops the accessibility adapter and the
+	/// app, and leaves the open windows; the last one ends the message loop.
 	fn detach(&self) {
 		tracing::info!("window closed");
 		self.attached.set(false);
@@ -1585,6 +1585,7 @@ impl Shared {
 		self.retired_bar.replace(None);
 		self.shortcuts.clear(self.hwnd());
 		self.taskbar.detach();
+		self.a11y.detach();
 		self.icons.release(self.hwnd());
 		self.webviews.close_all();
 		#[cfg(feature = "webview")]

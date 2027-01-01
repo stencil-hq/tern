@@ -7,26 +7,68 @@
 //! root node carries a scale transform by the window's DPI scale. Action
 //! requests arrive on UI Automation's threads and are forwarded to the
 //! window's thread the same way.
+//!
+//! Raising an event blocks until UI Automation has handed it to its clients,
+//! for as long as one of them is busy or hung, so no window's thread does:
+//! the events of all windows go, in order, through one [`Outbox`].
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::{
+	cell::{Cell, OnceCell, RefCell},
+	sync::{
+		Arc, LazyLock,
+		atomic::{AtomicBool, Ordering},
+	},
+};
 
 use accesskit::{
 	ActionHandler, ActionRequest, ActivationHandler, Affine, Node, NodeId, TreeId, TreeUpdate,
 };
-use accesskit_windows::Adapter;
+use accesskit_windows::{Adapter, QueuedEvents};
 use flume::{Receiver, Sender};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows_sys::Win32::{
 	Foundation::{HWND, LPARAM, LRESULT, WPARAM},
 	UI::WindowsAndMessaging::PostMessageW,
 };
 
-use super::window::WM_ACCESSIBILITY;
+use super::{outbox::Outbox, window::WM_ACCESSIBILITY};
+
+/// The thread raising every window's events, started with the first ones;
+/// `None` when it could not start. One for all windows: focus leaving one
+/// must be told before it enters the next.
+static EVENTS: LazyLock<Option<Outbox<Events>>> = LazyLock::new(|| {
+	Outbox::start("stencil-a11y-events", || {
+		// SAFETY: initializes COM for this thread, which runs until the
+		// process exits and so never leaves the apartment.
+		let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+		if com.is_err() {
+			tracing::warn!(code = com.0, "cannot initialize COM for the accessibility events");
+		}
+		|events: Events| {
+			if events.open.load(Ordering::Acquire) {
+				events.queued.raise();
+			}
+		}
+	})
+	.inspect_err(|error| tracing::warn!(%error, "cannot start the accessibility event thread"))
+	.ok()
+});
+
+/// What one update of a window's tree has to tell clients.
+struct Events {
+	/// The window's [`Accessibility::open`]: raising the events of a window
+	/// that is gone fails.
+	open:   Arc<AtomicBool>,
+	queued: QueuedEvents,
+}
 
 /// The window's accessibility state, shared by the window procedure and the
 /// [`Host`](super::Host).
 pub struct Accessibility {
-	/// The adapter; `None` until the window is attached.
+	/// The adapter, while the window is attached.
 	adapter:       RefCell<Option<Adapter>>,
+	/// Cleared as the window closes, for its events still queued.
+	open:          Arc<AtomicBool>,
 	/// Action requests [`Forward`] queued from UI Automation's threads.
 	actions:       OnceCell<Receiver<ActionRequest>>,
 	/// A client activated the adapter (never reset: UI Automation does not
@@ -47,9 +89,10 @@ pub struct Accessibility {
 
 impl Accessibility {
 	/// Inactive state, before the window exists.
-	pub const fn new() -> Self {
+	pub fn new() -> Self {
 		Self {
 			adapter:       RefCell::new(None),
+			open:          Arc::new(AtomicBool::new(true)),
 			actions:       OnceCell::new(),
 			active:        Cell::new(false),
 			announce:      Cell::new(false),
@@ -69,6 +112,14 @@ impl Accessibility {
 		let forward = Forward { hwnd: hwnd as isize, sender };
 		let adapter = Adapter::new(accesskit_windows::HWND(hwnd), focused, forward);
 		self.adapter.replace(Some(adapter));
+	}
+
+	/// The window is closing: drops the adapter, after which clients find its
+	/// elements gone, and the events still queued.
+	pub fn detach(&self) {
+		self.open.store(false, Ordering::Release);
+		self.active.set(false);
+		self.adapter.replace(None);
 	}
 
 	/// Whether a client activated the adapter.
@@ -114,7 +165,7 @@ impl Accessibility {
 	}
 
 	/// Applies the app's `update` (bounds in view points) at `scale` device
-	/// pixels per point and raises the resulting UI Automation events. Ignored
+	/// pixels per point and queues the resulting UI Automation events. Ignored
 	/// while inactive, and after activation until an update carries the full
 	/// tree (the adapter's placeholder can only be replaced by one).
 	pub fn update(&self, mut update: TreeUpdate, scale: f64) {
@@ -130,9 +181,15 @@ impl Accessibility {
 			.borrow_mut()
 			.as_mut()
 			.and_then(|adapter| adapter.update_if_active(|| update));
-		// Outside the adapter borrow: raising events may send `WM_GETOBJECT`.
-		if let Some(events) = events {
-			events.raise();
+		self.raise(events);
+	}
+
+	/// Queues `queued` for the thread that raises events.
+	fn raise(&self, queued: Option<QueuedEvents>) {
+		if let Some(queued) = queued
+			&& let Some(events) = &*EVENTS
+		{
+			events.send(Events { open: Arc::clone(&self.open), queued });
 		}
 	}
 
@@ -163,10 +220,7 @@ impl Accessibility {
 			.borrow_mut()
 			.as_mut()
 			.and_then(|adapter| adapter.update_window_focus_state(focused));
-		// Outside the adapter borrow: raising events may send `WM_GETOBJECT`.
-		if let Some(events) = events {
-			events.raise();
-		}
+		self.raise(events);
 	}
 
 	/// Converts `update`'s root node (root tree only) from view points to

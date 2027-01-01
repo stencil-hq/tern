@@ -379,6 +379,7 @@ versions (`src/changelog.rs`).
 - Signing in to a site through a popup, such as Sign in with Google, did not finish in browser blocks
 - Pinching on a touchpad didn't change the text size (fixed for Windows 11 24H2 and later)
 - Tern could freeze when you closed a folder or read-only database another program was writing to, or when the graphics driver reset while a new window was opening
+- Tern could freeze while a screen reader or another program using Windows accessibility was slow to respond
 - Running an external formatter could briefly open a console window
 - The task manager could show 0% GPU for every process after more programs started using the GPU
 - Open in terminal during SSH setup could fail to start in PowerShell

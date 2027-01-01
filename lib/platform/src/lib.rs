@@ -423,6 +423,11 @@ mod win_accessory;
 #[allow(dead_code, reason = "only its tests run off Windows")]
 #[path = "win/touch_keyboard.rs"]
 mod win_touch_keyboard;
+// The Windows host's queue for receivers that may stall, tested everywhere.
+#[cfg(all(test, not(any(windows, target_arch = "wasm32"))))]
+#[allow(dead_code, reason = "only its tests run off Windows")]
+#[path = "win/outbox.rs"]
+mod win_outbox;
 
 pub use accelerator::{AccelMods, Accelerator, AcceleratorError};
 /// The accessibility tree vocabulary of [`Host::update_accessibility`] and

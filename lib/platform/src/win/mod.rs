@@ -38,7 +38,8 @@
 //! added with `Shell_NotifyIconW`; there is no Dock menu. Accessibility is
 //! a UI Automation provider (AccessKit's Windows adapter) answering
 //! `WM_GETOBJECT`: Narrator and other screen readers read the app's
-//! accessibility tree and drive it with UI Automation actions. Drag and
+//! accessibility tree and drive it with UI Automation actions, and hear of
+//! its changes from a thread of their own (see `outbox`). Drag and
 //! drop goes through OLE on the window's thread (a single-threaded
 //! apartment): the window is an `IDropTarget` reporting files (`CF_HDROP`),
 //! text and URLs dragged onto it, with the shell drawing the source's drag
@@ -121,6 +122,7 @@ mod input_pane;
 mod menu;
 #[cfg(feature = "notifications")]
 mod notify;
+mod outbox;
 mod pinch;
 #[cfg(feature = "secrets")]
 pub mod secrets;
