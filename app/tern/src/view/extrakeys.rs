@@ -61,6 +61,7 @@
 use serde_json::{Value, json};
 use stencil_i18n::tr;
 use stencil_platform::Key;
+use stencil_term::Key as TermKey;
 use stencil_ui::{
 	Document, Event, EventKind, InputEvent, Modifiers, NodeId, Physical, Shortcut, Tag, TimerId, ui,
 };
@@ -580,6 +581,11 @@ fn press_mine(app: &mut Tern, i: usize) {
 	else {
 		return;
 	};
+	press_chords(app, chords);
+}
+
+/// Press each chord with exactly the modifiers assigned to it.
+fn press_chords(app: &mut Tern, chords: Vec<Shortcut>) {
 	for chord in chords {
 		stroke(app, chord.key, chord.mods);
 	}
@@ -627,61 +633,101 @@ pub fn text(app: &mut Tern, text: &str) -> bool {
 pub(super) fn row_shown(doc: &Document) -> bool {
 	doc.state::<HeldMods>(doc.body()).is_some_and(|h| h.shown)
 }
-/// Settings spelling, unmodified key and menu label. Only these keys may
-/// come from an audio level change rather than a physical button event.
-pub(super) const NAVIGATION: &[(&str, Key, &str)] = &[
-	("up", Key::Up, "↑"),
-	("down", Key::Down, "↓"),
-	("left", Key::Left, "←"),
-	("right", Key::Right, "→"),
-	("home", Key::Home, "Home"),
-	("end", Key::End, "End"),
-	("page_up", Key::PageUp, "Page Up"),
-	("page_down", Key::PageDown, "Page Down"),
+
+/// Settings spelling, hardware and terminal keys, and menu label. An audio
+/// level change is not a hardware key press and must never enter the keymap.
+pub(super) const NAVIGATION: &[(&str, (Key, TermKey), &str)] = &[
+	("up", (Key::Up, TermKey::Up), "↑"),
+	("down", (Key::Down, TermKey::Down), "↓"),
+	("left", (Key::Left, TermKey::Left), "←"),
+	("right", (Key::Right, TermKey::Right), "→"),
+	("home", (Key::Home, TermKey::Home), "Home"),
+	("end", (Key::End, TermKey::End), "End"),
+	("page_up", (Key::PageUp, TermKey::PageUp), "Page Up"),
+	("page_down", (Key::PageDown, TermKey::PageDown), "Page Down"),
 ];
+
+fn navigation(name: &str) -> Option<(Key, TermKey)> {
+	NAVIGATION
+		.iter()
+		.find(|&&(v, ..)| v == name)
+		.map(|&(_, key, _)| key)
+}
 
 /// The effective assignment, including for hand-edited settings.
 pub(super) fn volume_binding(name: &str) -> &str {
-	if cfg!(target_os = "ios") && !NAVIGATION.iter().any(|&(key, ..)| key == name) {
+	if cfg!(target_os = "ios") && navigation(name).is_none() {
 		return "";
 	}
 	name
 }
 
-/// Press the assigned key using the same path as the row's built-in and
-/// custom keys. An unassigned or invalid button stays with the system.
-pub(super) fn volume(app: &mut Tern, up: bool) -> bool {
-	let settings = &app.session.settings;
-	let binding = if up {
-		&settings.volume_up
+#[derive(Clone, Copy)]
+pub(super) enum Volume {
+	Button,
+	Level,
+}
+
+impl Volume {
+	pub(super) const HOST: Self = if cfg!(target_os = "ios") {
+		Self::Level
 	} else {
-		&settings.volume_down
+		Self::Button
 	};
-	let name = volume_binding(binding);
-	if name.is_empty()
-		|| (cfg!(target_os = "ios") && app.phone_ui.softkeys.extra.look.held != Held::default())
-	{
-		return false;
-	}
-	let key = NAVIGATION.iter().find(|&&(v, ..)| v == name);
-	let chords = if key.is_none() {
-		let Ok(chords) = keymap::extra_key(settings, name) else {
-			return false;
-		};
-		chords
-	} else {
-		Vec::new()
-	};
-	app.session.acted();
-	app.input.paste_held = None;
-	if let Some(&(_, key, _)) = key {
-		press_key(app, key);
-	} else {
-		for chord in chords {
-			stroke(app, chord.key, chord.mods);
+
+	pub(super) fn enabled(self, app: &Tern) -> bool {
+		let settings = &app.session.settings;
+		match self {
+			Self::Button => settings.volume_buttons,
+			Self::Level => {
+				settings.volume_navigation
+					&& !holds_mods(app)
+					&& (navigation(&settings.volume_up).is_some()
+						|| navigation(&settings.volume_down).is_some())
+			},
 		}
 	}
-	true
+
+	/// A physical button presses a shortcut like a custom cap. A level
+	/// change goes straight to the terminal, even inside a key sequence.
+	pub(super) fn press(self, app: &mut Tern, root: NodeId, up: bool) -> bool {
+		enum Assignment {
+			Cap(Key),
+			Custom(Vec<Shortcut>),
+			Navigate(TermKey),
+		}
+
+		let settings = &app.session.settings;
+		let name = if up {
+			&settings.volume_up
+		} else {
+			&settings.volume_down
+		};
+		let assignment = match (self, navigation(name)) {
+			(Self::Level, Some((_, key))) => Assignment::Navigate(key),
+			(Self::Button, Some((key, _))) => Assignment::Cap(key),
+			(Self::Button, None) if !name.is_empty() => {
+				let Ok(chords) = keymap::extra_key(settings, name) else {
+					return false;
+				};
+				Assignment::Custom(chords)
+			},
+			_ => return false,
+		};
+		app.session.acted();
+		app.input.paste_held = None;
+		match assignment {
+			Assignment::Cap(key) => press_key(app, key),
+			Assignment::Custom(chords) => press_chords(app, chords),
+			Assignment::Navigate(key) => {
+				app.stage.lend_terms(&mut app.session);
+				stencil_termview::finish_composition(&mut app.ui, root);
+				stencil_termview::press_key(&mut app.ui, root, key);
+				app.stage.reclaim_terms(&mut app.session);
+			},
+		}
+		true
+	}
 }
 
 /// Presses and releases `key` in the focused pane's input as a cap of the
@@ -1001,9 +1047,22 @@ fn stroke(app: &mut Tern, key: Key, mods: Modifiers) {
 	super::keys::publish(app);
 	app.stage.lend_terms(&mut app.session);
 	finish_word(app);
+	// The row already chose this stroke's modifiers. Neither keydown
+	// capture nor the grid's text fallback should take the next latch.
+	let body = app.ui.body();
+	let held = app
+		.ui
+		.state_mut::<HeldMods>(body)
+		.filter(|h| h.shown && h.add != Modifiers::default())
+		.map(|h| std::mem::take(&mut h.add));
 	let taken = app.ui.handle_input(down);
 	if !taken && let Some(c) = typed {
-		app.ui.handle_input(InputEvent::Text(c.to_string()));
+		super::keys::type_from_row(&mut app.ui, c);
+	}
+	if let Some(add) = held
+		&& let Some(state) = app.ui.state_mut::<HeldMods>(body)
+	{
+		state.add = add;
 	}
 	app.ui
 		.handle_input(InputEvent::KeyUp { key, mods, physical });
@@ -1485,6 +1544,57 @@ mod tests {
 		app.ui.focus(input);
 		super::super::softkeys::resume(&mut app, true);
 		(app, id, input)
+	}
+
+	#[test]
+	#[cfg(native)]
+	fn volume_buttons_leave_the_rows_modifiers_for_the_next_key() {
+		use std::sync::Arc;
+
+		use crate::{session::tests::Heard, settings::ShowKeyRow};
+
+		let (mut app, id, _) = typing(ShowKeyRow::Always);
+		let sent = Arc::new(parking_lot::Mutex::new(Vec::new()));
+		app.session.pane_mut(id).expect("pane").term = Some(stencil_term::Terminal::remote(
+			stencil_term::Screen::new(80, 24),
+			Heard(Arc::clone(&sent)),
+			&stencil_term::Inbox::new(),
+		));
+		app.session.settings.volume_buttons = true;
+		app.session.settings.volume_navigation = true;
+		app.render();
+		let root = app.stage.grid(&app.ui, id).expect("grid").root();
+		tap(&mut app, CTRL, 1);
+		assert!(!Volume::Level.enabled(&app), "audio changes leave a latch alone");
+		assert!(Volume::Button.press(&mut app, root, true));
+		app.session.settings.volume_up = "shift+tab".into();
+		assert!(Volume::Button.press(&mut app, root, true));
+		app.drain_deferred();
+		assert_eq!(&*sent.lock(), b"\x1b[A\x1b[Z");
+		assert!(holds_mods(&app));
+
+		tap(&mut app, CTRL, 2);
+		tap(&mut app, RowKey::Alt as usize, 1);
+		app.session.settings.volume_down = "ctrl+b>%".into();
+		assert!(Volume::Button.press(&mut app, root, false));
+		app.drain_deferred();
+		assert_eq!(&*sent.lock(), b"\x1b[A\x1b[Z\x02%");
+		assert_eq!(state(&app)["locked"], true);
+
+		let key = Key::F(5);
+		let mods = Modifiers::default();
+		let physical = Physical::default();
+		for ev in [InputEvent::KeyDown { key, mods, repeat: false, physical }, InputEvent::KeyUp {
+			key,
+			mods,
+			physical,
+		}] {
+			stencil_window::Doc::ui(&mut app).handle_input(ev);
+			app.stage.reclaim_terms(&mut app.session);
+			app.drain_deferred();
+		}
+		assert_eq!(&*sent.lock(), b"\x1b[A\x1b[Z\x02%\x1b[15;7~");
+		assert_eq!(app.phone_ui.softkeys.extra.look.held, Held { ctrl: true, alt: false });
 	}
 
 	/// Runs what printed `bytes` in pane `id`.

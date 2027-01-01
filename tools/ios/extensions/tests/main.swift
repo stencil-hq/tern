@@ -44,32 +44,69 @@ func check(_ holds: Bool, _ what: String) {
 	}
 }
 
-// The terminal takes Up only. Restoring its volume must not press Down,
-// nor should a real Down be restored when its assignment is Off.
-do {
+// Each notification offers a direction to the terminal. Only a slider
+// write, not a proposed target, should suppress a return to that level.
+func checkVolumeSteps() {
 	var steps = VolumeSteps()
 	var presses = [Bool]()
-	func change(_ old: Float, _ new: Float, current: Float? = nil, now: Double = 1) -> Float? {
-		steps.change(from: old, to: new, current: current ?? new, now: now) { up in
+	var upEnabled = true
+	var downEnabled = false
+	func change(
+		_ old: Float, _ new: Float, latest: Bool = true, write: Bool = true, now: Double = 1
+	) -> Float? {
+		let target = steps.change(from: old, to: new, isLatest: latest, now: now) { up in
 			presses.append(up)
-			return up
+			return up ? upEnabled : downEnabled
 		}
+		if let target, write { steps.expectEcho(to: target, now: now) }
+		return target
 	}
 	check(change(0.5, 0.5625) == 0.5, "restore a handled volume step")
 	check(change(0.5625, 0.5) == nil && presses == [true], "ignore the slider echo")
-	check(change(0.5, 0.4375) == nil && presses == [true, false], "leave an unassigned step alone")
+	check(change(0.5, 0.4375) == nil && presses == [true, false], "leave Down alone when Off")
 	presses.removeAll()
-	check(change(0.5, 0.5625, current: 0.625) == nil, "do not overwrite a newer press")
+	check(change(0.5, 0.5625, latest: false) == nil, "do not overwrite a newer press")
 	check(change(0.5625, 0.625) == 0.5 && presses == [true, true], "restore before both presses")
 	check(change(0.625, 0.5) == nil && presses.count == 2, "ignore a batched echo")
 	check(change(0, 0) == nil && change(1, 1) == nil && presses.count == 2, "no step at a limit")
 	check(change(0.75, 0.25) == nil && presses.count == 2, "leave a large change alone")
 	check(change(0, 0.0625) == 0, "restore mute")
-	check(change(0.0625, 0, now: 2) == nil && presses.last == false, "a missing echo expires")
-	var down = VolumeSteps()
+	check(change(0.0625, 0, now: 1.501) == nil && presses.last == false, "a missing echo expires")
+
+	presses.removeAll()
+	upEnabled = false
+	downEnabled = true
+	check(change(1, 0.9375) == 1, "restore a down step")
+	check(change(0.9375, 1) == nil && presses == [false], "ignore the upward echo")
+	check(change(0.5, 0.5625) == nil && presses == [false, true], "leave Up alone when Off")
+	downEnabled = false
 	check(
-		down.change(from: 1, to: 0.9375, current: 0.9375, now: 1) { !$0 } == 1, "restore a down step")
+		change(0.5625, 0.5) == nil && change(0.5, 0.5625) == nil, "no writes with both directions Off")
+
+	presses.removeAll()
+	upEnabled = true
+	downEnabled = true
+	// Up, Up, Down are already queued. The first and last levels coincide.
+	check(change(0.5, 0.5625, latest: false) == nil, "do not restore at the first matching level")
+	check(change(0.5625, 0.625, latest: false) == nil, "wait for the queued reversal")
+	check(change(0.625, 0.5625) == 0.5, "restore once after the mixed burst")
+	check(change(0.5625, 0.5) == nil && presses == [true, true, false], "no phantom second Down")
+
+	presses.removeAll()
+	check(change(0.5, 0.5625, write: false) == 0.5, "propose a restore before the final guard")
+	check(
+		change(0.5625, 0.5) == nil && presses == [true, false], "a cancelled write cannot swallow Down")
+
+	// On a 32-step route, even a two-step return looks like a single press.
+	presses.removeAll()
+	check(change(0.5, 0.53125) == 0.5, "start restoring a 32-step route")
+	check(change(0.53125, 0.5625) == nil, "do not replace a pending write during repeat")
+	check(change(0.5625, 0.5) == nil && presses == [true, true], "ignore the delayed two-step echo")
+	check(
+		change(0.5, 0.53125) == 0.5 && presses == [true, true, true], "restore again after the echo")
 }
+
+checkVolumeSteps()
 
 func hex(_ text: String) -> Data {
 	var bytes = Data()

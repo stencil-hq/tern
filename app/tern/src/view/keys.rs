@@ -308,6 +308,19 @@ pub enum Resolved {
 	Sequence(Option<Action>),
 }
 
+/// A synthetic key row stroke supplies its own modifiers. Its text is
+/// not the next character from the software keyboard (`grid_text`).
+pub(super) fn type_from_row(doc: &mut Document, c: char) {
+	let root = doc.root();
+	let held = doc
+		.state_mut::<KeyContext>(root)
+		.is_some_and(|ctx| std::mem::take(&mut ctx.extra_held));
+	doc.handle_input(stencil_ui::InputEvent::Text(c.to_string()));
+	if held && let Some(ctx) = doc.state_mut::<KeyContext>(root) {
+		ctx.extra_held = true;
+	}
+}
+
 /// What `press` does where focus is now ([`advance`]).
 #[cfg(test)]
 pub fn resolve(app: &Tern, press: &KeyPress) -> Option<Resolved> {

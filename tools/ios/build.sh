@@ -122,8 +122,8 @@ extensions=$PWD/tools/ios/extensions
 simulator=
 [[ $kind == sim ]] && simulator=-simulator
 
-# libTernActivityBridge.a (tools/ios/extensions/bridge): the C functions
-# lib/platform calls for the Live Activity, the App Intents of its
+# libTernActivityBridge.a (tools/ios/extensions/bridge): Tern's volume
+# navigation control, the Live Activity functions, the App Intents of its
 # buttons, and the opener of a content state's sealed text, without which
 # it shows no state. It is compiled for the app's deployment target and guards
 # ActivityKit with @available, which leaves that framework weak-linked. -wmo

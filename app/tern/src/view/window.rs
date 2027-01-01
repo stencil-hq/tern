@@ -2315,7 +2315,10 @@ impl Doc for Tern {
 		}
 		self.turn(host);
 		#[cfg(target_os = "ios")]
-		host.set_volume_target(super::softkeys::volume_target(self));
+		{
+			let target = super::softkeys::volume_target(self);
+			self.phone_ui.volume.sync(host, target);
+		}
 		// The turn is over, whatever it last looked at: panes parsing in the
 		// background parse on.
 		self.session.release_screens();

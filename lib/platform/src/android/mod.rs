@@ -854,12 +854,14 @@ impl Looper {
 			},
 			MainEvent::Stop => {
 				tracing::debug!("activity stopped");
+				self.state.volume.reset();
 				self.state.visible.set(false);
 				self.take_vsync();
 				self.app_phase(AppPhase::Background);
 			},
 			MainEvent::Pause => {
 				tracing::debug!("activity paused");
+				self.state.volume.reset();
 				#[cfg(feature = "camera")]
 				camera::lifecycle(true);
 				self.app_phase(AppPhase::Inactive);
