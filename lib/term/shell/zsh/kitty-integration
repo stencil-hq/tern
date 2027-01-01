@@ -446,6 +446,7 @@ _ksi_precmd() {
 		'builtin' 'unset' _tern_acp_status
 	fi
 	[[ -z ${_ksi_path_prepend-} ]] || _ksi_path_first
+	(( ! $+functions[_ksi_acp_wrap] )) || _ksi_acp_wrap
 	# `tern` completes through _ksi_tern once compinit has run (at any prompt:
 	# a plugin manager may run it late, or again), unless something else
 	# completes it by then.
@@ -568,9 +569,9 @@ if (( _ksi_ssh && ! $+functions[ssh] )); then
 fi
 'builtin' 'unset' '_ksi_ssh'
 
-# With `TERN_ACP` set (Tern's executable), ACP agent CLIs open as ACP chats
-# through `tern acp`, unless the user's .zshenv defined one; a definition made
-# later, in .zshrc, replaces these.
+# With `TERN_ACP` set (Tern's executable), the ACP agent CLIs on PATH open as
+# ACP chats through `tern acp`, unless the user defined a function of that name.
+# The first prompt wraps them, once .zshrc has had its say on PATH.
 if [[ -n ${TERN_ACP-} ]]; then
 	_ksi_acp() {
 		'builtin' 'local' cli=$1
@@ -581,11 +582,14 @@ if [[ -n ${TERN_ACP-} ]]; then
 			command "$cli" "$@"
 		fi
 	}
-	for _ksi_cli in claude codex copilot agy vibe opencode pi; do
-		(( $+functions[$_ksi_cli] || $+aliases[$_ksi_cli] )) ||
-			functions[$_ksi_cli]="_ksi_acp $_ksi_cli \"\$@\""
-	done
-	'builtin' 'unset' '_ksi_cli'
+	_ksi_acp_wrap() {
+		'builtin' 'unfunction' _ksi_acp_wrap
+		'builtin' 'local' cli
+		for cli in claude codex copilot agy vibe opencode pi; do
+			(( $+functions[$cli] )) || ! 'builtin' 'whence' -p $cli >/dev/null ||
+				functions[$cli]="_ksi_acp $cli \"\$@\""
+		done
+	}
 fi
 
 # A line that starts with `?` asks omp: see tern-ask, next to this file.

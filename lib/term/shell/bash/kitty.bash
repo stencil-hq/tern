@@ -780,9 +780,9 @@ if (( _ksi_ssh )) && ! builtin declare -F ssh > /dev/null; then
 fi
 builtin unset _ksi_ssh
 
-# With `TERN_ACP` set (Tern's executable), ACP agent CLIs open as ACP chats
-# through `tern acp`, unless the startup files defined a function or alias of
-# that name.
+# With `TERN_ACP` set (Tern's executable), the ACP agent CLIs on PATH open as
+# ACP chats through `tern acp`, unless the startup files defined a function or
+# alias of that name.
 if [[ -n ${TERN_ACP-} ]]; then
 	_ksi_acp() {
 		builtin local cli=$1
@@ -795,6 +795,7 @@ if [[ -n ${TERN_ACP-} ]]; then
 	}
 	for _ksi_cli in claude codex copilot agy vibe opencode pi; do
 		builtin declare -F "$_ksi_cli" > /dev/null || builtin alias "$_ksi_cli" > /dev/null 2>&1 ||
+			! builtin type -P "$_ksi_cli" > /dev/null ||
 			builtin eval "$_ksi_cli() { _ksi_acp $_ksi_cli \"\$@\"; }"
 	done
 	builtin unset _ksi_cli

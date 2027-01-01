@@ -47,9 +47,10 @@ With Settings › Agents › ACP chats › Open agent commands as ACP chats on,
 typing `claude`, `codex`, `copilot`, `agy` (Antigravity), `vibe` (Mistral
 Vibe, through the `vibe-acp` it installs), `opencode` or `pi` (Pi, through the
 `pi-acp` adapter Tern installs) in a new Tern shell
-opens that agent in Tern's chat over ACP, even through an alias, a wrapper
-function, `env`, `command` or a full path (`vibe`'s, `opencode`'s and `pi`'s run
-as typed); `tern plain claude` or `TERN_TSP=0 claude` runs its own interface. The chat
+opens that agent, when it is installed, in Tern's chat over ACP, even through an
+alias, a wrapper function, `env`, `command` or a full path (`vibe`'s,
+`opencode`'s and `pi`'s run as typed); `tern plain claude` or
+`TERN_TSP=0 claude` runs its own interface. The chat
 takes the agent's interactive flags as typed: the session to open (`-c`,
 `--resume` with an id, a name to search for, or
 nothing for the session list, `codex resume`), a first prompt, the model,

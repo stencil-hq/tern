@@ -4,8 +4,9 @@
 # functions, `claude.exe` / `.cmd`, `& (Get-Command claude -CommandType
 # Application)`, leading `$env:VAR = ...;` assignments and absolute paths open
 # in Tern's ACP chat instead of bypassing the wrapper functions in
-# kitty-integration.ps1. Loaded by kitty-integration.ps1 when `$env:TERN_ACP`
-# is set. Works in both Windows PowerShell 5.1 and PowerShell 7 (pwsh).
+# kitty-integration.ps1. A CLI that is not on PATH is left to PowerShell. Loaded
+# by kitty-integration.ps1 when `$env:TERN_ACP` is set. Works in both Windows
+# PowerShell 5.1 and PowerShell 7 (pwsh).
 #
 # Original lines stay on screen, in PSReadLine history and in OSC 133;C
 # verbatim; `PSConsoleHostReadLine` returns `__ksi_acp_run`, which runs the
@@ -302,7 +303,7 @@ function global:__ksi_acp_resolve([string] $line) {
 		break
 	}
 
-	if (-not $cli) { return $null }
+	if (-not $cli -or -not (Get-Command $cli -CommandType Application -ErrorAction Ignore)) { return $null }
 	if (-not $rewrote) {
 		$existing = Get-Command $cli -CommandType Function -ErrorAction SilentlyContinue | Select-Object -First 1
 		if ($existing -and $existing.Definition.TrimStart().StartsWith('if ($env:TERN_ACP -and (Get-Command $env:TERN_ACP')) {

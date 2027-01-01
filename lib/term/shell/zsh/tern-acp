@@ -2,8 +2,8 @@
 # `opencode`, `pi`) at
 # Enter so aliases, `command <cli>`, leading `VAR=val` / `env` prefixes, simple
 # wrapper functions and absolute paths open in Tern's ACP chat instead of
-# bypassing the shell functions in kitty-integration. Sourced by
-# kitty-integration when `TERN_ACP` is set.
+# bypassing the shell functions in kitty-integration. A CLI that is not on PATH
+# is left to zsh. Sourced by kitty-integration when `TERN_ACP` is set.
 #
 # On Enter, `_tern_acp_resolve` tokenizes `$BUFFER` with zsh's own lexer,
 # expands aliases (tracking already-expanded names so self-referential aliases
@@ -177,7 +177,7 @@ _tern_acp_resolve() {
 		break
 	done
 
-	[[ -n $cli ]] || 'builtin' 'return' 1
+	[[ -n $cli ]] && 'builtin' 'whence' -p $cli >/dev/null || 'builtin' 'return' 1
 	if (( ! rewrote )) && [[ ${functions[$cli]-} == "_ksi_acp $cli \"\$@\"" ]]; then
 		'builtin' 'return' 1
 	fi

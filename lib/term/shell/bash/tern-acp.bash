@@ -2,8 +2,9 @@
 # `opencode`, `pi`) at
 # Enter so aliases, `command <cli>`, leading `VAR=val` / `env` prefixes, simple
 # wrapper functions and absolute paths open in Tern's ACP chat instead of
-# bypassing the shell functions in kitty.bash. Sourced by kitty.bash when
-# `TERN_ACP` is set (bash 4.4+, outside ble.sh).
+# bypassing the shell functions in kitty.bash. A CLI that is not on PATH is left
+# to bash. Sourced by kitty.bash when `TERN_ACP` is set (bash 4.4+, outside
+# ble.sh).
 #
 # When `tern-ask.bash` is also loaded, `__tern_ask_enter` delegates non-`?`
 # lines to `__tern_acp_enter`; otherwise this file binds Enter itself with the
@@ -247,7 +248,7 @@ __tern_acp_resolve() {
 		break
 	done
 
-	[[ -n $cli ]] || return 1
+	[[ -n $cli ]] && builtin type -P "$cli" > /dev/null || return 1
 	if (( ! rewrote )) && builtin declare -F "$cli" > /dev/null; then
 		def=$(builtin declare -f "$cli")
 		builtin mapfile -t _lines <<< "$def"

@@ -285,6 +285,7 @@ versions (`src/changelog.rs`).
 #### omp & agent chats
 
 - `/clear` did not start a new chat in Claude and Codex chats
+- Shells listed agent commands such as `agy` and `codex` as available, in `type` and completions, when they were not installed
 - A prompt typed after an agent exited is no longer lost: it waits and is sent once the agent is restarted
 - An omp chat keeps your place in the conversation when it sleeps or wakes, and text typed while it wakes no longer disappears briefly
 - A hibernated chat could be gone, leaving a bare shell prompt, or fail its first wake with "Retained shell is no longer at its prompt" and start in a new shell

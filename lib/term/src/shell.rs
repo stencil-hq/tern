@@ -1978,8 +1978,9 @@ mod tests {
 
 	/// A stand-in for `tern` in `home` (`home/tern`, for `TERN_ACP` and
 	/// `TERN_EXE`): records every call's relevant env vars and arguments to
-	/// `home/acp_calls` and creates a real `home/bin/claude` stand-in that
-	/// writes `REAL_CLAUDE:<args>` so non-intercepted calls are observable.
+	/// `home/acp_calls` and creates real `home/bin/claude` and
+	/// `home/bin/codex` stand-ins that write `REAL_CLAUDE:<args>` or
+	/// `REAL_CODEX:<args>` so non-intercepted calls are observable.
 	#[cfg(unix)]
 	fn acp_stub(home: &Path) -> (PathBuf, PathBuf) {
 		use std::os::unix::fs::PermissionsExt as _;
@@ -2001,11 +2002,12 @@ mod tests {
 
 		let bin = home.join("bin");
 		fs::create_dir_all(&bin).expect("create bin");
-		let real_claude = bin.join("claude");
-		fs::write(&real_claude, "#!/bin/sh\nprintf 'REAL_CLAUDE:%s\\n' \"$*\"\n")
-			.expect("write fake claude");
-		fs::set_permissions(&real_claude, fs::Permissions::from_mode(0o755))
-			.expect("chmod fake claude");
+		for (cli, says) in [("claude", "REAL_CLAUDE"), ("codex", "REAL_CODEX")] {
+			let real = bin.join(cli);
+			fs::write(&real, format!("#!/bin/sh\nprintf '{says}:%s\\n' \"$*\"\n"))
+				.expect("write fake CLI");
+			fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).expect("chmod fake CLI");
+		}
 		(stub, bin)
 	}
 
@@ -2325,6 +2327,186 @@ mod tests {
 		);
 		let _ = fs::remove_dir_all(&home);
 		let _ = fs::remove_dir_all(&integration);
+	}
+
+	/// Runs `shell` with `claude` on the `PATH` its `startup` files (name,
+	/// text) set, and `agy` only once a typed line has copied it there.
+	/// `probe` writes which of the two the shell wraps to `~/probe`. In
+	/// `startup` and `probe`, `@STUB@`, `@BIN@` and `@DIR@` are [`acp_stub`]'s
+	/// two paths and the integration's directory.
+	///
+	/// Where the integration takes over Enter (`enter`), the `agy` installed
+	/// meanwhile opens Tern's chat in the same shell; elsewhere it runs itself.
+	#[cfg(unix)]
+	fn wraps_only_installed_acp_clis(
+		shell: &str,
+		initial: &[&str],
+		startup: &[(&str, &str)],
+		probe: &[&str],
+		enter: bool,
+	) {
+		let name = Path::new(shell)
+			.file_name()
+			.expect("a shell's path")
+			.display()
+			.to_string();
+		let integration = scratch(&format!("{name}-acp-installed"));
+		install(&integration).expect("install");
+		let home = scratch(&format!("{name}-acp-installed-home"));
+		fs::create_dir_all(&home).expect("create home");
+		let (stub, bin) = acp_stub(&home);
+		let fill = |text: &str| {
+			text
+				.replace("@STUB@", &stub.display().to_string())
+				.replace("@BIN@", &bin.display().to_string())
+				.replace("@DIR@", &integration.display().to_string())
+		};
+		for (file, text) in startup {
+			let file = home.join(file);
+			fs::create_dir_all(file.parent().expect("in home")).expect("create");
+			fs::write(file, fill(text)).expect("write startup file");
+		}
+		let lines: Vec<String> = probe
+			.iter()
+			.chain(&[
+				"agy --missing",
+				"cp @BIN@/claude @BIN@/agy",
+				"agy --installed",
+				"claude --wrapped",
+				"exit",
+			])
+			.map(|line| fill(line))
+			.collect();
+		let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+		let ready = if name == "nu" {
+			"\x1b[?2004h"
+		} else {
+			"\x1b]133;B\x07"
+		};
+		let output = run_prompted_at(shell, initial, &home, &home, &integration, &lines, ready);
+		let wrapped = fs::read_to_string(home.join("probe")).unwrap_or_default();
+		assert_eq!(wrapped.trim(), "claude", "{name} wraps other CLIs:\n{output:?}");
+		let claude = "BASE=;KEY=;FOO=|acp|--typed=claude|--wrapped";
+		if enter {
+			let agy = "BASE=;KEY=;FOO=|acp|--typed=agy|--installed";
+			assert_eq!(acp_calls(&home), [agy, claude], "{name}:\n{output:?}");
+		} else {
+			assert_eq!(acp_calls(&home), [claude], "{name}:\n{output:?}");
+			assert!(output.contains("REAL_CLAUDE:--installed"), "{name} lost agy:\n{output:?}");
+		}
+		let _ = fs::remove_dir_all(&home);
+		let _ = fs::remove_dir_all(&integration);
+	}
+
+	#[test]
+	#[cfg(unix)]
+	fn zsh_wraps_only_installed_acp_clis() {
+		if !Path::new("/bin/zsh").exists() {
+			return;
+		}
+		// zsh reads the integration before .zshrc, which often sets PATH.
+		wraps_only_installed_acp_clis(
+			"/bin/zsh",
+			&[],
+			&[
+				(".zshenv", "export TERN_ACP='@STUB@' PATH=/usr/bin:/bin\n"),
+				(".zshrc", "PATH='@BIN@':$PATH\n"),
+			],
+			&["print -l ${(k)functions[(I)claude|agy]} > ~/probe"],
+			true,
+		);
+	}
+
+	#[test]
+	#[cfg(unix)]
+	fn bash_wraps_only_installed_acp_clis() {
+		let Some(bash) = which("bash").filter(|bash| bash_asks(bash)) else {
+			return;
+		};
+		wraps_only_installed_acp_clis(
+			&bash,
+			&[],
+			&[(".bashrc", "export TERN_ACP='@STUB@' PATH='@BIN@':/usr/bin:/bin\n")],
+			&["declare -F claude agy > ~/probe"],
+			true,
+		);
+	}
+
+	#[test]
+	#[cfg(unix)]
+	fn fish_wraps_only_installed_acp_clis() {
+		let Some(fish) = which_fish() else {
+			return;
+		};
+		wraps_only_installed_acp_clis(
+			&fish,
+			&[],
+			&[(
+				".config/fish/conf.d/00-tern.fish",
+				"set -gx TERN_ACP '@STUB@'\nset -gx PATH '@BIN@' /usr/bin /bin\n",
+			)],
+			&["for cli in claude agy; functions -q $cli; and echo $cli >> ~/probe; end"],
+			true,
+		);
+	}
+
+	#[test]
+	#[cfg(unix)]
+	fn powershell_wraps_only_installed_acp_clis() {
+		let Some(pwsh) = which("pwsh") else {
+			return;
+		};
+		wraps_only_installed_acp_clis(
+			&pwsh,
+			&["-NoLogo"],
+			&[(
+				".config/powershell/Microsoft.PowerShell_profile.ps1",
+				"$env:TERN_ACP = '@STUB@'\n$env:PATH = '@BIN@:/usr/bin:/bin'\n",
+			)],
+			&["(Get-Command claude, agy -CommandType Function -ErrorAction Ignore).Name > ~/probe"],
+			true,
+		);
+	}
+
+	#[test]
+	#[cfg(unix)]
+	fn xonsh_wraps_only_installed_acp_clis() {
+		let Some(xonsh) = which("xonsh") else {
+			return;
+		};
+		wraps_only_installed_acp_clis(
+			&xonsh,
+			&["-l"],
+			&[(".xonshrc", "$TERN_ACP = '@STUB@'\n$PATH = ['@BIN@', '/usr/bin', '/bin']\n")],
+			&["echo @([cli for cli in ('claude', 'agy') if cli in aliases]) > ~/probe"],
+			false,
+		);
+	}
+
+	#[test]
+	#[cfg(unix)]
+	fn nu_wraps_only_installed_acp_clis() {
+		let Some(nu) = which("nu") else {
+			return;
+		};
+		let config = "$env.config.show_banner = false\n$env.TERN_ACP = '@STUB@'\n$env.PATH = \
+		              ['@BIN@' /usr/bin /bin]\n";
+		// The pane's environment has no `TERN_ACP`, so acp.nu is read by hand.
+		wraps_only_installed_acp_clis(
+			&nu,
+			&["-l"],
+			&[
+				(".config/nushell/env.nu", ""),
+				(".config/nushell/config.nu", config),
+				("Library/Application Support/nushell/env.nu", ""),
+				("Library/Application Support/nushell/config.nu", config),
+			],
+			&[
+				"source '@DIR@/nu/acp.nu'",
+				"which claude agy | where type == custom | get command | str join ' ' | save ~/probe",
+			],
+			false,
+		);
 	}
 
 	#[test]

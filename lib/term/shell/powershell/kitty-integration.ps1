@@ -562,12 +562,13 @@ if ($global:__ksi.ssh -and -not (Get-Command ssh -CommandType Function, Alias -E
 	}
 }
 
-# With `TERN_ACP` set (Tern's executable), ACP agent CLIs open as ACP chats
-# through `tern acp`, unless the profiles defined a function or alias of that
-# name.
+# With `TERN_ACP` set (Tern's executable), the ACP agent CLIs on PATH open as
+# ACP chats through `tern acp`, unless the profiles defined a function or alias
+# of that name.
 if ($env:TERN_ACP) {
 	foreach ($cli in 'claude', 'codex', 'copilot', 'agy', 'vibe', 'opencode', 'pi') {
 		if (Get-Command $cli -CommandType Function, Alias -ErrorAction Ignore) { continue }
+		if (-not (Get-Command $cli -CommandType Application -ErrorAction Ignore)) { continue }
 		Set-Item "function:global:$cli" ([scriptblock]::Create(@"
 if (`$env:TERN_ACP -and (Get-Command `$env:TERN_ACP -CommandType Application -ErrorAction Ignore)) {
 	& `$env:TERN_ACP acp '--typed=$cli' @args

@@ -358,12 +358,13 @@ def _ksi_setup(rc_file, ctx):
 	if "no-ssh" not in flags and os.sep == "/" and "ssh" not in XSH.aliases:
 		XSH.aliases["ssh"] = ["sh", ssh_script]
 
-	# With `TERN_ACP` set (Tern's executable), ACP agent CLIs open as ACP chats
-	# through `tern acp`.
+	# With `TERN_ACP` set (Tern's executable), the ACP agent CLIs on $PATH open
+	# as ACP chats through `tern acp`.
 	tern = str(env.get("TERN_ACP", ""))
 	if tern and shutil.which(tern):
+		path = os.pathsep.join(env["PATH"])
 		for cli in ("claude", "codex", "copilot", "agy", "vibe", "opencode", "pi"):
-			if cli not in XSH.aliases:
+			if cli not in XSH.aliases and shutil.which(cli, path=path):
 				XSH.aliases[cli] = [tern, "acp", f"--typed={cli}"]
 
 	# A line that starts with `?` asks omp instead of running (`tern ask`, see
