@@ -673,7 +673,7 @@ impl Vm {
 			disk::merge(&mut bundle, &locale, entries);
 		}
 		let sources = sources.map(Rc::new);
-		let jit = codegen();
+		let jit = setup.context == Context::Host && jit_supported();
 		// Its own until the owner shares the plugin's (`Vm::join`).
 		let children = Children::default();
 		let finished = Arc::default();
@@ -723,6 +723,9 @@ impl Vm {
 		});
 
 		let lua = Lua::new();
+		// Luau interrupts cannot preempt synchronous native compilation.
+		#[cfg(feature = "luau-jit")]
+		lua.enable_jit(jit);
 		lua.set_app_data(Rc::downgrade(&state));
 		os_time::install(&lua).map_err(lua_error)?;
 		lua.sandbox(true).map_err(lua_error)?;
@@ -771,8 +774,6 @@ impl Vm {
 				.map_err(lua_error)?;
 			globals.set("print", info).map_err(lua_error)?;
 		}
-		#[cfg(all(feature = "luau-jit", not(target_os = "ios")))]
-		lua.enable_jit(true);
 		Ok(Self { api, state, jit, lua })
 	}
 
@@ -1270,11 +1271,9 @@ fn message(error: &mlua::Error) -> String {
 	}
 }
 
-/// Whether Luau generates native code here: the build has the code generator
-/// (`luau-jit`), the target allows executable memory and the CPU is one
-/// Luau's code generator supports.
+/// Whether the build and CPU support Luau native code generation.
 #[cfg(all(feature = "luau-jit", not(target_os = "ios")))]
-fn codegen() -> bool {
+fn jit_supported() -> bool {
 	// SAFETY: a pure query of the host CPU; it touches no Lua state.
 	unsafe { mlua::ffi::luau_codegen_supported() != 0 }
 }
@@ -1282,7 +1281,7 @@ fn codegen() -> bool {
 /// Builds without the code generator (dev builds) and iOS, which forbids
 /// executable memory: the interpreter runs.
 #[cfg(not(all(feature = "luau-jit", not(target_os = "ios"))))]
-const fn codegen() -> bool {
+const fn jit_supported() -> bool {
 	false
 }
 

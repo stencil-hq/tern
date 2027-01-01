@@ -264,16 +264,15 @@ or request itself runs to its end. See
 
 ## JIT
 
-On macOS, Linux and Windows, release builds of Tern include Luau's native code
-generator and compile every chunk they load (entries and modules) to native
-code when the CPU is one Luau's code generator supports; otherwise the
-interpreter runs it. Development builds from source leave the code generator
-out unless built with the `luau-jit` feature, and interpret. The macOS app is
-signed with the `com.apple.security.cs.allow-jit` entitlement, which the
-hardened runtime requires before a process may create executable memory. iOS
-forbids executable memory to apps, so Tern on iOS is built without the code
-generator and always interprets. Plugin code is the same in both modes; only
-speed differs.
+On macOS, Linux and Windows, release builds of Tern enable Luau's native code
+generator for host halves on supported CPUs. Window halves and Carly scripts
+use the interpreter so loading a module cannot keep the window waiting for
+native compilation. Development builds leave the code generator out unless
+built with the `luau-jit` feature. The macOS app is signed with the
+`com.apple.security.cs.allow-jit` entitlement, which the hardened runtime
+requires before a process may create executable memory. iOS forbids executable
+memory to apps, so Tern on iOS always interprets. Plugin code is the same in
+both modes; only speed differs.
 
 `tern.runtime.jit` is `true` when native code generation is enabled for the
 VM. The host's catalog carries `jit` too (true when any host half loaded
@@ -283,9 +282,8 @@ What `jit` can and cannot tell you:
 
 | `jit` reports | `jit` does not report |
 | --- | --- |
-| The build includes Luau's code generator (false on iOS and in development builds) | Whether a particular function was compiled to native code |
-| The CPU is supported by the code generator, checked when the VM is created | Whether the operating system actually granted executable memory |
-| | Anything about the other half or another host; each VM reports its own |
+| Whether native compilation is enabled and supported for this VM | Whether a particular function was compiled to native code |
+| | Whether the operating system granted executable memory, or whether another VM uses native code |
 
 Use it for diagnostics, not to choose between code paths.
 
