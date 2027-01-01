@@ -1222,19 +1222,59 @@ pub fn take_warms(doc: &mut Document) -> Vec<(WebProfile, String)> {
 	std::mem::take(&mut doc.ext::<WebState>().warms)
 }
 
+/// The [`WebAddresses`] route attached to element `node`'s slot, if any.
+fn route_of(doc: &Document, node: NodeId) -> Option<&WebAddresses> {
+	doc.native_slot(node)
+		.and_then(|n| n.view.downcast_ref::<WebSlot>())
+		.and_then(|slot| slot.addresses.as_ref())
+}
+
+/// `url` from element `node`'s web view as the app writes it
+/// ([`WebRoute::shown`]); `None` when the element has no route or the route
+/// leaves `url` as it is.
+pub(crate) fn shown_url(doc: &Document, node: NodeId, url: &str) -> Option<String> {
+	route_of(doc, node)?.0.shown(url)
+}
+
+/// `event` from element `node`'s web view with the addresses it carries as
+/// the app writes them ([`WebRoute::shown`]).
+pub(crate) fn shown_page(
+	doc: &Document,
+	node: NodeId,
+	event: stencil_platform::WebPageEvent,
+) -> stencil_platform::WebPageEvent {
+	use stencil_platform::WebPageEvent as E;
+	let Some(route) = route_of(doc, node) else {
+		return event;
+	};
+	let map = |url: String| route.0.shown(&url).unwrap_or(url);
+	match event {
+		E::Message { body, world, main, url } => E::Message { body, world, main, url: map(url) },
+		E::Frame { name, main, url } => E::Frame { name, main, url: map(url) },
+		E::Dialog { kind, message, default, url } => {
+			E::Dialog { kind, message, default, url: map(url) }
+		},
+		E::Chooser { .. } => event,
+		E::Download { id, url, path, state } => E::Download { id, url: map(url), path, state },
+		E::Response { url, status, mime, headers, main } => {
+			E::Response { url: map(url), status, mime, headers, main }
+		},
+		E::Committed(url) => E::Committed(map(url)),
+		E::Loaded(url) => E::Loaded(map(url)),
+		E::Blocked(url) => E::Blocked(map(url)),
+	}
+}
+
 /// `event` from element `node`'s web view with the addresses it carries as
 /// the app writes them ([`WebRoute::shown`]).
 pub fn shown(doc: &Document, node: NodeId, event: WebEvent) -> WebEvent {
-	let Some(route) = doc
-		.native_slot(node)
-		.and_then(|n| n.view.downcast_ref::<WebSlot>())
-		.and_then(|slot| slot.addresses.as_ref())
-	else {
+	let Some(route) = route_of(doc, node) else {
 		return event;
 	};
 	match event {
 		WebEvent::Url(url) => WebEvent::Url(route.0.shown(&url).unwrap_or(url)),
 		WebEvent::NewWindow(url) => WebEvent::NewWindow(route.0.shown(&url).unwrap_or(url)),
+		WebEvent::Icon(url) => WebEvent::Icon(route.0.shown(&url).unwrap_or(url)),
 		event => event,
 	}
 }
@@ -1711,10 +1751,119 @@ mod tests {
 		assert!(deliver(&mut doc, page, moved));
 		let opened = WebEvent::NewWindow(String::from("http://host.test/srv/c.html"));
 		assert!(deliver(&mut doc, page, opened));
+		let icon = WebEvent::Icon(String::from("http://host.test/srv/favicon.ico"));
+		assert!(deliver(&mut doc, page, icon));
 		assert_eq!(&*log.borrow(), &[
 			WebEvent::Url(String::from("file:///srv/b.html")),
 			WebEvent::NewWindow(String::from("file:///srv/c.html")),
+			WebEvent::Icon(String::from("file:///srv/favicon.ico")),
 		]);
+		assert_eq!(
+			shown_url(&doc, page, "http://host.test/srv/link.html").as_deref(),
+			Some("file:///srv/link.html"),
+		);
+		assert_eq!(shown_url(&doc, page, "https://example.com/"), None);
+		assert_eq!(
+			shown_page(
+				&doc,
+				page,
+				stencil_platform::WebPageEvent::Committed(String::from("http://host.test/srv/d.html")),
+			),
+			stencil_platform::WebPageEvent::Committed(String::from("file:///srv/d.html")),
+		);
+		assert_eq!(
+			shown_page(
+				&doc,
+				page,
+				stencil_platform::WebPageEvent::Loaded(String::from("http://host.test/srv/d.html")),
+			),
+			stencil_platform::WebPageEvent::Loaded(String::from("file:///srv/d.html")),
+		);
+		assert_eq!(
+			shown_page(
+				&doc,
+				page,
+				stencil_platform::WebPageEvent::Blocked(String::from("http://host.test/srv/d.html")),
+			),
+			stencil_platform::WebPageEvent::Blocked(String::from("file:///srv/d.html")),
+		);
+		assert_eq!(
+			shown_page(&doc, page, stencil_platform::WebPageEvent::Message {
+				body:  String::from("hi"),
+				world: stencil_platform::WebWorld::Page,
+				main:  true,
+				url:   String::from("http://host.test/srv/m.html"),
+			}),
+			stencil_platform::WebPageEvent::Message {
+				body:  String::from("hi"),
+				world: stencil_platform::WebWorld::Page,
+				main:  true,
+				url:   String::from("file:///srv/m.html"),
+			},
+		);
+		assert_eq!(
+			shown_page(&doc, page, stencil_platform::WebPageEvent::Frame {
+				name: String::from("f"),
+				main: false,
+				url:  String::from("http://host.test/srv/f.html"),
+			}),
+			stencil_platform::WebPageEvent::Frame {
+				name: String::from("f"),
+				main: false,
+				url:  String::from("file:///srv/f.html"),
+			},
+		);
+		assert_eq!(
+			shown_page(&doc, page, stencil_platform::WebPageEvent::Dialog {
+				kind:    stencil_platform::DialogKind::Alert,
+				message: String::from("ok"),
+				default: None,
+				url:     String::from("http://host.test/srv/dlg.html"),
+			}),
+			stencil_platform::WebPageEvent::Dialog {
+				kind:    stencil_platform::DialogKind::Alert,
+				message: String::from("ok"),
+				default: None,
+				url:     String::from("file:///srv/dlg.html"),
+			},
+		);
+		assert_eq!(
+			shown_page(&doc, page, stencil_platform::WebPageEvent::Download {
+				id:    1,
+				url:   String::from("http://host.test/srv/file.bin"),
+				path:  None,
+				state: stencil_platform::DownloadState::Started,
+			}),
+			stencil_platform::WebPageEvent::Download {
+				id:    1,
+				url:   String::from("file:///srv/file.bin"),
+				path:  None,
+				state: stencil_platform::DownloadState::Started,
+			},
+		);
+		assert_eq!(
+			shown_page(&doc, page, stencil_platform::WebPageEvent::Response {
+				url:     String::from("http://host.test/srv/r.html"),
+				status:  200,
+				mime:    String::from("text/html"),
+				headers: vec![],
+				main:    true,
+			}),
+			stencil_platform::WebPageEvent::Response {
+				url:     String::from("file:///srv/r.html"),
+				status:  200,
+				mime:    String::from("text/html"),
+				headers: vec![],
+				main:    true,
+			},
+		);
+		assert_eq!(
+			shown_page(&doc, page, stencil_platform::WebPageEvent::Chooser {
+				multiple:    true,
+				directories: false,
+			}),
+			stencil_platform::WebPageEvent::Chooser { multiple: true, directories: false },
+		);
 		let slot = doc.web_slot(page).expect("the slot");
 		assert_eq!(slot.url, "file:///srv/b.html");
 		assert!(!doc.take_web_requests(page).load, "the page is already there");

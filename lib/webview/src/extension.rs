@@ -338,12 +338,32 @@ impl WebViews {
 			reason = "native keeps the control channel's answers and reports"
 		)
 	)]
-	fn report(&mut self, doc: &mut Lent<'_>, node: NodeId, report: WebReport) {
+	/// Scrubs `WebReport::Page` addresses through `node`'s route, records the
+	/// JSON copy for `webreports` on native, and returns the report for the
+	/// app callback (`None` for driver-only answers).
+	#[cfg_attr(
+		wasm,
+		expect(
+			clippy::needless_pass_by_ref_mut,
+			clippy::unused_self,
+			reason = "native keeps the control channel's answers and reports"
+		)
+	)]
+	fn record_report(
+		&mut self,
+		doc: &Document,
+		node: NodeId,
+		report: WebReport,
+	) -> Option<WebReport> {
+		let report = match report {
+			WebReport::Page(event) => WebReport::Page(slot::shown_page(doc, node, event)),
+			report => report,
+		};
 		#[cfg(native)]
 		let report = match report {
 			WebReport::Answer { call, result } if call >= crate::call::DRIVER_CALLS => {
 				self.answer = Some((call, result));
-				return;
+				return None;
 			},
 			WebReport::Page(event) => {
 				if self.reports.len() == WEB_REPORTS {
@@ -356,9 +376,25 @@ impl WebViews {
 			},
 			report => report,
 		};
+		Some(report)
+	}
+
+	fn report(&mut self, doc: &mut Lent<'_>, node: NodeId, report: WebReport) {
+		let Some(report) = self.record_report(doc.ui(), node, report) else {
+			return;
+		};
 		if let Some(app) = app(doc) {
 			app.web_report(node, report);
 		}
+	}
+
+	/// Resolves the clipboard text for a `PageAction::Copy` originating from
+	/// view `id`: returns `None` if the view is no longer mapped (discarding
+	/// stale menu actions instead of leaking raw URLs).
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	fn copy_target(&self, doc: &Document, id: WebViewId, url: &str) -> Option<String> {
+		let node = self.views.node(id)?;
+		Some(copy_url(doc, node, url))
 	}
 
 	/// Carries row `chosen` of the context menu `page` asked for out on its
@@ -376,7 +412,11 @@ impl WebViews {
 			PageAction::Edit(command) => host.webview_edit(id, command),
 			PageAction::Go(nav) => host.webview_go(id, nav),
 			PageAction::Load(url) => host.webview_navigate(id, &url),
-			PageAction::Copy(url) => host.set_clipboard_text(&url),
+			PageAction::Copy(url) => {
+				if let Some(url) = self.copy_target(doc.ui(), id, &url) {
+					host.set_clipboard_text(&url);
+				}
+			},
 			PageAction::NewWindow(url) => {
 				if let Some(node) = self.views.node(id) {
 					deliver(doc, node, WebEvent::NewWindow(url));
@@ -477,4 +517,65 @@ fn answer_headless(doc: &mut Lent<'_>) -> bool {
 		app.web_report(node, WebReport::Answer { call, result });
 	}
 	!calls.is_empty()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn copy_url(doc: &Document, node: NodeId, url: &str) -> String {
+	slot::shown_url(doc, node, url).unwrap_or_else(|| url.to_owned())
+}
+
+#[cfg(all(test, native))]
+mod tests {
+	use std::sync::Arc;
+
+	use stencil_platform::WebPageEvent;
+	use stencil_ui::Tag;
+
+	use super::*;
+	use crate::{WebAddresses, WebRoute};
+
+	struct SecretRoute;
+
+	impl WebRoute for SecretRoute {
+		fn load(&self, shown: &str) -> Option<String> {
+			shown
+				.strip_prefix("file:///")
+				.map(|rest| format!("http://127.0.0.1:9999/CAP_SECRET_HEX/{rest}"))
+		}
+
+		fn shown(&self, loaded: &str) -> Option<String> {
+			loaded
+				.strip_prefix("http://127.0.0.1:9999/CAP_SECRET_HEX/")
+				.map(|rest| format!("file:///{rest}"))
+		}
+	}
+
+	#[test]
+	fn report_and_copy_scrub_routed_urls_and_drop_stale_copy_targets() {
+		let mut doc = Document::new();
+		let page = doc.create(Tag::Div);
+		doc.append(doc.body(), page);
+		let route = WebAddresses(Arc::new(SecretRoute));
+		doc.set_web_addresses(page, Some(&route));
+		doc.embed_web(page, "file:///srv/index.html");
+
+		let raw = "http://127.0.0.1:9999/CAP_SECRET_HEX/srv/secret.html";
+		let mut views = WebViews::default();
+		let delivered =
+			views.record_report(&doc, page, WebReport::Page(WebPageEvent::Committed(raw.to_owned())));
+		assert_eq!(
+			delivered,
+			Some(WebReport::Page(WebPageEvent::Committed(String::from("file:///srv/secret.html")))),
+		);
+		assert_eq!(views.reports.len(), 1);
+		assert_eq!(views.reports[0].0, page);
+		assert_eq!(views.reports[0].1["url"], "file:///srv/secret.html");
+		assert!(!views.reports[0].1.to_string().contains("CAP_SECRET_HEX"));
+
+		#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+		{
+			assert_eq!(copy_url(&doc, page, raw), "file:///srv/secret.html");
+			assert_eq!(views.copy_target(&doc, WebViewId(999), raw), None);
+		}
+	}
 }

@@ -28,13 +28,14 @@ const ICON_TIMEOUT: Duration = Duration::from_secs(6);
 /// The largest icon loaded, in bytes: larger answers are no icon.
 const ICON_BYTES: u64 = 512 * 1024;
 
-/// What a view asks the worker: the icon's address, the proxy its page
-/// loads through and the window's wake.
-type Ask = (String, Option<WebProxy>, Wake);
+/// What a view asks the worker: the shown icon address, the address to fetch
+/// (resolved through the page's route when routed), whether it is routed, the
+/// proxy its page loads through and the window's wake.
+type Ask = (String, String, bool, Option<WebProxy>, Wake);
 
-/// What the worker answers: the address and its `data:` image (`None`: it
-/// did not load as one).
-type Answer = (String, Option<String>);
+/// What the worker answers: the shown address, whether it was routed and its
+/// `data:` image (`None`: it did not load as one).
+type Answer = (String, bool, Option<String>);
 
 /// The window's icon loads ([`fetch`], [`poll`]).
 #[derive(Default)]
@@ -54,7 +55,11 @@ pub(in crate::view) fn install(app: &mut Tern) {
 /// image loaded already, else the worker loads it (started now the first
 /// time). Nothing headless.
 pub fn fetch(app: &mut Tern, id: u64, url: &str) {
-	if let Some(image) = app.icons.done.get(url).cloned() {
+	let routed =
+		super::file::served::addresses(&app.session, id).and_then(|route| route.0.load(url));
+	if routed.is_none()
+		&& let Some(image) = app.icons.done.get(url).cloned()
+	{
 		show(app, url, image.as_deref());
 		return;
 	}
@@ -64,23 +69,31 @@ pub fn fetch(app: &mut Tern, id: u64, url: &str) {
 	if app.icons.worker.is_none() {
 		app.icons.worker = start();
 	}
-	let proxy = super::browser::proxy(&app.session, id);
+	let proxy = if routed.is_some() {
+		None
+	} else {
+		super::browser::proxy(&app.session, id)
+	};
+	let is_routed = routed.is_some();
+	let fetch_url = routed.unwrap_or_else(|| url.to_owned());
 	let wake = app.service_wake(Capability::Icons);
 	if let Some((asks, _)) = &app.icons.worker {
-		let _ = asks.send((url.to_owned(), proxy, wake));
+		let _ = asks.send((url.to_owned(), fetch_url, is_routed, proxy, wake));
 	}
 }
 
 /// Hands the icons the worker loaded to every browser view.
 fn poll(app: &mut Tern) {
-	while let Some((url, image)) = app
+	while let Some((url, is_routed, image)) = app
 		.icons
 		.worker
 		.as_ref()
 		.and_then(|(_, answers)| answers.try_recv().ok())
 	{
 		show(app, &url, image.as_deref());
-		app.icons.done.insert(url, image);
+		if !is_routed {
+			app.icons.done.insert(url, image);
+		}
 	}
 }
 
@@ -103,17 +116,17 @@ fn start() -> Option<(Sender<Ask>, Receiver<Answer>)> {
 	let (answer, answers) = flume::unbounded();
 	let spawned = stencil_thread::Builder::new("tern-icons", Qos::Utility).spawn(move || {
 		let direct = agent(None);
-		while let Ok((url, proxy, wake)) = asks.recv() {
+		while let Ok((url, fetch_url, is_routed, proxy, wake)) = asks.recv() {
 			let _span = tracing::debug_span!("browser_icon").entered();
 			let image = match &proxy {
-				Some(proxy) => load(&agent(Some(proxy)), &url),
-				None => load(&direct, &url),
+				Some(proxy) => load(&agent(Some(proxy)), &fetch_url),
+				None => load(&direct, &fetch_url),
 			};
 			let image = image
 				.map_err(|error| tracing::debug!(%error, "browser icon did not load"))
 				.ok()
 				.flatten();
-			if answer.send((url, image)).is_err() {
+			if answer.send((url, is_routed, image)).is_err() {
 				return;
 			}
 			wake.wake();
