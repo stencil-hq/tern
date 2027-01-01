@@ -8,7 +8,7 @@
 //! and command substitution in the program word. [`words`] is the tolerant
 //! reading tab titles use: it never declines.
 
-use std::path::Path;
+use std::{iter, mem, path::Path};
 
 use stencil_term::Invocation;
 
@@ -75,14 +75,17 @@ impl<'a> Command<'a> {
 	/// redirections of stdout, subshells, heredocs and substituted programs.
 	#[must_use]
 	pub fn parse(run: &Invocation<'a>) -> Option<Self> {
-		let words = Lexer::new(run.line, true).words()?;
-		let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+		let words = Lexer::new(run.line, true)
+			.collect::<Result<Vec<Word>, Declined>>()
+			.ok()?;
+		let mut words = Ahead { read: words, rest: iter::empty() };
 		let mut env = Vec::new();
-		let at = program_index(&texts, |word| {
+		let at = program_index(&mut words, |word| {
 			if let Some((k, v)) = assignment(word) {
 				env.push((k.to_owned(), v.to_owned()));
 			}
 		});
+		let words = words.read;
 		let word = words.get(at)?;
 		let program = basename(&word.text);
 		if word.subst || program.is_empty() {
@@ -203,32 +206,43 @@ impl Command<'_> {
 /// skipped) up to the first control operator (`|`, `&&`, `;`, …).
 ///
 /// Tern's `program.rs` uses it. Tolerant: quotes are honored, leading status
-/// glyphs (`✳`, spinner dots) are stripped, and it never declines.
-#[must_use]
-pub fn words(line: &str) -> Vec<String> {
-	let mut words: Vec<String> = Lexer::new(line, false)
-		.words()
-		.unwrap_or_default()
+/// glyphs (`✳`, spinner dots) are stripped, and it never declines. The line is
+/// read only as far as words are taken: naming the program of a command that
+/// carries a whole file in a heredoc doesn't read the file.
+pub fn words(line: &str) -> impl Iterator<Item = String> {
+	words_of(Lexer::new(line, false))
+}
+
+/// [`words`] of the line `lexer` reads tolerantly.
+fn words_of(lexer: impl Iterator<Item = Result<Word, Declined>>) -> impl Iterator<Item = String> {
+	let mut first = true;
+	let rest = lexer
+		.filter_map(Result::ok)
+		.filter(|w| !w.text.is_empty())
+		.take_while(|w| !matches!(w.text.as_str(), "|" | "|&" | "||" | "&&" | ";" | "&"))
+		.skip_while(|w| unglyph(&w.text).is_empty())
+		.map(move |mut w| {
+			if mem::take(&mut first) {
+				w.text = unglyph(&w.text).to_owned();
+			}
+			w
+		});
+	let mut words = Ahead { read: Vec::new(), rest };
+	let at = program_index(&mut words, |_| {});
+	words
+		.read
 		.into_iter()
+		.chain(words.rest)
+		.skip(at)
 		.map(|w| w.text)
-		.filter(|w| !w.is_empty())
-		.take_while(|w| !matches!(w.as_str(), "|" | "|&" | "||" | "&&" | ";" | "&"))
-		.skip_while(|w| unglyph(w).is_empty())
-		.collect();
-	if let Some(first) = words.first_mut() {
-		*first = unglyph(first).to_owned();
-	}
-	let texts: Vec<&str> = words.iter().map(String::as_str).collect();
-	let at = program_index(&texts, |_| {});
-	words.into_iter().skip(at).collect()
 }
 
 /// The program a command line runs, without directories (`nvim`).
 #[must_use]
 pub fn program_name(line: &str) -> Option<String> {
 	words(line)
-		.first()
-		.map(|w| basename(w).to_owned())
+		.next()
+		.map(|w| basename(&w).to_owned())
 		.filter(|p| !p.is_empty())
 }
 
@@ -290,27 +304,52 @@ fn matches_flag(arg: &str, flag: &str) -> bool {
 	bundle.chars().all(|c| c.is_ascii_alphabetic()) && bundle.contains(letter)
 }
 
+/// The words of a line, read as they are asked for.
+struct Ahead<I> {
+	/// The words read so far.
+	read: Vec<Word>,
+	/// The words after them.
+	rest: I,
+}
+
+impl<I: Iterator<Item = Word>> Ahead<I> {
+	/// The text of word `i`, reading up to it.
+	fn get(&mut self, i: usize) -> Option<&str> {
+		while self.read.len() <= i {
+			self.read.push(self.rest.next()?);
+		}
+		self.read.get(i).map(|w| w.text.as_str())
+	}
+}
+
 /// Index of the program word in `words`: leading assignments (reported to
 /// `assign`) and wrappers with their options skipped. A wrapper with nothing
-/// after it (`env`, `sudo -l`) is the program itself.
-fn program_index(words: &[&str], mut assign: impl FnMut(&str)) -> usize {
+/// after it (`env`, `sudo -l`) is the program itself. Reads no further than
+/// the word after the program.
+fn program_index(
+	words: &mut Ahead<impl Iterator<Item = Word>>,
+	mut assign: impl FnMut(&str),
+) -> usize {
 	let mut i = 0;
-	while let Some(&word) = words.get(i).filter(|w| assignment(w).is_some()) {
+	while let Some(word) = words.get(i).filter(|w| assignment(w).is_some()) {
 		assign(word);
 		i += 1;
 	}
 	let mut last_wrapper = None;
-	while let Some(&word) = words.get(i) {
-		let name = basename(word);
-		let lookup = matches!(name, "command" | "builtin")
-			&& words.get(i + 1).is_some_and(|w| matches!(*w, "-v" | "-V"));
-		if !WRAPPERS.contains(&name) || lookup {
+	while let Some(word) = words.get(i) {
+		let program = basename(word);
+		let Some(&name) = WRAPPERS.iter().find(|w| **w == program) else {
+			break;
+		};
+		if matches!(name, "command" | "builtin")
+			&& words.get(i + 1).is_some_and(|w| matches!(w, "-v" | "-V"))
+		{
 			break;
 		}
 		last_wrapper = Some(i);
 		let valued = wrapper_values(name);
 		i += 1;
-		while let Some(&word) = words.get(i) {
+		while let Some(word) = words.get(i) {
 			if word == "--" {
 				i += 1;
 				break;
@@ -328,7 +367,7 @@ fn program_index(words: &[&str], mut assign: impl FnMut(&str)) -> usize {
 		}
 	}
 	match last_wrapper {
-		Some(wrapper) if i >= words.len() => wrapper,
+		Some(wrapper) if words.get(i).is_none() => wrapper,
 		_ => i,
 	}
 }
@@ -356,32 +395,75 @@ fn parameter(next: Option<char>) -> bool {
 	})
 }
 
-/// Splits a line into shell words.
-struct Lexer {
-	/// The line's characters.
-	chars:  Vec<char>,
-	/// Next character to read.
+/// A strict line that isn't a simple command.
+struct Declined;
+
+/// Splits a line into shell words, each read as it is asked for.
+struct Lexer<'a> {
+	/// The line, without trailing blanks.
+	line:   &'a str,
+	/// Byte offset of the next character to read.
 	at:     usize,
 	/// Whether operators end words and decline the line (else they are
 	/// ordinary text and unterminated quotes run to the end).
 	strict: bool,
 }
 
-impl Lexer {
+impl Iterator for Lexer<'_> {
+	type Item = Result<Word, Declined>;
+
+	/// The next word, [`Declined`] once a strict line isn't a simple command.
+	fn next(&mut self) -> Option<Self::Item> {
+		loop {
+			self.skip_blanks();
+			let c = self.peek(0)?;
+			if self.strict {
+				match c {
+					'#' => return None,
+					'>' | '<' => {
+						if self.redirect(None).is_none() {
+							return Some(Err(Declined));
+						}
+						continue;
+					},
+					c if Self::operator(c) => return Some(Err(Declined)),
+					_ => {},
+				}
+			}
+			let Some(word) = self.word() else {
+				return Some(Err(Declined));
+			};
+			if self.strict
+				&& matches!(self.peek(0), Some('>' | '<'))
+				&& !word.quoted
+				&& !word.text.is_empty()
+				&& word.text.bytes().all(|b| b.is_ascii_digit())
+			{
+				if self.redirect(word.text.parse().ok()).is_none() {
+					return Some(Err(Declined));
+				}
+				continue;
+			}
+			return Some(Ok(word));
+		}
+	}
+}
+
+impl<'a> Lexer<'a> {
 	/// A lexer over `line`.
-	fn new(line: &str, strict: bool) -> Self {
-		Self { chars: line.trim_end().chars().collect(), at: 0, strict }
+	fn new(line: &'a str, strict: bool) -> Self {
+		Self { line: line.trim_end(), at: 0, strict }
 	}
 
 	/// The character `n` ahead.
 	fn peek(&self, n: usize) -> Option<char> {
-		self.chars.get(self.at + n).copied()
+		self.line[self.at..].chars().nth(n)
 	}
 
 	/// Reads one character.
 	fn bump(&mut self) -> Option<char> {
 		let c = self.peek(0)?;
-		self.at += 1;
+		self.at += c.len_utf8();
 		Some(c)
 	}
 
@@ -395,38 +477,6 @@ impl Lexer {
 		matches!(c, '|' | ';' | '&' | '(' | ')' | '<' | '>' | '\n')
 	}
 
-	/// Every word, or `None` when a strict line isn't a simple command.
-	fn words(mut self) -> Option<Vec<Word>> {
-		let mut out = Vec::new();
-		loop {
-			self.skip_blanks();
-			let Some(c) = self.peek(0) else { break };
-			if self.strict {
-				match c {
-					'#' => break,
-					'>' | '<' => {
-						self.redirect(None)?;
-						continue;
-					},
-					c if Self::operator(c) => return None,
-					_ => {},
-				}
-			}
-			let word = self.word()?;
-			if self.strict
-				&& matches!(self.peek(0), Some('>' | '<'))
-				&& !word.quoted
-				&& !word.text.is_empty()
-				&& word.text.bytes().all(|b| b.is_ascii_digit())
-			{
-				self.redirect(word.text.parse().ok())?;
-				continue;
-			}
-			out.push(word);
-		}
-		Some(out)
-	}
-
 	/// Skips blanks and line continuations (in strict mode a newline is an
 	/// operator, not a blank).
 	fn skip_blanks(&mut self) {
@@ -434,7 +484,7 @@ impl Lexer {
 			if c == '\\' && self.peek(1) == Some('\n') {
 				self.at += 2;
 			} else if c.is_whitespace() && !(self.strict && c == '\n') {
-				self.at += 1;
+				self.at += c.len_utf8();
 			} else {
 				break;
 			}
@@ -547,7 +597,7 @@ impl Lexer {
 				},
 				_ => {
 					w.text.push(c);
-					self.at += 1;
+					self.at += c.len_utf8();
 				},
 			}
 			// Even a quoted or escaped slash separates path components.
@@ -878,9 +928,29 @@ mod tests {
 	}
 
 	#[test]
+	fn naming_the_program_leaves_the_rest_of_the_line_unread() {
+		let body = "let value = compute(a, b);\n".repeat(64);
+		for (head, program) in [
+			("cat > notes.md <<'EOF'\n", "cat"),
+			("FOO=1 sudo -u root env BAR=2 tee notes.md <<'EOF'\n", "tee"),
+			("command -v ", "command"),
+			("✳ claude ", "claude"),
+		] {
+			let line = format!("{head}{body}EOF");
+			let mut lexer = Lexer::new(&line, false);
+			assert_eq!(words_of(lexer.by_ref()).next().as_deref(), Some(program));
+			assert!(lexer.at <= head.len(), "{head:?} read to {}", lexer.at);
+		}
+	}
+
+	#[test]
 	fn words_are_tolerant_and_strip_glyphs() {
+		let words = |line: &str| super::words(line).collect::<Vec<_>>();
 		assert_eq!(words("✳ Claude Code"), ["Claude", "Code"]);
 		assert_eq!(words("sudo -E nano /etc/hosts"), ["nano", "/etc/hosts"]);
+		assert_eq!(words("sudo -u"), ["sudo", "-u"]);
+		assert_eq!(words("env | sort"), ["env"]);
+		assert_eq!(words("écho\u{3000}naïve 'ü x'"), ["écho", "naïve", "ü x"]);
 		assert_eq!(words("ls -la | wc"), ["ls", "-la"]);
 		assert_eq!(words("git log 'unterminated"), ["git", "log", "unterminated"]);
 		assert_eq!(

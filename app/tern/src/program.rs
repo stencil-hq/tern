@@ -302,7 +302,6 @@ impl Program {
 			|| pane.commands.running.as_ref().is_some_and(|run| {
 				// Look through launchers, but not at arguments to a known agent.
 				words(&run.line)
-					.into_iter()
 					.map(|mut word| {
 						word.make_ascii_lowercase();
 						Self::named(base(&word))
@@ -415,9 +414,8 @@ impl Program {
 
 	/// Whether command line `line`'s own command is a coding agent's CLI.
 	fn runs_agent(line: &str) -> bool {
-		let words = words(line);
-		display_command(words.iter().map(String::as_str))
-			.is_some_and(|name| Self::named(&base(name).to_lowercase()).is_agent_cli())
+		display_command(words(line))
+			.is_some_and(|name| Self::named(&base(&name).to_lowercase()).is_agent_cli())
 	}
 
 	/// Its full-color app icon (`tile-*`): an app's own, else its family's;
@@ -546,12 +544,12 @@ impl Program {
 	/// the agent alone or with a flag first (`omp -c`), never a subcommand
 	/// (`omp commit`) that may read its input without ever drawing a surface.
 	pub fn launches_chat(line: &str) -> bool {
-		let words = words(line);
-		let Some((program, args)) = words.split_first() else {
+		let mut words = words(line);
+		let Some(program) = words.next() else {
 			return false;
 		};
-		Self::named(&base(program).to_lowercase()).is_chat_agent()
-			&& args.first().is_none_or(|arg| arg.starts_with('-'))
+		Self::named(&base(&program).to_lowercase()).is_chat_agent()
+			&& words.next().is_none_or(|arg| arg.starts_with('-'))
 	}
 
 	/// The program a command line or title names.
@@ -565,9 +563,8 @@ impl Program {
 		if lower.contains("codex") {
 			return Self::Codex;
 		}
-		let words = words(line);
-		display_command(words.iter().map(String::as_str))
-			.map_or(Self::Other, |name| Self::named(&base(name).to_lowercase()))
+		display_command(words(line))
+			.map_or(Self::Other, |name| Self::named(&base(&name).to_lowercase()))
 	}
 
 	/// The program called `name` (lowercase, no directories); process
@@ -810,12 +807,12 @@ pub fn chosen_icon(
 
 /// `tern plain` replaces itself with its argument. Only unwrap it for
 /// display, never when deciding to launch a chat or restore a command.
-pub(crate) fn display_command<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+pub(crate) fn display_command<S: AsRef<str>>(mut words: impl Iterator<Item = S>) -> Option<S> {
 	let command = words.next()?;
-	if matches!(base(command), "tern" | "tern.exe")
-		&& words.next() == Some("plain")
+	if matches!(base(command.as_ref()), "tern" | "tern.exe")
+		&& words.next().is_some_and(|word| word.as_ref() == "plain")
 		&& let Some(program) = words.next()
-		&& !matches!(program, "-h" | "--help")
+		&& !matches!(program.as_ref(), "-h" | "--help")
 	{
 		return Some(program);
 	}
@@ -926,21 +923,22 @@ pub fn past_glyph(title: &str) -> &str {
 /// [`tidy`] of a command line or title, in `cwd`.
 fn tidy_text(text: &str, cwd: &Path) -> String {
 	let text = strip_login(text);
-	let words = words(text);
-	let Some(first) = words.first().map(String::as_str) else {
+	let mut words = words(text).peekable();
+	let Some(first) = words.next() else {
 		return dir_name(cwd);
 	};
+	let first = first.as_str();
 	let program = base(first);
 	let shell = Program::named(&program.to_lowercase()) == Program::Shell;
 	// A Windows console starts out titled with its shell's path.
-	if words.len() == 1 && is_path(first) && !(shell && is_windows_drive(first)) {
+	if words.peek().is_none() && is_path(first) && !(shell && is_windows_drive(first)) {
 		return last_component(first);
 	}
 	if shell {
 		return dir_name(cwd);
 	}
-	match words.iter().skip(1).find(|w| !w.starts_with('-')) {
-		Some(arg) if is_path(arg) => format!("{program} {}", last_component(arg)),
+	match words.find(|w| !w.starts_with('-')) {
+		Some(arg) if is_path(&arg) => format!("{program} {}", last_component(&arg)),
 		Some(arg) => format!("{program} {arg}"),
 		None => program.to_owned(),
 	}

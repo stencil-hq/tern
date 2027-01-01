@@ -1251,7 +1251,7 @@ pub(super) fn restartable(line: &str) -> bool {
 		| Program::Pager => true,
 		// Not with a first prompt, which would be sent again.
 		Program::Copilot | Program::Antigravity => {
-			!tern_lens::command::words(line).iter().skip(1).any(|word| {
+			!tern_lens::command::words(line).skip(1).any(|word| {
 				matches!(
 					word.split('=').next(),
 					Some(

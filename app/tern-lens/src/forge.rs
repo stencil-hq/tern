@@ -686,10 +686,10 @@ mod tests {
 	use crate::testing::{find, view};
 
 	fn cmd(line: &str) -> Command<'_> {
-		let words = crate::command::words(line);
+		let mut words = crate::command::words(line);
 		Command {
-			program: words[0].clone(),
-			args: words[1..].to_vec(),
+			program: words.next().expect("a program"),
+			args: words.collect(),
 			env: Vec::new(),
 			cwd: Some(Path::new("/tmp")),
 			line,
