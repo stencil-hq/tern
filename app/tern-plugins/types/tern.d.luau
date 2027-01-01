@@ -3444,8 +3444,8 @@ declare tern: {
 		write: (path: string, text: string) -> Awaitable<nil>,
 		--- Entry names of a directory, sorted.
 		list: (path: string) -> { string },
-		--- Whether the path exists.
-		exists: (path: string) -> boolean,
+		--- Checks off-thread whether the path exists, following symlinks.
+		exists: (path: string) -> Awaitable<boolean>,
 		--- Creates a directory and its parents.
 		mkdir: (path: string) -> (),
 		--- Removes a file, symlink, or directory recursively off-thread. Wait for settlement before dependent I/O.

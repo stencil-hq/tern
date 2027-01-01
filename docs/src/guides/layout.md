@@ -206,22 +206,25 @@ unless the session already has it (a restored session brings its tabs back):
 ```lua
 local ROOT = (tern.getenv("HOME") or "") .. "/work/stencil"
 
-tern.on("window_start", function(cx)
-	for _, tab in cx.session:tabs() do
-		if tab.name == "stencil" then
+tern.on("window_start", function(_cx)
+	tern.fs.exists(ROOT):next(function(found, err, cx)
+		assert(err == nil, err)
+		if not found or not cx then
 			return
 		end
-	end
-	if not tern.fs.exists(ROOT) then
-		return
-	end
-	cx.layout:tab({
-		name = "stencil",
-		cwd = ROOT,
-		split = "right",
-		{ launch = { command = "nvim" } },
-		{ launch = { command = "cargo watch -x check" } },
-	})
+		for _, tab in cx.session:tabs() do
+			if tab.name == "stencil" then
+				return
+			end
+		end
+		cx.layout:tab({
+			name = "stencil",
+			cwd = ROOT,
+			split = "right",
+			{ launch = { command = "nvim" } },
+			{ launch = { command = "cargo watch -x check" } },
+		})
+	end)
 end)
 ```
 

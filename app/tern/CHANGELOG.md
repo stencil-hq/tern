@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Breaking Changes
+
+- Plugins: `tern.fs.exists` now returns an awaitable so slow path checks no longer freeze the window; read the boolean in `:next`
+
 ### Added
 
 - **Session colors**: pick a color for any session from its menu, the Rename session popover or mobile session actions; the active session's color tints the top bar, column head or dock capsule

@@ -55,21 +55,26 @@ function workspace.resolve(base: string, path: string): string
 	return trim(if base == "/" then "/" .. path else base .. "/" .. path)
 end
 
--- The nearest directory at or above `dir` holding `.tern/workspace.json`.
-function workspace.find(dir: string): string?
-	local at: string? = trim(dir)
-	while at do
+-- Finds the nearest workspace above `dir` without waiting on the window thread.
+function workspace.find(dir: string, done: (string?, WindowCx) -> ())
+	local function visit(at: string)
 		local candidate = if at == "/" then "/" .. FILE else at .. "/" .. FILE
-		if tern.fs.exists(candidate) then
-			return at
-		end
-		if at == "/" then
-			return nil
-		end
-		local up = string.match(at, "^(.*)/[^/]*$")
-		at = if up == nil or up == "" then "/" else up
+		tern.fs.exists(candidate):next(function(found, err, cx)
+			assert(err == nil, err)
+			if cx == nil then
+				return
+			end
+			if found then
+				done(at, cx)
+			elseif at == "/" then
+				done(nil, cx)
+			else
+				local up = string.match(at, "^(.*)/[^/]*$")
+				visit(if up == nil or up == "" then "/" else up)
+			end
+		end)
 	end
-	return nil
+	visit(trim(dir))
 end
 
 -- Raises `where: message` (no Lua position: the toast shows it as is).

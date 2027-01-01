@@ -104,6 +104,8 @@ enum Outcome {
 	/// An owner's blocking work: bytes (a Lua string), nothing (`nil`) or
 	/// why it failed.
 	Bytes(Result<Option<Vec<u8>>, String>),
+	/// An off-thread predicate's result.
+	Bool(bool),
 }
 
 /// Builds the `tern` table for the VM `state` belongs to.
@@ -203,6 +205,7 @@ pub(crate) fn finished(lua: &Lua, state: &State) -> Vec<(Instant, Ready)> {
 				};
 				awaitable::settle(lua, state, id, value);
 			},
+			Outcome::Bool(value) => awaitable::settle(lua, state, id, Ok(Value::Boolean(value))),
 		}
 	}
 	if !later.is_empty() {
@@ -264,9 +267,8 @@ fn take(state: &State) -> Vec<Finished> {
 			Outcome::Head(_) | Outcome::Chunk(_) => fetch,
 			Outcome::Fetch(_) => fetch && streams.contains_key(&f.id),
 			#[cfg(hosts)]
-			Outcome::Process(_) | Outcome::Bytes(_) => false,
-			#[cfg(not(hosts))]
-			Outcome::Bytes(_) => false,
+			Outcome::Process(_) => false,
+			Outcome::Bytes(_) | Outcome::Bool(_) => false,
 		});
 	*queue = wait;
 	done

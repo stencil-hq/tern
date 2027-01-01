@@ -399,7 +399,7 @@ tern.kv.set("runs", runs)
 tern.fs.read: (path: string, max_bytes: number?) -> string
 tern.fs.write: (path: string, text: string) -> Awaitable<nil>
 tern.fs.list: (path: string) -> { string }
-tern.fs.exists: (path: string) -> boolean
+tern.fs.exists: (path: string) -> Awaitable<boolean>
 tern.fs.mkdir: (path: string) -> ()
 tern.fs.remove: (path: string) -> Awaitable<nil>
 ```
@@ -413,7 +413,7 @@ working directory; `~` is not expanded.
 | `read(path, max_bytes?)` | Raw bytes (not checked for UTF-8); an optional nonnegative integer byte bound requires a regular, non-symlink file | `tern.fs.read <path>: <error>` |
 | `write(path, text)` | Off-thread, creates or truncates the file and writes `text`; parent directories must exist | Awaitable fails with `tern.fs.write <path>: <error>` |
 | `list(path)` | Entry names of a directory, sorted, as an array | `tern.fs.list <path>: <error>` |
-| `exists(path)` | Whether the path exists (follows symlinks) | never |
+| `exists(path)` | Off-thread existence check, following symlinks | Settles with `false` if the path is missing or metadata cannot be read |
 | `mkdir(path)` | Creates the directory and missing parents; an existing directory is fine | `tern.fs.mkdir <path>: <error>` |
 | `remove(path)` | Removes a file or symlink, or a directory with everything in it, without blocking the caller | `tern.fs.remove <path>: <error>` (in the awaitable) |
 
@@ -435,9 +435,9 @@ regular-file reads on slow disks or network filesystems can still block.
 
 `write` returns immediately. Its awaitable settles with nil on success or an
 error string on failure. Writes can overlap; start any operation that depends
-on a write completing in its `:next` callback. The other file calls block the
-context's thread. In the window context that is the UI thread: keep reads
-small, and move large or slow work to `tern.process.run`.
+on a write completing in its `:next` callback. `read`, `list`, and `mkdir`
+block the context's thread. In the window context that is the UI thread:
+keep reads small, and move large or slow work to `tern.process.run`.
 
 ```lua
 local notes = tern.plugin.data .. "/notes"

@@ -1,6 +1,6 @@
 //! Files on the context's machine. Relative paths resolve against the plugin
-//! directory. `write` and `remove` complete through an awaitable; the other
-//! calls run inline.
+//! directory. `exists`, `write`, and `remove` complete through awaitables;
+//! `read`, `list`, and `mkdir` run inline.
 
 use std::{
 	fs,
@@ -13,6 +13,7 @@ use mlua::{Lua, LuaSerdeExt, Table};
 use stencil_i18n::{active_locale, with_locale};
 use stencil_thread::{Qos, blocking};
 
+use super::{Outcome, awaitable};
 use crate::vm::State;
 
 /// Bounded reads never open a FIFO in blocking mode or follow a final symlink.
@@ -108,6 +109,25 @@ fn io_error(verb: &str, path: &Path, error: io::Error) -> String {
 	stencil_i18n::tr!("fs.io", verb = verb, path = path.to_string_lossy(), error = error.to_string())
 }
 
+fn exists_function(
+	lua: &Lua,
+	state: &Rc<State>,
+	probe: impl Fn(&Path) -> bool + Clone + Send + 'static,
+) -> mlua::Result<mlua::Function> {
+	let state = Rc::clone(state);
+	lua.create_function(move |lua, p: String| {
+		let p = state.resolve(&p);
+		let probe = probe.clone();
+		awaitable::run(
+			lua,
+			&state,
+			"fs.exists",
+			|job| blocking::run(Qos::User, job),
+			move || Outcome::Bool(probe(&p)),
+		)
+	})
+}
+
 /// Installs `tern.fs`.
 pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Result<()> {
 	let t = lua.create_table()?;
@@ -146,17 +166,17 @@ pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Resul
 			let p = writer.write_path(&p)?;
 			let bytes = text.as_bytes().to_vec();
 			let locale = active_locale();
-			super::awaitable::run(
+			awaitable::run(
 				lua,
 				&writer,
 				"fs.write",
 				|job| blocking::run(Qos::User, job),
 				move || {
-					with_locale(locale, || {
+					Outcome::Bytes(with_locale(locale, || {
 						let p = p.checked().map_err(|e| e.to_string())?;
 						fs::write(&p, bytes).map_err(|e| io_error("write", &p, e))?;
 						Ok(None)
-					})
+					}))
 				},
 			)
 		})?,
@@ -177,8 +197,7 @@ pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Resul
 			Ok(list)
 		})?,
 	)?;
-	let at = path(state);
-	t.set("exists", lua.create_function(move |_, p: String| Ok(at(&p).exists()))?)?;
+	t.set("exists", exists_function(lua, state, Path::exists)?)?;
 	let writer = Rc::clone(state);
 	t.set(
 		"mkdir",
@@ -193,13 +212,13 @@ pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Resul
 		lua.create_function(move |lua, p: String| {
 			let p = writer.write_path(&p)?;
 			let locale = active_locale();
-			super::awaitable::run(
+			awaitable::run(
 				lua,
 				&writer,
 				"fs.remove",
 				|job| blocking::run(Qos::User, job),
 				move || {
-					with_locale(locale, || {
+					Outcome::Bytes(with_locale(locale, || {
 						let p = p.checked().map_err(|e| e.to_string())?;
 						let result = match fs::symlink_metadata(&p) {
 							Ok(meta) if meta.is_dir() => fs::remove_dir_all(&p),
@@ -207,7 +226,7 @@ pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Resul
 						};
 						result.map_err(|e| io_error("remove", &p, e))?;
 						Ok(None)
-					})
+					}))
 				},
 			)
 		})?,
@@ -218,6 +237,102 @@ pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Resul
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn window_exists_returns_while_metadata_is_pending() {
+		use std::{
+			rc::Weak,
+			thread,
+			time::{Duration, Instant},
+		};
+
+		use stencil_thread::Wake;
+
+		use crate::vm::{Context, Owner, Profile, Setup, Vm};
+
+		let tmp = tempfile::tempdir().unwrap();
+		fs::write(tmp.path().join("slow"), "").unwrap();
+		let (wake, ready) = flume::bounded(1);
+		let vm = Vm::new(Setup {
+			context: Context::Window,
+			owner:   Owner { dir: tmp.path().to_owned(), ..Owner::default() },
+			profile: Profile::Plugin,
+			data:    tmp.path().join("data"),
+			wake:    Wake::Channel(wake),
+			clock:   crate::clock::Clock::default(),
+		})
+		.unwrap();
+
+		let (started, probing) = flume::bounded(1);
+		let (release, proceed) = flume::bounded(1);
+		let caller = thread::current().id();
+		let lua = vm.lua();
+		let state = lua
+			.app_data_ref::<Weak<State>>()
+			.unwrap()
+			.upgrade()
+			.unwrap();
+		let api: Table = vm.api().get("fs").unwrap();
+		api.set(
+			"exists",
+			exists_function(lua, &state, move |path| {
+				if path.ends_with("slow") {
+					let worker = thread::current().id();
+					started.send(worker).unwrap();
+					if worker != caller {
+						proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+					}
+				}
+				path.exists()
+			})
+			.unwrap(),
+		)
+		.unwrap();
+
+		vm.call("files.button", Context::Window.budget(), |lua| {
+			lua.load(r#"pending = tern.fs.exists("slow")"#).exec()
+		})
+		.unwrap();
+		let worker = probing
+			.recv_timeout(Duration::from_secs(5))
+			.expect("metadata was not queried");
+		assert_ne!(worker, caller, "tern.fs.exists queried metadata on the window thread");
+
+		vm.call("files.button", Context::Window.budget(), |lua| {
+			lua.load(
+				r#"
+				pending:next(function(found, err)
+					assert(err == nil and found == true)
+					tern.fs.exists("missing"):next(function(found, err)
+						assert(err == nil and found == false)
+						finished = true
+					end)
+				end)
+				"#,
+			)
+			.exec()
+		})
+		.unwrap();
+		assert!(vm.ready().is_empty(), "lookup completed before the metadata was released");
+		release.send(()).unwrap();
+
+		let deadline = Instant::now() + Duration::from_secs(5);
+		loop {
+			for call in vm.ready() {
+				call
+					.func
+					.call::<()>(mlua::MultiValue::from_vec(call.args))
+					.unwrap();
+			}
+			if lua.globals().get::<Option<bool>>("finished").unwrap() == Some(true) {
+				break;
+			}
+			ready
+				.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+				.expect("file existence callback did not run");
+		}
+	}
 
 	#[cfg(target_os = "linux")]
 	#[test]
@@ -246,10 +361,12 @@ mod tests {
 				r#"
 				tern.fs.remove("tern-remove-stall"):next(function(_, err)
 					assert(err == nil, err)
-					assert(not tern.fs.exists("tern-remove-stall"))
-					tern.fs.remove("missing"):next(function(_, err)
-						assert(err ~= nil, "removing a missing file reported success")
-						finished = true
+					tern.fs.exists("tern-remove-stall"):next(function(found, err)
+						assert(err == nil and found == false)
+						tern.fs.remove("missing"):next(function(_, err)
+							assert(err ~= nil, "removing a missing file reported success")
+							finished = true
+						end)
 					end)
 				end)
 				"#,

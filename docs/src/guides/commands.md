@@ -269,21 +269,30 @@ tern.command({
 	keys = { "ctrl+alt+shift+t" },
 	available = function(cx)
 		local pane = focused_pane(cx)
-		return pane ~= nil and pane.cwd ~= "" and tern.fs.exists(pane.cwd .. "/Cargo.toml")
+		return pane ~= nil and pane.kind == "terminal" and pane.cwd ~= ""
 	end,
 	run = function(cx)
 		local pane = focused_pane(cx)
-		if pane then
-			cx:run(pane.pane, "cargo test\r")
+		if pane and pane.cwd and pane.cwd ~= "" then
+			local id, cwd = pane.pane, pane.cwd
+			tern.fs.exists(cwd .. "/Cargo.toml"):next(function(found, err, here)
+				if not here then
+					return
+				end
+				if found then
+					here:run(id, "cargo test\r")
+				else
+					here:toast("error", "Could not find Cargo.toml", err or cwd)
+				end
+			end)
 		end
 	end,
 })
 ```
 
-`available` reads the disk of the machine the window runs on. For a pane on a
-remote host, `pane.cwd` names a directory on that host, so the check answers
-for the wrong machine; gate on something the window knows instead, or accept
-showing the row there.
+`available` uses the pane state already in memory. This example's file check
+runs after selection and checks the window's machine, so it is for local
+panes. Use a host hook to check a remote pane's filesystem.
 
 ### Copying the focused directory
 
@@ -301,34 +310,19 @@ tern.bind("ctrl+alt+shift+c", function(cx)
 end)
 ```
 
-### New tabs in the repository root
+### New tabs in a project root
 
-This override opens new tabs at the root of the focused pane's git
-repository, and leaves everything else to the built-in:
+This override opens new tabs at a known project root when focus is inside
+it, and leaves everything else to the built-in:
 
 ```lua
-local function repo_root(dir: string): string?
-	local at = dir
-	while at ~= "" and at ~= "/" do
-		if tern.fs.exists(at .. "/.git") then
-			return at
-		end
-		at = string.match(at, "^(.*)/[^/]*$") or ""
-	end
-	return nil
-end
+local root = "/srv/api"
 
 tern.override("new_tab", function(cx)
-	local id = cx.session:focused()
-	for _, pane in cx.session:panes() do
-		local cwd = pane.cwd
-		if pane.pane == id and cwd and cwd ~= "" then
-			local root = repo_root(cwd)
-			if root then
-				cx.layout:new_tab({ cwd = root })
-				return true
-			end
-		end
+	local pane = focused_pane(cx)
+	local cwd = if pane then pane.cwd else nil
+	if cwd and (cwd == root or string.sub(cwd, 1, #root + 1) == root .. "/") then
+		return cx.layout:new_tab({ cwd = root }) ~= nil
 	end
 	return false -- Tern's own new_tab runs
 end)

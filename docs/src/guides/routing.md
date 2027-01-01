@@ -232,17 +232,13 @@ tern.route.open(function(req, _cx)
 	if root == nil or rest == nil then
 		return nil
 	end
-	local source = root .. "/src/" .. rest .. ".ts"
-	if tern.fs.exists(source) then
-		return { path = source, how = "beside" }
-	end
-	return nil
+	return { path = root .. "/src/" .. rest .. ".ts", how = "beside" }
 end)
 ```
 
-`tern.fs` reads the disk of the machine the window runs on. A request whose
-`host` names a remote host is about a file there, so for remote files the
-check answers about the wrong machine.
+The rule assumes the paths in this build tree match their source paths.
+Routes return a decision synchronously; do not make a filesystem check
+inline to decide how to route a file.
 
 ## See also
 

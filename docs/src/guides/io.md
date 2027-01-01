@@ -23,17 +23,13 @@ end)
 | Budget per call | 2 s of Lua time. | 50 ms of Lua time (4 ms in chrome formatters and `available`). |
 | Callback `cx` | None. | A fresh window `cx`. |
 
-Most `tern.fs` calls, and `tern.kv` in the host half, are synchronous: the call returns
-when the disk does. (The window half's `tern.kv` [doesn't wait for a slow
-disk](#storage-ternkv).) That time is native, so it doesn't count against the calling handler's Lua
-budget, only against its wall limit of ten budgets; in the window half it is
-still the UI thread's, and the window draws nothing meanwhile. Reading a
-small config file is fine; walking a tree, reading a large file or touching
-a network file system belongs in a process, or in the host half. Never block
-the UI thread: `tern.fs.read` without `max_bytes` on a FIFO, or on a file
-whose mount stopped answering, waits until data comes, and no budget can
-interrupt it, so the window hangs; pass `max_bytes` for anything that may
-not be a regular file.
+`tern.fs.read`, `tern.fs.list`, and `tern.fs.mkdir` run synchronously, as does
+`tern.kv` in the host half. (The window half's `tern.kv` [doesn't wait for a
+slow disk](#storage-ternkv).) No Lua budget can interrupt a native call that
+is already waiting on the filesystem. In the window half this stops the UI
+until the call returns, even if a read has a byte bound. Use `max_bytes` to
+reject nonregular inputs like FIFOs, and keep directory walks or reads on
+slow mounts in a process or in the host half.
 
 ## Files: `tern.fs`
 
@@ -42,7 +38,7 @@ not be a regular file.
 | `tern.fs.read(path) -> string` | The file's bytes as a Lua string. |
 | `tern.fs.write(path, text) -> Awaitable<nil>` | Writes `text` off-thread, replacing the file (not atomically). |
 | `tern.fs.list(path) -> {string}` | Entry names of a directory, sorted. |
-| `tern.fs.exists(path) -> boolean` | Whether the path exists. Never raises. |
+| `tern.fs.exists(path) -> Awaitable<boolean>` | Checks off-thread whether the path exists, following symlinks. |
 | `tern.fs.mkdir(path)` | Creates a directory and its parents. |
 | `tern.fs.remove(path) -> Awaitable<nil>` | Removes a file, a symbolic link itself, or a directory with everything in it off-thread. |
 
@@ -52,8 +48,10 @@ Absolute paths go anywhere the user can. Failures raise with the verb and
 path: `tern.fs.read /etc/nope: No such file or directory (os error 2)`.
 Wrap synchronous calls that may fail in `pcall`. For `tern.fs.write` and
 `tern.fs.remove`, handle the error in `:next(function(_, err, cx) … end)`, and
-do any work that depends on them there. In Carly's Lua, use `await`, as in
-`await(tern.fs.write(path, text))`.
+do any work that depends on them there. `tern.fs.exists(path)` settles with
+`true` or `false`; test the value in `:next(function(found, err, cx) … end)`,
+not the awaitable itself. In Carly's Lua, use `await`, as in
+`await(tern.fs.exists(path))`.
 
 Don't write into the plugin directory. Tern watches it and reloads the
 plugin on every change there, and `tern plugin install --force` replaces it.

@@ -215,26 +215,24 @@ end
 -- error of the last attempt when none starts.
 local function run_gh(args: { string }, done: (ProcessResult) -> ()): string?
 	local last = "gh is not on this machine's PATH"
+	local opts: ProcessOptions = {
+		timeout_ms = GH_TIMEOUT_MS,
+		env = { GH_PROMPT_DISABLED = "1", GH_NO_UPDATE_NOTIFIER = "1", NO_COLOR = "1" },
+	}
 	for _, gh in GH do
-		if gh == "gh" or tern.fs.exists(gh) then
-			local argv: { string } = { gh }
-			for _, a in args do
-				table.insert(argv, a)
-			end
-			local opts: ProcessOptions = {
-				timeout_ms = GH_TIMEOUT_MS,
-				env = { GH_PROMPT_DISABLED = "1", GH_NO_UPDATE_NOTIFIER = "1", NO_COLOR = "1" },
-			}
-			local ok, err = pcall(function()
-				tern.process.run(argv, opts, function(result: ProcessResult, _)
-					done(result)
-				end)
-			end)
-			if ok then
-				return nil
-			end
-			last = tostring(err)
+		local argv: { string } = { gh }
+		for _, a in args do
+			table.insert(argv, a)
 		end
+		local ok, err = pcall(function()
+			tern.process.run(argv, opts, function(result: ProcessResult, _)
+				done(result)
+			end)
+		end)
+		if ok then
+			return nil
+		end
+		last = tostring(err)
 	end
 	return last
 end

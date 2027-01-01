@@ -231,7 +231,7 @@ local SLOW_MS = 30000
 local function repo_root(dir: string): string?
 	local at: string? = dir
 	while at and at ~= "" do
-		if tern.fs.exists(at .. "/.git") then
+		if pcall(tern.fs.read, at .. "/.git/HEAD", 4096) or pcall(tern.fs.read, at .. "/.git", 4096) then
 			return at
 		end
 		at = string.match(at, "^(.*)/[^/]*$")
