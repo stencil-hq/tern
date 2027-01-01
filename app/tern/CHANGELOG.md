@@ -196,6 +196,7 @@ versions (`src/changelog.rs`).
 
 #### Linux
 
+- `tern web serve` picks up the installed build after browser connections go idle, or logs a restart reminder if it cannot; `--assets` is unchanged
 - Tern opens a little sooner on NVIDIA graphics cards
 
 #### iOS & Android

@@ -17,8 +17,10 @@
 //!   [`SHELL_RETRY`] after the last attempt tries again. A development build
 //!   serves `tern-web/` beside the directory holding this executable —
 //!   `target/tern-web/`, where `just tern-web` builds it, for a `tern` built in
-//!   the workspace. `--assets DIR` serves `DIR` in either. Nothing there is
-//!   secret.
+//!   the workspace. `--assets DIR` serves `DIR` in either. On Linux, a server
+//!   using the built-in client can take over as the installed build after a
+//!   short grace period with no connections. It keeps its listening socket and
+//!   leaves the session daemon alone. Nothing there is secret.
 //! - `GET /wire`: a WebSocket carrying the daemon's [`wire`] protocol verbatim
 //!   to the user's daemon (started when none runs, as a window does): each
 //!   binary message is exactly one frame, length prefix included, as on the
@@ -61,6 +63,8 @@
 
 mod api;
 mod fonts;
+#[cfg(target_os = "linux")]
+mod restart;
 mod ws;
 
 #[cfg(unix)]
@@ -92,6 +96,7 @@ use tokio::{
 		TcpStream,
 		tcp::{OwnedReadHalf, OwnedWriteHalf},
 	},
+	task::JoinSet,
 };
 
 use super::{
@@ -165,13 +170,37 @@ const SHELL: [(&str, &[u8]); 9] = [
 /// `tern web SUBCOMMAND …`.
 pub fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(2).collect();
-	match args.split_first() {
-		Some((command, rest)) if command == "serve" => serve_main(rest),
+	match args
+		.split_first()
+		.map(|(command, rest)| (command.as_str(), rest))
+	{
+		Some(("serve", rest)) => serve_main(rest, Start::Bind),
+		#[cfg(target_os = "linux")]
+		Some((restart::CHECK, rest)) => serve_main(rest, Start::Check),
+		#[cfg(target_os = "linux")]
+		Some((restart::RESUME, [fd, rest @ ..])) => {
+			match (fd.parse(), std::env::var_os(restart::INSTALL_PATH)) {
+				(Ok(fd), Some(path)) => serve_main(rest, Start::Resume { fd, path: path.into() }),
+				_ => ExitCode::from(2),
+			}
+		},
 		_ => {
 			errln!("{}", usage());
 			ExitCode::from(2)
 		},
 	}
+}
+
+/// How the web service is being started.
+enum Start {
+	/// Normal start with a new listener.
+	Bind,
+	/// Preflight a replacement before the running server hands over.
+	#[cfg(target_os = "linux")]
+	Check,
+	/// The previous image handed over this descriptor and installation path.
+	#[cfg(target_os = "linux")]
+	Resume { fd: std::os::fd::RawFd, path: PathBuf },
 }
 
 /// Parsed `tern web serve` arguments.
@@ -248,8 +277,8 @@ struct Server {
 	fonts:        fonts::Fonts,
 }
 
-/// `tern web serve …`.
-fn serve_main(args: &[String]) -> ExitCode {
+/// Starts or checks `tern web serve` with the original serve arguments.
+fn serve_main(flags: &[String], start: Start) -> ExitCode {
 	let fail = |message: &str| {
 		tracing::error!(error = message, "web server startup failed");
 		errln!(
@@ -258,7 +287,7 @@ fn serve_main(args: &[String]) -> ExitCode {
 		);
 		ExitCode::FAILURE
 	};
-	let args = match parse(args) {
+	let args = match parse(flags) {
 		Ok(args) => args,
 		Err(error) => {
 			errln!(
@@ -299,7 +328,20 @@ fn serve_main(args: &[String]) -> ExitCode {
 		.assets
 		.clone()
 		.map_or_else(Client::builtin, Client::Dir);
-	let listener = match TcpListener::bind(args.listen) {
+	let listener = match &start {
+		Start::Bind => TcpListener::bind(args.listen),
+		#[cfg(target_os = "linux")]
+		Start::Check => {
+			if !matches!(client, Client::Shell(_)) {
+				return fail("replacement has no built-in web client");
+			}
+			outln!("{}", restart::CHECK);
+			return ExitCode::SUCCESS;
+		},
+		#[cfg(target_os = "linux")]
+		Start::Resume { fd, .. } => restart::adopt(*fd, args.listen),
+	};
+	let listener = match listener {
 		Ok(listener) => listener,
 		Err(error) => {
 			return fail(&stencil_i18n::tr!(
@@ -316,10 +358,25 @@ fn serve_main(args: &[String]) -> ExitCode {
 			error = stencil_i18n::Arg::display(&error),
 		));
 	}
+	#[cfg(target_os = "linux")]
+	let install = match &client {
+		Client::Shell(source) => restart::Install::watch(
+			if let Start::Resume { path, .. } = &start { Some(path) } else { None },
+			flags,
+			source.version,
+		)
+		.inspect_err(|error| {
+			tracing::warn!(%error, "cannot watch for updates; restart `tern web serve` after installing a new build");
+		})
+		.ok(),
+		Client::Dir(_) => None,
+	};
 	let local = listener.local_addr().map_or_default(|a| a.to_string());
 	let url = format!("http://{local}/?token={token}");
-	outln!("{}", serde_json::json!({ "listening": local, "url": url }));
-	let _ = io::stdout().flush();
+	if matches!(start, Start::Bind) {
+		outln!("{}", serde_json::json!({ "listening": local, "url": url }));
+		let _ = io::stdout().flush();
+	}
 	let source = client.source();
 	errln!(
 		"{}",
@@ -341,7 +398,14 @@ fn serve_main(args: &[String]) -> ExitCode {
 	});
 	let (done, stopped) = flume::bounded(1);
 	stencil_os::io(stencil_thread::Qos::User).spawn(async move {
-		if let Err(error) = accept(server, listener).await {
+		if let Err(error) = accept(
+			server,
+			listener,
+			#[cfg(target_os = "linux")]
+			install,
+		)
+		.await
+		{
 			tracing::error!(%error, "web listener stopped");
 		}
 		let _ = done.send(());
@@ -350,11 +414,44 @@ fn serve_main(args: &[String]) -> ExitCode {
 	ExitCode::SUCCESS
 }
 
-/// Accepts browsers and serves each connection on the shared user runtime.
-async fn accept(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
+/// Accepts browsers; a connection counts until its entire HTTP or WebSocket
+/// task ends.
+async fn accept(
+	server: Arc<Server>,
+	listener: TcpListener,
+	#[cfg(target_os = "linux")] mut install: Option<restart::Install>,
+) -> io::Result<()> {
 	let listener = tokio::net::TcpListener::from_std(listener)?;
+	let mut clients = JoinSet::new();
+	#[cfg(target_os = "linux")]
+	let mut idle_since = tokio::time::Instant::now();
 	loop {
-		let stream = match listener.accept().await {
+		let accepted = tokio::select! {
+			biased;
+			// A browser already waiting to be accepted takes priority over a handoff.
+			accepted = listener.accept() => accepted,
+			Some(_) = clients.join_next(), if !clients.is_empty() => {
+				#[cfg(target_os = "linux")]
+				if clients.is_empty() {
+					idle_since = tokio::time::Instant::now();
+				}
+				continue;
+			},
+			() = async {
+				#[cfg(target_os = "linux")]
+				if let Some(install) = &mut install {
+					return install.ready(idle_since).await;
+				}
+				std::future::pending::<()>().await;
+			}, if clients.is_empty() => {
+				#[cfg(target_os = "linux")]
+				if let Some(install) = &mut install {
+					install.handoff(&listener);
+				}
+				continue;
+			},
+		};
+		let stream = match accepted {
 			Ok((stream, _)) => stream,
 			Err(error) => {
 				tracing::warn!(%error, "cannot accept web connection");
@@ -366,7 +463,7 @@ async fn accept(server: Arc<Server>, listener: TcpListener) -> io::Result<()> {
 		};
 		let server = Arc::clone(&server);
 		let peer = stream.peer_addr().ok();
-		stencil_os::io(stencil_thread::Qos::User).spawn(tracing::Instrument::instrument(
+		clients.spawn(tracing::Instrument::instrument(
 			async move {
 				tracing::debug!("web connection accepted");
 				if let Err(error) = handle(server, stream, pending).await {
