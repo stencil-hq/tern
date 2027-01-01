@@ -205,6 +205,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Applying patches now rejects symlink traversal escapes and `.git` paths (including Windows alias and alternate data stream forms), anchors worktree I/O to validated directory handles, and replaces symlinks atomically only after preparing the new content
 - Connections to remote hosts stayed on the relay when one side used IPv6 or sat behind a strict router, or the computer had just woken or changed networks
 - Blank screenshot tiles in agent chats when a picture's middle is empty, and dark transparent pictures vanishing on dark themes
 - The window could freeze shortly after launch or while Carly saved task history on a slow disk, or when a window plugin listed panes as a remote pane processed output

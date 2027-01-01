@@ -32,6 +32,9 @@ tracing.workspace = true
 # Private name for the overlapped stdout pipe.
 getrandom.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 
