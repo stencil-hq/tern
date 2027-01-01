@@ -331,15 +331,144 @@ impl Out<'_> {
 		Ok(())
 	}
 
-	/// Makes the links [`Self::link`] recorded.
+	/// Makes the links [`Self::link`] recorded, rejecting any symlink
+	/// traversal in link parent paths or chained symlink targets that escape
+	/// `self.into`.
 	fn finish(&mut self) -> Result<(), UnpackError> {
+		let root = fs::canonicalize(self.into)?;
+		let mut created = Vec::with_capacity(self.links.len());
 		for (at, to) in self.links.drain(..) {
-			let path = self.into.join(at);
-			if let Some(dir) = path.parent() {
-				fs::create_dir_all(dir)?;
+			let mut cursor = root.clone();
+			if let Some(parent) = at.parent() {
+				for part in parent.components() {
+					let Component::Normal(seg) = part else {
+						return Err(UnpackError::Unsafe(at.display().to_string()));
+					};
+					cursor.push(seg);
+					match fs::symlink_metadata(&cursor) {
+						Ok(meta) if meta.file_type().is_symlink() => {
+							return Err(UnpackError::Unsafe(at.display().to_string()));
+						},
+						Ok(meta) if meta.is_dir() => {},
+						Ok(_) => return Err(UnpackError::Unsafe(at.display().to_string())),
+						Err(err) if err.kind() == io::ErrorKind::NotFound => fs::create_dir(&cursor)?,
+						Err(err) => return Err(err.into()),
+					}
+				}
 			}
-			stencil_os::fs::symlink(to, path, stencil_os::fs::LinkTo::File)?;
+			let path = root.join(&at);
+			if fs::symlink_metadata(&path).is_ok() {
+				return Err(UnpackError::Unsafe(at.display().to_string()));
+			}
+			stencil_os::fs::symlink(&to, &path, stencil_os::fs::LinkTo::File)?;
+			created.push(at);
+		}
+		for at in &created {
+			verify_symlink_stays_inside(&root, at)?;
 		}
 		Ok(())
+	}
+}
+
+/// Resolves symlink `at` (relative to canonical `root`) step by step,
+/// following intermediate symlinks up to 40 hops, and rejects any chain that
+/// escapes `root` or loops.
+fn verify_symlink_stays_inside(root: &Path, at: &Path) -> Result<(), UnpackError> {
+	use std::collections::VecDeque;
+
+	const MAX_HOPS: usize = 40;
+	let mut pending: VecDeque<std::ffi::OsString> = VecDeque::new();
+	let push_front_path = |queue: &mut VecDeque<std::ffi::OsString>, path: &Path| {
+		let mut parts = Vec::new();
+		for c in path.components() {
+			match c {
+				Component::CurDir => {},
+				Component::ParentDir => parts.push(std::ffi::OsString::from("..")),
+				Component::Normal(s) => parts.push(s.to_os_string()),
+				Component::RootDir | Component::Prefix(_) => return false,
+			}
+		}
+		for part in parts.into_iter().rev() {
+			queue.push_front(part);
+		}
+		true
+	};
+
+	if !push_front_path(&mut pending, at) {
+		return Err(UnpackError::Unsafe(at.display().to_string()));
+	}
+
+	let mut stack: Vec<std::ffi::OsString> = Vec::new();
+	let mut hops = 0usize;
+	while let Some(part) = pending.pop_front() {
+		if part == ".." {
+			if stack.pop().is_none() {
+				return Err(UnpackError::Unsafe(at.display().to_string()));
+			}
+			continue;
+		}
+		let mut candidate = root.to_path_buf();
+		for seg in &stack {
+			candidate.push(seg);
+		}
+		candidate.push(&part);
+		if let Ok(meta) = fs::symlink_metadata(&candidate)
+			&& meta.file_type().is_symlink()
+		{
+			hops += 1;
+			if hops > MAX_HOPS {
+				return Err(UnpackError::Unsafe(at.display().to_string()));
+			}
+			let target = fs::read_link(&candidate)?;
+			if !push_front_path(&mut pending, &target) {
+				return Err(UnpackError::Unsafe(at.display().to_string()));
+			}
+			continue;
+		}
+		stack.push(part);
+	}
+	Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn finish_rejects_parent_and_target_symlink_escape_chains() {
+		// 1. Parent-side chain: sub/up -> .., then sub/up/esc -> ../..
+		let tmp = tempfile::tempdir().unwrap();
+		let root = tmp.path().join("root");
+		fs::create_dir_all(&root).unwrap();
+		let mut out = Out { into: &root, written: 0, entries: 0, links: Vec::new() };
+		out.link(PathBuf::from("sub/up"), PathBuf::from(".."), Path::new("sub/up"))
+			.unwrap();
+		out.link(PathBuf::from("sub/up/esc"), PathBuf::from("../.."), Path::new("sub/up/esc"))
+			.unwrap();
+		assert!(matches!(out.finish(), Err(UnpackError::Unsafe(_))));
+
+		// 2. Target-side chain: a/b/up -> ../.., then x -> a/b/up/..
+		let tmp2 = tempfile::tempdir().unwrap();
+		let root2 = tmp2.path().join("root");
+		fs::create_dir_all(&root2).unwrap();
+		let mut out2 = Out { into: &root2, written: 0, entries: 0, links: Vec::new() };
+		out2
+			.link(PathBuf::from("a/b/up"), PathBuf::from("../.."), Path::new("a/b/up"))
+			.unwrap();
+		out2
+			.link(PathBuf::from("x"), PathBuf::from("a/b/up/.."), Path::new("x"))
+			.unwrap();
+		assert!(matches!(out2.finish(), Err(UnpackError::Unsafe(_))));
+
+		// 3. Valid internal symlink succeeds.
+		let tmp3 = tempfile::tempdir().unwrap();
+		let root3 = tmp3.path().join("root");
+		fs::create_dir_all(root3.join("lib")).unwrap();
+		fs::write(root3.join("lib/tool"), b"ok").unwrap();
+		let mut out3 = Out { into: &root3, written: 0, entries: 0, links: Vec::new() };
+		out3
+			.link(PathBuf::from("bin/tool"), PathBuf::from("../lib/tool"), Path::new("bin/tool"))
+			.unwrap();
+		out3.finish().unwrap();
 	}
 }
