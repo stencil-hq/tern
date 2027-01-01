@@ -60,6 +60,12 @@ const PROPS: usize = 200;
 /// Characters of a string inside a preview.
 const SHORT: usize = 40;
 
+/// Output byte cap for `copy` serializing a table.
+const COPY_MAX_BYTES: usize = 1 << 20;
+
+/// Maximum values visited while `copy` serializes a table.
+const COPY_MAX_NODES: usize = 200_000;
+
 /// What the API says outside a request.
 const NO_DOCUMENT: &str = "console.no_document";
 
@@ -459,6 +465,7 @@ fn install(lua: &Lua) -> mlua::Result<()> {
 	g.set(
 		"copy",
 		lua.create_function(|lua, value: Value| {
+			let deadline = shared(lua)?.deadline.get();
 			with_doc(lua, move |_, cx| {
 				let text = match &value {
 					Value::String(s) => s.to_string_lossy(),
@@ -468,8 +475,9 @@ fn install(lua: &Lua) -> mlua::Result<()> {
 					},
 					other => {
 						let doc = cx.doc();
-						let mut seen = Vec::new();
-						deep(doc, other, 0, &mut seen)
+						let mut state = Deep::new(deadline);
+						deep(doc, other, 0, &mut state)?;
+						state.out
 					},
 				};
 				cx.target.copy(&text);
@@ -1022,43 +1030,158 @@ fn short(doc: &Document, value: &Value) -> String {
 	}
 }
 
-/// A whole value as text (`copy` of a table), nested tables to depth 4.
-fn deep(doc: &Document, value: &Value, depth: usize, seen: &mut Vec<usize>) -> String {
+/// Bounded state for [`deep`].
+struct Deep {
+	/// Serialized output so far.
+	out:       String,
+	/// Active ancestor table pointers (cycle detection).
+	seen:      Vec<usize>,
+	/// Values visited so far.
+	nodes:     usize,
+	/// Maximum values to visit before truncating.
+	max_nodes: usize,
+	/// Evaluation deadline, checked periodically so serialization cannot
+	/// outrun [`BUDGET`].
+	deadline:  Option<Instant>,
+	/// Set once [`COPY_MAX_BYTES`] or `max_nodes` is reached.
+	truncated: bool,
+}
+
+impl Deep {
+	/// Creates a fresh serialization state with `deadline`.
+	const fn new(deadline: Option<Instant>) -> Self {
+		Self {
+			out: String::new(),
+			seen: Vec::new(),
+			nodes: 0,
+			max_nodes: COPY_MAX_NODES,
+			deadline,
+			truncated: false,
+		}
+	}
+
+	/// Whether the output byte or visited-node budget is spent.
+	const fn exhausted(&self) -> bool {
+		self.truncated || self.nodes >= self.max_nodes || self.out.len() >= COPY_MAX_BYTES
+	}
+
+	/// Checks the evaluation deadline and counts one visited value.
+	fn visit(&mut self) -> mlua::Result<bool> {
+		if self.nodes & 0xff == 0
+			&& let Some(at) = self.deadline
+			&& Instant::now() >= at
+		{
+			return Err(fail(tr!("console.timeout", seconds = BUDGET.as_secs_f32())));
+		}
+		if self.exhausted() {
+			self.truncated = true;
+			return Ok(false);
+		}
+		self.nodes += 1;
+		Ok(true)
+	}
+
+	/// Appends `text`, truncating at [`COPY_MAX_BYTES`] if it would exceed the
+	/// cap.
+	fn push(&mut self, text: &str) -> bool {
+		if self.truncated {
+			return false;
+		}
+		let rem = COPY_MAX_BYTES.saturating_sub(self.out.len());
+		if text.len() <= rem {
+			self.out.push_str(text);
+			return true;
+		}
+		let cut = text.floor_char_boundary(rem);
+		self.out.push_str(&text[..cut]);
+		self.truncated = true;
+		false
+	}
+}
+
+/// Appends a whole value as text (`copy` of a table), nested tables to depth 4,
+/// bounded by [`COPY_MAX_BYTES`], [`COPY_MAX_NODES`] and `state.deadline`.
+fn deep(doc: &Document, value: &Value, depth: usize, state: &mut Deep) -> mlua::Result<()> {
+	if !state.visit()? {
+		return Ok(());
+	}
 	let Value::Table(table) = value else {
-		return match value {
+		let text = match value {
 			Value::String(s) => quoted(&s.to_string_lossy()),
 			other => short(doc, other),
 		};
+		state.push(&text);
+		return Ok(());
 	};
 	let id = table.to_pointer().addr();
-	if seen.contains(&id) {
-		return "<cycle>".to_owned();
+	if state.seen.contains(&id) {
+		state.push("<cycle>");
+		return Ok(());
 	}
 	if depth >= 4 {
-		return "{…}".to_owned();
+		state.push("{…}");
+		return Ok(());
 	}
-	seen.push(id);
+	state.seen.push(id);
+	if !state.push("{") {
+		state.seen.pop();
+		return Ok(());
+	}
 	let len = table.raw_len();
-	let parts: Vec<String> = sorted_pairs(table)
-		.iter()
-		.map(|(key, value)| {
-			let text = deep(doc, value, depth + 1, seen);
-			if array_index(key, len).is_some() {
-				text
-			} else {
-				format!("{} = {text}", key_text(key))
+	let remaining = state.max_nodes.saturating_sub(state.nodes);
+	let (entries, more) = sorted_pairs_limited(table, remaining);
+	let mut wrote_any = false;
+	for (key, value) in &entries {
+		if state.exhausted() {
+			state.truncated = true;
+			break;
+		}
+		if wrote_any && !state.push(", ") {
+			break;
+		}
+		if array_index(key, len).is_none() {
+			let kt = key_text(key);
+			if !state.push(&kt) || !state.push(" = ") {
+				break;
 			}
-		})
-		.collect();
-	seen.pop();
-	format!("{{{}}}", parts.join(", "))
+		}
+		deep(doc, value, depth + 1, state)?;
+		wrote_any = true;
+	}
+	if more {
+		state.truncated = true;
+	}
+	if state.truncated {
+		if wrote_any {
+			state.out.push_str(", …");
+		} else {
+			state.out.push('…');
+		}
+	}
+	state.out.push('}');
+	state.seen.pop();
+	Ok(())
 }
 
 /// `table`'s entries: the array part in order, then string keys sorted,
 /// then the rest.
 fn sorted_pairs(table: &Table) -> Vec<(Value, Value)> {
+	sorted_pairs_limited(table, usize::MAX).0
+}
+
+/// Up to `limit` entries of `table`, sorted like [`sorted_pairs`], plus
+/// whether more entries were left unread.
+fn sorted_pairs_limited(table: &Table, limit: usize) -> (Vec<(Value, Value)>, bool) {
 	let len = table.raw_len();
-	let mut entries: Vec<(Value, Value)> = table.pairs::<Value, Value>().flatten().collect();
+	let mut entries = Vec::new();
+	let mut more = false;
+	for pair in table.pairs::<Value, Value>().flatten() {
+		if entries.len() == limit {
+			more = true;
+			break;
+		}
+		entries.push(pair);
+	}
 	entries.sort_by_cached_key(|(key, _)| {
 		if let Some(index) = array_index(key, len) {
 			return (0, format!("{index:020}"));
@@ -1068,7 +1191,7 @@ fn sorted_pairs(table: &Table) -> Vec<(Value, Value)> {
 			_ => (2, format!("{key:?}")),
 		}
 	});
-	entries
+	(entries, more)
 }
 
 /// A table key as written in a constructor: `name`, `["two words"]`, `[3]`.
@@ -1348,5 +1471,35 @@ mod tests {
 			.expect_err("no request runs");
 		assert!(error.to_string().contains(tr!(NO_DOCUMENT).as_ref()), "{error}");
 		assert!(repl.lua.load("string.upper = nil").exec().is_err(), "sandboxed");
+	}
+
+	#[test]
+	fn deep_respects_an_expired_deadline() {
+		let repl = Repl::new().expect("the VM starts");
+		let value = repl
+			.lua
+			.load("return {1, 2, 3}")
+			.eval::<Value>()
+			.expect("table");
+		let doc = Document::new();
+		let mut state = Deep::new(Some(Instant::now()));
+		let err = deep(&doc, &value, 0, &mut state).expect_err("expired deadline must fail");
+		let expected = tr!("console.timeout", seconds = BUDGET.as_secs_f32());
+		assert!(err.to_string().contains(expected.as_str()), "{err}");
+	}
+
+	#[test]
+	fn deep_stops_at_node_cap_without_dangling_key() {
+		let repl = Repl::new().expect("the VM starts");
+		let value = repl
+			.lua
+			.load("return {a = {1, 2, 3}, b = 1, c = 2}")
+			.eval::<Value>()
+			.expect("table");
+		let doc = Document::new();
+		let mut state = Deep { max_nodes: 5, ..Deep::new(None) };
+		deep(&doc, &value, 0, &mut state).expect("truncates cleanly");
+		assert!(state.truncated);
+		assert_eq!(state.out, "{a = {1, 2, 3}, …}");
 	}
 }
