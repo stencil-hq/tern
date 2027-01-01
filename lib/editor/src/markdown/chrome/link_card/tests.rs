@@ -106,7 +106,7 @@ fn in_a_narrow_scrolling_pane_the_card_keeps_off_the_scrollbar() {
 fn editing_the_link_rewrites_only_its_href() {
 	let mut app = app(DOC);
 	show_card(&mut app);
-	button(&mut app.ui, app.md.root(), Act::Edit);
+	button(&mut app.ui, app.md.root(), Act::Edit, stencil_ui::Modifiers::default());
 	let input = {
 		let md = app.md();
 		assert!(md.chrome.card.is_editing());
@@ -124,7 +124,7 @@ fn editing_the_link_rewrites_only_its_href() {
 	assert!(!card_open(&mut app));
 	// An empty field unlinks.
 	show_card(&mut app);
-	button(&mut app.ui, app.md.root(), Act::Edit);
+	button(&mut app.ui, app.md.root(), Act::Edit, stencil_ui::Modifiers::default());
 	let input = app
 		.md()
 		.chrome
@@ -142,11 +142,16 @@ fn editing_the_link_rewrites_only_its_href() {
 fn open_asks_the_host_and_copy_copies() {
 	let mut app = app(DOC);
 	show_card(&mut app);
-	button(&mut app.ui, app.md.root(), Act::Open);
+	button(&mut app.ui, app.md.root(), Act::Open, stencil_ui::Modifiers::default());
 	assert_eq!(app.opened(), vec![OpenTarget::Url("https://a.example/x".to_owned())]);
+	assert!(!app.opened_mods()[0].1.primary, "plain click on Open keeps primary=false");
 	assert!(!card_open(&mut app));
 	show_card(&mut app);
-	button(&mut app.ui, app.md.root(), Act::Copy);
+	let cmd = stencil_ui::Modifiers { primary: true, ..stencil_ui::Modifiers::default() };
+	button(&mut app.ui, app.md.root(), Act::Open, cmd);
+	assert!(app.opened_mods()[1].1.primary, "⌘-click on Open keeps primary=true");
+	show_card(&mut app);
+	button(&mut app.ui, app.md.root(), Act::Copy, stencil_ui::Modifiers::default());
 	assert_eq!(app.ui.copied(), Some("https://a.example/x"));
 }
 

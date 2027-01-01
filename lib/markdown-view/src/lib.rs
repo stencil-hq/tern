@@ -4190,9 +4190,15 @@ impl<'b> Builder<'b> {
 		{
 			self.doc.add_class(el, "md-img-zoom");
 			let (src, name) = (Rc::clone(&source), Rc::<str>::from(name));
-			self.doc.on_event(el, EventKind::Click, move |doc, _| {
-				// A chip (loading, missing) has nothing to show large.
-				if doc.has_class(el, "framed") {
+			self.doc.on_event(el, EventKind::Click, move |doc, ev| {
+				// A chip (loading, missing) or a linked image has nothing to
+				// pop out; modifier clicks belong to links or selection.
+				if !ev.mods.primary
+					&& !ev.mods.shift
+					&& !ev.mods.alt
+					&& doc.has_class(el, "framed")
+					&& doc.closest(el, "a,.ilink").is_none()
+				{
 					f(doc, ImageZoom { src: &src, name: &name });
 					doc.emit(el, MarkdownAction::ImageZoom {
 						src:  src.to_string(),

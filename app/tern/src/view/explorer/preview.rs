@@ -153,6 +153,7 @@ impl EmbeddedPreview {
 			waker: Some(Rc::new(move |_, _| policy_waker.clone())),
 			mode_keys: file::editor_host::mode_keys(),
 			views_diagrams: true,
+			views_images: true,
 			..EditorPolicy::default()
 		});
 		ui.on_action::<EditorAction>(host, move |doc, action| {

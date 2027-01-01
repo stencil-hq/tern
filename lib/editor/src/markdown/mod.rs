@@ -69,7 +69,9 @@ mod wraps;
 use std::{borrow::Cow, cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 pub use chrome::clipboard::is_image;
-pub(crate) use chrome::clipboard::{menu_command, menu_copy_markdown, menu_diagram};
+pub(crate) use chrome::clipboard::{
+	menu_command, menu_copy_markdown, menu_diagram, menu_edit_image,
+};
 pub use find::find_chord;
 pub(crate) use input::{Did, report};
 pub use input::{history_step, run_chord};
@@ -331,17 +333,33 @@ pub struct MarkdownEditor {
 	wrapped:     Vec<NodeId>,
 }
 
-/// Kit's hooks for `root`: figures' Open shows the diagram large on
-/// hosts whose policy allows it.
+/// Kit's hooks for `root`: figures' Open shows the diagram large and
+/// embedded images show large on hosts whose policy allows it.
 fn hooks(ui: &stencil_ui::Document, root: NodeId) -> Hooks {
-	let views_diagrams = ui
+	let (views_diagrams, views_images) = ui
 		.context::<EditorPolicy>(root)
-		.is_some_and(|p| p.views_diagrams);
+		.map_or((false, false), |p| (p.views_diagrams, p.views_images));
 	Hooks {
 		on_open: views_diagrams.then(|| {
 			Rc::new(move |ui: &mut stencil_ui::Document, _: usize, source: &str, _: NodeId| {
 				ui.emit(root, EditorAction::ViewDiagram(source.to_owned()));
 			}) as stencil_markdown_view::OnOpen
+		}),
+		on_image_zoom: views_images.then(|| {
+			Rc::new(
+				move |ui: &mut stencil_ui::Document, image: stencil_markdown_view::ImageZoom<'_>| {
+					let bytes = MarkdownHandle::from_root(root)
+						.view(ui)
+						.and_then(|ed| ed.kit.image_bytes(image.src));
+					if let Some(bytes) = bytes {
+						ui.emit(root, EditorAction::ViewImage {
+							src: image.src.to_owned(),
+							name: image.name.to_owned(),
+							bytes,
+						});
+					}
+				},
+			) as stencil_markdown_view::OnImageZoom
 		}),
 		on_details: Some(Rc::new(
 			move |ui: &mut stencil_ui::Document, details: NodeId, open: bool| {
@@ -737,7 +755,13 @@ impl MarkdownEditor {
 						out.push(Did::Moved);
 					}
 				},
-				EditorEvent::Open(href, beside) => out.push(Did::Open(input::target_of(&href), beside)),
+				EditorEvent::Open(href, beside) => {
+					out.push(Did::Open(input::target_of(&href), stencil_ui::Modifiers {
+						primary: true,
+						alt: beside,
+						..stencil_ui::Modifiers::default()
+					}))
+				},
 				EditorEvent::Wiki(target, beside) => out.push(Did::Wiki(target, beside)),
 				EditorEvent::ContextMenu { x, y, pos } => {
 					self.chrome.clipboard.menu = chrome::clipboard::menu_at(self, ui, x, y, pos);

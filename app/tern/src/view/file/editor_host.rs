@@ -71,6 +71,7 @@ pub(in crate::view) fn policy(app: &Tern, id: u64) -> EditorPolicy {
 	let waker = waker(app);
 	let mut policy = EditorPolicy {
 		views_diagrams: true,
+		views_images: true,
 		opens_disassembler: true,
 		adds_languages: cfg!(native),
 		// A note is no file an agent could open.
@@ -254,6 +255,7 @@ pub(in crate::view) fn dispatch(app: &mut Tern, id: u64, action: EditorAction) {
 		EditorAction::CopyImage(data) => copy_image(app, id, data),
 		EditorAction::Asset(path) => asset(app, id, &path),
 		EditorAction::ViewDiagram(source) => view_diagram(app, id, &source),
+		EditorAction::ViewImage { src, name, bytes } => view_image(app, id, &src, &name, bytes),
 		EditorAction::AddLanguage => add_language(app, id),
 		EditorAction::Record(record) => self::record(app, id, record),
 		EditorAction::Crumb { at, node } => crumb(app, id, at, node),
@@ -266,7 +268,7 @@ pub(in crate::view) fn dispatch(app: &mut Tern, id: u64, action: EditorAction) {
 		},
 		EditorAction::RunCommand { command, cwd } => run_command(app, id, &command, &cwd),
 		EditorAction::OpenBeside { path, key } => open_beside(app, id, &path, &key),
-		EditorAction::OpenUrl(url) => open_url(app, &url),
+		EditorAction::OpenUrl(url) => open_url(app, id, &url),
 		EditorAction::CheckPath(rel) => check_path(app, id, &rel),
 		EditorAction::ActionTags(repo) => action_tags(app, id, &repo),
 		EditorAction::GitOp(op) => git_op(app, id, op),
@@ -424,6 +426,36 @@ pub(in crate::view) fn asset(app: &mut Tern, id: u64, path: &str) {
 /// Opens mermaid diagram `source` in the lightbox.
 pub(in crate::view) fn view_diagram(app: &mut Tern, _id: u64, source: &str) {
 	crate::view::lightbox::open_diagram(app, source);
+}
+
+/// Opens an embedded Markdown image in the full-size lightbox.
+pub(in crate::view) fn view_image(
+	app: &mut Tern,
+	id: u64,
+	src: &str,
+	name: &str,
+	bytes: Arc<[u8]>,
+) {
+	let href = if web::is_web(src) {
+		Some(src.to_owned())
+	} else if stencil_encoding::data_url::strip_scheme(src).is_some() {
+		None
+	} else {
+		let quick;
+		let base = if id == crate::view::quicklook::BLOCK {
+			quick = crate::view::quicklook::file(app);
+			quick.as_ref()
+		} else {
+			app.session.pane(id).and_then(Pane::file).map(|b| &b.file)
+		};
+		base.and_then(|base| {
+			(crate::session::hosts::on_this_machine(base.host) && !base.is_note())
+				.then(|| stencil_os::path::file_url(&asset_path(base, src)))
+				.flatten()
+		})
+	};
+	let shot = crate::view::lightbox::Shot { bytes, name: name.to_owned(), href, source: None };
+	crate::view::lightbox::open(app, vec![shot], 0);
 }
 
 /// Saves pasted `image` beside file block `id` and inserts its Markdown image
@@ -632,11 +664,8 @@ fn git_op(app: &mut Tern, id: u64, op: stencil_editor::GitOp) {
 	super::gitfiles::git_op(app, id, op);
 }
 
-fn open_url(app: &mut Tern, url: &str) {
-	let focus = app.session.focus_id().unwrap_or_default();
-	if !crate::view::github::route(app, focus, url) {
-		app.system.open_url(url.to_owned());
-	}
+fn open_url(app: &mut Tern, id: u64, url: &str) {
+	crate::view::open_url(app, id, url, Modifiers::default());
 }
 
 fn request_paste(app: &mut Tern, _id: u64) {

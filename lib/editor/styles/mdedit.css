@@ -104,9 +104,15 @@
 	.editable .md .math-display {
 		cursor: text;
 	}
-	.editable .md .md-img,
+	.editable .md .md-img:not(.md-img-zoom.framed),
 	.editable .md figure {
 		cursor: default;
+	}
+	.md .md-img.md-img-zoom.framed {
+		cursor: zoom-in;
+	}
+	.md :is(a, .ilink) .md-img.md-img-zoom.framed {
+		cursor: pointer;
 	}
 	.md .md-math-delim {
 		color: var(--t4);

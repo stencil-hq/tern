@@ -716,7 +716,7 @@ fn act(app: &mut Tern, a: Act) {
 		(Act::OpenTern, Target::Url { url, hyperlink }) => {
 			via(app, url, hyperlink, move |app, url| {
 				if !super::github::route(app, pane, &url) {
-					browser::open(app, &url);
+					browser::open_in_split(app, pane, &url);
 				}
 			});
 		},

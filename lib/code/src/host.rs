@@ -585,6 +585,8 @@ pub enum MenuContext {
 		/// A rendered diagram is under the pointer (Copy Image, Copy Mermaid
 		/// Source).
 		diagram:   bool,
+		/// An embedded Markdown image is under the pointer (Edit Image Source).
+		image:     bool,
 	},
 	/// Bytes in the hex view.
 	Hex {

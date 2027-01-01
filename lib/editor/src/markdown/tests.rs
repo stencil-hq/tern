@@ -26,20 +26,26 @@ use crate::host::{EditorAction, EditorPolicy};
 #[derive(Default)]
 struct HostState {
 	/// Edits the host was told of.
-	edited: usize,
+	edited:        usize,
 	/// The text as the host's edits made it (`None`: untracked): each one
 	/// applies only to the text the ones before it made, as a file
 	/// replica's do.
-	told:   Option<Rope>,
+	told:          Option<Rope>,
 	/// Links the host was asked to open.
-	opened: Vec<OpenTarget>,
+	opened:        Vec<OpenTarget>,
+	/// Links with the modifiers the host received.
+	opened_mods:   Vec<(OpenTarget, Modifiers)>,
+	/// Embedded Markdown images the host was asked to view full size.
+	viewed_images: Vec<(String, String, Vec<u8>)>,
+	/// Context menus requested.
+	menus:         Vec<stencil_code::MenuContext>,
 	/// Times the host was asked for an image picker (it has none).
-	picks:  usize,
+	picks:         usize,
 	/// Times the host was asked for a clipboard image (it says it has one
 	/// and leaves the answer to the test).
-	pastes: usize,
+	pastes:        usize,
 	/// Times the host was asked to add a language.
-	added:  usize,
+	added:         usize,
 }
 
 fn on_editor_action(ui: &mut stencil_ui::Document, host: NodeId, action: &EditorAction) -> bool {
@@ -55,8 +61,18 @@ fn on_editor_action(ui: &mut stencil_ui::Document, host: NodeId, action: &Editor
 			}
 			true
 		},
-		EditorAction::Open { target, .. } => {
+		EditorAction::Open { target, mods } => {
 			log.opened.push(target.clone());
+			log.opened_mods.push((target.clone(), *mods));
+			true
+		},
+		EditorAction::ViewImage { src, name, bytes } => {
+			log.viewed_images
+				.push((src.clone(), name.clone(), bytes.to_vec()));
+			true
+		},
+		EditorAction::Menu { at, .. } => {
+			log.menus.push(at.clone());
 			true
 		},
 		EditorAction::AddLanguage => {
@@ -178,6 +194,21 @@ impl App {
 		self.log.borrow().opened.clone()
 	}
 
+	/// Links and modifiers the host was asked to open.
+	pub fn opened_mods(&self) -> Vec<(OpenTarget, Modifiers)> {
+		self.log.borrow().opened_mods.clone()
+	}
+
+	/// Embedded Markdown images the host was asked to pop out full size.
+	pub fn viewed_images(&self) -> Vec<(String, String, Vec<u8>)> {
+		self.log.borrow().viewed_images.clone()
+	}
+
+	/// Context menus emitted by the editor.
+	pub fn menus(&self) -> Vec<stencil_code::MenuContext> {
+		self.log.borrow().menus.clone()
+	}
+
 	/// Times the host was asked for an image picker.
 	pub fn picks(&self) -> usize {
 		self.log.borrow().picks
@@ -261,6 +292,7 @@ pub(super) fn app(text: &str) -> App {
 	let pick_log = Rc::clone(&log);
 	let paste_log = Rc::clone(&log);
 	ui.provide(host, EditorPolicy {
+		views_images: true,
 		pick_image: Some(Rc::new(move |_, _| {
 			pick_log.borrow_mut().picks += 1;
 			false
@@ -1248,4 +1280,136 @@ fn a_change_a_tick_applied_reaches_the_host_before_a_later_keystrokes() {
 	app.type_text("x");
 	app.ui.run_callbacks();
 	assert_eq!(app.told_text(), app.text());
+}
+
+#[test]
+fn clicking_an_embedded_photo_pops_out_full_size_and_enter_or_menu_edits_source() {
+	let mut png = Vec::new();
+	let pixel = stencil_color::Rgba8::new(0x44, 0x88, 0xcc, 0xff);
+	stencil_image::encode_png(24, 16, &[pixel; 24 * 16], &mut png).expect("encodes png");
+
+	let text = "Look:\n\n![Mountain](photo.png)\n\n[![Linked](photo.png)](https://example.com)\n";
+	let mut app = app(text);
+	let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(png.as_slice());
+	app.with(|md, ui, _| md.asset(ui, "photo.png", Ok(std::sync::Arc::clone(&bytes))));
+	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+	let mut now = 16.0;
+	loop {
+		now += 16.0;
+		frame(&mut app, now);
+		let framed = app
+			.ui
+			.query_all(".md-img.md-img-zoom.framed")
+			.expect("selector");
+		if framed.len() >= 2 {
+			break;
+		}
+		assert!(std::time::Instant::now() < deadline, "the embedded image never decoded");
+		std::thread::sleep(std::time::Duration::from_millis(2));
+	}
+
+	// Single-click the standalone embedded photo: emits ViewImage with original
+	// bytes, without opening the source-edit popover.
+	let imgs = app
+		.ui
+		.query_all(".md-img.md-img-zoom.framed")
+		.expect("selector");
+	let unlinked = imgs
+		.iter()
+		.copied()
+		.find(|&n| app.ui.closest(n, "a,.ilink").is_none())
+		.expect("unlinked embedded photo");
+	let linked = imgs
+		.iter()
+		.copied()
+		.find(|&n| app.ui.closest(n, "a,.ilink").is_some())
+		.expect("linked embedded photo");
+
+	let r = app.ui.rect(unlinked).raw();
+	app.click(r.x + r.w / 2.0, r.y + r.h / 2.0);
+	app.ui.run_callbacks();
+	frame(&mut app, now + 16.0);
+	assert_eq!(app.viewed_images(), vec![(
+		"photo.png".to_owned(),
+		"Mountain".to_owned(),
+		png.clone()
+	)]);
+	assert!(
+		app.md().chrome.source.is_none(),
+		"clicking a loaded photo pops it out instead of opening the source popover"
+	);
+
+	// Pressing Enter on the selected image opens its source popover.
+	app.key(Key::Enter);
+	frame(&mut app, now + 32.0);
+	assert!(app.md().chrome.source.is_some(), "Enter edits the selected image source");
+	app.key(Key::Escape);
+	assert!(app.md().chrome.source.is_none());
+
+	// Right-clicking the photo flags `image: true` and Edit Image Source opens
+	// the popover.
+	let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+	app.send(InputEvent::PointerDown {
+		x:       cx,
+		y:       cy,
+		button:  PointerButton::Secondary,
+		clicks:  1,
+		pointer: Pointer::MOUSE,
+		mods:    Modifiers::default(),
+	});
+	app.send(InputEvent::PointerUp {
+		x:       cx,
+		y:       cy,
+		button:  PointerButton::Secondary,
+		pointer: Pointer::MOUSE,
+		mods:    Modifiers::default(),
+	});
+	assert!(matches!(app.menus().last(), Some(stencil_code::MenuContext::Text { image: true, .. })));
+	super::menu_edit_image(&mut app.ui, app.md.root());
+	assert!(app.md().chrome.source.is_some(), "context menu opens the image source popover");
+	app.key(Key::Escape);
+
+	// Clicking a linked image does not pop out the lightbox.
+	let before = app.viewed_images().len();
+	let lr = app.ui.rect(linked).raw();
+	app.click(lr.x + lr.w / 2.0, lr.y + lr.h / 2.0);
+	app.ui.run_callbacks();
+	assert_eq!(app.viewed_images().len(), before, "linked images do not pop out");
+}
+
+#[test]
+fn read_only_markdown_plain_click_preserves_unmodified_mods_and_cmd_click_sets_primary() {
+	let mut app = app("Visit [Stencil](https://stencil.so/tern) today.\n");
+	app.with(|md, ui, _| md.set_editable(ui, false));
+	frame(&mut app, 16.0);
+	let a = app.ui.query_all("a").expect("selector")[0];
+	let r = app.ui.rect(a).raw();
+	let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+
+	// Plain click (no ⌘): primary is false.
+	app.click(cx, cy);
+	// ⌘-click: primary is true.
+	let cmd = Modifiers { primary: true, ..Modifiers::default() };
+	app.send(InputEvent::PointerDown {
+		x:       cx,
+		y:       cy,
+		button:  PointerButton::Primary,
+		clicks:  1,
+		pointer: Pointer::MOUSE,
+		mods:    cmd,
+	});
+	app.send(InputEvent::PointerUp {
+		x:       cx,
+		y:       cy,
+		button:  PointerButton::Primary,
+		pointer: Pointer::MOUSE,
+		mods:    cmd,
+	});
+
+	let opened = app.opened_mods();
+	assert_eq!(opened.len(), 2);
+	assert_eq!(opened[0].0, OpenTarget::Url("https://stencil.so/tern".to_owned()));
+	assert!(!opened[0].1.primary, "plain click in read-only md keeps primary=false");
+	assert_eq!(opened[1].0, OpenTarget::Url("https://stencil.so/tern".to_owned()));
+	assert!(opened[1].1.primary, "⌘-click in read-only md keeps primary=true");
 }

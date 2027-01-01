@@ -3465,6 +3465,9 @@ vi = "Sao chép ảnh"
 zh-Hans = "复制图片"
 zh-Hant = "複製圖片"
 
+[files_carly.file_context_menu.edit_image_source]
+en = "Edit Image Source"
+
 [files_carly.file_context_menu.copy_mermaid_source]
 en = "Copy Mermaid Source"
 ar = "نسخ شيفرة Mermaid"

@@ -833,6 +833,17 @@ pub fn open(app: &mut Tern, url: &str) {
 	}
 }
 
+/// Opens web link `url` clicked from pane `from` inside Tern: in a new active
+/// tab of an existing browser block in the opposing split (or another split
+/// in the same tab), else in a new browser block split beside `from`.
+pub fn open_in_split(app: &mut Tern, from: u64, url: &str) {
+	let _span = tracing::debug_span!("browser_open_in_split", from).entered();
+	tracing::debug!("browser link opening in split");
+	navigating(0, url);
+	app.session.open_browser_in_split(from, url);
+	app.render();
+}
+
 /// Where browser block `id`'s pages load from and through what, for its
 /// toolbar to name and its web view to use ([`Session::page_route`]):
 /// `None` where they load from this machine, and wherever this window's
@@ -918,15 +929,15 @@ pub(super) fn request_proxy(proxy: &WebProxy) -> Option<ureq::Proxy> {
 }
 
 /// Opens web page `url` where web links open (Settings › General › Links,
-/// [`crate::settings::Settings::link_target`]): a browser block beside the
-/// focused pane, or the default browser.
+/// [`crate::settings::Settings::link_target`]): in a browser split (reusing
+/// an opposing browser split's tabs when one is open), or the default browser.
 pub fn open_link(app: &mut Tern, url: &str) {
 	let focus = app.session.focus_id().unwrap_or_default();
 	if super::github::route(app, focus, url) {
 		return;
 	}
 	if app.session.settings.link_target.in_tern(url) {
-		open(app, url);
+		open_in_split(app, focus, url);
 	} else {
 		app.system.open_url(url);
 	}

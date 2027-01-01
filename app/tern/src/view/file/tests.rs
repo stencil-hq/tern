@@ -1379,6 +1379,7 @@ fn the_explorer_inspectors_menu_selects_the_text_it_shows() {
 		read_only: true,
 		block:     false,
 		diagram:   false,
+		image:     false,
 	};
 	menu(&mut app, id, 400.0, 300.0, &at);
 	app.ui.update(2000.0);
@@ -5615,4 +5616,40 @@ fn a_notebook_lets_go_only_of_restored_text_it_showed() {
 	press(&mut app, DONT_SAVE);
 	play(&mut app, "the close", |app| app.session.pane(id).is_none());
 	assert_eq!(left_by(&app, &hub, &file), unsaved);
+}
+
+#[test]
+fn markdown_view_image_action_opens_the_full_size_lightbox() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let img_path = dir.path().join("photo.png");
+	let mut png = Vec::new();
+	let pixel = stencil_color::Rgba8::new(0x33, 0x99, 0xdd, 0xff);
+	stencil_image::encode_png(20, 14, &[pixel; 20 * 14], &mut png).expect("encodes png");
+	std::fs::write(&img_path, &png).expect("write png");
+	let md_path = dir.path().join("doc.md");
+	std::fs::write(&md_path, "![Photo](photo.png)\n").expect("write md");
+
+	let mut app = Tern::new(Session::new(
+		Settings { shell: String::from("/bin/sh"), ..Settings::default() },
+		dir.path().to_path_buf(),
+		true,
+	));
+	let id = app
+		.session
+		.open_file(&Open::new(FileRef::local(&md_path), Where::Beside))
+		.expect("markdown block")
+		.id;
+	app.render();
+	assert!(!crate::view::lightbox::is_open(&app));
+
+	editor_host::dispatch(&mut app, id, stencil_editor::EditorAction::ViewImage {
+		src:   String::from("photo.png"),
+		name:  String::from("Photo"),
+		bytes: Arc::from(png.as_slice()),
+	});
+	assert!(crate::view::lightbox::is_open(&app), "ViewImage opens the lightbox");
+	let state = crate::view::lightbox::state(&app);
+	assert_eq!(state["name"], "Photo");
+	assert_eq!(state["count"], 1);
+	assert_eq!(state["failed"], false);
 }

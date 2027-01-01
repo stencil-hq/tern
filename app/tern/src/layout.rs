@@ -474,6 +474,33 @@ impl Node {
 		out
 	}
 
+	/// Pane ids in this subtree other than `from`, ordered by split-tree
+	/// proximity: the opposing side of `from`'s immediate split first, then
+	/// each enclosing split's opposing side up to the root (each subtree in
+	/// reading order). Empty when `from` is alone or absent.
+	pub fn opposing_leaves(&self, from: u64) -> Vec<u64> {
+		let mut out = Vec::new();
+		self.collect_opposing(from, &mut out);
+		out
+	}
+
+	fn collect_opposing(&self, from: u64, out: &mut Vec<u64>) -> bool {
+		match self {
+			Self::Leaf(id) => *id == from,
+			Self::Split(s) => {
+				if s.a.collect_opposing(from, out) {
+					s.b.collect(out);
+					true
+				} else if s.b.collect_opposing(from, out) {
+					s.a.collect(out);
+					true
+				} else {
+					false
+				}
+			},
+		}
+	}
+
 	/// How many panes are under this node.
 	pub fn count(&self) -> usize {
 		match self {

@@ -581,6 +581,7 @@ fn mount_view(app: &mut Tern, body: NodeId, kind: Kind, mode: Mode) -> Preview {
 		mode_keys: file::editor_host::mode_keys(),
 		opens_disassembler: true,
 		views_diagrams: true,
+		views_images: true,
 		..EditorPolicy::default()
 	});
 	let doc = Rc::new(RefCell::new(None));
@@ -1354,10 +1355,7 @@ fn go(app: &mut Tern, n: u64, beside: bool) {
 			file::open_linked(app, Open { file, line, col, how }, |_, _| {});
 		},
 		Target::Url(url) if beside => {
-			if let Some(owner) = owner {
-				app.session.focus(owner);
-			}
-			super::browser::open(app, &url);
+			super::browser::open_in_split(app, owner.unwrap_or_default(), &url);
 		},
 		Target::Url(url) => {
 			let focus = owner.unwrap_or_default();

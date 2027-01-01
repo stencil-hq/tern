@@ -192,6 +192,9 @@ pub struct EditorPolicy {
 	/// Whether the host shows mermaid diagrams large
 	/// (`EditorAction::ViewDiagram`).
 	pub views_diagrams:     bool,
+	/// Whether the host shows embedded Markdown images large
+	/// (`EditorAction::ViewImage`).
+	pub views_images:       bool,
 	/// Whether executable metadata cards show "Open in Disassembler".
 	pub opens_disassembler: bool,
 	/// Whether Markdown code block language menus end with "Add a language…".
@@ -317,6 +320,7 @@ impl Default for EditorPolicy {
 	fn default() -> Self {
 		Self {
 			views_diagrams:     false,
+			views_images:       false,
 			opens_disassembler: false,
 			adds_languages:     false,
 			comments:           false,
@@ -353,6 +357,7 @@ fn opt_rc_eq<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
 impl PartialEq for EditorPolicy {
 	fn eq(&self, other: &Self) -> bool {
 		self.views_diagrams == other.views_diagrams
+			&& self.views_images == other.views_images
 			&& self.opens_disassembler == other.opens_disassembler
 			&& self.adds_languages == other.adds_languages
 			&& self.comments == other.comments
@@ -384,6 +389,7 @@ impl fmt::Debug for EditorPolicy {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.debug_struct("EditorPolicy")
 			.field("views_diagrams", &self.views_diagrams)
+			.field("views_images", &self.views_images)
 			.field("opens_disassembler", &self.opens_disassembler)
 			.field("adds_languages", &self.adds_languages)
 			.field("comments", &self.comments)
@@ -659,6 +665,15 @@ pub enum EditorAction {
 	Asset(String),
 	/// Opens mermaid diagram `source` large.
 	ViewDiagram(String),
+	/// Opens an embedded Markdown image large (e.g. in a lightbox).
+	ViewImage {
+		/// Source as written in Markdown (path, URL, `data:` URI).
+		src:   String,
+		/// Display name (alt text or file name).
+		name:  String,
+		/// Original encoded image bytes.
+		bytes: Arc<[u8]>,
+	},
 	/// Opens the host's flow for adding a syntax highlighting language.
 	AddLanguage,
 	/// Selects or appends record `index` in a touch CSV table (`0` = columns).
@@ -884,6 +899,9 @@ pub enum ContextCommand {
 	CopySource,
 	/// Copy the color under the pointer.
 	CopyColor,
+	/// Open the source popover for the embedded Markdown image under the
+	/// pointer.
+	EditImageSource,
 }
 
 /// Runs context-menu item `what` on file block `root`'s shown view.
@@ -928,6 +946,12 @@ pub fn context_command(doc: &mut stencil_ui::Document, root: NodeId, what: Conte
 				crate::markdown::menu_copy_markdown(doc, md);
 			}
 		},
+		(Mode::Rendered, ContextCommand::EditImageSource) if !is_markup => {
+			if let Some(md) = md_root {
+				crate::markdown::menu_edit_image(doc, md);
+			}
+		},
+		(_, ContextCommand::EditImageSource) => {},
 		(_, ContextCommand::CopyColor) => {
 			if let Some(media) = media_root {
 				crate::media::copy_color(doc, media);

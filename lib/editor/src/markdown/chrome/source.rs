@@ -251,6 +251,15 @@ pub(super) fn press(ed: &MarkdownEditor, ui: &mut UiDoc, target: NodeId) -> bool
 	if let Some((_, kind, _)) = source_of(ed, pos, true)
 		&& !matches!(kind, Kind::Math(_))
 	{
+		// A loaded, unlinked embedded image pops out to full size on click
+		// (Enter or the context menu opens its source popover instead).
+		if matches!(kind, Kind::Image | Kind::Html)
+			&& ui
+				.closest(target, ".md-img.md-img-zoom.framed")
+				.is_some_and(|img| ui.closest(img, "a,.ilink").is_none())
+		{
+			return false;
+		}
 		let root = ed.root;
 		ui.after_for(root, 0.0, move |ui| {
 			let _ = with(ui, root, |ed, ui, _| open_at(ed, ui, pos));

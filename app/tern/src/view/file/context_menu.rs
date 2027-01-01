@@ -82,7 +82,7 @@ pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 		MenuContext::LineEndings => {
 			(entry_items(id, line_ending_entries(stored.map(|m| m.eol))), None)
 		},
-		MenuContext::Text { selection, target, read_only, block, diagram } => {
+		MenuContext::Text { selection, target, read_only, block, diagram, image } => {
 			let mut link = Vec::new();
 			if let Some(target) = target.clone() {
 				// A path says which file it opens; a link (a URL, a heading
@@ -152,6 +152,14 @@ pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 					Icon::Copy,
 					"",
 					C::CopySource,
+				));
+			}
+			if *image && !*read_only {
+				edits.push(edit(
+					&stencil_i18n::tr!("files_carly.file_context_menu.edit_image_source"),
+					Icon::Pen,
+					"",
+					C::EditImageSource,
 				));
 			}
 			if !*read_only {
