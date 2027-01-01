@@ -125,10 +125,9 @@ impl Presenter {
 		}
 	}
 
-	/// Reads the page's next frames instead of showing them (the one shown
-	/// stays) until one of `aspect` (width over height, to the pixel)
-	/// comes, which goes out as [`Effects::grabbed`]; `None` shows frames
-	/// again.
+	/// Reads frames of `aspect` (width over height) into [`Effects::grabbed`]
+	/// instead of showing them until the capture calls `grab(None)`. A frame
+	/// at the previous scale can have the right aspect but the wrong size.
 	pub const fn grab(&mut self, aspect: Option<f64>) {
 		each!(self, p => p.grab(aspect));
 	}
