@@ -1,14 +1,13 @@
 //! A prompt picker whose selection rewinds the current transcript.
 
-use jiff::{Timestamp, tz::TimeZone};
+use stencil_time::date::stamp;
 
 use super::{Pick, Picker, Row};
-use crate::{model::Entry, transcript::Transcript};
+use crate::{model::Entry, transcript::Transcript, view::local};
 
 impl Picker {
 	/// Lists every prompt, newest first.
 	pub fn rewind(transcript: &Transcript) -> Option<Self> {
-		let zone = TimeZone::system();
 		let mut picker = Self::new(
 			"rewind",
 			stencil_i18n::tr!("overlays_picker.title_rewind").into_owned(),
@@ -25,11 +24,7 @@ impl Picker {
 				let Entry::User(user) = &item.entry else {
 					return None;
 				};
-				let detail = i64::try_from(user.at)
-					.ok()
-					.filter(|&at| at > 0)
-					.and_then(|at| Timestamp::from_millisecond(at).ok())
-					.map(|at| at.to_zoned(zone.clone()).strftime("%I:%M %p").to_string());
+				let detail = local(user.at).map(|at| stamp(at.datetime()));
 				Some(Row {
 					id: entry.to_string(),
 					label: user.text.lines().next().unwrap_or_default().to_owned(),
@@ -55,6 +50,17 @@ mod tests {
 		model::{Tone, User},
 		overlay::{Effect, Overlay, Step},
 	};
+
+	#[test]
+	fn prompts_sent_at_the_same_time_on_two_days_read_apart() {
+		let mut chat = Transcript::new();
+		let sent = 1_798_825_445_366;
+		chat.push(Entry::User(User::new("same".into(), 0, sent)));
+		chat.push(Entry::User(User::new("same".into(), 0, sent + 24 * 60 * 60 * 1000)));
+		let picker = Picker::rewind(&chat).unwrap();
+		assert!(picker.rows[0].detail.is_some());
+		assert_ne!(picker.rows[0].detail, picker.rows[1].detail);
+	}
 
 	#[test]
 	fn rewind_reaches_repeated_prompts_by_position_without_message_ids() {

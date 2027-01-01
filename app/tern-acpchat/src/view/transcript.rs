@@ -9,10 +9,10 @@
 //! (`omp.notice.<tone>`, a turn's warning among them) and `omp.error` cards
 //! with `omp.btn` buttons in its last reply; the `omp.custom` setup card.
 
-use jiff::{Timestamp, tz::TimeZone};
+use stencil_time::date::stamp;
 use tern_sdk::ui::{self, Actions, Node, Span};
 
-use super::{Action, Context, attachment, compact, duration, grouped, money, tools};
+use super::{Action, Context, attachment, compact, duration, grouped, local, money, tools};
 use crate::{
 	model::{
 		Block, CardAction, Compaction, CompactionStatus, Entry, Notice, SetupState, Tone, Tool, Turn,
@@ -145,7 +145,8 @@ pub fn entry(
 
 /// A prompt's card offers Edit (rewinding to it) beside Copy.
 fn user_node(user: &User, index: usize, key: &str) -> Node<Msg> {
-	// The hover footer: `⧉ ✎ · 09:45 PM`, Copy and Edit then the time sent.
+	// The hover footer: `⧉ ✎ · Fri 1 Jan 2027, 21:45`, Copy and Edit then when
+	// it was sent.
 	let mut tools = ui::row()
 		.key("tools")
 		.role("omp.user.tools")
@@ -169,12 +170,9 @@ fn user_node(user: &User, index: usize, key: &str) -> Node<Msg> {
 				.actions(Actions::new().click("edit-message"))
 				.on_click(Msg::Transcript(Action::Edit(index))),
 		);
-	if let Ok(at) = Timestamp::from_millisecond(i64::try_from(user.at).unwrap_or(i64::MAX))
-		&& user.at > 0
-	{
-		let at = at.to_zoned(TimeZone::system());
+	if let Some(at) = local(user.at) {
 		tools = tools.child(ui::text("·").key("dot")).child(
-			ui::text(Span::new(at.strftime("%I:%M %p").to_string()).style("dim"))
+			ui::text(Span::new(stamp(at.datetime())).style("dim"))
 				.key("time")
 				.role("omp.user.time")
 				.title(at.strftime("%-m/%-d/%Y, %-I:%M:%S %p").to_string()),
@@ -702,13 +700,11 @@ fn footer(turn: &Turn, entry: u64) -> Node<Msg> {
 	if let Some(rate) = turn.usage.and_then(|t| output_rate(turn, t.output)) {
 		tail.push_str(&format!(" · {rate:.1} tok/s"));
 	}
-	if let Ok(at) = Timestamp::from_millisecond(
-		i64::try_from(turn.started.saturating_add(ms)).unwrap_or(i64::MAX),
-	) && turn.started > 0
+	if turn.started > 0
+		&& let Some(at) = local(turn.started.saturating_add(ms))
 	{
-		let at = at.to_zoned(TimeZone::system());
 		tail.push_str(" · ");
-		tail.push_str(&at.strftime("%I:%M %p").to_string());
+		tail.push_str(&stamp(at.datetime()));
 	}
 	let Some(tokens) = turn.usage else {
 		return row

@@ -32,6 +32,7 @@ pub mod welcome;
 
 use std::path::Path;
 
+use jiff::{Timestamp, Zoned, tz::TimeZone};
 use stencil_hash::HashMap;
 use tern_sdk::ui::{self, Node, Span};
 
@@ -318,6 +319,16 @@ fn assignments(
 		.into_iter()
 		.flat_map(move |agent| agent.follow_ups(entry))
 		.map(|(block, step, text)| (block, assignment(&format!("assignment:{step}"), text)))
+}
+
+/// Wall-clock `ms` in the local zone; `None` for 0, a time nobody told.
+///
+/// Show it with its date: a reopened chat's messages can be days old, and
+/// entries are cached, so "no date means today" would go wrong at midnight.
+pub fn local(ms: u64) -> Option<Zoned> {
+	let at = i64::try_from(ms).ok().filter(|&at| at > 0)?;
+	let at = Timestamp::from_millisecond(at).ok()?;
+	Some(at.to_zoned(TimeZone::system()))
 }
 
 /// `12s`, `3m 05s`, `1h 02m`: a duration as omp's turn footers write it.
