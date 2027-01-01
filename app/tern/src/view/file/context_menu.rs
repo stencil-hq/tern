@@ -5,7 +5,7 @@ use tern_icons::Icon;
 use tern_plugins::catalog::{BlockType, Entry};
 
 use super::*;
-use crate::view::{commands::Command, explorer, keymap::Action, keys, menus};
+use crate::view::{commands::Command, explorer, keymap::Action, keys, menus, quicklook};
 
 /// The file view a content menu of block `id` opened in: the block's own, or
 /// the preview an Explorer block shows.
@@ -21,11 +21,16 @@ fn shown(app: &Tern, id: u64) -> Option<FileHandle> {
 /// ([`block_items`]), a folder crumb's ([`folder_items`]), or the content's
 /// context menu: the link under the press, the edit actions that apply
 /// there, the code's, then the file's ([`file_rows`]) and Close.
+///
+/// A peek's menu ([`quicklook::BLOCK`]) acts on the peek alone: it leaves
+/// out Close and the commands, which act on the focused block, and closes
+/// with its card ([`quicklook::hold_menu`]).
 pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 	use stencil_editor::{ContextCommand as C, encoding_entries, line_ending_entries};
 
 	use crate::view::menus::item;
-	if app.session.focus_id() != Some(id) {
+	let peek = id == quicklook::BLOCK;
+	if !peek && app.session.focus_id() != Some(id) {
 		app.session.focus(id);
 		app.render();
 	}
@@ -61,14 +66,18 @@ pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 			file
 				.as_ref()
 				.map_or_default(|file| file_rows(app, id, file, send)),
-			vec![menus::close_item()],
+			if peek {
+				Vec::new()
+			} else {
+				vec![menus::close_item()]
+			},
 		]
 	};
 	let mode = shown(app, id)
 		.and_then(|h| h.view(&app.ui))
 		.map(FileView::mode);
 	// A command acts on the file block in front, which a preview is not.
-	let is_block = file_handle(app, id).is_some();
+	let is_block = !peek && file_handle(app, id).is_some();
 	let (items, invoker) = match at {
 		MenuContext::More { invoker } => {
 			let entries = file_handle(app, id)
@@ -253,13 +262,12 @@ pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 		MenuContext::Block => (block_items(app, id), None),
 		MenuContext::Folder(i) => (folder_items(app, id, *i), None),
 	};
-	match invoker {
-		Some(invoker) => {
-			crate::view::menus::toggle_at(app, invoker, x, y, items);
-		},
-		None => {
-			crate::view::menus::open_at(app, x, y, items);
-		},
+	let opened = match invoker {
+		Some(invoker) => menus::toggle_at(app, invoker, x, y, items),
+		None => Some(menus::open_at(app, x, y, items)),
+	};
+	if peek && let Some(menu) = opened {
+		quicklook::hold_menu(app, menu);
 	}
 }
 

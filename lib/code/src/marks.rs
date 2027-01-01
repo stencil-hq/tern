@@ -23,6 +23,9 @@ impl CodeView {
 		let tab = self.text.map.tab();
 		let mut frame = self.rows.frame.borrow_mut();
 		let focused = self.carets.focused;
+		let read_only = doc.read_only();
+		// What stands out around a caret goes with it (`Frame::read_only`).
+		let caret_shows = focused || !read_only;
 		let first = frame.first;
 		let visible = self.search.find.visible();
 		let current_hit = self.search.find.current();
@@ -267,7 +270,7 @@ impl CodeView {
 					} else {
 						carets.push(caret);
 					}
-					if !current.contains(&row.line) {
+					if caret_shows && !current.contains(&row.line) {
 						current.push(row.line);
 					}
 					if focused && !any_selected {
@@ -390,7 +393,8 @@ impl CodeView {
 			*inline_blame = Some((vis_row, end_col + 3, text));
 		}
 		// The bracket pair at or around a lone caret.
-		if self.sels.len() == 1
+		if caret_shows
+			&& self.sels.len() == 1
 			&& !any_selected
 			&& doc.meta.tier().brackets()
 			&& let Some((a, b)) = self.caret_pair(doc, self.sels.primary().head)
@@ -410,6 +414,7 @@ impl CodeView {
 			}
 		}
 		frame.focused = focused;
+		frame.read_only = read_only;
 	}
 
 	/// Display columns of the composition before its caret (the IME's own

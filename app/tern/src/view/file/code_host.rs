@@ -160,6 +160,17 @@ pub(in crate::view) fn edited(app: &mut Tern, id: u64, tx: &Transaction) {
 	}
 }
 
+/// Where a file linked from file block `id` opens: in the block's place, or,
+/// from a peek, where a file opens by default, the peek closing.
+fn link_place(app: &mut Tern, id: u64) -> Where {
+	if id == crate::view::quicklook::BLOCK {
+		crate::view::quicklook::close(app);
+		Where::Default
+	} else {
+		Where::Replace(id)
+	}
+}
+
 /// Opens a link, path, or in-document anchor clicked in file block `id`.
 pub(in crate::view) fn open(app: &mut Tern, id: u64, target: &OpenTarget, mods: Modifiers) {
 	match target {
@@ -172,11 +183,8 @@ pub(in crate::view) fn open(app: &mut Tern, id: u64, target: &OpenTarget, mods: 
 			let Some(file) = linked_file(app, id, path) else {
 				return;
 			};
-			let how = if mods.alt {
-				Where::Beside
-			} else {
-				Where::Replace(id)
-			};
+			let place = link_place(app, id);
+			let how = if mods.alt { Where::Beside } else { place };
 			let open = Open { file, line: *line, col: *col, how };
 			let fragment = fragment.clone();
 			open_linked(app, open, move |app, opened| {
@@ -422,7 +430,8 @@ pub(in crate::view) fn vim_ex(app: &mut Tern, id: u64, cmd: stencil_vim::ExComma
 		},
 		ExCommand::Edit(path) => {
 			if let Some(file) = linked_file(app, id, &path) {
-				open_linked(app, Open::new(file, Where::Replace(id)), |_, _| {});
+				let place = link_place(app, id);
+				open_linked(app, Open::new(file, place), |_, _| {});
 			}
 		},
 		ExCommand::Split { vertical, path } => {

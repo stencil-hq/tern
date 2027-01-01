@@ -591,6 +591,27 @@ fn a_lone_caret_boxes_the_pair_beside_or_around_it_and_several_carets_none() {
 }
 
 #[test]
+fn a_read_only_view_marks_its_caret_only_while_focused() {
+	let (mut app, _) = app("fn f() {\n  x(1);\n}\n", Layout::Block, 320.0, 200.0);
+	app.doc.borrow_mut().meta.read_only = Some("locked".to_owned());
+	frame(&mut app, 0.0);
+	select_ranges(&mut app, &[(11, 11)]);
+	let marked = |app: &mut App, now: f64| {
+		frame(app, now);
+		let view = app.code.view(&app.ui).expect("mounted");
+		let painted = view.rows.frame.borrow();
+		(painted.current.to_vec(), painted.brackets.len(), view.summary())
+	};
+	let (current, brackets, place) = marked(&mut app, 16.0);
+	assert!(current.is_empty() && brackets == 0, "{current:?}, {brackets}");
+	let root = app.code.root();
+	app.ui.focus(root);
+	let (current, brackets, focused_place) = marked(&mut app, 32.0);
+	assert_eq!((current, brackets), (vec![1], 2));
+	assert_eq!(place, focused_place, "the host still reads where the caret is");
+}
+
+#[test]
 fn a_view_handed_a_document_changed_since_its_last_tick_follows_it_first() {
 	// `日` is bytes 0..3: a byte inserted ahead puts the caret before `本`
 	// (3) inside `日` until the view follows.

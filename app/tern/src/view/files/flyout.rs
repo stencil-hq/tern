@@ -16,6 +16,9 @@
 //!   card's own text keeping its keys), the wheel over the pane or a drag
 //!   starting hides it, and that row shows none again until the pointer leaves
 //!   it;
+//! - while a context menu opened on it is open ([`quicklook::menu`]), it stays
+//!   wherever the pointer goes, and presses and keys in the menu are the
+//!   menu's;
 //! - a click on its row ([`promote`]) glimpses the file, the glimpse growing
 //!   out of the card ([`super::super::glimpse::grow_from`]).
 //!
@@ -156,7 +159,7 @@ pub fn follow(app: &mut Tern) {
 /// [`follow`] asks for it, and its own timers call it again when a rest or
 /// the grace runs out.
 fn settle(app: &mut Tern) {
-	if app.tree.flyout.pressed {
+	if app.tree.flyout.pressed || quicklook::menu(app).is_some() {
 		return;
 	}
 	let now = app.ui.now;
@@ -288,8 +291,8 @@ pub fn dismiss(app: &mut Tern) {
 	app.tree.flyout.watch.dismiss(silenced, app.ui.now, 0.0);
 }
 
-/// A press anywhere: on the card or its row it stays (the row's click
-/// glimpses it, [`promote`]); anywhere else it hides.
+/// A press anywhere: on the card, its menu or its row it stays (the row's
+/// click glimpses it, [`promote`]); anywhere else it hides.
 fn press(app: &mut Tern, touch: bool, primary: bool, target: NodeId) {
 	// A move the card has not caught up with came before the press: the
 	// press finds the card where that move leaves it.
@@ -302,7 +305,12 @@ fn press(app: &mut Tern, touch: bool, primary: bool, target: NodeId) {
 		dismiss(app);
 		return;
 	};
-	if app.ui.inclusive_ancestors(target).any(|a| a == card) {
+	let menu = quicklook::menu(app);
+	if app
+		.ui
+		.inclusive_ancestors(target)
+		.any(|a| a == card || Some(a) == menu)
+	{
 		return;
 	}
 	if matches!(under(app), Under::Row(f, _) if f == file) {
@@ -311,9 +319,12 @@ fn press(app: &mut Tern, touch: bool, primary: bool, target: NodeId) {
 	dismiss(app);
 }
 
-/// A key: hides the card, unless its own text has focus and the key is
-/// not Esc.
+/// A key: hides the card, unless its menu is open, or its own text has focus
+/// and the key is not Esc.
 fn key(app: &mut Tern, escape: bool) {
+	if quicklook::menu(app).is_some() {
+		return;
+	}
 	if let Some((card, _)) = quicklook::row_card(app)
 		&& !escape
 		&& app

@@ -5,9 +5,16 @@ use super::*;
 use crate::pathlink::Kind;
 
 /// The file a path in block `id` names (a link ⌘-clicked or force-clicked),
-/// on the block's host: [`linked_path`] from the block's folder.
+/// on the block's host: [`linked_path`] from the block's folder. In a peek
+/// (`quicklook::BLOCK`), from the folder of the file it shows.
 pub(in crate::view) fn linked_file(app: &Tern, id: u64, path: &str) -> Option<FileRef> {
-	let file = &app.session.pane(id).and_then(Pane::file)?.file;
+	let peeked;
+	let file = if id == crate::view::quicklook::BLOCK {
+		peeked = crate::view::quicklook::file(app)?;
+		&peeked
+	} else {
+		&app.session.pane(id).and_then(Pane::file)?.file
+	};
 	Some(FileRef { host: file.host, path: linked_path(file.host, &file.dir(), path) })
 }
 

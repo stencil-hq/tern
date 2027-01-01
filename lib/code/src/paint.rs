@@ -735,6 +735,9 @@ pub struct Frame {
 	/// The view has keyboard focus in a focused window (else carets are
 	/// hollow and no line is current).
 	pub focused:        bool,
+	/// The text takes no typing: its carets show only while focused, as an
+	/// unfocused one marks where typing would go on.
+	pub read_only:      bool,
 	/// Bracket boxes: (visual row, display column, columns).
 	pub brackets:       SmallVec<[(u64, u32, u32); 2]>,
 	/// The link under the pointer with ⌘ held, underlined: (visual row,
@@ -1022,6 +1025,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 		fx,
 		fx_row,
 		focused,
+		read_only,
 		brackets,
 		link,
 		drop,
@@ -1570,7 +1574,12 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 		caret::draw(cx.scene, fx, caret, [origin_x, fx_y].into());
 	}
 	let fill_a = (1.0 - *blink) * crate::cursor::fill_alpha(*shape);
-	for (k, c) in carets.iter().enumerate() {
+	let shown = if *focused || !*read_only {
+		carets.as_slice()
+	} else {
+		&[]
+	};
+	for (k, c) in shown.iter().enumerate() {
 		let gliding = glide.filter(|(to, _)| k == 0 && to == c);
 		let b = if let Some((_, at)) = gliding {
 			let at = at + gfx::Vec2::new(origin_x, fx_y);

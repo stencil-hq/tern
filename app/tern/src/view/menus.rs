@@ -390,6 +390,7 @@ fn settle(app: &mut Tern) {
 			app.ui.remove_class(root, "copy-target");
 		}
 		super::widgets::menu_closed(app);
+		super::quicklook::menu_closed(app);
 		// Not at once: this may be making way for another menu.
 		super::defer(&mut app.ui, super::vtabs::let_go);
 	}

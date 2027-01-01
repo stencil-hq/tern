@@ -4,8 +4,52 @@ use stencil_harness::{Session, Viewport};
 use tern::{
 	filetree::FilesTab,
 	settings::FilesSide,
-	view::{Tern, commands::focus_dir, explorer, files as pane, quicklook},
+	view::{Tern, commands::focus_dir, explorer, files as pane, menus, quicklook},
 };
+
+/// Whether the preview of a file row shows, and whether a menu does.
+fn preview_and_menu(session: &mut Session<Tern>) -> (bool, bool) {
+	let app = session.app();
+	(quicklook::row_card(app).is_some(), menus::is_open(app))
+}
+
+/// Opens the preview of `link.txt`, which holds `notes.txt`, and right-clicks
+/// the path in it.
+fn preview_menu(name: &str) -> Session<Tern> {
+	let mut session = files(name, 1280.0);
+	run(&mut session, "files touch link.txt");
+	run(&mut session, "files touch notes.txt");
+	run(&mut session, "files wait");
+	let tree = tern::session::scratch_dir().join(name);
+	std::fs::write(tree.join("link.txt"), "./notes.txt\n").expect("a file with a path");
+	run(&mut session, "wait 600");
+	run(&mut session, "hover \".ft-row[data-name='link.txt']\"");
+	run(&mut session, "wait 500");
+	run(&mut session, "file wait peek");
+	let app = session.app();
+	let handle = quicklook::editor(app).expect("the preview's view");
+	let code = handle
+		.view(&app.ui)
+		.and_then(|view| view.code())
+		.expect("its text");
+	let text = app.ui.query_all_in(code.root(), ".ed-text").unwrap()[0];
+	let at = app.ui.rect_now(text).raw();
+	run(&mut session, &format!("click {} {} right", at.x + 60.0, at.y + 10.0));
+	run(&mut session, "wait 300");
+	session
+}
+
+/// The center of the open menu's row `label`.
+fn menu_row(session: &mut Session<Tern>, label: &str) -> Option<(f32, f32)> {
+	let ui = &session.app().ui;
+	let row = ui
+		.query_all(".pop .mi")
+		.unwrap()
+		.into_iter()
+		.find(|&row| ui.text_content(row).contains(label))?;
+	let at = ui.rect_now(row).raw().center();
+	Some((at.x, at.y))
+}
 
 /// Runs control line `line`; panics on an error.
 fn run(session: &mut Session<Tern>, line: &str) {
@@ -128,6 +172,74 @@ fn scrolling_past_files_does_not_open_a_preview_for_each_row() {
 	run(&mut session, "wait 500");
 	let (_, file) = quicklook::row_card(session.app()).expect("a new rest opens the new file");
 	assert!(file.path.ends_with("file000_000017.rs"));
+}
+
+#[test]
+fn a_previews_menu_keeps_it_open_and_acts_on_it() {
+	let mut session = preview_menu("files-preview-menu");
+	assert_eq!(preview_and_menu(&mut session), (true, true), "the menu opens over the preview");
+	for other in ["Close", "Go to line"] {
+		assert_eq!(menu_row(&mut session, other), None, "{other} is the active pane's");
+	}
+	// Off the preview and its row, for longer than its grace.
+	run(&mut session, "move 1200 650");
+	run(&mut session, "wait 600");
+	assert_eq!(preview_and_menu(&mut session), (true, true), "the pointer left with the menu open");
+
+	let (x, y) = menu_row(&mut session, "Select All").expect("Select All");
+	run(&mut session, &format!("click {x} {y}"));
+	let app = session.app();
+	let handle = quicklook::editor(app).expect("the preview is still open");
+	let selected = handle
+		.with(&mut app.ui, |_, view, doc| {
+			let view = view.code().expect("its text");
+			(view, doc.expect("loaded").text.len())
+		})
+		.and_then(|(code, len)| {
+			let range = code.view(&app.ui)?.selections().primary().range();
+			Some(range == (0..len))
+		});
+	assert_eq!(selected, Some(true), "Select All selects the preview's text");
+
+	run(&mut session, "move 1200 650");
+	run(&mut session, "wait 600");
+	assert_eq!(preview_and_menu(&mut session), (false, false), "then it follows the pointer again");
+}
+
+#[test]
+fn a_previews_menu_never_outlives_it() {
+	let mut session = preview_menu("files-preview-menu-close");
+	run(&mut session, "key escape");
+	run(&mut session, "wait 50");
+	assert_eq!(preview_and_menu(&mut session), (true, false), "Esc closes the menu alone");
+
+	let mut session = preview_menu("files-preview-menu-left");
+	run(&mut session, "move 1200 650");
+	run(&mut session, "key escape");
+	run(&mut session, "wait 600");
+	assert_eq!(preview_and_menu(&mut session), (false, false), "no pointer move is needed");
+
+	let mut session = preview_menu("files-preview-menu-press");
+	run(&mut session, "click 1200 650");
+	run(&mut session, "wait 300");
+	assert_eq!(preview_and_menu(&mut session), (false, false), "a press outside closes both");
+
+	let mut session = preview_menu("files-preview-menu-hide");
+	quicklook::close(session.app());
+	run(&mut session, "wait 300");
+	assert_eq!(preview_and_menu(&mut session), (false, false), "the menu goes with the preview");
+}
+
+#[test]
+fn a_previews_menu_opens_the_path_under_it() {
+	let mut session = preview_menu("files-preview-menu-link");
+	let (x, y) = menu_row(&mut session, "notes.txt").expect("the path's row");
+	run(&mut session, &format!("click {x} {y}"));
+	run(&mut session, "files wait");
+	run(&mut session, "wait 600");
+	let session = &session.app().session;
+	let shown = session.focus_id().and_then(|id| session.pane(id)?.file());
+	assert!(shown.is_some_and(|block| block.file.path.ends_with("notes.txt")));
 }
 
 #[test]

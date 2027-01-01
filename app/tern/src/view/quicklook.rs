@@ -53,7 +53,7 @@ use stencil_editor::{
 use stencil_i18n::tr;
 use stencil_icons::Icon;
 use stencil_kit::{
-	Kbd,
+	Kbd, MenuHandle,
 	browser::{Browser, BrowserView, Page, Tabs},
 };
 use stencil_textbuf::Rope;
@@ -161,6 +161,8 @@ struct Pop {
 	reading: Option<Reading>,
 	/// Keeps a streamed remote audio/video file alive for its player.
 	copy:    Option<file::LocalCopy>,
+	/// The context menu open on the card ([`hold_menu`]).
+	menu:    Option<MenuHandle>,
 }
 
 /// The mounted editor and its stable source, kept together across hover rows.
@@ -339,6 +341,31 @@ pub fn row_card(app: &Tern) -> Option<(NodeId, &FileRef)> {
 	match &pop.target {
 		Target::File(file, ..) => Some((pop.root, file)),
 		Target::Url(_) => None,
+	}
+}
+
+/// Ties `menu`, opened on the open card, to it: the menu closes with the
+/// card, and a row's card stays while the menu is open (`files::flyout`).
+pub fn hold_menu(app: &mut Tern, menu: MenuHandle) {
+	if let Some(pop) = app.quicklook.pop.as_mut() {
+		pop.menu = Some(menu);
+	}
+}
+
+/// The root of the context menu open on the card ([`hold_menu`]), until
+/// [`menu_closed`].
+pub fn menu(app: &Tern) -> Option<NodeId> {
+	app.quicklook.pop.as_ref()?.menu.map(|menu| menu.root)
+}
+
+/// No menu is open any more (`menus` calls it): a row's card goes back to
+/// following the pointer.
+pub fn menu_closed(app: &mut Tern) {
+	if let Some(pop) = app.quicklook.pop.as_mut()
+		&& pop.menu.take().is_some()
+		&& pop.row.is_some()
+	{
+		super::files::flyout::follow(app);
 	}
 }
 
@@ -537,6 +564,7 @@ pub fn open(app: &mut Tern, owner: u64, target: &OpenTarget, at: Rect) -> bool {
 		ready: None,
 		reading: None,
 		copy: None,
+		menu: None,
 	});
 	match &target {
 		Target::Url(url) => {
@@ -820,6 +848,7 @@ fn show_row(
 		ready: None,
 		reading: None,
 		copy: None,
+		menu: None,
 	});
 	status(app, Load::Opening, None);
 	// The pane's card coming from another row reads this one's file once
@@ -1452,6 +1481,10 @@ fn shut(app: &mut Tern) -> bool {
 	let Some(mut pop) = app.quicklook.pop.take() else {
 		return false;
 	};
+	// First: closing it gives the card back the focus it took.
+	if pop.menu.take().is_some() {
+		super::menus::close(app);
+	}
 	file::cancel_fetches(app, BLOCK);
 	let row = pop.row.take();
 	if let Some(rest) = row.as_ref().and_then(|r| r.rest) {
