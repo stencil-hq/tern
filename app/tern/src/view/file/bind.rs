@@ -121,9 +121,9 @@ impl Reaction for FilePane {
 		let ext = block.file.path.extension().and_then(|e| e.to_str());
 		let lang_name = doc.text.as_ref().and_then(|t| {
 			let mut t = t.borrow_mut();
-			if block.file.is_scratch() && t.meta.language != block.syntax {
-				t.set_language(block.syntax.clone());
-			}
+			// An untitled editor has no name or first line to go by.
+			let untitled = block.file.is_scratch().then_some("");
+			t.choose_language(block.syntax.as_deref().or(untitled));
 			t.meta.language.clone().or_else(|| {
 				#[cfg(native)]
 				{

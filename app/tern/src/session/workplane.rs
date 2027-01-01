@@ -353,7 +353,10 @@ impl Session {
 		}
 		let id = self.id_on(file.host);
 		self.created(id);
-		self.new_tile(Pane::file_block(id, FileBlock::new(file, true)), sheet)
+		let syntax = self.syntax_of(&file);
+		let mut block = FileBlock::new(file, true);
+		block.syntax = syntax;
+		self.new_tile(Pane::file_block(id, block), sheet)
 	}
 
 	/// The tile pane `pane` is.

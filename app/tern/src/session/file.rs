@@ -338,7 +338,9 @@ pub struct FileBlock {
 	pub epoch:      u64,
 	/// A note's title ([`note_title`]; `None`: no words yet).
 	pub title:      Option<String>,
-	/// The syntax of an untitled code editor (`None`: plain text).
+	/// The syntax chosen for its text, empty for plain text (`None`: what the
+	/// file's name and first line say; plain text in an untitled editor).
+	/// Every block showing the file has the same ([`Session::set_syntax`]).
 	pub syntax:     Option<String>,
 }
 
@@ -391,7 +393,7 @@ pub struct SavedFile {
 	/// A note's title, so every window names it before its text loads.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub title:   Option<String>,
-	/// The syntax chosen for an untitled code editor.
+	/// The syntax chosen for its text ([`FileBlock::syntax`]).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub syntax:  Option<String>,
 	/// Its text differs from the file (what `tern open --wait` tells a
@@ -1187,6 +1189,17 @@ impl Session {
 	/// false when there is nowhere to go or the block is dirty.
 	pub fn file_history(&mut self, id: u64, forward: bool) -> bool {
 		let rendered = self.settings.files.markdown_rendered;
+		let syntax = self
+			.pane(id)
+			.and_then(Pane::file)
+			.and_then(|b| {
+				if forward {
+					b.forward.last()
+				} else {
+					b.back.last()
+				}
+			})
+			.and_then(|next| self.syntax_of(next));
 		let Some(block) = self
 			.pane_mut(id)
 			.and_then(Pane::file_mut)
@@ -1209,16 +1222,20 @@ impl Session {
 			block.forward.push(old);
 		}
 		block.reset(rendered);
+		block.syntax = syntax;
 		self.touch();
 		true
 	}
 
 	/// File block `id` shows its file at the path of `to`, where another
-	/// window put it, keeping its text, dirty state and view: its epoch.
+	/// window put it, keeping its text, dirty state, view and chosen syntax
+	/// (an untitled editor's ends with it): its epoch.
 	pub fn move_file(&mut self, id: u64, to: &FileRef) -> Option<u64> {
 		let pane = self.pane_mut(id)?;
 		let block = pane.file_mut()?;
-		block.syntax = None;
+		if block.file.is_scratch() {
+			block.syntax = None;
+		}
 		block.file = to.clone();
 		let epoch = block.epoch;
 		pane.dir.path = to.dir();
@@ -1383,12 +1400,14 @@ impl Session {
 
 	/// File block `id` starts showing `file`.
 	fn retarget(&mut self, id: u64, file: FileRef, rendered: bool) {
+		let syntax = self.syntax_of(&file);
 		let Some(pane) = self.pane_mut(id) else {
 			return;
 		};
 		pane.dir.path = file.dir();
 		if let Body::File(block) = &mut pane.body {
 			block.show(file, rendered);
+			block.syntax = syntax;
 		}
 	}
 
@@ -1412,7 +1431,9 @@ impl Session {
 	fn add_file_block(&mut self, file: FileRef, rendered: bool, preview: bool) -> u64 {
 		let id = self.id_on(file.host);
 		let note = file.is_note();
+		let syntax = self.syntax_of(&file);
 		let mut block = FileBlock::new(file, rendered);
+		block.syntax = syntax;
 		block.preview = preview;
 		let mut pane = Pane::file_block(id, block);
 		if note {
@@ -1512,8 +1533,20 @@ impl Session {
 			.map(|opened| opened.id)
 	}
 
-	/// Changes the syntax of an untitled editor in every block showing it.
-	pub fn set_scratch_syntax(&mut self, file: &FileRef, syntax: Option<&str>) {
+	/// The syntax chosen for `file` in the blocks showing it, which a new
+	/// block on it takes: they share one document.
+	pub(super) fn syntax_of(&self, file: &FileRef) -> Option<String> {
+		self
+			.panes
+			.iter()
+			.filter_map(Pane::file)
+			.find(|b| &b.file == file)
+			.and_then(|b| b.syntax.clone())
+	}
+
+	/// Chooses the syntax of `file` ([`FileBlock::syntax`]) in every block
+	/// showing it.
+	pub fn set_syntax(&mut self, file: &FileRef, syntax: Option<&str>) {
 		let mut changed = false;
 		for block in self.panes.iter_mut().filter_map(Pane::file_mut) {
 			if &block.file == file && block.syntax.as_deref() != syntax {

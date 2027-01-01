@@ -91,31 +91,39 @@ pub(super) fn save_scratch_as(app: &mut Tern, id: u64) {
 	});
 }
 
-/// Opens the existing searchable picker for the syntax of untitled editor `id`.
+/// Opens the searchable picker for the syntax file block `id`'s code view is
+/// highlighted in. A file can go back to the detected one (Automatic); an
+/// untitled editor has none to detect.
 pub(in crate::view) fn choose_syntax(app: &mut Tern, id: u64) {
 	use crate::view::picker::{self, Answer, Ask, Item, Question};
 	let Some(block) = app
 		.session
 		.pane(id)
 		.and_then(Pane::file)
-		.filter(|b| b.file.is_scratch())
+		.filter(|b| b.mode.is_code())
 	else {
 		return;
 	};
 	let file = block.file.clone();
-	let langs = stencil_highlight::editor_languages();
-	let items = langs
+	let untitled = file.is_scratch();
+	let current = block.syntax.as_deref().or(untitled.then_some(""));
+	let choices: Vec<Option<String>> = (!untitled)
+		.then_some(None)
+		.into_iter()
+		.chain(stencil_highlight::editor_languages().into_iter().map(Some))
+		.collect();
+	let items = choices
 		.iter()
-		.map(|lang| Item {
-			label:   if lang.is_empty() {
-				stencil_i18n::tr!("core.settings_composer_text.plain_text").into_owned()
-			} else {
-				lang.clone()
+		.map(|choice| Item {
+			label:   match choice.as_deref() {
+				None => stencil_i18n::tr!("prefs.pages.automatic").into_owned(),
+				Some("") => stencil_i18n::tr!("core.settings_composer_text.plain_text").into_owned(),
+				Some(lang) => lang.to_owned(),
 			},
 			detail:  String::new(),
 			group:   String::new(),
 			icon:    tern_icons::Icon::FileCode,
-			current: lang == block.syntax.as_deref().unwrap_or_default(),
+			current: choice.as_deref() == current,
 		})
 		.collect();
 	let ask = Ask {
@@ -126,10 +134,9 @@ pub(in crate::view) fn choose_syntax(app: &mut Tern, id: u64) {
 	};
 	picker::ask(app, ask, move |app, answer| {
 		if let Some(Answer::Item(index)) = answer
-			&& let Some(lang) = langs.get(index)
+			&& let Some(choice) = choices.get(index)
 		{
-			app.session
-				.set_scratch_syntax(&file, Some(lang.as_str()).filter(|s| !s.is_empty()));
+			app.session.set_syntax(&file, choice.as_deref());
 			app.render();
 		}
 	});
@@ -191,7 +198,7 @@ pub(super) fn open_drafts(app: &mut Tern) -> bool {
 				.filter_map(Pane::file)
 				.find(|b| b.file == from)
 				.and_then(|b| b.syntax.clone());
-			app.session.set_scratch_syntax(&file, syntax.as_deref());
+			app.session.set_syntax(&file, syntax.as_deref());
 		}
 		app.files.seeds.push((file, text.to_string()));
 		opened = true;
@@ -315,9 +322,7 @@ pub(super) fn reopen_note(app: &mut Tern, file: &FileRef) {
 	if let Some(opened) = app.session.open_file(&open) {
 		app.session.set_file_mode(opened.id, mode);
 		app.session.set_file_view(opened.id, view);
-		if file.is_scratch() {
-			app.session.set_scratch_syntax(file, syntax.as_deref());
-		}
+		app.session.set_syntax(file, syntax.as_deref());
 	}
 	app.render();
 }

@@ -763,11 +763,20 @@ pub(super) fn doc_moved(app: &mut Tern, doc: u64, to: &str) -> bool {
 	let scratch = d.file.is_scratch();
 	d.file.path = PathBuf::from(to);
 	d.save_as = None;
+	let mut syntax = None;
 	if scratch && let Some(text) = &d.text {
 		let mut text = text.borrow_mut();
+		let chosen = text.chosen_language().map(str::to_owned);
 		text.meta.path = to.to_owned();
-		text.set_language(None);
-		text.detect_interpreter();
+		text.choose_language(None);
+		// The file's own name decides, unless it says nothing.
+		#[cfg(native)]
+		if text.meta.language.is_none() && stencil_highlight::language(to).is_none() {
+			syntax = chosen.filter(|lang| !lang.is_empty());
+			text.choose_language(syntax.as_deref());
+		}
+		#[cfg(not(native))]
+		drop(chosen);
 	}
 	let file = d.file.clone();
 	let shown: Vec<u64> = app
@@ -782,6 +791,9 @@ pub(super) fn doc_moved(app: &mut Tern, doc: u64, to: &str) -> bool {
 		if let (Some(epoch), Some(shown)) = (epoch, app.files.block_mut(id)) {
 			shown.epoch = epoch;
 		}
+	}
+	if syntax.is_some() {
+		app.session.set_syntax(&file, syntax.as_deref());
 	}
 	true
 }

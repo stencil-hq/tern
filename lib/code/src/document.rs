@@ -188,6 +188,8 @@ pub struct Document {
 	pub history: History,
 	/// What the file is and how it is stored.
 	pub meta:    FileMeta,
+	/// The language chosen over the detected one ([`Self::choose_language`]).
+	chosen:      Option<String>,
 	/// Local edit counter; bumped by every change (views compare it).
 	pub version: u64,
 	/// The last [`LOG`] changes with the version each produced.
@@ -265,6 +267,7 @@ impl Document {
 			text,
 			history: History::new(),
 			meta,
+			chosen: None,
 			version: 0,
 			log: VecDeque::with_capacity(LOG),
 			highlight,
@@ -364,21 +367,39 @@ impl Document {
 	/// [`FileMeta::detect_interpreter`] over the loaded text: highlighting
 	/// and the syntax tree switch to the language its interpreter line names.
 	pub fn detect_interpreter(&mut self) {
-		let end = self
-			.text
-			.floor_char(self.text.len().min(SHEBANG_HEAD_BYTES));
-		let changed = self
-			.meta
-			.detect_interpreter(self.text.text(0..end).as_bytes());
-		if changed {
+		if self.read_interpreter() {
 			self.refresh_grammar();
 		}
 	}
 
-	/// Changes the grammar without changing the text, edit history or carets.
-	pub fn set_language(&mut self, language: Option<String>) {
-		self.meta.language = language;
+	/// [`FileMeta::detect_interpreter`] over the loaded text's head.
+	fn read_interpreter(&mut self) -> bool {
+		let end = self
+			.text
+			.floor_char(self.text.len().min(SHEBANG_HEAD_BYTES));
+		self
+			.meta
+			.detect_interpreter(self.text.text(0..end).as_bytes())
+	}
+
+	/// Highlights the text as `choice` whatever its path and interpreter line
+	/// say (an empty name: plain text); `None` goes back to what they say. The
+	/// text, edit history and carets stay.
+	pub fn choose_language(&mut self, choice: Option<&str>) {
+		if self.chosen.as_deref() == choice {
+			return;
+		}
+		self.chosen = choice.map(str::to_owned);
+		self.meta.language.clone_from(&self.chosen);
+		if choice.is_none() {
+			self.read_interpreter();
+		}
 		self.refresh_grammar();
+	}
+
+	/// The language [`Self::choose_language`] set (`None`: detected).
+	pub fn chosen_language(&self) -> Option<&str> {
+		self.chosen.as_deref()
 	}
 
 	fn refresh_grammar(&mut self) {

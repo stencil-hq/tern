@@ -1733,8 +1733,18 @@ fn serve_queries() {
 							assert!(Instant::now() < deadline, "startup not released");
 							thread::sleep(Duration::from_millis(2));
 						}
-						json!({"capabilities": {"textDocumentSync": 1, "definitionProvider":true, "hoverProvider":true, "referencesProvider":true}})
+						json!({"capabilities": {
+							"textDocumentSync": 1,
+							"definitionProvider": true,
+							"hoverProvider": true,
+							"referencesProvider": true,
+							"semanticTokensProvider": {
+								"legend": {"tokenTypes": ["function"], "tokenModifiers": []},
+								"full": true
+							}
+						}})
 					},
+					"textDocument/semanticTokens/full" => json!({"data": [0, 10, 5, 0, 0]}),
 					"textDocument/definition"
 						if params["textDocument"]["uri"]
 							.as_str()

@@ -595,7 +595,7 @@ struct ClosedNote {
 	view:   crate::session::file::ViewState,
 	/// How it was shown (rendered or source).
 	mode:   Mode,
-	/// The selected syntax, for an untitled code editor.
+	/// The syntax chosen for its text.
 	syntax: Option<String>,
 }
 

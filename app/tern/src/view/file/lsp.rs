@@ -859,6 +859,9 @@ pub(super) fn on_response(app: &mut Tern, ticket: u64, ok: bool, payload_json: S
 				serde_json::from_str::<LspSemantic>(&payload_json),
 			) {
 				let borrowed = text.borrow();
+				if borrowed.chosen_language().is_some() {
+					return false;
+				}
 				if borrowed.version != version {
 					drop(borrowed);
 					// Typed past the answer: ask again for the text as it is now
@@ -1494,6 +1497,7 @@ struct SemanticRange {
 /// viewport once its text changed or its viewport left the range it has,
 /// one request per renderer at a time: one typing faster than its server
 /// answers asks again, for the text as it is then, when the answer lands.
+/// Text in a chosen syntax shows that syntax's colors alone.
 fn request_visible_semantic(app: &mut Tern) {
 	for block in &app.files.blocks {
 		let (block_id, doc_id) = (block.id, block.doc);
@@ -1506,6 +1510,16 @@ fn request_visible_semantic(app: &mut Tern) {
 		let Some(text) = &doc.text else {
 			continue;
 		};
+		if text.borrow().chosen_language().is_some() {
+			if let Some(code) = views::code_handle(app, block_id)
+				&& app.ui.take_state::<SemanticRange>(code.root()).is_some()
+			{
+				code.with_view(&mut app.ui, |ui, view| {
+					view.set_semantic_tokens(ui, &text.borrow(), Vec::new());
+				});
+			}
+			continue;
+		}
 		if !app
 			.files
 			.lsp

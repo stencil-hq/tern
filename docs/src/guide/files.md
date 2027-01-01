@@ -121,6 +121,12 @@ Settings › General › Saving › Auto-save saves file blocks after a delay or
 when focus moves. Unsaved text survives quitting either way, and a file
 changed on disk is never saved over.
 
+Tern picks a file's highlighting from its name, or a script's `#!` line. To use
+another, run **Change syntax language…** from the palette: `xml` for a `.plist`,
+say. The choice lasts while the file is open, across restarts too, and doesn't
+change the file or its language server; **Automatic** undoes it. To cover every
+file with an extension, [add a syntax](../guides/syntaxes.md).
+
 **New note** ⌥⌘N (Ctrl+Alt+Shift+N) opens a Markdown note, kept with the
 session, beside the focused block. **Session note** shows the session's own
 note, which every tab of the session reaches.

@@ -16,6 +16,7 @@ versions (`src/changelog.rs`).
 ### Added
 
 - **Blank editor blocks**: Open New editor without creating a file, pick its syntax with Change syntax language, and save it with the matching extension when ready
+- **Change syntax language**: Highlight any open file as another language, such as a `.plist` as XML, or go back to Automatic
 - **Your own STUN servers**: Settings › Hosts › Direct connections replaces the built-in ones with yours, or asks none
 
 ### Changed

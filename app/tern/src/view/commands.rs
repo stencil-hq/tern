@@ -1259,7 +1259,7 @@ pub enum Command {
 	/// Open a blank code editor beside the focused block without a file path.
 	#[key(label = "core.commands.new_editor", icon = Icon::FileCode)]
 	NewEditor,
-	/// Choose the syntax of the focused untitled code editor.
+	/// Choose the syntax the focused editor highlights its text in.
 	#[key(label = "core.commands.change_syntax_language", icon = Icon::Code)]
 	ChangeSyntaxLanguage,
 	/// Show the current session's note (created the first time) beside
@@ -1761,9 +1761,9 @@ impl Command {
 			| Self::CycleLineNumberMode
 			| Self::CycleWhitespaceMode
 			| Self::FoldAll
-			| Self::UnfoldAll => file.is_some_and(|b| b.mode.is_code()),
+			| Self::UnfoldAll
+			| Self::ChangeSyntaxLanguage => file.is_some_and(|b| b.mode.is_code()),
 			Self::ToggleVimMode => true,
-			Self::ChangeSyntaxLanguage => file.is_some_and(|b| b.file.is_scratch()),
 			// A focused pane with something to search.
 			Self::Find => find::offered(app),
 			Self::NavigateBack | Self::NavigateForward => file.is_some(),

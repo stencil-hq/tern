@@ -112,12 +112,12 @@ impl TreeTracker {
 
 	/// Resolves the language from an explicit override or a file path.
 	pub fn resolve_lang(language_override: Option<&str>, path: &str) -> Option<Lang> {
-		if let Some(name) = language_override
-			&& let Some(lang) = Lang::from_alias(name)
-		{
-			return Some(lang);
+		// A name without a tree grammar has no tree: the path's would fold
+		// and outline the text as another language than it is highlighted in.
+		match language_override {
+			Some(name) => Lang::from_alias(name),
+			None => Lang::from_path(std::path::Path::new(path)),
 		}
-		Lang::from_path(std::path::Path::new(path))
 	}
 
 	/// The language currently tracked, if recognized.

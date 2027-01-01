@@ -2227,6 +2227,137 @@ fn untitled_editor_is_blank_and_changes_syntax_without_changing_text() {
 }
 
 #[test]
+fn a_chosen_syntax_overrides_a_files_own_until_automatic() {
+	use stencil_ast::Lang;
+
+	use crate::view::{commands::Command, picker};
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, block) = window_on(&hub, dir.path());
+	let choose = |app: &mut Tern, lang| {
+		Command::ChangeSyntaxLanguage.run(app);
+		picker::set_query(app, lang);
+		picker::choose_selected(app, false);
+	};
+	// What highlights the text, and what folds it.
+	let shown = |app: &Tern, id| {
+		let doc = app.files.doc_of_block(id).unwrap().text.clone().unwrap();
+		let doc = doc.borrow();
+		(doc.meta.language.clone(), doc.ast_lang())
+	};
+	let named = |lang: &str, tree| (Some(lang.to_owned()), tree);
+	let show = |app: &mut Tern, name: &str, text: &str, how| {
+		let file = file_in(dir.path(), name, text);
+		let id = open(app, Open::new(file.clone(), how)).expect("a block");
+		app.render();
+		until(app, "the loaded file", |app| {
+			app.files
+				.doc_of_block(id)
+				.is_some_and(|d| d.file == file && d.load == Load::Ready)
+		});
+		(id, file)
+	};
+
+	let (id, file) = show(&mut app, "main.rs", "fn main() {}\n", Where::Replace(block));
+	assert_eq!(shown(&app, id), (None, Some(Lang::Rust)));
+	choose(&mut app, "xml");
+	assert_eq!(shown(&app, id), named("xml", Some(Lang::Xml)));
+	assert!(!app.session.pane(id).and_then(Pane::file).unwrap().dirty);
+
+	// A second block on the file shows the same document in the same syntax,
+	// which outlasts the first block.
+	let (second, _) = show(&mut app, "main.rs", "fn main() {}\n", Where::Beside);
+	assert_ne!(second, id);
+	assert_eq!(shown(&app, second), named("xml", Some(Lang::Xml)));
+	// Plain text is a choice of its own: nothing of the path's language stays.
+	choose(&mut app, "plain text");
+	for id in [id, second] {
+		assert_eq!(shown(&app, id), named("", None));
+		let saved = app.session.pane(id).and_then(Pane::file).unwrap().saved();
+		let saved = serde_json::to_string(&saved).unwrap();
+		let back = crate::session::FileBlock::restore(LOCAL, &serde_json::from_str(&saved).unwrap());
+		assert_eq!(back.syntax.as_deref(), Some(""));
+	}
+
+	// A rename keeps the choice; Automatic reads the new name.
+	let to = FileRef { host: file.host, path: file.path.with_file_name("main.py") };
+	std::fs::rename(&file.path, &to.path).expect("renamed");
+	super::moved(&mut app, &file, &to);
+	assert_eq!(shown(&app, second), named("", None));
+	until(&mut app, "the new path", |app| {
+		let doc = app.files.doc_of_block(second).unwrap();
+		let text = doc.text.as_ref().unwrap().borrow();
+		Path::new(&text.meta.path) == to.path
+	});
+	choose(&mut app, "automatic");
+	assert_eq!(shown(&app, second), (None, Some(Lang::Python)));
+
+	// Automatic reads a script's first line again.
+	let (script, _) = show(&mut app, "deploy", "#!/usr/bin/env bash\necho hi\n", Where::Beside);
+	assert_eq!(shown(&app, script), named("bash", Some(Lang::Bash)));
+	choose(&mut app, "python");
+	assert_eq!(shown(&app, script), named("python", Some(Lang::Python)));
+	choose(&mut app, "automatic");
+	assert_eq!(shown(&app, script), named("bash", Some(Lang::Bash)));
+}
+
+#[test]
+fn a_chosen_syntax_drops_the_language_servers_colors_until_automatic() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let root = dir.path().canonicalize().expect("root");
+	let hub = hub();
+	let (mut app, block) = window_on_source(&hub, &root, "symbol example.rs");
+	let file = app
+		.session
+		.pane(block)
+		.and_then(Pane::file)
+		.unwrap()
+		.file
+		.clone();
+	until(&mut app, "the server's colors", |app| lsp::semantic_shown(app, block));
+	app.session.set_syntax(&file, Some(""));
+	until(&mut app, "plain text", |app| !lsp::semantic_shown(app, block));
+	for _ in 0..20 {
+		poll(&mut app);
+		app.render();
+		assert!(!lsp::semantic_shown(&app, block));
+		thread::sleep(Duration::from_millis(5));
+	}
+	app.session.set_syntax(&file, None);
+	until(&mut app, "the server's colors again", |app| lsp::semantic_shown(app, block));
+}
+
+#[test]
+fn saving_an_untitled_editor_keeps_its_syntax_when_the_name_says_nothing() {
+	use crate::view::commands::Command;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	Command::NewEditor.run(&mut app);
+	let id = app.session.focus_id().unwrap();
+	let block = |app: &Tern| app.session.pane(id).and_then(Pane::file).unwrap().clone();
+	let file = block(&app).file;
+	let h = open_document(&mut app, id, &file, true);
+	until(&mut app, "untitled editor", |app| loaded(app, h));
+	replace_document(&mut app, h, "<plist/>\n");
+	app.session.set_syntax(&file, Some("xml"));
+	app.render();
+	Command::Save.run(&mut app);
+	let [dialog] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+		panic!("one save dialog");
+	};
+	let path = dir.path().canonicalize().unwrap().join("Info.plist");
+	stencil_window::system::answer_dialog(&mut app, dialog, DialogResult::Save(Some(path.clone())));
+	until(&mut app, "the confirmed save", |app| block(app).file.path == path);
+	app.render();
+	assert_eq!(block(&app).syntax.as_deref(), Some("xml"));
+	let doc = app.files.doc_of_block(id).unwrap().text.clone().unwrap();
+	assert_eq!(doc.borrow().chosen_language(), Some("xml"));
+}
+
+#[test]
 fn untitled_editor_keeps_its_text_until_save_as_succeeds() {
 	use crate::view::commands::Command;
 
@@ -2264,7 +2395,7 @@ fn untitled_editor_keeps_its_text_until_save_as_succeeds() {
 		(spec["name"].as_str().unwrap().to_owned(), types)
 	};
 	assert_eq!(proposed(&mut app), (String::from("Untitled editor"), Vec::new()));
-	app.session.set_scratch_syntax(&file, Some("rust"));
+	app.session.set_syntax(&file, Some("rust"));
 	app.render();
 	assert_eq!(
 		proposed(&mut app),

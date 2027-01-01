@@ -1,0 +1,15 @@
+# A property list, which no built-in syntax highlights, shown as XML with Change syntax language.
+size 1280 800
+ready
+file open dist/so.stencil.tern.remote.plist tab
+file wait loaded
+wait 300
+shot detected
+palette change syntax language
+key Enter
+wait 350
+shot picker
+type "xml"
+key Enter
+wait 350
+shot xml

@@ -203,7 +203,7 @@ Every command can be overridden. The override is consulted at the top of the com
 | `search_folder` | Search in current folder… | | | The project search over the focused block's folder alone (a file's own folder), not its whole project; the chip's × widens it to the project. The Files pane's folder menu has it as Find in Folder… |
 | `new_note` | New note | ⌥⌘N | Ctrl+Alt+Shift+N | |
 | `new_editor` | New editor | | | Opens a blank code editor without a file path; Save asks for a destination, proposing the chosen syntax's extension |
-| `change_syntax_language` | Change syntax language… | | | Chooses highlighting for the focused untitled editor, which starts as plain text |
+| `change_syntax_language` | Change syntax language… | | | Chooses highlighting for the focused editor; **Automatic** goes back to what the file's name and first line say |
 | `session_note` | Session note | | | |
 | `pane_note` | Block note | | | |
 | `reopen_note` | Reopen closed note | ⌘Z | Ctrl+Shift+Z | |
