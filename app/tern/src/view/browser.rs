@@ -510,7 +510,7 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 		let ui = cx.ui;
 		let view = mount(ui, cx.slots.body, id, tabs);
 		let close = ui!(retain ui, view.toolbar() =>
-			<button class="icon-btn kit-web-btn" title={Command::ClosePane.title()} aria-label={tr!("stage.stage.close_block")}><i:x/></button>
+			<button class="icon-btn kit-web-btn" title={tr!("stage.stage.close_block")} aria-label={tr!("stage.stage.close_block")}><i:x/></button>
 		);
 		super::stage::closes(ui, close, id);
 		Box::new(view)

@@ -12,7 +12,7 @@ use super::Tern;
 use crate::{
 	github::{Page, Repo, RunFilter, State, Target},
 	session::GitHubBlock,
-	view::{commands::Command, stage},
+	view::stage,
 };
 
 /// What the toolbar shows.
@@ -62,7 +62,7 @@ impl RetainedComponent for Toolbar {
 		stencil_kit::Toolbar::attach(doc, root);
 		let close = ui!(retain doc, root =>
 			<button class="icon-btn gh-tb-b" type="button"
-				aria-label={tr!("stage.stage.close_block")} title={Command::ClosePane.title()}><i:x/></button>
+				aria-label={tr!("stage.stage.close_block")} title={tr!("stage.stage.close_block")}><i:x/></button>
 		);
 		stage::closes(doc, close, id);
 		(root, Self { bar, close })

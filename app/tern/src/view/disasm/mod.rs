@@ -57,9 +57,7 @@ pub use self::state::{
 	ResizeDrag, ResizeTarget, SidebarState, TopMenuKind,
 };
 use super::{
-	Tern,
-	commands::Command,
-	guard,
+	Tern, guard,
 	keymap::{self, Action, DisasmChord},
 	services::Capability,
 };
@@ -447,7 +445,7 @@ impl RetainedComponent for DisasmPane {
 					</div>
 					// Hidden where the pane wears its header, which has its own (shell.css).
 					<button class="da-ic-btn tn-bar-x"
-						title={Command::ClosePane.title()}
+						title={stencil_i18n::tr!("stage.stage.close_block")}
 						aria-label={stencil_i18n::tr!("stage.stage.close_block")}
 						on:click={DisasmAct::Close}><i:x/></button>
 				</div>

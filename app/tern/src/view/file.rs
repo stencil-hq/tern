@@ -128,7 +128,7 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 					PHONE_DIFF,
 					PHONE_MEDIA,
 				]);
-				view.add_close(ui, &super::commands::Command::ClosePane.title())
+				view.add_close(ui, &stencil_i18n::tr!("stage.stage.close_block"))
 			})
 			.expect("mounted file view");
 		super::stage::closes(ui, close, id);

@@ -171,8 +171,8 @@ Keyboard shows the ones your keyboard and preset use.
 | **New canvas block** | ⌥⌘E (Ctrl+Alt+Shift+E) |
 | **Split right** | ⌘D (Ctrl+Shift+Enter) |
 | **Split down** | ⇧⌘D (Ctrl+Shift+O) |
-| **Close block** | ⌘W (Ctrl+Shift+W) |
-| **Close tab** | ⌥⌘W (Ctrl+Shift+Q) |
+| **Close focused block** | ⌘W (Ctrl+Shift+W) |
+| **Close tab and all its blocks** | ⌥⌘W (Ctrl+Shift+Q) |
 | **Reopen closed tab** | ⌥⇧⌘T (Ctrl+Alt+Shift+U) |
 | **Zoom block** | ⇧⌘↩ (Ctrl+Shift+R) |
 | **Broadcast input** | ⌃⌘B (Ctrl+Alt+Shift+B) |

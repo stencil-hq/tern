@@ -4679,8 +4679,8 @@ fn patch_header(ui: &mut Document, bar: NodeId, id: u64, head: &Head<'_>) -> Nod
 				on:click={HeaderAction::Run(Command::Zoom)}>
 				<i:{if restore { Icon::Shrink } else { Icon::Expand }}/>
 			</button>
-			<button class="icon-btn tn-hb tn-close" memo={(locale, bindings)}
-				title={Command::ClosePane.title()} aria-label={tr!("stage.stage.close_block")}
+			<button class="icon-btn tn-hb tn-close" memo={locale}
+				title={tr!("stage.stage.close_block")} aria-label={tr!("stage.stage.close_block")}
 				on:pointerdown={|_, ev| ev.stop()}
 				on:click={HeaderAction::Close}><i:x/></button>
 		</header>

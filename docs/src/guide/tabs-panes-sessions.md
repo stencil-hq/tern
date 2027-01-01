@@ -10,7 +10,7 @@ file, a browser page or another kind of [block](blocks.md).
 | --- | --- |
 | **New tab** | ⌘T (Ctrl+Shift+T) |
 | **New window** | ⌘N (Ctrl+Shift+N) |
-| **Close tab** | ⌥⌘W (Ctrl+Shift+Q) |
+| **Close tab and all its blocks** | ⌥⌘W (Ctrl+Shift+Q) |
 | **Reopen closed tab** | ⌥⇧⌘T (Ctrl+Alt+Shift+U) |
 | **Next tab**, **Previous tab** | ⇧⌘] ⇧⌘[ (Ctrl+Shift+→ Ctrl+Shift+←) |
 | Tab 1 to 9 | ⌘1…⌘9 (Ctrl+Shift+1…9, or Alt+1…9) |
@@ -121,7 +121,7 @@ Scrolling › Three-finger swipes does the same by swiping down.
 | --- | --- |
 | **Split right** | ⌘D (Ctrl+Shift+Enter) |
 | **Split down** | ⇧⌘D (Ctrl+Shift+O) |
-| **Close block** | ⌘W (Ctrl+Shift+W) |
+| **Close focused block** | ⌘W (Ctrl+Shift+W) |
 | **Next block**, **Previous block** | ⌘] ⌘[ (Ctrl+Shift+] Ctrl+Shift+[) |
 | Focus the block in a direction | ⌥⌘ and an arrow (Ctrl+Alt+Shift and an arrow) |
 | Move a divider | ⌃⌘ and an arrow (Alt+Shift and an arrow) |
