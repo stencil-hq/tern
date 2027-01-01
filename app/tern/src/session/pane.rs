@@ -1276,13 +1276,60 @@ pub struct WorkDir {
 	/// The working directory: where it started, then what the shell reports
 	/// (OSC 7), or, with no shell reporting it (an agent), where its daemon
 	/// sees its program work.
-	pub path:     PathBuf,
-	/// The host that reported `cwd` when it isn't this machine (`ssh` in the
-	/// pane, or a remote host's shell): `cwd` names a directory there.
-	pub host:     Option<String>,
+	pub path:              PathBuf,
+	/// The host that reported the directory when it differs from the pane's
+	/// host (for example, `ssh` inside the pane).
+	pub host:              Option<String>,
+	/// An OSC 7 hostname shared with Windows, but reporting a POSIX path.
+	/// Git can use an attached Linux host; Files can still use the WSL share.
+	pub(crate) posix_host: Option<String>,
 	/// The shell reported its directory (OSC 7) at least once; otherwise
-	/// `cwd` is where it started or where its program moved.
-	pub reported: bool,
+	/// `path` is where it started or where its program moved.
+	pub reported:          bool,
+}
+
+impl WorkDir {
+	/// Replaces the reporting host together with each new directory report.
+	pub(super) fn set_reporter(&mut self, reporter: Option<DirReporter>) {
+		(self.host, self.posix_host) = match reporter {
+			Some(DirReporter::Foreign(name)) => (Some(name), None),
+			Some(DirReporter::LocalPosix(name)) => (None, Some(name)),
+			None => (None, None),
+		};
+	}
+}
+
+/// An OSC 7 hostname that cannot identify the pane's native filesystem.
+pub(super) enum DirReporter {
+	/// The shell named a machine other than the pane's host.
+	Foreign(String),
+	/// A shell reporting a POSIX path named the local Windows machine.
+	LocalPosix(String),
+}
+
+impl DirReporter {
+	/// Keeps the authority when the pane's host cannot own paths of this form.
+	pub(super) fn from_osc(
+		attached: &[hosts::Host],
+		at: hosts::HostId,
+		path: &std::path::Path,
+		name: String,
+	) -> Option<Self> {
+		if !hosts::names_machine_of(attached, at, &name) {
+			return Some(Self::Foreign(name));
+		}
+		if cfg!(windows)
+			&& hosts::on_this_machine(at)
+			&& path.to_str().is_some_and(|path| {
+				path.starts_with('/')
+					&& !path.starts_with("//")
+					&& crate::pathlink::windows_absolute(path).is_none()
+			}) {
+			// By default WSL uses the Windows hostname too.
+			return Some(Self::LocalPosix(name));
+		}
+		None
+	}
 }
 
 /// The commands a pane's shell reported: the one running, the ones that
@@ -1533,7 +1580,7 @@ impl Pane {
 				reports:    false,
 			},
 			term: None,
-			dir: WorkDir { path: cwd, host: None, reported: false },
+			dir: WorkDir { path: cwd, host: None, posix_host: None, reported: false },
 			folder_of: None,
 			title: String::new(),
 			surfaced: false,

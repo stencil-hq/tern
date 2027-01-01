@@ -4069,21 +4069,24 @@ impl Session {
 			return false;
 		};
 		let own = pane.term.as_ref().map(stencil_term::Terminal::screen);
-		let own_host = own
-			.filter(|s| s.cwd() == Some(path.as_path()))
-			.and_then(|s| s.cwd_host())
-			.filter(|h| !hosts::names_machine_of(&self.hosts, hosts::host_of(id), h))
-			.map(str::to_owned);
-		let back_to_own = own.and_then(|s| s.cwd()) == Some(path.as_path());
-		if pane.dir.path == path || (pane.dir.reported && !followed && !back_to_own) {
+		let own = own.filter(|screen| screen.cwd() == Some(path.as_path()));
+		if pane.dir.path == path || (pane.dir.reported && !followed && own.is_none()) {
 			return false;
 		}
+		let reporter = own.and_then(|screen| {
+			super::pane::DirReporter::from_osc(
+				&self.hosts,
+				host_of(id),
+				&path,
+				screen.cwd_host()?.to_owned(),
+			)
+		});
 		let Some(pane) = self.pane_mut(id) else {
 			return false;
 		};
 		tracing::debug!(id, path = %cwd, followed, "pane directory followed its program");
 		pane.dir.path = path;
-		pane.dir.host = own_host;
+		pane.dir.set_reporter(reporter);
 		self
 			.plugin
 			.events

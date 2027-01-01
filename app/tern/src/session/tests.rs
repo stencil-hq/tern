@@ -20,6 +20,33 @@ fn new_blocks_skip_a_directory_another_machine_reported() {
 	assert_eq!(s.start_dir(), PathBuf::from("/tmp"));
 }
 
+#[cfg(windows)]
+#[test]
+fn a_windows_pane_keeps_the_osc7_hostname_for_a_linux_directory_until_it_leaves() {
+	let mut s = session();
+	let id = s.focus_id().unwrap();
+	let name = stencil_os::user::host_name().expect("Windows hostname");
+	let osc = format!("\x1b]7;file://{name}/home/me/My%20Repo\x07");
+	let screen = stencil_term::Screen::new(80, 24);
+	let mut term = Terminal::remote(screen, Played, &stencil_term::Inbox::new());
+	term.screen_mut().feed(osc.as_bytes());
+	s.pane_mut(id).unwrap().term = Some(term);
+	s.poll();
+	let dir = &s.pane(id).unwrap().dir;
+	assert_eq!(dir.path, PathBuf::from("/home/me/My Repo"));
+	assert_eq!(dir.posix_host.as_deref(), Some(name.as_str()));
+	assert_eq!(dir.host, None, "Files can still map the directory to a WSL share");
+
+	let term = s.pane_mut(id).unwrap().term.as_mut().unwrap();
+	term
+		.screen_mut()
+		.feed(format!("\x1b]7;file://{name}/C:/work\x07").as_bytes());
+	s.poll();
+	let dir = &s.pane(id).unwrap().dir;
+	assert_eq!(dir.path, PathBuf::from(r"C:\work"));
+	assert_eq!(dir.posix_host, None, "the native prompt clears the WSL hostname");
+}
+
 #[test]
 fn an_agent_guards_closing_only_mid_turn() {
 	let running = |line: &str| Some(Running { line: line.into(), started: Instant::now() });

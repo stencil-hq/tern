@@ -1595,12 +1595,11 @@ pub fn cannot_open() -> std::borrow::Cow<'static, str> {
 	tr!("git.mod.cannot_open_the_repository")
 }
 
-/// Where the focused pane's directory is: on the pane's host, or, when its
-/// shell reported a directory on another machine (OSC 7 over ssh), on the
-/// attached host that machine is.
+/// Where the focused pane's directory is: on the pane's host, or on the
+/// attached host named by its shell (OSC 7 over SSH or from WSL).
 ///
 /// # Errors
-/// That machine is not attached to Tern, or no pane has focus.
+/// No pane has focus, or its directory has no matching attached host.
 pub fn pane_dir(app: &Tern) -> Result<Place, String> {
 	let pane = app
 		.session
@@ -1612,10 +1611,35 @@ pub fn pane_dir(app: &Tern) -> Result<Place, String> {
 /// The host of `pane`'s directory, as [`pane_dir`] finds it.
 ///
 /// # Errors
-/// The machine its shell reported is not attached to Tern.
+/// The machine its shell reported is not attached to Tern or is ambiguous.
 pub(super) fn pane_host(app: &Tern, pane: &Pane) -> Result<crate::session::hosts::HostId, String> {
 	use crate::session::hosts;
 
+	if let Some(name) = pane.dir.posix_host.as_deref() {
+		// A bare OSC 7 hostname is not a distro name. Only an unambiguous
+		// match with an attached Linux daemon can own this Git lookup.
+		let mut matching = app.session.hosts().iter().filter(|host| {
+			host
+				.link
+				.identity
+				.as_ref()
+				.and_then(|id| id.hops.last())
+				.is_some_and(|hop| hop.host.eq_ignore_ascii_case(name))
+				&& host
+					.service()
+					.is_some_and(|service| service.target.starts_with("linux-"))
+		});
+		if let Some(host) = matching.next()
+			&& matching.next().is_none()
+		{
+			return Ok(host.id);
+		}
+		return Err(tr!(
+			"git.mod.posix_host_unresolved",
+			path = stencil_i18n::Arg::display(&pane.dir.path.display()),
+			host = name
+		));
+	}
 	let Some(name) = pane.dir.host.as_deref() else {
 		return Ok(hosts::host_of(pane.id));
 	};
@@ -2388,6 +2412,49 @@ mod tests {
 		open(&mut app);
 		let here = Place::local(dunce::canonicalize(dir.path()).expect("its real path"));
 		assert!(block_for(&app, &here).is_none(), "opened this machine's checkout");
+	}
+
+	#[cfg(native)]
+	#[test]
+	fn a_wsl_directory_with_the_windows_hostname_requires_one_matching_linux_host() {
+		use crate::{
+			daemon::{
+				identity::{Hop, Identity, Method},
+				remote::Service,
+			},
+			session::hosts::LOCAL,
+		};
+
+		let mut app = app_in(std::env::temp_dir());
+		let pane = app.session.focus_id().unwrap();
+		let path = PathBuf::from("/home/me/My Repo");
+		let dir = &mut app.session.pane_mut(pane).unwrap().dir;
+		dir.path.clone_from(&path);
+		dir.posix_host = Some(String::from("Hiker"));
+
+		let add = |app: &mut Tern, address, name, target: &str| {
+			let host = app.session.stage_host(address).unwrap();
+			app.session.set_host_identity(host, Identity {
+				hops: vec![Hop::new("me", Method::Local, "", name, "me")],
+			});
+			app.session
+				.set_host_service(host, Service { target: target.into(), ..Service::default() });
+			host
+		};
+		add(&mut app, "me@windows", "HIKER", "windows-x86_64");
+		add(&mut app, "me@another", "hiker.example", "linux-x86_64");
+		assert!(pane_dir(&app).is_err(), "neither Windows nor a hostname alias owns the path");
+
+		let wsl = add(&mut app, "me@wsl", "hiker", "linux-x86_64");
+		assert_eq!(pane_dir(&app), Ok(Place::new(wsl, path)));
+
+		add(&mut app, "me@other-wsl", "hiker", "linux-aarch64");
+		assert!(pane_dir(&app).is_err(), "two matching hosts cannot disambiguate the checkout");
+
+		let dir = &mut app.session.pane_mut(pane).unwrap().dir;
+		dir.path = PathBuf::from(r"C:\work");
+		dir.posix_host = None;
+		assert_eq!(pane_dir(&app), Ok(Place::new(LOCAL, PathBuf::from(r"C:\work"))));
 	}
 
 	#[test]

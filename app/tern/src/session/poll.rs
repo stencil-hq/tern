@@ -182,7 +182,11 @@ impl Session {
 							continue;
 						};
 						let at = hosts::host_of(pane.id);
-						pane.dir.host = host.filter(|h| !hosts::names_machine_of(&self.hosts, at, h));
+						pane
+							.dir
+							.set_reporter(host.and_then(|name| {
+								pane::DirReporter::from_osc(&self.hosts, at, &path, name)
+							}));
 						self.plugin.events.push(crate::plugins::Event::Cwd {
 							pane: pane.id,
 							path: path.to_string_lossy().into_owned(),

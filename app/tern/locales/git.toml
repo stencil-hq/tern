@@ -29619,6 +29619,10 @@ vi = "thử lại sau giây lát"
 zh-Hans = "请稍后重试"
 zh-Hant = "請稍後重試"
 
+[git.mod.posix_host_unresolved]
+en = "Cannot match {path} to one connected Linux host named {host}. Open New git block from the Linux host's own pane."
+zh-Hans = "无法将 {path} 唯一匹配到名为 {host} 的已连接 Linux 主机。请在该 Linux 主机自己的窗格中打开新的 Git 块。"
+
 [git.mod.unattached_host]
 en = "{path} is on {host}, which is not attached to Tern: attach it as a host to open its repositories"
 ar = "المسار {path} موجود على {host}، وهو غير متصل بـ Tern. أضفه كمضيف لفتح مستودعاته"

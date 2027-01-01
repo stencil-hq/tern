@@ -385,6 +385,7 @@ versions (`src/changelog.rs`).
 - Programs could miss environment variables whose names started with a non-ASCII character
 - Receiving a file dated before 1970 through a terminal file transfer could crash
 - With a finger, tapping a terminal or chat message box didn't open the on-screen keyboard, dragging the title bar (also with a pen) didn't move the window, and bottom corners were hard to resize
+- New git block could miss a checkout after you typed `wsl` in a Windows pane, even when its Linux host was connected to Tern
 
 #### Linux
 
