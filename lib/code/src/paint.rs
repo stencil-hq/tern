@@ -993,6 +993,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 	let origin_floor = origin_dev.floor();
 	let phase = ((origin_dev - origin_floor) * 64.0).round() as u32;
 	let origin_x = content.x + text_x - frame.scroll_x;
+	let unscrolled = frame.scroll_x == 0.0;
 	let now = cx.now;
 	let marks_a = if frame.marks_fade > 0.0 {
 		((frame.marks_fade - now) / crate::find::FADE_MS).clamp(0.0, 1.0) as f32
@@ -1562,6 +1563,27 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 			cx.scene.stroke(&points, 1.0, &paint, None, true);
 		}
 	}
+	let half_beam = crate::cursor::THIN * 0.5;
+	let outline = if *focused { 0.0 } else { 1.0 / scale.max(1.0) };
+	// Text stops at the gutter. At the unscrolled origin, the centered
+	// caret can overhang into its padding, but not past the viewport.
+	if unscrolled
+		&& text_x > 0.0
+		&& clip.w > 0.0
+		&& !(carets.is_empty() && fx.is_empty() && drop.is_none())
+	{
+		let left = (snap(clip.x - half_beam) - outline).max(content.x);
+		cx.scene.pop_clip();
+		cx.scene
+			.push_clip(gfx::Rect::new(left, clip.y, clip.right() - left, clip.h), gfx::Radii::ZERO);
+	}
+	let snap_caret = |b: gfx::Rect, outline: f32| {
+		let mut origin = b.origin().map(snap);
+		if unscrolled && origin.x - outline < content.x {
+			origin.x = ((content.x + outline) * scale).ceil() / scale;
+		}
+		gfx::Rect::from_origin_size(origin, b.size())
+	};
 	// The primary caret's trails and pulses, then the carets over them.
 	let caret = inks.fill[fill::CARET];
 	// Where the glide's and effects' px start.
@@ -1573,18 +1595,17 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 	for (k, c) in carets.iter().enumerate() {
 		let gliding = glide.filter(|(to, _)| k == 0 && to == c);
 		let b = if let Some((_, at)) = gliding {
-			let at = at + gfx::Vec2::new(origin_x, fx_y);
-			gfx::Rect::from_origin_size(at.origin().map(snap), at.size())
+			at + gfx::Vec2::new(origin_x, fx_y)
 		} else {
 			let Some(y) = row_top(c.row) else {
 				continue;
 			};
-			let b = crate::cursor::shaped(
+			crate::cursor::shaped(
 				*shape,
 				gfx::Rect::from_origin_size(gfx::Vec2::new(x_of(c.col), y), gfx::Size::new(m.w, m.h)),
-			);
-			gfx::Rect::from_origin_size(b.origin().map(snap), b.size())
+			)
 		};
+		let b = snap_caret(b, outline);
 		if *focused {
 			if fill_a > 0.0 {
 				let ink = if fill_a < 1.0 {
@@ -1598,7 +1619,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 		} else {
 			// Hollow: a hairline ring around the caret's box.
 			let ring = gfx::Paint::Solid(caret.with_alpha(caret.a() * 0.7));
-			let t = 1.0 / scale.max(1.0);
+			let t = outline;
 			cx.scene
 				.fill(gfx::Rect::new(b.x - t, b.y, b.w + 2.0 * t, t), gfx::Radii::ZERO, &ring);
 			cx.scene.fill(
@@ -1616,11 +1637,9 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 	if let Some(c) = drop
 		&& let Some(y) = row_top(c.row)
 	{
-		cx.scene.fill(
-			gfx::Rect::new(snap(x_of(c.col) - 1.0), y, 2.0, m.h),
-			gfx::Radii::all(1.0),
-			&solid(fill::DROP),
-		);
+		let beam = gfx::Rect::new(x_of(c.col) - half_beam, y, crate::cursor::THIN, m.h);
+		cx.scene
+			.fill(snap_caret(beam, 0.0), gfx::Radii::all(1.0), &solid(fill::DROP));
 	}
 	cx.scene.pop_clip();
 	if flash_a.is_some_and(|(_, a)| a > 0.0) || copied_a > 0.0 || marks_a < 1.0 {
@@ -2175,6 +2194,51 @@ fn place(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn line_start_caret_keeps_its_width_until_scrolled_out_of_view() {
+		use stencil_ui::Document;
+
+		let Ok(gpu) = gfx::Gpu::new() else {
+			tracing::warn!("no GPU; skipping caret raster test");
+			return;
+		};
+		let mut renderer = gfx::Renderer::new(&gpu);
+		let mut doc = Document::new();
+		let errors = doc.add_sheet("caret.css", "body { margin: 0; height: 32px; --ed-caret: red; }");
+		assert!(errors.is_empty(), "{errors:?}");
+		let frame = Rc::new(RefCell::new(Frame {
+			metrics: Some(Metrics { font: 12.0, w: 8.0, h: 16.0 }),
+			carets: vec![Caret { row: 0, col: 0 }, Caret { row: 1, col: 3 }],
+			focused: true,
+			..Frame::default()
+		}));
+		doc.set_viewport(96.0, 32.0, 2.0);
+		let body = doc.body();
+		doc.set_painted(body, TextPainted(Rc::clone(&frame)));
+		for (now, gutter, scroll, expected) in [
+			(0.0, gutter_cols(2), 0.0, [4, 4]),
+			(1.0, 0, 0.0, [4, 4]),
+			(2.0, gutter_cols(2), 1.0, [0, 4]),
+		] {
+			{
+				let mut frame = frame.borrow_mut();
+				frame.gutter = gutter;
+				frame.scroll_x = scroll;
+			}
+			doc.mark_paint(body);
+			doc.update(now);
+			let scene = doc.scene(&gpu, &mut renderer).clone();
+			let image =
+				renderer.render_to_image(&gpu, &scene, &mut doc.fonts, 192, 64, 2.0, Rgba::WHITE);
+			let widths = [16, 48].map(|y| {
+				(0..192)
+					.filter(|&x| image.pixel(x, y).0 == [255, 0, 0, 255])
+					.count()
+			});
+			assert_eq!(widths, expected, "gutter {gutter}, scroll {scroll}");
+		}
+	}
 
 	#[test]
 	fn inlay_gaps_interrupt_ligatures_and_shift_later_operator_runs() {
