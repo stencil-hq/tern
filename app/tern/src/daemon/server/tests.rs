@@ -10061,6 +10061,16 @@ mod hibernation {
 		assert_exec_replaced_shell_keeps_chat_awake(HibernateTrigger::Idle);
 	}
 
+	/// Once the pane is live, wait for bash to take the terminal back.
+	/// The hook waits on its own script so dropping the directory also
+	/// releases it if the test unwinds.
+	fn finish_live_hook(dir: &Path, daemon: &mut Daemon, wakeup: &Wakeup, shell_pid: u32) {
+		std::fs::remove_file(dir.join("hook.sh")).unwrap();
+		run_until(daemon, wakeup, &[], |daemon, _| {
+			daemon.panes[&7].term.foreground_pgid() == Some(shell_pid as i32)
+		});
+	}
+
 	/// A job that takes the terminal as the chat leaves is a prompt hook
 	/// (atuin's) when the prompt follows, and the pane sleeps; one that stays
 	/// is the line's next job, and the pane goes live with it.
@@ -10082,7 +10092,7 @@ mod hibernation {
 			install_chat(dir.path());
 			std::fs::write(
 				dir.path().join("hook.sh"),
-				"touch hooked\nuntil [ -e prompt ]; do /bin/sleep 0.02; done\n",
+				"touch hooked\nwhile [ -f hook.sh ]; do /bin/sleep 0.02; done\n",
 			)
 			.unwrap();
 			daemon.request(1, Request::Input {
@@ -10109,7 +10119,7 @@ mod hibernation {
 				panic!("the hook canceled the sleep");
 			};
 			if returns {
-				std::fs::write(dir.path().join("prompt"), "").unwrap();
+				std::fs::remove_file(dir.path().join("hook.sh")).unwrap();
 				settle_sleep(&mut daemon, &wakeup);
 				let kept = daemon.panes[&7]
 					.frozen()
@@ -10121,7 +10131,7 @@ mod hibernation {
 				h.deadline = Instant::now();
 				daemon.poll_sleepers();
 				assert!(daemon.panes[&7].sleep.is_awake());
-				std::fs::write(dir.path().join("prompt"), "").unwrap();
+				finish_live_hook(dir.path(), &mut daemon, &wakeup, shell_pid);
 			}
 		}
 	}
@@ -10201,7 +10211,7 @@ mod hibernation {
 
 			std::fs::write(
 				dir.path().join("hook.sh"),
-				"echo hook\nuntil [ -e done ]; do /bin/sleep 0.02; done\n",
+				"echo hook\nwhile [ -f hook.sh ]; do /bin/sleep 0.02; done\n",
 			)
 			.unwrap();
 			let frozen = daemon.panes.get_mut(&7).unwrap().frozen_mut().unwrap();
@@ -10227,10 +10237,10 @@ mod hibernation {
 					matches!(r, Reply::SleepAnswer { pane: 7, error: Some(_), input: true, .. })
 				});
 				assert_eq!(refused, typed, "{job:?}");
-				std::fs::write(dir.path().join("done"), "").unwrap();
+				finish_live_hook(dir.path(), &mut daemon, &wakeup, shell_pid);
 				continue;
 			}
-			std::fs::write(dir.path().join("done"), "").unwrap();
+			std::fs::remove_file(dir.path().join("hook.sh")).unwrap();
 			settle_sleep(&mut daemon, &wakeup);
 			if !typed {
 				let kept = daemon.panes[&7]
