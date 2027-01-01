@@ -795,10 +795,22 @@ fn not_found(id: &str, plugins: &Path) -> io::Error {
 	)
 }
 
-/// Copies directory `from` to new directory `to`, following symbolic
-/// links and leaving out `.git` and [`ORIGIN`] (which only the install
-/// that fetched a copy may write).
+/// Copies directory `from` to new directory `to`, rejecting symbolic links
+/// and leaving out `.git` and [`ORIGIN`] (which only the install that fetched
+/// a copy may write).
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
+	copy_inner(from, to, 0)
+}
+
+const MAX_COPY_DEPTH: usize = 64;
+
+fn copy_inner(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
+	if depth > MAX_COPY_DEPTH {
+		return Err(io::Error::new(
+			io::ErrorKind::InvalidInput,
+			format!("plugin directory nesting exceeds {MAX_COPY_DEPTH} levels"),
+		));
+	}
 	fs::create_dir(to)?;
 	for entry in fs::read_dir(from)? {
 		let entry = entry?;
@@ -807,9 +819,17 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 		}
 		let source = entry.path();
 		let target = to.join(entry.file_name());
-		if fs::metadata(&source)?.is_dir() {
-			copy(&source, &target)?;
-		} else {
+		let meta = fs::symlink_metadata(&source)?;
+		let file_type = meta.file_type();
+		if file_type.is_symlink() {
+			return Err(io::Error::new(
+				io::ErrorKind::InvalidInput,
+				format!("refusing to copy symbolic link {}", source.display()),
+			));
+		}
+		if file_type.is_dir() {
+			copy_inner(&source, &target, depth + 1)?;
+		} else if file_type.is_file() {
 			fs::copy(&source, &target)?;
 		}
 	}
@@ -1043,5 +1063,24 @@ mod tests {
 			std::os::unix::fs::symlink(tmp.path().join("outside"), root.join("link")).unwrap();
 			assert!(inside(&root, "link", "u").is_err());
 		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn copy_rejects_symlinks_and_cycles() {
+		let tmp = tempfile::tempdir().unwrap();
+		let src = tmp.path().join("src");
+		let dst = tmp.path().join("dst");
+		fs::create_dir_all(&src).unwrap();
+		std::os::unix::fs::symlink(".", src.join("loop")).unwrap();
+		assert!(copy(&src, &dst).is_err());
+
+		let src2 = tmp.path().join("src2");
+		let dst2 = tmp.path().join("dst2");
+		let secret = tmp.path().join("secret.txt");
+		fs::create_dir_all(&src2).unwrap();
+		fs::write(&secret, b"secret").unwrap();
+		std::os::unix::fs::symlink(&secret, src2.join("leak.txt")).unwrap();
+		assert!(copy(&src2, &dst2).is_err());
 	}
 }

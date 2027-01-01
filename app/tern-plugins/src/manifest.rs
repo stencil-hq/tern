@@ -939,20 +939,23 @@ pub fn package(dir: &Path) -> Result<Package, String> {
 		}
 	}
 	let mut css = String::new();
+	let over = || tr!("manifest.styles_size").into_owned();
 	for style in &manifest.styles {
-		let text = fs::read_to_string(dir.join(style))
-			.map_err(|e| tr!("manifest.read_style", style = style.as_str(), error = e.to_string()))?;
-		if css.len() + text.len() > STYLES_MAX {
-			return Err(tr!("manifest.styles_size").into_owned());
-		}
 		if !css.is_empty() && !css.ends_with('\n') {
 			css.push('\n');
 		}
+		let limit = STYLES_MAX.checked_sub(css.len()).ok_or_else(over)?;
+		let text = ui_source(dir, style, limit, over).map_err(|e| {
+			if e == over() {
+				e
+			} else {
+				tr!("manifest.read_style", style = style.as_str(), error = e)
+			}
+		})?;
 		css.push_str(&text);
 	}
 	let mut styled = css.len();
 	let mut widget_css = String::new();
-	let over = || tr!("manifest.styles_size").into_owned();
 	for style in &manifest.widget_styles {
 		if !widget_css.is_empty() && !widget_css.ends_with('\n') {
 			widget_css.push('\n');
@@ -1516,5 +1519,17 @@ description = "Une grappe"
 				.iter()
 				.all(|p| p.error == "too many plugins")
 		);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn styles_reject_symlink_escape() {
+		let tmp = tempfile::tempdir().unwrap();
+		let secret = tmp.path().join("secret.css");
+		fs::write(&secret, "body { color: red; }").unwrap();
+		let pkg = tmp.path().join("pkg");
+		write_package(&pkg, "leak", "styles = [\"leak.css\"]\n");
+		std::os::unix::fs::symlink(&secret, pkg.join("leak.css")).unwrap();
+		assert!(package(&pkg).is_err());
 	}
 }
