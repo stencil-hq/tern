@@ -868,11 +868,10 @@ fn applies_at(
 					|keys| keys.applies_command(*command),
 				)
 		},
-		// Only while a closed note's or canvas's Undo toast is up; else ⌘Z
-		// stays the focused view's (the editor's undo).
-		Action::Run(Command::ReopenNote) => {
-			super::file::note_undo_pending(app) || super::canvas::undo_pending(app)
-		},
+		// Only while an Undo toast is up; otherwise ⌘Z stays with the focused
+		// view.
+		Action::Run(Command::UndoPaneClose) => super::closed::undo_pending(app),
+		Action::Run(Command::ReopenClosedPane) => super::closed::available(app),
 		// Only in the quick terminal, on a terminal.
 		Action::Run(Command::KeepQuick) => Command::KeepQuick.available(app),
 		// This acts on the Glimpse itself, not the stage behind it.

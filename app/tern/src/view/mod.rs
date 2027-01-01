@@ -72,6 +72,7 @@ pub mod chat_select;
 pub mod chooser;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod clawdi;
+mod closed;
 #[cfg(desktop)]
 pub mod cloud;
 #[cfg(desktop)]
@@ -562,6 +563,8 @@ pub struct Tern {
 	pub draft:                draft::DraftEditor,
 	/// Open files: their documents and the file service.
 	pub files:                file::Files,
+	/// Single panes the user can reopen, including drafts waiting out Undo.
+	closed_panes:             closed::History,
 	/// The task-manager blocks' sampler and samples.
 	pub procs:                procs::Procs,
 	/// The SQLite blocks' wake, native dialogs and pending projects.
@@ -570,8 +573,7 @@ pub struct Tern {
 	pub notebooks:            notebook::Notebooks,
 	/// New board block's look on another host, and plugins' closed boards.
 	pub boards:               board::Boards,
-	/// The canvas blocks' links to their hosts' canvases, dialogs and
-	/// closed canvases.
+	/// The canvas blocks' links to their hosts' canvases and pending dialogs.
 	pub canvases:             canvas::Canvases,
 	/// The pointer lock and full screen the window holds for its screen
 	/// blocks.
@@ -987,6 +989,7 @@ impl Tern {
 			needs: Box::default(),
 			draft: draft::DraftEditor::default(),
 			files: file::Files::default(),
+			closed_panes: closed::History::default(),
 			procs: procs::Procs::default(),
 			sqlite: sqlite::Sqlite::default(),
 			notebooks: notebook::Notebooks::default(),

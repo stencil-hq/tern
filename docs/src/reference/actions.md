@@ -55,7 +55,7 @@ Every command can be overridden. The override is consulted at the top of the com
 | `collapse_all_sessions` | Collapse all sessions | | | Folds every session in the vertical tab list, or every group when it is grouped another way; sessions' folds are saved with the window |
 | `expand_all_sessions` | Expand all sessions | | | Unfolds every session or group in the vertical tab list |
 | `close_tab` | Close tab | ⌥⌘W | Ctrl+Shift+Q, Ctrl+Alt+Shift+W | Destructive |
-| `reopen_closed_tab` | Reopen closed tab | ⌥⇧⌘T | Ctrl+Alt+Shift+U | The tab closed last, back in its place; the palette lists the others under Recently closed |
+| `reopen_closed_tab` | Reopen closed tab | ⌥⇧⌘T | Ctrl+Alt+Shift+U | The tab closed last, back in its place; Recently closed shows each tab with its panes in order |
 | `next_tab` | Next tab | ⇧⌘] | Ctrl+Shift+→ | Within the current session, wrapping. Recorded on ⌃Tab, it comes after `browser.next_tab` |
 | `previous_tab` | Previous tab | ⇧⌘[ | Ctrl+Shift+← | Within the current session, wrapping. Recorded on ⌃⇧Tab, it comes after `browser.previous_tab` |
 | `next_tab_across_sessions` | Next tab across sessions | | | Past a session's last tab, the next session's first |
@@ -107,6 +107,8 @@ Every command can be overridden. The override is consulted at the top of the com
 | `split_right` | Split right | ⌘D | Ctrl+Shift+Enter, Ctrl+Shift+D | |
 | `split_down` | Split down | ⇧⌘D | Ctrl+Shift+O | |
 | `close_pane` | Close block | ⌘W | Ctrl+Shift+W | Destructive (palette tints it) |
+| `reopen_closed_pane` | Reopen closed pane | ⌥⌘Z | Ctrl+Alt+Z | Reopens a pane closed on its own. Terminals restart rather than restoring live shell state. Reopen closed tab brings back the last pane if closing it also closed its tab. |
+| `undo_pane_close` | Undo pane close | ⌘Z | Ctrl+Shift+Z | Only while a pane's Undo toast is up. |
 | `zoom` | Zoom block | ⇧⌘⏎ | Ctrl+Shift+R | |
 | `broadcast_input` | Broadcast input | ⌃⌘B | Ctrl+Alt+Shift+B | |
 | `equalize` | Even out splits | ⌃⌘= | Alt+Shift+= | |
@@ -209,7 +211,6 @@ Every command can be overridden. The override is consulted at the top of the com
 | `new_note` | New note | ⌥⌘N | Ctrl+Alt+Shift+N | |
 | `session_note` | Session note | | | |
 | `pane_note` | Block note | | | |
-| `reopen_note` | Reopen closed note | ⌘Z | Ctrl+Shift+Z | |
 | `save` | Save | ⌘S | Ctrl+S | |
 | `save_as` | Save as… | ⌥⇧⌘S | Ctrl+Alt+Shift+S | |
 | `revert` | Revert to saved | | | |

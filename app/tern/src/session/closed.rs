@@ -11,15 +11,18 @@
 //! A tab whose session closed comes back in the current session when that
 //! is on the same host.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
+
+use stencil_icons::{AnyIcon, Entry, Icon};
 
 use super::{Session, Tab, TabColor, attach::SavedPane, hosts};
 use crate::{
 	layout::{Node, Pip, Sheet},
 	limits::Limits,
+	program::Program,
 };
 
-/// How many closed tabs are kept, the oldest going first.
+/// How many closed tabs or panes are kept, the oldest going first.
 pub const KEPT: usize = 16;
 
 /// A tab closed by the user, to reopen.
@@ -31,6 +34,8 @@ pub struct ClosedTab {
 	pub title: String,
 	/// Its focused block's folder when it closed.
 	pub cwd:   std::path::PathBuf,
+	/// The icons of its blocks in reading order, including their floating panes.
+	pub icons: Arc<[AnyIcon]>,
 	/// Its session.
 	space:     u64,
 	/// Its place among its session's tabs.
@@ -58,21 +63,135 @@ pub struct ClosedTab {
 	files_width: Option<u16>,
 }
 
+/// A closed pane's restorable state and the tab and session it came from.
+pub(crate) struct ClosedPane {
+	saved: SavedPane,
+	tab:   Option<u64>,
+	space: u64,
+}
+
+impl ClosedPane {
+	/// The original pane ID; also identifies this close to its Undo timer.
+	pub(crate) const fn id(&self) -> u64 {
+		self.saved.id
+	}
+
+	/// The original tab, when the pane was not parked.
+	pub(crate) const fn tab(&self) -> Option<u64> {
+		self.tab
+	}
+
+	/// The draft note to delete when its Undo expires.
+	pub(crate) fn note(&self) -> Option<(hosts::HostId, &str)> {
+		let id = crate::files::wire::note_id(&self.saved.file.as_ref()?.path)?;
+		Some((hosts::host_of(self.id()), id))
+	}
+
+	/// The draft canvas to delete when its Undo expires.
+	pub(crate) fn canvas(&self) -> Option<(hosts::HostId, &str)> {
+		self
+			.saved
+			.canvas
+			.as_ref()
+			.map(|block| (hosts::host_of(self.id()), block.canvas.as_str()))
+	}
+}
+
 impl Session {
+	/// Saves one pane before a user close, not a transient glimpse or a chooser.
+	pub(crate) fn snapshot_pane_close(&self, id: u64) -> Option<ClosedPane> {
+		let pane = self.pane(id)?;
+		let tab = self.tab_of(id).map(|at| &self.tabs[at]);
+		if pane.is_chooser()
+			|| tab.is_some_and(|tab| {
+				tab.terminal_glimpse == Some(id)
+					|| (pane.file().is_none_or(|file| !file.is_note())
+						&& pane.canvas().is_none()
+						&& tab
+							.glimpse
+							.as_ref()
+							.is_some_and(|glimpse| glimpse.pane == id))
+			}) {
+			return None;
+		}
+		Some(ClosedPane {
+			saved: SavedPane::of(pane, id),
+			tab:   tab.map(|tab| tab.id),
+			space: self.pane_space(id)?,
+		})
+	}
+
+	/// Whether the pane's original session, or a same-host fallback, is
+	/// available.
+	pub(crate) fn can_reopen_pane(&self, closed: &ClosedPane) -> bool {
+		self.reopen_space(closed.space).is_some()
+	}
+
+	/// Reopens a pane beside a surviving pane in its original tab, or in a new
+	/// tab.
+	pub(crate) fn reopen_pane(&mut self, closed: &ClosedPane) -> bool {
+		let Some(space) = self.reopen_space(closed.space) else {
+			return false;
+		};
+		let host = hosts::host_of(space);
+		let id = self.restore_closed_pane(host, &closed.saved);
+		let source = closed.tab.and_then(|tab| self.tab_index(tab));
+		let beside = source.and_then(|at| {
+			let leaf = self.tabs[at].focused_leaf();
+			(!self.indivisible(leaf) && !self.indivisible(id)).then_some((at, leaf))
+		});
+		if let Some((at, leaf)) = beside {
+			let placement = self.placement(leaf);
+			let split = self.id_on(host);
+			let tab = &mut self.tabs[at];
+			tab.root.place(placement, id, split);
+			tab.focus = id;
+			tab.zoomed = false;
+			self.activate(at);
+			self.touch();
+		} else {
+			self.place_tab(space, id);
+		}
+		if self.pane(id).is_some_and(|pane| pane.body.is_program()) {
+			self.start(id);
+		}
+		true
+	}
+
+	/// Creates the pane as it was saved and lets its daemon resume its program.
+	fn restore_closed_pane(&mut self, host: hosts::HostId, saved: &SavedPane) -> u64 {
+		let id = self.id_on(host);
+		let mut pane = saved.pane(host, id);
+		if pane.body.is_program() {
+			pane.reopens = (hosts::host_of(saved.id) == host).then(|| hosts::native(saved.id));
+		}
+		self.push_pane(pane);
+		id
+	}
+
 	/// Keeps tab `index` for [`Self::reopen_closed_tab`] as it closes; the
 	/// glimpse over it, a passing look, is not kept.
 	pub(super) fn keep_closed(&mut self, index: usize) {
 		let Some(tab) = self.tabs.get(index) else {
 			return;
 		};
-		let blocks: Vec<u64> = tab.blocks();
-		let panes: Vec<SavedPane> = blocks
-			.iter()
-			.filter_map(|&id| self.pane(id))
-			.map(|p| SavedPane::of(p, p.id))
-			.collect();
-		if panes.len() != blocks.len() {
-			return;
+		let blocks = tab.blocks();
+		let mut panes = Vec::with_capacity(blocks.len());
+		let mut icons = Vec::with_capacity(blocks.len());
+		for &id in &blocks {
+			let Some(pane) = self.pane(id) else {
+				return;
+			};
+			let program = Program::of(pane);
+			icons.push(if let Some(file) = pane.file().filter(|file| !file.is_note()) {
+				Icon::for_entry(file.file.name(), Entry::File { exec: false }).any()
+			} else {
+				self
+					.program_icon(pane, program)
+					.unwrap_or_else(|| program.glyph())
+					.any()
+			});
+			panes.push(SavedPane::of(pane, id));
 		}
 		let focus = if blocks.contains(&tab.focus) {
 			tab.focus
@@ -90,6 +209,7 @@ impl Session {
 			cwd: self
 				.pane(focus)
 				.map_or_else(std::path::PathBuf::new, |p| p.dir.path.clone()),
+			icons: icons.into(),
 			space: tab.space,
 			nth,
 			name: tab.name.clone(),
@@ -116,17 +236,15 @@ impl Session {
 			.closed
 			.iter()
 			.rev()
-			.filter(|c| self.reopen_space(c).is_some())
+			.filter(|c| self.reopen_space(c.space).is_some())
 	}
 
-	/// Where closed tab `closed` reopens: its session, else the current one
-	/// on its host; `None` when neither is there.
-	fn reopen_space(&self, closed: &ClosedTab) -> Option<u64> {
-		let host = hosts::host_of(closed.id);
-		if self.space_of(closed.space).is_some() {
-			Some(closed.space)
+	/// The original session, else the current one on the same host.
+	fn reopen_space(&self, space: u64) -> Option<u64> {
+		if self.space_of(space).is_some() {
+			Some(space)
 		} else {
-			(hosts::host_of(self.space) == host).then_some(self.space)
+			(hosts::host_of(self.space) == hosts::host_of(space)).then_some(self.space)
 		}
 	}
 
@@ -139,12 +257,12 @@ impl Session {
 			.nav
 			.closed
 			.iter()
-			.rposition(|c| id.is_none_or(|id| c.id == id) && self.reopen_space(c).is_some());
+			.rposition(|c| id.is_none_or(|id| c.id == id) && self.reopen_space(c.space).is_some());
 		let Some(at) = at else {
 			return false;
 		};
 		let closed = self.nav.closed.remove(at);
-		let Some(space) = self.reopen_space(&closed) else {
+		let Some(space) = self.reopen_space(closed.space) else {
 			return false;
 		};
 		let host = hosts::host_of(space);
@@ -152,15 +270,11 @@ impl Session {
 		let mut ids = HashMap::with_capacity(closed.panes.len());
 		let mut programs = Vec::new();
 		for saved in &closed.panes {
-			let id = self.id_on(host);
+			let id = self.restore_closed_pane(host, saved);
 			ids.insert(saved.id, id);
-			let mut pane = saved.pane(host, id);
-			if pane.body.is_program() {
-				// Its daemon, which kept what the closed block ran, starts it so.
-				pane.reopens = (hosts::host_of(saved.id) == host).then(|| hosts::native(saved.id));
+			if self.pane(id).is_some_and(|pane| pane.body.is_program()) {
 				programs.push(id);
 			}
-			self.push_pane(pane);
 		}
 		let map = |old: u64| ids.get(&old).copied().unwrap_or(old);
 		let mut root = closed.root;
@@ -222,6 +336,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		layout::{Axis, Dir},
+		session::file::{FileRef, Open, Where},
 		settings::Settings,
 	};
 
@@ -275,6 +390,31 @@ mod tests {
 		assert_eq!(shape(&s, closed_at), was);
 		assert_eq!(s.closed_tabs().count(), 0);
 		assert!(!s.reopen_closed_tab(None), "nothing left to reopen");
+	}
+
+	#[test]
+	fn a_closed_tab_describes_each_pane_in_reading_order_not_focus_order() {
+		let mut s = session();
+		let shell = s.focus_id().expect("shell");
+		let file = FileRef::local("/tmp/sample.rs");
+		let editor = s
+			.open_file(&Open { file, line: None, col: None, how: Where::Beside })
+			.expect("file")
+			.id;
+		let browser = s
+			.new_browser_pip("https://example.com")
+			.expect("floating browser");
+		let at = s.tab_of(shell).expect("tab");
+		assert_eq!(s.tabs[at].blocks(), [shell, editor, browser]);
+		let browser_icon = Program::of(s.pane(browser).expect("browser")).glyph().any();
+		s.close_tab(at);
+
+		let closed = s.closed_tabs().next().expect("closed tab");
+		assert_eq!(&*closed.icons, [
+			tern_icons::Icon::Terminal.any(),
+			Icon::MiRust.any(),
+			browser_icon
+		]);
 	}
 
 	#[test]

@@ -1303,9 +1303,13 @@ pub enum Command {
 	/// Show the focused block's note (created the first time) beside it.
 	#[key(label = "core.commands.pane_note", icon = Icon::Pen)]
 	PaneNote,
-	/// Bring back the note closed last, while its Undo toast is up.
-	#[key(label = "core.commands.reopen_note", icon = Icon::Rewind)]
-	ReopenNote,
+	/// Bring back the last pane closed on its own.
+	#[key(label = "core.commands.reopen_closed_pane", icon = Icon::Rewind)]
+	ReopenClosedPane,
+	/// Run a pending close toast's Undo without taking the editor's undo
+	/// otherwise.
+	#[key(label = "core.commands.undo_pane_close", icon = Icon::Rewind)]
+	UndoPaneClose,
 	/// Save the focused file block.
 	#[key(label = "core.commands.save", icon = Icon::Save)]
 	Save,
@@ -1909,6 +1913,8 @@ impl Command {
 					})
 			},
 			Self::ReopenClosedTab => app.session.closed_tabs().next().is_some(),
+			Self::ReopenClosedPane => super::closed::available(app),
+			Self::UndoPaneClose => false,
 			// A tidy title that differs from the one the tab has.
 			Self::TidyTabTitle => app
 				.session
@@ -3193,11 +3199,13 @@ impl Command {
 				palette::close(app);
 				app.session.reopen_closed_tab(None);
 			},
-			Self::ReopenNote => {
+			Self::ReopenClosedPane => {
 				palette::close(app);
-				if !super::canvas::reopen_last(app) {
-					super::file::reopen_last_note(app);
-				}
+				super::closed::reopen(app);
+				return;
+			},
+			Self::UndoPaneClose => {
+				super::closed::undo(app);
 				return;
 			},
 			Self::Save => {

@@ -647,6 +647,8 @@ enum Dress {
 	Plain,
 	/// A pane's deck in place of the icon, and whether it needs you.
 	Pane { deck: super::deck::Deck, alert: bool },
+	/// A closed tab's pane icons, in reading order.
+	ClosedTab(std::sync::Arc<[stencil_icons::AnyIcon]>),
 	/// A git row's author avatar and trailing hint.
 	Git(super::git::palette::Dress),
 	/// Session `id`'s color label, waiting, failed and working pane counts,
@@ -890,6 +892,11 @@ fn prepare_source(app: &mut Tern, query: &str) {
 					deck:  super::deck::Deck::pane(&app.session, pane),
 					alert: pane.signals.alert.is_some(),
 				}),
+			Action::Reopen(id) => app
+				.session
+				.closed_tabs()
+				.find(|tab| tab.id == id)
+				.map_or(Dress::Plain, |tab| Dress::ClosedTab(tab.icons.clone())),
 			Action::Git(n) => Dress::Git(super::git::palette::dress(app, n)),
 			Action::Space(id) => Dress::Space {
 				id,
@@ -932,7 +939,7 @@ fn prepare_source(app: &mut Tern, query: &str) {
 			group,
 			key,
 			revision,
-			icon: (!matches!(dress, Dress::Pane { .. })).then_some(item.icon),
+			icon: (!matches!(dress, Dress::Pane { .. } | Dress::ClosedTab(_))).then_some(item.icon),
 			dress,
 			label: item.label,
 			detail: item.sub,
@@ -1797,7 +1804,7 @@ fn items(app: &Tern, query: &str) -> Vec<Item> {
 		out.push(Item {
 			action: Action::Reopen(closed.id),
 			group:  "Recently closed".into(),
-			icon:   Icon::Rewind.any(),
+			icon:   closed.icons[0],
 			label:  closed.title.clone(),
 			sub:    display_path(&closed.cwd),
 			keys:   Vec::new(),
@@ -2668,6 +2675,15 @@ fn dress(doc: &mut Document, root: NodeId, view: &RowView) {
 				ui!(retain doc, label =>
 					<span class="tn-pl-dot" role="img" aria-label={words.as_ref()} title={words.as_ref()}/>
 				);
+			}
+		},
+		Dress::ClosedTab(icons) => {
+			if let Some(lead) = doc.children(root).first().copied() {
+				doc.add_class(lead, "pane-icons");
+				doc.remove_attr(lead, "hidden");
+				for &icon in &**icons {
+					stencil_icons::IconHandle::mount(icon, doc, lead);
+				}
 			}
 		},
 		Dress::Git(git) => {

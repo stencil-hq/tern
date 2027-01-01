@@ -52,8 +52,6 @@ const FADE_MS: f64 = 200.0;
 /// How long the confirm sheet takes to leave (ms, `term-run.css`): half its
 /// rise.
 const LEAVE_MS: f64 = 250.0;
-/// How long a closed block waits, parked, for its Undo (ms).
-const UNDO_MS: f64 = 5000.0;
 /// How long Report says it copied (ms).
 const COPIED_MS: f64 = 1500.0;
 /// How long after Reload the crashed page is checked again (ms): the fresh
@@ -64,13 +62,11 @@ const RELOAD_CHECK_MS: f64 = 200.0;
 #[derive(Default)]
 pub struct TermRun {
 	/// The Stop pill, while a program runs in the focused shell.
-	stop:    Option<Stop>,
+	stop:  Option<Stop>,
 	/// The confirm sheet, while it shows.
-	sheet:   Option<Sheet>,
+	sheet: Option<Sheet>,
 	/// The crashed pane's bar, while the focused pane shows a crashed page.
-	crash:   Option<CrashBar>,
-	/// Blocks Close block parked, waiting for their Undo.
-	closing: Vec<u64>,
+	crash: Option<CrashBar>,
 }
 
 /// The Stop pill in pane `pane`.
@@ -256,7 +252,6 @@ pub fn holds_keys(app: &Tern) -> bool {
 enum TermRunAction {
 	CheckFaded(NodeId),
 	HoldMenu,
-	ExpireUndo(u64),
 	CheckReload(u64),
 }
 
@@ -304,15 +299,6 @@ fn ensure_body_actions(ui: &mut Document) -> NodeId {
 		ui.set_state(body, TermRunBodyWired);
 		ui.on_action(body, |doc, act: &TermRunAction| {
 			match *act {
-				TermRunAction::ExpireUndo(id) => {
-					crate::view::defer(doc, move |app| {
-						if take_closing(app, id) && app.session.parked(id) {
-							tracing::debug!(id, "closed block's undo ran out");
-							app.session.close_pane(id);
-							app.render();
-						}
-					});
-				},
 				TermRunAction::CheckReload(id) => {
 					crate::view::defer(doc, move |app| {
 						let again = app.stage.crash_page(id).is_some();
@@ -936,8 +922,8 @@ pub fn restart(app: &mut Tern, id: u64) {
 /// Closes block `id` undoably (Close block in the exited bar).
 ///
 /// It leaves its tab parked (a light impact) behind a `Closed zsh · Undo`
-/// toast; Undo deals it back (a success haptic), else it closes for good after
-/// [`UNDO_MS`]. A locked session refuses, as closing does.
+/// toast; Undo deals it back with a success haptic, or the terminal closes
+/// when Undo expires. A locked session refuses, as closing does.
 pub fn close_undoable(app: &mut Tern, id: u64) {
 	let s = &app.session;
 	let Some(pane) = s.pane(id) else {
@@ -945,41 +931,25 @@ pub fn close_undoable(app: &mut Tern, id: u64) {
 	};
 	let locked = s.pane_space(id).is_some_and(|space| s.is_locked(space));
 	let name = shell_name(pane);
-	if locked || !app.session.park_pane(id) {
+	let Some(saved) = s.snapshot_pane_close(id).filter(|_| !locked) else {
+		guard::close(app, Target::Pane(id));
+		return;
+	};
+	if !app.session.park_pane(id) {
 		guard::close(app, Target::Pane(id));
 		return;
 	}
 	tracing::debug!(id, "phone closes a block undoably");
-	app.phone_ui.term_run.closing.push(id);
 	touch::haptic(app, Haptic::Light);
 	app.render();
-	super::phone_sheet::undo_toast(
+	let toast = super::phone_sheet::undo_toast(
 		app,
 		&tr!("stage.term_run.closed", name = AsRef::<str>::as_ref(&name),),
 		move |app: &mut Tern| {
-			reopen(app, id);
+			super::closed::reopen_id(app, id);
 		},
 	);
-	let body = ensure_body_actions(&mut app.ui);
-	app.ui.after_for(body, UNDO_MS, move |doc| {
-		doc.emit(body, TermRunAction::ExpireUndo(id));
-	});
-}
-
-/// Undo of Close block: block `id` comes back from the deck, focused.
-fn reopen(app: &mut Tern, id: u64) {
-	if take_closing(app, id) && app.session.deal(id) {
-		touch::haptic(app, Haptic::Success);
-		app.render();
-	}
-}
-
-/// Takes block `id` off the closing list; false when it wasn't on it.
-fn take_closing(app: &mut Tern, id: u64) -> bool {
-	let closing = &mut app.phone_ui.term_run.closing;
-	let before = closing.len();
-	closing.retain(|&c| c != id);
-	closing.len() != before
+	super::closed::parked(app, saved, toast);
 }
 
 /// Mounts the phone's ended-pane card into pane `id`'s card host `host`:

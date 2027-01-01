@@ -901,7 +901,9 @@ pub const DEFAULTS: &[(&str, Action)] = &[
 	("pc:ctrl+alt+shift+h", Action::Run(Command::ReplaceInProject)),
 	("alt+shift+f", Action::Run(Command::FormatDocument)),
 	("alt+cmd+n", Action::Run(Command::NewNote)),
-	("cmd+z", Action::Run(Command::ReopenNote)),
+	("cmd+z", Action::Run(Command::UndoPaneClose)),
+	("apple:alt+cmd+z", Action::Run(Command::ReopenClosedPane)),
+	("pc:ctrl+alt+z", Action::Run(Command::ReopenClosedPane)),
 	// Save keeps ⌘ on Ctrl as the editors' chords do: Ctrl+S, as in every
 	// PC editor (Ctrl+Shift+S pastes the selection in a terminal). Plain
 	// Ctrl+S reaches the program elsewhere (XOFF).
@@ -2346,7 +2348,7 @@ mod tests {
 		}
 		let (map, _) = Keymap::on(Keyboard::Apple, &Settings::default(), &PluginKeys::default());
 		let actions = map.get(&keys("cmd+z"));
-		assert!(actions.contains(&Action::Run(Command::ReopenNote)), "{actions:?}");
+		assert!(actions.contains(&Action::Run(Command::UndoPaneClose)), "{actions:?}");
 		assert_eq!(map.get(&keys("j")).first(), Some(&Action::Board(BoardChord::Down)));
 	}
 
@@ -2666,7 +2668,7 @@ mod tests {
 	fn hint_chords_show_as_ctrl_chords_on_pcs() {
 		let (map, _) = Keymap::on(Keyboard::Windows, &Settings::default(), &PluginKeys::default());
 		// The many-PiPs note's stash-all chord and the closed-note toast's undo.
-		for command in [Command::PipStashAll, Command::ReopenNote, Command::AddRemoteHost] {
+		for command in [Command::PipStashAll, Command::UndoPaneClose, Command::AddRemoteHost] {
 			let action = Action::Run(command);
 			let keys = map.keys(&action).next().expect("bound on PCs");
 			let caps = caps_on(Keyboard::Windows, keys);
@@ -2680,7 +2682,7 @@ mod tests {
 		}
 		// `cmd+z` reopens a note; on PCs the ⌘ layer is Ctrl+Shift, so Ctrl+Z
 		// stays the program's undo.
-		let reopen = Action::Run(Command::ReopenNote);
+		let reopen = Action::Run(Command::UndoPaneClose);
 		let undo = map.keys(&reopen).next().expect("bound on PCs");
 		assert_eq!(caps_on(Keyboard::Windows, undo), ["Ctrl", "Shift", "Z"]);
 	}
@@ -3225,7 +3227,7 @@ mod tests {
 			Action::FindStep(_) => return (&[Place::Terminal], true),
 			// Only in the quick terminal.
 			Action::Run(Command::KeepQuick) => return (&[Place::Terminal], true),
-			Action::Run(Command::ReopenNote) => return (ALL, true),
+			Action::Run(Command::UndoPaneClose) => return (ALL, true),
 			// Only while a rendered document has a passage picked.
 			Action::Run(Command::CommentOnSelection) => return (&[Place::Markdown], true),
 			// Only while a composer holds a draft or the draft editor is

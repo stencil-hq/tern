@@ -588,14 +588,12 @@
 		}
 		.tn-cmdk {
 			.ck-ic {
-				width: 20px;
 				background: none;
 				box-shadow: none;
 				color: var(--t3);
 			}
 			.ck-ic.deck .tn-dk {
 				--dk: 27px;
-				margin: -3.5px;
 			}
 		}
 		.tn-pl-item[aria-selected='true'] .ck-ic {

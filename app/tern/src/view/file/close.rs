@@ -24,14 +24,11 @@ pub(super) fn ask_message(app: &mut Tern, message: impl Into<Question>, ask: Ask
 	}
 }
 
-/// The app quits: notes closed within their Undo go for good, and an
-/// in-process hub writes what is not on disk yet.
+/// Saves the editor views and flushes the in-process file hub when the window
+/// closes.
 pub fn quit(app: &mut Tern) {
 	if record(app, None) {
 		app.session.publish();
-	}
-	for closed in std::mem::take(&mut app.files.closing) {
-		app.files.client.delete_note(&closed.file);
 	}
 	#[cfg(native)]
 	app.files.client.flush();
@@ -93,7 +90,7 @@ pub fn close_now(app: &mut Tern, id: u64) {
 		close_note(app, id);
 		return;
 	}
-	app.session.close_pane(id);
+	crate::view::closed::close(app, id);
 	predict::prune_recent_edits(app);
 	app.render();
 }
@@ -381,7 +378,7 @@ pub(super) fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			if let Some(doc) = app.files.doc_of_block(block).map(|d| d.id) {
 				app.files.client.revert(doc);
 			}
-			app.session.close_pane(block);
+			crate::view::closed::close(app, block);
 		},
 		// Save, then the table once it is written.
 		(Ask::Table(block), DialogResult::Message { button: 0, .. }) => {

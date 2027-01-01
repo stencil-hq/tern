@@ -456,8 +456,7 @@ pub fn ask_leave(app: &mut Tern, id: u64) {
 					phone_sheet::close(app);
 					touch::haptic(app, Haptic::Medium);
 					super::action(app, id, FileAction::Revert);
-					app.session.close_pane(id);
-					app.render();
+					super::close_now(app, id);
 				});
 			})
 			.mount(ui, group);

@@ -2486,6 +2486,16 @@ impl Session {
 	/// opened over a pane ([`file::Where::Over`]) gives its slot back to
 	/// that pane instead ([`Self::uncover`]).
 	pub fn close_pane(&mut self, id: u64) {
+		self.close_pane_as(id, LastPane::KeepTab);
+	}
+
+	/// Closes a pane whose draft is being deleted; its tab cannot reopen the
+	/// draft.
+	pub(crate) fn close_draft_pane(&mut self, id: u64) {
+		self.close_pane_as(id, LastPane::DropTab);
+	}
+
+	fn close_pane_as(&mut self, id: u64, last: LastPane) {
 		if self.uncover(id) {
 			tracing::debug!(id, "pane closed, the pane it covered back");
 			self.end(&[id]);
@@ -2527,7 +2537,7 @@ impl Session {
 				self.end(&[id]);
 				self.touch();
 			} else {
-				self.close_tab(at);
+				self.close_tab_as(at, last);
 			}
 			return;
 		}
@@ -2935,9 +2945,15 @@ impl Session {
 	/// ([`Self::uncover_tab`]): the tab closes, and reopens, as it was under
 	/// them.
 	pub fn close_tab(&mut self, index: usize) {
+		self.close_tab_as(index, LastPane::KeepTab);
+	}
+
+	fn close_tab_as(&mut self, index: usize, remember: LastPane) {
 		let covering = self.uncover_tab(index);
 		self.end(&covering);
-		self.keep_closed(index);
+		if let LastPane::KeepTab = remember {
+			self.keep_closed(index);
+		}
 		let return_focus = self
 			.tab()
 			.filter(|_| index == self.nav.active)
@@ -5178,7 +5194,7 @@ pub mod board;
 pub mod canvas;
 pub mod carly;
 pub mod chooser;
-mod closed;
+pub(crate) mod closed;
 #[cfg(native)]
 mod control;
 pub mod disasm;
@@ -5220,7 +5236,13 @@ pub mod workplane;
 
 pub use board::BoardBlock;
 pub use canvas::CanvasBlock;
+pub(crate) use closed::ClosedPane;
 pub use closed::ClosedTab;
+
+enum LastPane {
+	KeepTab,
+	DropTab,
+}
 pub use disasm::DisasmBlock;
 pub use explorer::ExplorerBlock;
 pub use file::FileBlock;
