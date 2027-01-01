@@ -193,6 +193,12 @@ use crate::commands::{Commands, Owner};
 /// `Changed` events of a `pinch` or `rotate` without `steps`.
 pub const GESTURE_STEPS: u32 = 8;
 
+/// Maximum `steps` accepted by `pinch`, `rotate`, and `touch move`.
+pub const MAX_GESTURE_STEPS: u32 = 10_000;
+
+/// Maximum `taps` accepted by `touch tap`.
+pub const MAX_TAPS: u32 = 100;
+
 /// Fraction of the viewport width an interactive `swipe`'s fingers travel.
 pub const SWIPE_TRAVEL: f64 = 0.6;
 
@@ -1255,27 +1261,33 @@ fn swipe_name(direction: SwipeDirection) -> &'static str {
 fn opt_steps(a: &Args<'_>, fixed: usize, default: u32, usage: &str) -> Result<u32, String> {
 	match a.args.get(fixed..) {
 		Some([]) => Ok(default),
-		_ => opt_count(a, fixed, "steps", usage),
+		_ => opt_count(a, fixed, "steps", MAX_GESTURE_STEPS, usage),
 	}
 }
 
-/// The count after the `fixed` arguments: `<name> N`, a whole number ≥ 1,
-/// or 1 without one.
-fn opt_count(a: &Args<'_>, fixed: usize, name: &str, usage: &str) -> Result<u32, String> {
+/// The count after the `fixed` arguments: `<name> N`, a whole number in
+/// `1..=max`, or 1 without one.
+fn opt_count(a: &Args<'_>, fixed: usize, name: &str, max: u32, usage: &str) -> Result<u32, String> {
 	match a.args.get(fixed..) {
 		Some([]) => Ok(1),
 		Some([word, _]) if word.text == name && !word.quoted => {
 			let n = a.num(fixed + 1, name)?;
-			if n >= 1.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX) {
-				Ok(n as u32)
-			} else {
-				Err(stencil_i18n::tr!(
+			if !n.is_finite() || n < 1.0 || n.fract() != 0.0 {
+				return Err(stencil_i18n::tr!(
 					"scenario.positive_integer",
 					command = a.head,
 					name = name,
 					value = n,
-				))
+				));
 			}
+			if n > f64::from(max) {
+				return Err(stencil_i18n::tr!(
+					"scenario.expected_format",
+					command = a.head,
+					usage = format!("1 ≤ {name} ≤ {max}"),
+				));
+			}
+			Ok(n as u32)
 		},
 		_ => Err(stencil_i18n::tr!("scenario.expected_format", command = a.head, usage = usage)),
 	}
@@ -1361,7 +1373,7 @@ fn parse_touch(a: &Args<'_>) -> Result<Op, String> {
 			TouchAction::Move { to: b.point(1)?, steps }
 		},
 		"tap" => {
-			let taps = opt_count(&b, 3, "taps", "tap ID X Y [taps N]")?;
+			let taps = opt_count(&b, 3, "taps", MAX_TAPS, "tap ID X Y [taps N]")?;
 			TouchAction::Tap { at: b.point(1)?, taps }
 		},
 		_ => return Err(stencil_i18n::tr!("scenario.touch_usage").into_owned()),
@@ -2149,6 +2161,73 @@ mod tests {
 			line("touch press 1 2 3"),
 			"touch: expected down|up ID X Y, move ID X Y [steps N], tap ID X Y [taps N] or cancel ID"
 		);
+	}
+
+	#[test]
+	fn gesture_counts_enforce_upper_bounds() {
+		// Upper bounds themselves parse cleanly.
+		assert_eq!(
+			read_line(&format!("pinch 0 0 2 steps {MAX_GESTURE_STEPS}")),
+			Ok(Some(Command::Op(Op::Pinch {
+				at:    Vec2::ZERO,
+				scale: 2.0,
+				steps: MAX_GESTURE_STEPS,
+			})))
+		);
+		assert_eq!(
+			read_line(&format!("rotate 0 0 45 steps {MAX_GESTURE_STEPS}")),
+			Ok(Some(Command::Op(Op::Rotate {
+				at:      Vec2::ZERO,
+				degrees: 45.0,
+				steps:   MAX_GESTURE_STEPS,
+			})))
+		);
+		assert_eq!(
+			read_line(&format!("touch move 1 10 20 steps {MAX_GESTURE_STEPS}")),
+			Ok(Some(Command::Op(Op::Touch {
+				id:     1,
+				action: TouchAction::Move { to: Vec2::new(10.0, 20.0), steps: MAX_GESTURE_STEPS },
+			})))
+		);
+		assert_eq!(
+			read_line(&format!("touch tap 1 10 20 taps {MAX_TAPS}")),
+			Ok(Some(Command::Op(Op::Touch {
+				id:     1,
+				action: TouchAction::Tap { at: Vec2::new(10.0, 20.0), taps: MAX_TAPS },
+			})))
+		);
+		assert_eq!(
+			read_line(&format!("pinch 0 0 2 steps {}", MAX_GESTURE_STEPS + 1)).unwrap_err(),
+			format!("pinch: expected 1 ≤ steps ≤ {MAX_GESTURE_STEPS}")
+		);
+		assert_eq!(
+			read_line(&format!("touch tap 1 10 20 taps {}", MAX_TAPS + 1)).unwrap_err(),
+			format!("touch: expected 1 ≤ taps ≤ {MAX_TAPS}")
+		);
+		// Above the bound, u32::MAX, non-positive, fractional, and malformed
+		// forms are rejected.
+		for bad in [
+			format!("pinch 0 0 2 steps {}", MAX_GESTURE_STEPS + 1),
+			"pinch 0 0 2 steps 4294967295".to_owned(),
+			"pinch 0 0 2 steps 0".to_owned(),
+			"pinch 0 0 2 steps -1".to_owned(),
+			"pinch 0 0 2 steps 1.5".to_owned(),
+			"pinch 0 0 2 steps".to_owned(),
+			"pinch 0 0 2 steps 4 extra".to_owned(),
+			format!("rotate 0 0 45 steps {}", MAX_GESTURE_STEPS + 1),
+			"rotate 0 0 45 steps 4294967295".to_owned(),
+			format!("touch move 1 10 20 steps {}", MAX_GESTURE_STEPS + 1),
+			"touch move 1 10 20 steps 4294967295".to_owned(),
+			format!("touch tap 1 10 20 taps {}", MAX_TAPS + 1),
+			"touch tap 1 10 20 taps 4294967295".to_owned(),
+			"touch tap 1 10 20 taps 0".to_owned(),
+			"touch tap 1 10 20 taps -2".to_owned(),
+			"touch tap 1 10 20 taps 1.5".to_owned(),
+			"touch tap 1 10 20 taps".to_owned(),
+			"touch tap 1 10 20 taps 2 extra".to_owned(),
+		] {
+			assert!(read_line(&bad).is_err(), "`{bad}` should be rejected");
+		}
 	}
 
 	#[test]

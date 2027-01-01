@@ -143,8 +143,9 @@ key-window-focus field.
 | `touch tap <ID> <X> <Y> [taps N]` | Taps `N` times in quick succession, each press counting its taps (`taps 2`: a double tap). |
 
 Pinch scale must be positive. Pinch and rotation default to eight changed
-steps; touch moves default to one. `N` must be a whole number from 1 through
-4294967295. Gesture steps are one 120 Hz frame apart, so replies wait for
+steps. Touch moves default to one step and touch taps to one tap.
+`N` must be a whole number from 1 through 10,000 for `steps` and from
+1 through 100 for `taps`. Gesture steps are one 120 Hz frame apart, so replies wait for
 the gesture playback rather than a separate real-work timeout.
 
 Swipes use the current pointer unless a point is supplied. Horizontal
