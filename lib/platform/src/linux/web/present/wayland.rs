@@ -500,7 +500,8 @@ impl Presenter {
 		}
 	}
 
-	/// Reads frames of `aspect` until the capture ends ([`super::Presenter::grab`]).
+	/// Reads frames of `aspect` until the capture ends
+	/// ([`super::Presenter::grab`]).
 	pub const fn grab(&mut self, aspect: Option<f64>) {
 		self.grab = aspect;
 	}

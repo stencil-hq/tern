@@ -563,7 +563,8 @@ impl Presenter {
 		let _ = self.x.xcb.configure_window(self.window, &aux);
 	}
 
-	/// Reads frames of `aspect` until the capture ends ([`super::Presenter::grab`]).
+	/// Reads frames of `aspect` until the capture ends
+	/// ([`super::Presenter::grab`]).
 	pub const fn grab(&mut self, aspect: Option<f64>) {
 		self.grab = aspect;
 	}
