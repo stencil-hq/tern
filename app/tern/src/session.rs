@@ -241,6 +241,8 @@ pub struct Session {
 	/// Where this window started: where tabs start when no pane has a
 	/// directory to inherit and no start folder is set ([`Self::local_home`]).
 	home:                  PathBuf,
+	/// A sibling window's resolved start folder, used until it joins the daemon.
+	opening_home:          Option<PathBuf>,
 	/// The pane of the tab [`Self::new`] opened, until this machine's daemon
 	/// replaces it ([`Self::launch_in`]).
 	fresh:                 Option<u64>,
@@ -666,10 +668,50 @@ impl Wakes {
 	}
 }
 
+/// A sibling window's settings and initial directories, prepared on its dial
+/// worker.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(crate) struct WindowStart {
+	settings: Settings,
+	dir:      PathBuf,
+	home:     PathBuf,
+	tab:      PathBuf,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl WindowStart {
+	/// Resolves the first tab's checkout from the validated window and start
+	/// folders.
+	pub(crate) fn prepare(settings: Settings, dir: PathBuf, home: PathBuf) -> Self {
+		let tab = match settings.new_tabs {
+			TabDir::Focused => crate::omp::worktree::new_tab_dir(home.clone(), &Default::default()),
+			TabDir::Home => home.clone(),
+		};
+		Self { settings, dir, home, tab }
+	}
+}
+
 impl Session {
 	/// A session with one tab starting in `dir` (its shell starts with
 	/// [`Self::set_wake`]). `ephemeral`: never save settings.
 	pub fn new(settings: Settings, dir: PathBuf, ephemeral: bool) -> Self {
+		Self::build(settings, dir, ephemeral, None)
+	}
+
+	/// Builds a sibling window without looking up its folders again.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	pub(crate) fn new_sibling(start: WindowStart) -> Self {
+		let WindowStart { settings, dir, home, tab } = start;
+		Self::build(settings, dir, false, Some((home, tab)))
+	}
+
+	fn build(
+		settings: Settings,
+		dir: PathBuf,
+		ephemeral: bool,
+		opening: Option<(PathBuf, PathBuf)>,
+	) -> Self {
+		let (opening_home, opening_tab) = opening.unzip();
 		let _span = tracing::debug_span!("session_create", ephemeral).entered();
 		tracing::info!(ephemeral, "session started");
 		// Current before anything asks for the home or builds the
@@ -841,6 +883,7 @@ impl Session {
 				password_poll: Arc::default(),
 			},
 			home: dir,
+			opening_home,
 			fresh: None,
 			launch: Vec::new(),
 			names,
@@ -902,7 +945,11 @@ impl Session {
 			},
 			user_home: home_dir(),
 		};
-		session.new_tab();
+		if let Some(dir) = opening_tab {
+			session.new_tab_in(dir);
+		} else {
+			session.new_tab();
+		}
 		session.share_first_tab_name(session.space);
 		session.fresh = session.focus_id();
 		session
@@ -1617,7 +1664,9 @@ impl Session {
 	/// the start folder ([`Settings::start_folder`]) once one is set, else
 	/// where this window started (home, unless a launch named a folder).
 	fn local_home(&self) -> PathBuf {
-		if self.settings.start_folder.trim().is_empty() {
+		if let Some(home) = &self.opening_home {
+			home.clone()
+		} else if self.settings.start_folder.trim().is_empty() {
 			self.home.clone()
 		} else {
 			self.settings.start_folder_dir()

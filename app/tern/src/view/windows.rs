@@ -59,6 +59,8 @@
 //! [`Settings::global_hotkey`]: crate::settings::Settings::global_hotkey
 //! [`Settings::quick_hotkey`]: crate::settings::Settings::quick_hotkey
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+use std::path::PathBuf;
 use std::{
 	cell::RefCell,
 	collections::{BTreeMap, BTreeSet},
@@ -67,13 +69,16 @@ use std::{
 use stencil_i18n::tr;
 use stencil_kit::ToastLevel;
 use stencil_platform::Host;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+use stencil_thread::Wake;
 use stencil_window::Accelerator;
 
 use super::Tern;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::{
 	daemon::client::{Attach, Client, ConnectError, Welcome},
-	session::attach::{Dial, DialMode},
+	session::{Session, WindowStart, attach::Dial, hosts::RestoreIntent},
+	settings::Settings,
 };
 use crate::{session::Handoff, settings::QuickStyle};
 
@@ -262,7 +267,7 @@ pub struct Window {
 struct Opening {
 	key:    String,
 	action: Open,
-	dial:   Dial,
+	dial:   Dial<WindowStart>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -270,11 +275,48 @@ enum Open {
 	Restore,
 	Quick,
 	New {
-		dir:     std::path::PathBuf,
 		carried: Vec<Handoff>,
 	},
 	#[cfg(target_os = "linux")]
 	Launch(Launched),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+enum StartDir {
+	#[cfg(target_os = "linux")]
+	Launch(PathBuf),
+	Local(Option<PathBuf>),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl StartDir {
+	fn for_window(action: &Open, owner: &Tern) -> Self {
+		let inherited = match action {
+			Open::New { .. } => owner
+				.session
+				.focused()
+				.filter(|pane| pane.dir.host.is_none())
+				.map(|pane| pane.dir.path.clone()),
+			Open::Restore | Open::Quick => None,
+			#[cfg(target_os = "linux")]
+			Open::Launch(launch) => return Self::Launch(launch.dir.clone()),
+		};
+		Self::Local(inherited)
+	}
+
+	fn prepare(self, settings: Settings, user_home: PathBuf) -> WindowStart {
+		let configured = (!settings.start_folder.trim().is_empty())
+			.then(|| crate::settings::start_folder_in(&settings.start_folder, &user_home));
+		let dir = match self {
+			#[cfg(target_os = "linux")]
+			Self::Launch(dir) => dir,
+			Self::Local(inherited) => inherited
+				.filter(|dir| dir.is_dir())
+				.unwrap_or_else(|| configured.clone().unwrap_or(user_home)),
+		};
+		let home = configured.unwrap_or_else(|| dir.clone());
+		WindowStart::prepare(settings, dir, home)
+	}
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1447,7 +1489,7 @@ fn open_windows(app: &mut Tern, host: &mut Host) {
 			return;
 		};
 		match result {
-			Ok((client, welcome, ())) => show(app, host, key, action, client, welcome),
+			Ok((client, welcome, start)) => show(app, host, key, action, client, welcome, start),
 			Err(_) if matches!(action, Open::Restore) && app.session.restarting_daemon() => {
 				// The old daemon stopped while admitting this sibling.
 				// Reserve it again once its successor welcomes the owner.
@@ -1478,7 +1520,14 @@ fn open_windows(app: &mut Tern, host: &mut Host) {
 			_ => Attach::Fresh,
 		};
 		REGISTRY.with_borrow_mut(|r| r.keys.insert(key.clone()));
-		match Dial::connect(app.session.waker(), key.clone(), attach, DialMode::Join) {
+		let dir = StartDir::for_window(&action, app);
+		let home = crate::session::home_dir();
+		let joining = key.clone();
+		match dial_open(
+			app.session.waker(),
+			move || dir.prepare(Settings::load(), home),
+			move || Client::connect_running(&joining, attach),
+		) {
 			Ok(dial) => {
 				app.windows.opening = Some(Opening { key, action, dial });
 				break;
@@ -1486,6 +1535,21 @@ fn open_windows(app: &mut Tern, host: &mut Host) {
 			Err(error) => refused(app, &key, action, &error),
 		}
 	}
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn dial_open<T: Send + 'static>(
+	wake: Wake,
+	prepare: impl FnOnce() -> T + Send + 'static,
+	join: impl FnOnce() -> Result<(Client, Welcome), ConnectError> + Send + 'static,
+) -> Result<Dial<T>, ConnectError> {
+	// Resolve folders before taking a slot at the daemon.
+	Dial::start(wake, move || {
+		let start = prepare();
+		let (client, welcome) = join()?;
+		Ok((client, welcome, start))
+	})
+	.map_err(|error| ConnectError::Failed(error.to_string()))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1507,14 +1571,7 @@ fn next_open(app: &mut Tern) -> Option<(String, Open)> {
 	if !std::mem::take(&mut app.windows.new) {
 		return None;
 	}
-	let dir = app
-		.session
-		.focused()
-		.filter(|p| p.dir.host.is_none())
-		.map(|p| p.dir.path.clone())
-		.filter(|dir| dir.is_dir())
-		.unwrap_or_else(|| app.session.settings.start_folder_dir());
-	Some((fresh(), Open::New { dir, carried: std::mem::take(&mut app.windows.carried) }))
+	Some((fresh(), Open::New { carried: std::mem::take(&mut app.windows.carried) }))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1543,14 +1600,9 @@ fn show(
 	action: Open,
 	client: Client,
 	welcome: Welcome,
+	start: WindowStart,
 ) {
-	let dir = match &action {
-		Open::New { dir, .. } => dir.clone(),
-		#[cfg(target_os = "linux")]
-		Open::Launch(launch) => launch.dir.clone(),
-		Open::Restore | Open::Quick => owner.session.settings.start_folder_dir(),
-	};
-	let mut session = crate::session::Session::new(crate::settings::Settings::load(), dir, false);
+	let mut session = Session::new_sibling(start);
 	session.set_window_key(key);
 	if matches!(action, Open::Quick) {
 		session.set_min_window(super::quick::MIN_KEPT);
@@ -1570,11 +1622,9 @@ fn show(
 		});
 	}
 	let restore = match &action {
-		Open::Restore => crate::session::hosts::RestoreIntent::Restore,
-		Open::Quick => crate::session::hosts::RestoreIntent::Quick,
-		Open::New { .. } => crate::session::hosts::RestoreIntent::Fresh,
-		#[cfg(target_os = "linux")]
-		Open::Launch(_) => crate::session::hosts::RestoreIntent::Fresh,
+		Open::Restore => RestoreIntent::Restore,
+		Open::Quick => RestoreIntent::Quick,
+		_ => RestoreIntent::Fresh,
 	};
 	session.join_daemon(client, welcome, restore);
 	let mut app = Tern::new(session);
@@ -1823,6 +1873,64 @@ mod tests {
 			assert_eq!(r.quick.window, QuickWindow::Closed);
 			assert!(!r.quick.asked);
 		});
+	}
+
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[test]
+	fn a_slow_start_folder_does_not_hold_the_window() {
+		use std::time::Duration;
+
+		let dir = tempfile::tempdir().unwrap();
+		let inherited = dir.path().to_owned();
+		let (release, gate) = flume::bounded::<()>(1);
+		let (probing, probe) = flume::bounded::<()>(1);
+		let (woke, wake) = flume::bounded(1);
+		let opening = dial_open(
+			Wake::Channel(woke),
+			move || {
+				probing.send(()).unwrap();
+				assert!(
+					gate.recv_timeout(Duration::from_secs(2)).is_ok(),
+					"the window could not continue while its start folder was being checked",
+				);
+				inherited
+			},
+			|| Err(ConnectError::Failed("test daemon refused the window".into())),
+		)
+		.unwrap();
+		probe.recv_timeout(Duration::from_secs(5)).unwrap();
+		assert!(opening.take().is_none());
+		release.send(()).unwrap();
+		wake.recv_timeout(Duration::from_secs(5)).unwrap();
+		assert!(matches!(opening.take(), Some(Err(ConnectError::Failed(_)))));
+	}
+
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[test]
+	fn a_new_window_uses_its_local_directory_or_the_start_folder() {
+		let home = tempfile::tempdir().unwrap();
+		let local = home.path().join("workspace");
+		let fallback = home.path().join("fallback");
+		let file = home.path().join("file");
+		std::fs::create_dir(&local).unwrap();
+		std::fs::create_dir(&fallback).unwrap();
+		std::fs::write(&file, "").unwrap();
+		let resolve = |inherited, configured: &str| {
+			let settings = Settings { start_folder: configured.to_owned(), ..Settings::default() };
+			let start = StartDir::Local(inherited).prepare(settings, home.path().to_owned());
+			Session::new_sibling(start)
+				.focused()
+				.unwrap()
+				.dir
+				.path
+				.clone()
+		};
+		assert_eq!(resolve(Some(local.clone()), ""), local);
+		assert_eq!(resolve(Some(local), "~/fallback"), fallback);
+		assert_eq!(resolve(Some(file), "~/fallback"), fallback);
+		assert_eq!(resolve(Some(home.path().join("gone")), ""), home.path());
+		assert_eq!(resolve(None, "~/fallback"), fallback);
+		assert_eq!(resolve(None, "~/gone"), home.path());
 	}
 
 	#[test]

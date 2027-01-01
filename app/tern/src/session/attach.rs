@@ -466,7 +466,9 @@ enum Delivery<R> {
 
 #[cfg(native)]
 impl<T: Send + 'static, E: Send + 'static> Dial<T, E> {
-	fn start(
+	/// Runs a handshake with a caller-provided setup, waking the window with the
+	/// result.
+	pub(crate) fn start(
 		wake: Wake,
 		dial: impl FnOnce() -> DialResult<T, E> + Send + 'static,
 	) -> std::io::Result<Self> {
@@ -506,8 +508,6 @@ pub enum DialMode {
 	Launch,
 	/// Also replace an incompatible one with the user's consent.
 	Replace,
-	/// A secondary window only joins a running daemon.
-	Join,
 }
 
 #[cfg(native)]
@@ -524,7 +524,7 @@ impl Dial {
 				Err(ConnectError::Stale(stale)) if mode == DialMode::Replace => {
 					Client::replace_local(&stale, &window, attach).map_err(ConnectError::Failed)
 				},
-				Err(ConnectError::Failed(_)) if mode != DialMode::Join => Client::launch()
+				Err(ConnectError::Failed(_)) => Client::launch()
 					.map_err(ConnectError::Failed)
 					.and_then(|()| Client::connect_launched(&window, attach)),
 				result => result,
@@ -1111,6 +1111,7 @@ impl Session {
 				.get_or_insert(hosts::Restore { intent, shown: None, only: None });
 		}
 		self.attach(client, welcome);
+		self.opening_home = None;
 	}
 
 	/// Whether this machine's side of the window has settled: past the first
