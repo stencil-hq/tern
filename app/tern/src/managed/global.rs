@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Root, State, Tool};
+use super::{Root, State, Tool, mise};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::firstrun;
 
@@ -66,7 +66,9 @@ impl Origin {
 		let (path_text, real_text) = (text(path), text(real));
 		let either = |part: &str| path_text.contains(part) || real_text.contains(part);
 		let under = |dir: &Path| path.starts_with(dir) || real.starts_with(dir);
-		if either("/nix/store/")
+		if mise::in_store(&path_text) || mise::in_store(&real_text) || mise::receipt(real) {
+			Self::Mise
+		} else if either("/nix/store/")
 			|| either("/gnu/store/")
 			|| either("/.nix-profile/")
 			|| either("/nix/profiles/")
@@ -75,8 +77,6 @@ impl Origin {
 			Self::NixStore
 		} else if either("/Cellar/") || either("/homebrew/") || either("/.linuxbrew/") {
 			Self::Homebrew
-		} else if either("/mise/") {
-			Self::Mise
 		} else if either("/.bun/") {
 			Self::Bun
 		} else if either("/node_modules/")
@@ -124,7 +124,8 @@ pub fn checkout(real: &Path, home: &Path) -> Option<PathBuf> {
 		|| text.starts_with("/nix/store/")
 		|| text.starts_with("/gnu/store/")
 		|| text.contains("/Cellar/")
-		|| text.contains("/mise/installs/");
+		|| mise::in_store(&text)
+		|| mise::receipt(real);
 	if packaged {
 		return None;
 	}
@@ -158,11 +159,16 @@ impl Other {
 		if real.starts_with(&tern) {
 			return None;
 		}
-		let checkout = checkout(&real, home);
+		let origin = Origin::classify(root.tool, &path, &real, home);
+		let checkout = if origin == Origin::Mise {
+			None
+		} else {
+			checkout(&real, home)
+		};
 		let origin = if checkout.is_some() {
 			Origin::Checkout
 		} else {
-			Origin::classify(root.tool, &path, &real, home)
+			origin
 		};
 		Some(Self { path, origin, ahead, checkout })
 	}
@@ -763,6 +769,16 @@ mod tests {
 			at("/Users/me/.local/share/mise/shims/omp", "/Users/me/.local/share/mise/shims/omp"),
 			Origin::Mise
 		);
+		for file in [
+			r"C:\Users\me\AppData\Local\MiSe\SHIMS\omp.exe",
+			r"C:\Users\me\AppData\Local\mise\installs\oh-my-pi\19.8.12\omp.exe",
+			r"\\?\C:\Users\me\AppData\Local\mise\i\oh-my-pi-abcdefgh\omp.exe",
+			r"D:/tools/Mise/shims/omp.cmd",
+		] {
+			assert_eq!(at(file, file), Origin::Mise);
+			assert_eq!(at(r"C:\bin\omp.exe", file), Origin::Mise);
+		}
+		assert_eq!(at("/src/mise/target/omp", "/src/mise/target/omp"), Origin::Other);
 		assert_eq!(
 			at(
 				"/Users/me/.bun/bin/omp",

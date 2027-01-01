@@ -515,13 +515,14 @@ fn a_pinned_version_needs_a_signature_from_the_floor_on() {
 	stub.signing(false);
 	stub.publish_version("0.0.1", &build(1, 1024));
 	assert!(!crate::signed::required("0.0.1", OMP.floor));
-	pin(&root, &stub.base, service::target(), "0.0.1", &|_| false).expect("from before the floor");
+	pin(&root, &stub.base, service::target(), "0.0.1", &|_| false, true)
+		.expect("from before the floor");
 	stub.publish_version(OMP.floor, &build(2, 1024));
-	assert!(pin(&root, &stub.base, service::target(), OMP.floor, &|_| false).is_err());
+	assert!(pin(&root, &stub.base, service::target(), OMP.floor, &|_| false, true).is_err());
 	assert!(!root.dir().join("versions").join(OMP.floor).exists());
 	stub.signing(true);
 	stub.publish_version(OMP.floor, &build(2, 1024));
-	pin(&root, &stub.base, service::target(), OMP.floor, &|_| false).expect("signed");
+	pin(&root, &stub.base, service::target(), OMP.floor, &|_| false, true).expect("signed");
 	// Below the floor too, a manifest there must be the version's own: here
 	// the floor version's, replayed.
 	let bytes = build(3, 1024);
@@ -534,7 +535,7 @@ fn a_pinned_version_needs_a_signature_from_the_floor_on() {
 		&bytes,
 	);
 	stub.sign("omp", "0.0.2", &replay, &crate::signed::tests::sign(&replay));
-	assert!(pin(&root, &stub.base, service::target(), "0.0.2", &|_| false).is_err());
+	assert!(pin(&root, &stub.base, service::target(), "0.0.2", &|_| false, true).is_err());
 }
 
 #[test]
@@ -546,14 +547,14 @@ fn a_pinned_version_installs_beside_the_managed_one_without_moving_bin() {
 	check_once(&root, &stub).expect("install");
 	let pinned = build(2, 1024);
 	stub.publish_version("18.9.4", &pinned);
-	let file = pin(&root, &stub.base, service::target(), "18.9.4", &|_| false).expect("pin");
+	let file = pin(&root, &stub.base, service::target(), "18.9.4", &|_| false, true).expect("pin");
 	assert_eq!(file, root.dir().join("versions/18.9.4"));
 	assert_eq!(fs::read(&file).expect("pinned"), pinned);
 	assert_eq!(fs::metadata(&file).expect("meta").permissions().mode() & 0o777, 0o755);
 	assert_eq!(fs::read_link(root.current()).expect("link"), Path::new("../versions/18.10.0"));
 	assert_eq!(root.load().installed.map(|i| i.version).as_deref(), Some("18.10.0"));
 	// Pinned again: the checked copy is there, nothing is downloaded.
-	pin(&root, &stub.base, service::target(), "18.9.4", &|_| false).expect("again");
+	pin(&root, &stub.base, service::target(), "18.9.4", &|_| false, true).expect("again");
 	assert_eq!(stub.count("/files/18.9.4"), 1);
 }
 
@@ -564,7 +565,7 @@ fn a_pinned_version_becomes_bin_omp_where_nothing_is_managed() {
 	let root = Root::at(&OMP, tmp.path().join("omp"), tmp.path());
 	let pinned = build(3, 1536);
 	stub.publish_version("18.9.4", &pinned);
-	let file = pin(&root, &stub.base, service::target(), "18.9.4", &|_| false).expect("pin");
+	let file = pin(&root, &stub.base, service::target(), "18.9.4", &|_| false, true).expect("pin");
 	assert_eq!(fs::read(root.current()).expect("bin/omp"), pinned);
 	assert_eq!(fs::canonicalize(root.current()).ok(), fs::canonicalize(&file).ok());
 	assert!(root.dir().join("manager.json").is_file());
@@ -588,11 +589,11 @@ fn a_pinned_version_without_a_build_fails_and_changes_nothing() {
 	let tmp = tempfile::tempdir().expect("tmp");
 	let root = Root::at(&OMP, tmp.path().join("omp"), tmp.path());
 	let error =
-		pin(&root, &stub.base, service::target(), "18.9.4", &|_| false).expect_err("no build");
+		pin(&root, &stub.base, service::target(), "18.9.4", &|_| false, true).expect_err("no build");
 	assert!(error.contains("18.9.4"), "{error}");
 	assert!(!root.current().exists());
 	assert_eq!(root.load(), State::default());
-	assert!(pin(&root, &stub.base, service::target(), "../18", &|_| false).is_err());
+	assert!(pin(&root, &stub.base, service::target(), "../18", &|_| false, true).is_err());
 }
 
 #[test]
@@ -940,7 +941,6 @@ fn omp_is_offered_once_by_what_the_login_path_runs() {
 	assert_eq!(offer(&fresh, Some(false), None), Some(OfferKind::Install), "no omp anywhere");
 	for (origin, source) in [
 		(Origin::Homebrew, Source::Homebrew),
-		(Origin::Mise, Source::Mise),
 		(Origin::Npm, Source::Npm),
 		(Origin::Bun, Source::Bun),
 		(Origin::Installer, Source::Installer),
@@ -989,7 +989,13 @@ fn omp_is_offered_once_by_what_the_login_path_runs() {
 	// Claimed: recorded before the window shows it, and never again.
 	let root = Root::at(&OMP, base.join("tern/omp"), &base);
 	let mise = found(Origin::Mise);
-	assert_eq!(claim_offer(&root, Some(true), Some(&mise)), Some(OfferKind::Takeover(Source::Mise)));
+	assert_eq!(claim_offer(&root, Some(true), Some(&mise)), None);
+	assert_eq!(claim_offer(&root, Some(false), Some(&mise)), None);
+	assert!(!root.load().offered);
+	assert_eq!(
+		claim_offer(&root, Some(true), Some(&found(Origin::Homebrew))),
+		Some(OfferKind::Takeover(Source::Homebrew))
+	);
 	assert!(root.load().offered);
 	assert!(
 		fs::read_to_string(root.dir().join("state.json"))
@@ -1003,6 +1009,84 @@ fn omp_is_offered_once_by_what_the_login_path_runs() {
 	assert!(root.load().offered && !root.load().managed);
 }
 
+/// A global request as mise lists it (`installed` or not), from the root.
+fn omp_request(installed: bool) -> Arc<mise::Catalog> {
+	let listed = format!(
+		r#"{{"oh-my-pi":[{{"version":"19.8.12","requested_version":"19.8.12","installed":{installed}}}]}}"#
+	);
+	Arc::new(mise::Catalog::read(mise::Host::Wsl, listed.as_bytes(), b"[]").unwrap())
+}
+
+/// Runs `root`'s manager over `jobs` with `catalog` until they run out.
+fn run_jobs(root: &Root, catalog: Option<Arc<mise::Catalog>>, jobs: Vec<Job>) -> Report {
+	let (send, rx) = flume::unbounded();
+	let (tx, events) = flume::unbounded();
+	for job in jobs {
+		send.send(job).unwrap();
+	}
+	drop(send);
+	run(Some(root.clone()), "http://127.0.0.1:9", NOWHERE, (true, catalog), &rx, &tx, &Wake::Noop);
+	events.try_iter().last().unwrap()
+}
+
+#[test]
+fn mise_protects_the_selected_version_from_takeover_and_queued_updates() {
+	let stub = Stub::start();
+	let (_tmp, root) = managed();
+	let build = build(1, 2048);
+	stub.publish("18.10.0", &build, None);
+	check_once(&root, &stub).unwrap();
+	assert!(root.active());
+	let report = run_jobs(&root, Some(omp_request(true)), vec![Job::Install, Job::Check]);
+	assert!(report.mise && report.offer.is_none() && report.failed.is_none());
+	assert!(!root.active());
+	assert!(!root.load().due(u64::MAX, true, true));
+	assert_eq!(fs::read(root.current()).unwrap(), build);
+	stop(&root, NOWHERE).unwrap();
+	assert!(!root.current().exists());
+}
+
+#[test]
+fn an_uninstalled_request_keeps_tern_running_its_copy() {
+	let stub = Stub::start();
+	let (_tmp, root) = managed();
+	stub.publish("18.10.0", &build(1, 2048), None);
+	check_once(&root, &stub).unwrap();
+	// The request protects itself from takeovers and queued updates, but
+	// nothing of mise's runs yet: Tern's omp stays the one launched.
+	let report = run_jobs(&root, Some(omp_request(false)), vec![Job::Install, Job::Check]);
+	assert!(report.mise && report.offer.is_none());
+	assert!(root.active());
+	assert!(!root.load().deferred);
+}
+
+#[test]
+fn tern_resumes_its_copy_once_the_installed_request_is_gone() {
+	let stub = Stub::start();
+	let (_tmp, root) = managed();
+	stub.publish("18.10.0", &build(1, 2048), None);
+	check_once(&root, &stub).unwrap();
+	run_jobs(&root, Some(omp_request(true)), Vec::new());
+	assert!(!root.active());
+	// The request removed, or a shell whose login has none: back to Tern's.
+	let report = run_jobs(&root, None, Vec::new());
+	assert!(!report.mise);
+	assert!(root.active());
+	assert!(root.load().due(u64::MAX, true, false));
+}
+
+#[test]
+fn a_cloud_pin_can_stay_private_to_the_session() {
+	let stub = Stub::start();
+	let tmp = tempfile::tempdir().unwrap();
+	let root = Root::at(&OMP, tmp.path().join("omp"), tmp.path());
+	let bytes = build(3, 1536);
+	stub.publish_version("18.9.4", &bytes);
+	let file = pin(&root, &stub.base, service::target(), "18.9.4", &|_| false, false).unwrap();
+	assert_eq!(fs::read(file).unwrap(), bytes);
+	assert!(!root.current().exists() && !root.load().managed);
+}
+
 #[test]
 fn a_window_reports_the_offer_once_when_it_claims_it() {
 	let tmp = tempfile::tempdir().expect("tmp");
@@ -1014,7 +1098,7 @@ fn a_window_reports_the_offer_once_when_it_claims_it() {
 		let thread = stencil_thread::Builder::new("tern-omp", stencil_thread::Qos::User)
 			.spawn(move || {
 				let wake = Wake::Noop;
-				run(Some(root), "http://127.0.0.1:9", NOWHERE, true, &rx, &tx, &wake);
+				run(Some(root), "http://127.0.0.1:9", NOWHERE, (true, None), &rx, &tx, &wake);
 			})
 			.expect("spawn");
 		// The thread reports before it waits for work; no work ends it.

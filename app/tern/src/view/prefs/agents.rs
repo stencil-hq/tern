@@ -114,12 +114,20 @@ pub fn discrete(settings: &AgentSettings) -> AgentSettings {
 fn choices(model: &TernPrefsModel) -> Vec<(String, String, String)> {
 	#[cfg(desktop)]
 	let (omp, found): (bool, Vec<(String, String, String)>) = (
-		model.agents_omp,
+		model.agents_omp.is_some(),
 		model
 			.agents_list
 			.iter()
-			.filter(|a| a.available)
-			.map(|agent| (agent.name.clone(), crate::agents::acp_command(&agent.id), String::new()))
+			.filter_map(|agent| {
+				let command = crate::agents::block_command(
+					agent,
+					model
+						.mise
+						.as_deref()
+						.filter(|_| model.remote_host.is_none()),
+				)?;
+				Some((agent.name.clone(), command, String::new()))
+			})
 			.collect(),
 	);
 	// No catalog on the web and iOS: omp alone.
@@ -133,7 +141,14 @@ fn choices(model: &TernPrefsModel) -> Vec<(String, String, String)> {
 	} else {
 		stencil_i18n::tr!("prefs.agents.not_found").into_owned()
 	};
-	std::iter::once((String::from("omp"), String::from(DEFAULT_AGENT), sub))
+	#[cfg(desktop)]
+	let omp = model
+		.agents_omp
+		.clone()
+		.unwrap_or_else(|| String::from(DEFAULT_AGENT));
+	#[cfg(not(desktop))]
+	let omp = String::from(DEFAULT_AGENT);
+	std::iter::once((String::from("omp"), omp, sub))
 		.chain(found)
 		.collect()
 }
@@ -832,6 +847,39 @@ fn acp_chats(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 		.cloned()
 		.collect();
 	for agent in builtins {
+		let name = &agent.name;
+		let sec = section(doc, prefs, name);
+		let mise = model.mise.as_deref().filter(|c| {
+			model.remote_host.is_none()
+				&& c.request(&agent.id).is_some()
+				&& (c.version(&agent.id).is_some() || agent.cli_path.is_none())
+		});
+		if let Some(c) = mise
+			&& let Some(request) = c.request(&agent.id)
+		{
+			let hint = if c.version(&agent.id).is_some() {
+				c.status(&agent.id)
+			} else {
+				request.hint()
+			};
+			let ctl = actions(
+				doc,
+				prefs,
+				sec,
+				&stencil_i18n::tr!("stage.managed.managed_by_host", host = c.host.label()),
+				&hint,
+			);
+			let button = doc.create(Tag::Button);
+			doc.append(ctl, button);
+			ui!(patch doc, button =>
+				<button class="btn sm" on:click={move |doc: &mut Document, _| {
+					crate::view::defer(doc, move |app| crate::view::managed::run_mise(app, request));
+				}}>{request.label()}</button>
+			);
+			if c.host.wsl() || !c.installed(&agent.id) {
+				continue;
+			}
+		}
 		let found = agent.cli_path.as_ref().map_or_else(
 			|| stencil_i18n::tr!("prefs.agents.not_installed").into_owned(),
 			|p| {
@@ -851,10 +899,18 @@ fn acp_chats(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 			},
 			_ => String::new(),
 		};
-		let name = &agent.name;
-		let sec = section(doc, prefs, name);
-		let ctl = agent_row(doc, prefs, model, sec, &agent, &format!("{found}{adapter}"));
-		super::remote::place_key(doc, prefs, model, ctl, "agents.keep_tui");
+		if mise.is_none() || matches!(agent.launch, Launch::Npm { .. }) {
+			let (label, hint) = if mise.is_some() {
+				(stencil_i18n::tr!("prefs.agents.acp_adapter").into_owned(), adapter.trim().to_owned())
+			} else {
+				(
+					stencil_i18n::tr!("prefs.agents.command_line_tool").into_owned(),
+					format!("{found}{adapter}"),
+				)
+			};
+			let ctl = agent_row(doc, prefs, model, sec, &agent, &label, &hint);
+			super::remote::place_key(doc, prefs, model, ctl, "agents.keep_tui");
+		}
 		let label = stencil_i18n::tr!(
 			"prefs.agents.open_name_as_an_acp_chat",
 			name = stencil_i18n::Arg::display(&(name))
@@ -965,6 +1021,7 @@ fn agent_row(
 	model: &TernPrefsModel,
 	sec: NodeId,
 	agent: &Agent,
+	label: &str,
 	hint: &str,
 ) -> NodeId {
 	let job = model.agents_jobs.iter().find(|j| j.id == agent.id).cloned();
@@ -972,7 +1029,7 @@ fn agent_row(
 		Some(error) => error.to_owned(),
 		None => hint.to_owned(),
 	};
-	let ctl = actions(doc, prefs, sec, &stencil_i18n::tr!("prefs.agents.command_line_tool"), &hint);
+	let ctl = actions(doc, prefs, sec, label, &hint);
 	if let Some(job) = job.filter(|j| j.running()) {
 		let span = doc.create(Tag::Span);
 		doc.append(ctl, span);

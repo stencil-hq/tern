@@ -104,6 +104,41 @@ pub fn shell_name(program: &str) -> String {
 	stem.trim_start_matches('-').to_ascii_lowercase()
 }
 
+/// Run a fixed script inside WSL's interactive login environment. Preserve
+/// the caller's pipes and argv, keeping startup chatter out of CLI output.
+#[cfg(any(all(desktop, windows), test))]
+macro_rules! wsl_login {
+	($body:literal) => {
+		concat!(
+			"exec 3<&0 4>&1 5>&2; ",
+			"s=$(getent passwd \"$(id -un)\" 2>/dev/null); s=${s##*:}; ",
+			"case $s in /*) ;; *) s=${SHELL:-/bin/sh} ;; esac; ",
+			"[ -x \"$s\" ] || s=/bin/sh; ",
+			"n=${s##*/}; ",
+			"case $n in bash|zsh|fish) ;; *) [ -L \"${s%/*}/shell\" ] && ",
+			"t=$(readlink -f \"${s%/*}/shell\") && n=${t##*/} ;; esac; ",
+			"r='exec 0<&3 1>&4 2>&5 3<&- 4>&- 5>&-; ",
+			"unset TERN_ENV_CAPTURE TERN_WSL_RUN; ",
+			$body,
+			"'; ",
+			"export TERN_ENV_CAPTURE=1; ",
+			"case $n in ",
+			"bash|zsh|sh|dash|ksh|mksh|ash|yash) ",
+			"exec \"$s\" -l -i -c \"$r\" _ \"$@\" </dev/null >/dev/null 2>/dev/null ;; ",
+			"fish) ",
+			"TERN_WSL_RUN=$r exec \"$s\" -l -i -c ",
+			"'exec /bin/sh -c \"$TERN_WSL_RUN\" _ $argv' -- \"$@\" </dev/null >/dev/null 2>/dev/null \
+			 ;; ",
+			"*) ",
+			"exec /bin/sh -l -c \"$r\" _ \"$@\" </dev/null >/dev/null 2>/dev/null ;; ",
+			"esac",
+		)
+	};
+}
+
+#[cfg(any(all(desktop, windows), test))]
+pub(crate) use wsl_login;
+
 /// The arguments that start shell `program` as an interactive login shell.
 ///
 /// By its [`shell_name`]: `-l` in the shells that take it, `-NoLogo` in

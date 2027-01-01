@@ -28935,6 +28935,12 @@ vi = "Quản lý omp"
 zh-Hans = "管理 omp"
 zh-Hant = "管理 omp"
 
+[stage.managed.managed_by_host]
+en = "Managed by {host}"
+
+[stage.managed.managed_by_mise]
+en = "Managed by mise"
+
 [stage.managed.managed_by_tern]
 en = "Managed by Tern"
 ar = "بإدارة Tern"
@@ -28979,6 +28985,54 @@ ur = "Tern کے زیر انتظام"
 vi = "Được Tern quản lý"
 zh-Hans = "由 Tern 管理"
 zh-Hant = "由 Tern 管理"
+
+[stage.managed.mise_add]
+en = "Add to mise"
+
+[stage.managed.mise_adds]
+en = "Adds {tool} to your global {host} config and installs it."
+
+[stage.managed.mise_config_changed]
+en = "The mise configuration changed. Reopen Settings and try again."
+
+[stage.managed.mise_controls_updates]
+en = "{host} controls automatic updates. Updating keeps your version request."
+
+[stage.managed.mise_copy_paused]
+en = "Tern’s copy is paused while mise runs it. Stop managing removes only that copy."
+
+[stage.managed.mise_couldn_t_update]
+en = "mise couldn’t update {tool}"
+
+[stage.managed.mise_install]
+en = "Install with mise"
+
+[stage.managed.mise_install_with]
+en = "Install {tool} with {host}"
+
+[stage.managed.mise_installs_request]
+en = "Install the version requested by your global {host} config."
+
+[stage.managed.mise_manage_in_config]
+en = "Install and update this tool in your global mise config."
+
+[stage.managed.mise_not_found]
+en = "mise not found"
+
+[stage.managed.mise_not_installed]
+en = "{tool} · not installed"
+
+[stage.managed.mise_paused]
+en = "Tern’s {name} is paused for mise"
+
+[stage.managed.mise_pinned]
+en = "pinned"
+
+[stage.managed.mise_update]
+en = "Update with mise"
+
+[stage.managed.mise_version_not_installed]
+en = "{tool} {version} · not installed"
 
 [stage.managed.no_build_published_for_this_machine_yet]
 en = "No {name} build published for this machine yet · checked {checked}"

@@ -586,42 +586,6 @@ impl Source {
 	}
 }
 
-/// Builds the POSIX `sh` launcher run inside WSL (`--exec /bin/sh -c`) that
-/// saves stdin/stdout/stderr to descriptors 3/4/5, resolves the user's login
-/// shell (`/etc/passwd`, else `$SHELL`, else `/bin/sh`, following a NixOS-WSL
-/// wrapper's sibling `shell` symlink as `stencil_term::shell` does), starts it
-/// as an interactive login shell with startup I/O on `/dev/null`, and runs
-/// `$body` after restoring the original descriptors.
-#[cfg(any(all(desktop, windows), test))]
-macro_rules! wsl_gh_script {
-	($body:literal) => {
-		concat!(
-			"exec 3<&0 4>&1 5>&2; ",
-			"s=$(getent passwd \"$(id -un)\" 2>/dev/null); s=${s##*:}; ",
-			"case $s in /*) ;; *) s=${SHELL:-/bin/sh} ;; esac; ",
-			"[ -x \"$s\" ] || s=/bin/sh; ",
-			"n=${s##*/}; ",
-			"case $n in bash|zsh|fish) ;; *) [ -L \"${s%/*}/shell\" ] && ",
-			"t=$(readlink -f \"${s%/*}/shell\") && n=${t##*/} ;; esac; ",
-			"r='exec 0<&3 1>&4 2>&5 3<&- 4>&- 5>&-; ",
-			"unset TERN_ENV_CAPTURE TERN_WSL_GH_RUN; ",
-			$body,
-			"'; ",
-			"export TERN_ENV_CAPTURE=1; ",
-			"case $n in ",
-			"bash|zsh|sh|dash|ksh|mksh|ash|yash) ",
-			"exec \"$s\" -l -i -c \"$r\" _ \"$@\" </dev/null >/dev/null 2>/dev/null ;; ",
-			"fish) ",
-			"TERN_WSL_GH_RUN=$r exec \"$s\" -l -i -c ",
-			"'exec /bin/sh -c \"$TERN_WSL_GH_RUN\" _ $argv' -- \"$@\" </dev/null >/dev/null \
-			 2>/dev/null ;; ",
-			"*) ",
-			"exec /bin/sh -l -c \"$r\" _ \"$@\" </dev/null >/dev/null 2>/dev/null ;; ",
-			"esac",
-		)
-	};
-}
-
 /// Shell snippet run inside WSL by [`wsl_gh_command`].
 ///
 /// Runs the user's interactive login shell with startup I/O on `/dev/null` so
@@ -633,7 +597,7 @@ macro_rules! wsl_gh_script {
 /// and passes `args` verbatim via `"$@"`. Its first output line is
 /// [`WSL_GH_MARK`], which [`wsl_gh_output`] takes off again.
 #[cfg(any(all(desktop, windows), test))]
-const WSL_GH_SCRIPT: &str = wsl_gh_script!(
+const WSL_GH_SCRIPT: &str = crate::profile::wsl_login!(
 	"command -v gh >/dev/null 2>&1 || exit 127; echo tern-gh; export GH_PROMPT_DISABLED=1 \
 	 GH_NO_UPDATE_NOTIFIER=1 NO_COLOR=1; exec gh \"$@\""
 );
@@ -645,7 +609,7 @@ const WSL_GH_MARK: &[u8] = b"tern-gh\n";
 /// Interactive variant of [`WSL_GH_SCRIPT`] for terminal tabs (`gh auth login`,
 /// `gh pr checkout`) that prompt the user on a PTY.
 #[cfg(any(all(desktop, windows), test))]
-const WSL_GH_INTERACTIVE_SCRIPT: &str = wsl_gh_script!("exec gh \"$@\"");
+const WSL_GH_INTERACTIVE_SCRIPT: &str = crate::profile::wsl_login!("exec gh \"$@\"");
 
 /// Builds a `wsl.exe` command that runs `gh args` inside `distro`'s interactive
 /// login shell.

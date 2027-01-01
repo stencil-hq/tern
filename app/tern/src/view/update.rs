@@ -857,23 +857,32 @@ pub fn section<M: PrefsModel<Settings = crate::settings::Settings>>(
 		|s| s.auto_update,
 		|s, v| s.auto_update = v,
 	);
-	switch_with_note(
-		doc,
-		prefs,
-		model,
-		sec,
-		&stencil_i18n::tr!("core.update_view.update_tools_automatically"),
-		&stencil_i18n::tr!("core.update_view.keep_tools_updated"),
-		Some(|on| {
-			if on {
-				stencil_i18n::tr!("core.update_view.install_tools")
-			} else {
-				stencil_i18n::tr!("core.update_view.manual_tools")
-			}
-		}),
-		|s| s.update_tools,
-		|s, v| s.update_tools = v,
-	);
+	let tools: Vec<_> = crate::managed::TOOLS
+		.iter()
+		.filter(|tool| {
+			doc.context::<super::managed::ManagedState>(doc.root())
+				.and_then(|s| s.for_tool(tool))
+				.is_some_and(|s| s.installed && !s.mise)
+		})
+		.map(|tool| tool.title)
+		.collect();
+	if !tools.is_empty() {
+		let tools = stencil_i18n::format_list(
+			&stencil_i18n::active_locale(),
+			&tools,
+			stencil_i18n::ListStyle::And,
+		);
+		switch(
+			doc,
+			prefs,
+			model,
+			sec,
+			&stencil_i18n::tr!("core.update_view.update_tools_automatically", tools = tools.as_str()),
+			&stencil_i18n::tr!("core.update_view.keep_tools_updated"),
+			|s| s.update_tools,
+			|s, v| s.update_tools = v,
+		);
+	}
 	switch(
 		doc,
 		prefs,
@@ -1039,6 +1048,9 @@ pub enum Script {
 	/// Shows the auto update up to date, checked just now.
 	#[op("update idle")]
 	Idle,
+	/// Shows desktop CLI ownership from a mise global configuration.
+	#[op("update mise")]
+	Mise,
 	/// Shows the auto update checking.
 	#[op("update checking")]
 	Checking,
@@ -1115,6 +1127,10 @@ impl Script {
 		let (release, size) = sample();
 		let status = match self {
 			Self::Idle => Status::Idle { checked: crate::account::now() },
+			Self::Mise => {
+				super::managed::sample_mise(app);
+				Status::Idle { checked: crate::account::now() }
+			},
 			Self::Checking => Status::Checking,
 			Self::Downloading(Percent(percent)) => {
 				Status::Downloading { release, received: size / 100 * u64::from(*percent), total: size }

@@ -312,7 +312,7 @@ fn open(app: &mut Tern, hovered: bool) {
 		let available = match block {
 			Block::Command(command) => command.available(app),
 			#[cfg(desktop)]
-			Block::Omp => app.session.agents.omp(),
+			Block::Omp => super::managed::omp_command(app).is_some(),
 			#[cfg(not(desktop))]
 			Block::Omp => true,
 		};
@@ -448,7 +448,12 @@ fn open_block(app: &mut Tern, block: Block, landing: Landing) {
 	match block {
 		Block::Command(command) => command.run(app),
 		Block::Omp => {
-			app.session.new_agent_block(String::from(DEFAULT_AGENT));
+			#[cfg(desktop)]
+			let command =
+				super::managed::omp_command(app).unwrap_or_else(|| String::from(DEFAULT_AGENT));
+			#[cfg(not(desktop))]
+			let command = String::from(DEFAULT_AGENT);
+			app.session.new_agent_block(command);
 			app.render();
 		},
 	}

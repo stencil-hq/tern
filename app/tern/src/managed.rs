@@ -21,8 +21,9 @@
 //! (one executable), into a folder of its own, keeps it on the newest stable
 //! build from build.stencil.so ([`service::build_url`]), puts it first on
 //! `PATH` in the panes it starts ([`pane_path`]) and makes it the `omp` the
-//! user's own shells run where it can ([`global`]), however omp was installed
-//! before (Homebrew, mise, npm or bun, Nix, its installer, or not at all).
+//! user's own shells run where it can ([`global`]). A command managed by
+//! mise stays with mise instead: no takeover, links or scheduled downloads.
+//! Only a user action asks mise to install or upgrade it ([`mise`]).
 //!
 //! The folder ([`Root`]: `omp` in Tern's state folder, `$XDG_DATA_HOME/tern/
 //! omp` on Linux, never a cache) is laid out as omp expects of a manager:
@@ -102,6 +103,7 @@
 
 mod engine;
 mod global;
+pub(crate) mod mise;
 mod unpack;
 
 use std::{
@@ -109,7 +111,10 @@ use std::{
 	fs::{self, File},
 	io::{self, BufWriter, Read as _},
 	path::{Path, PathBuf},
-	sync::atomic::{self, AtomicBool},
+	sync::{
+		Arc,
+		atomic::{self, AtomicBool},
+	},
 	time::{Duration, Instant},
 };
 
@@ -376,6 +381,11 @@ impl Root {
 		&self.current
 	}
 
+	/// A previous Tern install stays on disk while mise owns the command.
+	pub(crate) fn active(&self) -> bool {
+		self.current.is_file() && !self.load().deferred
+	}
+
 	/// Installs omp `version` exactly from the build service
 	/// ([`service::build_url`]) for this machine's target, beside the build
 	/// `bin/omp` runs (which stays), or as `bin/omp` when Tern runs none
@@ -384,7 +394,16 @@ impl Root {
 	/// # Errors
 	/// No such build for this target, or the download or install failed.
 	pub fn install_pinned(&self, version: &str) -> Result<PathBuf, String> {
-		pin(self, &service::build_url(), service::target(), version, &running_from())
+		// A cloud session may need its own exact build. That must not
+		// change which tool the next local pane will run.
+		let promote = self.tool.command().is_none()
+			|| !mise::owns(
+				self.tool,
+				survey(self, SYSTEM).as_ref(),
+				false,
+				mise::Discovery::new("").get(self.tool).as_deref(),
+			);
+		pin(self, &service::build_url(), service::target(), version, &running_from(), promote)
 	}
 
 	/// `versions`.
@@ -543,6 +562,13 @@ struct State {
 	/// The user asked Tern to manage omp (and hasn't asked it to stop).
 	#[serde(default)]
 	managed:    bool,
+	/// mise installed what the current shell's global request names, so
+	/// Tern's copy steps aside: it keeps its versions (until Stop
+	/// managing) but isn't launched, linked or updated. Cleared again, and
+	/// the copy relinked, once that installed request goes away
+	/// ([`defer_to_mise`]).
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	deferred:   bool,
 	/// Unix seconds of the last check that got an answer.
 	#[serde(default)]
 	checked:    u64,
@@ -579,6 +605,7 @@ impl State {
 		let scheduled = auto || (asked && self.waiting.is_some());
 		scheduled
 			&& self.managed
+			&& !self.deferred
 			&& (self.waiting.is_some() || now.abs_diff(self.checked) >= update::CHECK_EVERY.as_secs())
 	}
 
@@ -615,8 +642,6 @@ pub enum OfferKind {
 pub enum Source {
 	/// Homebrew.
 	Homebrew,
-	/// mise.
-	Mise,
 	/// A global npm (or pnpm) package.
 	Npm,
 	/// A global bun package.
@@ -631,11 +656,11 @@ pub enum Source {
 /// omp, once a window has offered it, or while the login shell hasn't said
 /// what its `PATH` runs (`on_path: None`). With no `omp` on it, installing
 /// it; with one installed by a package manager Tern can stand beside
-/// (Homebrew, mise, npm, bun), omp's installer or as a plain executable
-/// (`other`, the first one on the `PATH`), managing it. A source checkout
-/// (a development install) and a Nix or Guix store's omp get nothing.
+/// (Homebrew, npm, bun), omp's installer or as a plain executable
+/// (`other`, the first one on the `PATH`), managing it. Leave development
+/// installs, mise, Nix and Guix alone.
 fn offer_for(state: &State, on_path: Option<bool>, other: Option<&Other>) -> Option<OfferKind> {
-	if state.managed || state.offered {
+	if state.managed || state.offered || other.is_some_and(|o| o.origin == Origin::Mise) {
 		return None;
 	}
 	if !on_path? {
@@ -644,12 +669,11 @@ fn offer_for(state: &State, on_path: Option<bool>, other: Option<&Other>) -> Opt
 	let other = other.filter(|other| other.checkout.is_none())?;
 	let source = match other.origin {
 		Origin::Homebrew => Source::Homebrew,
-		Origin::Mise => Source::Mise,
 		Origin::Npm => Source::Npm,
 		Origin::Bun => Source::Bun,
 		Origin::Installer => Source::Installer,
 		Origin::Other => Source::Binary(other.path.clone()),
-		Origin::NixStore | Origin::Checkout => return None,
+		Origin::Mise | Origin::NixStore | Origin::Checkout => return None,
 	};
 	Some(OfferKind::Takeover(source))
 }
@@ -1370,7 +1394,7 @@ fn fetch_file(
 /// {version}/{target}` at `base`, checked as every install is) into
 /// `versions`, under the check lock, and returns its executable. `bin/omp`
 /// stays as it is when Tern runs another build already; on a machine where
-/// Tern runs none, the pinned build becomes the managed `bin/omp`.
+/// Tern runs none, it becomes `bin/omp` only when `promote` permits it.
 ///
 /// # Errors
 /// The version can't name a file, the build service has no build of it for
@@ -1381,6 +1405,7 @@ fn pin(
 	target: &str,
 	version: &str,
 	running: &dyn Fn(&Path) -> bool,
+	promote: bool,
 ) -> Result<PathBuf, String> {
 	let tool = root.tool.name;
 	let _span = tracing::debug_span!("tool_pin", tool, version).entered();
@@ -1410,7 +1435,8 @@ fn pin(
 	// A version's answer carries no patch: the file comes whole (or is
 	// there already).
 	let via = fetch(root, &offer, None, &mut |_, _| {})?;
-	if current.is_none() {
+	let managed = promote && !state.deferred && current.is_none();
+	if managed {
 		switch(root, &offer.version, running)
 			.map_err(|e| format!("{}: {e}", root.current().display()))?;
 		root
@@ -1424,7 +1450,7 @@ fn pin(
 			})
 			.map_err(lock_error)?;
 	}
-	tracing::info!(tool, version, managed = current.is_none(), "pinned version installed");
+	tracing::info!(tool, version, managed, "pinned version installed");
 	Ok(root.target(&offer.version))
 }
 
@@ -1725,7 +1751,7 @@ pub fn pane_path(env: &mut Vec<(String, String)>, base: Option<&[(String, String
 		.iter()
 		.filter(|tool| tool.command().is_some())
 		.filter_map(|tool| Root::locate(tool))
-		.filter(|root| root.current().is_file())
+		.filter(Root::active)
 		.map(|root| root.bin())
 		.collect();
 	#[cfg(unix)]
@@ -1734,6 +1760,16 @@ pub fn pane_path(env: &mut Vec<(String, String)>, base: Option<&[(String, String
 		.and_then(stencil_login::env::own_bin_leading)
 	{
 		bins.push(own.to_path_buf());
+	}
+	#[cfg(windows)]
+	if let Some(path) = current_path(env, base) {
+		let full = mise::with_shims(base, path.clone().into());
+		if full != path.as_str()
+			&& let Ok(full) = full.into_string()
+		{
+			env.retain(|(key, _)| !is_path(key));
+			env.push((String::from("PATH"), full));
+		}
 	}
 	if !bins.is_empty() {
 		path_first(env, base, &bins);
@@ -1824,42 +1860,53 @@ pub enum Busy {
 /// Where omp stands, as the window shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+	/// The current login's global requests, shared with the agent picker.
+	pub(crate) catalog:   Option<Arc<mise::Catalog>>,
+	/// The mise operation this report finishes, and why it failed: set on
+	/// that operation's own report only, never on a refresh's.
+	pub(crate) mise_done: Option<(mise::Request, Option<String>)>,
+	/// This tool belongs to mise, including a shim with no global request.
+	pub(crate) mise:      bool,
 	/// Tern manages omp (the user asked).
-	pub managed:   bool,
+	pub managed:          bool,
 	/// The version `bin/omp` runs.
-	pub installed: Option<String>,
+	pub installed:        Option<String>,
 	/// How it got there ([`Installed::via`]).
-	pub via:       Option<Via>,
+	pub via:              Option<Via>,
 	/// When a check last got an answer (Unix seconds; 0: never).
-	pub checked:   u64,
+	pub checked:          u64,
 	/// That answer: nothing published for this target yet.
-	pub no_build:  bool,
+	pub no_build:         bool,
 	/// What is under way.
-	pub busy:      Option<Busy>,
+	pub busy:             Option<Busy>,
 	/// Why the last check, install or stop failed.
-	pub failed:    Option<String>,
+	pub failed:           Option<String>,
 	/// Where the user's own shells find Tern's omp: the link Tern made
 	/// (macOS, Linux) or `bin` on the user's `Path` (Windows).
-	pub link:      Option<PathBuf>,
+	pub link:             Option<PathBuf>,
 	/// The first other omp on the login shell's `PATH` (the user's `Path`
 	/// on Windows).
-	pub other:     Option<Other>,
+	pub other:            Option<Other>,
 	/// No folder for omp (no home).
-	pub no_root:   bool,
+	pub no_root:          bool,
 	/// Offer omp now (to install it, or to manage the one the user has): this
 	/// window claimed the first-time offer ([`claim_offer`]), recorded as
 	/// shown.
-	pub offer:     Option<OfferKind>,
+	pub offer:            Option<OfferKind>,
 	/// A newer version waiting for its patch from the build service.
-	pub waiting:   Option<String>,
+	pub waiting:          Option<String>,
 	/// What holds an engine's link path when it isn't Tern's link.
-	pub occupant:  Option<Occupant>,
+	pub occupant:         Option<Occupant>,
 }
 
 // ------------------------------------------------------------------ worker
 
 /// Work for the manager.
 enum Job {
+	/// Settings reopened, or the user's shell changed.
+	Refresh(Arc<mise::Discovery>),
+	/// A user action for a particular mise request.
+	Mise(mise::Request),
 	/// Manage omp from now on, and install it now.
 	Install,
 	/// Check for a newer omp now.
@@ -1891,14 +1938,35 @@ impl Manager {
 	///
 	/// # Errors
 	/// The thread could not start.
-	pub fn start(tool: &'static Tool, auto: bool, wake: Wake) -> io::Result<Self> {
+	pub(crate) fn start(
+		tool: &'static Tool,
+		auto: bool,
+		wake: Wake,
+		discovery: Arc<mise::Discovery>,
+	) -> io::Result<Self> {
 		let (jobs, rx) = flume::unbounded();
 		let (tx, events) = flume::unbounded();
 		stencil_thread::Builder::new(format!("tern-{}", tool.name), stencil_thread::Qos::User)
 			.spawn(move || {
-				run(Root::locate(tool), &service::build_url(), SYSTEM, auto, &rx, &tx, &wake);
+				run(
+					Root::locate(tool),
+					&service::build_url(),
+					SYSTEM,
+					(auto, discovery.get(tool)),
+					&rx,
+					&tx,
+					&wake,
+				);
 			})?;
 		Ok(Self { jobs, events, asked: AtomicBool::new(false) })
+	}
+
+	pub(crate) fn refresh(&self, discovery: Arc<mise::Discovery>) {
+		let _ = self.jobs.send(Job::Refresh(discovery));
+	}
+
+	pub(crate) fn mise(&self, request: mise::Request) {
+		let _ = self.jobs.send(Job::Mise(request));
 	}
 
 	/// Turns the checks on its schedule on or off; Check for updates works
@@ -1943,7 +2011,7 @@ impl Manager {
 	pub fn poll(&self) -> Option<Report> {
 		let mut latest: Option<Report> = None;
 		while let Ok(mut report) = self.events.try_recv() {
-			if report.offer.is_none() {
+			if !report.mise && report.offer.is_none() {
 				report.offer = latest.and_then(|r| r.offer);
 			}
 			latest = Some(report);
@@ -1959,7 +2027,7 @@ fn run(
 	root: Option<Root>,
 	base: &str,
 	outside: Outside,
-	mut auto: bool,
+	(mut auto, mut catalog): (bool, Option<Arc<mise::Catalog>>),
 	jobs: &Receiver<Job>,
 	events: &Sender<Report>,
 	wake: &Wake,
@@ -1977,18 +2045,28 @@ fn run(
 		emit(Report { no_root: true, ..Report::default() });
 		return;
 	};
-	let mut failed = None;
-	emit(report(&root, &root.load(), None, failed.clone(), None));
-	// Which omp the user's shells run (the login shell answers within
-	// seconds, off the window's thread).
+	// Resolve ownership before the first actionable report or offer. A
+	// Windows PATH without omp says nothing about a WSL login.
 	let mut other = survey(&root, outside);
-	if root.tool.command().is_some()
-		&& let Some(kind) = claim_offer(&root, (outside.on_path)(&root), other.as_ref())
-	{
-		tracing::info!(tool = root.tool.name, ?kind, "offering tool");
-		let offer = report(&root, &root.load(), None, None, other.clone());
-		emit(Report { offer: Some(kind), ..offer });
+	let mut failed = defer_to_mise(&root, outside, other.as_ref(), catalog.as_deref()).err();
+	let mut mise_answer: Option<(mise::Request, Option<String>)> = None;
+	let settled =
+		|other: &Option<Other>, catalog: &Option<Arc<mise::Catalog>>, failed: &Option<String>| {
+			let state = root.load();
+			let mise = state.deferred
+				|| mise::owns(root.tool, other.as_ref(), state.managed, catalog.as_deref());
+			Report {
+				mise,
+				catalog: catalog.clone(),
+				mise_done: None,
+				..report(&root, &state, None, failed.clone(), other.clone())
+			}
+		};
+	let mut first = settled(&other, &catalog, &failed);
+	if !first.mise && root.tool.command().is_some_and(|cmd| cmd.offered) {
+		first.offer = claim_offer(&root, (outside.on_path)(&root), other.as_ref());
 	}
+	emit(first);
 	let mut next_try = Instant::now() + FIRST_CHECK;
 	// The user's Check for updates last asked: an update it left waiting
 	// for its patch goes on while scheduled checks are off.
@@ -2000,11 +2078,37 @@ fn run(
 			Err(RecvTimeoutError::Disconnected) => return,
 		};
 		let state = root.load();
+		let owned =
+			state.deferred || mise::owns(root.tool, other.as_ref(), state.managed, catalog.as_deref());
+		let mut progress = |report| emit(Report { catalog: catalog.clone(), ..report });
 		let outcome = match job {
-			Some(Job::Install) => Some(manage(&root, base, outside, &mut emit, &mut other)),
+			Some(Job::Refresh(probe)) => {
+				catalog = probe.get(root.tool);
+				other = survey(&root, outside);
+				if let Err(why) = defer_to_mise(&root, outside, other.as_ref(), catalog.as_deref()) {
+					failed = Some(why);
+				}
+				None
+			},
+			Some(Job::Mise(request)) => {
+				let mut busy = settled(&other, &catalog, &None);
+				busy.busy = Some(Busy::Checking);
+				emit(busy);
+				let result = request.run().and_then(|after| {
+					catalog = Some(after);
+					other = survey(&root, outside);
+					defer_to_mise(&root, outside, other.as_ref(), catalog.as_deref())
+				});
+				// Only this operation's own report answers it: a Refresh
+				// settling meanwhile is not its outcome.
+				mise_answer = Some((request, result.clone().err()));
+				Some(result)
+			},
+			Some(Job::Install | Job::Check) if owned => None,
+			Some(Job::Install) => Some(manage(&root, base, outside, &mut progress, &mut other)),
 			Some(Job::Check) => {
 				asked = true;
-				Some(check(&root, base, outside, true, &mut emit, &mut other))
+				Some(check(&root, base, outside, true, &mut progress, &mut other))
 			},
 			Some(Job::Auto(on)) => {
 				auto = on;
@@ -2016,13 +2120,13 @@ fn run(
 				None
 			},
 			Some(Job::Stop) => {
-				emit(report(&root, &state, Some(Busy::Stopping), None, other.clone()));
+				emit(Report { busy: Some(Busy::Stopping), ..settled(&other, &catalog, &None) });
 				let stopped = stop(&root, outside);
 				other = survey(&root, outside);
 				Some(stopped)
 			},
-			None if state.due(account::now(), auto, asked) && Instant::now() >= next_try => {
-				Some(check(&root, base, outside, false, &mut emit, &mut other))
+			None if !owned && state.due(account::now(), auto, asked) && Instant::now() >= next_try => {
+				Some(check(&root, base, outside, false, &mut progress, &mut other))
 			},
 			None => None,
 		};
@@ -2033,8 +2137,71 @@ fn run(
 				tracing::warn!(tool = root.tool.name, reason = %why, "tool manager failed");
 			}
 		}
-		emit(report(&root, &root.load(), None, failed.clone(), other.clone()));
+		emit(Report { mise_done: mise_answer.take(), ..settled(&other, &catalog, &failed) });
 	}
+}
+
+/// Whether mise has what takes over a Tern install's launch: an installed
+/// global request in the current shell, or its shim ahead on the `PATH`. A
+/// request with no installed version yet protects the request (no offers,
+/// no takeover) but mustn't leave the user with no omp at all.
+fn supersedes(tool: &Tool, other: Option<&Other>, catalog: Option<&mise::Catalog>) -> bool {
+	other.is_some_and(|o| o.origin == Origin::Mise)
+		|| catalog.is_some_and(|c| c.installed(tool.name))
+}
+
+/// Brings a Tern install's placements in line with who launches the
+/// command now. mise taking over (an installed request, [`supersedes`])
+/// releases only placements Tern made, keeping the old build and the
+/// ability to remove it explicitly; that installed request gone again
+/// (removed, or another shell's login without it) restores them, so Tern's
+/// copy runs and updates as before. The daemon reads the same state on
+/// every spawn.
+fn defer_to_mise(
+	root: &Root,
+	outside: Outside,
+	other: Option<&Other>,
+	catalog: Option<&mise::Catalog>,
+) -> Result<(), String> {
+	let takes_over = supersedes(root.tool, other, catalog);
+	let state = root.load();
+	if !state.managed || state.deferred == takes_over {
+		return Ok(());
+	}
+	let fail = |e: io::Error| format!("{}: {e}", root.dir().display());
+	let _lock = root.lock(CHECK_LOCK).map_err(fail)?;
+	let state = root.load();
+	if !state.managed || state.deferred == takes_over {
+		return Ok(());
+	}
+	if takes_over {
+		root
+			.update(|s| {
+				s.deferred = true;
+				s.waiting = None;
+			})
+			.map_err(fail)?;
+		// Keep the receipt: Stop can retry a failed unlink and already
+		// verifies that a link still belongs to this root.
+		if state.path_entry || state.link.is_some() {
+			(outside.unlink)(root, &state);
+		}
+	} else {
+		let linked = if root.current().is_file() {
+			(outside.link)(root, &state)
+		} else {
+			global::Linked::default()
+		};
+		root
+			.update(|s| {
+				s.deferred = false;
+				s.link = linked.link;
+				s.path_entry = linked.path_entry;
+			})
+			.map_err(fail)?;
+		tracing::info!(tool = root.tool.name, "mise no longer launches it; Tern's copy is back");
+	}
+	Ok(())
 }
 
 /// The report `state` makes, with what is under way (`busy`), the last
@@ -2051,6 +2218,9 @@ fn report(
 		Kind::Engine(_) => root.has(&i.version),
 	});
 	Report {
+		catalog: None,
+		mise_done: None,
+		mise: state.deferred,
 		managed: state.managed,
 		installed: installed.map(|installed| installed.version.clone()),
 		via: installed.and_then(|installed| installed.via.clone()),
@@ -2111,7 +2281,7 @@ fn check(
 ) -> Result<(), String> {
 	let _span = tracing::debug_span!("tool_check", tool = root.tool.name).entered();
 	let state = root.load();
-	if !state.managed {
+	if !state.managed || state.deferred {
 		return Ok(());
 	}
 	emit(report(root, &state, Some(Busy::Checking), None, other.clone()));
@@ -2127,7 +2297,7 @@ fn check(
 		lock
 	};
 	let state = root.load();
-	if !state.managed {
+	if !state.managed || state.deferred {
 		return Ok(());
 	}
 	let installed = state.installed.clone().filter(|i| root.has(&i.version));

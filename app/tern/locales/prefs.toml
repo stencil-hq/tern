@@ -22140,6 +22140,9 @@ vi = "Chương trình"
 zh-Hans = "程序"
 zh-Hant = "程式"
 
+[prefs.agents.acp_adapter]
+en = "ACP adapter"
+
 [prefs.agents.chat_style]
 en = "Chat style"
 ar = "نمط المحادثة"

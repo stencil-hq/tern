@@ -38,10 +38,15 @@ pub fn version_in(out: &[u8]) -> Option<String> {
 /// only sees after a restart, nor a link in the user's shells.
 pub fn command() -> Option<std::process::Command> {
 	match Root::locate(&OMP)
+		.filter(Root::active)
 		.map(|root| root.current().to_path_buf())
-		.filter(|omp| omp.is_file())
 	{
 		Some(own) => Some(stencil_login::omp::command_at(&own)),
+		#[cfg(windows)]
+		None => stencil_os::path::which("omp", &crate::managed::mise::agent_path(), None)
+			.map(|file| stencil_login::omp::command_at(&file))
+			.or_else(stencil_login::omp::command),
+		#[cfg(not(windows))]
 		None => stencil_login::omp::command(),
 	}
 }

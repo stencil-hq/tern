@@ -1,0 +1,8 @@
+# CLI versions and update ownership, without invoking the user's toolchain.
+ready
+update mise
+prefs general
+prefs search "Managed by"
+shot mise-general
+prefs search "mise"
+shot mise-agents

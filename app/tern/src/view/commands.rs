@@ -1978,21 +1978,17 @@ impl Command {
 			Self::RestartSessionDaemon => super::daemon::restartable(app),
 			#[cfg(wasm)]
 			Self::RestartSessionDaemon => false,
-			// A desktop window: Install until Tern manages omp, then the rest.
 			#[cfg(desktop)]
 			Self::InstallOmp | Self::InstallOvnfs | Self::InstallAbkit => {
-				let tool = self.tool();
-				super::managed::applies(app, tool) && !super::managed::managed(app, tool)
+				super::managed::available(app, self.tool(), false)
 			},
 			#[cfg(desktop)]
-			Self::CheckOmpUpdates
-			| Self::StopManagingOmp
-			| Self::CheckOvnfsUpdates
-			| Self::StopManagingOvnfs
-			| Self::CheckAbkitUpdates
-			| Self::StopManagingAbkit => {
-				let tool = self.tool();
-				super::managed::applies(app, tool) && super::managed::managed(app, tool)
+			Self::CheckOmpUpdates | Self::CheckOvnfsUpdates | Self::CheckAbkitUpdates => {
+				super::managed::available(app, self.tool(), true)
+			},
+			#[cfg(desktop)]
+			Self::StopManagingOmp | Self::StopManagingOvnfs | Self::StopManagingAbkit => {
+				super::managed::managed(app, self.tool())
 			},
 			#[cfg(not(desktop))]
 			Self::InstallOmp

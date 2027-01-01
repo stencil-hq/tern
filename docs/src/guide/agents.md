@@ -21,6 +21,15 @@ date in the background and makes it the `omp` in every Tern terminal;
 **Check for omp updates** checks now and **Stop managing omp** leaves it to
 you.
 
+If you use [mise](https://mise.jdx.dev/), Settings › General › omp shows your global `oh-my-pi` request instead of offering a second copy.
+On Windows Tern checks your user Path, including mise shims, and checks the Linux login when your terminal shell is `wsl.exe`.
+**Add to mise** uses `mise use --global oh-my-pi` only when there is no request yet; **Install with mise** installs a missing version and **Update with mise** runs `mise upgrade --global oh-my-pi` without bumping a pin.
+Tern leaves [automatic updates](https://mise.jdx.dev/dev-tools/#automatic-tool-updates) to mise. Its own tool update switch only covers tools Tern manages.
+If you previously installed omp with Tern, that copy is paused. **Stop managing** removes Tern’s copy, not mise’s.
+
+Settings › Agents shows mise’s CLI separately from the ACP adapter for agents such as Claude Code and Codex.
+A mise agent in WSL opens in the distribution’s shell, not through a Windows adapter.
+
 How chats read is under Settings › Agents › Chat, and in the palette:
 **Chat style: Reader**, **Chat style: Spine**, **Chat style: Console**,
 **Fold work** (tool calls and thoughts under one "Worked for …" head, one

@@ -2263,12 +2263,27 @@ fn block_items(app: &Tern) -> Vec<Item> {
 #[cfg(desktop)]
 fn agent_items(app: &Tern) -> Vec<Item> {
 	let agents = &app.session.agents;
-	let omp = agents
-		.omp()
-		.then(|| ("omp", "omp", String::new(), String::from(crate::settings::DEFAULT_AGENT)));
-	let acp = agents.list().iter().filter(|a| a.available).map(|agent| {
-		let version = agent.version.clone().unwrap_or_default();
-		(&*agent.id, &*agent.name, version, crate::agents::acp_command(&agent.id))
+	let local =
+		crate::session::hosts::on_this_machine(crate::session::hosts::host_of(app.session.space));
+	let catalog = super::managed::catalog(app)
+		.filter(|_| local)
+		.map(AsRef::as_ref);
+	let omp = if local {
+		super::managed::omp_command(app)
+	} else {
+		agents
+			.omp()
+			.then(|| String::from(crate::settings::DEFAULT_AGENT))
+	}
+	.map(|command| ("omp", "omp", String::new(), command));
+	let acp = agents.list().iter().filter_map(|agent| {
+		let command = crate::agents::block_command(agent, catalog)?;
+		let version = if let Some(c) = catalog.filter(|c| c.installed(&agent.id)) {
+			c.host.label().to_owned()
+		} else {
+			agent.version.clone().unwrap_or_default()
+		};
+		Some((&*agent.id, &*agent.name, version, command))
 	});
 	let default = app.session.settings.agent_command.trim();
 	let mut commands = Vec::new();

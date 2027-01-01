@@ -350,11 +350,11 @@ Every command can be overridden. The override is consulted at the top of the com
 | `restart_to_update` | Restart to update | | | |
 | `go_back_to_previous_version` | Go back to the previous version | | | Desktop; while an update keeps the version it replaced |
 | `restart_session_daemon` | Restart session daemon | | | |
-| `install_omp` | Install omp | | | Desktop; until Tern manages omp |
-| `check_omp_updates` | Check for omp updates | | | While Tern manages omp |
+| `install_omp` | Install omp | | | Desktop; uses mise when available for a missing omp |
+| `check_omp_updates` | Check for omp updates | | | While Tern or mise manages omp |
 | `stop_managing_omp` | Stop managing omp | | | While Tern manages omp |
-| `install_ovnfs` | Install ovnfs | | | Desktop; until Tern manages ovnfs |
-| `check_ovnfs_updates` | Check for ovnfs updates | | | While Tern manages ovnfs |
+| `install_ovnfs` | Install ovnfs | | | Desktop; uses mise for a missing configured ovnfs |
+| `check_ovnfs_updates` | Check for ovnfs updates | | | While Tern or mise manages ovnfs |
 | `stop_managing_ovnfs` | Stop managing ovnfs | | | While Tern manages ovnfs |
 | `install_abkit` | Install ABKit | | | Desktop; until Tern manages ABKit |
 | `check_abkit_updates` | Check for ABKit updates | | | While Tern manages ABKit |

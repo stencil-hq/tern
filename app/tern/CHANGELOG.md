@@ -18,6 +18,7 @@ versions (`src/changelog.rs`).
 - **Session colors**: pick a color for any session from its menu, the Rename session popover or mobile session actions; the active session's color tints the top bar, column head or dock capsule
 - **Comments on documents**: comment on text in rendered Markdown and PDFs, or on a box drawn on a PDF page, then send them all to an agent at once
 - **Terminal Glimpse**: open a shell over the current tab from the palette or a shortcut, and hide it without stopping it
+- **mise**: Tern leaves your agent versions and automatic updates to mise, including in WSL, and lets you install and update them from Settings
 - **Password notices**: a command waiting for a password in a pane you are not looking at shows with your other waiting items, with a sound and notification (on by default, Settings › Agents › Notifications)
 - **Resizable Summon**: drag the quick terminal's edges to set its size, or down to a line to grow with output (macOS, Windows, some Wayland desktops); Distance from the top lowers its Drop card
 - **HTML pages**: clicking an HTML file in Files shows its page; Source (⌘E, Ctrl+E) switches to its text and back, and Use selection for find stays in the context menu

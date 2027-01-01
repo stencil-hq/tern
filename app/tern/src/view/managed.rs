@@ -22,7 +22,7 @@
 //! that: only the palette's actions, when the user runs them, and the
 //! status lines speak of it.
 
-use std::{convert::Infallible, path::Path};
+use std::{convert::Infallible, path::Path, sync::Arc};
 
 use stencil_i18n::tr;
 use stencil_kit::{
@@ -35,13 +35,13 @@ use tern_icons::Icon;
 
 use super::{Tern, git::pathpick::tilde, services::Capability};
 use crate::managed::{
-	Busy, COUNT, Kind, Manager, Occupant, OfferKind, Origin, Other, Report, Root, Source, TOOLS,
-	Theirs, Tool, Via,
+	Busy, COUNT, Kind, Manager, OMP, Occupant, OfferKind, Origin, Other, Report, Root, Source,
+	TOOLS, Theirs, Tool, Via, mise,
 };
 
 /// The window's side of every tool's manager, one per [`TOOLS`] slot.
 #[derive(Debug, Default)]
-pub struct Views([View; COUNT]);
+pub struct Views([View; COUNT], #[cfg(windows)] bool);
 
 /// The window's side of one tool's manager.
 #[derive(Debug, Default)]
@@ -64,6 +64,8 @@ pub struct View {
 /// An action the user ran, answered once the manager settles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Asked {
+	/// An explicit, scoped mise install or update.
+	Mise(mise::Request),
 	/// Install the tool.
 	Install,
 	/// Check for updates, with the version installed then.
@@ -96,12 +98,18 @@ pub fn launch(app: &mut Tern) {
 /// Starts the managers in a desktop window; elsewhere nothing.
 pub fn start(app: &mut Tern, wake: &stencil_thread::Wake) {
 	let auto = app.session.settings.update_tools;
+	let discovery = mise::Discovery::new(&app.session.settings.shell);
+	#[cfg(windows)]
+	{
+		app.desktop.managed.1 =
+			crate::profile::shell_name(app.session.settings.shell.trim()) == "wsl";
+	}
 	for tool in TOOLS {
 		let view = side(app, tool);
 		if !view.applies || view.manager.is_some() {
 			continue;
 		}
-		match Manager::start(tool, auto, wake.clone()) {
+		match Manager::start(tool, auto, wake.clone(), Arc::clone(&discovery)) {
 			Ok(manager) => {
 				view.manager = Some(manager);
 				view.auto = auto;
@@ -111,9 +119,53 @@ pub fn start(app: &mut Tern, wake: &stencil_thread::Wake) {
 	}
 }
 
+/// Pick up external installs, changes of pin and changes of shell without
+/// running a subprocess on every poll.
+pub(super) fn refresh(app: &Tern) {
+	let discovery = mise::Discovery::new(&app.session.settings.shell);
+	for tool in TOOLS {
+		if matches!(tool.kind, Kind::Command(_))
+			&& let Some(manager) = &seen(app, tool).manager
+		{
+			manager.refresh(Arc::clone(&discovery));
+		}
+	}
+}
+
+/// The command and agent pickers use the same login as the settings rows.
+pub(super) fn catalog(app: &Tern) -> Option<&Arc<mise::Catalog>> {
+	seen(app, &OMP).report.as_ref()?.catalog.as_ref()
+}
+
+/// The command omp's entry points (the palette, the new-block strip,
+/// Settings' default) run in this window's shell, and so whether they show
+/// omp: one answer for both. A global mise request decides when there is
+/// one, since its omp need not be on the `PATH` the shell starts with: its
+/// exact installed version with installs off, else nothing; otherwise the
+/// `omp` the agent scan found.
+pub(super) fn omp_command(app: &Tern) -> Option<String> {
+	omp_launch(catalog(app).map(AsRef::as_ref), app.session.agents.omp())
+}
+
+/// [`omp_command`] from its inputs.
+pub(super) fn omp_launch(catalog: Option<&mise::Catalog>, on_path: bool) -> Option<String> {
+	match catalog.filter(|c| c.version("omp").is_some()) {
+		Some(c) => c.launch("omp"),
+		None => on_path.then(|| String::from(crate::settings::DEFAULT_AGENT)),
+	}
+}
+
 /// Tells the running managers whether to update their tools on their own
 /// once `Settings::update_tools` changes.
 pub fn follow(app: &mut Tern) {
+	#[cfg(windows)]
+	{
+		let wsl = crate::profile::shell_name(app.session.settings.shell.trim()) == "wsl";
+		if app.desktop.managed.1 != wsl {
+			app.desktop.managed.1 = wsl;
+			refresh(app);
+		}
+	}
 	let auto = app.session.settings.update_tools;
 	for view in &mut app.desktop.managed.0 {
 		if view.auto != auto
@@ -164,15 +216,32 @@ pub fn poll(app: &mut Tern) {
 fn apply(app: &mut Tern, tool: &'static Tool, report: Report) {
 	let before = side(app, tool).report.replace(report);
 	let report = seen(app, tool).report.clone().unwrap_or_default();
+	let changed = before.as_ref().is_none_or(|old| {
+		old.managed != report.managed || old.mise != report.mise || old.catalog != report.catalog
+	});
 	if let Some(kind) = &report.offer {
 		offer(app, tool, kind);
 	}
-	if report.busy.is_none() {
-		if let Some(asked) = side(app, tool).asked.take() {
-			answer(app, tool, &asked, &report);
+	// A mise operation ends on its own report only: an idle snapshot from
+	// a refresh queued before it (opening Settings) must not stand in.
+	let finished = match side(app, tool).asked {
+		Some(Asked::Mise(request)) => report
+			.mise_done
+			.as_ref()
+			.is_some_and(|(done, _)| *done == request),
+		Some(_) => report.busy.is_none(),
+		None => false,
+	};
+	if finished || (report.busy.is_none() && side(app, tool).asked.is_none()) {
+		if let Some(asked) = side(app, tool).asked.take().filter(|_| finished) {
+			match asked {
+				Asked::Mise(request) => answer_mise(app, request, &report),
+				asked => answer(app, tool, &asked, &report),
+			}
 		} else if let (Some(was), Some(now)) =
 			(before.as_ref().and_then(|r| r.installed.as_ref()), report.installed.as_ref())
 			&& was != now
+			&& !report.mise
 			&& !local(&report)
 		{
 			stencil_kit::toast_level(
@@ -184,6 +253,9 @@ fn apply(app: &mut Tern, tool: &'static Tool, report: Report) {
 		}
 	}
 	app.render();
+	if changed && super::prefs::is_open(app) {
+		super::prefs::refresh(app);
+	}
 }
 
 /// What a background update's toast adds: what copies already running do
@@ -229,7 +301,6 @@ pub fn offer_message(kind: &OfferKind) -> MessageBox {
 				source => {
 					let name = match source {
 						Source::Homebrew => "Homebrew",
-						Source::Mise => "mise",
 						Source::Npm => "npm",
 						Source::Bun => "bun",
 						_ => "~/.omp",
@@ -263,7 +334,9 @@ pub fn offer_message(kind: &OfferKind) -> MessageBox {
 /// anything else leaves it (the offer never comes back).
 fn offered(app: &mut Tern, tool: &'static Tool, result: &DialogResult) {
 	side(app, tool).asking = false;
-	if matches!(result, DialogResult::Message { button: 0, .. }) {
+	if matches!(result, DialogResult::Message { button: 0, .. })
+		&& !seen(app, tool).report.as_ref().is_some_and(|r| r.mise)
+	{
 		install(app, tool);
 	} else {
 		tracing::info!(tool = tool.name, "offer declined");
@@ -393,10 +466,35 @@ fn reach(tool: &'static Tool, report: &Report) -> String {
 	}
 }
 
-/// Answers `asked` with where `tool` stands.
+/// Answers mise operation `request` with its own outcome
+/// ([`Report::mise_done`]).
+fn answer_mise(app: &mut Tern, request: mise::Request, report: &Report) {
+	let (level, text, sub) = match &report.mise_done {
+		Some((_, Some(why))) => (
+			ToastLevel::Error,
+			tr!("stage.managed.mise_couldn_t_update", tool = request.id),
+			why.clone(),
+		),
+		_ => {
+			app.session.agents.refresh(&app.session.settings.agents);
+			(
+				ToastLevel::Info,
+				format!("{} · mise", request.id),
+				report
+					.catalog
+					.as_ref()
+					.map_or_default(|c| c.status(request.id)),
+			)
+		},
+	};
+	stencil_kit::toast_level(&mut app.ui, level, &text, &sub);
+}
+
+/// Answers `asked` (a Tern install, check or stop) with where `tool` stands.
 fn answer(app: &mut Tern, tool: &'static Tool, asked: &Asked, report: &Report) {
 	let name = tool.title;
 	let (level, text, sub) = match (asked, report) {
+		(Asked::Mise(request), _) => return answer_mise(app, *request, report),
 		(Asked::Stop, Report { failed: Some(why), .. }) => (
 			ToastLevel::Error,
 			tr!("stage.managed.couldn_t_stop_managing", name = AsRef::<str>::as_ref(&name),),
@@ -470,13 +568,57 @@ fn answer(app: &mut Tern, tool: &'static Tool, asked: &Asked, report: &Report) {
 	stencil_kit::toast_level(&mut app.ui, level, &text, &sub);
 }
 
-/// Install `tool`: Tern manages it from now on and installs it now.
+fn request(tool: &Tool, report: &Report) -> Option<mise::Request> {
+	if !report.mise {
+		return None;
+	}
+	let catalog = report.catalog.as_ref()?;
+	if catalog.version(tool.name).is_none() && (report.other.is_some() || report.managed) {
+		return None;
+	}
+	catalog.request(tool.name)
+}
+
+/// Install or update exactly the named tool. No transition to Tern
+/// ownership, even if the request fails.
+pub(super) fn run_mise(app: &mut Tern, request: mise::Request) {
+	let tool = if request.id == "ovnfs" {
+		&crate::managed::OVNFS
+	} else {
+		&OMP
+	};
+	let view = side(app, tool);
+	if view.asked.is_none()
+		&& let Some(manager) = &view.manager
+	{
+		view.asked = Some(Asked::Mise(request));
+		manager.mise(request);
+	}
+}
+
+/// Install `tool` with its manager.
 pub fn install(app: &mut Tern, tool: &Tool) {
+	if let Some(report) = &seen(app, tool).report
+		&& report.mise
+	{
+		if let Some(job) = request(tool, report).filter(|r| !r.update() && !r.adds_config()) {
+			run_mise(app, job);
+		}
+		return;
+	}
 	ask(app, tool, Asked::Install, Manager::install);
 }
 
 /// Check for `tool` updates now.
 pub fn check(app: &mut Tern, tool: &Tool) {
+	if let Some(report) = &seen(app, tool).report
+		&& report.mise
+	{
+		if let Some(job) = request(tool, report).filter(|r| r.update()) {
+			run_mise(app, job);
+		}
+		return;
+	}
 	let installed = seen(app, tool)
 		.report
 		.as_ref()
@@ -511,10 +653,23 @@ pub fn managed(app: &Tern, tool: &Tool) -> bool {
 	seen(app, tool).report.as_ref().is_some_and(|r| r.managed)
 }
 
-/// Whether the window can manage `tool`: a running manager with a folder.
-pub fn applies(app: &Tern, tool: &Tool) -> bool {
+/// Don't expose a takeover (including through a shortcut) while the
+/// worker is still discovering the tool or when only a shim is known.
+pub(super) fn available(app: &Tern, tool: &Tool, update: bool) -> bool {
 	let view = seen(app, tool);
-	view.manager.is_some() && view.report.as_ref().is_none_or(|r| !r.no_root)
+	let Some(r) = &view.report else { return false };
+	view.manager.is_some()
+		&& !r.no_root
+		&& view.asked.is_none()
+		&& if r.mise {
+			// Adding a global request needs the explicit Settings action.
+			r.catalog
+				.as_ref()
+				.is_some_and(|c| c.version(tool.name).is_some())
+				&& request(tool, r).is_some_and(|job| job.update() == update)
+		} else {
+			r.managed == update
+		}
 }
 
 /// The palette rows' subtitle: where `tool` stands, in a few words.
@@ -523,6 +678,9 @@ pub fn summary(app: &Tern, tool: &'static Tool) -> String {
 		return String::new();
 	};
 	let name = tool.title;
+	if let Some(job) = request(tool, report) {
+		return job.hint();
+	}
 	match (&report.busy, &report.installed) {
 		(Some(Busy::Downloading { version, .. }), _) => tr!(
 			"stage.managed.downloading",
@@ -583,6 +741,9 @@ pub(super) fn describe(app: &Tern, tool: &'static Tool) -> (&'static str, Icon, 
 			("", Icon::Clock, tr!("stage.managed.looking_for", name = AsRef::<str>::as_ref(&name)))
 		};
 	};
+	if let Some(Asked::Mise(job)) = view.asked {
+		return ("", Icon::Fetch, format!("mise · {}…", job.id));
+	}
 	if report.no_root {
 		return (
 			"warn",
@@ -626,6 +787,24 @@ pub(super) fn describe(app: &Tern, tool: &'static Tool) -> (&'static str, Icon, 
 	}
 	if let Some(why) = &report.failed {
 		return ("warn", Icon::Warn, why.clone());
+	}
+	if report.mise {
+		if let Some(c) = &report.catalog
+			&& c.version(tool.name).is_some()
+		{
+			return ("", Icon::Info, c.status(tool.name));
+		}
+		if let Some(other) = &report.other {
+			return ("", Icon::Info, other_words(other));
+		}
+		if let Some(c) = &report.catalog {
+			return ("", Icon::Info, c.status(tool.name));
+		}
+		return (
+			"",
+			Icon::Info,
+			tr!("stage.managed.mise_paused", name = AsRef::<str>::as_ref(&name)),
+		);
 	}
 	let checked = stencil_time::ago(
 		i64::try_from(crate::account::now().saturating_sub(report.checked)).unwrap_or(i64::MAX),
@@ -749,6 +928,9 @@ pub(super) fn describe(app: &Tern, tool: &'static Tool) -> (&'static str, Icon, 
 pub(super) struct ManagedToolState {
 	pub name:      &'static str,
 	pub installed: bool,
+	pub mise:      bool,
+	pub request:   Option<mise::Request>,
+	pub ready:     bool,
 	pub tone:      &'static str,
 	pub icon:      Icon,
 	pub words:     String,
@@ -771,10 +953,33 @@ pub(super) fn snapshot(app: &Tern) -> ManagedState {
 			.iter()
 			.map(|tool| {
 				let (tone, icon, words) = describe(app, tool);
-				ManagedToolState { name: tool.name, installed: managed(app, tool), tone, icon, words }
+				let view = seen(app, tool);
+				let report = view.report.as_ref();
+				ManagedToolState {
+					name: tool.name,
+					installed: managed(app, tool),
+					tone,
+					icon,
+					words,
+					mise: report.is_some_and(|r| r.mise),
+					request: report.and_then(|r| request(tool, r)),
+					ready: view.manager.is_none()
+						|| report.is_some_and(|r| !r.no_root && r.busy.is_none()),
+				}
 			})
 			.collect(),
 	)
+}
+
+/// Desktop settings scenarios don't run managers or read real toolchains.
+pub(super) fn sample_mise(app: &mut Tern) {
+	app.session.agents.sample_builtins();
+	let catalog = mise::Catalog::read(mise::Host::Native, br#"{
+		"oh-my-pi": [{"version":"19.8.12","requested_version":"19.8.12","installed":true,"source":{"path":"~/.config/mise/config.toml"}}],
+		"claude-code": [{"version":"2.1.358","requested_version":"latest","installed":true}],
+		"codex": [{"version":"0.180.0","requested_version":"latest","installed":true}]
+	}"#, b"[]").map(Arc::new);
+	apply(app, &OMP, Report { mise: true, catalog, ..Report::default() });
 }
 
 /// Preferences › General › omp (› ovnfs, › ABKit): `tool`'s status line
@@ -797,11 +1002,26 @@ pub fn section(doc: &mut Document, prefs: stencil_kit::prefs::Prefs, tool: &'sta
 	let after = tool
 		.after_update
 		.map_or_default(|after| format!(" {after}."));
-	let buttons =
-		actions(doc, prefs, sec, &tr!("stage.managed.managed_by_tern"), &format!("{what}{after}"));
+	let owner = doc
+		.context::<ManagedState>(doc.root())
+		.and_then(|s| s.for_tool(tool));
+	let buttons = if let Some(entry) = owner.filter(|s| s.mise) {
+		let mut hint = entry.request.map_or_else(
+			|| tr!("stage.managed.mise_manage_in_config").into_owned(),
+			mise::Request::hint,
+		);
+		if entry.installed {
+			hint.push(' ');
+			hint.push_str(&tr!("stage.managed.mise_copy_paused"));
+		}
+		actions(doc, prefs, sec, &tr!("stage.managed.managed_by_mise"), &hint)
+	} else {
+		actions(doc, prefs, sec, &tr!("stage.managed.managed_by_tern"), &format!("{what}{after}"))
+	};
 	doc.mount_component::<Controls>(buttons, tool);
 	doc.on_action::<Control>(buttons, move |doc, &action| {
 		super::defer(doc, move |app| match action {
+			Control::Mise(job) => run_mise(app, job),
 			Control::Install => install(app, tool),
 			Control::Check => check(app, tool),
 			Control::Stop => stop(app, tool),
@@ -812,6 +1032,7 @@ pub fn section(doc: &mut Document, prefs: stencil_kit::prefs::Prefs, tool: &'sta
 
 #[derive(Clone, Copy)]
 enum Control {
+	Mise(mise::Request),
 	Install,
 	Check,
 	Stop,
@@ -834,21 +1055,28 @@ impl RetainedComponent for Controls {
 
 	fn render(doc: &mut Document, buttons: NodeId, tool: &mut &'static Tool) {
 		let tool = *tool;
-		let installed = doc
+		let entry = doc
 			.use_context::<ManagedState>(buttons)
-			.and_then(|s| s.for_tool(tool))
-			.is_some_and(|s| s.installed);
+			.and_then(|s| s.for_tool(tool));
+		let installed = entry.is_some_and(|s| s.installed);
+		let tern = entry.is_some_and(|s| s.ready && !s.mise);
+		let job = entry.filter(|s| s.ready).and_then(|s| s.request);
+		let stop = installed && entry.is_some_and(|s| s.ready);
 		ui!(patch doc, buttons =>
 			<div class="pf-ctl acts">
-				if installed {
+				if let Some(job) = job {
+					<button class="btn sm" on:click={Control::Mise(job)}>{job.label()}</button>
+				} else if tern && installed {
 					<button class="btn sm" on:click={Control::Check}>
 						<Icon props={Icon::Fetch}/>{tr!("stage.managed.check_for_updates")}
 					</button>
-					<button class="btn sm" on:click={Control::Stop}>{tr!("stage.managed.stop_managing")}</button>
-				} else {
+				} else if tern {
 					<button class="btn sm" on:click={Control::Install}>
 						<i:download/>{tr!("stage.managed.install", tool_title = tool.title)}
 					</button>
+				}
+				if stop {
+					<button class="btn sm" on:click={Control::Stop}>{tr!("stage.managed.stop_managing")}</button>
 				}
 			</div>
 		);
