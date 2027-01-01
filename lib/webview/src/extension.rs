@@ -361,6 +361,15 @@ impl WebViews {
 		}
 	}
 
+	/// Validates and normalizes `url` for a `PageAction::Load` originating
+	/// from view `id` against that slot's current origin policy; returns
+	/// `None` if the view is gone or the target is disallowed.
+	#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+	fn open_link_target(&self, doc: &Document, id: WebViewId, url: &str) -> Option<String> {
+		let node = self.views.node(id)?;
+		open_link_for_node(doc, node, url)
+	}
+
 	/// Carries row `chosen` of the context menu `page` asked for out on its
 	/// page: an Edit command as its key would, history, loading the link,
 	/// opening it as the page's new window would (to the element, like a
@@ -375,7 +384,11 @@ impl WebViews {
 		match action {
 			PageAction::Edit(command) => host.webview_edit(id, command),
 			PageAction::Go(nav) => host.webview_go(id, nav),
-			PageAction::Load(url) => host.webview_navigate(id, &url),
+			PageAction::Load(url) => {
+				if let Some(url) = self.open_link_target(doc.ui(), id, &url) {
+					host.webview_navigate(id, &url);
+				}
+			},
 			PageAction::Copy(url) => host.set_clipboard_text(&url),
 			PageAction::NewWindow(url) => {
 				if let Some(node) = self.views.node(id) {
@@ -477,4 +490,75 @@ fn answer_headless(doc: &mut Lent<'_>) -> bool {
 		app.web_report(node, WebReport::Answer { call, result });
 	}
 	!calls.is_empty()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn open_link_for_node(doc: &Document, node: NodeId, url: &str) -> Option<String> {
+	let slot = doc.web_slot(node)?;
+	stencil_platform::allow_open_link(url, &[slot.url.as_str(), &slot.load_url()])
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+mod tests {
+	use std::sync::Arc;
+
+	use stencil_ui::Tag;
+
+	use super::*;
+	use crate::{WebAddresses, WebRoute};
+
+	struct SecretRoute;
+
+	impl WebRoute for SecretRoute {
+		fn load(&self, shown: &str) -> Option<String> {
+			shown
+				.strip_prefix("file:///")
+				.map(|rest| format!("http://127.0.0.1:9999/CAP_SECRET_HEX/{rest}"))
+		}
+
+		fn shown(&self, loaded: &str) -> Option<String> {
+			loaded
+				.strip_prefix("http://127.0.0.1:9999/CAP_SECRET_HEX/")
+				.map(|rest| format!("file:///{rest}"))
+		}
+	}
+
+	#[test]
+	fn open_link_enforces_slot_origin_policy_for_loopback_targets() {
+		let mut doc = Document::new();
+		let page = doc.create(Tag::Div);
+		doc.append(doc.body(), page);
+		let route = WebAddresses(Arc::new(SecretRoute));
+		doc.set_web_addresses(page, Some(&route));
+		doc.embed_web(page, "file:///srv/index.html");
+
+		// Same-origin link on the slot's routed loopback origin is allowed.
+		assert_eq!(
+			open_link_for_node(&doc, page, "http://127.0.0.1:9999/CAP_SECRET_HEX/srv/other.html")
+				.as_deref(),
+			Some("http://127.0.0.1:9999/CAP_SECRET_HEX/srv/other.html"),
+		);
+		// Cross-origin loopback, hostless, and non-HTTP targets are rejected.
+		for bad in [
+			"http://127.0.0.1:8080/admin",
+			"http://localhost:3000/",
+			"http://sub.localhost/",
+			"[http://[::1]:9999/](http://[::1]:9999/)",
+			"http://[::ffff:127.0.0.1]:9999/",
+			"http://0.0.0.0:9999/",
+			"https://:443/",
+			"file:///etc/passwd",
+			"javascript:alert(1)",
+		] {
+			assert_eq!(open_link_for_node(&doc, page, bad), None, "must reject {bad:?}");
+		}
+		// Public https link is allowed and normalized.
+		assert_eq!(
+			open_link_for_node(&doc, page, "HTTPS://EXAMPLE.COM").as_deref(),
+			Some("https://example.com/"),
+		);
+		// Stale view id returns None.
+		let views = WebViews::default();
+		assert_eq!(views.open_link_target(&doc, WebViewId(999), "https://example.com/"), None);
+	}
 }

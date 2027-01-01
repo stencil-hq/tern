@@ -195,6 +195,61 @@ pub fn fnv(text: &str) -> u64 {
 	stencil_hash::fnv1a_64(text.as_bytes())
 }
 
+/// Whether `url`'s host is loopback or unspecified (`localhost`,
+/// `*.localhost`, `127.0.0.0/8`, `::1`, `::ffff:127.x.x.x`, `0.0.0.0`, `::`).
+fn is_loopback_or_unspecified(url: &url::Url) -> bool {
+	match url.host() {
+		Some(url::Host::Domain(domain)) => {
+			let d = domain.trim_end_matches('.');
+			d.eq_ignore_ascii_case("localhost")
+				|| (d.len() > ".localhost".len()
+					&& d.as_bytes()[d.len() - ".localhost".len()..].eq_ignore_ascii_case(b".localhost"))
+		},
+		Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+		Some(url::Host::Ipv6(ip)) => {
+			ip.is_loopback()
+				|| ip.is_unspecified()
+				|| ip
+					.to_ipv4_mapped()
+					.is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+		},
+		None => true,
+	}
+}
+
+/// Parses and normalizes `uri` when it is an `http://` or `https://` URL
+/// with a valid host; returns `None` for other schemes, hostless authorities
+/// (such as `https://:443/`), and parse failures.
+pub fn navigable_url(uri: &str) -> Option<String> {
+	let url = url::Url::parse(uri.trim_ascii()).ok()?;
+	if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+		return None;
+	}
+	Some(url.into())
+}
+
+/// Parses and validates `target` for a web view context-menu "Open Link"
+/// navigation on a slot currently showing `current_urls`. Requires an
+/// `http://` or `https://` URL with a valid host, and rejects cross-origin
+/// loopback/unspecified targets unless their origin matches one of
+/// `current_urls`.
+pub fn allow_open_link(target: &str, current_urls: &[&str]) -> Option<String> {
+	let parsed = url::Url::parse(target.trim_ascii()).ok()?;
+	if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
+		return None;
+	}
+	if is_loopback_or_unspecified(&parsed) {
+		let origin = parsed.origin();
+		let same_origin = current_urls.iter().any(|cur| {
+			url::Url::parse(cur.trim_ascii()).is_ok_and(|cur_url| cur_url.origin() == origin)
+		});
+		if !same_origin {
+			return None;
+		}
+	}
+	Some(parsed.into())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

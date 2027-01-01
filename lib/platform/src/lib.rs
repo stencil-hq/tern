@@ -520,6 +520,8 @@ pub use webcall::{
 	DialogKind, DownloadState, ImageEncoding, PointerAction, WebAnswer, WebCall, WebCookie, WebEdit,
 	WebInput, WebPageEvent, WebScript, WebWorld,
 };
+#[cfg(all(feature = "webview", any(target_os = "macos", target_os = "linux", windows)))]
+pub use webdrive::{allow_open_link, navigable_url};
 #[cfg(feature = "webview")]
 pub use webview::{
 	UserAgent, WebContextMenu, WebFrame, WebInspector, WebNav, WebNeeds, WebPatch, WebPixels,
