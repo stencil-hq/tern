@@ -247,18 +247,21 @@ fn qualified_rust_path(mods: &[String], name: &str) -> String {
 #[cfg(native)]
 fn rust_main_command(file_path: Option<&Path>) -> String {
 	if let Some(path) = file_path {
-		let stem = path.file_stem().and_then(|s| s.to_str());
-		let parent = path
+		let flag = match path
 			.parent()
 			.and_then(|p| p.file_name())
-			.and_then(|s| s.to_str());
-		if let (Some(parent), Some(stem)) = (parent, stem) {
-			if parent == "examples" {
-				return format!("cargo run --example {stem}");
-			}
-			if parent == "bin" {
-				return format!("cargo run --bin {stem}");
-			}
+			.and_then(|s| s.to_str())
+		{
+			Some("examples") => Some("--example"),
+			Some("bin") => Some("--bin"),
+			_ => None,
+		};
+		if let (Some(flag), Some(stem)) = (flag, path.file_stem().and_then(|s| s.to_str()))
+			&& !stem.chars().any(char::is_control)
+		{
+			let quoted = shell_quote(stem);
+			let sep = if stem.starts_with('-') { "=" } else { " " };
+			return format!("cargo run {flag}{sep}{quoted}");
 		}
 	}
 	"cargo run".to_owned()
@@ -471,6 +474,39 @@ fn shell_quote(s: &str) -> String {
 	{
 		return s.to_owned();
 	}
-	let escaped = s.replace('\'', "'\\''");
+	let escaped = if cfg!(windows) {
+		s.replace('\'', "''")
+	} else {
+		s.replace('\'', "'\\''")
+	};
 	format!("'{escaped}'")
+}
+
+#[cfg(all(test, native))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn rust_main_command_quotes_shell_metacharacters_and_guards_leading_dashes() {
+		assert_eq!(
+			rust_main_command(Some(Path::new("examples/demo.rs"))),
+			"cargo run --example demo"
+		);
+		assert_eq!(rust_main_command(Some(Path::new("bin/tool.rs"))), "cargo run --bin tool");
+		assert_eq!(
+			rust_main_command(Some(Path::new("examples/my app.rs"))),
+			"cargo run --example 'my app'"
+		);
+		assert_eq!(
+			rust_main_command(Some(Path::new("examples/foo;id.rs"))),
+			"cargo run --example 'foo;id'"
+		);
+		assert_eq!(
+			rust_main_command(Some(Path::new("bin/--release.rs"))),
+			"cargo run --bin=--release"
+		);
+		assert_eq!(rust_main_command(Some(Path::new("bin/-$(id).rs"))), "cargo run --bin='-$(id)'");
+		assert_eq!(rust_main_command(Some(Path::new("examples/bad\nname.rs"))), "cargo run");
+		assert_eq!(rust_main_command(Some(Path::new("examples/bad\rname.rs"))), "cargo run");
+	}
 }
