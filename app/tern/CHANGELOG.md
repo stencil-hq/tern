@@ -42,6 +42,7 @@ versions (`src/changelog.rs`).
 - Pinch to zoom into slides and drag to pan; switching slides fits the new one to the view
 - Settings › Appearance › Background shows thumbnails beside filenames and a larger preview before you apply an image
 - Connect a language server for any file extension and choose where its workspace starts in `settings.json`; its command can start with `~/` for a server in your home folder on the file's host
+- Click an embedded image in a Markdown file to view it full size in the lightbox; press ↩ or right-click › Edit Image Source to edit its Markdown
 - Close a GitHub block with the × at the right end of its toolbar
 - `tern new tab SESSION --create` makes the session when it is missing, with the new tab as its first
 - **Your own STUN servers**: Settings › Hosts › Direct connections replaces the built-in ones with yours, or asks none
@@ -141,6 +142,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- Clicking a web link without ⌘ opens it in a Tern browser split (or a new active tab in an existing opposing browser split); ⌘-click opens it in your default browser
 - Tern keeps fewer idle worker threads on machines with more than 8 CPU cores
 - Resizing windows and panes that show long lists of text rows is faster
 - **App icon**: Tern has a new default icon, Stencil Minimal (black with cyan wings and a pink bar), plus 10 alternates such as Obsidian, Paper and Aurora Indigo in Settings › Appearance › App icon

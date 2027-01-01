@@ -200,17 +200,7 @@ pub(in crate::view) fn open(app: &mut Tern, id: u64, target: &OpenTarget, mods: 
 			});
 		},
 		OpenTarget::Url(url) => {
-			if crate::view::routed_link(app, id, url, mods, crate::view::LinkOrigin::InApp)
-				|| (!mods.alt && crate::view::github::route(app, id, url))
-			{
-				return;
-			}
-			if mods.alt {
-				app.session.focus(id);
-				crate::view::browser::open(app, url);
-			} else {
-				app.system.open_url(url.clone());
-			}
+			crate::view::open_url(app, id, url, mods);
 		},
 		OpenTarget::Anchor(anchor) => {
 			let Tern { ui, stage, files, .. } = app;

@@ -2115,6 +2115,7 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 					read_only: doc.read_only(),
 					block:     false,
 					diagram:   false,
+					image:     false,
 				})
 			} else if secondary {
 				let inside = view.sels.iter().any(|s| s.range().contains(&at));
@@ -2137,6 +2138,7 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 					read_only: doc.read_only(),
 					block:     false,
 					diagram:   false,
+					image:     false,
 				})
 			} else if ev.button == PointerButton::Primary && ev.mods.primary && !in_gutter {
 				let link_target = view.link_under(ui, doc, ev.x, ev.y).map(|(_, t)| t);

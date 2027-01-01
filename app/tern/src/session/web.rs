@@ -222,6 +222,43 @@ impl Session {
 		self.open_browser(Page { profile, ..Page::new(url.to_owned()) }, how, host)
 	}
 
+	/// The browser block in `from`'s tab to reuse when opening a link from
+	/// `from`: preferring the opposing split, then any other tiled browser
+	/// block in the same tab (never `from` itself).
+	pub fn opposing_browser(&self, from: u64) -> Option<u64> {
+		let leaf = self.leaf_under(from);
+		let tab = self.tab_of(leaf).map(|at| &self.tabs[at])?;
+		tab.root
+			.opposing_leaves(leaf)
+			.into_iter()
+			.find(|&id| self.pane(id).is_some_and(|p| p.tabs().is_some()))
+	}
+
+	/// Opens `url` in a browser block in `from`'s tab: if another tiled
+	/// browser block is already open in a split (preferring the opposing
+	/// split), opens `url` in a new active tab there and focuses it;
+	/// otherwise opens a new browser block in a split beside `from` and
+	/// focuses it. Returns the browser block's id.
+	pub fn open_browser_in_split(&mut self, from: u64, url: &str) -> u64 {
+		let from = if self.tab_of(from).is_some() {
+			from
+		} else if let Some(focus) = self.focus_id() {
+			focus
+		} else {
+			return self.new_browser(url, Where::Beside);
+		};
+		if let Some(target) = self.opposing_browser(from) {
+			if let Some(tabs) = self.pane_mut(target).and_then(Pane::tabs_mut) {
+				let profile = tabs.shown().profile.clone();
+				tabs.open(Page { profile, ..Page::new(url.to_owned()) }, None);
+			}
+			self.focus(target);
+			return target;
+		}
+		self.focus(from);
+		self.new_browser(url, Where::Beside)
+	}
+
 	/// Opens a browser block on `url` beside block `beside` (beside its
 	/// owner when it floats), on its host and keeping its page in
 	/// `profile`'s store: a page's new window, which stays in its opener's
@@ -579,5 +616,64 @@ mod tests {
 		assert_eq!(s.focus_id(), Some(shell));
 		assert!(s.parked(hidden));
 		assert!(s.pane(hidden).and_then(Pane::page).is_some(), "the page lives on");
+	}
+
+	#[test]
+	fn open_browser_in_split_creates_split_then_reuses_opposing_browser_tab() {
+		let mut s = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+		let shell = s.focus_id().expect("the first tab has a pane");
+
+		// No split yet: opens a new browser block in a split beside `shell` and
+		// focuses it.
+		let browser = s.open_browser_in_split(shell, "https://first.example/");
+		assert_eq!(s.tab().expect("tab").root.leaves(), [shell, browser]);
+		assert_eq!(s.focus_id(), Some(browser));
+		assert_eq!(s.pane(browser).and_then(Pane::tabs).expect("tabs").len(), 1);
+		assert_eq!(s.pane(browser).and_then(Pane::page).expect("page").url, "https://first.example/");
+
+		// Already split with a browser in the opposing split: opens a new active
+		// tab there.
+		s.focus(shell);
+		let reused = s.open_browser_in_split(shell, "https://second.example/");
+		assert_eq!(reused, browser);
+		assert_eq!(s.tab().expect("tab").root.leaves(), [shell, browser]);
+		assert_eq!(s.focus_id(), Some(browser));
+		let tabs = s.pane(browser).and_then(Pane::tabs).expect("tabs");
+		assert_eq!(tabs.len(), 2);
+		assert_eq!(tabs.shown().url, "https://second.example/");
+
+		// Nested splits: skips a non-browser sibling and reuses the browser in
+		// the opposing split.
+		s.focus(shell);
+		s.split(crate::layout::Axis::Column);
+		s.focus(shell);
+		let nested_reused = s.open_browser_in_split(shell, "https://third.example/");
+		assert_eq!(nested_reused, browser);
+		assert_eq!(s.focus_id(), Some(browser));
+		let tabs = s.pane(browser).and_then(Pane::tabs).expect("tabs");
+		assert_eq!(tabs.len(), 3);
+		assert_eq!(tabs.shown().url, "https://third.example/");
+
+		// Two browser splits: opening from one reuses the opposing browser split.
+		let other_browser = s.new_browser("https://left.example/", Where::Tab);
+		let right_browser = s.new_browser("https://right.example/", Where::Beside);
+		let target = s.open_browser_in_split(other_browser, "https://from-left.example/");
+		assert_eq!(target, right_browser);
+		assert_eq!(s.focus_id(), Some(right_browser));
+		let right_tabs = s.pane(right_browser).and_then(Pane::tabs).expect("tabs");
+		assert_eq!(right_tabs.len(), 2);
+		assert_eq!(right_tabs.shown().url, "https://from-left.example/");
+
+		// Split without any browser block: opens a new browser block beside
+		// `from`.
+		let mut s2 = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+		let p1 = s2.focus_id().expect("first pane");
+		s2.split(crate::layout::Axis::Row);
+		let p2 = s2.focus_id().expect("second pane");
+		let b = s2.open_browser_in_split(p1, "https://fresh.example/");
+		assert_ne!(b, p1);
+		assert_ne!(b, p2);
+		assert_eq!(s2.focus_id(), Some(b));
+		assert_eq!(s2.pane(b).and_then(Pane::page).expect("page").url, "https://fresh.example/");
 	}
 }

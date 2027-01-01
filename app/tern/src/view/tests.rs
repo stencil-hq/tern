@@ -739,6 +739,121 @@ fn web_links_open_where_the_setting_sends_their_host() {
 	}
 }
 
+/// Plain clicks (without ⌘) open web links in Tern in a split, reusing an
+/// existing opposing browser split as a new active tab; ⌘-clicks open in the
+/// default external browser (including GitHub URLs and file-view links).
+#[test]
+fn link_click_without_cmd_opens_in_split_or_opposing_tab_and_cmd_opens_external() {
+	use stencil_code::OpenTarget;
+	use stencil_ui::Modifiers;
+
+	use crate::{
+		session::{Pane, Session},
+		settings::{LinkTarget, Settings},
+	};
+
+	let settings = Settings {
+		shell: String::from("/bin/sh"),
+		link_target: LinkTarget::Tern,
+		..Settings::default()
+	};
+	let mut app = super::Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	let shell = app.session.focus_id().expect("a terminal");
+	let external_urls = |app: &super::Tern| -> Vec<String> {
+		app.system.json()["log"]
+			.as_array()
+			.expect("shell calls")
+			.iter()
+			.filter(|call| call["op"] == "open-url")
+			.filter_map(|call| call["url"].as_str().map(str::to_owned))
+			.collect()
+	};
+
+	// First plain click opens a browser block in a split beside `shell`.
+	super::open_url(&mut app, shell, "https://first.example/", Modifiers::default());
+	let leaves = app.session.tab().expect("tab").root.leaves();
+	assert_eq!(leaves.len(), 2);
+	let browser = leaves
+		.into_iter()
+		.find(|&id| id != shell)
+		.expect("browser split");
+	assert_eq!(app.session.focus_id(), Some(browser));
+	assert_eq!(
+		app.session
+			.pane(browser)
+			.and_then(Pane::page)
+			.expect("page")
+			.url,
+		"https://first.example/"
+	);
+	assert!(external_urls(&app).is_empty());
+
+	// Second plain click from `shell` reuses the opposing browser split in a new
+	// active tab.
+	app.session.focus(shell);
+	super::open_url(&mut app, shell, "https://second.example/", Modifiers::default());
+	assert_eq!(app.session.tab().expect("tab").root.leaves(), [shell, browser]);
+	assert_eq!(app.session.focus_id(), Some(browser));
+	let tabs = app
+		.session
+		.pane(browser)
+		.and_then(Pane::tabs)
+		.expect("tabs");
+	assert_eq!(tabs.len(), 2);
+	assert_eq!(tabs.shown().url, "https://second.example/");
+
+	// ⌘-click opens in the default external browser without adding a split or
+	// tab.
+	let cmd = Modifiers { primary: true, ..Modifiers::default() };
+	super::open_url(&mut app, shell, "https://external.example/", cmd);
+	super::open_url(&mut app, shell, "https://github.com/stencil-hq/tern/pull/1", cmd);
+	assert_eq!(app.session.tab().expect("tab").root.leaves(), [shell, browser]);
+	assert_eq!(
+		app.session
+			.pane(browser)
+			.and_then(Pane::tabs)
+			.expect("tabs")
+			.len(),
+		2
+	);
+	assert_eq!(external_urls(&app), [
+		"https://external.example/",
+		"https://github.com/stencil-hq/tern/pull/1"
+	]);
+
+	// File/Markdown view links follow the same rule: plain -> opposing browser
+	// tab, ⌘ -> external.
+	super::file::code_host::open(
+		&mut app,
+		shell,
+		&OpenTarget::Url("https://from-md.example/".to_owned()),
+		Modifiers::default(),
+	);
+	let tabs = app
+		.session
+		.pane(browser)
+		.and_then(Pane::tabs)
+		.expect("tabs");
+	assert_eq!(tabs.len(), 3);
+	assert_eq!(tabs.shown().url, "https://from-md.example/");
+
+	super::file::code_host::open(
+		&mut app,
+		shell,
+		&OpenTarget::Url("https://from-md-cmd.example/".to_owned()),
+		cmd,
+	);
+	assert_eq!(
+		app.session
+			.pane(browser)
+			.and_then(Pane::tabs)
+			.expect("tabs")
+			.len(),
+		3
+	);
+	assert_eq!(external_urls(&app).last().map(String::as_str), Some("https://from-md-cmd.example/"));
+}
+
 /// Live edits parse without errors, whether the source parser reads
 /// declarations with their rules or separately.
 #[test]

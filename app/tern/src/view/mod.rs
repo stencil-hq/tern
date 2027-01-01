@@ -2166,27 +2166,28 @@ fn follow_link(
 		});
 		return;
 	}
-	// A GitHub page opens in a GitHub block; ⌥ opens it as a web page,
-	// where web links open.
+	// A ⌘-click on a web link opens it in the default external browser.
+	// Without ⌘, a GitHub page opens in a GitHub block (⌥ opens it as a web
+	// page) and any other web link opens where `Settings::link_target` says
+	// (default Tern, in a split or a new active tab of an existing opposing
+	// browser split; ⌥ flips to the other place).
 	let github_page =
 		app.session.settings.github_links && crate::github::Target::parse(url).is_some();
-	if !mods.alt && github::route(app, id, url) {
+	if !mods.primary && !mods.alt && github::route(app, id, url) {
 		return;
 	}
 	#[cfg(desktop)]
 	if app.session.settings.forward_localhost_links && app.session.forwards_page(host, url) {
-		if mods.alt {
-			app.session.focus(id);
-			browser::open(app, url);
+		if !mods.primary && mods.alt {
+			browser::open_in_split(app, id, url);
 		} else {
 			browser::open_forwarded(app, host, url);
 		}
 		return;
 	}
 	let in_tern = app.session.settings.link_target.in_tern(url);
-	if browser::is_web(url) && in_tern != (mods.alt && !github_page) {
-		app.session.focus(id);
-		browser::open(app, url);
+	if browser::is_web(url) && !mods.primary && (in_tern != (mods.alt && !github_page)) {
+		browser::open_in_split(app, id, url);
 	} else if plugin_scheme(url) {
 		tracing::info!(url, "no plugin claimed the link; dropped");
 	} else {

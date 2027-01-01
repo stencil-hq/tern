@@ -397,6 +397,11 @@ impl KitViews {
 		self.assets.borrow_mut().answer(path, bytes);
 	}
 
+	/// The original encoded bytes of loaded image `src`, for full-size viewing.
+	pub(crate) fn image_bytes(&self, src: &str) -> Option<Arc<[u8]>> {
+		self.assets.borrow().bytes(src)
+	}
+
 	/// The node views drawing with this state and the host's `hooks` (for
 	/// figures: `on_open`, `on_copy`, `on_zoom`, `sources`; images resolve
 	/// through [`Self::asset`] whatever `on_image` says), for one call of

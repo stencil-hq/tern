@@ -2666,6 +2666,7 @@ mod tests {
 				read_only: false,
 				block:     false,
 				diagram:   false,
+				image:     false,
 			});
 			app.ui.update(2000.0);
 			let label = stencil_i18n::tr!("files_carly.file_context_menu.use_selection_for_find");

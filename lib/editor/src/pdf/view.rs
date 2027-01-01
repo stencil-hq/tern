@@ -2836,7 +2836,14 @@ fn pointer_down(ui: &mut Document, root: NodeId, ev: &mut Event) {
 				_ => None,
 			};
 			let selection = view.has_selected_text() || view.has_region();
-			MenuContext::Text { selection, target, read_only: true, block: false, diagram: false }
+			MenuContext::Text {
+				selection,
+				target,
+				read_only: true,
+				block: false,
+				diagram: false,
+				image: false,
+			}
 		});
 		if let Some(menu) = menu {
 			ev.prevent();
@@ -3448,6 +3455,7 @@ mod tests {
 				read_only: true,
 				block:     false,
 				diagram:   false,
+				image:     false,
 			});
 		}
 
@@ -3470,6 +3478,7 @@ mod tests {
 				read_only: true,
 				block:     false,
 				diagram:   false,
+				image:     false,
 			});
 		}
 		let kept = pdf_h
@@ -3497,6 +3506,7 @@ mod tests {
 				read_only: true,
 				block:     false,
 				diagram:   false,
+				image:     false,
 			});
 		}
 		assert!(

@@ -73,6 +73,8 @@ pub(in crate::markdown) struct MenuAt {
 	/// The mermaid source of the diagram there (Copy Image, Copy Mermaid
 	/// Source).
 	pub diagram: Option<String>,
+	/// The document position of an embedded image there (Edit Image Source).
+	pub image:   Option<usize>,
 }
 
 /// What lies under the context menu's press at viewport (`x`, `y`)
@@ -108,6 +110,10 @@ pub(in crate::markdown) fn menu_at(
 		Some(d) => Some((rp.before(d), rp.after(d))),
 		None => under.as_ref().map(|n| (at, at + n.node_size())),
 	};
+	let image = under
+		.as_ref()
+		.is_some_and(|n| n.kind() == NodeType::Image)
+		.then_some(at);
 	let diagram = under
 		.filter(is_mermaid)
 		.or_else(|| {
@@ -116,7 +122,17 @@ pub(in crate::markdown) fn menu_at(
 				.find(is_mermaid)
 		})
 		.map(|n| n.text_content());
-	MenuAt { block: block.filter(|(from, to)| from < to), diagram }
+	MenuAt { block: block.filter(|(from, to)| from < to), diagram, image }
+}
+
+/// The context menu's Edit Image Source on `root`: opens the source popover
+/// for the embedded image the menu was opened on.
+pub(crate) fn menu_edit_image(doc: &mut UiDoc, root: NodeId) {
+	let _ = with(doc, root, |ed, ui, _| {
+		if let Some(pos) = ed.chrome.clipboard.menu.image {
+			super::source::open_at(ed, ui, pos);
+		}
+	});
 }
 
 /// The context menu's Copy Image (`source` false) or Copy Mermaid Source

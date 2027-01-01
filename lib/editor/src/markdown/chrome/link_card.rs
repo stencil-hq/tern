@@ -281,7 +281,7 @@ fn show(ed: &mut MarkdownEditor, ui: &mut Document, shown: Shown, editing: bool)
 			}
 			ui.on_event(b, EventKind::Click, move |ui, ev| {
 				ev.prevent();
-				button(ui, root, act);
+				button(ui, root, act, ev.mods);
 			});
 		}
 	}
@@ -334,7 +334,7 @@ enum Act {
 }
 
 /// A card button.
-fn button(ui: &mut Document, root: NodeId, act: Act) {
+fn button(ui: &mut Document, root: NodeId, act: Act, mods: Modifiers) {
 	let href = with(ui, root, |ed, ui, _| {
 		let card = ed.chrome.card.card.take()?;
 		ui.hide_top_layer(card.pop);
@@ -359,10 +359,7 @@ fn button(ui: &mut Document, root: NodeId, act: Act) {
 		}
 	});
 	if let Some(Some(href)) = href {
-		ui.emit(root, EditorAction::Open {
-			target: target_of(&href),
-			mods:   Modifiers { primary: true, ..Modifiers::default() },
-		});
+		ui.emit(root, EditorAction::Open { target: target_of(&href), mods });
 	}
 }
 

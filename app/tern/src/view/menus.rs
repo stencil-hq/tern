@@ -1352,8 +1352,8 @@ pub(super) fn link_items(
 			Icon::Globe,
 			&url,
 			hyperlink,
-			|app, url| {
-				browser::open(app, &url);
+			move |app, url| {
+				browser::open_in_split(app, id, &url);
 			},
 		);
 		items.extend(if target.in_tern(&url) {

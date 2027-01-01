@@ -30,12 +30,12 @@ const IMAGE_MAX_PX: u32 = 2048;
 enum Asset {
 	/// Asked from the host.
 	Requested,
-	/// Being decoded.
-	Decoding(work::Handle<Result<Decoded, String>>),
-	/// Uploaded raster.
-	Ready(ImageKey, Size),
-	/// An SVG document with a prepared drawing.
-	Vector(Svg),
+	/// Being decoded (keeping the original bytes for full-size lightbox view).
+	Decoding(Arc<[u8]>, work::Handle<Result<Decoded, String>>),
+	/// Uploaded raster (and its original encoded bytes).
+	Ready(ImageKey, Size, Arc<[u8]>),
+	/// An SVG document with a prepared drawing (and its original bytes).
+	Vector(Svg, Arc<[u8]>),
 	/// Missing or undecodable.
 	Missing,
 }
@@ -81,15 +81,23 @@ impl Pictures {
 	/// What image `src` shows now; a first sight asks the host for it.
 	pub(crate) fn picture(&mut self, src: &str) -> Picture {
 		match self.by_src.get(src) {
-			Some(Asset::Ready(key, size)) => Picture::Ready { key: *key, size: *size },
-			Some(Asset::Vector(svg)) => Picture::Vector { svg: svg.clone() },
+			Some(Asset::Ready(key, size, _)) => Picture::Ready { key: *key, size: *size },
+			Some(Asset::Vector(svg, _)) => Picture::Vector { svg: svg.clone() },
 			Some(Asset::Missing) => Picture::Missing,
-			Some(Asset::Requested | Asset::Decoding(_)) => Picture::Loading { size: None },
+			Some(Asset::Requested | Asset::Decoding(..)) => Picture::Loading { size: None },
 			None => {
 				self.by_src.insert(src.to_owned(), Asset::Requested);
 				self.requests.push(src.to_owned());
 				Picture::Loading { size: None }
 			},
+		}
+	}
+
+	/// The original encoded bytes of loaded image `src`, for full-size viewing.
+	pub(crate) fn bytes(&self, src: &str) -> Option<Arc<[u8]>> {
+		match self.by_src.get(src) {
+			Some(Asset::Ready(_, _, bytes) | Asset::Vector(_, bytes)) => Some(Arc::clone(bytes)),
+			_ => None,
 		}
 	}
 
@@ -104,10 +112,13 @@ impl Pictures {
 	/// from the next [`Self::take_landed`]).
 	pub(crate) fn answer(&mut self, src: &str, bytes: Result<Arc<[u8]>, String>) {
 		let state = match bytes {
-			Ok(bytes) => Asset::Decoding(work::spawn(
-				DecodeTask { bytes, name: src.to_owned(), fonts: self.fonts.clone(), done: false },
-				self.waker.clone(),
-			)),
+			Ok(bytes) => Asset::Decoding(
+				Arc::clone(&bytes),
+				work::spawn(
+					DecodeTask { bytes, name: src.to_owned(), fonts: self.fonts.clone(), done: false },
+					self.waker.clone(),
+				),
+			),
 			Err(error) => {
 				tracing::debug!(src, %error, "an image is unavailable");
 				Asset::Missing
@@ -126,11 +137,12 @@ impl Pictures {
 	pub(crate) fn land(&mut self, doc: &mut Document) -> bool {
 		let mut busy = false;
 		for (src, asset) in &mut self.by_src {
-			let Asset::Decoding(handle) = asset else {
+			let Asset::Decoding(bytes, handle) = asset else {
 				continue;
 			};
 			let mut out = None;
 			let done = handle.drain(|d| out = Some(d));
+			let bytes = Arc::clone(bytes);
 			*asset = match out {
 				Some(Ok(Decoded::Raster(bitmap, size))) => {
 					let key = doc.add_mipmapped_image_for(self.owner, gfx::ImageData {
@@ -139,9 +151,9 @@ impl Pictures {
 						format: gfx::ImageFormat::Rgba8Premul,
 						bytes:  bytemuck::allocation::cast_vec(bitmap.pixels),
 					});
-					Asset::Ready(key, size)
+					Asset::Ready(key, size, bytes)
 				},
-				Some(Ok(Decoded::Vector(svg))) => Asset::Vector(svg),
+				Some(Ok(Decoded::Vector(svg))) => Asset::Vector(svg, bytes),
 				Some(Err(error)) => {
 					tracing::warn!(%error, "cannot decode an image");
 					Asset::Missing
@@ -169,7 +181,7 @@ impl Pictures {
 	/// Frees the uploaded images (call before dropping the view).
 	pub(crate) fn release(&mut self, doc: &mut Document) {
 		for (_, asset) in self.by_src.drain() {
-			if let Asset::Ready(key, _) = asset {
+			if let Asset::Ready(key, ..) = asset {
 				doc.release_image_for(self.owner, key);
 			}
 		}

@@ -868,7 +868,7 @@ pub(super) fn wire_code_editor(doc: &mut Document, code: CodeHandle, block: u64,
 			CodeAction::FontSize(px) => set_font_size(app, id, px),
 			CodeAction::Exit(exit) => code_exit(app, id, exit),
 			CodeAction::Feel(feel) => play_feel(app, feel),
-			CodeAction::Open { target, mods } => open_code_target(app, target, mods),
+			CodeAction::Open { target, mods } => open_code_target(app, id, target, mods),
 			CodeAction::ToggleWrap
 			| CodeAction::Stage(_)
 			| CodeAction::Refused
@@ -911,14 +911,14 @@ fn play_feel(app: &mut Tern, feel: stencil_code::Feel) {
 	crate::view::touch::haptic(app, h);
 }
 
-fn open_code_target(app: &mut Tern, target: stencil_code::OpenTarget, mods: stencil_ui::Modifiers) {
+fn open_code_target(
+	app: &mut Tern,
+	id: u64,
+	target: stencil_code::OpenTarget,
+	mods: stencil_ui::Modifiers,
+) {
 	if let stencil_code::OpenTarget::Url(url) = target {
-		let focus = app.session.focus_id().unwrap_or_default();
-		if mods.alt {
-			crate::view::browser::open(app, &url);
-		} else if !crate::view::github::route(app, focus, &url) {
-			app.system.open_url(url);
-		}
+		crate::view::open_url(app, id, &url, mods);
 	}
 }
 

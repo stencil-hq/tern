@@ -28,8 +28,8 @@ pub enum Did {
 	Edited(stencil_textbuf::Transaction),
 	/// Refused: read-only.
 	Refused,
-	/// Open a link (`true`: beside).
-	Open(OpenTarget, bool),
+	/// Open a link with the modifiers held at activation.
+	Open(OpenTarget, Modifiers),
 	/// Open the note a `[[wikilink]]` names (`true`: beside).
 	Wiki(String, bool),
 	/// Ask the host for the notes a wikilink can name.
@@ -90,8 +90,7 @@ pub fn report(ui: &mut stencil_ui::Document, root: NodeId, dids: Vec<Did>) {
 			Did::Refused => {
 				ui.emit(root, CodeAction::Refused);
 			},
-			Did::Open(target, beside) => {
-				let mods = Modifiers { primary: true, alt: beside, ..Modifiers::default() };
+			Did::Open(target, mods) => {
 				ui.emit(root, EditorAction::Open { target, mods });
 			},
 			Did::Wiki(target, beside) => {
@@ -437,7 +436,7 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 		}
 		if button == PointerButton::Primary && !ed.editor.editable() {
 			if let Some(t) = link_target(ui, target) {
-				out.push(Did::Open(t, mods.alt));
+				out.push(Did::Open(t, mods));
 				return true;
 			}
 			if let Some(note) = ed.editor.wikilink_at(ui, target) {
@@ -480,6 +479,7 @@ fn press(ui: &mut stencil_ui::Document, root: NodeId, ev: &Event) -> bool {
 				read_only: !ed.editor.editable(),
 				block:     ed.chrome.clipboard.menu.block.is_some(),
 				diagram:   ed.chrome.clipboard.menu.diagram.is_some(),
+				image:     ed.chrome.clipboard.menu.image.is_some(),
 			});
 			if let Some(at) = at {
 				ui.emit(root, EditorAction::Menu { x: pos.x, y: pos.y, at });
