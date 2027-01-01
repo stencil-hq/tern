@@ -189,6 +189,10 @@ message SurfaceEnv {
   // The "Command blocks" setting is on: Tern's prompts keep the command
   // lines run at them; unset (an older window): not kept.
   bool keep_commands = 10;
+  // The "Right-to-left text" setting: Always (true) or Off (false); unset:
+  // Automatic, or an older window. Programs asking for mode 8 (DECRQM) hear
+  // what it makes of their text.
+  optional bool bidi = 11;
 }
 
 // A plugin block type a pane runs in place of a program (protocol 14).

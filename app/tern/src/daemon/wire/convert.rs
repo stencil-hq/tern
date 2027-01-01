@@ -416,6 +416,7 @@ impl From<SurfaceEnv> for pb::SurfaceEnv {
 			fold_lines,
 			no_tray,
 			keep_commands,
+			bidi,
 		} = env;
 		Self {
 			enabled,
@@ -429,6 +430,7 @@ impl From<SurfaceEnv> for pb::SurfaceEnv {
 			fold_lines: fold_lines.map_or_default(NonZeroU32::get),
 			no_tray,
 			keep_commands,
+			bidi,
 		}
 	}
 }
@@ -446,6 +448,7 @@ impl From<pb::SurfaceEnv> for SurfaceEnv {
 			fold_lines,
 			no_tray,
 			keep_commands,
+			bidi,
 		} = pb;
 		let fold_lines = if whole_output {
 			None
@@ -463,6 +466,7 @@ impl From<pb::SurfaceEnv> for SurfaceEnv {
 			fold_lines,
 			no_tray,
 			keep_commands,
+			bidi,
 		}
 	}
 }

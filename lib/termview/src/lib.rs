@@ -838,26 +838,28 @@ pub enum Scrollbar {
 }
 
 /// Whether rows show right-to-left text in reading order
-/// ([`Options::bidi`]).
+/// ([`Options::bidi`]). A program that says who orders its text
+/// ([`stencil_term::Shown::bidi`]) decides for itself, unless this is off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BidiMode {
 	/// Main-screen rows reorder; alternate-screen programs keep their drawn
-	/// order.
+	/// order. A program can choose otherwise.
 	#[default]
 	Auto,
-	/// Every row reorders.
+	/// Every row reorders, unless the program orders its own text.
 	Always,
 	/// No row reorders.
 	Off,
 }
 
 impl BidiMode {
-	/// Whether the rows `screen` shows reorder.
-	const fn reorders(self, screen: &stencil_term::Screen) -> bool {
-		match self {
-			Self::Auto => !screen.alt_screen(),
-			Self::Always => true,
-			Self::Off => false,
+	/// Whether the rows of `shown` reorder.
+	const fn reorders(self, shown: &stencil_term::Shown<'_>) -> bool {
+		match (self, shown.bidi()) {
+			(Self::Off, _) => false,
+			(_, Some(on)) => on,
+			(Self::Auto, None) => !shown.alt_screen(),
+			(Self::Always, None) => true,
 		}
 	}
 }

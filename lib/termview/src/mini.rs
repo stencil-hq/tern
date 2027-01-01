@@ -246,7 +246,7 @@ impl Mini {
 			let mut inner = self.inner.borrow_mut();
 			inner.screen.mirror_cells(source);
 			inner.mirrored = true;
-			inner.reorder = bidi.reorders(source);
+			inner.reorder = bidi.reorders(&source.shown());
 			inner.stale = true;
 			let recolor = doc
 				.painted_mut::<Frame>(inner.rows_el)

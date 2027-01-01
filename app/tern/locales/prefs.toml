@@ -70095,7 +70095,7 @@ zh-Hans = "从右到左文本"
 zh-Hant = "由右至左文字"
 
 [prefs.pages.when_terminals_reorder_right_to_left_text_automatic]
-en = "When terminals reorder right-to-left text. Automatic reorders the main screen and leaves full-screen programs in the order they draw; Always reorders every row; Off leaves every row in the order the program sent."
+en = "When terminals reorder right-to-left text. Automatic reorders the main screen and leaves full-screen programs in the order they draw; Always reorders every row; Off leaves every row in the order the program sent. Under Automatic and Always, a program can choose for itself."
 ar = "تحدد متى تعيد الطرفيات ترتيب النص من اليمين إلى اليسار. تعيد «تلقائي» ترتيب الشاشة الرئيسية وتترك البرامج ذات الشاشة الكاملة بالترتيب الذي ترسمه؛ وتعيد «دائمًا» ترتيب كل صف؛ ويترك «إيقاف» كل صف بالترتيب الذي أرسله البرنامج."
 bg = "Кога терминалите пренареждат текст отдясно наляво. „Автоматично“ пренарежда основния екран и оставя програмите на цял екран в реда, в който рисуват; „Винаги“ пренарежда всеки ред; „Изкл.“ оставя всеки ред в реда, в който го е изпратила програмата."
 bn = "টার্মিনাল কখন ডান থেকে বাম দিকের লেখা পুনর্বিন্যাস করবে। স্বয়ংক্রিয় মোডে মূল স্ক্রিন পুনর্বিন্যাস হয় এবং ফুল-স্ক্রিন প্রোগ্রাম যে ক্রমে আঁকে সেভাবেই থাকে; সবসময় মোডে প্রতিটি সারি পুনর্বিন্যাস হয়; বন্ধ থাকলে প্রতিটি সারি প্রোগ্রামের পাঠানো ক্রমেই থাকে।"

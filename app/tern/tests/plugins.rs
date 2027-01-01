@@ -43,6 +43,7 @@ const SURFACES: SurfaceEnv = SurfaceEnv {
 	fold_lines:    None,
 	no_tray:       false,
 	keep_commands: false,
+	bidi:          None,
 };
 
 /// A shell command the `hello` lens claims (`tern-hello x`), with two

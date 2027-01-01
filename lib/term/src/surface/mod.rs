@@ -883,6 +883,10 @@ pub struct SurfaceEnv {
 	/// too ([`crate::Screen::command_at`]); off, none is kept and a command
 	/// starting leaves its prompt's bar as it is. Lines kept before stay.
 	pub keep_commands: bool,
+	/// The user's setting for right-to-left text: in reading order unless the
+	/// program says otherwise ([`crate::Shown::bidi`]), or never; `None` is
+	/// automatic, the main screen only. Programs hear of it through DECRQM.
+	pub bidi:          Option<bool>,
 }
 
 /// What the views showing a screen cannot draw or report, which the `hello`

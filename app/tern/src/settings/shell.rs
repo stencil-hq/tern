@@ -159,10 +159,11 @@ impl Scrollbar {
 #[serde(rename_all = "snake_case")]
 pub enum TerminalBidi {
 	/// Main-screen rows reorder; alternate-screen programs keep their drawn
-	/// order.
+	/// order; a program can choose for itself (`CSI 8 h`, `CSI 8 l`).
 	#[default]
 	Auto,
-	/// Every row reorders.
+	/// Every row reorders, unless the program orders its own text
+	/// (`CSI 8 l`).
 	Always,
 	/// No row reorders.
 	Off,
@@ -175,6 +176,16 @@ impl TerminalBidi {
 			Self::Auto => stencil_termview::BidiMode::Auto,
 			Self::Always => stencil_termview::BidiMode::Always,
 			Self::Off => stencil_termview::BidiMode::Off,
+		}
+	}
+
+	/// What screens tell programs that ask
+	/// ([`stencil_term::SurfaceEnv::bidi`]).
+	pub const fn surface_env(self) -> Option<bool> {
+		match self {
+			Self::Auto => None,
+			Self::Always => Some(true),
+			Self::Off => Some(false),
 		}
 	}
 }

@@ -3174,6 +3174,7 @@ impl Client {
 			fold_lines,
 			no_tray,
 			keep_commands,
+			bidi,
 		} = env;
 		self.shared.send(&Request::Surfaces {
 			enabled,
@@ -3185,6 +3186,7 @@ impl Client {
 			fold_lines,
 			no_tray,
 			keep_commands,
+			bidi,
 		});
 	}
 

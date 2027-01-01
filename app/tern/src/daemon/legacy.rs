@@ -283,6 +283,7 @@ impl<'a> Reader<'a> {
 			fold_lines:    NonZeroU32::new(crate::profile::FOLD_OUTPUT_LINES),
 			no_tray:       false,
 			keep_commands: false,
+			bidi:          None,
 		})
 	}
 

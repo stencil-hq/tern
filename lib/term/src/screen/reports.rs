@@ -194,7 +194,8 @@ impl Screen {
 		self.replies.extend_from_slice(reply.as_bytes());
 	}
 
-	/// The DECRQM status of a mode: 1 set, 2 reset, 0 unknown.
+	/// The DECRQM status of a mode: 1 set, 2 reset, 4 permanently reset, 0
+	/// unknown.
 	fn mode_status(&self, which: u32, private: bool) -> u8 {
 		use crate::mouse::{MouseEncoding, MouseTracking};
 		let set = |on: bool| if on { 1 } else { 2 };
@@ -225,6 +226,13 @@ impl Screen {
 		} else {
 			match which {
 				4 => set(self.modes.insert),
+				// As the host draws it: what the program said, else the user's
+				// setting, which a program can't override when it is off.
+				8 => match (self.surface_env().bidi, self.modes.bidi) {
+					(Some(false), _) => 4,
+					(_, Some(on)) => set(on),
+					(always, None) => set(always.is_some() || !self.alt_screen()),
+				},
 				20 => set(self.modes.newline),
 				_ => 0,
 			}
@@ -571,6 +579,18 @@ mod tests {
 		assert_eq!(replies(&mut s, "\x1b[?1h\x1b[?1$p"), b"\x1b[?1;1$y");
 		assert_eq!(replies(&mut s, "\x1b[4$p\x1b[20$p"), b"\x1b[4;2$y\x1b[20;2$y");
 		assert_eq!(replies(&mut s, "\x1b[4h\x1b[4$p"), b"\x1b[4;1$y");
+		assert_eq!(replies(&mut s, "\x1b[8$p"), b"\x1b[8;1$y");
+		assert_eq!(replies(&mut s, "\x1b[8l\x1b[8$p"), b"\x1b[8;2$y");
+		assert_eq!(replies(&mut s, "\x1b[!p\x1b[8$p"), b"\x1b[8;1$y", "a soft reset");
+		for (setting, main, alt, said) in
+			[(None, 1, 2, 1), (Some(true), 1, 1, 1), (Some(false), 4, 4, 4)]
+		{
+			s.set_surface_env(crate::SurfaceEnv { bidi: setting, ..s.surface_env() });
+			let want = format!("\x1b[8;{main}$y\x1b[8;{alt}$y\x1b[8;{said}$y");
+			let asked = "\x1b[8$p\x1b[?1049h\x1b[8$p\x1b[8h\x1b[8$p\x1b[?1049l";
+			assert_eq!(replies(&mut s, asked), want.as_bytes(), "{setting:?}");
+		}
+		s.set_surface_env(crate::SurfaceEnv { bidi: None, ..s.surface_env() });
 		assert_eq!(replies(&mut s, "\x1b[?12$p\x1b[?4$p"), b"\x1b[?12;0$y\x1b[?4;0$y");
 		assert_eq!(replies(&mut s, "\x1b[?1049h\x1b[?1049$p"), b"\x1b[?1049;1$y");
 		assert_eq!(replies(&mut s, "\x1b[?1049l\x1b[?1049$p"), b"\x1b[?1049;2$y");

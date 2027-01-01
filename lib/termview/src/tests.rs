@@ -3964,6 +3964,30 @@ fn bidi_modes_reorder_main_screen_and_leave_alt_screen_visual_order() {
 }
 
 #[test]
+fn a_program_decides_who_orders_its_right_to_left_text_unless_it_is_off() {
+	let reordered = |bidi, input: &str| {
+		let (mut doc, handle, term) = drawn_grid(input);
+		handle
+			.with_grid(&mut doc, |grid, doc| {
+				grid.set_options(doc, Options { bidi, ..Options::default() });
+				grid.draw(doc, &mut term.borrow_mut());
+				let cells = doc.painted::<Cells>(grid.drawn.rows_el).expect("cells");
+				cells.frame.rows[0].shown(0) == 1
+			})
+			.expect("mounted")
+	};
+	for (input, auto, always) in [
+		("\x1b[?1049hבא", false, true),
+		("\x1b[?1049h\x1b[8hבא", true, true),
+		("\x1b[?1049h\x1b[8lבא", false, false),
+		("\x1b[8lבא", false, false),
+	] {
+		let modes = [BidiMode::Auto, BidiMode::Always, BidiMode::Off];
+		assert_eq!(modes.map(|bidi| reordered(bidi, input)), [auto, always, false], "{input:?}");
+	}
+}
+
+#[test]
 fn a_composition_and_its_caret_show_where_the_cursor_is_drawn() {
 	// Drawn `דגבא`, the cursor on `ב`, the second letter from the right.
 	let (mut doc, handle, term) = drawn_grid("אבגד\x1b[2G");

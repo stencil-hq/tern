@@ -159,6 +159,11 @@ message Modes {
   // ?9001, win32-input-mode: a Windows `ConPTY` runs between the program
   // and the screen.
   bool win32_input = 23;
+  // BDSM (8): whether the terminal orders right-to-left text; unset until
+  // the program says.
+  optional bool bidi = 24;
+  // The main screen's `bidi` while the alternate one is active.
+  optional bool main_bidi = 25;
 }
 
 // A screen without its scrollback (`Screen::save`).
@@ -347,6 +352,8 @@ message HeldFrame {
   optional bool alt_screen = 9;
   // The colors the program had given the cursor as the update began.
   CursorColors cursor_colors = 10;
+  // `Modes.bidi` as the update began.
+  optional bool bidi = 11;
 }
 
 // Which part of a CSI sequence a `ParserState` is accumulating.

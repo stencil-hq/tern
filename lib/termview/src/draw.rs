@@ -191,7 +191,7 @@ impl Grid {
 		// A held synchronized update draws the frame it began on.
 		let drawn = screen.shown();
 		let offset = i64::try_from(screen.display_offset()).unwrap_or(0);
-		let reorder = self.options.bidi.reorders(screen);
+		let reorder = self.options.bidi.reorders(&drawn);
 		let input = screen
 			.input_start()
 			.map(|(row, col)| (i64::from(row) - offset, col));

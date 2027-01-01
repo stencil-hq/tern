@@ -655,6 +655,7 @@ impl Screen {
 					self.shell.command_input = Some(ShellInput {
 						key_depth:    self.vt.key_flags[0].depth(),
 						paste_events: self.modes.paste_events,
+						bidi:         *self.main_bidi(),
 					});
 				}
 				self.elide_started();
@@ -714,11 +715,22 @@ impl Screen {
 
 	/// Input modes a killed program changed and never reset go back to the
 	/// shell's: keyboard frames it pushed on the main screen (the shell's own,
-	/// at or below the depth, stay) and paste events.
+	/// at or below the depth, stay), paste events, and who orders the main
+	/// screen's right-to-left text.
 	fn restore_command_input(&mut self) {
 		if let Some(input) = self.shell.command_input.take() {
 			self.vt.key_flags[0].truncate(input.key_depth);
 			self.modes.paste_events = input.paste_events;
+			*self.main_bidi() = input.bidi;
+		}
+	}
+
+	/// The main screen's BDSM, stashed while the alternate one is active.
+	const fn main_bidi(&mut self) -> &mut Option<bool> {
+		if self.alt_screen() {
+			&mut self.modes.main_bidi
+		} else {
+			&mut self.modes.bidi
 		}
 	}
 
@@ -2055,6 +2067,27 @@ mod tests {
 		feed(&mut screen, b"\x1b]133;A\x07\x1b[?5522h\x1b]133;B\x07\x1b]133;C\x07");
 		osc(&mut screen, "\x1b]133;D;0\x07");
 		assert!(screen.paste_events());
+	}
+
+	#[test]
+	fn command_end_gives_back_who_orders_right_to_left_text() {
+		let mut screen = Screen::new(10, 2);
+		osc(&mut screen, "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07");
+		feed(&mut screen, b"\x1b[8l");
+		assert_eq!(screen.shown().bidi(), Some(false));
+		osc(&mut screen, "\x1b]133;D;137\x07");
+		assert_eq!(screen.shown().bidi(), None, "the shell never said");
+		// Set at the prompt, it outlives commands that change it.
+		feed(&mut screen, b"\x1b]133;A\x07\x1b[8h\x1b]133;B\x07\x1b]133;C\x07\x1b[8l");
+		osc(&mut screen, "\x1b]133;D;0\x07");
+		assert_eq!(screen.shown().bidi(), Some(true));
+		// Killed on the alternate screen: that one keeps its own until it ends.
+		osc(&mut screen, "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07");
+		feed(&mut screen, b"\x1b[8l\x1b[?1049h");
+		osc(&mut screen, "\x1b]133;D;137\x07");
+		assert_eq!(screen.shown().bidi(), Some(false));
+		feed(&mut screen, b"\x1b[?1049l");
+		assert_eq!(screen.shown().bidi(), Some(true));
 	}
 
 	#[test]

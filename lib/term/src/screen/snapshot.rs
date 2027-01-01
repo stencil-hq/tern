@@ -590,6 +590,7 @@ impl From<&Frame> for pb::HeldFrame {
 			cursor_shape:     shape_code(f.shape),
 			cursor_shape_set: f.shape_set,
 			cursor_blink:     f.blink,
+			bidi:             f.bidi,
 			alt_screen:       Some(f.alt_screen),
 			cursor_colors:    cursor_colors_code(f.cursor_colors),
 		}
@@ -622,6 +623,7 @@ fn frame_of(
 		shape: shape_of(h.cursor_shape)?,
 		shape_set: h.cursor_shape_set,
 		blink: h.cursor_blink,
+		bidi: h.bidi,
 		alt_screen: h.alt_screen.unwrap_or(alt_screen),
 		cursor_colors: cursor_colors_of(h.cursor_colors),
 	})
@@ -974,6 +976,8 @@ impl From<&Modes> for pb::Modes {
 			decsace:           m.decsace,
 			modify_other_keys: u32::from(m.modify_other_keys),
 			win32_input:       m.win32_input,
+			bidi:              m.bidi,
+			main_bidi:         m.main_bidi,
 		}
 	}
 }
@@ -1021,6 +1025,8 @@ impl TryFrom<pb::Modes> for Modes {
 			decsace:           m.decsace,
 			modify_other_keys: u8::try_from(m.modify_other_keys.min(2)).unwrap_or(0),
 			win32_input:       m.win32_input,
+			bidi:              m.bidi,
+			main_bidi:         m.main_bidi,
 			local_navigation:  false,
 		})
 	}

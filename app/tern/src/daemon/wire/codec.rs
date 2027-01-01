@@ -75,6 +75,7 @@ impl TryFrom<&Request> for pb::Request {
 				fold_lines,
 				no_tray,
 				keep_commands,
+				bidi,
 			} => Kind::Surfaces(
 				SurfaceEnv {
 					enabled,
@@ -86,6 +87,7 @@ impl TryFrom<&Request> for pb::Request {
 					fold_lines,
 					no_tray,
 					keep_commands,
+					bidi,
 				}
 				.into(),
 			),
@@ -409,6 +411,7 @@ impl TryFrom<pb::Request> for Request {
 					fold_lines,
 					no_tray,
 					keep_commands,
+					bidi,
 				} = m.into();
 				Self::Surfaces {
 					enabled,
@@ -420,6 +423,7 @@ impl TryFrom<pb::Request> for Request {
 					fold_lines,
 					no_tray,
 					keep_commands,
+					bidi,
 				}
 			},
 			Kind::SetKeepOpen(m) => Self::SetKeepOpen { pane: m.pane, on: m.on },

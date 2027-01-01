@@ -54,6 +54,8 @@ pub(super) struct Frame {
 	pub(super) shape_set:     bool,
 	/// [`Screen::cursor_blink`].
 	pub(super) blink:         bool,
+	/// Who the program said orders right-to-left text ([`Shown::bidi`]).
+	pub(super) bidi:          Option<bool>,
 	/// [`crate::Palette::cursor_colors`].
 	pub(super) cursor_colors: CursorColors,
 }
@@ -239,6 +241,7 @@ impl Screen {
 			shape: self.look.cursor_shape,
 			shape_set: self.look.cursor_shape_set,
 			blink: self.modes.cursor_blink,
+			bidi: self.modes.bidi,
 			cursor_colors: self.palette.cursor_colors(),
 		});
 	}
@@ -496,6 +499,29 @@ impl Shown<'_> {
 		}
 	}
 
+	/// [`Screen::alt_screen`] of what shows.
+	#[must_use]
+	pub const fn alt_screen(&self) -> bool {
+		match self.frozen {
+			Some(frozen) => frozen.frame.alt_screen,
+			None => self.screen.alt_screen(),
+		}
+	}
+
+	/// Who the program that drew what shows said orders its right-to-left
+	/// text (BDSM, `CSI 8 h` and `CSI 8 l`): the terminal (`true`), which
+	/// moves it into reading order, or the program itself (`false`). `None`
+	/// when it did not say. The cells hold what was printed either way, and the
+	/// answer is for the whole view: rows printed before the program said, and
+	/// the scrollback, follow it too.
+	#[must_use]
+	pub const fn bidi(&self) -> Option<bool> {
+		match self.frozen {
+			Some(frozen) => frozen.frame.bidi,
+			None => self.screen.modes.bidi,
+		}
+	}
+
 	/// [`crate::Palette::cursor_colors`] of what shows.
 	#[must_use]
 	pub const fn cursor_colors(&self) -> CursorColors {
@@ -578,6 +604,34 @@ mod tests {
 		inbox.push(frame(2).as_bytes());
 		assert!(term.pump(), "another update began on another finished frame");
 		assert_eq!(text(term.screen().shown(), 0), "frame 2");
+	}
+
+	#[test]
+	fn who_orders_right_to_left_text_is_held_restored_and_ends_with_the_alternate_screen() {
+		let mut s = Screen::new(10, 4);
+		let asked = |s: &Screen| (s.shown().alt_screen(), s.shown().bidi());
+		assert_eq!(asked(&s), (false, None));
+		s.feed(b"\x1b[?1049h\x1b[8l");
+		assert_eq!(asked(&s), (true, Some(false)));
+		// As tmux leaves: back on before the alternate screen ends.
+		s.feed(b"\x1b[8h\x1b[?1049l");
+		assert_eq!(asked(&s), (false, None), "nothing is left for the next program");
+		s.feed(b"\x1b[8l\x1b[?1049h");
+		assert_eq!(asked(&s), (true, Some(false)), "said before the switch");
+
+		// A held update shows the screen it began on, in a snapshot too.
+		s.feed(b"\x1b[?2026h\x1b[8h\x1b[?1049l");
+		let mut copy = Screen::restore(&s.save(), crate::Config::default()).expect("restores");
+		for s in [&mut s, &mut copy] {
+			assert_eq!(asked(s), (true, Some(false)));
+			s.feed(b"\x1b[?2026l");
+			assert_eq!(asked(s), (false, Some(false)));
+		}
+		s.feed(b"\x1b[?1049h\x1b[8h");
+		let mut copy = Screen::restore(&s.save(), crate::Config::default()).expect("restores");
+		assert_eq!(asked(&copy), (true, Some(true)));
+		copy.feed(b"\x1b[?1049l");
+		assert_eq!(asked(&copy), (false, Some(false)), "the main screen's, from a snapshot");
 	}
 
 	#[test]

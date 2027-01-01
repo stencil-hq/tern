@@ -130,6 +130,7 @@ const fn surfaces_of(settings: &Settings) -> SurfaceEnv {
 		fold_lines:    NonZeroU32::new(settings.fold_output_lines),
 		no_tray:       !settings.agents_tray,
 		keep_commands: settings.command_blocks,
+		bidi:          settings.terminal_bidi.surface_env(),
 	}
 }
 
@@ -3033,6 +3034,7 @@ impl Daemon {
 				fold_lines,
 				no_tray,
 				keep_commands,
+				bidi,
 			} => {
 				let surfaces = SurfaceEnv {
 					enabled,
@@ -3044,6 +3046,7 @@ impl Daemon {
 					fold_lines,
 					no_tray,
 					keep_commands,
+					bidi,
 				};
 				self.saves.dirty |= !self.defaults.told || surfaces != self.defaults.looks.surfaces;
 				self.defaults.looks.surfaces = surfaces;

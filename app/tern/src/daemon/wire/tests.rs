@@ -241,6 +241,7 @@ fn every_message_round_trips_through_a_frame() {
 			fold_lines:    None,
 			no_tray:       true,
 			keep_commands: false,
+			bidi:          None,
 		},
 		Request::Surfaces {
 			enabled:       false,
@@ -252,6 +253,7 @@ fn every_message_round_trips_through_a_frame() {
 			fold_lines:    NonZeroU32::new(5_000),
 			no_tray:       false,
 			keep_commands: true,
+			bidi:          Some(false),
 		},
 		Request::SetKeepOpen { pane: 7, on: true },
 		Request::SetKeepOpen { pane: 7, on: false },

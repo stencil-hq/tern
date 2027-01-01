@@ -317,10 +317,12 @@ impl Screen {
 		}
 	}
 
-	/// SM / RM for one ANSI mode: only IRM (4) and LNM (20) are known.
+	/// SM / RM for one ANSI mode: only IRM (4), BDSM (8) and LNM (20) are
+	/// known.
 	pub(super) const fn set_ansi_mode(&mut self, mode: u32, on: bool) {
 		match mode {
 			4 => self.modes.insert = on,
+			8 => self.modes.bidi = Some(on),
 			20 => self.modes.newline = on,
 			_ => {},
 		}

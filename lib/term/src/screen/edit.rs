@@ -648,6 +648,7 @@ impl Screen {
 				return;
 			};
 			self.grid = main;
+			self.modes.bidi = self.modes.main_bidi.take();
 			if save_cursor {
 				self.restore_cursor();
 			}
@@ -657,6 +658,7 @@ impl Screen {
 			}
 			let main = std::mem::replace(&mut self.grid, blank_grid(self.cols, self.rows));
 			self.scroll.main_stash = Some(main);
+			self.modes.main_bidi = self.modes.bidi;
 			self.cursor_position(1, 1);
 			self.cursor_reset();
 		}

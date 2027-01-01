@@ -46,6 +46,7 @@ versions (`src/changelog.rs`).
 - `tern new tab SESSION --create` makes the session when it is missing, with the new tab as its first
 - **Your own STUN servers**: Settings › Hosts › Direct connections replaces the built-in ones with yours, or asks none
 - **Nix flake**: install or run Tern with Nix on Linux (x86-64, ARM64) and Apple silicon macOS; Nix compiles it on your machine and manages its updates
+- Terminal programs can have Tern put their right-to-left text in reading order (`CSI 8 h`) or say they do it themselves (`CSI 8 l`)
 
 #### omp & agent chats
 

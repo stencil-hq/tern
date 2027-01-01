@@ -250,6 +250,8 @@ pub enum Request {
 		/// The "Command blocks" setting is on: prompts keep the command lines
 		/// run at them.
 		keep_commands: bool,
+		/// The "Right-to-left text" setting: Always or Off; `None`: Automatic.
+		bidi:          Option<bool>,
 	},
 	/// Keep pane `pane` after its program exits (its screen and exit status
 	/// stay until it is killed), or let it go as usual.
