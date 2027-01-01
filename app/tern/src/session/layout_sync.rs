@@ -140,6 +140,16 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			_ => {},
 		}
 	}
+	for group in &mine.groups {
+		let was = base.groups.iter().find(|g| g.id == group.id);
+		match (theirs.groups.iter().position(|g| g.id == group.id), was) {
+			(Some(at), Some(was)) if same(was, &theirs.groups[at]) => {
+				theirs.groups[at] = group.clone();
+			},
+			(None, None) => theirs.groups.push(group.clone()),
+			_ => {},
+		}
+	}
 	for tab in &mine.tabs {
 		let was = base.tabs.iter().find(|t| t.id == tab.id);
 		let Some(incoming) = theirs.tabs.iter_mut().find(|t| t.id == tab.id) else {
@@ -162,6 +172,10 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 				continue;
 			}
 			incoming.files_width = files_width;
+			// A remote rename or split need not undo our change of folder.
+			if was.space == tab.space && was.space == incoming.space && was.group == incoming.group {
+				incoming.group = tab.group;
+			}
 		}
 		// Keep their layout, with the blocks the window opened in it.
 		for id in blocks(tab) {
@@ -224,6 +238,106 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			theirs.spaces.push(space.clone());
 		}
 	}
+	for tab in &theirs.tabs {
+		if let Some(gid) = tab.group
+			&& theirs.groups.iter().all(|g| g.id != gid)
+			&& let Some(group) = mine.groups.iter().find(|g| g.id == gid)
+		{
+			theirs.groups.push(group.clone());
+		}
+	}
+	// Moving a folder changes only tab order. Replay that order in the
+	// surviving tabs' slots unless the other client reordered them too.
+	for space in &mine.spaces {
+		if !mine.groups.iter().any(|g| g.space == space.id) {
+			continue;
+		}
+		let shared = |tab: &SavedTab| {
+			tab.space == space.id
+				&& base
+					.tabs
+					.iter()
+					.any(|t| t.id == tab.id && t.space == space.id)
+				&& mine
+					.tabs
+					.iter()
+					.any(|t| t.id == tab.id && t.space == space.id)
+		};
+		let slots: Vec<_> = theirs
+			.tabs
+			.iter()
+			.enumerate()
+			.filter_map(|(i, tab)| shared(tab).then_some(i))
+			.collect();
+		let survives =
+			|t: &&SavedTab| t.space == space.id && slots.iter().any(|&i| theirs.tabs[i].id == t.id);
+		if base
+			.tabs
+			.iter()
+			.filter(survives)
+			.map(|t| t.id)
+			.ne(slots.iter().map(|&i| theirs.tabs[i].id))
+		{
+			continue;
+		}
+		let mut order: Vec<_> = mine.tabs.iter().filter(survives).map(|t| t.id).collect();
+		if order
+			.iter()
+			.copied()
+			.eq(slots.iter().map(|&i| theirs.tabs[i].id))
+		{
+			continue;
+		}
+		// A member added by the other window travels with its folder, not
+		// with the slot the folder used to occupy. Keep it beside its
+		// original sibling, including when it precedes every shared member.
+		let mut slots = slots;
+		for group in theirs.groups.iter().filter(|g| g.space == space.id) {
+			let members: Vec<_> = theirs
+				.tabs
+				.iter()
+				.enumerate()
+				.filter_map(|(i, t)| {
+					(t.space == space.id && t.group == Some(group.id)).then_some((i, t.id))
+				})
+				.collect();
+			let Some(first) = members.iter().position(|(i, _)| slots.contains(i)) else {
+				continue;
+			};
+			let mut prev = members[first].1;
+			for &(slot, id) in &members[first + 1..] {
+				if !slots.contains(&slot) {
+					let at = order
+						.iter()
+						.position(|&t| t == prev)
+						.expect("previous member");
+					order.insert(at + 1, id);
+					slots.push(slot);
+				}
+				prev = id;
+			}
+			if first > 0 {
+				let at = order
+					.iter()
+					.position(|&t| t == members[first].1)
+					.expect("shared member");
+				order.splice(at..at, members[..first].iter().map(|&(_, id)| id));
+				slots.extend(members[..first].iter().map(|&(i, _)| i));
+			}
+		}
+		slots.sort_unstable();
+		for (at, id) in order.into_iter().enumerate() {
+			if let Some(&from) = slots[at..].iter().find(|&&i| theirs.tabs[i].id == id) {
+				theirs.tabs.swap(slots[at], from);
+			}
+		}
+	}
+	super::tab::pack_groups(
+		&mut theirs.tabs,
+		&mut theirs.groups,
+		|t| (t.space, &mut t.group),
+		|g| (g.id, g.space),
+	);
 	theirs
 }
 
@@ -464,6 +578,86 @@ mod tests {
 		let s = rebase(&base, &mine, theirs);
 		assert_eq!(tabs(&s), [(10, vec![2, 3]), (11, vec![5])]);
 		assert_eq!(panes(&s), [2, 3, 5]);
+	}
+
+	#[test]
+	fn rebase_packs_new_group_members_and_drops_dangling_membership() {
+		let base = structure(vec![(10, leaf(2)), (11, leaf(3))]);
+		let mut mine = structure(vec![(10, leaf(2)), (12, leaf(4)), (11, leaf(3))]);
+		mine.groups.push(crate::session::attach::SavedGroup {
+			id:        20,
+			space:     1,
+			name:      "work".into(),
+			color:     None,
+			collapsed: true,
+		});
+		mine.tabs[0].group = Some(20);
+		mine.tabs[1].group = Some(20);
+		let mut theirs = base.clone();
+		theirs.tabs[1].group = Some(99);
+		let merged = rebase(&base, &mine, theirs);
+		let order: Vec<_> = merged.tabs.iter().map(|t| (t.id, t.group)).collect();
+		assert_eq!(order, [(10, Some(20)), (12, Some(20)), (11, None)]);
+		assert!(merged.groups[0].collapsed);
+	}
+
+	#[test]
+	fn a_remote_rename_keeps_local_group_membership_and_order() {
+		let base = structure(vec![(10, leaf(2)), (11, leaf(3)), (12, leaf(4))]);
+		let mut mine = base.clone();
+		mine.groups.push(crate::session::attach::SavedGroup {
+			id:        20,
+			space:     1,
+			name:      "work".into(),
+			color:     None,
+			collapsed: false,
+		});
+		mine.tabs[0].group = Some(20);
+		let mut theirs = base.clone();
+		theirs.tabs[0].name = Some("remote".into());
+		let merged = rebase(&base, &mine, theirs);
+		assert_eq!(merged.tabs[0].group, Some(20));
+		assert_eq!(merged.tabs[0].name.as_deref(), Some("remote"));
+
+		let base = mine.clone();
+		mine.tabs.rotate_left(1);
+		let mut theirs = structure(vec![(10, leaf(2)), (11, leaf(3)), (13, leaf(5)), (12, leaf(4))]);
+		theirs.groups.clone_from(&base.groups);
+		theirs.tabs[0].group = Some(20);
+		let merged = rebase(&base, &mine, theirs.clone());
+		assert_eq!(tabs(&merged), [(11, vec![3]), (12, vec![4]), (13, vec![5]), (10, vec![2])]);
+		theirs.tabs.swap(0, 1);
+		assert_eq!(tabs(&rebase(&base, &mine, theirs.clone())), tabs(&theirs));
+	}
+
+	#[test]
+	fn a_moved_group_takes_a_concurrently_inserted_member_with_it() {
+		let mut base = structure(vec![(10, leaf(1)), (11, leaf(2)), (12, leaf(3)), (13, leaf(4))]);
+		base.groups.push(crate::session::attach::SavedGroup {
+			id:        20,
+			space:     1,
+			name:      "work".into(),
+			color:     None,
+			collapsed: false,
+		});
+		base.tabs[0].group = Some(20);
+		base.tabs[1].group = Some(20);
+		let mut mine = base.clone();
+		mine.tabs.rotate_left(2);
+		let mut theirs =
+			structure(vec![(10, leaf(1)), (14, leaf(5)), (11, leaf(2)), (12, leaf(3)), (13, leaf(4))]);
+		theirs.groups.clone_from(&base.groups);
+		for tab in &mut theirs.tabs[..3] {
+			tab.group = Some(20);
+		}
+		let merged = rebase(&base, &mine, theirs);
+		assert_eq!(tabs(&merged), [
+			(12, vec![3]),
+			(13, vec![4]),
+			(10, vec![1]),
+			(14, vec![5]),
+			(11, vec![2])
+		]);
 	}
 
 	#[test]

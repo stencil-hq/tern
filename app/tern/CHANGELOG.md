@@ -61,6 +61,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- **Tab groups**: organize tabs into named, colored groups you can collapse, expand and drag together in the tab bar, Rail and vertical list
 - **Alerts** in a tab's menu, or in ⋯ on a phone, mutes the tab or lets its notifications through again, and a crossed bell marks a muted tab
 - **Parked panes per tab**: Settings › Appearance › Show parked panes can keep each parked pane's card in the tab it was parked from instead of every tab
 - Swipe left with two fingers to hide side tabs or right to show them (Settings › Terminal › Scrolling turns this off); swipes and ⌘B also work with Rail's own tab column

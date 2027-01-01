@@ -1365,7 +1365,7 @@ impl Session {
 		} else {
 			remote_home()
 		};
-		self.open_tab(id, cwd);
+		self.open_tab(id, cwd, None);
 		self.share_first_tab_name(id);
 		id
 	}
@@ -1394,6 +1394,7 @@ impl Session {
 		let shown = self.tab().map(|t| t.id);
 		self.spaces.retain(|s| host_of(s.id) != id);
 		self.tabs.retain(|t| host_of(t.id) != id);
+		self.groups.retain(|g| host_of(g.id) != id);
 		self.panes.retain(|p| host_of(p.id) != id);
 		self.nav.recent.retain(|&s, _| host_of(s) != id);
 		if self.spaces.is_empty() {
@@ -1412,7 +1413,7 @@ impl Session {
 				park:         Park::default(),
 			});
 			self.space = space;
-			self.open_tab(space, self.local_home());
+			self.open_tab(space, self.local_home(), None);
 			self.share_first_tab_name(space);
 		}
 		if current {

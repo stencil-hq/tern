@@ -262,7 +262,7 @@ impl Session {
 			self.push_pane(pane);
 		}
 		let tab = match tab {
-			Some(tab) => Tab { space, ..tab },
+			Some(tab) => Tab { space, group: None, ..tab },
 			None => Tab::alone(self.id_on(hosts::LOCAL), space, first),
 		};
 		let (id, focus) = (tab.id, tab.focus);

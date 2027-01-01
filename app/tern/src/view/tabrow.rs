@@ -180,20 +180,21 @@ enum Speaks {
 /// locale can change shortcuts and accessible text without a session edit.
 #[derive(Default, PartialEq, Eq)]
 struct Props {
-	tab:    u64,
-	nth:    Option<usize>,
-	named:  bool,
-	color:  Option<TabColor>,
-	limits: Limits,
-	muted:  bool,
-	on:     bool,
-	picked: bool,
-	bar:    bool,
-	post:   bool,
-	peer:   u32,
-	headed: bool,
-	locale: u64,
-	speaks: Speaks,
+	tab:      u64,
+	nth:      Option<usize>,
+	named:    bool,
+	color:    Option<TabColor>,
+	limits:   Limits,
+	muted:    bool,
+	on:       bool,
+	picked:   bool,
+	in_group: bool,
+	bar:      bool,
+	post:     bool,
+	peer:     u32,
+	headed:   bool,
+	locale:   u64,
+	speaks:   Speaks,
 }
 
 /// The last projection on this particular button, not its position in the
@@ -343,18 +344,19 @@ pub(super) enum Content<'a> {
 }
 
 pub(super) struct Row<'a> {
-	pub tab:     u64,
-	pub title:   &'a str,
-	pub named:   bool,
-	pub labels:  &'a [String],
-	pub color:   Option<TabColor>,
-	pub limits:  &'a Limits,
-	pub muted:   bool,
-	pub deck:    &'a Deck,
-	pub on:      bool,
-	pub picked:  bool,
-	pub nth:     Option<usize>,
-	pub content: Content<'a>,
+	pub tab:      u64,
+	pub title:    &'a str,
+	pub named:    bool,
+	pub labels:   &'a [String],
+	pub color:    Option<TabColor>,
+	pub limits:   &'a Limits,
+	pub muted:    bool,
+	pub deck:     &'a Deck,
+	pub on:       bool,
+	pub picked:   bool,
+	pub in_group: bool,
+	pub nth:      Option<usize>,
+	pub content:  Content<'a>,
 }
 
 /// Updates a mounted button, returning whether its projection changed.
@@ -383,6 +385,7 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 		muted: row.muted,
 		on: row.on,
 		picked: row.picked,
+		in_group: row.in_group,
 		bar,
 		post,
 		peer,
@@ -448,7 +451,8 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 	let numbered = nth.filter(|&n| n < 9);
 	ui!(patch doc, root =>
 		<button class={if bar { "tt kit-tab" } else { "nav-row" }} class:on={row.on}
-			class:picked={row.picked} class:working={row.deck.working()} class:post={post}
+			class:picked={row.picked} class:in-group={row.in_group}
+			class:working={row.deck.working()} class:post={post}
 			class:headed={headed} class:act-on={!bar && !sub.is_empty()}
 			class:tn-pc={peer > 0} class:odd={peer % 2 == 1} class:numbered={numbered.is_some()}
 			data-tc={row.color.map(TabColor::key)}
@@ -882,6 +886,7 @@ mod tests {
 				deck,
 				on: true,
 				picked: false,
+				in_group: false,
 				nth: Some(0),
 				content: Content::Bar {
 					faces,

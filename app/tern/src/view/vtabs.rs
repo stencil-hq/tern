@@ -95,7 +95,7 @@ use super::{
 	reactive::{self, Change, Phase, Reaction},
 	tabbar,
 	tabdrag::{self, List},
-	tabrow,
+	tabgroup, tabrow,
 };
 
 /// Exists while the list consumes vertical wheels for tab navigation.
@@ -158,6 +158,8 @@ const WHEEL_STEP: f32 = 24.0;
 struct Row {
 	/// Tab id.
 	tab:    u64,
+	/// Its tab group/folder id, if any.
+	group:  Option<u64>,
 	/// Title.
 	title:  String,
 	/// Its color label.
@@ -202,6 +204,36 @@ struct Head {
 	local: bool,
 }
 
+/// One tab group/folder header inside a session.
+struct Folder {
+	id:         u64,
+	name:       String,
+	color:      Option<TabColor>,
+	count:      usize,
+	collapsed:  bool,
+	has_active: bool,
+}
+
+enum VtabItem {
+	Folder(Folder),
+	Tab(Row),
+}
+
+impl VtabItem {
+	const fn key(&self) -> ItemKey {
+		match self {
+			Self::Folder(f) => ItemKey::Folder(f.id),
+			Self::Tab(r) => ItemKey::Tab(r.tab),
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ItemKey {
+	Folder(u64),
+	Tab(u64),
+}
+
 /// One group.
 struct Group {
 	/// What it is.
@@ -216,12 +248,21 @@ struct Group {
 	full:    Option<String>,
 	/// The current session, or the group holding the active tab.
 	current: bool,
-	/// Its tabs (matching the filter).
-	rows:    Vec<Row>,
+	/// Its visible tab group headers and tabs (matching the filter).
+	items:   Vec<VtabItem>,
 	/// All its tabs, filter aside.
 	total:   usize,
 	/// Folded unless a filter temporarily opens it.
 	folded:  bool,
+}
+
+impl Group {
+	fn tab_rows(&self) -> impl Iterator<Item = &Row> {
+		self.items.iter().filter_map(|item| match item {
+			VtabItem::Tab(r) => Some(r),
+			VtabItem::Folder(_) => None,
+		})
+	}
 }
 
 /// Sidebar tab navigation, filtering and wheel gestures.
@@ -346,6 +387,7 @@ pub fn mount_list(app: &mut Tern, side: NodeId) {
 	let ui = &mut app.ui;
 	let list = ui!(retain ui, side => <nav class="tn-vt" aria-label={stencil_i18n::tr!("core.vtabs.tabs_by_session")}/>);
 	tabrow::listen(ui, list);
+	tabgroup::listen(ui, list);
 	ui.on_event(list, EventKind::KeyDown, move |doc, ev| {
 		list_key(doc, list, ev);
 	});
@@ -585,6 +627,69 @@ fn group_rows(ui: &Document, group: NavGroupHandle) -> impl Iterator<Item = (u64
 		.filter_map(|&node| Some((tabrow::id(ui, node)?, node)))
 }
 
+fn group_items(
+	ui: &Document,
+	group: NavGroupHandle,
+) -> impl Iterator<Item = (ItemKey, NodeId)> + '_ {
+	ui.children(group.items).iter().filter_map(|&node| {
+		if let Some(gid) = tabgroup::id(ui, node) {
+			Some((ItemKey::Folder(gid), node))
+		} else {
+			tabrow::id(ui, node).map(|tid| (ItemKey::Tab(tid), node))
+		}
+	})
+}
+
+/// Mounted tab group header node for `gid` in the vertical list, if visible.
+pub fn group_header_node(app: &Tern, gid: u64) -> Option<NodeId> {
+	mounted(&app.ui, list(app)).find_map(|(_, h)| {
+		app.ui
+			.children(h.items)
+			.iter()
+			.copied()
+			.find(|&n| tabgroup::id(&app.ui, n) == Some(gid))
+	})
+}
+
+/// Mounted tab group headers inside session `space` in the vertical list.
+pub fn group_headers_of(app: &Tern, space: u64) -> Vec<(u64, NodeId)> {
+	mounted(&app.ui, list(app))
+		.filter(|(key, _)| key.session() == Some(space))
+		.flat_map(|(_, h)| {
+			app.ui
+				.children(h.items)
+				.iter()
+				.filter_map(|&n| tabgroup::id(&app.ui, n).map(|gid| (gid, n)))
+		})
+		.collect()
+}
+
+/// Top-level items inside session `space` for dragging a group header:
+/// each tab group header and each ungrouped tab, in list order.
+pub fn top_nodes_of(app: &Tern, space: u64) -> Vec<(bool, u64, NodeId)> {
+	mounted(&app.ui, list(app))
+		.filter(|(key, _)| key.session() == Some(space))
+		.flat_map(|(_, h)| {
+			app.ui.children(h.items).iter().filter_map(|&n| {
+				if let Some(gid) = tabgroup::id(&app.ui, n)
+					&& app.session.group_of(gid).is_some()
+				{
+					return Some((true, gid, n));
+				}
+				if let Some(tid) = tabrow::id(&app.ui, n)
+					&& app
+						.session
+						.tab_by_id(tid)
+						.is_some_and(|t| t.group.is_none())
+				{
+					return Some((false, tid, n));
+				}
+				None
+			})
+		})
+		.collect()
+}
+
 fn rows(app: &Tern) -> impl Iterator<Item = (u64, NodeId)> + '_ {
 	mounted(&app.ui, list(app)).flat_map(|(_, handle)| group_rows(&app.ui, handle))
 }
@@ -695,6 +800,14 @@ pub fn group_at(app: &Tern, at: Vec2) -> Option<(u64, NodeId)> {
 /// The sidebar row for a tab, if visible in the current filter.
 pub fn row(app: &Tern, tab: u64) -> Option<NodeId> {
 	rows(app).find_map(|(id, node)| (id == tab).then_some(node))
+}
+
+pub(super) fn filtering(app: &Tern) -> bool {
+	vertical(app)
+		&& app
+			.vtabs
+			.field
+			.is_some_and(|field| !app.ui.input_value(field.input).trim().is_empty())
 }
 
 /// Whether the vertical list shows: vertical tabs, but never under the phone
@@ -812,15 +925,9 @@ fn arranged(s: &Session, vtabs: &Vtabs) -> Vec<SideGroup> {
 
 /// The groups for the session and `query`, in the list's order
 /// ([`Session::side_groups`]): the order stays put as sessions are
-/// switched. `faces`: every tab's. `picked`: the tabs picked together
-/// ([`tabbar::picked`]). `vtabs`: where the tabs are listed ([`arranged`]).
-fn groups(
-	s: &Session,
-	mut faces: HashMap<u64, Face>,
-	query: &str,
-	picked: &[u64],
-	vtabs: &Vtabs,
-) -> Vec<Group> {
+/// switched. `faces`: every tab's. `vtabs`: where the tabs are listed
+/// ([`arranged`]).
+fn groups(s: &Session, mut faces: HashMap<u64, Face>, query: &str, vtabs: &Vtabs) -> Vec<Group> {
 	// The numbers follow the sessions' order in every grouping: a shortcut
 	// keeps its tab when a status moves the row.
 	let numbers: HashMap<usize, usize> = s
@@ -855,13 +962,14 @@ fn groups(
 					};
 					Some(Row {
 						tab: tab.id,
+						group: tab.group,
 						title: option.label,
-						color: tab.color,
+						color: s.effective_tab_color(tab),
 						limits: tab.limits,
 						muted: s.inbox.muted(tab.id),
 						hits,
 						on: shown(i),
-						picked: picked.contains(&tab.id),
+						picked: false,
 						deck,
 						named,
 						labels: s.tab_labels(tab),
@@ -871,10 +979,46 @@ fn groups(
 					})
 				})
 				.collect();
+			let filtering = !query.is_empty();
+			let mut items = Vec::with_capacity(rows.len());
+			let mut last_group = None;
+			let mut group_counts: HashMap<u64, (usize, bool)> = HashMap::new();
+			for r in &rows {
+				if let Some(gid) = r.group {
+					let entry = group_counts.entry(gid).or_insert((0, false));
+					entry.0 += 1;
+					entry.1 |= r.on;
+				}
+			}
+			for r in rows {
+				if r.group != last_group {
+					last_group = r.group;
+					if let Some(gid) = r.group
+						&& let Some(folder) = s.group_of(gid)
+					{
+						let (count, has_active) = group_counts.get(&gid).copied().unwrap_or((0, false));
+						items.push(VtabItem::Folder(Folder {
+							id: gid,
+							name: folder.name.clone(),
+							color: folder.color,
+							count,
+							collapsed: !filtering && folder.collapsed,
+							has_active,
+						}));
+					}
+				}
+				let hidden = !filtering
+					&& r
+						.group
+						.is_some_and(|gid| s.group_of(gid).is_some_and(|f| f.collapsed));
+				if !hidden {
+					items.push(VtabItem::Tab(r));
+				}
+			}
 			let color = session
 				.and_then(|space| s.space_of(space))
 				.and_then(|sp| sp.color);
-			let keep = query.is_empty() || !rows.is_empty();
+			let keep = query.is_empty() || !items.is_empty();
 			keep.then(|| Group {
 				folded: query.is_empty() && s.group_folded(&group.key),
 				key: group.key,
@@ -883,7 +1027,7 @@ fn groups(
 				color,
 				full: group.full,
 				current,
-				rows,
+				items,
 				total,
 			})
 		})
@@ -933,7 +1077,21 @@ fn sync(app: &mut Tern) {
 		.collect();
 	arrange(app, &faces);
 	let query = app.ui.input_value(input).trim();
-	let mut groups = groups(&app.session, faces, query, &tabbar::picked(app), &app.vtabs);
+	let mut groups = groups(&app.session, faces, query, &app.vtabs);
+	let picks = tabbar::retain_visible_picks(&mut app.tabbar, &app.session, |id| {
+		groups
+			.iter()
+			.filter(|g| !g.folded || g.key.session().is_none())
+			.flat_map(Group::tab_rows)
+			.any(|r| r.tab == id)
+	});
+	if !picks.is_empty() {
+		for item in groups.iter_mut().flat_map(|g| &mut g.items) {
+			if let VtabItem::Tab(row) = item {
+				row.picked = picks.contains(&row.tab);
+			}
+		}
+	}
 	let heads = heads(&app.session);
 	let empty = groups.is_empty().then(|| {
 		if query.is_empty() {
@@ -942,12 +1100,21 @@ fn sync(app: &mut Tern) {
 			stencil_i18n::tr!("core.vtabs.no_tabs_match_value1", value1 = query).into()
 		}
 	});
-	let old = rows(app).find_map(|(id, node)| app.ui.has_class(node, "on").then_some(id));
+	let old = mounted(&app.ui, list)
+		.flat_map(|(_, h)| group_items(&app.ui, h))
+		.find_map(|(key, node)| {
+			(app.ui.has_class(node, "on")
+				|| (app.ui.has_class(node, "collapsed") && app.ui.has_class(node, "has-active")))
+			.then_some(key)
+		});
 	let active = groups
 		.iter()
-		.flat_map(|g| &g.rows)
-		.find(|r| r.on)
-		.map(|r| r.tab);
+		.flat_map(|g| &g.items)
+		.find_map(|item| match item {
+			VtabItem::Tab(r) if r.on => Some(item.key()),
+			VtabItem::Folder(f) if f.collapsed && f.has_active => Some(item.key()),
+			_ => None,
+		});
 	let selected = !was_vertical || old != active;
 	if was_vertical
 		&& selected
@@ -967,11 +1134,15 @@ fn sync(app: &mut Tern) {
 	// synchronous layout on a title, focus or output update in place.
 	let moving = was_vertical
 		&& (!mounted(&app.ui, list)
-			.map(|(key, h)| (key, h.collapsed(&app.ui), group_rows(&app.ui, h).count()))
-			.eq(groups.iter().map(|g| (&g.key, g.folded, g.rows.len())))
-			|| !rows(app)
-				.map(|(id, _)| id)
-				.eq(groups.iter().flat_map(|g| g.rows.iter().map(|r| r.tab)))
+			.map(|(key, h)| (key, h.collapsed(&app.ui), group_items(&app.ui, h).count()))
+			.eq(groups.iter().map(|g| (&g.key, g.folded, g.items.len())))
+			|| !mounted(&app.ui, list)
+				.flat_map(|(_, h)| group_items(&app.ui, h).map(|(k, _)| k))
+				.eq(
+					groups
+						.iter()
+						.flat_map(|g| g.items.iter().map(VtabItem::key)),
+				)
 			|| app.ui.children(list).len()
 				!= heads.len() + groups.len() + usize::from(empty.is_some()));
 	let was = moving.then(|| {
@@ -990,7 +1161,10 @@ fn sync(app: &mut Tern) {
 	render(&mut app.ui, list, &heads, &groups, empty.as_deref());
 	let items = list_items(&app.ui, list);
 	let active_row = active
-		.and_then(|id| row(app, id))
+		.and_then(|key| match key {
+			ItemKey::Tab(id) => row(app, id),
+			ItemKey::Folder(id) => group_header_node(app, id),
+		})
 		.filter(|n| items.contains(n));
 	let cursor = held
 		.filter(|n| items.contains(n))
@@ -1040,14 +1214,19 @@ fn sync(app: &mut Tern) {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Part {
 	Row(u64),
+	Folder(u64),
 	Head(GroupKey),
 }
 
 fn parts(app: &Tern) -> Vec<(Part, NodeId)> {
 	mounted(&app.ui, list(app))
 		.flat_map(|(key, group)| {
-			std::iter::once((Part::Head(key.clone()), group.head))
-				.chain(group_rows(&app.ui, group).map(|(id, node)| (Part::Row(id), node)))
+			std::iter::once((Part::Head(key.clone()), group.head)).chain(
+				group_items(&app.ui, group).map(|(key, node)| match key {
+					ItemKey::Folder(id) => (Part::Folder(id), node),
+					ItemKey::Tab(id) => (Part::Row(id), node),
+				}),
+			)
 		})
 		.collect()
 }
@@ -1069,7 +1248,8 @@ fn lift(app: &mut Tern, groups: &[Group], was: &HashMap<Part, Rect>) {
 	let zoom = app.ui.zoom_of(layer);
 	let stays: HashSet<_> = groups
 		.iter()
-		.flat_map(|g| g.rows.iter().map(|r| r.tab))
+		.flat_map(Group::tab_rows)
+		.map(|r| r.tab)
 		.collect();
 	let old = mounted(&app.ui, list)
 		.map(|(key, h)| (!groups.iter().any(|g| g.key == *key), h))
@@ -1153,39 +1333,65 @@ fn render(ui: &mut Document, list: NodeId, heads: &[Head], groups: &[Group], emp
 	);
 	// A single key domain spans every group's items slot. Moves preserve
 	// row focus, pointer capture, title ink and the tile stack.
-	let destinations = mounted(ui, list)
+	let items: Vec<_> = mounted(ui, list)
 		.zip(groups)
-		.map(|((_, h), group)| (h.items, group))
-		.collect::<Vec<_>>();
-	let tabs = destinations
-		.into_iter()
-		.flat_map(|(items, group)| group.rows.iter().map(move |row| (items, row.tab, row)));
+		.flat_map(|((_, h), group)| {
+			group
+				.items
+				.iter()
+				.map(move |item| (h.items, item.key(), item))
+		})
+		.collect();
 	ui.reconcile_children(
 		list,
-		tabs,
-		|doc, parent, &tab, row| {
-			let root = tabrow::mount(doc, parent, tab, List::Vertical);
-			patch_row(doc, root, row);
-			root
+		items,
+		|doc, parent, &key, item| match (key, item) {
+			(ItemKey::Folder(gid), VtabItem::Folder(folder)) => {
+				let root = tabgroup::mount(doc, parent, gid, List::Vertical);
+				patch_folder(doc, root, folder);
+				root
+			},
+			(ItemKey::Tab(tab), VtabItem::Tab(row)) => {
+				let root = tabrow::mount(doc, parent, tab, List::Vertical);
+				patch_row(doc, root, row);
+				root
+			},
+			_ => unreachable!("key matches vtab item"),
 		},
-		|doc, root, _, row| patch_row(doc, root, row),
+		|doc, root, _, item| match item {
+			VtabItem::Folder(folder) => patch_folder(doc, root, folder),
+			VtabItem::Tab(row) => patch_row(doc, root, row),
+		},
 	);
+}
+
+fn patch_folder(doc: &mut Document, root: NodeId, folder: &Folder) {
+	tabgroup::patch(doc, root, tabgroup::Props {
+		group:      folder.id,
+		name:       &folder.name,
+		color:      folder.color,
+		count:      folder.count,
+		collapsed:  folder.collapsed,
+		has_active: folder.has_active,
+		bar:        false,
+	});
 }
 
 fn patch_row(doc: &mut Document, root: NodeId, row: &Row) {
 	tabrow::patch(doc, root, tabrow::Row {
-		tab:     row.tab,
-		title:   &row.title,
-		named:   row.named,
-		labels:  &row.labels,
-		color:   row.color,
-		limits:  &row.limits,
-		muted:   row.muted,
-		deck:    &row.deck,
-		on:      row.on,
-		picked:  row.picked,
-		nth:     row.nth,
-		content: tabrow::Content::Vertical {
+		tab:      row.tab,
+		title:    &row.title,
+		named:    row.named,
+		labels:   &row.labels,
+		color:    row.color,
+		limits:   &row.limits,
+		muted:    row.muted,
+		deck:     &row.deck,
+		on:       row.on,
+		picked:   row.picked,
+		in_group: row.group.is_some(),
+		nth:      row.nth,
+		content:  tabrow::Content::Vertical {
 			hits: &row.hits,
 			line: row.line.as_ref(),
 			from: &row.from,
@@ -1306,7 +1512,7 @@ fn patch_entry(ui: &mut Document, root: NodeId, entry: &Entry<'_>) {
 			h.set_collapsed(ui, group.folded);
 			ui!(patch ui, h.items =>
 				<div>
-					if group.rows.is_empty() {
+					if group.items.is_empty() {
 						<div class="tn-vt-none">{stencil_i18n::tr!("core.vtabs.no_tabs")}</div>
 					}
 				</div>
@@ -1326,6 +1532,7 @@ fn list_items(ui: &Document, list: NodeId) -> Vec<NodeId> {
 	let mut stack: Vec<NodeId> = ui.children(list).iter().rev().copied().collect();
 	while let Some(n) = stack.pop() {
 		if ui.has_class(n, "nav-row")
+			|| ui.has_class(n, "tn-tg")
 			|| ui.has_class(n, "nav-head")
 			|| ui.has_class(n, "tn-vt-host-name")
 		{
@@ -1349,8 +1556,8 @@ pub fn focus_list(app: &mut Tern) {
 	let to = app
 		.session
 		.tab()
-		.map(|t| t.id)
-		.and_then(|t| row(app, t))
+		.and_then(|t| row(app, t.id).or_else(|| group_header_node(app, t.group?)))
+		.filter(|n| items.contains(n))
 		.or_else(|| items.first().copied());
 	if let Some(to) = to {
 		stencil_kit::focus::focus(&mut app.ui, to);
@@ -1614,6 +1821,67 @@ pub(in crate::view) mod tests {
 	/// The Retry buttons the heads show.
 	fn retries(app: &Tern) -> usize {
 		app.ui.query_all(".tn-vt-host-retry").expect("parses").len()
+	}
+
+	#[test]
+	fn selecting_another_collapsed_group_reveals_its_header() {
+		let (mut app, _) = app();
+		app.ui.set_viewport(1024.0, 400.0, 1.0);
+		for _ in 0..20 {
+			app.session.new_tab();
+		}
+		let last = app.session.tabs.len() - 1;
+		for i in [0, last] {
+			let id = app.session.tabs[i].id;
+			let group = app
+				.session
+				.create_group(&[id], "Group".into(), None)
+				.unwrap();
+			app.session.set_group_collapsed(group, true);
+		}
+		app.session.select_tab(0);
+		app.render();
+		app.ui.update(1000.0);
+		app.session.select_tab(last);
+		app.render();
+		app.ui.update(2000.0);
+		let id = app.session.tabs[last].group.unwrap();
+		let head = group_header_node(&app, id).unwrap();
+		assert!(app.ui.has_class(head, "collapsed"));
+		assert!(app.ui.node(list(&app)).scroll.y > 0.0);
+		focus_list(&mut app);
+		assert_eq!(app.ui.focused(), Some(head));
+	}
+
+	#[test]
+	fn filtered_group_picks_only_include_visible_matches() {
+		let (mut app, _) = app();
+		app.session.new_tab();
+		app.session.new_tab();
+		let ids: Vec<_> = app.session.tabs.iter().map(|t| t.id).collect();
+		for (&id, name) in ids.iter().zip(["foo", "bar", "foo two"]) {
+			app.session.name_tab(id, Some(name));
+		}
+		let gid = app
+			.session
+			.create_group(&[ids[2]], "Group".into(), None)
+			.unwrap();
+		app.session.set_group_collapsed(gid, true);
+		app.session.select_tab(0);
+		app.render();
+		set_filter(&mut app, "foo");
+		assert_eq!(listed_indices(&app).collect::<Vec<_>>(), [0, 2]);
+		tabbar::click(&mut app, 2, stencil_ui::Modifiers { shift: true, ..Default::default() }, 1);
+		assert_eq!(tabbar::picked(&app), [ids[0], ids[2]]);
+		set_filter(&mut app, "foo two");
+		assert!(!app.ui.has_class(row(&app, ids[2]).unwrap(), "picked"));
+		set_filter(&mut app, "f");
+		assert!(tabbar::picked(&app).is_empty());
+		assert!(!tabbar::close_picked(&mut app));
+		tabbar::click(&mut app, 2, stencil_ui::Modifiers { shift: true, ..Default::default() }, 1);
+		assert_eq!(tabbar::picked(&app), [ids[0], ids[2]]);
+		set_filter(&mut app, "");
+		assert!(tabbar::picked(&app).is_empty());
 	}
 
 	#[test]

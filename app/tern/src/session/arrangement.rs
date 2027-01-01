@@ -5,7 +5,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use super::{Launch, Pane, Park, Session, Tab, TabColor, hosts};
+use super::{Launch, Pane, Park, Session, Tab, TabColor, TabFolder, hosts};
 use crate::layout::{Axis, Corner, Dir, Floor, Node, Split};
 
 /// A declarative tab tree, with launch descriptions at its leaves.
@@ -192,6 +192,7 @@ impl Shown {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arrangement {
 	tabs:   Vec<Tab>,
+	groups: Vec<TabFolder>,
 	/// Each session's id, name, color, tab sharing that name and deck.
 	spaces: Vec<(u64, String, Option<TabColor>, Option<u64>, Park)>,
 	/// Every block in a tab or a deck.
@@ -399,6 +400,7 @@ impl Session {
 	pub fn snapshot(&self) -> Arrangement {
 		Arrangement {
 			tabs:   self.tabs.clone(),
+			groups: self.groups.clone(),
 			spaces: self
 				.spaces
 				.iter()
@@ -436,6 +438,7 @@ impl Session {
 		let focus = self.focus_id();
 		self.arrangement_events(&snap.tabs);
 		self.tabs.clone_from(&snap.tabs);
+		self.groups.clone_from(&snap.groups);
 		for space in &mut self.spaces {
 			match snap.spaces.iter().find(|(id, ..)| *id == space.id) {
 				Some((_, name, color, shared_tab, park)) => {
@@ -831,6 +834,7 @@ impl Session {
 		self.end(&ended);
 		self.arrangement_events(&arranged);
 		self.tabs = arranged;
+		self.normalize_groups();
 		for &id in &named {
 			self.unpark(id);
 		}
@@ -1032,7 +1036,11 @@ mod tests {
 	#[test]
 	fn restore_round_trips_layout_and_refuses_changed_blocks() {
 		let (mut s, panes) = three();
+		let group = s
+			.create_group(&[s.tabs[0].id], "work".into(), None)
+			.unwrap();
 		let before = s.snapshot();
+		s.ungroup(group);
 		let tab = s.tabs[0].id;
 		assert!(s.move_pane(panes[2], panes[0], Place::Edge(Dir::Down)));
 		assert!(s.float(panes[2], Some(panes[0]), Some(Corner::BottomLeft)));

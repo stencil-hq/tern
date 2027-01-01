@@ -166,6 +166,8 @@ pub struct Session {
 	/// Open tabs of every space (may be empty: the panel shows the empty
 	/// state).
 	pub tabs:              Vec<Tab>,
+	/// Named collapsible tab groups/folders across spaces.
+	pub groups:            Vec<TabFolder>,
 	/// Where the window is and where it was.
 	pub nav:               Nav,
 	/// Every pane of every tab.
@@ -729,6 +731,7 @@ impl Session {
 			}],
 			space: 1,
 			tabs: Vec::new(),
+			groups: Vec::new(),
 			nav: Nav {
 				active:       0,
 				recent:       HashMap::new(),
@@ -1132,6 +1135,7 @@ impl Session {
 		self.settle_summons();
 		#[cfg(debug_assertions)]
 		{
+			self.check_groups();
 			self.check_pips();
 			self.check_fullscreen();
 			self.check_workplanes();
@@ -2119,18 +2123,21 @@ impl Session {
 	}
 
 	/// Opens a tab with one pane where [`Settings::new_tabs`] says: the
-	/// focused pane's directory, or the session's Start folder.
+	/// focused pane's directory, or the session's Start folder. ⌘T joins the
+	/// active tab's group; the tab bar's + always opens at the end.
 	pub fn new_tab(&mut self) {
-		self.open_new_tab(self.settings.new_blocks);
+		let join_after =
+			(self.nav.landing != Landing::Tab && self.tab().is_some()).then_some(self.nav.active);
+		self.open_new_tab(self.settings.new_blocks, join_after);
 	}
 
 	/// Opens an ordinary New Tab as a shell, regardless of the configured
 	/// block type. Used by the phone's Terminal tile.
 	pub(crate) fn new_tab_terminal(&mut self) {
-		self.open_new_tab(NewBlocks::Shell);
+		self.open_new_tab(NewBlocks::Shell, None);
 	}
 
-	fn open_new_tab(&mut self, blocks: NewBlocks) {
+	fn open_new_tab(&mut self, blocks: NewBlocks, join_after: Option<usize>) {
 		let host = self.current_host();
 		let dir = self.tab_dir();
 		if dir.as_ref().is_none_or(|path| path.as_os_str() == "~")
@@ -2152,7 +2159,7 @@ impl Session {
 			return;
 		}
 		let pane = self.add_new_block(blocks, self.space, dir, None);
-		self.place_tab(self.space, pane);
+		self.place_tab(self.space, pane, join_after);
 	}
 
 	/// Has the current space's next tab start in `dir`, a folder of this
@@ -2261,7 +2268,7 @@ impl Session {
 			let pane = self.add_pane_on(space, cwd, launch.command, launch.role, plugin, None);
 			let id = self.id_on(host);
 			if self.nav.active == at && self.tab().is_some() {
-				self.add_tab(id, space, pane);
+				self.add_tab(id, space, pane, None);
 			} else {
 				self.push_tab(Tab::alone(id, space, pane));
 			}
@@ -2372,23 +2379,23 @@ impl Session {
 
 	/// Opens a tab with one pane starting in `cwd`.
 	pub fn new_tab_in(&mut self, cwd: PathBuf) {
-		self.open_tab(self.space, cwd);
+		self.open_tab(self.space, cwd, None);
 	}
 
 	/// Opens a tab in space `space` (on its host) with what
 	/// [`Settings::new_blocks`] says new tabs open starting in `cwd`
 	/// ([`Self::add_new_block`]), and makes it active.
-	fn open_tab(&mut self, space: u64, cwd: impl Into<Option<PathBuf>>) {
+	fn open_tab(&mut self, space: u64, cwd: impl Into<Option<PathBuf>>, join_after: Option<usize>) {
 		let pane = self.add_new_block(self.settings.new_blocks, space, cwd, None);
-		self.place_tab(space, pane);
+		self.place_tab(space, pane, join_after);
 	}
 
 	/// Opens the tab a launch asked for ([`Self::launch_in`]) in space
 	/// `space`: in `cwd` running `command`, else [`Self::open_tab`]'s block.
-	fn open_launch(&mut self, space: u64, cwd: PathBuf, command: Option<String>) {
+	fn open_launch(&mut self, space: u64, cwd: impl Into<Option<PathBuf>>, command: Option<String>) {
 		match command {
 			Some(command) => self.open_tab_running(space, cwd, Some(command)),
-			None => self.open_tab(space, cwd),
+			None => self.open_tab(space, cwd, None),
 		}
 	}
 
@@ -2400,32 +2407,39 @@ impl Session {
 		command: Option<String>,
 	) {
 		let pane = self.add_pane_on(space, cwd, command, LaunchRole::Auto, None, None);
-		self.place_tab(space, pane);
+		self.place_tab(space, pane, None);
 	}
 
 	/// Puts new pane `pane` (of space `space`'s host) alone in a new tab of
 	/// `space` ([`Self::add_tab`]).
-	fn place_tab(&mut self, space: u64, pane: u64) {
+	fn place_tab(&mut self, space: u64, pane: u64, join_after: Option<usize>) {
 		let id = self.id_on(hosts::host_of(space));
-		self.add_tab(id, space, pane);
+		self.add_tab(id, space, pane, join_after);
 		self.touch();
 	}
 
-	/// Adds tab `id` to space `space` with pane `pane` alone in it, right
-	/// after the active tab when that one is in `space` (else, or when
-	/// [`Self::landing`] is [`Landing::Tab`], after every tab), and makes it
-	/// active.
-	fn add_tab(&mut self, id: u64, space: u64, pane: u64) {
+	/// Adds and shows a tab after the active tab or its whole group, else
+	/// last. Only ⌘T and a group's + give a tab index to join after,
+	/// expanding that tab's group.
+	fn add_tab(&mut self, id: u64, space: u64, pane: u64, join_after: Option<usize>) {
 		tracing::debug!(id, space, pane, "tab created");
 		self
 			.plugin
 			.events
 			.push(crate::plugins::Event::TabCreated { tab: id });
-		let at = self
-			.tab()
-			.filter(|t| t.space == space && self.nav.landing != Landing::Tab)
-			.map_or(self.tabs.len(), |_| self.nav.active + 1);
-		self.tabs.insert(at, Tab::alone(id, space, pane));
+		let mut tab = Tab::alone(id, space, pane);
+		let at = if let Some(index) = join_after {
+			tab.group = self.tabs[index].group;
+			if let Some(group) = tab.group.and_then(|id| self.group_of_mut(id)) {
+				group.collapsed = false;
+			}
+			index + 1
+		} else if self.nav.landing != Landing::Tab && self.tab().is_some_and(|t| t.space == space) {
+			self.after_tab(self.nav.active)
+		} else {
+			self.tabs.len()
+		};
+		self.tabs.insert(at, tab);
 		self.nav.active = at;
 	}
 
@@ -2461,7 +2475,7 @@ impl Session {
 			.map(Tab::focused_leaf)
 			.filter(|&leaf| !self.indivisible(leaf));
 		let Some(focus) = focus else {
-			self.open_tab(self.space, cwd);
+			self.open_tab(self.space, cwd, None);
 			return;
 		};
 		let pane =
@@ -2844,7 +2858,7 @@ impl Session {
 				tab.zoomed = false;
 			}
 		} else {
-			self.add_tab(id, self.space, pane);
+			self.add_tab(id, self.space, pane, None);
 		}
 		self.touch();
 	}
@@ -2994,6 +3008,7 @@ impl Session {
 	/// active, the next tab of its space (else the previous) takes its place.
 	fn remove_tab(&mut self, index: usize) -> Tab {
 		let mut tab = self.tabs.remove(index);
+		self.prune_group(tab.group);
 		if let Some(id) = tab.terminal_glimpse.take() {
 			self.end(&[id]);
 		}
@@ -3586,51 +3601,49 @@ impl Session {
 		self.along(&tabs, step)
 	}
 
-	/// Moves the active tab `step` places along its space's tabs, wrapping.
+	/// Moves the active tab along its space's tabs, wrapping. A group is
+	/// one stop from outside. Inside, move among visible members, then out
+	/// of the group at its edge.
 	pub fn move_tab(&mut self, step: isize) {
-		let (slots, Some(at)) = self.space_position() else {
+		let (slots, Some(from)) = self.space_position() else {
 			return;
 		};
-		let Some(n) = isize::try_from(slots.len()).ok().filter(|&n| n > 1) else {
+		if step == 0 {
 			return;
-		};
-		let from = isize::try_from(at).unwrap_or(0);
-		let to = usize::try_from((from + step).rem_euclid(n)).unwrap_or(0);
-		let id = self.tabs[self.nav.active].id;
-		self.move_tab_to(id, to);
+		}
+		let group = self.tabs[slots[from]].group;
+		let next = from.checked_add_signed(step).filter(|&i| i < slots.len());
+		if let Some(id) = group
+			&& (self.group_of(id).is_some_and(|g| g.collapsed)
+				|| next.is_none_or(|i| self.tabs[slots[i]].group != group))
+		{
+			let to = self.group_edge(&slots, from, step > 0);
+			self.reorder_tab(&slots, from, to, None);
+			return;
+		}
+		let to = next.unwrap_or_else(|| {
+			let offset = step.rem_euclid(slots.len() as isize) as usize;
+			(from + offset) % slots.len()
+		});
+		self.reorder_tab(&slots, from, to, group);
 	}
 
 	/// Moves tab `id` to place `nth` (clamped to the last) among its
-	/// space's tabs, the others keeping their order and the active tab
-	/// staying active (a tab dragged in a tab list).
+	/// space's tabs. A destination inside another group lands beyond it,
+	/// never joining it. The active tab stays active.
 	pub fn move_tab_to(&mut self, id: u64, nth: usize) {
-		let Some(space) = self.tab_by_id(id).map(|t| t.space) else {
-			return;
-		};
-		let slots = self.space_tabs(space);
-		let Some(from) = slots.iter().position(|&i| self.tabs[i].id == id) else {
+		let Some((slots, from)) = self.tab_position(id) else {
 			return;
 		};
 		let to = nth.min(slots.len() - 1);
-		if from == to {
-			return;
-		}
-		let active = self.tabs.get(self.nav.active).map(|t| t.id);
-		// The space's tabs may sit between other spaces' in `tabs`: the
-		// moved one steps along its own slots only.
-		if from < to {
-			for k in from..to {
-				self.tabs.swap(slots[k], slots[k + 1]);
-			}
-		} else {
-			for k in (to..from).rev() {
-				self.tabs.swap(slots[k], slots[k + 1]);
-			}
-		}
-		if let Some(at) = active.and_then(|a| self.tab_index(a)) {
-			self.nav.active = at;
-		}
-		self.touch();
+		// A singleton group moves with its only member.
+		let group = self.tabs[slots[from]].group.filter(|&gid| {
+			self.tabs[slots[to]].group == Some(gid)
+				|| !slots
+					.iter()
+					.any(|&i| self.tabs[i].id != id && self.tabs[i].group == Some(gid))
+		});
+		self.reorder_tab(&slots, from, to, group);
 	}
 
 	/// Moves the whole tab to the end of `space`, keeping the current
@@ -3661,8 +3674,10 @@ impl Session {
 				.or_else(|| (space == self.space).then_some(id))
 		};
 		let mut tab = self.tabs.remove(at);
+		self.prune_group(tab.group);
 		self.unlink_tab_name(from, id);
 		tab.space = space;
+		tab.group = None;
 		self.tabs.push(tab);
 		self.nav.active = active.and_then(|id| self.tab_index(id)).unwrap_or(0);
 		if self.nav.recent.get(&from) == Some(&id) {
@@ -3784,7 +3799,7 @@ impl Session {
 		let id = self.add_space(self.current_host(), name);
 		self.switch_space(id);
 		let cwd = cwd.or_else(|| self.tab_dir());
-		self.open_tab(id, cwd);
+		self.open_tab(id, cwd, None);
 		self.share_first_tab_name(id);
 		id
 	}
@@ -3970,6 +3985,7 @@ impl Session {
 		while let Some(&index) = self.space_tabs(id).last() {
 			self.drop_tab(index);
 		}
+		self.groups.retain(|g| g.space != id);
 		let parked: Vec<u64> = self.spaces[at].park.cards().collect();
 		self.end(&parked);
 		self.nav.recent.remove(&id);
@@ -4259,6 +4275,8 @@ impl Session {
 				return carried;
 			}
 			let gone = self.tabs.remove(at);
+			self.prune_group(gone.group);
+			self.unlink_tab_name(gone.space, gone.id);
 			self
 				.plugin
 				.events
@@ -5172,7 +5190,7 @@ use pane::SurfaceFacts;
 pub use pane::{Alert, Body, Finished, HibernatedMeta, Pane, PaneNotes, RAN, Ran, Running};
 pub(crate) use pane::{ColdSearch, WakeInput, WakeQueue};
 pub use poll::Polled;
-pub use tab::{Space, Tab, TabColor};
+pub use tab::{Space, Tab, TabColor, TabFolder};
 pub(crate) mod attach;
 pub mod board;
 pub mod canvas;
