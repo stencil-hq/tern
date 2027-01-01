@@ -38,7 +38,7 @@ use objc2_foundation::{
 use super::{
 	Post as _, app_events,
 	host::{Host, Window},
-	menu, system,
+	menu, overview, system,
 	view::{StencilView, ViewConfig},
 };
 use crate::{App, Chrome, DRect, DVec2, Event, Level, Material, Vec2, WindowOptions};
@@ -406,6 +406,7 @@ define_class!(
 
 		#[unsafe(method(windowDidMove:))]
 		fn window_did_move(&self, _notification: &NSNotification) {
+			overview::window_moved();
 			self.ivars().dispatch(Event::WindowMoved);
 		}
 

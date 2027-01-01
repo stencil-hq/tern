@@ -109,7 +109,7 @@ use stencil_thread::Wake;
 use super::{
 	Post as _, clipboard,
 	cursor::{self, ns_cursor},
-	input,
+	input, overview,
 	view::{NOT_FOUND, StencilView, ns_text},
 	webview::{Placement, Target, WebFrame, by_rank},
 };
@@ -681,6 +681,9 @@ pub struct PageIvars {
 	web:           RefCell<Weak<Web>>,
 	/// Mouse buttons held over the page.
 	buttons:       Cell<Buttons>,
+	/// The page was told of a move since Mission Control last took the
+	/// pointer from it.
+	hovered:       Cell<bool>,
 	/// The cursor the page asks for (a host process's page says; the
 	/// engine in this process does not, so its pages keep the arrow).
 	cursor:        Cell<Cursor>,
@@ -1301,6 +1304,7 @@ impl PageView {
 			target,
 			web: RefCell::new(Weak::new()),
 			buttons: Cell::new(0),
+			hovered: Cell::new(false),
 			cursor: Cell::new(Cursor::Default),
 			context_click: Cell::new(false),
 			pinch_to_page: Cell::new(false),
@@ -1393,6 +1397,13 @@ impl PageView {
 		let Some(web) = self.web() else {
 			return;
 		};
+		if self.ivars().buttons.get() == 0 && overview::takes_hover() {
+			if self.ivars().hovered.replace(false) {
+				self.feed(&Input::Leave);
+			}
+			return;
+		}
+		self.ivars().hovered.set(true);
 		if self.shows_cursor(event.locationInWindow()) {
 			ns_cursor(self.ivars().cursor.get()).set();
 		}

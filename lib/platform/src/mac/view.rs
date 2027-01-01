@@ -54,7 +54,7 @@ use super::{
 		swipe_direction, unbound_command, utf16_len,
 	},
 	menu::{self, Built, Mode},
-	system, window,
+	overview, system, window,
 };
 #[cfg(feature = "tray")]
 use crate::Tray;
@@ -3027,8 +3027,16 @@ impl StencilView {
 		self.dispatch_ns(event, translated);
 	}
 
+	/// The pointer is no longer the window's although it is still over it
+	/// (Mission Control came up).
+	pub(super) fn end_hover(&self) {
+		self.ivars().applied_cursor.set(None);
+		self.dispatch(Event::PointerLeave);
+	}
+
 	/// Hover or drag movement of the mouse or a pen (`tabletPoint:` too);
-	/// while the pointer is locked, how far the mouse moved instead.
+	/// while the pointer is locked, how far the mouse moved instead. Hovers
+	/// over the window's thumbnail in Mission Control are dropped.
 	fn pointer_moved(&self, event: &NSEvent) {
 		if self.ivars().pointer_locked.get() {
 			let delta = Event::PointerDelta {
@@ -3039,16 +3047,20 @@ impl StencilView {
 			self.dispatch_ns(event, delta);
 			return;
 		}
+		let pressed = NSEvent::pressedMouseButtons() & 0b111 != 0;
+		if !pressed && overview::takes_hover() {
+			return;
+		}
 		if !self.under_web_view(event.locationInWindow()) {
 			self.apply_cursor(self.ivars().cursor.get());
 		} else {
 			self.ivars().applied_cursor.set(None);
 		}
 		let moved = Event::PointerMove {
-			pos:     self.event_pos(event),
-			pressed: NSEvent::pressedMouseButtons() & 0b111 != 0,
+			pos: self.event_pos(event),
+			pressed,
 			pointer: input::pointer(event),
-			mods:    self.modifiers(event.modifierFlags()),
+			mods: self.modifiers(event.modifierFlags()),
 		};
 		self.dispatch_ns(event, moved);
 	}
