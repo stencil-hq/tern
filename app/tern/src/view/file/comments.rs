@@ -449,6 +449,8 @@ fn list(app: &mut Tern, id: u64, anchor: NodeId) {
 	let Some(place) = place(app, id) else {
 		return;
 	};
+	#[cfg(native)]
+	let actions = app.plugins.document_items(&app.session, id, true);
 	let rows: Vec<MenuItem> = remarks(app, &place)
 		.iter()
 		.map(|r| {
@@ -458,11 +460,38 @@ fn list(app: &mut Tern, id: u64, anchor: NodeId) {
 			if shown.len() < r.text.len() {
 				shown.push('…');
 			}
-			MenuItem::new(shown)
-				.sub(label(app, &place, &r.on))
-				.on_click(move |doc| {
-					crate::view::defer(doc, move |app| edit(app, id, remark));
-				})
+			let open = move |doc: &mut UiDocument| {
+				crate::view::defer(doc, move |app| edit(app, id, remark));
+			};
+			let location = label(app, &place, &r.on);
+			#[cfg(native)]
+			if !actions.is_empty() {
+				let mut choices = vec![
+					MenuItem::new(tr!("git.diff_body.edit_comment")).on_click(open),
+					MenuItem::separator(),
+				];
+				let saved = std::rc::Rc::new(r.clone());
+				choices.extend(actions.iter().map(|(title, icon, action)| {
+					let action = action.clone();
+					let saved = std::rc::Rc::clone(&saved);
+					let source = place.clone();
+					MenuItem::new(title.clone())
+						.lead(*icon)
+						.on_click(move |doc| {
+							let (action, saved, source) = (action.clone(), saved.clone(), source.clone());
+							crate::view::defer(doc, move |app| {
+								if self::place(app, id).as_ref() == Some(&source)
+									&& remarks(app, &source).contains(&saved)
+								{
+									let location = at(app, &source, &saved.on);
+									action.run(app, Some((&saved, &location)));
+								}
+							});
+						})
+				}));
+				return MenuItem::submenu(shown, choices).sub(location);
+			}
+			MenuItem::new(shown).sub(location).on_click(open)
 		})
 		.collect();
 	menus::toggle_above(app, anchor, Menu::default().items(rows), false);

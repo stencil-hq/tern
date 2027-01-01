@@ -1937,6 +1937,21 @@ export type TabMenuInfo = {
 	host: string,
 }
 
+--- File block the menu opened on. Path is absolute on its host.
+export type DocumentMenuInfo = { pane: number, path: string, host: string, on_this_machine: boolean }
+
+--- One saved comment. The id is scoped to its document, location is for display.
+export type DocumentComment = DocumentMenuInfo & { id: string, text: string, quote: string, location: string }
+
+export type DocumentItemDef<T> = {
+	id: string,
+	title: string,
+	icon: string?,
+	--- No comment content is passed when checking availability.
+	available: ((info: DocumentMenuInfo) -> boolean)?,
+	run: (info: T, cx: WindowCx) -> (),
+}
+
 --- Window only: an item after Tern's own in a tab's context menu.
 export type TabItemDef = {
 	--- Id within the plugin (letters, digits, `_` and `-`).
@@ -3676,6 +3691,10 @@ declare tern: {
 		tab_title: (fn: (tab: TabInfo) -> string?) -> (),
 		--- Window only: adds an action to tab context menus. Reusing an id replaces it in place; unloading removes it.
 		tab_item: (def: TabItemDef) -> (),
+		--- Window only: add a file action to a file block's menus.
+		file_item: (def: DocumentItemDef<DocumentMenuInfo>) -> (),
+		--- Window only: act on a saved comment without sending or deleting it.
+		comment_item: (def: DocumentItemDef<DocumentComment>) -> (),
 		--- Window only: the window's title; nil keeps the default.
 		window_title: (fn: (win: WindowInfo) -> string?) -> (),
 		--- Window only: segments for the focused pane, shown in the widget bar's "Plugin segments" widget; nil
