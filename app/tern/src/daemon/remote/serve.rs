@@ -61,8 +61,6 @@ use self::{
 	connection::accept_loop,
 	update::{Restart, Takes, start_again},
 };
-#[cfg(windows)]
-use super::control;
 #[cfg(unix)]
 use super::login;
 use super::{
@@ -73,6 +71,8 @@ use super::{
 	service::Service,
 	user_keys::UserKeys,
 };
+#[cfg(windows)]
+use super::{control, keep};
 use crate::daemon::identity::{self, sanitize};
 
 mod accounts;
@@ -436,6 +436,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
 		};
 		match arg.as_str() {
 			"--user" => out.user = true,
+			#[cfg(windows)]
+			keep::KEPT => {},
 			"--listen" => {
 				out.listen = Some(value()?.parse().map_err(|e| {
 					stencil_i18n::tr!("daemon.remote_serve.listen", e = stencil_i18n::Arg::display(&e),)
@@ -617,6 +619,10 @@ fn key_service(
 /// [--access FILE] [--authorized-keys FILE] [--relay URL|none] [--relay-ca
 /// FILE] [--no-stun] [--no-portmap]`.
 pub(super) fn main(args: &[String]) -> ExitCode {
+	#[cfg(windows)]
+	if let Some(code) = keep::run(args) {
+		return code;
+	}
 	let fail = |message: &str| {
 		tracing::error!(error = message, "remote server startup failed");
 		errln!(

@@ -376,6 +376,7 @@ versions (`src/changelog.rs`).
 
 #### Windows
 
+- This computer's remote service could stay stopped after an update or an unexpected exit until the next sign-in; it now starts again by itself
 - Signing in to a site through a popup, such as Sign in with Google, did not finish in browser blocks
 - Pinching on a touchpad didn't change the text size (fixed for Windows 11 24H2 and later)
 - Tern could freeze when you closed a folder or read-only database another program was writing to, or when the graphics driver reset while a new window was opening

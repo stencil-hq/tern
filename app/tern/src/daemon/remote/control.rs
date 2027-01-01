@@ -1,9 +1,10 @@
 //! The Windows user service's control pipe (`\\.\pipe\tern-<user>-remote`).
 //!
 //! Windows has no service manager for a user's `tern remote serve --user`
-//! (launchd and systemd keep it on macOS and Linux), so the service holds
-//! this pipe while it runs: its first instance makes one service per user
-//! ([`claim`]), a client finds the service and its process through it
+//! (launchd and systemd keep it on macOS and Linux; here its parent does,
+//! [`super::keep`]), so the service holds this pipe while it runs: its
+//! first instance makes one service per user ([`claim`]), a client finds
+//! the service and its process through it
 //! ([`find`]) and asks it to stop ([`stop`]), which closes every connection
 //! saying `restarting`, as `SIGTERM` does on Unix, so clients reconnect at
 //! once. The pipe is the daemon's transport ([`transport`]): only the

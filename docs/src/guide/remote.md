@@ -147,7 +147,11 @@ on this computer (on Windows, the OpenSSH Server optional feature).
 From a shell:
 
 - `tern remote install --user` sets up your own remote service and prints
-  the host key fingerprint clients are asked to trust.
+  the host key fingerprint clients are asked to trust. On Windows it starts
+  when you sign in, and again within seconds if it stops; to keep it stopped,
+  delete the value `so.stencil.tern.remote` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, then end its `tern`
+  processes.
 - `sudo tern remote install` (macOS and Linux) sets up the system service,
   which lets several users log in. It runs Tern as root, so it runs only a
   copy root alone can change: installed from a Tern you could change (in

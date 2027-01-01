@@ -31,8 +31,9 @@
 //!   `--user` as given): `tern remote install` registers the service to start
 //!   at sign-in (an `HKCU` `Run` value) and starts it at once, out of the `ssh`
 //!   session's job when set up over `ssh`; while it runs it holds a named pipe
-//!   (`control`) through which Tern finds, stops and restarts it, as launchd
-//!   and systemd do elsewhere.
+//!   (`control`) through which Tern finds, stops and restarts it, and a parent
+//!   process starts it again when it exits (`keep`), as launchd and systemd do
+//!   elsewhere.
 //!
 //! `tern remote setup [user@]HOST` and the Add remote host dialog ([`Setup`])
 //! do all of that from the client over the system's `ssh`: install Tern in
@@ -394,6 +395,9 @@ mod install;
 // What a Windows user service has for launchd and systemd.
 #[cfg(windows)]
 mod control;
+// Starts that service again when it exits, as launchd and systemd do.
+#[cfg(any(windows, test))]
+mod keep;
 #[cfg(all(unix, hosts))]
 mod login;
 // "Connect from mobile": the link every client reads; offers on the

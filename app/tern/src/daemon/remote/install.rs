@@ -34,7 +34,8 @@
 //! remote serve --user --state-dir DIR` at each sign-in, and `tern remote
 //! install` (or [`enable_user`]) starts it at once, detached and out of an
 //! `ssh` session's job, since Windows has no service manager to ask. The
-//! service's pipe (`control`) says whether it runs, and stops it.
+//! service's pipe (`control`) says whether it runs, and stops it; run as
+//! the entry says, it starts again when it exits (`keep`).
 //!
 //! The service carries the proxy variables (`HTTPS_PROXY`, `NO_PROXY`, …)
 //! set when it is installed, which its link to the relay may need: a
@@ -185,8 +186,14 @@ fn usage() -> std::borrow::Cow<'static, str> {
 /// started, in Tern's state directory (where `tern remote setup` logs one).
 const DETACHED_LOG: &str = "remote.log";
 /// How long a user service run detached gets to fail before it counts as
-/// started: it checks sharing and binds its port at once.
-const DETACHED_GRACE: Duration = Duration::from_secs(1);
+/// started: it checks sharing and binds its port at once (on Windows once
+/// its keeper, `super::keep`, started it).
+const DETACHED_GRACE: Duration = Duration::from_secs(if cfg!(windows) { 2 } else { 1 });
+/// How old a service's keeper may be to report that the service failed to
+/// start: a little under [`DETACHED_GRACE`], so whoever started it sees it
+/// exit.
+#[cfg(windows)]
+pub(super) const REPORTED: Duration = Duration::from_millis(1750);
 /// How often a user service run detached is looked at within
 /// [`DETACHED_GRACE`].
 const DETACHED_TICK: Duration = Duration::from_millis(50);
@@ -1762,9 +1769,10 @@ fn start_detached(account: &Account) -> Result<(), String> {
 /// Runs this user's service as its sign-in entry ([`RUN_VALUE`]) says,
 /// now rather than at the next sign-in: without a console, out of an `ssh`
 /// session's job (so it outlives the session that set it up), its output
-/// in [`DETACHED_LOG`], until it stops or Windows ends it (signing out,
-/// restarting). One already running, elevated ones included, is left so.
-/// Blocks for [`DETACHED_GRACE`].
+/// in [`DETACHED_LOG`], until Windows ends it (signing out, restarting);
+/// its keeper ([`super::keep`]) starts it again when it stops. One already
+/// running, elevated ones included, is left so. Blocks for
+/// [`DETACHED_GRACE`].
 ///
 /// # Errors
 /// There is no entry or it names no program, the log cannot be created,

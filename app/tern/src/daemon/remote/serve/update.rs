@@ -19,6 +19,8 @@ use stencil_trace::errln;
 use tokio::sync::{Notify, mpsc};
 
 use super::{Server, log};
+#[cfg(windows)]
+use crate::daemon::remote::keep;
 use crate::{
 	daemon::{
 		identity::{Identity, sanitize},
@@ -141,8 +143,9 @@ pub(super) fn start_again(exe: &Path, why: &str) -> ExitCode {
 
 /// Starts `exe` (the build an update over the link installed, or this one
 /// after its relay setting changed) with the arguments this process started
-/// with, saying `why`: the service again,
-/// detached (Windows has no `exec`, nor a service manager to start it). This
+/// with (but [`keep::KEPT`]: the new one gets a keeper of its own), saying
+/// `why`: the service again, detached (Windows has no `exec`, nor a service
+/// manager to start it). This
 /// process gave up its port, sockets and control pipe first, and exits
 /// once it started. The new one logs to Tern's log as this one does; it
 /// writes to no console.
@@ -152,7 +155,7 @@ pub(super) fn start_again(exe: &Path, why: &str) -> ExitCode {
 	errln!("{why}");
 	let mut command = std::process::Command::new(exe);
 	command
-		.args(std::env::args_os().skip(1))
+		.args(std::env::args_os().skip(1).filter(|arg| arg != keep::KEPT))
 		.stdin(Stdio::null())
 		.stdout(Stdio::null())
 		.stderr(Stdio::null());
