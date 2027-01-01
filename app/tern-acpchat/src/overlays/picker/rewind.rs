@@ -1,14 +1,15 @@
 //! A prompt picker whose selection rewinds the current transcript.
 
-use jiff::{Timestamp, tz::TimeZone};
-
 use super::{Pick, Picker, Row};
-use crate::{model::Entry, transcript::Transcript};
+use crate::{
+	model::Entry,
+	transcript::Transcript,
+	view::{local, stamp},
+};
 
 impl Picker {
 	/// Lists every prompt, newest first.
 	pub fn rewind(transcript: &Transcript) -> Option<Self> {
-		let zone = TimeZone::system();
 		let mut picker = Self::new(
 			"rewind",
 			stencil_i18n::tr!("overlays_picker.title_rewind").into_owned(),
@@ -25,11 +26,7 @@ impl Picker {
 				let Entry::User(user) = &item.entry else {
 					return None;
 				};
-				let detail = i64::try_from(user.at)
-					.ok()
-					.filter(|&at| at > 0)
-					.and_then(|at| Timestamp::from_millisecond(at).ok())
-					.map(|at| at.to_zoned(zone.clone()).strftime("%I:%M %p").to_string());
+				let detail = local(user.at).map(|at| stamp(&at));
 				Some(Row {
 					id: entry.to_string(),
 					label: user.text.lines().next().unwrap_or_default().to_owned(),
@@ -48,6 +45,7 @@ impl Picker {
 
 #[cfg(test)]
 mod tests {
+	use jiff::{civil::date, tz::TimeZone};
 	use tern_sdk::Key;
 
 	use super::*;
@@ -55,6 +53,26 @@ mod tests {
 		model::{Tone, User},
 		overlay::{Effect, Overlay, Step},
 	};
+
+	#[test]
+	fn prompts_list_the_date_and_time_they_were_sent() {
+		let mut chat = Transcript::new();
+		for day in [1, 2] {
+			let sent = date(2027, 1, day).at(21, 45, 0, 0);
+			let sent = sent.to_zoned(TimeZone::system()).unwrap();
+			let sent = u64::try_from(sent.timestamp().as_millisecond()).unwrap();
+			chat.push(Entry::User(User::new("same".into(), 0, sent)));
+		}
+		// Nobody told when.
+		chat.push(Entry::User(User::new("same".into(), 0, 0)));
+		let picker = Picker::rewind(&chat).unwrap();
+		let details: Vec<_> = picker
+			.rows
+			.iter()
+			.map(|row| row.detail.as_deref())
+			.collect();
+		assert_eq!(details, [None, Some("2027-01-02 21:45"), Some("2027-01-01 21:45")]);
+	}
 
 	#[test]
 	fn rewind_reaches_repeated_prompts_by_position_without_message_ids() {

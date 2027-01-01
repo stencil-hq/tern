@@ -9,10 +9,9 @@
 //! (`omp.notice.<tone>`, a turn's warning among them) and `omp.error` cards
 //! with `omp.btn` buttons in its last reply; the `omp.custom` setup card.
 
-use jiff::{Timestamp, tz::TimeZone};
 use tern_sdk::ui::{self, Actions, Node, Span};
 
-use super::{Action, Context, attachment, compact, duration, grouped, money, tools};
+use super::{Action, Context, attachment, compact, duration, grouped, local, money, stamp, tools};
 use crate::{
 	model::{
 		Block, CardAction, Compaction, CompactionStatus, Entry, Notice, SetupState, Tone, Tool, Turn,
@@ -145,7 +144,8 @@ pub fn entry(
 
 /// A prompt's card offers Edit (rewinding to it) beside Copy.
 fn user_node(user: &User, index: usize, key: &str) -> Node<Msg> {
-	// The hover footer: `⧉ ✎ · 09:45 PM`, Copy and Edit then the time sent.
+	// The hover footer: `⧉ ✎ · 2027-01-01 21:45`, Copy and Edit then when it
+	// was sent.
 	let mut tools = ui::row()
 		.key("tools")
 		.role("omp.user.tools")
@@ -169,12 +169,9 @@ fn user_node(user: &User, index: usize, key: &str) -> Node<Msg> {
 				.actions(Actions::new().click("edit-message"))
 				.on_click(Msg::Transcript(Action::Edit(index))),
 		);
-	if let Ok(at) = Timestamp::from_millisecond(i64::try_from(user.at).unwrap_or(i64::MAX))
-		&& user.at > 0
-	{
-		let at = at.to_zoned(TimeZone::system());
+	if let Some(at) = local(user.at) {
 		tools = tools.child(ui::text("·").key("dot")).child(
-			ui::text(Span::new(at.strftime("%I:%M %p").to_string()).style("dim"))
+			ui::text(Span::new(stamp(&at)).style("dim"))
 				.key("time")
 				.role("omp.user.time")
 				.title(at.strftime("%-m/%-d/%Y, %-I:%M:%S %p").to_string()),
@@ -674,8 +671,9 @@ fn compaction(transcript: &Transcript, c: &Compaction, cx: &Context<'_>) -> Node
 /// tokens (`PromptResponse._meta.quota`); the duration alone when the agent
 /// reported no tokens, nothing when it is unknown too (a loaded turn).
 /// As omp's, it leads with Copy (`omp.turn.copy`), which a long press offers
-/// too, and the visible line ends with the output rate and when the reply
-/// finished; the title adds the cache and the time to first output.
+/// too. The visible line starts with when the reply finished, which a narrow
+/// pane must not cut off, and ends with the output rate; the title adds the
+/// cache and the time to first output.
 fn footer(turn: &Turn, entry: u64) -> Node<Msg> {
 	let row = ui::row()
 		.key("usage")
@@ -698,21 +696,13 @@ fn footer(turn: &Turn, entry: u64) -> Node<Msg> {
 				.on_click(Msg::Transcript(Action::CopyReply(entry))),
 		)
 		.child(ui::text("·").key("dot"));
-	let mut tail = String::new();
-	if let Some(rate) = turn.usage.and_then(|t| output_rate(turn, t.output)) {
-		tail.push_str(&format!(" · {rate:.1} tok/s"));
-	}
-	if let Ok(at) = Timestamp::from_millisecond(
-		i64::try_from(turn.started.saturating_add(ms)).unwrap_or(i64::MAX),
-	) && turn.started > 0
-	{
-		let at = at.to_zoned(TimeZone::system());
-		tail.push_str(" · ");
-		tail.push_str(&at.strftime("%I:%M %p").to_string());
-	}
+	let finished = (turn.started > 0)
+		.then(|| local(turn.started.saturating_add(ms)))
+		.flatten()
+		.map_or_default(|at| format!("{} · ", stamp(&at)));
 	let Some(tokens) = turn.usage else {
 		return row
-			.child(ui::text(format!("{}{tail}", duration(ms))).key("text"))
+			.child(ui::text(format!("{finished}{}", duration(ms))).key("text"))
 			.into();
 	};
 	let cost = turn
@@ -767,8 +757,9 @@ fn footer(turn: &Turn, entry: u64) -> Node<Msg> {
 		count = compact(tokens.total),
 		cost = cost.as_str(),
 	);
+	let rate = output_rate(turn, tokens.output).map_or_default(|rate| format!(" · {rate:.1} tok/s"));
 	row.title(title)
-		.child(ui::text(format!("{text}{tail}")).key("text"))
+		.child(ui::text(format!("{finished}{text}{rate}")).key("text"))
 		.into()
 }
 
