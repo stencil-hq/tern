@@ -1519,6 +1519,43 @@ fn a_stream_returning_false_stops_its_request() {
 }
 
 #[test]
+fn window_requires_do_not_generate_native_code() {
+	let tmp = tempfile::tempdir().unwrap();
+	let dir = tmp.path();
+	let entry = dir.join("window.luau");
+	fs::write(&entry, "rules = require('./rules')").unwrap();
+	fs::write(
+		dir.join("rules.luau"),
+		"local function rule() return compiled() end\nreturn { native = rule() }",
+	)
+	.unwrap();
+
+	let vm = Vm::new(Setup {
+		context: Context::Window,
+		owner:   Owner { dir: dir.to_owned(), ..Owner::default() },
+		profile: Profile::Plugin,
+		data:    dir.join("data"),
+		wake:    Wake::Noop,
+		clock:   Clock::default(),
+	})
+	.unwrap();
+	let lua = vm.lua();
+	let compiled = lua
+		.create_function(|lua, ()| {
+			let thread = lua.current_thread();
+			// SAFETY: this is the executing thread; frame 1 is the Lua caller.
+			Ok(unsafe { mlua::ffi::lua_hascustomexecution(thread.state(), 1) != 0 })
+		})
+		.unwrap();
+	lua.globals().set("compiled", compiled).unwrap();
+
+	vm.run(&entry).unwrap();
+	let rules: Table = lua.globals().get("rules").unwrap();
+	let native: bool = rules.get("native").unwrap();
+	assert!(!native, "require compiled a module function on the window thread");
+}
+
+#[test]
 fn runtime_reports_jit() {
 	let f = fixture(&[]);
 	assert_eq!(eval::<bool>(&f.vm, "return tern.runtime.jit").unwrap(), f.vm.jit());
