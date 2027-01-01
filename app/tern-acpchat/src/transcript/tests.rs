@@ -1466,40 +1466,28 @@ fn a_finished_turns_footer_copies_and_tells_rate_cache_and_first_output() {
 		.and_then(|n| n.props()["text"].as_str())
 		.expect("the line");
 	// 200 tokens over the 2s after the first output.
-	assert!(text.contains(" · 100.0 tok/s · "), "{text}");
+	assert!(text.ends_with(" · 100.0 tok/s"), "{text}");
 	let copy = with_role(footer[0], "omp.turn.copy");
 	assert_eq!(copy[0].props()["actions"]["click"], "copy-answer");
 	assert_eq!(t.reply_text(t.items()[1].id).as_deref(), Some("Done."));
 }
 
 #[test]
-fn messages_from_the_same_time_on_two_days_read_apart() {
-	let day = 24 * 60 * 60 * 1000;
-	let sent = 1_798_825_445_366;
+fn messages_show_the_date_and_time_they_were_sent_and_finished() {
+	let sent = jiff::civil::date(2027, 1, 1).at(23, 59, 0, 0);
+	let sent = sent.to_zoned(jiff::tz::TimeZone::system()).expect("a time");
+	let sent = u64::try_from(sent.timestamp().as_millisecond()).expect("after 1970");
 	let mut t = Transcript::new();
-	for at in [sent, sent + day] {
-		t.submit("go", 0, at);
-		apply(&mut t, said("Done."), at + 500);
-		t.end_turn(End::Response(json!({"stopReason": "end_turn"})), at + 2_000);
-	}
+	t.submit("go", 0, sent);
+	apply(&mut t, said("Done."), sent + 500);
+	t.end_turn(End::Response(json!({"stopReason": "end_turn"})), sent + 90_000);
 	let nodes = render(&t);
-	let props = |role: &str, key: &str| -> Vec<Value> {
-		with_role_in(&nodes, role)
-			.iter()
-			.flat_map(|n| std::iter::once(*n).chain(n.child_nodes()))
-			.filter(|n| n.props().get("key").and_then(Value::as_str) == Some(key))
-			.map(|n| Value::Object(n.props().clone()))
-			.collect()
-	};
-	for shown in [props("omp.user.time", "time"), props("omp.turn.usage", "text")] {
-		let [first, second] = &shown[..] else {
-			panic!("a time for each day: {shown:?}");
-		};
-		// A prompt's tooltip has always told the date; the text has to as well.
-		let text = |v: &Value| v.get("spans").or_else(|| v.get("text")).cloned();
-		assert!(text(first).is_some());
-		assert_ne!(text(first), text(second));
-	}
+	let sent = with_role_in(&nodes, "omp.user.time")[0].props();
+	assert_eq!(sent["spans"][0]["t"], "2027-01-01 23:59");
+	// First in its line, which a narrow pane cuts off at the end.
+	let footer = with_role_in(&nodes, "omp.turn.usage")[0];
+	let line = footer.child_nodes().last().expect("the line").props();
+	assert_eq!(line["text"], "2027-01-02 00:00 · 1m 30s");
 }
 
 #[test]

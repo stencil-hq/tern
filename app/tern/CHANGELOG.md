@@ -163,7 +163,7 @@ versions (`src/changelog.rs`).
 - Console chats no longer show triple-backtick fences around commands, code and diagrams, and follow Chat width (Settings › Appearance › Programs)
 - A hibernated chat shows in full color as soon as it's back, without finishing the wake animation first
 - Commands in an agent chat's `/` list have their own icons
-- Times on messages and replies in ACP chats, and in their rewind list, include the date, so a chat from yesterday no longer looks recent
+- Times on messages and replies in ACP chats, and in their rewind list, include the date (`2027-01-01 21:45`), so a chat from yesterday no longer looks recent
 - The Agents tray shows the finished count in a narrow bar to the right of its other cards, leaving more room for running and failed agents
 - In Claude Code ACP chats, `/resume` opens the session list when the agent has no command of its own by that name
 - Streaming replies use less CPU in long chats: the code, table or list above the line being written is no longer drawn again with it

@@ -321,10 +321,16 @@ fn assignments(
 		.map(|(block, step, text)| (block, assignment(&format!("assignment:{step}"), text)))
 }
 
-/// Wall-clock `ms` in the local zone; `None` for 0, a time nobody told.
+/// When a message was sent or finished, `2027-01-01 21:45`, as the session
+/// list writes its times.
 ///
-/// Show it with its date: a reopened chat's messages can be days old, and
-/// entries are cached, so "no date means today" would go wrong at midnight.
+/// Today's has its date too: entries are cached, so "no date means today"
+/// would go wrong at midnight.
+pub fn stamp(at: &Zoned) -> String {
+	at.strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+/// Wall-clock `ms` in the local zone; `None` for 0, a time nobody told.
 pub fn local(ms: u64) -> Option<Zoned> {
 	let at = i64::try_from(ms).ok().filter(|&at| at > 0)?;
 	let at = Timestamp::from_millisecond(at).ok()?;

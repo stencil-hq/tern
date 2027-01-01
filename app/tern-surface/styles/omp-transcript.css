@@ -822,6 +822,18 @@
 	.sf-row:is([data-role='omp.turn.usage'], [data-role='omp.user.tools']) {
 		gap: 6px;
 	}
+	/* in a pane narrower than its line, a reply's loses its end, never the time it starts with */
+	.sf-row[data-role='omp.turn.usage'] {
+		max-width: 100%;
+		> :not(:last-child) {
+			flex: none;
+		}
+		> .sf-text:last-child {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+	}
 	/* a message's two buttons side by side: their hit boxes just meet */
 	.sf-row[data-role='omp.user.tools'] {
 		gap: 10px;

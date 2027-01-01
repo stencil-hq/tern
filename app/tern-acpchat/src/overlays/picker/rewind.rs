@@ -1,9 +1,11 @@
 //! A prompt picker whose selection rewinds the current transcript.
 
-use stencil_time::date::stamp;
-
 use super::{Pick, Picker, Row};
-use crate::{model::Entry, transcript::Transcript, view::local};
+use crate::{
+	model::Entry,
+	transcript::Transcript,
+	view::{local, stamp},
+};
 
 impl Picker {
 	/// Lists every prompt, newest first.
@@ -24,7 +26,7 @@ impl Picker {
 				let Entry::User(user) = &item.entry else {
 					return None;
 				};
-				let detail = local(user.at).map(|at| stamp(at.datetime()));
+				let detail = local(user.at).map(|at| stamp(&at));
 				Some(Row {
 					id: entry.to_string(),
 					label: user.text.lines().next().unwrap_or_default().to_owned(),
@@ -43,6 +45,7 @@ impl Picker {
 
 #[cfg(test)]
 mod tests {
+	use jiff::{civil::date, tz::TimeZone};
 	use tern_sdk::Key;
 
 	use super::*;
@@ -52,14 +55,23 @@ mod tests {
 	};
 
 	#[test]
-	fn prompts_sent_at_the_same_time_on_two_days_read_apart() {
+	fn prompts_list_the_date_and_time_they_were_sent() {
 		let mut chat = Transcript::new();
-		let sent = 1_798_825_445_366;
-		chat.push(Entry::User(User::new("same".into(), 0, sent)));
-		chat.push(Entry::User(User::new("same".into(), 0, sent + 24 * 60 * 60 * 1000)));
+		for day in [1, 2] {
+			let sent = date(2027, 1, day).at(21, 45, 0, 0);
+			let sent = sent.to_zoned(TimeZone::system()).unwrap();
+			let sent = u64::try_from(sent.timestamp().as_millisecond()).unwrap();
+			chat.push(Entry::User(User::new("same".into(), 0, sent)));
+		}
+		// Nobody told when.
+		chat.push(Entry::User(User::new("same".into(), 0, 0)));
 		let picker = Picker::rewind(&chat).unwrap();
-		assert!(picker.rows[0].detail.is_some());
-		assert_ne!(picker.rows[0].detail, picker.rows[1].detail);
+		let details: Vec<_> = picker
+			.rows
+			.iter()
+			.map(|row| row.detail.as_deref())
+			.collect();
+		assert_eq!(details, [None, Some("2027-01-02 21:45"), Some("2027-01-01 21:45")]);
 	}
 
 	#[test]
