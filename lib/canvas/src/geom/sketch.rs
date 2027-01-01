@@ -58,15 +58,16 @@ impl Rng {
 
 /// The sketch seed of a shape, in `[1, 2^31 - 1]`.
 ///
-/// FNV-1a over its id and its quantized local geometry (`×100`, rounded).
-/// Local geometry does not
-/// change when the shape moves, so a moved shape wobbles identically; two
-/// congruent shapes still differ by id.
+/// FNV-1a over its id and an optional `variant` (a box's form, a pen's size;
+/// quantized `×100`, rounded). Never its points or extent: a shape keeps its
+/// hand while it is drawn, moved, bent or resized, as in tldraw and
+/// Excalidraw, instead of wobbling anew every frame. Congruent shapes differ
+/// by id.
 #[must_use]
-pub fn seed(id: Id, geometry: impl IntoIterator<Item = f64>) -> u32 {
+pub fn seed(id: Id, variant: Option<f64>) -> u32 {
 	let mut hash = stencil_hash::Fnv32::new();
 	hash.write(&id.0.to_le_bytes());
-	for v in geometry {
+	if let Some(v) = variant {
 		hash.write(&((v * 100.0).round() as i64).to_le_bytes());
 	}
 	((u64::from(hash.finish()) % MAX_SEED) + 1) as u32
@@ -453,11 +454,12 @@ mod tests {
 	}
 
 	#[test]
-	fn seed_mixes_id_and_geometry() {
-		let a = seed(Id(1), [10.0, 20.0]);
-		assert_eq!(a, seed(Id(1), [10.0, 20.0]));
-		assert_ne!(a, seed(Id(1), [10.0, 21.0]));
-		assert_ne!(a, seed(Id(2), [10.0, 20.0]));
+	fn seed_mixes_id_and_variant() {
+		let a = seed(Id(1), Some(10.0));
+		assert_eq!(a, seed(Id(1), Some(10.0)));
+		assert_ne!(a, seed(Id(1), Some(11.0)));
+		assert_ne!(a, seed(Id(1), None));
+		assert_ne!(a, seed(Id(2), Some(10.0)));
 		assert!((1..=MAX_SEED as u32).contains(&a));
 	}
 

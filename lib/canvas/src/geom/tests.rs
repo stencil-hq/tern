@@ -821,6 +821,55 @@ fn a_sketched_box_keeps_its_hand_when_resized() {
 	assert_eq!(first(100.0), first(140.0));
 }
 
+/// The hand-drawn strokes must follow a dragged point, not be drawn anew
+/// under it: no part of them moves much further than the pointer did.
+#[test]
+fn sketched_strokes_keep_their_hand_while_a_point_is_dragged() {
+	type Drawn = (&'static str, fn(DVec2) -> Kind);
+	let drawn: [Drawn; 7] = [
+		("straight arrow", |p| Kind::Arrow(arrow(Route::Straight, p))),
+		("curved arrow", |p| Kind::Arrow(arrow(Route::Curve, p))),
+		("elbow arrow", |p| Kind::Arrow(arrow(Route::Elbow, p))),
+		("line", |p| Kind::Line(line(&[DVec2::ZERO, p], false))),
+		("spline", |p| Kind::Line(line(&[DVec2::ZERO, DVec2::new(120.0, 90.0), p], true))),
+		("polygon", |p| {
+			Kind::Polygon(Polygon {
+				points:     vec![DVec2::ZERO, p, DVec2::new(40.0, 260.0)],
+				stroke:     Stroke::default(),
+				fill:       None,
+				label:      Label::default(),
+				fill_style: Default::default(),
+				grown:      DVec2::ZERO,
+			})
+		}),
+		("curve", |p| {
+			Kind::Curve(Curve {
+				points:     vec![DVec2::ZERO, DVec2::new(120.0, 90.0), p, DVec2::new(420.0, 60.0)],
+				closed:     false,
+				stroke:     Stroke::default(),
+				fill:       None,
+				fill_style: Default::default(),
+			})
+		}),
+	];
+	for (name, kind) in drawn {
+		let at = |step: u32| {
+			let s = shape(kind(DVec2::new(300.0 + f64::from(step) * 0.25, 200.0)));
+			flatten::flatten(&outline(&s, Look::Sketch).parts[0].path, 0.01)
+		};
+		for step in 0..16 {
+			let (before, after) = (at(step), at(step + 1));
+			assert_eq!(before.len(), after.len(), "{name}, step {step}");
+			let moved = before
+				.iter()
+				.zip(&after)
+				.flat_map(|(a, b)| b.points.iter().map(|&p| a.distance(p)))
+				.fold(0.0, f64::max);
+			assert!(moved < 0.5, "{name}, step {step}: jumped {moved:.2} for a 0.25 drag");
+		}
+	}
+}
+
 #[test]
 fn round_and_pointed_forms_keep_their_proportion_as_their_label_grows() {
 	for form in [Form::Star, Form::Ellipse, Form::Diamond, Form::Triangle, Form::Hexagon] {

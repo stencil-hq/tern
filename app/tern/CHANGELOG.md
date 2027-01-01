@@ -278,6 +278,7 @@ versions (`src/changelog.rs`).
 - A note whose Save As failed showed the new file anyway, and its latest text could stay unsaved
 - On see-through windows, tab, session and title text stays readable at lower opacity
 - Sliders in menus and plugin cards slid sideways as their value changed
+- In a canvas's Sketch look, arrows, lines, polygons and curves shook while you drew or reshaped them
 - In Files, breadcrumbs and path completion, symbols on named folders such as apps and images overlapped the folder outline
 - Disassembler lists stopped after a few thousand rows, kept an old filter's results after it was cleared in another list, or left the graph or pseudocode on the previous function after a jump
 - Disassembler blocks have a close button when pane headers are hidden, and a rename or other edit the database refuses now says why

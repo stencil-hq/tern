@@ -467,10 +467,7 @@ pub(super) fn outline(shape: &Shape, look: Look) -> Outline {
 			let clean = form_path(g.form, g.w, g.h);
 			let rim = form_rim(g.form, g.w, g.h);
 			let passes = sketchy.then(|| {
-				// Seeded by identity and form, not size: a box resized (or grown
-				// by its label as it is typed) keeps its hand, as in tldraw and
-				// Excalidraw, instead of wobbling anew every frame.
-				let mut rng = Rng::new(sketch::seed(shape.id, [g.form as u8 as f64]));
+				let mut rng = Rng::new(sketch::seed(shape.id, Some(g.form as u8 as f64)));
 				let vertices = form_vertices(g.form, g.w, g.h);
 				let mut passes = match g.form {
 					Form::Ellipse => sketch::ellipse(&mut rng, g.w, g.h, 1.0),
@@ -495,8 +492,7 @@ pub(super) fn outline(shape: &Shape, look: Look) -> Outline {
 		},
 		Kind::Polygon(p) => {
 			let passes = sketchy.then(|| {
-				let mut rng =
-					Rng::new(sketch::seed(shape.id, p.points.iter().flat_map(|q| q.to_array())));
+				let mut rng = Rng::new(sketch::seed(shape.id, None));
 				let passes = sketch::polygon(&mut rng, &p.points, 1.0);
 				(rng, passes, p.points.clone())
 			});
@@ -511,8 +507,7 @@ pub(super) fn outline(shape: &Shape, look: Look) -> Outline {
 				.map(|color| (color, c.fill_style));
 			let passes = sketchy.then(|| {
 				let points = sample(&path);
-				let mut rng =
-					Rng::new(sketch::seed(shape.id, c.points.iter().flat_map(|q| q.to_array())));
+				let mut rng = Rng::new(sketch::seed(shape.id, None));
 				let passes = sketch::path(&mut rng, &path, 1.0);
 				(rng, passes, points)
 			});
@@ -523,8 +518,7 @@ pub(super) fn outline(shape: &Shape, look: Look) -> Outline {
 			}
 		},
 		Kind::Line(l) => {
-			let points = arrow::line_points(l);
-			parts.push(open_part(shape, &points, &arrow::line_path(l), &l.stroke, sketchy));
+			parts.push(open_part(shape, arrow::line_path(l), &l.stroke, sketchy));
 			let size = arrow::head_size(&l.heads, l.stroke.width);
 			parts.extend(
 				arrow::heads(&arrow::line_line(l).points, &l.heads, size)
@@ -534,9 +528,8 @@ pub(super) fn outline(shape: &Shape, look: Look) -> Outline {
 			);
 		},
 		Kind::Arrow(a) => {
-			let path = arrow::route(a);
 			let points = route_line(a).points;
-			parts.push(open_part(shape, &points, &path, &a.stroke, sketchy));
+			parts.push(open_part(shape, arrow::route(a), &a.stroke, sketchy));
 			let size = arrow::head_size(&a.heads, a.stroke.width);
 			parts.extend(
 				arrow::heads(&points, &a.heads, size)
@@ -549,7 +542,8 @@ pub(super) fn outline(shape: &Shape, look: Look) -> Outline {
 			// A loop's fill lies under the stroke, inside its center line.
 			if let (Some(color), Some(ring)) = (i.fill, ink::ring(i)) {
 				let clean = Path::polyline(&ring, true);
-				let mut rng = sketchy.then(|| Rng::new(sketch::seed(shape.id, [f64::from(i.size)])));
+				let mut rng =
+					sketchy.then(|| Rng::new(sketch::seed(shape.id, Some(f64::from(i.size)))));
 				let hand = rng
 					.as_mut()
 					.map(|rng| (rng, ring.as_slice(), (i.size * 0.5).max(0.5)));
@@ -565,20 +559,13 @@ pub(super) fn outline(shape: &Shape, look: Look) -> Outline {
 	Outline { parts, alpha, blend }
 }
 
-/// An open stroke: the clean path, or sketch passes along it (seeded by
-/// the shape and its defining `points`).
-fn open_part(
-	shape: &Shape,
-	points: &[DVec2],
-	clean: &Path,
-	stroke: &Stroke,
-	sketchy: bool,
-) -> Part {
+/// An open stroke: the clean path, or sketch passes along it.
+fn open_part(shape: &Shape, clean: Path, stroke: &Stroke, sketchy: bool) -> Part {
 	let path = if sketchy {
-		let mut rng = Rng::new(sketch::seed(shape.id, points.iter().flat_map(|q| q.to_array())));
-		passes_path(&sketch::path(&mut rng, clean, 1.0))
+		let mut rng = Rng::new(sketch::seed(shape.id, None));
+		passes_path(&sketch::path(&mut rng, &clean, 1.0))
 	} else {
-		clean.clone()
+		clean
 	};
 	Part { path, paint: stroke_paint(stroke) }
 }
