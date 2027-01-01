@@ -1859,7 +1859,7 @@ fn pane_items(
 				sub,
 				keys: match nth {
 					Some(nth) if id == tab.focus => {
-						super::keymap::shown_caps(&super::keymap::Action::Tab(nth))
+						super::keymap::tab_caps(nth, numbered.last() == Some(&i))
 					},
 					_ => Vec::new(),
 				},

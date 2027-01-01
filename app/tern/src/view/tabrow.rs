@@ -182,6 +182,7 @@ enum Speaks {
 struct Props {
 	tab:    u64,
 	nth:    Option<usize>,
+	last:   bool,
 	named:  bool,
 	color:  Option<TabColor>,
 	limits: Limits,
@@ -224,6 +225,7 @@ pub(super) fn id(doc: &Document, root: NodeId) -> Option<u64> {
 	doc.state::<Target>(root).map(|target| target.props.tab)
 }
 
+#[cfg(test)]
 pub(super) fn number(doc: &Document, root: NodeId) -> Option<usize> {
 	doc.state::<Target>(root)?.props.nth
 }
@@ -235,7 +237,9 @@ pub(super) fn said(doc: &Document, root: NodeId) -> Option<&str> {
 }
 
 pub(super) fn keys(doc: &Document, root: NodeId) -> String {
-	number(doc, root).map_or_default(tabbar::hint)
+	doc.state::<Target>(root)
+		.and_then(|target| target.props.nth.map(|nth| (nth, target.props.last)))
+		.map_or_default(|(nth, last)| keymap::label(&keymap::tab_caps(nth, last)))
 }
 
 enum Action {
@@ -354,6 +358,7 @@ pub(super) struct Row<'a> {
 	pub on:      bool,
 	pub picked:  bool,
 	pub nth:     Option<usize>,
+	pub last:    bool,
 	pub content: Content<'a>,
 }
 
@@ -377,6 +382,7 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 	let props = Props {
 		tab,
 		nth,
+		last: row.last,
 		named: row.named,
 		color: row.color,
 		limits: *row.limits,
@@ -411,7 +417,8 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 	last.props = props;
 	last.keymap = Some(map);
 
-	let keys = keys(doc, root);
+	let caps = nth.map_or_default(|nth| keymap::tab_caps(nth, row.last));
+	let keys = keymap::label(&caps);
 	let limited = tabbar::limits_text(row.limits);
 	let mut title =
 		tabbar::tooltip(row.named.then_some(row.title), &keys, row.labels, row.deck.mark());
@@ -445,7 +452,9 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 		spoken.push_str(from);
 	}
 	let mut fc = None;
-	let numbered = nth.filter(|&n| n < 9);
+	let numbered = caps
+		.last()
+		.filter(|cap| matches!(cap.as_bytes(), [b'1'..=b'9']));
 	ui!(patch doc, root =>
 		<button class={if bar { "tt kit-tab" } else { "nav-row" }} class:on={row.on}
 			class:picked={row.picked} class:working={row.deck.working()} class:post={post}
@@ -461,8 +470,8 @@ pub(super) fn patch(doc: &mut Document, root: NodeId, row: Row<'_>) -> bool {
 				} else {
 					<span ref={&mut fc} class="fc"/>
 				}
-				if let Some(n) = numbered {
-					<Kbd props={Kbd::default().key((n + 1).to_string())} class="tn-num"/>
+				if let Some(digit) = numbered {
+					<Kbd props={Kbd::default().key(digit.clone())} class="tn-num"/>
 				}
 			</span>
 			if bar {
@@ -883,6 +892,7 @@ mod tests {
 				on: true,
 				picked: false,
 				nth: Some(0),
+				last: true,
 				content: Content::Bar {
 					faces,
 					sub: "",

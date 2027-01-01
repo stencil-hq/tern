@@ -3530,17 +3530,26 @@ impl Session {
 			.collect()
 	}
 
-	/// Activates the `nth` numbered tab ([`Self::numbered_tabs`]; ⌘1–9).
+	/// Jumps to the `nth` numbered tab, or cycles panes if it already shows.
 	pub fn select_numbered_tab(&mut self, nth: usize) {
 		if let Some(&index) = self.numbered_tabs().get(nth) {
-			self.select_tab(index);
+			self.jump_to_tab(index);
 		}
 	}
 
-	/// Activates the last numbered tab ([`Self::numbered_tabs`]; cmux's
-	/// ⌘9).
+	/// Jumps to the last numbered tab (⌘9), or cycles panes if it already shows.
 	pub fn select_last_numbered_tab(&mut self) {
 		if let Some(&index) = self.numbered_tabs().last() {
+			self.jump_to_tab(index);
+		}
+	}
+
+	/// Only numbered shortcuts cycle panes; clicking a tab still just selects
+	/// it.
+	fn jump_to_tab(&mut self, index: usize) {
+		if index == self.nav.active && self.tabs[index].space == self.space {
+			self.focus_cycle(1);
+		} else {
 			self.select_tab(index);
 		}
 	}

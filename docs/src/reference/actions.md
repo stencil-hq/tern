@@ -377,8 +377,8 @@ While any plugin handler runs, the window's plugins are taken out of the window,
 | Action | What it does | Apple | PC | Notes |
 | --- | --- | --- | --- | --- |
 | `palette` | Opens the command palette | ⌘K | Ctrl+Shift+P | Pressed again while the palette shows All with focus, closes it |
-| `goto_tab:N` | Activates tab `N`: the session's, or the side tab list's with Settings › Appearance › Number side tabs across sessions | ⌘1 … ⌘9, ⌥1 … ⌥9 | Ctrl+Shift+1 … Ctrl+Shift+9, Ctrl+Shift+0 (tab 10), Alt+1 … Alt+9 | 1-based; `goto_tab:0` and non-numbers don't parse |
-| `last_tab` | Activates the last numbered tab: the session's, or the side tab list's with that setting | | | |
+| `goto_tab:N` | Activates tab `N`: the session's, or the side tab list's with Settings › Appearance › Number side tabs across sessions | ⌘1 … ⌘8, ⌥1 … ⌥8 | Ctrl+Shift+1 … Ctrl+Shift+8, Ctrl+Shift+0 (tab 10), Alt+1 … Alt+8 | 1-based; cycles panes if that tab is already active |
+| `last_tab` | Activates the last numbered tab in the same scope as `goto_tab:N` | ⌘9, ⌥9 | Ctrl+Shift+9, Alt+9 | Cycles panes if that tab is already active |
 | `focus_pane:DIR` | Focuses the pane in direction `DIR`: of several there, the one focused last; at an edge, Settings › General can move into Files, wrap around panes, or move to the next tab without wrapping tabs | ⌥⌘ and an arrow | Ctrl+Alt+Shift and an arrow | `left`, `right`, `up`, `down` |
 | `resize_split:DIR` | Moves the nearest divider | ⌃⌘ and an arrow | Alt+Shift and an arrow | `left`, `right`, `up`, `down` |
 | `find_older` | Steps to the older find match | ⌘G | F3, Ctrl+Shift+G | While the find bar is open |

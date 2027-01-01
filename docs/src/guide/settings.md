@@ -177,7 +177,8 @@ Keyboard shows the ones your keyboard and preset use.
 | **Zoom block** | ⇧⌘↩ (Ctrl+Shift+R) |
 | **Broadcast input** | ⌃⌘B (Ctrl+Alt+Shift+B) |
 | **Next tab**, **Previous tab** | ⇧⌘] ⇧⌘[ (Ctrl+Shift+→ Ctrl+Shift+←) |
-| Tab 1 to 9 | ⌘1…⌘9 (Ctrl+Shift+1…9) |
+| Tab 1 to 8 | ⌘1…⌘8 (Ctrl+Shift+1…8) |
+| **Last tab** | ⌘9 (Ctrl+Shift+9) |
 | **Next block**, **Previous block** | ⌘] ⌘[ (Ctrl+Shift+] Ctrl+Shift+[) |
 | **Switch session…** | ⌃⌘K (Ctrl+Shift+Space) |
 | **Set session start folder…** (selected session in switcher or palette) | F3 |
