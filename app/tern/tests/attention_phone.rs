@@ -928,10 +928,15 @@ fn back_keeps_its_width_in_other_sheets() {
 	let dir = tempfile::tempdir().expect("shots");
 	let mut session = boot(&dir, w, h);
 	run(&mut session, "locale ru");
+	// Keep the long press off the shell's prompt, links and startup notices.
+	run(&mut session, &crate::touch_select::output(&dir, "done\r\n"));
+	run(&mut session, r#"expect "done""#);
+	let [left, top, right, bottom] = edges(&mut session, ".tv-rows");
+	let (x, y) = ((left + right) / 2.0, (top + bottom) / 2.0);
 	for line in [
-		format!("touch down 1 {} {}", w / 2.0, h * 0.7),
+		format!("touch down 1 {x} {y}"),
 		"wait 600".to_owned(),
-		format!("touch up 1 {} {}", w / 2.0, h * 0.7),
+		format!("touch up 1 {x} {y}"),
 		"wait 600".to_owned(),
 		r#"click ".ps-row[data-key=history]""#.to_owned(),
 		"wait 900".to_owned(),

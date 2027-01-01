@@ -27,7 +27,7 @@ fn run(session: &mut Session<Tern>, line: &str) -> Option<Json> {
 
 /// Feed a completed command's output without waiting for a shell prompt or
 /// a directory refresh. OSC 133 keeps the block boundaries selectable.
-fn output(dir: &tempfile::TempDir, text: &str) -> String {
+pub(super) fn output(dir: &tempfile::TempDir, text: &str) -> String {
 	let path = dir.path().join("output.txt");
 	let block = format!("\\e[2J\\e[H\\e]133;C\\a{text}\\e]133;D;0\\a");
 	std::fs::write(&path, block).expect("write terminal output");

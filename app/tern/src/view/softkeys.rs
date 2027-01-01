@@ -1178,12 +1178,36 @@ mod tests {
 		let term = app.session.pane_mut(id).unwrap().term.as_mut().unwrap();
 		term.screen_mut().feed(&b"history\r\n".repeat(150));
 		term.screen_mut().feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
-		assert!(term.screen().at_prompt());
 		app.render();
+		stencil_window::Doc::tick(&mut app, 50.0);
+		stencil_window::update(&mut app, 50.0);
+		app.stage.reclaim_terms(&mut app.session);
+		let offset = |app: &Tern| {
+			app.session
+				.pane(id)
+				.unwrap()
+				.term
+				.as_ref()
+				.unwrap()
+				.screen()
+				.display_offset()
+		};
+		let screen = app
+			.session
+			.pane(id)
+			.unwrap()
+			.term
+			.as_ref()
+			.unwrap()
+			.screen();
+		assert!(screen.at_prompt());
+		assert!(screen.history_len() >= usize::from(screen.rows()));
+		assert_eq!(offset(&app), 0);
+		sent.lock().clear();
 		assert!(volume_from(&mut app, Level, true));
-		assert!(!app.stage.grid(&app.ui, id).unwrap().follows());
+		assert!(offset(&app) > 0, "Page Up reveals earlier rows");
 		assert!(volume_from(&mut app, Level, false));
-		assert!(app.stage.grid(&app.ui, id).unwrap().follows());
+		assert_eq!(offset(&app), 0, "Page Down returns to the prompt");
 		assert!(sent.lock().is_empty());
 
 		let term = app.session.pane_mut(id).unwrap().term.as_mut().unwrap();

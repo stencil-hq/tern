@@ -1576,8 +1576,12 @@ mod tests {
 		assert_eq!(&*sent.lock(), b"\x1b[A\x1b[Z");
 		assert!(holds_mods(&app));
 
-		tap(&mut app, CTRL, 2);
+		// Release the latch first: on the Ctrl layer the Alt cap sends Ctrl+R.
+		tap(&mut app, CTRL, 1);
 		tap(&mut app, RowKey::Alt as usize, 1);
+		tap(&mut app, CTRL, 1);
+		tap(&mut app, CTRL, 2);
+		assert_eq!(app.phone_ui.softkeys.extra.look.held, Held { ctrl: true, alt: true });
 		app.session.settings.volume_down = "ctrl+b>%".into();
 		assert!(Volume::Button.press(&mut app, root, false));
 		app.drain_deferred();
