@@ -18,6 +18,8 @@
 # on. Whenever the widget stops reading, `ESC _ cmp;end;<id> ESC \` tells the
 # terminal so.
 #
+# While fish's own menu is open (Shift+Tab opens it), Tab moves through it.
+#
 # fish's `read` cannot wait with a timeout, so the answer is read by `sh`,
 # `stty` and `dd`. Tab is taken over at the first prompt, once the user's
 # configuration has run, and left alone when that configuration binds it;
@@ -209,6 +211,10 @@ function __tern_cmp_found --description "Answers the terminal's find (request ar
 end
 
 function __tern_complete --description "Tab: completion in Tern's native list"
+	if commandline --paging-mode
+		commandline -f complete
+		return
+	end
 	set -l token (commandline -ct | string collect)
 	set -l cands (complete -C (commandline -cp | string collect))
 	if test (count $cands) -lt 2

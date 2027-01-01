@@ -52,15 +52,30 @@ impl Session {
 	/// native prompt in `style`; `None` (the test skips) when it isn't
 	/// installed.
 	fn start(home: &Home, cwd: &Path, style: PromptStyle) -> Option<Self> {
+		Self::start_with(home, cwd, style, &[])
+	}
+
+	/// [`Self::start`], with `extra` variables in the pane's environment.
+	fn start_with(
+		home: &Home,
+		cwd: &Path,
+		style: PromptStyle,
+		extra: &[(&str, &str)],
+	) -> Option<Self> {
 		let fish = which("fish")?;
 		let file = home.dir.join("prompt-control");
 		write_control(&file, style);
 		// The pane's own variables, as the session passes them: never taken
 		// from the environment the shell starts from.
-		let pane = [
+		let mut pane = vec![
 			("TERN_PROMPT_ENV".to_owned(), PROMPT_ENV.to_owned()),
 			("TERN_PROMPT_FILE".to_owned(), file.to_string_lossy().into_owned()),
 		];
+		pane.extend(
+			extra
+				.iter()
+				.map(|&(name, value)| (name.to_owned(), value.to_owned())),
+		);
 		let program = fish.to_string_lossy();
 		let term = Terminal::spawn_with(
 			SpawnOptions {
@@ -482,6 +497,41 @@ fn fish_draws_every_preset_from_the_first_prompt() {
 		);
 		assert!(!screen_text(&session.term).contains("CONFIG>"), "{}", dump(&session.term));
 	}
+}
+
+#[test]
+fn fish_tab_moves_through_its_own_open_menu() {
+	let home = Home::new("fish-menu-tab");
+	home.write(
+		CONFIG_PATH,
+		"set -g fish_greeting\nfunction pick; echo GOT-$argv; end\ncomplete -c pick -f -a 'alpha \
+		 apricot avocado'\n",
+	);
+	let Some(mut session) =
+		Session::start_with(&home, &home.dir, PromptStyle::Lean, &[("TERN_COMPLETE", "1")])
+	else {
+		return;
+	};
+	session.prompt(1);
+	const REQUEST: &[u8] = b"\x1b_cmp;q;";
+	session.term.write(b"pick a\x1b[Z");
+	let menu = session.wait(|term| {
+		let text = screen_text(term);
+		["alpha", "apricot", "avocado"]
+			.iter()
+			.all(|word| text.contains(word))
+	});
+	assert!(menu, "{}", dump(&session.term));
+	// Tab picks in fish's menu; the first Enter takes it, the second runs it.
+	session.term.write(b"\t\r\r");
+	let ran = session.wait(|term| screen_text(term).contains("GOT-a"));
+	assert!(ran, "{}", dump(&session.term));
+	assert_eq!(count(&session.raw, REQUEST), 0, "{}", dump(&session.term));
+	// With the menu gone, Tab asks for Tern's list again.
+	session.prompt(2);
+	session.term.write(b"pick a\t");
+	let asked = session.wait_raw(|_, raw| count(raw, REQUEST) == 1);
+	assert!(asked, "{}", dump(&session.term));
 }
 
 /// A configuration whose prompts show the status they see.
