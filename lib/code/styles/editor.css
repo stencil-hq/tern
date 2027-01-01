@@ -258,6 +258,36 @@
 	align-items: center;
 	gap: 2px;
 }
+.ed-findhost > .ed-find:not(.dock, .goto) {
+	container: editor-find / inline-size;
+}
+@container editor-find (width < 400px) {
+	.ed-findhost > .ed-find:not(.dock, .goto) > .find-row:not(.find-replace) {
+		flex-wrap: wrap;
+		> .find-search.fld {
+			/* Keep the replace disclosure beside the query. */
+			flex-basis: calc(100% - 26px);
+		}
+		> .find-count {
+			flex: 1;
+		}
+	}
+}
+@container editor-find (width < 260px) {
+	.ed-findhost > .ed-find:not(.dock, .goto) .find-search.fld {
+		flex-wrap: wrap;
+		height: auto;
+		border-radius: var(--ctl-r);
+		/* Leave room for the search icon, and for Clear when it appears.
+		   The match options always start on the next line. */
+		> .find-in {
+			flex-basis: calc(100% - 16px);
+		}
+		&.has-text > .find-in {
+			flex-basis: calc(100% - 40px);
+		}
+	}
+}
 .find-replace {
 	display: none;
 	/* its field starts under the query's, past the chevron */

@@ -84,6 +84,52 @@ fn over_a_file_it_opens_and_closes_the_editors_own_find() {
 }
 
 #[test]
+fn editor_find_keeps_query_and_controls_usable_in_narrow_splits() {
+	const BAR: &str = ".ed-findhost > .find-bar.on";
+	const QUERY: &str = ".ed-findhost .find-search > .find-in";
+	const CASE: &str = ".ed-findhost .find-search > .find-toggle[title='Match case']";
+	const CLOSE: &str = ".ed-findhost .find-button.close";
+
+	let mut session = window("find-narrow-split");
+	run(&mut session, "file scratch sample.rs split");
+	press(&mut session);
+	let rect = |session: &mut Session<Tern>, selector: &str| {
+		let ui = &session.app().ui;
+		let nodes = ui.query_all(selector).expect("a selector");
+		let [node] = nodes.as_slice() else {
+			panic!("expected one {selector}, found {}", nodes.len());
+		};
+		ui.rect_now(*node).raw()
+	};
+	assert!(rect(&mut session, CLOSE).y < rect(&mut session, QUERY).bottom());
+	run(&mut session, "size 622 800 1");
+	assert!(rect(&mut session, CLOSE).y >= rect(&mut session, QUERY).bottom());
+	assert!(rect(&mut session, CASE).y < rect(&mut session, QUERY).bottom());
+
+	run(&mut session, "size 462 800 1");
+	let empty = rect(&mut session, CASE);
+	let empty_query = rect(&mut session, QUERY);
+	assert!(empty.y >= empty_query.bottom());
+	run(&mut session, "type queue");
+	let filled = rect(&mut session, CASE);
+	let filled_query = rect(&mut session, QUERY);
+	assert!((empty.x - filled.x).abs() < 1.0);
+	assert!(((empty.y - empty_query.y) - (filled.y - filled_query.y)).abs() < 1.0);
+	for width in [462, 622] {
+		run(&mut session, &format!("size {width} 800 1"));
+		let query = rect(&mut session, QUERY);
+		let close = rect(&mut session, CLOSE);
+		let bar = rect(&mut session, BAR);
+		assert!(query.w >= 60.0, "query too narrow at {width}: {query:?}");
+		assert!(close.w > 0.0 && bar.x <= close.x && close.right() <= bar.right());
+		assert!(bar.y <= close.y && close.bottom() <= bar.bottom());
+	}
+	run(&mut session, &format!("click {CLOSE:?}"));
+	run(&mut session, "wait 450");
+	assert_eq!(count(&mut session, BAR), 0);
+}
+
+#[test]
 fn it_is_off_over_a_block_with_nothing_to_find() {
 	let mut session = window("find-button-canvas");
 	run(&mut session, "canvas new");
