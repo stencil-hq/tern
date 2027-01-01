@@ -151,13 +151,72 @@ pub fn profile_path(process: &str, pid: u32, since: u64) -> Option<PathBuf> {
 /// cache's `profiles` folder).
 #[cfg(native)]
 pub fn forget(path: &Path) {
-	let ours = stencil_os::user::Env::current()
-		.cache_dir("Tern")
-		.is_some_and(|c| path.starts_with(c.join("profiles")));
-	if ours
-		&& let Err(err) = std::fs::remove_file(path)
+	if let Some(cache) = stencil_os::user::Env::current().cache_dir("Tern") {
+		forget_in(&cache.join("profiles"), path);
+	}
+}
+
+/// Removes `path` only when it resolves to a regular file directly inside
+/// `profiles_dir`, rejecting symlink escapes and traversal outside it.
+#[cfg(native)]
+fn forget_in(profiles_dir: &Path, path: &Path) {
+	let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) else {
+		return;
+	};
+	let (Ok(root), Ok(canonical_parent)) =
+		(std::fs::canonicalize(profiles_dir), std::fs::canonicalize(parent))
+	else {
+		return;
+	};
+	if canonical_parent != root {
+		return;
+	}
+	let target = root.join(file_name);
+	let Ok(meta) = std::fs::symlink_metadata(&target) else {
+		return;
+	};
+	if !meta.file_type().is_file() {
+		return;
+	}
+	if let Err(err) = std::fs::remove_file(&target)
 		&& err.kind() != std::io::ErrorKind::NotFound
 	{
 		tracing::debug!(error = %err, "cannot remove an old profile");
+	}
+}
+
+#[cfg(all(test, native))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn forget_in_removes_direct_profile_and_blocks_traversal() {
+		let tmp = tempfile::tempdir().expect("tempdir");
+		let profiles = tmp.path().join("profiles");
+		std::fs::create_dir_all(&profiles).expect("profiles dir");
+
+		let inside = profiles.join("app-1-2.json");
+		let outside = tmp.path().join("keep.txt");
+		std::fs::write(&inside, b"ok").expect("write inside");
+		std::fs::write(&outside, b"keep").expect("write outside");
+
+		// Lexical `..` traversal must not delete `outside`.
+		forget_in(&profiles, &profiles.join("../keep.txt"));
+		assert!(outside.exists(), "traversal must not delete outside file");
+
+		// Symlinked subdirectory must not delete `outside`.
+		#[cfg(unix)]
+		{
+			let link_dir = profiles.join("sub");
+			std::os::unix::fs::symlink(tmp.path(), &link_dir).expect("symlink dir");
+			forget_in(&profiles, &link_dir.join("keep.txt"));
+			assert!(outside.exists(), "symlink dir must not delete outside file");
+		}
+
+		// Direct regular profile inside `profiles` is removed (including when
+		// the cache root path itself contains `..`).
+		std::fs::create_dir_all(tmp.path().join("a")).expect("subdir");
+		forget_in(&profiles, &tmp.path().join("a/../profiles/app-1-2.json"));
+		assert!(!inside.exists(), "direct profile should be removed");
 	}
 }
