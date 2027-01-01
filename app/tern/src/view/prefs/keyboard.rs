@@ -116,9 +116,7 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 	// The web client draws no key row: a phone's browser lays its keyboard
 	// over the page's foot.
 	if model.phone_client && cfg!(native) {
-		if cfg!(any(target_os = "android", target_os = "ios")) {
-			volume_buttons(doc, prefs, model);
-		}
+		volume_buttons(doc, prefs, model);
 		key_row(doc, prefs, model);
 	}
 	if model.phone {
@@ -596,7 +594,7 @@ fn volume_choices(settings: &Settings) -> Vec<(String, String)> {
 	for &(name, _, label) in crate::view::extrakeys::NAVIGATION {
 		choices.push((name.to_owned(), label.to_owned()));
 	}
-	if cfg!(target_os = "android") {
+	if !cfg!(target_os = "ios") {
 		// Keep an assignment even when its cap is removed from the row.
 		for name in ["escape", "tab", "shift+tab", "enter", "backspace", "ctrl+c", "ctrl+d"]
 			.into_iter()

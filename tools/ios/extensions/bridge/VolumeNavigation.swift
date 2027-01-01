@@ -3,12 +3,63 @@ import MediaPlayer
 import UIKit
 import os
 
+// Navigation drops the old pane before observing the new one. Put both
+// operations on one FIFO so a slow activation cannot outlive its restore.
+// Only this queue touches the mutable session state.
+private final class VolumeAudio: @unchecked Sendable {
+	private static let queue = DispatchQueue(label: "volume-navigation")
+
+	private struct Configuration: Equatable {
+		let category: AVAudioSession.Category
+		let mode: AVAudioSession.Mode
+		let options: AVAudioSession.CategoryOptions
+	}
+
+	private var session = VolumeSession<Configuration>(
+		read: {
+			let audio = AVAudioSession.sharedInstance()
+			let category = audio.category
+			var options = audio.categoryOptions
+			// Ambient always mixes, even when the system omits the implicit flag.
+			if category == .ambient { options.remove(.mixWithOthers) }
+			return Configuration(category: category, mode: audio.mode, options: options)
+		},
+		write: { config in
+			try AVAudioSession.sharedInstance().setCategory(
+				config.category, mode: config.mode, options: config.options)
+		})
+
+	func activate(_ ready: @escaping @MainActor @Sendable () -> Void) -> DispatchWorkItem {
+		let work = DispatchWorkItem { [self] in
+			let active = session.activate(
+				mixing: { config in
+					switch config.category {
+					case .soloAmbient:
+						return Configuration(category: .ambient, mode: .default, options: [])
+					case .ambient: return config
+					default: return nil  // Observe without touching another user's playback.
+					}
+				},
+				start: { try AVAudioSession.sharedInstance().setActive(true) })
+			if active { DispatchQueue.main.async { ready() } }
+		}
+		Self.queue.async(execute: work)
+		return work
+	}
+
+	func suspend() {
+		Self.queue.async { [self] in session.restore() }
+	}
+}
+
 // The attached terminal owns this observer. Stopping it cancels pending
 // work even when focus changes inside the synchronous input callback.
 @MainActor
 private final class VolumeNavigation {
 	private var observation: NSKeyValueObservation?
 	private let session = AVAudioSession.sharedInstance()
+	private let audio = VolumeAudio()
+	private var activation: DispatchWorkItem?
 	private weak var view: UIView?
 	private let send: @convention(c) (UIView, Bool) -> Bool
 	private var control: MPVolumeView?
@@ -44,29 +95,20 @@ private final class VolumeNavigation {
 		activate()
 	}
 
-	private func activate(delay: Double = 1) {
-		guard let view else { return }
+	private func activate() {
+		guard view != nil else { return }
 		let generation = self.generation
-		// Mix rather than interrupt other apps when activating the default
-		// session. Never deactivate it on focus loss: playback shares it.
-		let category = session.category
-		if category == .soloAmbient || category == .ambient {
-			do {
-				if category == .soloAmbient { try session.setCategory(.ambient) }
-				try session.setActive(true)
-			} catch {
-				// An interruption can deny activation. Retry even if the pane
-				// stays idle. Neither the observer nor the view is kept alive.
-				DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-					guard let self, self.generation == generation else { return }
-					self.activate(delay: min(30, delay * 2))
-				}
-				return
-			}
+		// On failure wait for an interruption end, media reset or the next
+		// scene activation (window focus recreates the subscription).
+		activation = audio.activate { [weak self] in
+			guard let self, self.generation == generation, let view = self.view else { return }
+			self.observe(in: view, generation: generation)
 		}
+	}
+
+	private func observe(in view: UIView, generation: UInt64) {
 		// The system slider needs a window. Its presence and subview layout
 		// aren't guaranteed, for example on fixed-volume routes.
-		guard generation == self.generation else { return }
 		let control = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 160, height: 32))
 		self.control = control
 		control.alpha = 0.01
@@ -135,6 +177,9 @@ private final class VolumeNavigation {
 
 	private func suspend() {
 		generation &+= 1
+		activation?.cancel()
+		activation = nil
+		audio.suspend()
 		observation?.invalidate()
 		observation = nil
 		control?.removeFromSuperview()

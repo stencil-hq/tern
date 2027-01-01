@@ -115,7 +115,7 @@ pub(super) fn tag(doc: &mut Document, prefs: prefs::Prefs) {
 			"hide files folders patterns globs dotfiles",
 		),
 		(stencil_i18n::tr!("prefs.pages.auto_save"), "autosave"),
-		#[cfg(target_os = "android")]
+		#[cfg(all(native, not(target_os = "ios")))]
 		(
 			stencil_i18n::tr!("prefs.keyboard.volume_keys"),
 			"volume buttons rocker arrows navigation history shortcuts",

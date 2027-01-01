@@ -91,18 +91,6 @@ fn class_name(class: &AnyClass) -> String {
 	name.to_string_lossy().into_owned()
 }
 
-/// Only the first connected scene owns the window. Other scenes can still
-/// send lifecycle callbacks after `will_connect` declined them.
-fn owns_scene(scene: &UIScene) -> bool {
-	WINDOW.with_borrow(|window| {
-		window.as_ref().is_some_and(|window| {
-			// SAFETY: UIWindow.windowScene returns a nullable UIWindowScene.
-			let owner: Option<Retained<UIWindowScene>> = unsafe { msg_send![&**window, windowScene] };
-			owner.is_some_and(|owner| std::ptr::eq(Retained::as_ptr(&owner).cast(), scene))
-		})
-	})
-}
-
 /// The app's view, once the app started.
 fn view() -> Option<Retained<StencilView>> {
 	CONTROLLER.with_borrow(|slot| slot.as_ref().map(|controller| controller.stencil()))
@@ -324,10 +312,7 @@ define_class!(
 		}
 
 		#[unsafe(method(sceneDidDisconnect:))]
-		fn did_disconnect(&self, scene: &UIScene) {
-			if !owns_scene(scene) {
-				return;
-			}
+		fn did_disconnect(&self, _scene: &UIScene) {
 			tracing::info!("window closed");
 			if let Some(view) = view() {
 				view.detach();
@@ -335,10 +320,7 @@ define_class!(
 		}
 
 		#[unsafe(method(sceneDidBecomeActive:))]
-		fn did_become_active(&self, scene: &UIScene) {
-			if !owns_scene(scene) {
-				return;
-			}
+		fn did_become_active(&self, _scene: &UIScene) {
 			tracing::debug!("scene active");
 			deliver(Event::WindowFocus(true));
 			if let Some(view) = view() {
@@ -352,29 +334,20 @@ define_class!(
 		}
 
 		#[unsafe(method(sceneWillResignActive:))]
-		fn will_resign_active(&self, scene: &UIScene) {
-			if !owns_scene(scene) {
-				return;
-			}
+		fn will_resign_active(&self, _scene: &UIScene) {
 			tracing::debug!("scene inactive");
 			deliver(Event::WindowFocus(false));
 			deliver(Event::AppPhase(AppPhase::Inactive));
 		}
 
 		#[unsafe(method(sceneWillEnterForeground:))]
-		fn will_enter_foreground(&self, scene: &UIScene) {
-			if !owns_scene(scene) {
-				return;
-			}
+		fn will_enter_foreground(&self, _scene: &UIScene) {
 			tracing::debug!("app entering foreground");
 			grace::end();
 		}
 
 		#[unsafe(method(sceneDidEnterBackground:))]
-		fn did_enter_background(&self, scene: &UIScene) {
-			if !owns_scene(scene) {
-				return;
-			}
+		fn did_enter_background(&self, _scene: &UIScene) {
 			tracing::debug!("app entered background");
 			grace::entered_background();
 			deliver(Event::AppPhase(AppPhase::Background));

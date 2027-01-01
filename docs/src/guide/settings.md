@@ -103,6 +103,25 @@ The `key_row` setting lists the keys from left to right. Its default is
 separate shortcuts with spaces and steps of a sequence with `>`, for
 example `ctrl+alt+delete ctrl+b>%`.
 
+## Volume buttons
+
+In **Settings › Keyboard › Volume buttons**, turn on **Use volume buttons
+as keys** on Android (`volume_buttons`) or **Navigate with volume changes**
+on iPhone and iPad (`volume_navigation`). Both are off by default. They
+apply only when a terminal has focus.
+
+**Volume Up** (`volume_up`) defaults to `"up"` and **Volume Down**
+(`volume_down`) to `"down"`. Set either to `""` (**Off**) to leave that
+direction to the system. Both platforms accept `"up"`, `"down"`, `"left"`,
+`"right"`, `"home"`, `"end"`, `"page_up"` and `"page_down"`. Android also
+accepts shortcuts like `"ctrl+c"` and sequences like `"ctrl+b>%"`. Add
+them under **Your keys** to pick them from the menu.
+
+On iPhone and iPad this is experimental. Tern detects changes in volume,
+so a headset or Control Center can also send a key, and a press at minimum
+or maximum volume may do nothing. Tern tries to restore the previous
+volume after sending a key. You may hear a change.
+
 ## Changing shortcuts
 
 Settings › Keyboard lists every shortcut by area. Hover a command: **+**

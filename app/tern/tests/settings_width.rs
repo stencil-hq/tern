@@ -122,6 +122,34 @@ fn a_large_font_keeps_settings_inside_their_cards() {
 	check("settings-font", 640.0, 640.0, &["ready", "ui-font-size 20", "locale de"]);
 }
 
+/// A phone can assign a sequence from Your keys, then enable it from search.
+#[test]
+fn a_phones_volume_buttons_take_custom_keys() {
+	let (mut session, _dir) =
+		booted("settings-volume", 390.0, 844.0, &["phone", "ready", "locale en"]);
+	let sequence = "ctrl+b>%";
+	session.app().session.settings.extra_keys = vec![sequence.into()];
+	for line in [
+		"prefs keyboard",
+		"wait 600",
+		r#"click ".pf-pick[aria-label='Volume Down']""#,
+		"wait 300",
+		"key End",
+		"key Enter",
+		"wait 300",
+	] {
+		run(&mut session, line);
+	}
+	assert_eq!(session.app().session.settings.volume_down, sequence);
+
+	run(&mut session, "prefs search rocker");
+	run(&mut session, "wait 600");
+	run(&mut session, r#"click ".pf-row[data-q*='rocker'] [role=switch]""#);
+	let settings = &session.app().session.settings;
+	assert!(settings.volume_buttons);
+	assert!(!settings.volume_navigation);
+}
+
 /// Show key row's three choices on the smallest phone: each label whole and
 /// inside the control's outline.
 #[test]

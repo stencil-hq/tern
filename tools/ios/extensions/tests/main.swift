@@ -44,6 +44,46 @@ func check(_ holds: Bool, _ what: String) {
 	}
 }
 
+func checkVolumeSession() {
+	enum Audio { case solo, ambient, playback }
+	enum Activation: Error { case interrupted }
+	var current = Audio.solo
+	var takeover = false
+	var session = VolumeSession(
+		read: { current }, write: { current = takeover ? .playback : $0 })
+	func mix(_ original: Audio) -> Audio? { original == .playback ? nil : .ambient }
+
+	let denied = session.activate(mixing: mix) {
+		check(current == .ambient, "mix before activating audio")
+		throw Activation.interrupted
+	}
+	check(!denied && current == .solo, "undo the category change when activation fails")
+
+	let active = session.activate(mixing: mix) {}
+	session.restore()
+	check(active && current == .solo, "restore the original category on suspension")
+
+	_ = session.activate(mixing: mix) {}
+	current = .playback
+	session.restore()
+	check(current == .playback, "do not replace a playback session on suspension")
+	current = .ambient
+	session.restore()
+	check(current == .ambient, "a later stop cannot reclaim a displaced session")
+
+	current = .solo
+	takeover = true
+	var started = false
+	let acquired = session.activate(mixing: mix) { started = true }
+	takeover = false
+	session.restore()
+	check(!acquired && !started && current == .playback, "do not claim a concurrent category change")
+	let observing = session.activate(mixing: mix) { started = true }
+	check(observing && !started, "observe playback without activating it")
+}
+
+checkVolumeSession()
+
 // Each notification offers a direction to the terminal. Only a slider
 // write, not a proposed target, should suppress a return to that level.
 func checkVolumeSteps() {
