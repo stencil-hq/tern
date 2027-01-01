@@ -205,6 +205,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Mermaid diagrams keep filenames, numbers and punctuation in reading order in right-to-left labels and sequence messages
 - Connections to remote hosts stayed on the relay when one side used IPv6 or sat behind a strict router, or the computer had just woken or changed networks
 - Blank screenshot tiles in agent chats when a picture's middle is empty, and dark transparent pictures vanishing on dark themes
 - The window could freeze shortly after launch or while Carly saved task history on a slow disk, or when a window plugin listed panes as a remote pane processed output
@@ -284,6 +285,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- Right-to-left drafts in omp and ACP chats now start at the right edge, while English drafts still start at the left
 - `/clear` did not start a new chat in Claude and Codex chats
 - A prompt typed after an agent exited is no longer lost: it waits and is sent once the agent is restarted
 - An omp chat keeps your place in the conversation when it sleeps or wakes, and text typed while it wakes no longer disappears briefly

@@ -1,6 +1,5 @@
-//! Pre-fallback SVG pass: shapes merman's `<foreignObject>` HTML labels the
-//! way the page's CSS lays them out in Chrome, before merman flattens them
-//! into SVG `<text>` for standalone rendering.
+//! Shapes merman's HTML labels like the page's CSS before SVG fallback, then
+//! sets reading order and baselines on the generated SVG text.
 
 use std::{borrow::Cow, sync::Arc};
 
@@ -192,6 +191,77 @@ fn wrapped_lines(row: &str, width: f64, advances: &Advances) -> usize {
 	lines
 }
 
+/// Isolate the *contents* of a mixed label rather than setting `direction`
+/// on its box: changing direction also swaps SVG's start and end anchors.
+pub(super) fn set_label_bidi(text: Node, edits: &mut Vec<Edit>) {
+	if text
+		.descendants()
+		.filter(Node::is_text)
+		.all(|node| node.text().is_none_or(str::is_ascii))
+	{
+		return;
+	}
+	let explicit = |node: Node| {
+		node.attribute("direction").is_some()
+			|| node.attribute("unicode-bidi").is_some()
+			|| node.attribute("style").is_some_and(|style| {
+				style
+					.split(';')
+					.filter_map(|decl| decl.split_once(':'))
+					.any(|(name, _)| {
+						let name = name.trim();
+						name.eq_ignore_ascii_case("direction")
+							|| name.eq_ignore_ascii_case("unicode-bidi")
+					})
+			})
+	};
+	if text
+		.ancestors()
+		.chain(text.descendants().skip(1))
+		.any(explicit)
+	{
+		return;
+	}
+	// A positioned tspan starts a new SVG text chunk. Keep inline styling
+	// spans in one isolate, but do not carry its controls across chunks.
+	let positioned = |node: &Node| node.attribute("x").is_some() || node.attribute("y").is_some();
+	let mut nodes = text.descendants().skip(1).peekable();
+	while nodes.peek().is_some() {
+		let mut parts = nodes
+			.by_ref()
+			.take_while(|node| !positioned(node))
+			.filter(|node| node.is_text() && node.text().is_some_and(|s| !s.trim().is_empty()));
+		let Some(first) = parts.next() else { continue };
+		let mut last = first;
+		let mut depth = 0usize;
+		let mut direction = None;
+		for part in std::iter::once(first).chain(parts) {
+			last = part;
+			// UAX #9 P2 skips the contents of explicit isolates, even when
+			// the isolate and its terminator fall in different style spans.
+			if direction.is_none() {
+				direction = part.text().unwrap_or_default().chars().find_map(|c| {
+					match c {
+						'\u{2066}'..='\u{2068}' => depth += 1,
+						'\u{2069}' => depth = depth.saturating_sub(1),
+						_ if depth == 0 => return stencil_text::strong(c),
+						_ => {},
+					}
+					None
+				});
+			}
+		}
+		if direction == Some(stencil_text::Direction::Rtl) {
+			let start = first.range().start;
+			let end = last.range().end;
+			// First Strong Isolate and Pop Directional Isolate; the label's
+			// original characters and markup stay in logical order.
+			edits.push(Edit { at: start..start, text: "&#x2068;".into() });
+			edits.push(Edit { at: end..end, text: "&#x2069;".into() });
+		}
+	}
+}
+
 /// Class merman gives the SVG `<text>` standing in for a `<foreignObject>`
 /// label line.
 pub const FALLBACK_TEXT_CLASS: &str = "merman-foreignobject-fallback-text";
@@ -249,4 +319,49 @@ fn css_px(style: &str, property: &str) -> Option<f64> {
 			.then(|| value.trim().strip_suffix("px")?.trim().parse().ok())
 			.flatten()
 	})
+}
+
+#[cfg(test)]
+mod tests {
+	use std::path::Path;
+
+	use crate::{Fonts, Parsed, Theme, colors::Inks, restyle};
+
+	#[test]
+	fn mixed_labels_draw_in_reading_order_at_the_original_anchor() {
+		let fonts = Fonts::load(Path::new("../text/tests/fixtures"));
+		let inks = Inks::of(&Theme::LIGHT);
+		let dot_x = |anchor: &str, attrs: &str, parent: &str, label: &str| {
+			let svg = format!(
+				r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 48"><g {parent}><text id="label" x="200" y="24" text-anchor="{anchor}" {attrs}>{label}<tspan stroke="black">.</tspan></text></g></svg>"#
+			);
+			let diagram = restyle(svg, &inks).expect("diagram SVG");
+			let parsed = Parsed::new(&diagram, &fonts).expect("shaped label");
+			let Some(stencil_svg::Node::Text(label)) = parsed.svg().tree().node_by_id("label") else {
+				panic!("missing label");
+			};
+			label
+				.flattened
+				.children
+				.iter()
+				.find_map(|node| match node {
+					stencil_svg::Node::Path(path) if path.stroke.is_some() => Some(path.bounding_box.x),
+					_ => None,
+				})
+				.expect("outlined final period")
+		};
+		let rtl = "<tspan>۱۲: </tspan>فایل <tspan>src/main.ts</tspan> را باز کنید";
+		let rows = format!(r#"<tspan>English first</tspan><tspan x="200" y="40">{rtl}</tspan>"#);
+		for (anchor, opposite) in [("start", "end"), ("middle", "middle"), ("end", "start")] {
+			for label in [rtl, rows.as_str()] {
+				let expected = dot_x(opposite, r#"direction="rtl""#, "", label);
+				assert!((dot_x(anchor, "", "", label) - expected).abs() < 0.5, "RTL at {anchor}");
+			}
+			let inherited = r#"style="direction:ltr""#;
+			for (label, parent) in [("Open فایل now", ""), ("۱۲۳.۴۵", ""), (rtl, inherited)] {
+				let expected = dot_x(anchor, r#"direction="ltr""#, "", label);
+				assert!((dot_x(anchor, "", parent, label) - expected).abs() < 0.5, "LTR at {anchor}");
+			}
+		}
+	}
 }

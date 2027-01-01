@@ -271,6 +271,11 @@
    top-left rim (below); in the capsule it stays in the line, a color-keyed frame before the
    draft. Session mode in the bar stays plain text. */
 @scope (.sf-region) {
+	[data-role='omp.composer.line'] .sf-ed-text {
+		unicode-bidi: plaintext;
+		text-align: start;
+	}
+
 	:where([data-role='omp.composer.line']) > [data-role='omp.composer.mode'] {
 		--mode-color: var(--omp-bashMode, var(--warn-ink));
 		flex: none;

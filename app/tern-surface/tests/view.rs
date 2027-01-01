@@ -6726,6 +6726,27 @@ fn a_pasted_texts_preview_keeps_its_lines_when_the_first_overflows() {
 }
 
 #[test]
+fn chat_draft_starts_on_the_side_of_its_first_strong_character() {
+	let mut pane = Pane::new();
+	pane.frame(json!([
+		["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+			{"id": "line", "k": "row", "p": {"role": "omp.composer.line"}, "c": [
+				{"id": "draft", "k": "editor", "p": {"grow": 1}},
+			]},
+		]}],
+		["focus", "draft"],
+	]));
+	for (text, rtl) in [("12 سلام src", true), ("12 src سلام", false)] {
+		pane.frame(json!([["set", "draft", {"text": text, "cursor": 0}]]));
+		pane.sync();
+		let ui = &pane.app.ui;
+		let field = ui.rect_now(classed_under(&pane, "draft", "sf-ed-text")).raw();
+		let caret = ui.rect_now(classed_under(&pane, "draft", "sf-caret")).raw();
+		assert_eq!(caret.center().x > field.center().x, rtl, "{text}: {caret:?} in {field:?}");
+	}
+}
+
+#[test]
 fn field_carets_fit_their_text_even_when_the_grid_is_taller_or_shorter() {
 	let mut pane = Pane::new();
 	pane

@@ -475,6 +475,7 @@ struct Edit {
 /// - State end markers take mermaid's `stateEnd` colors (ring `lineColor` on
 ///   `mainBkg`, dot `stateBorder`); merman draws an older `specialStateColor`
 ///   design.
+/// - RTL-first labels read right to left without moving their text anchors.
 /// - Fallback label lines move onto the HTML baseline
 ///   ([`labels::snap_fallback_baseline`]).
 fn restyle(mut svg: String, inks: &colors::Inks) -> Result<Diagram, Error> {
@@ -498,8 +499,11 @@ fn restyle(mut svg: String, inks: &colors::Inks) -> Result<Diagram, Error> {
 					}
 				},
 				"g" if is_state_end(node) => recolor_state_end(&svg, node, inks, &mut edits),
-				"text" if has_class(node, labels::FALLBACK_TEXT_CLASS) => {
-					labels::snap_fallback_baseline(&svg, node, &mut edits);
+				"text" => {
+					labels::set_label_bidi(node, &mut edits);
+					if has_class(node, labels::FALLBACK_TEXT_CLASS) {
+						labels::snap_fallback_baseline(&svg, node, &mut edits);
+					}
 				},
 				_ => {},
 			}
