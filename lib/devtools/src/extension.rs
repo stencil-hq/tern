@@ -456,7 +456,7 @@ mod tests {
 		} else {
 			Code::Unidentified
 		};
-		Event::Key { key, code, unshifted, chars: String::new(), mods, repeat, down }
+		Event::Key { key, code, unshifted, chord: None, chars: String::new(), mods, repeat, down }
 	}
 
 	#[test]

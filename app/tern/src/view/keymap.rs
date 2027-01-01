@@ -77,7 +77,11 @@
 //! `ctrl+shift+2` is ⌃⇧2 whether ⇧2 types `@` (US) or `'` (Turkish); last,
 //! where the layout types a letter of another alphabet (Cyrillic, Greek, …),
 //! its key's US character, so `cmd+t` opens a tab on a Russian layout too,
-//! unless `cmd+е` is bound. An entry for a physical key or for the character
+//! unless `cmd+е` is bound. On macOS the layout's own reading of the chord
+//! replaces that guess: ⌘ on the key typing `ц` is `cmd+w` on Russian and
+//! `cmd+,` on a Russian layout keeping Dvorak's shortcuts, and ⌘ on a key
+//! of a layout arranging ⌘ itself (Dvorak – QWERTY ⌘) is not the character
+//! it types alone. An entry for a physical key or for the character
 //! it types on a US keyboard replaces the bindings of both (`ctrl+shift+1`
 //! takes `ctrl+shift+digit_1` from the tabs). Action names:
 //!
@@ -1493,7 +1497,7 @@ fn same_press(a: &Shortcut, b: &Shortcut) -> bool {
 	}
 	match (a.key, b.key) {
 		(Key::Other(code), Key::Char(c)) | (Key::Char(c), Key::Other(code)) => {
-			a.mods == b.mods && Physical { code, unshifted: None }.us() == Some(c)
+			a.mods == b.mods && Physical { code, unshifted: None, chord: None }.us() == Some(c)
 		},
 		_ => false,
 	}
@@ -2384,7 +2388,7 @@ mod tests {
 		let physical = match key {
 			Key::Char(c) => {
 				let (code, unshifted) = Key::Char(c).us_physical();
-				Physical { code, unshifted }
+				Physical { code, unshifted, chord: None }
 			},
 			_ => Physical::default(),
 		};
@@ -2442,7 +2446,7 @@ mod tests {
 		let press = |key, mods, code, unshifted| KeyPress {
 			key: Key::Char(key),
 			mods,
-			physical: Physical { code, unshifted: Some(unshifted) },
+			physical: Physical { code, unshifted: Some(unshifted), chord: None },
 		};
 		// Ctrl+Shift, as PC hosts report it.
 		let cs = Modifiers { primary: true, shift: true, ..Modifiers::default() };
@@ -2467,6 +2471,22 @@ mod tests {
 		assert_eq!(first_of(&press('л', cmd, Code::KeyK, 'л')), Some(Action::Palette));
 		assert_eq!(pc(press('Е', cs, Code::KeyT, 'е')), run(Command::NewTab));
 		assert_eq!(pc(press('Ц', cs, Code::KeyW, 'ц')), run(Command::ClosePane));
+		// macOS layouts say what a chord's key is themselves. The key
+		// typing `ц` (US W) is ⌘W on Russian and ⌘, on a Russian layout
+		// keeping Dvorak's shortcuts, whose ⌘W is the key typing `б`.
+		let layered = |key, mods, code, chord| KeyPress {
+			key: Key::Char(key),
+			mods,
+			physical: Physical { code, unshifted: Some(key), chord: Some(chord) },
+		};
+		let close = Some(Action::Browser(BrowserKey::CloseTab));
+		assert_eq!(first_of(&layered('ц', cmd, Code::KeyW, 'w')), close);
+		assert_eq!(first_of(&layered('ц', cmd, Code::KeyW, ',')), run(Command::Preferences));
+		assert_eq!(first_of(&layered('б', cmd, Code::Comma, 'w')), close);
+		// ⌥⌘ there is no ⌥⌘W either, which closes the tab.
+		let alt_cmd = Modifiers { alt: true, ..cmd };
+		assert_eq!(first_of(&layered('ц', alt_cmd, Code::KeyW, 'w')), run(Command::CloseTab));
+		assert_ne!(first_of(&layered('ц', alt_cmd, Code::KeyW, ',')), run(Command::CloseTab));
 	}
 
 	#[test]

@@ -477,7 +477,7 @@ fn key(app: &mut Tern, typed: Option<char>) {
 		app.ui.handle_input(InputEvent::Text(c.to_string()));
 	} else {
 		let (code, unshifted) = Key::Tab.us_physical();
-		let physical = Physical { code, unshifted };
+		let physical = Physical { code, unshifted, chord: None };
 		let mods = stencil_ui::Modifiers::default();
 		app.ui
 			.handle_input(InputEvent::KeyDown { key: Key::Tab, mods, repeat: false, physical });

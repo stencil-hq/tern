@@ -15,8 +15,9 @@
 //! keyboard whose Ctrl and ⌘ the system swaps.
 //!
 //! On a layout typing another alphabet's letters (Cyrillic, Greek, …) a key
-//! also reads as its US key ([`KeyPress::us_char`]): ⌘C and Ctrl+Shift+C
-//! copy, and Ctrl+С sends `^C` (the encoder's base layout key).
+//! also reads as a Latin one ([`KeyPress::latin_char`]: the layout's own
+//! reading of the chord where the host knows, else its US key): ⌘C and
+//! Ctrl+Shift+C copy, and Ctrl+С sends `^C` (the encoder's base layout key).
 
 use stencil_term::{Key as TermKey, KeyAction, KeyEvent, Keypad, ModifierKey, Mods, Terminal};
 use stencil_ui::{Code, Held, Key, KeyPress, Keymap, Modifiers};
@@ -24,6 +25,10 @@ use stencil_ui::{Code, Held, Key, KeyPress, Keymap, Modifiers};
 /// The kitty keyboard flag asking for every key as an escape code, bare
 /// modifiers and typed text included.
 pub const REPORT_ALL: u8 = 0b1000;
+
+/// The kitty keyboard flag asking for a key's shifted and base layout keys
+/// beside it.
+pub const REPORT_ALTERNATES: u8 = 0b100;
 
 /// The kitty keyboard flag asking for the text a key typed beside it.
 pub const REPORT_TEXT: u8 = 0b1_0000;
@@ -327,12 +332,43 @@ const fn term_key(key: Key, shift: bool) -> Option<TermKey> {
 	})
 }
 
+/// The Latin characters chords read a key as where the layout types
+/// another, so Ctrl+С sends `^C`. A key carries both to every terminal it
+/// goes to, held or forwarded, and each picks by the keyboard mode of its
+/// own program when it encodes the key ([`BaseKey::under`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BaseKey {
+	/// The layout's own reading of the chord ([`KeyPress::latin_char`]),
+	/// whose control code the legacy encoding sends.
+	pub layout: Option<char>,
+	/// The US key at its position ([`KeyPress::us_char`]): the kitty
+	/// keyboard protocol's base layout key.
+	pub us:     Option<char>,
+}
+
+impl BaseKey {
+	/// The readings of `pressed`.
+	pub fn of(pressed: &KeyPress) -> Self {
+		Self { layout: pressed.latin_char(), us: pressed.us_char() }
+	}
+
+	/// The base key the encoder gets for a program that set the keyboard
+	/// `flags`: the protocol's once it is told the alternate keys
+	/// ([`REPORT_ALTERNATES`]), else the layout's.
+	pub const fn under(self, flags: u8) -> Option<char> {
+		if flags & REPORT_ALTERNATES == 0 {
+			self.layout
+		} else {
+			self.us
+		}
+	}
+}
+
 /// Presses and encodes `key` with `mods` (the shifted character of a letter
-/// included, so legacy encoding sends `ESC B` for ⌥⇧B). `base` is the US
-/// key at its position where the layout types a non-Latin letter
-/// ([`KeyPress::us_char`]), so Ctrl+С sends `^C` and the kitty keyboard
-/// protocol reports the base layout key.
-pub fn send_key(term: &mut Terminal, key: TermKey, mods: Mods, base: Option<char>) {
+/// included, so legacy encoding sends `ESC B` for ⌥⇧B) for `term`'s
+/// program, with the reading of `base` its keyboard mode takes.
+pub fn send_key(term: &mut Terminal, key: TermKey, mods: Mods, base: BaseKey) {
+	let base = base.under(term.screen().key_flags());
 	let _ = term.key(&key_event(key, mods, base));
 }
 
@@ -511,7 +547,7 @@ mod tests {
 		KeyPress {
 			key: Key::Char(key),
 			mods,
-			physical: stencil_ui::Physical { code, unshifted: Some(c) },
+			physical: stencil_ui::Physical { code, unshifted: Some(c), chord: None },
 		}
 	}
 
@@ -865,16 +901,25 @@ mod tests {
 			else {
 				panic!("{press:?} sends nothing");
 			};
-			send_key(&mut term, key, mods, press.us_char());
+			send_key(&mut term, key, mods, BaseKey::of(press));
 			bytes.read().expect("sink").clone()
 		};
 		assert_eq!(sent(&russian('с', KEY_C, CTRL)), b"\x03");
 		assert_eq!(sent(&russian('в', KEY_D, CTRL)), b"\x04");
+		// A layout with a ⌃ layer of its own says which code the key sends:
+		// Dvorak's J under the Russian letter on US C.
+		let mut dvorak = russian('с', KEY_C, CTRL);
+		dvorak.physical.chord = Some('j');
+		assert_eq!(sent(&dvorak), b"\x0a");
 		// A Latin layout's own letters are unchanged.
 		let azerty_q = KeyPress {
 			key:      Key::Char('q'),
 			mods:     CTRL,
-			physical: stencil_ui::Physical { code: stencil_ui::Code::KeyA, unshifted: Some('q') },
+			physical: stencil_ui::Physical {
+				code:      stencil_ui::Code::KeyA,
+				unshifted: Some('q'),
+				chord:     None,
+			},
 		};
 		assert_eq!(sent(&azerty_q), b"\x11");
 	}

@@ -236,6 +236,12 @@ pub enum Event {
 		/// Shift types `@` or `'`); `None` when it types no character (named,
 		/// function and modifier keys) or the host cannot tell.
 		unshifted: Option<char>,
+		/// The Latin character the active layout itself reads a chord on
+		/// the key as (macOS, whose layouts carry a layer per modifier:
+		/// with ⌘ the key typing `ц` is `w` on Russian, `,` on a Russian
+		/// layout keeping Dvorak's shortcuts); `None` with no chord held,
+		/// where the layout names none or the host cannot tell.
+		chord:     Option<char>,
 		/// `NSEvent.characters` (empty for modifier-only transitions).
 		chars:     String,
 		/// Modifier state.

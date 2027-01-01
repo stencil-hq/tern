@@ -1758,7 +1758,11 @@ mod tests {
 		let azerty = KeyPress {
 			key:      Key::Char('&'),
 			mods:     cmd,
-			physical: Physical { code: stencil_ui::Code::Digit1, unshifted: Some('&') },
+			physical: Physical {
+				code:      stencil_ui::Code::Digit1,
+				unshifted: Some('&'),
+				chord:     None,
+			},
 		};
 		let keys = digit_row(&azerty).expect("a digit key");
 		assert_eq!(

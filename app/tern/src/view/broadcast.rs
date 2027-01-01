@@ -267,6 +267,36 @@ mod tests {
 		assert_eq!(w.sent(w.b), "", "turned off, the focused terminal types alone");
 	}
 
+	/// Ctrl on the key typing `с` (US C) of a layout whose own Ctrl layer
+	/// sends ^J there: each terminal encodes it for its own program, the
+	/// control code for one reading keys the old way, the US base layout key
+	/// for one told the kitty protocol's alternate keys.
+	#[test]
+	fn a_broadcast_key_is_encoded_in_each_terminals_own_keyboard_mode() {
+		use stencil_ui::{Code, Held, Physical};
+		let keymap = stencil_termview::Keyboard::HOST.keymap();
+		for kitty in [0, 1] {
+			let mut w = Window::new();
+			let panes = [w.a, w.b];
+			let mut screen = stencil_term::Screen::new(80, 24);
+			screen.feed(b"\x1b[>5u");
+			w.run(panes[kitty], screen);
+			Command::BroadcastInput.run(&mut w.app);
+			w.deliver(InputEvent::KeyDown {
+				key:      Key::Char('с'),
+				mods:     Held { ctrl: true, ..Held::default() }.modifiers(keymap),
+				repeat:   false,
+				physical: Physical {
+					code:      Code::KeyC,
+					unshifted: Some('с'),
+					chord:     Some('j'),
+				},
+			});
+			assert_eq!(w.sent(panes[kitty]), "\x1b[1089::99;5u", "pane {kitty} reads kitty keys");
+			assert_eq!(w.sent(panes[1 - kitty]), "\n", "the other reads them the old way");
+		}
+	}
+
 	#[test]
 	fn a_broadcast_paste_asks_once_for_the_terminal_it_would_endanger() {
 		let mut w = Window::new();

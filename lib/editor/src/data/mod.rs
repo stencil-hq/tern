@@ -71,7 +71,7 @@ impl KeyClaims {
 			KeyPress {
 				key,
 				mods: Modifiers { primary: true, shift, ..Default::default() },
-				physical: Physical { code, unshifted },
+				physical: Physical { code, unshifted, chord: None },
 			}
 		};
 		let rows = |mode| RowClaims {

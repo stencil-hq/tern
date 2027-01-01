@@ -3156,7 +3156,7 @@ fn key_input(
 	alone: Option<char>,
 ) -> stencil_ui::InputEvent {
 	use stencil_ui::{InputEvent, Physical};
-	let physical = Physical { code, unshifted: alone };
+	let physical = Physical { code, unshifted: alone, chord: None };
 	if down {
 		InputEvent::KeyDown { key, mods, repeat, physical }
 	} else {
@@ -3291,6 +3291,98 @@ fn characters_a_key_does_not_name_go_as_text() {
 	doc.handle_input(key_input(true, false, Key::Char('a'), none, Code::KeyA, Some('a')));
 	doc.handle_input(InputEvent::Text("a".into()));
 	assert_eq!(taken(&sent), "\x1b[97u");
+}
+
+/// A key's release ends its press though the modifiers it went down with are
+/// up by then: the layout's reading of the chord (`Physical::chord`) comes
+/// and goes with them, the key is the same.
+#[test]
+fn a_release_ends_its_press_whatever_chord_the_layout_read() {
+	use stencil_ui::{Code, InputEvent, Physical};
+	let u = |down, alt, chord| {
+		let mods = Modifiers { alt, ..Modifiers::default() };
+		let physical = Physical { code: Code::KeyU, unshifted: Some('u'), chord };
+		if down {
+			InputEvent::KeyDown { key: Key::Char('u'), mods, repeat: false, physical }
+		} else {
+			InputEvent::KeyUp { key: Key::Char('u'), mods, physical }
+		}
+	};
+	let mut doc = Document::new();
+	let (grid, sent) = keyboard_grid(&mut doc, b"\x1b[>24u");
+	grid.with_grid(&mut doc, |grid, doc| {
+		let option_as_alt = Some(OptionAsAlt::Off);
+		grid.set_options(doc, Options {
+			keyboard: Keyboard::Apple,
+			option_as_alt,
+			..Options::default()
+		});
+	});
+	// ⌥U, a dead key on a Mac: it types nothing yet, and ⌥ comes up first.
+	doc.handle_input(u(true, true, Some('u')));
+	doc.handle_input(u(false, false, None));
+	assert_eq!(taken(&sent), "");
+	// What is typed next is no key of the program's.
+	doc.handle_input(InputEvent::Text("ü".into()));
+	assert_eq!(taken(&sent), "ü");
+}
+
+/// A chord's base layout key is the protocol's, the US key at its position,
+/// though the layout reads the chord as another key; that reading picks the
+/// control code of a program without the protocol.
+#[test]
+fn the_layouts_chord_picks_the_control_code_not_the_base_layout_key() {
+	use stencil_ui::{Code, InputEvent, Physical};
+	// Ctrl, as PC hosts report it, on the key typing `с` (US C) of a layout
+	// whose own Ctrl layer sends ^J there.
+	let ctrl = Modifiers { primary: true, ..Modifiers::default() };
+	let physical = Physical { code: Code::KeyC, unshifted: Some('с'), chord: Some('j') };
+	for (flags, told) in [("", "\n"), ("\x1b[>5u", "\x1b[1089::99;5u")] {
+		let mut doc = Document::new();
+		let (_grid, sent) = keyboard_grid(&mut doc, flags.as_bytes());
+		doc.handle_input(InputEvent::KeyDown {
+			key: Key::Char('с'),
+			mods: ctrl,
+			repeat: false,
+			physical,
+		});
+		assert_eq!(taken(&sent), told, "flags {flags:?}");
+	}
+}
+
+/// A key held for its program is encoded as the program reads keys when it
+/// goes, with the base key of that keyboard mode.
+#[test]
+fn a_held_chord_goes_with_the_base_key_of_the_keyboard_mode_set_by_then() {
+	use stencil_ui::{Code, InputEvent, Physical};
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	let body = doc.body();
+	let sent = Arc::new(Mutex::new(Vec::new()));
+	let screen = stencil_term::Screen::new(80, 24);
+	let inbox = stencil_term::Inbox::new();
+	let term = Rc::new(RefCell::new(Terminal::remote(screen, Recorder(sent.clone()), &inbox)));
+	let handle = GridHandle::mount(&mut doc, body, term.clone());
+	handle.with_grid(&mut doc, |grid, doc| {
+		grid.set_options(doc, Options { keyboard: Keyboard::Linux, ..Options::default() });
+	});
+	let root = handle.root();
+	doc.provide(root, TermPolicy { holds: Some(Rc::new(|_, _, _| true)), ..TermPolicy::default() });
+	let input = handle.get(&doc).unwrap().input();
+	doc.focus(input);
+	// Ctrl on the key typing `с` (US C), which the layout's Ctrl layer
+	// reads as J.
+	doc.handle_input(InputEvent::KeyDown {
+		key:      Key::Char('с'),
+		mods:     Modifiers { primary: true, ..Modifiers::default() },
+		repeat:   false,
+		physical: Physical { code: Code::KeyC, unshifted: Some('с'), chord: Some('j') },
+	});
+	assert_eq!(taken(&sent), "", "held");
+	term.borrow_mut().screen_mut().feed(b"\x1b[>5u");
+	release_held(&mut doc, root);
+	assert_eq!(taken(&sent), "\x1b[1089::99;5u");
 }
 
 /// Hosts name a letter in lowercase with Shift held too. A program that asked

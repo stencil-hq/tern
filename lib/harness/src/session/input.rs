@@ -147,7 +147,7 @@ impl<A: Harness> Session<A> {
 		let mods = synth::with_held(mods, self.held());
 		let (ui_key, ui_mods) = (key.lowercase(), mods);
 		let (code, unshifted) = key.us_physical();
-		let physical = stencil_ui::Physical { code, unshifted };
+		let physical = stencil_ui::Physical { code, unshifted, chord: None };
 		let down = InputEvent::KeyDown { key: ui_key, mods: ui_mods, repeat: false, physical };
 		let handled = self.input(down);
 		let caret = self.target().doc().input().caret().is_some();

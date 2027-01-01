@@ -1,8 +1,9 @@
 //! [`Shortcut`]: one key chord as keymaps spell it (`ctrl+shift+t`,
 //! `cmd+/`, `alt+f5`, `cmd+digit_1`) or a modifier key tapped alone (`cmd`),
 //! and the chords a key press may mean, tried as its physical key and
-//! characters, then as the US key at its position on layouts typing another
-//! alphabet ([`Shortcut::pressed`]).
+//! characters, then as the layout's own reading of the chord or the US key
+//! at its position on layouts typing another alphabet
+//! ([`Shortcut::pressed`]).
 
 use std::{
 	borrow::Cow,
@@ -205,9 +206,9 @@ fn modifier_key(code: Code) -> Option<(Modifiers, &'static str, Code, Code, &'st
 /// layout types, never a US reading on a Latin layout: `ctrl+shift+2` is
 /// the key typing `2` with ⌃⇧ held, and `cmd+plus` needs a key typing `+`
 /// without Shift. Where the layout types a letter of another alphabet
-/// (Cyrillic, Greek, …), a press also reads as the US character of its key
-/// ([`KeyPress::us_char`]), as browsers and native apps read it: `cmd+t` is
-/// ⌘ on the key typing Russian `е`.
+/// (Cyrillic, Greek, …), a press also reads as the Latin character of its
+/// key ([`KeyPress::latin_char`]), as browsers and native apps read it:
+/// `cmd+t` is ⌘ on the key typing Russian `е`.
 /// [`Display`](fmt::Display) prints the canonical form, which parses back.
 ///
 /// # Example
@@ -218,7 +219,7 @@ fn modifier_key(code: Code) -> Option<(Modifiers, &'static str, Code, Code, &'st
 /// let press = KeyPress {
 /// 	key:      Key::Char('\''),
 /// 	mods:     Modifiers { secondary: true, shift: true, ..Modifiers::default() },
-/// 	physical: Physical { code: Code::Digit2, unshifted: Some('2') },
+/// 	physical: Physical { code: Code::Digit2, unshifted: Some('2'), chord: None },
 /// };
 /// assert!(Shortcut::pressed(&press).any(|chord| chord == tab));
 /// assert_eq!(tab.caps(), ["⌃", "⇧", "2"]);
@@ -257,6 +258,12 @@ impl KeyPress {
 	/// Latin layouts (AZERTY, Dvorak, German, Turkish keep their own
 	/// characters) and for keys outside the main block.
 	pub fn us_char(&self) -> Option<char> {
+		self.non_latin().then(|| self.physical.us()).flatten()
+	}
+
+	/// Whether the layout types a letter of a non-Latin alphabet on the
+	/// key, which spells no Latin shortcut.
+	fn non_latin(&self) -> bool {
 		let typed = match self.key {
 			Key::Char(c) => Some(c),
 			_ => None,
@@ -265,8 +272,49 @@ impl KeyPress {
 			.into_iter()
 			.flatten()
 			.any(non_latin_letter)
-			.then(|| self.physical.us())
-			.flatten()
+	}
+
+	/// The character the layout itself reads this chord's key as
+	/// ([`Physical::chord`]). ⌘'s layer is the layout's key equivalents on
+	/// every key. ⌃'s own and a bare ⌥'s only replace the US guess: Latin
+	/// layouts' ⌃ tables disagree with their own letters (Czech ⌃Z sends
+	/// `^Y`).
+	fn layout_char(&self) -> Option<char> {
+		let chord = self.physical.chord?;
+		(self.mods.primary || self.non_latin()).then_some(chord)
+	}
+
+	/// The layout's reading of the chord ([`KeyPress::layout_char`]) where
+	/// that is not what the key types alone.
+	fn chord_char(&self) -> Option<char> {
+		self
+			.layout_char()
+			.filter(|&chord| Some(chord) != self.physical.unshifted)
+	}
+
+	/// The Latin character chords read the key as where it types another:
+	/// what the layout itself gives the chord when the host knows (⌘ on the
+	/// key typing `ц` is `w` on Russian, `,` on a Russian layout keeping
+	/// Dvorak's shortcuts), else the US character of a key typing a
+	/// non-Latin letter ([`KeyPress::us_char`]). `None` for a key chords
+	/// read as what it types alone. The layout's word is final: where it
+	/// reads the chord, whatever ⇧ types on the key too, the US character
+	/// is no reading beside it.
+	pub fn latin_char(&self) -> Option<char> {
+		match self.layout_char() {
+			Some(_) => self.chord_char(),
+			None => self.us_char(),
+		}
+	}
+
+	/// Whether the layout moves a key typing an ASCII character alone for
+	/// this ⌘ chord (⌘ on the key typing `.` is ⌘Z where Dvorak's shortcuts
+	/// lie under Russian letters; ⌘ on Dvorak – QWERTY ⌘'s `,` is ⌘W): the
+	/// ASCII characters it types are then no reading of the chord.
+	pub fn remapped(&self) -> bool {
+		self.mods.primary
+			&& self.physical.unshifted.is_some_and(|c| c.is_ascii())
+			&& self.chord_char().is_some()
 	}
 
 	/// The modifier this press is when its key is a modifier key and no
@@ -284,11 +332,12 @@ impl KeyPress {
 		(!other).then_some(own)
 	}
 
-	/// The key as code matching characters reads it on any layout: a
-	/// non-Latin letter becomes its key's US character ([`KeyPress::us_char`];
-	/// upper case where Shift made the letter so), every other key stays.
+	/// The key as code matching characters reads it on any layout: a key
+	/// chords read as a Latin character becomes it
+	/// ([`KeyPress::latin_char`]; upper case where Shift made the letter
+	/// so), every other key stays.
 	pub fn latin_key(&self) -> Key {
-		match (self.key, self.us_char()) {
+		match (self.key, self.latin_char()) {
 			(Key::Char(c), Some(us)) if c.is_uppercase() => Key::Char(us.to_ascii_uppercase()),
 			(Key::Char(_), Some(us)) => Key::Char(us),
 			(key, _) => key,
@@ -354,8 +403,12 @@ impl std::error::Error for ShortcutError {}
 impl Shortcut {
 	/// The chords `press` may mean, in the order a keymap tries them: its
 	/// physical key, the character it typed, then the character its key
-	/// types alone; last, on a layout typing a non-Latin letter there, the
-	/// US character of its key ([`KeyPress::us_char`]). So on Turkish Q
+	/// types alone; last its Latin reading ([`KeyPress::latin_char`]): what
+	/// the layout gives the chord, else the US character of a key typing a
+	/// non-Latin letter. A key typing an ASCII character the layout moves
+	/// for the chord ([`KeyPress::remapped`]) is not that character; other
+	/// keys keep every reading (Estonian `õ`, ⌘] to the layout, is
+	/// `cmd+õ` first; Arabic ⇧⌘١ is still `shift+cmd+!`). So on Turkish Q
 	/// ⌃⇧3, which types `^`, is `ctrl+shift+^` if bound, else
 	/// `ctrl+shift+3`; on AZERTY ⌘ on the key typing `&` is `cmd+digit_1` if
 	/// bound, else `cmd+&`; on Russian ⌘ on the key typing `е` is `cmd+е` if
@@ -363,12 +416,14 @@ impl Shortcut {
 	/// key is `alt`.
 	pub fn pressed(press: &KeyPress) -> impl Iterator<Item = Self> + use<> {
 		let mods = Modifiers { alt_right: false, ..press.mods };
-		let Physical { code, unshifted } = press.physical;
+		let Physical { code, unshifted, .. } = press.physical;
+		let remapped = press.remapped();
+		let own = |key: &Key| !(remapped && matches!(key, Key::Char(c) if c.is_ascii()));
 		let keys = [
 			(code != Code::Unidentified).then(|| Key::from(code)),
-			Some(fold(press.key)),
-			unshifted.map(|c| fold(Key::Char(c))),
-			press.us_char().map(Key::Char),
+			Some(fold(press.key)).filter(own),
+			unshifted.map(|c| fold(Key::Char(c))).filter(own),
+			press.latin_char().map(Key::Char),
 		];
 		let mut chords = SmallVec::<[Self; 4]>::new();
 		for key in keys.into_iter().flatten() {
@@ -383,8 +438,8 @@ impl Shortcut {
 	/// The chord a shortcut recorder writes for `press`: the modifiers as
 	/// held (either Option key is `alt`) with the character the key types
 	/// alone, so ⌃⇧2 records `ctrl+shift+2` whatever ⇧2 types, else the key
-	/// pressed. A key typing a non-Latin letter records its US character
-	/// ([`KeyPress::us_char`]: `cmd+t`, not `cmd+е`), which it matches on
+	/// pressed. A key chords read as a Latin character records that
+	/// ([`KeyPress::latin_char`]: `cmd+t`, not `cmd+е`), which it matches on
 	/// every layout. A modifier key with no modifier held is its tap, as a
 	/// recorder passes a modifier released alone; held (going down) it is
 	/// `None`, as is a non-character key without a keycap, which no binding
@@ -394,7 +449,7 @@ impl Shortcut {
 			let held = Modifiers { alt_right: false, ..press.mods };
 			return if held == NONE { Self::tap(flag) } else { None };
 		}
-		let key = match (press.key, press.us_char().or(press.physical.unshifted)) {
+		let key = match (press.key, press.latin_char().or(press.physical.unshifted)) {
 			(Key::Char(_), Some(c)) => fold(Key::Char(c)),
 			(key, _) => fold(key),
 		};
@@ -637,10 +692,96 @@ mod tests {
 
 	/// The chords of a press of `key` at `code` typing `unshifted` alone.
 	fn chords(key: char, mods: Modifiers, code: Code, unshifted: char) -> Vec<String> {
-		let physical = Physical { code, unshifted: Some(unshifted) };
+		let physical = Physical { code, unshifted: Some(unshifted), chord: None };
 		Shortcut::pressed(&KeyPress { key: Key::Char(key), mods, physical })
 			.map(|s| s.to_string())
 			.collect()
+	}
+
+	/// A press of the key at `code` typing `key` alone, a chord on it read
+	/// as `chord` by the layout.
+	fn layered(key: char, mods: Modifiers, code: Code, chord: char) -> KeyPress {
+		let physical = Physical { code, unshifted: Some(key), chord: Some(chord) };
+		KeyPress { key: Key::Char(key), mods, physical }
+	}
+
+	#[test]
+	fn the_layouts_own_reading_of_a_chord_replaces_the_us_guess() {
+		let chords = |key, mods, code, chord| {
+			Shortcut::pressed(&layered(key, mods, code, chord))
+				.map(|s| s.to_string())
+				.collect::<Vec<_>>()
+		};
+		let cmd = mods(false, false, false, true);
+		let ctrl = mods(true, false, false, false);
+		let alt = mods(false, true, false, false);
+		// The key typing `ц` (US W): ⌘W on Russian, ⌘, on a Russian layout
+		// keeping Dvorak's shortcuts, which is never ⌘W too.
+		assert_eq!(chords('ц', cmd, Code::KeyW, 'w'), ["cmd+key_w", "cmd+ц", "cmd+w"]);
+		assert_eq!(chords('ц', cmd, Code::KeyW, ','), ["cmd+key_w", "cmd+ц", "cmd+,"]);
+		assert_eq!(chords('ц', mods(false, true, true, true), Code::KeyW, ','), [
+			"alt+shift+cmd+key_w",
+			"alt+shift+cmd+ц",
+			"alt+shift+cmd+,"
+		]);
+		// ⌃ and a bare ⌥ read it where the key types no Latin letter.
+		assert_eq!(chords('с', ctrl, Code::KeyC, 'j'), ["ctrl+key_c", "ctrl+с", "ctrl+j"]);
+		assert_eq!(chords('с', alt, Code::KeyC, 'j'), ["alt+key_c", "alt+с", "alt+j"]);
+		// A key typing a Latin character that ⌘ moves is not that character:
+		// `.` on Dvorak's Z under Russian letters, Dvorak – QWERTY ⌘'s `,`.
+		assert_eq!(chords('.', cmd, Code::Slash, 'z'), ["cmd+slash", "cmd+z"]);
+		assert_eq!(chords(',', cmd, Code::KeyW, 'w'), ["cmd+key_w", "cmd+w"]);
+		// A key typing no ASCII character keeps every reading: Estonian
+		// `õ`, ⌘] to the layout, and Arabic `١`, whose ⇧ types `!`.
+		assert_eq!(chords('õ', cmd, Code::BracketRight, ']'), [
+			"cmd+bracket_right",
+			"cmd+õ",
+			"cmd+]"
+		]);
+		let arabic_one = KeyPress {
+			key:      Key::Char('!'),
+			mods:     mods(false, false, true, true),
+			physical: Physical { code: Code::Digit1, unshifted: Some('١'), chord: Some('1') },
+		};
+		let read: Vec<_> = Shortcut::pressed(&arabic_one)
+			.map(|s| s.to_string())
+			.collect();
+		assert_eq!(read, ["shift+cmd+digit_1", "shift+cmd+!", "shift+cmd+١", "shift+cmd+1"]);
+		// ⌃ and ⌥ leave Latin keys alone: Czech ⌃Z sends ^Y, and ⌥ on
+		// Dvorak – QWERTY ⌘'s Z is no ⌘ chord.
+		assert_eq!(chords('z', ctrl, Code::KeyZ, 'y'), ["ctrl+key_z", "ctrl+z"]);
+		assert_eq!(chords('z', alt, Code::Slash, '/'), ["alt+slash", "alt+z"]);
+		// A layer agreeing with the key changes nothing.
+		assert_eq!(chords(',', cmd, Code::Comma, ','), ["cmd+comma", "cmd+,"]);
+	}
+
+	/// The key at US W typing `ц` alone and `,` with ⇧ and with ⌘: ⇧⌘ on it
+	/// types what the layout reads the chord as, which is still its reading.
+	#[test]
+	fn a_chord_the_shifted_key_also_types_is_the_layouts_not_the_us_guess() {
+		let press = KeyPress {
+			key:      Key::Char(','),
+			mods:     mods(false, false, true, true),
+			physical: Physical { code: Code::KeyW, unshifted: Some('ц'), chord: Some(',') },
+		};
+		let read: Vec<_> = Shortcut::pressed(&press).map(|s| s.to_string()).collect();
+		assert_eq!(read, ["shift+cmd+key_w", "shift+cmd+,", "shift+cmd+ц"]);
+		assert_eq!(press.latin_key(), Key::Char(','));
+		let recorded = Shortcut::recorded(&press).map(|s| s.to_string());
+		assert_eq!(recorded.as_deref(), Some("shift+cmd+,"));
+	}
+
+	#[test]
+	fn code_and_recorders_read_the_layouts_chord_too() {
+		let cmd = mods(false, false, false, true);
+		// ⌘C copies on the key the layout gives C, not on US C.
+		assert_eq!(layered('ш', cmd, Code::KeyI, 'c').latin_key(), Key::Char('c'));
+		assert_eq!(layered('с', cmd, Code::KeyC, 'j').latin_key(), Key::Char('j'));
+		assert!(!layered('ц', cmd, Code::KeyW, ',').remapped());
+		assert!(layered('.', cmd, Code::Slash, 'z').remapped());
+		let recorded = |press: &KeyPress| Shortcut::recorded(press).map(|s| s.to_string());
+		assert_eq!(recorded(&layered('ц', cmd, Code::KeyW, ',')).as_deref(), Some("cmd+,"));
+		assert_eq!(recorded(&layered('.', cmd, Code::Slash, 'z')).as_deref(), Some("cmd+z"));
 	}
 
 	#[test]
@@ -706,7 +847,7 @@ mod tests {
 		let press = KeyPress {
 			key:      Key::Char('е'),
 			mods:     cmd,
-			physical: Physical { code: Code::KeyT, unshifted: Some('е') },
+			physical: Physical { code: Code::KeyT, unshifted: Some('е'), chord: None },
 		};
 		let bound = [(parse("cmd+t"), "us"), (parse("cmd+е"), "russian")];
 		let first = Shortcut::pressed(&press).find_map(|chord| {
@@ -726,7 +867,7 @@ mod tests {
 		let press = |key, code, unshifted| KeyPress {
 			key,
 			mods: mods(false, false, false, true),
-			physical: Physical { code, unshifted: Some(unshifted) },
+			physical: Physical { code, unshifted: Some(unshifted), chord: None },
 		};
 		assert_eq!(press(Key::Char('с'), Code::KeyC, 'с').latin_key(), Key::Char('c'));
 		assert_eq!(press(Key::Char('С'), Code::KeyC, 'с').latin_key(), Key::Char('C'));
@@ -743,7 +884,7 @@ mod tests {
 	#[test]
 	fn recording_keeps_the_unshifted_character_and_taps_modifiers_released_alone() {
 		let record = |key, mods, code, unshifted| {
-			let physical = Physical { code, unshifted };
+			let physical = Physical { code, unshifted, chord: None };
 			Shortcut::recorded(&KeyPress { key, mods, physical }).map(|s| s.to_string())
 		};
 		let cs = mods(true, false, true, false);
@@ -869,7 +1010,7 @@ mod tests {
 		let press = KeyPress {
 			key:      Key::Other(Code::Insert),
 			mods:     mods(false, false, true, false),
-			physical: Physical { code: Code::Insert, unshifted: None },
+			physical: Physical { code: Code::Insert, unshifted: None, chord: None },
 		};
 		assert!(Shortcut::pressed(&press).any(|chord| chord == parse("shift+insert")));
 	}

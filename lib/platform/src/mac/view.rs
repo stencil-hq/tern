@@ -3112,6 +3112,7 @@ impl StencilView {
 			key: Key::Backspace,
 			code,
 			unshifted,
+			chord: None,
 			chars: String::from('\u{7f}'),
 			mods: Modifiers::default(),
 			repeat: false,

@@ -12,7 +12,7 @@ pub(super) type InputSourceRef = *mut c_void;
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
 	/// The current keyboard layout (+1 retained).
-	fn TISCopyCurrentKeyboardLayoutInputSource() -> InputSourceRef;
+	pub(super) fn TISCopyCurrentKeyboardLayoutInputSource() -> InputSourceRef;
 	/// The most recently used ASCII-capable keyboard layout (+1 retained).
 	pub(super) fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> InputSourceRef;
 	/// A property of an input source (not retained).

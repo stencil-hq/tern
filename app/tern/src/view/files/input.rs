@@ -122,7 +122,8 @@ pub fn attach(app: &mut Tern) {
 		});
 	});
 	doc.on(root, EventKind::KeyDown, move |doc, ev| {
-		let Some(key) = ev.key else { return };
+		let Some(press) = ev.key_press() else { return };
+		let key = crate::view::keys::chord_key(&press);
 		if doc.closest(ev.target, "input").is_some()
 			|| doc.has_class(root, "t-changes")
 			|| doc.has_class(root, "t-refs")

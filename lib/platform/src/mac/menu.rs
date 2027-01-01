@@ -27,8 +27,7 @@ use objc2_foundation::{NSObjectProtocol, NSProcessInfo, NSSize, NSString};
 use super::share;
 use super::{input::key_event, view::StencilView};
 use crate::{
-	Accelerator, Event, Image, Keymap, Menu, Role,
-	input::latin_key,
+	Accelerator, Image, Keymap, Menu, Role,
 	menu::{self, Branch, BranchKind, Command, Entry, Item, Target},
 };
 
@@ -218,15 +217,7 @@ pub fn install_standard(mtm: MainThreadMarker) {
 /// AppKit matches them, as only it tells the 🌐 key from the function flag
 /// every arrow key carries.
 pub fn perform_system_key(mtm: MainThreadMarker, event: &NSEvent) -> bool {
-	let Event::Key { key, code, mods, .. } = key_event(event, true) else {
-		return false;
-	};
-	let key = latin_key(key, code);
-	let own = BAR_KEYS.with_borrow(|keys| {
-		keys
-			.iter()
-			.any(|keys| keys.matches(key, mods, Keymap::Apple))
-	});
+	let own = BAR_KEYS.with_borrow(|keys| menu::owns_key(keys, &key_event(event, true)));
 	!own
 		&& NSApplication::sharedApplication(mtm)
 			.mainMenu()

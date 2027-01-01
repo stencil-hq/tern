@@ -18,7 +18,8 @@ use objc2::{Message, rc::Retained};
 
 use super::{
 	keyboard::{
-		TISCopyCurrentASCIICapableKeyboardLayoutInputSource, TISGetInputSourceProperty,
+		InputSourceRef, TISCopyCurrentASCIICapableKeyboardLayoutInputSource,
+		TISCopyCurrentKeyboardLayoutInputSource, TISGetInputSourceProperty,
 		kTISPropertyUnicodeKeyLayoutData,
 	},
 	view::StencilView,
@@ -483,8 +484,66 @@ const fn us_key(ch: char) -> Option<(u16, bool)> {
 /// has no key for it or no Unicode layout data.
 fn layout_key(ch: char) -> Option<(u16, bool)> {
 	// SAFETY: called on the main thread (host methods run there), as the
-	// Text Input Sources API requires; the source is released below.
+	// Text Input Sources API requires; `read_layout` releases the source.
 	let source = unsafe { TISCopyCurrentASCIICapableKeyboardLayoutInputSource() };
+	read_layout(source, |types| {
+		[false, true].into_iter().find_map(|shift| {
+			let held = if shift { SHIFT_KEY } else { 0 };
+			(0..=LAST_MAIN_KEY)
+				.filter(|&code| code != ISO_SECTION)
+				.chain([ISO_SECTION])
+				.find(|&code| types(code, held) == Some(ch))
+				.map(|code| (code, shift))
+		})
+	})
+}
+
+/// Whether the active keyboard layout arranges its ⌘ layer itself
+/// ([`rearranges_command`]); false without Unicode layout data.
+pub(super) fn command_rearranged() -> bool {
+	// SAFETY: called on the main thread (key events arrive there), as the
+	// Text Input Sources API requires; `read_layout` releases the source.
+	let source = unsafe { TISCopyCurrentKeyboardLayoutInputSource() };
+	read_layout(source, |types| {
+		let keys = (0..=LAST_MAIN_KEY)
+			.map(|code| (keycodes::from_mac(code).us_char(), types(code, 0), types(code, CMD_KEY)));
+		Some(rearranges_command(keys))
+	})
+	.unwrap_or(false)
+}
+
+/// Whether a layout gives a letter key another ⌘ letter than its own: the
+/// mark of one that arranges its ⌘ layer on purpose (Dvorak – QWERTY ⌘, a
+/// Russian layout keeping Dvorak's shortcuts), whose keys typing ASCII
+/// characters ⌘ moves too. `keys` are each key's US character, what it
+/// types alone and what it types with ⌘. Most layouts' ⌘ layer is their
+/// own letters, or plain US under another alphabet's, and US symbols
+/// beneath whatever their symbol keys type (Estonian `+` over US `-`),
+/// which apps read by the keycap.
+fn rearranges_command(
+	keys: impl IntoIterator<Item = (Option<char>, Option<char>, Option<char>)>,
+) -> bool {
+	keys.into_iter().any(|(us, alone, command)| {
+		let (Some(alone), Some(command)) = (alone, command) else {
+			return false;
+		};
+		command.is_ascii_alphabetic()
+			&& alone.is_alphabetic()
+			&& if alone.is_ascii() {
+				alone != command
+			} else {
+				us != Some(command)
+			}
+	})
+}
+
+/// Looks keys up in the `uchr` data of `source` (+1 retained, released
+/// here): `lookup` gets what a key code types with Carbon modifier flags
+/// held. `None` for no source or one without Unicode layout data.
+fn read_layout<T>(
+	source: InputSourceRef,
+	lookup: impl FnOnce(&dyn Fn(u16, u32) -> Option<char>) -> Option<T>,
+) -> Option<T> {
 	if source.is_null() {
 		return None;
 	}
@@ -498,24 +557,18 @@ fn layout_key(ch: char) -> Option<(u16, bool)> {
 			let layout = unsafe { CFDataGetBytePtr(data) }.cast::<c_void>();
 			// SAFETY: plain getter.
 			let keyboard = u32::from(unsafe { LMGetKbdType() });
-			[false, true].into_iter().find_map(|shift| {
-				(0..=LAST_MAIN_KEY)
-					.filter(|&code| code != ISO_SECTION)
-					.chain([ISO_SECTION])
-					.find(|&code| translate(layout, keyboard, code, shift) == Some(ch))
-					.map(|code| (code, shift))
-			})
+			lookup(&|code, held| translate(layout, keyboard, code, held))
 		})
 		.flatten();
-	// SAFETY: releases the +1 reference from the copy above; `data` and
+	// SAFETY: releases the +1 reference the caller's copy holds; `data` and
 	// `layout` are not used after this.
 	unsafe { CFRelease(source.cast_const()) };
 	found
 }
 
-/// The single character key `code` types (with Shift if `shift`) under
-/// the `uchr` `layout`; a dead key yields its own character.
-fn translate(layout: *const c_void, keyboard: u32, code: u16, shift: bool) -> Option<char> {
+/// The single character key `code` types with the Carbon modifier flags
+/// `held` under the `uchr` `layout`; a dead key yields its own character.
+fn translate(layout: *const c_void, keyboard: u32, code: u16, held: u32) -> Option<char> {
 	let mut dead_keys = 0;
 	let mut chars = [0_u16; 4];
 	let mut len = 0;
@@ -527,7 +580,7 @@ fn translate(layout: *const c_void, keyboard: u32, code: u16, shift: bool) -> Op
 			layout,
 			code,
 			UC_KEY_ACTION_DOWN,
-			if shift { SHIFT_KEY >> 8 } else { 0 },
+			held >> 8,
 			keyboard,
 			UC_KEY_TRANSLATE_NO_DEAD_KEYS,
 			&mut dead_keys,
@@ -575,6 +628,20 @@ mod tests {
 		assert_eq!(us("CmdOrCtrl+="), Some((0x18, CMD_KEY)));
 		assert_eq!(us("Shift+Cmd+?"), Some((0x2c, CMD_KEY | SHIFT_KEY)));
 		assert_eq!(us("Cmd+é"), None);
+	}
+
+	#[test]
+	fn only_a_layout_moving_letters_rearranges_command() {
+		let key = |us, alone, command| (Some(us), Some(alone), Some(command));
+		// US, Estonian `+` over US `-`, Hebrew `/` over Q, Russian.
+		let plain = [key('a', 'a', 'a'), key('-', '+', '-'), key('q', '/', 'q'), key('w', 'ц', 'w')];
+		assert!(!rearranges_command(plain));
+		// Dvorak – QWERTY ⌘: Dvorak's O is ⌘S.
+		assert!(rearranges_command([key('a', 'a', 'a'), key('s', 'o', 's')]));
+		// Russian letters over Dvorak's shortcuts: `ы` on US S is ⌘O.
+		assert!(rearranges_command([key('w', 'ц', ','), key('s', 'ы', 'o')]));
+		// Keys typing nothing (dead keys) say nothing.
+		assert!(!rearranges_command([(Some('e'), None, Some('e')), (Some('`'), Some('e'), None)]));
 	}
 
 	#[test]

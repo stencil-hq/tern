@@ -447,13 +447,30 @@ fn option_types_by(
 /// AZERTY.
 fn chords(press: &KeyPress) -> impl Iterator<Item = Shortcut> {
 	let typed = match press.key {
-		Key::Char(c) if press.mods.shift && !c.is_alphabetic() => Some(Shortcut {
-			key:  Key::Char(c),
-			mods: Modifiers { shift: false, alt_right: false, ..press.mods },
-		}),
+		Key::Char(c) if press.mods.shift && !c.is_alphabetic() && !press.remapped() => {
+			Some(Shortcut {
+				key:  Key::Char(c),
+				mods: Modifiers { shift: false, alt_right: false, ..press.mods },
+			})
+		},
 		_ => None,
 	};
 	Shortcut::pressed(press).chain(typed)
+}
+
+/// The key of `press` for a view matching ⌘ chords itself: a ⌘ chord's by
+/// the key the layout gives it, as the keymap reads it
+/// ([`KeyPress::latin_key`]: ⌘C on a Russian layout, Dvorak – QWERTY ⌘'s
+/// keys); any other key, and a symbol with ⇧ held (⇧⌘[ is the keymap's, no
+/// ⌘[), as typed.
+pub(super) fn chord_key(press: &KeyPress) -> Key {
+	if !press.mods.primary {
+		return press.key;
+	}
+	match press.latin_key() {
+		Key::Char(c) if press.mods.shift && !c.is_alphabetic() => press.key,
+		latin => latin,
+	}
 }
 
 /// Whether `press` is a chord the keymap unbinds on purpose
@@ -577,7 +594,7 @@ pub(super) fn binding_press(chord: &Shortcut) -> KeyPress {
 	} else {
 		chord.key
 	};
-	KeyPress { key, mods, physical: stencil_ui::Physical { code, unshifted } }
+	KeyPress { key, mods, physical: stencil_ui::Physical { code, unshifted, chord: None } }
 }
 
 /// Probe a binding from its first press, not from the user's in-flight
@@ -1423,7 +1440,7 @@ pub(crate) fn claims(doc: &Document, press: &KeyPress) -> bool {
 	if ctx.prefs
 		&& mods.primary
 		&& !(mods.secondary || mods.alt || mods.shift)
-		&& matches!(key, Key::Char('w' | 'W' | 'f' | 'F'))
+		&& matches!(press.latin_key(), Key::Char('w' | 'W' | 'f' | 'F'))
 	{
 		return true;
 	}
@@ -1884,7 +1901,7 @@ fn keydown_acts(app: &mut Tern, press: &KeyPress, mods: Modifiers, time: f64) ->
 	}
 	app.input.taps.arm(press, time);
 	let (resolved, after) = advance(app, press);
-	prefs::key(app, &key, mods) || {
+	prefs::key(app, &press.latin_key(), mods) || {
 		after.store(&mut app.ui);
 		match resolved {
 			Some(Resolved::Sequence(action)) => {
@@ -2377,7 +2394,7 @@ mod tests {
 		let percent = KeyPress {
 			key:      Key::Char('%'),
 			mods:     Modifiers { shift: true, ..NONE },
-			physical: Physical { code: Code::Digit5, unshifted: Some('5') },
+			physical: Physical { code: Code::Digit5, unshifted: Some('5'), chord: None },
 		};
 		let tab = Action::Run(Command::NewTab);
 		let (ran, _) = next(&map, &seq, 0.0, &percent, |_| true).unwrap();
@@ -2502,6 +2519,36 @@ mod tests {
 		assert_eq!(release(&map, &held, &KeyPress::new(CMD, NONE), 820.0, |_| true).0, None);
 	}
 
+	#[test]
+	fn views_read_command_chords_by_the_layouts_key_but_leave_shifted_symbols() {
+		let press = |key, shift, code, chord| KeyPress {
+			key:      Key::Char(key),
+			mods:     Modifiers { primary: true, shift, ..NONE },
+			physical: Physical { code, unshifted: Some(key), chord: Some(chord) },
+		};
+		// ⌘ on the key a Russian layout keeping Dvorak's shortcuts gives C.
+		assert_eq!(chord_key(&press('ш', false, Code::KeyI, 'c')), Key::Char('c'));
+		// ⇧⌘[ on Russian `х` is the keymap's previous tab, not a view's ⌘[.
+		assert_eq!(chord_key(&press('х', true, Code::BracketLeft, '[')), Key::Char('х'));
+		assert_eq!(chord_key(&press('х', false, Code::BracketLeft, '[')), Key::Char('['));
+		// Typing is left alone.
+		let typed = KeyPress { mods: NONE, ..press('ш', false, Code::KeyI, 'c') };
+		assert_eq!(chord_key(&typed), Key::Char('ш'));
+	}
+
+	#[test]
+	fn a_key_the_layout_moves_is_not_the_symbol_shift_types_on_it() {
+		// Dvorak's Z under a Russian layout's `.`, whose ⇧ types `,`: ⇧⌘Z
+		// there, never ⌘, (Settings).
+		let press = KeyPress {
+			key:      Key::Char(','),
+			mods:     Modifiers { shift: true, primary: true, ..NONE },
+			physical: Physical { code: Code::Slash, unshifted: Some('.'), chord: Some('z') },
+		};
+		let read: Vec<_> = chords(&press).map(|chord| chord.to_string()).collect();
+		assert_eq!(read, ["shift+cmd+slash", "shift+cmd+z"]);
+	}
+
 	/// A US keyboard's press of letter `c` (lowercase) with `mods` as the host
 	/// reports them, typing the capital with ⇧.
 	fn letter(c: char, mods: Modifiers) -> KeyPress {
@@ -2511,7 +2558,7 @@ mod tests {
 		} else {
 			c
 		});
-		KeyPress { key, mods, physical: stencil_ui::Physical { code, unshifted } }
+		KeyPress { key, mods, physical: stencil_ui::Physical { code, unshifted, chord: None } }
 	}
 
 	/// `press` as a host delivers it to `app`: the key down, the character
@@ -3332,7 +3379,7 @@ mod tests {
 		assert!(!numbers(true, &chord(Key::Backspace, alt), true), "⌥⌫");
 		assert!(!numbers(true, &chord(Key::Char('b'), alt), true), "⌥B");
 		let azerty_2 = KeyPress {
-			physical: Physical { code: Code::Digit2, unshifted: Some('é') },
+			physical: Physical { code: Code::Digit2, unshifted: Some('é'), chord: None },
 			..chord(Key::Char('é'), alt)
 		};
 		assert!(numbers(true, &azerty_2, true));

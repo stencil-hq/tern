@@ -46,8 +46,8 @@ use stencil_mesh::{
 	vrml::{self, Action, BoundView, Pointer, Viewer, World},
 };
 use stencil_ui::{
-	Document, Event, EventKind, Key, NodeId, PaintCx, Painted, PointerButton, ScrollPhase, VarColor,
-	css::Property,
+	Document, Event, EventKind, Key, KeyPress, NodeId, PaintCx, Painted, PointerButton, ScrollPhase,
+	VarColor, css::Property,
 };
 
 use crate::{
@@ -1400,11 +1400,20 @@ fn key_up(doc: &mut Document, state: &RefCell<State>, ev: &mut Event) {
 		return;
 	};
 	let mut st = state.borrow_mut();
-	let bits = Keys::of(press.key, None) | Keys::of(press.latin_key(), None);
+	let bits = lifted(&press);
 	if st.keys.0 & bits != 0 {
 		st.keys.0 &= !bits;
 		repaint(doc, &st);
 	}
+}
+
+/// The travel lifting the key of `press` stops: what the key holds pressed
+/// alone, as travel starts ([`key`]). The modifiers held by now are no part
+/// of it, nor what a layout reads their chord as (⌘ on Dvorak – QWERTY ⌘'s
+/// `,` is ⌘W, and no W coming up).
+fn lifted(press: &KeyPress) -> u8 {
+	let alone = press.us_char().map_or(press.key, Key::Char);
+	Keys::of(press.key, None) | Keys::of(alone, None)
 }
 
 /// Focus left the stage: every held travel key stops.
@@ -1443,6 +1452,24 @@ mod tests {
 
 	/// The stage's size, CSS px.
 	const SIZE: Size = Size::new(400.0, 300.0);
+
+	/// ⌘ on Dvorak – QWERTY ⌘'s `,` is ⌘W to the layout, and W walks: the
+	/// chord's key coming up is not the W held to walk.
+	#[test]
+	fn a_chords_key_coming_up_stops_no_travel_key_the_layout_reads_it_as() {
+		use stencil_ui::{Code, Physical};
+		let press = |key, code, mods, chord| KeyPress {
+			key: Key::Char(key),
+			mods,
+			physical: Physical { code, unshifted: Some(key), chord },
+		};
+		let cmd = Modifiers { primary: true, ..Modifiers::default() };
+		assert_eq!(lifted(&press('w', Code::Comma, Modifiers::default(), None)), Keys::FORWARD);
+		assert_eq!(lifted(&press(',', Code::KeyW, cmd, Some('w'))), 0);
+		// Russian `ц` on the US W key walks, and stops though ⌘ went down
+		// since.
+		assert_eq!(lifted(&press('ц', Code::KeyW, cmd, Some('w'))), Keys::FORWARD);
+	}
 
 	/// A stage running the VRML scene `body`, one frame drawn at time 0, on
 	/// the clock the headless harness pins (VRML time from [`EPOCH`]).

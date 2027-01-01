@@ -308,6 +308,7 @@ pub fn modifier_event(event: &NSEvent, on: bool, pc_keys: bool) -> Event {
 		key:       Key::from(at),
 		code:      at,
 		unshifted: None,
+		chord:     None,
 		chars:     String::new(),
 		mods:      modifiers(right_option_flags(flags, on, pc_keys)),
 		repeat:    false,
@@ -363,17 +364,80 @@ pub fn right_option_event(event: &NSEvent, on: bool, pc_keys: bool) -> Option<Re
 	)
 }
 
+/// The Latin character the active layout reads a chord with `mods` on
+/// `event`'s key as ([`chord_char`]), for the keys of the main block;
+/// `alone` is what the key types by itself.
+fn chord(event: &NSEvent, code: Code, mods: Modifiers, alone: Option<char>) -> Option<char> {
+	let us = code.us_char()?;
+	// AppKit translates the key code through the active layout again, apart
+	// from the event's own modifiers and the dead-key state.
+	let layer = |held| {
+		event
+			.charactersByApplyingModifiers(held)
+			.and_then(|chars| chars.to_string().chars().next())
+	};
+	chord_char(mods, us, alone, layer, super::shortcuts::command_rearranged)
+}
+
+/// The character a layout's own layers give a chord with `mods` on a key,
+/// `layer` being what the key types with only those modifiers held. macOS
+/// layouts carry a layer per modifier, and ⌘'s is their key equivalents in
+/// every app: the key typing `ц` is `w` on Russian and `,` on a Russian
+/// layout keeping Dvorak's shortcuts, whatever layout was active before.
+/// Where ⌘'s layer is not the key's `us` character, ⌃ alone reads its own
+/// layer first, which such a layout may keep elsewhere: the letter of the
+/// control code it sends (`^W`), or `us` where ⌃ types that or its ⇧
+/// (Russian – PC's ⌃э types `"`). ⇧ and ⌥ stay modifiers of the chord, and
+/// a bare ⌥ chord reads ⌘'s layer. `None` with no chord held, and where
+/// the layer types no ASCII character (German ⌘ü).
+///
+/// A key typing an ASCII character `alone` keeps it, whatever ⌘'s layer
+/// says: most layouts' is plain US beneath their own symbols (Estonian `+`
+/// over US `-`, Hebrew `/` over Q), and apps read the keycap. Only a layout
+/// arranging ⌘ itself (`rearranged`: Dvorak – QWERTY ⌘) moves those too.
+fn chord_char(
+	mods: Modifiers,
+	us: char,
+	alone: Option<char>,
+	layer: impl Fn(NSEventModifierFlags) -> Option<char>,
+	rearranged: impl FnOnce() -> bool,
+) -> Option<char> {
+	if !(mods.primary || mods.secondary || mods.alt) {
+		return None;
+	}
+	let command = layer(NSEventModifierFlags::Command)
+		.filter(char::is_ascii_graphic)
+		.map(|c| c.to_ascii_lowercase());
+	// Under a plain US ⌘ layer ⌃'s is US too, whatever its table says:
+	// Apple's Hebrew – PC swaps ^A and ^S there.
+	if mods.secondary && !mods.primary && command != Some(us) {
+		match layer(NSEventModifierFlags::Control) {
+			Some(c @ '\x01'..='\x1a') => return char::from_u32(u32::from(c) | 0x60),
+			// ^[ ^\ ^]
+			Some(c @ '\x1b'..='\x1d') => return char::from_u32(u32::from(c) | 0x40),
+			Some(c) if Code::us_key(c).is_some_and(|(_, alone)| alone == us) => return Some(us),
+			_ => {},
+		}
+	}
+	let command = command?;
+	let keycap = alone.is_some_and(|alone| alone.is_ascii() && alone != command);
+	(!keycap || rearranged()).then_some(command)
+}
+
 /// Builds the [`Event::Key`] for a key-down or key-up `NSEvent`.
 pub fn key_event(event: &NSEvent, down: bool) -> Event {
 	let code = keycodes::from_mac(event.keyCode());
+	let mods = modifiers(event.modifierFlags());
+	// Not `charactersIgnoringModifiers`, which keeps Shift (and acts
+	// differently under Control): the key's own character.
+	let unshifted = printable(event.charactersByApplyingModifiers(NSEventModifierFlags::empty()));
 	Event::Key {
 		key: key_for(event, code),
 		code,
-		// Not `charactersIgnoringModifiers`, which keeps Shift (and acts
-		// differently under Control): the key's own character.
-		unshifted: printable(event.charactersByApplyingModifiers(NSEventModifierFlags::empty())),
+		unshifted,
+		chord: chord(event, code, mods, unshifted),
 		chars: event.characters().map_or_default(|chars| chars.to_string()),
-		mods: modifiers(event.modifierFlags()),
+		mods,
 		repeat: event.isARepeat(),
 		down,
 	}
@@ -560,6 +624,7 @@ mod tests {
 					key:       Key::from(keycodes::from_mac(vk::RIGHT_OPTION)),
 					code:      keycodes::from_mac(vk::RIGHT_OPTION),
 					unshifted: None,
+					chord:     None,
 					chars:     String::new(),
 					mods:      modifiers(flags),
 					repeat:    false,
@@ -723,6 +788,64 @@ mod tests {
 				}
 			}
 		}
+	}
+
+	#[test]
+	fn chords_read_the_active_layouts_own_layers() {
+		use NSEventModifierFlags as Flags;
+
+		// A key by its US character and what it types alone, on a layout
+		// `rearranged` or not, and what `UCKeyTranslate` gives its ⌘ and ⌃
+		// layers there.
+		let on = |us, alone, rearranged: bool, flags, command, control| {
+			let layer = |held| {
+				if held == Flags::Command {
+					Some(command)
+				} else if held == Flags::Control {
+					Some(control)
+				} else {
+					None
+				}
+			};
+			chord_char(modifiers(flags), us, Some(alone), layer, || rearranged)
+		};
+		// The key typing `ц` (US W): ⌘W on Russian, ⌘, on a Russian layout
+		// keeping Dvorak's ⌘ keys; ⇧, ⌥ and ⌃ with ⌘ stay on that key.
+		let w = |flags, command, control| on('w', 'ц', true, flags, command, control);
+		for held in [Flags::empty(), Flags::Shift, Flags::Option, Flags::Control] {
+			assert_eq!(w(Flags::Command | held, 'w', '\x17'), Some('w'));
+			assert_eq!(w(Flags::Command | held, ',', '\x17'), Some(','));
+		}
+		// ⌃ alone is the layout's ⌃ layer where ⌘ moves the key: that layout
+		// keeps ⌃ on QWERTY (^W here, ^C on the key ⌘ reads as J), its
+		// sibling moves ⌃ too (^J there, `,` here).
+		assert_eq!(w(Flags::Control, ',', '\x17'), Some('w'));
+		assert_eq!(on('c', 'с', true, Flags::Control, 'j', '\x03'), Some('c'));
+		assert_eq!(on('c', 'с', true, Flags::Control, 'j', '\n'), Some('j'));
+		assert_eq!(w(Flags::Control, ',', ','), Some(','));
+		assert_eq!(on(']', 'ъ', true, Flags::Control, '=', '\x1d'), Some(']'));
+		// Where ⌃ types a character, only the key's own US one counts: `"`
+		// on the key of `'`, not a stray `0`. ^_ names no key.
+		assert_eq!(on('\'', 'э', true, Flags::Control, '-', '"'), Some('\''));
+		assert_eq!(on('\'', 'э', true, Flags::Control, '-', '0'), Some('-'));
+		assert_eq!(on('\'', 'э', true, Flags::Control, '-', '\x1f'), Some('-'));
+		// Under a plain US ⌘ layer ⌃ is US: Apple's Hebrew – PC sends ^S on
+		// the key whose ⌘ is A.
+		assert_eq!(on('a', 'ש', false, Flags::Control, 'a', '\x13'), Some('a'));
+		// A bare ⌥ chord has no layer of its own.
+		assert_eq!(w(Flags::Option, ',', '\x17'), Some(','));
+		// No chord, or a layer typing no ASCII character (German ⌘ü).
+		assert_eq!(w(Flags::empty(), ',', '\x17'), None);
+		assert_eq!(w(Flags::Shift, ',', '\x17'), None);
+		assert_eq!(on('[', 'ü', false, Flags::Command, 'ü', '\x1b'), None);
+		// A key typing an ASCII character keeps it: Estonian `+` over US
+		// `-`, Hebrew `/` over Q. A layout arranging ⌘ itself moves it:
+		// Dvorak – QWERTY ⌘'s `[` is ⌘-, and `.` lies on Dvorak's Z under
+		// those Russian letters.
+		assert_eq!(on('-', '+', false, Flags::Command, '-', '\x1f'), None);
+		assert_eq!(on('q', '/', false, Flags::Command, 'q', '\x11'), None);
+		assert_eq!(on('-', '[', true, Flags::Command, '-', '\x1f'), Some('-'));
+		assert_eq!(on('/', '.', true, Flags::Command, 'z', '/'), Some('z'));
 	}
 
 	#[test]
