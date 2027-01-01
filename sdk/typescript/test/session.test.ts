@@ -286,6 +286,25 @@ describe('surfaces', () => {
       await session.close();
    });
 
+   test('adopting twice before a render still replaces the unknown main', async () => {
+      const { term, session } = await connected();
+      const options = { id: 'saved', adopt: true };
+      await session.open(options).close();
+      expect(term.output.bodies('f')).toHaveLength(0);
+      const adopted = session.open(options);
+      adopted.render([ui.md('fresh')]);
+      const ops = term.output.bodies('f')[0]?.['ops'];
+      expect(Array.isArray(ops) && ops[0]).toEqual(['del', 'main']);
+      expect(Array.isArray(ops) && ops[1]).toMatchObject([
+         'add',
+         'main',
+         'saved',
+         null,
+         { id: 'main' },
+      ]);
+      await session.close();
+   });
+
    test('failed frames retain sequence, sent view and queued ops for retry', async () => {
       const { term, session } = await connected({}, { ...HELLO, credits: 1 });
       const surface = session.open();

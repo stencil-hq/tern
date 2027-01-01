@@ -771,11 +771,11 @@ impl<M> Session<M> {
 					.rposition(|state| state.id == id && !state.open)
 			})
 			.flatten();
-		let (sent, seq) = previous.map_or_else(
-			|| (Doc::new(), 0),
+		let (sent, seq, reset_main) = previous.map_or_else(
+			|| (Doc::new(), 0, options.adopt),
 			|i| {
 				let state = &mut self.surfaces[i];
-				(std::mem::take(&mut state.sent), state.seq)
+				(std::mem::take(&mut state.sent), state.seq, state.reset_main)
 			},
 		);
 		self.surfaces.push(State {
@@ -786,7 +786,7 @@ impl<M> Session<M> {
 			seq,
 			acked: seq,
 			sent,
-			reset_main: options.adopt && previous.is_none(),
+			reset_main,
 			pending: None,
 			queued: Vec::new(),
 			rendered: Rendered::default(),

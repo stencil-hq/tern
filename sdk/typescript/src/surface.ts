@@ -103,6 +103,7 @@ export class Surface implements AsyncDisposable {
       if (options.adopt) {
          if (previous) {
             this.#sent = previous.#sent;
+            this.#resetMain = previous.#resetMain;
             this.#latest = this.#sent;
             this.#seq = previous.#seq;
             this.#acked = this.#seq;

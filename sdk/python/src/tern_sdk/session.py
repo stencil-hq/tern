@@ -774,6 +774,7 @@ class Session:
                 surface._sent = previous._sent
                 surface._seq = surface._acked = previous._seq
                 surface._nodes = surface._sent.nodes()
+                surface._adopt_unknown = previous._adopt_unknown
             else:
                 surface._adopt_unknown = True
         self._surfaces[id] = surface
@@ -1069,6 +1070,9 @@ class Surface:
 
     def _flush(self, *, force: bool = False) -> None:
         if self._closed or (self.blocked and not force):
+            return
+        # Closing an untouched adoption must leave the previous program's main intact.
+        if self._view is None and not self._queued:
             return
         ops: list[Op] = [["del", "main"]] if self._adopt_unknown else []
         if self._view is not None:

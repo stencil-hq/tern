@@ -81,6 +81,19 @@ def test_adopt_reuses_last_sent_main_and_sequence(connected: Session, term: Term
     assert [op[0:2] for op in frame["ops"]] == [["text", "main.0"], ["add", "dock"]]
 
 
+def test_untouched_adopt_keeps_the_original_until_a_render(connected: Session, term: Term) -> None:
+    saved = connected.open("saved", adopt=True)
+    saved.close()
+    assert [msg.verb for msg in term.messages()] == ["o", "x"]
+
+    reopened = connected.open("saved", adopt=True)
+    reopened.render(ui.text("replacement"))
+    (frame,) = frames(term)
+    assert frame["s"] == 1
+    assert frame["ops"][0] == ["del", "main"]
+    assert frame["ops"][1][:2] == ["add", "main"]
+
+
 def test_unknown_adopt_deletes_main_once(connected: Session, term: Term) -> None:
     surface = connected.open("unknown", adopt=True, listen=False)
     surface.render(ui.text("first"))

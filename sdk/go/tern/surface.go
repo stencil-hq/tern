@@ -105,6 +105,7 @@ func (s *Session) Open(opts SurfaceOptions) (*Surface, error) {
 	if old := s.surfaces[opts.ID]; old != nil {
 		if opts.Adopt && old.closed {
 			sf.seq, sf.acked = old.seq, old.seq
+			sf.resetMain = old.resetMain
 			if old.sent != nil {
 				handlers := make(map[string]*bound)
 				for id, handler := range old.sent.handlers {

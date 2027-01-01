@@ -117,6 +117,32 @@ func TestAdoptPreservesMainAndSequence(t *testing.T) {
 	}
 }
 
+func TestAdoptBeforeFirstRender(t *testing.T) {
+	w := new(faultWriter)
+	s := memorySession(w)
+	opts := SurfaceOptions{ID: "saved", Adopt: true}
+	first, err := s.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(w.String(), "tsp;f;") {
+		t.Fatal(w.String())
+	}
+	second, err := s.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Render(Main(text("a", "new"))); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(w.String(), `"ops":[["del","main"],["add","main"`) {
+		t.Fatal(w.String())
+	}
+}
+
 func TestCloseRestoresAndClosesAfterFrameFailure(t *testing.T) {
 	w := new(faultWriter)
 	s := memorySession(w)

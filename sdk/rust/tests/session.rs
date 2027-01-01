@@ -643,6 +643,23 @@ fn adopting_reuses_main_and_sequence_but_not_live_regions() {
 }
 
 #[test]
+fn adopting_twice_before_a_render_still_replaces_the_unknown_main() {
+	let (mut session, pipes) = connected::<()>(2);
+	let adopt = || SurfaceOptions::inline().id("saved").adopt(true);
+	let first = session.open(adopt()).unwrap();
+	session.close_surface(first, true).unwrap();
+	assert!(frames(&written(&pipes)).is_empty());
+	let next = session.open(adopt()).unwrap();
+	session.render(next, text_view("replacement")).unwrap();
+	let sent = written(&pipes);
+	let frame = frames(&sent)[0];
+	assert_eq!(frame["s"], 1);
+	assert_eq!(frame["ops"][0], json!(["del", "main"]));
+	assert_eq!(frame["ops"][1][0], "add");
+	assert_eq!(frame["ops"][1][1], "main");
+}
+
+#[test]
 fn adopting_unknown_surface_resets_main_once() {
 	let (mut session, pipes) = connected::<()>(2);
 	let sf = session
