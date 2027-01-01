@@ -45,11 +45,13 @@ pub fn quotes() -> Quotes {
 }
 
 /// An identifier quoted for SQL in the current [`quotes`] style, the
-/// closing quote doubled inside it.
+/// closing quote doubled inside it (falling back to double quotes when
+/// [`Quotes::Brackets`] encounters `]`, which SQLite cannot escape in `[...]`).
 pub fn quote(name: &str) -> String {
 	let (open, close) = match quotes() {
 		Quotes::Double => ('"', '"'),
 		Quotes::Grave => ('`', '`'),
+		Quotes::Brackets if name.contains(']') => ('"', '"'),
 		Quotes::Brackets => ('[', ']'),
 	};
 	let mut out = String::with_capacity(name.len() + 2);
@@ -208,5 +210,15 @@ mod tests {
 	fn main_objects_are_not_qualified() {
 		assert_eq!(ObjectId::main("t").sql(), r#""t""#);
 		assert_eq!(ObjectId::new("aux", "t").sql(), r#""aux"."t""#);
+	}
+
+	#[test]
+	fn bracket_quoting_falls_back_to_double_quotes_when_name_contains_closing_bracket() {
+		let prev = super::quotes();
+		super::set_quotes(super::Quotes::Brackets);
+		assert_eq!(quote("plain"), "[plain]");
+		assert_eq!(quote("a]b"), r#""a]b""#);
+		assert_eq!(quote(r#"a]"b"#), r#""a]""b""#);
+		super::set_quotes(prev);
 	}
 }
