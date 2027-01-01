@@ -870,6 +870,45 @@ tern.chrome.status(function(pane)
 end)
 ```
 
+## `tern.chrome.file_item` and `tern.chrome.comment_item`
+
+```luau
+tern.chrome.file_item: (def: DocumentItemDef<DocumentMenuInfo>) -> ()
+tern.chrome.comment_item: (def: DocumentItemDef<DocumentComment>) -> ()
+```
+
+A file item appears with the file actions in a file block's menus (not
+session notes). A comment item appears after Edit comment in each comment’s
+submenu, opened from the comment count in rendered Markdown and PDFs.
+Choosing the action runs it for **only that comment**. It does not change
+the comment, deliver it to an agent or replace Send to agent.
+
+```luau
+tern.chrome.comment_item({
+    id = "inspect", title = "Inspect comment",
+    available = function(doc) return doc.on_this_machine end,
+    run = function(comment, cx)
+        cx:toast("info", comment.location, comment.text)
+    end,
+})
+```
+
+As with [tab items](#ternchrometab-item), supply an id, title, optional
+named icon, optional availability check and a run function. The id is
+local to the plugin and menu. Registering it again replaces the item.
+Opening the menu calls `available(doc)` (4 ms, no cx) with the pane id
+`pane`, absolute UTF-8 `path`, host identity `host` and boolean
+`on_this_machine`. A falsy result or error hides it.
+
+Choosing the item calls `run(info, cx)` (50 ms) for the original file,
+not the focused pane. Comment actions additionally receive `id` (a string
+local to the document), `text`, `quote` (empty for a PDF region) and
+`location` (display text, not a stable anchor). These are snapshots;
+a passage may no longer match the file. No image is passed. Treat the
+strings as untrusted text. A replaced registration, unloaded plugin,
+closed or retargeted file block, or edited or deleted comment invalidates
+the open action.
+
 ## `tern.chrome.tab_item`
 
 ```lua

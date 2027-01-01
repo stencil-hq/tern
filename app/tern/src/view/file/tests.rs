@@ -5616,3 +5616,69 @@ fn a_notebook_lets_go_only_of_restored_text_it_showed() {
 	play(&mut app, "the close", |app| app.session.pane(id).is_none());
 	assert_eq!(left_by(&app, &hub, &file), unsaved);
 }
+
+#[cfg(native)]
+#[test]
+fn document_items_only_pass_a_selected_comment_and_never_retarget() {
+	use crate::{
+		plugins,
+		reviews::{Passage, Remark},
+	};
+	let dir = tempfile::tempdir().unwrap();
+	let hub = hub();
+	let (mut app, block) = window_on(&hub, dir.path());
+	plugins::load_entry(
+		&mut app,
+		dir.path(),
+		"probe",
+		r#"
+		local tern = require("tern")
+		heard = {}
+		local function available(doc)
+			return doc.on_this_machine and doc.path:match("block.md$")
+				and not doc.text and not doc.quote and not doc.id
+		end
+		tern.chrome.comment_item({ id = "read", title = "Read", available = available,
+			run = function(c)
+				table.insert(heard, c.id .. ":" .. c.text .. ":" .. c.quote .. ":" .. c.location)
+			end })
+		tern.chrome.file_item({ id = "read", title = "Read", available = available,
+			run = function(f)
+				assert(not f.text and not f.quote)
+				table.insert(heard, f.path:match("[^/]+$"))
+			end })
+	"#,
+	);
+	let file = app
+		.plugins
+		.document_items(&app.session, block, false)
+		.remove(0)
+		.2;
+	let action = app
+		.plugins
+		.document_items(&app.session, block, true)
+		.remove(0)
+		.2;
+	let remark = Remark {
+		id:   7,
+		text: "why?".into(),
+		on:   Passage::Text { start: 0, quote: "ice".into() },
+	};
+	let selected = Some((&remark, "line 1"));
+	file.run(&mut app, selected);
+	action.run(&mut app, None);
+	assert!(plugins::plugin_strings(&app, "heard").is_empty());
+	app.session.new_tab();
+	file.run(&mut app, None);
+	action.run(&mut app, selected);
+	assert_eq!(plugins::plugin_strings(&app, "heard"), ["block.md", "7:why?:ice:line 1"]);
+	app.session
+		.pane_mut(block)
+		.unwrap()
+		.file_mut()
+		.unwrap()
+		.file = file_in(dir.path(), "other.md", "");
+	file.run(&mut app, None);
+	action.run(&mut app, selected);
+	assert_eq!(plugins::plugin_strings(&app, "heard").len(), 2);
+}

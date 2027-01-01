@@ -360,7 +360,9 @@ struct Handlers {
 	/// `tern.chrome.tab_title`.
 	tab_title:     Option<Function>,
 	/// `tern.chrome.tab_item`, in registration order.
-	tab_items:     Vec<Rc<TabItemDef>>,
+	tab_items:     Vec<Rc<MenuItemDef>>,
+	/// File and saved-comment actions, in registration order.
+	doc_items:     [Vec<Rc<MenuItemDef>>; 2],
 	/// `tern.chrome.window_title`.
 	window_title:  Option<Function>,
 	/// `tern.chrome.status`.
@@ -1035,27 +1037,33 @@ fn install(
 	tern.set("route", route)?;
 
 	let chrome = lua.create_table()?;
-	let h = Rc::clone(handlers);
-	chrome.set(
-		"tab_item",
-		lua.create_function(move |_, def: Table| {
-			let item = Rc::new(TabItemDef {
-				button:    button_def("tern.chrome.tab_item", &def)?,
-				available: def.get("available")?,
-			});
-			let mut h = h.borrow_mut();
-			match h
-				.tab_items
-				.iter_mut()
-				.find(|b| b.button.id == item.button.id)
-			{
-				Some(old) => *old = item,
-				None => h.tab_items.push(item),
-			}
-			h.changed = true;
-			Ok(())
-		})?,
-	)?;
+	for (name, api, spot) in [
+		("tab_item", "tern.chrome.tab_item", None),
+		("file_item", "tern.chrome.file_item", Some(0)),
+		("comment_item", "tern.chrome.comment_item", Some(1)),
+	] {
+		let h = Rc::clone(handlers);
+		chrome.set(
+			name,
+			lua.create_function(move |_, def: Table| {
+				let item = Rc::new(MenuItemDef {
+					button:    button_def(api, &def)?,
+					available: def.get("available")?,
+				});
+				let mut h = h.borrow_mut();
+				let items = match spot {
+					None => &mut h.tab_items,
+					Some(i) => &mut h.doc_items[i],
+				};
+				match items.iter_mut().find(|b| b.button.id == item.button.id) {
+					Some(old) => *old = item,
+					None => items.push(item),
+				}
+				h.changed = true;
+				Ok(())
+			})?,
+		)?;
+	}
 	type Slot = fn(&mut Handlers) -> &mut Option<Function>;
 	let slots: [(&str, Slot); 3] = [
 		("tab_title", |h| &mut h.tab_title),
@@ -2355,9 +2363,9 @@ pub fn run_action(app: &mut Tern, name: &str) -> bool {
 	})
 }
 
-/// A `tern.chrome.tab_item` registration. An open menu holds only a weak
+/// A chrome menu registration. An open menu holds only a weak
 /// reference: replacing the item or unloading its VM retires the old row.
-struct TabItemDef {
+struct MenuItemDef {
 	button:    ButtonDef,
 	available: Option<Function>,
 }
@@ -2408,7 +2416,7 @@ impl TabMenu {
 /// One visible plugin action in an open tab menu.
 #[derive(Clone)]
 pub struct TabAction {
-	def:  Weak<TabItemDef>,
+	def:  Weak<MenuItemDef>,
 	menu: Rc<TabMenu>,
 }
 
@@ -2489,6 +2497,121 @@ impl TabAction {
 			let args = |lua: &Lua| Ok(MultiValue::from_vec(vec![Value::Table(self.menu.table(lua)?)]));
 			invoke(p, app, &hook, CALL, &def.button.run, args, |_| Ok(()));
 		});
+	}
+}
+
+/// The file the menu opened on. No review text goes to availability hooks.
+#[derive(Clone)]
+pub(crate) struct DocumentAction {
+	def:     Weak<MenuItemDef>,
+	pane:    u64,
+	file:    crate::session::file::FileRef,
+	comment: bool,
+}
+
+impl DocumentAction {
+	fn table(&self, lua: &Lua, host: &str) -> mlua::Result<Table> {
+		let t = lua.create_table()?;
+		t.set("pane", lua_id(self.pane))?;
+		t.set("path", self.file.path.to_string_lossy().as_ref())?;
+		t.set("host", host)?;
+		t.set("on_this_machine", hosts::on_this_machine(self.file.host))?;
+		Ok(t)
+	}
+
+	/// The caller checks the comment is still present and unchanged.
+	pub(crate) fn run(&self, app: &mut Tern, selected: Option<(&crate::reviews::Remark, &str)>) {
+		let Some(def) = self.def.upgrade() else {
+			return;
+		};
+		if self.comment != selected.is_some()
+			|| app
+				.session
+				.pane(self.pane)
+				.and_then(|p| p.file())
+				.is_none_or(|b| b.file != self.file)
+		{
+			return;
+		}
+		with(app, true, |w, app| {
+			let Some(p) = w.registry.plugins.iter().find(|p| {
+				p.handlers.borrow().doc_items[usize::from(self.comment)]
+					.iter()
+					.any(|item| Rc::ptr_eq(item, &def))
+			}) else {
+				return;
+			};
+			let api = if self.comment {
+				"comment_item"
+			} else {
+				"file_item"
+			};
+			let hook = format!("chrome.{api} {}", def.button.id);
+			if app.session.host(self.file.host).is_none() {
+				return;
+			}
+			let host = crate::filetree::host_identity(&app.session, self.file.host);
+			let args = |lua: &Lua| {
+				let t = self.table(lua, &host)?;
+				if let Some((r, location)) = selected {
+					use crate::reviews::Passage;
+					let (Passage::Text { quote, .. } | Passage::Pages { quote, .. }) = &r.on;
+					t.set("id", r.id.to_string())?;
+					t.set("text", r.text.as_str())?;
+					t.set("quote", quote.as_str())?;
+					t.set("location", location)?;
+				}
+				Ok(MultiValue::from_vec(vec![Value::Table(t)]))
+			};
+			invoke(p, app, &hook, CALL, &def.button.run, args, |_| Ok(()));
+		});
+	}
+}
+
+impl Window {
+	/// A menu never borrows handlers across a call back into Luau.
+	pub(crate) fn document_items(
+		&self,
+		s: &Session,
+		pane: u64,
+		comment: bool,
+	) -> Vec<(String, tern_icons::Icon, DocumentAction)> {
+		let mut items = Vec::new();
+		let Some(block) = s.pane(pane).and_then(|p| p.file()) else {
+			return items;
+		};
+		if block.file.is_note() || block.file.path.to_str().is_none() {
+			return items;
+		}
+		for p in &self.registry.plugins {
+			let defs = p.handlers.borrow().doc_items[usize::from(comment)].clone();
+			for def in defs {
+				let b = &def.button;
+				let action =
+					DocumentAction { def: Rc::downgrade(&def), pane, file: block.file.clone(), comment };
+				if let Some(check) = &def.available {
+					let api = if comment { "comment_item" } else { "file_item" };
+					let hook = format!("available chrome.{api} {}", b.id);
+					let host = crate::filetree::host_identity(s, block.file.host);
+					if self.format(
+						p,
+						&hook,
+						check,
+						|lua| action.table(lua, &host),
+						|_, v| Ok(truthy(&v)),
+					) != Some(true)
+					{
+						continue;
+					}
+				}
+				let icon = tern_surface::icons::named(&b.icon).unwrap_or(tern_icons::Icon::Puzzle);
+				items.push((b.title.clone(), icon, action));
+			}
+		}
+		if !self.chrome.failures.borrow().is_empty() {
+			stencil_thread::Wake::Later(self.host.wake.clone()).wake();
+		}
+		items
 	}
 }
 

@@ -407,6 +407,18 @@ fn file_rows(app: &Tern, id: u64, file: &FileRef, send: bool) -> Vec<MenuItem> {
 	if send {
 		items.push(send_item(Rc::new([send::SendPath { file: file.clone(), folder: false }])));
 	}
+	#[cfg(native)]
+	items.extend(
+		app.plugins
+			.document_items(&app.session, id, false)
+			.into_iter()
+			.map(|(title, icon, action)| {
+				MenuItem::new(title).lead(icon).on_click(move |doc| {
+					let action = action.clone();
+					crate::view::defer(doc, move |app| action.run(app, None));
+				})
+			}),
+	);
 	items
 }
 

@@ -15,6 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
+- Plugins can add actions to file menus and work with a single comment you choose in Markdown or a PDF
 - **Session colors**: pick a color for any session from its menu, the Rename session popover or mobile session actions; the active session's color tints the top bar, column head or dock capsule
 - **Comments on documents**: comment on text in rendered Markdown and PDFs, or on a box drawn on a PDF page, then send them all to an agent at once
 - **Terminal Glimpse**: open a shell over the current tab from the palette or a shortcut, and hide it without stopping it
