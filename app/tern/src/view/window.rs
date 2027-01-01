@@ -702,8 +702,10 @@ const fn double_tap(flag: Modifiers) -> Option<Accelerator> {
 /// saves are kept; `last` (the app quits after it) also installs a
 /// downloaded build (Update automatically on) and relaunches when asked.
 pub(super) fn quit(app: &mut Tern, last: bool) {
+	super::closed::quit(app);
 	super::file::quit(app);
-	super::canvas::quit(app);
+	#[cfg(native)]
+	app.canvases.client.flush();
 	crate::filetree::save_state(&mut app.session);
 	// The pet goes with the last window (its window would keep the app
 	// running): its socket goes and its workers stop.

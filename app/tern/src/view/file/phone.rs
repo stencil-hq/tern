@@ -547,8 +547,7 @@ fn leave(app: &mut Tern, id: u64) -> bool {
 		app.render();
 		return false;
 	}
-	app.session.close_pane(id);
-	app.render();
+	super::close_now(app, id);
 	true
 }
 

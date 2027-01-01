@@ -1,0 +1,24 @@
+# Recently closed keeps titles in one column for one, two, and five panes.
+ready
+rename "build terminal"
+tab new
+ready
+file scratch sample.rs split
+file wait
+rename "build workspace"
+tab new
+ready
+split right
+split down
+split right
+split down
+rename "build matrix"
+tab new
+tab 3
+tab close
+tab 2
+tab close
+tab 1
+tab close
+palette build
+shot recently-closed

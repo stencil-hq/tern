@@ -510,7 +510,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			mark_dirty(app, doc, !clean);
 			for (id, leave) in leaving {
 				match leave {
-					Leave::Close => app.session.close_pane(id),
+					Leave::Close => crate::view::closed::close(app, id),
 					Leave::Table => swap_to_table(app, id),
 					Leave::Stage => disk::staged(app, id),
 				}

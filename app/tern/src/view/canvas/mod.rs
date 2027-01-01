@@ -87,16 +87,10 @@ pub(in crate::view) fn install(app: &mut Tern) {
 	app.subscribe(app.stage.root(), &[Capability::Canvases], poll);
 }
 
-/// How long a closed canvas can come back (its Undo toast), ms: as long as
-/// a closed note's.
-const UNDO_MS: f64 = 6_500.0;
-
 /// How long the view rests before where it looks is saved, ms.
 const CAMERA_MS: f64 = 600.0;
 
-/// The window's side of every canvas block: the links to the hosts'
-/// canvases, the dialogs waiting for answers and the canvases closed
-/// within their Undo.
+/// The window's side of every canvas block: host links and pending dialogs.
 pub struct Canvases {
 	/// This window's random bits for its editors' id seeds.
 	salt:                u64,
@@ -112,8 +106,6 @@ pub struct Canvases {
 	/// Snapshots waiting for their new block's canvas to open (Open canvas
 	/// file…).
 	imports:             Vec<(u64, Snapshot)>,
-	/// Canvases closed within their Undo, oldest first.
-	closing:             Vec<Closed>,
 	/// A paste waiting for the clipboard (the object menu's, a chord's):
 	/// the block, where (view px; `None`: where the editor puts it) and
 	/// whether in place.
@@ -131,7 +123,6 @@ impl Default for Canvases {
 			local:    false,
 			open:     Vec::new(),
 			imports:  Vec::new(),
-			closing:  Vec::new(),
 			paste_at: None,
 			styling:  None,
 		}
@@ -169,15 +160,6 @@ enum Ask {
 	/// Where to export block `.0` as `.1`.
 	#[cfg(native)]
 	Export(u64, Export),
-}
-
-/// A canvas closed within its Undo.
-#[derive(Clone, Debug)]
-struct Closed {
-	/// Its block's host.
-	host:  HostId,
-	/// What the block showed.
-	block: CanvasBlock,
 }
 
 /// Where a block's canvas stands.
@@ -1724,110 +1706,18 @@ pub fn close_block(app: &mut Tern, id: u64) -> bool {
 		.stage
 		.registered::<crate::view::canvas::CanvasBlockView>(id)
 		.is_some_and(|v| v.phase == Phase::Ready && v.view.editor().doc().paint_order().is_empty());
-	app.session.close_pane(id);
-	app.render();
 	if shared {
-		return true;
-	}
-	if empty {
-		app.canvases.client.delete(host, &block.canvas);
-		return true;
-	}
-	let canvas = block.canvas.clone();
-	app.canvases.closing.retain(|c| c.block.canvas != canvas);
-	app.canvases.closing.push(Closed { host, block });
-	let keys = super::keymap::label(&super::keymap::shown_caps(&super::keymap::Action::Run(
-		super::commands::Command::ReopenNote,
-	)));
-	let undo = canvas.clone();
-	stencil_kit::toast_action(
-		&mut app.ui,
-		ToastLevel::Info,
-		&tr!("blocks.canvas.canvas_closed"),
-		"",
-		&tr!("blocks.canvas.undo"),
-		&keys,
-		move |doc| {
-			let undo = undo.clone();
-			super::defer(doc, move |app| reopen(app, &undo));
-		},
-	);
-	app.ui.after_for(app.stage.root(), UNDO_MS, move |doc| {
-		super::defer(doc, move |app| {
-			let Some(at) = app
-				.canvases
-				.closing
-				.iter()
-				.position(|c| c.block.canvas == canvas)
-			else {
-				return;
-			};
-			let Closed { host, block } = app.canvases.closing.remove(at);
-			if app.session.canvas_blocks(host, &block.canvas).is_empty() {
-				app.canvases.client.delete(host, &block.canvas);
-			}
-		});
-	});
-	true
-}
-
-/// Whether a closed canvas can still come back (its Undo toast is up).
-pub const fn undo_pending(app: &Tern) -> bool {
-	!app.canvases.closing.is_empty()
-}
-
-/// ⌘Z while a closed canvas's Undo is up: the canvas closed last comes
-/// back and the toasts go; whether one did.
-pub fn reopen_last(app: &mut Tern) -> bool {
-	let Some(canvas) = app.canvases.closing.last().map(|c| c.block.canvas.clone()) else {
-		return false;
-	};
-	let body = app.ui.body();
-	let toasts: Vec<NodeId> = app
-		.ui
-		.children(body)
-		.iter()
-		.copied()
-		.filter(|&n| app.ui.has_class(n, "toast"))
-		.collect();
-	for toast in toasts {
-		app.ui.remove(toast);
-	}
-	reopen(app, &canvas);
-	true
-}
-
-/// Undo of closed canvas `canvas`: it comes back beside the focused block,
-/// looking where it looked.
-fn reopen(app: &mut Tern, canvas: &str) {
-	let Some(at) = app
-		.canvases
-		.closing
-		.iter()
-		.position(|c| c.block.canvas == canvas)
-	else {
-		return;
-	};
-	let Closed { host, block } = app.canvases.closing.remove(at);
-	if app
-		.session
-		.open_canvas(host, block, Where::Beside)
-		.is_some()
-	{
+		super::closed::close(app, id);
 		app.render();
+	} else if empty {
+		let canvas = block.canvas.clone();
+		app.session.close_draft_pane(id);
+		app.canvases.client.delete(host, &canvas);
+		app.render();
+	} else {
+		super::closed::close_draft(app, id, &tr!("blocks.canvas.canvas_closed"), "");
 	}
-}
-
-/// The window closes or the app quits: canvases closed within their Undo
-/// go for good, and this process's hub writes what is not on disk yet.
-pub fn quit(app: &mut Tern) {
-	for Closed { host, block } in std::mem::take(&mut app.canvases.closing) {
-		if app.session.canvas_blocks(host, &block.canvas).is_empty() {
-			app.canvases.client.delete(host, &block.canvas);
-		}
-	}
-	#[cfg(native)]
-	app.canvases.client.flush();
+	true
 }
 
 /// What one canvas block shows, for reads: the canvas, its state, how

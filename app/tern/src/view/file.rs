@@ -259,8 +259,9 @@ pub use handles::{
 use loading::*;
 pub(crate) use lsp::request_format;
 pub(in crate::view) use lsp::supports as supports_lsp;
+pub(super) use notes::delete_note;
 use notes::*;
-pub use notes::{new_note, note_undo_pending, reopen_last_note, seeded_note};
+pub use notes::{new_note, seeded_note};
 use opening::*;
 #[cfg(native)]
 pub use opening::{Held, open_held};
@@ -376,8 +377,6 @@ pub struct Files {
 	/// Files opened lately, newest first (the Files scope lists them on
 	/// top).
 	recent:               Vec<FileRef>,
-	/// Notes closed whose Undo has not run out: deleted when it does.
-	closing:              Vec<ClosedNote>,
 	/// New notes waiting for their (empty) text to load, and what they
 	/// start out holding ([`seeded_note`]).
 	seeds:                Vec<(FileRef, String)>,
@@ -609,24 +608,9 @@ pub enum SaveState {
 	Changed(wire::Disk),
 }
 
-/// A note closed whose Undo has not run out: what brings it back as it
-/// was.
-struct ClosedNote {
-	/// The note.
-	file: FileRef,
-	/// Where its view stood.
-	view: crate::session::file::ViewState,
-	/// How it was shown (rendered or source).
-	mode: Mode,
-}
-
 /// How long the views rest (caret, selection, scroll) before where they
 /// stand is recorded into the session, which publishes it.
 const RECORD_MS: f64 = 500.0;
-
-/// How long a closed note can come back (the Undo toast's 6 s and its
-/// fade) before it is deleted.
-const NOTE_UNDO_MS: f64 = 6_500.0;
 
 /// How many recently opened files the Files scope remembers.
 const RECENT: usize = 24;

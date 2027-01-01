@@ -2846,7 +2846,7 @@ fn a_closed_session_note_reopens_with_its_text() {
 
 	assert!(close_pane(&mut app, note));
 	assert!(app.session.pane(note).is_none());
-	assert!(app.files.closing.is_empty(), "no Undo deletes it later");
+	assert!(!app.closed_panes.has_draft(), "no Undo deletes it later");
 	// Quitting deletes the closed notes whose Undo is still up.
 	quit(&mut app);
 	let again = app.session.session_note().expect("the note again");
@@ -3036,7 +3036,7 @@ fn an_image_pasted_into_a_note_shows_and_is_still_there_later() {
 
 	assert!(close_pane(&mut app, block));
 	assert!(app.session.pane(block).is_none());
-	reopen_last_note(&mut app);
+	crate::view::closed::reopen(&mut app);
 	let note = FileRef::note(LOCAL, &id);
 	// Only its own: the closed block's view may still be on its way out.
 	frames_until(&mut app, "the images of the reopened note", |app| {
@@ -3109,7 +3109,7 @@ fn save_as_keeps_the_note_until_the_file_is_written() {
 		.doc_of_block(block)
 		.map(|d| d.save_failed.is_some());
 	assert_eq!(failed, Some(true));
-	assert!(app.files.closing.is_empty(), "nothing deletes the note later");
+	assert!(!app.closed_panes.has_draft(), "nothing deletes the note later");
 
 	std::fs::remove_file(out.join(&image)).expect("out of the way");
 	save_as(&mut app);
@@ -3145,7 +3145,7 @@ fn a_note_closed_while_save_as_runs_goes_once_the_file_is_written() {
 	assert!(shown_note(&app, block).is_some(), "it waits for the answer");
 	frames_until(&mut app, "the block closing", |app| app.session.pane(block).is_none());
 	assert_eq!(std::fs::read_to_string(&to).expect("the file").trim_end(), "Look");
-	assert!(app.files.closing.is_empty());
+	assert!(!app.closed_panes.has_draft());
 }
 
 /// An image on its way when Save As starts is linked, and goes beside the new
@@ -3903,7 +3903,7 @@ fn a_note_closed_while_images_are_picked_gets_no_link() {
 	pick(&mut app, &[dir.path().join("a.png")]);
 	frame(&mut app);
 	assert_eq!(errors_shown(&app), 0);
-	reopen_last_note(&mut app);
+	crate::view::closed::reopen(&mut app);
 	let shown = app.session.blocks_showing(&FileRef::note(LOCAL, &id));
 	let [again] = shown[..] else {
 		panic!("the note in one block");

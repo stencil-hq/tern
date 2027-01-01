@@ -273,11 +273,7 @@ pub fn perform(app: &mut Tern, target: Target) -> bool {
 			// A covered pane can return, a PiP can land, or a tab can have
 			// opened while the close question was up. A deleted note or canvas
 			// keeps the window while its toast offers Undo.
-			if in_tab
-				&& app.session.tabs.is_empty()
-				&& !super::file::note_undo_pending(app)
-				&& !super::canvas::undo_pending(app)
-			{
+			if in_tab && app.session.tabs.is_empty() && !app.closed_panes.has_draft() {
 				if !app.session.panes.is_empty() {
 					// Parked panes can still be running.
 					close(app, Target::Window);
@@ -455,6 +451,77 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn reopen_closed_pane_restores_the_newest_pane_in_its_original_tab() {
+		let mut app = app();
+		let tab = app.session.tab().expect("tab").id;
+		let shell = app.session.focus_id().expect("shell");
+		let url = "https://example.com/reopen";
+		let browser = app
+			.session
+			.new_browser(url, crate::session::file::Where::Beside);
+		assert_eq!(close(&mut app, Target::Pane(browser)), Closing::Closed);
+		let dir = tempfile::tempdir().expect("working directory");
+		app.session
+			.split_in(crate::layout::Axis::Row, dir.path().to_owned());
+		let terminal = app.session.focus_id().expect("split terminal");
+		assert_eq!(close(&mut app, Target::Pane(terminal)), Closing::Closed);
+		app.session.new_tab();
+
+		assert!(Command::ReopenClosedPane.available(&app));
+		assert!(!crate::view::closed::undo_pending(&app), "text undo is not taken by saved panes");
+		Command::ReopenClosedPane.run(&mut app);
+		assert_eq!(app.session.tab().expect("original tab").id, tab);
+		let reopened = app.session.focused().expect("restarted shell");
+		assert_eq!(reopened.dir.path, dir.path());
+		assert_ne!(reopened.id, terminal, "the terminal is restarted");
+		assert!(app.session.pane(shell).is_some(), "the sibling was left open");
+		Command::ReopenClosedPane.run(&mut app);
+		let browser = app.session.browser_showing(url).expect("reopened browser");
+		assert_eq!(app.session.focus_id(), Some(browser));
+		assert!(!Command::ReopenClosedPane.available(&app));
+		assert!(app.session.closed_tabs().next().is_none());
+	}
+
+	#[test]
+	fn a_closed_tab_does_not_also_reopen_as_a_pane() {
+		let mut app = app();
+		app.session.new_tab();
+		let pane = app.session.focus_id().expect("only pane in the tab");
+		assert_eq!(close(&mut app, Target::Pane(pane)), Closing::Closed);
+		assert!(!Command::ReopenClosedPane.available(&app));
+		assert!(Command::ReopenClosedTab.available(&app));
+	}
+
+	#[test]
+	fn pane_reopen_orders_drafts_and_saved_panes_but_undo_targets_the_draft() {
+		let mut app = app();
+		let note =
+			super::super::file::seeded_note(&mut app, String::from("groceries")).expect("draft");
+		let file = app
+			.session
+			.pane(note)
+			.and_then(|pane| pane.file())
+			.expect("note")
+			.file
+			.clone();
+		assert_eq!(close(&mut app, Target::Pane(note)), Closing::Closed);
+		let url = "https://example.com/pane";
+		let browser = app
+			.session
+			.new_browser(url, crate::session::file::Where::Beside);
+		assert_eq!(close(&mut app, Target::Pane(browser)), Closing::Closed);
+
+		Command::ReopenClosedPane.run(&mut app);
+		let browser = app.session.browser_showing(url).expect("reopened browser");
+		assert_eq!(app.session.focus_id(), Some(browser));
+		assert!(app.session.blocks_showing(&file).is_empty());
+		Command::UndoPaneClose.run(&mut app);
+		assert_eq!(app.session.blocks_showing(&file), [app.session.focus_id().expect("note")]);
+		assert!(!crate::view::closed::undo_pending(&app));
+		assert!(!Command::ReopenClosedPane.available(&app));
+	}
+
 	/// A closed note's Undo never runs out in a window that closed.
 	#[test]
 	fn closing_the_window_deletes_a_note_closed_within_its_undo() {
@@ -462,8 +529,8 @@ mod tests {
 		let note = super::super::file::seeded_note(&mut app, String::from("groceries"))
 			.expect("this machine is attached");
 		assert_eq!(close(&mut app, Target::Pane(note)), Closing::Closed);
-		assert!(super::super::file::note_undo_pending(&app), "the note waits out its Undo");
+		assert!(app.closed_panes.has_draft(), "the note waits out its Undo");
 		super::super::windows::close(&mut app);
-		assert!(!super::super::file::note_undo_pending(&app), "the note went with the window");
+		assert!(!crate::view::closed::available(&app), "the note went with the window");
 	}
 }

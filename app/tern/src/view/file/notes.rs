@@ -112,92 +112,26 @@ pub(super) fn close_note(app: &mut Tern, id: u64) {
 		.doc_of_block(id)
 		.and_then(|d| d.text.as_ref().filter(|_| d.load == Load::Ready))
 		.is_some_and(|t| t.borrow().text.chunks().all(|c| c.trim().is_empty()));
-	app.session.close_pane(id);
-	app.render();
-	if shown {
-		return;
+	if shown || (attached && !empty) {
+		crate::view::closed::close(app, id);
+		app.render();
+	} else if empty {
+		app.session.close_draft_pane(id);
+		delete_note(app, &block.file);
+		app.render();
+	} else {
+		crate::view::closed::close_draft(
+			app,
+			id,
+			&stencil_i18n::tr!("files_carly.file_notes.note_closed"),
+			block.name(),
+		);
 	}
-	if empty {
-		app.files.client.delete_note(&block.file);
-		return;
-	}
-	if attached {
-		return;
-	}
-	let file = block.file.clone();
-	app.files.closing.retain(|c| c.file != file);
-	app.files
-		.closing
-		.push(ClosedNote { file: file.clone(), view: block.view, mode: block.mode });
-	let undo = file.clone();
-	stencil_kit::toast_action(
-		&mut app.ui,
-		stencil_kit::ToastLevel::Info,
-		&stencil_i18n::tr!("files_carly.file_notes.note_closed"),
-		block.name(),
-		&stencil_i18n::tr!("files_carly.file_notes.undo"),
-		&crate::view::keymap::shown_label(&crate::view::keymap::Action::Run(
-			crate::view::commands::Command::ReopenNote,
-		)),
-		move |doc| {
-			let undo = undo.clone();
-			crate::view::defer(doc, move |app| reopen_note(app, &undo));
-		},
-	);
-	let owner = app.ui.body();
-	app.ui.after_for(owner, NOTE_UNDO_MS, move |doc| {
-		let file = file.clone();
-		crate::view::defer(doc, move |app| {
-			let at = app.files.closing.iter().position(|c| c.file == file);
-			if let Some(at) = at {
-				app.files.closing.remove(at);
-				if app.session.blocks_showing(&file).is_empty() {
-					app.files.client.delete_note(&file);
-				}
-			}
-		});
-	});
 }
 
-/// Whether a closed note can still come back (its Undo toast is up):
-/// ⌘Z then reopens it, whatever has focus.
-pub const fn note_undo_pending(app: &Tern) -> bool {
-	!app.files.closing.is_empty()
-}
-
-/// ⌘Z while a closed note's Undo is up: the note closed last comes back
-/// and its toast goes.
-pub fn reopen_last_note(app: &mut Tern) {
-	let Some(file) = app.files.closing.last().map(|c| c.file.clone()) else {
-		return;
-	};
-	let body = app.ui.body();
-	let toasts: Vec<_> = app
-		.ui
-		.children(body)
-		.iter()
-		.copied()
-		.filter(|&n| app.ui.has_class(n, "toast"))
-		.collect();
-	for toast in toasts {
-		app.ui.remove(toast);
-	}
-	reopen_note(app, &file);
-}
-
-/// Undo of closed note `file`: it comes back beside the focused block,
-/// its caret where it was.
-pub(super) fn reopen_note(app: &mut Tern, file: &FileRef) {
-	let Some(at) = app.files.closing.iter().position(|c| &c.file == file) else {
-		return;
-	};
-	let ClosedNote { view, mode, .. } = app.files.closing.remove(at);
-	let open = Open { file: file.clone(), line: None, col: None, how: Where::Beside };
-	if let Some(opened) = app.session.open_file(&open) {
-		app.session.set_file_mode(opened.id, mode);
-		app.session.set_file_view(opened.id, view);
-	}
-	app.render();
+/// Deletes the draft and its attachments once its last pane and Undo are gone.
+pub(in crate::view) fn delete_note(app: &mut Tern, file: &FileRef) {
+	app.files.client.delete_note(file);
 }
 
 /// The file name Save As offers for a note called `title`: the title

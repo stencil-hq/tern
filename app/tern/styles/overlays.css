@@ -131,6 +131,11 @@
 		height: 40px;
 		gap: 11px;
 		padding: 0 10px 0 8px;
+		&:has(> .pane-icons) {
+			height: auto;
+			min-height: var(--tp-row, 40px);
+			padding-block: 4px;
+		}
 		/* one lead column the app icons and avatars fill and glyphs center in (the theme's 16px glyph
 	   slot would let a tile spill down into the label), so every row's text starts in line */
 		.ck-ic {
@@ -139,6 +144,19 @@
 			> .ico {
 				width: 14px;
 				height: 14px;
+			}
+			&.pane-icons:not([hidden]) {
+				display: flex;
+				flex-wrap: wrap;
+				justify-content: center;
+				align-items: center;
+				height: auto;
+				gap: 2px;
+				> .ico:not(:only-child) {
+					flex: none;
+					width: 12px;
+					height: 12px;
+				}
 			}
 		}
 		&[aria-selected='true'] .ck-ic {
