@@ -208,6 +208,26 @@ tern.json.null: JsonNull
 A value that stands for JSON `null` where Lua `nil` cannot (array items,
 explicit nulls in objects).
 
+## TOML
+
+### `tern.toml.decode`
+
+```lua
+tern.toml.decode: (text: string) -> { [string]: any }
+```
+
+Reads a TOML document into a table. Arrays start at 1 and keep their order;
+even an empty array encodes as `[]` with `tern.json.encode`. Dates and times
+are strings in TOML notation. Strings, numbers and booleans keep their types.
+Invalid input raises `tern.toml.decode: <parser message>`.
+
+```lua
+local config = tern.toml.decode(tern.fs.read("profiles.toml"))
+for _, project in ipairs(config.project or {}) do
+	tern.log.info(project.name)
+end
+```
+
 ## Binary data
 
 ### `tern.base64`

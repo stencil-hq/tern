@@ -514,6 +514,39 @@ fn memory_limit() {
 }
 
 #[test]
+fn toml_profiles_are_lua_tables_with_ordered_arrays() {
+	let f = fixture(&[]);
+	run(
+		&f,
+		r#"
+local profiles = tern.toml.decode([=[
+tags = []
+options = {}
+updated = 2026-01-02T15:04:05Z
+[[project]]
+name = 'Kitchen'
+color = { red = 42, alpha = 0.5 }
+[[project]]
+name = 'Garden'
+active = true
+]=])
+assert(profiles.project[1].name == 'Kitchen')
+assert(profiles.project[1].color.red == 42 and profiles.project[1].color.alpha == 0.5)
+assert(profiles.project[2].name == 'Garden' and profiles.project[2].active)
+assert(profiles.updated == '2026-01-02T15:04:05Z')
+assert(tern.json.encode(profiles.tags) == '[]')
+assert(tern.json.encode(profiles.options) == '{}')
+for _, input in { 'name = [', 'key = 1\nkey = 2', string.char(255) } do
+	local ok, err = pcall(tern.toml.decode, input)
+	assert(not ok and string.find(tostring(err), 'tern.toml.decode:', 1, true))
+end
+assert(next(tern.toml.decode('')) == nil)
+"#,
+	)
+	.unwrap();
+}
+
+#[test]
 fn json_empties_and_arrays() {
 	let f = fixture(&[]);
 	let encode =

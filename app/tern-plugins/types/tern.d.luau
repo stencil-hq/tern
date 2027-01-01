@@ -3375,6 +3375,12 @@ declare tern: {
 		null: JsonNull,
 	},
 
+	--- TOML documents.
+	toml: {
+		--- Decodes a document into nested tables. Dates and times are strings; invalid input raises an error.
+		decode: (text: string) -> { [string]: any },
+	},
+
 	--- Base64 conversion of binary strings.
 	base64: {
 		--- Encodes `bytes` in the standard alphabet with padding; `url = true` uses the URL-safe alphabet without padding.

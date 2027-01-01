@@ -1,9 +1,9 @@
 //! The `tern` module both contexts share.
 //!
-//! It holds identity, logging, JSON, base64, time, timers, key-value storage,
-//! files, processes, HTTP requests, UI builders and parsers. Contexts add their
-//! own members (`tern.block`, `tern.command`, …) to the table `install`
-//! returns.
+//! It holds identity, logging, JSON, TOML, base64, time, timers, key-value
+//! storage, files, processes, HTTP requests, UI builders and parsers. Contexts
+//! add their own members (`tern.block`, `tern.command`, …) to the table
+//! `install` returns.
 //!
 //! Processes run on the shared I/O runtime; owners' blocking work
 //! ([`awaitable::Awaitable::off_thread`]) runs on threads of its own and
@@ -45,6 +45,7 @@ pub(crate) mod process;
 pub use process::set_login_path;
 mod sha256;
 pub(crate) mod timer;
+mod toml;
 mod ui;
 
 /// Longest `timeout_ms` honored (a century): longer ones, `math.huge`
@@ -137,6 +138,7 @@ pub(crate) fn install(lua: &Lua, state: &Rc<State>) -> mlua::Result<Table> {
 	i18n::install(lua, &tern, state)?;
 	log::install(lua, &tern, state)?;
 	json::install(lua, &tern)?;
+	toml::install(lua, &tern)?;
 	base64::install(lua, &tern)?;
 	sha256::install(lua, &tern)?;
 	timer::install(lua, &tern, state)?;

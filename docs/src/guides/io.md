@@ -462,6 +462,16 @@ local doc = tern.json.decode('{"tags": [], "owner": null}')
 tern.json.encode(doc) --> {"tags":[]}
 ```
 
+## TOML: `tern.toml`
+
+Read a configuration file with [`tern.toml.decode(text)`](../reference/api-shared.md#terntomldecode).
+For example, each `[[project]]` in the file adds one entry to `config.project`:
+
+```lua
+local config = tern.toml.decode(tern.fs.read("profiles.toml"))
+local first = config.project[1]
+```
+
 ## Environment and logging
 
 `tern.getenv(name)` reads the environment of the context's process: the
