@@ -1116,7 +1116,7 @@ mod tests {
 		assert!(!super::volume(&mut app, true));
 		app.session.set_window_focused(true);
 		app.ui.blur();
-		assert!(!super::volume(&mut app, false));
+		assert!(!super::volume(&mut app, true));
 		app.ui.focus(input);
 		phone::open(&mut app);
 		assert!(!super::volume(&mut app, true));
@@ -1163,6 +1163,34 @@ mod tests {
 		assert!(keys::sequence_under_way(&app.ui), "the real keyboard keeps its prefix");
 		app.session.settings.keybinds.clear();
 		keys::apply(&mut app);
+	}
+
+	#[test]
+	#[cfg(native)]
+	fn volume_page_keys_scroll_at_a_prompt_and_reach_a_running_program() {
+		use super::{Volume::Level, volume_from};
+
+		let (mut app, sent) = volume_terminal();
+		app.session.settings.volume_navigation = true;
+		app.session.settings.volume_up = "page_up".into();
+		app.session.settings.volume_down = "page_down".into();
+		let id = app.session.focus_id().expect("terminal");
+		let term = app.session.pane_mut(id).unwrap().term.as_mut().unwrap();
+		term.screen_mut().feed(&b"history\r\n".repeat(150));
+		term.screen_mut().feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+		assert!(term.screen().at_prompt());
+		app.render();
+		assert!(volume_from(&mut app, Level, true));
+		assert!(!app.stage.grid(&app.ui, id).unwrap().follows());
+		assert!(volume_from(&mut app, Level, false));
+		assert!(app.stage.grid(&app.ui, id).unwrap().follows());
+		assert!(sent.lock().is_empty());
+
+		let term = app.session.pane_mut(id).unwrap().term.as_mut().unwrap();
+		term.screen_mut().feed(b"\x1b]133;C\x07\x1b[?1049h");
+		assert!(volume_from(&mut app, Level, true));
+		assert!(volume_from(&mut app, Level, false));
+		assert_eq!(&*sent.lock(), b"\x1b[5~\x1b[6~");
 	}
 
 	#[test]

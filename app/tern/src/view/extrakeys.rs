@@ -720,6 +720,9 @@ impl Volume {
 			Assignment::Cap(key) => press_key(app, key),
 			Assignment::Custom(chords) => press_chords(app, chords),
 			Assignment::Navigate(key) => {
+				if matches!(key, TermKey::PageUp | TermKey::PageDown) {
+					super::keys::publish(app);
+				}
 				app.stage.lend_terms(&mut app.session);
 				stencil_termview::finish_composition(&mut app.ui, root);
 				stencil_termview::press_key(&mut app.ui, root, key);

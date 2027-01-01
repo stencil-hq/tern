@@ -2,7 +2,7 @@
 // button press. Never send a second key or undo our own restoration.
 struct VolumeSteps {
 	private var echo: (to: Float, until: Double)?
-	private var burst: (first: Float, last: Float)?
+	private var burst: (first: Float, last: Float, until: Double)?
 
 	/// The same level can occur twice in a batch. Only the latest notification
 	/// can propose a write, and another press during send can still cancel it.
@@ -19,13 +19,19 @@ struct VolumeSteps {
 				return nil
 			}
 		}
-		let first = burst?.last == old ? burst?.first ?? old : old
+		// A skipped notification must not carry a baseline into a later gesture.
+		let first: Float
+		if let burst, burst.last == old, now <= burst.until {
+			first = burst.first
+		} else {
+			first = old
+		}
 		burst = nil
 		// Leave large changes (for example, dragging a slider) alone.
 		guard abs(new - old) <= 0.063, send(new > old) else { return nil }
 		// Send intervening presses but never start a second write.
 		guard echo == nil, first != new else { return nil }
-		burst = (first, new)
+		burst = (first, new, now + 0.5)
 		return isLatest ? first : nil
 	}
 

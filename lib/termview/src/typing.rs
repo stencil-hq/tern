@@ -703,8 +703,29 @@ pub fn press_unfocused(doc: &mut Document, root: NodeId, pressed: &KeyPress) -> 
 
 /// Sends `key` to grid `root`'s program past the host's shortcuts and
 /// [`TermPolicy::take_text`]: for a host standing it in for what was typed. No
-/// physical key is down, so the program hears of no release.
+/// physical key is down, so the program hears of no release. Page keys
+/// still scroll history where they would on a physical keyboard.
 pub fn press_key(doc: &mut Document, root: NodeId, key: TermKey) {
+	if let Press::Page(dir) = page_scrollback(Press::Send(key, Mods::EMPTY)) {
+		let pages = policy(doc, root)
+			.pages
+			.as_ref()
+			.is_some_and(|f| f(doc, root));
+		let mut scrolled = false;
+		lend(doc, root, |grid, ui, term| {
+			if let Some(term) = term
+				&& !term.screen().alt_screen()
+				&& (pages || term.screen().at_prompt())
+			{
+				scroll_page(grid, ui, term, dir);
+				scrolled = true;
+			}
+		});
+		if scrolled {
+			doc.emit(root, TermAction::Typed);
+			return;
+		}
+	}
 	let held = Held::Key { key, mods: Mods::EMPTY, base: None };
 	if hold(doc, root, held.sending()) {
 		show_held(doc, root);
@@ -806,6 +827,11 @@ fn read(doc: &mut Document, root: NodeId, pressed: &KeyPress, repeat: bool) -> O
 	computed_press
 }
 
+fn scroll_page(grid: &mut Grid, ui: &mut Document, term: &mut Terminal, dir: i32) {
+	let page = i32::from(term.screen().rows().saturating_sub(1).max(1));
+	grid.scroll_by(ui, term, dir * page);
+}
+
 /// Does what key press `pressed` means to grid `root` ([`press`]): sends or
 /// holds it for the program, copies, or pages the scrollback. Whether that
 /// used the key up ([`Press::App`] and [`Press::Text`] never do).
@@ -877,8 +903,7 @@ fn perform(
 			},
 			Press::Page(dir) => {
 				if let Some(term) = term.as_deref_mut() {
-					let page = i32::from(term.screen().rows().saturating_sub(1).max(1));
-					grid.scroll_by(ui, term, dir * page);
+					scroll_page(grid, ui, term, dir);
 				}
 			},
 		}

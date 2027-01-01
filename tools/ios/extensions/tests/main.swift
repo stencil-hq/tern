@@ -97,6 +97,16 @@ func checkVolumeSteps() {
 	check(
 		change(0.5625, 0.5) == nil && presses == [true, false], "a cancelled write cannot swallow Down")
 
+	presses.removeAll()
+	check(change(0.5, 0.5625, write: false) == 0.5, "a restore was interrupted")
+	check(
+		change(0.5625, 0.625, write: false, now: 2) == 0.5625 && presses == [true, true],
+		"a later Up restores only its own step")
+	check(
+		change(0.625, 0.5625, write: false, now: 3) == 0.625 && presses.last == false,
+		"a later Down starts a fresh burst")
+	steps = VolumeSteps()
+
 	// On a 32-step route, even a two-step return looks like a single press.
 	presses.removeAll()
 	check(change(0.5, 0.53125) == 0.5, "start restoring a 32-step route")
