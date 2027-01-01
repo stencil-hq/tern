@@ -332,6 +332,7 @@ impl Daemon {
 				Some(Handle::Acp(session)) => Some(session.clone()),
 				_ => None,
 			},
+			acp_resume_pid: state::acp_resume_pid(grid, handle),
 			command: p
 				.running
 				.as_ref()
@@ -836,6 +837,25 @@ impl Daemon {
 				resume_argv: None,
 				awaits:      Some(dir),
 			},
+			None if pane.acp_resume_pid.is_some() => {
+				// Neither a bare resume nor the original command is safe:
+				// one drops restrictions, the other can repeat a prompt.
+				tracing::warn!(pane = pane.pane, "no matching ACP resume command; leaving a shell");
+				let shell = if state::Flavor::of(&pane.program).is_some() {
+					pane.program.as_str()
+				} else {
+					""
+				};
+				Launch {
+					program:     shell.to_owned(),
+					args:        profile::login_args(shell),
+					cwd:         pane.cwd.clone(),
+					relaunched:  false,
+					typed:       None,
+					resume_argv: None,
+					awaits:      None,
+				}
+			},
 			plan @ (None | Some(state::ResumePlan::Filtered { .. })) => {
 				let (handle, flags, cwd) =
 					if let Some(state::ResumePlan::Filtered { session, flags, cwd }) = plan {
@@ -851,20 +871,19 @@ impl Daemon {
 				let handle = handle.as_ref();
 				let reopen = Reopen::Resume;
 				let filter = |opening: Opening<'_>| {
-					// The flags belong to Tern's launcher, not to a replacement
-					// command.
-					let command = (!flags.is_empty()).then(|| [opening.command, &flags].concat());
-					let opening =
-						Opening { command: command.as_deref().unwrap_or(opening.command), ..opening };
-					self
-						.filter_reopen(pane.pane, &cwd, &pane.program, pane.command.as_deref(), opening)
-						.or(command)
+					opening.filter_resume(&flags, |opening| {
+						self.filter_reopen(
+							pane.pane,
+							&cwd,
+							&pane.program,
+							pane.command.as_deref(),
+							opening,
+						)
+					})
 				};
 				let relaunch = state::relaunch(&pane.program, &pane.args, &cwd, handle, reopen, filter)
 					.or_else(|| {
-						pane
-							.exited
-							.is_none()
+						(pane.acp_resume_pid.is_none() && pane.exited.is_none())
 							.then(|| state::rerun(&pane.program, &pane.args))
 							.flatten()
 					});
@@ -873,7 +892,13 @@ impl Daemon {
 				let typed = (pane.cut_off || running)
 					.then(|| {
 						state::typed_reopen(&pane.program, &pane.args, &cwd, handle, reopen, filter)
-							.or_else(|| state::typed_rerun(&pane.args, pane.command.as_deref()))
+							.or_else(|| {
+								let line = pane
+									.command
+									.as_deref()
+									.filter(|_| pane.acp_resume_pid.is_none());
+								state::typed_rerun(&pane.args, line)
+							})
 					})
 					.flatten();
 				Launch {

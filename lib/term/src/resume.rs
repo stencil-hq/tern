@@ -302,8 +302,8 @@ pub fn encode_resume_file(argv: &[String]) -> Option<String> {
 /// authenticated with `token`.
 ///
 /// Pass `Some(argv)` for a set report or `None` for a `clear=1` report.
-/// Returns `None` if `pid == 0`, `time == 0`, `argv` is invalid, or `cwd` is
-/// invalid.
+/// Returns `None` if `pid == 0`, `time == 0`, `argv` or `cwd` is invalid,
+/// or the full report would exceed the receiver's limit.
 #[must_use]
 pub fn format_report(
 	pid: u32,
@@ -319,10 +319,7 @@ pub fn format_report(
 	match argv {
 		Some(args) => {
 			let first = *args.first()?;
-			if args.len() > MAX_ARGV
-				|| !is_valid_program(first)
-				|| args.iter().any(|a| a.chars().any(char::is_control))
-			{
+			if args.len() > MAX_ARGV || !is_valid_program(first) {
 				return None;
 			}
 			body.push_str(":argv=");
@@ -330,21 +327,28 @@ pub fn format_report(
 				if i > 0 {
 					body.push(',');
 				}
-				if !arg.is_empty() {
-					body.push_str(&STANDARD.encode(arg));
+				if body.len() + arg.len().div_ceil(3) * 4 > MAX_SEQUENCE
+					|| arg.chars().any(char::is_control)
+				{
+					return None;
 				}
+				STANDARD.encode_string(arg, &mut body);
 			}
 			if let Some(dir) = cwd {
-				if !valid_cwd(dir) {
+				if dir.len() > MAX_SEQUENCE || !valid_cwd(dir) {
 					return None;
 				}
 				body.push_str(":cwd=");
-				body.push_str(&STANDARD.encode(dir));
+				STANDARD.encode_string(dir, &mut body);
 			}
 		},
 		None => {
 			body.push_str(":clear=1");
 		},
+	}
+	// Include both delimiters, the key and the hex-encoded digest.
+	if body.len() + b"\x1b]7577;:mac=\x1b\\".len() + 64 > MAX_SEQUENCE {
+		return None;
 	}
 	let mut hasher = Sha256::new();
 	hasher.update(body.as_bytes());
@@ -862,6 +866,25 @@ mod tests {
 	}
 
 	#[test]
+	fn formatted_reports_fit_the_verifier_including_the_envelope() {
+		let mut args = vec!["nvim", ""];
+		let base = format_report(42, SPEC_TIME, Some(&args), None, SPEC_TOKEN).unwrap();
+		// Each empty argument adds just a comma. Align the base to a
+		// multiple of four before filling the rest with padded base64.
+		let room = MAX_SEQUENCE - base.len();
+		args.extend(std::iter::repeat_n("", room % 4));
+		let full = "x".repeat(room / 4 * 3);
+		args[1] = &full;
+		let seq = format_report(42, SPEC_TIME, Some(&args), None, SPEC_TOKEN).unwrap();
+		assert_eq!(seq.len(), MAX_SEQUENCE);
+		let body = &seq[b"\x1b]7577;".len()..seq.len() - 2];
+		assert!(matches!(verifier().verify_at(body, seq.len(), SPEC_TIME),
+			Some(Report::Set { argv, .. }) if argv == args));
+		args.push("");
+		assert!(format_report(42, SPEC_TIME, Some(&args), None, SPEC_TOKEN).is_none());
+	}
+
+	#[test]
 	fn format_report_round_trips_and_token_debug_is_redacted() {
 		let tok = Token::generate().expect("generates token");
 		assert!((22..=64).contains(&tok.as_str().len()));
@@ -869,11 +892,13 @@ mod tests {
 
 		let mut v = Verifier::default();
 		v.set_token(tok.clone());
+		let dir = std::env::current_dir().expect("cwd");
+		let cwd = dir.to_str().expect("UTF-8");
 		let seq = format_report(
 			4242,
 			SPEC_TIME,
 			Some(&["nvim", "", "$(reboot)", "a; b"]),
-			Some("/tmp/work"),
+			Some(cwd),
 			tok.as_str(),
 		)
 		.expect("formats");
@@ -884,7 +909,7 @@ mod tests {
 				pid:  4242,
 				time: SPEC_TIME,
 				argv: vec!["nvim".into(), String::new(), "$(reboot)".into(), "a; b".into()],
-				cwd:  Some("/tmp/work".into()),
+				cwd:  Some(cwd.into()),
 			})
 		);
 	}

@@ -196,9 +196,17 @@ end)
 
 `ev.line` is the command line the pane's shell was running, `ev.command`
 what Tern would run, `ev.how` whether it resumes, restores or forks, and
-`ev.session` the session it opens. The filter waits like `spawn` (50 ms per
-plugin, plugin id order). See [Events](../reference/events.md#the-reopen-filter)
-for every field and the rules.
+`ev.session` the session it opens.
+
+For ACP chats, match `ev.agent == "acp"` rather than comparing `ev.command`
+to `"tern acp"`. On a Copilot or Antigravity resume, `ev.command` can include flags
+such as `--sandbox` or `--dangerously-skip-permissions`, already quoted for
+the shell. Wrap `ev.command` to keep them. If you return a different command,
+Tern won't add those flags to it.
+
+The filter waits like `spawn` (50 ms per plugin, plugin id order). See
+[Events](../reference/events.md#the-reopen-filter) for every field and the
+rules.
 
 ## Worked example: projects
 

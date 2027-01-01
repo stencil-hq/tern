@@ -749,7 +749,10 @@ impl App {
 		{
 			Some(id) if reopens => self.reopen_in(id, place),
 			Some(_) => self.renew(Renewal { place, home: None }),
-			None => self.move_to(ui, place),
+			None => {
+				self.move_to(ui, place);
+				self.report_session(ui);
+			},
 		}
 	}
 
@@ -821,21 +824,28 @@ impl App {
 		}
 		self.launch.cwd = place.cwd;
 		self.launch.add_dirs = place.add_dirs;
-		if let Some(id) = &self.session.id {
-			self.report_session(ui, id);
-		}
 	}
 
-	/// Tells the daemon how to reopen the chat on session `id`.
-	fn report_session(&self, ui: &mut Ui, id: &acp::SessionId) {
-		ui.raw(&osc::reopen(
+	/// Report the adopted session once, after any folder change. Only the
+	/// arguments the agent's grammar marked safe to persist may go on disk.
+	fn report_session(&mut self, ui: &mut Ui) {
+		let Some(id) = &self.session.id else {
+			return;
+		};
+		let (report, automatic) = osc::reopen(
 			self.launch.exe.as_deref(),
 			&self.launch.agent.id,
 			&id.0,
 			&self.launch.cwd,
 			&self.launch.forward.resume,
-			self.resume_token.as_deref(),
-		));
+			self.resume_token.as_ref(),
+		);
+		ui.raw(&report);
+		if !automatic {
+			self
+				.transcript
+				.notice(Tone::Warning, stencil_i18n::tr!("app_session.flags_not_saved"));
+		}
 	}
 
 	/// A session exists: how to reopen it, its modes and options, the
@@ -895,8 +905,8 @@ impl App {
 			self.transcript.session.config = config;
 		}
 		self.refresh_config_overlay();
-		self.report_session(ui, &id);
 		self.session.id = Some(id);
+		self.report_session(ui);
 		self.sign_in.signed_out = false;
 		self.index_session(None);
 		self.ask_quota();

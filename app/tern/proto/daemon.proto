@@ -2276,6 +2276,9 @@ message PaneState {
   optional string hibernate_snapshot = 26;
   // The unsent prompt draft it had when it went to sleep.
   optional string hibernate_draft = 27;
+  // Only this process's authenticated record can restore the chat's flags.
+  // Zero forbids automatic restore; absent allows an ordinary session resume.
+  optional uint32 acp_resume_pid = 28;
 }
 
 // One accepted OSC 7577 program resume record for a pane.

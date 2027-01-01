@@ -1286,6 +1286,7 @@ mod tests {
 			args: Vec::new(),
 			omp_session_file: None,
 			acp_session: None,
+			acp_resume_pid: None,
 			command: None,
 			cut_off: false,
 			resume: Vec::new(),

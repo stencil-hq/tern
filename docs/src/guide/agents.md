@@ -79,9 +79,12 @@ gets the flags it was started with again, such as `--sandbox`. MCP servers
 given as JSON to Copilot's `--additional-mcp-config` are not saved, as they
 can hold credentials, and neither are the permissions given alongside them
 (`--allow-tool`, `--yolo`): Copilot asks again. Put the servers in a file
-(`--additional-mcp-config @mcp.json`) to keep both. A chat whose flags can't
-be saved, because they are too long or Tern runs as root or administrator,
-doesn't go back to its session by itself: resume it yourself.
+(`--additional-mcp-config @mcp.json`) to keep both.
+
+If Tern can't save the flags, for example because they're too long or Tern
+runs as root or administrator, the chat warns you and won't reopen by itself.
+Resume it with the same flags and choose the conversation. For example,
+use `agy --sandbox --resume` without repeating the initial `-i` prompt.
 
 A new chat starts on the model and thinking level you last picked with that
 agent in Tern. A model or effort flag goes first, for that chat only. Until

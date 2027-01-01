@@ -229,7 +229,7 @@ appends the flag and the session, quoted for the shell, so the result is
 only what comes before them, written for `shell`: quote any word that needs
 it.
 
-- An agent pane keeps the command it ran: after a restart that ran your
+- An omp agent pane keeps the command it ran: after a restart that ran your
   result, the next one hands you that result as `command`. Check whether
   your wrapper is already there before adding it. To wrap a `tern acp`
   launcher, keep `ev.command` whole so its saved server flags survive.

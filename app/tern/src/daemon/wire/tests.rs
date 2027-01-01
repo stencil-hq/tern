@@ -1589,7 +1589,8 @@ fn pane(pane: u64, keep_open: bool, prompt: Option<PromptStyle>) -> PaneState {
 		program: String::from("/bin/zsh"),
 		args: vec![String::from("-l"), String::from("-c"), String::from("omp")],
 		omp_session_file: (pane == 2).then(|| String::from("/tmp/a b.jsonl")),
-		acp_session: (pane == 3).then(|| String::from("claude:abc")),
+		acp_session: (pane == 3).then(|| String::from("agy:abc")),
+		acp_resume_pid: (pane == 3).then_some(0),
 		command: (pane == 1).then(|| String::from("claude --model opus")),
 		cut_off: pane == 1,
 		resume: if pane == 2 {
@@ -2061,6 +2062,7 @@ fn a_state_file_of_the_previous_encoding_still_reads() {
 	for pane in &mut state.panes {
 		pane.plugin = None;
 		pane.acp_session = None;
+		pane.acp_resume_pid = None;
 		pane.command = None;
 		pane.cut_off = false;
 		pane.limits = None;

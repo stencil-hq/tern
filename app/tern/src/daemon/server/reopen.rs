@@ -6,8 +6,8 @@
 //! ([`Daemon::restart_plan`]): the omp or `tern acp` chat it ran resumed, a
 //! program's OSC 7577 resume command, or a shell typed the restartable
 //! command it was running (an editor, `claude`). A block that would bring
-//! back nothing starts its program afresh, as a new block does: an agent
-//! block never comes back as a login shell.
+//! back nothing starts afresh unless the chat needs a missing authenticated
+//! command: replaying its original launch could send a prompt twice.
 
 use super::*;
 
@@ -72,7 +72,9 @@ impl Daemon {
 		let resumes = restart.relaunched
 			|| (!agent && (restart.typed.is_some() || restart.resume_file.is_some()));
 		tracing::debug!(pane = spawn.pane, reopens = spawn.reopens, resumes, "pane reopened");
-		if !resumes {
+		// A guarded chat without its record must keep the planned shell.
+		// Starting the original block afresh could send its prompt again.
+		if !resumes && reopened.acp_resume_pid.is_none() {
 			if let Some(path) = restart.resume_file {
 				let _ = std::fs::remove_file(path);
 			}

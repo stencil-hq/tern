@@ -294,7 +294,8 @@ versions (`src/changelog.rs`).
 - Changing Mode or another setting in a chat's Settings menu updates the menu right away, and turning off Settings › Agents › Chat › Context line hides it in omp's composer
 - Codex's questions no longer appear twice, and a long question from an omp extension scrolls so its Yes and No stay in view
 - Web addresses in chats and Markdown no longer take in full-width punctuation and text after them, and paths with escaped spaces (`My\ Docs/notes.txt`) open from agent chats
-- Copilot and Antigravity chats lost startup flags such as `--sandbox` when reopened, and reopening, forking or rewinding an Antigravity chat could reset its model and thinking level
+- Copilot and Antigravity chats keep startup flags such as `--sandbox` on restart, or warn you when they can’t reopen with those flags
+- Reopening, forking or rewinding an Antigravity chat could reset its model and thinking level
 - `/model Gemini Neon (High)` did nothing in an Antigravity chat that had switched to another model or thinking level
 - Pictures still loading when the connection to a chat's host dropped stayed blank until you reopened the app
 - A chat resumed after the session daemon restarted, or when its pane woke, could show its resume command as its title

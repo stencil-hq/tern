@@ -84,6 +84,7 @@ pub fn state_v7(bytes: &[u8]) -> Result<State, DecodeError> {
 				args,
 				omp_session_file,
 				acp_session: None,
+				acp_resume_pid: None,
 				command: None,
 				cut_off: false,
 				resume: Vec::new(),

@@ -199,6 +199,9 @@ pub(super) struct ColdMeta {
 	pub(super) omp_file_stat:    Option<(u64, u64)>,
 	/// The ACP chat its program reported.
 	pub(super) acp_session:      Option<String>,
+	/// Which process's authenticated command the chat needs to reopen.
+	#[serde(default)]
+	pub(super) acp_resume_pid:   Option<u32>,
 	/// It stays after its program exits.
 	pub(super) keep_open:        bool,
 	/// It is pinned awake.
@@ -1332,6 +1335,11 @@ impl Daemon {
 			Handle::Omp(file) if Path::new(file).is_file() => {
 				Some(ResumeRecipe::OmpSession(file.clone()))
 			},
+			Handle::Acp(_)
+				if state::acp_resume_pid(p.term.screen(), p.handles.handle.as_ref()).is_some() =>
+			{
+				None
+			},
 			Handle::Acp(session) => Some(ResumeRecipe::AcpSession(session.clone())),
 			Handle::Omp(_) => None,
 		}
@@ -1347,6 +1355,9 @@ impl Daemon {
 			&& let Some(record) = state::select_resume(saved, &user)
 		{
 			return Some(ResumeRecipe::Osc7577(Box::new(Record::from(record)), saved.saved_at_ms));
+		}
+		if saved.acp_resume_pid.is_some() {
+			return None;
 		}
 		if let Some(session) = &saved.acp_session {
 			return Some(ResumeRecipe::AcpSession(session.clone()));
@@ -1368,6 +1379,7 @@ impl Daemon {
 		(state.width, state.height) = meta.pixels;
 		state.omp_session_file.clone_from(&meta.omp_session_file);
 		state.acp_session.clone_from(&meta.acp_session);
+		state.acp_resume_pid = meta.acp_resume_pid;
 		state.command.clone_from(&meta.command);
 		state.cut_off = false;
 		state.resume = meta.resume_recipe.records();
@@ -1433,6 +1445,7 @@ impl Daemon {
 				Some(Handle::Acp(session)) => Some(session.clone()),
 				_ => None,
 			},
+			acp_resume_pid: state::acp_resume_pid(screen, p.handles.handle.as_ref()),
 			keep_open: p.keep_open,
 			keep_awake: p.keep_awake,
 			command: p.running.as_ref().map(|(line, _)| line.clone()),
@@ -3019,6 +3032,7 @@ impl Daemon {
 			omp_session_file: saved.omp_session_file.clone(),
 			omp_file_stat:    saved.omp_session_file.as_deref().and_then(file_stat),
 			acp_session:      saved.acp_session.clone(),
+			acp_resume_pid:   saved.acp_resume_pid,
 			keep_open:        saved.keep_open,
 			keep_awake:       false,
 			command:          saved.command.clone(),

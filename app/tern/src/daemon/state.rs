@@ -654,6 +654,22 @@ pub(super) struct Opening<'a> {
 	pub(super) command: &'a str,
 }
 
+impl Opening<'_> {
+	/// Show the filter the entire command before `--resume`. A wrapper can
+	/// keep the server flags, but a replacement must not inherit them.
+	pub(super) fn filter_resume(
+		self,
+		flags: &str,
+		filter: impl FnOnce(Opening<'_>) -> Option<String>,
+	) -> Option<String> {
+		if flags.is_empty() {
+			return filter(self);
+		}
+		let command = format!("{}{flags}", self.command);
+		filter(Opening { command: &command, ..self }).or(Some(command))
+	}
+}
+
 /// The arguments that run a saved agent pane's chat again, opening the
 /// session it reported (`handle`) as `reopen` says, in its shell `program`
 /// working in `cwd` ([`relaunch_in`]); `None` in a shell of no known
@@ -899,6 +915,8 @@ pub(super) fn unix_now_ms() -> u64 {
 /// 4. Prefers ancestors over descendants (drops any record whose `ancestors`
 ///    names another surviving record's `pid`).
 /// 5. Among remaining records, prefers `first_process`, else the most recent.
+/// 6. A chat requiring an authenticated command can veto the winner, never
+///    promote a different record (including one still in its exit grace).
 pub(super) fn select_resume<'a>(
 	pane: &'a PaneState,
 	current_user: &str,
@@ -936,6 +954,35 @@ pub(super) fn select_resume<'a>(
 		.find(|r| r.first_process)
 		.or_else(|| roots.last())
 		.copied()
+		.filter(|r| {
+			pane
+				.acp_resume_pid
+				.is_none_or(|pid| pid != 0 && pid == r.pid)
+		})
+}
+
+/// The chat reports this alongside `tern_acp_session`. A terminal variable
+/// can only opt out of fallback, never supply options for a relaunch.
+pub(super) fn acp_resume_pid(screen: &Screen, handle: Option<&Handle>) -> Option<u32> {
+	let Handle::Acp(id) = handle? else {
+		return None;
+	};
+	let (_, value) = screen
+		.user_vars()
+		.iter()
+		.find(|(key, _)| key == "tern_acp_resume_pid")?;
+	let (pid, target) = value.split_once(':')?;
+	(target == id).then(|| pid.parse().unwrap_or(0))
+}
+
+/// A shell may report a logical `$PWD` while the chat reports its physical
+/// directory. Two failed lookups are not evidence of a match.
+fn same_directory(chat: &str, pane: &str) -> bool {
+	let (chat, pane) = (Path::new(chat), Path::new(pane));
+	chat == pane
+		|| chat
+			.canonicalize()
+			.is_ok_and(|a| pane.canonicalize().is_ok_and(|b| a == b))
 }
 
 /// Plans how to resume `pane`'s selected OSC 7577 record for `current_user`,
@@ -954,24 +1001,36 @@ pub(super) fn plan_resume(
 	if reopen_hooked && pane.omp_session_file.is_some() && runs_omp(&record.argv) {
 		return None;
 	}
-	let filtered = if reopen_hooked && pane.acp_session.is_some() && runs_acp(&record.argv) {
-		let [_, _, flags @ .., option, session] = record.argv.as_slice() else {
-			return None;
+	let guarded = pane.acp_resume_pid.is_some();
+	let filtered =
+		if guarded || (reopen_hooked && pane.acp_session.is_some() && runs_acp(&record.argv)) {
+			let [_, _, flags @ .., option, session] = record.argv.as_slice() else {
+				return None;
+			};
+			if flags.is_empty() || option != Reopen::Resume.flag() {
+				return None;
+			}
+			// The terminal variable can veto a stale report, never supply
+			// the command or change the session or folder it runs in.
+			if guarded
+				&& (Some(session) != pane.acp_session.as_ref()
+					|| !recorded_acp(&record.argv, crate::exe()))
+			{
+				return None;
+			}
+			if guarded
+				&& reopen_hooked
+				&& record
+					.cwd
+					.as_deref()
+					.is_some_and(|cwd| !same_directory(cwd, &pane.cwd))
+			{
+				return None;
+			}
+			reopen_hooked.then_some((session, flags))
+		} else {
+			None
 		};
-		if flags.is_empty() || option != Reopen::Resume.flag() {
-			return None;
-		}
-		let shell = Flavor::of(&pane.program)?;
-		let mut line = String::new();
-		for flag in flags {
-			line.push(' ');
-			shell.quoted_into(flag, &mut line);
-		}
-		Some((session.clone(), line))
-	} else {
-		None
-	};
-	let argv = resume_argv(&record.argv);
 	// Working directory priority: explicit `cwd` key (must be enterable or do
 	// not resume!), else OS process cwd at acceptance (if it still is), else
 	// the pane's start directory (never untrusted OSC 7).
@@ -996,9 +1055,16 @@ pub(super) fn plan_resume(
 		pane.cwd.clone()
 	};
 	if let Some((session, flags)) = filtered {
-		return Some(ResumePlan::Filtered { session, flags, cwd });
+		let shell = Flavor::of(&pane.program)?;
+		let mut line = String::new();
+		for flag in flags {
+			line.push(' ');
+			shell.quoted_into(flag, &mut line);
+		}
+		return Some(ResumePlan::Filtered { session: session.clone(), flags: line, cwd });
 	}
 
+	let argv = resume_argv(&record.argv);
 	let is_c_pane = pane.args.iter().any(|a| a == "-c");
 	let direct =
 		|cwd| ResumePlan::Direct { program: argv[0].clone(), args: argv[1..].to_vec(), cwd };
@@ -1033,6 +1099,22 @@ pub(super) fn resume_argv(argv: &[String]) -> Cow<'_, [String]> {
 	own_argv(argv, crate::exe())
 }
 
+/// A recorded chat may name the previous installation, including a
+/// package's wrapped launcher with the same file name as this executable.
+fn recorded_acp(argv: &[String], exe: Option<&str>) -> bool {
+	let [program, command, ..] = argv else {
+		return false;
+	};
+	let Some(name) = Path::new(program).file_name() else {
+		return false;
+	};
+	command == "acp"
+		&& (["tern", "tern.exe", "tern.com"]
+			.iter()
+			.any(|n| name.eq_ignore_ascii_case(n))
+			|| exe.and_then(|exe| Path::new(exe).file_name()) == Some(name))
+}
+
 /// `argv` with the program of the running Tern, `exe`, when it is a Tern
 /// launcher's `acp`. A chat reports the path of the Tern it ran in: after an
 /// update that installs to a new path that is the previous version, or gone.
@@ -1043,20 +1125,14 @@ pub(super) fn resume_argv(argv: &[String]) -> Cow<'_, [String]> {
 /// their console, so where `exe` is that, the `tern.com` console launcher
 /// recorded, or beside a recorded `tern.exe`, runs instead while it is there.
 fn own_argv<'a>(argv: &'a [String], exe: Option<&str>) -> Cow<'a, [String]> {
-	let named = |path: &str, names: &[&str]| {
-		Path::new(path)
-			.file_name()
-			.is_some_and(|name| names.iter().any(|n| name.eq_ignore_ascii_case(n)))
-	};
-	let (Some(exe), [recorded, command, ..]) = (exe, argv) else {
+	let Some(exe) = exe.filter(|_| recorded_acp(argv, exe)) else {
 		return Cow::Borrowed(argv);
 	};
-	let same_name = Path::new(recorded).file_name() == Path::new(exe).file_name();
-	if command != "acp" || !(same_name || named(recorded, &["tern", "tern.exe", "tern.com"])) {
-		return Cow::Borrowed(argv);
-	}
-	let console = Some(Path::new(recorded).with_file_name("tern.com"))
-		.filter(|launcher| named(exe, &["tern.exe"]) && launcher.is_file())
+	let gui = Path::new(exe)
+		.file_name()
+		.is_some_and(|name| name.eq_ignore_ascii_case("tern.exe"));
+	let console = Some(Path::new(&argv[0]).with_file_name("tern.com"))
+		.filter(|launcher| gui && launcher.is_file())
 		.and_then(|launcher| launcher.into_os_string().into_string().ok());
 	let mut argv = argv.to_vec();
 	argv[0] = console.unwrap_or_else(|| exe.to_owned());
@@ -2102,6 +2178,7 @@ mod tests {
 			args:               Vec::new(),
 			omp_session_file:   None,
 			acp_session:        None,
+			acp_resume_pid:     None,
 			command:            None,
 			cut_off:            false,
 			resume:             Vec::new(),
@@ -2590,8 +2667,9 @@ mod tests {
 		// With a `reopen` hook, the pane's own chat reopens as a chat (the
 		// hook runs), not from the record; without one, or for another
 		// program's record, the record resumes.
-		p.omp_session_file = Some(String::from("/tmp/s.jsonl"));
-		p.resume = vec![rec(50, &["/usr/local/bin/omp", "--resume", "x"], "uid:501")];
+		let omp = dir.path().join("omp");
+		p.omp_session_file = Some(dir.path().join("s.jsonl").to_string_lossy().into_owned());
+		p.resume = vec![rec(50, &[omp.to_str().expect("UTF-8"), "--resume", "x"], "uid:501")];
 		assert_eq!(plan_resume(&p, "uid:501", true), None);
 		assert!(plan_resume(&p, "uid:501", false).is_some());
 		p.resume = vec![rec(51, &["lazygit"], "uid:501")];
@@ -2653,6 +2731,63 @@ mod tests {
 			.expect("runs");
 		assert!(!out.status.success());
 		assert!(out.stdout.is_empty());
+	}
+
+	#[test]
+	fn a_powershell_chat_requires_its_own_flagged_resume_record() {
+		let mut p = saved(1, &Screen::new(80, 24));
+		p.program = "pwsh.exe".into();
+		p.acp_session = Some("agy:abc".into());
+		p.saved_at_ms = Some(10_000);
+		p.acp_resume_pid = Some(7);
+		p.resume.push(ResumeRecord {
+			pid:           7,
+			argv:          words(&["tern.exe", "acp", "--resume", "agy:abc"]),
+			cwd:           None,
+			process_cwd:   None,
+			first_process: false,
+			ancestors:     Vec::new(),
+			user:          "uid:501".into(),
+			started:       Some(1),
+			exited_at_ms:  Some(9_999),
+		});
+		// Neither a bare record nor another process's permissions still
+		// inside the shutdown grace window can stand in for this chat.
+		assert_eq!(plan_resume(&p, "uid:501", false), None);
+		let flags = ["--dangerously-skip-permissions", "--log-file=it's a log"];
+		p.resume[0].argv.splice(2..2, words(&flags));
+		for pid in [0, 8] {
+			p.acp_resume_pid = Some(pid);
+			assert_eq!(plan_resume(&p, "uid:501", false), None);
+			assert_eq!(plan_resume(&p, "uid:501", true), None);
+		}
+		p.acp_resume_pid = Some(7);
+		let Some(ResumePlan::ShellFile { argv, .. }) = plan_resume(&p, "uid:501", false) else {
+			panic!("an interactive PowerShell should get a resume file");
+		};
+		assert_eq!(argv[1..], ["acp", flags[0], flags[1], "--resume", "agy:abc"]);
+		p.args = words(&["-NoLogo", "-c", "tern acp agy"]);
+		let Some(ResumePlan::ShellExec { args, .. }) = plan_resume(&p, "uid:501", false) else {
+			panic!("an agent pane should relaunch in PowerShell");
+		};
+		assert!(args[2].ends_with(
+			" 'acp' '--dangerously-skip-permissions' '--log-file=it''s a log' '--resume' 'agy:abc'"
+		));
+		assert_eq!(
+			plan_resume(&p, "uid:501", true),
+			Some(ResumePlan::Filtered {
+				session: "agy:abc".into(),
+				flags:   " '--dangerously-skip-permissions' '--log-file=it''s a log'".into(),
+				cwd:     p.cwd.clone(),
+			})
+		);
+		assert_eq!(plan_resume(&p, "uid:999", true), None);
+		p.acp_session = Some("agy:other".into());
+		assert_eq!(plan_resume(&p, "uid:501", true), None);
+		assert_eq!(plan_resume(&p, "uid:501", false), None);
+		p.acp_session = Some("agy:abc".into());
+		p.resume[0].argv[0] = "another-program".into();
+		assert_eq!(plan_resume(&p, "uid:501", false), None);
 	}
 
 	#[test]
@@ -2746,6 +2881,96 @@ mod tests {
 			relaunch("/bin/sh", &wrapped, "/", None, Reopen::Resume, wrap),
 			Some(wrapped.clone())
 		);
+	}
+
+	#[cfg(any(unix, windows))]
+	#[test]
+	fn a_wrapped_acp_resume_keeps_server_flags_once_in_a_linked_folder() {
+		let dir = tempfile::tempdir().expect("tmp");
+		let project = dir.path().join("project");
+		let link = dir.path().join("link");
+		std::fs::create_dir(&project).expect("project");
+		#[cfg(unix)]
+		stencil_os::fs::symlink(&project, &link, stencil_os::fs::LinkTo::Dir).expect("symlink");
+		#[cfg(windows)]
+		stencil_os::fs::junction(&project, &link).expect("junction");
+
+		let mut p = saved(1, &Screen::new(80, 24));
+		p.cwd = link.to_string_lossy().into_owned();
+		p.acp_session = Some("agy:abc".into());
+		p.acp_resume_pid = Some(7);
+		p.resume.push(ResumeRecord {
+			pid:           7,
+			argv:          words(&[
+				"tern",
+				"acp",
+				"--sandbox",
+				"--agent=code reviewer",
+				"--resume",
+				"agy:abc",
+			]),
+			cwd:           Some(
+				project
+					.canonicalize()
+					.unwrap()
+					.to_string_lossy()
+					.into_owned(),
+			),
+			process_cwd:   None,
+			first_process: false,
+			ancestors:     Vec::new(),
+			user:          "uid:501".into(),
+			started:       Some(1),
+			exited_at_ms:  None,
+		});
+		let Some(ResumePlan::Filtered { session, flags, cwd }) = plan_resume(&p, "uid:501", true)
+		else {
+			panic!("a linked directory names the same project");
+		};
+		assert_eq!(Some(&cwd), p.resume[0].cwd.as_ref());
+		let handle = Handle::Acp(session);
+		let wrap = |opening: Opening<'_>| {
+			opening.filter_resume(&flags, |ev| Some(format!("sandbox -k {}", ev.command)))
+		};
+		let mut args = words(&["-c", "tern acp agy"]);
+		for _ in 0..2 {
+			args = relaunch(&p.program, &args, &cwd, Some(&handle), Reopen::Resume, wrap)
+				.expect("agent pane");
+			assert_eq!(args, [
+				"-c",
+				"sandbox -k tern acp '--sandbox' '--agent=code reviewer' --resume \"$1\"",
+				"tern",
+				"agy:abc",
+			]);
+		}
+		let typed = typed_reopen(&p.program, &[], &cwd, Some(&handle), Reopen::Resume, wrap);
+		assert_eq!(
+			typed,
+			Some(format!(
+				"sandbox -k {} '--sandbox' '--agent=code reviewer' --resume 'agy:abc'",
+				acp_launcher(Flavor::Posix)
+			))
+		);
+		let keep = |opening: Opening<'_>| opening.filter_resume(&flags, |_| None);
+		let kept = relaunch(&p.program, &args, &cwd, Some(&handle), Reopen::Resume, keep)
+			.expect("unmodified command");
+		assert_eq!(kept[1], "tern acp '--sandbox' '--agent=code reviewer' --resume \"$1\"");
+		// A replacement, unlike a wrapper, did not ask for any server flags.
+		let replace =
+			|opening: Opening<'_>| opening.filter_resume(&flags, |_| Some("other-chat".into()));
+		assert_eq!(
+			typed_reopen(&p.program, &[], &cwd, Some(&handle), Reopen::Resume, replace).as_deref(),
+			Some("other-chat --resume 'agy:abc'")
+		);
+		p.cwd = dir.path().join("missing").to_string_lossy().into_owned();
+		assert_eq!(plan_resume(&p, "uid:501", true), None);
+		p.resume[0].cwd = Some(
+			dir.path()
+				.join("also-missing")
+				.to_string_lossy()
+				.into_owned(),
+		);
+		assert_eq!(plan_resume(&p, "uid:501", true), None);
 	}
 
 	#[test]

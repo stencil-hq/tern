@@ -2060,6 +2060,7 @@ fn a_chat_whose_folder_is_missing_waits_for_it_instead_of_resuming_elsewhere() {
 		args:               vec![String::from("-c"), String::from("omp")],
 		omp_session_file:   Some(session.to_string_lossy().into_owned()),
 		acp_session:        None,
+		acp_resume_pid:     None,
 		command:            None,
 		cut_off:            false,
 		resume:             Vec::new(),
@@ -2189,6 +2190,59 @@ fn a_pane_in_a_folder_that_cannot_be_entered_starts_at_home() {
 		}),
 	));
 	assert_eq!(daemon.panes.get(&5).expect("it runs").cwd, crate::session::home_dir());
+}
+
+#[test]
+fn a_flagged_chat_without_its_record_never_runs_the_prompt_or_a_bare_resume() {
+	use stencil_encoding::base64::{Engine as _, STANDARD};
+
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	fed_pane(&mut daemon, 7, "");
+	daemon.panes.get_mut(&7).unwrap().program = "pwsh.exe".into();
+	let command = "agy --sandbox -i hello";
+	let session = STANDARD.encode("agy:s1");
+	let guard = STANDARD.encode("0:agy:s1");
+	written(
+		&mut daemon,
+		7,
+		format!(
+			"\x1b]133;C;cmdline_url=agy%20--sandbox%20-i%20hello\x07\x1b]1337;\
+			 SetUserVar=tern_acp_session={session};SetUserVar=tern_acp_resume_pid={guard}\x07"
+		)
+		.as_bytes(),
+	);
+	let mut saved = Daemon::snapshot_pane(7, &daemon.panes[&7], 0);
+	assert_eq!(saved.acp_session.as_deref(), Some("agy:s1"));
+	assert_eq!(saved.command.as_deref(), Some(command));
+	for args in [vec![], vec!["-c".into(), command.into()], vec!["-c".into(), "tern acp agy".into()]]
+	{
+		saved.args = args;
+		let launch = daemon.plan_launch(&saved, true);
+		assert!(!launch.resumes());
+		assert_eq!(launch.args, profile::login_args("pwsh.exe"));
+	}
+	// Shell shutdown can end the command before the daemon snapshots it.
+	written(&mut daemon, 7, b"\x1b]133;D;143\x07");
+	let cut_off = Daemon::snapshot_pane(7, &daemon.panes[&7], 0);
+	assert!(cut_off.cut_off);
+	assert!(!daemon.plan_launch(&cut_off, false).resumes());
+	// A later unflagged launch of the same session can use its handle.
+	written(
+		&mut daemon,
+		7,
+		format!(
+			"\x1b]133;C;cmdline=agy\x07\x1b]1337;SetUserVar=tern_acp_session={session};\
+			 SetUserVar=tern_acp_resume_pid\x07"
+		)
+		.as_bytes(),
+	);
+	let plain = Daemon::snapshot_pane(7, &daemon.panes[&7], 0);
+	let line = daemon
+		.plan_launch(&plain, true)
+		.typed
+		.expect("session fallback");
+	assert!(line.ends_with(" acp --resume 'agy:s1'"));
 }
 
 /// A program whose OSC 7577 record names a folder that is not there runs
@@ -8311,6 +8365,7 @@ fn a_cold_snapshot_reads_back_whole_or_by_the_chunk_and_orphans_go() {
 		omp_session_file: Some(String::from("/s.jsonl")),
 		omp_file_stat:    Some((1, 2)),
 		acp_session:      None,
+		acp_resume_pid:   None,
 		keep_open:        false,
 		keep_awake:       false,
 		command:          None,

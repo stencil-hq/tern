@@ -1924,6 +1924,26 @@ fn a_saved_antigravity_model_lands_before_the_launch_prompt() {
 }
 
 #[test]
+fn a_flagged_chat_warns_when_automatic_restore_cannot_keep_its_options() {
+	let mut chat = Chat::agy();
+	chat.app.resume_token = None;
+	chat.app.launch.forward.resume = vec![String::from("--sandbox")];
+	chat
+		.app
+		.adopt(&mut chat.ui, acp::SessionId::new("s1"), None, None, Preset::default());
+	assert!(
+		chat
+			.app
+			.transcript
+			.items()
+			.iter()
+			.any(|item| { matches!(&item.entry, Entry::Notice { tone: Tone::Warning, .. }) })
+	);
+	chat.submit("still usable", Delivery::Interrupt);
+	assert_eq!(chat.prompted(1), ["still usable"]);
+}
+
+#[test]
 fn shift_tab_to_antigravitys_extra_level_fills_the_ring_as_xhigh() {
 	let mut chat = Chat::agy();
 	chat.app.transcript.session.config =

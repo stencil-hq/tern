@@ -280,6 +280,10 @@ pub struct PaneState {
 	/// The `<agent>:<session>` the `tern acp` chat it runs reported
 	/// (`tern_acp_session`), which a restart resumes with `tern acp`.
 	pub acp_session:        Option<String>,
+	/// When set, only this process's authenticated record can restore the
+	/// chat. Zero forbids automatic restore: the handle would lose flags
+	/// and the original command could repeat work.
+	pub acp_resume_pid:     Option<u32>,
 	/// The command line its shell was running (`OSC 133;C`), which a
 	/// restart runs again at the new shell's first prompt when it is
 	/// restartable (`state::restartable`).

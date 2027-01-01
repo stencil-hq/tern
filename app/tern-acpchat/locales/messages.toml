@@ -2293,6 +2293,11 @@ vi = "Hãy đợi phiên mở xong trước khi chuyển sang thư mục khác"
 zh-Hans = "请等待会话打开后再切换到其他文件夹"
 zh-Hant = "請等待工作階段開啟後再移動到其他資料夾"
 
+[app_session.flags_not_saved]
+en = "Tern couldn’t save the startup flags. This chat won’t reopen automatically. Resume it manually with the same flags."
+zh-Hans = "Tern 无法保存启动参数，此对话不会自动恢复。请使用相同的参数手动恢复。"
+zh-Hant = "Tern 無法儲存啟動參數，此對話不會自動恢復。請使用相同的參數手動恢復。"
+
 [app_session.can_t_open_the_folder]
 en = "Can't open the folder {path}"
 ar = "تعذّر فتح المجلد {path}"

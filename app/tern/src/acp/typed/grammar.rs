@@ -1426,6 +1426,20 @@ mod tests {
 			assert_eq!(reopened, Chat { start: Start::Resume(id.into()), ..serving(&flags, &flags) });
 			chat = reopened;
 		}
+		let bypass = "--dangerously-skip-permissions";
+		for args in [
+			&[bypass, "--fork", "agy:s"][..],
+			&[bypass, "--resume", "claude:s"],
+			&[bypass, "-i", "again", "--resume", "agy:s"],
+			&[bypass, "--resume", "agy:"],
+			&["--unknown", "--resume", "agy:s"],
+		] {
+			assert!(parse(words(args)).is_err(), "{args:?}");
+		}
+		assert_eq!(
+			parse(words(&["--resume", "agy:s"])),
+			Ok(Invocation::Direct { agent: "agy".into(), chat: at(Start::Resume("s".into())) })
+		);
 	}
 
 	#[test]

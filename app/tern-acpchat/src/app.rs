@@ -264,7 +264,7 @@ struct App {
 	/// The program status (OSC 7501).
 	status:       Status,
 	/// Per-terminal OSC 7577 token captured at launch (`None` when unsupported).
-	resume_token: Option<String>,
+	resume_token: Option<stencil_term::resume::Token>,
 	/// The transcript.
 	transcript:   Transcript,
 	/// Open overlays.
@@ -557,9 +557,10 @@ impl App {
 			asides: Vec::new(),
 			status: Status::default(),
 			// An elevated daemon takes no reports.
-			resume_token: std::env::var(osc::RESUME_TOKEN_ENV)
+			resume_token: std::env::var(stencil_term::resume::TOKEN_ENV)
 				.ok()
-				.filter(|t| (22..=64).contains(&t.len()) && !stencil_os::user::is_elevated()),
+				.and_then(stencil_term::resume::Token::parse)
+				.filter(|_| !stencil_os::user::is_elevated()),
 			transcript,
 			overlays: Stack::default(),
 			draft: Draft {

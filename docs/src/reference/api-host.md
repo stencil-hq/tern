@@ -722,10 +722,10 @@ A `reopen` handler runs synchronously before the session daemon opens an
 agent chat's session again: a pane that was running omp or a `tern acp` chat
 when the daemon ended (it crashed, updated, or the machine restarted) or its
 tab closed (Reopen closed tab), or the pane a chat's `/fork` opens. Tern runs
-or types `command`, then the flag `how` names and the session. The handler
-returns the command to run in its
-place (Tern still appends the flag and the session, quoted for `shell`), or
-`nil` to keep it.
+or types `command`, then the flag `how` names and the session. Return a
+replacement command, or `nil` to keep the current one. Tern appends the
+flag and the session, quoted for `shell`. An ACP fork can also carry a
+`--handoff` token for the chat's extra folders.
 
 | Field | Meaning |
 | --- | --- |
@@ -738,10 +738,15 @@ place (Tern still appends the flag and the session, quoted for `shell`), or
 | `command` | What runs before the flag: `omp` where it was typed in a shell, an agent pane's own command (an omp's without its first prompt), or `tern acp` with any saved server flags; an earlier plugin's result |
 | `line` | The command line the pane's shell was running, when known |
 
-An agent pane keeps the command a restart ran it with, your result
-included, and hands it back as `command` the next time: check for your
-wrapper before adding it. Plugins run in id order, each seeing the previous
-one's result, with 50 ms each as for `spawn` (`plugin reopen filter took
+On a Copilot or Antigravity resume, `command` can include shell-quoted options such
+as `tern acp '--sandbox'` or `tern acp '--dangerously-skip-permissions'`.
+Wrapping `command` keeps those options. Replacing it discards them.
+An ACP chat starts each restore from its launcher, not a previous wrapper.
+An omp agent pane keeps the command a restart ran it with, your result
+included, so check for your wrapper before adding it again.
+
+Plugins run in id order, each seeing the previous one's result, with
+50 ms each as for `spawn` (`plugin reopen filter took
 over 50 ms; skipped`). A result other than a string or `nil` is reported as
 `reopen must return a command line or nil, got <type>`; a blank string or
 one with control characters as `reopen must return a non-blank command line
