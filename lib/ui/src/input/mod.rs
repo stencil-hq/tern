@@ -20,7 +20,9 @@
 //! see [`Tooltip`]). Hover holds while the pointer heads for something hover
 //! revealed (`-stencil-aim`, [`Document::set_aim_host`]: the safe triangle,
 //! [`aim`]). Popups presented as light-dismiss top layers close when
-//! a press, scroll or pinch starts outside them, before any handler sees it.
+//! a press, scroll or pinch starts outside them, before any handler sees it;
+//! a press on the backdrop of one that closes does nothing else
+//! ([`Document::set_layer_light_boundary`]).
 //! System drag and drop follows HTML5's (`dragenter`,
 //! `dragover`, `dragleave`, `drop`, `dragend`): drops onto the window reach
 //! the element under the pointer that accepts them in `DragOver`
@@ -2121,14 +2123,20 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 	}
 	let hit = |doc: &mut Document, x: f32, y: f32| pointer::target(doc, hit_test(doc, x, y).pointer);
 	// Input starting at a point first dismisses the popups it falls outside
-	// of; their closing changed the DOM, so it hits again.
+	// of; their closing changed the DOM, so it hits again. Also answers
+	// whether it landed on the backdrop of one that closed: a press there is
+	// spent, or it would act on what the backdrop covered.
 	let hit_dismissing = |doc: &mut Document, x: f32, y: f32| {
 		let target = hit(doc, x, y);
+		let backdrop = target.and_then(|t| doc.light_backdrop(t));
 		if !dismiss::outside(doc, |_| target) {
-			return target;
+			return (target, false);
 		}
 		doc.flush_layout();
-		hit(doc, x, y)
+		let target = hit(doc, x, y);
+		let spent = backdrop
+			.is_some_and(|root| target.is_none_or(|t| !doc.inclusive_ancestors(t).any(|n| n == root)));
+		(target, spent)
 	};
 	let starts = |phase: ScrollPhase| matches!(phase, ScrollPhase::None | ScrollPhase::Began);
 	if matches!(event, InputEvent::PointerDown { .. } | InputEvent::Wheel { .. })
@@ -2200,8 +2208,11 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 				return finish(doc, true);
 			}
 			handles::pressed(doc, direct);
-			let target = hit_dismissing(doc, x, y);
+			let (target, spent) = hit_dismissing(doc, x, y);
 			scroll::end_ticks(doc, None);
+			if spent {
+				return finish(doc, true);
+			}
 			if let Some(target) = target {
 				wheel_smooth::cancel_path(doc, target);
 			}
@@ -2230,7 +2241,7 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 		InputEvent::PointerLeave => pointer::leave(doc),
 		InputEvent::Magnify { x, y, scale, phase } => {
 			let target = if starts(phase) {
-				hit_dismissing(doc, x, y)
+				hit_dismissing(doc, x, y).0
 			} else {
 				hit(doc, x, y)
 			};
@@ -2238,15 +2249,15 @@ fn handle(doc: &mut Document, event: InputEvent, hit_test: HitTest<'_>) -> bool 
 		},
 		InputEvent::Rotate { x, y, degrees, phase } => {
 			let target = if starts(phase) {
-				hit_dismissing(doc, x, y)
+				hit_dismissing(doc, x, y).0
 			} else {
 				hit(doc, x, y)
 			};
 			gesture::rotate(doc, target, gfx::Vec2::new(x, y), degrees, phase)
 		},
 		InputEvent::SmartMagnify { x, y } => {
-			let target = hit_dismissing(doc, x, y);
-			gesture::smart_magnify(doc, target, gfx::Vec2::new(x, y))
+			let (target, spent) = hit_dismissing(doc, x, y);
+			spent || gesture::smart_magnify(doc, target, gfx::Vec2::new(x, y))
 		},
 		InputEvent::Swipe { x, y, direction } => {
 			let target = hit(doc, x, y);

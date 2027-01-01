@@ -271,6 +271,7 @@ versions (`src/changelog.rs`).
 - Files opened at a line could show it cut off or off screen, and links to a line of an SVG, diagram, Org, reStructuredText or AsciiDoc file showed it drawn without going to the line
 - Markdown links to a heading that starts with a number (`guide.md#3-setup`) went to that line instead, and links to dropped files broke when their name held `#`, `?` or `%`
 - Uncommitted changes to files under 256 KB offered no unchanged lines to expand in the Git diff
+- Clicking outside the command palette to close it also clicked what was under the pointer, such as a file link or a tab
 - Pressing Enter in the find bar or another text field restarted the focused pane's exited shell
 - In a shell that had exited, the command palette's Copy command and Copy output did nothing, and a right-click opened no menu
 - Select All in a terminal left out a finished command block that was its first or last output

@@ -2163,6 +2163,94 @@ fn a_press_outside_dismisses_a_popup_before_any_handler_can_keep_it() {
 	assert!(!app.ui.contains(menu));
 }
 
+/// A page button under a light-dismiss layer whose backdrop covers the
+/// viewport around its card.
+fn backdrop_app() -> (App, NodeId, NodeId) {
+	use crate::top_layer::{InputTrap, LayerTier};
+	let mut app = app();
+	let errors = app.ui.add_sheet(
+		"backdrop.css",
+		"html,body{margin:0}button{position:absolute;left:0;top:0;width:100px;height:100px}.\
+		 back{position:fixed;inset:0}.card{position:absolute;left:200px;top:0;width:50px;height:\
+		 50px}",
+	);
+	assert!(errors.is_empty(), "{errors:?}");
+	app.ui.set_viewport(300.0, 200.0, 1.0);
+	let body = app.ui.body();
+	let button = el(&mut app, body, Tag::Button);
+	for (kind, label) in [
+		(EventKind::PointerDown, "down"),
+		(EventKind::Click, "click"),
+		(EventKind::DblClick, "dblclick"),
+	] {
+		log(&mut app, button, kind, label);
+	}
+	let back = el(&mut app, body, Tag::Div);
+	app.ui.add_class(back, "back");
+	let card = el(&mut app, back, Tag::Div);
+	app.ui.add_class(card, "card");
+	app.ui
+		.show_top_layer(back, LayerTier::Modal, InputTrap::Modal);
+	app.ui.set_layer_light_boundary(back, card, None);
+	app.ui.update(0.0);
+	(app, button, back)
+}
+
+#[test]
+fn a_press_on_a_backdrop_only_dismisses_its_layer() {
+	let secondary = InputEvent::PointerDown {
+		x:       1.0,
+		y:       1.0,
+		button:  PointerButton::Secondary,
+		clicks:  1,
+		pointer: Pointer::MOUSE,
+		mods:    Modifiers::default(),
+	};
+	let finger = Pointer { kind: PointerType::Touch, id: 7, ..Pointer::MOUSE };
+	let touch = InputEvent::PointerDown {
+		x:       1.0,
+		y:       1.0,
+		button:  PointerButton::Primary,
+		clicks:  1,
+		pointer: finger,
+		mods:    Modifiers::default(),
+	};
+	let lift = InputEvent::PointerUp {
+		x:       1.0,
+		y:       1.0,
+		button:  PointerButton::Primary,
+		pointer: finger,
+		mods:    Modifiers::default(),
+	};
+	for (press, release) in [(down(1), Some(up())), (secondary, None), (touch, Some(lift))] {
+		let (mut app, button, back) = backdrop_app();
+		app.ui.on_layer_dismiss(back, move |doc: &mut Document| {
+			doc.remove(back);
+			doc.focus(button);
+		});
+		assert!(send_real(&mut app, press.clone()));
+		assert!(!app.ui.contains(back), "{press:?}");
+		if let Some(release) = release {
+			send_real(&mut app, release);
+		}
+		assert!(app.log.is_empty(), "{press:?} reached what the backdrop covered");
+		assert_eq!(app.ui.focused(), Some(button), "the focus its closing gave back stays");
+		send_real(&mut app, down(1));
+		send_real(&mut app, up());
+		assert_eq!(app.log, ["down", "click"], "the next press is the page's");
+	}
+}
+
+#[test]
+fn a_backdrop_that_stays_keeps_its_press() {
+	let (mut app, _, back) = backdrop_app();
+	app.ui
+		.on_layer_dismiss(back, |doc: &mut Document| push_log(doc, "asked"));
+	log(&mut app, back, EventKind::PointerDown, "backdrop");
+	send_real(&mut app, down(1));
+	assert_eq!(app.log, ["asked", "backdrop"]);
+}
+
 #[test]
 fn a_menu_with_a_submenu_can_rearm_for_the_next_outside_press() {
 	use crate::top_layer::{InputTrap, LayerTier};

@@ -695,7 +695,8 @@ impl Document {
 	}
 
 	/// A press on a presented scrim is outside its card, while the card and
-	/// the optional toggling control hold the popup open.
+	/// the optional toggling control hold the popup open. A press on the scrim
+	/// that closes the layer never reaches what the scrim covered.
 	pub fn set_layer_light_boundary(
 		&mut self,
 		root: NodeId,
@@ -713,6 +714,17 @@ impl Document {
 		if let Some(e) = self.layers.entries.iter_mut().find(|e| e.root == root) {
 			e.light = None;
 		}
+	}
+
+	/// The innermost light-dismiss layer on whose backdrop `target` lies: in
+	/// the layer, outside its boundary ([`Self::set_layer_light_boundary`]).
+	pub(crate) fn light_backdrop(&self, target: NodeId) -> Option<NodeId> {
+		self.inclusive_ancestors(target).find_map(|n| {
+			let entry = self.layers.entries.iter().find(|e| e.root == n)?;
+			let (inside, _) = entry.light?;
+			let covered = !self.inclusive_ancestors(target).any(|p| p == inside);
+			covered.then_some(n)
+		})
 	}
 
 	pub(crate) fn light_target(&self, target: Option<NodeId>) -> Option<NodeId> {
