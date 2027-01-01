@@ -10067,6 +10067,7 @@ version = "0.1.0"
 dependencies = [
  "flume",
  "jiff",
+ "libc",
  "parking_lot",
  "serde",
  "serde_json",

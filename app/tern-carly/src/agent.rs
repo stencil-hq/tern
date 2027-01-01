@@ -2066,9 +2066,10 @@ done
 		news
 			.recv_timeout(Duration::from_secs(2))
 			.expect("the checklist read should wake the caller");
-		assert_eq!(
-			fake.settled().last(),
-			Some(&Event::Done(Origin::Task(TaskId(0)), String::from("HEARTBEAT_OK"), None))
+		let events = fake.carly.poll(Instant::now());
+		assert!(
+			matches!(events.last(), Some(Event::Dropped(Origin::Task(TaskId(0)), _))),
+			"symlinked HEARTBEAT.md must be dropped: {events:?}"
 		);
 	}
 
