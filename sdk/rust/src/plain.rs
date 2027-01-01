@@ -1085,7 +1085,8 @@ fn shell_lines<M>(node: &Node<M>) -> Vec<String> {
 		let depth = v["depth"]
 			.as_u64()
 			.and_then(|n| usize::try_from(n).ok())
-			.unwrap_or(0);
+			.unwrap_or(0)
+			.min(64);
 		let meta = v["meta"]
 			.as_str()
 			.filter(|s| !s.is_empty())
@@ -1831,6 +1832,24 @@ mod tests {
 		let mut tokens = failed.split_whitespace();
 		assert_eq!(tokens.next(), Some("×"));
 		assert_eq!(tokens.next(), Some("false"), "the failure mark precedes its command");
+	}
+
+	#[test]
+	fn deep_shell_rows_stop_indenting() {
+		let presentation = serde_json::json!({
+			"preferences": {"view": "pseudo"},
+			"rows": [
+				{"id": "deep", "depth": u64::MAX, "state": "ok", "segments": [{"text": "echo hi\n"}], "effects": [], "annotations": []}
+			],
+			"original": [], "watches": [], "output": "",
+		});
+		let view: View = View::new().main(crate::nodes![ui::shell(presentation)]);
+		let output = plain(view, 80);
+		let line = output
+			.lines()
+			.find(|line| line.contains("echo hi"))
+			.expect("shell row");
+		assert_eq!(line, format!("{}echo hi", "  ".repeat(64)));
 	}
 
 	#[test]
