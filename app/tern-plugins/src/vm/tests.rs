@@ -990,10 +990,10 @@ fn fetch_results_surface_through_ready() {
 	assert_eq!(summary, "404|gone|a, b|nil|false|0|true|true|0|false|true");
 }
 
-fn remove_result(vm: &Vm, path: &str) -> Result<Value, String> {
+fn fs_result(vm: &Vm, operation: &str, args: impl mlua::IntoLuaMulti) -> Result<Value, String> {
 	let fs: Table = vm.api().get("fs").unwrap();
-	let remove: Function = fs.get("remove").unwrap();
-	let value: AnyUserData = remove.call(path).unwrap();
+	let function: Function = fs.get(operation).unwrap();
+	let value: AnyUserData = function.call(args).unwrap();
 	let id = value.borrow::<Awaitable>().unwrap().id;
 	let deadline = Instant::now() + Duration::from_secs(5);
 	loop {
@@ -1001,25 +1001,17 @@ fn remove_result(vm: &Vm, path: &str) -> Result<Value, String> {
 		if let Some(result) = vm.outcome(id) {
 			return result;
 		}
-		assert!(Instant::now() < deadline, "file removal never settled");
+		assert!(Instant::now() < deadline, "fs.{operation} never settled");
 		thread::sleep(Duration::from_millis(5));
 	}
 }
 
+fn remove_result(vm: &Vm, path: &str) -> Result<Value, String> {
+	fs_result(vm, "remove", path)
+}
+
 fn write_result(vm: &Vm, path: &str, bytes: &str) -> Result<(), String> {
-	let fs: Table = vm.api().get("fs").unwrap();
-	let write: Function = fs.get("write").unwrap();
-	let value: AnyUserData = write.call((path, bytes)).unwrap();
-	let id = value.borrow::<Awaitable>().unwrap().id;
-	let deadline = Instant::now() + Duration::from_secs(5);
-	loop {
-		let _ = vm.ready();
-		if let Some(result) = vm.outcome(id) {
-			return result.map(|value| assert!(value.is_nil()));
-		}
-		assert!(Instant::now() < deadline, "file write never settled");
-		thread::sleep(Duration::from_millis(5));
-	}
+	fs_result(vm, "write", (path, bytes)).map(|value| assert!(value.is_nil()))
 }
 
 #[test]
@@ -1041,17 +1033,26 @@ fn kv_and_fs() {
 	write_result(&f.vm, "out/deep/a.txt", "longer contents").unwrap();
 	write_result(&f.vm, "out/deep/a.txt", "hello").unwrap();
 	assert!(write_result(&f.vm, "out/missing/a.txt", "bad").is_err());
+	assert_eq!(fs_result(&f.vm, "exists", "out/deep/a.txt").unwrap(), Value::Boolean(true));
 	run(
 		&f,
 		r#"
 		assert(tern.fs.read("out/deep/a.txt") == "hello")
-		assert(tern.fs.exists("out/deep/a.txt"))
 		assert(tern.fs.list("out")[1] == "deep")
 		assert(tern.json.encode(tern.fs.list("out/deep")) == '["a.txt"]')
 		assert(not pcall(tern.fs.read, "nope.txt"))
 		"#,
 	)
 	.unwrap();
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::symlink;
+
+		symlink("deep/a.txt", f.dir.join("out/link")).unwrap();
+		assert_eq!(fs_result(&f.vm, "exists", "out/link").unwrap(), Value::Boolean(true));
+		fs::remove_file(f.dir.join("out/deep/a.txt")).unwrap();
+		assert_eq!(fs_result(&f.vm, "exists", "out/link").unwrap(), Value::Boolean(false));
+	}
 	remove_result(&f.vm, "out").unwrap();
 	assert!(!f.dir.join("out").exists());
 	let data = PathBuf::from(eval::<String>(&f.vm, "return tern.plugin.data").unwrap());
@@ -1209,7 +1210,7 @@ fn gates_refuse_each_capability_before_side_effects() {
 		assert_eq!(seen.borrow().last(), Some(&cap));
 	}
 	assert!(!f.dir.join("blocked").exists());
-	assert!(eval::<bool>(&f.vm, "return tern.fs.exists('.')").unwrap());
+	assert_eq!(fs_result(&f.vm, "exists", ".").unwrap(), Value::Boolean(true));
 	f.vm.set_gate(None);
 	assert_eq!(
 		eval::<Option<String>>(&f.vm, "return tern.getenv('PATH')").unwrap(),

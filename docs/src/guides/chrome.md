@@ -632,36 +632,6 @@ tern.chrome.window_title(function(win)
 end)
 ```
 
-### A segment from the focused directory
-
-The segment depends only on `pane.cwd`, which is part of the input, so the
-cache is exactly right: the file is read once per directory.
-
-```lua
-local function first_word(path: string): string?
-	if not tern.fs.exists(path) then
-		return nil
-	end
-	local ok, text = pcall(tern.fs.read, path)
-	if not ok then
-		return nil
-	end
-	return string.match(text, "^%s*(%S+)")
-end
-
-tern.chrome.status(function(pane)
-	local cwd = pane.cwd
-	if cwd == nil or cwd == "" then
-		return nil
-	end
-	local version = first_word(cwd .. "/.nvmrc")
-	if version == nil then
-		return nil
-	end
-	return { { text = "node " .. version, tone = "muted" } }
-end)
-```
-
 ### A segment fed by a process
 
 This plugin polls `gh` every minute for the number of pull requests awaiting

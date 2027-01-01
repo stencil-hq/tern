@@ -112,8 +112,8 @@ tabs behind.
 
 "Open workspace" takes the focused pane's directory and walks up with
 `tern.fs.exists` until it finds `.tern/workspace.json`, the same way `git`
-finds `.git`. The window half runs on your machine, so the walk needs no
-daemon round trip and costs a few `stat` calls.
+finds `.git`. Each check runs off the window thread, and the next step
+runs in `:next`.
 
 ### Remembering what is open
 

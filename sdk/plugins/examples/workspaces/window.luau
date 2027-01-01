@@ -112,18 +112,31 @@ local function open_at(cx: WindowCx, root: string)
 	end
 end
 
+local function with_root(cx: WindowCx, run: (WindowCx, string) -> ())
+	local function missing(here: WindowCx, from: string)
+		here:toast("error", "No workspace here", "No .tern/workspace.json above " .. from)
+	end
+	local cwd = focused_cwd(cx)
+	if cwd == nil or cwd == "" then
+		missing(cx, "this pane")
+		return
+	end
+	local from = tilde(cwd)
+	workspace.find(cwd, function(root, here)
+		if root then
+			run(here, root)
+		else
+			missing(here, from)
+		end
+	end)
+end
+
 tern.command({
 	id = "open",
 	title = "Open workspace",
 	icon = "folder",
 	run = function(cx: WindowCx)
-		local cwd = focused_cwd(cx)
-		local root = if cwd then workspace.find(cwd) else nil
-		if root == nil then
-			cx:toast("error", "No workspace here", "No .tern/workspace.json above " .. tilde(cwd or "this pane"))
-			return
-		end
-		open_at(cx, root)
+		with_root(cx, open_at)
 	end,
 })
 
@@ -132,13 +145,9 @@ tern.command({
 	title = "Edit workspace file",
 	icon = "folder",
 	run = function(cx: WindowCx)
-		local cwd = focused_cwd(cx)
-		local root = if cwd then workspace.find(cwd) else nil
-		if root == nil then
-			cx:toast("error", "No workspace here", "No .tern/workspace.json above " .. tilde(cwd or "this pane"))
-			return
-		end
-		cx:open(root .. "/.tern/workspace.json", "beside")
+		with_root(cx, function(here, root)
+			here:open(root .. "/.tern/workspace.json", "beside")
+		end)
 	end,
 })
 

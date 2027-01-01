@@ -20,7 +20,6 @@ fn scenario(code: &str) {
 				for pane in panes do table.insert(out, { pane = pane }) end
 				return out
 			end },
-			fs = { exists = function() return false end },
 			json = { decode = function(text)
 				if text == "[]" then return {} end
 				return {{

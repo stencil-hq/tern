@@ -1494,13 +1494,16 @@ fn supervisor(plugins: &Path, runs: &str) {
 		"",
 		&format!(
 			r#"
-			if not tern.fs.exists("started") then
-				tern.fs.write("started", ""):next(function(_, err)
-					assert(not err, err)
-					{runs}
-					tern.pane.write(1, "started;")
-				end)
-			end
+			tern.fs.exists("started"):next(function(found, err)
+				assert(not err, err)
+				if found == false then
+					tern.fs.write("started", ""):next(function(_, err)
+						assert(not err, err)
+						{runs}
+						tern.pane.write(1, "started;")
+					end)
+				end
+			end)
 			tern.on("unload", function(cx) tern.pane.write(1, "unload;") end)
 			tern.on("process_exit", function(ev, cx)
 				local out, err = ev.stdout:gsub("\n", ","), ev.stderr:gsub("\n", ",")

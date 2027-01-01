@@ -62,27 +62,22 @@ local function tilde(path: string): string
 	return path
 end
 
--- The `.tern-env` paths from `cwd` up to the home directory (or the root,
--- for a directory outside home), farthest first.
+-- Candidate `.tern-env` paths from `cwd` up to home or the filesystem root.
 local function chain(cwd: string): { string }
-	local found: { string } = {}
+	local paths: { string } = {}
 	local dir: string? = normalize(cwd)
 	while dir do
-		local path = join(dir, FILE)
-		if tern.fs.exists(path) then
-			table.insert(found, 1, path)
-		end
+		table.insert(paths, join(dir, FILE))
 		if dir == HOME then
 			break
 		end
 		dir = parent(dir)
 	end
-	return found
+	return paths
 end
 
 -- The entries of `path`, parsing only when its content changed; nil when it
--- can't be read (gone since `exists`, a directory, no permission) or is too
--- large.
+-- is missing, unreadable, or too large.
 local function load(path: string): Parsed?
 	local ok, text = pcall(tern.fs.read, path, MAX_BYTES)
 	if not ok then
@@ -122,7 +117,9 @@ end
 -- The files that apply in `cwd` and their contents.
 local function applied(cwd: string): Applied
 	local result: Applied = { paths = {}, texts = {} }
-	for _, path in chain(cwd) do
+	local paths = chain(cwd)
+	for i = #paths, 1, -1 do
+		local path = paths[i]
 		local file = load(path)
 		local allowed = approved(path, file)
 		if file and allowed then
@@ -237,34 +234,34 @@ tern.block.define("approve", {
 		if state.cwd == nil or state.cwd == "" then
 			table.insert(parts, ui.text("No working directory. Open this block from a project pane, or pass an absolute directory as its argument."))
 		else
-			for _, path in chain(state.cwd) do
+			local paths = chain(state.cwd)
+			for i = #paths, 1, -1 do
+				local path = paths[i]
 				local file = load(path)
 				local allowed = approved(path, file)
-				table.insert(parts, ui.text(path))
-				if file then
-					local token = tern.json.encode({ path = path, text = file.text })
-					table.insert(state.review, { path = path, text = file.text, token = token })
-					-- Quote each line so controls and escape sequences cannot hide bytes.
-					-- Include comments and malformed lines too; no truncated preview.
-					local lines: { Node } = {}
-					for line in string.gmatch(file.text .. "\n", "(.-)\n") do
-						local quoted = string.format("%q", line)
-						quoted = string.gsub(quoted, "[^ -~]", function(byte: string): string
-							return string.format("\\x%02X", string.byte(byte))
-						end)
-						table.insert(lines, ui.text(quoted))
-					end
-					table.insert(parts, ui.lines(lines))
-					table.insert(parts, button(
-						if allowed then "Revoke approval" else "Approve these exact bytes",
-						(if allowed then "revoke=" else "approve=") .. token
-					))
-				else
-					table.insert(parts, ui.text("Rejected: unreadable, nonregular, symlink, or larger than 64 KiB."))
+				if file == nil then
+					continue
 				end
+				table.insert(parts, ui.text(path))
+				local token = tern.json.encode({ path = path, text = file.text })
+				table.insert(state.review, { path = path, text = file.text, token = token })
+				-- Quote controls and escape sequences so the preview shows every byte.
+				local lines: { Node } = {}
+				for line in string.gmatch(file.text .. "\n", "(.-)\n") do
+					local quoted = string.format("%q", line)
+					quoted = string.gsub(quoted, "[^ -~]", function(byte: string): string
+						return string.format("\\x%02X", string.byte(byte))
+					end)
+					table.insert(lines, ui.text(quoted))
+				end
+				table.insert(parts, ui.lines(lines))
+				table.insert(parts, button(
+					if allowed then "Revoke approval" else "Approve these exact bytes",
+					(if allowed then "revoke=" else "approve=") .. token
+				))
 			end
 			if #state.review == 0 then
-				table.insert(parts, ui.text("No readable .tern-env files here. Nothing will be imported."))
+				table.insert(parts, ui.text("No readable .tern-env files here. Only regular, non-symlink files up to 64 KiB can be approved."))
 			end
 		end
 		return {

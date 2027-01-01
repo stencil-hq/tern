@@ -14,7 +14,7 @@ limit and an environment that holds less than you might expect.
 | `tern.on("spawn", fn(spec) -> spec?)` | Adding variables to a shell before it starts |
 | `tern.on("cwd")`, `EffectCx:toast` | Telling a running shell that the files where it is now differ |
 | `tern.on("pane_exited")` | Forgetting a pane's baseline |
-| `tern.fs.exists`, `tern.fs.read(path, max_bytes)` | Walking up the tree and safely bounding regular-file reads |
+| `tern.fs.read(path, max_bytes)` | Safely bounding regular-file reads |
 | `tern.block.define`, `tern.kv` | Reviewing and approving exact file contents on the host |
 | `tern.getenv` | The daemon's own environment, as a fallback for `${NAME}` |
 | `tern.log.warn` | Reporting malformed lines without interrupting anyone |
@@ -114,7 +114,7 @@ are how the pane talks back to Tern.
 
 `chain(cwd)` walks from the pane's directory up to `$HOME` (`USERPROFILE`
 on Windows), or to the filesystem root for a directory outside home, and
-collects each `.tern-env` that exists, farthest first. Only approved content
+tries to read each candidate `.tern-env`, farthest first. Only approved content
 applies. `apply` then sets those files' keys in that order, so a key in
 `~/src/webapp/api/.tern-env` replaces the same key from
 `~/src/webapp/.tern-env`. Expansion happens while applying, so a nearer
@@ -142,10 +142,9 @@ a host worker handles one message at a time, so a slow hook or block
 render in the same plugin delays the filter. The approval block reads and
 renders only bounded files; it shares that queue with the filter.
 
-The work per spawn is one `exists` per ancestor directory (typically four
-to eight) and one `read` per file found. `tern.fs` has no `stat`, so the
-plugin cannot ask whether a file changed since the last spawn. It caches by
-content instead:
+The work per spawn is one bounded `read` per candidate (typically four to
+eight). Missing and unreadable files never contribute variables. The plugin
+caches parsing by content:
 
 | Cache key | Cost per spawn | Staleness |
 | --- | --- | --- |
