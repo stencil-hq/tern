@@ -2402,22 +2402,23 @@ impl Session {
 		let tx = self.daemon.attempts.tx.clone();
 		let wake = self.wakes.wake.clone();
 		let secrets = stencil_secrets::secrets();
-		let spawned =
-			stencil_thread::Builder::new("tern-resume", stencil_thread::Qos::User).spawn(move || {
-				let _span = tracing::debug_span!("remote_resume", host = id).entered();
-				let result = wake_cloud(&address, secrets, || {
-					let _ = tx.send(Attempt::Resuming { host: id, by: Waker::Resume(owner) });
-					wake.wake();
-				});
-				let attempt = if matches!(&result, Ok(Some(ResumeAction::Gone))) {
-					Attempt::Gone { host: id, by: Waker::Resume(owner) }
-				} else {
-					Attempt::ResumeFinished { host: id, owner, result }
-				};
-				let _ = tx.send(attempt);
+		// Every dropped link checks, unasked: the pool keeps the window from
+		// waiting for the OS to create a thread.
+		let queued = stencil_thread::blocking::run(stencil_thread::Qos::User, move || {
+			let _span = tracing::debug_span!("remote_resume", host = id).entered();
+			let result = wake_cloud(&address, secrets, || {
+				let _ = tx.send(Attempt::Resuming { host: id, by: Waker::Resume(owner) });
 				wake.wake();
 			});
-		if let Err(error) = spawned {
+			let attempt = if matches!(&result, Ok(Some(ResumeAction::Gone))) {
+				Attempt::Gone { host: id, by: Waker::Resume(owner) }
+			} else {
+				Attempt::ResumeFinished { host: id, owner, result }
+			};
+			let _ = tx.send(attempt);
+			wake.wake();
+		});
+		if let Err(error) = queued {
 			self.finish_cloud_resume(id, owner, Err(error.to_string()));
 		}
 	}

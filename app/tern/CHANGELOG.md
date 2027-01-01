@@ -357,6 +357,7 @@ versions (`src/changelog.rs`).
 - A faulty or malicious host, or a crafted saved session, could make Tern use up memory while restoring a terminal or sharing a screen
 - Losing a remote host for good took away its terminals' text, and lost programs could look alive or seem unable to start; panes now keep their text and say what was lost
 - A prompt sent to a sleeping chat as its remote host was lost went out on its own after a reconnect; it now stays as an unsent draft
+- The window could freeze for seconds when a remote host's connection dropped on a busy computer
 
 #### macOS
 

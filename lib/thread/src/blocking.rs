@@ -3,12 +3,15 @@
 //! [`run`] hands a job to the process's blocking pool: a name lookup, a sync
 //! library's file or socket call, waiting on a child, anything a task or a
 //! caller with a deadline must not block on itself. An idle pool thread takes
-//! the job, and a new thread starts only while every pool thread is busy, up
-//! to 64. Pool threads stay for the life of the process and run
-//! each job in that job's [`Qos`], so once the pool has grown, work runs
-//! without starting a thread: when the OS refuses a new one (out of memory or
-//! thread slots), the job waits for a busy thread instead. Only a pool that
-//! has no thread at all fails a job.
+//! the job; the last idle one first starts its successor, so a thread is
+//! ready for the next job, up to 64. Pool threads stay for the life of the
+//! process and run each job in that job's [`Qos`]: when the OS refuses a new
+//! one (out of memory or thread slots), jobs wait for a busy thread instead.
+//! Only a pool that has no thread at all fails a job.
+//!
+//! The OS can take seconds to create a thread, so [`run`] leaves that to the
+//! pool: apart from the process's first job, which starts the first thread,
+//! queueing returns at once and suits a window's thread.
 //!
 //! A job that may block for long (a download, waiting on a child) goes to
 //! [`run_long`], which gives it a thread of its own and falls back to the pool
@@ -106,6 +109,7 @@ struct Pool {
 	state:  Mutex<State>,
 	/// Signalled once per queued job.
 	queued: Condvar,
+	/// How many threads it grows to.
 	limit:  usize,
 	start:  Start,
 }
@@ -113,11 +117,13 @@ struct Pool {
 /// What the pool's lock guards.
 #[derive(Default)]
 struct State {
-	jobs:    VecDeque<(Qos, Job)>,
-	/// Threads started; none ends.
-	threads: usize,
+	jobs:     VecDeque<(Qos, Job)>,
+	/// Threads started or starting; none ends.
+	threads:  usize,
 	/// Threads waiting for a job.
-	idle:    usize,
+	idle:     usize,
+	/// Whether a thread starts that has not reached the queue yet.
+	starting: bool,
 }
 
 impl Pool {
@@ -125,20 +131,13 @@ impl Pool {
 		Arc::new(Self { state: Mutex::default(), queued: Condvar::new(), limit, start })
 	}
 
-	/// Queues `job`, first starting a thread when each idle one is already
-	/// claimed by a queued job and the pool may grow.
+	/// Queues `job`, starting only the pool's first thread itself: the
+	/// threads start the others ([`Self::grow`]).
 	fn submit(self: &Arc<Self>, qos: Qos, job: Job) -> io::Result<()> {
 		let mut state = self.state.lock();
-		if state.idle <= state.jobs.len() && state.threads < self.limit {
-			match (self.start)(Arc::clone(self), state.threads, qos) {
-				Ok(()) => state.threads += 1,
-				Err(error) if state.threads == 0 => return Err(error),
-				Err(error) => tracing::debug!(
-					%error,
-					threads = state.threads,
-					"the OS refused a blocking thread; the job waits for a busy one"
-				),
-			}
+		if state.threads == 0 {
+			(self.start)(Arc::clone(self), 0, qos)?;
+			state.threads = 1;
 		}
 		state.jobs.push_back((qos, job));
 		drop(state);
@@ -146,10 +145,33 @@ impl Pool {
 		Ok(())
 	}
 
+	/// Starts a thread in `qos` when none is idle or starting and the pool
+	/// may grow. Called by a pool thread about to leave the queue for a job,
+	/// with the lock released while the OS creates the thread.
+	fn grow(self: &Arc<Self>, state: &mut MutexGuard<'_, State>, qos: Qos) {
+		if state.idle > 0 || state.starting || state.threads >= self.limit {
+			return;
+		}
+		let index = state.threads;
+		state.threads += 1;
+		state.starting = true;
+		let started = MutexGuard::unlocked(state, || (self.start)(Arc::clone(self), index, qos));
+		if let Err(error) = started {
+			state.threads -= 1;
+			state.starting = false;
+			tracing::debug!(
+				%error,
+				threads = state.threads,
+				"the OS refused a blocking thread; jobs wait for a busy one"
+			);
+		}
+	}
+
 	/// A pool thread's life, started in `class`: each queued job in its own
 	/// class, and a wait whenever none is queued.
-	fn serve(&self, mut class: Qos) {
+	fn serve(self: &Arc<Self>, mut class: Qos) {
 		let mut state = self.state.lock();
+		state.starting = false;
 		loop {
 			let Some((qos, job)) = state.jobs.pop_front() else {
 				state.idle += 1;
@@ -157,6 +179,7 @@ impl Pool {
 				state.idle -= 1;
 				continue;
 			};
+			self.grow(&mut state, qos);
 			MutexGuard::unlocked(&mut state, || {
 				if qos != class {
 					set(qos);
@@ -179,7 +202,7 @@ mod tests {
 	};
 
 	use super::{Pool, start};
-	use crate::Qos;
+	use crate::{Builder, Qos};
 
 	/// Longer than any job here takes.
 	const WAIT: Duration = Duration::from_secs(10);
@@ -201,6 +224,15 @@ mod tests {
 
 	fn threads(pool: &Pool) -> usize {
 		pool.state.lock().threads
+	}
+
+	/// Waits until `count` threads have started.
+	fn grown(pool: &Pool, count: usize) {
+		let deadline = Instant::now() + WAIT;
+		while threads(pool) != count {
+			assert!(Instant::now() < deadline, "the pool never had {count} threads");
+			thread::sleep(Duration::from_millis(1));
+		}
 	}
 
 	/// Waits until `idle` threads wait for work.
@@ -240,7 +272,7 @@ mod tests {
 	}
 
 	#[test]
-	fn jobs_one_after_another_reuse_one_thread() {
+	fn jobs_one_after_another_leave_one_thread_spare() {
 		let pool = pool(8, |_| false);
 		for value in 0..5 {
 			let (done, answer) = flume::bounded(1);
@@ -248,9 +280,9 @@ mod tests {
 				.submit(Qos::User, Box::new(move || done.send(value).unwrap()))
 				.unwrap();
 			assert_eq!(answer.recv_timeout(WAIT), Ok(value));
-			settle(&pool, 1);
+			settle(&pool, 2);
 		}
-		assert_eq!(threads(&pool), 1);
+		assert_eq!(threads(&pool), 2);
 	}
 
 	#[test]
@@ -260,11 +292,13 @@ mod tests {
 		for value in 0..3 {
 			gated(&pool, &gate, &done, value);
 		}
-		assert_eq!(threads(&pool), 2);
+		grown(&pool, 2);
 		for _ in 0..3 {
 			release.send(()).unwrap();
 		}
 		assert_eq!(answers(&finished, 3), [0, 1, 2]);
+		settle(&pool, 2);
+		assert_eq!(threads(&pool), 2);
 	}
 
 	#[test]
@@ -273,7 +307,40 @@ mod tests {
 		let ((release, gate), (done, finished)) = (flume::unbounded(), flume::unbounded());
 		gated(&pool, &gate, &done, 0);
 		gated(&pool, &gate, &done, 1);
+		release.send(()).unwrap();
+		release.send(()).unwrap();
+		assert_eq!(answers(&finished, 2), [0, 1]);
+		settle(&pool, 1);
 		assert_eq!(threads(&pool), 1);
+	}
+
+	/// Creating a thread can take the OS seconds. The window thread queues
+	/// jobs, so it must not wait for that.
+	#[test]
+	fn a_slow_thread_start_does_not_hold_up_queueing() {
+		let ((begin, begun), (release, gate)) = (flume::unbounded::<()>(), flume::unbounded());
+		let pool = Pool::new(
+			2,
+			Box::new(move |pool, index, qos| {
+				if index > 0 {
+					let _ = begun.recv();
+				}
+				start(pool, index, qos)
+			}),
+		);
+		let (done, finished) = flume::unbounded();
+		gated(&pool, &gate, &done, 0);
+		let (returned, queued) = flume::bounded(1);
+		let caller = Arc::clone(&pool);
+		Builder::new("caller", Qos::User)
+			.spawn(move || {
+				gated(&caller, &gate, &done, 1);
+				returned.send(()).unwrap();
+			})
+			.unwrap();
+		let queued = queued.recv_timeout(WAIT);
+		begin.send(()).unwrap();
+		assert_eq!(queued, Ok(()), "queueing waited for the thread to start");
 		release.send(()).unwrap();
 		release.send(()).unwrap();
 		assert_eq!(answers(&finished, 2), [0, 1]);
@@ -292,12 +359,12 @@ mod tests {
 		pool
 			.submit(Qos::User, Box::new(|| panic!("a blocking job panicked")))
 			.unwrap();
-		settle(&pool, 1);
+		settle(&pool, 2);
 		let (done, answer) = flume::bounded(1);
 		pool
 			.submit(Qos::Background, Box::new(move || done.send(7).unwrap()))
 			.unwrap();
 		assert_eq!(answer.recv_timeout(WAIT), Ok(7));
-		assert_eq!(threads(&pool), 1);
+		assert_eq!(threads(&pool), 2);
 	}
 }
