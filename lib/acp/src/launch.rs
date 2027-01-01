@@ -61,12 +61,10 @@ pub fn spec(agent: &Agent, dirs: &Dirs, path: &OsStr) -> Result<Spec, LaunchErro
 			Ok(Spec { program, args: args.clone(), env: Vec::new() })
 		},
 		Launch::Npm { cli_env, .. } => {
-			let installed = install::installed(&agent.id, dirs).ok_or(LaunchError::NotInstalled)?;
-			let bin = installed.bin.ok_or(LaunchError::NotInstalled)?;
+			let (installed, script) =
+				install::installed_with_bin(&agent.id, dirs).ok_or(LaunchError::NotInstalled)?;
 			let runner = installed.runner.as_deref().unwrap_or("node");
 			let program = stencil_os::path::which(runner, path, None).ok_or(LaunchError::NoRunner)?;
-			let script = dirs.agents.join(&agent.id).join(bin);
-			// Node (since 20.12, CVE-2024-27980) refuses to spawn a Windows
 			// `.cmd`/`.bat` shim, as npm installs CLIs, without a shell; the
 			// adapter then falls back to its bundled executable.
 			let env = agent

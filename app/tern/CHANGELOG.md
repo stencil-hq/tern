@@ -284,6 +284,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- Agent adapter install, removal, and launch reject invalid agent IDs and adapter entry points that resolve outside the agent directory
 - `/clear` did not start a new chat in Claude and Codex chats
 - A prompt typed after an agent exited is no longer lost: it waits and is sent once the agent is restarted
 - An omp chat keeps your place in the conversation when it sleeps or wakes, and text typed while it wakes no longer disappears briefly
