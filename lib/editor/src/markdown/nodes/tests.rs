@@ -438,6 +438,26 @@ fn front_matter_is_the_properties_card_highlighted_as_yaml() {
 }
 
 #[test]
+fn a_long_property_scrolls_with_its_scrollbar_below_the_last_line() {
+	let mut ui = doc();
+	// The editor's sheet is scoped to its own root.
+	ui.add_class(ui.body(), "mde");
+	let src = format!("---\ntitle: Notes\ndescription: {}\n---\n\nText.\n", "word ".repeat(60));
+	let (mut view, mut views, _) = editor(&mut ui, &src);
+	settle(&mut ui, &mut view, &mut views);
+	let card = with_class(&ui, view.root(), "mde-meta")[0];
+	let &scroller = ui.children(card).last().expect("the card's pre");
+	let lines = ui.children(scroller)[0];
+	assert!(ui.user_scrollable(scroller)[0], "the line overflows");
+	let (text, pre) = (ui.rect(lines).raw(), ui.rect(scroller).raw());
+	assert!(
+		text.bottom() + ui.scrollbar_reach() <= pre.bottom(),
+		"the bar's band is clear of the text: {text:?} in {pre:?}"
+	);
+	assert!(pre.bottom() <= ui.rect(card).raw().bottom(), "and inside the card");
+}
+
+#[test]
 fn an_svg_fence_that_does_not_parse_is_its_editable_code_block() {
 	let mut ui = doc();
 	let (mut view, mut views, doc) = editor(&mut ui, "```svg\n<svg oops\n```\n");

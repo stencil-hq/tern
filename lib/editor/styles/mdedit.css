@@ -125,13 +125,16 @@
 			color: var(--t3);
 		}
 	}
+	/* The card's space below and beside the lines is inside their scroller, as
+	   in a code block: its scrollbar runs under the last line, not over it. */
 	.md .code.mde-meta {
 		margin: 0 0 1.5em;
-		padding: 10px 16px 12px;
+		padding: 10px 16px 0;
 		background: transparent;
 		box-shadow: inset 0 0 0 1px var(--l2);
 		pre {
-			padding: 0;
+			margin: 0 -16px;
+			padding: 0 16px 12px;
 			color: var(--t2);
 		}
 	}

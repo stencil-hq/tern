@@ -239,6 +239,7 @@ versions (`src/changelog.rs`).
 - Project search could show duplicate result lines for end-of-line regex matches or falsely match inside non-ASCII words when matching whole words
 - Copy could include unselected text when a page reordered or removed selected paragraphs, and Copy as Markdown left out text before the first titled tab, column or card
 - Rendered Markdown could shake and refuse to scroll after opening at a change or jumping to a line; lists, and the + and drag grip at other text sizes, now line up
+- The horizontal scrollbar in a note's Properties covered the last line; it now sits below the text, as in code blocks
 - The Find box closes when you switch from a floating Markdown editor to another file in the Files sidebar
 - Notebooks whose first save failed or was cancelled could never finish saving to the same place, and choosing Reload when the file had changed on disk emptied them
 - PowerPoint slides show their layout or master background, tables have rows of the right height with their text, and charts saved with a fallback picture show it
