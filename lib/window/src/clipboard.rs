@@ -5,8 +5,12 @@
 
 #[cfg(target_os = "linux")]
 use std::collections::VecDeque;
+use std::rc::{Rc, Weak};
 #[cfg(native)]
-use std::sync::LazyLock;
+use std::{
+	panic::{AssertUnwindSafe, catch_unwind},
+	sync::LazyLock,
+};
 
 use stencil_platform::Clipboard;
 use stencil_ui::{Document, InputEvent, NodeId, Tag};
@@ -16,15 +20,17 @@ use stencil_ui::{Document, InputEvent, NodeId, Tag};
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The thread pastes read the clipboard on, one read at a time in the order
-/// they were asked, so pastes land in that order; `None` when it could not
-/// start, and reads then run where they are asked.
+/// they were asked; one that panics loses only its own paste. `None` when it
+/// could not start, and reads then run where they are asked.
 #[cfg(native)]
 static READER: LazyLock<Option<flume::Sender<Job>>> = LazyLock::new(|| {
 	let (tx, rx) = flume::unbounded::<Job>();
 	let spawned = stencil_thread::Builder::new("clipboard-reader", stencil_thread::Qos::User).spawn(
 		move || {
 			for job in &rx {
-				job();
+				if catch_unwind(AssertUnwindSafe(job)).is_err() {
+					tracing::error!("reading the clipboard panicked: paste dropped");
+				}
 			}
 		},
 	);
@@ -36,6 +42,11 @@ static READER: LazyLock<Option<flume::Sender<Job>>> = LazyLock::new(|| {
 		},
 	}
 });
+
+/// The document's reads that have not landed, oldest first: each one's
+/// callback holds its `Rc` until it landed or was dropped.
+#[derive(Default)]
+struct Unlanded(Vec<Weak<()>>);
 
 /// Reads `reader` (a clipboard [`Clipboard::detach`] answered) with `read`
 /// on the clipboard reader thread, then lands what it read with `land` on
@@ -50,12 +61,32 @@ pub fn read_clipboard<T: Send + 'static>(
 	land: impl FnOnce(&mut Document, T) + 'static,
 ) {
 	let (tx, rx) = flume::bounded(1);
-	let mut land = Some(land);
-	let wake = ui.receive(owner, rx, move |doc, value| {
-		if let Some(land) = land.take() {
-			land(doc, value);
+	let root = ui.root();
+	let mut before = ui.take_state::<Unlanded>(root).unwrap_or_default().0;
+	before.retain(|read| read.strong_count() > 0);
+	let turn = Rc::new(());
+	let mut unlanded = before.clone();
+	unlanded.push(Rc::downgrade(&turn));
+	ui.set_state(root, Unlanded(unlanded));
+	let mut land = Some((turn, land));
+	ui.after_work_for(owner, move |doc| {
+		// The clipboard may answer after an earlier read was looked at in this
+		// drain and before this one is: that one lands first, in the next.
+		if before.iter().any(|read| read.strong_count() > 0) {
+			return false;
+		}
+		match rx.try_recv() {
+			Ok(value) => {
+				if let Some((_turn, land)) = land.take() {
+					land(doc, value);
+				}
+				true
+			},
+			Err(flume::TryRecvError::Empty) => false,
+			Err(flume::TryRecvError::Disconnected) => true,
 		}
 	});
+	let wake = ui.work_wake();
 	let job = move || {
 		let _span = tracing::debug_span!("clipboard_read_off_ui").entered();
 		if tx.send(read(&*reader)).is_ok() {

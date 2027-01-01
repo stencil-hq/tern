@@ -281,6 +281,7 @@ versions (`src/changelog.rs`).
 - In Files, breadcrumbs and path completion, symbols on named folders such as apps and images overlapped the folder outline
 - Disassembler lists stopped after a few thousand rows, kept an old filter's results after it was cleared in another list, or left the graph or pseudocode on the previous function after a jump
 - Disassembler blocks have a close button when pane headers are hidden, and a rename or other edit the database refuses now says why
+- Two quick pastes could land in the wrong order when the app you copied from was slow to answer
 
 #### omp & agent chats
 
