@@ -504,7 +504,9 @@ fn paint_spindle(spindle: &Spindle, cx: &mut PaintCx<'_>) {
 		.is_none_or(|v| v.trim() != "still");
 	let frame = if running {
 		let (frame, end) = spindle.frame(cx.now);
-		cx.request_frame_at(end);
+		if cx.in_view(cx.content) {
+			cx.request_frame_at(end);
+		}
 		frame
 	} else {
 		spindle.first_end.set(None);
@@ -822,6 +824,53 @@ mod tests {
 			spindle.phase(Vec2::new(x, y), now + REST_MS + 1.0, true),
 			Vec2::new(quarter(x), quarter(y)),
 			"at rest, its own phase"
+		);
+	}
+
+	/// A running Spindle scrolled outside its clipping viewport stops asking
+	/// for 30 Hz paint wakes, and resumes immediately once scrolled back in.
+	#[test]
+	fn clipped_spindle_stops_requesting_wakes_and_resumes_when_in_view() {
+		use stencil_ui::{Document, Tag, gfx};
+
+		let Ok(gpu) = gfx::Gpu::new() else {
+			return;
+		};
+		let mut renderer = gfx::Renderer::new(&gpu);
+		let mut ui = Document::new();
+		let errors = ui.add_sheet(
+			"spindle.css",
+			"body{margin:0}
+			.clip{position:relative;width:80px;height:40px;overflow:hidden}
+			.mark{position:absolute;left:8px;top:200px;width:16px;height:16px;color:#fff}",
+		);
+		assert!(errors.is_empty(), "{errors:?}");
+		ui.set_viewport(120.0, 120.0, 1.0);
+		let body = ui.body();
+		let clip = ui.create(Tag::Div);
+		ui.add_class(clip, "clip");
+		ui.append(body, clip);
+		let mark = ui.create(Tag::Span);
+		ui.add_class(mark, "mark");
+		ui.append(clip, mark);
+		ui.set_painted(mark, Spindle { first_end: Cell::new(None), placed: Cell::new(None) });
+
+		// Off-screen inside the overflow:hidden clip: no frame wake requested.
+		ui.update(0.0);
+		ui.scene(&gpu, &mut renderer);
+		assert_eq!(
+			ui.next_timer_due(),
+			None,
+			"clipped running spindle must not schedule 30 Hz paint wakes"
+		);
+
+		// Scrolling / moving it into view resumes spindle wakes immediately.
+		ui.style(mark).text(stencil_ui::css::Property::Top, "8px");
+		ui.update(100.0);
+		ui.scene(&gpu, &mut renderer);
+		assert!(
+			ui.next_timer_due().is_some(),
+			"spindle scrolled back into view must resume requesting wakes"
 		);
 	}
 }

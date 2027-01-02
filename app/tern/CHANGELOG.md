@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+- Agents widgets, Workplane badges, animated pictures, and recording indicators also hold their animations still in the background, and off-screen spinners stop waking the renderer
+
 ## 1.1.0
 
 ### Added

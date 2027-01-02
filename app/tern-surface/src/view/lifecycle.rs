@@ -536,6 +536,8 @@ impl View {
 			chat_skin.then_some(env.intro.class()),
 		];
 		if st.sync.classes != classes {
+			let was_blurred = st.sync.classes.contains(&Some("sf-blurred"));
+			let is_blurred = classes.contains(&Some("sf-blurred"));
 			for (old, new) in st.sync.classes.iter_mut().zip(classes) {
 				if *old == new {
 					continue;
@@ -549,6 +551,9 @@ impl View {
 					}
 				}
 				*old = new;
+			}
+			if was_blurred != is_blurred {
+				st.clocks.timers.reset_wake();
 			}
 		}
 		// The version the last sync drew, when the program drew since.
@@ -632,7 +637,10 @@ impl View {
 					let [main, dock, _] = cx.st.regions;
 					cx.ui.toggle_class(main, "sf-covered", covered);
 					cx.ui.toggle_class(dock, "sf-covered", covered);
-					cx.st.transcript.covered = covered;
+					if cx.st.transcript.covered != covered {
+						cx.st.transcript.covered = covered;
+						cx.st.clocks.timers.reset_wake();
+					}
 				}
 			}
 		}
@@ -1033,10 +1041,13 @@ impl View {
 		// streams hold as it left them, and only local motion asks for frames.
 		let hibernated = st.host.hibernated;
 		// A lost one's timers hold too, but what it had sent still settles:
-		// rates reach their value, streams type out.
+		// rates reach their value, streams type out. While covered by a sheet
+		// or blurred in an unfocused window, avoid 10 Hz tenths repaints.
+		let blurred = st.sync.classes.contains(&Some("sf-blurred"));
+		let only_under = st.transcript.covered.then_some(st.regions[2]);
 		if !hibernated
 			&& st.host.lost_at.is_none()
-			&& let Some(t) = st.clocks.timers.tick(ui, now)
+			&& let Some(t) = st.clocks.timers.tick_with(ui, now, blurred, only_under)
 		{
 			due(t);
 		}
