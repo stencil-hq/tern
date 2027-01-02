@@ -724,6 +724,8 @@ pub enum SurfaceTarget {
 		screen:     i32,
 		/// The window.
 		window:     std::num::NonZeroU32,
+		/// Keeps the X window valid through the last driver reference.
+		owner:      std::sync::Arc<dyn std::any::Any + Send + Sync>,
 	},
 	/// An `ANativeWindow`.
 	#[cfg(target_os = "android")]

@@ -45,6 +45,9 @@ pub struct SurfaceState {
 	/// The Wayland proxy's lifetime and commit handoff, shared with the UI.
 	#[cfg(target_os = "linux")]
 	pub commits: Option<Arc<stencil_thread::CommitGate>>,
+	/// Keeps the X window alive through EGL teardown.
+	#[cfg(target_os = "linux")]
+	_xcb_owner:  Option<Arc<dyn std::any::Any + Send + Sync>>,
 	/// How its EGL surfaces are made.
 	pub config:  WindowConfig,
 	/// A present or making it current failed: configure it again.
@@ -60,12 +63,15 @@ impl SurfaceState {
 		window: Window,
 		config: WindowConfig,
 		#[cfg(target_os = "linux")] commits: Option<Arc<stencil_thread::CommitGate>>,
+		#[cfg(target_os = "linux")] xcb_owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
 	) -> Self {
 		Self {
 			window,
 			config,
 			#[cfg(target_os = "linux")]
 			commits,
+			#[cfg(target_os = "linux")]
+			_xcb_owner: xcb_owner,
 			lost: AtomicBool::new(false),
 			swap: Mutex::new(Swap::default()),
 			frames: Frames::default(),

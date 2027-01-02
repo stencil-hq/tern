@@ -22,9 +22,13 @@ use std::sync::{
 	Arc,
 	atomic::{AtomicBool, Ordering},
 };
+#[cfg(target_os = "linux")]
+use std::{task::Poll, time::Duration};
 
 use ash::vk;
 use parking_lot::Mutex;
+#[cfg(target_os = "linux")]
+use stencil_thread::{Qos, blocking};
 
 use super::{Vulkan, conv, device::Core, instance::LOADER_RECORDS, resources::Texture};
 use crate::gpu::{Acquired, Error, Pacing, SurfaceCaps, SurfaceConfig, SurfaceTarget, backend};
@@ -49,14 +53,22 @@ const ACQUIRE_TIMEOUT_NS: u64 = if cfg!(target_os = "android") {
 /// sync) would otherwise starve the window for good.
 const TIMEOUTS_BEFORE_REPLACING: u8 = 3;
 
+/// Keep ordinary resizes in step with the window manager, but do not wait
+/// longer than a refresh for the driver's X11 round trips.
+#[cfg(target_os = "linux")]
+const REPLACEMENT_GRACE: Duration = Duration::from_millis(16);
+
 /// A `VkSurfaceKHR`, destroyed after every swapchain of it.
 pub struct SurfaceHandle {
-	core:    Arc<Core>,
-	raw:     vk::SurfaceKHR,
+	core:      Arc<Core>,
+	raw:       vk::SurfaceKHR,
 	/// Retained through `destroy_surface`, including when in-flight images
 	/// keep a retired swapchain alive past the window's close.
 	#[cfg(target_os = "linux")]
-	commits: Option<Arc<stencil_thread::CommitGate>>,
+	commits:   Option<Arc<stencil_thread::CommitGate>>,
+	/// Pins the X window until the driver no longer needs it.
+	#[cfg(target_os = "linux")]
+	xcb_owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for SurfaceHandle {
@@ -237,6 +249,12 @@ impl Swapchain {
 	/// Whether a suboptimal report only means the display turned: the
 	/// swapchain is as large as before, rotated by the compositor.
 	fn turned(&self, state: &mut SwapState) -> bool {
+		// X11 window geometry already reflects the server's display rotation.
+		// A second capability query here would wait for X11 on acquire.
+		#[cfg(target_os = "linux")]
+		if self.handle.surface.xcb_owner.is_some() {
+			return false;
+		}
 		if !state.rotated {
 			state.rotated = self
 				.handle
@@ -382,12 +400,31 @@ impl backend::Drawable<Vulkan> for Drawable {
 
 /// A window's presentation target.
 pub struct Surface {
-	core:      Arc<Core>,
-	handle:    Arc<SurfaceHandle>,
-	swapchain: Option<Arc<Swapchain>>,
-	/// Configured while the window had no area (a minimized Win32 window's
-	/// surface extent is 0 by 0): no swapchain can exist until it has one.
-	hidden:    bool,
+	handle:      Arc<SurfaceHandle>,
+	swapchains:  Swapchains,
+	#[cfg(target_os = "linux")]
+	replacement: Option<Replacement>,
+	/// Launch checks the first configuration synchronously to select a device.
+	#[cfg(target_os = "linux")]
+	initialized: bool,
+	/// A newer configuration arrived while the replacement was in flight, or
+	/// the replacement failed. The next acquire asks to configure again.
+	#[cfg(target_os = "linux")]
+	stale:       bool,
+}
+
+#[derive(Default)]
+struct Swapchains {
+	current: Option<Arc<Swapchain>>,
+	/// A minimized Win32 window's extent is 0 by 0: a swapchain cannot exist
+	/// until it has an area again.
+	hidden:  bool,
+}
+
+#[cfg(target_os = "linux")]
+struct Replacement {
+	config: SurfaceConfig,
+	result: flume::Receiver<(Swapchains, Result<(), Error>)>,
 }
 
 impl std::fmt::Debug for Surface {
@@ -398,10 +435,28 @@ impl std::fmt::Debug for Surface {
 	}
 }
 
+impl Drop for Swapchains {
+	fn drop(&mut self) {
+		if let Some(swapchain) = self.current.take() {
+			swapchain.core.consume(&swapchain);
+		}
+	}
+}
+
+#[cfg(target_os = "linux")]
 impl Drop for Surface {
 	fn drop(&mut self) {
-		if let Some(swapchain) = self.swapchain.take() {
-			self.core.consume(&swapchain);
+		if self.handle.xcb_owner.is_some()
+			&& (self.replacement.is_some() || self.swapchains.current.is_some())
+		{
+			let replacement = self.replacement.take();
+			let swapchains = std::mem::take(&mut self.swapchains);
+			// A result already in the channel can own a swapchain, too.
+			if let Err(error) =
+				blocking::run(Qos::Interactive, move || drop((replacement, swapchains)))
+			{
+				tracing::warn!(%error, "could not retire the X11 swapchain off the window thread");
+			}
 		}
 	}
 }
@@ -419,6 +474,8 @@ pub unsafe fn surface(core: &Arc<Core>, target: SurfaceTarget) -> Result<Surface
 	};
 	#[cfg(target_os = "linux")]
 	let mut commits = None;
+	#[cfg(target_os = "linux")]
+	let mut xcb_owner = None;
 	let raw = match target {
 		#[cfg(target_os = "linux")]
 		SurfaceTarget::Wayland { display, surface, commits: gate } => {
@@ -431,12 +488,13 @@ pub unsafe fn surface(core: &Arc<Core>, target: SurfaceTarget) -> Result<Surface
 			unsafe { loader.create_wayland_surface(&info, None) }
 		},
 		#[cfg(target_os = "linux")]
-		SurfaceTarget::Xcb { connection, window, .. } => {
+		SurfaceTarget::Xcb { connection, window, owner, .. } => {
+			xcb_owner = Some(owner);
 			let loader = instance.xcb.as_ref().ok_or_else(unsupported)?;
 			let info = vk::XcbSurfaceCreateInfoKHR::default()
 				.connection(connection.as_ptr())
 				.window(window.get());
-			// SAFETY: the caller keeps the connection and window alive.
+			// SAFETY: the caller keeps the connection live, the owner the window.
 			unsafe { loader.create_xcb_surface(&info, None) }
 		},
 		#[cfg(target_os = "android")]
@@ -470,6 +528,8 @@ pub unsafe fn surface(core: &Arc<Core>, target: SurfaceTarget) -> Result<Surface
 		raw,
 		#[cfg(target_os = "linux")]
 		commits,
+		#[cfg(target_os = "linux")]
+		xcb_owner,
 	});
 	let loader = instance.surface.as_ref().ok_or_else(unsupported)?;
 	// SAFETY: the surface and physical device are live.
@@ -480,7 +540,16 @@ pub unsafe fn surface(core: &Arc<Core>, target: SurfaceTarget) -> Result<Surface
 			stencil_i18n::tr!("error.the_device_s_queue_cannot_present_to_it").into_owned(),
 		));
 	}
-	Ok(Surface { core: Arc::clone(core), handle, swapchain: None, hidden: false })
+	Ok(Surface {
+		handle,
+		swapchains: Swapchains::default(),
+		#[cfg(target_os = "linux")]
+		replacement: None,
+		#[cfg(target_os = "linux")]
+		initialized: false,
+		#[cfg(target_os = "linux")]
+		stale: false,
+	})
 }
 
 /// The contract's pacing of a present mode.
@@ -529,10 +598,52 @@ pub const fn hidden(max: vk::Extent2D) -> bool {
 }
 
 impl Surface {
+	/// Reclaims the swapchains once the driver finishes replacing them.
+	#[cfg(target_os = "linux")]
+	fn collect_replacement(&mut self, wait: Duration) -> Poll<Result<(), Error>> {
+		let Some(replacement) = &self.replacement else {
+			return Poll::Ready(Ok(()));
+		};
+		let result = match replacement.result.recv_timeout(wait) {
+			Ok((swapchains, result)) => {
+				self.swapchains = swapchains;
+				result
+			},
+			Err(flume::RecvTimeoutError::Timeout) => return Poll::Pending,
+			Err(flume::RecvTimeoutError::Disconnected) => {
+				Err(Error::Gpu("X11 swapchain worker stopped".into()))
+			},
+		};
+		self.replacement = None;
+		self.stale |= result.is_err();
+		Poll::Ready(result)
+	}
+
+	/// Gives the driver ownership of the old swapchain while it queries X11
+	/// and replaces it. No acquire can use it in the meantime.
+	#[cfg(target_os = "linux")]
+	fn replace_xcb(&mut self, config: SurfaceConfig) -> Result<(), Error> {
+		let (done, result) = flume::bounded(1);
+		let handle = Arc::clone(&self.handle);
+		let mut swapchains = std::mem::take(&mut self.swapchains);
+		blocking::run(Qos::Interactive, move || {
+			let result = swapchains.configure(&handle, &config);
+			let _ = done.send((swapchains, result));
+		})
+		.map_err(|error| Error::Gpu(format!("starting an X11 swapchain replacement: {error}")))?;
+		self.replacement = Some(Replacement { config, result });
+		self.stale = false;
+		match self.collect_replacement(REPLACEMENT_GRACE) {
+			Poll::Ready(result) => result,
+			Poll::Pending => Ok(()),
+		}
+	}
+
 	/// The largest swapchain extent the surface takes now.
 	fn area(&self) -> Option<vk::Extent2D> {
-		let surfaces = self.core.instance.surface.as_ref()?;
-		let (physical, raw) = (self.core.physical, self.handle.raw);
+		let core = &self.handle.core;
+		let surfaces = core.instance.surface.as_ref()?;
+		let (physical, raw) = (core.physical, self.handle.raw);
 		// SAFETY: the surface and physical device are live.
 		unsafe { surfaces.get_physical_device_surface_capabilities(physical, raw) }
 			.ok()
@@ -547,6 +658,7 @@ impl Surface {
 		// SAFETY: the device is live.
 		unsafe {
 			self
+				.handle
 				.core
 				.raw
 				.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
@@ -569,10 +681,11 @@ impl backend::Surface<Vulkan> for Surface {
 			pacings:     vec![Pacing::Fifo],
 			translucent: false,
 		};
-		let Some(loader) = &self.core.instance.surface else {
+		let core = &self.handle.core;
+		let Some(loader) = &core.instance.surface else {
 			return empty;
 		};
-		let (physical, raw) = (self.core.physical, self.handle.raw);
+		let (physical, raw) = (core.physical, self.handle.raw);
 		// SAFETY: the surface and physical device are live.
 		let (formats, modes, capabilities) = unsafe {
 			(
@@ -611,7 +724,68 @@ impl backend::Surface<Vulkan> for Surface {
 	}
 
 	fn configure(&mut self, config: &SurfaceConfig) -> Result<(), Error> {
-		let core = Arc::clone(&self.core);
+		#[cfg(target_os = "linux")]
+		if self.initialized && self.handle.xcb_owner.is_some() {
+			if let Some(replacement) = &self.replacement {
+				if replacement.config == *config {
+					self.stale = false;
+					return match self.collect_replacement(Duration::ZERO) {
+						Poll::Ready(result) => result,
+						Poll::Pending => Ok(()),
+					};
+				}
+				match self.collect_replacement(Duration::ZERO) {
+					Poll::Pending => {
+						self.stale = true;
+						return Ok(());
+					},
+					Poll::Ready(Err(error)) => self.handle.core.faults.raise(error),
+					Poll::Ready(Ok(())) => {},
+				}
+			}
+			return self.replace_xcb(*config);
+		}
+		self.swapchains.configure(&self.handle, config)?;
+		#[cfg(target_os = "linux")]
+		{
+			self.initialized = self.swapchains.current.is_some();
+		}
+		Ok(())
+	}
+
+	#[cfg(target_os = "linux")]
+	fn buffer_free(&self) -> bool {
+		self.replacement.as_ref().is_none_or(|replacement| {
+			!replacement.result.is_empty() || replacement.result.is_disconnected()
+		})
+	}
+
+	fn acquire(&mut self) -> Acquired<Drawable> {
+		#[cfg(target_os = "linux")]
+		{
+			match self.collect_replacement(Duration::ZERO) {
+				Poll::Pending => return Acquired::Timeout,
+				Poll::Ready(Err(error)) => {
+					self.handle.core.faults.raise(error);
+					return Acquired::Timeout;
+				},
+				Poll::Ready(Ok(())) => {},
+			}
+			if self.stale || (self.swapchains.hidden && self.handle.xcb_owner.is_some()) {
+				return Acquired::Outdated;
+			}
+		}
+		self.acquire_drawable()
+	}
+}
+
+impl Swapchains {
+	fn configure(
+		&mut self,
+		handle: &Arc<SurfaceHandle>,
+		config: &SurfaceConfig,
+	) -> Result<(), Error> {
+		let core = &handle.core;
 		if core.lost() {
 			return Err(Core::gone("configure"));
 		}
@@ -621,10 +795,9 @@ impl backend::Surface<Vulkan> for Surface {
 			));
 		};
 		// SAFETY: the surface and physical device are live.
-		let capabilities = unsafe {
-			surfaces.get_physical_device_surface_capabilities(core.physical, self.handle.raw)
-		}
-		.map_err(|e| core.error("surface capabilities", e))?;
+		let capabilities =
+			unsafe { surfaces.get_physical_device_surface_capabilities(core.physical, handle.raw) }
+				.map_err(|e| core.error("surface capabilities", e))?;
 		let format = conv::format(config.format, vk::Format::UNDEFINED);
 		let mode = match config.pacing {
 			Pacing::Fifo => vk::PresentModeKHR::FIFO,
@@ -635,7 +808,7 @@ impl backend::Surface<Vulkan> for Surface {
 		if hidden(max) {
 			// The window shows nowhere: acquires answer `Occluded` until it
 			// has an area again, then `Outdated` so it is configured anew.
-			if let Some(old) = self.swapchain.take() {
+			if let Some(old) = self.current.take() {
 				core.consume(&old);
 			}
 			self.hidden = true;
@@ -654,10 +827,10 @@ impl backend::Surface<Vulkan> for Surface {
 		} else {
 			capabilities.current_transform
 		};
-		let old = self.swapchain.take();
+		let old = self.current.take();
 		let after_suboptimal = old.as_ref().is_some_and(|old| old.state.lock().suboptimal);
 		let info = vk::SwapchainCreateInfoKHR::default()
-			.surface(self.handle.raw)
+			.surface(handle.raw)
 			.min_image_count(image_count(
 				config.latency,
 				mode,
@@ -690,8 +863,7 @@ impl backend::Surface<Vulkan> for Surface {
 			core.consume(&old);
 		}
 		let raw = created.map_err(|e| core.error("creating a swapchain", e))?;
-		let handle =
-			Arc::new(SwapHandle { core: Arc::clone(&core), raw, surface: Arc::clone(&self.handle) });
+		let swap = Arc::new(SwapHandle { core: Arc::clone(core), raw, surface: Arc::clone(handle) });
 		// SAFETY: the swapchain is live.
 		let images = unsafe { swapchains.get_swapchain_images(raw) }
 			.map_err(|e| core.error("swapchain images", e))?;
@@ -699,7 +871,7 @@ impl backend::Surface<Vulkan> for Surface {
 		let mut textures = Vec::with_capacity(images.len());
 		let mut present = Vec::with_capacity(images.len());
 		for &image in &images {
-			textures.push(Texture::swapchain(&core, &handle, image, format, size)?);
+			textures.push(Texture::swapchain(core, &swap, image, format, size)?);
 			// SAFETY: the device is live.
 			match unsafe {
 				core
@@ -721,33 +893,31 @@ impl backend::Surface<Vulkan> for Surface {
 			after_suboptimal,
 			..SwapState::default()
 		};
-		self.swapchain = Some(Arc::new(Swapchain {
-			core: Arc::clone(&core),
-			handle,
+		self.current = Some(Arc::new(Swapchain {
+			core: Arc::clone(core),
+			handle: swap,
 			fresh: images.iter().map(|_| AtomicBool::new(true)).collect(),
 			images: textures,
 			present,
 			transform,
 			#[cfg(target_os = "linux")]
-			generation: self
-				.handle
-				.commits
-				.as_ref()
-				.map_or(0, |gate| gate.generation()),
+			generation: handle.commits.as_ref().map_or(0, |gate| gate.generation()),
 			state: Mutex::new(state),
 		}));
 		Ok(())
 	}
+}
 
-	fn acquire(&mut self) -> Acquired<Drawable> {
-		if self.hidden {
+impl Surface {
+	fn acquire_drawable(&self) -> Acquired<Drawable> {
+		if self.swapchains.hidden {
 			return if self.area().is_some_and(hidden) {
 				Acquired::Occluded
 			} else {
 				Acquired::Outdated
 			};
 		}
-		let Some(swapchain) = self.swapchain.clone() else {
+		let Some(swapchain) = self.swapchains.current.clone() else {
 			return Acquired::Outdated;
 		};
 		#[cfg(target_os = "linux")]
@@ -759,10 +929,11 @@ impl backend::Surface<Vulkan> for Surface {
 				return Acquired::Outdated;
 			}
 		}
-		let Some(loader) = &self.core.swapchain else {
+		let core = &self.handle.core;
+		let Some(loader) = &core.swapchain else {
 			return Acquired::Lost;
 		};
-		if self.core.lost() {
+		if core.lost() {
 			return Acquired::Lost;
 		}
 		let mut state = swapchain.state.lock();
@@ -779,10 +950,7 @@ impl backend::Surface<Vulkan> for Surface {
 			Ok(semaphore) => semaphore,
 			Err(e) => {
 				drop(state);
-				self
-					.core
-					.faults
-					.raise(self.core.error("creating a semaphore", e));
+				core.faults.raise(core.error("creating a semaphore", e));
 				return Acquired::Timeout;
 			},
 		};
@@ -835,10 +1003,7 @@ impl backend::Surface<Vulkan> for Surface {
 			Err(e) => {
 				state.free.push(semaphore);
 				drop(state);
-				self
-					.core
-					.faults
-					.raise(self.core.error("acquiring an image", e));
+				core.faults.raise(core.error("acquiring an image", e));
 				Acquired::Lost
 			},
 		}
@@ -855,6 +1020,8 @@ impl Swapchain {
 			raw: vk::SurfaceKHR::null(),
 			#[cfg(target_os = "linux")]
 			commits: None,
+			#[cfg(target_os = "linux")]
+			xcb_owner: None,
 		});
 		let handle =
 			Arc::new(SwapHandle { core: Arc::clone(core), raw: vk::SwapchainKHR::null(), surface });

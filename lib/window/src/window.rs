@@ -2370,10 +2370,10 @@ fn linux_surface(gpu: &Gpu, host: &Host) -> Result<Surface, stencil_ui::gfx::Err
 		stencil_platform::GpuSurface::Wayland { display, surface, commits } => unsafe {
 			Surface::from_wayland(gpu, display, surface, commits)
 		},
-		// SAFETY: the connection lives for the process and closing the X
-		// window drops the app and its GPU surface before destroying it.
-		stencil_platform::GpuSurface::Xcb { connection, screen, window } => unsafe {
-			Surface::from_xcb(gpu, connection, screen, window)
+		// SAFETY: the connection lives for the process and the owner keeps
+		// this X window alive through the last driver reference.
+		stencil_platform::GpuSurface::Xcb { connection, screen, window, owner } => unsafe {
+			Surface::from_xcb(gpu, connection, screen, window, owner)
 		},
 	}
 }

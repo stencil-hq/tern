@@ -8258,6 +8258,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows",
+ "x11rb",
 ]
 
 [[package]]
