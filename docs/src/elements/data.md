@@ -1417,7 +1417,7 @@ local ui = tern.ui
 
 tern.block.define("graph", {
 	init = function(cx, args, saved)
-		return { chart = cx:blob(tern.fs.read("graph.png"), "image/png") }
+		return { chart = cx:blob(tern.fs.read_sync("graph.png"), "image/png") }
 	end,
 	view = function(state, cx)
 		return {

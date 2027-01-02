@@ -181,8 +181,11 @@ come back as integers.
 Raises `tern.json.decode: <parser message>` for invalid JSON.
 
 ```lua
-local cfg = tern.json.decode(tern.fs.read("config.json"))
-local port = cfg.port or 8080
+tern.fs.read("config.json"):next(function(text, err)
+	if text == nil then error(err) end
+	local port = tern.json.decode(text).port or 8080
+	tern.log.info("port " .. port)
+end)
 ```
 
 ### `tern.json.array`
@@ -247,7 +250,11 @@ Carly's VM have it. A digest given in base64 compares after
 `tern.base64.decode` and hex encoding, or hash the other way round:
 
 ```lua
-local ok = tern.sha256(tern.fs.read(path, 64 * 1024 * 1024)) == expected_hex
+tern.fs.read(path, 64 * 1024 * 1024):next(function(bytes, err)
+	if bytes == nil then error(err) end
+	local ok = tern.sha256(bytes) == expected_hex
+	tern.log.info(if ok then "checksum matches" else "checksum differs")
+end)
 ```
 
 ## Time and environment
@@ -346,8 +353,8 @@ end)
 
 Carly's `lua` calls use `await(a)` instead of callbacks. Her VM captures `print`,
 has a 64 MiB memory limit and exposes `loadstring`. `require("name")` loads a saved
-snippet; use `tern.fs.read` and `loadstring` for source from any path. Her
-environment, filesystem, process and network APIs have ordinary window-plugin
+snippet; use `await(tern.fs.read(path))` and `loadstring` for source from any
+path. Her environment, filesystem, process and network APIs have ordinary window-plugin
 capabilities, including in async callbacks. Relative filesystem paths resolve
 against her VM's working directory; plugin registration APIs remain unavailable.
 Normal argument validation, operation failures, deadlines and resource budgets
@@ -396,7 +403,8 @@ tern.kv.set("runs", runs)
 ### `tern.fs`
 
 ```lua
-tern.fs.read: (path: string, max_bytes: number?) -> string
+tern.fs.read: (path: string, max_bytes: number?) -> Awaitable<string>
+tern.fs.read_sync: (path: string, max_bytes: number?) -> string -- host half only
 tern.fs.write: (path: string, text: string) -> Awaitable<nil>
 tern.fs.list: (path: string) -> { string }
 tern.fs.exists: (path: string) -> boolean
@@ -410,15 +418,17 @@ working directory; `~` is not expanded.
 
 | Function | Behavior | File error |
 | --- | --- | --- |
-| `read(path, max_bytes?)` | Raw bytes (not checked for UTF-8); an optional nonnegative integer byte bound requires a regular, non-symlink file | `tern.fs.read <path>: <error>` |
+| `read(path, max_bytes?)` | Off-thread, raw bytes (not checked for UTF-8); an optional nonnegative integer byte bound requires a regular, non-symlink file | Awaitable fails with `tern.fs.read <path>: <error>` |
+| `read_sync(path, max_bytes?)` | Host half only: `read`, but returns the bytes and blocks the plugin's worker; for handlers that must answer before they return (`spawn`, `reopen`, a block's `init`) | `tern.fs.read_sync <path>: <error>` |
 | `write(path, text)` | Off-thread, creates or truncates the file and writes `text`; parent directories must exist | Awaitable fails with `tern.fs.write <path>: <error>` |
 | `list(path)` | Entry names of a directory, sorted, as an array | `tern.fs.list <path>: <error>` |
 | `exists(path)` | Whether the path exists (follows symlinks) | never |
 | `mkdir(path)` | Creates the directory and missing parents; an existing directory is fine | `tern.fs.mkdir <path>: <error>` |
 | `remove(path)` | Removes a file or symlink, or a directory with everything in it, without blocking the caller | `tern.fs.remove <path>: <error>` (in the awaitable) |
 
-The path in the error is the resolved absolute path. `remove` raises if the
-caller lacks permission to start it. Handle completion and filesystem errors
+The path in the error is the resolved absolute path. `read` and `read_sync`
+raise at once for a bad `max_bytes`, and `remove` raises if the caller lacks
+permission to start it. Handle completion and filesystem errors
 in `:next(function(_, err, cx) … end)`, or use `await` in Carly Lua.
 
 Use `tern.fs.read(path, 64 * 1024)` for untrusted small files. With a bound,
@@ -431,13 +441,15 @@ and a one-byte probe. This is implemented on both Unix and Windows.
 Symlinks in ancestor directories are still resolved normally. Without the
 bound, `read` retains ordinary filesystem read semantics, including following
 symlinks and unbounded allocation. A bound is not a wall-clock deadline:
-regular-file reads on slow disks or network filesystems can still block.
+on slow disks or network filesystems `read` can settle late, and `read_sync`
+can still block.
 
-`write` returns immediately. Its awaitable settles with nil on success or an
-error string on failure. Writes can overlap; start any operation that depends
-on a write completing in its `:next` callback. The other file calls block the
-context's thread. In the window context that is the UI thread: keep reads
-small, and move large or slow work to `tern.process.run`.
+`read` and `write` return immediately. Their awaitables settle with the bytes
+or nil on success, or an error string on failure. Calls can overlap; start
+any operation that depends on a write completing in its `:next` callback.
+`read_sync`, `list`, `exists` and `mkdir` block the context's thread. In the
+window context that is the UI thread: move large directories and slow work to
+`tern.process.run`.
 
 ```lua
 local notes = tern.plugin.data .. "/notes"

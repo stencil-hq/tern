@@ -58,7 +58,7 @@ the plugin's own folder.
 
 ### Measuring before reading
 
-`tern.fs.read` reads the whole file into memory first, in the daemon's
+`tern.fs.read` reads the whole file into memory off the worker, in the daemon's
 process, and only then hands it to Luau. A 2 GB log someone named
 `.json` would be read in full before any check could run. So the block
 asks `wc -c` for the size first, through `tern.process.run`, which does not
@@ -71,7 +71,7 @@ process can be started at all (`tern.process.run` raises, as it does on
 iOS), it reads directly and checks the length afterwards.
 
 The limit comes from the host's call budget. Parsing happens in the
-process callback, which is one call into the plugin with a 2-second
+read's `:next` callback, which is one call into the plugin with a 2-second
 budget; a call that runs longer fails, and Tern pauses that hook for a
 while. A 4 MiB file parses within the budget on an Apple M4
 Max. Slower machines have less headroom, and a larger limit would turn a

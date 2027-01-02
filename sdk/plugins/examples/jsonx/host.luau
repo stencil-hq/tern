@@ -428,18 +428,8 @@ local function relayout(state: State)
 	end
 end
 
--- Reads and parses the file now; on success the tree replaces any problem.
-local function read(state: State)
-	local path = state.path :: string
-	local ok, src = pcall(tern.fs.read, path)
-	if not ok then
-		state.problem = {
-			kind = "read",
-			title = "Could not read " .. state.name,
-			text = tostring(src),
-		}
-		return
-	end
+-- Parses the file's text; on success the tree replaces any problem.
+local function show(state: State, src: string)
 	if #src > MAX_BYTES then -- it grew since `wc`, or `wc` was not there
 		state.bytes = #src
 		state.problem = {
@@ -465,7 +455,7 @@ local function read(state: State)
 				kind = "parse",
 				title = state.name .. " is not valid JSON",
 				text = err.msg,
-				diag = locate(src, err.pos, err.msg, path),
+				diag = locate(src, err.pos, err.msg, state.path :: string),
 			}
 		else
 			state.problem = { kind = "read", title = "Could not parse " .. state.name, text = tostring(err) }
@@ -479,6 +469,23 @@ local function read(state: State)
 	relayout(state)
 end
 
+-- Reads the file off the worker, then shows its tree or the problem.
+local function read(state: State)
+	tern.fs.read(state.path :: string):next(function(src, err)
+		state.loading = false
+		if src then
+			show(state, src)
+		else
+			state.problem = {
+				kind = "read",
+				title = "Could not read " .. state.name,
+				text = tostring(err),
+			}
+		end
+		state.cx:render()
+	end)
+end
+
 -- Loads the file in the background: `wc -c` measures it first, so a huge
 -- file is refused before it is read into memory.
 local function load(state: State)
@@ -489,25 +496,24 @@ local function load(state: State)
 	local argv = { "wc", "-c", "--", state.path :: string }
 	local started = pcall(function()
 		tern.process.run(argv, { timeout_ms = 5000 }, function(result: ProcessResult, _)
-			state.loading = false
 			local size = tonumber(string.match(result.stdout, "^%s*(%d+)"))
 			if result.status == 0 and size and size > MAX_BYTES then
+				state.loading = false
 				state.bytes = size
 				state.problem = {
 					kind = "large",
 					title = state.name .. " is too large to explore",
 					text = state.name .. " is " .. bytes(size) .. "; JSON Explorer reads files up to " .. bytes(MAX_BYTES) .. ".",
 				}
+				state.cx:render()
 			else
 				-- wc failing (no such file, a directory) is reported by the read.
 				read(state)
 			end
-			state.cx:render()
 		end)
 	end)
 	if not started then
 		-- No `wc` here (or no processes at all): read directly.
-		state.loading = false
 		read(state)
 	end
 end

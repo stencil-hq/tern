@@ -120,7 +120,7 @@ When a call is made from inside another call in the same VM, the inner call
 keeps the outer call's deadline if it is earlier.
 
 A budget counts the time Lua runs. Time spent in native code doesn't count:
-Tern's API (`cx.board:open`, `cx.agents:list`, `tern.fs.read`,
+Tern's API (`cx.board:open`, `cx.agents:list`, `tern.fs.list`,
 `tern.process.run`), compiling a module for `require`, a long builtin (a huge
 `string.rep`), or the thread waiting for the CPU. A timer that fires late
 starts its budget when it runs, not when it was due. So that a loop of slow
@@ -137,12 +137,14 @@ window, 400 ms in a chrome formatter, 200 s in a host half) with
 Budgets are enforced through Luau's interrupt, which runs at function calls,
 returns and loop iterations. A native call is never stopped midway: Tern
 checks again when it returns, and a call that never returns hangs its
-thread. An unbounded `tern.fs.read` of a FIFO, or of a file on a network
-mount that stopped answering, blocks the window for as long as it waits,
-which may be until Tern is killed; pass `max_bytes`, which refuses anything
-but a regular file. `tern.process.run` starts its process on the calling
-thread before it returns, so starting a slow program (a shell with a heavy
-profile, PowerShell on Windows) takes the UI thread's time too.
+thread. In a window, `tern.fs.list`, `exists` or `mkdir` on a network mount
+that stopped answering blocks the window for as long as it waits, which may
+be until Tern is killed; `tern.fs.read`, `write` and `remove` wait on another
+thread. In a host half, `tern.fs.read_sync` blocks the plugin's worker the
+same way, and without `max_bytes` also on a FIFO. `tern.process.run` starts
+its process on the calling thread before it returns, so starting a slow
+program (a shell with a heavy profile, PowerShell on Windows) takes the UI
+thread's time too.
 
 Budgets catch accidents: an infinite loop, a parse that grew with its input.
 Long work belongs in `tern.process.run`, or spread across `tern.timer`

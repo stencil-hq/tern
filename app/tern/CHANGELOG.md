@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Breaking Changes
+
+- Plugins: `tern.fs.read` returns an awaitable so a slow disk can't freeze the window; use `:next`, or `tern.fs.read_sync` in host halves
+
 ## 1.1.0
 
 ### Added

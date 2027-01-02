@@ -14,7 +14,7 @@ limit and an environment that holds less than you might expect.
 | `tern.on("spawn", fn(spec) -> spec?)` | Adding variables to a shell before it starts |
 | `tern.on("cwd")`, `EffectCx:toast` | Telling a running shell that the files where it is now differ |
 | `tern.on("pane_exited")` | Forgetting a pane's baseline |
-| `tern.fs.exists`, `tern.fs.read(path, max_bytes)` | Walking up the tree and safely bounding regular-file reads |
+| `tern.fs.exists`, `tern.fs.read_sync(path, max_bytes)` | Walking up the tree and safely bounding regular-file reads |
 | `tern.block.define`, `tern.kv` | Reviewing and approving exact file contents on the host |
 | `tern.getenv` | The daemon's own environment, as a fallback for `${NAME}` |
 | `tern.log.warn` | Reporting malformed lines without interrupting anyone |
@@ -143,9 +143,10 @@ render in the same plugin delays the filter. The approval block reads and
 renders only bounded files; it shares that queue with the filter.
 
 The work per spawn is one `exists` per ancestor directory (typically four
-to eight) and one `read` per file found. `tern.fs` has no `stat`, so the
-plugin cannot ask whether a file changed since the last spawn. It caches by
-content instead:
+to eight) and one `read_sync` per file found: the filter has to return the
+environment, so it cannot wait for `tern.fs.read`. `tern.fs` has no `stat`,
+so the plugin cannot ask whether a file changed since the last spawn. It
+caches by content instead:
 
 | Cache key | Cost per spawn | Staleness |
 | --- | --- | --- |

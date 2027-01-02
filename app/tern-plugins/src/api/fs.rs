@@ -1,6 +1,7 @@
 //! Files on the context's machine. Relative paths resolve against the plugin
-//! directory. `write` and `remove` complete through an awaitable; the other
-//! calls run inline.
+//! directory. `read`, `write` and `remove` complete through an awaitable; the
+//! other calls run inline. `read_sync` exists only in the host half, whose
+//! worker thread may wait for the disk.
 
 use std::{
 	fs,
@@ -13,7 +14,32 @@ use mlua::{Lua, LuaSerdeExt, Table};
 use stencil_i18n::{active_locale, with_locale};
 use stencil_thread::{Qos, blocking};
 
-use crate::vm::State;
+use crate::vm::{Context, State};
+
+/// Reads `path` whole, or as a regular file of at most `bound` bytes; `verb`
+/// names the calling function in the error.
+fn read(verb: &str, path: &Path, bound: Option<usize>) -> Result<Vec<u8>, String> {
+	match bound {
+		Some(bound) => read_bounded(path, bound),
+		None => fs::read(path),
+	}
+	.map_err(|e| io_error(verb, path, e))
+}
+
+/// Checks the `max_bytes` argument of a read.
+fn read_bound(max_bytes: Option<f64>) -> mlua::Result<Option<usize>> {
+	match max_bytes {
+		Some(bound)
+			if !bound.is_finite()
+				|| bound < 0.0
+				|| bound.fract() != 0.0
+				|| bound >= usize::MAX as f64 =>
+		{
+			Err(mlua::Error::runtime(stencil_i18n::tr!("fs.invalid_bound")))
+		},
+		bound => Ok(bound.map(|bound| bound as usize)),
+	}
+}
 
 /// Bounded reads never open a FIFO in blocking mode or follow a final symlink.
 /// Check the opened handle too: the path may have been replaced after the stat.
@@ -117,28 +143,33 @@ pub(super) fn install(lua: &Lua, tern: &Table, state: &Rc<State>) -> mlua::Resul
 	};
 	let fail = |verb| move |p: &Path, e| mlua::Error::runtime(io_error(verb, p, e));
 
-	let at = path(state);
+	let reader = Rc::clone(state);
 	t.set(
 		"read",
 		lua.create_function(move |lua, (p, max_bytes): (String, Option<f64>)| {
-			let p = at(&p);
-			let bytes = match max_bytes {
-				Some(bound) => {
-					if !bound.is_finite()
-						|| bound < 0.0
-						|| bound.fract() != 0.0
-						|| bound >= usize::MAX as f64
-					{
-						return Err(mlua::Error::runtime(stencil_i18n::tr!("fs.invalid_bound")));
-					}
-					read_bounded(&p, bound as usize)
-				},
-				None => fs::read(&p),
-			}
-			.map_err(|e| fail("read")(&p, e))?;
-			lua.create_string(bytes)
+			let p = reader.resolve(&p);
+			let bound = read_bound(max_bytes)?;
+			let locale = active_locale();
+			super::awaitable::run(
+				lua,
+				&reader,
+				"fs.read",
+				|job| blocking::run(Qos::User, job),
+				move || with_locale(locale, || read("read", &p, bound).map(Some)),
+			)
 		})?,
 	)?;
+	if state.context == Context::Host {
+		let at = path(state);
+		t.set(
+			"read_sync",
+			lua.create_function(move |lua, (p, max_bytes): (String, Option<f64>)| {
+				let bytes =
+					read("read_sync", &at(&p), read_bound(max_bytes)?).map_err(mlua::Error::runtime)?;
+				lua.create_string(bytes)
+			})?,
+		)?;
+	}
 	let writer = Rc::clone(state);
 	t.set(
 		"write",
@@ -278,6 +309,71 @@ mod tests {
 
 	#[cfg(target_os = "linux")]
 	#[test]
+	fn window_read_returns_before_the_source_opens() {
+		use std::{
+			ffi::CString,
+			io::Write,
+			os::unix::ffi::OsStrExt,
+			time::{Duration, Instant},
+		};
+
+		use stencil_thread::{Builder, Qos, Wake};
+
+		use crate::vm::{Awaitable, Context, Owner, Profile, Setup, Vm};
+
+		let tmp = tempfile::tempdir().unwrap();
+		let fifo = tmp.path().join("blocked");
+		let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+		// SAFETY: `name` is a live NUL-terminated path.
+		assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+
+		let (wake, ready) = flume::bounded(1);
+		let vm = Vm::new(Setup {
+			context: Context::Window,
+			owner:   Owner { dir: tmp.path().to_owned(), ..Owner::default() },
+			profile: Profile::Plugin,
+			data:    tmp.path().join("data"),
+			wake:    Wake::Channel(wake),
+			clock:   crate::clock::Clock::default(),
+		})
+		.unwrap();
+		let api: Table = vm.api().get("fs").unwrap();
+		assert!(!api.contains_key("read_sync").unwrap(), "a window could wait for the disk");
+		let read: mlua::Function = api.get("read").unwrap();
+
+		let bound = Duration::from_secs(2);
+		let (returned, release) = flume::bounded(1);
+		let writer = Builder::new("fs-test-writer", Qos::User)
+			.spawn(move || {
+				let returned_before_open = release.recv_timeout(bound).is_ok();
+				// Open even on timeout so a synchronous read can finish.
+				let mut writer = fs::OpenOptions::new().write(true).open(fifo).unwrap();
+				writer.write_all(b"a\0b").unwrap();
+				returned_before_open
+			})
+			.unwrap();
+
+		let result = read.call::<mlua::AnyUserData>("blocked");
+		let _ = returned.send(());
+		assert!(writer.join().unwrap(), "tern.fs.read waited for the source to open");
+
+		let value = result.unwrap();
+		let id = value.borrow::<Awaitable>().unwrap().id;
+		let deadline = Instant::now() + bound;
+		let text = loop {
+			let _ = vm.ready();
+			if let Some(result) = vm.outcome(id) {
+				break result.unwrap();
+			}
+			ready
+				.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+				.unwrap();
+		};
+		assert_eq!(text.as_string().unwrap().as_bytes(), b"a\0b");
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
 	fn window_write_returns_before_the_destination_opens() {
 		use std::{
 			ffi::CString,
@@ -367,12 +463,14 @@ mod tests {
 		})
 		.unwrap();
 		let api: Table = vm.api().get("fs").unwrap();
+		let read_sync: mlua::Function = api.get("read_sync").unwrap();
+		assert_eq!(read_sync.call::<String>("env").unwrap(), "safe");
+		assert_eq!(read_sync.call::<String>(("env", 4)).unwrap(), "safe");
+		assert!(read_sync.call::<String>(("env", 3)).is_err());
 		let read: mlua::Function = api.get("read").unwrap();
-		assert_eq!(read.call::<String>("env").unwrap(), "safe");
-		assert_eq!(read.call::<String>(("env", 4)).unwrap(), "safe");
-		assert!(read.call::<String>(("env", 3)).is_err());
 		for bound in [-1.0, 1.5, f64::NAN, f64::INFINITY] {
-			assert!(read.call::<String>(("env", bound)).is_err());
+			assert!(read_sync.call::<mlua::Value>(("env", bound)).is_err());
+			assert!(read.call::<mlua::Value>(("env", bound)).is_err());
 		}
 	}
 

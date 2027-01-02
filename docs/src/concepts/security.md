@@ -37,7 +37,7 @@ plugin from hurting Tern; it does not keep a hostile plugin from hurting you.
 | Sandbox feature | Protects against | Does not stop |
 | --- | --- | --- |
 | No `io`, no `os.execute`, `os.getenv` or `os.remove` | Code reaching the system by accident, outside `tern`'s error handling | `tern.fs`, `tern.process` and `tern.getenv`, which do the same things |
-| `require` confined to the package directory | A module path that silently loads someone else's code | `tern.fs.read` of any file |
+| `require` confined to the package directory | A module path that silently loads someone else's code | `tern.fs.read` or `tern.fs.read_sync` of any file |
 | Read-only built-in libraries | One module breaking `string` or `table` for the others | Anything outside the VM |
 | Time budgets (4 ms, 50 ms, 2 s) | An infinite loop freezing a window or a worker | Long work moved into a process or spread over timers |
 | 256 MiB memory limit | A runaway table exhausting the process | A process the plugin starts |

@@ -534,7 +534,7 @@ documents every kind and its props; an unknown kind is rejected by Tern when
 the node is shown, not by the builder.
 
 ```lua
-local id = cx:blob(tern.fs.read("chart.png"), "image/png")
+local id = cx:blob(tern.fs.read_sync("chart.png"), "image/png")
 return { main = tern.ui.col({ tern.ui.node("image", { blob = id, alt = "Chart" }) }) }
 ```
 
