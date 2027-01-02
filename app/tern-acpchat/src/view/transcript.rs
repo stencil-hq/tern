@@ -288,6 +288,8 @@ fn turn(
 		if run.len() > 1 {
 			i += run.len();
 			out.block(tools::reads(&run, &tcx));
+			let notes = run.iter().filter_map(|tool| tools::spotlight(tool));
+			out.blocks.extend(notes);
 			continue;
 		}
 		i += 1;
@@ -312,7 +314,10 @@ fn turn(
 			},
 			Block::Image(blob) => out.part(at, ui::image().key(block_key).blob(blob.as_str()).into()),
 			Block::Attachment(a) => out.part(at, attachment(a, block_key)),
-			Block::Tool(tool) => out.block(tools::node(tool, &tcx)),
+			Block::Tool(tool) => {
+				out.block(tools::node(tool, &tcx));
+				out.blocks.extend(tools::spotlight(tool));
+			},
 			Block::Plan(entries) => {
 				out.block(tools::plan(entries, entry, live, transcript.fold(&format!("plan-{entry}"))));
 			},

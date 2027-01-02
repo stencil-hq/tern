@@ -10843,6 +10843,9 @@ vi = "Gần chạm {limit}"
 zh-Hans = "接近{limit}"
 zh-Hant = "接近{limit}"
 
+[view_tools.spotlight]
+en = "Spotlight kept {kept} of {lines} lines and saved {saved} tokens"
+
 [view_tools_agents.background]
 en = "background"
 ar = "في الخلفية"

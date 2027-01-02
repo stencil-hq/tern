@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### omp & agent chats
+
+- Agent chats show what Spotlight kept out of a result: a star with the tokens saved, on the call and on the turn, as in omp chats
+
 ## 1.1.0
 
 ### Added

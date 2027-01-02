@@ -44,7 +44,7 @@ use stencil_filetype::FileType;
 use tern_sdk::ui::{self, BadgeSpec, CodeMark, Hunk, Node, Span, Text, ToolPreview};
 pub use todo::{plan, plan_doc};
 
-use super::{Action, Context};
+use super::{Action, Context, grouped};
 use crate::{
 	model::{Attachment, Tool, ToolStatus},
 	msg::Msg,
@@ -499,8 +499,52 @@ fn plain_title(tool: &Tool) -> Option<String> {
 	(!t.is_empty()).then(|| t.to_owned())
 }
 
+/// What Spotlight left out of `tool`'s result, as the note omp sends for it
+/// (key `spotlight:<toolCallId>`): its star and figure show on the call's line
+/// and add up on the work's head.
+///
+/// A plugin that shaped the result says so in its last line: `[Spotlight:
+/// saved 1234 tokens, kept 120 of 3400 lines. Hidden lines: …]`.
+pub fn spotlight(tool: &Tool) -> Option<Node<Msg>> {
+	/// omp's star, which the window makes a shooting one for a large saving.
+	const STAR: &str = "\u{f005}";
+	let said = |text: &&str| !text.trim().is_empty();
+	let raw = tool.raw_output.as_ref();
+	let text = raw
+		.and_then(Value::as_str)
+		.filter(said)
+		.or_else(|| texts(tool).map(unfence).rfind(said))
+		// A command's.
+		.or_else(|| raw?.get("output")?.as_str())?;
+	let last = text.trim_end().rsplit('\n').next()?;
+	let counts = last.strip_prefix("[Spotlight: saved ")?.strip_suffix(']')?;
+	let (saved, rest) = counts.split_once(" tokens, kept ")?;
+	let (kept, rest) = rest.split_once(" of ")?;
+	let (lines, _) = rest.split_once(" lines. Hidden lines: ")?;
+	let count = |n: &str| n.parse::<u64>().ok();
+	let (saved, kept, lines) = (count(saved)?, count(kept)?, count(lines)?);
+	if kept > lines {
+		return None;
+	}
+	let words = stencil_i18n::tr!(
+		"view_tools.spotlight",
+		kept = grouped(kept),
+		lines = grouped(lines),
+		saved = grouped(saved)
+	);
+	Some(
+		ui::text([Span::new(STAR).style("icon"), Span::new(words)])
+			.key(format!("spotlight:{}", tool.id))
+			.role("omp.tool.spotlight")
+			.tone("accent")
+			// The figure the host reads, whatever order a language puts them in.
+			.aria(format!("Spotlight: {saved}"))
+			.into(),
+	)
+}
+
 /// The texts of the call's `content` items.
-fn texts(tool: &Tool) -> impl Iterator<Item = &str> {
+fn texts(tool: &Tool) -> impl DoubleEndedIterator<Item = &str> {
 	tool.content.iter().filter_map(|c| match c {
 		acp::ToolCallContent::Content(acp::Content {
 			content: acp::ContentBlock::Text(t), ..

@@ -154,7 +154,11 @@ impl Main {
 		while let Some((i, part)) = parts.next() {
 			nodes.push(match part {
 				ChildPart::Prompt(text) => assignment(&format!("prompt:{i}"), text),
-				ChildPart::Call(call) => tools::node(call, &tools),
+				ChildPart::Call(call) => {
+					nodes.push(tools::node(call, &tools));
+					nodes.extend(tools::spotlight(call));
+					continue;
+				},
 				ChildPart::Reply(text) => reply(i).child(ui::md(text).key("text")).into(),
 				ChildPart::Thought { text, started, took } => {
 					let live = running && parts.peek().is_none();
@@ -603,6 +607,28 @@ mod tests {
 		]);
 		assert_eq!(t.subagents()[0].output, "Done.\n\nDone.");
 		assert_eq!(t.last_assistant_text().as_deref(), Some("I asked for a comparison."));
+	}
+
+	#[test]
+	fn a_subagents_own_view_says_what_spotlight_saved() {
+		let mut t = agy_parent();
+		let step = |step: Value| serde_json::from_value(step).expect("a step");
+		observe(&mut t, ToolStatus::Done, vec![
+			step(json!({"type": "PLANNER_RESPONSE", "step_index": 1, "status": "DONE",
+				"created_at": "2026-01-01T00:00:00Z",
+				"tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}]})),
+			step(json!({"type": "GENERIC", "step_index": 2, "status": "DONE",
+				"content": "a\n[Spotlight: saved 1234 tokens, kept 1 of 50 lines. Hidden lines: …]"})),
+		]);
+		let child = child_view(&t, &mut Main::child(t.observed().next().unwrap()));
+		let mut nodes = vec![&child];
+		let mut saved = 0;
+		while let Some(node) = nodes.pop() {
+			let role = node.props().get("role");
+			saved += usize::from(role.is_some_and(|role| role == "omp.tool.spotlight"));
+			nodes.extend(node.child_nodes());
+		}
+		assert_eq!(saved, 1);
 	}
 
 	#[test]

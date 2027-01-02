@@ -1681,3 +1681,62 @@ fn preempted_turn_ends_without_abort_error_and_cancels_open_tools() {
 	let nodes = render(&t);
 	assert!(with_role(&nodes[1], "omp.assistant.abort").is_empty());
 }
+
+/// A plugin that shaped a result says so in its last line.
+#[test]
+fn what_spotlight_saved_shows_after_the_call_it_shaped() {
+	let mut t = Transcript::new();
+	t.submit("go", 0, 1_000);
+	let call = |id: &str, kind: &str, input: Value, text: &str| {
+		json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": id, "kind": kind,
+			"status": "completed", "rawInput": input,
+			"content": [{"type": "content", "content": {"type": "text", "text": text}}]})
+	};
+	let shaped = |saved: u64| {
+		format!(
+			"a\n… [hidden 2-3399]\nb\n[Spotlight: saved {saved} tokens, kept 2 of 3400 lines. Hidden \
+			 lines: read_file Path=\"/out.txt\" StartLine/EndLine (inclusive).]\n"
+		)
+	};
+	let ls = json!({"command": "ls"});
+	apply(&mut t, call("ls", "execute", ls.clone(), &shaped(1_234)), 1_100);
+	for (id, other) in [
+		("plain", "[Spotlight: saved by the bell]"),
+		("cut", "[Spotlight: saved 1200 tokens, kept 2 of 50 lines"),
+		("more", "[Spotlight: saved 900 tokens, kept 5 of 2 lines. Hidden lines: none.]"),
+		("else", "[Spotlight: saved 900 tokens, kept 2 of 5 lines. And so on.]"),
+	] {
+		apply(&mut t, call(id, "execute", ls.clone(), other), 1_200);
+	}
+	// A result in a code fence, with nothing in the block after it, and one that
+	// only came as a command's output.
+	let mut fenced = call("fenced", "execute", ls.clone(), &format!("```\n{}```", shaped(77)));
+	let blocks = fenced["content"].as_array_mut().expect("the content");
+	blocks.push(json!({"type": "content", "content": {"type": "text", "text": " "}}));
+	apply(&mut t, fenced, 1_250);
+	let mut raw = call("raw", "execute", ls, "");
+	raw["content"] = json!([]);
+	raw["rawOutput"] = json!({"output": shaped(88), "exit_code": 0});
+	apply(&mut t, raw, 1_260);
+	apply(&mut t, call("one", "read", json!({"path": "/a.rs"}), &shaped(56)), 1_300);
+	apply(&mut t, call("two", "read", json!({"path": "/b.rs"}), &shaped(12_345)), 1_400);
+	let nodes = render(&t);
+	let notes: Vec<_> = nodes
+		.iter()
+		.enumerate()
+		.filter(|(_, node)| node.props()["role"] == "omp.tool.spotlight")
+		.map(|(at, node)| {
+			let before = nodes[..at]
+				.iter()
+				.rfind(|node| node.props()["role"] != "omp.tool.spotlight")
+				.expect("a call");
+			(before.kind(), node.props()["spans"].clone())
+		})
+		.collect();
+	let said = |saved: &str| {
+		json!([{"t": "\u{f005}", "s": "icon"},
+			{"t": format!("Spotlight kept 2 of 3,400 lines and saved {saved} tokens")}])
+	};
+	let saved = ["1,234", "77", "88", "56", "12,345"];
+	assert_eq!(notes, saved.map(|saved| ("tool", said(saved))));
+}
