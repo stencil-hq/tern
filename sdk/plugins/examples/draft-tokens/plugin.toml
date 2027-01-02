@@ -1,0 +1,7 @@
+schema = 1
+id = "draft-tokens"
+name = "Draft Tokens"
+version = "0.1.0"
+description = "Marks the slash commands and skills in an agent chat's draft as you type."
+icon = "sparkle"
+window = "window.luau"

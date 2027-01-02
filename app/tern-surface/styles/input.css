@@ -50,6 +50,7 @@
 		color: var(--t2);
 	}
 	.sf-ed-scroll {
+		position: relative;
 		flex: 1;
 		min-width: 0;
 	}

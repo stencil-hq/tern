@@ -582,6 +582,9 @@ struct Ed {
 	/// ([`go_offline`]), drawn in place of the program's text until the
 	/// program shows it ([`resend`]).
 	unsent:     Option<Unsent>,
+	/// A draft of this view's (unsent, queued or replayed) is drawn in place
+	/// of the program's text ([`local`]).
+	local:      bool,
 	/// The text's geometry as last read for the host's text system
 	/// ([`host_text`]); dropped when the text draws anew.
 	geom:       Option<Geom>,
@@ -1502,6 +1505,7 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	}
 	ed.cursor = shown_sel.head;
 	ed.reported = cursor;
+	ed.local = draft.is_some();
 	ed.anchor = anchor.map(|_| shown_sel.anchor);
 	ed.modal = mode.is_some() || readonly;
 	ed.prompt = prompt;
@@ -2637,7 +2641,7 @@ fn pointer_down(st: &mut State, ui: &mut Document, ev: &mut Event, id: &str) {
 	if st
 		.nodes
 		.get(id)
-		.is_some_and(|m| part_at(ui, m.el, ev.target).is_some())
+		.is_some_and(|m| on_part(ui, m.el, ev.target))
 	{
 		ev.keep_focus();
 		return;
@@ -2689,7 +2693,7 @@ fn hold(st: &mut State, ui: &mut Document, ev: &mut Event, id: &str) {
 	let Some(m) = st.nodes.get_mut(id) else {
 		return;
 	};
-	if ui.has_class(m.el, "readonly") || part_at(ui, m.el, ev.target).is_some() {
+	if ui.has_class(m.el, "readonly") || on_part(ui, m.el, ev.target) {
 		return;
 	}
 	ev.prevent();
@@ -2832,7 +2836,7 @@ fn pointer_up(st: &mut State, ui: &mut Document, ev: &Event, id: &str) {
 	if st
 		.nodes
 		.get(id)
-		.is_some_and(|m| part_at(ui, m.el, ev.target).is_some())
+		.is_some_and(|m| on_part(ui, m.el, ev.target))
 	{
 		return;
 	}
@@ -3003,6 +3007,49 @@ fn runs(ui: &Document, flow: NodeId, d: &Drawn) -> Option<Vec<Run>> {
 		}
 	}
 	(at == d.text.len()).then_some(out)
+}
+
+/// Field `m`'s scroller and the text flow in it: where its text's marks
+/// ([`crate::notes`]) are drawn and what they move with. `None` for other
+/// kinds.
+pub(crate) fn flow(m: &Mounted) -> Option<(NodeId, NodeId)> {
+	let ed = m.get::<Ed>()?;
+	ed.scroll.zip(ed.text)
+}
+
+/// Whether field `m` draws a draft of this view's in place of the program's
+/// text, which the program's offsets don't count. `false` for other kinds.
+pub(crate) fn local(m: &Mounted) -> bool {
+	m.get::<Ed>().is_some_and(|ed| ed.local)
+}
+
+/// The document positions of bytes `from..to` of the program's text in field
+/// `m`, clamped to it; `None` when that is nothing, in a `secret` field or
+/// while a [`local`] draft draws in its place.
+pub(crate) fn text_span(
+	ui: &Document,
+	m: &Mounted,
+	from: usize,
+	to: usize,
+) -> Option<(TextPos, TextPos)> {
+	let ed = m
+		.get::<Ed>()
+		.filter(|ed| ed.secret.is_none() && !ed.local)?;
+	let (flow, d) = (ed.text?, ed.drawn.as_ref()?);
+	let to = d.text.floor_char_boundary(to);
+	let from = d.text.floor_char_boundary(from);
+	if from >= to {
+		return None;
+	}
+	let runs = runs(ui, flow, d)?;
+	// A start in the run holding it, an end in the run holding the byte
+	// before: neither reaches over a line break or the caret.
+	let first = runs.iter().find(|r| from < r.start + r.len)?;
+	let last = runs.iter().rfind(|r| r.start < to)?;
+	Some((
+		TextPos::new(ui, first.node, from.saturating_sub(first.start)),
+		TextPos::new(ui, last.node, (to - last.start).min(last.len)),
+	))
 }
 
 /// The text byte at document position `pos`, when it is in one of `runs`.
@@ -3409,6 +3456,12 @@ fn part_at(ui: &Document, el: NodeId, target: NodeId) -> Option<NodeId> {
 	ui.inclusive_ancestors(target)
 		.take_while(|&n| n != el)
 		.find(|&n| ui.has_class(n, "sf-in-act"))
+}
+
+/// Whether a press on `target` is a button's in field `el` (an addon's, or
+/// the badge of a note on its text, [`crate::notes`]), not its text's.
+fn on_part(ui: &Document, el: NodeId, target: NodeId) -> bool {
+	part_at(ui, el, target).is_some() || ui.closest(target, ".sf-note-badge").is_some()
 }
 
 /// A click in field `id` (element `el`): on an addon's button it sends the

@@ -1,6 +1,6 @@
 # Example Plugins
 
-Eight complete plugins ship in [the SDK](../index.md#the-sdk) under
+Nine complete plugins ship in [the SDK](../index.md#the-sdk) under
 [`plugins/examples/`](https://github.com/stencil-hq/tern/tree/main/sdk/plugins/examples).
 Each one solves a real problem end to end and is written against the
 current API, so it doubles as a reference for how the pieces fit together.
@@ -19,6 +19,7 @@ source.
 | [Project Workspaces](workspaces.md) (`workspaces`) | Opens the tabs and splits a project describes in `.tern/workspace.json` | Window | `cx.layout:tab` layouts, `window_start`, a `new_tab` override, a status segment, manifest CSS |
 | [Canvas Dashboard](../reference/api-window.md#canvas-cx) (`canvas-demo`) | Keeps a persistent dashboard with a Refresh action | Window | `cx.canvas` ownership, replica reads, keyed patches and owner-only `canvas_action` handlers |
 | [Word Hover](../reference/events.md#editor_hover) (`word-hover`) | Shows in the file editor's hover card where else the file uses the word under the pointer | Window | The `editor_hover` event, `ev:read()` of unsaved text, `ev:reply` Markdown, plural messages |
+| [Draft Tokens](../reference/events.md#draft_changed) (`draft-tokens`) | Marks the slash commands and skills in an agent chat's draft, in two colors | Window | The `draft_changed` event, `cx.session:annotate` with `"source"` ranges on a composer, a parser module |
 
 ## Which example to read
 
@@ -28,6 +29,7 @@ source.
 | Build an interactive block with keys and saved state | [JSON Explorer](jsonx.md), then [Review Queue](review-queue.md) |
 | Show persistent content without a host worker | [Canvas Dashboard](../reference/api-window.md#canvas-cx) |
 | Answer hovers in Tern's file editor | [Word Hover](../reference/events.md#editor_hover) |
+| Mark text in a chat's composer | [Draft Tokens](../reference/events.md#draft_changed) |
 | Run a program in the background and keep a view fresh | [Review Queue](review-queue.md) |
 | Take over how a kind of file opens | [JSON Explorer](jsonx.md) |
 | React to commands in every pane | [Long-Running Commands](longrun.md) |

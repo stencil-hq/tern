@@ -1100,6 +1100,7 @@ a fresh `cx`, except `window_start`, which receives only `cx`.
 | `title` | `({pane, title}, cx)` |
 | `agent_state` | `({pane, old, new}, cx)`: an agent's state, as `cx.agents:list()` gives it (`working`, `waiting_input`, `idle`, `exited`), changed; `old` is `nil` for an agent new since the last look |
 | `status_changed` | `({pane, state, outcome?}, cx)`: what a pane's program reports it is doing (OSC 7501) changed, in any pane, local or remote: `state` is `working`, `waiting_input` or `idle`, `outcome` `done` or `error` once it said how its work ended; `cx.session:panes()` gives the same as `status` ([Events](events.md#status_changed)) |
+| `draft_changed` | `({pane, app?, surface, node, text}, cx)`: the text in a chat's composer changed; `text` is the whole draft, `""` once sent or cleared, and `surface` and `node` are what a [note](#annotations) on it names ([Events](events.md#draft_changed)) |
 | `review_changed` | `({pane}, cx)`: a review of a local repository opened, or shows another source, side or file, or other files marked reviewed; read it with `cx.git:review(ev.pane)` |
 | `git_changed` | `({repo}, cx)`: the refs, working tree or running operation of a local repository Tern follows for a git view changed; read it with `cx.git:repo(ev.repo)` or `cx.git:status(ev.repo)` |
 | `settings_changed` | `({}, cx)`: a preference changed in this window, whatever changed it; read the current values with `cx.settings:get(key)` |
@@ -2002,7 +2003,9 @@ note: a highlight or an underline over each range's lines and an optional
 badge beside them, drawn over the text and never into it. The transcript,
 its Markdown and links, selecting, copying and what the program reads stay
 as they are. Notes follow the text as it wraps, reflows and redraws, and
-show again when a node scrolled out of reach comes back.
+show again when a node scrolled out of reach comes back. A note is drawn in
+the region its text is in (`main`, `dock` or `layer`); one on an `editor` or
+`input` is drawn inside the field, under its text, and scrolls with it.
 
 ```lua
 type NoteSpec = {
@@ -2024,7 +2027,12 @@ type NoteSpec = {
 | `annotations(pane)` | The plugin's notes on the pane, in the order set, as `annotate` takes them |
 
 A selection's ranges are note ranges as they are (their other fields are
-ignored), so marking what the user selected is one call. Ranges past the
+ignored), so marking what the user selected is one call. On an `editor` or
+`input`, `of = "source"` counts the bytes of its `text`, as
+[`draft_changed`](events.md#draft_changed) gives a composer's, without the
+prompt or suggestion drawn beside it; a `secret` field takes no such range. While
+the field draws typing its program doesn't have yet (the host's link is
+lost), such a range shows nothing. Ranges past the
 end of their node's text are cut to it; a range whose node isn't drawn
 shows nothing until it is. Overlapping notes all draw, the last set on top.
 Each tone wears its own tint in light and dark themes; `muted` takes the

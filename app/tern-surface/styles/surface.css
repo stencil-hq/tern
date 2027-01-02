@@ -291,11 +291,13 @@
 		box-shadow: 0 0 0 1px var(--warn);
 	}
 	/* a host's notes over the text (notes.rs): boxes over each range's lines and a badge, in an
-	   overlay at `main`'s origin like the find's. The boxes take no pointer and nothing selects or
-	   copies in the overlay, so the text reads, selects and copies as without them; the badge is
-	   a flat chip. Each tone wears its hue's tint (highlight), mark (underline) and ink (badge);
-	   `.muted` is the quiet variant, `.on` the one under the pointer */
-	.sf-region.sf-main > .sf-notes {
+	   overlay at the origin of the region holding the text, like the find's, or of a field's
+	   scroller, under its text. The boxes take no pointer and nothing selects or copies in the
+	   overlay, so the text reads, selects and copies as without them; the badge is a flat chip.
+	   Each tone wears its hue's tint (highlight), mark (underline) and ink (badge); `.muted` is
+	   the quiet variant, `.on` the one under the pointer */
+	.sf-region:is(.sf-main, .sf-dock, .sf-layer) > .sf-notes,
+	.sf-ed-scroll > .sf-notes {
 		position: absolute;
 		top: 0;
 		left: 0;

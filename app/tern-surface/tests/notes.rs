@@ -5,9 +5,9 @@
 use serde_json::json;
 use stencil_math::Vec2;
 use stencil_term::surface::part::Chat;
-use stencil_ui::{NodeId, NodeKind};
+use stencil_ui::{EditCommand, NodeId, NodeKind};
 use tern_surface::{
-	Output,
+	EditOp, EditSent, Output,
 	notes::{Look, Note, NoteAct, Of, Selected, TextRange},
 };
 
@@ -425,4 +425,242 @@ fn clicks_and_hovers_reach_the_notes_owner() {
 		("review/q1".into(), NoteAct::Enter),
 		("review/q1".into(), NoteAct::Leave),
 	]);
+}
+
+/// A chat whose dock holds editor `ed` with `props`, over a reply.
+fn draft(props: &serde_json::Value) -> Pane {
+	let mut pane = chat("Say **hello** to hello.");
+	pane.frame(json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+		{"id": "ed", "k": "editor", "p": props},
+		{"id": "hint", "k": "text", "p": {"text": "three queued prompts"}},
+	]}], ["focus", "ed"]]));
+	pane.sync();
+	pane
+}
+
+/// The bytes of `word` in the text `text` of node `node`.
+fn word(node: &str, text: &str, word: &str) -> TextRange {
+	let from = text.find(word).expect("in the text");
+	TextRange { node: node.into(), from, to: from + word.len(), of: Of::Source }
+}
+
+/// A note on a composer's draft counts the draft's own bytes, past a prompt,
+/// the caret inside the word and a ghost, and draws in the field under its
+/// text, not over the transcript.
+#[test]
+fn a_note_on_a_draft_draws_inside_its_field() {
+	let text = "é /review it";
+	let mut pane = draft(&json!({
+		"text": text, "cursor": 5, "prompt": "> ", "ghost": "ghost", "maxLines": 8,
+	}));
+	pane
+		.view
+		.set_notes(&mut pane.app.ui, vec![note("c", vec![word("ed", text, "/review")], None)]);
+	pane.sync();
+	let ui = &pane.app.ui;
+	let drawn = ui.query_all(".sf-note-mark").expect("selector");
+	let scroll = ui.query_all(".sf-ed-scroll").expect("selector")[0];
+	let layer = ui.parent(drawn[0]).expect("a layer");
+	assert_eq!(ui.parent(layer), Some(scroll));
+	assert_eq!(ui.children(scroll).first(), Some(&layer), "painted before the text");
+	assert!(
+		ui.query_all(".sf-main .sf-notes")
+			.expect("selector")
+			.is_empty()
+	);
+
+	// The marks end to end are the word: from after the space to before one.
+	let boxes: Vec<_> = drawn.iter().map(|&m| ui.rect_now(m).raw()).collect();
+	let flow = ui.query_all(".sf-ed-text").expect("selector")[0];
+	let at = |pane: &Pane, find: &str, past: usize| {
+		let ui = &pane.app.ui;
+		let node = ui
+			.children(flow)
+			.iter()
+			.copied()
+			.find(|&n| matches!(&ui.node(n).kind, NodeKind::Text(t) if t.contains(find)))
+			.expect("drawn");
+		let NodeKind::Text(t) = &ui.node(node).kind else {
+			unreachable!()
+		};
+		let offset = t.find(find).expect("there") + past;
+		ui.caret_rect(stencil_ui::TextPos::new(ui, node, offset))
+			.expect("laid out")
+			.x
+	};
+	let (left, right) = (at(&pane, "é ", "é ".len()), at(&pane, " it", 0));
+	let from = boxes.iter().map(|b| b.x).fold(f32::INFINITY, f32::min);
+	let to = boxes.iter().map(|b| b.right()).fold(0.0, f32::max);
+	assert!((from - left).abs() < 1.0 && (to - right).abs() < 1.0, "{boxes:?}: {left}..{right}");
+}
+
+/// A capped draft scrolls its marks along, and one scrolled out of the
+/// field takes no pointer.
+#[test]
+fn a_draft_scrolls_its_notes_along() {
+	let text = format!("/top\n{}/end", "line\n".repeat(12));
+	let mut pane = draft(&json!({"text": text, "cursor": 0, "maxLines": 3}));
+	let ranges = vec![word("ed", &text, "/top"), word("ed", &text, "/end")];
+	pane
+		.view
+		.set_notes(&mut pane.app.ui, vec![note("c", ranges, None)]);
+	pane.sync();
+	let before = marks(&mut pane);
+	assert_eq!(before.len(), 2);
+	let scroll = pane.app.ui.query_all(".sf-ed-scroll").expect("selector")[0];
+	let view = pane.app.ui.rect(scroll).raw();
+	assert!(view.contains(before[0].center()) && !view.contains(before[1].center()));
+
+	pane.app.ui.set_scroll(scroll, 0.0, 10_000.0);
+	pane.sync();
+	let after = marks(&mut pane);
+	let moved = before[0].y - after[0].y;
+	assert!(moved > view.h, "{before:?} then {after:?}");
+	assert!((before[1].y - after[1].y - moved).abs() < 0.5);
+	assert!(view.contains(after[1].center()), "the end shows");
+	// Measured anew while scrolled, they stay on their words.
+	pane.app.ui.set_viewport(500.0, 600.0, 1.0);
+	pane.sync();
+	let scroll_top = pane.app.ui.node(scroll).scroll[1];
+	let view = pane.app.ui.rect(scroll).raw();
+	let again = marks(&mut pane);
+	assert!((again[0].y - (view.y - scroll_top)).abs() < 6.0, "{again:?} in {view:?}");
+
+	note_outputs(&mut pane);
+	pane.move_to(again[1].center());
+	assert_eq!(note_outputs(&mut pane), [("review/c".into(), NoteAct::Enter)]);
+	pane.move_to(again[0].center());
+	assert_eq!(note_outputs(&mut pane), [("review/c".into(), NoteAct::Leave)]);
+}
+
+/// Typing, clicking, selecting and copying in a marked draft go on as
+/// without the mark: the click reaches the note and still places the caret.
+#[test]
+fn a_marked_draft_edits_as_without_the_note() {
+	let text = "/review now";
+	let mut pane = draft(&json!({"text": text, "cursor": 11}));
+	pane
+		.view
+		.set_notes(&mut pane.app.ui, vec![note("c", vec![word("ed", text, "/review")], None)]);
+	pane.sync();
+	pane.events();
+	let at = marks(&mut pane)[0].center();
+	let plain = {
+		let mut pane = draft(&json!({"text": text, "cursor": 11}));
+		pane.events();
+		pane.press(at, 1);
+		pane.release(at);
+		pane.events()
+	};
+	assert!(!plain.is_empty(), "the click places the caret");
+	pane.press(at, 1);
+	pane.release(at);
+	let (mut events, mut notes) = (Vec::new(), Vec::new());
+	for out in pane.view.take() {
+		match out {
+			Output::Event(ev) => events.push(ev),
+			Output::Note { id, act, .. } => notes.push((id, act)),
+			_ => {},
+		}
+	}
+	assert_eq!(events, plain);
+	assert!(notes.contains(&("c".into(), NoteAct::Click)), "{notes:?}");
+
+	// The word a double click selects is the draft's, and is no click on it.
+	pane.press(at, 2);
+	pane.release(at);
+	pane.sync();
+	let ui = &pane.app.ui;
+	let selected: String = ui
+		.query_all(".sf-ed-sel")
+		.expect("selector")
+		.into_iter()
+		.map(|run| ui.text_content(run))
+		.collect();
+	assert_eq!(selected, "review");
+	let copy = EditOp::Command(EditCommand::Copy);
+	let copied = pane
+		.view
+		.edit(&mut pane.app.ui, copy)
+		.and_then(|edited| edited.copy);
+	assert_eq!(copied.expect("a copy").text, "review");
+	assert!(!note_outputs(&mut pane).contains(&("review/c".into(), NoteAct::Click)));
+}
+
+/// A note's bytes count the program's text: over a draft kept here they
+/// would mark other words, so its marks wait until the program shows that.
+#[test]
+fn notes_on_a_field_wait_while_it_draws_a_local_draft() {
+	let mut pane = draft(&json!({"text": "/go", "cursor": 0}));
+	let marks = |pane: &mut Pane| {
+		pane.sync();
+		let marks = pane.app.ui.query_all(".sf-note-mark").expect("selector");
+		marks.len()
+	};
+	let set = |pane: &mut Pane, text: &str| {
+		let note = note("c", vec![word("ed", text, "/go")], None);
+		pane.view.set_notes(&mut pane.app.ui, vec![note]);
+	};
+	set(&mut pane, "/go");
+	assert_eq!(marks(&mut pane), 1);
+
+	let now = pane.app.ui.now;
+	pane.view.set_offline(true, now);
+	pane.view.sent(&mut pane.app.ui, EditSent::Text("see "));
+	assert_eq!(marks(&mut pane), 0, "`see` is not the command");
+	let ui = &pane.app.ui;
+	let flow = ui.query_all(".sf-ed-text").expect("selector")[0];
+	assert_eq!(ui.text_content(flow), "see /go");
+
+	// The program catches up with the very text drawn, its note already set.
+	pane.view.set_offline(false, now);
+	set(&mut pane, "see /go");
+	assert_eq!(marks(&mut pane), 0);
+	pane.frame(json!([["set", "ed", {"text": "see /go", "cursor": 4}]]));
+	assert_eq!(marks(&mut pane), 1);
+	assert!(!pane.view.unsent());
+}
+
+/// Notes in one view draw where their text is, each region its own; a
+/// field's going takes its marks and leaves the rest.
+#[test]
+fn notes_draw_in_the_region_holding_their_text() {
+	let text = "/review now";
+	let mut pane = draft(&json!({"text": text, "cursor": 0}));
+	let hint = TextRange { node: "hint".into(), from: 0, to: 5, of: Of::Drawn };
+	pane.view.set_notes(&mut pane.app.ui, vec![
+		note("spans", vec![word("m", "Say **hello**", "Say"), word("ed", text, "/review")], None),
+		note("hint", vec![hint], Some("Queue")),
+	]);
+	pane.sync();
+	let count =
+		|pane: &Pane, selector: &str| pane.app.ui.query_all(selector).expect("selector").len();
+	assert_eq!(count(&pane, ".sf-main > .sf-notes > .sf-note-mark"), 1);
+	assert_eq!(count(&pane, ".sf-ed-scroll > .sf-notes > .sf-note-mark"), 1);
+	assert_eq!(count(&pane, ".sf-dock > .sf-notes > .sf-note-mark"), 1);
+	let hint = pane.el("hint").expect("drawn");
+	let (hint, mark) = (pane.app.ui.rect(hint).raw(), marks(&mut pane)[2]);
+	assert!((mark.x - hint.x).abs() < 1.0 && hint.contains(mark.center()), "{mark:?} {hint:?}");
+	let badge = pane
+		.app
+		.ui
+		.query_all(".sf-dock .sf-note-badge")
+		.expect("selector")[0];
+	pane.click(badge);
+	assert!(note_outputs(&mut pane).contains(&("review/hint".into(), NoteAct::Click)));
+
+	pane.frame(json!([["del", "ed"]]));
+	pane.sync();
+	assert_eq!(count(&pane, ".sf-note-mark"), 2);
+	assert_eq!(
+		pane
+			.app
+			.ui
+			.query_all(".sf-dock .sf-note-badge")
+			.expect("selector"),
+		[badge]
+	);
+	pane.frame(json!([["del", "hint"]]));
+	pane.sync();
+	assert_eq!(count(&pane, ".sf-dock .sf-notes"), 0, "no empty overlay holds the dock open");
 }

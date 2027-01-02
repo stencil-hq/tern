@@ -498,6 +498,12 @@ impl Session {
 					changed = true;
 				}
 			}
+			if let Some(load) = self.plugin.drafts {
+				self
+					.plugin
+					.events
+					.extend(pane.signals.hear_draft(pane.id, term, load));
+			}
 			if let Some(status) = term.exit_status() {
 				// A chat surface or the shell's running command can be
 				// the only sign this was an agent. Both go away below.

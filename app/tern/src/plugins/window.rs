@@ -80,7 +80,7 @@ const CALL: Duration = Context::Window.budget();
 /// Most inputs a formatter's cache keeps before it starts over.
 const CACHE_MAX: usize = 256;
 /// The `tern.on` names the window context knows.
-const EVENTS: [&str; 32] = [
+const EVENTS: [&str; 33] = [
 	"window_start",
 	"locale",
 	"canvas_action",
@@ -92,6 +92,7 @@ const EVENTS: [&str; 32] = [
 	"budget",
 	"agent_state",
 	"status_changed",
+	"draft_changed",
 	"review_changed",
 	"git_changed",
 	"settings_changed",
@@ -1445,6 +1446,13 @@ fn event_table(lua: &Lua, event: &Event) -> mlua::Result<Table> {
 			t.set("state", state.agent_state())?;
 			t.set("outcome", state.outcome())?;
 		},
+		Event::DraftChanged { pane, app, surface, node, text } => {
+			t.set("pane", lua_id(*pane))?;
+			t.set("app", app.as_deref())?;
+			t.set("surface", surface.as_str())?;
+			t.set("node", node.as_str())?;
+			t.set("text", text.as_str())?;
+		},
 		Event::GitChanged { repo } => t.set("repo", repo.as_str())?,
 		Event::SettingsChanged => {},
 		Event::FloatMoved { pane, tab, over, corner, stashed, docked } => {
@@ -1709,6 +1717,19 @@ fn learn_settings(app: &mut Tern) {
 	}
 }
 
+/// Starts or stops the session reading chat drafts, as plugins listen to
+/// `draft_changed`. Plugins loaded anew hear the drafts there are.
+fn learn_drafts(app: &mut Tern) {
+	let load = listens(&app.plugins, "draft_changed").then_some(app.plugins.registry.version);
+	if app.session.plugin.drafts == load {
+		return;
+	}
+	app.session.plugin.drafts = load;
+	if load.is_some() {
+		app.service_wake(Capability::Session).wake();
+	}
+}
+
 /// Queues a `settings_changed` event when the window's preferences differ
 /// from those at the last render, while a plugin listens.
 pub fn settings_rendered(app: &mut Tern) {
@@ -1869,6 +1890,7 @@ fn settle(app: &mut Tern) {
 	mounts::sync(app);
 	learn_reviews(app);
 	learn_settings(app);
+	learn_drafts(app);
 }
 
 /// Puts sheet `name` (`src`) in place, last in the cascade the first time,
@@ -3147,13 +3169,15 @@ fn listeners(registry: &Registry, name: &str, at: Instant, index: usize) -> Opti
 }
 
 /// At capacity, protect lifecycle and focus ahead of shell commands, then
-/// fit the latest title, directory and status per pane. Retain in place so even
-/// interleaved survivors stay in event order. Returns non-coalescible losses.
+/// fit the latest title, directory, status and draft per pane. Retain in
+/// place so even interleaved survivors stay in event order. Returns
+/// non-coalescible losses.
 fn trim_events(queue: &mut VecDeque<Delivery>) -> usize {
 	let update = |event: &Event| match event {
-		Event::Title { pane, .. } | Event::Cwd { pane, .. } | Event::StatusChanged { pane, .. } => {
-			Some((event.name(), *pane))
-		},
+		Event::Title { pane, .. }
+		| Event::Cwd { pane, .. }
+		| Event::StatusChanged { pane, .. }
+		| Event::DraftChanged { pane, .. } => Some((event.name(), *pane)),
 		_ => None,
 	};
 	let command =

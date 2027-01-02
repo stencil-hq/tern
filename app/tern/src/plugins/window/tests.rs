@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use serde_json::json;
 use tern_plugins::manifest;
 
 use super::*;
@@ -2554,4 +2555,159 @@ fn a_launch_picks_up_an_edit_made_before_its_watch() {
 		assert!(Instant::now() < deadline, "still {color:?}");
 		std::thread::sleep(std::time::Duration::from_millis(5));
 	}
+}
+
+/// Pane `pane` of `app` playing a chat whose composer takes what the
+/// returned inbox is fed.
+fn chat_pane(app: &mut Tern, program: &str) -> (u64, stencil_term::Inbox) {
+	let pane = app.session.focus_id().expect("a pane");
+	let feed = stencil_term::Inbox::new();
+	let screen = stencil_term::Screen::with_config(80, 24, stencil_term::Config {
+		surfaces: true,
+		..stencil_term::Config::default()
+	});
+	app.session.pane_mut(pane).expect("the pane").term =
+		Some(stencil_term::Terminal::remote(screen, crate::session::tests::Played, &feed));
+	for (verb, body) in [
+		("q", json!({"q": "hello", "v": [1], "app": program, "features": ["edit"]})),
+		("o", json!({"id": "s1", "mode": "inline", "role": "omp.session"})),
+		(
+			"f",
+			json!({"sf": "s1", "s": 1, "ops": [["add", "dock", "s1", null, {
+				"id": "dock", "k": "col", "p": {"composerPart": "composer"},
+				"c": [{"id": "ed", "k": "editor", "p": {"text": ""}}],
+			}]]}),
+		),
+	] {
+		feed.push(format!("\x1b_tsp;{verb};{body}\x1b\\").as_bytes());
+	}
+	(pane, feed)
+}
+
+/// Frame `seq` of [`chat_pane`]'s program, setting its composer's `props`,
+/// polled through the plugins.
+fn type_draft(app: &mut Tern, feed: &stencil_term::Inbox, seq: u64, props: &serde_json::Value) {
+	let frame = json!({"sf": "s1", "s": seq, "ops": [["set", "ed", props]]});
+	feed.push(format!("\x1b_tsp;f;{frame}\x1b\\").as_bytes());
+	app.session.poll();
+	let _ = poll(app);
+}
+
+/// `draft_changed` tells each new text of a chat's composer once, its
+/// clearing too, and a plugin loaded over a draft hears the one there is.
+#[test]
+fn draft_changed_tells_every_new_draft_and_a_fresh_load_the_one_there_is() {
+	let entry = r#"
+		local tern = require("tern")
+		heard = {}
+		tern.on("draft_changed", function(ev)
+			table.insert(heard, `{ev.app} {ev.surface} {ev.node} {ev.text}`)
+		end)
+	"#;
+	let dir = tempfile::tempdir().unwrap();
+	let mut app = event_app(vec![start(dir.path(), "probe", entry)]);
+	let (_, feed) = chat_pane(&mut app, "claude-code");
+	with(&mut app, false, |_, _| ());
+	app.session.poll();
+	let _ = poll(&mut app);
+	assert!(heard(&app.plugins.registry.plugins[0]).is_empty(), "an empty composer is no news");
+	type_draft(&mut app, &feed, 2, &json!({"text": "/rev", "cursor": 4}));
+	type_draft(&mut app, &feed, 3, &json!({"cursor": 1}));
+	type_draft(&mut app, &feed, 4, &json!({"text": "é", "cursor": 1}));
+	type_draft(&mut app, &feed, 5, &json!({"text": "", "cursor": 0}));
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), [
+		"claude-code s1 ed /rev",
+		"claude-code s1 ed é",
+		"claude-code s1 ed "
+	]);
+
+	type_draft(&mut app, &feed, 6, &json!({"text": "kept", "cursor": 4}));
+	app.plugins.registry.plugins = vec![start(dir.path(), "probe", entry)];
+	app.plugins.registry.version += 1;
+	with(&mut app, false, |_, _| ());
+	app.session.poll();
+	let _ = poll(&mut app);
+	assert_eq!(heard(&app.plugins.registry.plugins[0]), ["claude-code s1 ed kept"]);
+
+	// Nobody listening: nothing is read.
+	app.plugins.registry.plugins.clear();
+	with(&mut app, false, |_, _| ());
+	type_draft(&mut app, &feed, 7, &json!({"text": "more", "cursor": 4}));
+	assert!(app.session.plugin.events.is_empty());
+}
+
+/// The SDK's Draft Tokens example, over drafts that look alike.
+#[test]
+fn the_draft_tokens_example_marks_commands_and_skills_alone() {
+	let example = stencil_checkout::crate_dir!().join("../../sdk/plugins/examples/draft-tokens");
+	let dir = tempfile::tempdir().unwrap();
+	let root = dir.path().join("draft-tokens");
+	std::fs::create_dir_all(&root).unwrap();
+	std::fs::copy(example.join("tokens.luau"), root.join("tokens.luau")).unwrap();
+	let entry = std::fs::read_to_string(example.join("window.luau")).unwrap();
+	let load = || start(dir.path(), "draft-tokens", &entry);
+
+	let mut app = event_app(vec![load()]);
+	let (pane, feed) = chat_pane(&mut app, "claude-code");
+	with(&mut app, false, |_, _| ());
+	let mut seq = 1;
+	let mut marks = |app: &mut Tern, draft: &str| -> (Vec<String>, Vec<String>) {
+		seq += 1;
+		type_draft(app, &feed, seq, &json!({"text": draft, "cursor": 0}));
+		let (mut commands, mut skills) = (Vec::new(), Vec::new());
+		for note in crate::plugins::notes::of(app, pane, "draft-tokens") {
+			let list = if note.id.starts_with("command-") {
+				&mut commands
+			} else {
+				&mut skills
+			};
+			list.extend(note.ranges.iter().map(|r| {
+				draft
+					.get(r.from..r.to)
+					.expect("whole characters")
+					.to_owned()
+			}));
+		}
+		(commands, skills)
+	};
+	for (draft, commands, skills) in [
+		(
+			"/review $refactor with /skill:tests and plain text",
+			&["/review"][..],
+			&["$refactor", "/skill:tests"][..],
+		),
+		("née /plugin:fix-it, (see $a_b).\n/next", &["/plugin:fix-it", "/next"], &["$a_b"]),
+		("/review: now /", &["/review"], &[]),
+		// Prices, variables and shell syntax.
+		("costs $20 or $5k, $HOME, $(pwd), ${x}, $x=1, US$a", &[], &[]),
+		// Paths and fractions.
+		("/usr/bin /tmp ~/x ./y src/app /notes.txt $dir/file and/or 1/2", &[], &[]),
+		// Code, closed or still being typed.
+		("run `/review $fix` or ``a ` /b`` then /go", &["/go"], &[]),
+		("see `/review\n/go", &["/go"], &[]),
+		("```\n/review\n$fix", &[], &[]),
+		("", &[], &[]),
+	] {
+		let found = marks(&mut app, draft);
+		assert_eq!(
+			(&*found.0, &*found.1),
+			(
+				&*commands.iter().map(ToString::to_string).collect::<Vec<_>>(),
+				&*skills.iter().map(ToString::to_string).collect::<Vec<_>>(),
+			),
+			"{draft}"
+		);
+	}
+	// More than one note holds.
+	let many = "/go ".repeat(40);
+	assert_eq!(marks(&mut app, &many).0.len(), 40);
+	// A document pasted in is left alone.
+	assert!(marks(&mut app, &"/go ".repeat(10_000)).0.is_empty());
+
+	// omp marks its own.
+	let mut app = event_app(vec![load()]);
+	let (pane, feed) = chat_pane(&mut app, "omp");
+	with(&mut app, false, |_, _| ());
+	type_draft(&mut app, &feed, 2, &json!({"text": "/review", "cursor": 7}));
+	assert!(crate::plugins::notes::of(&app, pane, "draft-tokens").is_empty());
 }

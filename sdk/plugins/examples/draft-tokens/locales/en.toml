@@ -1,0 +1,3 @@
+[manifest]
+name = "Draft Tokens"
+description = "Marks the slash commands and skills in an agent chat's draft as you type."
