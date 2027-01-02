@@ -143,6 +143,7 @@ impl Screen {
 		let output = self.config.output_tab_width.is_some();
 		if self.cursor_x() >= self.cols {
 			if self.modes.autowrap {
+				self.grid[self.cursor.row].preserve_wrap_gap(self.cols);
 				self.grid[self.cursor.row].wrapped = true;
 				self.linefeed();
 				self.cursor.col = 0;
@@ -155,7 +156,10 @@ impl Screen {
 				self.split_wide(self.cursor.row, self.cols - 1);
 			}
 		}
-		self.tab(output);
+		// Replayed PTY output keeps the terminal's real stops and wrap
+		// behavior, but a literal HT across blank cells still copies as one.
+		let replay = self.scroll.block_lines.is_some() && self.cursor_x() + 1 < self.cols;
+		self.tab(output || replay);
 	}
 
 	/// Advances to the next stop (or the last column). Only a literal HT
@@ -181,6 +185,8 @@ impl Screen {
 					self.cursor.wrap_pending = self.modes.autowrap;
 					return;
 				}
+			} else if self.config.output_tab_width.is_none() {
+				self.grid[self.cursor.row].space_out(x, found);
 			}
 		} else if found != x && x < self.cols && self.config.output_tab_width.is_none() {
 			self.grid[self.cursor.row].space_out(x, found);
@@ -439,6 +445,9 @@ impl Screen {
 		}
 		let line = self.scroll.history.pop_back();
 		if let Some(line) = &line {
+			if let Some(lines) = &mut self.scroll.block_lines {
+				*lines -= usize::from(!line.wrapped);
+			}
 			self.scroll.pushed -= 1;
 			// The next line pushed takes its number: a mirror whose
 			// scrollback ended past it (or lacks it) numbers it otherwise.
@@ -493,6 +502,10 @@ impl Screen {
 			return;
 		}
 		self.clear_selection_on_line(row);
+		// Splitting a wide glyph may clear its spacer beyond `to`. Track
+		// the boundary before clearing any part of the glyph.
+		let boundary =
+			(self.grid[row].wrapped && to < self.cols).then(|| reflow::limit(&self.grid[row]));
 		self.clear_multicells_in(row, from, to, true);
 		let whole = from == 0 && to == self.cols;
 		if !whole {
@@ -516,6 +529,10 @@ impl Screen {
 		}
 		if to >= self.cols {
 			self.grid[row].wrapped = false;
+		} else if let Some(end) = boundary
+			&& from < end
+		{
+			self.grid[row].preserve_wrap_gap(end);
 		}
 	}
 
@@ -559,6 +576,10 @@ impl Screen {
 			return;
 		}
 		self.clear_selection_on_line(row);
+		// Insertion shifts cells, not the boundary with the next row.
+		let boundary = self.grid[row]
+			.wrapped
+			.then(|| reflow::limit(&self.grid[row]));
 		self.clear_multicells_in(row, col, self.cols, true);
 		self.split_wide(row, col);
 		let blank = self.blank();
@@ -569,6 +590,9 @@ impl Screen {
 		cells[col..col + n].fill(blank);
 		if cells.last().is_some_and(|cell| cell.width() == Width::Wide) {
 			self.erase_wide_half(row, self.cols - 1);
+		}
+		if let Some(end) = boundary {
+			self.grid[row].preserve_wrap_gap(end);
 		}
 	}
 
@@ -638,6 +662,9 @@ impl Screen {
 		self.vt.charsets = saved.charsets;
 		self.vt.shift = saved.shift;
 		self.ensure_bounds(false, false);
+		if self.scroll.block_lines.is_some() {
+			self.cursor.wrap_pending = saved.cursor.wrap_pending;
+		}
 	}
 
 	/// Switches to the other buffer, saving (`?1049`) or restoring the cursor

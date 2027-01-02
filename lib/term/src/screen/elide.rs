@@ -367,39 +367,54 @@ fn fold_text(lines: u64, open: bool) -> String {
 
 /// Appends `line`'s text to `out`, a newline after it unless it continues
 /// on the next.
-fn push_line(line: &Line, out: &mut String) {
-	for col in 0..line.content_len() {
-		line.push_text(col, out);
+fn push_line(line: &Line, out: &mut String, gap: &mut usize) {
+	let end = line.content_len();
+	// A continuation may have been erased. Defer its positioning blanks
+	// until another row of this logical line contributes actual content.
+	let used = if end != 0 && line.cell(end - 1).is_wrap_gap() {
+		crate::reflow::text_limit(line, false)
+	} else {
+		end
+	};
+	if used != 0 {
+		out.extend(std::iter::repeat_n(' ', std::mem::take(gap)));
+		for col in 0..used {
+			line.push_text(col, out);
+		}
 	}
-	if !line.wrapped {
+	if line.wrapped {
+		*gap += end - used;
+	} else {
+		*gap = 0;
 		out.push('\n');
 	}
 }
 
 /// Appends the text of the lines `store` holds to `out`, a marker among
 /// them (`nested`, by line within it) by what it stands for.
-fn store_text(store: &Store, nested: &[(usize, Marker)], out: &mut String) {
+fn store_text(store: &Store, nested: &[(usize, Marker)], out: &mut String, gap: &mut usize) {
 	let mut nested = nested.iter().peekable();
 	for (at, line) in store.lines().enumerate() {
 		if let Some((_, m)) = nested.next_if(|(n, _)| *n == at) {
-			marker_text(m, out);
+			marker_text(m, out, gap);
 		} else {
-			push_line(&line, out);
+			push_line(&line, out, gap);
 		}
 	}
 }
 
 /// Appends the text of the lines `m` stands for to `out`; nothing for an
 /// open fold, whose lines follow it.
-fn marker_text(m: &Marker, out: &mut String) {
+fn marker_text(m: &Marker, out: &mut String, gap: &mut usize) {
 	match &m.kind {
 		Kind::Overflow { store, dropped } => {
 			if *dropped > 0 {
+				*gap = 0;
 				let _ = writeln!(out, "[⋯ {} lines no longer kept ⋯]", count(*dropped));
 			}
-			store_text(store, &[], out);
+			store_text(store, &[], out, gap);
 		},
-		Kind::Fold { store, open: false, nested, .. } => store_text(store, nested, out),
+		Kind::Fold { store, open: false, nested, .. } => store_text(store, nested, out, gap),
 		Kind::Fold { open: true, .. } => {},
 	}
 }
@@ -1254,6 +1269,7 @@ impl Screen {
 		}
 		let end = self.scroll.pushed + self.cursor.row.min(self.rows - 1) as u64 + 1;
 		let mut out = String::new();
+		let mut gap = 0;
 		let mut line_abs = start;
 		while line_abs < end {
 			let Some(line) = self.line_at_abs(line_abs) else {
@@ -1268,8 +1284,8 @@ impl Screen {
 				.markers
 				.binary_search_by_key(&line_abs, |m| m.abs)
 			{
-				Ok(i) => marker_text(&self.shell.elided.markers[i], &mut out),
-				Err(_) => push_line(line, &mut out),
+				Ok(i) => marker_text(&self.shell.elided.markers[i], &mut out, &mut gap),
+				Err(_) => push_line(line, &mut out, &mut gap),
 			}
 			line_abs += 1;
 		}
@@ -1318,7 +1334,7 @@ mod tests {
 	fn text(screen: &Screen, abs: u64) -> String {
 		let mut out = String::new();
 		if let Some(line) = screen.line_at_abs(abs) {
-			push_line(line, &mut out);
+			push_line(line, &mut out, &mut 0);
 		}
 		out.trim_end().to_owned()
 	}

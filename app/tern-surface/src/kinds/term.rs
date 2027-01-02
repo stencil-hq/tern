@@ -34,7 +34,7 @@ use std::borrow::Cow;
 
 use stencil_i18n::tr;
 use stencil_math::{Size, Vec3};
-use stencil_term::{Kind, Node};
+use stencil_term::{Kind, Node, SurfaceMode, surface::InstanceUid};
 use stencil_termview::mini::Mini;
 use stencil_ui::{
 	Document, EventKind, NodeId, Tag,
@@ -77,7 +77,7 @@ pub(crate) struct Panel {
 	pub follow:   bool,
 	/// The most columns it wraps at; `None`: the clip's width.
 	pub cap:      Option<u16>,
-	/// Wraps at the clip's width (else its columns are set exactly, `rows`).
+	/// Wrap at the clip's width, except for fixed rows and running PTYs.
 	pub wraps:    bool,
 	/// The user expanded a clamped preview.
 	pub expanded: bool,
@@ -140,6 +140,13 @@ impl Panel {
 		}
 	}
 
+	fn columns(&self, ui: &Document) -> u16 {
+		self
+			.mini
+			.cols_for(ui.box_size(self.clip).w)
+			.map_or_else(|| self.mini.cols(), |fits| self.cap.map_or(fits, |cap| fits.min(cap)))
+	}
+
 	/// Fits the columns to the clip's width and the clamp to the preview
 	/// (`zoom`: the region's, [`State::css`]). Inside a disclosure the user
 	/// `opened` the preview gives way: a preview applies while folded.
@@ -153,13 +160,10 @@ impl Panel {
 		source: &[u8],
 	) -> bool {
 		if self.wraps {
-			let cols = self
-				.mini
-				.cols_for(ui.box_size(self.clip).w)
-				.map_or_else(|| self.mini.cols(), |fits| self.cap.map_or(fits, |cap| fits.min(cap)));
+			let cols = self.columns(ui);
 			self
 				.mini
-				.fit(cols, tab_width, |mini| mini.feed(&crlf(source)));
+				.fit(ui, cols, tab_width, |mini| mini.feed(&crlf(source)));
 		}
 		let (lines, h) = (self.mini.lines(), self.mini.line_height());
 		if h <= 0.0 {
@@ -255,15 +259,18 @@ impl Panel {
 #[derive(Default)]
 struct Term {
 	/// The output.
-	panel:  Option<Panel>,
+	panel:   Option<Panel>,
 	/// The folded disclosure the preview's button opens (last fit).
-	fold:   Option<String>,
+	fold:    Option<String>,
 	/// The `fallback` marker (rows).
-	mark:   Option<NodeId>,
+	mark:    Option<NodeId>,
 	/// The text fed so far (ansi text, or rows lines joined).
-	fed:    String,
+	fed:     String,
+	/// A mirror can replace a partial block with the same bytes but
+	/// different resize checkpoints. Only append within one document.
+	capture: Option<InstanceUid>,
 	/// The line count the `rows` marker names.
-	marked: usize,
+	marked:  usize,
 }
 
 /// Builds or patches an `ansi` or `rows` node.
@@ -286,7 +293,7 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 			.map_or(80, |c| u16::try_from(c.max(1)).unwrap_or(u16::MAX));
 		panel
 			.mini
-			.fit(cols, ROW_TAB_WIDTH, |mini| mini.feed(t.fed.as_bytes()));
+			.fit(cx.ui, cols, ROW_TAB_WIDTH, |mini| mini.feed(t.fed.as_bytes()));
 		refeed(panel, &mut t.fed, &lines.join("\r\n"), false);
 		if let Some(mark) = t.mark
 			&& t.marked != lines.len()
@@ -298,7 +305,24 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 				.set_attr(mark, "aria-label", tr!("term.fallback_rows", count = lines.len()));
 		}
 	} else {
-		refeed(panel, &mut t.fed, node.text(), true);
+		if node.id() == "raw" && cx.surface.mode() == SurfaceMode::Block {
+			let raw = node.text();
+			let instance = cx.doc().epoch().instance();
+			let from = if t.capture.replace(instance) == Some(instance) && raw.starts_with(&t.fed) {
+				t.fed.len()
+			} else {
+				0
+			};
+			if from == 0 {
+				t.fed.clear();
+			}
+			panel
+				.mini
+				.feed_block(cx.ui, cx.surface.block_layout(), raw, from);
+			t.fed.push_str(&raw[from..]);
+		} else {
+			refeed(panel, &mut t.fed, node.text(), true);
+		}
 		panel.cap = p
 			.count("cols")
 			.map(|c| u16::try_from(c.max(1)).unwrap_or(u16::MAX));
@@ -489,6 +513,32 @@ pub fn fit(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	let t = m.state::<Term>();
 	if let Some(panel) = t.panel.as_mut() {
 		panel.opens = fold.is_some();
+		if node.id() == "raw" && cx.surface.mode() == SurfaceMode::Block {
+			// Only reflow once the writer can no longer move the cursor.
+			panel.wraps = false;
+			let finished = cx
+				.doc()
+				.get("b")
+				.and_then(|b| b.prop("state"))
+				.and_then(|v| v.as_str())
+				!= Some("running");
+			let cols = panel.columns(cx.ui);
+			if finished {
+				panel
+					.mini
+					.fit_block(cx.ui, cols, cx.surface.block_layout(), &t.fed);
+			}
+			// Both live output and sized glyphs need the original grid.
+			// A narrower remote viewer can pan to the remaining columns.
+			let fixed = !finished || panel.mini.cols() > cols;
+			cx.ui.toggle_class(panel.clip, "live-raw", fixed);
+			let width = if fixed {
+				f32::from(panel.mini.cols()) * cx.env.cell.w
+			} else {
+				0.0
+			};
+			cx.ui.style(panel.mini.root()).set(P::MinWidth, width);
+		}
 		panel.fit(cx.ui, opened, zoom, cx.env.tab_width, t.fed.as_bytes());
 	}
 	t.fold = fold;

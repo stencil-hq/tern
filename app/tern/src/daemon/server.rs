@@ -1539,6 +1539,10 @@ impl Daemon {
 			p.term.respond(|s| s.surface_event(&event));
 		}
 		if resized {
+			// Resize events follow the output on its stream but aren't in
+			// the replay log. A disconnected or paused viewer needs a fresh
+			// snapshot even for a height-only resize after its last output.
+			p.sent.gap(p.seq, false);
 			self.cast_resized(pane);
 			self.emit(&Event::PaneResized { pane, cols, rows });
 		}

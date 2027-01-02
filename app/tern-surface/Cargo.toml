@@ -51,6 +51,8 @@ xutf.workspace = true
 stencil-cfg.workspace = true
 
 [dev-dependencies]
+# Exercise raw command blocks through a running command, not a restored one.
+tern-lens.workspace = true
 stencil-checkout.workspace = true
 sha2.workspace = true
 # surface-render: the model fences chat fixtures hold.

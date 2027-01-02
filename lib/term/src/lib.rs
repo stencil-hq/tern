@@ -84,7 +84,10 @@ pub use self::{
 		Key, KeyAction, KeyEvent, Keypad, Media, ModifierKey, encode_key, encode_other_key,
 		encode_paste,
 	},
-	lens::{Invocation, LENS_CAP, LENS_TICK, Lens, LensValue, Lenses, OutputLine, output_lines},
+	lens::{
+		BlockLayout, Invocation, LENS_CAP, LENS_TICK, Lens, LensValue, Lenses, OutputLine,
+		output_lines,
+	},
 	mods::Mods,
 	mouse::{MouseAction, MouseButton, MouseEvent},
 	notify::{

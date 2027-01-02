@@ -409,6 +409,8 @@ enum Output {
 	/// Blobs the screen's own nodes name, to look up in the blob cache
 	/// ([`Screen::take_unread_blobs`]).
 	Unread(Vec<String>),
+	/// The real program resized, not merely the local view.
+	PtySize(u16, u16),
 }
 
 impl Inbox {
@@ -503,6 +505,11 @@ impl Inbox {
 	/// output, not on a side channel racing the byte parser.
 	pub fn push_surface_frame(&self, frame: crate::surface::Frame) {
 		self.enqueue(Output::SurfaceFrame(frame));
+	}
+
+	/// Queue a remote program's grid size in order with its output.
+	pub fn push_pty_size(&self, cols: u16, rows: u16) {
+		self.enqueue(Output::PtySize(cols, rows));
 	}
 
 	fn enqueue(&self, output: Output) {

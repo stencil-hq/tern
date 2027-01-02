@@ -81,6 +81,10 @@ impl Lens for Collect {
 		self.keeps
 	}
 
+	fn line_only(&self) -> bool {
+		self.keeps
+	}
+
 	fn opened(&mut self, block: SurfaceId) {
 		self.opened.lock().push(block);
 	}
@@ -540,7 +544,675 @@ fn output_lines_match_what_a_lens_reads() {
 			.and_then(Surface::block_raw)
 			.expect("raw")
 			.to_owned();
-		assert_eq!(output_lines(&raw, 10), *lenses.seen.lock());
+		assert_eq!(output_lines(&raw, block(&s).unwrap().block_layout()), *lenses.seen.lock());
+	}
+}
+
+#[test]
+fn a_pane_of_progress_rows_replaces_each_frame_without_losing_finished_lines() {
+	let (mut s, lenses) = lensed(112, 32, 100);
+	s.feed(run("ls").as_bytes());
+	s.feed(b"\x1b[?7l");
+	let finished = (0..35)
+		.map(|i| format!("Bottle {i:<80} Downloaded 12.7MB"))
+		.collect::<Vec<_>>();
+	for done in &finished[..3] {
+		let frame = format!(
+			"\x1b[?2026h{done}\x1b[K\r\n{}pending\x1b[K\x1b[31F\x1b[?2026l",
+			"pending\x1b[K\r\n".repeat(31),
+		);
+		s.feed(frame.as_bytes());
+	}
+	s.feed(finished[3..].join("\x1b[K\r\n").as_bytes());
+	s.feed(b"\x1b[K\x1b[?7h\x1b]133;D;0\x07");
+	assert_eq!(native(&s), finished);
+	let surface = block(&s).unwrap();
+	let text = finished.join("\n");
+	assert_eq!(surface.block_text().as_deref(), Some(text.as_str()));
+	assert_eq!(s.scrollback_text(), format!("{text}\n"));
+	assert_eq!(
+		output_lines(surface.block_raw().unwrap(), surface.block_layout()),
+		*lenses.seen.lock()
+	);
+}
+
+#[test]
+fn a_line_reader_gets_live_updates_without_waiting_for_a_tall_pane_to_fill() {
+	let (mut s, lenses) = lensed(100, 40, 100);
+	s.feed(run("keep").as_bytes());
+	let replies = (1..=12).map(|n| format!("reply {n}")).collect::<Vec<_>>();
+	s.feed(replies.join("\r\n").as_bytes());
+	assert_eq!(lenses.seen.lock().first().unwrap().text, replies[0]);
+	s.feed(b"\x1b]133;D;0\x07");
+	let seen = lenses.seen.lock();
+	assert!(seen.iter().map(|line| &line.text).eq(&replies));
+}
+
+#[test]
+fn a_line_reader_gets_the_complete_prefix_before_a_long_unfinished_line() {
+	let (mut s, lenses) = lensed(8, 10, 100);
+	s.feed(run("keep").as_bytes());
+	s.feed(b"ready\r\n");
+	let long = "01234567".repeat(14);
+	s.feed(long.as_bytes());
+	assert_eq!(lenses.seen.lock().first().unwrap().text, "ready");
+	s.feed(b"\x1b]133;D;0\x07");
+	let seen = lenses.seen.lock();
+	assert_eq!(seen.iter().map(|l| &*l.text).collect::<Vec<_>>(), ["ready", &long]);
+}
+
+#[test]
+fn a_wrapped_line_keeps_its_prefix_past_the_scratch_history_limit() {
+	let (mut s, lenses) = lensed(4, 2, 100);
+	s.feed(run("keep").as_bytes());
+	let cap = s.shell.lens.as_mut().expect("capturing");
+	cap.scratch.set_scrollback_lines(2);
+	s.feed(b"\x1b[31mfirst\x1b[0m chunk ");
+	s.feed(b"and another chunk");
+	s.feed(b"\r\nnext\r\nlast\x1b]133;D;0\x07");
+	let seen = lenses.seen.lock();
+	assert_eq!(seen.iter().map(|l| &*l.text).collect::<Vec<_>>(), [
+		"first chunk and another chunk",
+		"next",
+		"last"
+	]);
+	assert_eq!(seen[0].styles[0].0, 0..5);
+}
+
+#[test]
+fn temporary_narrowing_preserves_retired_lines_for_copy_and_export() {
+	let raw = "first123\r\nsecond12\r\nthird123\r\nlast";
+	let layout =
+		crate::BlockLayout { initial: (8, 2), resizes: vec![(raw.len(), 2, 2), (raw.len(), 8, 2)] };
+	// Model a large history with a small cap. Two retired lines must not
+	// become eight, evicting the start just to reflow it back again.
+	let mut scratch = layout.screen(4);
+	layout.feed_more(&mut scratch, raw, 0, 0, &mut []);
+	let capture = crate::Capture { scrollback: true, surfaces: false };
+	let text = "first123\nsecond12\nthird123\nlast\n";
+	assert_eq!(scratch.capture(CaptureFormat::Text, capture), text);
+	assert!(scratch.capture(CaptureFormat::Html, capture).contains(text));
+}
+
+#[test]
+fn replay_keeps_wrapped_prefixes_but_honors_erasing_scrollback_after_a_resize() {
+	let raw = "0123456789abcdefghijklmnop";
+	let layout = crate::BlockLayout { initial: (8, 2), resizes: vec![(raw.len(), 2, 2)] };
+	let mut scratch = layout.screen(3);
+	layout.feed_more(&mut scratch, raw, 0, 0, &mut []);
+	let capture = crate::Capture { scrollback: true, surfaces: false };
+	assert_eq!(scratch.capture(CaptureFormat::Text, capture), format!("{raw}\n"));
+	assert!(scratch.capture(CaptureFormat::Html, capture).contains(raw));
+	let raw = "old\r\nlost\r\npast\r\nmore";
+	let layout = crate::BlockLayout { initial: (8, 2), resizes: vec![(raw.len(), 9, 2)] };
+	let replay = Screen::block_screen(&format!("{raw}\x1b[3J\x1b[2J\x1b[Hdone"), &layout);
+	assert_eq!(replay.capture(CaptureFormat::Text, capture), "done\n");
+	assert!(!replay.capture(CaptureFormat::Html, capture).contains("old"));
+}
+
+#[test]
+fn erasing_scrollback_cannot_retract_lines_already_read_by_a_lens() {
+	// Retire "old" by shrinking or by scrolling. An unfinished wrap in
+	// history, unlike "old", must still disappear with the cleared grid.
+	for (rows, tail) in [(8, "keep\r\nnew"), (2, "keep\r\nnew"), (8, "0123456789abcdefghij")] {
+		let (mut live, lenses) = lensed(8, rows, 100);
+		live.feed(run("ls").as_bytes());
+		live.feed(format!("old\r\n{tail}").as_bytes());
+		live.resize(8, 2);
+		live.feed(b"\x1b[3J\x1b[Hdone");
+		let config = Config { lenses: Some(Arc::new(TestLenses::default())), ..Config::default() };
+		let mut restored = Screen::restore(&live.save(), config).unwrap();
+		for screen in [&mut live, &mut restored] {
+			screen.feed(b"\x1b]133;D;0\x07");
+			assert_eq!(native(screen), ["old", "done"]);
+			let surface = block(screen).unwrap();
+			assert_eq!(surface.block_text().as_deref(), Some("done"));
+			assert_eq!(
+				output_lines(surface.block_raw().unwrap(), surface.block_layout()),
+				*lenses.seen.lock()
+			);
+		}
+	}
+}
+
+#[test]
+fn resizing_captured_sized_text_keeps_the_text_and_intact_rectangles() {
+	let raw = "==> Installing\r\n\x1b]66;s=2;ZIP\x07";
+	for (cols, rows) in [(100, 31), (80, 30), (100, 1)] {
+		let layout =
+			crate::BlockLayout { initial: (100, 30), resizes: vec![(raw.len(), cols, rows)] };
+		let replay = Screen::block_screen(&format!("{raw}!"), &layout);
+		let text = replay.scrollback_text();
+		assert!(text.contains("Installing\nZIP!"), "{cols}×{rows}: {text:?}");
+		if cols == 100 && rows == 31 {
+			assert!(replay.has_tall_multicell_at_range(1));
+		}
+	}
+}
+
+#[test]
+fn captured_sized_text_survives_growing_past_a_wrapped_history_boundary() {
+	for (prefix, h, next) in [("123456789", 3, 4), ("A\r\nB", 4, 3)] {
+		let raw = format!("{prefix}\r\n\x1b]66;s=2;Z\x07");
+		let layout = crate::BlockLayout { initial: (8, h), resizes: vec![(raw.len(), 8, next)] };
+		let replay = Screen::block_screen(&format!("{raw}\x1b[2G!"), &layout);
+		assert_eq!(replay.scrollback_text().trim_end(), format!("{}\n !", prefix.replace('\r', "")));
+	}
+}
+
+#[test]
+fn shrinking_past_one_glyph_does_not_dismantle_the_next() {
+	for (raw, rows, expected) in [
+		("\x1b]66;s=2;A\x07\x1b[3;1H\x1b]66;s=2;Z\x07", 4, "A\n\n !"),
+		("\x1b[5G\x1b]66;s=2;A\x07\x1b[2;1H\x1b]66;s=2;Z\x07", 3, "    A\n !"),
+	] {
+		let layout =
+			crate::BlockLayout { initial: (8, rows), resizes: vec![(raw.len(), 8, rows - 1)] };
+		let replay = Screen::block_screen(&format!("{raw}\x1b[2G!"), &layout);
+		assert_eq!(replay.scrollback_text().trim_end(), expected);
+	}
+}
+
+#[test]
+fn an_unused_savepoint_cannot_join_a_hard_line_break() {
+	let raw = "abc\x1b[7G\x1b7\r";
+	let layout = crate::BlockLayout { initial: (8, 4), resizes: vec![(raw.len(), 4, 4)] };
+	let replay = Screen::block_screen(&format!("{raw}\nX"), &layout);
+	assert_eq!(replay.scrollback_text().trim_end(), "abc\nX");
+}
+
+#[test]
+fn an_erased_saved_tail_does_not_retire_live_output() {
+	let raw = "old\r\nabcdefghijklm\x1b[2K\x1b7\x1b[H";
+	for cols in [8, 10, 16] {
+		let layout = crate::BlockLayout { initial: (8, 4), resizes: vec![(raw.len(), cols, 2)] };
+		let replay = Screen::block_screen(&format!("{raw}\x1b[2J\x1b[Hdone"), &layout);
+		assert_eq!(replay.scrollback_text().trim_end(), "done");
+	}
+}
+
+#[test]
+fn saved_insertion_on_an_erased_continuation_rejoins_the_prefix() {
+	let raw = "abcdefghijklm\x1b[2K\x1b7\x1b[H";
+	let layout = crate::BlockLayout { initial: (8, 4), resizes: vec![(raw.len(), 16, 4)] };
+	let replay = Screen::block_screen(&format!("{raw}\x1b8X"), &layout);
+	assert_eq!(replay.scrollback_text().trim_end(), "abcdefgh     X");
+}
+
+#[test]
+fn repeated_resizes_keep_the_cursor_gap_before_new_text() {
+	let raw = "abcdefghijklm\x1b[2K";
+	for width in [4, 16] {
+		let layout = crate::BlockLayout {
+			initial: (8, 4),
+			resizes: vec![(raw.len(), width, 4), (raw.len(), 8, 4)],
+		};
+		let replay = Screen::block_screen(&format!("{raw}X"), &layout);
+		assert_eq!(replay.scrollback_text().trim_end(), "abcdefgh     X");
+	}
+	let first = "a\x1b[6GX";
+	let erased = format!("{first}\r\x1b[K");
+	let layout = crate::BlockLayout {
+		initial: (8, 4),
+		resizes: vec![(first.len(), 4, 4), (erased.len(), 8, 4)],
+	};
+	let replay = Screen::block_screen(&format!("{erased}Y"), &layout);
+	assert_eq!(replay.scrollback_text().trim_end(), "a   Y");
+}
+
+#[test]
+fn resizing_an_erased_continuation_preserves_the_preceding_text() {
+	for (raw, expected) in [("abcdefghi\r\x1b[K", "abcdefghX"), ("abcdefghi\x1b[2K", "abcdefgh X")] {
+		for cols in [4, 8, 10] {
+			let layout = crate::BlockLayout { initial: (8, 3), resizes: vec![(raw.len(), cols, 3)] };
+			let replay = Screen::block_screen(&format!("{raw}X"), &layout);
+			assert_eq!(replay.scrollback_text().trim_end(), expected, "{cols} columns");
+		}
+	}
+}
+
+#[test]
+fn captured_sized_text_keeps_its_position_across_a_wrap() {
+	let raw = "a\x1b[8G\x1b]66;s=2;Z\x07";
+	let layout = crate::BlockLayout { initial: (8, 3), resizes: vec![(raw.len(), 10, 3)] };
+	assert_eq!(
+		Screen::block_screen(raw, &layout)
+			.scrollback_text()
+			.trim_end(),
+		"a      Z"
+	);
+}
+
+#[test]
+fn a_resize_at_the_right_margin_does_not_overwrite_the_last_character() {
+	let capture = crate::Capture { scrollback: true, surfaces: false };
+	for (before, after) in [(8, 8), (8, 12), (8, 4), (10, 8), (10, 4)] {
+		let layout = crate::BlockLayout { initial: (before, 30), resizes: vec![(8, after, 35)] };
+		for layout in [layout.clone().for_lines(), layout] {
+			let replay = Screen::block_screen("abcdefghi", &layout);
+			assert_eq!(replay.capture(CaptureFormat::Text, capture), "abcdefghi\n");
+		}
+	}
+}
+
+#[test]
+fn restoring_the_cursor_keeps_the_insertion_point_across_a_resize() {
+	let prefix = "abcdefgh\x1b7\r";
+	let capture = crate::Capture { scrollback: true, surfaces: false };
+	for (before, after) in [(10, 8), (8, 12), (8, 4)] {
+		let layout =
+			crate::BlockLayout { initial: (before, 3), resizes: vec![(prefix.len(), after, 3)] };
+		let replay = Screen::block_screen(&format!("{prefix}\x1b8i"), &layout);
+		assert_eq!(replay.capture(CaptureFormat::Text, capture), "abcdefghi\n");
+	}
+}
+
+#[test]
+fn a_resize_preserves_blank_rows_through_a_positioned_cursor() {
+	for (save, restore) in [("", ""), ("\x1b7\x1b[H", "\x1b8")] {
+		let raw = format!("one\r\n\r\n\x1b[5G{save}");
+		let layout = crate::BlockLayout { initial: (10, 4), resizes: vec![(raw.len(), 10, 5)] };
+		let replay = Screen::block_screen(&format!("{raw}{restore}tail"), &layout);
+		let capture = crate::Capture { scrollback: true, surfaces: false };
+		assert_eq!(replay.capture(CaptureFormat::Text, capture), "one\n\n    tail\n");
+	}
+}
+
+#[test]
+fn a_saved_blank_row_does_not_scroll_away_a_progress_redraw() {
+	for (cols, saved, expected) in
+		[(12, "8;2", "new\n\n\n X"), (6, "8;1", "new\n\n\nX"), (6, "3;2", "new\n\n X")]
+	{
+		let (mut s, _) = lensed(12, 8, 100);
+		s.feed(run("ls").as_bytes());
+		s.feed(format!("\x1b[{saved}H\x1b7\x1b[Hold").as_bytes());
+		s.resize(cols, 4);
+		s.feed(b"\rnew");
+		assert_eq!(block(&s).unwrap().block_text().as_deref(), Some("new"));
+		s.feed(b"\x1b8X\x1b]133;D;0\x07");
+		assert_eq!(native(&s).join("\n"), expected);
+		assert_eq!(block(&s).unwrap().block_text().as_deref(), Some(expected));
+	}
+}
+
+#[test]
+fn a_resize_splitting_a_tab_keeps_later_cursor_edits_at_the_pty_column() {
+	let prefix = format!("{}\tX", "a".repeat(57));
+	let layout = crate::BlockLayout { initial: (80, 24), resizes: vec![(prefix.len(), 60, 24)] };
+	let raw = format!("{prefix}\x1b[5GY");
+	let replay = Screen::block_screen(&raw, &layout);
+	assert_eq!(replay.scrollback_text(), format!("{}       Y\n", "a".repeat(57)));
+}
+
+#[test]
+fn a_selected_wrap_does_not_expand_to_include_the_next_wide_character() {
+	let layout = crate::BlockLayout { initial: (4, 3), resizes: Vec::new() };
+	let mut scratch = Screen::block_screen("abc界d", &layout);
+	let mut cells = [(0, 0), (0, 4)];
+	scratch.resize_tracking(8, 3, &mut cells);
+	scratch.select((0, 0), (cells[1].0 as u16, cells[1].1 as u16 - 1));
+	assert_eq!(scratch.selection_text().as_deref(), Some("abc"));
+}
+
+#[test]
+fn wrapping_inside_a_cursor_gap_preserves_the_download_column_in_all_captures() {
+	let what = crate::Capture { scrollback: true, surfaces: false };
+	let expected = format!("{:<59}Downloaded 12.7MB\n", "mise");
+	for position in ["\x1b[60G", "\x1b[55C"] {
+		let mut screen = Screen::new(80, 24);
+		screen.feed(format!("mise{position}Downloaded 12.7MB").as_bytes());
+		for (cols, rows) in [(40, 24), (12, 2), (80, 24)] {
+			screen.resize(cols, rows);
+			assert_eq!(screen.capture(CaptureFormat::Text, what), expected);
+			assert_eq!(screen.capture(CaptureFormat::Ansi, what), expected);
+			assert!(
+				screen
+					.capture(CaptureFormat::Html, what)
+					.contains(&expected)
+			);
+			let mut restored = Screen::restore(&screen.save(), Config::default()).unwrap();
+			restored.restore_history(&screen.save_history()).unwrap();
+			screen = restored;
+			assert_eq!(screen.capture(CaptureFormat::Text, what), expected);
+		}
+	}
+}
+
+#[test]
+fn wrapping_a_wide_glyph_preserves_a_cursor_gap_but_not_the_unused_margin() {
+	for initial in [8, 20] {
+		for glyph in ["界", "\u{2764}\u{fe0f}"] {
+			let mut screen = Screen::new(initial, 3);
+			screen.feed(format!("a\x1b[8G{glyph}b").as_bytes());
+			for cols in [8, 5, 20] {
+				screen.resize(cols, 3);
+				assert_eq!(screen.scrollback_text(), format!("a      {glyph}b\n"));
+			}
+		}
+	}
+}
+
+#[test]
+fn selecting_a_cursor_gap_stops_before_the_wide_margin_across_resizes() {
+	let layout = crate::BlockLayout { initial: (8, 3), resizes: Vec::new() };
+	let mut s = Screen::block_screen("a\x1b[8G界", &layout);
+	let mut cells = [(0, 0), (0, 8)];
+	for cols in [8, 10, 4, 12] {
+		s.resize_tracking(cols, 3, &mut cells);
+		let (row, end) = cells[1];
+		let last = if end == 0 {
+			(row as u16 - 1, cols - 1)
+		} else {
+			(row as u16, end as u16 - 1)
+		};
+		s.select((0, 0), last);
+		assert_eq!(s.selection_text().as_deref(), Some("a      "), "{cols} columns: {cells:?}");
+	}
+}
+
+#[test]
+fn wrap_padding_is_not_part_of_a_wide_glyph_in_history_or_a_sized_block() {
+	let config = Config { scrollback_fill_enlarged_window: true, ..Config::default() };
+	let mut screen = Screen::with_config(8, 1, config);
+	screen.feed("abc界d".as_bytes());
+	screen.resize(4, 1);
+	screen.resize(4, 2);
+	assert_eq!(screen.scrollback_text(), "abc界d\n");
+
+	let mut screen = Screen::new(5, 2);
+	screen.feed(b"abc\x1b]66;w=3;XYZ\x07");
+	assert_eq!(screen.scrollback_text(), "abcXYZ\n");
+}
+
+#[test]
+fn inserting_blanks_does_not_move_a_wrapped_gap_into_the_margin() {
+	let mut screen = Screen::new(8, 3);
+	screen.feed(b"a\x1b[6Gb");
+	screen.resize(4, 3);
+	screen.feed(b"\x1b[1;2H\x1b[@");
+	assert_eq!(screen.scrollback_text(), "a    b\n");
+	screen.resize(8, 3);
+	assert_eq!(screen.scrollback_text(), "a    b\n");
+}
+
+#[test]
+fn a_restored_pending_wrap_retains_the_last_blank_column() {
+	let prefix = "a\x1b[8G界\x1b[1;8H";
+	let layout = crate::BlockLayout { initial: (8, 3), resizes: vec![(prefix.len(), 7, 3)] };
+	for edit in ["", "\x1b7\x1b[7G\x1b[K\x1b8"] {
+		let screen = Screen::block_screen(&format!("{prefix}{edit}X"), &layout);
+		assert_eq!(screen.scrollback_text(), "a      X\n");
+	}
+}
+
+#[test]
+fn an_erased_continuation_keeps_the_insertion_point_after_the_remaining_text() {
+	for (save, restore) in [("", ""), ("\x1b7\r", "\x1b8")] {
+		let prefix = format!("abcd\x1b[8G界\r\x1b[K\x1b[1;5H{save}");
+		let layout = crate::BlockLayout { initial: (8, 3), resizes: vec![(prefix.len(), 4, 3)] };
+		let raw = format!("{prefix}{restore}X");
+		assert_eq!(Screen::block_screen(&raw, &layout).scrollback_text(), "abcdX\n");
+		let (mut screen, lenses) = lensed(8, 3, 100);
+		screen.feed(run("ls").as_bytes());
+		screen.feed(prefix.as_bytes());
+		screen.resize(4, 3);
+		screen.feed(format!("{restore}X\x1b]133;D;0\x07").as_bytes());
+		assert_eq!(lenses.seen.lock()[0].text, "abcdX");
+	}
+}
+
+#[test]
+fn a_gap_is_not_copied_after_its_continuation_is_erased() {
+	let mut screen = Screen::new(80, 3);
+	screen.feed("a\x1b[80G界\r\x1b[K".as_bytes());
+	assert_eq!(screen.scrollback_text(), "a\n");
+	screen.feed(b"\r\nB");
+	assert_eq!(screen.scrollback_text(), "a\nB\n");
+	screen.resize(10, 3);
+	assert_eq!(screen.history_len(), 0);
+	assert_eq!(screen.scrollback_text(), "a\nB\n");
+}
+
+#[test]
+fn erasing_after_a_second_wrap_clears_all_trailing_gap_columns() {
+	let mut screen = Screen::new(8, 3);
+	screen.feed("a\x1b[8G界\x1b[1;8HX\x1b[1;8H\x1b[@\x1b[2;1H\x1b[K\r\nB".as_bytes());
+	screen.resize(4, 2);
+	assert_eq!(screen.history_len(), 0);
+	assert_eq!(screen.scrollback_text(), "a\nB\n");
+
+	let mut screen = Screen::new(4, 3);
+	screen.feed("ab 界\r\x1b[K".as_bytes());
+	assert_eq!(screen.scrollback_text(), "ab\n");
+}
+
+#[test]
+fn erasing_a_gap_before_only_whitespace_does_not_leave_a_phantom_line() {
+	let mut screen = Screen::new(8, 3);
+	screen.feed("a\x1b[8G界\r\x1b[K ".as_bytes());
+	assert_eq!(screen.scrollback_text(), "a\n");
+
+	let raw = "done\r\n\x1b[8G界\r\x1b[K\r\n";
+	let (mut s, lenses) = lensed(8, 2, 100);
+	s.feed(run("ls").as_bytes());
+	s.feed(raw.as_bytes());
+	s.feed(b"\x1b]133;D;0\x07");
+	let seen = lenses.seen.lock();
+	assert_eq!(
+		seen
+			.iter()
+			.map(|line| line.text.as_str())
+			.collect::<Vec<_>>(),
+		["done"]
+	);
+	let layout = crate::BlockLayout { initial: (8, 2), resizes: Vec::new() };
+	assert_eq!(Screen::output_lines(raw, &layout), *seen);
+}
+
+#[test]
+fn editing_a_wide_glyph_keeps_both_columns_before_a_wrap() {
+	for (edit, expected) in [("3H\x1b[X", "ab  Z\n"), ("4H\x1b[@", "ab  Z\n"), ("3HX", "abX Z\n")] {
+		let mut screen = Screen::new(4, 3);
+		screen.feed(format!("ab界Z\x1b[1;{edit}").as_bytes());
+		assert_eq!(screen.scrollback_text(), expected);
+		screen.resize(8, 3);
+		assert_eq!(screen.scrollback_text(), expected);
+	}
+}
+
+#[test]
+fn dropping_an_oversized_glyph_does_not_rewrap_its_leading_gap() {
+	let mut screen = Screen::new(8, 3);
+	screen.feed(b"a\x1b[8G\x1b]66;w=3;XYZ\x07\r\nB");
+	screen.resize(2, 3);
+	assert_eq!(screen.history_len(), 0);
+	assert_eq!(screen.scrollback_text(), "a\nB\n");
+}
+
+#[test]
+fn a_wide_glyph_can_replace_a_previous_gap_boundary_with_padding() {
+	let mut screen = Screen::new(8, 3);
+	screen.feed(b"abc\x1b[5Gd");
+	screen.resize(4, 3);
+	screen.feed("\x1b[1;4H界".as_bytes());
+	assert_eq!(screen.scrollback_text(), "abc界\n");
+}
+
+#[test]
+fn tab_over_an_erased_gap_copies_as_a_tab() {
+	let layout = crate::BlockLayout { initial: (8, 3), resizes: Vec::new() };
+	let mut screen = Screen::block_screen("a\x1b[8G界\x1b[1;2H\tX", &layout);
+	screen.select((0, 0), (0, 7));
+	assert_eq!(screen.selection_text().as_deref(), Some("a\tX"));
+}
+
+#[test]
+fn erasing_a_wrap_does_not_turn_cursor_motion_into_printed_spaces() {
+	let mut screen = Screen::new(8, 5);
+	screen.feed("a\x1b[8G界\x1b[1;8H\x1b[J\r".as_bytes());
+	screen.resize(4, 5);
+	screen.feed(b"\x1b[2;1HX");
+	assert_eq!(screen.scrollback_text(), "a\nX\n");
+}
+
+#[test]
+fn wrapping_a_download_column_keeps_live_and_replayed_lens_lines_aligned() {
+	let (mut s, lenses) = lensed(100, 30, 100);
+	s.feed(run("ls").as_bytes());
+	s.feed(b"Bottle mise\x1b[84GDownloaded 9MB\r\n");
+	s.resize(60, 30);
+	s.feed(b"\x1b]133;D;0\x07");
+	let expected = format!("{:<83}Downloaded 9MB", "Bottle mise");
+	let surface = block(&s).unwrap();
+	assert_eq!(surface.block_text().unwrap(), expected);
+	assert_eq!(lenses.seen.lock()[0].text, expected);
+	assert_eq!(
+		output_lines(surface.block_raw().unwrap(), surface.block_layout()),
+		*lenses.seen.lock()
+	);
+}
+
+#[test]
+fn a_wrapped_gap_retired_before_a_second_resize_matches_replay() {
+	let (mut s, lenses) = lensed(15, 5, 100);
+	s.feed(run("ls").as_bytes());
+	s.feed(b"start\x1b8\tabcdefghij  ");
+	s.resize(12, 7);
+	s.feed(b"\x1b[2S");
+	s.resize(7, 6);
+	s.feed(b"\x1b]133;D;0\x07");
+	let surface = block(&s).unwrap();
+	let seen = lenses.seen.lock();
+	assert_eq!(seen[0].text, "start   abcdefghij");
+	assert_eq!(output_lines(surface.block_raw().unwrap(), surface.block_layout()), *seen);
+}
+
+#[test]
+fn wrapping_wide_text_keeps_printed_spaces_but_not_grid_padding() {
+	let capture = crate::Capture { scrollback: true, surfaces: false };
+	for raw in ["abc界d", "ab 界d"] {
+		let layout = crate::BlockLayout { initial: (8, 3), resizes: vec![(raw.len(), 4, 3)] };
+		let replay = Screen::block_screen(raw, &layout);
+		assert_eq!(replay.capture(CaptureFormat::Text, capture), format!("{raw}\n"));
+		assert!(replay.capture(CaptureFormat::Html, capture).contains(raw));
+		assert_eq!(Screen::output_lines(raw, &layout)[0].text, raw);
+	}
+}
+
+#[test]
+fn clearing_a_colored_background_does_not_move_the_insertion_point() {
+	let prefix = "\x1b[41mabcdefgh\x1b[K";
+	let layout = crate::BlockLayout { initial: (10, 2), resizes: vec![(prefix.len(), 8, 2)] };
+	let replay = Screen::block_screen(&format!("{prefix}i"), &layout);
+	let capture = crate::Capture { scrollback: true, surfaces: false };
+	assert_eq!(replay.capture(CaptureFormat::Text, capture), "abcdefghi\n");
+}
+
+#[test]
+fn a_wrapped_line_remains_writable_when_widening_joins_it_to_its_history() {
+	let layout = crate::BlockLayout { initial: (4, 2), resizes: vec![(9, 12, 2)] };
+	let raw = "abcdefghij";
+	let capture = crate::Capture { scrollback: true, surfaces: false };
+	let replay = Screen::block_screen(raw, &layout);
+	assert_eq!(replay.capture(CaptureFormat::Text, capture), "abcdefghij\n");
+	let lines = Screen::output_lines(raw, &layout);
+	assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["abcdefghij"]);
+}
+
+#[test]
+fn a_selection_stays_on_the_same_raw_text_when_a_line_ages_out() {
+	let layout = crate::BlockLayout { initial: (4, 3), resizes: Vec::new() };
+	for next in ["\n", "\x1b[C"] {
+		let mut scratch = layout.screen(3);
+		let raw = "a\r\nb\r\nc\r\nd\r\ne\r\n";
+		layout.feed_more(&mut scratch, raw, 0, 0, &mut []);
+		let mut points = [(1, 0), (1, 1)];
+		layout.feed_more(&mut scratch, &format!("{raw}{next}"), raw.len(), 0, &mut points);
+		if next != "\n" {
+			// A blank cursor row after the content needs one more scroll.
+			scratch.resize_tracking(4, 2, &mut points);
+		}
+		let point =
+			|(row, col): (usize, usize)| (row as i64 - scratch.history_len() as i64, col as u16);
+		let (start, end) = (point(points[0]), point(points[1]));
+		scratch.select_range(start, (end.0, end.1 - 1));
+		assert_eq!(scratch.selection_text().as_deref(), Some("b"));
+	}
+}
+
+#[test]
+fn a_recorded_split_drag_settles_cold_history_before_the_next_output() {
+	let raw = format!("{}last", "old row\r\n".repeat(700));
+	for width in [12, 6] {
+		let layout = crate::BlockLayout {
+			initial: (12, 4),
+			resizes: vec![(raw.len(), 8, 2), (raw.len(), 5, 4), (raw.len(), width, 4)],
+		};
+		let mut scratch = layout.screen(700);
+		layout.feed_more(&mut scratch, &format!("{raw}\r\nA\r\nB\r\nC\r\nD\r\nE"), 0, 0, &mut []);
+		let capture = crate::Capture { scrollback: true, surfaces: false };
+		assert_eq!(
+			scratch.capture(CaptureFormat::Text, capture),
+			format!("{}last\nA\nB\nC\nD\nE\n", "old row\n".repeat(698)),
+		);
+	}
+}
+
+#[test]
+fn resize_before_and_during_output_replays_the_same_progress() {
+	let (mut s, lenses) = lensed(60, 12, 100);
+	s.feed(run("ls").as_bytes());
+	s.resize(100, 30);
+	let first = format!("{:<85}Downloaded 9MB", "first");
+	s.feed(format!("\x1b[?7l{first}\r\n").as_bytes());
+	s.resize(110, 35);
+	let last = format!("{:<95}Downloaded 4MB", "second");
+	s.feed(
+		format!(
+			"{}pending\x1b[31F{last}\x1b[K\r\n\x1b[J\x1b[?7h\x1b]133;D;0\x07",
+			"pending\r\n".repeat(31)
+		)
+		.as_bytes(),
+	);
+	assert_eq!(native(&s), [first.as_str(), last.as_str()]);
+	let block = block(&s).unwrap();
+	assert_eq!(block.block_text().unwrap(), format!("{first}\n{last}"));
+	assert_eq!(output_lines(block.block_raw().unwrap(), block.block_layout()), *lenses.seen.lock());
+	let html = s.capture(CaptureFormat::Html, crate::Capture::default());
+	assert!(html.contains(&format!("{first}\n{last}\n</pre>")), "{html}");
+}
+
+#[test]
+fn resizing_a_wrap_across_scrollback_keeps_the_cursor_on_the_same_cell() {
+	let (mut s, _) = lensed(4, 2, 100);
+	s.feed(run("ls").as_bytes());
+	s.feed(b"abcdefghi");
+	s.resize(8, 2);
+	s.feed(b"\rX\x1b]133;D;0\x07");
+	assert_eq!(native(&s), ["abcdefghX"]);
+	assert_eq!(block(&s).unwrap().block_text().unwrap(), "abcdefghX");
+}
+
+#[test]
+fn a_temporary_shrink_between_writes_retires_the_top_rows() {
+	let (mut s, _) = lensed(40, 10, 100);
+	s.feed(run("ls").as_bytes());
+	s.feed(b"first\r\nsecond\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10");
+	assert!(
+		block(&s)
+			.unwrap()
+			.block_text()
+			.unwrap()
+			.contains("first\nsecond")
+	);
+	s.resize(40, 8);
+	s.resize(40, 10);
+	let config = Config { lenses: Some(Arc::new(TestLenses::default())), ..Config::default() };
+	let mut restored = Screen::restore(&s.save(), config).unwrap();
+	for screen in [&mut s, &mut restored] {
+		screen.feed(b"\x1b[9F\x1b[Jdone\x1b]133;D;0\x07");
+		assert_eq!(native(screen), ["first", "second", "done"]);
+		assert_eq!(block(screen).unwrap().block_text().unwrap(), "first\nsecond\ndone");
 	}
 }
 

@@ -9605,6 +9605,149 @@ fn native_command_output_off_shows_blocks_raw_but_keeps_a_pick() {
 }
 
 #[test]
+fn a_buffered_raw_block_redraws_progress_at_the_captured_pane_size() {
+	let mut pane = Pane::new();
+	pane.screen.feed(&apc("x", &json!({"id": "s1"})));
+	let output = format!(
+		"\x1b[?7l{}pending\x1b[29F{:<85}Downloaded 9MB\x1b[K\r\n\x1b[J\x1b[?7h",
+		"pending\r\n".repeat(29),
+		"Bottle mise",
+	);
+	let open =
+		apc("o;key=2;buf=m", &json!({"id": "lens1", "mode": "block", "role": "lens.sys.brew"}));
+	let frame = apc(
+		"f",
+		&json!({"sf": "lens1", "s": 1, "ops": [
+			["add", "main", "lens1", null, {"id": "main", "k": "col", "c": [
+				{"id": "b", "k": "block", "p": {"cmd": "brew upgrade", "lens": "sys.brew", "state": "done", "cols": 100, "rows": 30}, "c": [
+					{"id": "raw", "k": "ansi", "p": {"text": output}},
+				]},
+			]}],
+		]}),
+	);
+	pane.screen.seed_surfaces(3, &[open, frame].concat());
+	pane.sync();
+	pane.sync();
+	let mini = all(&pane, ".tv-mini")
+		.into_iter()
+		.next()
+		.expect("raw output");
+	let r = pane.app.ui.rect(mini).raw();
+	let cell = pane.cell;
+	assert!((r.h - cell.h).abs() < 0.5, "old progress rows leaked into scrollback: {r:?}");
+	let at = |col| Vec2::new(r.x + col * cell.w, r.center().y);
+	drag_select(&mut pane, at(85.0), at(99.0));
+	assert_eq!(stencil_ui::input::selection_text(&pane.app.ui), "Downloaded 9MB");
+}
+
+#[test]
+fn a_buffered_raw_block_replaces_the_resize_history_on_mirror_recovery() {
+	use stencil_term::{Config, Screen, SurfaceEnv};
+
+	let mut pane = Pane::new();
+	pane.native = false;
+	let restore = |pane: &mut Pane, output: &[u8]| {
+		let mut screen = Screen::with_config(100, 30, Config {
+			lenses: Some(std::sync::Arc::new(tern_lens::Registry::default())),
+			surfaces: true,
+			..Config::default()
+		});
+		screen.set_surface_env(SurfaceEnv { enabled: true, lenses: true, ..SurfaceEnv::default() });
+		screen.feed(b"\x1b]133;C;cmdline_url=brew%20upgrade\x07\x1b[?7lstart");
+		screen.feed(output);
+		screen.resize(80, 30);
+		pane.screen = screen;
+		pane.sync();
+		pane.sync();
+	};
+	// The paused mirror saw the resize, but missed the columns written
+	// before it. Recovery keeps the surface key and corrects the offset.
+	restore(&mut pane, b"");
+	restore(&mut pane, b"\x1b[86GDownload");
+	let mini = all(&pane, ".tv-mini")[0];
+	let r = pane.app.ui.rect(mini).raw();
+	let cell = pane.cell;
+	assert!((r.h - 2.0 * cell.h).abs() < 0.5, "late bytes were clipped at 80 columns: {r:?}");
+	let at = |col| Vec2::new(r.x + col * cell.w, r.y + 1.5 * cell.h);
+	drag_select(&mut pane, at(5.0), at(13.0));
+	assert_eq!(stencil_ui::input::selection_text(&pane.app.ui), "Download");
+}
+
+#[test]
+fn a_buffered_raw_block_keeps_cursor_rows_in_a_narrower_viewer() {
+	use stencil_term::{Config, Screen, SurfaceEnv};
+
+	let mut pane = Pane::new();
+	let cell = pane.cell;
+	pane.app.ui.set_viewport(90.0 * cell.w, 600.0, 1.0);
+	pane.native = false;
+	pane.screen = Screen::with_config(100, 30, Config {
+		lenses: Some(std::sync::Arc::new(tern_lens::Registry::default())),
+		surfaces: true,
+		..Config::default()
+	});
+	pane
+		.screen
+		.set_surface_env(SurfaceEnv { enabled: true, lenses: true, ..SurfaceEnv::default() });
+	pane
+		.screen
+		.feed(b"\x1b]133;C;cmdline_url=brew%20upgrade\x07");
+	pane
+		.screen
+		.feed(format!("\x1b[?7l{}\r\npending", "x".repeat(99)).as_bytes());
+	pane.sync();
+	pane.sync();
+	let mini = all(&pane, ".tv-mini")
+		.into_iter()
+		.next()
+		.expect("raw output");
+	let r = pane.app.ui.rect(mini).raw();
+	assert!((r.h - 2.0 * cell.h).abs() < 0.5, "display reflow moved the live cursor: {r:?}");
+	let clip = pane.app.ui.parent(mini).expect("raw viewport");
+	assert!(pane.app.ui.max_scroll(clip)[0] >= 9.0 * cell.w, "the last column must be reachable");
+	pane.screen.resize(110, 30);
+	pane.sync();
+	pane.sync();
+	assert!(pane.app.ui.max_scroll(clip)[0] >= 19.0 * cell.w, "resize without new output");
+	pane.screen.feed(b"\x1b[1F\x1b[Jcomplete");
+	pane.sync();
+	pane.sync();
+	let r = pane.app.ui.rect(mini).raw();
+	assert!((r.h - cell.h).abs() < 0.5, "old progress survived the redraw: {r:?}");
+	let at = |col| Vec2::new(r.x + col * cell.w, r.center().y);
+	drag_select(&mut pane, at(0.0), at(8.0));
+	assert_eq!(stencil_ui::input::selection_text(&pane.app.ui), "complete");
+	pane.app.ui.clear_selection();
+	pane
+		.screen
+		.feed(format!("\r==> {:<92}Downloaded\r\nfinished\r\nsummary", "mise").as_bytes());
+	pane.sync();
+	pane.sync();
+	let r = pane.app.ui.rect(mini).raw();
+	let at = |col| Vec2::new(r.x + col * cell.w, r.y + cell.h * 1.5);
+	drag_select(&mut pane, at(3.0), at(0.1));
+	assert_eq!(
+		stencil_ui::input::selection_text(&pane.app.ui),
+		"fin",
+		"{r:?} {:?}",
+		pane.app.ui.input().selection()
+	);
+	// The command can finish without changing the text itself. Reflow the
+	// resolved cells then, not the bytes that positioned the cursor.
+	pane.screen.feed(b"\x1b]133;D;0\x07");
+	pane.sync();
+	pane.sync();
+	let r = pane.app.ui.rect(mini).raw();
+	assert!((r.h - 4.0 * cell.h).abs() < 0.5, "final text did not reflow: {r:?}");
+	assert_eq!(stencil_ui::input::selection_text(&pane.app.ui), "fin");
+	pane.app.ui.clear_selection();
+	assert!(pane.app.ui.max_scroll(clip)[0] < 0.5);
+	let at = |col| Vec2::new(r.x + col * cell.w, r.y + cell.h * 1.5);
+	drag_select(&mut pane, at(6.0), at(16.0));
+	assert_eq!(stencil_ui::input::selection_text(&pane.app.ui), "Downloaded");
+}
+
+#[test]
 fn a_blocks_raw_view_fits_full_grid_width_without_wrapping() {
 	let before_of = |pane: &Pane, el: NodeId| {
 		pane

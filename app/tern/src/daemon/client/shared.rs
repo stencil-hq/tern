@@ -407,38 +407,54 @@ impl Panes {
 #[derive(Default)]
 pub(super) struct SessionState {
 	/// Updates for the session.
-	pub(super) updates:   Vec<Update>,
+	pub(super) updates:     Vec<Update>,
 	/// What panes' programs were typed while the session holds input
 	/// ([`Client::hold_input`]): kept here, counted, until the link is back.
-	pub(super) held:      Held,
+	pub(super) held:        Held,
 	/// The look the window last told the daemon ([`Client::theme`] and
 	/// the rest): the screens this connection hands out take its surfaces
 	/// and shown prompt ([`Client::spawn`], [`Client::take_terminal`]).
-	pub(super) looks:     Looks,
+	pub(super) looks:       Looks,
 	/// The daemon's machine as its last welcome said: the most a tab's
 	/// resource ceilings can be there.
-	pub(super) room:      Option<Room>,
+	pub(super) room:        Option<Room>,
 	/// What the remote host's Tern service said it is at the link's last
 	/// login ([`Client::service`]); unset over a local socket.
-	pub(super) service:   Option<crate::daemon::remote::Service>,
+	pub(super) service:     Option<crate::daemon::remote::Service>,
 	/// The events subscribed to and where they go.
-	pub(super) feed:      Option<(Events, Sender<Event>)>,
+	pub(super) feed:        Option<(Events, Sender<Event>)>,
+	/// A window needs the program's dimensions even while lenses are off:
+	/// turning them back on doesn't fetch a new screen.
+	pub(super) track_sizes: bool,
 	/// Where the panes' attention summaries go while they are followed
 	/// ([`Client::attend`]).
-	pub(super) attention: Option<Sender<Summary>>,
+	pub(super) attention:   Option<Sender<Summary>>,
 	/// Who else views the window's sessions, as this connection's daemon
 	/// last said ([`Client::viewers`]).
-	pub(super) viewers:   wire::Viewers,
+	pub(super) viewers:     wire::Viewers,
 	/// Where file hub replies and link news go (`crate::files::client`).
-	pub(super) files:     Option<crate::files::client::LinkSink>,
+	pub(super) files:       Option<crate::files::client::LinkSink>,
 	/// Where canvas hub replies and link news go (`crate::canvas::client`).
-	pub(super) canvases:  Option<crate::canvas::client::LinkSink>,
+	pub(super) canvases:    Option<crate::canvas::client::LinkSink>,
 	/// The recordings that ended for the window ([`Client::take_recorded`]).
-	pub(super) recorded:  Vec<Recorded>,
+	pub(super) recorded:    Vec<Recorded>,
 	/// The remote host as its new key names it, when connecting moved it
 	/// there ([`Client::moved_to`]).
 	#[cfg(native)]
-	pub(super) moved:     Option<crate::daemon::remote::HostSpec>,
+	pub(super) moved:       Option<crate::daemon::remote::HostSpec>,
+}
+
+impl SessionState {
+	/// A window follows the PTY sizes even when only another window
+	/// resizes them. A caller's event feed stays filtered separately.
+	pub(super) fn subscriptions(&self) -> Events {
+		let events = self.feed.as_ref().map_or(Events::NONE, |(mask, _)| *mask);
+		if self.track_sizes {
+			events.with(Events::PANE_RESIZED)
+		} else {
+			events
+		}
+	}
 }
 
 /// State shared by the client, its reader and every link.
@@ -1402,7 +1418,21 @@ impl Shared {
 				}
 			},
 			Reply::Event(event) => {
-				let feed = self.session.lock().feed.as_ref().map(|(_, tx)| tx.clone());
+				if let Event::PaneResized { pane, cols, rows } = &event
+					&& let Some(inbox) = self.inbox(*pane)
+				{
+					inbox.push_pty_size(*cols, *rows);
+					if !inbox.parses_in_background() {
+						self.notify(Capability::Session);
+					}
+				}
+				let feed = self
+					.session
+					.lock()
+					.feed
+					.as_ref()
+					.filter(|(mask, _)| mask.contains(event.kind()))
+					.map(|(_, tx)| tx.clone());
 				// Nobody reads the feed any more: stop the daemon sending it
 				// (unless a newer feed took its place meanwhile).
 				if let Some(tx) = feed
@@ -1416,9 +1446,10 @@ impl Shared {
 					if ours {
 						session.feed = None;
 					}
+					let events = session.subscriptions();
 					drop(session);
 					if ours {
-						self.send(&Request::Subscribe { events: Events::NONE });
+						self.send(&Request::Subscribe { events });
 					}
 				}
 			},
@@ -1675,9 +1706,9 @@ impl Shared {
 	pub(in crate::daemon) fn reconnected(&self) {
 		let (events, attending) = {
 			let session = self.session.lock();
-			(session.feed.as_ref().map(|(events, _)| *events), session.attention.is_some())
+			(session.subscriptions(), session.attention.is_some())
 		};
-		if let Some(events) = events {
+		if events != Events::NONE {
 			self.send(&Request::Subscribe { events });
 		}
 		if attending {

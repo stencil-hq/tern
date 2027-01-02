@@ -2063,7 +2063,7 @@ impl Worker {
 		let mut run = LensRun::new(lens, &invocation, &cmd);
 		run.cwd.clone_from(&seed.cwd);
 		self.lens_open(pane, block, &run);
-		for line in stencil_term::output_lines(&seed.raw, seed.cols) {
+		for line in stencil_term::output_lines(&seed.raw, &seed.layout) {
 			self.lens_line(pane, block, &line);
 		}
 		if let Some(exit) = seed.exit {

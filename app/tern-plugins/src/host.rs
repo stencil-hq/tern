@@ -213,17 +213,17 @@ pub struct Reopening {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LensSeed {
 	/// The command line the lens matched.
-	pub line:  String,
+	pub line:   String,
 	/// The line as typed.
-	pub typed: String,
+	pub typed:  String,
 	/// The shell's working directory.
-	pub cwd:   Option<String>,
+	pub cwd:    Option<String>,
 	/// The block's raw output.
-	pub raw:   String,
-	/// The width it was captured at.
-	pub cols:  u16,
+	pub raw:    String,
+	/// The grid sizes at which the lens read the stream.
+	pub layout: stencil_term::BlockLayout,
 	/// The exit status, once the command finished.
-	pub exit:  Option<i32>,
+	pub exit:   Option<i32>,
 }
 
 /// A pane, as `tern.pane.list()` reports it.

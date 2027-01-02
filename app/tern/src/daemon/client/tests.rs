@@ -3103,6 +3103,56 @@ fn syncs(requests: Vec<Request>) -> Vec<Request> {
 		.collect()
 }
 
+#[test]
+fn a_mirrors_raw_lens_follows_the_daemons_size_not_the_local_window() {
+	let (client, sent) = recording(wire::PULL_LEVEL, None);
+	let env = stencil_term::SurfaceEnv {
+		enabled: true,
+		lenses: true,
+		..stencil_term::SurfaceEnv::default()
+	};
+	client.follow_pane_sizes();
+	assert_eq!(drain(&sent), [Request::Subscribe { events: Events::PANE_RESIZED }]);
+	let feed = client.subscribe(Events::PANE_EXITED);
+	client.surfaces(stencil_term::SurfaceEnv { lenses: false, ..env });
+	let subscribed = drain(&sent).into_iter().rev().find_map(|r| match r {
+		Request::Subscribe { events } => Some(events),
+		_ => None,
+	});
+	assert_eq!(subscribed, Some(Events::PANE_EXITED.with(Events::PANE_RESIZED)));
+	client.shared.apply(full_screen(1));
+	client.surfaces(env);
+	let mut term = client
+		.take_terminal(1, Config {
+			lenses: Some(Arc::new(tern_lens::Registry::default())),
+			surfaces: true,
+			..Config::default()
+		})
+		.unwrap();
+	client.focus(false);
+	term.resize(10, 8);
+	let output = |bytes| {
+		client.shared.apply(Reply::Output {
+			pane:   1,
+			bytes:  Bytes::from_static(bytes),
+			seq:    0,
+			credit: 0,
+		})
+	};
+	output(b"\x1b[?1049l\x1b]133;C;cmdline_url=brew%20upgrade\x07\x1b[?7l12345678901234567890\r\n");
+	client
+		.shared
+		.apply(Reply::Event(wire::Event::PaneResized { pane: 1, cols: 24, rows: 8 }));
+	output(b"123456789012345678901234");
+	term.pump();
+	while term.backlogged() {
+		term.pump();
+	}
+	let block = term.screen().surfaces().iter().next().unwrap();
+	assert_eq!(block.block_text().unwrap(), "12345678901234567890\n123456789012345678901234");
+	assert!(feed.drain().is_empty(), "the caller subscribed only to exits");
+}
+
 /// A window without focus keeps its sizes to itself: one that shrank and
 /// grew back cut rows off its mirror that the program, told of no size,
 /// never paints again. The daemon's screen brings them back, as the

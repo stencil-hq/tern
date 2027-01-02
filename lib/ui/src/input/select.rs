@@ -1711,6 +1711,35 @@ impl Document {
 		}
 	}
 
+	/// Reflows an element's painted text, tracking the offsets in it held
+	/// by the document selection and the origin of an active drag. `reflow`
+	/// receives the old offsets and replaces them with their new positions.
+	pub fn reflow_painted_text(&mut self, node: NodeId, reflow: impl FnOnce(&mut [usize])) {
+		let Some(mut selection) = self.input.selection else {
+			reflow(&mut []);
+			return;
+		};
+		let mut ends = SmallVec::<[&mut TextPos; 4]>::new();
+		ends.push(&mut selection.anchor);
+		ends.push(&mut selection.focus);
+		if let Some(Drag::Text { origin, .. }) = &mut self.input.drag {
+			ends.push(&mut origin.0);
+			ends.push(&mut origin.1);
+		}
+		ends.retain(|end| end.node == node);
+		let mut offsets: SmallVec<[usize; 4]> = ends.iter().map(|end| end.offset).collect();
+		reflow(&mut offsets);
+		for (end, offset) in ends.into_iter().zip(offsets) {
+			end.offset = offset;
+		}
+		if self.input.selection == Some(selection) {
+			// A range spanning this element reaches its new end.
+			show_painted(self);
+		} else {
+			set_selection(self, Some(selection));
+		}
+	}
+
 	/// Makes a selection covering element `node` whole copy `text` in place
 	/// of its content (a typeset formula's TeX source, an image's alt text),
 	/// or its content again (`None`).

@@ -635,7 +635,7 @@ fn metered_mirror_recovers_on_the_same_connection_after_replay_and_eviction() {
 	let mut output = Vec::from(b"\x1b]6;".as_slice());
 	output.resize(48 << 10, b'x');
 	output.push(b'\x07');
-	for evict in [false, true] {
+	for (evict, resize) in [(false, false), (true, false), (false, true)] {
 		let mut held = 0;
 		for _ in 0..128 {
 			written(&mut daemon, 7, &output);
@@ -649,6 +649,16 @@ fn metered_mirror_recovers_on_the_same_connection_after_replay_and_eviction() {
 			}
 		}
 		assert!(daemon.clients[&1].pane_paused(7), "withholding credit pauses that pane");
+		if resize {
+			// Pausing mirror delivery doesn't pause explicit subscriptions.
+			// Catch-up will restore the correct geometry from the snapshot.
+			daemon.request(1, Request::Subscribe { events: wire::Events::PANE_RESIZED });
+			daemon.resize_pane(7, (20, 10, 0, 0));
+			assert!(received(&slow).any(|reply| matches!(
+				reply,
+				Reply::Event(Event::PaneResized { pane: 7, cols: 20, rows: 10 })
+			)));
+		}
 		if evict {
 			for _ in 0..32 {
 				written(&mut daemon, 7, &output);
@@ -666,16 +676,14 @@ fn metered_mirror_recovers_on_the_same_connection_after_replay_and_eviction() {
 		daemon.pane_credit(1, 8, bytes);
 		daemon.pane_credit(1, 7, held);
 		let (replies, bytes) = read(&slow, 7);
-		assert!(
-			replies
-				.iter()
-				.any(|r| matches!(r, Reply::Synced { pane: 7, replayed, .. } if *replayed != evict))
-		);
+		assert!(replies.iter().any(
+			|r| matches!(r, Reply::Synced { pane: 7, replayed, .. } if *replayed != (evict || resize))
+		));
 		assert_eq!(
 			replies
 				.iter()
 				.any(|r| matches!(r, Reply::Snapshot { pane: 7, .. })),
-			evict
+			evict || resize
 		);
 		assert!(bytes != 0, "catch-up still spends credit");
 		daemon.pane_credit(1, 7, bytes);
@@ -7141,6 +7149,29 @@ fn a_window_resuming_a_pane_gets_again_only_the_output_it_missed() {
 	// From then on its output comes live.
 	written(&mut daemon, 7, b"five");
 	assert_eq!(outputs(&heard(&again)), [(5, Bytes::from_static(b"five"))]);
+}
+
+#[test]
+fn a_mirror_resuming_across_a_height_change_takes_the_resized_screen() {
+	let (_wakeup, notes) = channel().expect("channel");
+	let mut daemon = Daemon::new(Path::new("daemon.sock"), Store::new(None), notes);
+	let epoch = daemon.epoch;
+	fed_pane(&mut daemon, 7, "");
+	let first = welcomed(&mut daemon, 1);
+	synced(&mut daemon, &first, 1, 7, epoch, None);
+	written(&mut daemon, 7, b"before\r\n");
+	let have = outputs(&heard(&first)).last().map(|(seq, _)| *seq);
+	assert_eq!(have, Some(1));
+	daemon.note(Note::Gone(1));
+	daemon.resize_pane(7, (20, 10, 0, 0));
+	written(&mut daemon, 7, b"after");
+	let again = welcomed(&mut daemon, 2);
+	let replies = synced(&mut daemon, &again, 2, 7, epoch, have);
+	let [Reply::Snapshot { pane: 7, cols: 20, rows: 10, screen, .. }, ..] = &replies[..] else {
+		panic!("the new height must reach the mirror before its next frame: {replies:?}");
+	};
+	let screen = stencil_term::Screen::restore(screen, stencil_term::Config::default()).unwrap();
+	assert_eq!(screen.scrollback_text(), "before\nafter\n");
 }
 
 #[test]

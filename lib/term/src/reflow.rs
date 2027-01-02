@@ -53,6 +53,7 @@
 use crate::{
 	cell::{Cell, Line, OutputTab, Prompt, Width},
 	prompt_bar::RowBar,
+	screen::scrollback::Scrollback,
 	surface::SurfaceId,
 };
 
@@ -88,9 +89,8 @@ pub(crate) trait Output {
 ///   is clamped.
 ///
 /// Rules: logical lines are joined across the wrap flag, the
-/// blank rows below the content are dropped, the blank cells trailing every
-/// physical row are dropped (a cell with no character is padding whatever its
-/// background — a printed space is text), wide characters (and their spacers)
+/// blank rows below the content and end-of-line padding are dropped, gaps
+/// inside wrapped lines are preserved, wide characters (and their spacers)
 /// are never split across rows, the wrap flag of the result is recomputed,
 /// prompt marks stay on the first row a logical line's text lands on, and
 /// cells keep their characters, attributes and links.
@@ -102,32 +102,97 @@ pub(crate) trait Output {
 /// grid inconsistent. See `unit_width`.
 pub(crate) struct Reflow<'a, O: Output> {
 	/// The rows being written.
-	rewrap:       Rewrap<'a, O>,
+	rewrap:                 Rewrap<'a, O>,
 	/// Source rows pushed so far.
-	row:          usize,
+	row:                    usize,
 	/// Source rows copied; the rest are the blank rows below the content.
-	end:          usize,
+	end:                    usize,
 	/// Whether the previous source row continues on the next.
-	prev_wrapped: bool,
+	prev_wrapped:           bool,
+	/// Rows waiting for text after a cursor gap. A terminal can erase the
+	/// continuation without clearing the wrap on the preceding row. Use
+	/// the same bounded unpacked window as the source for long blank runs.
+	gap:                    Scrollback,
+	/// Command output preserves each source column of tabs and sized text.
+	pub(crate) captured:    bool,
+	/// Exclusive captured insertion boundaries. An erased continuation
+	/// can still have the cursor (or a savepoint) several columns into it.
+	pub(crate) insertions:  [Option<(usize, usize)>; 2],
+	/// First untouched row after a height-only split through sized text.
+	pub(crate) intact_from: Option<usize>,
 }
 
 impl<'a, O: Output> Reflow<'a, O> {
 	/// A reflow writing `cols`-wide rows to `out`, copying the first `end`
 	/// source rows ([`content_end`]) and tracking every point in `track`.
 	pub(crate) fn new(out: O, cols: usize, track: &'a mut [(usize, usize)], end: usize) -> Self {
-		Self { rewrap: Rewrap::new(out, cols.max(1), track), row: 0, end, prev_wrapped: false }
+		Self {
+			rewrap: Rewrap::new(out, cols.max(1), track),
+			row: 0,
+			end,
+			prev_wrapped: false,
+			gap: Scrollback::default(),
+			captured: false,
+			insertions: [None; 2],
+			intact_from: None,
+		}
 	}
 
 	/// Rewraps the next source row (dropping it past `end`).
-	pub(crate) fn push(&mut self, mut source: Line) {
-		let row = self.row;
-		self.row += 1;
-		if row >= self.end {
+	pub(crate) fn push(&mut self, source: Line) {
+		if self.row + self.gap.len() >= self.end {
 			return;
 		}
+		let row = self.row + self.gap.len();
+		if self.intact_from.is_some_and(|start| row >= start) {
+			self.flush_gap(false);
+			let rewrap = &mut self.rewrap;
+			rewrap.pending = source.prompt;
+			rewrap.next_row(self.prev_wrapped);
+			self.prev_wrapped = source.wrapped;
+			rewrap.row = source;
+			rewrap.assign_rest(row, (rewrap.out.len(), 0));
+			rewrap.pending = Prompt::None;
+			self.row += 1;
+			return;
+		}
+		let end = limit(&source);
+		if !self.gap.is_empty() {
+			// The next write can fill an erased continuation. Its insertion
+			// point still needs the columns skipped on the preceding rows.
+			if self.insertions.iter().flatten().any(|&(y, _)| y == row) {
+				self.flush_gap(true);
+			} else if let Some(continues) = gap_continuation(&source, self.rewrap.cols, self.captured)
+			{
+				self.flush_gap(continues);
+			}
+		}
+		if !self.gap.is_empty() || (end > 0 && source.cell(end - 1).is_wrap_gap()) {
+			self.gap.push_back(source);
+		} else {
+			self.copy_row(source, end);
+		}
+	}
+
+	/// Keep the exact columns through each gap only when text follows on
+	/// this logical line. Otherwise trim the now-erased end as usual.
+	fn flush_gap(&mut self, continued: bool) {
+		while let Some(mut line) = self.gap.pop_front() {
+			let end = text_limit(&line, continued);
+			if end > 0 && line.cell(end - 1).is_wrap_gap() {
+				// A fresh wrap, not the old boundary, decides which blanks
+				// need to carry their position into the next reflow.
+				line.cells_mut()[end - 1].set_ch('\0');
+			}
+			self.copy_row(line, end);
+		}
+	}
+
+	fn copy_row(&mut self, mut source: Line, x_limit: usize) {
+		let row = self.row;
+		self.row += 1;
 		let rewrap = &mut self.rewrap;
 		let cols = rewrap.cols;
-		let x_limit = limit(&source);
 		if source.surface.is_some() && x_limit == 0 && !source.wrapped {
 			// A blank surface anchor ends the row before it and stands alone,
 			// without text; the next source row starts afresh.
@@ -157,6 +222,24 @@ impl<'a, O: Output> Reflow<'a, O> {
 		// Where this row's text starts: tracked points of rows that place
 		// nothing (blank lines) anchor here.
 		let anchor = (rewrap.out.len(), rewrap.row.cells().len());
+		let mut x_limit = x_limit;
+		if self.captured {
+			for &(y, x) in self.insertions.iter().flatten() {
+				if y == row {
+					x_limit = x_limit.max(x.min(source.cells().len()));
+				}
+			}
+		}
+		// An erased continuation contributes no cells. Its start may be
+		// the insertion boundary just past the rewrapped right margin,
+		// not the last printed cell (which assign_rest would overwrite).
+		if self.captured && !newline && x_limit == 0 && anchor.1 == cols {
+			for (i, &point) in rewrap.track.iter().enumerate() {
+				if point == (row, 0) {
+					rewrap.dest[i] = Some(anchor);
+				}
+			}
+		}
 		if newline
 			&& !source.wrapped
 			&& x_limit <= cols
@@ -200,10 +283,34 @@ impl<'a, O: Output> Reflow<'a, O> {
 				src += run;
 				continue;
 			}
+			// Captured output must keep the text when a resize can't carry
+			// its rectangle. Strip the sizing, not the origin's character
+			// and continuation text. Map the entire top row of the glyph
+			// to that one cell, including a cursor tracking its last column.
+			if self.captured
+				&& let Some(b) = source.cells()[src].multicell()
+				&& b.is_origin()
+				&& (b.cells_high() > 1 || usize::from(b.cells_wide()) > cols)
+			{
+				let width = usize::from(b.cells_wide());
+				source.cells_mut()[src].set_multicell(None);
+				let dest = (rewrap.out.len(), rewrap.row.cells().len());
+				for (i, &(y, x)) in rewrap.track.iter().enumerate() {
+					if y == row && (src..src + width).contains(&x) {
+						rewrap.dest[i] = Some(dest);
+					}
+				}
+				rewrap.row.extend_cells(&source.cells()[src..=src], &source);
+				src += width;
+				continue;
+			}
 			let width = unit_width(source.cells(), src);
-			if width > cols && source.cells()[src].output_tab().is_some() {
-				// The HT no longer fits on any row. Keep its display spaces,
-				// not fragments claiming to be an intact source character.
+			if (width > cols || (self.captured && width > room))
+				&& source.cells()[src].output_tab().is_some()
+			{
+				// A PTY wraps spaces independently. Never move the whole HT
+				// to the next row: a subsequent cursor edit depends on the
+				// original column. A display tab can move unless wider than a row.
 				source.dissolve_output_tab(src);
 				continue;
 			}
@@ -242,7 +349,8 @@ impl<'a, O: Output> Reflow<'a, O> {
 
 	/// Completes the last row and rewrites the tracked points (see
 	/// [`Reflow`]), handing the output back.
-	pub(crate) fn finish(self) -> O {
+	pub(crate) fn finish(mut self) -> O {
+		self.flush_gap(false);
 		self.rewrap.finish(self.end)
 	}
 }
@@ -288,20 +396,61 @@ pub(crate) fn content_rows<'a>(
 	lines.rposition(has_content).map_or_default(|row| row + 1)
 }
 
+/// Does a previous row's gap lead to text, end here, or continue across
+/// another blank row? The streaming copy and cursor tracking must agree.
+fn gap_continuation(next: &Line, cols: usize, captured: bool) -> Option<bool> {
+	if next.surface.is_some() {
+		return Some(false);
+	}
+	// Only count units copy_row can place. A tab wider than a row
+	// dissolves to spaces, but an oversized glyph disappears altogether.
+	let cells = next.cells();
+	for (at, cell) in cells.iter().enumerate() {
+		if !cell.is_blank()
+			&& (cell.output_tab().is_some()
+				|| (captured && cell.multicell().is_some_and(|b| b.is_origin()))
+				|| (1..=cols.min(cells.len() - at)).contains(&unit_width(cells, at)))
+		{
+			return Some(true);
+		}
+	}
+	(!next.wrapped).then_some(false)
+}
+
+/// The insertion point must be measured against the boundary that the
+/// reflow will actually keep, even if the continuation has been erased.
+pub(crate) fn cursor_limit<'a>(
+	line: &Line,
+	mut below: impl Iterator<Item = &'a Line>,
+	cols: usize,
+) -> usize {
+	let end = limit(line);
+	if end != 0
+		&& line.cell(end - 1).is_wrap_gap()
+		&& !below
+			.find_map(|next| gap_continuation(next, cols, true))
+			.unwrap_or(false)
+	{
+		text_limit(line, false)
+	} else {
+		end
+	}
+}
+
 /// How many cells of `line` take part in the reflow.
 ///
-/// The trailing blanks of every physical row are dropped, exactly as kitty
-/// does when it sets up a source line: a cell with no character (`'\0'`) is
-/// padding, whatever its background, while a printed space is text. The one
-/// exception is the spacer of a wide character, which this crate stores as its
-/// own cell: dropping it would leave a wide character without its second
-/// column (kitty keeps the pair together while copying).
-fn limit(line: &Line) -> usize {
+/// Trim grid padding, never printed spaces, wide spacers or the columns
+/// skipped by a cursor move inside a soft-wrapped logical line.
+pub(crate) fn limit(line: &Line) -> usize {
+	text_limit(line, line.wrapped)
+}
+
+pub(crate) fn text_limit(line: &Line, continued: bool) -> usize {
 	let cells = line.cells();
 	let mut len = cells.len();
 	while len > 0 {
 		let cell = cells[len - 1];
-		if cell.width() == Width::Spacer || !cell.is_blank() {
+		if cell.width() == Width::Spacer || !cell.is_blank() || (continued && cell.is_wrap_gap()) {
 			break;
 		}
 		len -= 1;
@@ -321,7 +470,7 @@ fn limit(line: &Line) -> usize {
 /// scratch-buffer machinery
 /// for blocks spanning rows, so keeping a fragment of one would leave the grid
 /// inconsistent.
-fn unit_width(cells: &[Cell], at: usize) -> usize {
+pub(crate) fn unit_width(cells: &[Cell], at: usize) -> usize {
 	if let Some(tab) = cells[at].output_tab() {
 		return match tab {
 			OutputTab::Head(len) => usize::from(len),
@@ -431,6 +580,9 @@ impl<'a, O: Output> Rewrap<'a, O> {
 		};
 		let mut line = std::mem::replace(&mut self.row, next);
 		line.wrapped = continued;
+		if continued {
+			line.preserve_wrap_gap(line.cells().len());
+		}
 		line.prompt = self.mark;
 		line.surface = self.surface;
 		line.bar = self.bar.take();

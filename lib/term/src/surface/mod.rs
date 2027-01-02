@@ -188,6 +188,9 @@ pub struct Surface {
 	pub(crate) stands_in:      bool,
 	/// The document.
 	pub(crate) doc:            Document,
+	/// Parsed once on first use. A running block appends new sizes in
+	/// place to both the replay index and its snapshot document.
+	pub(crate) layout:         std::sync::OnceLock<Box<crate::BlockLayout>>,
 	/// The last applied frame's `s`.
 	pub(crate) seq:            u64,
 	/// The highest `s` acknowledged to the program.
@@ -291,6 +294,7 @@ impl Surface {
 			chat: false,
 			stands_in: false,
 			doc: Document::new(id),
+			layout: std::sync::OnceLock::new(),
 			seq: 0,
 			acked: 0,
 			sheets: Vec::new(),
@@ -537,30 +541,19 @@ impl Surface {
 		(self.mode == SurfaceMode::Block).then(|| self.doc.node_text("raw").unwrap_or_default())
 	}
 
-	/// A block's output as plain text, as a terminal of the capture's width
+	/// A block's output as plain text, as a terminal of the capture's size
 	/// shows it (wrapped rows joined, trailing blanks and empty lines at the
 	/// end trimmed, lines joined by `\n`); `None` unless the surface is a
 	/// [`SurfaceMode::Block`]. Copy, find and captures read blocks this way.
 	#[must_use]
 	pub fn block_text(&self) -> Option<String> {
 		let raw = self.block_raw()?;
-		let mut text = crate::Screen::block_screen(raw, self.block_cols()).capture(
+		let mut text = crate::Screen::block_screen(raw, self.block_layout()).capture(
 			crate::CaptureFormat::Text,
 			crate::Capture { scrollback: true, surfaces: false },
 		);
 		text.pop();
 		Some(text)
-	}
-
-	/// The pane width a block captured at (its `b` node's `cols`).
-	pub(crate) fn block_cols(&self) -> u16 {
-		self
-			.doc
-			.get("b")
-			.and_then(|b| b.prop("cols"))
-			.and_then(serde_json::Value::as_u64)
-			.and_then(|cols| u16::try_from(cols).ok())
-			.unwrap_or(80)
 	}
 
 	/// How many terminal rows this surface replaces from its anchor row

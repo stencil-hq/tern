@@ -28,14 +28,14 @@
 //! mini.set_cell(doc, 12, Size::new(7.2, 17.0), 7.2);
 //! mini.feed(bytes);
 //! let cols = mini.cols_for(640.0).unwrap();
-//! mini.fit(cols, 3, |mini| mini.feed(bytes));
+//! mini.fit(doc, cols, 3, |mini| mini.feed(bytes));
 //! mini.show(doc, 0, mini.lines(), mini.lines());
 //! ```
 
 use std::{cell::RefCell, num::NonZeroU8, rc::Rc};
 
 use stencil_math::Size;
-use stencil_term::{CellUrl, Config, Run, Screen, SelectionMode};
+use stencil_term::{BlockLayout, CellUrl, Config, Run, Screen, SelectionMode};
 use stencil_ui::{
 	Document, InlineStyle, NodeId, PaintedText, Tag,
 	css::{Length, Property as P},
@@ -86,10 +86,13 @@ pub struct Mini {
 	inner:     Rc<RefCell<Inner>>,
 	/// `.tv-mini`: as tall as the output.
 	root:      NodeId,
-	/// Default tab stop interval of this output screen.
-	tab_width: NonZeroU8,
+	/// Default tab stop interval of this output screen, `None` for a
+	/// command block that retains the PTY's own HT behavior.
+	tab_width: Option<NonZeroU8>,
 	/// Resizing output that contained HT must parse it at the new stops.
 	has_tabs:  bool,
+	/// Captured pane resizes already applied to this raw block.
+	resizes:   usize,
 	/// Where fed output stands in its current run of empty lines.
 	blanks:    Blanks,
 }
@@ -185,9 +188,9 @@ struct Cells {
 	root:  NodeId,
 }
 
-fn screen(cols: u16, tab_width: NonZeroU8) -> Screen {
+fn screen(cols: u16, tab_width: Option<NonZeroU8>) -> Screen {
 	let config =
-		Config { output_tab_width: Some(tab_width), scrollback_lines: HISTORY, ..Config::default() };
+		Config { output_tab_width: tab_width, scrollback_lines: HISTORY, ..Config::default() };
 	Screen::with_config(cols, SCREEN_ROWS, config)
 }
 
@@ -202,7 +205,7 @@ impl Mini {
 		doc.append(root, rows_el);
 		doc.append(parent, root);
 		doc.set_painted(rows_el, Frame::default());
-		let tab_width = NonZeroU8::new(tab_width).unwrap_or(NonZeroU8::MIN);
+		let tab_width = Some(NonZeroU8::new(tab_width).unwrap_or(NonZeroU8::MIN));
 		let inner = Rc::new(RefCell::new(Inner {
 			mirrored: false,
 			reorder: true,
@@ -214,7 +217,7 @@ impl Mini {
 			shown: None,
 		}));
 		doc.set_painted_text(root, Some(Rc::new(Cells { inner: Rc::clone(&inner), root })));
-		Self { inner, root, tab_width, has_tabs: false, blanks: Blanks::default() }
+		Self { inner, root, tab_width, has_tabs: false, resizes: 0, blanks: Blanks::default() }
 	}
 
 	/// The `.tv-mini` element.
@@ -236,6 +239,85 @@ impl Mini {
 		}
 		inner.screen.feed(&bytes[start..]);
 		inner.stale = true;
+	}
+
+	/// A lens block is an actual PTY stream. Preserve its cursor positions,
+	/// including empty lines, and apply resizes at their recorded offsets.
+	pub fn feed_block(&mut self, doc: &mut Document, layout: &BlockLayout, raw: &str, from: usize) {
+		if from == 0 {
+			// Recovery replaces the stream. Selection offsets still use the
+			// old screen's stride and already account for past PTY resizes.
+			self.tab_width = None;
+			self.blanks = Blanks::default();
+			self.has_tabs = raw.as_bytes().contains(&b'\t');
+			self.inner.borrow_mut().mirrored = false;
+			let mut applied = 0;
+			self.reflow(doc, |screen, _| {
+				*screen = layout.screen(HISTORY);
+				applied = layout.feed_more(screen, raw, 0, 0, &mut []);
+			});
+			self.resizes = applied;
+			return;
+		}
+		self.has_tabs = self.has_tabs || raw.as_bytes()[from..].contains(&b'\t');
+		let mut applied = self.resizes;
+		self.reflow(doc, |screen, cells| {
+			applied = layout.feed_more(screen, raw, from, applied, cells);
+		});
+		self.resizes = applied;
+	}
+
+	/// Fit a finished PTY block without reinterpreting cursor motion at
+	/// the viewer's width. A previous display fit can have split a tab into
+	/// spaces: recover its provenance from the recorded stream on refit.
+	pub fn fit_block(&mut self, doc: &mut Document, cols: u16, layout: &BlockLayout, raw: &str) {
+		if self.cols() == cols || self.inner.borrow().screen.received_sized_text() {
+			return;
+		}
+		let replay = self.has_tabs;
+		self.reflow(doc, |screen, cells| {
+			if !replay || !cells.is_empty() {
+				screen.resize_tracking(cols, screen.rows(), cells);
+			}
+			if replay {
+				*screen = layout.screen(HISTORY);
+				layout.feed_more(screen, raw, 0, 0, &mut []);
+				screen.resize(cols, screen.rows());
+			}
+		});
+	}
+
+	/// Document offsets use the current column stride. Follow the cells
+	/// themselves across a pane resize or a finished block's display reflow.
+	fn reflow(&self, doc: &mut Document, change: impl FnOnce(&mut Screen, &mut [(usize, usize)])) {
+		doc.reflow_painted_text(self.root, |offsets| {
+			let mut inner = self.inner.borrow_mut();
+			let stride = inner.stride();
+			// As in Inner::cells, a selection starting at a row's right
+			// edge starts on the next row. Its trailing edge stays attached
+			// to the preceding character, even if more output follows it.
+			let mut cells: Vec<_> = offsets
+				.iter()
+				.map(|&o| {
+					let cell = (o / stride, o % stride);
+					if cell.1 == stride - 1
+						&& inner.shown.is_some_and(|(from, to)| o == from && from < to)
+					{
+						(cell.0 + 1, 0)
+					} else {
+						cell
+					}
+				})
+				.collect();
+			change(&mut inner.screen, &mut cells);
+			for (o, (line, col)) in offsets.iter_mut().zip(cells) {
+				*o = (line * inner.stride() + col).min(inner.end());
+			}
+			inner.stale = true;
+			if inner.shown.is_some() {
+				inner.apply();
+			}
+		});
 	}
 
 	/// Show a live terminal's current viewport without attaching an input
@@ -268,14 +350,15 @@ impl Mini {
 
 	/// Forgets all output (keeps the columns and tab stops).
 	pub fn clear(&mut self) {
-		self.reset(self.cols());
+		self.reset(screen(self.cols(), self.tab_width));
 	}
 
-	fn reset(&mut self, cols: u16) {
+	fn reset(&mut self, screen: Screen) {
 		self.has_tabs = false;
+		self.resizes = 0;
 		self.blanks = Blanks::default();
 		let mut inner = self.inner.borrow_mut();
-		inner.screen = screen(cols, self.tab_width);
+		inner.screen = screen;
 		inner.mirrored = false;
 		inner.stale = true;
 	}
@@ -318,24 +401,28 @@ impl Mini {
 	/// A stop change, or a resize after HT, needs the original output again:
 	/// `replay` feeds it into the new empty screen. Other resizes reflow in
 	/// place. An unchanged fit keeps the screen and its selection untouched.
-	pub fn fit(&mut self, cols: u16, tab_width: u8, replay: impl FnOnce(&mut Self)) {
-		let tab_width = NonZeroU8::new(tab_width).unwrap_or(NonZeroU8::MIN);
+	pub fn fit(
+		&mut self,
+		doc: &mut Document,
+		cols: u16,
+		tab_width: u8,
+		replay: impl FnOnce(&mut Self),
+	) {
+		let tab_width = self
+			.tab_width
+			.map(|_| NonZeroU8::new(tab_width).unwrap_or(NonZeroU8::MIN));
 		let cols = cols.max(1);
 		if self.tab_width == tab_width && self.cols() == cols {
 			return;
 		}
 		if self.tab_width != tab_width || self.has_tabs {
 			self.tab_width = tab_width;
-			self.reset(cols);
+			self.reset(screen(cols, self.tab_width));
 			replay(self);
+			self.inner.borrow_mut().apply();
 		} else {
-			let mut inner = self.inner.borrow_mut();
-			inner.screen.resize(cols, SCREEN_ROWS);
-			inner.stale = true;
+			self.reflow(doc, |screen, cells| screen.resize_tracking(cols, screen.rows(), cells));
 		}
-		// The document's selection still covers the same offsets, now on
-		// the reflowed cells.
-		self.inner.borrow_mut().apply();
 	}
 
 	/// Columns the output wraps at.
@@ -521,7 +608,7 @@ impl Inner {
 				if out.len() == count {
 					break;
 				}
-				#[expect(clippy::cast_possible_truncation, reason = "r < SCREEN_ROWS")]
+				#[expect(clippy::cast_possible_truncation, reason = "r < screen.rows()")]
 				out.push(self.screen.runs(r as u16));
 				line += 1;
 			}
@@ -785,8 +872,8 @@ mod tests {
 
 	#[test]
 	fn links_in_scrollback_join_soft_wrapped_cells() {
-		let (_app, mut mini) = mounted();
-		mini.fit(12, 3, |_| unreachable!());
+		let (mut doc, mut mini) = mounted();
+		mini.fit(&mut doc, 12, 3, |_| unreachable!());
 		mini.feed(b"https://stencil.so/example\r\n./src/long-name.rs:12:4\r\n");
 		for _ in 0..30 {
 			mini.feed(b"later\r\n");
@@ -820,8 +907,8 @@ mod tests {
 	/// it leaves the live screen showing.
 	#[test]
 	fn a_range_selects_across_the_scrollback() {
-		let (_app, mut mini) = mounted();
-		mini.fit(10, 3, |_| unreachable!());
+		let (mut doc, mut mini) = mounted();
+		mini.fit(&mut doc, 10, 3, |_| unreachable!());
 		for i in 0..60 {
 			mini.feed(format!("line {i}\r\n").as_bytes());
 		}
@@ -863,13 +950,89 @@ mod tests {
 		assert!(!source.has_selection());
 	}
 
+	#[test]
+	fn a_finished_raw_block_preserves_sized_text_when_the_viewer_is_narrower() {
+		let (mut doc, mut mini) = mounted();
+		let layout = BlockLayout::default();
+		let raw = "\x1b]66;s=2;Z\x07";
+		mini.feed_block(&mut doc, &layout, raw, 0);
+		let captured = mini.text();
+		assert!(captured.contains('Z'));
+		mini.fit_block(&mut doc, 40, &layout, raw);
+		assert_eq!(mini.text(), captured);
+	}
+
+	#[test]
+	fn a_raw_block_replays_tabs_at_pty_stops_before_fitting_the_viewer() {
+		let (mut doc, mut mini) = mounted();
+		let raw = format!("\x1b[?7l1234567\t{}YZ", "x".repeat(70));
+		mini.feed_block(&mut doc, &BlockLayout::default(), &raw, 0);
+		let expected = format!("1234567\t{}YZ\n", "x".repeat(70));
+		assert_eq!(mini.text(), expected);
+		mini.fit_block(&mut doc, 96, &BlockLayout::default(), &raw);
+		assert_eq!(mini.text(), expected);
+
+		let layout = BlockLayout::default();
+		mini.feed_block(&mut doc, &layout, "\tX", 0);
+		mini.fit_block(&mut doc, 6, &layout, "\tX");
+		assert_eq!(mini.lines(), 2);
+		mini.fit_block(&mut doc, 80, &layout, "\tX");
+		assert_eq!(cells(&mini).text(0, cells(&mini).end()), "\tX");
+	}
+
+	#[test]
+	fn a_raw_selection_keeps_tabs_and_hard_line_boundaries_across_reflow() {
+		use stencil_ui::{TextPos, input::selection_text};
+
+		let (mut doc, mut mini) = mounted();
+		mini.feed_block(&mut doc, &BlockLayout::default(), "name\tvalue", 0);
+		let text = cells(&mini);
+		assert_eq!(text.text(0, text.end()), "name\tvalue");
+		assert_eq!(text.text(8, 13), "value");
+		mini.fit_block(&mut doc, 32, &BlockLayout::default(), "name\tvalue");
+		assert_eq!(text.text(0, text.end()), "name\tvalue");
+
+		mini.feed_block(&mut doc, &BlockLayout::default(), "abcd\r\nxyz", 0);
+		mini.fit(&mut doc, 4, 3, |_| unreachable!());
+		doc.update(0.0);
+		let start = TextPos::new(&doc, mini.root(), at(4, 0, 4));
+		let end = TextPos::new(&doc, mini.root(), at(4, 1, 3));
+		doc.select_text(start, end);
+		assert_eq!(selection_text(&doc), "xyz");
+		mini.fit(&mut doc, 8, 3, |_| unreachable!());
+		assert_eq!(selection_text(&doc), "xyz");
+		mini.feed_block(&mut doc, &BlockLayout::default(), "abcd\r\nxyz", 0);
+		assert_eq!(selection_text(&doc), "xyz");
+
+		doc.clear_selection();
+		mini.feed_block(&mut doc, &BlockLayout::default(), "abcd", 0);
+		mini.fit(&mut doc, 4, 3, |_| unreachable!());
+		let start = TextPos::new(&doc, mini.root(), 0);
+		let end = TextPos::new(&doc, mini.root(), at(4, 0, 4));
+		doc.select_text(end, start);
+		mini.fit(&mut doc, 8, 3, |_| unreachable!());
+		mini.feed_block(&mut doc, &BlockLayout::default(), "abcdef", 4);
+		assert_eq!(selection_text(&doc), "abcd");
+	}
+
+	#[test]
+	fn a_temporary_reflow_does_not_drop_raw_history() {
+		let (mut doc, mut mini) = mounted();
+		let raw = "12345678\r\n".repeat(60);
+		mini.feed_block(&mut doc, &BlockLayout::default(), &raw, 0);
+		mini.inner.borrow_mut().screen.set_scrollback_lines(60);
+		mini.fit(&mut doc, 4, 3, |_| unreachable!());
+		mini.fit(&mut doc, 80, 3, |_| unreachable!());
+		assert_eq!(mini.text(), "12345678\n".repeat(60));
+	}
+
 	/// A selection within a tab highlights and copies the whole tab; one
 	/// reaching past it takes the real spaces after it as they are.
 	#[test]
 	fn a_tab_is_one_painted_selection_unit() {
 		let (mut doc, mut mini) = mounted();
 		mini.feed(b"\t  x");
-		mini.fit(80, 3, |_| unreachable!());
+		mini.fit(&mut doc, 80, 3, |_| unreachable!());
 		mini.show(&mut doc, 0, 1, 1);
 		let cells = cells(&mini);
 		cells.show(&mut doc, Some((at(80, 0, 1), at(80, 0, 3))));
@@ -882,8 +1045,8 @@ mod tests {
 	/// from a line's end to the next line's start holds no cell.
 	#[test]
 	fn ranges_clamp_to_the_output() {
-		let (_app, mut mini) = mounted();
-		mini.fit(4, 3, |_| unreachable!());
+		let (mut doc, mut mini) = mounted();
+		mini.fit(&mut doc, 4, 3, |_| unreachable!());
 		mini.feed(b"ab\r\ncd");
 		let cells = cells(&mini);
 		assert_eq!(cells.end(), at(4, 2, 0));
@@ -928,13 +1091,13 @@ mod tests {
 	/// the previous row's gap across the wrap.
 	#[test]
 	fn tab_stops_follow_wrap_and_preference_changes() {
-		let (_app, mut mini) = mounted();
+		let (mut doc, mut mini) = mounted();
 		let bytes = b"abcdefg\tX";
 		mini.feed(bytes);
 		assert_eq!(mini.inner.borrow().screen.cursor(), Some((0, 10)));
-		mini.fit(6, 3, |mini| mini.feed(bytes));
+		mini.fit(&mut doc, 6, 3, |mini| mini.feed(bytes));
 		assert_eq!(mini.inner.borrow().screen.cursor(), Some((1, 4)));
-		mini.fit(6, 4, |mini| mini.feed(bytes));
+		mini.fit(&mut doc, 6, 4, |mini| mini.feed(bytes));
 		assert_eq!(mini.inner.borrow().screen.cursor(), Some((1, 5)));
 	}
 }

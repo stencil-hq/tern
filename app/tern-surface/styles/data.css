@@ -26,6 +26,11 @@
 	.sf-term-clip .tv-mini {
 		background: transparent;
 	}
+	.sf-term-clip.live-raw {
+		overflow-x: auto;
+		overflow-y: hidden;
+		scrollbar-width: thin;
+	}
 	.sf-term-clip.clamped {
 		height: var(--sf-clip);
 		overflow: hidden;

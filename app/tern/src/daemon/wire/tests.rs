@@ -964,6 +964,7 @@ fn every_message_round_trips_through_a_frame() {
 		let route = match &message {
 			Reply::History { pane, .. } => Some(Route::History(*pane)),
 			Reply::Snapshot { pane, .. }
+			| Reply::Event(Event::PaneResized { pane, .. })
 			| Reply::Blob { pane, .. }
 			| Reply::Image { pane, .. }
 			| Reply::Output { pane, .. }

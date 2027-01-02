@@ -3,7 +3,7 @@
 //! At `OSC 133;C` a recognized command gets a block surface anchored at the
 //! cursor row, and until `133;D` its output is diverted there: the parser's
 //! callbacks are re-encoded to canonical bytes, streamed into the block's
-//! `raw` node and fed to a scratch screen (pane width, a few rows) whose rows
+//! `raw` node and fed to a pane-sized scratch screen whose rows
 //! become [`OutputLine`]s for the [`Lens`] as they scroll off; the rows still
 //! on it reach the lens as its tail before every view while the command runs,
 //! so a prompt waiting for input shows. The grid is
@@ -21,8 +21,9 @@
 //! by their place, so the nodes a growing output left as they were stay
 //! drawn and only what changed is redrawn.
 
-use std::path::PathBuf;
+use std::{collections::VecDeque, path::PathBuf};
 
+use serde::Deserialize as _;
 use serde_json::{Map, Value, json};
 
 #[cfg(native)]
@@ -31,13 +32,11 @@ use super::{Screen, surface::Anchored};
 use crate::{
 	Config,
 	cell::{Line, Style},
-	lens::{Invocation, LENS_CAP, LENS_TICK, Lens, OutputLine},
-	parser::{Csi, Handler, Osc, Parser},
+	lens::{BlockLayout, Invocation, LENS_CAP, LENS_TICK, LINE_ROWS, Lens, OutputLine},
+	parser::{Chunk, Csi, Handler, Osc, Parser},
 	surface::{Buffer, Document, Kind, Node, Surface, SurfaceId, SurfaceMode},
 };
 
-/// Rows of a capture's scratch screen.
-const SCRATCH_ROWS: u16 = 8;
 /// Scrollback of a scratch screen: the rows a capture hasn't read yet, or
 /// the whole output when a block's text is wanted.
 const SCRATCH_HISTORY: usize = 1 << 20;
@@ -56,7 +55,13 @@ pub(super) struct Capture {
 	lens:      Box<dyn Lens>,
 	/// The terminal the output is replayed on to resolve it into lines.
 	scratch:   Box<Screen>,
-	/// The logical line being joined from wrapped rows.
+	/// Current PTY size, independent of the lens's commit window.
+	size:      (u16, u16),
+	/// Capture budget remaining for bytes after geometry checkpoints.
+	limit:     usize,
+	/// The live reader consumes only committed lines.
+	line_only: bool,
+	/// Reused to join the rows of each finished logical line.
 	line:      OutputLine,
 	/// Captured bytes not yet appended to the `raw` node.
 	pending:   String,
@@ -93,20 +98,32 @@ enum Route {
 	Abort,
 }
 
+/// A checkpoint in the document (an array of three numbers) and replay index.
+const RESIZE_COST: usize = 4 * size_of::<Value>() + size_of::<(usize, u16, u16)>();
+
 impl Capture {
-	/// A capture into `key` resolved at `cols` columns.
+	/// A capture into `key` resolved at the pane's initial size.
 	fn new(
 		key: SurfaceId,
 		lens: Box<dyn Lens>,
-		cols: u16,
+		layout: &BlockLayout,
 		undo: Option<Anchored>,
 		shadow: bool,
 	) -> Self {
+		let line_only = lens.line_only();
+		let (cols, rows) = layout.initial;
+		let rows = if line_only { rows.min(LINE_ROWS) } else { rows };
 		Self {
 			key,
 			lens,
-			scratch: Box::new(Screen::scratch(cols)),
+			scratch: Box::new(Screen::scratch((cols, rows), SCRATCH_HISTORY)),
 			line: OutputLine::default(),
+			size: layout
+				.resizes
+				.last()
+				.map_or(layout.initial, |&(_, c, r)| (c, r)),
+			limit: LENS_CAP.saturating_sub(layout.resizes.len() * RESIZE_COST),
+			line_only,
 			pending: String::new(),
 			len: 0,
 			printed: false,
@@ -131,41 +148,39 @@ impl Capture {
 		self.key
 	}
 
-	/// Hands the rows the scratch screen scrolled off to the lens.
-	fn drain_history(&mut self) {
-		let (lens, printed) = (&mut self.lens, &mut self.printed);
-		let mut emit = |line: &OutputLine| {
-			*printed |= !line.text.is_empty();
-			lens.line(line);
+	/// Even a temporary shrink between writes can retire rows into history.
+	fn resize(&mut self, size: (u16, u16)) {
+		let (cols, rows) = size;
+		self.size = size;
+		self.dirty = true;
+		let rows = if self.line_only {
+			rows.min(LINE_ROWS)
+		} else {
+			rows
 		};
-		// In the streaming case the previous callback drained the history:
-		// a newline just retired one row. Keep its storage for the next one.
-		// A bulk replay (e.g. on resume) still drains packed pages by move.
-		let history = &mut self.scratch.scroll.history;
-		match history.len() {
-			0 => {},
-			1 => {
-				let row = history.pop_front().expect("one retired row");
-				push_row(&self.scratch, &mut self.line, &row, &mut emit);
-				self.scratch.scroll.history.recycle(row);
-			},
-			_ => drain_history(&mut self.scratch, &mut self.line, &mut emit),
-		}
+		self.with_reader(|reader| reader.apply(|s| s.resize(cols, rows)));
 	}
 
-	/// Hands every remaining row to the lens.
-	fn drain_all(&mut self) {
+	/// Send completed lines to this capture's lens, live or on resume.
+	fn with_reader(&mut self, read: impl FnOnce(&mut LineReader<'_>)) {
 		let (lens, printed) = (&mut self.lens, &mut self.printed);
-		drain_all(&mut self.scratch, &mut self.line, &mut |line| {
-			*printed |= !line.text.is_empty();
-			lens.line(line);
+		read(&mut LineReader {
+			scratch: &mut self.scratch,
+			line:    &mut self.line,
+			emit:    &mut |line| {
+				*printed |= !line.text.is_empty();
+				lens.line(line);
+			},
 		});
 	}
 
-	/// The lines [`Self::drain_all`] would hand the lens now, left in place.
+	/// The lines [`drain_all`] would hand the lens now, left in place.
 	fn tail(&self) -> Vec<OutputLine> {
-		let mut line = self.line.clone();
+		let mut line = OutputLine::default();
 		let mut tail = Vec::new();
+		self.scratch.scroll.history.visit(|row| {
+			push_row(&self.scratch, &mut line, row, &mut |l| tail.push(l.clone()));
+		});
 		grid_lines(&self.scratch, &mut line, &mut |l| tail.push(l.clone()));
 		tail
 	}
@@ -182,8 +197,10 @@ impl Capture {
 
 	/// Has the lens view the output so far.
 	fn refresh(&mut self) {
-		let tail = self.tail();
-		self.lens.tail(tail);
+		if !self.line_only {
+			let tail = self.tail();
+			self.lens.tail(tail);
+		}
 		if self.lens.dirty() {
 			self.view = self.lens.view();
 		}
@@ -195,7 +212,7 @@ impl Capture {
 			return;
 		}
 		self.ended = true;
-		self.drain_all();
+		self.with_reader(|reader| drain_all(reader.scratch, reader.line, reader.emit));
 		self.lens.finish(status);
 		self.view = self.lens.view();
 	}
@@ -241,6 +258,115 @@ impl LensRead {
 	}
 }
 
+/// Unlike Raw, a lens consumes completed lines as they leave the grid.
+/// Replay must retire them at the same time: a later ED 3 can clear the
+/// remaining scrollback, but can't take back a line the lens already read.
+struct LineReader<'a> {
+	/// The still-editable grid and any wrapped prefix above it.
+	scratch: &'a mut Screen,
+	/// Reused while joining a retired line's rows.
+	line:    &'a mut OutputLine,
+	/// The live lens or the collector for a reopened block.
+	emit:    &'a mut dyn FnMut(&OutputLine),
+}
+
+impl LineReader<'_> {
+	/// Apply one parser callback or resize, then hand off complete logical
+	/// lines. A wrap spanning the history/grid seam stays for later edits.
+	fn apply<T>(&mut self, feed: impl FnOnce(&mut Screen) -> T) -> T {
+		let result = feed(self.scratch);
+		self.scratch.replies.clear();
+		self.scratch.events.clear();
+		if self.scratch.scroll.block_lines != Some(0) {
+			self.retire();
+		}
+		result
+	}
+
+	/// Drain only through the last complete line.
+	fn retire(&mut self) {
+		let history = &self.scratch.scroll.history;
+		let last = history
+			.rposition(|row| !row.wrapped)
+			.expect("completed line");
+		if last + 1 == history.len() && last > 0 {
+			drain_history(self.scratch, self.line, self.emit);
+		} else {
+			// A newline usually retires one row. Reuse its storage.
+			for _ in 0..=last {
+				let row = self
+					.scratch
+					.scroll
+					.history
+					.pop_front()
+					.expect("completed row");
+				push_row(self.scratch, self.line, &row, self.emit);
+				self.scratch.scroll.history.recycle(row);
+			}
+		}
+		self.scratch.scroll.block_lines = Some(0);
+	}
+
+	/// Replay each resize at its recorded byte offset, even between drags
+	/// where no new output arrived.
+	fn replay(&mut self, raw: &str, layout: &BlockLayout) {
+		let mut parser = Parser::new();
+		let mut from = 0;
+		for &(at, cols, rows) in &layout.resizes {
+			parser.advance(self, &raw.as_bytes()[from..at]);
+			self.apply(|s| s.resize(cols, rows));
+			from = at;
+		}
+		parser.advance(self, &raw.as_bytes()[from..]);
+	}
+}
+
+impl Handler for LineReader<'_> {
+	fn print(&mut self, text: &str) {
+		self.apply(|s| s.print(text));
+	}
+
+	fn print_ascii(&mut self, text: &str) {
+		self.print(text);
+	}
+
+	fn execute(&mut self, byte: u8) {
+		self.apply(|s| s.execute(byte));
+	}
+
+	fn csi(&mut self, csi: &Csi<'_>) {
+		self.apply(|s| s.csi(csi));
+	}
+
+	fn esc(&mut self, intermediates: &[u8], final_byte: u8) {
+		self.apply(|s| s.esc(intermediates, final_byte));
+	}
+
+	fn osc(&mut self, osc: &Osc<'_>) {
+		self.apply(|s| s.osc(osc));
+	}
+
+	fn dcs(&mut self, data: &[u8]) {
+		self.apply(|s| s.dcs(data));
+	}
+
+	fn tmux_control(&mut self, data: &[u8], end: bool) {
+		self.apply(|s| s.tmux_control(data, end));
+	}
+
+	fn apc(&mut self, data: &[u8]) -> Chunk {
+		self.apply(|s| s.apc(data))
+	}
+
+	fn pm(&mut self, data: &[u8]) {
+		self.scratch.pm(data);
+	}
+
+	fn sos(&mut self, data: &[u8]) {
+		self.scratch.sos(data);
+	}
+}
+
 /// Hands the rows `scratch` scrolled off to `emit`, joining them in `line`.
 fn drain_history(scratch: &mut Screen, line: &mut OutputLine, emit: &mut dyn FnMut(&OutputLine)) {
 	if scratch.scroll.history.is_empty() {
@@ -274,7 +400,9 @@ fn grid_lines(scratch: &Screen, line: &mut OutputLine, emit: &mut dyn FnMut(&Out
 	for row in scratch.grid.range(..used) {
 		push_row(scratch, line, row, emit);
 	}
-	if !line.text.is_empty() {
+	// A wrap crossing the history/grid seam may consist solely of
+	// positioning blanks if the command erased the rest of that line.
+	if !line.text.trim_end_matches(' ').is_empty() {
 		end_line(line, emit);
 	}
 }
@@ -287,14 +415,7 @@ fn push_row(
 	row: &Line,
 	emit: &mut dyn FnMut(&OutputLine),
 ) {
-	let used = if row.wrapped {
-		row.cells().len()
-	} else {
-		row.cells()
-			.iter()
-			.rposition(|c| !c.is_blank())
-			.map_or_default(|i| i + 1)
-	};
+	let used = crate::reflow::limit(row);
 	for (col, cell) in row.cells()[..used].iter().enumerate() {
 		let start = line.text.len();
 		row.push_text(col, &mut line.text);
@@ -466,27 +587,142 @@ fn patch_children(doc: &Document, old: &Node, kids: Vec<Value>, ops: &mut Vec<Va
 	}
 }
 
-impl Screen {
-	/// An empty scratch screen `cols` wide that keeps what scrolls off.
-	fn scratch(cols: u16) -> Self {
-		let config = Config { scrollback_lines: SCRATCH_HISTORY, ..Config::default() };
-		Self::with_config(cols, SCRATCH_ROWS, config)
+impl Surface {
+	/// The geometry of the raw stream. Older blocks saved only the width.
+	/// Check restored dimensions against the snapshot grid limit.
+	#[must_use]
+	pub fn block_layout(&self) -> &BlockLayout {
+		self
+			.layout
+			.get_or_init(|| Box::new(self.read_block_layout()))
 	}
 
-	/// A block's `raw` output replayed on a scratch screen `cols` wide, for
-	/// its text.
-	pub(crate) fn block_screen(raw: &str, cols: u16) -> Self {
-		let mut screen = Self::scratch(cols);
-		screen.feed(raw.as_bytes());
+	fn read_block_layout(&self) -> BlockLayout {
+		let Some(block) = self.doc().get("b") else {
+			return BlockLayout::default();
+		};
+		let side = |key| {
+			block
+				.prop(key)
+				.and_then(Value::as_u64)
+				.and_then(|n| u16::try_from(n).ok())
+		};
+		let valid =
+			|cols: u16, rows: u16| super::snapshot::grid_size(cols.into(), rows.into()).is_ok();
+		let mut layout = BlockLayout::default();
+		let cols = side("cols").unwrap_or(layout.initial.0);
+		let rows = side("rows").unwrap_or(layout.initial.1);
+		if valid(cols, rows) {
+			layout.initial = (cols, rows);
+		}
+		if let Some(changes) = self
+			.doc()
+			.get("raw")
+			.and_then(|node| node.prop("resizes"))
+			.and_then(Value::as_array)
+		{
+			let raw = self.block_raw().unwrap_or_default();
+			let mut last = 0;
+			for change in changes {
+				if let Ok((at, c, r)) = <(usize, u16, u16)>::deserialize(change)
+					&& at > 0
+					&& at >= last
+					&& at <= raw.len()
+					&& raw.is_char_boundary(at)
+					&& valid(c, r)
+				{
+					layout.resizes.push((at, c, r));
+					last = at;
+				}
+			}
+		}
+		layout
+	}
+}
+
+impl Screen {
+	/// Set a mirror's actual PTY size. The local grid may be fitted to a
+	/// different window, even when a command starts in the background.
+	pub fn set_pty_size(&mut self, cols: u16, rows: u16) {
+		if super::snapshot::grid_size(cols.into(), rows.into()).is_err() {
+			return;
+		}
+		let size = (cols, rows);
+		self.shell.pty_size = Some(size);
+		self.lens_resize(size);
+	}
+
+	/// Publish geometry immediately: a snapshot or a viewer's next frame
+	/// can precede the next byte of output. Change the raw node itself so
+	/// an incremental renderer also sees a resize without a text append.
+	pub(super) fn lens_resize(&mut self, size: (u16, u16)) {
+		let Some(cap) = self.shell.lens.as_deref_mut() else {
+			return;
+		};
+		if cap.size == size {
+			return;
+		}
+		let key = cap.key;
+		if cap.len != 0 {
+			if cap.len + RESIZE_COST > cap.limit {
+				self.lens_abort();
+				return;
+			}
+			cap.limit -= RESIZE_COST;
+		}
+		cap.resize(size);
+		let Some(surface) = self.tsp.surfaces.get_mut(key) else {
+			return;
+		};
+		if cap.len == 0 {
+			if let Some(layout) = surface.layout.get_mut() {
+				layout.initial = size;
+			}
+			self.lens_apply(key, vec![json!(["set", "b", {"cols": size.0, "rows": size.1}])]);
+		} else {
+			let change = (cap.len, size.0, size.1);
+			if let Some(layout) = surface.layout.get_mut() {
+				layout.resizes.push(change);
+			}
+			surface.doc.append_block_resize(json!(change));
+			self.surface_changed(key);
+		}
+	}
+
+	/// A progress display can redraw the entire pane. Only rows that
+	/// scroll off that screen are final and safe to hand to the lens.
+	pub(crate) fn scratch((cols, rows): (u16, u16), history: usize) -> Self {
+		let config = Config { scrollback_lines: history, ..Config::default() };
+		let mut screen = Self::with_config(cols, rows, config);
+		screen.scroll.block_lines = Some(0);
+		screen
+	}
+
+	/// A block's `raw` output replayed at the captured pane size.
+	pub(crate) fn block_screen(raw: &str, layout: &BlockLayout) -> Self {
+		let mut screen = layout.screen(SCRATCH_HISTORY);
+		layout.feed_more(&mut screen, raw, 0, 0, &mut []);
 		screen
 	}
 
 	/// A block's `raw` output as the lines a capture hands its lens.
-	pub(crate) fn output_lines(raw: &str, cols: u16) -> Vec<OutputLine> {
-		let mut scratch = Self::scratch(cols);
+	pub(crate) fn output_lines(raw: &str, layout: &BlockLayout) -> Vec<OutputLine> {
+		let mut scratch = layout.screen(SCRATCH_HISTORY);
 		let mut line = OutputLine::default();
-		let mut lines = Vec::new();
-		scratch.feed(raw.as_bytes());
+		// Retain at most the usual history allowance plus the final grid.
+		let mut lines = VecDeque::new();
+		LineReader {
+			scratch: &mut scratch,
+			line:    &mut line,
+			emit:    &mut |l| {
+				if lines.len() == SCRATCH_HISTORY {
+					lines.pop_front();
+				}
+				lines.push_back(l.clone());
+			},
+		}
+		.replay(raw, layout);
+		let mut lines = Vec::from(lines);
 		drain_all(&mut scratch, &mut line, &mut |l| lines.push(l.clone()));
 		lines
 	}
@@ -560,7 +796,12 @@ impl Screen {
 		props.insert("lens".into(), lens.id().into());
 		props.insert("state".into(), "running".into());
 		props.insert("age".into(), 0.into());
-		props.insert("cols".into(), self.cols.into());
+		let initial = self
+			.shell
+			.pty_size
+			.unwrap_or_else(|| (self.cols(), self.rows()));
+		props.insert("cols".into(), initial.0.into());
+		props.insert("rows".into(), initial.1.into());
 		let raw = json!({"id": "raw", "k": "ansi", "p": {"text": ""}});
 		let block = json!({"id": "b", "k": "block", "p": props, "c": [raw]});
 		let main = json!({"id": "main", "k": "col", "c": [block]});
@@ -573,8 +814,8 @@ impl Screen {
 			.apply_frame(&[json!(["add", "main", id, null, main])], self.tsp.surfaces.clock);
 		self.tsp.surfaces.insert(surface);
 		self.surface_changed(key);
-		let cols = self.cols();
-		self.shell.lens = Some(Box::new(Capture::new(key, lens, cols, anchored, shadow)));
+		let layout = BlockLayout { initial, resizes: Vec::new() };
+		self.shell.lens = Some(Box::new(Capture::new(key, lens, &layout, anchored, shadow)));
 	}
 
 	/// Whether an active lens capture diverts output away from the main grid
@@ -751,15 +992,12 @@ impl Screen {
 		encode(&mut cap.pending);
 		cap.len += cap.pending.len() - before;
 		let printed = cap.scratch.vt.printed;
-		feed(&mut cap.scratch);
+		cap.with_reader(|reader| reader.apply(feed));
 		if !cap.shadow {
 			self.vt.printed += cap.scratch.vt.printed - printed;
 		}
-		cap.scratch.replies.clear();
-		cap.scratch.events.clear();
-		cap.drain_history();
 		cap.dirty = true;
-		if cap.len > LENS_CAP {
+		if cap.len > cap.limit {
 			self.lens_abort();
 		}
 	}
@@ -1100,8 +1338,8 @@ impl Screen {
 		let typed = text("cmd").unwrap_or_default();
 		let line = text("line").unwrap_or_else(|| typed.clone());
 		let cwd = text("cwd").map(PathBuf::from);
-		let raw = surface.block_raw().unwrap_or_default().to_owned();
-		let cols = surface.block_cols();
+		let raw = surface.block_raw().unwrap_or_default();
+		let layout = surface.block_layout();
 		let run = Invocation { line: &line, typed: &typed, cwd: cwd.as_deref() };
 		let Some(mut lens) = lenses.open(&run) else {
 			return false;
@@ -1111,12 +1349,10 @@ impl Screen {
 			return false;
 		}
 		lens.opened(key);
-		let mut cap = Capture::new(key, lens, cols, None, shadow);
+		let mut cap = Capture::new(key, lens, layout, None, shadow);
 		cap.len = raw.len();
-		cap.scratch.feed(raw.as_bytes());
-		cap.scratch.replies.clear();
-		cap.scratch.events.clear();
-		cap.drain_history();
+		let short = cap.line_only.then(|| layout.clone().for_lines());
+		cap.with_reader(|reader| reader.replay(raw, short.as_ref().unwrap_or(layout)));
 		cap.dirty = true;
 		self.shell.lens = Some(Box::new(cap));
 		true

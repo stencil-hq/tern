@@ -181,12 +181,16 @@ fn line_is_empty(line: &crate::cell::Line) -> bool {
 /// cells after the last one with text are padding and never part of a
 /// selection. The second column of a wide character belongs to it even though
 /// it holds no character of its own.
-fn xlimit(line: &crate::cell::Line) -> usize {
+fn xlimit(line: &crate::cell::Line, continued: bool) -> usize {
 	let cells = line.cells();
 	let mut len = cells.len();
 	while len > 0 {
 		let cell = &cells[len - 1];
-		if cell.width() == Width::Spacer || cell.ch() != '\0' || cell.has_extra() {
+		if cell.width() == Width::Spacer
+			|| cell.ch() != '\0'
+			|| cell.has_extra()
+			|| (continued && cell.is_wrap_gap())
+		{
 			break;
 		}
 		len -= 1;
@@ -266,7 +270,7 @@ impl Screen {
 			if next == self.cols() && line.wrapped && row + 1 < self.rows {
 				return Some((row + 1, 0));
 			}
-			return (usize::from(next) <= xlimit(line)).then_some((row, next));
+			return (usize::from(next) <= xlimit(line, line.wrapped)).then_some((row, next));
 		}
 		if (row, col) <= start {
 			return None;
@@ -668,11 +672,19 @@ impl Screen {
 		let (first, last) = selection.extent();
 		// A selection may reach into blank rows below the content, which
 		// contribute no text.
+		// With whitespace kept, a selection can stop inside a gap. Its
+		// following glyph need not itself be selected, just still present.
+		let ends_in_gap = !strip && self.selection_ends_in_gap(selection);
 		let mut y_limit = last;
-		while y_limit > first && !self.row_has_selected_text(selection, y_limit, &hidden) {
+		while !ends_in_gap
+			&& y_limit > first
+			&& !self.row_has_selected_text(selection, y_limit, &hidden, false)
+		{
 			y_limit -= 1;
 		}
 		let mut out = Vec::new();
+		let mut gap_end = first;
+		let mut gap_continues = false;
 		for abs in first..=y_limit {
 			if abs_in_ranges(&hidden, abs) {
 				continue;
@@ -702,15 +714,45 @@ impl Screen {
 				out.push(text);
 				continue;
 			}
-			// The range is clamped to the cells that hold text and widened to
-			// whole characters.
-			let width = xlimit(line);
+			// Scan a run of blank continuation rows once, not once per
+			// blank row. A hard break or a surface ends the logical line.
+			let mut continues = line.wrapped && abs < y_limit;
+			let mut width = xlimit(line, continues || (abs == last && ends_in_gap));
+			if continues && width != 0 && is_strippable(&line.cell(width - 1)) {
+				if abs >= gap_end {
+					gap_end = abs;
+					gap_continues = false;
+					while gap_end < y_limit {
+						gap_end += 1;
+						let Some(next) = self.line_at_abs(gap_end) else {
+							break;
+						};
+						if next.surface.is_some() {
+							break;
+						}
+						if (gap_end == last && ends_in_gap)
+							|| self.row_has_selected_text(selection, gap_end, &hidden, strip)
+						{
+							gap_continues = true;
+							break;
+						}
+						if !next.wrapped {
+							break;
+						}
+					}
+				}
+				continues = gap_continues;
+				if !continues {
+					width = xlimit(line, false);
+				}
+			}
 			let (from, to) = whole_characters(line.cells(), from, to);
 			let x_start = from.min(width);
 			let mut x_limit = (to + 1).min(width);
-			// A space at the wrap boundary belongs to the text that continues
-			// on the next row, so it is never stripped.
-			let continued = x_limit == len && line.wrapped;
+			// A printed space at a soft wrap belongs to the text even
+			// when the selection ends there. Cursor gaps, by contrast,
+			// need selected text on the far side of the wrap.
+			let continued = (x_limit == len && line.wrapped) || (x_limit == width && continues);
 			let mut only_whitespace = false;
 			if strip && !continued {
 				let trimmed = limit_without_trailing_whitespace(line, x_limit);
@@ -744,9 +786,52 @@ impl Screen {
 		out
 	}
 
+	/// A blank before text is selectable even when a soft wrap separates
+	/// the two. An erased continuation or unused wide margin isn't text.
+	fn selection_ends_in_gap(&self, selection: Selection) -> bool {
+		let mut abs = selection.end.line;
+		let Some(line) = self.line_at_abs(abs) else {
+			return false;
+		};
+		if line.surface.is_some() {
+			return false;
+		}
+		let Some((from, to)) = selection.span(abs, line.cells().len()) else {
+			return false;
+		};
+		let text = xlimit(line, false);
+		if to < text {
+			return line.cells()[to].is_blank();
+		}
+		if !line.wrapped || from.max(text) >= xlimit(line, true) {
+			return false;
+		}
+		loop {
+			abs += 1;
+			let Some(next) = self.line_at_abs(abs) else {
+				return false;
+			};
+			if next.surface.is_some() {
+				return false;
+			}
+			if xlimit(next, false) != 0 {
+				return true;
+			}
+			if !next.wrapped {
+				return false;
+			}
+		}
+	}
+
 	/// Whether any cell the selection covers on absolute line `abs` holds
 	/// text.
-	fn row_has_selected_text(&self, selection: Selection, abs: u64, hidden: &[(u64, u64)]) -> bool {
+	fn row_has_selected_text(
+		&self,
+		selection: Selection,
+		abs: u64,
+		hidden: &[(u64, u64)],
+		strip: bool,
+	) -> bool {
 		if abs_in_ranges(hidden, abs) {
 			return false;
 		}
@@ -763,8 +848,13 @@ impl Screen {
 			return false;
 		};
 		let (from, to) = whole_characters(line.cells(), from, to);
-		let to = to.min(xlimit(line).saturating_sub(1));
-		(from..=to).any(|col| line.cells().get(col).is_some_and(|cell| !cell.is_blank()))
+		let to = to.min(xlimit(line, line.wrapped).saturating_sub(1));
+		(from..=to).any(|col| {
+			line
+				.cells()
+				.get(col)
+				.is_some_and(|cell| !cell.is_blank() && (!strip || !is_strippable(cell)))
+		})
 	}
 
 	/// Clears the selection when the live grid row `row` is inside it; called
@@ -1269,6 +1359,8 @@ mod tests {
 	fn selection_text_joins_wrapped_rows_and_strips_trailing_whitespace() {
 		// A space at a wrap boundary belongs to the text.
 		let mut s = screen(5, 5, "1234 5");
+		s.select((0, 0), (0, 4));
+		assert_eq!(s.text_for_selection(true, true), ["1234 "]);
 		s.select((0, 0), (4, 4));
 		assert_eq!(s.text_for_selection(true, true), ["1234 ", "5"]);
 		assert_eq!(s.text_for_selection(false, true), ["1234 ", "5"]);

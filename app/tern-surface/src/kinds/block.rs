@@ -167,6 +167,14 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	};
 	if props_due {
 		chrome(cx.ui, m, p);
+		// The command can finish without appending another byte. Raw
+		// switches from PTY columns to fitting the viewer on that frame.
+		if !pass.first
+			&& show_raw
+			&& let Some(raw) = raw
+		{
+			cx.st.refit.push(raw.to_owned());
+		}
 	}
 	let el = m.el;
 	let b = m.state::<Block>();

@@ -98,6 +98,7 @@ fn mixed_text_step(cells: &[Cell], i: usize, style: Style, link: u32, mark: u8) 
 		|| c.mark() != mark
 		|| c.multicell().is_some()
 		|| c.output_tab().is_some()
+		|| c.is_wrap_gap()
 	{
 		return None;
 	}
@@ -133,6 +134,11 @@ const LINE_BAR: u8 = 1 << 4;
 const LINE_LIVE: u8 = 1 << 5;
 /// Line flag: that prompt bar is collapsed (neither flag: past).
 const LINE_COLLAPSED: u8 = 1 << 6;
+/// A wrapped row from a writer that distinguishes gaps from padding.
+const LINE_EXPLICIT_GAPS: u8 = 1 << 7;
+/// A non-plain cell tag bit. Older readers ignore it and see an erased
+/// cell; older snapshots have no gap marks, just as before.
+const CELL_WRAP_GAP: u8 = 1 << 4;
 
 /// Lines being packed ([`encode_lines`]).
 #[derive(Default)]
@@ -242,7 +248,12 @@ impl Writer {
 			(0, line.cells(), 0)
 		};
 		let total = leading + rest.len() + trailing;
-		let line_flags = u8::from(line.wrapped) | (prompt << 1) | anchor | bar;
+		let wrap = if line.wrapped {
+			1 | LINE_EXPLICIT_GAPS
+		} else {
+			0
+		};
+		let line_flags = wrap | (prompt << 1) | anchor | bar;
 		if anchor == 0 && bar == 0 && total < 128 {
 			self.0.extend_from_slice(&[line_flags, total as u8]);
 		} else {
@@ -271,7 +282,7 @@ impl Writer {
 			let style_changed = new_style != style;
 			let link = first.link();
 			let mark = first.mark();
-			let plain = first.is_plain();
+			let plain = first.is_plain() && !first.is_wrap_gap();
 			// Keep the fast `push_plain_segment` path (NEON SIMD for ASCII,
 			// tight pointer UTF-8 loop for narrow non-ASCII) whenever the run
 			// has at least two plain narrow cells or ends the styled run, or
@@ -445,7 +456,11 @@ impl Writer {
 			self.size(segment.len());
 			self.0.reserve(segment.len() * 4);
 			for &cell in segment {
-				if !cell.has_extra() && cell.multicell().is_none() && cell.output_tab().is_none() {
+				if !cell.has_extra()
+					&& cell.multicell().is_none()
+					&& cell.output_tab().is_none()
+					&& !cell.is_wrap_gap()
+				{
 					let width = match cell.width() {
 						Width::Narrow => 0,
 						Width::Wide => 1,
@@ -480,7 +495,10 @@ impl Writer {
 				};
 				let extra = line.extra_of(cell);
 				let block = cell.multicell();
-				self.u8(width | (u8::from(extra.is_some()) << 2) | (u8::from(block.is_some()) << 3));
+				let gap = if cell.is_wrap_gap() { CELL_WRAP_GAP } else { 0 };
+				self.u8(
+					width | (u8::from(extra.is_some()) << 2) | (u8::from(block.is_some()) << 3) | gap,
+				);
 				self.uint(u64::from(u32::from(cell.ch())));
 				if let Some(extra) = extra {
 					self.str(extra);
@@ -840,6 +858,12 @@ impl<'a> Reader<'a> {
 				};
 				if tag & 0b1000 != 0 {
 					cell.set_multicell(Multicell::from_bits(self.u32()?));
+				}
+				if tag & CELL_WRAP_GAP != 0 {
+					if cell.width() != Width::Narrow || !cell.is_blank() {
+						return Err(Corrupt);
+					}
+					cell.mark_wrap_gap();
 				}
 				line.cells_mut().push(cell);
 				if extra.is_some() {
@@ -2374,12 +2398,30 @@ pub(crate) fn decode_untrusted(raw: &[u8]) -> Result<Vec<Line>, Corrupt> {
 		return Err(Corrupt);
 	}
 	let mut r = Reader::new(raw);
-	let mut lines = Vec::new();
+	let mut lines = Vec::<Line>::new();
+	let mut legacy_wrap = false;
 	while !r.done() {
 		if lines.len() == MAX_UNPACKED_LINES {
 			return Err(Corrupt);
 		}
-		lines.push(r.line()?);
+		let flags = r.buf[r.at];
+		let line = r.line()?;
+		// Older grids have no way to distinguish padding from a gap.
+		// If the next unit would fit, it didn't force this wrap: preserve
+		// the whole suffix. Otherwise prefer the old wide-glyph margin.
+		if legacy_wrap
+			&& line.surface.is_none()
+			&& !line.cells().is_empty()
+			&& let Some(previous) = lines.last_mut()
+		{
+			let width = previous.cells().len();
+			let blanks = width - crate::reflow::text_limit(previous, false);
+			if blanks != 0 && blanks >= crate::reflow::unit_width(line.cells(), 0) {
+				previous.preserve_wrap_gap(width);
+			}
+		}
+		legacy_wrap = line.wrapped && flags & LINE_EXPLICIT_GAPS == 0;
+		lines.push(line);
 	}
 	Ok(lines)
 }
@@ -2597,6 +2639,30 @@ mod tests {
 			scrollback::{PAGE, Scrollback},
 		},
 	};
+
+	#[test]
+	fn a_legacy_wrapped_grid_restores_the_columns_before_positioned_text() {
+		// Two four-column plain rows from the format before explicit gaps.
+		let raw = [1, 4, SEG_PLAIN, 4, 4, b'a', 0, 0, 0, 0, 4, SEG_PLAIN, 4, 4, 0, b'b', 0, 0];
+		let mut screen = Screen::new(4, 2);
+		screen.grid = decode_untrusted(&raw).unwrap().into();
+		assert_eq!(screen.scrollback_text(), "a    b\n");
+		screen.resize(8, 2);
+		assert_eq!(screen.scrollback_text(), "a    b\n");
+	}
+
+	#[test]
+	fn a_legacy_gap_wide_enough_for_the_next_glyph_was_not_padding() {
+		let mut screen = Screen::new(8, 2);
+		screen.feed("12345678界".as_bytes());
+		let mut raw = vec![1, 8, SEG_PLAIN, 8, 8, b'a', 0, 0, 0, 0, 0, 0, 0];
+		let mut writer = Writer::default();
+		writer.line(&screen.grid[1], false);
+		raw.extend(writer.0);
+		screen.grid = decode_untrusted(&raw).unwrap().into();
+		screen.resize(12, 2);
+		assert_eq!(screen.scrollback_text(), "a       界\n");
+	}
 
 	#[test]
 	fn lines_round_trip_with_styles_links_and_wide_text() {

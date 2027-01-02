@@ -218,6 +218,10 @@ impl Lens for HostLens {
 		self.send(|pane, block| In::LensOpen { pane, block, run });
 	}
 
+	fn line_only(&self) -> bool {
+		true
+	}
+
 	fn line(&mut self, line: &OutputLine) {
 		self.send(|pane, block| In::LensLine { pane, block, line: line.clone() });
 	}

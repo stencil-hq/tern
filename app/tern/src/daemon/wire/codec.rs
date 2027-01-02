@@ -1363,7 +1363,7 @@ impl Reply {
 	/// control traffic.
 	///
 	/// The network service routes each pane's replies (snapshot, blobs,
-	/// images, output, exit, failure, keep-open, password input, prompt
+	/// images, output, resizes, exit, failure, keep-open, password input, prompt
 	/// values and config, lens views), each pane's scrollback, and each screen
 	/// session's frames and other events to separate streams. Sound packets have
 	/// their own higher-priority stream so they never wait behind frames.
@@ -1373,6 +1373,7 @@ impl Reply {
 				Some(Route::History(*pane))
 			},
 			Self::Snapshot { pane, .. }
+			| Self::Event(Event::PaneResized { pane, .. })
 			| Self::Blob { pane, .. }
 			| Self::Image { pane, .. }
 			| Self::Output { pane, .. }

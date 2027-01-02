@@ -268,6 +268,9 @@ impl Screen {
 	pub(super) fn push_history(&mut self, mut line: Line) {
 		line.truncate(line.content_len());
 		let anchor = line.surface;
+		if let Some(lines) = &mut self.scroll.block_lines {
+			*lines += usize::from(!line.wrapped);
+		}
 		self.bar_line_pushed(self.scroll.pushed, &line);
 		self.scroll.history.push_back(line);
 		self.scroll.pushed += 1;
@@ -279,7 +282,9 @@ impl Screen {
 				.push_back((self.scroll.pushed.wrapping_sub(1), key));
 		}
 		// Folded lines count as if they were shown.
-		if self.history_len() + self.shell.elided.folded() > self.scroll.history_cap {
+		if self.scroll.block_lines.is_some() {
+			self.trim_block_history();
+		} else if self.history_len() + self.shell.elided.folded() > self.scroll.history_cap {
 			// Only the pager history needs the evicted line itself.
 			let anchor = if self.config.scrollback_pager_history_size == 0 {
 				if let Some(deferred) = &mut self.scroll.deferred_history {
@@ -343,12 +348,29 @@ impl Screen {
 		self.touch();
 	}
 
+	/// Blocks keep a whole logical line even when wrapped across the
+	/// history/grid seam. Also bound physical rows by the capture byte
+	/// budget: control sequences can expand beyond the input length.
+	fn trim_block_history(&mut self) {
+		let lines = self.scroll.block_lines.as_mut().expect("block replay");
+		let history = &mut self.scroll.history;
+		while *lines > self.scroll.history_cap || history.len() > crate::lens::LENS_CAP {
+			let row = history.get(0).expect("over capacity");
+			*lines -= usize::from(!row.wrapped);
+			let _ = history.drop_front();
+		}
+	}
+
 	/// Drops the oldest lines past `history_cap` at once, with the surfaces
 	/// they anchored and their bars, giving back their storage: what a lower
 	/// cap, a restore prepending history or a resize rewrapping it narrower
 	/// leave over the cap. Unlike a line scrolling off, they skip the pager
 	/// history.
 	pub(super) fn trim_history(&mut self) {
+		if self.scroll.block_lines.is_some() {
+			self.trim_block_history();
+			return;
+		}
 		// Folded lines count as if they were shown.
 		if self.history_len() + self.shell.elided.folded() > self.scroll.history_cap {
 			while self.history_len() > 0
@@ -377,6 +399,9 @@ impl Screen {
 	/// storage they took is given back.
 	pub(super) fn clear_history(&mut self) {
 		self.scroll.history.clear();
+		if let Some(lines) = &mut self.scroll.block_lines {
+			*lines = 0;
+		}
 		self.scroll.deferred_history = None;
 		self.surface_history_cleared();
 		self.bar_history_cleared();

@@ -10351,6 +10351,7 @@ dependencies = [
  "stencil-webview",
  "stencil-xml",
  "tern-icons",
+ "tern-lens",
  "tiny-skia",
  "tracing",
  "xutf",

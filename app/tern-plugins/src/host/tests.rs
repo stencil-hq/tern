@@ -149,12 +149,12 @@ fn fixture_lens_end_to_end() {
 	rt.reload(Switches::default());
 	ready(&rt, "hello");
 	let seed = LensSeed {
-		line:  line.into(),
-		typed: line.into(),
-		cwd:   None,
-		raw:   "a b c\r\nd e f\r\ng h i\r\n".into(),
-		cols:  80,
-		exit:  Some(0),
+		line:   line.into(),
+		typed:  line.into(),
+		cwd:    None,
+		raw:    "a b c\r\nd e f\r\ng h i\r\n".into(),
+		layout: stencil_term::BlockLayout::default().for_lines(),
+		exit:   Some(0),
 	};
 	rt.lens_event(7, 3, flip.into(), Some(seed), None);
 	let outs = collect(&rt, Duration::from_secs(5), |o| !views(o).is_empty());

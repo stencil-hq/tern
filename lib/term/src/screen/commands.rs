@@ -260,6 +260,25 @@ mod tests {
 	}
 
 	#[test]
+	fn copy_output_preserves_positioned_columns_but_not_padding_before_a_wide_glyph() {
+		let mut s = screen();
+		s.feed(prompt(None).as_bytes());
+		s.feed(enter("ls", "abc界d\r\na\x1b[9Gb\r\n\x1b]133;D;0\x07").as_bytes());
+		s.feed(prompt(Some(3)).as_bytes());
+		s.resize(4, 20);
+		assert_eq!(s.command_text(prompts(&s)[0]).as_deref(), Some("abc界d\na       b\n"));
+	}
+
+	#[test]
+	fn copy_output_discards_a_gap_after_the_continuation_was_erased() {
+		let mut s = Screen::new(8, 8);
+		s.feed(prompt(None).as_bytes());
+		s.feed(enter("ls", "a\x1b[8G界\r\x1b[K\r\n\x1b]133;D;0\x07").as_bytes());
+		s.feed(prompt(Some(3)).as_bytes());
+		assert_eq!(s.command_text(prompts(&s)[0]).as_deref(), Some("a\n"));
+	}
+
+	#[test]
 	fn commands_keep_their_line_status_and_duration_through_scrolling_resizes_and_a_restore() {
 		let mut s = screen();
 		s.feed(prompt(None).as_bytes());

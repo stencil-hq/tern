@@ -201,7 +201,7 @@ pub fn switches_for(session: &Session) -> Switches {
 
 /// What lens block `surface` keeps for re-running its lens elsewhere.
 ///
-/// Its command, directory, raw output, width and (once done) exit status,
+/// Its command, directory, raw output, pane size and (once done) exit status,
 /// for a worker that never saw its capture; `None` for a surface that is
 /// no lens block.
 #[cfg(desktop)]
@@ -217,11 +217,7 @@ pub fn lens_seed(surface: &stencil_term::surface::Surface) -> Option<tern_plugin
 		typed,
 		cwd: text("cwd"),
 		raw: raw.to_owned(),
-		cols: b
-			.prop("cols")
-			.and_then(Value::as_u64)
-			.and_then(|cols| u16::try_from(cols).ok())
-			.unwrap_or(80),
+		layout: surface.block_layout().clone().for_lines(),
 		exit: done.then(|| {
 			b.prop("exit")
 				.and_then(Value::as_i64)

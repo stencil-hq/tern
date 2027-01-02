@@ -30,7 +30,7 @@ mod packer;
 mod print;
 mod reports;
 mod resize;
-mod scrollback;
+pub(crate) mod scrollback;
 mod selection;
 mod sgr;
 mod snapshot;
@@ -536,6 +536,10 @@ struct ScrollState {
 	/// screen was created with when that is smaller (kitty allocates its
 	/// history buffer as `MAX(scrollback, lines)`).
 	history_cap:         usize,
+	/// On a command block only, count completed logical lines rather
+	/// than physical rows against the history limit. A temporary reflow
+	/// must not evict output that fitted before the resize.
+	block_lines:         Option<usize>,
 	/// How many lines the viewport is scrolled back (0 = live).
 	offset:              usize,
 	/// Lines dropped from the scrollback as ANSI text, for the scrollback
@@ -697,6 +701,9 @@ struct ShellState {
 	/// The command output being diverted into a lens block (see
 	/// `screen/lens.rs`).
 	lens:             Option<Box<lens::Capture>>,
+	/// On a mirror the PTY's dimensions arrive with the output, separately
+	/// from the dimensions the viewer reflows its own grid to.
+	pty_size:         Option<(u16, u16)>,
 	/// The just-finished block a shell hook can still annotate before the
 	/// next prompt. An absolute redraw takes its row back as usual.
 	finished_lens:    Option<SurfaceId>,
@@ -871,6 +878,7 @@ impl Screen {
 				cleared:             false,
 				reached:             0,
 				history_cap:         config.scrollback_lines.max(rows),
+				block_lines:         None,
 				offset:              0,
 				pager:               Vec::new(),
 				pager_cols:          cols,
@@ -927,6 +935,7 @@ impl Screen {
 				bars:             bar::Bars::default(),
 				ahead:            None,
 				lens:             None,
+				pty_size:         None,
 				finished_lens:    None,
 			},
 			host: HostState {
@@ -1380,6 +1389,14 @@ impl Screen {
 		})
 	}
 
+	/// Whether this buffer has received sized text (OSC 66). Preserve the
+	/// captured grid when displaying such output: a narrower grid may not
+	/// fit a glyph, and reflow cannot carry a glyph spanning several rows.
+	#[must_use]
+	pub const fn received_sized_text(&self) -> bool {
+		self.scroll.blocks
+	}
+
 	/// Whether range row `row` has any multicell origin taller than one row.
 	#[must_use]
 	pub fn has_tall_multicell_at_range(&self, row: i64) -> bool {
@@ -1728,6 +1745,8 @@ struct Fitted {
 struct Rewrapped {
 	/// The new scrollback.
 	history:  scrollback::Scrollback,
+	/// Completed logical lines in the new scrollback.
+	lines:    usize,
 	/// The newest rows, at most `keep`.
 	grid:     VecDeque<Line>,
 	/// Rows `grid` holds at most: the new height.
@@ -1743,6 +1762,7 @@ impl Rewrapped {
 	fn new(keep: usize) -> Self {
 		Self {
 			history: scrollback::Scrollback::new(),
+			lines: 0,
 			grid: VecDeque::with_capacity(keep + 1),
 			keep,
 			surfaces: Vec::new(),
@@ -1753,6 +1773,7 @@ impl Rewrapped {
 	/// Moves a row into the scrollback, noting its surface and bar.
 	fn retire(&mut self, mut line: Line) {
 		line.truncate(line.content_len());
+		self.lines += usize::from(!line.wrapped);
 		let at = self.history.len();
 		if let Some(key) = line.surface {
 			self.surfaces.push((at, key));

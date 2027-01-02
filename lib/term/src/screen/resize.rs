@@ -32,6 +32,11 @@ impl Screen {
 			return;
 		}
 		if deferred.width == self.cols {
+			if let Some(lines) = &mut self.scroll.block_lines {
+				deferred
+					.history
+					.visit(|row| *lines += usize::from(!row.wrapped));
+			}
 			self.scroll.history.prepend_fast(deferred.history);
 			self.trim_history();
 			self.touch();
@@ -40,10 +45,14 @@ impl Screen {
 		let _span =
 			tracing::trace_span!("reflow_settle", lines = old_len, cols = self.cols).entered();
 		let mut rewrap = reflow::Reflow::new(Rewrapped::new(0), self.cols, &mut [], old_len);
+		rewrap.captured = self.scroll.block_lines.is_some();
 		for line in deferred.history.into_lines() {
 			rewrap.push(line);
 		}
-		let Rewrapped { history: rewrapped, .. } = rewrap.finish();
+		let Rewrapped { history: rewrapped, lines, .. } = rewrap.finish();
+		if let Some(count) = &mut self.scroll.block_lines {
+			*count += lines;
+		}
 		let new_len = rewrapped.len();
 		// Only surviving anchors in the hot tail move with the cold prefix.
 		let held_in_tail = self.held_row().is_some();
@@ -106,12 +115,50 @@ impl Screen {
 					Some(DeferredHistory { history: prefix, width: self.cols });
 			}
 		}
-		self.resize_inner(cols_u, rows_u);
+		self.resize_inner(cols_u, rows_u, &mut []);
 	}
 
 	/// Resizes the screen to `cols`×`rows`, settling any deferred cold reflow
 	/// when width changes.
 	pub fn resize(&mut self, cols: u16, rows: u16) {
+		self.resize_tracking(cols, rows, &mut []);
+	}
+
+	/// A live block's selection follows retained text when output has
+	/// scrolled old rows past the beginning of history.
+	pub(crate) fn feed_tracking(&mut self, bytes: &[u8], cells: &mut [(usize, usize)]) {
+		if !bytes.is_empty() {
+			self.track_evictions(cells, |screen, _| screen.feed(bytes));
+		}
+	}
+
+	/// Reflow changes history length and push count together. Their
+	/// difference counts actual evictions, including a final scroll to
+	/// make room for a cursor past the content.
+	fn track_evictions(
+		&mut self,
+		cells: &mut [(usize, usize)],
+		change: impl FnOnce(&mut Self, &mut [(usize, usize)]),
+	) {
+		if cells.is_empty() {
+			return change(self, cells);
+		}
+		let before = self.scroll.pushed - self.history_len() as u64;
+		change(self, cells);
+		let after = self.scroll.pushed - self.history_len() as u64;
+		let dropped = after.saturating_sub(before) as usize;
+		for cell in cells {
+			if cell.0 < dropped {
+				*cell = (0, 0);
+			} else {
+				cell.0 -= dropped;
+			}
+		}
+	}
+
+	/// Like [`Self::resize`], tracking main-buffer selection boundaries.
+	/// Each point is a (row from the start of history, column) pair.
+	pub fn resize_tracking(&mut self, cols: u16, rows: u16, cells: &mut [(usize, usize)]) {
 		let (cols, rows) = (usize::from(cols.max(1)), usize::from(rows.max(1)));
 		if (cols, rows) == (self.cols, self.rows) {
 			return;
@@ -119,12 +166,12 @@ impl Screen {
 		if cols != self.cols {
 			self.settle_reflow();
 		}
-		self.resize_inner(cols, rows);
+		self.track_evictions(cells, |screen, cells| screen.resize_inner(cols, rows, cells));
 	}
 
 	/// Shared resize implementation; fast-paths height-only resizes without
 	/// unpacking or rewrapping scrollback when `cols == self.cols`.
-	pub(super) fn resize_inner(&mut self, cols: usize, rows: usize) {
+	fn resize_inner(&mut self, cols: usize, rows: usize, cells: &mut [(usize, usize)]) {
 		self.touch();
 		// A held synchronized update goes on holding: its frozen frame is
 		// fitted to the new size, so renderers keep drawing the frame the
@@ -142,8 +189,6 @@ impl Screen {
 		// `scrollback_fill_enlarged_window`.
 		let lines_after_cursor = self.rows - self.cursor.row;
 		let cursor = (self.cursor.row.min(self.rows - 1), self.cursor.col);
-		let main_saved =
-			self.vt.saved[0].map(|saved| (saved.cursor.row.min(self.rows - 1), saved.cursor.col));
 		let alt_saved =
 			self.vt.saved[1].map(|saved| (saved.cursor.row.min(self.rows - 1), saved.cursor.col));
 
@@ -165,19 +210,87 @@ impl Screen {
 			.main_stash
 			.take()
 			.unwrap_or_else(|| std::mem::take(&mut self.grid));
-		let grid_content = reflow::content_rows(main_grid.iter());
+		let block = self.scroll.block_lines.is_some();
+		let mut grid_content = reflow::content_rows(main_grid.iter());
+		let spill = grid_content.max(cursor.0 + 1).saturating_sub(rows);
+		let cuts_glyph = |row: usize| {
+			main_grid[row]
+				.cells()
+				.iter()
+				.any(|cell| cell.multicell().is_some_and(|b| b.y() != 0))
+		};
+		let flatten =
+			block && self.scroll.blocks && (cols != old_cols || (spill > 0 && cuts_glyph(spill)));
+		// On a height-only split, flatten origins in the retiring
+		// prefix. Remove just their continuations from the surviving
+		// grid, which may contain other, fully intact rectangles.
+		let intact = (flatten && cols == old_cols).then_some(spill);
+		if let Some(first) = intact {
+			for y in first..grid_content {
+				let line = &mut main_grid[y];
+				let mut crossed = false;
+				for x in 0..line.cells().len() {
+					if line
+						.cell(x)
+						.multicell()
+						.is_some_and(|b| usize::from(b.y()) > y - first)
+					{
+						line.set(x, Cell::default());
+						crossed = true;
+					}
+				}
+				if !crossed {
+					break;
+				}
+			}
+			grid_content = reflow::content_rows(main_grid.iter());
+		} else if flatten {
+			// Rows covered only by the lower half of a sized glyph will be
+			// empty after reflow. Don't push its origin into history just
+			// to keep these empty rows below the insertion point.
+			while grid_content > 0 {
+				let line = &main_grid[grid_content - 1];
+				if line.surface.is_some()
+					|| line.bar.is_some()
+					|| line
+						.cells()
+						.iter()
+						.any(|c| !c.is_blank() && c.multicell().is_none_or(|b| b.y() == 0))
+				{
+					break;
+				}
+				grid_content -= 1;
+			}
+		}
 		let content_before = history_len + grid_content;
-		let main_cursor = main_active.then_some(cursor);
+		// In a recorded output stream, preserve the insertion point after
+		// the last printed character. Tracking the blank to its right
+		// would clamp onto that character if the line exactly fills the
+		// new width. A cursor moved onto existing text tracks that cell.
+		let insertion = |row: usize, col: usize, pending: bool| {
+			let after = block
+				&& (pending
+					|| (col != 0
+						&& reflow::cursor_limit(&main_grid[row], main_grid.range(row + 1..), cols)
+							<= col));
+			((row, col - usize::from(after && !pending)), after)
+		};
+		let (main_cursor, after_text) = if main_active {
+			insertion(cursor.0, cursor.1, self.cursor.wrap_pending)
+		} else {
+			Default::default()
+		};
+		let (main_saved, saved_after_text) = self.vt.saved[0].map_or_default(|saved| {
+			let c = saved.cursor;
+			insertion(c.row.min(self.rows - 1), c.col, c.wrap_pending)
+		});
 		let mut track = vec![
 			// The main savepoint, then the cursor (which is only tracked on
 			// the main screen), then where the source grid begins: kitty keeps
 			// writing into the destination scrollback until the source reaches
 			// its grid, so the rows before that point are the new scrollback.
-			(
-				history_len + main_saved.map_or_default(|saved| saved.0),
-				main_saved.map_or_default(|saved| saved.1),
-			),
-			(history_len + main_cursor.map_or_default(|c| c.0), main_cursor.map_or_default(|c| c.1)),
+			(history_len + main_saved.0, main_saved.1),
+			(history_len + main_cursor.0, main_cursor.1),
 			(history_len, 0),
 		];
 		let seam_clean = history_len == 0
@@ -186,7 +299,28 @@ impl Screen {
 				.history
 				.get(history_len - 1)
 				.is_some_and(|line| !line.wrapped);
-		let content = if grid_content > 0 {
+		// A block can keep writing on a blank row at a nonzero column.
+		// A savepoint below it follows the text, but must not scroll the
+		// active output away just to keep an empty row on screen.
+		let mut saved_tail = None;
+		let content = if block {
+			let last = grid_content.saturating_sub(1).max(main_cursor.0);
+			// Track the last printed cell plus a column offset, not blank
+			// rows. A savepoint beyond the text (including on an erased
+			// continuation) must not cause an extra row to spill into history.
+			if main_saved.0 >= last
+				&& self.vt.saved[0].is_some()
+				&& main_grid.range(last..main_saved.0).all(|l| l.wrapped)
+				&& let Some(anchor) = reflow::text_limit(&main_grid[last], false).checked_sub(1)
+			{
+				let saved = (main_saved.0 - last) * old_cols + main_saved.1;
+				if saved > anchor {
+					track[0] = (history_len + last, anchor);
+					saved_tail = Some(saved - anchor);
+				}
+			}
+			history_len + last + 1
+		} else if grid_content > 0 {
 			content_before
 		} else {
 			self
@@ -195,13 +329,26 @@ impl Screen {
 				.rposition(reflow::has_content)
 				.map_or_default(|row| row + 1)
 		};
-		let height_only =
-			cols == old_cols && !self.scroll.blocks && seam_clean && content >= history_len;
-		let (main_len, split) = if height_only {
-			let end = reflow::content_end(content, &track, |row| match row.checked_sub(history_len) {
+		let saved_gap = if block {
+			track[0].0.saturating_sub(content)
+		} else {
+			0
+		};
+		let content_end = |track: &[(usize, usize)]| {
+			let markers = if block { &track[1..] } else { track };
+			reflow::content_end(content, markers, |row| match row.checked_sub(history_len) {
 				Some(row) => main_grid.get(row),
 				None => self.scroll.history.get(row),
-			});
+			})
+		};
+		// Keep a captured rectangle intact unless the new history
+		// boundary would split it. Otherwise reflow keeps its text.
+		let height_only = cols == old_cols
+			&& (!self.scroll.blocks || (block && !flatten))
+			&& (seam_clean || block)
+			&& content >= history_len;
+		let (main_len, split) = if height_only {
+			let end = content_end(&track);
 			let grid_end = end.saturating_sub(history_len).min(main_grid.len());
 			let main_len = if end == 0 { 0 } else { history_len + grid_end };
 			for point in &mut track {
@@ -222,6 +369,9 @@ impl Screen {
 					line.truncate(line.content_len());
 					let anchor = line.surface;
 					self.bar_line_pushed(self.scroll.pushed, &line);
+					if let Some(lines) = &mut self.scroll.block_lines {
+						*lines += usize::from(!line.wrapped);
+					}
 					self.scroll.history.push_back(line);
 					self.scroll.pushed += 1;
 					if let Some(key) = anchor {
@@ -237,21 +387,39 @@ impl Screen {
 			track.extend(self.elide_track(history_len));
 			let covered_base = track.len();
 			let covered = self.covered_track(history_len, &main_grid, &mut track);
-			let end = reflow::content_end(content, &track, |row| match row.checked_sub(history_len) {
-				Some(row) => main_grid.get(row),
-				None => self.scroll.history.get(row),
-			});
+			let end = content_end(&track);
 			// Tracked past `end`, so that a held frame never changes what the
 			// live screen keeps.
 			let held_row = self.held_row().filter(|_| !alt_at_end);
 			track.extend(held_row.map(|row| (row, 0)));
+			// A boundary past the first column follows the preceding cell,
+			// even when that cell now ends a wrapped row.
+			for (row, col) in cells.iter_mut() {
+				let line = match row.checked_sub(history_len) {
+					Some(row) => main_grid.get(row),
+					None => self.scroll.history.get(*row),
+				};
+				if let Some(line) = line.filter(|line| line.wrapped) {
+					// Padding before a wide character is not selectable text.
+					*col = (*col).min(reflow::limit(line));
+				}
+			}
+			track.extend(cells.iter().map(|&(row, col)| (row, col.saturating_sub(1))));
 			let images_at = track.len();
 			track.extend(
 				images
 					.iter()
 					.map(|&(row, col)| (usize::try_from(row).unwrap_or(0), col)),
 			);
+			let boundary = |(row, col): (usize, usize), after: bool| (row, col + usize::from(after));
+			let cursors = [
+				(block && self.vt.saved[0].is_some()).then(|| boundary(track[0], saved_after_text)),
+				(block && main_active).then(|| boundary(track[1], after_text)),
+			];
 			let mut rewrap = reflow::Reflow::new(Rewrapped::new(rows), cols, &mut track, end);
+			rewrap.captured = block;
+			rewrap.insertions = cursors;
+			rewrap.intact_from = intact.map(|row| history_len + row);
 			{
 				let _span = tracing::trace_span!("reflow", lines = history_len + main_grid.len(), cols)
 					.entered();
@@ -271,25 +439,33 @@ impl Screen {
 					*row = new as i64;
 				}
 			}
+			let end = track.len() - cells.len();
+			for (cell, &(row, col)) in cells.iter_mut().zip(&track[end..]) {
+				*cell = (row, col + usize::from(cell.1 != 0));
+			}
+			track.truncate(end);
 			if let Some(old) = held_row
 				&& let Some((new, _)) = track.pop()
 			{
 				self.shift_held(new as i64 - old as i64);
 			}
 			let main_len = out.len();
-			// With no scrollback the reflowed rows all belong to the grid; with
-			// one, the row its first cell landed in belongs to the scrollback too
-			// when it already holds scrollback text.
+			// A row straddling the old history/grid boundary ordinarily goes
+			// to history. A block keeps it writable: a wider pane can join an
+			// unfinished wrapped line to its prefix in history.
 			let grid_start = if history_len == 0 {
 				0
 			} else if track[2].0 >= main_len {
 				main_len
 			} else {
-				track[2].0 + usize::from(track[2].1 > 0)
+				track[2].0 + usize::from(track[2].1 > 0 && self.scroll.block_lines.is_none())
 			};
 			let split = main_len.saturating_sub(rows).max(grid_start).min(main_len);
 			main_grid = out.grid_from(split);
-			let Rewrapped { history, surfaces, bars, .. } = out;
+			let Rewrapped { history, lines, surfaces, bars, .. } = out;
+			if let Some(count) = &mut self.scroll.block_lines {
+				*count = lines;
+			}
 			// The rewrap changes how many lines the scrollback holds, not how
 			// many left it before: absolute numbers keep counting from there, so
 			// `pushed` never falls below the scrollback's length.
@@ -335,7 +511,7 @@ impl Screen {
 		} else {
 			cursor.0.min(rows - 1)
 		};
-		let mut cursor_col = track[1].1.min(cols - 1);
+		let mut cursor_col = track[1].1;
 		let mut index_after = false;
 		if main_active {
 			// A cursor that was below the content goes to the first row after
@@ -354,7 +530,15 @@ impl Screen {
 			}
 			cursor_col = cursor.1.min(cols - 1);
 		}
-		let main_saved_dest = (to_grid_row(track[0].0), track[0].1.min(cols - 1));
+		let main_saved_dest = if let Some(offset) = saved_tail {
+			let (row, col) = track[0];
+			let dest = to_grid_row(row + (col + offset) / cols);
+			// Saving a position in blank space must not soft-wrap the
+			// output there. The program may never restore this cursor.
+			(dest, (col + offset) % cols + usize::from(saved_after_text))
+		} else {
+			(to_grid_row(track[0].0 + saved_gap), track[0].1 + usize::from(saved_after_text))
+		};
 
 		// Once the first grid row (track[2]) spills into history, the extra
 		// row below an inline anchor can have scrolled the grid instead of
@@ -373,12 +557,16 @@ impl Screen {
 			self.scroll.main_stash = Some(main_grid);
 		}
 		self.cursor.row = cursor_row;
-		self.cursor.col = cursor_col;
-		self.cursor.wrap_pending = false;
+		cursor_col += usize::from(after_text);
+		self.cursor.col = cursor_col.min(cols - 1);
+		self.cursor.wrap_pending = cursor_col == cols;
 		self.scroll.reached = 0;
 		self.vt.saved[0] = self.vt.saved[0].map(|mut saved| {
 			saved.cursor.row = main_saved_dest.0;
-			saved.cursor.col = main_saved_dest.1;
+			saved.cursor.col = main_saved_dest.1.min(cols - 1);
+			if self.scroll.block_lines.is_some() {
+				saved.cursor.wrap_pending = main_saved_dest.1 == cols;
+			}
 			saved
 		});
 		self.vt.saved[1] = self.vt.saved[1].map(|mut saved| {
@@ -462,6 +650,9 @@ impl Screen {
 			self.shift_held(self.scroll.pushed as i64 - first as i64);
 		}
 		self.ahead_resized();
+		if self.shell.pty_size.is_none() {
+			self.lens_resize((self.cols(), self.rows()));
+		}
 	}
 
 	/// The (row, column) of each image in a lost program's text

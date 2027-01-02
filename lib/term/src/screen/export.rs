@@ -15,7 +15,7 @@ use stencil_color::Rgb8;
 use super::{Screen, history::write_sgr};
 use crate::{
 	cell::{Attrs, Cell, Color, Line, Pen, Style, Underline},
-	surface::{SurfaceId, SurfaceMode},
+	surface::SurfaceMode,
 };
 
 /// How [`Screen::capture`] writes the screen.
@@ -60,13 +60,7 @@ impl Screen {
 				CaptureFormat::Ansi => unreachable!(),
 			};
 		}
-		let blocks = if raw {
-			Vec::new()
-		} else {
-			self.block_screens(self.capture_first(what.scrollback))
-		};
-		let lines =
-			self.capture_lines(self.capture_first(what.scrollback), &blocks, raw, what.surfaces);
+		let lines = self.capture_lines(self.capture_first(what.scrollback), format, what.surfaces);
 		match format {
 			CaptureFormat::Text => capture_text(&lines),
 			CaptureFormat::Html => self.capture_html(&lines),
@@ -96,30 +90,10 @@ impl Screen {
 		}
 	}
 
-	/// Every lens block anchored from range row `first` down, its output
-	/// replayed on a screen of its own.
-	fn block_screens(&self, first: i64) -> Vec<(SurfaceId, Self)> {
-		(first..self.rows as i64)
-			.filter_map(|row| {
-				let surface = self.tsp.surfaces.get(self.line_at_range(row)?.surface?)?;
-				let raw = surface.block_raw()?;
-				Some((surface.key(), Self::block_screen(raw, surface.block_cols())))
-			})
-			.collect()
-	}
-
-	/// The logical lines a capture covers from range row `first`, their
-	/// trailing blanks trimmed, without the empty lines at the end. A block's
-	/// anchor row stands for its output: the lines of its screen in `blocks`,
-	/// or with `raw` its raw bytes.
-	fn capture_lines<'a>(
-		&'a self,
-		first: i64,
-		blocks: &'a [(SurfaceId, Self)],
-		raw: bool,
-		surfaces: bool,
-	) -> Vec<Captured<'a>> {
-		let mut lines = LogicalLines::<CellLines<'a>>::default();
+	/// Capture each block in place so even a long scrollback only needs
+	/// one replay grid at a time. ANSI keeps the original bytes.
+	fn capture_lines(&self, first: i64, format: CaptureFormat, surfaces: bool) -> Vec<Captured<'_>> {
+		let mut lines = LogicalLines::<CellLines<'_>>::default();
 		let mut skip = 0usize;
 		for row in first..self.rows as i64 {
 			let Some(line) = self.line_at_range(row) else {
@@ -134,18 +108,27 @@ impl Screen {
 			}
 			let surface = line.surface.and_then(|key| self.tsp.surfaces.get(key));
 			if let Some(block) = surface.filter(|s| s.mode() == SurfaceMode::Block) {
-				if raw {
-					lines.insert([Captured::Raw(block.block_raw().unwrap_or_default())]);
-				} else if let Some((_, screen)) = blocks.iter().find(|(key, _)| *key == block.key()) {
-					lines.insert(screen.capture_lines(screen.capture_first(true), &[], false, false));
+				let raw = block.block_raw().unwrap_or_default();
+				if format == CaptureFormat::Ansi {
+					lines.insert([Captured::Raw(raw)]);
 				} else {
-					lines.close();
+					let screen = Self::block_screen(raw, block.block_layout());
+					let mut body = String::new();
+					let present = if format == CaptureFormat::Text {
+						body = screen.capture_plain(true);
+						body.pop().is_some()
+					} else {
+						let rows = screen.capture_lines(screen.capture_first(true), format, false);
+						self.html_body(&rows, &mut body);
+						!rows.is_empty()
+					};
+					lines.insert(present.then_some(Captured::Rendered(body)));
 				}
 				skip = block.covered_rows().saturating_sub(1);
 				continue;
 			}
 			if surfaces
-				&& !raw
+				&& format != CaptureFormat::Ansi
 				&& let Some(surface) = surface
 			{
 				let mut text = surface.doc.text();
@@ -167,6 +150,14 @@ impl Screen {
 		let mut out = String::new();
 		let _ =
 			write!(out, "<pre style=\"color:{};background-color:{}\">", hex(base.fg), hex(base.bg));
+		self.html_body(lines, &mut out);
+		out.push_str("\n</pre>\n");
+		out
+	}
+
+	/// A block inherits the enclosing screen's palette and `<pre>`.
+	fn html_body(&self, lines: &[Captured<'_>], out: &mut String) {
+		let base = self.resolve(&Pen::default(), false);
 		let mut text = String::new();
 		for (index, line) in lines.iter().enumerate() {
 			if index > 0 {
@@ -175,11 +166,15 @@ impl Screen {
 			let mut rest = match line {
 				Captured::Cells(cells) => cells.as_slice(),
 				Captured::Raw(raw) => {
-					escape_html(raw, &mut out);
+					escape_html(raw, out);
 					continue;
 				},
 				Captured::Text(text) => {
-					escape_html(text, &mut out);
+					escape_html(text, out);
+					continue;
+				},
+				Captured::Rendered(body) => {
+					out.push_str(body);
 					continue;
 				},
 			};
@@ -196,17 +191,15 @@ impl Screen {
 				}
 				let style = self.html_style(&pen, base.fg, base.bg);
 				if style.is_empty() {
-					escape_html(&text, &mut out);
+					escape_html(&text, out);
 				} else {
 					let _ = write!(out, "<span style=\"{style}\">");
-					escape_html(&text, &mut out);
+					escape_html(&text, out);
 					out.push_str("</span>");
 				}
 				rest = &rest[len..];
 			}
 		}
-		out.push_str("\n</pre>\n");
-		out
 	}
 
 	/// The inline CSS that draws `pen` over the default colors `fg` and
@@ -263,6 +256,9 @@ enum Captured<'a> {
 	Raw(&'a str),
 	/// A surface document's main-region text.
 	Text(String),
+	/// A block already rendered in the destination format, without the final
+	/// newline.
+	Rendered(String),
 }
 
 /// Joins wrapped rows and defers empty lines until something follows them.
@@ -270,7 +266,7 @@ enum Captured<'a> {
 struct LogicalLines<L> {
 	store: L,
 	open:  bool,
-	/// Cells accumulated so far, including padding between wrapped rows.
+	/// Cells accumulated so far, excluding synthetic wrap padding.
 	width: usize,
 	/// Cell count through the last cell that survives `plain_blank`.
 	end:   usize,
@@ -297,8 +293,10 @@ impl<'a, L: StoreLines<'a>> LogicalLines<L> {
 			if end > 0 {
 				self.end = self.width + end;
 			}
+			// A wide glyph can leave unused cells before a wrap. Retain
+			// printed spaces and styled cells, not the grid's blank padding.
 			let len = if line.wrapped {
-				line.cells().len()
+				crate::reflow::limit(line).max(end)
 			} else {
 				end
 			};
@@ -430,6 +428,11 @@ fn capture_text(lines: &[Captured<'_>]) -> String {
 			},
 			Captured::Raw(raw) => text.push_str(raw),
 			Captured::Text(value) => text.push_str(value),
+			Captured::Rendered(body) => {
+				out.push_str(body);
+				out.push('\n');
+				continue;
+			},
 		}
 		out.push_str(text.trim_end());
 		out.push('\n');
@@ -444,7 +447,9 @@ fn capture_ansi(lines: &[Captured<'_>]) -> String {
 	let mut out = String::new();
 	for line in lines {
 		let line = match line {
-			Captured::Text(_) => unreachable!("ANSI captures exclude surface text"),
+			Captured::Text(_) | Captured::Rendered(_) => {
+				unreachable!("ANSI captures exclude surface text")
+			},
 			Captured::Cells(cells) => cells,
 			Captured::Raw(raw) => {
 				out.push_str(raw);

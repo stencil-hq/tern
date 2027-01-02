@@ -501,6 +501,9 @@ const CHAR_MASK: u32 = (1 << WIDTH_SHIFT) - 1;
 const WIDTH_MASK: u32 = 0b11 << WIDTH_SHIFT;
 /// The mark's bits.
 const MARK_MASK: u32 = 0b11 << MARK_SHIFT;
+/// An erased column just before a soft break, not grid padding. The bit
+/// matters only while wrapped; it never makes a blank into printed text.
+const WRAP_GAP: u32 = 1 << 25;
 
 /// The otherwise unused width role stores a display space with HT provenance.
 /// Its character field is outside Unicode: a length at the head, or the
@@ -555,11 +558,10 @@ impl OutputTab {
 #[derive(Clone, Copy, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C, align(8))]
 pub struct Cell {
-	/// Character (21 bits), width role (2: [`Width`] or [`OutputTab`]) and
-	/// mark group (2). The character is `'\0'` for a cell nothing was printed
-	/// into (erased or never written), which reads as a space but, like kitty,
-	/// is not text: trailing blanks are trimmed on copy and reflow, printed
-	/// spaces are kept.
+	/// Character (21 bits), width role (2: [`Width`] or [`OutputTab`]),
+	/// mark group (2) and wrap gap (1). `'\0'` is an erased or never-written
+	/// cell. It reads as a space, but unlike a printed space it is trimmed
+	/// on copy and reflow unless it carries a position at a soft wrap.
 	bits:  u32,
 	/// Colors and attributes.
 	style: Style,
@@ -630,7 +632,7 @@ impl Cell {
 
 	/// Replaces the character, keeping the rest.
 	pub(crate) const fn set_ch(&mut self, ch: char) {
-		self.bits = (self.bits & !CHAR_MASK) | ch as u32;
+		self.bits = (self.bits & !(CHAR_MASK | WRAP_GAP)) | ch as u32;
 	}
 
 	/// The wide-character role.
@@ -649,7 +651,7 @@ impl Cell {
 			Width::Wide => 1,
 			Width::Spacer => 2,
 		};
-		self.bits = (self.bits & !WIDTH_MASK) | code << WIDTH_SHIFT;
+		self.bits = (self.bits & !(WIDTH_MASK | WRAP_GAP)) | code << WIDTH_SHIFT;
 	}
 
 	/// User mark group, 0 = unmarked, 1..=3 set by
@@ -736,6 +738,14 @@ impl Cell {
 			&& self.style == Style::DEFAULT
 			&& self.link == 0
 			&& self.block == 0
+	}
+
+	pub(crate) const fn is_wrap_gap(self) -> bool {
+		self.bits & WRAP_GAP != 0
+	}
+
+	pub(crate) const fn mark_wrap_gap(&mut self) {
+		self.bits |= WRAP_GAP;
 	}
 
 	/// Whether the cell stores as plain text: narrow, a single character,
@@ -2126,6 +2136,35 @@ impl Line {
 		self.unstale();
 	}
 
+	/// Replacing a wide glyph with a narrower one can leave a blank
+	/// spacer at the soft break. The following row hasn't moved.
+	pub(crate) fn preserve_cleared_end(&mut self, end: usize) {
+		if self.wrapped && crate::reflow::limit(self) < end {
+			self.preserve_wrap_gap(end);
+		}
+	}
+
+	/// Record the end of a cursor-positioned gap before an indivisible
+	/// glyph or grid padding can obscure it. Earlier blanks are implicit.
+	pub(crate) fn preserve_wrap_gap(&mut self, end: usize) {
+		// A new wrap can move an earlier gap boundary into the unused
+		// margin. The glyph that wraps now doesn't consume those columns.
+		for col in end..self.width() {
+			let mut cell = self.cell(col);
+			if cell.is_wrap_gap() {
+				cell.set_ch('\0');
+				self.set(col, cell);
+			}
+		}
+		if let Some(col) = end.checked_sub(1) {
+			let mut last = self.cell(col);
+			if last.is_blank() && last.width() == Width::Narrow {
+				last.mark_wrap_gap();
+				self.set(col, last);
+			}
+		}
+	}
+
 	/// Writes `cell` at `col`.
 	pub(crate) fn set(&mut self, col: usize, cell: Cell) {
 		self.dissolve_output_tab(col);
@@ -2303,7 +2342,7 @@ impl Line {
 			return;
 		}
 		for cell in cells {
-			cell.bits = cell.bits & !CHAR_MASK | 0x20;
+			cell.set_ch(' ');
 		}
 		self.invalidate();
 		self.grow_blank_from(to);
@@ -2661,9 +2700,8 @@ impl Line {
 		self.bar = None;
 	}
 
-	/// The cells up to the last one that is not a default blank (whatever its
-	/// mark), a spacer counting as content: what the scrollback keeps of a
-	/// row, never half a wide character.
+	/// The columns scrollback keeps, including wide spacers and the last
+	/// column of a cursor-positioned gap when the line continues.
 	pub(crate) fn content_len(&self) -> usize {
 		let width = self.width();
 		let end = self.blank_from().min(width);
@@ -2679,7 +2717,8 @@ impl Line {
 			std::slice::from_raw_parts(ptr.add(start), end - start)
 		};
 		let words: &[[u64; 3]] = bytemuck::cast_slice(cells);
-		let ignored: [u64; 3] = bytemuck::cast(Cell { bits: WIDTH_MASK | MARK_MASK, ..Cell::BLANK });
+		let ignored = WIDTH_MASK | MARK_MASK | if self.wrapped { 0 } else { WRAP_GAP };
+		let ignored: [u64; 3] = bytemuck::cast(Cell { bits: ignored, ..Cell::BLANK });
 		let spacer: [u64; 3] = bytemuck::cast(Cell { bits: 2 << WIDTH_SHIFT, ..Cell::BLANK });
 		let width_bits: [u64; 3] = bytemuck::cast(Cell { bits: WIDTH_MASK, ..Cell::BLANK });
 		// Fast path: in streaming output the last written cell in `window()` is

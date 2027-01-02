@@ -321,6 +321,7 @@ impl Screen {
 		{
 			next.clear_char();
 			line.set(last + 1, next);
+			line.preserve_cleared_end(last + 2);
 		}
 		count
 	}
@@ -641,7 +642,12 @@ impl Screen {
 	/// Autowrap: marks the row as continued and moves to the next row's start,
 	/// dropping any selection on the row the text continues on.
 	fn wrap(&mut self) {
-		self.grid[self.cursor.row].wrapped = true;
+		// A wide glyph can wrap before the right margin. A pending wrap
+		// already includes the last column, even if it is a gap.
+		let end = self.cursor_x();
+		let row = &mut self.grid[self.cursor.row];
+		row.preserve_wrap_gap(end);
+		row.wrapped = true;
 		self.linefeed();
 		self.cursor.col = 0;
 		self.cursor.wrap_pending = false;
@@ -767,7 +773,7 @@ impl Screen {
 	/// Moves a character that just widened out of the way. The original cell is
 	/// cleared whether or not a new home was found.
 	fn move_widened(&mut self, row: usize, col: usize, state: &mut TextLoop) {
-		let (cell_row, cell_col) = (self.cursor.row, self.cursor.col);
+		let saved = self.cursor;
 		let mut cell = self.grid[row].cell(col);
 		let extra = self.grid[row].extra(col).map(str::to_owned);
 		let spacer = spacer_for(cell);
@@ -775,6 +781,9 @@ impl Screen {
 		cell.set_width(Width::Wide);
 		self.cursor.row = row;
 		self.cursor.col = col;
+		// This glyph is being placed again, starting at its old cell,
+		// not at the pending insertion point after it.
+		self.cursor.wrap_pending = false;
 		// First, for its row may scroll and its new home be the same cells.
 		self.grid[row].set(col, Cell::default());
 		let moved = self.move_cursor_past(2);
@@ -786,8 +795,7 @@ impl Screen {
 			self.cursor.col = (col + 2).min(self.cols - 1);
 			self.cursor.wrap_pending = col + 2 >= self.cols;
 		} else {
-			self.cursor.row = cell_row;
-			self.cursor.col = cell_col;
+			self.cursor = saved;
 		}
 		state.reinit(self);
 	}
@@ -996,7 +1004,8 @@ impl Screen {
 		// Through `Line::set`, which keeps the row's blank end: most calls
 		// change nothing.
 		let line = &mut self.grid[row];
-		for x in start..(start + 2).min(self.cols) {
+		let end = (start + 2).min(self.cols);
+		for x in start..end {
 			let mut cell = line.cell(x);
 			if cell.multicell().is_none() && cell.width() != Width::Narrow {
 				cell.clear_char();
@@ -1005,6 +1014,9 @@ impl Screen {
 				}
 				line.set(x, cell);
 			}
+		}
+		if !spaces {
+			line.preserve_cleared_end(end);
 		}
 	}
 
@@ -1018,8 +1030,9 @@ impl Screen {
 		let (wide, high) = (usize::from(block.cells_wide()), usize::from(block.cells_high()));
 		let first_row = row.saturating_sub(usize::from(block.y()));
 		let first_col = col.saturating_sub(usize::from(block.x()));
+		let end = (first_col + wide).min(self.cols);
 		for y in first_row..(first_row + high).min(self.rows) {
-			for x in first_col..(first_col + wide).min(self.cols) {
+			for x in first_col..end {
 				let cell = &mut self.grid[y].cells_mut()[x];
 				if let Some(cell_block) = cell.multicell()
 					&& cell_block.cells_wide() == block.cells_wide()
@@ -1031,6 +1044,9 @@ impl Screen {
 						cell.set_ch(' ');
 					}
 				}
+			}
+			if !spaces {
+				self.grid[y].preserve_cleared_end(end);
 			}
 		}
 	}

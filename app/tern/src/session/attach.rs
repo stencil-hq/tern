@@ -1562,6 +1562,7 @@ impl Session {
 		edits: Option<(Structure, Structure)>,
 	) {
 		self.wakes.connect(&client);
+		client.follow_pane_sizes();
 		// Panes its scripts start from now on get this window's colors and
 		// settings, and every pane its scrollback cap. A browser tab is a
 		// guest of the machine serving it, whose own settings its daemon

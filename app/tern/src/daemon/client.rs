@@ -1711,6 +1711,7 @@ impl Client {
 			(looks.surfaces, shown)
 		};
 		let mut screen = Screen::with_config(spawn.cols, spawn.rows, config);
+		screen.set_pty_size(spawn.cols, spawn.rows);
 		screen.set_surface_env(surfaces);
 		// A plugin block draws only surfaces, with program surfaces off too.
 		screen.set_block_surfaces(spawn.plugin.is_some());
@@ -1795,6 +1796,7 @@ impl Client {
 				.unwrap_or_else(|| Screen::with_config(size.0, size.1, config)),
 		};
 		let surfaces = self.shared.session.lock().looks.surfaces;
+		screen.set_pty_size(size.0, size.1);
 		screen.set_surface_env(surfaces);
 		if let Some(news) = news {
 			news.apply(&mut screen);
@@ -2943,7 +2945,11 @@ impl Client {
 	/// subscription when dropped.
 	pub fn subscribe(&self, events: Events) -> EventFeed {
 		let (tx, rx) = flume::unbounded();
-		self.shared.session.lock().feed = Some((events, tx));
+		let events = {
+			let mut session = self.shared.session.lock();
+			session.feed = Some((events, tx));
+			session.subscriptions()
+		};
 		self.shared.send(&Request::Subscribe { events });
 		EventFeed(rx)
 	}
@@ -3156,6 +3162,17 @@ impl Client {
 	pub fn theme(&self, theme: stencil_term::Theme) {
 		self.shared.session.lock().looks.theme = theme;
 		self.shared.send(&Request::Theme(Box::new(theme)));
+	}
+
+	/// Starts following the sizes of mirrored PTYs before pulling their
+	/// screens. Browser guests do this without changing the host's settings.
+	pub(crate) fn follow_pane_sizes(&self) {
+		let events = {
+			let mut session = self.shared.session.lock();
+			session.track_sizes = true;
+			session.subscriptions()
+		};
+		self.shared.send(&Request::Subscribe { events });
 	}
 
 	/// Tells the daemon's screens what to answer a surface `hello` with,

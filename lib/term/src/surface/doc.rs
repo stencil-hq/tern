@@ -1895,6 +1895,28 @@ impl Document {
 		}
 	}
 
+	/// Append one internal replay checkpoint, not a replacement copy of
+	/// the entire log. Stamping the raw node also invalidates its cached
+	/// snapshot and lets an incremental viewer see a resize without text.
+	pub(crate) fn append_block_resize(&mut self, change: Value) {
+		let Some(node) = self.nodes.get_mut("raw") else {
+			return;
+		};
+		if let Some(Value::Array(changes)) = node.props.get_mut("resizes") {
+			let delta = value_weight(&change);
+			changes.push(change);
+			node.weight += delta;
+			self.weight += delta;
+		} else {
+			node
+				.props
+				.insert("resizes".into(), Value::Array(vec![change]));
+			self.reweigh("raw");
+		}
+		self.unsettle("raw");
+		self.touch("raw");
+	}
+
 	/// Shared implementation of `text` (`append` or `replace`).
 	fn op_text(
 		&mut self,
@@ -1906,9 +1928,17 @@ impl Document {
 	) -> Result<(), String> {
 		let node = self.nodes.get_mut(&id).expect("looked up");
 		let before_counts = node.own_counts();
+		let mut appended = false;
 		match mode.and_then(Value::as_str) {
 			Some("append") => match node.props.get_mut("text") {
-				Some(Value::String(current)) => current.push_str(text),
+				Some(Value::String(current)) => {
+					current.push_str(text);
+					// The other props (including a block's resize log) did
+					// not change, so don't walk them again on every append.
+					node.weight += text.len();
+					self.weight += text.len();
+					appended = true;
+				},
 				_ => {
 					node.props.insert("text".into(), Value::String(text.into()));
 				},
@@ -1925,7 +1955,9 @@ impl Document {
 		node.arrived = now;
 		let after_counts = node.own_counts();
 		self.adjust_counts(&id, before_counts, after_counts);
-		self.reweigh(&id);
+		if !appended {
+			self.reweigh(&id);
+		}
 		self.unsettle(&id);
 		self.touch(&id);
 		Ok(())

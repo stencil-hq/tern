@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Raw command output could repeat progress rows and cut off download sizes during parallel Homebrew downloads
+
 ## 1.1.0
 
 ### Added

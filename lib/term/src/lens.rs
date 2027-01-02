@@ -13,10 +13,80 @@ pub use serde_json::Value as LensValue;
 
 use crate::{Screen, cell::Pen, surface::SurfaceId};
 
-/// A block's `raw` output replayed `cols` wide, as the lines a capture hands
-/// [`Lens::line`].
-pub fn output_lines(raw: &str, cols: u16) -> Vec<OutputLine> {
-	Screen::output_lines(raw, cols)
+/// The grid a command wrote to, including size changes between writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockLayout {
+	/// Columns and rows at command start.
+	pub(crate) initial: (u16, u16),
+	/// Byte offset in `raw`, new columns and rows.
+	pub(crate) resizes: Vec<(usize, u16, u16)>,
+}
+
+impl Default for BlockLayout {
+	fn default() -> Self {
+		Self { initial: (80, 24), resizes: Vec::new() }
+	}
+}
+
+impl BlockLayout {
+	/// A line-only reader has no replaceable tail. Preserve its short
+	/// commit window both live and when a plugin reopens a finished block.
+	#[must_use]
+	pub fn for_lines(mut self) -> Self {
+		self.initial.1 = self.initial.1.min(LINE_ROWS);
+		for (_, _, rows) in &mut self.resizes {
+			*rows = (*rows).min(LINE_ROWS);
+		}
+		self
+	}
+
+	/// An empty replay grid at this block's initial PTY geometry.
+	#[must_use]
+	pub fn screen(&self, history: usize) -> Screen {
+		Screen::scratch(self.initial, history)
+	}
+
+	/// Continue a block after `from` bytes and `applied` resizes, tracking
+	/// selected `cells` through each geometry change. Return the new resize
+	/// count: several resizes can share one byte offset.
+	pub fn feed_more(
+		&self,
+		screen: &mut Screen,
+		raw: &str,
+		mut from: usize,
+		applied: usize,
+		cells: &mut [(usize, usize)],
+	) -> usize {
+		for drag in self.resizes[applied..].chunk_by(|a, b| a.0 == b.0) {
+			let at = drag[0].0;
+			screen.feed_tracking(&raw.as_bytes()[from..at], cells);
+			// A split drag can cross many widths without new PTY output.
+			// Every intermediate grid matters, but like the live pane, only
+			// reflow cold history once. Explicit selection points can lie in
+			// that history and require the tracking path instead.
+			if drag.len() > 1 && cells.is_empty() {
+				for &(_, cols, rows) in drag {
+					screen.resize_interactive(cols, rows);
+				}
+				screen.settle_reflow();
+			} else {
+				for &(_, cols, rows) in drag {
+					screen.resize_tracking(cols, rows, cells);
+				}
+			}
+			from = at;
+		}
+		screen.feed_tracking(&raw.as_bytes()[from..], cells);
+		self.resizes.len()
+	}
+}
+
+/// Line-only lenses commit after this many rows rather than a pane of output.
+pub(crate) const LINE_ROWS: u16 = 8;
+
+/// A block's `raw` output replayed as the lines a capture hands [`Lens::line`].
+pub fn output_lines(raw: &str, layout: &BlockLayout) -> Vec<OutputLine> {
+	Screen::output_lines(raw, layout)
 }
 
 /// Least time between two [`Lens::view`] calls while the command runs; output
@@ -61,6 +131,11 @@ pub trait Lens: Send {
 	/// [`Lens::finish`].
 	fn live(&self) -> bool {
 		true
+	}
+	/// Live readers without a replaceable [`Lens::tail`] need a short
+	/// commit window so they can show results before the whole pane fills.
+	fn line_only(&self) -> bool {
+		false
 	}
 	/// Whether the lens's output may have changed since the last [`Lens::view`]
 	/// call; returning `false` lets the screen skip rebuilding and patching the

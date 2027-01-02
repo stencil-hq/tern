@@ -223,6 +223,10 @@ impl Parsed {
 							changed = true;
 						}
 					},
+					Some(Output::PtySize(cols, rows)) => {
+						self.screen.set_pty_size(cols, rows);
+						changed = true;
+					},
 					Some(Output::Blob(blob)) => {
 						self.screen.store_relayed_blob(blob);
 						changed = true;

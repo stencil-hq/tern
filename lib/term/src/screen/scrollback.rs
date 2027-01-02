@@ -973,7 +973,7 @@ impl Scrollback {
 	/// they are packed, and moves the lines after them up; nothing when
 	/// `index` does not start a page. Their landmarks go unreported: the
 	/// caller takes out only pages without any (`screen/elide.rs`).
-	pub(crate) fn remove_pages(&mut self, index: usize, count: usize) -> Vec<Packed> {
+	pub(super) fn remove_pages(&mut self, index: usize, count: usize) -> Vec<Packed> {
 		let at = index + self.skip;
 		let first = at / PAGE;
 		let count = count.min(self.pages.len().saturating_sub(first));

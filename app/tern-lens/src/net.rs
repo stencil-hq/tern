@@ -743,6 +743,10 @@ impl Lens for Ping {
 		"net.ping"
 	}
 
+	fn line_only(&self) -> bool {
+		true
+	}
+
 	fn dirty(&self) -> bool {
 		self.viewed != Some(self.rev)
 	}
