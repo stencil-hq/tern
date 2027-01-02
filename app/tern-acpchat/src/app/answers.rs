@@ -132,6 +132,7 @@ impl App {
 							// A cancelled turn's answer may arrive after session/new.
 							// It cannot end a turn in the replacement session.
 							self.forget(|p| matches!(p, Pending::Prompt(_) | Pending::Steer));
+							self.fail_prompt_request(ui, "The ACP session was replaced");
 							if self.prompts.turn.take().is_some() {
 								ui.raw(osc::IDLE);
 							}
@@ -429,7 +430,14 @@ impl App {
 			},
 			// The turn's own prompt, refused before the agent answered: taken
 			// back, to go again once signed in.
-			Pending::Prompt(Some(text)) if auth => {
+			Pending::Prompt(Some(text))
+				if auth
+					&& !self
+						.prompts
+						.turn
+						.as_ref()
+						.is_some_and(|turn| turn.request_token.is_some()) =>
+			{
 				self.transcript.retract();
 				self.prompts.turn = None;
 				self.status.settled = Some((osc::State::Idle, None));

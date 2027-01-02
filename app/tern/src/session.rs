@@ -170,6 +170,9 @@ pub struct Session {
 	pub nav:               Nav,
 	/// Every pane of every tab.
 	pub panes:             Vec<Pane>,
+	/// Plugin prompt requests and their recent results.
+	#[cfg(desktop)]
+	pub(crate) requests:   crate::plugins::ops::agents::AgentRequests,
 	/// Last measured tab area in logical pixels, for automatic placement;
 	/// square until the view first lays out.
 	pub(crate) stage_size: stencil_math::Size,
@@ -820,6 +823,8 @@ impl Session {
 			},
 			lenses: lenses.clone(),
 			prompts: prompt::Prompts::default(),
+			#[cfg(desktop)]
+			requests: crate::plugins::ops::agents::AgentRequests::default(),
 			version: 0,
 			ephemeral,
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]

@@ -1342,6 +1342,13 @@ export type AgentAskResult = {
 	status: "accepted" | "queued" | "busy" | "exited",
 }
 
+--- The outcome of a prompt submitted with request_id to a native ACP chat.
+export type AgentRequestResult =
+	{ status: "completed", reply: string? }
+	| { status: "failed", error: string }
+	| { status: "cancelled" }
+	| { status: "undelivered" }
+
 --- A chat message; tools retain the TSP call's name, target, status, metadata and text.
 export type AgentMessage = {
 	role: "user" | "assistant", text: string, tools: { { [string]: any } },
@@ -1372,14 +1379,23 @@ declare extern type AgentsCx with
 	--- Synchronously queues/submits one prompt; native omp uses one atomic TSP send event.
 	--- Native prompts queue until sendable=true, even if already editable/focused; bootstrap false is not an error.
 	--- Blank/concurrent pending prompts or unsupported native omp error.
-	function ask(self, agent: number | string | Agent, text: string): ()
+	--- With request_id, shares duplicate detection with try_ask and raises on declined admission.
+	ask:
+		((self: AgentsCx, agent: number | string | Agent, text: string) -> ())
+		& ((self: AgentsCx, agent: number | Agent, text: string, opts: { request_id: string }) -> ())
 	--- Like ask, but reports immediate dispatch, queued admission, an occupied prompt slot, or a gone/ended agent.
 	--- Invalid arguments and unsupported delivery still error.
-	function try_ask(self, agent: number | string | Agent, text: string): AgentAskResult
+	--- Desktop native ACP: request_id sends an independent prompt at most once per window and plugin.
+	try_ask:
+		((self: AgentsCx, agent: number | string | Agent, text: string) -> AgentAskResult)
+		& ((self: AgentsCx, agent: number | Agent, text: string, opts: { request_id: string }) -> (AgentAskResult | { status: "unsupported" }))
 	--- Desktop async: resolves with last assistant text when idle; timeout is ms (default 30000).
 	--- Queued/newly submitted prompts are not idle; delivery errors reject the awaitable.
 	--- Carly uses await(...); plugins use :next(function(message, err, cx) ... end).
-	function wait(self, agent: number | string | Agent, opts: { timeout: number? }?): Awaitable<string?>
+	--- With request_id, returns only that prompt's outcome and can be retried after timeout.
+	wait:
+		((self: AgentsCx, agent: number | Agent, opts: { request_id: string, timeout: number? }) -> Awaitable<AgentRequestResult>)
+		& ((self: AgentsCx, agent: number | string | Agent, opts: { timeout: number?, request_id: nil }?) -> Awaitable<string?>)
 	--- Last messages in chronological order (default 50, max 1000); last=0 returns none.
 	--- Reads the omp.session TSP chat, excluding chrome/thinking; non-omp agents return {}.
 	function transcript(self, agent: number | string | Agent, opts: { last: number? }?): { AgentMessage }

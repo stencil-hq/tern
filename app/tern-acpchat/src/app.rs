@@ -468,17 +468,21 @@ struct Leave {
 /// The running turn, for the working row.
 struct Turn {
 	/// When it started.
-	started:   Instant,
+	started:          Instant,
 	/// The age the working row's timer was first sent with.
-	age:       Option<i64>,
+	age:              Option<i64>,
 	/// Esc or a prompt that interrupts cancelled the turn.
-	stopping:  bool,
+	stopping:         bool,
 	/// A prompt interrupted the turn to go next: it ends without an abort
 	/// error.
-	preempted: bool,
+	preempted:        bool,
 	/// The agent started it on its own (`_qwencode/start_turn`, or Claude's
 	/// [`ClaudeCycle`]): no prompt answer ends it.
-	agent:     bool,
+	agent:            bool,
+	/// The window's correlation token for a plugin prompt.
+	request_token:    Option<String>,
+	/// Whether the plugin was already told this request ended.
+	request_reported: bool,
 }
 
 /// Which launch-option notices were shown (each once per chat).

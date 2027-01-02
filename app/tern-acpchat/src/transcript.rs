@@ -1469,6 +1469,14 @@ impl Transcript {
 		true
 	}
 
+	/// Assistant text from the active turn only, never an older answer.
+	pub(super) fn active_assistant_text(&self) -> Option<String> {
+		let Entry::Turn(turn) = self.get(self.live?)? else {
+			return None;
+		};
+		turn_text(turn)
+	}
+
 	/// The text of the newest turn that has any (`/copy`).
 	pub fn last_assistant_text(&self) -> Option<String> {
 		self.items.iter().rev().find_map(|item| match &item.entry {

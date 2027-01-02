@@ -6165,6 +6165,24 @@ vi = "Hành động không xác định `{id}`."
 zh-Hans = "未知操作 `{id}`。"
 zh-Hant = "未知操作 `{id}`。"
 
+[cli.plugins_cx_agents.request_id_must_be_string]
+en = "request_id must be a string"
+
+[cli.plugins_cx_agents.prompt_requires_request_id]
+en = "Prompt options require request_id"
+
+[cli.plugins_cx_agents.request_requires_pane_id]
+en = "Agent requests require a pane ID or agent handle"
+
+[cli.plugins_cx_agents.request_pane_missing]
+en = "Agent request pane is missing"
+
+[cli.plugins_cx_agents.request_unknown_or_expired]
+en = "Unknown or expired agent request for this pane"
+
+[cli.plugins_cx_agents.request_results_require_desktop]
+en = "Agent request results require desktop Tern"
+
 [cli.plugins_cx_agents.agent_must_be_a_pane_id_resolve]
 en = "agent must be a pane id, resolve spec or cx.agents:get handle"
 ar = "يجب أن تكون قيمة agent معرّف جزء أو مواصفة resolve أو مرجعًا من cx.agents:get"
@@ -12734,6 +12752,24 @@ ur = "نامعلوم کمانڈ `{id}`۔ کمانڈز: {value_2}"
 vi = "Lệnh không xác định `{id}`. Các lệnh: {value_2}"
 zh-Hans = "未知的命令 `{id}`。可用命令：{value_2}"
 zh-Hant = "未知的命令 `{id}`。可用命令：{value_2}"
+
+[cli.plugins_ops_agents.request_requires_native_acp]
+en = "Agent request IDs require a regular prompt in a native ACP chat on desktop"
+
+[cli.plugins_ops_agents.request_id_invalid]
+en = "Agent request ID must be nonblank and at most 256 bytes"
+
+[cli.plugins_ops_agents.request_id_expired]
+en = "Agent request ID expired; the request was not resent"
+
+[cli.plugins_ops_agents.request_id_conflict]
+en = "Agent request ID already belongs to a different pane or prompt"
+
+[cli.plugins_ops_agents.request_prompt_too_large]
+en = "Agent prompt is too large for the native ACP transport"
+
+[cli.plugins_ops_agents.request_chat_ended]
+en = "The ACP chat ended before reporting a result"
 
 [cli.plugins_ops_agents.agent_gone]
 en = "agent is gone"

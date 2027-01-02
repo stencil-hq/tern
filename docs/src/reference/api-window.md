@@ -2233,11 +2233,12 @@ prints the same rows, `tern agents transcript AGENT` an agent's messages, and
   omitted command and placement use settings. `how` is `"split"`, `"tab"` or
   `"replace_if_alone"`. The window submits the prompt once input is ready, even
   after the launching VM resets.
-- `ask(agent, text)`: dispatches one prompt when ready or queues it for that
-  chat. If the recipient chat closes or is replaced before delivery, the
-  prompt is discarded and `wait` rejects. Returns no value; raises if the
-  prompt cannot be admitted.
-- `try_ask(agent, text) -> {status: string}`: same dispatch and queue behavior,
+- `ask(agent, text, {request_id}?)`: dispatches one prompt when ready or queues
+  it for that chat. Without a request ID, if the recipient chat closes or is
+  replaced before delivery, the prompt is discarded and `wait` rejects.
+  Returns no value. Raises if the prompt cannot be admitted.
+- `try_ask(agent, text, {request_id}?) -> {status: string}`:
+  without options, the same dispatch and queue behavior as `ask`,
   with a locale-independent admission status:
   - `"accepted"`: Tern dispatched the prompt. This does not mean the agent
     acknowledged it or started a turn.
@@ -2248,10 +2249,33 @@ prints the same rows, `tern agents transcript AGENT` an agent's messages, and
     The new prompt is not retained.
 
   Invalid arguments, blank prompts, non-agent panes, and unsupported delivery
-  still raise. Use `wait` to observe the turn after admission.
+  still raise for calls without options. Passing `request_id` requires a
+  numeric pane ID or an `Agent` handle and a nonblank string of at most 256
+  bytes. The prompt runs in its own turn in an open native ACP chat on desktop.
+  If someone in the chat steers or interrupts that turn, the request reports
+  `"cancelled"` so the caller does not receive a reply to mixed input.
+  The pane can hold one such prompt at a time. Both methods reject a prompt
+  that exceeds the native ACP transport limit before it enters the queue.
+  For other agent targets or slash commands, `try_ask` returns `"unsupported"`
+  and `ask` raises. Neither sends the prompt.
+
+  Within the same window and plugin (or Carly), retrying an accepted or queued
+  request with the same ID, pane, and exact text does not send it again, even
+  if you switch between `ask` and `try_ask`. `try_ask` returns the original
+  admission status. `ask` returns no value. Using the same ID for a different
+  pane or text raises. An expired ID also raises and cannot send again in
+  that window.
 - Desktop `wait(agent, {timeout?}) -> Awaitable<string?>`: waits until idle, returning
   the last assistant text. Timeout is milliseconds (default 30000). Gone/exited
   agents and timeout reject. Queued/submitted input is not prematurely idle.
+- Desktop `wait(agent, {request_id, timeout?}) -> Awaitable<AgentRequestResult>`:
+  waits for the exact prompt on the named pane. Outcomes are `"completed"` (optional `reply`),
+  `"failed"` (`error`), `"cancelled"`, and `"undelivered"`. A missing `reply`
+  means the turn produced no assistant text. Replies too large to report
+  return `"failed"` rather than truncated text. Timeout is in milliseconds
+  (default 30000) and does not cancel or resend the prompt. You can wait
+  again in the same window, even after the pane closes. The window keeps its
+  most recent 128 results. Unknown or expired IDs reject.
 - `transcript(agent, {last?})`: chronological `{role, text, tools}` from the omp
   TSP chat. Roles are `"user"`/`"assistant"`; thinking/chrome are excluded, tool
   call metadata/output is retained. Default last=50, max=1000; zero is empty.

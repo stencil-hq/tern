@@ -104,6 +104,8 @@ impl Session {
 		#[cfg(native)]
 		let parsed = self.parse_wake();
 		for pane in &mut self.panes {
+			#[cfg(desktop)]
+			let instance = pane.terminal_instance();
 			let Some(term) = pane.term.as_mut() else {
 				// Asleep out of sight: its program stopped, but what it
 				// finished or failed at stays.
@@ -472,6 +474,12 @@ impl Session {
 					},
 					ShellEvent::Other(Event::MediaNamed(named)) => {
 						self.out.named_media.push((pane.id, named));
+					},
+					#[cfg(desktop)]
+					ShellEvent::Other(Event::UserVar { name, value: Some(value) })
+						if name == tern_acpchat::prompt_request::RESULT =>
+					{
+						self.requests.read_report(pane.id, instance, &value);
 					},
 					ShellEvent::CloseNotification(_)
 					| ShellEvent::SurfaceChanged(_)

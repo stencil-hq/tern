@@ -828,6 +828,7 @@ impl App {
 
 	/// Tells the daemon how to reopen the chat on session `id`.
 	fn report_session(&self, ui: &mut Ui, id: &acp::SessionId) {
+		ui.raw(&osc::user_var(crate::prompt_request::CAPABILITY, "1"));
 		ui.raw(&osc::reopen(
 			self.launch.exe.as_deref(),
 			&self.launch.agent.id,

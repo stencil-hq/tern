@@ -2881,9 +2881,14 @@ pub(in crate::session) mod failures {
 			wire::{Reply, Request, VERSION},
 		},
 		inbox::{Entry, Kind},
-		plugins::{Event, TurnEnd, cx::agents},
+		plugins::{
+			Event, TurnEnd,
+			cx::agents,
+			ops::{Caller, agents as agent_ops},
+		},
 		session::{Alert, Pane, Session, hosts},
 		settings::Settings,
+		view::Tern,
 	};
 
 	/// A host's daemon as a window hears it: run `run`, with a pane out of
@@ -2894,6 +2899,93 @@ pub(in crate::session) mod failures {
 		/// The daemon's id of the pane out of sight.
 		pub(in crate::session) pane: u64,
 		layout: String,
+	}
+
+	#[test]
+	fn delivered_agent_requests_wait_for_remote_reattachment() {
+		use serde_json::{Value, json};
+		use stencil_encoding::base64::{Engine as _, STANDARD};
+		use tern_acpchat::prompt_request;
+
+		for (run, instance, acp_session, expected) in [
+			(42, 1, "agy:s1", "completed"),
+			(42, 2, "agy:s1", "failed"),
+			(42, 1, "agy:replacement", "failed"),
+			(43, 1, "agy:s1", "failed"),
+		] {
+			let host = Host::new(42);
+			let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+			let id = host.attach(&mut app.session, "agent-request.test");
+			host.connects(&mut app.session, 1, None);
+			app.session.pane_mut(id).expect("pane").agent.command = Some("agy".into());
+			let input = agents::tests::fixture(&mut app.session, id);
+			let osc = |name: &str, value: &str| {
+				format!("\x1b]1337;SetUserVar={name}={}\x07", STANDARD.encode(value))
+			};
+			agents::tests::feed(&mut app.session, id, osc("tern_acp_session", "agy:s1").as_bytes());
+			agents::tests::feed(&mut app.session, id, osc(prompt_request::CAPABILITY, "1").as_bytes());
+
+			let key = || {
+				agent_ops::RequestKey::new(&Caller::Plugin("test".into()), "prompt-one".into())
+					.expect("key")
+			};
+			let send = |app: &mut Tern| {
+				agent_ops::submit_request(app, id, "review the changes", false, key())
+					.expect("admission")
+					.status()
+			};
+			assert_eq!(send(&mut app), "accepted");
+			let dispatch = input.lock().clone();
+			let payload = dispatch
+				.strip_prefix(b"\x1b_tsp;e;")
+				.and_then(|b| b.strip_suffix(b"\x1b\\"))
+				.expect("one dispatch");
+			let payload: Value = serde_json::from_slice(payload).expect("event");
+			let token = payload["token"].as_str().expect("request token");
+
+			host.lost(&mut app.session);
+			assert_eq!(
+				app.session.requests.result(&key(), id),
+				Some(None),
+				"link loss is not a result"
+			);
+			assert_eq!(send(&mut app), "accepted");
+			assert_eq!(*input.lock(), dispatch, "retry is not a second dispatch");
+
+			let mut back = host.comes_back(&mut app.session, id);
+			back.run = run;
+			assert_eq!(
+				app.session.requests.result(&key(), id),
+				Some(None),
+				"wait for the first screen"
+			);
+			back.lists_panes(&mut app.session);
+			if run == host.run {
+				assert_eq!(
+					app.session.requests.result(&key(), id),
+					Some(None),
+					"membership is not a screen"
+				);
+			}
+			let mut screen = stencil_term::Screen::new(80, 24);
+			screen.feed(osc("tern_acp_session", acp_session).as_bytes());
+			if acp_session == "agy:s1" {
+				let result =
+					json!({"token": token, "status": "completed", "reply": "finished while offline"});
+				screen.feed(osc(prompt_request::RESULT, &result.to_string()).as_bytes());
+			}
+			back.connects_with_screen(&mut app.session, instance, None, &screen);
+			let result = app
+				.session
+				.requests
+				.result(&key(), id)
+				.flatten()
+				.expect("terminal result");
+			assert_eq!(result["status"], expected);
+			if expected == "completed" {
+				assert_eq!(result["reply"], "finished while offline");
+			}
+		}
 	}
 
 	impl Host {
@@ -2948,10 +3040,20 @@ pub(in crate::session) mod failures {
 			instance: u64,
 			exited: Option<i32>,
 		) {
+			let screen = stencil_term::Screen::new(80, 24);
+			self.connects_with_screen(s, instance, exited, &screen);
+		}
+
+		fn connects_with_screen(
+			&self,
+			s: &mut Session,
+			instance: u64,
+			exited: Option<i32>,
+			screen: &stencil_term::Screen,
+		) {
 			self
 				.client
 				.hear(Reply::Panes { epoch: self.run, panes: vec![self.pane] });
-			let screen = stencil_term::Screen::with_config(80, 24, stencil_term::Config::default());
 			self.client.hear(Reply::Snapshot {
 				pane: self.pane,
 				cols: 80,
@@ -2971,6 +3073,14 @@ pub(in crate::session) mod failures {
 				}
 				thread::sleep(Duration::from_millis(5));
 			}
+			s.poll();
+		}
+
+		/// Report the host's list before the pane has sent its next screen.
+		fn lists_panes(&self, s: &mut Session) {
+			self
+				.client
+				.hear(Reply::Panes { epoch: self.run, panes: vec![self.pane] });
 			s.poll();
 		}
 

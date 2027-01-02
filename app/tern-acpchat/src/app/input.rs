@@ -447,6 +447,15 @@ impl App {
 
 	/// A Tern event no handler took.
 	fn tern_event(&mut self, ui: &mut Ui, event: &wire::Event) {
+		if let wire::Event::Unknown(event) = event
+			&& event.get("ev").and_then(Value::as_str) == Some(crate::prompt_request::SEND)
+		{
+			if let Some(submit) = crate::prompt_request::Submit::from_event(event) {
+				self.submit_prompt_request(ui, submit);
+				self.screen.dirty = true;
+			}
+			return;
+		}
 		let wire::Event::Focus(focus) = event else {
 			return;
 		};
