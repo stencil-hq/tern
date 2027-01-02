@@ -151,19 +151,35 @@ pub struct Until {
 /// window cannot answer, or the time runs out ([`io::ErrorKind::TimedOut`]).
 pub fn wait(script: &Script, agent: &str, until: Until, timeout: Duration) -> io::Result<Value> {
 	let start = Instant::now();
+	wait_with(
+		agent,
+		until,
+		|| timeout.saturating_sub(start.elapsed()),
+		std::thread::sleep,
+		|line, budget| ask(script, line, budget),
+	)
+	.map(|row| keyed(script, row))
+}
+
+fn wait_with(
+	agent: &str,
+	until: Until,
+	remaining: impl Fn() -> Duration,
+	sleep: impl Fn(Duration),
+	ask: impl Fn(&str, Duration) -> io::Result<Value>,
+) -> io::Result<Value> {
 	let timed_out = || {
 		io::Error::new(
 			io::ErrorKind::TimedOut,
 			tr!("daemon.cli.agents_wait_timed_out", agent = Arg::display(&agent)),
 		)
 	};
-	let remaining = || timeout.saturating_sub(start.elapsed());
 	let reply = |line: &str| {
 		let budget = remaining();
 		if budget.is_zero() {
 			return Err(timed_out());
 		}
-		let reply = ask(script, line, budget);
+		let reply = ask(line, budget);
 		if remaining().is_zero()
 			|| matches!(&reply, Err(error) if error.kind() == io::ErrorKind::TimedOut)
 		{
@@ -196,11 +212,11 @@ pub fn wait(script: &Script, agent: &str, until: Until, timeout: Duration) -> io
 			Some("idle")
 				if until.idle && facts.accepts_idle(&baseline, row["last_message"].is_string()) =>
 			{
-				return Ok(keyed(script, row));
+				return Ok(row);
 			},
 			Some("waiting_input") if until.waiting_input => {
 				if open {
-					return Ok(keyed(script, row));
+					return Ok(row);
 				}
 				asks += 1;
 				let line = format!("agents settled {} {asks}", pane.cast_unsigned());
@@ -226,7 +242,7 @@ pub fn wait(script: &Script, agent: &str, until: Until, timeout: Duration) -> io
 			} else {
 				WAIT_POLL
 			};
-			std::thread::sleep(delay);
+			sleep(delay);
 		}
 		let (found, next, next_facts) = get(&line)?;
 		if found != pane {
@@ -280,6 +296,52 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
+
+	/// Charge both IPC and sleep to one virtual deadline. The reply becomes
+	/// available at a time, not after a particular number of requests.
+	fn wait_for_reply(timeout: u64, ready: u64, oversleep: u64) -> io::Result<Value> {
+		let ms = Duration::from_millis;
+		let elapsed = std::cell::Cell::new(Duration::ZERO);
+		wait_with(
+			"7",
+			Until { idle: true, waiting_input: false },
+			|| ms(timeout).saturating_sub(elapsed.get()),
+			|delay| elapsed.set(elapsed.get() + delay + ms(oversleep)),
+			|_, budget| {
+				assert!(elapsed.get() < ms(timeout), "no read at the deadline");
+				assert_eq!(budget, ms(timeout).saturating_sub(elapsed.get()));
+				let done = elapsed.get() >= ms(ready);
+				elapsed.set(elapsed.get() + ms(12));
+				Ok(json!({
+					"agent": {
+						"pane": 7,
+						"state": if done { "idle" } else { "working" },
+						"last_message": done.then_some("done"),
+					},
+					"wait": { "pending": false, "expects_reply": true, "reply": done.then_some("reply") },
+				}))
+			},
+		)
+	}
+
+	#[test]
+	fn wait_reads_a_reply_ready_during_the_last_poll_interval() {
+		// The first two need the early read. At 310 ms the answer isn't
+		// ready for that read but is ready for the regular poll.
+		for (timeout, ready) in [(250, 180), (260, 190), (310, 240)] {
+			let row = wait_for_reply(timeout, ready, 0).expect("reply before the deadline");
+			assert_eq!(row["last_message"], "done", "timeout {timeout} ms");
+		}
+	}
+
+	#[test]
+	fn wait_rejects_a_late_reply_and_does_not_poll_after_a_late_wakeup() {
+		// An immediate answer still takes 12 ms to reach the caller.
+		for (timeout, ready, oversleep) in [(12, 0, 0), (250, 180, 150)] {
+			let error = wait_for_reply(timeout, ready, oversleep).expect_err("deadline expired");
+			assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+		}
+	}
 
 	#[test]
 	fn malformed_success_payloads_are_invalid_data_not_empty_or_agent_rows() {
