@@ -146,6 +146,7 @@ export const TERMINAL_FEATURES = [
    'annotate',
    'window',
    'picker-tap',
+   'topics',
    'inline',
 ] as const;
 

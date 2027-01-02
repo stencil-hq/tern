@@ -505,6 +505,9 @@ impl Rail {
 		if changed {
 			self.hover = self.hover.filter(|&i| i < n);
 			self.left = self.left.filter(|&i| i < n);
+			if let Some(Held::Thumb { mark, .. }) = &mut self.held {
+				*mark = mark.filter(|&(i, _)| i < n);
+			}
 		}
 		changed
 	}
@@ -697,8 +700,8 @@ fn track(doc: &Document, el: NodeId, y: f32) -> (f32, f32) {
 }
 
 /// What a tap at viewport y `y` lands on, without pressing the rail (a
-/// finger's tap, decided on its lift): the nearest mark within reach, even
-/// under the thumb, else the thumb or the track.
+/// finger's tap, which acts on its lift): the nearest mark within reach,
+/// even under the thumb, else the thumb or the track.
 pub fn tap(doc: &Document, el: NodeId, y: f32) -> Option<Hit> {
 	let (h, y) = track(doc, el, y);
 	doc.painted::<Rail>(el)?.tap_at(h, y)
@@ -741,6 +744,16 @@ pub fn release(doc: &mut Document, el: NodeId) -> Option<usize> {
 	let mark = doc.painted_mut::<Rail>(el)?.let_go();
 	doc.remove_class(el, "drag");
 	mark
+}
+
+/// Drops the click on a mark under the thumb that a press may still become,
+/// for a host whose marks now stand for something else; the thumb stays held.
+pub fn drop_click(doc: &mut Document, el: NodeId) {
+	if let Some(mut rail) = doc.painted_mut::<Rail>(el)
+		&& let Some(Held::Thumb { mark, .. }) = &mut rail.held
+	{
+		*mark = None;
+	}
 }
 
 /// Whether a press holds the rail.

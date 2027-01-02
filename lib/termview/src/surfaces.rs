@@ -74,15 +74,17 @@ impl Grid {
 			shown: None,
 			height: f32::NAN,
 			marks: Vec::new(),
+			ticks: Vec::new(),
 		});
 		el
 	}
 
 	/// Sets the landmarks of surface `key`'s block, top to bottom: from the
-	/// next [`Grid::draw`] the track shows each as a tick. Nothing without
-	/// a block for `key`.
+	/// next [`Grid::draw`] the track shows those with a tick ([`Mark::tick`]).
+	/// Nothing without a block for `key`.
 	pub fn set_marks(&mut self, key: SurfaceId, marks: Vec<Mark>) {
 		if let Some(block) = self.surfaces.blocks.iter_mut().find(|b| b.key == key) {
+			block.ticks = (0..marks.len()).filter(|&i| marks[i].tick).collect();
 			block.marks = marks;
 		}
 	}
