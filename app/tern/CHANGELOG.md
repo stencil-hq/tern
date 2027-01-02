@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+#### iOS & Android
+
+- On Android, some H.264 videos in MP4 and MOV files played unevenly and the seek bar jumped backward during playback
+
 ## 1.1.0
 
 ### Added
