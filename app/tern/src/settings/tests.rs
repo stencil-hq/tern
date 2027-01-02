@@ -307,6 +307,27 @@ fn right_click_defaults_to_paste_and_round_trips_context_menu() {
 	);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn browser_engine_keeps_explicit_automatic_but_not_deleted_or_invalid_profiles() {
+	let settings = Settings::parse(
+		br#"{
+			"browser_engine": "chromium",
+			"browser_profiles": ["Work", "Personal", "Other"],
+			"browser_profile_engines": {
+				"Work": "automatic", "Personal": "webkit", "Other": "unknown", "Deleted": "chromium"
+			}
+		}"#,
+	);
+	let saved = settings.changes().expect("settings");
+	assert_eq!(
+		saved["browser_profile_engines"],
+		serde_json::json!({"Work": "automatic", "Personal": "webkit"})
+	);
+	assert_eq!(saved["browser_engine"], "chromium");
+	assert_eq!(Settings::parse(saved.to_string().as_bytes()), settings);
+}
+
 #[test]
 fn browser_pinch_to_page_defaults_off_and_round_trips() {
 	let defaults = Settings::default();

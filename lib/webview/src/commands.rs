@@ -29,12 +29,13 @@ fn webcall_help(key: &str) -> std::borrow::Cow<'static, str> {
 /// `webview SELECTOR EVENT…` (`args`: the words after `webview`): the web
 /// view of the first element matching `SELECTOR` (one token: quote
 /// selectors with spaces) reports `EVENT`, as a page would: its title, the
-/// address it shows, load progress `0..=1` (`1`: done), a failure, whether
-/// history goes back and forward (`true`/`false`), keyboard focus, a new
-/// window it asks for, where its Web Inspector is when it did not open in a
-/// window of its own, a security key (WebAuthn) request the engine could not
-/// serve, audio or video the engine cannot load, a scroll to offset `Y` (CSS
-/// px) moving down or up, its first frame after a commit on screen.
+/// address it shows, engine setup (`chromium-download 0..=1`,
+/// `chromium-prepare`, `setup-done`), load progress `0..=1` (`1`: done), a
+/// failure, whether history goes back and forward (`true`/`false`), keyboard
+/// focus, a new window it asks for, where its Web Inspector is when it did not
+/// open in a window of its own, a security key (WebAuthn) request the engine
+/// could not serve, audio or video the engine cannot load, a scroll to offset
+/// `Y` (CSS px) moving down or up, its first frame after a commit on screen.
 /// Delivered to the targeted document, which then updates.
 ///
 /// # Errors
@@ -84,14 +85,34 @@ fn parse_webview(args: &[Token]) -> Result<(String, WebEvent), String> {
 		"inspector-unavailable" => WebEvent::Inspector(WebInspector::Unavailable(text()?)),
 		"media-blocked" => WebEvent::MediaBlocked(text()?),
 		"icon" => WebEvent::Icon(text()?),
-		"loading" => {
-			let args = Args { head: "webview loading", args: value };
+		"chromium-prepare" => {
+			Args { head: "webview chromium-prepare", args: value }.arity(0)?;
+			WebEvent::Setup(Some(crate::WebSetup::PreparingChromium))
+		},
+		"setup-done" => {
+			Args { head: "webview setup-done", args: value }.arity(0)?;
+			WebEvent::Setup(None)
+		},
+		"loading" | "chromium-download" => {
+			let download = kind.text == "chromium-download";
+			let args = Args {
+				head: if download {
+					"webview chromium-download"
+				} else {
+					"webview loading"
+				},
+				args: value,
+			};
 			args.arity(1)?;
 			let p = args.num(0, "P")?;
 			if !(0.0..=1.0).contains(&p) {
 				return Err(stencil_i18n::tr!("error.progress", p = p));
 			}
-			WebEvent::Progress(p)
+			if download {
+				WebEvent::Setup(Some(crate::WebSetup::DownloadingChromium((100.0 * p).round() as u8)))
+			} else {
+				WebEvent::Progress(p)
+			}
 		},
 		"history" => match value {
 			[back, forward] => WebEvent::History {

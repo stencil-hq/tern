@@ -77,7 +77,7 @@
 use std::{borrow::Cow, ops::Range, rc::Rc, sync::Arc};
 
 use stencil_math::{Corners, Mat4};
-pub use stencil_platform::{WebNeeds, WebProxyProtocol};
+pub use stencil_platform::{WebNeeds, WebProxyProtocol, WebSetup};
 use stencil_ui::{
 	Document, Event, ImageKey, NativeHole, NativeLayer, NativeView, NodeId,
 	gfx::{Rect, Size},
@@ -108,6 +108,8 @@ pub enum WebEvent {
 	/// Loading progressed, `0..=1`; `1` when the page finished loading or
 	/// failed.
 	Progress(f64),
+	/// Engine setup, independent of the page's progress. `None` ends setup.
+	Setup(Option<WebSetup>),
 	/// Loading failed, or the host cannot show web pages: the engine's
 	/// message.
 	Failed(String),
@@ -867,8 +869,17 @@ impl WebDocument for Document {
 	}
 
 	fn web_proxy(&self, node: NodeId) -> Option<&WebProxy> {
-		let own = self.web_slot(node)?.proxy.as_ref();
-		own.or_else(|| self.ext_ref::<WebState>()?.proxy.as_ref())
+		let slot = self.web_slot(node)?;
+		slot.proxy.as_ref().or_else(|| {
+			let proxy = self.ext_ref::<WebState>()?.proxy.as_ref()?;
+			// A local reader on a host without proxy support can still open
+			// the file. Never make this exception for navigable pages.
+			#[cfg(target_os = "macos")]
+			if slot.needs == WebNeeds::LocalFile && !slot.needs.supports_proxy() {
+				return None;
+			}
+			Some(proxy)
+		})
 	}
 
 	fn set_web_addresses(&mut self, node: NodeId, addresses: Option<&WebAddresses>) {

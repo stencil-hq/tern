@@ -14,11 +14,23 @@ use crate::{
 };
 
 /// The preferences no plugin may change, each with whether two settings
-/// agree on it: the addresses a saved secret of the user's goes to, and the
-/// proxy that sees where every web page goes.
+/// agree on it: the addresses a saved secret goes to, the proxy that sees
+/// where every page goes, and the engine that opens it (choosing Chromium
+/// can install a browser).
 const USER_ONLY: &[(&str, fn(&Settings, &Settings) -> bool)] = &[
 	("profile_digest_url", |a, b| a.profile_digest_url == b.profile_digest_url),
 	("browser_proxy", |a, b| a.browser_proxy == b.browser_proxy),
+	#[cfg(target_os = "macos")]
+	("browser_engine", |a, b| a.browser_engine == b.browser_engine),
+	#[cfg(target_os = "macos")]
+	("browser_profile_engines", |next, old| {
+		// Removing a profile would also remove its override in Settings::clamp.
+		next.browser_profile_engines == old.browser_profile_engines
+			&& old
+				.browser_profile_engines
+				.keys()
+				.all(|name| next.browser_profiles.contains(name))
+	}),
 	#[cfg(desktop)]
 	("cloud.self_hosted.domain", |a, b| a.cloud.self_hosted.domain == b.cloud.self_hosted.domain),
 	#[cfg(desktop)]
@@ -267,6 +279,44 @@ mod tests {
 		})
 		.expect("settings Lua");
 		assert_eq!(app.session.settings.profile_digest_url, "https://example.com/other");
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_plugin_cannot_opt_into_a_browser_engine_download() {
+		let mut app = settings_app();
+		let lua = mlua::Lua::new();
+		let carly = Caller::Carly { origin: tern_carly::Origin::User, turn: 1 };
+		scoped(&lua, &mut app, &carly, |cx| {
+			lua.globals().set("cx", cx)?;
+			lua.load(
+				r#"
+				cx.settings:set_many({
+					browser_profiles = {"Work", "Home"},
+					browser_profile_engines = {Work = "webkit"},
+				})
+			"#,
+			)
+			.exec()
+		})
+		.expect("a user can set an override");
+		let before = app.session.settings.clone();
+		scoped(&lua, &mut app, &Caller::Plugin(String::from("settings-test")), |cx| {
+			lua.globals().set("cx", cx)?;
+			lua.load(
+				r#"
+				local s = cx.settings
+				assert(not pcall(function() s:set("terminal.browser_engine", "chromium") end))
+				assert(not pcall(function()
+					s:set_many({font_size = 31, browser_profile_engines = {Work = "chromium"}})
+				end))
+				assert(not pcall(function() s:set("browser_profiles", {"Home"}) end))
+			"#,
+			)
+			.exec()
+		})
+		.expect("settings Lua");
+		assert_eq!(app.session.settings, before, "a refused patch applies nothing");
 	}
 
 	#[test]

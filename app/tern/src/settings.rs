@@ -383,6 +383,20 @@ pub enum ScrollbackTarget {
 	External,
 }
 
+/// The rendering engine for browser blocks on this Mac.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowserEngine {
+	/// The platform's usual choice.
+	#[default]
+	Automatic,
+	/// The system's `WKWebView`.
+	WebKit,
+	/// Chrome for Testing, downloaded on first use.
+	Chromium,
+}
+
 /// Which website data store (cookies, storage, caches) a new browser block
 /// starts in ([`Settings::browser_data`], and for scripts' pages
 /// [`Settings::browser_agent_data`]); its profile chip switches it after
@@ -614,6 +628,14 @@ pub struct Settings {
 	/// open (Settings › Hosts › Port forwarding). The link's menu offers it either
 	/// way.
 	pub forward_localhost_links: bool,
+	/// Rendering engine for browser blocks on macOS (Settings › General ›
+	/// Browser). Each engine keeps its own sign-ins.
+	#[cfg(target_os = "macos")]
+	pub browser_engine:          BrowserEngine,
+	/// Rendering engine by profile name on macOS: `automatic`, `webkit`
+	/// or `chromium`. Omit a profile to follow `browser_engine`.
+	#[cfg(target_os = "macos")]
+	pub browser_profile_engines: BTreeMap<String, BrowserEngine>,
 	/// Which website data store new browser blocks start in (macOS and
 	/// Linux; other builds keep every page in the shared one).
 	pub browser_data:            BrowserData,
@@ -2192,6 +2214,10 @@ impl Settings {
 	pub fn clamp(&mut self) {
 		let settings = self;
 		settings.font_size = settings.font_size.clamp(FONT_RANGE.0, FONT_RANGE.1);
+		#[cfg(target_os = "macos")]
+		settings
+			.browser_profile_engines
+			.retain(|name, _| !name.contains(':') && settings.browser_profiles.contains(name));
 		let (min, max) = stencil_code::FONT_RANGE;
 		settings.files.font_size = settings.files.font_size.clamp(min, max);
 		settings.files.line_height = settings

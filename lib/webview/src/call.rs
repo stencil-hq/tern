@@ -74,7 +74,9 @@ pub use stencil_platform::{
 	DialogKind, DownloadState, ImageEncoding, Modifiers, PointerAction, PointerButton, WebAnswer,
 	WebCall, WebCookie, WebEdit, WebInput, WebPageEvent, WebScript, WebWorld,
 };
-use stencil_ui::NodeId;
+use stencil_ui::{Document, NodeId};
+
+use crate::{WebDocument as _, WebNeeds};
 
 /// Call ids from here up are the drivers' own (the `webcall` control
 /// command's): their answers never reach the document.
@@ -85,8 +87,9 @@ pub const DRIVER_CALLS: u64 = 1 << 63;
 /// handed to the element's native view after every event, wake and frame.
 #[derive(Debug, Default)]
 pub struct WebCalls {
-	/// Calls not handed over yet: the element, the call's id, the call.
-	queued: Vec<(NodeId, u64, WebCall)>,
+	/// The slot can change engines before the driver gets the batch.
+	/// Never deliver a call to a different engine's store.
+	queued: Vec<(NodeId, u64, Option<WebNeeds>, WebCall)>,
 	/// The last id given out.
 	last:   u64,
 }
@@ -96,15 +99,20 @@ impl WebCalls {
 	/// [`HasWebViews::web_report`](crate::HasWebViews::web_report) as
 	/// [`WebReport::Answer`] under the returned id (an error when the element
 	/// shows no page).
-	pub fn call(&mut self, node: NodeId, op: WebCall) -> u64 {
+	pub fn call(&mut self, doc: &Document, node: NodeId, op: WebCall) -> u64 {
 		self.last += 1;
-		self.queued.push((node, self.last, op));
+		self
+			.queued
+			.push((node, self.last, doc.web_slot(node).map(|s| s.needs), op));
 		self.last
 	}
 
 	/// Takes the queued calls, oldest first, leaving those to `waiting`
 	/// elements queued.
-	pub(crate) fn take(&mut self, waiting: &[NodeId]) -> Vec<(NodeId, u64, WebCall)> {
+	pub(crate) fn take(
+		&mut self,
+		waiting: &[NodeId],
+	) -> Vec<(NodeId, u64, Option<WebNeeds>, WebCall)> {
 		self
 			.queued
 			.extract_if(.., |(node, ..)| !waiting.contains(node))
@@ -313,6 +321,7 @@ pub fn page_json(event: &WebPageEvent) -> Json {
 		WebPageEvent::Chooser { multiple, directories } => {
 			json!({ "type": "chooser", "multiple": multiple, "directories": directories })
 		},
+		WebPageEvent::ChooserClosed => json!({ "type": "chooser-closed" }),
 		WebPageEvent::Download { id, url, path, state } => {
 			let mut out = json!({
 				"type": "download",
@@ -583,11 +592,11 @@ mod tests {
 		let mut doc = Document::new();
 		let (waiting, open) = (doc.create(Tag::Div), doc.create(Tag::Div));
 		let mut calls = WebCalls::default();
-		let first = calls.call(waiting, WebCall::Dialogs(true));
-		let other = calls.call(open, WebCall::Dialogs(true));
-		let second = calls.call(waiting, WebCall::Dialogs(false));
-		let ids = |taken: Vec<(NodeId, u64, WebCall)>| -> Vec<u64> {
-			taken.into_iter().map(|(_, id, _)| id).collect()
+		let first = calls.call(&doc, waiting, WebCall::Dialogs(true));
+		let other = calls.call(&doc, open, WebCall::Dialogs(true));
+		let second = calls.call(&doc, waiting, WebCall::Dialogs(false));
+		let ids = |taken: Vec<(NodeId, u64, Option<WebNeeds>, WebCall)>| -> Vec<u64> {
+			taken.into_iter().map(|(_, id, ..)| id).collect()
 		};
 		assert_eq!(ids(calls.take(&[waiting])), [other]);
 		assert_eq!(ids(calls.take(&[waiting])), [0; 0]);

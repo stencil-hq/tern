@@ -114,6 +114,8 @@ pub(super) fn tag(doc: &mut Document, prefs: prefs::Prefs) {
 			stencil_i18n::tr!("prefs.agents.lazy_restore"),
 			"lazy restore startup launch hibernate hibernation sleep memory ram wake",
 		),
+		#[cfg(target_os = "macos")]
+		(stencil_i18n::tr!("prefs.pages.rendering_engine"), "webkit chromium chrome browser engine"),
 		(stencil_i18n::tr!("prefs.pages.show_hidden_files"), "dotfiles"),
 		(
 			stencil_i18n::tr!("prefs.files.exclude_files"),

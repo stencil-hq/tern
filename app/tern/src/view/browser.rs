@@ -75,7 +75,9 @@ use stencil_ui::{
 };
 #[cfg(native)]
 use stencil_webview::WebProxyProtocol;
-use stencil_webview::{WebDocument as _, WebEvent, WebInspector, WebNav, WebProfile, WebProxy};
+use stencil_webview::{
+	WebDocument as _, WebEvent, WebInspector, WebNav, WebNeeds, WebProfile, WebProxy,
+};
 use stencil_window::grammar::Grammar;
 use tern_icons::Icon;
 
@@ -350,6 +352,7 @@ fn inspect_beside(app: &mut Tern, id: u64, inspector: &WebInspector) {
 #[cfg(native)]
 fn predict(app: &mut Tern, id: u64, text: &str) {
 	let wake = app.service_wake(Capability::Predictions);
+	// Address suggestions originate here, not on the pane's remote host.
 	let proxy = local_proxy(&app.session).cloned();
 	if app.predictions.worker.is_none() {
 		app.predictions.worker = start_predicting();
@@ -508,7 +511,11 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 		let id = cx.pane.id;
 		let tabs = cx.pane.tabs().expect("a browser block");
 		let ui = cx.ui;
-		let view = mount(ui, cx.slots.body, id, tabs);
+		#[cfg(target_os = "macos")]
+		let needs = engine(&cx.session.settings, &tabs.shown().profile, false);
+		#[cfg(not(target_os = "macos"))]
+		let needs = WebNeeds::Basic;
+		let view = mount(ui, cx.slots.body, id, tabs, needs);
 		let close = ui!(retain ui, view.toolbar() =>
 			<button class="icon-btn kit-web-btn" title={Command::ClosePane.title()} aria-label={tr!("stage.stage.close_block")}><i:x/></button>
 		);
@@ -528,6 +535,46 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 	phone:   None,
 };
 
+/// The browser block's website data store selects the engine for all its
+/// tabs. Only a named profile can override the window's choice.
+#[cfg(target_os = "macos")]
+pub(super) fn engine(
+	settings: &crate::settings::Settings,
+	profile: &WebProfile,
+	remote: bool,
+) -> WebNeeds {
+	use crate::settings::BrowserEngine;
+
+	let choice = match profile {
+		WebProfile::Named(name) => settings.browser_profile_engines.get(name).copied(),
+		WebProfile::Default | WebProfile::Private => None,
+	};
+	let needs = match choice.unwrap_or(settings.browser_engine) {
+		BrowserEngine::Automatic => WebNeeds::Basic,
+		BrowserEngine::WebKit => WebNeeds::WebKit,
+		BrowserEngine::Chromium => WebNeeds::Chromium,
+	};
+	routed_engine(needs, remote, settings.browser_proxy.is_some())
+}
+
+/// ABHost has no proxy API. Chromium cannot authenticate to the local
+/// forwarding proxy that carries a remote host's traffic. Select a capable
+/// engine before pinning a driven page, never discard a route.
+#[cfg(target_os = "macos")]
+fn routed_engine(needs: WebNeeds, remote: bool, local_proxy: bool) -> WebNeeds {
+	if (remote && needs == WebNeeds::Chromium)
+		|| ((remote || local_proxy) && !needs.supports_proxy())
+	{
+		if WebNeeds::WebKit.supports_proxy() {
+			return WebNeeds::WebKit;
+		}
+		if WebNeeds::Basic.supports_proxy() {
+			return WebNeeds::Basic;
+		}
+	}
+	needs
+}
+
 /// Brings browser block `id`'s pages to its tabs. They follow the session
 /// out of sight too: a page pointed elsewhere in a tab not shown, or a PiP
 /// not placed, still loads.
@@ -540,13 +587,27 @@ fn sync_page(app: &mut Tern, id: u64) {
 	};
 	// Its store's name follows switches and session renames.
 	let store = super::webdata::chip_label(session, id);
-	// Its pages load from its host, named in its toolbar.
-	let route = route(session, id);
+	#[cfg(not(target_os = "macos"))]
+	let needs = WebNeeds::Basic;
 	// Its host's files and `localhost` load from there.
 	#[cfg(native)]
 	let served = super::file::served::addresses(session, id);
+	// Its pages load from its host, named in its toolbar.
+	#[cfg(not(target_os = "macos"))]
+	let route = route(session, id, needs);
+	#[cfg(target_os = "macos")]
+	let route = session.page_route(id);
+	#[cfg(target_os = "macos")]
+	let needs = app
+		.automation
+		.engine(id)
+		.unwrap_or_else(|| engine(&session.settings, &tabs.shown().profile, route.is_some()));
+	#[cfg(target_os = "macos")]
+	ui.toggle_class(web.toolbar(), "bw-chromium", needs == WebNeeds::Chromium);
 	sync_source(ui, web, id, session.page_file(id).is_some());
 	web.with(ui, |ui, view| {
+		#[cfg(target_os = "macos")]
+		view.set_needs(ui, needs);
 		view.show(ui, tabs);
 		// The phone's address capsule names the shown page's site.
 		if let Some(fld) = ui.parent(view.field()) {
@@ -613,8 +674,8 @@ fn dropped_link(data: &DragData) -> Option<url::Url> {
 }
 
 /// Mounts browser block `id`'s view showing `tabs` into its pane body.
-fn mount(ui: &mut Document, body: NodeId, id: u64, tabs: &Tabs) -> Browser {
-	let view = BrowserView::mount(ui, body, tabs.clone());
+fn mount(ui: &mut Document, body: NodeId, id: u64, tabs: &Tabs, needs: WebNeeds) -> Browser {
+	let view = BrowserView::mount_with_needs(ui, body, tabs.clone(), needs);
 	ui.attach_component_sheets(view.root(), BROWSER_HOST, &[super::stage::STAGE, PHONE]);
 	#[cfg(target_os = "macos")]
 	super::webext::dress(ui, view);
@@ -835,47 +896,48 @@ pub fn open(app: &mut Tern, url: &str) {
 
 /// Where browser block `id`'s pages load from and through what, for its
 /// toolbar to name and its web view to use ([`Session::page_route`]):
-/// `None` where they load from this machine, and wherever this window's
-/// web views take no proxy (`stencil_platform::webview_proxies`: Windows,
-/// iOS, Android, macOS before 14), which load them from here as before.
+/// `None` where they load from this machine, and wherever the selected
+/// engine takes no proxy.
 ///
 /// [`Session::page_route`]: crate::session::Session::page_route
 #[cfg_attr(
 	wasm,
 	expect(clippy::missing_const_for_fn, reason = "native routes through webview proxies")
 )]
-pub(super) fn route(session: &crate::session::Session, id: u64) -> Option<(String, WebProxy)> {
+#[cfg(not(target_os = "macos"))]
+pub(super) fn route(
+	session: &crate::session::Session,
+	id: u64,
+	needs: WebNeeds,
+) -> Option<(String, WebProxy)> {
 	#[cfg(wasm)]
 	{
-		let _ = (session, id);
+		let _ = (session, id, needs);
 		None
 	}
 	#[cfg(native)]
 	{
-		if !stencil_platform::webview_proxies() {
+		if !needs.supports_proxy() {
 			return None;
 		}
 		session.page_route(id)
 	}
 }
 
-/// The proxy this machine's pages load through (Settings › General ›
-/// Browser, [`crate::settings::Settings::browser_proxy`]): `None` without
-/// one, and wherever this window's web views take none
-/// (`stencil_platform::webview_proxies`).
+/// The document default also prevents speculative connections outside
+/// the proxy. On macOS a page can use a different engine from the default.
 #[cfg(native)]
 fn local_proxy(session: &crate::session::Session) -> Option<&WebProxy> {
 	let proxy = session.settings.browser_proxy.as_ref()?;
-	stencil_platform::webview_proxies().then(|| proxy.web())
+	(cfg!(target_os = "macos") || stencil_platform::webview_proxies()).then(|| proxy.web())
 }
 
-/// The proxy what browser block `id`'s pages name loads through: their
-/// host's ([`route`]), else this machine's ([`local_proxy`]).
+/// Use the actual page's route for auxiliary requests too, including when
+/// automation pins a different engine from the one selected in Settings.
 #[cfg(native)]
-pub(super) fn proxy(session: &crate::session::Session, id: u64) -> Option<WebProxy> {
-	route(session, id)
-		.map(|(_, proxy)| proxy)
-		.or_else(|| local_proxy(session).cloned())
+pub(super) fn proxy(app: &Tern, id: u64) -> Option<WebProxy> {
+	let page = web(app, id)?.page(&app.ui)?;
+	app.ui.web_proxy(page).cloned()
 }
 
 /// Has the window's web views load through the proxy the settings name
@@ -953,6 +1015,11 @@ pub fn warm_link(app: &mut Tern, id: u64, url: &str) {
 		return;
 	};
 	let profile = app.session.new_page_profile(&pane.dir.path, host);
+	// Warming goes through the default engine only.
+	#[cfg(target_os = "macos")]
+	if engine(&app.session.settings, &profile, false) != WebNeeds::Basic {
+		return;
+	}
 	app.ui.warm_web(&profile, url);
 }
 
@@ -1333,11 +1400,13 @@ const fn sheet_covers(_: &Tern) -> bool {
 	false
 }
 
-/// Whether browser trackpad pinch pass-through is active for this process and
-/// settings: requires both the user toggle and a web engine that delivers
-/// page-level pinch input (macOS WPE WebKit).
-pub fn pinch_to_page_active(app: &Tern) -> bool {
-	app.session.settings.browser_pinch_to_page && stencil_platform::webview_pinch_to_page()
+/// Use the same decision as the native view, including automation's
+/// engine pin and the PiP and workplane exceptions.
+pub(super) fn pinch_to_page_active(app: &Tern, id: u64) -> bool {
+	web(app, id)
+		.and_then(|web| web.page(&app.ui))
+		.and_then(|page| app.ui.web_slot(page))
+		.is_some_and(|slot| slot.pinch_to_page)
 }
 
 /// Applies Tern's policy to the web views on the stage before the window
@@ -1364,7 +1433,6 @@ pub fn sync(app: &mut Tern) {
 	let away = away(app);
 	let focus = app.session.focus_id();
 	let zoom = super::zoom::factor(app);
-	let pinch_to_page = pinch_to_page_active(app);
 	let Tern { ui, stage, session, pip, automation, .. } = app;
 	let root = stage.root();
 	for i in 0..ui.native_slots().len() {
@@ -1389,7 +1457,12 @@ pub fn sync(app: &mut Tern) {
 		let want = !overlay && !away && focus == Some(id) && ui.focused() != Some(web.field());
 		let tabs = session.pane(id).and_then(Pane::tabs);
 		let driven = automation.drives(id);
-		let pass_pinch = pinch_to_page
+		let pass_pinch = session.settings.browser_pinch_to_page
+			&& stencil_platform::webview_pinch_to_page()
+			&& web
+				.page(ui)
+				.and_then(|page| ui.web_slot(page))
+				.is_some_and(|slot| slot.needs == WebNeeds::Basic)
 			&& !(session.is_pip(id) && !pip.expanded_is(id))
 			&& session.workplane_of(id).is_none();
 		web.with(ui, |ui, view| {
@@ -1558,6 +1631,138 @@ mod tests {
 		}
 	}
 
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn browser_engine_switches_keep_background_addresses_and_respect_profile_overrides() {
+		use crate::settings::BrowserEngine;
+
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.session.settings.browser_pinch_to_page = true;
+		let id = app.session.new_browser("https://a.example/", Where::Tab);
+		assert!(app.session.open_web_tab(id, "https://b.example/", 0));
+		let other = app.session.new_browser("https://c.example/", Where::Beside);
+		app.render();
+		let block = web(&app, id).expect("the first block");
+		let first = block
+			.view(&app.ui)
+			.unwrap()
+			.pages()
+			.next()
+			.expect("background tab")
+			.1;
+		let second = block.page(&app.ui).expect("foreground tab");
+		let third = web(&app, other).unwrap().page(&app.ui).unwrap();
+		let landed = "https://a.example/redirected#section";
+		stencil_webview::deliver(&mut app.ui, first, WebEvent::Url(landed.into()));
+		app.drain_deferred();
+		let check = |app: &Tern, left, right| {
+			for (node, url, needs) in [
+				(first, landed, left),
+				(second, "https://b.example/", left),
+				(third, "https://c.example/", right),
+			] {
+				let slot = app.ui.web_slot(node).expect("tab still mounted");
+				assert_eq!((slot.url.as_str(), slot.needs), (url, needs));
+			}
+			assert_eq!(block.page(&app.ui), Some(second));
+		};
+		check(&app, WebNeeds::Basic, WebNeeds::Basic);
+		super::super::webdata::new_profile(&mut app, id, "Work");
+		let lua = mlua::Lua::new();
+		let restrict = serde_json::json!({"op":"allow", "block":id, "hosts":["b.example"]});
+		super::super::automation::call(&mut app, &lua, 1, &restrict);
+		let typed = "http://proxy.lan:7890"
+			.parse::<crate::settings::BrowserProxy>()
+			.unwrap();
+		app.session.settings.browser_proxy = Some(typed.clone());
+		app.render();
+		check(&app, WebNeeds::Basic, routed_engine(WebNeeds::Basic, false, true));
+		assert_eq!(app.ui.web_proxy(second), Some(typed.web()));
+		app.session.settings.browser_proxy = None;
+		app.session.settings.browser_engine = BrowserEngine::Chromium;
+		app.render();
+		check(&app, WebNeeds::Basic, WebNeeds::Chromium);
+		sync(&mut app);
+		assert_eq!(pinch_to_page_active(&app, id), stencil_platform::webview_pinch_to_page());
+		assert!(!pinch_to_page_active(&app, other));
+		let release = serde_json::json!({"op":"release", "block":id});
+		super::super::automation::call(&mut app, &lua, 2, &release);
+		check(&app, WebNeeds::Chromium, WebNeeds::Chromium);
+		for (choice, needs) in
+			[(BrowserEngine::WebKit, WebNeeds::WebKit), (BrowserEngine::Automatic, WebNeeds::Basic)]
+		{
+			app.session
+				.settings
+				.browser_profile_engines
+				.insert("Work".into(), choice);
+			app.render();
+			check(&app, needs, WebNeeds::Chromium);
+		}
+		super::super::webdata::delete_profile(&mut app, "Work");
+		check(&app, WebNeeds::Chromium, WebNeeds::Chromium);
+		assert!(
+			!app
+				.session
+				.settings
+				.browser_profile_engines
+				.contains_key("Work")
+		);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn chromium_takes_the_proxy_even_when_the_automatic_engine_cannot() {
+		let typed = "http://proxy.lan:7890"
+			.parse::<crate::settings::BrowserProxy>()
+			.unwrap();
+		let settings = Settings {
+			shell: "/bin/sh".into(),
+			browser_engine: crate::settings::BrowserEngine::Chromium,
+			browser_proxy: Some(typed.clone()),
+			..Default::default()
+		};
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let id = app.session.new_browser("https://example.com/", Where::Tab);
+		app.render();
+		assert_eq!(proxy(&app, id).as_ref(), Some(typed.web()));
+		let page = web(&app, id).unwrap().page(&app.ui).unwrap();
+		let check = |app: &Tern| {
+			assert_eq!(proxy(app, id).as_ref(), Some(typed.web()));
+			let needs = app.ui.web_slot(page).unwrap().needs;
+			if WebNeeds::WebKit.supports_proxy() || stencil_platform::webview_proxies() {
+				assert!(needs.supports_proxy());
+			}
+			assert_ne!(needs, WebNeeds::Chromium);
+		};
+		app.session.settings.browser_engine = crate::settings::BrowserEngine::Automatic;
+		app.render();
+		check(&app);
+		app.session.settings.browser_engine = crate::settings::BrowserEngine::Chromium;
+		app.session
+			.settings
+			.browser_profile_engines
+			.insert("Work".into(), crate::settings::BrowserEngine::Automatic);
+		super::super::webdata::new_profile(&mut app, id, "Work");
+		check(&app);
+		app.session.settings.browser_proxy = None;
+		app.render();
+		assert_eq!(app.ui.web_slot(page).unwrap().needs, WebNeeds::Basic);
+		assert_eq!(proxy(&app, id), None);
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn a_forwarded_page_uses_an_engine_that_can_authenticate_to_its_host() {
+		if WebNeeds::WebKit.supports_proxy() || stencil_platform::webview_proxies() {
+			for needs in [WebNeeds::Basic, WebNeeds::Chromium, WebNeeds::WebKit] {
+				let routed = routed_engine(needs, true, false);
+				assert!(routed.supports_proxy());
+				assert_ne!(routed, WebNeeds::Chromium);
+			}
+		}
+	}
+
 	#[test]
 	fn the_proxy_setting_carries_the_window_s_pages() {
 		if !stencil_platform::webview_proxies() {
@@ -1577,7 +1782,7 @@ mod tests {
 		app.session.settings.browser_proxy = Some(typed.clone());
 		app.render();
 		assert_eq!(app.ui.web_proxy(page), Some(typed.web()));
-		assert_eq!(proxy(&app.session, id).as_ref(), Some(typed.web()), "its icons too");
+		assert_eq!(proxy(&app, id).as_ref(), Some(typed.web()), "its icons too");
 		app.session.settings.browser_proxy = None;
 		app.render();
 		assert_eq!(app.ui.web_proxy(page), None);
@@ -1905,7 +2110,23 @@ mod tests {
 		let drive = serde_json::json!({ "op": "dialogs", "block": id, "policy": "default" });
 		assert!(script(&mut app, &drive));
 		assert_eq!(popups(&mut app), [false, false], "nor does the tab out of sight");
+		let block = web(&app, id).unwrap();
+		let selected = app.session.pane(id).unwrap().tabs().unwrap().shown_key();
+		let (other, background) = block
+			.view(&app.ui)
+			.unwrap()
+			.pages()
+			.find(|(key, _)| *key != selected)
+			.unwrap();
+		edit_tabs(&mut app, id, TabEdit::Select(other));
+		sync(&mut app);
+		assert!(app.ui.web_slot(background).unwrap().offstage.is_some());
+		edit_tabs(&mut app, id, TabEdit::Select(selected));
+		sync(&mut app);
 		assert!(!script(&mut app, &serde_json::json!({ "op": "release", "block": id })));
 		assert_eq!(popups(&mut app), [true, true], "the pages are the user's again");
+		for (_, node) in block.view(&app.ui).unwrap().pages() {
+			assert!(app.ui.web_slot(node).unwrap().offstage.is_none());
+		}
 	}
 }

@@ -32,6 +32,8 @@
 pub mod agent;
 #[cfg(feature = "webview-drive")]
 pub mod capture;
+#[cfg(target_os = "macos")]
+pub mod chromium;
 #[cfg(feature = "webview-drive")]
 pub mod drive;
 #[cfg_attr(

@@ -367,9 +367,9 @@ impl Views {
 	pub fn sync(&mut self, host: &mut Host, doc: &mut Document) -> bool {
 		let slots: &Document = doc;
 		let (awaited, orphans) = (&mut self.awaited, &mut self.orphans);
-		// Elements whose page showed as a still when its view went to be
-		// made again: the new view starts showing itself.
-		let mut stood_in = Vec::new();
+		// A replacement may never paint (e.g. a locked profile). Don't
+		// display the previous store's pixels under the new identity.
+		let mut replaced = Vec::new();
 		self.live.retain(|live| {
 			let slot = slots.web_slot(live.node);
 			let kept = slot.is_some_and(|s| {
@@ -384,9 +384,7 @@ impl Views {
 						id = live.id.0,
 						"remaking a web view in another store or route, or for other needs"
 					);
-					if live.stand_in.is_some() {
-						stood_in.push(live.node);
-					}
+					replaced.push(live.node);
 				} else {
 					tracing::debug!(id = live.id.0, "destroying a web view");
 				}
@@ -401,8 +399,10 @@ impl Views {
 			}
 			kept
 		});
-		for node in stood_in {
+		for node in replaced {
 			doc.set_web_stand_in(node, false);
+			doc.set_web_in_scene(node, false);
+			doc.release_web_still(node);
 		}
 		let mut placing = false;
 		self.waiting.clear();
@@ -478,7 +478,17 @@ impl Views {
 					let store = convert::host_web_store(&slot.profile);
 					let through = doc.web_proxy(node);
 					let proxy = through.map(convert::host_web_proxy);
-					let id = host.create_webview(&slot.load_url(), rect, store, proxy, slot.needs);
+					// The extension sends Chromium's initial navigation after
+					// Opened has restored document-start scripts and overrides.
+					#[cfg(target_os = "macos")]
+					let url = if slot.needs == WebNeeds::Chromium {
+						std::borrow::Cow::Borrowed("")
+					} else {
+						slot.load_url()
+					};
+					#[cfg(not(target_os = "macos"))]
+					let url = slot.load_url();
+					let id = host.create_webview(&url, rect, store, proxy, slot.needs);
 					tracing::debug!(
 						id = id.0,
 						store = store.kind(),
@@ -786,9 +796,13 @@ impl Views {
 		self.live.iter().find(|l| l.id == id).map(|l| l.node)
 	}
 
-	/// The host web view filling element `node`, while it has one.
-	pub fn id_of(&self, node: NodeId) -> Option<WebViewId> {
-		self.live.iter().find(|l| l.node == node).map(|l| l.id)
+	/// The view filling `node` if it still uses the engine the caller addressed.
+	pub fn id_of(&self, node: NodeId, needs: Option<WebNeeds>) -> Option<WebViewId> {
+		self
+			.live
+			.iter()
+			.find(|l| l.node == node && Some(l.needs) == needs)
+			.map(|l| l.id)
 	}
 
 	/// The elements whose view waits for the host to be ready to make it:
@@ -949,6 +963,27 @@ mod tests {
 		doc.set_style(menu, "display:none");
 		doc.append(body, menu);
 		(doc, page, menu, views)
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn releasing_a_driven_page_cannot_send_queued_calls_to_a_new_engine() {
+		use crate::{WebCalls, call::WebCall};
+
+		let (mut doc, page, _, mut views) = scene();
+		let mut calls = WebCalls::default();
+		calls.call(&doc, page, WebCall::Cookies);
+		calls.call(&doc, page, WebCall::Dialogs(false));
+		doc.set_web_needs(page, WebNeeds::Chromium);
+		views.live[0].needs = WebNeeds::Chromium;
+		views.live[0].id = WebViewId(2);
+		calls.call(&doc, page, WebCall::Cookies);
+		let destinations: Vec<_> = calls
+			.take(&[])
+			.into_iter()
+			.map(|(node, _, needs, _)| views.id_of(node, needs))
+			.collect();
+		assert_eq!(destinations, [None, None, Some(WebViewId(2))]);
 	}
 
 	/// Stages a frame at `now`, as pushed: whether the page is covered and

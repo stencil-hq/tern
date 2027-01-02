@@ -679,6 +679,35 @@ fn an_external_file_loads_scoped_and_falls_back_to_the_card() {
 	assert!(app.doc.web_slot(page).is_none());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn local_readers_can_open_files_with_a_browser_proxy() {
+	use stencil_webview::{WebProxy, WebProxyProtocol};
+
+	let mut app = app(Kind::External);
+	let proxy = WebProxy {
+		realm:    None,
+		protocol: WebProxyProtocol::Http,
+		host:     "proxy.lan".into(),
+		port:     7890,
+		user:     String::new(),
+		password: String::new(),
+	};
+	app.doc.set_web_default_proxy(Some(&proxy));
+	let ext = app.external.unwrap();
+	for file in ["/tmp/doc.pdf", "/tmp/video.mp4", "/tmp/audio.mp3"] {
+		let page = ext
+			.with(&mut app.doc, |doc, v| {
+				v.show(doc, Some(std::path::Path::new(file)), file, "");
+				v.page()
+			})
+			.unwrap();
+		let slot = app.doc.web_slot(page).unwrap();
+		assert_eq!(slot.url, format!("file://{file}"));
+		assert_eq!(app.doc.web_proxy(page), slot.needs.supports_proxy().then_some(&proxy));
+	}
+}
+
 #[test]
 fn a_click_into_the_external_page_activates_the_block() {
 	let mut app = app(Kind::External);

@@ -74,6 +74,16 @@ pub fn repaint(doc: &mut Document, node: NodeId) {
 /// draws; the frame before goes (the engine has its buffer back once the
 /// GPU no longer draws it). Dropped unless the page shows in the document.
 pub fn show(doc: &mut Document, node: NodeId, pixels: WebPixels) {
+	// A retired Chromium target also invalidates snapshots held offstage.
+	// Other hosts clear the live surface while deliberately keeping a still.
+	#[cfg(target_os = "macos")]
+	if matches!(pixels, WebPixels::Clear)
+		&& doc
+			.web_slot(node)
+			.is_some_and(|s| s.needs == crate::WebNeeds::Chromium)
+	{
+		doc.release_web_still(node);
+	}
 	if !doc.web_slot(node).is_some_and(|s| s.in_scene) {
 		return;
 	}

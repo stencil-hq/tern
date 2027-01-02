@@ -112,6 +112,7 @@ impl ExternalHandle {
 
 /// What a page showing the file at `path` needs: playback, but for a PDF
 /// (the engine's reader).
+#[cfg(not(target_os = "macos"))]
 fn needs(path: &Path) -> WebNeeds {
 	if path
 		.extension()
@@ -121,6 +122,12 @@ fn needs(path: &Path) -> WebNeeds {
 	} else {
 		WebNeeds::Media
 	}
+}
+
+/// Local readers do not need a browser's network route to open the file.
+#[cfg(target_os = "macos")]
+const fn needs(_: &Path) -> WebNeeds {
+	WebNeeds::LocalFile
 }
 
 /// When the file is tried again after the page's web process ended

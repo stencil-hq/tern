@@ -3,7 +3,8 @@
 //! the scripts they inject and the policies they apply are written once;
 //! Windows (`WebView2`) shares the eval wrapper, the allowed-host matching,
 //! download names and the page's measure (content rule lists are
-//! `WebKit`'s alone).
+//! `WebKit`'s alone). Its `DevTools` payloads are shared with Chromium on
+//! macOS (`cdp`).
 //!
 //! [`WebCall::Eval`](crate::WebCall::Eval) runs [`eval_body`], an async
 //! function body (`callAsyncJavaScript`,
@@ -14,6 +15,9 @@
 	not(feature = "webview-drive"),
 	allow(dead_code, reason = "only the page drivers use most of it")
 )]
+
+#[cfg(any(target_os = "macos", all(windows, feature = "webview-drive")))]
+pub mod cdp;
 
 use std::path::{Path, PathBuf};
 

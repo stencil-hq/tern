@@ -553,8 +553,18 @@ pub fn open(app: &mut Tern, owner: u64, target: &OpenTarget, at: Rect) -> bool {
 			let profile = app
 				.session
 				.new_page_profile(&cwd, crate::session::hosts::host_of(owner));
+			#[cfg(target_os = "macos")]
+			let route = app.session.page_route(owner);
+			#[cfg(target_os = "macos")]
+			let needs = super::browser::engine(&app.session.settings, &profile, route.is_some());
+			#[cfg(not(target_os = "macos"))]
+			let needs = stencil_webview::WebNeeds::Basic;
 			let page = Page { profile, ..Page::new(url.clone()) };
-			let view = BrowserView::mount(&mut app.ui, card_body, Tabs::new(page));
+			let view = BrowserView::mount_with_needs(&mut app.ui, card_body, Tabs::new(page), needs);
+			#[cfg(target_os = "macos")]
+			if let Some((via, proxy)) = route {
+				view.with(&mut app.ui, |ui, v| v.show_route(ui, Some((&via, &proxy))));
+			}
 			super::browser::receive(&mut app.ui, view, BLOCK);
 			if let Some(pop) = app.quicklook.pop.as_mut() {
 				pop.web = Some(view);
@@ -1615,6 +1625,34 @@ mod tests {
 			.expect("a row's card")
 			.root;
 		app.ui.text_content(child(&app.ui, root, "tn-ql-head"))
+	}
+
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn url_peek_uses_the_profile_engine_and_the_windows_proxy() {
+		use stencil_webview::{WebDocument as _, WebNeeds};
+
+		use crate::settings::{BrowserData, BrowserEngine, BrowserProxy};
+
+		let mut app = app();
+		let owner = app.session.focus_id().unwrap();
+		let proxy = "http://proxy.lan:7890".parse::<BrowserProxy>().unwrap();
+		app.session.settings.browser_data = BrowserData::Profile("Work".into());
+		app.session.settings.browser_engine = BrowserEngine::Chromium;
+		app.session
+			.settings
+			.browser_profile_engines
+			.insert("Work".into(), BrowserEngine::Automatic);
+		app.session.settings.browser_proxy = Some(proxy.clone());
+		let url = OpenTarget::Url("https://example.com/".into());
+		assert!(open(&mut app, owner, &url, Rect::new(10.0, 10.0, 20.0, 20.0)));
+		let page = browser(&app).unwrap().page(&app.ui).unwrap();
+		assert_eq!(app.ui.web_proxy(page), Some(proxy.web()));
+		let needs = app.ui.web_slot(page).unwrap().needs;
+		assert_ne!(needs, WebNeeds::Chromium);
+		if WebNeeds::WebKit.supports_proxy() {
+			assert!(needs.supports_proxy());
+		}
 	}
 
 	#[test]

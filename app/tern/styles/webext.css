@@ -14,6 +14,10 @@
 		display: none;
 	}
 }
+/* The extension actions belong to Safari's WebKit, not Chromium. */
+.bw-chromium .bw-ext {
+	display: none;
+}
 .bw-ext-btn {
 	position: relative;
 	display: grid;

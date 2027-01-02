@@ -34,8 +34,14 @@ SOCKS5 proxy, such as a local Clash or Surge: `http://127.0.0.1:7890` or
 asks for a login (kept as typed in `settings.json`). Every profile keeps its
 cookies, `localhost` loads directly, and a remote host's pages still load
 through the host. Empty, pages follow the system's proxy. The setting shows
-on macOS 14 and later and on Linux, not where ABKit draws pages in a process
-of its own.
+on macOS and Linux.
+
+On macOS, Settings › General › Browser › Rendering engine lets you choose
+WebKit or Chromium for browser blocks. Named profiles can override that
+choice. Chromium downloads Chrome for Testing on first use and keeps its
+own cookies and logins. Forwarded remote pages use WebKit because Tern's
+forwarding proxy requires a login. For a local proxy with a login, choose
+WebKit on macOS 14 or later.
 
 On macOS 15.4 and later, browser blocks run WebExtensions: Settings ›
 General › Browser extensions › Add… takes an unpacked extension's folder or

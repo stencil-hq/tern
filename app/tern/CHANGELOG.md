@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Chromium on macOS
+
+- **Rendering engine**: choose Chromium instead of WebKit per profile in Settings › General › Browser, with Chrome DevTools in a separate window
+
 ## 1.1.0
 
 ### Added

@@ -202,6 +202,8 @@ pub fn delete_profile(app: &mut Tern, name: &str) {
 	app.ui.clear_web_data(&WebProfile::Named(name.to_owned()));
 	let settings = &mut app.session.settings;
 	settings.browser_profiles.retain(|n| n != name);
+	#[cfg(target_os = "macos")]
+	settings.browser_profile_engines.remove(name);
 	let deleted = |data: &BrowserData| matches!(data, BrowserData::Profile(n) if n == name);
 	if deleted(&settings.browser_data) {
 		settings.browser_data = BrowserData::Shared;

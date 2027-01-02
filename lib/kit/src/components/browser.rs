@@ -147,7 +147,8 @@ use stencil_ui::{
 	gfx, sheet, ui,
 };
 use stencil_webview::{
-	WebCapture, WebDocument as _, WebEvent, WebInspector, WebNav, WebProfile, WebProxy,
+	WebCapture, WebDocument as _, WebEvent, WebInspector, WebNav, WebNeeds, WebProfile, WebProxy,
+	WebSetup,
 };
 
 pub use self::tabs::{TabEdit, Tabs};
@@ -362,7 +363,8 @@ impl Page {
 			},
 			WebEvent::SecurityKey => self.security_key = true,
 			WebEvent::MediaBlocked(hint) => self.media_hint = Some(hint.clone()),
-			WebEvent::Focus(_)
+			WebEvent::Setup(_)
+			| WebEvent::Focus(_)
 			| WebEvent::PointerFocus
 			| WebEvent::NewWindow(_)
 			| WebEvent::Snapshot { .. }
@@ -516,17 +518,17 @@ fn with_query(base: &str, text: &str) -> String {
 }
 
 /// Where a document's browser views keep stills of the pages they showed,
-/// by address and website data store ([`use_page_stills`]; see the module
-/// docs). Never asked about private pages.
+/// by address, engine and website data store ([`use_page_stills`]; see the
+/// module docs). Never asked about private pages.
 pub trait PageStills {
 	/// The still kept of the page at `url` in `profile`'s store, if any:
 	/// premultiplied RGBA8.
-	fn recall(&self, url: &str, profile: &WebProfile) -> Option<gfx::ImageData>;
+	fn recall(&self, url: &str, profile: &WebProfile, needs: WebNeeds) -> Option<gfx::ImageData>;
 
 	/// Keeps `still`, of the page in `profile`'s store, as the still of
 	/// every address in `urls` (the one it showed, and the one it was sent
 	/// to when it redirected there).
-	fn remember(&self, urls: &[&str], profile: &WebProfile, still: WebCapture);
+	fn remember(&self, urls: &[&str], profile: &WebProfile, needs: WebNeeds, still: WebCapture);
 }
 
 /// The stills a document's browser views keep ([`use_page_stills`]).
@@ -699,6 +701,9 @@ impl Browser {
 				ui.append(target.tiles, tab.tile);
 				ui.set_web_frozen(tab.el, target.frozen || tab.preview.is_some());
 				ui.set_web_pinch_to_page(tab.el, target.pinch_to_page);
+				if source.needs != target.needs {
+					tab.change_engine(ui, target.needs, target.frozen);
+				}
 				target.views.push(tab);
 				Some(())
 			});
@@ -799,6 +804,8 @@ pub struct BrowserView {
 	/// A claimed three-finger swipe moves over it ([`swipe`]): its end is
 	/// no discrete swipe.
 	fingers:       bool,
+	/// What the view asks of every tab's engine, including new tabs.
+	needs:         WebNeeds,
 	/// The tabs shown.
 	tabs:          Tabs,
 	/// What the view keeps of each tab, in the tabs' order.
@@ -835,6 +842,8 @@ struct TabView {
 	address:   NodeId,
 	/// The card's loading or failure note.
 	note:      NodeId,
+	/// Engine startup belongs to the live view, not the saved page.
+	setup:     Option<WebSetup>,
 	/// `.kit-web-snap`: where a still of the page draws.
 	snap:      NodeId,
 	/// `.kit-web-tab`: the tab in the strip.
@@ -965,6 +974,16 @@ impl BrowserView {
 	/// `.failed` on the root after the shown page failed, `.frozen` while
 	/// frozen.
 	pub fn mount(ui: &mut Document, parent: NodeId, tabs: Tabs) -> Browser {
+		Self::mount_with_needs(ui, parent, tabs, WebNeeds::Basic)
+	}
+
+	/// Like [`Self::mount`], selecting the engine before fetching any previews.
+	pub fn mount_with_needs(
+		ui: &mut Document,
+		parent: NodeId,
+		tabs: Tabs,
+		needs: WebNeeds,
+	) -> Browser {
 		let close = stencil_i18n::tr!("action.close");
 		let open_default = stencil_i18n::tr!("browser.open_default");
 		let new_label = stencil_i18n::tr!("browser.new_tab");
@@ -1181,6 +1200,7 @@ impl BrowserView {
 			frozen: false,
 			pinch_to_page: false,
 			fingers: false,
+			needs,
 			tabs,
 			views: Vec::new(),
 			drag: None,
@@ -1261,6 +1281,23 @@ impl BrowserView {
 		if self.tabs != *tabs {
 			let old = std::mem::replace(&mut self.tabs, tabs.clone());
 			self.render(ui, &old);
+		}
+	}
+
+	/// Selects the engine for all tabs. A different engine has a separate
+	/// store, so none of the old engine's previews may remain on screen.
+	pub fn set_needs(&mut self, ui: &mut Document, needs: WebNeeds) {
+		if self.needs == needs {
+			return;
+		}
+		self.needs = needs;
+		for tab in &mut self.views {
+			tab.change_engine(ui, needs, self.frozen);
+			if self.overview
+				&& let Some(page) = self.tabs.get(tab.key)
+			{
+				tab.shoot(ui, page);
+			}
 		}
 	}
 
@@ -1806,6 +1843,7 @@ impl TabView {
 		ui.set_painted(p_snap, Still { page: p_root, preview: Rc::clone(&drawn) });
 		let shot = Drawn::default();
 		ui.set_painted(t_pic, Still { page: t_pic, preview: Rc::clone(&shot) });
+		ui.set_web_needs(p_root, view.needs);
 		if let Some((_, proxy)) = &view.route {
 			ui.set_web_proxy(p_root, Some(proxy));
 		}
@@ -1821,6 +1859,7 @@ impl TabView {
 			title: p_title,
 			address: p_address,
 			note: p_note,
+			setup: None,
 			snap: p_snap,
 			head: h_root,
 			label: h_label,
@@ -1843,6 +1882,20 @@ impl TabView {
 			scroll_y: 0.0,
 			loads: 0,
 		}
+	}
+
+	fn change_engine(&mut self, ui: &mut Document, needs: WebNeeds, frozen: bool) {
+		self.end_preview(ui, frozen);
+		self.drawn.set(None);
+		ui.mark_paint(self.snap);
+		self.unshoot(ui);
+		self.loads += 1;
+		ui.set_web_needs(self.el, needs);
+	}
+
+	fn kept(&self, ui: &Document, page: &Page) -> Option<gfx::ImageData> {
+		let needs = ui.web_slot(self.el)?.needs;
+		stills(ui)?.recall(&page.url, &page.profile, needs)
 	}
 
 	/// Shows `page` in the tab's page area, web view and strip tab, where it
@@ -1872,15 +1925,7 @@ impl TabView {
 			std::borrow::Cow::Borrowed(page.url.as_str())
 		};
 		set_text(ui, self.address, &address);
-		let note = match (&page.error, page.loading) {
-			(Some(error), _) if self.retry.is_some() => {
-				stencil_i18n::tr!("browser.reloading", error = error.as_str())
-			},
-			(Some(error), _) => error.clone(),
-			(None, Some(_)) => stencil_i18n::tr!("browser.loading").into_owned(),
-			(None, None) => String::new(),
-		};
-		set_text(ui, self.note, &note);
+		self.render_note(ui, page);
 		if !page.security_key {
 			self.key_shut = false;
 		}
@@ -1890,6 +1935,24 @@ impl TabView {
 		if sent {
 			self.recall(ui, page, frozen);
 		}
+	}
+
+	fn render_note(&self, ui: &mut Document, page: &Page) {
+		use std::borrow::Cow;
+
+		let note = match (self.setup, page.error.as_deref(), page.loading) {
+			(Some(WebSetup::DownloadingChromium(percent)), ..) => {
+				stencil_i18n::tr!("browser.downloading_chromium", percent = percent).into()
+			},
+			(Some(WebSetup::PreparingChromium), ..) => stencil_i18n::tr!("browser.preparing_chromium"),
+			(_, Some(error), _) if self.retry.is_some() => {
+				stencil_i18n::tr!("browser.reloading", error = error).into()
+			},
+			(_, Some(error), _) => Cow::Borrowed(error),
+			(_, None, Some(_)) => stencil_i18n::tr!("browser.loading"),
+			(_, None, None) => Cow::Borrowed(""),
+		};
+		set_text(ui, self.note, &note);
 	}
 
 	/// Starts showing `page`, just sent to its address: draws the still
@@ -1907,7 +1970,7 @@ impl TabView {
 		if page.url.is_empty() || page.profile == WebProfile::Private {
 			return;
 		}
-		let Some(image) = stills(ui).and_then(|s| s.recall(&page.url, &page.profile)) else {
+		let Some(image) = self.kept(ui, page) else {
 			return;
 		};
 		let size = [image.width, image.height];
@@ -2068,7 +2131,7 @@ impl TabView {
 		if page.url.is_empty() || page.profile == WebProfile::Private {
 			return;
 		}
-		let Some(image) = stills(ui).and_then(|s| s.recall(&page.url, &page.profile)) else {
+		let Some(image) = self.kept(ui, page) else {
 			return;
 		};
 		let size = [image.width, image.height];
@@ -2647,17 +2710,17 @@ fn typed(doc: &mut Document, root: NodeId) {
 /// the search engine, where the predicted searches lead too) in the shown
 /// page's store
 /// ([`WebDocument::warm_web`](stencil_webview::WebDocument::warm_web)). Not for
-/// a page loaded through a proxy.
+/// a page loaded through a proxy or outside the host's default engine.
 fn warm_typed(doc: &mut Document, root: NodeId, text: &str) {
 	let policy = policy(doc, root);
 	let Some(view) = view_ref(doc, root) else {
 		return;
 	};
 	if view.typed != text
-		|| doc
-			.web_slot(view.page())
-			.is_some_and(|slot| slot.proxy.is_some())
-	{
+		|| doc.web_slot(view.page()).is_some_and(|slot| {
+			slot.proxy.is_some()
+				|| (cfg!(target_os = "macos") && slot.needs != stencil_webview::WebNeeds::Basic)
+		}) {
 		return;
 	}
 	if let Some(url) = policy.target(text) {
@@ -2796,6 +2859,18 @@ fn reported(doc: &mut Document, root: NodeId, key: u64, ev: &Event) {
 		return;
 	};
 	match event {
+		WebEvent::Setup(stage) => {
+			with_tab(doc, root, key, |ui, tab, page, frozen| {
+				// A cached launch keeps its preview. Only a download warrants
+				// replacing it with the progress card.
+				if matches!(stage, Some(WebSetup::DownloadingChromium(_))) && tab.preview.is_some() {
+					tab.end_preview(ui, frozen);
+				}
+				tab.setup = *stage;
+				tab.render_note(ui, page);
+			});
+			return;
+		},
 		WebEvent::PointerFocus | WebEvent::Focus(true) => {
 			if let Some(view) = view_ref(doc, root)
 				&& doc.focused() == Some(view.field)
@@ -2843,7 +2918,12 @@ fn reported(doc: &mut Document, root: NodeId, key: u64, ev: &Event) {
 		},
 		// The page's own frame shows now: the still standing in goes.
 		WebEvent::Painted | WebEvent::Failed(_) => {
-			with_tab(doc, root, key, |ui, tab, _, frozen| tab.end_preview(ui, frozen));
+			with_tab(doc, root, key, |ui, tab, page, frozen| {
+				tab.end_preview(ui, frozen);
+				if tab.setup.take().is_some() {
+					tab.render_note(ui, page);
+				}
+			});
 			page_event(doc, root, key, event);
 		},
 		WebEvent::Scrolled { y, .. } => {
@@ -2852,6 +2932,7 @@ fn reported(doc: &mut Document, root: NodeId, key: u64, ev: &Event) {
 		},
 		WebEvent::Gone(_) => {
 			with_tab(doc, root, key, |ui, tab, _, frozen| {
+				tab.setup = None;
 				tab.end_preview(ui, frozen);
 				tab.schedule_retry(ui);
 			});
@@ -2859,6 +2940,10 @@ fn reported(doc: &mut Document, root: NodeId, key: u64, ev: &Event) {
 		},
 		WebEvent::Progress(p) => {
 			with_tab(doc, root, key, |ui, tab, page, _| {
+				// Switching engines can retire the view before setup ends.
+				if tab.setup.take().is_some() {
+					tab.render_note(ui, page);
+				}
 				if *p >= 1.0 {
 					tab.up_since = Some(ui.now);
 					tab.loaded(ui, &page.url);
@@ -2909,7 +2994,7 @@ fn remember(doc: &mut Document, root: NodeId, key: u64, node: NodeId, capture: W
 	let Some(stills) = stills(doc) else {
 		return;
 	};
-	let Some(profile) = doc.web_slot(node).map(|s| s.profile.clone()) else {
+	let Some((profile, needs)) = doc.web_slot(node).map(|s| (s.profile.clone(), s.needs)) else {
 		return;
 	};
 	if profile == WebProfile::Private {
@@ -2927,7 +3012,7 @@ fn remember(doc: &mut Document, root: NodeId, key: u64, node: NodeId, capture: W
 		.chain(asked.as_deref())
 		.collect();
 	tracing::debug!(width = capture.width, height = capture.height, "browser still kept");
-	stills.remember(&urls, &profile, capture);
+	stills.remember(&urls, &profile, needs, capture);
 }
 
 #[cfg(test)]
@@ -3366,6 +3451,29 @@ mod tests {
 		assert!(!shown(&app), "a new load forgets the request");
 		report(&mut app, WebEvent::SecurityKey);
 		assert!(shown(&app), "and a new request shows the note again");
+	}
+
+	#[test]
+	fn engine_setup_is_not_page_progress_and_cannot_hide_a_failure() {
+		let mut app = app("https://example.com");
+		let tab = the_view(&app).shown_tab();
+		let (page, note) = (tab.el, tab.note);
+		let report = |app: &mut App, event| {
+			stencil_webview::deliver(&mut app.ui, page, event);
+			app.ui.update(0.0);
+		};
+		let loading = app.ui.text_content(note);
+		report(&mut app, WebEvent::Setup(Some(WebSetup::DownloadingChromium(47))));
+		report(&mut app, WebEvent::Title("Example".into()));
+		assert!(app.ui.text_content(note).contains("47"));
+		assert_eq!(the_view(&app).tabs.shown().loading, Some(0.0));
+		report(&mut app, WebEvent::Setup(Some(WebSetup::PreparingChromium)));
+		assert!(!app.ui.text_content(note).contains("47"));
+		report(&mut app, WebEvent::Setup(None));
+		assert_eq!(app.ui.text_content(note), loading);
+		report(&mut app, WebEvent::Setup(Some(WebSetup::PreparingChromium)));
+		report(&mut app, WebEvent::Failed("Offline".into()));
+		assert_eq!(app.ui.text_content(note), "Offline");
 	}
 
 	#[test]

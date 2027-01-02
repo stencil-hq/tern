@@ -120,7 +120,7 @@ use crate::{
 	WebPixels, WebProxy, WebRelease, WebStore, WebViewEvent, WebViewId, WebViewLook,
 	WebViewSnapshot, keycodes,
 	webengine::{
-		self, Clipboard, Effects, Eraser, KeptProxy, KeptStore, Web, agent,
+		self, Clipboard, Effects, Eraser, KeptProxy, KeptStore, Web, agent, chromium,
 		engine::{
 			self, Buttons, Caps, Clock, Engine, Format, Frame, Input, Page, Shm, Sink, Tick, WheelStep,
 		},
@@ -433,12 +433,20 @@ impl Presenter {
 			(f64::from(width) - aspect * f64::from(height)).abs() <= 2.0
 		};
 		let pixels = match frame {
-			Frame::Shm(shm) => {
+			Frame::Clear => {
+				self.shown = None;
+				Some(WebPixels::Clear)
+			},
+			frame @ (Frame::Shm(_) | Frame::Still(_)) => {
+				let still = match frame {
+					Frame::Still(still) => still,
+					Frame::Shm(shm) => shm.still(),
+					_ => unreachable!(),
+				};
 				if let Some(aspect) = self.grab {
-					effects.grabbed = fits(shm.width, shm.height, aspect).then(|| shm.still());
+					effects.grabbed = fits(still.width, still.height, aspect).then_some(still);
 					None
 				} else {
-					let still = shm.still();
 					self.shown = Some(Shown::Still(still.clone()));
 					Some(WebPixels::Still(still))
 				}
@@ -517,7 +525,10 @@ impl Presenter {
 		CATransaction::begin();
 		CATransaction::setDisableActions(true);
 		match pixels {
-			WebPixels::Clear => unreachable!("only an embedded page retires its screen"),
+			WebPixels::Clear => {
+				// SAFETY: nil clears the layer's previous image.
+				unsafe { layer.setContents(None) };
+			},
 			WebPixels::Still(still) => {
 				if let Some(image) = image(&still) {
 					let contents: &AnyObject = image.as_ref();
@@ -1655,6 +1666,10 @@ impl PageView {
 						.contains(NSEventModifierFlags::Command)
 			});
 		web.with_page(|page| {
+			if let Page::Chromium(page) = page {
+				page.edit(command.to_str().unwrap());
+				return;
+			}
 			if let Page::Agent(page) = page {
 				if let Some(key) = key.as_deref().filter(|_| page.system_clipboard()) {
 					self.press(key);
@@ -1815,12 +1830,18 @@ struct Inspector {
 /// The window's first size (points).
 const INSPECTOR_SIZE: NSSize = NSSize::new(1100.0, 720.0);
 
+/// A host-created inspector target, attached to the same native window.
+enum Inspected {
+	Agent(agent::Inspected),
+	Chromium(chromium::Inspected),
+}
+
 impl Inspector {
 	/// A window titled `title` showing `inspected`, the Web Inspector of web
 	/// view `id`, kept in `slot` while it is open.
 	fn open(
 		id: WebViewId,
-		inspected: agent::Inspected,
+		inspected: Inspected,
 		title: &str,
 		slot: &InspectorSlot,
 		mtm: MainThreadMarker,
@@ -1860,8 +1881,13 @@ impl Inspector {
 			let view = view.clone();
 			move |entries| view.show_menu(entries)
 		};
-		let page = inspected.page(closer(slot), sink(&web), cursor, menus);
-		web.page.replace(Some(Page::Agent(page)));
+		let page = match inspected {
+			Inspected::Agent(page) => Page::Agent(page.page(closer(slot), sink(&web), cursor, menus)),
+			Inspected::Chromium(page) => {
+				Page::Chromium(page.page(closer(slot), sink(&web), cursor, file_chooser(view.clone())))
+			},
+		};
+		web.page.replace(Some(page));
 		let delegate = InspectorDelegate::new(slot, mtm);
 		window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 		window.center();
@@ -2150,6 +2176,32 @@ impl Entry {
 			})
 	}
 
+	fn chromium(&self) -> Page {
+		let view = self.view.clone();
+		Page::Chromium(chromium::Page::open(
+			self.web.store.as_deref(),
+			self.web.family.as_deref(),
+			self.proxy.as_ref().map(KeptProxy::get),
+			report(&self.web, &self.target, &self.address),
+			sink(&self.web),
+			move |cursor| view.set_cursor(cursor),
+			file_chooser(self.view.clone()),
+			#[cfg(feature = "webview-drive")]
+			match self.web.page.borrow().as_ref() {
+				Some(Page::Chromium(page)) => Some(page),
+				_ => None,
+			},
+		))
+	}
+
+	fn retry_chromium(&self) -> bool {
+		if !matches!(&*self.web.page.borrow(), Some(Page::Chromium(page)) if page.disconnected()) {
+			return false;
+		}
+		self.replace_page(self.chromium());
+		true
+	}
+
 	/// Opens a page of a new host in place of the one that failed, laid
 	/// out, shown and focused as the view is, loading its address.
 	///
@@ -2157,6 +2209,11 @@ impl Entry {
 	/// No host starts (ABKit was given up).
 	fn reopen(&self) -> Result<(), String> {
 		let page = open_hosted(&self.web, &self.target, &self.address)?;
+		self.replace_page(page);
+		Ok(())
+	}
+
+	fn replace_page(&self, page: Page) {
 		tracing::debug!(id = self.web.id.0, "web page reopened");
 		let (width, height, scale) = self.web.layout.get();
 		if width > 0 {
@@ -2173,7 +2230,6 @@ impl Entry {
 			page.load(&url);
 		}
 		drop(self.web.page.replace(Some(page)));
-		Ok(())
 	}
 
 	/// An in-process engine must keep drawing for scripts. A hosted page
@@ -2210,15 +2266,20 @@ impl Entry {
 
 	/// Opens its host process's page's Web Inspector in a window of its
 	/// own, or brings the one open to the front.
-	fn inspect(&self, page: &agent::Page) {
+	fn inspect(&self, page: &Page) {
 		if let Some(inspector) = self.inspector.borrow().as_ref() {
 			inspector.window.makeKeyAndOrderFront(None);
 			return;
 		}
 		let (id, mtm) = (self.web.id, self.view.mtm());
-		let title = format!("Web Inspector — {}", self.address.borrow());
+		let name = if matches!(page, Page::Chromium(_)) {
+			"Chrome DevTools"
+		} else {
+			"Web Inspector"
+		};
+		let title = format!("{name} — {}", self.address.borrow());
 		let slot = Rc::downgrade(&self.inspector);
-		page.inspect(move |inspected| {
+		let ready = move |inspected: Result<Inspected, String>| {
 			// The page closed meanwhile, and its inspector with it; or an
 			// earlier answer opened the window.
 			let Some(slot) = slot.upgrade().filter(|slot| slot.borrow().is_none()) else {
@@ -2231,7 +2292,12 @@ impl Entry {
 				},
 				Err(why) => tracing::warn!(id = id.0, error = %why, "the Web Inspector did not open"),
 			}
-		});
+		};
+		match page {
+			Page::Agent(page) => page.inspect(move |result| ready(result.map(Inspected::Agent))),
+			Page::Chromium(page) => ready(Ok(Inspected::Chromium(page.inspector()))),
+			Page::Wpe(_) => unreachable!("in-process WebKit uses the inspector server"),
+		}
 	}
 
 	/// Stops the page and takes its views out of the window, handing the
@@ -2303,6 +2369,7 @@ impl Views {
 		rect: DRect,
 		store: WebStore<'_>,
 		proxy: Option<WebProxy<'_>>,
+		needs: crate::WebNeeds,
 	) {
 		let (kept_store, kept_proxy) = (KeptStore::of(store), proxy.map(KeptProxy::of));
 		let proxied = proxy.and_then(|proxy| engine::proxied_name(store, proxy));
@@ -2342,9 +2409,14 @@ impl Views {
 		};
 		entry.placement().arrange(|_| {});
 		entry.placement().restyle();
-		let address = Rc::clone(&entry.address);
 		self.0.push(entry);
-		let page = match open(&web, &target, &address, store, proxy) {
+		let entry = self.0.last().unwrap();
+		let opened = if needs == crate::WebNeeds::Chromium {
+			Ok(entry.chromium())
+		} else {
+			open(&web, &target, &entry.address, store, proxy)
+		};
+		let page = match opened {
 			Ok(page) => page,
 			Err(why) => {
 				tracing::warn!(error = %why, "cannot create a web page");
@@ -2448,13 +2520,17 @@ impl Views {
 	pub fn navigate(&self, id: WebViewId, url: &str) {
 		if let Some(entry) = self.entry(id) {
 			url.clone_into(&mut entry.address.borrow_mut());
-			entry.web.with_page(|page| page.load(url));
+			if !entry.retry_chromium() {
+				entry.web.with_page(|page| page.load(url));
+			}
 		}
 	}
 
 	/// Moves web view `id` through its history, reloads or stops it.
 	pub fn go(&self, id: WebViewId, nav: WebNav) {
-		if let Some(entry) = self.entry(id) {
+		if let Some(entry) = self.entry(id)
+			&& !(nav == WebNav::Reload && entry.retry_chromium())
+		{
 			entry.web.with_page(|page| page.go(nav));
 		}
 	}
@@ -2535,12 +2611,12 @@ impl Views {
 	pub fn inspect(&self, id: WebViewId) -> Option<WebInspector> {
 		let entry = self.entry(id)?;
 		let page = entry.web.page.try_borrow().ok()?;
-		match page.as_ref()? {
-			Page::Agent(page) if page.inspectable() => {
-				entry.inspect(page);
-				None
-			},
-			page => page.inspect(),
+		let page = page.as_ref()?;
+		if matches!(page, Page::Chromium(_)) || matches!(page, Page::Agent(p) if p.inspectable()) {
+			entry.inspect(page);
+			None
+		} else {
+			page.inspect()
 		}
 	}
 
@@ -2602,7 +2678,10 @@ impl Views {
 			let pages: Vec<Weak<Web>> = self
 				.0
 				.iter()
-				.filter(|entry| entry.web.store.as_ref() == Some(&dir))
+				.filter(|entry| {
+					entry.web.store.as_ref() == Some(&dir)
+						&& !matches!(&*entry.web.page.borrow(), Some(Page::Chromium(_)))
+				})
 				.map(|entry| Rc::downgrade(&entry.web))
 				.collect();
 			tracing::debug!(pages = pages.len(), "erasing website data");
@@ -2624,10 +2703,12 @@ impl Views {
 		};
 		let web = &entry.web;
 		// A host process's page is the host's to drive.
-		if let Ok(page) = web.page.try_borrow()
-			&& let Some(Page::Agent(page)) = page.as_ref()
-		{
-			return page.call(call, op, Pasteboard);
+		if let Ok(page) = web.page.try_borrow() {
+			match page.as_ref() {
+				Some(Page::Agent(page)) => return page.call(call, op, Pasteboard),
+				Some(Page::Chromium(page)) => return page.call(call, op),
+				_ => {},
+			}
 		}
 		let Some(engine) = Engine::loaded() else {
 			return Some(Err(stencil_i18n::tr!("web_error.no_engine").into_owned()));
@@ -2781,6 +2862,42 @@ fn report(web: &Rc<Web>, target: &Target, address: &Rc<RefCell<String>>) -> Repo
 			_ => {},
 		}
 		target.report(event);
+	})
+}
+
+/// Chrome has no native window to parent an upload sheet.
+fn file_chooser(view: Retained<PageView>) -> chromium::ChooseFiles {
+	Box::new(move |multiple, directories, done| {
+		let Some(window) = view
+			.window()
+			.filter(|_| !view.isHiddenOrHasHiddenAncestor())
+		else {
+			done(Vec::new());
+			return;
+		};
+		let Some(panel) = super::dialog::open_panel(view.mtm()) else {
+			done(Vec::new());
+			return;
+		};
+		panel.setCanChooseFiles(!directories);
+		panel.setCanChooseDirectories(directories);
+		panel.setAllowsMultipleSelection(multiple && !directories);
+		let held = Cell::new(Some((panel.clone(), done)));
+		let handler = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
+			let Some((panel, done)) = held.take() else {
+				return;
+			};
+			done(if response == objc2_app_kit::NSModalResponseOK {
+				panel
+					.URLs()
+					.iter()
+					.filter_map(|url| url.to_file_path())
+					.collect()
+			} else {
+				Vec::new()
+			});
+		});
+		panel.beginSheetModalForWindow_completionHandler(&window, &handler);
 	})
 }
 

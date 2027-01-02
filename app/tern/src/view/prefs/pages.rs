@@ -123,6 +123,45 @@ fn browser_proxy(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, 
 	doc.on_event(input, EventKind::Blur, move |doc, _| take(doc));
 }
 
+/// A named profile can follow the user's default or explicitly use the
+/// platform's automatic choice even when that default is another engine.
+#[cfg(target_os = "macos")]
+fn profile_engine(
+	doc: &mut Document,
+	prefs: kit::Prefs,
+	model: &TernPrefsModel,
+	row: NodeId,
+	name: String,
+) {
+	use settings::BrowserEngine;
+
+	let label = tr!("prefs.pages.rendering_engine");
+	let select = Select::default()
+		.sm(true)
+		.label(tr!("prefs.lenses.title_name", title = label.as_ref(), name = name.as_str()))
+		.option(None, tr!("prefs.pages.use_default"))
+		.option(Some(BrowserEngine::Automatic), tr!("prefs.pages.automatic"))
+		.option(Some(BrowserEngine::WebKit), "WebKit")
+		.option(Some(BrowserEngine::Chromium), "Chromium")
+		.value(model.settings.browser_profile_engines.get(&name).copied())
+		.mount_in(doc, row);
+	doc.on_action::<SelectAction>(select.root(), move |doc, SelectAction::Change(_)| {
+		let Some(engine) = select.value(doc) else {
+			return false;
+		};
+		super::with_model(doc, prefs, |m| {
+			let overrides = &mut m.settings.browser_profile_engines;
+			if let Some(engine) = engine {
+				overrides.insert(name.clone(), engine);
+			} else {
+				overrides.remove(&name);
+			}
+		});
+		kit::save_with::<TernPrefsModel>(doc, prefs, At::Client);
+		true
+	});
+}
+
 /// The Browser section: whether Open in default browser closes the block,
 /// the proxy pages load through (where the engine takes one,
 /// [`stencil_platform::webview_proxies`]), and (macOS and Linux) the
@@ -131,6 +170,22 @@ fn browser_proxy(doc: &mut Document, prefs: kit::Prefs, model: &TernPrefsModel, 
 /// ([`crate::view::ask::delete_profile`]).
 fn browser(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 	let sec = section(doc, prefs, &stencil_i18n::tr!("prefs.pages.browser"));
+	#[cfg(target_os = "macos")]
+	choice(
+		doc,
+		prefs,
+		model,
+		sec,
+		&tr!("prefs.pages.rendering_engine"),
+		&tr!("prefs.pages.rendering_engine_hint"),
+		&[
+			(settings::BrowserEngine::Automatic, &tr!("prefs.pages.automatic")),
+			(settings::BrowserEngine::WebKit, "WebKit"),
+			(settings::BrowserEngine::Chromium, "Chromium"),
+		],
+		|s| s.browser_engine,
+		|s, engine| s.browser_engine = engine,
+	);
 	switch(
 		doc,
 		prefs,
@@ -142,7 +197,7 @@ fn browser(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		|s, v| s.browser_close_on_open = v,
 	);
 	#[cfg(native)]
-	if stencil_platform::webview_proxies() {
+	if cfg!(target_os = "macos") || stencil_platform::webview_proxies() {
 		browser_proxy(doc, prefs, model, sec);
 	}
 	if stencil_platform::webview_pinch_to_page() {
@@ -239,6 +294,8 @@ fn browser(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 				<span class="pf-web-prof-t" title={tip}>{name}</span>
 			</div>
 		);
+		#[cfg(target_os = "macos")]
+		profile_engine(doc, prefs, model, row, del.clone());
 		stencil_kit::prefs::EditableList::action(
 			doc,
 			row,
@@ -1787,11 +1844,54 @@ mod tests {
 	use super::*;
 	use crate::{session::Session, settings::Settings, view::prefs};
 
+	#[cfg(target_os = "macos")]
+	#[test]
+	fn browser_engine_use_default_clears_only_the_selected_profile_override() {
+		use settings::BrowserEngine;
+
+		let settings = Settings {
+			shell: String::from("/bin/sh"),
+			browser_engine: BrowserEngine::Chromium,
+			browser_profiles: vec!["Personal".into(), "Work".into()],
+			browser_profile_engines: [
+				("Personal".into(), BrowserEngine::WebKit),
+				("Work".into(), BrowserEngine::Automatic),
+			]
+			.into(),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		prefs::open(&mut app, Some(prefs::Page::General));
+		app.render();
+		app.drain_deferred();
+		let controls = app
+			.ui
+			.query_all("button[aria-label='Rendering engine: Work']")
+			.expect("a selector");
+		let &[work] = &controls[..] else {
+			panic!("expected one engine control for Work");
+		};
+		app.ui.focus(work);
+		app.ui.handle_input(InputEvent::KeyDown {
+			key:      Key::Char('u'),
+			mods:     Modifiers::default(),
+			repeat:   false,
+			physical: Default::default(),
+		});
+		app.drain_deferred();
+		let settings = &app.session.settings;
+		assert_eq!(settings.browser_engine, BrowserEngine::Chromium);
+		let engines = &settings.browser_profile_engines;
+		assert!(!engines.contains_key("Work"));
+		assert_eq!(engines.get("Personal"), Some(&BrowserEngine::WebKit));
+	}
+
 	/// The proxy waits for ↵ or the field's end (the page closing over it
 	/// included), and a text that is none leaves the one there was.
 	#[test]
 	fn a_typed_proxy_applies_once_done_and_only_when_it_reads() {
-		if !stencil_platform::webview_proxies() {
+		if !cfg!(target_os = "macos") && !stencil_platform::webview_proxies() {
 			return;
 		}
 		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };

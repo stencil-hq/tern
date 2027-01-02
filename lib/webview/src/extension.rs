@@ -228,22 +228,34 @@ impl WebViews {
 				host.request_frame();
 			}
 		}
+		let opened = self.views.take_opened();
+		for &node in &opened {
+			self.report(doc, node, WebReport::Opened);
+		}
 		self.push_calls(host, doc);
+		// Chromium serializes setup and navigation on the same profile
+		// worker. Queue navigation last, including after a change of store.
+		#[cfg(target_os = "macos")]
+		for node in opened {
+			if let Some(id) = self.views.id_of(node, Some(crate::WebNeeds::Chromium))
+				&& let Some(slot) = doc.ui().web_slot(node)
+				&& slot.needs == crate::WebNeeds::Chromium
+				&& !slot.url.is_empty()
+			{
+				host.webview_navigate(id, &slot.load_url());
+			}
+		}
 		placing
 	}
 
-	/// Tells the app which elements' web views just opened, then hands its
-	/// queued web calls to their pages, answering at once the ones the host
-	/// answers without the page (an element showing no page among them).
+	/// Hands the app's queued web calls to their pages, answering at once
+	/// those the host answers without a page (such as a missing view).
 	/// Calls to a page still to be made ([`Views::waiting`]) stay queued.
 	/// Calls queued in answer go out in the same round; ones left after a
 	/// few rounds wait for the next frame.
 	fn push_calls(&mut self, host: &mut Host, doc: &mut Lent<'_>) {
 		/// Rounds of calls queued in answer to answers before the rest waits.
 		const ROUNDS: usize = 8;
-		for node in self.views.take_opened() {
-			self.report(doc, node, WebReport::Opened);
-		}
 		for (node, call) in self.views.take_orphans() {
 			let result = Err(stencil_i18n::tr!("error.closed").into_owned());
 			self.report(doc, node, WebReport::Answer { call, result });
@@ -256,8 +268,8 @@ impl WebViews {
 			if queued.is_empty() {
 				return;
 			}
-			for (node, call, op) in queued {
-				let answered = match self.views.id_of(node) {
+			for (node, call, needs, op) in queued {
+				let answered = match self.views.id_of(node, needs) {
 					Some(id) => {
 						let answer = host.webview_call(id, call, op);
 						if answer.is_none() {
@@ -406,7 +418,8 @@ impl WebViews {
 			return Err(stencil_i18n::tr!("error.headless").into_owned());
 		};
 		let node = crate::commands::web_target(cx.doc.ui(), &selector)?;
-		let Some(id) = self.views.id_of(node) else {
+		let needs = cx.doc.ui().web_slot(node).map(|s| s.needs);
+		let Some(id) = self.views.id_of(node, needs) else {
 			return Err(stencil_i18n::tr!(
 				"error.selector_has_no_page",
 				selector = format!("{selector:?}"),
@@ -472,7 +485,7 @@ fn answer_headless(doc: &mut Lent<'_>) -> bool {
 		return false;
 	};
 	let calls = calls.take(&[]);
-	for &(node, call, _) in &calls {
+	for &(node, call, ..) in &calls {
 		let result = Err(stencil_i18n::tr!("error.headless").into_owned());
 		app.web_report(node, WebReport::Answer { call, result });
 	}

@@ -665,7 +665,21 @@ fn attach(
 				}}/>
 			);
 			app.ui.set_web_profile(page, &WebProfile::Private);
-			if let Some((_, proxy)) = crate::view::browser::route(&app.session, source) {
+			#[cfg(target_os = "macos")]
+			let route = app.session.page_route(source);
+			#[cfg(target_os = "macos")]
+			app.ui.set_web_needs(
+				page,
+				crate::view::browser::engine(
+					&app.session.settings,
+					&WebProfile::Private,
+					route.is_some(),
+				),
+			);
+			#[cfg(not(target_os = "macos"))]
+			let route =
+				crate::view::browser::route(&app.session, source, stencil_webview::WebNeeds::Basic);
+			if let Some((_, proxy)) = route {
 				app.ui.set_web_proxy(page, Some(&proxy));
 			}
 			app.ui.set_web_isolated(page, true);

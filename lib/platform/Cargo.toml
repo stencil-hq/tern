@@ -19,6 +19,8 @@ webview = [
 	"dep:objc2-io-surface",
 	"dep:objc2-web-kit",
 	"dep:serde_json",
+	"dep:sha2",
+	"dep:tempfile",
 	"dep:webview2-com",
 	"dep:xkbcommon-dl",
 ]
@@ -145,6 +147,7 @@ objc2-uniform-type-identifiers.workspace = true
 objc2-user-notifications = { workspace = true, optional = true }
 objc2-web-kit = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 stencil-image.workspace = true
 # The keysyms of the keys WPE WebKit's pages get (`webengine::keys`).
 xkbcommon-dl = { workspace = true, optional = true }

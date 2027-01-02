@@ -1319,8 +1319,8 @@ impl Host {
 	/// directories of the app's own as on Linux; any other value keeps
 	/// `WKWebView`. A web view whose page WPE WebKit cannot serve (no engine
 	/// loads, ABKit was given up) becomes a `WKWebView` after all
-	/// ([`recover_webview`](Self::recover_webview)). Either engine serves
-	/// every page (`needs` changes nothing).
+	/// ([`recover_webview`](Self::recover_webview)). An explicit engine choice
+	/// bypasses that policy; Chromium uses the same native frame presenter.
 	#[cfg(feature = "webview")]
 	pub fn create_webview(
 		&mut self,
@@ -1328,13 +1328,22 @@ impl Host {
 		rect: Rect,
 		store: crate::WebStore<'_>,
 		proxy: Option<crate::WebProxy<'_>>,
-		_needs: crate::WebNeeds,
+		needs: crate::WebNeeds,
 	) -> WebViewId {
 		let id = WebViewId::next();
-		if wpe::enabled() {
+		// Routing must be resolved before the app pins the engine and store.
+		// Never silently switch a driven view or make a direct connection.
+		if proxy.is_some() && !needs.supports_proxy() {
+			super::webview::Target::new(id, &self.view).report(crate::WebViewEvent::Failed(
+				stencil_i18n::tr!("system.unsupported").into_owned(),
+			));
+			return id;
+		}
+		if needs == crate::WebNeeds::Chromium || (needs != crate::WebNeeds::WebKit && wpe::enabled())
+		{
 			self
 				.wpe
-				.create(id, &self.view, url, rect.as_drect(), store, proxy);
+				.create(id, &self.view, url, rect.as_drect(), store, proxy, needs);
 		} else {
 			self
 				.webviews
@@ -1383,6 +1392,7 @@ impl Host {
 	/// there reload.
 	#[cfg(feature = "webview")]
 	pub fn clear_web_data(&mut self, store: crate::WebStore<'_>) {
+		crate::webengine::chromium::clear(store);
 		self.wpe.clear(store);
 		self.webviews.clear(store, self.view.mtm());
 	}

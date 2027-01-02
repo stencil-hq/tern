@@ -33,6 +33,7 @@ pub fn web_event(event: platform::WebViewEvent) -> WebIn {
 		E::Title(title) => WebEvent::Title(title),
 		E::Url(url) => WebEvent::Url(url),
 		E::Progress(p) => WebEvent::Progress(p),
+		E::Setup(stage) => WebEvent::Setup(stage),
 		E::Failed(error) => WebEvent::Failed(error),
 		E::Gone(why) => WebEvent::Gone(why),
 		E::History { back, forward } => WebEvent::History { back, forward },

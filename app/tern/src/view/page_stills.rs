@@ -29,7 +29,7 @@ use stencil_color::Rgba8;
 use stencil_hash::HashMap;
 use stencil_kit::browser::{PageStills, use_page_stills};
 use stencil_ui::gfx::{ImageData, ImageFormat};
-use stencil_webview::{WebCapture, WebProfile};
+use stencil_webview::{WebCapture, WebNeeds, WebProfile};
 
 /// The cache directory's subdirectory holding the stills.
 const DIR: &str = "page-stills-v1";
@@ -58,8 +58,8 @@ pub fn install(ui: &mut stencil_ui::Document) {
 struct Stills;
 
 impl PageStills for Stills {
-	fn recall(&self, url: &str, profile: &WebProfile) -> Option<ImageData> {
-		let key = key(url, profile)?;
+	fn recall(&self, url: &str, profile: &WebProfile, needs: WebNeeds) -> Option<ImageData> {
+		let key = key(url, profile, needs)?;
 		let store = store()?;
 		let hit = store
 			.memory
@@ -99,8 +99,11 @@ impl PageStills for Stills {
 		Some(image)
 	}
 
-	fn remember(&self, urls: &[&str], profile: &WebProfile, still: WebCapture) {
-		let mut keys: Vec<String> = urls.iter().filter_map(|url| key(url, profile)).collect();
+	fn remember(&self, urls: &[&str], profile: &WebProfile, needs: WebNeeds, still: WebCapture) {
+		let mut keys: Vec<String> = urls
+			.iter()
+			.filter_map(|url| key(url, profile, needs))
+			.collect();
 		keys.dedup();
 		if keys.is_empty() {
 			return;
@@ -256,13 +259,13 @@ fn file_name(key: &str) -> String {
 /// The still kept for `url` in `profile`'s store: the store's name and the
 /// address normalized ([`normalize`]); `None` for a private store's page
 /// and for addresses that are no web page's or carry credentials.
-fn key(url: &str, profile: &WebProfile) -> Option<String> {
+fn key(url: &str, profile: &WebProfile, needs: WebNeeds) -> Option<String> {
 	let store = match profile {
 		WebProfile::Default => "",
 		WebProfile::Named(name) => name.as_str(),
 		WebProfile::Private => return None,
 	};
-	Some(format!("{store}\n{}", normalize(url)?))
+	Some(format!("{needs:?}\n{store}\n{}", normalize(url)?))
 }
 
 /// `url` as one address of the page it loads: an `http` or `https` one
@@ -470,11 +473,19 @@ mod tests {
 	#[test]
 	fn stores_keep_stills_apart_and_private_pages_none() {
 		let url = "https://example.com/";
-		let shared = key(url, &WebProfile::Default);
-		let work = key(url, &WebProfile::Named("Work".into()));
+		let shared = key(url, &WebProfile::Default, WebNeeds::Basic);
+		let profile = WebProfile::Named("Work".into());
+		let work = key(url, &profile, WebNeeds::Basic);
 		assert!(shared.is_some() && work.is_some());
 		assert_ne!(shared, work);
-		assert_eq!(key(url, &WebProfile::Private), None);
+		assert_eq!(key(url, &WebProfile::Private, WebNeeds::Basic), None);
+		#[cfg(target_os = "macos")]
+		{
+			let chrome = key(url, &profile, WebNeeds::Chromium);
+			assert_ne!(chrome, work);
+			assert_ne!(chrome, key(url, &profile, WebNeeds::WebKit));
+			assert_eq!(key(url, &WebProfile::Private, WebNeeds::Chromium), None);
+		}
 	}
 
 	#[test]

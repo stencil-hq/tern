@@ -64,7 +64,7 @@ pub fn fetch(app: &mut Tern, id: u64, url: &str) {
 	if app.icons.worker.is_none() {
 		app.icons.worker = start();
 	}
-	let proxy = super::browser::proxy(&app.session, id);
+	let proxy = super::browser::proxy(app, id);
 	let wake = app.service_wake(Capability::Icons);
 	if let Some((asks, _)) = &app.icons.worker {
 		let _ = asks.send((url.to_owned(), proxy, wake));

@@ -53,6 +53,12 @@ use crate::{
 pub enum Frame<'a> {
 	/// Pixels in memory (copied before the call returns).
 	Shm(Shm<'a>),
+	/// The target was retired; its last frame is no longer valid.
+	#[cfg(target_os = "macos")]
+	Clear,
+	/// An owned decoded frame, already in the presenter's pixel order.
+	#[cfg(target_os = "macos")]
+	Still(WebViewSnapshot),
 	/// Partial dirty-region updates into the current frame (from `ABHost`'s
 	/// shared-memory arena, premultiplied RGBA8).
 	Patch(WebPatch),
@@ -959,6 +965,9 @@ pub enum Page {
 	/// A block of the app's `ABHost` process.
 	#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 	Agent(agent::Page),
+	/// A target in the profile's sandboxed Chrome process.
+	#[cfg(target_os = "macos")]
+	Chromium(super::chromium::Page),
 }
 
 /// Forwards a call to the engine's page.
@@ -970,6 +979,8 @@ macro_rules! each {
 			Self::Gtk($page) => $call,
 			#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 			Self::Agent($page) => $call,
+			#[cfg(target_os = "macos")]
+			Self::Chromium($page) => $call,
 		}
 	};
 }
@@ -984,6 +995,8 @@ impl Page {
 			Self::Gtk(page) => Some(page.view()),
 			#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 			Self::Agent(_) => None,
+			#[cfg(target_os = "macos")]
+			Self::Chromium(_) => None,
 		}
 	}
 
@@ -1012,6 +1025,8 @@ impl Page {
 			Self::Agent(_) => {
 				then(Err(String::from("capture: a host process captures its own pages")));
 			},
+			#[cfg(target_os = "macos")]
+			Self::Chromium(_) => then(Err(String::from("capture: use the Chromium page driver"))),
 			#[cfg(target_os = "linux")]
 			Self::Gtk(page) => page.snapshot(full, then),
 		}
@@ -1029,6 +1044,8 @@ impl Page {
 			Self::Wpe(_) => then(Err(String::from("pdf: WPE WebKit cannot print"))),
 			#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 			Self::Agent(_) => then(Err(String::from("pdf: ABHost cannot print"))),
+			#[cfg(target_os = "macos")]
+			Self::Chromium(_) => then(Err(String::from("pdf: use the Chromium page driver"))),
 			#[cfg(target_os = "linux")]
 			Self::Gtk(page) => page.print_pdf(path, then),
 		}
@@ -1037,14 +1054,16 @@ impl Page {
 	/// Opens the page's Web Inspector in WebKitGTK's own window (`None`), or
 	/// says where WPE WebKit's is ([`wpe::inspector`]).
 	#[cfg_attr(
-		not(target_os = "linux"),
-		expect(clippy::unnecessary_wraps, reason = "WebKitGTK opens its own and answers nothing")
+		not(any(target_os = "linux", target_os = "macos")),
+		expect(clippy::unnecessary_wraps, reason = "some engines open their own inspector")
 	)]
 	pub fn inspect(&self) -> Option<WebInspector> {
 		match self {
 			Self::Wpe(_) => Some(wpe::inspector()),
 			#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 			Self::Agent(_) => Some(agent::inspector()),
+			#[cfg(target_os = "macos")]
+			Self::Chromium(_) => None, // Opened in the host's inspector window.
 			#[cfg(target_os = "linux")]
 			Self::Gtk(page) => {
 				page.inspect();
@@ -1060,6 +1079,10 @@ impl Page {
 			page.load(url);
 			return;
 		}
+		#[cfg(target_os = "macos")]
+		if let Self::Chromium(page) = self {
+			return page.load(url);
+		}
 		if let Some(view) = self.view() {
 			view.load(url);
 		}
@@ -1071,6 +1094,10 @@ impl Page {
 		if let Self::Agent(page) = self {
 			page.go(nav);
 			return;
+		}
+		#[cfg(target_os = "macos")]
+		if let Self::Chromium(page) = self {
+			return page.go(nav);
 		}
 		if let Some(view) = self.view() {
 			view.go(nav);
@@ -1095,6 +1122,8 @@ impl Page {
 			Self::Wpe(page) => page.view().set_muted(muted),
 			#[cfg(any(target_os = "macos", target_os = "linux"))]
 			Self::Agent(page) => page.set_muted(muted),
+			#[cfg(target_os = "macos")]
+			Self::Chromium(page) => page.set_muted(muted),
 			#[cfg(target_os = "linux")]
 			Self::Gtk(page) => page.view().set_muted(muted),
 		}
@@ -1117,6 +1146,7 @@ impl Page {
 		match self {
 			Self::Wpe(page) => page.view().insert_text(text),
 			Self::Agent(page) => page.commit(text),
+			Self::Chromium(page) => page.commit(text),
 		}
 	}
 
@@ -1128,6 +1158,7 @@ impl Page {
 		match self {
 			Self::Wpe(page) => page.view().eval_text(CARET, then),
 			Self::Agent(page) => page.eval_text(CARET, then),
+			Self::Chromium(page) => page.eval_text(CARET, then),
 		}
 	}
 
@@ -1140,6 +1171,8 @@ impl Page {
 			// A host process paces its pages by the display's refreshes.
 			#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 			Self::Agent(_) => {},
+			#[cfg(target_os = "macos")]
+			Self::Chromium(_) => {}, // The worker acknowledges screencast frames.
 		}
 	}
 
@@ -1151,6 +1184,8 @@ impl Page {
 			Self::Gtk(page) => page.release(key),
 			#[cfg(target_os = "macos")]
 			Self::Agent(page) => page.release(key),
+			#[cfg(target_os = "macos")]
+			Self::Chromium(_) => {}, // No shared GPU buffers.
 			// Windows draws into its window; Linux shm copies dirty regions out.
 			#[cfg(any(windows, target_os = "linux"))]
 			Self::Agent(_) => {},

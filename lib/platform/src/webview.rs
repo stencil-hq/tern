@@ -328,8 +328,8 @@ pub fn webview_pinch_to_page() -> bool {
 ///
 /// Windows honors it: a page that plays video or audio gets `WebView2` where
 /// it is installed, unless the installed WPE WebKit build plays media too
-/// (it lists `media` among its features). The other hosts' engines serve
-/// every page.
+/// (it lists `media` among its features). On macOS a browser page can
+/// request a particular engine instead of the host's default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WebNeeds {
 	/// Only what any page needs.
@@ -337,6 +337,31 @@ pub enum WebNeeds {
 	Basic,
 	/// Video and audio playback (a media file's player).
 	Media,
+	/// A local PDF reader or media player, not a navigable browser page.
+	#[cfg(target_os = "macos")]
+	LocalFile,
+	/// Use the system's `WKWebView` regardless of the automatic choice.
+	#[cfg(target_os = "macos")]
+	WebKit,
+	/// Use an isolated Chromium profile, installing the engine on first use.
+	#[cfg(target_os = "macos")]
+	Chromium,
+}
+
+impl WebNeeds {
+	/// Whether this page's engine can use a proxy, which need not be the
+	/// same as the automatic engine's capability ([`webview_proxies`]).
+	pub fn supports_proxy(self) -> bool {
+		match self {
+			#[cfg(target_os = "macos")]
+			Self::Chromium => true,
+			#[cfg(target_os = "macos")]
+			Self::WebKit => crate::mac::web_proxies(),
+			#[cfg(target_os = "macos")]
+			Self::LocalFile => webview_proxies(),
+			Self::Basic | Self::Media => webview_proxies(),
+		}
+	}
 }
 
 /// A history or loading command for a web view
@@ -353,6 +378,15 @@ pub enum WebNav {
 	Stop,
 }
 
+/// Work needed before the engine can start loading a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebSetup {
+	/// Checking or unpacking the shared Chromium installation.
+	PreparingChromium,
+	/// Percentage of the pinned Chromium archive received.
+	DownloadingChromium(u8),
+}
+
 /// What a web view reported ([`Event::WebView`](crate::Event::WebView)).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WebViewEvent {
@@ -364,6 +398,8 @@ pub enum WebViewEvent {
 	/// Loading progressed, `0..=1`; `1` when the page finished loading or
 	/// failed.
 	Progress(f64),
+	/// Engine setup, independent of the page's progress. `None` ends setup.
+	Setup(Option<WebSetup>),
 	/// Loading failed, or the host cannot show web pages: the engine's
 	/// message.
 	Failed(String),

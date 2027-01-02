@@ -189,6 +189,9 @@ pub fn mount(doc: &mut Document, parent: NodeId, url: &str, isolated: bool) {
 	doc.append_text(note, &tr!("blocks.notebook.interactive_output"));
 	doc.append(page, note);
 	doc.append(root, page);
+	// Notebook HTML can fetch remote resources; keep the document's proxy.
+	#[cfg(target_os = "macos")]
+	doc.set_web_needs(page, stencil_webview::WebNeeds::WebKit);
 	doc.embed_web(page, url);
 	doc.set_web_isolated(page, isolated);
 	// The grip took over the height (the page's reports are ignored).

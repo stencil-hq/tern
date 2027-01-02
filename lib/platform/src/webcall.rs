@@ -433,6 +433,8 @@ pub enum WebPageEvent {
 		/// It takes directories.
 		directories: bool,
 	},
+	/// The frame with a pending file request went away before it was answered.
+	ChooserClosed,
 	/// A download (while [`WebCall::Downloads`] saves them) started,
 	/// finished or failed.
 	Download {

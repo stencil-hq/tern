@@ -262,9 +262,9 @@ fn replace(tree: &mut Value, key: &str, value: Value) -> Result<(), String> {
 			)
 		})?;
 	}
-	// A tagged enum (e.g. background.source) changes variants as one
-	// value, not by merging the new tag into the old one.
-	if key != "keybinds"
+	// Key chords and profile names are data, not fields to look up.
+	// Tagged enums (e.g. background.source) also change as one value.
+	if !matches!(key, "keybinds" | "browser_profile_engines")
 		&& let Some(incoming) = value.as_object().filter(|_| slot.is_object())
 		&& schema::shape(key).kind != "enum"
 	{

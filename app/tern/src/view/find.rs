@@ -504,7 +504,7 @@ fn page_find(app: &mut Tern, id: u64, backwards: Option<bool>) -> bool {
 	if let Some(old) = app.find.page.page.filter(|&old| old != page) {
 		app.automation
 			.web_calls()
-			.call(old, WebCall::Find { text: String::new(), backwards: None });
+			.call(&app.ui, old, WebCall::Find { text: String::new(), backwards: None });
 	}
 	if backwards.is_some() {
 		touch::haptic(app, Haptic::Selection);
@@ -515,7 +515,7 @@ fn page_find(app: &mut Tern, id: u64, backwards: Option<bool>) -> bool {
 	let call = app
 		.automation
 		.web_calls()
-		.call(page, WebCall::Find { text, backwards });
+		.call(&app.ui, page, WebCall::Find { text, backwards });
 	app.find.page.page = Some(page);
 	app.find.page.call = Some(call);
 	true
@@ -537,7 +537,7 @@ fn clear_page(app: &mut Tern) {
 	if let Some(page) = app.find.page.page.take() {
 		app.automation
 			.web_calls()
-			.call(page, WebCall::Find { text: String::new(), backwards: None });
+			.call(&app.ui, page, WebCall::Find { text: String::new(), backwards: None });
 	}
 	app.find.page = PageFind::default();
 }
