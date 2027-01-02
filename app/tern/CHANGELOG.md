@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Dropping a file at a Note’s edge opens a split, dropping inside inserts a link, and a caret marks insertion on blank lines.
+
 ## 1.1.0
 
 ### Added

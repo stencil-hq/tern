@@ -437,6 +437,9 @@ fn dropped_text_is_markdown_and_fills_an_empty_block() {
 	let mut app = app(text);
 	let Vec2 { x, y } = point(&mut app, "Top\n\n".len());
 	let data = DragData { text: Some(String::from("A **strong** idea")), ..DragData::default() };
+	drag(&mut app, x, y, &data);
+	let line = drop_line(&mut app).expect("a guide on the blank line");
+	assert!(line.h > line.w && (line.center().x - x).abs() <= 1.0, "{line:?}");
 	drop_at(&mut app, x, y, data);
 	assert_eq!(app.text(), "Top\n\nA **strong** idea\n\nBottom\n");
 	assert_eq!(app.head(), "Top\n\nA **strong** idea".len());

@@ -18,8 +18,8 @@
 //!   own block: images as image nodes and other files as links (to the host's
 //!   [`EditorPolicy::link_path`], if its [`EditorPolicy::take_files`] takes
 //!   them), URLs as autolinks, text as Markdown (plain text when dropped inside
-//!   code). A line between the blocks (`div.mde-drop-line`, a caret inside
-//!   code) shows where while the drag is over the document.
+//!   code). A line between blocks or a caret in an empty block or in code shows
+//!   where while the drag is over the document.
 
 use std::{
 	fmt::Write as _,
@@ -321,11 +321,21 @@ impl Target {
 	}
 }
 
+/// Whether the enclosing host reserves this part of the editor for its drop.
+fn reserved(ui: &UiDoc, root: NodeId, ev: &Event) -> bool {
+	ui.context::<EditorPolicy>(root)
+		.and_then(|policy| policy.reserve_drop.as_ref())
+		.is_some_and(|reserve| reserve(ui, root, ev))
+}
+
 /// A system drag moves over the document: an editable editor accepts
 /// files, URLs and text (copying them) and shows where they would land.
 pub(in crate::markdown) fn drag_over(ed: &mut MarkdownEditor, ui: &mut UiDoc, ev: &mut Event) {
 	let kinds = ev.kinds;
-	if !ed.editor.editable() || (kinds.files == 0 && !kinds.text && !kinds.urls) {
+	if !ed.editor.editable()
+		|| (kinds.files == 0 && !kinds.text && !kinds.urls)
+		|| reserved(ui, ed.root(), ev)
+	{
 		hide(ed, ui);
 		return;
 	}
@@ -346,6 +356,9 @@ pub(in crate::markdown) fn drag_leave(ed: &MarkdownEditor, ui: &mut UiDoc) {
 /// Something was dropped on `root`: its files, URLs or text land at
 /// the drop point.
 pub(in crate::markdown) fn drop(ui: &mut UiDoc, root: NodeId, ev: &mut Event) {
+	if reserved(ui, root, ev) {
+		return;
+	}
 	let Some(data) = ev.data.take() else {
 		return;
 	};
@@ -600,10 +613,10 @@ fn line(ed: &mut MarkdownEditor, ui: &mut UiDoc) -> NodeId {
 	el
 }
 
-/// Shows the drop line where `target` puts the content: across the
-/// column between blocks, over an empty block, or as a caret in code.
+/// Shows the drop line where `target` puts the content: across the column
+/// between blocks, or as a caret in an empty block or in code.
 fn show(ed: &mut MarkdownEditor, ui: &mut UiDoc, target: Target) {
-	let Some((rect, caret)) = target_rect(ed, ui, target) else {
+	let Some(rect) = target_rect(ed, ui, target) else {
 		hide(ed, ui);
 		return;
 	};
@@ -616,7 +629,6 @@ fn show(ed: &mut MarkdownEditor, ui: &mut UiDoc, target: Target) {
 		.set(P::Top, ((rect.y - col.y) / z).round())
 		.set(P::Width, (rect.w / z).round().max(2.0))
 		.set(P::Height, (rect.h / z).round().max(2.0));
-	ui.toggle_class(el, "caret", caret);
 	ui.add_class(el, "on");
 }
 
@@ -627,22 +639,15 @@ fn hide(ed: &MarkdownEditor, ui: &mut UiDoc) {
 	}
 }
 
-/// The drop line's rect (viewport px) for `target`, and whether it is a
-/// caret (vertical, in code).
-fn target_rect(ed: &MarkdownEditor, ui: &mut UiDoc, target: Target) -> Option<(Rect, bool)> {
+/// The drop guide's viewport rect for `target`.
+fn target_rect(ed: &MarkdownEditor, ui: &mut UiDoc, target: Target) -> Option<Rect> {
 	const THICK: f32 = 2.0;
 	let view = ed.editor.view();
 	let doc = &ed.editor.state().doc;
 	match target {
-		Target::Code(pos) => {
+		Target::Code(pos) | Target::Empty(pos) => {
 			let r = ed.editor.coords_at_pos(ui, pos, 1)?;
-			Some((Rect::new(r.x - THICK / 2.0, r.y, THICK, r.h), true))
-		},
-		Target::Empty(pos) => {
-			let rp = doc.resolve(pos);
-			let dom = view.node_dom(rp.before(rp.depth()))?;
-			let r = ui.rect_now(dom).raw();
-			Some((Rect::new(r.x, r.y + (r.h - THICK) / 2.0, r.w, THICK), false))
+			Some(Rect::new(r.x - THICK / 2.0, r.y, THICK, r.h))
 		},
 		Target::Between(pos) => {
 			let rp = doc.resolve(pos);
@@ -660,7 +665,7 @@ fn target_rect(ed: &MarkdownEditor, ui: &mut UiDoc, target: Target) -> Option<(R
 				(None, Some(a)) => (a.y, a),
 				(None, None) => return None,
 			};
-			Some((Rect::new(edge.x, y - THICK / 2.0, edge.w, THICK), false))
+			Some(Rect::new(edge.x, y - THICK / 2.0, edge.w, THICK))
 		},
 	}
 }

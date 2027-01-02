@@ -622,20 +622,17 @@
 	}
 
 	/* ---------- drops */
-	/* Where a drag over the document lands: a line between blocks, a caret in
-   code (`chrome/clipboard.rs` sets its box). */
+	/* A line between blocks, or a caret in an empty block or in code. */
 	.mde-drop-line {
 		position: absolute;
 		z-index: 3;
 		border-radius: 1px;
 		background: var(--accent);
-		opacity: 0;
+		display: none;
 		pointer-events: none;
-		transition:
-			opacity 0.1s var(--ease),
-			top 0.08s var(--ease);
+		transition: top 0.08s var(--ease);
 		&.on {
-			opacity: 1;
+			display: block;
 		}
 	}
 

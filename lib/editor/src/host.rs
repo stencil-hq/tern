@@ -240,6 +240,9 @@ pub struct EditorPolicy {
 	/// [`insert_files_at_caret`](crate::markdown::MarkdownEditor::insert_files_at_caret)
 	/// (`false` when there is none: an image whose path the user types goes in).
 	pub pick_image:         Option<Rc<dyn Fn(&mut stencil_ui::Document, NodeId) -> bool>>,
+	/// Whether a drag at this point belongs to the host rather than the
+	/// Markdown editor. Checked before showing a guide or consuming the drop.
+	pub reserve_drop: Option<Rc<dyn Fn(&stencil_ui::Document, NodeId, &stencil_ui::Event) -> bool>>,
 	/// Whether dropped files may be linked in rendered Markdown, asked before
 	/// anything goes in. A host that answers `false` says why itself: nothing of
 	/// the drop goes in. It runs while the view is lent out. `None` takes all.
@@ -334,6 +337,7 @@ impl Default for EditorPolicy {
 			markdown_keys:      default_markdown_keys,
 			paste_image:        None,
 			pick_image:         None,
+			reserve_drop:       None,
 			take_files:         None,
 			link_path:          None,
 			wiki_links:         false,
@@ -373,6 +377,7 @@ impl PartialEq for EditorPolicy {
 			&& std::ptr::fn_addr_eq(self.markdown_keys, other.markdown_keys)
 			&& opt_rc_eq(&self.paste_image, &other.paste_image)
 			&& opt_rc_eq(&self.pick_image, &other.pick_image)
+			&& opt_rc_eq(&self.reserve_drop, &other.reserve_drop)
 			&& opt_rc_eq(&self.take_files, &other.take_files)
 			&& opt_rc_eq(&self.link_path, &other.link_path)
 			&& self.wiki_links == other.wiki_links
@@ -396,6 +401,7 @@ impl fmt::Debug for EditorPolicy {
 			.field("history", &self.history.is_some())
 			.field("paste_image", &self.paste_image.is_some())
 			.field("pick_image", &self.pick_image.is_some())
+			.field("reserve_drop", &self.reserve_drop.is_some())
 			.field("take_files", &self.take_files.is_some())
 			.field("link_path", &self.link_path.is_some())
 			.field("wiki_links", &self.wiki_links)
