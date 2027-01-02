@@ -574,6 +574,7 @@ impl App {
 		self.status.settled = Some(settled_of(&end));
 		self.transcript.end_turn(end, now_ms());
 		ui.raw(osc::IDLE);
+		self.read_limit();
 		if answered {
 			self.refresh_agy(false);
 		}

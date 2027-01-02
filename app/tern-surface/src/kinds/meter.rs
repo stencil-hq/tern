@@ -412,13 +412,13 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, _pass: Pass) {
 		}
 	}
 	if let Some(label) = st.label
-		&& st.drawn.as_ref().is_none_or(|d| d.label != next.label)
+		&& (rebuild || st.drawn.as_ref().is_none_or(|d| d.label != next.label))
 	{
 		text::render(ui, label, &next.label);
 		ui.toggle_class(label, "sf-hidden", next.label.is_empty());
 	}
 	if let Some(total) = st.total
-		&& st.drawn.as_ref().is_none_or(|d| d.total != next.total)
+		&& (rebuild || st.drawn.as_ref().is_none_or(|d| d.total != next.total))
 	{
 		text::render(ui, total, &next.total);
 		ui.toggle_class(total, "sf-hidden", next.total.is_empty());

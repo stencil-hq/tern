@@ -904,6 +904,7 @@ impl App {
 				agy::history::read(home, &id.0, self.wake()).map(|records| (id.clone(), records));
 		}
 		self.session.id = Some(id);
+		self.read_limit();
 		self.sign_in.signed_out = false;
 		self.index_session(None);
 		self.ask_quota();

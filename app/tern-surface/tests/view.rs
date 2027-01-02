@@ -6221,6 +6221,24 @@ fn a_mode_chip_coming_into_an_empty_draft_buds_above_it_and_leaves_the_caret() {
 }
 
 #[test]
+fn a_meter_keeps_its_labels_when_its_marks_change() {
+	let mut pane = Pane::new();
+	pane.frame(json!([["add", "dock", "s1", null, {"id": "dock", "k": "col", "c": [
+		{"id": "ctx", "k": "meter", "p": {
+			"style": "bar", "value": 0.03, "label": "3%", "total": "1M"}},
+	]}]]));
+	pane.sync();
+	let said = |pane: &Pane| {
+		["sf-mt-lbl", "sf-mt-total"]
+			.map(|class| pane.app.ui.text_content(classed_under(pane, "ctx", class)))
+	};
+	assert_eq!(said(&pane), ["3%", "1M"]);
+	pane.frame(json!([["set", "ctx", {"marks": [{"at": 0.5, "icon": "context.compaction"}]}]]));
+	pane.sync();
+	assert_eq!(said(&pane), ["3%", "1M"]);
+}
+
+#[test]
 fn the_composer_rim_and_context_label_still_clear_a_mode_chip_after_a_dock_update() {
 	let mut pane = Pane::new();
 	pane.frame(json!([

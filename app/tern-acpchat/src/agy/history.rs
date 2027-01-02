@@ -120,20 +120,29 @@ pub fn read(home: &Path, session: &str, wake: Wake) -> Option<Receiver<Vec<Recor
 	Some(records)
 }
 
-/// The steps of conversation `session`, in order; those that say no time are
-/// left out.
-fn steps(home: &Path, session: &str) -> io::Result<Vec<Record>> {
+/// agy's store of conversation `session`, to read; another process that writes
+/// it is waited for as long as `patience`.
+pub(super) fn open(home: &Path, session: &str, patience: Duration) -> io::Result<Connection> {
 	let db = directory(home.to_owned(), &[".gemini", "antigravity-cli", "conversations"])?
 		.join(format!("{session}.db"));
 	if !db.symlink_metadata()?.is_file() {
 		return Err(io::ErrorKind::InvalidInput.into());
 	}
-	query(&db).map_err(io::Error::other)
+	let open = || {
+		let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+		conn.busy_timeout(patience)?;
+		Ok(conn)
+	};
+	open().map_err(|error: rusqlite::Error| io::Error::other(error))
 }
 
-fn query(db: &Path) -> rusqlite::Result<Vec<Record>> {
-	let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-	conn.busy_timeout(Duration::from_secs(1))?;
+/// The steps of conversation `session`, in order; those that say no time are
+/// left out.
+fn steps(home: &Path, session: &str) -> io::Result<Vec<Record>> {
+	query(&open(home, session, Duration::from_secs(1))?).map_err(io::Error::other)
+}
+
+fn query(conn: &Connection) -> rusqlite::Result<Vec<Record>> {
 	let mut stmt =
 		conn.prepare("SELECT idx, step_type, COALESCE(metadata, X'') FROM steps ORDER BY idx")?;
 	let mut rows = stmt.query([])?;

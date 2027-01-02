@@ -384,6 +384,8 @@ struct SessionState {
 	/// The times and tokens of the Antigravity session a load replayed, on
 	/// their way from agy's own store.
 	past:     Option<(acp::SessionId, flume::Receiver<Vec<crate::agy::history::Record>>)>,
+	/// Where agy compacts the chat by itself, on its way from agy's store.
+	limit:    Option<(acp::SessionId, flume::Receiver<u64>)>,
 	/// The session a load or resume is opening.
 	opening:  Option<acp::SessionId>,
 	/// The folder and directories the chat moves to once the session being
@@ -565,6 +567,7 @@ impl App {
 				id:       None,
 				observer: None,
 				past:     None,
+				limit:    None,
 				opening:  None,
 				moving:   None,
 				kept:     None,

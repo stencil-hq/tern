@@ -67,6 +67,7 @@ impl App {
 	pub(super) fn poll(&mut self, ui: &mut Ui) {
 		let Some(client) = &mut self.agent.client else {
 			self.date_replay();
+			self.take_limit();
 			return;
 		};
 		let events = client.poll();
@@ -87,6 +88,7 @@ impl App {
 			}
 		}
 		self.date_replay();
+		self.take_limit();
 		if changed && self.overlays.contains(Roster::KEY) {
 			self
 				.overlays
@@ -115,6 +117,37 @@ impl App {
 			self.screen.dirty = true;
 		}
 		self.session.past = None;
+	}
+
+	/// Looks up where Antigravity compacts the open chat. It stores that with
+	/// each request, milliseconds after the request's `usage_update` and before
+	/// the turn ends.
+	pub(super) fn read_limit(&mut self) {
+		if let (true, Some(home), Some(id)) = (self.agy(), &self.home, &self.session.id) {
+			self.session.limit =
+				agy::limit::read(home, &id.0, self.wake()).map(|limit| (id.clone(), limit));
+		}
+	}
+
+	/// Marks that on the context line, unless another session took the chat's
+	/// place.
+	fn take_limit(&mut self) {
+		let Some((session, limit)) = &self.session.limit else {
+			return;
+		};
+		let limit = match limit.try_recv() {
+			Ok(tokens) => Some(tokens),
+			Err(flume::TryRecvError::Empty) => return,
+			Err(flume::TryRecvError::Disconnected) => None,
+		};
+		if let Some(tokens) = limit
+			&& self.session.id.as_ref() == Some(session)
+		{
+			let transcript = self.session.kept.as_mut().unwrap_or(&mut self.transcript);
+			transcript.session.compacts_at = Some(tokens);
+			self.screen.dirty = true;
+		}
+		self.session.limit = None;
 	}
 
 	/// One event from the agent.
@@ -162,6 +195,13 @@ impl App {
 				}
 				if effect == transcript::Effect::Config {
 					self.refresh_config_overlay();
+				}
+				// The first turn can be long: its second request tells already.
+				if effect == transcript::Effect::Usage
+					&& self.transcript.session.compacts_at.is_none()
+					&& self.session.limit.is_none()
+				{
+					self.read_limit();
 				}
 				if let Some(id) = agy_call
 					&& let Some(call) = self.transcript.agy_launch(&id.0)

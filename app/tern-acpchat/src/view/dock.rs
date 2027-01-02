@@ -451,24 +451,38 @@ fn composer(cx: &Dock<'_>) -> Node<Msg> {
 	if let Some((used, size)) = cx.context.filter(|(_, size)| *size > 0) {
 		let share = used as f64 / size as f64;
 		let percent = (share * 100.0).round();
+		let mut title = stencil_i18n::tr!(
+			"view_dock.context_used",
+			percent = percent,
+			used = compact(used),
+			total = compact(size)
+		);
+		let mut meter = ui::meter()
+			.key("context")
+			.role("omp.composer.context")
+			.style("bar")
+			.prop("value", share)
+			.label(format!("{percent}%"))
+			.total(compact(size));
+		// An agent that compacts before the window is full is out of room there.
+		let mut room = 1.0;
+		if let Some(tokens) = cx.transcript.session.compacts_at.filter(|&at| at < size) {
+			room = tokens as f64 / size as f64;
+			let mark = stencil_i18n::tr!(
+				"view_dock.compacts_at",
+				percent = (room * 100.0).round(),
+				total = compact(tokens)
+			);
+			title = format!("{title}\n{mark}");
+			meter = meter.prop(
+				"marks",
+				serde_json::json!([{"at": room, "icon": "context.compaction", "title": mark}]),
+			);
+		}
 		col = col.child(
-			ui::meter()
-				.key("context")
-				.role("omp.composer.context")
-				.style("bar")
-				.prop("value", share)
-				.label(format!("{percent}%"))
-				.total(compact(size))
-				.prop("thresholds", serde_json::json!({"warn": 0.6, "bad": 0.85}))
-				.prop(
-					"title",
-					stencil_i18n::tr!(
-						"view_dock.context_used",
-						percent = percent,
-						used = compact(used),
-						total = compact(size)
-					),
-				),
+			meter
+				.prop("thresholds", serde_json::json!({"warn": 0.6 * room, "bad": 0.85 * room}))
+				.prop("title", title),
 		);
 	}
 	let attachments = cx.composer.attachments();

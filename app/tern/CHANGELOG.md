@@ -13,6 +13,16 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### omp & agent chats
+
+- Antigravity chats mark on the context line where the agent compacts by itself, with the token count on hover, and the line turns red shortly before that
+
+### Fixed
+
+- A meter in a plugin or a chat lost its percentage and its total when only its marks changed
+
 ## 1.1.0
 
 ### Added

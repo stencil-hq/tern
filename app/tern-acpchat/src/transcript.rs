@@ -199,19 +199,22 @@ pub struct Usage {
 #[derive(Clone, Debug, Default)]
 pub struct Session {
 	/// `available_commands_update`.
-	pub commands: Vec<acp::AvailableCommand>,
+	pub commands:    Vec<acp::AvailableCommand>,
 	/// The current mode id (`current_mode_update`).
-	pub mode:     Option<String>,
+	pub mode:        Option<String>,
 	/// `config_option_update` (the whole set).
-	pub config:   Vec<acp::SessionConfigOption>,
+	pub config:      Vec<acp::SessionConfigOption>,
 	/// `usage_update`.
-	pub usage:    Option<Usage>,
+	pub usage:       Option<Usage>,
+	/// Where Antigravity compacts by itself, in tokens, which its
+	/// `usage_update` leaves out ([`crate::agy::compacts_at`]).
+	pub compacts_at: Option<u64>,
 	/// A result can report the total before the first context reading.
-	pub cost:     Option<Cost>,
+	pub cost:        Option<Cost>,
 	/// `session_info_update.title`.
-	pub title:    Option<String>,
+	pub title:       Option<String>,
 	/// Plan windows arrive one at a time, independently of context usage.
-	pub limits:   Limits,
+	pub limits:      Limits,
 }
 
 /// The account's usage limits the dock shows: the plan's 5-hour and weekly
@@ -666,6 +669,7 @@ impl Transcript {
 		self.reset(keep);
 		self.session.title = None;
 		self.session.usage = None;
+		self.session.compacts_at = None;
 		self.session.cost = None;
 		if keep == 0 {
 			self.push(Entry::Welcome);
