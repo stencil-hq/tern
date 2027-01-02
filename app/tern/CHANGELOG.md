@@ -145,6 +145,7 @@ versions (`src/changelog.rs`).
 
 - The window could freeze while a disk, graphics driver or plugin was slow to answer
 - The window could freeze with very long command output, long lists, or many panes that bring their own styles
+- Opening a plugin menu with the mouse could crash Tern
 - Damaged or very complex files, such as PDFs, 3D models, diagrams and archives, could crash or hang Tern or use up memory
 - Unsaved changes could be lost when you previewed or closed their file, or opened it in another view
 - Notes and notebooks could stay unsaved after a save that failed

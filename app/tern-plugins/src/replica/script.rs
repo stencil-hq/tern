@@ -1,5 +1,6 @@
 use std::{
 	cell::{Cell, RefCell},
+	collections::VecDeque,
 	rc::Rc,
 	time::{Duration, Instant},
 };
@@ -491,10 +492,16 @@ impl Drop for State {
 		self.tear_down();
 	}
 }
+
+struct Local {
+	state:   RefCell<State>,
+	pending: RefCell<VecDeque<UiEvent>>,
+}
+
 /// A local native replica. Each pane has a separate Lua heap and deadline,
 /// including identical source bundles.
 pub struct Instance {
-	state: Rc<RefCell<State>>,
+	local: Rc<Local>,
 }
 impl Instance {
 	/// Mount a restricted UI without host resource grants.
@@ -520,52 +527,62 @@ impl Instance {
 		let caps = host.caps.clone();
 		let tree = Tree::mount_with(doc, parent, host)?;
 		let root = tree.root;
-		let state = Rc::new(RefCell::new(State {
-			script: None,
-			tree,
-			data,
-			source: source.into(),
-			events: Rc::default(),
-			caps,
-			wake: None,
-		}));
-		let weak = Rc::downgrade(&state);
-		state.borrow_mut().wake = Some(Rc::new(move |doc: Option<&mut Document>| {
+		let local = Rc::new(Local {
+			state:   RefCell::new(State {
+				script: None,
+				tree,
+				data,
+				source: source.into(),
+				events: Rc::default(),
+				caps,
+				wake: None,
+			}),
+			pending: RefCell::default(),
+		});
+		let weak = Rc::downgrade(&local);
+		local.state.borrow_mut().wake = Some(Rc::new(move |doc: Option<&mut Document>| {
 			// Window-side providers publish with the document this instance draws
 			// in.
 			if let (Some(s), Some(doc)) = (weak.upgrade(), doc) {
 				// A provider publishing from inside this instance's own hook is
 				// settled by that hook's flush.
-				let Ok(mut st) = s.try_borrow_mut() else {
+				let Ok(mut st) = s.state.try_borrow_mut() else {
 					return;
 				};
 				let r = st.refresh(doc);
 				drop(st);
-				Self::settle(&s, doc, r);
+				let _ = Self::settle(&s, doc, r);
 			}
 		}));
-		let weak = Rc::downgrade(&state);
+		let weak = Rc::downgrade(&local);
 		doc.on_unmount(root, move || {
 			if let Some(s) = weak.upgrade()
-				&& let Ok(mut s) = s.try_borrow_mut()
+				&& let Ok(mut st) = s.state.try_borrow_mut()
 			{
-				s.tear_down();
+				st.tear_down();
 			}
 		});
-		let weak = Rc::downgrade(&state);
-		state.borrow_mut().tree.listener = Some(Rc::new(move |doc, ev| {
+		let weak = Rc::downgrade(&local);
+		local.state.borrow_mut().tree.listener = Some(Rc::new(move |doc, ev| {
 			if let Some(s) = weak.upgrade() {
-				let r = s.borrow_mut().event(doc, ev);
-				Self::settle(&s, doc, r);
+				// A patch can dispatch native events, such as a menu taking
+				// the opening press. Deliver them after the patch completes.
+				let Ok(mut st) = s.state.try_borrow_mut() else {
+					s.pending.borrow_mut().push_back(ev.clone());
+					return;
+				};
+				let r = st.event(doc, ev);
+				drop(st);
+				let _ = Self::settle(&s, doc, r);
 			}
 		}));
-		Self::reload(&state, doc);
-		Ok(Self { state })
+		Self::reload(&local, doc);
+		Ok(Self { local })
 	}
 
-	fn reload(s: &Rc<RefCell<State>>, doc: &mut Document) {
+	fn reload(s: &Rc<Local>, doc: &mut Document) {
 		let result: Result<(), String> = (|| {
-			let mut state = s.borrow_mut();
+			let mut state = s.state.borrow_mut();
 			state.tear_down();
 			state.tree.surface(doc, Some(Surface::Script));
 			let script = Script::load(&state.source, state.caps.clone(), Driver::Window)
@@ -578,35 +595,49 @@ impl Instance {
 			state.script = Some(script);
 			state.patch(doc, ops)
 		})();
-		Self::settle(s, doc, result);
+		let _ = Self::settle(s, doc, result);
 	}
 
-	/// Fault the instance, or wake it at its earliest timer.
-	fn settle(s: &Rc<RefCell<State>>, doc: &mut Document, result: Result<(), String>) {
-		if let Err(error) = result {
-			Self::fault(s, doc, &error);
-			return;
-		}
-		let (root, due) = {
-			let st = s.borrow();
-			(st.tree.root, st.script.as_ref().and_then(Script::next_timer))
-		};
-		let Some(due) = due else {
-			return;
-		};
-		let weak = Rc::downgrade(s);
-		// Wakes the instance's earliest timer; owned by its root, so retiring
-		// the root cancels it.
-		doc.debounce(root, (due - doc.now).max(0.0), move |doc| {
-			if let Some(s) = weak.upgrade() {
-				let r = s.borrow_mut().tick(doc);
-				Self::settle(&s, doc, r);
+	/// Drain events raised by the patch in order, then fault the instance or
+	/// wake it at its earliest timer.
+	fn settle(s: &Rc<Local>, doc: &mut Document, result: Result<(), String>) -> Result<(), String> {
+		let timers = result.and_then(|()| {
+			let mut st = s.state.borrow_mut();
+			let mut remaining = MAX_BATCH;
+			loop {
+				let pending = s.pending.borrow_mut().pop_front();
+				let Some(ev) = pending else {
+					break;
+				};
+				remaining = remaining.checked_sub(1).ok_or("UI event budget exceeded")?;
+				st.event(doc, &ev)?;
 			}
+			Ok((st.tree.root, st.script.as_ref().and_then(Script::next_timer)))
 		});
+		let (root, due) = match timers {
+			Ok(timers) => timers,
+			Err(error) => {
+				Self::fault(s, doc, &error);
+				s.pending.borrow_mut().clear();
+				return Err(error);
+			},
+		};
+		if let Some(due) = due {
+			let weak = Rc::downgrade(s);
+			// Wakes the instance's earliest timer; owned by its root, so retiring
+			// the root cancels it.
+			doc.debounce(root, (due - doc.now).max(0.0), move |doc| {
+				if let Some(s) = weak.upgrade() {
+					let r = s.state.borrow_mut().tick(doc);
+					let _ = Self::settle(&s, doc, r);
+				}
+			});
+		}
+		Ok(())
 	}
 
-	fn fault(s: &Rc<RefCell<State>>, doc: &mut Document, error: &str) {
-		let mut state = s.borrow_mut();
+	fn fault(s: &Rc<Local>, doc: &mut Document, error: &str) {
+		let mut state = s.state.borrow_mut();
 		state.tear_down();
 		state.tree.surface(doc, Some(Surface::Fault));
 		let root = state.tree.root;
@@ -622,7 +653,7 @@ impl Instance {
 				}}>"Reload"</button>
 				<button class="btn sm quiet" on:click={move |doc, _| {
 					if let Some(s) = disable.upgrade() {
-						s.borrow_mut().tree.disable(doc);
+						s.state.borrow_mut().tree.disable(doc);
 					}
 				}}>"Disable"</button>
 			</div>
@@ -631,23 +662,23 @@ impl Instance {
 
 	/// Root that owns the VM's native bindings.
 	pub fn root(&self) -> NodeId {
-		self.state.borrow().tree.grant_host()
+		self.local.state.borrow().tree.grant_host()
 	}
 
 	/// Whether this instance has a running pane program, not a fault/disable
 	/// card.
 	pub fn enabled(&self) -> bool {
-		self.state.borrow().script.is_some()
+		self.local.state.borrow().script.is_some()
 	}
 
 	/// Transfer a host-authorized native subtree to this instance.
 	pub fn grant(&self, doc: &mut Document, token: String, node: NodeId) -> Result<(), String> {
-		self.state.borrow_mut().tree.grant(doc, token, node)
+		self.local.state.borrow_mut().tree.grant(doc, token, node)
 	}
 
 	/// Remove a grant, even when the script is currently displaying it.
 	pub fn revoke(&self, doc: &mut Document, token: &str) {
-		self.state.borrow_mut().tree.revoke(doc, token);
+		self.local.state.borrow_mut().tree.revoke(doc, token);
 	}
 
 	/// Approve a host-owned image for this instance's canvases under `token`.
@@ -657,18 +688,23 @@ impl Instance {
 		token: String,
 		key: stencil_ui::ImageKey,
 	) -> Result<(), String> {
-		self.state.borrow_mut().tree.grant_image(doc, token, key)
+		self
+			.local
+			.state
+			.borrow_mut()
+			.tree
+			.grant_image(doc, token, key)
 	}
 
 	/// Withdraw an image grant; canvases drawing it repaint without it.
 	pub fn revoke_image(&self, doc: &mut Document, token: &str) {
-		self.state.borrow_mut().tree.revoke_image(doc, token);
+		self.local.state.borrow_mut().tree.revoke_image(doc, token);
 	}
 
 	/// Apply a service model, surfacing script faults inside this instance.
 	pub fn update(&self, doc: &mut Document, data: Json) -> Result<(), String> {
 		let r: Result<(), String> = (|| {
-			let mut s = self.state.borrow_mut();
+			let mut s = self.local.state.borrow_mut();
 			s.data = data;
 			let Some(script) = &s.script else {
 				return Ok(());
@@ -677,35 +713,33 @@ impl Instance {
 			let ops = script.model(false, &s.data)?;
 			s.patch(doc, ops)
 		})();
-		Self::settle(&self.state, doc, r.clone());
-		r
+		Self::settle(&self.local, doc, r)
 	}
 
 	/// Dispatch a host event to this instance's bound script.
 	pub fn event(&self, doc: &mut Document, ev: &UiEvent) -> Result<(), String> {
-		let r = self.state.borrow_mut().event(doc, ev);
-		Self::settle(&self.state, doc, r.clone());
-		r
+		let r = self.local.state.borrow_mut().event(doc, ev);
+		Self::settle(&self.local, doc, r)
 	}
 
 	/// Take events buffered before the service endpoint was installed.
 	pub fn drain_service_events(&self) -> Vec<UiEvent> {
-		self.state.borrow().events.take()
+		self.local.state.borrow().events.take()
 	}
 
 	/// Bind this pane's epoch-pinned endpoint for future service events.
 	pub fn set_service_sink(&self, sink: super::ServiceSink) {
-		self.state.borrow().events.install(sink);
+		self.local.state.borrow().events.install(sink);
 	}
 
 	/// Remove the subtree and stop its restricted VM.
 	pub fn unmount(self, doc: &mut Document) -> Result<(), String> {
 		let root = self.root();
-		self.state.borrow().tree.release_rows(doc);
+		self.local.state.borrow().tree.release_rows(doc);
 		if doc.contains(root) {
 			doc.remove(root);
 		}
-		self.state.borrow_mut().tear_down();
+		self.local.state.borrow_mut().tear_down();
 		Ok(())
 	}
 }
@@ -737,7 +771,7 @@ mod tests {
 		let mut doc = Document::new();
 		let body = doc.body();
 		let instance = Instance::mount(source, &mut doc, body, Json::Null).unwrap();
-		let state = instance.state.borrow();
+		let state = instance.local.state.borrow();
 		assert!(state.tree.node("ready").is_some());
 		let script = state.script.as_ref().unwrap();
 		let probe = script
@@ -784,7 +818,7 @@ mod tests {
 		let source = r#"return {mount=function(ui,x)ui.el("f","","input");ui.field("f",x);ui.bind("f","input") end,update=function(ui,x)ui.field("f",x)end}"#;
 		let a = Instance::mount(source, &mut doc, body, "ab".into()).unwrap();
 		let b = Instance::mount(source, &mut doc, body, "z".into()).unwrap();
-		let node = a.state.borrow().tree.node("f").unwrap();
+		let node = a.local.state.borrow().tree.node("f").unwrap();
 		doc.focus(node);
 		doc.select_input_range(node, 1, 1);
 		doc.handle_input(InputEvent::Preedit { text: "ni".into(), cursor: None });
@@ -811,7 +845,7 @@ mod tests {
 		let seen = Rc::new(RefCell::new(Vec::new()));
 		let sink = seen.clone();
 		a.set_service_sink(Rc::new(move |ev: &UiEvent| sink.borrow_mut().push(ev.value.clone())));
-		doc.focus(a.state.borrow().tree.node("f").unwrap());
+		doc.focus(a.local.state.borrow().tree.node("f").unwrap());
 		doc.handle_input(InputEvent::Text("x".into()));
 		doc.handle_input(InputEvent::Text("y".into()));
 		assert!(seen.borrow().is_empty());
@@ -982,7 +1016,7 @@ return {
 	}
 
 	fn selected(doc: &Document, a: &Instance) -> Vec<bool> {
-		let t = &a.state.borrow().tree;
+		let t = &a.local.state.borrow().tree;
 		(1..=4)
 			.map(|i| doc.has_class(t.node(&format!("r{i}")).unwrap(), "sel"))
 			.collect()
@@ -994,7 +1028,8 @@ return {
 		doc.set_viewport(800.0, 600.0, 1.0);
 		let body = doc.body();
 		let a = Instance::mount(LIST, &mut doc, body, Json::Null).unwrap();
-		let row = |a: &Instance, i: usize| a.state.borrow().tree.node(&format!("r{i}")).unwrap();
+		let row =
+			|a: &Instance, i: usize| a.local.state.borrow().tree.node(&format!("r{i}")).unwrap();
 		press(&mut doc, row(&a, 1), PointerButton::Primary, mods(false, false));
 		assert_eq!(selected(&doc, &a), [true, false, false, false]);
 		press(&mut doc, row(&a, 3), PointerButton::Primary, mods(true, false));
@@ -1002,7 +1037,13 @@ return {
 		press(&mut doc, row(&a, 2), PointerButton::Primary, mods(false, true));
 		assert_eq!(selected(&doc, &a), [true, false, true, false], "primary toggles one row");
 		press(&mut doc, row(&a, 4), PointerButton::Secondary, mods(false, false));
-		let menu = a.state.borrow().tree.node("menu").expect("context menu");
+		let menu = a
+			.local
+			.state
+			.borrow()
+			.tree
+			.node("menu")
+			.expect("context menu");
 		assert_eq!(doc.text_content(menu), "r4:secondary");
 		assert_eq!(
 			selected(&doc, &a),
@@ -1020,7 +1061,7 @@ return {
 		let heard = Rc::new(RefCell::new(Vec::new()));
 		let sink = heard.clone();
 		a.set_service_sink(Rc::new(move |ev: &UiEvent| sink.borrow_mut().push(ev.value.clone())));
-		let node = |k: &str| a.state.borrow().tree.node(k).unwrap();
+		let node = |k: &str| a.local.state.borrow().tree.node(k).unwrap();
 		// Outside the instance the chord stays the window's.
 		key(&mut doc, Key::Down);
 		assert_eq!(selected(&doc, &a), [false; 4]);
@@ -1188,7 +1229,7 @@ return {
 		a.set_service_sink(Rc::new(move |ev: &UiEvent| {
 			sink.borrow_mut().push((ev.name.clone(), ev.value.clone()));
 		}));
-		let row = a.state.borrow().tree.node("row").unwrap();
+		let row = a.local.state.borrow().tree.node("row").unwrap();
 		let focused = |doc: &Document| doc.text_content(doc.focused().unwrap());
 		doc.focus(row);
 		press(&mut doc, row, PointerButton::Secondary, mods(false, false));
@@ -1221,6 +1262,60 @@ return {
 	}
 
 	#[test]
+	fn scripted_menu_delivers_press_cancel_before_drag_selection() {
+		let mut doc = Document::new();
+		doc.set_viewport(800.0, 600.0, 1.0);
+		doc.add_sheet("test", ".invoker,.mi{display:block;width:120px;height:40px}");
+		let body = doc.body();
+		let instance = Instance::mount(
+			r#"return {
+				mount = function(ui)
+					ui.el("row", "", "button")
+					ui.classes("row", "invoker")
+					ui.bind("row", "contextmenu")
+					ui.bind("row", "pointercancel")
+					ui.bind("row", "click")
+				end,
+				event = function(ui, ev)
+					if ev.ev == "contextmenu" then
+						ui.menu("row", {{id = "open", label = "Open"}})
+					end
+					ui.send(ev.key, ev.ev, ev.value)
+				end,
+			}"#,
+			&mut doc,
+			body,
+			Json::Null,
+		)
+		.unwrap();
+		let heard = hear(|sink| instance.set_service_sink(sink));
+		frame(&mut doc, 0.0);
+
+		let row = instance.local.state.borrow().tree.node("row").unwrap();
+		let r = doc.rect(row).raw();
+		let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+		let (pointer, mods, button) =
+			(Pointer::MOUSE, Modifiers::default(), PointerButton::Secondary);
+		doc.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		assert_eq!(names(&heard), [pair("contextmenu", ""), pair("pointercancel", "")]);
+
+		frame(&mut doc, 16.0);
+		let rows = doc.query_all(".mi").unwrap();
+		let [choice] = rows.as_slice() else {
+			panic!("expected one menu choice");
+		};
+		let r = doc.rect(*choice).raw();
+		let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+		doc.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+		doc.handle_input(InputEvent::PointerUp { x, y, button, pointer, mods });
+		assert_eq!(names(&heard), [
+			pair("contextmenu", ""),
+			pair("pointercancel", ""),
+			pair("menu", "open")
+		]);
+	}
+
+	#[test]
 	fn text_updates_pass_a_generated_after_box() {
 		// A value with its unit as `::after` content (the task manager's
 		// `29` + `%`): its later samples rewrite the text, not children.
@@ -1238,7 +1333,7 @@ return {
 		frame(&mut doc, 0.0);
 		a.update(&mut doc, Json::from("31")).unwrap();
 		assert!(a.enabled(), "{}", doc.text_content(a.root()));
-		let v = a.state.borrow().tree.node("v").unwrap();
+		let v = a.local.state.borrow().tree.node("v").unwrap();
 		assert_eq!(doc.text_content(v), "31");
 	}
 
@@ -1254,7 +1349,7 @@ return {
 		)
 		.unwrap();
 		assert!(a.enabled());
-		let bar = a.state.borrow().tree.node("s/body/2/bar").unwrap();
+		let bar = a.local.state.borrow().tree.node("s/body/2/bar").unwrap();
 		assert!(doc.attr(bar, "style").is_none());
 		let styled = Instance::mount(
 			r#"return {mount=function(ui)ui.el("x","","i");ui.attr("x","style","width:1px")end}"#,
@@ -1310,7 +1405,7 @@ return {
 		)
 		.unwrap();
 		let heard = hear(|sink| a.set_service_sink(sink));
-		let s = a.state.borrow().tree.node("s").unwrap();
+		let s = a.local.state.borrow().tree.node("s").unwrap();
 		frame(&mut doc, 0.0);
 		let r = doc.rect(s).raw();
 		let (x, y) = (r.x + 10.0, r.y + 20.0);
@@ -1499,7 +1594,7 @@ return {
 		)
 		.unwrap();
 		frame(&mut doc, 0.0);
-		let node = |key: &str| a.state.borrow().tree.node(key).unwrap();
+		let node = |key: &str| a.local.state.borrow().tree.node(key).unwrap();
 		let wheel = |doc: &mut Document, dy| {
 			for key in ["live", "default"] {
 				let r = doc.rect(node(key)).raw();
@@ -1549,7 +1644,7 @@ return {
 		)
 		.unwrap();
 		let heard = hear(|sink| a.set_service_sink(sink));
-		let n = a.state.borrow().tree.node("box").unwrap();
+		let n = a.local.state.borrow().tree.node("box").unwrap();
 		let offsets = || heard.borrow().iter().map(|ev| ev.dy).collect::<Vec<_>>();
 		frame(&mut doc, 0.0);
 		doc.scroll_to(n, 0.0, 20.0, stencil_ui::ScrollBehavior::Auto);
@@ -1724,7 +1819,7 @@ return {
 		)
 		.unwrap();
 		let heard = hear(|sink| a.set_service_sink(sink));
-		let node = |k: &str| a.state.borrow().tree.node(k).unwrap();
+		let node = |k: &str| a.local.state.borrow().tree.node(k).unwrap();
 		let (pane, row, other) = (node("pane"), node("row"), node("other"));
 		let labels = |doc: &Document, at| -> Vec<(String, String)> {
 			ScopedAction::in_scope(doc, at)
