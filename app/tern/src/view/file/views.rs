@@ -26,12 +26,13 @@ pub fn tick(app: &mut Tern, visible: &[u64], window: bool) -> bool {
 	}
 	frames |= super::grammars::poll(app);
 	frames |= super::lsp::words::tick(app);
-	frames |= super::gitfiles::tick(app, visible);
 	frames |= super::predict::tick(app);
 	frames |= super::inline_ai::tick(app);
 	frames |= super::comments::tick(app, visible);
 	super::blame::tick(app, visible);
 	frames |= crate::view::quicklook::tick(app, window);
+	// After the peek took in its text, which it may measure.
+	frames |= super::gitfiles::tick(app, visible);
 	frames |= crate::view::draft::tick(app, window);
 	frames |= crate::view::lightbox::tick(app);
 	#[cfg(native)]
@@ -51,6 +52,43 @@ pub(super) fn file_handle(app: &Tern, id: u64) -> Option<stencil_editor::FileHan
 	app.stage
 		.registered::<stencil_editor::FileHandle>(id)
 		.copied()
+}
+
+/// A file as a mounted view shows it: a file block's, the open peek's
+/// ([`crate::view::quicklook::BLOCK`]) or a Files block's preview's.
+pub(in crate::view) struct Viewed {
+	/// The pane's id, or the peek's.
+	pub id:     u64,
+	/// Which load of a view that shows one file after another (a block: 0).
+	pub load:   u64,
+	/// The file.
+	pub file:   FileRef,
+	/// The view.
+	pub handle: FileHandle,
+	/// Its text; a block's once it loaded.
+	pub source: Option<EditorSource>,
+}
+
+/// The mounted file view `id` names ([`Viewed`]).
+pub(super) fn viewer(app: &Tern, id: u64) -> Option<FileHandle> {
+	file_handle(app, id).or_else(|| crate::view::explorer::preview_handle(app, id))
+}
+
+/// What file view `id` shows, if it is mounted and has a file.
+pub(super) fn viewed(app: &Tern, id: u64) -> Option<Viewed> {
+	if id == crate::view::quicklook::BLOCK {
+		return crate::view::quicklook::viewed(app);
+	}
+	let Some(block) = app.session.pane(id).and_then(Pane::file) else {
+		return crate::view::explorer::viewed(app, id);
+	};
+	let source = app
+		.files
+		.doc_of_block(id)
+		.filter(|doc| doc.load == Load::Ready)
+		.and_then(|doc| doc.text.clone())
+		.map(|text| text as EditorSource);
+	Some(Viewed { id, load: 0, file: block.file.clone(), handle: file_handle(app, id)?, source })
 }
 
 /// Returns the mounted [`stencil_code::CodeHandle`] inside file block `id`, if

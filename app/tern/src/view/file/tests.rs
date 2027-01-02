@@ -1432,6 +1432,100 @@ fn the_explorer_inspector_reads_a_text_named_picture_beyond_the_text_limit() {
 	}
 }
 
+/// A folder whose `.gitignore` is `rule`, which matches one folder in it.
+fn ignoring(dir: &Path, name: &str, rule: &str) -> FileRef {
+	let dir = dir.join(name);
+	let matched = dir.join(rule.trim_end_matches('/'));
+	std::fs::create_dir_all(&matched).expect("an ignored folder");
+	std::fs::write(matched.join("output"), "built").expect("an ignored file");
+	file_in(&dir, ".gitignore", rule)
+}
+
+/// Runs `app` with pane `id` in view until the one rules view it shows
+/// counted what `rule` matches.
+fn counted(app: &mut Tern, id: u64, rule: &str) {
+	use crate::view::explorer;
+
+	let deadline = Instant::now() + Duration::from_secs(10);
+	loop {
+		poll(app);
+		explorer::poll(app);
+		if app.session.pane(id).is_some_and(Pane::is_explorer) {
+			explorer::sync(app, id);
+		}
+		app.render();
+		views::tick(app, &[id], true);
+		let shown: Vec<String> = app
+			.ui
+			.query_all(".ed-dr-side")
+			.expect("selector")
+			.iter()
+			.map(|&side| app.ui.text_content(side))
+			.collect();
+		if let [side] = shown.as_slice()
+			&& side.contains(rule)
+			&& side.contains("1 folder")
+		{
+			break;
+		}
+		assert!(Instant::now() < deadline, "{rule} was never counted: {shown:?}");
+		thread::sleep(Duration::from_millis(5));
+	}
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_peek_counts_what_an_ignore_files_rules_match() {
+	use stencil_ui::gfx::Rect;
+
+	use crate::view::quicklook;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, block) = window_on(&hub(), dir.path());
+	let row = Rect::new(20.0, 120.0, 200.0, 22.0);
+	let side = Rect::new(0.0, 0.0, 240.0, 800.0);
+	// The second row's card takes over the first's view.
+	for (name, rule) in [("one", "build/"), ("two", "cache/")] {
+		let file = ignoring(dir.path(), name, rule);
+		assert!(quicklook::hover_row(&mut app, &file, row, side, false));
+		counted(&mut app, block, rule);
+	}
+}
+
+#[cfg(desktop)]
+#[test]
+fn the_explorer_inspector_counts_what_an_ignore_files_rules_match() {
+	use crate::view::explorer;
+
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let file = ignoring(dir.path(), "project", "build/");
+	let id = app.session.open_explorer(Some(file.dir()), Where::Beside);
+	app.session.update_explorer(id, |block| {
+		block.preview_open = true;
+		block.show_hidden = true;
+	});
+	app.render();
+	app.stage
+		.registered_mut::<explorer::ExplorerView>(id)
+		.expect("Files pane")
+		.pending_select = Some(file.path);
+	counted(&mut app, id, "build/");
+}
+
+#[cfg(desktop)]
+#[test]
+fn a_block_moved_to_another_ignore_file_counts_its_rules() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let (mut app, _) = window_on(&hub(), dir.path());
+	let one = ignoring(dir.path(), "one", "build/");
+	let two = ignoring(dir.path(), "two", "cache/");
+	let id = open(&mut app, Open::new(one, Where::Beside)).expect("block");
+	counted(&mut app, id, "build/");
+	assert_eq!(open(&mut app, Open::new(two, Where::Replace(id))), Some(id));
+	counted(&mut app, id, "cache/");
+}
+
 /// The menu opened on the text an Explorer previews acts on that text.
 #[test]
 fn the_explorer_inspectors_menu_selects_the_text_it_shows() {

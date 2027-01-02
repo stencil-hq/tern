@@ -5441,10 +5441,11 @@ pub fn tick(app: &mut Tern) -> bool {
 	}
 	app.stage.in_tick = false;
 	frames |= super::surface_media::tick(app);
+	// Before the files: they measure what its previews took in.
+	frames |= super::explorer::tick_all(app, window);
 	frames |= super::file::tick(app, &visible, window);
 	frames |= super::sqlite::tick(app, window);
 	frames |= super::notebook::tick(app, window);
-	frames |= super::explorer::tick_all(app, window);
 	frames
 }
 
